@@ -181,8 +181,12 @@ async fn serve(state: &AppState, lease: Arc<Lease>, resolver: Arc<Resolver>, mut
             bail!("resolve {host}: {e:#}");
         }
     };
-    let channel = match lease.device().channel_open_direct_tcpip(target.as_str(), u32::from(port), peer.ip().to_string(), u32::from(peer.port())).await {
+    let channel = match lease.direct_tcpip(target.as_str(), u32::from(port), peer.ip().to_string(), u32::from(peer.port())).await {
         Ok(c) => c,
+        Err(e @ crate::ssh::open::OpenError::Unanswered(_)) => {
+            reply(&mut client, 6).await?; // TTL expired: the closest SOCKS5 word for "no answer in time"
+            bail!("direct-tcpip to {host}:{port}: {e}");
+        }
         Err(e) => {
             reply(&mut client, 5).await?; // connection refused
             bail!("direct-tcpip to {host}:{port}: {e}");

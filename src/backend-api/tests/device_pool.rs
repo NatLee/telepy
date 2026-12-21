@@ -245,3 +245,160 @@ async fn reconnects_after_the_device_drops_and_reaps_idle_connections() {
     assert_eq!(pool.reap(Duration::ZERO), 0);
     assert_eq!(held.read("marker.txt").await.unwrap(), b"hi");
 }
+
+/// 測試用的開 channel 期限（正式是 10 / 15 秒）：短到測試不必等，長到忙的機器上正常的開啟也來得及。
+/// The open deadlines for these tests (10 / 15 s in production): short enough not to wait, long enough for a busy machine.
+const OPEN: Duration = Duration::from_secs(2);
+
+async fn lab_with_short_opens() -> Option<Lab> {
+    Lab::start_with(|c| {
+        c.device_session_open = OPEN;
+        c.device_direct_open = OPEN;
+    })
+    .await
+}
+
+/// 裝置的傳輸活著，卻不回答開 session 的請求：在期限內回「沒回答」（不是永遠等），額度還回去，那條連線退休；
+/// 下一個請求換新的連線就能用；手上的 session 不受影響，最後一個人放手時退休的連線才斷。
+/// A device that never answers a session open: the typed error comes within the deadline, the slot goes back, the
+/// connection retires; the next request works on a new connection; the holder already on it keeps working, and the
+/// retired connection is disconnected once that last holder lets go.
+#[tokio::test]
+async fn an_unanswered_session_open_fails_in_time_and_retires_the_connection() {
+    let Some(lab) = lab_with_short_opens().await else { return };
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine("box", &[("ubuntu", &[&lab.service])], false).await;
+    let dev = lab.device(&alice, "box", &boxm).await;
+    let (state, port) = (&lab.app.state, dev.reverse_port as i64);
+
+    let holder = wait::within("a pooled session channel", LIMIT, state.pool.session_channel(state, port, "ubuntu")).await.unwrap();
+    boxm.hold_session_opens(1);
+    let started = std::time::Instant::now();
+    let err = wait::within("the unanswered open to fail", LIMIT, state.pool.session_channel(state, port, "ubuntu")).await.err().expect("an unanswered open fails");
+    assert!(telepy_server::ssh::open::unanswered(&err), "{err:#}");
+    assert!(started.elapsed() >= OPEN, "it waited for the deadline, {:?}", started.elapsed());
+    assert_eq!(boxm.held_opens(), 1, "the request reached the device");
+    assert_eq!(state.pool.sessions(port, "ubuntu"), 1, "only the holder's slot is taken");
+    assert_eq!(state.pool.retired(port, "ubuntu"), 1);
+    assert_eq!(boxm.login_count("ubuntu", &lab.service), 1);
+
+    // 下一個請求：新的連線（第二次登入），能用。/ The next request: a new connection (a second login) that works.
+    let next = wait::within("a pooled session channel", LIMIT, state.pool.session_channel(state, port, "ubuntu")).await.unwrap();
+    assert_eq!(boxm.login_count("ubuntu", &lab.service), 2, "a retired connection lends nothing");
+    let r = telepy_server::ssh::exec::run_on(next.1, "whoami", Duration::from_secs(5), 1024).await.unwrap();
+    assert_eq!(r.stdout.text.trim(), "ubuntu");
+    // 傳輸 lease 也不借退休的那條。/ No transport lease on the retired one either.
+    let _transport = state.pool.acquire(state, port, "ubuntu").await.unwrap();
+    assert_eq!(boxm.login_count("ubuntu", &lab.service), 2);
+
+    // 退休的連線上原本的 session 照用。/ The holder on the retired connection still works.
+    let r = telepy_server::ssh::exec::run_on(holder.1, "whoami", Duration::from_secs(5), 1024).await.unwrap();
+    assert_eq!(r.stdout.text.trim(), "ubuntu");
+    assert_eq!(boxm.dropped_connections(), 0, "kept while it has a holder");
+    drop(holder.0);
+    wait::until("the retired connection to be disconnected", LIMIT, || boxm.dropped_connections() == 1).await;
+    wait::until("the pool to let the retired connection go", LIMIT, || state.pool.retired(port, "ubuntu") == 0).await;
+    assert_eq!(state.pool.connections(port, "ubuntu"), 1);
+}
+
+/// 逾時之後裝置才確認：那條晚到的 channel 占著裝置一個名額，同一條連線上別人的 session 不受影響；連線退休，最後一個人
+/// 放手時斷線，裝置上的名額跟著回來。
+/// The device confirms after the deadline: the late channel holds a slot on the device and a sibling session on the
+/// same connection keeps working; the retired connection goes when the sibling lets go, and the slot with it.
+#[tokio::test]
+async fn a_late_confirmation_breaks_no_sibling_and_is_cleaned_up() {
+    let Some(lab) = lab_with_short_opens().await else { return };
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine("box", &[("ubuntu", &[&lab.service])], false).await;
+    let dev = lab.device(&alice, "box", &boxm).await;
+    let (state, port) = (&lab.app.state, dev.reverse_port as i64);
+
+    let (sibling, channel) = wait::within("a pooled session channel", LIMIT, state.pool.session_channel(state, port, "ubuntu")).await.unwrap();
+    boxm.hold_session_opens(1);
+    let err = wait::within("the unanswered open to fail", LIMIT, state.pool.session_channel(state, port, "ubuntu")).await.err().expect("an unanswered open fails");
+    assert!(telepy_server::ssh::open::unanswered(&err), "{err:#}");
+
+    boxm.release_held();
+    wait::until("the late confirmation to count on the device", LIMIT, || boxm.open_sessions() == 2).await;
+    let r = telepy_server::ssh::exec::run_on(channel, "whoami", Duration::from_secs(5), 1024).await.unwrap();
+    assert_eq!(r.stdout.text.trim(), "ubuntu", "the sibling still works");
+    assert_eq!(state.pool.retired(port, "ubuntu"), 1);
+
+    drop(sibling);
+    wait::until("the retired connection to be disconnected", LIMIT, || boxm.dropped_connections() == 1).await;
+    wait::until("the device to free every session", LIMIT, || boxm.open_sessions() == 0).await;
+}
+
+/// 兩個檔案管理同時要共用 SFTP：第一個開 session 沒人回答（握著 `opening_sftp`），第二個排在後面；第一個在期限內失敗，
+/// 第二個拿到一條新連線上的、能用的 SFTP。
+/// Two callers want the shared SFTP at once: the first one's open goes unanswered while it holds `opening_sftp`; it
+/// fails within the deadline and the queued second one gets a working channel on a new connection.
+#[tokio::test]
+async fn a_stalled_shared_sftp_open_does_not_block_the_next_caller() {
+    let Some(lab) = lab_with_short_opens().await else { return };
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine("box", &[("ubuntu", &[&lab.service])], false).await;
+    std::fs::write(boxm.home.join("marker.txt"), b"hi").unwrap();
+    let dev = lab.device(&alice, "box", &boxm).await;
+
+    boxm.hold_session_opens(1);
+    let (first, second) = wait::within("both SFTP callers", LIMIT, futures::future::join(lab.backend_sftp(&dev, "ubuntu"), lab.backend_sftp(&dev, "ubuntu"))).await;
+    let err = first.err().expect("the stalled open fails");
+    assert!(telepy_server::ssh::open::unanswered(&err), "{err:#}");
+    let second = second.unwrap();
+    assert_eq!(second.read("marker.txt").await.unwrap(), b"hi");
+    assert_eq!(boxm.held_opens(), 1);
+    assert_eq!(boxm.login_count("ubuntu", &lab.service), 2, "the replacement is on a new connection");
+    assert_eq!(boxm.sftp_starts(), 1);
+}
+
+/// direct-tcpip 沒人回答：期限內回「沒回答」（direct-tcpip 的目標本來就可能慢，連線不退休）。
+/// An unanswered direct-tcpip open fails within its deadline (a slow target is normal there: no retirement).
+#[tokio::test]
+async fn an_unanswered_direct_tcpip_open_fails_in_time() {
+    let Some(lab) = lab_with_short_opens().await else { return };
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine("box", &[("ubuntu", &[&lab.service])], true).await;
+    let dev = lab.device(&alice, "box", &boxm).await;
+    let (state, port) = (&lab.app.state, dev.reverse_port as i64);
+
+    let lease = state.pool.acquire(state, port, "ubuntu").await.unwrap();
+    boxm.hold_direct_opens(1);
+    let err = wait::within("the unanswered direct-tcpip open to fail", LIMIT, lease.direct_tcpip("127.0.0.1", 9, "127.0.0.1", 0)).await.err().expect("an unanswered open fails");
+    assert!(matches!(err, telepy_server::ssh::open::OpenError::Unanswered(u) if u.kind == telepy_server::ssh::open::Kind::DirectTcpip && u.after == OPEN), "{err}");
+    assert_eq!(boxm.held_direct_opens(), 1);
+    assert_eq!(state.pool.retired(port, "ubuntu"), 0);
+    boxm.release_held();
+}
+
+/// 終端機與檔案管理：裝置沒回答開 session 的請求 → 自己的關閉碼 4019（不是「裝置離線」的 4005）；再開一次就好了。
+/// Terminal and file manager: an unanswered session open closes with its own 4019 (not the offline 4005); a retry works.
+#[tokio::test]
+async fn the_terminal_and_file_manager_say_the_device_did_not_answer() {
+    let Some(lab) = lab_with_short_opens().await else { return };
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine("box", &[("ubuntu", &[&lab.service])], false).await;
+    let dev = lab.device(&alice, "box", &boxm).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    let code = telepy_server::ssh::open::CLOSE_CODE;
+
+    boxm.hold_session_opens(1);
+    assert_eq!(lab.terminal(&alice, &dev, "ubuntu").await.err(), Some(code));
+    assert!(lab.terminal(&alice, &dev, "ubuntu").await.is_ok(), "a retry gets a new connection");
+
+    boxm.hold_session_opens(1);
+    let (mut fm, _) = wait::within("the file manager socket", LIMIT, connect_async(format!("{}/ws/filemanager/", lab.ws_base().await))).await.unwrap();
+    let auth = json!({"type": "auth", "token": alice.token, "server_id": dev.tunnel_id.to_string(), "username": "ubuntu"});
+    fm.send(Message::Text(auth.to_string().into())).await.unwrap();
+    let closed = wait::within("the file manager to close", LIMIT, async {
+        loop {
+            match fm.next().await {
+                Some(Ok(Message::Close(f))) => return f.map(|f| u16::from(f.code)),
+                Some(Ok(_)) => {}
+                other => panic!("file manager socket ended without a close frame: {other:?}"),
+            }
+        }
+    })
+    .await;
+    assert_eq!(closed, Some(code));
+}

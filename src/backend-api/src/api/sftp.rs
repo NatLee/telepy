@@ -97,7 +97,14 @@ fn lan_gone() -> ApiError {
 
 /// 共用連線池借一條 SFTP channel（同一台、同一個 OS 帳號只握手一次；區網主機 = 它那個 session 的）。
 async fn connect(state: &AppState, target: &Target) -> ApiResult<Shared> {
-    target.sftp(state).await.map_err(|e| ApiError::bad_request(format!("{e:#}")))
+    target.sftp(state).await.map_err(|e| unreached(&e).unwrap_or_else(|| ApiError::bad_request(format!("{e:#}"))))
+}
+
+/// 裝置在期限內沒回答開 channel 的請求：504 + `device_not_answering`（前端 `files.err.device_not_answering`；不是離線，
+/// 可以再試）。其他錯誤 None，照各自原本的樣子回。/ The device did not answer a channel open: 504 with
+/// `device_not_answering` (not offline; worth a retry). Other errors: None, answered as before.
+fn unreached(e: &anyhow::Error) -> Option<ApiError> {
+    crate::ssh::open::unanswered(e).then(|| coded(StatusCode::GATEWAY_TIMEOUT, crate::ssh::open::ERROR_CODE, format!("{e:#}")))
 }
 
 #[utoipa::path(get, path = "/api/sftp/shell/{id}/{username}", tag = "SFTP", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("username" = String, Path, description = "Target username")), responses((status = 200, body = super::schemas::SftpShell), (status = 400, description = "Username not allowed or device unreachable", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
@@ -197,7 +204,7 @@ fn zip_name(paths: &[String]) -> String {
 
 /// 大量傳輸用的 SFTP（自己的 channel，開不了就共用那條；見 `ssh::pool`）。/ SFTP for a bulk transfer (see `ssh::pool`).
 async fn transfer(state: &AppState, target: &Target) -> ApiResult<Bulk> {
-    target.bulk(state).await.map_err(|e| ApiError::bad_request(format!("{e:#}")))
+    target.bulk(state).await.map_err(|e| unreached(&e).unwrap_or_else(|| ApiError::bad_request(format!("{e:#}"))))
 }
 
 #[utoipa::path(get, path = "/api/sftp/download/{id}/{username}", tag = "SFTP", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("username" = String, Path, description = "Target username"), ("path" = String, Query, description = "File or directory (directories are zipped as they stream)")), responses((status = 200, description = "Streamed file (application/octet-stream, with Content-Length) or zip (application/zip, streamed while it is built) with Content-Disposition", content_type = "application/octet-stream"), (status = 400, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
@@ -273,7 +280,12 @@ async fn fetch_link(state: &AppState, token: &str) -> Result<Response, (StatusCo
     if !allowed {
         return Err(gone());
     }
-    let sftp = target.bulk(state).await.map_err(|e| (StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    // 純文字的回答（瀏覽器直接下載）：裝置沒回答時也說清楚，狀態跟 REST 一樣是 504。
+    // A plain-text answer (a browser download): say the device did not answer, with the REST status (504).
+    let sftp = target.bulk(state).await.map_err(|e| {
+        let status = if crate::ssh::open::unanswered(&e) { StatusCode::GATEWAY_TIMEOUT } else { StatusCode::BAD_GATEWAY };
+        (status, format!("{e:#}"))
+    })?;
     let failed = |e: SftpError| {
         let (status, _) = ops::classify(&e);
         (StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), e.to_string())
@@ -288,7 +300,7 @@ async fn fetch_link(state: &AppState, token: &str) -> Result<Response, (StatusCo
     }
 }
 
-#[utoipa::path(get, path = "/api/sftp/fetch/{token}", tag = "SFTP", params(("token" = String, Path, description = "One-time token from download-link (60 s, single use)")), responses((status = 200, description = "The file (with Content-Length) or the zip (streamed)", content_type = "application/octet-stream"), (status = 403, description = "Files are turned off for this account (text)"), (status = 404, description = "Expired, used, or access is gone (text)"), (status = 502, description = "The device could not be reached (text)")))]
+#[utoipa::path(get, path = "/api/sftp/fetch/{token}", tag = "SFTP", params(("token" = String, Path, description = "One-time token from download-link (60 s, single use)")), responses((status = 200, description = "The file (with Content-Length) or the zip (streamed)", content_type = "application/octet-stream"), (status = 403, description = "Files are turned off for this account (text)"), (status = 404, description = "Expired, used, or access is gone (text)"), (status = 502, description = "The device could not be reached (text)"), (status = 504, description = "The device did not answer the request to open a session (text)")))]
 async fn fetch(State(state): State<AppState>, Path(token): Path<String>) -> Response {
     match fetch_link(&state, &token).await {
         Ok(r) => r,
@@ -325,7 +337,7 @@ async fn finish_part(state: &AppState, op: &Op, part: &str, target: &str, overwr
             if let Some(mode) = m.permissions {
                 let _ = op.sftp.set_metadata(part, ops::mode_attrs(mode)).await;
             }
-            replace_file(state, op, part, target).await.map_err(|e| sftp_error(&e, "save"))
+            replace_file(state, op, part, target).await
         }
         Err(_) => op.sftp.rename(part, target).await.map_err(|e| sftp_error(&e, "rename")),
     }
@@ -675,10 +687,13 @@ async fn upload_part(
     if have != total {
         return Err(ApiError::new(StatusCode::CONFLICT, json!({ "error": format!("The device has {have} of {total} bytes; continue from there"), "code": "upload_offset", "received": have.min(total) })));
     }
-    // 同名衝突時留著暫存檔與帳本（使用者可以選擇取代）；其他結果都把帳本那筆拿掉。
-    // On a name clash the part file and its entry stay (the person may replace); otherwise the entry goes.
+    // 同名衝突時留著暫存檔與帳本（使用者可以選擇取代）；裝置沒回答改名用的 channel 時也留著（完整的暫存檔還在：
+    // 續傳從最後一格接上、再試一次改名，不然 24 小時後的清理會收掉它）；其他結果都把帳本那筆拿掉。
+    // On a name clash the part file and its entry stay (the person may replace). They stay too when the device did not
+    // answer the rename's channel: the complete part is still there, so a resume finishes the rename, or the 24 h
+    // cleanup removes it. Otherwise the entry goes.
     match finish_part(&state, &op, &part, &target, overwrite, true).await {
-        Err(e) if e.body.get("kept").is_some() => Err(e),
+        Err(e) if e.body.get("kept").is_some() || e.body.get("code").and_then(Value::as_str) == Some(crate::ssh::open::ERROR_CODE) => Err(e),
         done => {
             let _ = upload_parts::remove(&state.db, row_id).await;
             done.map(|_| part_done(&target, total))
@@ -737,7 +752,7 @@ struct Op {
 impl Op {
     async fn open(state: &AppState, user: &crate::db::users::User, id: i64, username: &str, headers: &HeaderMap) -> ApiResult<Self> {
         let (t, target) = access(state, user, id, username, headers).await?;
-        let sftp = target.sftp(state).await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "device", format!("{e:#}")))?;
+        let sftp = target.sftp(state).await.map_err(|e| unreached(&e).unwrap_or_else(|| coded(StatusCode::BAD_GATEWAY, "device", format!("{e:#}"))))?;
         let home = sftp::home(&sftp).await;
         Ok(Self { t, username: username.to_string(), by: user.username.clone(), sftp, home, target })
     }
@@ -937,6 +952,8 @@ async fn device_copy(state: &AppState, op: &Op, from: &str, to: &str) -> Option<
         crate::ssh::exec::run_on(channel, &ops::cp_command(from, to), COPY_TIMEOUT, 16 * 1024).await
     };
     match ran.await {
+        // 裝置沒回答：不改用串流（那只會再開一次、再等一次），直接說。/ No answer: no streaming fallback; say so.
+        Err(e) if crate::ssh::open::unanswered(&e) => unreached(&e).map(Err),
         Err(e) => {
             tracing::info!(error = format!("{e:#}"), "file copy: exec unavailable, streaming instead");
             None
@@ -1078,17 +1095,24 @@ async fn read_text(State(state): State<AppState>, AuthUser(user): AuthUser, head
 /// Replace `target` with `tmp` atomically: `posix-rename@openssh.com` when the device's sftp-server has it (sent on a
 /// short-lived raw sftp channel of the same pooled connection, as the high-level session exposes no extended
 /// requests); otherwise backup → rename → remove the backup, restoring the backup on failure.
-async fn replace_file(state: &AppState, op: &Op, tmp: &str, target: &str) -> Result<(), SftpError> {
+/// 裝置沒回答開 channel 的請求就不退回備份交換，直接回 `device_not_answering`。/ An unanswered open does not fall
+/// back to the backup swap: it answers `device_not_answering`.
+async fn replace_file(state: &AppState, op: &Op, tmp: &str, target: &str) -> ApiResult<()> {
     match posix_rename(state, op, tmp, target).await {
         Ok(true) => return Ok(()),
         Ok(false) => {}
-        Err(e) => tracing::info!(error = format!("{e:#}"), "file save: posix-rename unavailable, using the backup swap"),
+        Err(e) => {
+            if let Some(stop) = unreached(&e) {
+                return Err(stop);
+            }
+            tracing::info!(error = format!("{e:#}"), "file save: posix-rename unavailable, using the backup swap");
+        }
     }
     let bak = ops::backup_path(target, &crate::util::random_alnum(8).to_lowercase());
-    op.sftp.rename(target, bak.as_str()).await?;
+    op.sftp.rename(target, bak.as_str()).await.map_err(|e| sftp_error(&e, "save"))?;
     if let Err(e) = op.sftp.rename(tmp, target).await {
         let _ = op.sftp.rename(bak.as_str(), target).await;
-        return Err(e);
+        return Err(sftp_error(&e, "save"));
     }
     let _ = op.sftp.remove_file(bak).await;
     Ok(())
@@ -1158,7 +1182,7 @@ async fn save_text(State(state): State<AppState>, AuthUser(user): AuthUser, head
     }
     if let Err(e) = replace_file(&state, &op, &tmp, &target).await {
         let _ = op.sftp.remove_file(tmp.as_str()).await;
-        return Err(sftp_error(&e, "save"));
+        return Err(e);
     }
     let after = op.sftp.metadata(target.as_str()).await.map_err(|e| sftp_error(&e, "stat"))?;
     op.event(&state, "files_edit", format!("{} edited {target} as {} ({})", op.by, op.target.label(), crate::ws::filemanager::format_size(content.len() as f64))).await;

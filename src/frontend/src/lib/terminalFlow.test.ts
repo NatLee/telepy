@@ -47,3 +47,18 @@ test("spot states follow the phase and the failing hop", () => {
     assert.equal(terminalStep("connected", null, false), 3);
     assert.equal(terminalStep("failed", { key: "terminal.flow.err.offline", at: "tunnel" }, false), 2);
 });
+
+test("a session open the device never answered is its own failure, not offline", () => {
+    // 4019（後端 `ssh::open::CLOSE_CODE`）停在裝置，跟 4005（離線，停在通道）分開。/ 4019 stops at the device, unlike 4005.
+    const cases: [number, boolean, string, string][] = [
+        [4019, false, "terminal.flow.err.notAnswering", "device"],
+        [4019, true, "terminal.flow.err.notAnswering", "device"],
+        [4005, false, "terminal.flow.err.offline", "tunnel"],
+        // 4023：裝置連不到區網主機，停在「到達」那段，不說離線。/ 4023: the device can't reach the LAN host; not offline.
+        [4023, true, "terminal.lanUnreachableCard", "reach"],
+    ];
+    for (const [code, lan, key, at] of cases) {
+        assert.deepEqual(closeFailure(code, lan), { key, at }, `${code} lan=${lan}`);
+    }
+    assert.equal(terminalPhase("closed", 4019, false).phase, "failed");
+});

@@ -75,7 +75,7 @@ pub struct DeviceConn {
     pub device: Handle<ClientHandler>,
 }
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn client_config() -> Arc<client::Config> {
     Arc::new(client::Config {
@@ -213,7 +213,7 @@ pub async fn connect_standby(state: &AppState, username: &str, reverse_port: i64
 impl DeviceConn {
     /// 開 `sftp` subsystem。/ Open an SFTP subsystem channel.
     pub async fn sftp(&self) -> anyhow::Result<SftpSession> {
-        let channel = self.device.channel_open_session().await?;
+        let channel = crate::ssh::open::session(&self.device, crate::ssh::open::SESSION_OPEN).await?;
         start_sftp(channel).await
     }
 }
@@ -227,6 +227,16 @@ const SUBSYSTEM_REPLY: Duration = Duration::from_secs(10);
 pub async fn start_sftp(channel: Channel<client::Msg>) -> anyhow::Result<SftpSession> {
     let channel = open_sftp(channel).await?;
     SftpSession::new(channel.into_stream()).await.context("start SFTP")
+}
+
+/// 大量傳輸用：INIT（和 `limits@openssh.com`）照一般的 10 秒，開好之後每個請求才放寬到 `secs` —— 一開始就用
+/// 120 秒的話，一台不回答的裝置光是開 SFTP 就要等到 ~240 秒。
+/// For a bulk transfer: startup (INIT, then `limits@openssh.com`) keeps the normal 10 s per request and only then is
+/// each request allowed `secs`; starting with 120 s let an unanswering device hold the opening for ~240 s.
+pub async fn start_sftp_slow_requests(channel: Channel<client::Msg>, secs: u64) -> anyhow::Result<SftpSession> {
+    let sftp = start_sftp(channel).await?;
+    sftp.set_timeout(secs);
+    Ok(sftp)
 }
 
 /// [`start_sftp`]，外加看著 channel 的健康狀態（連線池共用的那條）。
@@ -244,15 +254,18 @@ pub(crate) async fn open_sftp(mut channel: Channel<client::Msg>) -> anyhow::Resu
     match ask_for_sftp(&mut channel).await {
         Ok(()) => Ok(channel),
         Err(e) => {
-            let _ = channel.close().await;
+            // 收尾也有期限：佇列卡住時 close 也會卡。/ Bounded too: a stuck queue blocks the close as well.
+            let _ = crate::ssh::open::cleanup(channel.close()).await;
             Err(e)
         }
     }
 }
 
+/// 送出要求與等回覆一起算在 [`SUBSYSTEM_REPLY`] 裡（送出本身也可能排在卡住的佇列後面）。
+/// Sending the request and waiting for the reply share [`SUBSYSTEM_REPLY`] (the send itself can queue behind a stall).
 async fn ask_for_sftp(channel: &mut Channel<client::Msg>) -> anyhow::Result<()> {
-    channel.request_subsystem(true, "sftp").await.context("request the sftp subsystem")?;
     let reply = tokio::time::timeout(SUBSYSTEM_REPLY, async {
+        channel.request_subsystem(true, "sftp").await.context("request the sftp subsystem")?;
         loop {
             match channel.wait().await {
                 Some(ChannelMsg::Success) => return Ok(()),
@@ -265,6 +278,7 @@ async fn ask_for_sftp(channel: &mut Channel<client::Msg>) -> anyhow::Result<()> 
     .await;
     match reply {
         Ok(r) => r,
-        Err(_) => bail!("the device did not answer the sftp request"),
+        // 型別化：連線池 / 檔案管理認得「沒回答」，不再冷開第二條。/ Typed, so the pool and file manager don't cold-open again.
+        Err(_) => Err(crate::ssh::open::Unanswered { kind: crate::ssh::open::Kind::Sftp, after: SUBSYSTEM_REPLY }.into()),
     }
 }

@@ -192,6 +192,26 @@ async fn lan_host_terminal_through_the_device() {
     assert!(nas.logged_in_bare("backup", &telepy_server::ssh::tunnel_keys::bare(&tunnel_key)), "{:?}", nas.logins());
 }
 
+/// 區網那一跳到不了（那台主機沒在聽）：4023，不是「裝置離線」的 4005；裝置沒回答開 channel 的請求：4019。
+/// The LAN hop can't reach the host (nothing listens): 4023, not the offline 4005; an unanswered channel open: 4019.
+#[tokio::test]
+async fn a_lan_host_the_device_cannot_reach_is_not_offline() {
+    let Some(lab) = Lab::start_with(|c| c.device_direct_open = std::time::Duration::from_secs(2)).await else { return };
+    let alice = lab.user("alice").await;
+    let nas = lab.machine("nas", &[("backup", &[])], false).await;
+    let edge = lab.machine("edge", &[("ubuntu", &[&lab.service])], true).await;
+    let dev = lab.device(&alice, "edge", &edge).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    let gone_id = lab.lan_host(&alice, &dev, "localhost", common::lab::free_port(), Some("backup")).await;
+    assert_eq!(lab.terminal_with(&alice, &dev, "ubuntu", json!({"lan_host_id": gone_id})).await.err(), Some(telepy_server::ssh::bridge::CLOSE_UNREACHABLE));
+
+    let nas_id = lab.lan_host(&alice, &dev, "127.0.0.1", nas.port, Some("backup")).await;
+    edge.hold_direct_opens(1);
+    assert_eq!(lab.terminal_with(&alice, &dev, "ubuntu", json!({"lan_host_id": nas_id})).await.err(), Some(telepy_server::ssh::open::CLOSE_CODE));
+    assert_eq!(edge.held_direct_opens(), 1);
+    edge.release_held();
+}
+
 /// 檔案管理：有 SFTP 時走 SFTP；裝置沒有 sftp 子系統時退回 `ls -la`（池子連線上的 exec channel），兩種都與終端機
 /// 共用同一條連線。/ File manager: SFTP, or the exec fallback when the device has no sftp subsystem.
 #[tokio::test]

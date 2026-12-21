@@ -19,6 +19,10 @@ Loaded with every backend file: the module map and what every handler needs. Nar
 | `logs-audit.md` | gateway events, the Logs / Audit log pages, the tamper-evident chain and re-sealing |
 | `rust-style.md` | what replaces `unwrap`, indexing, plain arithmetic, `print!` (loaded with every Rust file) |
 
+| Notes | Part |
+|---|---|
+| `backend-device-ssh.md` | Device SSH: the pool, open deadlines, retiring |
+
 ## Where the code is (`src/backend-api/src/`)
 
 ```

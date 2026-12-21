@@ -142,6 +142,10 @@ pub struct Config {
     /// How long a rename / reinstall waits for the new service to connect as the standby (`device_install::STANDBY_WAIT`).
     /// Not read from the environment, as above.
     pub standby_wait: Duration,
+    /// 向裝置開 session / direct-tcpip channel 最多等多久（`ssh::open::SESSION_OPEN` / `DIRECT_OPEN`）。不讀環境變數，同上。
+    /// How long a session / direct-tcpip open to a device may wait (`ssh::open`). Not read from the environment, as above.
+    pub device_session_open: Duration,
+    pub device_direct_open: Duration,
     /// 網站設定裡存的伺服器設定（記憶體快照，所有 clone 共用）。/ The saved server settings, shared by every clone.
     pub live: crate::server_settings::Live,
 }
@@ -257,6 +261,8 @@ impl Config {
             ws_peer_timeout: Duration::from_secs(env("WS_PEER_TIMEOUT_SECS").and_then(|v| v.parse().ok()).filter(|v| *v > 0).unwrap_or(40)),
             relay_half_closed: crate::relay::HALF_CLOSED,
             standby_wait: crate::device_install::STANDBY_WAIT,
+            device_session_open: crate::ssh::open::SESSION_OPEN,
+            device_direct_open: crate::ssh::open::DIRECT_OPEN,
             live: Default::default(),
         }
     }

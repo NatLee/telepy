@@ -206,7 +206,7 @@ export async function uploadInParts(urls: UploadUrls, file: File, opts: PartUplo
             steppedUp = true;
             continue;
         }
-        const delay = res.status >= 200 && res.status < 300 ? null : retryDelay(res.status, attempt);
+        const delay = res.status >= 200 && res.status < 300 ? null : retryDelay(res.status, attempt, (res.body as { code?: string } | null)?.code);
         if (delay !== null) {
             attempt += 1;
             opts.onRetry?.(attempt);

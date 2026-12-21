@@ -1070,13 +1070,23 @@ impl Gateway {
     }
 }
 
-/// direct-tcpip channel ↔ forwarded-tcpip channel（使用者金鑰的 `ssh -W`）。
-async fn bridge_channels(fwd: Arc<Forward>, client: Channel<Msg>, originator: String, originator_port: u32, quiet: Duration) -> anyhow::Result<()> {
-    let device = fwd
-        .handle
-        .channel_open_forwarded_tcpip(fwd.address.clone(), fwd.client_port, originator, originator_port)
-        .await
-        .map_err(|e| anyhow::anyhow!("open forwarded-tcpip: {e}"))?;
+/// direct-tcpip channel ↔ forwarded-tcpip channel（使用者金鑰的 `ssh -W`）。向裝置開 forwarded-tcpip 有期限
+/// （`Config::device_direct_open`，`ssh::open`）：裝置的傳輸活著卻不回答時，關掉筆電那條 channel（筆電的 ssh 說
+/// 連線被關了），這個 task 與它的「使用中」跟著結束。/ The forwarded-tcpip open to the device has a deadline: when the
+/// device never answers, the laptop's channel is closed and this task (with its presence) ends.
+async fn bridge_channels(fwd: Arc<Forward>, client: Channel<Msg>, originator: String, originator_port: u32, quiet: Duration, open_limit: Duration) -> anyhow::Result<()> {
+    use crate::ssh::open::{self, Kind, OpenError};
+    let opened = open::within(Kind::DirectTcpip, open_limit, fwd.handle.channel_open_forwarded_tcpip(fwd.address.clone(), fwd.client_port, originator, originator_port)).await;
+    let device = match opened {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = open::cleanup(client.close()).await;
+            return Err(match e {
+                OpenError::Unanswered(u) => anyhow::Error::new(u).context("open forwarded-tcpip"),
+                OpenError::Ssh(e) => anyhow::anyhow!("open forwarded-tcpip: {e}"),
+            });
+        }
+    };
     // 不是 `copy_bidirectional`：一頭不在了、另一個方向卡在寫入時它永遠不回傳（見 `crate::relay`）。
     // Not `copy_bidirectional`: with one side gone and the other direction stuck in a write it never returns (see `crate::relay`).
     crate::relay::both(client.into_stream(), device.into_stream(), quiet).await;
@@ -1387,8 +1397,9 @@ impl Handler for GatewayHandler {
         let peer = self.peer;
         let fwd_port = fwd.port;
         let quiet = self.gw.config.relay_half_closed;
+        let open_limit = self.gw.config.device_direct_open;
         tokio::spawn(async move {
-            let bridge = bridge_channels(fwd, channel, originator, originator_port, quiet);
+            let bridge = bridge_channels(fwd, channel, originator, originator_port, quiet, open_limit);
             let result = match guard {
                 // 有人從即時 session 頁結束它：丟掉兩端的 stream，筆電的 ssh 跟著斷。
                 // Ended from the live sessions page: dropping both streams ends the laptop's ssh.
@@ -1409,8 +1420,12 @@ impl Handler for GatewayHandler {
                 },
                 None => bridge.await,
             };
-            if let Err(e) = result {
-                tracing::debug!(error = %e, "gateway: direct-tcpip bridge ended with error");
+            match result {
+                Err(e) if crate::ssh::open::unanswered(&e) => {
+                    tracing::warn!(port = fwd_port, %peer, error = format!("{e:#}"), "gateway: the device did not answer a laptop ssh's forwarded-tcpip open; closed the laptop's channel");
+                }
+                Err(e) => tracing::debug!(error = %e, "gateway: direct-tcpip bridge ended with error"),
+                Ok(()) => {}
             }
         });
         Ok(())

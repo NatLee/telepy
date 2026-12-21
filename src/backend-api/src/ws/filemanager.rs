@@ -15,6 +15,7 @@ use crate::permissions::{self, Permission};
 use crate::sftp;
 use crate::sftp::target::{Shared, Target};
 use crate::state::AppState;
+use crate::util::{JsonAt, Locked};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 /// 區網主機的檔案 session 已經關了（閒置、權限沒了、被新的取代）：重新從網路頁打開。
@@ -136,31 +137,44 @@ struct ExecSession {
     state: AppState,
     reverse_port: i64,
     username: String,
+    /// 偵測到的 shell（PowerShell？）；偵測成功一次就記住，不必每次列目錄都多開一條 channel。
+    /// The detected shell (PowerShell?), kept after one successful detection so a listing opens one channel, not two.
+    powershell: std::sync::Mutex<Option<bool>>,
 }
 
 /// 一次列目錄最多收多少輸出。/ Output budget per listing.
 const EXEC_MAX_OUTPUT: usize = 4 * 1024 * 1024;
 
 impl ExecSession {
-    /// `execute_ssh_command_persistent`：30s 逾時 → ("", "Command timed out", 124)。
-    async fn exec(&self, command: &str) -> (String, String, i32) {
+    /// `execute_ssh_command_persistent`：30s 逾時 → ("", "Command timed out", 124)。開不了 channel = `Err`（帶著
+    /// 「裝置沒回答」的型別，呼叫端不再開下一條）。/ 30 s timeout → ("", "Command timed out", 124). No channel = `Err`,
+    /// keeping the typed "did not answer", so the caller opens no other channel.
+    async fn exec(&self, command: &str) -> anyhow::Result<(String, String, i32)> {
         let ran = async {
             let (_lease, channel) = self.state.pool.session_channel(&self.state, self.reverse_port, &self.username).await?;
             crate::ssh::exec::run_on(channel, command, COMMAND_TIMEOUT, EXEC_MAX_OUTPUT).await
         };
-        match ran.await {
-            Ok(r) if r.timed_out => {
-                tracing::error!("SSH command timed out after 30s");
-                (String::new(), "Command timed out".to_string(), 124)
-            }
-            Ok(r) => (r.stdout.text, r.stderr.text, r.exit_code.map(|c| c as i32).unwrap_or(1)),
-            Err(e) => (String::new(), format!("{e:#}"), 1),
+        let r = ran.await?;
+        if r.timed_out {
+            tracing::error!("SSH command timed out after 30s");
+            return Ok((String::new(), "Command timed out".to_string(), 124));
         }
+        Ok((r.stdout.text, r.stderr.text, r.exit_code.map(|c| c as i32).unwrap_or(1)))
     }
 
-    async fn is_powershell(&self) -> bool {
-        let (out, _, code) = self.exec("Get-Host").await;
-        code == 0 && out.contains("Name")
+    /// PowerShell 嗎：`Get-Host` 真的跑完才算數（Unix 上它是 127）；開不了、逾時 = 錯誤，不當成 Unix。
+    /// PowerShell? Only a `Get-Host` that ran decides (127 on Unix); no channel or a timeout is an error, not Unix.
+    async fn is_powershell(&self) -> Result<bool, Failure> {
+        if let Some(known) = *self.powershell.locked() {
+            return Ok(known);
+        }
+        let (out, err, code) = self.exec("Get-Host").await.map_err(|e| Failure::of(&e, "Failed to detect the shell"))?;
+        if code == 124 {
+            return Err(format!("Failed to detect the shell: {err}").into());
+        }
+        let ps = code == 0 && out.contains("Name");
+        *self.powershell.locked() = Some(ps);
+        Ok(ps)
     }
 }
 
@@ -170,21 +184,15 @@ enum Backend {
 }
 
 impl Backend {
-    async fn shell(&self) -> &'static str {
+    async fn shell(&self) -> Result<&'static str, Failure> {
         match self {
-            Backend::Sftp { shell, .. } => shell,
-            Backend::Exec(s) => {
-                if s.is_powershell().await {
-                    "powershell"
-                } else {
-                    "unix"
-                }
-            }
+            Backend::Sftp { shell, .. } => Ok(shell),
+            Backend::Exec(s) => Ok(if s.is_powershell().await? { "powershell" } else { "unix" }),
         }
     }
 
-    /// 回 (path, files) 或錯誤訊息。
-    async fn list(&mut self, state: &AppState, requested: Option<String>) -> Result<(String, Vec<Value>), String> {
+    /// 回 (path, files) 或錯誤（訊息 + 前端認得的代碼）。/ (path, files), or the error (message + a code the UI maps).
+    async fn list(&mut self, state: &AppState, requested: Option<String>) -> Result<(String, Vec<Value>), Failure> {
         match self {
             Backend::Sftp { sftp, home, shell, .. } => {
                 let raw = requested.unwrap_or_else(|| if *shell == "powershell" { "C:\\".into() } else { "~/".into() });
@@ -194,20 +202,20 @@ impl Backend {
                     // 共用的 sftp channel 關了或卡住：換連線池現在那條再試一次。/ The shared channel broke: renew, retry once.
                     Err(e) if !sftp.healthy() => {
                         tracing::info!(error = %e, "FileManager: shared SFTP channel broke; renewing");
-                        sftp.renew(state).await.map_err(|e| format!("Failed to list files: {e:#}"))?;
+                        sftp.renew(state).await.map_err(|e| Failure::of(&e, "Failed to list files"))?;
                         sftp::list_dir(sftp, &path).await.map_err(|e| format!("Failed to list files: {e}"))?
                     }
-                    Err(e) => return Err(format!("Failed to list files: {e}")),
+                    Err(e) => return Err(format!("Failed to list files: {e}").into()),
                 };
                 Ok((path.clone(), sftp::ws_listing(sftp, &path, &entries).await))
             }
             Backend::Exec(s) => {
-                let is_ps = s.is_powershell().await;
+                let is_ps = s.is_powershell().await?;
                 let path = requested.unwrap_or_else(|| if is_ps { "C:\\".into() } else { "~/".into() });
                 let command = exec_list_command(is_ps, &path)?;
-                let (stdout, stderr, code) = s.exec(&command).await;
+                let (stdout, stderr, code) = s.exec(&command).await.map_err(|e| Failure::of(&e, "Failed to list files"))?;
                 if code != 0 {
-                    return Err(format!("Failed to list files: {stderr}"));
+                    return Err(format!("Failed to list files: {stderr}").into());
                 }
                 let files = if is_ps { parse_powershell_listing(&stdout) } else { parse_unix_listing(&stdout) };
                 Ok((path, files))
@@ -217,24 +225,59 @@ impl Backend {
 
 }
 
-async fn send_error(socket: &mut WebSocket, message: String) -> bool {
-    send_json(socket, &json!({ "action": "error", "data": { "status": "error", "message": message } })).await
+/// 一個失敗：給人看的訊息，和前端翻譯用的代碼（`files.err.<code>`；沒有就顯示訊息）。
+/// A failure: the message, and a code the frontend translates (`files.err.<code>`; without one it shows the message).
+struct Failure {
+    message: String,
+    code: Option<&'static str>,
+}
+
+impl Failure {
+    /// 裝置沒回答：這個 socket 要用 4019 關掉（前端說明、退避重連，下一次換新連線）。
+    /// The device did not answer: this socket closes with 4019 (the UI explains and reconnects with backoff).
+    fn unanswered(&self) -> bool {
+        self.code == Some(crate::ssh::open::ERROR_CODE)
+    }
+
+    /// 裝置沒回答開 channel 的請求 → `device_not_answering`。/ An unanswered open gets `device_not_answering`.
+    fn of(e: &anyhow::Error, what: &str) -> Self {
+        Self { message: format!("{what}: {e:#}"), code: crate::ssh::open::unanswered(e).then_some(crate::ssh::open::ERROR_CODE) }
+    }
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Self { message, code: None }
+    }
+}
+
+async fn send_error(socket: &mut WebSocket, failure: Failure) -> bool {
+    let Failure { message, code } = failure;
+    let mut data = json!({ "status": "error", "message": message });
+    if let Some(code) = code {
+        data.put("code", Value::from(code));
+    }
+    send_json(socket, &json!({ "action": "error", "data": data })).await
 }
 
 async fn send_response(socket: &mut WebSocket, action: &str, data: Value) -> bool {
     send_json(socket, &json!({ "action": action, "data": data })).await
 }
 
-async fn open_backend(state: &AppState, target: &Target) -> Option<Backend> {
+/// 開不了時回關閉碼：區網主機 4017、裝置沒回答 4019（`ssh::open::CLOSE_CODE`，不退回 exec —— 那樣只會在新連線上
+/// 悄悄降級成 exec 模式；讓前端說清楚、再連一次）、其餘 4005。
+/// The close code when it can't open: 4017 for a LAN host, 4019 when the device did not answer (no exec fallback: that
+/// would quietly degrade to exec mode; the frontend says what happened and reconnects), else 4005.
+async fn open_backend(state: &AppState, target: &Target) -> Result<Backend, u16> {
     // 區網主機：它那個 session 的 SFTP（沒有 exec 退路——開的時候就確認過有 SFTP）。
     // A LAN host: its session's SFTP (no exec fallback; opening it already checked for SFTP).
     if target.lan().is_some() {
-        let sftp = target.sftp(state).await.ok()?;
+        let sftp = target.sftp(state).await.map_err(|_| CLOSE_LAN_FILES_GONE)?;
         let home = sftp::home(&sftp).await;
         let shell = if sftp::is_windows_home(&home) { "powershell" } else { "unix" };
-        return Some(Backend::Sftp { sftp, home, shell });
+        return Ok(Backend::Sftp { sftp, home, shell });
     }
-    let Target::Device { reverse_port, username } = target else { return None };
+    let Target::Device { reverse_port, username } = target else { return Err(4005) };
     let (reverse_port, username) = (*reverse_port, username.as_str());
     // 共用連線池：同一台、同一個 OS 帳號的檔案管理 / SFTP REST 共用一條 SSH 連線，各自一條 channel。
     match target.sftp(state).await {
@@ -242,12 +285,16 @@ async fn open_backend(state: &AppState, target: &Target) -> Option<Backend> {
             let home = sftp::home(&sftp).await;
             let shell = if sftp::is_windows_home(&home) { "powershell" } else { "unix" };
             tracing::info!(%username, reverse_port, home, "FileManager: native SFTP session ready");
-            return Some(Backend::Sftp { sftp, home, shell });
+            return Ok(Backend::Sftp { sftp, home, shell });
+        }
+        Err(e) if crate::ssh::open::unanswered(&e) => {
+            tracing::warn!(error = format!("{e:#}"), "FileManager: the device did not answer the session open");
+            return Err(crate::ssh::open::CLOSE_CODE);
         }
         Err(e) => tracing::warn!(error = format!("{e:#}"), "FileManager: native SFTP unavailable, falling back to exec"),
     }
     tracing::info!(%username, reverse_port, "FileManager: using the exec fallback");
-    Some(Backend::Exec(ExecSession { state: state.clone(), reverse_port, username: username.to_string() }))
+    Ok(Backend::Exec(ExecSession { state: state.clone(), reverse_port, username: username.to_string(), powershell: std::sync::Mutex::new(None) }))
 }
 
 pub async fn handle(state: AppState, mut socket: WebSocket, meta: ClientMeta) {
@@ -321,14 +368,17 @@ pub async fn handle(state: AppState, mut socket: WebSocket, meta: ClientMeta) {
         close(&mut socket, 4005).await;
         return;
     }
-    let Some(mut backend) = open_backend(&state, &target).await else {
-        tracing::error!("Failed to initialize SSH session");
-        if target.lan().is_some() {
-            close_with(&mut socket, CLOSE_LAN_FILES_GONE, "lan_files_gone").await;
-        } else {
-            close(&mut socket, 4005).await;
+    let mut backend = match open_backend(&state, &target).await {
+        Ok(b) => b,
+        Err(code) => {
+            tracing::error!(code, "Failed to initialize SSH session");
+            match code {
+                CLOSE_LAN_FILES_GONE => close_with(&mut socket, code, "lan_files_gone").await,
+                crate::ssh::open::CLOSE_CODE => close_with(&mut socket, code, crate::ssh::open::ERROR_CODE).await,
+                _ => close(&mut socket, code).await,
+            }
+            return;
         }
-        return;
     };
     let mut entry = crate::presence::Entry::new(tunnel.id, user.id, &user.username, crate::presence::Kind::Files, meta.ip).as_account(&account);
     let lan_note = target.lan().map(|_| format!("on the LAN host {}", target.label()));
@@ -374,7 +424,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, meta: ClientMeta) {
         let data: Value = match serde_json::from_str(&text) {
             Ok(v) => v,
             Err(_) => {
-                if !send_error(&mut socket, "Invalid JSON data".into()).await {
+                if !send_error(&mut socket, String::from("Invalid JSON data").into()).await {
                     break;
                 }
                 continue;
@@ -387,19 +437,24 @@ pub async fn handle(state: AppState, mut socket: WebSocket, meta: ClientMeta) {
             close_with(&mut socket, CLOSE_LAN_FILES_GONE, "lan_files_gone").await;
             break;
         }
-        let ok = match action.as_str() {
+        let answered = match action.as_str() {
             "list_files" => {
                 let requested = payload.get("path").and_then(|p| p.as_str()).map(str::to_string);
-                match backend.list(&state, requested).await {
-                    Ok((path, files)) => send_response(&mut socket, "list_files", json!({ "status": "success", "path": path, "files": files })).await,
-                    Err(e) => send_error(&mut socket, e).await,
-                }
+                backend.list(&state, requested).await.map(|(path, files)| ("list_files", json!({ "status": "success", "path": path, "files": files })))
             }
-            "shell_detect" => {
-                let shell = backend.shell().await;
-                send_response(&mut socket, "shell_detect", json!({ "status": "success", "shell": shell })).await
+            "shell_detect" => backend.shell().await.map(|shell| ("shell_detect", json!({ "status": "success", "shell": shell }))),
+            other => Err(format!("Unknown action: {other}").into()),
+        };
+        let ok = match answered {
+            Ok((action, data)) => send_response(&mut socket, action, data).await,
+            // 裝置沒回答（換共用 SFTP、exec 後備都算）：說一聲，再用 4019 關掉，跟一開始就沒回答一樣。
+            // The device did not answer (a renewal or the exec fallback): say so, then close with 4019, as at the start.
+            Err(f) if f.unanswered() => {
+                send_error(&mut socket, f).await;
+                close_with(&mut socket, crate::ssh::open::CLOSE_CODE, crate::ssh::open::ERROR_CODE).await;
+                false
             }
-            other => send_error(&mut socket, format!("Unknown action: {other}")).await,
+            Err(f) => send_error(&mut socket, f).await,
         };
         if !ok {
             break;
