@@ -22,6 +22,12 @@ struct Entry {
 }
 
 static RUNS: LazyLock<Mutex<HashMap<Key, Arc<Entry>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+/// 正在把服務金鑰交給裝置的操作（每條通道幾個）：刪除等它們做完才開始，它們也不在刪除中開始（#734）。檢查與登記在同一把
+/// 鎖裡（[`RUNS`] 之後拿），「檢查過了、之後才開始刪」的空檔不存在。
+/// Operations handing the service key to a device, per tunnel: a delete does not start while any runs, and none starts
+/// during a delete (#734). Checking and registering happen under one lock (taken after [`RUNS`]), so there is no gap
+/// between "checked" and "the delete started".
+static HOLDS: LazyLock<Mutex<HashMap<Key, usize>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn key(t: &Tunnel) -> Key {
     (t.id, t.created_at.clone())
@@ -59,16 +65,64 @@ impl Drop for Run {
     }
 }
 
-/// 開始刪除；這條已經在刪 → None。/ Start a delete; None when this tunnel is already being deleted.
-pub fn begin(t: &Tunnel) -> Option<Run> {
+/// 刪除為什麼不能開始。/ Why a delete cannot start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// 這條已經在刪。/ This tunnel is already being deleted.
+    Deleting,
+    /// 正在把服務金鑰交給裝置（加入、腳本）：等一下再刪。/ The service key is being handed to a device (a join, a
+    /// script): delete in a moment.
+    Busy,
+}
+
+/// 開始刪除。/ Start a delete.
+pub fn begin(t: &Tunnel) -> Result<Run, Refused> {
     let mut runs = RUNS.locked();
+    let k = key(t);
+    if runs.contains_key(&k) {
+        return Err(Refused::Deleting);
+    }
+    if HOLDS.locked().get(&k).is_some_and(|n| *n > 0) {
+        return Err(Refused::Busy);
+    }
+    let (tx, rx) = watch::channel(false);
+    runs.insert(k.clone(), Arc::new(Entry { skip: tx }));
+    Ok(Run { key: k, skip: rx })
+}
+
+/// 把服務金鑰交給裝置的操作拿著它（加入、加入的設定、安裝腳本）：拿著的時候這條不會開始刪除。正在刪除就拿不到。
+/// `ssh::tunnel_keys::for_device` 要看到它才給金鑰。
+/// Held by an operation that hands the service key to a device (a join, the join configuration, an install script):
+/// while held, the tunnel's delete does not start. None while a delete runs. `ssh::tunnel_keys::for_device` hands the
+/// key only against one.
+pub struct Hold {
+    key: Key,
+    pub tunnel_id: i64,
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let mut holds = HOLDS.locked();
+        if let Some(n) = holds.get_mut(&self.key) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                holds.remove(&self.key);
+            }
+        }
+    }
+}
+
+/// 拿一個 [`Hold`]；正在刪除 → None。/ Take a [`Hold`]; None while a delete runs.
+pub fn hold(t: &Tunnel) -> Option<Hold> {
+    let runs = RUNS.locked();
     let k = key(t);
     if runs.contains_key(&k) {
         return None;
     }
-    let (tx, rx) = watch::channel(false);
-    runs.insert(k.clone(), Arc::new(Entry { skip: tx }));
-    Some(Run { key: k, skip: rx })
+    let mut holds = HOLDS.locked();
+    let n = holds.entry(k.clone()).or_insert(0);
+    *n = n.saturating_add(1);
+    Some(Hold { key: k, tunnel_id: t.id })
 }
 
 /// 這條正在刪嗎（改名 / 換連線方式這時不跑）。/ Is this tunnel being deleted (no rename or switch meanwhile)?
@@ -115,7 +169,8 @@ mod tests {
         let t = tunnel(9001, "2026-11-02 00:00:00.000001");
         let run = begin(&t).expect("first delete starts");
         assert!(running(&t));
-        assert!(begin(&t).is_none(), "a second delete of the same tunnel is refused");
+        assert_eq!(begin(&t).err(), Some(Refused::Deleting), "a second delete of the same tunnel is refused");
+        assert!(hold(&t).is_none(), "nothing is handed to the device while it is deleted");
         // 另一個 app 的同 id 通道（建立時間不同）不受影響。/ Another app's tunnel with the same id is separate.
         let other = tunnel(9001, "2026-11-02 00:00:00.000002");
         assert!(!running(&other));
@@ -126,6 +181,20 @@ mod tests {
         drop(run);
         assert!(!running(&t));
         assert!(!skip_device(&t), "nothing to skip once it ended");
-        assert!(begin(&t).is_some(), "it can be deleted again after the first run ended");
+        assert!(begin(&t).is_ok(), "it can be deleted again after the first run ended");
+    }
+
+    #[test]
+    fn a_delete_waits_for_the_key_being_handed_out() {
+        let t = tunnel(9002, "2026-11-02 00:00:00.000001");
+        let a = hold(&t).expect("no delete runs");
+        let b = hold(&t).expect("several may hold");
+        assert_eq!(begin(&t).err(), Some(Refused::Busy), "no delete while the key is handed out");
+        drop(a);
+        assert_eq!(begin(&t).err(), Some(Refused::Busy), "one still holds");
+        drop(b);
+        let run = begin(&t).expect("free once every hold is gone");
+        assert!(hold(&t).is_none());
+        drop(run);
     }
 }

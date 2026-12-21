@@ -446,13 +446,22 @@ async fn device_config(State(state): State<AppState>, headers: HeaderMap, Path(t
     if t.rejoin.is_some() && !may_rejoin(t.user_id, &tunnel) {
         return device_error(StatusCode::FORBIDDEN, "The account that created this command no longer owns this tunnel.", soft);
     }
-    match config_lines(&state, &headers, &tunnel, &username, t.same_machine_as.as_ref()).await {
+    let Some(hold) = crate::delete_runs::hold(&tunnel) else {
+        let (s, m) = deleting();
+        return device_error(s, &m, soft);
+    };
+    match config_lines(&state, &headers, &tunnel, &hold, &username, t.same_machine_as.as_ref()).await {
         Ok(lines) => answer(StatusCode::OK, lines, soft),
         Err((s, m)) => device_error(s, &m, soft),
     }
 }
 
 type DeviceResult<T> = Result<T, (StatusCode, String)>;
+
+/// 通道正在刪除。/ The tunnel is being deleted.
+fn deleting() -> (StatusCode, String) {
+    (StatusCode::CONFLICT, "This tunnel is being deleted in Telepy.".into())
+}
 
 fn internal<E: std::fmt::Display>(e: E) -> (StatusCode, String) {
     tracing::error!(error = %e, "join: registration failed");
@@ -528,6 +537,15 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
             user.id
         }
     };
+    // 重新加入：從這裡到回答設定為止拿著這條通道（[`crate::delete_runs::Hold`]）——正在刪除就拒絕，什麼都還沒改；拿著的時候
+    // 它也不會開始刪除，之後的每一步（host key、安裝方式、服務金鑰）都不會落在刪除的清理之後（#734）。
+    // A rejoin holds the tunnel from here until the configuration is answered ([`crate::delete_runs::Hold`]): refused
+    // while it is being deleted, before anything changed; and while held its delete cannot start, so no step below
+    // (host keys, the way in, the service key) lands after the delete's cleanup (#734).
+    let held = match &existing {
+        Some(e) => Some(crate::delete_runs::hold(e).ok_or_else(deleting)?),
+        None => None,
+    };
     // 這台機器已經是誰的（host key 被哪些隧道釘選）？別的帳號的 → 拒絕並告訴那位擁有者；自己的 → 提醒。
     // Whose machine is this already (who pins its host key)? Another account's → refuse and tell its owner; mine → a note.
     // 沒指定名稱就用主機名稱，整理成合規的名稱（例如 `Nat's MacBook` → `Nat-s-MacBook`）。/ Else the hostname, made valid.
@@ -552,6 +570,10 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
             let description = if hostname.is_empty() { format!("Joined with one command ({os})") } else { format!("Joined from {hostname} ({os})") };
             (create_tunnel(state, user.id, &base, &key, &description).await?, true)
         }
+    };
+    let hold = match held {
+        Some(h) => h,
+        None => crate::delete_runs::hold(&tunnel).ok_or_else(deleting)?,
     };
     // 腳本送來的 host key 先記成「未證實」：誰都能把別台機器的公開 host key 填進來，直接釘住就等於替那台機器宣告
     // 主人。第一次真的握手（後端自己的驗證登入，幾秒內）證實的那把才釘選。只在還沒有釘選時記（重新加入時已經
@@ -625,14 +647,15 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
     // this ticket's way (a rejoin overwrites it).
     let installed = facts.as_ref().and_then(|f| f.get("transport")).and_then(Value::as_str).filter(|w| matches!(*w, "ssh" | "websocket" | "auto"));
     db::tunnels::set_way_in(&state.db, tunnel.id, installed.unwrap_or(&t.transport)).await.map_err(internal)?;
-    config_lines(state, headers, &tunnel, &username, same_machine_as.as_ref()).await
+    config_lines(state, headers, &tunnel, &hold, &username, same_machine_as.as_ref()).await
 }
 
 /// 註冊的回答（`GET …/config` 再拿一次也是這些）：隧道、安裝代號、gateway、服務金鑰、host key、網址。
 /// The registration answer, also served again by `GET …/config`.
-async fn config_lines(state: &AppState, headers: &HeaderMap, tunnel: &db::tunnels::Tunnel, username: &str, same_machine_as: Option<&join::SameMachine>) -> DeviceResult<String> {
-    // 裝置只授權這條隧道自己的服務金鑰。/ The device authorizes this tunnel's own service key only.
-    let service_key = crate::ssh::tunnel_keys::ensure(state, tunnel.id).await.map_err(internal)?;
+async fn config_lines(state: &AppState, headers: &HeaderMap, tunnel: &db::tunnels::Tunnel, hold: &crate::delete_runs::Hold, username: &str, same_machine_as: Option<&join::SameMachine>) -> DeviceResult<String> {
+    // 裝置只授權這條隧道自己的服務金鑰；通道正在刪除時不給。/ The device authorizes this tunnel's own service key only;
+    // none while the tunnel is being deleted.
+    let service_key = crate::ssh::tunnel_keys::for_device(state, hold).await.map_err(internal)?;
     let gateway_host = crate::api::scripts::ssh_host(headers, state);
     let gateway_alias = crate::scripts::gateway_alias(&crate::api::scripts::server_domain(headers, state), &gateway_port(state));
     if gateway_host.is_empty() {
