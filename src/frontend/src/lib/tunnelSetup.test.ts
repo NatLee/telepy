@@ -84,7 +84,7 @@ test("windows: a file in mixed encodings is refused and left as it was", { skip:
 
 test("windows one-time: each tunnel downloads to a file of its own and runs that file", () => {
     const url = "https://telepy.test/tunnels/server/script/one-time/abc";
-    for (const id of [7, 12]) {
+    for (const id of ["k7m2q9xd", "a1b2c3d4"]) {
         const cmd = oneTimeCommand("powershell", url, id);
         assert.ok(cmd.includes(`-OutFile 'telepy-tunnel-${id}.ps1' -ErrorAction Stop } catch { throw }; & '.\\telepy-tunnel-${id}.ps1'`), cmd);
         assert.ok(!cmd.includes("$"), `nothing a PowerShell it is pasted into would expand: ${cmd}`);
@@ -95,11 +95,11 @@ test("windows one-time: each tunnel downloads to a file of its own and runs that
 // A failed download stops there: an old file left in the folder is not run (the control: run without the download,
 // and the file does run).
 test("windows one-time: a failed download never runs the file an earlier one left", { skip: PWSH ? false : "set PWSH to run" }, () => {
-    const inner = oneTimeCommand("powershell", "http://127.0.0.1:9/nothing-here", 7).match(/-Command "(.*)"$/)?.[1] ?? "";
+    const inner = oneTimeCommand("powershell", "http://127.0.0.1:9/nothing-here", "k7m2q9xd").match(/-Command "(.*)"$/)?.[1] ?? "";
     assert.ok(inner.startsWith("try { Invoke-WebRequest "), inner);
     const run = (command: string) => {
         const home = mkdtempSync(join(tmpdir(), "telepy-one-time-"));
-        writeFileSync(join(home, "telepy-tunnel-7.ps1"), "Set-Content -LiteralPath 'ran' 'yes'\n");
+        writeFileSync(join(home, "telepy-tunnel-k7m2q9xd.ps1"), "Set-Content -LiteralPath 'ran' 'yes'\n");
         let failed = false;
         try {
             execFileSync(PWSH!, ["-NoProfile", "-NonInteractive", "-Command", command], { cwd: home, env: { ...process.env, HOME: home }, stdio: "pipe" });
@@ -110,4 +110,11 @@ test("windows one-time: a failed download never runs the file an earlier one lef
     };
     assert.deepEqual(run(inner), { failed: true, ran: false });
     assert.deepEqual(run(inner.replace(/^try \{[^}]*\} catch \{ throw \}; /, "")), { failed: false, ran: true }, "the control runs the old file");
+});
+
+test("compose one-time: a sh like the others (the server's script writes the files and starts its own project)", () => {
+    const url = "https://telepy.test/tunnels/server/script/one-time/abc";
+    assert.equal(oneTimeCommand("docker-compose", url, "k7m2q9xd"), `curl -fsSL '${url}' | bash`);
+    assert.ok(oneTimeCommand("powershell", url, "x'; rm -rf ~").includes("telepy-tunnel-tunnel.ps1"), "only letters and digits go into a file name");
+    assert.ok(oneTimeCommand("powershell", url, "12").includes("telepy-tunnel-12.ps1"), "a tunnel id when the server sent no install id");
 });

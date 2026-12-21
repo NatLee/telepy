@@ -27,7 +27,7 @@ export const scripts = {
     "scripts.curlAutossh": "Downloads and executes the AutoSSH script. (Requires autossh to be installed).",
     "scripts.curlAutosshService": "Installs a systemd service and starts it. (Prompts for sudo if not root).",
     "scripts.curlDockerRun": "Downloads and executes the Docker run script. (Requires docker to be installed).",
-    "scripts.curlDockerCompose": "Downloads a compose file to telepy-docker-compose.yml and brings services up in the background.",
+    "scripts.curlDockerCompose": "Runs a script that writes the compose file (telepy-docker-compose-<install id>.yml) and the host keys it pins here, then brings it up in the background as a project of its own, so another tunnel's file in the same folder is left alone.",
     "scripts.noUsernameForTunnel": "No username available for this tunnel. Please create a Target Server Username first.",
     "scripts.loadFailed": "Failed to load script",
     "scripts.generateUrlFailed": "Failed to generate one-time URL",

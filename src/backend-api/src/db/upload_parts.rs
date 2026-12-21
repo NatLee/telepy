@@ -80,6 +80,16 @@ pub async fn by_part(db: &Db, tunnel_id: i64, username: &str, part_path: &str) -
         .await
 }
 
+/// 這個上傳代號的那一筆（同一個代號只會有一筆）。/ The entry of this upload id (one per id).
+pub async fn by_upload(db: &Db, tunnel_id: i64, username: &str, upload: &str) -> sqlx::Result<Option<PartRow>> {
+    sqlx::query_as(&format!("SELECT {COLS} FROM {P} WHERE tunnel_id = ? AND username = ? AND upload = ? ORDER BY updated_at DESC LIMIT 1"))
+        .bind(tunnel_id)
+        .bind(username)
+        .bind(upload)
+        .fetch_optional(&db.read)
+        .await
+}
+
 /// 還在寫：記下收到多少、什麼時候。/ Still being written: how much, and when.
 pub async fn touch(db: &Db, id: i64, received: u64, now: &str) -> sqlx::Result<()> {
     sqlx::query(&format!("UPDATE {P} SET received = ?, updated_at = ? WHERE id = ?")).bind(received as i64).bind(now).bind(id).execute(&db.write).await?;
@@ -111,15 +121,14 @@ pub struct LocalFile<'a> {
 
 /// 同一個人、同一個目標、同一個本機檔案（名字 + 大小 + 修改時間）的未完成上傳，新的在前。
 /// Unfinished uploads of the same person, target and local file (name + size + mtime), newest first.
-pub async fn resumable(db: &Db, tunnel_id: i64, username: &str, user_id: i64, target: &str, local: LocalFile<'_>) -> sqlx::Result<Vec<PartRow>> {
+pub async fn resumable(db: &Db, tunnel_id: i64, username: &str, user_id: i64, local: LocalFile<'_>) -> sqlx::Result<Vec<PartRow>> {
     let LocalFile { name: local_name, size: total, modified: local_modified } = local;
     sqlx::query_as(&format!(
-        "SELECT {COLS} FROM {P} WHERE tunnel_id = ? AND username = ? AND user_id = ? AND target = ? AND total = ? AND local_name = ? AND local_modified = ? ORDER BY updated_at DESC"
+        "SELECT {COLS} FROM {P} WHERE tunnel_id = ? AND username = ? AND user_id = ? AND total = ? AND local_name = ? AND local_modified = ? ORDER BY updated_at DESC"
     ))
     .bind(tunnel_id)
     .bind(username)
     .bind(user_id)
-    .bind(target)
     .bind(total as i64)
     .bind(local_name)
     .bind(local_modified)

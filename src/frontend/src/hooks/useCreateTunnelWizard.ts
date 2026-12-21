@@ -392,9 +392,9 @@ export function useCreateTunnelWizard() {
             const body: Record<string, unknown> = { server_id: created.id, ssh_port: Number(sshPort), script_type: method, transport: effectiveTransport };
             if (needsAccount && serviceAccountId !== null) body.username_id = serviceAccountId;
             const res = await apiFetch("/tunnels/server/script/one-time/token", { method: "POST", body: JSON.stringify(body) });
-            const data = await readJson<{ url?: string }>(res);
+            const data = await readJson<{ url?: string; install_id?: string }>(res);
             if (!res.ok || !data?.url) throw new Error(responseError(res, data, t("scripts.generateUrlFailed")));
-            setOneTime((m) => ({ ...m, [key]: { command: oneTimeCommand(method, data.url!, created.id), loading: false } }));
+            setOneTime((m) => ({ ...m, [key]: { command: oneTimeCommand(method, data.url!, data.install_id ?? String(created.id)), loading: false } }));
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
         } catch (err: any) {
             setOneTime((m) => ({ ...m, [key]: { command: "", loading: false, error: err?.message || t("scripts.generateUrlFailed") } }));

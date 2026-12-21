@@ -53,16 +53,28 @@ pub fn parent(path: &str) -> String {
 /// 一樣（`ß` 還是 `ß`，不會變成 `SS`）。/ A name's identity on Windows: trailing dots and spaces dropped (Win32 drops
 /// them), every character upper-cased one to one, like NTFS's upper-case table (`ß` stays `ß`, never `SS`).
 pub fn windows_name_key(name: &str) -> String {
-    name.trim_end_matches(['.', ' '])
-        .chars()
-        .map(|c| {
-            let mut up = c.to_uppercase();
-            match (up.next(), up.next()) {
-                (Some(u), None) => u,
-                _ => c,
-            }
-        })
-        .collect()
+    name.trim_end_matches(['.', ' ']).chars().map(ntfs_upper).collect()
+}
+
+/// NTFS 的大寫（`$UpCase`，一個字對一個字）：Unicode 的單字大寫；大寫會變成兩個字的字（`ß` → `SS`）保持原樣——
+/// 除了帶下標 iota 的希臘字母，NTFS 把它們對到同一個字的標題大寫（`ᾀ` → `ᾈ`，Unicode 的簡單大寫對應）。
+/// NTFS upper case (`$UpCase`, one character for one): Unicode's single-character upper case; one whose upper case is
+/// two characters (`ß` → `SS`) stays as it is — except Greek letters with ypogegrammeni, which NTFS maps to the
+/// title-case form of the same letter (`ᾀ` → `ᾈ`, Unicode's simple upper-case mapping).
+fn ntfs_upper(c: char) -> char {
+    let mut up = c.to_uppercase();
+    match (up.next(), up.next()) {
+        (Some(u), None) => u,
+        _ => {
+            let n = u32::from(c);
+            let step = match n {
+                0x1F80..=0x1F87 | 0x1F90..=0x1F97 | 0x1FA0..=0x1FA7 => 8,
+                0x1FB3 | 0x1FC3 | 0x1FF3 => 9,
+                _ => 0,
+            };
+            n.checked_add(step).and_then(char::from_u32).unwrap_or(c)
+        }
+    }
 }
 
 /// 一個路徑「是哪一個東西」，比較兩個路徑都用它。家目錄是 Windows 的（`/C:/…`）就照 Windows 的規則：`\` 也是分隔，
@@ -111,6 +123,32 @@ pub fn is_within(to: &str, from: &str, home: &str) -> bool {
     to == from || from == "/" || to.starts_with(&format!("{from}/"))
 }
 
+/// 兩個寫法是不是同一個檔案（帳本裡的未完成上傳用）：Windows 的家目錄照 [`path_key`]；其他照字比——Unix 上
+/// `link/../a` 跟著連結走，跟 `a` 不一定是同一個，`..` 不能只在字面上解開。
+/// Whether two spellings are the same entry (for the ledger of unfinished uploads): with a Windows home by [`path_key`];
+/// elsewhere letter for letter — on Unix `link/../a` follows the link and need not be `a`, so `..` can't be resolved by
+/// the letters alone.
+pub fn same_entry(a: &str, b: &str, home: &str) -> bool {
+    if super::is_windows_home(home) {
+        path_key(a, home) == path_key(b, home)
+    } else {
+        a == b
+    }
+}
+
+/// 這個檔案在不在這個資料夾裡（同樣的規則）。Windows 上比的是完整路徑的上一層，所以沒寫磁碟機的 `/Foo.iso`
+/// 在家目錄那顆磁碟的根（`/C:`）裡。/ Whether this file is in this folder (the same rule). On Windows the full
+/// path's parent is compared, so `/Foo.iso` without a drive is in the root of the home's drive (`/C:`).
+pub fn in_folder(file: &str, dir: &str, home: &str) -> bool {
+    if super::is_windows_home(home) {
+        let key = path_key(file, home);
+        let up = key.rsplit_once('/').map(|(up, _)| if up.is_empty() { "/" } else { up }).unwrap_or("/");
+        up == path_key(dir, home)
+    } else {
+        parent(file).trim_end_matches('/') == dir.trim_end_matches('/')
+    }
+}
+
 /// 同一個東西、只是名字的寫法不同（Windows 上的 `Foo` → `foo`）：改的是寫法，不是搬進自己。
 /// The same entry, only its name written differently (`Foo` → `foo` on Windows): a change of spelling, not a move into
 /// itself.
@@ -119,12 +157,10 @@ pub fn only_case_differs(a: &str, b: &str, home: &str) -> bool {
     let (a, b) = (a.trim_end_matches('/'), b.trim_end_matches('/'));
     let name = |p: &str| p.rsplit('/').next().unwrap_or("").to_string();
     let named = |p: &str| !matches!(name(p).as_str(), "" | "." | "..") && !windows_name_key(&name(p)).is_empty();
-    super::is_windows_home(home)
-        && named(a)
-        && named(b)
-        && path_key(&parent(a), home) == path_key(&parent(b), home)
-        && name(a) != name(b)
-        && windows_name_key(&name(a)) == windows_name_key(&name(b))
+    // 整個路徑是同一個東西（`/Foo` 跟 `/C:/foo`：沒寫磁碟機 = 家目錄那一顆），只有最後一段寫法不同。
+    // The whole path names the same entry (`/Foo` and `/C:/foo`: no drive = the home's), only the last part is spelt
+    // differently.
+    super::is_windows_home(home) && named(a) && named(b) && name(a) != name(b) && path_key(a, home) == path_key(b, home)
 }
 
 /// 八進位權限字串 → 數值（`644` / `0755` / `4755`；≤ 0o7777）。/ Parse an octal mode.
@@ -523,6 +559,46 @@ pub fn cp_command(from: &str, to: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ntfs_upper_case_of_greek_with_ypogegrammeni_and_of_ss() {
+        for (a, b, same) in [("ᾀ", "ᾈ", true), ("ᾳ", "ᾼ", true), ("ῃ", "ῌ", true), ("ῳ", "ῼ", true), ("ᾧ", "ᾯ", true), ("ß", "SS", false), ("ß", "ẞ", false), ("ᾀ", "ἈΙ", false)] {
+            assert_eq!(windows_name_key(a) == windows_name_key(b), same, "{a} {b}");
+        }
+    }
+
+    #[test]
+    fn unfinished_uploads_match_the_same_entry_by_the_homes_rules() {
+        let (win, unix) = ("/C:/Users/ann", "/home/ann");
+        for (a, b, home, want) in [
+            ("/C:/Docs/a.iso", "/c:/docs/A.ISO", win, true),
+            ("/Foo.iso", "/C:/foo.iso", win, true),
+            ("/C:/Docs/a.iso", "/C:/Docs/b.iso", win, false),
+            ("/home/ann/a.iso", "/home/ann/a.iso", unix, true),
+            ("/home/ann/link/../a.iso", "/home/ann/a.iso", unix, false),
+            ("/home/ann/A.iso", "/home/ann/a.iso", unix, false),
+        ] {
+            assert_eq!(same_entry(a, b, home), want, "{a} {b}");
+        }
+        for (file, dir, home, want) in [
+            ("/C:/Docs/a.iso", "/c:/docs", win, true),
+            ("/Foo.iso", "/C:/", win, true),
+            ("/Foo.iso", "/C:", win, true),
+            ("/C:/Docs/sub/a.iso", "/C:/Docs", win, false),
+            ("/home/ann/a.iso", "/home/ann/", unix, true),
+            ("/home/ann/x/a.iso", "/home/ann", unix, false),
+        ] {
+            assert_eq!(in_folder(file, dir, home), want, "{file} {dir}");
+        }
+    }
+
+    #[test]
+    fn a_case_rename_at_the_root_without_a_drive() {
+        let home = "/C:/Users/ann";
+        for (a, b, want) in [("/Foo", "/C:/foo", true), ("/C:/Foo", "/foo", true), ("/Foo", "/D:/foo", false), ("/Foo", "/Foo", false), ("/C:/Docs/a", "/c:/docs/A", true)] {
+            assert_eq!(only_case_differs(a, b, home), want, "{a} {b}");
+        }
+    }
 
     #[test]
     fn names_and_paths() {

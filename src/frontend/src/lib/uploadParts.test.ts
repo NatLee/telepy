@@ -68,6 +68,8 @@ test("clashes on Windows ignore case and name what is on the device", () => {
     assert.deepEqual(uploadClashes(["b.txt"], spaced, true).files, ["b.txt"], "names on the device are not trimmed");
     const german = [{ name: "Strasse.txt", dir: false }, { name: "Straße.txt", dir: false }];
     assert.deepEqual(uploadClashes(["strasse.txt"], german, true).files, ["Strasse.txt"], "ß is not SS");
+    const greek = [{ name: "ᾈ.txt", dir: false }];
+    assert.deepEqual(uploadClashes(["ᾀ.txt"], greek, true).files, ["ᾈ.txt"], "NTFS upper-cases ᾀ to ᾈ");
 });
 
 test("empty folders are created parents first", () => {
