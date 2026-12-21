@@ -164,8 +164,19 @@ pub fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+/// PowerShell 的單引號字串：' 以及 PowerShell 也當成單引號的 ‘ ’ ‚ ‛ 都重複一次。/ A PowerShell single-quoted string: '
+/// and the typographic quotes PowerShell takes as single quotes too (‘ ’ ‚ ‛) are each doubled.
 pub fn ps_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
+    let mut out = String::with_capacity(s.len().saturating_add(2));
+    out.push('\'');
+    for c in s.chars() {
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            out.push(c);
+        }
+        out.push(c);
+    }
+    out.push('\'');
+    out
 }
 
 /// 隧道金鑰的 base64 部分（比對裝置上的 `telepy_tunnel_*.pub`）。/ The base64 part of the tunnel key.
@@ -889,6 +900,24 @@ mod tests {
             gateway_host_keys: &keys, ws: None, install_id: "i2345678",
         }).unwrap().0;
         std::fs::write(home.join("telepy-tunnel.ps1"), &wizard).unwrap();
+        // 精靈指定了金鑰、路徑裡有空白和 '（codex 審查的例子）。/ The wizard naming a key whose path has a space and a '.
+        let quoted_dir = home.join("Lab Keys/O'Brien");
+        std::fs::create_dir_all(&quoted_dir).unwrap();
+        std::fs::write(quoted_dir.join("id_ed25519"), "private\n").unwrap();
+        std::fs::write(quoted_dir.join("id_ed25519.pub"), format!("ssh-ed25519 {blob} me@box\n")).unwrap();
+        let quoted_key = quoted_dir.join("id_ed25519").display().to_string();
+        let named = crate::scripts::render_script("powershell", &crate::scripts::ScriptContext {
+            host_friendly_name: "win-lab", server_domain: "127.0.0.1", ssh_host: "127.0.0.1", reverse_port: 1024, ssh_port: 22,
+            reverse_server_ssh_port: "24981", username: "tpdev", key_path: Some(&quoted_key), telepy_public_key: None,
+            gateway_host_keys: &keys, ws: None, install_id: "i2345678",
+        }).unwrap().0;
+        std::fs::write(home.join("telepy-tunnel-7.ps1"), &named).unwrap();
+        let from_env = crate::scripts::render_script("powershell", &crate::scripts::ScriptContext {
+            host_friendly_name: "win-lab", server_domain: "127.0.0.1", ssh_host: "127.0.0.1", reverse_port: 1024, ssh_port: 22,
+            reverse_server_ssh_port: "24981", username: "tpdev", key_path: Some("$env:USERPROFILE/Lab Keys/O'Brien/id_ed25519"), telepy_public_key: None,
+            gateway_host_keys: &keys, ws: None, install_id: "i2345678",
+        }).unwrap().0;
+        std::fs::write(home.join("telepy-tunnel-8.ps1"), &from_env).unwrap();
         std::fs::write(home.join("backup.cmd"), "ssh -L 1024:localhost:5432 db\n").unwrap();
         let key = home.join(".ssh/id_ed25519");
         std::fs::write(home.join("scp-notes.ps1"), format!("scp -i {} notes.txt db:\n", key.display())).unwrap();
@@ -923,15 +952,21 @@ T 'pinned to another server' $false (Test-UsesKeyOrDefault ('-o UserKnownHostsFi
 T 'an older unpinned Telepy ssh' $true (Test-UsesKeyOrDefault '-o StrictHostKeyChecking=no -p 24981 -NR 0:localhost:22 telepy@127.0.0.1' $true)
 T 'a file name with -i is no key option' $false ([regex]::IsMatch('-o UserKnownHostsFile=C:\x\telepy-i2345678.known_hosts', $KeyRe))
 T 'the wizard script' $true (Test-Port (Join-Path $HOME 'telepy-tunnel.ps1'))
+T 'the wizard script naming a key with a space and a quote' $true (Test-Port (Join-Path $HOME 'telepy-tunnel-7.ps1'))
+T 'the wizard script naming a key from $env:USERPROFILE' $true (Test-Port (Join-Path $HOME 'telepy-tunnel-8.ps1'))
+T 'the key in the wizard script''s list' $true ((Get-KeyPath ([regex]::Match("`$sshArgs = @('-i', 'C:\O''Brien\id') + `$keepAlive", $KeyRe))) -eq "C:\O'Brien\id")
+T 'a bare key path with a quote in it' $true ((Get-KeyPath ([regex]::Match("ssh -i C:\O'Brien\id -R 0:x", $KeyRe))) -eq "C:\O'Brien\id")
+T 'the quote closing an argument is not the path' $true ((Get-KeyPath ([regex]::Match("Start-Process ssh '-R 0:x -i ~/.ssh/k'", $KeyRe))) -eq '~/.ssh/k')
+T 'the ssh the wizard script starts, its key quoted' $true (Test-UsesKey ('"C:\Windows\System32\OpenSSH\ssh.exe" -i "{quoted_key}" -o ServerAliveInterval=15 -p 24981 -NR *:0:localhost:22 telepy@127.0.0.1'))
 T 'an old script with the number on -R' $true (Test-Port (Join-Path $HOME 'old.ps1'))
 T 'a -L script with the same number' $false (Test-Port (Join-Path $HOME 'backup.cmd'))
 T 'a script using the key without -R' $false (Test-Port (Join-Path $HOME 'scp-notes.ps1'))
-"#, other = home.join(".ssh/other.known_hosts").display(), kh = kh.display(), spaced = home.join("John Smith/telepy-x.known_hosts").display());
+"#, other = home.join(".ssh/other.known_hosts").display(), kh = kh.display(), spaced = home.join("John Smith/telepy-x.known_hosts").display(), quoted_key = quoted_key.replace('\'', "''"));
         let file = home.join("t.ps1");
         std::fs::write(&file, format!("{head}\n{cases}")).unwrap();
-        let out = std::process::Command::new(&pwsh).args(["-NoProfile", "-File"]).arg(&file).env("HOME", &home).output().unwrap();
+        let out = std::process::Command::new(&pwsh).args(["-NoProfile", "-File"]).arg(&file).env("HOME", &home).env("USERPROFILE", &home).output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout).to_string();
-        assert_eq!(text.lines().filter(|l| l.starts_with("ok ")).count(), 19, "{text}{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(text.lines().filter(|l| l.starts_with("ok ")).count(), 25, "{text}{}", String::from_utf8_lossy(&out.stderr));
         let _ = std::fs::remove_dir_all(&home);
     }
 

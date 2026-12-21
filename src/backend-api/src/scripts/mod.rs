@@ -206,25 +206,68 @@ pub fn keepalive_probe_sh(opts: &str, proxy: &str, host: &str, port: &str) -> St
 pub const KEEPALIVE_PROBE_PS: &str = r#"# Keepalive, decided by a handshake with Telepy (the same rule as the one-command join): SSH keepalives, unless a
 # handshake with them fails while one without them completes (an ssh whose timers misfire): then TCP keepalive instead.
 # No key is offered here; nothing logs in.
-$keepAlive = "-o ServerAliveInterval=15 -o ServerAliveCountMax=3"
-function Test-TelepyHandshake([string]$extra) {
-    $probe = "ssh -o BatchMode=yes -o PubkeyAuthentication=no -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no $extra $hostKeyOptions -p $reverseServerSSHPort $sshUserHost exit 2>&1"
-    $job = Start-Job -ScriptBlock { param($c) Invoke-Expression $c | Out-String } -ArgumentList $probe
+$keepAlive = @('-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3')
+function Test-TelepyHandshake([string[]]$extra) {
+    $probe = @('-o', 'BatchMode=yes', '-o', 'PubkeyAuthentication=no', '-o', 'PasswordAuthentication=no', '-o', 'KbdInteractiveAuthentication=no') + $extra + $hostKeyOptions + @('-p', $reverseServerSSHPort, $sshUserHost, 'exit')
+    $job = Start-Job -ScriptBlock { param([string[]]$a) & ssh @a 2>&1 | Out-String } -ArgumentList (,$probe)
     $answer = if (Wait-Job $job -Timeout 30) { Receive-Job $job | Out-String } else { "timed out" }
     Remove-Job $job -Force
     return $answer
 }
 try {
-    $firstTry = Test-TelepyHandshake "-o ConnectTimeout=15 -o ServerAliveInterval=15"
+    $firstTry = Test-TelepyHandshake @('-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=15')
     if ($firstTry -notmatch 'Permission denied|refused|resolve|No route|nreachable|Host key verification failed|IDENTIFICATION') {
-        if ((Test-TelepyHandshake "-o ServerAliveInterval=0") -match 'Permission denied') {
-            $keepAlive = "-o ServerAliveInterval=0 -o ServerAliveCountMax=3 -o TCPKeepAlive=yes"
+        if ((Test-TelepyHandshake @('-o', 'ServerAliveInterval=0')) -match 'Permission denied') {
+            $keepAlive = @('-o', 'ServerAliveInterval=0', '-o', 'ServerAliveCountMax=3', '-o', 'TCPKeepAlive=yes')
             echo "[!] Compat mode: a handshake with SSH keepalives failed but one without them completed, so this tunnel uses TCP keepalive (a dead link is noticed later)."
         }
     }
 } catch {
     echo "[!] Could not test the keepalive ($_); using SSH keepalives."
 }"#;
+
+/// 精靈 PowerShell 腳本的 `-i`：路徑照原樣（單引號字串，空白、' 和 $ 都不會被重新解讀），只有環境變數（`$env:NAME`、
+/// `${env:NAME}`、`%NAME%`）在裝置上展開，跟以前的腳本一樣（`$env:USERPROFILE\.ssh\work_key`）。
+/// The wizard PowerShell script's `-i`: the path as written (a single-quoted string: spaces, ' and $ are never read
+/// again), except environment variables (`$env:NAME`, `${env:NAME}`, `%NAME%`), expanded on the device as the earlier
+/// scripts did (`$env:USERPROFILE\.ssh\work_key`).
+pub fn ps_key_option(path: &str) -> String {
+    let path = env_to_percent(path);
+    let quoted = crate::tunnel_service::ps_quote(&path);
+    if path.contains('%') {
+        format!("'-i', [Environment]::ExpandEnvironmentVariables({quoted})")
+    } else {
+        format!("'-i', {quoted}")
+    }
+}
+
+/// `$env:NAME` / `${env:NAME}` → `%NAME%`；其他字照原樣。/ `$env:NAME` / `${env:NAME}` → `%NAME%`; the rest as it is.
+fn env_to_percent(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some((before, after)) = rest.split_once('$') {
+        out.push_str(before);
+        // to_ascii_lowercase 不改長度，位置對得上。/ to_ascii_lowercase keeps the length, so offsets line up.
+        let lower = after.to_ascii_lowercase();
+        let braced = lower.starts_with("{env:");
+        let body = if braced { after.get(5..) } else if lower.starts_with("env:") { after.get(4..) } else { None };
+        let name_len = body.and_then(|b| if braced { b.find('}') } else { Some(b.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(b.len())) });
+        match (body, name_len) {
+            (Some(b), Some(n)) if n > 0 => {
+                out.push('%');
+                out.push_str(b.get(..n).unwrap_or_default());
+                out.push('%');
+                rest = b.get(n.saturating_add(usize::from(braced))..).unwrap_or_default();
+            }
+            _ => {
+                out.push('$');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
 
 /// known_hosts 裡的別名（與一鍵加入相同）。/ The known_hosts alias (the same one the join script uses).
 pub fn gateway_alias(server_domain: &str, reverse_server_ssh_port: &str) -> String {
@@ -388,17 +431,21 @@ pub fn render_script(tunnel_type: &str, ctx: &ScriptContext) -> Result<(String, 
         "powershell" if ctx.ws.is_some_and(|w| w.tcp.is_none()) => Err("The web-port carrier is only available for the ssh, autossh and systemd scripts.".into()),
         "docker-run" | "docker-compose" if ctx.ws.is_some_and(|w| w.tcp.is_none()) => Err("The web-port carrier is only available for the ssh, autossh and systemd scripts.".into()),
         "powershell" => {
-            m.insert("key_option", ctx.key_path.map(|k| format!("-i '{k}' ")).unwrap_or_default());
-            // 模板裡已經有 $knownHosts / $hostKeyOptions 的預設（不驗證）；有金鑰就寫檔並改成釘住。
-            // The template defaults $knownHosts / $hostKeyOptions to no checking; with keys, write the file and pin.
+            m.insert("key_option", ctx.key_path.map(ps_key_option).unwrap_or_default());
+            // 模板裡已經有 $knownHosts / $hostKeyOptions 的預設（不驗證）；有金鑰就寫檔並改成釘住。ssh 看到的是 ~ 開頭的
+            // 路徑（ssh 自己展開）：家目錄有空白（C:\Users\John Smith）時 ssh 不會把它拆成兩個檔。
+            // The template defaults $knownHosts / $hostKeyOptions to no checking; with keys, write the file and pin. ssh
+            // is given the path from ~ (ssh expands it): a home folder with a space (C:\Users\John Smith) is never split
+            // into two files by ssh.
             m.insert(
                 "known_hosts_setup",
                 if pinned {
                     format!(
                         "New-Item -ItemType Directory -Force \"$env:USERPROFILE\\.ssh\" | Out-Null\n\
                          [IO.File]::WriteAllText($knownHosts, @'\n{}'@ + \"`n\")\n\
-                         $hostKeyOptions = \"-o StrictHostKeyChecking=yes -o UserKnownHostsFile=`\"$knownHosts`\" -o HostKeyAlias={alias}\"",
-                        known_hosts_lines(&alias, ctx.gateway_host_keys)
+                         $hostKeyOptions = @('-o', 'StrictHostKeyChecking=yes', '-o', 'UserKnownHostsFile=~/.ssh/{file}', '-o', 'HostKeyAlias={alias}')",
+                        known_hosts_lines(&alias, ctx.gateway_host_keys),
+                        file = m.get("known_hosts_file").map_or("", String::as_str)
                     )
                 } else {
                     String::new()
@@ -745,7 +792,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
             stub_ssh(&dir, with_alive, denied);
             let script = dir.join("t.ps1");
-            std::fs::write(&script, format!("$hostKeyOptions = \"-o StrictHostKeyChecking=yes\"\n$reverseServerSSHPort = \"24242\"\n$sshUserHost = \"telepy@t\"\n{KEEPALIVE_PROBE_PS}\nWrite-Output \"KA=$keepAlive\"\n")).unwrap();
+            std::fs::write(&script, format!("$hostKeyOptions = @('-o', 'StrictHostKeyChecking=yes')\n$reverseServerSSHPort = \"24242\"\n$sshUserHost = \"telepy@t\"\n{KEEPALIVE_PROBE_PS}\nWrite-Output \"KA=$keepAlive\"\n")).unwrap();
             let out = std::process::Command::new(&pwsh)
                 .args(["-NoProfile", "-File"])
                 .arg(&script)
@@ -756,6 +803,22 @@ mod tests {
             let text = String::from_utf8_lossy(&out.stdout).to_string();
             assert!(text.contains(&format!("KA={want}")), "{name}: {text}{}", String::from_utf8_lossy(&out.stderr));
             let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn the_powershell_key_path_is_kept_except_environment_variables() {
+        for (path, want) in [
+            (r"C:\Lab Keys\O'Brien\id_ed25519", r"'-i', 'C:\Lab Keys\O''Brien\id_ed25519'"),
+            ("~/.ssh/id_rsa", "'-i', '~/.ssh/id_rsa'"),
+            (r"C:\keys\$weird\k", r"'-i', 'C:\keys\$weird\k'"),
+            (r"$env:USERPROFILE\.ssh\work_key", r"'-i', [Environment]::ExpandEnvironmentVariables('%USERPROFILE%\.ssh\work_key')"),
+            (r"${Env:HOMEDRIVE}\k$env:x_1.key", r"'-i', [Environment]::ExpandEnvironmentVariables('%HOMEDRIVE%\k%x_1%.key')"),
+            (r"%USERPROFILE%\.ssh\k", r"'-i', [Environment]::ExpandEnvironmentVariables('%USERPROFILE%\.ssh\k')"),
+            (r"C:\k$env:", r"'-i', 'C:\k$env:'"),
+            (r"C:\k${env:", r"'-i', 'C:\k${env:'"),
+        ] {
+            assert_eq!(ps_key_option(path), want, "{path}");
         }
     }
 
@@ -793,7 +856,8 @@ mod tests {
         assert!(s.contains("-i ~/.ssh/id_rsa"));
         let (s, lang) = render_script("powershell", &ctx2).unwrap();
         assert_eq!(lang, "powershell");
-        assert!(s.contains("$sshOptions = \"-i '~/.ssh/id_rsa' $keepAlive $hostKeyOptions\"") && s.contains("function Test-TelepyHandshake"), "{s}");
+        assert!(s.contains("$sshArgs = @('-i', '~/.ssh/id_rsa') + $keepAlive + $hostKeyOptions + @('-p', $reverseServerSSHPort, '-NR', $sshRemoteForward, $sshUserHost)") && s.contains("& ssh @sshArgs") && s.contains("function Test-TelepyHandshake"), "{s}");
+        assert!(!s.contains("Invoke-Expression"), "nothing parses the command a second time: {s}");
         assert!(s.contains("$Host.UI.RawUI.ReadKey"), "unknown $identifiers must survive");
         assert!(render_script("nope", &ctx).is_err());
     }
@@ -885,8 +949,8 @@ mod tests {
         let (s, _) = render_script("powershell", &ctx).unwrap();
         assert!(s.contains("$knownHosts = \"$env:USERPROFILE\\.ssh\\telepy-k7m2q9xd.known_hosts\""), "{s}");
         assert!(s.contains("[IO.File]::WriteAllText($knownHosts, @'\ntelepy-telepy.test-24242 ssh-ed25519 AAAAgateway\ntelepy-telepy.test-24242 ssh-rsa AAAArsa\n'@"), "{s}");
-        assert!(s.contains("$hostKeyOptions = \"-o StrictHostKeyChecking=yes -o UserKnownHostsFile=`\"$knownHosts`\" -o HostKeyAlias=telepy-telepy.test-24242\""), "{s}");
-        assert!(s.contains("$keepAlive $hostKeyOptions\"") && s.contains("$keepAlive = \"-o ServerAliveInterval=15 -o ServerAliveCountMax=3\""), "{s}");
+        assert!(s.contains("$hostKeyOptions = @('-o', 'StrictHostKeyChecking=yes', '-o', 'UserKnownHostsFile=~/.ssh/telepy-k7m2q9xd.known_hosts', '-o', 'HostKeyAlias=telepy-telepy.test-24242')"), "{s}");
+        assert!(s.contains("$keepAlive + $hostKeyOptions") && s.contains("$keepAlive = @('-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3')"), "{s}");
         // 容器版依主機名稱（非 22 port → [host]:port），掛到 /known_hosts。/ Container: keyed by host, mounted at /known_hosts.
         let (s, _) = render_script("docker-run", &ctx).unwrap();
         assert!(s.contains("[telepy.test]:24242 ssh-ed25519 AAAAgateway\n[telepy.test]:24242 ssh-rsa AAAArsa\nTELEPY_HOST_KEYS"), "{s}");
@@ -906,7 +970,7 @@ mod tests {
             assert!(s.contains("StrictHostKeyChecking=no") && s.contains("UserKnownHostsFile=/dev/null") && !s.contains("telepy_known_hosts"), "{kind}: {s}");
         }
         let (s, _) = render_script("powershell", &bare).unwrap();
-        assert!(s.contains("$hostKeyOptions = \"-o StrictHostKeyChecking=no\"") && !s.contains("WriteAllText($knownHosts"), "{s}");
+        assert!(s.contains("$hostKeyOptions = @('-o', 'StrictHostKeyChecking=no')") && !s.contains("WriteAllText($knownHosts"), "{s}");
         for kind in ["docker-run", "docker-compose"] {
             let (s, _) = render_script(kind, &bare).unwrap();
             assert!(!s.contains("known_hosts") && !s.contains("${"), "{kind}: {s}");

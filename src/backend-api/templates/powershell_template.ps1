@@ -16,11 +16,11 @@ $reverseServerSSHPort = "${reverse_server_ssh_port}"
 
 # Telepy's SSH host key: when Telepy knows it, the tunnel only ever talks to the real server (no prompt, no impostor).
 $knownHosts = "$env:USERPROFILE\.ssh\${known_hosts_file}"
-$hostKeyOptions = "-o StrictHostKeyChecking=no"
+$hostKeyOptions = @('-o', 'StrictHostKeyChecking=no')
 ${known_hosts_setup}
 ${keepalive_setup}
-$sshOptions = "${key_option}$keepAlive $hostKeyOptions"
-$sshCommand = "ssh $sshOptions -p $reverseServerSSHPort -NR $sshRemoteForward $sshUserHost"
+# ssh's arguments as a list: a key path with spaces, ' or $ reaches ssh as written (nothing parses it a second time).
+$sshArgs = @(${key_option}) + $keepAlive + $hostKeyOptions + @('-p', $reverseServerSSHPort, '-NR', $sshRemoteForward, $sshUserHost)
 
 # Add-Type for PowerManagement to prevent sleep
 Add-Type -TypeDefinition @"
@@ -61,7 +61,7 @@ try {
     while ($true) {
         Write-TimestampedMessage "Starting SSH Reverse Tunnel."
         try {
-            Invoke-Expression $sshCommand
+            & ssh @sshArgs
         } catch {
             Write-TimestampedMessage "Error executing SSH command: $_"
         }

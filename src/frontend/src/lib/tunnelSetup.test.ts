@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { authorizeKeysCommand, bareKey, checkPublicKey } from "./tunnelSetup.ts";
+import { authorizeKeysCommand, bareKey, checkPublicKey, oneTimeCommand } from "./tunnelSetup.ts";
 
 const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHAgjb8hhCbQ4/2TIVTp6pRlUi97oIezKoHrwtI5hIDU";
 
@@ -80,4 +80,34 @@ test("windows: a file in mixed encodings is refused and left as it was", { skip:
         assert.throws(() => runWith(mixed, (f) => (path = f)));
         assert.deepEqual(readFileSync(path), mixed, "the file is untouched");
     }
+});
+
+test("windows one-time: each tunnel downloads to a file of its own and runs that file", () => {
+    const url = "https://telepy.test/tunnels/server/script/one-time/abc";
+    for (const id of [7, 12]) {
+        const cmd = oneTimeCommand("powershell", url, id);
+        assert.ok(cmd.includes(`-OutFile 'telepy-tunnel-${id}.ps1' -ErrorAction Stop } catch { throw }; & '.\\telepy-tunnel-${id}.ps1'`), cmd);
+        assert.ok(!cmd.includes("$"), `nothing a PowerShell it is pasted into would expand: ${cmd}`);
+    }
+});
+
+// 下載失敗就停：同一個資料夾裡上次留下的舊檔不會被執行（對照組：不下載直接跑，那個檔確實會跑）。
+// A failed download stops there: an old file left in the folder is not run (the control: run without the download,
+// and the file does run).
+test("windows one-time: a failed download never runs the file an earlier one left", { skip: PWSH ? false : "set PWSH to run" }, () => {
+    const inner = oneTimeCommand("powershell", "http://127.0.0.1:9/nothing-here", 7).match(/-Command "(.*)"$/)?.[1] ?? "";
+    assert.ok(inner.startsWith("try { Invoke-WebRequest "), inner);
+    const run = (command: string) => {
+        const home = mkdtempSync(join(tmpdir(), "telepy-one-time-"));
+        writeFileSync(join(home, "telepy-tunnel-7.ps1"), "Set-Content -LiteralPath 'ran' 'yes'\n");
+        let failed = false;
+        try {
+            execFileSync(PWSH!, ["-NoProfile", "-NonInteractive", "-Command", command], { cwd: home, env: { ...process.env, HOME: home }, stdio: "pipe" });
+        } catch {
+            failed = true;
+        }
+        return { failed, ran: readdirSync(home).includes("ran") };
+    };
+    assert.deepEqual(run(inner), { failed: true, ran: false });
+    assert.deepEqual(run(inner.replace(/^try \{[^}]*\} catch \{ throw \}; /, "")), { failed: false, ran: true }, "the control runs the old file");
 });

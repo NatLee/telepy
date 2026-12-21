@@ -3,6 +3,7 @@ import { apiFetch } from "@/lib/api";
 import { useToast } from "@/components/ui/Toast";
 import { useI18n } from "@/lib/i18n";
 import { configPath } from "@/lib/configPath";
+import { oneTimeCommand, type ConnectMethod } from "@/lib/tunnelSetup";
 
 interface TunnelUsername {
     id: number;
@@ -180,20 +181,7 @@ export function useServerScriptModal(tunnelId: number | null, defaultSshPort: nu
             if (res.ok) {
                 const data = await res.json();
 
-                let cmd = "";
-                if (activeTab === "docker-compose") {
-                    // compose 只認 compose.yaml / docker-compose.yml，自訂檔名要 -f。/ Custom file name needs -f.
-                    cmd = `curl -fsSL '${data.url}' -o telepy-docker-compose.yml && docker compose -f telepy-docker-compose.yml up -d`;
-                } else if (activeTab === "powershell") {
-                    // Bypass 只影響這個 powershell 行程，否則預設的 Restricted 政策會擋下載下來的腳本。
-                    // Process-scoped Bypass; the default Restricted policy would refuse the downloaded script.
-                    cmd = `powershell -ExecutionPolicy Bypass -Command "Invoke-WebRequest -UseBasicParsing '${data.url}' -OutFile 'telepy-tunnel.ps1'; & '.\\telepy-tunnel.ps1'"`;
-                } else {
-                    // ssh / autossh / autossh-service / docker-run 都是 bash 腳本。/ All the others are bash scripts.
-                    cmd = `curl -fsSL '${data.url}' | bash`;
-                }
-
-                setCurlCommand(cmd);
+                setCurlCommand(oneTimeCommand(activeTab as ConnectMethod, data.url, tunnelId));
             } else {
                 const errData = await res.json().catch(() => null);
                 showError(errData?.error || t("scripts.generateUrlFailed"));

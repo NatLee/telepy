@@ -31,9 +31,17 @@ $FileRRe = '(^|\s)-[A-Za-z]*R(\s|[0-9:''"*\[$])|RemoteForward'
 $EnvRe = 'SSH_TUNNEL_PORT[=:][" ]*' + $TunnelPort + '([^0-9]|$)'
 $ScriptRe = '[A-Za-z]:\\[^"*?<>|]*?\.(ps1|bat|cmd|vbs)'
 # A named key: -i only as an option of its own (a file name like telepy-i2345678.known_hosts is not one).
-# The path quoted (it may hold spaces: C:\My Keys\telepy) or bare.
-$KeyRe = '(?:(?<![^\s''"])-i ?|IdentityFile[ =]|KEY_FILE=)(?:"([^"]+)"|''([^'']+)''|([^ ''"]+))'
-function Get-KeyPath($Match) { foreach ($g in 1, 2, 3) { if ($Match.Groups[$g].Success) { return $Match.Groups[$g].Value } }; return '' }
+# The wizard's script lists ssh's arguments ('-i', 'C:\O''Brien\id', or with %VARIABLES% expanded on the device:
+# '-i', [Environment]::ExpandEnvironmentVariables('%USERPROFILE%\k')); elsewhere the path is quoted (it may hold
+# spaces: C:\My Keys\telepy) or bare, where a ' inside it (C:\O'Brien\id) is part of it but one closing a quoted
+# argument ('-i ~/.ssh/k') is not.
+$KeyRe = '''-i'',\s*(?:\[Environment\]::ExpandEnvironmentVariables\()?''((?:[^'']|'''')+)''|(?:(?<![^\s''"])-i ?|IdentityFile[ =]|KEY_FILE=)(?:"([^"]+)"|''([^'']+)''|([^ ''"](?:[^ ''"]|''(?=[^\s''"]))*))'
+function Get-KeyPath($Match) {
+    # A PowerShell single-quoted string doubles its quotes (PowerShell takes the typographic U+2018-U+201B for ' too).
+    if ($Match.Groups[1].Success) { return $Match.Groups[1].Value -replace '([''\u2018\u2019\u201A\u201B])\1', '$1' }
+    foreach ($g in 2, 3, 4) { if ($Match.Groups[$g].Success) { return $Match.Groups[$g].Value } }
+    return ''
+}
 
 # Expand ~ and %USERPROFILE%-style prefixes.
 function Expand-KeyPath([string]$Path) {
@@ -243,10 +251,12 @@ foreach ($p in $Procs) {
     # The template loop restarts ssh after 5 s: stop it first — but only a PowerShell that runs a script of this
     # tunnel, never a window someone typed the ssh into.
     $loop = @([regex]::Matches([string]$parent.CommandLine, $ScriptRe) | ForEach-Object { $_.Value } | Where-Object { Test-Port $_ })
-    # The wizard's one-time command runs '.\telepy-tunnel.ps1' from the folder it was pasted in: the home folder for a
-    # new window or an SSH login, else one of the folders the clean-up looks in below.
-    if ($parent.Mine -and [string]$parent.CommandLine -match 'telepy-tunnel\.ps1') {
-        foreach ($dir in $NearDirs) { $f = Join-Path $dir 'telepy-tunnel.ps1'; if (Test-Port $f) { $loop += $f } }
+    # The wizard's one-time command runs '.\telepy-tunnel-<tunnel id>.ps1' ('.\telepy-tunnel.ps1' before) from the
+    # folder it was pasted in: the home folder for a new window or an SSH login, else one of the folders the clean-up
+    # looks in below.
+    if ($parent.Mine -and [string]$parent.CommandLine -match 'telepy-tunnel(-[0-9]+)?\.ps1') {
+        $name = $Matches[0]
+        foreach ($dir in $NearDirs) { $f = Join-Path $dir $name; if (Test-Port $f) { $loop += $f } }
     }
     if ($loop.Count -eq 0) {
         Out-Telepy 'kept' 'process' ('{0} (the PowerShell around it runs no script of this tunnel)' -f $parent.ProcessId)
