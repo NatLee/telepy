@@ -317,6 +317,9 @@ pub fn compose_one_time(yaml: &str, names: &crate::device_install::names::Names,
          run=$(mktemp)\n\
          cat > \"$run\" <<'TELEPY_SWAP'\n\
          rm -f \"$0\"\n\
+         # $1 = the output file, $2 = the shell that waits for it: when that shell is gone (cut off with the tunnel),\n\
+         # nobody reads the output, so it goes with this script.\n\
+         trap 'kill -0 \"$2\" 2>/dev/null || rm -f \"$1\"' EXIT\n\
          moved=''\n\
          back() {{ for g in $moved; do if [ -f \"$g.old\" ]; then mv -f \"$g.old\" \"$g\"; else rm -f \"$g\"; fi; done; for g in {mine}; do rm -f \"$g.new\"; done; }}\n\
          for f in {mine}; do\n\
@@ -337,7 +340,7 @@ pub fn compose_one_time(yaml: &str, names: &crate::device_install::names::Names,
          fi\n\
          TELEPY_SWAP\n\
          out=$(mktemp)\n\
-         nohup sh \"$run\" </dev/null >\"$out\" 2>&1 || true\n\
+         nohup sh \"$run\" \"$out\" \"$$\" </dev/null >\"$out\" 2>&1 || true\n\
          started=0\n\
          if grep -qx TELEPY-STARTED \"$out\"; then started=1; fi\n\
          grep -vx TELEPY-STARTED \"$out\" || true\n\
@@ -977,8 +980,11 @@ mod tests {
                 std::fs::write(&kh, "old keys\n").unwrap();
             }
             let _ = std::fs::remove_file(&calls);
+            let tmp = dir.join("tmp");
+            let _ = std::fs::remove_dir_all(&tmp);
+            std::fs::create_dir_all(&tmp).unwrap();
             let mut cmd = std::process::Command::new("sh");
-            cmd.arg("-c").arg(&script).current_dir(&dir).env("PATH", &path);
+            cmd.arg("-c").arg(&script).current_dir(&dir).env("PATH", &path).env("TMPDIR", &tmp);
             if refuse {
                 cmd.env("REFUSE", "1");
             }
@@ -987,6 +993,7 @@ mod tests {
             }
             let out = cmd.output().unwrap();
             let log = std::fs::read_to_string(&calls).unwrap_or_default();
+            assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0, "nothing left in the temp folder: {log}");
             if refuse {
                 assert!(!out.status.success(), "{log}");
                 assert_eq!(std::fs::read_to_string(&yml).unwrap(), "old file\n", "{log}");
@@ -1007,6 +1014,42 @@ mod tests {
                 let (rm, up) = (log.find("rm -f telepy-k7m2q9xd"), log.find("compose -p telepy-k7m2q9xd -f telepy-docker-compose-k7m2q9xd.yml up -d"));
                 assert!(rm.is_some() && up.is_some() && rm < up, "another project's container goes first: {log}");
             }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 等著讀輸出的 shell 不在了（跟著通道斷了）：swap 腳本結束時自己刪掉輸出檔。/ The shell waiting for the output is
+    /// gone (cut off with the tunnel): the swap script removes the output file itself when it ends.
+    #[test]
+    fn a_swap_whose_shell_is_gone_removes_its_output() {
+        use std::os::unix::fs::PermissionsExt;
+        let ctx = ScriptContext {
+            host_friendly_name: "box", server_domain: "telepy.test", ssh_host: "telepy.test", reverse_port: 1024, ssh_port: 22,
+            reverse_server_ssh_port: "24242", username: "root", key_path: None, telepy_public_key: None,
+            gateway_host_keys: &[], ws: None, install_id: "k7m2q9xd",
+        };
+        let script = render_script("docker-compose-once", &ctx).unwrap().0;
+        let swap = script.split("<<'TELEPY_SWAP'\n").nth(1).and_then(|s| s.split("\nTELEPY_SWAP\n").next()).unwrap().to_string();
+        let dir = std::env::temp_dir().join(format!("telepy-swap-gone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::write(dir.join("bin/docker"), "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(dir.join("bin/docker"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(dir.join("telepy-docker-compose-k7m2q9xd.yml.new"), "new\n").unwrap();
+        let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap_or_default());
+        // (the waiting shell is alive, the output stays for it to read)
+        for (alive, stays) in [(true, true), (false, false)] {
+            let (run, out) = (dir.join("swap.sh"), dir.join("out"));
+            std::fs::write(&run, &swap).unwrap();
+            std::fs::write(&out, "").unwrap();
+            let _ = std::fs::write(dir.join("telepy-docker-compose-k7m2q9xd.yml.new"), "new\n");
+            // A pid that is gone: a child that has already been waited for.
+            let gone = { let mut c = std::process::Command::new("true").spawn().unwrap(); let id = c.id(); c.wait().unwrap(); id };
+            let waiter = if alive { std::process::id() } else { gone };
+            let status = std::process::Command::new("sh").arg(&run).arg(&out).arg(waiter.to_string()).current_dir(&dir).env("PATH", &path).status().unwrap();
+            assert!(status.success());
+            assert_eq!(out.exists(), stays, "alive: {alive}");
+            assert!(!run.exists(), "the swap script removes itself");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

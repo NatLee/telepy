@@ -553,11 +553,12 @@ function DesktopPageInner() {
                                             <XCircle size={14} /> {t("desktop.screen.forgetArea")}
                                         </DropdownMenuItem>
                                     )}
-                                    {choices.length === 0 && screens.state !== "loading" && (
+                                    {choices.length === 0 && screens.state !== "loading" && screens.state !== "changed" && (
                                         <p className="px-2 py-1.5 text-xs text-muted-foreground">{isDeviceDesktop ? t("desktop.screen.single") : t("desktop.screen.lanNote")}</p>
                                     )}
                                     {screens.state === "loading" && <p className="px-2 py-1.5 text-xs text-muted-foreground">{t("desktop.screen.detecting")}</p>}
                                     {screens.state === "failed" && <p className="px-2 py-1.5 text-xs text-destructive">{t("desktop.screen.failed")}</p>}
+                                    {screens.state === "changed" && <p className="px-2 py-1.5 text-xs text-destructive">{t("desktop.screen.changed")}</p>}
                                     {isDeviceDesktop && (
                                         <>
                                             <DropdownMenuSeparator />

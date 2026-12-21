@@ -147,40 +147,47 @@ pub const LINUX_COMMAND: &str = "for d in \"${DISPLAY:-:0}\" :0 :1; do out=$(DIS
 pub const DARWIN_COMMAND: &str = "system_profiler SPDisplaysDataType -json 2>/dev/null";
 
 /// 偵測流程：`uname -s` → Darwin / 其他 POSIX → 各自的清單指令；`uname` 不存在 → 試 PowerShell。
-/// `run` 在裝置上跑一個指令，回 (exit code, stdout)。失敗一律當作「問不到」，不報錯。
-/// Detection over an injectable exec: never an error, just an empty list when nothing answers.
-pub async fn detect_with<F, Fut>(run: F) -> Screens
+/// `run` 在裝置上跑一個指令，回 (exit code, stdout)。失敗當作「問不到」（空清單）；只有 `Superseded`（通道換了）是錯誤。
+/// Detection over an injectable exec: a failure counts as no answer (an empty list); only `Superseded` (the tunnel
+/// changed) is an error.
+pub async fn detect_with<F, Fut>(run: F) -> anyhow::Result<Screens>
 where
     F: Fn(String, Duration) -> Fut,
     Fut: Future<Output = anyhow::Result<(Option<u32>, String)>>,
 {
-    if let Ok((Some(0), out)) = run("uname -s".into(), DETECT_TIMEOUT).await {
+    // 通道在這段時間換了 port 或裝置（`Superseded`）：到此為止，不再改問 PowerShell、也不回一份空清單（#764）。其他錯誤照舊當
+    // 「這一步沒答案」。/ The tunnel's port or device changed meanwhile (`Superseded`): stop here, neither asking
+    // PowerShell instead nor answering an empty list (#764). Other errors still count as "no answer from this step".
+    let ask = |cmd: String, timeout: Duration| {
+        let asked = run(cmd, timeout);
+        async move {
+            match asked.await {
+                Err(e) if crate::ports::superseded(&e) => Err(e),
+                other => Ok(other.ok()),
+            }
+        }
+    };
+    if let Some((Some(0), out)) = ask("uname -s".into(), DETECT_TIMEOUT).await? {
         let os = out.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
         // Git / MSYS2 / Cygwin 的 uname = Windows：跳過 POSIX 的清單指令，直接問 PowerShell。
         // Git / MSYS2 / Cygwin's uname = Windows: skip the POSIX listing, ask PowerShell.
         let os = if crate::util::uname_says_windows(os) { "" } else { os };
         if os == "Darwin" {
-            let screens = match run(DARWIN_COMMAND.into(), LIST_TIMEOUT).await {
-                Ok((_, json)) => parse_system_profiler(&json),
-                Err(_) => Vec::new(),
-            };
-            return Screens { os: "darwin", source: (!screens.is_empty()).then_some("system_profiler"), screens };
+            let screens = ask(DARWIN_COMMAND.into(), LIST_TIMEOUT).await?.map(|(_, json)| parse_system_profiler(&json)).unwrap_or_default();
+            return Ok(Screens { os: "darwin", source: (!screens.is_empty()).then_some("system_profiler"), screens });
         }
         if !os.is_empty() && !os.contains(' ') {
-            let screens = match run(LINUX_COMMAND.into(), LIST_TIMEOUT).await {
-                Ok((_, out)) => parse_xrandr(&out),
-                Err(_) => Vec::new(),
-            };
-            return Screens { os: "linux", source: (!screens.is_empty()).then_some("xrandr"), screens };
+            let screens = ask(LINUX_COMMAND.into(), LIST_TIMEOUT).await?.map(|(_, out)| parse_xrandr(&out)).unwrap_or_default();
+            return Ok(Screens { os: "linux", source: (!screens.is_empty()).then_some("xrandr"), screens });
         }
     }
-    match run(powershell_command(WINDOWS_SCRIPT), LIST_TIMEOUT).await {
-        Ok((_, out)) if out.contains("TELEPY|") => {
+    Ok(match ask(powershell_command(WINDOWS_SCRIPT), LIST_TIMEOUT).await? {
+        Some((_, out)) if out.contains("TELEPY|") => {
             let screens = parse_powershell(&out);
             Screens { os: "windows", source: (!screens.is_empty()).then_some("powershell"), screens }
         }
         _ => Screens { os: "unknown", source: None, screens: Vec::new() },
-    }
+    })
 }
 
 #[cfg(test)]
@@ -248,34 +255,49 @@ mod tests {
     #[tokio::test]
     async fn detect_picks_the_tool_by_os() {
         let (run, calls) = fake(vec![("uname -s", Some(0), "Linux\n"), ("for d in", Some(0), "Monitors: 1\n 0: +*HDMI-1 1920/500x1080/300+0+0  HDMI-1\n")]);
-        let s = detect_with(run).await;
+        let s = detect_with(run).await.unwrap();
         assert_eq!((s.os, s.source, s.screens.len()), ("linux", Some("xrandr"), 1));
         assert_eq!(calls.lock().unwrap().len(), 2);
 
         let (run, _) = fake(vec![("uname -s", Some(0), "Darwin\n"), ("system_profiler", Some(0), r#"{"SPDisplaysDataType":[{"spdisplays_ndrvs":[{"_name":"LCD","_spdisplays_resolution":"1440 x 900 @ 60Hz"}]}]}"#)]);
-        let s = detect_with(run).await;
+        let s = detect_with(run).await.unwrap();
         assert_eq!((s.os, s.source), ("darwin", Some("system_profiler")));
         assert_eq!(s.screens[0].width, 1440);
 
         // 沒有 uname（Windows）→ PowerShell。/ No uname: PowerShell.
         let (run, calls) = fake(vec![("powershell", Some(0), "TELEPY|\\\\.\\DISPLAY1|0|0|1024|768|True\n")]);
-        let s = detect_with(run).await;
+        let s = detect_with(run).await.unwrap();
         assert_eq!((s.os, s.source, s.screens.len()), ("windows", Some("powershell"), 1));
         assert!(calls.lock().unwrap()[1].starts_with("powershell -NoProfile"));
 
         // Git 的 uname（MSYS_NT-…）也是 Windows。/ Git's uname (MSYS_NT-…) is Windows too.
         let (run, _) = fake(vec![("uname -s", Some(0), "MSYS_NT-10.0-26100\n"), ("powershell", Some(0), "TELEPY|\\\\.\\DISPLAY1|0|0|1024|768|True\n")]);
-        let s = detect_with(run).await;
+        let s = detect_with(run).await.unwrap();
         assert_eq!((s.os, s.source, s.screens.len()), ("windows", Some("powershell"), 1));
 
         // 什麼都沒有。/ Nothing answers.
         let (run, _) = fake(vec![]);
-        let s = detect_with(run).await;
+        let s = detect_with(run).await.unwrap();
         assert_eq!((s.os, s.source, s.screens.len()), ("unknown", None, 0));
 
         // Linux 但 xrandr 失敗：os 知道、清單空。/ Linux without a usable xrandr.
         let (run, _) = fake(vec![("uname -s", Some(0), "Linux\n")]);
-        let s = detect_with(run).await;
+        let s = detect_with(run).await.unwrap();
         assert_eq!((s.os, s.source, s.screens.len()), ("linux", None, 0));
+    }
+
+    /// 通道換了（`Superseded`）：到此為止，不改問 PowerShell、不回空清單（#764）。/ The tunnel changed: stop, no PowerShell,
+    /// no empty list (#764).
+    #[tokio::test]
+    async fn a_changed_tunnel_stops_the_detection() {
+        let calls = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let seen = calls.clone();
+        let run = move |cmd: String, _t: Duration| {
+            seen.lock().unwrap().push(cmd);
+            async { Err::<(Option<u32>, String), _>(crate::ports::Superseded::error()) }
+        };
+        let e = detect_with(run).await.err().expect("superseded");
+        assert!(crate::ports::superseded(&e));
+        assert_eq!(calls.lock().unwrap().len(), 1, "nothing asked after the first answer");
     }
 }

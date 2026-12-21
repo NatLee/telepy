@@ -497,7 +497,8 @@ async fn a_handover_only_accepts_the_new_installs_connection() {
     let old = gw.forward_conn(port).expect("the device is connected");
     assert_eq!(gw.install_of(old), None, "a service installed before carries no id");
     let new_id = "k7m2q9xd";
-    gw.arm_handover(port, Duration::from_secs(60), new_id);
+    let ho = telepy_server::gateway::HandoverKey { dev: dev.at(), install: new_id.to_string() };
+    assert!(gw.arm_handover(&ho, Duration::from_secs(60)).is_some());
     // 被拒的那幾種：ssh 因為 ExitOnForwardFailure（或登入失敗）自己結束，備援一直是空的。
     // The refused ones: ssh exits (ExitOnForwardFailure, or a failed login) and no standby ever appears.
     for user in ["telepy", "telepy-zzzzzzzz", "telepy-BAD_ID", "telepy-", "telepyk7m2q9xd", "telepy+k7m2q9xd"] {
@@ -517,7 +518,7 @@ async fn a_handover_only_accepts_the_new_installs_connection() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     assert_eq!(gw.install_of(standby).as_deref(), Some(new_id));
-    assert!(gw.promote(port).await);
+    assert!(gw.promote(&ho).await);
     assert_eq!(gw.forward_conn(port), Some(standby));
     // 交接關了之後，帶著代號的連線也跟平常一樣：port 有人在用就被拒。/ With no handover open a tagged login is refused like any other.
     let mut late = tunnel_ssh(&lab, &dev, &format!("telepy-{new_id}"));
@@ -572,6 +573,7 @@ async fn a_handover_can_go_back_until_it_is_confirmed_and_then_the_port_is_locke
     let port = dev.reverse_port;
     let old = gw.forward_conn(port).expect("the device is connected");
     let new_id = "k7m2q9xd";
+    let ho = telepy_server::gateway::HandoverKey { dev: dev.at(), install: new_id.to_string() };
     let tagged = format!("telepy-{new_id}");
     let refused = |user: &'static str| {
         let (lab, dev) = (&lab, &dev);
@@ -583,14 +585,14 @@ async fn a_handover_can_go_back_until_it_is_confirmed_and_then_the_port_is_locke
     };
 
     // 1. 接手後、確認前斷線：回到舊連線。/ Dropped after the takeover, before the confirmation: back to the old connection.
-    gw.arm_handover(port, Duration::from_secs(60), new_id);
+    assert!(gw.arm_handover(&ho, Duration::from_secs(60)).is_some());
     let mut first = tunnel_ssh(&lab, &dev, &tagged);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     while gw.standby_conn(port).is_none() {
         assert!(tokio::time::Instant::now() < deadline, "no standby");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(gw.promote(port).await);
+    assert!(gw.promote(&ho).await);
     let taken = gw.forward_conn(port);
     assert!(taken.is_some() && taken != Some(old));
     refused("telepy").await;
@@ -600,18 +602,18 @@ async fn a_handover_can_go_back_until_it_is_confirmed_and_then_the_port_is_locke
     assert_eq!(lab.backend_exec(&dev, "pi", "echo back").await.unwrap().trim(), "back");
     // 舊的一段、新服務接手的一段、退回舊連線的一段。/ The old period, the new service's takeover, the return to the old one.
     history_follows_the_forward(&lab, dev.tunnel_id, 3).await;
-    gw.disarm_handover(port);
+    gw.disarm_handover(&ho);
 
     // 2. 確認之後斷線：不回頭，port 鎖著。/ Dropped after the confirmation: no return, and the port is locked.
-    gw.arm_handover(port, Duration::from_secs(60), new_id);
+    assert!(gw.arm_handover(&ho, Duration::from_secs(60)).is_some());
     let mut second = tunnel_ssh(&lab, &dev, &tagged);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     while gw.standby_conn(port).is_none() {
         assert!(tokio::time::Instant::now() < deadline, "no standby");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(gw.promote(port).await);
-    assert_eq!(gw.confirm_handover(port, new_id, old), telepy_server::gateway::Handover::Confirmed);
+    assert!(gw.promote(&ho).await);
+    assert_eq!(gw.confirm_handover(&ho, old), telepy_server::gateway::Handover::Confirmed);
     second.kill().await.unwrap();
     wait_forward(&gw, port, "released", |c| c.is_none()).await;
     assert!(gw.conn_alive(old), "the old connection is still there, and it is not given the forward back");
@@ -623,7 +625,7 @@ async fn a_handover_can_go_back_until_it_is_confirmed_and_then_the_port_is_locke
     let third = wait_forward(&gw, port, "the new service reconnects", |c| c.is_some()).await;
     assert_eq!(third.and_then(|c| gw.install_of(c)).as_deref(), Some(new_id));
     // 3. 更換結束：鎖放開，跟平常一樣。/ The replacement is over: the lock is released and all is as usual.
-    gw.disarm_handover(port);
+    gw.disarm_handover(&ho);
     drop(_third);
     wait_forward(&gw, port, "released again", |c| c.is_none()).await;
     let mut plain_ssh = tunnel_ssh(&lab, &dev, "telepy");
@@ -633,34 +635,34 @@ async fn a_handover_can_go_back_until_it_is_confirmed_and_then_the_port_is_locke
     // 4. 交接開著時舊連線先斷了，新服務直接拿到空的 port：一樣鎖住（沒有備援那一步，也沒有退路）。
     // The old connection drops while a handover is open and the new service finds the port free: locked all the same
     // (no standby step, and no way back).
-    gw.arm_handover(port, Duration::from_secs(60), new_id);
+    assert!(gw.arm_handover(&ho, Duration::from_secs(60)).is_some());
     plain_ssh.kill().await.unwrap();
     wait_forward(&gw, port, "the old one is gone", |c| c.is_none()).await;
     let mut direct = tunnel_ssh(&lab, &dev, &tagged);
     let got = wait_forward(&gw, port, "the new service takes the free port", |c| c.is_some()).await;
-    assert_eq!(gw.confirm_handover(port, new_id, old), telepy_server::gateway::Handover::Confirmed);
+    assert_eq!(gw.confirm_handover(&ho, old), telepy_server::gateway::Handover::Confirmed);
     assert_eq!(got.and_then(|c| gw.install_of(c)).as_deref(), Some(new_id));
     direct.kill().await.unwrap();
     wait_forward(&gw, port, "released once more", |c| c.is_none()).await;
     refused("telepy").await;
-    assert_eq!(gw.confirm_handover(port, new_id, old), telepy_server::gateway::Handover::Neither);
-    gw.disarm_handover(port);
+    assert_eq!(gw.confirm_handover(&ho, old), telepy_server::gateway::Handover::Neither);
+    gw.disarm_handover(&ho);
 
     // 5. 確認了、但舊服務其實沒被停掉（清理沒成）：更換結束時退路還回去，之後新連線斷了，通道回到舊連線上。
     // Confirmed, but the older service was not stopped after all (the cleanup failed): the way back is put back when
     // the replacement ends, and when the new connection drops later the tunnel returns to the older one.
     let _base = tunnel_ssh(&lab, &dev, "telepy");
     let base = wait_forward(&gw, port, "a plain service again", |c| c.is_some()).await.unwrap();
-    gw.arm_handover(port, Duration::from_secs(60), new_id);
+    assert!(gw.arm_handover(&ho, Duration::from_secs(60)).is_some());
     let mut fresh = tunnel_ssh(&lab, &dev, &tagged);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     while gw.standby_conn(port).is_none() {
         assert!(tokio::time::Instant::now() < deadline, "no standby");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(gw.promote(port).await);
-    assert_eq!(gw.confirm_handover(port, new_id, base), telepy_server::gateway::Handover::Confirmed);
-    gw.end_handover(port, false);
+    assert!(gw.promote(&ho).await);
+    assert_eq!(gw.confirm_handover(&ho, base), telepy_server::gateway::Handover::Confirmed);
+    gw.end_handover(&ho, false);
     fresh.kill().await.unwrap();
     assert_eq!(wait_forward(&gw, port, "back on the service that was never stopped", |c| c == Some(base)).await, Some(base));
     assert_eq!(lab.backend_exec(&dev, "pi", "echo still").await.unwrap().trim(), "still");
@@ -672,14 +674,14 @@ async fn a_handover_can_go_back_until_it_is_confirmed_and_then_the_port_is_locke
     // 6. 交接取消時還連著的備援會被掛斷（不然它的 client 以為自己帶著通道，永遠不重連）。
     // A standby still connected when its handover is cancelled is hung up (else its client believes it carries the
     // tunnel and never reconnects).
-    gw.arm_handover(port, Duration::from_secs(60), new_id);
+    assert!(gw.arm_handover(&ho, Duration::from_secs(60)).is_some());
     let mut waiting = tunnel_ssh(&lab, &dev, &tagged);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     while gw.standby_conn(port).is_none() {
         assert!(tokio::time::Instant::now() < deadline, "no standby");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    gw.disarm_handover(port);
+    gw.disarm_handover(&ho);
     let status = tokio::time::timeout(Duration::from_secs(20), waiting.wait()).await.expect("the dropped standby is disconnected").unwrap();
     assert!(!status.success());
     assert_eq!(gw.forward_conn(port), Some(base), "the service that carries the tunnel is untouched");
@@ -1344,4 +1346,61 @@ async fn carrier_now(lab: &Lab, id: i64, token: &str) -> Value {
     let r = lab.app.post(&format!("/api/reverse/server/{id}/device-install/carrier"), Some(token), serde_json::json!({})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     r.json["carrier"].clone()
+}
+
+/// 交接只動自己的（#764）：同一個 port 上開著 B 的交接時，拿著別的通道（port 之前的主人）或別的安裝的交接去撤銷、結束、
+/// 確認、接手，都碰不到 B 的等待、備援與鎖；B 自己的照常。/ A handover touches only its own (#764): while B's handover is
+/// open on a port, undoing, ending, confirming or promoting with another tunnel's handover (the port's earlier owner)
+/// or another install's leaves B's open handover, standby and lock alone; B's own work as usual.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_step_of_another_handover_leaves_this_one_alone() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine("box", &[("pi", &[&lab.service])], false).await;
+    let dev = lab.device_requesting(&alice, "box", &boxm, 0).await;
+    let gw = lab.app.state.gateway.clone();
+    let port = dev.reverse_port;
+    let old = gw.forward_conn(port).expect("the device is connected");
+    let new_id = "k7m2q9xd";
+    let ho = telepy_server::gateway::HandoverKey { dev: dev.at(), install: new_id.to_string() };
+    let earlier_owner = telepy_server::gateway::HandoverKey { dev: telepy_server::ports::Device { tunnel_id: dev.tunnel_id + 1000, port: dev.at().port }, install: "a1b2c3d4".into() };
+    let other_install = telepy_server::gateway::HandoverKey { dev: dev.at(), install: "zzzzzzzz".into() };
+    // port 現在的主轉發不是它的：開不了（還沒有別的交接開著，擋下它的是主轉發的核對）。/ The port's forward is not its
+    // own: nothing opens (no other handover is open yet; the forward check is what stops it).
+    assert_eq!(gw.arm_handover(&earlier_owner, Duration::from_secs(60)), None);
+    assert_eq!(gw.arm_handover(&ho, Duration::from_secs(60)), Some(old), "the legitimate arm returns the old connection");
+    let _new = tunnel_ssh(&lab, &dev, &format!("telepy-{new_id}"));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let standby = loop {
+        if let Some(c) = gw.standby_conn(port) {
+            break c;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "the new install's connection never became the standby");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    // 別人的步驟：都沒有作用。/ Someone else's steps: none has any effect.
+    assert!(!gw.promote(&earlier_owner).await, "another tunnel cannot promote this standby");
+    gw.disarm_handover(&earlier_owner);
+    gw.end_handover(&earlier_owner, true);
+    assert_eq!(gw.confirm_handover(&earlier_owner, old), telepy_server::gateway::Handover::Neither);
+    assert_eq!(gw.standby_conn(port), Some(standby), "the standby is still B's");
+    assert_eq!(gw.forward_conn(port), Some(old));
+    // 開著 B 的交接時，別人開不了自己的。/ While B's handover is open, nobody else can open one.
+    assert_eq!(gw.arm_handover(&earlier_owner, Duration::from_secs(60)), None, "the port's forward is not the earlier owner's");
+    assert_eq!(gw.arm_handover(&other_install, Duration::from_secs(60)), None, "another handover is open");
+    // 同一條通道、別的安裝：一樣碰不到等待與鎖。/ The same tunnel, another install: neither the open handover nor the lock.
+    gw.disarm_handover(&other_install);
+    assert!(gw.promote(&ho).await, "B's own promotion works");
+    assert_eq!(gw.forward_conn(port), Some(standby));
+    assert_eq!(gw.confirm_handover(&ho, old), telepy_server::gateway::Handover::Confirmed);
+    gw.disarm_handover(&other_install);
+    gw.end_handover(&earlier_owner, true);
+    // 鎖還在：接手的那條斷了、port 空著，沒帶新代號的照樣進不來。/ The lock is still there: with the promoted connection
+    // gone and the port free, a login without the new id is still refused.
+    drop(_new);
+    wait_forward(&gw, port, "the promoted connection to go", |c| c.is_none()).await;
+    let mut plain = tunnel_ssh(&lab, &dev, "telepy");
+    let status = tokio::time::timeout(Duration::from_secs(20), plain.wait()).await.expect("refused while locked").unwrap();
+    assert!(!status.success(), "the port stays locked to the new install");
+    gw.disarm_handover(&ho);
 }

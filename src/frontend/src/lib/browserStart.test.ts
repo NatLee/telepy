@@ -30,6 +30,7 @@ test("each step's line", () => {
     const [proxy] = browserSteps([ev("proxy", "active", { attempt: 2, attempts: 3 })], "running");
     assert.deepEqual(browserLine(proxy), { key: "browser.step.proxyRetry", vars: { n: 2, total: 3 } });
     assert.equal(browserLine(browserSteps([ev("proxy", "failed", { reason: "offline" })], "failed")[0]).key, "browser.step.proxyOffline");
+    assert.equal(browserLine(browserSteps([ev("proxy", "failed", { reason: "changed" })], "failed")[0]).key, "browser.step.proxyChanged");
     assert.deepEqual(browserLine(browserSteps([ev("proxy", "failed", { reason: "timeout", attempts: 2 })], "failed")[0]), { key: "browser.step.proxyTimeout", vars: { count: 2 } });
     // 請求失敗、沒有事件：失敗標在第一步。/ A failed request with no events marks the first step.
     assert.equal(browserLine(browserSteps([], "failed")[0]).key, "browser.step.stoppedHere");

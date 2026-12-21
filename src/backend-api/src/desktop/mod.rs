@@ -535,10 +535,17 @@ pub async fn still_allowed(db: &Db, session: &Session) -> bool {
 /// 同上，給沒有 `Session` 的呼叫者（網頁內 RustDesk 的 session）。/ The same check for other session kinds.
 pub async fn allowed_for(db: &Db, user_id: i64, tunnel_id: i64, hop_username: &str) -> bool {
     let Ok(Some(tunnel)) = db::tunnels::by_id(db, tunnel_id).await else { return false };
-    if !permissions::check_access(db, user_id, &tunnel, Permission::View).await.unwrap_or(false) {
+    allowed_on(db, user_id, &tunnel, hop_username).await
+}
+
+/// 同 [`allowed_for`]，對著呼叫的人已經讀到的那一列：權限檢查與接著的連線用的是同一份（#764）。/ As [`allowed_for`],
+/// against the row the caller already read: the permission check and the connection that follows use one snapshot
+/// (#764).
+pub async fn allowed_on(db: &Db, user_id: i64, tunnel: &db::tunnels::Tunnel, hop_username: &str) -> bool {
+    if !permissions::check_access(db, user_id, tunnel, Permission::View).await.unwrap_or(false) {
         return false;
     }
-    permissions::allowed_usernames(db, user_id, &tunnel).await.map(|list| list.iter().any(|u| u.username == hop_username)).unwrap_or(false)
+    permissions::allowed_usernames(db, user_id, tunnel).await.map(|list| list.iter().any(|u| u.username == hop_username)).unwrap_or(false)
 }
 
 /// VNC 的編碼偏好（guacd 的 `encodings`）：Tight，再來是 guacd 自己的預設順序。

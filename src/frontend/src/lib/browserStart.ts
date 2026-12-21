@@ -14,7 +14,7 @@ export type BrowserStepId = (typeof BROWSER_STEPS)[number];
 export interface BrowserStepEvent extends StepEvent<BrowserStepId> {
     attempt?: number;
     attempts?: number;
-    /** proxy failed：offline / timeout。 */
+    /** proxy failed：offline / changed（通道換了 port 或裝置）/ timeout。 */
     reason?: string;
 }
 
@@ -42,7 +42,11 @@ export function browserLine(view: StepView<BrowserStepId> & { event?: BrowserSte
     if (view.state === "failed") {
         // 這一步沒有報失敗（請求自己失敗了，例如沒權限、人數上限）：原因在上面的訊息。/ No reported failure: the message above says why.
         if (!e || e.state !== "failed") return { key: "browser.step.stoppedHere" };
-        if (view.id === "proxy") return e?.reason === "offline" ? { key: "browser.step.proxyOffline" } : { key: "browser.step.proxyTimeout", vars: { count: e?.attempts ?? 1 } };
+        if (view.id === "proxy") {
+            if (e?.reason === "offline") return { key: "browser.step.proxyOffline" };
+            if (e?.reason === "changed") return { key: "browser.step.proxyChanged" };
+            return { key: "browser.step.proxyTimeout", vars: { count: e?.attempts ?? 1 } };
+        }
         return { key: `browser.step.${view.id}Failed` as TranslationKey };
     }
     if (view.state === "active" && view.id === "proxy" && (e?.attempt ?? 1) > 1) return { key: "browser.step.proxyRetry", vars: { n: e?.attempt ?? 1, total: e?.attempts ?? 1 } };

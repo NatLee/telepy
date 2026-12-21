@@ -350,8 +350,16 @@ async fn apply_update(state: &AppState, user: &User, headers: &HeaderMap, id: i6
     // 再驗證之前拿：正在刪的時候不必先花掉一個驗證碼。/ Held while the identity changes: none during a delete (the delete
     // cleans the old port, which by then may be someone else's), and no delete starts half way through. Taken before
     // asking for reauthentication, so a delete in progress costs no code.
+    // 裝置上的服務正在換（改名、換連線方式、更新載體、代跑的重新加入）時也不換：那些步驟一路照著這條通道現在的 port 與交接
+    // 做，換到一半 port 給了別人，它們就會對著別人的轉發做事（#764）。拿的是同一把忙碌鎖，所以兩邊互斥，不只是先看一眼。
+    // Nor while the device's service is being changed (a rename, a switch, a carrier update, a rejoin Telepy runs):
+    // those steps follow the tunnel's current port and handover all the way, and a port handed to someone else half way
+    // would have them act on another tunnel's forward (#764). The same busy lock is taken, so the two exclude each other
+    // rather than only looking first.
     let hold = if key_text_changed || port_changed {
-        Some(crate::delete_runs::hold(&t).ok_or_else(|| ApiError::detail(StatusCode::CONFLICT, "This tunnel is being deleted."))?)
+        let deleting = crate::delete_runs::hold(&t).ok_or_else(|| ApiError::detail(StatusCode::CONFLICT, "This tunnel is being deleted."))?;
+        let changing = crate::device_install::try_busy(&t).ok_or_else(|| ApiError::new(StatusCode::CONFLICT, json!({ "error": "The device's service is being changed right now; change the port or device key once that is done.", "code": "busy" })))?;
+        Some((deleting, changing))
     } else {
         None
     };

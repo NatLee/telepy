@@ -411,10 +411,10 @@ pub async fn update_files(state: &AppState, tunnel: &Tunnel, by: &str) -> Result
 }
 
 async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Switch>, update: bool) -> Result<Report, RenameError> {
-    // 正在刪這條通道時也不動它的服務。/ Not while the tunnel is being deleted either.
-    if crate::delete_runs::running(tunnel) {
-        return Err(RenameError::Busy);
-    }
+    // 正在刪這條通道時也不動它的服務：拿著刪除的 hold（不是只看一眼），刪除就不會在做到一半時開始（#764）。
+    // Not while the tunnel is being deleted either: holding the delete's hold (not only looking), so no delete starts
+    // half way (#764).
+    let Some(_deleting) = crate::delete_runs::hold(tunnel) else { return Err(RenameError::Busy) };
     let Some(_guard) = try_busy(tunnel) else { return Err(RenameError::Busy) };
     if !online(state, tunnel) {
         return Err(RenameError::Offline);
@@ -488,6 +488,10 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
     let is_windows = survey.iter().any(|a| a.platform == Some(tunnel_service::Platform::Windows));
     let posix_plan: plan::Plan;
     let win_plan: windows::WinPlan;
+    // 這次交接是誰的：這條通道、這個新裝的安裝。之後每一步（開、接手、確認、撤銷、結束）都拿它，只動自己的（#764）。
+    // Whose handover this is: this tunnel and this new install. Every later step (open, promote, confirm, undo, end)
+    // takes it and touches only its own (#764).
+    let handover = crate::gateway::HandoverKey { dev: crate::ports::Device::of(tunnel), install: id.clone() };
     let (target, conn, old_conn) = if let (true, Some(sw)) = (is_windows, switch.as_ref()) {
         win_plan = match windows::plan_switch(&survey, &current) {
             Ok(w) => w,
@@ -496,7 +500,7 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
                 return Ok(run.fail("survey", &code, format!("the service cannot be replaced automatically: {code}")).await);
             }
         };
-        match install_windows(&mut run, sw, &win_plan, &id, port).await {
+        match install_windows(&mut run, sw, &win_plan, &handover).await {
             Ok((conn, old_conn)) => (Target::Windows { plan: &win_plan, new_id: &id }, conn, old_conn),
             Err((step, code, detail)) => return Ok(run.fail(step, &code, detail).await),
         }
@@ -554,14 +558,13 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
         if let Some(base) = state.config.public_base() {
             settings.push(plan::Setting { key: "SERVER", value: base });
         }
-        let Some(old_conn) = state.gateway.forward_conn(port) else {
+        let Some(old_conn) = state.gateway.arm_handover(&handover, HANDOVER_WINDOW) else {
             return Ok(run.fail("install", "device_offline", "the device went offline".into()).await);
         };
-        state.gateway.arm_handover(port, HANDOVER_WINDOW, &id);
         let conn = match device::connect(state, &p.account, crate::ports::Device::of(tunnel)).await {
             Ok(c) => c,
             Err(e) => {
-                state.gateway.disarm_handover(port);
+                state.gateway.disarm_handover(&handover);
                 return Ok(run.fail("install", "login_failed", format!("{e:#}")).await);
             }
         };
@@ -592,11 +595,11 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
                 ("failed", "proxy") => "proxy_unreadable",
                 _ => "install_failed",
             };
-            undo(&mut run, &conn, &p, &names, port).await;
+            undo(&mut run, &conn, &p, &names, &handover).await;
             return Ok(run.fail("install", code, detail).await);
         }
         if !items.iter().any(|i| i.kind == "done") {
-            undo(&mut run, &conn, &p, &names, port).await;
+            undo(&mut run, &conn, &p, &names, &handover).await;
             return Ok(run.fail("install", "install_failed", "the install script stopped early".into()).await);
         }
         run.step("install", "done", run.report.new_name.clone()).await;
@@ -619,7 +622,7 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
     let auto_promoted = !state.gateway.conn_alive(old_conn) && state.gateway.forward_conn(port).is_some_and(|c| c != old_conn && is_new(c));
     if state.gateway.standby_conn(port).is_none() && !auto_promoted {
         run.report.log = target.log(&conn).await;
-        target.undo(&mut run, &conn, port).await;
+        target.undo(&mut run, &conn, &handover).await;
         return Ok(run.fail("standby", "standby_timeout", "the new service did not connect to Telepy".into()).await);
     }
     run.step("standby", "done", None).await;
@@ -629,7 +632,7 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
         match device::connect_standby(state, target.account(), crate::ports::Device::of(tunnel)).await {
             Ok(c) => drop(c),
             Err(e) => {
-                target.undo(&mut run, &conn, port).await;
+                target.undo(&mut run, &conn, &handover).await;
                 return Ok(run.fail("check", "check_failed", format!("{e:#}")).await);
             }
         }
@@ -637,8 +640,8 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
     run.step("check", "done", None).await;
 
     // 5. 備援接手。/ Promote the standby.
-    if !auto_promoted && !state.gateway.promote(port).await {
-        target.undo(&mut run, &conn, port).await;
+    if !auto_promoted && !state.gateway.promote(&handover).await {
+        target.undo(&mut run, &conn, &handover).await;
         return Ok(run.fail("switch", "switch_failed", "the new connection went away before it could take over".into()).await);
     }
     // 拆舊的之前確認：現在帶著這條通道的就是新裝的服務。gateway 留著退路：新的若剛接手就斷了，forward 已經回到舊連線上
@@ -650,14 +653,14 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
     // 這裡只看、不放掉退路：真正放掉是在停掉舊服務的前一刻（`tunnel_service::finish_relabel`），中間新連線斷了都還回得去。
     // A look only; the way back is given up at the last moment before the older service is stopped
     // (`tunnel_service::finish_relabel`), so a drop of the new connection anywhere before that still has somewhere to go.
-    match state.gateway.handover_state(port, &id, old_conn) {
+    match state.gateway.handover_state(&handover, old_conn) {
         crate::gateway::Handover::Confirmed => {}
         crate::gateway::Handover::Reverted => {
-            target.undo(&mut run, &conn, port).await;
+            target.undo(&mut run, &conn, &handover).await;
             return Ok(run.fail("switch", "switch_failed", "the new service dropped right after taking over; the older one carries the tunnel again".into()).await);
         }
         crate::gateway::Handover::Neither => {
-            state.gateway.disarm_handover(port);
+            state.gateway.disarm_handover(&handover);
             return Ok(run.fail("switch", "switch_failed", "the new service dropped right after taking over and nothing was removed; it reconnects by itself, check the device again in a moment".into()).await);
         }
     }
@@ -680,11 +683,11 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
     // 6. 經新連線移除舊服務（留下金鑰與新服務）。/ Remove the older service over the new connection.
     let ctx = tunnel_service::Context { install_id: Some(id.clone()), old_install: fresh.then(|| current.clone()), ..tunnel_service::Context::load(state, tunnel).await };
     let prepared = tunnel_service::prepare_with(state, tunnel, &accounts, Mode::Relabel, &ctx).await;
-    let removal = tunnel_service::finish_relabel(state, tunnel, prepared, old_conn, &id).await;
+    let removal = tunnel_service::finish_relabel(state, tunnel, prepared, old_conn, &handover).await;
     // 放開 port 的鎖。舊服務沒停掉的話，退路留著（它還連著，新連線斷了還有它）。
     // The port's lock is released. When the older service was not stopped the way back stays (it is still connected,
     // and takes the tunnel again should the new connection drop).
-    state.gateway.end_handover(port, removal.stopped);
+    state.gateway.end_handover(&handover, removal.stopped);
     let removed_ok = removal.stopped && removal.handed_over == Some(true) && !removal.came_back;
     let needs_root: Vec<String> = removal.accounts.iter().flat_map(|a| a.items.iter().filter(|i| i.kind == "needs_root").map(|i| i.detail.clone())).collect();
     run.step("remove", if removed_ok && needs_root.is_empty() { "done" } else { "failed" }, (!needs_root.is_empty()).then(|| needs_root.join("\n"))).await;
@@ -733,10 +736,10 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
 /// init script that would fight it on boot) go over the current connection in relabel mode — the key and everything
 /// named after the install id stay, so the connection never drops.
 pub async fn tidy(state: &AppState, tunnel: &Tunnel, by: &str) -> Result<Report, RenameError> {
-    // 正在刪這條通道時也不動它的服務。/ Not while the tunnel is being deleted either.
-    if crate::delete_runs::running(tunnel) {
-        return Err(RenameError::Busy);
-    }
+    // 正在刪這條通道時也不動它的服務：拿著刪除的 hold（不是只看一眼），刪除就不會在做到一半時開始（#764）。
+    // Not while the tunnel is being deleted either: holding the delete's hold (not only looking), so no delete starts
+    // half way (#764).
+    let Some(_deleting) = crate::delete_runs::hold(tunnel) else { return Err(RenameError::Busy) };
     let Some(_guard) = try_busy(tunnel) else { return Err(RenameError::Busy) };
     if !online(state, tunnel) {
         return Err(RenameError::Offline);
@@ -878,15 +881,15 @@ enum Target<'a> {
 }
 
 impl Target<'_> {
-    async fn undo(&self, run: &mut Run<'_>, conn: &device::DeviceConn, port: u16) {
+    async fn undo(&self, run: &mut Run<'_>, conn: &device::DeviceConn, handover: &crate::gateway::HandoverKey) {
         match self {
-            Target::Posix { p, names } => undo(run, conn, p, names, port).await,
+            Target::Posix { p, names } => undo(run, conn, p, names, handover).await,
             Target::Windows { new_id, .. } => {
                 let items = match tunnel_service::run_powershell(&conn.device, &windows::undo_script(new_id), INSTALL_TIMEOUT, MAX_OUTPUT).await {
                     Ok(r) => tunnel_service::parse_items(&r.stdout.text),
                     Err(e) => vec![Item { kind: "failed".into(), what: "undo".into(), detail: format!("{e:#}") }],
                 };
-                run.state.gateway.disarm_handover(port);
+                run.state.gateway.disarm_handover(handover);
                 run.report.undo = Some(items);
             }
         }
@@ -966,7 +969,8 @@ impl Target<'_> {
 /// The Windows switch's install: log in over the old connection as the account running the tunnel, install and start
 /// the new boot task (`windows::install_script`), and undo it on a failure. Returns (this connection, the old
 /// forward's connection); a failure = (step, code, detail).
-async fn install_windows(run: &mut Run<'_>, sw: &Switch, w: &windows::WinPlan, id: &str, port: u16) -> Result<(device::DeviceConn, u64), (&'static str, String, String)> {
+async fn install_windows(run: &mut Run<'_>, sw: &Switch, w: &windows::WinPlan, handover: &crate::gateway::HandoverKey) -> Result<(device::DeviceConn, u64), (&'static str, String, String)> {
+    let id = handover.install.as_str();
     let (state, tunnel) = (run.state, run.tunnel);
     run.report.account = Some(w.account.clone());
     run.report.new_name = Some(windows::task_name(id));
@@ -997,15 +1001,14 @@ async fn install_windows(run: &mut Run<'_>, sw: &Switch, w: &windows::WinPlan, i
         tunnel_name: tunnel.host_friendly_name.clone(),
         telepy_url: sw.carrier_url.trim_end_matches("/api/join/carrier").to_string(),
     };
-    let Some(old_conn) = state.gateway.forward_conn(port) else {
+    // 交接的窗口要蓋得住安裝（可能先下載 carrier）。/ The handover window covers the install (a carrier download first, maybe).
+    let Some(old_conn) = state.gateway.arm_handover(handover, HANDOVER_WINDOW.saturating_add(WINDOWS_INSTALL_TIMEOUT)) else {
         return Err(("install", "device_offline".into(), "the device went offline".into()));
     };
-    // 交接的窗口要蓋得住安裝（可能先下載 carrier）。/ The handover window covers the install (a carrier download first, maybe).
-    state.gateway.arm_handover(port, HANDOVER_WINDOW.saturating_add(WINDOWS_INSTALL_TIMEOUT), id);
     let conn = match device::connect(state, &w.account, crate::ports::Device::of(tunnel)).await {
         Ok(c) => c,
         Err(e) => {
-            state.gateway.disarm_handover(port);
+            state.gateway.disarm_handover(handover);
             return Err(("install", "login_failed".into(), format!("{e:#}")));
         }
     };
@@ -1028,11 +1031,11 @@ async fn install_windows(run: &mut Run<'_>, sw: &Switch, w: &windows::WinPlan, i
     if let Some(f) = items.iter().find(|i| i.kind == "failed").or(if items.iter().any(|i| i.kind == "done") { None } else { items.last() }) {
         let detail = format!("{} {}", f.what, f.detail);
         let code = if f.kind == "failed" && f.what == "carrier" { "no_carrier" } else { "install_failed" };
-        target.undo(run, &conn, port).await;
+        target.undo(run, &conn, handover).await;
         return Err(("install", code.into(), detail));
     }
     if !items.iter().any(|i| i.kind == "done") {
-        target.undo(run, &conn, port).await;
+        target.undo(run, &conn, handover).await;
         return Err(("install", "install_failed".into(), "the install script stopped early".into()));
     }
     run.step("install", "done", run.report.new_name.clone()).await;
@@ -1040,13 +1043,13 @@ async fn install_windows(run: &mut Run<'_>, sw: &Switch, w: &windows::WinPlan, i
 }
 
 /// 新服務沒成：經舊連線把剛裝的拆掉（舊服務沒動過），關掉交接。/ Undo the new service over the old connection.
-async fn undo(run: &mut Run<'_>, conn: &device::DeviceConn, p: &plan::Plan, names: &Names, port: u16) {
+async fn undo(run: &mut Run<'_>, conn: &device::DeviceConn, p: &plan::Plan, names: &Names, handover: &crate::gateway::HandoverKey) {
     let script = plan::undo_script(p, names);
     let items = match exec::run_script(&conn.device, &script, INSTALL_TIMEOUT, MAX_OUTPUT).await {
         Ok(r) => tunnel_service::parse_items(&r.stdout.text),
         Err(e) => vec![Item { kind: "failed".into(), what: "undo".into(), detail: format!("{e:#}") }],
     };
-    run.state.gateway.disarm_handover(port);
+    run.state.gateway.disarm_handover(handover);
     run.report.undo = Some(items);
 }
 
@@ -1122,9 +1125,9 @@ pub enum CarrierError {
 /// both come here). The result is stored and the managers told; an update or a failed one leaves an event. `by` = who
 /// asked (None = automatic).
 pub async fn carrier_check(state: &AppState, tunnel: &Tunnel, by: Option<&str>) -> Result<CarrierResult, CarrierError> {
-    if crate::delete_runs::running(tunnel) {
-        return Err(CarrierError::Busy);
-    }
+    // 拿著刪除的 hold（不是只看一眼）：刪除不會在做到一半時開始（#764）。/ Holding the delete's hold (not only
+    // looking), so no delete starts half way (#764).
+    let Some(_deleting) = crate::delete_runs::hold(tunnel) else { return Err(CarrierError::Busy) };
     let Some(_guard) = try_busy(tunnel) else { return Err(CarrierError::Busy) };
     if !online(state, tunnel) {
         return Err(CarrierError::Offline);
