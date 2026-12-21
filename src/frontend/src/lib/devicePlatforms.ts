@@ -15,10 +15,18 @@ export type PlatformId = "linux" | "macos" | "raspberrypi" | "openwrt" | "window
 
 /**
  * 一行指令：`service` = 裝成開機服務（systemd / launchd / procd）；`loop` = 背景重連迴圈 + @reboot crontab；
- * `untested` = 照理可以（POSIX sh），沒測過；`no` = 只能逐步。
- * One command: a boot service, a background loop, should work but untested, or step by step only.
+ * `task` = Windows：系統管理員視窗裝成開機啟動的工作排程，一般視窗在登入時啟動；`untested` = 照理可以（POSIX sh），沒測過；
+ * `no` = 只能逐步。
+ * One command: a boot service, a background loop, a Windows task (at boot from an administrator window, else at
+ * sign-in), should work but untested, or step by step only.
  */
-export type JoinSupport = "service" | "loop" | "untested" | "no";
+export type JoinSupport = "service" | "loop" | "task" | "untested" | "no";
+
+/**
+ * 網頁 port 靠什麼：預編的 telepy-carrier，沒有就 python3；只有 telepy-carrier（Windows）；或不行。
+ * What carries the web port: the prebuilt telepy-carrier, else python3; telepy-carrier only (Windows); or nothing.
+ */
+export type WebHelper = "carrier-or-python" | "carrier" | "no";
 
 /** 逐步精靈裡適用的腳本（`wizard.connect.*` 的那六種）。/ The wizard scripts that fit. */
 export type ScriptKind = "service" | "autossh" | "ssh" | "docker" | "compose" | "windows";
@@ -27,8 +35,8 @@ export interface Platform {
     id: PlatformId;
     join: JoinSupport;
     scripts: ScriptKind[];
-    /** 可以走網頁 port（SSH 包在 WebSocket 裡；靠預編的 telepy-carrier，沒有就 python3）。/ Can ride the web port (the prebuilt telepy-carrier, else python3). */
-    web: boolean;
+    /** 能不能走網頁 port（SSH 包在 WebSocket 裡）、靠什麼。/ Whether it can ride the web port (SSH inside a WebSocket), and how. */
+    web: WebHelper;
 }
 
 /**
@@ -37,13 +45,13 @@ export interface Platform {
  * Supported devices, in display order; the one-command details follow templates/join_install.sh.
  */
 export const PLATFORMS: Platform[] = [
-    { id: "linux", join: "service", scripts: ["service", "autossh", "ssh", "docker", "compose"], web: true },
-    { id: "macos", join: "service", scripts: ["autossh", "ssh", "docker", "compose"], web: true },
-    { id: "raspberrypi", join: "service", scripts: ["service", "autossh", "ssh", "docker", "compose"], web: true },
-    { id: "openwrt", join: "service", scripts: [], web: true },
-    { id: "windows", join: "service", scripts: ["windows"], web: false },
-    { id: "docker", join: "no", scripts: ["docker", "compose"], web: false },
-    { id: "unix", join: "untested", scripts: ["ssh", "autossh"], web: true },
+    { id: "linux", join: "service", scripts: ["service", "autossh", "ssh", "docker", "compose"], web: "carrier-or-python" },
+    { id: "macos", join: "service", scripts: ["autossh", "ssh", "docker", "compose"], web: "carrier-or-python" },
+    { id: "raspberrypi", join: "service", scripts: ["service", "autossh", "ssh", "docker", "compose"], web: "carrier-or-python" },
+    { id: "openwrt", join: "service", scripts: [], web: "carrier-or-python" },
+    { id: "windows", join: "task", scripts: ["windows"], web: "carrier" },
+    { id: "docker", join: "no", scripts: ["docker", "compose"], web: "no" },
+    { id: "unix", join: "untested", scripts: ["ssh", "autossh"], web: "carrier-or-python" },
 ];
 
 const has = (s: string | null | undefined, ...words: string[]) => {

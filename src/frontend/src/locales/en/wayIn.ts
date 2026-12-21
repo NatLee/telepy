@@ -51,7 +51,7 @@ export const wayIn = {
     "wayIn.now.never": "Not connected yet.",
     "wayIn.now.differs": "It was set up as {setup}, but it comes in over {via}: something on the device was changed by hand, or an older install still runs. Switching here puts it on the way you pick.",
     "wayIn.block.not_surveyed": "Telepy hasn't looked at what runs this tunnel on the device yet. Check the device while it is online, then it can be switched.",
-    "wayIn.block.windows": "Windows devices can't be switched here; their scripts use the SSH port only.",
+    "wayIn.block.windows": "Windows devices can't be switched here yet.",
     "wayIn.block.no_process": "No ssh running this tunnel was seen on the device, so there is nothing to build the new service from. Check again while it is online.",
     "wayIn.block.unparsed": "The command running the tunnel couldn't be read. Telepy needs a plain ssh -R or its own built-in client.",
     "wayIn.block.needs_root": "It runs as a system service and no login account has root. Add root as a login account, or allow passwordless sudo, then check again. Or, at the device, run the command from \"Rejoin this tunnel on its device\" with sudo.",

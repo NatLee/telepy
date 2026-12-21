@@ -52,7 +52,7 @@ export const wayIn: Record<keyof typeof source, string> = {
     "wayIn.now.never": "まだ接続したことがありません。",
     "wayIn.now.differs": "設定は「{setup}」ですが、実際は {via} で接続しています。デバイス上で手作業で変えたか、古いインストールがまだ動いているのかもしれません。ここで切り替えると、選んだ方法になります。",
     "wayIn.block.not_surveyed": "Telepy はまだデバイス上でこのトンネルを動かしているものを確認していません。デバイスがオンラインのうちに確認すると、切り替えられるようになります。",
-    "wayIn.block.windows": "Windows のデバイスはここでは切り替えられません。スクリプトは SSH ポートだけを使います。",
+    "wayIn.block.windows": "Windows のデバイスはここではまだ切り替えられません。",
     "wayIn.block.no_process": "デバイス上でこのトンネルを動かす ssh が見つからず、新しいサービスの元になるものがありません。オンラインのときにもう一度確認してください。",
     "wayIn.block.unparsed": "トンネルを動かすコマンドを読み取れませんでした。Telepy には通常の ssh -R か内蔵クライアントが必要です。",
     "wayIn.block.needs_root": "システムサービスとして動いていますが、root を使えるログインアカウントがありません。root をログインアカウントに加えるか、パスワードなしの sudo を許可してから再確認してください。または、デバイスの前で「このトンネルをデバイスで追加し直す」のコマンドを sudo で実行してください。",

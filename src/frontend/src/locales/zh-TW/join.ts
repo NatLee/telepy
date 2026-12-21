@@ -95,7 +95,7 @@ export const join: Record<keyof typeof source, string> = {
     "join.osPosix": "Linux · macOS · OpenWrt",
     "join.osWindows": "Windows",
     "join.windowsHint": "在裝置上的 PowerShell 或命令提示字元貼上執行。就像 Linux 的 sudo，由視窗決定層級：用「以系統管理員身分執行」開的視窗，通道開機就啟動（以你的身分執行的工作排程）；一般視窗則在你登入時啟動。管理員帳號的金鑰放在只有提權視窗能改的檔案，所以 Windows 會在改動任何東西之前先請你同意（UAC）。",
-    "join.windowsMissing": "沒有 Windows 的 OpenSSH Server 時，腳本會說明缺什麼、為什麼需要、要執行哪些指令，問過你才安裝（以系統管理員身分，Windows 會請你同意）；沒有人能回答時就停下來。指令後面加上 -Yes 就不再詢問。Windows 裝置目前只走 SSH 的 port。",
+    "join.windowsMissing": "沒有 Windows 的 OpenSSH Server 時，腳本會說明缺什麼、為什麼需要、要執行哪些指令，問過你才安裝（以系統管理員身分，Windows 會請你同意）；沒有人能回答時就停下來。指令後面加上 -Yes 就不再詢問。",
     "join.windowsOlderServer": "這台 Telepy 伺服器還沒有 Windows 的指令，請用「逐步設定」→ Windows。",
     "join.checkTitle": "先測試，不消耗指令",
     "join.checkBody": "--check 會做到註冊之前的每一步，不用 token：說出找到哪個 shell、HTTP 工具、SSH client（OpenSSH、內建的或 Dropbear）與服務管理器，用嚴格握手核對這台機器的 SSH 伺服器與主機金鑰，並確認連得到 Telepy 的 gateway（包括這個版本的 SSH keepalive 是否正常）。",

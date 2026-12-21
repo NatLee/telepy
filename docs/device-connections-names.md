@@ -33,6 +33,8 @@ Each tunnel draws a random 8-character id the first time it needs one, from `[a-
 
 The unit's description says only `Telepy reverse tunnel <id>`.
 
+On Windows the one-command join uses the same id: the launcher is `~\.ssh\telepy-<id>.ps1` (it holds the values itself; there is no `.install` file), started by the scheduled task `\Telepy\telepy-<id>` or the Run value `Telepy tunnel <id>`, and the web-port carrier is `~\.ssh\telepy-<id>-ws.exe`. The gateway's host keys go into one `~\.ssh\telepy_known_hosts` under each server's own `HostKeyAlias`, so a second server's join keeps the first one's lines.
+
 - The id holds no user, domain or tunnel name, so renaming a tunnel doesn't touch the device. Searching for the id on the tunnels page finds the tunnel.
 - It is random rather than a hash: without a record you couldn't get back to the original name anyway, and a hash would change with `SECRET_KEY`.
 - The `telepy-` prefix stays so the device's admin can tell what it is. A service of unknown origin that keeps dialling out over SSH looks a lot like malware, which is not the first impression you want to make on someone else's admin.
@@ -79,7 +81,7 @@ The result is stored and refreshed:
 - in the daily device check, when the device was never surveyed or the last survey is older than 7 days;
 - when you click "Check again" under "On the device" on the tunnel page's Device to Telepy tab.
 
-On Windows the script only removes things; the survey isn't done yet and returns just the platform.
+On Windows the survey lists what runs the tunnel too: services, scheduled tasks, Run values, startup items, the PowerShell loop and its ssh, the carrier, containers and the tunnel's key. A rename, a tidy or a switch isn't planned there (see below). The Windows script doesn't yet recognise another Telepy server's tunnel by its host key, as the one below does: the Windows join uses one key per account, so deleting a tunnel there can also stop one to another server from the same account. Join each Telepy server from its own Windows account.
 
 What the survey copes with:
 
