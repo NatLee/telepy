@@ -14,7 +14,7 @@ export const deviceInstall = {
     "deviceInstall.carrier.toastCurrent": "The device's carrier is up to date.",
     "deviceInstall.carrier.skip.notSurveyed": "Telepy hasn't looked at the device yet.",
     "deviceInstall.carrier.skip.noCarrier": "The device uses the SSH port only, so there is no carrier to update.",
-    "deviceInstall.carrier.skip.windows": "Windows devices have no carrier.",
+    "deviceInstall.carrier.skip.windows": "Checked before Windows devices had a carrier: check again.",
     "deviceInstall.carrier.skip.needsRoot": "It belongs to a service that only root may change, and no login account can use root.",
     "deviceInstall.carrier.skip.unknown": "Its version can't be read (maybe placed by hand), so Telepy leaves it alone.",
     "deviceInstall.carrier.skip.noBuild": "There is no prebuilt carrier for this machine.",

@@ -15,7 +15,7 @@ export const deviceInstall: Record<keyof typeof source, string> = {
     "deviceInstall.carrier.toastCurrent": "デバイスのキャリアは最新です。",
     "deviceInstall.carrier.skip.notSurveyed": "Telepy はまだこのデバイスを調べていません。",
     "deviceInstall.carrier.skip.noCarrier": "このデバイスは SSH ポートだけを使うので、更新するキャリアはありません。",
-    "deviceInstall.carrier.skip.windows": "Windows デバイスにはキャリアがありません。",
+    "deviceInstall.carrier.skip.windows": "Windows デバイスにキャリアがなかった頃の確認結果です。もう一度確認してください。",
     "deviceInstall.carrier.skip.needsRoot": "root だけが変更できるサービスのもので、root を使えるログインアカウントがありません。",
     "deviceInstall.carrier.skip.unknown": "版が読めないため（手で置いたものかもしれません）、Telepy は触れません。",
     "deviceInstall.carrier.skip.noBuild": "このマシン向けのビルド済みキャリアはありません。",

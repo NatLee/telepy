@@ -784,6 +784,11 @@ function Invoke-TelepyJoin {
             Remove-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -Name "Telepy cleanup $installId" -ErrorAction SilentlyContinue
             $viaProxy = @('-o', "ProxyCommand=$(Proxy-Command $carrierExe)")
             Note "carrier: $carrierExe"
+        } elseif (Test-Path -LiteralPath $carrierExe) {
+            # The SSH port only now: an earlier join's carrier goes (renamed if it still runs; the launcher deletes it).
+            $old = [IO.Path]::GetFileNameWithoutExtension($carrierExe) + '.old-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.exe'
+            Rename-Item -LiteralPath $carrierExe -NewName $old -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath (Join-Path $userSsh $old) -Force -ErrorAction SilentlyContinue
         }
         $kind = 'runkey'
         if ($script:Elevated) { $kind = 'task' }
@@ -801,6 +806,7 @@ function Invoke-TelepyJoin {
 # (the key and its line in the authorized keys file stay, like on Linux).
 # telepy-service: $kind
 param([switch]`$Uninstall)
+`$Self = `$PSCommandPath
 `$Ssh = '$($ssh -replace "'", "''")'
 `$SshArgs = '$($sshArgs -replace "'", "''")'
 `$PidFile = '$((Join-Path $userSsh "telepy-$installId.pid") -replace "'", "''")'
@@ -808,7 +814,20 @@ param([switch]`$Uninstall)
 `$Task = '$taskName'
 `$RunName = '$runName'
 `$Carrier = '$($carrierExe -replace "'", "''")'
+`$UsesCarrier = [bool]$(if ($carrier) { 1 } else { 0 })
 $(if ($carrier -and $carrierUa) { "`$env:TELEPY_USER_AGENT = '$carrierUa'" })
+# Old carriers an update or a rejoin renamed while they ran: deleted once free. If the carrier itself is missing (a swap
+# cut short), the newest old copy is put back first instead.
+function Tidy-Carrier {
+    # Being deleted (the launcher's own file is gone), or no carrier in use: never put one back.
+    `$restore = `$UsesCarrier -and (Test-Path -LiteralPath `$Self)
+    `$olds = @(Get-ChildItem -LiteralPath (Split-Path -Parent `$Carrier) -Filter "`$([IO.Path]::GetFileNameWithoutExtension(`$Carrier)).old-*.exe" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
+    if (`$restore -and `$olds.Count -gt 0 -and -not (Test-Path -LiteralPath `$Carrier)) {
+        Rename-Item -LiteralPath `$olds[0].FullName -NewName (Split-Path -Leaf `$Carrier) -ErrorAction SilentlyContinue
+        `$olds = @(`$olds | Select-Object -Skip 1)
+    }
+    `$olds | Remove-Item -Force -ErrorAction SilentlyContinue
+}
 function Read-Pids { try { @(([IO.File]::ReadAllText(`$PidFile)).Trim() -split '\s+') } catch { @() } }
 function Stop-Recorded([string]`$Id, [string]`$Ticks) {
     try { `$p = Get-Process -Id ([int]`$Id) -ErrorAction Stop; if (`$p.StartTime.Ticks -eq [long]`$Ticks) { Stop-Process -Id `$p.Id -Force -ErrorAction Stop } } catch { }
@@ -857,8 +876,7 @@ if (`$old.Count -ge 2 -and `$old[0] -ne "`$PID") { Stop-Recorded `$old[0] `$old[
 [IO.File]::WriteAllText(`$PidFile, "`$PID `$(`$me.StartTime.Ticks) 0 0", [Text.Encoding]::ASCII)
 while (`$true) {
     Remove-Item -LiteralPath `$Log -Force -ErrorAction SilentlyContinue
-    # Old carriers a rejoin renamed while they were still running: free now that their ssh has been stopped.
-    Get-ChildItem -LiteralPath (Split-Path -Parent `$Carrier) -Filter "`$([IO.Path]::GetFileNameWithoutExtension(`$Carrier)).old-*.exe" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    Tidy-Carrier
     `$psi = New-Object System.Diagnostics.ProcessStartInfo `$Ssh, `$SshArgs
     `$psi.UseShellExecute = `$false
     `$psi.CreateNoWindow = `$false
@@ -867,7 +885,7 @@ while (`$true) {
         [IO.File]::WriteAllText(`$PidFile, "`$PID `$(`$me.StartTime.Ticks) `$(`$p.Id) `$(`$p.StartTime.Ticks)", [Text.Encoding]::ASCII)
         while (-not `$p.HasExited) {
             Start-Sleep -Seconds 5
-            Get-ChildItem -LiteralPath (Split-Path -Parent `$Carrier) -Filter "`$([IO.Path]::GetFileNameWithoutExtension(`$Carrier)).old-*.exe" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+            Tidy-Carrier
             `$now = Read-Pids
             if (`$now.Count -lt 1 -or `$now[0] -ne "`$PID") { try { `$p.Kill() } catch { }; return }
         }

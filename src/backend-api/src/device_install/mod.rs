@@ -961,7 +961,8 @@ async fn carrier_run(state: &AppState, tunnel: &Tunnel) -> CarrierResult {
             Err(_) => return skipped(carrier::Skip::NotSurveyed),
         }
     }
-    let loc = match carrier::locate(&survey) {
+    let install_id = row.as_ref().map(|r| r.install_id.clone()).unwrap_or_default();
+    let loc = match carrier::locate(&survey, &install_id) {
         Ok(l) => l,
         Err(s) => return skipped(s),
     };
@@ -969,7 +970,8 @@ async fn carrier_run(state: &AppState, tunnel: &Tunnel) -> CarrierResult {
         Ok(c) => c,
         Err(e) => return failed(format!("login as {}: {e:#}", loc.account)),
     };
-    let probe = match exec::run(&conn.device, &carrier::command(&carrier::probe_script(&loc), loc.sudo), CARRIER_PROBE_TIMEOUT, MAX_OUTPUT).await {
+    let probe_script = if loc.windows { carrier::probe_script_windows(&loc.hint) } else { carrier::probe_script(&loc) };
+    let probe = match exec::run(&conn.device, &carrier::command_for(&loc, &probe_script), CARRIER_PROBE_TIMEOUT, MAX_OUTPUT).await {
         Ok(r) => carrier::parse_probe(&tunnel_service::parse_items(&r.stdout.text)),
         Err(e) => return failed(format!("looking at the carrier: {e:#}")),
     };
@@ -995,8 +997,13 @@ async fn carrier_run(state: &AppState, tunnel: &Tunnel) -> CarrierResult {
         (carrier::Kind::Binary, None) => return CarrierResult { skip: Some(carrier::Skip::NotCached), ..base("skipped") },
         (carrier::Kind::Python, _) => (crate::api::join::WS_CLIENT.as_bytes().to_vec(), python_sha),
     };
-    let script = carrier::swap_script(&probe.file, kind, &sha, version.as_deref());
-    let out = match exec::run_with_input(&conn.device, &carrier::command(&script, loc.sudo), &bytes, CARRIER_SWAP_TIMEOUT, MAX_OUTPUT).await {
+    let script = match (loc.windows, version.as_deref()) {
+        (true, Some(v)) => carrier::swap_script_windows(&probe.file, &sha, v, bytes.len()),
+        // Windows 只有 binary，而且只在知道版本時換。/ Windows has the binary only, replaced only with a known version.
+        (true, None) => return CarrierResult { skip: Some(carrier::Skip::Unknown), ..base("skipped") },
+        (false, _) => carrier::swap_script(&probe.file, kind, &sha, version.as_deref()),
+    };
+    let out = match exec::run_with_input(&conn.device, &carrier::command_for(&loc, &script), &bytes, CARRIER_SWAP_TIMEOUT, MAX_OUTPUT).await {
         Ok(r) => tunnel_service::parse_items(&r.stdout.text),
         Err(e) => return CarrierResult { error: Some(format!("sending the new carrier: {e:#}")), ..base("failed") },
     };
