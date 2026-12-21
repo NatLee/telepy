@@ -162,17 +162,31 @@ impl ExecSession {
         Ok((r.stdout.text, r.stderr.text, r.exit_code.map(|c| c as i32).unwrap_or(1)))
     }
 
-    /// PowerShell 嗎：`Get-Host` 真的跑完才算數（Unix 上它是 127）；開不了、逾時 = 錯誤，不當成 Unix。
-    /// PowerShell? Only a `Get-Host` that ran decides (127 on Unix); no channel or a timeout is an error, not Unix.
+    /// Windows 嗎：`uname -s` 答得出 POSIX 的名字就不是（Git / MSYS2 / Cygwin 的 uname 在 Windows 上也答，認得出來）；
+    /// 沒答或答得怪（受限的 shell）時，編碼的 PowerShell 真的答了才算 Windows。以前問 `Get-Host`：cmd（Windows sshd 的
+    /// 預設 shell）不認得它，Windows 被當成 Unix、拿去跑 `ls`。有答案才記住；開不了、逾時 = 錯誤，不當成 Unix。
+    /// Windows or not: a POSIX name from `uname -s` says no (Git / MSYS2 / Cygwin's uname answers on Windows too, and
+    /// is recognised); with no or an odd answer (a restricted shell) it is Windows only when encoded PowerShell really
+    /// answers. It used to ask `Get-Host`, which cmd (Windows sshd's default shell) does not know, so Windows was taken
+    /// for Unix and handed `ls`. Kept once answered; no channel or a timeout is an error, not Unix.
     async fn is_powershell(&self) -> Result<bool, Failure> {
         if let Some(known) = *self.powershell.locked() {
             return Ok(known);
         }
-        let (out, err, code) = self.exec("Get-Host").await.map_err(|e| Failure::of(&e, "Failed to detect the shell"))?;
+        let (out, err, code) = self.exec("uname -s").await.map_err(|e| Failure::of(&e, "Failed to detect the shell"))?;
         if code == 124 {
             return Err(format!("Failed to detect the shell: {err}").into());
         }
-        let ps = code == 0 && out.contains("Name");
+        let ps = if crate::tunnel_service::posix_from_uname(u32::try_from(code).ok(), &out).is_some() {
+            false
+        } else {
+            let probe = crate::tunnel_service::powershell_command("Write-Output 'telepy-windows'");
+            let (out, err, code) = self.exec(&probe).await.map_err(|e| Failure::of(&e, "Failed to detect the shell"))?;
+            if code == 124 {
+                return Err(format!("Failed to detect the shell: {err}").into());
+            }
+            out.contains("telepy-windows")
+        };
         *self.powershell.locked() = Some(ps);
         Ok(ps)
     }
@@ -213,6 +227,9 @@ impl Backend {
                 let is_ps = s.is_powershell().await?;
                 let path = requested.unwrap_or_else(|| if is_ps { "C:\\".into() } else { "~/".into() });
                 let command = exec_list_command(is_ps, &path)?;
+                // PowerShell 一律編碼送出（cmd 與 PowerShell 當預設 shell 都一樣）。/ PowerShell always goes encoded (cmd or
+                // PowerShell as the default shell alike).
+                let command = if is_ps { crate::tunnel_service::powershell_command(&command) } else { command };
                 let (stdout, stderr, code) = s.exec(&command).await.map_err(|e| Failure::of(&e, "Failed to list files"))?;
                 if code != 0 {
                     return Err(format!("Failed to list files: {stderr}").into());

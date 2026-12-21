@@ -84,9 +84,10 @@ function PageCommand([string[]]$ArgList) {
 $DevArgs = @('-i', "$Lab\driver", '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=no', '-o', "UserKnownHostsFile=$Lab\driver_known_hosts", '-o', 'LogLevel=ERROR', 'tpdev@127.0.0.1')
 # Windows PowerShell 5.1 的程式碼（-EncodedCommand，不用管引號）。/ Windows PowerShell 5.1 code (encoded: no quoting).
 # telepy vpn 在 Windows 裝置上找 carrier 的指令：跟 `telepy_carrier::agent::remote_command_windows` 一字不差（carrier 的
-# 單元測試比對這一行）。/ The command telepy vpn finds the carrier with on a Windows device: exactly
-# `telepy_carrier::agent::remote_command_windows` (a carrier unit test compares this line).
-$AgentFinder = '(for %f in ("%USERPROFILE%\.ssh\telepy-*-ws.exe") do @("%~f" --help 2>nul | findstr /c:vpn-agent >nul && ("%~f" vpn-agent & exit))) & echo TELEPY-AGENT-NONE& exit 3'
+# 單元測試比對這一行；編碼過的 PowerShell 啟動 cmd 的那一行 `windows_finder_line`）。/ The command telepy vpn finds the
+# carrier with on a Windows device: exactly `telepy_carrier::agent::remote_command_windows` (a carrier unit test compares
+# this line; encoded PowerShell starting the cmd line `windows_finder_line`).
+$AgentFinder = 'powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand JABwACAAPQAgAFMAdABhAHIAdAAtAFAAcgBvAGMAZQBzAHMAIAAtAEYAaQBsAGUAUABhAHQAaAAgACQAZQBuAHYAOgBDAG8AbQBTAHAAZQBjACAALQBBAHIAZwB1AG0AZQBuAHQATABpAHMAdAAgACcALwBkACAALwBzACAALwBjACAAIgAoAGYAbwByACAAJQBmACAAaQBuACAAKAAiACUAVQBTAEUAUgBQAFIATwBGAEkATABFACUAXAAuAHMAcwBoAFwAdABlAGwAZQBwAHkALQAqAC0AdwBzAC4AZQB4AGUAIgApACAAZABvACAAQAAoACIAJQB+AGYAIgAgAC0ALQBoAGUAbABwACAAMgA+AG4AdQBsACAAfAAgAGYAaQBuAGQAcwB0AHIAIAAvAGMAOgB2AHAAbgAtAGEAZwBlAG4AdAAgAD4AbgB1AGwAIAAmACYAIAAoACIAJQB+AGYAIgAgAHYAcABuAC0AYQBnAGUAbgB0ACAAJgAgAGUAeABpAHQAKQApACkAIAAmACAAZQBjAGgAbwAgAFQARQBMAEUAUABZAC0AQQBHAEUATgBUAC0ATgBPAE4ARQAmACAAZQB4AGkAdAAgADMAIgAnACAALQBOAG8ATgBlAHcAVwBpAG4AZABvAHcAIAAtAFcAYQBpAHQAIAAtAFAAYQBzAHMAVABoAHIAdQA7ACAAZQB4AGkAdAAgACQAcAAuAEUAeABpAHQAQwBvAGQAZQA='
 # 以 tpdev 跑找 carrier 的指令，stdin 是空的（agent 讀到結尾就結束）。/ The finder as tpdev, with empty stdin (the agent
 # ends at its end).
 function AgentAsDev { ('' | & $Ssh @DevArgs $AgentFinder 2>&1 | Out-String) }
@@ -463,6 +464,48 @@ Step 'LAN: a scan through a plain Windows account (no CIM: .NET interfaces, arp 
     "networks: $(@($j.scan.networks) -join ', '); hosts: $(@($j.hosts).Count); neighbours checked: $($inScan.Count)`n" + ((@($j.hosts) | ForEach-Object { "$($_.address) $($_.mac) $($_.hostname)" }) -join "`n")
 }
 
+Step 'DefaultShell = PowerShell: device facts, the administrators probe, a LAN scan and the VPN carrier finder still work' {
+    # sshd 的 DefaultShell 改成 PowerShell 時，外層會先展開雙引號裡的 `$`：Telepy 的 PowerShell 一律編碼送出。sshd 啟動時
+    # 讀這個值，所以改了要重啟（連線池的連線跟著斷，Telepy 會重連）。/ With sshd's DefaultShell set to PowerShell the outer
+    # shell expands `$` inside double quotes first: Telepy's PowerShell always goes encoded. sshd reads the value when it
+    # starts, so it is restarted (the pooled connections drop with it; Telepy connects again).
+    $k = 'HKLM:\SOFTWARE\OpenSSH'
+    $before = (Get-ItemProperty -LiteralPath $k -ErrorAction SilentlyContinue).DefaultShell
+    $since = (Get-Date).ToUniversalTime()
+    New-ItemProperty -Path $k -Name DefaultShell -Value "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -PropertyType String -Force | Out-Null
+    Restart-Service sshd
+    try {
+        # 外層真的是 PowerShell：cmd 會把這行原樣印出來。/ The outer shell really is PowerShell: cmd would print the line as it is.
+        $shell = (& $Ssh @DevArgs '$PSVersionTable.PSEdition' 2>&1 | Out-String).Trim()
+        Must ($shell -eq 'Desktop') "the default shell is not Windows PowerShell: $shell"
+        $script:ProbeErr = ''
+        try {
+            $e = WaitFor 'a fresh device probe' 120 {
+                try { $x = Api Post "/api/reverse/server/$($script:TunnelId)/probe" } catch { $script:ProbeErr = "$_"; return $null }
+                if (-not $x.probe_error -and $x.facts_at -and ([DateTime]$x.facts_at).ToUniversalTime() -gt $since) { $x } else { $script:ProbeErr = "probe_error: $($x.probe_error); facts_at: $($x.facts_at)"; $null }
+            }
+        } catch { throw "$_`nlast answer: $script:ProbeErr" }
+        Must ("$($e.facts.os)" -match 'Windows' -and $e.facts.mem_total_kb -gt 0 -and @($e.lan).Count -gt 0) "device facts under PowerShell: $($e | ConvertTo-Json -Depth 5 -Compress)"
+        # 管理員偵測：立即同步會忘掉平台、重新探測。/ The administrators probe: a sync forgets the platform and probes again.
+        Api Post "/api/reverse/server/$($script:TunnelId)/device-keys/sync" @{} | Out-Null
+        $dk = Api Get "/api/reverse/server/$($script:TunnelId)/device-keys"
+        Must ($dk.platform.windows -and -not $dk.platform.error) "administrators probe under PowerShell: $($dk.platform | ConvertTo-Json -Compress)"
+        $r = TelepyRun @('lan', 'scan', 'win-lab', '--json', '--no-identify') 300
+        $at = $r.Out.IndexOf('{')
+        Must ($r.Code -eq 0 -and $at -ge 0) "lan scan under PowerShell:`n$($r.Out)"
+        $j = $r.Out.Substring($at) | ConvertFrom-Json
+        Must (@($j.scan.networks).Count -gt 0 -and $j.lan.gateway) "no networks or gateway under PowerShell:`n$($r.Out)"
+        # VPN 的 carrier 尋找指令（tpdev 這時還沒有 carrier：要說「沒有」，而不是 PowerShell 的語法錯誤）。/ The VPN's
+        # carrier finder (tpdev has no carrier yet: it must say none, not fail as PowerShell syntax).
+        $agent = AgentAsDev
+        Must ($agent -match 'TELEPY-AGENT-NONE') "the carrier finder under PowerShell:`n$agent"
+        "shell: $shell; facts: $($e.facts.os) at $($e.facts_at); LAN: $(@($e.lan) -join ', '); administrators probe: windows; scan: $(@($j.scan.networks) -join ', '), gateway $($j.lan.gateway), $(@($j.hosts).Count) hosts; finder: none"
+    } finally {
+        if ($before) { Set-ItemProperty -LiteralPath $k -Name DefaultShell -Value $before } else { Remove-ItemProperty -LiteralPath $k -Name DefaultShell -ErrorAction SilentlyContinue }
+        Restart-Service sshd
+    }
+}
+
 Step 'SSH config: the PowerShell install command (Windows PowerShell 5.1), then ssh win-lab' {
     $cfg = Api Get "/tunnels/server/config/$($script:TunnelId)?username_ids=$($script:UsernameId)&transport=auto"
     $cfg | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 "$Lab\config.json"
@@ -786,18 +829,18 @@ Step 'VPN agent (Windows): the finder starts the join''s carrier as tpdev' {
     'the agent said hello'
 }
 
-Step 'VPN agent (Windows): ping through IcmpSendEcho, no administrator needed' {
-    # 這次編的 carrier 在本機跑 vpn-agent，送一個 Ping frame 給 127.0.0.1，等 Pong。/ This commit's carrier runs vpn-agent
-    # here; one Ping frame to 127.0.0.1, then its Pong.
-    $car = Join-Path (Split-Path $Telepy) 'telepy-carrier.exe'
-    $psi = [Diagnostics.ProcessStartInfo]::new($car, 'vpn-agent')
+# 一個 vpn-agent 程序：讀開場、Hello，送一個 Ping frame 給 127.0.0.1，等 Pong。/ One vpn-agent process: its opening and
+# Hello, one Ping frame to 127.0.0.1, then its Pong.
+function PingThroughAgent([string]$Exe, [string[]]$ArgList) {
+    $psi = [Diagnostics.ProcessStartInfo]::new($Exe, ((@($ArgList) | ForEach-Object { QuoteArg $_ }) -join ' '))
     $psi.UseShellExecute = $false; $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
     $p = [Diagnostics.Process]::Start($psi)
     try {
         $in = $p.StandardInput.BaseStream; $o = $p.StandardOutput.BaseStream
-        $read = { param([int]$n) $b = [byte[]]::new($n); $got = 0; while ($got -lt $n) { $t = $o.ReadAsync($b, $got, $n - $got); if (-not $t.Wait(10000) -or $t.Result -le 0) { throw "the agent stopped after $got of $n bytes" }; $got += $t.Result }; ,$b }
+        $read = { param([int]$n) $b = [byte[]]::new($n); $got = 0; while ($got -lt $n) { $t = $o.ReadAsync($b, $got, $n - $got); if (-not $t.Wait(30000) -or $t.Result -le 0) { throw "the agent stopped after $got of $n bytes; stderr: $($p.StandardError.ReadToEnd())" }; $got += $t.Result }; ,$b }
+        # 登入時的雜訊略過，直到開場那一行。/ Login noise is skipped up to the opening line.
         $line = ''
-        while (-not $line.EndsWith("`n")) { $line += [char](& $read 1)[0] }
+        do { $line = ''; while (-not $line.EndsWith("`n")) { $line += [char](& $read 1)[0] } } until ($line.Trim() -eq 'TELEPY-AGENT 1' -or $line.Trim() -eq 'TELEPY-AGENT-NONE')
         Must ($line.Trim() -eq 'TELEPY-AGENT 1') "opening: $line"
         $frame = { $h = & $read 4; $len = [int]$h[0] * 16777216 + [int]$h[1] * 65536 + [int]$h[2] * 256 + [int]$h[3]; ,(& $read $len) }
         $hello = & $frame
@@ -807,8 +850,17 @@ Step 'VPN agent (Windows): ping through IcmpSendEcho, no administrator needed' {
         $in.Write([byte[]](0, 0, 0, $body.Length), 0, 4); $in.Write($body, 0, $body.Length); $in.Flush()
         do { $f = & $frame } until ($f[0] -eq 6)
         Must ($f[4] -eq 7 -and $f[5] -eq 0) "pong id $($f[4]) status $($f[5]) (0 = answered)"
-        'ping 127.0.0.1 through the agent: answered'
-    } finally { try { $p.StandardInput.Close() } catch { }; if (-not $p.WaitForExit(5000)) { $p.Kill() } }
+    } finally { try { $p.StandardInput.Close() } catch { }; if (-not $p.WaitForExit(10000)) { $p.Kill() } }
+}
+
+Step 'VPN agent (Windows): ping through IcmpSendEcho, here and over SSH through the finder' {
+    # 這次編的 carrier 在本機；再經 SSH 以 tpdev 跑找 carrier 的指令（編碼的 PowerShell → Start-Process cmd → 加入裝的
+    # carrier，也是這次編的）：二進位的 frame 一來一回都要完整。/ This commit's carrier here; then over SSH as tpdev
+    # through the finder (encoded PowerShell → Start-Process cmd → the join's carrier, also this commit's build): the
+    # binary frames must come through whole both ways.
+    PingThroughAgent (Join-Path (Split-Path $Telepy) 'telepy-carrier.exe') @('vpn-agent')
+    PingThroughAgent $Ssh (@($DevArgs) + @($AgentFinder))
+    'ping 127.0.0.1 through the agent: answered, here and over SSH through the finder'
 }
 
 Step 'Join (Windows): second sshd for answering on a terminal, OpenSSH Server stopped' -Critical {
