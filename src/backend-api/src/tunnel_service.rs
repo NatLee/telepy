@@ -719,6 +719,13 @@ mod tests {
         w("there2.kh", "telepy-c.example-24242 ecdsa-sha2-nistp256 AAAAE2ecdsaThere\n");
         // 內建 client 收只有金鑰、沒有主機名稱的一行。/ The built-in client takes a line with the key alone.
         w("bare.kh", "ssh-ed25519 AAAAC3there\n");
+        // 容器掛的 known_hosts 在有空白的資料夾裡。/ A container's mounted known_hosts in a folder with a space.
+        std::fs::create_dir_all(dir.path().join("My Tunnels")).unwrap();
+        w("My Tunnels/there.kh", "[b.example]:24242 ssh-ed25519 AAAAC3there\n");
+        w("My Tunnels/here.kh", "[a.example]:24242 ssh-ed25519 AAAAC3here\n");
+        // iCloud Drive 的資料夾名字裡有 ~（不是家目錄）。/ An iCloud Drive folder has ~ in its name (not a home).
+        std::fs::create_dir_all(dir.path().join("com~apple~CloudDocs")).unwrap();
+        w("com~apple~CloudDocs/there.kh", "[b.example]:24242 ssh-ed25519 AAAAC3there\n");
         w(".ssh/known_hosts", "a.example ssh-ed25519 AAAAC3here\nb.example ssh-ed25519 AAAAC3there\n[b2.example]:24242 ssh-ed25519 AAAAC3there\n");
         // 帳號的預設金鑰就是這條通道的金鑰（指令裡沒寫 -i 的那種安裝）。/ The account's default key is the tunnel's.
         w(".ssh/id_ed25519", "private");
@@ -776,6 +783,12 @@ mod tests {
             (format!("#!/bin/sh\ncat >> \"$HOME/.ssh/authorized_keys\" <<'EOF'\nssh-ed25519 AAAAC3there telepy-service\nEOF\nssh -i {d}/key -p 24242 -NR 0:localhost:22 telepy@never-met.example\n"), "mine", "an authorized_keys line a script appends is not a pinned host key"),
             (script("telepy-b.example-24242", "AAAAC3there"), "other", "a downloaded script of another server on the same port"),
             (script("telepy-a.example-24242", "AAAAC3here"), "mine", "this server's own downloaded script"),
+            (format!("SSH_REMOTE_PORT=24242\n=known_hosts mount={d}/My Tunnels/there.kh"), "other", "a container's mount with a space in its path, another server's keys"),
+            (format!("SSH_REMOTE_PORT=24242\n=known_hosts mount={d}/My Tunnels/here.kh"), "no", "a container's mount with a space in its path, this gateway's key"),
+            (format!("SSH_REMOTE_PORT=24242\n=known_hosts mount={d}/com~apple~CloudDocs/there.kh"), "other", "a ~ inside a path is part of a name"),
+            (ssh(&format!("-o \"UserKnownHostsFile={d}/there.kh\t{d}/there2.kh\""), "24242", "b.example"), "other", "files in one option apart by a tab"),
+            (ssh(&format!("-o UserKnownHostsFile=\t{d}/there.kh"), "24242", "b.example"), "other", "a tab before the file"),
+            (carrier(&format!("--known-hosts {d}/bare.k*"), "b.example"), "other", "a crontab's glob, as its shell expands it"),
         ];
         let mut test = format!("{helpers}\nSUDO=\nHOME={}\nowner_home() {{ printf '%s' \"$HOME\"; }}\n", sh_quote(&d));
         for (text, _, _) in &cases {
@@ -804,6 +817,7 @@ mod tests {
              KEY_ELSEWHERE=\nnote_elsewhere {cron} 'a crontab line of pi' \"$HOME\" >/dev/null\necho \"elsewhere:$KEY_ELSEWHERE\"\n\
              if foreign {compose} \"$HOME\" {dir}; then echo compose-other; else echo compose-here; fi\n\
              if foreign {compose} \"$HOME\"; then echo nodir-other; else echo nodir-here; fi\n\
+             if foreign {tabbed} \"$HOME\" {dir}; then echo tabbed-other; else echo tabbed-here; fi\n\
              printf 'first\\nsecond\\n' | while IFS= read -r l; do foreign {stdin} \"$HOME\"; echo \"read:$l\"; done\n\
              if foreign {unit} \"$HOME\" /etc/systemd/system; then echo unit-other; else echo unit-here; fi\n\
              if foreign {unit} \"$HOME\"; then echo line-other; else echo line-here; fi\n\
@@ -821,6 +835,7 @@ mod tests {
             compose = sh_quote(&compose),
             dir = sh_quote(&d),
             stdin = sh_quote(&stdin_text),
+            tabbed = sh_quote(&format!("ssh -i {d}/key -o \"UserKnownHostsFile=/dev/null\t./there.kh\" -p 24242 -NR 0:localhost:22 telepy@b.example\n")),
         );
         let out = std::process::Command::new("/bin/sh").arg("-c").arg(&around).output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout).to_string();
@@ -835,6 +850,8 @@ mod tests {
                 // compose 檔掛載的相對路徑從它自己的資料夾算。/ A compose file's relative mount, from its own folder.
                 "compose-other",
                 "nodir-here",
+                // 引號裡的選項：tab 後面的相對路徑也是一個檔。/ The option in quotes: a relative path after a tab is a file too.
+                "tabbed-other",
                 // 判斷不吃掉外面迴圈的輸入。/ The verdict does not eat the input of the loop around it.
                 "read:first",
                 "read:second",

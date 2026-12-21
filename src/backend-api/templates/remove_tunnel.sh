@@ -177,7 +177,8 @@ kh_resolve() {
         '${HOME}'*) kr_path=$2${kr_path#\$\{HOME\}} ;;
         '%d'|'%d/'*) kr_path=$2${kr_path#%d} ;;
     esac
-    case "$kr_path" in *'$'*|*'%'*|*'~'*|"") return 1 ;; esac
+    # ssh expands ~ only at the start (com~apple~CloudDocs in an iCloud Drive path is a name).
+    case "$kr_path" in *'$'*|*'%'*|'~'*|"") return 1 ;; esac
     case "$kr_path" in
         /*) ;;
         *) [ -n "$4" ] || return 1; kr_path=$4/${kr_path#./} ;;
@@ -220,6 +221,22 @@ kh_keys() {
             print key
         }'
 }
+# Adds the keys known_hosts file $1 pins (as $4/$2 read it, see kh_resolve) to po_keys, for pins_other. Fails when
+# the file cannot be read with certainty; a file that is not there for an account that may look is no file.
+pin_file() {
+    pf_path=$(kh_resolve "$1" "$2" "$3" "$4") || return 1
+    [ "$pf_path" = /dev/null ] && return 0
+    if [ ! -e "$pf_path" ]; then
+        # Not there for this account; unknown when it may only be hidden from it.
+        [ -n "$SUDO" ] && $SUDO test -e "$pf_path" 2>/dev/null || { [ -r "$(dirname "$pf_path")" ] && return 0; return 1; }
+    fi
+    # Only a plain file is read (never a device or a pipe such as /dev/stdin: reading one would take the input
+    # of whatever loop this runs in), and with no input of its own.
+    [ -f "$pf_path" ] || { [ -n "$SUDO" ] && $SUDO test -f "$pf_path" 2>/dev/null; } || return 1
+    pf_text=$(rd "$pf_path" </dev/null) || return 1
+    po_keys="$po_keys
+$(printf '%s\n' "$pf_text" | kh_keys "$po_alias")"
+}
 # Does this text pin host keys, all of them known, none of them this gateway's? $2 = the home of whoever runs it,
 # $3 = the folder of the file the text is from (for a relative path), when there is one.
 pins_other() {
@@ -232,10 +249,12 @@ pins_other() {
     po_keys="$po_keys
 $(printf '%s\n' "$1" | kh_keys "$po_alias" exact)"
     po_files=$(kh_values "$1")
+    # A line no environment entry can be (a name is never empty): docker inspect's mount.
+    po_mounts=$(printf '%s\n' "$1" | sed -n 's/^=known_hosts mount=//p')
     # Dropbear's dbclient has no such option: it pins the host by name in the account's own known_hosts, and only
     # that host's own line counts there (the file holds every host the account ever met). OpenSSH without the option
     # is NOT read this way: its port may come from ~/.ssh/config and the same name may be pinned for another port.
-    if [ -z "$po_files" ] && printf '%s' "$1" | grep -Eq -- "(^|[ /'\"])dbclient([ '\"]|\$)"; then
+    if [ -z "$po_files$po_mounts" ] && printf '%s' "$1" | grep -Eq -- "(^|[ /'\"])dbclient([ '\"]|\$)"; then
         po_host=$(printf '%s\n' "$1" | grep -oE -- "[A-Za-z0-9._-]+@[A-Za-z0-9._:-]+" | tail -n 1 | sed 's/^.*@//')
         [ -n "$po_host" ] || return 1
         [ -f "$po_home/.ssh/known_hosts" ] || return 1
@@ -243,20 +262,17 @@ $(printf '%s\n' "$1" | kh_keys "$po_alias" exact)"
         po_keys="$po_keys
 $(printf '%s\n' "$po_text" | kh_keys "$po_host" exact)"
     fi
+    # Word by word, as the shell splits and expands them (a crontab's `telepy-*.known_hosts` is its shell's glob).
     for po_file in $po_files; do
-        po_path=$(kh_resolve "$po_file" "$po_home" "$1" "$3") || return 1
-        [ "$po_path" = /dev/null ] && continue
-        if [ ! -e "$po_path" ]; then
-            # Not there for this account; unknown when it may only be hidden from it.
-            [ -n "$SUDO" ] && $SUDO test -e "$po_path" 2>/dev/null || { [ -r "$(dirname "$po_path")" ] && continue; return 1; }
-        fi
-        # Only a plain file is read (never a device or a pipe such as /dev/stdin: reading one would take the input
-        # of whatever loop this runs in), and with no input of its own.
-        [ -f "$po_path" ] || { [ -n "$SUDO" ] && $SUDO test -f "$po_path" 2>/dev/null; } || return 1
-        po_text=$(rd "$po_path" </dev/null) || return 1
-        po_keys="$po_keys
-$(printf '%s\n' "$po_text" | kh_keys "$po_alias")"
+        pin_file "$po_file" "$po_home" "$1" "$3" || return 1
     done
+    # A container's mount is one path, even with a space in it, and nothing in it is expanded.
+    while IFS= read -r po_file; do
+        [ -n "$po_file" ] || continue
+        pin_file "$po_file" "$po_home" "$1" "$3" || return 1
+    done <<TELEPY_KH_MOUNTS
+$po_mounts
+TELEPY_KH_MOUNTS
     po_keys=$(printf '%s\n' "$po_keys" | grep -v '^$')
     [ -n "$po_keys" ] || return 1
     printf '%s\n' "$po_keys" | grep -qx CA && return 1
@@ -793,7 +809,7 @@ if [ -n "$DOCKER" ]; then
         fi
         cname=$(lim 10 $DOCKER inspect -f '{{.Name}}' "$c" 2>/dev/null | sed 's:^/::')
         # The server it dials: its environment names the port, and the known_hosts it mounts pins the host keys.
-        dk_text=$(lim 10 $DOCKER inspect -f '{{range .Config.Env}}{{println .}}{{end}}{{range .Mounts}}{{if eq .Destination "/known_hosts"}}UserKnownHostsFile="{{.Source}}"{{end}}{{end}}' "$c" 2>/dev/null)
+        dk_text=$(lim 10 $DOCKER inspect -f '{{range .Config.Env}}{{println .}}{{end}}{{range .Mounts}}{{if eq .Destination "/known_hosts"}}=known_hosts mount={{.Source}}{{end}}{{end}}' "$c" 2>/dev/null)
         if foreign "$dk_text" "$HOME"; then
             out kept other-server "docker $cname$(port_note "$dk_text")"
             KEY_ELSEWHERE="$KEY_ELSEWHERE (the container $cname)"
