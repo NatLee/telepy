@@ -90,6 +90,16 @@ pub fn is_admin_file(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with(&ADMIN_FILE.to_ascii_lowercase())
 }
 
+/// 兩個路徑是不是同一個檔：Windows 的共用管理員檔不分大小寫（檔案系統就是這樣），其他照字面。/ Whether two paths name
+/// the same file: Windows' shared administrators file ignores case (as its file system does); anything else is literal.
+pub fn same_file(a: &str, b: &str) -> bool {
+    if is_admin_file(a) && is_admin_file(b) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
+
 /// 帳號名的最後一段、小寫（`DESKTOP\\Nat` → `nat`）。/ The last segment, lower-cased.
 pub fn short_name(name: &str) -> String {
     name.rsplit(['\\', '/']).next().unwrap_or(name).trim().to_ascii_lowercase()
@@ -300,6 +310,13 @@ mod tests {
         // 沒有獨立的分隔行（只是夾在別的字裡）也一樣。/ The same without the marker on a line of its own.
         let f = Fake { answers: Mutex::new(vec![(Some(9009), String::new()), (Some(0), format!("C:\\ProgramData\nnoise{MARK}noise\n"))]), commands: Mutex::new(vec![]) };
         assert!(probe_with(|c| f.run(c)).await.error.is_some());
+    }
+
+    #[test]
+    fn the_shared_file_ignores_case_and_nothing_else_does() {
+        assert!(same_file("/C:/ProgramData/ssh/administrators_authorized_keys", "/c:/programdata/SSH/administrators_authorized_keys"));
+        assert!(!same_file("/home/pi/.ssh/authorized_keys", "/home/PI/.ssh/authorized_keys"), "POSIX paths are literal");
+        assert!(!same_file("/C:/ProgramData/ssh/administrators_authorized_keys", "/C:/Users/nat/.ssh/authorized_keys"));
     }
 
     #[tokio::test]

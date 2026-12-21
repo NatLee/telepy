@@ -945,6 +945,7 @@ async fn a_sync_during_a_delete_cannot_put_keys_back() {
     let cleanup = wait::within("the cleanup", Duration::from_secs(60), telepy_server::device_keys::forget_tunnel(&lab.app.state, &tunnel, opts, &["pi".to_string()], &seen)).await;
     assert_eq!(cleanup.keys_left, 0, "{:?}", cleanup.accounts);
     assert_eq!(seen.load(std::sync::atomic::Ordering::Relaxed), 1, "the cleanup counts the key it read under the lock");
+    assert_eq!(cleanup.keys_removed, 1, "one key removed, the service key not counted");
     let file = boxm.authorized_keys("pi");
     assert!(!file.contains(&bare) && !file.contains(&service_bare), "{file}");
 
@@ -1570,6 +1571,168 @@ async fn a_restart_does_not_forget_that_a_device_is_windows() {
     wait::until_async("every account to be checked again", LIMIT, async || {
         lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await;
         count("SELECT COUNT(*) FROM telepy_device_key_sync WHERE tunnel_id = ? AND unsettled = 1").await == 0
+    })
+    .await;
+}
+
+/// 指到同一台機器的兩條通道共用一把金鑰檔的鎖（機器＝釘選的 host key，#734）：一條的同步不能拿著另一條清理之前讀到的內容
+/// 把剛清掉的金鑰寫回去。還沒釘選的通道各自一把。
+/// Two tunnels leading to one machine share one key-file lock (the machine = the pinned host key, #734): one tunnel's sync
+/// cannot write back, from content read before the other's cleanup, the keys it just removed. A tunnel with nothing
+/// pinned has its own.
+#[tokio::test]
+async fn tunnels_to_one_machine_share_its_key_file_lock() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let machine = lab.machine("shared-box", &[("root", &[&lab.service])], false).await;
+    let other = lab.machine("other-box", &[("root", &[&lab.service])], false).await;
+    let a = lab.device(&alice, "shared-a", &machine).await;
+    let b = lab.device(&alice, "shared-b", &machine).await;
+    let c = lab.device(&alice, "other-c", &other).await;
+    for d in [&a, &b, &c] {
+        lab.username(&alice, d, "root").await;
+        // 第一次登入釘選 host key。/ The first login pins the host key.
+        assert_eq!(lab.backend_exec(d, "root", "whoami").await.unwrap(), "root");
+    }
+    let state = &lab.app.state;
+    let held = state.device_keys.lock_device(state, a.tunnel_id).await.unwrap();
+    let wait = Duration::from_millis(300);
+    assert!(tokio::time::timeout(wait, state.device_keys.lock_device(state, b.tunnel_id)).await.is_err(), "the sibling waits while the machine's file is being changed");
+    assert!(tokio::time::timeout(wait, state.device_keys.lock_device(state, c.tunnel_id)).await.is_ok(), "another machine does not wait");
+    drop(held);
+    assert!(tokio::time::timeout(wait, state.device_keys.lock_device(state, b.tunnel_id)).await.is_ok(), "free once released");
+}
+
+/// 紀錄只代表它記下的那個檔（#734）：紀錄記的是舊路徑（例如家目錄搬了），帳號現在的檔裡有人手動放了同一把，撤銷時手動那行
+/// 留著，舊路徑那筆記成「留在檔裡」，刪通道時算成還留著。以前會把現在這個檔裡手動加的拿掉，舊路徑那份就沒人管了。
+/// A record speaks for the one file it names (#734): with a record naming an old path (say a moved home) and a
+/// hand-added copy of the key in the account's current file, a revocation leaves the hand-added line, records the old
+/// path's line as stranded, and a delete counts it as left. It used to remove the current file's hand-added copy and
+/// leave the old path's copy unmanaged.
+#[tokio::test]
+async fn a_record_of_another_path_is_not_taken_as_this_files() {
+    let Some(lab) = Lab::start().await else { return };
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine("moved-home", &[("pi", &[&lab.service])], false).await;
+    boxm.account_home("pi");
+    let dev = lab.device(&alice, "moved-home", &boxm).await;
+    lab.username(&alice, &dev, "pi").await;
+    let alice_key = key_id(&lab, &alice).await;
+    lab.app.post(&path(dev.tunnel_id, "device-keys"), Some(&alice.token), json!({"user_key_ids": [alice_key]})).await;
+    lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await;
+    let bare = alice.key.bare();
+    assert!(boxm.authorized_keys("pi").contains(&bare));
+    // 紀錄指到舊家目錄；現在這個檔裡那行當成手動加的。/ The record points at the old home; the line in the current file
+    // stands for a hand-added copy.
+    sqlx::query("UPDATE telepy_device_key_installed SET file = '/old/home/pi/.ssh/authorized_keys' WHERE tunnel_id = ?").bind(dev.tunnel_id).execute(&lab.app.state.db.write).await.unwrap();
+
+    let r = lab.app.delete(&path(dev.tunnel_id, &format!("device-keys/{alice_key}")), Some(&alice.token)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert!(boxm.authorized_keys("pi").contains(&bare), "the current file's copy is not Telepy's to take: {}", boxm.authorized_keys("pi"));
+    let left: Vec<String> = sqlx::query_scalar("SELECT file FROM telepy_device_key_stranded WHERE tunnel_id = ?").bind(dev.tunnel_id).fetch_all(&lab.app.state.db.read).await.unwrap();
+    assert_eq!(left, ["/old/home/pi/.ssh/authorized_keys"], "the old path's line is recorded where it is");
+    let tunnel = telepy_server::db::tunnels::by_id(&lab.app.state.db, dev.tunnel_id).await.unwrap().unwrap();
+    let opts = telepy_server::device_keys::CleanupOptions { device_keys: true, device: true };
+    let c = wait::within("the cleanup", Duration::from_secs(60), telepy_server::device_keys::forget_tunnel(&lab.app.state, &tunnel, opts, &[], &Default::default())).await;
+    assert_eq!(c.keys_left, 1, "a line no unit could reach is reported as left: {:?}", c.accounts);
+}
+
+/// 手動移除記下它開的檔；還原只寫回那個檔（#734）。帳號現在讀的已經是別的檔，就不還原、說為什麼。另一條通道的服務金鑰，
+/// 手動移除一律不動。/ A manual removal records the file it opened; a restore writes back only there (#734). If the account
+/// now reads another file, nothing is restored and it says why. Another tunnel's service key is never removed by hand.
+#[tokio::test]
+async fn a_restore_goes_back_to_the_file_it_came_from_and_service_keys_stay() {
+    let Some(lab) = Lab::start().await else { return };
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine("restore-box", &[("ubuntu", &[&lab.service])], false).await;
+    let home = boxm.account_home("ubuntu");
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    let hand = fake_ed25519(320, "by-hand");
+    let dev = lab.device(&alice, "restore-box", &boxm).await;
+    let sibling = lab.device(&alice, "restore-sibling", &boxm).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    let sibling_key = telepy_server::ssh::tunnel_keys::ensure(&lab.app.state, sibling.tunnel_id).await.unwrap();
+    std::fs::write(home.join(".ssh/authorized_keys"), format!("{}\n{hand}\n{sibling_key}\n", lab.service.public)).unwrap();
+    let r = lab.app.get(&path(dev.tunnel_id, "authorized-keys"), Some(&alice.token)).await;
+    let lines = r.json["accounts"][0]["lines"].as_array().unwrap_or_else(|| panic!("{}", r.text)).clone();
+    let fp = |comment: &str| lines.iter().find(|l| l["comment"].as_str().is_some_and(|c| c.contains(comment))).unwrap_or_else(|| panic!("{comment}: {lines:?}"))["fingerprint"].as_str().unwrap().to_string();
+
+    // 另一條通道的服務金鑰：不動。/ The other tunnel's service key: left alone.
+    let r = lab.app.post(&path(dev.tunnel_id, "authorized-keys/remove"), Some(&alice.token), json!({"username": "ubuntu", "fingerprint": fp(&format!("telepy-tunnel-{}", sibling.tunnel_id))})).await;
+    assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::BAD_REQUEST, Some("service_key")), "{}", r.text);
+    assert!(boxm.authorized_keys("ubuntu").contains(&sibling_key));
+
+    // 手動那行移掉，紀錄的檔改成別的路徑：還原拒絕。/ The hand-added line removed, the record's file changed: refused.
+    let r = lab.app.post(&path(dev.tunnel_id, "authorized-keys/remove"), Some(&alice.token), json!({"username": "ubuntu", "fingerprint": fp("by-hand")})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let removal = r.json["removal_id"].as_i64().unwrap();
+    let file: Option<String> = sqlx::query_scalar("SELECT file FROM telepy_device_key_removal WHERE id = ?").bind(removal).fetch_one(&lab.app.state.db.read).await.unwrap();
+    assert!(file.as_deref().is_some_and(|f| f.ends_with(".ssh/authorized_keys")), "{file:?}");
+    sqlx::query("UPDATE telepy_device_key_removal SET file = '/old/home/ubuntu/.ssh/authorized_keys' WHERE id = ?").bind(removal).execute(&lab.app.state.db.write).await.unwrap();
+    let r = lab.app.post(&path(dev.tunnel_id, &format!("authorized-keys/restore/{removal}")), Some(&alice.token), json!({})).await;
+    assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::CONFLICT, Some("file_moved")), "{}", r.text);
+    assert!(!boxm.authorized_keys("ubuntu").contains(&hand), "nothing restored elsewhere");
+    // 記這一欄之前的移除（沒有檔案）：說不出從哪來，不還原。/ A removal from before the file was recorded: it cannot tell
+    // where it came from, so nothing is restored.
+    sqlx::query("UPDATE telepy_device_key_removal SET file = NULL WHERE id = ?").bind(removal).execute(&lab.app.state.db.write).await.unwrap();
+    let r = lab.app.post(&path(dev.tunnel_id, &format!("authorized-keys/restore/{removal}")), Some(&alice.token), json!({})).await;
+    assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::CONFLICT, Some("file_moved")), "{}", r.text);
+    // 檔對了就還原。/ With the right file it is restored.
+    sqlx::query("UPDATE telepy_device_key_removal SET file = ? WHERE id = ?").bind(file).bind(removal).execute(&lab.app.state.db.write).await.unwrap();
+    let r = lab.app.post(&path(dev.tunnel_id, &format!("authorized-keys/restore/{removal}")), Some(&alice.token), json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert!(boxm.authorized_keys("ubuntu").contains(&hand));
+}
+
+/// 降級的帳號登不進去（開不了任何檔），撤銷的金鑰照樣由還是管理員的帳號從共用檔清掉（#734）：升降級是探測就看得出來的，
+/// 紀錄先留在原路徑，不必等那個帳號登得進去。/ A demoted account that cannot log in (cannot open any file): a revoked key
+/// is still cleaned from the shared file by an account that is still an administrator (#734) — a promotion or demotion
+/// shows in the probe, so the record stays at its path first instead of waiting for that account to log in.
+#[tokio::test]
+async fn a_demoted_account_that_cannot_log_in_does_not_keep_its_key_in_the_shared_file() {
+    let Some(lab) = Lab::start().await else { return };
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let alice = lab.user("alice").await;
+    let opts = common::lab::MachineOpts { pretend_windows: true, windows_admins: &["nat", "ops"], ..Default::default() };
+    let boxm = lab.machine_with("winlocked", &[("nat", &[&lab.service]), ("ops", &[&lab.service])], opts).await;
+    boxm.account_home("nat");
+    boxm.account_home("ops");
+    std::fs::write(boxm.admin_authorized_keys_path(), "# admins only\n").unwrap();
+    let dev = lab.device(&alice, "winlocked", &boxm).await;
+    let nat = lab.username(&alice, &dev, "nat").await;
+    lab.username(&alice, &dev, "ops").await;
+    let alice_key = key_id(&lab, &alice).await;
+    lab.app.post(&path(dev.tunnel_id, "device-keys"), Some(&alice.token), json!({"user_key_ids": [alice_key], "accounts": [nat]})).await;
+    let sync = || async {
+        lab.app.state.device_keys.forget_platform(telepy_server::device_keys::Device { tunnel_id: dev.tunnel_id, port: dev.reverse_port.into() });
+        lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await
+    };
+    sync().await;
+    let bare = alice.key.bare();
+    assert!(boxm.admin_authorized_keys().contains(&bare), "{}", boxm.admin_authorized_keys());
+
+    // nat 降級、而且登不進去；金鑰撤銷。/ nat is demoted and cannot log in; the key is revoked.
+    boxm.set_windows_admins(&["ops"]);
+    boxm.set_slow_login("nat", 1);
+    lab.app.state.pool.reap(Duration::ZERO);
+    let r = lab.app.delete(&path(dev.tunnel_id, &format!("device-keys/{alice_key}")), Some(&alice.token)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    wait::until_async("ops to take the revoked key out of the shared file", Duration::from_secs(40), async || {
+        sync().await;
+        !boxm.admin_authorized_keys().contains(&bare)
     })
     .await;
 }

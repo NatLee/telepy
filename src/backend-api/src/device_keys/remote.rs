@@ -136,8 +136,8 @@ impl AuthorizedKeysFile {
     /// Windows 管理員帳號改用 `%ProgramData%\ssh\administrators_authorized_keys`（平台探測一次，快取）。
     /// 稽核只讀，不建目錄。/ Read-only callers (the audit) never create `~/.ssh`.
     ///
-    /// `locked` = 呼叫者拿著這台裝置的鎖（`DeviceKeys::lock_for`），所以找檔案時可以短暫寫檔、登入試（見 `locate`）。
-    /// `locked` = the caller holds the device's lock (`DeviceKeys::lock_for`), so finding the file may write briefly
+    /// `locked` = 呼叫者拿著這台裝置的鎖（`DeviceKeys::lock_device`），所以找檔案時可以短暫寫檔、登入試（見 `locate`）。
+    /// `locked` = the caller holds the device's lock (`DeviceKeys::lock_device`), so finding the file may write briefly
     /// and test a login (see `locate`).
     pub async fn open(state: &AppState, username: &str, dev: super::Device, for_write: bool, locked: bool) -> anyhow::Result<Self> {
         let platform = state.device_keys.platform(state, dev, username).await;

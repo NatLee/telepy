@@ -82,6 +82,10 @@ pub struct Removal {
     pub removed_by: String,
     pub removed_at: String,
     pub restored_at: Option<String>,
+    /// 從哪個檔移除的（NULL = 記這一欄之前）。/ The file the lines were removed from (NULL = before this was recorded).
+    pub file: Option<String>,
+    /// 在哪台機器上移除的。/ The machine they were removed on.
+    pub machine: Option<String>,
 }
 
 impl Removal {
@@ -436,21 +440,36 @@ pub async fn sync_delete(db: &Db, tunnel_id: i64, username: &str) -> sqlx::Resul
 }
 
 /// 記下一次手動移除（還原用）。回傳紀錄 id。/ Record a manual removal so it can be undone; returns the record id.
-pub async fn removal_insert(db: &Db, tunnel_id: i64, username: &str, lines: &[String], keys: usize, removed_by_id: i64, removed_by: &str) -> sqlx::Result<i64> {
-    let r = sqlx::query("INSERT INTO telepy_device_key_removal (tunnel_id, username, lines, keys, removed_by_id, removed_by, removed_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+/// 一次手動移除。/ One manual removal.
+pub struct NewRemoval<'a> {
+    pub username: &'a str,
+    /// 從哪個檔移除（還原只寫回這裡）。/ The file removed from (a restore writes back only there).
+    pub file: &'a str,
+    /// 哪台機器（還原只在同一台）。/ Which machine (a restore only on the same one).
+    pub machine: &'a str,
+    pub lines: &'a [String],
+    pub keys: usize,
+    pub removed_by_id: i64,
+    pub removed_by: &'a str,
+}
+
+pub async fn removal_insert(db: &Db, tunnel_id: i64, r: NewRemoval<'_>) -> sqlx::Result<i64> {
+    let r = sqlx::query("INSERT INTO telepy_device_key_removal (tunnel_id, username, lines, keys, removed_by_id, removed_by, removed_at, file, machine) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
         .bind(tunnel_id)
-        .bind(username)
-        .bind(serde_json::to_string(lines).unwrap_or_else(|_| "[]".into()))
-        .bind(keys as i64)
-        .bind(removed_by_id)
-        .bind(removed_by)
+        .bind(r.username)
+        .bind(serde_json::to_string(r.lines).unwrap_or_else(|_| "[]".into()))
+        .bind(r.keys as i64)
+        .bind(r.removed_by_id)
+        .bind(r.removed_by)
         .bind(now_db())
+        .bind(r.file)
+        .bind(r.machine)
         .execute(&db.write)
         .await?;
     Ok(r.last_insert_rowid())
 }
 
-const REMOVAL_SELECT: &str = "SELECT id, tunnel_id, username, lines, keys, removed_by_id, removed_by, removed_at, restored_at FROM telepy_device_key_removal";
+const REMOVAL_SELECT: &str = "SELECT id, tunnel_id, username, lines, keys, removed_by_id, removed_by, removed_at, restored_at, file, machine FROM telepy_device_key_removal";
 
 pub async fn removal_by_id(db: &Db, tunnel_id: i64, id: i64) -> sqlx::Result<Option<Removal>> {
     sqlx::query_as(&format!("{REMOVAL_SELECT} WHERE tunnel_id = ? AND id = ?")).bind(tunnel_id).bind(id).fetch_optional(&db.read).await

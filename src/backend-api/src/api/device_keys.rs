@@ -742,8 +742,7 @@ async fn audit_remove(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
     if !dk::online(&state, t.reverse_port) {
         return Err(coded(StatusCode::CONFLICT, "device_offline", "The device is offline."));
     }
-    let lock = state.device_keys.lock_for(t.id);
-    let _guard = lock.lock().await;
+    let held = state.device_keys.lock_device(&state, t.id).await.map_err(|e| ApiError::error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
     // 刪除中的通道不再改裝置上的金鑰檔（同 `sync_tunnel`；拿到鎖之後才看）。/ No key file changes on a tunnel being
     // deleted (as `sync_tunnel`; checked once the lock is held).
     if crate::delete_runs::running(&t) {
@@ -754,9 +753,12 @@ async fn audit_remove(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
     let platform = state.device_keys.platform(&state, Device::of(&t), &acct).await;
     refuse_unknown_platform(&state, &t, &platform).await?;
     let file = AuthorizedKeysFile::open_on(&state, &acct, Device::of(&t), false, true, &platform).await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "device_error", format!("{e:#}")))?;
+    held.still_holds(&state, t.id).await.map_err(|e| coded(StatusCode::CONFLICT, "device_error", format!("{e:#}")))?;
     let content = file.read().await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "device_error", format!("{e:#}")))?;
-    // 隧道自己的服務金鑰永遠保護。/ The tunnel's own service key is always protected.
-    let service: BTreeSet<String> = dk::service_bares(&state, t.id).await?;
+    // 每一條通道的服務金鑰都保護（不只這條的）：移掉、之後又還原的話，會在那條通道刪除後把它裝回去（#734）。
+    // Every tunnel's service key is protected (not only this one's): removed and later restored, it would come back
+    // after that tunnel's delete (#734).
+    let service: BTreeSet<String> = dk::all_service_bares(&state).await?;
     let desired: BTreeMap<String, _> = dk::desired(&state.db, &t).await?;
     let mut listed: BTreeSet<String> = desired.get(&acct).map(|d| d.keys().cloned().collect()).unwrap_or_default();
     // 共用同一個檔的別的帳號（Windows 管理員）還要的金鑰也算「在清單上」：從這個帳號的卡片移掉它，等於把那個帳號的拿掉。
@@ -788,7 +790,9 @@ async fn audit_remove(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
         }
         removed = lines.len();
         // 記下移掉的行，7 天內可還原。/ Keep the removed lines so the removal can be undone for 7 days.
-        removal_id = Some(db::device_keys::removal_insert(&state.db, t.id, &acct, &lines, plan.remove.len(), me.id, &me.username).await?);
+        let machine = dk::machine_key(&state, t.id).await.map_err(|e| ApiError::error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+        let removal = db::device_keys::NewRemoval { username: &acct, file: file.path(), machine: &machine, lines: &lines, keys: plan.remove.len(), removed_by_id: me.id, removed_by: &me.username };
+        removal_id = Some(db::device_keys::removal_insert(&state.db, t.id, removal).await?);
         tracing::info!(tunnel_id = t.id, account = %acct, keys = plan.remove.len(), lines = removed, by = %me.username, "device keys: removed keys from authorized_keys");
         let audience = super::notify::tunnel_audience(&state, &t).await?;
         state.hub.notify_users(audience, &json!({ "action": "DEVICE-KEYS-UPDATED", "tunnel_id": t.id }));
@@ -821,7 +825,7 @@ async fn audit_removals(State(state): State<AppState>, AuthUser(me): AuthUser, P
     Ok(Json(json!({ "tunnel_id": t.id, "retention_days": db::device_keys::REMOVAL_RETENTION_DAYS, "removals": rows.iter().map(|r| removal_json(r, tz)).collect::<Vec<_>>() })))
 }
 
-#[utoipa::path(post, path = "/api/reverse/server/{id}/authorized-keys/restore/{removal_id}", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("removal_id" = i64, Path, description = "Removal record id (from the remove response or the removals list)")), responses((status = 200, body = super::schemas::AuthorizedKeyRestored), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "Device offline (code device_offline); or the tunnel is being deleted (code deleting); or which accounts are Windows administrators cannot be told yet (code platform_unknown)", body = super::schemas::ErrorBody)))]
+#[utoipa::path(post, path = "/api/reverse/server/{id}/authorized-keys/restore/{removal_id}", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("removal_id" = i64, Path, description = "Removal record id (from the remove response or the removals list)")), responses((status = 200, body = super::schemas::AuthorizedKeyRestored), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "Device offline (code device_offline); or the tunnel is being deleted (code deleting); or which accounts are Windows administrators cannot be told yet (code platform_unknown); or the lines came from another file or machine (code file_moved / machine_changed)", body = super::schemas::ErrorBody)))]
 async fn audit_restore(State(state): State<AppState>, AuthUser(me): AuthUser, Path((id, removal_id)): Path<(i64, i64)>) -> ApiResult<Json<Value>> {
     let (t, eff) = access(&state, me.id, id).await?;
     require_manager(eff)?;
@@ -831,8 +835,7 @@ async fn audit_restore(State(state): State<AppState>, AuthUser(me): AuthUser, Pa
     if !dk::online(&state, t.reverse_port) {
         return Err(coded(StatusCode::CONFLICT, "device_offline", "The device is offline."));
     }
-    let lock = state.device_keys.lock_for(t.id);
-    let _guard = lock.lock().await;
+    let held = state.device_keys.lock_device(&state, t.id).await.map_err(|e| ApiError::error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
     // 刪除中的通道不再改裝置上的金鑰檔（同 `sync_tunnel`；拿到鎖之後才看）。/ No key file changes on a tunnel being
     // deleted (as `sync_tunnel`; checked once the lock is held).
     if crate::delete_runs::running(&t) {
@@ -841,6 +844,23 @@ async fn audit_restore(State(state): State<AppState>, AuthUser(me): AuthUser, Pa
     let platform = state.device_keys.platform(&state, Device::of(&t), &record.username).await;
     refuse_unknown_platform(&state, &t, &platform).await?;
     let file = AuthorizedKeysFile::open_on(&state, &record.username, Device::of(&t), true, true, &platform).await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "device_error", format!("{e:#}")))?;
+    held.still_holds(&state, t.id).await.map_err(|e| coded(StatusCode::CONFLICT, "device_error", format!("{e:#}")))?;
+    // 只寫回當初移除的那個檔（#734）：帳號現在讀的若已經是別的檔（升級成管理員、家目錄搬了），寫進去等於在別的地方授權。
+    // Written back only to the file the lines were removed from (#734): if the account now reads another file (promoted
+    // to administrator, a moved home), writing there would authorize the lines somewhere else.
+    // 換了機器（接受了新的 host key）：同一個路徑也是另一台的檔，不寫。記這兩欄之前的移除說不出是哪個檔，也不寫。
+    // Another machine (a new host key accepted): the same path is another machine's file, so nothing is written. A
+    // removal made before these were recorded cannot tell which file it came from: nothing either.
+    let machine_now = dk::machine_key(&state, t.id).await.map_err(|e| ApiError::error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+    // 一定要有、而且是同一台。/ It must be there and be the same machine.
+    if record.machine.as_deref() != Some(machine_now.as_str()) {
+        return Err(coded(StatusCode::CONFLICT, "machine_changed", "These lines were removed on the machine this tunnel led to before its host key changed; nothing was restored."));
+    }
+    match record.file.as_deref() {
+        Some(from) if from == file.path() => {}
+        Some(from) => return Err(coded(StatusCode::CONFLICT, "file_moved", format!("These lines were removed from {from}, which this account no longer uses; nothing was restored."))),
+        None => return Err(coded(StatusCode::CONFLICT, "file_moved", "This removal does not say which file it came from (it is older than that record), so nothing was restored.")),
+    }
     let content = file.read().await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "device_error", format!("{e:#}")))?;
     let r = restore_lines(&content, &record.raw_lines());
     if let Some(new) = &r.content {

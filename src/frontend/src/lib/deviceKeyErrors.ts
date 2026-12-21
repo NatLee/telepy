@@ -16,6 +16,8 @@ const CODES: Record<string, TranslationKey> = {
     timeout: "keys.err.timeout",
     deleting: "keys.err.deleting",
     platform_unknown: "keys.err.platformUnknown",
+    file_moved: "keys.err.fileMoved",
+    machine_changed: "keys.err.machineChanged",
 };
 
 export function deviceKeyError(res: Response, body: unknown, fallback: string): string {
