@@ -60,50 +60,8 @@ function Warn([string]$Text) { Write-Host "warning: $Text" -ForegroundColor Yell
 # A stop with a reason: thrown, printed once by the outer handler (no `exit` deep inside).
 function Die([string]$Text) { throw [System.InvalidOperationException]::new("TELEPY-STOP $Text") }
 
-# --- running programs ------------------------------------------------------------------------------------------------
-# Native programs get one argument string, quoted by the rules Windows programs parse with (CommandLineToArgvW). Never
-# PowerShell's own argument passing: 5.1 drops empty arguments (ssh-keygen -N "") and mangles embedded quotes, and 7.3+
-# passes them differently again.
-function Quote-Arg([string]$Value) {
-    if ($Value -ne '' -and $Value -notmatch '[\s"]') { return $Value }
-    $out = '"'
-    $slashes = 0
-    foreach ($c in $Value.ToCharArray()) {
-        if ($c -eq '\') { $slashes++; continue }
-        if ($c -eq '"') { $out += ('\' * ($slashes * 2 + 1)) + '"' } else { $out += ('\' * $slashes) + $c }
-        $slashes = 0
-    }
-    return $out + ('\' * ($slashes * 2)) + '"'
-}
-function Join-Args([string[]]$List) { ($List | ForEach-Object { Quote-Arg $_ }) -join ' ' }
-# A path as the value of an ssh -o option: ssh splits option values at spaces unless they are quoted, and reads / like \.
-function Ssh-Path([string]$Path) { '"' + ($Path -replace '\\', '/') + '"' }
-# Run and capture: @{ Code; Out; Err }. stdin is empty, so nothing ever waits for a typed answer.
-function Run-Native([string]$Exe, [string[]]$List, [int]$TimeoutSec = 60) {
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $Exe
-    $psi.Arguments = Join-Args $List
-    $psi.UseShellExecute = $false
-    # The child shares this console (no window of its own either way). With none at all, Windows' ssh.exe sat until
-    # the timeout when run by a standard account over SSH (the Windows lab).
-    $psi.CreateNoWindow = $false
-    $psi.RedirectStandardInput = $true
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $p = [System.Diagnostics.Process]::Start($psi)
-    $p.StandardInput.Close()
-    $outTask = $p.StandardOutput.ReadToEndAsync()
-    $errTask = $p.StandardError.ReadToEndAsync()
-    if (-not $p.WaitForExit($TimeoutSec * 1000)) {
-        try { $p.Kill() } catch { }
-        $p.WaitForExit(5000) | Out-Null
-        $said = ''
-        if ($errTask.Wait(2000)) { $said = $errTask.Result.Trim() }
-        return @{ Code = -999; Out = ''; Err = "timed out after ${TimeoutSec}s $said" }
-    }
-    $p.WaitForExit()
-    return @{ Code = $p.ExitCode; Out = $outTask.Result; Err = $errTask.Result }
-}
+# --- running programs, carrier, launcher and task: the shared installer (templates/telepy_install_lib.ps1) ----------
+# @TELEPY_INSTALL_LIB_PS@
 
 # --- HTTP: Telepy's device answers are KEY=value lines; ?soft=1 = always 200 with STATUS=<code> first ----------------
 $script:Body = ''
@@ -272,34 +230,11 @@ function Get-Carrier {
     $script:CarrierDesc = "telepy-carrier $ver ($t, checksum verified)"
     return $exe
 }
-# Put the carrier at $Dest. Windows renames a running program (a rejoin's tunnel still using the old one) but will not
-# delete or overwrite it: the new one is staged next to it first, the old one renamed in the same folder (a rename,
-# never a copy to another drive), the new one put in place - the old one back if that fails - and old copies deleted
-# once nothing runs them.
-function Install-Carrier([string]$From, [string]$Dest) {
-    $dir = Split-Path -Parent $Dest
-    $stem = [IO.Path]::GetFileNameWithoutExtension($Dest)
-    $new = Join-Path $dir "$stem.new.exe"
-    Copy-Item -LiteralPath $From -Destination $new -Force -ErrorAction Stop
-    $old = $null
-    if (Test-Path -LiteralPath $Dest) {
-        $old = Join-Path $dir ("$stem.old-" + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.exe')
-        Rename-Item -LiteralPath $Dest -NewName (Split-Path -Leaf $old) -ErrorAction Stop
-    }
-    try { Rename-Item -LiteralPath $new -NewName (Split-Path -Leaf $Dest) -ErrorAction Stop } catch {
-        if ($old) { Rename-Item -LiteralPath $old -NewName (Split-Path -Leaf $Dest) -ErrorAction SilentlyContinue }
-        throw
-    }
-    Get-ChildItem -LiteralPath $dir -Filter "$stem.old-*.exe" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-}
-# ssh's ProxyCommand for the carrier at $Exe. Windows' ssh runs it without a shell: forward slashes, % doubled (ssh
-# expands %-tokens there), quoted when the path has a space. Automatic = --tcp: the carrier tries the SSH port first.
+# ssh's ProxyCommand for the carrier at $Exe, with this join's way in (Get-ProxyCommand in the shared installer).
 function Proxy-Command([string]$Exe) {
-    $p = ($Exe -replace '\\', '/') -replace '%', '%%'
-    if ($p -match ' ') { $p = '"' + $p + '"' }
-    $a = $p
-    if ($script:Transport -ne 'websocket') { $a += " --tcp ${gwHost}:$gwPort" }
-    return "$a $($wsUrl -replace '%', '%%')"
+    $tcp = ''
+    if ($script:Transport -ne 'websocket') { $tcp = "${gwHost}:$gwPort" }
+    return Get-ProxyCommand $Exe $wsUrl $tcp
 }
 # A key file's text, and whether it must be written back as UTF-8 without a BOM (what sshd reads). Windows PowerShell's
 # Out-File and `>` write UTF-16, `-Encoding utf8` a UTF-8 BOM. One rule, the server's too (decode_file): only clean
@@ -836,147 +771,19 @@ function Invoke-TelepyJoin {
         }
         $kind = 'runkey'
         if ($script:Elevated) { $kind = 'task' }
-        $sshArgs = Join-Args (@('-F', 'none') + $viaProxy + @('-i', $key, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=30',
-            '-o', 'ServerAliveCountMax=3', '-o', 'StrictHostKeyChecking=yes', '-o', "UserKnownHostsFile=$(Ssh-Path $knownHosts)", '-o', "HostKeyAlias=$gwAlias",
-            '-E', (Join-Path $userSsh "telepy-$installId.log"), '-p', $gwPort, '-NR', "0:127.0.0.1:$port", "$gwLogin@$gwHost"))
+        $sshArgs = Get-TelepySshArgs @{ ProxyCommand = $(if ($carrier) { Proxy-Command $carrierExe } else { '' }); Key = $key; KnownHosts = $knownHosts; Alias = $gwAlias; Dir = $userSsh; Id = $installId
+            GwPort = $gwPort; LocalPort = $port; GwUser = $gwUser; GwHost = $gwHost; Login = $gwLogin }
         $taskName = "\Telepy\telepy-$installId"
         $runName = "Telepy tunnel $installId"
-        $launch = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$launcher`""
-        $text = @"
-# Telepy tunnel $installId ('$tunnelName' on $TelepyUrl), written by Telepy's one-command join.
-# Keeps the reverse tunnel up: ssh.exe to Telepy's gateway, started again 10 s after it ends.
-# Remove it: delete the tunnel in Telepy, or run
-#   powershell -NoProfile -ExecutionPolicy Bypass -File "$launcher" -Uninstall
-# (the key and its line in the authorized keys file stay, like on Linux).
-# telepy-service: $kind
-param([switch]`$Uninstall)
-`$Self = `$PSCommandPath
-`$Ssh = '$($ssh -replace "'", "''")'
-`$SshArgs = '$($sshArgs -replace "'", "''")'
-`$PidFile = '$((Join-Path $userSsh "telepy-$installId.pid") -replace "'", "''")'
-`$Log = '$((Join-Path $userSsh "telepy-$installId.log") -replace "'", "''")'
-`$Task = '$taskName'
-`$RunName = '$runName'
-`$Carrier = '$($carrierExe -replace "'", "''")'
-`$UsesCarrier = [bool]$(if ($carrier) { 1 } else { 0 })
-$(if ($carrier -and $carrierUa) { "`$env:TELEPY_USER_AGENT = '$carrierUa'" })
-# Old carriers an update or a rejoin renamed while they ran: deleted once free. If the carrier itself is missing (a swap
-# cut short), the newest old copy is put back first instead.
-function Tidy-Carrier {
-    # Being deleted (the launcher's own file is gone), or no carrier in use: never put one back.
-    `$restore = `$UsesCarrier -and (Test-Path -LiteralPath `$Self)
-    `$olds = @(Get-ChildItem -LiteralPath (Split-Path -Parent `$Carrier) -Filter "`$([IO.Path]::GetFileNameWithoutExtension(`$Carrier)).old-*.exe" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
-    if (`$restore -and `$olds.Count -gt 0 -and -not (Test-Path -LiteralPath `$Carrier)) {
-        Rename-Item -LiteralPath `$olds[0].FullName -NewName (Split-Path -Leaf `$Carrier) -ErrorAction SilentlyContinue
-        `$olds = @(`$olds | Select-Object -Skip 1)
-    }
-    `$olds | Remove-Item -Force -ErrorAction SilentlyContinue
-}
-function Read-Pids { try { @(([IO.File]::ReadAllText(`$PidFile)).Trim() -split '\s+') } catch { @() } }
-function Stop-Recorded([string]`$Id, [string]`$Ticks) {
-    try { `$p = Get-Process -Id ([int]`$Id) -ErrorAction Stop; if (`$p.StartTime.Ticks -eq [long]`$Ticks) { Stop-Process -Id `$p.Id -Force -ErrorAction Stop } } catch { }
-}
-if (`$Uninstall) {
-    `$old = Read-Pids
-    Remove-Item -LiteralPath `$PidFile -Force -ErrorAction SilentlyContinue
-    if (`$old.Count -ge 4) { Stop-Recorded `$old[2] `$old[3] }
-    if (`$old.Count -ge 2) { Stop-Recorded `$old[0] `$old[1] }
-    Remove-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name `$RunName -ErrorAction SilentlyContinue
-    & schtasks.exe /Query /TN `$Task 2>`$null | Out-Null
-    if (`$LASTEXITCODE -eq 0) {
-        & schtasks.exe /Delete /TN `$Task /F 2>`$null | Out-Null
-        if (`$LASTEXITCODE -ne 0) { Write-Host "the task `$Task starts at boot and only an administrator can remove it: schtasks /Delete /TN `$Task /F (as administrator)" }
-    }
-    Remove-Item -LiteralPath `$Log -Force -ErrorAction SilentlyContinue
-    # The carrier and any old copies of it: deleted once the ssh using them has ended (up to 5 s).
-    `$stem = [IO.Path]::GetFileNameWithoutExtension(`$Carrier)
-    `$copies = { @(Get-ChildItem -LiteralPath (Split-Path -Parent `$Carrier) -ErrorAction SilentlyContinue | Where-Object { `$_.Name -eq "`$stem.exe" -or `$_.Name -like "`$stem.old-*.exe" -or `$_.Name -eq "`$stem.new.exe" }) }
-    for (`$i = 0; `$i -lt 10; `$i++) {
-        `$left = & `$copies
-        if (-not `$left) { break }
-        `$left | Remove-Item -Force -ErrorAction SilentlyContinue
-        Start-Sleep -Milliseconds 500
-    }
-    `$left = & `$copies
-    if (`$left) {
-        # Still in use: Windows deletes them at the next sign-in (RunOnce runs once and removes its own value).
-        # One wildcard for the carrier and its copies (a RunOnce command may be 260 characters at most).
-        `$del = 'cmd.exe /c del /f /q "' + (Join-Path (Split-Path -Parent `$Carrier) "`$stem*.exe") + '"'
-        `$ro = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce'
-        if (-not (Test-Path -LiteralPath `$ro)) { New-Item -Path `$ro -Force | Out-Null }
-        Set-ItemProperty -LiteralPath `$ro -Name "Telepy cleanup $installId" -Value `$del -ErrorAction SilentlyContinue
-        Write-Host "still in use; Windows deletes it at the next sign-in: `$Carrier"
-    }
-    Remove-Item -LiteralPath `$MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
-    Write-Host 'Telepy tunnel $installId removed.'
-    return
-}
-# One launcher at a time: the one named in the pid file. A newer one (a rejoin) takes it over; this one then stops its
-# ssh and ends. An ssh left from a launcher that was killed is stopped here.
-`$me = Get-Process -Id `$PID
-`$old = Read-Pids
-if (`$old.Count -ge 4) { Stop-Recorded `$old[2] `$old[3] }
-if (`$old.Count -ge 2 -and `$old[0] -ne "`$PID") { Stop-Recorded `$old[0] `$old[1] }
-[IO.File]::WriteAllText(`$PidFile, "`$PID `$(`$me.StartTime.Ticks) 0 0", [Text.Encoding]::ASCII)
-while (`$true) {
-    Remove-Item -LiteralPath `$Log -Force -ErrorAction SilentlyContinue
-    Tidy-Carrier
-    `$psi = New-Object System.Diagnostics.ProcessStartInfo `$Ssh, `$SshArgs
-    `$psi.UseShellExecute = `$false
-    `$psi.CreateNoWindow = `$false
-    try { `$p = [System.Diagnostics.Process]::Start(`$psi) } catch { `$p = `$null }
-    if (`$p) {
-        [IO.File]::WriteAllText(`$PidFile, "`$PID `$(`$me.StartTime.Ticks) `$(`$p.Id) `$(`$p.StartTime.Ticks)", [Text.Encoding]::ASCII)
-        while (-not `$p.HasExited) {
-            Start-Sleep -Seconds 5
-            Tidy-Carrier
-            `$now = Read-Pids
-            if (`$now.Count -lt 1 -or `$now[0] -ne "`$PID") { try { `$p.Kill() } catch { }; return }
-        }
-    }
-    Start-Sleep -Seconds 10
-    `$now = Read-Pids
-    if (`$now.Count -lt 1 -or `$now[0] -ne "`$PID") { return }
-}
-"@
-        [IO.File]::WriteAllText($launcher, $text, [Text.Encoding]::ASCII)
+        $launcher = Write-TelepyLauncher @{ Id = $installId; Dir = $userSsh; Kind = $kind; TunnelName = $tunnelName; TelepyUrl = $TelepyUrl; Ssh = $ssh; SshArgs = $sshArgs
+            UsesCarrier = [bool]$carrier; CarrierUa = $carrierUa; By = "Telepy's one-command join" }
+        $launch = Get-TelepyLaunch $launcher
         Note "launcher: $launcher"
         $ps = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
         $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
         if ($kind -eq 'task') {
-            # A task that starts at boot and runs as this account without storing its password (S4U).
-            $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-            $esc = [Security.SecurityElement]::Escape($launch)
-            $xml = @"
-<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>Telepy reverse tunnel $installId ($([Security.SecurityElement]::Escape($tunnelName)))</Description></RegistrationInfo>
-  <Triggers><BootTrigger><Enabled>true</Enabled><Delay>PT30S</Delay></BootTrigger></Triggers>
-  <Principals><Principal id="Author"><UserId>$sid</UserId><LogonType>S4U</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
-  <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <AllowHardTerminate>true</AllowHardTerminate>
-    <StartWhenAvailable>true</StartWhenAvailable>
-    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
-    <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
-    <AllowStartOnDemand>true</AllowStartOnDemand>
-    <Enabled>true</Enabled>
-    <Hidden>false</Hidden>
-    <RunOnlyIfIdle>false</RunOnlyIfIdle>
-    <WakeToRun>false</WakeToRun>
-    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <Priority>7</Priority>
-    <RestartOnFailure><Interval>PT1M</Interval><Count>255</Count></RestartOnFailure>
-  </Settings>
-  <Actions Context="Author"><Exec><Command>$ps</Command><Arguments>$esc</Arguments></Exec></Actions>
-</Task>
-"@
-            $xmlFile = Join-Path $tmp 'task.xml'
-            [IO.File]::WriteAllText($xmlFile, $xml, [Text.Encoding]::Unicode)
-            $r = Run-Native "$env:WINDIR\System32\schtasks.exe" @('/Create', '/TN', $taskName, '/XML', $xmlFile, '/F')
-            if ($r.Code -ne 0) { Die "the scheduled task could not be created: $(($r.Err + $r.Out).Trim())" }
+            $r = Register-TelepyTask $installId $tunnelName $launcher $tmp
+            if ($r.Code -ne 0) { Die "the scheduled task could not be created: $($r.Err)" }
             Note "starts at boot: scheduled task $taskName (runs as $me, password not stored)"
             # The same tunnel set up earlier from a normal window: the task replaces it.
             Remove-ItemProperty -LiteralPath $runKey -Name $runName -ErrorAction SilentlyContinue

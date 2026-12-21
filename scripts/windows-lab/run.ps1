@@ -1146,6 +1146,42 @@ Step 'Device carrier (Windows): the device''s older carrier is replaced by the s
     "before: $before; after: $after; renamed copies still running: $aside"
 }
 
+# 換連線方式（Windows，一鍵加入裝的開機工作排程）：只走 SSH port → 只走網頁 port（裝置上沒有 carrier 了，從 Telepy 下載）→
+# 自動。每次都是新的安裝代號、新的工作排程，舊的整個拿掉，金鑰留著，通道一直在。
+# Switching the way in (Windows, a one-command join's boot task): the SSH port only → the web port only (no carrier
+# left on the device: downloaded from Telepy) → automatic. A fresh install id and task each time, the old one removed
+# whole, the key kept, the tunnel up throughout.
+Step 'Device install (Windows): switching the administrator''s boot task (SSH port, web port, automatic)' {
+    Must ([bool]$script:JoinAdminId) 'no tunnel from the administrator''s join'
+    $id = $script:JoinAdminId
+    $v = Api Get "/api/reverse/server/$id/device-install"
+    Must ($v.switch.possible) "the switch is not offered: $($v.switch | ConvertTo-Json -Compress)"
+    $key = @(Get-ChildItem "$env:USERPROFILE\.ssh" -Filter 'telepy_tunnel_*' -File | Where-Object Extension -ne '.pub' | Select-Object -First 1).FullName
+    $seen = @()
+    foreach ($way in 'ssh', 'websocket', 'auto') {
+        $before = (Api Get "/api/reverse/server/$id/device-install").install_id
+        $r = (Api Post "/api/reverse/server/$id/device-install/switch" @{ transport = $way }).report
+        $r | ConvertTo-Json -Depth 8 | Set-Content "$Logs\switch-$way.json"
+        $steps = (@($r.steps) | ForEach-Object { "$($_.id)=$($_.state)" }) -join ' '
+        Must ($r.ok) "switch to $way failed: $($r.code) $($r.error); steps: $steps; install: $(@($r.install) | ConvertTo-Json -Compress); log: $($r.log)"
+        $after = (Api Get "/api/reverse/server/$id/device-install").install_id
+        Must ($after -and $after -ne $before) "the install id stayed $before"
+        Must ([bool](Get-ScheduledTask -TaskPath '\Telepy\' -TaskName "telepy-$after" -ErrorAction SilentlyContinue)) "no task telepy-$after"
+        Must (-not (Get-ScheduledTask -TaskPath '\Telepy\' -TaskName "telepy-$before" -ErrorAction SilentlyContinue)) "the old task telepy-$before is still there"
+        WaitFor "the old launcher telepy-$before to stop" 45 { if (-not (Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match "telepy-$before(?![a-z0-9])" })) { 'gone' } } | Out-Null
+        $t = WaitFor "the tunnel online, set up as $way" 60 { $x = Api Get "/api/reverse/server/keys/$id"; if ($x.way_in.live -and $x.way_in.setup -eq $way) { $x } }
+        $carrier = Join-Path "$env:USERPROFILE\.ssh" "telepy-$after-ws.exe"
+        if ($way -eq 'ssh') { Must (-not (Test-Path -LiteralPath $carrier)) "a carrier for the SSH port only: $carrier" }
+        else { Must (Test-Path -LiteralPath $carrier) "no carrier at $carrier" }
+        Must (Test-Path -LiteralPath $key) "the tunnel's key went: $key"
+        $who = TelepyRun @('ssh', 'win-join-admin@tpadm2', '--', 'whoami') 60
+        Must ("$($who.Out)" -match 'tpadm2') "telepy ssh after switching to ${way}: $($who.Out)"
+        $seen += "${way}: $before -> $after, live: $($t.way_in | ConvertTo-Json -Compress)"
+    }
+    $script:AdminCarrier = Join-Path "$env:USERPROFILE\.ssh" "telepy-$after-ws.exe"
+    $seen -join "`n"
+}
+
 Step 'Join (Windows): deleting the administrator''s tunnel removes its task and launcher' {
     Must ([bool]$script:JoinAdminId) 'no tunnel from the administrator''s join'
     # 同一把金鑰撥另一台 Telepy 伺服器（別的 port）的程序：不是這條通道的，刪的時候不碰，金鑰也留著。

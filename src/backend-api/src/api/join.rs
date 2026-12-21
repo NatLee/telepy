@@ -54,6 +54,19 @@ type SoftQuery = Query<HashMap<String, String>>;
 const INSTALL: &str = include_str!("../../templates/join_install.sh");
 /// Windows 的一行加入（PowerShell；只有 ASCII，見檔頭）。/ The Windows one-command join (PowerShell; ASCII only, see its header).
 const INSTALL_PS: &str = include_str!("../../templates/join_install.ps1");
+/// Windows 的共用安裝程式（啟動腳本、工作排程、carrier）：一鍵加入與換連線方式都插入這一份。
+/// The shared Windows installer (launcher, task, carrier): the one-command join and the switch both insert this one.
+pub const INSTALL_LIB_PS: &str = include_str!("../../templates/telepy_install_lib.ps1");
+/// 加入腳本裡放共用安裝程式的那一行。/ The line of the join script the shared installer replaces.
+pub const INSTALL_LIB_PS_MARK: &str = "# @TELEPY_INSTALL_LIB_PS@";
+
+/// Windows 的加入腳本：先填它自己的變數，再放進共用的安裝程式（照原樣，同 sh 版的順序）。
+/// The Windows join script: its own variables first, then the shared installer as it is (the order of the sh one).
+pub fn join_script_windows_text(m: &std::collections::HashMap<&str, String>) -> String {
+    // 標記那一行的換行（LF 或 CRLF）留著，函式庫自己結尾的不要：多一行空行。/ The mark's own line end (LF or CRLF)
+    // stays, the library's last one goes: no extra empty line.
+    crate::scripts::safe_substitute(INSTALL_PS, m).replace(INSTALL_LIB_PS_MARK, INSTALL_LIB_PS.trim_end_matches(['\r', '\n']))
+}
 /// SSH over WebSocket 的裝置端小程式（純 python3 標準函式庫）。/ The device-side WebSocket carrier (python3 stdlib only).
 pub const WS_CLIENT: &str = include_str!("../../templates/telepy_ws.py");
 
@@ -361,7 +374,7 @@ async fn install_script(State(state): State<AppState>, headers: HeaderMap) -> Re
 async fn install_script_windows(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let mut m = HashMap::new();
     m.insert("server_url", base_url(&state, &headers));
-    text(StatusCode::OK, join::with_checksum(&crate::scripts::safe_substitute(INSTALL_PS, &m)))
+    text(StatusCode::OK, join::with_checksum(&join_script_windows_text(&m)))
 }
 
 /// 預檢用的 gateway 資料（公開：位址、port、帳號、host key、WebSocket 位址都不是祕密）。腳本在**消耗 token 之前**

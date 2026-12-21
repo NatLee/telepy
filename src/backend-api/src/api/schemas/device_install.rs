@@ -172,7 +172,9 @@ pub struct DeviceInstallSwitchRequest {
 #[derive(ToSchema)]
 pub struct DeviceInstallSwitchPlan {
     pub possible: bool,
-    /// 不能做的原因（同改名的 blocker）。/ Why not (the rename's blockers).
+    /// 不能做的原因（同改名的 blocker；Windows：`windows` = 不是一鍵加入裝的開機工作排程、`windows_sign_in` = 登入時才
+    /// 啟動的安裝）。/ Why not (the rename's blockers; on Windows `windows` = not a one-command join's boot task,
+    /// `windows_sign_in` = an install that starts at sign-in).
     pub blocker: Option<String>,
     /// 隧道的 `way_in`（`ssh` / `websocket` / `auto`；null = 不知道）。/ The tunnel's way in.
     pub way_in: Option<String>,

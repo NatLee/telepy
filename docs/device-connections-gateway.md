@@ -98,7 +98,7 @@ The tab shows the way it was set up with, how it is connected right now and the 
 - It is make-before-break. The new service starts next to the old one under a new install id, and takes over only once Telepy has logged in through it. Then the old one and its helper files are removed.
 - If the new service can't connect, Telepy removes the new service again and nothing changes. Trying is safe, just slightly slower than not trying.
 - **How does it connect?** opens a diagram of both paths. Two "what if" switches block the SSH port or the web port, and the diagram shows where the device ends up. The same dialog opens from the SSH / SSH over WSS badge on the tunnel list.
-- It works wherever Telepy understood the service running the tunnel: systemd, launchd, a reconnect loop or OpenWrt's procd. Windows and a hand-written line in `/etc/rc.local` are listed but not switched.
+- It works wherever Telepy understood the service running the tunnel: systemd, launchd, a reconnect loop, OpenWrt's procd, and on Windows the one-command join's task that starts at boot. A Windows install that starts at sign-in (added from a normal window) and a hand-written line in `/etc/rc.local` are listed but not switched: the first would have to start inside the person's own sign-in, which Telepy can't reach, so run the one command again on the PC (from a window opened as administrator it starts at boot, and can be switched after that).
 
 ### The built-in client
 

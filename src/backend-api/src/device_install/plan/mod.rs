@@ -140,6 +140,10 @@ pub enum Blocker {
     Extra,
     /// 沒有多出來的。/ No extra copy.
     NothingExtra,
+    /// Windows 上登入時才啟動的安裝（Run 值）：新的要在那個人自己的登入裡啟動，從這裡做不到；在電腦上重新執行一行
+    /// 指令。/ A Windows install that starts at sign-in (a Run value): the new one would have to start in the person's
+    /// own sign-in, which can't be done from here; run the one command again on the PC.
+    WindowsSignIn,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

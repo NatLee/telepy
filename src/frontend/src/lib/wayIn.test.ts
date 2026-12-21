@@ -64,7 +64,7 @@ test("the tab's picture follows what the live connection says", async () => {
 
 test("every switch blocker has words of its own", async () => {
     const { switchBlockKey } = await import("./wayIn.ts");
-    for (const code of ["not_surveyed", "windows", "no_process", "nothing_to_rename", "unparsed", "needs_root", "unknown_owner", "odd_command", "unsupported", "extra"]) {
+    for (const code of ["not_surveyed", "windows", "windows_sign_in", "no_process", "nothing_to_rename", "unparsed", "needs_root", "unknown_owner", "odd_command", "unsupported", "extra"]) {
         assert.ok(switchBlockKey(code) in en, code);
         assert.notEqual(switchBlockKey(code), "wayIn.block.other", code);
     }
