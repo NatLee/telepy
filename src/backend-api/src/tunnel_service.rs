@@ -249,10 +249,16 @@ pub fn render(platform: Platform, tunnel: &Tunnel, mode: Mode, ctx: &Context) ->
     }
 }
 
+/// 沒有 BOM 的 UTF-8（`[Text.Encoding]::UTF8` 會在最前面多送一個）。/ UTF-8 without the BOM `[Text.Encoding]::UTF8` would send first.
+const UTF8_OUTPUT: &str = "try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch { }; ";
+
 /// `powershell -EncodedCommand`：UTF-16LE + base64，不必處理 cmd / PowerShell 的引號。
-/// PowerShell's -EncodedCommand (UTF-16LE base64): no quoting through cmd.exe or PowerShell.
+/// 輸出一律 UTF-8：不設的話是系統字碼頁（繁中 Windows 是 950），網卡名稱「乙太網路」讀回來就是亂碼。沒有主控台可設時照舊。
+/// PowerShell's -EncodedCommand (UTF-16LE base64): no quoting through cmd.exe or PowerShell. It answers in UTF-8:
+/// left alone it uses the system's code page (950 on a Traditional Chinese Windows), and an interface called 乙太網路
+/// came back garbled. Without a console to set, it answers as before.
 pub fn powershell_command(script: &str) -> String {
-    let utf16: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let utf16: Vec<u8> = format!("{UTF8_OUTPUT}{script}").encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
     format!(
         "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {}",
         base64::engine::general_purpose::STANDARD.encode(utf16)
@@ -984,7 +990,7 @@ mod tests {
         let b64 = cmd.rsplit(' ').next().unwrap();
         let bytes = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
         let units: Vec<u16> = bytes.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-        assert_eq!(String::from_utf16(&units).unwrap(), "Write-Output 'é'");
+        assert_eq!(String::from_utf16(&units).unwrap(), format!("{UTF8_OUTPUT}Write-Output 'é'"), "it answers in UTF-8");
         let posix = launch_command(Platform::Posix, "/tmp/telepy-stop-7.ab'c");
         assert!(posix.starts_with("P='/tmp/telepy-stop-7.ab'\\''c';"), "{posix}");
         assert!(posix.contains("setsid") && posix.contains("nohup") && posix.contains("systemd-run"));
@@ -1191,13 +1197,23 @@ T 'the key is kept for the other server' $true $KeyElsewhere.Yes
         assert!(powershell_command(&script).len() > CMD_LINE_MAX, "the case this exists for");
         let (cmd, input) = powershell_invocation(&script);
         assert_eq!(cmd, powershell_stdin_command());
-        assert!(cmd.len() < 1000, "{}", cmd.len());
+        assert!(cmd.len() < 1300, "{}", cmd.len());
         let input = String::from_utf8(input.expect("stdin")).expect("ascii");
         let (len, rest) = input.split_once('\n').expect("a length line");
         let b64 = rest.trim_end();
         assert_eq!(len.parse::<usize>().expect("a number"), b64.len(), "the starter reads exactly this many characters");
         let sent = base64::engine::general_purpose::STANDARD.decode(b64).expect("base64");
         assert_eq!(String::from_utf8(sent).expect("utf-8"), script);
+    }
+
+    /// 回答是 UTF-8，前面沒有 BOM（`PWSH` 才跑；字碼頁 950 的樣子是在一台繁中 Windows 11 上看到的）。
+    /// It answers in UTF-8 with no BOM in front (`PWSH` only; what code page 950 does was seen on a Windows 11 in Traditional Chinese).
+    #[test]
+    fn powershell_answers_in_utf8() {
+        let Ok(pwsh) = std::env::var("PWSH") else { return };
+        let cmd = powershell_command("'乙太網路'; [Console]::OutputEncoding.WebName; [Console]::OutputEncoding.GetPreamble().Length");
+        let out = std::process::Command::new(pwsh).args(["-NoProfile", "-NonInteractive", "-EncodedCommand", cmd.rsplit(' ').next().unwrap()]).output().unwrap();
+        assert_eq!(String::from_utf8(out.stdout).unwrap().lines().collect::<Vec<_>>(), ["乙太網路", "utf-8", "0"]);
     }
 
     /// 啟動指令在真的 pwsh 裡：長度那行之後的內容照跑，stdin 不關也不會卡住（`PWSH` 才跑）。
