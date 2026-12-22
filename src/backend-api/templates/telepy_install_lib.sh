@@ -9,7 +9,7 @@
 #   TI_SERVICE  procd | systemd | systemd-user | launchd | loop, and in the join script docker | compose (join_docker.sh)
 #   TI_SUDO     "" or "sudo -n": how a system file is written when this account is not root
 #   TI_RETIRE_OTHERS  1 = once the new service runs, remove any other service of this id (the join's re-run)
-# then: ti_begin; ti_set KEY VALUE ...; ti_install. Results: TI_FILE, TI_NAME, TI_RUNNING, TI_BOOT, TI_AS; on a
+# then: ti_begin; ti_set KEY VALUE ...; ti_install. Results: TI_FILE, TI_NAME, TI_RUNNING, TI_BOOT, TI_KEPT, TI_AS; on a
 # failure ti_install returns 1 and TI_ERROR says what failed (nothing is half-written: files are moved into place).
 # Names used here start with ti_ / TI_ (sh has no locals).
 
@@ -229,6 +229,32 @@ ti_place() {
     esac
 }
 
+# OpenWrt's firmware upgrade (sysupgrade) writes a new system and brings back only the files that are listed: those of
+# its own packages and what a file in /lib/upgrade/keep.d names. Without a list of ours the key, the settings and the
+# service were gone after it, and the router had to be joined again. The list names itself too (the next upgrade needs
+# it as well) and goes with the service. Only files that are there are named; a failure is no reason to stop.
+# (TI_KEEP_DIR is only ever set by tests.)
+ti_keep_file() { printf '%s/%s' "${TI_KEEP_DIR:-/lib/upgrade/keep.d}" "$TI_NAME"; }
+ti_keep_list() {
+    printf '# Telepy reverse tunnel %s: kept by a firmware upgrade (sysupgrade)\n' "$TI_ID"
+    ti_conf_of() { ti_sys sed -n "s/^$1=//p" "$(ti_conf)" 2>/dev/null | tail -n 1; }
+    ti_key=$(ti_conf_of KEY)
+    printf '%s\n' "$(ti_keep_file)"
+    for ti_f in "$TI_FILE" /etc/rc.d/[SK][0-9][0-9]"$TI_NAME" "$(ti_conf)" "$(ti_launcher)" "$(ti_base).known_hosts" "$(ti_base)-ws.bin" "$(ti_base)-ws.py" \
+        "$ti_key" "${ti_key:+$ti_key.pub}" "$(ti_conf_of AUTHORIZED_KEYS)" "$(ti_conf_of DBCLIENT_KNOWN_HOSTS)"; do
+        # sysupgrade hands the lines to find unquoted: a name with a space or a pattern in it would be another file.
+        case "$ti_f" in ""|*[!A-Za-z0-9._/@+:,-]*) continue ;; esac
+        if [ -e "$ti_f" ] || ti_sys test -e "$ti_f" 2>/dev/null; then printf '%s\n' "$ti_f"; fi
+    done
+}
+# TI_KEPT: yes, no (it could not be written), or empty where there is no such thing.
+ti_keep() {
+    TI_KEPT=""
+    [ -d "${TI_KEEP_DIR:-/lib/upgrade/keep.d}" ] || return 0
+    if ti_keep_list | ti_put "$(ti_keep_file)" 644 2>/dev/null; then TI_KEPT=yes; else TI_KEPT=no; TI_ERROR=""; fi
+    return 0
+}
+
 # How root runs a command as the tunnel's account. su on Linux takes the shell to use (-s); macOS's and the BSDs' hand
 # every argument to the account's own shell, where -s means "read commands from standard input": from a terminal it
 # waits for ever (a join on a Mac hung there), from /dev/null it ends well having run nothing. So what counts is that
@@ -353,7 +379,7 @@ ti_stop_service() {
                     ti_uid=$(id -u "$TI_USER" 2>/dev/null || id -u)
                     launchctl bootout "gui/$ti_uid/$TI_NAME" >/dev/null 2>&1 || launchctl bootout "user/$ti_uid/$TI_NAME" >/dev/null 2>&1; rm -f "$TI_FILE" ;;
             esac ;;
-        procd) ti_sys "$TI_FILE" stop >/dev/null 2>&1; ti_sys "$TI_FILE" disable >/dev/null 2>&1; ti_sys rm -f "$TI_FILE" ;;
+        procd) ti_sys "$TI_FILE" stop >/dev/null 2>&1; ti_sys "$TI_FILE" disable >/dev/null 2>&1; ti_sys rm -f "$TI_FILE" "$(ti_keep_file)" ;;
         loop)
             ti_loop_as
             ti_l=$(ti_launcher)
@@ -466,7 +492,7 @@ ti_install() {
     return "$ti_result"
 }
 ti_install_steps() {
-    TI_RUNNING=unknown; TI_BOOT=unknown; TI_AS=$TI_USER; TI_SU=""; TI_REPLACED=""; TI_LEFT=""; TI_PREVIOUS=""
+    TI_RUNNING=unknown; TI_BOOT=unknown; TI_AS=$TI_USER; TI_SU=""; TI_REPLACED=""; TI_LEFT=""; TI_PREVIOUS=""; TI_KEPT=""
     ti_place || return 1
     if [ "$TI_SERVICE" = loop ]; then ti_loop_as || return 1; fi
     ti_set SERVICE "$TI_SERVICE" && ti_set SERVICE_NAME "$TI_NAME" && ti_set SERVICE_FILE "$TI_FILE" && ti_set RUN_USER "$TI_AS" || return 1
@@ -530,7 +556,8 @@ ti_install_steps() {
             if ti_sys "$TI_FILE" running >/dev/null 2>&1; then ti_sys "$TI_FILE" restart; else ti_sys "$TI_FILE" start; fi || { TI_ERROR="$TI_FILE start failed"; return 1; }
             sleep 1
             if ti_sys "$TI_FILE" running >/dev/null 2>&1; then TI_RUNNING=yes; else TI_RUNNING=no; fi
-            if ti_sys "$TI_FILE" enabled >/dev/null 2>&1; then TI_BOOT=yes; else TI_BOOT=no; fi ;;
+            if ti_sys "$TI_FILE" enabled >/dev/null 2>&1; then TI_BOOT=yes; else TI_BOOT=no; fi
+            ti_keep ;;
         loop)
             ti_last_moment || return 1
             # A loop of this install that is already running goes first (a re-run): the new one reads the new settings.

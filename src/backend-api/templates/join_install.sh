@@ -1295,6 +1295,67 @@ older_is_ours() {
     return 1
 }
 
+# One join at a time in a key folder. Two that ran at the same moment shared the key one of them had just made, and when
+# Telepy refused that one, its cleaning up took the key the other had registered with. The lock is a file with the
+# process in it, put in place with `ln` (which never replaces one); it is held from before the key is looked for until
+# the service runs, and goes with the run. One left by a run that was killed is recognised: a process is its number
+# and its start time, so a number used again after a reboot does not count.
+join_mark() {
+    if [ -r "/proc/$1/stat" ]; then jm=$(sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20)
+    # (In one language and one time zone: two terminals of a Mac write the same start time in two ways.)
+    else jm=$(LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' '_'); fi
+    [ -z "$jm" ] || printf '%s %s' "$1" "$jm"
+}
+JOIN_LOCK=""
+# The key folder, the account's own at once (with sudo it is made by root): a refused run must not leave it root's.
+own_ssh_dir() {
+    mkdir -p "$SSH_DIR"
+    chmod 700 "$SSH_DIR"
+    if [ "$IS_ROOT" -eq 1 ]; then
+        case "$SSH_DIR" in "$TARGET_HOME"/*) chown "$TARGET_USER:$TARGET_GROUP" "$SSH_DIR" 2>/dev/null || true ;; esac
+    fi
+}
+join_lock() {
+    # This script's own number, asked in a line of its own: inside another $( ) it would be that subshell's.
+    jl_pid=$(exec sh -c 'echo "$PPID"')
+    jl_me=$(join_mark "$jl_pid")
+    # A machine that cannot tell processes apart goes on without.
+    [ -n "$jl_me" ] || return 0
+    jl_file="$SSH_DIR/telepy-join.lock"
+    jl_new="$jl_file.${jl_me%% *}"
+    JOIN_LOCK=$jl_file
+    printf '%s\n' "$jl_me" > "$jl_new" && chmod 644 "$jl_new" || die "cannot write in $SSH_DIR"
+    jl_turns=0
+    jl_odd=0
+    until ln "$jl_new" "$jl_file" 2>/dev/null; do
+        jl_who=$(cat "$jl_file" 2>/dev/null) || jl_who=""
+        if [ -z "$jl_who" ]; then
+            # Gone since, or a file system without links: tried again a few times, then without the lock.
+            jl_odd=$((jl_odd + 1))
+            [ "$jl_odd" -lt 5 ] || { rm -f "$jl_new"; JOIN_LOCK=""; return 0; }
+        elif [ "$(join_mark "${jl_who%% *}")" != "$jl_who" ]; then
+            # Its run is over. Moved away, not deleted: another join may have put its own there meanwhile.
+            mv "$jl_file" "$jl_new.old" 2>/dev/null || true
+            [ "$(cat "$jl_new.old" 2>/dev/null)" = "$jl_who" ] || ln "$jl_new.old" "$jl_file" 2>/dev/null || true
+            rm -f "$jl_new.old"
+            continue
+        elif [ "$jl_turns" -ge "${JOIN_LOCK_TURNS:-90}" ]; then
+            die "another join is still running on this machine (process ${jl_who%% *}). Nothing was registered: run this again when it is done."
+        else
+            [ "$jl_turns" -gt 0 ] || say "another join is running on this machine (process ${jl_who%% *}); waiting for it to finish"
+            jl_turns=$((jl_turns + 1))
+        fi
+        sleep 2
+    done
+    rm -f "$jl_new"
+}
+join_unlock() {
+    [ -n "$JOIN_LOCK" ] || return 0
+    rm -f "$jl_new" "$jl_new.old"
+    if [ "$(cat "$JOIN_LOCK" 2>/dev/null)" = "$jl_me" ]; then rm -f "$JOIN_LOCK"; fi
+    JOIN_LOCK=""
+}
+
 # What a signal does to the run: it ends it, through the EXIT trap's cleaning up. Set at the start, and again once the
 # service is installed: from the registration to there a hangup is ignored, and a container's start ignores all three.
 join_signals() { trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM; }
@@ -1402,7 +1463,7 @@ main() {
     # The installer's temporary settings folder too, when the join ends before ti_install cleans it.
     # A start that did not get to its end is undone (join_undo). Interrupted = ended, through the same door.
     # A second signal must not cut the cleaning up short.
-    trap 'trap "" HUP INT TERM; drop_test_key || :; join_undo || :; rm -rf "$TMP" || :; [ -z "${TI_TMP:-}" ] || rm -rf "$TI_TMP" || :' EXIT
+    trap 'trap "" HUP INT TERM; drop_test_key || :; join_undo || :; join_unlock || :; rm -rf "$TMP" || :; [ -z "${TI_TMP:-}" ] || rm -rf "$TI_TMP" || :' EXIT
     join_signals
     SELF_CHECK=""
     self_check "$0"
@@ -1916,7 +1977,9 @@ main() {
 
     # --- which authorized_keys the server reads -----------------------------------------------------
     # Without root, a system service already running a tunnel with this key to this server cannot be replaced: say so
-    # before anything (authorized_keys, the key, the registration) is touched.
+    # before anything (authorized_keys, the key, the registration) is touched. Only one join gets past here at a time.
+    [ -d "$SSH_DIR" ] || own_ssh_dir
+    join_lock
     if [ "$IS_ROOT" -eq 0 ] && SYS_SVC=$(system_service_with_key); then
         die "this machine already runs a Telepy tunnel with this key as a system service ($SYS_SVC), and only root can replace it. Nothing was changed: run the same command again with sudo."
     fi
@@ -1937,12 +2000,7 @@ main() {
 
     # --- tunnel key ---------------------------------------------------------------------------------
     step "Preparing the tunnel key"
-    mkdir -p "$SSH_DIR"
-    chmod 700 "$SSH_DIR"
-    # The account's own folder at once (with sudo it was just made by root): a refused run must not leave it root's.
-    if [ "$IS_ROOT" -eq 1 ]; then
-        case "$SSH_DIR" in "$TARGET_HOME"/*) chown "$TARGET_USER:$TARGET_GROUP" "$SSH_DIR" 2>/dev/null || true ;; esac
-    fi
+    own_ssh_dir
     KEY_OPENSSH="$SSH_DIR/telepy_tunnel_ed25519"
     KEY_DROPBEAR="$SSH_DIR/telepy_tunnel_dropbear"
     # A key an earlier join made with Dropbear's ssh-keygen (see openssh_keygen): Dropbear's format under the OpenSSH
@@ -2291,6 +2349,7 @@ main() {
     fi
     join_start
     join_signals
+    join_unlock
     [ -z "$TI_REPLACED" ] || say "this install ran as another service before ($TI_REPLACED): it was stopped and removed"
     [ -z "$TI_LEFT" ] || warn "an earlier service of this install is still on this device and this account may not remove it: $TI_LEFT. It would compete with the new one for the tunnel; run this again with sudo."
     RUNNING=$TI_RUNNING; BOOT=$TI_BOOT; SERVICE_KIND=$TI_SERVICE; SERVICE_NAME=$TI_NAME; SERVICE_FILE=$TI_FILE
@@ -2299,7 +2358,17 @@ main() {
         procd)
             FILES="$FILES $TI_FILE"
             LOGS="logread -e $UNIT   # or: logread | grep $(basename "$SSH_BIN")"
-            say "installed the procd service $UNIT ($TI_FILE)" ;;
+            say "installed the procd service $UNIT ($TI_FILE)"
+            case "$TI_KEPT" in
+                yes)
+                    FILES="$FILES $(ti_keep_file)"
+                    say "a firmware upgrade that keeps the settings (sysupgrade) keeps this tunnel too"
+                    # /rom is the firmware itself: a client from a package is not in the next one. The file behind the
+                    # name is asked for: /usr/bin/ssh is in every firmware, as a link to Dropbear.
+                    client_file=$(readlink -f "$SSH_BIN" 2>/dev/null) || client_file=$SSH_BIN
+                    if [ "$CLIENT" != builtin ] && [ -d /rom/bin ] && { [ ! -e "/rom$client_file" ] || [ -L "/rom$client_file" ]; }; then note "after an upgrade install the package of $SSH_BIN again: the firmware does not have it"; fi ;;
+                no) warn "could not write $(ti_keep_file): a firmware upgrade will not keep this tunnel, join again after one" ;;
+            esac ;;
         systemd)
             FILES="$FILES $TI_FILE"
             LOGS="journalctl -u $UNIT -f"

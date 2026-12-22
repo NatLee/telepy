@@ -580,6 +580,7 @@ function Invoke-TelepyJoin {
     # This machine's host keys: each accepted only after a strict handshake with exactly that key. The login is this
     # account with every way to authenticate off (the host key is checked before that): a made-up name made Windows'
     # sshd look the account up for longer than the probe waits (the Windows lab).
+    $lock = $null
     $tmp = Join-Path $env:TEMP ('telepy-join-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force -Path $tmp | Out-Null
     try {
@@ -738,6 +739,18 @@ function Invoke-TelepyJoin {
 
         # -----------------------------------------------------------------------------------------------------------
         Step 'Tunnel key'
+        # One join at a time in this folder: two at the same moment shared a key one of them had just made, and that one's
+        # cleaning up after a refusal took it from the other. Windows closes (and here deletes) the file with the process,
+        # however it ends.
+        $lockFile = Join-Path $userSsh 'telepy-join.lock'
+        for ($turn = 0; -not $lock; $turn++) {
+            try { $lock = New-Object IO.FileStream($lockFile, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None, 1, [IO.FileOptions]::DeleteOnClose) }
+            catch {
+                if ($turn -ge 90) { Die "another join is still running on this machine, or $lockFile cannot be written ($($_.Exception.GetBaseException().Message)). Nothing was registered: run this again when it is done." }
+                if ($turn -eq 0) { Note 'another join is running on this machine; waiting for it to finish' }
+                Start-Sleep -Seconds 2
+            }
+        }
         $keyNew = $false
         if (Test-Path -LiteralPath $key) {
             Note "using $key"
@@ -889,6 +902,8 @@ function Invoke-TelepyJoin {
             if ($env:SSH_CONNECTION) { Warn 'started from an SSH login: Windows ends it when that login ends; it starts again when you sign in on this PC' }
         }
 
+        $lock.Dispose(); $lock = $null
+
         # -----------------------------------------------------------------------------------------------------------
         Step 'Waiting for Telepy to log in through the tunnel'
         $deadline = (Get-Date).AddSeconds(120)
@@ -910,6 +925,7 @@ function Invoke-TelepyJoin {
         if ($phase -eq 'connected') { Die "the tunnel is up, but Telepy has not finished checking the login ($detail). Check the device in Telepy: $webUrl" }
         Die "the tunnel did not come up within 120 seconds. Outbound TCP to ${gwHost}:$gwPort must be allowed; the last error of ssh is in $(Join-Path $userSsh "telepy-$installId.log"). The launcher keeps retrying, and Telepy will show the device once it connects."
     } finally {
+        if ($lock) { $lock.Dispose() }
         Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     }
 }

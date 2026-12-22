@@ -24,7 +24,7 @@ export const join: Record<keyof typeof source, string> = {
     "join.where.change": "變更",
     "join.where.changeDone": "完成",
     "join.where.changeNote": "只換下面那行指令：還是同一次加入，剩下的時間不變。",
-    "join.openwrtHint": "原廠韌體沒有 curl 也沒有 sudo，所以這行用 wget、以 root 執行。通道裝成 procd 服務，路由器開機就啟動。",
+    "join.openwrtHint": "原廠韌體沒有 curl 也沒有 sudo，所以這行用 wget、以 root 執行。通道裝成 procd 服務，路由器開機就啟動；升級韌體時選擇保留設定，通道也會留著。",
     "join.openwrtPaste": "用 root 登入路由器（ssh root@192.168.1.1，或它實際的位址），貼上指令。這個頁面會同步顯示進度。",
     "join.openwrtTls": "21.02 以前的韌體要先裝這些才連得到 https：{cmd}",
     "join.keyListRootHint": "路由器一連上，Telepy 就會把它們放進它的 root 帳號，你就能從自己的電腦 ssh 進去。",
