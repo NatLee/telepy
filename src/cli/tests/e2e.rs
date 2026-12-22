@@ -56,6 +56,32 @@ async fn join_on_this_computer(h: &Path) {
         let dir = args.split_whitespace().nth(2).and_then(|p| Path::new(p).parent()).unwrap().to_path_buf();
         assert!(!dir.exists(), "{} is still there", dir.display());
     }
+    // 跑到一半關掉終端機（訊號送給整組程序，或沒有 shell 時只送給 telepy），或 telepy 被 `kill`：後兩種由它轉給腳本：等腳本收拾完，票取消、檔案刪掉。
+    // The terminal closed half way (the whole process group is told, or telepy alone without a shell), or telepy killed: it
+    // passes the last two on. The script gets to clean up, then the ticket is cancelled and the files are gone.
+    std::fs::write(&sudo, "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$HOME/sudo.args\"\ntrap 'echo HUP > \"$HOME/sudo.end\"; exit 129' HUP\ntrap 'echo TERM > \"$HOME/sudo.end\"; exit 143' TERM\n: > \"$HOME/sudo.up\"\ni=0; while [ $i -lt 200 ]; do sleep 0.1; i=$((i+1)); done\nexit 1\n").unwrap();
+    for (signal, whole_group) in [("HUP", true), ("HUP", false), ("TERM", false)] {
+        for f in ["sudo.up", "sudo.end"] {
+            let _ = std::fs::remove_file(h.join(f));
+        }
+        use std::os::unix::process::CommandExt;
+        let mut c = telepy_command(h, &["join", "--yes", "--name", "here-box"], &[("PATH", &path), ("SSH_CONNECTION", "")]);
+        let child = c.process_group(0).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        for _ in 0..200 {
+            if h.join("sudo.up").exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let to = format!("{}{}", if whole_group { "-" } else { "" }, child.id());
+        assert!(std::process::Command::new("/bin/kill").args(["-s", signal, "--", &to]).status().unwrap().success());
+        let o = tokio::task::spawn_blocking(move || child.wait_with_output()).await.unwrap().unwrap();
+        let said = String::from_utf8_lossy(&o.stderr).into_owned();
+        assert!(o.status.code() == Some(130) && said.contains("Stopped.") && said.contains("was cancelled"), "{signal}: {:?} {said}", o.status);
+        assert_eq!(read("sudo.end").trim(), signal, "the script is told the same and ends by itself");
+        let dir = read("sudo.args").split_whitespace().nth(2).and_then(|p| Path::new(p).parent()).unwrap().to_path_buf();
+        assert!(!dir.exists(), "{signal}: {} is still there", dir.display());
+    }
     let o = telepy_env(h, &["rejoin", "box", "--here", "--yes"], &[("PATH", &path), ("SSH_CONNECTION", "192.0.2.1 5 192.0.2.2 22")]).await;
     assert!(o.code == 2 && o.stderr.contains("telepy rejoin box --now"), "over SSH: {} {}", o.code, o.stderr);
 }
@@ -63,9 +89,10 @@ async fn join_on_this_computer(h: &Path) {
 #[cfg(not(unix))]
 async fn join_on_this_computer(_: &Path) {}
 
-async fn telepy_env(home: &Path, args: &[&str], envs: &[(&str, &str)]) -> Out {
-    let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_telepy"))
-        .args(args)
+/// 在這個家目錄裡跑 telepy 的指令，開發者自己的設定都不看。/ The command that runs telepy in this home, blind to the developer's own settings.
+fn telepy_command(home: &Path, args: &[&str], envs: &[(&str, &str)]) -> std::process::Command {
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_telepy"));
+    c.args(args)
         .envs(envs.iter().copied())
         .env_remove("TELEPY_SSH_VIA")
         .env_remove("TELEPY_SSH_FALLBACK")
@@ -83,10 +110,12 @@ async fn telepy_env(home: &Path, args: &[&str], envs: &[(&str, &str)]) -> Out {
         .env_remove("TELEPY_TOKEN")
         // 開發者的 ssh-agent 不算這台「電腦」的金鑰。/ The developer's ssh-agent is not this test computer's.
         .env_remove("SSH_AUTH_SOCK")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .await
-        .expect("run telepy");
+        .stdin(std::process::Stdio::null());
+    c
+}
+
+async fn telepy_env(home: &Path, args: &[&str], envs: &[(&str, &str)]) -> Out {
+    let out = tokio::process::Command::from(telepy_command(home, args, envs)).output().await.expect("run telepy");
     Out { code: out.status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&out.stdout).into(), stderr: String::from_utf8_lossy(&out.stderr).into() }
 }
 

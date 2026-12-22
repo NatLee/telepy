@@ -18,10 +18,11 @@
 //! way, and nothing tells that reliably (a tunnel's far end can be any address), so Telepy does it (`--now`).
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Arc;
 
 use super::*;
+use crate::signals::Stop;
 
 /// 加入腳本最大多大（現在約 120 KB）。/ The largest join script accepted (about 120 KB today).
 const SCRIPT_MAX: u64 = 2 * 1024 * 1024;
@@ -156,6 +157,14 @@ fn fetch_script(server: &str, windows: bool) -> Result<String> {
     Ok(text)
 }
 
+fn script_name(p: &Place) -> &'static str {
+    if p.windows {
+        "install.ps1"
+    } else {
+        "install.sh"
+    }
+}
+
 /// 放腳本與 token 的暫存資料夾：只有這個帳號進得去，離開時刪掉。/ The folder for the script and the token: only this
 /// account can enter it, and it goes away in the end.
 struct Staging(PathBuf);
@@ -197,29 +206,79 @@ impl Drop for Staging {
     }
 }
 
-/// 從發票起 Ctrl+C 不直接結束這個程式：終端機也把它送給腳本，等腳本停下來，這裡再收拾（刪檔、取消票）。
-/// From the mint on, Ctrl+C does not end this program at once: the terminal sends it to the script too, and once that
-/// stopped the cleanup happens here (files removed, ticket cancelled).
-fn hold_ctrl_c() -> Arc<AtomicBool> {
-    let hit = Arc::new(AtomicBool::new(false));
-    let seen = hit.clone();
-    let (ready, wait) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
-        rt.block_on(async {
-            loop {
-                let next = tokio::signal::ctrl_c();
-                let _ = ready.send(());
-                if next.await.is_err() {
-                    return;
-                }
-                seen.store(true, Ordering::SeqCst);
-            }
-        });
-    });
-    let _ = wait.recv_timeout(Duration::from_secs(1));
-    hit
+/// 從發票起，要它停下來的訊號不直接結束這個程式：等腳本停下來，這裡再收拾（刪檔、取消票）。
+/// From the mint on, a signal to stop does not end this program at once: once the script stopped, the cleanup happens
+/// here (files removed, ticket cancelled).
+#[derive(Clone, Default)]
+struct Held {
+    /// 收到過任何一種。/ Any of them came.
+    stopped: Arc<AtomicBool>,
+    /// 腳本可能沒收到的那個訊號，還沒轉給它（0 = 沒有）。/ The signal the script may not have got, not passed on yet (0 = none).
+    pass_on: Arc<AtomicI32>,
 }
+
+impl Held {
+    fn watch() -> Held {
+        let held = Held::default();
+        let seen = held.clone();
+        crate::signals::watch(move |stop| {
+            // 照原樣轉：登記之後腳本不理 HUP（會把安裝做完），但 TERM 會停。/ Passed on as it is: once registered the script
+            // ignores HUP (it finishes the install) but stops on TERM.
+            match stop {
+                Stop::CtrlC => {}
+                Stop::Closed => seen.pass_on.store(1, Ordering::SeqCst),
+                Stop::Asked => seen.pass_on.store(15, Ordering::SeqCst),
+            }
+            seen.stopped.store(true, Ordering::SeqCst);
+        });
+        held
+    }
+
+    fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
+    }
+
+    /// 問一句；等回答時被要求停下來就是 None（讀鍵盤的那條執行緒留著，程式馬上就結束了）。
+    /// Ask; None when told to stop while waiting for the answer (the thread reading the keyboard is left behind, the
+    /// program is about to end).
+    fn ask(&self, question: &'static str) -> Option<String> {
+        let (tell, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tell.send(uninstall_cmd::ask(question));
+        });
+        loop {
+            match answer.recv_timeout(LOOK_AGAIN) {
+                Ok(a) => return a,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !self.stopped() => {}
+                Err(_) => return None,
+            }
+        }
+    }
+
+    /// 等腳本結束。Ctrl+C 它自己也收得到；`kill` 只有我們收到，關掉終端機也可能只有我們（`ssh -t 主機 telepy join`，沒有 shell
+    /// 替它轉），所以轉給它。sudo 不收一般帳號的訊號，那就等它做完。
+    /// Wait for the script to end. Ctrl+C reaches it too; a `kill` reached only us, and so may a closed terminal (`ssh -t
+    /// host telepy join`: no shell passes it on), so it is told. sudo takes no signal from a plain account: then the
+    /// script is waited for.
+    fn wait(&self, child: &mut std::process::Child) -> std::io::Result<std::process::ExitStatus> {
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(status);
+            }
+            #[cfg(unix)]
+            if let signal @ 1.. = self.pass_on.swap(0, Ordering::SeqCst) {
+                if let Ok(pid) = libc::pid_t::try_from(child.id()) {
+                    // SAFETY: 送訊號給我們自己啟動、還沒收回的子程序。/ A signal to a child we started and have not reaped.
+                    unsafe { libc::kill(pid, signal) };
+                }
+            }
+            std::thread::sleep(LOOK_AGAIN);
+        }
+    }
+}
+
+/// 等的時候多久看一次。/ How often to look while waiting.
+const LOOK_AGAIN: Duration = Duration::from_millis(50);
 
 /// 腳本沒做完時，票現在怎樣、該怎麼辦。純函式。/ The script did not finish: where the ticket is and what to do. Pure.
 #[derive(Debug, PartialEq, Eq)]
@@ -299,9 +358,9 @@ pub(crate) fn run_here(api: &Api, name: Option<&str>, via: &str, asked: Asked, r
     }
     let script = ui::wait("Getting the join script", || fetch_script(&api.server, place.windows))?;
     let staging = Staging::new()?;
-    let script = staging.file(if place.windows { "install.ps1" } else { "install.sh" }, &script)?;
+    staging.file(script_name(&place), &script)?;
 
-    let stopped = hold_ctrl_c();
+    let held = Held::watch();
     let t = match rejoin {
         Some((id, _)) => ui::wait("Making the rejoin command", || api.json(Method::POST, &format!("/api/reverse/server/{id}/rejoin"), None)),
         None => {
@@ -314,12 +373,12 @@ pub(crate) fn run_here(api: &Api, name: Option<&str>, via: &str, asked: Asked, r
     }
     .map_err(|e| explained(e, api))?;
     let id = ticket_id(s(&t, "id"))?.to_string();
-    // 發票的時候就按了 Ctrl+C：不要再啟動。/ Ctrl+C while the ticket was made: don't start any more.
-    let ended = if stopped.load(Ordering::SeqCst) { Ok(Ended { code: Some(130), interrupted: true }) } else { start(api, &place, &t, asked, rejoin.is_some(), &staging, &script) };
+    // 發票的時候就要停了：不要再啟動。/ Told to stop while the ticket was made: don't start any more.
+    let ended = if held.stopped() { Ok(Ended::stopped()) } else { start(api, &place, &t, asked, rejoin.is_some(), &staging, &held) };
     drop(staging);
     // 新的 sudo 讓指令在自己的終端機裡跑，Ctrl+C 只有腳本收到：看它的結束碼。/ Newer sudo runs the command on a terminal
     // of its own and only the script gets the Ctrl+C: its exit code tells.
-    let interrupted = stopped.load(Ordering::SeqCst) || matches!(ended, Ok(Ended { interrupted: true, .. }));
+    let interrupted = held.stopped() || matches!(ended, Ok(Ended { interrupted: true, .. }));
     match ended {
         Ok(Ended { code: Some(0), .. }) if !interrupted => return wait_for(api, &id, Some(t)),
         Ok(_) => {}
@@ -332,7 +391,8 @@ pub(crate) fn run_here(api: &Api, name: Option<&str>, via: &str, asked: Asked, r
         }
     }
     let left = tidy(api, &id);
-    if interrupted {
+    // 收拾的時候才被要求停下也算。/ Told to stop during the cleanup counts too.
+    if interrupted || held.stopped() {
         let what = match left {
             Left::Joined => "The join had just finished, though: Telepy can log in to this computer.".to_string(),
             Left::Checking => format!("The device had registered already; see how it ends with: telepy join wait {id}"),
@@ -352,13 +412,24 @@ pub(crate) fn run_here(api: &Api, name: Option<&str>, via: &str, asked: Asked, r
 /// 腳本怎麼結束的。/ How the script ended.
 struct Ended {
     code: Option<i32>,
-    /// 被 Ctrl+C 停的：腳本回 130，或 sudo 自己被那個訊號結束。/ Stopped by Ctrl+C: the script says 130, or sudo itself
-    /// ended by that signal.
+    /// 被人停的（Ctrl+C、關掉終端機、`kill`）：腳本回 128 + 訊號，或 sudo 自己被那個訊號結束。/ Stopped by someone (Ctrl+C,
+    /// a closed terminal, `kill`): the script says 128 + the signal, or sudo itself ended by it.
     interrupted: bool,
 }
 
+impl Ended {
+    fn stopped() -> Ended {
+        Ended { code: Some(130), interrupted: true }
+    }
+}
+
+/// 結束碼說它是被人停的嗎（128 + HUP / INT / TERM）。/ Whether an exit code says someone stopped it.
+fn says_stopped(code: Option<i32>) -> bool {
+    matches!(code, Some(129 | 130 | 143))
+}
+
 /// 發好的票 → 跑腳本。/ A minted ticket → run the script.
-fn start(api: &Api, place: &Place, t: &Value, asked: Asked, rejoin: bool, staging: &Staging, script: &Path) -> Result<Ended> {
+fn start(api: &Api, place: &Place, t: &Value, asked: Asked, rejoin: bool, staging: &Staging, held: &Held) -> Result<Ended> {
     let Asked { no_sudo, yes } = asked;
     // 票上沒有 `new_only` = 舊伺服器：它擋不住換掉既有的通道，它的腳本也可能把 token 放上 wget 的指令列。
     // No `new_only` on the ticket = an older server: it can't keep an existing tunnel from being replaced, and its script
@@ -381,7 +452,11 @@ fn start(api: &Api, place: &Place, t: &Value, asked: Asked, rejoin: bool, stagin
             bail!("{why}\nAdd --no-sudo for that, or leave --yes out and answer here.");
         }
         ui::say(ui::Mark::Warn, why);
-        if !matches!(uninstall_cmd::ask("Go on with sudo? [Y/n] ").as_deref(), Some("" | "y" | "yes")) {
+        let answer = held.ask("Go on with sudo? [Y/n] ");
+        if held.stopped() {
+            return Ok(Ended::stopped());
+        }
+        if !matches!(answer.as_deref(), Some("" | "y" | "yes")) {
             bail!("Not set up again, as you said.");
         }
     }
@@ -390,14 +465,14 @@ fn start(api: &Api, place: &Place, t: &Value, asked: Asked, rejoin: bool, stagin
     }
     let secret = t.at("token").as_str().filter(|x| !x.is_empty()).ok_or_else(|| anyhow!("Telepy's answer has no token for the join; update the server or telepy (`telepy update`)."))?;
     let token = staging.file("token", secret)?;
-    let argv = installer(place, sudo, script, &token, s(t, "transport"));
+    let argv = installer(place, sudo, &staging.0.join(script_name(place)), &token, s(t, "transport"));
     let (program, args) = argv.split_first().ok_or_else(|| anyhow!("nothing to run"))?;
-    let status = std::process::Command::new(program).args(args).env_remove("TELEPY_TOKEN").env_remove("TELEPY_TOKEN_FILE").status().with_context(|| format!("starting {program}"))?;
+    let status = std::process::Command::new(program).args(args).env_remove("TELEPY_TOKEN").env_remove("TELEPY_TOKEN_FILE").spawn().and_then(|mut c| held.wait(&mut c)).with_context(|| format!("starting {program}"))?;
     #[cfg(unix)]
-    let by_signal = std::os::unix::process::ExitStatusExt::signal(&status) == Some(libc::SIGINT);
+    let by_signal = std::os::unix::process::ExitStatusExt::signal(&status).is_some_and(|n| [libc::SIGHUP, libc::SIGINT, libc::SIGTERM].contains(&n));
     #[cfg(not(unix))]
     let by_signal = false;
-    Ok(Ended { code: status.code(), interrupted: by_signal || status.code() == Some(130) })
+    Ok(Ended { code: status.code(), interrupted: by_signal || says_stopped(status.code()) })
 }
 
 #[cfg(test)]

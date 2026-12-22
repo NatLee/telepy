@@ -141,7 +141,7 @@ Two kinds of names don't need this:
 
 - Delete recognises the new names' unit, launchd label, launcher, settings file, carrier files and `telepy-<id>.known_hosts`, in whichever folder the install keeps them (a join run with `--ssh-dir` puts them outside `~/.ssh`; the folder is found from the line that starts the launcher). An earlier install's loop, wrapper and uninstall script go the same way.
 - A known_hosts file is deleted only when no unit, plist, loop, `~/.ssh/config` or CLI config still uses it. A device is often someone's laptop too, and `~/.ssh/telepy_known_hosts` may belong to that laptop's ssh config.
-- When the one-command join is re-run and finds an install of the same tunnel under an older name (`telepy-tunnel-<id>`), it stops and removes that first, then installs the new one, so the two never fight over the tunnel.
+- When the one-command join is re-run and finds an install of the same tunnel under an older name (`telepy-tunnel-<id>`), it stops and removes that first, then installs the new one, so the two never fight over the tunnel. One with the same number that connects to another Telepy server is left alone, and the join says so.
 
 ### Extra copies
 

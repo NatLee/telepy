@@ -489,55 +489,7 @@ pub mod interrupt {
     /// decides how telepy ends instead of the default sudden death: the half-drawn progress line is wiped, a sentence
     /// says where things stand, exit code 130; during the swap it is noted and handled once the swap is done.
     pub fn watch() {
-        // 訊號在這裡（呼叫的執行緒）就註冊好才回去：交給執行緒之後才註冊的話，剛開始那一下按 Ctrl+C 還是預設的立刻死掉。
-        // The signals are registered here, before returning: registered inside the thread, an early Ctrl+C would still
-        // get the default sudden death.
-        let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
-        let waiting = {
-            let _inside = rt.enter();
-            listen()
-        };
-        let Some(mut waiting) = waiting else { return };
-        std::thread::spawn(move || {
-            rt.block_on(async move {
-                loop {
-                    waiting.next().await;
-                    on_signal();
-                }
-            })
-        });
-    }
-
-    /// 等哪些訊號。/ The signals waited for.
-    #[cfg(unix)]
-    struct Signals(tokio::signal::unix::Signal, tokio::signal::unix::Signal, tokio::signal::unix::Signal);
-    #[cfg(windows)]
-    struct Signals(tokio::signal::windows::CtrlC, tokio::signal::windows::CtrlClose);
-
-    #[cfg(unix)]
-    fn listen() -> Option<Signals> {
-        use tokio::signal::unix::{signal, SignalKind};
-        Some(Signals(signal(SignalKind::interrupt()).ok()?, signal(SignalKind::terminate()).ok()?, signal(SignalKind::hangup()).ok()?))
-    }
-    #[cfg(windows)]
-    fn listen() -> Option<Signals> {
-        Some(Signals(tokio::signal::windows::ctrl_c().ok()?, tokio::signal::windows::ctrl_close().ok()?))
-    }
-
-    impl Signals {
-        async fn next(&mut self) {
-            #[cfg(unix)]
-            tokio::select! {
-                _ = self.0.recv() => {}
-                _ = self.1.recv() => {}
-                _ = self.2.recv() => {}
-            }
-            #[cfg(windows)]
-            tokio::select! {
-                _ = self.0.recv() => {}
-                _ = self.1.recv() => {}
-            }
-        }
+        crate::signals::watch(|_| on_signal());
     }
 
     fn on_signal() {
