@@ -9,6 +9,7 @@ export const deviceFacts = {
     "deviceFacts.refreshFailed": "Couldn't read the device. {error}",
     "deviceFacts.offline": "The device is offline. Facts are read while it is connected.",
     "deviceFacts.changed": "The device's connection changed during the refresh, so nothing was updated.",
+    "deviceFacts.notStored": "The result could not be saved, so nothing was updated. The server's log says why.",
     "deviceFacts.tooSoon": "Refreshed less than a minute ago. Try again in {seconds} s.",
     "deviceFacts.checked": "Checked {time}",
     "deviceFacts.neverChecked": "Not checked yet",

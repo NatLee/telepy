@@ -20,8 +20,9 @@ async fn device(app: &TestApp, user_id: i64, name: &'static str, port: u16, publ
     let key = format!("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{port:0>40} {name}");
     let t = db::tunnels::create(db_, db::tunnels::NewTunnel { user_id, host_friendly_name: name, key: &key, reverse_port: port as i64, description: None }).await.unwrap();
     let at = telepy_server::util::now_db();
-    db::tunnel_endpoints::record_connected(db_, t.id, "192.168.167.1", &at, "tcp", None).await.unwrap();
-    db::tunnel_endpoints::update_public_ip(db_, t.id, public_ip, "device", &at, None).await.unwrap();
+    db::periods::open(db_, &db::periods::Opening { tunnel_id: t.id, at: &at, ip: "192.168.167.1", public: false, transport: "tcp", tls: None }).await.unwrap();
+    let probed = db::periods::Probed { public_ip: Some((public_ip.into(), "device")), ..Default::default() };
+    db::periods::probed(db_, t.id, &at, &probed, &at).await.unwrap();
     t.id
 }
 
@@ -79,7 +80,9 @@ async fn hosts_name_the_other_devices_that_reach_them() {
     assert_eq!(app.get("/api/reverse/lan/topology", Some(&admin)).await.json["tunnels"], json!([]));
 
     // 公網 IP 換了就不再是夥伴。/ A device that moved is no longer a peer.
-    db::tunnel_endpoints::update_public_ip(&app.state.db, garage, "198.51.100.77", "device", &telepy_server::util::now_db(), None).await.unwrap();
+    let since = db::tunnel_endpoints::of_tunnel(&app.state.db, garage).await.unwrap().unwrap().connected_at;
+    let probed = db::periods::Probed { public_ip: Some(("198.51.100.77".into(), "device")), ..Default::default() };
+    db::periods::probed(&app.state.db, garage, &since, &probed, &telepy_server::util::now_db()).await.unwrap();
     let top = app.get("/api/reverse/lan/topology", Some(&bob)).await;
     let o = tunnel(&top.json, office);
     assert_eq!((o["same_public_ip"].clone(), host(&o, "192.168.1.20")["also_via"].clone()), (json!([]), json!([])));

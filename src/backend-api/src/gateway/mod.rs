@@ -44,6 +44,7 @@ use crate::db::{self, tunnels::key_pattern, Db};
 use crate::monitor::{Endpoint, StatusState};
 use crate::ports::{Device, Superseded};
 pub use line::Carrier;
+pub use records::{Period, Stored};
 use crate::hub::Hub;
 use crate::presence::{self, Presence, PresenceGuard};
 
@@ -116,7 +117,7 @@ impl line::Member for Arc<Forward> {
 struct Port {
     line: line::Line<Arc<Forward>>,
     /// 帶著的連線與它的這一段。/ The connection that carries the port, and its period.
-    period: Option<(u64, records::Stint)>,
+    period: Option<(u64, Period)>,
 }
 
 /// 一條連線斷了之後（[`Gateway::on_disconnect`]）：它帶著、沒人接手的 port（和通道），有人接手的 port，它的資訊。/ After a
@@ -616,14 +617,15 @@ impl Gateway {
         let now = p.line.carrier().cloned();
         if p.period.as_ref().map(|(conn, _)| *conn) != now.as_ref().map(|f| f.conn_id) {
             let at = crate::util::now_db();
-            self.close_period(port, p, &at);
+            self.close_period(p, &at);
             // 關機中（[`Self::close_periods`] 收過了）不再開新的一段：不然它會在行程結束時開著沒人收。/ Shutting down (after
             // [`Self::close_periods`]): no new period opens, or it would be left open when the process ends.
             if let Some((f, c)) = now.as_ref().filter(|_| !self.closing.load(Ordering::SeqCst)).and_then(|f| Some((f, self.conns.get(&f.conn_id)?))) {
-                let stint = records::Stint { tunnel_id: f.dev.tunnel_id, started: at };
                 let ep = c.endpoint();
-                p.period = Some((f.conn_id, stint.clone()));
-                let _ = self.records.send(records::Record::Open { port, stint, peer: c.peer, ip: ep.ip, transport: ep.transport, tls: ep.tls });
+                let public_peer = crate::geoip::scope(c.peer.ip()) == crate::geoip::Scope::Public;
+                let period = Period { port, tunnel_id: f.dev.tunnel_id, started: at, public_peer };
+                p.period = Some((f.conn_id, period.clone()));
+                let _ = self.records.send(records::Record::Open { period, peer: c.peer, ip: ep.ip, transport: ep.transport, tls: ep.tls });
             }
         }
         if p.line.is_idle() {
@@ -632,29 +634,28 @@ impl Gateway {
         (out, before != now.map(|f| f.conn_id))
     }
 
-    /// `dev` 現在這一段期間是何時開始的（連線紀錄那一列的 `connected_at`）；這條通道現在沒帶著它的 port = None。裝置探測
-    /// 開始時記下，結果只寫在這一段（`device_info`，#764）。/ When `dev`'s current period began (its history row's
-    /// `connected_at`); None when the tunnel does not carry its port now. A device probe notes it when it starts, and its
-    /// results land on this period only (`device_info`, #764).
-    pub fn period(&self, dev: Device) -> Option<String> {
-        let port = u16::try_from(dev.port).ok()?;
+    /// `dev` 現在這一段期間；這條通道現在沒帶著它的 port = None。裝置探測開始時記下，結果只寫在這一段（[`Self::store_probe`]）。
+    /// `dev`'s current period; None when the tunnel does not carry its port now. A device probe notes it when it starts,
+    /// and what it learned is written on this period only ([`Self::store_probe`]).
+    pub fn period(&self, dev: Device) -> Option<Period> {
         let held = self.ports_held.locked();
-        let p = held.get(&port)?;
+        let p = held.get(&u16::try_from(dev.port).ok()?)?;
         p.line.carrier().filter(|f| f.dev == dev)?;
-        p.period.as_ref().map(|(_, s)| s.started.clone())
+        p.period.as_ref().map(|(_, period)| period.clone())
     }
 
-    /// `dev` 現在還在 `period` 這一段嗎：是的話回現在的時間（在鎖裡取：之後才開始的一段，開始時間一定比它晚）。探測要寫
-    /// 結果前用它再確認一次（`device_info`，#764）。/ Whether `dev` is still in period `period`: if so, the time now (taken
-    /// under the lock, so a period that begins later always begins after it). A probe checks again with it before
-    /// writing its result (`device_info`, #764).
-    pub fn still_in(&self, dev: Device, period: &str) -> Option<String> {
-        let port = u16::try_from(dev.port).ok()?;
-        let held = self.ports_held.locked();
-        let p = held.get(&port)?;
-        p.line.carrier().filter(|f| f.dev == dev)?;
-        p.period.as_ref().filter(|(_, s)| s.started == period)?;
-        Some(crate::util::now_db())
+    /// 探測在 `period` 裡拿到的，排進連線紀錄；寫入者寫好（或因為那一段結束了而丟掉）才回來。時間在鎖裡取、也在鎖裡排：之後
+    /// 才開始的一段，開始時間一定比它晚，不會被當成已經問過（`tunnel_endpoints::probe_due`）。/ What a probe learned in `period`,
+    /// queued with the connection records; returns once the writer wrote it (or dropped it, the period being over). The
+    /// time is taken and the entry queued under the lock, so a period that begins later always begins after it and is
+    /// never taken as asked already (`tunnel_endpoints::probe_due`).
+    pub async fn store_probe(&self, period: &Period, probed: db::periods::Probed) -> Stored {
+        let (done, stored) = tokio::sync::oneshot::channel();
+        {
+            let _held = self.ports_held.locked();
+            let _ = self.records.send(records::Record::Probe { period: period.clone(), at: crate::util::now_db(), probed, done });
+        }
+        stored.await.unwrap_or(Stored::Failed)
     }
 
     /// 排在這之前的連線紀錄都寫進去了才回來（最多等 `limit`；等到了 = true）。/ Returns once every connection record
@@ -675,17 +676,17 @@ impl Gateway {
             let mut held = self.ports_held.locked();
             self.closing.store(true, Ordering::SeqCst);
             let at = crate::util::now_db();
-            for (port, p) in held.iter_mut() {
-                self.close_period(*port, p, &at);
+            for p in held.values_mut() {
+                self.close_period(p, &at);
             }
         }
         self.flush_records(limit).await
     }
 
     /// 這個 port 現在這一段收掉。/ Close this port's current period.
-    fn close_period(&self, port: u16, p: &mut Port, at: &str) {
-        if let Some((_, stint)) = p.period.take() {
-            let _ = self.records.send(records::Record::Close { port, stint, at: at.to_string() });
+    fn close_period(&self, p: &mut Port, at: &str) {
+        if let Some((_, period)) = p.period.take() {
+            let _ = self.records.send(records::Record::Close { period, at: at.to_string() });
         }
     }
 
@@ -789,8 +790,8 @@ impl Gateway {
             .iter()
             .filter_map(|(port, p)| {
                 let mut ep = self.conns.get(&p.line.carrier()?.conn_id)?.endpoint();
-                if let Some((_, stint)) = &p.period {
-                    ep.since = stint.started.clone();
+                if let Some((_, period)) = &p.period {
+                    ep.since = period.started.clone();
                 }
                 Some((*port, ep))
             })
@@ -803,12 +804,13 @@ impl Gateway {
     /// - 換了業者 / 國家，或沒有資料分不出來：記 `ip_changed`、通知擁有者與 ADMIN sharee、發 webhook（可能搬了地方，
     ///   也可能金鑰被複製），payload 帶 `change` 與新舊位址的 `geo`。
     ///
-    /// gateway 與 `device_info` 共用。
+    /// 只由連線紀錄的寫入者叫（`records`）。/ Called only by the connection records' writer (`records`).
     /// The device's public IP changed. Offline GeoIP grades it: the same network owner in the same country (an ISP
     /// handing out a new address) is only logged as `ip_rotated`; another network or country, or no data to tell, is
     /// logged as `ip_changed`, sent to the owner and ADMIN sharees and emitted as the webhook event, with `change`
     /// and both addresses' `geo`.
-    pub async fn announce_ip_change(&self, port: u16, ch: &db::tunnel_endpoints::IpChange, ip: &str, peer: Option<SocketAddr>) {
+    async fn announce_ip_change(&self, port: u16, ch: &db::periods::IpChange, peer: Option<SocketAddr>) {
+        let ip = ch.ip.as_str();
         use crate::geoip::{brief, place, Move};
         let (change, before, after) = self.geoip.moved(&ch.previous, ip);
         let base = format!("Tunnel {} now connects from {} (was {})", ch.tunnel_name, ip, ch.previous);

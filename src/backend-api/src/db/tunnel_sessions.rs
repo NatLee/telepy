@@ -4,6 +4,7 @@
 //! Connection history per tunnel: one row per forward (source IP, connected / disconnected). Opened when a forward
 //! registers, closed when it goes away; rows still open at startup are closed (a restart drops every forward).
 //! The newest [`KEEP_PER_TUNNEL`] rows per tunnel are kept, and they carry IPs, so the 90-day retention applies.
+//! 開、關、公網 IP 的寫入在 `periods`。/ Opening, closing and the public IP are written in `periods`.
 
 use crate::util::TimeMath;
 use sqlx::FromRow;
@@ -12,7 +13,6 @@ use super::Db;
 use crate::util::parse_db_datetime;
 
 const S: &str = "telepy_tunnel_session";
-const T: &str = "authorized_keys_reverseserverauthorizedkeys";
 pub const KEEP_PER_TUNNEL: i64 = 500;
 
 #[derive(Debug, Clone, FromRow)]
@@ -27,60 +27,6 @@ pub struct SessionRow {
 }
 
 const COLS: &str = "ip, connected_at, disconnected_at, public_ip, public_source";
-
-/// forward 註冊好：先把這條隧道還開著的關掉（新的 forward 代表舊的已經結束），再開一列。通道是轉發登記在名下的那條
-/// （`gateway::Forward::tunnel_id`），不用 port 查。/ A forward registered: close whatever is still open for the tunnel,
-/// then open a row. The tunnel is the one the forward is registered under (`gateway::Forward::tunnel_id`), not looked
-/// up by port.
-pub async fn open(db: &Db, tunnel_id: i64, ip: &str, at: &str) -> sqlx::Result<()> {
-    let mut tx = db.write.begin().await?;
-    sqlx::query(&format!("UPDATE {S} SET disconnected_at = ? WHERE disconnected_at IS NULL AND tunnel_id = ?"))
-        .bind(at)
-        .bind(tunnel_id)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query(&format!("INSERT INTO {S} (tunnel_id, ip, connected_at) SELECT id, ?, ? FROM {T} WHERE id = ?"))
-        .bind(ip)
-        .bind(at)
-        .bind(tunnel_id)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query(&format!("DELETE FROM {S} WHERE tunnel_id = ? AND id NOT IN (SELECT id FROM {S} WHERE tunnel_id = ? ORDER BY id DESC LIMIT {KEEP_PER_TUNNEL})"))
-        .bind(tunnel_id)
-        .bind(tunnel_id)
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await
-}
-
-/// 裝置回報了公網 IP（gateway 看到的不是公網位址時）：記在這條隧道還開著的那一列。
-/// The device reported its public IP (the gateway's peer was not public): store it on the tunnel's open row.
-/// `period` = 這個位址是哪一段期間問到的（那一列的 `connected_at`）：給了就只寫那一列（#764）。/ `period` = the period the
-/// address was learned in (that row's `connected_at`): when given, only that row (#764).
-pub async fn set_public_ip(db: &Db, tunnel_id: i64, ip: &str, source: &str, period: Option<&str>) -> sqlx::Result<()> {
-    sqlx::query(&format!("UPDATE {S} SET public_ip = ?, public_source = ? WHERE tunnel_id = ? AND disconnected_at IS NULL AND (? IS NULL OR connected_at = ?)"))
-        .bind(ip)
-        .bind(source)
-        .bind(tunnel_id)
-        .bind(period)
-        .bind(period)
-        .execute(&db.write)
-        .await?;
-    Ok(())
-}
-
-/// forward 放掉了：關掉那條連線的那一列（`connected_at` = 它連上的時間）。同一條通道之後的重連開的那列不動，不管這裡晚了
-/// 多少才跑。/ The forward went away: close that connection's row (`connected_at` = when it connected). A later
-/// reconnect's row of the same tunnel stays open, however late this runs.
-pub async fn close(db: &Db, tunnel_id: i64, connected_at: &str, at: &str) -> sqlx::Result<()> {
-    sqlx::query(&format!("UPDATE {S} SET disconnected_at = ? WHERE disconnected_at IS NULL AND tunnel_id = ? AND connected_at = ?"))
-        .bind(at)
-        .bind(tunnel_id)
-        .bind(connected_at)
-        .execute(&db.write)
-        .await?;
-    Ok(())
-}
 
 /// 啟動時：還開著的都關掉（用它們最後一次被看到的時間：endpoint 表的 last_seen_at，沒有就用連上的時間）。
 /// At startup, close rows left open, at the tunnel's last-seen time (or their own start when unknown).
