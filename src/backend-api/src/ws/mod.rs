@@ -195,10 +195,9 @@ impl Heartbeat {
     }
 }
 
-/// 裝置離線（gateway 沒有它的隧道）。gateway 沒啟用時（開發、自帶 sshd 的測試）交給連線去判斷。
-/// The device is offline (no tunnel at the gateway); without a gateway the connection attempt decides.
+/// 裝置離線（gateway 沒有它的隧道）。/ The device is offline (no tunnel at the gateway).
 pub fn device_offline(state: &AppState, reverse_port: i64) -> bool {
-    state.config.gateway_enabled && !state.gateway.has_forward(u16::try_from(reverse_port).unwrap_or(0))
+    !state.gateway.has_forward(u16::try_from(reverse_port).unwrap_or(0))
 }
 
 /// `{"type":"ping"}` → `{"type":"pong"}`（notifications / tunnel_connection / filemanager 的心跳）。

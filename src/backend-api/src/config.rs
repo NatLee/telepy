@@ -74,12 +74,12 @@ pub struct Config {
     pub desktop_callback_host: String,
     /// OpenSSH 客戶端執行檔（測試可換成假程式）。/ The ssh client binary (swappable in tests).
     pub ssh_binary: String,
-    /// gateway 沒啟用時（開發環境、自帶 sshd 的測試）russh 直連裝置用的主機；有 gateway 時不用（行程內開通道）。
-    pub ssh_target_host: String,
     /// Swagger UI + /api/openapi.json，登入後可見（OPENAPI_ENABLED=false 可關）；None = 環境變數沒設，看網站設定。
     /// Login-gated API docs; None = the variable is unset, the site setting decides ([`Config::openapi_on`]).
     pub openapi_enabled: Option<bool>,
     // --- in-process SSH gateway ---
+    /// 沒開 = 沒有裝置連得進來，也連不到任何裝置（只有這一條路）。/ Off = no device can connect and none can be reached
+    /// (there is no other way).
     pub gateway_enabled: bool,
     pub gateway_bind: String,
     pub gateway_host_keys_dir: Option<PathBuf>,
@@ -236,7 +236,6 @@ impl Config {
             kasm_ws_subprotocol: std::env::var("KASM_WS_SUBPROTOCOL").unwrap_or_else(|_| "binary".to_string()),
             remote_browser_gc: env("REMOTE_BROWSER_GC").map(|v| v != "0").unwrap_or(true),
             ssh_binary: env("SSH_BINARY").unwrap_or_else(|| "ssh".to_string()),
-            ssh_target_host: "127.0.0.1".to_string(),
             openapi_enabled: env_opt_bool("OPENAPI_ENABLED"),
             gateway_enabled,
             gateway_bind: env("GATEWAY_BIND").unwrap_or_else(|| "0.0.0.0:2222".to_string()),

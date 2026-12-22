@@ -263,7 +263,7 @@ impl RemoteBrowser {
         // (renumbered, deleted): say it changed, not that it is offline (#764).
         let mut changed = false;
         for attempt in 1..=attempts {
-            if config.gateway_enabled && !state.gateway.has_forward(u16::try_from(reverse_port).unwrap_or(0)) {
+            if !state.gateway.has_forward(u16::try_from(reverse_port).unwrap_or(0)) {
                 tracing::warn!(server_id, attempt, attempts, "SSH proxy: device offline (no tunnel)");
                 offline = true;
                 break;

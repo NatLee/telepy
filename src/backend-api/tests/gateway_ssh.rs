@@ -82,7 +82,6 @@ async fn reverse_tunnel_through_real_openssh_client() {
     config.gateway_enabled = true;
     config.gateway_host_keys_dir = Some(dir.path().to_path_buf());
     config.gateway_login_grace = Duration::from_secs(30);
-    config.ssh_target_host = "127.0.0.1".to_string();
     config.ssh_logs_path = dir.path().join("ssh-gateway.log");
     app.state = telepy_server::state::AppState::new(config, app.state.db.clone()).unwrap();
     app.router = telepy_server::app::build(app.state.clone());
