@@ -270,7 +270,7 @@ async fn create(State(state): State<AppState>, AuthUser(user): AuthUser, AppJson
     if let Some(uid) = json_i64(&body, "default_username") {
         return Err(not_this_tunnels_account(uid));
     }
-    let new = Creation { user_id: user.id, name, key: key.trim().to_string(), port, description: json_str(&body, "description"), own_keys };
+    let new = Creation { user_id: user.id, name, key, port, description: json_str(&body, "description"), own_keys, joined: None };
     let read = state.clone();
     let decide = async move {
         if let Some(msg) = new_name_problem(&read, &new.name, None).await? {
@@ -334,7 +334,7 @@ async fn apply_update(state: &AppState, user: &User, headers: &HeaderMap, id: i6
             return Err(ApiError::field("host_friendly_name", msg));
         }
     }
-    let key = json_str(&body, "key").map(|k| k.trim().to_string());
+    let key = json_str(&body, "key").map(|k| crate::device_keys::authorized_keys::stored_key(&k));
     let port = json_i64(&body, "reverse_port");
     // 換裝置金鑰 = 把這條隧道指到另一台機器；換號碼也是維運的事。都只給 owner / ADMIN（沿用原值不算改）。
     // A new device key points the tunnel at another machine; the number is upkeep too. Owner / ADMIN only
