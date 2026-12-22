@@ -210,16 +210,19 @@ pub enum NotPlaced {
 /// moves `aside` first and then `from` becomes `to`; when that fails `original` is put back. When the connection broke it
 /// is not known whether the first step happened: putting back is tried too, and nothing under the temporary name means
 /// it did not.
-pub async fn put_in_place(rename: impl AsyncFn(&str, &str) -> Result<(), SftpError>, original: &str, aside: &str, from: &str, to: &str) -> Result<(), NotPlaced> {
-    let e = match rename(original, aside).await {
-        Ok(()) => match rename(from, to).await {
+pub async fn put_in_place<Fut>(rename: impl Fn(String, String) -> Fut, original: &str, aside: &str, from: &str, to: &str) -> Result<(), NotPlaced>
+where
+    Fut: std::future::Future<Output = Result<(), SftpError>>,
+{
+    let e = match rename(original.into(), aside.into()).await {
+        Ok(()) => match rename(from.into(), to.into()).await {
             Ok(()) => return Ok(()),
             Err(e) => e,
         },
         Err(e @ SftpError::Status(_)) => return Err(NotPlaced::Unchanged(e)),
         Err(e) => e,
     };
-    match rename(aside, original).await {
+    match rename(aside.into(), original.into()).await {
         Ok(()) => Err(NotPlaced::Unchanged(e)),
         Err(SftpError::Status(s)) if s.status_code == StatusCode::NoSuchFile => Err(NotPlaced::Unchanged(e)),
         Err(_) => Err(NotPlaced::Stranded(e)),
@@ -621,7 +624,7 @@ mod tests {
         ] {
             let names = std::sync::Mutex::new(std::collections::BTreeMap::from([("file", "original"), ("tmp", "new")]));
             let n = std::sync::atomic::AtomicUsize::new(0);
-            let rename = async |a: &str, b: &str| {
+            let step = |a: String, b: String| {
                 let step = steps[n.fetch_add(1, std::sync::atomic::Ordering::SeqCst).min(steps.len() - 1)];
                 let mut names = names.lock().unwrap();
                 let to = ["file", "aside", "tmp"].into_iter().find(|x| *x == b).unwrap();
@@ -630,10 +633,11 @@ mod tests {
                     Cut => return Err(SftpError::Timeout),
                     Ok | CutAfter => {}
                 }
-                let Some(what) = names.remove(a) else { return Err(status(StatusCode::NoSuchFile)) };
+                let Some(what) = names.remove(a.as_str()) else { return Err(status(StatusCode::NoSuchFile)) };
                 names.insert(to, what);
                 if step == CutAfter { Err(SftpError::Timeout) } else { Result::Ok(()) }
             };
+            let rename = |a, b| std::future::ready(step(a, b));
             let got = match put_in_place(rename, "file", "aside", "tmp", "file").await {
                 Result::Ok(()) => "done",
                 Err(NotPlaced::Unchanged(_)) => "unchanged",

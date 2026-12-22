@@ -1129,7 +1129,7 @@ async fn read_text(State(state): State<AppState>, AuthUser(user): AuthUser, head
 /// [`ops::put_in_place`]；原本的東西沒能放回去 = 502 `stranded`，`path` 是它現在的名字。/ [`ops::put_in_place`]; when the original
 /// could not be put back: 502 `stranded`, `path` is its name now.
 async fn put_in_place(op: &Op, original: &str, aside: &str, from: &str, to: &str, what: &str) -> ApiResult<()> {
-    let rename = async |a: &str, b: &str| op.sftp.rename(a, b).await;
+    let rename = |a, b| op.sftp.rename::<String, String>(a, b);
     ops::put_in_place(rename, original, aside, from, to).await.map_err(|e| match e {
         ops::NotPlaced::Unchanged(e) => sftp_error(&e, what),
         ops::NotPlaced::Stranded(e) => ApiError::new(StatusCode::BAD_GATEWAY, json!({ "code": "stranded", "path": aside, "error": format!("{what}: {e}; {original} may not be back in its place: if it is missing, it is now {aside}") })),

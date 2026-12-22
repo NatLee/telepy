@@ -261,8 +261,9 @@ async fn a_stored_key_with_whitespace_can_be_corrected() {
     let key = lab.keygen("spaced");
     let db = &lab.app.state.db;
     let port = i64::from(common::lab::free_port());
-    let spaced = format!("  {}", key.public.trim());
-    let t = telepy_server::db::tunnels::create(db, telepy_server::db::tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "spaced", key: &spaced, reverse_port: port, description: None }).await.unwrap();
+    let t = telepy_server::db::tunnels::create(db, telepy_server::db::tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "spaced", key: key.public.trim(), reverse_port: port, description: None }).await.unwrap();
+    // 現在存的時候就會整理，所以直接寫一筆以前的資料。/ Storing tidies it now, so an old row is written directly.
+    sqlx::query("UPDATE authorized_keys_reverseserverauthorizedkeys SET key = '  ' || key WHERE id = ?").bind(t.id).execute(&db.write).await.unwrap();
     let r = lab.app.patch(&format!("/api/reverse/server/keys/{}", t.id), Some(&alice.token), json!({"key": key.public.trim()})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let now = telepy_server::db::tunnels::by_id(db, t.id).await.unwrap().unwrap();
