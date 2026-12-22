@@ -23,7 +23,7 @@ telepy status box                          # ヘルス、グローバル IP と 
 
 ```sh
 telepy join --print                        # デバイスに貼り付ける 1 回限りのコマンド。標準出力にはこれだけ
-telepy join --print --no-sudo              # システムサービスではなくユーザーサービスに。Windows PC には --windows
+telepy join --print --no-sudo              # システムサービスではなくユーザーサービスに。コンテナには --docker / --compose、Windows PC には --windows
 telepy join --print --name lab-pi --wait   # 続けて、Telepy が新しいトンネル経由でログインできるまで待つ
 telepy join status <id>                    # waiting、registered、connected、verified、failed のどれか
 telepy join wait <id>                      # もう一度追う（Ctrl+C のあとなど）

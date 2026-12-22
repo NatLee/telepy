@@ -67,6 +67,7 @@ test("whether the page offers Telepy's run", () => {
     assert.equal(runAvailability(true, [{ os: "Linux", platform: "posix" }]), "ok");
     assert.equal(runAvailability(true, [{ os: "Darwin", platform: "posix" }]), "platform");
     assert.equal(runAvailability(true, [{ os: null, platform: "windows" }]), "platform");
+    assert.equal(runAvailability(true, [{ os: "Linux", platform: "posix" }], true), "container");
 });
 
 test("a run that failed before it registered changed nothing on the device", () => {

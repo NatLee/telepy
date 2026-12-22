@@ -81,7 +81,7 @@ fn coded(status: StatusCode, code: &str, msg: impl Into<String>) -> ApiError {
         (status = 202, description = "Started on the device (or `run.state` = unknown when its start could not be seen; it is never started twice). Follow it with GET /api/reverse/join/{id}", body = super::schemas::RejoinRunStarted),
         (status = 403, description = "Not the owner; code = token_scope (a token needs `ssh:exec` too) | step_up_required | feature_disabled", body = super::schemas::ErrorBody),
         (status = 404, body = super::schemas::ErrorBody),
-        (status = 409, description = "code = no_public_url | deleting | busy | device_offline | device_changed | platform | needs_root | unknown_owner | unknown_level | detach_unsupported", body = super::schemas::ErrorBody),
+        (status = 409, description = "code = no_public_url | deleting | busy | device_offline | device_changed | platform | needs_root | unknown_owner | unknown_level | container | detach_unsupported", body = super::schemas::ErrorBody),
         (status = 429, body = super::schemas::ErrorBody),
         (status = 502, description = "code = survey_failed | launch_failed", body = super::schemas::ErrorBody)
     )

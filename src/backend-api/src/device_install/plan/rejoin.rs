@@ -63,6 +63,8 @@ pub enum RejoinBlock {
     /// 找不到這個安裝的服務、有不只一個，或看不出它在哪一層。/ This install's service was not found, there is more
     /// than one, or its level is unclear.
     UnknownLevel,
+    /// 通道在 Docker 容器裡跑：這一版不代跑。/ The tunnel runs in a Docker container: not run by Telepy for now.
+    Container,
 }
 
 impl RejoinBlock {
@@ -72,6 +74,7 @@ impl RejoinBlock {
             RejoinBlock::NeedsRoot => "needs_root",
             RejoinBlock::UnknownOwner => "unknown_owner",
             RejoinBlock::UnknownLevel => "unknown_level",
+            RejoinBlock::Container => "container",
         }
     }
 
@@ -83,6 +86,7 @@ impl RejoinBlock {
             RejoinBlock::NeedsRoot => format!("The tunnel runs as a system service, and Telepy can only reinstall one by logging in as root, which is not one of this tunnel's login accounts; {print} (with sudo)."),
             RejoinBlock::UnknownOwner => format!("Telepy could not tell which account runs the tunnel, or that account is not one of this tunnel's login accounts; {print}."),
             RejoinBlock::UnknownLevel => format!("Telepy found no single service of this install on the device (none, more than one, or one it does not reinstall), so it cannot tell how to reinstall it; {print}."),
+            RejoinBlock::Container => format!("The tunnel runs in a Docker container, which Telepy does not replace by itself; {print}."),
         }
     }
 }
@@ -114,7 +118,10 @@ pub fn rejoin_target(accounts: &[AccountResult], names: &Names, logins: &[String
         return Err(RejoinBlock::UnknownLevel);
     }
     if surveyed.iter().any(|a| a.platform == Some(Platform::Windows) || a.os.as_deref() != Some("Linux")) {
-        return Err(RejoinBlock::Platform);
+        return Err(if super::in_container(accounts, names) { RejoinBlock::Container } else { RejoinBlock::Platform });
+    }
+    if super::in_container(accounts, names) {
+        return Err(RejoinBlock::Container);
     }
     let found = |what: &'static str| surveyed.iter().flat_map(|a| a.items.iter()).filter(move |i| i.kind == "found" && i.what == what);
 

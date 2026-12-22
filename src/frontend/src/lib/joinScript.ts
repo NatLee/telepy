@@ -43,20 +43,33 @@ export interface JoinCommands {
 /** 裝置怎麼連：自動（SSH port 優先，不通走網頁 port）/ 只走 SSH port / 只走網頁 port。/ How the device reaches Telepy. */
 export type JoinTransport = "auto" | "ssh" | "websocket";
 
+/** 在裝置上用哪一種跑：腳本自己挑的服務（Linux / macOS / OpenWrt）、Docker 容器、Docker Compose，或 Windows 的腳本。
+ * How the tunnel runs on the device: the service the script picks (Linux / macOS / OpenWrt), a Docker container, Docker
+ * Compose, or the Windows script. */
+export type JoinKind = "posix" | "docker" | "compose" | "windows";
+
+/** 容器版：同一支 sh 腳本加 `--service`。/ The container kinds: the same sh script with `--service`. */
+export const isContainer = (kind: JoinKind): kind is "docker" | "compose" => kind === "docker" || kind === "compose";
+
 /** 每種方式加在指令後面的旗標。/ The flag each way adds to the command. */
 export const TRANSPORT_FLAG: Record<JoinTransport, string> = { auto: " --auto", ssh: " --via-ssh", websocket: " --via-web" };
 
 /** 指令變體；`sudo` = 以 sudo 執行（路由器上本來就是 root，不需要）。/ The command variants. */
-export function joinCommands(installUrl: string, token: string, opts: { sudo: boolean; transport: JoinTransport }): JoinCommands {
-    const flags = `--token ${token}${TRANSPORT_FLAG[opts.transport] ?? ""}`;
+export function joinCommands(installUrl: string, token: string, opts: { sudo: boolean; transport: JoinTransport; kind?: JoinKind }): JoinCommands {
+    // 容器版平常不帶 sudo（腳本只在 docker 需要時才問）；換掉系統服務時才要（呼叫的人決定），跟後端
+    // `install_command_container` 一樣。/ A container usually needs no sudo (the script asks for it only where docker needs
+    // it), but replacing a system service does: the caller says, as in the backend's `install_command_container`.
+    const container = opts.kind && isContainer(opts.kind);
+    const service = container ? ` --service ${opts.kind}` : "";
+    const flags = `--token ${token}${TRANSPORT_FLAG[opts.transport] ?? ""}${service}`;
     const su = opts.sudo ? "sudo " : "";
     const file = "/tmp/telepy-join.sh";
     return {
         pipe: `curl -fsSL '${installUrl}' | ${su}sh -s -- ${flags}`,
         download: `curl -fsSL '${installUrl}' -o ${file} && sh -n ${file} && ${su}sh ${file} ${flags}`,
         wget: `wget -O ${file} '${installUrl}' && sh -n ${file} && ${su}sh ${file} ${flags}`,
-        check: `curl -fsSL '${installUrl}' -o ${file} && ${su}sh ${file} --check`,
-        checkWget: `wget -O ${file} '${installUrl}' && ${su}sh ${file} --check`,
+        check: `curl -fsSL '${installUrl}' -o ${file} && ${su}sh ${file} --check${service}`,
+        checkWget: `wget -O ${file} '${installUrl}' && ${su}sh ${file} --check${service}`,
     };
 }
 
@@ -73,6 +86,13 @@ export const SCRIPT_STEPS: TranslationKey[] = ["join.flow.s1", "join.flow.s2", "
 /** Windows 腳本的七步：同樣的順序，第 1、5、6 步的說法不同。/ The Windows script's seven steps: the same order, steps 1, 5
  * and 6 worded for Windows. */
 export const SCRIPT_STEPS_WINDOWS: TranslationKey[] = ["join.flow.win.s1", "join.flow.s2", "join.flow.s3", "join.flow.s4", "join.flow.win.s5", "join.flow.win.s6", "join.flow.s7"];
+
+/** 容器版的七步：先準備容器，最後啟動的是容器。/ The container's seven steps: a container is prepared, and started. */
+export const SCRIPT_STEPS_CONTAINER: TranslationKey[] = ["join.flow.docker.s1", "join.flow.s2", "join.flow.docker.s3", "join.flow.s4", "join.flow.s5", "join.flow.docker.s6", "join.flow.s7"];
+
+export function scriptSteps(kind: JoinKind): TranslationKey[] {
+    return kind === "windows" ? SCRIPT_STEPS_WINDOWS : isContainer(kind) ? SCRIPT_STEPS_CONTAINER : SCRIPT_STEPS;
+}
 
 export interface ScriptProgress {
     /** 1-based；超過步數 = 全部做完。/ 1-based; past the last step = all done. */
@@ -122,7 +142,7 @@ const CHIP_LABEL: Record<FactChip["key"], TranslationKey> = {
     carrier: "join.facts.carrier",
 };
 
-const INIT_NAME: Record<string, string> = { procd: "procd", systemd: "systemd", launchd: "launchd", loop: "reconnect loop" };
+const INIT_NAME: Record<string, string> = { procd: "procd", systemd: "systemd", launchd: "launchd", loop: "reconnect loop", docker: "Docker", compose: "Docker Compose" };
 
 /** 顯示用的標籤（有值的才列）。/ The chips to show (only facts that were reported). */
 export function factChips(facts: JoinFacts | null | undefined): FactChip[] {

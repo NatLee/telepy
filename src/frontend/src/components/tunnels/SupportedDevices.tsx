@@ -30,6 +30,7 @@ const JOIN_TEXT: Record<JoinSupport, TranslationKey> = {
     service: "platforms.join.service",
     loop: "platforms.join.loop",
     task: "platforms.join.task",
+    container: "platforms.join.container",
     untested: "platforms.join.untested",
     no: "platforms.join.no",
 };

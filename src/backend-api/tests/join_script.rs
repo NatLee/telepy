@@ -800,3 +800,256 @@ async fn a_rejoin_on_the_wrong_machine_changes_nothing() {
     assert!(key.exists(), "a key that was there before is never removed");
     assert_eq!(tunnels().await, 1);
 }
+
+/// 假的 docker：容器記在 `<dir>/dk/<名稱>/`，「跑」就是在這台機器上直接執行（掛載的路徑裡外相同，所以做得到）。要求
+/// `host.docker.internal` 的探測一律連不上；`NO_REACH` 時本機網路也是。`fail-start` 這個檔在時，下一次啟動失敗一次。
+/// A stand-in docker: containers are folders under `<dir>/dk/<name>/`, and running one runs its command right here
+/// (mounts have the same path inside and out, which makes that possible). Anything asked of `host.docker.internal`
+/// is out of reach; with `NO_REACH` this machine's network is too. A file `fail-start` makes the next start fail once.
+fn stub_docker(dir: &Path, bin: &Path) {
+    write_exec(
+        &bin.join("docker"),
+        &r#"#!/bin/sh
+S='@DIR@/dk'; mkdir -p "$S"
+printf '%s\n' "$*" >> '@DIR@/docker-argv.log'
+[ "$1" != -H ] || shift 2
+# A container is a folder named like it: id, label, launcher, project, log, run. Commands take its name or its id.
+at() { for d in "$S"/*; do [ "${d##*/}" = "$1" ] || [ "$(cat "$d/id" 2>/dev/null)" = "$1" ] || continue; echo "$d"; return 0; done; echo "$S/none-such"; return 1; }
+make() { mkdir -p "$S/$1"; echo "$1-$$" > "$S/$1/id"; echo "$2" > "$S/$1/launcher"; echo "${1#telepy-}" | cut -c1-8 > "$S/$1/label"; }
+start() {
+    if [ -f '@DIR@/fail-start' ]; then rm -f '@DIR@/fail-start'; echo "Error: simulated start failure" >&2; return 1; fi
+    # Restarted a second after it ends, as Docker does (--restart), until it is stopped. What runs is named by a number of
+    # its own: the container may be renamed meanwhile.
+    d=$(at "$1") || return 1
+    [ ! -f "$d/run" ] || return 0
+    id="@DIR@/dk-run-$$"; echo "$id" > "$d/run"; launcher=$(cat "$d/launcher"); : > "$id"
+    ( trap '' HUP; while [ -f "$id" ]; do sh "$launcher" & echo $! > "$id.pid"; [ -f "$id" ] || kill $!; wait $!; sleep 1; done ) </dev/null >>"$d/log" 2>&1 &
+}
+stop() { d=$(at "$1"); [ ! -f "$d/run" ] || { id=$(cat "$d/run"); rm -f "$id" "$d/run"; pid=$(cat "$id.pid" 2>/dev/null); [ -z "$pid" ] || kill "$pid" 2>/dev/null; }; }
+remove() { d=$(at "$1") || return 0; stop "$1"; ( cd "$d" && rm -f ./id ./label ./launcher ./project ./log ); rmdir "$d"; }
+case "$1" in
+    context) echo 'unix:///var/run/docker.sock' ;;
+    info) echo "linux|$(uname -m)|Stand-in Linux|[name=seccomp]" ;;
+    image|pull) exit 0 ;;
+    ps)
+        for want in "$@"; do :; done
+        for d in "$S"/*; do
+            [ -d "$d" ] || continue
+            case "$*" in
+                *"name=^/"*) [ "name=^/${d##*/}\$" = "$want" ] || continue ;;
+                *label=*) [ "label=telepy.install=$(cat "$d/label")" = "$want" ] || continue ;;
+            esac
+            cat "$d/id"
+        done ;;
+    run)
+        # The program is started at its place in the container, never at one in somebody's home.
+        while [ "$#" -gt 0 ]; do case "$1" in *,target=/telepy-carrier,*) p=${1#*source=}; p=${p%%,*}; shift ;; *busybox*) shift; break ;; *) shift ;; esac; done
+        [ "$1" = /telepy-carrier ] || { echo "exec: $1: permission denied" >&2; exit 126; }
+        shift; set -- "$p" "$@"
+        case "$*" in *"--server host.docker.internal"*) exit 4 ;; *--probe*) [ -z "${NO_REACH:-}" ] || exit 4 ;; esac
+        exec "$@" ;;
+    create)
+        while [ "$#" -gt 0 ]; do case "$1" in --name) n=$2; shift 2 ;; sh) l=$2; break ;; *) shift ;; esac; done
+        make "$n" "$l" ;;
+    start) start "$2" ;;
+    stop) shift; [ "$1" != -t ] || shift 2; stop "$1" ;;
+    rename) d=$(at "$2") && mv "$d" "$S/$3" ;;
+    rm) shift 2; for n in "$@"; do remove "$n"; done ;;
+    logs) cat "$(at "$4")/log" ;;
+    inspect)
+        d=$(at "$4") || exit 1
+        case "$3" in
+            *project*) cat "$d/project" 2>/dev/null || echo ;;
+            *ExitCode*) if [ -f '@DIR@/bad-exit' ]; then rm -f '@DIR@/bad-exit'; echo 2; else echo 0; fi ;;
+        esac ;;
+    compose)
+        case "$*" in
+            *version*) echo v2 ;;
+            *"config -q"*) if [ "$5" = - ]; then grep -q '^services:'; else grep -q '^services:' "$5"; fi ;;
+            *" up -d"*)
+                for d in "$S"/*; do [ "$(cat "$d/project" 2>/dev/null)" != "$3" ] || remove "${d##*/}"; done
+                make "$3" "$(sed -n 's/^ *command: \["sh", "\(.*\)"\]$/\1/p' "$5")"; echo "$3" > "$S/$3/project"
+                start "$3" ;;
+        esac ;;
+esac
+"#
+        .replace("@DIR@", &dir.display().to_string()),
+    );
+}
+
+/// `--service docker` / `compose`：同一支腳本把通道放進容器。動手前就擋下來的（別台機器的 Docker、容器連不到這台的 SSH）
+/// 不用掉代碼、什麼都不寫；真的加入時容器沒有任何權限、代碼不在任何 docker 指令裡；docker、compose、背景迴圈互換時永遠
+/// 只有一個在跑；新的起不來，舊的容器回來。
+/// `--service docker` / `compose`: the same script puts the tunnel in a container. What cannot work is refused before
+/// anything is written and the token stays unused (a Docker on another machine, a container that cannot reach this
+/// machine's SSH server). A real join gives the container no privileges and never puts the token on a docker command.
+/// Between docker, compose and a loop only one ever runs; when the new container cannot start, the old one is back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_join_runs_the_tunnel_in_a_container_and_replaces_it_safely() {
+    let Some(lab) = Lab::start().await else { return };
+    if !Path::new("/bin/sh").exists() || !["curl", "ssh-keygen"].iter().all(|t| Command::new("sh").args(["-c", &format!("command -v {t}")]).status().is_ok_and(|s| s.success())) {
+        eprintln!("skipping: needs /bin/sh, curl and ssh-keygen");
+        return;
+    }
+    let app = &lab.app;
+    let Some(built) = built_carrier() else {
+        eprintln!("skipping: no built telepy-carrier (cargo build in src/carrier)");
+        return;
+    };
+    // 引擎是 Linux：要的是 Linux 的載體，這裡放進去的其實是這台機器跑得動的那支。/ The engine is Linux and so is the carrier
+    // asked for; what is served under that name is one this machine can run.
+    let arch = String::from_utf8_lossy(&Command::new("uname").arg("-m").output().unwrap().stdout).trim().to_string();
+    let Some(target) = telepy_server::carriers::target_for("Linux", &arch) else { return };
+    let served = app.state.config.carrier_dir.join(target);
+    std::fs::create_dir_all(&served).unwrap();
+    std::fs::copy(&built, served.join("telepy-carrier")).unwrap();
+
+    let alice = lab.user("alice").await;
+    let me = String::from_utf8_lossy(&Command::new("id").arg("-un").output().unwrap().stdout).trim().to_string();
+    let pi = lab.machine("dock", &[(me.as_str(), &[])], false).await;
+    let auth_keys = pi.account_home(&me).join(".ssh").join("authorized_keys");
+    let base = lab.ws_base().await.replacen("ws://", "http://", 1);
+    let dir = lab.dir.path().join("join-docker");
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("telepy-join.sh");
+    assert!(Command::new("curl").args(["-fsS", "-o", script.to_str().unwrap(), &format!("{base}/api/join/install.sh")]).status().unwrap().success());
+    let bin = stub_bin(&dir);
+    stub_docker(&dir, &bin);
+    let ssh_dir = dir.join("ssh");
+    let port = pi.port.to_string();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let run = |service: &str, token: &str, env: &[(&str, &str)]| {
+        let mut c = Command::new("/bin/sh");
+        c.arg(&script).args(["--token", token, "--ssh-port", &port, "--ssh-dir", ssh_dir.to_str().unwrap(), "--authorized-keys", auth_keys.to_str().unwrap(), "--service", service]);
+        let o = c.env("PATH", &path).env_remove("SUDO_USER").env_remove("DOCKER_HOST").envs(env.iter().copied()).stdin(Stdio::null()).output().unwrap();
+        Run { status: o.status.code().unwrap_or(-1), out: format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)) }
+    };
+    let mint = |name: Option<&'static str>| {
+        let bearer = alice.token.clone();
+        async move {
+            let t = app.post("/api/reverse/join", Some(&bearer), json!({"name": name, "key_list": "empty"})).await;
+            (t.json["token"].as_str().unwrap_or_else(|| panic!("{}", t.text)).to_string(), t)
+        }
+    };
+    let containers = || {
+        let mut v: Vec<String> = std::fs::read_dir(dir.join("dk")).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+        v.sort();
+        v
+    };
+
+    // 給的指令：同一支腳本，不帶 sudo。/ The commands handed out: the same script, no sudo.
+    let (token, created) = mint(Some("dock-box")).await;
+    for (field, service) in [("command_docker", "docker"), ("command_compose", "compose")] {
+        assert!(created.json[field].as_str().unwrap().ends_with(&format!("| sh -s -- --token {token} --auto --service {service}")), "{}", created.text);
+    }
+    // 動手前就擋下來。/ Refused before anything happens.
+    for (env, why) in [(("DOCKER_HOST", "ssh://elsewhere"), "talks to another machine"), (("NO_REACH", "1"), "cannot reach this machine's SSH server")] {
+        let r = run("docker", &token, &[env]);
+        assert!(r.status != 0 && r.out.contains(why), "{}", r.out);
+        assert!(!ssh_dir.exists() && containers().is_empty(), "nothing written: {}", r.out);
+    }
+    assert!(app.get(&format!("/api/join/{token}/status"), None).await.text.contains("PHASE=waiting"), "the token is unused");
+
+    // 加入。/ The join.
+    let r = run("docker", &token, &[]);
+    assert_eq!(r.status, 0, "{}", r.out);
+    for needle in ["host key checked)", "the built-in client runs from", "started the container telepy-", "login verified         yes"] {
+        assert!(r.out.contains(needle), "missing {needle:?} in:\n{}", r.out);
+    }
+    let status = app.get(&format!("/api/join/{token}/status"), None).await.text;
+    let tunnel_id: i64 = status.lines().find_map(|l| l.strip_prefix("TUNNEL_ID=")).unwrap().parse().unwrap();
+    let one = containers();
+    assert_eq!(one.len(), 1, "{one:?}");
+    let id = one[0].strip_prefix("telepy-").unwrap().to_string();
+    let log = std::fs::read_to_string(dir.join("docker-argv.log")).unwrap();
+    let create = log.lines().find(|l| l.contains(" create ")).unwrap();
+    assert!(log.lines().all(|l| l.starts_with("context ") || l.starts_with("-H unix:///var/run/docker.sock ")), "every command names the engine: {log}");
+    for limit in ["--read-only", "--cap-drop ALL", "--security-opt no-new-privileges", "--restart unless-stopped", "--log-opt max-size=1m", &format!("--label telepy.install={id}"), "@sha256:"] {
+        assert!(create.contains(limit), "missing {limit} in {create}");
+    }
+    assert!(create.matches(",readonly").count() == 5 && create.matches("type=bind").count() == 5, "five files, all read-only: {create}");
+    assert!(!log.contains("tpj_"), "the token is in no docker command");
+    let settings = std::fs::read_to_string(ssh_dir.join(format!("telepy-{id}.install"))).unwrap();
+    assert!(settings.contains("SERVICE=docker\n") && settings.contains("CLIENT=builtin\n") && settings.contains(&format!("FORWARD=127.0.0.1:{port}\n")), "{settings}");
+    assert_eq!(telepy_server::device_install::conf::Conf::parse(&settings).render(), settings, "laid out as Conf::render lays it out");
+
+    // 重新加入給同一種指令；換成 compose：還是那條通道、一個容器，compose 檔在設定旁邊。/ A rejoin offers the same kind. As
+    // compose: the same tunnel, one container, the compose file next to the settings.
+    let again = app.post(&format!("/api/reverse/server/{tunnel_id}/rejoin"), Some(&alice.token), json!({})).await;
+    assert_eq!((again.json["service"].as_str(), again.json["level"].as_str()), (Some("docker"), None), "{}", again.text);
+    let r = run("compose", again.json["token"].as_str().unwrap(), &[]);
+    assert!(r.status == 0 && r.out.contains("login verified         yes"), "{}", r.out);
+    let yml = ssh_dir.join(format!("telepy-docker-compose-{id}.yml"));
+    let text = std::fs::read_to_string(&yml).unwrap();
+    assert!(text.contains(&format!("container_name: telepy-{id}\n")) && text.matches("create_host_path: false").count() == 5, "{text}");
+    assert_eq!(containers(), one, "one container, the same name");
+    assert!(dir.join("dk").join(&one[0]).join("project").exists(), "compose's own now");
+
+    // 新的起不來：原來的回來，compose 檔也還在。/ The new one cannot start: the one before is back, its compose file too.
+    std::fs::write(dir.join("fail-start"), "").unwrap();
+    let r = run("docker", &mint(None).await.0, &[]);
+    assert!(r.status != 0 && r.out.contains("simulated start failure") && r.out.contains("the container from before this run is back"), "{}", r.out);
+    assert!(containers() == one && dir.join("dk").join(&one[0]).join("project").exists() && yml.exists(), "{:?}", containers());
+    let back = std::fs::read_to_string(ssh_dir.join(format!("telepy-{id}.install"))).unwrap();
+    assert!(back.contains("SERVICE=compose\n") && back.contains("DOCKER_HOST=unix:///var/run/docker.sock\n") && !ssh_dir.join(format!("telepy-{id}.before")).exists(), "its settings too: {back}");
+
+    // 回來的那個真的又在載通道。/ And the one that came back carries the tunnel again.
+    for _ in 0..200 {
+        if app.state.status.listen_ports().len() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(app.state.status.listen_ports().len(), 1, "the tunnel is up again");
+
+    // 整組檔案（設定、啟動腳本、host key、用戶端、compose 檔）的內容。/ The whole set of files, by content.
+    let files = || {
+        let mut v: Vec<(String, Vec<u8>)> = std::fs::read_dir(&ssh_dir).unwrap().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read(e.path()).unwrap_or_default())).collect();
+        v.sort();
+        v
+    };
+    // compose 換 compose 也一樣：起不來、或用戶端一開始就因為永遠不會好的錯結束（結束碼 2），都回到原來那個。
+    // Compose replacing its own: one that cannot start, or whose client ends for good (exit code 2), goes back too.
+    for (trouble, why) in [("fail-start", "simulated start failure"), ("bad-exit", "the container did not start")] {
+        let before = files();
+        std::fs::write(dir.join(trouble), "").unwrap();
+        // 第二次時它被改過名：還是認得、還是回得來。/ The second time it was renamed: still known, still brought back.
+        if trouble == "bad-exit" {
+            std::fs::rename(dir.join("dk").join(&one[0]), dir.join("dk").join("renamed-by-hand")).unwrap();
+        }
+        let r = run("compose", &mint(None).await.0, &[]);
+        assert!(r.status != 0 && r.out.contains(why) && r.out.contains("the container from before this run is back"), "{trouble}: {}", r.out);
+        assert!(files() == before && containers() == one, "{trouble}: every file as it was: {:?}", containers());
+    }
+    // 換到一半整支被砍（舊的已經移到旁邊、設定已經是新的）：下一次先收拾好再換。/ Cut off half way (the old one set
+    // aside, the settings already new): the next run puts that right first, then does its own.
+    let kept = ssh_dir.join(format!("telepy-{id}.before"));
+    std::fs::create_dir(&kept).unwrap();
+    for (name, bytes) in files().iter().filter(|(n, _)| n.contains(&id) && !n.ends_with(".before")) {
+        std::fs::write(kept.join(name), bytes).unwrap();
+    }
+    std::fs::write(ssh_dir.join(format!("telepy-{id}.install")), "FORMAT=1\n").unwrap();
+    std::fs::rename(dir.join("dk").join(&one[0]), dir.join("dk").join(format!("{}-old", one[0]))).unwrap();
+    let r = run("docker", &mint(None).await.0, &[]);
+    assert!(r.status == 0 && r.out.contains("putting that right first") && r.out.contains("login verified         yes"), "{}", r.out);
+    assert!(containers() == one && !kept.exists() && !yml.exists(), "{:?}", containers());
+
+    // 換成不用 Docker 的：容器收掉。/ Without Docker again: the container goes.
+    let r = run("loop", &mint(None).await.0, &[]);
+    assert!(r.status == 0 && r.out.contains("ran as another service before (docker)"), "{}", r.out);
+    assert!(containers().is_empty() && !yml.exists(), "{:?}", containers());
+    assert!(!std::fs::read_to_string(ssh_dir.join(format!("telepy-{id}.install"))).unwrap().contains("DOCKER_HOST="), "no container left, no engine named");
+    // 從它換到容器卻起不來：它的檔案（用戶端是這台機器的，不是容器的）原封不動，也還在跑。/ From it to a container that
+    // cannot start: its files (the client is this machine's, not the container's) are as they were, and it still runs.
+    let before = files();
+    std::fs::write(dir.join("fail-start"), "").unwrap();
+    let r = run("compose", &mint(None).await.0, &[]);
+    assert!(r.status != 0 && r.out.contains("simulated start failure"), "{}", r.out);
+    assert!(files() == before && containers().is_empty(), "{:?} {:?}", files().iter().map(|f| &f.0).collect::<Vec<_>>(), containers());
+    // 再換回來，然後由啟動腳本解除安裝。/ And back, then removed by its launcher.
+    let r = run("compose", &mint(None).await.0, &[]);
+    assert!(r.status == 0 && r.out.contains("ran as another service before (loop)"), "{}", r.out);
+    let r = run_with_path(&ssh_dir.join(format!("telepy-{id}.sh")), &path, &["uninstall"]);
+    assert_eq!(r.status, 0, "{}", r.out);
+    assert!(containers().is_empty() && !yml.exists() && !ssh_dir.join(format!("telepy-{id}.install")).exists(), "{}", r.out);
+}

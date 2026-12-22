@@ -16,7 +16,7 @@ Windows には専用のコマンドがあります。Windows 標準の OpenSSH �
 
 ### コマンドを用意する
 
-1. 「トンネル → トンネルを作成」を開き、既定の「1 行のコマンド（Linux / macOS / OpenWrt / Windows）」のままにします。
+1. 「トンネル → トンネルを作成」を開き、既定の「1 行のコマンド（Linux / macOS / OpenWrt / Docker / Windows）」のままにします。
 2. デバイス名は省略できます。「このデバイス上の自分の SSH キー」で「自分のキーをインストール」を選ぶと、デバイスが接続した時点で Telepy があなたの個人鍵を入れるので、自分のコンピューターから ssh できます。
 3. デバイスから Telepy への接続方法は選ぶ必要がありません。常に**自動**で、まず SSH ポート、ふさがれていれば Web ポートを使います。詳しくは [SSH ポートがふさがれたネットワーク](#5-ssh-ポートがふさがれたネットワーク)を参照してください。
 4. 「コマンドを作成」を押します。
@@ -113,8 +113,8 @@ Run them now? [Y/n]
 - **dbclient のオプション**：未知の `-o` を渡されても、dbclient は `Ignoring unknown configuration option` を 1 行出すだけで、そのまま実行して exit 0 になります（2022.82 で確認）。終了コードは当てにできません。そこで `dbclient -o help` に `ExitOnForwardFailure`（Dropbear 2016.73 以降）があること、`-h` に `-K` と `-R` があることを確認します。
 - **鍵ツール**：OpenSSH は `ssh-keygen`、内蔵クライアントは `ssh-keygen` があればそれ、なければ `telepy-carrier keygen`（ed25519、OpenSSH 形式、パーミッション 0600、隣に `.pub`）、dbclient は `dropbearkey` です。
 - **SSH サーバー**：`/proc/net/tcp` で、そのポートを誰がどのアドレスで待ち受けているかを見ます。バナーは `nc -w 3` で読み（`SSH-2.0-dropbear_2022.82`、`OpenSSH_9.6`）、nc がなければ `ssh -v` の `remote software version` の行を使います。LAN インターフェースだけに bind した Dropbear（`option Interface 'lan'`）は 127.0.0.1 では応答しないので、ホスト鍵の確認もトンネルの宛先 `-R 0:<アドレス>:<ポート>` も、その LAN アドレスを使います。
-- **ホスト鍵**：鍵ファイルがあっても、いま待ち受けているサーバーの鍵とは限らないので、候補はすべて試します。候補は順に、root の `dropbearkey -y /etc/dropbear/*_host_key`、`/etc/ssh/ssh_host_*_key.pub`、`ssh-keyscan`（`-T` なし。ppoll の問題があるビルドでは `-T` を付けると鍵を 1 つも出力しません。[互換モード](#6-互換モード)を参照）、最後に OpenSSH が loopback 経由で `accept-new` により一度だけ覚える方法です。
-- **ホスト鍵の試し方**：どの候補も、`StrictHostKeyChecking=yes` とその鍵だけを入れた known_hosts で一度ハンドシェイクし、`Permission denied` まで進んだものだけを採用します。
+- **ホスト鍵**：鍵ファイルがあっても、いま待ち受けているサーバーの鍵とは限らないので、候補はすべて試します。候補は順に、root の `dropbearkey -y /etc/dropbear/*_host_key`、`/etc/ssh/ssh_host_*_key.pub`、どれも一致しないときだけ `ssh-keyscan`（OpenSSH 9.8 以降は、ログインしない接続が続くとその宛先をしばらく拒否し、スキャンは一度で何回分にもなるためです。`-T` なし。ppoll の問題があるビルドでは `-T` を付けると鍵を 1 つも出力しません。[互換モード](#6-互換モード)を参照）、最後に OpenSSH が loopback 経由で `accept-new` により一度だけ覚える方法です。
+- **ホスト鍵の試し方**：どの候補も、`StrictHostKeyChecking=yes` とその鍵だけを入れた known_hosts で一度ハンドシェイクし、`Permission denied` まで進んだもの（または何も求められずにログインできたもの）だけを採用します。
 - **ホスト鍵（内蔵クライアント）**：`telepy-carrier tunnel --probe --host-key '<その鍵>'` で確認します。その鍵だけを信頼し、自分の鍵は送らない完全な鍵交換です。ssh-keyscan がなければ、同じプローブがまず loopback 経由で鍵を読み取ります。
 - **どれも通らないとき**：メッセージは「応答はあるが鍵を読めない」のか「何も待ち受けていない」のかを区別して伝えます。openssh-server のインストールを勧めることはもうありません。
 - **鍵の置き場所**：`~/.ssh` は推測にすぎません。OpenWrt + Dropbear + root は `/etc/dropbear/authorized_keys` を読みます（OpenWrt のパッチ）。`sshd -T` を読める OpenSSH では最初の `AuthorizedKeysFile` を使います（`%h` と `%u` を展開）。それ以外は `~/.ssh/authorized_keys` です。`--authorized-keys` で上書きできます。
@@ -222,6 +222,28 @@ Windows は既定では OpenSSH Server を有効にしていません。Linux �
 - PC に残るもの：鍵 `~\.ssh\telepy_tunnel_ed25519`、ピン留めしたゲートウェイの鍵 `~\.ssh\telepy_known_hosts`、起動スクリプト `~\.ssh\telepy-<id>.ps1`（ssh.exe を回すループ。`telepy-<id>.log` に直前の実行のエラー）、タスクか Run の値。Telepy のサービス鍵は sshd が読む鍵ファイルに追記されます。
 - Telepy でデバイスの後片付け付きでトンネルを削除すると、タスクか Run の値を消し、起動スクリプトとその ssh を止め、ファイルを消します。手動では `powershell -NoProfile -ExecutionPolicy Bypass -File ~\.ssh\telepy-<id>.ps1 -Uninstall`（Linux と同じく、鍵と鍵ファイルの行は残ります）。
 - 同じアカウントで新しいコマンドを実行すると、鍵が同じなので同じトンネルに再追加されます。
+
+## 1d. Docker と Docker Compose
+
+サービスではなくコンテナでトンネルを動かしたいときは、コマンドの上で **Docker** か **Docker Compose** を選びます。スクリプトも 1 行のコマンドも同じで、準備は要りません。鍵を作り、デバイスを登録し、Telepy のログインを許可し、コンテナを起動して、Telepy が実際にログインできるまで待ちます。
+
+```sh
+curl -fsSL '<telepy>/api/join/install.sh' | sh -s -- --token tpj_… --auto --service docker
+```
+
+Docker が動いているマシンで、Telepy にログインさせたいアカウントとして実行してください。コマンドに `sudo` はありません。アカウントが Docker を直接使えないときに限り、docker のコマンドだけに使います（いまシステムサービスとして動いているトンネルを再参加させる場合は例外です。置き換えられるのは root だけなので、コマンドに `sudo` が付きます）。必要なのは、Linux の Docker か、Mac の Docker Desktop または OrbStack、そしてマシン自身の SSH サーバーです。最後のひとつは飾りではありません。コンテナは道をつなぐだけで、ログインする先はそのマシンです。
+
+- **動くもの**は、Telepy 自身のクライアントが入った 4 MB の BusyBox コンテナです。権限はなく、何も書き込めず、見えるのは 5 つのファイル（トンネルの設定、起動スクリプト、ホスト鍵、クライアント、鍵）だけです。止まれば Docker が起動し直します。マシンの再起動後も、Docker 自身が立ち上がれば戻ってきます。
+- **Telepy への行き方**はほかと同じく自動です。まず SSH のポート、塞がれていれば Web のポートを使います。
+- **Compose では**、スクリプトが書く `~/.ssh/telepy-docker-compose-<id>.yml` からコンテナが作られます。止め方、起動のしかた、ログの見方はファイルの先頭にあります。
+
+トークンを使う前に、スクリプトはコンテナの中から Telepy とこのマシンの SSH サーバーの両方に届くかを試し、そこで見えたホスト鍵を外から確かめたものと比べます。ファイアウォールがコンテナを 22 番ポートに通さないときや、Docker が実は別のマシンにあるときは、まだ何も変えていないうちに知らせます。
+
+コマンドをもう一度実行するとコンテナが入れ替わります。Docker、Compose、通常のサービスの間もこれで行き来できます。入れ替えは全部か、何もしないかのどちらかです。新しいコンテナが起動できなければ前のものがファイルごと戻り、途中で切れた実行は次の実行がまず片付けます。クライアントを新しくするのも同じ方法です。コンテナについては、経路の切り替え、ヘルパーの更新、**デバイスで代わりに実行**を Telepy 側からは行いません。**トンネルを削除**すれば、ほかのインストールと同じようにコンテナとファイルが消えます。デバイスで `sh ~/.ssh/telepy-<id>.sh uninstall` を実行しても構いません。
+
+使えない環境もあり、その場合は登録の前に理由を示して止まります。ユーザー名前空間（`userns-remap`）を使う Docker、`~/.ssh` のような隠しフォルダーが見えないことのある snap 版の Docker、コンテナにホームフォルダーを読ませない SELinux の設定、RSA のホスト鍵しかない SSH サーバーです。どれも Docker を使わないコマンドなら動きます。
+
+Windows の PC では [Windows](#1c-windows) のコマンドを使ってください。
 
 ## 2. デバイスに残るもの
 

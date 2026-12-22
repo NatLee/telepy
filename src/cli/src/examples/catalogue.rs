@@ -797,7 +797,7 @@ pub const EXAMPLES: &[Example] = &[
         id: "join",
         topic: "setup",
         title: "Add a device with one command",
-        note: "Paste the line it prints on the device: only that line goes to standard output, and it works once, for 30 minutes. --no-sudo is for a user service, --windows for a Windows PC.",
+        note: "Paste the line it prints on the device: only that line goes to standard output, and it works once, for 30 minutes. --no-sudo is for a user service, --docker or --compose for a container, --windows for a Windows PC.",
         lines: &["telepy join --print"],
         needs: &["tunnels:join"],
         output: &["\u{1b}[32m✓\u{1b}[0m Join command wV50…: run the line below on the device.", "curl -fsSL 'https://telepy.example.com/api/join/install.sh' | sudo sh -s -- …", "  \u{1b}[2mWith sudo the tunnel runs as a system service that survives reboots, and\u{1b}[0m", "  \u{1b}[2mTelepy logs in as the account that ran sudo; --no-sudo prints the command\u{1b}[0m", "  \u{1b}[2mfor a user service.\u{1b}[0m", "  \u{1b}[2mIt works once and expires 2026-12-21 14:55 (in 30 minutes).\u{1b}[0m", "  \u{1b}[2mFollow it: telepy join wait wV50…  ·  cancel it:\u{1b}[0m", "  \u{1b}[2mtelepy join cancel wV50…\u{1b}[0m"],

@@ -140,7 +140,7 @@ TELEPY_KEY_PATHS
 # `<gateway user>-<id>@host` whatever the gateway user is called, which is all a plain dbclient line has of the id.
 kept_new() {
     [ -n "$KEEP_ID" ] || return 1
-    case "$1" in *"telepy-$KEEP_ID"*|*"tunnel.$KEEP_ID"*|*"-$KEEP_ID@"*|*"-$KEEP_ID."*@*) return 0 ;; esac
+    case "$1" in *"telepy-$KEEP_ID"*|*"telepy-docker-compose-$KEEP_ID"*|*"tunnel.$KEEP_ID"*|*"-$KEEP_ID@"*|*"-$KEEP_ID."*@*) return 0 ;; esac
     return 1
 }
 # Ports a text dials (-p, Port, SSH_REMOTE_PORT, the carrier's --server / --tcp host:N). Nothing = it does not say.
@@ -691,6 +691,13 @@ ppid_of() {
     if [ -r "/proc/$1/stat" ]; then sed 's/^.*) [A-Za-z] \([0-9]*\).*/\1/' "/proc/$1/stat" 2>/dev/null
     else ps -o ppid= -p "$1" 2>/dev/null | tr -d ' '; fi
 }
+# A client in this install's own container shows up here as well (a Linux host sees its containers' processes). It is the
+# container's, found and removed as one below: killed as a process, Docker would only start it again. A device that is
+# itself a container sees its own id on every process, which is not another container.
+in_container() {
+    ic_id=$(grep -Eo '[0-9a-f]{64}' "/proc/$1/cgroup" 2>/dev/null | head -n 1)
+    [ -n "$ic_id" ] && ! grep -q "$ic_id" /proc/self/cgroup 2>/dev/null
+}
 step "running processes"
 if [ -r /proc/1/cmdline ]; then
     ALL=$(for d in /proc/[0-9]*; do printf '%s %s\n' "${d#/proc/}" "$(tr '\000' ' ' < "$d/cmdline" 2>/dev/null)"; done)
@@ -709,6 +716,9 @@ fi
 while IFS= read -r line; do
     pid=$(printf '%s' "$line" | awk '{print $1}')
     case "$pid" in ""|*[!0-9]*) continue ;; esac
+    if [ -n "$T_INSTALL" ]; then
+        case "$line" in *"/telepy-$T_INSTALL-ws.bin tunnel "*) in_container "$pid" && continue ;; esac
+    fi
     out found process "$(printf '%s' "$line" | no_secrets)"
     owner_of "$pid"
     note_kh "$line"
@@ -886,8 +896,43 @@ if command -v docker >/dev/null 2>&1; then
     elif [ -n "$SUDO" ] && lim 15 $SUDO docker ps -q >/dev/null 2>&1; then DOCKER="$SUDO docker"; fi
     [ -z "$DOCKER" ] && out note docker "could not list containers as $ME (not in the docker group, or the container engine did not answer within 15 s); a telepy-tunnel container, if any, is left running"
 fi
+# The one-command install's own container: found by the install id it carries as a label, whatever it is called now, in
+# the engine its settings name (a machine may have two). OWN_DOCKER = the command that reached that engine, empty when
+# none did: then nobody can say whether the container is gone.
+OWN_DOCKER=$DOCKER
+OWN_AT=""
+OWN_IDS=$NL
+if [ -n "$T_INSTALL" ] && command -v docker >/dev/null 2>&1; then
+    lines_on
+    for d in $INSTALL_DIRS; do
+        lines_off
+        [ -n "$OWN_AT" ] || OWN_AT=$(sed -n 's/^DOCKER_HOST=//p' "$d/telepy-$T_INSTALL.install" 2>/dev/null | tail -n 1)
+    done
+    lines_off
+    case "$OWN_AT" in *[!A-Za-z0-9._/:-]*) OWN_AT="" ;; esac
+    if [ -n "$OWN_AT" ]; then
+        if lim 15 docker -H "$OWN_AT" ps -q >/dev/null 2>&1; then OWN_DOCKER="docker -H $OWN_AT"
+        elif [ -n "$SUDO" ] && lim 15 $SUDO docker -H "$OWN_AT" ps -q >/dev/null 2>&1; then OWN_DOCKER="$SUDO docker -H $OWN_AT"
+        else OWN_DOCKER=""; fi
+    fi
+    if [ -n "$OWN_DOCKER" ] && [ "$KEEP_ID" != "$T_INSTALL" ]; then
+        own=$(lim 15 $OWN_DOCKER ps -aq --no-trunc --filter "label=telepy.install=$T_INSTALL" 2>/dev/null) || OWN_DOCKER=""
+        for c in $own; do
+            OWN_IDS="$OWN_IDS$c$NL"
+            cname=$(lim 10 $OWN_DOCKER inspect -f '{{.Name}}' "$c" 2>/dev/null | sed 's:^/::')
+            out found docker "${cname:-telepy-$T_INSTALL}"
+            FOUND_JOIN=1
+            later "$OWN_DOCKER rm -f $c >/dev/null 2>&1" stop "docker ${cname:-$c}"
+            # A join with --ssh-dir: nothing but the container names the folder its files are in.
+            d=$(lim 10 $OWN_DOCKER inspect -f '{{range .Config.Cmd}}{{println .}}{{end}}' "$c" 2>/dev/null | sed -n "s#^\(/.*\)/telepy-$T_INSTALL\.sh\$#\1#p" | head -n 1)
+            case "$INSTALL_DIRS" in *"$NL$d$NL"*) ;; *) [ -z "$d" ] || [ ! -f "$d/telepy-$T_INSTALL.install" ] || INSTALL_DIRS="$INSTALL_DIRS$d$NL" ;; esac
+        done
+    fi
+fi
 if [ -n "$DOCKER" ]; then
-    for c in $(lim 15 $DOCKER ps -aq 2>/dev/null); do
+    ids=$(lim 15 $DOCKER ps -aq --no-trunc 2>/dev/null) || out note docker "the list of containers did not arrive; a telepy-tunnel container, if any, is left running"
+    for c in $ids; do
+        case "$OWN_IDS" in *"$NL$c$NL"*) continue ;; esac
         # Old containers carry the number in the env; new ones mount the tunnel's key at /id_rsa.
         if ! lim 10 $DOCKER inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$c" 2>/dev/null | grep -Eq "^SSH_TUNNEL_PORT=$T_PORT$"; then
             mounted=$(lim 10 $DOCKER inspect -f '{{range .Mounts}}{{if eq .Destination "/id_rsa"}}{{.Source}}{{end}}{{end}}' "$c" 2>/dev/null)
@@ -976,7 +1021,7 @@ lines_on
 for IDIR in $INSTALL_DIRS; do
     lines_off
     # The SSH-over-WebSocket carrier (used by this tunnel only; a rename copied it to the new name first).
-    for f in "$IDIR/telepy-ws-$T_ID.py" "$IDIR/telepy-ws-$T_ID.sh" ${T_INSTALL:+"$IDIR/telepy-$T_INSTALL-ws.py" "$IDIR/telepy-$T_INSTALL-ws.bin" "$IDIR/telepy-$T_INSTALL-ws.sh"}; do
+    for f in "$IDIR/telepy-ws-$T_ID.py" "$IDIR/telepy-ws-$T_ID.sh" ${T_INSTALL:+"$IDIR/telepy-$T_INSTALL-ws.py" "$IDIR/telepy-$T_INSTALL-ws.bin" "$IDIR/telepy-$T_INSTALL-ws.sh" "$IDIR/telepy-docker-compose-$T_INSTALL.yml" "$IDIR/telepy-$T_INSTALL.sh"}; do
         kept_new "$f" && continue
         [ -f "$f" ] && rmf "$f" file
     done
@@ -995,6 +1040,13 @@ for IDIR in $INSTALL_DIRS; do
         out found record "$REC"
         # The settings layout: this file is what the service reads (the launcher next to it), not only a record.
         if grep -q '^FORMAT=' "$REC" 2>/dev/null; then out note layout "settings $T_INSTALL"; fi
+        case "$(sed -n 's/^SERVICE=//p' "$REC" 2>/dev/null | tail -n 1)" in
+            docker|compose)
+                # Said from the settings: this account may not be able to ask Docker.
+                out note container "$T_INSTALL"
+                # A container nobody could ask about may still be there once its files are gone: say how to remove it.
+                if [ "$SURVEY" = 0 ] && [ "$T_MODE" != relabel ] && [ -z "$OWN_DOCKER" ]; then out needs_root docker "sudo docker${OWN_AT:+ -H $OWN_AT} rm -f telepy-$T_INSTALL"; fi ;;
+        esac
         DBKH=$(sed -n 's/^DBCLIENT_KNOWN_HOSTS=//p' "$REC" 2>/dev/null | head -n 1)
         if [ -n "$DBKH" ] && [ -f "$DBKH" ] && grep -q '^KNOWN_HOSTS_LINE=' "$REC" 2>/dev/null; then
             if [ "$SURVEY" = 1 ] || [ "$T_MODE" = relabel ]; then
@@ -1009,7 +1061,11 @@ for IDIR in $INSTALL_DIRS; do
                 rm -f "$DBKH.telepy-tmp" "$DBKH.telepy-lines"
             fi
         fi
-        [ "$SURVEY" = 1 ] || [ "$T_MODE" = relabel ] || { rmf "$REC" record; rm -f "$IDIR/telepy-$T_INSTALL.pid" 2>/dev/null; }
+        [ "$SURVEY" = 1 ] || [ "$T_MODE" = relabel ] || {
+            rmf "$REC" record; rm -f "$IDIR/telepy-$T_INSTALL.pid" 2>/dev/null
+            # The copy a replacement keeps, when one was cut off.
+            [ ! -d "$IDIR/telepy-$T_INSTALL.before" ] || { ( cd "$IDIR/telepy-$T_INSTALL.before" && rm -f ./telepy-* ); rmdir "$IDIR/telepy-$T_INSTALL.before"; }
+        }
     fi
 done
 lines_off
