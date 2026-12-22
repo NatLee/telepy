@@ -232,7 +232,7 @@ telepy cp box/admin@nas:/srv/backup/db.tgz .   # a machine behind the device
 
 When the device side is a folder, or a link to one (`/tmp` on a Mac), the file goes into it under its own name.
 
-A download is written straight to disk (a device folder arrives as one zip), into a temporary file next to the target that takes its name once everything has arrived. If the network drops or you press Ctrl+C, the file you already had is still there. An upload goes in 8 MiB parts, so a proxy in front of Telepy with a request size limit (Cloudflare allows 100 MB) doesn't stop a big file, and a part that drops is sent again. Ctrl+C removes the unfinished upload from the device.
+A download is written straight to disk (a device folder arrives as one zip), into a temporary file next to the target that takes its name once everything has arrived. If the network drops or you press Ctrl+C, the file you already had is still there. (If that folder doesn't let you add files, or the file belongs to someone else, it is written into directly.) An upload goes in 8 MiB parts, so a proxy in front of Telepy with a request size limit (Cloudflare allows 100 MB) doesn't stop a big file, and a part that drops is sent again. Ctrl+C removes the unfinished upload from the device.
 
 ### Sessions, recordings and snippets
 

@@ -1,19 +1,19 @@
 //! 做到一半被叫停（Ctrl+C、關掉終端機、`kill`）時要收拾的東西：寫到一半的暫存檔、伺服器上開著的 session。
 //! 做之前先登記怎麼收（[`Undo::add`]），做完拿掉（[`Undo::done`]）；[`guarded`] 跑一段工作，被叫停就把還登記著的都收掉、
-//! 說一句現在是什麼狀況、以 130 結束。收拾時再按一次 Ctrl+C 就直接走。
+//! 說一句現在是什麼狀況、照那個訊號結束（shell 裡是 130）。收拾時再按一次 Ctrl+C 就直接走。
 //!
 //! What has to be put right when a command is stopped halfway (Ctrl+C, a closed terminal, `kill`): a half-written
 //! temporary file, a session open on the server. Say how before doing it ([`Undo::add`]) and take it back when it is
 //! done ([`Undo::done`]); [`guarded`] runs the work, and when it is stopped it undoes whatever is still listed, says where
-//! things stand and exits 130. Ctrl+C again while it does so leaves at once.
+//! things stand and ends by that signal (130 in a shell). Ctrl+C again while it does so leaves at once.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use telepy_carrier::Locked;
 
+use crate::signals::{leave, Stop};
 use crate::ui;
 
 /// 等正在打開的東西有結果最多多久（開 session 要先連到裝置）。/ How long to wait for what is just being opened (a session first connects to the device).
@@ -137,34 +137,40 @@ impl Drop for Opening<'_, '_> {
 }
 
 /// 不管 `work` 怎麼結束（出錯也算）都告訴等訊號的執行緒「做完了」。/ Tells the thread waiting for signals that the work ended, however it did.
-struct Ended(mpsc::Sender<bool>);
+struct Ended(mpsc::Sender<Option<Stop>>);
 
 impl Drop for Ended {
     fn drop(&mut self) {
-        let _ = self.0.send(false);
+        let _ = self.0.send(None);
     }
 }
 
-/// 跑 `work`；中途被叫停就收拾 `undo` 裡登記著的，印 `said`（拿到收了幾件），結束碼 130。一個指令只用一次。
-/// Run `work`; when it is stopped halfway, undo what `undo` lists, print `said` (given how many there were), exit 130. Once per command.
+/// 跑 `work`；中途被叫停就收拾 `undo` 裡登記著的，印 `said`（拿到收了幾件），照那個訊號結束。一個指令只用一次。
+/// Run `work`; when it is stopped halfway, undo what `undo` lists, print `said` (given how many there were), and end by that signal. Once per command.
 pub fn guarded<T>(undo: &Undo<'_>, said: impl Fn(usize) -> String + Sync, work: impl FnOnce() -> T) -> T {
     let (tell, told) = mpsc::channel();
-    let asked = AtomicBool::new(false);
     let ended = Ended(tell.clone());
-    crate::signals::watch(move |_| {
-        // 第二次、或工作已經做完了：直接走。/ A second time, or the work is already over: leave.
-        if asked.swap(true, Ordering::SeqCst) || tell.send(true).is_err() {
-            std::process::exit(130);
+    let asked = Mutex::new(false);
+    crate::signals::watch(move |stop| {
+        let again = std::mem::replace(&mut *asked.locked(), true);
+        // 工作已經做完了（沒有人在聽）就直接走；再按一次 Ctrl+C 也是。終端機關掉時 HUP 常常來兩次（shell 一次、系統一次），那不是催。
+        // Leave when the work is over (nobody listens), or on Ctrl+C once more. A closed terminal often sends HUP twice (the shell's and the system's): that is no hurry.
+        if again {
+            if stop == Stop::CtrlC {
+                leave(stop);
+            }
+        } else if tell.send(Some(stop)).is_err() {
+            leave(stop);
         }
     });
     std::thread::scope(|scope| {
         let said = &said;
         scope.spawn(move || {
-            if told.recv() == Ok(true) {
+            if let Ok(Some(stop)) = told.recv() {
                 ui::abandon_progress();
                 let count = ui::wait("Stopping", || undo.undo(OPENING_MAX));
                 ui::over_spinner(|| ui::say(ui::Mark::Off, &said(count)));
-                std::process::exit(130);
+                leave(stop);
             }
         });
         let _ended = ended;
@@ -175,7 +181,7 @@ pub fn guarded<T>(undo: &Undo<'_>, said: impl Fn(usize) -> String + Sync, work: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn stopping_undoes_what_is_listed_and_waits_for_what_is_opening() {

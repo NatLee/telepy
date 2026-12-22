@@ -598,7 +598,7 @@ async fn exec_on_more_devices_than_the_session_limit_runs_them_all() {
         unsafe { libc::kill(child.id().unwrap() as i32, libc::SIGINT) };
         let o = tokio::time::timeout(std::time::Duration::from_secs(15), child.wait_with_output()).await.expect("it ends soon").unwrap();
         let said = String::from_utf8_lossy(&o.stderr);
-        assert!(o.status.code() == Some(130) && said.contains("may still finish on its device"), "{:?} {said}", o.status);
+        assert!(std::os::unix::process::ExitStatusExt::signal(&o.status) == Some(libc::SIGINT) && said.contains("may still finish on its device"), "{:?} {said}", o.status);
         assert!(lab.app.get("/api/ai/sessions", Some(&secret)).await.json.as_array().unwrap().is_empty(), "every session was closed");
     }
 

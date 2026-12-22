@@ -20,6 +20,8 @@ impl Standing {
     /// 最後一段已經送出去：來不及知道換上去了沒有。/ The last of it is on its way: too late to know whether it took the file's place.
     const DEVICE_MAYBE: &'static str = "All of it had been sent: the file on the device may already be replaced.";
 
+    const DONE: &'static str = "The copy had already finished.";
+
     fn is(&self, now: &'static str) {
         *self.0.locked() = now;
     }
@@ -29,13 +31,13 @@ impl Standing {
 enum Landing {
     /// 先寫到旁邊的暫存檔，全部到了才換成正式的檔名：中途失敗或被停掉，原本的檔案還在。
     /// Into a temporary file next to it, which takes the final name once everything is there: a failure or a stop halfway leaves the old file as it was.
-    Beside { part: PathBuf, dest: PathBuf },
-    /// 直接寫進去：不是一般檔案（`/dev/stdout`、管線），或那個資料夾不能放新檔案。/ Straight in: not a regular file (`/dev/stdout`, a pipe), or a folder that takes no new files.
+    Beside { part: PathBuf, dest: PathBuf, half: Key },
+    /// 直接寫進去：不是一般檔案（`/dev/stdout`、管線），那個資料夾不能放新檔案，或那是別人的檔案。/ Straight in: not a regular file (`/dev/stdout`, a pipe), a folder that takes no new files, or someone else's file.
     Direct,
 }
 
-/// 決定寫到哪裡並打開它。/ Decide where to write, and open it.
-fn land(dest: &Path) -> Result<(Landing, std::fs::File)> {
+/// 決定寫到哪裡並打開它；暫存檔先登記怎麼收、再建立。/ Decide where to write, and open it; a temporary file is listed for removal before it is made.
+fn land(undo: &Undo<'_>, dest: &Path) -> Result<(Landing, std::fs::File)> {
     let failed = |e: std::io::Error| anyhow!(e).context(format!("write {}", dest.display()));
     let direct = || Ok((Landing::Direct, std::fs::File::create(dest).map_err(failed)?));
     let old = std::fs::metadata(dest).ok();
@@ -52,15 +54,42 @@ fn land(dest: &Path) -> Result<(Landing, std::fs::File)> {
     }
     let dir = real.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let part = dir.join(format!(".telepy-{:016x}.part", rand::random::<u64>()));
-    match std::fs::OpenOptions::new().write(true).create_new(true).open(&part) {
-        Ok(file) => {
+    let gone = part.clone();
+    let half = undo.add(move || {
+        let _ = std::fs::remove_file(gone);
+    });
+    let made = std::fs::OpenOptions::new().write(true).create_new(true).open(&part);
+    match (made, old) {
+        (Ok(file), Some(old)) if !same_owner(&part, &file, &old) => {
+            // 別人的檔案（同一個群組共用的、`sudo` 時）：換成新檔案就變成自己的了，直接寫進去。/ Someone else's file (shared by a group, or under `sudo`): a new one would become ours, so write into it.
+            drop(file);
+            undo.settle(half, || std::fs::remove_file(&part)).map_err(failed)?;
+            direct()
+        }
+        (Ok(file), old) => {
             if let Some(old) = old {
                 let _ = file.set_permissions(like(&old));
             }
-            Ok((Landing::Beside { part, dest: real }, file))
+            Ok((Landing::Beside { part, dest: real, half }, file))
         }
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && old.is_some() => direct(),
-        Err(e) => Err(failed(e)),
+        (Err(e), old) => {
+            undo.done(half);
+            if e.kind() == std::io::ErrorKind::PermissionDenied && old.is_some() { direct() } else { Err(failed(e)) }
+        }
+    }
+}
+
+/// 新檔案的擁有者、群組跟舊的一樣（不一樣就試著改成一樣）。/ The new file has the old one's owner and group (or can be given them).
+fn same_owner(part: &Path, file: &std::fs::File, old: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{chown, MetadataExt};
+        file.metadata().is_ok_and(|new| (new.uid(), new.gid()) == (old.uid(), old.gid())) || chown(part, Some(old.uid()), Some(old.gid())).is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (part, file, old);
+        true
     }
 }
 
@@ -100,25 +129,25 @@ impl std::io::Write for Counted<'_> {
 /// 把回應存成 `dest`；回傳大小。/ Save the response as `dest`; returns its size.
 fn save(undo: &Undo<'_>, standing: &Standing, res: &mut reqwest::blocking::Response, dest: &Path, progress: &Progress) -> Result<u64> {
     let total = res.content_length();
-    let (landing, file) = land(dest)?;
+    let (landing, file) = land(undo, dest)?;
     let mut out = Counted { file, done: 0, total, progress };
     progress.report(0, total);
     match landing {
         Landing::Direct => {
             standing.is(Standing::HERE_HALF);
-            res.copy_to(&mut out).with_context(|| format!("{} is incomplete", dest.display()))
+            let n = res.copy_to(&mut out).with_context(|| format!("{} is incomplete", dest.display()))?;
+            standing.is(Standing::DONE);
+            Ok(n)
         }
-        Landing::Beside { part, dest } => {
-            let gone = part.clone();
-            let half = undo.add(move || {
-                let _ = std::fs::remove_file(gone);
-            });
+        Landing::Beside { part, dest, half } => {
             let saved = res.copy_to(&mut out).map_err(anyhow::Error::from);
             // Windows 上開著的檔案不能改名。/ Windows can't rename an open file.
             drop(out);
             undo.settle(half, || {
                 let saved = saved.and_then(|n| std::fs::rename(&part, &dest).map(|()| n).with_context(|| format!("write {}", dest.display())));
-                if saved.is_err() {
+                if saved.is_ok() {
+                    standing.is(Standing::DONE);
+                } else {
                     let _ = std::fs::remove_file(&part);
                 }
                 saved
@@ -134,23 +163,38 @@ struct Told {
     standing: Standing,
 }
 
-/// 上傳的一段：讀走多少就回報多少。/ One part of an upload: reports as it is read away.
+/// 上傳的一段：送走多少就回報多少。/ One part of an upload: reports as it is sent.
 struct Sent {
-    part: std::io::Cursor<Vec<u8>>,
+    part: bytes::Bytes,
     offset: u64,
     total: u64,
     told: Told,
 }
 
-impl std::io::Read for Sent {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let n = self.part.read(buf)?;
-        let sent = self.offset.saturating_add(self.part.position());
-        self.told.progress.report(sent, Some(self.total));
-        if sent >= self.total {
+impl http_body::Body for Sent {
+    type Data = bytes::Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(mut self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<Option<Result<http_body::Frame<bytes::Bytes>, Self::Error>>> {
+        if self.part.is_empty() {
+            return std::task::Poll::Ready(None);
+        }
+        let n = self.part.len().min(64 * 1024);
+        let piece = self.part.split_to(n);
+        self.offset = self.offset.saturating_add(n as u64);
+        self.told.progress.report(self.offset, Some(self.total));
+        if self.offset >= self.total {
             self.told.standing.is(Standing::DEVICE_MAYBE);
         }
-        Ok(n)
+        std::task::Poll::Ready(Some(Ok(http_body::Frame::data(piece))))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.part.is_empty()
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        http_body::SizeHint::with_exact(self.part.len() as u64)
     }
 }
 
@@ -293,7 +337,7 @@ fn copy<'a>(api: &'a Api, undo: &Undo<'a>, standing: &Standing, a: &CpArgs) -> R
                     eoutln!("{} → {} {}", a.from, tgt, landed);
                 }
             };
-            let (sent, took) = ui::with_progress(&format!("Uploading {name}"), |progress| upload_in_parts(api, undo, id, &user, src, &path, &Told { progress: progress.clone(), standing: standing.clone() }));
+            let (sent, took) = ui::with_progress(&format!("Uploading {}", clean::line(&name)), |progress| upload_in_parts(api, undo, id, &user, src, &path, &Told { progress: progress.clone(), standing: standing.clone() }));
             if let Some((landed, size)) = sent? {
                 uploaded(&landed, Some(size_and_time(size, took)));
                 return Ok(());
@@ -304,6 +348,7 @@ fn copy<'a>(api: &'a Api, undo: &Undo<'a>, standing: &Standing, a: &CpArgs) -> R
             let form = reqwest::blocking::multipart::Form::new().part("file", part);
             let url = format!("/api/sftp/upload/{id}/{}?destination_path={}", urlencoding::encode(&user), urlencoding::encode(if path.is_empty() { "." } else { &path }));
             let v = ui::wait(&format!("Uploading {}", clean::line(&src.display().to_string())), || api::read(api.request(Method::POST, &url)?.timeout(Duration::from_secs(3600)).multipart(form).send()?))?;
+            standing.is(Standing::DONE);
             uploaded(v.get("path").and_then(Value::as_str).unwrap_or(&path), None);
         }
         (Some(_), Some(_)) => bail!("Copy between a device and this computer; device-to-device isn't supported."),
@@ -366,7 +411,11 @@ fn upload_in_parts<'a>(api: &'a Api, undo: &Undo<'a>, id: i64, user: &str, src: 
         let _ = api.send(Method::DELETE, &cancel, None, Some(Duration::from_secs(10)));
     });
     let landed = Parts { api, src, size, base: &base, upload: &upload, target: &target, told }.send(file);
-    undo.done(half);
+    undo.settle(half, || {
+        if matches!(landed, Ok(Some(_))) {
+            told.standing.is(Standing::DONE);
+        }
+    });
     Ok(landed?.map(|landed| (landed, size)))
 }
 
@@ -385,6 +434,10 @@ impl Parts<'_> {
     fn send(&self, mut file: std::fs::File) -> Result<Option<String>> {
         use std::io::{Read, Seek, SeekFrom};
         let Parts { api, src, size, base, upload, target, told } = *self;
+        // 不用 blocking 的 client：邊送邊回報時，伺服器沒讀完就先回的答案（409、403…）在那裡會變成「送不出去」而不見。
+        // Not the blocking client: with a body that reports as it goes, an answer the server gives before reading it all (409, 403…) is lost there behind "couldn't send".
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let http = reqwest::Client::builder().user_agent(api::user_agent()).connect_timeout(Duration::from_secs(15)).build()?;
         let mut offset = 0u64;
         let mut attempt = 0u32;
         loop {
@@ -393,15 +446,16 @@ impl Parts<'_> {
             file.seek(SeekFrom::Start(offset))?;
             file.read_exact(&mut buf).with_context(|| format!("read {}", src.display()))?;
             let q = format!("path={}&upload={upload}&offset={offset}&total={size}&overwrite=1{}", urlencoding::encode(target), if attempt > 0 { "&retry=1" } else { "" });
-            let sent = api
-                .request(Method::PUT, &format!("{base}?{q}"))?
-                .timeout(Duration::from_secs(600))
-                .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
-                .body(reqwest::blocking::Body::sized(Sent { part: std::io::Cursor::new(buf), offset, total: size, told: told.clone() }, len))
-                .send();
+            let bearer = api.bearer_now()?;
+            let sent = rt.block_on(async {
+                let body = Sent { part: buf.into(), offset, total: size, told: told.clone() };
+                let put = http.put(api.url(&format!("{base}?{q}"))).bearer_auth(bearer).timeout(Duration::from_secs(600));
+                let res = put.header(reqwest::header::CONTENT_TYPE, "application/octet-stream").body(reqwest::Body::wrap(body)).send().await?;
+                Ok::<_, reqwest::Error>((res.status().as_u16(), res.json::<Value>().await.unwrap_or(Value::Null)))
+            });
             // 連線斷了（沒有回答）：等一下重送。/ The connection dropped (no answer): resend after a wait.
             let (status, mut body) = match sent {
-                Ok(res) => (res.status().as_u16(), res.json::<Value>().unwrap_or(Value::Null)),
+                Ok(answer) => answer,
                 Err(_) if attempt < 5 => {
                     attempt = attempt.saturating_add(1);
                     std::thread::sleep(Duration::from_secs(1 << attempt.min(4)));

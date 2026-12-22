@@ -270,6 +270,18 @@ async fn uploads_go_in_parts_and_land_only_when_complete() {
     assert_eq!(r.json["removed"], true, "{}", r.text);
     assert!(!home.join("up/.c.bin.telepy-upload-cancel01.part").exists() && !home.join("up/c.bin").exists());
 
+    // 取消比第一段早到：那一段不留下暫存檔。別人取消同一個 id 不算。/ A cancel that overtakes the first part: that part leaves no file. Someone else cancelling the same id doesn't count.
+    let r = lab.app.delete(&format!("/api/sftp/upload-part/{id}/ubuntu?path=~/up/e.bin&upload=early001"), Some(&alice.token)).await;
+    assert_eq!(r.json["removed"], false, "{}", r.text);
+    let before = ledger_rows(&lab).await;
+    let (s, j) = put("path=~/up/e.bin&upload=early001&offset=0&total=5".into(), b"12345".to_vec()).await;
+    assert_eq!((s, j["code"].as_str()), (409, Some("upload_gone")), "{j}");
+    assert!(!home.join("up/.e.bin.telepy-upload-early001.part").exists() && !home.join("up/e.bin").exists());
+    assert_eq!(ledger_rows(&lab).await, before);
+    lab.app.state.cancelled_uploads.mark(-1, "early002");
+    let (s, j) = put("path=~/up/e.bin&upload=early002&offset=0&total=5".into(), b"12345".to_vec()).await;
+    assert_eq!((s, j["done"].as_bool()), (200, Some(true)), "{j}");
+
     // 舊的 multipart 上傳也是先寫暫存檔再改名，並回傳放到哪裡。/ The multipart upload also lands via a part file.
     let form = "--tpb\r\nContent-Disposition: form-data; name=\"file\"; filename=\"m.txt\"\r\nContent-Type: application/octet-stream\r\n\r\nmulti\r\n--tpb--\r\n";
     let resp = client

@@ -18,7 +18,7 @@
 //! Different people never share a part file. Idle parts are removed after [`RETENTION`] when the device is online —
 //! only the exact recorded path, only while it is still a regular file.
 
-use crate::util::TimeMath;
+use crate::util::{Locked, TimeMath};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -39,6 +39,33 @@ pub const HEARTBEAT: Duration = Duration::from_secs(10);
 pub const CHECK_LEN: u64 = 64 * 1024;
 /// 背景清理多久看一次。/ How often the cleanup looks.
 pub const EVERY: Duration = Duration::from_secs(600);
+
+/// 剛取消的上傳（只在記憶體）：取消可能比第一段早做完，那時裝置上還沒有暫存檔可刪；第一段建好檔、記好帳之後來這裡看一眼，
+/// 取消過就自己收掉。照人記：誰取消的只擋他自己的上傳。
+/// Uploads cancelled just now (memory only). A cancel can finish before the first part made its file, when there is
+/// nothing to remove yet; the first part looks here once its file is made and recorded, and removes it itself. Kept by
+/// person: a cancel only stops that person's own upload.
+#[derive(Default)]
+pub struct Cancelled(std::sync::Mutex<std::collections::HashMap<(i64, String), std::time::Instant>>);
+
+impl Cancelled {
+    /// 一段最多寫多久（CLI 一段的時限是 10 分鐘）。/ As long as a part can take (the CLI gives one ten minutes).
+    const KEPT: Duration = Duration::from_secs(900);
+    /// 一個人不停取消亂編的 id 也不會佔掉記憶體。/ Someone cancelling made-up ids forever doesn't eat the memory.
+    const MOST: usize = 10_000;
+
+    pub fn mark(&self, user_id: i64, upload: &str) {
+        let mut all = self.0.locked();
+        all.retain(|_, at| at.elapsed() < Self::KEPT);
+        if all.len() < Self::MOST {
+            all.insert((user_id, upload.to_string()), std::time::Instant::now());
+        }
+    }
+
+    pub fn has(&self, user_id: i64, upload: &str) -> bool {
+        self.0.locked().get(&(user_id, upload.to_string())).is_some_and(|at| at.elapsed() < Self::KEPT)
+    }
+}
 
 /// 一筆未完成的上傳能不能接著傳。/ Whether an unfinished upload can be continued.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

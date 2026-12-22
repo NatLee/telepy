@@ -45,6 +45,30 @@ impl Signals {
     }
 }
 
+/// 收拾完了，照原本那個訊號結束：叫這個程式的 shell 看得出它是被停掉的（`for …; do telepy exec …; done` 才會跟著停）。
+/// 結束碼在 shell 裡是 130（Ctrl+C）、129、143，跟沒接管時一樣。
+/// Cleaned up; end by the very signal: the shell that ran this sees it was stopped (so `for …; do telepy exec …; done` stops
+/// too). In a shell the exit code is 130 (Ctrl+C), 129 or 143, as if the signal had never been taken over.
+pub fn leave(stop: Stop) -> ! {
+    #[cfg(unix)]
+    {
+        let sig = match stop {
+            Stop::CtrlC => libc::SIGINT,
+            Stop::Closed => libc::SIGHUP,
+            Stop::Asked => libc::SIGTERM,
+        };
+        // SAFETY: plain calls; the default disposition of these three ends the process.
+        unsafe {
+            libc::signal(sig, libc::SIG_DFL);
+            libc::kill(libc::getpid(), sig);
+        }
+        // 送出去到真的結束之間。/ Between sending it and the end.
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    let _ = stop;
+    std::process::exit(130)
+}
+
 /// 從這時起每收到一次就叫 `on_stop`（在自己的執行緒）。訊號在回去之前就註冊好：交給執行緒之後才註冊的話，剛開始那一下還是
 /// 預設的立刻死掉。
 /// From now on `on_stop` is called for each (on a thread of its own). They are registered before this returns: registered

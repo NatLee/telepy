@@ -7,6 +7,7 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
@@ -41,6 +42,11 @@ fn body_of(stream: &mut TcpStream, mut seen: Vec<u8>) -> String {
 /// 假伺服器：下載先給 `sent` 再依路徑卡住（`slow`）、斷掉（`cut`）或給完；`exec` 與上傳的每一段卡住；開 session 花 `opening`，最多 `room` 個。
 /// The fake server: a download sends some bytes, then hangs (`slow`), breaks off (`cut`) or finishes; `exec` and upload parts hang; opening a session takes `opening`, and there is room for `room`.
 fn fake(opening: Duration, room: usize) -> Fake {
+    fake_closing(opening, room, Duration::ZERO)
+}
+
+/// 同上，關一個 session（或取消上傳）花 `closing`。/ The same, where closing a session (or cancelling an upload) takes `closing`.
+fn fake_closing(opening: Duration, room: usize, closing: Duration) -> Fake {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let asked = Arc::new(Mutex::new(Vec::new()));
@@ -60,7 +66,12 @@ fn fake(opening: Duration, room: usize) -> Fake {
                 }
                 let request = String::from_utf8_lossy(&seen).to_string();
                 let line = request.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
-                log.lock().unwrap().push(line.clone());
+                // 記下來與「第幾個」同時決定：兩個一起到也只有一個是第一。/ Logged and ranked at once: of two arriving together one is still first.
+                let nth = {
+                    let mut log = log.lock().unwrap();
+                    log.push(line.clone());
+                    log.iter().filter(|l| **l == line).count()
+                };
                 let (method, path) = line.split_once(' ').unwrap();
                 if path.starts_with("/api/reverse/server/dashboard") {
                     let t = |id: i64, name: &str| json!({ "id": id, "host_friendly_name": name, "health": "online", "reverse_port": 7000 + id, "is_owner": true, "labels": [] });
@@ -77,15 +88,22 @@ fn fake(opening: Duration, room: usize) -> Fake {
                     }
                 } else if path.starts_with("/api/sftp/stat") {
                     answer(&mut stream, "404 Not Found", &json!({ "error": "no such file" }));
+                } else if method == "PUT" && path.contains("early") {
+                    // 還沒讀內容就回答，之後不再理它。/ Answers before reading the body, and is done with it.
+                    answer(&mut stream, "403 Forbidden", &json!({ "error": "can't create files here", "code": "dir_not_writable" }));
+                    let _ = stream.shutdown(std::net::Shutdown::Write);
+                    while stream.read(&mut buf).is_ok_and(|n| n > 0) {}
                 } else if method == "POST" && path == "/api/ai/sessions" {
                     std::thread::sleep(opening);
-                    if log.lock().unwrap().iter().filter(|l| *l == "POST /api/ai/sessions").count() > room {
+                    if nth > room {
                         answer(&mut stream, "400 Bad Request", &json!({ "error": "full", "code": "session_limit" }));
                         return;
                     }
                     let id = if body_of(&mut stream, seen).contains("\"tunnel_id\":2") { "ais_nas" } else { "ais_box" };
                     answer(&mut stream, "201 Created", &json!({ "id": id }));
                 } else if method == "DELETE" {
+                    std::thread::sleep(closing);
+                    log.lock().unwrap().push(format!("DONE {line}"));
                     answer(&mut stream, "200 OK", &json!({}));
                 } else {
                     // `exec`、上傳的一段。/ `exec`, a part of an upload.
@@ -151,7 +169,7 @@ fn a_download_that_does_not_finish_leaves_the_old_file() {
             }
             let (out, err) = stop(child, libc::SIGINT);
             assert!(err.contains("Stopped. Nothing here was changed."), "{err}");
-            (out.status.code(), err)
+            (out.status.signal().map(|s| 128 + s), err)
         } else {
             let out = child.wait_with_output().unwrap();
             (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
@@ -208,7 +226,7 @@ fn a_stopped_upload_is_taken_off_the_device() {
         let child = server.command(&["cp", "up", "box:/srv/up"], home.path()).spawn().unwrap();
         server.wait_for("PUT /api/sftp/upload-part/1/pi?", 1);
         let (out, err) = stop(child, libc::SIGINT);
-        assert!(out.status.code() == Some(130) && err.contains(says), "{size}: {err}");
+        assert!(out.status.signal() == Some(libc::SIGINT) && err.contains(says), "{size}: {err}");
         let asked = server.asked.lock().unwrap().clone();
         let id = |l: &str| l.split("upload=").nth(1).unwrap().split('&').next().unwrap().to_string();
         let find = |m: &str| asked.iter().find(|l| l.starts_with(m)).unwrap_or_else(|| panic!("no {m} in {asked:?}"));
@@ -235,7 +253,34 @@ fn a_stopped_exec_closes_its_sessions() {
         server.wait_for(step, times);
         std::thread::sleep(Duration::from_millis(100));
         let (out, err) = stop(child, sig);
-        assert!(out.status.code() == Some(130) && err.contains("may still finish on its device") && !err.contains("error:"), "{case}: {err}");
+        assert!(out.status.signal() == Some(sig) && err.contains("may still finish on its device") && !err.contains("error:"), "{case}: {err}");
         assert_eq!(server.asked("DELETE /api/ai/sessions/ais_"), room.min(2), "{case}: {:?}", server.asked.lock().unwrap());
     }
+}
+
+/// 伺服器沒讀完內容就先說不行：馬上把它的話印出來，不當成斷線重送。
+/// The server refuses before reading the body: its words are printed at once, not taken for a dropped connection and resent.
+#[test]
+fn an_answer_before_the_upload_is_read_is_heard() {
+    let server = fake(Duration::ZERO, 9);
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("up"), vec![7u8; 10_000_000]).unwrap();
+    let out = server.command(&["cp", "up", "box:/root/early"], home.path()).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.code() == Some(4) && err.contains("can't create files here"), "{err}");
+    assert_eq!(server.asked("PUT "), 1, "asked once");
+}
+
+/// 關掉終端機時 HUP 常常來兩次：第二次不能打斷收拾。/ A closed terminal often sends HUP twice: the second must not cut the clean-up short.
+#[test]
+fn a_second_hangup_does_not_stop_the_clean_up() {
+    let server = fake_closing(Duration::ZERO, 9, Duration::from_millis(500));
+    let home = tempfile::tempdir().unwrap();
+    let child = server.command(&["exec", "box", "--", "sleep", "60"], home.path()).spawn().unwrap();
+    server.wait_for("POST /api/ai/sessions/", 1);
+    unsafe { libc::kill(child.id() as i32, libc::SIGHUP) };
+    server.wait_for("DELETE ", 1);
+    let (out, err) = stop(child, libc::SIGHUP);
+    assert!(out.status.signal() == Some(libc::SIGHUP) && err.contains("may still finish"), "{err}");
+    assert_eq!(server.asked("DONE DELETE"), 1, "it waited for the session to close");
 }

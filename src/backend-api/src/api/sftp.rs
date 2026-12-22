@@ -617,8 +617,15 @@ async fn upload_part(
                 bulk = Some(transfer(&state, &op.target).await?);
             }
             let writer: &russh_sftp::client::SftpSession = bulk.as_deref().unwrap_or(&op.sftp);
-            let f = writer.create(part.as_str()).await.map_err(|e| create_error(&op, &e, &target))?;
+            let mut f = writer.create(part.as_str()).await.map_err(|e| create_error(&op, &e, &target))?;
             row_id = record_part(&state, &op, user.id, upload, &target, &part, total, None, lease).await?;
+            // 記好帳之後才看：在這之前取消的這裡收，之後取消的看得到帳本與檔案。/ Looked at after recording: a cancel before this is dealt with here, a later one sees the entry and the file.
+            if state.cancelled_uploads.has(user.id, upload) {
+                let _ = f.shutdown().await;
+                let _ = op.sftp.remove_file(part.as_str()).await;
+                upload_parts::remove(&state.db, row_id).await?;
+                return Err(coded(StatusCode::CONFLICT, "upload_gone", "This upload was cancelled"));
+            }
             f
         }
         PartStep::Append => {
@@ -724,6 +731,7 @@ async fn upload_part_cancel(State(state): State<AppState>, AuthUser(user): AuthU
     let upload = q.get("upload").map(String::as_str).filter(|u| ops::valid_upload_id(u)).ok_or_else(|| coded(StatusCode::BAD_REQUEST, "bad_upload", "upload must be 8–64 letters or digits"))?;
     let target = ledger_target(&state, &op, target, upload).await?;
     let part = ops::part_path(&target, upload);
+    state.cancelled_uploads.mark(user.id, upload);
     if let Some(row) = upload_parts::by_part(&state.db, op.t.id, &op.username, &part).await? {
         if row.user_id != user.id && !permissions::check_access(&state.db, user.id, &op.t, Permission::Admin).await? {
             return Err(coded(StatusCode::FORBIDDEN, "not_yours", "Only the person uploading it, the owner or an Admin can discard this upload"));
