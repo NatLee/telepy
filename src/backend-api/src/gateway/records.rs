@@ -19,8 +19,8 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use super::Gateway;
 use crate::db;
 
-/// 一段主轉發期間：哪條通道（轉發登記在它名下）、何時開始（連線歷史那一列的 `connected_at`）。
-/// One period of a primary forward: the tunnel it is registered under, and when it began (the history row's
+/// 帶著 port 的一段期間：哪條通道（轉發登記在它名下）、何時開始（連線歷史那一列的 `connected_at`）。
+/// One period of carrying a port: the tunnel it is registered under, and when it began (the history row's
 /// `connected_at`).
 #[derive(Debug, Clone)]
 pub(super) struct Stint {

@@ -128,8 +128,8 @@ struct Disconnected {
     info: Option<ConnInfo>,
 }
 
-/// [`Gateway::publish`] 拿走的：為別的目的地登記的連線，和它們放掉的主轉發（port、通道）。交給 [`Gateway::cut`]。/ What
-/// [`Gateway::publish`] took: the connections registered for another destination, and the primary forwards they let go
+/// [`Gateway::publish`] 拿走的：為別的目的地登記的連線，和它們放掉的 port（port、通道）。交給 [`Gateway::cut`]。/ What
+/// [`Gateway::publish`] took: the connections registered for another destination, and the ports they let go
 /// (port, tunnel). For [`Gateway::cut`].
 #[derive(Default)]
 #[must_use]
@@ -724,13 +724,13 @@ impl Gateway {
     /// 一次提交改了這些 port 的主人（`crate::ports::changes`；在寫入連線還沒放手的時候叫，見 `crate::ports`）。一個步驟，拿著
     /// `ports_held`：發布現在的主人，並把這些 port 的名單上為別的目的地登記的一切拿掉（帶著的、等著的，不管是用通道金鑰還是
     /// 擁有者的個人金鑰開的；進行中的更換也是）；已經屬於新主人的留著。登記轉發也拿這把鎖，所以不是在這之前登記、被這裡
-    /// 拿掉，就是在這之後、因為目的地不對被擋下。主轉發的那一段連線紀錄在這裡就收（`records`）。
+    /// 拿掉，就是在這之後、因為目的地不對被擋下。帶著 port 的那一段連線紀錄在這裡就收（`records`）。
     /// A commit changed these ports' owners (`crate::ports::changes`; called while the writer connection is still held, see
     /// `crate::ports`). One step under `ports_held`: the current owners are published, and everything in these ports' lines
     /// registered for another destination is taken away (carrying or waiting, whether opened with the tunnel key or the
     /// owner's personal key; a replacement under way too); what already belongs to the new owner stays. Registering a
     /// forward takes the same lock, so a forward is either registered
-    /// before and taken here, or comes after and is refused for its destination. A primary forward's period of the
+    /// before and taken here, or comes after and is refused for its destination. The carrier's period of the
     /// connection records closes here (`records`).
     pub fn publish(&self, changes: &[crate::ports::Owned]) -> Withdrawn {
         let mut held = self.ports_held.locked();
@@ -757,8 +757,8 @@ impl Gateway {
         out
     }
 
-    /// 斷開 [`Self::publish`] 拿走的連線，補記它們放掉的主轉發（它們斷線時已經找不到了）；回傳斷了幾條。/ Disconnect what
-    /// [`Self::publish`] took and log the primary forwards it released (their disconnect no longer finds them);
+    /// 斷開 [`Self::publish`] 拿走的連線，補記它們放掉的 port（它們斷線時已經找不到了）；回傳斷了幾條。/ Disconnect what
+    /// [`Self::publish`] took and log the ports it released (their disconnect no longer finds them);
     /// returns how many connections were cut.
     pub async fn cut(&self, withdrawn: Withdrawn, reason: &str) -> usize {
         for h in withdrawn.handles.values() {
