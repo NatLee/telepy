@@ -442,7 +442,11 @@ fn start(api: &Api, place: &Place, t: &Value, asked: Asked, rejoin: bool, stagin
     if matches!(t.at("service").as_str(), Some("docker" | "compose")) {
         bail!("This tunnel runs in a container. Use --print and run the command it prints.");
     }
-    let (flavour, _) = choose(no_sudo.then_some(Flavour::NoSudo), t.at("level").as_str(), t.at("service").as_str(), rejoin);
+    // 這裡跑的是 CLI 自己抓來的腳本：OpenWrt 那一種只差在「貼上的指令怎麼下載」，要不要 sudo 照樣只看層級。
+    // What runs here is the script the CLI fetched itself: the OpenWrt kind only differs in how a pasted command is
+    // downloaded, so whether sudo is needed still follows the level alone.
+    let kind = t.at("service").as_str().filter(|kind| *kind != "openwrt");
+    let (flavour, _) = choose(no_sudo.then_some(Flavour::NoSudo), t.at("level").as_str(), kind, rejoin);
     let sudo = flavour == Flavour::Sudo;
     // 不知道它現在是哪種服務：猜成系統服務會把這個帳號的服務換掉，所以問。/ What kind of service it has isn't known:
     // guessing "system" would replace a service of this account, so ask.

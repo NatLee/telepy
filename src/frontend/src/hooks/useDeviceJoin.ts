@@ -15,7 +15,7 @@ import { longFetch } from "@/lib/longFetch";
 import { useNotificationHandlers, useTunnelConnectionWebSocket } from "@/lib/websocket";
 import { NOTIFICATION_ACTIONS, type NotificationPayload } from "@/lib/notificationActions";
 import { useI18n } from "@/lib/i18n";
-import type { JoinFacts, JoinPhase, JoinTransport } from "@/lib/joinScript";
+import type { JoinFacts, JoinKind, JoinPhase, JoinTransport } from "@/lib/joinScript";
 import { summonTapi } from "@/lib/tapiCameos";
 
 export type { JoinPhase } from "@/lib/joinScript";
@@ -66,10 +66,10 @@ export interface JoinCommand extends JoinTicket {
     rejoin?: number | null;
     /** 上次盤點看到的服務層級：system 要 sudo、user 不必、null 不知道。/ The service level the last survey saw. */
     level?: "system" | "user" | null;
-    /** 上次加入時是容器：重新加入預設給同一種。/ Last joined as a container: a rejoin starts with the same kind. */
-    service?: "docker" | "compose" | "windows" | null;
-    /** 裝置是 OpenWrt 路由器（上次加入時或裝置資訊說的）。/ The device is an OpenWrt router (its last join or its facts). */
-    openwrt?: boolean;
+    /** 這台裝置是哪一種（伺服器的 `rejoin_service`：上次加入時是容器、Windows、OpenWrt 路由器）：重新加入預設給那一種；
+     * null = 一般的 sh 指令。/ Which kind this device is (the server's `rejoin_service`: last joined as a container,
+     * Windows, an OpenWrt router): a rejoin starts with that kind; null = the usual sh command. */
+    service?: Exclude<JoinKind, "posix"> | null;
 }
 
 const DONE: JoinPhase[] = ["verified", "failed"];

@@ -106,10 +106,8 @@ pub struct JoinCommand {
     pub created: JoinTicketCreated,
     /// The level of the service the last survey found: `system` (run the command with sudo), `user`, or null (unknown)
     pub level: Option<String>,
-    /// `docker` or `compose` when this tunnel was last joined as a container (use `command_docker` / `command_compose`), else null
+    /// Which of the commands fits this device: `docker` / `compose` when the tunnel was last joined as a container (`command_docker` / `command_compose`), `windows` (`command_windows`), `openwrt` when its last join or its device facts say it is an OpenWrt router (`command_openwrt`); null = the usual one, by `level`
     pub service: Option<String>,
-    /// The device is an OpenWrt router, as its last join or its device facts say (use `command_openwrt`)
-    pub openwrt: bool,
 }
 
 #[derive(ToSchema)]

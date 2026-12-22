@@ -160,8 +160,11 @@ impl Flavour {
     }
 }
 
-/// 重新加入的回答說這台裝置是哪一種：上次加入時是容器（`service`），或 OpenWrt 路由器（`openwrt`）。純函式。
-/// What a rejoin's answer says the device is: joined as a container last time, or an OpenWrt router. Pure.
+/// 重新加入的回答說這台裝置是哪一種：`service`（伺服器的 `rejoin_service`）。只有 2.44.0 的伺服器把路由器另外放在
+/// `openwrt` 欄位、`service` 留空；CLI 會比伺服器先更新，所以那一版的答案也要讀得出來。純函式。
+/// What a rejoin's answer says the device is: `service` (the server's `rejoin_service`). Only a 2.44.0 server said a
+/// router in a field of its own, `openwrt`, with `service` empty; the CLI is updated before servers are, so that
+/// version's answer has to read too. Pure.
 fn kind_of(t: &Value) -> Option<&str> {
     t.at("service").as_str().or_else(|| (t.at("openwrt").as_bool() == Some(true)).then_some("openwrt"))
 }
@@ -172,8 +175,9 @@ fn kind_of(t: &Value) -> Option<&str> {
 /// `rejoin` only changes what is said when the level is unknown.
 /// `level` = what the last survey found: `system` needs sudo, `user` does not, None = unknown (always so for a new
 /// join). Pure.
-/// `service` = 重新加入的裝置是哪一種（[`kind_of`]：`docker` / `compose` / `openwrt`）：沒指定別的就給那一種。/ `service` =
-/// what the rejoined device is ([`kind_of`]): that kind's command unless a flag says otherwise.
+/// `service` = 重新加入的回答說這台裝置是哪一種（[`kind_of`]：`docker` / `compose` / `windows` / `openwrt`）：沒指定別的
+/// 就給那一種。/ `service` = what a rejoin's answer says the device is ([`kind_of`]): that kind's command unless a flag
+/// says otherwise.
 pub(crate) fn choose(asked: Option<Flavour>, level: Option<&str>, service: Option<&str>, rejoin: bool) -> (Flavour, &'static str) {
     const DOCKER: &str = "The tunnel runs in a Docker container that Docker keeps running. Run it as an account that may log in; it asks for sudo only when Docker needs it.";
     const COMPOSE: &str = "The tunnel runs in a container from a compose file the command writes next to the tunnel's settings (~/.ssh). It asks for sudo only when Docker needs it.";
@@ -788,7 +792,17 @@ mod tests {
         assert_eq!(choose(None, Some("system"), Some("windows"), true).0, Flavour::Windows, "a Windows device gets its own command");
         assert_eq!(choose(no_sudo, None, Some("compose"), true).0, Flavour::NoSudo, "unless asked otherwise");
         assert_eq!(choose(Some(Flavour::OpenWrt), None, None, false).0, Flavour::OpenWrt);
-        for (answer, kind) in [(json!({"openwrt": true, "service": null}), Some("openwrt")), (json!({"openwrt": true, "service": "docker"}), Some("docker")), (json!({"openwrt": false}), None), (json!({}), None)] {
+        // (回答, 哪一種)：現在的伺服器、2.44.0 的伺服器（路由器在 `openwrt` 欄位）、更舊的。
+        // (answer, kind): a current server, a 2.44.0 one (a router in its `openwrt` field), an older one.
+        for (answer, kind) in [
+            (json!({"service": "openwrt"}), Some("openwrt")),
+            (json!({"service": "docker"}), Some("docker")),
+            (json!({"service": null}), None),
+            (json!({"service": null, "openwrt": true}), Some("openwrt")),
+            (json!({"service": "docker", "openwrt": true}), Some("docker")),
+            (json!({"service": null, "openwrt": false}), None),
+            (json!({}), None),
+        ] {
             assert_eq!(kind_of(&answer), kind, "{answer}");
         }
         assert_eq!(choose(None, Some("system"), Some("openwrt"), true).0, Flavour::OpenWrt, "a router is rejoined with wget, not sudo");

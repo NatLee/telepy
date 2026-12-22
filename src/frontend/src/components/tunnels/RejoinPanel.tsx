@@ -22,7 +22,7 @@ import { apiFetch, readJson } from "@/lib/api";
 import type { DeviceInstallView } from "@/lib/deviceInstall";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { joinCommands, isContainer, type JoinKind } from "@/lib/joinScript";
+import { joinCommands, isContainer, shownCommand, type JoinKind } from "@/lib/joinScript";
 import { useNotificationHandlers } from "@/lib/websocket";
 import { NOTIFICATION_ACTIONS, type NotificationPayload } from "@/types/notification";
 import { REJOIN_STEPS, isKeyMismatch, rejoinProgress, runAvailability, runOver, runSettled, runStatus, type RejoinStep } from "@/lib/rejoin";
@@ -53,11 +53,12 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
     const [view, setView] = useState<DeviceInstallView | null>(null);
     const [sudoChoice, setSudo] = useState<"sudo" | "user" | null>(null);
     const [kindChoice, setKind] = useState<JoinKind | null>(null);
-    // 上次加入時是容器、或裝置是 OpenWrt，就先給那一種（伺服器說的）。/ Last joined as a container, or an OpenWrt router: that
-    // kind first (the server says so).
+    // 伺服器說這台是哪一種（容器、Windows、OpenWrt）就先給那一種；票還沒來之前，Windows 看裝置資訊與盤點。
+    // The kind the server says this device is (a container, Windows, OpenWrt) comes first; before the ticket is there,
+    // Windows is read from the device facts and the survey.
     const surveyed = (view?.accounts ?? []).filter((a) => a.platform);
     const onWindows = windowsFacts || (surveyed.length > 0 && surveyed.every((a) => a.platform === "windows"));
-    const kind = kindChoice ?? ticket?.service ?? (ticket?.openwrt ? "openwrt" : onWindows ? "windows" : "posix");
+    const kind = kindChoice ?? ticket?.service ?? (onWindows ? "windows" : "posix");
     const windows = kind === "windows";
     const openwrt = kind === "openwrt";
     const container = isContainer(kind);
@@ -185,7 +186,7 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
     const finished = (ticket.phase === "verified" || ticket.phase === "failed" || expired) && (runSettled(run) || expired);
     const lastMinute = msLeft < 60_000;
     const commands = joinCommands(ticket.install_url, ticket.token, { sudo: container ? ticket.level === "system" : sudo === "sudo", transport: ticket.transport, kind });
-    const command = windows ? (ticket.command_windows ?? "") : openwrt ? (ticket.command_openwrt ?? commands.pipe) : kind === "docker" ? (ticket.command_docker ?? "") : kind === "compose" ? (ticket.command_compose ?? "") : sudo === "sudo" ? ticket.command : ticket.command_no_sudo;
+    const command = shownCommand(ticket, kind, sudo === "sudo", commands);
     const serviceName = oldName ?? service?.name ?? (installId ? `telepy-${installId}` : name);
 
     const oldText =
@@ -250,9 +251,9 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
                         )}
                     </div>
                     <div className="space-y-2 p-3">
-                        {windows && !ticket.command_windows ? <Callout tone="warning">{t("join.windowsOlderServer")}</Callout> : <CopyLine value={command} />}
+                        {command ? <CopyLine value={command} /> : <Callout tone="warning">{t("join.windowsOlderServer")}</Callout>}
                         {/* 沒有 curl 的機器；OpenWrt 的那行本來就是 wget。/ For machines without curl; OpenWrt's line is wget already. */}
-                        {!windows && !openwrt && (
+                        {!windows && commands.wget && (
                             <Disclosure title={t("join.rejoin.noCurl")}>
                                 <CopyLine value={commands.wget} />
                             </Disclosure>

@@ -4,11 +4,12 @@
  * 建立新通道精靈頁：進度列 + 活拓撲圖（目前在做什麼）+ 步驟內容 + 「為什麼」說明卡。
  * Create-tunnel wizard page: progress, a live topology (what is happening now), the step itself and a "why" card.
  */
-import React, { useState, useSyncExternalStore } from "react";
+import React, { useState } from "react";
 import { Cable, ListChecks, Terminal } from "lucide-react";
 import { useCreateTunnelWizard, type WizardStep } from "@/hooks/useCreateTunnelWizard";
 import { useDeviceJoin } from "@/hooks/useDeviceJoin";
 import { useJoinChoice } from "@/hooks/useJoinChoice";
+import { useStoredOnce } from "@/hooks/useStoredOnce";
 import { joinDeviceOf } from "@/lib/joinDevice";
 import { JoinCommandCard, JoinForm, JoinProgress, JoinWhy } from "@/components/tunnels/JoinPanel";
 import { Segmented } from "@/components/ui/segmented";
@@ -35,16 +36,7 @@ function showCommand(card: HTMLElement | null) {
 }
 
 const CARD = "rounded-xl border border-border bg-card shadow-card";
-const MODE_KEY = "telepy.createMode";
 type Mode = "command" | "steps";
-
-function subscribeStorage(onChange: () => void) {
-    window.addEventListener("storage", onChange);
-    return () => window.removeEventListener("storage", onChange);
-}
-function readStoredMode(): string | null {
-    try { return localStorage.getItem(MODE_KEY); } catch { return null; }
-}
 
 export default function CreateTunnelWizard() {
     const { t } = useI18n();
@@ -55,15 +47,15 @@ export default function CreateTunnelWizard() {
     const deviceName = created?.name ?? wizard.device.hostName.trim();
 
     // 一行指令（預設）或逐步精靈；記住上次的選擇。/ One command (default) or the step-by-step wizard; remembered.
-    const stored = useSyncExternalStore(subscribeStorage, readStoredMode, () => null);
+    // 記住的模式只在進頁面時讀一次（`useStoredOnce`），之後只有這頁的切換鈕能改：別的分頁改了記住的模式，換不掉這裡
+    // 做到一半的指令或精靈。/ The remembered mode is read once when the page opens (`useStoredOnce`); after that only this
+    // page's switch changes it, so another tab can't take a command or a wizard that is under way away.
+    const [stored, remember] = useStoredOnce("telepy.createMode");
     const [picked, setPicked] = useState<Mode | null>(null);
-    // 做到一半就固定在那個模式：別的分頁改了記住的模式，不能把這裡的指令或精靈換掉（切換鈕那時也不在）。
-    // Once under way the mode stays: another tab changing the remembered one must not take the command or the wizard away
-    // here, where the switch is gone by then.
-    const mode: Mode = join.ticket || join.form.creating ? "command" : created || wizard.device.creating ? "steps" : (picked ?? (stored === "steps" ? "steps" : "command"));
+    const mode: Mode = picked ?? (stored === "steps" ? "steps" : "command");
     const setMode = (m: Mode) => {
         setPicked(m);
-        try { localStorage.setItem(MODE_KEY, m); } catch { /* 沒有 localStorage 就只記在這頁 / page-only without storage */ }
+        remember(m);
     };
     // 精靈開始後（已建立通道）就不再顯示切換。/ Hide the switch once the wizard created a tunnel.
     const showModes = !created && !join.ticket && !join.form.creating && !wizard.device.creating;

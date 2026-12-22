@@ -14,7 +14,7 @@ import { cn } from "@/lib/utils";
 import { JOIN_DEVICES, asksSudo, type JoinChoice, type JoinDevice } from "@/lib/joinDevice";
 import type { TranslationKey } from "@/locales/en";
 import { Code, Disclosure } from "./CreateWizardSteps/parts";
-import { PLATFORM_NAME, PlatformIcon } from "./DevicePlatform";
+import { PLATFORM_NAME, PLATFORM_NEEDS, PlatformIcon } from "./DevicePlatform";
 
 const ABOUT: Record<JoinDevice, TranslationKey> = {
     linux: "join.where.linux",
@@ -32,15 +32,6 @@ const NOTE: Partial<Record<JoinDevice, TranslationKey>> = {
     windows: "join.where.windowsNote",
     docker: "join.where.dockerNote",
     unix: "join.where.unixNote",
-};
-
-const NEEDS: Record<JoinDevice, TranslationKey> = {
-    linux: "platforms.needs.linux",
-    macos: "platforms.needs.macos",
-    openwrt: "platforms.needs.openwrt",
-    windows: "platforms.needs.windows",
-    docker: "platforms.needs.docker",
-    unix: "platforms.needs.unix",
 };
 
 /** 卡片裡的單選格共用的樣子：選到的是橘框淡底，鍵盤焦點有外框。/ The look every choice here shares. */
@@ -117,7 +108,7 @@ export function JoinDevicePicker({ choice, onChange }: { choice: JoinChoice; onC
             {note && <p className="text-xs leading-relaxed text-muted-foreground">{t(note)}</p>}
             <Disclosure key={device} title={t("join.where.needs")} icon={<ListChecks size={15} />}>
                 <div className="space-y-2 text-xs leading-relaxed text-muted-foreground">
-                    <p>{t(NEEDS[device])}</p>
+                    <p>{t(PLATFORM_NEEDS[device])}</p>
                     {device === "openwrt" && <p>{tn("join.openwrtTls", { cmd: <Code className="break-words">opkg update &amp;&amp; opkg install ca-bundle libustream-openssl</Code> })}</p>}
                 </div>
             </Disclosure>
