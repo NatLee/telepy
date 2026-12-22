@@ -17,7 +17,7 @@ import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { PLATFORMS, type JoinSupport, type Platform, type PlatformId, type ScriptKind, type WebHelper } from "@/lib/devicePlatforms";
 import type { TranslationKey } from "@/locales/en";
-import { PLATFORM_NAME, PlatformIcon } from "./DevicePlatform";
+import { PLATFORM_NAME, PLATFORM_NEEDS, PlatformIcon } from "./DevicePlatform";
 
 const WEB_TEXT: Record<WebHelper, TranslationKey> = {
     "carrier-or-python": "platforms.via.httpLong",
@@ -41,16 +41,6 @@ const SCRIPT_NAME: Record<ScriptKind, TranslationKey> = {
     docker: "wizard.connect.docker",
     compose: "wizard.connect.compose",
     windows: "wizard.connect.windows",
-};
-
-const NEEDS: Record<PlatformId, TranslationKey> = {
-    linux: "platforms.needs.linux",
-    macos: "platforms.needs.macos",
-    raspberrypi: "platforms.needs.raspberrypi",
-    openwrt: "platforms.needs.openwrt",
-    windows: "platforms.needs.windows",
-    docker: "platforms.needs.docker",
-    unix: "platforms.needs.unix",
 };
 
 function Yes({ ok, children }: { ok: boolean; children: React.ReactNode }) {
@@ -111,7 +101,7 @@ function PlatformChip({ p, onCommand }: { p: Platform; onCommand: (id: PlatformI
                         </span>
                     </Row>
                 </dl>
-                <p className="text-xs leading-relaxed text-muted-foreground">{t(NEEDS[p.id])}</p>
+                <p className="text-xs leading-relaxed text-muted-foreground">{t(PLATFORM_NEEDS[p.id])}</p>
                 {!ok && (
                     <Button size="sm" variant="outline" className="w-full" onClick={() => onCommand(p.id)}>
                         {t("platforms.switchCommand")}

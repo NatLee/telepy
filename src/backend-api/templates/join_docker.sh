@@ -328,9 +328,6 @@ dj_undo() {
     if [ "$IN_CONTAINER" -eq 0 ] && [ -n "${TI_FILE:-}" ] && grep -qE '^SERVICE=(docker|compose)' "$DJ_BASE.before/telepy-$INSTALL_ID.install" 2>/dev/null; then ( ti_stop_service ) >/dev/null 2>&1 || true; fi
     dj_set restore && dj_set forget
 }
-# Signals as they were (set by the join when it registers, and in dj_start).
-dj_over() { trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM; }
-
 # Containers matching one filter, by their full id. Fails when Docker does not answer: never taken for "none".
 # shellcheck disable=SC2086
 dj_ids() { $DOCKER ps -aq --no-trunc --filter "$1" 2>/dev/null; }

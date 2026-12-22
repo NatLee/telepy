@@ -33,11 +33,13 @@ export interface JoinCommands {
     pipe: string;
     /** 先下載、`sh -n` 檢查語法、再執行：路由器 / 序列埠主控台貼上會掉字時用。/ Download, syntax-check, run. */
     download: string;
-    /** 同上，沒有 curl 的 OpenWrt（wget = uclient-fetch）。/ The same with wget (stock OpenWrt). */
-    wget: string;
+    /** 同上，給沒有 curl 的機器；`download` 本來就是 wget 時（OpenWrt）沒有這一行。/ The same with wget, for a machine
+     * without curl; absent where `download` is wget already (OpenWrt). */
+    wget?: string;
     /** 不消耗 token 的預檢。/ The preflight, which uses no token. */
     check: string;
-    checkWget: string;
+    /** 預檢的 wget 版；`check` 本來就是 wget 時沒有。/ The preflight with wget; absent where `check` is wget already. */
+    checkWget?: string;
 }
 
 /** 裝置怎麼連：自動（SSH port 優先，不通走網頁 port）/ 只走 SSH port / 只走網頁 port。/ How the device reaches Telepy. */
@@ -70,7 +72,7 @@ export function joinCommands(installUrl: string, token: string, opts: { sudo: bo
     const file = "/tmp/telepy-join.sh";
     const wget = `wget -O ${file} '${installUrl}' && sh -n ${file} && ${su}sh ${file} ${flags}`;
     const checkWget = `wget -O ${file} '${installUrl}' && ${su}sh ${file} --check${service}`;
-    if (openwrt) return { pipe: `wget -O- '${installUrl}' | sh -s -- ${flags}`, download: wget, wget, check: checkWget, checkWget };
+    if (openwrt) return { pipe: `wget -O- '${installUrl}' | sh -s -- ${flags}`, download: wget, check: checkWget };
     return {
         pipe: `curl -fsSL '${installUrl}' | ${su}sh -s -- ${flags}`,
         download: `curl -fsSL '${installUrl}' -o ${file} && sh -n ${file} && ${su}sh ${file} ${flags}`,
@@ -78,6 +80,26 @@ export function joinCommands(installUrl: string, token: string, opts: { sudo: bo
         check: `curl -fsSL '${installUrl}' -o ${file} && ${su}sh ${file} --check${service}`,
         checkWget,
     };
+}
+
+/** 票上各種裝置的那一行（後端給的；比這個頁面舊的後端沒有後面四個）。/ A ticket's line for each kind of device (from the
+ * backend; one older than this page lacks the last four). */
+export interface TicketCommands {
+    command: string;
+    command_no_sudo: string;
+    command_openwrt?: string;
+    command_docker?: string;
+    command_compose?: string;
+    command_windows?: string;
+}
+
+/** 這一種裝置要顯示的那一行：票上的；票上沒有就是網頁自己組的 `built.pipe`，Windows 的組不出來（null = 請更新伺服器）。
+ * 新加入與重新加入的面板都用這一個。純函式。
+ * The line to show for this kind of device: the ticket's; where the ticket has none, the page's own `built.pipe`, which
+ * cannot be built for Windows (null = the server is too old). Both the join and the rejoin panel use this. Pure. */
+export function shownCommand(ticket: TicketCommands, kind: JoinKind, sudo: boolean, built: JoinCommands): string | null {
+    const given = { posix: sudo ? ticket.command : ticket.command_no_sudo, openwrt: ticket.command_openwrt, docker: ticket.command_docker, compose: ticket.command_compose, windows: ticket.command_windows }[kind];
+    return given || (kind === "windows" ? null : built.pipe);
 }
 
 /** Windows 指令的開頭：先開 TLS 1.2（舊的 Windows PowerShell 5.1 預設沒有），再下載腳本並帶參數執行。和後端
@@ -149,12 +171,15 @@ const CHIP_LABEL: Record<FactChip["key"], TranslationKey> = {
     carrier: "join.facts.carrier",
 };
 
-/** 裝置回報的是哪一種（還沒回報 = null）。/ Which kind the device reported itself to be (null before it did). */
-export function kindOfFacts(facts: JoinFacts | null | undefined): JoinKind | null {
+/** 裝置回報的是哪一種腳本（還沒回報 = null）：Windows 的、容器的，其餘都是同一支 sh（OpenWrt 也是：它只差在指令怎麼
+ * 下載，那在加入之前；路由器是不是 OpenWrt 由 `devicePlatforms.platformOf` 看 `os`）。
+ * Which script the device reported running (null before it did): the Windows one, a container's, else the one sh script
+ * (OpenWrt too: it differs only in how the command is fetched, which is over by then; whether a device is an OpenWrt
+ * router is `devicePlatforms.platformOf`'s reading of `os`). */
+export function kindOfFacts(facts: JoinFacts | null | undefined): Exclude<JoinKind, "openwrt"> | null {
     if (!facts?.os && !facts?.init) return null;
     if (facts.os?.startsWith("Windows")) return "windows";
-    if (facts.init === "docker" || facts.init === "compose") return facts.init;
-    return facts.init === "procd" ? "openwrt" : "posix";
+    return facts.init === "docker" || facts.init === "compose" ? facts.init : "posix";
 }
 
 const INIT_NAME: Record<string, string> = { procd: "procd", systemd: "systemd", launchd: "launchd", loop: "reconnect loop", docker: "Docker", compose: "Docker Compose" };

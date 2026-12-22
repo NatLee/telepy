@@ -315,7 +315,7 @@ async fn create_rejoin(State(state): State<AppState>, AuthUser(user): AuthUser, 
     let row = db::device_install::get(&state.db, tunnel.id).await?;
     let level = crate::device_install::install_level(row.as_ref());
     let endpoint = db::tunnel_endpoints::of_tunnel(&state.db, tunnel.id).await?;
-    let openwrt = crate::device_install::is_openwrt(row.as_ref().and_then(|r| r.join_facts.as_deref()), endpoint.as_ref().and_then(|e| e.facts.as_deref()));
+    let service = crate::device_install::rejoin_service(row.as_ref(), endpoint.as_ref().and_then(|e| e.facts.as_deref()));
     let (token, t) = state
         .join
         .mint_rejoin(user.id, tunnel.id, transport)
@@ -327,8 +327,7 @@ async fn create_rejoin(State(state): State<AppState>, AuthUser(user): AuthUser, 
         insert_commands(o, &base, &token, &t.transport, level == Some("system"));
         o.insert("tunnel_name".into(), json!(tunnel.host_friendly_name));
         o.insert("level".into(), json!(level));
-        o.insert("service".into(), json!(crate::device_install::rejoin_service(row.as_ref())));
-        o.insert("openwrt".into(), json!(openwrt));
+        o.insert("service".into(), json!(service));
     }
     // 票寫進資料庫之後才交出指令：剛發的指令不會因為馬上重開而失效。/ Hand out the command once the ticket is stored,
     // so a restart right away doesn't void it.

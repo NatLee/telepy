@@ -830,30 +830,27 @@ pub fn install_level(row: Option<&db::device_install::Row>) -> Option<&'static s
     level
 }
 
-/// 重新加入這條通道要用哪一種特別的指令：`docker` / `compose`（上次加入時是容器，腳本回報的 `init`）、`windows`（盤點看到
-/// Windows，沒盤點過就看加入腳本是不是 PowerShell）；其他 = None（一般的 sh 指令）。
-/// Which special command a rejoin of this tunnel needs: `docker` / `compose` (last joined as a container, the script's
-/// `init`), `windows` (the survey saw Windows; without one, the join script was PowerShell); else None (the usual sh one).
-pub fn rejoin_service(row: Option<&db::device_install::Row>) -> Option<&'static str> {
-    let row = row?;
-    let facts: serde_json::Value = row.join_facts.as_deref().and_then(|f| serde_json::from_str(f).ok()).unwrap_or_default();
-    let fact = |k: &str| facts.get(k).and_then(serde_json::Value::as_str).unwrap_or_default();
+/// 重新加入這條通道要用哪一種特別的指令，照這個順序：`docker` / `compose`（上次加入時是容器，腳本回報的 `init`）、
+/// `windows`（盤點看到 Windows，沒盤點過就看加入腳本是不是 PowerShell）、`openwrt`（加入腳本回報的 `os`「OpenWrt 23.05.5」
+/// 或每天一次的裝置資訊 `device_facts` 說的：給 wget 那一行）；其他 = None（一般的 sh 指令）。這是唯一回答「哪一種」的地方。
+/// Which special command a rejoin of this tunnel needs, in this order: `docker` / `compose` (last joined as a container,
+/// the script's `init`), `windows` (the survey saw Windows; without one, the join script was PowerShell), `openwrt` (the
+/// join script's `os` or the daily device facts say so: the wget line); else None (the usual sh one). The one place
+/// that answers "which kind".
+pub fn rejoin_service(row: Option<&db::device_install::Row>, device_facts: Option<&str>) -> Option<&'static str> {
+    let read = |facts: Option<&str>| facts.and_then(|f| serde_json::from_str::<serde_json::Value>(f).ok()).unwrap_or_default();
+    let (joined, device) = (read(row.and_then(|r| r.join_facts.as_deref())), read(device_facts));
+    let fact = |k: &str| joined.get(k).and_then(serde_json::Value::as_str).unwrap_or_default();
     if let Some(container) = ["docker", "compose"].into_iter().find(|k| fact("init") == *k) {
         return Some(container);
     }
-    let seen: Vec<_> = stored(row).iter().filter(|a| a.error.is_none()).filter_map(|a| a.platform).collect();
+    let seen: Vec<_> = row.map(stored).unwrap_or_default().iter().filter(|a| a.error.is_none()).filter_map(|a| a.platform).collect();
     let windows = if seen.is_empty() { fact("shell").contains("PowerShell") } else { seen.iter().all(|p| *p == crate::tunnel_service::Platform::Windows) };
-    windows.then_some("windows")
-}
-
-/// 裝置是不是 OpenWrt：上次加入時腳本回報的 `os`（「OpenWrt 23.05.5」）或每天一次的裝置資訊說的。重新加入照它給 wget 那一行。
-/// Is the device an OpenWrt router: what the join script (`os`) or the daily device facts said. A rejoin then offers the
-/// wget line.
-pub fn is_openwrt(join_facts: Option<&str>, device_facts: Option<&str>) -> bool {
-    [join_facts, device_facts].into_iter().flatten().any(|facts| {
-        let os = serde_json::from_str::<serde_json::Value>(facts).ok().and_then(|f| f.get("os").and_then(serde_json::Value::as_str).map(str::to_ascii_lowercase));
-        os.is_some_and(|os| os.contains("openwrt") || os.contains("lede"))
-    })
+    if windows {
+        return Some("windows");
+    }
+    let openwrt = [&joined, &device].into_iter().filter_map(|f| f.get("os").and_then(serde_json::Value::as_str)).map(str::to_ascii_lowercase).any(|os| os.contains("openwrt") || os.contains("lede"));
+    openwrt.then_some("openwrt")
 }
 
 /// 同上，看資料庫裡記的那次盤點。/ The same, from the stored survey.
