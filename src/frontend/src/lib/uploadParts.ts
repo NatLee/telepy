@@ -27,13 +27,15 @@ export function newUploadId(random: (n: number) => Uint8Array = (n) => crypto.ge
 /**
  * 這次失敗要不要重送、等多久（毫秒）；null = 不重送。`status` 0 = 連線斷了 / 沒有回應。
  * 502 / 504 / 520–524 是前面的代理放棄了，429 / 503 是太忙，都值得再試一次。但 `code` = `device_not_answering`（504：
- * 裝置在期限內沒回答開 session 的請求）不重送：重送只會把一次等待變成好幾次，直接把訊息給人看。
+ * 裝置在期限內沒回答開 session 的請求）不重送：重送只會把一次等待變成好幾次，直接把訊息給人看。`stranded`（502：原檔
+ * 沒能放回去）也不重送：重送會成功，就沒人知道原檔留在另一個名字上了。
  * Whether (and after how long) to resend after a failure; null = don't. 0 = the connection dropped. A
  * `device_not_answering` 504 (the device did not answer the session open in time) is never resent: that only
- * multiplies the wait; the message is shown instead.
+ * multiplies the wait; the message is shown instead. Nor is `stranded` (502, the original could not be put back):
+ * resending would succeed and nobody would learn that the original is left under another name.
  */
 export function retryDelay(status: number, attempt: number, code?: string | null): number | null {
-    if (attempt >= MAX_RETRIES || code === "device_not_answering") return null;
+    if (attempt >= MAX_RETRIES || code === "device_not_answering" || code === "stranded") return null;
     const transient = status === 0 || status === 408 || status === 429 || status === 502 || status === 503 || status === 504 || (status >= 520 && status <= 524);
     return transient ? DELAYS[Math.min(attempt, DELAYS.length - 1)] : null;
 }
@@ -63,7 +65,7 @@ export type PartOutcome =
     /** 裝置上的暫存檔跟本機檔案對不上（被動過、或本機是另一個檔案）：從頭開新的上傳。/ Start a fresh upload. */
     | { kind: "fresh" }
     /** `kept` = 同名衝突，傳好的部分留在裝置上等使用者決定要不要取代。/ `kept` = a name clash; the upload waits. */
-    | { kind: "fail"; code: string | null; error: string | null; kept?: boolean };
+    | { kind: "fail"; code: string | null; error: string | null; kept?: boolean; path?: string };
 
 interface PartBody {
     received?: number;
@@ -89,7 +91,7 @@ export function partOutcome(status: number, body: unknown): PartOutcome {
     if (status === 409 && b.code === "upload_gone") return { kind: "restart" };
     if (status === 409 && b.code === "upload_mismatch") return { kind: "fresh" };
     const fail = { kind: "fail" as const, code: typeof b.code === "string" ? b.code : null, error: typeof b.error === "string" ? b.error : null };
-    return b.kept ? { ...fail, kept: true } : fail;
+    return { ...fail, ...(b.kept && { kept: true }), ...(typeof b.path === "string" && { path: b.path }) };
 }
 
 // ---------------------------------------------------------------- resuming

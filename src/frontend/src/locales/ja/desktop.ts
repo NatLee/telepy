@@ -212,6 +212,7 @@ export const desktop: Record<keyof typeof source, string> = {
     "desktop.err.engine": "Telepy のデスクトップエンジン（guacd）が動いていません。管理者に起動を依頼してください。",
     "desktop.err.engineClosed": "Telepy のデスクトップエンジンが接続を閉じました。",
     "desktop.err.stopped": "セッションが終了しました：停止された、長時間操作がなかった、または権限が取り消されました。",
+    "desktop.err.deviceChanged": "開いている間にトンネルが変更されました（削除、またはポートかデバイス鍵の変更）。トンネルからもう一度デスクトップを開いてください。",
     "desktop.err.protocol": "ブラウザーがサーバーの理解できないデータを送りました。ページを再読み込みしてもう一度接続してください。",
     "desktop.err.timeout": "デスクトップの応答に時間がかかりすぎました。",
     "desktop.err.loginRejected": "デスクトップがログインを拒否しました。ユーザー、パスワード、ドメインを確認してください。",

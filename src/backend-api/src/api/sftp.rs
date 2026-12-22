@@ -561,7 +561,7 @@ fn part_done(target: &str, total: u64) -> Json<Value> {
     Json(json!({ "received": total, "done": true, "path": target }))
 }
 
-#[utoipa::path(put, path = "/api/sftp/upload-part/{id}/{username}", tag = "SFTP", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("username" = String, Path, description = "Target username"), ("path" = String, Query, description = "Full target path"), ("upload" = String, Query, description = "Upload id (from upload-start, or chosen by the client: 8–64 letters or digits)"), ("offset" = u64, Query, description = "Where this part starts (0 = the first part; creates or restarts the upload)"), ("total" = u64, Query, description = "The file's size; the part that reaches it renames the upload onto the target"), ("lease" = Option<String>, Query, description = "The lease from upload-start (required once the upload has one)"), ("check" = Option<String>, Query, description = "First part after resuming: SHA-256 (hex) of the local bytes [check_from, offset)"), ("overwrite" = Option<bool>, Query, description = "1 = replace an existing file (its mode is kept)"), ("parents" = Option<bool>, Query, description = "1 = create missing folders above the target (first part)"), ("retry" = Option<bool>, Query, description = "1 = this part is being sent again after a lost answer")), request_body(content = Vec<u8>, content_type = "application/octet-stream", description = "The part's bytes (≤ 32 MiB)"), responses((status = 200, body = super::schemas::SftpUploadPart), (status = 400, description = "code = bad_upload | bad_offset | invalid_name | path_required", body = super::schemas::SftpError), (status = 403, description = "code = dir_not_writable | permission_denied | step_up_required", body = super::schemas::SftpError), (status = 409, description = "code = exists (`kept`: the uploaded part waits; resend the last part with overwrite=1 to replace) | is_directory | upload_offset (carries `received`: resume from there) | upload_gone (start again) | upload_mismatch (the device's part file differs from the local file: start again) | upload_taken (another window continued this upload)", body = super::schemas::SftpError), (status = 413, description = "code = too_large", body = super::schemas::SftpError)))]
+#[utoipa::path(put, path = "/api/sftp/upload-part/{id}/{username}", tag = "SFTP", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("username" = String, Path, description = "Target username"), ("path" = String, Query, description = "Full target path"), ("upload" = String, Query, description = "Upload id (from upload-start, or chosen by the client: 8–64 letters or digits)"), ("offset" = u64, Query, description = "Where this part starts (0 = the first part; creates or restarts the upload)"), ("total" = u64, Query, description = "The file's size; the part that reaches it renames the upload onto the target"), ("lease" = Option<String>, Query, description = "The lease from upload-start (required once the upload has one)"), ("check" = Option<String>, Query, description = "First part after resuming: SHA-256 (hex) of the local bytes [check_from, offset)"), ("overwrite" = Option<bool>, Query, description = "1 = replace an existing file (its mode is kept)"), ("parents" = Option<bool>, Query, description = "1 = create missing folders above the target (first part)"), ("retry" = Option<bool>, Query, description = "1 = this part is being sent again after a lost answer")), request_body(content = Vec<u8>, content_type = "application/octet-stream", description = "The part's bytes (≤ 32 MiB)"), responses((status = 200, body = super::schemas::SftpUploadPart), (status = 400, description = "code = bad_upload | bad_offset | invalid_name | path_required", body = super::schemas::SftpError), (status = 403, description = "code = dir_not_writable | permission_denied | step_up_required", body = super::schemas::SftpError), (status = 409, description = "code = exists (`kept`: the uploaded part waits; resend the last part with overwrite=1 to replace) | is_directory | upload_offset (carries `received`: resume from there) | upload_gone (start again) | upload_mismatch (the device's part file differs from the local file: start again) | upload_taken (another window continued this upload)", body = super::schemas::SftpError), (status = 502, description = "code = stranded: replacing the file failed and the original may not be back in its place; `path` = its other name", body = super::schemas::SftpError), (status = 413, description = "code = too_large", body = super::schemas::SftpError)))]
 async fn upload_part(
     State(state): State<AppState>,
     AuthUser(user): AuthUser,
@@ -881,14 +881,7 @@ async fn move_one(op: &Op, from: &str, to: &str) -> ApiResult<()> {
         // 短的暫時名字，放在同一個資料夾（名字本身就接近 255 字也放得下）。/ A short temporary name in the same folder
         // (fits even when the name itself is near 255 characters).
         let tmp = ops::join(&ops::parent(&from.replace('\\', "/")), &format!(".telepy-{:08x}", rand::random::<u32>()));
-        op.sftp.rename(from, &tmp).await.map_err(|e| sftp_error(&e, "rename"))?;
-        if let Err(e) = op.sftp.rename(&tmp, to).await {
-            if op.sftp.rename(&tmp, from).await.is_err() {
-                return Err(ApiError::new(StatusCode::BAD_GATEWAY, json!({ "code": "stranded", "path": tmp, "error": format!("Renaming {from} failed ({e}), and it could not be put back: it is now {tmp}") })));
-            }
-            return Err(sftp_error(&e, "rename"));
-        }
-        return Ok(());
+        return put_in_place(op, from, &tmp, &tmp, to, "rename").await;
     }
     if ops::is_within(to, from, &op.home) {
         return Err(coded(StatusCode::BAD_REQUEST, "into_itself", "A folder can't go inside itself"));
@@ -1133,6 +1126,16 @@ async fn read_text(State(state): State<AppState>, AuthUser(user): AuthUser, head
     })))
 }
 
+/// [`ops::put_in_place`]；原本的東西沒能放回去 = 502 `stranded`，`path` 是它現在的名字。/ [`ops::put_in_place`]; when the original
+/// could not be put back: 502 `stranded`, `path` is its name now.
+async fn put_in_place(op: &Op, original: &str, aside: &str, from: &str, to: &str, what: &str) -> ApiResult<()> {
+    let rename = async |a: &str, b: &str| op.sftp.rename(a, b).await;
+    ops::put_in_place(rename, original, aside, from, to).await.map_err(|e| match e {
+        ops::NotPlaced::Unchanged(e) => sftp_error(&e, what),
+        ops::NotPlaced::Stranded(e) => ApiError::new(StatusCode::BAD_GATEWAY, json!({ "code": "stranded", "path": aside, "error": format!("{what}: {e}; {original} may not be back in its place: if it is missing, it is now {aside}") })),
+    })
+}
+
 /// 用暫存檔原子取代 `target`：有 `posix-rename@openssh.com` 就用它（在連線池同一條連線上開一條短命的 sftp
 /// channel 送這個擴充請求 —— 高階 `SftpSession` 不開放擴充請求）；沒有就「原檔改名備份 → 暫存檔改名 → 刪備份」。
 /// Replace `target` with `tmp` atomically: `posix-rename@openssh.com` when the device's sftp-server has it (sent on a
@@ -1157,11 +1160,7 @@ async fn replace_file(state: &AppState, op: &Op, tmp: &str, target: &str) -> Api
         }
     }
     let bak = ops::backup_path(target, &crate::util::random_alnum(8).to_lowercase());
-    op.sftp.rename(target, bak.as_str()).await.map_err(|e| sftp_error(&e, "save"))?;
-    if let Err(e) = op.sftp.rename(tmp, target).await {
-        let _ = op.sftp.rename(bak.as_str(), target).await;
-        return Err(sftp_error(&e, "save"));
-    }
+    put_in_place(op, target, &bak, tmp, target, "save").await?;
     let _ = op.sftp.remove_file(bak).await;
     Ok(())
 }
@@ -1193,7 +1192,7 @@ async fn posix_rename(state: &AppState, op: &Op, tmp: &str, target: &str) -> any
 /// 存檔請求的 body 上限（內容 1 MiB，JSON 跳脫後可能變大）。/ Body cap for a save (escaping can grow it).
 const SAVE_BODY_LIMIT: usize = 8 * 1024 * 1024;
 
-#[utoipa::path(put, path = "/api/sftp/text/{id}/{username}", tag = "SFTP", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("username" = String, Path, description = "Target username")), request_body = super::schemas::SftpSaveRequest, responses((status = 200, body = super::schemas::SftpText), (status = 400, description = "code = too_large | path_required", body = super::schemas::SftpError), (status = 403, description = "code = permission_denied | dir_not_writable (saves go through a temp file next to it)", body = super::schemas::SftpError), (status = 404, body = super::schemas::SftpError), (status = 409, description = "code = modified (the file changed on the device since it was opened; carries its mtime / size)", body = super::schemas::SftpError)))]
+#[utoipa::path(put, path = "/api/sftp/text/{id}/{username}", tag = "SFTP", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("username" = String, Path, description = "Target username")), request_body = super::schemas::SftpSaveRequest, responses((status = 200, body = super::schemas::SftpText), (status = 400, description = "code = too_large | path_required", body = super::schemas::SftpError), (status = 403, description = "code = permission_denied | dir_not_writable (saves go through a temp file next to it)", body = super::schemas::SftpError), (status = 404, body = super::schemas::SftpError), (status = 502, description = "code = stranded: replacing the file failed and the original may not be back in its place; `path` = its other name", body = super::schemas::SftpError), (status = 409, description = "code = modified (the file changed on the device since it was opened; carries its mtime / size)", body = super::schemas::SftpError)))]
 async fn save_text(State(state): State<AppState>, AuthUser(user): AuthUser, headers: HeaderMap, Path((id, username)): Path<(i64, String)>, body: RawBody) -> ApiResult<Json<Value>> {
     let bytes = axum::body::to_bytes(body, SAVE_BODY_LIMIT).await.map_err(|_| coded(StatusCode::BAD_REQUEST, "too_large", "The file is larger than 1 MiB"))?;
     let body: Value = serde_json::from_slice(&bytes).map_err(|e| ApiError::detail(StatusCode::BAD_REQUEST, format!("JSON parse error - {e}")))?;

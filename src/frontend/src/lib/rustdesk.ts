@@ -294,6 +294,8 @@ export function rustdeskCloseFailure(code: number): DesktopFailure | null {
             return { key: "desktop.err.rdDeviceClosed", at: "target" };
         case 4014:
             return { key: "desktop.err.stopped", at: "telepy" };
+        case 4024:
+            return { key: "desktop.err.deviceChanged", at: "telepy" };
         case 4400:
             return { key: "desktop.err.protocol", at: "web" };
         case 4009:

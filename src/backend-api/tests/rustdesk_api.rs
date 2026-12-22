@@ -494,3 +494,39 @@ async fn rustdesk_ends_when_access_is_lost() {
     let msg = found["message"].as_str().unwrap().to_string();
     assert!(msg.contains("(ended,") && msg.contains("access to the tunnel was removed"), "{msg}");
 }
+
+/// 開著的時候通道換了裝置金鑰：4024，`rustdesk_close` 也這樣說；只改名不斷線。/ The tunnel gets another device key while it is open: 4024,
+/// and `rustdesk_close` says so; a rename alone does not end it.
+#[tokio::test]
+async fn rustdesk_says_the_tunnels_device_changed() {
+    let Some(lab) = Lab::start().await else { return };
+    let app = &lab.app;
+    let alice = lab.user("alice").await;
+    let pc = lab.machine("pc", &[("ubuntu", &[&lab.service])], true).await;
+    let dev = lab.device(&alice, "pc", &pc).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    let id = dev.tunnel_id;
+    let (port, _received) = fake_rustdesk_device().await;
+    let r = app.post(&format!("/api/reverse/server/{id}/rustdesk/start"), Some(&alice.token), json!({"username": "ubuntu", "port": port})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let mut relay = open_ws(&lab, &r.json).await;
+    relay.send(Message::Binary(rendezvous_with_id(REQUEST_RELAY, "telepy").into())).await.unwrap();
+    assert!(recv(&mut relay).await.is_ok(), "the device's greeting");
+    let one = format!("/api/reverse/server/keys/{id}");
+    let r = app.patch(&one, Some(&alice.token), json!({"host_friendly_name": "renamed"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = app.patch(&one, Some(&alice.token), json!({"key": lab.keygen("another-machine").public})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let code = wait::within("the socket to close", Duration::from_secs(5), async {
+        loop {
+            if let Err(code) = recv(&mut relay).await {
+                break code;
+            }
+        }
+    })
+    .await;
+    assert_eq!(code, 4024);
+    let found = wait::some("the rustdesk_close event", Duration::from_secs(5), async || events(&lab, &alice.token, id).await.into_iter().find(|e| e["event"] == "rustdesk_close")).await;
+    let msg = found["message"].as_str().unwrap();
+    assert!(msg.contains("(the tunnel's device changed,"), "{msg}");
+}

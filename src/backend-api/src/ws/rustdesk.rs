@@ -8,7 +8,7 @@
 //! 登入（[`codec::LoginGuard`]）：畫面 session 只准遙控、檔案 session 只准傳檔，不符就 4403。
 //! 檔案 session 另外讀刪除 / 改名動作與裝置的回答，寫進 Logs（[`crate::rustdesk::file_audit`]，只有路徑與數量）。
 //! 檔案 session（畫面 session 的子 session）不另記 presence；畫面那條結束時一併收掉。
-//! 關閉碼：4404 session / 票證無效或過期、4403 無權限、4013 裝置斷線、4014 伺服器端結束（stop / 權限被收回）、
+//! 關閉碼：4404 session / 票證無效或過期、4403 無權限、4013 裝置斷線、4014 伺服器端結束（stop / 權限被收回）、4024 通道換了裝置、
 //! 4400 壞框（超長或第一則不是 rendezvous 訊息）、4009 從即時 session 頁被結束。
 //! The browser's RustDesk core ↔ the device's Direct IP port; the first message picks the hbbs or hbbr role.
 
@@ -136,6 +136,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
         close_with_code(&mut socket, CLOSE_NO_SESSION).await;
         return;
     };
+    let dev = prepared.lease.tunnel();
     let _lease = prepared.lease;
     let mut channel = prepared.channel;
     session.connected.store(true, Ordering::SeqCst);
@@ -255,12 +256,19 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
                 signed_out = Some(why);
                 break "signed out";
             }
+            // 通道換了裝置：馬上結束，不等連線斷掉後那句籠統的錯誤。/ The tunnel's device changed: end now, ahead of the vague error
+            // the cut connection brings.
+            () = state.gateway.ports.left(dev) => {
+                close_code = Some(super::CLOSE_DEVICE_CHANGED);
+                break "device";
+            }
             _ = session.stop.notified() => {
                 close_code = Some(CLOSE_STOPPED);
                 break session.stop_reason().unwrap_or("stopped");
             }
         }
     };
+    let (reason, close_code) = super::why_it_ended(&state, dev, reason, close_code);
     if let Some(a) = audit.as_mut() {
         write_audit(&state, session.tunnel_id, a.finish(), &audit_tail).await;
     }
