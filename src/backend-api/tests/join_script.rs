@@ -454,6 +454,18 @@ async fn without_any_ssh_client_the_join_uses_the_built_in_one() {
     let r = run_with_path(&script, &path, &[&["--check", "--client", "openssh"][..], &common_args[..]].concat());
     assert!(r.status != 0 && r.out.contains("no OpenSSH client found"), "{}", r.out);
 
+    // OpenWrt 25.12：`ssh-keygen` 是 Dropbear 的連結，收下同樣的參數、寫出 Dropbear 格式的金鑰（內建 client 讀不了，以前加入
+    // 到最後連不上）。不能用它；前一次用它做壞的那把移到 Dropbear 的檔名，做一把新的。
+    // OpenWrt 25.12: `ssh-keygen` is a link to Dropbear, takes the same options and writes a Dropbear-format key (the
+    // built-in client can't read it, and a join used to end without a tunnel). It is not used, and a key an earlier join
+    // made with it goes to the Dropbear name while a new one is made.
+    write_exec(&stubs.join("ssh-keygen"), "#!/bin/sh\nout=\nwhile [ $# -gt 0 ]; do case \"$1\" in -f) out=$2; shift ;; -\\?) echo 'Usage: ssh-keygen -t <type> -f <filename> [-s bits]'; exit 1 ;; esac; shift; done\nprintf 'DROPBEAR-FORMAT' > \"$out\"\n");
+    write_exec(&stubs.join("dropbearkey"), "#!/bin/sh\n[ \"$1 $2\" = '-y -f' ] && grep -q '^DROPBEAR-FORMAT' \"$3\" && echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDROPBEARDROPBEARDROPBEARDROPBEARDROPBEAR x'\n");
+    std::fs::create_dir_all(&ssh_dir).unwrap();
+    std::fs::write(ssh_dir.join("telepy_tunnel_ed25519"), "DROPBEAR-FORMAT").unwrap();
+    std::fs::write(ssh_dir.join("telepy_tunnel_ed25519.pub"), "ssh-ed25519 AAAASTALE x\n").unwrap();
+    std::fs::write(ssh_dir.join("telepy_tunnel_dropbear"), "DROPBEAR-FORMAT an older one").unwrap();
+
     // 真的加入，只走 SSH 的 port（--via-ssh；預設是自動）。/ The real join, the SSH port only (--via-ssh; the default is automatic).
     let ticket = app.post("/api/reverse/join", Some(&alice.token), json!({"name": "wrt-builtin", "key_list": "empty"})).await;
     let token = ticket.json["token"].as_str().unwrap().to_string();
@@ -484,6 +496,12 @@ async fn without_any_ssh_client_the_join_uses_the_built_in_one() {
     assert!(runner.contains("-ws.bin tunnel --identity ") && runner.contains(" --user telepy-") && runner.contains(&format!("--server 127.0.0.1:{}", lab.gw_port)) && runner.contains(&format!("--forward 0:127.0.0.1:{}", pi.port)), "{runner}");
     // 金鑰是 OpenSSH 格式（之後裝了 OpenSSH 也讀得懂）。/ The key is OpenSSH format.
     assert!(std::fs::read_to_string(ssh_dir.join("telepy_tunnel_ed25519")).unwrap().starts_with("-----BEGIN OPENSSH PRIVATE KEY-----"));
+    // 兩把舊的都還在：Dropbear 的檔名已經有人，就放旁邊，不蓋掉。/ Both older keys are still there: Dropbear's name was
+    // taken, so this one went beside it and replaced nothing.
+    for (file, was) in [("telepy_tunnel_dropbear", "DROPBEAR-FORMAT an older one"), ("telepy_tunnel_ed25519.dropbear", "DROPBEAR-FORMAT")] {
+        assert_eq!(std::fs::read_to_string(ssh_dir.join(file)).unwrap(), was, "{file}");
+    }
+    assert!(!std::fs::read_to_string(ssh_dir.join("telepy_tunnel_ed25519.pub")).unwrap().contains("STALE"), "the public key is the new one's");
 
     // 腳本寫的 uninstall：隧道斷、內建 client 與紀錄都走。/ The uninstall: the tunnel drops, the client and the record go.
     let uninstall = launcher.clone();

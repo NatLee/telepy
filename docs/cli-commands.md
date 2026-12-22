@@ -25,7 +25,7 @@ telepy status box                          # health, public and LAN addresses, u
 telepy join                                # add this computer: asks first, uses sudo where it has to
 telepy join --no-sudo --name lab-pi        # as a service of this account, under a name of your choice
 telepy join --print                        # the one-time command to paste on the device, alone on standard output
-telepy join --print --no-sudo              # for a user service instead of a system one; --docker / --compose for a container, --windows for a Windows PC
+telepy join --print --no-sudo              # for a user service instead of a system one; --docker / --compose for a container, --windows for a Windows PC, --openwrt for a router
 telepy join --print --name lab-pi --wait   # then wait until Telepy has logged in through the new tunnel
 telepy join status <id>                    # waiting, registered, connected, verified or failed
 telepy join wait <id>                      # follow it again, e.g. after Ctrl+C

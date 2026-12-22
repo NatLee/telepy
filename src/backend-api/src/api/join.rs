@@ -172,12 +172,24 @@ fn base_url(state: &AppState, headers: &HeaderMap) -> String {
 /// `transport`: `websocket` → `--via-web`, `ssh` → `--via-ssh`, anything else = `--auto` (the script's default too;
 /// spelled out for an older install.sh, whose default was the SSH port).
 pub fn install_command(base: &str, token: &str, sudo: bool, transport: &str) -> String {
-    let flag = match transport {
+    format!("curl -fsSL '{base}/api/join/install.sh' | {}sh -s -- --token {token}{}", if sudo { "sudo " } else { "" }, transport_flag(transport))
+}
+
+fn transport_flag(transport: &str) -> &'static str {
+    match transport {
         "websocket" => " --via-web",
         "ssh" => " --via-ssh",
         _ => " --auto",
-    };
-    format!("curl -fsSL '{base}/api/join/install.sh' | {}sh -s -- --token {token}{flag}", if sudo { "sudo " } else { "" })
+    }
+}
+
+/// OpenWrt 的一行指令：原廠映像沒有 curl 也沒有 sudo（19.07 到 25.12 都量過），登入進去就是 root；它的 wget 是 uclient-fetch，
+/// `-O-` 寫到標準輸出。不加 `-q`：下載失敗時 sh 拿到空的內容、結束碼是 0，wget 自己印的錯誤是唯一的線索。
+/// The OpenWrt command: a stock image has neither curl nor sudo (checked on 19.07 to 25.12), and its login is root; its
+/// wget is uclient-fetch, where `-O-` writes to standard output. No `-q`: when the download fails, sh reads nothing and
+/// exits 0, so what wget prints is the only clue.
+pub fn install_command_openwrt(base: &str, token: &str, transport: &str) -> String {
+    format!("wget -O- '{base}/api/join/install.sh' | sh -s -- --token {token}{}", transport_flag(transport))
 }
 
 /// Docker 版的一行指令：同一支腳本加 `--service docker` / `compose`。不帶 sudo：容器由 Docker 顧著，腳本只在這個帳號不能直接
@@ -207,6 +219,7 @@ fn insert_commands(o: &mut serde_json::Map<String, Value>, base: &str, token: &s
     o.insert("install_url".into(), json!(format!("{base}/api/join/install.sh")));
     o.insert("command".into(), json!(install_command(base, token, true, transport)));
     o.insert("command_no_sudo".into(), json!(install_command(base, token, false, transport)));
+    o.insert("command_openwrt".into(), json!(install_command_openwrt(base, token, transport)));
     o.insert("install_url_windows".into(), json!(format!("{base}/api/join/install.ps1")));
     o.insert("command_windows".into(), json!(install_command_windows(base, token)));
     o.insert("command_docker".into(), json!(install_command_container(base, token, replaces_system, transport, "docker")));
@@ -298,12 +311,15 @@ async fn create_rejoin(State(state): State<AppState>, AuthUser(user): AuthUser, 
         return Err(ApiError::forbidden("Only the tunnel's owner can rejoin it."));
     }
     let transport = tunnel.way_in.as_deref().filter(|w| matches!(*w, "ssh" | "websocket" | "auto")).unwrap_or("auto");
+    // 先讀完再開票：讀不到就沒有票，不會留一張拿不到號碼的。/ Read first, then mint: a failed read leaves no ticket behind.
+    let row = db::device_install::get(&state.db, tunnel.id).await?;
+    let level = crate::device_install::install_level(row.as_ref());
+    let endpoint = db::tunnel_endpoints::of_tunnel(&state.db, tunnel.id).await?;
+    let openwrt = crate::device_install::is_openwrt(row.as_ref().and_then(|r| r.join_facts.as_deref()), endpoint.as_ref().and_then(|e| e.facts.as_deref()));
     let (token, t) = state
         .join
         .mint_rejoin(user.id, tunnel.id, transport)
         .ok_or_else(|| join_error(StatusCode::TOO_MANY_REQUESTS, "too_many_join_tokens", "Too many open join commands; use or cancel one first."))?;
-    let row = db::device_install::get(&state.db, tunnel.id).await?;
-    let level = crate::device_install::install_level(row.as_ref());
     let base = base_url(&state, &headers);
     let mut v = ticket_json(&t);
     if let Some(o) = v.as_object_mut() {
@@ -312,6 +328,7 @@ async fn create_rejoin(State(state): State<AppState>, AuthUser(user): AuthUser, 
         o.insert("tunnel_name".into(), json!(tunnel.host_friendly_name));
         o.insert("level".into(), json!(level));
         o.insert("service".into(), json!(crate::device_install::rejoin_service(row.as_ref())));
+        o.insert("openwrt".into(), json!(openwrt));
     }
     // 票寫進資料庫之後才交出指令：剛發的指令不會因為馬上重開而失效。/ Hand out the command once the ticket is stored,
     // so a restart right away doesn't void it.

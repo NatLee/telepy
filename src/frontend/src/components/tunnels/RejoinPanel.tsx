@@ -16,7 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { FlowLink, FlowNode, FlowPath, StateLine } from "@/components/flow/PathFlow";
 import { StepRail } from "@/components/flow/StepRail";
-import { CancelButton, CopyLine, Disclosure, Segmented } from "@/components/tunnels/CreateWizardSteps/parts";
+import { FoldAway, CancelButton, CopyLine, Disclosure, Segmented } from "@/components/tunnels/CreateWizardSteps/parts";
 import { useDeviceJoin } from "@/hooks/useDeviceJoin";
 import { apiFetch, readJson } from "@/lib/api";
 import type { DeviceInstallView } from "@/lib/deviceInstall";
@@ -53,11 +53,13 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
     const [view, setView] = useState<DeviceInstallView | null>(null);
     const [sudoChoice, setSudo] = useState<"sudo" | "user" | null>(null);
     const [kindChoice, setKind] = useState<JoinKind | null>(null);
-    // 上次加入時是容器就先給同一種（伺服器說的）。/ Last joined as a container: the same kind first (the server says so).
+    // 上次加入時是容器、或裝置是 OpenWrt，就先給那一種（伺服器說的）。/ Last joined as a container, or an OpenWrt router: that
+    // kind first (the server says so).
     const surveyed = (view?.accounts ?? []).filter((a) => a.platform);
     const onWindows = windowsFacts || (surveyed.length > 0 && surveyed.every((a) => a.platform === "windows"));
-    const kind = kindChoice ?? ticket?.service ?? (onWindows ? "windows" : "posix");
+    const kind = kindChoice ?? ticket?.service ?? (ticket?.openwrt ? "openwrt" : onWindows ? "windows" : "posix");
     const windows = kind === "windows";
+    const openwrt = kind === "openwrt";
     const container = isContainer(kind);
     // 產生指令那一刻裝置上的服務：圖上的「舊服務」一直是它（盤點之後可能已經換了名字）。/ The service on the device when
     // the command was made: the "old service" lane keeps showing it (a later survey may already show the new name).
@@ -182,8 +184,8 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
     // a reset would lose its log.
     const finished = (ticket.phase === "verified" || ticket.phase === "failed" || expired) && (runSettled(run) || expired);
     const lastMinute = msLeft < 60_000;
-    const command = windows ? (ticket.command_windows ?? "") : kind === "docker" ? (ticket.command_docker ?? "") : kind === "compose" ? (ticket.command_compose ?? "") : sudo === "sudo" ? ticket.command : ticket.command_no_sudo;
-    const wget = joinCommands(ticket.install_url, ticket.token, { sudo: container ? ticket.level === "system" : sudo === "sudo", transport: ticket.transport, kind }).wget;
+    const commands = joinCommands(ticket.install_url, ticket.token, { sudo: container ? ticket.level === "system" : sudo === "sudo", transport: ticket.transport, kind });
+    const command = windows ? (ticket.command_windows ?? "") : openwrt ? (ticket.command_openwrt ?? commands.pipe) : kind === "docker" ? (ticket.command_docker ?? "") : kind === "compose" ? (ticket.command_compose ?? "") : sudo === "sudo" ? ticket.command : ticket.command_no_sudo;
     const serviceName = oldName ?? service?.name ?? (installId ? `telepy-${installId}` : name);
 
     const oldText =
@@ -215,8 +217,12 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
         <div className="space-y-5">
             {strip}
 
-            {waiting && (
-                <div className="rounded-lg border border-border">
+            <div>
+            {/* 用掉的指令收起來，下面的圖跟著往上移，不是突然跳上去；代跑的沒有指令。/ The used command folds away and the picture
+                below slides up instead of jumping; a run by Telepy has no command. */}
+            {!run && (
+                <FoldAway key={ticket.id} open={waiting}>
+                <div className="mb-5 rounded-lg border border-border">
                     <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
                         <Segmented
                             value={kind}
@@ -225,12 +231,13 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
                             ariaLabel={t("join.osLabel")}
                             options={[
                                 { value: "posix", label: t("join.osPosix") },
+                                { value: "openwrt", label: "OpenWrt" },
                                 { value: "docker", label: "Docker" },
                                 { value: "compose", label: "Docker Compose" },
                                 { value: "windows", label: t("join.osWindows") },
                             ]}
                         />
-                        {!windows && !container && (
+                        {kind === "posix" && (
                             <Segmented
                                 value={sudo}
                                 onChange={setSudo}
@@ -244,10 +251,10 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
                     </div>
                     <div className="space-y-2 p-3">
                         {windows && !ticket.command_windows ? <Callout tone="warning">{t("join.windowsOlderServer")}</Callout> : <CopyLine value={command} />}
-                        {/* 沒有 curl 的機器（OpenWrt 預設只有 wget / uclient-fetch）。/ For machines without curl (stock OpenWrt). */}
-                        {!windows && (
+                        {/* 沒有 curl 的機器；OpenWrt 的那行本來就是 wget。/ For machines without curl; OpenWrt's line is wget already. */}
+                        {!windows && !openwrt && (
                             <Disclosure title={t("join.rejoin.noCurl")}>
-                                <CopyLine value={wget} />
+                                <CopyLine value={commands.wget} />
                             </Disclosure>
                         )}
                         <p className="flex items-start gap-1.5 text-xs leading-relaxed text-warning">
@@ -255,10 +262,11 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
                             <span>{t("join.rejoin.local")}</span>
                         </p>
                         <p className="text-xs leading-relaxed text-muted-foreground">
-                            {windows ? t("join.rejoin.windows") : container ? t(kind === "compose" ? "join.composeHint" : "join.dockerHint") : level === "system" ? t("join.rejoin.system") : sudo === "sudo" && level === "user" ? t("join.rejoin.toSystem") : sudo === "sudo" ? t("join.withSudoHint") : t("join.withoutSudoHint")}
+                            {windows ? t("join.rejoin.windows") : openwrt ? t("join.openwrtHint") : container ? t(kind === "compose" ? "join.composeHint" : "join.dockerHint") : level === "system" ? t("join.rejoin.system") : sudo === "sudo" && level === "user" ? t("join.rejoin.toSystem") : sudo === "sudo" ? t("join.withSudoHint") : t("join.withoutSudoHint")}
                         </p>
                     </div>
                 </div>
+                </FoldAway>
             )}
 
             {/* 主角：舊服務交棒給新服務。/ The centrepiece: the old service handing over to the new one. */}
@@ -293,6 +301,7 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
                     }
                 />
             </FlowPath>
+            </div>
 
             <StepRail
                 across
@@ -332,6 +341,7 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
             {ticket.phase === "failed" && !run && <Callout tone="danger">{t("join.failedHint")}</Callout>}
             {expired && !run && ticket.phase !== "verified" && ticket.phase !== "failed" && <Callout tone="warning">{t("join.expired")}</Callout>}
 
+            {waiting && form.error && <Callout tone="danger">{form.error}</Callout>}
             {/* 指令的去留是面板的最後一塊，不是另起的頁尾：警示色的一列，左邊紅底取消，旁邊還剩多久；最後一分鐘轉紅。
                 The command's lifetime is the panel's last block, not a separate footer: an amber strip, solid red Cancel
                 on the left, the time left beside it; red in the last minute. */}

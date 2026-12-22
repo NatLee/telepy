@@ -77,6 +77,7 @@ const JOIN_FLAGS: Record<string, FlagSpec> = {
     "--via": via,
     "--no-sudo": { label: "cli.part.noSudo" },
     "--windows": { label: "cli.part.joinWindows" },
+    "--openwrt": { label: "cli.part.joinOpenwrt" },
     "--docker": { label: "cli.part.joinDocker" },
     "--compose": { label: "cli.part.joinCompose" },
     "--wait": { label: "cli.part.joinWaitFlag" },

@@ -25,7 +25,7 @@ telepy status box                          # 健康狀態、對外 IP 與內網�
 telepy join                                # 加入這台電腦：先問過你，需要時才用 sudo
 telepy join --no-sudo --name lab-pi        # 裝成這個帳號的服務，名稱自己取
 telepy join --print                        # 要貼到裝置上的一次性指令，單獨印在標準輸出
-telepy join --print --no-sudo              # 裝成使用者服務、不是系統服務；容器用 --docker / --compose，Windows 電腦用 --windows
+telepy join --print --no-sudo              # 裝成使用者服務、不是系統服務；容器用 --docker / --compose，Windows 電腦用 --windows，路由器用 --openwrt
 telepy join --print --name lab-pi --wait   # 接著等到 Telepy 經新的通道登入成功
 telepy join status <id>                    # waiting、registered、connected、verified 或 failed
 telepy join wait <id>                      # 再跟一次，例如按過 Ctrl+C 之後

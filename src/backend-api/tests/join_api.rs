@@ -506,11 +506,18 @@ async fn a_rejoin_command_accepts_its_own_tunnel_only() {
     // 換成容器的指令不帶 sudo；現在是系統服務的例外，只有 root 換得掉它。/ The container commands carry no sudo, but for a
     // tunnel that runs as a system service now: only root can replace that one.
     assert!(r.json["command_docker"].as_str().unwrap().contains("| sh -s"), "{}", r.json);
+    // OpenWrt：指令是 wget、不帶 sudo（原廠映像沒有 curl 也沒有 sudo）；加入時回報的 os 認出路由器。/ OpenWrt: wget and no sudo
+    // (a stock image has neither curl nor sudo); the router is recognised by what its join reported.
+    let router = r.json["command_openwrt"].as_str().unwrap();
+    assert_eq!(router, format!("wget -O- '{}' | sh -s -- --token {} --via-ssh", r.json["install_url"].as_str().unwrap(), r.json["token"].as_str().unwrap()));
+    assert_eq!(r.json["openwrt"], false, "{}", r.json);
     let install = telepy_server::db::device_install::ensure(&app.state.db, a).await.unwrap();
+    telepy_server::db::device_install::record_join_facts(&app.state.db, a, r#"{"os": "OpenWrt 23.05.5", "init": "procd"}"#).await.unwrap();
     let seen = json!([{"account": "ubuntu", "platform": "posix", "os": "Linux", "error": null, "items": [{"kind": "found", "what": "systemd", "detail": format!("telepy-{install}.service")}]}]).to_string();
     telepy_server::db::device_install::record_survey(&app.state.db, a, Some(&seen), None).await.unwrap();
     let sys = app.post(&format!("/api/reverse/server/{a}/rejoin"), Some(&alice.token), json!({})).await;
-    assert_eq!(sys.json["level"], "system", "{}", sys.text);
+    assert_eq!((sys.json["level"].as_str(), sys.json["openwrt"].as_bool()), (Some("system"), Some(true)), "{}", sys.text);
+    assert!(sys.json["command_openwrt"].as_str().unwrap().contains("' | sh -s -- "), "no sudo on a router, whatever the level: {}", sys.json);
     for (field, service) in [("command_docker", "docker"), ("command_compose", "compose")] {
         let c = sys.json[field].as_str().unwrap();
         assert!(c.contains("| sudo sh -s") && c.ends_with(&format!("--service {service}")), "{c}");

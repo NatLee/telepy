@@ -154,8 +154,8 @@ cd ~/telepy && docker compose exec backend telepy-server doctor
 
 ### Add your first device
 
-- **Linux, macOS, OpenWrt, Windows:** go to **Tunnels → Create Tunnel → One command** (for a Windows PC, pick **Windows** above the command). Run the command on the device and watch the page tick through each step until it turns green.
-- **Docker or Docker Compose:** the same page, the same one line: pick **Docker** or **Docker Compose** above the command and the tunnel runs in a small container.
+- **Linux, macOS, OpenWrt, Windows:** go to **Tunnels → Create Tunnel → One command** and pick the device. Run the command on it and watch the page tick through each step until it turns green.
+- **Docker or Docker Compose:** the same page, the same one line: pick **Docker / Compose**, then which of the two, and the tunnel runs in a small container.
 - **The rest:** choose **Step by step**. The wizard gives you a script for your platform and checks the login at the end.
 
 Once the tunnel shows **Online**, the terminal, files, desktop and browser buttons on its card are ready.

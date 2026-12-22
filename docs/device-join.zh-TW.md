@@ -16,23 +16,24 @@ Windows 有自己的指令：一支 PowerShell 腳本，用 Windows 內建的 Op
 
 ### 取得指令
 
-1. 到「通道 → 建立通道」，保留預設的「一行指令（Linux / macOS / OpenWrt / Docker / Windows）」。
-2. 裝置名稱可以不填。在「這台裝置上你的 SSH 金鑰」選「裝上我的金鑰」，裝置一連上，Telepy 就把你的個人金鑰放上去，你就能從自己的電腦 ssh 進去。
-3. 裝置怎麼連到 Telepy 沒有東西要選：一律**自動**，先走 SSH 連接埠，被擋時改走網頁連接埠。詳見[擋掉 SSH 連接埠的網路](#五擋掉-ssh-連接埠的網路)。
-4. 按「產生指令」。
+1. 到「通道 → 建立通道」，保留預設的「一行指令」。
+2. 在「通道要在哪裡執行？」選裝置：Linux、macOS、OpenWrt、Windows、**Docker / Compose**，或其他 Unix / NAS。每一種都有自己的指令，有些會再多問一題：
+   - **Linux 與 macOS：要不要用 sudo。**「使用 sudo（建議）」裝成系統服務，登出或重開機後通道都會自己連回來，Telepy 會用執行 sudo 的那個帳號登入。「不使用 sudo」改裝成使用者服務，登出後可能會停。
+   - **Docker：Docker 還是 Docker Compose。** 見 [Docker 與 Docker Compose](#一之四docker-與-docker-compose)。
+   - **OpenWrt 與 Windows** 沒有要選的。OpenWrt 拿到的是給 root 用的指令，不需要 curl 也不需要 sudo（[見下](#四openwrt-與-dropbear)）；Windows 的則是給 PowerShell 用的（[Windows](#一之三windows)）。
+3. 裝置名稱可以不填。在「這台裝置上你的 SSH 金鑰」選「裝上我的金鑰」，裝置一連上，Telepy 就把你的個人金鑰放上去，你就能從自己的電腦 ssh 進去。
+4. 裝置怎麼連到 Telepy 沒有東西要選：一律**自動**，先走 SSH 連接埠，被擋時改走網頁連接埠。詳見[擋掉 SSH 連接埠的網路](#五擋掉-ssh-連接埠的網路)。
+5. 按「產生指令」，複製後貼到裝置上，頁面會跟著顯示進度。
 
-接著選執行方式：
+選錯裝置了？按指令旁的「變更」就能換成另一種。還是同一次加入，剩下的時間也不變。
 
-- **使用 sudo（建議）**：裝成系統服務，登出或重開機後通道都會自己的連回來。Telepy 會用執行 sudo 的那個帳號登入。
-- **不使用 sudo**：改裝成使用者服務，登出後可能會停。不能用 sudo，或本來就是 root（例如 OpenWrt 路由器）時選這個。
-- **貼進 shell**：一般的做法。
-- **先下載、檢查、再執行**：給路由器或序列埠主控台用，那種地方貼上時可能會掉字。檔案先下載下來，用 `sh -n` 檢查語法後才執行。沒有 curl 的機器也有 `wget` 版本。
-
-真正的指令請從頁面上複製，長得像這樣：
+Linux 與 macOS 的指令長得像這樣，真正的請從頁面上複製：
 
 ```sh
 curl -fsSL '<telepy>/api/join/install.sh' | sudo sh -s -- --token tpj_… --auto
 ```
+
+「其他執行方式」裡還有兩種。「先下載、檢查、再執行」給路由器或序列埠主控台用，那種地方貼上時可能會掉字：檔案先下載下來，用 `sh -n` 檢查語法後才執行。`wget` 版本給沒有 curl 的機器用。
 
 想先看過再執行，可以點「查看腳本內容」。把腳本本身的內文貼進終端機執行，不在支援範圍內。
 
@@ -111,7 +112,7 @@ Telepy 不需要為這個伺服器開任何 port：通道把它的登入從 127.
 - **SSH client**：對 `ssh` 和 `dbclient` 各跑一次 `-V`，印出 `OpenSSH_` 才是 OpenSSH，印出 `Dropbear` 就是 dbclient；`command -v ssh` 成功什麼也證明不了。dbclient 排最後：它有自己的金鑰格式，而且把 gateway 釘在帳號共用的 `~/.ssh/known_hosts`（見 [OpenWrt 與 Dropbear](#四openwrt-與-dropbear)）。
 - **OpenSSH 的選項**：通道會用到的所有選項，先用 `ssh -G` 解析一次。不認得的選項當場報錯，不會等連上之後才出事。
 - **dbclient 的選項**：遇到不認得的 `-o`，dbclient 只印一行 `Ignoring unknown configuration option`，然後照常執行、exit 0（2022.82 實測），退出碼完全不能信。所以改看 `dbclient -o help` 有沒有列出 `ExitOnForwardFailure`（Dropbear 2016.73 以上），以及 `-h` 有沒有 `-K` 和 `-R`。
-- **金鑰工具**：OpenSSH 用 `ssh-keygen`；內建 client 有 `ssh-keygen` 就用它，沒有就用 `telepy-carrier keygen`（ed25519、OpenSSH 格式、權限 0600、旁邊放 `.pub`）；dbclient 用 `dropbearkey`。
+- **金鑰工具**：OpenSSH 用 `ssh-keygen`；內建 client 在 `ssh-keygen` 是 OpenSSH 的時候用它，沒有就用 `telepy-carrier keygen`（ed25519、OpenSSH 格式、權限 0600、旁邊放 `.pub`）；dbclient 用 `dropbearkey`。
 - **SSH 伺服器**：從 `/proc/net/tcp` 看誰在聽那個連接埠、聽在哪個位址。banner 用 `nc -w 3` 讀（`SSH-2.0-dropbear_2022.82`、`OpenSSH_9.6`），沒有 nc 就看 `ssh -v` 的 `remote software version` 那一行。只綁在 LAN 介面的 Dropbear（`option Interface 'lan'`）不會回應 127.0.0.1，這時主機金鑰的核對與通道的目標 `-R 0:<位址>:<port>` 都改用那個 LAN 位址。
 - **主機金鑰**：檔案存在，不代表它就是現在正在聽的那個伺服器的金鑰，所以每個候選都要測。候選來源依序是 root 的 `dropbearkey -y /etc/dropbear/*_host_key`、`/etc/ssh/ssh_host_*_key.pub`；這些都對不上時才用 `ssh-keyscan`（OpenSSH 9.8 以後，太多次連上卻沒登入會暫時拒絕那個位址，掃描一次就算好幾次；不帶 `-T`，因為有 ppoll 問題的版本帶了 `-T` 會一把金鑰都印不出來，見[相容模式](#六相容模式compat)），最後才是讓 OpenSSH 經 loopback 用 `accept-new` 學一次。
 - **主機金鑰怎麼測**：每個候選都用 `StrictHostKeyChecking=yes` 加上一份只放那把金鑰的 known_hosts 握手一次，要走到 `Permission denied`（或這個帳號什麼都不用就登得進去）才算數。
@@ -173,7 +174,7 @@ Telepy 不需要為這個伺服器開任何 port：通道把它的登入從 127.
 
 它會做這些事：
 
-- 用通道金鑰登入 gateway。金鑰必須是 OpenSSH 格式、不能有 passphrase；裝置上沒有 ssh-keygen 時，由 `telepy-carrier keygen` 產生。
+- 用通道金鑰登入 gateway。金鑰必須是 OpenSSH 格式、不能有 passphrase；裝置上沒有 OpenSSH 的 ssh-keygen 時，由 `telepy-carrier keygen` 產生。
 - 用腳本寫好的檔案核對 gateway 的主機金鑰，檔案裡是 Telepy 透過 `GET /api/join/gateway` 宣告的金鑰。金鑰不對就拒絕連線（結束碼 3），什麼都不會註冊。
 - 要求 `tcpip-forward` 0，跟 `ssh -R 0:…` 一樣：Telepy 依金鑰認出是哪條通道，自己指派號碼。Telepy 開過來的每條連線，都接到這台機器的 SSH 伺服器（`--forward 0:<位址>:<port>`，Dropbear 只聽 LAN 位址時就用那個位址）。
 - 連到 Telepy 的方式跟網頁連接埠小幫手一樣：SSH 連接埠、網頁連接埠（`--via-web`），或先試 SSH 連接埠、不通再走網頁連接埠（`--auto`）。安裝時有設 `HTTPS_PROXY`，就經那個 HTTP CONNECT 代理出去。
@@ -190,7 +191,7 @@ Telepy 不需要為這個伺服器開任何 port：通道把它的登入從 127.
 
 ## 一之三、Windows
 
-Windows 10 1809 以上、Windows Server 2019 以上有自己的指令。在「一行指令」裡、指令上方選 **Windows**，再貼到那台電腦的 PowerShell 或命令提示字元：
+Windows 10 1809 以上、Windows Server 2019 以上有自己的指令。在「一行指令」裡把執行的地方選成 **Windows**，再把指令貼到那台電腦的 PowerShell 或命令提示字元：
 
 ```bat
 powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm -UseBasicParsing '<telepy>/api/join/install.ps1'))) -Token tpj_…"
@@ -225,7 +226,7 @@ Windows 預設沒有開 OpenSSH Server。跟 Linux 一樣，腳本會說明缺�
 
 ## 一之四、Docker 與 Docker Compose
 
-比起裝成服務，更想把通道放在容器裡時，在指令上方選 **Docker** 或 **Docker Compose**。同一支腳本、同樣一行指令，不用先準備什麼：它會產生金鑰、登記裝置、授權 Telepy 登入、啟動容器，並等到 Telepy 真的登入成功。
+比起裝成服務，更想把通道放在容器裡時，選 **Docker / Compose**，再選 **Docker** 或 **Docker Compose**。同一支腳本、同樣一行指令，不用先準備什麼：它會產生金鑰、登記裝置、授權 Telepy 登入、啟動容器，並等到 Telepy 真的登入成功。
 
 ```sh
 curl -fsSL '<telepy>/api/join/install.sh' | sh -s -- --token tpj_… --auto --service docker
@@ -283,7 +284,7 @@ Windows 電腦請用 [Windows](#一之三windows) 的指令。
 - **裝置本機有 CLI 時**：`telepy join` 問過你之後在那裡跑同一支腳本，token 放在私用檔案裡，不在指令列上；已經有的通道用 `telepy rejoin <通道> --here`。`telepy join` 只會新增：這個帳號的金鑰已經是一條通道時會被拒絕，什麼都不動（`POST /api/reverse/join` 的 `new_only`）。見[加入裝置](cli-commands.zh-TW.md#加入裝置)。
 - **讓 Telepy 替你跑**：通道頁重新加入指令旁的**直接在裝置上執行**、`telepy rejoin <通道> --now`（或 `POST /api/reverse/server/{id}/rejoin/run`）會讓 Telepy 經通道登入裝置，在那裡跑一次同樣的重新加入，什麼都不用貼。適用於通道在線上的 Linux 與 OpenWrt 裝置，以及通道跟著電腦啟動的 Windows 電腦，而且只有通道的擁有者能用（token 要有 `tunnels:join` 和 `ssh:exec`）。Telepy 用服務需要的帳號登入：系統服務（系統層的 unit、OpenWrt 的 init 腳本、root 的迴圈）用 `root`，使用者層的服務（systemd --user、迴圈）用跑它的那個帳號；那個帳號必須是這條通道的登入帳號之一，因為沒有走 sudo 這條路。腳本會脫離它要換掉的那條連線執行，token 放在只有那個帳號讀得到的檔案裡，腳本讀完就刪；Telepy 會跟到驗證完成、留下輸出的最後一段，再把它的資料夾刪掉。由 systemd 管的機器上，它會交給 `systemd-run` 執行，才不會跟著 SSH 連線一起結束：root 以外的帳號要先開 lingering（`sudo loginctl enable-linger <帳號>`），而由背景迴圈帶著的通道在這種機器上不能這樣跑。裝置上唯一的 HTTP 工具是沒有 `--post-file` 的 wget 時，什麼都不會裝，因為 token 會出現在它的指令列上。它只跑一次，**絕不自己重試**：失敗了，或 Telepy 看不出結果，就執行 `telepy rejoin <通道> --print`，把那行指令貼到裝置上。在 Windows 上，Telepy 用跑通道的那個管理員登入，腳本由一個跑完就自己刪掉的一次性工作排程執行。根本跑不了的時候（別的系統、沒有 root 登入、認不出唯一的那個服務），什麼都不會送過去，回答會說明原因。
 - **請在裝置本機的終端機執行**，不要用 Telepy 的網頁終端機：要換掉的服務正帶著那條連線。
-- **維持服務原本的層級。** 用 sudo 執行，通道是系統服務（系統層的 unit、LaunchDaemon、init 腳本）；不用 sudo，是使用者層的服務（systemd --user、LaunchAgent、迴圈）。上次盤點看到的是系統服務時，通道頁只給 sudo 版的指令。不用 sudo 時，如果已經有系統服務用同一把金鑰連這台伺服器，它換不掉：腳本會說明原因，並在動任何東西之前停下來，不會在旁邊多裝一個使用者層的跟它搶。用 sudo 時，這條通道在使用者層的那份會被移除，最後只剩一個服務。要把系統服務降成使用者層，先以通道的帳號執行 `sh ~/.ssh/telepy-<代號>.sh uninstall` 移除（動到系統檔時它會自己要求 sudo），再不用 sudo 重新加入。系統服務時，通道頁會先給 sudo 版；本來就是 root 的機器（例如 OpenWrt 路由器）請用不帶 sudo 的那行。
+- **維持服務原本的層級。** 用 sudo 執行，通道是系統服務（系統層的 unit、LaunchDaemon、init 腳本）；不用 sudo，是使用者層的服務（systemd --user、LaunchAgent、迴圈）。上次盤點看到的是系統服務時，通道頁只給 sudo 版的指令。不用 sudo 時，如果已經有系統服務用同一把金鑰連這台伺服器，它換不掉：腳本會說明原因，並在動任何東西之前停下來，不會在旁邊多裝一個使用者層的跟它搶。用 sudo 時，這條通道在使用者層的那份會被移除，最後只剩一個服務。要把系統服務降成使用者層，先以通道的帳號執行 `sh ~/.ssh/telepy-<代號>.sh uninstall` 移除（動到系統檔時它會自己要求 sudo），再不用 sudo 重新加入。系統服務時，通道頁會先給 sudo 版；OpenWrt 路由器會直接拿到它自己的那行（wget、不帶 sudo）；其他本來就是 root 的機器，請用不帶 sudo 的那行。
 
 ### 下載或回應在半路弄丟了
 
@@ -306,10 +307,18 @@ Windows 電腦請用 [Windows](#一之三windows) 的指令。
 
 ## 四、OpenWrt 與 Dropbear
 
-原廠 OpenWrt 是最難搞的情況，這支腳本大部分的樣子也是被它磨出來的：BusyBox ash、沒有 curl、SSH 伺服器和 client 都是 Dropbear、用 procd，`/tmp` 重開機就不見。腳本對每一項的處理：
+原廠 OpenWrt 是最難搞的情況，這支腳本大部分的樣子也是被它磨出來的：BusyBox ash、沒有 curl、SSH 伺服器和 client 都是 Dropbear、用 procd，`/tmp` 重開機就不見。在建立頁選 **OpenWrt**，用 root 登入路由器（`ssh root@192.168.1.1`，或它實際的位址），貼上：
 
-- **沒有 curl**：OpenWrt 的 `wget` 是 uclient-fetch，腳本應付得來。「先下載、檢查、再執行」也有 `wget` 版本。
-- **SSH client**：原廠 OpenWrt 的 `ssh` 其實是 Dropbear 掛名的。x86-64 與 ARM 路由器上由內建 client 跑通道，不用另外裝套件；MIPS 路由器沒有內建 client，只要它的 `dropbearkey` 做得出 ed25519 金鑰，就由 dbclient 跑；有裝 OpenSSH client（`opkg install openssh-client openssh-keygen`）時，腳本改用它。
+```sh
+wget -O- '<telepy>/api/join/install.sh' | sh -s -- --token tpj_… --auto
+```
+
+腳本對每個怪脾氣的處理：
+
+- **沒有 curl 也沒有 sudo**：指令用的是 `wget`（在 OpenWrt 上其實是 uclient-fetch），而你本來就是 root。腳本本身也應付得了 uclient-fetch。
+- **OpenWrt 19.07 的 https**：它的 `wget` 要先執行 `opkg update && opkg install ca-bundle libustream-openssl` 才開得了 https。21.02 以上不用。
+- **SSH client**：原廠 OpenWrt 的 `ssh` 其實是 Dropbear 掛名的。x86-64 與 ARM 路由器上由內建 client 跑通道，不用另外裝套件；MIPS 路由器沒有內建 client，只要它的 `dropbearkey` 做得出 ed25519 金鑰，就由 dbclient 跑；有裝 OpenSSH client（`opkg install openssh-client openssh-keygen`；25.12 是 `apk add openssh-client openssh-keygen`）時，腳本改用它。
+- **OpenWrt 25.12 的 `ssh-keygen`**：那版的它也是 Dropbear，寫出來的金鑰內建 client 讀不了。腳本會先認出是誰的，再用合適的工具產生金鑰；前一次留下的那種格式的金鑰會移到 `telepy_tunnel_dropbear`（有 `dropbearconvert` 就轉換），沒辦法轉換時另外做一把新的。想保留那把金鑰原本的通道，執行指令時加 `--client dbclient`。
 - **SSH 伺服器**：以 root 用 `dropbearkey -y` 讀主機金鑰。Dropbear 只聽 LAN 位址時，就從那個位址連。
 - **Telepy 的金鑰**：root 的金鑰在 `/etc/dropbear/authorized_keys`，服務金鑰就加在那裡。
 - **服務**：procd 的 init 腳本 `/etc/init.d/telepy-<代號>`，每次結束 10 秒後重新啟動，log 在 `logread`。
@@ -491,6 +500,7 @@ Telepy 的盤點與刪除腳本大約 25 KB，所以長腳本會分段寫進裝�
 - **Windows Server 2025**（GitHub 的 windows-2025 runner，Windows PowerShell 5.1，OpenSSH for Windows 9.5），2026-12-21：一般帳號經 SSH 加入（Run 值；旁邊別的啟動項目保留）。OpenSSH Server 停用時，管理員的加入在沒有終端機時停下、答 `n` 停下，答 `y` 則啟動伺服器，裝成開機工作排程並用 `administrators_authorized_keys` 加入；前兩次之後指令都還沒用掉。刪通道會移除工作排程、啟動器、它的 ssh 和 `telepy-carrier`。只走網頁 port 的加入經由 `telepy-carrier` 連上，完全沒碰 SSH 連接埠。
 - **沒有 SSH 伺服器的 Debian 13**（Docker），2026-12-21：伺服器提供的腳本在沒有終端機時、答 `n` 時都停下，什麼都沒裝、指令也沒用掉；答 `y` 就裝好並啟動 OpenSSH，加入通過驗證。
 - **只有 dbclient 的原廠 OpenWrt 23.05.5**（Docker），2026-12-21：加 `--client dbclient` 的加入在 russh 0.66.2 的 gateway 上一路走到驗證成功，先走 SSH 連接埠，網頁連接埠的小幫手當第二條路；同一個 dbclient 遇到 russh 0.64.1 的 gateway，則在金鑰交換時被斷線。
+- **原廠 OpenWrt 23.05.5 與 25.12.0 上的一行指令**（x86-64，Docker），2026-12-22：什麼都沒先裝，原樣貼上，兩台都加入並驗證成功。25.12.0 上再跑一次，也修好了先前被 Dropbear 的 `ssh-keygen` 弄壞的那次加入。
 
 此外，Telepy 每次 CI 都會用真的 `/bin/sh` 執行伺服器送出的腳本，對著真的 gateway 跑自動化測試。
 

@@ -137,6 +137,7 @@ pub(crate) enum Flavour {
     Sudo,
     NoSudo,
     Windows,
+    OpenWrt,
     Docker,
     Compose,
 }
@@ -148,14 +149,21 @@ impl Flavour {
             Flavour::Sudo => "command",
             Flavour::NoSudo => "command_no_sudo",
             Flavour::Windows => "command_windows",
+            Flavour::OpenWrt => "command_openwrt",
             Flavour::Docker => "command_docker",
             Flavour::Compose => "command_compose",
         }
     }
-    /// 直接指定的那一種（`--windows` / `--docker` / `--compose` / `--no-sudo`）。/ The one asked for by a flag.
+    /// 直接指定的那一種（`--windows` / `--openwrt` / `--docker` / `--compose` / `--no-sudo`）。/ The one asked for by a flag.
     fn asked(out: &JoinOutput) -> Option<Self> {
-        [(out.windows, Flavour::Windows), (out.docker, Flavour::Docker), (out.compose, Flavour::Compose), (out.no_sudo, Flavour::NoSudo)].into_iter().find(|(on, _)| *on).map(|(_, f)| f)
+        [(out.windows, Flavour::Windows), (out.openwrt, Flavour::OpenWrt), (out.docker, Flavour::Docker), (out.compose, Flavour::Compose), (out.no_sudo, Flavour::NoSudo)].into_iter().find(|(on, _)| *on).map(|(_, f)| f)
     }
+}
+
+/// 重新加入的回答說這台裝置是哪一種：上次加入時是容器（`service`），或 OpenWrt 路由器（`openwrt`）。純函式。
+/// What a rejoin's answer says the device is: joined as a container last time, or an OpenWrt router. Pure.
+fn kind_of(t: &Value) -> Option<&str> {
+    t.at("service").as_str().or_else(|| (t.at("openwrt").as_bool() == Some(true)).then_some("openwrt"))
 }
 
 /// 照旗標與（重新加入時）通道的服務層級選指令，附一句給 stderr 的說明（`rejoin` 只在不知道層級時改那句話）。純函式。
@@ -164,8 +172,8 @@ impl Flavour {
 /// `rejoin` only changes what is said when the level is unknown.
 /// `level` = what the last survey found: `system` needs sudo, `user` does not, None = unknown (always so for a new
 /// join). Pure.
-/// `service` = 這條通道上次加入時是容器（`docker` / `compose`）：沒指定別的就給同一種。/ `service` = the tunnel was last
-/// joined as a container: the same kind again unless a flag says otherwise.
+/// `service` = 重新加入的裝置是哪一種（[`kind_of`]：`docker` / `compose` / `openwrt`）：沒指定別的就給那一種。/ `service` =
+/// what the rejoined device is ([`kind_of`]): that kind's command unless a flag says otherwise.
 pub(crate) fn choose(asked: Option<Flavour>, level: Option<&str>, service: Option<&str>, rejoin: bool) -> (Flavour, &'static str) {
     const DOCKER: &str = "The tunnel runs in a Docker container that Docker keeps running. Run it as an account that may log in; it asks for sudo only when Docker needs it.";
     const COMPOSE: &str = "The tunnel runs in a container from a compose file the command writes next to the tunnel's settings (~/.ssh). It asks for sudo only when Docker needs it.";
@@ -173,7 +181,9 @@ pub(crate) fn choose(asked: Option<Flavour>, level: Option<&str>, service: Optio
     if let (Some(f @ (Flavour::Docker | Flavour::Compose)), Some("system")) = (asked, level) {
         return (f, REPLACES_SYSTEM);
     }
+    const OPENWRT: &str = "Run it on the router as root (ssh in, or its web console): wget fetches the script, and the tunnel runs as a procd service that starts at boot.";
     match (asked, service) {
+        (Some(Flavour::OpenWrt), _) | (None, Some("openwrt")) => return (Flavour::OpenWrt, OPENWRT),
         (Some(Flavour::Windows), _) | (None, Some("windows")) => return (Flavour::Windows, "Paste it into PowerShell or cmd on the Windows PC: as administrator the tunnel starts at boot, otherwise when that account signs in."),
         (Some(Flavour::Docker), _) | (None, Some("docker")) => return (Flavour::Docker, DOCKER),
         (Some(Flavour::Compose), _) | (None, Some("compose")) => return (Flavour::Compose, COMPOSE),
@@ -454,17 +464,21 @@ pub(crate) fn wait_for(api: &Api, id: &str, start: Option<Value>) -> Result<i32>
 /// 只對印出來的指令有意義的旗標（在這台電腦上加入時沒有）。純函式。/ The flags that only mean something for a printed
 /// command, not for a join on this computer. Pure.
 pub(crate) fn print_only(out: &JoinOutput) -> Option<&'static str> {
-    [(out.windows, "--windows"), (out.docker, "--docker"), (out.compose, "--compose"), (out.wait, "--wait"), (out.json, "--json")].into_iter().find(|(on, _)| *on).map(|(_, f)| f)
+    [(out.windows, "--windows"), (out.openwrt, "--openwrt"), (out.docker, "--docker"), (out.compose, "--compose"), (out.wait, "--wait"), (out.json, "--json")].into_iter().find(|(on, _)| *on).map(|(_, f)| f)
 }
 
 /// 印出發好的票：指令單獨一行在 stdout（或 `--json`），其餘在 stderr；`--wait` 就接著等。
 /// Hand out a minted ticket: the command alone on stdout (or `--json`), the rest on stderr; `--wait` then waits.
 fn hand_out(api: &Api, t: &Value, out: &JoinOutput) -> Result<i32> {
     let id = s(t, "id").to_string();
-    let (flavour, note) = choose(Flavour::asked(out), t.at("level").as_str(), t.at("service").as_str(), rejoin_of(t).is_some());
+    let (flavour, note) = choose(Flavour::asked(out), t.at("level").as_str(), kind_of(t), rejoin_of(t).is_some());
     let command = s(t, flavour.field());
     if id.is_empty() || command.is_empty() {
-        bail!("Telepy's answer has no {} for the device; update the server or telepy (`telepy update`).", flavour.field());
+        // 票已經開了，但用不上：收回，免得佔著名額到過期。/ A ticket nobody can use: give it back rather than let it count
+        // against the limit until it expires.
+        let gone = ticket_id(&id).is_ok_and(|id| api.json(Method::DELETE, &format!("/api/reverse/join/{id}"), None).is_ok());
+        let left = if gone || id.is_empty() { String::new() } else { format!(" Its unused command {id} is still open: telepy join cancel {id}") };
+        bail!("Telepy's answer has no {} for the device; update the server or telepy (`telepy update`).{left}", flavour.field());
     }
     let (what, place) = match t.at("tunnel_name").as_str() {
         Some(name) if rejoin_of(t).is_some() => (format!("Rejoin command {id} for '{name}'"), "on its device"),
@@ -773,6 +787,11 @@ mod tests {
         assert_eq!(choose(None, None, Some("docker"), true).0, Flavour::Docker, "a container is rejoined as one");
         assert_eq!(choose(None, Some("system"), Some("windows"), true).0, Flavour::Windows, "a Windows device gets its own command");
         assert_eq!(choose(no_sudo, None, Some("compose"), true).0, Flavour::NoSudo, "unless asked otherwise");
+        assert_eq!(choose(Some(Flavour::OpenWrt), None, None, false).0, Flavour::OpenWrt);
+        for (answer, kind) in [(json!({"openwrt": true, "service": null}), Some("openwrt")), (json!({"openwrt": true, "service": "docker"}), Some("docker")), (json!({"openwrt": false}), None), (json!({}), None)] {
+            assert_eq!(kind_of(&answer), kind, "{answer}");
+        }
+        assert_eq!(choose(None, Some("system"), Some("openwrt"), true).0, Flavour::OpenWrt, "a router is rejoined with wget, not sudo");
         let (f, note) = choose(Some(Flavour::Docker), Some("system"), None, true);
         assert!(f == Flavour::Docker && note.contains("only root can replace"), "{note}");
         let (f, note) = choose(None, Some("user"), None, true);
@@ -784,7 +803,7 @@ mod tests {
         let (f, note) = choose(no_sudo, Some("system"), None, true);
         assert_eq!(f, Flavour::NoSudo, "as asked");
         assert!(note.contains("system service"), "and warned: {note}");
-        assert_eq!((Flavour::Windows.field(), Flavour::Docker.field(), Flavour::Compose.field()), ("command_windows", "command_docker", "command_compose"));
+        assert_eq!((Flavour::Windows.field(), Flavour::OpenWrt.field(), Flavour::Docker.field(), Flavour::Compose.field()), ("command_windows", "command_openwrt", "command_docker", "command_compose"));
     }
 
     #[test]

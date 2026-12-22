@@ -506,6 +506,11 @@ async fn cli_against_the_server() {
     assert!(o.code == 0 && o.stdout.starts_with("powershell ") && o.stdout.contains("install.ps1"), "{}", o.stdout);
     let wid = o.stderr.split("Join command ").nth(1).and_then(|r| r.split(':').next()).unwrap().to_string();
     assert_eq!(telepy(h, &["join", "cancel", &wid]).await.code, 0);
+    let o = telepy(h, &["join", "--print", "--openwrt"]).await;
+    assert!(o.code == 0 && o.stdout.starts_with("wget -O- '") && o.stdout.contains("| sh -s -- --token tpj_"), "{} {}", o.stdout, o.stderr);
+    let oid = o.stderr.split("Join command ").nth(1).and_then(|r| r.split(':').next()).unwrap().to_string();
+    assert_eq!(telepy(h, &["join", "cancel", &oid]).await.code, 0);
+    assert_eq!(telepy(h, &["join", "--openwrt"]).await.code, 2, "only with --print");
     // rejoin：自己的通道；只認那一條通道的金鑰。/ rejoin: an own tunnel; only that tunnel's key is accepted.
     let o = telepy(h, &["rejoin", "box", "--print"]).await;
     assert_eq!(o.code, 0, "rejoin: {}", o.stderr);

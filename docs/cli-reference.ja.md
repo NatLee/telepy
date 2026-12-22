@@ -61,11 +61,11 @@
 | `telepy keys add [file]` | このコンピューターの鍵を追加：鍵を入力済みのキーのページが開くので、そこで確認。`--name`、`--device <target>` | — |
 | `telepy keys check <target>` | `telepy ssh` が入れるかを段階ごとに確認。`--yes` でそのアカウント向けにデバイスのリストへ鍵を載せる。`--json` | `tunnels:read`（`--yes` は `ssh:exec`） |
 | `telepy join` | 実行したコンピューターを追加。先に確認し（`--yes` で省略）、必要なときだけ sudo を使う。`--name`、`--via auto\|ssh\|web`、`--no-sudo`。追加だけを行い、このアカウントのトンネルがすでにあれば触れない | `tunnels:join` |
-| `telepy join --print` | デバイスを追加する 1 回限りのコマンドを作り、標準出力にそれだけを出力。`--name`、`--via auto\|ssh\|web`、`--no-sudo`、`--docker`、`--compose`、`--windows` のいずれか、`--wait`、`--json` | `tunnels:join` |
+| `telepy join --print` | デバイスを追加する 1 回限りのコマンドを作り、標準出力にそれだけを出力。`--name`、`--via auto\|ssh\|web`、`--no-sudo`、`--docker`、`--compose`、`--windows`、`--openwrt` のいずれか、`--wait`、`--json` | `tunnels:join` |
 | `telepy join status <id>` / `wait <id>` / `cancel <id>` | 追加用のコマンドの進み具合、デバイスが入るまで待つ、まだ使われていないものを取り消す。`status --json` | `tunnels:join` |
 | `telepy rejoin <tunnel> --here` | 同じことをこのコンピューターで行う。そのトンネルのデバイスであること。先に確認し（`--yes` で省略）、SSH 接続の中では拒否 | `tunnels:join` |
 | `telepy rejoin <tunnel> --now` | Telepy がトンネル経由でデバイス上で追加し直しを実行（所有者のみ、Linux、OpenWrt、Windows）。再試行なし | `tunnels:join`、`ssh:exec` |
-| `telepy rejoin <tunnel> --print` | そのトンネルを、そのトンネル自身の鍵でデバイスに設定し直すコマンド（所有者のみ）。`--no-sudo`、`--docker`、`--compose`、`--windows` のいずれか、`--wait`、`--json` | `tunnels:join` |
+| `telepy rejoin <tunnel> --print` | そのトンネルを、そのトンネル自身の鍵でデバイスに設定し直すコマンド（所有者のみ）。`--no-sudo`、`--docker`、`--compose`、`--windows`、`--openwrt` のいずれか、`--wait`、`--json` | `tunnels:join` |
 | `telepy doctor` | サーバー、サインイン、スコープ、有効期限、手元の ssh ツール、バージョンを確認 | — |
 | `telepy update` | telepy を更新。`--check`、`--to <version>` | — |
 | `telepy uninstall` | 置いたものを一覧にしてから telepy を削除。`--dry-run`、`--yes`、`--purge`（ssh ホストも） | — |
