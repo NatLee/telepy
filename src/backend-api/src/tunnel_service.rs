@@ -721,6 +721,24 @@ mod tests {
         w("rsync-variable.sh", &format!("src=$1\nrsync -aR -e 'ssh -i {d}/telepy_tunnel_ed25519' $src/ backup@nas:/s/\nrsync -R $1 $2\nrsync -e 'ssh -p 24242 -i {d}/telepy_tunnel_ed25519' -R \"$NAS:/srv/data\" /backup/\n"));
         w("positional.sh", &format!("exec ssh -p 24242 -i {d}/telepy_tunnel_ed25519 -NR \"$1\" telepy@here\n"));
         w("variables.sh", &format!("sshPort=2222\nKEY={d}/telepy_tunnel_ed25519\nexec ssh -p \"$sshPort\" -i \"$KEY\" -NR 0:localhost:22 telepy@other\n"));
+        // 金鑰的每一種寫法都過得了 has_port 的快篩；沒有任何一種的檔案不逐字讀。
+        // Every spelling of a key gets past has_port's quick look; a file with none of them is not read word by word.
+        w(".ssh/id_ed25519", "private");
+        w(".ssh/id_ed25519.pub", ours);
+        let spelled = [
+            ("glued", format!("ssh -p 24242 -NTi{d}/telepy_tunnel_ed25519 -R 0:localhost:22 telepy@here")),
+            ("after a quote", format!("run ssh -p 24242 '-i' '{d}/telepy_tunnel_ed25519' '-R' '0:localhost:22' telepy@here")),
+            ("ssh's option in any case", format!("ssh -p 24242 -o IDENTITYFILE={d}/telepy_tunnel_ed25519 -o 'RemoteForward 0 localhost:22' telepy@here")),
+            ("the built-in client's", format!("telepy-carrier tunnel --identity={d}/telepy_tunnel_ed25519 --server here:24242 --forward 0:localhost:22")),
+            ("a variable of a script", format!("SSH_KEY_FILE={d}/telepy_tunnel_ed25519\nexec tunnel --server here:24242 --forward 0:localhost:22")),
+            ("a mount", format!("docker run -v {d}/telepy_tunnel_ed25519:/id_rsa:ro -e SSH_REMOTE_PORT=24242 -e SSH_TUNNEL_HOST=localhost img")),
+            ("the account's default key", "ssh -p 24242 -NR 0:localhost:22 telepy@here".to_string()),
+            ("only its number", "ssh -NR40001:localhost:22 telepy@here".to_string()),
+        ];
+        for (name, text) in &spelled {
+            w(&format!("spelled/{name}"), &format!("#!/bin/sh\n{text}\n"));
+        }
+        w("unrelated.init", "#!/bin/sh /etc/rc.common\nSTART=60\nstart_service() {\n\tprocd_open_instance dnsmasq-init\n\tprocd_set_param command /usr/sbin/dnsmasq -C /var/etc/dnsmasq.conf -k -r --pidfile /run/d.pid --forward-max 10\n\tprocd_close_instance\n}\n");
         w("program", &"\n".repeat(2 << 20));
         w("keys B/there.kh", "gw ssh-ed25519 AAAAC3there\n");
         w("keys B/here.kh", "gw ssh-ed25519 AAAAC3here\n");
@@ -737,7 +755,10 @@ mod tests {
         // Does a crontab / rc.local line start this tunnel's runner (`keys B/run me.sh` in `RUNNERS`)?
         let starts = |line: &str| format!("starts_runner {} {} && echo yes || echo no", sh_quote(&line.replace("{d}", &d)), sh_quote(&d));
         let program = |name: &str| format!("is_program {} && echo yes || echo no", sh_quote(&format!("{d}/{name}")));
-        let cases = [
+        let read_word_by_word = |name: &str| format!("( ssh_facts() {{ : > \"$HOME/read\"; }}; rm -f \"$HOME/read\"; has_port {}; [ -e \"$HOME/read\" ] && echo yes || echo no )", sh_quote(&format!("{d}/{name}")));
+        let mut cases = vec![
+            (read_word_by_word("unrelated.init"), "no", "nothing in it could be a key, a forward or this port"),
+            (read_word_by_word("backup.sh"), "yes", "(what the line above counts)"),
             (key(&format!("ssh -i '{d}/deploy secondary'")), "yes", "a key with a space in its name"),
             (key(&format!("ssh -i {d}/deploy")), "no", "another key, although the remembered one starts the same"),
             (key(&format!("ssh -i {d}/telepy_tunnel_*19")), "yes", "a glob a crontab's shell expands"),
@@ -772,6 +793,7 @@ mod tests {
             (starts(r"@reboot /backup{d}/keys\ B/run\ me.sh"), "no", "the same name in another folder"),
             (starts(r#"@reboot true >> "{d}/keys B/run me.sh.log" 2>&1"#), "no", "a log named after it"),
         ];
+        cases.extend(spelled.iter().map(|(name, _)| (file(&format!("spelled/{name}")), "yes", *name)));
         let test = format!("{helpers}\nSUDO=\nHOME={}\nRUNNERS=$NL{}$NL\n{}\n", sh_quote(&d), sh_quote(&format!("{d}/keys B/run me.sh")), cases.iter().map(|c| c.0.as_str()).collect::<Vec<_>>().join("\n"));
         let out = std::process::Command::new("/bin/sh").arg("-c").arg(&test).output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout).to_string();
