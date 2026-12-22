@@ -354,7 +354,7 @@ impl List {
             let parts = keys.iter().map(|(k, v)| table::width(k).saturating_add(1).saturating_add(table::width(v))).chain((!said.is_empty()).then(|| table::width(said)));
             parts.fold(0, |sum: usize, w| sum.saturating_add(w).saturating_add(gap)).saturating_sub(gap)
         };
-        let (keys, gap) = [(keys, 4), (keys, 2), (keys.get(1..).unwrap_or_default(), 2), (&[], 2)].into_iter().find(|(k, g)| wide(k, *g) <= block).unwrap_or((&[], 2));
+        let (keys, gap) = [(keys, 4), (keys, 2), (keys.get(1..).unwrap_or_default(), 2), (keys.get(2..).unwrap_or_default(), 2), (&[], 2)].into_iter().find(|(k, g)| wide(k, *g) <= block).unwrap_or((&[], 2));
         let said = (!said.is_empty()).then(|| color::paint(colour, st, &ui::clip(said, block)));
         let keys = keys.iter().map(|(k, v)| format!("{k} {}", color::paint(colour, color::DIM, v)));
         said.into_iter().chain(keys).collect::<Vec<_>>().join(&" ".repeat(gap))
@@ -528,7 +528,9 @@ extern "C" fn put_back(sig: libc::c_int) {
         if let Some(t) = COOKED.get() {
             libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, t);
         }
-        let state = SHOWN.load(Ordering::Relaxed);
+        // 拿走這件事：清到一半又來一個訊號時，後面那個不會再擦，那時可能已經回到原本的畫面。
+        // Claimed: a second signal arriving halfway doesn't wipe again, by when it may be the screen that was there.
+        let state = SHOWN.swap(0, Ordering::Relaxed);
         if state == 2 {
             libc::write(libc::STDERR_FILENO, WIPE.as_ptr().cast(), WIPE.len());
         }
@@ -768,7 +770,7 @@ mod tests {
             assert_eq!(t.len(), 11, "{filter}: the last line stays where it was");
         }
         // 窄的時候：先收緊，再省掉 ↑↓，最後只剩放得下的。/ Narrower: tighter, then without ↑↓, then only what fits.
-        for (cols, want) in [(40, "↑↓ move  Enter connect  Esc cancel"), (30, "Enter connect  Esc cancel"), (20, "")] {
+        for (cols, want) in [(40, "↑↓ move  Enter connect  Esc cancel"), (30, "Enter connect  Esc cancel"), (20, "Esc cancel"), (9, "")] {
             assert_eq!(text(&mut list(), cols, 24).last().unwrap().trim_start(), want, "{cols}");
         }
     }
@@ -785,6 +787,7 @@ mod tests {
         assert_eq!((now[4].as_str(), now[15].as_str()), ("    ↑ 3 more", "    ↓ 12 more"));
         assert!(text(&mut l, 80, 8)[0].ends_with("9-13 of 25 devices"), "without blank lines the title says it");
         assert!(text(&mut l, 80, 5).last().unwrap().starts_with("  11-13 of 25    ↑↓ move"), "without a title the last line does");
+        assert_eq!(text(&mut l, 36, 5).last().unwrap(), "11-13 of 25  Esc cancel", "and keeps the way out when narrow");
         assert_eq!(text(&mut l, 80, 50).len(), 25 + 7, "a tall window shows them all");
         text(&mut l, 80, 17);
         l.press(Key::PageUp);

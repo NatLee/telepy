@@ -94,7 +94,7 @@ def check(name, url, args, steps, code, want, never="Esc cancel"):
     print(f"=== {name}: exit {got}\n{text}\n", flush=True)
     # 換到另一個畫面一次、回來一次。/ To the other screen once, and back once.
     opened, closed = console.raw.find("\x1b[?1049h"), console.raw.find("\x1b[?1049l")
-    assert 0 <= opened < closed and console.raw.count("\x1b[?1049h") == 1, f"{name}: the other screen: {opened}, {closed}"
+    assert 0 <= opened < closed and console.raw.count("\x1b[?1049h") == console.raw.count("\x1b[?1049l") == 1, f"{name}: the other screen: {opened}, {closed}"
     assert got == code, f"{name}: exit {got}, not {code}"
     assert want in text and never not in text, f"{name}: {text!r}"
 
