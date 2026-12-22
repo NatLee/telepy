@@ -68,7 +68,9 @@ pub(crate) fn now_refusal(body: &Value, tunnel: &str) -> String {
     let said = body.at("error").as_str().or_else(|| body.at("detail").as_str()).unwrap_or("Telepy can't run the rejoin on this device.");
     let why = match s(body, "code") {
         "device_offline" => "The device is offline, so Telepy can't reach it through its tunnel.",
-        "platform" => "Telepy runs the rejoin itself on Linux and OpenWrt devices only.",
+        "platform" => "Telepy runs the rejoin itself on Linux, OpenWrt and Windows devices only.",
+        "windows_sign_in" => "The tunnel starts when its account signs in to Windows, and Telepy can't start one inside that session.",
+        "needs_admin" => "The tunnel starts with the computer, and Telepy's login there isn't an administrator's.",
         "needs_root" => "The tunnel runs as a system service, and Telepy can't log in to the device as root.",
         "unknown_owner" => "Telepy can't log in as the account that runs the tunnel's service.",
         "unknown_level" => "Telepy can't tell which service runs the tunnel on the device.",
@@ -172,7 +174,7 @@ pub(crate) fn choose(asked: Option<Flavour>, level: Option<&str>, service: Optio
         return (f, REPLACES_SYSTEM);
     }
     match (asked, service) {
-        (Some(Flavour::Windows), _) => return (Flavour::Windows, "Paste it into PowerShell or cmd on the Windows PC: as administrator the tunnel starts at boot, otherwise when that account signs in."),
+        (Some(Flavour::Windows), _) | (None, Some("windows")) => return (Flavour::Windows, "Paste it into PowerShell or cmd on the Windows PC: as administrator the tunnel starts at boot, otherwise when that account signs in."),
         (Some(Flavour::Docker), _) | (None, Some("docker")) => return (Flavour::Docker, DOCKER),
         (Some(Flavour::Compose), _) | (None, Some("compose")) => return (Flavour::Compose, COMPOSE),
         _ => {}
@@ -772,6 +774,7 @@ mod tests {
         assert_eq!(choose(Some(Flavour::Windows), Some("user"), Some("docker"), true).0, Flavour::Windows, "a flag wins");
         assert_eq!(choose(Some(Flavour::Compose), None, None, false).0, Flavour::Compose);
         assert_eq!(choose(None, None, Some("docker"), true).0, Flavour::Docker, "a container is rejoined as one");
+        assert_eq!(choose(None, Some("system"), Some("windows"), true).0, Flavour::Windows, "a Windows device gets its own command");
         assert_eq!(choose(no_sudo, None, Some("compose"), true).0, Flavour::NoSudo, "unless asked otherwise");
         let (f, note) = choose(Some(Flavour::Docker), Some("system"), None, true);
         assert!(f == Flavour::Docker && note.contains("only root can replace"), "{note}");

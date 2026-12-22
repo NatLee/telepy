@@ -54,7 +54,9 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
     const [sudoChoice, setSudo] = useState<"sudo" | "user" | null>(null);
     const [kindChoice, setKind] = useState<JoinKind | null>(null);
     // 上次加入時是容器就先給同一種（伺服器說的）。/ Last joined as a container: the same kind first (the server says so).
-    const kind = kindChoice ?? ticket?.service ?? (windowsFacts ? "windows" : "posix");
+    const surveyed = (view?.accounts ?? []).filter((a) => a.platform);
+    const onWindows = windowsFacts || (surveyed.length > 0 && surveyed.every((a) => a.platform === "windows"));
+    const kind = kindChoice ?? ticket?.service ?? (onWindows ? "windows" : "posix");
     const windows = kind === "windows";
     const container = isContainer(kind);
     // 產生指令那一刻裝置上的服務：圖上的「舊服務」一直是它（盤點之後可能已經換了名字）。/ The service on the device when
@@ -110,7 +112,7 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
     // 網頁看得出來不行的先說（離線、不是 Linux）；其他的規則（登入帳號、層級）伺服器判斷，被拒時說原因。
     // What the page can tell is said up front (offline, not Linux); the server decides the rest and says why it refused.
     // 裝置資訊說是 Windows（還沒盤點過也算）。/ The device facts say Windows (even before a survey).
-    const runCan = windowsFacts && online ? "platform" : runAvailability(online, view?.accounts ?? [], service?.kind === "container" || view?.switch?.blocker === "container");
+    const runCan = runAvailability(online, view?.accounts ?? [], service?.kind === "container" || view?.switch?.blocker === "container", view?.switch?.blocker === "windows_sign_in" || !!view?.join?.facts.init?.startsWith("Run key"));
 
     const strip = (
         <div className="grid items-stretch gap-2 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
@@ -118,7 +120,7 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
                 {service ? (
                     <>
                         <p className="font-mono text-sm break-all">{service.name}</p>
-                        {viewLevel && <p className="text-xs text-muted-foreground">{t(windowsFacts || view?.accounts.some((a) => a.platform === "windows") ? (viewLevel === "system" ? "join.rejoin.level.systemWindows" : "join.rejoin.level.userWindows") : viewLevel === "system" ? "join.rejoin.level.system" : "join.rejoin.level.user")}</p>}
+                        {viewLevel && <p className="text-xs text-muted-foreground">{t(onWindows ? (viewLevel === "system" ? "join.rejoin.level.systemWindows" : "join.rejoin.level.userWindows") : viewLevel === "system" ? "join.rejoin.level.system" : "join.rejoin.level.user")}</p>}
                     </>
                 ) : (
                     <p className="text-sm text-muted-foreground">{t("join.rejoin.unknown")}</p>
@@ -152,7 +154,7 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
                     </Button>
                 </div>
                 <p className="text-xs leading-relaxed text-muted-foreground">
-                    {runCan === "offline" ? t("join.rejoin.run.offline") : runCan === "platform" ? t("join.rejoin.run.platform") : runCan === "container" ? t("join.rejoin.run.container") : t("join.rejoin.run.hint")}
+                    {runCan === "offline" ? t("join.rejoin.run.offline") : runCan === "platform" ? t("join.rejoin.run.platform") : runCan === "container" ? t("join.rejoin.run.container") : runCan === "windowsSignIn" ? t("join.rejoin.run.windowsSignIn") : t("join.rejoin.run.hint")}
                 </p>
                 <ConfirmDialog
                     isOpen={confirmRun}
@@ -189,6 +191,7 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
     // 代跑在註冊之前就失敗了：沒有新服務，也就沒有「換過」。/ A run that failed before registering: no new service, so
     // nothing was swapped.
     const failedEarly = !!run && runOver(run) && !ticket.tunnel_id;
+    const swapping = ticket.phase === "registered" && !expired && run?.state !== "failed";
     const swapped = !failedEarly && (ticket.phase === "connected" || ticket.phase === "verified" || ticket.phase === "failed");
     const newText = p.fresh === "ok" ? t("deviceInstall.lane.carrying") : p.fresh === "active" ? t("deviceInstall.lane.starting") : swapped ? t("join.rejoin.lane.offline") : t("join.rejoin.lane.notYet");
     const linkLabel = p.carrying === "old" ? t("deviceInstall.flow.viaOld") : p.carrying === "new" ? t("deviceInstall.flow.viaNew") : t("join.rejoin.flow.waiting");
@@ -261,12 +264,12 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
             {/* 主角：舊服務交棒給新服務。/ The centrepiece: the old service handing over to the new one. */}
             <FlowPath>
                 <FlowNode brand compact title="Telepy" state="ok" />
-                <FlowLink compact label={linkLabel} state={ticket.phase === "registered" && !expired ? "active" : deviceUp ? "ok" : "waiting"} />
+                <FlowLink compact label={linkLabel} state={swapping ? "active" : deviceUp ? "ok" : "waiting"} />
                 <FlowNode
                     icon={Server}
                     wide
                     title={name}
-                    state={ticket.phase === "registered" && !expired ? "active" : deviceUp ? "ok" : "waiting"}
+                    state={swapping ? "active" : deviceUp ? "ok" : "waiting"}
                     stateText={deviceUp ? t("deviceInstall.flow.online") : t("join.rejoin.lane.offline")}
                     control={
                         <ul className="space-y-2">

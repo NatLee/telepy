@@ -22,6 +22,7 @@ use crate::oauth::{hash_token, random_token};
 use crate::ports::Device;
 
 pub mod run;
+pub mod run_windows;
 
 /// `expires_at` 對應的單調時鐘時間點（已過 = 現在）。/ The monotonic instant of `expires_at` (now, when past).
 fn deadline_for(expires_at: DateTime<Utc>) -> Instant {
@@ -736,7 +737,11 @@ impl JoinTickets {
     /// 這條通道有沒有註冊了、還沒驗證完的票（手貼的或代跑的）。呼叫的人拿著鎖、也清過過期的。/ Whether a ticket
     /// registered this tunnel and is not verified yet (pasted or run by Telepy). The caller holds the lock and swept.
     fn unfinished_in(map: &HashMap<String, Ticket>, tunnel_id: i64) -> bool {
-        map.values().any(|t| (t.tunnel_id == Some(tunnel_id) && matches!(t.phase, Phase::Registered | Phase::Connected)) || (t.run_active && t.rejoin == Some(tunnel_id)))
+        // 代跑的那張已經確定失敗、也沒人在跟了：它的腳本結束了，不擋下一次（晚到的驗證照樣算，新的登記會取代它）。
+        // A run that ended in failure and is no longer followed: its script is over, so it holds nothing back (a late
+        // check still counts, and a new registration supersedes it).
+        let over = |t: &Ticket| !t.run_active && t.run.as_ref().is_some_and(|r| r.state == run::RunState::Failed);
+        map.values().any(|t| (t.tunnel_id == Some(tunnel_id) && matches!(t.phase, Phase::Registered | Phase::Connected) && !over(t)) || (t.run_active && t.rejoin == Some(tunnel_id)))
     }
 
     /// 這條通道有 Telepy 正在代跑、而且不是 `except` 這張的重新加入嗎。/ Is Telepy running a rejoin of this tunnel with

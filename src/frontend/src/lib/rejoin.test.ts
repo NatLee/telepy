@@ -66,7 +66,10 @@ test("whether the page offers Telepy's run", () => {
     assert.equal(runAvailability(true, []), "ok", "nothing surveyed yet: the server decides");
     assert.equal(runAvailability(true, [{ os: "Linux", platform: "posix" }]), "ok");
     assert.equal(runAvailability(true, [{ os: "Darwin", platform: "posix" }]), "platform");
-    assert.equal(runAvailability(true, [{ os: null, platform: "windows" }]), "platform");
+    assert.equal(runAvailability(true, [{ os: null, platform: "windows" }]), "ok");
+    assert.equal(runAvailability(true, [{ os: null, platform: "windows" }], false, true), "windowsSignIn", "it starts when someone signs in: nothing outside can restart it there");
+    assert.equal(runAvailability(true, [], false, true), "windowsSignIn", "known from the join before any survey");
+    assert.equal(runAvailability(true, [{ os: null, platform: "windows" }, { os: "Linux", platform: "posix" }]), "platform", "a mix is not understood");
     assert.equal(runAvailability(true, [{ os: "Linux", platform: "posix" }], true), "container");
 });
 
@@ -76,6 +79,12 @@ test("a run that failed before it registered changed nothing on the device", () 
     assert.deepEqual(p.steps, { run: "failed", match: "waiting", swap: "waiting", verify: "waiting" });
     assert.equal(p.carrying, "old", "the old service still carries the tunnel");
     assert.equal(p.fresh, "waiting");
+    // 登記之後、換掉服務之前失敗：不再轉圈，舊的還帶著通道。/ Failed after registering, before replacing anything: no more
+    // spinning, the old service still carries the tunnel.
+    const stuck = rejoinProgress({ ...failedEarly, phase: "registered", tunnel_id: 34 }, true, false);
+    assert.deepEqual([stuck.steps.swap, stuck.old, stuck.fresh, stuck.carrying], ["failed", "ok", "waiting", "old"]);
+    const unseen = rejoinProgress({ ...failedEarly, phase: "registered", tunnel_id: 34, run: { ...failedEarly.run, state: "unknown", code: "timeout" } }, true, false);
+    assert.equal(unseen.steps.swap, "active", "an unknown outcome may still turn out well");
     // 登記到通道之後才失敗：照一般的失敗畫。/ Failed after it reached the tunnel: drawn as any failure.
     assert.equal(rejoinProgress({ ...failedEarly, tunnel_id: 34 }, true, false).steps.verify, "failed");
 });

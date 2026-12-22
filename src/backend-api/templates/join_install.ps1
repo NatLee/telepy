@@ -54,6 +54,9 @@ param(
 $TelepyUrl = '${server_url}'
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+# Windows PowerShell started by a program that PowerShell 7 started (telepy join, cmd) inherits 7's module folders and
+# finds modules there that it can't load (Get-Acl, Get-FileHash): its own come first.
+if ($PSVersionTable.PSVersion.Major -lt 6) { $env:PSModulePath = "$PSHOME\Modules;$env:PSModulePath" }
 
 function Say([string]$Text) { Write-Host $Text }
 function Step([string]$Text) { Write-Host ''; Write-Host "==> $Text" }
@@ -365,6 +368,46 @@ function Resolve-AuthFile([string]$Value, [string]$User) {
     $first = $first.Replace('__PROGRAMDATA__', $env:ProgramData).Replace('%u', $User).Replace('%h', $env:USERPROFILE).Replace('%%', '%') -replace '/', '\'
     if ($first -match '^[A-Za-z]:\\') { return $first }
     return (Join-Path $env:USERPROFILE $first)
+}
+
+# Start the boot task anew. It ignores a start while an instance still runs, and an ended one takes a moment to go: a start
+# dropped that way would leave the tunnel down once the old one is gone. So end the old one (once: a new one that is
+# slow to come up must not be ended for it), start the task whenever nothing of it runs, and wait for a launcher that is
+# alive to name itself in the pid file.
+function Start-OwnTask([string]$TaskName, [string]$PidFile) {
+    $sch = "$env:WINDIR\System32\schtasks.exe"
+    # The launcher in the pid file, when that very process runs (its number and its start time): "<pid> <ticks>".
+    $live = {
+        try {
+            $w = ([IO.File]::ReadAllText($PidFile)).Trim() -split '\s+'
+            if ([string](Get-Process -Id ([int]$w[0]) -ErrorAction Stop).StartTime.Ticks -eq $w[1]) { return "$($w[0]) $($w[1])" }
+        } catch { }
+        return ''
+    }
+    $own = $null
+    try {
+        $svc = New-Object -ComObject Schedule.Service
+        $svc.Connect()
+        $own = $svc.GetFolder('\').GetTask($TaskName)
+    } catch { }
+    $before = & $live
+    Run-Native $sch @('/End', '/TN', $TaskName) | Out-Null
+    # 4 = running
+    for ($i = 0; $i -lt 40 -and $own -and $own.State -eq 4; $i++) { Start-Sleep -Milliseconds 500 }
+    if (-not $own) { Start-Sleep -Seconds 3 }
+    $why = 'it was started, but the tunnel launcher did not come up'
+    for ($try = 0; $try -lt 3; $try++) {
+        if (-not $own -or $own.State -ne 4) {
+            $r = Run-Native $sch @('/Run', '/TN', $TaskName)
+            if ($r.Code -ne 0) { $why = ($r.Err + $r.Out).Trim() }
+        }
+        for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep -Milliseconds 500
+            $now = & $live
+            if ($now -and $now -ne $before) { return }
+        }
+    }
+    Die "the scheduled task could not be started: $why. Start it by hand (schtasks /Run /TN $TaskName) or restart this PC."
 }
 
 # --- the join ------------------------------------------------------------------------------------------------------------
@@ -836,9 +879,7 @@ function Invoke-TelepyJoin {
             Note "starts at boot: scheduled task $taskName (runs as $me, password not stored)"
             # The same tunnel set up earlier from a normal window: the task replaces it.
             Remove-ItemProperty -LiteralPath $runKey -Name $runName -ErrorAction SilentlyContinue
-            Run-Native "$env:WINDIR\System32\schtasks.exe" @('/End', '/TN', $taskName) | Out-Null
-            $r = Run-Native "$env:WINDIR\System32\schtasks.exe" @('/Run', '/TN', $taskName)
-            if ($r.Code -ne 0) { Die "the scheduled task could not be started: $(($r.Err + $r.Out).Trim())" }
+            Start-OwnTask $taskName (Join-Path $userSsh "telepy-$installId.pid")
         } else {
             # Only when the key does not exist: New-Item -Force on an existing key empties it (every other startup item).
             if (-not (Test-Path -LiteralPath $runKey)) { New-Item -Path $runKey | Out-Null }

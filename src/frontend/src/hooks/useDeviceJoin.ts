@@ -64,7 +64,7 @@ export interface JoinCommand extends JoinTicket {
     /** 上次盤點看到的服務層級：system 要 sudo、user 不必、null 不知道。/ The service level the last survey saw. */
     level?: "system" | "user" | null;
     /** 上次加入時是容器：重新加入預設給同一種。/ Last joined as a container: a rejoin starts with the same kind. */
-    service?: "docker" | "compose" | null;
+    service?: "docker" | "compose" | "windows" | null;
 }
 
 const DONE: JoinPhase[] = ["verified", "failed"];

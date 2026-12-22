@@ -64,7 +64,7 @@ Every command also takes `--server <url>` and `--token tpt_…` (or `TELEPY_URL`
 | `telepy join --print` | Make a one-time command that adds a device and print it alone on standard output; `--name`, `--via auto\|ssh\|web`, `--no-sudo`, `--docker`, `--compose` or `--windows`, `--wait`, `--json` | `tunnels:join` |
 | `telepy join status <id>` / `wait <id>` / `cancel <id>` | Where a join command is; wait until its device is in; cancel one nobody has used; `status --json` | `tunnels:join` |
 | `telepy rejoin <tunnel> --here` | The same on this computer, which must be the tunnel's device; asks first (`--yes` skips it), refused over SSH | `tunnels:join` |
-| `telepy rejoin <tunnel> --now` | Telepy runs that rejoin on the device itself, through its tunnel (owner only; Linux and OpenWrt); never retried | `tunnels:join`, `ssh:exec` |
+| `telepy rejoin <tunnel> --now` | Telepy runs that rejoin on the device itself, through its tunnel (owner only; Linux, OpenWrt and Windows); never retried | `tunnels:join`, `ssh:exec` |
 | `telepy rejoin <tunnel> --print` | A command that sets that tunnel up again on its device with its own key (owner only); `--no-sudo`, `--docker`, `--compose` or `--windows`, `--wait`, `--json` | `tunnels:join` |
 | `telepy doctor` | Check the server, the sign-in, scopes, expiry, the local ssh tools and the version | — |
 | `telepy update` | Update telepy; `--check`, `--to <version>` | — |

@@ -514,7 +514,7 @@ pub struct RejoinArgs {
     /// Tunnel name or id (yours: only its owner can rejoin it)
     #[arg(add = ArgValueCompleter::new(complete::tunnel))]
     pub tunnel: String,
-    /// Run it on the device now, through its own tunnel (Linux and OpenWrt; Telepy logs in as the account the tunnel's service needs). The tunnel restarts; nothing is retried
+    /// Run it on the device now, through its own tunnel (Linux, OpenWrt, and Windows when the tunnel starts with the computer; Telepy logs in as the account the tunnel's service needs). The tunnel restarts; nothing is retried
     #[arg(long, conflicts_with_all = ["print", "no_sudo", "windows", "docker", "compose"])]
     pub now: bool,
     /// Run it on this computer, which must be the tunnel's own device
