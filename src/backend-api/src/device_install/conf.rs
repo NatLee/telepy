@@ -423,7 +423,7 @@ mod tests {
             ("set /a does sums, a param block's defaults are values", "set /a R=41000 + S\nssh -R !R!:localhost:80 x@h\nparam(\n  $Key = 'C:\\k',\n  $L = 8080\n)\nssh -i $Key -R \"0:localhost:$L\"", &["forward !R!:localhost:80", "dest x@h", "identity C:\\k", "forward 0:localhost:8080"]),
             ("comments say nothing", "# $o = @('-R', '41000:localhost:22')\nREM ssh -p 1\n:: ssh -p 2\nssh -p 3", &["port 3"]),
             ("a list over several lines", "$a = @(\n    '-i',\n    'C:\\A B\\k'\n    # the port\n    '-p'\n    '22'\n)\nssh @a -NR 0:localhost:22", &["identity C:\\A B\\k", "port 22", "forward 0:localhost:22"]),
-            ("an IPv6 bind, a forward set elsewhere", "ssh -NR [::1]:0:localhost:22 x@h\nssh -NR %FORWARD% x@h\nGet-ChildItem -R $dir", &["forward [::1]:0:localhost:22", "dest x@h", "forward %FORWARD%", "dest x@h"]),
+            ("an IPv6 bind, a forward set elsewhere", "ssh -NR [::1]:0:localhost:22 x@h\nssh -NR %FORWARD% x@h\nGet-ChildItem -R $dir\nssh x@h ls -R $dir\nssh y@h -o \"ExitOnForwardFailure yes\" -R $f", &["forward [::1]:0:localhost:22", "dest x@h", "forward %FORWARD%", "dest x@h", "dest x@h", "dest y@h", "forward $f"]),
             ("a config file", "Host gw\n  Port 14\n  IdentityFile \"C:\\A B\\k\"\n  RemoteForward 1024 localhost:22\n  RemoteForward 1025:localhost:22", &["port 14", "identity C:\\A B\\k", "forward 1024:localhost:22", "forward 1025:localhost:22"]),
             ("compose and docker run", "    environment:\n      SSH_REMOTE_PORT: \"15\"\n      PORT: 8080\n    volumes: [\"C:\\A B\\kh:/known_hosts:ro\"]\ndocker run -v \"C:\\k:/id_rsa:ro\" -e SSH_REMOTE_PORT=16 img", &["port 15", "known_hosts_mount C:\\A B\\kh", "identity C:\\k", "port 16"]),
             ("an environment entry is no mount", "DESC=C:\\x:/known_hosts\nKEY_FILE='C:\\A B\\k'\nUserKnownHostsFile='C:\\A B\\kh'", &["identity C:\\A B\\k", "known_hosts C:\\A B\\kh"]),
@@ -476,7 +476,7 @@ mod tests {
             ("a quote never reaches past its line", "# don't\nssh -p 24242 -R 0:localhost:22 x@h\n# it's", &["port 24242", "forward 0:localhost:22", "dest x@h"]),
             ("a backslash at the end of a line joins the next", "ssh \\\n  -o \"UserKnownHostsFile=$KNOWN_HOSTS\" \\\n  -p 24242 -NR '*:0:localhost:22' telepy@x", &["known_hosts $KNOWN_HOSTS", "port 24242", "forward *:0:localhost:22", "dest telepy@x"]),
             ("a value never comes from the next line", "ssh -p\n24242", &[]),
-            ("a docker script's mounts, quoted", "docker run -v \"$KEY_FILE\":/id_rsa:ro -v \"$KNOWN_HOSTS\":/known_hosts:ro -e SSH_REMOTE_PORT=24242 -p 8080:80 img", &["identity $KEY_FILE", "known_hosts_mount $KNOWN_HOSTS", "port 24242", "port 8080"]),
+            ("a docker script's mounts, quoted", "docker run -v \"$KEY_FILE\":/id_rsa:ro -v \"$KNOWN_HOSTS\":/known_hosts:ro -e SSH_REMOTE_PORT=24242 -p 8080:80 img", &["identity $KEY_FILE", "known_hosts_mount $KNOWN_HOSTS", "port 24242"]),
             ("docker inspect: an environment entry is one word and never a mount", "\"PATH=/usr/bin\"\n\"DESC=x\\n/etc/f:/known_hosts\"\n\"SSH_REMOTE_PORT=24242\"\n\"/My Tunnels/m.kh\":/known_hosts", &["port 24242", "known_hosts_mount /My Tunnels/m.kh"]),
             ("compose: a volume with a space, SSH_REMOTE_PORT: and not PORT", "    volumes:\n      - \"./My Tunnels/kh:/known_hosts:ro\"\n    environment:\n      SSH_REMOTE_PORT: \"24242\"\n      PORT: 8080\n      KEY_FILE=/k", &["known_hosts_mount ./My Tunnels/kh", "port 24242", "identity /k"]),
             // 審查找到的：以前的 regex 讀得到、第一版切字器讀不到的。/ Found in review: what the regexes read and the first reader did not.
@@ -503,6 +503,8 @@ mod tests {
             ("an IPv6 bind and a glob keep their brackets", "ssh -i /k_[12] -R [::1]:0:localhost:22 -p ${PORT} x@h", &["identity /k_[12]", "forward [::1]:0:localhost:22", "dest x@h"]),
             ("a variable the text sets is filled in", "SSH_KEY_FILE=\"$HOME/.ssh/k\"\nsshPort=2222\nH=/A\\ B\nssh -i \"$SSH_KEY_FILE\" -p \"${sshPort}\" -o UserKnownHostsFile=\"$H/kh\" -o HostKeyAlias=\"$ALIAS\" x@h", &["identity $HOME/.ssh/k", "port 2222", "identity $HOME/.ssh/k", "port 2222", "known_hosts /A", "known_hosts B/kh", "dest x@h"]),
             ("the first value of a variable counts, and none in a ProxyCommand", "KH=/a\n[ -f \"$KH\" ] || KH=/dev/null\nJ=22\nssh -o UserKnownHostsFile=\"$KH\" -o ProxyCommand=\"ssh -p $J -W %h:%p jump\" \"-oProxyCommand=ssh -p $J h\" -p 2222 x@h", &["known_hosts /a", "port 2222", "dest x@h"]),
+            ("a port in a ProxyCommand is a fact of its own", "ssh -o ProxyCommand='ssh -qp 22 -W %h:%p jump' -p 2222 x@h", &["proxy_port 22", "port 2222", "dest x@h"]),
+            ("a forward that is only a variable counts after ssh", "ssh -NR $FORWARD x@h\nrsync -e ssh -aR $src /b\n\"${SSH_BIN:-ssh}\" -NR \"$1\" y@h\nssh x@h chmod -R \"$1\" /srv; ssh y@h -o \"ExitOnForwardFailure yes\" -L 1:b:2 -NR $F", &["forward $FORWARD", "dest x@h", "forward $1", "dest y@h", "dest x@h", "dest y@h", "forward $F"]),
             ("a jump host's port is not this one", "ssh -J ssh://u@jump:24242 -o ProxyJump=ssh://u@j:1 -oProxyJump=u@j:2 -p 2222 u@h", &["port 2222", "dest u@h"]),
             ("a line that starts with a redirection is no tag", "</dev/null ssh -p 2222 x@h >>/tmp/o.log 2>&1 &\n<in ssh -p 2223 y@h", &["port 2222", "dest x@h", "port 2223", "dest y@h"]),
             ("a config file", "Host gw\n    Port 24242\n    IdentityFile ~/.ssh/k\n    UserKnownHostsFile ~/.ssh/kh", &["port 24242", "identity ~/.ssh/k", "known_hosts ~/.ssh/kh"]),
@@ -510,7 +512,8 @@ mod tests {
             ("a plist: each string is one argument", "<array>\n<string>/usr/bin/ssh</string>\n<string>-i</string>\n<string>/Users/A B/k</string>\n<string>-p</string><string>24242</string>\n<string>-o</string><string>UserKnownHostsFile=/Users/A&amp;B/kh</string>\n</array>", &["identity /Users/A B/k", "port 24242", "known_hosts /Users/A&B/kh"]),
         ];
         // BusyBox 的 sh 找得到系統的 awk：指明用它自己的。/ BusyBox's sh would find the system's awk: name its own.
-        let mut script = format!("{SSH_WORDS}\n[ -z \"$BB\" ] || awk() {{ busybox awk \"$@\"; }}\n");
+        // 加入腳本開著 `set -u`。/ The join script runs with `set -u`.
+        let mut script = format!("set -u\n{SSH_WORDS}\n[ -z \"$BB\" ] || awk() {{ busybox awk \"$@\"; }}\n");
         for (_, text, _) in cases {
             script.push_str(&format!("ssh_facts {}\necho '--'\n", crate::tunnel_service::sh_quote(text)));
         }

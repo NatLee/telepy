@@ -117,14 +117,17 @@ function Read-SshOption($State, [string]$Word, [bool]$DashO, [string[]]$Rest) {
 }
 function Read-SshLine($State, [string]$Line) {
     $words = Get-SshWords $Line
-    $skip = 0; $ssh = $false
+    $skip = 0; $ssh = $false; $there = 0
     for ($k = 0; $k -lt $words.Count; $k++) {
         # The word an option took as its value is read there only.
         if ($skip -gt 0) { $skip--; continue }
         $x = $words[$k]; $nx = $(if ($k + 1 -lt $words.Count) { $words[$k + 1] } else { '' })
         $dashO = $k -gt 0 -and $words[$k - 1] -cmatch '^-[A-Za-z0-9]*o$'
         $read = $false; $assigned = $false
+        if ($x -match '^[;&|()]+$') { $ssh = $false; $there = 0 }
         if ($x -match '(?:^|[\\/])(?:auto)?ssh(?:\.exe)?$') { $ssh = $true }
+        # What follows the destination, options and their values aside, runs on the other side (ssh x@h ls -R $dir).
+        elseif ($ssh -and -not $x.StartsWith('-') -and $words[$k - 1] -cnotmatch '^-[A-Za-z0-9]*[BbcDEeFIiJLlmOoPpQRSWw]$') { if ($there) { $there = 2 } elseif ($x.Contains('@')) { $there = 1 } }
         # Can the next word only be the value of an option here? An option or a NAME=… is read on its own as well.
         $nextIsValue = $nx -notmatch '^(?:-|\w+=)'
         # $name = value (PowerShell); NAME=value and set NAME=value below.
@@ -179,7 +182,7 @@ function Read-SshLine($State, [string]$Line) {
                     $read = $true
                     if (-not $v) { $v = $nx; if ($nextIsValue) { $skip = 1 } }
                     # A forward that is only a variable nobody set here is one after ssh, not after Get-ChildItem -R.
-                    if ($f -ceq 'R') { if ($ssh -or (Expand-SshVar $State $v) -notmatch $SshOnlyVar) { Add-SshFact $State 'forward' $v } }
+                    if ($f -ceq 'R') { if (($ssh -and $there -ne 2) -or (Expand-SshVar $State $v) -notmatch $SshOnlyVar) { Add-SshFact $State 'forward' $v } }
                     else { Add-SshFact $State $(if ($f -ceq 'i') { 'identity' } else { 'port' }) $v }
                 } elseif ($f -ceq 'J') { if (-not $v) { $skip = 1 }; $x = '' }
                 elseif ($v) { $x = $v; $dashO = $f -ceq 'o' }

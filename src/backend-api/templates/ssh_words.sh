@@ -1,7 +1,8 @@
 # --- telepy ssh words ---------------------------------------------------------------------------------------------
 # The one place that reads a command (a running process, a crontab or rc.local line, a script, a systemd unit, a
 # launchd plist, a compose file, what docker inspect prints) for what it says about an ssh connection. Everything
-# that asks "which key, which port, which known_hosts, which forward" reads these facts; nothing else splits a command.
+# that asks "which key, which port, which known_hosts, which forward" reads these facts; nothing else splits a command:
+# what asks for the words themselves (which script a crontab line starts) gets them from here too (ssh_words).
 #
 # Words first, as sh splits them: blanks (a space or a tab) part words, '…' and "…" group and are taken away (in "…",
 # a backslash keeps " \ $ ` literal), a backslash outside quotes keeps the next character, a backslash at the end of
@@ -22,6 +23,7 @@
 #
 # Then what the words say, one fact a line, "<kind> <value>":
 #   identity          -i, IdentityFile, the built-in client's --identity, a name ending in KEY_FILE=, a mount at /id_rsa
+#   proxy_port        a port inside a ProxyCommand (a jump host's, as a rule)
 #   port              -p, Port, a name ending in Port= or SSH_REMOTE_PORT, the port of --server / --tcp
 #   known_hosts       UserKnownHostsFile (each file of the value; on a process line, which lost its quotes, the words
 #                     after it that look like paths too)
@@ -36,8 +38,9 @@
 # ssh's short options are read as its getopt reads them (-NR 0:…, -p24242, -oPort=1, -i key). The option names
 # (UserKnownHostsFile …) are ssh's, any case, with = or blanks before the value; Port is any case after -o only, so a
 # PORT=8080 of the environment is not one.
+# (The join script runs with set -u: nothing here may read a parameter or a variable that is not given.)
 ssh_facts() {
-    printf '%s\n' "$1" | awk -v sq="'" -v dq='"' '
+    printf '%s\n' "$1" | awk -v sq="'" -v dq='"' -v only_words="${2:-}" '
 # out[1..n] = the words, out["q" n] = 1 when some of it was in quotes.
 function words(s, out,    n, i, L, c, w, have, rest, j, k, d, e, inner, closed, q) {
     n = 0; w = ""; have = 0; q = 0; i = 1; L = length(s)
@@ -93,7 +96,8 @@ function fill(v,    out, ref, name) {
 }
 function emit(kind, v) { v = fill(v); if (v != "") print kind " " v }
 # A port as it is written: the digits a value starts with (24242, or the 2222 of a flow-style list "2222,").
-function port(v) { v = fill(v); if (match(v, /^[0-9]+/)) emit("port", substr(v, 1, RLENGTH)) }
+# 8080:80 is what docker publishes, not a port dialled. One inside a ProxyCommand is that of a jump host, as a rule.
+function port(v) { v = fill(v); if (match(v, /^[0-9]+/) && substr(v, RLENGTH + 1, 1) != ":") emit(in_proxy ? "proxy_port" : "port", substr(v, 1, RLENGTH)) }
 function xml(s) {
     gsub(/&lt;/, "<", s); gsub(/&gt;/, ">", s); gsub(/&quot;/, dq, s); gsub(/&apos;/, sq, s); gsub(/&amp;/, "\\&", s)
     return s
@@ -126,7 +130,7 @@ function option(x, nx, dash_o,    lx, key, rest, used, v, nv, t) {
     else port(V[1])
     return used
 }
-function facts(W, n,    k, x, nx, b, p, f, v, name, val, glued, hk, m, skip, c, read, r, dash_o, assigned) {
+function facts(W, n,    k, x, nx, b, p, f, v, name, val, glued, hk, m, skip, c, read, r, dash_o, assigned, ssh, there) {
     known_hosts_open = 0
     for (k = 1; k <= n; k++) {
         x = W[k]; nx = (k < n) ? W[k + 1] : ""; read = assigned = 0
@@ -153,6 +157,13 @@ function facts(W, n,    k, x, nx, b, p, f, v, name, val, glued, hk, m, skip, c, 
         if (!known(x, dash_o) && (x ~ /[ \t]-[A-Za-z-]/ || x ~ /^-[A-Za-z0-9]+[ \t]/)) { line(x); known_hosts_open = 0; continue }
         b = x; sub(/.*\//, "", b)
         if (b == "dbclient") print "dbclient yes"
+        # ssh itself, also as ${SSH_BIN:-ssh}; the ssh of an rsync -e is not what takes the -R.
+        if (b ~ /(^|[^A-Za-z0-9_])(autossh|ssh|dbclient)[}]?$/ && ssh == "") ssh = 1
+        if (b == "rsync") ssh = 0
+        if (x ~ /^[;&|()]+$/) ssh = there = ""
+        # What follows the destination, options and their values aside, runs on the other side (ssh x@h chmod -R "$1" …).
+        if (there == 1 && x !~ /^-/ && W[k - 1] !~ /^-[A-Za-z0-9]*[BbcDEeFIiJLlmOoPpQRSWw]$/) there = 2
+        if (ssh && x ~ /@/ && x !~ /^-/ && !there) there = 1
         if (x ~ /^[^ \t:\/@=]+@[A-Za-z0-9._:-]+$/) emit("dest", x)
         if (x ~ /^ssh:\/\/[^\/]/) {
             c = substr(x, 7); sub(/\/.*/, "", c)
@@ -185,7 +196,8 @@ function facts(W, n,    k, x, nx, b, p, f, v, name, val, glued, hk, m, skip, c, 
                     read = 1
                     if (v == "") { v = nx; if (value(nx)) skip[k + 1] = 1 }
                     if (f == "i") emit("identity", v)
-                    else if (f == "R") emit("forward", v)
+                    # A forward that is only a variable nobody set here is one after ssh, not after rsync -R.
+                    else if (f == "R") { if ((ssh && there != 2) || fill(v) !~ /^\$[{]?[A-Za-z0-9_]+[}]?$/) emit("forward", v) }
                     else port(v)
                 } else if (f == "J") { x = ""; if (v == "") skip[k + 1] = 1 }
                 else if (v != "") { x = v; dash_o = (f == "o") }
@@ -205,7 +217,9 @@ function facts(W, n,    k, x, nx, b, p, f, v, name, val, glued, hk, m, skip, c, 
         if (!read && x ~ /[ \t]/) { line(x); known_hosts_open = 0 }
     }
 }
-function line(s,    W, n) { n = words(s, W); facts(W, n) }
+function line(s,    W, n) { n = words(s, W); said(W, n) }
+# What one command says; only its words, one a line, when that is all that was asked for (ssh_words).
+function said(W, n,    k) { if (!only_words) { facts(W, n); return } for (k = 1; k <= n; k++) print W[k] }
 {
     sub(/\r$/, "")
     s = buf $0; buf = ""
@@ -216,13 +230,15 @@ function line(s,    W, n) { n = words(s, W); facts(W, n) }
         if (s ~ /<string>/) buf = (sub(/\\$/, "", s) ? s : s " ;") " "
         next
     }
-    if (pn && s ~ /<\/array>/) { facts(P, pn); for (k in P) delete P[k]; pn = 0; next }
+    if (pn && s ~ /<\/array>/) { said(P, pn); for (k in P) delete P[k]; pn = 0; next }
     if (s ~ /^[ \t]*<([?!]|\/[A-Za-z]+>|[A-Za-z]+(>|\/>|[ \t]+[A-Za-z]+=))/) next
     if (match(s, /\\+$/) && RLENGTH % 2 == 1) { buf = substr(s, 1, length(s) - 1); next }
     line(s)
 }
-END { if (buf != "") line(buf); if (pn) facts(P, pn) }'
+END { if (buf != "") line(buf); if (pn) said(P, pn) }'
 }
+# The words of a text ($1), one a line, split by the rules above: what a line starts is compared word by word.
+ssh_words() { ssh_facts "$1" words; }
 # The values of one kind of fact ($1) in facts ($2), one a line.
 facts_of() { printf '%s\n' "$2" | sed -n "s/^$1 //p"; }
 # One word, quoted so that ssh_facts (and sh) read it back as it is.
