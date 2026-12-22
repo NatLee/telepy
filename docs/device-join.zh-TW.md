@@ -260,7 +260,7 @@ Windows 電腦請用 [Windows](#一之三windows) 的指令。
 
 服務本身，看裝置上有什麼：
 
-- **procd**：`/etc/init.d/telepy-<代號>`。每次結束 10 秒後就重新啟動，永不放棄（`respawn 3600 10 0`），輸出進 `logread`，會設定 `HOME`，執行帳號不是 root 時也會指定帳號。
+- **procd**：`/etc/init.d/telepy-<代號>`。每次結束 10 秒後就重新啟動，永不放棄（`respawn 3600 10 0`），輸出進 `logread`，會設定 `HOME`，執行帳號不是 root 時也會指定帳號。旁邊的 `/lib/upgrade/keep.d/telepy-<代號>` 列出[升級韌體](#四openwrt-與-dropbear)時要保留的檔案。
 - **systemd**：`telepy-<代號>.service`，系統服務；沒用 sudo 時是 `--user` 服務。
 - **launchd**：`com.telepy.tunnel.<代號>`，有 sudo 是 LaunchDaemon，沒有就是 LaunchAgent。
 - **都沒有**：`~/.ssh/telepy-<代號>.sh` 的背景迴圈，加上一筆 `@reboot` crontab。
@@ -329,6 +329,7 @@ wget -O- '<telepy>/api/join/install.sh' | sh -s -- --token tpj_… --auto
 - **SSH 伺服器**：以 root 用 `dropbearkey -y` 讀主機金鑰。Dropbear 只聽 LAN 位址時，就從那個位址連。
 - **Telepy 的金鑰**：root 的金鑰在 `/etc/dropbear/authorized_keys`，服務金鑰就加在那裡。
 - **服務**：procd 的 init 腳本 `/etc/init.d/telepy-<代號>`，每次結束 10 秒後重新啟動，log 在 `logread`。
+- **升級韌體**：`sysupgrade` 會寫入整套新系統，只帶回有人登記過的檔案，所以以前升級完，通道就跟著舊韌體一起消失。現在加入時會把自己的檔案（金鑰、設定、服務、root 的 `authorized_keys`）登記在 `/lib/upgrade/keep.d/telepy-<代號>`，保留設定的升級做完後，路由器會自己回到 Telepy。有兩點要知道：不保留設定（`sysupgrade -n`）時，全部都會清掉，這也是你要的；另外裝的 client 套件（韌體本身沒有的 OpenSSH）升級後要再裝一次。路由器上沒有這個檔，就是用較舊的 Telepy 加入的，下次升級前先[重新加入](#三重跑與移除)一次。
 - **儲存空間**：`--ssh-dir` 落在 tmpfs 上時，腳本會警告。
 
 ### Dropbear 的 client 與 Telepy 的 gateway
@@ -508,6 +509,7 @@ Telepy 的盤點與刪除腳本大約 25 KB，所以長腳本會分段寫進裝�
 - **沒有 SSH 伺服器的 Debian 13**（Docker），2026-12-21：伺服器提供的腳本在沒有終端機時、答 `n` 時都停下，什麼都沒裝、指令也沒用掉；答 `y` 就裝好並啟動 OpenSSH，加入通過驗證。
 - **只有 dbclient 的原廠 OpenWrt 23.05.5**（Docker），2026-12-21：加 `--client dbclient` 的加入在 russh 0.66.2 的 gateway 上一路走到驗證成功，先走 SSH 連接埠，網頁連接埠的小幫手當第二條路；同一個 dbclient 遇到 russh 0.64.1 的 gateway，則在金鑰交換時被斷線。
 - **原廠 OpenWrt 23.05.5 與 25.12.0 上的一行指令**（x86-64，Docker），2026-12-22：什麼都沒先裝，原樣貼上，兩台都加入並驗證成功。25.12.0 上再跑一次，也修好了先前被 Dropbear 的 `ssh-keygen` 弄壞的那次加入。
+- **真的升級韌體**（模擬器裡整台原廠 x86-64 路由器），2026-12-22：一台從 23.05.5 升到 24.10.4 再到 25.12.7，另一台從 24.10.4 升到 25.12.7，都用 `sysupgrade` 並保留設定。每次大約一分鐘內通道就自己回來，不用動手。
 
 此外，Telepy 每次 CI 都會用真的 `/bin/sh` 執行伺服器送出的腳本，對著真的 gateway 跑自動化測試。
 

@@ -23,7 +23,7 @@ export const join = {
     "join.where.change": "Change",
     "join.where.changeDone": "Done",
     "join.where.changeNote": "Only the line below changes: it is the same join, with the same time left.",
-    "join.openwrtHint": "For stock firmware, which has neither curl nor sudo: the line uses wget and runs as root. The tunnel becomes a procd service that starts with the router.",
+    "join.openwrtHint": "For stock firmware, which has neither curl nor sudo: the line uses wget and runs as root. The tunnel becomes a procd service that starts with the router, and a firmware upgrade that keeps the settings keeps it too.",
     "join.openwrtPaste": "Log in to the router as root (ssh root@192.168.1.1, or whatever its address is) and paste the command. This page follows along.",
     "join.openwrtTls": "Before 21.02 the firmware can't open https addresses until this is installed: {cmd}",
     "join.keyListRootHint": "Telepy puts them into the router's root account as soon as it connects, so you can ssh in from your own computer.",

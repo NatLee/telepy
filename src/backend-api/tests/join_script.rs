@@ -1658,3 +1658,130 @@ async fn closing_the_terminal_stops_the_join_cleanly_or_lets_it_finish() {
     std::fs::write(&script, format!("{functions}\n{{ sleep 0.3; say a; warn b 2>&1; say c; : > '{}'; }} | true\n", end.display())).unwrap();
     assert!(Command::new("/bin/sh").arg(&script).stdin(Stdio::null()).status().unwrap().success() && end.exists(), "a pipe nobody reads ended the run");
 }
+
+/// 同一個金鑰資料夾同時跑兩個加入：先到的剛做好金鑰、被 Telepy 拒絕、把金鑰刪掉；後到的要等它結束，做自己的一把，不能拿到
+/// 那把再被刪掉。被砍掉的加入留下的鎖（同一個程序編號、別的啟動時間）不擋人。
+/// Two joins in one key folder at the same moment: the first has just made the key, is refused by Telepy and removes it; the
+/// second waits for that and makes its own, instead of registering with a key that then goes. A lock left by a killed run (a
+/// process number in use again, another start time) stops nobody.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_joins_at_once_do_not_share_a_key() {
+    let Some(lab) = Lab::start().await else { return };
+    if !Path::new("/bin/sh").exists() || Command::new("curl").arg("--version").output().is_err() || !common::lab::have("ssh-keygen") {
+        eprintln!("skipping: needs /bin/sh, curl and ssh-keygen");
+        return;
+    }
+    let app = &lab.app;
+    let alice = lab.user("alice").await;
+    let me = String::from_utf8_lossy(&Command::new("id").arg("-un").output().unwrap().stdout).trim().to_string();
+    let pi = lab.machine("pi", &[(me.as_str(), &[])], false).await;
+    let auth_keys = pi.account_home(&me).join(".ssh").join("authorized_keys");
+    let base = lab.ws_base().await.replacen("ws://", "http://", 1);
+    let dir = lab.dir.path().join("two-joins");
+    let ssh_dir = dir.join("ssh");
+    std::fs::create_dir_all(&ssh_dir).unwrap();
+    let script = dir.join("telepy-join.sh");
+    assert!(Command::new("curl").args(["-fsS", "-o", script.to_str().unwrap(), &format!("{base}/api/join/install.sh")]).status().unwrap().success());
+
+    let other = app.post("/api/reverse/join", Some(&alice.token), json!({"name": "the-mac", "key_list": "empty"})).await;
+    let reg = app.post(&format!("/api/join/{}", other.json["token"].as_str().unwrap()), None, json!({"public_key": lab.keygen("the-mac").public, "hostname": "the-mac", "username": "nobody"})).await;
+    let tunnel_id: i64 = reg.text.lines().find_map(|l| l.strip_prefix("TUNNEL_ID=")).unwrap().parse().unwrap();
+    let refused = app.post(&format!("/api/reverse/server/{tunnel_id}/rejoin"), Some(&alice.token), json!({})).await.json["token"].as_str().unwrap().to_string();
+    let good = app.post("/api/reverse/join", Some(&alice.token), json!({"name": "two-at-once", "key_list": "empty"})).await.json["token"].as_str().unwrap().to_string();
+
+    // 會被拒絕的那個停在登記之前，等測試放行。/ The one that will be refused stops before it registers until the test lets it go on.
+    let bin = stub_bin(&dir);
+    let gated = dir.join("gated");
+    std::fs::create_dir_all(&gated).unwrap();
+    write_exec(
+        &gated.join("curl"),
+        &format!("#!/bin/sh\ncase \"$*\" in */api/join/register*) : > '{d}/at-register'; while [ ! -e '{d}/go' ]; do sleep 0.1; done ;; esac\nexec '{b}/curl' \"$@\"\n", d = dir.display(), b = bin.display()),
+    );
+    let lock = ssh_dir.join("telepy-join.lock");
+    std::fs::write(&lock, format!("{} 1\n", std::process::id())).unwrap();
+    // 兩個終端機的語系、時區不同，同一個行程的開始時間寫法就不同（macOS 的 ps）。/ Two terminals in two languages and time zones.
+    let start = |token: &str, first: &Path, log: &Path, locale: &str, zone: &str| {
+        let out = std::fs::File::create(log).unwrap();
+        Command::new("/bin/sh")
+            .arg(&script)
+            .env("LC_ALL", locale)
+            .env("TZ", zone)
+            .args(["--token", token, "--via-ssh", "--ssh-port", &pi.port.to_string(), "--ssh-dir", ssh_dir.to_str().unwrap(), "--authorized-keys", auth_keys.to_str().unwrap(), "--service", "loop", "--no-compat"])
+            .env("PATH", format!("{}:{}:{}", first.display(), bin.display(), std::env::var("PATH").unwrap_or_default()))
+            .env_remove("SUDO_USER")
+            .stdin(Stdio::null())
+            .stderr(out.try_clone().unwrap())
+            .stdout(out)
+            .spawn()
+            .unwrap()
+    };
+    let until = |what: &'static str, log: PathBuf, done: Box<dyn Fn() -> bool>| async move {
+        for _ in 0..600 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("{what}: {}", std::fs::read_to_string(log).unwrap_or_default());
+    };
+    let (log_a, log_b) = (dir.join("a.log"), dir.join("b.log"));
+    let mut a = start(&refused, &gated, &log_a, "zh_TW.UTF-8", "Asia/Taipei");
+    until("the first never registered (is the stale lock in its way?)", log_a.clone(), Box::new({ let f = dir.join("at-register"); move || f.exists() })).await;
+    let key = ssh_dir.join("telepy_tunnel_ed25519");
+    let first_key = std::fs::read(&key).unwrap();
+    let mut b = start(&good, &bin, &log_b, "C", "UTC0");
+    until("the second does not wait", log_b.clone(), Box::new({ let f = log_b.clone(); move || std::fs::read_to_string(&f).unwrap_or_default().contains("another join is running on this machine") })).await;
+    std::fs::write(dir.join("go"), "").unwrap();
+    let (a, b) = tokio::task::spawn_blocking(move || (a.wait().unwrap(), b.wait().unwrap())).await.unwrap();
+    let (out_a, out_b) = (std::fs::read_to_string(&log_a).unwrap(), std::fs::read_to_string(&log_b).unwrap());
+    assert!(!a.success() && out_a.contains("removed the key this run had created"), "{out_a}");
+    assert!(b.success() && out_b.contains("login verified         yes"), "{out_b}");
+    assert_ne!(std::fs::read(&key).expect("the second's key is there"), first_key, "a key of its own");
+    let names: Vec<String> = std::fs::read_dir(&ssh_dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert!(!names.iter().any(|n| n.contains(".lock")), "no lock is left: {names:?}");
+    let launcher = ssh_dir.join(names.iter().find(|n| n.ends_with(".install")).unwrap()).with_extension("sh");
+    assert_eq!(run_script(&launcher, &bin, &["uninstall"]).status, 0);
+}
+
+/// OpenWrt 的韌體升級只帶回列在 keep.d 的檔案：清單有這條通道的每個檔（在的才列、名字會被 shell 拆開的不列）和它自己，
+/// 服務拿掉時一起走。整個過程（真的刷韌體）在虛擬機上看過，見 `device-join-dropbear.md`。
+/// OpenWrt's firmware upgrade brings back only what keep.d names: the list has every file of this tunnel (those that are
+/// there; none whose name the shell would split) and itself, and goes with the service. A real upgrade was seen on a virtual
+/// machine, see `device-join-dropbear.md`.
+#[tokio::test]
+async fn a_firmware_upgrade_is_told_which_files_to_keep() {
+    let app = common::spawn().await;
+    let text = app.get("/api/join/install.sh", None).await.text;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let (ssh, keep, init) = (dir.join("ssh"), dir.join("keep.d"), dir.join("init.d"));
+    for d in [&ssh, &init, &dir.join("with space")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let at = |n: &str| ssh.join(n).display().to_string();
+    let service = init.join("telepy-abcd1234").display().to_string();
+    for f in [at("telepy-abcd1234.sh"), at("telepy-abcd1234.known_hosts"), at("telepy-abcd1234-ws.bin"), at("key"), at("key.pub"), service.clone(), dir.join("with space/authorized_keys").display().to_string()] {
+        write_exec(Path::new(&f), "#!/bin/sh\nexit 0\n");
+    }
+    std::fs::write(at("telepy-abcd1234.install"), format!("FORMAT=1\nKEY={}\nAUTHORIZED_KEYS={}/with space/authorized_keys\n", at("key"), dir.display())).unwrap();
+    let script = dir.join("run.sh");
+    let run = |what: &str| {
+        std::fs::write(
+            &script,
+            format!("{}\nTI_ID=abcd1234 TI_DIR='{}' TI_USER=root TI_HOME='{}' TI_SUDO='' TI_SERVICE=procd TI_NAME=telepy-abcd1234 TI_FILE='{service}' TI_KEEP_DIR='{}'\n{what}\n", functions_of(&text), ssh.display(), dir.display(), keep.display()),
+        )
+        .unwrap();
+        run_script(&script, &dir, &[]).out
+    };
+    // 不是 OpenWrt（沒有那個資料夾）：什麼都不寫。/ Not OpenWrt (no such folder): nothing is written.
+    assert_eq!(run("ti_keep; echo \"kept=[$TI_KEPT]\""), "kept=[]\n");
+    assert!(!keep.exists());
+    std::fs::create_dir_all(&keep).unwrap();
+    assert_eq!(run("ti_keep; echo \"kept=[$TI_KEPT]\""), "kept=[yes]\n");
+    let list = keep.join("telepy-abcd1234");
+    let got = std::fs::read_to_string(&list).unwrap();
+    let want = [list.display().to_string(), service.clone(), at("telepy-abcd1234.install"), at("telepy-abcd1234.sh"), at("telepy-abcd1234.known_hosts"), at("telepy-abcd1234-ws.bin"), at("key"), at("key.pub")];
+    assert_eq!(got.lines().filter(|l| !l.starts_with('#')).collect::<Vec<_>>(), want, "{got}");
+    run("ti_stop_service");
+    assert!(!list.exists() && !Path::new(&service).exists(), "the list goes with the service");
+}

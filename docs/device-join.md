@@ -260,7 +260,7 @@ In `~/.ssh`, or wherever `--ssh-dir` points:
 
 The service, depending on what the device has:
 
-- **procd**: `/etc/init.d/telepy-<id>`. It restarts the tunnel 10 seconds after every exit and never gives up (`respawn 3600 10 0`), sends its output to `logread`, sets `HOME`, and names the run-as account when that isn't root.
+- **procd**: `/etc/init.d/telepy-<id>`. It restarts the tunnel 10 seconds after every exit and never gives up (`respawn 3600 10 0`), sends its output to `logread`, sets `HOME`, and names the run-as account when that isn't root. Next to it, `/lib/upgrade/keep.d/telepy-<id>` lists the files a [firmware upgrade](#4-openwrt-and-dropbear) has to keep.
 - **systemd**: `telepy-<id>.service`, a system unit, or a `--user` unit without sudo.
 - **launchd**: `com.telepy.tunnel.<id>`, a LaunchDaemon with sudo or a LaunchAgent without.
 - **Neither**: a loop in `~/.ssh/telepy-<id>.sh` plus an `@reboot` crontab entry.
@@ -329,6 +329,7 @@ What the script does about each oddity:
 - **The SSH server**: the host keys are read as root with `dropbearkey -y`. A Dropbear that only listens on the LAN address is reached on that address.
 - **Telepy's key**: root's keys live in `/etc/dropbear/authorized_keys`, and that's where the service key goes.
 - **The service**: a procd init script, `/etc/init.d/telepy-<id>`, that restarts the tunnel 10 seconds after every exit. Its logs are in `logread`.
+- **Firmware upgrades**: `sysupgrade` writes a new system and brings back only the files it has been told about, so a tunnel used to vanish with the old firmware. Now the join lists its files (the key, the settings, the service, root's `authorized_keys`) in `/lib/upgrade/keep.d/telepy-<id>`, and after an upgrade that keeps the settings the router is back in Telepy by itself. Two things to know: with "Keep settings" off (`sysupgrade -n`), everything goes, as you asked; and a client you installed as a package (OpenSSH, on a firmware without it) has to be installed again. A router without that file joined with an older Telepy: [rejoin](#3-running-it-again-and-removing-it) it once before its next upgrade.
 - **Storage**: the script warns when `--ssh-dir` sits on tmpfs.
 
 ### Dropbear's client and Telepy's gateway
@@ -508,6 +509,7 @@ On real platforms, as of 2026-10-30 (the built-in client on 2026-11-01):
 - **Debian 13 without an SSH server** (in Docker), 2026-12-21: the served script stopped with no terminal and on `n`, installing nothing and leaving the command unused; on `y` it installed and started OpenSSH and the join was verified.
 - **Stock OpenWrt 23.05.5 with only dbclient** (in Docker), 2026-12-21: a join with `--client dbclient` reached verified against a gateway on russh 0.66.2, the SSH port first and the web-port helper as the second way; a gateway on russh 0.64.1 dropped the same dbclient during the key exchange.
 - **The one-line OpenWrt command on stock 23.05.5 and 25.12.0** (x86-64, in Docker), 2026-12-22: pasted as it is, without installing anything first, both joined and were verified. On 25.12.0 a second run also repaired the join that Dropbear's `ssh-keygen` had broken.
+- **A real firmware upgrade** (whole stock x86-64 routers in an emulator), 2026-12-22: 23.05.5 to 24.10.4 to 25.12.7 on one, 24.10.4 to 25.12.7 on another, with `sysupgrade` and the settings kept. Each time the tunnel was back within about a minute, with nothing done by hand.
 
 Telepy's automated tests also run the served script with a real `/bin/sh` against a real gateway on every CI run.
 

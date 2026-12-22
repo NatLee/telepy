@@ -24,7 +24,7 @@ export const join: Record<keyof typeof source, string> = {
     "join.where.change": "変更",
     "join.where.changeDone": "完了",
     "join.where.changeNote": "変わるのは下のコマンドだけです。同じ追加のままで、残り時間も変わりません。",
-    "join.openwrtHint": "素のファームウェアには curl も sudo もないため、wget を使い root で実行します。トンネルは procd サービスになり、ルーターの起動時に始まります。",
+    "join.openwrtHint": "素のファームウェアには curl も sudo もないため、wget を使い root で実行します。トンネルは procd サービスになり、ルーターの起動時に始まります。設定を残すファームウェア更新なら、トンネルも残ります。",
     "join.openwrtPaste": "ルーターに root でログインし（ssh root@192.168.1.1、または実際のアドレス）、コマンドを貼り付けてください。このページで進捗を確認できます。",
     "join.openwrtTls": "21.02 より前のファームウェアで https に接続するには、先にこれが必要です：{cmd}",
     "join.keyListRootHint": "ルーターが接続されるとすぐ、Telepy がその root アカウントに登録するので、自分のコンピューターから ssh できます。",

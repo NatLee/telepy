@@ -816,7 +816,9 @@ if [ -f /etc/rc.common ]; then
         [ "$SURVEY" = 1 ] && continue
         if [ "$ROOT" = 1 ]; then
             $SUDO "$f" disable >/dev/null 2>&1
-            later "$SUDO $(q "$f") stop >/dev/null 2>&1; $SUDO rm -f $(q "$f")" stop "init.d $name"
+            # With its list of files a firmware upgrade keeps (written by the join, named like the service).
+            keep=""; case "$name" in telepy-*) keep=" $(q "/lib/upgrade/keep.d/$name")" ;; esac
+            later "$SUDO $(q "$f") stop >/dev/null 2>&1; $SUDO rm -f $(q "$f")$keep" stop "init.d $name"
             GOING="$GOING$f$NL"
         else
             out needs_root initd "sudo $f disable; sudo $f stop; sudo rm -f $f"

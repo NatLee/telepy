@@ -549,7 +549,8 @@ uninstall() {
         procd)
             as_root "$SERVICE_FILE" stop >/dev/null 2>&1
             as_root "$SERVICE_FILE" disable >/dev/null 2>&1
-            as_root rm -f "$SERVICE_FILE" ;;
+            # With the list that kept these files through a firmware upgrade.
+            as_root rm -f "$SERVICE_FILE" "/lib/upgrade/keep.d/$SERVICE_NAME" ;;
         loop)
             if command -v crontab >/dev/null 2>&1 && crontab -l 2>/dev/null | grep -qF -- "$SELF"; then
                 crontab -l 2>/dev/null | grep -vF -- "$SELF" | crontab -
