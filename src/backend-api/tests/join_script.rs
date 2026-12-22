@@ -219,8 +219,43 @@ async fn the_join_script_checks_joins_and_uninstalls_for_real() {
     let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     assert!(!o.status.success() && said.contains("wget has no --post-file") && said.contains("nothing was installed"), "{said}");
     assert!(!std::fs::read_to_string(&wget_said).unwrap().contains("tpj_") && !ssh_dir.exists(), "{said}");
+    // 這台裝置上還有舊名稱的安裝在跑（`telepy-tunnel-<編號>`，連的是這台伺服器）：新服務啟動之後它才走。迴圈自己的檔案
+    // 不見了就結束，所以測試中途失敗也不會留下它。
+    // An install under the older names is still running on this device (`telepy-tunnel-<number>`, dialling this server):
+    // it goes after the new service was started. The loop ends when its own file is gone, so a failed test leaves none.
+    std::fs::create_dir_all(dir.join("old")).unwrap();
+    std::fs::create_dir_all(&ssh_dir).unwrap();
+    std::fs::set_permissions(&ssh_dir, <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700)).unwrap();
+    write_exec(&dir.join("old/ssh"), "#!/bin/sh\nexec sleep 300\n");
+    let older = ssh_dir.join("telepy-tunnel-1.sh");
+    write_exec(
+        &older,
+        &format!(
+            "#!/bin/sh\nwhile [ -f \"$0\" ]; do\n    '{old}/ssh' -NT -i '{s}/telepy_tunnel_ed25519' -p {port} -R 0:localhost:22 telepy@127.0.0.1\n    sleep 10\ndone\n",
+            old = dir.join("old").display(),
+            s = ssh_dir.display(),
+            port = lab.gw_port
+        ),
+    );
+    let older_helper = ssh_dir.join("telepy-ws-1.sh");
+    std::fs::write(&older_helper, "#!/bin/sh\n").unwrap();
+    std::fs::write(dir.join("crontab.txt"), format!("@reboot {} >/dev/null 2>&1\n", older.display())).unwrap();
+    let mut older_loop = Command::new(&older).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let older_client = (0..150)
+        .find_map(|_| {
+            std::thread::sleep(Duration::from_millis(20));
+            let c = String::from_utf8_lossy(&Command::new("pgrep").args(["-P", &older_loop.id().to_string()]).output().unwrap().stdout).trim().to_string();
+            (!c.is_empty()).then_some(c)
+        })
+        .expect("the older loop started its client");
     let r = run_script(&script, &bin, &[&["--token-file", token_file.to_str().unwrap(), "--via-ssh"][..], &common_args[..]].concat());
+    let older_gone = ended(&older_loop.id().to_string()) && ended(&older_client);
+    let _ = older_loop.kill();
+    let _ = older_loop.wait();
     assert_eq!(r.status, 0, "{}", r.out);
+    let (started, removed) = (r.out.find("Starting the tunnel"), r.out.find("removed the earlier install of this tunnel (telepy-tunnel-1)"));
+    assert!(matches!((started, removed), (Some(a), Some(b)) if a < b), "the older install goes after the new service was started: {}", r.out);
+    assert!(older_gone && !older.exists() && !older_helper.exists(), "the older loop, its client and its files are gone: {}", r.out);
     assert!(!token_file.exists(), "the token file is removed once read");
     assert_eq!(token_in_curl_args(&dir), None, "the token never went on curl's command line");
     for needle in ["registered as wrt-lab", "added the service key to", "login verified         yes", "starts at boot         yes (loop", "process running        yes", "tunnel connected       yes"] {
@@ -229,6 +264,7 @@ async fn the_join_script_checks_joins_and_uninstalls_for_real() {
     let r_status = app.get(&format!("/api/join/{token}/status"), None).await;
     assert!(r_status.text.contains("PHASE=verified"), "{}", r_status.text);
     let tunnel_id: i64 = r_status.text.lines().find_map(|l| l.strip_prefix("TUNNEL_ID=")).unwrap().parse().unwrap();
+    assert_eq!(tunnel_id, 1, "the older install planted above was named after this number");
     // 服務金鑰真的進了 lab 機器那個帳號的檔案；Telepy 真的登入過。/ The service key is in the account's file; Telepy really logged in.
     let ak = std::fs::read_to_string(&auth_keys).unwrap();
     assert_eq!(ak.lines().filter(|l| l.starts_with("ssh-ed25519 ")).count(), 1, "{ak}");
@@ -1151,10 +1187,12 @@ fn functions_of(script: &str) -> &str {
 }
 
 /// 舊名稱（`telepy-tunnel-<編號>`）的安裝：編號每台 Telepy 都從 1 數起，所以只有真的連這台伺服器的才收掉；連別台的、看不出
-/// 連哪台的留著，它的輔助檔也是。伺服器換過位址的，用釘住的主機金鑰認。
+/// 連哪台的留著，它的輔助檔也是。伺服器換過位址的，用釘住的主機金鑰認。認的時候什麼都不動；收的時候服務照它那一種的
+/// 停法（`ti_stop_service`），從不照指令列的樣子去找程序。
 /// An install under the older names (`telepy-tunnel-<number>`): every Telepy counts from 1, so only one that really dials
 /// this server goes; one that dials another, or does not say, stays with its helpers. A server that has moved is known by
-/// its pinned host key.
+/// its pinned host key. Telling which is which changes nothing; a service then goes the way its kind is stopped
+/// (`ti_stop_service`), and no process is ever looked for by the shape of its command line.
 #[tokio::test]
 async fn an_older_install_goes_only_when_it_dials_this_server() {
     let app = common::spawn().await;
@@ -1195,17 +1233,325 @@ async fn an_older_install_goes_only_when_it_dials_this_server() {
             let script = home.join("run.sh");
             std::fs::write(
                 &script,
-                format!("{functions}\nTUNNEL_ID=7 UNIT=telepy-abcd1234 IS_ROOT=0 TARGET_UID=$(id -u) TI_USER=$(id -un) TARGET_HOME='{h}' SSH_DIR='{s}' TMP='{h}' GATEWAY_HOST=tp.example GATEWAY_PORT=2222 ALIAS=telepy-tp.example-2222 GW_HOST_KEYS='{ours} telepy'\nremove_older_join\necho DONE\n", h = home.display(), s = ssh.display()),
+                format!(
+                    "{functions}\nTUNNEL_ID=7 UNIT=telepy-abcd1234 IS_ROOT=0 TARGET_UID=$(id -u) TI_USER=$(id -un) TI_SUDO='' TARGET_HOME='{h}' SSH_DIR='{s}' TMP='{h}' GATEWAY_HOST=tp.example GATEWAY_PORT=2222 ALIAS=telepy-tp.example-2222 GW_HOST_KEYS='{ours} telepy'\n\
+                     note_older_join\necho \"NOTED [$OLDER_OURS] file=$([ -f '{f}' ] && echo there) calls=$(cat '{h}/calls' 2>/dev/null | wc -l | tr -d ' ')\"\n\
+                     TI_SERVICE=systemd-user TI_NAME=telepy-abcd1234.service TI_FILE='{h}/new.service' TI_RUNNING=yes\nretire_older_join\necho DONE\n",
+                    h = home.display(),
+                    s = ssh.display(),
+                    f = file.display()
+                ),
             )
             .unwrap();
             let r = run_script(&script, &bin, &[]);
             assert!(r.status == 0 && r.out.contains("DONE"), "{what} ({kind}): {}", r.out);
+            // 認出來的那一刻什麼都還沒動。/ Telling it apart changed nothing yet.
+            assert!(r.out.contains(&format!("NOTED [{}] file=there calls=0", if goes { kind } else { "" })), "{what} ({kind}): {}", r.out);
             assert_eq!((file.exists(), helper.exists()), (!goes, !goes), "{what} ({kind}): {}", r.out);
             assert_eq!(r.out.contains("left alone"), !goes, "{what} ({kind}): {}", r.out);
+            assert_eq!(r.out.contains("removed the earlier install of this tunnel (telepy-tunnel-7)"), goes, "{what} ({kind}): {}", r.out);
             let calls = std::fs::read_to_string(home.join("calls")).unwrap_or_default();
-            assert_eq!(calls.is_empty(), !goes, "{what} ({kind}): nothing kept is stopped: {calls}");
+            // 留著的一個都沒被停；要走的 unit 由它的服務管理員停；迴圈沒有程序在跑，沒有東西要停。
+            // Nothing kept is stopped; a unit that goes is stopped by its manager; a loop with no process has nothing to stop.
+            assert_eq!(calls.contains("systemctl --user disable --now telepy-tunnel-7.service"), goes && kind == "systemd-user", "{what} ({kind}): {calls}");
+            assert!(!calls.contains("pkill") && (goes && kind == "systemd-user" || calls.is_empty()), "{what} ({kind}): {calls}");
         }
     }
+}
+
+/// 一個行程是不是結束了（最多等 3 秒；已經結束、還沒被回收的也算）。/ Whether a process has ended (up to 3 s; one that
+/// ended and was not reaped yet counts).
+fn ended(pid: &str) -> bool {
+    for _ in 0..60 {
+        let st = Command::new("ps").args(["-o", "stat=", "-p", pid]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+        if st.is_empty() || st.starts_with('Z') {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+/// 這次加入之前載著通道的東西（舊名稱的迴圈、舊名稱的 unit、設定檔出現以前的迴圈）只有一條規則：新服務就位之後才走。
+/// 新服務被服務管理員拒絕、或迴圈根本沒跑起來時，裝置跟執行前一樣：舊的行程、檔案、crontab 那一行都在，半裝好的新服務
+/// 沒留下；再跑一次（這次起得來）照樣認得舊的，新服務先啟動，才收掉舊的 shell 和它啟動的用戶端。每個 sh 都跑，用真的行程。
+/// What carried the tunnel before this join (a loop of the older names, a unit of the older names, a loop from before
+/// the settings file) has one rule: it goes once the new service is in place. When the service manager refuses the
+/// new one, or its loop never appears, the device is as it was: the old processes, files and crontab line are there,
+/// and nothing of the half-made new service stays. The next run, which can start, still knows the old one: the new
+/// service is started first, and only then do the old shell and the client it had started go. In every sh on this
+/// machine, with real processes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_carried_the_tunnel_before_goes_only_once_the_new_service_is_in_place() {
+    let app = common::spawn().await;
+    let text = app.get("/api/join/install.sh", None).await.text;
+    let functions = functions_of(&text);
+    let shells: Vec<&str> = ["/bin/sh", "/bin/dash", "/bin/bash"].into_iter().filter(|s| Path::new(s).exists()).collect();
+    let one = |sh: &str, before: &str, service: &str| {
+        let what = format!("{sh}, {before}, a new {service}");
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let ssh = home.join(".ssh");
+        let units = home.join(".config/systemd/user");
+        for d in [&units, &home.join("old"), &ssh] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let bin = stub_bin(&home);
+        let h = home.display();
+        // systemctl 記下每次怎麼被叫、那時舊的迴圈和新的迴圈在不在（順序的證據）；`refuse` 在的時候 restart 失敗。
+        // systemctl logs each call and whether the old loop and the new one were alive then (the evidence of the order);
+        // with `refuse` there, restart fails.
+        write_exec(
+            &bin.join("systemctl"),
+            &format!(
+                "#!/bin/sh\nlives() {{ P=$(cat \"$1\" 2>/dev/null); [ -n \"$P\" ] && kill -0 \"$P\" 2>/dev/null && echo alive || echo gone; }}\n\
+                 echo \"systemctl $* old=$(lives '{h}/old.pid') new=$(lives '{h}/.ssh/telepy-abcd1234.pid')\" >> '{h}/calls'\n\
+                 case \"$*\" in *restart*) [ ! -f '{h}/refuse' ] || exit 1 ;; *is-active*) exit 3 ;; esac\nexit 0\n"
+            ),
+        );
+        for tool in ["launchctl", "pkill", "pgrep"] {
+            write_exec(&bin.join(tool), &format!("#!/bin/sh\necho \"{tool} $*\" >> '{h}/calls'\n"));
+        }
+        write_exec(&bin.join("client"), "#!/bin/sh\nexec sleep 300\n");
+        write_exec(&home.join("old/ssh"), "#!/bin/sh\nexec sleep 300\n");
+        // 舊的用戶端那一行：連這台伺服器。迴圈自己的檔案不見了就結束（測試中途失敗也不會留下它）。
+        // The old client's line dials this server. A loop ends when its own file is gone (a failed test leaves none behind).
+        let line = format!("'{h}/old/ssh' -NT -i '{h}/.ssh/telepy_tunnel_ed25519' -p 2222 -R 0:localhost:22 telepy@tp.example");
+        let runner_text = format!("#!/bin/sh\nwhile [ -f \"$0\" ]; do\n    {line}\n    sleep 10\ndone\n");
+        let (file, text, beside) = match before {
+            "older loop" => (ssh.join("telepy-tunnel-7.sh"), runner_text.clone(), ssh.join("telepy-ws-7.sh")),
+            "older unit" => (units.join("telepy-tunnel-7.service"), format!("[Service]\nExecStart={line}\n"), ssh.join("telepy-ws-7.sh")),
+            _ => (ssh.join("telepy-abcd1234.sh"), runner_text.clone(), ssh.join("telepy-abcd1234-ws.sh")),
+        };
+        std::fs::write(&beside, "#!/bin/sh\n").unwrap();
+        let record = ssh.join("telepy-abcd1234.install");
+        if before == "earlier loop" {
+            std::fs::write(&record, "SERVICE=loop\n").unwrap();
+        }
+        let mut old = None;
+        if before == "older unit" {
+            std::fs::write(&file, &text).unwrap();
+        } else {
+            write_exec(&file, &text);
+            std::fs::write(home.join("crontab.txt"), format!("@reboot {} >/dev/null 2>&1\n", file.display())).unwrap();
+            let child = Command::new(&file).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+            std::fs::write(home.join("old.pid"), child.id().to_string()).unwrap();
+            old = Some(child);
+        }
+        // 舊迴圈啟動的用戶端。/ The client the old loop started.
+        let client = old.as_ref().map(|o| {
+            let id = o.id().to_string();
+            for _ in 0..150 {
+                let c = String::from_utf8_lossy(&Command::new("pgrep").args(["-P", &id]).output().unwrap().stdout).trim().to_string();
+                if !c.is_empty() {
+                    return c;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("{what}: the old loop started no client");
+        });
+        // main 自己用的那幾個函式、同一個順序、同一個出口：開始交換、記下先前的、裝；沒就位就經 join_undo 放回。
+        // The functions main itself uses, in its order, with its way out: open the exchange, note what was there, install;
+        // an end before the service is in place goes through join_undo.
+        let script = home.join("run.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "{functions}\nTUNNEL_ID=7 INSTALL_ID=abcd1234 UNIT=telepy-abcd1234 IS_ROOT=0 IN_CONTAINER=0 TARGET_UID=$(id -u) TARGET_USER=$(id -un) TARGET_HOME='{h}' SSH_DIR='{h}/.ssh' TMP='{h}'\n\
+                 RECORD=\"$SSH_DIR/$UNIT.install\" LAUNCHER=\"$SSH_DIR/$UNIT.sh\" GATEWAY_HOST=tp.example GATEWAY_PORT=2222 ALIAS=telepy-tp.example-2222 GW_HOST_KEYS='ssh-ed25519 AAAAours telepy'\n\
+                 TI_RETIRE_OTHERS=1; TI_ID=$INSTALL_ID; TI_DIR=$SSH_DIR; TI_USER=$TARGET_USER; TI_HOME=$TARGET_HOME; TI_SUDO=''; TI_SYSTEM=0; TI_SERVICE={service}\n\
+                 trap 'join_undo || :' EXIT\ndj_open\njoin_before_start\n\
+                 ti_begin && ti_set CLIENT openssh && ti_set CLIENT_BIN '{h}/bin/client' && ti_set GATEWAY_USER telepy && ti_set GATEWAY_HOST gw.example && ti_set GATEWAY_PORT 24242 && ti_set FORWARD localhost:22 || exit 3\n\
+                 join_start\necho \"ok running=$TI_RUNNING replaced=[$TI_REPLACED] left=[$TI_LEFT]\"\n"
+            ),
+        )
+        .unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let run = || {
+            let o = Command::new(sh).arg(&script).env("PATH", &path).env_remove("SUDO_USER").stdin(Stdio::null()).output().unwrap();
+            format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+        };
+        let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
+        let unit = units.join("telepy-abcd1234.service");
+        let pid_file = ssh.join("telepy-abcd1234.pid");
+        let cron_file = home.join("crontab.txt");
+        let calls_file = home.join("calls");
+        let cron_was = read(&cron_file);
+        // 第一次：新服務起不來。/ The first run: the new service cannot start.
+        match service {
+            "systemd-user" => std::fs::write(home.join("refuse"), "").unwrap(),
+            _ => write_exec(&bin.join("setsid"), "#!/bin/sh\nexit 0\n"),
+        }
+        let first = run();
+        let after_first = (|| {
+            let (calls, cron) = (read(&calls_file), read(&cron_file));
+            let said = match (service, before) {
+                ("systemd-user", _) => first.contains("error: systemctl --user restart telepy-abcd1234.service failed") && !first.contains("ok running"),
+                // 新迴圈沒出現：有交換的那一種到此為止、整組放回；其他的說一聲、照舊往下。/ The new loop never appeared: where
+                // there is an exchange the run ends there and the set goes back; elsewhere it says so and goes on.
+                (_, "earlier loop") => first.contains("error: the tunnel's new service did not start") && !first.contains("ok running"),
+                _ => first.contains("background loop has not started") && first.contains("ok running=no replaced=[] left=[]"),
+            };
+            if !said {
+                return Err("the run did not say what happened to the new service".to_string());
+            }
+            if calls.contains("pkill") || calls.contains("pgrep") {
+                return Err("a process was looked for by the shape of its command line".to_string());
+            }
+            if old.as_mut().is_some_and(|o| o.try_wait().unwrap().is_some()) || client.as_ref().is_some_and(|c| ended(c)) {
+                return Err("the old loop or its client was stopped although the new service is not in place".to_string());
+            }
+            if read(&file) != text || !beside.exists() || calls.contains("telepy-tunnel-7.service") || first.contains("removed the earlier install") {
+                return Err("something of the old install was changed or taken away".to_string());
+            }
+            // 被拒絕的新服務沒留下半套：不然下次開機新舊兩個一起跑。/ Nothing of the refused new service stays, or the next
+            // boot would start it next to the old one.
+            if service == "systemd-user" && (unit.exists() || !calls.contains("--user disable --now telepy-abcd1234.service")) {
+                return Err("the new service that was refused left its unit behind".to_string());
+            }
+            if before == "earlier loop" {
+                // 整組放回：設定是原本那份，半裝好的新 unit 沒留下，crontab 還是會在開機時啟動那個迴圈。
+                // The whole set is back: the settings are the ones from before, no half-made unit stays, and the crontab
+                // still starts that loop at boot.
+                if read(&record) != "SERVICE=loop\n" || unit.exists() || ssh.join("telepy-abcd1234.before").exists() || cron.matches("@reboot").count() != 1 || !cron.contains(&file.display().to_string()) {
+                    return Err(format!("the earlier install was not put back as it was: settings {:?}, crontab {cron:?}", read(&record)));
+                }
+            } else if service == "systemd-user" && cron != cron_was {
+                return Err(format!("the crontab changed: {cron:?}"));
+            } else if !cron_was.is_empty() && !cron.contains(cron_was.trim()) {
+                return Err(format!("the old loop's crontab line is gone: {cron:?}"));
+            }
+            Ok(())
+        })();
+        // 第二次：起得來。/ The second run: it can start.
+        let _ = std::fs::remove_file(home.join("refuse"));
+        let _ = std::fs::remove_file(bin.join("setsid"));
+        let _ = std::fs::remove_file(&calls_file);
+        let second = if after_first.is_ok() { run() } else { String::new() };
+        let after_second = after_first.and_then(|()| {
+            let (calls, cron) = (read(&calls_file), read(&cron_file));
+            let want = if service == "loop" { "ok running=yes" } else { "ok running=no" };
+            if !second.contains(want) {
+                return Err(format!("expected {want}"));
+            }
+            if calls.contains("pkill") || calls.contains("pgrep") {
+                return Err("a process was looked for by the shape of its command line".to_string());
+            }
+            // 新的先：服務管理員被叫去啟動新服務的那一刻，舊迴圈還在。/ The new one first: the old loop was still alive when
+            // the manager was told to start the new service.
+            if service == "systemd-user" && old.is_some() && !calls.contains("--user restart telepy-abcd1234.service old=alive") {
+                return Err("the old loop was not alive when the new service was started".to_string());
+            }
+            if let (Some(o), Some(c)) = (old.as_mut(), client.as_ref()) {
+                if !ended(&o.id().to_string()) || !ended(c) {
+                    return Err("the old loop or the client it had started is still there".to_string());
+                }
+            }
+            if before == "earlier loop" {
+                // 檔名由新的啟動腳本接手；它自己的 wrapper 走了；交換結束。/ The new launcher has the file's name; its own
+                // wrapper went; the exchange is over.
+                if beside.exists() || !read(&file).contains("Telepy tunnel launcher") || !read(&record).contains("FORMAT=1\n") || ssh.join("telepy-abcd1234.before").exists() {
+                    return Err("the earlier layout's files".to_string());
+                }
+            } else {
+                if file.exists() || beside.exists() || !second.contains("removed the earlier install of this tunnel (telepy-tunnel-7)") {
+                    return Err("the older install is still there, or its going was not said".to_string());
+                }
+                if before == "older unit" {
+                    let stopped = calls.lines().position(|l| l.contains("--user disable --now telepy-tunnel-7.service"));
+                    let in_place = match service {
+                        "loop" => calls.lines().position(|l| l.contains("disable --now telepy-tunnel-7.service") && l.contains("new=alive")),
+                        _ => calls.lines().position(|l| l.contains("--user restart telepy-abcd1234.service")),
+                    };
+                    if !matches!((in_place, stopped), (Some(a), Some(b)) if a <= b) {
+                        return Err("the older unit was not stopped after the new service was in place".to_string());
+                    }
+                }
+            }
+            // crontab：只剩新迴圈自己的那一行，或一行都沒有。/ The crontab: the new loop's own line alone, or none.
+            let lines = cron.matches("@reboot").count();
+            if lines != usize::from(service == "loop") || (lines == 1 && !cron.contains("@reboot /bin/sh '")) {
+                return Err(format!("the crontab: {cron:?}"));
+            }
+            Ok(())
+        });
+        // 收拾：這個測試啟動的行程一個都不留。/ Clean up: nothing this test started stays.
+        let new_pid = read(&pid_file).trim().to_string();
+        if let Some(mut o) = old {
+            let _ = o.kill();
+            let _ = o.wait();
+        }
+        for pid in [client.as_deref().unwrap_or(""), new_pid.as_str()].into_iter().filter(|p| !p.is_empty()) {
+            let _ = Command::new("pkill").args(["-P", pid]).status();
+            let _ = Command::new("kill").arg(pid).stderr(Stdio::null()).status();
+        }
+        if let Err(why) = after_second {
+            panic!("{what}: {why}\n--- first run\n{first}\n--- second run\n{second}\n--- calls (second run)\n{}\n--- crontab\n{}", read(&calls_file), read(&cron_file));
+        }
+    };
+    // 被打斷的兩邊（systemctl 的替身在指定的那一次呼叫對腳本送 TERM）。新服務就位之前：這次啟動整個收回，舊的沒動。
+    // 就位之後：不能回頭，也不被打斷，照樣把舊的收完；不然舊的走了、新的又被收掉，或留下一個下次認不出來的。
+    // Both sides of an interrupt (the stand-in systemctl sends the script a TERM at the call it is told). Before the new
+    // service is in place: the start is taken back whole, the old one untouched. After: there is no way back and no
+    // interrupting, and what ran before is retired all the same; else the old one would be gone and the new one taken
+    // away too, or one left that the next run could not tell apart.
+    let interrupted = |sh: &str, at: &str, in_place: bool| {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let (ssh, units) = (home.join(".ssh"), home.join(".config/systemd/user"));
+        std::fs::create_dir_all(&units).unwrap();
+        std::fs::create_dir_all(&ssh).unwrap();
+        let bin = stub_bin(&home);
+        let h = home.display();
+        write_exec(
+            &bin.join("systemctl"),
+            &format!("#!/bin/sh\necho \"systemctl $*\" >> '{h}/calls'\ncase \"$*\" in *\"{at}\"*) kill -TERM \"$PPID\" ;; esac\ncase \"$*\" in *is-active*) exit 3 ;; esac\nexit 0\n"),
+        );
+        write_exec(&bin.join("client"), "#!/bin/sh\nexec sleep 300\n");
+        let older = units.join("telepy-tunnel-7.service");
+        std::fs::write(&older, format!("[Service]\nExecStart=/usr/bin/ssh -NT -i {h}/.ssh/telepy_tunnel_ed25519 -p 2222 -R 0:localhost:22 telepy@tp.example\n")).unwrap();
+        let script = home.join("run.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "{functions}\nTUNNEL_ID=7 INSTALL_ID=abcd1234 UNIT=telepy-abcd1234 IS_ROOT=0 IN_CONTAINER=0 TARGET_UID=$(id -u) TARGET_USER=$(id -un) TARGET_HOME='{h}' SSH_DIR='{h}/.ssh' TMP='{h}'\n\
+                 RECORD=\"$SSH_DIR/$UNIT.install\" LAUNCHER=\"$SSH_DIR/$UNIT.sh\" GATEWAY_HOST=tp.example GATEWAY_PORT=2222 ALIAS=telepy-tp.example-2222 GW_HOST_KEYS='ssh-ed25519 AAAAours telepy'\n\
+                 TI_RETIRE_OTHERS=1; TI_ID=$INSTALL_ID; TI_DIR=$SSH_DIR; TI_USER=$TARGET_USER; TI_HOME=$TARGET_HOME; TI_SUDO=''; TI_SYSTEM=0; TI_SERVICE=systemd-user\n\
+                 trap 'join_undo || :' EXIT\njoin_signals\ndj_open\njoin_before_start\n\
+                 ti_begin && ti_set CLIENT openssh && ti_set CLIENT_BIN '{h}/bin/client' && ti_set GATEWAY_USER telepy && ti_set GATEWAY_HOST gw.example && ti_set GATEWAY_PORT 24242 && ti_set FORWARD localhost:22 || exit 3\n\
+                 join_start\njoin_signals\necho ran-to-the-end\n"
+            ),
+        )
+        .unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let o = Command::new(sh).arg(&script).env("PATH", &path).env_remove("SUDO_USER").stdin(Stdio::null()).output().unwrap();
+        let out = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        let calls = std::fs::read_to_string(home.join("calls")).unwrap_or_default();
+        let new_unit = units.join("telepy-abcd1234.service");
+        assert!(calls.contains(at), "{sh}, a TERM at {at:?}: the call it was sent at was made: {calls}");
+        if in_place {
+            assert!(o.status.code() == Some(0) && out.contains("ran-to-the-end"), "{sh}, a TERM at {at:?}: nothing interrupts the run once the service is in place: {:?} {out}", o.status);
+            assert!(new_unit.exists() && !calls.contains("disable --now telepy-abcd1234.service"), "{sh}, a TERM at {at:?}: the new service stays: {calls}");
+            assert!(!older.exists() && out.contains("removed the earlier install of this tunnel (telepy-tunnel-7)"), "{sh}, a TERM at {at:?}: what ran before was retired all the same: {out}");
+        } else {
+            assert!(o.status.code() == Some(143) && !out.contains("ran-to-the-end"), "{sh}, a TERM at {at:?}: the run ends there: {:?} {out}", o.status);
+            assert!(!new_unit.exists() && calls.contains("disable --now telepy-abcd1234.service"), "{sh}, a TERM at {at:?}: the start is taken back: {calls}");
+            assert!(older.exists() && !calls.contains("telepy-tunnel-7.service"), "{sh}, a TERM at {at:?}: what ran before is untouched: {calls}");
+        }
+    };
+    std::thread::scope(|scope| {
+        for sh in &shells {
+            let interrupted = &interrupted;
+            scope.spawn(move || interrupted(sh, "restart telepy-abcd1234.service", false));
+            scope.spawn(move || interrupted(sh, "disable --now telepy-tunnel-7.service", true));
+            for before in ["older loop", "older unit", "earlier loop"] {
+                for service in ["systemd-user", "loop"] {
+                    let one = &one;
+                    scope.spawn(move || one(sh, before, service));
+                }
+            }
+        }
+    });
 }
 
 /// 終端機關掉：登記之前就停下來、收拾乾淨，什麼都沒裝；登記之後照樣裝完（那時停下來會只剩半套），印不出字也不算失敗。

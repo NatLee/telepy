@@ -293,8 +293,34 @@ ti_loop_start() {
     done
 }
 
+# Every process as "PID PPID COMMAND LINE". From /proc where there is one (every Linux: a small BusyBox ps takes no -o),
+# else from ps (macOS and the BSDs, which cut the line short without -ww). 1 = neither could be read, which a caller
+# must never take for "no such process".
+ti_procs() {
+    if [ -r /proc/self/stat ]; then
+        for ti_p in /proc/[0-9]*; do
+            # "pid (name) state ppid …": the name may hold blanks and brackets, so it is cut off at its last bracket.
+            # (A process may end while this reads: its files are gone then, said by nobody.)
+            { IFS= read -r ti_st < "$ti_p/stat"; } 2>/dev/null || continue
+            ti_st=${ti_st##*) }; ti_st=${ti_st#* }
+            # A kernel thread has no command line.
+            ti_a=$( { tr '\000' ' ' < "$ti_p/cmdline"; } 2>/dev/null ) || continue
+            [ -z "$ti_a" ] || printf '%s %s %s\n' "${ti_p#/proc/}" "${ti_st%% *}" "$ti_a"
+        done
+        return 0
+    fi
+    ps -A -ww -o pid= -o ppid= -o args= 2>/dev/null
+}
+# Of such lines (standard input), the pids of the shells that run the file $1 and nothing else: a loop's runner, or a
+# service's launcher. Not an editor that has the file open, nor the same file run with a word after it (`try`,
+# `uninstall`). BusyBox's ps puts a script's name in front: {telepy-x.sh} /bin/sh /…/telepy-x.sh.
+ti_shells_of() {
+    awk -v r="$1" '{ n = $0; sub(/^ *[0-9]+ +[0-9]+ +([{][^}]*[}] +)?/, "", n); sub(/ +$/, "", n); if (sub(/^([^ ]*busybox )?[^ ]*sh +/, "", n) && n == r) print $1 }'
+}
+
 # Is this pid a loop of this install (a process that runs its launcher)? A pid file outlives a power cut, and the
-# number may then be anybody's.
+# number may then be anybody's. The pid comes from this install's own pid file, and the test is the launcher's own
+# (is_my_loop): the two guard the same file.
 ti_is_loop() {
     case "$1" in ""|*[!0-9]*) return 1 ;; esac
     if [ -r "/proc/$1/cmdline" ]; then ti_args=$(tr '\000' ' ' < "/proc/$1/cmdline" 2>/dev/null)
@@ -417,9 +443,10 @@ ti_found() {
     case "$TI_SERVICE" in docker|compose) dj_found; return ;; esac
     [ -e "$TI_FILE" ] || ti_sys test -e "$TI_FILE" 2>/dev/null
 }
-# What the caller must do at the very last moment before the service starts (stop an earlier install of the same
-# id, so that two never run): called once every file, the service file included, is written and checked. Stopping
-# the old one any earlier would leave nothing running when a write fails (a read-only /etc, a full flash).
+# What the caller must do at the very last moment before the service starts: called once every file, the service file
+# included, is written and checked. The join notes there which processes are an earlier loop's (after the start, the
+# new service's own shell runs a file of the same name) and refuses when it may not stop them. Nothing is stopped
+# here: what ran before goes only once the new service is in place (ti_in_place), so a start that fails leaves it.
 ti_last_moment() {
     if [ -n "${TI_BEFORE_START:-}" ]; then "$TI_BEFORE_START" || return 1; fi
     return 0
@@ -513,12 +540,14 @@ ti_install_steps() {
             ti_loop_start ;;
         docker|compose) dj_start || return 1 ;;
     esac
-    # Only a caller that asks for it (the join, run on the device), and only once the new service is in place: a
-    # service manager accepted it (else this returned above), or the loop's supervisor runs. Whether its client is
-    # connected yet is not the test: while the old one holds the tunnel, the gateway refuses the new one's forward
-    # and the manager is still retrying it.
     if [ -n "${TI_COMMIT:-}" ]; then "$TI_COMMIT"; fi
-    if [ "${TI_RETIRE_OTHERS:-0}" = 1 ] && { [ "$TI_SERVICE" != loop ] || [ "$TI_RUNNING" = yes ]; }; then ti_retire_others; fi
+    # Only a caller that asks for it (the join, run on the device), and only once the new service is in place.
+    if [ "${TI_RETIRE_OTHERS:-0}" = 1 ] && ti_in_place; then ti_retire_others; fi
     return 0
 }
+# The new service is in place: a service manager accepted it (else ti_install_steps returned before this is asked), or
+# the loop's supervisor runs. From then on, and not before, whatever carried the tunnel until now may go. Whether the
+# new client is connected yet is not the test: while the old one holds the tunnel, the gateway refuses the new one's
+# forward and its manager keeps retrying it.
+ti_in_place() { [ "$TI_SERVICE" != loop ] || [ "$TI_RUNNING" = yes ]; }
 # --- end of telepy-install-lib ----------------------------------------------------------------------------------

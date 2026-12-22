@@ -210,9 +210,11 @@ dj_compose_text() {
 }
 
 # --- one exchange --------------------------------------------------------------------------------------------
-# Replacing an install that is, or becomes, a container is all or nothing. Before the first file of the install is
-# replaced, the whole set (settings, launcher, pinned host keys, client, compose file) is copied to
-# telepy-<id>.before; the copy goes when the new service is in place, and every other end of the run puts it back.
+# Replacing an install is all or nothing wherever what ran before could not be found again from the new files: an
+# install that is, or becomes, a container, and one whose loop is from before the settings file (it runs under the
+# launcher's own file name and keeps no pid file). Before the first file of the install is replaced, the whole set
+# (settings, launcher, pinned host keys, client, compose file) is copied to telepy-<id>.before; the copy goes when the
+# new service is in place, and every other end of the run puts it back, so the device is then as it was.
 # A copy that is still there when a run starts belongs to one that was cut off: what it left is put right first.
 #
 # The functions of that copy, as text: the exchange itself runs them in a shell of its own (dj_swap_text).
@@ -286,7 +288,11 @@ dj_recover() {
     # The tunnel may have been a service of the machine before: then only the settings of the run that was cut off name the
     # Docker it had started a container in.
     dj_eng=$dj_rec; grep -q '^DOCKER_HOST=' "$dj_rec" 2>/dev/null || dj_eng=$RECORD
-    if have docker; then dj_reach "$dj_eng" || die "Docker does not answer. Start it and run the command again."; fi
+    # Docker has to answer when either set of settings names a container or an engine; an install that never had one
+    # (a loop from before the settings file) is put right without it.
+    if have docker && ! dj_reach "$dj_eng" && grep -qE '^(SERVICE=(docker|compose)|DOCKER_HOST=)' "$dj_rec" "$RECORD" 2>/dev/null; then
+        die "Docker does not answer. Start it and run the command again."
+    fi
     dj_was=$(sed -n 's/^SERVICE=//p' "$dj_rec" 2>/dev/null | tail -n 1)
     dj_set restore || die "cannot put back the files in $DJ_BASE.before"
     if [ -n "$DOCKER" ]; then
@@ -310,22 +316,23 @@ dj_recover() {
 dj_open() {
     DJ_BASE="$SSH_DIR/telepy-$INSTALL_ID"
     [ ! -d "$DJ_BASE.before" ] || dj_recover
-    # A container ran the tunnel, or may still be in the engine these settings name (dj_settled).
-    if [ "$IN_CONTAINER" -eq 0 ]; then grep -qE '^(SERVICE=(docker|compose)|DOCKER_HOST=)' "$RECORD" 2>/dev/null || return 0; fi
+    # A container ran the tunnel, or may still be in the engine these settings name (dj_settled); or a loop from before the
+    # settings file runs under the launcher's name (earlier_loop_there). Any other install is found again by its names.
+    dj_had=0
+    if grep -qE '^(SERVICE=(docker|compose)|DOCKER_HOST=)' "$RECORD" 2>/dev/null; then dj_had=1; fi
+    [ "$IN_CONTAINER" -eq 1 ] || [ "$dj_had" -eq 1 ] || earlier_loop_there || return 0
     # Nothing before this run: nothing to come back to. (The first joins, October 2026, wrote a loop and no settings.)
     [ -f "$RECORD" ] || [ -f "$LAUNCHER" ] || return 0
-    [ "$IN_CONTAINER" -eq 1 ] || dj_reach "$RECORD" || true
+    [ "$IN_CONTAINER" -eq 1 ] || [ "$dj_had" -eq 0 ] || dj_reach "$RECORD" || true
     dj_set keep || die "cannot keep a copy of this install's files in $DJ_BASE.before, so nothing was replaced"
     DJ_OPEN=1
 }
 # The new service is in place (called before what ran before is retired) / the run ended before that.
 dj_done() { [ "$DJ_OPEN" -eq 0 ] || { DJ_OPEN=0; dj_set forget || true; }; }
+# (A service that was half set up in place of what ran before is taken away by the join first: join_undo.)
 dj_undo() {
     [ "$DJ_OPEN" -eq 1 ] || return 0
     DJ_OPEN=0
-    # A service that was half set up in place of a container would start a second client at the next boot (one that was
-    # there before stays). In a shell of its own: whatever happens there, the files go back.
-    if [ "$IN_CONTAINER" -eq 0 ] && [ -n "${TI_FILE:-}" ] && grep -qE '^SERVICE=(docker|compose)' "$DJ_BASE.before/telepy-$INSTALL_ID.install" 2>/dev/null; then ( ti_stop_service ) >/dev/null 2>&1 || true; fi
     dj_set restore && dj_set forget
 }
 # Containers matching one filter, by their full id. Fails when Docker does not answer: never taken for "none".
