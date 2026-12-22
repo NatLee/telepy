@@ -233,6 +233,8 @@ fn a_device_is_picked_with_the_keys_and_the_full_command_is_shown() {
         (&["ssh", "-N", "-L", "8080:localhost:80"], &[("Choose a device", "\r")], "→ telepy ssh box@pi -N -L 8080:localhost:80\n"),
         (&["ssh", "--", "uptime"], &[("Choose a device", "\r")], "→ telepy ssh box@pi -- …\n"),
         (&["ssh"], &[("Choose a device", DOWN), ("Choose a device", "\r"), ("Choose an account", DOWN), ("backup", "\r")], "→ telepy ssh nas@backup\n"),
+        // Tab 補完名稱，← → 翻頁（這裡只有一頁）。/ Tab completes the name, ← → turn pages (there is only one here).
+        (&["ssh"], &[("Choose a device", "n"), ("Tab complete", "\t\x1b[C\x1b[D\r"), ("Choose an account", "\r")], "→ telepy ssh nas@admin\n"),
         (&["ssh", "nas"], &[("Choose an account", "\r")], "→ telepy ssh nas@admin\n"),
         (&["vpn", "nas", "--over", "proxy", "--check"], &[("Choose an account", "\r")], "→ telepy vpn nas@admin --over proxy --check\n"),
         (&["vpn", "--over", "proxy", "--check"], &[("Choose a device", "nas\r"), ("Choose an account", "\r")], "→ telepy vpn nas@admin --over proxy --check\n"),
