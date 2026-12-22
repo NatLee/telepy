@@ -500,7 +500,7 @@ pub async fn finish_observed(state: &AppState, tunnel: &Tunnel, mut prepared: Pr
 /// 而且之後沒有別的又冒出來（還有東西在重啟舊的）。
 /// Relabel phase 2: the stop scripts run over the new connection. Confirm that only the new service's connections are left
 /// on the tunnel, that it carries the port, and that nothing else comes back (something still restarting the old service).
-pub async fn finish_relabel(state: &AppState, tunnel: &Tunnel, mut prepared: Prepared, replacement: &crate::gateway::Replacement) -> Removal {
+pub async fn finish_relabel(tunnel: &Tunnel, mut prepared: Prepared, replacement: &crate::gateway::Replacement) -> Removal {
     // 停掉舊服務的前一刻才讓它不再有資格帶通道，而且只在帶著的確實是新裝的服務時才停：不是的話舊服務還要（或可能要）帶著
     // 通道，什麼都不停（它的檔案已經拿掉了，但程序還在跑；新服務裝著，之後會自己接手）。沒有停止腳本可跑（清理的準備沒成）=
     // 舊服務不會被停，當然也不動它的資格。

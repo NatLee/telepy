@@ -531,7 +531,7 @@ async fn a_handover_only_accepts_the_new_installs_connection() {
     // 舊的 = 不是新服務的任何連線，不是「開始時的那一條」：它走了，剩下的新服務自己不算。/ The older one is any connection that is not
     // the new service's, not the one it began with: once that is gone, the new service itself does not count.
     assert!(replacement.others(), "the older service is still connected");
-    lab.disconnect_device(&dev).await;
+    lab.kill_device(&dev).await;
     common::wait::until("only the new service to be left", common::wait::LIMIT, || !replacement.others()).await;
     assert_eq!(replacement.carrier(), Carrier::New);
     drop(replacement);
