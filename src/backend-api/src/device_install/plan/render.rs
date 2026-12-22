@@ -248,7 +248,7 @@ pub fn install_script(plan: &Plan, names: &Names, settings: &[Setting], known_ho
     // record of the install come along, and so do the lines it added to shared files, so they can still be removed
     // later. All of it moves on the device only.
     s.push_str(&format!(
-        "OLD_CONF={old}\nti_carry \"$OLD_CONF\" HTTP_PROXY TUNNEL_ID SERVER INSTALLER SYSTEM SHELL SSH_SERVER SSH_ENDPOINT HOST_KEY_SOURCE AUTHORIZED_KEYS KEY_FORMAT COMPAT DBCLIENT_KNOWN_HOSTS KNOWN_HOSTS_LINE\n\
+        "OLD_CONF={old}\nti_carry \"$OLD_CONF\" HTTP_PROXY TUNNEL_ID SERVER INSTALLER SYSTEM SHELL SSH_SERVER SSH_ENDPOINT HOST_KEY_SOURCE AUTHORIZED_KEYS AUTHORIZED_KEYS_LINE KEY_FORMAT COMPAT DBCLIENT_KNOWN_HOSTS KNOWN_HOSTS_LINE\n\
          ti_set INSTALLED_AT \"$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date)\"\n",
         old = sh_quote(&format!("{ssh_dir}/telepy-{}.install", old_install.filter(|i| crate::device_install::names::is_id(i)).unwrap_or(&names.id))),
     ));
