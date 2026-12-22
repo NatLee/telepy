@@ -80,7 +80,7 @@ async fn take_one_time_script(app: &common::TestApp, token: &str, body: serde_js
 
 async fn wait_forward(lab: &Lab, port: u16) -> bool {
     for _ in 0..200 {
-        if lab.app.state.status.listen_ports().is_some_and(|p| p.contains(&port)) {
+        if lab.app.state.status.listen_ports().contains(&port) {
             return true;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -335,7 +335,7 @@ async fn the_python_carrier_returns_to_the_ssh_port_once_it_answers_again() {
     });
     let mut released = false;
     for _ in 0..300 {
-        if !lab.app.state.status.listen_ports().is_some_and(|p| p.contains(&dev.reverse_port)) {
+        if !lab.app.state.status.listen_ports().contains(&dev.reverse_port) {
             released = true;
             break;
         }

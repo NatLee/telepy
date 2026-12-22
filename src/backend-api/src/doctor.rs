@@ -308,10 +308,9 @@ async fn key_checks(config: &Config, db: Option<&Db>) -> Vec<Check> {
     }
 
     // gateway host keys。/ Gateway host keys.
-    out.push(match (&config.gateway_host_keys_dir, config.gateway_enabled) {
-        (_, false) => check("gateway", "SSH gateway", Status::Warn, "disabled: GATEWAY_HOST_KEYS_DIR is not set, so devices cannot connect"),
-        (None, true) => check("gateway", "SSH gateway", Status::Fail, "enabled without a host-key directory"),
-        (Some(dir), true) => {
+    out.push(match &config.gateway_host_keys_dir {
+        None => check("gateway", "SSH gateway", Status::Warn, "disabled: GATEWAY_HOST_KEYS_DIR is not set, so devices cannot connect"),
+        Some(dir) => {
             let keys = crate::gateway::load_host_keys(dir);
             if keys.is_empty() {
                 check("gateway", "SSH gateway", Status::Fail, format!("no host key could be loaded from {}. Restart the backend (missing host keys are created at start, the folder must be writable) or run telepy-server keygen", dir.display()))

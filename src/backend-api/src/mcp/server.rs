@@ -229,22 +229,15 @@ impl TelepyMcp {
         }
     }
 
-    pub(super) fn online(&self, reverse_port: i64) -> Option<bool> {
-        let listen = self.state.status.listen_ports()?;
-        Some(u16::try_from(reverse_port).map(|p| listen.contains(&p)).unwrap_or(false))
-    }
-
-    /// online / degraded（forward 在但 sshd 連續沒回應）/ offline；狀態不可用時 None。
-    /// online, degraded (forward up, device sshd not answering) or offline; None when status is unavailable.
-    pub(super) fn health(&self, reverse_port: i64) -> Option<&'static str> {
-        let listening = self.online(reverse_port)?;
+    /// online / degraded（forward 在但 sshd 連續沒回應）/ offline。
+    /// online, degraded (forward up, device sshd not answering) or offline.
+    pub(super) fn health(&self, reverse_port: i64) -> &'static str {
         let failures = u16::try_from(reverse_port).map(|p| self.state.status.probe_failures(p)).unwrap_or(0);
-        Some(crate::monitor::health(listening, failures, true).as_str())
+        crate::monitor::health(self.state.status.online(reverse_port), failures, true).as_str()
     }
 
     pub(super) fn rtt(&self, reverse_port: i64) -> Option<f64> {
-        let lat = self.state.status.latency()?;
-        u16::try_from(reverse_port).ok().and_then(|p| lat.get(&p).copied())
+        u16::try_from(reverse_port).ok().and_then(|p| self.state.status.latency().get(&p).copied())
     }
 
     pub(super) fn session_json(s: &AiSession, tz: i32) -> Value {

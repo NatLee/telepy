@@ -53,7 +53,6 @@ async fn tunnels(State(state): State<AppState>, AuthUser(me): AuthUser, d: Deleg
         None => db::settings::get_solo(&state.db).await?,
     };
     let allowed_feature = state.features.allowed(&me, Feature::Proxy).await?;
-    let listen = state.status.listen_ports();
     let mut out = Vec::new();
     for t in db::tunnels::visible_to(&state.db, me.id).await?.into_iter().filter(|t| d.allows(t.id)) {
         if permissions::effective_for(&state.db, me.id, &t).await?.is_none() {
@@ -61,13 +60,13 @@ async fn tunnels(State(state): State<AppState>, AuthUser(me): AuthUser, d: Deleg
         }
         let accounts = permissions::allowed_usernames(&state.db, me.id, &t).await?;
         let default = t.default_username_id.and_then(|id| accounts.iter().find(|a| a.id == id)).or(if accounts.len() == 1 { accounts.first() } else { None }).map(|a| a.username.clone());
-        let online = listen.as_ref().map(|l| u16::try_from(t.reverse_port).map(|p| l.contains(&p)).unwrap_or(false));
+        let online = state.status.online(t.reverse_port);
         // 為什麼現在不能用（null = 可以）。/ Why it can't be used right now (null = it can).
         let blocked = if t.require_step_up {
             Some("step_up")
         } else if accounts.is_empty() {
             Some("no_account")
-        } else if online == Some(false) {
+        } else if !online {
             Some("offline")
         } else {
             None

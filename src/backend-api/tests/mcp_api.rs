@@ -1,5 +1,5 @@
 //! MCP 端點端到端：OAuth token → `/mcp`（rmcp stateless Streamable HTTP）→ AI SSH session 打到一個假的裝置 sshd
-//! （russh server：exec 用 `sh -c`、sftp 轉接本機 `sftp-server`）。沒有 ssh-keygen 就跳過；沒有 sftp-server 時略過 SFTP 部分。
+//! （russh server：exec 用 `sh -c`、sftp 轉接本機 `sftp-server`）。沒有 ssh / ssh-keygen 就跳過；沒有 sftp-server 時略過 SFTP 部分。
 //! The MCP endpoint end to end against a fake device sshd (russh server running `sh -c` and the local sftp-server).
 //! 互動 shell 用假 sshd 的 PTY echo shell；agent 瀏覽器用一個假的 kasm session-manager（HTTP，回答 CDP 動作），不需要 Docker。
 //! Interactive shells run against the fake sshd's PTY echo shell; agent browsers against a fake session-manager.
@@ -23,6 +23,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::process::Command;
 
+use common::lab::{free_port, Lab};
 use common::wait::{self, LIMIT};
 use common::{Resp, TestApp};
 use telepy_server::db;
@@ -31,17 +32,6 @@ const SFTP_SERVERS: [&str; 3] = ["/usr/libexec/sftp-server", "/usr/lib/openssh/s
 
 fn sftp_server_bin() -> Option<&'static str> {
     SFTP_SERVERS.iter().copied().find(|p| Path::new(p).exists())
-}
-
-fn have(bin: &str) -> bool {
-    std::process::Command::new("which").arg(bin).output().map(|o| o.status.success()).unwrap_or(false)
-}
-
-fn keygen(dir: &Path, name: &str) -> PathBuf {
-    let path = dir.join(name);
-    let out = std::process::Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-f"]).arg(&path).output().unwrap();
-    assert!(out.status.success(), "ssh-keygen: {}", String::from_utf8_lossy(&out.stderr));
-    path
 }
 
 // ---------------------------------------------------------------- fake device sshd
@@ -336,46 +326,50 @@ async fn call(app: &TestApp, token: &str, tool: &str, args: Value) -> (bool, Val
     (is_error, value)
 }
 
+/// 後端與 gateway 是 lab 的，裝置是上面那個假 sshd：它跟真的裝置一樣，經 `ssh -NR` 連進 gateway。/ The backend and the
+/// gateway are the lab's; the device is the fake sshd above, which reaches the gateway over `ssh -NR` as a real one does.
 struct Setup {
-    app: TestApp,
+    lab: Lab,
     web: String,
     admin_id: i64,
     tunnel_id: i64,
-    device_port: u16,
+    reverse_port: u16,
     home: tempfile::TempDir,
     device: Arc<Mutex<DeviceLog>>,
     kasm: KasmLog,
-    _keys: tempfile::TempDir,
+    _tunnel: tokio::process::Child,
+}
+
+impl std::ops::Deref for Setup {
+    type Target = Lab;
+    fn deref(&self) -> &Lab {
+        &self.lab
+    }
 }
 
 async fn setup() -> Option<Setup> {
-    if !have("ssh-keygen") {
-        eprintln!("skipping: ssh-keygen not available");
-        return None;
-    }
-    let keys = tempfile::tempdir().unwrap();
-    let host_key = keygen(keys.path(), "device_host_key");
-    let home = tempfile::tempdir().unwrap();
-    let device = Arc::new(Mutex::new(DeviceLog::default()));
-    let device_port = start_device(&host_key, home.path().to_path_buf(), device.clone()).await;
     let kasm: KasmLog = Arc::default();
     let kasm_port = start_kasm(kasm.clone()).await;
+    let lab = Lab::start_with(|c| {
+        c.kasm_api = format!("http://127.0.0.1:{kasm_port}");
+        c.kasm_host = "127.0.0.1".to_string();
+    })
+    .await?;
+    let home = tempfile::tempdir().unwrap();
+    let device = Arc::new(Mutex::new(DeviceLog::default()));
+    let device_port = start_device(&lab.keygen("device_host_key").path, home.path().to_path_buf(), device.clone()).await;
 
-    let mut app = common::spawn().await;
-    let mut config = app.state.config.clone();
-    config.ssh_target_host = "127.0.0.1".into();
-    config.kasm_api = format!("http://127.0.0.1:{kasm_port}");
-    config.kasm_host = "127.0.0.1".to_string();
-    app.state = telepy_server::state::AppState::new(config, app.state.db.clone()).unwrap();
-    app.router = telepy_server::app::build(app.state.clone());
-    let web = app.login("admin", "pw").await;
-    let admin_id = app.get("/api/auth/user/profile", Some(&web)).await.json["id"].as_i64().unwrap();
-    let r = app.post("/api/reverse/server/keys", Some(&web), json!({"host_friendly_name": "box-a", "key": common::device_key("box-a"), "reverse_port": device_port})).await;
+    let web = lab.admin_token.clone();
+    let admin_id = lab.app.get("/api/auth/user/profile", Some(&web)).await.json["id"].as_i64().unwrap();
+    let (key, reverse_port) = (lab.keygen("box-a"), free_port());
+    let r = lab.app.post("/api/reverse/server/keys", Some(&web), json!({"host_friendly_name": "box-a", "key": key.public, "reverse_port": reverse_port})).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
     let tunnel_id = r.json["id"].as_i64().unwrap();
-    let r = app.post("/api/reverse/server/usernames", Some(&web), json!({"reverse_server": tunnel_id, "username": "alice"})).await;
+    let r = lab.app.post("/api/reverse/server/usernames", Some(&web), json!({"reverse_server": tunnel_id, "username": "alice"})).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
-    Some(Setup { app, web, admin_id, tunnel_id, device_port, home, device, kasm, _keys: keys })
+    let no_pin = ["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"].map(String::from);
+    let _tunnel = lab.spawn_tunnel_to(&key, reverse_port, device_port, "box-a", lab.gw_port, &no_pin).await;
+    Some(Setup { lab, web, admin_id, tunnel_id, reverse_port, home, device, kasm, _tunnel })
 }
 
 // ---------------------------------------------------------------- tests
@@ -432,7 +426,7 @@ async fn sessions_exec_sftp_and_audit() {
     assert_eq!(t["name"], "box-a");
     assert_eq!(t["usernames"], json!(["alice"]));
     assert_eq!(t["permission"], "owner");
-    assert!(t["online"].is_null(), "no status source in tests = unknown");
+    assert_eq!(t["online"], true);
 
     // 錯的 username → 告訴 agent 有哪些可用。/ A wrong username lists the allowed ones.
     let (err, v) = call(app, &token, "ssh_session_open", json!({"tunnel_id": s.tunnel_id, "username": "root"})).await;
@@ -580,7 +574,7 @@ async fn scopes_limits_revocation_and_the_reaper() {
     assert_eq!(msg["message"]["reason"], "device_offline");
     let (err, v) = call(app, &exec_only, "ssh_session_open", json!({"tunnel_id": s.tunnel_id})).await;
     assert!(err && v.as_str().unwrap().contains("offline"), "{v}");
-    app.state.status.set_listen_ports([s.device_port].into_iter().collect());
+    app.state.status.set_listen_ports([s.reverse_port].into_iter().collect());
 
     // reaper：username 被刪 → permission_removed。/ Reaper: the username is removed.
     let (_, v) = call(app, &exec_only, "ssh_session_open", json!({"tunnel_id": s.tunnel_id})).await;

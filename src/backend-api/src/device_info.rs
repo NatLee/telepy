@@ -29,7 +29,7 @@ use crate::geoip::{scope, Scope};
 use crate::lan::{parse_networks, Network};
 use crate::ssh::device;
 use crate::state::AppState;
-use crate::util::{db_time, now_db};
+use crate::util::db_time;
 
 const MARK: &str = "@@telepy@@";
 const LOOP_INTERVAL: Duration = Duration::from_secs(30);
@@ -417,15 +417,14 @@ const RECORDS_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// 寫進探測開始時那一段連線期間（`period`，[`crate::gateway::Gateway::period`]）：先等連線紀錄寫好，再在 gateway 的鎖裡確認
 /// 還在那一段、取時間（[`crate::gateway::Gateway::still_in`]），之後的一段開始時間一定比它晚，不會被當成「已經探測過」；SQL
-/// 也只寫 `connected_at` 是那一段的列。已經不在那一段（斷了、換了一段）、或開著 gateway 時探測開始時沒連著（None），結果
-/// 丟掉，警示、通知也不發，下一段自己會再探測（#764）。只有直連（gateway 關著，沒有期間）照舊寫。
+/// 也只寫 `connected_at` 是那一段的列。已經不在那一段（斷了、換了一段）、或探測開始時沒連著（None），結果
+/// 丟掉，警示、通知也不發，下一段自己會再探測（#764）。
 /// Stored on the connection period the probe started in (`period`): the connection records are waited for, then the
 /// gateway confirms under its lock that this is still that period and gives the time
 /// ([`crate::gateway::Gateway::still_in`]), so a later period always begins after it and is never taken as probed
 /// already; the SQL too writes only rows whose `connected_at` is that period. No longer in it (dropped, or a new
-/// period), or — with the gateway on — not connected when the probe started (None): the result is dropped with its
-/// warnings and notifications, and the next period probes for itself (#764). Only direct TCP (gateway off, no periods)
-/// stores as before.
+/// period), or not connected when the probe started (None): the result is dropped with its warnings and notifications,
+/// and the next period probes for itself (#764).
 async fn store(state: &AppState, tunnel: &db::tunnels::Tunnel, port: u16, peer_public: bool, result: Result<DeviceInfo, String>, period: Option<String>) -> Stored {
     let tunnel_id = tunnel.id;
     let dropped = || {
@@ -434,38 +433,27 @@ async fn store(state: &AppState, tunnel: &db::tunnels::Tunnel, port: u16, peer_p
     };
     // 沒寫到任何一列：期間還是那一段的話是紀錄自己沒寫進去（資料庫錯誤），不是連線換了。/ Nothing written: if the period is
     // still the same, the records themselves were not written (a database error), not a change of connection.
-    let missed = |period: Option<&str>| match period {
-        Some(p) if state.gateway.still_in(crate::ports::Device::of(tunnel), p).is_some() => {
-            tracing::warn!(tunnel_id, "device info: the connection's records are missing; the probe result is not stored");
-            Stored::Failed
+    let Some(period) = period else { return dropped() };
+    let missed = || {
+        if state.gateway.still_in(crate::ports::Device::of(tunnel), &period).is_none() {
+            return dropped();
         }
-        _ => dropped(),
+        tracing::warn!(tunnel_id, "device info: the connection's records are missing; the probe result is not stored");
+        Stored::Failed
     };
-    let at = match &period {
-        None if state.config.gateway_enabled => {
-            tracing::info!(tunnel_id, "device info: the device was not connected when the probe started; nothing stored");
-            return Stored::PeriodChanged;
-        }
-        None => now_db(),
-        Some(p) => {
-            if !state.gateway.flush_records(RECORDS_WAIT).await {
-                tracing::warn!(tunnel_id, "device info: the connection records were not written in time; the probe result is dropped");
-                return Stored::Failed;
-            }
-            match state.gateway.still_in(crate::ports::Device::of(tunnel), p) {
-                Some(at) => at,
-                None => return dropped(),
-            }
-        }
-    };
-    let period = period.as_deref();
+    if !state.gateway.flush_records(RECORDS_WAIT).await {
+        tracing::warn!(tunnel_id, "device info: the connection records were not written in time; the probe result is dropped");
+        return Stored::Failed;
+    }
+    let Some(at) = state.gateway.still_in(crate::ports::Device::of(tunnel), &period) else { return dropped() };
+    let period = Some(period.as_str());
     match result {
         Ok(info) => {
             let lan = info.lan_json();
             let facts = info.facts_json();
             match db::tunnel_endpoints::record_probe(&state.db, tunnel_id, db::tunnel_endpoints::Probed { hostname: info.hostname.as_deref(), lan: lan.as_deref(), facts: facts.as_deref(), error: None }, &at, period).await {
                 Ok(true) => {}
-                Ok(false) => return missed(period),
+                Ok(false) => return missed(),
                 Err(e) => {
                     tracing::warn!(tunnel_id, error = %e, "device info: cannot store");
                     return Stored::Failed;
@@ -494,7 +482,7 @@ async fn store(state: &AppState, tunnel: &db::tunnels::Tunnel, port: u16, peer_p
                     facts_updated(state, tunnel).await;
                     Stored::Yes
                 }
-                Ok(false) => missed(period),
+                Ok(false) => missed(),
                 Err(_) => Stored::Failed,
             }
         }

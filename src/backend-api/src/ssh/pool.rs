@@ -1004,10 +1004,10 @@ impl DevicePool {
     /// changes (#734). Otherwise an authenticated connection would serve the next tunnel against another machine
     /// (reading and writing key files, opening terminals).
     ///
-    /// 不只是退休：借著的人也不等，連線馬上斷（借用者手上的 channel 跟著結束）。gateway 開著時，換手本來就會斷掉裝置的轉發；
-    /// 直連（gateway 關著）時沒有轉發可斷，只能在這裡斷（#764）。/ Not just retired: holders are not waited for, the
-    /// connection goes now (the channels they hold end with it). With the gateway on, the change of hands cuts the
-    /// device's forward anyway; with direct TCP (gateway off) there is no forward to cut, so it happens here (#764).
+    /// 不只是退休：借著的人也不等，連線馬上斷（借用者手上的 channel 跟著結束）。裝置自己取消過的轉發，gateway 那邊已經沒有
+    /// 東西可以斷，經它開出去的這條連線還活著，只能在這裡斷。/ Not just retired: holders are not waited for, the
+    /// connection goes now (the channels they hold end with it). A forward the device has cancelled leaves the gateway
+    /// nothing to cut, yet the connection made through it lives on; it is ended here.
     pub fn port_changed_hands(&self, reverse_port: i64) {
         for slot in self.slots.iter().filter(|s| s.key().0.port == reverse_port) {
             let conns = slot.conns.locked();

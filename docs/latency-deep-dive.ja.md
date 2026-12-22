@@ -150,7 +150,7 @@ forward は残っているのに、バナーがいつまでも返ってこない
 <summary>コード上の名前（コントリビューター向け）</summary>
 
 - プローブは `Gateway::probe_latency` です。タイムアウトは `PROBE_TIMEOUT` の4秒、間隔は `GATEWAY_PROBE_INTERVAL_SECS`（デフォルト15）から取ります。結果は `StatusState::record_probes` に入り、ポートごとの RTT と連続失敗回数が記録されます。
-- 測れなかったポートは、レイテンシの表に載りません（0 になるのではありません）。gateway が動いていないときは `StatusState::latency()` が `None` を返し、そのラウンドは配信されません。
+- 測れなかったポートは、レイテンシの表に載りません（0 になるのではありません）。
 - 配信ループは、バックエンドのポート監視です（5秒ごとに1ラウンド）。定数は `FLAP_THRESHOLD` 2（オンライン / オフラインのデバウンス）、5 ms の変化しきい値、6ラウンドの keep-alive、`DEGRADED_AFTER` 2 です。
 - メッセージは、`/ws/notifications/` 上の `UPDATE-TUNNEL-LATENCY {latency: {"<port>": rtt_ms}}`、`/ws/tunnel_connection/{id}/` 上の `latency_update {tunnel_id, reverse_port, rtt_ms}`、ヘルスの変化を伝える `UPDATE-TUNNEL-HEALTH {tunnel_id, name, port, health}` です。
 - ヘルスは `online` / `degraded` / `offline` / `never` の4つで、Cloudflare Tunnel を参考にしています。gateway は `degraded` / `recovered` イベントを書き込みます。一覧の各項目は `health` を持ち、フロントエンドがそれをリアルタイムのポート状態と合わせます。

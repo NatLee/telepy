@@ -79,10 +79,8 @@ async fn reverse_tunnel_through_real_openssh_client() {
     // gateway-enabled app
     let mut app = common::spawn().await;
     let mut config = app.state.config.clone();
-    config.gateway_enabled = true;
     config.gateway_host_keys_dir = Some(dir.path().to_path_buf());
     config.gateway_login_grace = Duration::from_secs(30);
-    config.ssh_target_host = "127.0.0.1".to_string();
     config.ssh_logs_path = dir.path().join("ssh-gateway.log");
     app.state = telepy_server::state::AppState::new(config, app.state.db.clone()).unwrap();
     app.router = telepy_server::app::build(app.state.clone());
@@ -108,7 +106,6 @@ async fn reverse_tunnel_through_real_openssh_client() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let gw_port = listener.local_addr().unwrap().port();
     let _accept = gateway::start(gw.clone(), listener).unwrap();
-    assert!(app.state.status.listen_ports().is_some(), "gateway publishes an (empty) live port set immediately");
     // Logs 頁從第一天就有東西：還沒有任何裝置連線時，/api/log/ssh 也要 200 並含 listening 事件。
     // listening 是 accept loop 的 task 寫的：等它寫進 log 檔。/ The accept loop's task writes it: wait for the log file.
     let log_path = dir.path().join("ssh-gateway.log");
@@ -139,7 +136,7 @@ async fn reverse_tunnel_through_real_openssh_client() {
     let mut exited = None;
     wait::until("the forward to be registered", LIMIT, || {
         exited = ssh.try_wait().ok().flatten();
-        exited.is_some() || app.state.status.listen_ports().is_some_and(|p| p.contains(&(reverse_port as u16)))
+        exited.is_some() || app.state.status.listen_ports().contains(&(reverse_port as u16))
     })
     .await;
     if let Some(status) = exited {
@@ -168,7 +165,7 @@ async fn reverse_tunnel_through_real_openssh_client() {
     // 2) latency probe reads the banner through a fresh forwarded channel
     let lat = gw.probe_latency().await;
     assert!(lat.contains_key(&(reverse_port as u16)), "{lat:?}");
-    assert!(app.state.status.latency().unwrap().get(&(reverse_port as u16)).unwrap() < &4000.0);
+    assert!(app.state.status.latency().get(&(reverse_port as u16)).unwrap() < &4000.0);
 
     // 3) monitor cycle sees the port online (two cycles for the debounce)
     let mut runner = telepy_server::monitor::runner::Runner::default();
@@ -207,7 +204,7 @@ async fn reverse_tunnel_through_real_openssh_client() {
 
     // 6) killing the client releases the forward and the port goes offline
     ssh.kill().await.unwrap();
-    wait::until("the forward to be released when the client disconnects", LIMIT, || app.state.status.listen_ports().is_some_and(|p| !p.contains(&(reverse_port as u16)))).await;
+    wait::until("the forward to be released when the client disconnects", LIMIT, || !app.state.status.listen_ports().contains(&(reverse_port as u16))).await;
     assert!(!gw.has_forward(reverse_port as u16));
     assert!(wait::within("open_stream to an offline device", LIMIT, gw.open_stream(telepy_server::ports::Device::of(&tunnel))).await.is_err(), "no channel to an offline device");
 

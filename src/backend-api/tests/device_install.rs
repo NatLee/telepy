@@ -52,7 +52,7 @@ async fn start_old_loop(lab: &Lab, dev: &Device, home: &Path) -> (PathBuf, Child
 
 async fn wait_online(lab: &Lab, dev: &Device, up: bool) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    while lab.app.state.status.listen_ports().map(|p| p.contains(&dev.reverse_port)).unwrap_or(false) != up {
+    while lab.app.state.status.listen_ports().contains(&dev.reverse_port) != up {
         assert!(tokio::time::Instant::now() < deadline, "device never went {}", if up { "online" } else { "offline" });
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -132,7 +132,7 @@ async fn survey_rename_and_delete_follow_the_install_id() {
         tokio::spawn(async move {
             let mut dropped = false;
             for _ in 0..600 {
-                if !state.status.listen_ports().map(|p| p.contains(&port)).unwrap_or(false) {
+                if !state.status.listen_ports().contains(&port) {
                     dropped = true;
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
@@ -240,7 +240,7 @@ async fn a_rename_that_cannot_connect_is_undone() {
     assert!(old_runner.exists() && alive(&old_runner.to_string_lossy()), "the old service was never touched");
     let cron = std::fs::read_to_string(home.join("crontab.txt")).unwrap();
     assert!(cron.contains("telepy-natlee-loop.sh") && !cron.contains(&install), "{cron}");
-    assert!(lab.app.state.status.listen_ports().map(|p| p.contains(&dev.reverse_port)).unwrap_or(false), "still online");
+    assert!(lab.app.state.status.listen_ports().contains(&dev.reverse_port), "still online");
     assert_eq!(lab.app.state.gateway.standby_conn(u16::try_from(dev.reverse_port).unwrap()), None);
 }
 
@@ -970,7 +970,7 @@ async fn a_deleted_tunnels_leftover_is_an_extra_copy_removed_without_a_drop() {
         let port = dev.reverse_port;
         tokio::spawn(async move {
             for _ in 0..800 {
-                if !state.status.listen_ports().map(|p| p.contains(&port)).unwrap_or(false) {
+                if !state.status.listen_ports().contains(&port) {
                     return true;
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;

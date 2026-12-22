@@ -61,7 +61,7 @@ async fn connection_history_and_uptime() {
     // 連上：一列、還開著；IP 只給 owner。/ Connected: one open row; the IP only for the owner.
     let status = lab.app.state.status.clone();
     let mut ssh = tunnel_ssh(&lab, &dev.key, port, sshd.port);
-    wait::until_async("forward", LIMIT, async || status.listen_ports().is_some_and(|p| p.contains(&port))).await;
+    wait::until_async("forward", LIMIT, async || status.listen_ports().contains(&port)).await;
     let mut h = Value::Null;
     wait::until_async("session recorded", LIMIT, async || {
         h = history(&lab, &alice.token, t.id).await;

@@ -88,10 +88,8 @@ pub async fn open_for(state: &AppState, user: &User, t: &Tunnel, h: &LanHost, bo
         return Err(coded(StatusCode::FORBIDDEN, "no_account", "You have no account you may use on this device."));
     }
     let account = permissions::choose_username(&allowed, t.default_username_id, json_str(body, "account").as_deref(), &t.host_friendly_name).map_err(|e| coded(StatusCode::BAD_REQUEST, "username", e))?;
-    if let Some(listen) = state.status.listen_ports() {
-        if !u16::try_from(t.reverse_port).map(|p| listen.contains(&p)).unwrap_or(false) {
-            return Err(coded(StatusCode::BAD_REQUEST, "device_offline", format!("The device '{}' is offline.", t.host_friendly_name)));
-        }
+    if !state.status.online(t.reverse_port) {
+        return Err(coded(StatusCode::BAD_REQUEST, "device_offline", format!("The device '{}' is offline.", t.host_friendly_name)));
     }
     let login = json_str(body, "login").map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).or_else(|| h.username.clone());
     let Some(login) = login else {

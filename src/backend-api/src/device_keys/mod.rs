@@ -499,7 +499,7 @@ async fn own_wanted(state: &AppState, tunnel_id: i64) -> anyhow::Result<WantedKe
 }
 
 pub fn online(state: &AppState, reverse_port: i64) -> bool {
-    u16::try_from(reverse_port).ok().is_some_and(|p| state.status.listen_ports().is_some_and(|ports| ports.contains(&p)))
+    state.status.online(reverse_port)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

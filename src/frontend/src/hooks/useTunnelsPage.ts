@@ -35,8 +35,7 @@ export function useTunnelsPage() {
             if (!silent) setLoading(true);
             // 單一「一次到位」端點：一個請求就拿到 tunnels + ports + latency（取代先前 keys/ports/latency
             // 三個平行請求 = 三次往返、三次重複的 JWT 使用者查詢）。latency 由後端一併帶回，後續仍由
-            // WebSocket UPDATE-TUNNEL-LATENCY 持續更新；ports/latency 在後端取樣失敗時各自回 {}（容錯與
-            // 舊端點一致）。/ Single dashboard endpoint replaces the old 3-request fan-out.
+            // WebSocket UPDATE-TUNNEL-LATENCY 持續更新。/ Single dashboard endpoint replaces the old 3-request fan-out.
             const res = await apiFetch("/api/reverse/server/dashboard");
 
             if (res.ok) {

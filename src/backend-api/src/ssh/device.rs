@@ -1,7 +1,8 @@
 //! 以 russh 原生連到裝置（取代 spawn `ssh`/`scp`）。
 //! 傳輸在行程內：向內建 gateway 要一條裝置隧道上的 forwarded-tcpip 通道（`Gateway::open_stream`），直接在上面做
 //! 對裝置 sshd 的 SSH 握手 —— 不經 loopback TCP、不占本機 port。共用連線見 `ssh::pool`。
-//! gateway 沒啟用（沒有 host key 的開發環境、自帶 sshd 的測試）時才退回 TCP `ssh_target_host:port`。
+//! 到裝置只有這一條路：沒有它的轉發（包括 gateway 沒啟用）就是離線。/ This is the only way to a device: without its
+//! forward (the gateway off included) it is offline.
 //! 主機金鑰依隧道釘選（第一次使用時記下，之後不同就拒絕），見 `ssh::host_keys`。
 //! 登入只用這條隧道自己的服務金鑰（`ssh::tunnel_keys`）；成功就記下「這個帳號驗證過」。
 //! The device's host key is pinned per tunnel (trust on first use, refused when it changes), see `ssh::host_keys`.
@@ -23,7 +24,7 @@ use crate::ssh::host_keys;
 use crate::ssh::sftp_watch::{Watch, Watched};
 use crate::state::AppState;
 
-/// 握手時要比對的隧道（沒有對應的隧道列時不檢查，例如測試自帶的 sshd）。/ The tunnel to check the host key against.
+/// 握手時要比對的隧道。/ The tunnel to check the host key against.
 struct PinCheck {
     state: AppState,
     tunnel_id: i64,
@@ -112,11 +113,11 @@ async fn authenticate(state: &AppState, handle: &mut Handle<ClientHandler>, user
 }
 
 /// 到裝置的握手（含主機金鑰鎖定），還沒認證。釘選、登入用的都是 `dev` 這條通道的（不用 port 去查是誰的）。通道已經不擁有
-/// 這個 port（換了號碼、被刪了、port 給了別條）就是 [`Superseded`]；經 gateway 時，轉發本身也要是這條通道的
+/// 這個 port（換了號碼、被刪了、port 給了別條）就是 [`Superseded`]；轉發本身也要是這條通道的
 /// （`Gateway::open_stream`），所以查完 DB 之後才換手的也到不了別人的機器。
 /// The handshake with the device (host-key pinning included), not authenticated. The pin and the login are `dev`'s
 /// tunnel's (nothing looks the port's owner up). A tunnel that no longer owns the port (renumbered, deleted, the port
-/// given to another) is [`Superseded`]; through the gateway the forward itself must be this tunnel's
+/// given to another) is [`Superseded`]; the forward itself must be this tunnel's too
 /// (`Gateway::open_stream`), so a change of hands after the DB check cannot reach another machine either.
 async fn handshake(state: &AppState, dev: Device, standby: bool) -> anyhow::Result<(Handle<ClientHandler>, Unproven)> {
     let port = u16::try_from(dev.port).context("invalid reverse port")?;
@@ -126,15 +127,9 @@ async fn handshake(state: &AppState, dev: Device, standby: bool) -> anyhow::Resu
     let refused = Arc::new(std::sync::Mutex::new(None));
     let unproven = Arc::new(std::sync::Mutex::new(None));
     let tunnel_id = dev.tunnel_id;
-    let handler = || ClientHandler { pin: Some(PinCheck { state: state.clone(), tunnel_id, reverse_port: port, refused: refused.clone(), unproven: unproven.clone() }) };
-    let connected = if state.config.gateway_enabled {
-        let stream = if standby { state.gateway.open_standby_stream(dev).await? } else { state.gateway.open_stream(dev).await? };
-        client::connect_stream(client_config(), stream, handler()).await.context("ssh handshake with the device")
-    } else {
-        let host = state.config.ssh_target_host.as_str();
-        client::connect(client_config(), (host, port), handler()).await.with_context(|| format!("connect to {host}:{port}"))
-    };
-    match connected {
+    let handler = ClientHandler { pin: Some(PinCheck { state: state.clone(), tunnel_id, reverse_port: port, refused: refused.clone(), unproven: unproven.clone() }) };
+    let stream = if standby { state.gateway.open_standby_stream(dev).await? } else { state.gateway.open_stream(dev).await? };
+    match client::connect_stream(client_config(), stream, handler).await.context("ssh handshake with the device") {
         Ok(d) => Ok((d, Unproven { tunnel_id, port, key: unproven.locked().take() })),
         Err(e) => {
             match refused.locked().take() {

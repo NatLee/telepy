@@ -150,7 +150,7 @@ These two sections are for people reading the source or curious about the histor
 <summary>Names in the code, for contributors</summary>
 
 - The probe is `Gateway::probe_latency`, with a 4-second `PROBE_TIMEOUT` and the interval from `GATEWAY_PROBE_INTERVAL_SECS` (default 15). Results go into `StatusState::record_probes`, which keeps the RTT and the consecutive-failure count per port.
-- A port that couldn't be measured is absent from the latency table, not 0. When the gateway isn't running, `StatusState::latency()` returns `None` and that round isn't broadcast.
+- A port that couldn't be measured is absent from the latency table, not 0.
 - The broadcast loop is the backend's port monitor (one round every 5 seconds). Its constants: `FLAP_THRESHOLD` 2 (online / offline debounce), a 5 ms change threshold, a 6-round keep-alive, and `DEGRADED_AFTER` 2.
 - Messages: `UPDATE-TUNNEL-LATENCY {latency: {"<port>": rtt_ms}}` on `/ws/notifications/`; `latency_update {tunnel_id, reverse_port, rtt_ms}` on `/ws/tunnel_connection/{id}/`; `UPDATE-TUNNEL-HEALTH {tunnel_id, name, port, health}` for health changes.
 - Health is `online` / `degraded` / `offline` / `never`, modelled on Cloudflare Tunnel. The gateway writes `degraded` / `recovered` events. List items carry `health`, and the frontend merges it with the live port state.

@@ -266,8 +266,7 @@ pub struct LanTopologyTunnel {
     pub reverse_port: i64,
     /// Other devices of yours with the same public IP (at most 8); only among devices whose address you may see
     pub same_public_ip: Vec<LanPeerDevice>,
-    /// null when the status source is unavailable
-    pub online: Option<bool>,
+    pub online: bool,
     pub rtt_ms: Option<f64>,
     #[schema(example = "owner")]
     pub permission: String,

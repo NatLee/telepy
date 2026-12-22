@@ -45,7 +45,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, route_tunnel_id: Str
 
     // 首屏狀態：已承認的 online/offline + 最新 RTT。/ Initial status from the committed map.
     let committed = state.status.committed_ports();
-    let latency = state.status.latency().unwrap_or_default();
+    let latency = state.status.latency();
     let rtt = u16::try_from(tunnel.reverse_port).ok().and_then(|p| latency.get(&p).copied());
     let initial = json!({
         "type": "connection_status",
