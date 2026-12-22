@@ -456,8 +456,6 @@ function Invoke-TelepyJoin {
         }
         Say 'Windows asks for permission (UAC) next; the join goes on in the elevated window, and the tunnel will start at boot.'
         $sidNow = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-        $retry = 'run it again'
-        if ($TokenFile) { $retry = 'write the token file again (it is removed once read) and run it again' }
         # The token goes over in a file: Windows records the new window's command line, encoded or not.
         $hand = $null
         try {
@@ -471,7 +469,7 @@ function Invoke-TelepyJoin {
             try {
                 $p = Start-Process -FilePath "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -Verb RunAs -Wait -PassThru -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encoded)
             } catch {
-                Die "the permission prompt was declined. Nothing was changed, and the join command is still unused: $retry, or in PowerShell opened with 'Run as administrator'."
+                Die "the permission prompt was declined. Nothing was changed, and the join command is still unused: run it again, or in PowerShell opened with 'Run as administrator'."
             }
         } finally {
             if ($hand) { $hand.Handle.Dispose() }
@@ -884,6 +882,8 @@ try {
     if ($msg -like 'TELEPY-STOP *') { $msg = $msg.Substring(12) } else { $msg = ($_ | Out-String).Trim() }
     Write-Host ''
     Write-Host "error: $msg" -ForegroundColor Red
+    # Whatever the reason above says about running it again: the token file is used up (the join command may not be).
+    if ($TokenFile -and -not $Check -and -not $Relaunched -and -not (Test-Path -LiteralPath $TokenFile)) { Write-Host "The token file $TokenFile was removed once read; write it again before another run." }
 }
 # The elevated window an administrator's join went on in closes at the end: keep it until the result is read.
 if ($Relaunched) { Write-Host ''; Read-Host 'Press Enter to close this window' | Out-Null }
