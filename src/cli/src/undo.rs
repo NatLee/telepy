@@ -28,6 +28,8 @@ struct State<'a> {
     opening: usize,
     next: u64,
     steps: BTreeMap<u64, Step<'a>>,
+    /// 開著的東西怎麼關；上面那些是在它裡面做的，所以最後才關。/ How to close what is open; the steps above were made inside it, so it closes last.
+    closing: BTreeMap<u64, Step<'a>>,
 }
 
 #[derive(Default)]
@@ -52,13 +54,24 @@ fn wait_for_the_end() -> ! {
     }
 }
 
-impl<'a> Undo<'a> {
-    fn list(state: &mut State<'a>, step: Step<'a>) -> Key {
-        let key = state.next;
-        state.next = key.saturating_add(1);
-        state.steps.insert(key, step);
-        Key(key)
+impl State<'_> {
+    fn key(&mut self) -> u64 {
+        let key = self.next;
+        self.next = key.saturating_add(1);
+        key
     }
+}
+
+/// 同時全部做完。/ All of them at once.
+fn all_of(steps: BTreeMap<u64, Step<'_>>) {
+    std::thread::scope(|scope| {
+        for step in steps.into_values() {
+            scope.spawn(step);
+        }
+    });
+}
+
+impl<'a> Undo<'a> {
 
     /// 還沒被叫停才往下。/ Go on only while nobody asked to stop.
     fn going(&self) -> std::sync::MutexGuard<'_, State<'a>> {
@@ -70,9 +83,24 @@ impl<'a> Undo<'a> {
         state
     }
 
+    /// 要做一件收不回來的事之前問一聲：已經被叫停就不做了（`exec` 開好 session 之後才送指令、上傳的下一段）。
+    /// Asked before something that can't be taken back: once stopped it is not done (`exec` sending the command after its session opened, an upload's next part).
+    pub fn go_on(&self) {
+        drop(self.going());
+    }
+
     /// 登記怎麼收。/ List how to undo what is about to be done.
     pub fn add(&self, step: impl FnOnce() + Send + 'a) -> Key {
-        Self::list(&mut self.going(), Box::new(step))
+        self.add_with(step, || ()).0
+    }
+
+    /// 登記並馬上做：兩件是同一件事，不會剛好在中間被叫停而收了還沒做的。
+    /// List it and do it at once: one thing, so a stop can't fall between and undo what is only made afterwards.
+    pub fn add_with<T>(&self, step: impl FnOnce() + Send + 'a, make: impl FnOnce() -> T) -> (Key, T) {
+        let mut state = self.going();
+        let key = state.key();
+        state.steps.insert(key, Box::new(step));
+        (Key(key), make())
     }
 
     /// 做完了，不用收。/ Done: nothing to undo.
@@ -86,6 +114,7 @@ impl<'a> Undo<'a> {
         let mut state = self.going();
         let out = last();
         state.steps.remove(&key.0);
+        state.closing.remove(&key.0);
         out
     }
 
@@ -96,7 +125,7 @@ impl<'a> Undo<'a> {
         Opening { undo: self }
     }
 
-    /// 停下來：等正在打開的有結果，再全部同時收掉。回傳收了幾件。/ Stop: wait for what is being opened, then undo everything at once. Returns how many.
+    /// 停下來：等正在打開的有結果，把做到一半的同時收掉，再關掉開著的。回傳收了幾件。/ Stop: wait for what is being opened, undo what is half done (all at once), then close what is open. Returns how many.
     fn undo(&self, opening_max: Duration) -> usize {
         let since = Instant::now();
         let mut state = self.state.locked();
@@ -108,14 +137,11 @@ impl<'a> Undo<'a> {
             }
             state = self.changed.wait_timeout(state, left).map_or_else(|e| e.into_inner().0, |(s, _)| s);
         }
-        let steps = std::mem::take(&mut state.steps);
+        let (steps, closing) = (std::mem::take(&mut state.steps), std::mem::take(&mut state.closing));
         drop(state);
-        let count = steps.len();
-        std::thread::scope(|scope| {
-            for step in steps.into_values() {
-                scope.spawn(step);
-            }
-        });
+        let count = steps.len().saturating_add(closing.len());
+        all_of(steps);
+        all_of(closing);
         count
     }
 }
@@ -123,7 +149,10 @@ impl<'a> Undo<'a> {
 impl<'a> Opening<'_, 'a> {
     /// 開成了，這樣收。停的時候也登記得進去：[`Undo::undo`] 等的就是它。/ It opened, and this undoes it. Taken even while stopping: that is what [`Undo::undo`] waits for.
     pub fn opened(self, step: impl FnOnce() + Send + 'a) -> Key {
-        Undo::list(&mut self.undo.state.locked(), Box::new(step))
+        let mut state = self.undo.state.locked();
+        let key = state.key();
+        state.closing.insert(key, Box::new(step));
+        Key(key)
     }
 }
 
@@ -187,6 +216,10 @@ mod tests {
     fn stopping_undoes_what_is_listed_and_waits_for_what_is_opening() {
         let (kept, undone) = (AtomicUsize::new(0), AtomicUsize::new(0));
         let undo = Undo::default();
+        // 先開的、裡面的東西收完才關。/ Opened first, closed once what is inside it is undone.
+        undo.opening().opened(|| {
+            assert_eq!(undone.swap(100, Ordering::SeqCst), 1);
+        });
         let finished = undo.add(|| {
             kept.fetch_add(1, Ordering::SeqCst);
         });
@@ -201,12 +234,12 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(50));
                 // 停下來之後才知道開成了：一樣收得到。/ It turns out open only after the stop: undone all the same.
                 late.opened(|| {
-                    undone.fetch_add(10, Ordering::SeqCst);
+                    kept.fetch_add(10, Ordering::SeqCst);
                 });
             });
             undo.undo(Duration::from_secs(20))
         });
-        assert_eq!((count, undone.load(Ordering::SeqCst), kept.load(Ordering::SeqCst)), (2, 11, 0));
+        assert_eq!((count, undone.load(Ordering::SeqCst), kept.load(Ordering::SeqCst)), (3, 100, 10));
     }
 
     #[test]

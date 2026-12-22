@@ -19,7 +19,8 @@ impl Standing {
     const DEVICE: &'static str = "The file on the device was not changed.";
     /// 最後一段已經送出去：來不及知道換上去了沒有。/ The last of it is on its way: too late to know whether it took the file's place.
     const DEVICE_MAYBE: &'static str = "All of it had been sent: the file on the device may already be replaced.";
-
+    /// 一個請求送整個檔案（舊的伺服器）：不知道到哪裡了。/ The whole file in one request (an older server): no telling how far it got.
+    const DEVICE_UNSURE: &'static str = "The file on the device may have been replaced.";
     const DONE: &'static str = "The copy had already finished.";
 
     fn is(&self, now: &'static str) {
@@ -55,23 +56,22 @@ fn land(undo: &Undo<'_>, dest: &Path) -> Result<(Landing, std::fs::File)> {
     let dir = real.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let part = dir.join(format!(".telepy-{:016x}.part", rand::random::<u64>()));
     let gone = part.clone();
-    let half = undo.add(move || {
-        let _ = std::fs::remove_file(gone);
-    });
-    let made = std::fs::OpenOptions::new().write(true).create_new(true).open(&part);
+    let mut new = std::fs::OpenOptions::new();
+    new.write(true).create_new(true);
+    #[cfg(unix)]
+    if old.is_some() {
+        // 權限等一下才照舊的：那之前只有自己打得開，舊的不給別人看的，新的也沒有一刻看得到。/ It gets the old one's permissions in a moment; until then only we can open it, so what was private never shows.
+        std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
+    }
+    let (half, made) = undo.add_with(move || drop(std::fs::remove_file(gone)), || new.open(&part));
     match (made, old) {
-        (Ok(file), Some(old)) if !same_owner(&part, &file, &old) => {
-            // 別人的檔案（同一個群組共用的、`sudo` 時）：換成新檔案就變成自己的了，直接寫進去。/ Someone else's file (shared by a group, or under `sudo`): a new one would become ours, so write into it.
+        (Ok(file), Some(old)) if !same_owner(&part, &file, &old) || file.set_permissions(like(&old)).is_err() => {
+            // 別人的檔案（同一個群組共用的、`sudo` 時）：換成新檔案就變成自己的了，直接寫進去；權限改不成一樣的也是。/ Someone else's file (shared by a group, or under `sudo`): a new one would become ours, so write into it. The same when it can't be given the old permissions.
             drop(file);
             undo.settle(half, || std::fs::remove_file(&part)).map_err(failed)?;
             direct()
         }
-        (Ok(file), old) => {
-            if let Some(old) = old {
-                let _ = file.set_permissions(like(&old));
-            }
-            Ok((Landing::Beside { part, dest: real, half }, file))
-        }
+        (Ok(file), _) => Ok((Landing::Beside { part, dest: real, half }, file)),
         (Err(e), old) => {
             undo.done(half);
             if e.kind() == std::io::ErrorKind::PermissionDenied && old.is_some() { direct() } else { Err(failed(e)) }
@@ -343,7 +343,8 @@ fn copy<'a>(api: &'a Api, undo: &Undo<'a>, standing: &Standing, a: &CpArgs) -> R
                 return Ok(());
             }
             // 舊的伺服器沒有分段上傳：整個檔案一個請求。/ An older server without parts: one request.
-            standing.is(Standing::DEVICE_MAYBE);
+            undo.go_on();
+            standing.is(Standing::DEVICE_UNSURE);
             let part = reqwest::blocking::multipart::Part::file(src).with_context(|| format!("read {}", src.display()))?.file_name(name);
             let form = reqwest::blocking::multipart::Form::new().part("file", part);
             let url = format!("/api/sftp/upload/{id}/{}?destination_path={}", urlencoding::encode(&user), urlencoding::encode(if path.is_empty() { "." } else { &path }));
@@ -410,7 +411,7 @@ fn upload_in_parts<'a>(api: &'a Api, undo: &Undo<'a>, id: i64, user: &str, src: 
     let half = undo.add(move || {
         let _ = api.send(Method::DELETE, &cancel, None, Some(Duration::from_secs(10)));
     });
-    let landed = Parts { api, src, size, base: &base, upload: &upload, target: &target, told }.send(file);
+    let landed = Parts { api, undo, src, size, base: &base, upload: &upload, target: &target, told }.send(file);
     undo.settle(half, || {
         if matches!(landed, Ok(Some(_))) {
             told.standing.is(Standing::DONE);
@@ -420,8 +421,9 @@ fn upload_in_parts<'a>(api: &'a Api, undo: &Undo<'a>, id: i64, user: &str, src: 
 }
 
 /// 一次分段上傳。/ One upload in parts.
-struct Parts<'p> {
+struct Parts<'p, 'a> {
     api: &'p Api,
+    undo: &'p Undo<'a>,
     src: &'p Path,
     size: u64,
     base: &'p str,
@@ -430,10 +432,10 @@ struct Parts<'p> {
     told: &'p Told,
 }
 
-impl Parts<'_> {
+impl Parts<'_, '_> {
     fn send(&self, mut file: std::fs::File) -> Result<Option<String>> {
         use std::io::{Read, Seek, SeekFrom};
-        let Parts { api, src, size, base, upload, target, told } = *self;
+        let Parts { api, undo, src, size, base, upload, target, told } = *self;
         // 不用 blocking 的 client：邊送邊回報時，伺服器沒讀完就先回的答案（409、403…）在那裡會變成「送不出去」而不見。
         // Not the blocking client: with a body that reports as it goes, an answer the server gives before reading it all (409, 403…) is lost there behind "couldn't send".
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
@@ -447,6 +449,11 @@ impl Parts<'_> {
             file.read_exact(&mut buf).with_context(|| format!("read {}", src.display()))?;
             let q = format!("path={}&upload={upload}&offset={offset}&total={size}&overwrite=1{}", urlencoding::encode(target), if attempt > 0 { "&retry=1" } else { "" });
             let bearer = api.bearer_now()?;
+            undo.go_on();
+            if offset >= size {
+                // 空的檔案沒有內容可以回報。/ An empty file has no bytes to report by.
+                told.standing.is(Standing::DEVICE_MAYBE);
+            }
             let sent = rt.block_on(async {
                 let body = Sent { part: buf.into(), offset, total: size, told: told.clone() };
                 let put = http.put(api.url(&format!("{base}?{q}"))).bearer_auth(bearer).timeout(Duration::from_secs(600));

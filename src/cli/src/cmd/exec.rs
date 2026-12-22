@@ -123,6 +123,8 @@ fn run_on<'a>(api: &'a Api, undo: &Undo<'a>, job: &Job, command: &str, timeout: 
     let body = json!({ "command": command, "timeout_s": timeout.min(600) });
     let deadline = std::time::Instant::now().plus(Duration::from_secs(600));
     let result = loop {
+        // session 開到一半被叫停：開好了也不送指令。/ Stopped while the session was opening: it did open, but the command is not sent.
+        undo.go_on();
         match api.json_timeout(Method::POST, &format!("/api/ai/sessions/{sid}/exec"), Some(&body), Some(Duration::from_secs(timeout.min(600).saturating_add(120)))) {
             Ok(v) => break Ok(v),
             Err(e) => {

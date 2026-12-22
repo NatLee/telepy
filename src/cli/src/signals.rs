@@ -14,15 +14,38 @@ pub enum Stop {
     Asked,
 }
 
+/// 照 [`Stop`] 的順序；`None` = 一開始就被設成不理會的。/ In [`Stop`]'s order; `None` = ignored from the start.
 #[cfg(unix)]
-struct Signals(tokio::signal::unix::Signal, tokio::signal::unix::Signal, tokio::signal::unix::Signal);
+struct Signals([Option<tokio::signal::unix::Signal>; 3]);
 #[cfg(windows)]
 struct Signals(tokio::signal::windows::CtrlC, tokio::signal::windows::CtrlClose);
 
 #[cfg(unix)]
 fn listen() -> Option<Signals> {
-    use tokio::signal::unix::{signal, SignalKind};
-    Some(Signals(signal(SignalKind::interrupt()).ok()?, signal(SignalKind::hangup()).ok()?, signal(SignalKind::terminate()).ok()?))
+    let one = |sig: i32| if ignored(sig) { Some(None) } else { tokio::signal::unix::signal(tokio::signal::unix::SignalKind::from_raw(sig)).ok().map(Some) };
+    Some(Signals([one(libc::SIGINT)?, one(libc::SIGHUP)?, one(libc::SIGTERM)?]))
+}
+
+/// 叫起這個程式的人要它不理會這個訊號（`nohup`：關掉終端機照樣跑完；腳本裡放到背景的：Ctrl+C 是給前面那個的）。接管就等於推翻它。
+/// Whoever started this wants the signal ignored (`nohup`: run on when the terminal closes; a script's background job:
+/// Ctrl+C is meant for the one in front). Taking it over would overrule that.
+#[cfg(unix)]
+fn ignored(sig: i32) -> bool {
+    // SAFETY: with no new action given, `sigaction` only fills in the current one; all-zero is a valid value for the C struct.
+    unsafe {
+        let mut now: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(sig, std::ptr::null(), &mut now) == 0 && now.sa_sigaction == libc::SIG_IGN
+    }
+}
+
+#[cfg(unix)]
+async fn heard(signal: &mut Option<tokio::signal::unix::Signal>) {
+    match signal {
+        Some(signal) => {
+            signal.recv().await;
+        }
+        None => std::future::pending().await,
+    }
 }
 #[cfg(windows)]
 fn listen() -> Option<Signals> {
@@ -32,10 +55,13 @@ fn listen() -> Option<Signals> {
 impl Signals {
     async fn next(&mut self) -> Stop {
         #[cfg(unix)]
-        tokio::select! {
-            _ = self.0.recv() => Stop::CtrlC,
-            _ = self.1.recv() => Stop::Closed,
-            _ = self.2.recv() => Stop::Asked,
+        {
+            let [int, hup, term] = &mut self.0;
+            tokio::select! {
+                _ = heard(int) => Stop::CtrlC,
+                _ = heard(hup) => Stop::Closed,
+                _ = heard(term) => Stop::Asked,
+            }
         }
         #[cfg(windows)]
         tokio::select! {
@@ -50,6 +76,7 @@ impl Signals {
 /// Cleaned up; end by the very signal: the shell that ran this sees it was stopped (so `for …; do telepy exec …; done` stops
 /// too). In a shell the exit code is 130 (Ctrl+C), 129 or 143, as if the signal had never been taken over.
 pub fn leave(stop: Stop) -> ! {
+    crate::api::let_renewal_finish();
     #[cfg(unix)]
     {
         let sig = match stop {

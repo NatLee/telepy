@@ -51,15 +51,20 @@ pub struct Cancelled(std::sync::Mutex<std::collections::HashMap<(i64, String), s
 impl Cancelled {
     /// 一段最多寫多久（CLI 一段的時限是 10 分鐘）。/ As long as a part can take (the CLI gives one ten minutes).
     const KEPT: Duration = Duration::from_secs(900);
-    /// 一個人不停取消亂編的 id 也不會佔掉記憶體。/ Someone cancelling made-up ids forever doesn't eat the memory.
-    const MOST: usize = 10_000;
+    /// 一個人最多這麼多，滿了就丟掉他自己最舊的：不停取消亂編的 id 不會佔掉記憶體，也擠不掉別人的。
+    /// This many per person, then their own oldest goes: cancelling made-up ids forever neither eats the memory nor pushes out anyone else's.
+    const MOST: usize = 1_000;
 
     pub fn mark(&self, user_id: i64, upload: &str) {
         let mut all = self.0.locked();
         all.retain(|_, at| at.elapsed() < Self::KEPT);
-        if all.len() < Self::MOST {
-            all.insert((user_id, upload.to_string()), std::time::Instant::now());
+        let theirs = || all.iter().filter(|((who, _), _)| *who == user_id);
+        if theirs().count() >= Self::MOST {
+            if let Some(oldest) = theirs().min_by_key(|(_, at)| **at).map(|(key, _)| key.clone()) {
+                all.remove(&oldest);
+            }
         }
+        all.insert((user_id, upload.to_string()), std::time::Instant::now());
     }
 
     pub fn has(&self, user_id: i64, upload: &str) -> bool {
@@ -200,6 +205,17 @@ pub async fn remove_part_file(state: &AppState, dev: crate::ports::Device, row: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelling_without_end_pushes_out_only_ones_own_oldest() {
+        let all = Cancelled::default();
+        all.mark(1, "someone else's");
+        for n in 0..=Cancelled::MOST {
+            all.mark(2, &n.to_string());
+        }
+        assert!(all.has(1, "someone else's") && all.has(2, &Cancelled::MOST.to_string()));
+        assert!(!all.has(2, "0") && all.has(2, "1") && !all.has(1, "1"));
+    }
 
     #[test]
     fn resuming_needs_an_idle_upload_and_a_sane_part_file() {

@@ -39,8 +39,8 @@ fn body_of(stream: &mut TcpStream, mut seen: Vec<u8>) -> String {
     String::from_utf8_lossy(&seen).into_owned()
 }
 
-/// 假伺服器：下載先給 `sent` 再依路徑卡住（`slow`）、斷掉（`cut`）或給完；`exec` 與上傳的每一段卡住；開 session 花 `opening`，最多 `room` 個。
-/// The fake server: a download sends some bytes, then hangs (`slow`), breaks off (`cut`) or finishes; `exec` and upload parts hang; opening a session takes `opening`, and there is room for `room`.
+/// 假伺服器：下載先給一半，再依路徑卡住（`slow`）、斷掉（`cut`）、過一下（`later`）或馬上給完；`exec` 與上傳的每一段卡住；開 session 花 `opening`，最多 `room` 個。
+/// The fake server: a download sends half, then hangs (`slow`), breaks off (`cut`) or finishes, after a moment (`later`) or at once; `exec` and upload parts hang; opening a session takes `opening`, and there is room for `room`.
 fn fake(opening: Duration, room: usize) -> Fake {
     fake_closing(opening, room, Duration::ZERO)
 }
@@ -84,6 +84,7 @@ fn fake_closing(opening: Duration, room: usize, closing: Duration) -> Fake {
                     if path.contains("slow") {
                         std::thread::sleep(HANG);
                     } else if !path.contains("cut") {
+                        std::thread::sleep(Duration::from_millis(if path.contains("later") { 800 } else { 0 }));
                         let _ = write!(stream, "new!");
                     }
                 } else if path.starts_with("/api/sftp/stat") {
@@ -150,6 +151,35 @@ fn parts(dir: &Path) -> Vec<String> {
     std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".part")).collect()
 }
 
+/// 等下載寫到一半。/ Wait until a download is halfway.
+fn halfway(dir: &Path) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !parts(dir).iter().any(|p| std::fs::metadata(dir.join(p)).is_ok_and(|m| m.len() == 4)) {
+        assert!(Instant::now() < end, "nothing was written");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// `nohup telepy cp …`：一開始就不理會的訊號照舊不理會，關掉終端機也傳得完。
+/// `nohup telepy cp …`: a signal ignored from the start stays ignored, so the copy outlives its terminal.
+#[test]
+fn a_signal_ignored_from_the_start_stays_ignored() {
+    use std::os::unix::process::CommandExt;
+    let server = fake(Duration::ZERO, 9);
+    let home = tempfile::tempdir().unwrap();
+    let mut cp = server.command(&["cp", "box:/later", "file"], home.path());
+    unsafe {
+        cp.pre_exec(|| {
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+            Ok(())
+        });
+    }
+    let child = cp.spawn().unwrap();
+    halfway(home.path());
+    let (out, err) = stop(child, libc::SIGHUP);
+    assert_eq!((out.status.code(), std::fs::read_to_string(home.path().join("file")).ok().as_deref()), (Some(0), Some("new!new!")), "{err}");
+}
+
 #[test]
 fn a_download_that_does_not_finish_leaves_the_old_file() {
     let server = fake(Duration::ZERO, 9);
@@ -161,12 +191,7 @@ fn a_download_that_does_not_finish_leaves_the_old_file() {
         }
         let child = server.command(&["cp", &format!("box:/{path}"), "file"], home.path()).spawn().unwrap();
         let (code, err) = if path == "slow" {
-            let end = Instant::now() + Duration::from_secs(20);
-            // 寫到一半了才停。/ Stopped once it is halfway.
-            while !parts(home.path()).iter().any(|p| std::fs::metadata(home.path().join(p)).is_ok_and(|m| m.len() == 4)) {
-                assert!(Instant::now() < end, "nothing was written");
-                std::thread::sleep(Duration::from_millis(10));
-            }
+            halfway(home.path());
             let (out, err) = stop(child, libc::SIGINT);
             assert!(err.contains("Stopped. Nothing here was changed."), "{err}");
             (out.status.signal().map(|s| 128 + s), err)
@@ -219,7 +244,7 @@ fn a_finished_download_takes_the_old_files_place() {
 #[test]
 fn a_stopped_upload_is_taken_off_the_device() {
     // 只有一段的檔案整個都送出去了：不能說裝置上的沒變。/ A file of one part is sent whole: it can't say the device's was not changed.
-    for (size, says) in [(20_000_000, "The file on the device was not changed."), (1000, "may already be replaced")] {
+    for (size, says) in [(20_000_000, "The file on the device was not changed."), (1000, "may already be replaced"), (0, "may already be replaced")] {
         let server = fake(Duration::ZERO, 9);
         let home = tempfile::tempdir().unwrap();
         std::fs::write(home.path().join("up"), vec![7u8; size]).unwrap();
@@ -255,6 +280,8 @@ fn a_stopped_exec_closes_its_sessions() {
         let (out, err) = stop(child, sig);
         assert!(out.status.signal() == Some(sig) && err.contains("may still finish on its device") && !err.contains("error:"), "{case}: {err}");
         assert_eq!(server.asked("DELETE /api/ai/sessions/ais_"), room.min(2), "{case}: {:?}", server.asked.lock().unwrap());
+        // 停的時候 session 還在開：開好了也不能再把指令送出去。/ Stopped while the sessions were opening: once open, the command must not be sent.
+        assert!(opening.is_zero() || server.asked(running) == 0, "{case}: {:?}", server.asked.lock().unwrap());
     }
 }
 
