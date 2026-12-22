@@ -15,6 +15,7 @@
 //! In-process SSH gateway terminating the devices' reverse tunnels (pubkey + tcpip-forward only).
 
 pub mod greeting;
+mod line;
 pub mod logfile;
 pub mod peers;
 pub mod preauth;
@@ -22,7 +23,6 @@ pub mod proxy_protocol;
 mod records;
 
 use crate::util::Locked;
-use crate::util::TimeMath;
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::Path;
@@ -43,6 +43,7 @@ use crate::config::Config;
 use crate::db::{self, tunnels::key_pattern, Db};
 use crate::monitor::{Endpoint, StatusState};
 use crate::ports::{Device, Superseded};
+pub use line::Carrier;
 use crate::hub::Hub;
 use crate::presence::{self, Presence, PresenceGuard};
 
@@ -79,25 +80,6 @@ impl Identity {
     }
 }
 
-/// `register_forward` 的結果。/ What `register_forward` did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Registered {
-    Primary,
-    Standby,
-}
-
-/// 拆舊服務前問 gateway 的最後一句：現在帶著通道的是誰。/ What the gateway answers right before the older service
-/// is removed: who carries the tunnel now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Handover {
-    /// 新裝的服務；退路從這一刻起放掉了。/ The new service; the way back is given up from this moment.
-    Confirmed,
-    /// 退回舊連線了（新的斷了）。/ Back on the older connection (the new one dropped).
-    Reverted,
-    /// 沒有連線，或是別的連線。/ No connection, or some other one.
-    Neither,
-}
-
 pub struct Forward {
     /// 隧道自己的號碼（內部 key）。/ The tunnel's own number (the internal key).
     pub port: u16,
@@ -109,6 +91,8 @@ pub struct Forward {
     /// forwarded-tcpip channels against it.
     pub client_port: u32,
     pub conn_id: u64,
+    /// 登入名稱帶的安裝代號（用通道金鑰登入的才算）。/ The install id its login name carried (only for a login with the tunnel's key).
+    pub install: Option<String>,
     pub handle: Handle,
     /// 這個轉發是為哪個目的地登記的；通道換了號碼或金鑰，[`Gateway::publish`] 就把它拿走。連線紀錄寫在它名下。/ The
     /// destination it was registered for; once the tunnel has another number or key, [`Gateway::publish`] takes it away.
@@ -116,12 +100,31 @@ pub struct Forward {
     pub dev: Device,
 }
 
-/// 一條連線斷了之後（[`Gateway::on_disconnect`]）：它放掉的主轉發（port、通道）、接手的（port、連線）、它的資訊。
-/// After a connection dropped ([`Gateway::on_disconnect`]): the primary forwards it let go (port, tunnel), the ones taken
-/// over (port, connection), and what was known about it.
+impl line::Member for Arc<Forward> {
+    fn conn(&self) -> u64 {
+        self.conn_id
+    }
+    fn install(&self) -> Option<&str> {
+        self.install.as_deref()
+    }
+}
+
+/// 一個 port：它的名單（`line`），和帶著它的那條這一段的紀錄（`records`）。只經 [`Gateway::change`] 改，紀錄才跟著換。/ A port: its
+/// line (`line`) and the record period of the one that carries it (`records`). Changed only through [`Gateway::change`],
+/// so the records follow.
+#[derive(Default)]
+struct Port {
+    line: line::Line<Arc<Forward>>,
+    /// 帶著的連線與它的這一段。/ The connection that carries the port, and its period.
+    period: Option<(u64, records::Stint)>,
+}
+
+/// 一條連線斷了之後（[`Gateway::on_disconnect`]）：它帶著、沒人接手的 port（和通道），有人接手的 port，它的資訊。/ After a
+/// connection dropped ([`Gateway::on_disconnect`]): the ports it carried that nobody took over (with the tunnel), those
+/// the next in line carries now, and what was known about it.
 struct Disconnected {
     released: Vec<(u16, i64)>,
-    promoted: Vec<(u16, u64)>,
+    passed_on: Vec<u16>,
     info: Option<ConnInfo>,
 }
 
@@ -193,26 +196,55 @@ impl ConnInfo {
     }
 }
 
-/// 一次改名交接是誰的：哪條通道、等哪個新裝的安裝（[`Gateway::arm_handover`] 開的）。交接的每一步都拿它，只動屬於它的
-/// 那幾項（等待中的交接、備援、退路、鎖）：同一個 port 之後換了主人、另一條通道開了自己的交接，晚到的撤銷碰不到它（#764）。
-/// Whose rename handover this is: the tunnel and the install it waits for (opened by [`Gateway::arm_handover`]). Every
-/// step of the handover takes it and touches only what is its own (the open handover, the standby, the way back, the
-/// lock): if the port changed hands and another tunnel opened its own handover there, a late undo cannot touch it
-/// (#764).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HandoverKey {
-    pub dev: Device,
-    pub install: String,
+/// 更換一條通道在裝置上的服務（[`Gateway::replace`]）：開著的時候，新裝的那個服務可以在這個 port 的名單上等（`line`）；丟掉就
+/// 結束。/ A replacement of a tunnel's service on its device ([`Gateway::replace`]): while it is open the service just
+/// installed may wait in the port's line (`line`); dropping it ends it.
+pub struct Replacement {
+    gateway: Arc<Gateway>,
+    port: u16,
+    id: u64,
+    /// 開始時帶著通道的連線（要被換掉的那個）。/ The connection that carried the tunnel when it began (the one to replace).
+    pub old: u64,
 }
 
-impl HandoverKey {
-    fn port(&self) -> Option<u16> {
-        u16::try_from(self.dev.port).ok()
+impl Replacement {
+    /// 新服務連上來等著的那條連線。/ The new service's connection, once it is in line.
+    pub fn candidate(&self) -> Option<u64> {
+        self.gateway.ports_held.locked().get(&self.port)?.line.candidate(self.id)
     }
 
-    /// 這個轉發是這次交接那條通道的。/ Whether this forward is this handover's tunnel's.
-    fn owns(&self, f: &Forward) -> bool {
-        f.dev == self.dev
+    /// 檢查過的那條接手（舊的還在它後面，之後的新通道都走新的）；它不在了 = false。/ The connection that was checked takes over
+    /// (the older one stays behind it; new channels go through the new one); false when it is gone.
+    pub async fn promote(&self, conn: u64) -> bool {
+        let gw = &self.gateway;
+        let (promoted, moved) = gw.change(self.port, |l| l.promote(self.id, conn));
+        if let Some((peer, tunnel)) = moved.then(|| gw.conns.get(&conn).map(|c| (c.peer, c.identity.tunnel_id()))).flatten() {
+            gw.event("handover", Some(peer), Some(self.port), tunnel, format!("Remote forward on port {} moved to the new connection from {} port {} (the device's service was renamed)", self.port, peer.ip(), peer.port())).await;
+        }
+        promoted
+    }
+
+    /// 現在帶著通道的是誰。/ Who carries the tunnel now.
+    pub fn carrier(&self) -> Carrier {
+        self.gateway.ports_held.locked().get(&self.port).map_or(Carrier::Nobody, |p| p.line.carried_by(self.id))
+    }
+
+    /// 要停掉舊服務了：帶著通道的確實是新服務才行（不是 = false，什麼都別停）。之後到更換結束，只有新服務能帶這個 port。/ The older
+    /// service is about to be stopped: only when the new one carries the tunnel (false: stop nothing). From now until the
+    /// replacement ends only the new service may carry the port.
+    pub fn start_removal(&self) -> bool {
+        self.gateway.change(self.port, |l| l.start_removal(self.id)).0
+    }
+}
+
+impl Drop for Replacement {
+    fn drop(&mut self) {
+        let waiting = self.gateway.change(self.port, |l| l.end(self.id)).0;
+        if let (Some(f), Ok(rt)) = (waiting, tokio::runtime::Handle::try_current()) {
+            rt.spawn(async move {
+                let _ = f.handle.disconnect(Disconnect::ByApplication, "the handover was cancelled".into(), String::new()).await;
+            });
+        }
     }
 }
 
@@ -229,16 +261,16 @@ pub struct Gateway {
     step_ups: Arc<crate::step_up::StepUps>,
     /// 功能權限（網頁與 gateway 共用；筆電的 SSH 要有「個人 SSH 金鑰」）。/ Feature permissions, shared with the web side.
     features: Arc<crate::features::Features>,
-    /// 主轉發，一個 port 一條。只經 [`Gateway::enter_primary`] / [`Gateway::leave_primary`] 改（拿著 `transitions`），連線
-    /// 紀錄的每一段才跟著開、關。/ The primary forwards, one per port. Changed only through `enter_primary` /
-    /// `leave_primary` (holding `transitions`), so each period of the connection records opens and closes with them.
-    forwards: DashMap<u16, Arc<Forward>>,
-    /// 每個主轉發現在這一段（`records::Stint`）。/ Each primary forward's current period (`records::Stint`).
-    stints: DashMap<u16, records::Stint>,
+    /// 每個 port 的名單與紀錄。誰帶著哪個 port 的每一次變動都在這把鎖裡做完（[`Gateway::change`]），port 的主人換了也是
+    /// （[`Gateway::publish`]）：檢查與改動之間插不進另一條連線的登記或斷線。短臨界區，從不跨 await。
+    /// Every port's line and records. Whatever changes who carries which port happens under this one lock
+    /// ([`Gateway::change`]), a port changing owners included ([`Gateway::publish`]): no other connection's registration or
+    /// disconnect comes between a check and its change. A short critical section, never held across an await.
+    ports_held: std::sync::Mutex<HashMap<u16, Port>>,
     /// 關機中：之後不再開新的一段（[`Gateway::close_periods`]）。/ Shutting down: no new period opens from now on.
     closing: AtomicBool,
-    /// 連線紀錄的佇列（`records`）：在 `transitions` 裡排、由一個寫入者照順序寫。/ The connection records' queue
-    /// (`records`): queued under `transitions`, written in order by one writer.
+    /// 連線紀錄的佇列（`records`）：在 `ports_held` 的鎖裡排、由一個寫入者照順序寫。/ The connection records' queue
+    /// (`records`): queued under the lock of `ports_held`, written in order by one writer.
     records: tokio::sync::mpsc::UnboundedSender<records::Record>,
     /// 寫入者還沒開始時，佇列的另一端（[`Gateway::start_records`] 拿走）。/ The queue's other end until the writer starts
     /// ([`Gateway::start_records`] takes it).
@@ -247,30 +279,6 @@ pub struct Gateway {
     /// 主人。/ When each reverse port changed hands (`crate::ports`): a forward registered after authentication and a
     /// connection pooled after its handshake check with it that the port did not change hands meanwhile.
     pub ports: Arc<crate::ports::Ports>,
-    /// 改名交接開著的 port（到期時間）：這段時間同一條隧道的第二條連線先當備援，不被拒絕。
-    /// Ports with a handover open (until when): a second connection of the same tunnel waits as a standby meanwhile.
-    handovers: DashMap<u16, (Instant, HandoverKey)>,
-    /// 備援連線的 forward（還沒接手；確認能登入後 `promote`，或舊的斷線時自動接手）。
-    /// Standby forwards: promoted once checked, or automatically when the old connection drops.
-    standby: DashMap<u16, Arc<Forward>>,
-    /// 交接後退下來的那條連線（還活著）：新的在確認前斷了，forward 回到它身上，通道不會沒人帶。
-    /// The connection a handover took the forward from (still alive): if the new one drops before the handover is
-    /// confirmed, the forward goes back to it, so the tunnel is never left with no connection.
-    demoted: DashMap<u16, Arc<Forward>>,
-    /// 交接接手後到整個更換結束：這個 port 只讓登入名稱帶著這個安裝代號的連線登記（裝置上別的東西不能趁新服務重連的
-    /// 空檔插進來）。/ From the takeover until the replacement is over: only a connection whose login name carries this
-    /// install id may register this port (nothing else on the device can slip in while the new service reconnects).
-    locked: DashMap<u16, String>,
-    /// 確認交接時放掉的那條退路（[`Self::confirm_handover`]）：之後發現舊服務其實沒被停掉，就還回去（[`Self::end_handover`]）。
-    /// The way back given up when a handover was confirmed: put back when the older service turns out not to have been
-    /// stopped after all ([`Self::end_handover`]).
-    given_up: DashMap<u16, Arc<Forward>>,
-    /// 誰帶著哪個 port（`forwards` / `standby` / `demoted` / `locked` / `handovers`）的每一次變動都在這把鎖裡做完：檢查與
-    /// 改動之間不能被另一條連線的登記或斷線插進來（那會讓兩條連線都以為自己帶著通道，或留下一個沒人放的鎖）。
-    /// Every change of who carries which port (`forwards` / `standby` / `demoted` / `locked` / `handovers`) happens
-    /// under this lock: nothing may come between a check and the change it leads to (another connection's registration
-    /// or disconnect would leave two connections both believing they carry the tunnel, or a lock nobody releases).
-    transitions: std::sync::Mutex<()>,
     /// 已認證的連線。/ Authenticated connections.
     conns: DashMap<u64, ConnInfo>,
     /// 所有活著的連線（含握手中、未認證的）；連線上限看這個，不然沒認證的連線不受限。
@@ -372,18 +380,11 @@ impl Gateway {
             webhooks,
             step_ups: Arc::new(crate::step_up::StepUps::default()),
             features,
-            forwards: DashMap::new(),
-            stints: DashMap::new(),
+            ports_held: std::sync::Mutex::default(),
             closing: AtomicBool::new(false),
             records,
             records_queue: std::sync::Mutex::new(Some(records_queue)),
             ports: Arc::new(crate::ports::Ports::default()),
-            handovers: DashMap::new(),
-            standby: DashMap::new(),
-            demoted: DashMap::new(),
-            locked: DashMap::new(),
-            given_up: DashMap::new(),
-            transitions: std::sync::Mutex::new(()),
             conns: DashMap::new(),
             live: AtomicUsize::new(0),
             next_id: AtomicU64::new(1),
@@ -498,7 +499,7 @@ impl Gateway {
     }
 
     pub fn active_ports(&self) -> Vec<u16> {
-        let mut v: Vec<u16> = self.forwards.iter().map(|e| *e.key()).collect();
+        let mut v: Vec<u16> = self.carriers().iter().map(|f| f.port).collect();
         v.sort_unstable();
         v
     }
@@ -511,11 +512,20 @@ impl Gateway {
 
     /// 現在通過認證的 SSH 連線數與登記的 forward 數（伺服器狀態頁）。/ Authenticated connections and registered forwards now.
     pub fn counts(&self) -> (usize, usize) {
-        (self.conns.len(), self.forwards.len())
+        (self.conns.len(), self.carriers().len())
     }
 
     pub fn has_forward(&self, port: u16) -> bool {
-        self.forwards.contains_key(&port)
+        self.carrier(port).is_some()
+    }
+
+    /// 帶著這個 port 的轉發。/ The forward that carries this port.
+    fn carrier(&self, port: u16) -> Option<Arc<Forward>> {
+        self.ports_held.locked().get(&port)?.line.carrier().cloned()
+    }
+
+    fn carriers(&self) -> Vec<Arc<Forward>> {
+        self.ports_held.locked().values().filter_map(|p| p.line.carrier().cloned()).collect()
     }
 
     /// 連線數到上限了（listener 與 WebSocket 入口都看這個）。/ The connection limit is reached (both entrances check it).
@@ -523,147 +533,18 @@ impl Gateway {
         self.live.load(Ordering::SeqCst) >= self.config.gateway_max_connections
     }
 
-    /// 改名交接：接下來 `for` 這段時間，這條隧道的第二條連線先當備援（`crate::device_install`）。
-    /// Open a handover: for a while a second connection of this tunnel becomes a standby instead of being refused.
-    /// 只有登入名稱帶著 `install` 這個代號的連線才算（那是這次新裝的服務）：裝置上別的東西（舊的重複安裝）剛好在這時
-    /// 重連，照平常被拒，不會被當成接手的那個。/ Only a connection whose login name carried `install` qualifies (the
-    /// service just installed): anything else on the device reconnecting meanwhile (an older duplicate) is refused as
-    /// usual and never taken for the one taking over.
-    ///
-    /// 在鎖裡確認再開：這個 port 現在的主轉發是這條通道的、上面沒有別人的交接；回傳那條主轉發的連線（交接的「舊連線」）。
-    /// 不是 = None，什麼都沒開（#764）。/ Checked under the lock before opening: the port's primary forward is this
-    /// tunnel's and no other handover is open on it; returns that forward's connection (the handover's "old connection").
-    /// Otherwise None and nothing is opened (#764).
-    pub fn arm_handover(&self, key: &HandoverKey, for_: Duration) -> Option<u64> {
-        let port = key.port()?;
-        let _guard = self.transitions.locked();
-        let old = self.forwards.get(&port).filter(|f| key.owns(f)).map(|f| f.conn_id)?;
-        if self.another_handover(port, key) {
-            return None;
-        }
-        self.handovers.insert(port, (Instant::now().plus(for_), key.clone()));
-        Some(old)
-    }
-
-    /// 結束交接（沒接手的備援也丟掉；它的連線若還在，之後的要求照舊被拒）：退路與鎖也一起放掉 —— 都只放這次交接自己的
-    /// （[`HandoverKey`]）。/ Close the handover and drop an unpromoted standby; the way back and the lock go too — only
-    /// this handover's own ([`HandoverKey`]).
-    pub fn disarm_handover(&self, key: &HandoverKey) {
-        let Some(port) = key.port() else { return };
-        let dropped = {
-            let _guard = self.transitions.locked();
-            if self.another_handover(port, key) {
-                return;
-            }
-            self.handovers.remove_if(&port, |_, h| h.1 == *key);
-            self.demoted.remove_if(&port, |_, f| key.owns(f));
-            self.given_up.remove_if(&port, |_, f| key.owns(f));
-            self.locked.remove_if(&port, |_, install| *install == key.install);
-            self.standby.remove_if(&port, |_, f| self.standby_of(key, f)).map(|(_, s)| s).filter(|s| self.conns.contains_key(&s.conn_id))
-        };
-        self.hang_up(dropped);
-    }
-
-    /// 這個 port 上開著的（等待中，或接手後鎖著的）是另一次交接：那就什麼都不是我們的。呼叫的人拿著 `transitions`。
-    /// The handover open on this port (waiting, or locked after its takeover) is another one: then nothing here is ours.
-    /// The caller holds `transitions`.
-    fn another_handover(&self, port: u16, key: &HandoverKey) -> bool {
-        self.handovers.get(&port).is_some_and(|h| h.1 != *key && h.0 > Instant::now()) || self.locked.get(&port).is_some_and(|install| *install != key.install)
-    }
-
-    /// 這個備援是這次交接的新服務：這條通道、登入帶著這次的安裝代號。/ Whether this standby is this handover's new
-    /// service: this tunnel, its login carrying this install id.
-    fn standby_of(&self, key: &HandoverKey, f: &Forward) -> bool {
-        key.owns(f) && self.conns.get(&f.conn_id).is_some_and(|c| c.install.as_deref() == Some(key.install.as_str()))
-    }
-
-    /// 更換結束。舊服務確實停了 = 跟 [`Self::disarm_handover`] 一樣全部放掉。沒停（清理沒成）= 鎖放掉，但退路留著
-    /// （確認時放掉的也還回去）：舊服務的連線還在，新連線哪天斷了，通道還有人帶。它自己斷線時退路自然消失。只動這次交接
-    /// 自己的。/ The end of a replacement. The older service really stopped = everything is released, as in
-    /// [`Self::disarm_handover`]. It did not (the cleanup failed) = the lock goes but the way back stays, and the one
-    /// given up at the confirmation is put back: the older service is still connected, so if the new connection drops
-    /// some day the tunnel still has a carrier. The way back ends by itself when that connection drops. Only this
-    /// handover's own are touched.
-    pub fn end_handover(&self, key: &HandoverKey, old_stopped: bool) {
-        if old_stopped {
-            return self.disarm_handover(key);
-        }
-        let Some(port) = key.port() else { return };
-        let dropped = {
-            let _guard = self.transitions.locked();
-            if self.another_handover(port, key) {
-                return;
-            }
-            self.handovers.remove_if(&port, |_, h| h.1 == *key);
-            self.locked.remove_if(&port, |_, install| *install == key.install);
-            if let Some((_, previous)) = self.given_up.remove_if(&port, |_, f| key.owns(f)) {
-                let carried_by_other = self.forwards.get(&port).is_some_and(|f| key.owns(&f) && f.conn_id != previous.conn_id);
-                if carried_by_other && self.conns.contains_key(&previous.conn_id) && !self.demoted.contains_key(&port) {
-                    self.demoted.insert(port, previous);
-                }
-            }
-            self.standby.remove_if(&port, |_, f| self.standby_of(key, f)).map(|(_, s)| s).filter(|s| self.conns.contains_key(&s.conn_id))
-        };
-        self.hang_up(dropped);
-    }
-
-    /// 沒接手就被丟掉的備援：把它的連線掛斷。它的 client 收到過「forward 成功」，留著的話會一直以為自己帶著通道而不重連。
-    /// A standby dropped without taking over: its connection is closed. Its client was told the forward succeeded, and
-    /// left connected it would go on believing it carries the tunnel and never reconnect.
-    fn hang_up(&self, standby: Option<Arc<Forward>>) {
-        let Some(s) = standby else { return };
-        if let Ok(rt) = tokio::runtime::Handle::try_current() {
-            rt.spawn(async move {
-                let _ = s.handle.disconnect(Disconnect::ByApplication, "the handover was cancelled".into(), String::new()).await;
-            });
-        }
-    }
-
-    /// 拆舊服務的前一刻：現在帶著這個 port 的是不是 `install` 那個新服務？是 = 從這一刻起不留退路（forward 不能再回到
-    /// 就要被拆掉的舊服務身上），鎖留到 [`Self::disarm_handover`]。檢查與放掉退路在同一把鎖裡，中間插不進斷線。
-    /// The moment before the older service is removed: is the connection carrying this port the new service `install`?
-    /// Yes = no way back from now on (the forward must not return to a service that is about to be removed); the lock
-    /// stays until [`Self::disarm_handover`]. The check and the giving up happen under one lock: no disconnect can
-    /// come between them.
-    pub fn confirm_handover(&self, key: &HandoverKey, old_conn: u64) -> Handover {
-        let Some(port) = key.port() else { return Handover::Neither };
-        let _guard = self.transitions.locked();
-        if self.another_handover(port, key) {
-            return Handover::Neither;
-        }
-        match self.carrier(port, key, old_conn) {
-            Handover::Confirmed => {
-                if let Some((_, previous)) = self.demoted.remove_if(&port, |_, f| key.owns(f)) {
-                    self.given_up.insert(port, previous);
-                }
-                Handover::Confirmed
-            }
-            other => other,
-        }
-    }
-
-    /// 帶著 `port` 的是這次交接的新服務、舊連線，還是都不是（換了主人的 port 上別條通道的連線也算都不是）。呼叫的人拿著
-    /// `transitions`。/ Whether `port` is carried by this handover's new service, the old connection, or neither (another
-    /// tunnel's connection on a port that changed hands is neither). The caller holds `transitions`.
-    fn carrier(&self, port: u16, key: &HandoverKey, old_conn: u64) -> Handover {
-        match self.forwards.get(&port).filter(|f| key.owns(f)).map(|f| f.conn_id) {
-            Some(c) if self.conns.get(&c).is_some_and(|i| i.install.as_deref() == Some(key.install.as_str())) => Handover::Confirmed,
-            Some(c) if c == old_conn => Handover::Reverted,
-            _ => Handover::Neither,
-        }
-    }
-
-    /// 現在帶著這個 port 的是誰（只看，不改；[`Self::confirm_handover`] 才放掉退路）。
-    /// Who carries this port now (a look only; [`Self::confirm_handover`] is what gives up the way back).
-    pub fn handover_state(&self, key: &HandoverKey, old_conn: u64) -> Handover {
-        let Some(port) = key.port() else { return Handover::Neither };
-        let _guard = self.transitions.locked();
-        self.carrier(port, key, old_conn)
-    }
-
-    /// 交接開著時，它等的安裝代號。/ The install id an open handover waits for.
-    fn handover_expects(&self, port: u16) -> Option<String> {
-        self.handovers.get(&port).filter(|h| h.0 > Instant::now()).map(|h| h.1.install.clone())
+    /// 開始更換這條通道在裝置上的服務，等 `install` 那個新裝的連上來（[`Replacement`]）。這條通道現在沒帶著它的 port、或上面已經
+    /// 有一個更換 = None，什麼都沒開。/ Start replacing this tunnel's service on its device, waiting for the service just
+    /// installed, `install` ([`Replacement`]). None, and nothing begun, when the tunnel does not carry its port now or a
+    /// replacement is under way there.
+    pub fn replace(self: &Arc<Self>, dev: Device, install: &str) -> Option<Replacement> {
+        let port = u16::try_from(dev.port).ok()?;
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let begun = self.change(port, |l| {
+            let old = l.carrier().filter(|f| f.dev == dev)?.conn_id;
+            l.begin(id, install).then_some(old)
+        });
+        begun.0.map(|old| Replacement { gateway: self.clone(), port, id, old })
     }
 
     /// 這條連線登入時帶的安裝代號。/ The install id this connection's login name carried.
@@ -686,18 +567,13 @@ impl Gateway {
 
     /// 現在持有這個 port 的連線。/ The connection holding this port's forward.
     pub fn forward_conn(&self, port: u16) -> Option<u64> {
-        self.forwards.get(&port).map(|f| f.conn_id)
+        self.carrier(port).map(|f| f.conn_id)
     }
 
     /// 現在持有這個 port 的連線是以哪條隧道的金鑰認出來的（沒有連線、或是個人登入 = None）。/ The tunnel whose key
     /// identified the connection holding this port now (None without one, or for a person's login).
     pub fn forward_tunnel(&self, port: u16) -> Option<i64> {
         self.forward_conn(port).and_then(|c| self.tunnel_of(c))
-    }
-
-    /// 備援連線（還活著的）。/ The live standby connection.
-    pub fn standby_conn(&self, port: u16) -> Option<u64> {
-        self.standby.get(&port).map(|f| f.conn_id).filter(|c| self.conns.contains_key(c))
     }
 
     pub fn conn_alive(&self, conn_id: u64) -> bool {
@@ -709,42 +585,6 @@ impl Gateway {
         self.conns.iter().filter(|c| c.identity.tunnel_id() == Some(tunnel_id)).map(|c| *c.key()).collect()
     }
 
-    /// 在備援連線上開 forwarded-tcpip（接手前先確認它真的到得了裝置的 sshd）。/ A channel through the standby, to check it first.
-    /// 備援也要是 `dev` 這條通道的（見 [`Self::open_stream`]）。/ The standby must be `dev`'s tunnel's too (see [`Self::open_stream`]).
-    pub async fn open_standby_stream(&self, dev: Device) -> anyhow::Result<ChannelStream<Msg>> {
-        let port = u16::try_from(dev.port)?;
-        let fwd = self.standby.get(&port).map(|f| f.clone()).ok_or_else(|| anyhow::anyhow!("no standby connection on port {port}"))?;
-        if fwd.dev != dev {
-            return Err(Superseded::error());
-        }
-        let channel = fwd
-            .handle
-            .channel_open_forwarded_tcpip(fwd.address.clone(), fwd.client_port, "127.0.0.1", 0)
-            .await
-            .map_err(|e| anyhow::anyhow!("open forwarded-tcpip: {e}"))?;
-        Ok(channel.into_stream())
-    }
-
-    /// 備援接手：forward 移到新的連線（舊連線還在，但之後的新通道都走新的）。/ Promote the standby to hold the forward.
-    /// 只接這次交接那條通道的備援（[`HandoverKey`]）。/ Only this handover's tunnel's standby ([`HandoverKey`]).
-    pub async fn promote(&self, key: &HandoverKey) -> bool {
-        let Some(port) = key.port() else { return false };
-        let (s, peer) = {
-            let _guard = self.transitions.locked();
-            if self.another_handover(port, key) {
-                return false;
-            }
-            let Some((_, s)) = self.standby.remove_if(&port, |_, f| self.standby_of(key, f)) else { return false };
-            let Some(peer) = self.conns.get(&s.conn_id).map(|c| c.peer) else { return false };
-            self.take_over(port, s.clone());
-            (s, peer)
-        };
-        let tunnel_id = self.tunnel_of(s.conn_id);
-        self.publish_status();
-        self.event("handover", Some(peer), Some(port), tunnel_id, format!("Remote forward on port {port} moved to the new connection from {} port {} (the device's service was renamed)", peer.ip(), peer.port())).await;
-        true
-    }
-
     /// 連線紀錄的寫入者開始寫（`records`）；只有第一次有作用。/ Start the connection records' writer (`records`); only the
     /// first call does anything.
     pub fn start_records(self: &Arc<Self>) {
@@ -754,26 +594,38 @@ impl Gateway {
         }
     }
 
-    /// `port` 的主轉發換成 `f`（呼叫的人拿著 `transitions`）：原本那一段收掉、這一段開始。回傳原本的主轉發。
-    /// `f` becomes `port`'s primary forward (the caller holds `transitions`): the previous period closes and this one
-    /// opens. Returns the previous primary forward.
-    ///
-    /// 換的那一下是一次 `insert`：不拿 `transitions` 的讀者（`open_stream` 等）不會看到中間沒有轉發的空檔。
-    /// The swap is one `insert`: readers that do not take `transitions` (`open_stream` and others) never see a gap
-    /// with no forward.
-    fn enter_primary(&self, port: u16, f: Arc<Forward>) -> Option<Arc<Forward>> {
-        let at = crate::util::now_db();
-        self.close_stint(port, &at);
-        // 關機中（[`Self::close_periods`] 收過了）不再開新的一段：不然它會在行程結束時開著沒人收。/ Shutting down (after
-        // [`Self::close_periods`]): no new period opens, or it would be left open when the process ends.
-        let connection = if self.closing.load(Ordering::SeqCst) { None } else { self.conns.get(&f.conn_id) };
-        if let Some(c) = connection {
-            let stint = records::Stint { tunnel_id: f.dev.tunnel_id, started: at };
-            let ep = c.endpoint();
-            self.stints.insert(port, stint.clone());
-            let _ = self.records.send(records::Record::Open { port, stint, peer: c.peer, ip: ep.ip, transport: ep.transport, tls: ep.tls });
+    /// 改一個 port 的名單。做完還在鎖裡就讓紀錄跟上：帶著的人換了，原本那一段收掉、新的一段開始。回傳做的結果，和帶著的人
+    /// 有沒有換。/ Change a port's line. Still under the lock the records follow: when another forward carries the port, the
+    /// earlier period closes and a new one opens. Returns what the change returned, and whether the carrier changed.
+    fn change<T>(&self, port: u16, f: impl FnOnce(&mut line::Line<Arc<Forward>>) -> T) -> (T, bool) {
+        let (out, moved) = self.change_in(&mut self.ports_held.locked(), port, f);
+        if moved {
+            self.publish_status();
         }
-        self.forwards.insert(port, f)
+        (out, moved)
+    }
+
+    fn change_in<T>(&self, held: &mut HashMap<u16, Port>, port: u16, f: impl FnOnce(&mut line::Line<Arc<Forward>>) -> T) -> (T, bool) {
+        let p = held.entry(port).or_default();
+        let before = p.line.carrier().map(|f| f.conn_id);
+        let out = f(&mut p.line);
+        let now = p.line.carrier().cloned();
+        if p.period.as_ref().map(|(conn, _)| *conn) != now.as_ref().map(|f| f.conn_id) {
+            let at = crate::util::now_db();
+            self.close_period(port, p, &at);
+            // 關機中（[`Self::close_periods`] 收過了）不再開新的一段：不然它會在行程結束時開著沒人收。/ Shutting down (after
+            // [`Self::close_periods`]): no new period opens, or it would be left open when the process ends.
+            if let Some((f, c)) = now.as_ref().filter(|_| !self.closing.load(Ordering::SeqCst)).and_then(|f| Some((f, self.conns.get(&f.conn_id)?))) {
+                let stint = records::Stint { tunnel_id: f.dev.tunnel_id, started: at };
+                let ep = c.endpoint();
+                p.period = Some((f.conn_id, stint.clone()));
+                let _ = self.records.send(records::Record::Open { port, stint, peer: c.peer, ip: ep.ip, transport: ep.transport, tls: ep.tls });
+            }
+        }
+        if p.line.is_idle() {
+            held.remove(&port);
+        }
+        (out, before != now.map(|f| f.conn_id))
     }
 
     /// `dev` 現在這一段期間是何時開始的（連線紀錄那一列的 `connected_at`）；這條通道現在沒帶著它的 port = None。裝置探測
@@ -782,9 +634,10 @@ impl Gateway {
     /// results land on this period only (`device_info`, #764).
     pub fn period(&self, dev: Device) -> Option<String> {
         let port = u16::try_from(dev.port).ok()?;
-        let _guard = self.transitions.locked();
-        self.forwards.get(&port).filter(|f| f.dev == dev)?;
-        self.stints.get(&port).map(|s| s.started.clone())
+        let held = self.ports_held.locked();
+        let p = held.get(&port)?;
+        p.line.carrier().filter(|f| f.dev == dev)?;
+        p.period.as_ref().map(|(_, s)| s.started.clone())
     }
 
     /// `dev` 現在還在 `period` 這一段嗎：是的話回現在的時間（在鎖裡取：之後才開始的一段，開始時間一定比它晚）。探測要寫
@@ -793,9 +646,10 @@ impl Gateway {
     /// writing its result (`device_info`, #764).
     pub fn still_in(&self, dev: Device, period: &str) -> Option<String> {
         let port = u16::try_from(dev.port).ok()?;
-        let _guard = self.transitions.locked();
-        self.forwards.get(&port).filter(|f| f.dev == dev)?;
-        self.stints.get(&port).filter(|s| s.started == period)?;
+        let held = self.ports_held.locked();
+        let p = held.get(&port)?;
+        p.line.carrier().filter(|f| f.dev == dev)?;
+        p.period.as_ref().filter(|(_, s)| s.started == period)?;
         Some(crate::util::now_db())
     }
 
@@ -814,76 +668,26 @@ impl Gateway {
     /// restart need not guess when they ended (#764). The forwards themselves stay; the process is ending anyway.
     pub async fn close_periods(&self, limit: Duration) -> bool {
         {
-            let _guard = self.transitions.locked();
+            let mut held = self.ports_held.locked();
             self.closing.store(true, Ordering::SeqCst);
             let at = crate::util::now_db();
-            let open: Vec<u16> = self.stints.iter().map(|s| *s.key()).collect();
-            for port in open {
-                self.close_stint(port, &at);
+            for (port, p) in held.iter_mut() {
+                self.close_period(*port, p, &at);
             }
         }
         self.flush_records(limit).await
     }
 
-    /// 這個 port 現在這一段收掉（呼叫的人拿著 `transitions`）。/ Close this port's current period (the caller holds
-    /// `transitions`).
-    fn close_stint(&self, port: u16, at: &str) {
-        if let Some((_, stint)) = self.stints.remove(&port) {
+    /// 這個 port 現在這一段收掉。/ Close this port's current period.
+    fn close_period(&self, port: u16, p: &mut Port, at: &str) {
+        if let Some((_, stint)) = p.period.take() {
             let _ = self.records.send(records::Record::Close { port, stint, at: at.to_string() });
         }
     }
 
-    /// `port` 不再有主轉發（呼叫的人拿著 `transitions`）：這一段收掉。回傳拿掉的那條。/ `port` has no primary forward any
-    /// more (the caller holds `transitions`): its period closes. Returns the forward taken.
-    fn leave_primary(&self, port: u16) -> Option<Arc<Forward>> {
-        let (_, f) = self.forwards.remove(&port)?;
-        self.close_stint(port, &crate::util::now_db());
-        Some(f)
-    }
-
-    /// 新服務的連線接下這個 port（呼叫的人拿著 `transitions`）：原本帶著的那條還活著就留作退路；從這裡起鎖住，只收帶著
-    /// 這次交接那個代號的連線。/ The new service's connection takes the port (the caller holds `transitions`): the
-    /// connection that carried it stays as the way back when it is alive, and from here on the port is locked to
-    /// connections carrying this handover's id.
-    fn take_over(&self, port: u16, new: Arc<Forward>) {
-        let new_conn = new.conn_id;
-        if let Some(previous) = self.enter_primary(port, new) {
-            if previous.conn_id != new_conn && self.conns.contains_key(&previous.conn_id) {
-                self.demoted.insert(port, previous);
-            }
-        }
-        if let Some((_, (_, key))) = self.handovers.remove(&port) {
-            self.locked.insert(port, key.install);
-        }
-    }
-
-    /// 帶著這個 port 的連線放手了（斷線，或它自己取消 forward；呼叫的人拿著 `transitions`、而且已經把它從 `forwards` 拿掉）：
-    /// 有活著的備援就由備援接手；不然退回退路上那條（鎖也放掉）。回傳接手的連線。
-    /// The connection carrying this port let go (it dropped, or cancelled its forward; the caller holds `transitions`
-    /// and has already taken it out of `forwards`): a live standby takes over, else the forward returns to the way
-    /// back (and the lock goes). Returns the connection that has it now.
-    fn pass_on(&self, port: u16) -> Option<u64> {
-        if let Some((_, s)) = self.standby.remove(&port) {
-            if self.conns.contains_key(&s.conn_id) {
-                let conn = s.conn_id;
-                self.take_over(port, s);
-                return Some(conn);
-            }
-        }
-        if let Some((_, previous)) = self.demoted.remove(&port) {
-            if self.conns.contains_key(&previous.conn_id) {
-                let conn = previous.conn_id;
-                self.enter_primary(port, previous);
-                self.locked.remove(&port);
-                return Some(conn);
-            }
-        }
-        None
-    }
-
     /// 帶著 `dev` 的轉發。/ The forward that carries `dev`.
     fn forward_of(&self, dev: Device) -> Option<Arc<Forward>> {
-        self.forwards.get(&u16::try_from(dev.port).ok()?).filter(|f| f.dev == dev).map(|f| f.clone())
+        self.carrier(u16::try_from(dev.port).ok()?).filter(|f| f.dev == dev)
     }
 
     /// 後端自己用：直接在裝置的隧道上開一條 forwarded-tcpip 通道（不經 loopback TCP、不占本機 port）。
@@ -892,12 +696,20 @@ impl Gateway {
     /// 到得了的只有現在的目的地：`dev` 不是現在的那個（或轉發是為別的目的地登記的）就是 `Superseded`，不會接到別人的機器。
     /// Only the current destination is reached: when `dev` is not the current one (or the forward was registered for
     /// another) this is `Superseded`, never a channel to another machine.
-    pub async fn open_stream(&self, dev: Device) -> anyhow::Result<ChannelStream<Msg>> {
+    ///
+    /// `through` = 經名單上的這條連線（更換服務時，接手前先確認新的到得了裝置的 sshd）；None = 現在帶著的那條。/ `through` = by
+    /// this connection in the port's line (a replacement checks that the new one reaches the device's sshd before it takes
+    /// over); None = the one that carries the port.
+    pub async fn open_stream(&self, dev: Device, through: Option<u64>) -> anyhow::Result<ChannelStream<Msg>> {
         if !self.ports.current(dev) {
             return Err(Superseded::error());
         }
         let port = u16::try_from(dev.port)?;
-        let fwd = self.forwards.get(&port).map(|f| f.clone()).ok_or_else(|| anyhow::anyhow!("device offline (no tunnel on port {port})"))?;
+        let fwd = match through {
+            None => self.carrier(port),
+            Some(conn) => self.ports_held.locked().get(&port).and_then(|p| p.line.of(conn).cloned()),
+        };
+        let fwd = fwd.ok_or_else(|| anyhow::anyhow!("device offline (no tunnel on port {port})"))?;
         if fwd.dev != dev {
             return Err(Superseded::error());
         }
@@ -910,34 +722,35 @@ impl Gateway {
     }
 
     /// 一次提交改了這些 port 的主人（`crate::ports::changes`；在寫入連線還沒放手的時候叫，見 `crate::ports`）。一個步驟，拿著
-    /// `transitions`：發布現在的主人，並把這些 port 上為別的目的地登記的一切拿掉（主轉發、備援、交接的退路與鎖定，不管是用
-    /// 通道金鑰還是擁有者的個人金鑰開的）；已經屬於新主人的留著。登記轉發與交接的復原也拿這把鎖，所以不是在這之前登記、被這裡
+    /// `ports_held`：發布現在的主人，並把這些 port 的名單上為別的目的地登記的一切拿掉（帶著的、等著的，不管是用通道金鑰還是
+    /// 擁有者的個人金鑰開的；進行中的更換也是）；已經屬於新主人的留著。登記轉發也拿這把鎖，所以不是在這之前登記、被這裡
     /// 拿掉，就是在這之後、因為目的地不對被擋下。主轉發的那一段連線紀錄在這裡就收（`records`）。
     /// A commit changed these ports' owners (`crate::ports::changes`; called while the writer connection is still held, see
-    /// `crate::ports`). One step under `transitions`: the current owners are published, and everything on these ports
-    /// registered for another destination is taken away (the primary forward, the standby, a handover's way back and
-    /// its lock, whether opened with the tunnel key or the owner's personal key); what already belongs to the new owner
-    /// stays. Registering a forward and restoring a handover take the same lock, so a forward is either registered
+    /// `crate::ports`). One step under `ports_held`: the current owners are published, and everything in these ports' lines
+    /// registered for another destination is taken away (carrying or waiting, whether opened with the tunnel key or the
+    /// owner's personal key; a replacement under way too); what already belongs to the new owner stays. Registering a
+    /// forward takes the same lock, so a forward is either registered
     /// before and taken here, or comes after and is refused for its destination. A primary forward's period of the
     /// connection records closes here (`records`).
     pub fn publish(&self, changes: &[crate::ports::Owned]) -> Withdrawn {
-        let guard = self.transitions.locked();
+        let mut held = self.ports_held.locked();
         self.ports.publish(changes);
         let mut out = Withdrawn::default();
         for &(port, owner) in changes {
             let Ok(port) = u16::try_from(port) else { continue };
-            let stays = |f: &Arc<Forward>| Some(f.dev) == owner;
-            let primary = if self.forwards.get(&port).is_some_and(|f| !stays(&f)) { self.leave_primary(port) } else { None };
-            out.released.extend(primary.iter().map(|f| (port, f.dev.tunnel_id)));
-            let others = [&self.standby, &self.demoted, &self.given_up].into_iter().filter_map(|m| m.remove_if(&port, |_, f| !stays(f)).map(|(_, f)| f));
-            for f in primary.into_iter().chain(others) {
+            let carried = held.get(&port).and_then(|p| p.line.carrier().map(|f| (f.conn_id, f.dev.tunnel_id)));
+            let (gone, _) = self.change_in(&mut held, port, |l| {
+                l.abandon();
+                l.keep(|f| Some(f.dev) == owner)
+            });
+            for f in gone {
+                if carried == Some((f.conn_id, f.dev.tunnel_id)) {
+                    out.released.push((port, f.dev.tunnel_id));
+                }
                 out.handles.entry(f.conn_id).or_insert_with(|| f.handle.clone());
             }
-            if self.handovers.remove_if(&port, |_, (_, key)| Some(key.dev) != owner).is_some() || !self.forwards.contains_key(&port) {
-                self.locked.remove(&port);
-            }
         }
-        drop(guard);
+        drop(held);
         if !out.released.is_empty() {
             self.publish_status();
         }
@@ -962,22 +775,20 @@ impl Gateway {
     /// row), not when the SSH connection authenticated: a connection a handover returns to authenticated long before,
     /// but carries the port only from the return.
     ///
-    /// 拿著 `transitions` 讀：轉發和它這一段一起換，所以一筆端點不會一半是舊的、一半是新的。呼叫的人不能拿著它。
-    /// Read under `transitions`: a forward and its period change together, so an endpoint is never half old, half new.
+    /// 拿著 `ports_held` 讀：轉發和它這一段一起換，所以一筆端點不會一半是舊的、一半是新的。呼叫的人不能拿著它。
+    /// Read under `ports_held`: a forward and its period change together, so an endpoint is never half old, half new.
     /// Callers must not hold it.
     fn publish_status(&self) {
-        let _guard = self.transitions.locked();
-        self.status.set_listen_ports(self.forwards.iter().map(|e| *e.key()).collect());
-        let endpoints = self
-            .forwards
+        let held = self.ports_held.locked();
+        self.status.set_listen_ports(held.iter().filter(|(_, p)| p.line.carrier().is_some()).map(|(port, _)| *port).collect());
+        let endpoints = held
             .iter()
-            .filter_map(|f| {
-                let port = *f.key();
-                let mut ep = self.conns.get(&f.conn_id)?.endpoint();
-                if let Some(stint) = self.stints.get(&port) {
+            .filter_map(|(port, p)| {
+                let mut ep = self.conns.get(&p.line.carrier()?.conn_id)?.endpoint();
+                if let Some((_, stint)) = &p.period {
                     ep.since = stint.started.clone();
                 }
-                Some((port, ep))
+                Some((*port, ep))
             })
             .collect();
         self.status.set_endpoints(endpoints);
@@ -1151,113 +962,60 @@ impl Gateway {
         Ok(greeting::text(greeting::Lang::from_setting(language.as_deref()), &username, &names, tty, self.config.public_base().as_deref(), clip))
     }
 
-    /// 記住 port → 這條連線（不綁本機 port）。交接開著、而且是同一條隧道的第二條連線時，先當備援。
-    /// Remember port → connection; nothing is bound locally. During a handover a second connection of the same tunnel
-    /// becomes the standby instead of being refused.
-    fn register_forward(&self, conn_id: u64, address: &str, port: u16, client_port: u32, handle: Handle, dev: Device) -> anyhow::Result<Registered> {
-        let guard = self.transitions.locked();
+    /// 把這條連線的轉發收進 port 的名單（不綁本機 port）；回傳它是不是帶著這個 port 的那條（不是 = 更換服務時排著等的新服務）。
+    /// Take this connection's forward into the port's line (nothing is bound locally); returns whether it carries the port
+    /// (if not, it is the new service waiting during a replacement).
+    fn register_forward(&self, conn_id: u64, address: &str, port: u16, client_port: u32, handle: Handle, dev: Device) -> anyhow::Result<bool> {
+        let install = self.conns.get(&conn_id).filter(|c| c.identity.tunnel_id().is_some()).and_then(|c| c.install.clone());
+        let fwd = Arc::new(Forward { port, address: address.to_string(), client_port, conn_id, install, handle, dev });
+        let mut held = self.ports_held.locked();
         // 認出身分之後通道換了號碼或金鑰（[`Self::publish`] 也拿這把鎖）：這個轉發是為舊的目的地要的。/ The tunnel got another
         // number or key after the identity was looked up ([`Self::publish`] takes this lock too): this is for the old
         // destination.
         if !self.ports.current(dev) {
             bail!("the port changed hands after this connection logged in");
         }
-        let fwd = || Arc::new(Forward { port, address: address.to_string(), client_port, conn_id, handle: handle.clone(), dev });
-        let owner = self.forwards.get(&port).is_some_and(|f| f.conn_id == conn_id);
-        if let Some(install) = self.locked.get(&port).map(|l| l.clone()) {
-            if !owner && self.install_of(conn_id).as_deref() != Some(install.as_str()) {
-                bail!("port {port} is being handed over to the tunnel's new service");
-            }
-        }
-        // 交接開著、而且這條是新裝的那個。/ A handover is open and this is the service just installed.
-        let expected = self.handover_expects(port);
-        let is_new = expected.is_some() && self.install_of(conn_id) == expected;
-        if let Some(existing) = self.forwards.get(&port).map(|f| f.clone()) {
-            if existing.conn_id == conn_id {
-                return Ok(Registered::Primary);
-            }
-            if self.conns.contains_key(&existing.conn_id) {
-                let same_tunnel = self.tunnel_of(conn_id).is_some() && self.tunnel_of(conn_id) == self.tunnel_of(existing.conn_id);
-                if same_tunnel && is_new {
-                    if self.standby_conn(port).is_some_and(|c| c != conn_id) {
-                        bail!("port {port} already has a standby connection");
-                    }
-                    self.standby.insert(port, fwd());
-                    return Ok(Registered::Standby);
-                }
-                bail!("port {port} is already forwarded by another live connection");
-            }
-            // 擁有者已斷線但尚未清理：接手。/ Stale owner: take over.
-            self.leave_primary(port);
-        }
-        if is_new {
-            // 舊連線先斷了、新服務直接拿到空的 port：一樣算接手，從這裡起鎖住。/ The old connection dropped first and
-            // the new service found the port free: a takeover all the same, locked from here on.
-            self.take_over(port, fwd());
-        } else {
-            self.enter_primary(port, fwd());
-        }
-        drop(guard);
-        self.publish_status();
-        Ok(Registered::Primary)
-    }
-
-    /// 連線自己取消 forward（`cancel-tcpip-forward`）。帶著 port 的那條放手 = 跟斷線一樣交給備援或退路；退路上那條自己
-    /// 取消的，它就不再是退路（它的 client 已經不收這個 forward 的通道了）。
-    /// A connection cancels its forward. When it is the one carrying the port, the port is passed on as on a
-    /// disconnect (standby, else the way back); a connection that is the way back and cancels is no way back any more
-    /// (its client no longer takes channels for this forward).
-    fn unregister_forward(&self, conn_id: u64, port: u16) -> bool {
-        let owned = {
-            let _guard = self.transitions.locked();
-            self.standby.remove_if(&port, |_, f| f.conn_id == conn_id);
-            self.demoted.remove_if(&port, |_, f| f.conn_id == conn_id);
-            self.given_up.remove_if(&port, |_, f| f.conn_id == conn_id);
-            let owned = self.forwards.get(&port).is_some_and(|f| f.conn_id == conn_id);
-            if owned {
-                self.leave_primary(port);
-                self.pass_on(port);
-            }
-            owned
-        };
-        if owned {
+        let (admitted, moved) = self.change_in(&mut held, port, |l| l.admit(fwd).map(|()| l.carrier().is_some_and(|f| f.conn_id == conn_id)));
+        drop(held);
+        if moved {
             self.publish_status();
         }
-        owned
+        admitted.map_err(|why| match why {
+            line::Refused::Taken => anyhow::anyhow!("port {port} is already forwarded by another live connection"),
+            line::Refused::Reserved => anyhow::anyhow!("port {port} is being handed over to the tunnel's new service"),
+        })
     }
 
-    /// 斷線：放掉它的 forward；有活著的備援就由備援接手，不然退回交接前那條還活著的連線（回傳接手的 port 與連線）。
-    /// Disconnect: release its forwards; a live standby takes over, else the forward returns to the connection a
-    /// handover took it from when that one is still alive (returned: the ports and who has them now).
+    /// 連線自己取消 forward（`cancel-tcpip-forward`）：退出名單，連線還在。/ A connection cancels its forward: it leaves the
+    /// line, the connection stays.
+    fn unregister_forward(&self, conn_id: u64, port: u16) -> bool {
+        !self.change(port, |l| l.keep(|f| f.conn_id != conn_id)).0.is_empty()
+    }
+
+    /// 斷線：退出它在的每一個名單；它帶著的 port 由名單上下一個有資格的接著帶。/ Disconnect: it leaves every line it is in; a
+    /// port it carried goes on with the next eligible one in line.
     fn on_disconnect(&self, conn_id: u64) -> Disconnected {
-        let guard = self.transitions.locked();
-        let info = self.conns.remove(&conn_id).map(|(_, v)| v);
-        self.standby.retain(|_, f| f.conn_id != conn_id);
-        self.demoted.retain(|_, f| f.conn_id != conn_id);
-        self.given_up.retain(|_, f| f.conn_id != conn_id);
-        let carried: Vec<u16> = self.forwards.iter().filter(|f| f.conn_id == conn_id).map(|f| *f.key()).collect();
-        let mut dropped = Vec::new();
-        for port in carried {
-            if let Some(f) = self.leave_primary(port) {
-                dropped.push((port, f.dev.tunnel_id));
+        let (mut released, mut passed_on) = (Vec::new(), Vec::new());
+        {
+            let mut held = self.ports_held.locked();
+            let its: Vec<u16> = held.iter().filter(|(_, p)| p.line.of(conn_id).is_some()).map(|(port, _)| *port).collect();
+            for port in its {
+                let (gone, moved) = self.change_in(&mut held, port, |l| l.keep(|f| f.conn_id != conn_id));
+                if moved && held.get(&port).is_some_and(|p| p.line.carrier().is_some()) {
+                    passed_on.push(port);
+                } else if moved {
+                    released.extend(gone.iter().map(|f| (port, f.dev.tunnel_id)));
+                }
             }
         }
-        let mut promoted = Vec::new();
-        dropped.retain(|(port, _)| match self.pass_on(*port) {
-            Some(conn) => {
-                promoted.push((*port, conn));
-                false
-            }
-            None => true,
-        });
-        drop(guard);
+        let info = self.conns.remove(&conn_id).map(|(_, v)| v);
         self.publish_status();
-        Disconnected { released: dropped, promoted, info }
+        Disconnected { released, passed_on, info }
     }
 
     /// 每條 forward 開一條 forwarded-tcpip 通道、讀裝置 sshd banner 的第一個 byte，當作 RTT。
     pub async fn probe_latency(&self) -> HashMap<u16, f64> {
-        let forwards: Vec<Arc<Forward>> = self.forwards.iter().map(|e| e.value().clone()).collect();
+        let forwards = self.carriers();
         let probed: Vec<u16> = forwards.iter().map(|f| f.port).collect();
         let probes = forwards.into_iter().map(|f| async move {
             let started = Instant::now();
@@ -1294,7 +1052,7 @@ impl Gateway {
             self.event("degraded", None, Some(*port), tunnel_id, format!("Tunnel on port {port} is up but the device's SSH server is not answering ({n} probes in a row failed)")).await;
         }
         for port in before.difference(after) {
-            if !self.forwards.contains_key(port) {
+            if !self.has_forward(*port) {
                 continue;
             }
             let tunnel_id = db::tunnels::by_port(&self.db, i64::from(*port)).await.ok().flatten().map(|t| t.id);
@@ -1507,11 +1265,11 @@ impl Handler for GatewayHandler {
         let client_port = if requested == 0 { u32::from(p) } else { requested };
         let asked = if requested != u32::from(p) { format!(" (the device asked for {requested})") } else { String::new() };
         match self.gw.register_forward(self.conn_id, address, p, client_port, session.handle(), dev) {
-            Ok(Registered::Standby) => {
+            Ok(false) => {
                 self.gw.event("standby_forward", Some(self.peer), Some(p), tunnel_id, format!("Standby forward on port {p} from {} port {} (waiting to take over from the running connection)", self.peer.ip(), self.peer.port())).await;
                 Ok(true)
             }
-            Ok(Registered::Primary) => {
+            Ok(true) => {
                 self.gw.event("forward", Some(self.peer), Some(p), tunnel_id, format!("Remote forward registered on port {p} for {} port {}{asked}", self.peer.ip(), self.peer.port())).await;
                 Ok(true)
             }
@@ -1678,7 +1436,7 @@ impl Handler for GatewayHandler {
 impl Drop for GatewayHandler {
     fn drop(&mut self) {
         self.gw.live.fetch_sub(1, Ordering::SeqCst);
-        let Disconnected { released: dropped, promoted, info } = self.gw.on_disconnect(self.conn_id);
+        let Disconnected { released, passed_on, info } = self.gw.on_disconnect(self.conn_id);
         let gw = self.gw.clone();
         let peer = info.as_ref().map(|i| i.peer).unwrap_or(self.peer);
         let identity = info.map(|i| i.identity);
@@ -1695,11 +1453,11 @@ impl Drop for GatewayHandler {
             rt.spawn(async move {
                 if authed {
                     gw.event("disconnect", Some(peer), None, tunnel_id, format!("Disconnected from user {user}{who} {} port {}", peer.ip(), peer.port())).await;
-                    for (p, tunnel) in dropped {
+                    for (p, tunnel) in released {
                         gw.event("forward_released", Some(peer), Some(p), Some(tunnel), format!("Remote forward on port {p} released ({} port {})", peer.ip(), peer.port())).await;
                     }
-                    for (p, _) in promoted {
-                        gw.event("handover", Some(peer), Some(p), tunnel_id, format!("Remote forward on port {p} moved to the standby connection ({} port {} disconnected)", peer.ip(), peer.port())).await;
+                    for p in passed_on {
+                        gw.event("handover", Some(peer), Some(p), tunnel_id, format!("Remote forward on port {p} moved to the next connection in line ({} port {} disconnected)", peer.ip(), peer.port())).await;
                     }
                 } else {
                     gw.preauth_event("preauth_close", peer, format!("Connection closed by authenticating user {user} {} port {} [preauth]", peer.ip(), peer.port())).await;

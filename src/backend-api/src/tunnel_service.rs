@@ -497,16 +497,16 @@ pub async fn finish_observed(state: &AppState, tunnel: &Tunnel, mut prepared: Pr
 /// 新的那條上，而且沒有別的連線又冒出來（還有東西在重啟舊的）。
 /// Relabel phase 2: the stop scripts run over the new connection. Confirm the old connection dropped, the forward
 /// stayed on the new one, and nothing else came back (something still restarting the old service).
-pub async fn finish_relabel(state: &AppState, tunnel: &Tunnel, mut prepared: Prepared, old_conn: u64, handover: &crate::gateway::HandoverKey) -> Removal {
-    // 停掉舊服務的前一刻才放掉退路，而且只在帶著通道的確實是新裝的服務時才停：不是的話舊服務還要（或可能要）帶著通道，
-    // 什麼都不停（它的檔案已經拿掉了，但程序還在跑；新服務裝著，之後會自己接手）。
-    // The way back is given up only at the moment the older service is stopped, and it is stopped only when the
-    // connection carrying the tunnel really is the new service's. Otherwise the older service still carries (or may
-    // have to carry) the tunnel and nothing is stopped: its files are gone but its process runs on, and the new
-    // service is installed and takes over by itself later.
-    // 沒有停止腳本可跑（清理的準備沒成）= 舊服務不會被停，退路當然不放。/ No stop script to run (the cleanup could not
-    // be prepared) = the older service will not be stopped, so the way back is of course kept.
-    if prepared.pending.is_empty() || state.gateway.confirm_handover(handover, old_conn) != crate::gateway::Handover::Confirmed {
+pub async fn finish_relabel(state: &AppState, tunnel: &Tunnel, mut prepared: Prepared, replacement: &crate::gateway::Replacement) -> Removal {
+    // 停掉舊服務的前一刻才讓它不再有資格帶通道，而且只在帶著的確實是新裝的服務時才停：不是的話舊服務還要（或可能要）帶著
+    // 通道，什麼都不停（它的檔案已經拿掉了，但程序還在跑；新服務裝著，之後會自己接手）。沒有停止腳本可跑（清理的準備沒成）=
+    // 舊服務不會被停，當然也不動它的資格。
+    // The older service stops being eligible only at the moment it is stopped, and it is stopped only when the connection
+    // carrying the tunnel really is the new service's. Otherwise it still carries (or may have to carry) the tunnel and
+    // nothing is stopped: its files are gone but its process runs on, and the new service is installed and takes over by
+    // itself later. No stop script to run (the cleanup could not be prepared) = the older service will not be stopped, so
+    // it stays eligible.
+    if prepared.pending.is_empty() || !replacement.start_removal() {
         let found = prepared.accounts.iter().any(|a| a.items.iter().any(|i| i.kind == "found"));
         tracing::warn!(tunnel = tunnel.id, "the new service no longer carries the tunnel: the older one is not stopped");
         return Removal { accounts: prepared.accounts, found, launched: false, stopped: false, came_back: false, handed_over: Some(false), kept: None };
@@ -526,10 +526,10 @@ pub async fn finish_relabel(state: &AppState, tunnel: &Tunnel, mut prepared: Pre
     let found = prepared.accounts.iter().any(|a| a.items.iter().any(|i| i.kind == "found"));
     let port = u16::try_from(tunnel.reverse_port).unwrap_or(0);
     let deadline = tokio::time::Instant::now().plus(DROP_WAIT);
-    while state.gateway.conn_alive(old_conn) && tokio::time::Instant::now() < deadline {
+    while state.gateway.conn_alive(replacement.old) && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    let stopped = !state.gateway.conn_alive(old_conn);
+    let stopped = !state.gateway.conn_alive(replacement.old);
     let new_conn = state.gateway.forward_conn(port);
     let mut came_back = false;
     if stopped {
@@ -542,7 +542,7 @@ pub async fn finish_relabel(state: &AppState, tunnel: &Tunnel, mut prepared: Pre
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
     }
-    let handed_over = stopped && new_conn.is_some() && new_conn != Some(old_conn) && state.gateway.forward_conn(port) == new_conn;
+    let handed_over = stopped && new_conn.is_some() && state.gateway.forward_conn(port) == new_conn && replacement.carrier() == crate::gateway::Carrier::New;
     tracing::info!(tunnel = tunnel.id, found, launched, stopped, came_back, handed_over, "device tunnel service relabel cleanup");
     Removal { accounts: prepared.accounts, found, launched, stopped, came_back, handed_over: Some(handed_over), kept: None }
 }

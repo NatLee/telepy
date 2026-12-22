@@ -152,7 +152,7 @@ async fn reverse_tunnel_through_real_openssh_client() {
     //    In-process forwarded-tcpip; the gateway binds nothing on 127.0.0.1:<reverse_port>.
     assert!(std::net::TcpListener::bind(("127.0.0.1", reverse_port as u16)).is_ok(), "the reverse port must stay free on the host");
     // open_stream 自己沒有期限：每個開通道、等確認的地方都加上限。/ open_stream has no deadline of its own: bound every channel open.
-    let mut tcp = wait::within("a forwarded channel to the device", LIMIT, gw.open_stream(telepy_server::ports::Device::of(&tunnel))).await.unwrap();
+    let mut tcp = wait::within("a forwarded channel to the device", LIMIT, gw.open_stream(telepy_server::ports::Device::of(&tunnel), None)).await.unwrap();
     let mut banner = [0u8; 14];
     tokio::time::timeout(Duration::from_secs(5), tcp.read_exact(&mut banner)).await.unwrap().unwrap();
     assert_eq!(&banner, b"SSH-2.0-echo\r\n");
@@ -206,7 +206,7 @@ async fn reverse_tunnel_through_real_openssh_client() {
     ssh.kill().await.unwrap();
     wait::until("the forward to be released when the client disconnects", LIMIT, || !app.state.status.listen_ports().contains(&(reverse_port as u16))).await;
     assert!(!gw.has_forward(reverse_port as u16));
-    assert!(wait::within("open_stream to an offline device", LIMIT, gw.open_stream(telepy_server::ports::Device::of(&tunnel))).await.is_err(), "no channel to an offline device");
+    assert!(wait::within("open_stream to an offline device", LIMIT, gw.open_stream(telepy_server::ports::Device::of(&tunnel), None)).await.is_err(), "no channel to an offline device");
 
     // 6b) with the device offline, a shared user's key cannot take over its port (no impersonating the
     //     device); the owner's own user key can.
