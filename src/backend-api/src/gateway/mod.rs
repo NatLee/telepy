@@ -128,7 +128,7 @@ struct Disconnected {
     info: Option<ConnInfo>,
 }
 
-/// [`Gateway::publish`] 拿走的：為別的目的地登記的連線，和它們放掉的 port（port、通道）。交給 [`Gateway::cut`]。/ What
+/// [`Gateway::publish`] 拿走的：為別的目的地登記的連線，和它們放掉的 port（和通道）。交給 [`Gateway::cut`]。/ What
 /// [`Gateway::publish`] took: the connections registered for another destination, and the ports they let go
 /// (port, tunnel). For [`Gateway::cut`].
 #[derive(Default)]
