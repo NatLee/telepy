@@ -602,6 +602,14 @@ async fn a_known_public_key_changes_an_existing_tunnel_only_once_verified() {
     assert_eq!(way_in().await.as_deref(), Some("ssh"), "the way in is not changed yet");
     assert!(app.state.join.by_token(&second).unwrap().pending.is_some(), "kept until the check");
 
+    // 登記之後擁有者換了裝置金鑰：連上來的會是別台機器，第一張票不拿它當驗證過。/ The owner replaced the device key after the
+    // registration: what connects is another machine, and the first command does not verify on it.
+    let rekey = async |key: String| app.patch(&format!("/api/reverse/server/keys/{tunnel_id}"), Some(&web), json!({"key": key})).await;
+    assert_eq!(rekey(common::device_key("another-machine")).await.status, StatusCode::OK);
+    let st = app.get(&format!("/api/join/{first}/status"), None).await;
+    assert_eq!(one(&kv(&st.text), "PHASE"), "failed", "{}", st.text);
+    assert_eq!(rekey(key.clone()).await.status, StatusCode::OK);
+
     // 通道被刪了（port 可能給了別人）：這張票不再驗證，設定也作廢。/ The tunnel deleted (its port may go to
     // someone else): the command is not checked any more and its settings are dropped.
     telepy_server::db::tunnels::delete(&app.state.db, tunnel_id).await.unwrap();

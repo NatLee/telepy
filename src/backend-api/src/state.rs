@@ -211,6 +211,9 @@ impl AppState {
     /// hands what was taken to `Gateway::cut`.
     pub fn publish_destination(&self, before: Option<Device>, after: Option<Device>) -> Withdrawn {
         let changes = crate::ports::changes(before, after);
+        if changes.is_empty() {
+            return Withdrawn::default();
+        }
         let withdrawn = self.gateway.publish(&changes);
         for (port, _) in &changes {
             self.pool.port_changed_hands(&self.gateway.ports, *port);

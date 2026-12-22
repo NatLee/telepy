@@ -17,14 +17,16 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tokio::sync::watch;
 
 use crate::util::Locked;
 
 /// 一個目的地：哪條通道、它的 reverse port、它的裝置金鑰（摘要；註解不算）。通道換了號碼或金鑰就是另一個目的地。
 /// A destination: the tunnel, its reverse port and its device key (a digest; the comment does not count). A tunnel that
 /// got another number or key is another destination.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Device {
     pub tunnel_id: i64,
     pub port: i64,
@@ -88,6 +90,9 @@ pub fn changes(before: Option<Device>, after: Option<Device>) -> Vec<Owned> {
 #[derive(Default)]
 pub struct Ports {
     owners: Mutex<HashMap<i64, Option<Device>>>,
+    /// 每次發布動一下，等著的（[`Ports::left`]）再看一次。/ Touched by every publication, so those waiting
+    /// ([`Ports::left`]) look again.
+    published: watch::Sender<()>,
 }
 
 impl Ports {
@@ -95,11 +100,24 @@ impl Ports {
     /// forwards in the same step).
     pub(crate) fn publish(&self, changes: &[Owned]) {
         self.owners.locked().extend(changes.iter().copied());
+        self.published.send_replace(());
     }
 
     /// 這份工作的目的地還是現在的那個嗎。/ Whether this is still the current destination.
     pub fn current(&self, dev: Device) -> bool {
         self.owners.locked().get(&dev.port).is_none_or(|owner| *owner == Some(dev))
+    }
+
+    /// `dev` 不再是現在的目的地時回來。閒著的工作（開著的檔案管理）沒有在用連線，斷線不會叫醒它，等的是這個。/ Returns once
+    /// `dev` is no longer the current destination. Idle work (an open file manager) uses no connection whose end would
+    /// wake it; this is what it waits for.
+    pub async fn left(&self, dev: Device) {
+        let mut published = self.published.subscribe();
+        while self.current(dev) {
+            if published.changed().await.is_err() {
+                return;
+            }
+        }
     }
 }
 

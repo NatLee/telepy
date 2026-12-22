@@ -1148,6 +1148,11 @@ async fn replace_file(state: &AppState, op: &Op, tmp: &str, target: &str) -> Api
             if let Some(stop) = unreached(&e) {
                 return Err(stop);
             }
+            // 通道的裝置換了：這條連線正在斷，備份交換做到一半會把原檔留在備份的名字上。/ The tunnel's device changed: this
+            // connection is going down, and a backup swap cut halfway would leave the original under its backup name.
+            if crate::ssh::pool::superseded(&e) {
+                return Err(ApiError::bad_request(format!("{e:#}")));
+            }
             tracing::info!(error = format!("{e:#}"), "file save: posix-rename unavailable, using the backup swap");
         }
     }

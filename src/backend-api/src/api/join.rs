@@ -753,7 +753,7 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
     // would never write it, and requiring it would never verify.
     let uses_tags = body.get("login_tags").and_then(Value::as_bool) == Some(true);
     let login_tag = (!is_new && uses_tags).then(join::new_login_tag);
-    let reg = Registration { tunnel_id: tunnel.id, tunnel_name: tunnel.host_friendly_name.clone(), reverse_port: tunnel.reverse_port, username: username.clone(), ssh_port, hostname: hostname.clone(), os: os.clone(), same_machine_as: same_machine_as.clone(), facts: facts.clone(), old_conn, pending, login_tag: login_tag.clone() };
+    let reg = Registration { dev: crate::ports::Device::of(tunnel), tunnel_name: tunnel.host_friendly_name.clone(), username: username.clone(), ssh_port, hostname: hostname.clone(), os: os.clone(), same_machine_as: same_machine_as.clone(), facts: facts.clone(), old_conn, pending, login_tag: login_tag.clone() };
     if let Some(updated) = state.join.registered(&t.token_hash, reg) {
         notify_owner(state, &updated);
     }
@@ -881,8 +881,8 @@ async fn refresh_facts(state: &AppState, tunnel_id: i64) {
     });
 }
 
-/// 票登記的通道不見了（或換了 port）。/ The ticket's tunnel is gone (or its port changed).
-const TUNNEL_GONE: &str = "The tunnel this command registered was deleted in Telepy (or its port changed), so it was not checked.";
+/// 票登記的通道不見了（或換了 port、裝置金鑰）。/ The ticket's tunnel is gone (or its port or device key changed).
+const TUNNEL_GONE: &str = "The tunnel this command registered was deleted in Telepy (or its port or device key changed), so it was not checked.";
 
 /// 推進進度：隧道連上 → 已連線，並在背景試登入一次（每張票同時只跑一個）。
 /// Move the ticket forward: tunnel up → connected, then one background test login at a time.
@@ -891,11 +891,12 @@ pub(super) async fn advance(state: &AppState, t: Ticket) -> Ticket {
     if !matches!(t.phase, Phase::Registered | Phase::Connected) {
         return t;
     }
-    // 票登記的那條通道還在、port 也還是那個嗎（刪掉之後 port 可能給了別人的通道）。/ Is the ticket's tunnel still
-    // there on the same port (once deleted, its port may belong to someone else's tunnel)?
+    // 票登記的那條通道還在、目的地也還是登記時的那個嗎（刪掉之後 port 可能給了別人的通道；換了
+    // 金鑰就是別台機器）。/ Is the ticket's tunnel still there with the destination it was registered with (once deleted,
+    // its port may belong to someone else's tunnel; another key is another machine)?
     let same = match t.tunnel_id {
         Some(id) => match db::tunnels::by_id(&state.db, id).await {
-            Ok(row) => row.filter(|tn| tn.reverse_port == port).map(|tn| crate::ports::Device::of(&tn)),
+            Ok(row) => row.map(|tn| crate::ports::Device::of(&tn)).filter(|dev| dev.port == port && t.dev.is_none_or(|d| d == *dev)),
             // 查不到（資料庫忙）不算不見：下次再看。/ A failed read is not "gone": look again next time.
             Err(_) => return t,
         },

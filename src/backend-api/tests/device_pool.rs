@@ -726,12 +726,14 @@ async fn a_port_that_changes_hands_during_a_handshake_voids_it() {
     tokio::pin!(follower);
     assert!(futures::poll!(&mut follower).is_pending());
 
+    // 登入一直卡著：拿到錯誤是因為握手被取消，不是等它跑完才發現。/ The login stays stalled: the error comes from cancelling the
+    // handshake, not from finding out once it finished.
     given_away(&state, at);
-    boxm.release_login();
     let leader = wait::within("the leader", LIMIT, leader).await.unwrap().err().expect("a void handshake is not handed out");
     assert!(superseded(&leader), "{leader:#}");
     let follower = wait::within("the queued caller", LIMIT, follower).await.err().expect("a caller queued before the change is not given a connection after it");
     assert!(superseded(&follower), "{follower:#}");
+    boxm.release_login();
     wait::until("the void connection to be disconnected", LIMIT, || boxm.dropped_connections() == 1).await;
     assert_eq!(state.pool.connections(port, "ops"), 0, "never pooled");
 
