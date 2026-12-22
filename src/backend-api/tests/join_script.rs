@@ -200,6 +200,25 @@ async fn the_join_script_checks_joins_and_uninstalls_for_real() {
     assert!(r.status != 0 && r.out.contains("is a symbolic link") && token_file.exists(), "{}", r.out);
     let r = run_script(&script, &bin, &[&["--check", "--token-file", token_file.to_str().unwrap()][..], &common_args[..]].concat());
     assert!(token_file.exists(), "--check leaves the token file alone: {}", r.out);
+    // 只有一個 token 會上指令列的 wget：不用它，什麼都不裝（token 檔已經讀掉）。/ Only a wget that would put the token on
+    // its command line: not used, nothing installed (the token file is read by then).
+    let poor = dir.join("no-curl-bin");
+    std::fs::create_dir_all(&poor).unwrap();
+    for from in ["/usr/sbin", "/sbin", "/usr/bin", "/bin"] {
+        for e in std::fs::read_dir(from).into_iter().flatten().flatten().filter(|e| !["curl", "wget", "uclient-fetch"].iter().any(|n| e.file_name() == *n)) {
+            let _ = std::os::unix::fs::symlink(e.path(), poor.join(e.file_name()));
+        }
+    }
+    let wget = poor.join("wget");
+    let wget_said = dir.join("wget.args");
+    std::fs::write(&wget, format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\necho 'Usage: wget [--post-data STR] URL'\n", wget_said.display())).unwrap();
+    std::fs::set_permissions(&wget, <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755)).unwrap();
+    let other = dir.join("other-token");
+    std::fs::write(&other, "tpj_unused\n").unwrap();
+    let o = Command::new("/bin/sh").arg(&script).args(["--token-file", other.to_str().unwrap(), "--via-ssh"]).args(common_args).env("PATH", &poor).env_remove("SUDO_USER").stdin(Stdio::null()).output().unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    assert!(!o.status.success() && said.contains("wget has no --post-file") && said.contains("nothing was installed"), "{said}");
+    assert!(!std::fs::read_to_string(&wget_said).unwrap().contains("tpj_") && !ssh_dir.exists(), "{said}");
     let r = run_script(&script, &bin, &[&["--token-file", token_file.to_str().unwrap(), "--via-ssh"][..], &common_args[..]].concat());
     assert_eq!(r.status, 0, "{}", r.out);
     assert!(!token_file.exists(), "the token file is removed once read");

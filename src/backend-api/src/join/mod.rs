@@ -88,6 +88,12 @@ pub struct Ticket {
     /// Rejoin this tunnel (minted on the tunnel's page): only this tunnel's key is accepted; anything else is refused,
     /// never a new tunnel and never a changed key.
     pub rejoin: Option<i64>,
+    /// 只准加入新裝置：這台機器的金鑰已經是一條通道就拒絕，什麼都不動。`telepy join` 在 SSH 連線裡跑時要的——那條連線可能
+    /// 就是經過這條通道進來的，換掉服務會把它自己切斷。
+    /// New devices only: refused, with nothing changed, when this machine's key already is a tunnel. Asked for by
+    /// `telepy join` run inside an SSH session, which may have come in through that very tunnel: replacing the service
+    /// would cut it off.
+    pub new_only: bool,
     pub phase: Phase,
     /// 失敗原因或補充說明。/ Failure reason or a note.
     pub detail: Option<String>,
@@ -165,6 +171,8 @@ struct Stored {
     key_list_mine: bool,
     transport: String,
     rejoin: Option<i64>,
+    #[serde(default)]
+    new_only: bool,
     phase: Phase,
     detail: Option<String>,
     #[serde(default)]
@@ -204,6 +212,7 @@ impl Stored {
             key_list_mine: t.key_list_mine,
             transport: t.transport.clone(),
             rejoin: t.rejoin,
+            new_only: t.new_only,
             phase: t.phase,
             detail: t.detail.clone(),
             dev: t.dev,
@@ -241,6 +250,7 @@ impl Stored {
             key_list_mine: self.key_list_mine,
             transport: self.transport,
             rejoin: self.rejoin,
+            new_only: self.new_only,
             // 驗證到一半：回到「已連線」前一步，重新看一次連線。註冊到一半（認領了、還沒有通道）：回到等待，
             // 同一行指令可以再跑。/ Mid-check: back one step, to look at the connection again. Mid-registration
             // (claimed, no tunnel yet): waiting again, so the same command can run again.
@@ -456,18 +466,31 @@ impl JoinTickets {
 
     /// 發一張票；回傳 (token 原文, 票)。超過每人上限回 None。/ Mint a ticket; None when the user has too many open.
     pub fn mint(&self, user_id: i64, name: Option<String>, key_list_mine: bool, transport: &str) -> Option<(String, Ticket)> {
-        self.mint_with(user_id, name, key_list_mine, transport, None)
+        self.mint_with(user_id, name, key_list_mine, transport, None, false)
+    }
+
+    /// 只准加入新裝置的票（[`Ticket::new_only`]）。/ A ticket for new devices only.
+    pub fn mint_new_only(&self, user_id: i64, name: Option<String>, key_list_mine: bool, transport: &str) -> Option<(String, Ticket)> {
+        self.mint_with(user_id, name, key_list_mine, transport, None, true)
     }
 
     /// 重新加入這條通道的票（[`Ticket::rejoin`]）。/ A ticket that rejoins this tunnel only.
     pub fn mint_rejoin(&self, user_id: i64, tunnel_id: i64, transport: &str) -> Option<(String, Ticket)> {
-        self.mint_with(user_id, None, false, transport, Some(tunnel_id))
+        self.mint_with(user_id, None, false, transport, Some(tunnel_id), false)
     }
 
-    fn mint_with(&self, user_id: i64, name: Option<String>, key_list_mine: bool, transport: &str, rejoin: Option<i64>) -> Option<(String, Ticket)> {
+    fn mint_with(&self, user_id: i64, name: Option<String>, key_list_mine: bool, transport: &str, rejoin: Option<i64>, new_only: bool) -> Option<(String, Ticket)> {
         let mut map = self.inner.locked();
         self.sweep(&mut map);
-        self.mint_locked(&mut map, user_id, name, key_list_mine, transport, rejoin)
+        let (token, mut ticket) = self.mint_locked(&mut map, user_id, name, key_list_mine, transport, rejoin)?;
+        if new_only {
+            if let Some(t) = map.get_mut(&ticket.token_hash) {
+                t.new_only = true;
+                ticket = t.clone();
+                self.save(&ticket);
+            }
+        }
+        Some((token, ticket))
     }
 
     /// 代跑的票：在同一把鎖裡確認這條通道沒有別的未完成的票、發票、標成代跑中，中間沒有空隙讓別的註冊插進來。
@@ -504,6 +527,7 @@ impl JoinTickets {
             key_list_mine,
             transport: transport.to_string(),
             rejoin,
+            new_only: false,
             phase: Phase::Waiting,
             detail: None,
             dev: None,

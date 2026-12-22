@@ -23,6 +23,7 @@ mod cp;
 mod doctor;
 mod exec;
 mod join;
+mod join_here;
 mod keys_cmd;
 mod lan;
 mod lan_map;

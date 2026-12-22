@@ -12,6 +12,8 @@ pub struct JoinRequest {
     /// "mine" seeds the new device's key list with your keys; "empty" (default) leaves it empty
     #[schema(example = "mine")]
     pub key_list: Option<String>,
+    /// New devices only (default false): a machine whose key already is one of your tunnels is refused (409) and left as it is
+    pub new_only: Option<bool>,
 }
 
 #[derive(ToSchema)]
@@ -24,6 +26,8 @@ pub struct JoinTicket {
     pub transport: String,
     /// The tunnel this command rejoins (minted on the tunnel's page): any other machine key is refused
     pub rejoin: Option<i64>,
+    /// Accepts a new device only: a machine that already is a tunnel is refused
+    pub new_only: bool,
     /// waiting | registered | connected | verified | failed
     pub phase: String,
     pub detail: Option<String>,

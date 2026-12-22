@@ -1,0 +1,399 @@
+//! 在這台電腦上直接加入：`telepy join`（新裝置）與 `telepy rejoin <通道> --here`（把一條通道在它自己的裝置上重新裝好）。
+//! 發票、下載伺服器的加入腳本、把一次性 token 放進只有自己讀得到的檔案、跑腳本（需要時用 sudo），再等 Telepy 登入成功。
+//! 登入與發票都是這個帳號做的，只有腳本用 sudo 跑；腳本自己決定要做什麼、缺東西時自己問，這裡不替人回答。
+//!
+//! 有一種情況會把自己切斷：這個 shell 就是經過那條通道進來的。沒有可靠的方法分辨（通道的另一端可以是任何位址），所以在
+//! SSH 連線裡只准加入新裝置（票的 `new_only`，伺服器擋），重新加入一律請 Telepy 代跑（`--now`）。
+//!
+//! Join from the computer itself: `telepy join` (a new device) and `telepy rejoin <tunnel> --here` (a tunnel set up again
+//! on its own device). Mints the ticket, downloads the server's join script, puts the one-time token in a file only this
+//! account can read, runs the script (with sudo where it needs it), then waits for Telepy's login. Signing in and minting
+//! are this account's; only the script runs under sudo. The script decides what to do and asks about anything missing;
+//! nothing is answered for the person here.
+//!
+//! One case would cut itself off: this very shell came in through that tunnel. Nothing tells that reliably (a tunnel's far
+//! end can be any address), so inside an SSH session only a new device may join (the ticket's `new_only`, enforced by the
+//! server), and a rejoin is left to Telepy (`--now`).
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use super::*;
+
+/// 加入腳本最大多大（現在約 120 KB）。/ The largest join script accepted (about 120 KB today).
+const SCRIPT_MAX: u64 = 2 * 1024 * 1024;
+
+/// 這台電腦與這個 shell 的情況。/ This computer and this shell.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Place {
+    pub windows: bool,
+    /// 經 SSH 進來的（Telepy 的網頁終端機也是）。/ Came in over SSH (Telepy's web terminal too).
+    pub ssh: bool,
+    pub root: bool,
+    pub has_sudo: bool,
+    pub terminal: bool,
+}
+
+/// 環境變數說這是 SSH 連線嗎。不用 `oauth` 的判斷：那個在有 `BROWSER` 時會說不是。純函式。
+/// Whether the environment says this is an SSH session. Not `oauth`'s check, which says no when `BROWSER` is set. Pure.
+pub(crate) fn in_ssh(var: impl Fn(&str) -> Option<String>) -> bool {
+    ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"].iter().any(|k| var(k).is_some_and(|v| !v.is_empty()))
+}
+
+fn this_place() -> Place {
+    #[cfg(unix)]
+    // SAFETY: geteuid 沒有參數、不會失敗。/ geteuid takes nothing and cannot fail.
+    let root = unsafe { libc::geteuid() } == 0;
+    #[cfg(not(unix))]
+    let root = false;
+    let on_path = |name: &str| std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()));
+    Place { windows: cfg!(windows), ssh: in_ssh(|k| std::env::var(k).ok()), root, has_sudo: on_path("sudo"), terminal: keycheck::interactive() }
+}
+
+/// 開始之前就知道不行的（什麼都還沒做）。純函式。/ What is known to be wrong before anything is done. Pure.
+pub(crate) fn refused_here(p: &Place, no_sudo: bool, rejoin: Option<&str>) -> Option<String> {
+    if let Some(tunnel) = rejoin.filter(|_| p.ssh) {
+        return Some(format!("This shell came in over SSH, maybe through '{tunnel}' itself: setting it up again from here could cut you off half way.\nHave Telepy do it instead: telepy rejoin {tunnel} --now. Or run this at the computer itself."));
+    }
+    if p.windows && no_sudo {
+        return Some("Windows has no sudo: the window decides. In PowerShell opened with \"Run as administrator\" the tunnel starts with the computer, in a normal one when you sign in.".into());
+    }
+    if !p.windows && !p.root && !no_sudo && !p.has_sudo {
+        return Some("This account is not root and there is no sudo here. Run it as root, or add --no-sudo for a tunnel that runs as a service of this account.".into());
+    }
+    None
+}
+
+/// 動手前說清楚會做什麼。純函式。/ What is about to happen, said before anything does. Pure.
+pub(crate) fn plan_text(p: &Place, no_sudo: bool, server: &str, name: Option<&str>, rejoin: Option<&str>) -> String {
+    let service = match (p.windows, p.root || !no_sudo) {
+        (true, _) => "a task or a sign-in item, depending on this window",
+        (false, true) if rejoin.is_some() => "the kind of service it has now (sudo may ask for your password)",
+        (false, true) if p.root => "a system service that starts with the computer",
+        (false, true) => "a system service that starts with the computer (sudo may ask for your password)",
+        (false, false) => "a service of this account, which may stop when it signs out",
+    };
+    match (rejoin, name) {
+        (Some(t), _) => format!("This sets '{t}' up again on this computer, against {server}: its service is replaced, so the tunnel restarts. It keeps running as {service}."),
+        (None, n) => format!("This adds this computer to Telepy at {server}{}. It gets its own tunnel key and {service}, and Telepy can then log in to it over SSH.", n.map(|n| format!(" as '{n}'")).unwrap_or_default()),
+    }
+}
+
+/// 跑腳本的指令。token 只以檔案的路徑出現。純函式。/ The command that runs the script; the token appears only as a
+/// file's path. Pure.
+pub(crate) fn installer(p: &Place, sudo: bool, script: &Path, token: &Path, transport: &str) -> Vec<String> {
+    let path = |x: &Path| x.to_string_lossy().into_owned();
+    if p.windows {
+        return ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &path(script), "-TokenFile", &path(token)].map(String::from).to_vec();
+    }
+    let mut argv: Vec<String> = Vec::new();
+    if sudo && !p.root {
+        argv.push("sudo".into());
+        // 沒有終端機就不要等密碼。/ Without a terminal, don't wait for a password.
+        if !p.terminal {
+            argv.push("-n".into());
+        }
+    }
+    let way = match transport {
+        "websocket" => "--via-web",
+        "ssh" => "--via-ssh",
+        _ => "--auto",
+    };
+    argv.extend(["sh", &path(script), "--token-file", &path(token), way].map(String::from));
+    argv
+}
+
+/// 下載伺服器的加入腳本：只跟設定好的那台伺服器要、不跟著轉址、大小有上限；太舊、不會從檔案讀 token 的不用。
+/// Download the server's join script: from the configured server only, following no redirect, with a size limit; one too
+/// old to read its token from a file is not used.
+fn fetch_script(server: &str, windows: bool) -> Result<String> {
+    use std::io::Read;
+    let (name, knows) = if windows { ("install.ps1", "TokenFile") } else { ("install.sh", "--token-file") };
+    let http = reqwest::blocking::Client::builder().user_agent(api::user_agent()).connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(60)).redirect(reqwest::redirect::Policy::none()).build()?;
+    let url = format!("{server}/api/join/{name}");
+    let r = http.get(&url).send().with_context(|| format!("cannot reach {server}"))?;
+    if !r.status().is_success() {
+        bail!("Telepy did not hand out its join script ({url}: HTTP {}).", r.status().as_u16());
+    }
+    let mut text = String::new();
+    r.take(SCRIPT_MAX.saturating_add(1)).read_to_string(&mut text).context("reading the join script")?;
+    if u64::try_from(text.len()).unwrap_or(u64::MAX) > SCRIPT_MAX {
+        bail!("The join script from {url} is far larger than it should be, so it was not run.");
+    }
+    if !text.contains(knows) {
+        bail!("This Telepy server is older than telepy join on the computer itself. Update the server, or use --print and run the command it prints.");
+    }
+    Ok(text)
+}
+
+/// 放腳本與 token 的暫存資料夾：只有這個帳號進得去，離開時刪掉。/ The folder for the script and the token: only this
+/// account can enter it, and it goes away in the end.
+struct Staging(PathBuf);
+
+impl Staging {
+    fn new() -> Result<Staging> {
+        use rand::RngCore;
+        let mut r = [0u8; 12];
+        rand::thread_rng().fill_bytes(&mut r);
+        let dir = std::env::temp_dir().join(format!("telepy-join-{}", r.iter().map(|b| format!("{b:02x}")).collect::<String>()));
+        let mut b = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+        b.create(&dir).with_context(|| format!("making the folder {}", dir.display()))?;
+        Ok(Staging(dir))
+    }
+
+    fn file(&self, name: &str, text: &str) -> Result<PathBuf> {
+        use std::io::Write;
+        let path = self.0.join(name);
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        o.open(&path).and_then(|mut f| f.write_all(text.as_bytes())).with_context(|| format!("writing {}", path.display()))?;
+        Ok(path)
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// 從發票起 Ctrl+C 不直接結束這個程式：終端機也把它送給腳本，等腳本停下來，這裡再收拾（刪檔、取消票）。
+/// From the mint on, Ctrl+C does not end this program at once: the terminal sends it to the script too, and once that
+/// stopped the cleanup happens here (files removed, ticket cancelled).
+fn hold_ctrl_c() -> Arc<AtomicBool> {
+    let hit = Arc::new(AtomicBool::new(false));
+    let seen = hit.clone();
+    let (ready, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+        rt.block_on(async {
+            loop {
+                let next = tokio::signal::ctrl_c();
+                let _ = ready.send(());
+                if next.await.is_err() {
+                    return;
+                }
+                seen.store(true, Ordering::SeqCst);
+            }
+        });
+    });
+    let _ = wait.recv_timeout(Duration::from_secs(1));
+    hit
+}
+
+/// 腳本沒做完時，票現在怎樣、該怎麼辦。純函式。/ The script did not finish: where the ticket is and what to do. Pure.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum After {
+    /// 還沒用：取消它。/ Still unused: cancel it.
+    Cancel,
+    /// 已經通過了（腳本最後才出錯）。/ Verified all the same (the script stumbled at the very end).
+    Joined,
+    /// 裝置已經用了它：Telepy 還會繼續看。/ The device used it: Telepy goes on checking.
+    Follow,
+    Failed,
+}
+
+pub(crate) fn after_a_stop(phase: &str) -> After {
+    match phase {
+        "waiting" => After::Cancel,
+        "verified" => After::Joined,
+        "failed" => After::Failed,
+        _ => After::Follow,
+    }
+}
+
+/// 收拾沒做完的加入 → 給人的一句話；`None` = 其實加入成功了。/ Tidy up after a join that did not finish → a sentence for
+/// the person; `None` = it joined after all.
+fn tidy(api: &Api, id: &str) -> Option<String> {
+    // 註冊到一半的票會短暫離開「等待中」又回來，所以取消不成就再看一次。/ A ticket being registered leaves "waiting" for
+    // a moment and may come back, so look again when the cancel did not take.
+    for _ in 0..3 {
+        let Ok(Look::Ticket(t)) = look_up(api, id) else { break };
+        match after_a_stop(s(&t, "phase")) {
+            After::Joined => return None,
+            After::Failed => return Some(step(&t).1),
+            After::Follow => return Some(format!("The device had registered already, so Telepy goes on checking it: telepy join wait {id}")),
+            After::Cancel if api.json_timeout(Method::DELETE, &format!("/api/reverse/join/{id}"), None, Some(LOOK_TIMEOUT)).is_ok() => return Some("This computer was not added, and the join command was cancelled.".into()),
+            After::Cancel => std::thread::sleep(Duration::from_millis(500)),
+        }
+    }
+    Some(format!("Whether the join command was used can't be told right now: telepy join status {id}"))
+}
+
+/// 在這台電腦上加入。`rejoin` = 重新加入的通道 (id, 名稱)。/ Join on this computer; `rejoin` = the tunnel to set up again.
+pub(crate) fn run_here(api: &Api, name: Option<&str>, via: &str, no_sudo: bool, yes: bool, rejoin: Option<(i64, &str)>) -> Result<i32> {
+    let place = this_place();
+    let tunnel = rejoin.map(|(_, n)| n);
+    if let Some(why) = refused_here(&place, no_sudo, tunnel) {
+        print_error(&anyhow!("{why}"));
+        return Ok(2);
+    }
+    ui::say(ui::Mark::Off, &plan_text(&place, no_sudo, &api.server, name, tunnel));
+    if !yes {
+        match keycheck::ask("Continue?") {
+            Some(true) => {}
+            Some(false) => {
+                ui::say(ui::Mark::Off, "Nothing was changed.");
+                return Ok(1);
+            }
+            None => {
+                print_error(&anyhow!("There is no terminal to ask on. Add --yes to go ahead, or --print for the command to run yourself."));
+                return Ok(2);
+            }
+        }
+    }
+    let script = ui::wait("Getting the join script", || fetch_script(&api.server, place.windows))?;
+    let staging = Staging::new()?;
+    let script = staging.file(if place.windows { "install.ps1" } else { "install.sh" }, &script)?;
+
+    let stopped = hold_ctrl_c();
+    let t = match rejoin {
+        Some((id, _)) => ui::wait("Making the rejoin command", || api.json(Method::POST, &format!("/api/reverse/server/{id}/rejoin"), None)),
+        None => {
+            let mut body = json!({ "transport": api_transport(via), "new_only": place.ssh });
+            if let Some(n) = name {
+                body.put("name", json!(n));
+            }
+            ui::wait("Making the join command", || api.json(Method::POST, "/api/reverse/join", Some(&body)))
+        }
+    }
+    .map_err(|e| explained(e, api))?;
+    let id = ticket_id(s(&t, "id"))?.to_string();
+    let ended = start(api, &place, &t, no_sudo, rejoin.is_some(), &staging, &script);
+    drop(staging);
+    // 新的 sudo 讓指令在自己的終端機裡跑，Ctrl+C 只有腳本收到：看它的結束碼。/ Newer sudo runs the command on a terminal
+    // of its own and only the script gets the Ctrl+C: its exit code tells.
+    let interrupted = stopped.load(Ordering::SeqCst) || matches!(ended, Ok(Some(130)));
+    match ended {
+        Ok(Some(0)) if !interrupted => return wait_for(api, &id, Some(t)),
+        Ok(_) => {}
+        // 腳本根本沒跑起來。/ The script never ran.
+        Err(e) => {
+            let _ = tidy(api, &id);
+            return Err(e);
+        }
+    }
+    match tidy(api, &id) {
+        None => wait_for(api, &id, Some(t)),
+        Some(what) if interrupted => {
+            ui::say(ui::Mark::Off, &format!("Stopped. {what}"));
+            Ok(130)
+        }
+        Some(what) => Err(anyhow!("The join script stopped; its reason is above. {what}")),
+    }
+}
+
+/// 發好的票 → 跑腳本，回它的結束碼（被訊號結束 = None）。/ A minted ticket → run the script and return its exit code
+/// (None = ended by a signal).
+fn start(api: &Api, place: &Place, t: &Value, no_sudo: bool, rejoin: bool, staging: &Staging, script: &Path) -> Result<Option<i32>> {
+    // 伺服器不認得 `new_only`（舊版）就不冒險。/ A server that doesn't know `new_only` (older): take no chances.
+    if place.ssh && !rejoin && t.at("new_only").as_bool() != Some(true) {
+        bail!("This shell came in over SSH, and this Telepy server is too old to make sure the join leaves an existing tunnel alone. Update the server ({}), or run telepy join at the computer itself.", api.server);
+    }
+    let (flavour, _) = choose(no_sudo.then_some(Flavour::NoSudo), t.at("level").as_str(), t.at("service").as_str(), rejoin);
+    if matches!(flavour, Flavour::Docker | Flavour::Compose) {
+        bail!("This tunnel runs in a container. Use --print and run the command it prints.");
+    }
+    let sudo = flavour == Flavour::Sudo;
+    if sudo && !place.windows && !place.root && !place.has_sudo {
+        bail!("This tunnel runs as a system service, which only root can replace, and there is no sudo here. Run it as root.");
+    }
+    let secret = t.at("token").as_str().filter(|x| !x.is_empty()).ok_or_else(|| anyhow!("Telepy's answer has no token for the join; update the server or telepy (`telepy update`)."))?;
+    let token = staging.file("token", secret)?;
+    let argv = installer(place, sudo, script, &token, s(t, "transport"));
+    let (program, args) = argv.split_first().ok_or_else(|| anyhow!("nothing to run"))?;
+    let status = std::process::Command::new(program).args(args).env_remove("TELEPY_TOKEN").env_remove("TELEPY_TOKEN_FILE").status().with_context(|| format!("starting {program}"))?;
+    Ok(status.code())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn place() -> Place {
+        Place { windows: false, ssh: false, root: false, has_sudo: true, terminal: true }
+    }
+
+    #[test]
+    fn a_shell_over_ssh_is_told_by_its_variables() {
+        for (set, want) in [(vec![], false), (vec![("SSH_CONNECTION", "1.2.3.4 5 6.7.8.9 22")], true), (vec![("SSH_TTY", "/dev/pts/1")], true), (vec![("SSH_CLIENT", "")], false), (vec![("SSH_CLIENT", "x"), ("BROWSER", "code")], true)] {
+            let var = |k: &str| set.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string());
+            assert_eq!(in_ssh(var), want, "{set:?}");
+        }
+    }
+
+    #[test]
+    fn what_cannot_work_is_said_before_anything_is_done() {
+        let cases: Vec<(&str, Place, bool, Option<&str>, Option<&str>)> = vec![
+            ("a plain account with sudo", place(), false, None, None),
+            ("a new device over SSH: the server guards it", Place { ssh: true, ..place() }, false, None, None),
+            ("a rejoin over SSH", Place { ssh: true, ..place() }, false, Some("nas"), Some("telepy rejoin nas --now")),
+            ("a rejoin at the computer", place(), false, Some("nas"), None),
+            ("no sudo here", Place { has_sudo: false, ..place() }, false, None, Some("--no-sudo")),
+            ("no sudo here, none asked for", Place { has_sudo: false, ..place() }, true, None, None),
+            ("root needs none", Place { has_sudo: false, root: true, ..place() }, false, None, None),
+            ("Windows without sudo", Place { windows: true, has_sudo: false, ..place() }, false, None, None),
+            ("--no-sudo on Windows", Place { windows: true, ..place() }, true, None, Some("Run as administrator")),
+        ];
+        for (what, p, no_sudo, rejoin, want) in cases {
+            let got = refused_here(&p, no_sudo, rejoin);
+            assert_eq!(got.is_some(), want.is_some(), "{what}: {got:?}");
+            assert!(want.is_none_or(|w| got.as_deref().is_some_and(|g| g.contains(w))), "{what}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn the_command_names_the_token_file_never_the_token() {
+        let (script, token) = (Path::new("/tmp/j/install.sh"), Path::new("/tmp/j/token"));
+        let cases: Vec<(&str, Place, bool, &str, &str)> = vec![
+            ("sudo asks on the terminal", place(), true, "auto", "sudo sh /tmp/j/install.sh --token-file /tmp/j/token --auto"),
+            ("no terminal: sudo must not ask", Place { terminal: false, ..place() }, true, "websocket", "sudo -n sh /tmp/j/install.sh --token-file /tmp/j/token --via-web"),
+            ("root", Place { root: true, ..place() }, true, "ssh", "sh /tmp/j/install.sh --token-file /tmp/j/token --via-ssh"),
+            ("without sudo", place(), false, "auto", "sh /tmp/j/install.sh --token-file /tmp/j/token --auto"),
+            ("Windows", Place { windows: true, ..place() }, true, "auto", "powershell.exe -NoProfile -ExecutionPolicy Bypass -File /tmp/j/install.sh -TokenFile /tmp/j/token"),
+        ];
+        for (what, p, sudo, transport, want) in cases {
+            assert_eq!(installer(&p, sudo, script, token, transport).join(" "), want, "{what}");
+        }
+    }
+
+    #[test]
+    fn the_plan_says_what_kind_of_service_it_will_be() {
+        let url = "https://t.example";
+        for (what, p, no_sudo, name, rejoin, want) in [
+            ("new", place(), false, Some("nas"), None, "at https://t.example as 'nas'. It gets its own tunnel key and a system service that starts with the computer (sudo may"),
+            ("no sudo", place(), true, None, None, "a service of this account, which may stop"),
+            ("root says no sudo", Place { root: true, ..place() }, true, None, None, "a system service that starts with the computer, and"),
+            ("rejoin", place(), false, None, Some("nas"), "sets 'nas' up again"),
+            ("Windows", Place { windows: true, ..place() }, false, None, None, "depending on this window"),
+        ] {
+            let text = plan_text(&p, no_sudo, url, name, rejoin);
+            assert!(text.contains(want), "{what}: {text}");
+        }
+    }
+
+    #[test]
+    fn a_stopped_script_leaves_no_usable_ticket_behind() {
+        for (phase, want) in [("waiting", After::Cancel), ("registered", After::Follow), ("connected", After::Follow), ("verified", After::Joined), ("failed", After::Failed)] {
+            assert_eq!(after_a_stop(phase), want, "{phase}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_staged_files_are_private_and_go_away() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let st = Staging::new().unwrap();
+        let (dir, f) = (st.0.clone(), st.file("token", "tpj_x").unwrap());
+        assert_eq!((mode(&dir), mode(&f)), (0o700, 0o600));
+        assert!(st.file("token", "again").is_err(), "never over an existing file");
+        drop(st);
+        assert!(!dir.exists());
+    }
+}

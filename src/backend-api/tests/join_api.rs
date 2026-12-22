@@ -683,3 +683,31 @@ async fn a_tunnel_being_deleted_hands_its_service_key_to_nobody() {
     assert_eq!(script.status, StatusCode::OK, "{}", script.text);
     assert!(app.get(&format!("/api/reverse/server/keys/{id}"), Some(&alice.token)).await.json["service_key"].is_string());
 }
+
+/// `telepy join` 在 SSH 連線裡跑時要的票：只收新裝置。已經是通道的機器被拒、什麼都沒動，指令還能用在別台。
+/// The ticket `telepy join` asks for inside an SSH session: new devices only. A machine that already is a tunnel is
+/// refused with nothing changed, and the command still works for another.
+#[tokio::test]
+async fn a_new_devices_only_command_leaves_an_existing_tunnel_alone() {
+    let Some(lab) = Lab::start().await else { return };
+    let app = &lab.app;
+    let alice = lab.user("alice").await;
+    let web = alice.token.as_str();
+    let mint = |new_only: bool| async move { app.post("/api/reverse/join", Some(web), json!({"key_list": "empty", "new_only": new_only})).await };
+    let register = |token: String, key: String, name: &'static str| async move { device_post(app, &token, json!({"public_key": key, "hostname": name, "username": "ubuntu", "facts": {"transport": "ssh"}})).await };
+    let token_of = |r: &common::Resp| r.json["token"].as_str().unwrap().to_string();
+
+    let (old, new) = (lab.keygen("old-box"), lab.keygen("new-box"));
+    let first = mint(false).await;
+    assert_eq!(first.json["new_only"], false, "{}", first.text);
+    assert_eq!(register(token_of(&first), old.public.clone(), "old-box").await.status, StatusCode::CREATED);
+
+    let guarded = mint(true).await;
+    assert_eq!(guarded.json["new_only"], true, "{}", guarded.text);
+    let refused = register(token_of(&guarded), old.public.clone(), "old-box").await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
+    assert!(refused.text.contains("already is the tunnel 'old-box'") && refused.text.contains("telepy rejoin old-box --now") && refused.text.contains("REGISTERED=0"), "{}", refused.text);
+    let id = guarded.json["id"].as_str().unwrap();
+    assert_eq!(app.get(&format!("/api/reverse/join/{id}"), Some(web)).await.json["phase"], "waiting", "the command stays usable");
+    assert_eq!(register(token_of(&guarded), new.public.clone(), "new-box").await.status, StatusCode::CREATED);
+}
