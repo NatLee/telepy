@@ -23,6 +23,46 @@ async fn telepy(home: &Path, args: &[&str]) -> Out {
     telepy_env(home, args, &[]).await
 }
 
+/// 在這台電腦上加入（假的 sudo，不跑腳本、只記下拿到什麼）：沒有終端機要 --yes、token 只在檔案裡、腳本沒做完就取消票、
+/// 東西都收掉；SSH 連線裡不重新加入。/ Joining this computer, with a stand-in sudo that runs nothing and notes what it
+/// was given: without a terminal it takes --yes, the token is only in a file, a script that stops cancels the ticket,
+/// nothing is left; and no rejoin from inside an SSH session.
+#[cfg(unix)]
+async fn join_on_this_computer(h: &Path) {
+    // root 不經過 sudo，會跑到真的腳本：不測。/ Root goes past sudo and would run the real script: not tested.
+    if String::from_utf8_lossy(&std::process::Command::new("id").arg("-u").output().unwrap().stdout).trim() == "0" {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let o = telepy_env(h, &["join"], &[("SSH_CONNECTION", "")]).await;
+    assert!(o.code == 2 && o.stderr.contains("adds this computer") && o.stderr.contains("(signed in as alice)") && o.stderr.contains("--yes") && o.stdout.is_empty(), "no terminal: {} {}", o.code, o.stderr);
+    let o = telepy(h, &["join", "--docker"]).await;
+    assert!(o.code == 2 && o.stderr.contains("telepy join --print --docker"), "{}", o.stderr);
+
+    let bin = h.join("fake-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let sudo = bin.join("sudo");
+    std::fs::write(&sudo, "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$HOME/sudo.args\"\nenv | grep '^TELEPY_TOKEN' > \"$HOME/sudo.env\"\ncat \"$5\" > \"$HOME/sudo.token\"\nhead -n 1 \"$3\" > \"$HOME/sudo.script\"\nexit ${FAKE_EXIT:-1}\n").unwrap();
+    std::fs::set_permissions(&sudo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let read = |name: &str| std::fs::read_to_string(h.join(name)).unwrap_or_default();
+    for (exit, code, said) in [("1", 1, "The join script stopped"), ("130", 130, "Stopped.")] {
+        let o = telepy_env(h, &["join", "--yes", "--name", "here-box", "--via", "web"], &[("PATH", &path), ("FAKE_EXIT", exit), ("SSH_CONNECTION", "192.0.2.1 5 192.0.2.2 22")]).await;
+        assert!(o.code == code && o.stderr.contains(said) && o.stderr.contains("was cancelled"), "exit {exit}: {} {}", o.code, o.stderr);
+        let args = read("sudo.args");
+        assert!(args.starts_with("-n sh ") && args.contains("/install.sh --token-file ") && args.trim_end().ends_with("--via-web") && !args.contains("tpj_"), "{args}");
+        assert!(read("sudo.token").starts_with("tpj_") && read("sudo.script").starts_with("#!/bin/sh") && read("sudo.env").is_empty(), "{} {}", read("sudo.script"), read("sudo.env"));
+        assert!(!format!("{}{}", o.stdout, o.stderr).contains("tpj_"), "the token is never printed");
+        let dir = args.split_whitespace().nth(2).and_then(|p| Path::new(p).parent()).unwrap().to_path_buf();
+        assert!(!dir.exists(), "{} is still there", dir.display());
+    }
+    let o = telepy_env(h, &["rejoin", "box", "--here", "--yes"], &[("PATH", &path), ("SSH_CONNECTION", "192.0.2.1 5 192.0.2.2 22")]).await;
+    assert!(o.code == 2 && o.stderr.contains("telepy rejoin box --now"), "over SSH: {} {}", o.code, o.stderr);
+}
+
+#[cfg(not(unix))]
+async fn join_on_this_computer(_: &Path) {}
+
 async fn telepy_env(home: &Path, args: &[&str], envs: &[(&str, &str)]) -> Out {
     let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_telepy"))
         .args(args)
@@ -406,8 +446,7 @@ async fn cli_against_the_server() {
     // 取消之後 Telepy 不認得它（404 說成「不認得」，不是失敗）。/ The one-command join (tunnels:manage includes
     // tunnels:join): stdout holds the command alone; --json only its few fields; status / cancel by id; after a cancel
     // Telepy doesn't know it (a 404 is "unknown", not a failure).
-    let o = telepy(h, &["join"]).await;
-    assert!(o.code == 2 && o.stderr.contains("--print") && o.stdout.is_empty(), "no --print: {} {}", o.code, o.stderr);
+    join_on_this_computer(h).await;
     let o = telepy(h, &["join", "--print", "--via", "web"]).await;
     assert_eq!(o.code, 0, "join --print: {}", o.stderr);
     assert_eq!(o.stdout.lines().count(), 1, "{}", o.stdout);

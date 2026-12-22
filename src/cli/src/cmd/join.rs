@@ -1,10 +1,11 @@
 //! `telepy join` / `telepy rejoin`：發一張一行指令的加入票（新裝置，或把一條通道在它的裝置上重新裝好），把要在裝置上
-//! 跑的那一行印出來，必要時等它跑完；`join status` / `wait` / `cancel` 照票的 id 看進度、等、取消。現在只印（`--print`），
-//! 不在裝置上跑任何東西（之後的 `--now`）。現在的伺服器把票寫進資料庫；比較舊的只放記憶體，重開機就不認得了，
+//! 跑的那一行印出來（`--print`），必要時等它跑完；`join status` / `wait` / `cancel` 照票的 id 看進度、等、取消。不加
+//! `--print` 的 `join` 與 `rejoin --here` 直接在這台電腦上跑（`join_here`），`rejoin --now` 請 Telepy 在裝置上跑。現在的伺服器把票寫進資料庫；比較舊的只放記憶體，重開機就不認得了，
 //! 所以到期前的 404 不算失敗。
 //! `telepy join` / `telepy rejoin`: mint a one-command join ticket (a new device, or a tunnel set up again on its
-//! device), print the line to run on the device and optionally wait for it; `join status` / `wait` / `cancel` follow a
-//! ticket by its id. Printing only for now (`--print`): nothing runs on the device (that is the later `--now`).
+//! device), print the line to run on the device (`--print`) and optionally wait for it; `join status` / `wait` / `cancel`
+//! follow a ticket by its id. `join` without `--print` and `rejoin --here` run it on this computer (`join_here`),
+//! `rejoin --now` has Telepy run it on the device.
 //! Current servers keep tickets in their database; older ones kept them in memory, which a restart forgets, so a 404
 //! before the expiry is not proof of failure.
 
@@ -16,7 +17,7 @@ const POLL: Duration = Duration::from_secs(2);
 /// Telepy to collect the device's log.
 const SETTLE_WAIT: Duration = Duration::from_secs(120);
 /// 一次查詢最多等多久。/ How long one look may take.
-const LOOK_TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const LOOK_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// `--via` → API 的 `transport`（`web` = `websocket`）。/ `--via` → the API's `transport` (`web` = `websocket`).
 pub(crate) fn api_transport(via: &str) -> &'static str {
@@ -291,7 +292,7 @@ pub(crate) fn refusal_text(status: u16, body: &Value, server: &str, token: bool)
 
 /// [`refusal_text`] 用在一個錯誤上：換成帶狀態碼的 `Explained`（結束碼照舊 4），其他原樣。
 /// [`refusal_text`] applied to an error: an `Explained` keeping the status (exit code 4), anything else unchanged.
-fn explained(e: anyhow::Error, api: &Api) -> anyhow::Error {
+pub(crate) fn explained(e: anyhow::Error, api: &Api) -> anyhow::Error {
     let text = e.downcast_ref::<api::HttpError>().and_then(|h| refusal_text(h.status, &h.body, &api.server, api.uses_token()).map(|m| (h.status, m)));
     match text {
         Some((status, message)) => api::Explained { status, message }.into(),
@@ -387,7 +388,7 @@ fn stop_on_ctrl_c(id: String, seen: Seen) {
 }
 
 /// 查一次票。/ Look at a ticket once.
-fn look_up(api: &Api, id: &str) -> Result<Look> {
+pub(crate) fn look_up(api: &Api, id: &str) -> Result<Look> {
     match api.json_timeout(Method::GET, &format!("/api/reverse/join/{id}"), None, Some(LOOK_TIMEOUT)) {
         Ok(t) => Ok(Look::Ticket(t)),
         Err(e) if e.downcast_ref::<api::HttpError>().is_some_and(|h| h.status == 404) => Ok(Look::Gone),
@@ -397,7 +398,7 @@ fn look_up(api: &Api, id: &str) -> Result<Look> {
 
 /// 等到裝置加入（或失敗、過期、不見）。`start` = 剛發出的票（有的話）。
 /// Wait until the device is in (or it failed, expired or is gone). `start` = the ticket just minted, if any.
-fn wait_for(api: &Api, id: &str, start: Option<Value>) -> Result<i32> {
+pub(crate) fn wait_for(api: &Api, id: &str, start: Option<Value>) -> Result<i32> {
     // 最後看到的期限與階段（Ctrl+C 時說的話看它們）。/ The expiry and phase last seen (what Ctrl+C says depends on them).
     let field = |t: Option<&Value>, k: &str| t.and_then(|t| t.at(k).as_str().map(str::to_string));
     let is_run = |t: Option<&Value>| t.is_some_and(|t| !t.at("run").is_null());
@@ -451,11 +452,10 @@ fn wait_for(api: &Api, id: &str, start: Option<Value>) -> Result<i32> {
     }
 }
 
-/// 沒給 `--print`：說要加什麼（現在只能印）。結束碼 2，跟其他用錯的時候一樣。
-/// No `--print`: say what to add (printing is all there is for now). Exit 2, like any other usage error.
-fn needs_print(command: &str) -> Result<i32> {
-    print_error(&anyhow!("add --print: for now {command} only prints the command, and you run it on the device.\nRunning it on the device from here comes later."));
-    Ok(2)
+/// 只對印出來的指令有意義的旗標（在這台電腦上加入時沒有）。純函式。/ The flags that only mean something for a printed
+/// command, not for a join on this computer. Pure.
+pub(crate) fn print_only(out: &JoinOutput) -> Option<&'static str> {
+    [(out.windows, "--windows"), (out.docker, "--docker"), (out.compose, "--compose"), (out.wait, "--wait"), (out.json, "--json")].into_iter().find(|(on, _)| *on).map(|(_, f)| f)
 }
 
 /// 印出發好的票：指令單獨一行在 stdout（或 `--json`），其餘在 stderr；`--wait` 就接著等。
@@ -572,7 +572,14 @@ pub(crate) fn join_cmd(a: JoinArgs, open: impl Fn() -> Result<Api>) -> Result<i3
         Some(JoinAction::Status { id, json }) => join_status(&open()?, ticket_id(&id)?, json),
         Some(JoinAction::Wait { id }) => wait_for(&open()?, ticket_id(&id)?, None),
         Some(JoinAction::Cancel { id }) => join_cancel(&open()?, ticket_id(&id)?),
-        None if !a.out.print => needs_print("telepy join"),
+        None if !a.out.print => {
+            if let Some(flag) = print_only(&a.out) {
+                print_error(&anyhow!("{flag} goes with --print: telepy join --print {flag} prints the command to run on the device. Without --print, telepy join adds this computer."));
+                return Ok(2);
+            }
+            let name = a.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+            join_here::run_here(&join_here::signed_in(open())?, name, &a.via, join_here::Asked { no_sudo: a.out.no_sudo, yes: a.yes }, None)
+        }
         None => {
             let api = open()?;
             let mut body = json!({ "transport": api_transport(&a.via) });
@@ -587,8 +594,8 @@ pub(crate) fn join_cmd(a: JoinArgs, open: impl Fn() -> Result<Api>) -> Result<i3
 
 /// `telepy rejoin <tunnel>`。
 pub(crate) fn rejoin_cmd(a: RejoinArgs, open: impl Fn() -> Result<Api>) -> Result<i32> {
-    if !a.out.print && !a.now {
-        print_error(&anyhow!("add --print to get the command to run on the device, or --now to have Telepy run it there through the tunnel."));
+    if !a.out.print && !a.now && !a.here {
+        print_error(&anyhow!("add --now to have Telepy run it on the device through the tunnel, --here when this computer is the device, or --print for the command to run there yourself."));
         return Ok(2);
     }
     if a.tunnel.contains('@') {
@@ -602,7 +609,7 @@ pub(crate) fn rejoin_cmd(a: RejoinArgs, open: impl Fn() -> Result<Api>) -> Resul
     let mut label = format!("tunnel #{}", a.tunnel.trim());
     let id = match dashboard(&api) {
         Ok(d) => {
-            if a.now {
+            if a.now || a.here {
                 if let Some(why) = ambiguous_number(&d.tunnels, &a.tunnel) {
                     print_error(&anyhow!("{why}"));
                     return Ok(2);
@@ -620,6 +627,9 @@ pub(crate) fn rejoin_cmd(a: RejoinArgs, open: impl Fn() -> Result<Api>) -> Resul
         },
         Err(e) => return Err(e),
     };
+    if a.here {
+        return join_here::run_here(&api, None, "auto", join_here::Asked { no_sudo: a.out.no_sudo, yes: a.yes }, Some((id, a.tunnel.trim())));
+    }
     if a.now {
         return rejoin_now(&api, id, &a.tunnel, &label, a.out.json);
     }

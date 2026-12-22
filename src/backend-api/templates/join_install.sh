@@ -1182,6 +1182,11 @@ main() {
         wget|uclient-fetch) if "$HTTP_TOOL" --help 2>&1 | grep -q -- '--post-file'; then HTTP_POST_FILE=1; fi ;;
     esac
     [ -n "$HTTP_TOOL" ] || die "no HTTP tool found (curl, wget or uclient-fetch): $(pkg_hint curl)"
+    # Whoever handed the token over in a file wants it off every command line: a tool that could only send it on its own
+    # is not used. (A pasted command has the token on its line already.)
+    if [ -n "$TOKEN_FILE" ] && [ "$CHECK_ONLY" -eq 0 ] && [ "$HTTP_TOOL" != curl ] && [ "$HTTP_POST_FILE" -eq 0 ]; then
+        die "$HTTP_TOOL has no --post-file, so the join token would be on its command line; nothing was installed. Install curl ($(pkg_hint curl)), or run the command from Telepy yourself"
+    fi
     if [ -n "$TIMEOUT_BIN" ]; then note "http: $HTTP_TOOL; timeout: $TIMEOUT_BIN"; else note "http: $HTTP_TOOL; timeout: built-in watchdog"; fi
 
     # The SSH client that will run the tunnel. "ssh" is not always OpenSSH: stock OpenWrt's /usr/bin/ssh is dbclient.

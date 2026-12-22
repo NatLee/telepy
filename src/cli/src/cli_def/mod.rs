@@ -132,13 +132,13 @@ pub enum Cmd {
     ///
     /// `telepy api tokens` lists the tokens; `telepy api activity [--follow]` lists the calls.
     Api(ApiArgs),
-    /// Add a device to Telepy with one command
+    /// Add this computer, or another device, to Telepy
     ///
-    /// telepy join --print prints the one-time command to paste on the device: it sets up a key and a tunnel that runs as a service, and is done once Telepy has logged in through it. It works once and expires after 30 minutes. status, wait and cancel follow one by its id.
+    /// telepy join adds the computer it runs on: it sets up a key and a tunnel that runs as a service, and is done once Telepy has logged in through it. Run it as yourself; it uses sudo where it has to. telepy join --print prints the one-time command for another device instead (it works once and expires after 30 minutes); status, wait and cancel follow one by its id. It only adds: a tunnel this account already has here is left alone (telepy rejoin sets it up again).
     Join(JoinArgs),
     /// Set a tunnel up again on its device, with its own key
     ///
-    /// telepy rejoin <tunnel> --print prints a command that only accepts that tunnel's key: it never adds a tunnel or changes the key. Only the tunnel's owner can rejoin it.
+    /// --now has Telepy do it through the tunnel, --here does it on this computer (which must be the device), --print prints the command to run there. It only accepts that tunnel's key: it never adds a tunnel or changes the key. Only the tunnel's owner can rejoin it.
     Rejoin(RejoinArgs),
     /// Your SSH keys in Telepy, and why ssh won't get in
     ///

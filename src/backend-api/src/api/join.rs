@@ -213,6 +213,13 @@ pub fn rejoin_mismatch(tunnel: &str) -> String {
     )
 }
 
+/// 只准加入新裝置的指令碰到已經是通道的機器。/ A new-devices-only command met a machine that already is a tunnel.
+pub fn already_a_tunnel(tunnel: &str) -> String {
+    format!(
+        "This machine's tunnel key already is the tunnel '{tunnel}', so nothing was changed: this command only adds a new device. To set '{tunnel}' up again, use telepy rejoin {tunnel} --now, or telepy rejoin {tunnel} --here at the machine itself."
+    )
+}
+
 pub(super) fn ticket_json(t: &Ticket) -> Value {
     json!(t)
 }
@@ -246,9 +253,9 @@ async fn create_ticket(State(state): State<AppState>, AuthUser(user): AuthUser, 
     }
     let mine = super::device_keys::key_list_choice(&body)?;
     let transport = parse_device_transport(json_str(&body, "transport"))?;
-    let (token, t) = state
-        .join
-        .mint(user.id, name, mine, transport)
+    let new_only = body.get("new_only").and_then(Value::as_bool).unwrap_or(false);
+    let minted = if new_only { state.join.mint_new_only(user.id, name, mine, transport) } else { state.join.mint(user.id, name, mine, transport) };
+    let (token, t) = minted
         .ok_or_else(|| join_error(StatusCode::TOO_MANY_REQUESTS, "too_many_join_tokens", "Too many open join commands; use or cancel one first."))?;
     let base = base_url(&state, &headers);
     let mut v = ticket_json(&t);
@@ -663,6 +670,9 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
         None => {
             if existing.as_ref().is_some_and(|e| e.user_id != user.id) {
                 return Err((StatusCode::CONFLICT, "This machine's tunnel key is already registered by another Telepy user.".into()));
+            }
+            if let Some(e) = existing.as_ref().filter(|_| t.new_only) {
+                return Err((StatusCode::CONFLICT, already_a_tunnel(&e.host_friendly_name)));
             }
             user.id
         }

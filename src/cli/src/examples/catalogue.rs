@@ -794,6 +794,16 @@ pub const EXAMPLES: &[Example] = &[
         quiet: "",
     },
     Example {
+        id: "joinHere",
+        topic: "setup",
+        title: "Add this computer",
+        note: "Says what it will do and asks first; --yes skips the question. Run it as yourself: it uses sudo when the tunnel becomes a system service, and --no-sudo makes it a service of your account. It only adds: a tunnel your account already has here is left alone.",
+        lines: &["telepy join", "telepy join --no-sudo --name lab-pi --yes"],
+        needs: &["tunnels:join"],
+        output: &[],
+        quiet: "device",
+    },
+    Example {
         id: "join",
         topic: "setup",
         title: "Add a device with one command",
@@ -832,6 +842,16 @@ pub const EXAMPLES: &[Example] = &[
         needs: &["tunnels:join"],
         output: &["\u{1b}[32m✓\u{1b}[0m Rejoin command jG0A… for 'office-pi': run the line below on its", "  device.", "curl -fsSL 'https://telepy.example.com/api/join/install.sh' | sudo sh -s -- …", "  \u{1b}[2mTelepy hasn't seen how its tunnel runs yet: this is the command for a\u{1b}[0m", "  \u{1b}[2msystem service; --no-sudo prints the one for a user service.\u{1b}[0m", "  \u{1b}[2mIt works once and expires 2026-12-21 14:55 (in 30 minutes).\u{1b}[0m", "  \u{1b}[2mFollow it: telepy join wait jG0A…  ·  cancel it:\u{1b}[0m", "  \u{1b}[2mtelepy join cancel jG0A…\u{1b}[0m"],
         quiet: "",
+    },
+    Example {
+        id: "rejoinHere",
+        topic: "setup",
+        title: "Rejoin a tunnel on this computer",
+        note: "For the tunnel's own device, when you are at it: asks first, and is refused over SSH, where it could cut you off. Use --now then.",
+        lines: &["telepy rejoin <tunnel> --here"],
+        needs: &["tunnels:join"],
+        output: &[],
+        quiet: "device",
     },
     Example {
         id: "rejoinNow",

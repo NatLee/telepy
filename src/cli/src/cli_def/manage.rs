@@ -476,6 +476,9 @@ pub struct JoinArgs {
     /// How the device reaches Telepy: auto = its SSH port, and its web port when that is blocked (default); ssh = only the SSH port; web = only the web port
     #[arg(long, value_parser = ["auto", "ssh", "web"], default_value = "auto")]
     pub via: String,
+    /// On this computer: go ahead without asking first (the script still asks before it installs anything missing)
+    #[arg(long, short = 'y', conflicts_with = "print")]
+    pub yes: bool,
     #[command(flatten)]
     pub out: JoinOutput,
 }
@@ -514,6 +517,12 @@ pub struct RejoinArgs {
     /// Run it on the device now, through its own tunnel (Linux and OpenWrt; Telepy logs in as the account the tunnel's service needs). The tunnel restarts; nothing is retried
     #[arg(long, conflicts_with_all = ["print", "no_sudo", "windows", "docker", "compose"])]
     pub now: bool,
+    /// Run it on this computer, which must be the tunnel's own device
+    #[arg(long, conflicts_with_all = ["now", "print", "windows", "docker", "compose", "wait", "json"])]
+    pub here: bool,
+    /// With --here: go ahead without asking first
+    #[arg(long, short = 'y', requires = "here")]
+    pub yes: bool,
     #[command(flatten)]
     pub out: JoinOutput,
 }
