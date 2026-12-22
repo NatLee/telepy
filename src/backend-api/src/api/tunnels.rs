@@ -1020,17 +1020,16 @@ fn probe_error(status: StatusCode, code: &str, msg: impl Into<String>) -> ApiErr
     ApiError::new(status, json!({ "error": msg.into(), "code": code }))
 }
 
-/// 「立即重新整理」裝置的位址與基本狀況：跟每天那次同一個唯讀腳本，走連線池。owner / ADMIN；每條隧道每分鐘一次。
-/// Refresh the device's addresses and facts now: the daily read-only script over the pooled connection.
+/// 「立即重新整理」裝置的位址與基本狀況：跟每天那次同一個唯讀腳本，owner / ADMIN；每條隧道每分鐘一次。
+/// Refresh the device's addresses and facts now: the daily read-only script.
 /// Owner / ADMIN; once a minute per tunnel.
-#[utoipa::path(post, path = "/api/reverse/server/{id}/probe", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, description = "The fresh endpoint (probe_error set when the device could not be asked)", body = super::schemas::TunnelEndpoint), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "code = device_offline; device_changed when the connection changed during the refresh and its result was dropped", body = super::schemas::ProbeError), (status = 429, description = "code = too_soon; retry_after = seconds", body = super::schemas::ProbeError)))]
+#[utoipa::path(post, path = "/api/reverse/server/{id}/probe", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, description = "The fresh endpoint (probe_error set when the device could not be asked)", body = super::schemas::TunnelEndpoint), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "code = device_offline; device_changed when the connection changed during the refresh and its result was dropped", body = super::schemas::ProbeError), (status = 429, description = "code = too_soon; retry_after = seconds", body = super::schemas::ProbeError), (status = 500, description = "code = not_stored: the answer could not be saved", body = super::schemas::ProbeError)))]
 async fn probe_now(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     let t = visible_tunnel(&state, user.id, id).await?;
     if !permissions::check_access(&state.db, user.id, &t, Permission::Admin).await? {
         return Err(ApiError::detail(StatusCode::FORBIDDEN, "Only the owner or an ADMIN sharee can refresh the device facts."));
     }
-    let port = u16::try_from(t.reverse_port).map_err(|_| ApiError::internal("bad reverse port"))?;
-    let Some(live) = state.status.endpoints().get(&port).cloned() else {
+    if state.gateway.period(crate::ports::Device::of(&t)).is_none() {
         return Err(probe_error(StatusCode::CONFLICT, "device_offline", format!("The device '{}' is offline.", t.host_friendly_name)));
     };
     if let Err(wait) = state.device_info.begin_refresh(t.id, std::time::Instant::now()) {
@@ -1038,9 +1037,10 @@ async fn probe_now(State(state): State<AppState>, AuthUser(user): AuthUser, Path
         e.body.put("retry_after", json!(wait));
         return Err(e);
     }
-    let peer_public = live.ip.parse::<std::net::IpAddr>().is_ok_and(|ip| crate::geoip::scope(ip) == crate::geoip::Scope::Public);
-    if crate::device_info::refresh(&state, &t, port, peer_public).await == crate::device_info::Stored::PeriodChanged {
-        return Err(probe_error(StatusCode::CONFLICT, "device_changed", "The device's connection changed during the refresh, so nothing was updated."));
+    match crate::device_info::ask_and_store(&state, &t).await.stored {
+        Stored::Yes => {}
+        Stored::PeriodEnded => return Err(probe_error(StatusCode::CONFLICT, "device_changed", "The device's connection changed during the refresh, so nothing was updated.")),
+        Stored::Failed => return Err(probe_error(StatusCode::INTERNAL_SERVER_ERROR, "not_stored", "What the device answered could not be saved. The server's log says why.")),
     }
     Ok(Json(endpoint_for(&state, user.id, user.is_superuser, &t).await?))
 }

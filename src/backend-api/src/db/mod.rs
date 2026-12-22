@@ -25,6 +25,7 @@ pub mod push;
 pub mod oauth;
 pub mod oidc;
 pub mod passwords;
+pub mod periods;
 pub mod pool;
 pub mod registrations;
 pub mod recordings;
