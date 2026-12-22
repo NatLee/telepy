@@ -14,6 +14,19 @@ use serde_json::{json, Value};
 use telepy_server::ssh::pool::{superseded, MAX_SESSIONS};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
+/// 這個 port 給了別條通道：跟寫入資料庫的那幾個函式提交時做的是同一步（不等斷線）。/ The port goes to another tunnel: the very
+/// step the functions that write to the DB take as they commit (the disconnects are not waited for).
+fn given_away(state: &telepy_server::state::AppState, dev: telepy_server::ports::Device) {
+    let next = telepy_server::ports::Device::new(dev.tunnel_id + 1000, dev.port, "ssh-ed25519 another");
+    drop(state.publish_destination(Some(dev), Some(next)));
+}
+
+/// 又是原來的目的地了，裝置重新連上。/ The same destination again, and the device connects again.
+async fn given_back(lab: &Lab, dev: &Device) {
+    drop(lab.app.state.publish_destination(None, Some(dev.at())));
+    lab.reconnect_device(dev).await;
+}
+
 async fn list(lab: &Lab, user: &LabUser, dev: &Device, os_user: &str) -> StatusCode {
     let r = lab.app.get(&format!("/api/sftp/list/{}/{os_user}", dev.tunnel_id), Some(&user.token)).await;
     assert!(r.status != StatusCode::OK || r.text.contains("marker.txt"), "{}", r.text);
@@ -554,6 +567,7 @@ async fn a_handshake_finishing_after_its_port_changed_hands_is_not_pooled() {
     assert_eq!(state.pool.connections(port, "pi"), 0, "nothing pooled");
     // 之後的請求重新握手，照常。/ A later request shakes hands afresh, as usual.
     std::fs::remove_file(boxm.home.join(".lab-slow-accepts")).unwrap();
+    given_back(&lab, &dev).await;
     assert!(state.pool.session_channel(&state, at, "pi").await.is_ok());
 }
 
@@ -721,6 +735,7 @@ async fn a_port_that_changes_hands_during_a_handshake_voids_it() {
     wait::until("the void connection to be disconnected", LIMIT, || boxm.dropped_connections() == 1).await;
     assert_eq!(state.pool.connections(port, "ops"), 0, "never pooled");
 
+    given_back(&lab, &dev).await;
     let (_lease, channel) = wait::within("a later caller", LIMIT, state.pool.session_channel(&state, at, "ops")).await.expect("a later caller handshakes afresh");
     let r = telepy_server::ssh::exec::run_on(channel, "whoami", Duration::from_secs(5), 1024).await.unwrap();
     assert_eq!(r.stdout.text.trim(), "ops");
@@ -779,7 +794,7 @@ async fn a_superseded_terminal_probe_does_not_handshake_again() {
     let alice = lab.user("alice").await;
     let boxm = lab.machine("box", &[("ops", &[&lab.service])], false).await;
     let dev = lab.device(&alice, "box", &boxm).await;
-    let (state, port) = (lab.app.state.clone(), dev.reverse_port as i64);
+    let state = lab.app.state.clone();
     let at = dev.at();
     let before = state.pool.connect_attempts();
     boxm.hold_next_login("ops");
@@ -873,32 +888,35 @@ async fn a_request_holding_the_old_tunnel_never_reaches_the_ports_next_owner() {
 }
 
 
-/// 一段由好幾次取用組成的工作（檔案管理的 exec 模式、桌面的螢幕偵測）從一個 `Entry` 起算：裝置只是重連了照常；port 換過
-/// 主人（例如只換了裝置金鑰，通道與 port 都沒變）之後就是 `Superseded`，新的取用則照常。換主人時借著的連線也馬上斷，不等
-/// 借用的人放手（#764）。/ Work made of several acquisitions (the file manager's exec mode, the desktop's screen
-/// detection) counts from one `Entry`: a device that merely reconnected is fine; once the port changed hands (a
-/// key-only change, say: same tunnel, same port) it is `Superseded`, while a fresh acquisition works. A connection held
-/// at the change of hands goes at once, not when its holder lets go (#764).
+/// 一份工作認的是它的目的地（檔案管理的 exec 模式、桌面的螢幕偵測都拿著同一個 `Device`）：裝置只是重連了照常；只換了裝置金鑰
+/// （通道與 port 都沒變）就是 `Superseded`，借著的連線也馬上斷，不等借用的人放手；換回同一把金鑰又是同一個目的地。
+/// Work goes by its destination (the file manager's exec mode and the desktop's screen detection hold one `Device`): a
+/// device that merely reconnected is fine; a new device key alone (same tunnel, same port) makes it `Superseded`, and a
+/// connection held goes at once, not when its holder lets go; the same key again is the same destination again.
 #[tokio::test]
-async fn work_from_one_entry_stops_at_a_change_of_hands_but_not_at_a_reconnect() {
+async fn work_stops_at_a_new_device_key_but_not_at_a_reconnect() {
     let Some(lab) = Lab::start().await else { return };
     let alice = lab.user("alice").await;
     let boxm = lab.machine_with("box", &[("pi", &[&lab.service])], MachineOpts { shell: true, ..Default::default() }).await;
     let dev = lab.device(&alice, "box", &boxm).await;
     lab.username(&alice, &dev, "pi").await;
     let state = &lab.app.state;
-    let port = dev.at().port;
-    let entry = state.pool.entry(state, dev.at());
-    assert!(state.pool.session_channel_from(state, entry, "pi").await.is_ok());
+    let work = dev.at();
+    let session = || async { state.pool.session_channel(state, work, "pi").await.map(drop) };
+    session().await.unwrap();
     lab.reconnect_device(&dev).await;
-    assert!(wait::within("the same entry after a reconnect", LIMIT, state.pool.session_channel_from(state, entry, "pi")).await.is_ok(), "a reconnect is not a change of hands");
+    wait::within("the same work after a reconnect", LIMIT, session()).await.expect("a reconnect changes no destination");
 
-    let held = state.pool.acquire(state, dev.at(), "pi").await.unwrap();
-    // 換主人（`api::tunnels::port_changed_hands` 對 gateway 與連線池做的）。/ A change of hands (what
-    // `api::tunnels::port_changed_hands` does to the gateway and the pool).
-    given_away(&state, at);
-    let e = state.pool.session_channel_from(state, entry, "pi").await.map(drop).expect_err("the old entry is done");
+    let held = state.pool.acquire(state, work, "pi").await.unwrap();
+    let one = format!("/api/reverse/server/keys/{}", dev.tunnel_id);
+    let r = lab.app.patch(&one, Some(&alice.token), json!({"key": lab.keygen("another-machine").public})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let e = session().await.expect_err("the work was for the earlier key");
     assert!(superseded(&e), "{e:#}");
     wait::until("the held connection to go", LIMIT, || held.device().is_closed()).await;
-    assert!(state.pool.session_channel(state, dev.at(), "pi").await.is_ok(), "a fresh acquisition works");
+
+    let r = lab.app.patch(&one, Some(&alice.token), json!({"key": dev.key.public})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    lab.reconnect_device(&dev).await;
+    wait::within("the same destination again", LIMIT, session()).await.expect("the same tunnel, port and key");
 }

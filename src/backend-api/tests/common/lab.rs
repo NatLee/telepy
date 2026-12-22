@@ -1379,16 +1379,21 @@ impl Lab {
         self.device_at(owner, name, target, free_port()).await
     }
 
+    /// 一條通道，跟正式的建立走同一步（提交時把 port 交給它）。/ A tunnel, made by the very step the real create takes (its
+    /// port is handed to it as the row is committed).
+    async fn tunnel_row(&self, owner: &LabUser, name: &str, key: &LabKey, reverse_port: u16) -> db::tunnels::Tunnel {
+        let state = &self.app.state;
+        let new = db::tunnels::NewTunnel { user_id: owner.id, host_friendly_name: name, key: &key.public, reverse_port: i64::from(reverse_port), description: None, default_username_id: None };
+        let (t, withdrawn) = db::tunnels::create_and(&state.db, new, |t| state.publish_destination(None, Some(telepy_server::ports::Device::of(t)))).await.unwrap();
+        state.gateway.cut(withdrawn, "a new tunnel took this reverse port").await;
+        t
+    }
+
     /// 同 [`Lab::device`]，號碼由呼叫的人給（例如一個剛被別條通道放掉的 port）。/ As [`Lab::device`], on a number the caller
     /// gives (a port another tunnel just let go of, say).
     pub async fn device_at(&self, owner: &LabUser, name: &str, target: &Machine, reverse_port: u16) -> Device {
         let key = self.keygen(&format!("{name}-tunnel-{}", next_id())); // 流水號：macOS 不分大小寫（MyBox / mybox）。/ Counter: macOS ignores case.
-        let t = db::tunnels::create(
-            &self.app.state.db,
-            db::tunnels::NewTunnel { user_id: owner.id, host_friendly_name: name, key: &key.public, reverse_port: reverse_port as i64, description: None, default_username_id: None },
-        )
-        .await
-        .unwrap();
+        let t = self.tunnel_row(owner, name, &key, reverse_port).await;
         // 和正式的建立一樣：隧道自己的服務金鑰馬上產生。/ Like the real create: the tunnel's own service key exists at once.
         target.trust_telepy(&telepy_server::ssh::tunnel_keys::ensure(&self.app.state, t.id).await.unwrap());
         let ssh = self.spawn_tunnel(&key, reverse_port, target.port, name).await;
@@ -1401,12 +1406,7 @@ impl Lab {
     pub async fn device_via_port(&self, owner: &LabUser, name: &str, target: &Machine, gw_port: u16, extra_opts: &[String]) -> Device {
         let key = self.keygen(&format!("{name}-tunnel-{}", next_id())); // 流水號：macOS 不分大小寫（MyBox / mybox）。/ Counter: macOS ignores case.
         let reverse_port = free_port();
-        let t = db::tunnels::create(
-            &self.app.state.db,
-            db::tunnels::NewTunnel { user_id: owner.id, host_friendly_name: name, key: &key.public, reverse_port: reverse_port as i64, description: None, default_username_id: None },
-        )
-        .await
-        .unwrap();
+        let t = self.tunnel_row(owner, name, &key, reverse_port).await;
         target.trust_telepy(&telepy_server::ssh::tunnel_keys::ensure(&self.app.state, t.id).await.unwrap());
         let mut opts: Vec<String> = ["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"].map(String::from).to_vec();
         opts.extend(extra_opts.iter().cloned());
@@ -1419,12 +1419,7 @@ impl Lab {
     pub async fn device_requesting(&self, owner: &LabUser, name: &str, target: &Machine, requested: u16) -> Device {
         let key = self.keygen(&format!("{name}-tunnel-{}", next_id())); // 流水號：macOS 不分大小寫（MyBox / mybox）。/ Counter: macOS ignores case.
         let reverse_port = free_port();
-        let t = db::tunnels::create(
-            &self.app.state.db,
-            db::tunnels::NewTunnel { user_id: owner.id, host_friendly_name: name, key: &key.public, reverse_port: reverse_port as i64, description: None, default_username_id: None },
-        )
-        .await
-        .unwrap();
+        let t = self.tunnel_row(owner, name, &key, reverse_port).await;
         target.trust_telepy(&telepy_server::ssh::tunnel_keys::ensure(&self.app.state, t.id).await.unwrap());
         let no_pin = ["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"].map(String::from);
         let ssh = self.spawn_tunnel_requesting(&key, requested, reverse_port, target.port, name, self.gw_port, &no_pin).await;

@@ -238,7 +238,7 @@ async fn an_identity_change_is_decided_once_it_owns_the_tunnel() {
         let mut asked = Box::pin(lab.app.patch(&one, Some(&alice.token), sent));
         assert!(tokio::time::timeout(Duration::from_millis(300), &mut asked).await.is_err(), "the request waits");
         let patch = TunnelPatch { host_friendly_name: None, key: key.as_deref(), reverse_port: port, description: None, default_username_id: None };
-        tunnels::update(db, t.id, patch).await.unwrap().unwrap();
+        tunnels::update(db, t.id, patch, |_, _| ()).await.unwrap().unwrap();
         drop(upkeep);
         let r = asked.await;
         assert_eq!(r.status, StatusCode::OK, "{}", r.text);
