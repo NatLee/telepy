@@ -53,7 +53,7 @@ pub(super) fn vpn_check(path: VpnPath, plan: &VpnPlan, tunnel: &str, target: &st
         }
     }
     if tries.is_empty() {
-        ui::tell_out(color::PLAIN, &format!("Nothing to try: Telepy knows no host with an open port in these networks. Scan first (telepy lan scan {target}) or name one: --probe 192.168.1.20:22"));
+        ui::tell_out(color::PLAIN, &format!("Nothing to try: Telepy knows no host with an open port in these networks. Scan first (telepy lan scan {tunnel}) or name one: --probe 192.168.1.20:22"));
         return Ok(0);
     }
     let (port, source) = match path {

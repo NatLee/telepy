@@ -447,7 +447,7 @@ export const cli: Record<keyof typeof source, string> = {
     "cli.cmd.status": "1 本のトンネルの詳細：状態・グローバル IP と LAN のアドレス・稼働時間・デバイス情報",
     "cli.cmd.join": "このコンピューターを Telepy に追加するか、別のデバイス用の 1 回限りの追加コマンドを作り（--print）、確認・待機・取り消しもできます",
     "cli.cmd.rejoin": "1 つのトンネルを自分のデバイスで設定し直します。ここから（--now）、デバイス上で（--here）、または表示したコマンドで（トンネルの所有者だけ）",
-    "cli.cmd.ssh": "トンネル経由でデバイスに SSH 接続。まず Telepy の SSH ポートを試し、応答がなければ Web ポートを使います",
+    "cli.cmd.ssh": "トンネル経由でデバイスに SSH 接続。まず Telepy の SSH ポートを試し、応答がなければ Web ポートを使います。トンネルを省略すると一覧からデバイスを選べます（sftp、status、vpn も同じ）",
     "cli.cmd.scp": "scp でファイルをコピー",
     "cli.cmd.rsync": "Telepy 経由の rsync でファイルを同期。rsync のオプションはいつもどおり、Telepy 自身のもの（--identity、--ssh-opt、--via）は先に",
     "cli.cmd.sftp": "デバイスへ sftp を開く",

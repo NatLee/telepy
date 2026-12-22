@@ -70,6 +70,9 @@ hmac = "0.12"
 # 終端機寬度與字元欄寬：Tapi 旁邊的文字先折行，不讓終端機自己換行把圖切開。
 # Terminal width and character widths: the text beside Tapi is wrapped first, so the terminal never wraps it through the art.
 terminal_size = "0.4"
+# 沒填通道時的選單（pick.rs）：逐鍵讀鍵盤、終端機大小，三個系統都一樣；畫面自己畫。
+# The menu when the tunnel is left out (pick.rs): reading single keys and the terminal's size on all three systems; the drawing is our own.
+crossterm = { version = "0.29", default-features = false, features = ["events", "windows"] }
 # `telepy password` / `telepy mfa`：不回顯地問密碼（Ctrl+C 時先把終端機設定還原）。/ Passwords asked without echo (the terminal is restored on Ctrl+C).
 rpassword = "7"
 # `telepy mfa totp add` / `passkey add` 在終端機裡畫的 QR code（只要編碼與模組，不要圖檔、SVG）。/ The QR codes drawn in the terminal (encoding and modules only: no image or SVG renderers).
@@ -102,7 +105,7 @@ libc = "0.2"
 
 # `telepy vpn` 找系統管理員權限用（IsUserAnAdmin），以及看記錄檔的程序還在不在（OpenProcess）。/ For `telepy vpn`'s administrator check (IsUserAnAdmin) and whether a record's process still runs (OpenProcess).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_Foundation", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_Security"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_Foundation", "Win32_System_Console", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_Security"] }
 # 選用的 Telepy VPN 服務（註冊、啟動、跟 Windows 的服務管理員對話）。/ The optional Telepy VPN service (register, start, talk to the Windows service manager).
 windows-service = "0.8"
 

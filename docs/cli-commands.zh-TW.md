@@ -10,6 +10,22 @@
 
 目標就是一條通道，也可以加上裝置帳號：`box` 用這條通道的預設帳號，`box@pi` 用 `pi`（寫成 `pi@box` 也行）。`telepy <指令> --help` 會列出該指令的所有選項，最後附上它的範例；`telepy examples` 依主題（`telepy examples forward`）或依指令（`telepy examples lan wake`）列出範例。
 
+忘了裝置叫什麼名字？`telepy ssh`、`sftp`、`status`、`vpn` 可以不填通道，直接從清單裡選：
+
+```
+$ telepy ssh
+Choose a device for ssh: rpi
+❯ natlee-rpi5  online   8 ms    home
+  rpi-garage   offline  3d ago  home
+2 of 13 devices · ↑↓ move · type to filter · Enter choose · Esc cancel
+
+→ telepy ssh natlee-rpi5@pi
+```
+
+↑ ↓ 移動，打字會依名稱或標籤篩選，Enter 選定，Esc 或 Ctrl+C 取消（結束碼 130）。通道有好幾個帳號又沒有預設時，接著再選帳號。選完會印出完整的指令，下次可以直接照打（`--` 後面的部分只寫成 `…`，免得裡面有密碼）。離線的裝置排在最後，只有 `status` 選得了。只有一條通道時，`status` 與 `vpn` 直接用它。
+
+有人能回答時才會出現清單。接到管線、加了 `--plain` 或 `--json`、或設了 `CI` 時，沒填通道就照舊處理：`status` 與 `vpn` 只看得到一條時直接用它，其他情況都是錯誤。其他指令一律不問：手一快就在選錯的裝置上跑了 `exec`、`cp` 或 `rejoin`，那可不叫方便。
+
 ### 找出你的通道
 
 ```sh

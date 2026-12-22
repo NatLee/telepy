@@ -86,6 +86,25 @@ jobs:
           path: dist/
           retention-days: 3
 
+  menu:
+    name: The device menu in a console
+    needs: [cli]
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: telepy-windows
+          path: lab-bin
+      # 選單要真的主控台（ConPTY）；其他步驟都沒有。/ The menu needs a real console (ConPTY), which no other step has.
+      - name: Pick, filter, cancel
+        shell: pwsh
+        run: |
+          python -m pip install --quiet pywinpty==2.0.15 pyte==0.8.2
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/windows-lab/menu.py lab-bin/telepy.exe
+
   lab:
     name: Windows lab
     needs: [server, cli]

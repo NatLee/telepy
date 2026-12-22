@@ -46,6 +46,34 @@ pub fn command() -> clap::Command {
     examples::attach(help::arrange(Cli::command(), width), width)
 }
 
+/// 解析指令列。`ssh` / `sftp` 的通道是必填，只有在能跳出選單的地方（`pick::may_ask`）才可以空著：先用放寬的定義解析，
+/// 真的沒填又不能問，就用原本的定義再解析一次——印出來的說明、錯誤與結束碼就是沒有選單時的那些。
+/// Parse the command line. `ssh` / `sftp` need their tunnel, except where a menu may come up (`pick::may_ask`): the relaxed
+/// definition parses first, and when the tunnel is missing and asking is not possible the strict one parses again — so
+/// the help, the errors and the exit codes are those of a telepy without a menu.
+pub fn parse(args: Vec<std::ffi::OsString>, colour: clap::ColorChoice) -> Cli {
+    let read = |cmd: clap::Command| Cli::from_arg_matches(&cmd.color(colour).get_matches_from(args.clone())).unwrap_or_else(|e| e.exit());
+    // 一看就不能問（管線、CI）：直接用原本的定義，連 `--help` 都一樣。`--plain` 要解析完才知道。
+    // Plainly nobody to ask (a pipe, CI): the strict definition at once, `--help` included. `--plain` is only known after parsing.
+    if !pick::may_ask(false) {
+        return read(command());
+    }
+    let cli = read(asking(command()));
+    let missing = matches!(&cli.command, Cmd::Ssh(SshArgs { target: None, .. }) | Cmd::Sftp(SftpArgs { target: None, .. }));
+    ui::set_plain(cli.plain);
+    if missing && !pick::may_ask(false) {
+        return read(command());
+    }
+    cli
+}
+
+/// `ssh` / `sftp` 可以不填通道的定義。`mut_arg` 會把參數移到最後，所以它們的位置參數寫明 `index`：不然 `ssh -- uptime`
+/// 的 `uptime` 會被當成通道。/ The definition in which `ssh` / `sftp` may leave the tunnel out. `mut_arg` moves an argument
+/// to the end, so their positionals carry an explicit `index`; else `uptime` in `ssh -- uptime` would be read as the tunnel.
+fn asking(cmd: clap::Command) -> clap::Command {
+    ["ssh", "sftp"].into_iter().fold(cmd, |cmd, name| cmd.mut_subcommand(name, |sub| sub.arg_required_else_help(false).mut_arg("target", |a| a.required(false))))
+}
+
 #[derive(Subcommand, Debug)]
 pub enum Cmd {
     /// Sign in: in a browser, with a code, or with an API token
@@ -183,4 +211,38 @@ pub enum Cmd {
     #[command(name = "_vpn-service")]
     #[command(hide = true)]
     VpnServiceHelper(VpnServiceHelperArgs),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 放寬的定義只差在「可以沒有通道」：其他寫法解析出來要跟原本的一樣。/ The relaxed definition only lets the tunnel be missing: every other line reads the same.
+    #[test]
+    fn the_relaxed_definition_only_lets_the_tunnel_be_missing() {
+        let read = |cmd: clap::Command, args: &[&str]| {
+            let cli = Cli::from_arg_matches(&cmd.try_get_matches_from([&["telepy"], args].concat()).ok()?).ok()?;
+            match cli.command {
+                Cmd::Ssh(a) => Some((a.target, a.command)),
+                Cmd::Sftp(a) => Some((a.target, Vec::new())),
+                other => panic!("{other:?}"),
+            }
+        };
+        let words = |w: &[&str]| w.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        for (args, target, command) in [
+            (&["ssh"][..], None, &[][..]),
+            (&["sftp"], None, &[]),
+            (&["ssh", "-N", "-L", "8080:localhost:80"], None, &[]),
+            (&["ssh", "--", "uptime"], None, &["uptime"]),
+            (&["ssh", "--", "echo", "a", "b"], None, &["echo", "a", "b"]),
+            (&["ssh", "-N", "--", "uptime"], None, &["uptime"]),
+            (&["ssh", "box"], Some("box"), &[]),
+            (&["ssh", "box", "--", "uptime", "-p"], Some("box"), &["uptime", "-p"]),
+            (&["sftp", "box@pi"], Some("box@pi"), &[]),
+        ] {
+            let want = (target.map(str::to_string), words(command));
+            assert_eq!(read(asking(super::command()), args), Some(want.clone()), "{args:?}");
+            assert_eq!(read(super::command(), args), target.map(|_| want), "{args:?}: the strict one needs the tunnel");
+        }
+    }
 }

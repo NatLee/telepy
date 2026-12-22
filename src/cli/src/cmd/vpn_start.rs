@@ -19,6 +19,9 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     // 通道名稱可以省略：第一個字是網段而不是通道時，它是網段。/ The tunnel may be left out: a first word that is a network and not a tunnel is a network.
     let names: Vec<String> = d.tunnels.iter().flat_map(|t| [name_of(t).to_string(), t["id"].to_string()]).collect();
     let (target, given_nets) = vpn::split_target(a.target.as_deref(), &a.nets, &names);
+    // 沒填、而且看得到好幾條：在終端機上就讓人選。/ Left out with several in sight: on a terminal, pick.
+    let left_out = target.is_empty() && a.target.as_deref() != Some("");
+    let target = if left_out && d.tunnels.len() > 1 && pick::may_ask(false) { choose::device(&api, &d, "vpn", choose::For::Connect, true)? } else { target };
     let (t, _) = resolve(&d.tunnels, &target)?;
     let name = name_of(&t);
     // 之後的訊息（「開始：telepy vpn …」）要寫得出通道。/ Later messages ("Start it: telepy vpn …") name the tunnel.
@@ -34,6 +37,8 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     if over_proxy && a.carrier {
         bail!("--carrier starts the device's carrier over SSH, and the proxy path has no SSH session on the device. Leave it out{}.", if machine.is_some() { "" } else { ", or use --over ssh" });
     }
+    // 經代理也要知道是哪個帳號：有好幾個、沒有預設、也沒說的，能問就問。/ The proxy needs the account too: with several, no default and none named, ask if that is possible.
+    let target = if over_proxy && machine.is_none() && pick::may_ask(false) { choose::with_account(&api, "vpn", &d.tunnels, &target)? } else { target };
     let proxy_account = if over_proxy { Some(vpn_proxy_account(&api, &t, &target, machine.is_some())?) } else { None };
     let device_nets = vpn::default_nets(t.at("endpoint").at("lan"));
     let mut nets: Vec<vpn::Net> = given_nets.iter().map(|n| vpn::parse_net(n)).collect::<std::result::Result<_, _>>().map_err(|e| anyhow!(e))?;
@@ -91,7 +96,7 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
             ui::tell(color::PLAIN, &format!("  Not routed: {} (here that is this computer, its gateway or its DNS server).", skipped.iter().map(|ip| ip.to_string()).collect::<Vec<_>>().join(", ")));
         }
         if !mine.is_empty() {
-            ui::tell(color::PLAIN, &format!("  A host that isn't listed? Name it: telepy vpn {} 192.168.1.50   (telepy lan scan {} finds them)", target, target));
+            ui::tell(color::PLAIN, &format!("  A host that isn't listed? Name it: telepy vpn {} 192.168.1.50   (telepy lan scan {} finds them)", target, name));
         }
         if !a.all {
             nets = keep;
@@ -120,11 +125,16 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     let use_carrier = !a.no_carrier && !over_proxy;
     if !domains.is_empty() && a.dns_server.is_none() && !use_carrier && mac {
         bail!(
-            "{name} is a Mac: Apple's sshd ends the whole connection when asked to reach a name, so it can't find names for you. Use the device's carrier (leave out --no-carrier), name the network's DNS server (--dns-server 192.168.1.1), use addresses (telepy lan ls {} lists the hosts), or put the names in this computer's /etc/hosts.",
-            target
+            "{name} is a Mac: Apple's sshd ends the whole connection when asked to reach a name, so it can't find names for you. Use the device's carrier (leave out --no-carrier), name the network's DNS server (--dns-server 192.168.1.1), use addresses (telepy lan ls {name} lists the hosts), or put the names in this computer's /etc/hosts."
         );
     }
-    let ssh = if over_proxy { None } else { Some(prepare_ssh(&api, &target, &a.opts)?) };
+    // 帳號可能是現在才選的：之後的訊息用選好的寫法。/ The account may be picked only now: later messages use the settled target.
+    let (ssh, target) = if over_proxy {
+        (None, target)
+    } else {
+        let (file, alias, target) = choose::prepare_or_ask(&api, "vpn", &target, &a.opts)?;
+        (Some((file, alias)), target)
+    };
     // 連 Telepy 的那條不能自己導進自己：路由範圍蓋到伺服器時，讓伺服器的位址照原本的路走（/32 例外）。
     // The connection to Telepy must not be routed into itself: when the routed networks cover the server, its addresses
     // keep their original path (a /32 exception each).

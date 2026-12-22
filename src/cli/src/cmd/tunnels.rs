@@ -7,7 +7,7 @@ use super::*;
 
 pub(crate) struct Dashboard {
     pub(crate) tunnels: Vec<Value>,
-    latency: Value,
+    pub(super) latency: Value,
 }
 
 pub(crate) fn dashboard(api: &Api) -> Result<Dashboard> {
@@ -71,10 +71,10 @@ pub(super) fn account(api: &Api, tunnel: &Value, wanted: Option<&str>) -> Result
     if let (1, Some(only)) = (list.len(), list.first()) {
         return Ok(only.clone());
     }
-    bail!("'{}' has several accounts; pick one with {}@<account>: {}", name_of(tunnel), name_of(tunnel), names())
+    Err(choose::SeveralAccounts { id, tunnel: name_of(tunnel).to_string(), accounts: list.into_iter().map(|(_, n)| n).collect() }.into())
 }
 
-fn label_list(t: &Value) -> Vec<String> {
+pub(super) fn label_list(t: &Value) -> Vec<String> {
     t["labels"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
 }
 
@@ -98,7 +98,7 @@ fn group_names(api: &Api) -> HashMap<i64, String> {
         .collect()
 }
 
-fn latency_of(d: &Dashboard, t: &Value) -> Option<f64> {
+pub(super) fn latency_of(d: &Dashboard, t: &Value) -> Option<f64> {
     d.latency.get(t["reverse_port"].as_i64().unwrap_or_default().to_string()).and_then(Value::as_f64)
 }
 
@@ -279,7 +279,13 @@ fn status_groups(t: &Value, latency: Option<f64>, acc: &[String], conn: &Value, 
 
 pub(crate) fn status(api: &Api, a: &StatusArgs) -> Result<()> {
     let d = dashboard(api)?;
-    let (t, _) = resolve(&d.tunnels, a.tunnel.as_deref().unwrap_or(""))?;
+    // 沒填、而且看得到好幾條：在終端機上就讓人選（只有一條時照舊就是它）。/ Left out with several in sight: on a terminal, pick (with only one it is that one, as before).
+    let target = match &a.tunnel {
+        Some(named) => named.clone(),
+        None if d.tunnels.len() > 1 && pick::may_ask(a.json) => choose::device(api, &d, "status", choose::For::Look, false)?,
+        None => String::new(),
+    };
+    let (t, _) = resolve(&d.tunnels, &target)?;
     let id = t.at("id").as_i64().unwrap_or_default();
     let conn = ui::wait("Reading its connections", || api.get(&format!("/api/reverse/server/{id}/connections"))).unwrap_or(Value::Null);
     let acc = accounts_of(api, std::slice::from_ref(&t)).pop().unwrap_or_default();

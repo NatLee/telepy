@@ -1,0 +1,354 @@
+//! 沒填通道時的選單（`src/pick.rs`、`src/cmd/choose.rs`）在真的虛擬終端機（openpty）裡：編好的 `telepy` 對一個假伺服器，
+//! 測試按鍵、改視窗大小、送訊號，看它印了什麼、結束碼、終端機模式有沒有還原。
+//! The menu shown when the tunnel is left out (`src/pick.rs`, `src/cmd/choose.rs`), in a real pseudo-terminal (openpty):
+//! the built `telepy` against a fake server; the test presses keys, resizes the window, sends signals, and looks at what
+//! was printed, the exit code, and whether the terminal's mode was put back.
+#![cfg(unix)]
+
+use std::fs::File;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+fn tunnel(id: i64, name: &str, health: &str) -> Value {
+    json!({ "id": id, "host_friendly_name": name, "health": health, "reverse_port": 7000 + id, "is_owner": true, "labels": [], "last_seen_at": "2026-12-01T00:00:00Z" })
+}
+
+/// 三條通道的假伺服器：`nas` 有兩個帳號、沒有預設；`slow` 秒後才回清單。/ A fake server with three tunnels: `nas` has two accounts and no default; the list takes `slow` to answer.
+fn server(tunnels: Vec<Value>, slow: Duration) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let tunnels = tunnels.clone();
+            std::thread::spawn(move || {
+                let mut seen = Vec::new();
+                let mut buf = [0u8; 2048];
+                while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => seen.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let request = String::from_utf8_lossy(&seen).to_string();
+                let path = request.split_whitespace().nth(1).unwrap_or("");
+                let (status, body) = if path.starts_with("/api/reverse/server/dashboard") {
+                    std::thread::sleep(slow);
+                    ("200 OK", json!({ "tunnels": tunnels, "latency": { "7001": 8.0 } }))
+                } else if path == "/api/reverse/server/2/usernames" {
+                    ("200 OK", json!({ "usernames": [{ "id": 1, "username": "admin" }, { "id": 2, "username": "backup" }] }))
+                } else if path.ends_with("/usernames") {
+                    ("200 OK", json!({ "usernames": [{ "id": 3, "username": "pi" }], "default_username_id": 3 }))
+                } else if path.ends_with("/connections") {
+                    ("200 OK", json!({}))
+                } else {
+                    // ssh 要的設定：到這裡就知道選了哪一條，不必真的連。/ The config ssh needs: by now the choice is known, no need to connect.
+                    ("404 Not Found", json!({ "detail": format!("stop {path}") }))
+                };
+                let body = body.to_string();
+                let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            });
+        }
+    });
+    url
+}
+
+fn devices() -> String {
+    server(vec![tunnel(1, "box", "online"), tunnel(2, "nas", "online"), tunnel(3, "old", "offline")], Duration::ZERO)
+}
+
+fn command(url: &str, args: &[&str], home: &std::path::Path) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_telepy"));
+    c.args(args).env("HOME", home).env("TELEPY_CONFIG_DIR", home.join("config")).env("TELEPY_SSH_DIR", home.join("ssh"));
+    c.env("TELEPY_NO_KEYRING", "1").env("TELEPY_NO_UPDATE_CHECK", "1").env("TELEPY_URL", url).env("TELEPY_TOKEN", "tpt_test").env("TERM", "xterm-256color");
+    for k in ["CI", "NO_COLOR", "TELEPY_PLAIN", "TELEPY_UI", "COLORTERM", "TELEPY_TOKEN_FILE"] {
+        c.env_remove(k);
+    }
+    c
+}
+
+struct Terminal {
+    master: File,
+    slave: OwnedFd,
+    child: Child,
+    seen: Arc<Mutex<Vec<u8>>>,
+    _home: tempfile::TempDir,
+}
+
+fn window(cols: u16, rows: u16) -> libc::winsize {
+    libc::winsize { ws_col: cols, ws_row: rows, ws_xpixel: 0, ws_ypixel: 0 }
+}
+
+impl Terminal {
+    fn open(url: &str, args: &[&str], more: &[(&str, &str)]) -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let (mut m, mut s) = (0, 0);
+        let mut size = window(80, 24);
+        assert_eq!(unsafe { libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) }, 0);
+        let (master, slave) = unsafe { (File::from_raw_fd(m), OwnedFd::from_raw_fd(s)) };
+        // 主控端不能留給子程序：不然它自己握著，永遠等不到掛斷。/ The child must not inherit the master, or it would hold its own terminal open.
+        unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
+        // 外面包一層 sh：telepy 結束後終端機還在（macOS 會收走結束了的那個程序的終端機），看得到它留下的模式。
+        // sh around it: the terminal outlives telepy (macOS takes it away with the process that owned it), so the mode it left can be seen.
+        let telepy = command(url, args, home.path());
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", "trap : TERM HUP; \"$@\"; s=$?; echo; echo \"left: $(stty -a | tr '\\n' ' ')\"; exit $s", "sh"]).arg(telepy.get_program()).args(telepy.get_args());
+        for (k, v) in telepy.get_envs() {
+            match v {
+                Some(v) => c.env(k, v),
+                None => c.env_remove(k),
+            };
+        }
+        c.envs(more.iter().copied());
+        let end = || Stdio::from(slave.try_clone().unwrap());
+        c.stdin(end()).stdout(end()).stderr(end());
+        unsafe {
+            c.pre_exec(|| {
+                libc::setsid();
+                libc::ioctl(0, libc::TIOCSCTTY as _, 0);
+                Ok(())
+            });
+        }
+        let child = c.spawn().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (mut from, to) = (master.try_clone().unwrap(), seen.clone());
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n @ 1..) = from.read(&mut buf) {
+                to.lock().unwrap().extend_from_slice(&buf[..n]);
+            }
+        });
+        Self { master, slave, child, seen, _home: home }
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.seen.lock().unwrap()).into_owned()
+    }
+
+    /// 等到畫面上出現這段字（去掉顏色碼之後）。/ Wait until this text was printed (colour codes left out).
+    fn wait_for(&self, what: &str) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !strip(&self.text()).contains(what) {
+            assert!(Instant::now() < end, "never saw {what:?} in {:?}", self.text());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn press(&mut self, keys: &str) {
+        self.master.write_all(keys.as_bytes()).unwrap();
+    }
+
+    fn signal(&self, sig: i32) {
+        // 整組都送：sh 接住不理，telepy 照自己的規矩。/ To the whole group: sh catches it and goes on, telepy does what it does.
+        unsafe { libc::kill(-(self.child.id() as i32), sig) };
+    }
+
+    fn cooked(&self) -> bool {
+        let mut t: libc::termios = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::tcgetattr(self.slave.as_raw_fd(), &mut t) }, 0);
+        t.c_lflag & (libc::ECHO | libc::ICANON | libc::ISIG) == libc::ECHO | libc::ICANON | libc::ISIG
+    }
+
+    /// 等它結束；回結束狀態與印過的字。終端機模式一定要還原。/ Wait for the end; the status and what was printed. The terminal's mode must be back.
+    fn end(mut self) -> (std::process::ExitStatus, String) {
+        let end = Instant::now() + Duration::from_secs(20);
+        let status = loop {
+            if let Some(s) = self.child.try_wait().unwrap() {
+                break s;
+            }
+            assert!(Instant::now() < end, "still running: {:?}", self.text());
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        // 最後那些字可能還在路上：等到不再變多。/ The last bytes may be on their way: wait until no more come.
+        let mut len = usize::MAX;
+        while len != self.seen.lock().unwrap().len() {
+            len = self.seen.lock().unwrap().len();
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        let all = self.text();
+        let (said, mode) = all.split_once("\r\nleft: ").unwrap_or_else(|| panic!("no mode in {all:?}"));
+        for flag in ["echo", "icanon", "isig"] {
+            assert!(mode.split([' ', ';']).any(|w| w == flag), "the terminal was left without {flag}: {mode:?}");
+        }
+        (status, said.to_string())
+    }
+}
+
+fn strip(s: &str) -> String {
+    let mut out = String::new();
+    let mut it = s.chars();
+    while let Some(c) = it.next() {
+        if c == '\u{1b}' {
+            it.by_ref().find(|c| c.is_ascii_alphabetic());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// 選單擦掉之後印的字。/ What was printed after the menu was wiped.
+fn after_menu(all: &str) -> String {
+    strip(all.rsplit("\r\x1b[J\x1b[?25h").next().unwrap()).replace('\r', "")
+}
+
+const DOWN: &str = "\x1b[B";
+
+#[test]
+fn a_device_is_picked_with_the_keys_and_the_full_command_is_shown() {
+    let url = devices();
+    // (指令、先等到的字、按的鍵、之後印的那一行) / (command, what to wait for, keys, the line printed after)
+    let cases: &[(&[&str], &[(&str, &str)], &str)] = &[
+        (&["ssh"], &[("Choose a device for ssh", "\r")], "→ telepy ssh box@pi\n"),
+        (&["sftp"], &[("Choose a device for sftp", "BO\r")], "→ telepy sftp box@pi\n"),
+        (&["ssh", "-N", "-L", "8080:localhost:80"], &[("Choose a device", "\r")], "→ telepy ssh box@pi -N -L 8080:localhost:80\n"),
+        (&["ssh", "--", "uptime"], &[("Choose a device", "\r")], "→ telepy ssh box@pi -- …\n"),
+        (&["ssh"], &[("Choose a device", DOWN), ("Choose a device", "\r"), ("Choose an account", DOWN), ("backup", "\r")], "→ telepy ssh nas@backup\n"),
+        (&["ssh", "nas"], &[("Choose an account", "\r")], "→ telepy ssh nas@admin\n"),
+        (&["vpn", "nas", "--over", "proxy", "--check"], &[("Choose an account", "\r")], "→ telepy vpn nas@admin --over proxy --check\n"),
+        (&["vpn", "--over", "proxy", "--check"], &[("Choose a device", "nas\r"), ("Choose an account", "\r")], "→ telepy vpn nas@admin --over proxy --check\n"),
+        (&["vpn", "10.9.0.0/24", "--check"], &[("Choose a device for the VPN", "\r")], "→ telepy vpn box@pi 10.9.0.0/24 --check\n"),
+    ];
+    std::thread::scope(|scope| {
+        for (args, steps, want) in cases {
+            let url = &url;
+            scope.spawn(move || {
+                let mut t = Terminal::open(url, args, &[]);
+                for (seen, keys) in *steps {
+                    t.wait_for(seen);
+                    t.press(keys);
+                }
+                let (status, all) = t.end();
+                assert!(after_menu(&all).starts_with(want), "{args:?}: {all:?}");
+                // 假伺服器不給 ssh 設定：到這裡停。/ The fake server has no ssh config: it stops here.
+                assert_eq!(status.code(), Some(1), "{args:?}: {all:?}");
+            });
+        }
+    });
+    // `status` 離線的也看得了。/ `status` can look at an offline one too.
+    let mut t = Terminal::open(&url, &["status"], &[]);
+    t.wait_for("Choose a device");
+    t.press("old\r");
+    let (status, all) = t.end();
+    assert!(status.success() && after_menu(&all).starts_with("→ telepy status old\n"), "{all:?}");
+}
+
+#[test]
+fn cancelling_leaves_nothing_behind() {
+    let url = devices();
+    std::thread::scope(|scope| {
+        for (what, key) in [("Esc", "\x1b"), ("Ctrl+C", "\x03"), ("Ctrl+D", "\x04")] {
+            let url = &url;
+            scope.spawn(move || {
+                let mut t = Terminal::open(url, &["ssh"], &[]);
+                t.wait_for("Esc cancel");
+                assert!(!t.cooked(), "{what}: the menu reads single keys");
+                t.press(key);
+                let (status, all) = t.end();
+                assert_eq!(status.code(), Some(130), "{what}: {all:?}");
+                assert_eq!(after_menu(&all), "", "{what}");
+            });
+        }
+        // 被結束：照原本的樣子死掉，但終端機先還原（`end` 會檢查）。/ Told to end: it dies as it would have, the terminal put back first (`end` checks).
+        for sig in [libc::SIGTERM, libc::SIGHUP] {
+            let url = &url;
+            scope.spawn(move || {
+                let t = Terminal::open(url, &["ssh"], &[]);
+                t.wait_for("Esc cancel");
+                t.signal(sig);
+                let (status, all) = t.end();
+                assert_eq!(status.code(), Some(128 + sig), "{all:?}");
+                // 外面的 sh 自己會說一句「Terminated」。/ The sh around it says "Terminated" itself.
+                assert!(!after_menu(&all).contains("device"), "{all:?}");
+            });
+        }
+    });
+}
+
+#[test]
+fn keys_typed_before_the_list_is_there_pick_nothing() {
+    let url = server(vec![tunnel(1, "box", "online"), tunnel(2, "nas", "online")], Duration::from_millis(700));
+    let mut t = Terminal::open(&url, &["ssh"], &[]);
+    std::thread::sleep(Duration::from_millis(300));
+    t.press("\r\rnas\r");
+    t.wait_for("Esc cancel");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(t.child.try_wait().unwrap().is_none(), "{:?}", t.text());
+    assert!(strip(&t.text()).contains("2 devices"), "nothing was typed into the filter: {:?}", t.text());
+    t.press("\x1b");
+    assert_eq!(t.end().0.code(), Some(130));
+}
+
+#[test]
+fn a_resize_redraws_it_to_fit() {
+    let mut t = Terminal::open(&devices(), &["ssh"], &[]);
+    t.wait_for("Esc cancel");
+    t.seen.lock().unwrap().clear();
+    let small = window(24, 5);
+    assert_eq!(unsafe { libc::ioctl(t.master.as_raw_fd(), libc::TIOCSWINSZ as _, &small) }, 0);
+    t.wait_for("3 devices");
+    for line in strip(&t.text()).split(['\r', '\n']) {
+        assert!(line.chars().count() < 24, "{line:?}");
+    }
+    t.press("\r");
+    assert!(after_menu(&t.end().1).starts_with("→ telepy ssh box@pi\n"));
+}
+
+#[test]
+fn nothing_to_pick_says_why() {
+    let offline = server(vec![tunnel(1, "old", "offline"), tunnel(2, "new", "never")], Duration::ZERO);
+    let (status, all) = Terminal::open(&offline, &["ssh"], &[]).end();
+    assert_eq!(status.code(), Some(1));
+    assert!(all.contains("None of your devices is online"), "{all:?}");
+    // 只有一條通道的 `status` 照舊直接用它。/ `status` with a single tunnel still just uses it.
+    let one = server(vec![tunnel(1, "box", "online")], Duration::ZERO);
+    let (status, all) = Terminal::open(&one, &["status"], &[]).end();
+    assert!(status.success() && !all.contains("Choose") && !all.contains('→'), "{all:?}");
+}
+
+/// 不能問的時候，跟沒有選單時一樣：說明 / 錯誤 / 結束碼。/ Where asking isn't possible it is as without a menu: the help, the error, the exit code.
+#[test]
+fn scripts_never_see_the_menu() {
+    let url = devices();
+    let home = tempfile::tempdir().unwrap();
+    // 環境裡沒有伺服器與 token 時印整份說明（有的話 clap 只說少了什麼，本來就這樣）。/ With no server or token in the environment it is the whole help (with them clap only names what is missing, as before).
+    for name in ["ssh", "sftp"] {
+        let o = command(&url, &[name], home.path()).env_remove("TELEPY_URL").env_remove("TELEPY_TOKEN").stdin(Stdio::null()).output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.code() == Some(2) && err.contains(&format!("Usage: telepy {name} [OPTIONS] <TARGET>")) && err.contains("Global options:"), "{err}");
+        let o = command(&url, &[name, "--help"], home.path()).stdin(Stdio::null()).output().unwrap();
+        assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("[OPTIONS] <TARGET>"));
+    }
+    for (args, code, want) in [
+        (&["ssh"][..], 2, "required arguments were not provided"),
+        (&["sftp"], 2, "required arguments were not provided"),
+        (&["ssh", "-N"], 2, "required arguments were not provided"),
+        (&["status"], 1, "Name a tunnel. You can use: box, nas, old"),
+        (&["vpn"], 1, "Name a tunnel. You can use: box, nas, old"),
+        (&["ssh", "nas"], 1, "'nas' has several accounts; pick one with nas@<account>: admin, backup"),
+    ] {
+        let o = command(&url, args, home.path()).stdin(Stdio::null()).output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(code), "{args:?}: {err}");
+        assert!(err.contains(want) && !err.contains("Choose"), "{args:?}: {err}");
+        // 在終端機上，但說了要給腳本的格式，或在 CI。/ On a terminal, but the script format was asked for, or it is CI.
+        for (more, flag) in [(&[("CI", "true")][..], None), (&[("TELEPY_PLAIN", "1")], None), (&[("TERM", "dumb")], None), (&[], Some("--plain"))] {
+            let args: Vec<&str> = args.iter().copied().chain(flag).collect();
+            let (status, all) = Terminal::open(&url, &args, more).end();
+            assert_eq!(status.code(), Some(code), "{args:?} {more:?}: {all:?}");
+            assert!(!all.contains("Choose"), "{args:?} {more:?}: {all:?}");
+        }
+    }
+    let (status, all) = Terminal::open(&url, &["status", "--json"], &[]).end();
+    assert!(status.code() == Some(1) && !all.contains("Choose"), "{all:?}");
+    // 打錯的名稱是錯誤，不是選單。/ A mistyped name is an error, not a menu.
+    let (status, all) = Terminal::open(&url, &["ssh", "bax"], &[]).end();
+    assert!(status.code() == Some(1) && all.contains("No tunnel called 'bax'") && !all.contains("Choose"), "{all:?}");
+}

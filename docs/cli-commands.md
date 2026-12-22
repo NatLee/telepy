@@ -10,6 +10,22 @@ What you do with `telepy` day to day. This page is part of the [CLI guide](cli.m
 
 A target is a tunnel, optionally with a device account: `box` uses the tunnel's default account, `box@pi` uses `pi` (`pi@box` works too). `telepy <command> --help` lists every option of a command and ends with its examples; `telepy examples` prints them by topic (`telepy examples forward`) or by command (`telepy examples lan wake`).
 
+Forgot what a device is called? Leave the tunnel out of `telepy ssh`, `sftp`, `status` or `vpn` and pick it from a list:
+
+```
+$ telepy ssh
+Choose a device for ssh: rpi
+❯ natlee-rpi5  online   8 ms    home
+  rpi-garage   offline  3d ago  home
+2 of 13 devices · ↑↓ move · type to filter · Enter choose · Esc cancel
+
+→ telepy ssh natlee-rpi5@pi
+```
+
+↑ ↓ move, typing filters by name or label, Enter picks, and Esc or Ctrl+C cancels (exit code 130). A tunnel with several accounts and no default asks for the account next. Afterwards the full command is printed, ready to be typed again (what follows `--` is shown as `…`, in case there is a password in it). Offline devices are listed last; only `status` can pick them. With only one tunnel, `status` and `vpn` just use it.
+
+The list appears only when somebody is there to answer. In a pipe, with `--plain` or `--json`, or when `CI` is set, a missing tunnel is handled as it always was: `status` and `vpn` use the only one there is, and anything else is an error. The other commands never ask: `exec`, `cp` or `rejoin` on a device picked in a hurry is not a convenience.
+
 ### Find your tunnels
 
 ```sh
