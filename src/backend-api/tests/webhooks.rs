@@ -103,7 +103,7 @@ async fn create(lab: &Lab, token: &str, body: Value) -> (i64, String) {
 }
 
 fn new_tunnel<'a>(owner: i64, name: &'a str, key: &'a LabKey) -> db::tunnels::NewTunnel<'a> {
-    db::tunnels::NewTunnel { user_id: owner, host_friendly_name: name, key: &key.public, reverse_port: free_port() as i64, description: None, default_username_id: None }
+    db::tunnels::NewTunnel { user_id: owner, host_friendly_name: name, key: &key.public, reverse_port: free_port() as i64, description: None }
 }
 
 #[tokio::test]
@@ -364,7 +364,7 @@ async fn status_alerts_follow_each_webhooks_delay_and_audience() {
     let port = free_port();
     let t = db::tunnels::create(
         &lab.app.state.db,
-        db::tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "dev", key: &key.public, reverse_port: port as i64, description: None, default_username_id: None },
+        db::tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "dev", key: &key.public, reverse_port: port as i64, description: None },
     )
     .await
     .unwrap();

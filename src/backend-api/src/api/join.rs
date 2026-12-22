@@ -22,7 +22,7 @@ use super::{notify, AppJson};
 use crate::auth::AuthUser;
 use crate::auth::extractor::Delegated;
 use crate::db;
-use crate::error::{is_unique_violation, ApiError, ApiResult};
+use crate::error::{ApiError, ApiResult};
 use crate::join::{self, Phase, Registration, TakeError, Ticket};
 use crate::monitor::find_free_port;
 use crate::operation::{self, Kind, Operation, Refused};
@@ -460,51 +460,39 @@ async fn register_by_body(State(state): State<AppState>, headers: HeaderMap, Que
     register_with(&state, &headers, &token, soft, &body).await
 }
 
-/// 註冊的請求中途被取消（裝置斷線、curl 被殺）：還沒登記到通道的票放回等待，同一行指令可以再跑（不然要等到過期）。
-/// A registration request cancelled midway (the device dropped, curl was killed): a ticket not yet registered to a
-/// tunnel goes back to waiting, so the same command can run again (instead of waiting for it to expire).
-struct ReleaseOnDrop<'a> {
-    tickets: &'a join::JoinTickets,
-    token_hash: String,
-    /// 註冊跑完（成功或自己放回去了）就關掉：之後那張票可能已經是別的請求認領的，不能替它放掉。/ Off once the
-    /// registration finished (registered, or released by itself): by then another request may hold the claim.
-    armed: bool,
-}
-
-impl Drop for ReleaseOnDrop<'_> {
-    fn drop(&mut self) {
-        if self.armed {
-            self.tickets.release(&self.token_hash);
-        }
-    }
-}
-
 async fn register_with(state: &AppState, headers: &HeaderMap, token: &str, soft: bool, body: &Value) -> Response {
     let t = match state.join.claim(token) {
         Ok(t) => t,
         Err(TakeError::Invalid) => return device_error(StatusCode::NOT_FOUND, "This join command is invalid or has expired. Create a new one in Telepy.", soft),
         Err(TakeError::Used) => return device_error(StatusCode::CONFLICT, "This join command was already used. Create a new one in Telepy.", soft),
     };
-    let mut guard = ReleaseOnDrop { tickets: &state.join, token_hash: t.token_hash.clone(), armed: true };
-    let result = do_register(state, headers, &t, body).await;
-    guard.armed = false;
-    match result {
-        Ok(lines) => answer(StatusCode::CREATED, lines, soft),
-        Err((status, msg)) => {
-            state.join.release(&t.token_hash);
-            // 登記本身拒絕的（4xx 都在建立通道之前）：明說什麼都沒登記，腳本才能放心收掉它這次建的金鑰。「已經用過」
-            // 「過期」不在這裡：重送的 POST 可能碰到第一次已經成功的那張。
-            // Refused by the registration itself (every 4xx comes before a tunnel is written): say outright that
-            // nothing was registered, so the script may remove the key it just made. "Already used" / "expired" are
-            // not here: a retried POST may meet a ticket the first attempt did register with.
-            if status.is_client_error() {
-                if let Some(u) = state.join.refused(&t.token_hash, &msg) {
-                    notify_owner(state, &u);
-                }
-                answer(status, join::kv_lines(&[("ERROR", msg), ("REGISTERED", "0".to_string())]), soft)
-            } else {
-                device_error(status, &msg, soft)
+    // 認領之後就跑到完：裝置那頭斷了線，這張票不是放回去了，就是登記好了（再拿一次設定即可），不會停在一半。
+    // Once claimed it runs to the end: whatever happens to the device's connection, the ticket is either released or
+    // fully registered (the configuration can be fetched again), never halfway.
+    let (st, hd, bd, hash) = (state.clone(), headers.clone(), body.clone(), t.token_hash.clone());
+    let registering = super::detached::to_the_end(async move {
+        let result = do_register(&st, &hd, &t, &bd).await;
+        if let Err((status, msg)) = &result {
+            st.join.release(&t.token_hash);
+            if let Some(u) = status.is_client_error().then(|| st.join.refused(&t.token_hash, msg)).flatten() {
+                notify_owner(&st, &u);
             }
+        }
+        result
+    });
+    match registering.await {
+        Ok(Ok(lines)) => answer(StatusCode::CREATED, lines, soft),
+        // 登記本身拒絕的（4xx 都在建立通道之前）：明說什麼都沒登記，腳本才能放心收掉它這次建的金鑰。「已經用過」
+        // 「過期」不在這裡：重送的 POST 可能碰到第一次已經成功的那張。
+        // Refused by the registration itself (every 4xx comes before a tunnel is written): say outright that nothing was
+        // registered, so the script may remove the key it just made. "Already used" / "expired" are not here: a retried
+        // POST may meet a ticket the first attempt did register with.
+        Ok(Err((status, msg))) if status.is_client_error() => answer(status, join::kv_lines(&[("ERROR", msg), ("REGISTERED", "0".to_string())]), soft),
+        Ok(Err((status, msg))) => device_error(status, &msg, soft),
+        Err(stopped) => {
+            state.join.release(&hash);
+            let (status, msg) = internal(stopped);
+            device_error(status, &msg, soft)
         }
     }
 }
@@ -552,6 +540,11 @@ async fn config_with(state: &AppState, headers: &HeaderMap, token: &str, soft: b
         Ok(o) => o,
         Err((s, m)) => return device_error(s, &m, soft),
     };
+    // 登記之後通道換了 port 或裝置金鑰：設定是給別台機器的。/ The tunnel got another port or device key after the
+    // registration: its settings are for another machine.
+    if t.dev.is_some_and(|d| d != crate::ports::Device::of(&operation.tunnel)) {
+        return device_error(StatusCode::CONFLICT, "The tunnel was changed in Telepy after this command registered; create a new command.", soft);
+    }
     match config_lines(state, headers, &operation, &username, t.same_machine_as.as_ref(), t.login_tag.as_deref()).await {
         Ok(lines) => answer(StatusCode::OK, lines, soft),
         Err((s, m)) => device_error(s, &m, soft),
@@ -572,6 +565,10 @@ async fn hand_key(state: &AppState, tunnel: &db::tunnels::Tunnel) -> DeviceResul
     })
 }
 
+fn no_gateway_host() -> (StatusCode, String) {
+    (StatusCode::SERVICE_UNAVAILABLE, "Telepy does not know its public host name; set SERVER_DOMAIN.".into())
+}
+
 fn internal<E: std::fmt::Display>(e: E) -> (StatusCode, String) {
     tracing::error!(error = %e, "join: registration failed");
     (StatusCode::INTERNAL_SERVER_ERROR, "Telepy could not register this machine; see the server logs.".into())
@@ -579,6 +576,10 @@ fn internal<E: std::fmt::Display>(e: E) -> (StatusCode, String) {
 
 async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &Value) -> DeviceResult<String> {
     let bad = |m: &str| (StatusCode::BAD_REQUEST, m.to_string());
+    // 先確認 gateway 位址（沒有就別註冊）。/ The gateway host must be known before anything is recorded.
+    if crate::api::scripts::ssh_host(headers, state).is_empty() {
+        return Err(no_gateway_host());
+    }
     // 腳本偵測到的環境（shell、client、server、init、keepalive 模式）：白名單欄位，記在票與隧道上。
     // What the script found on the device: allow-listed, kept on the ticket and the tunnel's install row.
     let facts = join::parse_facts(body.get("facts"));
@@ -686,12 +687,20 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
             same_machine_as = others.first().map(|c| join::SameMachine { id: c.tunnel_id, name: c.host_friendly_name.clone() });
         }
     }
+    // 怎麼加進來的：腳本實際裝的方式（自動但沒有 python3 = 只走 SSH 的 port），舊腳本沒說就用這張票選的。
+    // How it was added: what the script actually installed (automatic without python3 = the SSH port only), else
+    // this ticket's way.
+    let installed = facts.as_ref().and_then(|f| f.get("transport")).and_then(Value::as_str).filter(|w| matches!(*w, "ssh" | "websocket" | "auto"));
+    let settings = join::Pending { username: username.clone(), way_in: installed.unwrap_or(&t.transport).to_string(), facts: facts.clone() };
     let (operation, is_new) = match existing {
         Some(operation) => (operation, false),
         None => {
             let base = join::tunnel_name_from(&proposed_name);
             let description = if hostname.is_empty() { format!("Joined with one command ({os})") } else { format!("Joined from {hostname} ({os})") };
-            let created = create_tunnel(state, user.id, &base, &key, &description).await?;
+            let created = create_tunnel(state, user.id, base, key.clone(), description, t.key_list_mine, db::tunnels::Joined { username: username.clone(), way_in: settings.way_in.clone() }).await?;
+            if let Some(f) = &facts {
+                let _ = db::device_install::record_join_facts(&state.db, created.id, &f.to_string()).await;
+            }
             (hand_key(state, &created).await?, true)
         }
     };
@@ -718,30 +727,11 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
                 .await;
         }
     }
-    if t.key_list_mine && is_new {
-        super::device_keys::seed_key_list(state, tunnel.id, user.id).await.map_err(|_| internal("could not seed the device key list"))?;
-    }
-
-    // 怎麼加進來的：腳本實際裝的方式（自動但沒有 python3 = 只走 SSH 的 port），舊腳本沒說就用這張票選的。
-    // How it was added: what the script actually installed (automatic without python3 = the SSH port only), else
-    // this ticket's way.
-    let installed = facts.as_ref().and_then(|f| f.get("transport")).and_then(Value::as_str).filter(|w| matches!(*w, "ssh" | "websocket" | "auto"));
-    let settings = join::Pending { username: username.clone(), way_in: installed.unwrap_or(&t.transport).to_string(), facts: facts.clone() };
-    // 新的通道：這次註冊建的，馬上記。已經有的通道：註冊只拿得出公鑰，等驗證通過（拿著私鑰連上來、Telepy 也登入
-    // 成功）才改它的設定（[`join::Pending`]）。
-    // A new tunnel: created by this registration, recorded now. An existing one: a registration only shows a public
-    // key, so its settings change once the join is verified (connected with the private key, Telepy logged in).
-    let pending = if is_new {
-        apply_settings(state, tunnel, owner_id, &settings).await?;
-        None
-    } else {
-        Some(settings)
-    };
-
-    // 先確認 gateway 位址（沒有就別註冊）。/ The gateway host must be known before anything is recorded.
-    if crate::api::scripts::ssh_host(headers, state).is_empty() {
-        return Err((StatusCode::SERVICE_UNAVAILABLE, "Telepy does not know its public host name; set SERVER_DOMAIN.".into()));
-    }
+    // 新的通道連同它的登入帳號與連線方式一起建好了。已經有的通道：註冊只拿得出公鑰，等驗證通過（拿著私鑰連上來、Telepy 也
+    // 登入成功）才改它的設定（[`join::Pending`]）。
+    // A new tunnel was made with its login account and way in. An existing one: a registration only shows a public key, so
+    // its settings change once the join is verified (connected with the private key, Telepy logged in).
+    let pending = (!is_new).then_some(settings);
 
     // 重新加入（包括同一把金鑰的一般加入）：舊連線還在就記下它。/ A rejoin: note the connection still carrying it.
     let old_conn = if is_new { None } else { u16::try_from(tunnel.reverse_port).ok().and_then(|p| state.gateway.forward_conn(p)) };
@@ -753,7 +743,7 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
     // would never write it, and requiring it would never verify.
     let uses_tags = body.get("login_tags").and_then(Value::as_bool) == Some(true);
     let login_tag = (!is_new && uses_tags).then(join::new_login_tag);
-    let reg = Registration { tunnel_id: tunnel.id, tunnel_name: tunnel.host_friendly_name.clone(), reverse_port: tunnel.reverse_port, username: username.clone(), ssh_port, hostname: hostname.clone(), os: os.clone(), same_machine_as: same_machine_as.clone(), facts: facts.clone(), old_conn, pending, login_tag: login_tag.clone() };
+    let reg = Registration { dev: crate::ports::Device::of(tunnel), tunnel_name: tunnel.host_friendly_name.clone(), username: username.clone(), ssh_port, hostname: hostname.clone(), os: os.clone(), same_machine_as: same_machine_as.clone(), facts: facts.clone(), old_conn, pending, login_tag: login_tag.clone() };
     if let Some(updated) = state.join.registered(&t.token_hash, reg) {
         notify_owner(state, &updated);
     }
@@ -774,10 +764,9 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
     config_lines(state, headers, &operation, &username, same_machine_as.as_ref(), login_tag.as_deref()).await
 }
 
-/// 加入帶來的設定寫進通道：登入帳號（沒有就加，通道沒有預設帳號就設成它）、連線方式、腳本偵測到的環境。新的通道
-/// 註冊時就寫，已經有的通道等驗證通過（[`join::Pending`]）。
-/// The settings a join brings, written to the tunnel: the login account (added when missing; the default when there is
-/// none), the way in, what the script found. A new tunnel gets them at registration, an existing one once verified.
+/// 重新加入帶來的設定，驗證通過之後寫進通道（[`join::Pending`]）：登入帳號（沒有就加，通道沒有預設帳號就設成它）、連線方式、
+/// 腳本偵測到的環境。/ The settings a rejoin brings, written to the tunnel once it is verified ([`join::Pending`]): the login
+/// account (added when missing; the default when there is none), the way in, what the script found.
 async fn apply_settings(state: &AppState, tunnel: &db::tunnels::Tunnel, owner_id: i64, p: &join::Pending) -> DeviceResult<()> {
     let existing = db::tunnels::usernames_for_tunnel(&state.db, tunnel.id).await.map_err(internal)?;
     let uid = match existing.iter().find(|u| u.username == p.username) {
@@ -809,7 +798,7 @@ async fn config_lines(state: &AppState, headers: &HeaderMap, operation: &Operati
     let gateway_host = crate::api::scripts::ssh_host(headers, state);
     let gateway_alias = crate::scripts::gateway_alias(&crate::api::scripts::server_domain(headers, state), &gateway_port(state));
     if gateway_host.is_empty() {
-        return Err((StatusCode::SERVICE_UNAVAILABLE, "Telepy does not know its public host name; set SERVER_DOMAIN.".into()));
+        return Err(no_gateway_host());
     }
     // 裝置上的名稱都用這個代號（不含使用者、伺服器或隧道名稱；重新加入沿用同一個）。
     // Everything on the device is named after this id (no user, server or tunnel name; a rejoin keeps it).
@@ -843,27 +832,28 @@ async fn config_lines(state: &AppState, headers: &HeaderMap, operation: &Operati
     Ok(join::kv_lines(&lines))
 }
 
-/// 建新隧道：名稱撞到就加 `-2`…，反向 port 撞到（同時建立）就重選。/ Create with a free name and port.
-async fn create_tunnel(state: &AppState, user_id: i64, base: &str, key: &str, description: &str) -> DeviceResult<db::tunnels::Tunnel> {
-    for _attempt in 0..3 {
+/// 建新隧道：名稱撞到就加 `-2`…，反向 port 挑沒人用的。/ Create with the first free name and a free port.
+async fn create_tunnel(state: &AppState, user_id: i64, base: String, key: String, description: String, own_keys: bool, joined: db::tunnels::Joined) -> DeviceResult<db::tunnels::Tunnel> {
+    let read = state.clone();
+    let decide = async move {
         let mut name = None;
-        for candidate in join::name_candidates(base) {
-            if !db::tunnels::name_taken_ignoring_case(&state.db, &candidate, None).await.map_err(internal)? {
+        for candidate in join::name_candidates(&base) {
+            if !db::tunnels::name_taken_ignoring_case(&read.db, &candidate, None).await? {
                 name = Some(candidate);
                 break;
             }
         }
-        let name = name.ok_or((StatusCode::CONFLICT, "Every variant of this tunnel name is taken; pass --name.".to_string()))?;
-        let used = state.status.used_ports(&state.db).await.map_err(internal)?;
-        let port = find_free_port(&used).map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))?;
-        let creation = crate::api::tunnels::Creation { user_id, name: name.clone(), key: key.to_string(), port, description: Some(description.to_string()) };
-        match crate::api::tunnels::create_taking_port(state, creation).await {
-            Ok(t) => return Ok(t),
-            Err(e) if is_unique_violation(&e) => continue,
-            Err(e) => return Err(internal(e)),
+        let name = name.ok_or_else(|| ApiError::error(StatusCode::CONFLICT, "Every variant of this tunnel name is taken; pass --name."))?;
+        if let Some(problem) = super::reverse_keys::device_key_problem(&read, &key, user_id).await? {
+            return Err(ApiError::error(StatusCode::CONFLICT, problem.message()));
         }
-    }
-    Err((StatusCode::CONFLICT, "Could not reserve a tunnel; run the command again.".into()))
+        let port = find_free_port(&read.status.used_ports(&read.db).await?).map_err(|e| ApiError::error(StatusCode::SERVICE_UNAVAILABLE, e))?;
+        Ok(db::tunnels::Creation { user_id, name, key, port, description: Some(description), own_keys, joined: Some(joined) })
+    };
+    super::tunnels::make(state, decide, || ()).await.map_err(|e| match e.body.get("error").and_then(Value::as_str) {
+        Some(msg) if e.status != StatusCode::INTERNAL_SERVER_ERROR => (e.status, msg.to_string()),
+        _ => internal(&e.body),
+    })
 }
 
 /// 裝置資訊重新問一次（在線才問）。/ Ask the device facts again (when online).
@@ -881,8 +871,8 @@ async fn refresh_facts(state: &AppState, tunnel_id: i64) {
     });
 }
 
-/// 票登記的通道不見了（或換了 port）。/ The ticket's tunnel is gone (or its port changed).
-const TUNNEL_GONE: &str = "The tunnel this command registered was deleted in Telepy (or its port changed), so it was not checked.";
+/// 票登記的通道不見了（或換了 port、裝置金鑰）。/ The ticket's tunnel is gone (or its port or device key changed).
+const TUNNEL_GONE: &str = "The tunnel this command registered was deleted in Telepy (or its port or device key changed), so it was not checked.";
 
 /// 推進進度：隧道連上 → 已連線，並在背景試登入一次（每張票同時只跑一個）。
 /// Move the ticket forward: tunnel up → connected, then one background test login at a time.
@@ -891,11 +881,12 @@ pub(super) async fn advance(state: &AppState, t: Ticket) -> Ticket {
     if !matches!(t.phase, Phase::Registered | Phase::Connected) {
         return t;
     }
-    // 票登記的那條通道還在、port 也還是那個嗎（刪掉之後 port 可能給了別人的通道）。/ Is the ticket's tunnel still
-    // there on the same port (once deleted, its port may belong to someone else's tunnel)?
+    // 票登記的那條通道還在、目的地也還是登記時的那個嗎（刪掉之後 port 可能給了別人的通道；換了
+    // 金鑰就是別台機器）。/ Is the ticket's tunnel still there with the destination it was registered with (once deleted,
+    // its port may belong to someone else's tunnel; another key is another machine)?
     let same = match t.tunnel_id {
         Some(id) => match db::tunnels::by_id(&state.db, id).await {
-            Ok(row) => row.filter(|tn| tn.reverse_port == port).map(|tn| crate::ports::Device::of(&tn)),
+            Ok(row) => row.map(|tn| crate::ports::Device::of(&tn)).filter(|dev| dev.port == port && t.dev.is_none_or(|d| d == *dev)),
             // 查不到（資料庫忙）不算不見：下次再看。/ A failed read is not "gone": look again next time.
             Err(_) => return t,
         },
@@ -948,8 +939,8 @@ pub(super) async fn advance(state: &AppState, t: Ticket) -> Ticket {
             if phase == Phase::Verified {
                 if let (Some(p), Some(id)) = (state.join.take_pending(&hash), tunnel_id) {
                     let applied = match db::tunnels::by_id(&state.db, id).await {
-                        Ok(Some(tn)) => apply_settings(&state, &tn, tn.user_id, &p).await.map_err(|(_, m)| m),
-                        Ok(None) => Err(TUNNEL_GONE.to_string()),
+                        Ok(Some(tn)) if crate::ports::Device::of(&tn) == dev => apply_settings(&state, &tn, tn.user_id, &p).await.map_err(|(_, m)| m),
+                        Ok(_) => Err(TUNNEL_GONE.to_string()),
                         Err(e) => Err(e.to_string()),
                     };
                     match applied {

@@ -591,6 +591,15 @@ async fn a_known_public_key_changes_an_existing_tunnel_only_once_verified() {
     let way_in = || async { telepy_server::db::tunnels::by_id(&app.state.db, tunnel_id).await.unwrap().unwrap().way_in };
     assert_eq!((accounts().await, way_in().await.as_deref().map(str::to_string)), (vec!["pi".to_string()], Some("ssh".to_string())), "a new tunnel takes its settings at once");
 
+    // 登記之後擁有者換了裝置金鑰：連上來的會是別台機器，這張票不拿它當驗證過。/ The owner replaced the device key after the
+    // registration: what connects is another machine, and the command does not verify on it.
+    let phase = async |token: &str| one(&kv(&app.get(&format!("/api/join/{token}/status"), None).await.text), "PHASE");
+    assert_eq!(phase(&first).await, "registered");
+    let rekey = async |key: String| app.patch(&format!("/api/reverse/server/keys/{tunnel_id}"), Some(&web), json!({"key": key})).await;
+    assert_eq!(rekey(common::device_key("another-machine")).await.status, StatusCode::OK);
+    assert_eq!(phase(&first).await, "failed");
+    assert_eq!(rekey(key.clone()).await.status, StatusCode::OK);
+
     // 另一張票、同一把公鑰（公鑰誰都可能知道）：通道還是那條，但設定等驗證通過才改。
     // Another command with the same public key (anyone may know it): the same tunnel, settings only once verified.
     let second = app.post("/api/reverse/join", Some(&web), json!({})).await.json["token"].as_str().unwrap().to_string();

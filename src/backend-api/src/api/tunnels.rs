@@ -3,6 +3,7 @@
 
 use crate::util::JsonAt;
 use std::collections::BTreeMap;
+use std::future::Future;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -15,11 +16,13 @@ use super::serialize::{endpoint_json, presence_json, tunnel_json, way_in_json};
 use super::AppJson;
 use crate::auth::extractor::Delegated;
 use crate::auth::AuthUser;
-use crate::db::{self, tunnels::{NewTunnel, Tunnel, TunnelPatch}, users::User};
+use crate::db::{self, tunnels::{Creation, Tunnel, TunnelPatch}, users::User};
 use crate::device_keys::authorized_keys::parse_public_key;
+use crate::gateway::Withdrawn;
 use crate::error::{is_unique_violation, ApiError, ApiResult};
 use crate::operation::{self, Kind, Refused};
 use crate::permissions::{self, Permission};
+use crate::ports::Device;
 use crate::state::AppState;
 use utoipa_axum::{router::OpenApiRouter, routes};
 use crate::util::{json_i64, json_str};
@@ -261,27 +264,30 @@ fn validate_full(body: &Value) -> Result<(String, String, i64), ApiError> {
 #[utoipa::path(post, path = "/api/reverse/server/keys", tag = "Reverse Server Keys", security(("bearer" = [])), request_body = super::schemas::TunnelWrite, responses((status = 201, body = super::schemas::Tunnel), (status = 400, description = "Validation error {field: [message]}; `key` also when the device key is malformed, weak, another tunnel's key, another user's personal key or a service key", body = Object)))]
 async fn create(State(state): State<AppState>, AuthUser(user): AuthUser, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
     let (name, key, port) = validate_full(&body)?;
-    if let Some(msg) = new_name_problem(&state, &name, None).await? {
-        return Err(ApiError::field("host_friendly_name", msg));
-    }
-    // 跟精靈、一行加入同一套裝置金鑰檢查：公鑰不是祕密，gateway 只認金鑰，別人裝置的金鑰登記在你名下就會被當成你的。
-    // The same device-key checks as the wizard and the join: public keys aren't secret and the gateway knows a device
-    // by its key alone, so another user's device key registered here would make their device yours.
-    if let Some(problem) = super::reverse_keys::device_key_problem(&state, &key, user.id).await? {
-        return Err(ApiError::field("key", problem.message()));
-    }
-    let seed = super::device_keys::key_list_choice(&body)?;
-    let description = json_str(&body, "description");
+    let own_keys = super::device_keys::key_list_choice(&body)?;
     // 新隧道還沒有任何登入帳號，所以預設帳號只能是空的；收任意 id 的話就能指到別人隧道的帳號。
     // A new tunnel has no login accounts yet, so there is nothing a default could name; any id would be someone else's.
     if let Some(uid) = json_i64(&body, "default_username") {
         return Err(not_this_tunnels_account(uid));
     }
-    let t = create_taking_port(&state, Creation { user_id: user.id, name, key, port, description }).await.map_err(unique_error)?;
-    if seed {
-        super::device_keys::seed_key_list(&state, t.id, user.id).await?;
-    }
-    notify::tunnel_updated(&state, &t).await?;
+    let new = Creation { user_id: user.id, name, key, port, description: json_str(&body, "description"), own_keys, joined: None };
+    let read = state.clone();
+    let decide = async move {
+        if let Some(msg) = new_name_problem(&read, &new.name, None).await? {
+            return Err(ApiError::field("host_friendly_name", msg));
+        }
+        // 跟精靈、一行加入同一套裝置金鑰檢查：公鑰不是祕密，gateway 只認金鑰，別人裝置的金鑰登記在你名下就會被當成你的。
+        // The same device-key checks as the wizard and the join: public keys aren't secret and the gateway knows a device
+        // by its key alone, so another user's device key registered here would make their device yours.
+        if let Some(problem) = super::reverse_keys::device_key_problem(&read, &new.key, new.user_id).await? {
+            return Err(ApiError::field("key", problem.message()));
+        }
+        if db::tunnels::by_port(&read.db, new.port).await?.is_some() {
+            return Err(ApiError::field("reverse_port", "reverse server key with this Reverse Port already exists."));
+        }
+        Ok(new)
+    };
+    let t = make(&state, decide, || ()).await?;
     Ok((StatusCode::CREATED, Json(single_json(&state, user.id, &t).await?)))
 }
 
@@ -328,7 +334,8 @@ async fn apply_update(state: &AppState, user: &User, headers: &HeaderMap, id: i6
             return Err(ApiError::field("host_friendly_name", msg));
         }
     }
-    let key = json_str(&body, "key").map(|k| k.trim().to_string());
+    // 照原樣送回來的金鑰也一樣，不算改。/ Likewise a key sent back as it is stored is no change.
+    let key = json_str(&body, "key").filter(|k| *k != t.key).map(|k| crate::device_keys::authorized_keys::stored_key(&k));
     let port = json_i64(&body, "reverse_port");
     // 換裝置金鑰 = 把這條隧道指到另一台機器；換號碼也是維運的事。都只給 owner / ADMIN（沿用原值不算改）。
     // A new device key points the tunnel at another machine; the number is upkeep too. Owner / ADMIN only
@@ -401,13 +408,12 @@ async fn apply_update(state: &AppState, user: &User, headers: &HeaderMap, id: i6
                     description: change.description.as_ref().map(|d| d.as_deref()),
                     default_username_id: change.default_username,
                 },
+                |before, after| state.publish_destination(Some(Device::of(before)), Some(Device::of(after))),
             )
             .await?;
-            let Some((before, after)) = written else { return Ok(Err(ApiError::drf_not_found())) };
-            let key_changed = bare(&before.key) != bare(&after.key);
-            let port_changed = before.reverse_port != after.reverse_port;
-            if key_changed || port_changed {
-                identity_changed(&state, &user, &before, &after, key_changed, port_changed).await;
+            let Some((before, after, withdrawn)) = written else { return Ok(Err(ApiError::drf_not_found())) };
+            if Device::of(&before) != Device::of(&after) {
+                destination_changed(&state, &user, &before, &after, withdrawn).await;
             }
             Ok(Ok(after))
         })
@@ -419,10 +425,6 @@ async fn apply_update(state: &AppState, user: &User, headers: &HeaderMap, id: i6
     Ok(Json(single_json(state, user.id, &updated).await?))
 }
 
-/// 裝置金鑰或號碼換了：記在這條隧道的紀錄裡，並斷開現在的連線 —— 舊金鑰的連線不該留著，
-/// 新號碼要等裝置重連才生效。指紋就好，不記整把金鑰。
-/// The device key or number changed: log it on the tunnel and drop the live connection — the old key's
-/// connection must not linger, and a new number takes effect when the device reconnects. Fingerprints only.
 /// 一次更新要寫的欄位（帶得進背景 task 的版本）。/ The fields an update writes (owned, so a task can carry them).
 struct Change {
     name: Option<String>,
@@ -432,28 +434,27 @@ struct Change {
     default_username: Option<Option<i64>>,
 }
 
-/// 建一條通道要的欄位。/ What a new tunnel is made of.
-pub(crate) struct Creation {
-    pub user_id: i64,
-    pub name: String,
-    pub key: String,
-    pub port: i64,
-    pub description: Option<String>,
-}
-
-/// 建一條通道，它的 port 換到它手上：兩件事一起跑到完（`detached::to_the_end`），請求中途斷了也不會留下「列建好了、port 上還是
-/// 別人的轉發和連線」。/ Create a tunnel and hand its port to it: both run to the end together (`detached::to_the_end`), so a
-/// request that goes away cannot leave the row created while the port still carries someone else's forwards and
-/// connections.
-pub(crate) async fn create_taking_port(state: &AppState, c: Creation) -> sqlx::Result<Tunnel> {
+/// 建一條通道，它的 port 換到它手上。`decide` 在輪到它寫的時候才決定要建什麼、能不能建（[`db::tunnels::create_and`]），
+/// `committed` 跟提交同一步（用掉精靈的代碼）。跑到完（`detached::to_the_end`）：請求中途斷了，不是什麼都沒建，就是整條建好。
+/// Make a tunnel and hand its port to it. `decide` settles what to make, and whether it may be, once it is its turn to
+/// write ([`db::tunnels::create_and`]); `committed` is part of the committing step (it spends the wizard's token). Runs
+/// to the end (`detached::to_the_end`): a request that goes away leaves either no tunnel or a whole one.
+pub(crate) async fn make(state: &AppState, decide: impl Future<Output = ApiResult<Creation>> + Send + 'static, committed: impl FnOnce() + Send + 'static) -> ApiResult<Tunnel> {
     let state = state.clone();
-    super::detached::to_the_end(async move {
-        let t = db::tunnels::create(&state.db, NewTunnel { user_id: c.user_id, host_friendly_name: &c.name, key: c.key.trim(), reverse_port: c.port, description: c.description.as_deref(), default_username_id: None }).await?;
-        port_changed_hands(&state, t.reverse_port, "a new tunnel took this reverse port").await;
+    let made = super::detached::to_the_end(async move {
+        let (t, withdrawn) = db::tunnels::create_and(&state.db, decide, |t| {
+            committed();
+            state.publish_destination(None, Some(Device::of(t)))
+        })
+        .await?;
+        state.gateway.cut(withdrawn, "a new tunnel took this reverse port").await;
+        state.device_keys.kick(t.id);
+        if let Err(e) = notify::tunnel_updated(&state, &t).await {
+            tracing::warn!(tunnel_id = t.id, error = %e, "a new tunnel's pages could not be told");
+        }
         Ok(t)
-    })
-    .await
-    .unwrap_or_else(stopped)
+    });
+    made.await.unwrap_or_else(|e| Err(ApiError::internal(format!("The work stopped unexpectedly: {e}"))))
 }
 
 /// [`super::detached::to_the_end`] 的 task 自己停了（panic、runtime 關了）。/ The task of `to_the_end` stopped by itself.
@@ -461,21 +462,15 @@ fn stopped<T>(e: tokio::task::JoinError) -> sqlx::Result<T> {
     Err(sqlx::Error::Protocol(format!("the change stopped before it finished: {e}")))
 }
 
-async fn identity_changed(state: &AppState, user: &User, old: &Tunnel, new: &Tunnel, key_changed: bool, port_changed: bool) {
-    // 號碼換了：舊號碼與新號碼都換了主人。只換了裝置金鑰：port 還是這條通道的，但後面可能是另一台機器——一樣算換手。
-    // 換手同時拿掉舊連線帶著的轉發、再斷開它們；之後重連的裝置（新的號碼、新的金鑰）是換手之後才認的，不會被擋，也不會
-    // 再被這裡斷掉。/ A new number: both the old and the new number change hands. Only a new device key: the port is
-    // still this tunnel's, but another machine may be behind it — a change of hands all the same. The change takes the
-    // old connections' forwards and then cuts them; the device reconnecting afterwards (new number, new key) is looked
-    // up after the change, so it is neither refused nor cut here.
-    if port_changed {
-        ports_changed_hands(state, &[old.reverse_port, new.reverse_port], "reverse port changed").await;
-    } else {
-        port_changed_hands(state, new.reverse_port, if key_changed { "device key changed" } else { "tunnel changed" }).await;
-    }
+/// 裝置金鑰或號碼換了：斷開舊目的地的連線（舊金鑰的不該留著，新號碼要等裝置重連才生效），記在這條隧道的紀錄裡。指紋就好，
+/// 不記整把金鑰。/ The device key or number changed: drop the old destination's connections (the old key's must not linger,
+/// and a new number takes effect when the device reconnects) and log it on the tunnel. Fingerprints only.
+async fn destination_changed(state: &AppState, user: &User, old: &Tunnel, new: &Tunnel, withdrawn: Withdrawn) {
+    let port_changed = old.reverse_port != new.reverse_port;
+    state.gateway.cut(withdrawn, if port_changed { "reverse port changed" } else { "device key changed" }).await;
     let port = u16::try_from(new.reverse_port).ok();
-    if key_changed {
-        let fp = |k: &str| parse_public_key(k).map(|p| p.fingerprint).unwrap_or_else(|| "?".into());
+    let fp = |k: &str| parse_public_key(k).map(|p| p.fingerprint).unwrap_or_else(|| "?".into());
+    if fp(&old.key) != fp(&new.key) {
         let msg = format!("{} changed the device key of tunnel {}: {} → {}", user.username, new.host_friendly_name, fp(&old.key), fp(&new.key));
         state.gateway.event("device_key_changed", None, port, Some(new.id), msg).await;
     }
@@ -483,47 +478,6 @@ async fn identity_changed(state: &AppState, user: &User, old: &Tunnel, new: &Tun
         let msg = format!("{} changed the reverse port of tunnel {}: {} → {}", user.username, new.host_friendly_name, old.reverse_port, new.reverse_port);
         state.gateway.event("reverse_port_changed", None, port, Some(new.id), msg).await;
     }
-}
-
-/// 這個 port 換了主人（通道刪了、通道換了號碼、新通道拿到它）：上面的轉發全部斷開（不管誰開的），池裡的連線全部退休（#734）。
-/// 一個地方做完，三種情況都叫它。/ This port changed hands (its tunnel deleted, the tunnel's number changed, a new tunnel
-/// took it): every forward on it is disconnected (whoever opened it) and every pooled connection retires (#734). One
-/// place for all three cases.
-///
-/// 記下換手與拿掉轉發是一步（[`crate::gateway::Gateway::change_hands`]），緊接著退休連線池（中間沒有 `await`），最後才
-/// 等斷線。回傳斷了幾條連線（刪除報告的「原本連著」）。/ Recording the change and taking the forwards is one step
-/// ([`crate::gateway::Gateway::change_hands`]), the pool retires right after (no `await` between), and only then are
-/// the connections awaited going down. Returns how many connections were cut (the delete report's "was connected").
-///
-/// 被拿走的主轉發：它的連線紀錄在換手那一步就收了（`gateway::records`），這裡補上斷線本來會記的事件。/ A primary forward taken
-/// here had its connection records closed in the change itself (`gateway::records`); its release event is logged here,
-/// as its disconnect no longer finds it.
-pub(crate) async fn port_changed_hands(state: &AppState, port: i64, reason: &str) -> usize {
-    ports_changed_hands(state, &[port], reason).await
-}
-
-/// 同上，幾個號碼一起：每個都先換手、退休，最後才一起等斷線（換號碼時，裝置斷了馬上用新號碼重連，那時兩個號碼都已經換好）。
-/// The same for several numbers: each changes hands and retires first, and only then are all disconnects awaited (on a
-/// number change the device reconnects at once with the new number, by which time both numbers have changed hands).
-pub(crate) async fn ports_changed_hands(state: &AppState, ports: &[i64], reason: &str) -> usize {
-    let mut handles = Vec::new();
-    let mut released = Vec::new();
-    for &port in ports {
-        match u16::try_from(port) {
-            Ok(p) => {
-                let (taken, primary) = state.gateway.change_hands(p);
-                handles.extend(taken);
-                released.extend(primary.map(|tunnel| (p, tunnel)));
-            }
-            Err(_) => state.gateway.ports.changed_hands(port),
-        }
-        state.pool.port_changed_hands(port);
-    }
-    let cut = state.gateway.disconnect_all(handles, reason).await;
-    for (port, tunnel) in released {
-        state.gateway.event("forward_released", None, Some(port), Some(tunnel), format!("Remote forward on port {port} released (the port changed hands)")).await;
-    }
-    cut
 }
 
 #[utoipa::path(put, path = "/api/reverse/server/keys/{id}", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), request_body = super::schemas::TunnelWrite, responses((status = 200, body = super::schemas::Tunnel), (status = 403, description = "Needs EDIT permission; a new device key or reverse port needs owner / ADMIN and, with a second factor, `reauth` (reauth_required)", body = super::schemas::MfaError), (status = 404, body = super::schemas::ErrorBody)))]
@@ -807,11 +761,9 @@ async fn destroy_now(state: &AppState, user: &User, id: i64, opts: DeleteOptions
     let ai_closed = crate::ai::close_for_tunnel(&state, t.id, crate::ai::CloseReason::TunnelDeleted).await;
     // 錄影檔先刪（列跟著隧道刪）。/ Recording files first (their rows go with the tunnel).
     crate::recording::forget_tunnel(&state, id).await;
-    db::tunnels::delete(&state.db, id).await?;
-    // 列刪掉的同一刻換手：之後這個號碼可能馬上給新通道，晚一點才做會把新主人一起斷掉（#734）。斷了幾條，算進報告的
-    // 「原本連著」。/ The change of hands right as the row goes: the number may go to a new tunnel at once, and doing it
-    // later would cut the new owner too (#734). What it cut counts in the report's "was connected".
-    let cut = port_changed_hands(&state, t.reverse_port, "the tunnel was deleted").await;
+    // 斷了幾條，算進報告的「原本連著」。/ What it cut counts in the report's "was connected".
+    let withdrawn = db::tunnels::delete_and(&state.db, id, || state.publish_destination(Some(Device::of(&t)), None)).await?;
+    let disconnected = state.gateway.cut(withdrawn, "the tunnel was deleted").await;
     // webhook 的限定清單裡也拿掉。/ Out of every webhook's tunnel list too.
     db::webhooks::forget_tunnel(&state.db, id).await?;
     state.webhooks.invalidate();
@@ -830,7 +782,6 @@ async fn destroy_now(state: &AppState, user: &User, id: i64, opts: DeleteOptions
     let (revoked, detached) = super::oauth::detach_tunnel(&state, t.id, opts.revoke_grants.unwrap_or(false), &revoke).await?;
     steps.end("telepy", "done", json!({ "ai_sessions": ai_closed, "revoked": revoked, "detached": detached }));
     steps.start("disconnect", json!({}));
-    let disconnected = state.gateway.disconnect_tunnel(t.id).await.saturating_add(cut);
     steps.end("disconnect", "done", json!({ "was_connected": disconnected > 0 }));
     tracing::info!(tunnel = t.id, name = %t.host_friendly_name, keys_left = cleanup.keys_left, revoked, detached, ai_closed, disconnected, "tunnel deleted");
     state.hub.notify_users(

@@ -46,7 +46,7 @@ async fn proxied_devices_get_the_address_from_the_header() {
     let port = free_port();
     let t = db::tunnels::create(
         &lab.app.state.db,
-        db::tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "box", key: &key.public, reverse_port: port as i64, description: None, default_username_id: None },
+        db::tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "box", key: &key.public, reverse_port: port as i64, description: None },
     )
     .await
     .unwrap();
@@ -132,7 +132,7 @@ async fn an_unlisted_proxy_is_recognised_but_never_trusted() {
     let port = free_port();
     let t = db::tunnels::create(
         &lab.app.state.db,
-        db::tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "box", key: &key.public, reverse_port: port as i64, description: None, default_username_id: None },
+        db::tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "box", key: &key.public, reverse_port: port as i64, description: None },
     )
     .await
     .unwrap();

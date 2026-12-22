@@ -113,7 +113,7 @@ async fn delete_check_and_cleanup_on_a_live_device() {
 
     let other = db::tunnels::create(
         &lab.app.state.db,
-        db::tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "other", key: &lab.keygen("other-tunnel").public, reverse_port: 1, description: None, default_username_id: None },
+        db::tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "other", key: &lab.keygen("other-tunnel").public, reverse_port: 1, description: None },
     )
     .await
     .unwrap();
@@ -215,7 +215,7 @@ async fn offline_delete_keeps_grants_by_default_and_app_details() {
     // 從沒連上來的隧道 + 一筆「裝過」的紀錄 = 裝置離線時刪除。/ A tunnel that is offline, with an install record.
     let t = db::tunnels::create(
         &lab.app.state.db,
-        db::tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "gone", key: &lab.keygen("gone-tunnel").public, reverse_port: 2, description: None, default_username_id: None },
+        db::tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "gone", key: &lab.keygen("gone-tunnel").public, reverse_port: 2, description: None },
     )
     .await
     .unwrap();

@@ -43,7 +43,7 @@ async fn connection_history_and_uptime() {
     let port = free_port();
     let t = db::tunnels::create(
         &lab.app.state.db,
-        db::tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "dev", key: &key.public, reverse_port: port as i64, description: None, default_username_id: None },
+        db::tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "dev", key: &key.public, reverse_port: port as i64, description: None },
     )
     .await
     .unwrap();
@@ -122,7 +122,7 @@ async fn a_late_release_closes_only_its_own_connection() {
     let db = &app.state.db;
     let alice: i64 = sqlx::query_scalar("SELECT id FROM auth_user WHERE username = 'alice'").fetch_one(&db.read).await.unwrap();
     let key = format!("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{:0>40} reconnects", 2201);
-    let t = db::tunnels::create(db, db::tunnels::NewTunnel { user_id: alice, host_friendly_name: "reconnects", key: &key, reverse_port: 2201, description: None, default_username_id: None }).await.unwrap();
+    let t = db::tunnels::create(db, db::tunnels::NewTunnel { user_id: alice, host_friendly_name: "reconnects", key: &key, reverse_port: 2201, description: None }).await.unwrap();
     let at = |secs: i64| telepy_server::util::db_time(chrono::Utc::now() - chrono::Duration::seconds(secs));
     let (first, second) = (at(60), at(10));
     db::tunnel_sessions::open(db, t.id, "192.0.2.1", &first).await.unwrap();
@@ -155,7 +155,7 @@ async fn a_probe_result_lands_only_on_the_period_it_was_made_in() {
     let db = &app.state.db;
     let alice: i64 = sqlx::query_scalar("SELECT id FROM auth_user WHERE username = 'alice'").fetch_one(&db.read).await.unwrap();
     let key = format!("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{:0>40} periods", 2401);
-    let t = db::tunnels::create(db, db::tunnels::NewTunnel { user_id: alice, host_friendly_name: "periods", key: &key, reverse_port: 2401, description: None, default_username_id: None }).await.unwrap();
+    let t = db::tunnels::create(db, db::tunnels::NewTunnel { user_id: alice, host_friendly_name: "periods", key: &key, reverse_port: 2401, description: None }).await.unwrap();
     let at = |secs: i64| telepy_server::util::db_time(chrono::Utc::now() - chrono::Duration::seconds(secs));
     let (a, b) = (at(60), at(10));
     for period in [&a, &b] {

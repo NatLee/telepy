@@ -99,6 +99,7 @@ mod terminal_recording;
 mod terminal_watch;
 mod timed_sharing;
 mod tunnel_connections;
+mod tunnel_create;
 mod tunnel_delete;
 mod tunnel_endpoint;
 mod tunnel_health;
