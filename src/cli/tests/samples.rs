@@ -374,8 +374,10 @@ fn shape(text: &str) -> Vec<String> {
             if let Some(i) = w.find("SHA256:") {
                 return format!("{}SHA256:#", &w[..i]);
             }
-            // 傳輸速度的單位（KB/s、MB/s）也看機器忙不忙。/ A transfer speed's unit depends on how busy the machine is, too.
-            let w = w.strip_suffix("KB/s").or_else(|| w.strip_suffix("MB/s")).map_or(w.to_string(), |n| format!("{n}B/s"));
+            // 傳輸速度（KB/s、MB/s…，有沒有小數）看機器忙不忙。/ A transfer speed (KB/s, MB/s…, with a fraction or not) depends on how busy the machine is.
+            if let Some(n) = w.strip_suffix("B/s").map(|n| n.trim_end_matches(['K', 'M', 'G'])).filter(|n| n.chars().all(|c| c.is_ascii_digit() || c == '.')) {
+                return if n.is_empty() { "B/s".into() } else { "0B/s".into() };
+            }
             let mut out = String::new();
             let mut digit = false;
             for c in w.chars() {
