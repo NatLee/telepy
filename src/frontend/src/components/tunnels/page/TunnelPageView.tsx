@@ -231,7 +231,7 @@ export function TunnelPageView() {
                             )}
                         </div>
                     )}
-                    {active === "device" && <DeviceFactsSection tunnelId={tunnel.id} isOpen endpoint={tunnel.endpoint} deviceName={tunnel.host_friendly_name} canRefresh={manager} />}
+                    {active === "device" && <DeviceFactsSection tunnelId={tunnel.id} onChanged={reload} endpoint={tunnel.endpoint} deviceName={tunnel.host_friendly_name} canRefresh={manager} />}
                     {active === "identity" && <IdentityPanel tunnelId={tunnel.id} form={form} onSave={() => void save()} onChanged={reload} />}
                     {active === "access" && (
                         <AccessPanel

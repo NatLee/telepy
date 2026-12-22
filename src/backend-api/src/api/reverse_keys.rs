@@ -126,7 +126,7 @@ async fn create_key(State(state): State<AppState>, _user: AuthUser, Path(token):
             return Err(ApiError::bad_request(problem.message()));
         }
         let port = find_free_port(&read.status.used_ports(&read.db).await?).map_err(ApiError::bad_request)?;
-        Ok(Creation { user_id, name, key: key.trim().to_string(), port, description: Some(description), own_keys })
+        Ok(Creation { user_id, name, key, port, description: Some(description), own_keys, joined: None })
     };
     let spent = state.clone();
     let t = super::tunnels::make(&state, decide, move || spent.tokens.remove_issue_token(&token)).await?;

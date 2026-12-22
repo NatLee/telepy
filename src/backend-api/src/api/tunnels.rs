@@ -270,7 +270,7 @@ async fn create(State(state): State<AppState>, AuthUser(user): AuthUser, AppJson
     if let Some(uid) = json_i64(&body, "default_username") {
         return Err(not_this_tunnels_account(uid));
     }
-    let new = Creation { user_id: user.id, name, key: key.trim().to_string(), port, description: json_str(&body, "description"), own_keys };
+    let new = Creation { user_id: user.id, name, key, port, description: json_str(&body, "description"), own_keys, joined: None };
     let read = state.clone();
     let decide = async move {
         if let Some(msg) = new_name_problem(&read, &new.name, None).await? {
@@ -309,7 +309,9 @@ async fn endpoint_for(state: &AppState, user_id: i64, is_superuser: bool, t: &Tu
         return Ok(Value::Null);
     }
     let last = db::tunnel_endpoints::of_tunnel(&state.db, t.id).await?;
-    let live = u16::try_from(t.reverse_port).ok().and_then(|p| state.status.endpoints().get(&p).cloned());
+    // 這個 port 還是它的才算（剛換了號碼的話，那上面是別條通道的連線）。/ Only while the port is still its own (after a change of
+    // number another tunnel's connection may be on it).
+    let live = u16::try_from(t.reverse_port).ok().filter(|_| state.gateway.ports.current(Device::of(t))).and_then(|p| state.status.endpoints().get(&p).cloned());
     Ok(endpoint_json(live.as_ref(), last.as_ref(), &state.geoip))
 }
 
@@ -334,7 +336,7 @@ async fn apply_update(state: &AppState, user: &User, headers: &HeaderMap, id: i6
             return Err(ApiError::field("host_friendly_name", msg));
         }
     }
-    let key = json_str(&body, "key").map(|k| k.trim().to_string());
+    let key = json_str(&body, "key").map(|k| crate::device_keys::authorized_keys::stored_key(&k));
     let port = json_i64(&body, "reverse_port");
     // 換裝置金鑰 = 把這條隧道指到另一台機器；換號碼也是維運的事。都只給 owner / ADMIN（沿用原值不算改）。
     // A new device key points the tunnel at another machine; the number is upkeep too. Owner / ADMIN only
@@ -1037,10 +1039,14 @@ async fn probe_now(State(state): State<AppState>, AuthUser(user): AuthUser, Path
         e.body.put("retry_after", json!(wait));
         return Err(e);
     }
-    match crate::device_info::ask_and_store(&state, &t).await.stored {
+    // 頁面關了也做完：存進去的結果有它的通知與警示。/ Finished even when the page goes away: a stored result has its notices and
+    // warnings.
+    let (st, asked) = (state.clone(), t.clone());
+    let asked = super::detached::to_the_end(async move { crate::device_info::ask_and_store(&st, &asked).await });
+    match asked.await.map_err(|e| ApiError::internal(format!("The work stopped unexpectedly: {e}")))?.stored {
         Stored::Yes => {}
         Stored::PeriodEnded => return Err(probe_error(StatusCode::CONFLICT, "device_changed", "The device's connection changed during the refresh, so nothing was updated.")),
-        Stored::Failed => return Err(probe_error(StatusCode::INTERNAL_SERVER_ERROR, "not_stored", "What the device answered could not be saved. The server's log says why.")),
+        Stored::Failed => return Err(probe_error(StatusCode::INTERNAL_SERVER_ERROR, "not_stored", "The result could not be saved, so nothing was updated. The server's log says why.")),
     }
     Ok(Json(endpoint_for(&state, user.id, user.is_superuser, &t).await?))
 }

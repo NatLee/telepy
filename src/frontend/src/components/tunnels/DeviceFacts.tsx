@@ -75,9 +75,9 @@ function WarningCallouts({ facts }: { facts: DeviceFacts }) {
     );
 }
 
-export function DeviceFactsSection({ tunnelId, isOpen, endpoint: initial, deviceName, canRefresh }: { tunnelId: number | null; isOpen: boolean; endpoint?: TunnelEndpoint | null; deviceName: string; canRefresh: boolean }) {
+export function DeviceFactsSection({ tunnelId, endpoint = null, deviceName, canRefresh, onChanged }: { tunnelId: number | null; endpoint?: TunnelEndpoint | null; deviceName: string; canRefresh: boolean; onChanged: () => void }) {
     const { t, locale } = useI18n();
-    const { endpoint, busy, refresh, wait } = useDeviceFacts(tunnelId, isOpen, initial);
+    const { busy, refresh, wait } = useDeviceFacts(tunnelId, onChanged);
     const [infoOpen, setInfoOpen] = useState(false);
     const now = useNow(30_000);
     // 看不到裝置細節（只看狀態的 sharee）或從沒連過：整段不顯示。/ Hidden from status-only sharees and before any connection.

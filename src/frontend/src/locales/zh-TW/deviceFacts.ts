@@ -10,7 +10,7 @@ export const deviceFacts: Record<keyof typeof source, string> = {
     "deviceFacts.refreshFailed": "讀不到裝置。{error}",
     "deviceFacts.offline": "裝置離線中，連著的時候才能讀。",
     "deviceFacts.changed": "重新整理途中裝置的連線換了，所以這次沒有更新。",
-    "deviceFacts.notStored": "裝置回答了，但 Telepy 存不進去；原因在伺服器的 log 裡。",
+    "deviceFacts.notStored": "這次的結果存不進去，所以沒有更新；原因在伺服器的 log 裡。",
     "deviceFacts.tooSoon": "不到一分鐘前才重新整理過，{seconds} 秒後再試。",
     "deviceFacts.checked": "{time}讀取",
     "deviceFacts.neverChecked": "還沒讀過",

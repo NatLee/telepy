@@ -687,12 +687,20 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
             same_machine_as = others.first().map(|c| join::SameMachine { id: c.tunnel_id, name: c.host_friendly_name.clone() });
         }
     }
+    // 怎麼加進來的：腳本實際裝的方式（自動但沒有 python3 = 只走 SSH 的 port），舊腳本沒說就用這張票選的。
+    // How it was added: what the script actually installed (automatic without python3 = the SSH port only), else
+    // this ticket's way.
+    let installed = facts.as_ref().and_then(|f| f.get("transport")).and_then(Value::as_str).filter(|w| matches!(*w, "ssh" | "websocket" | "auto"));
+    let settings = join::Pending { username: username.clone(), way_in: installed.unwrap_or(&t.transport).to_string(), facts: facts.clone() };
     let (operation, is_new) = match existing {
         Some(operation) => (operation, false),
         None => {
             let base = join::tunnel_name_from(&proposed_name);
             let description = if hostname.is_empty() { format!("Joined with one command ({os})") } else { format!("Joined from {hostname} ({os})") };
-            let created = create_tunnel(state, user.id, base, key.clone(), description, t.key_list_mine).await?;
+            let created = create_tunnel(state, user.id, base, key.clone(), description, t.key_list_mine, db::tunnels::Joined { username: username.clone(), way_in: settings.way_in.clone() }).await?;
+            if let Some(f) = &facts {
+                let _ = db::device_install::record_join_facts(&state.db, created.id, &f.to_string()).await;
+            }
             (hand_key(state, &created).await?, true)
         }
     };
@@ -719,21 +727,11 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
                 .await;
         }
     }
-    // 怎麼加進來的：腳本實際裝的方式（自動但沒有 python3 = 只走 SSH 的 port），舊腳本沒說就用這張票選的。
-    // How it was added: what the script actually installed (automatic without python3 = the SSH port only), else
-    // this ticket's way.
-    let installed = facts.as_ref().and_then(|f| f.get("transport")).and_then(Value::as_str).filter(|w| matches!(*w, "ssh" | "websocket" | "auto"));
-    let settings = join::Pending { username: username.clone(), way_in: installed.unwrap_or(&t.transport).to_string(), facts: facts.clone() };
-    // 新的通道：這次註冊建的，馬上記。已經有的通道：註冊只拿得出公鑰，等驗證通過（拿著私鑰連上來、Telepy 也登入
-    // 成功）才改它的設定（[`join::Pending`]）。
-    // A new tunnel: created by this registration, recorded now. An existing one: a registration only shows a public
-    // key, so its settings change once the join is verified (connected with the private key, Telepy logged in).
-    let pending = if is_new {
-        apply_settings(state, tunnel, owner_id, &settings).await?;
-        None
-    } else {
-        Some(settings)
-    };
+    // 新的通道連同它的登入帳號與連線方式一起建好了。已經有的通道：註冊只拿得出公鑰，等驗證通過（拿著私鑰連上來、Telepy 也
+    // 登入成功）才改它的設定（[`join::Pending`]）。
+    // A new tunnel was made with its login account and way in. An existing one: a registration only shows a public key, so
+    // its settings change once the join is verified (connected with the private key, Telepy logged in).
+    let pending = (!is_new).then_some(settings);
 
     // 重新加入（包括同一把金鑰的一般加入）：舊連線還在就記下它。/ A rejoin: note the connection still carrying it.
     let old_conn = if is_new { None } else { u16::try_from(tunnel.reverse_port).ok().and_then(|p| state.gateway.forward_conn(p)) };
@@ -766,10 +764,9 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
     config_lines(state, headers, &operation, &username, same_machine_as.as_ref(), login_tag.as_deref()).await
 }
 
-/// 加入帶來的設定寫進通道：登入帳號（沒有就加，通道沒有預設帳號就設成它）、連線方式、腳本偵測到的環境。新的通道
-/// 註冊時就寫，已經有的通道等驗證通過（[`join::Pending`]）。
-/// The settings a join brings, written to the tunnel: the login account (added when missing; the default when there is
-/// none), the way in, what the script found. A new tunnel gets them at registration, an existing one once verified.
+/// 重新加入帶來的設定，驗證通過之後寫進通道（[`join::Pending`]）：登入帳號（沒有就加，通道沒有預設帳號就設成它）、連線方式、
+/// 腳本偵測到的環境。/ The settings a rejoin brings, written to the tunnel once it is verified ([`join::Pending`]): the login
+/// account (added when missing; the default when there is none), the way in, what the script found.
 async fn apply_settings(state: &AppState, tunnel: &db::tunnels::Tunnel, owner_id: i64, p: &join::Pending) -> DeviceResult<()> {
     let existing = db::tunnels::usernames_for_tunnel(&state.db, tunnel.id).await.map_err(internal)?;
     let uid = match existing.iter().find(|u| u.username == p.username) {
@@ -836,7 +833,7 @@ async fn config_lines(state: &AppState, headers: &HeaderMap, operation: &Operati
 }
 
 /// 建新隧道：名稱撞到就加 `-2`…，反向 port 挑沒人用的。/ Create with the first free name and a free port.
-async fn create_tunnel(state: &AppState, user_id: i64, base: String, key: String, description: String, own_keys: bool) -> DeviceResult<db::tunnels::Tunnel> {
+async fn create_tunnel(state: &AppState, user_id: i64, base: String, key: String, description: String, own_keys: bool, joined: db::tunnels::Joined) -> DeviceResult<db::tunnels::Tunnel> {
     let read = state.clone();
     let decide = async move {
         let mut name = None;
@@ -851,7 +848,7 @@ async fn create_tunnel(state: &AppState, user_id: i64, base: String, key: String
             return Err(ApiError::error(StatusCode::CONFLICT, problem.message()));
         }
         let port = find_free_port(&read.status.used_ports(&read.db).await?).map_err(|e| ApiError::error(StatusCode::SERVICE_UNAVAILABLE, e))?;
-        Ok(db::tunnels::Creation { user_id, name, key, port, description: Some(description), own_keys })
+        Ok(db::tunnels::Creation { user_id, name, key, port, description: Some(description), own_keys, joined: Some(joined) })
     };
     super::tunnels::make(state, decide, || ()).await.map_err(|e| match e.body.get("error").and_then(Value::as_str) {
         Some(msg) if e.status != StatusCode::INTERNAL_SERVER_ERROR => (e.status, msg.to_string()),
@@ -905,13 +902,11 @@ pub(super) async fn advance(state: &AppState, t: Ticket) -> Ticket {
     // connection does not count; wait for the replacement's.
     // 有加入標記的（已經有的通道）：只認登入名稱帶著它的連線。/ With a join tag (an existing tunnel): only a connection
     // whose login name carries it.
-    let online = u16::try_from(port)
+    let carrier = u16::try_from(port)
         .ok()
         .and_then(|p| state.gateway.forward_conn(p))
-        .is_some_and(|c| Some(c) != t.old_conn && t.login_tag.as_ref().is_none_or(|tag| state.gateway.tag_of(c).as_ref() == Some(tag)));
-    if !online {
-        return t;
-    }
+        .filter(|&c| Some(c) != t.old_conn && t.login_tag.as_ref().is_none_or(|tag| state.gateway.tag_of(c).as_ref() == Some(tag)));
+    let Some(carrier) = carrier else { return t };
     let mut current = t.clone();
     // 重開機後才驗證的重新加入：那句說明留著。/ A rejoin checked after a restart keeps its note.
     let resumed = t.detail.clone().filter(|d| d == join::RESUMED_NOTE);
@@ -926,7 +921,7 @@ pub(super) async fn advance(state: &AppState, t: Ticket) -> Ticket {
         let hash = t.token_hash.clone();
         let tunnel_id = t.tunnel_id;
         tokio::spawn(async move {
-            let result = tokio::time::timeout(VERIFY_TIMEOUT, crate::ssh::device::connect(&state, &username, dev)).await;
+            let result = tokio::time::timeout(VERIFY_TIMEOUT, crate::ssh::device::connect_through(&state, &username, dev, Some(carrier))).await;
             let (mut phase, mut detail) = match result {
                 Ok(Ok(_conn)) => (Phase::Verified, resumed),
                 // 驗證途中通道刪了或換了號碼：跟上面同一句，不是登入失敗。/ The tunnel was deleted or renumbered during the

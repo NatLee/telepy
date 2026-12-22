@@ -202,10 +202,10 @@ impl ConnInfo {
 /// installed may wait in the port's line (`line`); dropping it ends it.
 pub struct Replacement {
     gateway: Arc<Gateway>,
+    tunnel_id: i64,
     port: u16,
     id: u64,
-    /// 開始時帶著通道的連線（要被換掉的那個）。/ The connection that carried the tunnel when it began (the one to replace).
-    pub old: u64,
+    install: String,
 }
 
 impl Replacement {
@@ -228,6 +228,13 @@ impl Replacement {
     /// 現在帶著通道的是誰。/ Who carries the tunnel now.
     pub fn carrier(&self) -> Carrier {
         self.gateway.ports_held.locked().get(&self.port).map_or(Carrier::Nobody, |p| p.line.carried_by(self.id))
+    }
+
+    /// 這條通道還有別的連線活著：不是新裝的那個服務的，不管是哪一次連上來的。/ Another connection of this tunnel is alive: not of
+    /// the service just installed, whenever it connected.
+    pub fn others(&self) -> bool {
+        self.gateway.ports_held.locked().get(&self.port).is_some_and(|p| p.line.others())
+            || self.gateway.tunnel_conns(self.tunnel_id).into_iter().any(|c| self.gateway.install_of(c).as_deref() != Some(&self.install))
     }
 
     /// 要停掉舊服務了：帶著通道的確實是新服務才行（不是 = false，什麼都別停）。之後到更換結束，只有新服務能帶這個 port。/ The older
@@ -541,11 +548,8 @@ impl Gateway {
     pub fn replace(self: &Arc<Self>, dev: Device, install: &str) -> Option<Replacement> {
         let port = u16::try_from(dev.port).ok()?;
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
-        let begun = self.change(port, |l| {
-            let old = l.carrier().filter(|f| f.dev == dev)?.conn_id;
-            l.begin(id, install).then_some(old)
-        });
-        begun.0.map(|old| Replacement { gateway: self.clone(), port, id, old })
+        let begun = self.change(port, |l| l.carrier().is_some_and(|f| f.dev == dev) && l.begin(id, install)).0;
+        begun.then(|| Replacement { gateway: self.clone(), tunnel_id: dev.tunnel_id, port, id, install: install.to_string() })
     }
 
     /// 這條連線登入時帶的安裝代號。/ The install id this connection's login name carried.
