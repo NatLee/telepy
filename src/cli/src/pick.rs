@@ -335,7 +335,8 @@ impl List {
     /// The last line: which keys do something now. Without room it is set tighter, then loses what needs saying least.
     fn keys(&self, block: usize, colour: bool) -> String {
         let all: &[(&str, &str)] = &[("↑↓", "move"), ("Enter", self.words.enter), ("Esc", "cancel")];
-        let (said, keys) = if self.at.is_some() { ("", all) } else if self.shown.is_empty() { ("", &all[2..]) } else { (self.words.none_enabled, &all[2..]) };
+        let esc = all.get(2..).unwrap_or_default();
+        let (said, keys) = if self.at.is_some() { ("", all) } else if self.shown.is_empty() { ("", esc) } else { (self.words.none_enabled, esc) };
         let wide = |keys: &[(&str, &str)], gap: usize| {
             let parts = keys.iter().map(|(k, v)| table::width(k).saturating_add(1).saturating_add(table::width(v))).chain((!said.is_empty()).then(|| table::width(said)));
             parts.fold(0, |sum: usize, w| sum.saturating_add(w).saturating_add(gap)).saturating_sub(gap)
