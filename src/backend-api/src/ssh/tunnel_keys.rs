@@ -78,7 +78,6 @@ pub async fn ensure(state: &AppState, tunnel_id: i64) -> anyhow::Result<String> 
     let fingerprint = key.public_key().fingerprint(HashAlg::Sha256).to_string();
     let sealed = state.vault.seal(&aad(tunnel_id), pem.as_bytes());
     let row = db::tunnel_keys::insert(&state.db, tunnel_id, &public, &sealed, &fingerprint).await?;
-    state.tunnel_keys.cache.insert(tunnel_id, Arc::new(key));
     tracing::info!(tunnel_id, %fingerprint, "created the tunnel's service key");
     Ok(row.public_key)
 }
