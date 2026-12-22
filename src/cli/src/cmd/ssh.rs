@@ -26,8 +26,8 @@ pub(super) struct Prepared {
 
 /// 寫好這條隧道 + 帳號的 `ssh -F` 檔，再檢查這台電腦的金鑰進不進得去（`--no-check` 不檢查），回 (檔案, 別名)。
 /// Write the `ssh -F` file for a tunnel + account, check that this computer's key gets in (unless `--no-check`).
-pub(super) fn prepare_ssh(api: &Api, raw: &str, opts: &SshOpts) -> Result<(PathBuf, String)> {
-    let p = write_ssh_config(api, raw, opts)?;
+pub(super) fn prepare_ssh(api: &Api, tunnels: &[Value], raw: &str, opts: &SshOpts) -> Result<(PathBuf, String)> {
+    let p = write_ssh_config(api, tunnels, raw, opts)?;
     // 交給 OpenSSH 之前先問 Telepy 這台電腦的金鑰進不進得去（被擋就說哪一關、為什麼、怎麼修）。
     // Before OpenSSH: ask Telepy whether this computer's key gets in (a refusal says which hop, why and the fix).
     if !opts.no_check {
@@ -36,9 +36,10 @@ pub(super) fn prepare_ssh(api: &Api, raw: &str, opts: &SshOpts) -> Result<(PathB
     Ok((p.file, p.alias))
 }
 
-pub(super) fn write_ssh_config(api: &Api, raw: &str, opts: &SshOpts) -> Result<Prepared> {
-    let d = dashboard(api)?;
-    let (t, wanted) = resolve(&d.tunnels, raw)?;
+/// `tunnels` = 這個指令已經讀到的通道清單（[`dashboard`]）：一個指令只讀一次。
+/// `tunnels` = the tunnel list this command has read ([`dashboard`]): a command reads it once.
+pub(super) fn write_ssh_config(api: &Api, tunnels: &[Value], raw: &str, opts: &SshOpts) -> Result<Prepared> {
+    let (t, wanted) = resolve(tunnels, raw)?;
     let (uid, account_name) = account(api, &t, wanted.as_deref())?;
     let id = t.at("id").as_i64().unwrap_or_default();
     let cfg = api.get(&format!("/tunnels/server/config/{id}?username_id={uid}"))?;
@@ -138,9 +139,10 @@ fn hand_over(mut cmd: Command) -> Result<i32> {
 /// `ssh` / `sftp` 的通道：填了就用；沒填就讓人選（`parse` 只在能問的時候才讓它空著）。
 /// The tunnel of `ssh` / `sftp`: the one named, else picked (`parse` lets it be missing only where asking is possible).
 fn ready(api: &Api, word: &str, target: Option<&str>, opts: &SshOpts) -> Result<(PathBuf, String)> {
+    let d = dashboard(api)?;
     match target {
-        Some(named) => choose::prepare_or_ask(api, word, named, opts).map(|(file, alias, _)| (file, alias)),
-        None => prepare_ssh(api, &choose::device(api, &dashboard(api)?, word, choose::For::Connect, true)?, opts),
+        Some(named) => choose::prepare_or_ask(api, word, &d.tunnels, named, opts).map(|(file, alias, _)| (file, alias)),
+        None => prepare_ssh(api, &d.tunnels, &choose::device(api, &d, word, choose::For::Connect, true)?, opts),
     }
 }
 
@@ -205,7 +207,7 @@ pub(crate) fn forward_cmd(api: &Api, a: &ForwardArgs) -> Result<i32> {
             .or_else(|| std::net::TcpListener::bind(("127.0.0.1", 0)).ok().and_then(|l| l.local_addr().ok()).map(|a| a.port()))
             .ok_or_else(|| anyhow!("No free local port found."))?,
     };
-    let (file, alias) = prepare_ssh(api, &a.target, &a.opts)?;
+    let (file, alias) = prepare_ssh(api, &d.tunnels, &a.target, &a.opts)?;
     let mut cmd = Command::new("ssh");
     cmd.arg("-F").arg(&file).args(["-N", "-o", "ExitOnForwardFailure=yes", "-L"]).arg(forward::local_spec(local, &host, port));
     cmd.args(extra_opts(&a.opts)).arg(&alias);
@@ -263,7 +265,7 @@ pub(crate) fn scp(api: &Api, a: &ScpArgs) -> Result<i32> {
     if remote.iter().any(|(_, t, _)| t != tgt) {
         bail!("All remote paths must be on the same tunnel and account.");
     }
-    let (file, alias) = prepare_ssh(api, tgt, &a.opts)?;
+    let (file, alias) = prepare_ssh(api, &dashboard(api)?.tunnels, tgt, &a.opts)?;
     let mut cmd = Command::new("scp");
     cmd.arg("-F").arg(&file).args(extra_opts(&a.opts));
     if a.recursive {
@@ -369,7 +371,7 @@ pub fn rsync_argv(args: &[String], remotes: &[(usize, String)], file: &std::path
 pub(crate) fn rsync(api: &Api, a: &RsyncArgs) -> Result<i32> {
     let (tgt, remotes) = rsync_remotes(&a.args)?;
     let opts = SshOpts { identity: a.identity.clone(), ssh_opt: a.ssh_opt.clone(), via: a.via.clone(), fallback: a.fallback.clone(), no_check: a.no_check };
-    let (file, alias) = prepare_ssh(api, &tgt, &opts)?;
+    let (file, alias) = prepare_ssh(api, &dashboard(api)?.tunnels, &tgt, &opts)?;
     let mut cmd = Command::new("rsync");
     cmd.args(rsync_argv(&a.args, &remotes, &file, &alias, &extra_opts(&opts)));
     hand_over(cmd).map_err(|e| if e.to_string().contains("is OpenSSH installed") { anyhow!("cannot run rsync: is it installed on this computer?") } else { e })

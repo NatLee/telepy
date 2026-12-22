@@ -23,7 +23,6 @@ pub(crate) enum For {
 /// 這條通道有好幾個帳號、沒有預設，也沒說要哪個。/ The tunnel has several accounts, no default, and none was named.
 #[derive(Debug)]
 pub(crate) struct SeveralAccounts {
-    pub(super) id: i64,
     pub(super) tunnel: String,
     pub(super) accounts: Vec<String>,
 }
@@ -62,13 +61,17 @@ fn rows(d: &Dashboard, what: For, now: i64) -> (Vec<usize>, Vec<Row>) {
         .unzip()
 }
 
-/// 指名這條通道（與帳號）的字，`resolve` 讀得回同一條：平常是名稱；名稱重複（別人分享的）或有 `@` 而讀成別條時用編號。
-/// The text naming this tunnel (and account) that `resolve` reads back as the same one: normally its name; its id when
-/// the name is taken twice (one shared by someone else) or has an `@` that reads as another.
-fn target_text(tunnels: &[Value], t: &Value, account: Option<&str>) -> String {
+/// 指名這條通道（與帳號）的字，`resolve` 讀得回同一條：依序試本來打的字（`typed`）、名稱、編號，用第一個讀得回來的。
+/// 名稱重複（別人分享的）或有 `@` 而讀成別條時落到編號；連編號都是別條的名稱就說出來，不連到別台去。
+/// The text naming this tunnel (and account) that `resolve` reads back as the same one: what was typed (`typed`), its
+/// name, its id, the first of them that reads back. The id is for a name taken twice (one shared by someone else) or
+/// with an `@` that reads as another; when the id is another tunnel's name too, that is said: never another device.
+fn target_text(tunnels: &[Value], t: &Value, account: Option<&str>, typed: Option<&str>) -> Result<String> {
     let with = |who: &str| account.map_or_else(|| who.to_string(), |a| format!("{who}@{a}"));
     let same = |text: &String| resolve(tunnels, text).is_ok_and(|(found, acc)| found.at("id") == t.at("id") && acc.as_deref() == account);
-    Some(with(name_of(t))).filter(same).unwrap_or_else(|| with(&id_text(t)))
+    let id = id_text(t);
+    let found = typed.into_iter().chain([name_of(t), id.as_str()]).map(with).find(same);
+    found.ok_or_else(|| anyhow!("'{}' (id {id}) can't be written on a command line without reading as another tunnel: one of your tunnels is named like this one's id. Rename one of them.", name_of(t)))
 }
 
 fn pick_account(accounts: &[String]) -> Result<String> {
@@ -107,7 +110,7 @@ pub(crate) fn device(api: &Api, d: &Dashboard, word: &str, what: For, accounts: 
     } else {
         None
     };
-    let target = target_text(&d.tunnels, t, account.as_deref());
+    let target = target_text(&d.tunnels, t, account.as_deref(), None)?;
     say_command(word, None, &target);
     Ok(target)
 }
@@ -115,17 +118,25 @@ pub(crate) fn device(api: &Api, d: &Dashboard, word: &str, what: For, accounts: 
 /// 同 [`prepare_ssh`]，但通道有好幾個帳號、沒說要哪個時，能問就問。第三個 = 定下來的目標。
 /// Like [`prepare_ssh`], but when the tunnel has several accounts and none was named, ask if that is possible. The
 /// third value is the settled target.
-pub(super) fn prepare_or_ask(api: &Api, word: &str, raw: &str, opts: &SshOpts) -> Result<(PathBuf, String, String)> {
-    let e = match prepare_ssh(api, raw, opts) {
+pub(super) fn prepare_or_ask(api: &Api, word: &str, tunnels: &[Value], raw: &str, opts: &SshOpts) -> Result<(PathBuf, String, String)> {
+    // 先試再問：帳號定得下來的（平常都是）不必為了問而多問伺服器一次。/ Try first, ask after: an account that settles by
+    // itself (the usual case) costs no extra request just to find out.
+    let e = match prepare_ssh(api, tunnels, raw, opts) {
         Err(e) if pick::may_ask(false) => e,
         done => return done.map(|(file, alias)| (file, alias, raw.to_string())),
     };
     let Some(several) = e.downcast_ref::<SeveralAccounts>() else { return Err(e) };
-    let account = pick_account(&several.accounts)?;
-    // 名稱裡有 `@` 就用編號，免得接上帳號後讀成別的。/ A name with an `@` goes by its id, or it would read differently with the account added.
-    let target = if raw.contains('@') { format!("{}@{account}", several.id) } else { format!("{raw}@{account}") };
+    let target = ask_account(word, tunnels, raw, several)?;
+    prepare_ssh(api, tunnels, &target, opts).map(|(file, alias)| (file, alias, target))
+}
+
+/// 從那幾個帳號裡選一個，回傳接上帳號的目標（[`target_text`] 寫的），並印出完整的指令。
+/// Pick one of those accounts; returns the target with it (written by [`target_text`]) and prints the full command.
+fn ask_account(word: &str, tunnels: &[Value], raw: &str, several: &SeveralAccounts) -> Result<String> {
+    let (t, _) = resolve(tunnels, raw)?;
+    let target = target_text(tunnels, &t, Some(&pick_account(&several.accounts)?), Some(raw))?;
     say_command(word, Some(raw), &target);
-    prepare_ssh(api, &target, opts).map(|(file, alias)| (file, alias, target))
+    Ok(target)
 }
 
 /// 目標沒說帳號、通道又有好幾個而且沒有預設時，選一個接上去；其他都照原樣。
@@ -134,10 +145,7 @@ pub(super) fn with_account(api: &Api, word: &str, tunnels: &[Value], raw: &str) 
     let (t, named) = resolve(tunnels, raw)?;
     let Some(e) = named.is_none().then(|| account(api, &t, None).err()).flatten() else { return Ok(raw.to_string()) };
     // 別的錯誤留給後面說。/ Any other error is reported further on.
-    let Some(several) = e.downcast_ref::<SeveralAccounts>() else { return Ok(raw.to_string()) };
-    let target = target_text(tunnels, &t, Some(&pick_account(&several.accounts)?));
-    say_command(word, Some(raw), &target);
-    Ok(target)
+    e.downcast_ref::<SeveralAccounts>().map_or_else(|| Ok(raw.to_string()), |several| ask_account(word, tunnels, raw, several))
 }
 
 fn say_command(word: &str, typed: Option<&str>, target: &str) {
@@ -217,12 +225,35 @@ mod tests {
     #[test]
     fn a_picked_row_names_its_own_tunnel() {
         let tunnels = [tunnel(1, "box", "online"), tunnel(2, "box", "online"), tunnel(3, "me@home", "online"), tunnel(4, "nas", "online"), tunnel(5, "nas@pi", "online")];
-        for (i, account, want) in [(0, Some("pi"), "box@pi"), (0, None, "box"), (1, Some("pi"), "2@pi"), (1, None, "2"), (2, None, "me@home"), (2, Some("pi"), "3@pi"), (3, Some("pi"), "4@pi"), (3, Some("root"), "nas@root"), (4, None, "nas@pi")] {
-            let text = target_text(&tunnels, &tunnels[i], account);
+        // (第幾條, 帳號, 本來打的字, 寫成) / (which tunnel, account, what was typed, written as)
+        for (i, account, typed, want) in [
+            (0, Some("pi"), None, "box@pi"),
+            (0, None, None, "box"),
+            (1, Some("pi"), None, "2@pi"),
+            (1, None, None, "2"),
+            (2, None, None, "me@home"),
+            (2, Some("pi"), None, "3@pi"),
+            (3, Some("pi"), None, "4@pi"),
+            (3, Some("root"), None, "nas@root"),
+            (4, None, None, "nas@pi"),
+            // 打的字讀得回來就照打的；讀不回來（沒打名稱、名稱裡有 `@`）才換。/ What was typed stays when it reads back; else the name, else the id.
+            (3, Some("root"), Some("4"), "4@root"),
+            (3, Some("root"), Some("04"), "04@root"),
+            (3, Some("root"), Some(""), "nas@root"),
+            (2, Some("pi"), Some("me@home"), "3@pi"),
+        ] {
+            let text = target_text(&tunnels, &tunnels[i], account, typed).unwrap();
             assert_eq!(text, want);
             let (found, acc) = resolve(&tunnels, &text).unwrap();
             assert_eq!((found["id"].clone(), acc.as_deref()), (tunnels[i]["id"].clone(), account), "{want}");
         }
+        // 名稱跟別條重複、編號又是另一條的名稱：沒有一種寫法只指它，就說出來，不連到別台。
+        // A name shared with another tunnel and an id that is a third one's name: no spelling names only it, so that is said.
+        let clash = [tunnel(1, "box", "online"), tunnel(2, "box", "online"), tunnel(3, "2", "online")];
+        let said = target_text(&clash, &clash[1], Some("pi"), None).unwrap_err().to_string();
+        assert!(said.contains("'box' (id 2)") && said.contains("Rename"), "{said}");
+        assert_eq!(target_text(&clash, &clash[1], Some("pi"), Some("02")).unwrap(), "02@pi", "what was typed did name it");
+        assert_eq!(target_text(&clash, &clash[2], None, None).unwrap(), "2", "the tunnel that is named 2");
     }
 
     #[test]
