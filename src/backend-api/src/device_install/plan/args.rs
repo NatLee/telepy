@@ -7,7 +7,7 @@
 use super::*;
 
 /// 登入 gateway 的名稱帶上安裝代號（`telepy-<代號>`；舊指令已經帶別的代號的換掉）：gateway 靠它認出一條連線是這個安裝
-/// 開的，交接時只收新裝的那個（`Gateway::arm_handover`）。分隔用 `-`：已經裝在裝置上的內建 client 只收英數與 `._-`
+/// 開的，交接時只收新裝的那個（`Gateway::replace`）。分隔用 `-`：已經裝在裝置上的內建 client 只收英數與 `._-`
 /// 的登入名稱，而且指令列裡因此有 `telepy-<代號>`，認名稱的地方（`Names::owns`、移除腳本的 `kept_new`）就認得這個程序。
 /// 不是 gateway 的登入名稱（也不是它帶代號的樣子）的原樣不動。
 /// The gateway login name with the install id (`telepy-<id>`, replacing an id the old command carried): how the

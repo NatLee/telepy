@@ -882,7 +882,7 @@ async fn a_request_holding_the_old_tunnel_never_reaches_the_ports_next_owner() {
     superseded(state.pool.acquire(state, stale, "pi").await.map(drop), "a pooled transport for the old tunnel");
     superseded(state.pool.sftp(state, stale, "pi").await.map(drop), "the shared SFTP for the old tunnel");
     superseded(telepy_server::ssh::device::connect(state, "pi", stale).await.map(drop), "a direct login to the old tunnel");
-    superseded(state.gateway.open_stream(stale).await.map(drop), "a gateway channel for the old tunnel");
+    superseded(state.gateway.open_stream(stale, None).await.map(drop), "a gateway channel for the old tunnel");
     // 換手之前借到的那條：它的連線已經退休、斷了，再借也不會借到新主人。/ The lease taken before: its connection retired and
     // went down, and asking again from it cannot lend the new owner's either.
     assert!(state.pool.session_channel_as(state, &held).await.is_err(), "the old lease opens nothing more");
