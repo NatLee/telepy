@@ -336,7 +336,8 @@ async fn apply_update(state: &AppState, user: &User, headers: &HeaderMap, id: i6
             return Err(ApiError::field("host_friendly_name", msg));
         }
     }
-    let key = json_str(&body, "key").map(|k| crate::device_keys::authorized_keys::stored_key(&k));
+    // 照原樣送回來的金鑰也一樣，不算改。/ Likewise a key sent back as it is stored is no change.
+    let key = json_str(&body, "key").filter(|k| *k != t.key).map(|k| crate::device_keys::authorized_keys::stored_key(&k));
     let port = json_i64(&body, "reverse_port");
     // 換裝置金鑰 = 把這條隧道指到另一台機器；換號碼也是維運的事。都只給 owner / ADMIN（沿用原值不算改）。
     // A new device key points the tunnel at another machine; the number is upkeep too. Owner / ADMIN only

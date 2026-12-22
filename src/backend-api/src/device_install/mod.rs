@@ -631,7 +631,7 @@ async fn replace_owned(state: &AppState, tunnel: &Tunnel, by: &str, switch: Opti
     drop(conn);
     // 共用的連線多半還是經舊服務開的：不再借出去，之後的終端機、檔案都走新的那條（用著的不斷）。/ The pooled connections were made
     // through the older service: they are lent no more, so new terminals and files go through the new one (those in use stay).
-    state.pool.renew(tunnel.id);
+    state.pool.service_changed(tunnel.id);
     // 新服務接手了：換連線方式時隧道從這裡起用新的代號，舊的進紀錄；記下它現在怎麼連。
     // The new service took over: a switch makes the tunnel use the new id from here on and records the way in.
     if fresh {
