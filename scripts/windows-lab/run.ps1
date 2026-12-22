@@ -1190,6 +1190,14 @@ Step 'Join (Windows): deleting the administrator''s tunnel removes its task and 
     $adminKey = @(Get-ChildItem "$env:USERPROFILE\.ssh" -Filter 'telepy_tunnel_*' -File | Where-Object Extension -ne '.pub' | Select-Object -First 1).FullName
     Must ([bool]$adminKey) 'no tunnel key in the administrator''s .ssh'
     $other = Start-Process powershell -ArgumentList '-NoProfile', '-Command', "Start-Sleep 900; # ssh -i $adminKey -p 2222 -NR *:0:localhost:22 telepy-other@other.example" -WindowStyle Hidden -PassThru
+    # 檔案：別台的批次檔（tab、^ 換行）、只用這把金鑰登入的備份腳本，都要留著；自己的、檔名有空白的要刪。
+    # Files: another server's batch file (a tab, ^ line ends) and a backup that only logs in with the key stay; this
+    # server's own, with a space in its name, goes.
+    $tab = "`t"
+    $otherFile = "$env:USERPROFILE\other tunnel.cmd"; $backup = "$env:USERPROFILE\backup.ps1"; $mine = "$env:USERPROFILE\my tunnel.ps1"
+    Set-Content -LiteralPath $otherFile "@echo off`r`n:loop`r`nssh -i ""$adminKey"" ^`r`n  -p${tab}2222 ^`r`n  -NR${tab}*:0:localhost:22 telepy-other@other.example`r`ngoto loop"
+    Set-Content -LiteralPath $backup "scp -i ""$adminKey"" notes.txt backup@nas:"
+    Set-Content -LiteralPath $mine "`$port = '24981'`r`nssh${tab}-i '$adminKey' -p `$port -NR${tab}*:0:localhost:22 telepy@127.0.0.1"
     $r = Api Delete "/api/reverse/server/keys/$($script:JoinAdminId)?remove_device_keys=true&remove_service=true"
     $r | ConvertTo-Json -Depth 8 | Set-Content "$Logs\join-delete-report.json"
     $svc = @($r.service.accounts)[0]
@@ -1202,6 +1210,10 @@ Step 'Join (Windows): deleting the administrator''s tunnel removes its task and 
     Must (-not $other.HasExited) "the other server's process was stopped:`n$seen"
     Must ([bool]($svc.items | Where-Object { $_.kind -eq 'kept' -and $_.what -eq 'other-server' })) "no word about the other server:`n$seen"
     Must (Test-Path -LiteralPath $adminKey) "the key the other server's tunnel uses was deleted:`n$seen"
+    Must (Test-Path -LiteralPath $otherFile) "the other server's batch file was deleted:`n$seen"
+    Must (Test-Path -LiteralPath $backup) "a backup script that uses the key was deleted:`n$seen"
+    Must (-not (Test-Path -LiteralPath $mine)) "this server's own script is still there:`n$seen"
+    Remove-Item -LiteralPath $otherFile, $backup -Force
     Stop-Process -Id $other.Id -Force -ErrorAction SilentlyContinue
     if ($script:AdminCarrier) {
         WaitFor 'the carrier to be removed' 30 { if (-not (Test-Path -LiteralPath $script:AdminCarrier)) { 'gone' } } | Out-Null

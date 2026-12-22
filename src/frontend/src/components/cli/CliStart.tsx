@@ -175,6 +175,7 @@ export function CliStart({ base, username, platform, setPlatform, signIns, brows
                                         <Chip key={s.id} title={s.host || undefined} className="max-w-full whitespace-normal [overflow-wrap:anywhere]">
                                             <Laptop aria-hidden />
                                             <span className="min-w-0">{s.host || t("cli.signIn.unnamed")}</span>
+                                            {s.device && <span className="opacity-70">· {t("cliSignIns.withCode")}</span>}
                                             <span className="opacity-70">· {s.lastUsedAt ? t("cli.signIn.used", { when: ago(s.lastUsedAt) }) : t("cli.signIn.signedIn", { when: ago(s.createdAt) })}</span>
                                         </Chip>
                                     ))}

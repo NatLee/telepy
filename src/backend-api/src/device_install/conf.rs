@@ -27,6 +27,8 @@ pub const INSTALL_LIB_MARK: &str = "# @@telepy_install_lib@@\n";
 pub const SSH_WORDS: &str = include_str!("../../templates/ssh_words.sh");
 /// 腳本裡放它的那一行。/ The line of a script where it goes.
 pub const SSH_WORDS_MARK: &str = "# @@telepy_ssh_words@@\n";
+/// 同一件事在 Windows 上（引號規則不同，讀出來的事實一樣）。/ The same for Windows: other quoting, the same facts.
+pub const SSH_WORDS_PS: &str = include_str!("../../templates/ssh_words.ps1");
 
 /// 共用的安裝程式（啟動腳本在它裡面）：唯一寫設定檔、啟動腳本與服務檔的程式。加入腳本與 Telepy 送去重裝的腳本都帶
 /// 這一份，所以兩邊留下的檔案一樣。
@@ -387,6 +389,68 @@ mod tests {
         assert_eq!(r.get("HTTP_PROXY"), Some("http://***@proxy:3128"));
         assert!(!r.render().contains("s3cret"));
         assert_eq!(r.get("KEY"), sample().get("KEY"));
+    }
+
+    /// Windows 那一份（`ssh_words.ps1`）讀出來的事實，`PWSH=<pwsh>` 才跑：指令列、PowerShell、cmd、compose 的引號各不相同。
+    /// The facts the Windows reader gives (only with `PWSH=<pwsh>`): a command line, PowerShell, cmd and compose each
+    /// quote their own way.
+    #[test]
+    fn ssh_facts_on_windows() {
+        let Ok(pwsh) = std::env::var("PWSH") else { return };
+        let cases: &[(&str, &str, &[&str])] = &[
+            ("blanks are spaces or tabs", "ssh.exe -i\tC:\\k -NR\t0:localhost:22 -p\t24242 telepy@b.example", &["identity C:\\k", "forward 0:localhost:22", "port 24242", "dest telepy@b.example"]),
+            ("getopt: glued values and clusters", "ssh -iC:\\k -p24242 -fNTR 0:localhost:22 -oPort=2222 x@h", &["identity C:\\k", "port 24242", "forward 0:localhost:22", "port 2222", "dest x@h"]),
+            ("a command line: a path with a space, an escaped quote", "\"C:\\Program Files\\OpenSSH\\ssh.exe\" -i \"C:\\My Keys\\k\" -o \"UserKnownHostsFile=\\\"C:/Users/John Smith/kh\\\"\" -p 1 x@h", &["identity C:\\My Keys\\k", "known_hosts C:/Users/John Smith/kh", "port 1", "dest x@h"]),
+            ("a quoted folder that ends in a backslash", "x \"C:\\My Keys\\\\\" -i \"C:\\k\\\\\" -p 2", &["identity C:\\k\\", "port 2"]),
+            ("a space in a Windows path, and two files", "ssh -o \"UserKnownHostsFile=C:\\Users\\John Smith\\kh C:\\b\\kh ~/.ssh/c\" x@h", &["known_hosts C:\\Users\\John Smith\\kh", "known_hosts C:\\b\\kh", "known_hosts ~/.ssh/c", "dest x@h"]),
+            ("the value quoted", "ssh -o UserKnownHostsFile=\"C:\\A B\\kh\" -o HostKeyAlias='al' -o Port=\"3\"", &["known_hosts C:\\A B\\kh", "alias al", "port 3"]),
+            ("a list, a doubled quote, a variable", "$port = \"24242\"\n$sshArgs = @('-i', 'C:\\O''Brien\\id') + $keep + @('-p', $port, '-NR', \"*:0:localhost:22\", 'telepy@h')", &["identity C:\\O'Brien\\id", "port 24242", "forward *:0:localhost:22", "dest telepy@h"]),
+            ("a list without a blank after the comma", "@('-p',2222,'-i','C:\\k')", &["port 2222", "identity C:\\k"]),
+            ("PowerShell's escaped quotes, $env: left as it is", "$kh = \"$env:USERPROFILE\\.ssh\\kh\"\nssh -o \"UserKnownHostsFile=`\"$kh`\"\" -p 4", &["known_hosts $env:USERPROFILE\\.ssh\\kh", "port 4"]),
+            ("a path the script expands", "@('-i', [Environment]::ExpandEnvironmentVariables('%USERPROFILE%\\A B\\k')) + @('-p', '5')", &["identity %USERPROFILE%\\A B\\k", "port 5"]),
+            ("PowerShell's own parameters are none of ssh's", "Wait-Job $job -Timeout 30 -ItemType x; Get-ChildItem -Recurse -Path C:\\x -notmatch 'a|b'", &["forward ecurse"]),
+            ("an apostrophe in a name", "ssh -i C:\\O'Brien\\id -F C:\\O'Brien\\c -p 6 x@h", &["identity C:\\O'Brien\\id", "port 6", "dest x@h"]),
+            ("a command in quotes", "cmd /c \"ssh -i C:\\k -p 2200 x@h\"\nStart-Process ssh '-R 0:localhost:22 -i ~/.ssh/k'\npowershell -Command \"& ssh -p 7 y@h\"", &["identity C:\\k", "port 2200", "dest x@h", "forward 0:localhost:22", "identity ~/.ssh/k", "port 7", "dest y@h"]),
+            ("cmd: ^ joins lines, set, %NAME%, a redirection", "set PORT=8\nset \"K=C:\\A B\\k\"\nssh -p %PORT% ^\n  -i \"%K%\" x@h>>C:\\t.log 2>&1", &["port 8", "identity C:\\A B\\k", "dest x@h"]),
+            ("a backtick joins lines", "ssh -p 9 `\n  -i C:\\k `\n  x@h", &["port 9", "identity C:\\k", "dest x@h"]),
+            ("a folder at the end of a line joins nothing", "cd C:\\x\\\nssh -p 10 x@h", &["port 10", "dest x@h"]),
+            ("VBScript doubles its quotes", "sh.Run \"ssh -i \"\"C:\\A B\\k\"\" -p 11 x@h\", 0", &["identity C:\\A B\\k", "port 11", "dest x@h"]),
+            ("a jump host's port is not this one", "ssh -J u@j:1 -o ProxyJump=ssh://u@j:2 -o ProxyCommand=\"C:\\w.exe --server gw:12 wss://x\" -p 13 x@h -o \"ProxyCommand=ssh -qp 22 -W %h:%p jump\"", &["server gw:12", "port 13", "dest x@h", "proxy_port 22"]),
+            ("a name that ends in Port is a variable, not a port dialled", "set localPort=22\nssh -p 2222 -NR 0:localhost:%localPort% x@h", &["port 2222", "forward 0:localhost:22", "dest x@h"]),
+            ("a key named without a folder, a variable in $( )", "$f = 'C:\\o.kh'\nssh -ibackup -o \"UserKnownHostsFile $($f)\"", &["identity backup", "known_hosts C:\\o.kh"]),
+            ("a sum is no value, delayed expansion is a variable", "$slot = 2\n$r = 41000 + $slot\nssh -R \"$($r):localhost:80\" x@h\nset \"P=2222\"\nssh -p !P!", &["forward $($r):localhost:80", "dest x@h", "port 2222"]),
+            ("a bind address set elsewhere, a published port", "$o = @('-R', \"${B}:41000:localhost:80\")\n$w = @(\n  '-p'\n  '8080:80'\n)", &["forward ${B}:41000:localhost:80"]),
+            ("set /a does sums, a param block's defaults are values", "set /a R=41000 + S\nssh -R !R!:localhost:80 x@h\nparam(\n  $Key = 'C:\\k',\n  $L = 8080\n)\nssh -i $Key -R \"0:localhost:$L\"", &["forward !R!:localhost:80", "dest x@h", "identity C:\\k", "forward 0:localhost:8080"]),
+            ("comments say nothing", "# $o = @('-R', '41000:localhost:22')\nREM ssh -p 1\n:: ssh -p 2\nssh -p 3", &["port 3"]),
+            ("a list over several lines", "$a = @(\n    '-i',\n    'C:\\A B\\k'\n    # the port\n    '-p'\n    '22'\n)\nssh @a -NR 0:localhost:22", &["identity C:\\A B\\k", "port 22", "forward 0:localhost:22"]),
+            ("an IPv6 bind, a forward set elsewhere", "ssh -NR [::1]:0:localhost:22 x@h\nssh -NR %FORWARD% x@h\nGet-ChildItem -R $dir", &["forward [::1]:0:localhost:22", "dest x@h", "forward %FORWARD%", "dest x@h"]),
+            ("a config file", "Host gw\n  Port 14\n  IdentityFile \"C:\\A B\\k\"\n  RemoteForward 1024 localhost:22\n  RemoteForward 1025:localhost:22", &["port 14", "identity C:\\A B\\k", "forward 1024:localhost:22", "forward 1025:localhost:22"]),
+            ("compose and docker run", "    environment:\n      SSH_REMOTE_PORT: \"15\"\n      PORT: 8080\n    volumes: [\"C:\\A B\\kh:/known_hosts:ro\"]\ndocker run -v \"C:\\k:/id_rsa:ro\" -e SSH_REMOTE_PORT=16 img", &["port 15", "known_hosts_mount C:\\A B\\kh", "identity C:\\k", "port 16"]),
+            ("an environment entry is no mount", "DESC=C:\\x:/known_hosts\nKEY_FILE='C:\\A B\\k'\nUserKnownHostsFile='C:\\A B\\kh'", &["identity C:\\A B\\k", "known_hosts C:\\A B\\kh"]),
+            ("the first value counts, an unknown alias says nothing", "$kh = 'C:\\a'\nif (-not (Test-Path $kh)) { $kh = 'NUL' }\nssh -o \"UserKnownHostsFile=$kh\" -o \"HostKeyAlias=$alias\" -p 17", &["known_hosts C:\\a", "port 17"]),
+        ];
+        let dir = std::env::temp_dir().join(format!("telepy-win-facts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 土耳其文的 I 不是 i 的大寫；一行很多跳脫的字串也不能卡住。/ In Turkish "I" is no capital of "i"; and a line
+        // with many escapes in a string that never closes must not hang.
+        let mut script = format!(
+            "$ErrorActionPreference = 'Stop'\n[Threading.Thread]::CurrentThread.CurrentCulture = 'tr-TR'\n{SSH_WORDS_PS}\n\
+             $n = @(Get-SshFacts ('\"' + ('`$x' * 400) + \"`nssh -p 5\")).Count; if ($n -ne 1) {{ throw \"$n facts\" }}\n"
+        );
+        for (_, text, _) in cases {
+            use base64::Engine;
+            let b64 = base64::engine::general_purpose::STANDARD.encode(text);
+            script.push_str(&format!("Get-SshFacts ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}'))) | ForEach-Object {{ '{{0}} {{1}}' -f $_.Kind, $_.Value }}; '--'\n"));
+        }
+        let file = dir.join("facts.ps1");
+        std::fs::write(&file, script).unwrap();
+        let out = std::process::Command::new(pwsh).args(["-NoProfile", "-File"]).arg(&file).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+        let got: Vec<&str> = text.split("--\n").collect();
+        assert_eq!(got.len(), cases.len() + 1, "{text}{}", String::from_utf8_lossy(&out.stderr));
+        let wrong: Vec<String> = cases.iter().zip(&got).filter(|((_, _, want), got)| got.lines().collect::<Vec<_>>() != *want).map(|((why, input, want), got)| format!("{why}:\n{input}\n  got  {:?}\n  want {want:?}", got.lines().collect::<Vec<_>>())).collect();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 讀指令文字的唯一一份：每種寫法（空白或 tab、引號、process 列丟了引號、plist、docker、compose）讀出來的事實。

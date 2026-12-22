@@ -28,7 +28,7 @@ import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { TimelineDay } from "@/components/ui/timeline";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { grantHost, isCliGrant, splitGrants } from "@/lib/cliSignIns";
+import { isCliGrant, signInLabel, splitGrants } from "@/lib/cliSignIns";
 import { TOOL_FILTERS, WHO_FILTERS, type ToolFilter, type WhoFilter } from "@/lib/aiActivity";
 import { hasFeature } from "@/lib/features";
 import { useAuth } from "@/lib/auth";
@@ -279,7 +279,7 @@ export function AiActivityView({ scope }: { scope: ViewScope }) {
                                     <SelectContent>
                                         <SelectItem value={ALL}>{t("activity.allApps")}</SelectItem>
                                         {apps.map((g) => (
-                                            <SelectItem key={g.id} value={String(g.id)}>{isCliGrant(g) ? t("apiPage.calls.cliWho", { host: grantHost(g) || t("cliSignIns.unnamed") }) : g.client_name}</SelectItem>
+                                            <SelectItem key={g.id} value={String(g.id)}>{isCliGrant(g) ? signInLabel(t, g, apps) : g.client_name}</SelectItem>
                                         ))}
                                     </SelectContent>
                                 </Select>

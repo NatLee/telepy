@@ -1077,6 +1077,8 @@ async fn grant_json(state: &AppState, g: &db::oauth::GrantWithClient) -> sqlx::R
         // `cli` = `telepy login` 的瀏覽器登入（列在 API 頁），`app` = MCP app。/ `cli` = a `telepy login` sign-in (API page), `app` = an MCP app.
         "kind": if cli_host.is_some() { "cli" } else { "app" },
         "cli_host": cli_host,
+        // 用代碼核可的：電腦名稱沒人查證過，清單要標出來。/ Approved with a code: nobody checked the computer's name, so the list marks it.
+        "device": g.device,
         "client_id": g.client_id,
         "client_name": g.client_name,
         "client_uri": g.client_uri,
