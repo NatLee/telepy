@@ -87,7 +87,7 @@ async fn sign_ins_record_ip_agent_and_outcome() {
     let admin_id = uid(&app, &admin).await;
     let tunnel = |user_id: i64, name: &'static str, port: i64| async move {
         let key = format!("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{port:0>40} {name}");
-        telepy_server::db::tunnels::create(db, telepy_server::db::tunnels::NewTunnel { user_id, host_friendly_name: name, key: &key, reverse_port: port, description: None, default_username_id: None }).await.unwrap()
+        telepy_server::db::tunnels::create(db, telepy_server::db::tunnels::NewTunnel { user_id, host_friendly_name: name, key: &key, reverse_port: port, description: None }).await.unwrap()
     };
     let (home, theirs, old) = (tunnel(bob_id, "home-pi", 2101).await, tunnel(admin_id, "admin-box", 2102).await, tunnel(bob_id, "old-pi", 2103).await);
     let now = telepy_server::util::now_db();

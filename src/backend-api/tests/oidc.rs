@@ -766,7 +766,7 @@ async fn holds(app: &TestApp, tunnel: i64, user: i64, want: bool) -> bool {
 async fn admin_tunnel(app: &TestApp) -> i64 {
     let db = &app.state.db;
     let admin = telepy_server::db::users::by_username(db, "admin").await.unwrap().unwrap();
-    telepy_server::db::tunnels::create(db, telepy_server::db::tunnels::NewTunnel { user_id: admin.id, host_friendly_name: "box", key: "ssh-ed25519 AAAA box", reverse_port: 31077, description: None, default_username_id: None })
+    telepy_server::db::tunnels::create(db, telepy_server::db::tunnels::NewTunnel { user_id: admin.id, host_friendly_name: "box", key: "ssh-ed25519 AAAA box", reverse_port: 31077, description: None })
         .await
         .unwrap()
         .id

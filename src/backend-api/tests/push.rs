@@ -284,7 +284,7 @@ async fn status_pushes_wait_follow_the_audience_and_stop_at_the_hourly_cap() {
     let port = free_port();
     let t = db::tunnels::create(
         &lab.app.state.db,
-        db::tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "dev", key: &key.public, reverse_port: port as i64, description: None, default_username_id: None },
+        db::tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "dev", key: &key.public, reverse_port: port as i64, description: None },
     )
     .await
     .unwrap();

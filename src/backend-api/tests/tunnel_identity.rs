@@ -198,7 +198,7 @@ async fn an_identity_change_is_decided_once_it_owns_the_tunnel() {
     let key = lab.keygen("box");
     let old = i64::from(common::lab::free_port());
     let new = std::iter::repeat_with(|| i64::from(common::lab::free_port())).find(|p| *p != old).unwrap();
-    let t = tunnels::create(db, tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "box", key: key.public.trim(), reverse_port: old, description: None, default_username_id: None }).await.unwrap();
+    let t = tunnels::create(db, tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "box", key: key.public.trim(), reverse_port: old, description: None }).await.unwrap();
     let one = format!("/api/reverse/server/keys/{}", t.id);
     let codes = enable_totp(&lab, &alice.token).await;
     let with_code = |port: i64| json!({"reverse_port": port, "reauth": {"method": "recovery_code", "code": codes[0]}});
@@ -213,7 +213,7 @@ async fn an_identity_change_is_decided_once_it_owns_the_tunnel() {
     let upkeep = operation::take(db, &t, Kind::Upkeep).await.expect("nothing runs yet");
     let mut asked = Box::pin(lab.app.patch(&one, Some(&alice.token), json!({"reverse_port": new, "description": "moved"})));
     assert!(tokio::time::timeout(Duration::from_millis(300), &mut asked).await.is_err(), "the request waits");
-    let patch = TunnelPatch { host_friendly_name: None, key: None, reverse_port: Some(new), description: None, default_username_id: None };
+    let patch = TunnelPatch { host_friendly_name: None, key: None, reverse_port: Some(new), description: None };
     tunnels::update(db, t.id, patch, |_, _| ()).await.unwrap().unwrap();
     drop(upkeep);
     let r = asked.await;
@@ -237,7 +237,7 @@ async fn an_identity_change_is_decided_once_it_owns_the_tunnel() {
         let upkeep = operation::take(db, &t, Kind::Upkeep).await.expect("nothing runs yet");
         let mut asked = Box::pin(lab.app.patch(&one, Some(&alice.token), sent));
         assert!(tokio::time::timeout(Duration::from_millis(300), &mut asked).await.is_err(), "the request waits");
-        let patch = TunnelPatch { host_friendly_name: None, key: key.as_deref(), reverse_port: port, description: None, default_username_id: None };
+        let patch = TunnelPatch { host_friendly_name: None, key: key.as_deref(), reverse_port: port, description: None };
         tunnels::update(db, t.id, patch, |_, _| ()).await.unwrap().unwrap();
         drop(upkeep);
         let r = asked.await;
@@ -258,7 +258,7 @@ async fn a_stored_key_with_whitespace_can_be_corrected() {
     let db = &lab.app.state.db;
     let port = i64::from(common::lab::free_port());
     let spaced = format!("  {}", key.public.trim());
-    let t = telepy_server::db::tunnels::create(db, telepy_server::db::tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "spaced", key: &spaced, reverse_port: port, description: None, default_username_id: None }).await.unwrap();
+    let t = telepy_server::db::tunnels::create(db, telepy_server::db::tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "spaced", key: &spaced, reverse_port: port, description: None }).await.unwrap();
     let r = lab.app.patch(&format!("/api/reverse/server/keys/{}", t.id), Some(&alice.token), json!({"key": key.public.trim()})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let now = telepy_server::db::tunnels::by_id(db, t.id).await.unwrap().unwrap();

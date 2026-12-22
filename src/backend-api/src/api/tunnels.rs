@@ -3,6 +3,7 @@
 
 use crate::util::JsonAt;
 use std::collections::BTreeMap;
+use std::future::Future;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -15,7 +16,7 @@ use super::serialize::{endpoint_json, presence_json, tunnel_json, way_in_json};
 use super::AppJson;
 use crate::auth::extractor::Delegated;
 use crate::auth::AuthUser;
-use crate::db::{self, tunnels::{NewTunnel, Tunnel, TunnelPatch}, users::User};
+use crate::db::{self, tunnels::{Creation, Tunnel, TunnelPatch}, users::User};
 use crate::device_keys::authorized_keys::parse_public_key;
 use crate::gateway::Withdrawn;
 use crate::error::{is_unique_violation, ApiError, ApiResult};
@@ -263,27 +264,30 @@ fn validate_full(body: &Value) -> Result<(String, String, i64), ApiError> {
 #[utoipa::path(post, path = "/api/reverse/server/keys", tag = "Reverse Server Keys", security(("bearer" = [])), request_body = super::schemas::TunnelWrite, responses((status = 201, body = super::schemas::Tunnel), (status = 400, description = "Validation error {field: [message]}; `key` also when the device key is malformed, weak, another tunnel's key, another user's personal key or a service key", body = Object)))]
 async fn create(State(state): State<AppState>, AuthUser(user): AuthUser, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
     let (name, key, port) = validate_full(&body)?;
-    if let Some(msg) = new_name_problem(&state, &name, None).await? {
-        return Err(ApiError::field("host_friendly_name", msg));
-    }
-    // 跟精靈、一行加入同一套裝置金鑰檢查：公鑰不是祕密，gateway 只認金鑰，別人裝置的金鑰登記在你名下就會被當成你的。
-    // The same device-key checks as the wizard and the join: public keys aren't secret and the gateway knows a device
-    // by its key alone, so another user's device key registered here would make their device yours.
-    if let Some(problem) = super::reverse_keys::device_key_problem(&state, &key, user.id).await? {
-        return Err(ApiError::field("key", problem.message()));
-    }
-    let seed = super::device_keys::key_list_choice(&body)?;
-    let description = json_str(&body, "description");
+    let own_keys = super::device_keys::key_list_choice(&body)?;
     // 新隧道還沒有任何登入帳號，所以預設帳號只能是空的；收任意 id 的話就能指到別人隧道的帳號。
     // A new tunnel has no login accounts yet, so there is nothing a default could name; any id would be someone else's.
     if let Some(uid) = json_i64(&body, "default_username") {
         return Err(not_this_tunnels_account(uid));
     }
-    let t = create_taking_port(&state, Creation { user_id: user.id, name, key, port, description }).await.map_err(unique_error)?;
-    if seed {
-        super::device_keys::seed_key_list(&state, t.id, user.id).await?;
-    }
-    notify::tunnel_updated(&state, &t).await?;
+    let new = Creation { user_id: user.id, name, key: key.trim().to_string(), port, description: json_str(&body, "description"), own_keys };
+    let read = state.clone();
+    let decide = async move {
+        if let Some(msg) = new_name_problem(&read, &new.name, None).await? {
+            return Err(ApiError::field("host_friendly_name", msg));
+        }
+        // 跟精靈、一行加入同一套裝置金鑰檢查：公鑰不是祕密，gateway 只認金鑰，別人裝置的金鑰登記在你名下就會被當成你的。
+        // The same device-key checks as the wizard and the join: public keys aren't secret and the gateway knows a device
+        // by its key alone, so another user's device key registered here would make their device yours.
+        if let Some(problem) = super::reverse_keys::device_key_problem(&read, &new.key, new.user_id).await? {
+            return Err(ApiError::field("key", problem.message()));
+        }
+        if db::tunnels::by_port(&read.db, new.port).await?.is_some() {
+            return Err(ApiError::field("reverse_port", "reverse server key with this Reverse Port already exists."));
+        }
+        Ok(new)
+    };
+    let t = make(&state, decide, || ()).await?;
     Ok((StatusCode::CREATED, Json(single_json(&state, user.id, &t).await?)))
 }
 
@@ -428,28 +432,27 @@ struct Change {
     default_username: Option<Option<i64>>,
 }
 
-/// 建一條通道要的欄位。/ What a new tunnel is made of.
-pub(crate) struct Creation {
-    pub user_id: i64,
-    pub name: String,
-    pub key: String,
-    pub port: i64,
-    pub description: Option<String>,
-}
-
-/// 建一條通道，它的 port 換到它手上。跑到完（`detached::to_the_end`），請求中途斷了也不會留下「列建好了、port 上還是別人的轉發
-/// 和連線」。/ Create a tunnel and hand its port to it. Runs to the end (`detached::to_the_end`), so a request that goes away
-/// cannot leave the row created while the port still carries someone else's forwards and connections.
-pub(crate) async fn create_taking_port(state: &AppState, c: Creation) -> sqlx::Result<Tunnel> {
+/// 建一條通道，它的 port 換到它手上。`decide` 在輪到它寫的時候才決定要建什麼、能不能建（[`db::tunnels::create_and`]），
+/// `committed` 跟提交同一步（用掉精靈的代碼）。跑到完（`detached::to_the_end`）：請求中途斷了，不是什麼都沒建，就是整條建好。
+/// Make a tunnel and hand its port to it. `decide` settles what to make, and whether it may be, once it is its turn to
+/// write ([`db::tunnels::create_and`]); `committed` is part of the committing step (it spends the wizard's token). Runs
+/// to the end (`detached::to_the_end`): a request that goes away leaves either no tunnel or a whole one.
+pub(crate) async fn make(state: &AppState, decide: impl Future<Output = ApiResult<Creation>> + Send + 'static, committed: impl FnOnce() + Send + 'static) -> ApiResult<Tunnel> {
     let state = state.clone();
-    super::detached::to_the_end(async move {
-        let new = NewTunnel { user_id: c.user_id, host_friendly_name: &c.name, key: c.key.trim(), reverse_port: c.port, description: c.description.as_deref(), default_username_id: None };
-        let (t, withdrawn) = db::tunnels::create_and(&state.db, new, |t| state.publish_destination(None, Some(Device::of(t)))).await?;
+    let made = super::detached::to_the_end(async move {
+        let (t, withdrawn) = db::tunnels::create_and(&state.db, decide, |t| {
+            committed();
+            state.publish_destination(None, Some(Device::of(t)))
+        })
+        .await?;
         state.gateway.cut(withdrawn, "a new tunnel took this reverse port").await;
+        state.device_keys.kick(t.id);
+        if let Err(e) = notify::tunnel_updated(&state, &t).await {
+            tracing::warn!(tunnel_id = t.id, error = %e, "a new tunnel's pages could not be told");
+        }
         Ok(t)
-    })
-    .await
-    .unwrap_or_else(stopped)
+    });
+    made.await.unwrap_or_else(|e| Err(ApiError::internal(format!("The work stopped unexpectedly: {e}"))))
 }
 
 /// [`super::detached::to_the_end`] 的 task 自己停了（panic、runtime 關了）。/ The task of `to_the_end` stopped by itself.

@@ -131,7 +131,7 @@ async fn a_key_that_differs_only_in_letter_case_is_another_key() {
     let device = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC7vbqajDhAqWbnTnE3xYsFzKqLpMdRgHjUcVwBoIyNtSeXzLmQaPdGhJkLrTuVwXyZaBcDeFgHiJkLmNoPqRsTuVwXyZ";
     let personal = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOImGUVF91v4SkbAF1fyhKvNvYOHAzaoMnVQkShaoyNY";
     let service = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHkQmWzXcVbNmLkJhGfDsApOiUyTrEwQaSdFgHjKlZxC";
-    let t = db::tunnels::create(db, db::tunnels::NewTunnel { user_id: u.id, host_friendly_name: "box", key: &format!("{device} root@box"), reverse_port: 40001, description: None, default_username_id: None })
+    let t = db::tunnels::create(db, db::tunnels::NewTunnel { user_id: u.id, host_friendly_name: "box", key: &format!("{device} root@box"), reverse_port: 40001, description: None })
         .await
         .unwrap();
     db::keys::user_key_create(db, u.id, "laptop", &format!("{personal} alice@laptop"), None, None).await.unwrap();
