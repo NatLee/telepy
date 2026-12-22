@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use common::lab::Lab;
 use common::wait::{self, LIMIT};
 use common::{Resp, TestApp};
+use telepy_server::operation::{self, Kind};
 
 async fn device_post(app: &TestApp, token: &str, body: Value) -> Resp {
     let req = Request::builder()
@@ -634,11 +635,12 @@ async fn a_tunnel_being_deleted_hands_its_service_key_to_nobody() {
     let tunnel = telepy_server::db::tunnels::by_id(&app.state.db, id).await.unwrap().unwrap();
     // 金鑰正在交給裝置（一個加入或腳本拿著它）：刪除等它交完。/ The key is being handed to a device (a join or a
     // script holds it): the delete waits until that is done.
-    let handing = telepy_server::delete_runs::hold(&tunnel).expect("no delete running yet");
-    let busy = app.delete(&format!("/api/reverse/server/keys/{id}?remove_device_keys=false&remove_service=false"), Some(&alice.token)).await;
-    assert_eq!((busy.status, busy.json["code"].as_str()), (StatusCode::CONFLICT, Some("busy")), "{}", busy.text);
+    let db = app.state.db.clone();
+    let handing = operation::take(&db, &tunnel, Kind::HandKey).await.expect("no delete running yet");
+    let mut deleting = Box::pin(operation::take(&db, &tunnel, Kind::Delete));
+    assert!(tokio::time::timeout(Duration::from_millis(200), &mut deleting).await.is_err(), "the delete waits for the key being handed out");
     drop(handing);
-    let run = telepy_server::delete_runs::begin(&tunnel).expect("no delete running yet");
+    let run = deleting.await.expect("the delete goes on once the key is out");
     let refused = device_post(app, &rejoin, json!({"public_key": key.public, "hostname": "leaving", "username": "ubuntu"})).await;
     assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
     assert!(refused.text.contains("being deleted"), "{}", refused.text);

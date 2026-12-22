@@ -54,19 +54,13 @@ impl TunnelKeys {
     }
 }
 
-/// 要交給裝置的服務金鑰（安裝腳本、加入的設定、詳細資訊裡給人貼的那行）：只給拿著 [`crate::delete_runs::Hold`] 的人
-/// （#734）。拿著的時候這條不會開始刪除，正在刪除時也拿不到——刪除的清理把它從裝置拿掉之後，不會再有人把它交出去讓裝置
-/// 裝回來。每條交給裝置的路都走這裡。
+/// 要交給裝置的服務金鑰（安裝腳本、加入的設定、詳細資訊裡給人貼的那行）：只給正擁有這條通道的工作
+/// （[`crate::operation::Kind::HandKey`]），所以刪除不會在旁邊把它從裝置清掉、又被人裝回去（#734）。
 /// The service key handed to a device (install scripts, the join configuration, the line in the details to paste):
-/// only against a [`crate::delete_runs::Hold`] (#734). While it is held the tunnel's delete does not start, and none is
-/// given during a delete — once the delete's cleanup took the key off the device, nobody hands it out again for the
-/// device to put back. Every path to a device goes through here.
-pub async fn for_device(state: &AppState, hold: &crate::delete_runs::Hold) -> anyhow::Result<String> {
-    // 拿到 Hold 之前，刪除可能已經整個做完了（手上的通道是刪除前讀的）：通道不在就不給，也不替它產新的金鑰。/ The delete
-    // may have finished entirely before the hold was taken (the tunnel in hand was read before it): no key for a tunnel
-    // that is gone, and no new key made for it.
-    anyhow::ensure!(crate::db::tunnels::by_id(&state.db, hold.tunnel_id).await?.is_some(), "the tunnel was deleted");
-    ensure(state, hold.tunnel_id).await
+/// only to an operation that owns the tunnel ([`crate::operation::Kind::HandKey`]), so no delete takes it off the
+/// device next to someone putting it back (#734).
+pub async fn for_device(state: &AppState, operation: &crate::operation::Operation) -> anyhow::Result<String> {
+    ensure(state, operation.tunnel.id).await
 }
 
 /// 這條隧道的公鑰（`type base64 comment`）；還沒有就產生。/ The tunnel's public key line, created on first use.

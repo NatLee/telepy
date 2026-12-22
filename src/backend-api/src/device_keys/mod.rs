@@ -32,6 +32,7 @@ use serde_json::json;
 use tokio::sync::Notify;
 
 use crate::db::{self, device_keys::Installed, tunnels::Tunnel};
+use crate::operation::{self, Kind};
 use crate::permissions;
 use crate::ssh::tunnel_keys;
 use crate::state::AppState;
@@ -561,15 +562,15 @@ pub async fn sync_tunnel(state: &AppState, tunnel_id: i64, force: bool) -> anyho
     let tunnel = db::tunnels::by_id(&state.db, tunnel_id).await?;
     // 正在刪除的通道不再寫金鑰（拿到鎖之後才看：排在鎖後面的同步也要擋到）。刪除的清理（`forget_tunnel`）放掉鎖之後，通道
     // 那一列還要等服務停下來才刪；這段時間裡一次同步會照金鑰群組的授權（不在被清掉的表裡）把金鑰和服務金鑰裝回去，刪除卻
-    // 報「清好了」，裝回去的再也沒人管（#661 後續）。刪除沒做完就結束時（`delete_runs::Run` 被丟掉）同步照常恢復。被擋下的
+    // 報「清好了」，裝回去的再也沒人管（#661 後續）。刪除沒做完就結束時同步照常恢復。被擋下的
     // 強制同步不算用掉節流。
     // A tunnel being deleted gets no key writes (checked once the lock is held, so a sync queued behind the lock is
     // stopped too). After the delete's cleanup (`forget_tunnel`) lets go of the lock, the tunnel's row stays until the
     // service has stopped; a sync in that window put keys and the service key back from key group grants (which are
     // not in the cleared tables), while the delete reported them cleaned and nothing managed them afterwards. A delete
-    // that ends without finishing drops its `delete_runs::Run`, and syncs resume. A forced sync turned away here does not
+    // that ends without finishing lets syncs resume. A forced sync turned away here does not
     // use up the throttle.
-    if tunnel.as_ref().is_some_and(crate::delete_runs::running) {
+    if tunnel.as_ref().is_some_and(|t| operation::running(t, &[Kind::Delete])) {
         return Ok(SyncOutcome::Deleting);
     }
     let force = force && {

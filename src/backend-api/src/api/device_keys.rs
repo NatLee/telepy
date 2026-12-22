@@ -31,6 +31,7 @@ use crate::device_keys::ssh_check;
 use crate::device_keys::view::{self, KnownKey};
 use crate::device_keys::{self as dk, remote::AuthorizedKeysFile, Desired, Device};
 use crate::error::{ApiError, ApiResult};
+use crate::operation::{self, Kind};
 use crate::permissions::{self, Effective, Permission};
 use crate::state::AppState;
 use crate::util::{db_to_iso, json_str, parse_db_datetime};
@@ -745,7 +746,7 @@ async fn audit_remove(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
     let held = state.device_keys.lock_device(&state, t.id).await.map_err(|e| ApiError::error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
     // 刪除中的通道不再改裝置上的金鑰檔（同 `sync_tunnel`；拿到鎖之後才看）。/ No key file changes on a tunnel being
     // deleted (as `sync_tunnel`; checked once the lock is held).
-    if crate::delete_runs::running(&t) {
+    if operation::running(&t, &[Kind::Delete]) {
         return Err(deleting());
     }
     // 平台只問一次：開檔與「哪些帳號共用這個檔」用同一份答案。/ The platform is asked once: opening the file and
@@ -838,7 +839,7 @@ async fn audit_restore(State(state): State<AppState>, AuthUser(me): AuthUser, Pa
     let held = state.device_keys.lock_device(&state, t.id).await.map_err(|e| ApiError::error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
     // 刪除中的通道不再改裝置上的金鑰檔（同 `sync_tunnel`；拿到鎖之後才看）。/ No key file changes on a tunnel being
     // deleted (as `sync_tunnel`; checked once the lock is held).
-    if crate::delete_runs::running(&t) {
+    if operation::running(&t, &[Kind::Delete]) {
         return Err(deleting());
     }
     let platform = state.device_keys.platform(&state, Device::of(&t), &record.username).await;
