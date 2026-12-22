@@ -830,12 +830,20 @@ pub fn install_level(row: Option<&db::device_install::Row>) -> Option<&'static s
     level
 }
 
-/// 這條通道上次加入時是不是容器：`docker` / `compose`（加入腳本回報的 `init`），不是就 None。重新加入照它給指令。
-/// Was this tunnel last joined as a container: `docker` / `compose` (the `init` the join script reported), else None. A
-/// rejoin offers the matching command.
-pub fn container_service(row: Option<&db::device_install::Row>) -> Option<&'static str> {
-    let facts: serde_json::Value = serde_json::from_str(row?.join_facts.as_deref()?).ok()?;
-    ["docker", "compose"].into_iter().find(|k| facts.get("init").and_then(serde_json::Value::as_str) == Some(k))
+/// 重新加入這條通道要用哪一種特別的指令：`docker` / `compose`（上次加入時是容器，腳本回報的 `init`）、`windows`（盤點看到
+/// Windows，沒盤點過就看加入腳本是不是 PowerShell）；其他 = None（一般的 sh 指令）。
+/// Which special command a rejoin of this tunnel needs: `docker` / `compose` (last joined as a container, the script's
+/// `init`), `windows` (the survey saw Windows; without one, the join script was PowerShell); else None (the usual sh one).
+pub fn rejoin_service(row: Option<&db::device_install::Row>) -> Option<&'static str> {
+    let row = row?;
+    let facts: serde_json::Value = row.join_facts.as_deref().and_then(|f| serde_json::from_str(f).ok()).unwrap_or_default();
+    let fact = |k: &str| facts.get(k).and_then(serde_json::Value::as_str).unwrap_or_default();
+    if let Some(container) = ["docker", "compose"].into_iter().find(|k| fact("init") == *k) {
+        return Some(container);
+    }
+    let seen: Vec<_> = stored(row).iter().filter(|a| a.error.is_none()).filter_map(|a| a.platform).collect();
+    let windows = if seen.is_empty() { fact("shell").contains("PowerShell") } else { seen.iter().all(|p| *p == crate::tunnel_service::Platform::Windows) };
+    windows.then_some("windows")
 }
 
 /// 同上，看資料庫裡記的那次盤點。/ The same, from the stored survey.

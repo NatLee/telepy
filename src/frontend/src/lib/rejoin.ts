@@ -40,6 +40,14 @@ export function rejoinProgress(t: { phase: JoinPhase; detail: string | null; tun
         expired ? (Object.fromEntries(Object.entries(steps).map(([k, v]) => [k, v === "active" ? "waiting" : v])) as Record<RejoinStep, SpotState>) : steps;
     switch (t.phase) {
         case "registered":
+            // 代跑的腳本在登記之後失敗、已經結束：沒有東西在換了，舊的還帶著通道（新的晚點真的連上，階段會往前走）。
+            // The script Telepy ran failed after it registered and is over: nothing is being replaced any more and the old
+            // service still carries the tunnel (should the new one connect late, the phase moves on).
+            // 結果不明（逾時、伺服器重啟）不算：腳本可能還在做。/ Not for an unknown outcome (timed out, the server restarted):
+            // the script may still be at it.
+            if (t.run?.state === "failed") {
+                return { steps: { run: "ok", match: "ok", swap: "failed", verify: "waiting" }, old: online ? "ok" : "waiting", fresh: "waiting", carrying: online ? "old" : "none", refused: null };
+            }
             return { steps: settle({ run: "ok", match: "ok", swap: "active", verify: "waiting" }), old: online ? (expired ? "ok" : "active") : "waiting", fresh: expired ? "waiting" : "active", carrying: online ? "old" : "none", refused: null };
         case "connected":
         case "verified":
@@ -109,14 +117,16 @@ export function runStatus(run: RejoinRun, phase?: JoinPhase): { key: string; var
     return { key: `join.rejoin.run.code.${code}`, tone: run.state === "failed" ? "danger" : "warning" };
 }
 
-/** 這台裝置能不能讓 Telepy 代跑（只看網頁知道的：在線、上次盤點的系統、是不是容器）；其他規則伺服器判斷。純函式。
- * Whether Telepy can run the rejoin on this device, from what the page knows (online, the last survey's system, whether it is a container); the
+/** 這台裝置能不能讓 Telepy 代跑（只看網頁知道的：在線、上次盤點的系統、是不是容器、Windows 上是不是只在登入時啟動）；其他規則伺服器判斷。純函式。
+ * Whether Telepy can run the rejoin on this device, from what the page knows (online, the last survey's system, whether it is a container, whether a Windows install starts at sign-in only); the
  * server decides the rest. Pure. */
-export function runAvailability(online: boolean, accounts: { os: string | null; platform: "posix" | "windows" | null }[], container = false): "ok" | "offline" | "platform" | "container" {
+export function runAvailability(online: boolean, accounts: { os: string | null; platform: "posix" | "windows" | null }[], container = false, windowsSignIn = false): "ok" | "offline" | "platform" | "container" | "windowsSignIn" {
     if (!online) return "offline";
     // 跟伺服器同一個先後：先說是容器。/ The server's order: a container is said first.
     if (container) return "container";
+    if (windowsSignIn) return "windowsSignIn";
     const known = accounts.filter((a) => a.os || a.platform);
+    if (known.length > 0 && known.every((a) => a.platform === "windows")) return "ok";
     if (known.some((a) => a.platform === "windows" || (a.os !== null && a.os !== "Linux"))) return "platform";
     return "ok";
 }

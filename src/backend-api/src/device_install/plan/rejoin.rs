@@ -39,7 +39,8 @@ pub struct RejoinTarget {
     pub level: RejoinLevel,
     /// 隧道跑在哪個帳號下（腳本的 `--user`，Telepy 之後登入用的帳號）。/ The account the tunnel runs as.
     pub run_user: String,
-    /// 腳本的 `--service`：`systemd` | `procd` | `loop`。/ The script's `--service`.
+    /// 腳本的 `--service`：`systemd` | `procd` | `loop`；Windows 是 `task`（那支腳本自己決定，不必給）。/ The script's
+    /// `--service`; `task` on Windows (that script decides by itself, nothing is passed).
     pub service: &'static str,
     /// 這個安裝的檔案所在的目錄（金鑰、設定檔、啟動腳本）。/ The folder the install's files are in.
     pub dir: String,
@@ -54,8 +55,11 @@ pub struct RejoinTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RejoinBlock {
-    /// Windows / macOS / 其他系統：這一版只做 Linux 與 OpenWrt。/ Windows / macOS / anything else: Linux and OpenWrt only for now.
+    /// macOS / 其他系統：只做 Linux、OpenWrt 與 Windows。/ macOS / anything else: Linux, OpenWrt and Windows only.
     Platform,
+    /// Windows 上只在登入時啟動的安裝：新的要在那個人自己的登入裡啟動，從外面做不到。/ A Windows install that starts at
+    /// sign-in: the new one would have to start in that person's own session, which nothing outside can reach.
+    WindowsSignIn,
     /// 系統層的服務，但這條通道的登入帳號裡沒有 root。/ A system-level service and no login account is root.
     NeedsRoot,
     /// 不知道是誰在跑它，或那個帳號不是這條通道的登入帳號。/ Unknown owner, or the owner is not a login account.
@@ -71,6 +75,7 @@ impl RejoinBlock {
     pub fn code(self) -> &'static str {
         match self {
             RejoinBlock::Platform => "platform",
+            RejoinBlock::WindowsSignIn => "windows_sign_in",
             RejoinBlock::NeedsRoot => "needs_root",
             RejoinBlock::UnknownOwner => "unknown_owner",
             RejoinBlock::UnknownLevel => "unknown_level",
@@ -82,7 +87,8 @@ impl RejoinBlock {
     pub fn message(self, name: &str) -> String {
         let print = format!("run `telepy rejoin {name} --print` and paste the command on the device yourself");
         match self {
-            RejoinBlock::Platform => format!("Telepy runs a rejoin by itself on Linux and OpenWrt devices only; {print}."),
+            RejoinBlock::Platform => format!("Telepy runs a rejoin by itself on Linux, OpenWrt and Windows devices only; {print}."),
+            RejoinBlock::WindowsSignIn => format!("This tunnel starts when its account signs in to Windows, and Telepy cannot start one inside that session; {print}. Run by the same account in PowerShell opened as administrator (when it is one), it becomes one that starts with the computer, which Telepy can redo by itself."),
             RejoinBlock::NeedsRoot => format!("The tunnel runs as a system service, and Telepy can only reinstall one by logging in as root, which is not one of this tunnel's login accounts; {print} (with sudo)."),
             RejoinBlock::UnknownOwner => format!("Telepy could not tell which account runs the tunnel, or that account is not one of this tunnel's login accounts; {print}."),
             RejoinBlock::UnknownLevel => format!("Telepy found no single service of this install on the device (none, more than one, or one it does not reinstall), so it cannot tell how to reinstall it; {print}."),
@@ -110,12 +116,39 @@ fn service_kind(item: &Item) -> Result<(&'static str, Option<RejoinLevel>), Rejo
 /// The survey kinds that are a service (a `launcher` is a file of one, a `script` a downloaded script not running).
 const SERVICE_KINDS: &[&str] = &["systemd", "systemd-user", "initd", "loop", "launchd", "task", "service", "run-key", "startup", "docker", "rc.local", "cron"];
 
+/// Windows：只有開機就啟動的那種安裝，而且沒有別的東西也在跑這條通道（跟換連線方式同一個判斷）。
+/// Windows: only an install that starts at boot, with nothing else running the tunnel (the same rule as switching its
+/// way in).
+fn windows_target(all: &[AccountResult], surveyed: &[AccountResult], names: &Names, logins: &[String]) -> Result<RejoinTarget, RejoinBlock> {
+    use crate::device_install::{plan::Blocker, windows::plan_switch};
+    let found = plan_switch(surveyed, &names.id).map_err(|b| match b {
+        Blocker::WindowsSignIn => RejoinBlock::WindowsSignIn,
+        Blocker::UnknownOwner => RejoinBlock::UnknownOwner,
+        _ => RejoinBlock::UnknownLevel,
+    })?;
+    // 除了那個工作排程，不能再有別的會啟動它的東西，名字一樣的也不行（別的資料夾裡的同名工作、HKLM 的 Run 值）：腳本
+    // 不會拿掉它們，之後兩份會互搶。/ Nothing else may start it besides that task, not even something of the same name (a
+    // task in another folder, an HKLM Run value): the script would leave it, and the two would compete.
+    // 沒盤點完的帳號（中途逾時）看到的也算。/ What an account saw before its survey broke off counts too.
+    let task = crate::device_install::windows::task_name(&names.id);
+    if all.iter().flat_map(|a| a.items.iter()).any(|i| i.kind == "found" && matches!(i.what.as_str(), "task" | "service" | "run-key" | "startup") && !(i.what == "task" && i.detail.eq_ignore_ascii_case(&task))) {
+        return Err(RejoinBlock::UnknownLevel);
+    }
+    if !logins.contains(&found.account) {
+        return Err(RejoinBlock::UnknownOwner);
+    }
+    Ok(RejoinTarget { run_user: found.account.clone(), account: found.account, level: RejoinLevel::System, service: "task", dir: String::new(), ssh_dir: None, user_arg: None })
+}
+
 /// 從剛做的盤點決定怎麼代跑重新加入。`logins` = 這條通道的登入帳號。/ Decide how to run the rejoin from the survey
 /// just made. `logins` = the tunnel's login accounts.
 pub fn rejoin_target(accounts: &[AccountResult], names: &Names, logins: &[String]) -> Result<RejoinTarget, RejoinBlock> {
     let surveyed: Vec<&AccountResult> = accounts.iter().filter(|a| a.platform.is_some() && a.error.is_none()).collect();
     if surveyed.is_empty() {
         return Err(RejoinBlock::UnknownLevel);
+    }
+    if surveyed.iter().all(|a| a.platform == Some(Platform::Windows)) {
+        return windows_target(accounts, &surveyed.into_iter().cloned().collect::<Vec<_>>(), names, logins);
     }
     if surveyed.iter().any(|a| a.platform == Some(Platform::Windows) || a.os.as_deref() != Some("Linux")) {
         return Err(if super::in_container(accounts, names) { RejoinBlock::Container } else { RejoinBlock::Platform });
@@ -237,6 +270,9 @@ mod tests {
         let tmp_loop = format!("/tmp/tp/telepy-{ID}.sh");
         let root_key = "/root/.ssh/telepy_tunnel_ed25519";
         let pi_key = "/home/pi/.ssh/telepy_tunnel_ed25519";
+        let windows = |items: &[(&str, &str)]| AccountResult { account: "u".into(), platform: Some(Platform::Windows), os: Some("Windows".into()), items: items.iter().map(|(w, d)| item("found", w, d)).collect(), error: None };
+        let (task, launcher) = (format!(r"\Telepy\telepy-{ID}"), format!(r"C:\Users\u\.ssh\telepy-{ID}.ps1"));
+        let boot = RejoinTarget { account: "u".into(), level: RejoinLevel::System, run_user: "u".into(), service: "task", dir: String::new(), ssh_dir: None, user_arg: None };
         let cases: Vec<(&str, Vec<AccountResult>, Vec<String>, Result<RejoinTarget, RejoinBlock>)> = vec![
             (
                 "root procd on OpenWrt",
@@ -306,12 +342,18 @@ mod tests {
                 logins(&["pi"]),
                 Err(RejoinBlock::UnknownOwner),
             ),
+            ("Windows, starts at boot", vec![windows(&[("task", &task), ("script", &launcher)])], logins(&["u"]), Ok(boot.clone())),
+            ("Windows, not one of the login accounts", vec![windows(&[("task", &task), ("script", &launcher)])], logins(&["other"]), Err(RejoinBlock::UnknownOwner)),
+            ("Windows, starts at sign-in", vec![windows(&[("run-key", &format!("Telepy tunnel {ID}")), ("script", &launcher)])], logins(&["u"]), Err(RejoinBlock::WindowsSignIn)),
+            ("Windows, the same name in another folder", vec![windows(&[("task", &task), ("script", &launcher), ("task", &format!(r"\Backup\telepy-{ID}"))])], logins(&["u"]), Err(RejoinBlock::UnknownLevel)),
+            ("Windows, a machine-wide Run value too", vec![windows(&[("task", &task), ("script", &launcher), ("run-key", &format!(r"HKLM:\Software\Microsoft\Windows\CurrentVersion\Run\Telepy tunnel {ID}"))])], logins(&["u"]), Err(RejoinBlock::UnknownLevel)),
             (
-                "Windows",
-                vec![AccountResult { account: "u".into(), platform: Some(Platform::Windows), os: Some("Windows".into()), items: vec![item("found", "task", &format!(r"\Telepy\telepy-{ID}"))], error: None }],
+                "Windows, a sign-in item seen by an account whose survey broke off",
+                vec![windows(&[("task", &task), ("script", &launcher)]), AccountResult { account: "v".into(), error: Some("timed out".into()), ..windows(&[("run-key", &format!("Telepy tunnel {ID}"))]) }],
                 logins(&["u"]),
-                Err(RejoinBlock::Platform),
+                Err(RejoinBlock::UnknownLevel),
             ),
+            ("Windows, another task runs it too", vec![windows(&[("task", &task), ("script", &launcher), ("task", r"\Mine")])], logins(&["u"]), Err(RejoinBlock::UnknownLevel)),
             (
                 "macOS",
                 vec![AccountResult { os: Some("Darwin".into()), ..account("gil", false, vec![item("found", "launchd", &format!("/Users/gil/Library/LaunchAgents/com.telepy.tunnel.{ID}.plist"))]) }],
@@ -333,7 +375,7 @@ mod tests {
 
     #[test]
     fn every_block_points_to_the_command_to_paste() {
-        for b in [RejoinBlock::Platform, RejoinBlock::NeedsRoot, RejoinBlock::UnknownOwner, RejoinBlock::UnknownLevel] {
+        for b in [RejoinBlock::Platform, RejoinBlock::WindowsSignIn, RejoinBlock::NeedsRoot, RejoinBlock::UnknownOwner, RejoinBlock::UnknownLevel] {
             assert!(b.message("pi").contains("telepy rejoin pi --print"), "{b:?}");
             assert_eq!(serde_json::to_value(b).unwrap(), serde_json::json!(b.code()));
         }

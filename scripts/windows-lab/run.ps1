@@ -1203,6 +1203,47 @@ Step 'Device install (Windows): switching the administrator''s boot task (SSH po
     $seen -join "`n"
 }
 
+# 重新加入管理員的開機工作排程：Telepy 自己經通道跑（--now），再來是在這台電腦上跑（--here）；本機的 `telepy join` 不碰它。
+# Setting the administrator's boot task up again: Telepy runs it through the tunnel (--now), then this computer does
+# (--here); `telepy join` here leaves it alone.
+function LauncherPid([string]$Id) { ([IO.File]::ReadAllText("$env:USERPROFILE\.ssh\telepy-$Id.pid").Trim() -split '\s+')[0] }
+function RejoinLeftovers {
+    @(Get-ScheduledTask -TaskPath '\Telepy\' -ErrorAction SilentlyContinue | Where-Object TaskName -like 'telepy-rejoin-*' | ForEach-Object TaskName) +
+    @(Get-ChildItem ([IO.Path]::GetTempPath()) -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'telepy-rejoin-*' -or $_.Name -like 'telepy-join-*' -or $_.Name -like 'telepy-token-*' } | ForEach-Object Name)
+}
+Step 'Rejoin (Windows): Telepy runs it on the administrator''s PC through the tunnel (telepy rejoin --now)' {
+    Must ([bool]$script:JoinAdminId) 'no tunnel from the administrator''s join'
+    $id = $script:JoinAdminId
+    $install = (Api Get "/api/reverse/server/$id/device-install").install_id
+    $before = LauncherPid $install
+    $r = TelepyRun @('rejoin', 'win-join-admin', '--now') 420
+    $r.Out | Set-Content "$Logs\rejoin-now.log"
+    Must ($r.Code -eq 0 -and (Has $r.Out "'win-join-admin' rejoined")) "exit $($r.Code):`n$($r.Out)"
+    Must ("$($r.Out)" -notmatch 'tpj_') 'the token is in the output'
+    $after = LauncherPid $install
+    Must ($after -and $after -ne $before) "the launcher is still $before"
+    WaitFor 'the run''s task and folder to go' 60 { if (-not (RejoinLeftovers)) { 'gone' } } | Out-Null
+    WaitFor 'the tunnel online' 60 { $x = Api Get "/api/reverse/server/keys/$id"; if ($x.way_in.live) { $x } } | Out-Null
+    "launcher $before -> $after`n" + (($r.Out -split "`n" | Select-Object -Last 6) -join "`n")
+}
+Step 'Join (Windows): telepy join leaves this PC''s tunnel alone, telepy rejoin --here sets it up again' {
+    $id = $script:JoinAdminId
+    $install = (Api Get "/api/reverse/server/$id/device-install").install_id
+    $before = LauncherPid $install
+    $r = TelepyRun @('join', '--yes', '--name', 'another-name') 180
+    $r.Out | Set-Content "$Logs\join-here.log"
+    Must ($r.Code -eq 1 -and (Has $r.Out "already is the tunnel 'win-join-admin'") -and (Has $r.Out 'was cancelled')) "exit $($r.Code):`n$($r.Out)"
+    Must ((LauncherPid $install) -eq $before) 'telepy join touched the tunnel that is already here'
+    $r = TelepyRun @('rejoin', 'win-join-admin', '--here', '--yes') 240
+    $r.Out | Set-Content "$Logs\rejoin-here.log"
+    Must ($r.Code -eq 0 -and (Has $r.Out "'win-join-admin' rejoined")) "exit $($r.Code):`n$($r.Out)"
+    Must ("$($r.Out)" -notmatch 'tpj_') 'the token is in the output'
+    $after = LauncherPid $install
+    Must ($after -ne $before) "the launcher is still $before"
+    Must (-not (RejoinLeftovers)) "left behind: $(RejoinLeftovers)"
+    "launcher $before -> $after"
+}
+
 Step 'Join (Windows): deleting the administrator''s tunnel removes its task and launcher' {
     Must ([bool]$script:JoinAdminId) 'no tunnel from the administrator''s join'
     # 同一把金鑰撥另一台 Telepy 伺服器（別的 port）的程序：不是這條通道的，刪的時候不碰，金鑰也留著。

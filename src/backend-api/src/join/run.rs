@@ -165,6 +165,16 @@ pub fn detach_for(p: &Probe, service: &str) -> Result<Detach, &'static str> {
 /// no HTTP tool on the device can send the token in a POST body (the join script did not run).
 pub const NO_SECURE_HTTP: i32 = 97;
 
+/// 沒啟動成時收拾的結果。/ How removing an unstarted run went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Removed {
+    Gone,
+    /// 收過了，但還有東西在。/ Removed, but something is still there.
+    Left,
+    /// 它剛剛開始了：什麼都沒動。/ It has just begun: nothing was touched.
+    Begun,
+}
+
 /// 加入腳本的參數，由伺服器決定的那些。/ The join script's arguments the server decides.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunnerArgs {
@@ -271,6 +281,66 @@ pub fn launch_command(d: &str, how: Detach, unit: &str) -> String {
     }
 }
 
+/// 代跑在裝置上的那一套指令：POSIX（`sh`）或 Windows（PowerShell，[`super::run_windows`]）。流程與回答的格式是同一套。
+/// The commands of a run on the device: POSIX (`sh`) or Windows (PowerShell, [`super::run_windows`]). The flow and the
+/// answers' format are the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kit {
+    Posix { how: Detach, unit: String },
+    /// 啟動 runner 的那個跑一次的工作排程。/ The one-shot task that starts the runner.
+    Windows { task: String },
+}
+
+impl Kit {
+    /// 寫一個檔案：(指令, stdin)。/ Write one file: (command, stdin).
+    pub fn upload(&self, d: &str, name: &str, content: &[u8]) -> (String, Vec<u8>) {
+        match self {
+            Kit::Posix { .. } => (upload_command(d, name), content.to_vec()),
+            Kit::Windows { .. } => super::run_windows::upload(d, name, content),
+        }
+    }
+    pub fn launch(&self, d: &str) -> String {
+        match self {
+            Kit::Posix { how, unit } => launch_command(d, *how, unit),
+            Kit::Windows { task } => super::run_windows::launch(d, task),
+        }
+    }
+    pub fn started(&self, d: &str) -> String {
+        match self {
+            Kit::Posix { .. } => started_command(d),
+            Kit::Windows { .. } => super::run_windows::started(d),
+        }
+    }
+    pub fn result(&self, d: &str) -> String {
+        match self {
+            Kit::Posix { .. } => result_command(d),
+            Kit::Windows { .. } => super::run_windows::result(d),
+        }
+    }
+    pub fn collect(&self, d: &str) -> String {
+        match self {
+            Kit::Posix { .. } => collect_command(d),
+            Kit::Windows { task } => super::run_windows::collect(d, task),
+        }
+    }
+    /// 什麼都沒啟動時收掉資料夾；回答用 [`Kit::removed`] 讀。/ Remove the folder when nothing was started; read the answer
+    /// with [`Kit::removed`].
+    pub fn remove(&self, d: &str) -> String {
+        match self {
+            Kit::Posix { .. } => format!("rm -rf -- {}", sh_quote(d)),
+            Kit::Windows { task } => super::run_windows::remove(d, task),
+        }
+    }
+    /// [`Kit::remove`] 的結果；None = 不知道（斷線、逾時）。/ [`Kit::remove`]'s outcome; None = unknown (a dropped
+    /// connection, a timeout).
+    pub fn removed(&self, exit: Option<u32>, out: &str) -> Option<Removed> {
+        match self {
+            Kit::Posix { .. } => exit.map(|c| if c == 0 { Removed::Gone } else { Removed::Left }),
+            Kit::Windows { .. } => super::run_windows::parse_removed(out),
+        }
+    }
+}
+
 /// 開始了嗎。/ Has it started.
 pub fn started_command(d: &str) -> String {
     format!("test -f {}", sh_quote(&format!("{d}/started")))
@@ -301,6 +371,8 @@ pub fn collect_command(d: &str) -> String {
 
 /// 收回來的東西：(結束碼, 記錄, 目錄刪掉了)。/ What was collected: (exit code, log, folder removed).
 pub fn parse_collected(out: &str) -> (Option<i32>, String, bool) {
+    // Windows 的換行。/ Windows' line ends.
+    let out = &out.replace("\r\n", "\n");
     let (head, rest) = out.split_once(&format!("{LOG_MARK}\n")).unwrap_or((out, ""));
     let exit = parse_result(head);
     let removed_mark = format!("\n{LOG_MARK}-REMOVED");

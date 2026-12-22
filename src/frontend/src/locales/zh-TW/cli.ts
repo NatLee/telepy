@@ -152,7 +152,7 @@ export const cli: Record<keyof typeof source, string> = {
     "cli.ex.rejoinHere": "在這台電腦上重新加入通道",
     "cli.ex.rejoinHereNote": "你就在那條通道的裝置前面時用：會先問你；在 SSH 連線裡會拒絕，因為可能把你切斷，那時改用 --now。",
     "cli.ex.rejoinNow": "從這裡透過通道本身重新加入",
-    "cli.ex.rejoinNowNote": "Telepy 登入裝置並在那裡執行重新加入（Linux 與 OpenWrt）。通道會重新啟動，而且不會重試：失敗時，裝置上的最後幾行訊息和 telepy rejoin <通道> --print 會告訴你怎麼回頭。",
+    "cli.ex.rejoinNowNote": "Telepy 登入裝置並在那裡執行重新加入（Linux、OpenWrt，以及通道跟著電腦啟動的 Windows）。通道會重新啟動，而且不會重試：失敗時，裝置上的最後幾行訊息和 telepy rejoin <通道> --print 會告訴你怎麼回頭。",
     "cli.ex.uninstallNote": "先列出 telepy 放在這台電腦上的每樣東西（ssh 主機一台一列）再問你。主機預設留著、不靠 telepy 也能用（伺服器區塊拿掉 telepy 那一跳）；--purge 改成拿掉它們；--yes 不問。",
     "cli.ex.update": "讓 telepy 保持最新",
     "cli.ex.lanLs": "裝置後面的區網",

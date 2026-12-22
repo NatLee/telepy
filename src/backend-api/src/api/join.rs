@@ -97,6 +97,14 @@ pub fn install_script_text(base: &str) -> String {
     join::with_checksum(&join_script_text(&m))
 }
 
+/// Windows 的加入腳本，跟 `GET /api/join/install.ps1` 給的一樣。/ The Windows join script, as `GET /api/join/install.ps1`
+/// serves it.
+pub fn install_script_windows_text(base: &str) -> String {
+    let mut m = HashMap::new();
+    m.insert("server_url", base.to_string());
+    join::with_checksum(&join_script_windows_text(&m))
+}
+
 /// `/ws/gateway/` 的完整位址（`ws://` / `wss://`，依網站的 scheme）。/ The gateway WebSocket URL for this deployment.
 pub fn ws_url(base: &str) -> String {
     let base = base.trim_end_matches('/');
@@ -303,7 +311,7 @@ async fn create_rejoin(State(state): State<AppState>, AuthUser(user): AuthUser, 
         insert_commands(o, &base, &token, &t.transport, level == Some("system"));
         o.insert("tunnel_name".into(), json!(tunnel.host_friendly_name));
         o.insert("level".into(), json!(level));
-        o.insert("service".into(), json!(crate::device_install::container_service(row.as_ref())));
+        o.insert("service".into(), json!(crate::device_install::rejoin_service(row.as_ref())));
     }
     // 票寫進資料庫之後才交出指令：剛發的指令不會因為馬上重開而失效。/ Hand out the command once the ticket is stored,
     // so a restart right away doesn't void it.

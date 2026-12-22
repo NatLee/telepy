@@ -47,7 +47,7 @@ telepy rejoin box --here                   # 一樣的事，在 box 本機做
 
 `telepy rejoin <tunnel> --here` 在你眼前這台電腦上做，而它必須就是那條通道的裝置。它跟 `telepy join` 一樣會先問。在 SSH 連線裡它會拒絕，因為你的 shell 可能正是經過那條通道進來的，會在半路被切斷：那時請用 `--now`。
 
-`telepy rejoin <tunnel> --now` 讓 Telepy 自己在裝置上執行重新加入，走的就是它要換掉的那條通道。支援 Linux 與 OpenWrt 裝置。系統服務 Telepy 會用 root 登入，使用者服務則用跑那個服務的帳號登入，而這個帳號必須是通道的登入帳號之一。token 放在私用檔案裡交給裝置，絕不會出現在指令列上。執行時通道會重新啟動，新服務要用這次重新加入的標記登入才算數。只執行一次，不會重試。失敗時，CLI 會印出裝置上的最後幾行訊息，以及 `telepy rejoin <tunnel> --print` 這條回頭路。除了 `tunnels:join`，還需要 `ssh:exec`。
+`telepy rejoin <tunnel> --now` 讓 Telepy 自己在裝置上執行重新加入，走的就是它要換掉的那條通道。支援 Linux 與 OpenWrt 裝置，以及通道跟著電腦啟動的 Windows 電腦（登入時才啟動的那種，只能在那個登入裡重新安裝）。系統服務 Telepy 會用 root 登入，使用者服務則用跑那個服務的帳號登入，而這個帳號必須是通道的登入帳號之一。token 放在私用檔案裡交給裝置，絕不會出現在指令列上。執行時通道會重新啟動，新服務要用這次重新加入的標記登入才算數。只執行一次，不會重試。失敗時，CLI 會印出裝置上的最後幾行訊息，以及 `telepy rejoin <tunnel> --print` 這條回頭路。除了 `tunnels:join`，還需要 `ssh:exec`。
 
 加入指令要 `tunnels:join` 這個 scope。瀏覽器登入會要求它，但同意頁預設不勾：執行 `telepy login` 時自己勾起來，或改用有 `tunnels:join`（或 `tunnels:manage`）的 API token。沒有的話，`telepy join` 會告訴你用哪個指令拿到它。
 

@@ -1,10 +1,13 @@
 //! `POST /api/reverse/server/{id}/rejoin/run`：Telepy 自己在裝置上跑一次重新加入（`telepy rejoin <通道> --now`）。
+//! Linux、OpenWrt 用 sh；Windows 用 PowerShell（只有開機就啟動的安裝），兩套指令在 `join::run::Kit`，流程是同一個。
 //! 只有擁有者；token 要有 `tunnels:join` 與 `ssh:exec`。經現在的連線、以服務那一層需要的帳號登入（系統服務 = root，
 //! 使用者層 = 跑它的那個帳號，沒有 sudo 這條路），在私有暫存目錄放好腳本、`runner.sh` 與 token（stdin，0600），脫離連線
 //! 啟動，等它開始就回 202；背景的工作接著跟到驗證、收記錄、清目錄。**不重試**：失敗了，人拿 `--print` 的指令自己貼。
 //! 純的部分（帳號 / 層級、shell、遮記錄）在 `device_install::plan::rejoin_target` 與 `join::run`。
 //!
-//! Telepy runs one rejoin on the device itself (`telepy rejoin <tunnel> --now`). The owner only; a token needs both
+//! Telepy runs one rejoin on the device itself (`telepy rejoin <tunnel> --now`). Linux and OpenWrt through sh, Windows
+//! through PowerShell (only an install that starts at boot); both sets of commands are `join::run::Kit`, the flow is one.
+//! The owner only; a token needs both
 //! `tunnels:join` and `ssh:exec`. It logs in over the current connection as the account the service's level needs
 //! (system = root, user level = the account running it; no sudo path), puts the script, `runner.sh` and the token
 //! (stdin, 0600) in a private temporary folder, starts it detached from the connection and answers 202 once it started;
@@ -20,14 +23,14 @@ use axum::Json;
 use serde_json::{json, Value};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use super::join::{advance, install_script_text, join_error, may_rejoin, notify_owner};
+use super::join::{advance, install_script_text, install_script_windows_text, join_error, may_rejoin, notify_owner};
 use crate::auth::extractor::Delegated;
 use crate::auth::AuthUser;
 use crate::db::{self, tunnels::Tunnel};
 use crate::device_install::{self, names::Names, plan};
 use crate::error::{ApiError, ApiResult};
-use crate::join::run::{self, Cleanup, RunInfo, RunState};
-use crate::join::Phase;
+use crate::join::run::{self, Cleanup, Kit, RunInfo, RunState};
+use crate::join::{run_windows, Phase};
 use crate::operation::{self, Kind};
 use crate::ssh::{device, exec};
 use crate::state::AppState;
@@ -47,6 +50,8 @@ const SHORT: Duration = Duration::from_secs(20);
 const UPLOAD: Duration = Duration::from_secs(60);
 /// 等 `started` 標記最多多久。/ How long the `started` marker is waited for.
 const START_WAIT: Duration = Duration::from_secs(10);
+/// Windows：工作排程先啟動，再開 PowerShell，慢一點。/ Windows: the Task Scheduler starts it, then PowerShell; slower.
+const START_WAIT_WINDOWS: Duration = Duration::from_secs(25);
 /// 跟多久（之後 = unknown / timeout；票的階段不動，之後的驗證照樣算）。/ How long it is followed (then unknown /
 /// timeout; the ticket's phase is left alone, a later verification still counts).
 const FOLLOW_LIMIT: Duration = Duration::from_secs(5 * 60);
@@ -81,7 +86,7 @@ fn coded(status: StatusCode, code: &str, msg: impl Into<String>) -> ApiError {
         (status = 202, description = "Started on the device (or `run.state` = unknown when its start could not be seen; it is never started twice). Follow it with GET /api/reverse/join/{id}", body = super::schemas::RejoinRunStarted),
         (status = 403, description = "Not the owner; code = token_scope (a token needs `ssh:exec` too) | step_up_required | feature_disabled", body = super::schemas::ErrorBody),
         (status = 404, body = super::schemas::ErrorBody),
-        (status = 409, description = "code = no_public_url | deleting | busy | device_offline | device_changed | platform | needs_root | unknown_owner | unknown_level | container | detach_unsupported", body = super::schemas::ErrorBody),
+        (status = 409, description = "code = no_public_url | deleting | busy | device_offline | device_changed | platform | needs_root | unknown_owner | unknown_level | container | detach_unsupported | windows_sign_in | needs_admin", body = super::schemas::ErrorBody),
         (status = 429, body = super::schemas::ErrorBody),
         (status = 502, description = "code = survey_failed | launch_failed", body = super::schemas::ErrorBody)
     )
@@ -153,19 +158,34 @@ async fn launch(state: &AppState, tunnel: Tunnel, by: String, base: String) -> A
     if !carried_by_its_key(state, &tunnel) {
         return Err(changed());
     }
-    let probe = exec::run(&conn.device, run::PROBE, SHORT, 4096).await.map_err(|e| launch_failed(format!("{e:#}")))?;
-    let probe = run::parse_probe(&probe.stdout.text);
-    if target.level == plan::RejoinLevel::System && !probe.root {
-        return Err(coded(StatusCode::CONFLICT, "needs_root", plan::RejoinBlock::NeedsRoot.message(&name)));
-    }
-    let how = run::detach_for(&probe, target.service).map_err(|why| coded(StatusCode::CONFLICT, "detach_unsupported", format!("Telepy cannot run the rejoin here: {why}. Or run `telepy rejoin {name} --print` and paste the command on the device.")))?;
     let unit = format!("telepy-rejoin-{}", crate::util::random_alnum(8).to_ascii_lowercase());
-    let made = exec::run(&conn.device, run::MKDIR, SHORT, 4096).await.map_err(|e| launch_failed(format!("{e:#}")))?;
+    let windows = target.service == "task";
+    let kit = if windows {
+        let r = exec::run(&conn.device, &run_windows::probe(&install_id), SHORT, 4096).await.map_err(|e| launch_failed(format!("{e:#}")))?;
+        let (elevated, boot_task) = run_windows::parse_probe(&r.stdout.text);
+        if !elevated {
+            return Err(coded(StatusCode::CONFLICT, "needs_admin", format!("The tunnel starts with the computer, and only an administrator can replace that; Telepy's login as {} is not one. Run `telepy rejoin {name} --print` and paste the command in PowerShell opened as administrator.", target.account)));
+        }
+        if !boot_task {
+            return Err(coded(StatusCode::CONFLICT, plan::RejoinBlock::UnknownLevel.code(), plan::RejoinBlock::UnknownLevel.message(&name)));
+        }
+        Kit::Windows { task: format!("\\Telepy\\{unit}") }
+    } else {
+        let probe = exec::run(&conn.device, run::PROBE, SHORT, 4096).await.map_err(|e| launch_failed(format!("{e:#}")))?;
+        let probe = run::parse_probe(&probe.stdout.text);
+        if target.level == plan::RejoinLevel::System && !probe.root {
+            return Err(coded(StatusCode::CONFLICT, "needs_root", plan::RejoinBlock::NeedsRoot.message(&name)));
+        }
+        let how = run::detach_for(&probe, target.service).map_err(|why| coded(StatusCode::CONFLICT, "detach_unsupported", format!("Telepy cannot run the rejoin here: {why}. Or run `telepy rejoin {name} --print` and paste the command on the device.")))?;
+        Kit::Posix { how, unit }
+    };
+    let make_dir = if windows { run_windows::mkdir() } else { run::MKDIR.to_string() };
+    let made = exec::run(&conn.device, &make_dir, SHORT, 4096).await.map_err(|e| launch_failed(format!("{e:#}")))?;
     let dir = made.stdout.text.trim().to_string();
-    if made.exit_code != Some(0) || !run::valid_dir(&dir) {
+    if made.exit_code != Some(0) || !(if windows { run_windows::valid_dir(&dir) } else { run::valid_dir(&dir) }) {
         return Err(launch_failed(format!("no private temporary folder could be made ({})", made.stderr.text.trim())));
     }
-    let rm_dir = format!("rm -rf -- {}", crate::tunnel_service::sh_quote(&dir));
+    let rm_dir = kit.remove(&dir);
     let remove_dir = async || exec::run(&conn.device, &rm_dir, SHORT, 1024).await;
 
     // 票：跟網頁的「重新加入」同一種，只認這條通道。/ The ticket: the same kind as the page's rejoin, for this tunnel only.
@@ -191,7 +211,7 @@ async fn launch(state: &AppState, tunnel: Tunnel, by: String, base: String) -> A
     // 送出啟動指令之前的失敗：確定什麼都沒啟動，目錄（連同 token）收掉、票作廢。/ A failure before the launch command was
     // sent: nothing started for sure, so the folder (token included) goes and the ticket is ended.
     let not_started = async |code: &str, why: String| {
-        let removed = remove_dir().await.is_ok_and(|r| r.exit_code == Some(0));
+        let removed = remove_dir().await.is_ok_and(|r| kit.removed(r.exit_code, &r.stdout.text) == Some(run::Removed::Gone));
         state.join.update_run(&hash, |r| {
             r.state = RunState::Failed;
             r.code = Some(code.to_string());
@@ -204,9 +224,15 @@ async fn launch(state: &AppState, tunnel: Tunnel, by: String, base: String) -> A
         state.join.flushed().await;
         state.gateway.event("rejoin_failed", None, u16::try_from(port).ok(), Some(tunnel.id), format!("Telepy did not start the rejoin of '{name}' for {by} as {}: {why}", target.account)).await;
     };
-    let settings = format!("{}/{}.install", target.dir, Names::new(&install_id).base());
-    let runner = run::runner_script(&dir, &run::RunnerArgs { service: target.service.to_string(), transport, ssh_dir: target.ssh_dir.clone(), user: target.user_arg.clone(), settings });
-    let files: [(&str, Vec<u8>); 3] = [("install.sh", install_script_text(&base).into_bytes()), ("runner.sh", runner.into_bytes()), ("token", format!("{token}\n").into_bytes())];
+    let secret = format!("{token}\n").into_bytes();
+    let files: [(&str, Vec<u8>); 3] = match &kit {
+        Kit::Windows { task } => [("install.ps1", install_script_windows_text(&base).into_bytes()), ("runner.ps1", run_windows::runner_script(&install_id, task).into_bytes()), ("token", secret)],
+        Kit::Posix { .. } => {
+            let settings = format!("{}/{}.install", target.dir, Names::new(&install_id).base());
+            let runner = run::runner_script(&dir, &run::RunnerArgs { service: target.service.to_string(), transport, ssh_dir: target.ssh_dir.clone(), user: target.user_arg.clone(), settings });
+            [("install.sh", install_script_text(&base).into_bytes()), ("runner.sh", runner.into_bytes()), ("token", secret)]
+        }
+    };
     drop(token);
     for (file, bytes) in &files {
         // token 送出前再確認一次裝置。/ The device is checked once more before the token goes.
@@ -214,7 +240,8 @@ async fn launch(state: &AppState, tunnel: Tunnel, by: String, base: String) -> A
             not_started("device_changed", "the tunnel's port changed hands".into()).await;
             return Err(changed());
         }
-        let problem = match exec::run_with_input(&conn.device, &run::upload_command(&dir, file), bytes, UPLOAD, 4096).await {
+        let (cmd, input) = kit.upload(&dir, file, bytes);
+        let problem = match exec::run_with_input(&conn.device, &cmd, &input, UPLOAD, 4096).await {
             Ok(r) if r.exit_code == Some(0) => None,
             Ok(r) => Some(format!("could not write {file} ({})", r.stderr.text.trim())),
             Err(e) => Some(format!("could not write {file}: {e:#}")),
@@ -228,7 +255,7 @@ async fn launch(state: &AppState, tunnel: Tunnel, by: String, base: String) -> A
     // 照樣跟下去，絕不再啟動一次。/ Once the launch command is sent, a lost answer does not mean it did not start. Only a
     // clear refusal (systemd-run saying it did not start it) counts as not started; anything else is unknown, followed
     // all the same, and never launched again.
-    let launched = exec::run(&conn.device, &run::launch_command(&dir, how, &unit), SHORT, 4096).await;
+    let launched = exec::run(&conn.device, &kit.launch(&dir), SHORT, 4096).await;
     if let Ok(r) = &launched {
         if r.exit_code.is_some_and(|c| c != 0) {
             let p = format!("could not start it ({})", r.stderr.text.trim());
@@ -236,14 +263,14 @@ async fn launch(state: &AppState, tunnel: Tunnel, by: String, base: String) -> A
             return Err(launch_failed(p));
         }
     }
-    let mut follow = Follow { state: state.clone(), tunnel, hash: hash.clone(), account: target.account.clone(), dir, conn: Some(conn) };
+    let mut follow = Follow { state: state.clone(), tunnel, hash: hash.clone(), account: target.account.clone(), kit, dir, conn: Some(conn) };
 
     // 開始了嗎（最多 10 秒，連線斷了就重新登入看）；沒看到就說不知道，但絕不再啟動一次。/ Did it start (10 s at most,
     // logging in again when the connection broke)? Unseen = unknown, but it is never started again.
     let since = Instant::now();
     let mut started = false;
-    while since.elapsed() < START_WAIT {
-        if follow.exec(&run::started_command(&follow.dir)).await.is_some_and(|r| r.exit_code == Some(0)) {
+    while since.elapsed() < if windows { START_WAIT_WINDOWS } else { START_WAIT } {
+        if follow.exec(&follow.kit.started(&follow.dir)).await.is_some_and(|r| r.exit_code == Some(0)) {
             started = true;
             break;
         }
@@ -296,6 +323,7 @@ struct Follow {
     tunnel: Tunnel,
     hash: String,
     account: String,
+    kit: Kit,
     dir: String,
     conn: Option<device::DeviceConn>,
 }
@@ -343,7 +371,7 @@ impl Follow {
             let every = if ended_at.is_some() { TICK } else { RESULT_EVERY };
             if exit.is_none() && last_look.is_none_or(|l| l.elapsed() >= every) {
                 last_look = Some(Instant::now());
-                if let Some(r) = self.exec(&run::result_command(&self.dir)).await {
+                if let Some(r) = self.exec(&self.kit.result(&self.dir)).await {
                     let (seen, e) = run::parse_progress(&r.stdout.text);
                     // 啟動時沒看到、後來看到了。/ Not seen at the launch, seen now.
                     if seen && !started {
@@ -359,8 +387,8 @@ impl Follow {
                     // 探測本身要成功（沒輸出的失敗不算「沒開始」），票也還在等（已註冊的表示它早就開始了）。
                     // The probe itself must have worked (a failure with no output is not "never began"), and the ticket
                     // still waiting (a registered one shows it began long ago).
-                    if !seen && !started && r.exit_code == Some(0) && t.phase == Phase::Waiting && began.elapsed() >= NEVER_STARTED {
-                        self.never_started().await;
+                    let never = !seen && !started && r.exit_code == Some(0) && t.phase == Phase::Waiting && began.elapsed() >= NEVER_STARTED;
+                    if never && self.never_started().await {
                         return;
                     }
                 }
@@ -378,8 +406,15 @@ impl Follow {
 
     /// 從沒開始過（[`NEVER_STARTED`]）：收掉目錄，記成啟動失敗，票作廢。/ It never began: remove the folder, record a
     /// failed launch, end the ticket.
-    async fn never_started(mut self) {
-        let removed = self.exec(&format!("rm -rf -- {}", crate::tunnel_service::sh_quote(&self.dir))).await.is_some_and(|r| r.exit_code == Some(0));
+    ///
+    /// `false` = 它剛剛開始了，或問不到：什麼都沒動，繼續跟。/ `false` = it has just begun, or could not be asked: nothing was
+    /// touched, keep following.
+    async fn never_started(&mut self) -> bool {
+        let Some(r) = self.exec(&self.kit.remove(&self.dir)).await else { return false };
+        let removed = match self.kit.removed(r.exit_code, &r.stdout.text) {
+            None | Some(run::Removed::Begun) => return false,
+            Some(r) => r == run::Removed::Gone,
+        };
         if self.state.join.by_hash(&self.hash).is_some_and(|t| t.phase == Phase::Waiting) {
             self.state.join.set_phase(&self.hash, Phase::Failed, Some("Telepy's run of the rejoin never started on the device; nothing was installed.".to_string()));
         }
@@ -395,12 +430,13 @@ impl Follow {
         self.state.join.flushed().await;
         let name = &self.tunnel.host_friendly_name;
         self.state.gateway.event("rejoin_failed", None, u16::try_from(self.tunnel.reverse_port).ok(), Some(self.tunnel.id), format!("The rejoin Telepy launched on the device of '{name}' never started (the folder on the device was {})", if removed { "removed" } else { "left" })).await;
+        true
     }
 
     /// 收結果（重新登入最多 [`COLLECT_WAIT`]）、清目錄、記下結果並通知。/ Collect (logging in again for up to
     /// [`COLLECT_WAIT`]), remove the folder, record the outcome and tell the owner.
     async fn settle(mut self, phase: Option<Phase>, exit: Option<i32>) {
-        let cmd = run::collect_command(&self.dir);
+        let cmd = self.kit.collect(&self.dir);
         let until = Instant::now().plus(COLLECT_WAIT);
         let mut collected = None;
         while collected.is_none() && Instant::now() < until {

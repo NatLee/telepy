@@ -151,7 +151,7 @@ export const cli = {
     "cli.ex.rejoinHere": "Rejoin a tunnel on this computer",
     "cli.ex.rejoinHereNote": "For the tunnel's own device, when you are at it: asks first, and is refused over SSH, where it could cut you off. Use --now then.",
     "cli.ex.rejoinNow": "Rejoin a tunnel from here, through its own tunnel",
-    "cli.ex.rejoinNowNote": "Telepy logs in to the device and runs the rejoin there (Linux and OpenWrt). The tunnel restarts, and nothing is retried: when it fails, the last lines from the device and telepy rejoin <tunnel> --print show the way back.",
+    "cli.ex.rejoinNowNote": "Telepy logs in to the device and runs the rejoin there (Linux, OpenWrt, and Windows when the tunnel starts with the computer). The tunnel restarts, and nothing is retried: when it fails, the last lines from the device and telepy rejoin <tunnel> --print show the way back.",
     "cli.ex.uninstallNote": "Shows everything telepy put on this computer first, each ssh host on its own row, and asks. The hosts stay usable without telepy (the server block drops the telepy hop); --purge removes them instead; --yes doesn't ask.",
     "cli.ex.update": "Keep telepy up to date",
     "cli.ex.lanLs": "The LAN behind a device",

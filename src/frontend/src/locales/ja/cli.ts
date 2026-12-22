@@ -152,7 +152,7 @@ export const cli: Record<keyof typeof source, string> = {
     "cli.ex.rejoinHere": "このコンピューターでトンネルを追加し直す",
     "cli.ex.rejoinHereNote": "そのトンネルのデバイスを目の前で操作しているときに使います。先に確認します。SSH 接続の中では途中で切れるおそれがあるので拒否します。その場合は --now を使います。",
     "cli.ex.rejoinNow": "ここからトンネル自身を通して追加し直す",
-    "cli.ex.rejoinNowNote": "Telepy がデバイスにログインして、そこで追加し直しを実行します（Linux と OpenWrt）。トンネルは再起動し、再試行はしません。失敗したときは、デバイスの最後の数行と telepy rejoin <トンネル> --print が戻り方を示します。",
+    "cli.ex.rejoinNowNote": "Telepy がデバイスにログインして、そこで追加し直しを実行します（Linux、OpenWrt、およびトンネルがコンピューターと一緒に始まる Windows）。トンネルは再起動し、再試行はしません。失敗したときは、デバイスの最後の数行と telepy rejoin <トンネル> --print が戻り方を示します。",
     "cli.ex.uninstallNote": "telepy がこのコンピューターに置いたものを先にすべて一覧にし（ssh ホストは 1 台ずつ）、確認してから削除します。ホストは telepy なしで使えるように残ります（サーバーのブロックから telepy の段を外します）。--purge なら削除し、--yes なら確認しません。",
     "cli.ex.update": "telepy を最新に保つ",
     "cli.ex.lanLs": "デバイスの裏の LAN",
