@@ -728,7 +728,7 @@ mod tests {
             (key("ssh -i ~/telepy_tunnel_*19"), "yes", "the same from the home"),
             (file("sh-c.service"), "no", "sh -c to another server's port"),
             (file("own.service"), "yes", "sh -c to this one"),
-            (file("program"), "no", "a large program is not read to its end (what a parent process names can be one)"),
+            (file("program"), "no", "a large program is no script of the tunnel, whatever is in it"),
             (file("backup.sh"), "no", "the tunnel's key used for something else than a tunnel"),
             (file("rsync.sh"), "no", "rsync's -R and a -L are no reverse tunnel"),
             (format!("KEY_ELSEWHERE=; has_port {}; echo \"${{KEY_ELSEWHERE:+kept}}\"", sh_quote(&format!("{d}/backup.sh"))), "kept", "and the key such a script uses stays"),

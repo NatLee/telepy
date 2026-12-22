@@ -80,9 +80,7 @@ expand_path() {
 # (No locals in sh: names here must not clash with callers' loop variables.)
 # Files the login account cannot read (a root-run unit's key in /root, another account's loop) are read with
 # sudo -n when the account has it; nothing is ever changed this way.
-# Only the first 1 MiB: a script, a unit or a list of host keys fits, and what a parent process names can be a program
-# of a hundred megabytes.
-rd() { head -c 1048576 "$1" 2>/dev/null || { [ -n "$SUDO" ] && $SUDO head -c 1048576 "$1" 2>/dev/null; }; }
+rd() { cat "$1" 2>/dev/null || { [ -n "$SUDO" ] && $SUDO cat "$1" 2>/dev/null; }; }
 exists() { [ -f "$1" ] || { [ -n "$SUDO" ] && $SUDO test -f "$1" 2>/dev/null; }; }
 km_check() {
     exists "$1" || return 1
@@ -382,8 +380,10 @@ runs_tunnel() {
     printf '%s\n' "$1" | grep -Eqi 'RemoteForward|SSH_(TUNNEL|REMOTE)_(PORT|HOST)'
 }
 # A file of this tunnel: it carries its number (older scripts) or refers to its key, and dials this server.
+# One over 1 MiB is no script or unit and is not read: what a parent process names can be a program of a hundred megabytes.
 has_port() {
     exists "$1" || return 1
+    [ -z "$(find -L "$1" -size +2048 2>/dev/null)" ] || return 1
     kept_new "$1" && return 1
     hp_text=$(text_of "$1")
     hp_home=$(file_home "$1" "$(rd "$1")")
