@@ -270,7 +270,7 @@ export function ConnectedAppDialog({ grantId, onClose, onRevoked }: ConnectedApp
                                     </a>
                                 </Property>
                             )}
-                            <Property label={t("apps.clientType")}>{d.client.public ? t("apps.clientPublic") : t("apps.clientConfidential")}</Property>
+                            <Property label={t("apps.clientType")}>{d.device ? t("apps.clientCode") : d.client.public ? t("apps.clientPublic") : t("apps.clientConfidential")}</Property>
                             <Property label={t("apps.clientId")} mono>
                                 <span className="break-all text-xs">{d.client_id}</span>
                             </Property>

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { CLI_SIGNIN_LIMIT, grantHost, isCliGrant, overflowOnNext, splitGrants, type GrantLike } from "./cliSignIns.ts";
+import { CLI_SIGNIN_LIMIT, grantHost, isCliGrant, overflowOnNext, signInLabel, splitGrants, type GrantLike } from "./cliSignIns.ts";
 
 const g = (id: number, client_name: string, used: string | null, extra: Partial<GrantLike> = {}): GrantLike => ({ id, client_name, created_at: "2026-10-01T00:00:00Z", last_used_at: used, ...extra });
 
@@ -34,4 +34,11 @@ test("the limit matches the backend", () => {
     const m = /pub const MAX_CLI_SIGNINS: usize = (\d+);/.exec(rust);
     assert.ok(m, "MAX_CLI_SIGNINS in oauth/mod.rs");
     assert.equal(Number(m[1]), CLI_SIGNIN_LIMIT);
+});
+
+test("two sign-ins of one name read differently when one was made with a code", () => {
+    const t = (key: string, vars?: Record<string, string | number>) => (key === "apiPage.calls.cliWho" ? `CLI · ${vars?.host}` : key);
+    assert.equal(signInLabel(t, { client_name: "telepy CLI (mac)", kind: "cli", cli_host: "mac" }), "CLI · mac");
+    assert.equal(signInLabel(t, { client_name: "telepy CLI (mac)", kind: "cli", cli_host: "mac", device: true }), "CLI · mac · cliSignIns.withCode");
+    assert.equal(signInLabel(t, { client_name: "telepy CLI" }), "CLI · cliSignIns.unnamed");
 });

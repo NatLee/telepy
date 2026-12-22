@@ -8,6 +8,7 @@
  * older backends fall back to the CLI's registered name.
  */
 import { cliHost } from "./cliClient.ts";
+import type { TranslationKey } from "../locales/en.ts";
 
 /** 同時保留幾個 CLI 登入（後端 `oauth::MAX_CLI_SIGNINS`）；再多一個時最久沒用的那個自動登出。/ Mirrors the backend limit. */
 export const CLI_SIGNIN_LIMIT = 10;
@@ -19,6 +20,7 @@ export interface GrantLike {
     cli_host?: string | null;
     created_at: string;
     last_used_at: string | null;
+    device?: boolean;
 }
 
 export function isCliGrant(g: Pick<GrantLike, "client_name" | "kind">): boolean {
@@ -29,6 +31,17 @@ export function isCliGrant(g: Pick<GrantLike, "client_name" | "kind">): boolean 
 export function grantHost(g: Pick<GrantLike, "client_name" | "kind" | "cli_host">): string | null {
     if (!isCliGrant(g)) return null;
     return g.cli_host ?? cliHost(g.client_name) ?? "";
+}
+
+/**
+ * 選單裡一個 CLI 登入的名字：`CLI · mac`，用代碼登入的再加一段——兩個同名的登入（一個用瀏覽器、一個用代碼）可以同時在，
+ * 而且代碼那個的名字沒人查證。
+ * A CLI sign-in's name in a menu: `CLI · mac`, plus a note for one made with a code. Two of the same name (one by
+ * browser, one by code) can exist at once, and nobody checked the name of the latter.
+ */
+export function signInLabel(t: (key: TranslationKey, vars?: Record<string, string | number>) => string, g: Pick<GrantLike, "client_name" | "kind" | "cli_host" | "device">): string {
+    const who = t("apiPage.calls.cliWho", { host: grantHost(g) || t("cliSignIns.unnamed") });
+    return g.device ? `${who} · ${t("cliSignIns.withCode")}` : who;
 }
 
 /** 最後活動：用過就是最後使用時間，否則是登入時間。/ Last activity: the last use, else when it signed in. */

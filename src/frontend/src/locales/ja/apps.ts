@@ -36,6 +36,7 @@ export const apps: Record<keyof typeof source, string> = {
     "apps.redirectUris": "リダイレクト URI",
     "apps.website": "Web サイト",
     "apps.clientType": "クライアントの種類",
+    "apps.clientCode": "コードでサインイン（シークレットもリダイレクトもなし）",
     "apps.clientPublic": "パブリッククライアント（PKCE、シークレットなし）",
     "apps.clientConfidential": "コンフィデンシャルクライアント（シークレットあり）",
     "apps.clientId": "クライアント ID",

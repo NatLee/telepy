@@ -36,6 +36,7 @@ export const apps: Record<keyof typeof source, string> = {
     "apps.redirectUris": "Redirect URI",
     "apps.website": "網站",
     "apps.clientType": "客戶端類型",
+    "apps.clientCode": "用代碼登入（沒有密鑰，也不導回）",
     "apps.clientPublic": "公開客戶端（PKCE，沒有密鑰）",
     "apps.clientConfidential": "機密客戶端（有密鑰）",
     "apps.clientId": "Client ID",
