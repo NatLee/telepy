@@ -100,6 +100,7 @@ const META: &[FieldMeta] = &[
     FieldMeta { name: "signin_oauth_style", kind: Kind::Str(16), label: "App connection sign-in page look", description: "MCP 應用程式要求連接、使用者還沒登入時看到的 OAuth 登入頁:standard = 連接流程與要求的權限;discreet = 同樣的低調畫面,只寫要連接的應用程式與會回到哪裡(權限仍會在登入後的同意頁列出);tapi = Tapi 版畫面,卡片上照樣列出應用程式、回到哪裡與權限。變更後立即生效。" },
     FieldMeta { name: "signin_cli_style", kind: Kind::Str(16), label: "CLI sign-in page look", description: "在終端機打 telepy login、瀏覽器還沒登入時看到的那一頁:standard = 跟應用程式連接頁一樣的流程與權限;discreet = 同樣的低調畫面,只寫 telepy CLI 與它從哪台電腦登入(權限仍會在登入後的同意頁列出);tapi = Tapi 版畫面,卡片上照樣列出 CLI 與權限。變更後立即生效。" },
     FieldMeta { name: "signin_consent_style", kind: Kind::Str(16), label: "Approval page look", description: "登入後允許 MCP 應用程式或 telepy login 的授權頁(/oauth/authorize):standard = 連接流程面板與步驟;discreet = 只寫 Telepy 的低調外框;tapi = 戴墨鏡的 Tapi 在格子紙的審核櫃台，允許時蓋章(CLI 完成頁 = 終端機場景)。三種都列出應用程式、導回哪裡、權限與通道。telepy login 登入完成後顯示的那一頁也跟著它。變更後立即生效。" },
+    FieldMeta { name: "signin_device_code", kind: Kind::Bool, label: "Sign in to the CLI with a code", description: "讓 telepy login 在沒有瀏覽器的電腦(例如透過 SSH)顯示一組代碼，在任何裝置打開 /oauth/device 輸入代碼核可。預設關閉：別人傳來的代碼可以被拿來騙你核可他的終端機。用代碼登入的 CLI 不能管理帳號(telepy admin users)。變更後立即生效。" },
     FieldMeta { name: "client_ip_hops", kind: Kind::Str(8), label: "Trusted proxy hops", description: "How Telepy finds a visitor's address in X-Forwarded-For. auto = every internal address at the right end is a proxy (Traefik, a Nginx Proxy Manager in front) and the first public one is the visitor; a number from 0 to 10 = skip exactly that many entries from the right, Traefik included (1 = Traefik only, 2 = plus a TLS proxy or load balancer with a public address). Too high a number lets visitors choose their own address. Applies at once. TRUSTED_PROXY_HOPS in .env takes over." },
     FieldMeta { name: "client_ip_header", kind: Kind::Opt(64), label: "Client address header", description: "Take the visitor's address from this header instead (for example CF-Connecting-IP or X-Real-IP). Only set it when the proxy in front always overwrites the header, otherwise visitors can choose their own address. Blank = not used. Applies at once. CLIENT_IP_HEADER in .env takes over." },
     FieldMeta { name: "client_ip_cloudflare", kind: Kind::Choice(&crate::server_settings::Cloudflare::VALUES), label: "Cloudflare", description: "How Cloudflare's CF-Connecting-IP header is used. auto = only when the request reached Telepy from a Cloudflare address (nobody can fake that without going through Cloudflare); always = whenever the header is there (only when Cloudflare is always in front); off = ignored. Applies at once." },
@@ -172,6 +173,7 @@ fn values_json(s: &SiteSettings) -> Value {
     m.insert("signin_oauth_style".into(), json!(s.signin_oauth_style));
     m.insert("signin_cli_style".into(), json!(s.signin_cli_style));
     m.insert("signin_consent_style".into(), json!(s.signin_consent_style));
+    m.insert("signin_device_code".into(), json!(s.signin_device_code));
     m.insert("signin_page_message".into(), json!(s.signin_page_message));
     m.insert("client_ip_hops".into(), json!(s.client_ip_hops));
     m.insert("client_ip_header".into(), json!(s.client_ip_header));

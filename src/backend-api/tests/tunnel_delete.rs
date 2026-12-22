@@ -22,6 +22,7 @@ async fn client(lab: &Lab, id: &str, name: &str) {
             token_endpoint_auth_method: "none",
             client_uri: None,
             logo_uri: None,
+            device: false,
         },
     )
     .await

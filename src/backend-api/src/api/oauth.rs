@@ -43,6 +43,9 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(authorize_info, authorize_decide))
         .routes(routes!(authorize_preview))
         .routes(routes!(token))
+        .routes(routes!(device_authorization))
+        .routes(routes!(device_lookup))
+        .routes(routes!(device_decide))
         .routes(routes!(revoke))
         .routes(routes!(list_grants))
         .routes(routes!(list_grants_for_user))
@@ -61,8 +64,35 @@ fn issuer(state: &AppState, headers: &HeaderMap) -> String {
 
 #[utoipa::path(get, path = "/.well-known/oauth-authorization-server", tag = "OAuth", responses((status = 200, description = "RFC 8414 authorization server metadata", body = super::schemas::OAuthServerMetadata)))]
 async fn authorization_server_metadata(State(state): State<AppState>, headers: HeaderMap) -> Json<Value> {
-    Json(oauth::authorization_server_metadata(&issuer(&state, &headers)))
+    Json(oauth::authorization_server_metadata(&issuer(&state, &headers), device_enabled(&state).await))
 }
+
+/// 站台設定「用代碼登入 CLI」開著嗎。讀不到設定是暫時的：呼叫的地方回可以重試的錯誤，不能說成「關了」（CLI 聽到
+/// 關了就不再輪詢）。/ Whether code sign-in is on. An unreadable setting is temporary: callers answer with a retryable
+/// error, never "turned off" (the CLI stops polling on that).
+async fn device_setting(state: &AppState) -> sqlx::Result<bool> {
+    db::settings::get_solo(&state.db).await.map(|s| s.signin_device_code)
+}
+
+/// metadata 用：讀不到就不公告。/ For the metadata: unreadable = not advertised.
+async fn device_enabled(state: &AppState) -> bool {
+    device_setting(state).await.unwrap_or(false)
+}
+
+/// 端點用：關著 = `unauthorized_client`，讀不到 = 503 `temporarily_unavailable`。/ For the endpoints: off =
+/// `unauthorized_client`, unreadable = 503 `temporarily_unavailable`.
+async fn device_refusal(state: &AppState) -> Option<(StatusCode, &'static str, &'static str)> {
+    match device_setting(state).await {
+        Ok(true) => None,
+        Ok(false) => Some((StatusCode::BAD_REQUEST, "unauthorized_client", DEVICE_OFF)),
+        Err(e) => {
+            tracing::warn!(error = %e, "could not read the code sign-in setting");
+            Some((StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable", "The server could not check its settings; try again shortly"))
+        }
+    }
+}
+
+const DEVICE_OFF: &str = "Signing in with a code is turned off on this server (an admin can turn it on in Site settings → Sign-in)";
 
 #[utoipa::path(get, path = "/.well-known/oauth-protected-resource", tag = "OAuth", responses((status = 200, description = "RFC 9728 metadata of the MCP endpoint", body = super::schemas::ProtectedResourceMetadata)))]
 async fn protected_resource_metadata(State(state): State<AppState>, headers: HeaderMap) -> Json<Value> {
@@ -109,7 +139,20 @@ async fn register(State(state): State<AppState>, meta: crate::client_ip::ClientM
         return Err(oauth_error(StatusCode::TOO_MANY_REQUESTS, "invalid_client_metadata", "too many client registrations from this address; try again in an hour"));
     }
     let redirect_uris = req.redirect_uris.unwrap_or_default();
-    if redirect_uris.is_empty() {
+    // 只做 device flow 的 client（`telepy login` 用代碼登入）：沒有 redirect URI、公開、名稱是 CLI 的（下面的名稱檢查）。
+    // A device-only client (`telepy login` with a code): no redirect URIs, public, the CLI's name (the name check below).
+    let grant_types = req.grant_types.unwrap_or_else(|| vec!["authorization_code".into(), "refresh_token".into()]);
+    let device = grant_types.iter().any(|g| g == oauth::device::GRANT_TYPE);
+    if grant_types.is_empty() || grant_types.iter().any(|g| !matches!(g.as_str(), "authorization_code" | "refresh_token" | oauth::device::GRANT_TYPE)) {
+        return Err(oauth_error(StatusCode::BAD_REQUEST, "invalid_client_metadata", "grant_types may only contain authorization_code, refresh_token and urn:ietf:params:oauth:grant-type:device_code"));
+    }
+    if device && grant_types.iter().any(|g| g == "authorization_code") {
+        return Err(oauth_error(StatusCode::BAD_REQUEST, "invalid_client_metadata", "a client signs in either with a redirect (authorization_code) or with a code (device_code), not both"));
+    }
+    if device && !redirect_uris.is_empty() {
+        return Err(oauth_error(StatusCode::BAD_REQUEST, "invalid_redirect_uri", "a device client has no redirect URIs"));
+    }
+    if !device && redirect_uris.is_empty() {
         return Err(oauth_error(StatusCode::BAD_REQUEST, "invalid_redirect_uri", "redirect_uris is required"));
     }
     if redirect_uris.len() > oauth::MAX_REDIRECT_URIS {
@@ -126,11 +169,10 @@ async fn register(State(state): State<AppState>, meta: crate::client_ip::ClientM
     if !matches!(method.as_str(), "none" | "client_secret_post" | "client_secret_basic") {
         return Err(oauth_error(StatusCode::BAD_REQUEST, "invalid_client_metadata", format!("unsupported token_endpoint_auth_method: {method}")));
     }
-    let grant_types = req.grant_types.unwrap_or_else(|| vec!["authorization_code".into(), "refresh_token".into()]);
-    if grant_types.is_empty() || grant_types.iter().any(|g| !matches!(g.as_str(), "authorization_code" | "refresh_token")) {
-        return Err(oauth_error(StatusCode::BAD_REQUEST, "invalid_client_metadata", "grant_types may only contain authorization_code and refresh_token"));
+    if device && method != "none" {
+        return Err(oauth_error(StatusCode::BAD_REQUEST, "invalid_client_metadata", "a device client is public (token_endpoint_auth_method none)"));
     }
-    let response_types = req.response_types.unwrap_or_else(|| vec!["code".into()]);
+    let response_types = req.response_types.unwrap_or_else(|| if device { Vec::new() } else { vec!["code".into()] });
     if response_types.iter().any(|r| r != "code") {
         return Err(oauth_error(StatusCode::BAD_REQUEST, "invalid_client_metadata", "response_types may only contain code"));
     }
@@ -143,7 +185,7 @@ async fn register(State(state): State<AppState>, meta: crate::client_ip::ClientM
     let name: String = name.chars().take(oauth::MAX_CLIENT_NAME_LEN).collect();
     // 同意頁會把 CLI 的名稱換成第一方的說法：這個名稱只給回呼到本機的 client。
     // The consent page uses first-party wording for the CLI's name: it is only for clients that return to this computer.
-    if let Some(problem) = oauth::client_name_problem(&name, &redirect_uris) {
+    if let Some(problem) = oauth::client_name_problem(&name, &redirect_uris, device) {
         return Err(oauth_error(StatusCode::BAD_REQUEST, "invalid_client_metadata", problem));
     }
     // 滿了：先刪最舊的、從沒換到 token 的 client 騰位置，而不是誰都不能再註冊——不然塞滿一次，所有人的 `telepy login`
@@ -173,6 +215,7 @@ async fn register(State(state): State<AppState>, meta: crate::client_ip::ClientM
             token_endpoint_auth_method: &method,
             client_uri: client_uri.as_deref(),
             logo_uri: logo_uri.as_deref(),
+            device,
         },
     )
     .await?;
@@ -323,7 +366,9 @@ async fn earlier_grants(state: &AppState, user_id: i64, client: &Client) -> sqlx
     Ok(db::oauth::active_grants_for_user(&state.db, user_id)
         .await?
         .into_iter()
-        .filter(|g| oauth::same_app(&g.client_id, &g.client_name, &client.client_id, &client_label(client)))
+        // 用代碼登入的不算：它的電腦名稱誰都能填，不能因為名稱相同就被換掉。/ Code sign-ins never count: anyone can
+        // type their computer name, so a matching name must not replace them.
+        .filter(|g| !g.device && oauth::same_app(&g.client_id, &g.client_name, &client.client_id, &client_label(client)))
         .collect())
 }
 
@@ -365,8 +410,7 @@ async fn authorize_preview(State(state): State<AppState>, headers: HeaderMap, Qu
 async fn authorize_info(State(state): State<AppState>, AuthUser(user): AuthUser, headers: HeaderMap, Query(p): Query<AuthorizeParams>) -> ApiResult<Json<Value>> {
     let iss = issuer(&state, &headers);
     let v = validate_authorize(&state, &iss, &p).await?;
-    let tunnels = db::tunnels::visible_to(&state.db, user.id).await?;
-    let (mine, _) = db::sharing::permission_context(&state.db, user.id).await?;
+    let tunnels = consent_tunnels(&state, user.id).await?;
     let factors = super::mfa::factors(&state, user.id).await?;
     let tz = state.config.tz_offset_minutes;
     let existing: Vec<Value> = earlier_grants(&state, user.id, &v.client)
@@ -379,10 +423,7 @@ async fn authorize_info(State(state): State<AppState>, AuthUser(user): AuthUser,
         "redirect_uri": v.redirect_uri,
         "redirect_host": redirect_host(&v.redirect_uri),
         "scopes": scope_json(&v.scopes),
-        "tunnels": tunnels.iter().map(|t| {
-            let eff = permissions::effective(user.id, t.user_id, mine.get(&t.id).map(String::as_str));
-            json!({ "id": t.id, "name": t.host_friendly_name, "permission": eff.map(|e| e.label()) })
-        }).collect::<Vec<_>>(),
+        "tunnels": tunnels,
         "user": { "id": user.id, "username": user.username },
         "reauth": { "required": factors.any(), "methods": factors.methods() },
         "existing": existing,
@@ -390,6 +431,52 @@ async fn authorize_info(State(state): State<AppState>, AuthUser(user): AuthUser,
         // The CLI: its computer, how many CLI sign-ins exist and the limit (the consent page explains the overflow).
         "cli": cli_consent_json(&state, user.id, &v.client).await?,
     })))
+}
+
+/// 同意頁與代碼登入頁的通道清單：這個人看得到的，與他在每條上的權限。/ The tunnels both approval pages list, with the person's permission.
+async fn consent_tunnels(state: &AppState, user_id: i64) -> sqlx::Result<Vec<Value>> {
+    let tunnels = db::tunnels::visible_to(&state.db, user_id).await?;
+    let (mine, _) = db::sharing::permission_context(&state.db, user_id).await?;
+    Ok(tunnels
+        .iter()
+        .map(|t| {
+            let eff = permissions::effective(user_id, t.user_id, mine.get(&t.id).map(String::as_str));
+            json!({ "id": t.id, "name": t.host_friendly_name, "permission": eff.map(|e| e.label()) })
+        })
+        .collect())
+}
+
+/// 人勾了哪些 scope（同意頁與代碼登入頁共用）：要的 ∩ 勾的；要明說的（`tunnels:join`）還要在 `opt_in` 裡點名。沒送勾選清單 =
+/// 要的全部，要明說的除外。一個都沒有 = 錯誤。純函式。
+/// The scopes the person kept (both approval pages): requested ∩ ticked; an opt-in one (`tunnels:join`) must also be
+/// named in `opt_in`. No list sent = everything requested but the opt-in ones. None left = an error. Pure.
+fn chosen_scopes(requested: &[String], kept: Option<&[String]>, opt_in: Option<&[String]>) -> Result<Vec<String>, ApiError> {
+    let confirmed = |s: &String| !oauth::is_opt_in_scope(s) || opt_in.is_some_and(|o| o.contains(s));
+    let scopes: Vec<String> = match kept {
+        Some(kept) => requested.iter().filter(|s| kept.contains(s) && confirmed(s)).cloned().collect(),
+        // 沒送勾選清單：要明說的一律不給（點名也要配上勾選）。/ No selection sent: no opt-in scope, named or not.
+        None => requested.iter().filter(|s| !oauth::is_opt_in_scope(s)).cloned().collect(),
+    };
+    if scopes.is_empty() {
+        return Err(oauth_error(StatusCode::BAD_REQUEST, "invalid_scope", "Select at least one permission"));
+    }
+    Ok(scopes)
+}
+
+/// 限定的通道（兩個核可頁共用）：null = 全部；陣列要非空、每條都看得到，排序去重。
+/// The tunnel restriction (both approval pages): null = every tunnel; an array must be non-empty and all visible.
+async fn chosen_tunnels(state: &AppState, user_id: i64, ids: Option<Vec<i64>>) -> Result<Option<Vec<i64>>, ApiError> {
+    let Some(mut ids) = ids else { return Ok(None) };
+    if ids.is_empty() {
+        return Err(oauth_error(StatusCode::BAD_REQUEST, "invalid_request", "Select at least one tunnel"));
+    }
+    let visible: Vec<i64> = db::tunnels::visible_to(&state.db, user_id).await?.iter().map(|t| t.id).collect();
+    if let Some(bad) = ids.iter().find(|id| !visible.contains(id)) {
+        return Err(oauth_error(StatusCode::BAD_REQUEST, "invalid_request", format!("Unknown tunnel: {bad}")));
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(Some(ids))
 }
 
 async fn cli_consent_json(state: &AppState, user_id: i64, client: &Client) -> sqlx::Result<Value> {
@@ -429,33 +516,10 @@ async fn authorize_decide(State(state): State<AppState>, AuthUser(user): AuthUse
         tracing::info!(user = %user.username, client = %v.client.client_name, "OAuth authorization denied");
         return Ok(Json(json!({ "redirect_to": denied_redirect(&v, &iss) })));
     }
-    let confirmed = |s: &String| !oauth::is_opt_in_scope(s) || body.opt_in.as_ref().is_some_and(|o| o.contains(s));
-    let scopes: Vec<String> = match &body.scopes {
-        Some(kept) => v.scopes.iter().filter(|s| kept.contains(s) && confirmed(s)).cloned().collect(),
-        // 沒送勾選清單：要明說的一律不給（點名也要配上勾選）。/ No selection sent: no opt-in scope, named or not.
-        None => v.scopes.iter().filter(|s| !oauth::is_opt_in_scope(s)).cloned().collect(),
-    };
-    if scopes.is_empty() {
-        return Err(oauth_error(StatusCode::BAD_REQUEST, "invalid_scope", "Select at least one permission"));
-    }
+    let scopes = chosen_scopes(&v.scopes, body.scopes.as_deref(), body.opt_in.as_deref())?;
     // 核可 = 讓 AI 拿到 SSH 權限：有 passkey / TOTP 的帳號要再驗證一次。/ Approving grants SSH access: step up.
     super::mfa::require_reauth(&state, &headers, &user, body.reauth.as_ref()).await?;
-    let tunnel_ids = match body.tunnel_ids {
-        None => None,
-        Some(ids) => {
-            if ids.is_empty() {
-                return Err(oauth_error(StatusCode::BAD_REQUEST, "invalid_request", "Select at least one tunnel"));
-            }
-            let visible: Vec<i64> = db::tunnels::visible_to(&state.db, user.id).await?.iter().map(|t| t.id).collect();
-            if let Some(bad) = ids.iter().find(|id| !visible.contains(id)) {
-                return Err(oauth_error(StatusCode::BAD_REQUEST, "invalid_request", format!("Unknown tunnel: {bad}")));
-            }
-            let mut ids = ids;
-            ids.sort_unstable();
-            ids.dedup();
-            Some(ids)
-        }
-    };
+    let tunnel_ids = chosen_tunnels(&state, user.id, body.tunnel_ids).await?;
     // 舊的在兌換成功後才撤銷：客戶端沒完成這次連接的話，原本的連線照常可用。
     // Revoked only after a successful redemption, so an abandoned reconnect leaves the old one working.
     let replaces = if body.replace { earlier_grants(&state, user.id, &v.client).await?.iter().map(|g| g.id).collect() } else { Vec::new() };
@@ -575,7 +639,7 @@ async fn user_is_active(state: &AppState, user_id: i64) -> bool {
     matches!(db::users::by_id(&state.db, user_id).await, Ok(Some(u)) if u.is_active)
 }
 
-#[utoipa::path(post, path = "/api/oauth/token", tag = "OAuth", request_body(content = super::schemas::TokenRequest, content_type = "application/x-www-form-urlencoded"), responses((status = 200, body = super::schemas::TokenResponse), (status = 400, description = "invalid_request / invalid_grant / unsupported_grant_type / invalid_scope", body = super::schemas::OAuthErrorBody), (status = 401, description = "invalid_client", body = super::schemas::OAuthErrorBody)))]
+#[utoipa::path(post, path = "/api/oauth/token", tag = "OAuth", request_body(content = super::schemas::TokenRequest, content_type = "application/x-www-form-urlencoded"), responses((status = 200, body = super::schemas::TokenResponse), (status = 400, description = "invalid_request / invalid_grant / unsupported_grant_type / invalid_scope; the device grant also: authorization_pending (keep polling), slow_down (keep polling, 5 s longer from now on), access_denied, expired_token, unauthorized_client (stop)", body = super::schemas::OAuthErrorBody), (status = 503, description = "temporarily_unavailable (device grant): retry after the interval", body = super::schemas::OAuthErrorBody), (status = 401, description = "invalid_client", body = super::schemas::OAuthErrorBody)))]
 async fn token(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     let params = parse_params(&headers, &body);
     let client = match authenticate_client(&state, &headers, &params).await {
@@ -604,39 +668,31 @@ async fn token(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -
             if get("resource").is_some_and(|r| !oauth::resource_is_ours(r)) {
                 return token_error(StatusCode::BAD_REQUEST, "invalid_target", "resource must be this server's MCP endpoint");
             }
-            if !user_is_active(&state, c.user_id).await {
-                return invalid_grant("The user account is not active");
+            issue_grant(&state, &client, NewApproval { user_id: c.user_id, scope: &c.scope, tunnel_ids: c.tunnel_ids.as_deref(), resource: &c.resource, replaces: &c.replaces }).await
+        }
+        // 用代碼登入（RFC 8628 §3.4）：CLI 輪詢，核可的在這裡一次拿走。/ Code sign-in: the CLI polls; an approval is taken here once.
+        Some(oauth::device::GRANT_TYPE) => {
+            if !client.device {
+                return token_error(StatusCode::BAD_REQUEST, "unauthorized_client", "This client does not sign in with a code");
             }
-            let refresh = oauth::random_token("tpr_");
-            let hash = oauth::hash_token(&refresh);
-            let expires = refresh_expiry();
-            let grant = db::oauth::grant_create(
-                &state.db,
-                db::oauth::NewGrant {
-                    user_id: c.user_id,
-                    client_id: &c.client_id,
-                    scope: &c.scope,
-                    tunnel_ids: c.tunnel_ids.as_deref(),
-                    resource: &c.resource,
-                    refresh_token_hash: &hash,
-                    refresh_expires_at: &expires,
-                },
-            )
-            .await;
-            match grant {
-                Ok(g) => {
-                    tracing::info!(grant_id = g.id, user_id = g.user_id, client = %client.client_name, "OAuth grant created");
-                    if let Err(e) = replace_grants(&state, &g, &client, &c.replaces).await {
-                        tracing::warn!(grant_id = g.id, error = %e, "could not revoke the replaced OAuth grants");
-                    }
-                    if client.cli_host().is_some() {
-                        if let Err(e) = trim_cli_signins(&state, &g).await {
-                            tracing::warn!(grant_id = g.id, error = %e, "could not sign out the oldest CLI sign-ins");
-                        }
-                    }
-                    token_response(&state, &g, &g.scope, &refresh)
+            if let Some((status, error, text)) = device_refusal(&state).await {
+                return token_error(status, error, text);
+            }
+            let Some(device_code) = get("device_code") else {
+                return token_error(StatusCode::BAD_REQUEST, "invalid_request", "device_code is required");
+            };
+            use oauth::device::Poll;
+            match state.tokens.device.poll(state.tokens.device.now(), device_code, &client.client_id) {
+                Poll::Pending => token_error(StatusCode::BAD_REQUEST, "authorization_pending", "The sign-in has not been approved yet"),
+                Poll::SlowDown => token_error(StatusCode::BAD_REQUEST, "slow_down", "Asking too often; wait longer between requests"),
+                Poll::Denied => token_error(StatusCode::BAD_REQUEST, "access_denied", "The sign-in was denied"),
+                Poll::Expired => token_error(StatusCode::BAD_REQUEST, "expired_token", "The code expired or was already used; start again"),
+                Poll::WrongClient => token_error(StatusCode::BAD_REQUEST, "invalid_grant", "The device code was issued to another client"),
+                Poll::Approved { approval, resource } => {
+                    tracing::info!(user_id = approval.user_id, client = %client.client_name, "OAuth device sign-in redeemed");
+                    // 代碼登入不取代任何舊的登入（電腦名稱沒人驗證過）。/ A code sign-in replaces nothing (its computer name is unverified).
+                    issue_grant(&state, &client, NewApproval { user_id: approval.user_id, scope: &approval.scope, tunnel_ids: approval.tunnel_ids.as_deref(), resource: &resource, replaces: &[] }).await
                 }
-                Err(e) => ApiError::from(e).into_response(),
             }
         }
         Some("refresh_token") => {
@@ -688,8 +744,204 @@ async fn token(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -
                 Err(e) => ApiError::from(e).into_response(),
             }
         }
-        Some(_) => token_error(StatusCode::BAD_REQUEST, "unsupported_grant_type", "grant_type must be authorization_code or refresh_token"),
+        Some(_) => token_error(StatusCode::BAD_REQUEST, "unsupported_grant_type", "grant_type must be authorization_code, refresh_token or urn:ietf:params:oauth:grant-type:device_code"),
         None => token_error(StatusCode::BAD_REQUEST, "invalid_request", "grant_type is required"),
+    }
+}
+
+// ---------------------------------------------------------------- sign in to the CLI with a code (RFC 8628)
+
+/// 一個位址在哪裡：`{ip, place}`（place = 網路與國家，查得到才有）。/ Where an address is: `{ip, place}`.
+fn origin_json(state: &AppState, ip: Option<&str>) -> Value {
+    let place = ip.and_then(|i| i.parse().ok()).and_then(|a| state.geoip.lookup(a));
+    json!({ "ip": ip, "place": crate::geoip::place(place.as_ref()) })
+}
+
+/// CLI 開始用代碼登入（RFC 8628 §3.1-3.2）：回 `device_code`（輪詢用）與給人打的 `user_code`。只給只做 device flow 的
+/// client（也就是 CLI），站台設定要開著。沒有 `verification_uri_complete`：代碼一定要人自己打（帶著代碼的連結太好拿來騙人）。
+/// The CLI starts a code sign-in: `device_code` to poll with and `user_code` for the person. Only device-only clients
+/// (the CLI), and only while the site setting is on. No `verification_uri_complete`: the person types the code (a link
+/// carrying it is too easy to phish with).
+#[utoipa::path(post, path = "/api/oauth/device_authorization", tag = "OAuth", request_body(content = super::schemas::DeviceAuthorizationRequest, content_type = "application/x-www-form-urlencoded", description = "Form-encoded per RFC 8628; a JSON object with the same fields is accepted too"), responses((status = 200, body = super::schemas::DeviceAuthorizationResponse), (status = 400, description = "unauthorized_client (turned off / not a device client) / invalid_scope / invalid_target", body = super::schemas::OAuthErrorBody), (status = 401, description = "invalid_client", body = super::schemas::OAuthErrorBody), (status = 429, description = "slow_down: too many from this address", body = super::schemas::OAuthErrorBody), (status = 503, description = "temporarily_unavailable: settings could not be read; retry", body = super::schemas::OAuthErrorBody)))]
+async fn device_authorization(State(state): State<AppState>, headers: HeaderMap, meta: crate::client_ip::ClientMeta, body: Bytes) -> Response {
+    let params = parse_params(&headers, &body);
+    let client_id = params.get("client_id").map(String::as_str).unwrap_or("");
+    let client = match db::oauth::client_by_id(&state.db, client_id).await {
+        Ok(Some(c)) if !client_id.is_empty() => c,
+        Ok(_) => return token_error(StatusCode::UNAUTHORIZED, "invalid_client", "Unknown client_id"),
+        Err(e) => return ApiError::from(e).into_response(),
+    };
+    if !client.device || !client.is_public() {
+        return token_error(StatusCode::BAD_REQUEST, "unauthorized_client", "This client does not sign in with a code");
+    }
+    if let Some((status, error, text)) = device_refusal(&state).await {
+        return token_error(status, error, text);
+    }
+    let scopes = match oauth::parse_scope(params.get("scope").map(String::as_str)) {
+        Ok(s) => s,
+        Err(bad) => return token_error(StatusCode::BAD_REQUEST, "invalid_scope", &format!("unsupported scope: {bad}")),
+    };
+    let iss = issuer(&state, &headers);
+    let resource = match params.get("resource").map(String::as_str).filter(|r| !r.is_empty()) {
+        Some(r) if oauth::resource_is_ours(r) => r.to_string(),
+        Some(_) => return token_error(StatusCode::BAD_REQUEST, "invalid_target", "resource must be this server's MCP endpoint"),
+        None => oauth::resource_url(&iss),
+    };
+    let place = meta.ip.as_deref().and_then(|i| i.parse().ok()).and_then(|a| state.geoip.lookup(a));
+    let from = oauth::device::Origin { ip: meta.ip.clone(), place: crate::geoip::place(place.as_ref()) };
+    let new = oauth::device::NewRequest { client_id: client.client_id.clone(), scopes, resource, from, source: crate::signin_limit::source_key(meta.ip.as_deref()) };
+    match state.tokens.device.start(state.tokens.device.now(), chrono::Utc::now(), new) {
+        Ok((device_code, user_code)) => {
+            tracing::info!(client = %client.client_name, ip = ?meta.ip, "OAuth device sign-in started");
+            let mut resp = Json(json!({
+                "device_code": device_code,
+                "user_code": user_code,
+                "verification_uri": format!("{iss}{}", oauth::device::PAGE),
+                "expires_in": oauth::device::LIFETIME.as_secs(),
+                "interval": oauth::device::INTERVAL.as_secs(),
+            }))
+            .into_response();
+            no_store(&mut resp);
+            resp
+        }
+        Err(oauth::device::StartRefused::TooMany) => token_error(StatusCode::TOO_MANY_REQUESTS, "slow_down", "Too many sign-ins started from this address; wait a few minutes"),
+        Err(oauth::device::StartRefused::Full) => token_error(StatusCode::TOO_MANY_REQUESTS, "slow_down", "Too many sign-ins in progress; try again in a few minutes"),
+    }
+}
+
+/// 網頁那一端的失敗 → 回應。/ A web-side failure → the response.
+fn device_miss(m: oauth::device::Miss) -> ApiError {
+    match m {
+        oauth::device::Miss::Invalid => oauth_error(StatusCode::NOT_FOUND, "invalid_code", "That code is not valid. Check it against your terminal, or run telepy login again."),
+        oauth::device::Miss::TooMany => oauth_error(StatusCode::TOO_MANY_REQUESTS, "too_many_attempts", "Too many wrong codes. Wait a few minutes and try again."),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct DeviceLookupBody {
+    user_code: String,
+}
+
+/// 核可頁：這個帳號打了代碼 → 要顯示的（跟同意頁一樣的 app、權限、通道，加上請求從哪裡來、你在哪裡）。
+/// The approval page: this account typed a code → what to show (the consent page's app, scopes and tunnels, plus where
+/// the request came from and where you are).
+#[utoipa::path(post, path = "/api/oauth/device/lookup", tag = "OAuth", security(("bearer" = [])), request_body = super::schemas::DeviceLookupRequest, responses((status = 200, body = super::schemas::DeviceLookup), (status = 400, description = "unauthorized_client: code sign-in is turned off", body = super::schemas::OAuthErrorBody), (status = 403, description = "mfa_enrollment_required (`{code, missing}`): the account must set up a required second factor first", body = super::schemas::MfaError), (status = 404, description = "invalid_code: unknown, expired or already decided", body = super::schemas::OAuthErrorBody), (status = 429, description = "too_many_attempts", body = super::schemas::OAuthErrorBody), (status = 503, description = "temporarily_unavailable: settings could not be read; retry", body = super::schemas::OAuthErrorBody)))]
+async fn device_lookup(State(state): State<AppState>, AuthUser(user): AuthUser, meta: crate::client_ip::ClientMeta, AppJson(body): AppJson<DeviceLookupBody>) -> ApiResult<Json<Value>> {
+    if let Some((status, error, text)) = device_refusal(&state).await {
+        return Err(oauth_error(status, error, text));
+    }
+    let source = crate::signin_limit::source_key(meta.ip.as_deref());
+    let view = state.tokens.device.lookup(state.tokens.device.now(), user.id, &source, &body.user_code).map_err(device_miss)?;
+    let client = db::oauth::client_by_id(&state.db, &view.client_id).await?.ok_or_else(|| device_miss(oauth::device::Miss::Invalid))?;
+    let factors = super::mfa::factors(&state, user.id).await?;
+    let tz = state.config.tz_offset_minutes;
+    // 同一個位址嗎：兩邊都知道才比，不知道 = null（不說同、也不說不同）。/ The same address? Only when both are known;
+    // otherwise null (neither the same nor different).
+    let same = match (view.from.ip.as_deref(), meta.ip.as_deref()) {
+        (Some(a), Some(b)) => Some(a == b),
+        _ => None,
+    };
+    Ok(Json(json!({
+        "request_id": view.request_id,
+        "user_code": view.user_code,
+        "client": client_json(&client),
+        "cli": cli_consent_json(&state, user.id, &client).await?,
+        "scopes": scope_json(&view.scopes),
+        "tunnels": consent_tunnels(&state, user.id).await?,
+        "user": { "id": user.id, "username": user.username },
+        "reauth": { "required": factors.any(), "methods": factors.methods() },
+        "device": {
+            "requested_at": db_to_iso(&db_time(view.requested_at), tz),
+            "expires_at": db_to_iso(&db_time(view.expires_at), tz),
+            "from": { "ip": view.from.ip, "place": view.from.place },
+            "you": origin_json(&state, meta.ip.as_deref()),
+            "same_address": same,
+        },
+    })))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct DeviceDecisionBody {
+    request_id: String,
+    user_code: String,
+    /// 必填：漏了不能當成拒絕（那會把別人的請求永遠拒掉）。/ Required: a missing one must not count as a denial.
+    approve: Option<bool>,
+    scopes: Option<Vec<String>>,
+    opt_in: Option<Vec<String>>,
+    tunnel_ids: Option<Vec<i64>>,
+    reauth: Option<Value>,
+}
+
+/// 核可頁的決定：跟同意頁一樣的 scope / 通道規則與第二因素；`request_id` 要是這個帳號最後一次查到的那個。
+/// The approval page's decision: the consent page's scope / tunnel rules and step-up; `request_id` must be the one
+/// this account got from its last lookup.
+#[utoipa::path(post, path = "/api/oauth/device/decide", tag = "OAuth", security(("bearer" = [])), request_body = super::schemas::DeviceDecision, responses((status = 200, body = super::schemas::DeviceDecisionResult), (status = 400, description = "invalid_scope / invalid_request (`{error, error_description}`), unauthorized_client; or a second-factor problem such as mfa_invalid (`{error, code}`, see MfaError)", body = super::schemas::OAuthErrorBody), (status = 403, description = "reauth_required (`{error, code, methods}`): send the decision again with `reauth`; or mfa_enrollment_required", body = super::schemas::MfaError), (status = 404, description = "invalid_code: expired, decided, or another lookup replaced this request_id", body = super::schemas::OAuthErrorBody), (status = 429, description = "too_many_attempts, or mfa_locked (`{error, code}`)", body = super::schemas::OAuthErrorBody), (status = 503, description = "temporarily_unavailable: settings could not be read; retry", body = super::schemas::OAuthErrorBody)))]
+async fn device_decide(State(state): State<AppState>, AuthUser(user): AuthUser, headers: HeaderMap, meta: crate::client_ip::ClientMeta, AppJson(body): AppJson<DeviceDecisionBody>) -> ApiResult<Json<Value>> {
+    if let Some((status, error, text)) = device_refusal(&state).await {
+        return Err(oauth_error(status, error, text));
+    }
+    let Some(approve) = body.approve else {
+        return Err(oauth_error(StatusCode::BAD_REQUEST, "invalid_request", "approve is required"));
+    };
+    let source = crate::signin_limit::source_key(meta.ip.as_deref());
+    let store = &state.tokens.device;
+    let (client_id, requested) = store.check(store.now(), user.id, &source, &body.user_code, &body.request_id).map_err(device_miss)?;
+    if !approve {
+        store.decide(store.now(), user.id, &source, &body.user_code, &body.request_id, None).map_err(device_miss)?;
+        tracing::info!(user = %user.username, client_id = %client_id, "OAuth device sign-in denied");
+        return Ok(Json(json!({ "status": "denied" })));
+    }
+    let scopes = chosen_scopes(&requested, body.scopes.as_deref(), body.opt_in.as_deref())?;
+    // 核可 = 讓一個終端機拿到 SSH 權限：有第二因素的帳號再驗證一次。/ Approving gives a terminal SSH access: step up.
+    super::mfa::require_reauth(&state, &headers, &user, body.reauth.as_ref()).await?;
+    let tunnel_ids = chosen_tunnels(&state, user.id, body.tunnel_ids).await?;
+    let scope = oauth::scope_string(&scopes);
+    let approval = oauth::device::Approval { user_id: user.id, scope: scope.clone(), tunnel_ids };
+    store.decide(store.now(), user.id, &source, &body.user_code, &body.request_id, Some(approval)).map_err(device_miss)?;
+    tracing::info!(user = %user.username, client_id = %client_id, scope = %scope, "OAuth device sign-in approved");
+    Ok(Json(json!({ "status": "approved" })))
+}
+
+/// 一次核可的內容，換成 grant 時用（授權碼與代碼登入共用）。/ One approval, as turned into a grant (codes and code sign-ins alike).
+struct NewApproval<'a> {
+    user_id: i64,
+    scope: &'a str,
+    tunnel_ids: Option<&'a [i64]>,
+    resource: &'a str,
+    replaces: &'a [i64],
+}
+
+/// 核可 → grant + token 回應：帳號要還有效；建立後撤銷要取代的、CLI 超過上限的登出最久沒用的。
+/// An approval → a grant and the token response: the account must still be active; afterwards the replaced grants go,
+/// and for the CLI the least recently used sign-ins over the cap.
+async fn issue_grant(state: &AppState, client: &Client, a: NewApproval<'_>) -> Response {
+    if !user_is_active(state, a.user_id).await {
+        return token_error(StatusCode::BAD_REQUEST, "invalid_grant", "The user account is not active");
+    }
+    let refresh = oauth::random_token("tpr_");
+    let hash = oauth::hash_token(&refresh);
+    let expires = refresh_expiry();
+    let grant = db::oauth::grant_create(
+        &state.db,
+        db::oauth::NewGrant { user_id: a.user_id, client_id: &client.client_id, scope: a.scope, tunnel_ids: a.tunnel_ids, resource: a.resource, refresh_token_hash: &hash, refresh_expires_at: &expires },
+    )
+    .await;
+    match grant {
+        Ok(g) => {
+            tracing::info!(grant_id = g.id, user_id = g.user_id, client = %client.client_name, "OAuth grant created");
+            if let Err(e) = replace_grants(state, &g, client, a.replaces).await {
+                tracing::warn!(grant_id = g.id, error = %e, "could not revoke the replaced OAuth grants");
+            }
+            if client.cli_host().is_some() {
+                if let Err(e) = trim_cli_signins(state, &g).await {
+                    tracing::warn!(grant_id = g.id, error = %e, "could not sign out the oldest CLI sign-ins");
+                }
+            }
+            token_response(state, &g, &g.scope, &refresh)
+        }
+        Err(e) => ApiError::from(e).into_response(),
     }
 }
 
@@ -703,7 +955,11 @@ async fn replace_grants(state: &AppState, new: &db::oauth::Grant, client: &Clien
         if old.id == new.id || old.user_id != new.user_id || !old.is_active(&now) {
             continue;
         }
-        let old_name = db::oauth::client_by_id(&state.db, &old.client_id).await?.map(|c| client_label(&c)).unwrap_or_default();
+        let old_client = db::oauth::client_by_id(&state.db, &old.client_id).await?;
+        if old_client.as_ref().is_some_and(|c| c.device) {
+            continue;
+        }
+        let old_name = old_client.map(|c| client_label(&c)).unwrap_or_default();
         if oauth::same_app(&old.client_id, &old_name, &client.client_id, &client_label(client)) {
             revoke_grant_by_id(state, old.id).await?;
             tracing::info!(grant_id = old.id, replaced_by = new.id, "OAuth grant replaced");
@@ -887,6 +1143,7 @@ async fn grant_details(State(state): State<AppState>, AuthUser(user): AuthUser, 
         last_used_at: grant.last_used_at.clone(),
         client_name: client.client_name.clone(),
         client_uri: client.client_uri.clone(),
+        device: client.device,
     };
     let mut out = grant_json(&state, &row).await?;
     let owner = db::users::by_id(&state.db, grant.user_id).await?;

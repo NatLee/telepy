@@ -88,12 +88,14 @@ pub struct AiUserRef {
 }
 
 #[derive(ToSchema)]
-#[schema(description = "Two-factor error: {error, code}; code is mfa_expired, mfa_invalid, mfa_locked, reauth_required (with methods), passkey_failed or passkey_unavailable")]
+#[schema(description = "Two-factor error: {error, code}; code is mfa_expired, mfa_invalid, mfa_locked, reauth_required (with methods), passkey_failed, passkey_unavailable or mfa_enrollment_required (with missing)")]
 pub struct MfaError {
     pub error: String,
     #[schema(example = "reauth_required")]
     pub code: String,
     pub methods: Option<Vec<String>>,
+    /// mfa_enrollment_required: the second factors the account must set up first (`totp`, `passkey`)
+    pub missing: Option<Vec<String>>,
 }
 
 #[derive(ToSchema)]

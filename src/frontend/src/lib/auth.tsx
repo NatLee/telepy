@@ -30,7 +30,7 @@ import { ACCESS_TOKEN_EVENT, refreshSession, revokeSession, takeSignedOutReason 
 import { dropPushHere } from "@/hooks/usePush";
 import { useI18n } from "./i18n";
 import { useToast } from "@/components/ui/Toast";
-import { isAuthorizePath, loginPathFor } from "./oauthFlow";
+import { loginPathFor, returnAfterSignIn } from "./oauthFlow";
 import { accessTokenExpiring, refreshDelayMs, RETRY_DELAY_MS, staysWhenSignedOut } from "./session";
 import { resetTerminalSchemes } from "@/hooks/useTerminalSchemes";
 import { resetNotifyPrefs } from "@/hooks/useNotifyPrefs";
@@ -65,12 +65,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
 
     useEffect(() => {
-        // 在 MCP 應用程式的同意頁上登入過期：登出後回到同一個授權請求，不要把使用者丟到一般登入頁。
-        // Session expired on the consent page: come back to the same authorization request after signing in.
+        // 在 MCP 應用程式的同意頁上登入過期：登出後回到同一個授權請求，不要把使用者丟到一般登入頁；代碼核可頁回到 /oauth/device。
+        // Session expired on the consent page: come back to the same authorization request after signing in (the code page: /oauth/device).
         const handleUnauthorized = () => {
             announceSignedOutRef.current();
             const here = window.location.pathname + window.location.search;
-            endSignIn(isAuthorizePath(here) ? here : undefined, false);
+            endSignIn(returnAfterSignIn(here), false);
         };
         // 403 mfa_enrollment_required（lib/api.ts）→ 重抓 profile，mfa_missing 會帶出設定畫面。
         // 403 mfa_enrollment_required → refetch the profile; its mfa_missing brings up the enrollment gate.
@@ -290,7 +290,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     handleUnauthorizedRef.current = () => {
         announceSignedOutRef.current();
         const here = window.location.pathname + window.location.search;
-        endSignIn(isAuthorizePath(here) ? here : undefined, false);
+        endSignIn(returnAfterSignIn(here), false);
     };
 
     return (

@@ -3,7 +3,7 @@ import type { cliSignIns as source } from "../en/cliSignIns.ts";
 export const cliSignIns: Record<keyof typeof source, string> = {
     "cliSignIns.list.colComputer": "コンピューター",
     "cliSignIns.title": "CLI のサインイン",
-    "cliSignIns.description": "ブラウザーで承認した telepy login（自分のコンピューター上の CLI）の一覧です。API トークンはスクリプトや CI 向け。呼べるエンドポイントは同じで、リクエストはどちらも「アクティビティ」に残ります。",
+    "cliSignIns.description": "ブラウザーで承認した telepy login（自分のコンピューター上のもの、またはどこかのコンピューターからコードでサインインしたもの）の一覧です。API トークンはスクリプトや CI 向け。呼べるエンドポイントは同じで、リクエストはどちらも「アクティビティ」に残ります。",
     "cliSignIns.adminTitle": "CLI のサインイン",
     "cliSignIns.adminDescription": "この人がブラウザーで telepy CLI にサインインした（telepy login）コンピューター。サインアウトすると即座に使えなくなります。",
     "cliSignIns.whyTitle": "MCP アプリの接続と同じに見えたのはなぜ？",
@@ -13,7 +13,7 @@ export const cliSignIns: Record<keyof typeof source, string> = {
     "cliSignIns.empty": "ブラウザーでサインインした CLI はまだありません。コンピューターで {cmd} を実行すると追加されます。",
     "cliSignIns.openGuide": "CLI ガイドを開く",
     "cliSignIns.adminEmpty": "この人はブラウザーで CLI にサインインしていません。",
-    "cliSignIns.limit": "{count} / {limit} 件を保持。同じコンピューターで再びサインインすると前のサインインを置き換え、{limit} 件を超えると最も長く使われていないものがサインアウトされます。",
+    "cliSignIns.limit": "{count} / {limit} 件を保持。同じコンピューターでブラウザーから再びサインインすると前のサインインを置き換え（コードでのサインインは何も置き換えません。コンピューター名を確かめられないため）、{limit} 件を超えると最も長く使われていないものがサインアウトされます。",
     "cliSignIns.nextOut": "次の新規サインインで解除",
     "cliSignIns.unnamed": "名前のないコンピューター",
     "cliSignIns.signedInAt": "{date} にサインイン",

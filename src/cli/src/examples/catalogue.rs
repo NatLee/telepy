@@ -774,6 +774,16 @@ pub const EXAMPLES: &[Example] = &[
         quiet: "",
     },
     Example {
+        id: "loginDevice",
+        topic: "setup",
+        title: "Sign in over SSH, with a code",
+        note: "Open the address on any device, type the code and approve; the terminal finishes by itself. Over SSH telepy login does this without --device once an admin turns it on (Site settings → Sign-in); --no-device never does. Never type a code someone sent you.",
+        lines: &["telepy login <url> --device"],
+        needs: &[],
+        output: &["To approve the CLI, open this address on any device and enter the code:", "", "  https://telepy.example.com/oauth/device", "", "  Code: BCDF-GHJK", "", "Waiting for approval… (Ctrl+C to stop)", "\u{1b}[32m✓\u{1b}[0m Signed in to https://telepy.example.com as alice (credentials in the config", "  file)."],
+        quiet: "",
+    },
+    Example {
         id: "whoami",
         topic: "setup",
         title: "Who am I signed in as?",

@@ -54,8 +54,13 @@ fn refused(code: &str, msg: &str) -> ApiError {
 /// （[`db::oauth::Client::cli_host`]：名稱 + loopback 的 redirect URI）。
 /// Whether a delegated caller is a `telepy login` browser sign-in (pure): an OAuth grant, no tunnel token, and the CLI's
 /// client ([`db::oauth::Client::cli_host`]: the name and loopback redirect URIs).
+///
+/// 用代碼登入的（`device`，RFC 8628）不算：token 給的是輸入代碼那一端，誰在跑那個 CLI、電腦名稱是不是真的，伺服器都不知道；
+/// 別人傳來的代碼被核可，也不能因此拿到管理帳號的路。/ Code sign-ins (`device`, RFC 8628) don't count: the token goes to
+/// whoever polls, so the server knows neither who runs that CLI nor whether its computer name is real, and a phished
+/// code must not open account management.
 pub fn is_cli_sign_in(credential: Credential, machine: bool, client: Option<&db::oauth::Client>) -> bool {
-    matches!(credential, Credential::Grant(_)) && !machine && client.is_some_and(|c| c.cli_host().is_some())
+    matches!(credential, Credential::Grant(_)) && !machine && client.is_some_and(|c| c.cli_host().is_some() && !c.device)
 }
 
 /// 第一步，每個 handler 一開頭：這個登入可以打嗎。網頁登入 = [`Caller::Web`]；`telepy login` = [`Caller::Cli`]；
@@ -140,6 +145,7 @@ mod tests {
             client_uri: None,
             logo_uri: None,
             created_at: String::new(),
+            device: false,
         }
     }
 
@@ -156,6 +162,10 @@ mod tests {
         assert!(!is_cli_sign_in(Credential::Grant(1), false, Some(&client("Code Editor Agent", &["http://127.0.0.1/callback"]))));
         assert!(!is_cli_sign_in(Credential::Grant(1), false, Some(&client("telepy CLI (mac)", &["https://attacker.example/cb"]))));
         assert!(!is_cli_sign_in(Credential::Grant(1), false, Some(&client("telepy CLI (mac)", &["http://127.0.0.1/cb", "https://attacker.example/cb"]))));
+        // 用代碼登入的 CLI（device flow）：電腦名稱沒驗證過，不能管理帳號。/ A code sign-in: unverified computer, no account management.
+        let device = db::oauth::Client { device: true, ..client("telepy CLI (build-box)", &[]) };
+        assert!(device.cli_host().is_some(), "still the CLI for labels and the sign-in cap");
+        assert!(!is_cli_sign_in(Credential::Grant(1), false, Some(&device)));
     }
 
     #[test]

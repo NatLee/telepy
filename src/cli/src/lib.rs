@@ -213,7 +213,11 @@ fn run_command_inner(cli: Cli) -> Result<i32> {
     let token = cli.token.as_deref().or(from_file.as_deref());
     let open = || Api::open(server, token);
     match cli.command {
-        Cmd::Login(a) => login(a, token).map(|_| 0),
+        Cmd::Login(a) => {
+            // 這個 token 是哪來的，`--device` / `--no-device` 跟它一起給時要說出來。/ Where the token came from, named when `--device` / `--no-device` comes with it.
+            let from = token_source(cli.token.as_deref(), cli.token_file.is_some(), |k| std::env::var(k).ok());
+            login(a, token, from).map(|_| 0)
+        }
         Cmd::Logout => logout().map(|_| 0),
         Cmd::Doctor => doctor(server, token),
         Cmd::Update(a) => update_cmd(a),

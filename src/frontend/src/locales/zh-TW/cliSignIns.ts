@@ -3,7 +3,7 @@ import type { cliSignIns as source } from "../en/cliSignIns.ts";
 export const cliSignIns: Record<keyof typeof source, string> = {
     "cliSignIns.list.colComputer": "電腦",
     "cliSignIns.title": "CLI 登入",
-    "cliSignIns.description": "每一次你在瀏覽器核可的 telepy login，也就是你自己電腦上的 CLI。API token 給腳本與 CI 用；兩者能呼叫的端點一樣，請求都在「活動」。",
+    "cliSignIns.description": "每一次你在瀏覽器核可的 telepy login：你自己電腦上的，或是在任何電腦上用代碼登入的。API token 給腳本與 CI 用；兩者能呼叫的端點一樣，請求都在「活動」。",
     "cliSignIns.adminTitle": "CLI 登入",
     "cliSignIns.adminDescription": "這個人用瀏覽器登入 telepy CLI（telepy login）的電腦。登出後立刻失效。",
     "cliSignIns.whyTitle": "為什麼看起來跟連接 MCP app 一樣？",
@@ -13,7 +13,7 @@ export const cliSignIns: Record<keyof typeof source, string> = {
     "cliSignIns.empty": "還沒有用瀏覽器登入的 CLI。在你的電腦上執行 {cmd} 就會出現在這裡。",
     "cliSignIns.openGuide": "打開 CLI 說明",
     "cliSignIns.adminEmpty": "這個人沒有用瀏覽器登入過 CLI。",
-    "cliSignIns.limit": "保留 {count} / {limit} 個。同一台電腦再登入會取代它先前的登入；超過 {limit} 個時，最久沒用的那個會被登出。",
+    "cliSignIns.limit": "保留 {count} / {limit} 個。同一台電腦再用瀏覽器登入會取代它先前的登入（用代碼的登入不會取代任何登入：電腦名稱無法查證）；超過 {limit} 個時，最久沒用的那個會被登出。",
     "cliSignIns.nextOut": "下次新登入時登出",
     "cliSignIns.unnamed": "沒有名稱的電腦",
     "cliSignIns.signedInAt": "{date} 登入",

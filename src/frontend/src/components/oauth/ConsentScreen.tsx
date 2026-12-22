@@ -21,7 +21,7 @@ import { AccountRow, ExistingConnection, ScopeChoices, TunnelChoice } from "@/co
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { cliHost } from "@/lib/cliClient";
-import type { ConsentInfo, ConsentTunnel } from "@/hooks/useOAuthConsent";
+import type { ConsentInfo, ConsentScope, ConsentTunnel } from "@/hooks/useOAuthConsent";
 import { useI18n } from "@/lib/i18n";
 import type { SignInStyle } from "@/lib/signinLook";
 import { cn } from "@/lib/utils";
@@ -33,6 +33,7 @@ export function ConsentFrame({
     pin,
     step,
     appName,
+    asideBody,
     children,
 }: {
     style: SignInStyle;
@@ -40,6 +41,8 @@ export function ConsentFrame({
     pin?: number | null;
     step: ConnectStep;
     appName?: string | null;
+    /** 一般樣子左側面板的說明（不給 = app / CLI 的預設說法）。/ The standard look's side-panel paragraph (default: the app / CLI wording). */
+    asideBody?: string;
     children: React.ReactNode;
 }) {
     if (style === "discreet") {
@@ -58,37 +61,122 @@ export function ConsentFrame({
         );
     }
     return (
-        <AuthShell wide aside={<ConnectAppAside step={step} appName={appName || null} />}>
+        <AuthShell wide aside={<ConnectAppAside step={step} appName={appName || null} body={asideBody} />}>
             <ConnectProgress step={step} appName={appName || null} />
             {children}
         </AuthShell>
     );
 }
 
-export interface ConsentFormState {
-    info: ConsentInfo;
+/** 權限與通道的選擇（`useConsentChoices` 的 state）。/ The scope and tunnel choices (`useConsentChoices`' state). */
+export interface ChoicesState {
     selectedScopes: string[];
     tunnelMode: "all" | "some";
     tunnelIds: number[];
     tunnelQuery: string;
     allTunnels: ConsentTunnel[];
     shownTunnels: ConsentTunnel[];
+}
+
+export interface ChoicesActions {
+    toggleScope: (name: string) => void;
+    setTunnelMode: (m: "all" | "some") => void;
+    toggleTunnel: (id: number) => void;
+    setTunnelQuery: (q: string) => void;
+    setShownTunnels: (on: boolean) => void;
+}
+
+export interface ConsentFormState extends ChoicesState {
+    info: ConsentInfo;
     replace: boolean;
     submitting: boolean;
     canApprove: boolean;
     stepUpError: string | null;
 }
 
-export interface ConsentFormActions {
+export interface ConsentFormActions extends ChoicesActions {
     switchAccount: () => void;
     setReplace: (v: boolean) => void;
-    toggleScope: (name: string) => void;
-    setTunnelMode: (m: "all" | "some") => void;
-    toggleTunnel: (id: number) => void;
-    setTunnelQuery: (q: string) => void;
-    setShownTunnels: (on: boolean) => void;
     approve: () => void;
     deny: () => void;
+}
+
+/**
+ * 權限 + 通道兩個區塊（同意頁與代碼核可頁共用）；`cli` = 講 CLI 而不是 app。
+ * The permissions and tunnels sections (the consent page and the code page alike); `cli` = speak of the CLI, not an app.
+ */
+export function ConsentChoices({ scopes, state, actions, cli }: { scopes: ConsentScope[]; state: ChoicesState; actions: ChoicesActions; cli: boolean }) {
+    const { t } = useI18n();
+    return (
+        <div className="space-y-8">
+            <ScopeChoices scopes={scopes} selected={state.selectedScopes} onToggle={actions.toggleScope} hint={cli ? t("oauth.cli.permissionsHint") : undefined} />
+            <TunnelChoice
+                hint={cli ? t("oauth.cli.tunnelsHint") : undefined}
+                emptyText={cli ? t("oauth.cli.noTunnels") : undefined}
+                all={state.allTunnels}
+                shown={state.shownTunnels}
+                mode={state.tunnelMode}
+                selected={state.tunnelIds}
+                query={state.tunnelQuery}
+                onMode={actions.setTunnelMode}
+                onToggle={actions.toggleTunnel}
+                onQuery={actions.setTunnelQuery}
+                onShown={actions.setShownTunnels}
+            />
+        </div>
+    );
+}
+
+/**
+ * 黏在視窗底部的決定列：摘要（幾個權限、哪些通道）+ 拒絕 / 允許；清單再長，按鈕與摘要都看得到。`surface` = 外框的底色，
+ * 蓋住捲過去的內容。`data-tapi-decision` 給 Tapi 版的審核櫃台看。
+ * The decision bar stuck to the bottom of the viewport: a summary (how many scopes, which tunnels) and Deny / Allow,
+ * visible however long the lists get. `surface` = the frame's background, covering what scrolls under it.
+ * `data-tapi-decision` is for the Tapi look's counter.
+ */
+export function DecisionBar({
+    state,
+    total,
+    surface,
+    submitting,
+    canApprove,
+    stepUpError,
+    approveLabel,
+    onDeny,
+    onApprove,
+}: {
+    state: Pick<ChoicesState, "selectedScopes" | "tunnelMode" | "tunnelIds">;
+    total: number;
+    surface: "background" | "card";
+    submitting: boolean;
+    canApprove: boolean;
+    stepUpError: string | null;
+    approveLabel?: string;
+    onDeny: () => void;
+    onApprove: () => void;
+}) {
+    const { t } = useI18n();
+    const tunnelSummary = state.tunnelMode === "all" ? t("oauth.summaryAllTunnels") : t("oauth.summarySomeTunnels", { count: state.tunnelIds.length });
+    return (
+        <div className={cn("sticky bottom-0 z-10 mt-6 border-t border-border pt-3 pb-4", surface === "card" ? "bg-card" : "bg-background")}>
+            {stepUpError && <p className="mb-2 text-sm text-destructive">{stepUpError}</p>}
+            <p className="mb-2 text-xs text-muted-foreground">{t("oauth.summary", { scopes: state.selectedScopes.length, total, tunnels: tunnelSummary })}</p>
+            <div className="flex gap-3">
+                <Button variant="outline" className="h-11 flex-1" disabled={submitting} onClick={onDeny} data-tapi-decision="deny">
+                    {t("oauth.deny")}
+                </Button>
+                <Button className="h-11 flex-[2] font-semibold" disabled={!canApprove} onClick={onApprove} data-tapi-decision="approve">
+                    {submitting ? (
+                        <span className="size-5 animate-spin rounded-full border-2 border-primary-foreground border-t-transparent" aria-hidden />
+                    ) : (
+                        <>
+                            <Check size={16} aria-hidden /> {approveLabel ?? t("oauth.approve")}
+                        </>
+                    )}
+                </Button>
+            </div>
+        </div>
+    );
 }
 
 /**
@@ -98,7 +186,7 @@ export interface ConsentFormActions {
  */
 export function ConsentForm({ state, actions, surface = "background" }: { state: ConsentFormState; actions: ConsentFormActions; surface?: "background" | "card" }) {
     const { t } = useI18n();
-    const { info, selectedScopes, tunnelMode, tunnelIds, tunnelQuery, allTunnels, shownTunnels, replace, submitting, canApprove, stepUpError } = state;
+    const { info, replace, submitting, canApprove, stepUpError } = state;
     const appName = info.client.client_name;
     // `telepy` CLI（`telepy login`）在要求：同一套 OAuth，但不是 AI app——標題、說明、取代與上限都講 CLI。
     // The CLI asking: the same OAuth, but not an AI app, so the title, notes, replace and limit speak of the CLI.
@@ -109,7 +197,6 @@ export function ConsentForm({ state, actions, surface = "background" }: { state:
     const existingCount = info.existing?.length ?? 0;
     const cliAfter = info.cli ? info.cli.signed_in + 1 - (replace ? existingCount : 0) : 0;
     const cliOver = !!info.cli && cliAfter > info.cli.limit;
-    const tunnelSummary = tunnelMode === "all" ? t("oauth.summaryAllTunnels") : t("oauth.summarySomeTunnels", { count: tunnelIds.length });
     return (
         <div>
             {/* 誰在要求、會導回哪裡（防冒名）。/ Who is asking and where it returns (anti-impersonation). */}
@@ -140,21 +227,8 @@ export function ConsentForm({ state, actions, surface = "background" }: { state:
                 </div>
             )}
 
-            <div className="mt-8 space-y-8">
-                <ScopeChoices scopes={info.scopes} selected={selectedScopes} onToggle={actions.toggleScope} hint={isCli ? t("oauth.cli.permissionsHint") : undefined} />
-                <TunnelChoice
-                    hint={isCli ? t("oauth.cli.tunnelsHint") : undefined}
-                    emptyText={isCli ? t("oauth.cli.noTunnels") : undefined}
-                    all={allTunnels}
-                    shown={shownTunnels}
-                    mode={tunnelMode}
-                    selected={tunnelIds}
-                    query={tunnelQuery}
-                    onMode={actions.setTunnelMode}
-                    onToggle={actions.toggleTunnel}
-                    onQuery={actions.setTunnelQuery}
-                    onShown={actions.setShownTunnels}
-                />
+            <div className="mt-8">
+                <ConsentChoices scopes={info.scopes} state={state} actions={actions} cli={isCli} />
             </div>
 
             <div className="mt-8 space-y-2 text-xs leading-relaxed text-muted-foreground">
@@ -173,24 +247,7 @@ export function ConsentForm({ state, actions, surface = "background" }: { state:
             </div>
 
             {/* 決定列黏在視窗底部：清單再長，按鈕與摘要都看得到。/ The decision bar sticks to the bottom of the viewport. */}
-            <div className={cn("sticky bottom-0 z-10 mt-6 border-t border-border pt-3 pb-4", surface === "card" ? "bg-card" : "bg-background")}>
-                {stepUpError && <p className="mb-2 text-sm text-destructive">{stepUpError}</p>}
-                <p className="mb-2 text-xs text-muted-foreground">{t("oauth.summary", { scopes: selectedScopes.length, total: info.scopes.length, tunnels: tunnelSummary })}</p>
-                <div className="flex gap-3">
-                    <Button variant="outline" className="h-11 flex-1" disabled={submitting} onClick={actions.deny} data-tapi-decision="deny">
-                        {t("oauth.deny")}
-                    </Button>
-                    <Button className="h-11 flex-[2] font-semibold" disabled={!canApprove} onClick={actions.approve} data-tapi-decision="approve">
-                        {submitting ? (
-                            <span className="size-5 animate-spin rounded-full border-2 border-primary-foreground border-t-transparent" aria-hidden />
-                        ) : (
-                            <>
-                                <Check size={16} aria-hidden /> {t("oauth.approve")}
-                            </>
-                        )}
-                    </Button>
-                </div>
-            </div>
+            <DecisionBar state={state} total={info.scopes.length} surface={surface} submitting={submitting} canApprove={canApprove} stepUpError={stepUpError} onDeny={actions.deny} onApprove={actions.approve} />
         </div>
     );
 }

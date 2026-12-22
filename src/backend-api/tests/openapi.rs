@@ -77,6 +77,9 @@ async fn spec_is_served_and_covers_the_rest_api() {
         ("/api/oauth/authorize", vec!["get", "post"]),
         ("/api/oauth/authorize/preview", vec!["get"]),
         ("/api/oauth/token", vec!["post"]),
+        ("/api/oauth/device_authorization", vec!["post"]),
+        ("/api/oauth/device/lookup", vec!["post"]),
+        ("/api/oauth/device/decide", vec!["post"]),
         ("/api/oauth/grants/{id}", vec!["get", "delete"]),
         ("/api/ai/sessions", vec!["get"]),
         ("/api/ai/sessions/{id}", vec!["delete"]),
@@ -116,7 +119,7 @@ async fn spec_is_served_and_covers_the_rest_api() {
     // 每個操作都有 tag；公開端點沒有 security，其餘要求 bearer。
     // Every operation is tagged; public ones carry no security, the rest require bearer.
     let public = ["/api/auth/setup-status", "/api/auth/sign-in-page", "/api/auth/token", "/api/auth/token/refresh", "/api/auth/logout", "/api/auth/token/verify", "/api/auth/register", "/api/auth/google/token", "/tunnels/server/script/one-time/{token}",
-        "/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp", "/api/oauth/register", "/api/oauth/token", "/api/oauth/revoke", "/api/oauth/authorize/preview",
+        "/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp", "/api/oauth/register", "/api/oauth/token", "/api/oauth/revoke", "/api/oauth/authorize/preview", "/api/oauth/device_authorization",
         "/api/auth/mfa/verify", "/api/auth/mfa/passkey/options", "/api/auth/passkey/options", "/api/auth/passkey/login",
         // OIDC 單一登入：整頁導向與用綁定 cookie 兌換的票券。/ OIDC sign-in: navigations and the cookie-bound ticket.
         "/api/auth/oidc/{slug}/start", "/api/auth/oidc/{slug}/callback", "/api/auth/oidc/redeem",

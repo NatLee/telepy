@@ -60,6 +60,28 @@ fn exec_slots_learn_the_cap_from_a_refusal_and_wait_for_a_free_one() {
 }
 
 #[test]
+fn a_device_flag_with_a_token_is_refused_naming_the_token() {
+    let env = |set: &'static [(&'static str, &'static str)]| move |k: &str| set.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string());
+    // (--token 的值, 有 --token-file, 環境變數, 來源) / (--token value, --token-file given, variables, source)
+    type Case = (Option<&'static str>, bool, &'static [(&'static str, &'static str)], Option<&'static str>);
+    let cases: &[Case] = &[
+        (None, false, &[], None),
+        (Some("tpt_a"), false, &[], Some("--token")),
+        (Some("tpt_a"), false, &[("TELEPY_TOKEN", "tpt_a")], Some("TELEPY_TOKEN")),
+        (Some("tpt_b"), false, &[("TELEPY_TOKEN", "tpt_a")], Some("--token")),
+        (None, true, &[], Some("--token-file")),
+        (None, true, &[("TELEPY_TOKEN_FILE", "/t")], Some("TELEPY_TOKEN_FILE")),
+    ];
+    for (token, file, vars, want) in cases {
+        assert_eq!(token_source(*token, *file, env(vars)), *want, "{token:?} {file} {vars:?}");
+    }
+    assert_eq!(device_flag_refusal(false, true, Some("TELEPY_TOKEN")), None, "no device flag: the token sign-in as before");
+    assert_eq!(device_flag_refusal(true, false, None), None, "no token: the flag applies");
+    assert!(device_flag_refusal(true, false, Some("TELEPY_TOKEN")).is_some_and(|m| m.contains("(TELEPY_TOKEN)") && m.contains("Drop TELEPY_TOKEN")));
+    assert!(device_flag_refusal(true, true, Some("TELEPY_TOKEN")).is_some_and(|m| m.contains("Drop --with-token")), "--with-token is the one on this command line");
+}
+
+#[test]
 fn tokens_from_files_and_the_exit_codes_of_refusals() {
     assert_eq!(token_from_text("tpt_abc\n"), Ok("tpt_abc".to_string()));
     assert_eq!(token_from_text("  tpt_abc  \r\n"), Ok("tpt_abc".to_string()));

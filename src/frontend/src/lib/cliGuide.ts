@@ -283,7 +283,7 @@ export interface CliCommand {
 
 /** 順序 = `telepy --help`。/ Same order as `telepy --help`. */
 export const CLI_COMMANDS: readonly CliCommand[] = [
-    { usage: "login <url> [--with-token <token>] [--scope …] [--no-browser]", key: "login", needs: [] },
+    { usage: "login <url> [--with-token <token>] [--scope …] [--no-browser] [--device | --no-device]", key: "login", needs: [] },
     { usage: "logout", key: "logout", needs: [] },
     { usage: "whoami", key: "whoami", needs: [] },
     { usage: "password [--keep-sign-ins]", key: "password", needs: [] },

@@ -288,7 +288,7 @@ fn field_label(field: &str) -> &str {
     }
 }
 
-pub const CLI_SIGN_IN: &str = "telepy admin users needs the browser sign-in of telepy login on your own computer, not an API token or another app: a token copied out of a script must not be able to manage accounts. Run telepy login <url> here, or use the web app.";
+pub const CLI_SIGN_IN: &str = "telepy admin users needs the browser sign-in of telepy login on your own computer, not a sign-in with a code, an API token or another app: a token copied out of a script, or a code someone was tricked into approving, must not be able to manage accounts. Run telepy login <url> --no-device on your own computer, or use the web app.";
 pub const SECOND_FACTOR: &str = "Changes to accounts from the CLI ask for a code from your authenticator app every time, and your account has no second factor. Turn one on first: telepy mfa totp add (or use the web app).";
 
 /// 伺服器拒絕時說什麼（一行；`name` = 指令裡的帳號）。不認得 = None（照伺服器的原話）。純函式。

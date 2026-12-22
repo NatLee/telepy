@@ -13,7 +13,7 @@ Every command also takes `--server <url>` and `--token tpt_…` (or `TELEPY_URL`
 
 | Command | What it does | Scope |
 | --- | --- | --- |
-| `telepy login <url>` | Sign in through the browser; `--token` / `--with-token` signs in with a token, `--scope` and `--no-browser` as in [Sign in](cli.md#sign-in) | — |
+| `telepy login <url>` | Sign in through the browser, or with a code over SSH ([Sign in with a code](cli.md#sign-in-with-a-code): `--device` / `--no-device`); `--token` / `--with-token` signs in with a token, `--scope` and `--no-browser` as in [Sign in](cli.md#sign-in) | — |
 | `telepy logout` | Forget the sign-in; a browser sign-in is also revoked on the server | — |
 | `telepy whoami` | Who you are, with which token or app, scopes, tunnels and expiry | — |
 | `telepy password` | Change your Telepy password; every browser signed in to your account is signed out unless `--keep-sign-ins` | — |

@@ -71,6 +71,12 @@ fn command_of(bin: &str, home: &Path, args: &[&str], envs: &[(&str, &str)]) -> t
         .env_remove("TELEPY_URL")
         .env_remove("TELEPY_TOKEN")
         .env_remove("SSH_AUTH_SOCK")
+        // 跑測試的人自己是 SSH 連進來的也一樣：`telepy login` 不因此改用代碼（`BROWSER` 也拿掉，結果才不看是哪個終端機）。
+        // The same when whoever runs the tests is in over SSH: `telepy login` doesn't switch to a code for it (`BROWSER`
+        // goes too, so the result doesn't depend on the terminal).
+        .env_remove("SSH_CONNECTION")
+        .env_remove("SSH_TTY")
+        .env_remove("BROWSER")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped());
     c
@@ -188,6 +194,7 @@ const SAMPLED: &[(&str, u8, &[&str])] = &[
     ("scp", 2, &["scp"]),
     ("login", 2, &["login"]),
     ("loginOptions", 2, &["loginOptions"]),
+    ("loginDevice", 2, &["loginDevice"]),
     ("adminUsers", 2, &["adminUsers"]),
     ("adminUsersPending", 2, &["adminUsersPending"]),
 ];
@@ -1213,6 +1220,43 @@ async fn sample_outputs_of_the_rest() {
             run(&mut out, "adminUsers", fresh.path(), &["admin", "users", "ls"], &[]).await;
             run(&mut out, "adminUsersPending", fresh.path(), &["admin", "users", "ls", "--pending"], &[]).await;
         }
+    }
+
+    // 用代碼登入：打開站台設定，telepy 印出代碼後等著；這裡做另一台裝置上那一頁做的事（alice）：查代碼、核可。
+    // Signing in with a code: the site setting on, telepy prints a code and waits; the test does what the page on
+    // another device does (as alice): look the code up, approve.
+    sqlx::query("UPDATE site_settings_sitesettings SET signin_device_code = 1 WHERE id = 1").execute(&lab.app.state.db.write).await.unwrap();
+    {
+        let fresh = short_dir();
+        let args = ["login", base.as_str(), "--device"];
+        let mut child = spawn(fresh.path(), &args, &[("COMPUTERNAME", "laptop")]);
+        let mut stdout = child.stdout.take().unwrap();
+        let mut seen = String::new();
+        let mut buf = [0u8; 4096];
+        while !seen.contains("Waiting for approval") {
+            let n = tokio::time::timeout(Duration::from_secs(20), stdout.read(&mut buf)).await.expect("the code").unwrap();
+            assert!(n > 0, "telepy login --device ended early: {seen}");
+            seen.push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+        let code = seen.lines().find_map(|l| l.trim().strip_prefix("Code: ")).expect("a code line").trim().to_string();
+        let r = lab.app.post("/api/oauth/device/lookup", Some(alice.token.as_str()), json!({"user_code": code})).await;
+        out.insert("zloginDeviceLookup".to_string(), json!({"status": r.status.as_u16(), "text": r.text.chars().take(300).collect::<String>()}));
+        // 預設勾著的那些（opt-in 的不勾，跟頁面一樣）。/ The ones ticked by default (opt-in ones unticked, as on the page).
+        let scopes: Vec<Value> = r.json["scopes"].as_array().map(|a| a.iter().filter(|s| s["opt_in"] != json!(true)).map(|s| s["name"].clone()).collect()).unwrap_or_default();
+        let d = lab
+            .app
+            .post("/api/oauth/device/decide", Some(alice.token.as_str()), json!({"request_id": r.json["request_id"], "user_code": code, "approve": true, "scopes": scopes, "opt_in": [], "tunnel_ids": null}))
+            .await;
+        out.insert("zloginDeviceDecide".to_string(), json!({"status": d.status.as_u16(), "text": d.text.chars().take(300).collect::<String>()}));
+        let mut rest = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(30), stdout.read_to_end(&mut rest)).await;
+        seen.push_str(&String::from_utf8_lossy(&rest));
+        let status = tokio::time::timeout(Duration::from_secs(10), child.wait()).await.ok().and_then(|s| s.ok()).and_then(|s| s.code());
+        if status.is_none() {
+            let _ = child.kill().await;
+        }
+        // 代碼每次不同：換成範例上那一組。/ The code differs every run: the example's one instead.
+        out.insert("loginDevice".to_string(), json!({"args": args, "code": status, "output": seen.replace(&code, "BCDF-GHJK")}));
     }
 
     if let Some(target) = target {

@@ -2,7 +2,7 @@
 export const cliSignIns = {
     "cliSignIns.list.colComputer": "Computer",
     "cliSignIns.title": "CLI sign-ins",
-    "cliSignIns.description": "Each telepy login you approved in the browser — the CLI on your own computers. API tokens are for scripts and CI; both reach the same endpoints, and their requests appear under Activity.",
+    "cliSignIns.description": "Each telepy login you approved in the browser — on your own computers, or with a code on any computer you signed in from. API tokens are for scripts and CI; both reach the same endpoints, and their requests appear under Activity.",
     "cliSignIns.adminTitle": "CLI sign-ins",
     "cliSignIns.adminDescription": "Computers where this person signed the telepy CLI in with the browser (telepy login). Signing one out stops it at once.",
     "cliSignIns.whyTitle": "Why did it look like connecting an MCP app?",
@@ -12,7 +12,7 @@ export const cliSignIns = {
     "cliSignIns.empty": "No CLI is signed in with the browser yet. Run {cmd} on your computer to add one.",
     "cliSignIns.openGuide": "Open the CLI guide",
     "cliSignIns.adminEmpty": "This person has not signed the CLI in with the browser.",
-    "cliSignIns.limit": "{count} of {limit} kept. Signing in again on the same computer replaces its earlier sign-in; past {limit}, the least recently used one is signed out.",
+    "cliSignIns.limit": "{count} of {limit} kept. Signing in again in the browser on the same computer replaces its earlier sign-in (a sign-in with a code never replaces one: the computer's name can't be checked); past {limit}, the least recently used one is signed out.",
     "cliSignIns.nextOut": "Next to be signed out",
     "cliSignIns.unnamed": "Unnamed computer",
     "cliSignIns.signedInAt": "Signed in {date}",

@@ -44,6 +44,8 @@ pub struct TokenStores {
     /// 不重新 insert——moka 的 insert 會把一小時重算。/ OAuth client registrations per source address in the current
     /// hour; counted in place so the hour is not restarted by a re-insert.
     oauth_registrations: Cache<String, std::sync::Arc<std::sync::atomic::AtomicU32>>,
+    /// `telepy login` 用代碼登入的進行中請求（RFC 8628）。/ Code sign-ins in progress (RFC 8628).
+    pub device: crate::oauth::device::DeviceRequests,
 }
 
 impl TokenStores {
@@ -53,6 +55,7 @@ impl TokenStores {
             script: Cache::builder().time_to_live(Duration::from_secs(600)).max_capacity(10_000).build(),
             oauth_code: Cache::builder().time_to_live(Duration::from_secs(600)).max_capacity(10_000).build(),
             oauth_registrations: Cache::builder().time_to_live(Duration::from_secs(3600)).max_capacity(100_000).build(),
+            device: crate::oauth::device::DeviceRequests::new(),
         }
     }
 

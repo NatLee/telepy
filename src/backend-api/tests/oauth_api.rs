@@ -703,3 +703,192 @@ async fn the_join_scope_is_asked_for_by_name_and_only_makes_join_commands() {
     let r = app.post("/api/reverse/join", Some(&read_only), json!({"transport": "auto"})).await;
     assert_eq!((r.status, r.json["code"].as_str(), r.json["scope"].as_str()), (StatusCode::FORBIDDEN, Some("token_scope"), Some("tunnels:join")), "{}", r.text);
 }
+
+const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
+
+async fn set_code_sign_in(app: &TestApp, on: bool) {
+    db::settings::update_field(&app.state.db, "signin_device_code", db::settings::SettingValue::Bool(on)).await.unwrap();
+}
+
+/// `telepy login` 用代碼登入時註冊的 client。/ The client `telepy login` registers to sign in with a code.
+async fn register_device(app: &TestApp, host: &str) -> String {
+    let r = app
+        .post("/api/oauth/register", None, json!({"client_name": format!("telepy CLI ({host})"), "grant_types": [DEVICE_GRANT, "refresh_token"], "token_endpoint_auth_method": "none", "response_types": []}))
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    assert_eq!(r.json["redirect_uris"], json!([]));
+    r.json["client_id"].as_str().unwrap().to_string()
+}
+
+async fn start_device(app: &TestApp, client_id: &str, scope: &str) -> (String, String) {
+    let r = form(app, "/api/oauth/device_authorization", &[("client_id", client_id), ("scope", scope)], None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    (r.json["device_code"].as_str().unwrap().to_string(), r.json["user_code"].as_str().unwrap().to_string())
+}
+
+async fn poll_device(app: &TestApp, client_id: &str, device_code: &str) -> Resp {
+    // 每次都等滿間隔，`slow_down` 加長的也算進去（時鐘撥過去，不真的等）。/ Always wait out the interval, a
+    // `slow_down`'s longer one included (by moving the clock, not sleeping).
+    app.state.tokens.device.skip(std::time::Duration::from_secs(30));
+    form(app, "/api/oauth/token", &[("grant_type", DEVICE_GRANT), ("device_code", device_code), ("client_id", client_id)], None).await
+}
+
+#[tokio::test]
+async fn signing_in_with_a_code_is_off_by_default_and_only_for_the_cli() {
+    let app = common::spawn().await;
+    // 關著：metadata 不公告，開始也被拒。/ Off: not advertised, and starting is refused.
+    let meta = app.get("/.well-known/oauth-authorization-server", None).await.json;
+    assert!(meta.get("device_authorization_endpoint").is_none(), "{meta}");
+    let device = register_device(&app, "build-box").await;
+    let r = form(&app, "/api/oauth/device_authorization", &[("client_id", &device)], None).await;
+    assert_eq!((r.status, r.json["error"].as_str()), (StatusCode::BAD_REQUEST, Some("unauthorized_client")), "{}", r.text);
+
+    set_code_sign_in(&app, true).await;
+    let meta = app.get("/.well-known/oauth-authorization-server", None).await.json;
+    assert_eq!(meta["device_authorization_endpoint"].as_str().unwrap(), format!("{}/api/oauth/device_authorization", meta["issuer"].as_str().unwrap()));
+    assert!(meta["grant_types_supported"].as_array().unwrap().iter().any(|g| g == DEVICE_GRANT), "{meta}");
+
+    // 註冊：只有 CLI 的名稱、沒有 redirect URI、公開、不混授權碼。/ Registration: the CLI's name, no redirect, public, no mixing.
+    for (body, what) in [
+        (json!({"client_name": "Claude Code", "grant_types": [DEVICE_GRANT], "token_endpoint_auth_method": "none"}), "another app's name"),
+        (json!({"client_name": "telepy CLI (x)", "grant_types": [DEVICE_GRANT], "redirect_uris": ["http://127.0.0.1/callback"], "token_endpoint_auth_method": "none"}), "redirect URIs"),
+        (json!({"client_name": "telepy CLI (x)", "grant_types": [DEVICE_GRANT, "authorization_code"], "redirect_uris": ["http://127.0.0.1/callback"], "token_endpoint_auth_method": "none"}), "both flows"),
+        (json!({"client_name": "telepy CLI (x)", "grant_types": [DEVICE_GRANT]}), "a confidential client"),
+        (json!({"client_name": "telepy CLI (x)", "grant_types": ["password"], "token_endpoint_auth_method": "none"}), "an unknown grant"),
+    ] {
+        let r = app.post("/api/oauth/register", None, body).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{what}: {}", r.text);
+    }
+
+    // 一般的 client（CLI 的瀏覽器登入也一樣）不能用代碼；不認得的 client = 401。
+    // Ordinary clients (the CLI's browser sign-in included) can't use a code; an unknown client = 401.
+    let loopback = register_named(&app, "telepy CLI (mac)").await;
+    let r = form(&app, "/api/oauth/device_authorization", &[("client_id", &loopback)], None).await;
+    assert_eq!(r.json["error"], "unauthorized_client", "{}", r.text);
+    let r = form(&app, "/api/oauth/device_authorization", &[("client_id", "nope")], None).await;
+    assert_eq!((r.status, r.json["error"].as_str()), (StatusCode::UNAUTHORIZED, Some("invalid_client")), "{}", r.text);
+    let r = form(&app, "/api/oauth/device_authorization", &[("client_id", &device), ("scope", "root:all")], None).await;
+    assert_eq!(r.json["error"], "invalid_scope", "{}", r.text);
+
+    // 開始：給人打的代碼、輪詢的間隔；沒有帶代碼的連結。/ Starting: the code to type, the interval; no link carrying the code.
+    let r = form(&app, "/api/oauth/device_authorization", &[("client_id", &device), ("scope", "tunnels:read")], None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert!(r.json["verification_uri"].as_str().unwrap().ends_with("/oauth/device"), "{}", r.text);
+    assert!(r.json.get("verification_uri_complete").is_none(), "{}", r.text);
+    assert_eq!((r.json["expires_in"].as_u64(), r.json["interval"].as_u64()), (Some(600), Some(5)));
+    let user_code = r.json["user_code"].as_str().unwrap();
+    assert!(oauth::device::normalize_user_code(user_code).is_some() && user_code.len() == 9, "{user_code}");
+    assert!(r.json["device_code"].as_str().unwrap().starts_with("tpdc_"));
+
+    // 用授權碼流程的 client 來輪詢：不行。/ Polling as a redirect client: refused.
+    let r = poll_device(&app, &loopback, r.json["device_code"].as_str().unwrap()).await;
+    assert_eq!(r.json["error"], "unauthorized_client", "{}", r.text);
+}
+
+#[tokio::test]
+async fn a_code_sign_in_is_approved_on_the_web_and_redeemed_once() {
+    let app = common::spawn().await;
+    set_code_sign_in(&app, true).await;
+    let web = app.login("admin", "pw").await;
+    let device = register_device(&app, "build-box").await;
+    let (device_code, user_code) = start_device(&app, &device, "tunnels:read tunnels:join").await;
+
+    // 太早問：slow_down；等滿間隔：還沒核可。/ Too soon: slow_down; after the interval: pending.
+    let r = form(&app, "/api/oauth/token", &[("grant_type", DEVICE_GRANT), ("device_code", &device_code), ("client_id", &device)], None).await;
+    assert_eq!(r.json["error"], "slow_down", "{}", r.text);
+    assert_eq!(poll_device(&app, &device, &device_code).await.json["error"], "authorization_pending");
+
+    // 核可頁：打錯代碼 = 404；打對（大小寫、空白都行）= 要顯示的。/ The page: a wrong code = 404; the right one, typed loosely.
+    let wrong = if user_code == "BCDF-GHJK" { "BCDF-GHJL" } else { "BCDF-GHJK" };
+    let r = app.post("/api/oauth/device/lookup", Some(&web), json!({"user_code": wrong})).await;
+    assert_eq!((r.status, r.json["error"].as_str()), (StatusCode::NOT_FOUND, Some("invalid_code")), "{}", r.text);
+    let r = app.post("/api/oauth/device/lookup", Some(&web), json!({"user_code": user_code.to_lowercase().replace('-', " ")})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let info = r.json;
+    assert_eq!(info["user_code"], user_code);
+    assert_eq!(info["client"]["client_name"], "telepy CLI (build-box)");
+    assert_eq!(info["cli"]["host"], "build-box");
+    assert_eq!(info["scopes"].as_array().unwrap().iter().map(|s| (s["name"].as_str().unwrap(), s["opt_in"].as_bool().unwrap())).collect::<Vec<_>>(), vec![("tunnels:read", false), ("tunnels:join", true)]);
+    for k in ["requested_at", "expires_at", "from", "you", "same_address"] {
+        assert!(info["device"].get(k).is_some(), "{k}: {info}");
+    }
+    assert!(info.get("existing").is_none(), "a code sign-in never offers to replace: {info}");
+    let request_id = info["request_id"].as_str().unwrap().to_string();
+
+    // 漏了 approve：不當成拒絕。/ A missing approve is not a denial.
+    let r = app.post("/api/oauth/device/decide", Some(&web), json!({"request_id": request_id, "user_code": user_code})).await;
+    assert_eq!((r.status, r.json["error"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid_request")), "{}", r.text);
+    // 決定要帶回查到的 request_id。/ The decision must carry the request_id back.
+    let r = app.post("/api/oauth/device/decide", Some(&web), json!({"request_id": "forged", "user_code": user_code, "approve": true})).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.text);
+    // 勾了 tunnels:join 卻沒再點名：不給（跟同意頁同一條規則）。/ Ticked but not named again: not given (the consent rule).
+    let r = app.post("/api/oauth/device/decide", Some(&web), json!({"request_id": request_id, "user_code": user_code, "approve": true, "scopes": ["tunnels:read", "tunnels:join"], "tunnel_ids": null})).await;
+    assert_eq!((r.status, r.json["status"].as_str()), (StatusCode::OK, Some("approved")), "{}", r.text);
+    let r = app.post("/api/oauth/device/decide", Some(&web), json!({"request_id": request_id, "user_code": user_code, "approve": false})).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "decided once: {}", r.text);
+
+    // CLI 拿到 token，只有一次。/ The CLI gets its token, once.
+    let r = poll_device(&app, &device, &device_code).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(r.json["scope"], "tunnels:read");
+    let access = r.json["access_token"].as_str().unwrap().to_string();
+    let refresh = r.json["refresh_token"].as_str().unwrap().to_string();
+    assert!(mcp::resolve(&app.state, &access).await.is_ok());
+    assert_eq!(poll_device(&app, &device, &device_code).await.json["error"], "expired_token");
+    // 換發照常。/ Refreshing works as usual.
+    let r = form(&app, "/api/oauth/token", &[("grant_type", "refresh_token"), ("refresh_token", &refresh), ("client_id", &device)], None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+
+    // 它是 CLI 登入（標籤、上限）……/ It is a CLI sign-in for labels and the cap…
+    let grants = app.get("/api/oauth/grants", Some(&web)).await.json;
+    assert_eq!(kinds(&grants), (1, 0), "{grants}");
+    // ……但不能管理帳號；瀏覽器登入的 CLI 可以。/ …but may not manage accounts; a browser sign-in may.
+    let r = app.get("/api/user/users", Some(&access)).await;
+    assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("cli_sign_in_required")), "{}", r.text);
+    let (_, browser_cli) = cli_login(&app, &web, "mac", json!({})).await;
+    assert_eq!(app.get("/api/user/users", Some(&browser_cli)).await.status, StatusCode::OK);
+
+    // 瀏覽器在「同名」的電腦登入：不把代碼登入當成同一台、也不取代它（名稱誰都能填）。
+    // A browser sign-in from a computer with the same name: the code sign-in is not "the same computer", nor replaced.
+    let same_name = register_named(&app, "telepy CLI (build-box)").await;
+    let ch = challenge(VERIFIER);
+    let info = app.get(&format!("/api/oauth/authorize?{}", query(&authorize_params(&same_name, &ch, "tunnels:read"))), Some(&web)).await.json;
+    assert_eq!(info["existing"], json!([]), "{info}");
+    let code = approve(&app, &web, &same_name, "tunnels:read", json!({"replace": true})).await;
+    assert_eq!(exchange(&app, &same_name, &code).await.status, StatusCode::OK);
+    assert!(mcp::resolve(&app.state, &access).await.is_ok(), "the code sign-in is still there");
+}
+
+#[tokio::test]
+async fn a_denied_or_switched_off_code_sign_in_gives_nothing() {
+    let app = common::spawn().await;
+    set_code_sign_in(&app, true).await;
+    let web = app.login("admin", "pw").await;
+    let device = register_device(&app, "build-box").await;
+
+    // 拒絕：CLI 聽到一次，之後就是過期。/ Denied: the CLI hears it once, then it is expired.
+    let (device_code, user_code) = start_device(&app, &device, "tunnels:read").await;
+    let request_id = app.post("/api/oauth/device/lookup", Some(&web), json!({"user_code": user_code})).await.json["request_id"].as_str().unwrap().to_string();
+    let r = app.post("/api/oauth/device/decide", Some(&web), json!({"request_id": request_id, "user_code": user_code, "approve": false})).await;
+    assert_eq!(r.json["status"], "denied", "{}", r.text);
+    assert_eq!(poll_device(&app, &device, &device_code).await.json["error"], "access_denied");
+    assert_eq!(poll_device(&app, &device, &device_code).await.json["error"], "expired_token");
+
+    // 別人後來查了同一個代碼：先查的那份 request_id 就不能用。/ Someone else looked the code up later: the earlier handle is void.
+    app.create_user("bob", "pw-bob-123456").await;
+    let bob = app.login("bob", "pw-bob-123456").await;
+    let (device_code, user_code) = start_device(&app, &device, "tunnels:read").await;
+    let mine = app.post("/api/oauth/device/lookup", Some(&web), json!({"user_code": user_code})).await.json["request_id"].as_str().unwrap().to_string();
+    assert_eq!(app.post("/api/oauth/device/lookup", Some(&bob), json!({"user_code": user_code})).await.status, StatusCode::OK);
+    let r = app.post("/api/oauth/device/decide", Some(&web), json!({"request_id": mine, "user_code": user_code, "approve": true})).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.text);
+
+    // 進行到一半關掉站台設定：輪詢與網頁都停。/ Turned off half way: polling and the page both stop.
+    let mine = app.post("/api/oauth/device/lookup", Some(&web), json!({"user_code": user_code})).await.json["request_id"].as_str().unwrap().to_string();
+    let r = app.post("/api/oauth/device/decide", Some(&web), json!({"request_id": mine, "user_code": user_code, "approve": true})).await;
+    assert_eq!(r.json["status"], "approved", "{}", r.text);
+    set_code_sign_in(&app, false).await;
+    assert_eq!(poll_device(&app, &device, &device_code).await.json["error"], "unauthorized_client");
+    let r = app.post("/api/oauth/device/lookup", Some(&web), json!({"user_code": user_code})).await;
+    assert_eq!(r.json["error"], "unauthorized_client", "{}", r.text);
+}
