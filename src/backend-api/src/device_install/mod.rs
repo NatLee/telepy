@@ -106,7 +106,7 @@ pub async fn survey_and_record(state: &AppState, tunnel: &Tunnel) -> Result<Vec<
 /// 背景盤點（device_info 每天那一趟用）：沒盤點過或太舊才跑，同時在改名的不跑。
 /// Background survey for the daily probe: only when never done or stale, and not during a rename.
 pub async fn survey_if_due(state: &AppState, tunnel: &Tunnel) {
-    if operation::running(tunnel, &[Kind::Service]) {
+    if operation::changing(tunnel).is_some() {
         return;
     }
     if db::device_install::survey_due(&state.db, tunnel.id, SURVEY_EVERY_DAYS).await.unwrap_or(false) {
@@ -235,7 +235,7 @@ pub async fn view(state: &AppState, tunnel: &Tunnel) -> sqlx::Result<Value> {
             "description": names.description(),
         },
         "online": online(state, tunnel),
-        "busy": operation::running(tunnel, &[Kind::Service]),
+        "busy": operation::changing(tunnel) == Some(Kind::Service),
         "surveyed_at": row.as_ref().and_then(|r| r.surveyed_at.as_deref()).map(db_to_iso_utc_z),
         "survey_error": row.as_ref().and_then(|r| r.survey_error.clone()),
         "accounts": accounts,

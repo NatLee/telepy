@@ -18,7 +18,7 @@ use crate::auth::AuthUser;
 use crate::db;
 use crate::device_install::{self, NotDone};
 use crate::error::{ApiError, ApiResult};
-use crate::operation::{self, Kind, Refused};
+use crate::operation::{self, Refused};
 use crate::permissions::{self, Permission};
 use crate::state::AppState;
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -42,9 +42,14 @@ fn not_done(e: NotDone, tunnel: &db::tunnels::Tunnel) -> ApiError {
 /// 換完服務的回報，加上現在的樣子。/ What changing the service did, and how things are now.
 async fn reported(state: &AppState, tunnel: db::tunnels::Tunnel, done: Result<device_install::Report, NotDone>) -> ApiResult<Json<Value>> {
     let report = done.map_err(|e| not_done(e, &tunnel))?;
-    let tunnel = db::tunnels::by_id(&state.db, tunnel.id).await?.unwrap_or(tunnel);
-    let view = device_install::view(state, &tunnel).await?;
-    Ok(Json(json!({ "report": report, "view": view })))
+    Ok(Json(json!({ "report": report, "view": now(state, tunnel.id).await? })))
+}
+
+/// 做完之後，通道現在的樣子（這期間可能換了號碼、或被刪了 = 404）。/ How the tunnel is once the work is done (it may have
+/// been renumbered meanwhile, or deleted: 404).
+async fn now(state: &AppState, id: i64) -> ApiResult<Value> {
+    let tunnel = db::tunnels::by_id(&state.db, id).await?.ok_or_else(ApiError::drf_not_found)?;
+    Ok(device_install::view(state, &tunnel).await?)
 }
 
 /// 擁有者 / ADMIN 才行；看不到 → 404。/ Owner or ADMIN only; invisible → 404.
@@ -73,17 +78,16 @@ async fn survey(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id
 }
 
 async fn survey_now(state: &AppState, tunnel: db::tunnels::Tunnel) -> ApiResult<Json<Value>> {
-    let state = state.clone();
-    if operation::running(&tunnel, &[Kind::Service]) {
-        return Err(Refused::By(Kind::Service).into());
+    if let Some(kind) = operation::changing(&tunnel) {
+        return Err(Refused::By(kind).into());
     }
-    if !crate::device_keys::online(&state, tunnel.reverse_port) {
+    if !crate::device_keys::online(state, tunnel.reverse_port) {
         return Err(not_done(NotDone::Offline, &tunnel));
     }
-    if let Err(e) = device_install::survey_and_record(&state, &tunnel).await {
+    if let Err(e) = device_install::survey_and_record(state, &tunnel).await {
         return Err(coded(StatusCode::BAD_GATEWAY, "survey_failed", e));
     }
-    Ok(Json(device_install::view(&state, &tunnel).await?))
+    Ok(Json(now(state, tunnel.id).await?))
 }
 
 #[utoipa::path(post, path = "/api/reverse/server/{id}/device-install/carrier", tag = "Device install", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, description = "The check ran (`carrier.state` = current | updated | failed | skipped); the view after it", body = super::schemas::DeviceInstall), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "code = device_offline | busy", body = super::schemas::ErrorBody)))]
@@ -96,7 +100,7 @@ async fn carrier(State(state): State<AppState>, AuthUser(user): AuthUser, Path(i
 
 async fn carrier_now(state: &AppState, tunnel: db::tunnels::Tunnel, by: String) -> ApiResult<Json<Value>> {
     device_install::carrier_check(state, &tunnel, Some(&by)).await.map_err(|e| not_done(e, &tunnel))?;
-    Ok(Json(device_install::view(state, &tunnel).await?))
+    Ok(Json(now(state, tunnel.id).await?))
 }
 
 #[utoipa::path(post, path = "/api/reverse/server/{id}/device-install/rename", tag = "Device install", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, description = "The rename ran (see ok / steps / code); the view after it", body = super::schemas::DeviceInstallRename), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "code = device_offline | busy | no_accounts", body = super::schemas::ErrorBody)))]

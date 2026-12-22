@@ -12,7 +12,7 @@ use super::AppJson;
 use crate::auth::AuthUser;
 use crate::db::{self, tunnels::Tunnel};
 use crate::error::{ApiError, ApiResult};
-use crate::operation::{self, Kind};
+use crate::operation::{self, Kind, Operation};
 use crate::permissions::{self, Permission};
 use crate::scripts::{self, ScriptContext, ALLOWED_SCRIPT_TYPES};
 use crate::state::AppState;
@@ -332,8 +332,9 @@ struct ScriptAsk<'a> {
 }
 
 /// 六種腳本的共用渲染：autossh-service 需要目標使用者名稱（username_id 可指定）。
-async fn render_for(state: &AppState, user_id: i64, t: &Tunnel, ask: ScriptAsk<'_>) -> Result<(String, &'static str), ApiError> {
+async fn render_for(state: &AppState, user_id: i64, operation: &Operation, ask: ScriptAsk<'_>) -> Result<(String, &'static str), ApiError> {
     let ScriptAsk { kind, ssh_port, key_path, username_id, domain, ssh_host, ws } = ask;
+    let t = &operation.tunnel;
     let username = if kind == "autossh-service" {
         let allowed = permissions::allowed_usernames(&state.db, user_id, t).await?;
         let selected = allowed.iter().find(|u| username_id.map(|id| u.id == id).unwrap_or(true));
@@ -349,11 +350,8 @@ async fn render_for(state: &AppState, user_id: i64, t: &Tunnel, ask: ScriptAsk<'
     } else {
         "root".to_string()
     };
-    // 腳本裡寫進 authorized_keys 的是這條隧道自己的服務金鑰；通道正在刪除時不產生腳本。/ The scripts authorize the
-    // tunnel's own service key; no script while the tunnel is being deleted.
-    let operation = operation::take(&state.db, t, Kind::HandKey).await?;
-    let t = &operation.tunnel;
-    let service_key = Some(crate::ssh::tunnel_keys::for_device(state, &operation).await?);
+    // 腳本裡寫進 authorized_keys 的是這條隧道自己的服務金鑰。/ The scripts authorize the tunnel's own service key.
+    let service_key = Some(crate::ssh::tunnel_keys::for_device(state, operation).await?);
     let gateway_keys = state.gateway.host_public_keys();
     let install_id = db::device_install::ensure(&state.db, t.id).await?;
     // 網站設定的載體 User-Agent，只有走網頁 port 的腳本用得到。/ The site's carrier User-Agent, for web-port scripts only.
@@ -398,7 +396,8 @@ async fn script(
     let key_path = clean_key_path(q.get("key_path"));
     let username_id = q.get("username_id").and_then(|s| s.parse::<i64>().ok());
     let ws = ws_carrier(&state, &headers, q.get("transport").cloned())?;
-    let (script, language) = render_for(&state, user.id, &t, ScriptAsk { kind: &kind, ssh_port, key_path: key_path.as_deref(), username_id, domain: &domain, ssh_host: &ssh_host(&headers, &state), ws }).await?;
+    let operation = operation::take(&state.db, &t, Kind::HandKey).await?;
+    let (script, language) = render_for(&state, user.id, &operation, ScriptAsk { kind: &kind, ssh_port, key_path: key_path.as_deref(), username_id, domain: &domain, ssh_host: &ssh_host(&headers, &state), ws }).await?;
     Ok(Json(json!({ "script": script, "language": language })))
 }
 
@@ -510,14 +509,18 @@ async fn one_time_script(State(state): State<AppState>, Path(token): Path<String
     // compose 走網址時給的是一段 sh：寫出檔案與主機金鑰、用自己的專案啟動（`scripts::compose_one_time`）。
     // compose over the one-time URL is a sh that writes the files and the host keys and starts its own project.
     let kind = if payload.script_type == "docker-compose" { "docker-compose-once" } else { payload.script_type.as_str() };
-    match render_for(&state, user.id, &t, ScriptAsk { kind, ssh_port: payload.ssh_port, key_path: key_path.as_deref(), username_id: payload.username_id, domain: &domain, ssh_host: &ssh_host(&headers, &state), ws }).await {
-        Ok((script, _)) => {
-            // 裝置拿走了腳本：它就是這樣加進來的（重新安裝就覆蓋）。/ The device took the script: this is how it is added.
-            if let Err(e) = db::tunnels::set_way_in(&state.db, t.id, way).await {
-                tracing::warn!(tunnel = t.id, error = %e, "cannot record how the tunnel was added");
-            }
-            plain(StatusCode::OK, script)
+    let asked = ScriptAsk { kind, ssh_port: payload.ssh_port, key_path: key_path.as_deref(), username_id: payload.username_id, domain: &domain, ssh_host: &ssh_host(&headers, &state), ws };
+    let handed = async {
+        let operation = operation::take(&state.db, &t, Kind::HandKey).await?;
+        let (script, _) = render_for(&state, user.id, &operation, asked).await?;
+        // 裝置拿走了腳本：它就是這樣加進來的（重新安裝就覆蓋）。/ The device took the script: this is how it is added.
+        if let Err(e) = db::tunnels::set_way_in(&state.db, t.id, way).await {
+            tracing::warn!(tunnel = t.id, error = %e, "cannot record how the tunnel was added");
         }
+        Ok::<_, ApiError>(script)
+    };
+    match handed.await {
+        Ok(script) => plain(StatusCode::OK, script),
         Err(e) => {
             let msg = e.body.get("error").and_then(|v| v.as_str()).unwrap_or("error").to_string();
             plain(e.status, msg)

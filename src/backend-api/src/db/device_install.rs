@@ -35,7 +35,8 @@ pub async fn get(db: &Db, tunnel_id: i64) -> sqlx::Result<Option<Row>> {
     sqlx::query_as(&format!("SELECT {COLS} FROM telepy_device_install WHERE tunnel_id = ?")).bind(tunnel_id).fetch_optional(&db.read).await
 }
 
-/// 隧道的安裝代號；還沒有就產生一個（撞到就重抽）。/ The tunnel's install id, made on first use (redrawn on a clash).
+/// 隧道的安裝代號；還沒有就產生一個（撞到就重抽）。通道已經刪了 = `RowNotFound`，不會替它留下一列。/ The tunnel's install
+/// id, made on first use (redrawn on a clash). A tunnel that is gone is `RowNotFound`; no row is left for it.
 pub async fn ensure(db: &Db, tunnel_id: i64) -> sqlx::Result<String> {
     if let Some(r) = get(db, tunnel_id).await? {
         return Ok(r.install_id);
@@ -46,10 +47,10 @@ pub async fn ensure(db: &Db, tunnel_id: i64) -> sqlx::Result<String> {
         if is_retired(db, &id).await? {
             continue;
         }
-        let r = sqlx::query("INSERT INTO telepy_device_install (tunnel_id, install_id, created_at) VALUES (?, ?, ?) ON CONFLICT (tunnel_id) DO NOTHING")
-            .bind(tunnel_id)
+        let r = sqlx::query("INSERT INTO telepy_device_install (tunnel_id, install_id, created_at) SELECT id, ?, ? FROM authorized_keys_reverseserverauthorizedkeys WHERE id = ? ON CONFLICT (tunnel_id) DO NOTHING")
             .bind(&id)
             .bind(now_db())
+            .bind(tunnel_id)
             .execute(&db.write)
             .await;
         match r {

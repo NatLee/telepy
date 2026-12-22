@@ -222,6 +222,29 @@ async fn an_identity_change_is_decided_once_it_owns_the_tunnel() {
     // 剛才被拒絕的那個驗證碼沒有用掉。/ The code of the refused request was not spent.
     let r = lab.app.patch(&one, Some(&alice.token), with_code(old)).await;
     assert_eq!((r.status, r.json["reverse_port"].as_i64()), (StatusCode::OK, Some(old)), "{}", r.text);
+
+    // 整份送回來的（PUT 的寫法）：只有跟請求讀到的不一樣的才算要改。等的時候別人換掉的那一樣，不會被照原樣送回來的舊值換回去；
+    // 只改註解的也不會把舊金鑰放回去。/ A whole form sent back: only what differs from what the request read is a change. What
+    // someone else changed meanwhile is not undone by an old value sent back as it was, nor by an edit of the comment.
+    let (second, third) = (lab.keygen("second"), lab.keygen("third"));
+    let key_of = |k: &common::lab::LabKey| k.public.trim().to_string();
+    let cases = [
+        // (sent, changed meanwhile) → port, key
+        (json!({"key": key_of(&second), "reverse_port": old, "reauth": {"method": "recovery_code", "code": codes[1]}}), (None, Some(new)), (new, key_of(&second))),
+        (json!({"key": format!("{} renamed", key_of(&second))}), (Some(key_of(&third)), None), (new, key_of(&third))),
+    ];
+    for (sent, (key, port), want) in cases {
+        let upkeep = operation::take(db, &t, Kind::Upkeep).await.expect("nothing runs yet");
+        let mut asked = Box::pin(lab.app.patch(&one, Some(&alice.token), sent));
+        assert!(tokio::time::timeout(Duration::from_millis(300), &mut asked).await.is_err(), "the request waits");
+        let patch = TunnelPatch { host_friendly_name: None, key: key.as_deref(), reverse_port: port, description: None, default_username_id: None };
+        tunnels::update(db, t.id, patch).await.unwrap().unwrap();
+        drop(upkeep);
+        let r = asked.await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+        let now = tunnels::by_id(db, t.id).await.unwrap().unwrap();
+        assert_eq!((now.reverse_port, now.key), want);
+    }
 }
 
 /// 存著的裝置金鑰前面帶了空白（gateway 用前綴找金鑰，這樣找不到）：擁有者送一把乾淨的就修正它，不算換金鑰、不要再驗證

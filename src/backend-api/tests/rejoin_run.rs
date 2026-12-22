@@ -101,7 +101,7 @@ async fn a_rejoin_run_is_refused_before_anything_runs() {
         assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::CONFLICT, Some("platform")), "{}", r.text);
         assert!(r.text.contains("telepy rejoin rr-mac --print"), "{}", r.text);
     }
-    assert!(!operation::running(&tunnel, &[Kind::Service]), "a refusal lets the tunnel go");
+    assert!(operation::changing(&tunnel) != Some(Kind::Service), "a refusal lets the tunnel go");
     lab.disconnect_device(&dev).await;
     let r = app.post(&path, Some(&alice.token), json!({})).await;
     assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::CONFLICT, Some("device_offline")), "{}", r.text);

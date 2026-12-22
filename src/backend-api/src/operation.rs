@@ -21,7 +21,7 @@ use tokio::sync::{watch, Notify};
 
 use crate::db::{self, tunnels::Tunnel, Db};
 use crate::error::ApiError;
-use crate::util::Locked;
+use crate::util::{Locked, TimeMath};
 
 /// 一件工作是什麼。/ What an operation is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +43,12 @@ impl Kind {
     /// 兩件工作能不能同時擁有一條通道。/ Whether two operations may own a tunnel together.
     fn beside(self, other: Kind) -> bool {
         (self == Kind::HandKey && other != Kind::Delete) || (other == Kind::HandKey && self != Kind::Delete)
+    }
+
+    /// 擋著的這件等一下就好，還是馬上拒絕：短的工作才等，自動的工作從不等別人。/ Whether the one in the way is worth waiting for:
+    /// only a short operation is, and an automatic one never waits.
+    fn waits_for(self, other: Kind) -> bool {
+        self != Kind::Upkeep && matches!(other, Kind::Upkeep | Kind::HandKey)
     }
 }
 
@@ -131,7 +137,9 @@ impl From<Refused> for ApiError {
 fn enter(k: &Key, kind: Kind) -> Result<(u64, watch::Receiver<bool>), Kind> {
     let mut running = RUNNING.locked();
     let list = running.entry(k.clone()).or_default();
-    if let Some(r) = list.iter().find(|r| !kind.beside(r.kind)) {
+    // 擋著的不只一件時，先說不能等的那件：等得到的那件結束了也沒用。/ With several in the way, the one that is not waited
+    // for comes first: the end of the other would not help.
+    if let Some(r) = list.iter().filter(|r| !kind.beside(r.kind)).max_by_key(|r| !kind.waits_for(r.kind)) {
         return Err(r.kind);
     }
     let (skip_device, rx) = watch::channel(false);
@@ -145,14 +153,14 @@ fn enter(k: &Key, kind: Kind) -> Result<(u64, watch::Receiver<bool>), Kind> {
 /// once; an automatic operation never waits.
 pub async fn take(db: &Db, t: &Tunnel, kind: Kind) -> Result<Operation, Refused> {
     let k = key(t);
-    let deadline = tokio::time::Instant::now() + TURN;
+    let deadline = tokio::time::Instant::now().plus(TURN);
     let (id, skip_device) = loop {
         let ended = ENDED.notified();
         tokio::pin!(ended);
         ended.as_mut().enable();
         match enter(&k, kind) {
             Ok(taken) => break taken,
-            Err(by @ (Kind::Upkeep | Kind::HandKey)) if kind != Kind::Upkeep => {
+            Err(by) if kind.waits_for(by) => {
                 if tokio::time::timeout_at(deadline, ended).await.is_err() {
                     return Err(Refused::By(by));
                 }
@@ -170,10 +178,11 @@ pub async fn take(db: &Db, t: &Tunnel, kind: Kind) -> Result<Operation, Refused>
     Ok(operation)
 }
 
-/// 正擁有這條通道的工作裡有沒有這幾種（只是看一眼，給頁面顯示用；要做事就 [`take`]）。/ Whether one of these owns the
-/// tunnel (a look, for showing it; to act, [`take`] it).
-pub fn running(t: &Tunnel, kinds: &[Kind]) -> bool {
-    RUNNING.locked().get(&key(t)).is_some_and(|l| l.iter().any(|r| kinds.contains(&r.kind)))
+/// 正在改這條通道的那件工作（交金鑰不算）。只是看一眼：給頁面顯示、給只讀裝置的盤點避開用；要改東西就 [`take`]。/ The operation
+/// changing the tunnel now (handing a key out does not). Only a look, for showing it and for a survey, which only reads
+/// the device, to keep out of its way; to change anything, [`take`] the tunnel.
+pub fn changing(t: &Tunnel) -> Option<Kind> {
+    RUNNING.locked().get(&key(t)).and_then(|l| l.iter().map(|r| r.kind).find(|k| *k != Kind::HandKey))
 }
 
 /// 叫正在跑的刪除不再等裝置（還沒做完的裝置步驟立刻結束，Telepy 自己的部分照做）；沒有在刪 → false。/ Tell a running
@@ -200,6 +209,12 @@ mod tests {
                 assert!(enter(&k, a).is_ok());
                 assert_eq!(enter(&k, b).err(), (!together).then_some(a), "{b:?} while {a:?} runs");
             }
+        }
+        // 兩件都擋著刪除：說的是不能等的那件，不管誰先來。/ Two in a delete's way: the one not waited for, whoever came first.
+        for (n, order) in [[HandKey, Identity], [Identity, HandKey]].into_iter().enumerate() {
+            let k = (2, format!("{n}"));
+            assert!(order.into_iter().all(|kind| enter(&k, kind).is_ok()));
+            assert_eq!(enter(&k, Delete).err(), Some(Identity));
         }
     }
 }
