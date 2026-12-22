@@ -552,6 +552,11 @@ async fn config_with(state: &AppState, headers: &HeaderMap, token: &str, soft: b
         Ok(o) => o,
         Err((s, m)) => return device_error(s, &m, soft),
     };
+    // 登記之後通道換了 port 或裝置金鑰：設定是給別台機器的。/ The tunnel got another port or device key after the
+    // registration: its settings are for another machine.
+    if t.dev.is_some_and(|d| d != crate::ports::Device::of(&operation.tunnel)) {
+        return device_error(StatusCode::CONFLICT, "The tunnel was changed in Telepy after this command registered; create a new command.", soft);
+    }
     match config_lines(state, headers, &operation, &username, t.same_machine_as.as_ref(), t.login_tag.as_deref()).await {
         Ok(lines) => answer(StatusCode::OK, lines, soft),
         Err((s, m)) => device_error(s, &m, soft),
@@ -949,8 +954,8 @@ pub(super) async fn advance(state: &AppState, t: Ticket) -> Ticket {
             if phase == Phase::Verified {
                 if let (Some(p), Some(id)) = (state.join.take_pending(&hash), tunnel_id) {
                     let applied = match db::tunnels::by_id(&state.db, id).await {
-                        Ok(Some(tn)) => apply_settings(&state, &tn, tn.user_id, &p).await.map_err(|(_, m)| m),
-                        Ok(None) => Err(TUNNEL_GONE.to_string()),
+                        Ok(Some(tn)) if crate::ports::Device::of(&tn) == dev => apply_settings(&state, &tn, tn.user_id, &p).await.map_err(|(_, m)| m),
+                        Ok(_) => Err(TUNNEL_GONE.to_string()),
                         Err(e) => Err(e.to_string()),
                     };
                     match applied {
