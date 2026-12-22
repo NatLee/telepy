@@ -572,14 +572,12 @@ async fn upload_part(
 ) -> ApiResult<Json<Value>> {
     let mut stream = body.into_data_stream();
     let done = take_part(&state, &user, &headers, (id, &username), &q, &mut stream).await;
-    if done.is_err() {
-        read_the_rest(stream);
-    }
+    read_the_rest(stream);
     done
 }
 
-/// 沒讀完內容就先說不行：馬上回答，剩下的在背景讀掉。丟著不讀的話連線是用重設結束的，還在送的那一邊常常只看到「連線斷了」，看不到理由。
-/// Refused before the body was read: the answer goes out at once and the rest is read in the background. Left unread, the
+/// 沒讀完內容就先回答（不行，或那個檔案其實上次就傳完了）：馬上回答，剩下的在背景讀掉。丟著不讀的話連線是用重設結束的，還在送的那一邊常常只看到「連線斷了」，看不到理由。
+/// Answered before the body was read (a refusal, or a file that turned out complete already): the answer goes out at once and the rest is read in the background. Left unread, the
 /// connection ends in a reset, and whoever is still sending often sees only "connection lost", never the reason.
 fn read_the_rest(mut stream: axum::body::BodyDataStream) {
     tokio::spawn(async move {

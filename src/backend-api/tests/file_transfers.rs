@@ -61,7 +61,7 @@ async fn oversized_status(http: &str, path: &str, token: &str, body: &[u8]) -> u
 
 /// 送一段上傳的標頭和一點點內容，讀到回答之後才把剩下的送完；回傳狀態碼。連線被重設就會送不完。
 /// Sends an upload part's headers and a little of its body, reads the answer, then sends the rest; returns the status. A reset connection would not take the rest.
-async fn refused_while_sending(http: &str, path: &str, token: &str, size: usize) -> u16 {
+async fn answered_while_sending(http: &str, path: &str, token: &str, size: usize) -> u16 {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let host = http.trim_start_matches("http://").trim_end_matches('/');
     let mut sock = tokio::net::TcpStream::connect(host).await.unwrap();
@@ -304,6 +304,12 @@ async fn uploads_go_in_parts_and_land_only_when_complete() {
     let (s, j) = put("path=~/up/e.bin&upload=early002&offset=0&total=5".into(), b"12345".to_vec()).await;
     assert_eq!((s, j["done"].as_bool()), (200, Some(true)), "{j}");
 
+    // 已經傳完的最後一段重送：不讀內容就說完成了，也一樣收完，不然那一邊只看到斷線、又重送。
+    // The last part of a finished upload sent again: "done" without reading it, and taken in all the same, or the sender sees a lost connection and sends it once more.
+    std::fs::write(home.join("up/big.bin"), vec![7u8; 9_000_000]).unwrap();
+    let url = format!("/api/sftp/upload-part/{id}/ubuntu?path=~/up/big.bin&upload=again001&offset=1000000&total=9000000&retry=1");
+    assert_eq!(answered_while_sending(&http, &url, &alice.token, 8_000_000).await, 200);
+
     if unsafe { libc::geteuid() } != 0 {
         // 取消時刪不掉（資料夾變成唯讀）：帳本那筆留著，之後的清理才找得到它。/ A cancel that can't remove the file (the folder became read-only) keeps its entry, so the cleanup finds it later.
         let cancel = format!("/api/sftp/upload-part/{id}/ubuntu?path=~/up/shut/k.bin&upload=kept0001");
@@ -316,7 +322,7 @@ async fn uploads_go_in_parts_and_land_only_when_complete() {
         assert_eq!((r.json["removed"].as_bool(), ledger_rows(&lab).await), (Some(false), before + 1), "{}", r.text);
         // 沒讀內容就說不行：馬上聽得到，剩下的也照樣收完，不是連線被重設。/ Refused before the body is read: heard at once, and the rest is still taken in rather than answered with a reset.
         let url = format!("/api/sftp/upload-part/{id}/ubuntu?path=~/up/shut/n.bin&upload=early003&offset=0&total=8000000");
-        assert_eq!(refused_while_sending(&http, &url, &alice.token, 8_000_000).await, 403);
+        assert_eq!(answered_while_sending(&http, &url, &alice.token, 8_000_000).await, 403);
         shut(0o755);
         let r = lab.app.delete(&cancel, Some(&alice.token)).await;
         assert_eq!((r.json["removed"].as_bool(), ledger_rows(&lab).await), (Some(true), before), "{}", r.text);

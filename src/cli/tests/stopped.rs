@@ -84,7 +84,7 @@ fn fake_closing(opening: Duration, room: usize, closing: Duration) -> Fake {
                     if path.contains("slow") {
                         std::thread::sleep(HANG);
                     } else if !path.contains("cut") {
-                        std::thread::sleep(Duration::from_millis(if path.contains("later") { 800 } else { 0 }));
+                        std::thread::sleep(Duration::from_millis(if path.contains("later") { 3000 } else { 0 }));
                         let _ = write!(stream, "new!");
                     }
                 } else if path.starts_with("/api/sftp/stat") {
@@ -268,7 +268,7 @@ fn a_stopped_exec_closes_its_sessions() {
     for (step, times, opening, room, sig) in [
         (running, 2, Duration::ZERO, 9, libc::SIGINT),
         (running, 2, Duration::ZERO, 9, libc::SIGTERM),
-        (any, 2, Duration::from_millis(600), 9, libc::SIGINT),
+        (any, 2, Duration::from_millis(2500), 9, libc::SIGINT),
         (any, 3, Duration::ZERO, 1, libc::SIGINT),
     ] {
         let case = format!("{step} {times} {opening:?} {room} {sig}");

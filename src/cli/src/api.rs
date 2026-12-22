@@ -231,11 +231,16 @@ impl Api {
 /// A sign-in being renewed. The refresh token changes every time: ending after the server changed it and before it is stored here loses the sign-in.
 static RENEWING: Mutex<()> = Mutex::new(());
 
-/// 被停掉、要結束之前：換到一半的登入先讓它存好，最多等五秒。/ Before ending on a signal: let a renewal under way be stored, for five seconds at most.
+/// 被停掉、要結束之前：換到一半的登入先讓它存好（最多等五秒），之後也不再開始新的。
+/// Before ending on a signal: let a renewal under way be stored (five seconds at most), and let no other begin after it.
 pub fn let_renewal_finish() {
     let end = std::time::Instant::now().plus(Duration::from_secs(5));
-    while matches!(RENEWING.try_lock(), Err(std::sync::TryLockError::WouldBlock)) && std::time::Instant::now() < end {
-        std::thread::sleep(Duration::from_millis(20));
+    while std::time::Instant::now() < end {
+        match RENEWING.try_lock() {
+            Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(20)),
+            // 鎖一直留著：程式馬上就結束了。/ Kept for good: the process is about to end.
+            held => return std::mem::forget(held),
+        }
     }
 }
 
