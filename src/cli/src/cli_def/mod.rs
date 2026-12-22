@@ -190,7 +190,7 @@ pub enum Cmd {
     Completions(CompletionsArgs),
     /// Examples by topic or by command
     ///
-    /// `telepy examples forward`, `telepy examples lan wake`; without one it lists the topics.
+    /// `telepy examples forward`, `telepy examples lan wake`, or any words: `telepy examples copy folder`. Without one, a terminal gets a list to pick from (typing searches it); a pipe gets the topics.
     Examples(ExamplesArgs),
     #[command(hide = true)]
     Dig,

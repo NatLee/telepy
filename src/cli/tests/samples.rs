@@ -1161,7 +1161,9 @@ async fn sample_outputs_of_the_rest() {
     }
 
     // ---- 其他：範例自己、登入網址。/ The rest: the examples themselves, the sign-in URL.
-    run_tty(&mut out, "examples", h, h, &["examples", "forward"]).await;
+    // 還沒跑過 `ls` 的電腦：網頁上的範例留著 `<tunnel>`，不是 lab 的名字。/ A computer where `ls` never ran: the web's sample keeps `<tunnel>`, not the lab's names.
+    let new_here = tempfile::tempdir().unwrap();
+    run_tty(&mut out, "examples", new_here.path(), h, &["examples", "forward"]).await;
     std::fs::create_dir_all(h.join("project/css")).unwrap();
     std::fs::write(h.join("project/index.html"), "<h1>hi</h1>\n").unwrap();
     std::fs::write(h.join("project/app.js"), vec![b'x'; 18 * 1024]).unwrap();

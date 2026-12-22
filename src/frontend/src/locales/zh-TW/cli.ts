@@ -236,7 +236,7 @@ export const cli: Record<keyof typeof source, string> = {
     "cli.ex.apiTokens": "你的 API token",
     "cli.ex.apiTokensNote": "每個 token 與它的呼叫摘要；telepy api activity 會列出每一次呼叫。",
     "cli.ex.examples": "在終端機看這些範例",
-    "cli.ex.examplesNote": "依主題或依指令：telepy examples forward、telepy examples lan。",
+    "cli.ex.examplesNote": "依主題、指令或隨便幾個字：telepy examples forward、telepy examples copy folder。",
     "cli.ex.logout": "登出",
     "cli.ex.logoutNote": "忘掉這台電腦上的登入，並在伺服器上撤銷它。",
     "cli.quiet.shell": "會在裝置上開一個連線：接下來看到的是裝置自己的提示字元。",
