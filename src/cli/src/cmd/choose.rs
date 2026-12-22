@@ -9,7 +9,7 @@
 //! on stderr is the full command, ready to be typed again.
 
 use super::*;
-use crate::pick::{self, Row, Words};
+use crate::pick::{self, Cell, Row, Words};
 
 /// 選來做什麼。/ What the pick is for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -56,7 +56,12 @@ fn rows(d: &Dashboard, what: For, now: i64) -> (Vec<usize>, Vec<Row>) {
                 (true, ms) => table::ms(ms),
                 (false, _) => t["last_seen_at"].as_str().map(|at| table::ago(Some(at), now)).unwrap_or_default(),
             };
-            let cells = vec![(health.to_string(), color::health(health)), (more, color::DIM), (labels.join(" "), color::DIM)];
+            let dot = if online(t) { "●" } else { "○" };
+            let cells = vec![
+                Cell { text: format!("{dot} {health}"), style: color::health(health), right: false },
+                Cell { text: more, style: color::DIM, right: true },
+                Cell { text: labels.join(" "), style: color::DIM, right: false },
+            ];
             (i, Row { name: name_of(t).to_string(), cells, words: labels, enabled: what == For::Look || online(t) })
         })
         .unzip()
@@ -71,8 +76,8 @@ fn target_text(tunnels: &[Value], t: &Value, account: Option<&str>) -> String {
     Some(with(name_of(t))).filter(same).unwrap_or_else(|| with(&id_text(t)))
 }
 
-fn pick_account(accounts: &[String]) -> Result<String> {
-    let words = Words { prompt: "Choose an account", one: "account", many: "accounts", none_enabled: "" };
+fn pick_account(SeveralAccounts { tunnel, accounts, .. }: &SeveralAccounts) -> Result<String> {
+    let words = Words { title: format!("Choose an account on {tunnel}"), hint: "type a name", enter: "choose", one: "account", many: "accounts", none_enabled: "" };
     let at = pick::pick(words, accounts.iter().map(|a| Row { name: a.clone(), enabled: true, ..Row::default() }).collect())?;
     accounts.get(at).cloned().ok_or_else(|| pick::Cancelled.into())
 }
@@ -87,20 +92,20 @@ pub(crate) fn device(api: &Api, d: &Dashboard, word: &str, what: For, accounts: 
     if what == For::Connect && !d.tunnels.iter().any(online) {
         bail!("None of your devices is online right now. `telepy ls` shows when each was last seen.");
     }
-    let prompt = match word {
+    let title = match word {
         "ssh" => "Choose a device for ssh",
         "sftp" => "Choose a device for sftp",
         "vpn" => "Choose a device for the VPN",
         _ => "Choose a device",
     };
     let (order, rows) = rows(d, what, now());
-    let at = pick::pick(Words { prompt, one: "device", many: "devices", none_enabled: "Only offline devices match" }, rows)?;
+    let at = pick::pick(Words { title: title.to_string(), hint: "type a name or a label", enter: if what == For::Connect { "connect" } else { "show" }, one: "device", many: "devices", none_enabled: "Only offline devices match" }, rows)?;
     let t = order.get(at).and_then(|i| d.tunnels.get(*i)).ok_or(pick::Cancelled)?;
     let account = if accounts {
         Some(match account(api, t, None) {
             Ok((_, name)) => name,
             Err(e) => match e.downcast_ref::<SeveralAccounts>() {
-                Some(several) => pick_account(&several.accounts)?,
+                Some(several) => pick_account(several)?,
                 None => return Err(e),
             },
         })
@@ -121,7 +126,7 @@ pub(super) fn prepare_or_ask(api: &Api, word: &str, raw: &str, opts: &SshOpts) -
         done => return done.map(|(file, alias)| (file, alias, raw.to_string())),
     };
     let Some(several) = e.downcast_ref::<SeveralAccounts>() else { return Err(e) };
-    let account = pick_account(&several.accounts)?;
+    let account = pick_account(several)?;
     // 名稱裡有 `@` 就用編號，免得接上帳號後讀成別的。/ A name with an `@` goes by its id, or it would read differently with the account added.
     let target = if raw.contains('@') { format!("{}@{account}", several.id) } else { format!("{raw}@{account}") };
     say_command(word, Some(raw), &target);
@@ -135,7 +140,7 @@ pub(super) fn with_account(api: &Api, word: &str, tunnels: &[Value], raw: &str) 
     let Some(e) = named.is_none().then(|| account(api, &t, None).err()).flatten() else { return Ok(raw.to_string()) };
     // 別的錯誤留給後面說。/ Any other error is reported further on.
     let Some(several) = e.downcast_ref::<SeveralAccounts>() else { return Ok(raw.to_string()) };
-    let target = target_text(tunnels, &t, Some(&pick_account(&several.accounts)?));
+    let target = target_text(tunnels, &t, Some(&pick_account(several)?));
     say_command(word, Some(raw), &target);
     Ok(target)
 }
@@ -232,9 +237,9 @@ mod tests {
         let (order, list) = rows(&d, For::Connect, now);
         assert_eq!(order, [1, 3, 0, 2]);
         assert_eq!(list.iter().map(|r| r.enabled).collect::<Vec<_>>(), [true, true, false, false]);
-        assert_eq!(list[0].cells.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["online", "8 ms", "env=prod"]);
-        assert_eq!(list[1].cells[1].0, "", "no latency yet");
-        assert_eq!(list[2].cells[1].0, "2d ago");
+        assert_eq!(list[0].cells.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["● online", "8 ms", "env=prod"]);
+        assert_eq!(list[1].cells[1].text, "", "no latency yet");
+        assert_eq!(list[2].cells[1].text, "2d ago");
         assert!(rows(&d, For::Look, now).1.iter().all(|r| r.enabled));
     }
 

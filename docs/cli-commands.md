@@ -14,15 +14,18 @@ Forgot what a device is called? Leave the tunnel out of `telepy ssh`, `sftp`, `s
 
 ```
 $ telepy ssh
-Choose a device for ssh: rpi
-❯ natlee-rpi5  online   8 ms    home
-  rpi-garage   offline  3d ago  home
-2 of 13 devices · ↑↓ move · type to filter · Enter choose · Esc cancel
 
-→ telepy ssh natlee-rpi5@pi
+  Choose a device for ssh                      2 of 13 devices
+
+  › rpi
+
+  ❯ natlee-rpi5  ● online     8 ms  home
+    rpi-garage   ○ offline  3d ago  home
+
+  ↑↓ move    Enter connect    Esc cancel
 ```
 
-↑ ↓ move, typing filters by name or label, Enter picks, and Esc or Ctrl+C cancels (exit code 130). A tunnel with several accounts and no default asks for the account next. Afterwards the full command is printed, ready to be typed again (what follows `--` is shown as `…`, in case there is a password in it). Offline devices are listed last; only `status` can pick them. With only one tunnel, `status` and `vpn` just use it.
+↑ ↓ move, typing filters by name or label, Enter picks, and Esc or Ctrl+C cancels (exit code 130). The list has the whole window to itself, the way `less` does, and what was there comes back when you are done. A tunnel with several accounts and no default asks for the account next. Afterwards the full command is printed (`→ telepy ssh natlee-rpi5@pi`), ready to be typed again (what follows `--` is shown as `…`, in case there is a password in it). Offline devices are listed last; only `status` can pick them. With only one tunnel, `status` and `vpn` just use it.
 
 The list appears only when somebody is there to answer. In a pipe, with `--plain` or `--json`, or when `CI` is set, a missing tunnel is handled as it always was: `status` and `vpn` use the only one there is, and anything else is an error. The other commands never ask: `exec`, `cp` or `rejoin` on a device picked in a hurry is not a convenience.
 

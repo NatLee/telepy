@@ -48,13 +48,16 @@ class Console:
         env.update(TELEPY_CONFIG_DIR=home, TELEPY_SSH_DIR=home + "\\ssh", TELEPY_NO_KEYRING="1", TELEPY_NO_UPDATE_CHECK="1", TELEPY_URL=url, TELEPY_TOKEN="tpt_test")
         self.screen = pyte.Screen(90, 24)
         self.stream = pyte.Stream(self.screen)
+        self.raw = ""
         self.pty = PtyProcess.spawn([sys.argv[1], *args], env=env, dimensions=(24, 90))
         threading.Thread(target=self.read, daemon=True).start()
 
     def read(self):
         while True:
             try:
-                self.stream.feed(self.pty.read(4096))
+                data = self.pty.read(4096)
+                self.raw += data
+                self.stream.feed(data)
             except EOFError:
                 return
 
@@ -89,6 +92,8 @@ def check(name, url, args, steps, code, want, never="Esc cancel"):
         console.pty.write(keys)
     got, text = console.end()
     print(f"=== {name}: exit {got}\n{text}\n", flush=True)
+    # 主控台有沒有把「換到另一個畫面、再回來」傳出來。/ Whether the console passed on "to the other screen, and back".
+    print(f"other screen: opened {console.raw.count(chr(27) + '[?1049h')}, closed {console.raw.count(chr(27) + '[?1049l')}\n", flush=True)
     assert got == code, f"{name}: exit {got}, not {code}"
     assert want in text and never not in text, f"{name}: {text!r}"
 
