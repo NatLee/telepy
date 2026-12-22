@@ -709,7 +709,7 @@ mod tests {
         w("backup.sh", &format!("ssh -i {d}/telepy_tunnel_ed25519 backup@nas snapshot\nssh -qi {d}/telepy_tunnel_ed25519 backup@nas\n"));
         w("rsync.sh", &format!("rsync -aR -e 'ssh -i {d}/telepy_tunnel_ed25519' /srv backup@nas:/s/\nautossh -M 0 -NT -i {d}/telepy_tunnel_ed25519 -L 15432:localhost:5432 u@db\n"));
         w("variables.sh", &format!("sshPort=2222\nKEY={d}/telepy_tunnel_ed25519\nexec ssh -p \"$sshPort\" -i \"$KEY\" -NR 0:localhost:22 telepy@other\n"));
-        w("program", &("\n".repeat(2 << 20) + &format!("[Service]\nExecStart=/bin/sh -c \"exec ssh -p 24242 -R 4242:localhost:22 -i {d}/telepy_tunnel_ed25519 telepy@here\"\n")));
+        w("program", &"\n".repeat(2 << 20));
         w("keys B/there.kh", "gw ssh-ed25519 AAAAC3there\n");
         w("keys B/here.kh", "gw ssh-ed25519 AAAAC3here\n");
         for (id, kh) in [("a2b3c4d5", "there.kh"), ("a2b3c4d6", "here.kh")] {
@@ -721,6 +721,7 @@ mod tests {
         let helpers = &sh[..sh.find("\nOS=$(uname").expect("helpers end before the first command")];
         let key = |text: &str| format!("uses_key {} && echo yes || echo no", sh_quote(text));
         let file = |name: &str| format!("has_port {} >/dev/null && echo yes || echo no", sh_quote(&format!("{d}/{name}")));
+        let program = |name: &str| format!("is_program {} && echo yes || echo no", sh_quote(&format!("{d}/{name}")));
         let cases = [
             (key(&format!("ssh -i '{d}/deploy secondary'")), "yes", "a key with a space in its name"),
             (key(&format!("ssh -i {d}/deploy")), "no", "another key, although the remembered one starts the same"),
@@ -728,7 +729,8 @@ mod tests {
             (key("ssh -i ~/telepy_tunnel_*19"), "yes", "the same from the home"),
             (file("sh-c.service"), "no", "sh -c to another server's port"),
             (file("own.service"), "yes", "sh -c to this one"),
-            (file("program"), "no", "a large program is no script of the tunnel, whatever is in it"),
+            (program("program"), "yes", "too large to be the script a parent process runs"),
+            (program("own.service"), "no", "small enough to be looked into"),
             (file("backup.sh"), "no", "the tunnel's key used for something else than a tunnel"),
             (file("rsync.sh"), "no", "rsync's -R and a -L are no reverse tunnel"),
             (format!("KEY_ELSEWHERE=; has_port {}; echo \"${{KEY_ELSEWHERE:+kept}}\"", sh_quote(&format!("{d}/backup.sh"))), "kept", "and the key such a script uses stays"),
