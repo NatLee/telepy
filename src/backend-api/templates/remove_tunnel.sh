@@ -63,11 +63,8 @@ lim() {
 }
 # The forward as files write it (a unit, a plist line, a script): older scripts carry the number.
 PORT_RE="(^|[^0-9])$T_PORT:(localhost|127\.0\.0\.1|\[::1\]|::1):[0-9]+"
-# A -R forward in a process or crontab line (never a -L with the same number).
-PROC_RE="-[A-Za-z]*R ?['\"]?([^ :'\"]*:)?$T_PORT:(localhost|127\.0\.0\.1|\[::1\]|::1):[0-9]+"
-# Any -R forward at all (new scripts ask for 0, so the number cannot tell; the key does), or the built-in client's
-# `telepy-carrier tunnel --forward 0:<host>:<port>`.
-ANY_R_RE="(-[A-Za-z]*R ?['\"]?([^ :'\"]*:)?[0-9]+:|--forward['\"]?[ =])"
+# A line worth reading for a forward at all (the facts below decide): a short option cluster with R, or --forward.
+FWD_HINT="(-[A-Za-z0-9]*R|--forward)"
 
 # Expand a leading ~ or $HOME.
 expand_path() {
@@ -92,31 +89,48 @@ km_check() {
     lim 10 ssh-keygen -y -P '' -f "$1" 2>/dev/null | awk '{print $2}' | grep -qxF -- "$T_KEY" && return 0
     [ -n "$SUDO" ] && lim 10 $SUDO ssh-keygen -y -P '' -f "$1" 2>/dev/null | awk '{print $2}' | grep -qxF -- "$T_KEY"
 }
+# Lists of paths (here and below) hold one a line, each between newlines: a path may have a space in it.
+NL='
+'
+# To walk one: `lines_on; for x in $LIST; do lines_off; …; done; lines_off`: no split at blanks, no glob.
+BLANKS=$IFS
+lines_on() { set -f; IFS=$NL; }
+lines_off() { set +f; IFS=$BLANKS; }
 # Answers are remembered per path (so sudo is asked once per key file, not once per line).
-KM_YES=" "
-KM_NO=" "
+KM_YES=$NL
+KM_NO=$NL
 key_matches() {
     km_file=$(expand_path "$1")
-    case "$KM_YES" in *" $km_file "*) return 0 ;; esac
-    case "$KM_NO" in *" $km_file "*) return 1 ;; esac
-    if km_check "$km_file"; then KM_YES="$KM_YES$km_file "; return 0; fi
-    KM_NO="$KM_NO$km_file "
+    case "$KM_YES" in *"$NL$km_file$NL"*) return 0 ;; esac
+    case "$KM_NO" in *"$NL$km_file$NL"*) return 1 ;; esac
+    if km_check "$km_file"; then KM_YES="$KM_YES$km_file$NL"; return 0; fi
+    KM_NO="$KM_NO$km_file$NL"
     return 1
 }
-# Key files a text (file contents or a command line) refers to: -i <path> (also quoted word by word: '-i' '/k'),
-# IdentityFile, docker's KEY_FILE=, <path>:/id_rsa and the built-in client's --identity <path>.
-# -i only as a word of its own: a path like ~/.ssh/telepy-id4tzeb5.known_hosts (an install id starting with i) names
-# no key, and taking it for one hid a command that uses the default keys.
-key_paths() {
-    printf '%s\n' "$1" | grep -oE -- "--identity['\"]?[ =]['\"]?[^ '\"]+" | sed -E "s/^--identity['\"]?[ =]['\"]?//"
-    printf '%s\n' "$1" | grep -oE -- "(^|[ '\"=])-i['\"]? ?['\"]?[^ '\"]+" | sed -E "s/^[ '\"=]?-i['\"]? ?['\"]?//"
-    printf '%s\n' "$1" | grep -oE -- "IdentityFile[ =]['\"]?[^ '\"]+" | sed -E "s/^IdentityFile[ =]['\"]?//"
-    printf '%s\n' "$1" | grep -oE -- "KEY_FILE=['\"]?[^ '\"]+" | sed -E "s/^KEY_FILE=['\"]?//"
-    printf '%s\n' "$1" | grep -oE -- "[^\"' ]+:/id_rsa" | sed 's#:/id_rsa$##'
+# @@telepy_ssh_words@@
+# Key files a text (file contents or a command line) refers to (the identity facts: -i, IdentityFile, --identity,
+# KEY_FILE=, a mount at /id_rsa), one a line. -i only as ssh's option: a path like ~/.ssh/telepy-id4tzeb5.known_hosts
+# names no key, and taking it for one hid a command that uses the default keys.
+key_paths() { facts_of identity "$(ssh_facts "$1")" | globbed "$HOME"; }
+# Paths on stdin, one a line, with a glob expanded as the shell that ran the command did (-i ~/.ssh/telepy_*; $1 = the
+# home of whoever ran it). A path that is there as it is written is itself.
+globbed() {
+    while IFS= read -r gl_p; do
+        case "$gl_p" in
+            *[*?[]*)
+                gl_p=$(HOME=$1; expand_path "$gl_p")
+                if [ -e "$gl_p" ]; then printf '%s\n' "$gl_p"; else (IFS=; for gl_f in $gl_p; do printf '%s\n' "$gl_f"; done); fi ;;
+            *) printf '%s\n' "$gl_p" ;;
+        esac
+    done
 }
 # Does this text use the tunnel's key?
 uses_key() {
-    for uk_path in $(key_paths "$1"); do key_matches "$uk_path" && return 0; done
+    while IFS= read -r uk_path; do
+        [ -n "$uk_path" ] && key_matches "$uk_path" </dev/null && return 0
+    done <<TELEPY_KEY_PATHS
+$(key_paths "$1")
+TELEPY_KEY_PATHS
     return 1
 }
 # The new service of a rename (named after the install id): never touched in relabel mode. Its login is
@@ -126,12 +140,19 @@ kept_new() {
     case "$1" in *"telepy-$KEEP_ID"*|*"tunnel.$KEEP_ID"*|*"-$KEEP_ID@"*|*"-$KEEP_ID."*@*) return 0 ;; esac
     return 1
 }
-# Ports a text dials: -p N (also -pN and '-p' 'N'), Port=N, SSH_REMOTE_PORT=N, the carrier's --server / --tcp host:N.
-# Nothing = it does not say.
+# Ports a text dials (-p, Port, SSH_REMOTE_PORT, the carrier's --server / --tcp host:N). Nothing = it does not say.
 dial_ports() {
-    printf '%s\n' "$1" | grep -oE -- "--(server|tcp)['\"]?[ =]['\"]?[^ '\"]+:[0-9]+" | grep -oE '[0-9]+$'
-    printf '%s\n' "$1" | grep -oE -- "(^|[ '\"=])-p['\"]? ?['\"]?[0-9]+" | grep -oE '[0-9]+$'
-    printf '%s\n' "$1" | grep -oE -- "(Port[= ]['\"]?|SSH_REMOTE_PORT[=:] ?['\"]?)[0-9]+" | grep -oE '[0-9]+$'
+    dp_facts=$(ssh_facts "$1")
+    facts_of port "$dp_facts"
+    facts_of server "$dp_facts" | sed -n 's/^.*:\([0-9][0-9]*\)$/\1/p'
+}
+# Its -R forwards: one of this tunnel's number (older scripts), or any at all (new scripts ask for 0, so the number
+# cannot tell; the key does) including the built-in client's --forward. Never a -L with the same number.
+fwd_mine() { facts_of forward "$(ssh_facts "$1")" | grep -Eq -- "^([^:]*:)?$T_PORT:(localhost|127\.0\.0\.1|\[::1\]|::1):[0-9]+"; }
+fwd_any() {
+    fa_facts=$(ssh_facts "$1")
+    [ -n "$(facts_of carrier_forward "$fa_facts")" ] && return 0
+    facts_of forward "$fa_facts" | grep -Eq -- "^([^:]*:)?[0-9]+:"
 }
 # --- which server a text dials -------------------------------------------------------------------------
 # The port decides first, as it always did: a text that names ports, none of them this gateway's, is another server's.
@@ -140,17 +161,6 @@ dial_ports() {
 # Anything that cannot be read with certainty (a path with a token this script does not expand, a file it may not
 # read, a certificate authority) is no evidence, and the port alone decides, as before.
 #
-# The known_hosts files a text names, one per line: ssh's UserKnownHostsFile in every way it is written (the option
-# or only its value in quotes, glued to -o, several files in one option; a process line has lost its quotes, so the
-# words after the first file that look like paths are files too), the built-in client's --known-hosts, and the file
-# a container mounts at /known_hosts.
-kh_values() {
-    printf '%s\n' "$1" | grep -oiE -- "UserKnownHostsFile ?[= ] ?\"[^\"]*\"" | sed -E "s/^[A-Za-z]+ ?[= ] ?\"//; s/\"\$//" | tr ' ' '\n'
-    printf '%s\n' "$1" | grep -oiE -- "UserKnownHostsFile ?[= ] ?'[^']*'" | sed -E "s/^[A-Za-z]+ ?[= ] ?'//; s/'\$//" | tr ' ' '\n'
-    printf '%s\n' "$1" | grep -oiE -- "UserKnownHostsFile[= ][^ '\"]+( +[/~%\$][^ '\"]+)*" | sed -E "s/^[A-Za-z]+[= ]//" | tr ' ' '\n'
-    printf '%s\n' "$1" | grep -oE -- "--known-hosts['\"]?[ =]['\"]?[^ '\"]+" | sed -E "s/^--known-hosts['\"]?[ =]['\"]?//"
-    printf '%s\n' "$1" | grep -oE -- "[^ \"']+:/known_hosts([: \"']|\$)" | sed -E "s#:/known_hosts.*\$##"
-}
 # A known_hosts path as the account ($2 = its home) would open it: ~, $HOME, %d; a shell variable the same text
 # assigns (the connection scripts write KNOWN_HOSTS="$HOME/.ssh/..." first); a relative path from the folder of the
 # file that names it ($4: a compose file mounts ./telepy_known_hosts). Fails when something is left unexpanded.
@@ -242,37 +252,32 @@ $(printf '%s\n' "$pf_text" | kh_keys "$po_alias")"
 pins_other() {
     [ -n "$T_GW_KEYS" ] || return 1
     po_home=${2:-$HOME}
-    po_alias=$(printf '%s\n' "$1" | grep -oiE -- "HostKeyAlias[= ][^ '\"]+" | head -n 1 | sed -E "s/^[A-Za-z]+[= ]//")
+    po_facts=$(ssh_facts "$1")
+    po_alias=$(facts_of alias "$po_facts" | head -n 1)
     # Keys in the text itself: the built-in client's --host-key, and the known_hosts lines a connection script carries.
-    po_keys=$(printf '%s\n' "$1" | grep -oE -- "--host-key['\"]?[ =]['\"]?([^ '\"]+ ){1,2}[A-Za-z0-9+/=]+" | sed -E "s/^--host-key['\"]?[ =]['\"]?//" | kh_keys "")
+    po_keys=$(facts_of host_key "$po_facts" | kh_keys "")
     # Lines the text carries itself (a downloaded script writes them out under the alias it then names).
     po_keys="$po_keys
 $(printf '%s\n' "$1" | kh_keys "$po_alias" exact)"
-    po_files=$(kh_values "$1")
-    # A line no environment entry can be (a name is never empty): docker inspect's mount.
-    po_mounts=$(printf '%s\n' "$1" | sed -n 's/^=known_hosts mount=//p')
+    # The known_hosts files it names: ssh's, the built-in client's, a container's mount (never a glob).
+    po_files=$({ facts_of known_hosts "$po_facts"; facts_of known_hosts_flag "$po_facts"; } | globbed "$po_home"; facts_of known_hosts_mount "$po_facts")
     # Dropbear's dbclient has no such option: it pins the host by name in the account's own known_hosts, and only
     # that host's own line counts there (the file holds every host the account ever met). OpenSSH without the option
     # is NOT read this way: its port may come from ~/.ssh/config and the same name may be pinned for another port.
-    if [ -z "$po_files$po_mounts" ] && printf '%s' "$1" | grep -Eq -- "(^|[ /'\"])dbclient([ '\"]|\$)"; then
-        po_host=$(printf '%s\n' "$1" | grep -oE -- "[A-Za-z0-9._-]+@[A-Za-z0-9._:-]+" | tail -n 1 | sed 's/^.*@//')
+    if [ -z "$po_files" ] && [ -n "$(facts_of dbclient "$po_facts")" ]; then
+        po_host=$(facts_of dest "$po_facts" | tail -n 1 | sed 's/^.*@//')
         [ -n "$po_host" ] || return 1
         [ -f "$po_home/.ssh/known_hosts" ] || return 1
         po_text=$(rd "$po_home/.ssh/known_hosts" </dev/null) || return 1
         po_keys="$po_keys
 $(printf '%s\n' "$po_text" | kh_keys "$po_host" exact)"
     fi
-    # Word by word, as the shell splits and expands them (a crontab's `telepy-*.known_hosts` is its shell's glob).
-    for po_file in $po_files; do
-        pin_file "$po_file" "$po_home" "$1" "$3" || return 1
-    done
-    # A container's mount is one path, even with a space in it, and nothing in it is expanded.
     while IFS= read -r po_file; do
         [ -n "$po_file" ] || continue
         pin_file "$po_file" "$po_home" "$1" "$3" || return 1
-    done <<TELEPY_KH_MOUNTS
-$po_mounts
-TELEPY_KH_MOUNTS
+    done <<TELEPY_KH_FILES
+$po_files
+TELEPY_KH_FILES
     po_keys=$(printf '%s\n' "$po_keys" | grep -v '^$')
     [ -n "$po_keys" ] || return 1
     printf '%s\n' "$po_keys" | grep -qx CA && return 1
@@ -314,7 +319,7 @@ home_of() {
 dials_here_with_forward() {
     [ -n "$T_GW_PORT" ] || return 1
     dial_ports "$1" | grep -qx -- "$T_GW_PORT" || return 1
-    printf '%s\n' "$1" | grep -Eq -- "-[A-Za-z]*R['\"]? ?['\"]?([^ :'\"]*:)?[0-9]+:"
+    facts_of forward "$(ssh_facts "$1")" | grep -Eq -- "^([^:]*:)?[0-9]+:"
 }
 default_key_of() {
     [ -n "$2" ] || return 1
@@ -346,27 +351,33 @@ conf_line() {
     cl_id=$(cl_get INSTALL_ID); cl_key=$(cl_get KEY); cl_port=$(cl_get GATEWAY_PORT); cl_kh=$(cl_get KNOWN_HOSTS)
     cl_alias=$(cl_get HOST_KEY_ALIAS); cl_ws=$(cl_get WS_URL)
     [ -n "$cl_kh" ] || cl_kh="$(dirname "$cl_conf")/telepy-$cl_id.known_hosts"
-    printf 'telepy-settings %s' "$cl_conf"
-    [ -z "$cl_key" ] || printf ' -i %s' "$cl_key"
+    printf 'telepy-settings %s' "$(ssh_quote "$cl_conf")"
+    [ -z "$cl_key" ] || printf ' -i %s' "$(ssh_quote "$cl_key")"
     # The gateway's port is named whatever the way in: it is part of which server this is, also on the web port only.
     printf ' -p %s' "${cl_port:-22}"
-    printf ' -o UserKnownHostsFile=%s' "$cl_kh"
-    [ -z "$cl_alias" ] || printf ' -o HostKeyAlias=%s' "$cl_alias"
+    # One file whatever the client (an ssh option would be split at a space).
+    printf ' --known-hosts %s' "$(ssh_quote "$cl_kh")"
+    [ -z "$cl_alias" ] || printf ' -o HostKeyAlias=%s' "$(ssh_quote "$cl_alias")"
     [ -z "$cl_ws" ] || printf ' --ws %s' "$cl_ws"
     printf ' -R 0:%s %s-%s@%s\n' "$(cl_get FORWARD)" "$(cl_get GATEWAY_USER)" "$cl_id" "$(cl_get GATEWAY_HOST)"
 }
 text_of() {
     # A launcher itself: its settings are its text (the launcher is the same file on every machine).
     case "$1" in */telepy-*.sh) conf_line "$1" && return 0 ;; esac
-    case "$1" in
-        *.plist) to_text=$(rd "$1" | tr '\n' ' ' | sed -e 's:</string>[[:space:]]*<string>: :g' -e 's:<[^>]*>: :g') ;;
-        *) to_text=$(rd "$1") ;;
-    esac
+    to_text=$(rd "$1")
     printf '%s\n' "$to_text"
     for to_launcher in $(printf '%s\n' "$to_text" | grep -oE "/[^ '\"<>]*/telepy-[a-z0-9]+\.sh" | sort -u); do
         conf_line "$to_launcher"
     done
     return 0
+}
+# Does a file run a reverse tunnel at all: a -R with a forward (or a variable) as its value (rsync has a -R too), the
+# built-in client's --forward, ssh's RemoteForward, or the tunnel image's settings.
+runs_tunnel() {
+    rt_facts=$(ssh_facts "$1")
+    [ -n "$(facts_of carrier_forward "$rt_facts")" ] && return 0
+    facts_of forward "$rt_facts" | grep -Eq '(^|:)[0-9]+:|\$' && return 0
+    printf '%s\n' "$1" | grep -Eqi 'RemoteForward|SSH_(TUNNEL|REMOTE)_(PORT|HOST)'
 }
 # A file of this tunnel: it carries its number (older scripts) or refers to its key, and dials this server.
 has_port() {
@@ -375,6 +386,11 @@ has_port() {
     hp_text=$(text_of "$1")
     hp_home=$(file_home "$1" "$(rd "$1")")
     if printf '%s\n' "$hp_text" | grep -Eq -- "$PORT_RE|SSH_TUNNEL_PORT[=:][\" ]*$T_PORT([^0-9]|$)" || uses_key "$hp_text" || default_key_of "$hp_text" "$hp_home"; then
+        # The key alone is not enough: a script may use it to log in somewhere (a backup). It stays, and so does the key.
+        if ! runs_tunnel "$hp_text"; then
+            uses_key "$hp_text" && KEY_ELSEWHERE="$KEY_ELSEWHERE $1"
+            return 1
+        fi
         if foreign "$hp_text" "$hp_home" "$(dirname "$1")"; then
             out kept other-server "$1$(port_note "$hp_text")"
             uses_key "$hp_text" && KEY_ELSEWHERE="$KEY_ELSEWHERE $1"
@@ -393,8 +409,8 @@ line_is_mine() {
     kept_new "$1" && return 1
     lm_home=$(line_home "$1")
     foreign "$1" "${2:-$lm_home}" && return 1
-    printf '%s' "$1" | grep -Eq -- "$PROC_RE" && return 0
-    printf '%s' "$1" | grep -Eq -- "$ANY_R_RE" || return 1
+    fwd_mine "$1" && return 0
+    fwd_any "$1" || return 1
     uses_key "$1" && return 0
     default_key_of "$1" "$lm_home"
 }
@@ -438,18 +454,25 @@ latelog() {
 "; STOPS=$((STOPS + 1)); out scheduled log "$2"
 }
 # known_hosts files the removed parts used (UserKnownHostsFile=…); deleted at the end when nothing else uses them.
-OLD_KH=""
+OLD_KH=$NL
 note_kh() {
-    for nk in $(printf '%s\n' "$1" | grep -oE -- "(UserKnownHostsFile[= ]|--known-hosts['\"]?[ =])['\"]?[^ '\"]+" | sed -E "s/^(UserKnownHostsFile[= ]|--known-hosts['\"]?[ =])['\"]?//"); do
+    nk_facts=$(ssh_facts "$1")
+    nk_files=$(facts_of known_hosts "$nk_facts"; facts_of known_hosts_flag "$nk_facts")
+    # Several files are somebody's own arrangement: what Telepy writes names one.
+    [ "$(printf '%s\n' "$nk_files" | sort -u | grep -c .)" -le 1 ] || return 0
+    while IFS= read -r nk; do
+        [ -n "$nk" ] || continue
         nk=$(expand_path "$nk")
         case "$nk" in /dev/null) continue ;; esac
         case "$(basename "$nk")" in *telepy*) ;; *) continue ;; esac
         kept_new "$nk" && continue
-        case " $OLD_KH " in *" $nk "*) ;; *) OLD_KH="$OLD_KH $nk" ;; esac
-    done
+        case "$OLD_KH" in *"$NL$nk$NL"*) ;; *) OLD_KH="$OLD_KH$nk$NL" ;; esac
+    done <<TELEPY_KH_NOTED
+$nk_files
+TELEPY_KH_NOTED
 }
 # Files the stop script deletes (left out when checking whether anything still uses known_hosts).
-GOING=" "
+GOING=$NL
 FOUND_JOIN=0
 
 q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
@@ -466,13 +489,17 @@ rmf() {
 # Where this tunnel's install keeps its files: ~/.ssh, and any folder a service file, plist, init script or crontab
 # line names this install's launcher in (a join run with --ssh-dir puts everything elsewhere: a machine whose home is
 # on tmpfs). Found from what starts the launcher, never guessed.
-INSTALL_DIRS="$HOME/.ssh"
+INSTALL_DIRS="$NL$HOME/.ssh$NL"
 if [ -n "$T_INSTALL$T_OLD_INSTALL" ]; then
     id_re="${T_INSTALL:-$T_OLD_INSTALL}"
     [ -z "$T_INSTALL" ] || [ -z "$T_OLD_INSTALL" ] || id_re="$T_INSTALL|$T_OLD_INSTALL"
-    for d in $( { for f in /etc/systemd/system/*.service "$HOME"/.config/systemd/user/*.service /Library/LaunchDaemons/*.plist "$HOME"/Library/LaunchAgents/*.plist /etc/init.d/telepy*; do [ -f "$f" ] && rd "$f"; done; command -v crontab >/dev/null 2>&1 && lim 10 crontab -l 2>/dev/null; } | grep -oE "/[^ '\"<>]*/telepy-($id_re)\.sh" | sed 's#/[^/]*$##' | sort -u ); do
-        case " $INSTALL_DIRS " in *" $d "*) ;; *) [ -d "$d" ] && INSTALL_DIRS="$INSTALL_DIRS $d" ;; esac
+    dirs=$( { for f in /etc/systemd/system/*.service "$HOME"/.config/systemd/user/*.service /Library/LaunchDaemons/*.plist "$HOME"/Library/LaunchAgents/*.plist /etc/init.d/telepy*; do [ -f "$f" ] && rd "$f"; done; command -v crontab >/dev/null 2>&1 && lim 10 crontab -l 2>/dev/null; } | grep -oE "/[^ '\"<>]*/telepy-($id_re)\.sh" | sed 's#/[^/]*$##' | sort -u )
+    lines_on
+    for d in $dirs; do
+        lines_off
+        case "$INSTALL_DIRS" in *"$NL$d$NL"*) ;; *) [ -d "$d" ] && INSTALL_DIRS="$INSTALL_DIRS$d$NL" ;; esac
     done
+    lines_off
 fi
 
 # --- systemd (system units: join as root, the autossh service script, units written by hand) ---------
@@ -498,9 +525,12 @@ if command -v systemctl >/dev/null 2>&1; then
             case "$logdir" in
                 telepy*) latelog "$SUDO rm -rf $(q "/var/log/$logdir")" "/var/log/$logdir" ;;
             esac
+            lines_on
             for lf in $logfiles; do
+                lines_off
                 case "$lf" in */telepy*) latelog "$SUDO rm -f $(q "$lf")" "$lf" ;; esac
             done
+            lines_off
         else
             out needs_root systemd "sudo systemctl disable --now $name && sudo rm -f $f && sudo systemctl daemon-reload"
         fi
@@ -546,33 +576,40 @@ if command -v launchctl >/dev/null 2>&1; then
                 later "launchctl bootout gui/$MY_UID/$(q "$label") >/dev/null 2>&1 || launchctl bootout user/$MY_UID/$(q "$label") >/dev/null 2>&1 || launchctl unload -w $(q "$f") >/dev/null 2>&1" stop "launchd $label"
                 later "rm -f $(q "$f")" file "$f" ;;
         esac
-        GOING="$GOING$f "
-        for lf in $(sed -n 's:.*<string>\(/[^<]*telepy[^<]*\.log\)</string>.*:\1:p' "$f" 2>/dev/null); do
+        GOING="$GOING$f$NL"
+        logfiles=$(sed -n 's:.*<string>\(/[^<]*telepy[^<]*\.log\)</string>.*:\1:p' "$f" 2>/dev/null)
+        lines_on
+        for lf in $logfiles; do
+            lines_off
             latelog "$SUDO rm -f $(q "$lf")" "$lf"
-            GOING="$GOING$lf "
+            GOING="$GOING$lf$NL"
         done
+        lines_off
     done
 fi
 
 # --- processes running this tunnel, and the scripts that started them ---------------------------------
 # (Background loops, ssh / autossh template scripts run by hand.)
 step "background loops"
-RUNNERS=""
+RUNNERS=$NL
+lines_on
 for d in $INSTALL_DIRS; do
+    lines_off
     for r in "$d/telepy-tunnel-$T_ID.sh" ${T_INSTALL:+"$d/telepy-$T_INSTALL.sh"} ${T_OLD_INSTALL:+"$d/telepy-$T_OLD_INSTALL.sh"}; do
-        case "$RUNNERS " in *" $r "*) continue ;; esac
+        case "$RUNNERS" in *"$NL$r$NL"*) continue ;; esac
         if has_port "$r"; then
-            RUNNERS="$RUNNERS $r"
+            RUNNERS="$RUNNERS$r$NL"
             FOUND_JOIN=1
         fi
     done
 done
+lines_off
 # Other loops in ~/.ssh that run this tunnel with its key, running or not: told apart by what they do, not by name
 # (a deleted tunnel's loop is left behind when a rejoin writes a new key to the same file).
 for r in "$HOME"/.ssh/telepy-*.sh; do
     case "$r" in *-uninstall.sh|*-ws.sh|*-ws.bin) continue ;; esac
-    case "$RUNNERS " in *" $r "*) continue ;; esac
-    has_port "$r" && RUNNERS="$RUNNERS $r"
+    case "$RUNNERS" in *"$NL$r$NL"*) continue ;; esac
+    has_port "$r" && RUNNERS="$RUNNERS$r$NL"
 done
 PIDS=""
 pinfo() {
@@ -622,9 +659,9 @@ if [ -r /proc/1/cmdline ]; then
 else
     ALL=$(ps -A -o pid= -o args= 2>/dev/null)
 fi
-MATCHED=$(printf '%s\n' "$ALL" | grep -E -- "$ANY_R_RE" | grep -E 'ssh|telepy' | grep -v 'telepy-remove-tunnel' | grep -v 'telepy-stop-' | while IFS= read -r l; do line_is_mine "$l" && printf '%s\n' "$l"; done)
+MATCHED=$(printf '%s\n' "$ALL" | grep -E -- "$FWD_HINT" | grep -E 'ssh|telepy' | grep -v 'telepy-remove-tunnel' | grep -v 'telepy-stop-' | while IFS= read -r l; do line_is_mine "$l" && printf '%s\n' "$l"; done)
 # A running tunnel to another server with this key: keep the key (and that tunnel).
-ELSEWHERE=$(printf '%s\n' "$ALL" | grep -E -- "$ANY_R_RE" | grep -E 'ssh|telepy' | grep -v 'telepy-remove-tunnel' | grep -v 'telepy-stop-' | while IFS= read -r l; do else_home=$(line_home "$l"); foreign "$l" "$else_home" && { uses_key "$l" || default_key_of "$l" "$else_home"; } && printf '%s\n' "$l"; done)
+ELSEWHERE=$(printf '%s\n' "$ALL" | grep -E -- "$FWD_HINT" | grep -E 'ssh|telepy' | grep -v 'telepy-remove-tunnel' | grep -v 'telepy-stop-' | while IFS= read -r l; do fwd_any "$l" || continue; else_home=$(line_home "$l"); foreign "$l" "$else_home" && { uses_key "$l" || default_key_of "$l" "$else_home"; } && printf '%s\n' "$l"; done)
 if [ -n "$ELSEWHERE" ]; then
     KEY_ELSEWHERE="$KEY_ELSEWHERE (a running ssh)"
     printf '%s\n' "$ELSEWHERE" | while IFS= read -r l; do
@@ -652,7 +689,7 @@ while IFS= read -r line; do
             [ "$SURVEY" = 1 ] || check_owner "$pp"
             PIDS="$pp$PIDS"
             PIDS=" $PIDS"
-            case "$RUNNERS " in *" $script "*) ;; *) RUNNERS="$RUNNERS $script" ;; esac
+            case "$RUNNERS" in *"$NL$script$NL"*) ;; *) RUNNERS="$RUNNERS$script$NL" ;; esac
         fi
         pp=$(ppid_of "$pp")
         hops=$((hops + 1))
@@ -665,7 +702,9 @@ EOF
 # runner counts (`sh <runner>`, `/bin/bash <runner>`, `busybox ash <runner>`): an editor or a pager that has the file
 # open is somebody's work, not the loop.
 if [ "$SURVEY" = 0 ]; then
+    lines_on
     for r in $RUNNERS; do
+        lines_off
         printf '%s\n' "$ALL" | awk -v r="$r" '
             {
                 prog = $2; sub(/^.*\//, "", prog)
@@ -673,7 +712,11 @@ if [ "$SURVEY" = 0 ]; then
                 if (prog == "busybox") { prog = $3; at = 4 }
                 if (prog !~ /^(sh|bash|dash|ash|ksh|zsh)$/) next
                 while (at <= NF && $at ~ /^-/) at++
-                if ($at == r) print
+                # The runner is the rest of the line up to its arguments: its path may have a space.
+                rest = $0
+                for (i = 1; i < at; i++) sub(/^[ \t]*[^ \t]+/, "", rest)
+                sub(/^[ \t]+/, "", rest)
+                if (index(rest " ", r " ") == 1) print
             }' > "${STOP}.loops" 2>/dev/null
         while IFS= read -r line; do
             pid=$(printf '%s' "$line" | awk '{print $1}')
@@ -685,13 +728,14 @@ if [ "$SURVEY" = 0 ]; then
         done < "${STOP}.loops"
         rm -f "${STOP}.loops"
     done
+    lines_off
 fi
 
 # Crontab lines pointing at the runners or carrying the forward.
 # Lines of a crontab / rc.local ($1, of the account whose home is $3) that start another server's tunnel with this
 # tunnel's key: the key stays for them.
 note_elsewhere() {
-    ne_lines=$(printf '%s\n' "$1" | grep -E -- "$ANY_R_RE" | while IFS= read -r l; do foreign "$l" "$3" && ( HOME=$3; KM_YES=" "; KM_NO=" "; uses_key "$l" || default_key_of "$l" "$3" ) && printf '%s\n' "$l"; done)
+    ne_lines=$(printf '%s\n' "$1" | grep -E -- "$FWD_HINT" | while IFS= read -r l; do fwd_any "$l" || continue; foreign "$l" "$3" && ( HOME=$3; KM_YES=$NL; KM_NO=$NL; uses_key "$l" || default_key_of "$l" "$3" ) && printf '%s\n' "$l"; done)
     [ -n "$ne_lines" ] || return 0
     KEY_ELSEWHERE="$KEY_ELSEWHERE ($2)"
     printf '%s\n' "$ne_lines" | while IFS= read -r l; do out kept other-server "$(printf '%s' "$l" | cut -c1-400)$(port_note "$l")"; done
@@ -700,7 +744,9 @@ crontab_clean() {
     CR=$(lim 10 $1 crontab -l 2>/dev/null) || return 0
     note_elsewhere "$CR" "a crontab line of $2" "$3"
     KEEP=$(printf '%s\n' "$CR" | while IFS= read -r l; do line_is_mine "$l" "$3" || printf '%s\n' "$l"; done)
-    for r in $RUNNERS; do KEEP=$(printf '%s\n' "$KEEP" | grep -vF -- "$r"); done
+    lines_on
+    for r in $RUNNERS; do lines_off; KEEP=$(printf '%s\n' "$KEEP" | grep -vF -- "$r"); done
+    lines_off
     [ "$KEEP" = "$CR" ] && return 0
     printf '%s\n' "$CR" | grep -v -x -F -- "$KEEP" | while IFS= read -r l; do [ -n "$l" ] && out found cron "$l"; done
     [ "$SURVEY" = 1 ] && return 0
@@ -726,7 +772,7 @@ if [ -f /etc/rc.common ]; then
         if [ "$ROOT" = 1 ]; then
             $SUDO "$f" disable >/dev/null 2>&1
             later "$SUDO $(q "$f") stop >/dev/null 2>&1; $SUDO rm -f $(q "$f")" stop "init.d $name"
-            GOING="$GOING$f "
+            GOING="$GOING$f$NL"
         else
             out needs_root initd "sudo $f disable; sudo $f stop; sudo rm -f $f"
         fi
@@ -738,7 +784,9 @@ if [ -f /etc/rc.local ]; then
     RL_HOME=$(home_of root)
     note_elsewhere "$RL" "a line of /etc/rc.local" "${RL_HOME:-/root}"
     RL_KEEP=$(printf '%s\n' "$RL" | while IFS= read -r l; do line_is_mine "$l" "${RL_HOME:-/root}" || printf '%s\n' "$l"; done)
-    for r in $RUNNERS; do RL_KEEP=$(printf '%s\n' "$RL_KEEP" | grep -vF -- "$r"); done
+    lines_on
+    for r in $RUNNERS; do lines_off; RL_KEEP=$(printf '%s\n' "$RL_KEEP" | grep -vF -- "$r"); done
+    lines_off
     if [ "$RL_KEEP" != "$RL" ]; then
         printf '%s\n' "$RL" | grep -v -x -F -- "$RL_KEEP" | while IFS= read -r l; do [ -n "$l" ] && out found rc.local "$l"; done
         if [ "$SURVEY" = 0 ]; then
@@ -748,7 +796,9 @@ if [ -f /etc/rc.local ]; then
     fi
 fi
 
+lines_on
 for r in $RUNNERS; do
+    lines_off
     # A launcher of the settings layout is a loop only when its settings say so; under a service manager it is a
     # file of that service (the unit / plist / init script is what was found as the service).
     r_kind=loop
@@ -757,17 +807,21 @@ for r in $RUNNERS; do
     out found "$r_kind" "$r"
     note_kh "$(text_of "$r")"
     # Its log: next to it, or wherever it appends (`>> /path/x.log`).
-    logs="${r%.sh}.log $(rd "$r" | sed -n 's/.*>> *\([^ ]*telepy[^ ]*\.log\).*/\1/p' | tr -d "'\"")"
+    logs="${r%.sh}.log$NL$(rd "$r" | sed -n 's/.*>> *\([^ ]*telepy[^ ]*\.log\).*/\1/p' | tr -d "'\"")"
     [ "$SURVEY" = 1 ] || rmf "$r" file
-    GOING="$GOING$r "
+    GOING="$GOING$r$NL"
+    lines_on
     for log in $logs; do
+        lines_off
         if [ -f "$log" ]; then
-            case "$GOING" in *" $log "*) continue ;; esac
+            case "$GOING" in *"$NL$log$NL"*) continue ;; esac
             latelog "rm -f $(q "$log")" "$log"
-            GOING="$GOING$log "
+            GOING="$GOING$log$NL"
         fi
     done
+    lines_off
 done
+lines_off
 
 # Downloaded scripts of this tunnel that are not running (ssh / autossh / docker templates).
 step "downloaded scripts"
@@ -809,7 +863,7 @@ if [ -n "$DOCKER" ]; then
         fi
         cname=$(lim 10 $DOCKER inspect -f '{{.Name}}' "$c" 2>/dev/null | sed 's:^/::')
         # The server it dials: its environment names the port, and the known_hosts it mounts pins the host keys.
-        dk_text=$(lim 10 $DOCKER inspect -f '{{range .Config.Env}}{{println .}}{{end}}{{range .Mounts}}{{if eq .Destination "/known_hosts"}}=known_hosts mount={{.Source}}{{end}}{{end}}' "$c" 2>/dev/null)
+        dk_text=$(lim 10 $DOCKER inspect -f '{{range .Config.Env}}{{printf "%q" .}}{{println}}{{end}}{{range .Mounts}}{{if eq .Destination "/known_hosts"}}{{printf "%q" .Source}}:/known_hosts{{end}}{{end}}' "$c" 2>/dev/null)
         if foreign "$dk_text" "$HOME"; then
             out kept other-server "docker $cname$(port_note "$dk_text")"
             KEY_ELSEWHERE="$KEY_ELSEWHERE (the container $cname)"
@@ -824,9 +878,13 @@ if [ -n "$DOCKER" ]; then
             telepy-*) printf '%s' "$project" | grep -Eqx 'telepy-[a-z0-9]{8}' && latelog "$DOCKER network rm ${project}_default >/dev/null 2>&1 || true" "network ${project}_default" ;;
         esac
         compose=$(lim 10 $DOCKER inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$c" 2>/dev/null)
-        for cf in $(printf '%s' "$compose" | tr ',' ' '); do
+        compose=$(printf '%s' "$compose" | tr ',' '\n')
+        lines_on
+        for cf in $compose; do
+            lines_off
             if has_port "$cf"; then rmf "$cf" file; fi
         done
+        lines_off
         # The host keys file a one-time compose install wrote next to its file (named after the install).
         dk_kh=$(lim 10 $DOCKER inspect -f '{{range .Mounts}}{{if eq .Destination "/known_hosts"}}{{.Source}}{{end}}{{end}}' "$c" 2>/dev/null)
         case "${dk_kh##*/}" in telepy-????????.known_hosts) [ -f "$dk_kh" ] && rmf "$dk_kh" file ;; esac
@@ -849,7 +907,7 @@ if [ "$T_MODE" != relabel ]; then
         [ -f "$k.pub" ] || continue
         if awk '{print $2}' "$k.pub" 2>/dev/null | grep -qxF -- "$T_KEY"; then
             if [ -n "$KEY_ELSEWHERE" ] && [ "$SURVEY" = 0 ]; then
-                out kept key "$k (a tunnel to another server uses it too:$KEY_ELSEWHERE)"
+                out kept key "$k (something else uses it too, such as a tunnel to another server:$KEY_ELSEWHERE)"
             else
                 [ -n "$KEY_ELSEWHERE" ] && out note key-shared "$k"
                 rmf "$k" key
@@ -871,15 +929,20 @@ for U in "$SSH_DIR/telepy-uninstall-$T_ID.sh" ${T_INSTALL:+"$SSH_DIR/telepy-$T_I
 done
 # A loop found only by its running process (no crontab line, a join with --service loop --ssh-dir): its launcher's
 # folder is one of the install's too.
+lines_on
 for rn in $RUNNERS; do
+    lines_off
     case "$rn" in
         */"telepy-${T_INSTALL:-/}.sh"|*/"telepy-${T_OLD_INSTALL:-/}.sh")
             rn_d=${rn%/*}
-            case " $INSTALL_DIRS " in *" $rn_d "*) ;; *) [ -d "$rn_d" ] && INSTALL_DIRS="$INSTALL_DIRS $rn_d" ;; esac ;;
+            case "$INSTALL_DIRS" in *"$NL$rn_d$NL"*) ;; *) [ -d "$rn_d" ] && INSTALL_DIRS="$INSTALL_DIRS$rn_d$NL" ;; esac ;;
     esac
 done
+lines_off
 # Everything below is looked for in each folder this install keeps files in (INSTALL_DIRS).
+lines_on
 for IDIR in $INSTALL_DIRS; do
+    lines_off
     # The SSH-over-WebSocket carrier (used by this tunnel only; a rename copied it to the new name first).
     for f in "$IDIR/telepy-ws-$T_ID.py" "$IDIR/telepy-ws-$T_ID.sh" ${T_INSTALL:+"$IDIR/telepy-$T_INSTALL-ws.py" "$IDIR/telepy-$T_INSTALL-ws.bin" "$IDIR/telepy-$T_INSTALL-ws.sh"}; do
         kept_new "$f" && continue
@@ -917,30 +980,47 @@ for IDIR in $INSTALL_DIRS; do
         [ "$SURVEY" = 1 ] || [ "$T_MODE" = relabel ] || { rmf "$REC" record; rm -f "$IDIR/telepy-$T_INSTALL.pid" 2>/dev/null; }
     fi
 done
+lines_off
 # known_hosts: the ones the removed parts used, plus (delete) the join's. Kept while anything else still uses one:
 # a unit, a plist, a loop, or this computer's own ssh config (a device is often someone's laptop too).
 step "known_hosts files"
 KHS="$OLD_KH"
 if [ "$T_MODE" = delete ]; then
-    for k in "$SSH_DIR/telepy_known_hosts" $(for IDIR in $INSTALL_DIRS; do printf '%s ' ${T_INSTALL:+"$IDIR/telepy-$T_INSTALL.known_hosts"}; done); do
-        case " $KHS " in *" $k "*) ;; *) KHS="$KHS $k" ;; esac
+    case "$KHS" in *"$NL$SSH_DIR/telepy_known_hosts$NL"*) ;; *) KHS="$KHS$SSH_DIR/telepy_known_hosts$NL" ;; esac
+    lines_on
+    for IDIR in $INSTALL_DIRS; do
+        lines_off
+        [ -n "$T_INSTALL" ] || continue
+        case "$KHS" in *"$NL$IDIR/telepy-$T_INSTALL.known_hosts$NL"*) ;; *) KHS="$KHS$IDIR/telepy-$T_INSTALL.known_hosts$NL" ;; esac
     done
+    lines_off
 fi
+lines_on
 for KH in $KHS; do
+    lines_off
     [ -f "$KH" ] || continue
     if [ "$SURVEY" = 1 ]; then out found known_hosts "$KH"; continue; fi
     USERS=""
+    # By its name alone: the folder may be written in any way (in full, ~, $HOME, %h, ${SSH_DIR}). Too much kept is
+    # better than another tunnel's pin gone.
+    kh_name=${KH##*/}
     for f in /etc/systemd/system/*.service "$HOME"/.config/systemd/user/*.service /Library/LaunchDaemons/*.plist "$HOME"/Library/LaunchAgents/*.plist /etc/init.d/telepy* "$SSH_DIR"/telepy-*.sh "$SSH_DIR/config" "$SSH_DIR"/telepy/*.conf; do
         [ -f "$f" ] || continue
-        case "$GOING" in *" $f "*) continue ;; esac
-        grep -qF "$KH" "$f" 2>/dev/null && USERS="$USERS $f"
+        case "$GOING" in *"$NL$f$NL"*) continue ;; esac
+        grep -qF -- "$kh_name" "$f" 2>/dev/null && USERS="$USERS $f"
     done
-    case "$KH" in "$SSH_DIR"/telepy_known_hosts) grep -qF "telepy_known_hosts" "$SSH_DIR/config" 2>/dev/null && USERS="$USERS $SSH_DIR/config" ;; esac
+    # Another install's settings, while its launcher is there.
+    for f in "$SSH_DIR"/telepy-*.install; do
+        [ -f "${f%.install}.sh" ] || continue
+        case "$GOING" in *"$NL${f%.install}.sh$NL"*) continue ;; esac
+        grep -qF -- "$kh_name" "$f" 2>/dev/null && USERS="$USERS $f"
+    done
     # A line that starts a tunnel at boot (another server's stays, with the key): the file it pins its host by stays too.
-    if command -v crontab >/dev/null 2>&1 && lim 10 crontab -l 2>/dev/null | grep -qF -e "$KH" -e "~/.ssh/$(basename "$KH")"; then USERS="$USERS (a crontab line)"; fi
-    if rd /etc/rc.local 2>/dev/null | grep -qF -e "$KH" -e "~/.ssh/$(basename "$KH")"; then USERS="$USERS /etc/rc.local"; fi
+    if command -v crontab >/dev/null 2>&1 && lim 10 crontab -l 2>/dev/null | grep -qF -- "$kh_name"; then USERS="$USERS (a crontab line)"; fi
+    if rd /etc/rc.local 2>/dev/null | grep -qF -- "$kh_name"; then USERS="$USERS /etc/rc.local"; fi
     if [ -n "$USERS" ]; then out kept file "$KH (still used by$USERS)"; else rmf "$KH" file; fi
 done
+lines_off
 
 if [ "$SURVEY" = 1 ]; then
     :
