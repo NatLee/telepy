@@ -253,6 +253,8 @@ export function sessionFailure(code: number, message?: string, rdp?: RdpPrefligh
             return { key: "desktop.err.engineClosed", at: "telepy" };
         case 4014:
             return { key: "desktop.err.stopped", at: "telepy" };
+        case 4024:
+            return { key: "desktop.err.deviceChanged", at: "telepy" };
         case 4400:
             return { key: "desktop.err.protocol", at: "web" };
         case 4009:

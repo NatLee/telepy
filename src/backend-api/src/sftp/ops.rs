@@ -195,6 +195,40 @@ pub fn backup_path(path: &str, nonce: &str) -> String {
     join(&parent(path), &format!(".{name}.telepy-{nonce}.bak"))
 }
 
+/// [`put_in_place`] 沒做成。/ [`put_in_place`] did not go through.
+#[derive(Debug)]
+pub enum NotPlaced {
+    /// 跟原本一樣。/ Nothing changed.
+    Unchanged(SftpError),
+    /// 原本的東西沒能確定放回去：不在原位就在暫時的名字上。/ It is not certain the original is back: when it is not in its place
+    /// it is under its temporary name.
+    Stranded(SftpError),
+}
+
+/// SFTP 不能蓋掉已經有的名字，所以先把 `original` 移到 `aside`，再把 `from` 改名成 `to`；第二步不成就把 `original` 放回去。連線
+/// 中途斷了不知道第一步做了沒：也試著放回去，暫時的名字上沒有東西 = 沒做。/ SFTP cannot rename onto a name in use, so `original`
+/// moves `aside` first and then `from` becomes `to`; when that fails `original` is put back. When the connection broke it
+/// is not known whether the first step happened: putting back is tried too, and nothing under the temporary name means
+/// it did not.
+pub async fn put_in_place<Fut>(rename: impl Fn(String, String) -> Fut, original: &str, aside: &str, from: &str, to: &str) -> Result<(), NotPlaced>
+where
+    Fut: std::future::Future<Output = Result<(), SftpError>>,
+{
+    let e = match rename(original.into(), aside.into()).await {
+        Ok(()) => match rename(from.into(), to.into()).await {
+            Ok(()) => return Ok(()),
+            Err(e) => e,
+        },
+        Err(e @ SftpError::Status(_)) => return Err(NotPlaced::Unchanged(e)),
+        Err(e) => e,
+    };
+    match rename(aside.into(), original.into()).await {
+        Ok(()) => Err(NotPlaced::Unchanged(e)),
+        Err(SftpError::Status(s)) if s.status_code == StatusCode::NoSuchFile => Err(NotPlaced::Unchanged(e)),
+        Err(_) => Err(NotPlaced::Stranded(e)),
+    }
+}
+
 /// 錯誤分類 → (HTTP 狀態, code)。訊息照 sftp-server 給的。/ Classify an SFTP error into a status + code.
 pub fn classify(e: &SftpError) -> (u16, &'static str) {
     match e {
@@ -559,6 +593,60 @@ pub fn cp_command(from: &str, to: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 存檔與只改大小寫的改名共用的兩步：每一步拒絕、斷線、斷線但其實做了，最後檔案在哪、怎麼說。/ The two steps saving and a
+    /// case-only rename share: each step refused, cut off, or cut off after it happened; where the file ends up and what
+    /// is said.
+    #[tokio::test]
+    async fn a_failed_swap_says_where_the_original_is() {
+        #[derive(Clone, Copy, PartialEq)]
+        enum Step {
+            Ok,
+            Refused,
+            /// 連線斷了，沒做。/ The connection broke, nothing happened.
+            Cut,
+            /// 做了，但回答沒回來。/ It happened, but the answer never came.
+            CutAfter,
+        }
+        use Step::*;
+        let status = |code| SftpError::Status(russh_sftp::protocol::Status { id: 0, status_code: code, error_message: String::new(), language_tag: String::new() });
+        // (each rename, in order; the last repeats) → what is said, and where the original is
+        for (steps, said, original_at) in [
+            (vec![Ok, Ok], "done", "aside"),
+            (vec![Refused], "unchanged", "file"),
+            (vec![Ok, Refused, Ok], "unchanged", "file"),
+            (vec![Ok, Refused, Refused], "stranded", "aside"),
+            (vec![Ok, Cut, Cut], "stranded", "aside"),
+            (vec![CutAfter, Cut], "stranded", "aside"),
+            (vec![CutAfter, Ok], "unchanged", "file"),
+            (vec![Cut, Ok], "unchanged", "file"),
+            (vec![Cut, Cut], "stranded", "file"),
+        ] {
+            let names = std::sync::Mutex::new(std::collections::BTreeMap::from([("file", "original"), ("tmp", "new")]));
+            let n = std::sync::atomic::AtomicUsize::new(0);
+            let step = |a: String, b: String| {
+                let step = steps[n.fetch_add(1, std::sync::atomic::Ordering::SeqCst).min(steps.len() - 1)];
+                let mut names = names.lock().unwrap();
+                let to = ["file", "aside", "tmp"].into_iter().find(|x| *x == b).unwrap();
+                match step {
+                    Refused => return Err(status(StatusCode::PermissionDenied)),
+                    Cut => return Err(SftpError::Timeout),
+                    Ok | CutAfter => {}
+                }
+                let Some(what) = names.remove(a.as_str()) else { return Err(status(StatusCode::NoSuchFile)) };
+                names.insert(to, what);
+                if step == CutAfter { Err(SftpError::Timeout) } else { Result::Ok(()) }
+            };
+            let rename = |a, b| std::future::ready(step(a, b));
+            let got = match put_in_place(rename, "file", "aside", "tmp", "file").await {
+                Result::Ok(()) => "done",
+                Err(NotPlaced::Unchanged(_)) => "unchanged",
+                Err(NotPlaced::Stranded(_)) => "stranded",
+            };
+            let at = names.lock().unwrap().iter().find(|(_, what)| **what == "original").map(|(at, _)| *at);
+            assert_eq!((got, at), (said, Some(original_at)), "{}", steps.iter().map(|s| *s as u8).fold(String::new(), |a, s| format!("{a}{s}")));
+        }
+    }
 
     #[test]
     fn ntfs_upper_case_of_greek_with_ypogegrammeni_and_of_ss() {

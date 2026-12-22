@@ -153,6 +153,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
         }
     };
     let desktop::Handoff { credentials, prepared } = handoff;
+    let dev = prepared.lease.tunnel();
     // VNC：橋先走安全握手（guacd 做不了的 VeNCrypt 由後端做），結果從這裡回來。
     // VNC: the bridge runs the security handshake first (Telepy does the VeNCrypt guacd cannot) and reports here.
     let (vnc_tx, mut vnc_rx) = tokio::sync::oneshot::channel::<Result<Outcome, VncError>>();
@@ -384,6 +385,12 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
                 signed_out = Some(why);
                 break "signed out";
             }
+            // 通道換了裝置：馬上結束，不等連線斷掉後那句籠統的錯誤。/ The tunnel's device changed: end now, ahead of the vague error
+            // the cut connection brings.
+            () = state.gateway.ports.left(dev) => {
+                close_code = Some(super::CLOSE_DEVICE_CHANGED);
+                break "device";
+            }
             _ = session.stop.notified() => {
                 // 不先送 `disconnect` 指令：瀏覽器會把它當成正常結束，看不到 4014 的原因。
                 // No `disconnect` instruction first: the browser would treat it as a normal end and miss the 4014.
@@ -392,6 +399,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
             }
         }
     } };
+    let (reason, close_code) = super::why_it_ended(&state, dev, reason, close_code);
     let duration = connected_at.elapsed();
     let mut message = format!("{opened} closed after {} ({reason}, session {}; {})", fmt_duration(duration), short(&session_id), stats.summary());
     // 要了聲音、guacd 卻沒開聲音串流 = RDP 伺服器沒接受聲音轉送（Windows 的原則關了、xrdp 沒裝 pulseaudio-module-xrdp）。
