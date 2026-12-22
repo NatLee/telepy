@@ -89,16 +89,20 @@ pub async fn open(db: &Db, o: &Opening<'_>) -> sqlx::Result<Option<IpChange>> {
 }
 
 /// 探測的結果，寫在 `started` 開始的那一段上；那一段的列不在（它開始時沒寫進去）= `RowNotFound`，什麼都不寫。公網 IP 也記在
-/// 連線歷史那一列：gateway 只看到內部位址時，那才是這次連線真正的來源。/ What a probe learned, on the period that began at
+/// 連線歷史那一列：gateway 只看到內部位址時，那才是這次連線真正的來源。有回答也算「看到它」：行程被砍掉後，還開著的那一段就收在
+/// 這個時間。/ What a probe learned, on the period that began at
 /// `started`; when that period has no row (its start was not written) this is `RowNotFound` and nothing is written. The
-/// public IP goes on the history row too: behind an internal peer that is where the connection really came from.
+/// public IP goes on the history row too: behind an internal peer that is where the connection really came from. An answer
+/// also counts as having seen the device: after a killed process, the period left open is closed at that time.
 pub async fn probed(db: &Db, tunnel_id: i64, started: &str, probed: &Probed, at: &str) -> sqlx::Result<Option<IpChange>> {
     let mut tx = db.write.begin().await?;
     let written = sqlx::query(&format!(
-        "UPDATE {E} SET hostname = COALESCE(?, hostname), lan = COALESCE(?, lan), \
+        "UPDATE {E} SET last_seen_at = CASE WHEN ? IS NULL THEN ? ELSE last_seen_at END, hostname = COALESCE(?, hostname), lan = COALESCE(?, lan), \
          facts_at = CASE WHEN ? IS NOT NULL THEN ? ELSE facts_at END, facts = COALESCE(?, facts), \
          probe_error = ?, probed_at = ? WHERE tunnel_id = ? AND connected_at = ?"
     ))
+    .bind(&probed.error)
+    .bind(at)
     .bind(&probed.hostname)
     .bind(&probed.lan)
     .bind(&probed.facts)
