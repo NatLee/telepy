@@ -10,6 +10,22 @@
 
 ターゲットはトンネルで、デバイスのアカウントを付けることもできます。`box` ならトンネルのデフォルトのアカウント、`box@pi` なら `pi` を使います（`pi@box` でも可）。`telepy <コマンド> --help` で、そのコマンドのすべてのオプションと、最後にその例を表示できます。`telepy examples` はトピック別（`telepy examples forward`）やコマンド別（`telepy examples lan wake`）に例を表示します。
 
+デバイスの名前を忘れたら、`telepy ssh`、`sftp`、`status`、`vpn` ではトンネルを省略して、一覧から選べます。
+
+```
+$ telepy ssh
+Choose a device for ssh: rpi
+❯ natlee-rpi5  online   8 ms    home
+  rpi-garage   offline  3d ago  home
+2 of 13 devices · ↑↓ move · type to filter · Enter choose · Esc cancel
+
+→ telepy ssh natlee-rpi5@pi
+```
+
+↑ ↓ で移動、文字を打つと名前とラベルで絞り込み、Enter で決定、Esc か Ctrl+C で取り消し（終了コード 130）です。アカウントが複数あってデフォルトがないトンネルでは、続けてアカウントを選びます。選んだあとに完全なコマンドが表示されるので、次からはそのまま打てます（`--` より後ろは、パスワードが入っているかもしれないので `…` と表示します）。オフラインのデバイスは最後に並び、選べるのは `status` だけです。トンネルが 1 本だけなら、`status` と `vpn` はそれをそのまま使います。
+
+一覧が出るのは、答える人がいるときだけです。パイプにつないだとき、`--plain` や `--json` を付けたとき、`CI` が設定されているときは、トンネルの省略はこれまでどおりの扱いです。`status` と `vpn` は 1 本しかなければそれを使い、それ以外はエラーです。ほかのコマンドは決して尋ねません。急いで選んだデバイスで `exec`、`cp`、`rejoin` が走るのは、便利とは言いません。
+
 ### トンネルを探す
 
 ```sh

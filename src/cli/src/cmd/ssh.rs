@@ -135,8 +135,17 @@ fn hand_over(mut cmd: Command) -> Result<i32> {
     Ok(status.code().unwrap_or(1))
 }
 
+/// `ssh` / `sftp` 的通道：填了就用；沒填就讓人選（`parse` 只在能問的時候才讓它空著）。
+/// The tunnel of `ssh` / `sftp`: the one named, else picked (`parse` lets it be missing only where asking is possible).
+fn ready(api: &Api, word: &str, target: Option<&str>, opts: &SshOpts) -> Result<(PathBuf, String)> {
+    match target {
+        Some(named) => choose::prepare_or_ask(api, word, named, opts).map(|(file, alias, _)| (file, alias)),
+        None => prepare_ssh(api, &choose::device(api, &dashboard(api)?, word, choose::For::Connect, true)?, opts),
+    }
+}
+
 pub(crate) fn ssh(api: &Api, a: &SshArgs) -> Result<i32> {
-    let (file, alias) = prepare_ssh(api, &a.target, &a.opts)?;
+    let (file, alias) = ready(api, "ssh", a.target.as_deref(), &a.opts)?;
     let mut cmd = Command::new("ssh");
     cmd.arg("-F").arg(&file).args(forward_args(a)).args(extra_opts(&a.opts)).arg(&alias).args(&a.command);
     hand_over(cmd)
@@ -367,7 +376,7 @@ pub(crate) fn rsync(api: &Api, a: &RsyncArgs) -> Result<i32> {
 }
 
 pub(crate) fn sftp(api: &Api, a: &SftpArgs) -> Result<i32> {
-    let (file, alias) = prepare_ssh(api, &a.target, &a.opts)?;
+    let (file, alias) = ready(api, "sftp", a.target.as_deref(), &a.opts)?;
     let mut cmd = Command::new("sftp");
     cmd.arg("-F").arg(&file).args(extra_opts(&a.opts)).arg(&alias);
     hand_over(cmd)

@@ -46,6 +46,7 @@ pub mod oauth;
 /// 密碼規則：與伺服器、網頁同一份（`telepy password` 送出前先在這裡檢查）。/ Password rules, shared with the server and the web.
 #[path = "../../backend-api/src/password_rules.rs"]
 pub mod password_rules;
+pub mod pick;
 pub mod prefs;
 pub mod proxy;
 /// HTTP 代理請求的讀法：跟後端的代理入口同一個檔。/ Reading HTTP proxy requests: the same file as the backend's proxy endpoint.
@@ -88,7 +89,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
-use clap::{Args, CommandFactory, Parser, Subcommand};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use clap_complete::engine::ArgValueCompleter;
 use reqwest::Method;
 use serde_json::{json, Value};
@@ -153,6 +154,8 @@ pub fn run(cli: Cli) -> Result<i32> {
     // 金鑰檢查擋下、說明已經印過：結束碼 1，不再多一行 `telepy: …`。/ Stopped by the key check (explained): exit 1, no extra line.
     match result {
         Err(e) if e.is::<keycheck::Stopped>() => Ok(1),
+        // 在選單裡按了 Esc / Ctrl+C：不多說，130 跟 Ctrl+C 一樣。/ Esc / Ctrl+C in the menu: nothing to add, 130 like Ctrl+C.
+        Err(e) if e.is::<pick::Cancelled>() => Ok(130),
         other => other,
     }
 }

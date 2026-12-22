@@ -1,7 +1,6 @@
 //! `telepy` 的進入點：解析參數、跑、把錯誤印出來。/ Entry point: parse, run, print errors.
 #[macro_use]
 extern crate telepy_carrier;
-use clap::FromArgMatches;
 use telepy_cli::{color, complete};
 
 fn main() {
@@ -24,8 +23,7 @@ fn main() {
     let when = color::when_from_args(&args);
     color::set(when);
     color::set_links(color::links_supported(|k| std::env::var(k).ok()));
-    let matches = telepy_cli::command().color(when.clap()).get_matches_from(args);
-    let cli = telepy_cli::Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    let cli = telepy_cli::parse(args, when.clap());
     match telepy_cli::run(cli) {
         Ok(code) => {
             // 輸出寫不出去（導到 `/dev/full`、磁碟滿）卻說成功，腳本會以為拿到了完整的結果：改回失敗並說原因。

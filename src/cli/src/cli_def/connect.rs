@@ -44,7 +44,7 @@ pub struct LsArgs {
 
 #[derive(Args, Debug)]
 pub struct StatusArgs {
-    /// Tunnel name or id (may be left out when you can use only one tunnel, as with a tunnel token)
+    /// Tunnel name or id; leave it out in a terminal to pick one from a list (with only one tunnel, as with a tunnel token, it is that one)
     #[arg(add = ArgValueCompleter::new(complete::tunnel))]
     pub tunnel: Option<String>,
     #[arg(long)]
@@ -72,9 +72,9 @@ pub struct SshOpts {
 
 #[derive(Args, Debug)]
 pub struct SshArgs {
-    /// <tunnel>[@account] (account@tunnel works too)
-    #[arg(add = ArgValueCompleter::new(complete::target))]
-    pub target: String,
+    /// <tunnel>[@account] (account@tunnel works too); leave it out in a terminal to pick a device from a list
+    #[arg(index = 1, required = true, add = ArgValueCompleter::new(complete::target))]
+    pub target: Option<String>,
     #[command(flatten)]
     pub opts: SshOpts,
     /// Forward a local port to the device's side: -L 8080:localhost:80 (repeatable)
@@ -90,7 +90,7 @@ pub struct SshArgs {
     #[arg(short = 'N')]
     pub no_shell: bool,
     /// Command to run instead of a shell (after --)
-    #[arg(last = true)]
+    #[arg(index = 2, last = true)]
     pub command: Vec<String>,
 }
 
@@ -150,8 +150,9 @@ pub struct ForwardArgs {
 
 #[derive(Args, Debug)]
 pub struct SftpArgs {
-    #[arg(add = ArgValueCompleter::new(complete::target))]
-    pub target: String,
+    /// <tunnel>[@account] (account@tunnel works too); leave it out in a terminal to pick a device from a list
+    #[arg(index = 1, required = true, add = ArgValueCompleter::new(complete::target))]
+    pub target: Option<String>,
     #[command(flatten)]
     pub opts: SshOpts,
 }

@@ -7,7 +7,7 @@ use super::*;
 
 #[derive(Args, Debug)]
 pub struct VpnArgs {
-    /// <tunnel>[@account] (account@tunnel works too); may be left out when you can use only one tunnel, as with a tunnel token
+    /// <tunnel>[@account] (account@tunnel works too); leave it out in a terminal to pick a device from a list (with only one tunnel, as with a tunnel token, it is that one)
     #[arg(add = ArgValueCompleter::new(complete::target))]
     pub target: Option<String>,
     /// Networks to reach through the device, e.g. 192.168.1.0/24 (default: the device's own networks Telepy knows)

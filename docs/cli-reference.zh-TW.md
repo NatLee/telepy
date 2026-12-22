@@ -20,15 +20,15 @@
 | `telepy mfa` | 兩步驟登入：看設定了什麼（`--json`）；`totp add`（`--no-qr`、`--save-codes`）、`totp remove`、`recovery-codes`（`--save-codes`）、`passkey add`（在瀏覽器裡） | — |
 | `telepy admin users` | 管理員用：所有帳號（`--pending`：等待核准的申請，`--json`）；`create <名稱>`（`--email`、`--admin`、`--role`、`--group`、`--google`、`--temporary-password`、`--expires`）、`reset-password <名稱>`（`--temporary`、`--keep-sign-ins`）、`approve <名稱>`、`decline <名稱>`（`--reason`）。只限 `telepy login`，每個變更都要代碼 | — |
 | `telepy ls` | 列出通道與健康狀態、延遲、帳號、標籤和群組；`--label`、`--group`、`--online`、`--json` | `tunnels:read` |
-| `telepy status <tunnel>` | 單一通道：健康狀態、對外 IP 與內網位址、上線時間、裝置資訊與警告 | `tunnels:read` |
-| `telepy ssh <target>` | SSH 進裝置；`-N`、`-L`、`-R`、`-D`、`-i`、`--ssh-opt`、`--via`，`--` 後面接指令 | `tunnels:read` + 你的 SSH 金鑰 |
+| `telepy status [<tunnel>]` | 單一通道：健康狀態、對外 IP 與內網位址、上線時間、裝置資訊與警告 | `tunnels:read` |
+| `telepy ssh [<target>]` | SSH 進裝置；`-N`、`-L`、`-R`、`-D`、`-i`、`--ssh-opt`、`--via`，`--` 後面接指令 | `tunnels:read` + 你的 SSH 金鑰 |
 | `telepy scp [-r] <from>… <to>` | 用 scp 複製；遠端寫成 `<tunnel>[@account]:<path>` | `tunnels:read` + 你的 SSH 金鑰 |
-| `telepy sftp <target>` | 對裝置開 sftp | `tunnels:read` + 你的 SSH 金鑰 |
+| `telepy sftp [<target>]` | 對裝置開 sftp | `tunnels:read` + 你的 SSH 金鑰 |
 | `telepy rsync [rsync 選項…] <from>… <to>` | 用同一個 ssh 跑 rsync 同步；`--identity`、`--ssh-opt`、`--via` 放在 rsync 的選項前面 | `tunnels:read` + 你的 SSH 金鑰 |
 | `telepy forward <target> <host>[:port]` | 把裝置後面的一個 port 開到這台電腦（`ssh -L`）；`--open`、`--local`、`--https` | `tunnels:read` + 你的 SSH 金鑰 |
 | `telepy vpn-service [status\|install\|remove]` | 選用的服務，裝了之後 `telepy vpn` 啟動時不必每次取得管理員權限；`status`（預設）顯示目前裝了什麼、用哪一種 | 不需要 |
 | `telepy config vpn-admin [ask\|touchid\|password\|service]` | 顯示或選擇這台電腦上 `telepy vpn` 怎麼取得管理員權限（`ask` = 下次執行時再問；`touchid` 只有 macOS） | 不需要 |
-| `telepy vpn <target> [<network>…]` | 直到按 Ctrl+C 前，連得到裝置後面的整個網段（TCP 與 DNS，`--dns-domain` 底下的名稱，可用 `--dns-server` 指定 DNS；裝置有 carrier 時 ping 和 UDP 也通）；加 `--no-carrier` 時裝置上不跑任何東西；斷了會自己重連；需要管理員權限，照你選的方式取得 | `tunnels:read` + 你的 SSH 金鑰 |
+| `telepy vpn [<target>] [<network>…]` | 直到按 Ctrl+C 前，連得到裝置後面的整個網段（TCP 與 DNS，`--dns-domain` 底下的名稱，可用 `--dns-server` 指定 DNS；裝置有 carrier 時 ping 和 UDP 也通）；加 `--no-carrier` 時裝置上不跑任何東西；斷了會自己重連；需要管理員權限，照你選的方式取得 | `tunnels:read` + 你的 SSH 金鑰 |
 | `telepy config install` | 把裝置放進 `~/.ssh/telepy.d/` 裡專屬的檔，由 `~/.ssh/config` 最上面引進來；指定通道（`box@root` 只裝一個帳號）或 `--all`、`--print`、`--file`，`--via ssh` 或 `--via web` 只走一個連接埠，`--take-over` | `tunnels:read` |
 | `telepy config update` | 讓那個檔跟上 Telepy；`--check`、`--json`、`--take-over` | `tunnels:read` |
 | `telepy config remove` | 把通道從那個檔拿掉；`--all` 刪掉整個檔 | — |
@@ -82,6 +82,7 @@
 - Telepy 不接受這個登入（HTTP 401：token 過期、被撤銷或打錯）時以 3 結束，讓 CI 分得出「該換 token」。
 - Telepy 接受了但不准這個請求（HTTP 403：少了 scope、功能或權限）時以 4 結束。
 - `vpn` 按 Ctrl+C 結束是 0；有人在即時連線頁按了結束（你自己按的也算）是 **5**；連線因為權限被拿掉或功能被關掉而收掉是 4。5 不拿來表示別的事，所以顧著 VPN 的程式分得出「被要求停下來」和「故障」：systemd 單元用 `Restart=on-failure` 時加上 `RestartPreventExitStatus=4 5`，shell 迴圈遇到它們就停。只有確定是它自己那一條才算數：「結束」跟它的連線斷掉發生在同一刻，而且被結束的那條連線活的時間跟它的一樣長。其他情況都當成網路斷線，照舊重連。
+- 在裝置或帳號的清單（`ssh`、`sftp`、`status`、`vpn`）按 Esc 或 Ctrl+C 取消，以 130 結束。
 - `join --wait` 和 `join wait` 在 Telepy 經通道登入成功時以 0 結束；加入失敗、過期或 Telepy 已經不認得這個指令時以 1 結束；按 Ctrl+C 以 130 結束，指令照樣能用。沒給 `--print` 的 `join`，以及 `--print`、`--now` 都沒給的 `rejoin`，以 2 結束。`rejoin --now` 驗證成功時以 0 結束；失敗、被拒（離線、平台、登入規則）或看不出結果時以 1 結束。
 - Telepy 的其他錯誤一律以 1 結束，並印出伺服器的訊息。
 

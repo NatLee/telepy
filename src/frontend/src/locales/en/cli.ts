@@ -446,7 +446,7 @@ export const cli = {
     "cli.cmd.status": "One tunnel in detail: health, public and LAN addresses, uptime, device facts",
     "cli.cmd.join": "Add this computer to Telepy, or make a one-time join command for another device (--print), then check, wait for or cancel it",
     "cli.cmd.rejoin": "Set one tunnel up again on its own device: from here (--now), at the device (--here), or with a printed command (its owner only)",
-    "cli.cmd.ssh": "SSH into a device through its tunnel. Tries Telepy's SSH port first and its web port when that doesn't answer",
+    "cli.cmd.ssh": "SSH into a device through its tunnel. Tries Telepy's SSH port first and its web port when that doesn't answer. Leave the tunnel out to pick a device from a list (sftp, status and vpn too)",
     "cli.cmd.scp": "Copy files with scp",
     "cli.cmd.rsync": "Sync files with rsync through Telepy; rsync's options as usual, Telepy's own (--identity, --ssh-opt, --via) first",
     "cli.cmd.sftp": "Open sftp to a device",

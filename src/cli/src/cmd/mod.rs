@@ -6,6 +6,7 @@
 //!
 //! - `login.rs`：登入、登出、`whoami`、通道 token 的身分 / sign-in, sign-out, `whoami`, tunnel-token identity
 //! - `tunnels.rs`：通道清單、名稱解析、`ls`、`status` / the tunnel list, name resolution, `ls`, `status`
+//! - `choose.rs`：沒填通道（或帳號）時的選單 / the menu when the tunnel (or account) was left out
 //! - `ssh.rs`：寫 `ssh -F` 檔、`ssh` / `scp` / `rsync` / `forward` / `sftp` / writing the `ssh -F` file and those commands
 //! - `config.rs`：`config` 的分派、`config tidy`、設定檔的讀寫與備份 / `config`, `config tidy`, reading and writing config files
 //! - `vpn_start.rs`：`telepy vpn` 的開頭、`telepy proxy` / the start of `telepy vpn`, `telepy proxy`
@@ -18,6 +19,7 @@
 use super::*;
 
 mod browse;
+mod choose;
 mod config;
 mod cp;
 mod doctor;
