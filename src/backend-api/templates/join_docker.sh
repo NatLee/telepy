@@ -309,13 +309,9 @@ dj_recover() {
 # Called once the install id is known, before anything of the install is replaced.
 dj_open() {
     DJ_BASE="$SSH_DIR/telepy-$INSTALL_ID"
-    # (Putting an earlier run right may take away what carries the terminal this runs in, see below.)
-    [ ! -d "$DJ_BASE.before" ] || { trap '' HUP; dj_recover; }
+    [ ! -d "$DJ_BASE.before" ] || dj_recover
     # A container ran the tunnel, or may still be in the engine these settings name (dj_settled).
     if [ "$IN_CONTAINER" -eq 0 ]; then grep -qE '^(SERVICE=(docker|compose)|DOCKER_HOST=)' "$RECORD" 2>/dev/null || return 0; fi
-    # When this is run through the tunnel (Telepy's web terminal), the terminal goes with the old service. The rest must
-    # happen anyway, so a hangup is ignored until the new service is in place and the old one gone (dj_over).
-    trap '' HUP
     # Nothing before this run: nothing to come back to. (The first joins, October 2026, wrote a loop and no settings.)
     [ -f "$RECORD" ] || [ -f "$LAUNCHER" ] || return 0
     [ "$IN_CONTAINER" -eq 1 ] || dj_reach "$RECORD" || true
@@ -332,8 +328,8 @@ dj_undo() {
     if [ "$IN_CONTAINER" -eq 0 ] && [ -n "${TI_FILE:-}" ] && grep -qE '^SERVICE=(docker|compose)' "$DJ_BASE.before/telepy-$INSTALL_ID.install" 2>/dev/null; then ( ti_stop_service ) >/dev/null 2>&1 || true; fi
     dj_set restore && dj_set forget
 }
-# Signals as they were (set in dj_open and dj_start).
-dj_over() { trap - HUP; trap 'exit 130' INT; trap 'exit 143' TERM; }
+# Signals as they were (set by the join when it registers, and in dj_start).
+dj_over() { trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM; }
 
 # Containers matching one filter, by their full id. Fails when Docker does not answer: never taken for "none".
 # shellcheck disable=SC2086

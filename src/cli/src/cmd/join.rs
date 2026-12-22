@@ -368,24 +368,21 @@ pub(crate) fn stopped_text(id: &str, expires: Option<&str>, phase: Option<&str>,
     (format!("Stopped waiting. Join command {id} was not cancelled{until}."), format!("Follow it again: telepy join wait {id}  ·  cancel it: telepy join cancel {id}"))
 }
 
-/// Ctrl+C：停下來、說票還在，結束碼 130（不取消票）。/ Ctrl+C: stop, say the ticket is still there, exit 130 (it is
-/// not cancelled).
+/// Ctrl+C（或終端機關掉、被要求結束）：停下來、說票還在，結束碼 130（不取消票）。/ Ctrl+C (or a closed terminal, or a
+/// request to end): stop, say the ticket is still there, exit 130 (it is not cancelled).
 /// 等的時候最後看到的期限、階段，以及是不是 Telepy 代跑的（Ctrl+C 時說的話看它們）。/ What the wait last saw: the expiry,
 /// the phase, and whether Telepy runs it (what Ctrl+C says depends on them).
 type Seen = std::sync::Arc<std::sync::Mutex<(Option<String>, Option<String>, bool)>>;
 
 fn stop_on_ctrl_c(id: String, seen: Seen) {
-    std::thread::spawn(move || {
-        let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
-        if rt.block_on(tokio::signal::ctrl_c()).is_ok() {
-            let (expires, phase, run) = seen.locked().clone();
-            let (what, todo) = stopped_text(&id, expires.as_deref(), phase.as_deref(), run, now());
-            ui::over_spinner(|| {
-                ui::say(ui::Mark::Off, &what);
-                ui::hint(&todo);
-            });
-            std::process::exit(130);
-        }
+    crate::signals::watch(move |_| {
+        let (expires, phase, run) = seen.locked().clone();
+        let (what, todo) = stopped_text(&id, expires.as_deref(), phase.as_deref(), run, now());
+        ui::over_spinner(|| {
+            ui::say(ui::Mark::Off, &what);
+            ui::hint(&todo);
+        });
+        std::process::exit(130);
     });
 }
 

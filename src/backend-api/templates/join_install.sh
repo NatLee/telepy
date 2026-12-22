@@ -62,11 +62,14 @@ unset GREP_OPTIONS 2>/dev/null || true
 
 TELEPY_URL='${server_url}'
 
-say() { printf '%s\n' "$*"; }
-step() { printf '\n==> %s\n' "$*"; }
-note() { printf '    %s\n' "$*"; }
-warn() { printf 'warning: %s\n' "$*" >&2; }
-die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+# A terminal that is gone, or a pipe nobody reads any more (| tee), cannot be written to; that must not end the run (see
+# the hangup in main). In a shell of its own, so no program started here inherits the ignored signal.
+put() { ( trap '' PIPE; printf "$@" ) 2>/dev/null || :; }
+say() { put '%s\n' "$*"; }
+step() { put '\n==> %s\n' "$*"; }
+note() { put '    %s\n' "$*"; }
+warn() { put 'warning: %s\n' "$*" >&2 || :; }
+die() { put 'error: %s\n' "$*" >&2 || :; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
 # One loopback login as $TARGET_USER with only this key ($1; $2 = openssh | openssh-none | dbclient); 0 = it got in.
@@ -1091,9 +1094,13 @@ system_service_with_key() {
 # a whole value (ssh_facts reads them).
 ss_mine() {
     ss_facts=$(ssh_facts "$1")
-    { facts_of dest "$ss_facts" | sed 's/^[^@]*@//'; facts_of server "$ss_facts" | sed 's/:[0-9]*$//'; } | grep -qxF -- "$GATEWAY_HOST" || return 1
-    { facts_of port "$ss_facts"; facts_of server "$ss_facts" | sed -n "s/^.*:\([0-9][0-9]*\)\$/\1/p"; } | grep -qxF -- "$GATEWAY_PORT" || return 1
+    ss_dials "$ss_facts" || return 1
     facts_of identity "$ss_facts" | grep -qxF -- "$2"
+}
+# The facts ($1) name this server: its host and its port.
+ss_dials() {
+    { facts_of dest "$1" | sed 's/^[^@]*@//'; facts_of server "$1" | sed 's/:[0-9]*$//'; } | grep -qxF -- "$GATEWAY_HOST" || return 1
+    { facts_of port "$1"; facts_of server "$1" | sed -n "s/^.*:\([0-9][0-9]*\)\$/\1/p"; } | grep -qxF -- "$GATEWAY_PORT"
 }
 # Files this run created go again when Telepy refuses the registration outright (a rejoin for another tunnel, a key
 # in use): nothing of a refused run stays on the device. Never on a lost answer or a server error, where the
@@ -1106,48 +1113,81 @@ drop_new_key() {
 }
 
 # An earlier one-command install of this tunnel under the older names (telepy-tunnel-<number>): stop and remove it,
-# so the two do not fight over the tunnel. The shared ~/.ssh/telepy_known_hosts stays (other tools may use it).
+# so the two do not fight over the tunnel. The number alone does not say whose it is: every Telepy server counts from 1,
+# and this device may have a tunnel of the same number to another one. So each file is read first and stays when it dials
+# another server. The shared ~/.ssh/telepy_known_hosts stays (other tools may use it).
 remove_older_join() {
     OLD="telepy-tunnel-$TUNNEL_ID"
     [ "$UNIT" = "$OLD" ] && return 0
     found=0
-    if [ "$IS_ROOT" -eq 1 ] && [ -f "/etc/systemd/system/$OLD.service" ]; then
+    OLD_KEPT=0
+    p="${JOIN_SYS_ROOT:-}/etc/systemd/system/$OLD.service"
+    if [ "$IS_ROOT" -eq 1 ] && [ -f "$p" ] && older_is_ours "$p"; then
         systemctl disable --now "$OLD.service" >/dev/null 2>&1 || true
-        rm -f "/etc/systemd/system/$OLD.service"
+        rm -f "$p"
         systemctl daemon-reload >/dev/null 2>&1 || true
         found=1
     fi
-    if [ "$IS_ROOT" -eq 0 ] && [ -f "$TARGET_HOME/.config/systemd/user/$OLD.service" ]; then
-        systemctl --user disable --now "$OLD.service" >/dev/null 2>&1 || true
-        rm -f "$TARGET_HOME/.config/systemd/user/$OLD.service"
-        systemctl --user daemon-reload >/dev/null 2>&1 || true
+    p="$TARGET_HOME/.config/systemd/user/$OLD.service"
+    if [ -f "$p" ] && older_is_ours "$p"; then
+        ti_as_user systemctl --user disable --now "$OLD.service" >/dev/null 2>&1 || true
+        rm -f "$p"
+        ti_as_user systemctl --user daemon-reload >/dev/null 2>&1 || true
         found=1
     fi
     for p in "/Library/LaunchDaemons/com.telepy.tunnel.$TUNNEL_ID.plist" "$TARGET_HOME/Library/LaunchAgents/com.telepy.tunnel.$TUNNEL_ID.plist"; do
         [ -f "$p" ] || continue
+        case "$p" in /Library/*) [ "$IS_ROOT" -eq 1 ] || continue ;; esac
+        older_is_ours "$p" || continue
         case "$p" in
             /Library/*)
-                [ "$IS_ROOT" -eq 1 ] || continue
                 launchctl bootout "system/com.telepy.tunnel.$TUNNEL_ID" >/dev/null 2>&1 || true ;;
             *)
-                launchctl bootout "gui/$(id -u)/com.telepy.tunnel.$TUNNEL_ID" >/dev/null 2>&1 || launchctl bootout "user/$(id -u)/com.telepy.tunnel.$TUNNEL_ID" >/dev/null 2>&1 || true ;;
+                launchctl bootout "gui/$TARGET_UID/com.telepy.tunnel.$TUNNEL_ID" >/dev/null 2>&1 || launchctl bootout "user/$TARGET_UID/com.telepy.tunnel.$TUNNEL_ID" >/dev/null 2>&1 || true ;;
         esac
         rm -f "$p" "$TARGET_HOME/Library/Logs/$OLD.log"
         found=1
     done
-    if [ -f "$SSH_DIR/$OLD.sh" ]; then
-        pkill -f "$SSH_DIR/$OLD.sh" 2>/dev/null || true
-        # Its ssh child: the older join wrote the shared known_hosts plus this server's alias.
-        pkill -f "UserKnownHostsFile=$SSH_DIR/telepy_known_hosts -o HostKeyAlias=$ALIAS " 2>/dev/null || true
+    if [ -f "$SSH_DIR/$OLD.sh" ] && older_is_ours "$SSH_DIR/$OLD.sh"; then
+        # Its ssh child: the older join wrote the shared known_hosts plus its server's alias.
+        old_alias=$(facts_of alias "$(ssh_facts "$(cat "$SSH_DIR/$OLD.sh" 2>/dev/null)")" | head -n 1)
+        case "$old_alias" in *[!A-Za-z0-9._-]*) old_alias="" ;; esac
+        # pkill reads a pattern: a dot is only a dot (tp.dev is not tp-dev).
+        pkill -f "$(printf '%s' "$SSH_DIR/$OLD.sh" | sed 's/[.]/\\./g')" 2>/dev/null || true
+        pkill -f "$(printf '%s' "UserKnownHostsFile=$SSH_DIR/telepy_known_hosts -o HostKeyAlias=${old_alias:-$ALIAS} " | sed 's/[.]/\\./g')" 2>/dev/null || true
         if crontab -l 2>/dev/null | grep -qF "$SSH_DIR/$OLD.sh"; then
             crontab -l 2>/dev/null | grep -vF "$SSH_DIR/$OLD.sh" | crontab - 2>/dev/null || true
         fi
         rm -f "$SSH_DIR/$OLD.sh" "$SSH_DIR/$OLD.log"
         found=1
     fi
-    rm -f "$SSH_DIR/telepy-uninstall-$TUNNEL_ID.sh" "$SSH_DIR/telepy-ws-$TUNNEL_ID.py" "$SSH_DIR/telepy-ws-$TUNNEL_ID.sh"
-    [ "$found" -eq 0 ] || say "removed the earlier install of this tunnel ($OLD)"
+    [ "$found" -eq 1 ] || return 0
+    # The helpers have only the number in their names: they stay while a service that was kept may use them.
+    [ "$OLD_KEPT" -eq 1 ] || rm -f "$SSH_DIR/telepy-uninstall-$TUNNEL_ID.sh" "$SSH_DIR/telepy-ws-$TUNNEL_ID.py" "$SSH_DIR/telepy-ws-$TUNNEL_ID.sh"
+    say "removed the earlier install of this tunnel ($OLD)"
     return 0
+}
+# Does this older service file ($1) connect to this server. The host keys pinned for it decide when there are any: they
+# still fit when the server moved, and tell two servers apart that share an address (their web ports differ). Without
+# them its address does. When not, it is kept, with a word about it.
+older_is_ours() {
+    oi_facts=$(ssh_facts "$(cat "$1" 2>/dev/null)")
+    oi_pins=$(for oi_f in $(facts_of known_hosts "$oi_facts"); do
+        for oi_a in $(facts_of alias "$oi_facts"); do awk -v a="$oi_a" '$1 == a && NF > 2 { print $2, $3 }' "$oi_f" 2>/dev/null; done
+    done)
+    if [ -n "$oi_pins" ] && [ -n "$GW_HOST_KEYS" ]; then
+        printf '%s\n' "$GW_HOST_KEYS" | awk '{ print $1, $2 }' > "$TMP/older_keys"
+        if printf '%s\n' "$oi_pins" | grep -qxF -f "$TMP/older_keys"; then return 0; fi
+    elif ss_dials "$oi_facts"; then
+        return 0
+    fi
+    OLD_KEPT=1
+    oi_to=$({ facts_of dest "$oi_facts"; facts_of server "$oi_facts"; } | head -n 1)
+    if [ -n "$oi_to" ]; then oi_to="connects to $oi_to, not to this Telepy"; else oi_to="does not say that it connects to this Telepy"; fi
+    oi_how="$1"
+    [ ! -f "$SSH_DIR/telepy-uninstall-$TUNNEL_ID.sh" ] || oi_how="$1, or run sh $SSH_DIR/telepy-uninstall-$TUNNEL_ID.sh"
+    warn "$1 has this tunnel's number but $oi_to: left alone. If it is this Telepy's after all (under an earlier address), remove it ($oi_how); otherwise nothing needs to be done."
+    return 1
 }
 
 # ==================================================================================================================
@@ -1252,7 +1292,9 @@ main() {
     chmod 700 "$TMP"
     # The installer's temporary settings folder too, when the join ends before ti_install cleans it.
     # A replacement that did not get to its end is undone (dj_undo). Interrupted = ended, through the same door.
-    trap 'drop_test_key || :; dj_undo || :; rm -rf "$TMP" || :; [ -z "${TI_TMP:-}" ] || rm -rf "$TI_TMP" || :' EXIT
+    # A second signal must not cut the cleaning up short.
+    trap 'trap "" HUP INT TERM; drop_test_key || :; dj_undo || :; rm -rf "$TMP" || :; [ -z "${TI_TMP:-}" ] || rm -rf "$TI_TMP" || :' EXIT
+    trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
     SELF_CHECK=""
@@ -1890,6 +1932,10 @@ main() {
     # [A-Za-z0-9_-] above, so it needs no quoting in JSON).
     BODY=$(printf '{"token":"%s","login_tags":true,"public_key":"%s","hostname":"%s","username":"%s","ssh_port":%s,"os":"%s","name":"%s","host_keys":[%s],"facts":%s}' \
         "$TOKEN" "$PUBLIC_KEY" "$HOST_NAME" "$TARGET_USER" "$SSH_PORT" "$OS_INFO" "$NAME" "$HOST_KEYS_JSON" "$FACTS")
+    # Closing the terminal ended the run up to here. From the registration on it does not (until dj_over): Telepy finishes
+    # that whether or not the answer is still read, and then this device's services are replaced, which must not stop half
+    # way. The terminal may even go because of it, when this runs through the old tunnel (Telepy's web terminal).
+    trap '' HUP
     if ! http POST "$TELEPY_URL/api/join/register" "$BODY"; then
         # The request may have arrived and only the answer got lost: never register twice, ask what happened instead.
         http_hint

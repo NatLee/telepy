@@ -1125,3 +1125,134 @@ async fn the_join_runs_the_tunnel_in_a_container_and_replaces_it_safely() {
         assert!(r.status == 0 && containers().is_empty(), "{}", r.out);
     }
 }
+
+/// 腳本裡的函式：去掉最後呼叫 main 的那行（與後面的校驗行）。/ The script's functions: without the line at the end that calls
+/// main (and the checksum after it).
+fn functions_of(script: &str) -> &str {
+    script.rsplit_once("\nmain \"$@\"").expect("the script ends by calling main").0
+}
+
+/// 舊名稱（`telepy-tunnel-<編號>`）的安裝：編號每台 Telepy 都從 1 數起，所以只有真的連這台伺服器的才收掉；連別台的、看不出
+/// 連哪台的留著，它的輔助檔也是。伺服器換過位址的，用釘住的主機金鑰認。
+/// An install under the older names (`telepy-tunnel-<number>`): every Telepy counts from 1, so only one that really dials
+/// this server goes; one that dials another, or does not say, stays with its helpers. A server that has moved is known by
+/// its pinned host key.
+#[tokio::test]
+async fn an_older_install_goes_only_when_it_dials_this_server() {
+    let app = common::spawn().await;
+    let text = app.get("/api/join/install.sh", None).await.text;
+    let functions = functions_of(&text);
+    let ours = "ssh-ed25519 AAAAours";
+    // 說明、撥給誰、別名、釘住的金鑰、要不要收掉。/ What, whom it dials, the alias, the pinned key, whether it goes.
+    let cases = [
+        ("this server", "-p 2222 -R 0:localhost:22 telepy@tp.example", "telepy-tp.example-2222", ours, true),
+        ("another server, the same number", "-p 2222 -R 0:localhost:22 telepy@other.example", "telepy-other.example-2222", "ssh-ed25519 AAAAother", false),
+        ("another port of the same host", "-p 2223 -R 0:localhost:22 telepy@tp.example", "telepy-tp.example-2223", "ssh-ed25519 AAAAother", false),
+        ("this server under its earlier address", "-p 22 -R 0:localhost:22 telepy@old.example", "telepy-old.example-22", ours, true),
+        ("another server behind the same address", "-p 2222 -R 0:localhost:22 telepy@tp.example", "telepy-tp.example-2222", "ssh-ed25519 AAAAother", false),
+        ("this server, nothing pinned", "-p 2222 -R 0:localhost:22 telepy@tp.example", "telepy-tp.example-2222", "", true),
+        ("nothing that says where", "-V", "x", "ssh-ed25519 AAAAother", false),
+    ];
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for (i, (what, args, alias, pinned, goes)) in cases.into_iter().enumerate() {
+        for kind in ["loop", "systemd-user"] {
+            let home = dir.join(format!("{i}-{kind}"));
+            let ssh = home.join(".ssh");
+            std::fs::create_dir_all(home.join(".config/systemd/user")).unwrap();
+            std::fs::create_dir_all(&ssh).unwrap();
+            let bin = stub_bin(&home);
+            for tool in ["systemctl", "launchctl", "pkill"] {
+                write_exec(&bin.join(tool), &format!("#!/bin/sh\necho \"{tool} $*\" >> '{}/calls'\n", home.display()));
+            }
+            std::fs::write(ssh.join("telepy_known_hosts"), format!("{alias} {pinned}\n")).unwrap();
+            let command = format!("/usr/bin/ssh -NT -o UserKnownHostsFile={s}/telepy_known_hosts -o HostKeyAlias={alias} -i {s}/telepy_tunnel_ed25519 {args}", s = ssh.display());
+            let (file, content) = match kind {
+                "loop" => (ssh.join("telepy-tunnel-7.sh"), format!("#!/bin/sh\nwhile :; do\n    {command}\n    sleep 10\ndone\n")),
+                _ => (home.join(".config/systemd/user/telepy-tunnel-7.service"), format!("[Service]\nExecStart={command}\n")),
+            };
+            std::fs::write(&file, content).unwrap();
+            let helper = ssh.join("telepy-ws-7.sh");
+            std::fs::write(&helper, "#!/bin/sh\n").unwrap();
+            let script = home.join("run.sh");
+            std::fs::write(
+                &script,
+                format!("{functions}\nTUNNEL_ID=7 UNIT=telepy-abcd1234 IS_ROOT=0 TARGET_UID=$(id -u) TI_USER=$(id -un) TARGET_HOME='{h}' SSH_DIR='{s}' TMP='{h}' GATEWAY_HOST=tp.example GATEWAY_PORT=2222 ALIAS=telepy-tp.example-2222 GW_HOST_KEYS='{ours} telepy'\nremove_older_join\necho DONE\n", h = home.display(), s = ssh.display()),
+            )
+            .unwrap();
+            let r = run_script(&script, &bin, &[]);
+            assert!(r.status == 0 && r.out.contains("DONE"), "{what} ({kind}): {}", r.out);
+            assert_eq!((file.exists(), helper.exists()), (!goes, !goes), "{what} ({kind}): {}", r.out);
+            assert_eq!(r.out.contains("left alone"), !goes, "{what} ({kind}): {}", r.out);
+            let calls = std::fs::read_to_string(home.join("calls")).unwrap_or_default();
+            assert_eq!(calls.is_empty(), !goes, "{what} ({kind}): nothing kept is stopped: {calls}");
+        }
+    }
+}
+
+/// 終端機關掉：登記之前就停下來、收拾乾淨，什麼都沒裝；登記之後照樣裝完（那時停下來會只剩半套），印不出字也不算失敗。
+/// The terminal is closed: before the registration the run stops and cleans up, nothing installed; after it the install
+/// is finished all the same (stopping there would leave half of one), and not being able to print is no failure.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn closing_the_terminal_stops_the_join_cleanly_or_lets_it_finish() {
+    let Some(lab) = Lab::start().await else { return };
+    if !Path::new("/bin/sh").exists() || Command::new("curl").arg("--version").output().is_err() || !common::lab::have("ssh-keygen") {
+        eprintln!("skipping: needs /bin/sh, curl and ssh-keygen");
+        return;
+    }
+    use std::os::unix::process::CommandExt;
+    let app = &lab.app;
+    let alice = lab.user("alice").await;
+    let me = String::from_utf8_lossy(&Command::new("id").arg("-un").output().unwrap().stdout).trim().to_string();
+    let pi = lab.machine("pi", &[(me.as_str(), &[])], false).await;
+    let auth_keys = pi.account_home(&me).join(".ssh").join("authorized_keys");
+    let base = lab.ws_base().await.replacen("ws://", "http://", 1);
+    // 哪個程式第一次被叫到時把 HUP 送給整組：curl 註冊之前（問 gateway 時）/ 正要註冊時 / crontab 裝服務時。只一次：之後的移除跟測試同一組。
+    // Which program, when first called, hangs the whole group up: curl before it registers (asking for the gateway) / as
+    // it registers / crontab while the service is installed. Once: the uninstall later runs in the test's own group.
+    for (when, tool, on) in [("before", "curl", "*/api/join/gateway*"), ("during", "curl", "*/api/join/register*"), ("after", "crontab", "*")] {
+        let dir = lab.dir.path().join(format!("hangup-{when}"));
+        let (ssh_dir, tmp) = (dir.join("ssh"), dir.join("tmp"));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let script = dir.join("telepy-join.sh");
+        assert!(Command::new("curl").args(["-fsS", "-o", script.to_str().unwrap(), &format!("{base}/api/join/install.sh")]).status().unwrap().success());
+        let bin = stub_bin(&dir);
+        std::fs::rename(bin.join(tool), bin.join(format!("{tool}-real"))).unwrap();
+        write_exec(&bin.join(tool), &format!("#!/bin/sh\ncase \"$*\" in {on}) [ -e '{d}/hung-up' ] || {{ : > '{d}/hung-up'; kill -HUP 0; }} ;; esac\nexec '{b}/{tool}-real' \"$@\"\n", d = dir.display(), b = bin.display()));
+        let ticket = app.post("/api/reverse/join", Some(&alice.token), json!({"name": format!("hup-{when}"), "key_list": "empty"})).await;
+        let token = ticket.json["token"].as_str().unwrap().to_string();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let o = Command::new("/bin/sh")
+            .arg(&script)
+            .args(["--token", &token, "--via-ssh", "--ssh-port", &pi.port.to_string(), "--ssh-dir", ssh_dir.to_str().unwrap(), "--authorized-keys", auth_keys.to_str().unwrap(), "--service", "loop", "--no-compat"])
+            .env("PATH", path)
+            .env("TMPDIR", &tmp)
+            .env_remove("SUDO_USER")
+            .process_group(0)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let out = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        assert!(dir.join("hung-up").exists(), "{when}: never got there:\n{out}");
+        assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0, "{when}: temporary files are left:\n{out}");
+        let launcher = std::fs::read_dir(&ssh_dir).ok().into_iter().flatten().filter_map(|e| e.ok()).map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "install")).map(|p| p.with_extension("sh"));
+        if when == "before" {
+            assert_eq!(o.status.code(), Some(129), "{out}");
+            assert!(launcher.is_none(), "nothing is installed:\n{out}");
+        } else {
+            assert!(o.status.success() && out.contains("login verified         yes"), "{out}");
+            assert_eq!(run_script(&launcher.expect("installed"), &bin, &["uninstall"]).status, 0);
+        }
+    }
+
+    let text = app.get("/api/join/install.sh", None).await.text;
+    let functions = functions_of(&text);
+    let script = lab.dir.path().join("mute.sh");
+    let end = lab.dir.path().join("mute.end");
+    std::fs::write(&script, format!("{functions}\nexec >&- 2>&-\nsay a; step b; note c; warn d\n: > '{}'\n", end.display())).unwrap();
+    assert!(Command::new("/bin/sh").arg(&script).stdin(Stdio::null()).status().unwrap().success() && end.exists(), "output that goes nowhere ended the run");
+    // 讀的人走了的管線（`| tee` 被關掉）。/ A pipe whose reader has left (`| tee`, closed).
+    let end = lab.dir.path().join("pipe.end");
+    std::fs::write(&script, format!("{functions}\n{{ sleep 0.3; say a; warn b 2>&1; say c; : > '{}'; }} | true\n", end.display())).unwrap();
+    assert!(Command::new("/bin/sh").arg(&script).stdin(Stdio::null()).status().unwrap().success() && end.exists(), "a pipe nobody reads ended the run");
+}

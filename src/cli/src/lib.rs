@@ -53,6 +53,7 @@ pub mod proxy;
 pub mod proxy_request;
 #[path = "../../backend-api/src/release_key.rs"]
 pub mod release_key;
+pub mod signals;
 pub mod signed_in;
 pub mod snippets;
 pub mod sshcfg;
