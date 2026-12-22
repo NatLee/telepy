@@ -736,7 +736,7 @@ async fn sample_outputs() {
     run(&mut out, "exec", h, &["exec", "office-pi", "--", "uptime"], &[]).await;
     run(&mut out, "execTwo", h, &["exec", "office-pi", "nas-box", "--", "df", "-h", "/"], &[]).await;
     run(&mut out, "execJson", h, &["exec", "--label", "env=prod", "--json", "--", "hostname"], &[]).await;
-    std::fs::write(h.join("backup.tar.gz"), b"backup").unwrap();
+    std::fs::write(h.join("backup.tar.gz"), vec![7u8; 184_320]).unwrap();
     let (up, syslog) = (format!("office-pi:{}/", f.join("up").display()), format!("office-pi:{}", f.join("syslog").display()));
     run_in(&mut out, "cpUp", h, h, &["cp", "./backup.tar.gz", &up], &[]).await;
     std::fs::write(f.join("syslog"), vec![b'l'; 47 * 1024]).unwrap();

@@ -456,7 +456,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "Over Telepy's SFTP; write the device side as <tunnel>[@account]:<path>.",
         lines: &["telepy cp ./backup.tar.gz <tunnel>:/tmp/"],
         needs: &["ssh:files"],
-        output: &["\u{1b}[32m✓\u{1b}[0m ./backup.tar.gz → office-pi:/tmp/backup.tar.gz"],
+        output: &["\u{1b}[32m✓\u{1b}[0m ./backup.tar.gz → office-pi:/tmp/backup.tar.gz (180 KB)"],
         quiet: "",
     },
     Example {
@@ -629,7 +629,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "Write the machine after a slash: <tunnel>/[login@]<host>:<path>, the host by its label, address or id. The device's sshd opens the hop and Telepy logs in with its key; set TELEPY_LAN_PASSWORD to use a password instead (used once, never stored).",
         lines: &["telepy cp <tunnel>/admin@192.168.1.20:/etc/hosts ./hosts", "TELEPY_LAN_PASSWORD=… telepy cp ./backup.tgz <tunnel>/nas:/srv/backup/"],
         needs: &["ssh:files"],
-        output: &["$ telepy cp office-pi/admin@192.168.1.20:/etc/hosts ./hosts", "\u{1b}[2madmin@192.168.1.20 through pi@office-pi (Telepy's key)\u{1b}[0m", "\u{1b}[32m✓\u{1b}[0m office-pi/admin@192.168.1.20:/etc/hosts → ./hosts (213 B)", "$ TELEPY_LAN_PASSWORD=… telepy cp ./backup.tgz office-pi/nas:/srv/backup/", "\u{1b}[2mbackup@192.168.1.20 through pi@office-pi (a password)\u{1b}[0m", "\u{1b}[32m✓\u{1b}[0m ./backup.tgz → office-pi/nas:/srv/backup/backup.tgz"],
+        output: &["$ telepy cp office-pi/admin@192.168.1.20:/etc/hosts ./hosts", "\u{1b}[2madmin@192.168.1.20 through pi@office-pi (Telepy's key)\u{1b}[0m", "\u{1b}[32m✓\u{1b}[0m office-pi/admin@192.168.1.20:/etc/hosts → ./hosts (213 B)", "$ TELEPY_LAN_PASSWORD=… telepy cp ./backup.tgz office-pi/nas:/srv/backup/", "\u{1b}[2mbackup@192.168.1.20 through pi@office-pi (a password)\u{1b}[0m", "\u{1b}[32m✓\u{1b}[0m ./backup.tgz → office-pi/nas:/srv/backup/backup.tgz (300 KB)"],
         quiet: "",
     },
     Example {
@@ -729,7 +729,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "A tunnel token belongs to one tunnel and one account on it, so the tunnel name can be left out and cp takes :path. TELEPY_TOKEN_FILE reads the token from a secret file; nothing is stored on the runner.",
         lines: &["export TELEPY_URL=<url>", "export TELEPY_TOKEN_FILE=/run/secrets/telepy", "telepy exec -- uptime", "telepy cp ./release.tar.gz :/tmp/"],
         needs: &["ssh:exec", "ssh:files"],
-        output: &["$ telepy exec -- uptime", " 1:31  up 36 days,  5:42, 1 user, load averages: 6.92 6.97 6.06", "$ telepy cp ./release.tar.gz :/tmp/", "\u{1b}[32m✓\u{1b}[0m ./release.tar.gz → :/tmp/release.tar.gz"],
+        output: &["$ telepy exec -- uptime", " 1:31  up 36 days,  5:42, 1 user, load averages: 6.92 6.97 6.06", "$ telepy cp ./release.tar.gz :/tmp/", "\u{1b}[32m✓\u{1b}[0m ./release.tar.gz → :/tmp/release.tar.gz (48 KB)"],
         quiet: "",
     },
     Example {

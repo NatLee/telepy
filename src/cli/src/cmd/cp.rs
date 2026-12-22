@@ -127,22 +127,28 @@ fn save(undo: &Undo<'_>, standing: &Standing, res: &mut reqwest::blocking::Respo
     }
 }
 
+/// 上傳到哪裡了，往這兩個地方說。/ Where an upload tells how far it is.
+#[derive(Clone)]
+struct Told {
+    progress: Progress,
+    standing: Standing,
+}
+
 /// 上傳的一段：讀走多少就回報多少。/ One part of an upload: reports as it is read away.
 struct Sent {
     part: std::io::Cursor<Vec<u8>>,
     offset: u64,
     total: u64,
-    progress: Progress,
-    standing: Standing,
+    told: Told,
 }
 
 impl std::io::Read for Sent {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let n = self.part.read(buf)?;
         let sent = self.offset.saturating_add(self.part.position());
-        self.progress.report(sent, Some(self.total));
+        self.told.progress.report(sent, Some(self.total));
         if sent >= self.total {
-            self.standing.is(Standing::DEVICE_MAYBE);
+            self.told.standing.is(Standing::DEVICE_MAYBE);
         }
         Ok(n)
     }
@@ -287,7 +293,7 @@ fn copy<'a>(api: &'a Api, undo: &Undo<'a>, standing: &Standing, a: &CpArgs) -> R
                     eoutln!("{} → {} {}", a.from, tgt, landed);
                 }
             };
-            let (sent, took) = ui::with_progress(&format!("Uploading {name}"), |progress| upload_in_parts(api, undo, id, &user, src, &path, progress, standing));
+            let (sent, took) = ui::with_progress(&format!("Uploading {name}"), |progress| upload_in_parts(api, undo, id, &user, src, &path, &Told { progress: progress.clone(), standing: standing.clone() }));
             if let Some((landed, size)) = sent? {
                 uploaded(&landed, Some(size_and_time(size, took)));
                 return Ok(());
@@ -327,7 +333,7 @@ fn resend(status: u16, code: Option<&str>) -> bool {
 /// Upload in parts (one request per part, failed parts resent, renamed onto the target when complete). A folder on
 /// the device keeps the file's name; otherwise the path is the target; an existing file is replaced, as `cp` always
 /// did. `Ok(None)` = an older server without the endpoint. Returns where it landed and its size.
-fn upload_in_parts<'a>(api: &'a Api, undo: &Undo<'a>, id: i64, user: &str, src: &Path, path: &str, progress: &Progress, standing: &Standing) -> Result<Option<(String, u64)>> {
+fn upload_in_parts<'a>(api: &'a Api, undo: &Undo<'a>, id: i64, user: &str, src: &Path, path: &str, told: &Told) -> Result<Option<(String, u64)>> {
     let remote = if path.is_empty() { "~" } else { path };
     let stat = api.send(Method::GET, &format!("/api/sftp/stat/{id}/{}?path={}", urlencoding::encode(user), urlencoding::encode(remote)), None, None)?;
     let target = match stat.status().as_u16() {
@@ -359,7 +365,7 @@ fn upload_in_parts<'a>(api: &'a Api, undo: &Undo<'a>, id: i64, user: &str, src: 
     let half = undo.add(move || {
         let _ = api.send(Method::DELETE, &cancel, None, Some(Duration::from_secs(10)));
     });
-    let landed = Parts { api, src, size, base: &base, upload: &upload, target: &target, progress, standing }.send(file);
+    let landed = Parts { api, src, size, base: &base, upload: &upload, target: &target, told }.send(file);
     undo.done(half);
     Ok(landed?.map(|landed| (landed, size)))
 }
@@ -372,14 +378,13 @@ struct Parts<'p> {
     base: &'p str,
     upload: &'p str,
     target: &'p str,
-    progress: &'p Progress,
-    standing: &'p Standing,
+    told: &'p Told,
 }
 
 impl Parts<'_> {
     fn send(&self, mut file: std::fs::File) -> Result<Option<String>> {
         use std::io::{Read, Seek, SeekFrom};
-        let Parts { api, src, size, base, upload, target, progress, standing } = *self;
+        let Parts { api, src, size, base, upload, target, told } = *self;
         let mut offset = 0u64;
         let mut attempt = 0u32;
         loop {
@@ -392,7 +397,7 @@ impl Parts<'_> {
                 .request(Method::PUT, &format!("{base}?{q}"))?
                 .timeout(Duration::from_secs(600))
                 .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
-                .body(reqwest::blocking::Body::sized(Sent { part: std::io::Cursor::new(buf), offset, total: size, progress: progress.clone(), standing: standing.clone() }, len))
+                .body(reqwest::blocking::Body::sized(Sent { part: std::io::Cursor::new(buf), offset, total: size, told: told.clone() }, len))
                 .send();
             // 連線斷了（沒有回答）：等一下重送。/ The connection dropped (no answer): resend after a wait.
             let (status, mut body) = match sent {
