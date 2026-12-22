@@ -281,7 +281,32 @@ async fn deleting_keeps_another_servers_service_on_the_same_port() {
     // 別台還有一行開機時直接跑 ssh 的 crontab（沒有腳本、現在沒在跑）：金鑰也要為它留著。
     // The other server also has a crontab line that runs ssh at boot (no script, not running now): the key stays for it too.
     let b_cron = format!("@reboot ssh -i ~/.ssh/telepy_tunnel_ed25519 -o UserKnownHostsFile=~/.ssh/telepy-b.known_hosts -o HostKeyAlias=telepy-b.example-{port} -p {port} -NR '*:0:localhost:22' telepy@b.example", port = lab.gw_port);
-    stub_crontab(&home, &format!("0 3 * * * echo keep-me\n{b_cron}\n"));
+    // 啟動下面那個有空白的自己的腳本的行，路徑怎麼寫都拿掉（跳脫的空白、~、$HOME、引號、sh -c）；名字只是開頭一樣的、
+    // 更長的路徑、它的 log、其他每一行都留著，一個位元組都不變（反斜線、空白、註解、空行）。
+    // Lines that start this server's own spaced script below go, however they write its path (an escaped space, ~,
+    // $HOME, quotes, sh -c); a name that only starts the same, a longer path, its log and every other line stay, byte
+    // for byte (backslashes, blanks, comments, a blank line).
+    let h = home.display();
+    let cron_lines: Vec<(String, bool)> = vec![
+        ("0 3 * * * echo keep-me".into(), true),
+        (format!("@reboot {h}/.ssh/telepy-work\\ ours.sh"), false),
+        (b_cron.clone(), true),
+        ("@reboot sh ~/.ssh/telepy-work\\ ours.sh >/dev/null 2>&1".into(), false),
+        (format!("@reboot {h}/.ssh/telepy-work ours.sh"), true),
+        ("@reboot nohup \"$HOME/.ssh/telepy-work ours.sh\" &".into(), false),
+        ("@reboot ~/.ssh/telepy-work\\ ours.sh.bak".into(), true),
+        ("*/5 * * * * \"${HOME}\"/.ssh/'telepy-work ours.sh'".into(), false),
+        (format!("@reboot /backup{h}/.ssh/\"telepy-work ours.sh\""), true),
+        ("@reboot /bin/sh -c '~/.ssh/telepy-work\\ ours.sh'".into(), false),
+        (format!("@reboot /usr/bin/true >> \"{h}/.ssh/telepy-work ours.sh.log\" 2>&1"), true),
+        (format!("@reboot \"{h}/.ssh/telepy-work ours.sh\""), false),
+        ("# a comment \\".into(), true),
+        (String::new(), true),
+        ("  0 4 * * * printf 'a\\\\b\\n' | tr -d '\\\\'\t".into(), true),
+    ];
+    let cron_text: String = cron_lines.iter().map(|(l, _)| format!("{l}\n")).collect();
+    let cron_kept: String = cron_lines.iter().filter(|(_, stays)| *stays).map(|(l, _)| format!("{l}\n")).collect();
+    stub_crontab(&home, &cron_text);
     // 這台自己的舊腳本：釘的是這台 gateway 的金鑰。/ This server's own older script pins this gateway's keys.
     let here: String = lab.app.state.gateway.host_public_keys().iter().map(|k| format!("telepy-gw {k}\n")).collect();
     assert!(!here.is_empty(), "the lab gateway has host keys");
@@ -314,6 +339,7 @@ async fn deleting_keeps_another_servers_service_on_the_same_port() {
     assert!(other.exists() && ssh.join("telepy-b.known_hosts").exists(), "the other server's script and known_hosts stay");
     let cron = std::fs::read_to_string(home.join("crontab.txt")).unwrap_or_default();
     assert!(cron.contains(&b_cron) && cron.contains("keep-me"), "the other server's crontab line stays: {cron}");
+    assert_eq!(cron, cron_kept, "the lines that start this server's script go, the others stay as they were");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while mine.exists() || spaced.exists() || ssh.join("telepy-work ours.log").exists() {
         assert!(tokio::time::Instant::now() < deadline, "this server's own script goes");

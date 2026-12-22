@@ -687,9 +687,9 @@ mod tests {
         assert!(lines[9..].contains(&key.display().to_string().as_str()), "{text}");
     }
 
-    /// 路徑裡的空白、glob、引號裡的指令、設定檔：從讀出來到判斷完，都還是同一個路徑、同一台伺服器。
-    /// A space in a path, a glob, a command in quotes, a settings file: from the reader to the verdict it stays one
-    /// path and one server.
+    /// 路徑裡的空白、glob、引號裡的指令、設定檔、crontab 行裡啟動的腳本：從讀出來到判斷完，都還是同一個路徑、同一台伺服器。
+    /// A space in a path, a glob, a command in quotes, a settings file, the script a crontab line starts: from the
+    /// reader to the verdict it stays one path and one server.
     #[test]
     fn a_path_stays_whole_from_the_text_to_the_verdict() {
         let dir = tempfile::tempdir().unwrap();
@@ -708,6 +708,10 @@ mod tests {
         w("own.service", &format!("[Service]\nExecStart=/bin/sh -c \"exec ssh -p 24242 -R 4242:localhost:22 -i {d}/telepy_tunnel_ed25519 telepy@here\"\n"));
         w("backup.sh", &format!("ssh -i {d}/telepy_tunnel_ed25519 backup@nas snapshot\nssh -qi {d}/telepy_tunnel_ed25519 backup@nas\n"));
         w("rsync.sh", &format!("rsync -aR -e 'ssh -i {d}/telepy_tunnel_ed25519' /srv backup@nas:/s/\nautossh -M 0 -NT -i {d}/telepy_tunnel_ed25519 -L 15432:localhost:5432 u@db\n"));
+        w("ipv6.sh", &format!("ssh -i {d}/telepy_tunnel_ed25519 -p 24242 -NR [::1]:0:localhost:22 telepy@here\n"));
+        w("jump.sh", &format!("ssh -i {d}/telepy_tunnel_ed25519 -o ProxyCommand='ssh -qp 24242 -W %h:%p jump' -p 2222 -NR 0:localhost:22 telepy@other\n"));
+        w("rsync-variable.sh", &format!("src=$1\nrsync -aR -e 'ssh -i {d}/telepy_tunnel_ed25519' $src/ backup@nas:/s/\nrsync -R $1 $2\nrsync -e 'ssh -p 24242 -i {d}/telepy_tunnel_ed25519' -R \"$NAS:/srv/data\" /backup/\n"));
+        w("positional.sh", &format!("exec ssh -p 24242 -i {d}/telepy_tunnel_ed25519 -NR \"$1\" telepy@here\n"));
         w("variables.sh", &format!("sshPort=2222\nKEY={d}/telepy_tunnel_ed25519\nexec ssh -p \"$sshPort\" -i \"$KEY\" -NR 0:localhost:22 telepy@other\n"));
         w("program", &"\n".repeat(2 << 20));
         w("keys B/there.kh", "gw ssh-ed25519 AAAAC3there\n");
@@ -721,6 +725,9 @@ mod tests {
         let helpers = &sh[..sh.find("\nOS=$(uname").expect("helpers end before the first command")];
         let key = |text: &str| format!("uses_key {} && echo yes || echo no", sh_quote(text));
         let file = |name: &str| format!("has_port {} >/dev/null && echo yes || echo no", sh_quote(&format!("{d}/{name}")));
+        // 一行 crontab / rc.local 有沒有啟動這條通道的腳本（`RUNNERS` 裡的 `keys B/run me.sh`）。
+        // Does a crontab / rc.local line start this tunnel's runner (`keys B/run me.sh` in `RUNNERS`)?
+        let starts = |line: &str| format!("starts_runner {} {} && echo yes || echo no", sh_quote(&line.replace("{d}", &d)), sh_quote(&d));
         let program = |name: &str| format!("is_program {} && echo yes || echo no", sh_quote(&format!("{d}/{name}")));
         let cases = [
             (key(&format!("ssh -i '{d}/deploy secondary'")), "yes", "a key with a space in its name"),
@@ -734,11 +741,30 @@ mod tests {
             (file("backup.sh"), "no", "the tunnel's key used for something else than a tunnel"),
             (file("rsync.sh"), "no", "rsync's -R and a -L are no reverse tunnel"),
             (format!("KEY_ELSEWHERE=; has_port {}; echo \"${{KEY_ELSEWHERE:+kept}}\"", sh_quote(&format!("{d}/backup.sh"))), "kept", "and the key such a script uses stays"),
+            (file("ipv6.sh"), "yes", "an IPv6 address to bind"),
+            (file("jump.sh"), "no", "another server, a jump host on this one's port"),
+            (file("positional.sh"), "yes", "a forward given as the script's argument"),
+            (file("rsync-variable.sh"), "no", "rsync -R of a variable is no forward"),
             (file("variables.sh"), "no", "another server's port in a variable"),
             (file("keys B/telepy-a2b3c4d5.sh"), "no", "a launcher whose settings pin another server"),
             (file("keys B/telepy-a2b3c4d6.sh"), "yes", "a launcher whose settings pin this one"),
+            (starts(r"@reboot {d}/keys\ B/run\ me.sh"), "yes", "a runner's path with its spaces escaped"),
+            (starts(r"@reboot sh ~/keys\ B/'run me.sh' >/dev/null 2>&1"), "yes", "~, and quotes around part of it"),
+            (starts(r#"@reboot nohup "$HOME/keys B/run me.sh" &"#), "yes", "$HOME in quotes"),
+            (starts(r#"*/5 * * * * "${HOME}"/keys\ B/run\ me.sh"#), "yes", "${HOME}"),
+            (starts(r"/bin/sh -c '~/keys\ B/run\ me.sh' &"), "yes", "a command in quotes (rc.local)"),
+            (starts(r#"@reboot r="{d}/keys B/run me.sh"; exec "$r""#), "yes", "a variable holding it"),
+            (starts(r"su -l -c '$HOME/keys\ B/run\ me.sh' deploy &"), "no", "another account's $HOME"),
+            (starts(r#"@reboot HOME=/srv; s="$HOME/keys B/run me.sh"; exec "$s""#), "no", "a HOME of its own"),
+            (format!("[ \"$(keep_lines \"$(printf 'HOME=/srv\\n@reboot \"$HOME/keys B/run me.sh\"\\n')\" {q} | grep -c .)\" = 2 ] && echo yes || echo no", q = sh_quote(&d)), "yes", "a table with a HOME of its own keeps its lines"),
+            (starts(r"su -c '{d}/keys\ B/run\ me.sh' pi &"), "yes", "in full, whoever runs it"),
+            (starts(r"# @reboot ~/keys\ B/run\ me.sh"), "yes", "a comment is read like any text"),
+            (starts(r"@reboot {d}/keys B/run me.sh"), "no", "unquoted, the line runs another file"),
+            (starts(r"@reboot ~/keys\ B/run\ me.sh.bak"), "no", "a longer path"),
+            (starts(r"@reboot /backup{d}/keys\ B/run\ me.sh"), "no", "the same name in another folder"),
+            (starts(r#"@reboot true >> "{d}/keys B/run me.sh.log" 2>&1"#), "no", "a log named after it"),
         ];
-        let test = format!("{helpers}\nSUDO=\nHOME={}\n{}\n", sh_quote(&d), cases.iter().map(|c| c.0.as_str()).collect::<Vec<_>>().join("\n"));
+        let test = format!("{helpers}\nSUDO=\nHOME={}\nRUNNERS=$NL{}$NL\n{}\n", sh_quote(&d), sh_quote(&format!("{d}/keys B/run me.sh")), cases.iter().map(|c| c.0.as_str()).collect::<Vec<_>>().join("\n"));
         let out = std::process::Command::new("/bin/sh").arg("-c").arg(&test).output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout).to_string();
         let got: Vec<&str> = text.lines().collect();
