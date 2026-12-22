@@ -128,11 +128,9 @@ impl<F: Member> Line<F> {
     /// 檢查過的那條（`conn`）排到最前面；它不在了 = false。已經在最前面也算成功。/ The connection that was checked (`conn`) goes to
     /// the front; false when it is gone. Being there already is a success too.
     pub fn promote(&mut self, id: u64, conn: u64) -> bool {
-        if self.candidate(id) != Some(conn) {
-            return false;
-        }
-        if let Some(at) = self.forwards.iter().position(|f| f.conn() == conn) {
-            self.forwards[..=at].rotate_right(1);
+        let Some(at) = self.forwards.iter().position(|f| f.conn() == conn).filter(|_| self.candidate(id) == Some(conn)) else { return false };
+        if let Some(front) = self.forwards.get_mut(..=at) {
+            front.rotate_right(1);
         }
         true
     }

@@ -651,7 +651,7 @@ async fn replace_owned(state: &AppState, tunnel: &Tunnel, by: &str, switch: Opti
     let ctx = tunnel_service::Context { install_id: Some(id.clone()), old_install: fresh.then(|| current.clone()), ..tunnel_service::Context::load(state, tunnel).await };
     let through = replacement.candidate().unwrap_or(new_conn);
     let prepared = tunnel_service::prepare_with(state, tunnel, &accounts, Mode::Relabel, &ctx, Some(through)).await;
-    let removal = tunnel_service::finish_relabel(state, tunnel, prepared, &replacement).await;
+    let removal = tunnel_service::finish_relabel(tunnel, prepared, &replacement).await;
     // 舊服務沒停掉的話，它還排在新的後面（它還連著，新連線斷了還有它）。/ An older service that was not stopped stays in line
     // behind the new one (it is still connected, and carries the tunnel again should the new connection drop).
     drop(replacement);
