@@ -25,7 +25,7 @@ pub struct Tunnel {
     /// 網頁終端機斷線時：`user` = 照使用者的選擇保留 shell、`never` = 一律立刻結束（見 `crate::terminal_detach`）。
     /// When a web terminal's socket drops: `user` = keep the shell per the user's choice, `never` = always end it at once.
     pub terminal_detach_policy: String,
-    /// 裝置設定成怎麼連 Telepy：`ssh` / `websocket`；還不知道 = None（見 [`set_way_in`]、[`fill_way_in`]）。
+    /// 裝置設定成怎麼連 Telepy：`ssh` / `websocket`；還不知道 = None（見 [`set_way_in`]、[`super::periods::open`]）。
     /// How the device is set up to reach Telepy: `ssh` / `websocket`; None = not known yet.
     pub way_in: Option<String>,
 }
@@ -62,13 +62,6 @@ const U: &str = "authorized_keys_reverseserverusernames";
 /// overwrites it). Values: `ssh` / `websocket`.
 pub async fn set_way_in(db: &Db, id: i64, way: &str) -> sqlx::Result<()> {
     sqlx::query(&format!("UPDATE {T} SET way_in = ? WHERE id = ?")).bind(way).bind(id).execute(&db.write).await?;
-    Ok(())
-}
-
-/// 還不知道怎麼加進來的（手動貼腳本、舊的隧道）：第一次連上時用那次的方式補上。
-/// Not known yet (a script pasted by hand, an older tunnel): the first connection fills it in.
-pub async fn fill_way_in(db: &Db, tunnel_id: i64, way: &str) -> sqlx::Result<()> {
-    sqlx::query(&format!("UPDATE {T} SET way_in = ? WHERE id = ? AND way_in IS NULL")).bind(way).bind(tunnel_id).execute(&db.write).await?;
     Ok(())
 }
 

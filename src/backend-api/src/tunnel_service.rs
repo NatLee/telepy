@@ -244,7 +244,7 @@ pub fn render(platform: Platform, tunnel: &Tunnel, mode: Mode, ctx: &Context) ->
             m.insert("t_install", if relabel { old } else { id }.to_string());
             m.insert("t_keep", if relabel { id } else { "" }.to_string());
             m.insert("t_relabel", if relabel { "$true" } else { "$false" }.to_string());
-            safe_substitute(WINDOWS, &m)
+            safe_substitute(WINDOWS, &m).replace(crate::device_install::conf::SSH_WORDS_MARK, crate::device_install::conf::SSH_WORDS_PS)
         }
     }
 }
@@ -1019,6 +1019,10 @@ mod tests {
         let gw_kh = home.join(".ssh/telepy-i2345678.known_hosts");
         let k = key.display();
         std::fs::write(home.join("other-port.ps1"), format!("ssh -i {k} -p 2222 -NR *:0:localhost:22 telepy-abc@other.example\n")).unwrap();
+        std::fs::write(home.join("other-tab.ps1"), format!("$port = '2222'\nssh\t-i\t{k}\t-p\t$port\t-NR\t*:0:localhost:22 telepy-abc@other.example\n")).unwrap();
+        for (name, port) in [("other.cmd", 2222), ("mine.cmd", 24981)] {
+            std::fs::write(home.join(name), format!("@echo off\r\n:loop\r\nssh -i \"{k}\" ^\r\n  -p {port} ^\r\n  -NR 0:localhost:22 telepy-abc@h >>C:\\t.log 2>&1\r\ngoto loop\r\n")).unwrap();
+        }
         std::fs::write(home.join("other-pin.ps1"), format!("ssh -i {k} -p 24981 -o UserKnownHostsFile={} -o HostKeyAlias=telepy-127.0.0.1-24981 -NR *:0:localhost:22 telepy-abc@127.0.0.1\n", other_kh.display())).unwrap();
         std::fs::write(home.join("this-pin.ps1"), format!("ssh -i {k} -p 24981 -o UserKnownHostsFile={} -o HostKeyAlias=telepy-127.0.0.1-24981 -NR *:0:localhost:22 telepy-abc@127.0.0.1\n", gw_kh.display())).unwrap();
         // 這台改過 SSH port：舊的 -p，但釘的是這台的主機金鑰 = 這台的。/ This server after an SSH port change: the old -p,
@@ -1059,32 +1063,40 @@ mod tests {
         let cases = format!(r#"
 function T($name, $want, $got) {{ '{{0}} {{1}}' -f $(if ([bool]$got -eq $want) {{ 'ok' }} else {{ 'FAIL' }}), $name }}
 $ssh = '{ssh}'
-T 'the wizard ssh, mine' $true (($ssh -match $AnyRRe) -and (Test-UsesKeyOrDefault $ssh $true))
+T 'the wizard ssh, mine' $true ((Test-AnyForward $ssh) -and (Test-UsesKeyOrDefault $ssh $true))
 T 'the same ssh, another account' $false (Test-UsesKeyOrDefault $ssh $false)
 T 'the gateway port only as the forward target' $false (Test-UsesKeyOrDefault 'powershell -Command "Start-Sleep 900; # ssh -o StrictHostKeyChecking=no -p 2222 -NR 0:localhost:24981 telepy@other.example"' $true)
 T 'a home folder with a space (the whole argument quoted)' $true (Test-UsesKeyOrDefault ('ssh -o "UserKnownHostsFile={spaced}" -p 24981 -NR *:0:localhost:22 telepy@127.0.0.1') $true)
+T 'nothing else uses the key yet' $false $KeyElsewhere.Yes
 T 'scp -r with the key is no reverse tunnel' $false (Test-Port (Join-Path $HOME 'photos.cmd'))
-T 'an attached -R operand' $true ('ssh -R1024:localhost:22 x' -cmatch $FileRRe)
-T 'an attached -R: operand' $true ('ssh -R:1024:localhost:22 x' -cmatch $FileRRe)
-T 'PowerShell -Recurse is no -R' $false ('Get-ChildItem -Recurse x' -cmatch $FileRRe)
-T 'a quoted key path with a space' $true ((Get-KeyPath ([regex]::Match('ssh -i "C:\My Keys\telepy" -R 0:x', $KeyRe))) -eq 'C:\My Keys\telepy')
+T 'an attached -R operand' $true (Test-OwnForward 'ssh -R1024:localhost:22 x')
+T 'an attached -R: operand' $true (Test-OwnForward 'ssh -R:1024:localhost:22 x')
+T 'ls -R on the other side is no forward' $false (Test-AnyForward "ssh.exe -p 2222 -i C:\k alice@gw ls -R '`$HOME/logs'")
+T 'a port set in the environment' $true (Test-AnyForward 'ssh -N -R "%REMOTE_PORT%:localhost:8080" x@h')
+T 'a bind address in a variable' $true (Test-OwnForward "@('-R', '`${{B}}:1024:localhost:80')")
+T 'PowerShell -Recurse is no -R' $false (Test-AnyForward 'Get-ChildItem -Recurse x')
+T 'a quoted key path with a space' $true ((Get-KeyPaths 'ssh -i "C:\My Keys\telepy" -R 0:x') -eq 'C:\My Keys\telepy')
 T 'an escaped quoted known_hosts' $true (Test-UsesKeyOrDefault ('ssh "-o" "UserKnownHostsFile=\"{spaced}\"" -p 24981 -NR *:0:localhost:22 telepy@127.0.0.1') $true)
 T 'another account by ~ is never ours' $false (Test-UsesKeyFullPath 'ssh -i ~/.ssh/id_ed25519 -p 24981 -NR 0:localhost:22 telepy@127.0.0.1')
 T 'another login' $false (Test-UsesKeyOrDefault ('-p 24981 -NR 0:localhost:22 bob@127.0.0.1 -o UserKnownHostsFile={kh}') $true)
 T 'pinned to another server' $false (Test-UsesKeyOrDefault ('-o UserKnownHostsFile={other} -p 24981 -NR 0:localhost:22 telepy@127.0.0.1') $true)
 T 'an older unpinned Telepy ssh' $true (Test-UsesKeyOrDefault '-o StrictHostKeyChecking=no -p 24981 -NR 0:localhost:22 telepy@127.0.0.1' $true)
-T 'a file name with -i is no key option' $false ([regex]::IsMatch('-o UserKnownHostsFile=C:\x\telepy-i2345678.known_hosts', $KeyRe))
+T 'a file name with -i is no key option' $false (Get-KeyPaths '-o UserKnownHostsFile=C:\x\telepy-i2345678.known_hosts')
 T 'the wizard script' $true (Test-Port (Join-Path $HOME 'telepy-tunnel.ps1'))
 T 'the wizard script naming a key with a space and a quote' $true (Test-Port (Join-Path $HOME 'telepy-tunnel-7.ps1'))
 T 'the wizard script naming a key from $env:USERPROFILE' $true (Test-Port (Join-Path $HOME 'telepy-tunnel-8.ps1'))
-T 'the key in the wizard script''s list' $true ((Get-KeyPath ([regex]::Match("`$sshArgs = @('-i', 'C:\O''Brien\id') + `$keepAlive", $KeyRe))) -eq "C:\O'Brien\id")
-T 'a bare key path with a quote in it' $true ((Get-KeyPath ([regex]::Match("ssh -i C:\O'Brien\id -R 0:x", $KeyRe))) -eq "C:\O'Brien\id")
-T 'the quote closing an argument is not the path' $true ((Get-KeyPath ([regex]::Match("Start-Process ssh '-R 0:x -i ~/.ssh/k'", $KeyRe))) -eq '~/.ssh/k')
+T 'the key in the wizard script''s list' $true ((Get-KeyPaths "`$sshArgs = @('-i', 'C:\O''Brien\id') + `$keepAlive") -eq "C:\O'Brien\id")
+T 'a bare key path with a quote in it' $true ((Get-KeyPaths "ssh -i C:\O'Brien\id -R 0:x") -eq "C:\O'Brien\id")
+T 'the quote closing an argument is not the path' $true ((Get-KeyPaths "Start-Process ssh '-R 0:x -i ~/.ssh/k'") -eq '~/.ssh/k')
 T 'the ssh the wizard script starts, its key quoted' $true (Test-UsesKey ('"C:\Windows\System32\OpenSSH\ssh.exe" -i "{quoted_key}" -o ServerAliveInterval=15 -p 24981 -NR *:0:localhost:22 telepy@127.0.0.1'))
 T 'an old script with the number on -R' $true (Test-Port (Join-Path $HOME 'old.ps1'))
 T 'a -L script with the same number' $false (Test-Port (Join-Path $HOME 'backup.cmd'))
 T 'a script using the key without -R' $false (Test-Port (Join-Path $HOME 'scp-notes.ps1'))
-T 'no other server seen yet' $false $KeyElsewhere.Yes
+T 'a script that logs in with the key keeps it' $true $KeyElsewhere.Yes
+$KeyElsewhere.Yes = $false
+T 'another server''s port after a tab, in a variable' $false (Test-Port (Join-Path $HOME 'other-tab.ps1'))
+T 'another server''s port in a batch file' $false (Test-Port (Join-Path $HOME 'other.cmd'))
+T 'this server''s port in a batch file, the same way' $true (Test-Port (Join-Path $HOME 'mine.cmd'))
 T 'the same key to another server: its port' $false (Test-Port (Join-Path $HOME 'other-port.ps1'))
 T 'the same key to another server: its pinned host key' $false (Test-Port (Join-Path $HOME 'other-pin.ps1'))
 T 'the same key pinned to this gateway' $true (Test-Port (Join-Path $HOME 'this-pin.ps1'))
@@ -1108,7 +1120,7 @@ T 'the key is kept for the other server' $true $KeyElsewhere.Yes
         std::fs::write(&run, format!("& ([scriptblock]::Create([IO.File]::ReadAllText('{}')))\n", file.display())).unwrap();
         let out = std::process::Command::new(&pwsh).args(["-NoProfile", "-File"]).arg(&run).env("HOME", &home).env("USERPROFILE", &home).output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout).to_string();
-        assert_eq!(text.lines().filter(|l| l.starts_with("ok ")).count(), 40, "{text}{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(text.lines().filter(|l| l.starts_with("ok ")).count(), 47, "{text}{}", String::from_utf8_lossy(&out.stderr));
         let _ = std::fs::remove_dir_all(&home);
     }
 

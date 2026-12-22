@@ -422,7 +422,7 @@ async fn cli_sign_ins_are_told_apart_replace_per_computer_and_are_capped() {
     let grants = app.get("/api/oauth/grants", Some(&web)).await.json;
     assert_eq!(kinds(&grants), (1, 1), "{grants}");
     let cli = grants.as_array().unwrap().iter().find(|g| g["kind"] == "cli").unwrap().clone();
-    assert_eq!(cli["cli_host"], "mac");
+    assert_eq!((cli["cli_host"].as_str(), cli["device"].as_bool()), (Some("mac"), Some(false)));
     assert_eq!(cli["calls"]["calls_7d"], 0, "{cli}");
     let app_row = grants.as_array().unwrap().iter().find(|g| g["kind"] == "app").unwrap();
     assert_eq!(app_row["cli_host"], Value::Null);
@@ -842,6 +842,7 @@ async fn a_code_sign_in_is_approved_on_the_web_and_redeemed_once() {
     // 它是 CLI 登入（標籤、上限）……/ It is a CLI sign-in for labels and the cap…
     let grants = app.get("/api/oauth/grants", Some(&web)).await.json;
     assert_eq!(kinds(&grants), (1, 0), "{grants}");
+    assert_eq!(grants[0]["device"], true, "marked as signed in with a code: {grants}");
     // ……但不能管理帳號；瀏覽器登入的 CLI 可以。/ …but may not manage accounts; a browser sign-in may.
     let r = app.get("/api/user/users", Some(&access)).await;
     assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("cli_sign_in_required")), "{}", r.text);

@@ -10,9 +10,9 @@
 //! Telepy's own `/api/whoami` first; when that answer is not public (a proxy or Docker in front of Telepy hides
 //! client addresses, or the device shares Telepy's NAT), the device asks the site's `device_ip_lookup_url`.
 //! 同一個腳本也讀裝置的基本狀況（`device_facts`：OS、開機多久、記憶體、磁碟、負載…），不另外登入；
-//! owner / ADMIN 的「立即重新整理」走連線池跑同一個腳本（每條隧道每分鐘一次）。
+//! owner / ADMIN 的「立即重新整理」跑同一個腳本（每條隧道每分鐘一次）。
 //! The same script also reads the device facts (`device_facts`); "Refresh now" (owner / ADMIN, once a minute per
-//! tunnel) runs it over the pooled connection.
+//! tunnel) runs it too.
 
 use crate::util::TimeMath;
 use std::collections::HashMap;
@@ -24,7 +24,9 @@ use serde_json::json;
 
 use crate::config::Config;
 use crate::db;
+use crate::db::periods::Probed;
 use crate::device_facts::{self, Facts};
+use crate::gateway::Stored;
 use crate::geoip::{scope, Scope};
 use crate::lan::{parse_networks, Network};
 use crate::ssh::device;
@@ -261,30 +263,6 @@ fn physical_first(lan: Vec<Network>) -> Vec<Network> {
     out
 }
 
-/// 用哪條連線跑：自己登入一次（每天那次）或連線池（立即重新整理）。/ Own login (the daily probe) or the pool (refresh now).
-enum Via<'a> {
-    Own(&'a device::DeviceConn),
-    /// 拿著的 lease：每個指令的 session 都跟它同一個世代（`DevicePool::session_channel_as`），port 中途換了主人就停。
-    /// The lease held: every command's session is in its generation, so a port changing hands midway stops it.
-    Pool { state: &'a AppState, lease: &'a crate::ssh::pool::Lease },
-}
-
-impl Via<'_> {
-    async fn run(&self, cmd: &str) -> String {
-        match self {
-            Via::Own(conn) => run_cmd(conn, cmd).await,
-            Via::Pool { state, lease } => match state.pool.session_channel_as(state, lease).await {
-                Ok((lease, ch)) => {
-                    let out = crate::ssh::exec::run_on(ch, cmd, EXEC_TIMEOUT, EXEC_OUTPUT).await.map(|r| r.stdout.text).unwrap_or_default();
-                    drop(lease);
-                    out
-                }
-                Err(_) => String::new(),
-            },
-        }
-    }
-}
-
 /// 用哪個帳號登入：裝置的預設帳號，沒有就第一個。/ The login account: the tunnel's default, else the first.
 async fn login_account(state: &AppState, tunnel: &db::tunnels::Tunnel) -> Result<String, String> {
     let username = match tunnel.default_username_id {
@@ -309,25 +287,12 @@ async fn login_account(state: &AppState, tunnel: &db::tunnels::Tunnel) -> Result
 pub async fn probe(state: &AppState, tunnel: &db::tunnels::Tunnel, ask_public: bool) -> Result<DeviceInfo, String> {
     let username = login_account(state, tunnel).await?;
     let conn = device::connect(state, &username, crate::ports::Device::of(tunnel)).await.map_err(|e| format!("cannot log in as {username}: {e:#}"))?;
-    ask(state, tunnel, &Via::Own(&conn), ask_public).await
-}
-
-/// 同一個腳本，走連線池（終端機 / 檔案管理共用的那條登入）。/ The same script over the pooled connection.
-pub async fn probe_pooled(state: &AppState, tunnel: &db::tunnels::Tunnel, ask_public: bool) -> Result<DeviceInfo, String> {
-    let username = login_account(state, tunnel).await?;
-    let lease = state.pool.acquire(state, crate::ports::Device::of(tunnel), &username).await.map_err(|e| format!("cannot log in as {username}: {e:#}"))?;
-    let out = ask(state, tunnel, &Via::Pool { state, lease: &lease }, ask_public).await;
-    drop(lease);
-    out
-}
-
-async fn ask(state: &AppState, tunnel: &db::tunnels::Tunnel, via: &Via<'_>, ask_public: bool) -> Result<DeviceInfo, String> {
     let urls = if ask_public { whoami_urls(&state.config) } else { Vec::new() };
-    let posix = parse_output(&via.run(&posix_command(&urls)).await);
+    let posix = parse_output(&run_cmd(&conn, &posix_command(&urls)).await);
     let (mut info, windows) = if posix.answered_as_posix() {
         (posix, false)
     } else {
-        choose_answer(posix, parse_output(&via.run(&windows_command(&urls)).await))
+        choose_answer(posix, parse_output(&run_cmd(&conn, &windows_command(&urls)).await))
     };
     if info.is_empty() {
         return Err("the device answered nothing usable (no sh / ip / ifconfig / PowerShell?)".into());
@@ -342,7 +307,7 @@ async fn ask(state: &AppState, tunnel: &db::tunnels::Tunnel, via: &Via<'_>, ask_
     if ask_public && info.public_ip.is_none() {
         if let Some(url) = lookup_url(state).await {
             let cmd = if windows { windows_lookup_command(&url) } else { posix_lookup_command(&url) };
-            info.public_ip = parse_lookup(&via.run(&cmd).await);
+            info.public_ip = parse_lookup(&run_cmd(&conn, &cmd).await);
             info.public_source = info.public_ip.map(|_| SOURCE_LOOKUP);
         }
     }
@@ -376,117 +341,43 @@ async fn run_cmd(conn: &device::DeviceConn, cmd: &str) -> String {
     crate::ssh::exec::run(&conn.device, cmd, EXEC_TIMEOUT, EXEC_OUTPUT).await.map(|r| r.stdout.text).unwrap_or_default()
 }
 
-/// 問完存起來；拿到公網 IP 且換了就警示。/ Probe, store, and alert when the public IP changed.
-pub async fn probe_and_store(state: &AppState, tunnel_id: i64, port: u16, peer_public: bool) {
-    let Ok(Some(tunnel)) = db::tunnels::by_id(&state.db, tunnel_id).await else { return };
-    let period = state.gateway.period(crate::ports::Device::of(&tunnel));
-    let result = tokio::time::timeout(PROBE_TIMEOUT, probe(state, &tunnel, !peer_public)).await.unwrap_or_else(|_| Err("timed out".into()));
-    let reached = result.is_ok();
-    store(state, &tunnel, port, peer_public, result, period).await;
-    // 同一趟順便記下裝置上跑這條隧道的是什麼（沒記過或超過一週）。/ While here, record what runs the tunnel (when due).
-    if reached {
-        crate::device_install::survey_if_due(state, &tunnel).await;
-        // 載體比伺服器的舊就換上新的（每天最多一次、網站設定開著時）。/ A carrier older than the server's is replaced
-        // (at most daily, when the site setting is on).
-        crate::device_install::carrier_if_due(state, &tunnel).await;
-    }
-}
-
-/// 「立即重新整理」：同一個腳本走連線池，存起來；回傳存了沒有（[`Stored`]，#764）。/ "Refresh now" over the pool and
-/// stored; returns whether it was ([`Stored`], #764).
-pub async fn refresh(state: &AppState, tunnel: &db::tunnels::Tunnel, port: u16, peer_public: bool) -> Stored {
-    let period = state.gateway.period(crate::ports::Device::of(tunnel));
-    let result = tokio::time::timeout(PROBE_TIMEOUT, probe_pooled(state, tunnel, !peer_public)).await.unwrap_or_else(|_| Err("timed out".into()));
-    store(state, tunnel, port, peer_public, result, period).await
-}
-
-/// 探測結果存了沒有（[`refresh`]）。/ Whether a probe result was stored ([`refresh`]).
+/// 問了一次的結果。/ How asking the device went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Stored {
-    /// 存了（探測失敗也存：存的是那個錯誤）。/ Stored (a failed probe too, as its error).
-    Yes,
-    /// 這段期間連線換了（斷了、換了一段）：結果丟掉了。/ The connection changed meanwhile (dropped, or a new period):
-    /// the result was dropped.
-    PeriodChanged,
-    /// 存不進去（連線紀錄等不到、資料庫錯誤）。/ Could not be stored (the records could not be waited for, a database error).
-    Failed,
+pub struct Asked {
+    pub stored: Stored,
+    /// 裝置有回答。/ The device answered.
+    pub answered: bool,
 }
 
-/// 等連線紀錄寫好最多多久（[`store`]）。/ How long [`store`] waits for the connection records.
-const RECORDS_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// 寫進探測開始時那一段連線期間（`period`，[`crate::gateway::Gateway::period`]）：先等連線紀錄寫好，再在 gateway 的鎖裡確認
-/// 還在那一段、取時間（[`crate::gateway::Gateway::still_in`]），之後的一段開始時間一定比它晚，不會被當成「已經探測過」；SQL
-/// 也只寫 `connected_at` 是那一段的列。已經不在那一段（斷了、換了一段）、或探測開始時沒連著（None），結果
-/// 丟掉，警示、通知也不發，下一段自己會再探測（#764）。
-/// Stored on the connection period the probe started in (`period`): the connection records are waited for, then the
-/// gateway confirms under its lock that this is still that period and gives the time
-/// ([`crate::gateway::Gateway::still_in`]), so a later period always begins after it and is never taken as probed
-/// already; the SQL too writes only rows whose `connected_at` is that period. No longer in it (dropped, or a new
-/// period), or not connected when the probe started (None): the result is dropped with its warnings and notifications,
-/// and the next period probes for itself (#764).
-async fn store(state: &AppState, tunnel: &db::tunnels::Tunnel, port: u16, peer_public: bool, result: Result<DeviceInfo, String>, period: Option<String>) -> Stored {
-    let tunnel_id = tunnel.id;
-    let dropped = || {
-        tracing::info!(tunnel_id, "device info: the tunnel's connection changed during the probe; its result is dropped");
-        Stored::PeriodChanged
+/// 問一次、存起來（排程、「立即重新整理」、加入檢查都走這裡）：結果寫在開始問的那一段連線期間上（[`Gateway::store_probe`]），
+/// 那一段中途結束了就丟掉；沒連著就不問。/ Ask once and store it (the schedule, "Refresh now" and the join check all come
+/// here): the result is written on the connection period it started in ([`Gateway::store_probe`]) and dropped when that
+/// ended meanwhile; a device that is not connected is not asked.
+///
+/// [`Gateway::store_probe`]: crate::gateway::Gateway::store_probe
+pub async fn ask_and_store(state: &AppState, tunnel: &db::tunnels::Tunnel) -> Asked {
+    let Some(period) = state.gateway.period(crate::ports::Device::of(tunnel)) else { return Asked { stored: Stored::PeriodEnded, answered: false } };
+    let answer = tokio::time::timeout(PROBE_TIMEOUT, probe(state, tunnel, !period.public_peer)).await.unwrap_or_else(|_| Err("timed out".into()));
+    let probed = match &answer {
+        Ok(info) => Probed {
+            hostname: info.hostname.clone(),
+            lan: info.lan_json(),
+            facts: info.facts_json(),
+            public_ip: info.public_ip.map(|ip| (ip.to_string(), info.public_source.unwrap_or(SOURCE_DEVICE))),
+            error: None,
+        },
+        Err(e) => Probed { error: Some(e.clone()), ..Default::default() },
     };
-    // 沒寫到任何一列：期間還是那一段的話是紀錄自己沒寫進去（資料庫錯誤），不是連線換了。/ Nothing written: if the period is
-    // still the same, the records themselves were not written (a database error), not a change of connection.
-    let Some(period) = period else { return dropped() };
-    let missed = || {
-        if state.gateway.still_in(crate::ports::Device::of(tunnel), &period).is_none() {
-            return dropped();
-        }
-        tracing::warn!(tunnel_id, "device info: the connection's records are missing; the probe result is not stored");
-        Stored::Failed
-    };
-    if !state.gateway.flush_records(RECORDS_WAIT).await {
-        tracing::warn!(tunnel_id, "device info: the connection records were not written in time; the probe result is dropped");
-        return Stored::Failed;
-    }
-    let Some(at) = state.gateway.still_in(crate::ports::Device::of(tunnel), &period) else { return dropped() };
-    let period = Some(period.as_str());
-    match result {
-        Ok(info) => {
-            let lan = info.lan_json();
-            let facts = info.facts_json();
-            match db::tunnel_endpoints::record_probe(&state.db, tunnel_id, db::tunnel_endpoints::Probed { hostname: info.hostname.as_deref(), lan: lan.as_deref(), facts: facts.as_deref(), error: None }, &at, period).await {
-                Ok(true) => {}
-                Ok(false) => return missed(),
-                Err(e) => {
-                    tracing::warn!(tunnel_id, error = %e, "device info: cannot store");
-                    return Stored::Failed;
-                }
-            }
-            tracing::info!(tunnel_id, hostname = ?info.hostname, lan = info.lan.len(), public = ?info.public_ip, warnings = info.facts.warnings.len(), "device info refreshed");
-            announce(state, tunnel, port, &info.facts).await;
-            if let (Some(ip), false) = (info.public_ip, peer_public) {
-                let ip = ip.to_string();
-                let source = info.public_source.unwrap_or(SOURCE_DEVICE);
-                // 連線紀錄的這一列也記下來：gateway 只看到內部位址時，這才是這次連線真正的來源。
-                // The open connection-history row too: behind an internal peer this is where the connection really came from.
-                if let Err(e) = db::tunnel_sessions::set_public_ip(&state.db, tunnel_id, &ip, source, period).await {
-                    tracing::warn!(tunnel_id, error = %e, "device info: cannot store the public ip on the session");
-                }
-                if let Ok(Some(ch)) = db::tunnel_endpoints::update_public_ip(&state.db, tunnel_id, &ip, source, &at, period).await {
-                    state.gateway.announce_ip_change(port, &ch, &ip, None).await;
-                }
-            }
-            Stored::Yes
-        }
-        Err(e) => {
-            tracing::info!(tunnel_id, error = %e, "device info: probe failed");
-            match db::tunnel_endpoints::record_probe(&state.db, tunnel_id, db::tunnel_endpoints::Probed { error: Some(&e), ..Default::default() }, &at, period).await {
-                Ok(true) => {
-                    facts_updated(state, tunnel).await;
-                    Stored::Yes
-                }
-                Ok(false) => missed(),
-                Err(_) => Stored::Failed,
-            }
+    let stored = state.gateway.store_probe(&period, probed).await;
+    let error = answer.as_ref().err();
+    tracing::info!(tunnel_id = tunnel.id, ?stored, error, "device info asked");
+    if stored == Stored::Yes {
+        match &answer {
+            Ok(info) => announce(state, tunnel, period.port, &info.facts).await,
+            Err(_) => facts_updated(state, tunnel).await,
         }
     }
+    Asked { stored, answered: answer.is_ok() }
 }
 
 /// 開著的詳細資訊視窗重抓。/ Open details dialogs refetch.
@@ -557,7 +448,7 @@ pub async fn run(state: AppState) {
         if !state.config.device_probe_on() {
             continue;
         }
-        let live = state.status.endpoints();
+        let live = state.status.listen_ports();
         if live.is_empty() {
             continue;
         }
@@ -570,14 +461,21 @@ pub async fn run(state: AppState) {
             }
         };
         for (tunnel_id, port) in due {
-            let Ok(port) = u16::try_from(port) else { continue };
-            let Some(ep) = live.get(&port) else { continue };
+            if !u16::try_from(port).is_ok_and(|p| live.contains(&p)) {
+                continue;
+            }
             if last_try.get(&tunnel_id).is_some_and(|t| t.elapsed() < COOL_DOWN) {
                 continue;
             }
             last_try.insert(tunnel_id, Instant::now());
-            let peer_public = ep.ip.parse::<IpAddr>().is_ok_and(|ip| scope(ip) == Scope::Public);
-            probe_and_store(&state, tunnel_id, port, peer_public).await;
+            let Ok(Some(tunnel)) = db::tunnels::by_id(&state.db, tunnel_id).await else { continue };
+            if ask_and_store(&state, &tunnel).await.answered {
+                // 同一趟順便記下裝置上跑這條隧道的是什麼（沒記過或超過一週）。/ While here, record what runs the tunnel (when due).
+                crate::device_install::survey_if_due(&state, &tunnel).await;
+                // 載體比伺服器的舊就換上新的（每天最多一次、網站設定開著時）。/ A carrier older than the server's is replaced
+                // (at most daily, when the site setting is on).
+                crate::device_install::carrier_if_due(&state, &tunnel).await;
+            }
         }
     }
 }

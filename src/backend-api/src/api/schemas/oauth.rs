@@ -233,6 +233,8 @@ pub struct OAuthGrant {
     pub kind: String,
     /// The computer a CLI sign-in came from (may be empty); null for apps
     pub cli_host: Option<String>,
+    /// Approved with a code (RFC 8628): `cli_host` is what that CLI called itself, checked by nobody
+    pub device: bool,
     pub client_id: String,
     pub client_name: String,
     pub client_uri: Option<String>,
@@ -253,7 +255,7 @@ pub struct OAuthGrantClient {
     /// Hosts the app sends you back to (registration is open, so the name alone proves nothing)
     pub redirect_hosts: Vec<String>,
     pub logo_uri: Option<String>,
-    /// Public client (PKCE only, no secret)
+    /// Public client: no secret (PKCE for a redirect, nothing more for a code sign-in)
     pub public: bool,
     pub registered_at: String,
 }
@@ -268,6 +270,11 @@ pub struct OAuthGrantStats {
 #[derive(ToSchema)]
 pub struct OAuthGrantDetail {
     pub id: i64,
+    /// As in the list: `cli` or `app`
+    pub kind: String,
+    pub cli_host: Option<String>,
+    /// Approved with a code (RFC 8628)
+    pub device: bool,
     pub client_id: String,
     pub client_name: String,
     pub client_uri: Option<String>,

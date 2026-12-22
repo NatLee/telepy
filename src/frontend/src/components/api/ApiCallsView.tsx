@@ -25,7 +25,7 @@ import { formatDuration, METHOD_FILTERS, STATUS_FILTERS, statusClass, type Statu
 import type { ApiToken } from "@/lib/apiTokens";
 import type { MachineToken } from "@/lib/machineTokens";
 import { cliHost } from "@/lib/cliClient";
-import { grantHost } from "@/lib/cliSignIns";
+import { signInLabel } from "@/lib/cliSignIns";
 import type { OAuthGrant } from "@/types/oauth";
 import type { ViewScope } from "@/components/layout/AdminViews";
 import { ALL, useApiCalls, type ApiCallEntry } from "@/hooks/useApiCalls";
@@ -108,14 +108,13 @@ export function ApiCallsView({ scope, tokens, signIns, machines }: { scope: View
         setRefreshKey((k) => k + 1);
         return refresh();
     };
-    const signInLabel = (g: OAuthGrant) => t("apiPage.calls.cliWho", { host: grantHost(g) || t("cliSignIns.unnamed") });
     // 篩選中的那一個不在清單上（被撤銷了、或是管理區看別人的）→ 從紀錄裡找名字。/ A filtered credential missing from the list: name from the rows.
     const [credKind, credId] = credFilter === ALL ? [null, null] : credFilter.split(":");
     const credName = (() => {
         if (credKind === "token") return tokens?.find((x) => String(x.id) === credId)?.name ?? machines?.find((x) => String(x.id) === credId)?.name ?? rows.find((r) => String(r.token?.id) === credId)?.token?.name ?? `#${credId}`;
         if (credKind === "grant") {
             const g = signIns?.find((x) => String(x.id) === credId);
-            if (g) return signInLabel(g);
+            if (g) return signInLabel(t, g, signIns ?? []);
             const row = rows.find((r) => String(r.grant_id) === credId);
             const host = row ? cliHost(row.client_name) : null;
             return row ? (host !== null ? t("apiPage.calls.cliWho", { host: host || t("cliSignIns.unnamed") }) : row.client_name) : `#${credId}`;
@@ -165,7 +164,7 @@ export function ApiCallsView({ scope, tokens, signIns, machines }: { scope: View
                                             <SelectLabel>{t("apiPage.calls.groupSignIns")}</SelectLabel>
                                             {signIns!.map((g) => (
                                                 <SelectItem key={`g${g.id}`} value={`grant:${g.id}`}>
-                                                    {signInLabel(g)}
+                                                    {signInLabel(t, g, signIns ?? [])}
                                                 </SelectItem>
                                             ))}
                                         </SelectGroup>

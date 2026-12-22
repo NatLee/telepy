@@ -35,10 +35,10 @@ async fn endpoint(lab: &Lab, token: &str, tunnel_id: i64) -> Value {
     t["endpoint"].clone()
 }
 
-/// gateway 先公布 forward（`listen_ports`）、之後才把這次連線寫進資料庫（`remember_endpoint`：endpoint 列、way_in，
-/// 最後是連線紀錄）。等到第 `n` 筆連線紀錄 = 這次連線該寫的都寫好了。
-/// The gateway publishes a forward before it stores the connection (`remember_endpoint`: the endpoint row, way_in,
-/// the session row last). The `n`th session row means everything about this connect is stored.
+/// gateway 先公布 forward（`listen_ports`）、之後才把這次連線寫進資料庫（`db::periods::open`，一個交易：endpoint 列、
+/// way_in、連線紀錄）。等到第 `n` 筆連線紀錄 = 這次連線該寫的都寫好了。
+/// The gateway publishes a forward before it stores the connection (`db::periods::open`, one transaction: the endpoint
+/// row, way_in, the session row). The `n`th session row means everything about this connect is stored.
 async fn recorded(lab: &Lab, tunnel_id: i64, n: usize) {
     let db = &lab.app.state.db;
     wait::until_async("the connection to be recorded", LIMIT, async || db::tunnel_sessions::recent(db, tunnel_id, 10).await.unwrap().len() >= n).await;
@@ -76,13 +76,17 @@ async fn older_tunnels_learn_how_they_were_added() {
     let web = mk("web", 41001).await;
     event(web, "Accepted publickey for telepy from 1.2.3.4 port 0 ssh2: ED25519 SHA256:x (over websocket)").await;
     event(web, "Accepted publickey for telepy from 1.2.3.4 port 51000 ssh2: ED25519 SHA256:x").await;
+    let connected = async |tunnel_id: i64| {
+        let at = telepy_server::util::now_db();
+        db::periods::open(db, &db::periods::Opening { tunnel_id, at: &at, ip: "127.0.0.1", public: false, transport: "tcp", tls: None }).await.unwrap();
+    };
     let tcp = mk("tcp", 41002).await;
-    db::tunnel_endpoints::record_connected(db, tcp, "127.0.0.1", &telepy_server::util::now_db(), "tcp", None).await.unwrap();
+    connected(tcp).await;
     let old = mk("old", 41003).await;
     sqlx::query("UPDATE authorized_keys_reverseserverauthorizedkeys SET created_at = '2026-10-01 08:00:00.000000' WHERE id = ?").bind(old).execute(&db.write).await.unwrap();
     let unknown = mk("unknown", 41004).await;
     let known = mk("known", 41005).await;
-    db::tunnel_endpoints::record_connected(db, known, "127.0.0.1", &telepy_server::util::now_db(), "tcp", None).await.unwrap();
+    connected(known).await;
 
     sqlx::query("UPDATE authorized_keys_reverseserverauthorizedkeys SET way_in = NULL").execute(&db.write).await.unwrap();
     db::tunnels::set_way_in(db, known, "websocket").await.unwrap();
@@ -181,15 +185,19 @@ async fn device_ip_on_the_tunnel_list() {
     // 裝置回報的公網 IP（device_info 做的事）：第一次不算換；換了就保留舊的、寫 `ip_changed`、通知擁有者與
     // ADMIN（VIEW 不收）；同一個再回報不算換。
     // Public IPs reported by the device: the first is no change; a different one keeps the old, logs and alerts.
-    let at = telepy_server::util::now_db();
     let db_ = &lab.app.state.db;
-    assert_eq!(db::tunnel_endpoints::update_public_ip(db_, t.id, "198.51.100.20", "device", &at, None).await.unwrap(), None);
+    let gateway = &lab.app.state.gateway;
+    let period = gateway.period(telepy_server::ports::Device::of(&t)).expect("connected");
+    let reports = async |ip: &str| {
+        let probed = db::periods::Probed { public_ip: Some((ip.to_string(), "device")), ..Default::default() };
+        assert_eq!(gateway.store_probe(&period, probed).await, telepy_server::gateway::Stored::Yes);
+    };
+    reports("198.51.100.20").await;
     let mut alice_rx = lab.app.state.hub.subscribe_user(alice.id);
     let mut dave_rx = lab.app.state.hub.subscribe_user(dave.id);
     let mut bob_rx = lab.app.state.hub.subscribe_user(bob.id);
-    let ch = db::tunnel_endpoints::update_public_ip(db_, t.id, "203.0.113.9", "device", &at, None).await.unwrap().expect("a change");
-    assert_eq!(ch.previous, "198.51.100.20");
-    lab.app.state.gateway.announce_ip_change(port, &ch, "203.0.113.9", None).await;
+    assert_eq!(changes().await, 0, "the first address is no change");
+    reports("203.0.113.9").await;
     for rx in [&mut alice_rx, &mut dave_rx] {
         let msg: Value = serde_json::from_str(&rx.try_recv().expect("ip change notification")).unwrap();
         assert_eq!(msg["message"]["action"], "TUNNEL-IP-CHANGED", "{msg}");
@@ -199,7 +207,8 @@ async fn device_ip_on_the_tunnel_list() {
     }
     assert!(bob_rx.try_recv().is_err(), "VIEW sharees are not alerted");
     assert_eq!(changes().await, 1);
-    assert_eq!(db::tunnel_endpoints::update_public_ip(db_, t.id, "203.0.113.9", "device", &at, None).await.unwrap(), None);
+    reports("203.0.113.9").await;
+    assert_eq!(changes().await, 1, "the same address again is no change");
 
     // 有 GeoIP 資料時分輕重：同一個業者、同一個國家（ISP 換發的浮動 IP）只記一筆 `ip_rotated`，不通知任何人；
     // 換了業者或國家才通知，payload 帶 `change` 與新舊位址的 geo。gateway 跟 AppState 用同一份 GeoIP。
@@ -216,8 +225,7 @@ async fn device_ip_on_the_tunnel_list() {
     let rotated = || async {
         sqlx::query_scalar::<_, String>("SELECT message FROM telepy_gateway_event WHERE event = 'ip_rotated' AND tunnel_id = ?").bind(t.id).fetch_all(&lab.app.state.db.read).await.unwrap()
     };
-    let ch = db::tunnel_endpoints::update_public_ip(db_, t.id, "203.0.113.77", "device", &at, None).await.unwrap().expect("a change");
-    lab.app.state.gateway.announce_ip_change(port, &ch, "203.0.113.77", None).await;
+    reports("203.0.113.77").await;
     assert!(alice_rx.try_recv().is_err() && dave_rx.try_recv().is_err(), "a new address on the same network alerts nobody");
     assert_eq!(changes().await, 1);
     assert_eq!(rotated().await, vec![format!("Tunnel {} now connects from 203.0.113.77 (was 203.0.113.9); same network (AS64500 Net 64500, TW)", t.host_friendly_name)]);
@@ -225,8 +233,7 @@ async fn device_ip_on_the_tunnel_list() {
     let now = endpoint(&lab, &alice.token, t.id).await;
     assert_eq!((now["public_ip"].as_str(), now["previous_ip"].as_str()), (Some("203.0.113.77"), Some("203.0.113.9")), "{now}");
     for (ip, change, previous) in [("198.51.100.99", "network", "203.0.113.77"), ("192.0.2.44", "country", "198.51.100.99")] {
-        let ch = db::tunnel_endpoints::update_public_ip(db_, t.id, ip, "device", &at, None).await.unwrap().expect("a change");
-        lab.app.state.gateway.announce_ip_change(port, &ch, ip, None).await;
+        reports(ip).await;
         for rx in [&mut alice_rx, &mut dave_rx] {
             let msg: Value = serde_json::from_str(&rx.try_recv().expect("ip change notification")).unwrap();
             let m = &msg["message"];
@@ -240,7 +247,8 @@ async fn device_ip_on_the_tunnel_list() {
 
     // 裝置回報的 hostname / 內網網卡，以及「這次連線已經問過」。/ Reported hostname / LAN, and "already asked".
     let lan = r#"[{"iface":"eth0","ip":"192.168.1.23","prefix":24}]"#;
-    db::tunnel_endpoints::record_probe(db_, t.id, db::tunnel_endpoints::Probed { hostname: Some("box"), lan: Some(lan), ..Default::default() }, &telepy_server::util::now_db(), None).await.unwrap();
+    let probed = db::periods::Probed { hostname: Some("box".into()), lan: Some(lan.into()), ..Default::default() };
+    assert_eq!(gateway.store_probe(&period, probed).await, telepy_server::gateway::Stored::Yes);
     let now = endpoint(&lab, &alice.token, t.id).await;
     assert_eq!(now["ip"], "127.0.0.1", "{now}");
     assert_eq!(now["public_ip"], "192.0.2.44");
@@ -334,7 +342,7 @@ async fn device_asks_the_lookup_when_whoami_sees_an_internal_address() {
     assert_eq!((info.public_ip, info.whoami_saw), (None, None));
 
     // 存進 endpoint：列表上是外網 IP + 來源 lookup，內網網卡也在。/ Stored: the list shows it with source "lookup".
-    telepy_server::device_info::probe_and_store(state, dev.tunnel_id, dev.reverse_port, false).await;
+    telepy_server::device_info::ask_and_store(state, &tunnel).await;
     let e = endpoint(&lab, &alice.token, dev.tunnel_id).await;
     assert_eq!(e["ip"], "127.0.0.1", "the gateway still sees loopback: {e}");
     assert_eq!(e["public_ip"], "114.34.69.11", "{e}");

@@ -11,6 +11,7 @@ use common::lab::{free_port, Device, Lab, LabKey};
 use common::wait::{self, LIMIT};
 use serde_json::Value;
 use telepy_server::db;
+use telepy_server::gateway::Stored;
 use tokio::process::{Child, Command};
 
 fn tunnel_ssh(lab: &Lab, key: &LabKey, reverse_port: u16, target_port: u16) -> Child {
@@ -92,7 +93,10 @@ async fn connection_history_and_uptime() {
     // get no IP get none of it either.
     assert_eq!(h["sessions"][0]["geo"]["scope"], "loopback", "{h}");
     assert!(h["sessions"][0]["public_ip"].is_null());
-    db::tunnel_sessions::set_public_ip(&lab.app.state.db, t.id, "203.0.113.7", "device", None).await.unwrap();
+    let gateway = &lab.app.state.gateway;
+    let period = gateway.period(telepy_server::ports::Device::of(&t)).expect("connected");
+    let probed = db::periods::Probed { public_ip: Some(("203.0.113.7".into(), "device")), ..Default::default() };
+    assert_eq!(gateway.store_probe(&period, probed).await, Stored::Yes);
     let h = history(&lab, &alice.token, t.id).await;
     let (open, closed) = (&h["sessions"][0], &h["sessions"][1]);
     assert_eq!((open["ip"].as_str(), open["public_ip"].as_str(), open["public_source"].as_str()), (Some("127.0.0.1"), Some("203.0.113.7"), Some("device")), "{h}");
@@ -111,45 +115,12 @@ async fn connection_history_and_uptime() {
     assert!(db::tunnel_sessions::recent(&lab.app.state.db, t.id, 10).await.unwrap().is_empty());
 }
 
-/// 一個轉發放掉時（斷線、取消、port 換手）只收它自己那一列（`tunnel_sessions::close` 對 `connected_at`）：同一條通道之後的
-/// 重連開的那列不動，不管收尾晚了多少才跑。/ A forward letting go (a disconnect, a cancel, a change of hands) closes only
-/// its own row (`tunnel_sessions::close` on `connected_at`): a later reconnect's row of the same tunnel stays open,
-/// however late the release runs.
+/// 一段連線期間的紀錄只由它自己的寫入動到（`db::periods`）：晚到的收尾、探測結果落不到之後的一段；那一段的列不在時探測說
+/// 沒寫到，什麼都不留。/ A connection period's records are touched by its own writes only (`db::periods`): a late end or a
+/// late probe never lands on a later period, and a probe whose period has no row says so and leaves nothing behind.
 #[tokio::test]
-async fn a_late_release_closes_only_its_own_connection() {
-    let app = common::spawn().await;
-    app.login("alice", "pw").await;
-    let db = &app.state.db;
-    let alice: i64 = sqlx::query_scalar("SELECT id FROM auth_user WHERE username = 'alice'").fetch_one(&db.read).await.unwrap();
-    let key = format!("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{:0>40} reconnects", 2201);
-    let t = db::tunnels::create(db, db::tunnels::NewTunnel { user_id: alice, host_friendly_name: "reconnects", key: &key, reverse_port: 2201, description: None }).await.unwrap();
-    let at = |secs: i64| telepy_server::util::db_time(chrono::Utc::now() - chrono::Duration::seconds(secs));
-    let (first, second) = (at(60), at(10));
-    db::tunnel_sessions::open(db, t.id, "192.0.2.1", &first).await.unwrap();
-    db::tunnel_endpoints::record_connected(db, t.id, "192.0.2.1", &first, "tcp", None).await.unwrap();
-    // 裝置重連（`open` 先關掉舊的那列，再開一列），之後舊連線的收尾才跑。/ The device reconnects (`open` closes the old
-    // row first), and only then does the old connection's release run.
-    db::tunnel_sessions::open(db, t.id, "192.0.2.1", &second).await.unwrap();
-    db::tunnel_endpoints::record_connected(db, t.id, "192.0.2.1", &second, "tcp", None).await.unwrap();
-    db::tunnel_sessions::close(db, t.id, &first, &at(0)).await.unwrap();
-    db::tunnel_endpoints::record_released(db, t.id, &first, &at(0)).await.unwrap();
-    let rows = db::tunnel_sessions::recent(db, t.id, 10).await.unwrap();
-    assert_eq!(rows.len(), 2);
-    assert!(rows.iter().any(|r| r.connected_at == second && r.disconnected_at.is_none()), "the reconnect stays open: {:?}", rows.iter().map(|r| (&r.connected_at, &r.disconnected_at)).collect::<Vec<_>>());
-    let last_seen: String = sqlx::query_scalar("SELECT last_seen_at FROM telepy_tunnel_endpoint WHERE tunnel_id = ?").bind(t.id).fetch_one(&db.read).await.unwrap();
-    assert_eq!(last_seen, second, "the endpoint row is the reconnect's, untouched by the old release");
-    // 重連自己的收尾：它那一列關掉。/ The reconnect's own release closes its row.
-    db::tunnel_sessions::close(db, t.id, &second, &at(0)).await.unwrap();
-    assert!(db::tunnel_sessions::recent(db, t.id, 10).await.unwrap().iter().all(|r| r.disconnected_at.is_some()));
-}
-
-/// 裝置探測的結果只寫在它開始時那一段連線期間（#764）：那一段已經結束、換成下一段，前一段的公網 IP、探測結果都不會落到
-/// 下一段上（也不會因此誤報換了 IP）；寫給現在這一段的照常。/ A device probe's results land only on the connection period
-/// it started in (#764): once that period ended and the next began, the earlier period's public IP and probe results
-/// never land on the next one (nor raise a false IP change); writes for the current period go through.
-#[tokio::test]
-async fn a_probe_result_lands_only_on_the_period_it_was_made_in() {
-    use db::tunnel_endpoints::{self as endpoints, Probed};
+async fn a_late_write_touches_only_its_own_period() {
+    use db::periods::{self, Opening, Probed};
     let app = common::spawn().await;
     app.login("alice", "pw").await;
     let db = &app.state.db;
@@ -157,25 +128,60 @@ async fn a_probe_result_lands_only_on_the_period_it_was_made_in() {
     let key = format!("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{:0>40} periods", 2401);
     let t = db::tunnels::create(db, db::tunnels::NewTunnel { user_id: alice, host_friendly_name: "periods", key: &key, reverse_port: 2401, description: None }).await.unwrap();
     let at = |secs: i64| telepy_server::util::db_time(chrono::Utc::now() - chrono::Duration::seconds(secs));
-    let (a, b) = (at(60), at(10));
-    for period in [&a, &b] {
-        db::tunnel_sessions::open(db, t.id, "10.0.0.1", period).await.unwrap();
-        endpoints::record_connected(db, t.id, "10.0.0.1", period, "tcp", None).await.unwrap();
+    let (first, second) = (at(60), at(10));
+    for period in [&first, &second] {
+        periods::open(db, &Opening { tunnel_id: t.id, at: period, ip: "10.0.0.1", public: false, transport: "tcp", tls: None }).await.unwrap();
     }
-    // A 的探測晚到：什麼都不寫。/ Period A's probe arrives late: nothing is written.
-    assert_eq!(endpoints::update_public_ip(db, t.id, "198.51.100.1", "device", &at(0), Some(&a)).await.unwrap(), None);
-    db::tunnel_sessions::set_public_ip(db, t.id, "198.51.100.1", "device", Some(&a)).await.unwrap();
-    endpoints::record_probe(db, t.id, Probed { hostname: Some("old-box"), ..Default::default() }, &at(0), Some(&a)).await.unwrap();
-    let (public, hostname): (Option<String>, Option<String>) = sqlx::query_as("SELECT public_ip, hostname FROM telepy_tunnel_endpoint WHERE tunnel_id = ?").bind(t.id).fetch_one(&db.read).await.unwrap();
-    assert_eq!((public, hostname), (None, None), "period B's endpoint row took nothing of period A's probe");
-    let open = db::tunnel_sessions::recent(db, t.id, 10).await.unwrap().into_iter().find(|r| r.disconnected_at.is_none()).unwrap();
-    assert_eq!(open.public_ip, None, "nor did B's history row");
-    // B 自己的照常。/ Period B's own go through.
-    assert_eq!(endpoints::update_public_ip(db, t.id, "198.51.100.2", "device", &at(0), Some(&b)).await.unwrap(), None, "the first address is no change");
-    db::tunnel_sessions::set_public_ip(db, t.id, "198.51.100.2", "device", Some(&b)).await.unwrap();
-    endpoints::record_probe(db, t.id, Probed { hostname: Some("new-box"), ..Default::default() }, &at(0), Some(&b)).await.unwrap();
-    let (public, hostname): (Option<String>, Option<String>) = sqlx::query_as("SELECT public_ip, hostname FROM telepy_tunnel_endpoint WHERE tunnel_id = ?").bind(t.id).fetch_one(&db.read).await.unwrap();
-    assert_eq!((public.as_deref(), hostname.as_deref()), (Some("198.51.100.2"), Some("new-box")));
+    let answer = |host: &str, ip: &str| Probed { hostname: Some(host.into()), public_ip: Some((ip.into(), "device")), ..Default::default() };
+    let late = periods::probed(db, t.id, &first, &answer("old-box", "198.51.100.1"), &at(0)).await;
+    assert!(matches!(late, Err(sqlx::Error::RowNotFound)), "{late:?}");
+    periods::close(db, t.id, &first, &at(0)).await.unwrap();
+    let endpoint = async || -> (Option<String>, Option<String>, String) {
+        sqlx::query_as("SELECT public_ip, hostname, last_seen_at FROM telepy_tunnel_endpoint WHERE tunnel_id = ?").bind(t.id).fetch_one(&db.read).await.unwrap()
+    };
+    let sessions = async || db::tunnel_sessions::recent(db, t.id, 10).await.unwrap().into_iter().map(|r| (r.connected_at, r.disconnected_at.is_none(), r.public_ip)).collect::<Vec<_>>();
+    assert_eq!(endpoint().await, (None, None, second.clone()), "the endpoint row is the second period's, untouched");
+    assert_eq!(sessions().await, vec![(second.clone(), true, None), (first.clone(), false, None)]);
+    // 第二段自己的照常。/ The second period's own go through.
+    // 有回答 = 那時看到過它（行程被砍掉後，這一段收在這個時間）；沒回答不算。/ An answer means it was seen then (a period left open by
+    // a killed process is closed at that time); no answer does not.
+    let seen = at(5);
+    assert_eq!(periods::probed(db, t.id, &second, &answer("new-box", "198.51.100.2"), &seen).await.unwrap(), None, "the first address is no change");
+    periods::probed(db, t.id, &second, &Probed { error: Some("timed out".into()), ..Default::default() }, &at(3)).await.unwrap();
+    assert_eq!(endpoint().await.2, seen);
+    periods::close(db, t.id, &second, &at(0)).await.unwrap();
+    let (ip, host, _) = endpoint().await;
+    assert_eq!((ip.as_deref(), host.as_deref()), (Some("198.51.100.2"), Some("new-box")));
+    assert_eq!(sessions().await, vec![(second, false, Some("198.51.100.2".into())), (first, false, None)]);
+}
+
+/// 探測的結果照佇列的順序算：它開始時的那一段已經結束就丟掉，就算沒有下一段（裝置取消了轉發、還沒回來）；資料庫寫不進去時
+/// 照實說。/ A probe's result counts in queue order: once the period it started in is over it is dropped, even when no other
+/// followed (the device let go and is not back yet); when the database cannot take it, that is what is said.
+#[tokio::test]
+async fn a_probe_is_stored_only_while_its_period_is_open() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine("box", &[("pi", &[&lab.service])], false).await;
+    let dev = lab.device(&alice, "box", &boxm).await;
+    let (db, gateway) = (&lab.app.state.db, &lab.app.state.gateway);
+    let answer = |host: &str| db::periods::Probed { hostname: Some(host.into()), ..Default::default() };
+    let hostname = async || -> Option<String> { sqlx::query_scalar("SELECT hostname FROM telepy_tunnel_endpoint WHERE tunnel_id = ?").bind(dev.tunnel_id).fetch_one(&db.read).await.unwrap() };
+    let period = gateway.period(dev.at()).expect("connected");
+    assert_eq!(gateway.store_probe(&period, answer("during")).await, Stored::Yes);
+    assert_eq!(hostname().await.as_deref(), Some("during"));
+
+    sqlx::query("CREATE TRIGGER no_writes BEFORE UPDATE ON telepy_tunnel_endpoint BEGIN SELECT RAISE(ABORT, 'disk full'); END").execute(&db.write).await.unwrap();
+    assert_eq!(gateway.store_probe(&period, answer("lost")).await, Stored::Failed);
+    let path = format!("/api/reverse/server/{}/probe", dev.tunnel_id);
+    let r = lab.app.post(&path, Some(&alice.token), serde_json::json!({})).await;
+    assert_eq!((r.status.as_u16(), r.json["code"].as_str()), (500, Some("not_stored")), "{}", r.text);
+    sqlx::query("DROP TRIGGER no_writes").execute(&db.write).await.unwrap();
+
+    lab.disconnect_device(&dev).await;
+    assert!(gateway.period(dev.at()).is_none());
+    assert_eq!(gateway.store_probe(&period, answer("after")).await, Stored::PeriodEnded);
+    assert_eq!(hostname().await.as_deref(), Some("during"), "nothing of a period that is over");
 }
 
 /// 關機時開著的連線期間在行程結束前就收掉、寫進資料庫（#764），重啟後不必猜它們什麼時候結束。/ At shutdown the open

@@ -35,6 +35,7 @@ export const apps = {
     "apps.redirectUris": "Redirect URIs",
     "apps.website": "Website",
     "apps.clientType": "Client type",
+    "apps.clientCode": "Signs in with a code (no secret, no redirect)",
     "apps.clientPublic": "Public client (PKCE, no secret)",
     "apps.clientConfidential": "Confidential client (has a secret)",
     "apps.clientId": "Client ID",

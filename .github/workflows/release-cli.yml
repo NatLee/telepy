@@ -319,7 +319,13 @@ jobs:
               done
               docker buildx imagetools create -t "$name:$v" $refs
             fi
-            docker buildx imagetools inspect "$name:$v"
+            # 剛推上去的標籤，GHCR 有時要過一下才查得到（v2.42.0 在推完 0.4 秒後得到 "not found"）：等它最多一分鐘。
+            # GHCR may take a moment to show a tag it just took (v2.42.0: "not found" 0.4 s after the push): wait up to a minute.
+            for try in 1 2 3 4 5 6 7 8 9 10 11 12; do
+              docker buildx imagetools inspect "$name:$v" && break
+              [ "$try" -lt 12 ] || { echo "::error::$name:$v was pushed but is still not there"; exit 1; }
+              sleep 5
+            done
             digest=$(docker buildx imagetools inspect "$name:$v" --format '{{json .Manifest}}' | jq -r .digest)
             echo "$svc=$digest" >> "$GITHUB_OUTPUT"
           done

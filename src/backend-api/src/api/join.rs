@@ -862,12 +862,9 @@ async fn refresh_facts(state: &AppState, tunnel_id: i64) {
         return;
     }
     let Ok(Some(t)) = db::tunnels::by_id(&state.db, tunnel_id).await else { return };
-    let Ok(port) = u16::try_from(t.reverse_port) else { return };
-    let Some(live) = state.status.endpoints().get(&port).cloned() else { return };
-    let peer_public = live.ip.parse::<std::net::IpAddr>().is_ok_and(|ip| crate::geoip::scope(ip) == crate::geoip::Scope::Public);
     let state = state.clone();
     tokio::spawn(async move {
-        crate::device_info::refresh(&state, &t, port, peer_public).await;
+        crate::device_info::ask_and_store(&state, &t).await;
     });
 }
 

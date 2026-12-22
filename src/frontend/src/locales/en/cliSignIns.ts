@@ -13,6 +13,8 @@ export const cliSignIns = {
     "cliSignIns.openGuide": "Open the CLI guide",
     "cliSignIns.adminEmpty": "This person has not signed the CLI in with the browser.",
     "cliSignIns.limit": "{count} of {limit} kept. Signing in again in the browser on the same computer replaces its earlier sign-in (a sign-in with a code never replaces one: the computer's name can't be checked); past {limit}, the least recently used one is signed out.",
+    "cliSignIns.withCode": "Signed in with a code",
+    "cliSignIns.withCodeHint": "Signed in with a code. The computer's name is what it called itself; Telepy can't check it. It can't manage accounts.",
     "cliSignIns.nextOut": "Next to be signed out",
     "cliSignIns.unnamed": "Unnamed computer",
     "cliSignIns.signedInAt": "Signed in {date}",

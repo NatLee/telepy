@@ -70,7 +70,10 @@ export function CliSignIns({ userId, onShowCalls, hideHeading = false }: { userI
         id: g.id,
         icon: <Laptop />,
         name: hostOf(g),
-        notes: nextOut.has(g.id) ? [{ text: t("cliSignIns.nextOut"), tone: "warning" as const }] : undefined,
+        notes: [
+            ...(g.device ? [{ text: t("cliSignIns.withCode"), title: t("cliSignIns.withCodeHint"), tone: "muted" as const }] : []),
+            ...(nextOut.has(g.id) ? [{ text: t("cliSignIns.nextOut"), tone: "warning" as const }] : []),
+        ],
         scopes: g.scopes,
         slots: OAUTH_SCOPES,
         tunnels: g.tunnels === null ? t("tokens.allTunnels") : g.tunnels.map((x) => x.name).join(", ") || t("tokens.noTunnelsLeft"),
