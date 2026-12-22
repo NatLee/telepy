@@ -37,16 +37,24 @@ pub(super) enum Record {
     /// 一段結束：只收這一段自己的那一列（`connected_at` = 它開始的時間）。/ A period ended: only its own row is closed
     /// (`connected_at` = when it began).
     Close { port: u16, stint: Stint, at: String },
+    /// 屏障：寫入者寫到這裡，前面排的都已經寫進去了（[`Gateway::flush_records`]）。/ A barrier: once the writer reaches it,
+    /// everything queued before is written ([`Gateway::flush_records`]).
+    Barrier(tokio::sync::oneshot::Sender<()>),
 }
 
 /// 寫入者：照排進來的順序寫。gateway 不在了（佇列的另一端隨它關掉）就結束。/ The writer, in queue order; it ends when the
 /// gateway is gone (the queue's other end goes with it).
 pub(super) async fn write(gateway: Weak<Gateway>, mut queue: UnboundedReceiver<Record>) {
     while let Some(record) = queue.recv().await {
+        if let Record::Barrier(done) = record {
+            let _ = done.send(());
+            continue;
+        }
         let Some(gw) = gateway.upgrade() else { return };
         match record {
             Record::Open { port, stint, peer, ip, transport, tls } => opened(&gw, port, &stint, peer, &ip, transport, tls).await,
             Record::Close { port, stint, at } => closed(&gw, port, &stint, &at).await,
+            Record::Barrier(_) => {}
         }
     }
 }
@@ -71,7 +79,7 @@ async fn opened(gw: &Gateway, port: u16, stint: &Stint, peer: SocketAddr, ip: &s
     if crate::geoip::scope(addr) != crate::geoip::Scope::Public {
         return;
     }
-    match db::tunnel_endpoints::update_public_ip(db, tunnel_id, ip, "gateway", at).await {
+    match db::tunnel_endpoints::update_public_ip(db, tunnel_id, ip, "gateway", at, Some(at)).await {
         Ok(Some(ch)) => gw.announce_ip_change(port, &ch, ip, Some(peer)).await,
         Ok(None) => {}
         Err(e) => tracing::warn!(port, tunnel_id, error = %e, "gateway: cannot record public ip"),

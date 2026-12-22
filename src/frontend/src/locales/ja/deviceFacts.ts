@@ -9,6 +9,7 @@ export const deviceFacts: Record<keyof typeof source, string> = {
     "deviceFacts.refreshed": "デバイスの情報を再取得しました。",
     "deviceFacts.refreshFailed": "デバイスを読み取れませんでした。{error}",
     "deviceFacts.offline": "デバイスはオフラインです。接続中のときだけ読み取れます。",
+    "deviceFacts.changed": "更新中にデバイスの接続が変わったため、今回は更新されませんでした。",
     "deviceFacts.tooSoon": "1 分以内に再読み込みしたばかりです。{seconds} 秒後にもう一度お試しください。",
     "deviceFacts.checked": "{time}に確認",
     "deviceFacts.neverChecked": "まだ確認していません",
