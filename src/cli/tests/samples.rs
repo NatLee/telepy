@@ -1066,6 +1066,11 @@ async fn sample_outputs_of_the_rest() {
     stub(&pi_home, "wakeonlan", "exit 0");
     let ports = web_port.to_string();
     run(&mut out, "lanScan1", h, &["lan", "scan", "office-pi", "--subnet", "127.0.0.1/32", "--ports", &ports], &[]).await;
+    // 一下就過的階段有沒有印出來看機器忙不忙，不算在範例裡。/ Whether a phase that passes in a moment gets its line depends on how busy the machine is: not part of the sample.
+    if let Some(Value::String(text)) = out.get_mut("lanScan1").and_then(|v| v.get_mut("output")) {
+        let passing = ["Finding the device's", "Checking ports on", "Recognising web pages", "Looking up names", "Listing what the device"];
+        *text = text.split_inclusive('\n').filter(|l| !passing.iter().any(|p| l.contains(p))).collect();
+    }
     run(&mut out, "lanScan2", h, &["lan", "show", "office-pi", "127.0.0.1"], &[]).await;
     run(&mut out, "lanWake1", h, &["lan", "wake", "office-pi", "127.0.0.1"], &[]).await;
     run(&mut out, "lanWake2", h, &["lan", "check", "office-pi", "127.0.0.1", "--ports", &ports], &[]).await;
