@@ -60,8 +60,10 @@
 | `telepy keys` | 你在 Telepy 的 SSH 金鑰，以及這台電腦有哪幾把；`--json` | — |
 | `telepy keys add [file]` | 加入這台電腦的金鑰：打開已填好的金鑰頁，在網頁上確認；`--name`、`--device <target>` | — |
 | `telepy keys check <target>` | 一關一關檢查 `telepy ssh` 進不進得去；`--yes` 把你的金鑰放上裝置那個帳號的清單，`--json` | `tunnels:read`（`--yes`：`ssh:exec`） |
+| `telepy join` | 加入執行它的這台電腦；先問過你（`--yes` 跳過），需要時才用 sudo；`--name`、`--via auto\|ssh\|web`、`--no-sudo`。在 SSH 連線裡只加入還沒有通道的電腦 | `tunnels:join` |
 | `telepy join --print` | 發一個加入裝置的一次性指令，單獨印在標準輸出；`--name`、`--via auto\|ssh\|web`、`--no-sudo`、`--docker`、`--compose` 或 `--windows`、`--wait`、`--json` | `tunnels:join` |
 | `telepy join status <id>` / `wait <id>` / `cancel <id>` | 加入指令到哪一步了；等到裝置加入；取消還沒人用過的；`status --json` | `tunnels:join` |
+| `telepy rejoin <tunnel> --here` | 在這台電腦上做同一件事，它必須是那條通道的裝置；先問過你（`--yes`），在 SSH 連線裡會拒絕 | `tunnels:join` |
 | `telepy rejoin <tunnel> --now` | 由 Telepy 透過通道在裝置上執行那次重新加入（只限擁有者；Linux 與 OpenWrt）；不會重試 | `tunnels:join`、`ssh:exec` |
 | `telepy rejoin <tunnel> --print` | 在那條通道的裝置上用它自己的金鑰重新裝好通道的指令（只限擁有者）；`--no-sudo`、`--docker`、`--compose` 或 `--windows`、`--wait`、`--json` | `tunnels:join` |
 | `telepy doctor` | 檢查伺服器、登入、scope、到期日、本機的 ssh 工具與版本 | — |
