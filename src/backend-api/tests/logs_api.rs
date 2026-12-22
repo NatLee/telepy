@@ -13,7 +13,7 @@ use telepy_server::db;
 async fn tunnel(app: &common::TestApp, user_id: i64, name: &str, port: i64) -> i64 {
     db::tunnels::create(
         &app.state.db,
-        db::tunnels::NewTunnel { user_id, host_friendly_name: name, key: &format!("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{name}xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx {name}"), reverse_port: port, description: None, default_username_id: None },
+        db::tunnels::NewTunnel { user_id, host_friendly_name: name, key: &format!("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{name}xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx {name}"), reverse_port: port, description: None },
     )
     .await
     .unwrap()

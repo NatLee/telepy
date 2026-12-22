@@ -200,6 +200,18 @@ pub async fn add_entry(db: &Db, tunnel_id: i64, user_key_id: i64, user_id: i64, 
     Ok(r.rows_affected() > 0)
 }
 
+/// 一個人現有的每一把金鑰都加進新通道的清單，跟通道同一筆交易（之後新增的金鑰要自己勾）。/ Every key a person has now
+/// goes on a new tunnel's list, in the transaction that makes the tunnel (keys added later are theirs to tick).
+pub async fn add_keys_of(tx: &mut sqlx::SqliteConnection, tunnel_id: i64, user_id: i64) -> sqlx::Result<()> {
+    sqlx::query("INSERT INTO telepy_device_key (tunnel_id, user_key_id, user_id, added_by_id, created_at) SELECT ?, id, user_id, user_id, ? FROM authorized_keys_userauthorizedkeys WHERE user_id = ? ORDER BY id")
+        .bind(tunnel_id)
+        .bind(now_db())
+        .bind(user_id)
+        .execute(tx)
+        .await?;
+    Ok(())
+}
+
 /// 改這把金鑰只裝到哪些帳號（None = 全部）。回傳真的改了沒（沒這一列、或本來就是這樣 = false）。
 /// Change the chosen accounts (None = all); whether anything changed (not listed, or already so = false).
 pub async fn set_entry_accounts(db: &Db, tunnel_id: i64, user_key_id: i64, accounts: Option<&[i64]>) -> sqlx::Result<bool> {

@@ -62,7 +62,7 @@ async fn older_tunnels_learn_how_they_were_added() {
     let uid = db::users::by_username(db, "alice").await.unwrap().unwrap().id;
     let mk = |name: &'static str, port: i64| async move {
         let key = format!("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5{name}");
-        db::tunnels::create(db, db::tunnels::NewTunnel { user_id: uid, host_friendly_name: name, key: &key, reverse_port: port, description: None, default_username_id: None }).await.unwrap().id
+        db::tunnels::create(db, db::tunnels::NewTunnel { user_id: uid, host_friendly_name: name, key: &key, reverse_port: port, description: None }).await.unwrap().id
     };
     let event = |tunnel: i64, msg: &'static str| async move {
         sqlx::query("INSERT INTO telepy_gateway_event (at, event, peer, port, tunnel_id, message) VALUES (?, 'accepted', '127.0.0.1', 0, ?, ?)")
@@ -110,7 +110,7 @@ async fn device_ip_on_the_tunnel_list() {
     let port = free_port();
     let t = db::tunnels::create(
         &lab.app.state.db,
-        db::tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "box", key: &key.public, reverse_port: port as i64, description: None, default_username_id: None },
+        db::tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "box", key: &key.public, reverse_port: port as i64, description: None },
     )
     .await
     .unwrap();
@@ -411,7 +411,7 @@ async fn device_facts_and_refresh_now() {
     let port2 = free_port();
     let t2 = db::tunnels::create(
         &state.db,
-        db::tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "box2", key: &key2.public, reverse_port: port2 as i64, description: None, default_username_id: None },
+        db::tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "box2", key: &key2.public, reverse_port: port2 as i64, description: None },
     )
     .await
     .unwrap();

@@ -27,7 +27,6 @@ async fn server_stats_for_admins_only() {
         key: "ssh-ed25519 AAAAstats",
         reverse_port: 41001,
         description: None,
-        default_username_id: None,
     })
     .await
     .unwrap();

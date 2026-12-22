@@ -1,5 +1,7 @@
 //! 隧道（ReverseServerAuthorizedKeys）與目標主機使用者名稱（ReverseServerUsernames）。
 
+use std::future::Future;
+
 use sqlx::{Connection, FromRow};
 
 use super::Db;
@@ -201,7 +203,25 @@ pub struct NewTunnel<'a> {
     pub key: &'a str,
     pub reverse_port: i64,
     pub description: Option<&'a str>,
-    pub default_username_id: Option<i64>,
+}
+
+/// 一條要建的通道。/ A tunnel to be made.
+pub struct Creation {
+    pub user_id: i64,
+    pub name: String,
+    pub key: String,
+    pub port: i64,
+    pub description: Option<String>,
+    /// 擁有者現有的金鑰一起放進它的名單。/ The owner's keys go on its key list with it.
+    pub own_keys: bool,
+    /// 裝置自己加進來的：它的登入帳號（也是預設的）與連線方式。/ A device that joined by itself: its login account (the
+    /// default too) and its way in.
+    pub joined: Option<Joined>,
+}
+
+pub struct Joined {
+    pub username: String,
+    pub way_in: String,
 }
 
 /// 開 / 關錄影。/ Turn recording on or off.
@@ -222,32 +242,46 @@ pub async fn set_require_step_up(db: &Db, id: i64, required: bool) -> sqlx::Resu
     Ok(())
 }
 
+/// 直接建一列（測試用；正式的都經過 `api::tunnels::make`）。/ A row made directly (for tests; the app goes through
+/// `api::tunnels::make`).
 pub async fn create(db: &Db, new: NewTunnel<'_>) -> sqlx::Result<Tunnel> {
-    create_and(db, new, |_| ()).await.map(|(t, ())| t)
+    let c = Creation { user_id: new.user_id, name: new.host_friendly_name.into(), key: new.key.into(), port: new.reverse_port, description: new.description.map(Into::into), own_keys: false, joined: None };
+    create_and(db, async { sqlx::Result::Ok(c) }, |_| ()).await.map(|(t, ())| t)
 }
 
-/// 同 [`create`]，提交之後、放掉寫入連線之前叫 `published`（把這個 port 的新主人發布出去，`crate::ports`）。唯一的寫入連線在手上，
-/// 所以發布的順序就是提交的順序。/ As [`create`], calling `published` once committed and before the writer connection is let
-/// go (it publishes the port's new owner, `crate::ports`). The one writer connection is held, so the order of publishing
-/// is the order of committing.
-pub async fn create_and<P>(db: &Db, new: NewTunnel<'_>, published: impl FnOnce(&Tunnel) -> P) -> sqlx::Result<(Tunnel, P)> {
+/// 建一條通道，連同它的金鑰名單與登入帳號，一筆交易。唯一的寫入連線從頭到尾在手上：`decide` 拿到它之後才跑，這時讀到的（名稱、port、金鑰
+/// 有沒有人用，代碼還在不在）到提交為止都不會變；`published` 在提交之後、放手之前叫（把這個 port 的新主人發布出去，
+/// `crate::ports`），所以發布的順序就是提交的順序。`decide` 只能讀（`db.read`），寫會等自己。
+/// Make a tunnel together with its key list and login account, in one transaction. The one writer connection is held throughout: `decide`
+/// runs once it is, so what it reads (whether the name, port and key are free, whether a token still stands) holds until
+/// the commit; `published` is called once committed and before it is let go (it publishes the port's new owner,
+/// `crate::ports`), so the order of publishing is the order of committing. `decide` may only read (`db.read`): a write
+/// would wait for itself.
+pub async fn create_and<P, E: From<sqlx::Error>>(db: &Db, decide: impl Future<Output = Result<Creation, E>>, published: impl FnOnce(&Tunnel) -> P) -> Result<(Tunnel, P), E> {
     let mut writer = db.write.acquire().await?;
+    let new = decide.await?;
+    let mut tx = writer.begin().await?;
     let now = now_db();
-    // 寫進去的那一列直接拿回來（RETURNING），不再另外讀一次：提交了就有完整的一列可以交給換手。/ The inserted row comes
-    // back at once (RETURNING), no separate read: once committed there is a whole row to hand the port over with.
-    let t: Tunnel = sqlx::query_as(&format!(
-        "INSERT INTO {T} (user_id, host_friendly_name, key, reverse_port, description, default_username_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING {T_COLS}"
-    ))
-    .bind(new.user_id)
-    .bind(new.host_friendly_name)
-    .bind(new.key)
-    .bind(new.reverse_port)
-    .bind(new.description)
-    .bind(new.default_username_id)
-    .bind(&now)
-    .bind(&now)
-    .fetch_one(&mut *writer)
-    .await?;
+    let id = sqlx::query(&format!("INSERT INTO {T} (user_id, host_friendly_name, key, reverse_port, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)"))
+        .bind(new.user_id)
+        .bind(new.name)
+        .bind(crate::device_keys::authorized_keys::stored_key(&new.key))
+        .bind(new.port)
+        .bind(new.description)
+        .bind(&now)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?
+        .last_insert_rowid();
+    if new.own_keys {
+        super::device_keys::add_keys_of(&mut tx, id, new.user_id).await?;
+    }
+    if let Some(joined) = new.joined {
+        let login = insert_username(&mut *tx, new.user_id, id, &joined.username).await?;
+        sqlx::query(&format!("UPDATE {T} SET default_username_id = ?, way_in = ? WHERE id = ?")).bind(login).bind(joined.way_in).bind(id).execute(&mut *tx).await?;
+    }
+    let t: Tunnel = sqlx::query_as(&format!("SELECT {T_COLS} FROM {T} WHERE id = ?")).bind(id).fetch_one(&mut *tx).await?;
+    tx.commit().await?;
     let p = published(&t);
     Ok((t, p))
 }
@@ -404,17 +438,21 @@ pub async fn username_taken(db: &Db, tunnel_id: i64, username: &str, except: Opt
 }
 
 pub async fn username_create(db: &Db, user_id: i64, tunnel_id: i64, username: &str) -> sqlx::Result<Username> {
+    let id = insert_username(&db.write, user_id, tunnel_id, username).await?;
+    username_by_id(db, id).await?.ok_or(sqlx::Error::RowNotFound)
+}
+
+async fn insert_username(writer: impl sqlx::SqliteExecutor<'_>, user_id: i64, tunnel_id: i64, username: &str) -> sqlx::Result<i64> {
     let now = now_db();
-    let id = sqlx::query(&format!("INSERT INTO {U} (username, created_at, updated_at, reverse_server_id, user_id) VALUES (?, ?, ?, ?, ?)"))
+    let r = sqlx::query(&format!("INSERT INTO {U} (username, created_at, updated_at, reverse_server_id, user_id) VALUES (?, ?, ?, ?, ?)"))
         .bind(username)
         .bind(&now)
         .bind(&now)
         .bind(tunnel_id)
         .bind(user_id)
-        .execute(&db.write)
-        .await?
-        .last_insert_rowid();
-    username_by_id(db, id).await?.ok_or(sqlx::Error::RowNotFound)
+        .execute(writer)
+        .await?;
+    Ok(r.last_insert_rowid())
 }
 
 pub async fn username_update(db: &Db, id: i64, username: Option<&str>) -> sqlx::Result<Username> {

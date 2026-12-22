@@ -1064,12 +1064,3 @@ pub fn key_list_choice(body: &Value) -> ApiResult<bool> {
         Some(_) => Err(ApiError::field("key_list", "Must be \"mine\" or \"empty\".")),
     }
 }
-
-/// `key_list = "mine"`：把建立者的每一把金鑰放進新裝置的清單（之後新增的金鑰要自己勾）。
-pub async fn seed_key_list(state: &AppState, tunnel_id: i64, user_id: i64) -> ApiResult<()> {
-    for k in db::keys::user_keys(&state.db, user_id).await? {
-        db::device_keys::add_entry(&state.db, tunnel_id, k.id, user_id, user_id, None).await?;
-    }
-    state.device_keys.kick(tunnel_id);
-    Ok(())
-}

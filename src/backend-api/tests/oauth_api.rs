@@ -281,7 +281,7 @@ async fn consent_page_validation() {
 
     // 正確的請求 → 同意頁資料（含可選隧道）；loopback 的 port 可以不同。/ Valid request (loopback port may differ).
     let me = app.get("/api/auth/user/profile", Some(&web)).await.json["id"].as_i64().unwrap();
-    db::tunnels::create(&app.state.db, db::tunnels::NewTunnel { user_id: me, host_friendly_name: "box-a", key: "ssh-ed25519 AAAA a", reverse_port: 31001, description: None, default_username_id: None }).await.unwrap();
+    db::tunnels::create(&app.state.db, db::tunnels::NewTunnel { user_id: me, host_friendly_name: "box-a", key: "ssh-ed25519 AAAA a", reverse_port: 31001, description: None }).await.unwrap();
     let params: Vec<(&str, &str)> = authorize_params(&client_id, &ch, "ssh:exec tunnels:read").into_iter().map(|(k, v)| if k == "redirect_uri" { (k, "http://localhost:50999/callback") } else { (k, v) }).collect();
     let r = app.get(&format!("/api/oauth/authorize?{}", query(&params)), Some(&web)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
@@ -484,7 +484,7 @@ async fn code_exchange_refresh_rotation_and_revocation() {
     let app = common::spawn().await;
     let web = app.login("admin", "pw").await;
     let me = app.get("/api/auth/user/profile", Some(&web)).await.json["id"].as_i64().unwrap();
-    let tunnel = db::tunnels::create(&app.state.db, db::tunnels::NewTunnel { user_id: me, host_friendly_name: "box-a", key: "ssh-ed25519 AAAA a", reverse_port: 31001, description: None, default_username_id: None }).await.unwrap();
+    let tunnel = db::tunnels::create(&app.state.db, db::tunnels::NewTunnel { user_id: me, host_friendly_name: "box-a", key: "ssh-ed25519 AAAA a", reverse_port: 31001, description: None }).await.unwrap();
     let client_id = register_public(&app).await;
 
     // PKCE 錯 → invalid_grant，而且 code 已被消耗。/ Wrong verifier → invalid_grant, and the code is spent.
@@ -657,7 +657,7 @@ async fn the_join_scope_is_asked_for_by_name_and_only_makes_join_commands() {
     let app = common::spawn().await;
     let web = app.login("admin", "pw").await;
     let me = app.get("/api/auth/user/profile", Some(&web)).await.json["id"].as_i64().unwrap();
-    let tunnel = db::tunnels::create(&app.state.db, db::tunnels::NewTunnel { user_id: me, host_friendly_name: "box-j", key: "ssh-ed25519 AAAA j", reverse_port: 31009, description: None, default_username_id: None }).await.unwrap();
+    let tunnel = db::tunnels::create(&app.state.db, db::tunnels::NewTunnel { user_id: me, host_friendly_name: "box-j", key: "ssh-ed25519 AAAA j", reverse_port: 31009, description: None }).await.unwrap();
     let client_id = register_public(&app).await;
     let ch = challenge(VERIFIER);
     let names = |v: &Value| v["scopes"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();

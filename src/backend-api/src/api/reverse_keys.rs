@@ -6,12 +6,11 @@ use axum::http::StatusCode;
 use axum::Json;
 use serde_json::{json, Value};
 
-use super::notify;
 use super::AppJson;
 use crate::auth::AuthUser;
-use crate::db;
+use crate::db::{self, tunnels::Creation};
 use crate::device_keys::authorized_keys::{parse_public_key, weak_key_reason};
-use crate::error::{is_unique_violation, ApiError, ApiResult};
+use crate::error::{ApiError, ApiResult};
 use crate::monitor::find_free_port;
 use crate::operation::{self, Kind};
 use crate::state::AppState;
@@ -109,31 +108,31 @@ pub async fn device_key_problem_except(state: &AppState, key: &str, owner: i64, 
 
 #[utoipa::path(post, path = "/api/reverse/create/key/{token}", tag = "Reverse Server Keys", security(("bearer" = [])), params(("token" = String, Path, description = "Token from /api/reverse/issue/token")), request_body = super::schemas::CreateKeyRequest, responses((status = 200, description = "Tunnel created; reverse_port allocated", body = super::schemas::CreatedKey), (status = 400, description = "Invalid token, name, key or duplicate", body = super::schemas::ErrorBody)))]
 async fn create_key(State(state): State<AppState>, _user: AuthUser, Path(token): Path<String>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+    // 代碼先看一眼（錯的馬上說），輪到它寫的時候再看一次：提交的那一步把它用掉，所以一個代碼只建得出一條。
+    // The token is looked at first (a wrong one is told at once) and again when it is this creation's turn to write: the
+    // committing step spends it, so one token makes one tunnel.
     let user = token_user(&state, &token).await?;
     let name = json_str(&body, "host_friendly_name").filter(|s| !s.is_empty()).ok_or_else(|| ApiError::bad_request("Host friendly name is required"))?;
-    if let Some(msg) = super::tunnels::new_name_problem(&state, &name, None).await? {
-        return Err(ApiError::bad_request(msg));
-    }
     let key = json_str(&body, "key").filter(|s| !s.is_empty()).ok_or_else(|| ApiError::bad_request("Key is required"))?;
-    if let Some(problem) = device_key_problem(&state, &key, user.id).await? {
-        return Err(ApiError::bad_request(problem.message()));
-    }
     let description = json_str(&body, "description").unwrap_or_default();
-    let seed = super::device_keys::key_list_choice(&body)?;
-    let used = state.status.used_ports(&state.db).await?;
-    let port = find_free_port(&used).map_err(ApiError::bad_request)?;
-    let creation = crate::api::tunnels::Creation { user_id: user.id, name: name.clone(), key: key.clone(), port, description: Some(description.clone()) };
-    let t = crate::api::tunnels::create_taking_port(&state, creation)
-        .await
-        .map_err(|e| if is_unique_violation(&e) { ApiError::bad_request(crate::error::db_error_message(&e)) } else { ApiError::from(e) })?;
-    state.tokens.remove_issue_token(&token);
-    if seed {
-        super::device_keys::seed_key_list(&state, t.id, user.id).await?;
-    }
+    let own_keys = super::device_keys::key_list_choice(&body)?;
+    let (read, issued) = (state.clone(), token.clone());
+    let decide = async move {
+        let user_id = token_user(&read, &issued).await?.id;
+        if let Some(msg) = super::tunnels::new_name_problem(&read, &name, None).await? {
+            return Err(ApiError::bad_request(msg));
+        }
+        if let Some(problem) = device_key_problem(&read, &key, user_id).await? {
+            return Err(ApiError::bad_request(problem.message()));
+        }
+        let port = find_free_port(&read.status.used_ports(&read.db).await?).map_err(ApiError::bad_request)?;
+        Ok(Creation { user_id, name, key, port, description: Some(description), own_keys, joined: None })
+    };
+    let spent = state.clone();
+    let t = super::tunnels::make(&state, decide, move || spent.tokens.remove_issue_token(&token)).await?;
     // 這條隧道自己的服務金鑰：精靈的「授權 Telepy」步驟把它寫進裝置。/ The tunnel's own key for the wizard's authorize step.
     let operation = operation::take(&state.db, &t, Kind::HandKey).await?;
     let service_key = crate::ssh::tunnel_keys::for_device(&state, &operation).await?;
-    notify::tunnel_updated(&state, &t).await?;
     Ok(Json(json!({
         "id": t.id,
         "host_friendly_name": t.host_friendly_name,

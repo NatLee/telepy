@@ -92,6 +92,6 @@ async fn an_older_name_keeps_working_through_the_generated_config() {
     assert_eq!(r.json["description"], "kept");
 
     // 規則之前也可能有只差大小寫的兩條：都還在，DB 本身不擋。/ Case twins from before the rule both still exist.
-    let twin = db::tunnels::create(&lab.app.state.db, NewTunnel { user_id: alice.id, host_friendly_name: "living room #2", key: &lab.keygen("twin").public, reverse_port: 30999, description: None, default_username_id: None }).await;
+    let twin = db::tunnels::create(&lab.app.state.db, NewTunnel { user_id: alice.id, host_friendly_name: "living room #2", key: &lab.keygen("twin").public, reverse_port: 30999, description: None }).await;
     assert!(twin.is_ok(), "{twin:?}");
 }

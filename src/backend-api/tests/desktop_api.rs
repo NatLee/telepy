@@ -738,7 +738,7 @@ async fn desktop_refusals() {
     let key = lab.keygen("ghost-tunnel");
     let ghost = telepy_server::db::tunnels::create(
         &app.state.db,
-        telepy_server::db::tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "ghost", key: &key.public, reverse_port: free_port() as i64, description: None, default_username_id: None },
+        telepy_server::db::tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "ghost", key: &key.public, reverse_port: free_port() as i64, description: None },
     )
     .await
     .unwrap();

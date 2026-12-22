@@ -225,7 +225,7 @@ async fn tunnel_row(lab: &Lab, owner: &common::lab::LabUser, name: &str, target:
     let reverse_port = common::lab::free_port();
     let t = telepy_server::db::tunnels::create(
         &lab.app.state.db,
-        telepy_server::db::tunnels::NewTunnel { user_id: owner.id, host_friendly_name: name, key: &key.public, reverse_port: reverse_port as i64, description: None, default_username_id: None },
+        telepy_server::db::tunnels::NewTunnel { user_id: owner.id, host_friendly_name: name, key: &key.public, reverse_port: reverse_port as i64, description: None },
     )
     .await
     .unwrap();

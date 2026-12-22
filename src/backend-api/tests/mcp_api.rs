@@ -769,11 +769,11 @@ async fn interactive_shells_read_the_screen_and_are_recorded() {
     let shell = v["shell_id"].as_str().unwrap().to_string();
     assert!(shell.starts_with("sh_"));
     assert_eq!(v["recorded"], false);
-    assert_eq!(s.device.lock().unwrap().terms, vec![("xterm-256color".to_string(), 100, 30)]);
 
     // 提示字元出現在畫面上。/ The prompt shows on the screen.
     let v = read_until(app, &token, &shell, "$").await;
     assert!(v["screen"].as_str().unwrap().starts_with("welcome\n$"), "{v}");
+    assert_eq!(s.device.lock().unwrap().terms, vec![("xterm-256color".to_string(), 100, 30)]);
     assert_eq!(v["size"], json!({"cols": 100, "rows": 30}));
 
     // 打字 + Enter：跑了。/ Type and press Enter: it runs.

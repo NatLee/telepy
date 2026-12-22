@@ -154,7 +154,7 @@ async fn ssh_check_follows_the_path_hop_by_hop() {
     assert!(!problems(&v).contains(&"offline".to_string()), "{v}");
     let off = db::tunnels::create(
         &lab.app.state.db,
-        db::tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "never-on", key: &lab.keygen("never-on-tunnel").public, reverse_port: 1, description: None, default_username_id: None },
+        db::tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "never-on", key: &lab.keygen("never-on-tunnel").public, reverse_port: 1, description: None },
     )
     .await
     .unwrap();

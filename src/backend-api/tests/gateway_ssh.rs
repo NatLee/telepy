@@ -91,7 +91,7 @@ async fn reverse_tunnel_through_real_openssh_client() {
     let reverse_port = free_port() as i64;
     let tunnel = db::tunnels::create(
         &app.state.db,
-        db::tunnels::NewTunnel { user_id: uid, host_friendly_name: "box", key: &device_pub, reverse_port, description: None, default_username_id: None },
+        db::tunnels::NewTunnel { user_id: uid, host_friendly_name: "box", key: &device_pub, reverse_port, description: None },
     )
     .await
     .unwrap();

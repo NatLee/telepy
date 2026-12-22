@@ -731,7 +731,7 @@ async fn turning_a_rule_off_leaves_tunnels_i_no_longer_manage_alone() {
     let d = &lab.app.state.db;
     let (k1, k2, k3) = (lab.keygen("one"), lab.keygen("two"), lab.keygen("three"));
     fn mk<'a>(owner: i64, name: &'a str, key: &'a common::lab::LabKey) -> db::tunnels::NewTunnel<'a> {
-        db::tunnels::NewTunnel { user_id: owner, host_friendly_name: name, key: &key.public, reverse_port: common::lab::free_port() as i64, description: None, default_username_id: None }
+        db::tunnels::NewTunnel { user_id: owner, host_friendly_name: name, key: &key.public, reverse_port: common::lab::free_port() as i64, description: None }
     }
     let hers = db::tunnels::create(d, mk(carol.id, "hers", &k1)).await.unwrap();
     let shared = db::tunnels::create(d, mk(alice.id, "shared", &k2)).await.unwrap();
