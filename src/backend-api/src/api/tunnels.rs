@@ -326,9 +326,10 @@ async fn apply_update(state: &AppState, user: &User, headers: &HeaderMap, id: i6
     if !eff.is_some_and(|e| e.satisfies(Permission::Edit)) {
         return Err(ApiError::detail(StatusCode::FORBIDDEN, "You don't have permission to edit this tunnel."));
     }
-    let name = json_str(&body, "host_friendly_name");
-    // 改名才檢查：沿用舊名稱（可能不合現在的規則）照樣能改描述等其他欄位。/ Only a changed name is checked.
-    if let Some(n) = name.as_deref().filter(|n| *n != t.host_friendly_name) {
+    // 照原樣送回來的名稱不是改名：不檢查（可能不合現在的規則），也不寫（不把別人剛改的名字改回去）。/ A name sent back as it
+    // was is no rename: not checked (it may break today's rule) and not written (it must not undo someone else's rename).
+    let name = json_str(&body, "host_friendly_name").filter(|n| *n != t.host_friendly_name);
+    if let Some(n) = name.as_deref() {
         if let Some(msg) = new_name_problem(state, n, Some(t.id)).await? {
             return Err(ApiError::field("host_friendly_name", msg));
         }
