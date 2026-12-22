@@ -19,7 +19,7 @@ const BIN: &str = env!("CARGO_BIN_EXE_telepy-carrier");
 
 async fn wait_forward(lab: &Lab, port: u16) -> bool {
     for _ in 0..200 {
-        if lab.app.state.status.listen_ports().map(|p| p.contains(&port)).unwrap_or(false) {
+        if lab.app.state.status.listen_ports().contains(&port) {
             return true;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -235,7 +235,7 @@ async fn tunnel_row(lab: &Lab, owner: &common::lab::LabUser, name: &str, target:
 }
 
 fn listening(lab: &Lab, port: u16) -> bool {
-    lab.app.state.status.listen_ports().map(|p| p.contains(&port)).unwrap_or(false)
+    lab.app.state.status.listen_ports().contains(&port)
 }
 
 async fn wait_released(lab: &Lab, port: u16) -> bool {

@@ -143,8 +143,7 @@ export interface TopologyTunnel {
     id: number;
     name: string;
     reverse_port: number;
-    /** null = 伺服器還不知道（監控剛啟動）。/ null = not known yet. */
-    online: boolean | null;
+    online: boolean;
     rtt_ms: number | null;
     permission: "owner" | "admin" | "edit" | "view" | string;
     can_scan: boolean;

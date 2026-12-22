@@ -169,7 +169,7 @@ pub async fn cycle(state: &AppState, runner: &mut Runner) -> sqlx::Result<()> {
 
     // 延遲廣播刻意放在「狀態沒變就早退」之前。/ Latency runs before the no-change early return.
     let latency = state.status.latency();
-    if !latency.is_empty() && runner.throttle.should_broadcast(&latency) {
+    if runner.throttle.should_broadcast(&latency) {
         let mut user_latency: HashMap<i64, BTreeMap<String, f64>> = HashMap::new();
         for t in &tunnels {
             let Some(rtt) = u16::try_from(t.reverse_port).ok().and_then(|p| latency.get(&p).copied()) else { continue };

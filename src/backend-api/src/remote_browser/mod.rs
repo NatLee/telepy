@@ -248,6 +248,15 @@ impl RemoteBrowser {
         }
         let ssh_timeout = Duration::from_secs(settings.remote_browser_ssh_timeout.max(1) as u64);
         let attempts = settings.remote_browser_ssh_attempts.max(1);
+        let offline = || crate::ws::device_offline(state, reverse_port);
+        let say_offline = || {
+            tracing::warn!(server_id, "SSH proxy: device offline (no tunnel)");
+            on("proxy", "failed", json!({ "reason": "offline" }));
+            StartError::Coded { message: "The device is offline.".into(), code: "device_offline" }
+        };
+        if offline() {
+            return Err(say_offline());
+        }
         // 代理只聽在通往瀏覽器容器的介面、只收它的位址（`ssh::socks::listen_for`）。找不到瀏覽器容器是伺服器這邊的問題，
         // 跟裝置無關：直接說清楚，不重試、也不退回「全部都收」。
         // The proxy listens only towards the browser container and takes only its address. Not finding that container is
@@ -258,15 +267,12 @@ impl RemoteBrowser {
             Err(_) => return Err(StartError::Other("The remote browser service cannot be reached: looking up the kasm-browser container timed out (KASM_BROWSER_HOST).".to_string())),
         };
         let mut proxy: Option<(SocksProxy, std::net::IpAddr)> = None;
-        let mut offline = false;
         // 這條通道已經不擁有這個 port（換了號碼、被刪了）：說它換了，不說離線（#764）。/ The tunnel no longer owns the port
         // (renumbered, deleted): say it changed, not that it is offline (#764).
         let mut changed = false;
         for attempt in 1..=attempts {
-            if !state.gateway.has_forward(u16::try_from(reverse_port).unwrap_or(0)) {
-                tracing::warn!(server_id, attempt, attempts, "SSH proxy: device offline (no tunnel)");
-                offline = true;
-                break;
+            if offline() {
+                return Err(say_offline());
             }
             on("proxy", "active", json!({ "attempt": attempt, "attempts": attempts, "secs": ssh_timeout.as_secs() }));
             tracing::info!(server_id, attempt, attempts, "Starting SSH proxy for target");
@@ -295,10 +301,6 @@ impl RemoteBrowser {
             if changed {
                 on("proxy", "failed", json!({ "reason": "changed" }));
                 return Err(StartError::Coded { message: "The tunnel's port or device changed while the browser was starting; open it again.".into(), code: "device_changed" });
-            }
-            if offline {
-                on("proxy", "failed", json!({ "reason": "offline" }));
-                return Err(StartError::Coded { message: "The device is offline.".into(), code: "device_offline" });
             }
             on("proxy", "failed", json!({ "reason": "timeout", "attempts": attempts }));
             return Err(StartError::Coded {
