@@ -299,9 +299,16 @@ And one line in the account's authorized_keys: Telepy's service key, appended on
 
 ### Removing it
 
-**On the device**, run `sh ~/.ssh/telepy-<id>.sh uninstall` as the account the tunnel runs as (the install prints the exact line at the end; it asks for sudo itself when the service is a system one). It stops and removes the service and the files the install made; the key and the line in authorized_keys stay.
+**On the device**, run `sh ~/.ssh/telepy-<id>.sh uninstall` as the account the tunnel runs as (the install prints the exact line at the end; it asks for sudo itself when the service is a system one). It stops and removes the service and the files the install made. For dbclient, it removes exactly the known_hosts lines the install added, nothing else.
 
-It keeps the tunnel key and the Telepy line in authorized_keys on purpose; delete them yourself if you no longer need them. For dbclient, it removes exactly the known_hosts lines the install added, nothing else.
+Two things outlive the install, and at a terminal it asks about each (the default is to keep):
+
+- **Telepy's login key** in authorized_keys. While that line is there, this Telepy server can still log in to the account. The install recorded the line it wrote, so exactly that one goes and every other line stays as it was.
+- **The tunnel's own key.** Keep it, and running the join again brings back the same tunnel. Delete it, and a join makes a new one.
+
+`uninstall --keys` removes both without asking, and `uninstall --keep-keys` keeps both. In a script, with no terminal to ask in, both stay unless you pass `--keys`. Neither is touched while something else still needs it: a second install that shares the key, a script or crontab line that names it, a program running with it. A key Telepy did not make (your own `id_ed25519` in an older install) is never offered. An install from before Telepy recorded the line keeps it and says so, as there is no telling which line it was.
+
+The tunnel itself stays in Telepy's list, as offline. Delete it there too if it is not coming back.
 
 **From Telepy**, delete the tunnel. While the device is online, **Remove the tunnel service from the device** (on by default) finds this install and removes it, including procd init scripts (disabled first, then stopped and deleted), the install record and dbclient's known_hosts lines. The device survey lists those parts as `initd`, `record` and `known_hosts`.
 

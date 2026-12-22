@@ -171,6 +171,11 @@ pub const KEYS: &[KeyDef] = &[
     key("AUTHORIZED_KEYS", Group::Record),
     key("KEY_FORMAT", Group::Record),
     key("COMPAT", Group::Record),
+    // Telepy 的登入金鑰在 `AUTHORIZED_KEYS` 裡的那一行，照寫進去的樣子：`uninstall` 靠它認出該刪哪一行（註解
+    // `telepy-tunnel-<編號>` 在接兩台伺服器的機器上會撞號）。/ Telepy's login key as it was written into
+    // `AUTHORIZED_KEYS`: how `uninstall` knows which line to take out (the comment `telepy-tunnel-<n>` can be the
+    // same for two servers' tunnels on one machine).
+    key("AUTHORIZED_KEYS_LINE", Group::Shared),
     key("DBCLIENT_KNOWN_HOSTS", Group::Shared),
     repeated("KNOWN_HOSTS_LINE", Group::Shared),
 ];
@@ -881,6 +886,266 @@ mod tests {
         assert!(ended, "the loop went on without its settings");
         assert!(lines() <= 2 && !pid_file.exists(), "no more tries after the settings went: {}", lines());
     }
+    /// `uninstall` 之後還留在機器上的兩樣東西（authorized_keys 裡 Telepy 的登入金鑰、通道自己的金鑰）要有人說了才動：
+    /// 沒說就留著；說了也只拿這個安裝的。這台機器上還有別的東西在用通道的金鑰，金鑰就留著；那個東西連的又是同一個 gateway
+    /// （同一條通道裝了兩次），登入金鑰那一行也留著。不是 Telepy 產生的金鑰一律不碰，檔案其他位元組一個都不變。
+    /// The two things an uninstall leaves on the machine (Telepy's login key in authorized_keys, the tunnel's own key)
+    /// go only when the person says so. Told to, it still takes only this install's: while something else here uses
+    /// the tunnel's key the key stays, and when that something dials the same gateway (the same tunnel installed
+    /// twice) the login key's line stays too. A key Telepy did not make is never touched, and every other byte of
+    /// the file is left as it was.
+    #[test]
+    fn the_uninstall_takes_the_keys_only_when_told_and_only_this_installs() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // 檔案裡有：註解、別人的金鑰、帶選項的、註解提到 Telepy 那把的別人金鑰、Telepy 的（三種寫法：原樣、註解被改過又有選項、
+        // 沒註解又是 CRLF）、只差一個字的、最後一行沒有換行。/ In the file: a note, others' keys, one with options, another
+        // key whose comment mentions Telepy's, Telepy's (as written; with options and a rewritten comment; without a
+        // comment and ending in CR), one that differs by a letter, and a last line with no newline.
+        const KEYS_BEFORE: &str = "# a note: ssh-ed25519 AAAAC3TELEPY\nssh-rsa AAAAB3MINE me@laptop\ncommand=\"uptime\",no-pty ssh-ed25519 AAAAC3OTHER other\nssh-ed25519 AAAAC3SECOND replaces ssh-ed25519 AAAAC3TELEPY\nssh-ed25519 AAAAC3TELEPY telepy-tunnel-7\nssh-ed25519 AAAAC3TELEPYX telepy-tunnel-7\nno-pty ssh-ed25519 AAAAC3TELEPY renamed-since\nssh-ed25519 AAAAC3TELEPY\r\nssh-ed25519 AAAAC3LAST last";
+        const KEYS_AFTER: &str = "# a note: ssh-ed25519 AAAAC3TELEPY\nssh-rsa AAAAB3MINE me@laptop\ncommand=\"uptime\",no-pty ssh-ed25519 AAAAC3OTHER other\nssh-ed25519 AAAAC3SECOND replaces ssh-ed25519 AAAAC3TELEPY\nssh-ed25519 AAAAC3TELEPYX telepy-tunnel-7\nssh-ed25519 AAAAC3LAST last";
+        // sudo 的替身：預設什麼都不准。/ Stand-ins for sudo; by default it allows nothing.
+        const NO_SUDO: &str = "#!/bin/sh\nexit 1\n";
+        // 讀得到、但寫只寫進前 10 個位元組（磁碟滿了那種）。/ It reads, and a write stores only the first 10 bytes.
+        const SHORT_WRITES: &str = "#!/bin/sh\ncase \"$1\" in true) exit 0 ;; cat) exec cat \"$2\" ;; tee) chmod u+w \"$2\"; head -c 10 > \"$2\"; chmod u-w \"$2\"; exit 0 ;; esac\nexit 1\n";
+        #[derive(Clone, Copy)]
+        struct Case {
+            name: &'static str,
+            args: &'static [&'static str],
+            /// 設定檔裡的金鑰檔名。/ The key's file name in the settings.
+            key: &'static str,
+            /// 設定檔有沒有記下那一行（`None` = 舊安裝，沒記）。/ The recorded line (`None`: an install from before).
+            line: Option<&'static str>,
+            /// 機器上還有什麼：(路徑, 內容)；`{d}` 是安裝的資料夾，`{key}` 是金鑰的路徑。/ What else is on the machine.
+            others: &'static [(&'static str, &'static str)],
+            crontab: &'static str,
+            holder: bool,
+            /// `ps` 壞掉（只有沒有 /proc 的系統會用到它）。/ A `ps` that fails (only systems without /proc use it).
+            no_ps: bool,
+            read_only: bool,
+            sudo: &'static str,
+            status: i32,
+            line_goes: bool,
+            key_goes: bool,
+            says: &'static [&'static str],
+        }
+        const OURS: Option<&str> = Some("ssh-ed25519 AAAAC3TELEPY telepy-tunnel-7");
+        let base = Case { name: "", args: &["--keys"], key: "telepy_tunnel_ed25519", line: OURS, others: &[], crontab: "", holder: false, no_ps: false, read_only: false, sudo: NO_SUDO, status: 0, line_goes: true, key_goes: true, says: &[] };
+        let kept_both = Case { line_goes: false, key_goes: false, ..base };
+        let key_kept = Case { key_goes: false, ..base };
+        let cases = [
+            Case { name: "not told, not at a terminal", args: &[], says: &["Kept Telepy's login key in", "delete this line: ssh-ed25519 AAAAC3TELEPY telepy-tunnel-7", "Kept the key", "still listed in Telepy, as offline", "(https://telepy.example)"], ..kept_both },
+            Case { name: "told to keep", args: &["--keep-keys"], says: &["Kept Telepy's login key in", "Kept the key"], ..kept_both },
+            Case { name: "told to remove", says: &["Removed Telepy's login key from", "Deleted the key"], ..base },
+            // 同一條通道裝了兩次（同一個 gateway）：兩樣都留。/ The same tunnel installed twice (the same gateway): both stay.
+            Case {
+                name: "the same tunnel is installed twice",
+                others: &[("telepy-xa6r6xpj.install", "FORMAT=1\nGATEWAY_HOST=gw.example\nGATEWAY_PORT=24242\nKEY={key}\nAUTHORIZED_KEYS_LINE=ssh-ed25519 AAAAC3TELEPY telepy-tunnel-7\n")],
+                says: &["it is the same tunnel, and the install ", "telepy-xa6r6xpj.install still uses it"],
+                ..kept_both
+            },
+            Case {
+                name: "an older install of the same tunnel, its folder spelled another way and no line on record",
+                others: &[("telepy-xa6r6xpj.install", "FORMAT=1\nGATEWAY_HOST=gw.example\nGATEWAY_PORT=24242\nKEY={d}//telepy_tunnel_ed25519\n")],
+                says: &["it is the same tunnel, and the install ", "Kept the key"],
+                ..kept_both
+            },
+            Case {
+                name: "the same login key on record under another comment and another key file",
+                others: &[("telepy-xa6r6xpj.install", "FORMAT=1\nGATEWAY_HOST=gw.example\nGATEWAY_PORT=24242\nKEY={d}/another_key\nAUTHORIZED_KEYS_LINE=ssh-ed25519 AAAAC3TELEPY renamed\n")],
+                line_goes: false,
+                says: &["it is the same tunnel", "Deleted the key"],
+                ..base
+            },
+            // 另一台伺服器共用這把金鑰：金鑰留著，這台伺服器的登入金鑰可以走。/ Another server shares the key: the key
+            // stays, this server's login key may go.
+            Case { name: "another server's install shares the key", others: &[("telepy-xa6r6xpj.install", "FORMAT=1\nGATEWAY_HOST=other.example\nGATEWAY_PORT=24242\nKEY={key}\n")], says: &["Removed Telepy's login key from", "telepy-xa6r6xpj.install still uses it"], ..key_kept },
+            Case { name: "the same host on another port is another server", others: &[("telepy-xa6r6xpj.install", "FORMAT=1\nGATEWAY_HOST=gw.example\nKEY={key}\n")], says: &["Removed Telepy's login key from", "still uses it"], ..key_kept },
+            Case { name: "another install names the key as an argument of its own", others: &[("telepy-xa6r6xpj.install", "FORMAT=1\nGATEWAY_HOST=other.example\nARG=-i\nARG={key}\n")], says: &["telepy-xa6r6xpj.install still uses it"], ..key_kept },
+            Case { name: "an older script of another server names the key", others: &[("telepy-tunnel-9.sh", "#!/bin/sh\nexec ssh -i \"$HOME/.ssh/telepy_tunnel_ed25519\" -NR 0:localhost:22 telepy@other.example\n")], says: &["telepy-tunnel-9.sh still uses it", "Removed Telepy's login key from"], ..key_kept },
+            Case { name: "an older script of this tunnel names the key", others: &[("telepy-tunnel-9.sh", "#!/bin/sh\nexec ssh -i '{key}' -NR 0:localhost:22 telepy@gw.example\n")], says: &["it is the same tunnel, and ", "telepy-tunnel-9.sh still uses it"], ..kept_both },
+            Case {
+                name: "a service file names the launcher of an install in another folder",
+                others: &[("telepy-old.service", "[Service]\nExecStart=/bin/sh {d}/elsewhere/telepy-xa6r6xpj.sh\n"), ("elsewhere/telepy-xa6r6xpj.install", "FORMAT=1\nGATEWAY_HOST=other.example\nKEY={key}\n")],
+                says: &["elsewhere/telepy-xa6r6xpj.install still uses it"],
+                ..key_kept
+            },
+            // 別的帳號也有一把同名的金鑰（另一個檔案）：那不是這一把。/ Another account's key has the same name (another
+            // file): it is not this one.
+            Case {
+                name: "another account's key of the same name is another key",
+                others: &[("telepy-xa6r6xpj.install", "FORMAT=1\nGATEWAY_HOST=gw.example\nGATEWAY_PORT=24242\nKEY={d}/home/.ssh/telepy_tunnel_ed25519\n"), ("home/.ssh/telepy_tunnel_ed25519", "another private key\n")],
+                says: &["Removed Telepy's login key from", "Deleted the key"],
+                ..base
+            },
+            Case { name: "a crontab line names the key by another spelling", crontab: "@reboot ssh -i \"$HOME/.ssh/telepy_tunnel_ed25519\" -NR 0:localhost:22 telepy@other.example", says: &["a crontab line still uses it", "Removed Telepy's login key from"], ..key_kept },
+            Case { name: "a crontab line starts an install in another folder", crontab: "@reboot /bin/sh {d}/elsewhere/telepy-xa6r6xpj.sh >/dev/null 2>&1", others: &[("elsewhere/telepy-xa6r6xpj.install", "FORMAT=1\nGATEWAY_HOST=gw.example\nGATEWAY_PORT=24242\nKEY={key}\n")], says: &["it is the same tunnel", "elsewhere/telepy-xa6r6xpj.install still uses it"], ..kept_both },
+            Case { name: "a running program names the key", holder: true, says: &["the running process ", "still uses it", "Removed Telepy's login key from"], ..key_kept },
+            Case { name: "what is running cannot be listed", no_ps: true, says: &["what is running here could not be listed"], ..kept_both },
+            // 換過 SSH client 的機器，同一把金鑰還有另一種格式的檔案：說出來，不然「刪了就會是新通道」不成立。
+            // A machine that changed its SSH client holds the key in the other format too: it is named, or "a join
+            // then makes a new tunnel" would not hold.
+            Case { name: "the key in another client's format is beside it", others: &[("telepy_tunnel_dropbear", "DROPBEAR-FORMAT\n")], says: &["Deleted the key", "Another key file of Telepy is still there: ", "telepy_tunnel_dropbear. A join would use it"], ..base },
+            // 字之間是 tab：照樣讀得出路徑。/ Words set apart by tabs: the path is still read.
+            Case { name: "an older script that writes tabs between its words", others: &[("telepy-tunnel-9.sh", "#!/bin/sh\nexec ssh\t-i\t/another/account/telepy_tunnel_ed25519\ttelepy@other.example\n")], says: &["Deleted the key"], ..base },
+            Case { name: "the person's own key", key: "id_ed25519", says: &["Removed Telepy's login key from", "Telepy did not make it"], ..key_kept },
+            Case { name: "an install with no record of the line", line: None, line_goes: false, says: &["has no record of which line it is (its comment is telepy-tunnel-7)", "Deleted the key"], ..base },
+            Case { name: "a recorded line that is no key", line: Some("ssh-ed25519 AAAA\";system(\"touch\\040{ran}\");\" x"), line_goes: false, says: &["has no record of which line it is"], ..base },
+            Case { name: "a file this account may not change", read_only: true, status: 1, line_goes: false, says: &["Could not change", "Remove this line yourself: ssh-ed25519 AAAAC3TELEPY telepy-tunnel-7", "Deleted the key"], ..base },
+            Case { name: "a write that stores only part of the file", read_only: true, sudo: SHORT_WRITES, status: 1, line_goes: false, says: &["could not be rewritten and is not what it was: its text from before is in ", "telepy-k7m2q9xd.authorized.old", "Deleted the key"], ..base },
+            Case { name: "an option it does not know", args: &["--keys", "--now"], status: 64, says: &[], ..kept_both },
+        ];
+        // root 什麼檔都改得動，「改不動的檔」那幾列對它不成立。/ Root can change any file, so those rows do not hold for it.
+        let root = std::process::Command::new("id").arg("-u").output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "0");
+        let has_proc = std::path::Path::new("/proc/self/cmdline").exists();
+        for sh in shells() {
+            for c in &cases {
+                if (c.read_only && root) || (c.no_ps && has_proc) {
+                    continue;
+                }
+                let dir = tempfile::tempdir().unwrap();
+                // 路徑解開符號連結（macOS 的 /var → /private/var），跟行程清單裡看到的一樣。/ The path with links
+                // resolved (macOS's /var), as the process list shows it.
+                let d = &dir.path().canonicalize().unwrap();
+                let home = d.join("home");
+                std::fs::create_dir_all(home.join(".ssh")).unwrap();
+                let key = d.join(c.key);
+                let fill = |t: &str| t.replace("{key}", &key.display().to_string()).replace("{d}", &d.display().to_string()).replace("{ran}", &d.join("ran").display().to_string());
+                std::fs::write(&key, "private\n").unwrap();
+                std::fs::write(d.join(format!("{}.pub", c.key)), "public\n").unwrap();
+                let auth = d.join("authorized_keys");
+                std::fs::write(&auth, KEYS_BEFORE).unwrap();
+                let mode = if c.read_only { 0o440 } else { 0o640 };
+                std::fs::set_permissions(&auth, std::fs::Permissions::from_mode(mode)).unwrap();
+                let inode = std::fs::metadata(&auth).unwrap().ino();
+                for (name, text) in c.others {
+                    let path = d.join(name);
+                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    std::fs::write(path, fill(text)).unwrap();
+                }
+                // crontab、sudo（與 ps）用替身：真的那幾個是這台機器的。/ Stand-ins for crontab, sudo (and ps): the real
+                // ones are this machine's.
+                let bin = d.join("bin");
+                std::fs::create_dir(&bin).unwrap();
+                let mut stubs = vec![("crontab", format!("#!/bin/sh\n[ \"$1\" = -l ] || exit 1\ncat <<'CRON'\n{}\nCRON\n", fill(c.crontab))), ("sudo", c.sudo.to_string())];
+                if c.no_ps {
+                    stubs.push(("ps", "#!/bin/sh\nexit 1\n".to_string()));
+                }
+                for (name, body) in stubs {
+                    std::fs::write(bin.join(name), body).unwrap();
+                    std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+                }
+                let mut conf = format!("{}TUNNEL_ID=7\nSERVER=https://telepy.example\nKEY={}\nAUTHORIZED_KEYS={}\n", GOOD.replace("SERVICE=systemd", "SERVICE=loop"), key.display(), auth.display());
+                if let Some(line) = c.line {
+                    conf.push_str(&format!("AUTHORIZED_KEYS_LINE={}\n", fill(line)));
+                }
+                let launcher = d.join("telepy-k7m2q9xd.sh");
+                std::fs::write(&launcher, LAUNCHER).unwrap();
+                std::fs::write(d.join("telepy-k7m2q9xd.install"), &conf).unwrap();
+                // 金鑰的路徑是它的 `$0`；`; :` 讓 sh 留著，不被 sleep 取代。/ The key's path is its `$0`; the `; :` keeps
+                // the sh there instead of it becoming the sleep.
+                let mut holder = c.holder.then(|| std::process::Command::new("/bin/sh").arg("-c").arg("sleep 60; :").arg(&key).spawn().unwrap());
+                if holder.is_some() {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+                let o = std::process::Command::new(sh)
+                    .arg(&launcher)
+                    .arg("uninstall")
+                    .args(c.args)
+                    .env("HOME", &home)
+                    .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()))
+                    .env("GREP_OPTIONS", "-m1 --color=always")
+                    .stdin(std::process::Stdio::null())
+                    .output()
+                    .unwrap();
+                if let Some(h) = holder.as_mut() {
+                    let _ = h.kill();
+                    let _ = h.wait();
+                }
+                let out = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+                let what = format!("{sh} / {}: {out}", c.name);
+                assert_eq!(o.status.code(), Some(c.status), "{what}");
+                assert_eq!(launcher.exists(), c.status == 64, "an option it does not know stops it before anything is removed: {what}");
+                let backup = d.join("telepy-k7m2q9xd.authorized.old");
+                if c.sudo == SHORT_WRITES {
+                    // 檔案寫壞了也還原不回去：原本的內容留在備份裡，一個位元組都沒少。/ The file is broken and could not be
+                    // put back: what it held is in the copy, to the byte.
+                    assert_eq!(std::fs::read_to_string(&backup).unwrap(), KEYS_BEFORE, "{what}");
+                } else {
+                    assert_eq!(std::fs::read_to_string(&auth).unwrap(), if c.line_goes { KEYS_AFTER } else { KEYS_BEFORE }, "{what}");
+                    assert!(!backup.exists(), "no copy is left when the file is whole: {what}");
+                }
+                let meta = std::fs::metadata(&auth).unwrap();
+                assert!(meta.ino() == inode && meta.permissions().mode() & 0o777 == mode, "the file is rewritten in place, with its mode: {what}");
+                assert_eq!(key.exists(), !c.key_goes, "{what}");
+                assert_eq!(d.join(format!("{}.pub", c.key)).exists(), !c.key_goes, "the public half goes with the key: {what}");
+                for say in c.says {
+                    assert!(out.contains(say), "missing {say:?}: {what}");
+                }
+                assert!(!d.join("ran").exists(), "nothing in the settings is executed: {what}");
+                let left: Vec<String> = std::fs::read_dir(d).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("telepy-k7m2q9xd") && *n != "telepy-k7m2q9xd.authorized.old" && c.status != 64).collect();
+                assert!(left.is_empty(), "no working file is left behind: {left:?}: {what}");
+            }
+        }
+    }
+
+    /// 在終端機前會一樣一樣問，預設是不動；輸入結束（Ctrl+D）等於沒答應。
+    /// At a terminal each of the two is asked about, and the default is to keep; the end of the input is a no.
+    #[test]
+    fn the_uninstall_asks_at_a_terminal_and_a_bare_enter_keeps() {
+        use std::io::{Read, Write};
+        for (typed, line_goes, key_goes) in [("y\nn\n", true, false), ("\nyes\n", false, true), ("n\n\u{4}", false, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let d = dir.path();
+            std::fs::create_dir_all(d.join("home/.ssh")).unwrap();
+            let key = d.join("telepy_tunnel_ed25519");
+            std::fs::write(&key, "private\n").unwrap();
+            let auth = d.join("authorized_keys");
+            std::fs::write(&auth, "ssh-rsa AAAAB3MINE me@laptop\nssh-ed25519 AAAAC3TELEPY telepy-tunnel-7\n").unwrap();
+            let bin = d.join("bin");
+            std::fs::create_dir(&bin).unwrap();
+            std::fs::write(bin.join("crontab"), "#!/bin/sh\nexit 1\n").unwrap();
+            std::fs::set_permissions(bin.join("crontab"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            let launcher = d.join("telepy-k7m2q9xd.sh");
+            std::fs::write(&launcher, LAUNCHER).unwrap();
+            let conf = format!("{}KEY={}\nAUTHORIZED_KEYS={}\nAUTHORIZED_KEYS_LINE=ssh-ed25519 AAAAC3TELEPY telepy-tunnel-7\n", GOOD.replace("SERVICE=systemd", "SERVICE=loop"), key.display(), auth.display());
+            std::fs::write(d.join("telepy-k7m2q9xd.install"), conf).unwrap();
+            let pty = nix::pty::openpty(None, None).unwrap();
+            let slave: std::fs::File = pty.slave.into();
+            let mut master: std::fs::File = pty.master.into();
+            let mut child = std::process::Command::new("/bin/sh")
+                .arg(&launcher)
+                .arg("uninstall")
+                .env("HOME", d.join("home"))
+                .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()))
+                .stdin(slave.try_clone().unwrap())
+                .stdout(slave.try_clone().unwrap())
+                .stderr(slave)
+                .spawn()
+                .unwrap();
+            master.write_all(typed.as_bytes()).unwrap();
+            // 子行程結束、slave 都關了之後，master 讀到結尾（Linux 上是 EIO）。/ Once the child has ended and every
+            // slave is closed, the master reads its end (EIO on Linux).
+            let mut reader = master.try_clone().unwrap();
+            let seen = std::thread::spawn(move || {
+                let (mut all, mut buf) = (Vec::new(), [0u8; 4096]);
+                while let Ok(n) = reader.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    all.extend_from_slice(buf.get(..n).unwrap_or_default());
+                }
+                String::from_utf8_lossy(&all).into_owned()
+            });
+            let status = child.wait().unwrap();
+            drop(master);
+            let out = seen.join().unwrap();
+            assert!(status.success(), "{typed:?}: {out}");
+            assert!(out.contains("with it this Telepy server can log in to this account. Remove it? [y/N]") && out.contains("Delete it? [y/N]"), "{typed:?}: both are asked about: {out}");
+            assert_eq!(!std::fs::read_to_string(&auth).unwrap().contains("AAAAC3TELEPY"), line_goes, "{typed:?}: {out}");
+            assert_eq!(!key.exists(), key_goes, "{typed:?}: {out}");
+        }
+    }
+
     /// 一個安裝代號只有一個服務。同一個安裝在裝置上重跑、卻換了服務管理方式（迴圈換成 unit、unit 換回迴圈、這次有
     /// sudo 上次沒有）：新的先啟動，裝置上同代號的其他服務再用同一份「怎麼停」收掉；不靠任何紀錄，所以上一次失敗、
     /// 這次重跑也收得到。收不掉的不擋新服務，但會講出來。

@@ -57,7 +57,7 @@ The launcher also answers a few questions:
 |---|---|
 | `sh telepy-<id>.sh show` | Prints the command it would run, and stops. A proxy's password is masked. |
 | `sh telepy-<id>.sh try` | Runs that command once in the foreground without the forward, to see why it fails. |
-| `sh telepy-<id>.sh uninstall` | Stops the service and removes this install's files. The key and the line in `authorized_keys` stay. |
+| `sh telepy-<id>.sh uninstall` | Stops the service and removes this install's files. At a terminal it then asks about the key and Telepy's line in `authorized_keys`, which otherwise stay (`--keys` removes both, `--keep-keys` keeps both). |
 
 A few rules it keeps:
 
