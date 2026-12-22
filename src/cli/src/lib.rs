@@ -63,6 +63,7 @@ pub mod target;
 pub mod tidy;
 pub mod time_math;
 pub mod ui;
+pub mod undo;
 pub mod uninstall;
 pub mod update;
 pub mod vpn;

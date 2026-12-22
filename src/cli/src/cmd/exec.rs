@@ -2,6 +2,7 @@
 //! `telepy exec`: a command on one device or a group (through the backend), how many at once, session limits, output.
 
 use super::*;
+use crate::undo::{guarded, Undo};
 
 // ---------------------------------------------------------------- exec
 
@@ -81,7 +82,7 @@ fn is_session_limit(e: &anyhow::Error) -> bool {
 }
 
 /// 在一條隧道上開 session、跑、關。/ Open a session on one tunnel, run, close.
-fn run_on(api: &Api, job: &Job, command: &str, timeout: u64, wait: bool, slots: &Slots) -> Outcome {
+fn run_on<'a>(api: &'a Api, undo: &Undo<'a>, job: &Job, command: &str, timeout: u64, wait: bool, slots: &Slots) -> Outcome {
     let name = name_of(&job.tunnel).to_string();
     let id = job.tunnel.at("id").as_i64().unwrap_or_default();
     let fail = |account: String, e: anyhow::Error| Outcome { name: name.clone(), account, result: Err(format!("{e:#}")) };
@@ -89,12 +90,26 @@ fn run_on(api: &Api, job: &Job, command: &str, timeout: u64, wait: bool, slots: 
         Ok((_, a)) => a,
         Err(e) => return fail(job.account.clone().unwrap_or_default(), e),
     };
-    let session = loop {
+    let close = |sid: &str| {
+        let path = format!("/api/ai/sessions/{sid}");
+        move || {
+            let _ = api.json_timeout(Method::DELETE, &path, None, Some(Duration::from_secs(10)));
+        }
+    };
+    let (sid, open) = loop {
         slots.enter();
+        // 被 Ctrl+C 時也要關掉：不然它在伺服器上閒置十分鐘才收，一直佔著名額。/ Closed on Ctrl+C too, or it idles on the server for ten minutes holding a slot.
+        let opening = undo.opening();
         match api.json(Method::POST, "/api/ai/sessions", Some(&json!({ "tunnel_id": id, "username": account }))) {
-            Ok(v) => break v,
+            Ok(v) => {
+                let sid = s(&v, "id").to_string();
+                let open = opening.opened(close(&sid));
+                break (sid, open);
+            }
             // 名額滿了而且是我們自己佔的：等一個跑完再試。/ Full, and by our own targets: try again when one ends.
             Err(e) if is_session_limit(&e) => {
+                // 沒開成；下面可能要等很久，停下來時不必等它。/ It did not open; what follows may wait long, and a stop need not wait for it.
+                drop(opening);
                 if !slots.refused() {
                     return fail(account, e);
                 }
@@ -105,7 +120,6 @@ fn run_on(api: &Api, job: &Job, command: &str, timeout: u64, wait: bool, slots: 
             }
         }
     };
-    let sid = s(&session, "id").to_string();
     let body = json!({ "command": command, "timeout_s": timeout.min(600) });
     let deadline = std::time::Instant::now().plus(Duration::from_secs(600));
     let result = loop {
@@ -124,7 +138,8 @@ fn run_on(api: &Api, job: &Job, command: &str, timeout: u64, wait: bool, slots: 
             }
         }
     };
-    let _ = api.json(Method::DELETE, &format!("/api/ai/sessions/{sid}"), None);
+    close(&sid)();
+    undo.done(open);
     slots.leave();
     Outcome { name, account, result }
 }
@@ -167,14 +182,16 @@ pub(super) fn run_jobs(api: &Api, jobs: &[Job], command: &str, timeout: u64, wai
     let single = jobs.len() == 1;
     let stdout = std::sync::Mutex::new(());
     let slots = Slots::default();
-    let outcomes: Vec<Outcome> = std::thread::scope(|scope| {
+    let undo = Undo::default();
+    let stopped = |open: usize| if open == 0 { "Stopped.".to_string() } else { "Stopped. A command that had already started may still finish on its device.".to_string() };
+    let outcomes: Vec<Outcome> = guarded(&undo, stopped, || std::thread::scope(|scope| {
         let handles: Vec<_> = jobs
             .iter()
             .enumerate()
             .map(|(i, job)| {
-                let (stdout, slots) = (&stdout, &slots);
+                let (stdout, slots, undo) = (&stdout, &slots, &undo);
                 scope.spawn(move || {
-                    let o = run_on(api, job, command, timeout, wait, slots);
+                    let o = run_on(api, undo, job, command, timeout, wait, slots);
                     if !as_json {
                         let _g = stdout.locked();
                         print_outcome(&o, single, color::prefix(i));
@@ -186,7 +203,7 @@ pub(super) fn run_jobs(api: &Api, jobs: &[Job], command: &str, timeout: u64, wai
         // 一個目標的 thread 自己出錯（panic）：算它失敗，其他目標的結果照樣回報。/ A target whose thread panicked counts as failed; the others still report.
         let stopped = |job: &Job| Outcome { name: name_of(&job.tunnel).to_string(), account: job.account.clone().unwrap_or_default(), result: Err("stopped unexpectedly".to_string()) };
         handles.into_iter().zip(jobs).map(|(h, job)| h.join().unwrap_or_else(|_| stopped(job))).collect()
-    });
+    }));
     let code_of = |o: &Outcome| match &o.result {
         Ok(v) => v["exit_code"].as_i64().unwrap_or(if v["timed_out"].as_bool() == Some(true) { 124 } else { 1 }) as i32,
         Err(_) => 255,

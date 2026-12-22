@@ -584,6 +584,24 @@ async fn exec_on_more_devices_than_the_session_limit_runs_them_all() {
     assert!(o.stderr.contains("7 ok, 0 failed"), "{}", o.stderr);
     assert!(lab.app.get("/api/ai/sessions", Some(&secret)).await.json.as_array().unwrap().is_empty(), "every session was closed");
 
+    // Ctrl+C：三台在跑、四台在等，開著的 session 全部關掉，名額馬上空出來。
+    // Ctrl+C with three running and four waiting: every open session is closed, and the slots are free at once.
+    #[cfg(unix)]
+    {
+        let mut c = tokio::process::Command::from(telepy_command(h, &["exec", "--label", "fleet", "--", "sleep 30"], &[]));
+        let child = c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while lab.app.get("/api/ai/sessions", Some(&secret)).await.json.as_array().map_or(0, Vec::len) < 3 {
+            assert!(std::time::Instant::now() < end, "three sessions never opened");
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        unsafe { libc::kill(child.id().unwrap() as i32, libc::SIGINT) };
+        let o = tokio::time::timeout(std::time::Duration::from_secs(15), child.wait_with_output()).await.expect("it ends soon").unwrap();
+        let said = String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.code() == Some(130) && said.contains("may still finish on its device"), "{:?} {said}", o.status);
+        assert!(lab.app.get("/api/ai/sessions", Some(&secret)).await.json.as_array().unwrap().is_empty(), "every session was closed");
+    }
+
     // 名額被別的程式佔滿（不是這次指令自己的）：等不到，就照實說，而且說得出佔了幾個。
     // Every slot is held by something else (not this command): nothing to wait for, so it says so, with the real count.
     let mut held = Vec::new();
