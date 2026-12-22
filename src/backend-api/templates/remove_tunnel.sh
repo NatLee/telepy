@@ -328,6 +328,8 @@ dials_here_with_forward() {
 }
 default_key_of() {
     [ -n "$2" ] || return 1
+    # (No -R at all: the two readings below have nothing to find.)
+    printf '%s\n' "$1" | grep -Eq -e "${OPT_AT}R" || return 1
     [ -n "$(key_paths "$1")" ] && return 1
     dials_here_with_forward "$1" || return 1
     for dk in $DEFAULT_KEYS; do key_matches "$2/.ssh/$dk" && return 0; done
@@ -386,11 +388,18 @@ runs_tunnel() {
 }
 # What a parent process was started with is a script, or a program of a hundred megabytes, which is not read.
 is_program() { [ -n "$(find -L "$1" -size +2048 2>/dev/null)" ]; }
+# What a text must have somewhere to be this tunnel's or to use its key: this port, one of the spellings of a key
+# (ssh_facts: identity), or a -R, for the account's default keys. Reading a text word by word takes a router's
+# processor a second for every two kilobytes: its 66 init scripts took over three minutes, the caller waits for 90
+# seconds, and nothing Telepy does on such a device after looking at it could work. A new spelling in ssh_facts is needed here too.
+OPT_AT="(^|[^A-Za-z0-9_-])-[A-Za-z0-9]*"
+KEY_HINT="$T_PORT:|SSH_TUNNEL_PORT|${OPT_AT}[iR]|[Ii][Dd][Ee][Nn][Tt][Ii][Tt][Yy]|KEY_FILE=|:/id_rsa"
 # A file of this tunnel: it carries its number (older scripts) or refers to its key, and dials this server.
 has_port() {
     exists "$1" || return 1
     kept_new "$1" && return 1
     hp_text=$(text_of "$1")
+    printf '%s\n' "$hp_text" | grep -Eq -e "$KEY_HINT" || return 1
     hp_home=$(file_home "$1" "$(rd "$1")")
     if printf '%s\n' "$hp_text" | grep -Eq -- "$PORT_RE|SSH_TUNNEL_PORT[=:][\" ]*$T_PORT([^0-9]|$)" || uses_key "$hp_text" || default_key_of "$hp_text" "$hp_home"; then
         # The key alone is not enough: a script may use it to log in somewhere (a backup). It stays, and so does the key.
