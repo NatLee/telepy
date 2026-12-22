@@ -908,13 +908,11 @@ pub(super) async fn advance(state: &AppState, t: Ticket) -> Ticket {
     // connection does not count; wait for the replacement's.
     // 有加入標記的（已經有的通道）：只認登入名稱帶著它的連線。/ With a join tag (an existing tunnel): only a connection
     // whose login name carries it.
-    let online = u16::try_from(port)
+    let carrier = u16::try_from(port)
         .ok()
         .and_then(|p| state.gateway.forward_conn(p))
-        .is_some_and(|c| Some(c) != t.old_conn && t.login_tag.as_ref().is_none_or(|tag| state.gateway.tag_of(c).as_ref() == Some(tag)));
-    if !online {
-        return t;
-    }
+        .filter(|&c| Some(c) != t.old_conn && t.login_tag.as_ref().is_none_or(|tag| state.gateway.tag_of(c).as_ref() == Some(tag)));
+    let Some(carrier) = carrier else { return t };
     let mut current = t.clone();
     // 重開機後才驗證的重新加入：那句說明留著。/ A rejoin checked after a restart keeps its note.
     let resumed = t.detail.clone().filter(|d| d == join::RESUMED_NOTE);
@@ -929,7 +927,7 @@ pub(super) async fn advance(state: &AppState, t: Ticket) -> Ticket {
         let hash = t.token_hash.clone();
         let tunnel_id = t.tunnel_id;
         tokio::spawn(async move {
-            let result = tokio::time::timeout(VERIFY_TIMEOUT, crate::ssh::device::connect(&state, &username, dev)).await;
+            let result = tokio::time::timeout(VERIFY_TIMEOUT, crate::ssh::device::connect_through(&state, &username, dev, Some(carrier))).await;
             let (mut phase, mut detail) = match result {
                 Ok(Ok(_conn)) => (Phase::Verified, resumed),
                 // 驗證途中通道刪了或換了號碼：跟上面同一句，不是登入失敗。/ The tunnel was deleted or renumbered during the

@@ -909,10 +909,11 @@ impl DevicePool {
         closed
     }
 
-    /// 這條通道後面的機器可能換了（接受了新的 host key）：它的每條連線都退休（不再借出，沒人拿著就斷），下次重新握手、重新核對
-    /// host key。/ The machine behind this tunnel may have changed (a new host key was accepted): each of its connections retires
-    /// (lent no more, closed once nobody holds it), so the next use shakes hands and checks the host key afresh.
-    pub fn machine_changed(&self, tunnel_id: i64) {
+    /// 這條通道的連線都退休（不再借出，沒人拿著就斷），下次重新握手：接受了新的 host key（後面的機器可能換了），或裝置上的服務換成
+    /// 新的（現有的還走在舊的那條上）。/ Each of this tunnel's connections retires (lent no more, closed once nobody holds it), so
+    /// the next use shakes hands afresh: a new host key was accepted (the machine may have changed), or the device's service
+    /// was replaced (these still run through the older one).
+    pub fn renew(&self, tunnel_id: i64) {
         self.retire(|dev| dev.tunnel_id == tunnel_id, |c| c.retire());
     }
 

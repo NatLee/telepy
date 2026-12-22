@@ -629,6 +629,9 @@ async fn replace_owned(state: &AppState, tunnel: &Tunnel, by: &str, switch: Opti
         }
     }
     drop(conn);
+    // 共用的連線多半還是經舊服務開的：不再借出去，之後的終端機、檔案都走新的那條（用著的不斷）。/ The pooled connections were made
+    // through the older service: they are lent no more, so new terminals and files go through the new one (those in use stay).
+    state.pool.renew(tunnel.id);
     // 新服務接手了：換連線方式時隧道從這裡起用新的代號，舊的進紀錄；記下它現在怎麼連。
     // The new service took over: a switch makes the tunnel use the new id from here on and records the way in.
     if fresh {
@@ -646,7 +649,8 @@ async fn replace_owned(state: &AppState, tunnel: &Tunnel, by: &str, switch: Opti
 
     // 6. 經新連線移除舊服務（留下金鑰與新服務）。/ Remove the older service over the new connection.
     let ctx = tunnel_service::Context { install_id: Some(id.clone()), old_install: fresh.then(|| current.clone()), ..tunnel_service::Context::load(state, tunnel).await };
-    let prepared = tunnel_service::prepare_with(state, tunnel, &accounts, Mode::Relabel, &ctx).await;
+    let through = replacement.candidate().unwrap_or(new_conn);
+    let prepared = tunnel_service::prepare_with(state, tunnel, &accounts, Mode::Relabel, &ctx, Some(through)).await;
     let removal = tunnel_service::finish_relabel(state, tunnel, prepared, &replacement).await;
     // 舊服務沒停掉的話，它還排在新的後面（它還連著，新連線斷了還有它）。/ An older service that was not stopped stays in line
     // behind the new one (it is still connected, and carries the tunnel again should the new connection drop).
@@ -740,7 +744,7 @@ async fn tidy_owned(state: &AppState, tunnel: &Tunnel, by: &str) -> Result<Repor
         return Ok(run.fail("remove", "device_offline", "the device went offline".into()).await);
     };
     let ctx = tunnel_service::Context { install_id: Some(id.clone()), old_install: None, ..tunnel_service::Context::load(state, tunnel).await };
-    let prepared = tunnel_service::prepare_with(state, tunnel, &accounts, Mode::Relabel, &ctx).await;
+    let prepared = tunnel_service::prepare_with(state, tunnel, &accounts, Mode::Relabel, &ctx, None).await;
     let removal = tunnel_service::finish_tidy(state, tunnel, prepared, keep_conn).await;
     let needs_root: Vec<String> = removal.accounts.iter().flat_map(|a| a.items.iter().filter(|i| i.kind == "needs_root").map(|i| i.detail.clone())).collect();
     let kept = removal.kept == Some(true);
