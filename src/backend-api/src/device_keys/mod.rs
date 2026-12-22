@@ -570,7 +570,7 @@ pub async fn sync_tunnel(state: &AppState, tunnel_id: i64, force: bool) -> anyho
     // not in the cleared tables), while the delete reported them cleaned and nothing managed them afterwards. A delete
     // that ends without finishing lets syncs resume. A forced sync turned away here does not
     // use up the throttle.
-    if tunnel.as_ref().is_some_and(|t| operation::running(t, &[Kind::Delete])) {
+    if tunnel.as_ref().and_then(operation::changing) == Some(Kind::Delete) {
         return Ok(SyncOutcome::Deleting);
     }
     let force = force && {

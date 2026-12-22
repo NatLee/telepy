@@ -201,8 +201,9 @@ export function useDeleteTunnel(tunnelId: number | null, isOpen: boolean, onDele
         setSkipping(true);
         try {
             const res = await apiFetch(`/api/reverse/server/${tunnelId}/delete/skip-device`, { method: "POST" });
-            // 409 = 刪除剛好做完了；其他的錯誤就讓使用者再按一次。/ 409 = it just finished; on other errors let them try again.
-            if (!res.ok && res.status !== 409) setSkipping(false);
+            // 409 = 刪除還在等別的工作、或剛好做完了：前者可以再按，後者這個畫面馬上就換掉。
+            // 409 = the delete is still waiting for its turn, or just finished: press again, or this view is gone in a moment.
+            if (!res.ok) setSkipping(false);
         } catch {
             setSkipping(false);
         }

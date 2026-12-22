@@ -344,15 +344,21 @@ async fn apply_update(state: &AppState, user: &User, headers: &HeaderMap, id: i6
     }
     // 換身分：先拿下這條通道，之後都照它那時的樣子決定。/ A change of identity takes the tunnel first; everything below is
     // decided on it as it is then.
+    let bare = |k: &str| parse_public_key(k).map(|p| p.bare);
     let mut operation = None;
     if key_text_changed || port_changed {
         let taken = operation::take(&state.db, &t, Kind::Identity).await?;
+        // 沒要改的那一樣，等的時候被別人換了也不算要改：照原樣送回來的舊值不能把它換回去；只改註解的，也不能把舊金鑰放回去。
+        // What this request did not ask to change stays so when someone else changed it meanwhile: a value sent back as it
+        // was must not undo that, and neither may an edit of the comment put the old key back.
+        let only_comment = key.as_deref().map(bare) == Some(bare(&t.key)) && bare(&t.key) != bare(&taken.tunnel.key);
+        let asked = (key_text_changed && !only_comment, port_changed);
         t = taken.tunnel.clone();
-        (key_text_changed, port_changed) = changes(&t);
+        let now = changes(&t);
+        (key_text_changed, port_changed) = (asked.0 && now.0, asked.1 && now.1);
         operation = Some(taken);
     }
     // 只改註解不算換金鑰：不用再驗證、不斷線。/ A comment-only edit is not a new key: no reauth, no disconnect.
-    let bare = |k: &str| parse_public_key(k).map(|p| p.bare);
     let key_changed = key_text_changed && key.as_deref().and_then(bare) != bare(&t.key);
     if let Some(k) = key.as_deref().filter(|_| key_text_changed) {
         if let Some(problem) = super::reverse_keys::device_key_problem_except(state, k, t.user_id, Some(t.id)).await? {

@@ -658,7 +658,15 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
     // （#734）。/ A rejoin owns the tunnel from here until the configuration is answered, so no step below (host keys,
     // the way in, the service key) lands after a delete's cleanup (#734).
     let existing = match &existing {
-        Some(e) => Some(hand_key(state, e).await?),
+        Some(e) => {
+            let operation = hand_key(state, e).await?;
+            // 用金鑰找到它之後、拿到它之前，金鑰可能換了：這台機器拿的就不是它的金鑰了。/ Its key may have changed after it was
+            // found by it and before it was taken: then this machine does not hold the tunnel's key.
+            if crate::device_keys::authorized_keys::parse_public_key(&operation.tunnel.key).map(|p| p.bare) != Some(format!("{kind} {b64}")) {
+                return Err((StatusCode::CONFLICT, format!("The device key of '{}' was just changed in Telepy, and this machine holds the earlier one; nothing was changed.", operation.tunnel.host_friendly_name)));
+            }
+            Some(operation)
+        }
         None => None,
     };
     // 這台機器已經是誰的（host key 被哪些隧道釘選）？別的帳號的 → 拒絕並告訴那位擁有者；自己的 → 提醒。
