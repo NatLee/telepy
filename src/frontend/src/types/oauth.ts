@@ -10,6 +10,8 @@ export interface OAuthGrant {
     kind?: "cli" | "app";
     /** CLI 登入的電腦（可能空字串）；app = null。/ The CLI sign-in's computer; null for apps. */
     cli_host?: string | null;
+    /** 用代碼登入的：電腦名稱是它自己說的，沒人查證；較舊的後端沒有。/ Signed in with a code: the computer's name is its own word; missing on older backends. */
+    device?: boolean;
     client_id: string;
     client_name: string;
     client_uri?: string | null;

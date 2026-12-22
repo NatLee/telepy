@@ -14,6 +14,8 @@ export const cliSignIns: Record<keyof typeof source, string> = {
     "cliSignIns.openGuide": "打開 CLI 說明",
     "cliSignIns.adminEmpty": "這個人沒有用瀏覽器登入過 CLI。",
     "cliSignIns.limit": "保留 {count} / {limit} 個。同一台電腦再用瀏覽器登入會取代它先前的登入（用代碼的登入不會取代任何登入：電腦名稱無法查證）；超過 {limit} 個時，最久沒用的那個會被登出。",
+    "cliSignIns.withCode": "用代碼登入",
+    "cliSignIns.withCodeHint": "用代碼登入的。電腦名稱是它自己報的，Telepy 無法查證；它也不能管理帳號。",
     "cliSignIns.nextOut": "下次新登入時登出",
     "cliSignIns.unnamed": "沒有名稱的電腦",
     "cliSignIns.signedInAt": "{date} 登入",

@@ -23,6 +23,8 @@ import type { Tunnel } from "@/types/tunnel";
 export interface CliSignIn {
     id: number;
     host: string;
+    /** 用代碼登入的（名稱是它自己報的）。/ Signed in with a code (the name is its own word). */
+    device: boolean;
     lastUsedAt: string | null;
     createdAt: string;
 }
@@ -76,7 +78,7 @@ export function useCliPage() {
                 const mine = (Array.isArray(list) ? list : [])
                     .map((g) => ({ g, host: grantHost(g) }))
                     .filter((x): x is { g: OAuthGrant; host: string } => x.host !== null)
-                    .map(({ g, host }) => ({ id: g.id, host, lastUsedAt: g.last_used_at, createdAt: g.created_at }))
+                    .map(({ g, host }) => ({ id: g.id, host, device: g.device === true, lastUsedAt: g.last_used_at, createdAt: g.created_at }))
                     .sort((a, b) => (b.lastUsedAt ?? b.createdAt).localeCompare(a.lastUsedAt ?? a.createdAt));
                 setSignIns(mine);
             } else {

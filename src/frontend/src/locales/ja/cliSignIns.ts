@@ -14,6 +14,8 @@ export const cliSignIns: Record<keyof typeof source, string> = {
     "cliSignIns.openGuide": "CLI ガイドを開く",
     "cliSignIns.adminEmpty": "この人はブラウザーで CLI にサインインしていません。",
     "cliSignIns.limit": "{count} / {limit} 件を保持。同じコンピューターでブラウザーから再びサインインすると前のサインインを置き換え（コードでのサインインは何も置き換えません。コンピューター名を確かめられないため）、{limit} 件を超えると最も長く使われていないものがサインアウトされます。",
+    "cliSignIns.withCode": "コードでサインイン",
+    "cliSignIns.withCodeHint": "コードでサインインしたものです。コンピューター名は自己申告で、Telepy では確かめられません。アカウントの管理もできません。",
     "cliSignIns.nextOut": "次の新規サインインで解除",
     "cliSignIns.unnamed": "名前のないコンピューター",
     "cliSignIns.signedInAt": "{date} にサインイン",
