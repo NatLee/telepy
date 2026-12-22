@@ -75,12 +75,12 @@ export function useDeviceFacts(tunnelId: number | null, isOpen: boolean, initial
                 else showSuccess(t("deviceFacts.refreshed"));
             } else if (body?.code === "device_offline") {
                 showError(t("deviceFacts.offline"));
-            } else if (body?.code === "device_changed") {
+            } else if (body?.code === "device_changed" || body?.code === "not_stored") {
                 // 這次的重新整理已經算進一分鐘的間隔：照常倒數，不讓人馬上再按、撞上 429。/ This refresh counted against the
                 // one-minute spacing: count down as usual rather than invite an immediate 429.
                 setLastRefresh(pressed);
                 setNow(pressed);
-                showError(t("deviceFacts.changed"));
+                showError(t(body.code === "not_stored" ? "deviceFacts.notStored" : "deviceFacts.changed"));
             } else if (body?.code === "too_soon") {
                 setLastRefresh(pressed - (60 - (body.retry_after ?? 60)) * 1000);
                 setNow(pressed);

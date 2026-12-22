@@ -18,7 +18,7 @@ use crate::auth::extractor::Delegated;
 use crate::auth::AuthUser;
 use crate::db::{self, tunnels::{Creation, Tunnel, TunnelPatch}, users::User};
 use crate::device_keys::authorized_keys::parse_public_key;
-use crate::gateway::Withdrawn;
+use crate::gateway::{Stored, Withdrawn};
 use crate::error::{is_unique_violation, ApiError, ApiResult};
 use crate::operation::{self, Kind, Refused};
 use crate::permissions::{self, Permission};

@@ -13,7 +13,6 @@ use super::Db;
 use crate::util::parse_db_datetime;
 
 const S: &str = "telepy_tunnel_session";
-const T: &str = "authorized_keys_reverseserverauthorizedkeys";
 pub const KEEP_PER_TUNNEL: i64 = 500;
 
 #[derive(Debug, Clone, FromRow)]

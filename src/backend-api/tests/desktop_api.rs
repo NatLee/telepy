@@ -797,7 +797,9 @@ async fn desktop_rdp_preflight_says_what_answered() {
     assert_eq!(app.post(&format!("/api/reverse/server/desktop/{}/stop", r.json["session_id"].as_str().unwrap()), Some(&alice.token), json!({})).await.status, StatusCode::OK);
 
     // 裝置回報的核心是 WSL：目標是裝置本身時說；區網主機不算。/ A WSL kernel: said for the device itself, not for a LAN host.
-    telepy_server::db::tunnel_endpoints::record_probe(&app.state.db, id, telepy_server::db::tunnel_endpoints::Probed { hostname: Some("NATLEE"), facts: Some(r#"{"kernel":"Linux 6.18.33.2-microsoft-standard-WSL2"}"#), ..Default::default() }, "2026-11-07 00:00:00", None).await.unwrap();
+    let period = app.state.gateway.period(dev.at()).expect("connected");
+    let wsl = telepy_server::db::periods::Probed { hostname: Some("NATLEE".into()), facts: Some(r#"{"kernel":"Linux 6.18.33.2-microsoft-standard-WSL2"}"#.into()), ..Default::default() };
+    assert_eq!(app.state.gateway.store_probe(&period, wsl).await, telepy_server::gateway::Stored::Yes);
     let r = start(json!({"protocol": "rdp", "username": "ubuntu", "port": closer})).await;
     assert_eq!((r.json["code"].as_str(), r.json["wsl"].as_bool()), (Some("rdp_no_answer"), Some(true)), "{}", r.text);
     let host = app.post(&format!("/api/reverse/server/{id}/lan/hosts"), Some(&alice.token), json!({"address": "localhost", "label": "nas"})).await.json["id"].as_i64().unwrap();

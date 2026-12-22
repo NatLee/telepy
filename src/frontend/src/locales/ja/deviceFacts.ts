@@ -10,6 +10,7 @@ export const deviceFacts: Record<keyof typeof source, string> = {
     "deviceFacts.refreshFailed": "デバイスを読み取れませんでした。{error}",
     "deviceFacts.offline": "デバイスはオフラインです。接続中のときだけ読み取れます。",
     "deviceFacts.changed": "更新中にデバイスの接続が変わったため、今回は更新されませんでした。",
+    "deviceFacts.notStored": "デバイスは応答しましたが、Telepy が保存できませんでした。理由はサーバーのログにあります。",
     "deviceFacts.tooSoon": "1 分以内に再読み込みしたばかりです。{seconds} 秒後にもう一度お試しください。",
     "deviceFacts.checked": "{time}に確認",
     "deviceFacts.neverChecked": "まだ確認していません",

@@ -25,7 +25,7 @@ pub struct Tunnel {
     /// 網頁終端機斷線時：`user` = 照使用者的選擇保留 shell、`never` = 一律立刻結束（見 `crate::terminal_detach`）。
     /// When a web terminal's socket drops: `user` = keep the shell per the user's choice, `never` = always end it at once.
     pub terminal_detach_policy: String,
-    /// 裝置設定成怎麼連 Telepy：`ssh` / `websocket`；還不知道 = None（見 [`set_way_in`]、[`fill_way_in`]）。
+    /// 裝置設定成怎麼連 Telepy：`ssh` / `websocket`；還不知道 = None（見 [`set_way_in`]、[`super::periods::open`]）。
     /// How the device is set up to reach Telepy: `ssh` / `websocket`; None = not known yet.
     pub way_in: Option<String>,
 }

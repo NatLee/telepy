@@ -44,6 +44,7 @@ use crate::db::{self, tunnels::key_pattern, Db};
 use crate::monitor::{Endpoint, StatusState};
 use crate::ports::{Device, Superseded};
 pub use line::Carrier;
+pub use records::{Period, Stored};
 use crate::hub::Hub;
 use crate::presence::{self, Presence, PresenceGuard};
 

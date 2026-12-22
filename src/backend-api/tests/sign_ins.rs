@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 
 use common::{Resp, TestApp};
 use telepy_server::mfa;
+use telepy_server::db::periods;
 
 /// socket 對端 = Traefik（compose 裡後端只會被 Traefik 連到）。/ The socket peer is Traefik.
 const TRAEFIK: &str = "172.18.0.5:41000";
@@ -91,15 +92,18 @@ async fn sign_ins_record_ip_agent_and_outcome() {
     };
     let (home, theirs, old) = (tunnel(bob_id, "home-pi", 2101).await, tunnel(admin_id, "admin-box", 2102).await, tunnel(bob_id, "old-pi", 2103).await);
     let now = telepy_server::util::now_db();
+    let connected = async |tunnel_id: i64, ip: &str, at: &str| {
+        periods::open(db, &periods::Opening { tunnel_id, at, ip, public: false, transport: "tcp", tls: None }).await.unwrap();
+    };
+    let reported = periods::Probed { public_ip: Some(("198.51.100.7".into(), "device")), ..Default::default() };
     for t in [&home, &theirs] {
-        telepy_server::db::tunnel_sessions::open(db, t.id, "192.168.167.1", &now).await.unwrap();
+        connected(t.id, "192.168.167.1", &now).await;
+        periods::probed(db, t.id, &now, &reported, &now).await.unwrap();
     }
-    telepy_server::db::tunnel_sessions::set_public_ip(db, home.id, "198.51.100.7", "device", None).await.unwrap();
-    telepy_server::db::tunnel_sessions::set_public_ip(db, theirs.id, "198.51.100.7", "device", None).await.unwrap();
     // old-pi 上個月從那個位址連過，早就斷了。/ old-pi was there a month ago and is long gone.
     let month_ago = telepy_server::util::db_time(chrono::Utc::now() - chrono::Duration::days(30));
-    telepy_server::db::tunnel_sessions::open(db, old.id, "198.51.100.7", &month_ago).await.unwrap();
-    telepy_server::db::tunnel_sessions::close(db, old.id, &month_ago, &month_ago).await.unwrap();
+    connected(old.id, "198.51.100.7", &month_ago).await;
+    periods::close(db, old.id, &month_ago, &month_ago).await.unwrap();
     let _ = old;
     let ev = sign_ins(&app, &bob).await;
     assert_eq!(ev[0]["devices"], json!([{"id": home.id, "name": "home-pi"}]), "{}", ev[0]);
