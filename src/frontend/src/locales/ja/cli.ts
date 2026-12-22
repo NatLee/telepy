@@ -486,7 +486,7 @@ export const cli: Record<keyof typeof source, string> = {
     "cli.env.noColor": "色を使わない（Tapi も）。コマンドラインの --color always / never が優先されます。",
     "cli.env.clicolorForce": "出力がパイプやファイルでも色を付ける（--color always と同じ）。",
     "cli.env.forceHyperlink": "1 = telepy が知らないターミナルでも URL をクリックできるリンクにする。0 = 使わない（既定では対応が分かっているターミナルだけ）。",
-    "cli.complete.what": "Tab 補完：コマンドとオプションに加えて、トンネル名、アカウント（box@ の後に Tab）、ラベル、グループ、スニペットも補完します。",
+    "cli.complete.what": "Tab 補完：コマンドとオプションに加えて、トンネル名、アカウント（box@ の後に Tab）、ラベル、グループ、スニペット、LAN のホストも補完します。",
     "cli.complete.shell": "シェル",
     "cli.complete.addTo": "この 1 行を {file} に追加して、新しいターミナルを開きます：",
     "cli.complete.old": "Tab を押すたびに telepy に問い合わせます。名前は小さなキャッシュに入るので、サーバーに届かないときも Tab は待たされません。素の sh、dash、BusyBox ash にはプログラム可能な補完がありません。シェルを省いた {cmd} は、お使いのシェル向けの 1 行を表示します。",

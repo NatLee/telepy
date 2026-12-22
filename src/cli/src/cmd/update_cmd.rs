@@ -54,7 +54,7 @@ pub(crate) fn update_cmd(a: UpdateArgs) -> Result<i32> {
     } else {
         eoutln!("Downloading telepy {version} for {target}…");
     }
-    let (release, took) = ui::with_progress("Downloading", |report| update::fetch_release_with(&tag, target, report));
+    let (release, took) = ui::with_progress("Downloading", |p| update::fetch_release_with(&tag, target, &|done, total| p.report(done, total)));
     let release = release?;
     let (archive, name) = (&release.archive, &release.name);
     if human {

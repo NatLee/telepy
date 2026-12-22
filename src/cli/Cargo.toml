@@ -59,6 +59,10 @@ flate2 = "1"
 tar = { version = "0.4", default-features = false }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 rand = "0.8"
+# 打錯名稱時找像的（clap 本來就帶著）。/ Finding near names for a mistyped one (clap brings it anyway).
+strsim = "0.11"
+bytes = "1"
+http-body = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking", "multipart"] }
 # 發行版簽章（`SHA256SUMS.sig`，OpenSSH 的 SSHSIG）：跟後端同一個 `release_key.rs`。/ Release signatures, shared with the backend.
 ssh-key = { version = "0.7.0-rc.11", default-features = false, features = ["ed25519", "std"] }

@@ -813,6 +813,11 @@ pub fn clip(text: &str, max: usize) -> String {
     out
 }
 
+/// `1 host`、`3 hosts`。
+pub fn count(n: usize, one: &str) -> String {
+    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
+}
+
 /// 等待中的轉圈那幾格。/ The spinner's frames.
 pub const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -847,13 +852,14 @@ pub fn over_spinner(print: impl FnOnce()) {
     print();
 }
 
-/// 等 `work` 做完；超過一下子還沒好就在 stderr 畫「⠋ 說明…」，做完把那一行擦掉。不是終端機時什麼都不畫。
-/// Wait for `work`; when it takes more than a moment, "⠋ label…" is drawn on stderr and wiped once it is done. Nothing
-/// is drawn when stderr is no terminal.
+/// 等 `work` 做完；超過一下子還沒好就在 stderr 畫「⠋ 說明…」，做完（或按了 Ctrl+C）把那一行擦掉。不是終端機時什麼都不畫。
+/// Wait for `work`; when it takes more than a moment, "⠋ label…" is drawn on stderr and wiped once it is done (and on
+/// Ctrl+C). Nothing is drawn when stderr is no terminal.
 pub fn wait<T>(label: &str, work: impl FnOnce() -> T) -> T {
     if !can_spin() {
         return work();
     }
+    let _wiped = crate::signals::wiping(&SPINNING);
     let done = Arc::new(AtomicBool::new(false));
     let (flag, label, colour) = (done.clone(), label.to_string(), color::enabled(Stream::Err));
     let spinner = std::thread::spawn(move || {
@@ -931,27 +937,36 @@ pub const STALLED: Duration = Duration::from_secs(3);
 /// 下載中那一行（不含開頭的轉圈）：`說明  ━━━━╸────  58%  3.5 / 6.0 MB · 2.1 MB/s · 2.0 s left`。不知道總共多大時只有
 /// 已讀與速度。`idle` = 多久沒收到資料，超過 [`STALLED`] 就說「no data for N s」。進度條的寬度只看終端機寬度與總共多大，
 /// 先替最長的尾巴（大小、速度、剩餘時間）留好位置，下載中不會一下寬一下窄；放不下就依序不留剩餘時間、速度，條縮到最少
-/// 10 格，再不行只剩說明和百分比，整行絕不超過 `cols`。剛開始（不到半秒）不估速度。
+/// 10 格，再不行只剩說明和百分比，整行絕不超過 `cols`。說明太長（檔名）就先縮它：數字比完整的名字重要。剛開始（不到半秒）不估速度。
 /// The download line (without the leading spinner). Without a total only the bytes read and the rate. `idle` = how long
 /// no data came; past [`STALLED`] it says "no data for N s". The bar's width depends only on the terminal width and the
 /// total: room for the longest tail (sizes, rate, time left) is reserved first, so the bar never jumps while it runs.
 /// When `cols` is too narrow the time left goes, then the rate, the bar shrinks to 10 cells, then only the label and
-/// the percent are left; the line is never wider than `cols`. No rate is guessed in the first half second.
+/// the percent are left; the line is never wider than `cols`. A long label (a file's name) is cut before any of that:
+/// the numbers matter more than the whole name. No rate is guessed in the first half second.
 pub fn progress_line(label: &str, done: u64, total: Option<u64>, elapsed: Duration, idle: Duration, cols: usize, colour: bool) -> String {
     let rate = (elapsed >= Duration::from_millis(500)).then(|| done as f64 / elapsed.as_secs_f64()).filter(|r| *r > 0.0);
     let stalled = (idle >= STALLED).then(|| format!("no data for {} s", idle.as_secs()));
     let dim = |t: &str| color::paint(colour, color::DIM, t);
+    // 說明最多這麼寬：留 `rest` 給後面的，但在放得下時至少 20 格。/ The label's most: leaves `rest` for what follows, but keeps 20 cells while they fit.
+    let cut_to = |rest: usize, least: usize| {
+        let room = cols.saturating_sub(4);
+        clip(label, room.saturating_sub(rest).max(20).min(room.saturating_sub(least)))
+    };
     let fit = |t: String| clip(&t, cols.saturating_sub(2));
     let Some(total) = total else {
         let mut parts = vec![size(done)];
         parts.extend(stalled.or_else(|| rate.map(|r| format!("{}/s", size(r as u64)))));
-        let plain = format!("{label}  {}", parts.join(" · "));
-        return if table::width(&plain).saturating_add(2) <= cols { format!("{label}  {}", dim(&parts.join(" · "))) } else { fit(plain) };
+        let tail = parts.join(" · ");
+        let label = cut_to(21, table::width(&tail));
+        let plain = format!("{label}  {tail}");
+        return if table::width(&plain).saturating_add(2) <= cols { format!("{label}  {}", dim(&tail)) } else { fit(plain) };
     };
     let pct = format!("{:>3}%", (done.min(total) as u128).saturating_mul(100).checked_div(total.max(1) as u128).unwrap_or(0));
     // 最長會有多長：已讀最長是「1023 KB」那種 7 格；速度最長「1023.9 MB/s」；剩餘時間最長「99 min 59 s left」。
     // The longest each part gets: bytes read up to 7 cells ("1023 KB"), the rate "1023.9 MB/s", time left "99 min 59 s left".
     let size_w = table::width(&size(total)).max(7).saturating_mul(2).saturating_add(3);
+    let label = &cut_to(size_w.saturating_add(pct.len()).saturating_add(16), pct.len());
     // (留給尾巴的寬度, 尾巴有什麼：3 = 大小 + 速度 + 剩餘時間、2 = 大小 + 速度、1 = 大小、0 = 沒有尾巴)
     // (room for the tail, what it holds: 3 = sizes + rate + time left, 2 = sizes + rate, 1 = sizes, 0 = no tail)
     let tiers = [(size_w.saturating_add(3).saturating_add(11).saturating_add(3).saturating_add(16), 3), (size_w.saturating_add(3).saturating_add(11), 2), (size_w, 1), (0, 0)];
@@ -1012,35 +1027,44 @@ pub fn abandon_progress() {
     }
 }
 
-/// 跑 `work`，給它一個回報 (已讀, 總共) 的函式；終端機上畫一行進度條（每 80 ms 重畫：轉圈在動、速度與剩餘時間跟著算，
+/// 已讀、總共（0 = 不知道）、第一次回報與最後一次有新資料的時間（從 `origin` 算的毫秒 + 1；0 = 還沒）。
+/// Read, total (0 = unknown), the first report and the last new data (ms since `origin` + 1; 0 = none yet).
+#[derive(Debug)]
+struct Reported {
+    origin: std::time::Instant,
+    done: AtomicU64,
+    total: AtomicU64,
+    first: AtomicU64,
+    fresh: AtomicU64,
+}
+
+/// 回報進度的把手；可以複製一份交給別的執行緒（上傳的內容是在那裡被讀走的）。/ The handle progress is reported through;
+/// a copy may go to another thread (that is where an upload's body is read).
+#[derive(Debug, Clone)]
+pub struct Progress(Arc<Reported>);
+
+impl Progress {
+    pub fn report(&self, done: u64, total: Option<u64>) {
+        let state = &self.0;
+        let now = (state.origin.elapsed().as_millis() as u64).saturating_add(1);
+        let _ = state.first.compare_exchange(0, now, Ordering::Relaxed, Ordering::Relaxed);
+        state.total.store(total.unwrap_or(0), Ordering::Relaxed);
+        if state.done.swap(done, Ordering::Relaxed) != done || state.fresh.load(Ordering::Relaxed) == 0 {
+            state.fresh.store(now, Ordering::Relaxed);
+        }
+    }
+}
+
+/// 跑 `work`，給它一個回報 (已讀, 總共) 的把手；終端機上畫一行進度條（每 80 ms 重畫：轉圈在動、速度與剩餘時間跟著算，
 /// 終端機變寬變窄也跟著排），做完擦掉。還沒回報前跟 [`wait`] 一樣只轉圈。回 (結果, 從第一次回報到做完的時間)。
-/// 不是終端機時什麼都不畫。/ Run `work` with a function that reports (read, total). On a terminal a progress line is
+/// 不是終端機時什麼都不畫。/ Run `work` with a handle that reports (read, total). On a terminal a progress line is
 /// redrawn every 80 ms (the spinner turns, rate and time left are worked out, a resized terminal is followed) and wiped
 /// at the end; before the first report it is a spinner as in [`wait`]. Returns (the result, the time from the first
 /// report to the end). Nothing is drawn when stderr is no terminal.
-pub fn with_progress<T>(label: &str, work: impl FnOnce(&dyn Fn(u64, Option<u64>)) -> T) -> (T, Duration) {
-    // 已讀、總共（0 = 不知道）、第一次回報與最後一次有新資料的時間（從 `origin` 算的毫秒 + 1；0 = 還沒）。
-    // Read, total (0 = unknown), the first report and the last new data (ms since `origin` + 1; 0 = none yet).
-    struct State {
-        done: AtomicU64,
-        total: AtomicU64,
-        first: AtomicU64,
-        fresh: AtomicU64,
-    }
+pub fn with_progress<T>(label: &str, work: impl FnOnce(&Progress) -> T) -> (T, Duration) {
     let origin = std::time::Instant::now();
-    let stamp = move || (origin.elapsed().as_millis() as u64).saturating_add(1);
-    let state = Arc::new(State { done: AtomicU64::new(0), total: AtomicU64::new(0), first: AtomicU64::new(0), fresh: AtomicU64::new(0) });
-    let report = {
-        let state = state.clone();
-        move |done: u64, total: Option<u64>| {
-            let now = stamp();
-            let _ = state.first.compare_exchange(0, now, Ordering::Relaxed, Ordering::Relaxed);
-            state.total.store(total.unwrap_or(0), Ordering::Relaxed);
-            if state.done.swap(done, Ordering::Relaxed) != done || state.fresh.load(Ordering::Relaxed) == 0 {
-                state.fresh.store(now, Ordering::Relaxed);
-            }
-        }
-    };
+    let state = Arc::new(Reported { origin, done: AtomicU64::new(0), total: AtomicU64::new(0), first: AtomicU64::new(0), fresh: AtomicU64::new(0) });
+    let report = Progress(state.clone());
     let since = move |at: u64| if at == 0 { Duration::ZERO } else { origin.elapsed().saturating_sub(Duration::from_millis(at.saturating_sub(1))) };
     if !can_spin() {
         let out = work(&report);
@@ -1146,6 +1170,13 @@ mod tests {
         assert!(tiers.windows(2).all(|w| order.iter().position(|o| *o == w[0].1) <= order.iter().position(|o| *o == w[1].1)), "{tiers:?}");
         for cols in 2..140 {
             assert!(2 + table::width(&at(cols)) <= cols.max(3), "{cols}: {:?}", at(cols));
+        }
+        // 很長的檔名先縮：百分比每一種寬度都在，放得下條時條也在。/ A long file name is cut first: the percent is there at every width, the bar wherever it fits.
+        for cols in 16..140 {
+            let line = progress_line(&format!("Downloading {}", "long-name-".repeat(9)), 3 * mb, Some(6 * mb), Duration::from_secs(2), zero, cols, false);
+            assert!(line.contains(" 50%") && (cols < 40 || line.contains('━')) && 2 + table::width(&line) <= cols, "{cols}: {line:?}");
+            let line = progress_line(&format!("Downloading {}", "long-name-".repeat(9)), 3 * mb, None, Duration::from_secs(3), zero, cols, false);
+            assert!((cols < 24 || line.contains("3.0 MB")) && 2 + table::width(&line) <= cols, "{cols}: {line:?}");
         }
         // 剛開始不猜速度；不知道總共多大時只有已讀與速度。/ No rate guessed at first; without a total, bytes and rate only.
         assert!(!progress_line("Downloading", 10, Some(100), Duration::from_millis(100), zero, 120, false).contains("/s"));

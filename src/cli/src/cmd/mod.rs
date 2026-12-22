@@ -95,6 +95,34 @@ pub(crate) fn print_json(v: &Value) -> Result<()> {
     Ok(())
 }
 
+/// 同時最多問伺服器幾件事：幾百條通道時不一次全開。/ How many requests go out at once, so hundreds of tunnels don't open hundreds of connections.
+const AT_ONCE: usize = 8;
+
+/// 對每一項做 `work`，同時最多 [`AT_ONCE`] 件；結果跟 `items` 一一對應（那一件沒做完就是 `None`，後面的不會往前擠）。
+/// `work` on every item, at most [`AT_ONCE`] at a time; one result per item, in their order (`None` when that one did not finish, so the rest never move up).
+pub(crate) fn each<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<Option<R>> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let one_after_another = || {
+        let mut mine = Vec::new();
+        loop {
+            let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(item) = items.get(at) else { break mine };
+            mine.push((at, work(item)));
+        }
+    };
+    let mut all: Vec<Option<R>> = items.iter().map(|_| None).collect();
+    let done: Vec<(usize, R)> = std::thread::scope(|scope| {
+        let hands: Vec<_> = (0..items.len().min(AT_ONCE)).map(|_| scope.spawn(one_after_another)).collect();
+        hands.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+    });
+    for (at, r) in done {
+        if let Some(slot) = all.get_mut(at) {
+            *slot = Some(r);
+        }
+    }
+    all
+}
+
 pub(crate) fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }

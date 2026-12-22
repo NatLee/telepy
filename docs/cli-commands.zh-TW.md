@@ -25,7 +25,7 @@ $ telepy ssh
   ↑↓ move    Enter connect    Esc cancel
 ```
 
-↑ ↓ 移動，打字會依名稱或標籤篩選，Enter 選定，Esc 或 Ctrl+C 取消（結束碼 130）。清單會像 `less` 那樣用整個視窗，選完原本的畫面就回來。通道有好幾個帳號又沒有預設時，接著再選帳號。選完會印出完整的指令（`→ telepy ssh natlee-rpi5@pi`），下次可以直接照打（`--` 後面的部分只寫成 `…`，免得裡面有密碼）。離線的裝置排在最後，只有 `status` 選得了。只有一條通道時，`status` 與 `vpn` 直接用它。
+↑ ↓ 移動，← → 翻頁，打字會依名稱或標籤篩選，Enter 選定，Esc 或 Ctrl+C 取消（結束碼 130）。打出名稱的開頭時，剩下的部分會用淡色接在後面，按 Tab 就補上（像 shell 一樣，先補到幾個名稱共同的地方）。清單會像 `less` 那樣用整個視窗，選完原本的畫面就回來。通道有好幾個帳號又沒有預設時，接著再選帳號。選完會印出完整的指令（`→ telepy ssh natlee-rpi5@pi`），下次可以直接照打（`--` 後面的部分只寫成 `…`，免得裡面有密碼）。離線的裝置排在最後，只有 `status` 選得了。只有一條通道時，`status` 與 `vpn` 直接用它。
 
 有人能回答時才會出現清單。接到管線、加了 `--plain` 或 `--json`、或設了 `CI` 時，沒填通道就照舊處理：`status` 與 `vpn` 只看得到一條時直接用它，其他情況都是錯誤。其他指令一律不問：手一快就在選錯的裝置上跑了 `exec`、`cp` 或 `rejoin`，那可不叫方便。
 
@@ -114,7 +114,7 @@ telepy keys check box@pi --yes             # ……並把你的金鑰放上 box 
 ```
 
 ```text
-✓ this computer    offers 1 key(s): ~/.ssh/id_ed25519
+✓ this computer    offers 1 key: ~/.ssh/id_ed25519
 ✓ Telepy           knows your key "laptop"
 ✓ box              online
 ✗ pi@box           your key isn't in authorized_keys
@@ -216,7 +216,7 @@ telepy exec box nas --json -- df -h /
 telepy exec box --wait-approval -- sudo reboot   # 指令規則把它攔下等核准時，繼續等下去
 ```
 
-`exec` 會透過 Telepy 替每條通道開一個短暫的連線、執行指令、再把它關掉（`POST /api/ai/sessions`，接著 `POST /api/ai/sessions/{id}/exec`）。這些連線和 MCP agent 的待遇一樣：同樣的清理機制、指令規則與稽核。沒有指定的話，逾時是 60 秒。每個人同時能開的這種連線有上限（網站設定的 **AI Sessions per User**，預設 3），所以目標比上限多時，多出來的會排隊等：指令還是每一台都會跑，只是一次幾台。你其他程式開著的連線（MCP agent、另一個 `exec`）也算在內；名額被它們佔滿時，這些目標會失敗，訊息裡會寫出上限。
+`exec` 會透過 Telepy 替每條通道開一個短暫的連線、執行指令、再把它關掉（`POST /api/ai/sessions`，接著 `POST /api/ai/sessions/{id}/exec`）。這些連線和 MCP agent 的待遇一樣：同樣的清理機制、指令規則與稽核。沒有指定的話，逾時是 60 秒。按 Ctrl+C 也會把這些連線關掉，以 130 結束；已經開始的指令可能還是會在裝置上跑完。每個人同時能開的這種連線有上限（網站設定的 **AI Sessions per User**，預設 3），所以目標比上限多時，多出來的會排隊等：指令還是每一台都會跑，只是一次幾台。你其他程式開著的連線（MCP agent、另一個 `exec`）也算在內；名額被它們佔滿時，這些目標會失敗，訊息裡會寫出上限。
 
 這些指令會出現在 **AI 活動**頁面，顯示的是 token 的名稱；如果是瀏覽器登入，則顯示 CLI 的 app 名稱。
 
@@ -232,7 +232,7 @@ telepy cp box/admin@nas:/srv/backup/db.tgz .   # 裝置後面的機器
 
 裝置那一邊寫的是資料夾，或是指向資料夾的連結（Mac 上的 `/tmp` 就是）時，檔案會用原本的檔名放進去。
 
-下載直接寫進磁碟（裝置上的資料夾會變成一個 zip）。上傳每 8 MiB 送一段，所以就算 Telepy 前面的代理限制了請求大小（Cloudflare 是 100 MB），大檔案也傳得過去，哪一段斷了就重送那一段。
+下載直接寫進磁碟（裝置上的資料夾會變成一個 zip），先寫進旁邊的暫存檔，全部到了才換成正式的檔名。網路斷了或你按了 Ctrl+C，原本的檔案都還在。（那個資料夾不讓你新增檔案，或檔案是別人的時，就直接寫進去。）上傳每 8 MiB 送一段，所以就算 Telepy 前面的代理限制了請求大小（Cloudflare 是 100 MB），大檔案也傳得過去，哪一段斷了就重送那一段。按 Ctrl+C 會把裝置上沒傳完的檔案刪掉。
 
 ### 連線、錄影與片段
 

@@ -62,6 +62,49 @@ pub fn split_lan(raw: &str) -> (String, Option<LanSide>) {
     (device.to_string(), Some(side))
 }
 
+/// 名稱列幾個就停：再多就請人看 `telepy ls`。/ How many names are listed before pointing at `telepy ls`.
+const LISTED: usize = 8;
+
+/// 跟打的字像的名稱，最像的在前，最多三個。/ The names like what was typed, the closest first, three at most.
+fn alike<'a>(typed: &str, names: &[&'a str]) -> Vec<&'a str> {
+    let wanted: Vec<String> = candidates(typed).into_iter().map(|c| c.tunnel.to_lowercase()).filter(|t| !t.is_empty()).collect();
+    let score = |name: &str| {
+        let name = name.to_lowercase();
+        let one = |t: &String| {
+            // 打了一部分（至少三個字）也算。/ A part of the name counts too (three letters at least).
+            let part = if t.chars().count() >= 3 && name.contains(t.as_str()) { 0.8 } else { 0.0 };
+            strsim::normalized_damerau_levenshtein(t, &name).max(part)
+        };
+        wanted.iter().map(one).fold(0.0, f64::max)
+    };
+    let mut scored: Vec<(f64, &str)> = names.iter().map(|n| (score(n), *n)).filter(|(s, _)| *s >= 0.6).collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    scored.into_iter().take(3).map(|(_, n)| n).collect()
+}
+
+/// 有哪些可以用：太多就只列前幾個。/ What there is to choose from; only the first few when there are many.
+pub fn listed(names: &[&str]) -> String {
+    let more = names.len().saturating_sub(LISTED);
+    let first = names.iter().take(LISTED).copied().collect::<Vec<_>>().join(", ");
+    match (names.is_empty(), more) {
+        (true, _) => "(none)".into(),
+        (_, 0) => first,
+        _ => format!("{first} and {more} more (telepy ls lists them)"),
+    }
+}
+
+/// 打錯通道名稱時的話：說像哪幾個，再列出有哪些。只是提示，從不自己改用。
+/// What is said of a tunnel name that isn't there: which ones it is like, then what there is. Only a hint; none is ever used instead.
+pub fn unknown(what: &str, typed: &str, names: &[&str]) -> String {
+    let near = alike(typed, names);
+    let have = format!("You can use: {}", listed(names));
+    match near.split_last() {
+        None => format!("{what}. {have}"),
+        Some((last, [])) => format!("{what}. Did you mean {last}?\n  {have}"),
+        Some((last, before)) => format!("{what}. Did you mean {} or {last}?\n  {have}", before.join(", ")),
+    }
+}
+
 /// `--label env=prod` 對隧道標籤：`k` 對 `k` 或 `k=任何值`，`k=v` 要完全一樣。/ Label filter matching.
 pub fn label_matches(labels: &[String], want: &str) -> bool {
     labels.iter().any(|l| l == want || (!want.contains('=') && l.split_once('=').is_some_and(|(k, _)| k == want)))
@@ -95,6 +138,27 @@ mod tests {
         assert_eq!(parse_remote("C:\\temp\\x"), None);
         assert_eq!(parse_remote("file.txt"), None);
         assert_eq!(parse_remote(":/tmp/x"), Some((String::new(), "/tmp/x".into())), "the only tunnel");
+    }
+
+    #[test]
+    fn a_name_that_is_not_there_gets_the_near_ones_and_a_short_list() {
+        let few = ["natlee-rpi5", "hd-dev", "機房-東京", "rpi-old"];
+        let many: Vec<String> = (0..150).map(|i| format!("node-{i:03}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        for (typed, names, want) in [
+            ("natle-rpi5", &few[..], "Did you mean natlee-rpi5?\n  You can use: natlee-rpi5, hd-dev, 機房-東京, rpi-old"),
+            ("NATLEE-RPI5@pi", &few, "Did you mean natlee-rpi5?"),
+            ("pi@hd-dv", &few, "Did you mean hd-dev?"),
+            ("rpi", &few, "Did you mean natlee-rpi5 or rpi-old?"),
+            ("東京", &few, "Nothing called it. You can use: natlee-rpi5"),
+            ("zzz", &few, "Nothing called it. You can use: natlee-rpi5"),
+            ("zzz", &[], "You can use: (none)"),
+            ("node-1000", &many, "or node-"),
+            ("zzz", &many, "node-006, node-007 and 142 more (telepy ls lists them)"),
+        ] {
+            let said = unknown("Nothing called it", typed, names);
+            assert!(said.contains(want), "{typed}: {said}");
+        }
     }
 
     #[test]

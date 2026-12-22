@@ -248,7 +248,7 @@ fn client(timeout: Duration) -> Result<reqwest::blocking::Client> {
 /// The latest release tag: `<releases>/latest` redirects to `…/tag/<tag>` (no GitHub API, so no rate limit).
 pub fn latest_tag(timeout: Duration) -> Result<String> {
     let url = format!("{}/latest", releases_url());
-    let res = client(timeout)?.get(&url).send().with_context(|| format!("cannot reach {url}"))?;
+    let res = client(timeout)?.get(&url).send().map_err(crate::unreached::unreached(&url))?;
     let location = res.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()).map(str::to_string);
     match location.as_deref().and_then(tag_from_location) {
         Some(tag) => Ok(tag),
@@ -266,7 +266,7 @@ fn download_with(url: &str, progress: &dyn Fn(u64, Option<u64>)) -> Result<Vec<u
     use std::io::Read;
     // 下載要跟著轉址（GitHub 的檔案在別的主機）。/ Downloads follow redirects (GitHub serves files from another host).
     let http = reqwest::blocking::Client::builder().user_agent(crate::api::user_agent()).timeout(Duration::from_secs(300)).build()?;
-    let mut res = http.get(url).send().with_context(|| format!("download {url}"))?;
+    let mut res = http.get(url).send().map_err(crate::unreached::unreached(url))?;
     if !res.status().is_success() {
         bail!("download {url}: HTTP {}", res.status().as_u16());
     }

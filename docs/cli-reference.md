@@ -19,8 +19,8 @@ Every command also takes `--server <url>` and `--token tpt_…` (or `TELEPY_URL`
 | `telepy password` | Change your Telepy password; every browser signed in to your account is signed out unless `--keep-sign-ins` | — |
 | `telepy mfa` | Two-step sign-in: what is set up (`--json`); `totp add` (`--no-qr`, `--save-codes`), `totp remove`, `recovery-codes` (`--save-codes`), `passkey add` (in your browser) | — |
 | `telepy admin users` | Administrators: the accounts (`--pending`: sign-ups waiting, `--json`); `create <name>` (`--email`, `--admin`, `--role`, `--group`, `--google`, `--temporary-password`, `--expires`), `reset-password <name>` (`--temporary`, `--keep-sign-ins`), `approve <name>`, `decline <name>` (`--reason`). `telepy login` only, a code for every change | — |
-| `telepy ls` | Tunnels with health, latency, accounts, labels and group; `--label`, `--group`, `--online`, `--json` | `tunnels:read` |
-| `telepy status [<tunnel>]` | One tunnel: health, public and LAN addresses, uptime, device facts and warnings | `tunnels:read` |
+| `telepy ls` | Tunnels with health, latency, accounts, labels and group (a `?` = it couldn't be read this time; `null` with `--json`); `--label`, `--group`, `--online`, `--json` | `tunnels:read` |
+| `telepy status [<tunnel>]` | One tunnel: health, public and LAN addresses, uptime, device facts and warnings; accounts that couldn't be read are `?` / `null` here too | `tunnels:read` |
 | `telepy ssh [<target>]` | SSH into the device; `-N`, `-L`, `-R`, `-D`, `-i`, `--ssh-opt`, `--via`, a command after `--` | `tunnels:read` + your SSH key |
 | `telepy scp [-r] <from>… <to>` | Copy with scp; the remote side is `<tunnel>[@account]:<path>` | `tunnels:read` + your SSH key |
 | `telepy sftp [<target>]` | Open sftp to the device | `tunnels:read` + your SSH key |
@@ -31,11 +31,11 @@ Every command also takes `--server <url>` and `--token tpt_…` (or `TELEPY_URL`
 | `telepy vpn [<target>] [<network>…]` | Reach whole networks behind the device until Ctrl+C (TCP and DNS, names under `--dns-domain`, optionally from `--dns-server`; ping and UDP through the device's carrier when it has one); with `--no-carrier` nothing runs on the device; reconnects by itself; needs admin rights, asked the way you chose | `tunnels:read` + your SSH key |
 | `telepy config install` | Put your devices into a file of their own in `~/.ssh/telepy.d/`, included at the top of `~/.ssh/config`; tunnels (`box@root` for one account) or `--all`, `--print`, `--file`, `--via ssh` or `--via web` to keep to one port, `--take-over` | `tunnels:read` |
 | `telepy config update` | Bring that file up to date with Telepy; `--check`, `--json`, `--take-over` | `tunnels:read` |
-| `telepy config remove` | Take tunnels out of that file; `--all` deletes it | — |
+| `telepy config remove` (or `rm`) | Take tunnels out of that file; `--all` deletes it | — |
 | `telepy config tidy` | Simplify an ssh config; `--check`, `--wildcards`, `--yes`, `--file`; no sign-in needed | — |
 | `telepy exec <targets> -- <command>` | Run a command on one or more devices; `--label`, `--group`, `-u`, `--timeout` (default 60, at most 600), `--wait-approval`, `--json` | `ssh:exec` |
 | `telepy cp <from> <to>` | Copy a file to or from a device (or a machine behind it: `<tunnel>/[login@]<host>:<path>`) over SFTP | `ssh:files` |
-| `telepy sessions` | Live sessions on your tunnels; for a laptop's ssh, `VIA` says which of Telepy's ports it came in on | `tunnels:read` |
+| `telepy sessions` (or `sessions ls`) | Live sessions on your tunnels; for a laptop's ssh, `VIA` says which of Telepy's ports it came in on | `tunnels:read` |
 | `telepy sessions end <id>` | End one live session | `tunnels:manage` |
 | `telepy recordings ls` | List recordings, newest first; `--tunnel` | `ssh:exec` |
 | `telepy recordings play <id>` | Play one in this terminal; `--speed` (default 1), `--idle-limit` (default 2 s) | `ssh:exec` |
@@ -52,7 +52,7 @@ Every command also takes `--server <url>` and `--token tpt_…` (or `TELEPY_URL`
 | `telepy lan wake <tunnel> <host>` | Send a Wake-on-LAN packet from the device (wakeonlan, etherwake or python3 on it); `--account` | `ssh:exec` |
 | `telepy lan os <tunnel> <host>` | Which OS one host runs, on request only: a ping from the device, its SSH greeting, its SMB's Windows build (no login), `nmap -O` when the device has nmap and root; prints the guess and every clue; `--smb-port`, `--account`, `--json` | `network:scan` |
 | `telepy lan edit <tunnel> <host>` | Change the name, login, SSH port, labels (`--labels a,b`) or note (`--note`); an empty value clears it | `tunnels:manage` |
-| `telepy lan rm <tunnel> <host>` | Remove a host by id, address or label | `tunnels:manage` |
+| `telepy lan rm <tunnel> <host>` (or `remove`) | Remove a host by id, address or label | `tunnels:manage` |
 | `telepy browse <target> [url]` | Open a scripted browser and print its id (same as `browse open`) | `browser:use` |
 | `telepy browse ls` / `go` / `text` / `shot` / `click` / `type` / `close` | List the browsers this sign-in has open, or act on one by its id | `browser:use` |
 | `telepy api tokens` | Your tokens with their call summary | — |
@@ -66,7 +66,7 @@ Every command also takes `--server <url>` and `--token tpt_…` (or `TELEPY_URL`
 | `telepy rejoin <tunnel> --here` | The same on this computer, which must be the tunnel's device; asks first (`--yes` skips it), refused over SSH | `tunnels:join` |
 | `telepy rejoin <tunnel> --now` | Telepy runs that rejoin on the device itself, through its tunnel (owner only; Linux, OpenWrt and Windows); never retried | `tunnels:join`, `ssh:exec` |
 | `telepy rejoin <tunnel> --print` | A command that sets that tunnel up again on its device with its own key (owner only); `--no-sudo`, `--docker`, `--compose`, `--windows` or `--openwrt`, `--wait`, `--json` | `tunnels:join` |
-| `telepy doctor` | Check the server, the sign-in, scopes, expiry, the local ssh tools and the version | — |
+| `telepy doctor` | Check the server, the sign-in, scopes, expiry, the local ssh tools and the version; `--json` | — |
 | `telepy update` | Update telepy; `--check`, `--to <version>` | — |
 | `telepy uninstall` | Remove telepy from this computer after listing everything it put here; `--dry-run`, `--yes`, `--purge` (ssh hosts too) | — |
 | `telepy completions [shell]` | Print the Tab completion script for bash, zsh, fish, powershell or elvish; without a shell, which line to add where | — |
@@ -82,6 +82,7 @@ Every command also takes `--server <url>` and `--token tpt_…` (or `TELEPY_URL`
 - Telepy refusing the sign-in (HTTP 401: the token expired, was revoked or is wrong) exits 3, so CI can tell "replace the token" apart.
 - Telepy accepting it but not allowing the request (HTTP 403: a scope, a feature or a permission is missing) exits 4.
 - `vpn` exits 0 after Ctrl+C, **5** when someone pressed End on the Live sessions page (you included), and 4 when the connection was closed because access was taken away or the feature turned off. 5 is used for nothing else, so whatever keeps a VPN running can tell "asked to stop" from a failure: a systemd unit with `Restart=on-failure` takes `RestartPreventExitStatus=4 5`, a shell loop stops on them. It only stops for an end that is its own: one that happened at the moment its connection dropped, of a session that lived exactly as long as that connection did. Anything else is a dropped network, and it reconnects.
+- Stopping `exec`, `run` or `cp` with Ctrl+C first closes what it had open on the server, then ends by that signal, which a shell shows as 130; pressing it again leaves at once. Under `nohup` they run on when the terminal closes.
 - Cancelling the list of devices or accounts (`ssh`, `sftp`, `status`, `vpn`) with Esc or Ctrl+C exits 130.
 - `join --wait` and `join wait` exit 0 once Telepy has logged in through the tunnel, and 1 when the join failed, expired or Telepy no longer knows the command; Ctrl+C exits 130 and leaves the command working. `join` without `--print`, and `rejoin` without `--print` or `--now`, exit 2. `rejoin --now` exits 0 once verified, and 1 when it failed, was refused (offline, platform, login rules) or its outcome can't be told.
 - Any other error from Telepy exits 1 and prints the server's message.
@@ -122,6 +123,9 @@ It checks the server, your sign-in, its scopes and expiry, the local `ssh` / `sc
 
 - **macOS won't open the binary.** That happens after a browser download. Run `xattr -d com.apple.quarantine telepy` once.
 - **`ssh`, `scp` or `sftp` can't start.** They need the system's OpenSSH client on your PATH.
+- **"cannot reach …".** The line says why: there is no such name, nothing is listening there, no answer in time, the certificate isn't trusted, or that port doesn't speak https. The line under it says what to check. `telepy doctor` gives the same reason for the server you signed in to.
+- **"something in front of Telepy answered with a web page".** The answer came from a proxy or another site, not from Telepy; its title is in brackets. With a 502, 503 or 504, Telepy is usually restarting: try again in a moment. If it stays, look at the proxy.
+- **401.** telepy says which sign-in was refused (the token from `TELEPY_TOKEN`, the stored token, your browser sign-in) and how to replace it.
 - **`Permission denied (publickey)`.** Run `telepy keys check <tunnel>[@account]`: it says which hop turns the key away (Telepy doesn't know it, it expired, it isn't on the device for that account, step-up…) and fixes what it can with `--yes`. `telepy ssh` runs the same check first. In the web, the tunnel's **SSH config** dialog shows the same thing ("Make sure your key gets you in").
 - **ssh warns "connection is not using a post-quantum key exchange algorithm".** OpenSSH 10.1 and newer print three lines like this when the SSH server they end up talking to has no post-quantum key exchange. With Telepy that server is the device's own, not Telepy: Telepy's SSH port has one, and the warning is about the last stretch, from your computer to the device's sshd. OpenSSH 9.0 or newer on the device ends it (also check that its `KexAlgorithms` doesn't leave those algorithms out). `telepy vpn` replaces the three lines with one that says so. It is a warning, not an error: the connection works and is encrypted as it always was.
 - **`telepy vpn` says "DNS server … can't be asked through the device".** A lookup your computer sent to that DNS server went into the VPN, and the device could not get an answer from it. The rest of the line says what happens next: the server stays on your own network (it was your own network's), the device looks names up itself, or nothing can be done and names asked of that server won't resolve. In the last case, set a DNS server the device can reach, or give the device Telepy's carrier (set its service up again the automatic way), which carries DNS as UDP from the device.

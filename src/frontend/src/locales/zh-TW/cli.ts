@@ -486,7 +486,7 @@ export const cli: Record<keyof typeof source, string> = {
     "cli.env.noColor": "不要顏色，Tapi 也是（指令上的 --color always / never 優先）。",
     "cli.env.clicolorForce": "輸出導到管線或檔案時也上色（同 --color always）。",
     "cli.env.forceHyperlink": "1 = telepy 不認得的終端機也把網址做成可以點的連結；0 = 一律不要（預設只在已知支援的終端機上）。",
-    "cli.complete.what": "Tab 補完：指令和選項之外，通道名稱、帳號（打 box@ 再按 Tab）、標籤、群組和片段也補得出來。",
+    "cli.complete.what": "Tab 補完：指令和選項之外，通道名稱、帳號（打 box@ 再按 Tab）、標籤、群組、片段和區網主機也補得出來。",
     "cli.complete.shell": "Shell",
     "cli.complete.addTo": "把這一行加進 {file}，再開一個新的終端機：",
     "cli.complete.old": "每按一次 Tab 都會問 telepy，名稱有小小的快取，所以伺服器連不上時 Tab 也不會卡住。純 sh、dash 和 BusyBox ash 沒有可程式化的補完。{cmd} 不給 shell 會印出你的 shell 該加的那一行。",

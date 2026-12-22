@@ -39,7 +39,7 @@ pub(crate) fn resolve(tunnels: &[Value], raw: &str) -> Result<(Value, Option<Str
         return match tunnels {
             [only] => Ok((only.clone(), account)),
             [] => bail!("There are no tunnels you can use."),
-            _ => bail!("Name a tunnel. You can use: {}", tunnels.iter().map(name_of).collect::<Vec<_>>().join(", ")),
+            _ => bail!("Name a tunnel. You can use: {}", target::listed(&tunnels.iter().map(name_of).collect::<Vec<_>>())),
         };
     }
     for c in target::candidates(raw) {
@@ -48,7 +48,7 @@ pub(crate) fn resolve(tunnels: &[Value], raw: &str) -> Result<(Value, Option<Str
         }
     }
     let names: Vec<&str> = tunnels.iter().map(name_of).collect();
-    bail!("No tunnel called '{raw}'. You can use: {}", if names.is_empty() { "(none)".to_string() } else { names.join(", ") })
+    bail!("{}", target::unknown(&format!("No tunnel called '{raw}'"), raw, &names))
 }
 
 /// 這條隧道上要用哪個帳號（給了就照給的、否則預設、否則唯一的那個）。/ Which device account to use.
@@ -88,14 +88,10 @@ fn group_ids(api: &Api, group: &str) -> Result<Option<i64>> {
     }
 }
 
-fn group_names(api: &Api) -> HashMap<i64, String> {
-    api.get("/api/reverse/tunnel-groups")
-        .ok()
-        .and_then(|v| v.at("groups").as_array().cloned())
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|g| Some((g["id"].as_i64()?, s(g, "name").to_string())))
-        .collect()
+/// 群組的名字；問不到 = `None`。/ The groups' names; `None` = could not be read.
+fn group_names(api: &Api) -> Option<HashMap<i64, String>> {
+    let v = api.get("/api/reverse/tunnel-groups").ok()?;
+    Some(v.at("groups").as_array()?.iter().filter_map(|g| Some((g["id"].as_i64()?, s(g, "name").to_string()))).collect())
 }
 
 pub(super) fn latency_of(d: &Dashboard, t: &Value) -> Option<f64> {
@@ -116,39 +112,42 @@ pub(super) fn filter_tunnels(api: &Api, d: &Dashboard, labels: &[String], group:
         .collect())
 }
 
-/// 每條隧道我能用的帳號（並行查；也記給 Tab 補完）。/ The accounts I may use on each tunnel, fetched in parallel (and noted for Tab completion).
-fn accounts_of(api: &Api, tunnels: &[Value]) -> Vec<Vec<String>> {
-    let found = accounts_fetch(api, tunnels);
+/// 每條隧道我能用的帳號（並行查；也記給 Tab 補完）；問不到的是 `None`，跟「一個都沒有」不同。
+/// The accounts I may use on each tunnel, fetched in parallel (and noted for Tab completion). `None` = could not be
+/// read, which is not "none".
+fn accounts_of(api: &Api, tunnels: &[Value]) -> Vec<Option<Vec<String>>> {
+    let asked = each(tunnels, |t| -> Option<Vec<String>> {
+        let v = api.get(&format!("/api/reverse/server/{}/usernames", t["id"].as_i64().unwrap_or_default())).ok()?;
+        Some(v.at("usernames").as_array()?.iter().map(|u| s(u, "username").to_string()).collect())
+    });
+    let found: Vec<_> = asked.into_iter().map(Option::flatten).collect();
     if api.is_stored() {
-        let ids = tunnels.iter().map(|t| t["id"].as_i64().unwrap_or_default());
-        complete::remember_accounts(&api.server, &ids.zip(found.iter().cloned()).collect::<Vec<_>>());
+        let known = tunnels.iter().zip(&found).filter_map(|(t, names)| Some((t["id"].as_i64()?, names.clone()?)));
+        complete::remember_accounts(&api.server, &known.collect::<Vec<_>>());
     }
     found
 }
 
-fn accounts_fetch(api: &Api, tunnels: &[Value]) -> Vec<Vec<String>> {
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = tunnels
-            .iter()
-            .map(|t| {
-                let id = t["id"].as_i64().unwrap_or_default();
-                scope.spawn(move || {
-                    api.get(&format!("/api/reverse/server/{id}/usernames"))
-                        .ok()
-                        .and_then(|v| v.at("usernames").as_array().map(|a| a.iter().map(|u| s(u, "username").to_string()).collect()))
-                        .unwrap_or_default()
-                })
-            })
-            .collect();
-        handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
-    })
+/// 帳號那一格：`?` = 問不到，`-` = 一個都沒有。/ The accounts cell: `?` = could not be read, `-` = none.
+fn accounts_cell(names: Option<&[String]>, between: &str) -> String {
+    match names {
+        None => "?".into(),
+        Some([]) => "-".into(),
+        Some(names) => names.join(between),
+    }
 }
 
 pub(crate) fn ls(api: &Api, a: &LsArgs) -> Result<()> {
     let d = dashboard(api)?;
     let list = filter_tunnels(api, &d, &a.label, a.group.as_deref(), a.online)?;
-    let accounts = accounts_of(api, &list);
-    let groups = group_names(api);
+    let grouped = list.iter().any(|t| t["group_id"].is_i64());
+    let (accounts, groups) = ui::wait("Reading their accounts", || {
+        std::thread::scope(|scope| {
+            let groups = scope.spawn(|| if grouped { group_names(api) } else { Some(HashMap::new()) });
+            (accounts_of(api, &list), groups.join().ok().flatten())
+        })
+    });
+    let group_of = |t: &Value| t["group_id"].as_i64().map(|g| groups.as_ref().map_or(Some("?".to_string()), |names| names.get(&g).cloned()));
     if a.json {
         let out: Vec<Value> = list
             .iter()
@@ -156,12 +155,14 @@ pub(crate) fn ls(api: &Api, a: &LsArgs) -> Result<()> {
             .map(|(t, acc)| {
                 json!({
                     "id": t["id"], "name": name_of(t), "health": t["health"], "latency_ms": latency_of(&d, t),
-                    "accounts": acc, "labels": t["labels"], "group": t["group_id"].as_i64().and_then(|g| groups.get(&g)),
+                    "accounts": acc, "labels": t["labels"], "group": t["group_id"].as_i64().and_then(|g| groups.as_ref()?.get(&g)),
                     "last_seen_at": t["last_seen_at"], "permission": t["user_permission"], "pinned": t["pinned"],
                 })
             })
             .collect();
-        return print_json(&Value::Array(out));
+        print_json(&Value::Array(out))?;
+        say_unread(&accounts, groups.is_none());
+        return Ok(());
     }
     if list.is_empty() {
         ui::say(ui::Mark::Off, &format!("No tunnels{}.", if a.label.is_empty() && a.group.is_none() && !a.online { "" } else { " match" }));
@@ -176,21 +177,35 @@ pub(crate) fn ls(api: &Api, a: &LsArgs) -> Result<()> {
                 name_of(t).to_string(),
                 s(t, "health").to_string(),
                 table::ms(latency_of(&d, t)),
-                if acc.is_empty() { "-".into() } else { acc.join(",") },
+                accounts_cell(acc.as_deref(), ","),
                 label_list(t).join(" "),
-                t["group_id"].as_i64().and_then(|g| groups.get(&g).cloned()).unwrap_or_default(),
+                group_of(t).flatten().unwrap_or_default(),
                 if s(t, "health") == "online" || s(t, "health") == "degraded" { "now".into() } else { table::ago(t["last_seen_at"].as_str(), n) },
             ]
         })
         .collect();
-    print_table_sparing(&["NAME", "HEALTH", "LATENCY", "ACCOUNTS", "LABELS", "GROUP", "SEEN"], &rows, &["GROUP"], |col, text| match col {
+    print_table_sparing(&["NAME", "HEALTH", "LATENCY", "ACCOUNTS", "LABELS", "GROUP", "SEEN"], &rows, &["GROUP", "LABELS", "LATENCY"], |col, text| match col {
         1 => color::health(text),
+        3 if text == "?" => color::WARN,
         _ if text == "-" => color::DIM,
         _ => color::PLAIN,
     });
     let online = list.iter().filter(|t| s(t, "health") == "online").count();
-    ui::footer(&format!("{} tunnel{}, {online} online", list.len(), if list.len() == 1 { "" } else { "s" }));
+    ui::footer(&format!("{}, {online} online", ui::count(list.len(), "tunnel")));
+    say_unread(&accounts, groups.is_none());
     Ok(())
+}
+
+/// 清單裡有 `?` 時說一次是什麼意思。/ Says once what the `?`s in the list are.
+fn say_unread(accounts: &[Option<Vec<String>>], groups_too: bool) {
+    let unread = accounts.iter().filter(|a| a.is_none()).count();
+    let what = match (unread, groups_too) {
+        (0, false) => return,
+        (0, true) => "the groups".to_string(),
+        (n, false) => format!("the accounts of {}", ui::count(n, "tunnel")),
+        (n, true) => format!("the accounts of {} and the groups", ui::count(n, "tunnel")),
+    };
+    ui::say(ui::Mark::Warn, &format!("Couldn't read {what} (?); try again in a moment."));
 }
 
 /// 裝置的位址與連線（`status` 印的那幾行）：對外 IP（附國家 / 網路業者）、Telepy 看到的來源（跟對外 IP 不同時：
@@ -231,12 +246,12 @@ pub(crate) fn address_lines(e: &Value) -> Vec<(&'static str, String)> {
 
 /// `status` 給人看的樣子：同樣的資訊分成四組（通道、位址、裝置、上線率）。
 /// `status` for people: the same facts in four groups (the tunnel, its addresses, the device, uptime).
-fn status_groups(t: &Value, latency: Option<f64>, acc: &[String], conn: &Value, facts: &Value) -> Vec<ui::Group> {
+fn status_groups(t: &Value, latency: Option<f64>, acc: Option<&[String]>, conn: &Value, facts: &Value) -> Vec<ui::Group> {
     let mut tunnel = ui::Group::new("Tunnel");
     tunnel.row("name", name_of(t)).styled(color::BOLD);
     tunnel.row("health", s(t, "health")).styled(color::health(s(t, "health")));
     tunnel.row("latency", table::ms(latency));
-    tunnel.row("accounts", if acc.is_empty() { "-".to_string() } else { acc.join(", ") });
+    tunnel.row("accounts", accounts_cell(acc, ", "));
     if !label_list(t).is_empty() {
         tunnel.row("labels", label_list(t).join("  "));
     }
@@ -288,20 +303,20 @@ pub(crate) fn status(api: &Api, a: &StatusArgs) -> Result<()> {
     let (t, _) = resolve(&d.tunnels, &target)?;
     let id = t.at("id").as_i64().unwrap_or_default();
     let conn = ui::wait("Reading its connections", || api.get(&format!("/api/reverse/server/{id}/connections"))).unwrap_or(Value::Null);
-    let acc = accounts_of(api, std::slice::from_ref(&t)).pop().unwrap_or_default();
+    let acc = ui::wait("Reading its accounts", || accounts_of(api, std::slice::from_ref(&t))).pop().flatten();
     let facts = t.at("endpoint").at("facts").clone();
     if a.json {
         return print_json(&json!({ "tunnel": t, "latency_ms": latency_of(&d, &t), "accounts": acc, "connections": conn, "facts": facts }));
     }
     if ui::human() {
-        ui::print(&status_groups(&t, latency_of(&d, &t), &acc, &conn, &facts));
+        ui::print(&status_groups(&t, latency_of(&d, &t), acc.as_deref(), &conn, &facts));
         return Ok(());
     }
     let line = |k: &str, v: String| outln!("{k:<12} {v}");
     line("name", color::out(color::BOLD, name_of(&t)));
     line("health", color::out(color::health(s(&t, "health")), s(&t, "health")));
     line("latency", table::ms(latency_of(&d, &t)));
-    line("accounts", if acc.is_empty() { "-".into() } else { acc.join(", ") });
+    line("accounts", accounts_cell(acc.as_deref(), ", "));
     line("labels", label_list(&t).join(" "));
     line("permission", s(&t, "user_permission").into());
     for (k, v) in address_lines(t.at("endpoint")) {

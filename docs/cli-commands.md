@@ -25,7 +25,7 @@ $ telepy ssh
   ↑↓ move    Enter connect    Esc cancel
 ```
 
-↑ ↓ move, typing filters by name or label, Enter picks, and Esc or Ctrl+C cancels (exit code 130). The list has the whole window to itself, the way `less` does, and what was there comes back when you are done. A tunnel with several accounts and no default asks for the account next. Afterwards the full command is printed (`→ telepy ssh natlee-rpi5@pi`), ready to be typed again (what follows `--` is shown as `…`, in case there is a password in it). Offline devices are listed last; only `status` can pick them. With only one tunnel, `status` and `vpn` just use it.
+↑ ↓ move, ← → turn a page, typing filters by name or label, Enter picks, and Esc or Ctrl+C cancels (exit code 130). While you type the beginning of a name, what's left of it is shown dimmed, and Tab fills it in (what the names have in common first, like a shell does). The list has the whole window to itself, the way `less` does, and what was there comes back when you are done. A tunnel with several accounts and no default asks for the account next. Afterwards the full command is printed (`→ telepy ssh natlee-rpi5@pi`), ready to be typed again (what follows `--` is shown as `…`, in case there is a password in it). Offline devices are listed last; only `status` can pick them. With only one tunnel, `status` and `vpn` just use it.
 
 The list appears only when somebody is there to answer. In a pipe, with `--plain` or `--json`, or when `CI` is set, a missing tunnel is handled as it always was: `status` and `vpn` use the only one there is, and anything else is an error. The other commands never ask: `exec`, `cp` or `rejoin` on a device picked in a hurry is not a convenience.
 
@@ -114,7 +114,7 @@ telepy keys check box@pi --yes             # …and put your key on box's list f
 ```
 
 ```text
-✓ this computer    offers 1 key(s): ~/.ssh/id_ed25519
+✓ this computer    offers 1 key: ~/.ssh/id_ed25519
 ✓ Telepy           knows your key "laptop"
 ✓ box              online
 ✗ pi@box           your key isn't in authorized_keys
@@ -216,7 +216,7 @@ telepy exec box nas --json -- df -h /
 telepy exec box --wait-approval -- sudo reboot   # keep waiting while a command rule holds it for approval
 ```
 
-`exec` opens a short-lived session per tunnel through Telepy, runs the command and closes the session (`POST /api/ai/sessions`, then `POST /api/ai/sessions/{id}/exec`). These sessions are treated like an MCP agent's: the same cleanup, command rules and audit. The timeout is 60 s unless you say otherwise. A person may hold only so many of these sessions at once (the site setting **AI Sessions per User**, 3 by default), so with more targets than that the rest wait their turn: the command still runs everywhere, a few devices at a time. Sessions that something else of yours holds (an MCP agent, another `exec`) count too; when they fill every slot, the targets fail with the limit in the message.
+`exec` opens a short-lived session per tunnel through Telepy, runs the command and closes the session (`POST /api/ai/sessions`, then `POST /api/ai/sessions/{id}/exec`). These sessions are treated like an MCP agent's: the same cleanup, command rules and audit. The timeout is 60 s unless you say otherwise. Ctrl+C closes the sessions too and exits 130; a command that had already started may still finish on its device. A person may hold only so many of these sessions at once (the site setting **AI Sessions per User**, 3 by default), so with more targets than that the rest wait their turn: the command still runs everywhere, a few devices at a time. Sessions that something else of yours holds (an MCP agent, another `exec`) count too; when they fill every slot, the targets fail with the limit in the message.
 
 The commands show up on the **AI activity** page under the token's name, or under the CLI's app name after a browser sign-in.
 
@@ -232,7 +232,7 @@ telepy cp box/admin@nas:/srv/backup/db.tgz .   # a machine behind the device
 
 When the device side is a folder, or a link to one (`/tmp` on a Mac), the file goes into it under its own name.
 
-A download is written straight to disk (a device folder arrives as one zip). An upload goes in 8 MiB parts, so a proxy in front of Telepy with a request size limit (Cloudflare allows 100 MB) doesn't stop a big file, and a part that drops is sent again.
+A download is written straight to disk (a device folder arrives as one zip), into a temporary file next to the target that takes its name once everything has arrived. If the network drops or you press Ctrl+C, the file you already had is still there. (If that folder doesn't let you add files, or the file belongs to someone else, it is written into directly.) An upload goes in 8 MiB parts, so a proxy in front of Telepy with a request size limit (Cloudflare allows 100 MB) doesn't stop a big file, and a part that drops is sent again. Ctrl+C removes the unfinished upload from the device.
 
 ### Sessions, recordings and snippets
 

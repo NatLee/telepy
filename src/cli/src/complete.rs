@@ -90,7 +90,7 @@ pub fn detect_shell(windows: bool, env: impl Fn(&str) -> Option<String>) -> Opti
 }
 
 /// 說明結尾的兩句（兩種排版共用）。/ The two closing sentences (shared by both layouts).
-const THEN_TAB: &str = "Tab then completes commands and flags, and also your tunnel names, accounts (box@<Tab>), labels, groups and snippets.";
+const THEN_TAB: &str = "Tab then completes commands and flags, and also your tunnel names, accounts (box@<Tab>), labels, groups, snippets and LAN hosts.";
 const NO_SH: &str = "Plain sh, dash and BusyBox ash have no programmable completion, so there is nothing to add there.";
 
 /// `telepy completions`（沒給 shell）印的說明：給腳本、管線的格式（穩定，一字不改）。
@@ -203,6 +203,23 @@ pub struct Tunnel {
     pub labels: Vec<String>,
 }
 
+/// 裝置後面的一台主機。/ A host behind a device.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Host {
+    pub address: String,
+    /// 取的名字；沒有就是空的。/ Its label; "" = none.
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub what: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Hosts {
+    at: i64,
+    hosts: Vec<Host>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Stamped {
     at: i64,
@@ -212,12 +229,17 @@ struct Stamped {
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Cache {
     server: String,
+    /// 誰的名字：`telepy login` 的是空的，環境變數 token 的是它的雜湊（見 [`who`]）。/ Whose names: "" for `telepy login`'s, a digest for a token from the environment (see [`who`]).
+    #[serde(default)]
+    who: String,
     #[serde(default)]
     tunnels_at: i64,
     #[serde(default)]
     tunnels: Vec<Tunnel>,
     #[serde(default)]
     accounts: BTreeMap<i64, Stamped>,
+    #[serde(default)]
+    hosts: BTreeMap<i64, Hosts>,
     #[serde(default)]
     groups: Option<Stamped>,
     #[serde(default)]
@@ -232,13 +254,22 @@ fn now() -> i64 {
     crate::now()
 }
 
-/// 這台伺服器的快取（換了伺服器就從空的開始）。/ This server's cache (another server starts empty).
+/// 補完現在用誰的身分問：`TELEPY_TOKEN` 的名字不能混進存著的登入（反過來也是），所以快取記著是誰的；token 本身不留。
+/// Whose access completion asks with: names seen through `TELEPY_TOKEN` must not mix with the stored sign-in's (or the
+/// other way round), so the cache says whose they are. The token itself is not kept.
+fn who() -> String {
+    use sha2::{Digest, Sha256};
+    std::env::var("TELEPY_TOKEN").ok().filter(|t| !t.is_empty()).map(|t| format!("{:x}", Sha256::digest(t))).unwrap_or_default()
+}
+
+/// 這台伺服器、這個身分的快取（換了就從空的開始）。/ This server's cache for whoever is asking (another server or person starts empty).
 fn load(server: &str) -> Cache {
+    let who = who();
     let cache: Cache = std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    if cache.server == server {
+    if cache.server == server && cache.who == who {
         cache
     } else {
-        Cache { server: server.to_string(), ..Default::default() }
+        Cache { server: server.to_string(), who, ..Default::default() }
     }
 }
 
@@ -274,6 +305,7 @@ pub fn remember_tunnels(server: &str, list: &[Value]) {
     c.tunnels_at = now();
     let ids: Vec<i64> = c.tunnels.iter().map(|t| t.id).collect();
     c.accounts.retain(|id, _| ids.contains(id));
+    c.hosts.retain(|id, _| ids.contains(id));
     save(&c);
 }
 
@@ -283,6 +315,20 @@ pub fn remember_accounts(server: &str, found: &[(i64, Vec<String>)]) {
     for (id, names) in found {
         c.accounts.insert(*id, Stamped { at: now(), names: names.clone() });
     }
+    save(&c);
+}
+
+/// 後端的區網主機 JSON → 快取裡的樣子。/ The backend's LAN hosts → the cached shape.
+fn hosts_from(v: &Value) -> Vec<Host> {
+    let text = |h: &Value, k: &str| h[k].as_str().unwrap_or("").to_string();
+    let hosts = v["hosts"].as_array().map(Vec::as_slice).unwrap_or_default();
+    hosts.iter().map(|h| Host { address: text(h, "address"), label: text(h, "label"), what: text(h, "hostname") }).filter(|h| !h.address.is_empty()).collect()
+}
+
+/// `lan …` 查到的主機也記下。/ The hosts `lan …` looked up, noted too.
+pub fn remember_hosts(server: &str, tunnel: i64, answer: &Value) {
+    let mut c = load(server);
+    c.hosts.insert(tunnel, Hosts { at: now(), hosts: hosts_from(answer) });
     save(&c);
 }
 
@@ -332,6 +378,21 @@ fn accounts(server: &str, id: i64) -> Vec<String> {
     c.accounts.insert(id, names.clone());
     save(&c);
     names.names
+}
+
+/// 一條通道後面的主機（快取 5 分鐘）。/ The hosts behind a tunnel, cached for 5 minutes.
+fn hosts(server: &str, id: i64) -> Vec<Host> {
+    let mut c = load(server);
+    if let Some(s) = c.hosts.get(&id).filter(|s| fresh(s.at, OTHERS_FRESH)) {
+        return s.hosts.clone();
+    }
+    let found = match api().and_then(|a| a.get_quick(&format!("/api/reverse/server/{id}/lan/hosts"), ASK_FOR).ok()) {
+        Some(v) => Hosts { at: now(), hosts: hosts_from(&v) },
+        None => Hosts { at: failed_at(OTHERS_FRESH), hosts: c.hosts.get(&id).map(|s| s.hosts.clone()).unwrap_or_default() },
+    };
+    c.hosts.insert(id, found.clone());
+    save(&c);
+    found.hosts
 }
 
 /// 群組或片段的名字（快取 5 分鐘）。/ Group or snippet names, cached for 5 minutes.
@@ -395,11 +456,66 @@ pub fn targets(word: &str, tunnels: &[Tunnel], with_account: bool, accounts_of: 
     tunnel_cands(tunnels, word, "")
 }
 
+/// 區網主機：有名字的補名字（說明是位址），沒有的補位址；開始打數字就全部補位址。
+/// LAN hosts: by label (the address is the help), or by address when there is none; once digits are typed, by address.
+pub fn lan_hosts(word: &str, hosts: &[Host]) -> Vec<Cand> {
+    let by_address = word.starts_with(|c: char| c.is_ascii_digit());
+    let named = |h: &Host| !by_address && !h.label.is_empty();
+    let values: Vec<String> = hosts.iter().map(|h| if named(h) { h.label.clone() } else { h.address.clone() }).collect();
+    let help = |value: &str| {
+        let h = hosts.iter().find(|h| if named(h) { h.label == value } else { h.address == value })?;
+        let other = if named(h) { &h.address } else if h.label.is_empty() { &h.what } else { &h.label };
+        Some(other.clone()).filter(|o| !o.is_empty())
+    };
+    starting_with(&values, word).into_iter().map(|v| Cand { value: v.to_string(), help: help(v) }).collect()
+}
+
+/// 這個字指的通道，跟指令認的一樣（`cmd::tunnels::resolve`）：沒寫名字（空的、`@帳號`）是唯一的那條；先看名稱，都不是才看代號。
+/// The tunnel a word names, the way the commands read it (`cmd::tunnels::resolve`): without a name (empty, `@account`) the
+/// only one there is; by name first, by id only when no name fits.
+fn tunnel_of<'a>(word: &str, tunnels: &'a [Tunnel]) -> Option<&'a Tunnel> {
+    if word.trim().is_empty() || word.trim().starts_with('@') {
+        return tunnels.first().filter(|_| tunnels.len() == 1);
+    }
+    let by_id = |name: &str| name.parse::<i64>().ok().and_then(|id| tunnels.iter().find(|t| t.id == id));
+    target::candidates(word).into_iter().find_map(|c| tunnels.iter().find(|t| t.name == c.tunnel).or_else(|| by_id(&c.tunnel)))
+}
+
+/// 子指令之後第一個不是選項（也不是選項的值）的字：`forward --local 7 box …`、`lan show box …` 的 `box`。
+/// The first word after the subcommands that is neither a flag nor a flag's value: `box` in `forward --local 7 box …` and `lan show box …`.
+fn first_word(words: &[String], root: &clap::Command) -> Option<String> {
+    let mut cur = root;
+    let mut words = words.iter();
+    while let Some(w) = words.next() {
+        if w.starts_with('-') && w.len() > 1 {
+            let name = w.trim_start_matches('-');
+            let known = root.get_arguments().chain(cur.get_arguments());
+            let arg = known.into_iter().find(|a| if w.starts_with("--") { a.get_long_and_visible_aliases().is_some_and(|l| l.contains(&name)) } else { a.get_short().is_some_and(|c| name.chars().eq([c])) });
+            if arg.is_some_and(|a| a.get_action().takes_values()) {
+                words.next();
+            }
+        } else if let Some(sub) = cur.find_subcommand(w) {
+            cur = sub;
+        } else {
+            return Some(w.clone());
+        }
+    }
+    None
+}
+
 /// cp / scp 的一邊：本機路徑或 `<tunnel>[@account]:`（裝置上的路徑不補，那要連過去才知道）。
 /// One side of cp / scp: a local path or `<tunnel>[@account]:` (paths on the device aren't completed; that needs a connection).
-pub fn remotes(word: &str, tunnels: &[Tunnel], accounts_of: impl Fn(i64) -> Vec<String>) -> Vec<Cand> {
+pub fn remotes(word: &str, tunnels: &[Tunnel], accounts_of: impl Fn(i64) -> Vec<String>, hosts_of: Option<&dyn Fn(i64) -> Vec<Host>>) -> Vec<Cand> {
     if target::parse_remote(word).is_some() || word.starts_with(['.', '/', '~']) {
         return Vec::new();
+    }
+    // `box/`、`box/admin@`：裝置後面的主機。前面那段不是通道就是本機的資料夾。
+    // `box/`, `box/admin@`: the hosts behind the device (only `cp` reaches them: `hosts_of`). When the part before isn't a tunnel, it is a local folder.
+    if let Some((device, rest)) = word.split_once('/') {
+        let Some((t, hosts_of)) = tunnel_of(device, tunnels).zip(hosts_of) else { return Vec::new() };
+        let (login, host) = rest.rsplit_once('@').map_or(("", rest), |(l, h)| (l, h));
+        let before = if login.is_empty() { format!("{device}/") } else { format!("{device}/{login}@") };
+        return lan_hosts(host, &hosts_of(t.id)).into_iter().map(|c| Cand { value: format!("{before}{}:", c.value), help: c.help.or(Some("LAN host".into())) }).collect();
     }
     targets(word, tunnels, true, accounts_of).into_iter().map(|c| Cand { value: format!("{}:", c.value), help: c.help.or(Some("device".into())) }).collect()
 }
@@ -460,14 +576,40 @@ pub fn target(current: &OsStr) -> Vec<CompletionCandidate> {
     with_accounts(current, true)
 }
 
-/// cp / scp：本機路徑加上 `<tunnel>:`。/ cp / scp: local paths plus `<tunnel>:`.
+/// scp / rsync：本機路徑加上 `<tunnel>:`。/ scp / rsync: local paths plus `<tunnel>:`.
 pub fn remote_or_path(current: &OsStr) -> Vec<CompletionCandidate> {
+    path_or_remote(current, false)
+}
+
+/// cp：另外還有裝置後面的主機 `<tunnel>/<host>:`。/ cp: also the hosts behind a device, `<tunnel>/<host>:`.
+pub fn cp_side(current: &OsStr) -> Vec<CompletionCandidate> {
+    path_or_remote(current, true)
+}
+
+fn path_or_remote(current: &OsStr, lan: bool) -> Vec<CompletionCandidate> {
     let mut found = PathCompleter::any().complete(current);
     let (server, list) = tunnels();
     if let Some(server) = server {
-        found.extend(out(remotes(&word(current), &list, |id| accounts(&server, id))));
+        let behind = |id| hosts(&server, id);
+        found.extend(out(remotes(&word(current), &list, |id| accounts(&server, id), lan.then_some(&behind))));
     }
     found
+}
+
+/// 前面已經打好的字（shell 把整行給我們：`telepy -- telepy forward box …`；bash 與 elvish 另外說游標在第幾個，其他的在最後）。
+/// The words typed before this one (the shell passes the whole line: `telepy -- telepy forward box …`; bash and elvish
+/// also say which word the cursor is on, for the others it is the last).
+fn words_before() -> Vec<String> {
+    let words: Vec<String> = std::env::args_os().map(|a| a.to_string_lossy().into_owned()).skip_while(|a| a != "--").skip(1).collect();
+    let at = std::env::var("_CLAP_COMPLETE_INDEX").ok().and_then(|i| i.parse().ok()).unwrap_or(words.len().saturating_sub(1));
+    words.into_iter().take(at).skip(1).collect()
+}
+
+/// `forward <tunnel> <主機>`、`lan show <tunnel> <主機>`……/ The host after a tunnel: `forward <tunnel> <host>`, `lan show <tunnel> <host>`…
+pub fn lan_host(current: &OsStr) -> Vec<CompletionCandidate> {
+    let (server, list) = tunnels();
+    let Some((server, tunnel)) = server.zip(first_word(&words_before(), &crate::command()).and_then(|w| tunnel_of(&w, &list))) else { return Vec::new() };
+    out(lan_hosts(&word(current), &hosts(&server, tunnel.id)))
 }
 
 /// `--label`。
@@ -511,6 +653,11 @@ mod tests {
         }
     }
 
+    fn hosts(id: i64) -> Vec<Host> {
+        let host = |address: &str, label: &str, what: &str| Host { address: address.into(), label: label.into(), what: what.into() };
+        if id == 1 { vec![host("10.0.0.5", "nas", ""), host("10.0.0.7", "", "printer.lan")] } else { vec![] }
+    }
+
     #[test]
     fn tunnel_names_with_their_health() {
         let l = list();
@@ -535,11 +682,43 @@ mod tests {
     #[test]
     fn copy_sides_end_with_a_colon() {
         let l = list();
-        assert_eq!(values(remotes("p", &l, accounts)), ["pi:"]);
-        assert_eq!(values(remotes("box@r", &l, accounts)), ["box@root:"]);
-        assert!(remotes("box:/etc", &l, accounts).is_empty(), "no paths on the device");
-        assert!(remotes("./b", &l, accounts).is_empty());
-        assert!(remotes("~/b", &l, accounts).is_empty());
+        for (typed, want) in [
+            ("p", &["pi:"][..]),
+            ("box@r", &["box@root:"]),
+            // 裝置後面的主機：名字優先，打數字就是位址；登入帳號與裝置的帳號都留著。
+            // Hosts behind the device: by label, by address once digits are typed; the login and the device's account stay.
+            ("box/", &["box/nas:", "box/10.0.0.7:"]),
+            ("box/10", &["box/10.0.0.5:", "box/10.0.0.7:"]),
+            ("box@pi/admin@n", &["box@pi/admin@nas:"]),
+            // 裝置上的路徑不補；不是通道的那段是本機資料夾。/ No paths on the device; a first part that is no tunnel is a local folder.
+            ("box:/etc", &[]),
+            ("box/nas:/etc", &[]),
+            ("src/", &[]),
+            ("./b", &[]),
+            ("~/b", &[]),
+        ] {
+            assert_eq!(values(remotes(typed, &l, accounts, Some(&hosts))), want, "{typed}");
+        }
+        assert!(remotes("box/", &l, accounts, None).is_empty(), "scp and rsync don't reach them");
+    }
+
+    #[test]
+    fn hosts_after_a_tunnel() {
+        let l = list();
+        let root = crate::command();
+        let words = |w: &str| w.split(' ').map(String::from).collect::<Vec<_>>();
+        for (before, want) in [("forward box", Some(1)), ("forward --open root@box", Some(1)), ("forward --local 3 box", Some(1)), ("--server https://x lan show 3", Some(3)), ("lan show", None), ("lan show nope box", None)] {
+            assert_eq!(first_word(&words(before), &root).and_then(|w| tunnel_of(&w, &l)).map(|t| t.id), want, "{before:?}");
+        }
+        // 名字先、代號後，跟指令一樣；名字剛好是子指令也不會認錯。/ Names before ids, like the commands; a tunnel named like a subcommand misleads nobody.
+        let odd = [t(2, "edge", "online", &[]), t(9, "2", "online", &[]), t(4, "lan", "online", &[])];
+        for (word, all, want) in [("2", &odd[..], Some(9)), ("04", &odd, Some(4)), ("@pi", &odd, None), ("@pi", &odd[..1], Some(2)), ("", &odd[..1], Some(2))] {
+            assert_eq!(tunnel_of(word, all).map(|t| t.id), want, "{word:?}");
+        }
+        assert_eq!(first_word(&words("lan show edge"), &root).as_deref(), Some("edge"));
+        let cand = |v: &str, h: &str| Cand { value: v.into(), help: (!h.is_empty()).then(|| h.into()) };
+        assert_eq!(lan_hosts("", &hosts(1)), [cand("nas", "10.0.0.5"), cand("10.0.0.7", "printer.lan")]);
+        assert_eq!(lan_hosts("1", &hosts(1)), [cand("10.0.0.5", "nas"), cand("10.0.0.7", "printer.lan")]);
     }
 
     #[test]

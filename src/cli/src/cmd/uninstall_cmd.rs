@@ -273,7 +273,7 @@ pub(crate) fn uninstall_cmd(a: UninstallArgs) -> Result<i32> {
                         write_owner_only(path, &if *intact { managed::reseal(&kept) } else { kept })?;
                     }
                 }
-                ui::say(ui::Mark::Ok, &format!("Your ssh config keeps {} host(s); they reach Telepy on its SSH port now.", f.devices.len()));
+                ui::say(ui::Mark::Ok, &format!("Your ssh config keeps {}, reaching Telepy on its SSH port now.", ui::count(f.devices.len(), "host")));
             }
             SshWay::Remove => {
                 let rest = uninstall::remove_telepy_blocks(&f.config);

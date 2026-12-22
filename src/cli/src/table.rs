@@ -114,18 +114,22 @@ pub fn render_human_sparing(headers: &[&str], rows: &[Vec<String>], color: bool,
         let mut cells = rows.iter().filter_map(|r| r.get(i)).filter(|c| !c.is_empty() && c.as_str() != "-").peekable();
         cells.peek().is_some() && cells.all(|c| c.chars().any(|ch| ch.is_ascii_digit()) && c.chars().all(|ch| ch.is_ascii_digit() || " .:/-%".contains(ch)))
     };
+    // 第一欄是名字或代號（接著要打的就是它）：不超過視窗的一半、其他欄也還放得下就不切。/ The first column is the name or the id, what gets typed next: not cut while it takes at most half the window and the rest still fits.
+    let short_first = natural.first().is_some_and(|w| w.saturating_mul(2) <= max_width);
     let whole: Vec<bool> = (0..headers.len()).map(numeric).collect();
-    let limits = |kept: &[usize], min: usize| {
+    let limits = |kept: &[usize], min: usize, first: bool| {
         let wide = |i: usize| natural.get(i).copied().unwrap_or(0);
         let widths: Vec<usize> = kept.iter().map(|&i| wide(i)).collect();
-        let mins: Vec<usize> = kept.iter().map(|&i| if whole.get(i).copied().unwrap_or(false) { wide(i) } else { min }).collect();
+        let mins: Vec<usize> = kept.iter().map(|&i| if whole.get(i).copied().unwrap_or(false) || (first && i == 0) { wide(i) } else { min }).collect();
         crate::ui::fit_columns_min(&widths, 2, max_width, &mins)
     };
-    let fits = |kept: &[usize], min: usize| limits(kept, min).iter().sum::<usize>().saturating_add(kept.len().saturating_sub(1).saturating_mul(2)) <= max_width;
-    let mut kept: Vec<usize> = (0..headers.len()).collect();
+    let fits = |kept: &[usize], min: usize, first: bool| limits(kept, min, first).iter().sum::<usize>().saturating_add(kept.len().saturating_sub(1).saturating_mul(2)) <= max_width;
+    // 每一列都空著的欄位（沒有人用標籤、群組）不佔位子。/ A column that is empty in every row (nobody uses labels or groups) takes no room.
+    let used = |i: usize| i == 0 || rows.is_empty() || rows.iter().any(|r| r.get(i).is_some_and(|c| !c.is_empty()));
+    let mut kept: Vec<usize> = (0..headers.len()).filter(|&i| used(i)).collect();
     let mut left_out: Vec<String> = Vec::new();
     for name in spare {
-        if fits(&kept, COMFORTABLE) || rows.is_empty() {
+        if fits(&kept, COMFORTABLE, short_first) || rows.is_empty() {
             break;
         }
         if let Some(at) = kept.iter().position(|&i| headers.get(i) == Some(name)) {
@@ -133,11 +137,12 @@ pub fn render_human_sparing(headers: &[&str], rows: &[Vec<String>], color: bool,
             left_out.extend(headers.get(gone).map(|h| h.to_lowercase()));
         }
     }
-    if !fits(&kept, 12) && headers.len() > 2 && !rows.is_empty() {
+    let whole_first = short_first && fits(&kept, 12, true);
+    if !fits(&kept, 12, whole_first) && headers.len() > 2 && !rows.is_empty() {
         return render_records(headers, rows, color, style, max_width);
     }
     let cols = kept.len();
-    let limit = limits(&kept, 12);
+    let limit = limits(&kept, 12, whole_first);
     let mut out = String::new();
     let mut push = |cells: Vec<(String, Style)>| {
         let mut text = String::new();
@@ -289,6 +294,23 @@ mod tests {
         let small = vec![vec!["a".to_string(), "b".to_string()]];
         assert_eq!(render_human(&["X", "Y"], &small, false, |_, _| color::PLAIN, 80), render(&["X", "Y"], &small));
         assert!(!render(&["NAME", "SCOPES", "STATE"], &rows).contains('…'));
+    }
+
+    /// 沒有人用的欄位不佔位子，第一欄（名字、代號）照樣完整；給腳本的一欄都不少。
+    /// A column nobody uses takes no room and the first one (the name, the id) stays whole; scripts still get every column.
+    #[test]
+    fn a_column_empty_in_every_row_is_left_out_for_people() {
+        let headers = ["NAME", "LABELS", "ACCOUNTS", "GROUP"];
+        let row = |cells: [&str; 4]| cells.map(String::from).to_vec();
+        let long = "accounts-that-are-far-too-long-for-this-window, and-another-one";
+        let rows = vec![row(["living-room-raspberry-pi", "", long, ""]), row(["nas", "", "-", ""])];
+        let human = render_human(&headers, &rows, false, |_, _| color::PLAIN, 60);
+        assert!(human.starts_with("NAME                      ACCOUNTS\nliving-room-raspberry-pi  accounts-that"), "{human}");
+        assert!(!human.contains("Left out"), "nothing to miss: {human}");
+        assert!(render(&headers, &rows).starts_with("NAME") && render(&headers, &rows).contains("LABELS"));
+        // 有一列用到就在；一列都沒有時表頭照舊。/ One row using it is enough; with no rows at all the headers stay.
+        assert!(render_human(&headers, &[row(["nas", "edge", "pi", ""])], false, |_, _| color::PLAIN, 60).starts_with("NAME  LABELS  ACCOUNTS\n"));
+        assert!(render_human(&headers, &[], false, |_, _| color::PLAIN, 60).contains("GROUP"));
     }
 
     /// 每欄縮到 12 格還放不下的表格（欄位很多、終端機很窄）：一筆一段，沒有一行超過寬度，什麼都不切。

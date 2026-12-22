@@ -64,7 +64,25 @@ fn doctor_groups(checks: &[Check]) -> Vec<ui::Group> {
     groups
 }
 
-pub(crate) fn doctor(server: Option<&str>, token: Option<&str>) -> Result<i32> {
+/// 錯誤的下一步接在同一行（`doctor` 一項一行，給人看時分號後面是提示）。/ An error with its advice on the same line (`doctor` has a line per check; for people what follows the semicolon is a hint).
+fn in_one_line(e: &anyhow::Error) -> String {
+    let text = format!("{e:#}");
+    text.lines().map(|l| l.trim().trim_end_matches('.')).collect::<Vec<_>>().join("; ")
+}
+
+/// `doctor --json`：每一項檢查一個物件；`ok` 是全部有沒有過（跟結束碼一樣，提醒不算）。
+/// `doctor --json`: an object per check; `ok` says whether all passed (like the exit code; warnings don't count).
+fn doctor_json(checks: &[Check]) -> Value {
+    let state = |m: ui::Mark| match m {
+        ui::Mark::Ok => "ok",
+        ui::Mark::Bad => "failed",
+        _ => "warning",
+    };
+    let list: Vec<Value> = checks.iter().map(|c| json!({ "group": c.group, "check": c.what, "state": state(c.mark), "detail": c.detail, "notes": c.notes })).collect();
+    json!({ "ok": checks.iter().all(|c| c.mark != ui::Mark::Bad), "checks": list })
+}
+
+pub(crate) fn doctor(server: Option<&str>, token: Option<&str>, as_json: bool) -> Result<i32> {
     use ui::Mark::{Bad, Ok as Good, Warn};
     let mut checks: Vec<Check> = Vec::new();
     let mut add = |group: &'static str, mark: ui::Mark, what: &str, detail: String| checks.push(Check { group, mark, what: what.to_string(), detail, notes: Vec::new() });
@@ -91,12 +109,21 @@ pub(crate) fn doctor(server: Option<&str>, token: Option<&str>) -> Result<i32> {
     match &server_url {
         None => add(SIGN_IN, Bad, "server", "not signed in; run `telepy login <url>`".into()),
         Some(url) => {
-            let reachable = ui::wait("Reaching the server", || api::http_client().ok().and_then(|c| c.get(format!("{url}/api/auth/setup-status")).timeout(Duration::from_secs(10)).send().ok()).map(|r| r.status().is_success()).unwrap_or(false));
-            add(SIGN_IN, passed(reachable), "server", url.clone());
+            // 不行的時候說為什麼。/ When it fails, say why.
+            let reached = ui::wait("Reaching the server", || match api::http_client()?.get(format!("{url}/api/auth/setup-status")).timeout(Duration::from_secs(10)).send() {
+                Err(e) => Ok(Some(unreached::Unreached::new(url, &e).reason())),
+                Ok(r) if r.status().is_success() => Ok::<_, anyhow::Error>(None),
+                Ok(r) if (502..=504).contains(&r.status().as_u16()) => Ok(Some(format!("it answered HTTP {}; Telepy may be restarting, try again in a moment", r.status().as_u16()))),
+                Ok(r) => Ok(Some(format!("it answered HTTP {}, not the way a Telepy server does", r.status().as_u16()))),
+            });
+            match reached.unwrap_or_else(|e| Some(e.to_string())) {
+                None => add(SIGN_IN, Good, "server", url.clone()),
+                Some(why) => add(SIGN_IN, Bad, "server", format!("{url} ({why})")),
+            }
             match Api::open(server, token) {
-                Err(e) => add(SIGN_IN, Bad, "sign-in", format!("{e:#}")),
+                Err(e) => add(SIGN_IN, Bad, "sign-in", in_one_line(&e)),
                 Ok(api) => match ui::wait("Checking the sign-in", || api.get("/api/auth/user/profile")) {
-                    Err(e) => add(SIGN_IN, Bad, "sign-in", format!("{e:#}")),
+                    Err(e) => add(SIGN_IN, Bad, "sign-in", in_one_line(&e)),
                     Ok(me) => {
                         let how = if token.is_some() { "token from the environment".to_string() } else { profile.as_ref().map(|p| format!("{:?} in the {}", p.kind, p.store.clone().unwrap_or_default())).unwrap_or_default() };
                         add(SIGN_IN, Good, "sign-in", format!("{} ({how})", s(&me, "username")));
@@ -210,6 +237,10 @@ pub(crate) fn doctor(server: Option<&str>, token: Option<&str>) -> Result<i32> {
         scopes.notes = scope_notes;
     }
     let bad = checks.iter().filter(|c| c.mark == Bad).count();
+    if as_json {
+        print_json(&doctor_json(&checks))?;
+        return Ok(if bad > 0 { 1 } else { 0 });
+    }
     let colour = color::enabled(color::Stream::Out);
     if ui::human() {
         ui::print(&doctor_groups(&checks));
@@ -226,7 +257,7 @@ pub(crate) fn doctor(server: Option<&str>, token: Option<&str>) -> Result<i32> {
             }
         }
     } else if ui::human() {
-        outln!("\n{}", color::out(color::BAD, &format!("{bad} thing{} to fix (marked ✗).", if bad == 1 { "" } else { "s" })));
+        outln!("\n{}", color::out(color::BAD, &format!("{} to fix (marked ✗).", ui::count(bad, "thing"))));
     }
     Ok(if bad > 0 { 1 } else { 0 })
 }
