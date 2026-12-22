@@ -1005,6 +1005,8 @@ mod tests {
         tokio::fs::create_dir_all(path.parent().unwrap()).await.unwrap();
         let mut f = tokio::fs::OpenOptions::new().create(true).append(true).open(&path).await.unwrap();
         f.write_all(format!("{}\n", serde_json::to_string(line).unwrap()).as_bytes()).await.unwrap();
+        // tokio 在背景寫；不等它，下一步可能讀不到這行。/ tokio writes in the background: without this the next read may miss the line.
+        f.flush().await.unwrap();
     }
 
     fn line(row_id: i64, row_hash: &str, db: Option<&str>) -> CheckpointLine {
