@@ -6,7 +6,9 @@
 #   sh telepy-<id>.sh show        print the command it would run, and stop
 #   sh telepy-<id>.sh try         run that command once in the foreground without its forward, to see why it fails
 #   sh telepy-<id>.sh carrier     the way to Telepy for the SSH client's ProxyCommand (not for people)
-#   sh telepy-<id>.sh uninstall   stop the tunnel's service and remove this install's files
+#   sh telepy-<id>.sh uninstall   stop the tunnel's service and remove this install's files; at a terminal it then asks
+#                                 about Telepy's login key in authorized_keys and the tunnel's own key, which
+#                                 otherwise stay (--keys removes both without asking, --keep-keys keeps both)
 #
 # To change something by hand: edit the .install file, then restart the service. Telepy rewrites the lines above
 # "this machine's" on its next reinstall and keeps the ones below.
@@ -34,7 +36,7 @@ fi
 FORMAT="" INSTALL_ID="" CLIENT="" CLIENT_BIN="" GATEWAY_USER="" LOGIN_TAG="" GATEWAY_HOST="" GATEWAY_PORT=""
 HOST_KEY_ALIAS="" HOST_KEY_CHECK="" KNOWN_HOSTS="" WAY="" WS_URL="" CARRIER="" USER_AGENT="" KEY="" FORWARD=""
 SERVICE="" SERVICE_NAME="" SERVICE_FILE="" KEEPALIVE="" KEEPALIVE_COUNT="" TCP_KEEPALIVE="" PROXY_COMMAND="" PROXY_JUMP=""
-HTTP_PROXY_URL="" DBCLIENT_KNOWN_HOSTS="" DOCKER_AT=""
+HTTP_PROXY_URL="" DBCLIENT_KNOWN_HOSTS="" DOCKER_AT="" TUNNEL_ID="" SERVER="" AUTH_FILE=""
 while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in ""|"#"*) continue ;; esac
     key=${line%%=*}
@@ -42,6 +44,8 @@ while IFS= read -r line || [ -n "$line" ]; do
     case "$key" in
         FORMAT) FORMAT=$val ;;
         INSTALL_ID) INSTALL_ID=$val ;;
+        TUNNEL_ID) TUNNEL_ID=$val ;;
+        SERVER) SERVER=$val ;;
         CLIENT) CLIENT=$val ;;
         CLIENT_BIN) CLIENT_BIN=$val ;;
         GATEWAY_USER) GATEWAY_USER=$val ;;
@@ -68,6 +72,7 @@ while IFS= read -r line || [ -n "$line" ]; do
         PROXY_JUMP) PROXY_JUMP=$val ;;
         HTTP_PROXY) HTTP_PROXY_URL=$val ;;
         DBCLIENT_KNOWN_HOSTS) DBCLIENT_KNOWN_HOSTS=$val ;;
+        AUTHORIZED_KEYS) AUTH_FILE=$val ;;
     esac
 done < "$CONF"
 
@@ -233,7 +238,7 @@ run_loop() {
     done
 }
 
-# --- uninstall: this install's service and files; the key and the authorized_keys line stay ------------------
+# --- uninstall: this install's service and files; then the two things that outlive it -------------------------
 # A system service's file is root's: this script is run by the account it belongs to and asks for sudo itself for
 # those few commands (root does not run a launcher another account can change).
 as_root() {
@@ -241,7 +246,253 @@ as_root() {
     elif command -v sudo >/dev/null 2>&1; then sudo "$@"
     else "$@"; fi
 }
+
+# What outlives the install: Telepy's login key in the account's authorized_keys (this tunnel's service key: with it
+# this Telepy server can log in here) and the tunnel's own key. Both stay unless the person says otherwise, with
+# --keys or a yes at a terminal. Neither goes while something else here still uses the tunnel's key, and a key Telepy
+# did not make is never touched.
+KEYS_MODE=ask
+LEFT_UNDONE=0
+can_ask() { [ -t 0 ] && [ -t 2 ]; }
+# Is this one to be decided now (told to remove, or a person is there to ask)? Else it is kept without a look.
+decides() { [ "$KEYS_MODE" = remove ] || { [ "$KEYS_MODE" = ask ] && can_ask; }; }
+agree() {
+    case "$KEYS_MODE" in remove) return 0 ;; keep) return 1 ;; esac
+    # Only a person who can see the question is asked; a bare Enter and the end of the input are a no.
+    can_ask || return 1
+    printf '%s [y/N] ' "$1" >&2 || return 1
+    IFS= read -r agree_answer || { printf '\n' >&2; return 1; }
+    case "$agree_answer" in y|Y|yes|Yes|YES) return 0 ;; esac
+    return 1
+}
+
+# --- what else here uses the tunnel's key ---------------------------------------------------------------------
+# A key identifies its tunnel, and one key file may serve two Telepy servers. So whatever else names the key file
+# still needs the key, and when it also dials this gateway it is this very tunnel installed a second time, which
+# needs Telepy's login key too. Looked at: other installs' settings (also beside a launcher that a service, a job or
+# the crontab names, wherever it is), telepy scripts and service files, the crontab, and what is running. What
+# cannot be read counts as "may use it". Sets KEY_USER and LINE_USER to who (empty: nobody found).
+#
+# Does the text in file $1 name the key file? Every word that holds the key's file name is looked at: an absolute
+# path is the key when it is the same file (another account's key has the same name). Any other spelling (~, $HOME,
+# a relative path) may be the key when the text is a file's; in a running program's command line ($2 = running) the
+# shell has already expanded those, so only an absolute path counts there.
+TAB=$(printf '\t')
+names_key() {
+    [ -n "$KEY_NAME" ] || return 1
+    grep -qF -- "$KEY_NAME" "$1" 2>/dev/null || return 1
+    nk_is=1; nk_seen=0
+    set -f
+    for nk in $(grep -o "[^] $TAB\"'=<>:,;()[]*$KEY_NAME[A-Za-z0-9_.-]*" "$1" 2>/dev/null); do
+        nk_seen=1
+        case "$nk" in
+            /*) if [ "$nk" -ef "$KEY" ]; then nk_is=0; fi ;;
+            *) [ "$2" = running ] || nk_is=0 ;;
+        esac
+    done
+    set +f
+    # The name is there but no word of it could be taken out: it may be the key.
+    [ "$nk_seen" = 1 ] || [ "$2" = running ] || nk_is=0
+    return "$nk_is"
+}
+# The launchers of the settings layout that the text in file $1 starts, one a line.
+launchers_in() { grep -o "/[^] $TAB\"'<>[]*telepy-[a-z0-9]*\.sh" "$1" 2>/dev/null; }
+others_note() {
+    [ -n "$KEY_USER" ] || KEY_USER=$1
+    [ "$2" != 1 ] || [ -n "$LINE_USER" ] || LINE_USER=$1
+}
+others_settings() {
+    [ -f "$1" ] && [ "$1" != "$CONF" ] || return 0
+    os_same=0
+    os_port=$(sed -n 's/^GATEWAY_PORT=//p' "$1" 2>/dev/null | tail -n 1)
+    if grep -qxF -- "GATEWAY_HOST=$GATEWAY_HOST" "$1" 2>/dev/null && [ "${os_port:-22}" = "$GATEWAY_PORT" ]; then os_same=1; fi
+    if names_key "$1"; then others_note "the install $1 still uses it" "$os_same"; fi
+    # The same login key on record: the same tunnel, whatever key file it names.
+    os_line=$(sed -n 's/^AUTHORIZED_KEYS_LINE=//p' "$1" 2>/dev/null | head -n 1)
+    os_body=${os_line#* }
+    if [ -n "$AK_BODY" ] && [ "${os_line%% *}" = "$AK_TYPE" ] && [ "${os_body%% *}" = "$AK_BODY" ]; then
+        [ -n "$LINE_USER" ] || LINE_USER="the install $1 still uses it"
+    fi
+}
+# A script, a service file, the crontab's text ($2: what to call it).
+others_text() {
+    [ -f "$1" ] || return 0
+    case "$1" in "$SELF"|"$CONF"|"$KEY"|"$KEY".*|*.install|*-ws.bin|*.pid) return 0 ;; esac
+    if names_key "$1"; then
+        ot_same=0; if grep -qF -- "$GATEWAY_HOST" "$1" 2>/dev/null; then ot_same=1; fi
+        others_note "${2:-$1} still uses it" "$ot_same"
+    fi
+    # A service or job of the settings layout names only its launcher: the settings beside that say the rest.
+    set -f
+    for ot_l in $(launchers_in "$1"); do others_settings "${ot_l%.sh}.install"; done
+    set +f
+}
+others() {
+    KEY_USER=""; LINE_USER=""
+    KEY_NAME=""; [ -z "$KEY" ] || KEY_NAME=$(basename "$KEY")
+    for f in "$DIR"/telepy-*.install "$HOME/.ssh"/telepy-*.install; do others_settings "$f"; done
+    for f in "$DIR"/telepy-* "$HOME/.ssh"/telepy-* /etc/systemd/system/telepy-*.service /usr/lib/systemd/system/telepy-*.service \
+        /lib/systemd/system/telepy-*.service "$HOME"/.config/systemd/user/telepy-*.service /Library/LaunchDaemons/com.telepy.*.plist \
+        "$HOME"/Library/LaunchAgents/com.telepy.*.plist /etc/init.d/telepy-*; do others_text "$f"; done
+    o_tmp="$DIR/telepy-$INSTALL_ID.others"
+    if command -v crontab >/dev/null 2>&1 && ( umask 077; crontab -l > "$o_tmp" ) 2>/dev/null; then others_text "$o_tmp" "a crontab line"; fi
+    # What is running. This install's own client has ended by now (the service was stopped and waited for).
+    # (In a subshell: a redirection that fails on a bare `:` ends the shell itself.)
+    ( : > "$o_tmp"; : > "$o_tmp.hits" ) 2>/dev/null
+    if [ ! -w "$o_tmp" ] || [ ! -w "$o_tmp.hits" ]; then
+        others_note "what is running here could not be listed, so a program may still use it" 1
+    elif [ -r /proc/self/cmdline ]; then
+        # One search over every command line, then a closer look at the few that hold the key's name.
+        if [ -n "$KEY_NAME" ]; then
+            for o_p in $(grep -lF -- "$KEY_NAME" /proc/[0-9]*/cmdline 2>/dev/null); do
+                o_p=${o_p%/cmdline}
+                { printf '%s ' "${o_p#/proc/}"; tr '\000' ' ' < "$o_p/cmdline"; printf '\n'; } >> "$o_tmp.hits" 2>/dev/null
+            done
+        fi
+    else
+        { ps -axww -o pid=,args= 2>/dev/null || ps -ax -o pid=,args= 2>/dev/null; } | sed 's/^ *//' > "$o_tmp" 2>/dev/null
+        if [ ! -s "$o_tmp" ]; then others_note "what is running here could not be listed, so a program may still use it" 1
+        elif [ -n "$KEY_NAME" ]; then grep -F -- "$KEY_NAME" "$o_tmp" > "$o_tmp.hits" 2>/dev/null; fi
+    fi
+    if [ -s "$o_tmp.hits" ]; then
+        while IFS= read -r o_line; do
+            printf '%s\n' "$o_line" > "$o_tmp.one"
+            if names_key "$o_tmp.one" running; then
+                o_same=0; case "$o_line" in *"$GATEWAY_HOST"*) o_same=1 ;; esac
+                others_note "the running process ${o_line%% *} still uses it" "$o_same"
+            fi
+        done < "$o_tmp.hits"
+    fi
+    rm -f "$o_tmp" "$o_tmp.hits" "$o_tmp.one"
+}
+
+# --- Telepy's login key in authorized_keys ---------------------------------------------------------------------
+# A line's key is the first key type on it and the word after (options may come before, a comment after; the
+# comment may have been rewritten since, and may itself mention another key). A line ending in CR counts too.
+AK_AWK='function key_at(line,   n, f, i) {
+    sub(/\r$/, "", line); sub(/^[ \t]+/, "", line)
+    if (line == "" || substr(line, 1, 1) == "#") return 0
+    n = split(line, f, /[ \t]+/)
+    for (i = 1; i < n; i++) if (f[i] ~ /^(ssh-|ecdsa-|sk-)/) { T = f[i]; B = f[i + 1]; return 1 }
+    return 0
+}
+'
+ak_count() { awk -v t="$AK_TYPE" -v b="$AK_BODY" "$AK_AWK"'key_at($0) && T == t && B == b { n++ } END { print n + 0 }' "$1" 2>/dev/null; }
+lines_of() { awk 'END { print NR + 0 }' "$1" 2>/dev/null; }
+# Byte for byte the same?
+same() {
+    if command -v cmp >/dev/null 2>&1; then cmp -s "$1" "$2"; return; fi
+    [ "$(wc -c < "$1")" = "$(wc -c < "$2")" ] && awk 'NR == FNR { a[NR] = $0; n = NR; next } a[FNR] != $0 { bad = 1 } END { exit (bad || n != FNR) }' "$1" "$2"
+}
+# The file is read and written as this account when it may, else through sudo (a file root keeps for the account).
+ak_read() { if [ "$AK_ROOT" = 1 ]; then as_root cat "$AUTH_FILE"; else cat "$AUTH_FILE"; fi; }
+ak_write() { if [ "$AK_ROOT" = 1 ]; then as_root tee "$AUTH_FILE" >/dev/null; else cat > "$AUTH_FILE"; fi; }
+# Takes the key's lines out of the file. 0 = done (AK_GONE is how many lines went, 0 when it was not there);
+# 1 = nothing changed; 2 = the file is not what it was and AK_BACKUP holds its text.
+# Rewritten in place, so the file keeps its owner, its mode and, where it is a link, its place. Every other byte
+# stays: the new text is checked before it is written, the file is compared with it after, and a write that went
+# wrong is put back from the copy.
+ak_remove() {
+    AK_GONE=0; AK_BACKUP=""
+    AK_ROOT=0
+    if [ ! -r "$AUTH_FILE" ] || [ ! -w "$AUTH_FILE" ]; then
+        # Asked for first: whatever sudo has to ask comes before the file is read, not between reading and writing.
+        AK_ROOT=1; as_root true >/dev/null 2>&1 || return 1
+    fi
+    ak_t="$DIR/telepy-$INSTALL_ID.authorized"
+    ( umask 077; ak_read > "$ak_t.old" ) 2>/dev/null || { rm -f "$ak_t.old"; return 1; }
+    ak_n=$(ak_count "$ak_t.old")
+    if [ "${ak_n:-0}" = 0 ]; then rm -f "$ak_t.old"; return 0; fi
+    ak_all=$(lines_of "$ak_t.old")
+    # A last line without its newline stays without it.
+    ak_nl=1; [ -z "$(tail -c 1 "$ak_t.old")" ] || ak_nl=0
+    ( umask 077; awk -v t="$AK_TYPE" -v b="$AK_BODY" -v all="$ak_all" -v nl="$ak_nl" "$AK_AWK"'{ if (!(key_at($0) && T == t && B == b)) printf "%s%s", $0, (NR == all && !nl) ? "" : "\n" }' "$ak_t.old" > "$ak_t.new" ) 2>/dev/null
+    ak_rc=1
+    if [ "$(lines_of "$ak_t.new")" = "$((ak_all - ak_n))" ] && [ "$(ak_count "$ak_t.new")" = 0 ] \
+        && ( umask 077; ak_read > "$ak_t.now" ) 2>/dev/null && same "$ak_t.now" "$ak_t.old"; then
+        ak_write < "$ak_t.new" 2>/dev/null
+        if ( umask 077; ak_read > "$ak_t.now" ) 2>/dev/null && same "$ak_t.now" "$ak_t.new"; then
+            ak_rc=0; AK_GONE=$ak_n
+        else
+            ak_write < "$ak_t.old" 2>/dev/null
+            if ( umask 077; ak_read > "$ak_t.now" ) 2>/dev/null && same "$ak_t.now" "$ak_t.old"; then ak_rc=1
+            else ak_rc=2; AK_BACKUP="$ak_t.old"; fi
+        fi
+    fi
+    rm -f "$ak_t.new" "$ak_t.now"
+    [ "$ak_rc" = 2 ] || rm -f "$ak_t.old"
+    return "$ak_rc"
+}
+login_key() {
+    AK_TYPE=${AK_LINE%% *}
+    AK_BODY=${AK_LINE#* }; AK_BODY=${AK_BODY%% *}
+    case "$AK_TYPE" in ssh-*|ecdsa-*|sk-*) ;; *) AK_LINE="" ;; esac
+    case "$AK_TYPE" in *[!A-Za-z0-9@._-]*) AK_LINE="" ;; esac
+    case "$AK_BODY" in ""|*[!A-Za-z0-9+/=]*) AK_LINE="" ;; esac
+    [ -n "$AK_LINE" ] || { AK_TYPE=""; AK_BODY=""; }
+    if [ -z "$AK_LINE" ] || [ -z "$AUTH_FILE" ]; then
+        # An install from before the line was recorded: which line is Telepy's cannot be told from here.
+        printf "Telepy's login key in authorized_keys was kept: this install has no record of which line it is%s. Remove it yourself if you no longer need it.\n" "${TUNNEL_ID:+ (its comment is telepy-tunnel-$TUNNEL_ID)}"
+        return 0
+    fi
+    # Not there (as far as this account can see): nothing to say.
+    if [ ! -e "$AUTH_FILE" ]; then return 0; fi
+    if [ -r "$AUTH_FILE" ] && [ "$(ak_count "$AUTH_FILE")" = 0 ]; then return 0; fi
+    if ! decides; then
+        printf "Kept Telepy's login key in %s. To remove it later, delete this line: %s\n" "$AUTH_FILE" "$AK_LINE"
+        return 0
+    fi
+    others
+    if [ -z "$LINE_USER" ] && agree "Telepy's login key is still in $AUTH_FILE: with it this Telepy server can log in to this account. Remove it?"; then
+        # Asking took time: look again before the file is touched.
+        others
+        if [ -z "$LINE_USER" ]; then
+            ak_remove
+            case "$?:$AK_GONE" in
+                0:0) ;;
+                0:*) printf "Removed Telepy's login key from %s.\n" "$AUTH_FILE" ;;
+                2:*) LEFT_UNDONE=1; printf "%s could not be rewritten and is not what it was: its text from before is in %s. Put it back, then remove this line yourself: %s\n" "$AUTH_FILE" "$AK_BACKUP" "$AK_LINE" ;;
+                *) LEFT_UNDONE=1; printf "Could not change %s. Remove this line yourself: %s\n" "$AUTH_FILE" "$AK_LINE" ;;
+            esac
+            return 0
+        fi
+    fi
+    if [ -n "$LINE_USER" ]; then printf "Kept Telepy's login key in %s: it is the same tunnel, and %s.\n" "$AUTH_FILE" "$LINE_USER"
+    else printf "Kept Telepy's login key in %s. To remove it later, delete this line: %s\n" "$AUTH_FILE" "$AK_LINE"; fi
+}
+tunnel_key() {
+    [ -n "$KEY" ] && [ -f "$KEY" ] || return 0
+    # The join names the keys it makes telepy_tunnel_<kind>; any other key was the person's before Telepy came.
+    case "$(basename "$KEY")" in
+        telepy_tunnel_*) ;;
+        *) printf 'Kept the key %s: Telepy did not make it.\n' "$KEY"; return 0 ;;
+    esac
+    if decides; then
+        others
+        if [ -z "$KEY_USER" ] && agree "The tunnel's own key $KEY is still here. With it, joining again brings back the same tunnel; without it a join makes a new one. Delete it?"; then
+            others
+            if [ -z "$KEY_USER" ]; then
+                rm -f "$KEY" "$KEY.pub" 2>/dev/null
+                if [ -e "$KEY" ]; then LEFT_UNDONE=1; printf 'Could not delete the key %s.\n' "$KEY"
+                else printf 'Deleted the key %s.\n' "$KEY"; fi
+                # A machine that changed its SSH client keeps the key in the other client's format too.
+                for tk_f in "$(dirname "$KEY")"/telepy_tunnel_*; do
+                    case "$tk_f" in *.pub) continue ;; esac
+                    [ ! -f "$tk_f" ] || printf 'Another key file of Telepy is still there: %s. A join would use it, and it may be the same key in another format: delete it too for a new tunnel.\n' "$tk_f"
+                done
+                return 0
+            fi
+        fi
+        if [ -n "$KEY_USER" ]; then printf 'Kept the key %s: %s.\n' "$KEY" "$KEY_USER"; return 0; fi
+    fi
+    printf 'Kept the key %s: joining again with it brings back the same tunnel. Delete it and %s.pub when you no longer need them.\n' "$KEY" "$KEY"
+}
 uninstall() {
+    unset GREP_OPTIONS 2>/dev/null || true
+    # A reader that stops reading (| head) must not end this half way, and neither must the terminal going away
+    # (run from Telepy's own terminal, the session ends with the tunnel): what is left to do matters more.
+    trap '' PIPE HUP
+    AK_LINE=$(values AUTHORIZED_KEYS_LINE | head -n 1)
     case "$SERVICE" in
         systemd)
             as_root systemctl disable --now "$SERVICE_NAME" >/dev/null 2>&1
@@ -265,7 +516,12 @@ uninstall() {
                 crontab -l 2>/dev/null | grep -vF -- "$SELF" | crontab -
             fi
             pid=$(cat "$DIR/telepy-$INSTALL_ID.pid" 2>/dev/null)
-            if is_my_loop "$pid"; then kill "$pid" 2>/dev/null; fi ;;
+            if is_my_loop "$pid"; then
+                kill "$pid" 2>/dev/null
+                # It stops its client and ends: waited for, so that client is not taken for another user of the key.
+                un_w=0
+                while kill -0 "$pid" 2>/dev/null && [ "$un_w" -lt 5 ]; do sleep 1; un_w=$((un_w + 1)); done
+            fi ;;
         docker|compose)
             command -v docker >/dev/null 2>&1 || fail "there is no docker command here to stop the container $SERVICE_NAME with" 69
             # The engine the install used, whichever one is the default now. An account that may not use it goes through
@@ -294,9 +550,12 @@ uninstall() {
     # The copy a replacement keeps, when one was cut off.
     [ ! -d "$base.before" ] || { ( cd "$base.before" && rm -f ./telepy-* ); rmdir "$base.before"; }
     rm -f "$base.known_hosts" "$base-ws.bin" "$base-ws.py" "$base.pid" "$CONF" "$SELF"
-    printf 'Stopped the tunnel and removed its files.'
-    [ -z "$KEY" ] || printf ' The key %s and the Telepy line in authorized_keys were kept; delete them if you no longer need them.' "$KEY"
-    printf '\n'
+    printf 'Stopped the tunnel and removed its files.\n'
+    login_key
+    tunnel_key
+    # Telepy cannot know the service was taken off here: the tunnel stays in its list, offline.
+    [ -z "$SERVER" ] || printf 'The tunnel is still listed in Telepy, as offline: delete it there too if it is not coming back (%s).\n' "$SERVER"
+    [ "$LEFT_UNDONE" = 0 ] || exit 1
 }
 
 case "${1:-run}" in
@@ -313,7 +572,16 @@ case "${1:-run}" in
                 carrier_run() { CLIENT_BIN=$CARRIER; printf 'through: '; show "$@"; }
                 carrier_args ;;
         esac ;;
-    uninstall) uninstall ;;
+    uninstall)
+        shift
+        for a in "$@"; do
+            case "$a" in
+                --keys) KEYS_MODE=remove ;;
+                --keep-keys) KEYS_MODE=keep ;;
+                *) fail "unknown option: $a (uninstall takes --keys or --keep-keys)" 64 ;;
+            esac
+        done
+        uninstall ;;
     try)
         # Without the -R this run can never be counted as the tunnel or become a handover's standby.
         NO_FORWARD=1
