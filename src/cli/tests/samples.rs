@@ -374,6 +374,8 @@ fn shape(text: &str) -> Vec<String> {
             if let Some(i) = w.find("SHA256:") {
                 return format!("{}SHA256:#", &w[..i]);
             }
+            // 傳輸速度的單位（KB/s、MB/s）也看機器忙不忙。/ A transfer speed's unit depends on how busy the machine is, too.
+            let w = w.strip_suffix("KB/s").or_else(|| w.strip_suffix("MB/s")).map_or(w.to_string(), |n| format!("{n}B/s"));
             let mut out = String::new();
             let mut digit = false;
             for c in w.chars() {
@@ -423,11 +425,16 @@ fn sections(output: &[&str]) -> Vec<(Option<String>, Vec<String>)> {
     out
 }
 
+/// 掃描裡一下就過的階段：這一行有沒有印出來看機器忙不忙，不算在範例裡。
+/// Phases of a scan that pass in a moment: whether they get a line depends on how busy the machine is, so they are not
+/// part of a sample.
+const PASSING: &[&str] = &["Finding the device's", "Checking ports on", "Recognising web pages", "Looking up names", "Listing what the device", "/32 (1/1)"];
+
 /// 一次執行印的，名字換過、尾端空白與空行拿掉。/ What a run printed, names swapped, trailing spaces and blank lines dropped.
 fn run_lines(out: &BTreeMap<String, Value>, id: &str, names: &Names) -> Option<Vec<String>> {
     let text = out.get(id)?["output"].as_str()?;
     // 終端機上看得到的：`\r` 之後重畫的那一段（進度列），`script` 多送的 ^D 不算。/ What a terminal shows: what was redrawn after the last `\r` (progress bars), without the ^D `script` adds.
-    let mut lines: Vec<String> = names.apply(text).lines().map(|l| l.rsplit('\r').next().unwrap_or(l).trim_start_matches("^D").trim_start_matches('\u{8}').trim_end().to_string()).collect();
+    let mut lines: Vec<String> = names.apply(text).lines().map(|l| l.rsplit('\r').next().unwrap_or(l).trim_start_matches("^D").trim_start_matches('\u{8}').trim_end().to_string()).filter(|l| !PASSING.iter().any(|p| l.contains(p))).collect();
     while lines.last().is_some_and(|l| l.is_empty()) {
         lines.pop();
     }
@@ -1066,11 +1073,6 @@ async fn sample_outputs_of_the_rest() {
     stub(&pi_home, "wakeonlan", "exit 0");
     let ports = web_port.to_string();
     run(&mut out, "lanScan1", h, &["lan", "scan", "office-pi", "--subnet", "127.0.0.1/32", "--ports", &ports], &[]).await;
-    // 一下就過的階段有沒有印出來看機器忙不忙，不算在範例裡。/ Whether a phase that passes in a moment gets its line depends on how busy the machine is: not part of the sample.
-    if let Some(Value::String(text)) = out.get_mut("lanScan1").and_then(|v| v.get_mut("output")) {
-        let passing = ["Finding the device's", "Checking ports on", "Recognising web pages", "Looking up names", "Listing what the device"];
-        *text = text.split_inclusive('\n').filter(|l| !passing.iter().any(|p| l.contains(p))).collect();
-    }
     run(&mut out, "lanScan2", h, &["lan", "show", "office-pi", "127.0.0.1"], &[]).await;
     run(&mut out, "lanWake1", h, &["lan", "wake", "office-pi", "127.0.0.1"], &[]).await;
     run(&mut out, "lanWake2", h, &["lan", "check", "office-pi", "127.0.0.1", "--ports", &ports], &[]).await;
