@@ -455,6 +455,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// root 以通道帳號的身分執行指令：Linux 的 `su` 收 `-s`；macOS / BSD 的把參數全交給登入 shell，`-s` 變成「從標準輸入
+    /// 讀指令」——在終端機前會永遠等下去（Mac 上的加入就卡在那裡），從 /dev/null 則什麼都沒跑就回報成功。
+    /// Root running a command as the tunnel's account: Linux's `su` takes `-s`; macOS's and the BSDs' hand every argument
+    /// to the login shell, where `-s` reads commands from standard input: at a terminal it waits for ever (a join on a
+    /// Mac hung there), from /dev/null it reports success having run nothing.
+    #[test]
+    fn root_finds_the_su_this_system_has() {
+        use std::os::unix::fs::PermissionsExt;
+        let bsd = "shift; printf banner; exec /bin/sh \"$@\"";
+        let linux = "shift; [ \"$1 $2\" = '-s /bin/sh' ] && shift 2; exec /bin/sh \"$@\"";
+        for (name, su, want) in [("Linux", linux, "shell ran:it's me"), ("macOS and BSD", bsd, "login bannerran:it's me"), ("an account that may not log in", "echo 'This account is currently not available.'; exit 1", "none")] {
+            for sh in shells() {
+                let dir = tempfile::tempdir().unwrap();
+                let bin = dir.path().join("su");
+                std::fs::write(&bin, format!("#!/bin/sh\n{su}\n")).unwrap();
+                std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let script = format!("set -u\nPATH=\"$STUB:$PATH\"\nTI_USER=pi\n{}\nif ti_find_su; then echo \"$TI_SU_HOW $(ti_su \"printf 'ran:%s' \\\"it's me\\\"\")\"; else echo none; fi\n", install_lib());
+                // 標準輸入一直開著、什麼都不來，像人坐在終端機前。/ Standard input stays open and silent, like a person at a terminal.
+                let mut child = std::process::Command::new(sh).arg("-c").arg(&script).env("STUB", dir.path()).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+                let _open = child.stdin.take();
+                let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                while child.try_wait().unwrap().is_none() {
+                    if std::time::Instant::now() > end {
+                        let _ = child.kill();
+                        panic!("{name}, {sh}: still waiting for a command from standard input");
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                let out = child.wait_with_output().unwrap();
+                assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), want, "{name}, {sh}");
+            }
+        }
+        // 只有這兩個函式叫 su：別處再寫一次，就會再卡一次。/ Only these two call su: written once more elsewhere, it hangs once more.
+        let calls = install_lib().lines().chain(include_str!("../../templates/join_install.sh").lines()).filter(|l| !l.trim_start().starts_with('#') && (l.contains("su \"$TI_USER\"") || l.contains("su \"$TARGET_USER\""))).count();
+        assert_eq!(calls, 2, "su is called from ti_su alone");
+    }
+
     /// 讀指令文字的唯一一份：每種寫法（空白或 tab、引號、process 列丟了引號、plist、docker、compose）讀出來的事實。
     /// 以前十幾條各自切字的 regex 只認空白，審查一輪找出一種新的 tab 寫法；這張表就是那些案例。
     /// The one reader of command text: the facts every way of writing reads to (blanks or tabs, quotes, a process line

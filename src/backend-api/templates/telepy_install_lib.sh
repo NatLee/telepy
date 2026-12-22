@@ -17,7 +17,7 @@
 # would put escapes into keys. Nothing here wants one.
 unset GREP_OPTIONS 2>/dev/null || true
 # Nothing inherited: an undo (which never runs ti_begin) must not clean a folder some environment named.
-TI_NEW=""; TI_TMP=""; TI_BROKEN=""
+TI_NEW=""; TI_TMP=""; TI_BROKEN=""; TI_SU_HOW=""
 
 ti_q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 ti_base() { printf '%s/telepy-%s' "$TI_DIR" "$TI_ID"; }
@@ -229,13 +229,35 @@ ti_place() {
     esac
 }
 
+# How root runs a command as the tunnel's account. su on Linux takes the shell to use (-s); macOS's and the BSDs' hand
+# every argument to the account's own shell, where -s means "read commands from standard input": from a terminal it
+# waits for ever (a join on a Mac hung there), from /dev/null it ends well having run nothing. So what counts is that
+# the command was run, never the exit code, and nothing here gets the terminal.
+ti_find_su() {
+    [ -z "$TI_SU_HOW" ] || return 0
+    command -v su >/dev/null 2>&1 || return 1
+    for ti_how in shell login; do
+        TI_SU_HOW=$ti_how
+        # What the shell's own startup files print comes first.
+        case "$(ti_su 'echo telepy-su' 2>/dev/null)" in *telepy-su) return 0 ;; esac
+    done
+    TI_SU_HOW=""
+    return 1
+}
+# One sh command line as that account (after ti_find_su). Its own shell may be any (fish, csh): it only starts sh,
+# which is given the line through the pipe, so no other shell's quoting touches it.
+ti_su() {
+    case "$TI_SU_HOW" in
+        shell) su "$TI_USER" -s /bin/sh -c "$1" </dev/null ;;
+        *) printf '%s\n' "$1" | su "$TI_USER" -c 'exec /bin/sh' ;;
+    esac
+}
 # The account a loop runs as: the tunnel's own. As root for another account that means going through su; without a
 # usable su the loop runs as root, and then root owns its files (ti_own).
 ti_loop_as() {
     TI_AS=$TI_USER
     if ti_root && [ "$TI_USER" != root ]; then
-        if command -v su >/dev/null 2>&1 && su "$TI_USER" -s /bin/sh -c true >/dev/null 2>&1; then TI_SU="su $TI_USER -s /bin/sh -c"
-        elif command -v su >/dev/null 2>&1 && su "$TI_USER" -c true >/dev/null 2>&1; then TI_SU="su $TI_USER -c"
+        if ti_find_su; then TI_SU=yes
         else
             # No way to become that account: the loop would have to run as root from a folder that account owns,
             # which the launcher refuses. Said now, before anything is stopped or written.
@@ -255,7 +277,7 @@ ti_loop_start() {
     if command -v setsid >/dev/null 2>&1; then ti_bg="$ti_env setsid $ti_cmd </dev/null >/dev/null 2>&1 &"
     elif command -v nohup >/dev/null 2>&1; then ti_bg="$ti_env nohup $ti_cmd </dev/null >/dev/null 2>&1 &"
     else ti_bg="( $ti_env $ti_cmd </dev/null >/dev/null 2>&1 & )"; fi
-    if [ -n "$TI_SU" ]; then $TI_SU "$ti_bg"; else eval "$ti_bg"; fi
+    if [ -n "$TI_SU" ]; then ti_su "$ti_bg"; else eval "$ti_bg"; fi
     TI_BOOT=no
     if command -v crontab >/dev/null 2>&1; then
         if { ti_crontab -l 2>/dev/null | grep -vF -- "$ti_l"; printf '@reboot /bin/sh %s >/dev/null 2>&1\n' "$(ti_q "$ti_l")"; } | ti_crontab - 2>/dev/null; then
@@ -288,8 +310,8 @@ ti_stop() {
 # A command of the tunnel account's own session (its systemd --user): run as that account when this is root.
 ti_as_user() {
     if ti_root && [ "$TI_USER" != root ]; then
-        command -v su >/dev/null 2>&1 || return 1
-        su "$TI_USER" -s /bin/sh -c "XDG_RUNTIME_DIR=/run/user/$(id -u "$TI_USER" 2>/dev/null) $*" 2>/dev/null
+        ti_find_su || return 1
+        ti_su "XDG_RUNTIME_DIR=/run/user/$(id -u "$TI_USER" 2>/dev/null) $*" 2>/dev/null
     else "$@"; fi
 }
 # The same for the service that TI_SERVICE / TI_NAME / TI_FILE name: the only place that knows how each kind is
@@ -332,9 +354,8 @@ ti_remove() {
 # Asked as the account that will run it (root does not run another account's launcher; without su it cannot ask).
 ti_check() {
     if ti_root && [ "$TI_AS" != root ]; then
-        command -v su >/dev/null 2>&1 || return 0
-        su "$TI_USER" -s /bin/sh -c true >/dev/null 2>&1 || return 0
-        ti_shown=$(su "$TI_USER" -s /bin/sh -c "HOME=$(ti_q "$TI_HOME") /bin/sh $(ti_q "$(ti_launcher)") show" 2>&1) && return 0
+        ti_find_su || return 0
+        ti_shown=$(ti_su "HOME=$(ti_q "$TI_HOME") /bin/sh $(ti_q "$(ti_launcher)") show" 2>&1) && return 0
     elif [ "$(id -un 2>/dev/null)" != "$TI_AS" ]; then
         # Another account's files (written through sudo): asked as that account, or not at all.
         [ -n "$TI_SUDO" ] && $TI_SUDO -u "$TI_AS" true >/dev/null 2>&1 || return 0
