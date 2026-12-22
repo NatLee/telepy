@@ -116,13 +116,13 @@ async fn authenticate(state: &AppState, handle: &mut Handle<ClientHandler>, user
 /// 就是 `Superseded`（`Gateway::open_stream`）。/ The handshake with the device (host-key pinning included), not
 /// authenticated. The pin and the login are `dev`'s tunnel's (nothing looks the port's owner up); a `dev` that is not the
 /// current destination is `Superseded` (`Gateway::open_stream`).
-async fn handshake(state: &AppState, dev: Device, standby: bool) -> anyhow::Result<(Handle<ClientHandler>, Unproven)> {
+async fn handshake(state: &AppState, dev: Device, through: Option<u64>) -> anyhow::Result<(Handle<ClientHandler>, Unproven)> {
     let port = u16::try_from(dev.port).context("invalid reverse port")?;
     let refused = Arc::new(std::sync::Mutex::new(None));
     let unproven = Arc::new(std::sync::Mutex::new(None));
     let tunnel_id = dev.tunnel_id;
     let handler = ClientHandler { pin: Some(PinCheck { state: state.clone(), tunnel_id, reverse_port: port, refused: refused.clone(), unproven: unproven.clone() }) };
-    let stream = if standby { state.gateway.open_standby_stream(dev).await? } else { state.gateway.open_stream(dev).await? };
+    let stream = state.gateway.open_stream(dev, through).await?;
     match client::connect_stream(client_config(), stream, handler).await.context("ssh handshake with the device") {
         Ok(d) => Ok((d, Unproven { tunnel_id, port, key: unproven.locked().take() })),
         Err(e) => {
@@ -165,8 +165,8 @@ impl Unproven {
     }
 }
 
-async fn connect_inner(state: &AppState, username: &str, dev: Device, standby: bool) -> anyhow::Result<DeviceConn> {
-    let (mut device, unproven) = handshake(state, dev, standby).await?;
+async fn connect_inner(state: &AppState, username: &str, dev: Device, through: Option<u64>) -> anyhow::Result<DeviceConn> {
+    let (mut device, unproven) = handshake(state, dev, through).await?;
     authenticate(state, &mut device, username, dev.tunnel_id).await.context("device auth")?;
     unproven.settle(state).await?;
     crate::ssh::tunnel_keys::verified(state, dev.tunnel_id, username).await;
@@ -178,7 +178,14 @@ async fn connect_inner(state: &AppState, username: &str, dev: Device, standby: b
 /// Connect and authenticate (30 s overall). Always a fresh connection; use `ssh::pool` to share one. It reaches `dev`'s
 /// device: [`Superseded`] when the tunnel no longer owns the port ([`handshake`]).
 pub async fn connect(state: &AppState, username: &str, dev: Device) -> anyhow::Result<DeviceConn> {
-    tokio::time::timeout(CONNECT_TIMEOUT, connect_inner(state, username, dev, false))
+    connect_through(state, username, dev, None).await
+}
+
+/// 同 [`connect`]，但經名單上的這條連線（更換服務時，確認新的到得了裝置才讓它接手；見 `Gateway::open_stream`）。/ As [`connect`],
+/// by this connection in the port's line (a replacement checks that the new service reaches the device before it takes
+/// over; see `Gateway::open_stream`).
+pub async fn connect_through(state: &AppState, username: &str, dev: Device, through: Option<u64>) -> anyhow::Result<DeviceConn> {
+    tokio::time::timeout(CONNECT_TIMEOUT, connect_inner(state, username, dev, through))
         .await
         .map_err(|_| anyhow::anyhow!("timed out connecting to the device"))?
 }
@@ -189,7 +196,7 @@ pub async fn connect(state: &AppState, username: &str, dev: Device) -> anyhow::R
 /// in a candidate file logs in = the server reads that file.
 pub async fn accepts_key(state: &AppState, username: &str, dev: Device, key: &Arc<PrivateKey>) -> anyhow::Result<bool> {
     let run = async {
-        let (mut device, unproven) = handshake(state, dev, false).await?;
+        let (mut device, unproven) = handshake(state, dev, None).await?;
         let ok = try_key(&mut device, username, key).await?;
         let _ = device.disconnect(russh::Disconnect::ByApplication, "", "en").await;
         if ok {
@@ -198,14 +205,6 @@ pub async fn accepts_key(state: &AppState, username: &str, dev: Device, key: &Ar
         anyhow::Ok(ok)
     };
     tokio::time::timeout(CONNECT_TIMEOUT, run).await.map_err(|_| anyhow::anyhow!("timed out connecting to the device"))?
-}
-
-/// 經**備援**連線登入（改名交接時，確認新的服務真的到得了裝置，才讓它接手）。
-/// Log in through the standby connection (a rename checks the new service reaches the device before promoting it).
-pub async fn connect_standby(state: &AppState, username: &str, dev: Device) -> anyhow::Result<DeviceConn> {
-    tokio::time::timeout(CONNECT_TIMEOUT, connect_inner(state, username, dev, true))
-        .await
-        .map_err(|_| anyhow::anyhow!("timed out connecting to the device"))?
 }
 
 impl DeviceConn {

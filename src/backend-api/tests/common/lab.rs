@@ -1469,12 +1469,17 @@ impl Lab {
         std::fs::write(&path, content).unwrap();
     }
 
-    /// 裝置斷線（殺掉它的 `ssh -NR`），等到 forward 釋放。/ Drop the device's tunnel and wait for the release.
-    pub async fn disconnect_device(&self, device: &Device) {
+    /// 只殺掉裝置的 `ssh -NR`（別的連線可能接著帶這個 port）。/ Only kill the device's `ssh -NR` (another connection may carry the port on).
+    pub async fn kill_device(&self, device: &Device) {
         let old = self.tunnels.lock().unwrap().remove(&device.tunnel_id);
         if let Some(mut c) = old {
             let _ = c.kill().await;
         }
+    }
+
+    /// 裝置斷線（殺掉它的 `ssh -NR`），等到 forward 釋放。/ Drop the device's tunnel and wait for the release.
+    pub async fn disconnect_device(&self, device: &Device) {
+        self.kill_device(device).await;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
         while self.app.state.status.listen_ports().contains(&device.reverse_port) {
             assert!(tokio::time::Instant::now() < deadline, "device {}: forward never released", device.name);

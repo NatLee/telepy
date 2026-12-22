@@ -148,7 +148,7 @@ impl PooledConn {
     /// 退休（見模組說明）；已經沒人拿著就馬上斷線。/ Retire; disconnect at once when nobody holds it.
     fn retire(self: &Arc<Self>) {
         if !self.retired.swap(true, Ordering::SeqCst) {
-            tracing::info!(reverse_port = self.dev.port, tunnel_id = self.dev.tunnel_id, username = %self.username, "device pool: the device did not answer a session open; retiring the connection");
+            tracing::info!(reverse_port = self.dev.port, tunnel_id = self.dev.tunnel_id, username = %self.username, "device pool: retiring the connection");
         }
         if self.holders.load(Ordering::SeqCst) == 0 {
             self.clone().disconnect("retired");
@@ -907,6 +907,15 @@ impl DevicePool {
         // fetched and is about to use: a connection added to an orphaned slot would be neither reused nor reaped.
         self.slots.retain(|_, s| Arc::strong_count(s) > 1 || !s.conns.locked().is_empty());
         closed
+    }
+
+    /// 裝置上的服務換成新的了：這條通道現有的連線還走在舊的那條上，不再借出（沒人拿著就斷），之後的重新握手。同一台裝置，進行中的
+    /// 握手照常。/ The device's service was replaced: this tunnel's connections still run through the older one, so they are lent
+    /// no more (closed once nobody holds them) and the next use shakes hands. It is the same device: running handshakes go on.
+    pub fn service_changed(&self, tunnel_id: i64) {
+        for slot in self.slots.iter().filter(|s| s.key().0.tunnel_id == tunnel_id) {
+            slot.conns.locked().iter().for_each(|c| c.retire());
+        }
     }
 
     /// 這條通道後面的機器可能換了（接受了新的 host key）：它的每條連線都退休（不再借出，沒人拿著就斷），下次重新握手、重新核對

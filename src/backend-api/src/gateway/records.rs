@@ -1,15 +1,15 @@
-//! 通道的連線紀錄（連線歷史、端點列、`way_in`）怎麼寫：一個主轉發的一段期間（[`Stint`]）是一筆紀錄的身分。
+//! 通道的連線紀錄（連線歷史、端點列、`way_in`）怎麼寫：帶著 port 的一段期間（[`Stint`]）是一筆紀錄的身分。
 //!
-//! 轉發成為主轉發（登記、交接接手、退回退路）時開一段，離開（斷線、取消、交給別人、port 換主人）時關掉；開與關都在
-//! gateway 的 `transitions` 鎖裡排進同一條佇列（[`Record`]），由一個寫入者照順序寫進資料庫。所以紀錄的順序就是轉發
+//! 換一條轉發帶著 port（登記、接手、下一個補上、斷線、取消、port 換主人）時，舊的那一段關掉、新的一段打開；都在改名單的
+//! 那把鎖裡（[`Gateway::change`]）排進同一條佇列（[`Record`]），由一個寫入者照順序寫進資料庫。所以紀錄的順序就是轉發
 //! 換手的順序：晚到的寫入蓋不掉新的，請求中途被取消也不會掉一筆收尾，不必再用 port 查是哪條通道。
 //!
-//! How a tunnel's connection records (history rows, the endpoint row, `way_in`) are written: one period of a primary
-//! forward ([`Stint`]) is a record's identity. A period opens when a forward becomes primary (registered, a handover's
-//! takeover, a return to the way back) and closes when it leaves (a disconnect, a cancel, a hand-off, the port
-//! changing hands). Both are queued under the gateway's `transitions` lock ([`Record`]) and one writer applies them in
-//! order, so the records follow the order of the forwards: a late write cannot overwrite a newer one, a cancelled
-//! request cannot lose a release, and nothing looks a tunnel up by port.
+//! How a tunnel's connection records (history rows, the endpoint row, `way_in`) are written: one period of carrying the
+//! port ([`Stint`]) is a record's identity. When another forward carries the port (registered, promoted, next in line, a
+//! disconnect, a cancel, the port changing hands) the old period closes and a new one opens. Both are queued under the
+//! lock the line changes under ([`Gateway::change`], [`Record`]) and one writer applies them in order, so the records
+//! follow the order of the forwards: a late write cannot overwrite a newer one, a cancelled request cannot lose a
+//! release, and nothing looks a tunnel up by port.
 
 use std::net::SocketAddr;
 use std::sync::Weak;
@@ -19,8 +19,8 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use super::Gateway;
 use crate::db;
 
-/// 一段主轉發期間：哪條通道（轉發登記在它名下）、何時開始（連線歷史那一列的 `connected_at`）。
-/// One period of a primary forward: the tunnel it is registered under, and when it began (the history row's
+/// 帶著 port 的一段期間：哪條通道（轉發登記在它名下）、何時開始（連線歷史那一列的 `connected_at`）。
+/// One period of carrying a port: the tunnel it is registered under, and when it began (the history row's
 /// `connected_at`).
 #[derive(Debug, Clone)]
 pub(super) struct Stint {
