@@ -80,7 +80,9 @@ expand_path() {
 # (No locals in sh: names here must not clash with callers' loop variables.)
 # Files the login account cannot read (a root-run unit's key in /root, another account's loop) are read with
 # sudo -n when the account has it; nothing is ever changed this way.
-rd() { cat "$1" 2>/dev/null || { [ -n "$SUDO" ] && $SUDO cat "$1" 2>/dev/null; }; }
+# Only the first 1 MiB: a script, a unit or a list of host keys fits, and what a parent process names can be a program
+# of a hundred megabytes.
+rd() { head -c 1048576 "$1" 2>/dev/null || { [ -n "$SUDO" ] && $SUDO head -c 1048576 "$1" 2>/dev/null; }; }
 exists() { [ -f "$1" ] || { [ -n "$SUDO" ] && $SUDO test -f "$1" 2>/dev/null; }; }
 km_check() {
     exists "$1" || return 1
