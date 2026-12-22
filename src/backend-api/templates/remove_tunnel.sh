@@ -975,11 +975,63 @@ if [ -n "$PIDS" ]; then
 fi
 
 # --- files of the one-command install ------------------------------------------------------------------
-# A rename keeps the key: the new service logs in with it.
 step "the one-command install's files"
 SSH_DIR="$HOME/.ssh"
+# A loop found only by its running process (no crontab line, a join with --service loop --ssh-dir): its launcher's
+# folder is one of the install's too.
+lines_on
+for rn in $RUNNERS; do
+    lines_off
+    case "$rn" in
+        */"telepy-${T_INSTALL:-/}.sh"|*/"telepy-${T_OLD_INSTALL:-/}.sh")
+            rn_d=${rn%/*}
+            case "$INSTALL_DIRS" in *"$NL$rn_d$NL"*) ;; *) [ -d "$rn_d" ] && INSTALL_DIRS="$INSTALL_DIRS$rn_d$NL" ;; esac ;;
+    esac
+done
+lines_off
+# All its folders are known now. Another install in one of them may use the same key for another server (the join names its
+# key file the same everywhere), and one in a container has no service file, crontab line or process that would say so:
+# its launcher and settings do. (Those in ~/.ssh were read with the loops above.) Read in every folder before any key goes.
+lines_on
+for IDIR in $INSTALL_DIRS; do
+    lines_off
+    [ "$IDIR" != "$SSH_DIR" ] || continue
+    for r in "$IDIR"/telepy-*.sh; do
+        case "$r" in *-uninstall.sh|*-ws.sh|"$IDIR/telepy-${T_INSTALL:-/}.sh"|"$IDIR/telepy-${T_OLD_INSTALL:-/}.sh") continue ;; esac
+        has_port "$r" || true
+    done
+done
+lines_off
+# A rename keeps the key: the new service logs in with it.
+KEY_FILES=$NL
 if [ "$T_MODE" != relabel ]; then
-    for k in "$SSH_DIR"/telepy_tunnel_*; do
+    lines_on
+    for IDIR in $INSTALL_DIRS; do
+        lines_off
+        # Another account's ~/.ssh (root's pass finds it through a system unit): its own pass knows what else that account
+        # uses the key for, and comes next.
+        k_who=$(ls -ld "$IDIR" 2>/dev/null | awk '{ print $3 }')
+        if [ "$IDIR" != "$SSH_DIR" ] && [ "$k_who" != "$ME" ] && [ "$IDIR" = "$(home_of "$k_who")/.ssh" ]; then continue; fi
+        for k in "$IDIR"/telepy_tunnel_*; do
+            [ -f "$k" ] || continue
+            KEY_FILES="$KEY_FILES$k$NL"
+            # Elsewhere the key may be another account's just the same: what its crontab starts counts.
+            k_who=$(ls -ld "$k" 2>/dev/null | awk '{ print $3 }')
+            case "$k_who" in "$ME"|""|*[!A-Za-z0-9._-]*) continue ;; esac
+            if [ "$ROOT" = 0 ] || ! command -v crontab >/dev/null 2>&1; then continue; fi
+            if k_cron=$(LC_ALL=C lim 10 $SUDO crontab -u "$k_who" -l 2>&1); then note_elsewhere "$k_cron" "a crontab line of $k_who" "$(home_of "$k_who")"
+            else
+                # No crontab is an answer; one that could not be read is not.
+                case "$k_cron" in *"no crontab"*|*"No such file"*) ;; *) KEY_ELSEWHERE="$KEY_ELSEWHERE (perhaps the crontab of $k_who, which could not be read)" ;; esac
+            fi
+        done
+    done
+    lines_off
+fi
+if [ "$KEY_FILES" != "$NL" ]; then
+    lines_on
+    for k in $KEY_FILES; do
+        lines_off
         case "$k" in *.pub) continue ;; esac
         [ -f "$k.pub" ] || continue
         if awk '{print $2}' "$k.pub" 2>/dev/null | grep -qxF -- "$T_KEY"; then
@@ -994,6 +1046,7 @@ if [ "$T_MODE" != relabel ]; then
             out kept key "$k (another tunnel's key)"
         fi
     done
+    lines_off
 fi
 for U in "$SSH_DIR/telepy-uninstall-$T_ID.sh" ${T_INSTALL:+"$SSH_DIR/telepy-$T_INSTALL-uninstall.sh"}; do
     kept_new "$U" && continue
@@ -1004,18 +1057,6 @@ for U in "$SSH_DIR/telepy-uninstall-$T_ID.sh" ${T_INSTALL:+"$SSH_DIR/telepy-$T_I
         fi
     fi
 done
-# A loop found only by its running process (no crontab line, a join with --service loop --ssh-dir): its launcher's
-# folder is one of the install's too.
-lines_on
-for rn in $RUNNERS; do
-    lines_off
-    case "$rn" in
-        */"telepy-${T_INSTALL:-/}.sh"|*/"telepy-${T_OLD_INSTALL:-/}.sh")
-            rn_d=${rn%/*}
-            case "$INSTALL_DIRS" in *"$NL$rn_d$NL"*) ;; *) [ -d "$rn_d" ] && INSTALL_DIRS="$INSTALL_DIRS$rn_d$NL" ;; esac ;;
-    esac
-done
-lines_off
 # Everything below is looked for in each folder this install keeps files in (INSTALL_DIRS).
 lines_on
 for IDIR in $INSTALL_DIRS; do

@@ -131,7 +131,7 @@ Telepy が付けたのではない名前（手書きや移行スクリプトで�
 
 - 別々の Telepy アカウントが、同じマシンにトンネルを向けることはできません（[1 台のマシンに持ち主は 1 人](./device-connections-identity.ja.md#1-台のマシンに持ち主は-1-人)を参照）。
 - OS アカウントが違う場合や、別のサーバーに接続する場合、以前は共通の名前がぶつかっていました。`telepy-tunnel.service`、コンテナ `telepy-tunnel`、`/etc/ssh/telepy_known_hosts`、`~/.ssh/telepy_known_hosts`、そしてトンネル番号で名付けた `telepy-tunnel-<n>`（データベースを複製した 2 台のサーバーでは番号が同じになります）です。今はすべてインストール ID で名付けています。
-- 1 つの OS アカウントが**同じ鍵で** 2 台のサーバーに接続している場合：削除のとき、もう一方のサーバーへ接続するもの（unit、スクリプト、実行中の ssh）が `~/.ssh/telepy_tunnel_*` を使っている限り、その鍵は残します（`kept key … another server`）。1 行のコマンドでの追加のループが止めるのは自分の ssh だけで、鍵ではなく known_hosts ファイルで見分けます。
+- 1 つの OS アカウントが**同じ鍵で** 2 台のサーバーに接続している場合：削除のとき、もう一方のサーバーへ接続するもの（unit、スクリプト、コンテナ、実行中の ssh）が、インストール先のフォルダー（`~/.ssh`、または `--ssh-dir` で指定した場所）の `telepy_tunnel_*` を使っている限り、その鍵は残します（`kept key … another server`）。1 行のコマンドでの追加のループが止めるのは自分の ssh だけで、鍵ではなく known_hosts ファイルで見分けます。
 - 調査は、別のサーバーへ接続するものを `kept other-server "<file or ssh> (port N)"`、共有の鍵を `note key-shared <path>` として報告します。「デバイスから Telepy へ」タブの「このデバイスの接続先」の図は、これをもとにサーバーごとに 1 行ずつ描きます。
 
 > [!NOTE]

@@ -344,64 +344,78 @@ async fn delete_removes_the_tunnel_service_from_the_device() {
 }
 
 /// 一行指令裝在容器裡的通道：盤點說它是容器（換連線方式說明不從這裡做），刪除時照標籤只拿掉它，連同設定、載體與
-/// compose 檔；名稱像、標籤是別人的容器不碰。
+/// compose 檔；名稱像、標籤是別人的容器不碰。金鑰跟著走，除非同一個資料夾裡另一個安裝（連到別台伺服器、也在容器裡，沒有
+/// 服務檔說得出來）還用著它。
 /// A tunnel the one command put in a container: the survey calls it one (switching says it is not done from here), and a
 /// delete removes exactly the container with this install's label, its settings, carrier and compose file. A
-/// container that looks alike but carries another label stays.
+/// container that looks alike but carries another label stays. The key goes too, unless another install in the same
+/// folder (to another server, in a container as well, so no service file says so) still uses it.
 #[tokio::test]
 async fn a_tunnel_in_a_container_is_surveyed_and_deleted_as_one() {
     let Some(lab) = Lab::start().await else { return };
     let alice = lab.user("alice").await;
-    let opts = common::lab::MachineOpts { shell: true, ..Default::default() };
-    let boxm = lab.machine_with("dock", &[("pi", &[&lab.service])], opts).await;
-    let home = boxm.account_home("pi");
-    let dev = lab.device_requesting(&alice, "dock", &boxm, 0).await;
-    lab.username(&alice, &dev, "pi").await;
-    let id = telepy_server::db::device_install::ensure(&lab.app.state.db, dev.tunnel_id).await.unwrap();
-    // 用 `--ssh-dir` 裝的：檔案不在 ~/.ssh，只有容器說得出在哪。/ Joined with `--ssh-dir`: only the container says where.
-    let ssh = home.join("tunnel-files");
-    std::fs::create_dir_all(&ssh).unwrap();
-    std::fs::create_dir_all(home.join("bin")).unwrap();
-    let mine = [format!("telepy-{id}.install"), format!("telepy-{id}.sh"), format!("telepy-{id}.known_hosts"), format!("telepy-{id}-ws.bin"), format!("telepy-docker-compose-{id}.yml")];
-    for f in &mine {
-        std::fs::write(ssh.join(f), "x\n").unwrap();
-    }
-    std::fs::write(ssh.join(&mine[1]), telepy_server::device_install::conf::LAUNCHER).unwrap();
-    std::fs::write(ssh.join(&mine[2]), "").unwrap();
-    let key = ssh.join("telepy_tunnel_ed25519");
-    std::fs::write(&key, "private\n").unwrap();
-    std::fs::write(key.with_extension("pub"), format!("{}\n", dev.key.public)).unwrap();
-    std::fs::write(
-        ssh.join(&mine[0]),
-        format!("FORMAT=1\nINSTALL_ID={id}\nSERVICE=compose\nCLIENT=builtin\nCLIENT_BIN={bin}\nGATEWAY_USER=telepy\nGATEWAY_HOST=127.0.0.1\nGATEWAY_PORT={gw}\nWAY=ssh\nKEY={key}\nFORWARD=127.0.0.1:22\n", bin = ssh.join(&mine[3]).display(), gw = lab.gw_port, key = key.display()),
-    )
-    .unwrap();
-    // 兩個容器：這個安裝的、別的安裝的。/ Two containers: this install's and another install's.
-    std::fs::write(
-        home.join("bin/docker"),
-        format!(
-            "#!/bin/sh\necho \"$*\" >> '{log}'\n[ \"$1\" != -H ] || shift 2\ncase \"$1\" in\n ps) case \"$*\" in *label=telepy.install={id}) echo c1 ;; *label=*) ;; *) echo c1; echo c2 ;; esac ;;\n inspect) case \"$3:$4\" in *.Name*:c1) echo /renamed ;; *.Name*) echo /telepy-zzzz9999 ;; *Cmd*:c1) echo sh; echo {ssh}/telepy-{id}.sh ;; *) echo ;; esac ;;\nesac\n",
-            log = home.join("docker.log").display(),
-            ssh = ssh.display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(home.join("bin/docker"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    for (name, shared) in [("dock", false), ("dock-shared", true)] {
+        let opts = common::lab::MachineOpts { shell: true, ..Default::default() };
+        let boxm = lab.machine_with(name, &[("pi", &[&lab.service])], opts).await;
+        let home = boxm.account_home("pi");
+        let dev = lab.device_requesting(&alice, name, &boxm, 0).await;
+        lab.username(&alice, &dev, "pi").await;
+        let id = telepy_server::db::device_install::ensure(&lab.app.state.db, dev.tunnel_id).await.unwrap();
+        // 用 `--ssh-dir` 裝的：檔案不在 ~/.ssh，只有容器說得出在哪。/ Joined with `--ssh-dir`: only the container says where.
+        let ssh = home.join("tunnel-files");
+        std::fs::create_dir_all(&ssh).unwrap();
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        let mine = [format!("telepy-{id}.install"), format!("telepy-{id}.sh"), format!("telepy-{id}.known_hosts"), format!("telepy-{id}-ws.bin"), format!("telepy-docker-compose-{id}.yml")];
+        for f in &mine {
+            std::fs::write(ssh.join(f), "x\n").unwrap();
+        }
+        std::fs::write(ssh.join(&mine[1]), telepy_server::device_install::conf::LAUNCHER).unwrap();
+        std::fs::write(ssh.join(&mine[2]), "").unwrap();
+        let key = ssh.join("telepy_tunnel_ed25519");
+        std::fs::write(&key, "private\n").unwrap();
+        std::fs::write(key.with_extension("pub"), format!("{}\n", dev.key.public)).unwrap();
+        std::fs::write(
+            ssh.join(&mine[0]),
+            format!("FORMAT=1\nINSTALL_ID={id}\nSERVICE=compose\nCLIENT=builtin\nCLIENT_BIN={bin}\nGATEWAY_USER=telepy\nGATEWAY_HOST=127.0.0.1\nGATEWAY_PORT={gw}\nWAY=ssh\nKEY={key}\nFORWARD=127.0.0.1:22\n", bin = ssh.join(&mine[3]).display(), gw = lab.gw_port, key = key.display()),
+        )
+        .unwrap();
+        let other = ["telepy-zzzz9999.sh", "telepy-zzzz9999.install", "telepy-zzzz9999.known_hosts"].map(|f| ssh.join(f));
+        if shared {
+            std::fs::write(&other[0], telepy_server::device_install::conf::LAUNCHER).unwrap();
+            std::fs::write(&other[1], format!("FORMAT=1\nINSTALL_ID=zzzz9999\nSERVICE=docker\nCLIENT=builtin\nGATEWAY_USER=telepy\nGATEWAY_HOST=elsewhere.example\nGATEWAY_PORT=2222\nWAY=ssh\nKEY={}\nFORWARD=127.0.0.1:22\n", key.display())).unwrap();
+            std::fs::write(&other[2], "elsewhere.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n").unwrap();
+        }
+        // 兩個容器：這個安裝的、別的安裝的。/ Two containers: this install's and another install's.
+        std::fs::write(
+            home.join("bin/docker"),
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{log}'\n[ \"$1\" != -H ] || shift 2\ncase \"$1\" in\n ps) case \"$*\" in *label=telepy.install={id}) echo c1 ;; *label=*) ;; *) echo c1; echo c2 ;; esac ;;\n inspect) case \"$3:$4\" in *.Name*:c1) echo /renamed ;; *.Name*) echo /telepy-zzzz9999 ;; *Cmd*:c1) echo sh; echo {ssh}/telepy-{id}.sh ;; *) echo ;; esac ;;\nesac\n",
+                log = home.join("docker.log").display(),
+                ssh = ssh.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(home.join("bin/docker"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
 
-    let v = lab.app.post(&format!("/api/reverse/server/{}/device-install/survey", dev.tunnel_id), Some(&alice.token), json!({})).await;
-    assert_eq!(v.json["switch"]["blocker"], "container", "{}", v.text);
-    let containers: Vec<&str> = v.json["parts"].as_array().unwrap().iter().filter(|p| p["kind"] == "container").filter_map(|p| p["name"].as_str()).collect();
-    assert_eq!(containers, ["renamed"], "found by its label: {}", v.text);
+        let v = lab.app.post(&format!("/api/reverse/server/{}/device-install/survey", dev.tunnel_id), Some(&alice.token), json!({})).await;
+        assert_eq!(v.json["switch"]["blocker"], "container", "{}", v.text);
+        let containers: Vec<&str> = v.json["parts"].as_array().unwrap().iter().filter(|p| p["kind"] == "container").filter_map(|p| p["name"].as_str()).collect();
+        assert_eq!(containers, ["renamed"], "found by its label: {}", v.text);
 
-    let r = lab.app.delete(&format!("/api/reverse/server/keys/{}?remove_service=true", dev.tunnel_id), Some(&alice.token)).await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-    let removed = || std::fs::read_to_string(home.join("docker.log")).unwrap_or_default().lines().filter(|l| l.starts_with("rm ")).map(str::to_string).collect::<Vec<_>>();
-    while removed().is_empty() || mine.iter().any(|f| ssh.join(f).exists()) {
-        assert!(tokio::time::Instant::now() < deadline, "removed {:?}, left {:?}\n{}", removed(), mine.iter().filter(|f| ssh.join(f).exists()).collect::<Vec<_>>(), r.text);
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        let r = lab.app.delete(&format!("/api/reverse/server/keys/{}?remove_service=true", dev.tunnel_id), Some(&alice.token)).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        let removed = || std::fs::read_to_string(home.join("docker.log")).unwrap_or_default().lines().filter(|l| l.starts_with("rm ")).map(str::to_string).collect::<Vec<_>>();
+        while removed().is_empty() || mine.iter().any(|f| ssh.join(f).exists()) {
+            assert!(tokio::time::Instant::now() < deadline, "removed {:?}, left {:?}\n{}", removed(), mine.iter().filter(|f| ssh.join(f).exists()).collect::<Vec<_>>(), r.text);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(removed(), ["rm -f c1"], "only this install's container");
+        for f in [key.clone(), key.with_extension("pub")] {
+            assert_eq!(f.exists(), shared, "{}: {}", f.display(), r.text);
+        }
+        assert!(!shared || (other.iter().all(|f| f.exists()) && r.text.contains("something else uses it too")), "{}", r.text);
     }
-    assert_eq!(removed(), ["rm -f c1"], "only this install's container");
 }
 
 /// 等某一則通知（最多 `secs` 秒）。/ Wait for one notification (at most `secs` seconds).

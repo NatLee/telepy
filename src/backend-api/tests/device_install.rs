@@ -854,12 +854,12 @@ async fn an_install_outside_the_ssh_folder_stays_there_and_is_removed_from_there
     assert_eq!(check.status, StatusCode::OK, "{}", check.text);
     assert_eq!(check.json["uninstall_script"].as_str(), Some(format!("sh {}/telepy-{install}.sh uninstall", persist.display()).as_str()), "{}", check.text);
 
-    // 刪除通道：那個目錄裡只剩金鑰。/ Deleting the tunnel leaves only the key in that folder.
+    // 刪除通道：那個目錄裡什麼都不剩，金鑰也是。/ Deleting the tunnel leaves nothing in that folder, the key neither.
     let r = lab.app.delete(&format!("/api/reverse/server/keys/{id}?remove_device_keys=true&remove_service=true"), Some(&alice.token)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {
-        let left: Vec<String> = std::fs::read_dir(&persist).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !n.starts_with("telepy_tunnel_")).collect();
+        let left: Vec<String> = std::fs::read_dir(&persist).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         if left.is_empty() && !alive(&format!("telepy-{install}")) {
             break;
         }

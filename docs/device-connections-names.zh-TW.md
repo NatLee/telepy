@@ -131,7 +131,7 @@ Windows 也會盤點是什麼在跑這條通道：服務、工作排程、Run �
 
 - 不同的 Telepy 帳號，不能把通道指到同一台機器（見[一台機器一個主人](./device-connections-identity.zh-TW.md#一台機器一個主人)）。
 - 不同的 OS 帳號，或連到不同伺服器時，以前會撞到共用的名稱：`telepy-tunnel.service`、容器 `telepy-tunnel`、`/etc/ssh/telepy_known_hosts`、`~/.ssh/telepy_known_hosts`，以及用通道編號取名的 `telepy-tunnel-<n>`（兩台伺服器的資料庫是複製來的話，編號會一樣）。現在這些全都改用安裝代號命名了。
-- 同一個 OS 帳號用**同一把金鑰**連兩台伺服器時：刪除時，只要還有連到另一台伺服器的東西（unit、腳本、正在跑的 ssh）在用 `~/.ssh/telepy_tunnel_*`，它就會留著（`kept key … another server`）。一行指令加入的迴圈只停自己的 ssh，靠的是它的 known_hosts 檔，而不是金鑰。
+- 同一個 OS 帳號用**同一把金鑰**連兩台伺服器時：刪除時，只要還有連到另一台伺服器的東西（unit、腳本、容器、正在跑的 ssh）在用安裝資料夾（`~/.ssh`，或安裝時用 `--ssh-dir` 指定的）裡的 `telepy_tunnel_*`，它就會留著（`kept key … another server`）。一行指令加入的迴圈只停自己的 ssh，靠的是它的 known_hosts 檔，而不是金鑰。
 - 盤點會把連到別台伺服器的東西回報成 `kept other-server "<file or ssh> (port N)"`，共用的金鑰回報成 `note key-shared <path>`。「裝置連到 Telepy」分頁的「這台裝置連到哪裡」圖，就照這些一台伺服器畫一列。
 
 > [!NOTE]

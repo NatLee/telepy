@@ -896,6 +896,9 @@ pub fn explain_login_error(err: &str, username: &str) -> String {
     let e = err.to_ascii_lowercase();
     if e.contains("device auth") {
         format!("The tunnel is up, but this machine's SSH server did not accept Telepy's key for {username}. Check that sshd reads ~/.ssh/authorized_keys (AuthorizedKeysFile) and allows public keys for {username}.")
+    } else if e.contains("handshake") && e.contains("disconnected") {
+        // 連得上、還沒登入就被關掉：不是「沒有人回」。/ It answered and closed before the login: not "nothing answered".
+        format!("The tunnel is up, but this machine's SSH server closed the connection before the login. OpenSSH does that for a while after many connections in a row: wait a few minutes, then create a new command for this tunnel in Telepy. ({err})")
     } else if e.contains("connect") || e.contains("timed out") || e.contains("refused") {
         format!("The tunnel is up, but nothing answered on this machine's SSH port. Is the SSH server running? ({err})")
     } else {
