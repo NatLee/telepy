@@ -711,3 +711,32 @@ async fn a_new_devices_only_command_leaves_an_existing_tunnel_alone() {
     assert_eq!(app.get(&format!("/api/reverse/join/{id}"), Some(web)).await.json["phase"], "waiting", "the command stays usable");
     assert_eq!(register(token_of(&guarded), new.public.clone(), "new-box").await.status, StatusCode::CREATED);
 }
+
+/// Windows 腳本的 token 檔：讀一次就刪，只收一般檔案；要求權限後接手的那個視窗，指令列上也沒有 token。
+/// The Windows script's token file: removed once read, plain files only; and the elevated window that takes over after
+/// UAC has no token on its command line either.
+#[tokio::test]
+async fn the_windows_script_hands_the_token_over_in_a_file() {
+    let app = common::spawn().await;
+    let text = app.get("/api/join/install.ps1", None).await.text;
+    let again = text.lines().find(|l| l.trim_start().starts_with("$again = ")).expect("the relaunch line");
+    assert!(again.contains("-TokenFile $handed") && !again.contains("-Token $Token"), "{again}");
+
+    // 真的 PowerShell（PWSH = pwsh 的路徑；沒有就只看上面的文字）。/ A real PowerShell (PWSH = its path; without it only the text above).
+    let Ok(pwsh) = std::env::var("PWSH") else { return };
+    let dir = std::env::temp_dir().join(format!("telepy-ps-token-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("folder")).unwrap();
+    for (name, body) in [("plain", "  tpj_abc \r\nsecond line\n"), ("target", "tpj_kept\n")] {
+        std::fs::write(dir.join(name), body).unwrap();
+    }
+    std::os::unix::fs::symlink(dir.join("target"), dir.join("link")).unwrap();
+    let functions = text.split("# --- HTTP:").next().unwrap();
+    let cases = "foreach ($n in 'plain', 'plain', 'folder', 'link') { try { \"$n=\" + (Read-TokenFile (Join-Path $env:HOME $n)) } catch { \"$n!\" + ($_.Exception.Message -replace '.*(cannot read|is a folder|is a link).*', '$1') } }";
+    let script = dir.join("cases.ps1");
+    std::fs::write(&script, format!("{functions}\n{cases}\n")).unwrap();
+    let out = std::process::Command::new(&pwsh).args(["-NoProfile", "-File"]).arg(&script).env("HOME", &dir).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(said.lines().collect::<Vec<_>>(), ["plain=tpj_abc", "plain!cannot read", "folder!is a folder", "link!is a link"], "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!dir.join("plain").exists() && dir.join("target").exists() && dir.join("link").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
