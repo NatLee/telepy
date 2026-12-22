@@ -33,7 +33,7 @@ fn private_half(file: &Path) -> Option<PathBuf> {
 /// `telepy keys check <target>`: the same ssh config as `telepy ssh`, then hop by hop.
 fn keys_check(api: &Api, target: &str, yes: bool, as_json: bool, identity: Option<PathBuf>) -> Result<i32> {
     let opts = SshOpts { via: "auto".into(), no_check: true, identity, ..Default::default() };
-    let p = write_ssh_config(api, target, &opts)?;
+    let p = write_ssh_config(api, &dashboard(api)?.tunnels, target, &opts)?;
     keycheck::report(api, &keycheck::Target { tunnel_id: p.tunnel_id, tunnel: &p.tunnel, account: &p.account }, &p.file, &p.alias, yes, as_json)
 }
 

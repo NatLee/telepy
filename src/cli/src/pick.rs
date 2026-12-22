@@ -138,6 +138,7 @@ impl List {
             .into_iter()
             .map(|r| Row { name: crate::clean::line(&r.name).into_owned(), cells: r.cells.iter().map(|c| Cell { text: crate::clean::line(&c.text).into_owned(), ..*c }).collect(), ..r })
             .collect();
+        let words = Words { title: crate::clean::line(&words.title).into_owned(), ..words };
         let mut list = List { words, rows, filter: String::new(), shown: Vec::new(), at: None, top: 0, page: 1 };
         list.apply();
         list
@@ -808,6 +809,15 @@ mod tests {
         assert!(l.frame(80, 24, Paint::TrueColor).lines[6].contains("\x1b[32monline"));
         assert!(l.frame(80, 24, Paint::Ansi256).lines[5].contains("48;5;"));
         assert!(!l.frame(80, 24, Paint::Mono).lines.concat().contains('\x1b'));
+    }
+
+    #[test]
+    fn a_name_cannot_write_to_the_screen() {
+        let bad = "box\x1b[2J\nx\u{202e}";
+        let mut l = List::new(Words { title: format!("Choose an account on {bad}"), ..words() }, vec![row(bad, "online", bad, bad)]);
+        for line in text(&mut l, 100, 24) {
+            assert!(!line.contains(['\x1b', '\n', '\u{202e}']), "{line:?}");
+        }
     }
 
     #[test]

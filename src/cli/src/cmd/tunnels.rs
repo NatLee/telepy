@@ -71,7 +71,7 @@ pub(super) fn account(api: &Api, tunnel: &Value, wanted: Option<&str>) -> Result
     if let (1, Some(only)) = (list.len(), list.first()) {
         return Ok(only.clone());
     }
-    Err(choose::SeveralAccounts { id, tunnel: name_of(tunnel).to_string(), accounts: list.into_iter().map(|(_, n)| n).collect() }.into())
+    Err(choose::SeveralAccounts { tunnel: name_of(tunnel).to_string(), accounts: list.into_iter().map(|(_, n)| n).collect() }.into())
 }
 
 pub(super) fn label_list(t: &Value) -> Vec<String> {

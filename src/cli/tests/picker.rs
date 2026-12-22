@@ -22,12 +22,19 @@ fn tunnel(id: i64, name: &str, health: &str) -> Value {
 
 /// 三條通道的假伺服器：`nas` 有兩個帳號、沒有預設；`slow` 秒後才回清單。/ A fake server with three tunnels: `nas` has two accounts and no default; the list takes `slow` to answer.
 fn server(tunnels: Vec<Value>, slow: Duration) -> String {
+    asked(tunnels, slow).0
+}
+
+/// 同上，連同它被問過的路徑。/ The same, with the paths it was asked for.
+fn asked(tunnels: Vec<Value>, slow: Duration) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
+    let paths = Arc::new(Mutex::new(Vec::new()));
+    let seen_paths = paths.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
-            let tunnels = tunnels.clone();
+            let (tunnels, paths) = (tunnels.clone(), seen_paths.clone());
             std::thread::spawn(move || {
                 let mut seen = Vec::new();
                 let mut buf = [0u8; 2048];
@@ -39,6 +46,7 @@ fn server(tunnels: Vec<Value>, slow: Duration) -> String {
                 }
                 let request = String::from_utf8_lossy(&seen).to_string();
                 let path = request.split_whitespace().nth(1).unwrap_or("");
+                paths.lock().unwrap().push(path.to_string());
                 let (status, body) = if path.starts_with("/api/reverse/server/dashboard") {
                     std::thread::sleep(slow);
                     ("200 OK", json!({ "tunnels": tunnels, "latency": { "7001": 8.0 } }))
@@ -57,7 +65,7 @@ fn server(tunnels: Vec<Value>, slow: Duration) -> String {
             });
         }
     });
-    url
+    (url, paths)
 }
 
 fn devices() -> String {
@@ -91,7 +99,13 @@ impl Terminal {
         let home = tempfile::tempdir().unwrap();
         let (mut m, mut s) = (0, 0);
         let mut size = window(80, 24);
-        assert_eq!(unsafe { libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) }, 0);
+        // 一次開一個：macOS 的 openpty 用 ptsname 的共用緩衝區找自己的另一端，幾個執行緒同時開會拿錯或開不成。
+        // One at a time: macOS's openpty finds its other end through ptsname's shared buffer, so threads opening at
+        // once get the wrong one or none.
+        static OPENING: Mutex<()> = Mutex::new(());
+        let opening = OPENING.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(unsafe { libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) }, 0, "{}", std::io::Error::last_os_error());
+        drop(opening);
         let (master, slave) = unsafe { (File::from_raw_fd(m), OwnedFd::from_raw_fd(s)) };
         // 主控端不能留給子程序：不然它自己握著，永遠等不到掛斷。/ The child must not inherit the master, or it would hold its own terminal open.
         unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
@@ -243,6 +257,44 @@ fn a_device_is_picked_with_the_keys_and_the_full_command_is_shown() {
     t.press("old\r");
     let (status, all) = t.end();
     assert!(status.success() && after_menu(&all).starts_with("→ telepy status old\n"), "{all:?}");
+}
+
+/// 一個指令只讀一次通道清單：選完、問完帳號，或自己先查過通道（`forward`、`vpn`）之後，不再向伺服器要一次。
+/// A command reads the tunnel list once: after a pick, after the account was asked, or after it looked the tunnel up
+/// itself (`forward`, `vpn`), the server is not asked for it again.
+#[test]
+fn the_tunnel_list_is_read_once() {
+    // (指令、等到的字與按的鍵、問了幾次帳號、最後要的是哪一條與哪個帳號的設定)
+    // (command, what to wait for and the keys, how often the accounts were asked for, whose config it asked for last)
+    let cases: &[(&[&str], &[(&str, &str)], usize, &str)] = &[
+        (&["ssh"], &[("Choose a device", "\r")], 2, "/tunnels/server/config/1?username_id=3"),
+        (&["ssh"], &[("Choose a device", "nas\r"), ("Choose an account", "\x1b[B\r")], 2, "/tunnels/server/config/2?username_id=2"),
+        (&["sftp", "nas"], &[("Choose an account", "\r")], 2, "/tunnels/server/config/2?username_id=1"),
+        (&["ssh", "2"], &[("Choose an account", "\r")], 2, "/tunnels/server/config/2?username_id=1"),
+        (&["ssh", "box"], &[], 1, "/tunnels/server/config/1?username_id=3"),
+        (&["vpn", "10.9.0.0/24", "--check"], &[("Choose a device", "\r")], 2, "/tunnels/server/config/1?username_id=3"),
+        (&["vpn", "nas", "10.9.0.0/24", "--check"], &[("Choose an account", "\r")], 2, "/tunnels/server/config/2?username_id=1"),
+        (&["forward", "box", "localhost:8080"], &[], 1, "/tunnels/server/config/1?username_id=3"),
+    ];
+    std::thread::scope(|scope| {
+        for (args, steps, accounts, config) in cases {
+            scope.spawn(move || {
+                let (url, paths) = asked(vec![tunnel(1, "box", "online"), tunnel(2, "nas", "online"), tunnel(3, "old", "offline")], Duration::ZERO);
+                let mut t = Terminal::open(&url, args, &[]);
+                for (seen, keys) in *steps {
+                    t.wait_for(seen);
+                    t.press(keys);
+                }
+                let (status, all) = t.end();
+                let paths = paths.lock().unwrap().clone();
+                // 走到要 ssh 設定那一步才停（假伺服器沒有），所以清單該讀的都讀過了。/ It got as far as asking for the ssh
+                // config (which the fake server has not), so every read of the list has happened.
+                assert!(status.code() == Some(1) && paths.last().map(String::as_str) == Some(*config), "{args:?}: {all:?} {paths:?}");
+                let count = |what: &str| paths.iter().filter(|p| p.contains(what)).count();
+                assert_eq!((count("/api/reverse/server/dashboard"), count("/usernames"), count("/tunnels/server/config/")), (1, *accounts, 1), "{args:?}: {paths:?}");
+            });
+        }
+    });
 }
 
 #[test]
