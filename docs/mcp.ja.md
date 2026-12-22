@@ -98,6 +98,7 @@ MCP client ── POST /mcp ─────────────────�
 | `network:scan` | デバイスのネットワーク上の機器を探す | `lan_scan`、`lan_check`、`lan_os`（自分が所有する、または ADMIN のトンネルのみ） |
 | `browser:use` | デバイスとして Web を閲覧 | `browser_ports` / `browser_open` / `browser_navigate` / `browser_read` / `browser_screenshot` / `browser_click` / `browser_type` / `browser_close` |
 | `proxy:use` | デバイスをネットワークプロキシとして使う | MCP のツールはなし：接続は `/ws/proxy/` を通ります。[デバイスプロキシ](./proxy.ja.md)を参照 |
+| `tunnels:delete` | トンネルの削除 | `delete_tunnel`（所有または ADMIN のトンネルのみ。自分でチェックしたときだけ付与され、画面が先に確認を求めます） |
 
 承認ページでは、`ssh:exec`、`ssh:files`、`browser:use` に「変更可能」、残りの 2 つに「読み取りのみ」のタグが付きます。
 
@@ -268,7 +269,7 @@ Telepy は 30 秒ごとに確認します。grant やトークンを失効させ
 
 ### ステップアップが必要なトンネル
 
-トンネルによっては、セッションの前に毎回、第二要素での確認を全員に求めます。エージェントにはこれができないので、こうしたトンネルでは SSH セッションもブラウザも開けず、`lan_scan` も実行できません。
+トンネルによっては、セッションの前に毎回、第二要素での確認を全員に求めます。エージェントにはこれができないので、こうしたトンネルでは SSH セッションもブラウザも開けず、`lan_scan` の実行もトンネルの削除もできません。
 
 `list_tunnels` が `requires_step_up` を返すので、エージェントは試す前にわかります。
 

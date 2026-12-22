@@ -168,6 +168,10 @@ pub enum Cmd {
     ///
     /// --now has Telepy do it through the tunnel, --here does it on this computer (which must be the device), --print prints the command to run there. It only accepts that tunnel's key: it never adds a tunnel or changes the key. Only the tunnel's owner can rejoin it.
     Rejoin(RejoinArgs),
+    /// Delete a tunnel for good, cleaning its device first
+    ///
+    /// It lists what goes with the tunnel (who it is shared with, who is using it, the apps that reach it, what comes off the device), then asks you to type its name. While the device is connected, Telepy first takes the tunnel's service and the keys it installed off it. Deleting needs the tunnels:delete permission, which a sign-in gets only when you tick it on the approval page: telepy rm signs you in again for it when it is missing.
+    Rm(RmArgs),
     /// Your SSH keys in Telepy, and why ssh won't get in
     ///
     /// ls lists them, add opens your browser to add this computer's key, and check finds out whether ssh gets into a device and fixes what Telepy can.

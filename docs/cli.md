@@ -180,7 +180,7 @@ telepy whoami                                           # who, and with which to
 telepy logout
 ```
 
-The browser sign-in asks for everything the CLI can do (`tunnels:read ssh:exec ssh:files network:scan browser:use proxy:use tunnels:join`), and you choose what to allow on the approval page. `tunnels:join`, which lets `telepy join` put machines on your account, starts unticked there. Ones an older server doesn't know are left out. See [Scopes](cli-tokens.md#scopes) for what each one allows.
+The browser sign-in asks for everything the CLI can do (`tunnels:read ssh:exec ssh:files network:scan browser:use proxy:use tunnels:join`), and you choose what to allow on the approval page. `tunnels:join`, which lets `telepy join` put machines on your account, starts unticked there. Deleting a tunnel (`tunnels:delete`) is not asked for at all: `telepy rm` signs you in again for it when you first use it, and the approval page has you confirm before it can be ticked. Ones an older server doesn't know are left out. See [Scopes](cli-tokens.md#scopes) for what each one allows.
 
 After you approve, the browser lands on Telepy's "signed in" page. It shows what the CLI may do now and a few commands to try, and it follows the approval page's look from **Site settings → Sign-in**. An older Telepy server without that page gets a small page drawn by the CLI itself.
 

@@ -20,11 +20,14 @@ export const SCOPES: { scope: string; label: TranslationKey; description: Transl
     },
     // 沒有 MCP 工具：連線走 /ws/proxy/ 或代理位址。/ No MCP tools: connections ride /ws/proxy/ or the proxy address.
     { scope: "proxy:use", label: "oauth.scope.proxyUse", description: "oauth.scope.proxyUseDescription", tools: [] },
+    // 要明說、還要再確認一次才給。/ Given only when asked for by name and confirmed once more.
+    { scope: "tunnels:delete", label: "oauth.scope.tunnelsDelete", description: "oauth.scope.tunnelsDeleteDescription", tools: ["delete_tunnel"] },
 ];
 
 export const TOOL_LABELS: Record<string, TranslationKey> = {
     list_tunnels: "activity.tool.list_tunnels",
     tunnel_status: "activity.tool.tunnel_status",
+    delete_tunnel: "activity.tool.delete_tunnel",
     ssh_session_open: "activity.tool.ssh_session_open",
     ssh_exec: "activity.tool.ssh_exec",
     ssh_session_close: "activity.tool.ssh_session_close",

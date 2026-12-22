@@ -168,7 +168,7 @@ export const PLACEHOLDER = { tunnel: "<tunnel>", account: "<account>", other: "<
 
 /** 範例需要什麼：一個 scope、你的 SSH 金鑰（ssh / scp / sftp 走系統的 OpenSSH）、登入時要自己勾的 `tunnels:join`，或 API
  * token（`tunnels:manage`）。 */
-export type CliNeed = "tunnels:read" | "ssh:exec" | "ssh:files" | "network:scan" | "browser:use" | "proxy:use" | "tunnels:join" | "tunnels:manage" | "ssh-key";
+export type CliNeed = "tunnels:read" | "ssh:exec" | "ssh:files" | "network:scan" | "browser:use" | "proxy:use" | "tunnels:join" | "tunnels:delete" | "tunnels:manage" | "ssh-key";
 
 /** 瀏覽器登入預設就有的 scope：CLI 用得到的全部；`tunnels:join` 有要但同意頁不預先勾，`tunnels:manage` 只有 token 有。 */
 export const LOGIN_SCOPES: readonly CliNeed[] = ["tunnels:read", "ssh:exec", "ssh:files", "network:scan", "browser:use", "proxy:use"];
@@ -312,6 +312,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     { usage: "keys [ls] | add [<file>] [--device <tunnel>] | check <tunnel>[@account] [--yes]", key: "keys", needs: [] },
     { usage: "join [--yes] | --print [--name <name>] [--via auto|ssh|web] [--no-sudo|--docker|--compose|--windows|--openwrt] [--wait] [--json] | status | wait | cancel <id>", key: "join", needs: ["tunnels:join"] },
     { usage: "rejoin <tunnel> --print [--no-sudo|--docker|--compose|--windows|--openwrt] [--wait] [--json] | --now | --here [--yes]", key: "rejoin", needs: ["tunnels:join"] },
+    { usage: "rm <tunnel> [--yes] [--keep-device] [--revoke-apps] [--json]", key: "rm", needs: ["tunnels:delete"] },
     { usage: "doctor", key: "doctor", needs: [] },
     { usage: "update [--check] [--to <version>]", key: "update", needs: [] },
     { usage: "uninstall [--dry-run] [--yes] [--purge]", key: "uninstall", needs: [] },

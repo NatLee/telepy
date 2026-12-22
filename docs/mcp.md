@@ -96,6 +96,7 @@ MCP client ── POST /mcp ─────────────────�
 | `network:scan` | Discover machines on your devices' networks | `lan_scan`, `lan_check`, `lan_os` (only on tunnels you own or are ADMIN on) |
 | `browser:use` | Browse the web as your devices | `browser_ports` / `browser_open` / `browser_navigate` / `browser_read` / `browser_screenshot` / `browser_click` / `browser_type` / `browser_close` |
 | `proxy:use` | Use your devices as a network proxy | none over MCP: connections go through `/ws/proxy/`, see [Device proxy](./proxy.md) |
+| `tunnels:delete` | Delete tunnels | `delete_tunnel` (only on tunnels you own or are ADMIN on; never given unless you tick it, and the page asks you to confirm) |
 
 `ssh:exec`, `ssh:files` and `browser:use` carry a **Can make changes** tag on the approval page. The other two are marked **Read only**.
 
@@ -266,7 +267,7 @@ If the app simply wasn't given a scope, the error tells the agent to ask you to 
 
 ### Tunnels that require step-up
 
-Some tunnels ask everyone to confirm with a second factor before every session. An agent can't do that, so on those tunnels it can't open SSH sessions or browsers, or run `lan_scan`.
+Some tunnels ask everyone to confirm with a second factor before every session. An agent can't do that, so on those tunnels it can't open SSH sessions or browsers, run `lan_scan`, or delete the tunnel.
 
 `list_tunnels` shows `requires_step_up`, so the agent knows before it tries.
 

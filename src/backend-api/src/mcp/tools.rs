@@ -184,6 +184,51 @@ impl TelepyMcp {
         Ok(CallToolResult::structured(json!({ "scan": summary.status, "new_hosts": summary.inserted, "hosts": hosts })))
     }
 
+    #[tool(description = "Delete a tunnel for good. Its shares, usernames, LAN hosts, recordings and tunnel tokens go with it, apps limited to it lose it, open sessions on it are closed, and (unless told otherwise) the tunnel's service and the keys Telepy installed are taken off the device while it is still connected. It cannot be undone: ask the person first, then pass the tunnel's exact name as confirm_name. Needs scope tunnels:delete (which a person grants apart, with a warning) and that the user owns the tunnel or is an ADMIN on it. Takes up to two minutes with the device online; the reply lists what was cleaned up and each step's outcome.", annotations(title = "Delete tunnel", read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = true))]
+    async fn delete_tunnel(&self, Extension(parts): Extension<axum::http::request::Parts>, Parameters(args): Parameters<DeleteTunnelArgs>) -> Result<CallToolResult, ErrorData> {
+        let p = principal(&parts)?;
+        let started = Instant::now();
+        if let Some(r) = refused(&p, crate::auth::api_tokens::DELETE) {
+            return Ok(r);
+        }
+        let db = &self.state.db;
+        let not_found = || fail(format!("Tunnel {} not found. Call list_tunnels to see the tunnels you can use.", args.tunnel_id));
+        if !p.tunnel_allowed(args.tunnel_id) {
+            return Ok(not_found());
+        }
+        let Some(tunnel) = db::tunnels::by_id(db, args.tunnel_id).await.ok().flatten() else { return Ok(not_found()) };
+        if permissions::effective_for(db, p.user.id, &tunnel).await.ok().flatten().is_none() {
+            return Ok(not_found());
+        }
+        // 要人確認身分的通道，連 session 都不讓 agent 開，更不讓它刪（`destroy_now` 對每一種委派的憑證都擋；這裡先說清楚）。
+        // A tunnel that asks people to confirm it's them lets an agent open no session, let alone delete it
+        // (`destroy_now` refuses every handed-out credential; this says so first, in an agent's words).
+        if tunnel.require_step_up {
+            return Ok(fail(STEP_UP_REFUSAL.to_string()));
+        }
+        // 第二次確認：名字要一字不差。錯了不把對的名字回給它（那樣它照抄重送就過了）。
+        // The second check: the name, to the letter. A wrong one is not answered with the right one (which it could
+        // simply send back).
+        if args.confirm_name != tunnel.host_friendly_name {
+            return Ok(fail("Nothing was deleted: confirm_name is not this tunnel's exact name. Ask the person which tunnel to delete and to confirm it, then call again with the name as list_tunnels shows it.".to_string()));
+        }
+        let opts = crate::api::tunnels::DeleteOptions { remove_device_keys: Some(args.remove_device_keys.unwrap_or(true)), remove_service: Some(args.remove_service.unwrap_or(true)), ..Default::default() };
+        // 跟 REST 一樣在自己的 task 裡跑到完：客戶端等不及走了，刪除也不會停在半路。/ As over REST, in a task of its
+        // own to the end: a client that stops waiting does not leave the delete half done.
+        let (state, user, id) = (self.state.clone(), p.user.clone(), tunnel.id);
+        let out = crate::api::detached::to_the_end(async move { crate::api::tunnels::destroy_now(&state, &user, id, opts, crate::api::tunnels::DeletedBy::Credential).await }).await;
+        let (report, error) = match out {
+            Ok(Ok(axum::Json(report))) => (Some(report), None),
+            Ok(Err(e)) => (None, Some(e.body.get("detail").or_else(|| e.body.get("error")).and_then(Value::as_str).unwrap_or("The tunnel could not be deleted.").to_string())),
+            Err(_) => (None, Some("The delete stopped before it finished; call list_tunnels to see whether the tunnel is still there.".to_string())),
+        };
+        self.audit(&p, "delete_tunnel", started, Audit { tunnel_id: Some(tunnel.id), detail: Some(tunnel.host_friendly_name.clone()), error: error.clone(), ..Default::default() }).await;
+        match (report, error) {
+            (Some(report), _) => Ok(CallToolResult::structured(report)),
+            (None, e) => Ok(fail(e.unwrap_or_default())),
+        }
+    }
+
     #[tool(description = "Send a Wake-on-LAN packet to a LAN host from its tunnel's device (the device runs wakeonlan, etherwake or python3; PowerShell on Windows). Needs scope ssh:exec, an account you may use on the device and a MAC address from an earlier scan. The machine must have Wake-on-LAN turned on and usually takes 10–60 s to start; check it afterwards with lan_check.", annotations(title = "Wake LAN host", read_only_hint = false, destructive_hint = false, open_world_hint = true))]
     async fn lan_wake(&self, Extension(parts): Extension<axum::http::request::Parts>, Parameters(args): Parameters<LanWakeArgs>) -> Result<CallToolResult, ErrorData> {
         let p = principal(&parts)?;

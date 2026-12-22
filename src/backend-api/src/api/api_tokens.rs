@@ -200,6 +200,12 @@ async fn create(State(state): State<AppState>, headers: HeaderMap, AuthUser(me):
     let name = api_tokens::validate_name(body.get("name").and_then(Value::as_str).unwrap_or_default()).map_err(|e| ApiError::field("name", e))?;
     let requested: Vec<String> = body.get("scopes").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
     let scopes = api_tokens::parse_scopes(&requested).map_err(|e| ApiError::field("scopes", e))?;
+    // 救不回來的 scope 要再點名一次（視窗上是那個警告）。/ A scope that can do what cannot be undone is named once more
+    // (the warning in the dialog).
+    let confirmed: Vec<&str> = body.get("confirm").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    if let Some(s) = scopes.iter().find(|s| crate::oauth::is_danger_scope(s) && !confirmed.contains(&s.as_str())) {
+        return Err(ApiError::field("scopes", format!("{s} lets this token delete tunnels for good. Name it in `confirm` as well to say you mean it.")));
+    }
     let site = db::settings::get_solo(&state.db).await?;
     let expires = check_expiry(body.get("expires_at").unwrap_or(&Value::Null), chrono::Utc::now(), site.api_token_max_days, site.api_token_allow_never).map_err(|e| ApiError::field("expires_at", e))?;
     let expires_db = expires.map(db_time).unwrap_or_else(|| NEVER.to_string());

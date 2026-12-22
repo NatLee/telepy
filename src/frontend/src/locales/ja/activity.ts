@@ -77,6 +77,7 @@ export const activity: Record<keyof typeof source, string> = {
     "activity.screenshotNote": "スクリーンショットを撮影（画像は保存されません）",
     "activity.tool.list_tunnels": "トンネル一覧",
     "activity.tool.tunnel_status": "トンネル状態",
+    "activity.tool.delete_tunnel": "トンネルを削除",
     "activity.tool.ssh_session_open": "セッション開始",
     "activity.tool.ssh_exec": "コマンド実行",
     "activity.tool.ssh_session_close": "セッション終了",

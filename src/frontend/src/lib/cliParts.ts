@@ -226,6 +226,7 @@ export const CLI_PARTS: Readonly<Record<string, CommandSpec>> = {
     "join wait": { is: "cli.part.joinWait", args: ["cli.part.joinId"] },
     "join cancel": { is: "cli.part.joinCancel", args: ["cli.part.joinId"] },
     rejoin: { is: "cli.part.rejoin", args: [tunnel], flags: { ...JOIN_FLAGS, "--now": { label: "cli.part.rejoinNow" }, "--here": { label: "cli.part.rejoinHere" }, "--yes": { label: "cli.part.joinYes" } } },
+    rm: { is: "cli.part.rm", args: [tunnel], flags: { "--yes": { label: "cli.part.rmYes" }, "--keep-device": { label: "cli.part.rmKeepDevice" }, "--revoke-apps": { label: "cli.part.rmRevokeApps" }, "--json": json } },
     "recordings ls": { is: "cli.part.recordingsLs", flags: { "--tunnel": onlyTunnel } },
     "recordings play": { is: "cli.part.recordingsPlay", args: ["cli.part.recordingId"], flags: { "--speed": { label: "cli.part.speed", value: "required" } } },
     "config install": { is: "cli.part.configInstall", args: [tunnel], repeat: true, flags: { "--all": { label: "cli.part.allTunnels" }, "--via": via } },

@@ -92,7 +92,43 @@ async fn tokens_scopes_restriction_expiry_and_revocation() {
     }
     // scope 不夠 → 403 token_scope（而且說缺哪個）。/ Missing scope → 403 token_scope naming it.
     let r = app.request(Method::DELETE, &format!("/api/reverse/server/keys/{a}"), Some(&read), None).await;
-    assert_eq!((r.status, r.json["code"].as_str(), r.json["scope"].as_str()), (StatusCode::FORBIDDEN, Some("token_scope"), Some("tunnels:manage")), "{}", r.text);
+    assert_eq!((r.status, r.json["code"].as_str(), r.json["scope"].as_str()), (StatusCode::FORBIDDEN, Some("token_scope"), Some("tunnels:delete")), "{}", r.text);
+
+    // 刪除通道是它自己的 scope：有「管理」也刪不了、連刪除前的檢查都看不到；要它的 token 建立時得再點名一次；有了才刪得掉，
+    // 而且照樣受通道限制。/ Deleting a tunnel is a scope of its own: "manage" neither deletes nor sees the check before
+    // a delete; a token that wants it names it once more when it is made; and with it the delete works, inside the
+    // token's tunnel limit as ever.
+    let (manage, row) = create(&app, &web, json!({"name": "manage", "scopes": ["tunnels:read", "tunnels:manage"], "expires_at": in_days(10)})).await;
+    assert_eq!(row["scopes"], json!(["tunnels:read", "tunnels:join", "tunnels:manage"]), "manage brings join, never delete: {row}");
+    for (m, p) in [(Method::DELETE, format!("/api/reverse/server/keys/{a}")), (Method::GET, format!("/api/reverse/server/{a}/delete-check")), (Method::POST, format!("/api/reverse/server/{a}/delete/skip-device"))] {
+        let r = app.request(m.clone(), &p, Some(&manage), None).await;
+        assert_eq!((r.status, r.json["code"].as_str(), r.json["scope"].as_str()), (StatusCode::FORBIDDEN, Some("token_scope"), Some("tunnels:delete")), "{m} {p}: {}", r.text);
+    }
+    assert_eq!(app.request(Method::PATCH, &format!("/api/reverse/server/keys/{a}"), Some(&manage), Some(json!({"description": "still mine to change"}))).await.status, StatusCode::OK, "manage still changes a tunnel");
+    for confirm in [json!(null), json!([]), json!(["tunnels:manage"])] {
+        let r = app.post("/api/auth/tokens", Some(&web), json!({"name": "unsure", "scopes": ["tunnels:read", "tunnels:delete"], "confirm": confirm, "expires_at": in_days(10)})).await;
+        assert!(r.status == StatusCode::BAD_REQUEST && r.json["scopes"][0].as_str().is_some_and(|m| m.contains("confirm")), "{confirm}: {}", r.text);
+    }
+    let r = app.post("/api/reverse/server/keys", Some(&web), json!({"host_friendly_name": "box-gone", "key": common::device_key("box-gone"), "reverse_port": 41009})).await;
+    let gone = r.json["id"].as_i64().unwrap();
+    let (elsewhere, _) = create(&app, &web, json!({"name": "deleter of a", "scopes": ["tunnels:read", "tunnels:delete"], "confirm": ["tunnels:delete"], "tunnel_ids": [a], "expires_at": in_days(10)})).await;
+    assert_eq!(app.request(Method::DELETE, &format!("/api/reverse/server/keys/{gone}"), Some(&elsewhere), None).await.status, StatusCode::NOT_FOUND, "a token limited to another tunnel does not reach this one");
+    let (deleter, row) = create(&app, &web, json!({"name": "deleter", "scopes": ["tunnels:read", "tunnels:delete"], "confirm": ["tunnels:delete"], "expires_at": in_days(10)})).await;
+    assert_eq!(row["scopes"], json!(["tunnels:read", "tunnels:delete"]), "{row}");
+    let check = app.get(&format!("/api/reverse/server/{gone}/delete-check"), Some(&deleter)).await;
+    assert!(check.status == StatusCode::OK && check.json["tunnel"]["name"] == "box-gone", "{}", check.text);
+    assert_eq!(app.request(Method::PATCH, &format!("/api/reverse/server/keys/{gone}"), Some(&deleter), Some(json!({"description": "x"}))).await.json["scope"], "tunnels:manage", "delete alone changes nothing else");
+    // 要人確認身分的通道：有刪除權限的 token 也刪不了（只有人在網頁上能刪），關掉那個設定才行。
+    // A tunnel that asks people to confirm it's them: a token with the delete scope still does not delete it (only a
+    // person in the web app does), until that setting is off.
+    sqlx::query("UPDATE authorized_keys_reverseserverauthorizedkeys SET require_step_up = 1 WHERE id = ?").bind(gone).execute(&app.state.db.write).await.unwrap();
+    let r = app.request(Method::DELETE, &format!("/api/reverse/server/keys/{gone}"), Some(&deleter), None).await;
+    assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("step_up_required")), "{}", r.text);
+    assert_eq!(app.get(&format!("/api/reverse/server/keys/{gone}"), Some(&web)).await.status, StatusCode::OK, "it is still there");
+    sqlx::query("UPDATE authorized_keys_reverseserverauthorizedkeys SET require_step_up = 0 WHERE id = ?").bind(gone).execute(&app.state.db.write).await.unwrap();
+    let r = app.request(Method::DELETE, &format!("/api/reverse/server/keys/{gone}"), Some(&deleter), None).await;
+    assert!(r.status == StatusCode::OK && r.json["deleted"] == true && r.json["steps"].is_array(), "{}", r.text);
+    assert_eq!(app.get(&format!("/api/reverse/server/keys/{gone}"), Some(&web)).await.status, StatusCode::NOT_FOUND);
 
     // 隧道限制：清單只剩那條，別條 404，「不限隧道才能做」的寫入 403。/ Tunnel restriction.
     let (only_a, _) = create(&app, &web, json!({"name": "only a", "scopes": ["tunnels:read", "tunnels:manage"], "tunnel_ids": [a], "expires_at": in_days(10)})).await;

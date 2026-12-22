@@ -300,6 +300,7 @@ fn run_command_inner(cli: Cli) -> Result<i32> {
         // `--print` 還沒給就不必登入：先說要加什麼。/ Without `--print` no sign-in is needed: say what to add first.
         Cmd::Join(a) => join_cmd(a, open),
         Cmd::Rejoin(a) => rejoin_cmd(a, open),
+        Cmd::Rm(a) => rm_cmd(open()?, a),
         Cmd::Password(a) => account::password(&open()?, &a),
         Cmd::Mfa(a) => account::mfa(&open()?, a),
         Cmd::Admin(a) => admin_users::run(&open()?, a),

@@ -598,13 +598,13 @@ async fn delete_check(State(state): State<AppState>, AuthUser(user): AuthUser, P
 /// Delete options; omitted = remove installed keys, keep grants. The tunnel's own service key always goes.
 #[derive(Debug, Deserialize, Default)]
 #[serde(default)]
-struct DeleteOptions {
-    remove_device_keys: Option<bool>,
-    revoke_grants: Option<bool>,
+pub(crate) struct DeleteOptions {
+    pub(crate) remove_device_keys: Option<bool>,
+    pub(crate) revoke_grants: Option<bool>,
     /// 逗號分隔的 grant id：整個撤銷（不只拿掉這條隧道）。/ Comma-separated grant ids to revoke entirely.
-    revoke_grant_ids: Option<String>,
+    pub(crate) revoke_grant_ids: Option<String>,
     /// 也把裝置上跑這條隧道的服務移除（每種安裝方式都試）。/ Also remove the tunnel's service from the device.
-    remove_service: Option<bool>,
+    pub(crate) remove_service: Option<bool>,
 }
 
 #[utoipa::path(delete, path = "/api/reverse/server/keys/{id}", tag = "Reverse Server Keys", security(("bearer" = [])), params(
@@ -614,17 +614,42 @@ struct DeleteOptions {
     ("revoke_grant_ids" = Option<String>, Query, description = "Comma-separated grant ids from the delete check to revoke entirely; only those with can_revoke (your own, admins, or limited to this tunnel) are honoured"),
     ("remove_service" = Option<bool>, Query, description = "Also remove what runs the tunnel on the device (one-command install, systemd, launchd, cron / background loop, Docker, ssh / autossh scripts, Windows tasks / services / loops) with its files and logs; every login account is tried, root first (default false; needs the device online)"),
 ), responses((status = 200, description = "Deleted (usernames, shares, LAN hosts cascade; AI sessions closed; the device is disconnected). Body = what was cleaned up", body = super::schemas::TunnelDeleteReport), (status = 403, description = "Needs ADMIN / owner", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn destroy(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>, Query(opts): Query<DeleteOptions>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+async fn destroy(State(state): State<AppState>, AuthUser(user): AuthUser, d: crate::auth::extractor::Delegated, Path(id): Path<i64>, Query(opts): Query<DeleteOptions>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     // 一兩分鐘的事：在自己的 task 裡做完，前面的代理放棄這個請求也不會停在半路（見 `super::detached`）。
     // A minute or two of work: it runs to the end even when a proxy in front gives up on the request.
     let st = state.clone();
     let user_id = user.id;
-    super::detached::run(&state, user_id, &headers, "tunnel.delete", Some(id), async move { destroy_now(&st, &user, id, opts).await }).await
+    let by = if d.0.is_some() { DeletedBy::Credential } else { DeletedBy::Person };
+    super::detached::run(&state, user_id, &headers, "tunnel.delete", Some(id), async move { destroy_now(&st, &user, id, opts, by).await }).await
 }
 
-async fn destroy_now(state: &AppState, user: &User, id: i64, opts: DeleteOptions) -> ApiResult<Json<Value>> {
+/// 誰在刪：人在網頁上，或一把委派出去的憑證（API token、CLI 登入、MCP app）。/ Who deletes: a person in the web app, or
+/// a credential handed out (an API token, a CLI sign-in, an MCP app).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeletedBy {
+    Person,
+    Credential,
+}
+
+/// 要人確認身分的通道，委派的憑證連 session 都開不了，也刪不了：只有人在網頁上能刪（REST、`telepy rm`、MCP 都過這一關）。
+/// A tunnel that asks people to confirm it's them: a handed-out credential opens no session on it and does not delete it
+/// either. Only a person in the web app does (REST, `telepy rm` and MCP all pass through here).
+fn step_up_refusal(t: &Tunnel, by: DeletedBy) -> ApiResult<()> {
+    if t.require_step_up && by == DeletedBy::Credential {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            json!({ "error": format!("\"{}\" asks people to confirm it's them, which a token or an app can't do: delete it in the Telepy web app.", t.host_friendly_name), "code": "step_up_required" }),
+        ));
+    }
+    Ok(())
+}
+
+/// 刪除本身（REST 與 MCP 的 `delete_tunnel` 共用；兩邊都讓它在自己的 task 裡跑到完）。/ The delete itself, shared by REST
+/// and MCP's `delete_tunnel`; both let it run to the end in a task of its own.
+pub(crate) async fn destroy_now(state: &AppState, user: &User, id: i64, opts: DeleteOptions, by: DeletedBy) -> ApiResult<Json<Value>> {
     let state = state.clone();
     let t = deletable_tunnel(&state, user.id, id).await?;
+    step_up_refusal(&t, by)?;
     let operation = operation::take(&state.db, &t, Kind::Delete).await?;
     let t = operation.tunnel.clone();
     let audience = notify::tunnel_audience(&state, &t).await?;

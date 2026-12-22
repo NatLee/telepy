@@ -322,7 +322,7 @@ fn scope_json(scopes: &[String]) -> Vec<Value> {
     SCOPES
         .iter()
         .filter(|(n, _)| scopes.iter().any(|s| s == n))
-        .map(|(n, d)| json!({ "name": n, "description": d, "opt_in": oauth::is_opt_in_scope(n) }))
+        .map(|(n, d)| json!({ "name": n, "description": d, "opt_in": oauth::is_opt_in_scope(n), "danger": oauth::is_danger_scope(n) }))
         .collect()
 }
 

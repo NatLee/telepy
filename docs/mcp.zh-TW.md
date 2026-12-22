@@ -96,6 +96,7 @@ MCP client ── POST /mcp ─────────────────�
 | `network:scan` | 探索裝置所在區網的機器 | `lan_scan`、`lan_check`、`lan_os`（只限你擁有或身為 ADMIN 的通道） |
 | `browser:use` | 以你的裝置的身分瀏覽網頁 | `browser_ports` / `browser_open` / `browser_navigate` / `browser_read` / `browser_screenshot` / `browser_click` / `browser_type` / `browser_close` |
 | `proxy:use` | 把你的裝置當成網路代理 | MCP 沒有對應的工具：連線走 `/ws/proxy/`，見[裝置代理](./proxy.zh-TW.md) |
+| `tunnels:delete` | 刪除通道 | `delete_tunnel`（只限你擁有或擔任 ADMIN 的通道；要自己勾才有，畫面會先請你確認） |
 
 `ssh:exec`、`ssh:files` 與 `browser:use` 在核准頁上會標「可以變更內容」，另外兩個標「唯讀」。
 
@@ -266,7 +267,7 @@ agent 拿到的權限，跟你在網頁上拿到的完全一樣：
 
 ### 需要 step-up 的通道
 
-有些通道要求每個人在每次 session 前，都先用第二道驗證確認。agent 做不到這一步，所以在這些通道上不能開 SSH session、開瀏覽器，也不能跑 `lan_scan`。
+有些通道要求每個人在每次 session 前，都先用第二道驗證確認。agent 做不到這一步，所以在這些通道上不能開 SSH session、開瀏覽器、跑 `lan_scan`，也不能刪除通道。
 
 `list_tunnels` 會帶 `requires_step_up`，agent 動手前就知道。
 

@@ -135,6 +135,7 @@ const CLI: Record<string, string> = {
     "GET /api/reverse/server/dashboard": "telepy ls",
     "GET /api/reverse/server/keys": "telepy ls --json",
     "GET /api/reverse/server/keys/{id}": "telepy status <tunnel>",
+    "DELETE /api/reverse/server/keys/{id}": "telepy rm <tunnel>",
     "GET /api/reverse/server/{id}/connections": "telepy status <tunnel>",
     "GET /tunnels/server/config/{id}": "telepy ssh <tunnel>  # or: telepy config install",
     "GET /api/sessions": "telepy sessions",

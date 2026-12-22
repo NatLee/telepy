@@ -52,6 +52,7 @@ telepy join cancel <id>                    # 只在還沒人用過時
 telepy rejoin box --print                  # 在 box 的裝置上用它自己的金鑰重新裝好通道
 telepy rejoin box --now                    # 讓 Telepy 透過 box 自己的通道，在 box 上執行
 telepy rejoin box --here                   # 一樣的事，在 box 本機做
+telepy rm box                              # 永久刪除 box：先列出會一起消失的東西，再請你輸入名稱
 ```
 
 在要加入的電腦上執行 `telepy join`。它會先說要做什麼、問過你才動手（`--yes` 跳過這個問題），跑的是跟網頁一行指令同一支腳本，等到 Telepy 經新的通道登入成功才以 0 結束。用你自己的帳號執行，不要加 sudo：通道要裝成系統服務時它會自己要求 sudo，`--no-sudo` 則裝成你這個帳號的服務。在 Windows 上，管理員會先被要求權限，通道跟著電腦啟動；一般帳號則在登入時啟動。如果腳本中途停下來，或你在電腦開始登記之前按了 Ctrl+C、關掉終端機，這次加入就會取消。在 Linux 和 macOS 上，開始登記之後才關掉終端機，安裝還是會做完；在 Windows 上，請等它做完再關視窗。

@@ -77,6 +77,7 @@ export const activity: Record<keyof typeof source, string> = {
     "activity.screenshotNote": "拍了一張截圖（圖片不會存下來）",
     "activity.tool.list_tunnels": "列出通道",
     "activity.tool.tunnel_status": "通道狀態",
+    "activity.tool.delete_tunnel": "刪除通道",
     "activity.tool.ssh_session_open": "開啟工作階段",
     "activity.tool.ssh_exec": "執行指令",
     "activity.tool.ssh_session_close": "關閉工作階段",

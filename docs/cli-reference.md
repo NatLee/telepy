@@ -66,6 +66,7 @@ Every command also takes `--server <url>` and `--token tpt_…` (or `TELEPY_URL`
 | `telepy rejoin <tunnel> --here` | The same on this computer, which must be the tunnel's device; asks first (`--yes` skips it), refused over SSH | `tunnels:join` |
 | `telepy rejoin <tunnel> --now` | Telepy runs that rejoin on the device itself, through its tunnel (owner only; Linux, OpenWrt and Windows); never retried | `tunnels:join`, `ssh:exec` |
 | `telepy rejoin <tunnel> --print` | A command that sets that tunnel up again on its device with its own key (owner only); `--no-sudo`, `--docker`, `--compose`, `--windows` or `--openwrt`, `--wait`, `--json` | `tunnels:join` |
+| `telepy rm <tunnel>` | Delete a tunnel for good: lists what goes with it and asks you to type its name; the device is cleaned first while it is connected. `--yes`, `--keep-device`, `--revoke-apps`, `--json` | `tunnels:delete` |
 | `telepy doctor` | Check the server, the sign-in, scopes, expiry, the local ssh tools and the version; `--json` | — |
 | `telepy update` | Update telepy; `--check`, `--to <version>` | — |
 | `telepy uninstall` | Remove telepy from this computer after listing everything it put here; `--dry-run`, `--yes`, `--purge` (ssh hosts too) | — |

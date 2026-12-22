@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { OAUTH_SCOPES, TOKEN_SCOPES, scopeAbilities, scopeSummary, sortTokens, toggleTokenScope, tokenExamples, tokenExpiryPresets, tokenExpiryValue, tokenLanes, tokenLife, lifeKindFor, proxyReach, proxyUsable, tokenRefusal, tokenState, tokenWorks, unlistedScopes, type ApiToken } from "./apiTokens.ts";
+import { CHANGING_SCOPES, DANGER_SCOPES, OAUTH_SCOPES, TOKEN_SCOPES, confirmedScopes, scopeAbilities, scopeSummary, sortTokens, toggleTokenScope, tokenExamples, tokenExpiryPresets, tokenExpiryValue, tokenLanes, tokenLife, lifeKindFor, proxyReach, proxyUsable, tokenRefusal, tokenState, tokenWorks, unlistedScopes, type ApiToken } from "./apiTokens.ts";
 
 const NOW = new Date(2026, 9, 27, 10, 0, 0); // local 2026-10-27 10:00
 
@@ -96,13 +96,16 @@ test("scope summary: everything, read only, n of total", () => {
     assert.deepEqual(scopeSummary([...TOKEN_SCOPES], TOKEN_SCOPES), { kind: "all" });
     assert.deepEqual(scopeSummary(["tunnels:read"], TOKEN_SCOPES), { kind: "readOnly" });
     assert.deepEqual(scopeSummary(["tunnels:read", "network:scan"], TOKEN_SCOPES), { kind: "readOnly" });
-    assert.deepEqual(scopeSummary(["tunnels:read", "ssh:exec"], TOKEN_SCOPES), { kind: "some", count: 2, total: 8 });
-    // CLI 登入沒有 tunnels:manage：七項都有就是全部；預設登入沒勾 tunnels:join，是七項中的六項。
-    // A CLI sign-in can't hold tunnels:manage: all seven = everything; the default one leaves tunnels:join unticked, six of seven.
+    assert.deepEqual(scopeSummary(["tunnels:read", "ssh:exec"], TOKEN_SCOPES), { kind: "some", count: 2, total: 9 });
+    // CLI 登入沒有 tunnels:manage：八項都有就是全部；預設登入沒勾 tunnels:join 與 tunnels:delete（要明說才給，刪除還要再
+    // 確認一次），是八項中的六項。
+    // A CLI sign-in can't hold tunnels:manage: all eight = everything; the default one leaves tunnels:join and
+    // tunnels:delete unticked (given only when asked for by name, delete after a second confirmation), six of eight.
     const sixDefaults = ["tunnels:read", "ssh:exec", "ssh:files", "network:scan", "browser:use", "proxy:use"];
-    assert.deepEqual(scopeSummary([...sixDefaults, "tunnels:join"], OAUTH_SCOPES), { kind: "all" });
-    assert.deepEqual(scopeSummary(sixDefaults, OAUTH_SCOPES), { kind: "some", count: 6, total: 7 });
-    assert.deepEqual(scopeSummary(["mystery"], OAUTH_SCOPES), { kind: "some", count: 0, total: 7 });
+    assert.deepEqual(scopeSummary([...sixDefaults, "tunnels:join", "tunnels:delete"], OAUTH_SCOPES), { kind: "all" });
+    assert.deepEqual(scopeSummary([...sixDefaults, "tunnels:join"], OAUTH_SCOPES), { kind: "some", count: 7, total: 8 });
+    assert.deepEqual(scopeSummary(sixDefaults, OAUTH_SCOPES), { kind: "some", count: 6, total: 8 });
+    assert.deepEqual(scopeSummary(["mystery"], OAUTH_SCOPES), { kind: "some", count: 0, total: 8 });
 });
 
 test("where a token's proxy reaches: nothing to say without proxy:use, anywhere without a list, the list, or nothing", () => {
@@ -117,6 +120,14 @@ test("where a token's proxy reaches: nothing to say without proxy:use, anywhere 
     // 清單只管代理。/ The list is the proxy's only.
     assert.deepEqual(unlistedScopes(["tunnels:read", "proxy:use", "browser:use", "network:scan"]), ["browser:use", "network:scan"]);
     assert.deepEqual(unlistedScopes(["tunnels:read", "proxy:use", "ssh:exec"]), []);
+});
+
+test("deleting is never part of manage, and a danger scope is named again when a token is made", () => {
+    assert.ok(TOKEN_SCOPES.includes("tunnels:delete") && DANGER_SCOPES.includes("tunnels:delete") && CHANGING_SCOPES.includes("tunnels:delete"));
+    assert.deepEqual(toggleTokenScope(["tunnels:read"], "tunnels:manage"), ["tunnels:read", "tunnels:join", "tunnels:manage"], "manage brings join, not delete");
+    assert.deepEqual(toggleTokenScope(["tunnels:read", "tunnels:manage", "tunnels:join"], "tunnels:delete"), ["tunnels:read", "tunnels:join", "tunnels:delete", "tunnels:manage"], "the backend's order");
+    assert.deepEqual(confirmedScopes(["tunnels:read", "tunnels:delete", "tunnels:manage"]), ["tunnels:delete"]);
+    assert.deepEqual(confirmedScopes(["tunnels:read", "tunnels:manage"]), []);
 });
 
 test("ticking tunnels:manage ticks the tunnels:join it includes, and unticking join unticks manage", () => {
