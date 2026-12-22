@@ -70,7 +70,19 @@ fn in_one_line(e: &anyhow::Error) -> String {
     text.lines().map(|l| l.trim().trim_end_matches('.')).collect::<Vec<_>>().join("; ")
 }
 
-pub(crate) fn doctor(server: Option<&str>, token: Option<&str>) -> Result<i32> {
+/// `doctor --json`：每一項檢查一個物件；`ok` 是全部有沒有過（跟結束碼一樣，提醒不算）。
+/// `doctor --json`: an object per check; `ok` says whether all passed (like the exit code; warnings don't count).
+fn doctor_json(checks: &[Check]) -> Value {
+    let state = |m: ui::Mark| match m {
+        ui::Mark::Ok => "ok",
+        ui::Mark::Bad => "failed",
+        _ => "warning",
+    };
+    let list: Vec<Value> = checks.iter().map(|c| json!({ "group": c.group, "check": c.what, "state": state(c.mark), "detail": c.detail, "notes": c.notes })).collect();
+    json!({ "ok": checks.iter().all(|c| c.mark != ui::Mark::Bad), "checks": list })
+}
+
+pub(crate) fn doctor(server: Option<&str>, token: Option<&str>, as_json: bool) -> Result<i32> {
     use ui::Mark::{Bad, Ok as Good, Warn};
     let mut checks: Vec<Check> = Vec::new();
     let mut add = |group: &'static str, mark: ui::Mark, what: &str, detail: String| checks.push(Check { group, mark, what: what.to_string(), detail, notes: Vec::new() });
@@ -225,6 +237,10 @@ pub(crate) fn doctor(server: Option<&str>, token: Option<&str>) -> Result<i32> {
         scopes.notes = scope_notes;
     }
     let bad = checks.iter().filter(|c| c.mark == Bad).count();
+    if as_json {
+        print_json(&doctor_json(&checks))?;
+        return Ok(if bad > 0 { 1 } else { 0 });
+    }
     let colour = color::enabled(color::Stream::Out);
     if ui::human() {
         ui::print(&doctor_groups(&checks));
@@ -241,7 +257,7 @@ pub(crate) fn doctor(server: Option<&str>, token: Option<&str>) -> Result<i32> {
             }
         }
     } else if ui::human() {
-        outln!("\n{}", color::out(color::BAD, &format!("{bad} thing{} to fix (marked ✗).", if bad == 1 { "" } else { "s" })));
+        outln!("\n{}", color::out(color::BAD, &format!("{} to fix (marked ✗).", ui::count(bad, "thing"))));
     }
     Ok(if bad > 0 { 1 } else { 0 })
 }

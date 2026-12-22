@@ -88,6 +88,7 @@ pub enum TotpAction {
         save_codes: Option<PathBuf>,
     },
     /// Turn the authenticator app off; asks for a code first
+    #[command(visible_alias = "rm")]
     Remove,
 }
 

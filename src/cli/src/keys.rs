@@ -230,7 +230,11 @@ pub fn explain(problem: &str, check: &Value, offered: &Offered, c: &Ctx) -> Opti
                 lines.push(format!("  Couldn't read the public half of {} (no .pub next to it); if that one is registered, run with --no-check.", display_path(p, c.home)));
             }
             let registered = check["registered"].as_i64().unwrap_or(0);
-            lines.push(if registered == 0 { "  You haven't added any key to Telepy yet.".into() } else { format!("  The {registered} key(s) you added to Telepy belong to other computers.") });
+            lines.push(match registered {
+                0 => "  You haven't added any key to Telepy yet.".into(),
+                1 => "  The key you added to Telepy belongs to another computer.".into(),
+                n => format!("  The {n} keys you added to Telepy belong to other computers."),
+            });
             lines.push(match offered.first_file().and_then(|k| k.path.as_ref()) {
                 Some(p) => format!("  Fix: telepy keys add   (adds {}.pub in your browser)", display_path(p, c.home)),
                 None => "  Fix: telepy keys add".into(),
@@ -465,7 +469,7 @@ mod tests {
         assert!(text.contains("Permission denied (publickey)") && text.contains(ED_FP) && text.contains("~/.ssh/id_ed25519"), "{text}");
         assert!(text.contains("haven't added any key") && text.contains("telepy keys add   (adds ~/.ssh/id_ed25519.pub"), "{text}");
         let other = explain("no_key", &json!({"registered": 2}), &offered, &ctx(home)).unwrap().lines.join("\n");
-        assert!(other.contains("The 2 key(s) you added to Telepy belong to other computers"), "{other}");
+        assert!(other.contains("The 2 keys you added to Telepy belong to other computers"), "{other}");
         let bare = explain("no_key", &check, &none, &ctx(home)).unwrap().lines.join("\n");
         assert!(bare.contains("has no SSH key") && bare.contains("ssh-keygen"), "{bare}");
         let locked = Offered { keys: vec![], unreadable: vec![home.join(".ssh/id_rsa")] };

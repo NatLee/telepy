@@ -114,7 +114,7 @@ telepy keys check box@pi --yes             # …そして鍵を box の pi 向�
 ```
 
 ```text
-✓ this computer    offers 1 key(s): ~/.ssh/id_ed25519
+✓ this computer    offers 1 key: ~/.ssh/id_ed25519
 ✓ Telepy           knows your key "laptop"
 ✓ box              online
 ✗ pi@box           your key isn't in authorized_keys

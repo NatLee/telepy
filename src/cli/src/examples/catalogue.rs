@@ -81,7 +81,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "Every tunnel you can use, with health, latency, accounts and labels.",
         lines: &["telepy ls"],
         needs: &["tunnels:read"],
-        output: &["\u{1b}[2mNAME\u{1b}[0m       \u{1b}[2mHEALTH\u{1b}[0m  \u{1b}[2mLATENCY\u{1b}[0m  \u{1b}[2mACCOUNTS\u{1b}[0m  \u{1b}[2mLABELS\u{1b}[0m    \u{1b}[2mGROUP\u{1b}[0m  \u{1b}[2mSEEN\u{1b}[0m", "office-pi  \u{1b}[32monline\u{1b}[0m  \u{1b}[2m-\u{1b}[0m        pi        env=prod         now", "nas-box    \u{1b}[32monline\u{1b}[0m  \u{1b}[2m-\u{1b}[0m        admin     env=prod         now", "\u{1b}[2m2 tunnels, 2 online\u{1b}[0m"],
+        output: &["\u{1b}[2mNAME\u{1b}[0m       \u{1b}[2mHEALTH\u{1b}[0m  \u{1b}[2mLATENCY\u{1b}[0m  \u{1b}[2mACCOUNTS\u{1b}[0m  \u{1b}[2mLABELS\u{1b}[0m    \u{1b}[2mSEEN\u{1b}[0m", "office-pi  \u{1b}[32monline\u{1b}[0m  \u{1b}[2m-\u{1b}[0m        pi        env=prod  now", "nas-box    \u{1b}[32monline\u{1b}[0m  \u{1b}[2m-\u{1b}[0m        admin     env=prod  now", "\u{1b}[2m2 tunnels, 2 online\u{1b}[0m"],
         quiet: "",
     },
     Example {
@@ -131,7 +131,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "telepy ssh, scp, sftp and the blocks config install writes try Telepy's SSH port first and use its web port when that doesn't answer, without asking. --via ssh or --via web keeps to one port and fails when it can't be reached; telepy doctor shows which port is in use.",
         lines: &["telepy ssh <tunnel> --via ssh", "telepy config install --all --via web"],
         needs: &["tunnels:read", "ssh-key"],
-        output: &["$ telepy config install --all --via web", "\u{1b}[32m✓\u{1b}[0m Added `Include telepy.d/*.conf` at the top of ~/.ssh/config, so ssh reads", "  Telepy's hosts before your own `Host *` defaults.", "\u{1b}[32m✓\u{1b}[0m Wrote 2 host(s) to ~/.ssh/telepy.d/telepy.example.com-43a4bc5b.conf:", "  nas-box, office-pi. Connect with: ssh nas-box", "\u{1b}[32m✓\u{1b}[0m They reach Telepy only through its web port (carried by telepy)."],
+        output: &["$ telepy config install --all --via web", "\u{1b}[32m✓\u{1b}[0m Added `Include telepy.d/*.conf` at the top of ~/.ssh/config, so ssh reads", "  Telepy's hosts before your own `Host *` defaults.", "\u{1b}[32m✓\u{1b}[0m Wrote 2 hosts to ~/.ssh/telepy.d/telepy.example.com-43a4bc5b.conf: nas-box,", "  office-pi. Connect with: ssh nas-box", "\u{1b}[32m✓\u{1b}[0m They reach Telepy only through its web port (carried by telepy)."],
         quiet: "",
     },
     Example {
@@ -151,7 +151,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "Checks each hop (your key in Telepy, the account, step-up, the device online, the key on the device) and with --yes puts your key on the device's list for that account.",
         lines: &["telepy keys check <tunnel>@<account> --yes"],
         needs: &["tunnels:read", "ssh:exec"],
-        output: &["  \u{1b}[32m✓\u{1b}[0m \u{1b}[2mthis computer\u{1b}[0m  offers 1 key(s): ~/.ssh/id_ed25519", "  \u{1b}[32m✓\u{1b}[0m \u{1b}[2mTelepy\u{1b}[0m         knows your key \"laptop\"", "  \u{1b}[32m✓\u{1b}[0m \u{1b}[2moffice-pi\u{1b}[0m      online", "  \u{1b}[33m!\u{1b}[0m \u{1b}[2mpi@office-pi\u{1b}[0m   not on the key list (refused unless added another way)", "\u{1b}[2m…\u{1b}[0m On the list; waiting for Telepy to install it on office-pi for pi…", "\u{1b}[32m✓\u{1b}[0m \"laptop\" is installed on office-pi for pi.", "", "  \u{1b}[32m✓\u{1b}[0m \u{1b}[2mthis computer\u{1b}[0m  offers 1 key(s): ~/.ssh/id_ed25519", "  \u{1b}[32m✓\u{1b}[0m \u{1b}[2mTelepy\u{1b}[0m         knows your key \"laptop\"", "  \u{1b}[32m✓\u{1b}[0m \u{1b}[2moffice-pi\u{1b}[0m      online", "  \u{1b}[32m✓\u{1b}[0m \u{1b}[2mpi@office-pi\u{1b}[0m   your key is installed"],
+        output: &["  \u{1b}[32m✓\u{1b}[0m \u{1b}[2mthis computer\u{1b}[0m  offers 1 key: ~/.ssh/id_ed25519", "  \u{1b}[32m✓\u{1b}[0m \u{1b}[2mTelepy\u{1b}[0m         knows your key \"laptop\"", "  \u{1b}[32m✓\u{1b}[0m \u{1b}[2moffice-pi\u{1b}[0m      online", "  \u{1b}[33m!\u{1b}[0m \u{1b}[2mpi@office-pi\u{1b}[0m   not on the key list (refused unless added another way)", "\u{1b}[2m…\u{1b}[0m On the list; waiting for Telepy to install it on office-pi for pi…", "\u{1b}[32m✓\u{1b}[0m \"laptop\" is installed on office-pi for pi.", "", "  \u{1b}[32m✓\u{1b}[0m \u{1b}[2mthis computer\u{1b}[0m  offers 1 key: ~/.ssh/id_ed25519", "  \u{1b}[32m✓\u{1b}[0m \u{1b}[2mTelepy\u{1b}[0m         knows your key \"laptop\"", "  \u{1b}[32m✓\u{1b}[0m \u{1b}[2moffice-pi\u{1b}[0m      online", "  \u{1b}[32m✓\u{1b}[0m \u{1b}[2mpi@office-pi\u{1b}[0m   your key is installed"],
         quiet: "",
     },
     Example {
@@ -181,7 +181,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "The hosts get a file of their own in ~/.ssh/telepy.d, included at the top of ~/.ssh/config, so your own Host * defaults can't override them. Plain ssh, rsync and VS Code Remote reach the devices too; telepy config update keeps the file current.",
         lines: &["telepy config install --all"],
         needs: &["tunnels:read", "ssh-key"],
-        output: &["\u{1b}[32m✓\u{1b}[0m Added `Include telepy.d/*.conf` at the top of ~/.ssh/config, so ssh reads", "  Telepy's hosts before your own `Host *` defaults.", "\u{1b}[32m✓\u{1b}[0m Wrote 2 host(s) to ~/.ssh/telepy.d/telepy.example.com-43a4bc5b.conf:", "  nas-box, office-pi. Connect with: ssh nas-box", "\u{1b}[32m✓\u{1b}[0m They reach Telepy on its SSH port, and through its web port when that", "  doesn't answer (carried by telepy)."],
+        output: &["\u{1b}[32m✓\u{1b}[0m Added `Include telepy.d/*.conf` at the top of ~/.ssh/config, so ssh reads", "  Telepy's hosts before your own `Host *` defaults.", "\u{1b}[32m✓\u{1b}[0m Wrote 2 hosts to ~/.ssh/telepy.d/telepy.example.com-43a4bc5b.conf: nas-box,", "  office-pi. Connect with: ssh nas-box", "\u{1b}[32m✓\u{1b}[0m They reach Telepy on its SSH port, and through its web port when that", "  doesn't answer (carried by telepy)."],
         quiet: "",
     },
     Example {
@@ -191,7 +191,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "Remote-SSH (VS Code) or Open Remote - SSH (VSCodium) then lists every device. The blocks try Telepy's SSH port first and use its web port when that doesn't answer, with telepy itself as the carrier: no python3 needed, and it still works where only HTTPS gets out.",
         lines: &["telepy config install --all"],
         needs: &["tunnels:read", "ssh-key"],
-        output: &["\u{1b}[32m✓\u{1b}[0m Wrote 2 host(s) to ~/.ssh/telepy.d/telepy.example.com-43a4bc5b.conf:", "  nas-box, office-pi. Connect with: ssh nas-box", "\u{1b}[32m✓\u{1b}[0m They reach Telepy on its SSH port, and through its web port when that", "  doesn't answer (carried by telepy)."],
+        output: &["\u{1b}[32m✓\u{1b}[0m Wrote 2 hosts to ~/.ssh/telepy.d/telepy.example.com-43a4bc5b.conf: nas-box,", "  office-pi. Connect with: ssh nas-box", "\u{1b}[32m✓\u{1b}[0m They reach Telepy on its SSH port, and through its web port when that", "  doesn't answer (carried by telepy)."],
         quiet: "",
     },
     Example {
@@ -507,7 +507,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "Who is in a terminal, the file manager or a desktop right now; for a laptop's ssh, VIA says which of Telepy's ports it came in on.",
         lines: &["telepy sessions"],
         needs: &["tunnels:read"],
-        output: &["\u{1b}[2mID\u{1b}[0m  \u{1b}[2mTUNNEL\u{1b}[0m     \u{1b}[2mUSER\u{1b}[0m   \u{1b}[2mKIND\u{1b}[0m      \u{1b}[2mIP\u{1b}[0m         \u{1b}[2mSINCE\u{1b}[0m   \u{1b}[2mCLIENT\u{1b}[0m  \u{1b}[2mVIA\u{1b}[0m", "11  office-pi  alice  terminal  192.0.2.7  5s ago", "12  office-pi  alice  ssh       192.0.2.7  3s ago          SSH port"],
+        output: &["\u{1b}[2mID\u{1b}[0m  \u{1b}[2mTUNNEL\u{1b}[0m     \u{1b}[2mUSER\u{1b}[0m   \u{1b}[2mKIND\u{1b}[0m      \u{1b}[2mIP\u{1b}[0m         \u{1b}[2mSINCE\u{1b}[0m   \u{1b}[2mVIA\u{1b}[0m", "11  office-pi  alice  terminal  192.0.2.7  5s ago", "12  office-pi  alice  ssh       192.0.2.7  3s ago  SSH port"],
         quiet: "",
     },
     Example {
@@ -569,7 +569,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "The hosts Telepy knows there, from a scan or added by hand.",
         lines: &["telepy lan ls <tunnel>", "telepy lan map <tunnel>"],
         needs: &["tunnels:read"],
-        output: &["$ telepy lan ls office-pi", "\u{1b}[2mID\u{1b}[0m  \u{1b}[2mADDRESS\u{1b}[0m       \u{1b}[2mNAME\u{1b}[0m    \u{1b}[2mWHAT\u{1b}[0m  \u{1b}[2mLOGIN\u{1b}[0m  \u{1b}[2mOPEN PORTS\u{1b}[0m  \u{1b}[2mSOURCE\u{1b}[0m  \u{1b}[2mNOTE\u{1b}[0m", "1   192.168.1.20  nas           admin              manual  \u{1b}[2m#prod, #rack-2\u{1b}[0m", "2   192.168.1.1   router                           manual", "$ telepy lan map office-pi", "192.168.1.0/24  2 used, 254 free", "   .0 \u{1b}[2m.\u{1b}[0m # \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m", "  .16 \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m # \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m", "  .32 \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m", "…", "", "\u{1b}[2m# host  G gateway  D this device  x not seen this time  - network / broadcast\u{1b}[0m", "\u{1b}[2m. free\u{1b}[0m"],
+        output: &["$ telepy lan ls office-pi", "\u{1b}[2mID\u{1b}[0m  \u{1b}[2mADDRESS\u{1b}[0m       \u{1b}[2mNAME\u{1b}[0m    \u{1b}[2mLOGIN\u{1b}[0m  \u{1b}[2mSOURCE\u{1b}[0m  \u{1b}[2mNOTE\u{1b}[0m", "1   192.168.1.20  nas     admin  manual  \u{1b}[2m#prod, #rack-2\u{1b}[0m", "2   192.168.1.1   router         manual", "$ telepy lan map office-pi", "192.168.1.0/24  2 used, 254 free", "   .0 \u{1b}[2m.\u{1b}[0m # \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m", "  .16 \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m # \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m", "  .32 \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m", "…", "", "\u{1b}[2m# host  G gateway  D this device  x not seen this time  - network / broadcast\u{1b}[0m", "\u{1b}[2m. free\u{1b}[0m"],
         quiet: "",
     },
     Example {
@@ -579,7 +579,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "Waits for the scan and lists the hosts with a WHAT column (Proxmox VE, OpenWrt, a printer…); show prints each port's page title, server, certificate or banner. --no-identify skips the one GET / per web port.",
         lines: &["telepy lan scan <tunnel>", "telepy lan show <tunnel> 192.168.1.20"],
         needs: &["network:scan"],
-        output: &["$ telepy lan scan office-pi", "Connecting to the device…", "Looking for machines on 192.168.1.20/32 (0/1)", "Done: 1 machine(s).", "\u{1b}[2mID\u{1b}[0m  \u{1b}[2mADDRESS\u{1b}[0m       \u{1b}[2mNAME\u{1b}[0m  \u{1b}[2mWHAT\u{1b}[0m  \u{1b}[2mLOGIN\u{1b}[0m  \u{1b}[2mOPEN PORTS\u{1b}[0m  \u{1b}[2mSOURCE\u{1b}[0m  \u{1b}[2mNOTE\u{1b}[0m", "2   localhost                                    self    \u{1b}[2mthis device\u{1b}[0m", "1   192.168.1.20                     8080        scan    \u{1b}[32mnew\u{1b}[0m", "Since the previous scan: 1 new (192.168.1.20).", "$ telepy lan show office-pi 192.168.1.20", "\u{1b}[1m192.168.1.20\u{1b}[0m", "  \u{1b}[2mlast scan\u{1b}[0m   new", "  \u{1b}[2mweb\u{1b}[0m         http://192.168.1.20:8080/", "", "\u{1b}[1mPorts\u{1b}[0m", "  \u{1b}[2m8080/http\u{1b}[0m  200  title: NAS"],
+        output: &["$ telepy lan scan office-pi", "Connecting to the device…", "Looking for machines on 192.168.1.20/32 (0/1)", "Done: 1 machine.", "\u{1b}[2mID\u{1b}[0m  \u{1b}[2mADDRESS\u{1b}[0m       \u{1b}[2mOPEN PORTS\u{1b}[0m  \u{1b}[2mSOURCE\u{1b}[0m  \u{1b}[2mNOTE\u{1b}[0m", "2   localhost                 self    \u{1b}[2mthis device\u{1b}[0m", "1   192.168.1.20  8080        scan    \u{1b}[32mnew\u{1b}[0m", "Since the previous scan: 1 new (192.168.1.20).", "$ telepy lan show office-pi 192.168.1.20", "\u{1b}[1m192.168.1.20\u{1b}[0m", "  \u{1b}[2mlast scan\u{1b}[0m   new", "  \u{1b}[2mweb\u{1b}[0m         http://192.168.1.20:8080/", "", "\u{1b}[1mPorts\u{1b}[0m", "  \u{1b}[2m8080/http\u{1b}[0m  200  title: NAS"],
         quiet: "",
     },
     Example {
@@ -679,7 +679,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "Without a tunnel, telepy proxy lists the ones whose device proxy you may use.",
         lines: &["telepy proxy"],
         needs: &["proxy:use"],
-        output: &["\u{1b}[2mTUNNEL\u{1b}[0m     \u{1b}[2mACCOUNTS\u{1b}[0m  \u{1b}[2mNOTE\u{1b}[0m", "office-pi  pi", "nas-box    admin", "  \u{1b}[2mStart one: telepy proxy <tunnel>   (apps connect to\u{1b}[0m", "  \u{1b}[2mwss://telepy.example.com/ws/proxy/ with a token that has proxy:use)\u{1b}[0m"],
+        output: &["\u{1b}[2mTUNNEL\u{1b}[0m     \u{1b}[2mACCOUNTS\u{1b}[0m", "office-pi  pi", "nas-box    admin", "  \u{1b}[2mStart one: telepy proxy <tunnel>   (apps connect to\u{1b}[0m", "  \u{1b}[2mwss://telepy.example.com/ws/proxy/ with a token that has proxy:use)\u{1b}[0m"],
         quiet: "",
     },
     Example {
@@ -1010,7 +1010,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "Prints the line to add for your shell. Tunnel names, accounts and labels complete too.",
         lines: &["telepy completions"],
         needs: &[],
-        output: &["Tab completion for zsh: add this line to ~/.zshrc and open a new terminal.", "", "  \u{1b}[36meval \"$(telepy completions zsh)\"\u{1b}[0m", "", "\u{1b}[1mOther shells\u{1b}[0m", "  \u{1b}[2mbash\u{1b}[0m        ~/.bashrc (macOS: ~/.bash_profile)", "              \u{1b}[36meval \"$(telepy completions bash)\"\u{1b}[0m", "  \u{1b}[2mfish\u{1b}[0m        ~/.config/fish/config.fish", "              \u{1b}[36mtelepy completions fish | source\u{1b}[0m", "  \u{1b}[2mpowershell\u{1b}[0m  $PROFILE", "              \u{1b}[36mtelepy completions powershell | Out-String | Invoke-Expression\u{1b}[0m", "  \u{1b}[2melvish\u{1b}[0m      ~/.config/elvish/rc.elv", "              \u{1b}[36meval (telepy completions elvish | slurp)\u{1b}[0m", "", "\u{1b}[2mTab then completes commands and flags, and also your tunnel names, accounts\u{1b}[0m", "\u{1b}[2m(box@<Tab>), labels, groups and snippets.\u{1b}[0m", "\u{1b}[2mPlain sh, dash and BusyBox ash have no programmable completion, so there is\u{1b}[0m", "\u{1b}[2mnothing to add there.\u{1b}[0m"],
+        output: &["Tab completion for zsh: add this line to ~/.zshrc and open a new terminal.", "", "  \u{1b}[36meval \"$(telepy completions zsh)\"\u{1b}[0m", "", "\u{1b}[1mOther shells\u{1b}[0m", "  \u{1b}[2mbash\u{1b}[0m        ~/.bashrc (macOS: ~/.bash_profile)", "              \u{1b}[36meval \"$(telepy completions bash)\"\u{1b}[0m", "  \u{1b}[2mfish\u{1b}[0m        ~/.config/fish/config.fish", "              \u{1b}[36mtelepy completions fish | source\u{1b}[0m", "  \u{1b}[2mpowershell\u{1b}[0m  $PROFILE", "              \u{1b}[36mtelepy completions powershell | Out-String | Invoke-Expression\u{1b}[0m", "  \u{1b}[2melvish\u{1b}[0m      ~/.config/elvish/rc.elv", "              \u{1b}[36meval (telepy completions elvish | slurp)\u{1b}[0m", "", "\u{1b}[2mTab then completes commands and flags, and also your tunnel names, accounts\u{1b}[0m", "\u{1b}[2m(box@<Tab>), labels, groups, snippets and LAN hosts.\u{1b}[0m", "\u{1b}[2mPlain sh, dash and BusyBox ash have no programmable completion, so there is\u{1b}[0m", "\u{1b}[2mnothing to add there.\u{1b}[0m"],
         quiet: "",
     },
     Example {

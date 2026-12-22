@@ -93,6 +93,8 @@ async fn join_on_this_computer(_: &Path) {}
 fn telepy_command(home: &Path, args: &[&str], envs: &[(&str, &str)]) -> std::process::Command {
     let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_telepy"));
     c.args(args)
+        .env_remove("TELEPY_URL")
+        .env_remove("TELEPY_TOKEN")
         .envs(envs.iter().copied())
         .env_remove("TELEPY_SSH_VIA")
         .env_remove("TELEPY_SSH_FALLBACK")
@@ -106,8 +108,6 @@ fn telepy_command(home: &Path, args: &[&str], envs: &[(&str, &str)]) -> std::pro
         .env("TELEPY_NO_EXEC", "1")
         // `--via auto` 記得「最近改走網頁 port」的小檔放這裡，不放系統的暫存目錄。/ auto's memory file lands here, not in the system temp dir.
         .env("TMPDIR", home)
-        .env_remove("TELEPY_URL")
-        .env_remove("TELEPY_TOKEN")
         // 開發者的 ssh-agent 不算這台「電腦」的金鑰。/ The developer's ssh-agent is not this test computer's.
         .env_remove("SSH_AUTH_SOCK")
         .stdin(std::process::Stdio::null());
@@ -122,10 +122,15 @@ async fn telepy_env(home: &Path, args: &[&str], envs: &[(&str, &str)]) -> Out {
 /// shell 按 Tab 時的那一次呼叫（bash 的樣子）：`words` 不含 `telepy`，最後一個是正在打的字。
 /// One Tab as bash asks it: `words` without `telepy`, the last one being typed.
 async fn tab(home: &Path, words: &[&str]) -> Vec<String> {
+    tab_as(home, words, "").await
+}
+
+/// 同上，`TELEPY_TOKEN` 設成 `token`。/ The same with `TELEPY_TOKEN` set to `token`.
+async fn tab_as(home: &Path, words: &[&str], token: &str) -> Vec<String> {
     let index = words.len().to_string();
     let mut args = vec!["--", "telepy"];
     args.extend_from_slice(words);
-    let envs = [("TELEPY_COMPLETE", "bash"), ("_CLAP_COMPLETE_INDEX", index.as_str()), ("_CLAP_IFS", "\n"), ("_CLAP_COMPLETE_COMP_TYPE", "9")];
+    let envs = [("TELEPY_COMPLETE", "bash"), ("_CLAP_COMPLETE_INDEX", index.as_str()), ("_CLAP_IFS", "\n"), ("_CLAP_COMPLETE_COMP_TYPE", "9"), ("TELEPY_TOKEN", token)];
     let o = telepy_env(home, &args, &envs).await;
     assert_eq!(o.code, 0, "{}", o.stderr);
     o.stdout.lines().map(str::to_string).collect()
@@ -171,7 +176,8 @@ async fn cli_against_the_server() {
     // 範例輸出不是另外寫的一份：它的表頭 / 欄位名就是 CLI 現在印的。/ The sample outputs are not a second copy: their header / field names are what the CLI prints now.
     // 範例是終端機上的樣子（給人看的排版、帶顏色）：比的時候拿掉顏色碼。/ Samples are the terminal's look (the layout for people, in colour): compared without the escapes.
     let sample = |id: &str| telepy_cli::examples::EXAMPLES.iter().find(|e| e.id == id).unwrap().output.iter().map(|l| telepy_cli::tapi::strip_ansi(l)).collect::<Vec<_>>();
-    assert_eq!(table.lines().next().unwrap().split_whitespace().collect::<Vec<_>>(), sample("ls")[0].split_whitespace().collect::<Vec<_>>(), "ls header");
+    // 給人看的不印空著的欄位，範例裡沒有人用群組。/ The layout for people leaves an empty column out, and nobody in the sample uses groups.
+    assert_eq!(table.lines().next().unwrap().split_whitespace().filter(|c| *c != "GROUP").collect::<Vec<_>>(), sample("ls")[0].split_whitespace().collect::<Vec<_>>(), "ls header");
     let status = telepy_env(h, &["status", "box"], &[("TELEPY_UI", "human")]).await.stdout;
     // 標籤從第 3 欄開始；更深的縮排是上一列的續行（第二張網卡），組名頂格。/ Labels start at column 3; deeper indents continue the row above, group titles start at 1.
     let keys = |text: &[String]| {
@@ -394,8 +400,8 @@ async fn cli_against_the_server() {
     assert!(std::fs::read_to_string(dot.join("config")).unwrap().contains("# >>> telepy box >>>"), "kept as it was");
     let o = telepy(h, &["config", "install", "box", "--take-over"]).await;
     assert_eq!(o.code, 0, "--take-over: {}", o.stderr);
-    assert!(o.stderr.contains("Replaced 1 older Telepy host(s) in ~/.ssh/config (kept as ~/config/backups/config.bak): box."), "{}", o.stderr);
-    assert!(o.stderr.contains("Wrote 1 host(s) to ~/.ssh/telepy.d/") && o.stderr.contains("Connect with: ssh box"), "{}", o.stderr);
+    assert!(o.stderr.contains("Replaced 1 older Telepy host in ~/.ssh/config (kept as ~/config/backups/config.bak): box."), "{}", o.stderr);
+    assert!(o.stderr.contains("Wrote 1 host to ~/.ssh/telepy.d/") && o.stderr.contains("Connect with: ssh box"), "{}", o.stderr);
     let cfg = std::fs::read_to_string(dot.join("config")).unwrap();
     let managed = std::fs::read_to_string(managed_path()).unwrap();
     assert!(cfg.starts_with(telepy_cli::managed::INCLUDE_DIR_BLOCK) && !cfg.contains("# >>> telepy box >>>") && !cfg.contains("Host telepy-") && cfg.contains("Host work") && cfg.contains("Host *"), "{cfg}");
@@ -421,12 +427,20 @@ async fn cli_against_the_server() {
     assert_eq!(std::fs::read_to_string(dot.join("config")).unwrap(), cfg);
     assert_eq!(std::fs::read_to_string(managed_path()).unwrap(), managed);
     let o = telepy(h, &["config", "update"]).await;
-    assert!(o.code == 0 && o.stderr.contains("is up to date (1 host(s))."), "{}", o.stderr);
+    assert!(o.code == 0 && o.stderr.contains("is up to date (1 host)."), "{}", o.stderr);
     let o = telepy(h, &["config", "update", "--check"]).await;
     assert_eq!(o.code, 0, "{}", o.stderr);
     // doctor 拿這個檔跟 Telepy 的通道清單比。/ doctor compares this file with Telepy's tunnel list.
     let o = telepy(h, &["doctor"]).await;
     assert!(o.stdout.contains("lists Telepy's tunnels as they are (1)"), "doctor: {}", o.stdout);
+    // `--json`：同一份檢查，`ok` 跟結束碼一樣。/ `--json`: the same checks; `ok` agrees with the exit code.
+    let j = telepy(h, &["doctor", "--json"]).await;
+    let v: Value = serde_json::from_str(&j.stdout).unwrap_or_else(|_| panic!("doctor --json: {} {}", j.stdout, j.stderr));
+    assert_eq!((v["ok"].as_bool(), j.code), (Some(o.code == 0), o.code), "{v}");
+    assert!(v["checks"].as_array().unwrap().iter().any(|c| c["state"] == "ok" && c["detail"].as_str().unwrap().contains("as they are (1)")), "{v}");
+    // `sessions ls` 就是 `sessions`。/ `sessions ls` is `sessions`.
+    let (o, same) = (telepy(h, &["sessions", "ls"]).await, telepy(h, &["sessions"]).await);
+    assert_eq!((o.code, &o.stdout), (0, &same.stdout), "{}", o.stderr);
 
     // lan：手動加一台、列出、用標籤刪掉。/ lan: add one by hand, list, remove it by label.
     let o = telepy(h, &["lan", "add", "box", "192.168.50.9", "--label", "nas", "--user", "pi"]).await;
@@ -435,6 +449,14 @@ async fn cli_against_the_server() {
     let hosts: Value = serde_json::from_str(&o.stdout).unwrap_or_else(|_| panic!("lan ls: {} {}", o.stdout, o.stderr));
     assert_eq!((hosts[0]["address"].as_str(), hosts[0]["label"].as_str(), hosts[0]["username"].as_str()), (Some("192.168.50.9"), Some("nas"), Some("pi")), "{hosts}");
     assert!(telepy(h, &["lan", "ls", "box"]).await.stdout.contains("192.168.50.9"));
+    // 列過之後 Tab 補得出裝置後面的主機。/ Once listed, Tab completes the hosts behind the device.
+    for (words, want) in [(&["lan", "show", "box", "n"][..], "nas"), (&["lan", "show", "box", "192"], "192.168.50.9"), (&["cp", "box/"], "box/nas:")] {
+        let got = tab(h, words).await;
+        assert_eq!(got, [want], "{words:?}");
+    }
+    // 別的 token 看不到存著的登入的名字；拿掉之後又是自己的。/ Another token never sees the stored sign-in's names; without it they are back.
+    assert!(!tab_as(h, &["status", "bo"], "tlp_not_a_token").await.contains(&"box".to_string()));
+    assert_eq!(tab(h, &["status", "bo"]).await, ["box"]);
     let o = telepy(h, &["lan", "rm", "box", "nas"]).await;
     assert_eq!(o.code, 0, "lan rm: {}", o.stderr);
     assert_eq!(telepy(h, &["lan", "ls", "box", "--json"]).await.stdout.trim(), "[]");
@@ -660,7 +682,7 @@ async fn ssh_explains_and_fixes_a_missing_key() {
     let o = telepy(h, &ssh).await;
     assert_eq!(o.code, 1, "{}", o.stderr);
     assert!(o.stderr.contains("Telepy doesn't know any SSH key this computer offers") && o.stderr.contains(&fp), "{}", o.stderr);
-    assert!(o.stderr.contains("belong to other computers") && o.stderr.contains("adds ~/.ssh/id_ed25519.pub"), "{}", o.stderr);
+    assert!(o.stderr.contains("belongs to another computer") && o.stderr.contains("adds ~/.ssh/id_ed25519.pub"), "{}", o.stderr);
     let o = telepy(h, &["keys"]).await;
     assert!(o.stdout.contains("carol-laptop") && o.stdout.contains("None of these is on this computer"), "{}", o.stdout);
     let o = telepy(h, &["doctor"]).await;
@@ -1488,7 +1510,7 @@ async fn lan_scan_recognises_and_shows() {
     let ports = web_port.to_string();
     let o = telepy(h, &["lan", "scan", "box", "--subnet", "127.0.0.1/32", "--ports", &ports]).await;
     assert_eq!(o.code, 0, "{}", o.stderr);
-    assert!(o.stderr.contains("Done: 1 machine(s)."), "{}", o.stderr);
+    assert!(o.stderr.contains("Done: 1 machine."), "{}", o.stderr);
     assert!(o.stdout.contains("WHAT") && o.stdout.contains("OpenWrt"), "{}", o.stdout);
     assert!(o.stderr.contains("Since the previous scan: 1 new (127.0.0.1)."), "{}", o.stderr);
     assert!(o.stdout.contains("NOTE") && o.stdout.contains("new"), "{}", o.stdout);
@@ -1696,9 +1718,9 @@ async fn config_update_follows_telepy() {
     let cam = lab.device(&alice, "cam", &m).await;
     lab.username(&alice, &cam, "pi").await;
     let o = telepy(h, &["config", "update"]).await;
-    assert!(o.code == 0 && o.stderr.contains("is up to date (2 host(s))"), "{}", o.stderr);
+    assert!(o.code == 0 && o.stderr.contains("is up to date (2 hosts)"), "{}", o.stderr);
     let o = telepy(h, &["config", "install", "--all"]).await;
-    assert!(o.code == 0 && o.stderr.contains("Wrote 3 host(s)"), "{}", o.stderr);
+    assert!(o.code == 0 && o.stderr.contains("Wrote 3 hosts"), "{}", o.stderr);
     assert!(text().contains("# scope all"), "{}", text());
     assert!(text().contains("User root") && !text().contains("Host box-pi"), "box keeps the one account chosen for it: {}", text());
 
@@ -1725,7 +1747,7 @@ async fn config_update_follows_telepy() {
     assert!(o.code == 0 && o.stderr.contains("Removed nas-box from ~/.ssh/telepy.d/"), "{}", o.stderr);
     assert!(text().contains(&format!("# exclude {} nas-box", nas.tunnel_id)), "{}", text());
     let o = telepy(h, &["config", "update"]).await;
-    assert!(o.code == 0 && o.stderr.contains("is up to date (1 host(s))"), "{}", o.stderr);
+    assert!(o.code == 0 && o.stderr.contains("is up to date (1 host)"), "{}", o.stderr);
     assert_eq!(hosts(), ["box"]);
     let o = telepy(h, &["config", "update", "--json"]).await;
     let j: Value = serde_json::from_str(&o.stdout).unwrap_or_else(|_| panic!("{} {}", o.stdout, o.stderr));
@@ -1782,7 +1804,7 @@ async fn config_update_follows_telepy() {
         let o = telepy_tty(h, &["config", "update"], "d\n").await;
         // 備份放在 telepy 的設定目錄：ssh 的 Include 怎麼寫都讀不到它。/ The backup lives in telepy's config dir, out of
         // reach of any Include.
-        assert!(o.stdout.contains("Deleted 2 older Telepy host(s) in ~/.ssh/telepy.conf (kept as ~/config/backups/telepy.conf.bak): box, nas-box."), "{}", o.stdout);
+        assert!(o.stdout.contains("Deleted 2 older Telepy hosts in ~/.ssh/telepy.conf (kept as ~/config/backups/telepy.conf.bak): box, nas-box."), "{}", o.stdout);
         let left = std::fs::read_to_string(&conf).unwrap();
         assert!(!left.contains("# >>> telepy "), "nothing of this server's is left, the server block included: {left}");
         assert!(std::fs::read_to_string(h.join("config").join("backups").join("telepy.conf.bak")).unwrap().contains("# >>> telepy nas-box >>>"));

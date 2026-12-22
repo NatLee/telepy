@@ -67,7 +67,7 @@ fn every_visible_command_has_an_example() {
 /// one. What the bare command already runs (`telepy mfa` = `mfa status`, `telepy browse <tunnel>` = `browse open`) counts.
 #[test]
 fn every_visible_subcommand_has_an_example() {
-    const BARE: &[&[&str]] = &[&["mfa", "status"], &["browse", "open"]];
+    const BARE: &[&[&str]] = &[&["mfa", "status"], &["browse", "open"], &["sessions", "ls"]];
     fn walk(root: &clap::Command, cmd: &clap::Command, path: &mut Vec<String>, missing: &mut Vec<String>) {
         for sub in cmd.get_subcommands().filter(|s| !s.is_hide_set() && s.get_name() != "help") {
             path.push(sub.get_name().to_string());

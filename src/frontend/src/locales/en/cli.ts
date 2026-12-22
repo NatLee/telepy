@@ -485,7 +485,7 @@ export const cli = {
     "cli.env.noColor": "No colours, Tapi included (--color always / never on the command line wins).",
     "cli.env.clicolorForce": "Colours even when the output goes to a pipe or a file (also --color always).",
     "cli.env.forceHyperlink": "1 = URLs are clickable links even in a terminal telepy doesn't recognise; 0 = never (by default only where the terminal is known to take them).",
-    "cli.complete.what": "Tab completion: commands and flags, and also your tunnel names, accounts (box@ then Tab), labels, groups and snippets.",
+    "cli.complete.what": "Tab completion: commands and flags, and also your tunnel names, accounts (box@ then Tab), labels, groups, snippets and LAN hosts.",
     "cli.complete.shell": "Shell",
     "cli.complete.addTo": "Add this line to {file}, then open a new terminal:",
     "cli.complete.old": "Each Tab asks telepy, which keeps the names in a small cache, so Tab stays quick even when the server can't be reached. Plain sh, dash and BusyBox ash have no programmable completion. {cmd} without a shell prints the line for yours.",

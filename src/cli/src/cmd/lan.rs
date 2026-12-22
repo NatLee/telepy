@@ -198,12 +198,12 @@ fn lan_scan_line(st: &Value) -> String {
         "connecting" => "Connecting to the device…".into(),
         "networks" => "Finding the device's networks…".into(),
         "discovery" => format!("Looking for machines on {nets} ({n}/{total})"),
-        "ports" => format!("Checking ports on {found} machine(s)"),
+        "ports" => format!("Checking ports on {}", ui::count(found as usize, "machine")),
         "identify" => format!("Recognising web pages ({n}/{total})"),
         "names" => "Looking up names…".into(),
         "self" => "Listing what the device itself listens on…".into(),
         "done" if s(st, "trigger") == "check" => "Done.".into(),
-        "done" => format!("Done: {found} machine(s)."),
+        "done" => format!("Done: {}.", ui::count(found as usize, "machine")),
         other => other.to_string(),
     }
 }
@@ -452,13 +452,28 @@ pub(crate) fn lan_show_lines(h: &Value) -> Vec<String> {
     out
 }
 
+/// 一條通道後面的主機（與掃描的狀況）；順手記給 Tab 補完。/ The hosts behind a tunnel (and how its scans stand); noted for Tab completion on the way.
+fn lan_hosts(api: &Api, tunnel: &Value) -> Result<Value> {
+    let id = tunnel["id"].as_i64().unwrap_or_default();
+    let v = ui::wait("Reading its LAN hosts", || api.get(&format!("/api/reverse/server/{id}/lan/hosts")))?;
+    if api.is_stored() {
+        complete::remember_hosts(&api.server, id, &v);
+    }
+    Ok(v)
+}
+
+fn no_host(host: &str, tunnel: &Value) -> anyhow::Error {
+    anyhow!("No host '{host}' behind {}.\n  telepy lan ls {} lists them.", name_of(tunnel), name_of(tunnel))
+}
+
 pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
     let d = dashboard(api)?;
-    let tunnel_of = |raw: &str| find_tunnel(&d.tunnels, raw).cloned().ok_or_else(|| anyhow!("No tunnel called '{raw}'."));
+    let names: Vec<&str> = d.tunnels.iter().map(name_of).collect();
+    let tunnel_of = |raw: &str| find_tunnel(&d.tunnels, raw).cloned().ok_or_else(|| anyhow!("{}", target::unknown(&format!("No tunnel called '{raw}'"), raw, &names)));
     match a.action {
         LanAction::Ls { tunnel, json: as_json } => {
             let t = tunnel_of(&tunnel)?;
-            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id")))?;
+            let v = lan_hosts(api, &t)?;
             let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
             if as_json {
                 return print_json(&Value::Array(hosts));
@@ -495,7 +510,7 @@ pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
             if s(&st, "phase") == "failed" {
                 bail!("The scan failed: {}", s(&st, "error"));
             }
-            let v = api.get(&format!("/api/reverse/server/{id}/lan/hosts"))?;
+            let v = lan_hosts(api, &t)?;
             let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
             if as_json {
                 return print_json(&json!({ "scan": st, "hosts": hosts, "lan": v.at("lan") }));
@@ -508,9 +523,9 @@ pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
         LanAction::Check { tunnel, host, ports, json: as_json } => {
             let t = tunnel_of(&tunnel)?;
             let id = t.at("id").as_i64().unwrap_or_default();
-            let v = api.get(&format!("/api/reverse/server/{id}/lan/hosts"))?;
+            let v = lan_hosts(api, &t)?;
             let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
-            let h = find_host(&hosts, &host).ok_or_else(|| anyhow!("No host '{host}' behind {}.", name_of(&t)))?;
+            let h = find_host(&hosts, &host).ok_or_else(|| no_host(&host, &t))?;
             let hid = h["id"].as_i64().unwrap_or_default();
             let mut body = json!({});
             if !ports.is_empty() {
@@ -521,7 +536,7 @@ pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
             if s(&st, "phase") == "failed" {
                 bail!("The check failed: {}", s(&st, "error"));
             }
-            let v = api.get(&format!("/api/reverse/server/{id}/lan/hosts"))?;
+            let v = lan_hosts(api, &t)?;
             let now = v.at("hosts").as_array().and_then(|a| a.iter().find(|x| x.at("id").as_i64() == Some(hid)).cloned()).unwrap_or(Value::Null);
             if as_json {
                 return print_json(&json!({ "scan": st, "host": now }));
@@ -573,7 +588,7 @@ pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
         }
         LanAction::Map { tunnel } => {
             let t = tunnel_of(&tunnel)?;
-            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id")))?;
+            let v = lan_hosts(api, &t)?;
             let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
             let networks: Vec<String> = v.at("lan").at("networks").as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
             let device: Vec<String> = t.at("endpoint").at("lan").as_array().into_iter().flatten().filter_map(|a| a.at("ip").as_str()).map(str::to_string).collect();
@@ -601,9 +616,9 @@ pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
         }
         LanAction::Wake { tunnel, host, account } => {
             let t = tunnel_of(&tunnel)?;
-            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id")))?;
+            let v = lan_hosts(api, &t)?;
             let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
-            let h = find_host(&hosts, &host).ok_or_else(|| anyhow!("No host '{host}' behind {}.", name_of(&t)))?;
+            let h = find_host(&hosts, &host).ok_or_else(|| no_host(&host, &t))?;
             let mut body = json!({});
             if let Some(a) = &account {
                 body.put("username", json!(a));
@@ -615,9 +630,9 @@ pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
         }
         LanAction::Os { tunnel, host, smb_port, account, json: as_json } => {
             let t = tunnel_of(&tunnel)?;
-            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id")))?;
+            let v = lan_hosts(api, &t)?;
             let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
-            let h = find_host(&hosts, &host).ok_or_else(|| anyhow!("No host '{host}' behind {}.", name_of(&t)))?;
+            let h = find_host(&hosts, &host).ok_or_else(|| no_host(&host, &t))?;
             let mut body = json!({});
             if let Some(a) = &account {
                 body.put("username", json!(a));
@@ -640,9 +655,9 @@ pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
         }
         LanAction::Edit { tunnel, host, label, user, port, labels, note } => {
             let t = tunnel_of(&tunnel)?;
-            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id")))?;
+            let v = lan_hosts(api, &t)?;
             let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
-            let h = find_host(&hosts, &host).ok_or_else(|| anyhow!("No host '{host}' behind {}.", name_of(&t)))?;
+            let h = find_host(&hosts, &host).ok_or_else(|| no_host(&host, &t))?;
             let mut body = json!({});
             if let Some(x) = label {
                 body.put("label", json!(x));
@@ -667,9 +682,9 @@ pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
         }
         LanAction::Watch { tunnel, host, off } => {
             let t = tunnel_of(&tunnel)?;
-            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id")))?;
+            let v = lan_hosts(api, &t)?;
             let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
-            let h = find_host(&hosts, &host).ok_or_else(|| anyhow!("No host '{host}' behind {}.", name_of(&t)))?;
+            let h = find_host(&hosts, &host).ok_or_else(|| no_host(&host, &t))?;
             let method = if off { Method::DELETE } else { Method::PUT };
             api.json(method, &format!("/api/reverse/server/{}/lan/hosts/{}/watch", t.at("id"), h.at("id")), None)?;
             if off {
@@ -680,9 +695,9 @@ pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
         }
         LanAction::Show { tunnel, host, json: as_json } => {
             let t = tunnel_of(&tunnel)?;
-            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id")))?;
+            let v = lan_hosts(api, &t)?;
             let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
-            let h = find_host(&hosts, &host).ok_or_else(|| anyhow!("No host '{host}' behind {}.", name_of(&t)))?;
+            let h = find_host(&hosts, &host).ok_or_else(|| no_host(&host, &t))?;
             if as_json {
                 return print_json(h);
             }
@@ -703,9 +718,9 @@ pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
         }
         LanAction::Rm { tunnel, host } => {
             let t = tunnel_of(&tunnel)?;
-            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id")))?;
+            let v = lan_hosts(api, &t)?;
             let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
-            let h = find_host(&hosts, &host).ok_or_else(|| anyhow!("No host '{host}' behind {}.", name_of(&t)))?;
+            let h = find_host(&hosts, &host).ok_or_else(|| no_host(&host, &t))?;
             api.json(Method::DELETE, &format!("/api/reverse/server/{}/lan/hosts/{}", t.at("id"), h.at("id")), None)?;
             ui::say(ui::Mark::Ok, &format!("Removed {} from {}.", s(h, "address"), name_of(&t)));
         }

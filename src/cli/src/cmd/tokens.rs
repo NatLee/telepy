@@ -13,7 +13,7 @@ pub(super) fn local_offset() -> chrono::FixedOffset {
 pub(crate) fn api_cmd(api: &Api, a: ApiArgs) -> Result<()> {
     match a.action {
         ApiAction::Tokens { json: as_json } => {
-            let list = api.get("/api/auth/tokens")?.as_array().cloned().unwrap_or_default();
+            let list = ui::wait("Reading your tokens", || api.get("/api/auth/tokens"))?.as_array().cloned().unwrap_or_default();
             if as_json {
                 return print_json(&Value::Array(list));
             }
@@ -77,14 +77,14 @@ fn api_activity(api: &Api, a: &ActivityArgs) -> Result<()> {
         activity::user_filter(u, &mut f);
     }
     if let Some(t) = &a.api_token {
-        let tokens = api.get("/api/auth/tokens")?.as_array().cloned().unwrap_or_default();
+        let tokens = ui::wait("Reading your tokens", || api.get("/api/auth/tokens"))?.as_array().cloned().unwrap_or_default();
         f.token_id = Some(activity::find_token(&tokens, t).map_err(|e| anyhow!(e))?);
     }
     let since = a.since.as_deref().map(|s| activity::parse_since(s, now())).transpose().map_err(|e| anyhow!(e))?;
     let show_user = f.all;
     let off = local_offset();
     if !a.follow {
-        let rows = fetch_calls(api, &f, a.limit as usize, since, |_| false)?;
+        let rows = ui::wait("Reading the call log", || fetch_calls(api, &f, a.limit as usize, since, |_| false))?;
         if a.json {
             return print_json(&Value::Array(rows));
         }
@@ -100,7 +100,7 @@ fn api_activity(api: &Api, a: &ActivityArgs) -> Result<()> {
     }
     // --follow：先印最近的（舊的在上，像 tail），再每 2 秒印新的；自己的輪詢不印。
     // --follow: the recent ones first (oldest on top, like tail), then new ones every 2 s; our own polling is hidden.
-    let first = fetch_calls(api, &f, a.limit as usize, since, activity::is_log_read)?;
+    let first = ui::wait("Reading the call log", || fetch_calls(api, &f, a.limit as usize, since, activity::is_log_read))?;
     let mut last_id = first.iter().filter_map(|c| c["id"].as_i64()).max().unwrap_or(0);
     let emit = |c: &Value| -> Result<()> {
         if a.json {

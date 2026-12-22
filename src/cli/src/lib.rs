@@ -148,7 +148,7 @@ pub fn run(cli: Cli) -> Result<i32> {
         update::clean_leftovers(&exe);
     }
     // `completions` 在每個 shell 開啟時跑（設定檔裡的那行），不該順便查新版。/ `completions` runs at every shell start; no update check there.
-    let check = if matches!(cli.command, Cmd::Update(_) | Cmd::Doctor | Cmd::Dig | Cmd::Carrier(_) | Cmd::VpnHelper(_) | Cmd::VpnServiceHelper(_) | Cmd::Completions(_) | Cmd::Examples(_)) { None } else { update::start() };
+    let check = if matches!(cli.command, Cmd::Update(_) | Cmd::Doctor(_) | Cmd::Dig | Cmd::Carrier(_) | Cmd::VpnHelper(_) | Cmd::VpnServiceHelper(_) | Cmd::Completions(_) | Cmd::Examples(_)) { None } else { update::start() };
     let result = run_command(cli);
     if matches!(result, Ok(0)) {
         update::finish(check);
@@ -229,7 +229,7 @@ fn run_command_inner(cli: Cli) -> Result<i32> {
             login(a, token, from).map(|_| 0)
         }
         Cmd::Logout => logout().map(|_| 0),
-        Cmd::Doctor => doctor(server, token),
+        Cmd::Doctor(a) => doctor(server, token, a.json),
         Cmd::Update(a) => update_cmd(a),
         // 只動這台電腦；登入著的話順便撤銷。/ This computer only; signs out on the way when signed in.
         Cmd::Uninstall(a) => uninstall_cmd(a),

@@ -98,7 +98,7 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
             ui::tell(color::PLAIN, &format!("Some hosts behind {name} have addresses on a network this computer is on too; that network stays local."));
         }
         if !routes.is_empty() {
-            ui::tell(color::PLAIN, &format!("  Routing the {} host(s) Telepy knows there one by one instead: {}", routes.len(), routes.iter().map(|n| n.addr.to_string()).collect::<Vec<_>>().join(", ")));
+            ui::tell(color::PLAIN, &format!("  Routing {} Telepy knows there one by one instead: {}", ui::count(routes.len(), "host"), routes.iter().map(|n| n.addr.to_string()).collect::<Vec<_>>().join(", ")));
         }
         if !skipped.is_empty() {
             ui::tell(color::PLAIN, &format!("  Not routed: {} (here that is this computer, its gateway or its DNS server).", skipped.iter().map(|ip| ip.to_string()).collect::<Vec<_>>().join(", ")));

@@ -144,7 +144,7 @@ eval "$(telepy completions zsh)"     # 加在 ~/.zshrc
 | PowerShell | `$PROFILE` | `telepy completions powershell \| Out-String \| Invoke-Expression` |
 | elvish | `~/.config/elvish/rc.elv` | `eval (telepy completions elvish \| slurp)` |
 
-除了指令和選項，Tab 也補得出你的通道名稱、帳號（打 `box@` 再按 Tab）、`--label`、`--group`、`telepy run` 的工具箱片段，以及 `cp` / `scp` 裝置那一邊（`box:`）。每按一次 Tab 都會問 telepy，它從設定目錄裡的小快取回答，最多每 30 秒向伺服器更新一次，而且最多只等兩秒。伺服器連不上時只會慢那一下，之後照樣用快取裡的名字。登出時快取會一起刪掉。Tab 補得出名字，但到底想重開哪一台，還是得你自己決定。
+除了指令和選項，Tab 也補得出你的通道名稱、帳號（打 `box@` 再按 Tab）、`--label`、`--group`、`telepy run` 的工具箱片段，`cp` / `scp` 裝置那一邊（`box:`），以及裝置後面的區網主機（`cp box/`、`forward box`、`lan show box` 之後按 Tab）。每按一次 Tab 都會問 telepy，它從設定目錄裡的小快取回答，最多每 30 秒向伺服器更新一次，而且最多只等兩秒。伺服器連不上時只會慢那一下，之後照樣用快取裡的名字。登出時快取會一起刪掉。Tab 補得出名字，但到底想重開哪一台，還是得你自己決定。
 
 舊的 shell：bash 那一行在 macOS 內建的 bash 3.2 也能用（那裡的 `source <(…)` 什麼都不做，所以用 `eval`）。如果 `~/.zshrc` 沒有載入 zsh 的補完系統，zsh 那一行會幫你載入。純 `sh`、`dash` 和 BusyBox 的 `ash`（OpenWrt）沒有可程式化的補完，所以沒什麼可加的，Tab 照舊只補檔名。PowerShell 要 5.0 以上。
 

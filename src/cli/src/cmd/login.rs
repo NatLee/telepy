@@ -86,6 +86,8 @@ pub(crate) fn login(a: LoginArgs, global_token: Option<&str>, token_from: Option
     let me = ui::wait("Checking the sign-in", || probe.get("/api/auth/user/profile")).context("check the sign-in")?;
     let store = creds::save_secret(&server, &secret)?;
     creds::save_profile(&api::profile_of(kind, &server, client_id, Some(s(&me, "username").to_string()), store))?;
+    // 可能換了人：上一個人的名字不留給補完與範例。/ It may be someone else now: the last person's names don't stay for completion and the examples.
+    complete::forget();
     let msg = format!("Signed in to {server} as {} (credentials in the {}).", s(&me, "username"), if store == "keyring" { "system keyring" } else { "config file" });
     match tapi::paint_for(color::Stream::Err) {
         // 終端機：Tapi 揮手，訊息在旁邊；不是終端機時輸出跟以前一樣。/ A terminal gets Tapi waving beside it; otherwise unchanged.
@@ -186,7 +188,7 @@ pub(crate) fn whoami(api: &Api, as_json: bool) -> Result<()> {
             for chunk in scopes.chunks(4) {
                 g.row("scopes", chunk.join("  "));
             }
-            g.row("tunnels", c["tunnel_ids"].as_array().map(|a| format!("{} tunnel(s)", a.len())).unwrap_or_else(|| "every tunnel".into()));
+            g.row("tunnels", c["tunnel_ids"].as_array().map(|a| ui::count(a.len(), "tunnel")).unwrap_or_else(|| "every tunnel".into()));
             if let Some(only) = destinations_of(c) {
                 g.row("proxy only to", only);
             }

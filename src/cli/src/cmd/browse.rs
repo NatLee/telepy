@@ -51,12 +51,13 @@ pub(crate) fn browse(api: &Api, a: BrowseArgs) -> Result<()> {
         (None, None) => BrowseAction::Ls,
     };
     let path = |id: &str, rest: &str| format!("/api/browser/sessions/{id}{rest}");
+    let gone = |e| api::listed_by(e, "telepy browse ls");
     let out = match action {
         BrowseAction::Open { target, url } => {
             let d = dashboard(api)?;
             let (t, acct) = resolve(&d.tunnels, &target)?;
             let body = json!({ "tunnel_id": t.at("id"), "username": acct, "url": url });
-            let v = api.json_timeout(Method::POST, "/api/browser/sessions", Some(&body), Some(Duration::from_secs(90)))?;
+            let v = ui::wait("Opening a browser through it", || api.json_timeout(Method::POST, "/api/browser/sessions", Some(&body), Some(Duration::from_secs(90))))?;
             if !as_json {
                 // 終端機上把 id 寫進那句話；接到管線時（`ID=$(telepy browse …)`）照舊單獨印 id。
                 // On a terminal the id is part of the sentence; into a pipe (`ID=$(telepy browse …)`) it is printed alone, as before.
@@ -85,7 +86,7 @@ pub(crate) fn browse(api: &Api, a: BrowseArgs) -> Result<()> {
             // `check=true`：照 port 號猜 http / https 的先從裝置連一下確認（最多 10 秒），網址才不會是猜的。
             // `check=true`: ports whose http / https is guessed from the number are connected to first (≤ 10 s).
             let query = acct.as_deref().map(|a| format!("&username={}", urlencoding::encode(a))).unwrap_or_default();
-            let v = api.json_timeout(Method::GET, &format!("/api/reverse/server/{}/remote-browser/ports?check=true{query}", t.at("id")), None, Some(Duration::from_secs(45)))?;
+            let v = ui::wait("Asking the device what listens there", || api.json_timeout(Method::GET, &format!("/api/reverse/server/{}/remote-browser/ports?check=true{query}", t.at("id")), None, Some(Duration::from_secs(45))))?;
             if !as_json {
                 let list = v.at("ports").as_array().cloned().unwrap_or_default();
                 if list.is_empty() {
@@ -105,7 +106,7 @@ pub(crate) fn browse(api: &Api, a: BrowseArgs) -> Result<()> {
             v
         }
         BrowseAction::Ls => {
-            let v = api.get("/api/browser/sessions")?;
+            let v = ui::wait("Reading the open browsers", || api.get("/api/browser/sessions"))?;
             if !as_json {
                 let list = v.as_array().cloned().unwrap_or_default();
                 if list.is_empty() {
@@ -119,10 +120,10 @@ pub(crate) fn browse(api: &Api, a: BrowseArgs) -> Result<()> {
             }
             v
         }
-        BrowseAction::Go { id, url } => api.json_timeout(Method::POST, &path(&id, "/navigate"), Some(&json!({ "url": url })), Some(Duration::from_secs(60)))?,
+        BrowseAction::Go { id, url } => ui::wait("Loading the page", || api.json_timeout(Method::POST, &path(&id, "/navigate"), Some(&json!({ "url": url })), Some(Duration::from_secs(60)))).map_err(gone)?,
         BrowseAction::Text { id, selector } => {
             let q = selector.map(|sel| format!("?selector={}", url_escape(&sel))).unwrap_or_default();
-            let v = api.json_timeout(Method::GET, &path(&id, &format!("/text{q}")), None, Some(Duration::from_secs(60)))?;
+            let v = ui::wait("Reading the page", || api.json_timeout(Method::GET, &path(&id, &format!("/text{q}")), None, Some(Duration::from_secs(60)))).map_err(gone)?;
             if !as_json {
                 eoutln!("{}", page_line(&v));
                 outln!("{}", s(&v, "text"));
@@ -160,7 +161,7 @@ pub(crate) fn browse(api: &Api, a: BrowseArgs) -> Result<()> {
             api.json_timeout(Method::POST, &path(&id, "/type"), Some(&body), Some(Duration::from_secs(60)))?
         }
         BrowseAction::Close { id } => {
-            api.json(Method::DELETE, &path(&id, ""), None)?;
+            ui::wait("Closing it", || api.json(Method::DELETE, &path(&id, ""), None)).map_err(gone)?;
             if !as_json {
                 ui::say(ui::Mark::Ok, &format!("Closed {id}."));
                 return Ok(());

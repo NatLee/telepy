@@ -7,13 +7,13 @@ use super::*;
 
 pub(crate) fn sessions(api: &Api, a: &SessionsArgs) -> Result<()> {
     if let Some(SessionsAction::End { id }) = a.action {
-        api.json(Method::DELETE, &format!("/api/sessions/{id}"), None).map_err(|e| api::listed_by(e, "telepy sessions"))?;
+        ui::wait("Ending it", || api.json(Method::DELETE, &format!("/api/sessions/{id}"), None)).map_err(|e| api::listed_by(e, "telepy sessions"))?;
         ui::say(ui::Mark::Ok, &format!("Ended session {id}."));
         return Ok(());
     }
-    let v = api.get("/api/sessions")?;
+    let v = ui::wait("Reading the live sessions", || api.get("/api/sessions"))?;
     let list = v.at("sessions").as_array().cloned().unwrap_or_default();
-    if a.json {
+    if a.json || matches!(a.action, Some(SessionsAction::Ls { json: true })) {
         return print_json(&Value::Array(list));
     }
     if list.is_empty() {
@@ -61,7 +61,7 @@ pub(crate) fn recordings(api: &Api, a: RecordingsArgs) -> Result<i32> {
                 let (t, _) = resolve(&d.tunnels, &tn)?;
                 path = format!("{path}?tunnel_id={}", t.at("id"));
             }
-            let v = api.get(&path)?;
+            let v = ui::wait("Reading the recordings", || api.get(&path))?;
             let list = v.at("recordings").as_array().cloned().unwrap_or_default();
             if as_json {
                 print_json(&Value::Array(list))?;
@@ -90,7 +90,7 @@ pub(crate) fn recordings(api: &Api, a: RecordingsArgs) -> Result<i32> {
             Ok(0)
         }
         RecordingsAction::Play { id, speed, idle_limit } => {
-            let res = api.send(Method::GET, &format!("/api/recordings/{id}/cast"), None, None)?;
+            let res = ui::wait("Fetching the recording", || api.send(Method::GET, &format!("/api/recordings/{id}/cast"), None, None))?;
             if res.status().as_u16() >= 400 {
                 return Err(api::listed_by(api::failure(res), "telepy recordings ls"));
             }
@@ -141,7 +141,7 @@ fn snippets_for(api: &Api, tunnel: Option<&str>) -> Result<Vec<Value>> {
         let (t, _) = resolve(&d.tunnels, tn)?;
         path = format!("{path}?tunnel_id={}", t.at("id"));
     }
-    Ok(api.get(&path)?.at("snippets").as_array().cloned().unwrap_or_default())
+    Ok(ui::wait("Reading the toolbox", || api.get(&path))?.at("snippets").as_array().cloned().unwrap_or_default())
 }
 
 pub(crate) fn run_snippet(api: &Api, a: &RunArgs) -> Result<i32> {

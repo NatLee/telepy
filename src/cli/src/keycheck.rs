@@ -428,7 +428,7 @@ fn hops(v: &Value, offered: &Offered, t: &Target, home: &Path) -> Vec<(Hop, Stri
     let mut rows: Vec<(Hop, String, String)> = Vec::new();
     let offered_text = match offered.keys.len() {
         0 => "no SSH key found".to_string(),
-        n => format!("offers {n} key(s): {}", offered.keys.iter().map(|k| k.path.as_ref().map(|p| keys::display_path(p, home)).unwrap_or_else(|| "ssh agent".into())).collect::<Vec<_>>().join(", ")),
+        n => format!("offers {}: {}", if crate::ui::human() { crate::ui::count(n, "key") } else { format!("{n} key(s)") }, offered.keys.iter().map(|k| k.path.as_ref().map(|p| keys::display_path(p, home)).unwrap_or_else(|| "ssh agent".into())).collect::<Vec<_>>().join(", ")),
     };
     rows.push((yes(!offered.keys.is_empty()), "this computer".into(), offered_text));
     match v["gateway"].as_str() {
