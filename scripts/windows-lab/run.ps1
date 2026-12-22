@@ -887,17 +887,17 @@ Step 'Join (Windows): the web port only (websocket) through telepy-carrier, a pl
 Step 'Join (Windows): the token from a file, which is removed; the script''s own token file is private' {
     $j = NewJoin 'win-join-file' 'websocket'
     $token = [regex]::Match($j.command_windows, 'tpj_[A-Za-z0-9_-]+').Value
-    $null = AsDev "[IO.File]::WriteAllText(`"`$env:USERPROFILE\join-token`", '$token'); Invoke-WebRequest -UseBasicParsing '$($j.install_url_windows)' -OutFile `"`$env:USERPROFILE\join-install.ps1`""
+    $null = AsDev "Invoke-WebRequest -UseBasicParsing '$($j.install_url_windows)' -OutFile `"`$env:USERPROFILE\join-install.ps1`"; [IO.File]::WriteAllText(`"`$env:USERPROFILE\join-token`", '$token')"
     $r = RunLineAsDev 'powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File %USERPROFILE%\join-install.ps1 -TokenFile %USERPROFILE%\join-token' "$Logs\join-file.log"
     Must ($r.Code -eq 0 -and $r.Text -match "Done: '[^']+' is connected") "exit $($r.Code):`n$($r.Text)"
     Must (-not $r.Text.Contains($token)) 'the token is in the output'
     Must ((JoinPhase $j) -eq 'verified') 'the ticket is not verified'
     Must ((AsDev 'Test-Path "$env:USERPROFILE\join-token"') -eq 'False') 'the token file is still there'
-    $own = AsDev '$t = [IO.File]::ReadAllText("$env:USERPROFILE\join-install.ps1"); Invoke-Expression ($t.Substring($t.IndexOf("function Say"), $t.IndexOf("function Invoke-TelepyJoin") - $t.IndexOf("function Say"))); $f = New-TokenFile "tpj_lab"; (Get-Acl -LiteralPath $f).Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }; "read=" + (Read-TokenFile $f) + " left=" + (Test-Path -LiteralPath $f); "me=" + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value'
+    $own = AsDev '$t = [IO.File]::ReadAllText("$env:USERPROFILE\join-install.ps1"); Invoke-Expression ($t.Substring($t.IndexOf("function Say"), $t.IndexOf("function Invoke-TelepyJoin") - $t.IndexOf("function Say"))); $h = New-TokenFile "tpj_lab"; $f = $h.Path; (Get-Acl -LiteralPath $f).Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }; "read=" + (Read-TokenFile $f); $h.Handle.Dispose(); $h2 = New-TokenFile "tpj_x"; $h2.Handle.Dispose(); "left=" + ((Test-Path -LiteralPath $f) -or (Test-Path -LiteralPath $h2.Path)); "me=" + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value'
     $me = [regex]::Match($own, 'me=(S-[0-9-]+)').Groups[1].Value
     $who = @([regex]::Matches($own, '(?m)^S-[0-9-]+') | ForEach-Object Value | Sort-Object -Unique)
-    Must ($me -and (@($who | Where-Object { $_ -notin $me, 'S-1-5-32-544', 'S-1-5-18' }).Count -eq 0) -and $who -contains $me) "who may read it: $own"
-    Must ($own -match 'read=tpj_lab left=False') "the file does not round-trip: $own"
+    Must ($me -and ($who -join ' ') -eq ((@($me, 'S-1-5-32-544', 'S-1-5-18') | Sort-Object -Unique) -join ' ')) "who may read it: $own"
+    Must ($own -match 'read=tpj_lab' -and $own -match 'left=False') "the file does not round-trip, or stays: $own"
     $null = AsDev 'Remove-Item "$env:USERPROFILE\join-install.ps1"'
     "readers: $($who -join ', ')"
 }

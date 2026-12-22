@@ -73,25 +73,28 @@ function Read-TokenFile([string]$Path) {
     if (-not $f) { Die "cannot read the token file $Path" }
     if ($f.PSIsContainer) { Die "the token file $Path is a folder; give the file itself" }
     if ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) { Die "the token file $Path is a link; give the file itself" }
-    try { $text = [IO.File]::ReadAllText($f.FullName) } catch { Die "cannot read the token file $Path" }
+    # Whoever wrote it may still hold it open (New-TokenFile does): share everything.
+    try {
+        $in = New-Object IO.StreamReader ([IO.File]::Open($f.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)))
+        try { $text = $in.ReadToEnd() } finally { $in.Close() }
+    } catch { Die "cannot read the token file $Path" }
     try { [IO.File]::Delete($f.FullName) } catch { Warn "could not remove the token file $Path; remove it yourself" }
     return ($text -split "`r?`n")[0].Trim()
 }
-# A new file only this account (and the administrators it may become) can read, holding the token. It is locked down
-# while still empty.
+# A new file only this account (and the administrators it may become) can read, holding the token: @{ Path; Handle }.
+# It is locked down while still empty, and Windows deletes it when the handle closes - however this script ends.
 function New-TokenFile([string]$Text) {
     $path = Join-Path ([IO.Path]::GetTempPath()) ('telepy-token-' + [guid]::NewGuid().ToString('N'))
-    [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None).Close()
+    $h = New-Object IO.FileStream ($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete), 4096, [IO.FileOptions]::DeleteOnClose)
     try {
         $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
         $r = Run-Native "$env:WINDIR\System32\icacls.exe" @($path, '/inheritance:r', '/grant', "*${sid}:F", '*S-1-5-32-544:F', '*S-1-5-18:F')
         if ($r.Code -ne 0) { Die "could not make a private file for the join token ($(($r.Err + $r.Out).Trim())). Nothing was changed, and the command is still unused." }
-        [IO.File]::WriteAllText($path, $Text)
-    } catch {
-        Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
-        throw
-    }
-    return $path
+        $bytes = [Text.Encoding]::ASCII.GetBytes($Text)
+        $h.Write($bytes, 0, $bytes.Length)
+        $h.Flush($true)
+    } catch { $h.Dispose(); throw }
+    return @{ Path = $path; Handle = $h }
 }
 
 # --- HTTP: Telepy's device answers are KEY=value lines; ?soft=1 = always 200 with STATUS=<code> first ----------------
@@ -380,6 +383,10 @@ function Invoke-TelepyJoin {
         Say 'in a normal window it starts when you sign in.'
         return
     }
+    # The elevated window: the right account first, before it reads (and so uses up) the token file.
+    if ($ForSid -and $ForSid -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) {
+        Die "this elevated window runs as $([Security.Principal.WindowsIdentity]::GetCurrent().Name), not as the account the join was started from. Nothing was changed: sign in as that account, or run the command in its own PowerShell opened with 'Run as administrator'."
+    }
     if ($TokenFile -and -not $Check) {
         if ($Token) { Die "-Token and -TokenFile can't be used together" }
         $Token = Read-TokenFile $TokenFile
@@ -427,9 +434,6 @@ function Invoke-TelepyJoin {
         Die "$identity is a domain or work account: Telepy's one-command join sets up local accounts for now. Use the step-by-step setup in Telepy, or a local account."
     }
     if ($me -notmatch '^[A-Za-z0-9._-]+$') { Die "the account name '$me' has characters Telepy cannot log in with (letters, digits, '.', '_', '-'); use the step-by-step setup in Telepy" }
-    if ($ForSid -and $ForSid -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) {
-        Die "this elevated window runs as $identity, not as the account the join was started from. Nothing was changed: sign in as that account, or run the command in its own PowerShell opened with 'Run as administrator'."
-    }
     $isAdmin = Test-AdminAccount
     $level = 'not elevated: the tunnel will start when you sign in'
     if ($script:Elevated) { $level = 'elevated (Run as administrator): the tunnel will start at boot' }
@@ -452,20 +456,25 @@ function Invoke-TelepyJoin {
         }
         Say 'Windows asks for permission (UAC) next; the join goes on in the elevated window, and the tunnel will start at boot.'
         $sidNow = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $retry = 'run it again'
+        if ($TokenFile) { $retry = 'write the token file again (it is removed once read) and run it again' }
         # The token goes over in a file: Windows records the new window's command line, encoded or not.
-        $handFile = New-TokenFile $Token
-        $handed = "'" + $handFile.Replace("'", "''") + "'"
-        $again = "[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm -UseBasicParsing '$TelepyUrl/api/join/install.ps1'))) -Relaunched -ForSid $sidNow -TokenFile $handed"
-        if ($Name) { $again += " -Name $Name" }
-        if ($SshPort) { $again += " -SshPort $SshPort" }
-        if ($Yes) { $again += ' -Yes' }
-        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($again))
+        $hand = $null
         try {
-            $p = Start-Process -FilePath "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -Verb RunAs -Wait -PassThru -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encoded)
-        } catch {
-            Die "the permission prompt was declined. Nothing was changed, and the command is still unused: run it again, or in PowerShell opened with 'Run as administrator'."
+            $hand = New-TokenFile $Token
+            $handed = "'" + [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($hand.Path) + "'"
+            $again = "[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm -UseBasicParsing '$TelepyUrl/api/join/install.ps1'))) -Relaunched -ForSid $sidNow -TokenFile $handed"
+            if ($Name) { $again += " -Name $Name" }
+            if ($SshPort) { $again += " -SshPort $SshPort" }
+            if ($Yes) { $again += ' -Yes' }
+            $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($again))
+            try {
+                $p = Start-Process -FilePath "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -Verb RunAs -Wait -PassThru -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encoded)
+            } catch {
+                Die "the permission prompt was declined. Nothing was changed, and the join command is still unused: $retry, or in PowerShell opened with 'Run as administrator'."
+            }
         } finally {
-            Remove-Item -LiteralPath $handFile -Force -ErrorAction SilentlyContinue
+            if ($hand) { $hand.Handle.Dispose() }
         }
         if ($p.ExitCode -eq 0) { Say ''; Say 'Done (in the elevated window).'; return }
         Die 'the join stopped in the elevated window; the reason is shown there.'

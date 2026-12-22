@@ -679,7 +679,7 @@ async fn a_tunnel_being_deleted_hands_its_service_key_to_nobody() {
 async fn the_windows_script_hands_the_token_over_in_a_file() {
     let app = common::spawn().await;
     let text = app.get("/api/join/install.ps1", None).await.text;
-    let again = text.lines().find(|l| l.contains("$again = ")).expect("the relaunch line");
+    let again = text.lines().find(|l| l.trim_start().starts_with("$again = ")).expect("the relaunch line");
     assert!(again.contains("-TokenFile $handed") && !again.contains("-Token $Token"), "{again}");
 
     // 真的 PowerShell（PWSH = pwsh 的路徑；沒有就只看上面的文字）。/ A real PowerShell (PWSH = its path; without it only the text above).
