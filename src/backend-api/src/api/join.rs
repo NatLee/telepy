@@ -77,7 +77,9 @@ pub const WS_CLIENT: &str = include_str!("../../templates/telepy_ws.py");
 /// the other way round: the substitution turns `$$` into `$` (the launcher writes its pid with `$$`), and the
 /// launcher on the device would no longer be the one file every machine has.
 fn join_script_text(m: &std::collections::HashMap<&str, String>) -> String {
-    crate::scripts::safe_substitute(INSTALL, m).replace(crate::device_install::conf::INSTALL_LIB_MARK, &crate::device_install::conf::install_lib())
+    crate::scripts::safe_substitute(INSTALL, m)
+        .replace(crate::device_install::conf::INSTALL_LIB_MARK, &crate::device_install::conf::install_lib())
+        .replace(crate::device_install::conf::SSH_WORDS_MARK, crate::device_install::conf::SSH_WORDS)
 }
 
 /// `GET /api/join/install.sh` 送出的那份（含校驗行），伺服器位址 = `base`。Telepy 自己在裝置上代跑時用公開位址呼叫它，

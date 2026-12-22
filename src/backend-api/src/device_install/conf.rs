@@ -21,6 +21,12 @@ const INSTALL_LIB: &str = include_str!("../../templates/telepy_install_lib.sh");
 const LAUNCHER_MARK: &str = "# @@telepy_launcher@@\n";
 /// 加入腳本裡放共用安裝程式的那一行。/ The line of the join script where the shared installer goes.
 pub const INSTALL_LIB_MARK: &str = "# @@telepy_install_lib@@\n";
+/// 讀指令文字的唯一一份（切字，再讀出金鑰、port、known_hosts、轉發）：刪除腳本與加入腳本都帶它。
+/// The one reader of command text (words, then the key, port, known_hosts and forward they name): the clean-up
+/// script and the join script both carry it.
+pub const SSH_WORDS: &str = include_str!("../../templates/ssh_words.sh");
+/// 腳本裡放它的那一行。/ The line of a script where it goes.
+pub const SSH_WORDS_MARK: &str = "# @@telepy_ssh_words@@\n";
 
 /// 共用的安裝程式（啟動腳本在它裡面）：唯一寫設定檔、啟動腳本與服務檔的程式。加入腳本與 Telepy 送去重裝的腳本都帶
 /// 這一份，所以兩邊留下的檔案一樣。
@@ -381,6 +387,81 @@ mod tests {
         assert_eq!(r.get("HTTP_PROXY"), Some("http://***@proxy:3128"));
         assert!(!r.render().contains("s3cret"));
         assert_eq!(r.get("KEY"), sample().get("KEY"));
+    }
+
+    /// 讀指令文字的唯一一份：每種寫法（空白或 tab、引號、process 列丟了引號、plist、docker、compose）讀出來的事實。
+    /// 以前十幾條各自切字的 regex 只認空白，審查一輪找出一種新的 tab 寫法；這張表就是那些案例。
+    /// The one reader of command text: the facts every way of writing reads to (blanks or tabs, quotes, a process line
+    /// that lost its quotes, a plist, docker, compose). The dozen regexes before each split at spaces only, and each
+    /// review round found another tab; this table holds those cases.
+    #[test]
+    fn ssh_facts_reads_what_ssh_reads() {
+        let cases: &[(&str, &str, &[&str])] = &[
+            ("blanks are spaces or tabs", "4242 ssh -i\t/k -NR\t0:localhost:22 -p\t24242 telepy@b.example", &["identity /k", "forward 0:localhost:22", "port 24242", "dest telepy@b.example"]),
+            ("getopt: glued values and clusters", "ssh -i/k -p24242 -fNTR 0:localhost:22 -oPort=2222 x@h", &["identity /k", "port 24242", "forward 0:localhost:22", "port 2222", "dest x@h"]),
+            ("-o with the value as its own word, = or a blank", "ssh -o Port=1 -o 'Port 2' -o \"Port\t3\" x@h", &["port 1", "port 2", "port 3", "dest x@h"]),
+            ("the next option after a tab is not a file", "ssh -o UserKnownHostsFile=/a/x.kh\t-o BatchMode=yes x@h", &["known_hosts /a/x.kh", "dest x@h"]),
+            ("a quoted value holds several files, a relative one too", "ssh -o \"UserKnownHostsFile=/dev/null\t./y.kh\" x@h", &["known_hosts /dev/null", "known_hosts ./y.kh", "dest x@h"]),
+            ("a tab before a quoted value", "ssh -o 'UserKnownHostsFile=\t\"/My Tunnels/z.kh\" ~/w.kh' x@h", &["known_hosts /My Tunnels/z.kh", "known_hosts ~/w.kh", "dest x@h"]),
+            ("quotes inside the value are ssh's own", "ssh -o 'UserKnownHostsFile=~/a \"~/My Tunnels/b\"' x@h", &["known_hosts ~/a", "known_hosts ~/My Tunnels/b", "dest x@h"]),
+            ("a process line lost its quotes: words that look like paths are files too", "77 ssh -o UserKnownHostsFile=/a /b\t/c ./d -p 24242 x@h", &["known_hosts /a", "known_hosts /b", "known_hosts /c", "port 24242", "dest x@h"]),
+            ("the alias after a tab, and before one", "ssh -o \"HostKeyAlias=\tedge.b\" -o HostKeyAlias=other\t-o BatchMode=yes x@h", &["alias edge.b", "alias other", "dest x@h"]),
+            ("the built-in client, blanks before values", "77 /x/telepy-ws.bin tunnel --identity /k --known-hosts \t/k.kh --host-key ssh-ed25519 AAAAC3there --server gw.example:24242 --forward 0:localhost:22", &["identity /k", "known_hosts_flag /k.kh", "host_key ssh-ed25519 AAAAC3there", "server gw.example:24242", "carrier_forward 0:localhost:22"]),
+            ("--host-key with a host, and glued", "t --host-key 'gw ssh-ed25519 AAAAC3a' --host-key=ssh-ed25519\tAAAAC3b", &["host_key gw ssh-ed25519 AAAAC3a", "host_key ssh-ed25519 AAAAC3b"]),
+            ("a stray quote is a character (O'Brien)", "1 3 * * * ssh -i /Users/O'Brien/k -p 24242 -R 24242:localhost:22 telepy@h", &["identity /Users/O'Brien/k", "port 24242", "forward 24242:localhost:22", "dest telepy@h"]),
+            ("a quote never reaches past its line", "# don't\nssh -p 24242 -R 0:localhost:22 x@h\n# it's", &["port 24242", "forward 0:localhost:22", "dest x@h"]),
+            ("a backslash at the end of a line joins the next", "ssh \\\n  -o \"UserKnownHostsFile=$KNOWN_HOSTS\" \\\n  -p 24242 -NR '*:0:localhost:22' telepy@x", &["known_hosts $KNOWN_HOSTS", "port 24242", "forward *:0:localhost:22", "dest telepy@x"]),
+            ("a value never comes from the next line", "ssh -p\n24242", &[]),
+            ("a docker script's mounts, quoted", "docker run -v \"$KEY_FILE\":/id_rsa:ro -v \"$KNOWN_HOSTS\":/known_hosts:ro -e SSH_REMOTE_PORT=24242 -p 8080:80 img", &["identity $KEY_FILE", "known_hosts_mount $KNOWN_HOSTS", "port 24242", "port 8080"]),
+            ("docker inspect: an environment entry is one word and never a mount", "\"PATH=/usr/bin\"\n\"DESC=x\\n/etc/f:/known_hosts\"\n\"SSH_REMOTE_PORT=24242\"\n\"/My Tunnels/m.kh\":/known_hosts", &["port 24242", "known_hosts_mount /My Tunnels/m.kh"]),
+            ("compose: a volume with a space, SSH_REMOTE_PORT: and not PORT", "    volumes:\n      - \"./My Tunnels/kh:/known_hosts:ro\"\n    environment:\n      SSH_REMOTE_PORT: \"24242\"\n      PORT: 8080\n      KEY_FILE=/k", &["known_hosts_mount ./My Tunnels/kh", "port 24242", "identity /k"]),
+            // 審查找到的：以前的 regex 讀得到、第一版切字器讀不到的。/ Found in review: what the regexes read and the first reader did not.
+            ("a command in quotes is read as a command", "ExecStart=/bin/sh -c \"exec ssh -p 2200 -i '/A B/k' telepy@other\"\nSSH_ARGS=\"-i /k -p 1\"\nARGS=-p 2 -i /k2", &["port 2200", "identity /A B/k", "dest telepy@other", "identity /k", "port 1", "port 2", "identity /k2"]),
+            ("a ProxyCommand too", "ssh -i /k -o ProxyCommand='python3 telepy-ws.py --tcp b:2222 wss://b/' x@h", &["identity /k", "server b:2222", "dest x@h"]),
+            ("a process line cut -o's value in two", "77 ssh -o Port 2222 -o IdentityFile /k -o HostKeyAlias b -o UserKnownHostsFile /kh x@h", &["port 2222", "identity /k", "alias b", "known_hosts /kh", "dest x@h"]),
+            ("ssh's own quotes around any value", "ssh -o 'Port=\"2222\"' -o 'IdentityFile=\"/A B/k\"' x@h", &["port 2222", "identity /A B/k", "dest x@h"]),
+            ("a quoted word after a quoted file is no file", "ssh -o UserKnownHostsFile=\"/b.kh\" \"$user@$host\"", &["known_hosts /b.kh"]),
+            ("two names with an apostrophe are no pair", "1 ssh -i /k -F /Users/O'Brien/c -p 2222 -S /Users/O'Brien/s x@h", &["identity /k", "port 2222", "dest x@h"]),
+            ("quotes glued to an option, and a quote in a quoted word", "ssh -i'/A B/k' -i '/O'\\''B/k' x@h", &["identity /A B/k", "identity /O'B/k", "dest x@h"]),
+            ("; & ) > are not part of a value", "(ssh -i /k x@h -p 2222; sleep 3)&\nssh -o UserKnownHostsFile=/kh >>/var/log/x 2>&1", &["identity /k", "dest x@h", "port 2222", "known_hosts /kh"]),
+            ("a compose file in flow style", "environment: [SSH_REMOTE_PORT=2222, SSH_TUNNEL_PORT=0]\nenvironment: { SSH_REMOTE_PORT: 2223, A: 0 }", &["port 2222", "port 2223"]),
+            ("a mount whose path has = in it", "\"/srv/site=b/kh\":/known_hosts", &["known_hosts_mount /srv/site=b/kh"]),
+            ("an ssh:// address", "ssh -i /k ssh://telepy@gw.example:24242", &["identity /k", "port 24242", "dest telepy@gw.example"]),
+            ("an assignment's value, --env=, glued to -e", "DEST=telepy@other.example\nEnvironment=\"KEY_FILE=/k\"\ndocker run --env=SSH_REMOTE_PORT=1 -eSSH_REMOTE_PORT=2 --volume=/k2:/id_rsa -v/k3:/id_rsa", &["dest telepy@other.example", "identity /k", "port 1", "port 2", "identity /k2", "identity /k3"]),
+            ("a docker command in quotes is not one mount", "ExecStart=/bin/sh -c 'exec docker run -e SSH_REMOTE_PORT=2222 -v /k:/id_rsa:ro img'", &["port 2222", "identity /k"]),
+            ("port in any case after -o, not in an environment", "ssh -NTi /k -o port=2222 -oPORT=2223 x@h\nPORT=8080", &["identity /k", "port 2222", "port 2223", "dest x@h"]),
+            ("a redirection glued to a value", "t --server b.example:2222>>/tmp/x.log 2>&1", &["server b.example:2222"]),
+            ("a plist string over two lines", "<array><string>-c</string>\n<string>exec ssh -p 2222 \\\n  -i /k -NR 0:localhost:22 x@h</string>\n</array>", &["port 2222", "identity /k", "forward 0:localhost:22", "dest x@h"]),
+            ("a bash array", "args=(\"-p\" \"2222\" \"-i\" \"/A B/k\")\nargs=(-p 2223 -N)", &["port 2222", "identity /A B/k", "port 2223"]),
+            ("lists in flow style and a command array", "volumes: [\"./o.kh:/known_hosts:ro\", \"/k:/id_rsa:ro\"]\nenvironment: [\"SSH_MODE=-R\",\"SSH_REMOTE_PORT=2222\"]\ncommand: [\"ssh\", \"-p\", \"2223\", \"x@h\"]", &["known_hosts_mount ./o.kh", "identity /k", "forward SSH_REMOTE_PORT=2222", "port 2222", "port 2223", "dest x@h"]),
+            ("a glued option with = in it hides nothing", "SSH_OPTS=\"-oIdentityFile=/k -p 2222\"\nsh -c \"exec env A=1 docker run -p 2223 -v /k2:/id_rsa:ro img\"", &["identity /k", "port 2222", "port 2223", "identity /k2"]),
+            ("a login in a variable", "dbclient -i /k \"$LOGIN@other.example\" ${U}@b.example", &["dbclient yes", "identity /k", "dest $LOGIN@other.example", "dest ${U}@b.example"]),
+            ("an IPv6 bind and a glob keep their brackets", "ssh -i /k_[12] -R [::1]:0:localhost:22 -p ${PORT} x@h", &["identity /k_[12]", "forward [::1]:0:localhost:22", "dest x@h"]),
+            ("a variable the text sets is filled in", "SSH_KEY_FILE=\"$HOME/.ssh/k\"\nsshPort=2222\nH=/A\\ B\nssh -i \"$SSH_KEY_FILE\" -p \"${sshPort}\" -o UserKnownHostsFile=\"$H/kh\" -o HostKeyAlias=\"$ALIAS\" x@h", &["identity $HOME/.ssh/k", "port 2222", "identity $HOME/.ssh/k", "port 2222", "known_hosts /A", "known_hosts B/kh", "dest x@h"]),
+            ("the first value of a variable counts, and none in a ProxyCommand", "KH=/a\n[ -f \"$KH\" ] || KH=/dev/null\nJ=22\nssh -o UserKnownHostsFile=\"$KH\" -o ProxyCommand=\"ssh -p $J -W %h:%p jump\" \"-oProxyCommand=ssh -p $J h\" -p 2222 x@h", &["known_hosts /a", "port 2222", "dest x@h"]),
+            ("a jump host's port is not this one", "ssh -J ssh://u@jump:24242 -o ProxyJump=ssh://u@j:1 -oProxyJump=u@j:2 -p 2222 u@h", &["port 2222", "dest u@h"]),
+            ("a line that starts with a redirection is no tag", "</dev/null ssh -p 2222 x@h >>/tmp/o.log 2>&1 &\n<in ssh -p 2223 y@h", &["port 2222", "dest x@h", "port 2223", "dest y@h"]),
+            ("a config file", "Host gw\n    Port 24242\n    IdentityFile ~/.ssh/k\n    UserKnownHostsFile ~/.ssh/kh", &["port 24242", "identity ~/.ssh/k", "known_hosts ~/.ssh/kh"]),
+            ("dropbear's dbclient in a unit", "ExecStart=/usr/bin/dbclient -y -i /k -p 22 -R 0:localhost:22 telepy-k7m2q9xd@gw.example", &["dbclient yes", "identity /k", "port 22", "forward 0:localhost:22", "dest telepy-k7m2q9xd@gw.example"]),
+            ("a plist: each string is one argument", "<array>\n<string>/usr/bin/ssh</string>\n<string>-i</string>\n<string>/Users/A B/k</string>\n<string>-p</string><string>24242</string>\n<string>-o</string><string>UserKnownHostsFile=/Users/A&amp;B/kh</string>\n</array>", &["identity /Users/A B/k", "port 24242", "known_hosts /Users/A&B/kh"]),
+        ];
+        // BusyBox 的 sh 找得到系統的 awk：指明用它自己的。/ BusyBox's sh would find the system's awk: name its own.
+        let mut script = format!("{SSH_WORDS}\n[ -z \"$BB\" ] || awk() {{ busybox awk \"$@\"; }}\n");
+        for (_, text, _) in cases {
+            script.push_str(&format!("ssh_facts {}\necho '--'\n", crate::tunnel_service::sh_quote(text)));
+        }
+        // 裝置上的 sh 不只一種：有的就每一種都跑（dash = Debian 的 sh，BusyBox = OpenWrt 的）。
+        // Devices have more than one sh: each one this machine has (dash = Debian's sh, BusyBox = OpenWrt's).
+        for shell in [&["/bin/sh"][..], &["dash"], &["busybox", "sh"]] {
+            let Ok(out) = std::process::Command::new(shell[0]).args(&shell[1..]).arg("-c").arg(&script).env("BB", if shell[0] == "busybox" { "1" } else { "" }).output() else { continue };
+            let text = String::from_utf8_lossy(&out.stdout).to_string();
+            let got: Vec<&str> = text.split("--\n").collect();
+            assert_eq!(got.len(), cases.len() + 1, "{shell:?}: {text}{}", String::from_utf8_lossy(&out.stderr));
+            for ((why, input, want), got) in cases.iter().zip(&got) {
+                let got: Vec<&str> = got.lines().collect();
+                assert_eq!(&got, want, "{shell:?}, {why}:\n{input}");
+            }
+        }
     }
 
     /// 啟動腳本讀的每個鍵都在清單上，清單上必要的鍵它都會檢查。/ Every key the launcher reads is listed, and it checks
