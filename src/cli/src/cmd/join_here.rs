@@ -166,10 +166,16 @@ impl Staging {
         let mut r = [0u8; 12];
         rand::thread_rng().fill_bytes(&mut r);
         let dir = std::env::temp_dir().join(format!("telepy-join-{}", r.iter().map(|b| format!("{b:02x}")).collect::<String>()));
-        let mut b = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-        b.create(&dir).with_context(|| format!("making the folder {}", dir.display()))?;
+        let made = {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new().mode(0o700).create(&dir)
+        };
+        // Windows：使用者自己的暫存資料夾本來就只有他（與管理員）進得去。/ Windows: a person's own temp folder is
+        // closed to everyone but them (and administrators) already.
+        #[cfg(not(unix))]
+        let made = std::fs::create_dir(&dir);
+        made.with_context(|| format!("making the folder {}", dir.display()))?;
         Ok(Staging(dir))
     }
 
