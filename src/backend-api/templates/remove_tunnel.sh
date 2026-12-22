@@ -63,6 +63,9 @@ lim() {
 }
 # The forward as files write it (a unit, a plist line, a script): older scripts carry the number.
 PORT_RE="(^|[^0-9])$T_PORT:(localhost|127\.0\.0\.1|\[::1\]|::1):[0-9]+"
+# -R's value as a forward: [bind:]port:…; a port that is a variable set somewhere else needs the host and port after it
+# ("$NAS:/srv" is rsync's).
+FWD_ANY_RE='^(\[[^]]*\]:|[^:]*:)?([0-9]+:|\$[{]?[A-Za-z0-9_]+[}]?:[^:/]+:[$0-9])'
 # A line worth reading for a forward at all (the facts below decide): a short option cluster with R, or --forward.
 FWD_HINT="(-[A-Za-z0-9]*R|--forward)"
 
@@ -143,16 +146,18 @@ kept_new() {
 # Ports a text dials (-p, Port, SSH_REMOTE_PORT, the carrier's --server / --tcp host:N). Nothing = it does not say.
 dial_ports() {
     dp_facts=$(ssh_facts "$1")
-    facts_of port "$dp_facts"
-    facts_of server "$dp_facts" | sed -n 's/^.*:\([0-9][0-9]*\)$/\1/p'
+    dp_ports=$(facts_of port "$dp_facts"; facts_of server "$dp_facts" | sed -n 's/^.*:\([0-9][0-9]*\)$/\1/p')
+    # One inside a ProxyCommand counts only when nothing else names any.
+    [ -n "$dp_ports" ] || dp_ports=$(facts_of proxy_port "$dp_facts")
+    [ -z "$dp_ports" ] || printf '%s\n' "$dp_ports"
 }
 # Its -R forwards: one of this tunnel's number (older scripts), or any at all (new scripts ask for 0, so the number
 # cannot tell; the key does) including the built-in client's --forward. Never a -L with the same number.
-fwd_mine() { facts_of forward "$(ssh_facts "$1")" | grep -Eq -- "^([^:]*:)?$T_PORT:(localhost|127\.0\.0\.1|\[::1\]|::1):[0-9]+"; }
+fwd_mine() { facts_of forward "$(ssh_facts "$1")" | grep -Eq -- "^(\[[^]]*\]:|[^:]*:)?$T_PORT:(localhost|127\.0\.0\.1|\[::1\]|::1):[0-9]+"; }
 fwd_any() {
     fa_facts=$(ssh_facts "$1")
     [ -n "$(facts_of carrier_forward "$fa_facts")" ] && return 0
-    facts_of forward "$fa_facts" | grep -Eq -- "^([^:]*:)?[0-9]+:"
+    facts_of forward "$fa_facts" | grep -Eq -- "$FWD_ANY_RE"
 }
 # --- which server a text dials -------------------------------------------------------------------------
 # The port decides first, as it always did: a text that names ports, none of them this gateway's, is another server's.
@@ -319,7 +324,7 @@ home_of() {
 dials_here_with_forward() {
     [ -n "$T_GW_PORT" ] || return 1
     dial_ports "$1" | grep -qx -- "$T_GW_PORT" || return 1
-    facts_of forward "$(ssh_facts "$1")" | grep -Eq -- "^([^:]*:)?[0-9]+:"
+    facts_of forward "$(ssh_facts "$1")" | grep -Eq -- "$FWD_ANY_RE"
 }
 default_key_of() {
     [ -n "$2" ] || return 1
@@ -376,7 +381,7 @@ text_of() {
 runs_tunnel() {
     rt_facts=$(ssh_facts "$1")
     [ -n "$(facts_of carrier_forward "$rt_facts")" ] && return 0
-    facts_of forward "$rt_facts" | grep -Eq '(^|:)[0-9]+:|\$' && return 0
+    facts_of forward "$rt_facts" | grep -Eq -e "$FWD_ANY_RE" -e '^\$[{]?[A-Za-z0-9_]+[}]?$' && return 0
     printf '%s\n' "$1" | grep -Eqi 'RemoteForward|SSH_(TUNNEL|REMOTE)_(PORT|HOST)'
 }
 # What a parent process was started with is a script, or a program of a hundred megabytes, which is not read.
@@ -415,6 +420,37 @@ line_is_mine() {
     fwd_any "$1" || return 1
     uses_key "$1" && return 0
     default_key_of "$1" "$lm_home"
+}
+# Does a crontab / rc.local line ($1, of the account whose home is $2) start one of this tunnel's runners ($RUNNERS,
+# found below)? One of its words, as sh reads them (quotes, a `\ `), with a leading ~ or $HOME that account's home, is
+# a runner's path; a word with blanks is a command of its own (sh -c '…'). Only the whole path: a longer one
+# (`x.sh.bak`, a log `x.sh.log`, `/backup/…/x.sh`) or the unquoted `…/telepy-work ours.sh` (which runs telepy-work) is
+# somebody else's file. A comment is read like any text, as line_is_mine reads it. In a line that changes the account
+# (su, sudo -u …) or HOME nobody can say whose home ~ and $HOME are: only a path in full counts there. When in doubt the line
+# stays: one that starts a script that is gone does nothing.
+starts_runner() {
+    case "$RUNNERS" in ""|"$NL") return 1 ;; esac
+    sr_home=$2
+    printf '%s\n' "$1" | grep -Eq '(^|[^A-Za-z0-9_.-])((su|sudo|doas|runuser)[[:blank:]]|HOME=)' && sr_home=
+    lines_on
+    for sr_w in $(ssh_words "$1"); do
+        lines_off
+        # runner=/path/x.sh; exec "$runner"
+        case "$sr_w" in [A-Za-z_]*=[/~$]*) sr_w=${sr_w#*=} ;; esac
+        [ -z "$sr_home" ] || sr_w=$(HOME=$sr_home; expand_path "$sr_w")
+        case "$RUNNERS" in *"$NL$sr_w$NL"*) return 0 ;; esac
+        case "$sr_w" in *[" 	"]*) (starts_runner "$sr_w" "$sr_home") && return 0 ;; esac
+    done
+    lines_off
+    return 1
+}
+# The lines of a crontab / rc.local ($1, of the account whose home is $2) that stay, each as it was (read -r, printf):
+# all but those that run this tunnel or start one of its runners.
+keep_lines() {
+    # A table with a HOME= of its own: its ~ and $HOME are not the account's home, so only full paths count.
+    kl_home=$2
+    printf '%s\n' "$1" | grep -Eq '^[[:blank:]]*HOME[[:blank:]]*=' && kl_home=
+    printf '%s\n' "$1" | while IFS= read -r kl; do line_is_mine "$kl" "$2" || starts_runner "$kl" "$kl_home" || printf '%s\n' "$kl"; done
 }
 
 OS=$(uname -s 2>/dev/null || echo unknown)
@@ -745,10 +781,7 @@ note_elsewhere() {
 crontab_clean() {
     CR=$(lim 10 $1 crontab -l 2>/dev/null) || return 0
     note_elsewhere "$CR" "a crontab line of $2" "$3"
-    KEEP=$(printf '%s\n' "$CR" | while IFS= read -r l; do line_is_mine "$l" "$3" || printf '%s\n' "$l"; done)
-    lines_on
-    for r in $RUNNERS; do lines_off; KEEP=$(printf '%s\n' "$KEEP" | grep -vF -- "$r"); done
-    lines_off
+    KEEP=$(keep_lines "$CR" "$3")
     [ "$KEEP" = "$CR" ] && return 0
     printf '%s\n' "$CR" | grep -v -x -F -- "$KEEP" | while IFS= read -r l; do [ -n "$l" ] && out found cron "$l"; done
     [ "$SURVEY" = 1 ] && return 0
@@ -785,10 +818,7 @@ if [ -f /etc/rc.local ]; then
     RL=$(rd /etc/rc.local)
     RL_HOME=$(home_of root)
     note_elsewhere "$RL" "a line of /etc/rc.local" "${RL_HOME:-/root}"
-    RL_KEEP=$(printf '%s\n' "$RL" | while IFS= read -r l; do line_is_mine "$l" "${RL_HOME:-/root}" || printf '%s\n' "$l"; done)
-    lines_on
-    for r in $RUNNERS; do lines_off; RL_KEEP=$(printf '%s\n' "$RL_KEEP" | grep -vF -- "$r"); done
-    lines_off
+    RL_KEEP=$(keep_lines "$RL" "${RL_HOME:-/root}")
     if [ "$RL_KEEP" != "$RL" ]; then
         printf '%s\n' "$RL" | grep -v -x -F -- "$RL_KEEP" | while IFS= read -r l; do [ -n "$l" ] && out found rc.local "$l"; done
         if [ "$SURVEY" = 0 ]; then
