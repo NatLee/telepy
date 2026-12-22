@@ -713,6 +713,7 @@ mod tests {
         w("rsync-variable.sh", &format!("src=$1\nrsync -aR -e 'ssh -i {d}/telepy_tunnel_ed25519' $src/ backup@nas:/s/\nrsync -R $1 $2\nrsync -e 'ssh -p 24242 -i {d}/telepy_tunnel_ed25519' -R \"$NAS:/srv/data\" /backup/\n"));
         w("positional.sh", &format!("exec ssh -p 24242 -i {d}/telepy_tunnel_ed25519 -NR \"$1\" telepy@here\n"));
         w("variables.sh", &format!("sshPort=2222\nKEY={d}/telepy_tunnel_ed25519\nexec ssh -p \"$sshPort\" -i \"$KEY\" -NR 0:localhost:22 telepy@other\n"));
+        w("program", &"\n".repeat(2 << 20));
         w("keys B/there.kh", "gw ssh-ed25519 AAAAC3there\n");
         w("keys B/here.kh", "gw ssh-ed25519 AAAAC3here\n");
         for (id, kh) in [("a2b3c4d5", "there.kh"), ("a2b3c4d6", "here.kh")] {
@@ -727,6 +728,7 @@ mod tests {
         // 一行 crontab / rc.local 有沒有啟動這條通道的腳本（`RUNNERS` 裡的 `keys B/run me.sh`）。
         // Does a crontab / rc.local line start this tunnel's runner (`keys B/run me.sh` in `RUNNERS`)?
         let starts = |line: &str| format!("starts_runner {} {} && echo yes || echo no", sh_quote(&line.replace("{d}", &d)), sh_quote(&d));
+        let program = |name: &str| format!("is_program {} && echo yes || echo no", sh_quote(&format!("{d}/{name}")));
         let cases = [
             (key(&format!("ssh -i '{d}/deploy secondary'")), "yes", "a key with a space in its name"),
             (key(&format!("ssh -i {d}/deploy")), "no", "another key, although the remembered one starts the same"),
@@ -734,6 +736,8 @@ mod tests {
             (key("ssh -i ~/telepy_tunnel_*19"), "yes", "the same from the home"),
             (file("sh-c.service"), "no", "sh -c to another server's port"),
             (file("own.service"), "yes", "sh -c to this one"),
+            (program("program"), "yes", "too large to be the script a parent process runs"),
+            (program("own.service"), "no", "small enough to be looked into"),
             (file("backup.sh"), "no", "the tunnel's key used for something else than a tunnel"),
             (file("rsync.sh"), "no", "rsync's -R and a -L are no reverse tunnel"),
             (format!("KEY_ELSEWHERE=; has_port {}; echo \"${{KEY_ELSEWHERE:+kept}}\"", sh_quote(&format!("{d}/backup.sh"))), "kept", "and the key such a script uses stays"),

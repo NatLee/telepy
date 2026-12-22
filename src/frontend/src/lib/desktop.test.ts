@@ -30,6 +30,7 @@ test("a drop after the picture showed is not called a rejected login", () => {
     assert.deepEqual(sessionFailure(0x0203, "Aborted. See logs.", null, true), { key: "desktop.err.dropped", at: "target" });
     assert.equal(sessionFailure(0x0207, undefined, null, true)?.key, "desktop.err.dropped");
     assert.equal(sessionFailure(4014, undefined, null, true)?.key, "desktop.err.stopped", "our own close codes keep their reason");
+    assert.equal(sessionFailure(4024, undefined, null, true)?.key, "desktop.err.deviceChanged");
 });
 
 test("a VNC sign-in Telepy could not finish says which part was missing", () => {

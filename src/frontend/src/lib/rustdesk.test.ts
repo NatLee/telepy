@@ -73,6 +73,7 @@ test("msgboxes and close codes map to actions", () => {
     assert.equal(off.kind === "failure" && off.failure.key, "desktop.err.rdOffline");
     assert.equal(rustdeskCloseFailure(1000), null);
     assert.equal(rustdeskCloseFailure(4014)?.key, "desktop.err.stopped");
+    assert.equal(rustdeskCloseFailure(4024)?.key, "desktop.err.deviceChanged");
     assert.equal(rustdeskCloseFailure(4013)?.key, "desktop.err.rdDeviceClosed");
     assert.equal(rustdeskCloseFailure(4404)?.key, "desktop.err.expired");
 });

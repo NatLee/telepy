@@ -363,7 +363,7 @@ export function useFileOps(serverId: string, username: string, currentPath: stri
                             kept: !!r.kept,
                             upload: r.upload,
                             lease: r.lease,
-                            error: r.kept ? t("files.upload.keptNote") : key ? t(key) : r.error || (r.status ? `HTTP ${r.status}` : t("files.err.network", { error: "" })),
+                            error: r.kept ? t("files.upload.keptNote") : key ? t(key, { path: r.path ?? "" }) : r.error || (r.status ? `HTTP ${r.status}` : t("files.err.network", { error: "" })),
                         });
                     }
                 })

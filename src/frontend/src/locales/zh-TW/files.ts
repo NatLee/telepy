@@ -170,7 +170,7 @@ export const files: Record<keyof typeof source, string> = {
     "files.err.dir_not_writable": "存檔會先在旁邊寫一個暫存檔，而這個帳號不能寫入這個資料夾。",
     "files.err.protected": "根目錄與家目錄不能在這裡搬移或刪除。",
     "files.err.into_itself": "資料夾不能放進它自己裡面。",
-    "files.err.stranded": "改名失敗，而且沒能改回原名：它現在叫 {path}。",
+    "files.err.stranded": "沒有完成，原本的檔案可能沒放回去：找不到它的話，它現在叫 {path}。",
     "files.err.invalid_mode": "請用八進位，例如 644 或 0755。",
     "files.err.is_directory": "那是資料夾。",
     "files.err.too_large": "太大了：文字檔最多 1 MiB，經過 Telepy 的複製最多 256 MB。",

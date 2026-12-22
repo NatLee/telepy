@@ -170,7 +170,7 @@ export const files: Record<keyof typeof source, string> = {
     "files.err.dir_not_writable": "保存時は隣に一時ファイルを書き込みますが、このアカウントはこのフォルダーに書き込めません。",
     "files.err.protected": "ルートとホームフォルダーはここでは移動・削除できません。",
     "files.err.into_itself": "フォルダーを自分自身の中には入れられません。",
-    "files.err.stranded": "名前の変更に失敗し、元の名前に戻せませんでした。現在の名前は {path} です。",
+    "files.err.stranded": "完了できず、元のファイルを戻せなかった可能性があります。見つからない場合、現在の名前は {path} です。",
     "files.err.invalid_mode": "644 や 0755 のような 8 進数で指定してください。",
     "files.err.is_directory": "それはフォルダーです。",
     "files.err.too_large": "大きすぎます: テキストは 1 MiB まで、Telepy 経由のコピーは 256 MB までです。",

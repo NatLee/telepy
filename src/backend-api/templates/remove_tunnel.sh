@@ -384,6 +384,8 @@ runs_tunnel() {
     facts_of forward "$rt_facts" | grep -Eq -e "$FWD_ANY_RE" -e '^\$[{]?[A-Za-z0-9_]+[}]?$' && return 0
     printf '%s\n' "$1" | grep -Eqi 'RemoteForward|SSH_(TUNNEL|REMOTE)_(PORT|HOST)'
 }
+# What a parent process was started with is a script, or a program of a hundred megabytes, which is not read.
+is_program() { [ -n "$(find -L "$1" -size +2048 2>/dev/null)" ]; }
 # A file of this tunnel: it carries its number (older scripts) or refers to its key, and dials this server.
 has_port() {
     exists "$1" || return 1
@@ -721,7 +723,7 @@ while IFS= read -r line; do
             /*) ;;
             *) [ -d "/proc/$pp/cwd" ] && script="$(readlink "/proc/$pp/cwd" 2>/dev/null)/$script" ;;
         esac
-        if [ -n "$script" ] && has_port "$script"; then
+        if [ -n "$script" ] && ! is_program "$script" && has_port "$script"; then
             [ "$SURVEY" = 1 ] || check_owner "$pp"
             PIDS="$pp$PIDS"
             PIDS=" $PIDS"
