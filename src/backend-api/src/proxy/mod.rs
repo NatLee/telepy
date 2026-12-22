@@ -418,6 +418,10 @@ pub async fn check_allowed(state: &AppState, p: &McpPrincipal) -> Result<db::set
     Ok(settings)
 }
 
+fn device_changed() -> ProxyError {
+    ProxyError::new(StatusCode::BAD_GATEWAY, "device_login_failed", crate::ports::Superseded.to_string())
+}
+
 /// 全部的門都過了以後回這個（憑證、通道、帳號）的 session（沒有就開一個）與同時連線上限。
 /// After every gate, the session of this (credential, tunnel, account) — opened when there is none — and the
 /// concurrent connection limit.
@@ -445,6 +449,11 @@ pub async fn authorize(state: &AppState, p: &McpPrincipal, tunnel: &str, account
     // 舊的那個先正式關掉（記事件、通知、停掉還在跑的轉送），也就不再占名額：不然它會讓自己的接替被當成太多。
     // The old one is closed properly first (event, notification, its relays stopped), so it no longer takes a place:
     // otherwise it would make its own replacement count as one too many.
+    // 自己才是過時的那個（讀了通道之後它換了裝置）：現在這個 session 不是舊的，別動它。/ When this request is the outdated one
+    // (the tunnel's device changed after it was read), the session there is not an old one: leave it alone.
+    if !state.gateway.ports.current(dev) {
+        return Err(device_changed());
+    }
     if let Some(old) = state.proxy.stale(&key, dev) {
         close(state, &old, "the tunnel changed or its device connection ended").await;
     }
@@ -489,6 +498,7 @@ pub async fn authorize(state: &AppState, p: &McpPrincipal, tunnel: &str, account
         let mut map = state.proxy.sessions.lock().map_err(|_| ProxyError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "Internal error."))?;
         match map.get(&key).filter(|s| s.usable_for(dev)) {
             Some(existing) => return Ok((existing.clone(), max)),
+            None if !state.gateway.ports.current(dev) => return Err(device_changed()),
             None => {
                 map.insert(key, session.clone());
                 session

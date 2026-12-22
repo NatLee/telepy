@@ -269,7 +269,7 @@ impl DeviceKeys {
         // 池裡現成的連線是跟舊的 host key 握手的：退休，下次重新握手、重新釘選（不然機器的身分會一直停在舊的）。
         // Pooled connections shook hands with the old host key: retired, so the next use shakes hands and pins afresh
         // (otherwise the machine's identity would stay the old one).
-        state.pool.machine_changed(dev.port);
+        state.pool.machine_changed(dev.tunnel_id);
         let settle = async {
             db::device_keys::platform_forget(&state.db, dev.tunnel_id).await?;
             let (installed, stranded) = db::device_keys::installed_and_stranded(&state.db, dev.tunnel_id).await?;

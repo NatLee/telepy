@@ -93,6 +93,33 @@ async fn session_ended(rx: &mut tokio::sync::broadcast::Receiver<std::sync::Arc<
     .unwrap_or_else(|_| panic!("no SESSION-ENDED for {kind}"))
 }
 
+/// 通道換了裝置金鑰：開著、閒著的檔案管理關掉（列的是舊的那台，下一個改名或刪除會落到新的那台）；改名不關。/ A new device
+/// key closes an open, idle file manager (it lists the earlier machine, and the next rename or delete would land on the
+/// new one); renaming the tunnel does not.
+#[tokio::test]
+async fn a_new_device_key_closes_an_open_file_manager() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine("box", &[("ubuntu", &[&lab.service])], false).await;
+    let dev = lab.device(&alice, "box", &boxm).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    let mut fm = file_manager(&lab, &alice, &dev, "ubuntu").await;
+    let one = format!("/api/reverse/server/keys/{}", dev.tunnel_id);
+    let r = lab.app.patch(&one, Some(&alice.token), json!({"host_friendly_name": "renamed"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    fm.send(Message::Text(json!({"type": "ping"}).to_string().into())).await.unwrap();
+    loop {
+        match tokio::time::timeout(Duration::from_secs(10), fm.next()).await.expect("an answer to the ping") {
+            Some(Ok(Message::Text(t))) if t.contains("pong") => break,
+            Some(Ok(Message::Text(_) | Message::Ping(_))) => {}
+            other => panic!("a rename must not close it: {other:?}"),
+        }
+    }
+    let r = lab.app.patch(&one, Some(&alice.token), json!({"key": lab.keygen("another-machine").public})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(closed(&mut fm).await.0, 4005);
+}
+
 #[tokio::test]
 async fn losing_access_ends_files_laptop_ssh_and_watchers() {
     let Some(lab) = Lab::start().await else { return };
