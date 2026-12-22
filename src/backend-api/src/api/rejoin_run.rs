@@ -112,9 +112,25 @@ async fn run_rejoin(State(state): State<AppState>, AuthUser(user): AuthUser, d: 
 /// 檢查、盤點、登入、放檔案、啟動、確認開始了，然後把跟進交給背景。/ Check, survey, log in, place the files, start,
 /// see it start, then hand the following to the background.
 async fn start(state: &AppState, tunnel: Tunnel, by: String, base: String) -> ApiResult<Json<Value>> {
-    // 擁有這條通道直到腳本跑完（[`Follow`]）。/ The tunnel is owned until the script has ended ([`Follow`]).
     let operation = operation::take(&state.db, &tunnel, Kind::Service).await?;
-    let tunnel = operation.tunnel.clone();
+    let state = state.clone();
+    match launch(&state, operation.tunnel.clone(), by, base).await {
+        Ok((answer, follow, started)) => {
+            // 擁有這條通道直到腳本跑完。/ The tunnel is owned until the script has ended.
+            tokio::spawn(async move {
+                follow.run(started).await;
+                device_install::finish(&state, operation).await;
+            });
+            Ok(answer)
+        }
+        Err(e) => {
+            device_install::finish(&state, operation).await;
+            Err(e)
+        }
+    }
+}
+
+async fn launch(state: &AppState, tunnel: Tunnel, by: String, base: String) -> ApiResult<(Json<Value>, Follow, bool)> {
     let name = tunnel.host_friendly_name.clone();
     if !crate::device_keys::online(state, tunnel.reverse_port) {
         return Err(coded(StatusCode::CONFLICT, "device_offline", format!("The device '{name}' is offline; Telepy reaches it through its tunnel. Paste the command on the device instead (`telepy rejoin {name} --print`).")));
@@ -263,12 +279,7 @@ async fn start(state: &AppState, tunnel: Tunnel, by: String, base: String) -> Ap
         .await;
     let t = state.join.by_hash(&hash).unwrap_or(ticket);
     let answer = json!({ "id": t.id, "phase": t.phase, "expires_at": t.expires_at, "rejoin": t.rejoin, "tunnel_name": name, "run": t.run });
-    let st = state.clone();
-    tokio::spawn(async move {
-        follow.run(started).await;
-        device_install::finish(&st, operation).await;
-    });
-    Ok(Json(answer))
+    Ok((Json(answer), follow, started))
 }
 
 /// 這條通道現在的 port 跟一開始讀到的一樣、而且持有那個 port 的連線是以這條通道的金鑰認出來的。登入裝置是照 port
