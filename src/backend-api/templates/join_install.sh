@@ -906,8 +906,6 @@ remove_earlier_layout() {
     return 0
 }
 
-# A value as a literal inside a grep -E pattern.
-re_esc() { printf '%s' "$1" | sed 's/[]\/$*.^|[(){}+?]/\\&/g'; }
 # A service of this machine's system manager (a system unit, an init script, a LaunchDaemon) that runs a Telepy tunnel
 # with this key to this server (its host and port): only root can replace or stop it, so a run without root must not
 # install a second, user-level copy next to it (the two would fight over the tunnel). Prints the file found. The
@@ -933,15 +931,16 @@ system_service_with_key() {
     done
     return 1
 }
-# The earlier layout: the whole ssh / dbclient / built-in client line is in the service file. This server's host
-# (`user@host`, the built-in client's `--server host:port`), its port (`-p N`, `-p 'N'`, `Port=N`, `host:N`, or a
-# plist's `<string>N</string>` after `-p`) and this key (`-i KEY`, `IdentityFile=KEY`, `--identity KEY`, a plist
-# string) as whole values.
+# @@telepy_ssh_words@@
+# The earlier layout: the whole ssh / dbclient / built-in client command is in the service file (a unit's line, a
+# script, a plist's strings). It is this server's when one of its destinations (user@host, the built-in client's
+# --server host:port) is this host, one of the ports it names is this port, and one of its keys is this key, each as
+# a whole value (ssh_facts reads them).
 ss_mine() {
-    ss_h=$(re_esc "$GATEWAY_HOST"); ss_ke=$(re_esc "$2"); ss_p=$GATEWAY_PORT
-    printf '%s\n' "$1" | grep -Eq "(@|--server[ =]|<string>[^<@]*@)$ss_h([: '\"<]|\$)" || return 1
-    printf '%s\n' "$1" | grep -Eq "(-p *['\"]?|Port=|$ss_h:)$ss_p(['\" <]|\$)" || printf '%s\n' "$1" | tr -d ' \t\n' | grep -q "<string>-p</string><string>$ss_p</string>" || return 1
-    printf '%s\n' "$1" | grep -Eq "(-i *['\"]?|IdentityFile=|--identity[ =]|<string>)$ss_ke(['\" <]|\$)"
+    ss_facts=$(ssh_facts "$1")
+    { facts_of dest "$ss_facts" | sed 's/^[^@]*@//'; facts_of server "$ss_facts" | sed 's/:[0-9]*$//'; } | grep -qxF -- "$GATEWAY_HOST" || return 1
+    { facts_of port "$ss_facts"; facts_of server "$ss_facts" | sed -n "s/^.*:\([0-9][0-9]*\)\$/\1/p"; } | grep -qxF -- "$GATEWAY_PORT" || return 1
+    facts_of identity "$ss_facts" | grep -qxF -- "$2"
 }
 # Files this run created go again when Telepy refuses the registration outright (a rejoin for another tunnel, a key
 # in use): nothing of a refused run stays on the device. Never on a lost answer or a server error, where the

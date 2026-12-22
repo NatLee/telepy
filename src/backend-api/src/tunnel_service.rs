@@ -228,7 +228,8 @@ pub fn render(platform: Platform, tunnel: &Tunnel, mode: Mode, ctx: &Context) ->
             m.insert("t_gw_port", ctx.gateway_port.clone());
             m.insert("t_gw_keys", sh_quote(&ctx.gateway_keys.iter().filter(|b| is_key_blob(b)).map(String::as_str).collect::<Vec<_>>().join(" ")));
             m.insert("t_old_install", ctx.old_install.clone().unwrap_or_default());
-            safe_substitute(POSIX, &m)
+            // 填完變數才放進去（填變數的規則會動到 `$`）。/ In after the substitution (which would touch its `$`).
+            safe_substitute(POSIX, &m).replace(crate::device_install::conf::SSH_WORDS_MARK, crate::device_install::conf::SSH_WORDS)
         }
         Platform::Windows => {
             m.insert("t_key", ps_quote(&key_body(&tunnel.key)));
@@ -670,9 +671,9 @@ mod tests {
         let quoted = format!("    procd_set_param command '/root/.ssh/telepy-k7m2q9xd-ws.bin' 'tunnel' '--identity' '{k}' '--known-hosts' '/kh' '--server' 't.example:24242' '--forward' '0:127.0.0.1:22'");
         let probe = format!("4245 /tmp/telepy-ws.bin tunnel --probe --server t.example:24242 --identity {k}");
         let test = format!(
-            "{helpers}\n{note_kh}SUDO=\nHOME=/nonexistent\nfor l in {m} {w} {o} {p}; do if printf '%s' \"$l\" | grep -Eq -- \"$ANY_R_RE\" && line_is_mine \"$l\"; then echo mine; else echo no; fi; done\n\
-             dial_ports {o}\nOLD_KH=\nKEEP_ID=\nnote_kh {m}\necho \"kh:$OLD_KH\"\n\
-             if uses_key {q} && printf '%s' {q} | grep -Eq -- \"$ANY_R_RE\"; then echo quoted-mine; fi\ndial_ports {q}\nkey_paths {w}\n",
+            "{helpers}\n{note_kh}SUDO=\nHOME=/nonexistent\nfor l in {m} {w} {o} {p}; do if fwd_any \"$l\" && line_is_mine \"$l\"; then echo mine; else echo no; fi; done\n\
+             dial_ports {o}\nOLD_KH=$NL\nKEEP_ID=\nnote_kh {m}\nnote_kh '--known-hosts \"/srv/production telepy.kh\"'\nprintf '%s' \"$OLD_KH\" | grep . | sed 's/^/kh:/'\n\
+             if uses_key {q} && fwd_any {q}; then echo quoted-mine; fi\ndial_ports {q}\nkey_paths {w}\n",
             q = sh_quote(&quoted),
             m = sh_quote(&mine),
             w = sh_quote(&web),
@@ -684,9 +685,67 @@ mod tests {
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(&lines[..4], ["mine", "mine", "no", "no"], "this gateway's tunnel (SSH port / web port) is ours, another server's and a probe are not:\n{text}{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(lines[4], "2222", "{text}");
-        assert_eq!(lines[5], "kh: /root/.ssh/telepy-k7m2q9xd.known_hosts", "{text}");
-        assert_eq!((lines[6], lines[7]), ("quoted-mine", "24242"), "{text}");
-        assert!(lines[8..].contains(&key.display().to_string().as_str()), "{text}");
+        // 一個路徑一行，空白是路徑的一部分：拆開會去刪 `/srv/production`。/ One path a line, a space is part of it: split, `/srv/production` would go.
+        assert_eq!(lines[5..7], ["kh:/root/.ssh/telepy-k7m2q9xd.known_hosts", "kh:/srv/production telepy.kh"], "{text}");
+        assert_eq!((lines[7], lines[8]), ("quoted-mine", "24242"), "{text}");
+        assert!(lines[9..].contains(&key.display().to_string().as_str()), "{text}");
+    }
+
+    /// 路徑裡的空白、glob、引號裡的指令、設定檔：從讀出來到判斷完，都還是同一個路徑、同一台伺服器。
+    /// A space in a path, a glob, a command in quotes, a settings file: from the reader to the verdict it stays one
+    /// path and one server.
+    #[test]
+    fn a_path_stays_whole_from_the_text_to_the_verdict() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().display().to_string();
+        let w = |name: &str, text: &str| {
+            let p = dir.path().join(name);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        let ours = "ssh-ed25519 AAAAC3Nza+/= pi@box\n";
+        for (key, public) in [("deploy secondary", ours), ("deploy", "ssh-ed25519 AAAAC3another x\n"), ("telepy_tunnel_ed25519", ours), ("keys B/k", ours)] {
+            w(key, "private");
+            w(&format!("{key}.pub"), public);
+        }
+        w("sh-c.service", &format!("[Service]\nExecStart=/bin/sh -c \"exec ssh -p 2200 -R 4242:localhost:22 -i {d}/telepy_tunnel_ed25519 telepy@other\"\n"));
+        w("own.service", &format!("[Service]\nExecStart=/bin/sh -c \"exec ssh -p 24242 -R 4242:localhost:22 -i {d}/telepy_tunnel_ed25519 telepy@here\"\n"));
+        w("backup.sh", &format!("ssh -i {d}/telepy_tunnel_ed25519 backup@nas snapshot\nssh -qi {d}/telepy_tunnel_ed25519 backup@nas\n"));
+        w("rsync.sh", &format!("rsync -aR -e 'ssh -i {d}/telepy_tunnel_ed25519' /srv backup@nas:/s/\nautossh -M 0 -NT -i {d}/telepy_tunnel_ed25519 -L 15432:localhost:5432 u@db\n"));
+        w("variables.sh", &format!("sshPort=2222\nKEY={d}/telepy_tunnel_ed25519\nexec ssh -p \"$sshPort\" -i \"$KEY\" -NR 0:localhost:22 telepy@other\n"));
+        w("keys B/there.kh", "gw ssh-ed25519 AAAAC3there\n");
+        w("keys B/here.kh", "gw ssh-ed25519 AAAAC3here\n");
+        for (id, kh) in [("a2b3c4d5", "there.kh"), ("a2b3c4d6", "here.kh")] {
+            w(&format!("keys B/telepy-{id}.sh"), "#!/bin/sh\n");
+            w(&format!("keys B/telepy-{id}.install"), &format!("FORMAT=1\nINSTALL_ID={id}\nCLIENT=builtin\nKEY={d}/keys B/k\nKNOWN_HOSTS={d}/keys B/{kh}\nGATEWAY_HOST=gw\nGATEWAY_PORT=24242\nGATEWAY_USER=telepy\nFORWARD=localhost:22\n"));
+        }
+        let ctx = Context { install_id: Some("k7m2q9xd".into()), gateway_port: "24242".into(), gateway_keys: vec!["AAAAC3here".into()], old_install: None };
+        let sh = render(Platform::Posix, &tunnel(), Mode::Survey, &ctx);
+        let helpers = &sh[..sh.find("\nOS=$(uname").expect("helpers end before the first command")];
+        let key = |text: &str| format!("uses_key {} && echo yes || echo no", sh_quote(text));
+        let file = |name: &str| format!("has_port {} >/dev/null && echo yes || echo no", sh_quote(&format!("{d}/{name}")));
+        let cases = [
+            (key(&format!("ssh -i '{d}/deploy secondary'")), "yes", "a key with a space in its name"),
+            (key(&format!("ssh -i {d}/deploy")), "no", "another key, although the remembered one starts the same"),
+            (key(&format!("ssh -i {d}/telepy_tunnel_*19")), "yes", "a glob a crontab's shell expands"),
+            (key("ssh -i ~/telepy_tunnel_*19"), "yes", "the same from the home"),
+            (file("sh-c.service"), "no", "sh -c to another server's port"),
+            (file("own.service"), "yes", "sh -c to this one"),
+            (file("backup.sh"), "no", "the tunnel's key used for something else than a tunnel"),
+            (file("rsync.sh"), "no", "rsync's -R and a -L are no reverse tunnel"),
+            (format!("KEY_ELSEWHERE=; has_port {}; echo \"${{KEY_ELSEWHERE:+kept}}\"", sh_quote(&format!("{d}/backup.sh"))), "kept", "and the key such a script uses stays"),
+            (file("variables.sh"), "no", "another server's port in a variable"),
+            (file("keys B/telepy-a2b3c4d5.sh"), "no", "a launcher whose settings pin another server"),
+            (file("keys B/telepy-a2b3c4d6.sh"), "yes", "a launcher whose settings pin this one"),
+        ];
+        let test = format!("{helpers}\nSUDO=\nHOME={}\n{}\n", sh_quote(&d), cases.iter().map(|c| c.0.as_str()).collect::<Vec<_>>().join("\n"));
+        let out = std::process::Command::new("/bin/sh").arg("-c").arg(&test).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        let got: Vec<&str> = text.lines().collect();
+        assert_eq!(got.len(), cases.len(), "{text}{}", String::from_utf8_lossy(&out.stderr));
+        for ((_, want, why), got) in cases.iter().zip(&got) {
+            assert_eq!(got, want, "{why}\n{text}{}", String::from_utf8_lossy(&out.stderr));
+        }
     }
 
     /// 連的是哪台伺服器：port 不同就是別台的（跟以前一樣）；同一個 port 時，釘的主機金鑰都讀得懂、而且沒有一把是這台的，
@@ -782,12 +841,20 @@ mod tests {
             (format!("#!/bin/sh\ncat >> \"$HOME/.ssh/authorized_keys\" <<'EOF'\nssh-ed25519 AAAAC3there telepy-service\nEOF\nssh -i {d}/key -p 24242 -NR 0:localhost:22 telepy@never-met.example\n"), "mine", "an authorized_keys line a script appends is not a pinned host key"),
             (script("telepy-b.example-24242", "AAAAC3there"), "other", "a downloaded script of another server on the same port"),
             (script("telepy-a.example-24242", "AAAAC3here"), "mine", "this server's own downloaded script"),
-            (format!("SSH_REMOTE_PORT=24242\n=known_hosts mount={d}/My Tunnels/there.kh"), "other", "a container's mount with a space in its path, another server's keys"),
-            (format!("SSH_REMOTE_PORT=24242\n=known_hosts mount={d}/My Tunnels/here.kh"), "no", "a container's mount with a space in its path, this gateway's key"),
-            (format!("SSH_REMOTE_PORT=24242\n=known_hosts mount={d}/com~apple~CloudDocs/there.kh"), "other", "a ~ inside a path is part of a name"),
+            (format!("\"SSH_REMOTE_PORT=24242\"\n\"{d}/My Tunnels/there.kh\":/known_hosts"), "other", "a container's mount with a space in its path, another server's keys"),
+            (format!("\"SSH_REMOTE_PORT=24242\"\n\"{d}/My Tunnels/here.kh\":/known_hosts"), "no", "a container's mount with a space in its path, this gateway's key"),
+            (format!("\"SSH_REMOTE_PORT=24242\"\n\"{d}/com~apple~CloudDocs/there.kh\":/known_hosts"), "other", "a ~ inside a path is part of a name"),
             (ssh(&format!("-o \"UserKnownHostsFile={d}/there.kh\t{d}/there2.kh\""), "24242", "b.example"), "other", "files in one option apart by a tab"),
             (ssh(&format!("-o UserKnownHostsFile=\t{d}/there.kh"), "24242", "b.example"), "other", "a tab before the file"),
             (carrier(&format!("--known-hosts {d}/bare.k*"), "b.example"), "other", "a crontab's glob, as its shell expands it"),
+            (ssh(&format!("-o UserKnownHostsFile=/dev/null \t{d}/there.kh"), "24242", "b.example"), "other", "a process line: files apart by a space and a tab"),
+            (format!("1 3 * * * ssh -i {d}/key -o UserKnownHostsFile={d}/there.kh\t-o BatchMode=yes -p 24242 -NR 0:localhost:22 telepy@b.example"), "other", "the next option after a tab is not a file"),
+            (ssh(&format!("-o 'UserKnownHostsFile=\t\"{d}/there.kh\"'"), "24242", "b.example"), "other", "a tab before the file in quotes"),
+            (carrier(&format!("--known-hosts \t{d}/there.kh"), "b.example"), "other", "the built-in client: blanks before the file"),
+            (ssh(&format!("{}\t-o HostKeyAlias=telepy-b.example-24242\t-o BatchMode=yes", kh("shared.kh")), "24242", "b.example"), "other", "a tab after the alias"),
+            (ssh(&format!("{} -o \"HostKeyAlias=\ttelepy-b.example-24242\"", kh("shared.kh")), "24242", "b.example"), "other", "a tab before the alias"),
+            (format!("KNOWN_HOSTS=\"{d}/there.kh\"\ndocker run -d -v \"$KEY_FILE\":/id_rsa:ro -v \"$KNOWN_HOSTS\":/known_hosts:ro -e SSH_REMOTE_PORT=24242 img\n"), "other", "a downloaded docker script's mount, named by a variable"),
+            (format!("\"SSH_REMOTE_PORT=24242\"\n\"DESC=x\\n{d}/here.kh:/known_hosts\"\n\"{d}/My Tunnels/there.kh\":/known_hosts"), "other", "an environment entry is never a mount")
         ];
         let mut test = format!("{helpers}\nSUDO=\nHOME={}\nowner_home() {{ printf '%s' \"$HOME\"; }}\n", sh_quote(&d));
         for (text, _, _) in &cases {
