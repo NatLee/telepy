@@ -444,6 +444,7 @@ Telepy の調査・削除スクリプトは約 25 KB あるので、長いスク
 - Windows：`the permission prompt was declined` または `Windows cannot ask for permission in this session`：「管理者として実行」で開いた PowerShell でコマンドを実行してください（[管理者かどうか](#管理者かどうか)）。
 - `cannot reach <Telepy のアドレス>`：デバイスから Telepy の Web アドレスに届きません。wget や uclient-fetch で https を使うには CA 証明書も必要です（このマシンで入れるべきパッケージがメッセージに出ます）。時計がずれていても TLS は失敗します。
 - `no SSH server answers on <アドレス>:<ポート>`：そこでは何も待ち受けていません。SSH サーバーを起動するか（このマシン用のインストールコマンドがメッセージに出ます）、`--ssh-port` / `--ssh-host` で正しいサーバーを指定してください。Mac では「システム設定 > 一般 > 共有」で「リモートログイン」をオンにします。
+- `this machine's SSH server refuses new connections for a moment`：OpenSSH 9.8 以降は、ログインせずに終わる接続が同じアドレスから何度も続くと、しばらく応答しなくなります。スクリプトは応答が戻るまで待ち、そのまま続けます。90 秒待っても `still refuses` と出るときは、このマシンの別の何かが SSH サーバーへ接続し続けています。それを止めるか、時間をおいてもう一度実行してください。この時点では何も登録されていません。
 - `the SSH server on … answers, but its host key could not be read`：root で実行するか、openssh-client を入れてください（ssh-keyscan のため）。root でない OpenWrt でよく起きます。
 - `none of the host keys found … matched the server`：そのポートで別の SSH サーバーが待ち受けているかもしれません。`--ssh-port` / `--ssh-host` で正しいサーバーを指定してください。
 - `no SSH client: no OpenSSH, no built-in client … and no dbclient`：OpenSSH クライアントを入れるか（入れ方はメッセージに出ます）、Telepy の管理者に `telepy-carrier` を用意してもらってください（`telepy-server fetch-carriers`）。

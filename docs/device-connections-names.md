@@ -131,7 +131,7 @@ Two kinds of names don't need this:
 
 - Different Telepy accounts can't point tunnels at the same machine (see [One owner per machine](./device-connections-identity.md#one-owner-per-machine)).
 - Different OS accounts, or connections to different servers, used to collide on shared names: `telepy-tunnel.service`, the container `telepy-tunnel`, `/etc/ssh/telepy_known_hosts`, `~/.ssh/telepy_known_hosts`, and `telepy-tunnel-<n>` named by tunnel number (which two servers with a copied database share). All of them are named by the install id now.
-- One OS account connecting to two servers **with the same key**: on delete, `~/.ssh/telepy_tunnel_*` stays as long as something that dials the other server (a unit, a script, a running ssh) uses it (`kept key … another server`). The one-command join's loop stops only its own ssh, matched by its known_hosts file rather than by the key.
+- One OS account connecting to two servers **with the same key**: on delete, `telepy_tunnel_*` in the install's folder (`~/.ssh`, or the `--ssh-dir` it was installed with) stays as long as something that dials the other server (a unit, a script, a container, a running ssh) uses it (`kept key … another server`). The one-command join's loop stops only its own ssh, matched by its known_hosts file rather than by the key.
 - The survey reports things that dial another server as `kept other-server "<file or ssh> (port N)"`, and a shared key as `note key-shared <path>`. The Device to Telepy tab's "Who this device connects to" diagram draws one row per server from them.
 
 > [!NOTE]

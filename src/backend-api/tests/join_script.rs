@@ -691,8 +691,17 @@ async fn the_join_finds_the_keys_file_the_server_reads_by_logging_in() {
     let pi_port = pi.port.to_string();
     let common_args = ["--ssh-port", &pi_port, "--ssh-dir", ssh_dir.to_str().unwrap(), "--service", "loop", "--no-compat"];
 
+    // 這台的 SSH 暫時不收連線（OpenSSH 9.8 起，短時間連太多次）：等它好了再繼續，不當成沒有 SSH。
+    // This machine's SSH server refuses connections for a moment (OpenSSH 9.8 and later, after many in a row): waited
+    // for, not taken for a machine without one.
+    let nc = String::from_utf8_lossy(&Command::new("sh").args(["-c", "command -v nc"]).output().unwrap().stdout).trim().to_string();
+    if !nc.is_empty() {
+        let asked = dir.join("nc-asked");
+        write_exec(&bin.join("nc"), &format!("#!/bin/sh\necho x >> '{a}'\n[ \"$(wc -l < '{a}')\" -gt 2 ] || {{ printf 'Not allowed at this time\\r\\n'; exit 0; }}\nexec '{nc}' \"$@\"\n", a = asked.display()));
+    }
     let r = run_script(&script, &bin, &[&["--check"][..], &common_args[..]].concat());
     assert_eq!(r.status, 0, "{}", r.out);
+    assert!(nc.is_empty() || (r.out.contains("refuses new connections for a moment") && r.out.contains("it answers again (10 s)")), "{}", r.out);
     assert!(r.out.contains("authorized_keys  found by a login during the install, among:") && r.out.contains("authorized_keys2"), "{}", r.out);
     assert!(!ssh_dir.exists(), "--check writes nothing");
 
@@ -1044,6 +1053,7 @@ async fn the_join_runs_the_tunnel_in_a_container_and_replaces_it_safely() {
     // aside, the settings already new): the next run puts that right first, then does its own.
     let kept = ssh_dir.join(format!("telepy-{id}.before"));
     std::fs::create_dir(&kept).unwrap();
+    std::fs::write(kept.join("telepy-owner"), "99999999\n").unwrap();
     for (name, bytes) in files().iter().filter(|(n, _)| n.contains(&id) && !n.ends_with(".before")) {
         std::fs::write(kept.join(name), bytes).unwrap();
     }
@@ -1071,4 +1081,47 @@ async fn the_join_runs_the_tunnel_in_a_container_and_replaces_it_safely() {
     let r = run_with_path(&ssh_dir.join(format!("telepy-{id}.sh")), &path, &["uninstall"]);
     assert_eq!(r.status, 0, "{}", r.out);
     assert!(containers().is_empty() && !yml.exists() && !ssh_dir.join(format!("telepy-{id}.install")).exists(), "{}", r.out);
+
+    // 設定檔出現以前裝的迴圈（最早的連紀錄都沒有）：容器起不來時它一直沒停過、檔案原封不動；起得來才收掉它和它的 ssh。
+    // A loop from before the settings file (the first ones had no record either): when the container cannot start, it never
+    // stopped and its files are as they were; only a container that runs ends it, with what it had started.
+    let runner = ssh_dir.join(format!("telepy-{id}.sh"));
+    for record in [true, false] {
+        write_exec(&runner, "#!/bin/sh\nwhile true; do sleep 987; done\n");
+        std::fs::write(ssh_dir.join(format!("telepy-{id}.known_hosts")), "old pins\n").unwrap();
+        if record {
+            std::fs::write(ssh_dir.join(format!("telepy-{id}.install")), "SERVICE=loop\n").unwrap();
+        }
+        let mut old = Command::new(&runner).stdin(Stdio::null()).stdout(Stdio::null()).spawn().unwrap();
+        let child = || String::from_utf8_lossy(&Command::new("pgrep").args(["-P", &old.id().to_string()]).output().unwrap().stdout).trim().to_string();
+        let before = files();
+        std::fs::write(dir.join("fail-start"), "").unwrap();
+        let r = run("docker", &mint(None).await.0, &[]);
+        assert!(r.status != 0 && r.out.contains("simulated start failure"), "{}", r.out);
+        let client = child();
+        assert!(old.try_wait().unwrap().is_none() && !client.is_empty(), "record {record}: the old loop runs on: {}", r.out);
+        assert!(files() == before && containers().is_empty(), "record {record}: {:?}", files().iter().map(|f| &f.0).collect::<Vec<_>>());
+        // 其中一次先被砍在一半：設定已經是新的、compose 的容器已經在跑。下一次先收掉它，再換。/ Once after a run that was
+        // killed half way (the settings already new, its compose container up): the next one takes that away first.
+        if record {
+            std::fs::create_dir(&kept).unwrap();
+            std::fs::write(kept.join("telepy-owner"), "99999999\n").unwrap();
+            for (name, bytes) in before.iter().filter(|(n, _)| n.contains(&id)) {
+                std::fs::write(kept.join(name), bytes).unwrap();
+            }
+            std::fs::write(ssh_dir.join(format!("telepy-{id}.install")), "FORMAT=1\nSERVICE=compose\nDOCKER_HOST=unix:///var/run/docker.sock\n").unwrap();
+            let half = dir.join("dk").join(&one[0]);
+            std::fs::create_dir_all(&half).unwrap();
+            for (f, text) in [("id", "cut-off-1"), ("label", id.as_str()), ("launcher", "/none"), ("project", one[0].as_str())] {
+                std::fs::write(half.join(f), format!("{text}\n")).unwrap();
+            }
+        }
+        let r = run(if record { "compose" } else { "docker" }, &mint(None).await.0, &[]);
+        assert!(r.status == 0 && r.out.contains("login verified         yes") && containers() == one, "{}", r.out);
+        assert!(r.out.contains("putting that right first") == record && !kept.exists(), "{}", r.out);
+        assert!(old.try_wait().unwrap().is_some(), "record {record}: the old loop is gone: {}", r.out);
+        assert!(!Command::new("kill").args(["-0", &client]).stderr(Stdio::null()).status().unwrap().success(), "record {record}: and what it had started");
+        let r = run_with_path(&runner, &path, &["uninstall"]);
+        assert!(r.status == 0 && containers().is_empty(), "{}", r.out);
+    }
 }

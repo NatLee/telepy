@@ -92,6 +92,33 @@ dj_engine() {
     note "docker: $DJ_ENGINE ($dj_arch)$([ -z "$(dj_sudo)" ] || printf ', through sudo')"
 }
 
+# The first of these ways (named, host, gateway) on which a container finds this machine's own SSH server, into DJ_NET,
+# DJ_NET_DESC and DJ_FORWARD; what was seen on the others into dj_seen.
+dj_way() {
+    DJ_FORWARD=""; dj_seen=""
+    for dj_try in $1; do
+        case "$dj_try" in
+            host) DJ_NET="--network host"
+                case "$SSH_HOST" in *:*) dj_at="[$SSH_HOST]:$SSH_PORT" ;; *) dj_at="$SSH_HOST:$SSH_PORT" ;; esac
+                DJ_NET_DESC="this machine's network" ;;
+            gateway) DJ_NET="--network bridge --add-host host.docker.internal:host-gateway"; dj_at="host.docker.internal:$SSH_PORT"; DJ_NET_DESC="Docker's bridge, this machine as host.docker.internal" ;;
+            named) DJ_NET="--network bridge"; dj_at="host.docker.internal:$SSH_PORT"; DJ_NET_DESC="Docker's network, this machine as host.docker.internal" ;;
+        esac
+        # With the --forward the tunnel will have: an address the client cannot read shows here, not after the exchange.
+        dj_out=$(builtin_probe --no-proxy --user "$TARGET_USER" --server "$dj_at" --forward "0:$dj_at") || true
+        dj_key=$(printf '%s\n' "$dj_out" | sed -n 's/^HOST_KEY=//p' | head -n 1 | cut -d' ' -f1,2)
+        # The key alone is not enough: it also arrives in an exchange that breaks off afterwards.
+        printf '%s\n' "$dj_out" | grep -qx 'PROBE=ok' || dj_key=""
+        if [ -z "$dj_key" ]; then dj_seen="$dj_seen
+      $DJ_NET_DESC: no answer at $dj_at"; continue; fi
+        case "$HOST_KEYS_JSON" in
+            *"\"$dj_key\""*) DJ_FORWARD=$dj_at; break ;;
+            *) dj_seen="$dj_seen
+      $DJ_NET_DESC: another SSH server answers at $dj_at (not this machine's)" ;;
+        esac
+    done
+}
+
 # The container's client and its way to this machine's SSH server. After the server itself was checked from this
 # machine: the host keys proven there are the measure here, never learned from inside a container, where 127.0.0.1
 # may be the SSH server of the virtual machine Docker runs in.
@@ -125,30 +152,10 @@ dj_prepare() {
     # does to Docker's bridge. Docker Desktop, OrbStack and the like run in a virtual machine: their name for this
     # machine comes first.
     case "$OS" in Darwin) dj_tries="named gateway host" ;; *) dj_tries="host gateway named" ;; esac
-    DJ_FORWARD=""; dj_seen=""
-    for dj_try in $dj_tries; do
-        case "$dj_try" in
-            host) DJ_NET="--network host"
-                case "$SSH_HOST" in *:*) dj_at="[$SSH_HOST]:$SSH_PORT" ;; *) dj_at="$SSH_HOST:$SSH_PORT" ;; esac
-                DJ_NET_DESC="this machine's network" ;;
-            gateway) DJ_NET="--network bridge --add-host host.docker.internal:host-gateway"; dj_at="host.docker.internal:$SSH_PORT"; DJ_NET_DESC="Docker's bridge, this machine as host.docker.internal" ;;
-            named) DJ_NET="--network bridge"; dj_at="host.docker.internal:$SSH_PORT"; DJ_NET_DESC="Docker's network, this machine as host.docker.internal" ;;
-        esac
-        # With the --forward the tunnel will have: an address the client cannot read shows here, not after the exchange.
-        dj_out=$(builtin_probe --no-proxy --user "$TARGET_USER" --server "$dj_at" --forward "0:$dj_at") || true
-        dj_key=$(printf '%s\n' "$dj_out" | sed -n 's/^HOST_KEY=//p' | head -n 1 | cut -d' ' -f1,2)
-        # The key alone is not enough: it also arrives in an exchange that breaks off afterwards.
-        printf '%s\n' "$dj_out" | grep -qx 'PROBE=ok' || dj_key=""
-        if [ -z "$dj_key" ]; then dj_seen="$dj_seen
-      $DJ_NET_DESC: no answer at $dj_at"; continue; fi
-        case "$HOST_KEYS_JSON" in
-            *"\"$dj_key\""*) DJ_FORWARD=$dj_at; break ;;
-            *) dj_seen="$dj_seen
-      $DJ_NET_DESC: another SSH server answers at $dj_at (not this machine's)" ;;
-        esac
-    done
+    dj_way "$dj_tries"
+    if [ -z "$DJ_FORWARD" ] && sshd_wait; then dj_way "$dj_tries"; fi
     [ -n "$DJ_FORWARD" ] || die "a container cannot reach this machine's SSH server, so Telepy could not log in through it. Tried:$dj_seen
-      Let Docker's network reach port $SSH_PORT (a firewall such as ufw often blocks it), or use the command without Docker. After several runs in a row, wait a minute first: OpenSSH refuses an address for a while then. Nothing was registered."
+      Let Docker's network reach port $SSH_PORT (a firewall such as ufw often blocks it), or use the command without Docker. Nothing was registered."
     note "the container reaches this machine's SSH server at $DJ_FORWARD ($DJ_NET_DESC; host key checked)"
     # A Compose too old for the file says so now, not after the registration. The same text, with an id of no install.
     if [ "$SERVICE" = compose ]; then
@@ -229,8 +236,8 @@ keep() {
 # A file that was not there before goes; the copy stays until the caller is done with it.
 restore() {
     [ -d "$1.before" ] || return 0
-    # Every copy has the settings: without them this is not one that can be read, and nothing may go for lack of it.
-    [ -r "$1.before/${1##*/}.install" ] || return 1
+    # Every copy names its owner: without that this is not one that can be read, and nothing may go for lack of it.
+    [ -r "$1.before/telepy-owner" ] || return 1
     for s_f in $(set_of "$1"); do
         if [ -f "$1.before/${s_f##*/}" ]; then cp -p "$1.before/${s_f##*/}" "$s_f.telepy-new" && mv -f "$s_f.telepy-new" "$s_f" || return 1
         else ( cd "${s_f%/*}" && rm -f "./${s_f##*/}" ); fi
@@ -274,10 +281,13 @@ dj_recover() {
     done
     [ -d "$DJ_BASE.before" ] || return 0
     dj_rec="$DJ_BASE.before/telepy-$INSTALL_ID.install"
-    [ -r "$dj_rec" ] || die "an earlier run was cut off, and its copy of this tunnel's files ($DJ_BASE.before) cannot be read by this account. Run the command again with sudo."
+    [ -r "$DJ_BASE.before/telepy-owner" ] || die "an earlier run was cut off, and its copy of this tunnel's files ($DJ_BASE.before) cannot be read by this account. Run the command again with sudo."
     say "an earlier run was cut off while it replaced this tunnel's service: putting that right first"
-    if have docker; then dj_reach "$dj_rec" || die "Docker does not answer. Start it and run the command again."; fi
-    dj_was=$(sed -n 's/^SERVICE=//p' "$dj_rec" | tail -n 1)
+    # The tunnel may have been a service of the machine before: then only the settings of the run that was cut off name the
+    # Docker it had started a container in.
+    dj_eng=$dj_rec; grep -q '^DOCKER_HOST=' "$dj_rec" 2>/dev/null || dj_eng=$RECORD
+    if have docker; then dj_reach "$dj_eng" || die "Docker does not answer. Start it and run the command again."; fi
+    dj_was=$(sed -n 's/^SERVICE=//p' "$dj_rec" 2>/dev/null | tail -n 1)
     dj_set restore || die "cannot put back the files in $DJ_BASE.before"
     if [ -n "$DOCKER" ]; then
         dj_n="telepy-$INSTALL_ID"
@@ -286,6 +296,10 @@ dj_recover() {
         if [ -n "$dj_old" ]; then
             [ -z "$dj_now" ] || $DOCKER rm -f "$dj_now" >/dev/null 2>&1 || true
             $DOCKER rename "$dj_old" "$dj_n" >/dev/null && $DOCKER start "$dj_n" >/dev/null || die "cannot bring back the container $dj_n-old"
+        elif [ "$dj_was" != docker ] && [ "$dj_was" != compose ]; then
+            # The tunnel was a service of the machine: a container of it is what the run that was cut off had started.
+            dj_l=$(dj_ids "label=telepy.install=$INSTALL_ID") || die "Docker does not answer. Start it and run the command again."
+            for dj_c in $dj_l; do $DOCKER rm -f "$dj_c" >/dev/null 2>&1 || die "cannot remove the container $dj_c the earlier run had started"; done
         elif [ "$dj_was" = compose ] && [ -z "$dj_now" ]; then
             $DOCKER compose -p "$dj_n" -f "$SSH_DIR/telepy-docker-compose-$INSTALL_ID.yml" up -d --pull never >/dev/null 2>&1 || die "cannot bring back the container $dj_n from its compose file"
         fi
@@ -295,14 +309,15 @@ dj_recover() {
 # Called once the install id is known, before anything of the install is replaced.
 dj_open() {
     DJ_BASE="$SSH_DIR/telepy-$INSTALL_ID"
-    [ ! -d "$DJ_BASE.before" ] || dj_recover
+    # (Putting an earlier run right may take away what carries the terminal this runs in, see below.)
+    [ ! -d "$DJ_BASE.before" ] || { trap '' HUP; dj_recover; }
     # A container ran the tunnel, or may still be in the engine these settings name (dj_settled).
     if [ "$IN_CONTAINER" -eq 0 ]; then grep -qE '^(SERVICE=(docker|compose)|DOCKER_HOST=)' "$RECORD" 2>/dev/null || return 0; fi
     # When this is run through the tunnel (Telepy's web terminal), the terminal goes with the old service. The rest must
     # happen anyway, so a hangup is ignored until the new service is in place and the old one gone (dj_over).
     trap '' HUP
-    # Nothing before this run: nothing to come back to.
-    [ -f "$RECORD" ] || return 0
+    # Nothing before this run: nothing to come back to. (The first joins, October 2026, wrote a loop and no settings.)
+    [ -f "$RECORD" ] || [ -f "$LAUNCHER" ] || return 0
     [ "$IN_CONTAINER" -eq 1 ] || dj_reach "$RECORD" || true
     dj_set keep || die "cannot keep a copy of this install's files in $DJ_BASE.before, so nothing was replaced"
     DJ_OPEN=1

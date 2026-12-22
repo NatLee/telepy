@@ -444,6 +444,7 @@ Telepy 的盤點與刪除腳本大約 25 KB，所以長腳本會分段寫進裝�
 - Windows：`the permission prompt was declined` 或 `Windows cannot ask for permission in this session`：在用「以系統管理員身分執行」開的 PowerShell 裡執行指令（[管理員或一般帳號](#管理員或一般帳號)）。
 - `cannot reach <Telepy 位址>`：裝置連不到 Telepy 的網址。用 wget 或 uclient-fetch 時，https 還需要 CA 憑證（訊息會寫出這台機器該裝的套件），時鐘不對也會讓 TLS 失敗。
 - `no SSH server answers on <位址>:<port>`：那裡沒有東西在聽。啟動一個 SSH 伺服器（訊息會附上這台機器的安裝指令），或用 `--ssh-port` / `--ssh-host` 指到正確的那個。Mac 請到「系統設定 > 一般 > 共享」打開「遠端登入」。
+- `this machine's SSH server refuses new connections for a moment`：OpenSSH 9.8 以後，同一個位址連續太多次連上卻沒登入，就會暫時不理它。腳本會自己等到它恢復再繼續。等了 90 秒還是出現 `still refuses`，代表這台機器上有別的東西一直在連 SSH 伺服器：先把它停掉，或晚點再執行一次指令。這時什麼都還沒註冊。
 - `the SSH server on … answers, but its host key could not be read`：用 root 執行，或裝 openssh-client（為了 ssh-keyscan）。非 root 的 OpenWrt 常見。
 - `none of the host keys found … matched the server`：那個連接埠上可能是另一個 SSH 伺服器。用 `--ssh-port` / `--ssh-host` 指到正確的那個。
 - `no SSH client: no OpenSSH, no built-in client … and no dbclient`：裝 OpenSSH client（訊息會寫怎麼裝），或請 Telepy 管理員準備好 `telepy-carrier`（`telepy-server fetch-carriers`）。

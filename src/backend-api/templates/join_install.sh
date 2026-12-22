@@ -69,11 +69,15 @@ warn() { printf 'warning: %s\n' "$*" >&2; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
-# One loopback login as $TARGET_USER with only this key ($1; $2 = openssh | dbclient); 0 = it got in.
+# One loopback login as $TARGET_USER with only this key ($1; $2 = openssh | openssh-none | dbclient); 0 = it got in.
 auth_login_with() {
     case "$2" in
         # ssh exits 255 for its own failures (a refused login among them); anything else came from the device.
         openssh) if "$OSSH_BIN" -F /dev/null -i "$1" -o IdentitiesOnly=yes -o BatchMode=yes -o PreferredAuthentications=publickey \
+                -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -p "$SSH_PORT" "$TARGET_USER@$SSH_HOST" true </dev/null >/dev/null 2>&1
+            then return 0; else [ "$?" -ne 255 ]; fi ;;
+        # Without any key: OpenSSH counts a key it refuses as a failed login (5 s of refusing this address, against 1 s).
+        openssh-none) if "$OSSH_BIN" -F /dev/null -o BatchMode=yes -o PreferredAuthentications=none -o PubkeyAuthentication=no \
                 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -p "$SSH_PORT" "$TARGET_USER@$SSH_HOST" true </dev/null >/dev/null 2>&1
             then return 0; else [ "$?" -ne 255 ]; fi ;;
         # A random password, never typed: dbclient never prompts. HOME points at the key's temporary directory, so the
@@ -120,7 +124,8 @@ find_auth_keys() {
     t_mark="telepy-join-locate-$(date +%s)"
     # The control: with the key in no file yet, the login must fail. If it works anyway (an account without a
     # password, a server that lets anyone in), a login cannot tell the files apart.
-    if auth_login_with "$t_key" "$t_how"; then
+    t_none=$t_how; [ "$t_how" != openssh ] || t_none=openssh-none
+    if auth_login_with "$t_key" "$t_none"; then
         rm -rf "$t_dir"; AUTH_TEST_WHY="this server lets the login in without the key (an account without a password?), so a login cannot tell the files apart"; return 1
     fi
     t_tried=""
@@ -384,16 +389,17 @@ detect_ssh_server() {
     PROBE_REFUSED=0
     PROBE_NOLISTEN=0
     if have nc; then
-        # -w: give up after 3 s (macOS and most BusyBox builds); the GL.iNet BusyBox nc has no -w and prints its usage
-        # instead, so a second try runs nc under the watchdog. The server sends its banner first.
-        BANNER=$(printf '' | nc -w 3 "$SSH_HOST" "$SSH_PORT" 2>/dev/null | head -n 1 | tr -d '\r' || true)
-        case "$BANNER" in SSH-*) ;; *) BANNER=$(with_timeout 3 nc "$SSH_HOST" "$SSH_PORT" 2>/dev/null </dev/null | head -n 1 | tr -d '\r' || true) ;; esac
+        BANNER=$(sshd_line)
+        if sshd_wait "${BANNER:--}"; then BANNER=$(sshd_line); fi
         case "$BANNER" in SSH-*) ;; *) BANNER="" ;; esac
     fi
     if [ -z "$BANNER" ] && [ "$CLIENT" = openssh ]; then
         vout=$(with_timeout 10 "$SSH_BIN" -F /dev/null -v -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PubkeyAuthentication=no \
             -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -p "$SSH_PORT" "$TARGET_USER@$SSH_HOST" true 2>&1 </dev/null || true)
         BANNER=$(printf '%s\n' "$vout" | sed -n 's/.*remote software version /SSH-2.0-/p' | head -n 1)
+        if [ -z "$BANNER" ] && sshd_wait "$(printf '%s\n' "$vout" | sed -n 's/.*banner line 0: //p' | head -n 1 | grep . || echo -)"; then
+            detect_ssh_server; return
+        fi
         case "$vout" in *"Connection refused"*|*"timed out"*|*"No route"*|*"Network is unreachable"*) PROBE_REFUSED=1 ;; esac
         # Refused is proof that nothing listens; a timeout or an unreachable address is not.
         case "$vout" in *"Connection refused"*) PROBE_NOLISTEN=1 ;; esac
@@ -624,6 +630,49 @@ builtin_probe() {
 }
 values() { printf '%s\n' "$HTTP_BODY" | sed -n "s/^$1=//p"; }
 
+# --- when this machine's SSH server refuses connections for a while --------------------------------------------
+# OpenSSH (9.8 and later, PerSourcePenalties) adds up the connections of one address that end without a login; from 15 s
+# on it answers that address with one line instead of its banner until the time is over. One run stays far below that;
+# several in a row, or something else on this machine that keeps connecting, may not. It is the server's own rule and is
+# left alone: the run waits. Only that very line counts, never a server that is silent, closed or another one.
+sshd_refuses() {
+    case "$(printf '%s' "$1" | tr -d '\r')" in "Not allowed at this time") return 0 ;; esac
+    return 1
+}
+# The first line the server says (an extra connection: only asked when something failed, or once before registering).
+sshd_line() {
+    sl_line=""
+    if have nc; then
+        # -w: give up after 3 s (macOS and most BusyBox builds); the GL.iNet BusyBox nc has no -w and prints its usage
+        # instead, so a second try runs nc under the watchdog. The server sends its banner first.
+        sl_line=$(printf '' | nc -w 3 "$SSH_HOST" "$SSH_PORT" 2>/dev/null | head -n 1 | tr -d '\r' || true)
+        if ! sshd_refuses "$sl_line"; then
+            case "$sl_line" in SSH-*) ;; *) sl_line=$(with_timeout 3 nc "$SSH_HOST" "$SSH_PORT" 2>/dev/null </dev/null | head -n 1 | tr -d '\r' || true) ;; esac
+        fi
+    fi
+    # No nc, or one that cannot reach this address (an IPv4-only one and ::1).
+    if [ -z "$sl_line" ] && [ -n "$OSSH_BIN" ]; then
+        sl_line=$(with_timeout 10 "$OSSH_BIN" -F /dev/null -v -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PubkeyAuthentication=no \
+            -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -p "$SSH_PORT" "$TARGET_USER@$SSH_HOST" true 2>&1 </dev/null \
+            | sed -n 's/.*banner line 0: //p; s/.*remote software version /SSH-2.0-/p' | head -n 1 | tr -d '\r' || true)
+    fi
+    printf '%s' "$sl_line"
+}
+# 0 = it did refuse and answers again now: do the failed step once more. 1 = that is not the reason. Never in a subshell
+# (the time waited is counted for the whole run). $1 = the line, when it was read already.
+SSHD_WAITED=0
+sshd_wait() {
+    sshd_refuses "${1:-$(sshd_line)}" || return 1
+    say "this machine's SSH server refuses new connections for a moment (OpenSSH does that after many in a row); waiting for it"
+    while [ "$SSHD_WAITED" -lt 90 ]; do
+        sleep 5
+        SSHD_WAITED=$((SSHD_WAITED + 5))
+        # Only its banner says so: silence may be a server that was stopped meanwhile.
+        case "$(sshd_line)" in SSH-*) note "it answers again ($SSHD_WAITED s)"; return 0 ;; esac
+    done
+    die "this machine's SSH server still refuses new connections from this machine (OpenSSH's PerSourcePenalties; it lasts up to 10 minutes). Run this again later. Nothing was registered."
+}
+
 # --- host key verification -----------------------------------------------------------------------------------
 # Every probe of this machine's SSH server names the account Telepy will log in to and offers no key or password. Never a
 # made-up name: OpenSSH counts one as an attack (PerSourcePenalties, since 9.8; "invalid user" costs 5 s each) and
@@ -701,6 +750,46 @@ check_candidates() {
         verify_host_key "$1" "$2" && rc=0 || rc=$?
         printf '%s|%s|%s\n' "$rc" "$src" "$pair" >> "$TMP/verified"
     done
+}
+
+# When the key files did not say (no candidate passed, $hk_enough): the server is asked for its keys, and each is then
+# checked like the others. Only then: a scan is one connection for every kind of key (see sshd_refuses).
+ask_host_keys() {
+    # Every kind of key is a connection of its own, so RSA is asked for only when none of the others will do; the plain
+    # scan is for an ssh-keyscan that does not know a kind.
+    # No -T: on some OpenWrt builds a timeout makes ssh-keyscan give up at once (the same ppoll bug as below).
+    # (Loop bodies end in `if`, never in a bare `[ ] && …`: under set -e a false test as the last command of a
+    # pipeline's while loop would end the whole script silently.)
+    for hk_kinds in ed25519,ecdsa rsa; do
+        if grep -qE "$hk_enough" "$TMP/verified" || ! have ssh-keyscan; then break; fi
+        scan=$(with_timeout 15 ssh-keyscan -t "$hk_kinds" -p "$SSH_PORT" "$SSH_HOST" 2>"$TMP/scan.err" || true)
+        if [ -z "$scan" ] && grep -qi 'unknown key type\|illegal option\|unknown option\|usage' "$TMP/scan.err"; then
+            scan=$(with_timeout 15 ssh-keyscan -p "$SSH_PORT" "$SSH_HOST" 2>/dev/null || true)
+        fi
+        printf '%s\n' "$scan" | while read -r h ty k rest; do
+            if [ -n "$ty" ] && [ -n "$k" ]; then printf 'ssh-keyscan|%s %s|\n' "$ty" "$k"; fi
+        done > "$TMP/scan"
+        while IFS='|' read -r src pair rest; do
+            if [ -n "$pair" ]; then add_candidate "${pair% *}" "${pair#* }" "$src"; fi
+        done < "$TMP/scan"
+        check_candidates
+    done
+    if [ -z "$CANDIDATES" ] && [ "$CLIENT" = openssh ]; then
+        # Last resort: learn the key over loopback (the same trust as ssh-keyscan: nothing but root can sit between
+        # this process and 127.0.0.1), then verify it strictly like the others.
+        : > "$TMP/learn.known_hosts"
+        with_timeout 20 "$SSH_BIN" -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$TMP/learn.known_hosts" \
+            -o HostKeyAlias=telepy-local -o PubkeyAuthentication=no -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o LogLevel=ERROR \
+            -p "$SSH_PORT" "$TARGET_USER@$SSH_HOST" true >/dev/null 2>&1 </dev/null || true
+        while read -r h ty k rest; do if [ -n "$k" ]; then add_candidate "$ty" "$k" "learned over loopback"; fi; done < "$TMP/learn.known_hosts"
+    fi
+    if [ "$CLIENT" = builtin ] && ! have ssh-keyscan && ! grep -qE "$hk_enough" "$TMP/verified"; then
+        # What ssh-keyscan would do, with the built-in client: the key the server shows over loopback (the same trust:
+        # nothing but root can sit between this process and 127.0.0.1), then verified strictly like the others.
+        lo_key=$(builtin_probe --no-proxy --user "$TARGET_USER" --server "$SSH_HOST:$SSH_PORT" | sed -n 's/^HOST_KEY=//p' | head -n 1 || true)
+        if [ -n "$lo_key" ]; then add_candidate "${lo_key%% *}" "${lo_key#* }" "telepy-carrier tunnel --probe"; fi
+    fi
+    check_candidates
 }
 
 # --- gateway probe --------------------------------------------------------------------------------------------
@@ -910,8 +999,20 @@ note_earlier_layout() {
 # this right before it starts the service): were it stopped first and the install then failed, nothing would be
 # left running. Stopped the way that join did: by its runner's path, its ssh by this tunnel's own known_hosts or
 # key, never by the key alone (another server may share it).
+# A container takes over only after it was seen running, and can still be refused by Docker then. Until that is over the
+# loop goes on (Telepy lets the new one in when the old one is gone, and Docker keeps it trying), so a failure leaves
+# exactly what was there; here it is only noted, and retire_earlier_loop ends it. The processes are named by number: by
+# the runner's path the container's own would match as well, a Linux machine sees them.
+EARLIER_PIDS=""
 stop_earlier_loop() {
     [ "$EARLIER_LOOP" -eq 1 ] || return 0
+    if [ "$IN_CONTAINER" -eq 1 ]; then
+        EARLIER_PIDS=$(ps_args | loop_shells)
+        for sel_p in $EARLIER_PIDS; do
+            kill -0 "$sel_p" 2>/dev/null || { TI_ERROR="$SEL_OTHERS"; return 1; }
+        done
+        return 0
+    fi
     pkill -f "$SSH_DIR/$UNIT.sh" 2>/dev/null || true
     pkill -f "UserKnownHostsFile=$KNOWN_HOSTS " 2>/dev/null || true
     pkill -f "tunnel --identity $KEY --known-hosts $KNOWN_HOSTS " 2>/dev/null || true
@@ -921,11 +1022,31 @@ stop_earlier_loop() {
     sel_n=0
     while have pgrep && pgrep -f "$SSH_DIR/$UNIT.sh" >/dev/null 2>&1 && [ "$sel_n" -lt 5 ]; do sleep 1; sel_n=$((sel_n + 1)); done
     if have pgrep && pgrep -f "$SSH_DIR/$UNIT.sh" >/dev/null 2>&1; then
-        TI_ERROR="an earlier loop of this tunnel is still running and this account may not stop it (it was installed with sudo). Run this again with sudo."
+        TI_ERROR="$SEL_OTHERS"
         return 1
     fi
     return 0
 }
+SEL_OTHERS="an earlier loop of this tunnel is still running and this account may not stop it (it was installed with sudo). Run this again with sudo."
+# "PID PPID COMMAND LINE" of every process (BusyBox has no -A; macOS cuts lines short without -ww).
+ps_args() { ps -A -ww -o pid= -o ppid= -o args= 2>/dev/null || ps -o pid,ppid,args 2>/dev/null; }
+# Of those lines, the shells that run the earlier loop's file (not an editor that has it open). BusyBox puts the name of
+# a script in front: {telepy-x.sh} /bin/sh /…/telepy-x.sh.
+loop_shells() {
+    awk -v r="$SSH_DIR/$UNIT.sh" '{ n = $0; sub(/^ *[0-9]+ +[0-9]+ +([{][^}]*[}] +)?/, "", n); if (sub(/^([^ ]*busybox )?[^ ]*sh +/, "", n) && index(n " ", r " ") == 1) print $1 }'
+}
+# The container is in place: the loop ends, first its shell (it would start the client again), then what it had started.
+retire_earlier_loop() {
+    for rel_p in $EARLIER_PIDS; do
+        rel_all=$(ps_args)
+        # Still that loop, not a number given to something else since.
+        printf '%s\n' "$rel_all" | loop_shells | grep -qx "$rel_p" || continue
+        kill "$rel_p" 2>/dev/null || true
+        for rel_c in $(printf '%s\n' "$rel_all" | awk -v p="$rel_p" '$2 == p { print $1 }'); do kill "$rel_c" 2>/dev/null || true; done
+    done
+    EARLIER_PIDS=""
+}
+join_commit() { dj_done; retire_earlier_loop; }
 # The earlier install's own files go only once the new service is installed: its wrapper is what the old service
 # still runs through until then. Its @reboot line goes too when the new service is not a loop (the launcher has the
 # old runner's name, and cron would start a second client next to the service manager's).
@@ -1390,40 +1511,17 @@ main() {
     done
     : > "$TMP/verified"
     check_candidates
-    # The server is only asked for its keys when the files did not say: a scan is one connection for every kind of key,
-    # and OpenSSH (9.8 and later) counts each one that ends without a login; after about 15 in a short while it refuses
-    # this address, also for Telepy's own login. (Running the command a second time used to be enough.)
     # (A container's client reads no RSA: there, only a key it can check will do.)
     hk_enough='^0\|'
     [ "$IN_CONTAINER" -eq 0 ] || hk_enough='^0\|[^|]*\|(ssh-ed25519|ecdsa-)'
-    if ! grep -qE "$hk_enough" "$TMP/verified" && have ssh-keyscan; then
-        # No -T: on some OpenWrt builds a timeout makes ssh-keyscan give up at once (the same ppoll bug as below).
-        # (Loop bodies end in `if`, never in a bare `[ ] && …`: under set -e a false test as the last command of a
-        # pipeline's while loop would end the whole script silently.)
-        scan=$(with_timeout 15 ssh-keyscan -p "$SSH_PORT" "$SSH_HOST" 2>/dev/null || true)
-        printf '%s\n' "$scan" | while read -r h ty k rest; do
-            if [ -n "$ty" ] && [ -n "$k" ]; then printf 'ssh-keyscan|%s %s|\n' "$ty" "$k"; fi
-        done > "$TMP/scan"
-        while IFS='|' read -r src pair rest; do
-            if [ -n "$pair" ]; then add_candidate "${pair% *}" "${pair#* }" "$src"; fi
-        done < "$TMP/scan"
+    ask_host_keys
+    # Refused meanwhile: what could not be told is asked again, once.
+    if ! grep -qE "$hk_enough" "$TMP/verified" && sshd_wait; then
+        grep '^[014]|' "$TMP/verified" > "$TMP/verified.told" || true
+        mv -f "$TMP/verified.told" "$TMP/verified"
+        check_candidates
+        ask_host_keys
     fi
-    if [ -z "$CANDIDATES" ] && [ "$CLIENT" = openssh ]; then
-        # Last resort: learn the key over loopback (the same trust as ssh-keyscan: nothing but root can sit between
-        # this process and 127.0.0.1), then verify it strictly like the others.
-        : > "$TMP/learn.known_hosts"
-        with_timeout 20 "$SSH_BIN" -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$TMP/learn.known_hosts" \
-            -o HostKeyAlias=telepy-local -o PubkeyAuthentication=no -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o LogLevel=ERROR \
-            -p "$SSH_PORT" "$TARGET_USER@$SSH_HOST" true >/dev/null 2>&1 </dev/null || true
-        while read -r h ty k rest; do if [ -n "$k" ]; then add_candidate "$ty" "$k" "learned over loopback"; fi; done < "$TMP/learn.known_hosts"
-    fi
-    if [ "$CLIENT" = builtin ] && ! have ssh-keyscan && ! grep -qE "$hk_enough" "$TMP/verified"; then
-        # What ssh-keyscan would do, with the built-in client: the key the server shows over loopback (the same trust:
-        # nothing but root can sit between this process and 127.0.0.1), then verified strictly like the others.
-        lo_key=$(builtin_probe --no-proxy --user "$TARGET_USER" --server "$SSH_HOST:$SSH_PORT" | sed -n 's/^HOST_KEY=//p' | head -n 1 || true)
-        if [ -n "$lo_key" ]; then add_candidate "${lo_key%% *}" "${lo_key#* }" "telepy-carrier tunnel --probe"; fi
-    fi
-    check_candidates
     HOST_KEYS_JSON=""
     HOST_KEY_SOURCE=""
     MISMATCHED=""
@@ -1672,7 +1770,7 @@ main() {
     fi
     if [ "$AUTH_TEST" -eq 1 ]; then
         step "Finding where this SSH server reads $TARGET_USER's keys"
-        if find_auth_keys; then
+        if find_auth_keys || { sshd_wait && find_auth_keys; }; then
             AUTH_KEYS_WHY="a login with a throwaway key worked through this file"
         else
             AUTH_KEYS_WHY="$AUTH_KEYS_WHY; not confirmed ($AUTH_TEST_WHY), so the usual place is used and Telepy's own login at the end tells whether it works"
@@ -1680,6 +1778,10 @@ main() {
         AUTH_DIR=$(dirname "$AUTH_KEYS")
         note "authorized_keys: $AUTH_KEYS ($AUTH_KEYS_WHY)"
     fi
+
+    # Telepy's own login comes from this machine's address too, and it is tried once: not while that is refused. (After
+    # the last connection of this script's own, and before the first thing it creates.)
+    case "$SERVER_KIND" in openssh|"") sshd_wait || true ;; esac
 
     # --- tunnel key ---------------------------------------------------------------------------------
     step "Preparing the tunnel key"
@@ -2016,7 +2118,7 @@ main() {
             fi
         fi
     fi
-    TI_COMMIT=dj_done
+    TI_COMMIT=join_commit
     ti_install || die "$TI_ERROR"
     dj_over
     remove_earlier_layout
