@@ -35,7 +35,7 @@ async fn join_on_this_computer(h: &Path) {
     }
     use std::os::unix::fs::PermissionsExt;
     let o = telepy_env(h, &["join"], &[("SSH_CONNECTION", "")]).await;
-    assert!(o.code == 2 && o.stderr.contains("adds this computer") && o.stderr.contains("--yes") && o.stdout.is_empty(), "no terminal: {} {}", o.code, o.stderr);
+    assert!(o.code == 2 && o.stderr.contains("adds this computer") && o.stderr.contains("(signed in as alice)") && o.stderr.contains("--yes") && o.stdout.is_empty(), "no terminal: {} {}", o.code, o.stderr);
     let o = telepy(h, &["join", "--docker"]).await;
     assert!(o.code == 2 && o.stderr.contains("telepy join --print --docker"), "{}", o.stderr);
 

@@ -65,6 +65,13 @@ pub(crate) fn signed_in(opened: Result<Api>) -> Result<Api> {
     opened.map_err(|e| if behind_sudo { anyhow!("{e:#}\nRun it without sudo: telepy join uses your own sign-in and asks for sudo itself where it has to.") } else { e })
 }
 
+/// 人給的選項。/ What the person asked for.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Asked {
+    pub no_sudo: bool,
+    pub yes: bool,
+}
+
 /// 開始之前就知道不行的（什麼都還沒做）。純函式。/ What is known to be wrong before anything is done. Pure.
 pub(crate) fn refused_here(p: &Place, no_sudo: bool, rejoin: Option<&str>) -> Option<String> {
     if let Some(tunnel) = rejoin.filter(|_| p.ssh) {
@@ -82,7 +89,8 @@ pub(crate) fn refused_here(p: &Place, no_sudo: bool, rejoin: Option<&str>) -> Op
 }
 
 /// 動手前說清楚會做什麼。純函式。/ What is about to happen, said before anything does. Pure.
-pub(crate) fn plan_text(p: &Place, no_sudo: bool, server: &str, name: Option<&str>, rejoin: Option<&str>) -> String {
+pub(crate) fn plan_text(p: &Place, no_sudo: bool, server: &str, who: Option<&str>, name: Option<&str>, rejoin: Option<&str>) -> String {
+    let server = who.map(|w| format!("{server} (signed in as {w})")).unwrap_or_else(|| server.to_string());
     let service = match (p.windows, p.root || !no_sudo) {
         (true, _) => "a task that starts with the computer (an administrator is asked for permission) or, for a standard account, when it signs in",
         (false, true) if rejoin.is_some() => "the kind of service it has now (sudo may ask for your password)",
@@ -232,33 +240,46 @@ pub(crate) fn after_a_stop(phase: &str, has_tunnel: bool) -> After {
     }
 }
 
-/// 收拾沒做完的加入 → 給人的一句話；`None` = 其實加入成功了。/ Tidy up after a join that did not finish → a sentence for
-/// the person; `None` = it joined after all.
-fn tidy(api: &Api, id: &str) -> Option<String> {
+/// 沒做完的加入收拾之後。/ A join that did not finish, tidied up.
+enum Left {
+    /// 其實加入成功了。/ It joined after all.
+    Joined,
+    /// 裝置已經登記，還在驗證。/ The device registered; the check goes on.
+    Checking,
+    /// 沒加入：給人的一句話。/ It did not join: a sentence for the person.
+    Out(String),
+}
+
+fn tidy(api: &Api, id: &str) -> Left {
     // 登記到一半的票會離開「等待中」又可能回來：等它定下來，才不會留一張還能用的票。/ A ticket being registered leaves
     // "waiting" and may come back: wait for it to settle, or a usable ticket would stay behind.
     for _ in 0..20 {
         let Ok(Look::Ticket(t)) = look_up(api, id) else { break };
         match after_a_stop(s(&t, "phase"), t.at("tunnel_id").as_i64().is_some()) {
-            After::Joined => return None,
-            After::Failed => return Some(step(&t).1),
-            After::Follow => return Some(format!("The device had registered already, so Telepy goes on checking it: telepy join wait {id}")),
-            After::Cancel if api.json_timeout(Method::DELETE, &format!("/api/reverse/join/{id}"), None, Some(LOOK_TIMEOUT)).is_ok() => return Some("This computer was not added, and the join command was cancelled.".into()),
+            After::Joined => return Left::Joined,
+            After::Failed => return Left::Out(step(&t).1),
+            After::Follow => return Left::Checking,
+            After::Cancel if api.json_timeout(Method::DELETE, &format!("/api/reverse/join/{id}"), None, Some(LOOK_TIMEOUT)).is_ok() => return Left::Out("Nothing was set up, and the join command was cancelled.".into()),
             After::Cancel | After::Wait => std::thread::sleep(Duration::from_millis(500)),
         }
     }
-    Some(format!("Whether the join command was used can't be told right now: telepy join status {id}"))
+    Left::Out(format!("Whether the join command was used can't be told right now: telepy join status {id}"))
 }
 
 /// 在這台電腦上加入。`rejoin` = 重新加入的通道 (id, 名稱)。/ Join on this computer; `rejoin` = the tunnel to set up again.
-pub(crate) fn run_here(api: &Api, name: Option<&str>, via: &str, no_sudo: bool, yes: bool, rejoin: Option<(i64, &str)>) -> Result<i32> {
+pub(crate) fn run_here(api: &Api, name: Option<&str>, via: &str, asked: Asked, rejoin: Option<(i64, &str)>) -> Result<i32> {
+    let Asked { no_sudo, yes } = asked;
     let place = this_place();
     let tunnel = rejoin.map(|(_, n)| n);
     if let Some(why) = refused_here(&place, no_sudo, tunnel) {
         print_error(&anyhow!("{why}"));
         return Ok(2);
     }
-    ui::say(ui::Mark::Off, &plan_text(&place, no_sudo, &api.server, name, tunnel));
+    // 用誰的 Telepy 帳號（root 自己也可能登入過）；問不到就不說。/ Whose Telepy account (root may have a sign-in of its
+    // own); left out when it can't be asked.
+    let me = ui::wait("Checking the sign-in", || api.get_quick("/api/auth/user/profile", LOOK_TIMEOUT)).ok();
+    let who = me.as_ref().map(|m| s(m, "username")).filter(|u| !u.is_empty());
+    ui::say(ui::Mark::Off, &plan_text(&place, no_sudo, &api.server, who, name, tunnel));
     if !yes {
         if !place.terminal {
             print_error(&anyhow!("There is no terminal to ask on. Add --yes to go ahead, or --print for the command to run yourself."));
@@ -288,7 +309,7 @@ pub(crate) fn run_here(api: &Api, name: Option<&str>, via: &str, no_sudo: bool, 
     .map_err(|e| explained(e, api))?;
     let id = ticket_id(s(&t, "id"))?.to_string();
     // 發票的時候就按了 Ctrl+C：不要再啟動。/ Ctrl+C while the ticket was made: don't start any more.
-    let ended = if stopped.load(Ordering::SeqCst) { Ok(Ended { code: Some(130), interrupted: true }) } else { start(api, &place, &t, no_sudo, rejoin.is_some(), &staging, &script) };
+    let ended = if stopped.load(Ordering::SeqCst) { Ok(Ended { code: Some(130), interrupted: true }) } else { start(api, &place, &t, asked, rejoin.is_some(), &staging, &script) };
     drop(staging);
     // 新的 sudo 讓指令在自己的終端機裡跑，Ctrl+C 只有腳本收到：看它的結束碼。/ Newer sudo runs the command on a terminal
     // of its own and only the script gets the Ctrl+C: its exit code tells.
@@ -298,17 +319,27 @@ pub(crate) fn run_here(api: &Api, name: Option<&str>, via: &str, no_sudo: bool, 
         Ok(_) => {}
         // 腳本根本沒跑起來。/ The script never ran.
         Err(e) => {
-            let left = tidy(api, &id).unwrap_or_default();
-            return Err(anyhow!("{e:#}\n{left}"));
+            return Err(match tidy(api, &id) {
+                Left::Out(left) => anyhow!("{e:#}\n{left}"),
+                _ => e,
+            });
         }
     }
-    match tidy(api, &id) {
-        None => wait_for(api, &id, Some(t)),
-        Some(what) if interrupted => {
-            ui::say(ui::Mark::Off, &format!("Stopped. {what}"));
-            Ok(130)
-        }
-        Some(what) => Err(anyhow!("The join script stopped; its reason is above. {what}")),
+    let left = tidy(api, &id);
+    if interrupted {
+        let what = match left {
+            Left::Joined => "The join had just finished, though: Telepy can log in to this computer.".to_string(),
+            Left::Checking => format!("The device had registered already; see how it ends with: telepy join wait {id}"),
+            Left::Out(what) => what,
+        };
+        ui::say(ui::Mark::Off, &format!("Stopped. {what}"));
+        return Ok(130);
+    }
+    match left {
+        // 腳本等不下去了，但驗證要有人繼續查才會往前。/ The script gave up waiting, but the check only moves on while
+        // someone keeps asking.
+        Left::Joined | Left::Checking => wait_for(api, &id, Some(t)),
+        Left::Out(what) => Err(anyhow!("The join script stopped; its reason is above. {what}")),
     }
 }
 
@@ -321,7 +352,8 @@ struct Ended {
 }
 
 /// 發好的票 → 跑腳本。/ A minted ticket → run the script.
-fn start(api: &Api, place: &Place, t: &Value, no_sudo: bool, rejoin: bool, staging: &Staging, script: &Path) -> Result<Ended> {
+fn start(api: &Api, place: &Place, t: &Value, asked: Asked, rejoin: bool, staging: &Staging, script: &Path) -> Result<Ended> {
+    let Asked { no_sudo, yes } = asked;
     // 票上沒有 `new_only` = 舊伺服器：它擋不住換掉既有的通道，它的腳本也可能把 token 放上 wget 的指令列。
     // No `new_only` on the ticket = an older server: it can't keep an existing tunnel from being replaced, and its script
     // may still put the token on wget's command line.
@@ -335,6 +367,18 @@ fn start(api: &Api, place: &Place, t: &Value, no_sudo: bool, rejoin: bool, stagi
     }
     let (flavour, _) = choose(no_sudo.then_some(Flavour::NoSudo), t.at("level").as_str(), t.at("service").as_str(), rejoin);
     let sudo = flavour == Flavour::Sudo;
+    // 不知道它現在是哪種服務：猜成系統服務會把這個帳號的服務換掉，所以問。/ What kind of service it has isn't known:
+    // guessing "system" would replace a service of this account, so ask.
+    if rejoin && sudo && !place.windows && !place.root && t.at("level").as_str().is_none() {
+        let why = "Telepy hasn't seen yet how this tunnel runs on this computer. With sudo it becomes a system service; --no-sudo keeps it a service of this account.";
+        if yes || !place.terminal {
+            bail!("{why}\nAdd --no-sudo for that, or leave --yes out and answer here.");
+        }
+        ui::say(ui::Mark::Warn, why);
+        if !matches!(uninstall_cmd::ask("Go on with sudo? [Y/n] ").as_deref(), Some("" | "y" | "yes")) {
+            bail!("Not set up again, as you said.");
+        }
+    }
     if sudo && !place.windows && !place.root && !place.has_sudo {
         bail!("This tunnel runs as a system service, which only root can replace, and there is no sudo here. Run it as root.");
     }
@@ -406,14 +450,14 @@ mod tests {
     fn the_plan_says_what_kind_of_service_it_will_be() {
         let url = "https://t.example";
         for (what, p, no_sudo, name, rejoin, want) in [
-            ("new", place(), false, Some("nas"), None, "at https://t.example as 'nas'. It gets its own tunnel key and a system service that starts with the computer (sudo may"),
+            ("new", place(), false, Some("nas"), None, "at https://t.example (signed in as alice) as 'nas'. It gets its own tunnel key and a system service that starts with the computer (sudo may"),
             ("no sudo", place(), true, None, None, "a service of this account, which may stop"),
             ("root says no sudo", Place { root: true, ..place() }, true, None, None, "a system service that starts with the computer, and"),
             ("the account is named", place(), false, None, None, "log in to it over SSH as pi."),
             ("rejoin", place(), false, None, Some("nas"), "sets 'nas' up again"),
             ("Windows", Place { windows: true, ..place() }, false, None, None, "an administrator is asked for permission"),
         ] {
-            let text = plan_text(&p, no_sudo, url, name, rejoin);
+            let text = plan_text(&p, no_sudo, url, Some("alice"), name, rejoin);
             assert!(text.contains(want), "{what}: {text}");
         }
     }
