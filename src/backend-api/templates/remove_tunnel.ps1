@@ -22,31 +22,18 @@ $Keep = '${t_keep}'
 function Out-Telepy([string]$Kind, [string]$What, [string]$Detail) {
     Write-Output ('TELEPY|{0}|{1}|{2}' -f $Kind, $What, ($Detail -replace '[\r\n]+', ' '))
 }
-$Hosts = '(localhost|127\.0\.0\.1|\[::1\]|::1):[0-9]+'
-# A -R forward of this tunnel's number on a command line (never a -L with the same number).
-$ProcRe = '-[A-Za-z]*R ?[''"]?([^ :''"]*:)?' + $TunnelPort + ':' + $Hosts
-# The same in a file: also an ssh_config RemoteForward or an older Telepy PowerShell script's $sshRemoteForward.
-$FilePortRe = '(-[A-Za-z]*R ?[''"]?([^ :''"]*:)?|RemoteForward\s+([^ :]*:)?|sshRemoteForward = "([^":]*:)?)' + $TunnelPort + ':' + $Hosts
-# Any -R forward at all (new scripts ask for 0, so the key tells).
-$AnyRRe = '-[A-Za-z]*R ?[''"]?([^ :''"]*:)?[0-9]+:'
-# A file runs a reverse tunnel at all: nothing else is ever this tunnel's (a script with -L and the same number, or
-# one using the same key for scp, is the person's).
-$FileRRe = '(^|\s)-[A-Za-z]*R(\s|[0-9:''"*\[$])|RemoteForward'
-# ssh's options are case-sensitive (-r is scp's "recursive", not -R): every option pattern is matched with -cmatch.
+# A file worth reading for a forward at all (the facts below decide): ssh's options are case-sensitive (-r is scp's
+# "recursive", not -R), so this is matched with -cmatch.
+$FwdHint = '-[A-Za-z0-9]*R|--forward|RemoteForward'
 $EnvRe = 'SSH_TUNNEL_PORT[=:][" ]*' + $TunnelPort + '([^0-9]|$)'
 $ScriptRe = '[A-Za-z]:\\[^"*?<>|]*?\.(ps1|bat|cmd|vbs)'
-# A named key: -i only as an option of its own (a file name like telepy-i2345678.known_hosts is not one).
-# The wizard's script lists ssh's arguments ('-i', 'C:\O''Brien\id', or with %VARIABLES% expanded on the device:
-# '-i', [Environment]::ExpandEnvironmentVariables('%USERPROFILE%\k')); elsewhere the path is quoted (it may hold
-# spaces: C:\My Keys\telepy) or bare, where a ' inside it (C:\O'Brien\id) is part of it but one closing a quoted
-# argument ('-i ~/.ssh/k') is not.
-$KeyRe = '''-i'',\s*(?:\[Environment\]::ExpandEnvironmentVariables\()?''((?:[^'']|'''')+)''|(?:(?<![^\s''"])-i ?|IdentityFile[ =]|KEY_FILE=)(?:"([^"]+)"|''([^'']+)''|([^ ''"](?:[^ ''"]|''(?=[^\s''"]))*))'
-function Get-KeyPath($Match) {
-    # A PowerShell single-quoted string doubles its quotes (PowerShell takes the typographic U+2018-U+201B for ' too).
-    if ($Match.Groups[1].Success) { return $Match.Groups[1].Value -replace '([''\u2018\u2019\u201A\u201B])\1', '$1' }
-    foreach ($g in 2, 3, 4) { if ($Match.Groups[$g].Success) { return $Match.Groups[$g].Value } }
-    return ''
-}
+# @@telepy_ssh_words@@
+# The key files a text names.
+function Get-KeyPaths([string]$Text) { Get-SshFact $Text 'identity' }
+# Its -R forwards: one of this tunnel's number (older scripts; never a -L with the same number), or any at all (new
+# scripts ask for 0, so the key tells).
+function Test-OwnForward([string]$Text) { [bool](@(Get-SshFact $Text 'forward') -match ('^(\[[^\]]*\]:|[^:]*:)?' + $TunnelPort + ':(localhost|127\.0\.0\.1|\[::1\]|::1):[0-9]+')) }
+function Test-AnyForward([string]$Text) { [bool](@(Get-SshFact $Text 'forward') -match ('^(\[[^\]]*\]:|[^:]*:)?(?:[0-9]+|' + $SshVar + '):')) -or [bool](@(Get-SshFact $Text 'forward') -match $SshOnlyVar) -or @(Get-SshFact $Text 'carrier_forward').Count -gt 0 }
 
 # Expand ~ and %USERPROFILE%-style prefixes.
 function Expand-KeyPath([string]$Path) {
@@ -75,31 +62,15 @@ function Test-KeyFile([string]$Path) {
 # them this gateway's = another server's. Without a verdict there (nothing pinned, a file that is not there, a path
 # left unexpanded, a certificate authority), the ports decide: some named, none of them this gateway's = another
 # server's. (remove_tunnel.sh lets the port decide first; there the pins can only add.)
-$DialPortRes = @(
-    '--(?:server|tcp)[''"]?[ =][''"]?[^ ''"]+:([0-9]+)',
-    '(?:^|[\s''"=,(@])-p[''"]?,? ?[''"]?([0-9]+)',
-    '(?:\bPort[= ][''"]?|SSH_REMOTE_PORT[=:] ?[''"]?)([0-9]+)',
-    '\$reverseServerSSHPort = "([0-9]+)"'
-)
+# The ports a text dials. One inside a ProxyCommand counts only when nothing else names any (it is a jump host's).
 function Get-DialPorts([string]$Text) {
-    foreach ($re in $DialPortRes) { foreach ($m in [regex]::Matches($Text, $re)) { $m.Groups[1].Value } }
+    $ports = @(foreach ($f in (Get-SshFacts $Text)) {
+            if ($f.Kind -ceq 'port') { $f.Value } elseif ($f.Kind -ceq 'server' -and $f.Value -match ':([0-9]+)$') { $Matches[1] }
+        })
+    if ($ports.Count) { $ports } else { Get-SshFact $Text 'proxy_port' }
 }
-# The known_hosts files a text names: the wizard script's $knownHosts, ssh's UserKnownHostsFile in each way it is
-# written (="…", ='…', the join's \"…\" inside a quoted argument, the whole option quoted, bare), the built-in client's
-# --known-hosts. A form that only catches a stray quote or backslash gives nothing.
-function Get-KnownHostsFiles([string]$Text) {
-    $vals = @()
-    $kh = [regex]::Match($Text, '\$knownHosts = "([^"]+)"')
-    if ($kh.Success) { $vals += $kh.Groups[1].Value }
-    foreach ($re in @(
-            'UserKnownHostsFile=\\?(?<q>["''])(?<v>(?:(?!\\?\k<q>).)+)\\?\k<q>',
-            '"UserKnownHostsFile=(?<v>[^"]+)"',
-            '(?<!")UserKnownHostsFile=(?<v>[^''"`\s$\\][^''"`\s]*)',
-            '--known-hosts[''"]?[ =][''"]?(?<v>[^ ''"]+)')) {
-        foreach ($m in [regex]::Matches($Text, $re)) { $vals += $m.Groups['v'].Value }
-    }
-    $vals | ForEach-Object { $_.Trim().Trim('"').TrimEnd('\') } | Where-Object { $_ } | Select-Object -Unique
-}
+# The known_hosts files a text names: ssh's, the built-in client's, a container's mount.
+function Get-KnownHostsFiles([string]$Text) { Get-SshFact $Text 'known_hosts', 'known_hosts_flag', 'known_hosts_mount' | Select-Object -Unique }
 # The keys pinned for $Alias (none = every line) in a known_hosts text; "CA" for a certificate authority (no verdict).
 function Get-PinnedKeys([string]$Known, [string]$Alias) {
     foreach ($line in ($Known -split "`r?`n")) {
@@ -121,16 +92,16 @@ function Get-PinVerdict([string]$Text, [bool]$Mine) {
     if ($GatewayKeys.Count -eq 0) { return '' }
     $files = @(Get-KnownHostsFiles $Text)
     if ($files.Count -eq 0) { return '' }
-    $alias = [regex]::Match($Text, 'HostKeyAlias[= ]\\?["'']?([^\s"''\\]+)')
+    $alias = [string](@(Get-SshFact $Text 'alias') | Select-Object -First 1)
     $keys = @()
     foreach ($f in $files) {
         if (-not $Mine -and $f -notmatch '^[A-Za-z]:[\\/]') { return '' }
         $path = Expand-KeyPath $f
         if (-not $path -or $path -match '[$%~]' -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { return '' }
-        $keys += @(Get-PinnedKeys ([string](Get-Content -LiteralPath $path -Raw)) $(if ($alias.Success) { $alias.Groups[1].Value } else { '' }))
+        $keys += @(Get-PinnedKeys ([string](Get-Content -LiteralPath $path -Raw)) $alias)
     }
     if ($keys.Count -eq 0 -or $keys -contains 'CA') { return '' }
-    foreach ($k in $keys) { if ($GatewayKeys -contains $k) { if ($alias.Success) { return 'ours' } else { return '' } } }
+    foreach ($k in $keys) { if ($GatewayKeys -contains $k) { if ($alias) { return 'ours' } else { return '' } } }
     return 'other'
 }
 function Test-OtherServer([string]$Text, [bool]$Mine) {
@@ -161,13 +132,12 @@ function Test-Foreign([string]$Text, [bool]$Mine, [string]$Label) {
 }
 # Does this text refer to the tunnel's key?
 function Test-UsesKey([string]$Text) {
-    foreach ($m in [regex]::Matches([string]$Text, $KeyRe)) { if (Test-KeyFile (Get-KeyPath $m)) { return $true } }
+    foreach ($k in (Get-KeyPaths $Text)) { if (Test-KeyFile $k) { return $true } }
     return $false
 }
 # The same for another account's process: only a full path counts (~ or a relative path is that account's, not ours).
 function Test-UsesKeyFullPath([string]$Text) {
-    foreach ($m in [regex]::Matches([string]$Text, $KeyRe)) {
-        $k = Get-KeyPath $m
+    foreach ($k in (Get-KeyPaths $Text)) {
         if ($k -match '^[A-Za-z]:[\\/]' -and (Test-KeyFile $k)) { return $true }
     }
     return $false
@@ -184,20 +154,12 @@ function Test-DefaultKeys {
 # unpinned Telepy script says StrictHostKeyChecking=no instead. Without the gateway's port nothing matches.
 function Test-Gateway([string]$Text) {
     if (-not $GatewayPort) { return $false }
-    if ($Text -notmatch '(^|[\s"''])telepy@') { return $false }
-    $port = ($Text -cmatch ('(^|\s)-p ?[''"]?' + $GatewayPort + '([''"\s]|$)')) -or ($Text -cmatch ('\$reverseServerSSHPort = "' + $GatewayPort + '"'))
+    if (-not (@(Get-SshFact $Text 'dest') -match '^telepy@')) { return $false }
     # This gateway's host key pinned under its alias: this server's, also after its SSH port changed.
-    if (-not $port -and (Get-PinVerdict $Text $true) -eq 'ours') { return $true }
-    if (-not $port) { return $false }
-    # The wizard's script names the file in $knownHosts (its UserKnownHostsFile option then says `"$knownHosts`");
-    # a running ssh has the expanded path on its command line.
-    $kh = [regex]::Match($Text, '\$knownHosts = "([^"]+)"')
-    # On a command line the path may hold spaces (C:\Users\John Smith): the whole argument or the value is quoted then.
-    foreach ($re in @('UserKnownHostsFile=\\"([^"\\]+)\\"', '"UserKnownHostsFile=([^"]+)"', 'UserKnownHostsFile=\\?["'']([^"'']+)\\?["'']', 'UserKnownHostsFile=([^''"`\s$][^''"`\s]*)')) {
-        if (-not $kh.Success) { $kh = [regex]::Match($Text, $re) }
-    }
-    if (-not $kh.Success -or $GatewayKeys.Count -eq 0) { return ($Text -match 'StrictHostKeyChecking=no') -or ($GatewayKeys.Count -eq 0) }
-    $file = Expand-KeyPath $kh.Groups[1].Value
+    if (@(Get-SshFact $Text 'port') -notcontains $GatewayPort) { return (Get-PinVerdict $Text $true) -eq 'ours' }
+    $file = [string](@(Get-KnownHostsFiles $Text) | Select-Object -First 1)
+    if (-not $file -or $GatewayKeys.Count -eq 0) { return ($Text -match 'StrictHostKeyChecking=no') -or ($GatewayKeys.Count -eq 0) }
+    $file = Expand-KeyPath $file
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return $false }
     $known = [string](Get-Content -LiteralPath $file -Raw)
     foreach ($k in $GatewayKeys) { if ($k -and $known.Contains($k)) { return $true } }
@@ -207,7 +169,7 @@ function Test-Gateway([string]$Text) {
 # only for this account's own processes and files, and only for an ssh to this Telepy's gateway (the web wizard's
 # PowerShell script names no key: found by the Windows lab).
 function Test-UsesKeyOrDefault([string]$Text, [bool]$Mine) {
-    if ([regex]::IsMatch([string]$Text, $KeyRe)) { return Test-UsesKey $Text }
+    if (@(Get-KeyPaths $Text).Count) { return Test-UsesKey $Text }
     if (-not $Mine -or -not (Test-Gateway $Text)) { return $false }
     return Test-DefaultKeys
 }
@@ -220,15 +182,19 @@ function Test-Port([string]$Path) {
     $text = [string](Get-Content -LiteralPath $Path -Raw)
     if ((Test-Kept $Path) -or (Test-Kept $text)) { return $false }
     if ($text -match $EnvRe) { return -not (Test-Foreign $text $true $Path) }
-    if ($text -cnotmatch $FileRRe) { return $false }
-    $ours = ($text -cmatch $FilePortRe) -or (Test-UsesKey $text) -or (($text -cmatch $TemplateRe) -and (Test-UsesKeyOrDefault $text $true))
+    if ($text -cnotmatch $FwdHint -or -not (Test-AnyForward $text)) {
+        # No tunnel, but it logs in somewhere with this key (a backup): the script stays, and so does the key.
+        if ($text -cmatch '-[A-Za-z0-9]*i|IdentityFile' -and (Test-UsesKey $text)) { $KeyElsewhere.Yes = $true }
+        return $false
+    }
+    $ours = (Test-OwnForward $text) -or (Test-UsesKey $text) -or (($text -cmatch $TemplateRe) -and (Test-UsesKeyOrDefault $text $true))
     if ($ours -and (Test-Foreign $text $true $Path)) { return $false }
     return $ours
 }
 # A command line of this tunnel: -R with its number, any -R plus its key, or pointing at its script (never -L only).
 function Test-Command([string]$Text) {
     if (-not $Text -or (Test-Kept $Text)) { return $false }
-    if (($Text -cmatch $ProcRe) -or (($Text -cmatch $AnyRRe) -and (Test-UsesKey $Text))) { return -not (Test-Foreign $Text $true $Text) }
+    if ((Test-OwnForward $Text) -or ((Test-AnyForward $Text) -and (Test-UsesKey $Text))) { return -not (Test-Foreign $Text $true $Text) }
     foreach ($m in [regex]::Matches($Text, $ScriptRe)) { if (Test-Port $m.Value) { return $true } }
     return $false
 }
@@ -343,8 +309,9 @@ foreach ($p in $Procs) {
     if (-not $cl -or $cl -notmatch 'ssh' -or $cl -match 'telepy-remove-tunnel|telepy-stop-' -or (Test-Kept $cl)) { continue }
     # This account's own process; another account's only by the tunnel's key named on its command line (an
     # administrator sees everyone's).
-    if ($p.Mine) { $hit = ($cl -cmatch $ProcRe) -or (($cl -cmatch $AnyRRe) -and (Test-UsesKeyOrDefault $cl $true)) }
-    else { $hit = ($cl -cmatch $AnyRRe) -and (Test-UsesKeyFullPath $cl) }
+    if ($cl -cnotmatch $FwdHint) { continue }
+    if ($p.Mine) { $hit = (Test-OwnForward $cl) -or ((Test-AnyForward $cl) -and (Test-UsesKeyOrDefault $cl $true)) }
+    else { $hit = (Test-AnyForward $cl) -and (Test-UsesKeyFullPath $cl) }
     if (-not $hit) { continue }
     if (Test-Foreign $cl ([bool]$p.Mine) ('{0} {1}' -f $p.ProcessId, $cl)) { continue }
     Out-Telepy 'found' 'process' ('{0} {1}' -f $p.ProcessId, $cl)
@@ -466,7 +433,7 @@ if (Get-Command docker -ErrorAction SilentlyContinue) {
         }
         $cname = ([string](docker inspect -f '{{.Name}}' $c 2>$null)).TrimStart('/')
         # The server it dials: its environment names the port, the known_hosts it mounts pins the host keys.
-        $dkText = (@($envs) -join "`n") + $(if ($dkKh) { "`nUserKnownHostsFile='$dkKh'" } else { '' }) + $(if ($dkKey) { "`nKEY_FILE='$dkKey'" } else { '' })
+        $dkText = (@($envs) -join "`n") + $(if ($dkKh) { "`n`"$dkKh`":/known_hosts" } else { '' }) + $(if ($dkKey) { "`nKEY_FILE=`"$dkKey`"" } else { '' })
         if (Test-Foreign $dkText $true ('docker ' + $cname)) { continue }
         Out-Telepy 'found' 'docker' $cname
         Add-Stop ('docker rm -f {0} | Out-Null' -f $c) 'stop' ('docker ' + $cname)
@@ -514,10 +481,10 @@ foreach ($k in @(Get-ChildItem -LiteralPath (Join-Path $HOME '.ssh') -File -Filt
     if ($words.Count -ge 2 -and $words[1] -eq $TunnelKey) {
         # The install that replaces this one uses it.
         if ($Relabel) { Out-Telepy 'kept' 'key' ($k.FullName + ' (the new install uses it)'); continue }
-        # A tunnel to another server uses it too: it stays (that tunnel would stop without it).
+        # Something else uses it too, such as a tunnel to another server: it stays (that would stop without it).
         if ($KeyElsewhere.Yes) {
             Out-Telepy 'note' 'key-shared' $k.FullName
-            if (-not $Survey) { Out-Telepy 'kept' 'key' ($k.FullName + ' (a tunnel to another server uses it too)') }
+            if (-not $Survey) { Out-Telepy 'kept' 'key' ($k.FullName + ' (something else uses it too, such as a tunnel to another server)') }
             continue
         }
         if ($Survey) { Out-Telepy 'found' 'key' $k.FullName; continue }
