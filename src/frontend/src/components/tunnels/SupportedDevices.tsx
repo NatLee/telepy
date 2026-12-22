@@ -9,10 +9,12 @@
  * works, what is needed) and can switch to the one command with that device chosen. There, the devices are a real choice
  * (`JoinDevicePicker`), so the row is not shown.
  */
-import React from "react";
+import React, { useState } from "react";
 import { Check, Minus } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Modal, ModalShell, MoreBelow } from "@/components/ui/Modal";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { PLATFORMS, type JoinSupport, type Platform, type PlatformId, type ScriptKind, type WebHelper } from "@/lib/devicePlatforms";
@@ -62,14 +64,55 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
     );
 }
 
+/** 一種機器的細節（彈出框與手機的面板共用）。/ One machine's details, shared by the popover and the phone sheet. */
+function PlatformDetails({ p }: { p: Platform }) {
+    const { t } = useI18n();
+    return (
+        <div className="space-y-3 text-sm">
+            <dl className="divide-y divide-border rounded-lg border border-border bg-surface px-3">
+                <Row label={t("platforms.oneCommand")}>
+                    <Yes ok={p.join !== "no"}>{t(JOIN_TEXT[p.join])}</Yes>
+                </Row>
+                <Row label={t("platforms.stepByStep")}>
+                    <Yes ok={p.scripts.length > 0}>{p.scripts.length > 0 ? p.scripts.map((s) => t(SCRIPT_NAME[s])).join(" · ") : t("platforms.noScripts")}</Yes>
+                </Row>
+                <Row label={t("platforms.waysIn")}>
+                    <span className="flex flex-col gap-0.5">
+                        <Yes ok>{t("platforms.via.sshLong")}</Yes>
+                        <Yes ok={p.web !== "no"}>{t(WEB_TEXT[p.web])}</Yes>
+                    </span>
+                </Row>
+            </dl>
+            <p className="text-xs leading-relaxed text-muted-foreground max-sm:text-sm max-sm:leading-relaxed">{t(PLATFORM_NEEDS[p.id])}</p>
+        </div>
+    );
+}
+
 function PlatformChip({ p, onCommand }: { p: Platform; onCommand: (id: PlatformId) => void }) {
     const { t } = useI18n();
+    const [open, setOpen] = useState(false);
+    // 窄的或矮的（橫放的手機）畫面：晶片上下都放不下這些字，改用對話框（窄的是從底部滑出的面板）。
+    // Narrow or short (a phone on its side) screens have no room for this above or below the chip: a dialog instead
+    // (a bottom sheet when narrow).
+    const small = useMediaQuery("(max-width: 639.98px), (max-height: 499.98px)") === true;
     const ok = p.scripts.length > 0;
+    const name = (
+        <span className="flex items-center gap-2.5">
+            <PlatformIcon id={p.id} size={32} />
+            <span>{t(PLATFORM_NAME[p.id])}</span>
+        </span>
+    );
+    const toCommand = !ok && (
+        <Button variant="outline" size={small ? "default" : "sm"} className="w-full" onClick={() => onCommand(p.id)}>
+            {t("platforms.switchCommand")}
+        </Button>
+    );
     return (
-        <Popover>
+        <Popover open={open && !small} onOpenChange={setOpen}>
             <PopoverTrigger asChild>
                 <button
                     type="button"
+                    aria-expanded={open}
                     className={cn(
                         // 一個晶片自己一行還放不下時（320 px、130 %）字換行，不凸出。/ A chip alone on a line that still does not fit
                         // (320 px at 130 %) wraps its words instead of sticking out.
@@ -82,32 +125,24 @@ function PlatformChip({ p, onCommand }: { p: Platform; onCommand: (id: PlatformI
                     {!ok && <span className="text-xs text-muted-foreground">· {t("platforms.useCommand")}</span>}
                 </button>
             </PopoverTrigger>
-            <PopoverContent align="start" className="w-[min(22rem,calc(100vw-1.5rem))] space-y-3 p-4 text-sm">
-                <div className="flex items-center gap-2.5">
-                    <PlatformIcon id={p.id} size={32} />
-                    <span className="text-base text-foreground">{t(PLATFORM_NAME[p.id])}</span>
-                </div>
-                <dl className="divide-y divide-border rounded-lg border border-border bg-surface px-3 text-sm">
-                    <Row label={t("platforms.oneCommand")}>
-                        <Yes ok={p.join !== "no"}>{t(JOIN_TEXT[p.join])}</Yes>
-                    </Row>
-                    <Row label={t("platforms.stepByStep")}>
-                        <Yes ok={p.scripts.length > 0}>{p.scripts.length > 0 ? p.scripts.map((s) => t(SCRIPT_NAME[s])).join(" · ") : t("platforms.noScripts")}</Yes>
-                    </Row>
-                    <Row label={t("platforms.waysIn")}>
-                        <span className="flex flex-col gap-0.5">
-                            <Yes ok>{t("platforms.via.sshLong")}</Yes>
-                            <Yes ok={p.web !== "no"}>{t(WEB_TEXT[p.web])}</Yes>
-                        </span>
-                    </Row>
-                </dl>
-                <p className="text-xs leading-relaxed text-muted-foreground">{t(PLATFORM_NEEDS[p.id])}</p>
-                {!ok && (
-                    <Button size="sm" variant="outline" className="w-full" onClick={() => onCommand(p.id)}>
-                        {t("platforms.switchCommand")}
-                    </Button>
-                )}
-            </PopoverContent>
+            {small ? (
+                // 外框用 ModalShell：關掉時焦點回到這個晶片，跟彈出框一樣。/ Framed by ModalShell: on close focus returns to this chip, as with the popover.
+                <ModalShell open={open} onClose={() => setOpen(false)} size="md" fixedHeight={false} entry={p.id}>
+                    <Modal isOpen onClose={() => setOpen(false)} title={name} footer={toCommand || undefined}>
+                        <PlatformDetails p={p} />
+                    </Modal>
+                </ModalShell>
+            ) : (
+                // 按鈕在捲動區外面，視窗矮的時候也一直看得到。/ The button stays outside the scroll area, in view in a short window too.
+                <PopoverContent align="start" className="flex w-[min(27rem,calc(100vw-1.5rem))] flex-col overflow-hidden">
+                    <div className="min-h-0 overflow-y-auto overscroll-contain p-4">
+                        <div className="mb-3 text-base text-foreground">{name}</div>
+                        <PlatformDetails p={p} />
+                        <MoreBelow className="-bottom-4 from-popover via-popover/85" />
+                    </div>
+                    {toCommand && <div className="shrink-0 border-t border-border px-4 py-3">{toCommand}</div>}
+                </PopoverContent>
+            )}
         </Popover>
     );
 }
