@@ -148,7 +148,7 @@ impl PooledConn {
     /// 退休（見模組說明）；已經沒人拿著就馬上斷線。/ Retire; disconnect at once when nobody holds it.
     fn retire(self: &Arc<Self>) {
         if !self.retired.swap(true, Ordering::SeqCst) {
-            tracing::info!(reverse_port = self.dev.port, tunnel_id = self.dev.tunnel_id, username = %self.username, "device pool: the device did not answer a session open; retiring the connection");
+            tracing::info!(reverse_port = self.dev.port, tunnel_id = self.dev.tunnel_id, username = %self.username, "device pool: retiring the connection");
         }
         if self.holders.load(Ordering::SeqCst) == 0 {
             self.clone().disconnect("retired");
@@ -909,11 +909,19 @@ impl DevicePool {
         closed
     }
 
-    /// 這條通道的連線都退休（不再借出，沒人拿著就斷），下次重新握手：接受了新的 host key（後面的機器可能換了），或裝置上的服務換成
-    /// 新的（現有的還走在舊的那條上）。/ Each of this tunnel's connections retires (lent no more, closed once nobody holds it), so
-    /// the next use shakes hands afresh: a new host key was accepted (the machine may have changed), or the device's service
-    /// was replaced (these still run through the older one).
-    pub fn renew(&self, tunnel_id: i64) {
+    /// 裝置上的服務換成新的了：這條通道現有的連線還走在舊的那條上，不再借出（沒人拿著就斷），之後的重新握手。同一台裝置，進行中的
+    /// 握手照常。/ The device's service was replaced: this tunnel's connections still run through the older one, so they are lent
+    /// no more (closed once nobody holds them) and the next use shakes hands. It is the same device: running handshakes go on.
+    pub fn service_changed(&self, tunnel_id: i64) {
+        for slot in self.slots.iter().filter(|s| s.key().0.tunnel_id == tunnel_id) {
+            slot.conns.locked().iter().for_each(|c| c.retire());
+        }
+    }
+
+    /// 這條通道後面的機器可能換了（接受了新的 host key）：它的每條連線都退休（不再借出，沒人拿著就斷），下次重新握手、重新核對
+    /// host key。/ The machine behind this tunnel may have changed (a new host key was accepted): each of its connections retires
+    /// (lent no more, closed once nobody holds it), so the next use shakes hands and checks the host key afresh.
+    pub fn machine_changed(&self, tunnel_id: i64) {
         self.retire(|dev| dev.tunnel_id == tunnel_id, |c| c.retire());
     }
 
