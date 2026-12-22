@@ -87,7 +87,7 @@ export interface PartUploadOptions {
 
 export type PartUploadResult =
     | { ok: true; path: string | null; upload: string; lease: string | null }
-    | { ok: false; status: number; code: string | null; error: string | null; upload: string; lease: string | null; kept?: boolean };
+    | { ok: false; status: number; code: string | null; error: string | null; upload: string; lease: string | null; kept?: boolean; path?: string };
 
 export interface UploadUrls {
     /** `/api/sftp/upload-start/<id>/<account>` */
@@ -244,8 +244,8 @@ export async function uploadInParts(urls: UploadUrls, file: File, opts: PartUplo
             if (failed) return failed;
             continue;
         }
-        const fail = outcome.kind === "fail" ? outcome : { code: null, error: null, kept: false };
-        return { ok: false, status: res.status, code: fail.code, error: fail.error, upload, lease, kept: fail.kept };
+        const fail = outcome.kind === "fail" ? outcome : { code: null, error: null };
+        return { ok: false, status: res.status, upload, lease, ...fail };
     }
 }
 

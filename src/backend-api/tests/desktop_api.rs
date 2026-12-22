@@ -978,6 +978,46 @@ async fn desktop_ends_when_access_is_lost() {
     assert!(msg.contains("(ended,") && msg.contains("the login account is no longer allowed"), "{msg}");
 }
 
+/// 開著的時候通道換了裝置金鑰：4024，`desktop_close` 也這樣說；只改名不斷線。/ The tunnel gets another device key while it is open: 4024,
+/// and `desktop_close` says so; a rename alone does not end it.
+#[tokio::test]
+async fn desktop_says_the_tunnels_device_changed() {
+    let (guacd, _seen) = fake_guacd().await;
+    let Some(mut lab) = Lab::start().await else { return };
+    lab.reconfigure(|c| {
+        c.guacd_addr = guacd.clone();
+        c.desktop_callback_host = "127.0.0.1".into();
+    });
+    let app = &lab.app;
+    let alice = lab.user("alice").await;
+    let pc = lab.machine("pc", &[("ubuntu", &[&lab.service])], true).await;
+    let dev = lab.device(&alice, "pc", &pc).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    let id = dev.tunnel_id;
+    let port = vnc_service().await;
+    let r = app.post(&format!("/api/reverse/server/{id}/desktop/start"), Some(&alice.token), json!({"protocol": "vnc", "username": "ubuntu", "port": port, "password": "x"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let mut ws = open_ws(&lab, &r.json).await.unwrap();
+    assert!(recv(&mut ws).await.is_ok(), "the tunnel UUID");
+    let one = format!("/api/reverse/server/keys/{id}");
+    let r = app.patch(&one, Some(&alice.token), json!({"host_friendly_name": "renamed"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = app.patch(&one, Some(&alice.token), json!({"key": lab.keygen("another-machine").public})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let code = wait::within("the socket to close", Duration::from_secs(5), async {
+        loop {
+            if let Err(code) = recv(&mut ws).await {
+                break code;
+            }
+        }
+    })
+    .await;
+    assert_eq!(code, 4024);
+    let found = wait::some("the desktop_close event", Duration::from_secs(5), async || events(&lab, &alice.token, id).await.into_iter().find(|e| e["event"] == "desktop_close")).await;
+    let msg = found["message"].as_str().unwrap();
+    assert!(msg.contains("(the tunnel's device changed,"), "{msg}");
+}
+
 /// 解析度：RDP 預設跟著瀏覽器的框（resize-method display-update），站台上限等比夾住握手的大小與之後的每個
 /// `size`；固定解析度的 RDP 不帶 resize-method、`size` 停在中繼；VNC 要求跟著時不帶 disable-display-resize。
 /// Resolution: RDP follows the frame by default, the site ceiling scales the handshake and every later `size`

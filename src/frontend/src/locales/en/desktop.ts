@@ -211,6 +211,7 @@ export const desktop = {
     "desktop.err.engine": "Telepy's desktop engine (guacd) is not running. Ask an administrator to start it.",
     "desktop.err.engineClosed": "Telepy's desktop engine closed the connection.",
     "desktop.err.stopped": "The session was ended: stopped, idle for too long, or access removed.",
+    "desktop.err.deviceChanged": "The tunnel was changed while this was open: it was deleted, or got another port or device key. Open the desktop again from the tunnel.",
     "desktop.err.protocol": "The browser sent something the server did not understand. Reload the page and connect again.",
     "desktop.err.timeout": "The desktop took too long to answer.",
     "desktop.err.loginRejected": "The desktop rejected the login. Check the user, password and domain.",

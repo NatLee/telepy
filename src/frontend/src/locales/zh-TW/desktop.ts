@@ -212,6 +212,7 @@ export const desktop: Record<keyof typeof source, string> = {
     "desktop.err.engine": "Telepy 的桌面引擎（guacd）沒有在執行，請管理員把它啟動。",
     "desktop.err.engineClosed": "Telepy 的桌面引擎關閉了連線。",
     "desktop.err.stopped": "連線被結束了：被停止、閒置太久，或權限被收回。",
+    "desktop.err.deviceChanged": "開著的時候這條通道被改了：刪除、換了 port 或裝置金鑰。請從通道重新開啟桌面。",
     "desktop.err.protocol": "瀏覽器送出了伺服器看不懂的資料。請重新整理頁面後再連線。",
     "desktop.err.timeout": "桌面太久沒有回應。",
     "desktop.err.loginRejected": "桌面拒絕了登入，請確認使用者、密碼與網域。",

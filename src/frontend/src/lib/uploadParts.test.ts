@@ -80,6 +80,7 @@ test("a changed device copy or a different local file starts over; a name clash 
     assert.deepEqual(partOutcome(409, { code: "upload_mismatch" }), { kind: "fresh" });
     assert.deepEqual(partOutcome(409, { code: "exists", kept: true, error: "x" }), { kind: "fail", code: "exists", error: "x", kept: true });
     assert.deepEqual(partOutcome(409, { code: "upload_taken" }), { kind: "fail", code: "upload_taken", error: null });
+    assert.deepEqual(partOutcome(502, { code: "stranded", path: "/h/.x.bak" }), { kind: "fail", code: "stranded", error: null, path: "/h/.x.bak" });
 });
 
 test("only files above one part try to resume, and only the same local file matches", () => {
@@ -102,12 +103,13 @@ test("part files the ledger knows are hidden, others stay visible", () => {
     assert.equal(hoursLeft(23 * 3600 + 1), 24);
 });
 
-test("a device that did not answer is not resent; a proxy giving up still is", () => {
+test("a device that did not answer and an original left under another name are not resent; a proxy giving up still is", () => {
     const cases: [number, string | null | undefined, boolean][] = [
         [504, "device_not_answering", false],
         [504, null, true],
         [504, "timeout", true],
         [502, undefined, true],
+        [502, "stranded", false],
         [0, undefined, true],
     ];
     for (const [status, code, resent] of cases) {

@@ -105,6 +105,21 @@ async fn tunnel_connection_upgrade(State(state): State<AppState>, Path(tunnel_id
 /// 4009：有人從即時 session 頁結束了這個 session；關閉原因 = 是誰。/ 4009: ended from the live sessions page; the reason is who.
 pub const CLOSE_ENDED: u16 = 4009;
 
+/// 4024：遠端桌面開著時，這條通道換了裝置（刪了、換了 port 或裝置金鑰）。/ 4024: while a remote desktop was open the
+/// tunnel's device changed (deleted, or another port or device key).
+pub const CLOSE_DEVICE_CHANGED: u16 = 4024;
+
+/// 遠端桌面不是使用者自己關的：通道這時已經換了裝置，那就是原因，不管是斷掉的連線還是這個消息先到。/ A remote desktop the
+/// person did not close: when the tunnel's device has changed by now, that is why, whether the cut connection or the
+/// news of the change arrived first.
+fn why_it_ended(state: &AppState, dev: crate::ports::Device, reason: &'static str, code: Option<u16>) -> (&'static str, Option<u16>) {
+    if code.is_some() && !state.gateway.ports.current(dev) {
+        ("the tunnel's device changed", Some(CLOSE_DEVICE_CHANGED))
+    } else {
+        (reason, code)
+    }
+}
+
 /// 帶原因文字關閉（最多 120 bytes，WebSocket 上限 123）。/ Close with a reason text (at most 120 bytes; the limit is 123).
 pub async fn close_with(socket: &mut WebSocket, code: u16, reason: &str) {
     let mut end = reason.len().min(120);
