@@ -208,9 +208,17 @@ fn strip(s: &str) -> String {
     out
 }
 
-/// 選單擦掉之後印的字。/ What was printed after the menu was wiped.
+/// 換到另一個畫面 / 回到原本的畫面。/ To the other screen, and back to the one that was there.
+const OPEN: &str = "\x1b[?1049h";
+const CLOSE: &str = "\x1b[?1049l\x1b[?25h";
+
+/// 選單關掉之後印在原本畫面上的字；每次打開都要先關掉才能再開。/ What was printed on the screen that was there, after the menu closed; every menu closes before another opens.
 fn after_menu(all: &str) -> String {
-    strip(all.rsplit("\r\x1b[J\x1b[?25h").next().unwrap()).replace('\r', "")
+    let mut parts = all.split(OPEN);
+    assert!(!parts.next().unwrap().contains(CLOSE), "closed before it opened: {all:?}");
+    let menus: Vec<_> = parts.collect();
+    assert!(!menus.is_empty() && menus.iter().all(|m| m.matches(CLOSE).count() == 1), "each menu closes before the next opens: {all:?}");
+    strip(all.rsplit(CLOSE).next().unwrap()).replace('\r', "")
 }
 
 const DOWN: &str = "\x1b[B";
@@ -342,15 +350,21 @@ fn keys_typed_before_the_list_is_there_pick_nothing() {
 fn a_resize_redraws_it_to_fit() {
     let mut t = Terminal::open(&devices(), &["ssh"], &[]);
     t.wait_for("Esc cancel");
-    t.seen.lock().unwrap().clear();
-    let small = window(24, 5);
-    assert_eq!(unsafe { libc::ioctl(t.master.as_raw_fd(), libc::TIOCSWINSZ as _, &small) }, 0);
-    t.wait_for("3 devices");
-    for line in strip(&t.text()).split(['\r', '\n']) {
-        assert!(line.chars().count() < 24, "{line:?}");
+    for (cols, rows, want) in [(24, 5, "box"), (90, 30, "3 devices")] {
+        t.seen.lock().unwrap().clear();
+        assert_eq!(unsafe { libc::ioctl(t.master.as_raw_fd(), libc::TIOCSWINSZ as _, &window(cols, rows)) }, 0);
+        t.wait_for(want);
+        t.wait_for("○ offline");
+        // 每一行自己定位：不靠換行，也就不管終端機怎麼搬舊的字。/ Every line is placed by itself, with no line feeds: how the terminal moved the old text doesn't matter.
+        let drawn = t.text();
+        assert!(!drawn.contains('\n'), "{drawn:?}");
+        for line in drawn.split("\x1b[K") {
+            assert!(strip(line).chars().count() < usize::from(cols), "{line:?}");
+        }
     }
     t.press("\r");
-    assert!(after_menu(&t.end().1).starts_with("→ telepy ssh box@pi\n"));
+    let (_, all) = t.end();
+    assert!(strip(all.rsplit(CLOSE).next().unwrap()).starts_with("→ telepy ssh box@pi\r\n"), "{all:?}");
 }
 
 #[test]
