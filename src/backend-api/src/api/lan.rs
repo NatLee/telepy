@@ -260,10 +260,8 @@ pub async fn prepare_scan(state: &AppState, user: &User, tunnel: &Tunnel, eff: p
         Some(p) => lan::parse_ports(&p).map_err(|e| lan_error(StatusCode::BAD_REQUEST, "ports", e))?,
     };
     let listed: Vec<u16> = ports.iter().copied().filter(|p| !lan::DEFAULT_PORTS.contains(p)).collect();
-    if let Some(listen) = state.status.listen_ports() {
-        if !u16::try_from(tunnel.reverse_port).map(|p| listen.contains(&p)).unwrap_or(false) {
-            return Err(lan_error(StatusCode::BAD_REQUEST, "device_offline", format!("The device '{}' is offline.", tunnel.host_friendly_name)));
-        }
+    if !state.status.online(tunnel.reverse_port) {
+        return Err(lan_error(StatusCode::BAD_REQUEST, "device_offline", format!("The device '{}' is offline.", tunnel.host_friendly_name)));
     }
     state
         .lan_scans
@@ -646,10 +644,8 @@ pub async fn identify_os(state: &AppState, user: &User, t: &Tunnel, eff: permiss
     let ip: Ipv4Addr = h.address.parse().ok().filter(|ip| lan::is_scannable(*ip)).ok_or_else(|| lan_error(StatusCode::BAD_REQUEST, "lan_check_address", "Only hosts with a private IPv4 address can be checked."))?;
     let allowed = permissions::allowed_usernames(&state.db, user.id, t).await?;
     let account = permissions::choose_username(&allowed, t.default_username_id, username, &t.host_friendly_name).map_err(|e| lan_error(StatusCode::BAD_REQUEST, "username", e))?;
-    if let Some(listen) = state.status.listen_ports() {
-        if !u16::try_from(t.reverse_port).map(|p| listen.contains(&p)).unwrap_or(false) {
-            return Err(lan_error(StatusCode::BAD_REQUEST, "device_offline", format!("The device '{}' is offline.", t.host_friendly_name)));
-        }
+    if !state.status.online(t.reverse_port) {
+        return Err(lan_error(StatusCode::BAD_REQUEST, "device_offline", format!("The device '{}' is offline.", t.host_friendly_name)));
     }
     let _running = lan::os_probe::begin(h.id).ok_or_else(|| lan_error(StatusCode::CONFLICT, "lan_os_running", "Telepy is already checking this host."))?;
     let vendor = h.mac.as_deref().and_then(|m| state.oui.vendor(m));
@@ -697,10 +693,8 @@ pub async fn wake(state: &AppState, user: &User, t: &Tunnel, h: &LanHost, userna
         return Err(lan_error(StatusCode::FORBIDDEN, "no_account", "You have no account you may use on this device."));
     }
     let username = permissions::choose_username(&allowed, t.default_username_id, username, &t.host_friendly_name).map_err(|e| lan_error(StatusCode::BAD_REQUEST, "username", e))?;
-    if let Some(listen) = state.status.listen_ports() {
-        if !u16::try_from(t.reverse_port).map(|p| listen.contains(&p)).unwrap_or(false) {
-            return Err(lan_error(StatusCode::BAD_REQUEST, "device_offline", format!("The device '{}' is offline.", t.host_friendly_name)));
-        }
+    if !state.status.online(t.reverse_port) {
+        return Err(lan_error(StatusCode::BAD_REQUEST, "device_offline", format!("The device '{}' is offline.", t.host_friendly_name)));
     }
     let networks: Vec<Network> = db::lan::meta(&state.db, t.id).await?.map(|m| m.network_list().iter().filter_map(|c| lan::parse_cidr(c).ok()).collect()).unwrap_or_default();
     let broadcast = lan::wake::broadcast_for(h.address.parse().ok(), &networks);
@@ -739,8 +733,7 @@ async fn topology(State(state): State<AppState>, AuthUser(user): AuthUser, d: cr
     let tz = state.config.tz_offset_minutes;
     let tunnels = db::tunnels::visible_to(&state.db, user.id).await?;
     let (mine, _) = db::sharing::permission_context(&state.db, user.id).await?;
-    let listen = state.status.listen_ports();
-    let latency = state.status.latency().unwrap_or_default();
+    let latency = state.status.latency();
     let scans_enabled = db::settings::get_solo(&state.db).await?.lan_scan_enabled;
     let last = db::tunnel_endpoints::visible_to(&state.db, user.id).await?;
     let live = state.status.endpoints();
@@ -772,7 +765,7 @@ async fn topology(State(state): State<AppState>, AuthUser(user): AuthUser, d: cr
             "id": t.id,
             "name": t.host_friendly_name,
             "reverse_port": t.reverse_port,
-            "online": listen.as_ref().map(|l| port.map(|p| l.contains(&p)).unwrap_or(false)),
+            "online": state.status.online(t.reverse_port),
             "rtt_ms": port.and_then(|p| latency.get(&p).copied()),
             "permission": eff.label(),
             "can_scan": scans_enabled && eff.satisfies(Permission::Admin),

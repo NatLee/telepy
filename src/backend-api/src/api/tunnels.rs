@@ -41,18 +41,18 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(probe_now))
 }
 
-/// `{port: bool}`；取樣不可用回 `{}`。/ Port map, `{}` when the sample is unavailable.
+/// `{port: 連著嗎}`。/ `{port: connected}`.
 pub async fn ports_json(state: &AppState) -> ApiResult<Value> {
-    let map = state.status.ports_status(&state.db).await?.unwrap_or_default();
+    let map = state.status.ports_status(&state.db).await?;
     Ok(Value::Object(map.into_iter().map(|(p, v)| (p.to_string(), Value::Bool(v))).collect()))
 }
 
 pub fn latency_json(state: &AppState) -> Value {
-    let map: BTreeMap<u16, f64> = state.status.latency().unwrap_or_default().into_iter().collect();
+    let map: BTreeMap<u16, f64> = state.status.latency().into_iter().collect();
     Value::Object(map.into_iter().map(|(p, v)| (p.to_string(), json!(v))).collect())
 }
 
-#[utoipa::path(get, path = "/api/reverse/server/status/ports", tag = "Reverse Server Keys", security(("bearer" = [])), responses((status = 200, description = "{\"<reverse_port>\": listening} for every tunnel; {} when the status source is unavailable", body = Object)))]
+#[utoipa::path(get, path = "/api/reverse/server/status/ports", tag = "Reverse Server Keys", security(("bearer" = [])), responses((status = 200, description = "{\"<reverse_port>\": listening} for every tunnel", body = Object)))]
 async fn status_ports(State(state): State<AppState>, _user: AuthUser) -> ApiResult<Json<Value>> {
     Ok(Json(ports_json(&state).await?))
 }
@@ -82,7 +82,7 @@ async fn list_json(state: &AppState, user_id: i64, is_superuser: bool) -> ApiRes
     let my_share_groups = db::group_shares::my_groups(&state.db, user_id).await?;
     let requests = db::access_requests::pending_counts(&state.db).await?;
     let labels = db::tunnel_tags::labels_visible_to(&state.db, user_id).await?;
-    let listen = state.status.listen_ports().unwrap_or_default();
+    let listen = state.status.listen_ports();
     let key_alerts = db::host_keys::tunnels_with_rejected(&state.db).await?;
     let claimed = state.host_keys.claimed_tunnels();
     let installs = db::device_install::all(&state.db).await?;

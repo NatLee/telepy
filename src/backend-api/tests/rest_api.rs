@@ -69,10 +69,10 @@ async fn tunnel_lifecycle_and_dashboard() {
     assert_eq!(t0["shared_with_count"], 0);
     assert!(t0["created_at"].as_str().unwrap().ends_with("+08:00"), "{}", t0["created_at"]);
 
-    // dashboard ports: no sample yet → {}
+    // dashboard ports: nothing connected yet
     let r = app.get("/api/reverse/server/dashboard", Some(&admin)).await;
     assert_eq!(r.json["tunnels"].as_array().unwrap().len(), 1);
-    assert_eq!(r.json["ports"], json!({}));
+    assert_eq!(r.json["ports"], json!({"1024": false}));
 
     // the gateway reports a live forward → ports map keyed by string
     app.state.status.set_listen_ports([1024u16].into_iter().collect());
@@ -478,7 +478,7 @@ async fn user_keys_settings_and_admin_users() {
     assert_eq!(r.json["values"]["valid_register_domains"], "");
     let r = app.get("/api/site/settings", Some(&admin)).await;
     let keys: Vec<&String> = r.json["values"].as_object().unwrap().keys().collect();
-    assert_eq!(keys.len(), 71);
+    assert_eq!(keys.len(), 72);
     assert_eq!(r.json["values"]["remote_browser_max_resolution"], 3840, "the remote browser's size limit: 4K by default");
     let r = app.post("/api/site/settings", Some(&admin), json!({"remote_browser_max_resolution": 100})).await;
     assert_eq!(r.json, json!({"remote_browser_max_resolution": ["Must be between 640 and 16384."]}));

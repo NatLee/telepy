@@ -19,7 +19,7 @@ pub struct ProxyEndpoints {
 pub struct ProxyTunnel {
     pub id: i64,
     pub name: String,
-    pub online: Option<bool>,
+    pub online: bool,
     /// Device accounts this person may connect as
     pub accounts: Vec<String>,
     pub default_account: Option<String>,

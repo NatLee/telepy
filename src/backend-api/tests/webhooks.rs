@@ -383,7 +383,7 @@ async fn status_alerts_follow_each_webhooks_delay_and_audience() {
     mine.quiet(&lab, "tunnel.online").await; // coming up for the first time is not an alert
 
     ssh.kill().await.unwrap();
-    wait::until("dev's forward to be released", LIMIT, || !lab.app.state.status.listen_ports().is_some_and(|p| p.contains(&port))).await;
+    wait::until("dev's forward to be released", LIMIT, || !lab.app.state.status.listen_ports().contains(&port)).await;
     step(&lab, &mut r, 3).await;
     let off = mine.wait("tunnel.offline").await.json();
     assert_eq!((off["tunnel"]["id"].clone(), off["tunnel"]["name"].clone()), (json!(t.id), json!("dev")), "{off}");

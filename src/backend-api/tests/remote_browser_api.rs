@@ -87,8 +87,6 @@ async fn setup(app: &mut common::TestApp, kasm_base: &str) -> (String, i64) {
     let r = app.post(&format!("/api/reverse/create/key/{t}"), Some(&token), json!({"host_friendly_name": "box", "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq4u5n7tS1kO6o4m3yQ0tYQd6v7Jc5Zq8Hh3n5Vt7Wk x"})).await;
     let tunnel_id = r.json["id"].as_i64().unwrap();
     app.post("/api/reverse/server/usernames", Some(&token), json!({"reverse_server": tunnel_id, "username": "ubuntu"})).await;
-    // 快一點失敗：ssh 逾時 2s、只試一次。/ Fast failure for the offline case.
-    app.post("/api/site/settings", Some(&token), json!({"remote_browser_ssh_timeout": 2, "remote_browser_ssh_attempts": 1})).await;
     (token, tunnel_id)
 }
 
@@ -284,9 +282,9 @@ async fn offline_device_reports_device_offline() {
     let r = app.post(&format!("/api/reverse/server/{tunnel_id}/remote-browser/start"), Some(&token), json!({"username": "ubuntu", "progress_id": "tab-1"})).await;
     assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", r.text);
     assert_eq!(r.json["code"], "device_offline");
-    // 代理那一步失敗（試過一次、逾時），沒有走到開瀏覽器。/ The proxy step failed; the browser step never started.
-    assert_eq!(progress(&mut rx), vec![("proxy".into(), "active".into()), ("proxy".into(), "failed".into())]);
-    assert!(r.json["error"].as_str().unwrap().contains("is the device online?"));
+    // 沒有試就說離線，也沒有走到開瀏覽器。/ Said to be offline without a try; the browser step never started.
+    assert_eq!(progress(&mut rx), vec![("proxy".into(), "failed".into())]);
+    assert_eq!(r.json["error"], "The device is offline.");
     assert!(log.0.lock().unwrap().is_empty(), "kasm must not be called when the proxy never came up");
     let r = app.post(&format!("/api/reverse/server/remote-browser/whatever/ping"), Some(&token), json!({})).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);

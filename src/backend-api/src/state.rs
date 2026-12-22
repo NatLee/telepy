@@ -119,7 +119,7 @@ impl Deref for AppState {
 impl AppState {
     pub fn new(config: Config, db: Db) -> anyhow::Result<Self> {
         // 狀態由內建 gateway 事件驅動餵入（永不過期）。/ Fed by the in-process gateway; never stale.
-        let status = Arc::new(StatusState::new(None));
+        let status = Arc::new(StatusState::default());
         let presence = Arc::new(Presence::default());
         let gateway = Arc::new(Gateway::new(config.clone(), db.clone(), status.clone(), presence.clone(), Arc::new(Hub::new()))?);
         gateway.start_records();
