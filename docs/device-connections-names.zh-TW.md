@@ -57,7 +57,7 @@ Windows 的一行加入也用同一個 id：啟動腳本是 `~\.ssh\telepy-<id>.
 |---|---|
 | `sh telepy-<id>.sh show` | 印出它會執行的指令，然後結束。代理的密碼會遮掉。 |
 | `sh telepy-<id>.sh try` | 把那道指令在前景跑一次、不帶轉發，看它為什麼連不上。 |
-| `sh telepy-<id>.sh uninstall` | 停掉服務，移除這個安裝的檔案。金鑰和 `authorized_keys` 裡那一行會留著。 |
+| `sh telepy-<id>.sh uninstall` | 停掉服務，移除這個安裝的檔案。在終端機前會再問金鑰和 `authorized_keys` 裡 Telepy 那一行要不要刪，沒問就留著（`--keys` 兩樣都刪，`--keep-keys` 兩樣都留）。 |
 
 它守的幾條規則：
 

@@ -86,9 +86,23 @@ fn cache_carrier(app: &common::TestApp) -> Option<&'static str> {
 
 fn run_script(script: &Path, bin: &Path, args: &[&str]) -> Run {
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
-    let o = Command::new("/bin/sh").arg(script).args(args).env("PATH", path).env_remove("SUDO_USER").stdin(Stdio::null()).output().unwrap();
+    let mut c = Command::new("/bin/sh");
+    c.arg(script).args(args).env("PATH", path).env_remove("SUDO_USER").stdin(Stdio::null());
+    own_home_for_an_uninstall(&mut c, script, args);
+    let o = c.output().unwrap();
     let out = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     Run { status: o.status.code().unwrap_or(-1), out }
+}
+
+/// uninstall 會看家目錄的 `.ssh` 裡還有沒有別的安裝在用同一把金鑰：測試裡的家目錄是安裝自己的資料夾，不是這台機器真的那個。
+/// An uninstall looks in the home's `.ssh` for other installs that still use the key: in a test that home is the
+/// install's own folder, never this machine's real one.
+fn own_home_for_an_uninstall(c: &mut Command, script: &Path, args: &[&str]) {
+    if args.first() == Some(&"uninstall") {
+        if let Some(dir) = script.parent() {
+            c.env("HOME", dir);
+        }
+    }
 }
 
 // 多執行緒：腳本（curl、ssh）是同步跑的，lab 的 HTTP listener 與 gateway 得在別的 worker 上回應。
@@ -384,15 +398,31 @@ async fn the_join_script_checks_joins_and_uninstalls_for_real() {
         assert!(shown2.out.contains(" carrier ") && shown2.out.contains(&format!("--tcp 127.0.0.1:{} ws://", lab.gw_port)), "{}", shown2.out);
         let gone = run_script(&launcher2, &bin, &["uninstall"]);
         assert_eq!(gone.status, 0, "{}", gone.out);
+        // 沒人說要動金鑰（也不在終端機前）：兩樣都留著，並說怎麼自己拿掉、Telepy 那邊還列著這條通道。
+        // Nobody said to take the keys (and this is no terminal): both stay, with how to remove them and a word
+        // that Telepy still lists the tunnel.
+        assert!(gone.out.contains("Kept Telepy's login key in") && gone.out.contains("Kept the key") && gone.out.contains("still listed in Telepy, as offline"), "{}", gone.out);
         let left: Vec<String> = std::fs::read_dir(&auto_dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !n.starts_with("telepy_tunnel_")).collect();
         assert!(left.is_empty(), "everything but the key is gone: {left:?}");
     }
 
-    // 啟動腳本的 uninstall：隧道斷、迴圈停、crontab 行走、設定檔與 known_hosts 刪，金鑰留著。
-    // The launcher's uninstall: the tunnel drops, the loop stops, the crontab line and the settings go, the key stays.
+    // 啟動腳本的 uninstall --keys：隧道斷、迴圈停、crontab 行走、設定檔與 known_hosts 刪；加入時寫進 authorized_keys 的
+    // 那一行（設定檔記著原文）與通道自己的金鑰也拿掉，檔案裡其他行不變。
+    // The launcher's uninstall --keys: the tunnel drops, the loop stops, the crontab line and the settings go; the line
+    // the join wrote into authorized_keys (the settings hold it as written) and the tunnel's own key go too, and the
+    // file's other lines stay as they were.
     let uninstall = launcher.clone();
-    let r = run_script(&uninstall, &bin, &["uninstall"]);
+    let settings = std::fs::read_to_string(&record).unwrap();
+    let login_line = settings.lines().find_map(|l| l.strip_prefix("AUTHORIZED_KEYS_LINE=")).expect("the settings record Telepy's line in authorized_keys").to_string();
+    let auth_before = std::fs::read_to_string(&auth_keys).unwrap();
+    assert!(login_line.starts_with("ssh-ed25519 ") && auth_before.lines().filter(|l| *l == login_line).count() == 1, "{login_line}\n{auth_before}");
+    std::fs::write(&auth_keys, format!("{auth_before}ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMineMineMineMineMineMineMineMineMineMineMine me@laptop\n")).unwrap();
+    let r = run_script(&uninstall, &bin, &["uninstall", "--keys"]);
     assert_eq!(r.status, 0, "{}", r.out);
+    assert!(r.out.contains("Removed Telepy's login key from") && r.out.contains("Deleted the key"), "{}", r.out);
+    let auth_after = std::fs::read_to_string(&auth_keys).unwrap();
+    let expected: String = format!("{auth_before}ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMineMineMineMineMineMineMineMineMineMineMine me@laptop\n").lines().filter(|l| *l != login_line).map(|l| format!("{l}\n")).collect();
+    assert_eq!(auth_after, expected, "only Telepy's line left the file");
     let port = u16::try_from(telepy_server::db::tunnels::by_id(&app.state.db, tunnel_id).await.unwrap().unwrap().reverse_port).unwrap();
     for _ in 0..100 {
         if !app.state.status.listen_ports().contains(&port) {
@@ -402,9 +432,8 @@ async fn the_join_script_checks_joins_and_uninstalls_for_real() {
     }
     assert!(!app.state.status.listen_ports().contains(&port), "the tunnel dropped after the uninstall");
     assert!(!record.exists() && !uninstall.exists(), "the settings and the launcher are removed");
-    let left: Vec<String> = std::fs::read_dir(&ssh_dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !n.starts_with("telepy_tunnel_")).collect();
-    assert!(left.is_empty(), "everything but the key is gone: {left:?}");
-    assert!(ssh_dir.join("telepy_tunnel_ed25519").exists(), "the key is kept");
+    let left: Vec<String> = std::fs::read_dir(&ssh_dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("telepy")).collect();
+    assert!(left.is_empty(), "nothing of Telepy's is left, the key and its public half included: {left:?}");
     assert!(!std::fs::read_to_string(dir.join("crontab.txt")).unwrap().contains("@reboot"), "the crontab line is gone");
 }
 
@@ -428,7 +457,10 @@ fn path_without_ssh(dir: &Path) -> PathBuf {
 }
 
 fn run_with_path(script: &Path, path: &str, args: &[&str]) -> Run {
-    let o = Command::new("/bin/sh").arg(script).args(args).env("PATH", path).env_remove("SUDO_USER").env_remove("HTTPS_PROXY").env_remove("https_proxy").stdin(Stdio::null()).output().unwrap();
+    let mut c = Command::new("/bin/sh");
+    c.arg(script).args(args).env("PATH", path).env_remove("SUDO_USER").env_remove("HTTPS_PROXY").env_remove("https_proxy").stdin(Stdio::null());
+    own_home_for_an_uninstall(&mut c, script, args);
+    let o = c.output().unwrap();
     let out = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     Run { status: o.status.code().unwrap_or(-1), out }
 }

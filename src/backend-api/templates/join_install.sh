@@ -2265,6 +2265,8 @@ main() {
     ti_set SSH_ENDPOINT "$SSH_HOST:$SSH_PORT"
     ti_set HOST_KEY_SOURCE "$HOST_KEY_SOURCE"
     ti_set AUTHORIZED_KEYS "$AUTH_KEYS"
+    # The line as it stands in that file: what the launcher's uninstall offers to take out again.
+    ti_set AUTHORIZED_KEYS_LINE "$SERVICE_KEY"
     ti_set KEY_FORMAT "$KEY_FORMAT"
     ti_set COMPAT "$COMPAT"
     if [ -n "$DB_KH" ]; then
