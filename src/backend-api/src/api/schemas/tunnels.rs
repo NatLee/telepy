@@ -43,6 +43,14 @@ pub struct Tunnel {
     /// 只有列表帶：離線時最後一次有連線的時間（UTC，`…Z`）；連著或從沒連過時 null。不含 IP，所有人都看得到。
     /// List / dashboard only: when the tunnel was last connected (UTC); null while connected or if it never was.
     pub last_seen_at: Option<String>,
+    /// 只有列表帶：裝置說通道的服務在它那邊被移除了（在裝置上跑了 uninstall）的時間（UTC，`…Z`）；沒有、或通道連著時 null。
+    /// 通道本身還在，刪不刪由擁有者決定；裝置再連上來就清掉。
+    /// List / dashboard only: when the device said its tunnel service was removed there (an uninstall run on the
+    /// device), UTC; null when it did not, or while the tunnel is connected. The tunnel itself stays until its owner
+    /// deletes it, and the mark goes when the device connects again.
+    pub left_at: Option<String>,
+    /// 只有列表帶，只給 owner / ADMIN：從哪個位址說的。/ List / dashboard only, for the owner / ADMIN: the address it was said from.
+    pub left_from: Option<String>,
     /// 只有列表帶：我有沒有釘選（每個人自己的）。/ List / dashboard only: whether I pinned it (per user).
     pub pinned: Option<bool>,
     /// 我把它放在哪個通道群組（每個人自己的；`/api/reverse/tunnel-groups`）；null = 未分組。

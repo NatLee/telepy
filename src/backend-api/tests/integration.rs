@@ -102,6 +102,7 @@ mod tunnel_connections;
 mod tunnel_create;
 mod tunnel_delete;
 mod tunnel_endpoint;
+mod tunnel_left;
 mod tunnel_health;
 mod tunnel_identity;
 mod tunnel_names;

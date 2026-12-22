@@ -224,7 +224,9 @@ pub const CODE: Style = AnsiColor::Cyan.on_default();
 pub fn health(h: &str) -> Style {
     match h {
         "online" => GOOD,
-        "degraded" => WARN,
+        // `removed`：在裝置上被移除了，等擁有者決定（`cmd::tunnels::health_word`）。/ `removed`: uninstalled on the
+        // device and waiting for its owner (`cmd::tunnels::health_word`).
+        "degraded" | "removed" => WARN,
         "offline" | "never" => DIM,
         _ => PLAIN,
     }

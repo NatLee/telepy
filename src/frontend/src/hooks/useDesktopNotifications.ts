@@ -128,6 +128,9 @@ export function useDesktopNotifications() {
             const notice = ipChangeNotice(msg, locale);
             if (notice) showPushed(`ip-${msg.tunnel_id}`, t(notice.key, notice.vars), msg);
         },
+        [NOTIFICATION_ACTIONS.TUNNEL_LEFT]: (msg: NotificationPayload) => {
+            if (msg.notify !== false) showPushed(`left-${msg.tunnel_id}`, t("tunnels.removedToast", { name: String(msg.tunnel_name ?? `#${msg.tunnel_id ?? "?"}`) }), msg);
+        },
         [NOTIFICATION_ACTIONS.HOST_KEY_CHANGED]: (msg: NotificationPayload) => {
             // 通知裡沒有隧道名稱，用後端的那句。/ No tunnel name in the payload: use the backend's sentence.
             showPushed(`hostkey-${msg.tunnel_id}`, typeof msg.details === "string" ? msg.details : t("hostKey.notify", { name: `#${msg.tunnel_id ?? "?"}` }), msg);

@@ -91,7 +91,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "For scripts: pipe it into jq.",
         lines: &["telepy ls --online --json"],
         needs: &["tunnels:read"],
-        output: &["[", "  {", "    \"accounts\": [", "      \"pi\"", "    ],", "    \"group\": null,", "    \"health\": \"online\",", "    \"id\": 1,", "    \"labels\": [", "      \"env=prod\"", "    ],", "    \"last_seen_at\": null,", "    \"latency_ms\": null,", "    \"name\": \"office-pi\",", "    \"permission\": \"owner\",", "    \"pinned\": false", "  },", "  …", "]"],
+        output: &["[", "  {", "    \"accounts\": [", "      \"pi\"", "    ],", "    \"group\": null,", "    \"health\": \"online\",", "    \"id\": 1,", "    \"labels\": [", "      \"env=prod\"", "    ],", "    \"last_seen_at\": null,", "    \"latency_ms\": null,", "    \"left_at\": null,", "    \"name\": \"office-pi\",", "    \"permission\": \"owner\",", "    \"pinned\": false", "  },", "  …", "]"],
         quiet: "",
     },
     Example {

@@ -90,9 +90,9 @@ export function TunnelCard({ tunnel, isActive, latencyMs, sharedCount, ...action
                     </div>
                 </div>
                 <div className="ml-auto shrink-0 flex flex-col items-end gap-1.5">
-                    <TunnelStatusPill health={health} lastSeenAt={tunnel.last_seen_at} />
+                    <TunnelStatusPill health={health} lastSeenAt={tunnel.last_seen_at} leftAt={tunnel.left_at} />
                     {isActive && <LatencyIndicator rttMs={latencyMs} online={isActive} size="xs" />}
-                    {health === "offline" && <TunnelLastSeen at={tunnel.last_seen_at} />}
+                    {health === "offline" && <TunnelLastSeen at={tunnel.last_seen_at} leftAt={tunnel.left_at} />}
                 </div>
             </div>
 

@@ -73,6 +73,7 @@ pub fn channels(kind: Kind) -> &'static [Channel] {
         Kind::TunnelOffline | Kind::TunnelOnline | Kind::CommandApprovalRequested => &[Channel::Desktop],
         Kind::TunnelDegraded
         | Kind::TunnelIpChanged
+        | Kind::TunnelLeft
         | Kind::TunnelHostKeyChanged
         | Kind::DeviceClaimAttempt
         | Kind::DeviceWarning

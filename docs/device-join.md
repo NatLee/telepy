@@ -308,7 +308,7 @@ Two things outlive the install, and at a terminal it asks about each (the defaul
 
 `uninstall --keys` removes both without asking, and `uninstall --keep-keys` keeps both. In a script, with no terminal to ask in, both stay unless you pass `--keys`. Neither is touched while something else still needs it: a second install that shares the key, a script or crontab line that names it, a program running with it. A key Telepy did not make (your own `id_ed25519` in an older install) is never offered. An install from before Telepy recorded the line keeps it and says so, as there is no telling which line it was.
 
-The tunnel itself stays in Telepy's list, as offline. Delete it there too if it is not coming back.
+**Telepy is told.** Once the service is stopped, the uninstall logs in one last time with the tunnel's key and says that the tunnel was removed here. Telepy does not delete anything on that word: the tunnel stays in the list, marked **Removed on device** instead of plain offline, its owner and ADMIN sharees get a notification, and deleting it is still the owner's call. If the device connects again (you ran the join once more), the mark goes by itself. When Telepy can't be reached at that moment, or is an older version, the uninstall says so and the tunnel simply shows as offline.
 
 **From Telepy**, delete the tunnel. While the device is online, **Remove the tunnel service from the device** (on by default) finds this install and removes it, including procd init scripts (disabled first, then stopped and deleted), the install record and dbclient's known_hosts lines. The device survey lists those parts as `initd`, `record` and `known_hosts`.
 

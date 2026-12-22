@@ -6,8 +6,9 @@
 //! - `tcpip-forward`：只**記住** port → 這條連線（不綁任何本機 port；`reverse_port` 只是識別號碼）。後端要連裝置時
 //!   用 [`Gateway::open_stream`] 在行程內開 `forwarded-tcpip` channel（終端機、檔案、SFTP、SOCKS、AI 都是）。
 //! - `direct-tcpip`（使用者金鑰的 `ProxyCommand ssh -W <隧道名稱>:22 telepy-<網域>-<port>`）：橋到同一條 forward。
-//! - session channel：隧道金鑰一律拒絕；個人金鑰只拿到一段招呼（[`greeting`]：怎麼連到自己的裝置）就關掉，
-//!   什麼都不執行（exec 的指令不看也不記）；subsystem/agent/x11/env 一律拒絕。
+//! - session channel：個人金鑰只拿到一段招呼（[`greeting`]：怎麼連到自己的裝置）就關掉，什麼都不執行（exec 的指令
+//!   不看也不記）；隧道金鑰一次一個，只能說「這條通道在我這邊被移除了」（[`leave`]，一條連線一次），其他要求都失敗；
+//!   subsystem/agent/x11/env 一律拒絕。
 //!
 //! 狀態：forward 註冊/消失即時寫入 `StatusState`（取代 `ss` 取樣）；延遲：每 15s 開一條 forwarded 通道讀
 //! 裝置 sshd banner 的第一個 byte（與 probe_latency.sh 相同的量法，但零子程序）。
@@ -15,6 +16,7 @@
 //! In-process SSH gateway terminating the devices' reverse tunnels (pubkey + tcpip-forward only).
 
 pub mod greeting;
+pub mod leave;
 mod line;
 pub mod logfile;
 pub mod peers;
@@ -289,6 +291,11 @@ pub struct Gateway {
     pub ports: Arc<crate::ports::Ports>,
     /// 已認證的連線。/ Authenticated connections.
     conns: DashMap<u64, ConnInfo>,
+    /// 每條通道上次通知「在裝置上被移除了」是什麼時候（`leave`）。/ When each tunnel's "removed on its device" notice
+    /// last went out (`leave`).
+    left_notices: DashMap<i64, Instant>,
+    /// 每條通道上次記下「沒被採信的離開」是什麼時候。/ When each tunnel's last "leave not taken" was logged.
+    leave_refusals: DashMap<i64, Instant>,
     /// 所有活著的連線（含握手中、未認證的）；連線上限看這個，不然沒認證的連線不受限。
     /// Every live connection, authenticated or not; the connection limit counts these.
     live: AtomicUsize,
@@ -394,6 +401,8 @@ impl Gateway {
             records_queue: std::sync::Mutex::new(Some(records_queue)),
             ports: Arc::new(crate::ports::Ports::default()),
             conns: DashMap::new(),
+            left_notices: DashMap::new(),
+            leave_refusals: DashMap::new(),
             live: AtomicUsize::new(0),
             next_id: AtomicU64::new(1),
             event_counter: AtomicU64::new(0),
@@ -1112,6 +1121,10 @@ pub struct GatewayHandler {
     authed: Arc<AtomicBool>,
     /// 開著的招呼 channel → 有沒有要過 pty。/ Open greeting channels → whether a pty was asked for.
     greetings: HashMap<ChannelId, bool>,
+    /// 這條連線已經說過「這條通道在我這邊被移除了」（[`leave`]）：一條連線只能說一次，說過之後通道金鑰再也開不了 session。
+    /// This connection has said its tunnel was removed there ([`leave`]): once a connection, after which a tunnel key
+    /// gets no further session on it.
+    left_said: bool,
     /// 「還沒認證」的位置：認證成功時還回去，否則連線結束（handler 被 drop）時還。
     /// The unauthenticated slot: given back on authentication, else when the connection ends (the handler drops).
     preauth_slot: Option<preauth::Slot>,
@@ -1297,9 +1310,16 @@ impl Handler for GatewayHandler {
     }
 
     async fn channel_open_session(&mut self, channel: Channel<Msg>, reply: server::ChannelOpenHandle, _session: &mut Session) -> Result<(), Self::Error> {
-        // 隧道金鑰（裝置）不開 session；個人金鑰只開來印招呼（最多同時 2 個），不配 pty、不執行任何東西。
-        // Tunnel keys get no session; a personal key gets one only for the greeting (≤ 2 at once): no pty, nothing run.
-        if self.identity.as_ref().and_then(Identity::person).is_none() || self.greetings.len() >= MAX_GREETINGS {
+        // 個人金鑰只開來印招呼（最多同時 2 個），不配 pty、不執行任何東西。隧道金鑰（裝置）一次只能開一個，而且只為了說
+        // 「這條通道在我這邊被移除了」（`leave`，一條連線一次）：shell、別的指令、subsystem 都失敗並關掉 channel，pty /
+        // env / x11 的要求失敗。
+        // A personal key gets a session only for the greeting (≤ 2 at once): no pty, nothing run. A tunnel key (a
+        // device) gets one at a time, only to say its tunnel was removed there (`leave`, once a connection): a
+        // shell, another command or a subsystem fails and closes the channel, and a pty / env / x11 request fails.
+        let person = self.identity.as_ref().and_then(Identity::person).is_some();
+        let limit = if person { MAX_GREETINGS } else { 1 };
+        // 通道金鑰說過那句話之後就沒有別的事可做了。/ A tunnel key that has said the word has nothing left to do here.
+        if self.identity.is_none() || self.greetings.len() >= limit || (!person && self.left_said) {
             reply.reject(ChannelOpenFailure::AdministrativelyProhibited).await;
             return Ok(());
         }
@@ -1310,8 +1330,10 @@ impl Handler for GatewayHandler {
 
     #[allow(clippy::too_many_arguments)]
     async fn pty_request(&mut self, channel: ChannelId, _term: &str, _cols: u32, _rows: u32, _pw: u32, _ph: u32, _modes: &[(russh::Pty, u32)], session: &mut Session) -> Result<(), Self::Error> {
-        // 只記下「要了 pty」（招呼可以畫圖、上色）；什麼都不配。/ Only remember a pty was asked for; nothing is allocated.
-        match self.greetings.get_mut(&channel) {
+        // 只記下「要了 pty」（招呼可以畫圖、上色）；什麼都不配。通道金鑰沒有招呼，連這個也不給。
+        // Only remember a pty was asked for; nothing is allocated. A tunnel key has no greeting, so not even that.
+        let person = self.identity.as_ref().and_then(Identity::person).is_some();
+        match self.greetings.get_mut(&channel).filter(|_| person) {
             Some(tty) => {
                 *tty = true;
                 session.channel_success(channel)?;
@@ -1325,8 +1347,30 @@ impl Handler for GatewayHandler {
         self.greet(channel, session).await
     }
 
-    async fn exec_request(&mut self, channel: ChannelId, _data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
-        // 指令內容不看、不記、不執行。/ The command is neither read, logged nor run.
+    async fn exec_request(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
+        // 通道金鑰說「這條通道在我這邊被移除了」：只認這一個字。其他指令不看、不記、不執行。
+        // A tunnel key saying its tunnel was removed there: the one word that is read. Any other command is neither
+        // read, logged nor run.
+        if let (true, Some(Identity::Tunnel { dev, .. })) = (leave::is_leave(data), self.identity.clone()) {
+            if self.greetings.remove(&channel).is_none() {
+                session.channel_failure(channel)?;
+                return Ok(());
+            }
+            // 一條連線只說一次：握著金鑰的人不能在一條連線上一直重複。/ Once a connection: a key holder cannot
+            // say it over and over on one.
+            if std::mem::replace(&mut self.left_said, true) {
+                session.channel_failure(channel)?;
+                session.close(channel)?;
+                return Ok(());
+            }
+            session.channel_success(channel)?;
+            let left = self.gw.leave(dev, self.install.as_deref(), self.peer).await;
+            session.data(channel, left.line().into_bytes())?;
+            session.exit_status_request(channel, left.status())?;
+            session.eof(channel)?;
+            session.close(channel)?;
+            return Ok(());
+        }
         self.greet(channel, session).await
     }
 
@@ -1566,7 +1610,7 @@ where
     let authed = Arc::new(AtomicBool::new(false));
     // `live` 在 GatewayHandler::drop 歸還，握手失敗 / 逾時時 handler 也會被 drop。/ Released in GatewayHandler::drop.
     gw.live.fetch_add(1, Ordering::SeqCst);
-    let handler = GatewayHandler { gw: gw.clone(), conn_id, peer, transport, identity: None, offered: None, install: None, tag: None, key_desc: String::new(), authed: authed.clone(), greetings: HashMap::new(), preauth_slot: Some(preauth_slot) };
+    let handler = GatewayHandler { gw: gw.clone(), conn_id, peer, transport, identity: None, offered: None, install: None, tag: None, key_desc: String::new(), authed: authed.clone(), greetings: HashMap::new(), left_said: false, preauth_slot: Some(preauth_slot) };
     let grace = gw.config.gateway_login_grace;
     // `run_stream` 等的是對方的 SSH 版本那一行：真的 ssh 一連上就送，所以這裡給的時間短（`GATEWAY_BANNER_SECS`），
     // 連上來不講話的連線很快就讓出位置；之後的金鑰交換與認證由下面的 LoginGraceTime 管。

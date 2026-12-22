@@ -118,6 +118,8 @@ EOF
 # Leaves the arguments in "$@" of the caller through `eval set -- "$ARGS"` (each one quoted): sh has no arrays.
 ARGS=""
 NO_FORWARD=0
+# 1 = not the tunnel: log in once and tell Telepy that the tunnel was removed here (the uninstall).
+LEAVE=0
 add() { for a in "$@"; do ARGS="$ARGS $(q "$a")"; done; }
 extra_args() {
     while IFS= read -r a; do [ -n "$a" ] && add "$a"; done <<EOF
@@ -130,7 +132,7 @@ build() {
     ARGS=""
     case "$CLIENT" in
         openssh)
-            add -NT -o ExitOnForwardFailure=yes
+            if [ "$LEAVE" = 1 ]; then add -T -o ConnectTimeout=15; else add -NT -o ExitOnForwardFailure=yes; fi
             [ -z "$KEEPALIVE" ] || add -o "ServerAliveInterval=$KEEPALIVE"
             [ -z "$KEEPALIVE_COUNT" ] || add -o "ServerAliveCountMax=$KEEPALIVE_COUNT"
             [ "$TCP_KEEPALIVE" != yes ] || add -o TCPKeepAlive=yes
@@ -146,11 +148,12 @@ build() {
             [ -z "$KEY" ] || add -o IdentitiesOnly=yes -i "$KEY"
             add -p "$GATEWAY_PORT"
             [ "$NO_FORWARD" = 1 ] || add -R "0:$FORWARD"
-            add "$LOGIN@$GATEWAY_HOST" ;;
+            add "$LOGIN@$GATEWAY_HOST"
+            [ "$LEAVE" != 1 ] || add telepy-leave ;;
         dbclient)
             # -K: a keepalive every N s, the session ends after three unanswered. -I 0: no idle timeout. The host key
             # is pinned by name in the account's own known_hosts (dbclient has no other file).
-            add -N -T -K "${KEEPALIVE:-30}" -I 0 -o ExitOnForwardFailure=yes
+            if [ "$LEAVE" = 1 ]; then add -T; else add -N -T -K "${KEEPALIVE:-30}" -I 0 -o ExitOnForwardFailure=yes; fi
             extra_args
             case "$WAY" in
                 auto|websocket) add -J "$(proxy_through_carrier)" ;;
@@ -159,12 +162,15 @@ build() {
             [ -z "$KEY" ] || add -i "$KEY"
             add -p "$GATEWAY_PORT"
             [ "$NO_FORWARD" = 1 ] || add -R "0:$FORWARD"
-            add "$LOGIN@$GATEWAY_HOST" ;;
+            add "$LOGIN@$GATEWAY_HOST"
+            [ "$LEAVE" != 1 ] || add telepy-leave ;;
         builtin)
-            # It has no form without the forward: a run of it would be the tunnel itself.
-            [ "$NO_FORWARD" != 1 ] || fail "the built-in client cannot be tried without its forward" 69
+            # It has no form without the forward (a run of it would be the tunnel itself), except to say it leaves.
+            [ "$NO_FORWARD" != 1 ] || [ "$LEAVE" = 1 ] || fail "the built-in client cannot be tried without its forward" 69
             need KEY
-            add tunnel --identity "$KEY" --known-hosts "$KNOWN_HOSTS" --user "$LOGIN"
+            add tunnel
+            [ "$LEAVE" != 1 ] || add --leave
+            add --identity "$KEY" --known-hosts "$KNOWN_HOSTS" --user "$LOGIN"
             case "$WAY" in
                 ssh) add --server "$GATEWAY_HOST:$GATEWAY_PORT" ;;
                 websocket) [ -n "$WS_URL" ] || fail "$CONF has no WS_URL line, but the way in is $WAY"; add --ws "$WS_URL" ;;
@@ -175,7 +181,8 @@ build() {
             if [ -n "$HTTP_PROXY_URL" ] && [ "$WAY" != ssh ]; then add --proxy "$HTTP_PROXY_URL"; else add --no-proxy; fi
             [ -z "$USER_AGENT" ] || add --user-agent "$USER_AGENT"
             extra_args
-            add --forward "0:$FORWARD" --keepalive "${KEEPALIVE:-30}" ;;
+            [ "$LEAVE" = 1 ] || add --forward "0:$FORWARD"
+            add --keepalive "${KEEPALIVE:-30}" ;;
         *) fail "$CONF: CLIENT is $CLIENT (openssh, builtin or dbclient)" ;;
     esac
     case "$WAY" in auto|ssh|websocket) ;; *) fail "$CONF: WAY is $WAY (auto, ssh or websocket)" ;; esac
@@ -487,6 +494,38 @@ tunnel_key() {
     fi
     printf 'Kept the key %s: joining again with it brings back the same tunnel. Delete it and %s.pub when you no longer need them.\n' "$KEY" "$KEY"
 }
+# --- telling Telepy ---------------------------------------------------------------------------------------------
+# From its side a tunnel that was uninstalled here looks like any other that is offline. So, once the service is
+# stopped, this logs in one more time with the tunnel's key and says so (the one word the gateway takes from a
+# tunnel's key). Telepy only notes it on the tunnel, for whoever owns it to see; the tunnel itself stays until they
+# delete it, and the note goes by itself if the tunnel connects again. Nothing here depends on it: no answer within
+# 25 s, an older Telepy, no way out to the network all just leave TOLD empty.
+# Sets TOLD to Telepy's answer: noted, known (it knew), connected (it still sees the tunnel up), other (not the
+# tunnel's current install), failed, or empty.
+tell_telepy() {
+    TOLD=""
+    # A container's client is inside it, and the container is gone by now.
+    case "$SERVICE" in docker|compose) return 0 ;; esac
+    command -v "$CLIENT_BIN" >/dev/null 2>&1 || return 0
+    # In a subshell first: a setting the command cannot be built from ends that, not the uninstall.
+    ( LEAVE=1; NO_FORWARD=1; build ) >/dev/null 2>&1 || return 0
+    LEAVE=1; NO_FORWARD=1
+    build
+    LEAVE=0; NO_FORWARD=0
+    eval "set -- $ARGS"
+    tt_out="$DIR/telepy-$INSTALL_ID.told"
+    ( umask 077; : > "$tt_out" ) 2>/dev/null || return 0
+    "$CLIENT_BIN" "$@" </dev/null > "$tt_out" 2>/dev/null &
+    tt_pid=$!
+    # Its own output goes nowhere, so a caller reading this script's output is not kept waiting by it.
+    ( sleep 25; kill "$tt_pid" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
+    tt_guard=$!
+    wait "$tt_pid" 2>/dev/null
+    kill "$tt_guard" 2>/dev/null
+    TOLD=$(sed -n 's/^TELEPY|left|\([a-z]*\).*/\1/p' "$tt_out" 2>/dev/null | head -n 1)
+    rm -f "$tt_out"
+}
+
 uninstall() {
     unset GREP_OPTIONS 2>/dev/null || true
     # A reader that stops reading (| head) must not end this half way, and neither must the terminal going away
@@ -537,6 +576,8 @@ uninstall() {
     if [ "$SERVICE" != loop ] && [ -n "$SERVICE_FILE" ] && [ -e "$SERVICE_FILE" ]; then
         fail "could not remove $SERVICE_FILE (it needs root: run this again from an account that may use sudo)" 77
     fi
+    # While the key, the pinned host keys and the carrier are still here.
+    tell_telepy
     # dbclient pinned the gateway in the account's own known_hosts: only the lines this install added go.
     if [ -n "$DBCLIENT_KNOWN_HOSTS" ] && [ -f "$DBCLIENT_KNOWN_HOSTS" ]; then
         values KNOWN_HOSTS_LINE > "$DBCLIENT_KNOWN_HOSTS.telepy-lines"
@@ -553,8 +594,12 @@ uninstall() {
     printf 'Stopped the tunnel and removed its files.\n'
     login_key
     tunnel_key
-    # Telepy cannot know the service was taken off here: the tunnel stays in its list, offline.
-    [ -z "$SERVER" ] || printf 'The tunnel is still listed in Telepy, as offline: delete it there too if it is not coming back (%s).\n' "$SERVER"
+    case "$TOLD" in
+        noted|known) printf 'Telepy was told that the tunnel was removed here. It stays in its list, marked so, until you delete it there or it connects again%s.\n' "${SERVER:+ ($SERVER)}" ;;
+        connected) printf 'Telepy still sees this tunnel connected (is its service still running here, or another copy of it somewhere?), so it was not marked as removed there%s.\n' "${SERVER:+ ($SERVER)}" ;;
+        other) printf 'This was not the install Telepy has on record for the tunnel, so it was not marked as removed there%s.\n' "${SERVER:+ ($SERVER)}" ;;
+        *) printf 'Telepy could not be told. If the tunnel is still listed there, it shows as offline: delete it there too if it is not coming back%s.\n' "${SERVER:+ ($SERVER)}" ;;
+    esac
     [ "$LEFT_UNDONE" = 0 ] || exit 1
 }
 

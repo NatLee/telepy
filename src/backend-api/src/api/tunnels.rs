@@ -144,6 +144,12 @@ async fn list_json(state: &AppState, user_id: i64, is_superuser: bool) -> ApiRes
                 (false, Some(at)) => json!(crate::util::db_to_iso_utc_z(at)),
                 _ => Value::Null,
             });
+            // 裝置說它那邊的通道服務被移除了（`gateway::leave`）；連著的時候不算。時間給每個看得到的人，從哪個位址說的只給
+            // 管理通道的人。/ The device said its tunnel service was removed there (`gateway::leave`); not while it is
+            // connected. The time is for every viewer, the address it came from only for those who manage the tunnel.
+            let left = if listening { None } else { t.left_at.as_deref() };
+            v.put("left_at", json!(left.map(crate::util::db_to_iso_utc_z)));
+            v.put("left_from", json!(left.filter(|_| decides).and(t.left_from.as_deref())));
             v
         })
         .collect())

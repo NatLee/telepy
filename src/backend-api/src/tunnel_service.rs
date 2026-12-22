@@ -603,6 +603,8 @@ mod tests {
             record_sessions: false,
             terminal_detach_policy: "user".into(),
             way_in: None,
+            left_at: None,
+            left_from: None,
         }
     }
 

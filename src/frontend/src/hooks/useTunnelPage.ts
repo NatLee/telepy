@@ -19,6 +19,7 @@ export type TunnelPageState = "loading" | "ok" | "missing" | "error";
 /** 這些通知一來就靜默重抓（只要跟這條有關，或沒說是哪條）。/ These refetch quietly when about this tunnel (or none named). */
 const RELOAD_ON = [
     NOTIFICATION_ACTIONS.TUNNEL_IP_CHANGED,
+    NOTIFICATION_ACTIONS.TUNNEL_LEFT,
     NOTIFICATION_ACTIONS.DEVICE_WARNING,
     NOTIFICATION_ACTIONS.DEVICE_FACTS_UPDATED,
     NOTIFICATION_ACTIONS.TUNNEL_SHARED,

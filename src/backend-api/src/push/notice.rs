@@ -98,6 +98,7 @@ pub fn notice(kind: Kind, lang: Lang, tunnel: Option<&TunnelRef>, data: &Value, 
     let tag = match kind {
         Kind::CommandApprovalRequested => format!("command-{}", data.get("request_id").and_then(Value::as_i64).unwrap_or(0)),
         Kind::TunnelIpChanged => format!("ip-{tid}"),
+        Kind::TunnelLeft => format!("left-{tid}"),
         Kind::TunnelHostKeyChanged => format!("hostkey-{tid}"),
         Kind::DeviceClaimAttempt => format!("claim-{tid}"),
         Kind::DeviceWarning => format!("warning-{tid}"),

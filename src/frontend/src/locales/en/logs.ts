@@ -58,6 +58,8 @@ export const logs = {
     "logs.event.degraded": "SSH not answering",
     "logs.event.recovered": "SSH answering again",
     "logs.event.ip_changed": "IP changed",
+    "logs.event.left": "Removed on device",
+    "logs.event.leave_refused": "Removal not taken",
     "logs.event.ip_rotated": "New IP, same network",
     "logs.event.expired_key": "Key expired",
     "logs.event.recording_setting": "Recording setting",

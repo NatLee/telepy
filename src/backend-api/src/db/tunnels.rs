@@ -28,6 +28,11 @@ pub struct Tunnel {
     /// 裝置設定成怎麼連 Telepy：`ssh` / `websocket`；還不知道 = None（見 [`set_way_in`]、[`super::periods::open`]）。
     /// How the device is set up to reach Telepy: `ssh` / `websocket`; None = not known yet.
     pub way_in: Option<String>,
+    /// 裝置說它那邊的通道服務被移除了：什麼時候（見 [`mark_left`]）。只是記號，轉發再登記上來就清掉。
+    /// When the device said its tunnel service was removed there (see [`mark_left`]). A mark: gone once a forward registers again.
+    pub left_at: Option<String>,
+    /// 從哪個位址說的（給管理通道的人看）。/ The address it said so from (for those who manage the tunnel).
+    pub left_from: Option<String>,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -52,7 +57,7 @@ pub struct UsernameWithCreator {
     pub created_by: String,
 }
 
-const T_COLS: &str = "id, user_id, host_friendly_name, key, reverse_port, description, default_username_id, created_at, updated_at, require_step_up, record_sessions, terminal_detach_policy, way_in";
+const T_COLS: &str = "id, user_id, host_friendly_name, key, reverse_port, description, default_username_id, created_at, updated_at, require_step_up, record_sessions, terminal_detach_policy, way_in, left_at, left_from";
 const T: &str = "authorized_keys_reverseserverauthorizedkeys";
 const U_COLS: &str = "id, user_id, reverse_server_id, username, created_at, updated_at";
 const U: &str = "authorized_keys_reverseserverusernames";
@@ -63,6 +68,20 @@ const U: &str = "authorized_keys_reverseserverusernames";
 pub async fn set_way_in(db: &Db, id: i64, way: &str) -> sqlx::Result<()> {
     sqlx::query(&format!("UPDATE {T} SET way_in = ? WHERE id = ?")).bind(way).bind(id).execute(&db.write).await?;
     Ok(())
+}
+
+/// 記下「裝置說它那邊的服務被移除了」。已經記著的不再動（時間與位址是第一次說的那次），回傳這次有沒有記上。
+/// Record that the device said its service was removed there. A mark already there is left as it is (the first
+/// time's moment and address); the answer is whether this call set it.
+pub async fn mark_left(db: &Db, id: i64, from: &str) -> sqlx::Result<bool> {
+    let r = sqlx::query(&format!("UPDATE {T} SET left_at = ?, left_from = ? WHERE id = ? AND left_at IS NULL")).bind(now_db()).bind(from).bind(id).execute(&db.write).await?;
+    Ok(r.rows_affected() == 1)
+}
+
+/// 拿掉那個記號（通道又連上了）。/ Take the mark off (the tunnel is connected again).
+pub async fn clear_left(db: &Db, id: i64) -> sqlx::Result<bool> {
+    let r = sqlx::query(&format!("UPDATE {T} SET left_at = NULL, left_from = NULL WHERE id = ? AND left_at IS NOT NULL")).bind(id).execute(&db.write).await?;
+    Ok(r.rows_affected() == 1)
 }
 
 pub async fn by_id(db: &Db, id: i64) -> sqlx::Result<Option<Tunnel>> {

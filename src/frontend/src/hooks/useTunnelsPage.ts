@@ -122,6 +122,12 @@ export function useTunnelsPage() {
             if (notice && allowNotification(msg, "toast")) showToast(t(notice.key, notice.vars), "warning");
             reloadSoon();
         },
+        [NOTIFICATION_ACTIONS.TUNNEL_LEFT]: (msg) => {
+            // 有人在裝置上把通道的服務移除了：列表換成「已在裝置上移除」；提醒一小時內只有一次（`notify`）。
+            // Someone removed the tunnel's service on the device: the list shows it; the reminder comes once an hour (`notify`).
+            if (msg.notify !== false && allowNotification(msg, "toast")) showToast(t("tunnels.removedToast", { name: String(msg.tunnel_name ?? `#${msg.tunnel_id ?? "?"}`) }), "warning");
+            reloadSoon();
+        },
         [NOTIFICATION_ACTIONS.DEVICE_WARNING]: (msg) => {
             // 裝置需要注意（磁碟快滿、記憶體不足…）：提醒一次並刷新列表上的標記。/ A device needs attention: tell, then refresh the chip.
             const kinds = Array.isArray(msg.warnings) ? (msg.warnings as string[]).filter((k) => (WARNING_KINDS as string[]).includes(k)) : [];

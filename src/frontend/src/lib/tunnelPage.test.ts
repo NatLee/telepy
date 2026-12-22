@@ -35,9 +35,11 @@ test("a tunnel page path is /tunnels/<digits> only", () => {
 
 test("the overview flags the most urgent things first, each with its tab", () => {
     assert.deepEqual(attentionItems({}), []);
-    const all = attentionItems({ hostKeyChanged: true, degraded: true, deviceWarnings: 2, olderInstall: 1, nameOk: false, accessRequests: 3 });
+    const all = attentionItems({ hostKeyChanged: true, left: true, degraded: true, deviceWarnings: 2, olderInstall: 1, nameOk: false, accessRequests: 3 });
     assert.deepEqual(all.map((a) => [a.kind, a.tab]), [
         ["host_key", "identity"],
+        // 在裝置上被移除了：去設定分頁（刪除在那裡）。/ Removed on the device: the settings tab, where delete is.
+        ["left", "settings"],
         ["degraded", "device"],
         ["device_warning", "device"],
         ["older_install", "connection"],
@@ -46,6 +48,6 @@ test("the overview flags the most urgent things first, each with its tab", () =>
     ]);
     // 機器是別人的就不再說主機金鑰；多出來的服務比舊名稱要緊。/ Claimed replaces the host-key line; an extra copy beats an old name.
     assert.deepEqual(attentionItems({ deviceClaimed: true, hostKeyChanged: true, extraInstall: 1, olderInstall: 2 }).map((a) => a.kind), ["claimed", "extra_install"]);
-    for (const a of attentionItems({ deviceClaimed: true, degraded: true, deviceWarnings: 1, extraInstall: 1, nameOk: false, accessRequests: 1 })) assert.ok(a.key in en, a.key);
+    for (const a of attentionItems({ deviceClaimed: true, left: true, degraded: true, deviceWarnings: 1, extraInstall: 1, nameOk: false, accessRequests: 1 })) assert.ok(a.key in en, a.key);
     assert.equal(attentionItems({ nameOk: true }).length, 0);
 });

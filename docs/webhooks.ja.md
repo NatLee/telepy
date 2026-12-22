@@ -57,6 +57,7 @@ Webhook は、Telepy の通知をブラウザーの外へ送る仕組みです�
 | `tunnel.offline` / `tunnel.online` | トンネルの状態 | オーナーとすべての共有先 | ✓ |
 | `tunnel.degraded` / `tunnel.recovered` | トンネルの状態 | オーナーとすべての共有先 | ✓ |
 | `tunnel.ip_changed` | デバイスの識別 | オーナーと ADMIN の共有先。別のネットワークまたは別の国に移ったときだけ送られます（下記参照） | ✓ |
+| `tunnel.left` | デバイスの識別 | オーナーと ADMIN の共有先。デバイス上でトンネルのサービスがアンインストールされ、デバイスが終了前に通知したとき。トンネルごとに 1 時間に 1 回まで | ✓ |
 | `tunnel.host_key_changed` | デバイスの識別 | オーナーとすべての共有先 | ✓ |
 | `device.claim_attempt` | デバイスの識別 | オーナーと ADMIN の共有先 | ✓ |
 | `tunnel.device_warning` | デバイスの識別 | オーナーと ADMIN の共有先 | ✓ |

@@ -168,7 +168,7 @@ export function TunnelPageView() {
             <PageHeader
                 icon={<Server />}
                 title={tunnel.host_friendly_name}
-                titleAddon={<TunnelStatusPill health={health} lastSeenAt={tunnel.last_seen_at} />}
+                titleAddon={<TunnelStatusPill health={health} lastSeenAt={tunnel.last_seen_at} leftAt={tunnel.left_at} />}
                 description={tunnel.description || undefined}
                 back={{ href: "/tunnels", label: t("tunnelPage.backToList") }}
                 actions={<TunnelActions tunnel={tunnel} {...actions} />}

@@ -830,3 +830,22 @@ fn long_running_commands_keep_running_on_closed_pipes() {
     assert!(!keeps_running_on_closed_pipes(&cmd(&["telepy", "ls"])));
     assert!(!keeps_running_on_closed_pipes(&cmd(&["telepy", "examples"])));
 }
+
+/// 列表上的狀態：離線、而且裝置說它那邊的服務被移除了才寫 `removed`；連著的（那句話過時了）與一般離線的照 `health`。
+/// The state a list shows: `removed` only for an offline tunnel whose device said its service was removed there; a
+/// connected one (the word is out of date) and a plain offline one show their `health`.
+#[test]
+fn a_tunnel_removed_on_its_device_reads_removed_only_while_offline() {
+    use serde_json::json;
+    for (tunnel, word) in [
+        (json!({"health": "offline", "left_at": "2026-12-22T10:00:00Z"}), "removed"),
+        (json!({"health": "offline", "left_at": null}), "offline"),
+        (json!({"health": "offline"}), "offline"),
+        (json!({"health": "online", "left_at": "2026-12-22T10:00:00Z"}), "online"),
+        (json!({"health": "degraded", "left_at": "2026-12-22T10:00:00Z"}), "degraded"),
+        (json!({"health": "never", "left_at": "2026-12-22T10:00:00Z"}), "never"),
+    ] {
+        assert_eq!(cmd::health_word(&tunnel), word, "{tunnel}");
+    }
+    assert_eq!(color::health("removed"), color::WARN, "it waits for its owner, like a warning");
+}

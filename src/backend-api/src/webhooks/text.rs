@@ -107,6 +107,7 @@ pub fn title(kind: Kind, lang: Lang) -> String {
         Kind::TunnelDegraded => ("SSH 沒有回應", "SSH が応答しない"),
         Kind::TunnelRecovered => ("SSH 恢復回應", "SSH が復旧"),
         Kind::TunnelIpChanged => ("裝置換了 IP", "デバイスの IP が変更"),
+        Kind::TunnelLeft => ("通道在裝置上被移除了", "デバイス側でトンネルを削除"),
         Kind::TunnelHostKeyChanged => ("裝置的 host key 變了", "ホストキーが変更"),
         Kind::DeviceClaimAttempt => ("別的帳號想接管裝置", "別アカウントによるデバイスの登録"),
         Kind::DeviceWarning => ("裝置需要注意", "デバイスの要確認"),
@@ -192,6 +193,15 @@ pub fn sentence(kind: Kind, lang: Lang, tunnel: Option<&TunnelRef>, d: &Value) -
                 ),
                 _ => tri(lang, format!("{t} connected from a new IP address: {ip} (was {prev})"), format!("{t} 從新的 IP 連上來：{ip}（之前是 {prev}）"), format!("{t} が新しい IP アドレスから接続しました：{ip}（以前は {prev}）")),
             }
+        }
+        Kind::TunnelLeft => {
+            let from = s(d, "from");
+            tri(
+                lang,
+                format!("The tunnel service of {t} was removed on the device (reported from {from}). The tunnel is still in Telepy: delete it if it is not coming back."),
+                format!("{t} 的通道服務在裝置上被移除了（從 {from} 回報）。通道還留在 Telepy：不打算接回來的話可以刪除。"),
+                format!("{t} のトンネルサービスがデバイス側で削除されました（{from} から通知）。トンネルは Telepy に残っています。戻す予定がなければ削除してください。"),
+            )
         }
         Kind::TunnelHostKeyChanged => {
             let fp = s(d, "fingerprint");

@@ -99,6 +99,9 @@ pub struct TunnelArgs {
     pub keepalive: u64,
     pub user: String,
     pub probe: bool,
+    /// 不開通道，只說一聲「這條通道的服務在這台機器被移除了」（[`LEAVE_COMMAND`]）。/ No tunnel: only say that this
+    /// tunnel's service was removed on this machine ([`LEAVE_COMMAND`]).
+    pub leave: bool,
     pub help: bool,
 }
 
@@ -117,6 +120,7 @@ impl Default for TunnelArgs {
             keepalive: 30,
             user: "telepy".into(),
             probe: false,
+            leave: false,
             help: false,
         }
     }
@@ -128,6 +132,7 @@ usage: telepy-carrier tunnel --identity KEY (--host-key 'TYPE BASE64' | --known-
                              [--proxy http://[user:pass@]host:port | --no-proxy] [--keepalive SECS] [--user telepy]\n\
                              [--user-agent UA]\n\
        telepy-carrier tunnel --probe [--host-key … | --known-hosts …] [--server …] [--ws …]\n\
+       telepy-carrier tunnel --leave --identity KEY (--host-key … | --known-hosts …) [--server …] [--ws …] [--user …]\n\
        telepy-carrier keygen [-C COMMENT] FILE\n\n\
   --identity KEY      the tunnel's private key (OpenSSH format, no passphrase; `telepy-carrier keygen` makes one)\n\
   --host-key LINE     a host key of Telepy's gateway (repeatable); a different key refuses the connection\n\
@@ -147,7 +152,10 @@ usage: telepy-carrier tunnel --identity KEY (--host-key 'TYPE BASE64' | --known-
                       0 = off)\n\
   --user NAME         the gateway login (default telepy)\n\
   --probe             only check the way to the gateway: full key exchange, no key offered; prints PROBE=ok|hostkey|\n\
-                      unreachable|closed, the gateway's HOST_KEY and FINGERPRINT, and WAY=ssh|web\n\n\
+                      unreachable|closed, the gateway's HOST_KEY and FINGERPRINT, and WAY=ssh|web\n\
+  --leave             open no tunnel: log in with the tunnel's key and tell Telepy that this tunnel's service was\n\
+                      removed on this machine (what the launcher's uninstall does); prints Telepy's answer,\n\
+                      TELEPY|left|noted|known|connected|other|failed, and exits 0 when Telepy now knows\n\n\
 It exits when the connection ends (1; 3 = wrong host key, 4 = nothing reachable) and is meant to be restarted by a\n\
 service manager; SIGTERM ends it cleanly (0). No shell, no agent forwarding, no ~/.ssh/config: one forward only.\n";
 
@@ -195,6 +203,7 @@ pub fn parse_tunnel_args<I: IntoIterator<Item = String>>(args: I) -> Result<Tunn
             }
             "--no-proxy" if inline.is_none() => t.no_proxy = true,
             "--probe" if inline.is_none() => t.probe = true,
+            "--leave" if inline.is_none() => t.leave = true,
             "--help" | "-h" => t.help = true,
             other => return Err(format!("unknown option {other} (see telepy-carrier tunnel --help)")),
         }
@@ -539,6 +548,13 @@ async fn session(args: &TunnelArgs, note: &dyn Fn(&str), seen: &Arc<Mutex<Option
         Err(e) => return Err(fail(EXIT_FAILED, "other", format!("logging in to Telepy failed: {e}"))),
     }
 
+    // --leave：不開通道，說完就走。/ --leave: no tunnel; say the word and go.
+    if args.leave {
+        let said = say_leave(&handle).await;
+        let _ = tokio::time::timeout(Duration::from_secs(3), handle.disconnect(Disconnect::ByApplication, "", "en")).await;
+        return said;
+    }
+
     // 4. 反向 forward（0 = gateway 依金鑰給這條隧道自己的號碼）。/ The reverse forward (0 = the tunnel's own number).
     let asked = args.forward.remote;
     let port = match handle.tcpip_forward("localhost", asked).await {
@@ -588,6 +604,44 @@ async fn session(args: &TunnelArgs, note: &dyn Fn(&str), seen: &Arc<Mutex<Option
             leave("moving to the SSH port").await;
             Ok(EXIT_FAILED)
         }
+    }
+}
+
+/// 通道金鑰在 gateway 上唯一能執行的那個字（`telepy_server::gateway::leave::COMMAND`；`tests/e2e.rs` 對著真的 gateway 跑）。
+/// The one word a tunnel's key may run on the gateway (`telepy_server::gateway::leave::COMMAND`; `tests/e2e.rs` runs it
+/// against the real gateway).
+pub const LEAVE_COMMAND: &str = "telepy-leave";
+/// 等 Telepy 回答多久（它自己會等剛停掉的服務斷線，最多 5 秒）。/ How long Telepy gets to answer (it waits up to 5 s
+/// itself for the service that was just stopped to drop).
+const LEAVE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// 說「這條通道的服務在這台機器被移除了」，把 Telepy 的回答原樣印出來。Telepy 說它知道了 = 0。
+/// Say that this tunnel's service was removed on this machine and print Telepy's answer as it came. 0 when Telepy
+/// says it knows.
+async fn say_leave(handle: &client::Handle<Client>) -> Result<i32, Fail> {
+    let older = "Telepy did not take the word (a Telepy from before this could be said?)";
+    let answer = async {
+        let mut channel = handle.channel_open_session().await.map_err(|e| format!("{older}: {e}"))?;
+        channel.exec(true, LEAVE_COMMAND).await.map_err(|e| format!("{older}: {e}"))?;
+        let (mut text, mut status) = (Vec::new(), None);
+        while let Some(msg) = channel.wait().await {
+            match msg {
+                russh::ChannelMsg::Data { data } => text.extend_from_slice(&data),
+                russh::ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
+                russh::ChannelMsg::Failure => return Err(older.to_string()),
+                russh::ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+        Ok((text, status))
+    };
+    match tokio::time::timeout(LEAVE_TIMEOUT, answer).await {
+        Ok(Ok((text, status))) => {
+            out!("{}", String::from_utf8_lossy(&text));
+            Ok(if status == Some(0) { EXIT_OK } else { EXIT_FAILED })
+        }
+        Ok(Err(why)) => Err(fail(EXIT_FAILED, "other", why)),
+        Err(_) => Err(fail(EXIT_FAILED, "timeout", format!("Telepy did not answer in {} s", LEAVE_TIMEOUT.as_secs()))),
     }
 }
 
@@ -695,6 +749,13 @@ mod tests {
         // --probe 不必帶金鑰，也可以不給 host key（只回報看到哪把）。/ A probe needs no key and may omit host keys.
         let p = args(&["--probe", "--server", "h:1"]).unwrap();
         assert!(p.probe && p.identity.is_none());
+        // --leave 跟開通道一樣要金鑰與 host key，但不必給 --forward。/ --leave needs the key and a host key like a
+        // tunnel does, and no --forward.
+        let l = args(&["--leave", "--identity", "/k", "--known-hosts", "/kh", "--server", "h:1", "--user", "telepy-k7m2q9xd"]).unwrap();
+        assert!(l.leave && !l.probe && l.user == "telepy-k7m2q9xd");
+        assert!(args(&["--leave", "--server", "h:1"]).unwrap_err().contains("--identity"));
+        assert!(args(&["--leave=1", "--identity", "/k", "--known-hosts", "/kh", "--server", "h:1"]).is_err());
+        assert!(TUNNEL_USAGE.contains("--leave"), "the launcher's uninstall runs it");
         assert!(args(&["--help"]).unwrap().help);
         let u = args(&["--probe", "--server", "h:1", "--user-agent", "Acme%2F1"]).unwrap();
         assert_eq!(u.user_agent.as_deref(), Some("Acme%2F1"));

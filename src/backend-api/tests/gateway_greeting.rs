@@ -1,7 +1,7 @@
 //! 直接 ssh 進 gateway（SSH lab）：個人金鑰拿到一段招呼（pty 時有 Tapi、exec 時純文字），exit 1、什麼都沒執行；
-//! sftp subsystem 失敗；隧道金鑰仍然開不了 session；一條連線最多同時 2 個招呼 channel。
+//! sftp subsystem 失敗；隧道金鑰的 session 什麼都執行不了；一條連線最多同時 2 個招呼 channel。
 //! Ssh-ing straight into the gateway: a personal key gets a greeting (Tapi with a pty, plain text for exec), exit 1,
-//! nothing run; the sftp subsystem fails; a tunnel key still gets no session; at most 2 greeting channels per connection.
+//! nothing run; the sftp subsystem fails; a tunnel key's session runs nothing; at most 2 greeting channels per connection.
 use crate::common;
 
 use std::path::Path;
@@ -73,9 +73,27 @@ async fn a_personal_key_gets_a_greeting_and_nothing_runs() {
     assert_eq!(code, Some(1));
     assert!(out.contains("ゲートウェイ") && out.contains("接続できるデバイスはまだありません") && !out.contains("tapi-box"), "{out}");
 
-    // 4) 隧道金鑰：session 照舊被拒。/ A tunnel key's session is still refused.
+    // 4) 隧道金鑰：一次只開得了一個 session，而且除了「這條通道在我這邊被移除了」（`tests/tunnel_left.rs`）什麼都做
+    // 不了：shell 與其他指令都失敗、channel 被關掉。/ A tunnel key gets one session at a time, and it can do nothing
+    // with it but say its tunnel was removed there (`tests/tunnel_left.rs`): a shell or any other command fails and
+    // the channel is closed.
     let h = russh_client(&lab, &dev.key.path).await;
-    assert!(h.channel_open_session().await.is_err(), "a tunnel key gets no session");
+    let mut only = h.channel_open_session().await.expect("a tunnel key's one session");
+    assert!(h.channel_open_session().await.is_err(), "a second session at once is refused");
+    only.exec(true, "id").await.unwrap();
+    let (mut refused, mut closed, mut printed) = (false, false, Vec::new());
+    while let Ok(Some(msg)) = tokio::time::timeout(Duration::from_secs(10), only.wait()).await {
+        match msg {
+            russh::ChannelMsg::Failure => refused = true,
+            russh::ChannelMsg::Data { data } => printed.extend_from_slice(&data),
+            russh::ChannelMsg::Close => {
+                closed = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(refused && closed && printed.is_empty(), "nothing is run or printed for a tunnel key: refused {refused}, closed {closed}, {printed:?}");
 
     // 5) 一條連線最多同時 2 個招呼 channel；關掉一個才能再開。/ At most 2 greeting channels at once per connection.
     let h = russh_client(&lab, &alice.key.path).await;

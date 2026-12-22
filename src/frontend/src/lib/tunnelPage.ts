@@ -45,7 +45,7 @@ export function isTunnelPagePath(pathname: string): boolean {
     return /^\/tunnels\/\d+\/?$/.test(pathname);
 }
 
-export type AttentionKind = "claimed" | "host_key" | "degraded" | "device_warning" | "extra_install" | "older_install" | "old_name" | "access_requests";
+export type AttentionKind = "claimed" | "host_key" | "left" | "degraded" | "device_warning" | "extra_install" | "older_install" | "old_name" | "access_requests";
 
 export interface AttentionItem {
     kind: AttentionKind;
@@ -59,6 +59,8 @@ export interface AttentionInput {
     hostKeyChanged?: boolean;
     deviceClaimed?: boolean;
     degraded?: boolean;
+    /** 裝置說通道的服務在它那邊被移除了（而且現在沒連著）。/ The device said its tunnel service was removed there (and it is not connected now). */
+    left?: boolean;
     /** 裝置資訊的警告數。/ How many device-facts warnings. */
     deviceWarnings?: number;
     extraInstall?: number;
@@ -70,7 +72,7 @@ export interface AttentionInput {
 }
 
 /**
- * 總覽上的「需要處理」：最要緊的在前（機器是別人的 > 主機金鑰變了 > sshd 沒回應 > 裝置警告 > 多出來的服務 > 舊名稱的
+ * 總覽上的「需要處理」：最要緊的在前（機器是別人的 > 主機金鑰變了 > 在裝置上被移除了 > sshd 沒回應 > 裝置警告 > 多出來的服務 > 舊名稱的
  * 服務 > 舊的通道名稱 > 等我決定的申請），每件帶它該去的分頁。
  * The overview's "needs attention", most urgent first, each with the tab that deals with it.
  */
@@ -78,6 +80,8 @@ export function attentionItems(a: AttentionInput): AttentionItem[] {
     const out: AttentionItem[] = [];
     if (a.deviceClaimed) out.push({ kind: "claimed", tab: "identity", key: "tunnelPage.attn.claimed", tone: "danger" });
     else if (a.hostKeyChanged) out.push({ kind: "host_key", tab: "identity", key: "tunnelPage.attn.hostKey", tone: "danger" });
+    // 不會自己回來：留著等它被裝回去，或到設定分頁刪掉。/ It will not come back by itself: keep it for a new install, or delete it on the settings tab.
+    if (a.left) out.push({ kind: "left", tab: "settings", key: "tunnelPage.attn.left", tone: "warning" });
     if (a.degraded) out.push({ kind: "degraded", tab: "device", key: "tunnelPage.attn.degraded", tone: "warning" });
     if (a.deviceWarnings) out.push({ kind: "device_warning", tab: "device", key: "tunnelPage.attn.deviceWarning", tone: "warning", count: a.deviceWarnings });
     if (a.extraInstall) out.push({ kind: "extra_install", tab: "connection", key: "tunnelPage.attn.extraInstall", tone: "warning", count: a.extraInstall });

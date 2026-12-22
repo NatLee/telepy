@@ -31,6 +31,15 @@ export interface Tunnel {
     health?: TunnelHealth;
     /** 離線時最後一次連線的時間（UTC）；連著或從沒連過時 null。/ When it was last connected; null while connected or never. */
     last_seen_at?: string | null;
+    /**
+     * 裝置說通道的服務在它那邊被移除了（在裝置上跑了 uninstall）的時間（UTC）；沒有、或連著時 null。通道本身還在，刪不刪
+     * 由擁有者決定；裝置再連上來就清掉。/ When the device said its tunnel service was removed there (an uninstall run on the
+     * device); null when it did not, or while connected. The tunnel stays until its owner deletes it, and the mark goes
+     * when the device connects again.
+     */
+    left_at?: string | null;
+    /** 從哪個位址說的（只給擁有者 / ADMIN）。/ The address it was said from (owner / ADMIN only). */
+    left_from?: string | null;
     /** 我有沒有釘選（每個人自己的）。/ Whether I pinned it (per user). */
     pinned?: boolean;
     /** 我把它放在哪個通道群組（每個人自己的）；null = 未分組。/ My tunnel group for it (personal); null = ungrouped. */
