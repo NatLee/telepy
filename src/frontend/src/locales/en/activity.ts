@@ -76,6 +76,7 @@ export const activity = {
     "activity.screenshotNote": "Took a screenshot (the image is never stored)",
     "activity.tool.list_tunnels": "List tunnels",
     "activity.tool.tunnel_status": "Tunnel status",
+    "activity.tool.delete_tunnel": "Delete a tunnel",
     "activity.tool.ssh_session_open": "Open session",
     "activity.tool.ssh_exec": "Run command",
     "activity.tool.ssh_session_close": "Close session",

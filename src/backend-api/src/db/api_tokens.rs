@@ -48,9 +48,10 @@ impl ApiToken {
     /// 存的 scope；`tunnels:manage` 一定帶著它包含的 `tunnels:join`（之前存的 token 只有前者）。
     /// The stored scopes; `tunnels:manage` always comes with the `tunnels:join` it includes (older tokens stored only it).
     pub fn scopes(&self) -> Vec<String> {
-        use crate::auth::api_tokens::{JOIN, MANAGE};
+        use crate::auth::api_tokens::{DELETE, JOIN, MANAGE};
         let mut v: Vec<String> = self.scope.split_whitespace().map(str::to_string).collect();
-        if let Some(at) = v.iter().position(|s| s == MANAGE).filter(|_| !v.iter().any(|s| s == JOIN)) {
+        // 標準順序：`tunnels:join` 在 `tunnels:delete` 與 `tunnels:manage` 之前。/ In canonical order: before both.
+        if let Some(at) = v.iter().position(|s| s == DELETE || s == MANAGE).filter(|_| v.iter().any(|s| s == MANAGE) && !v.iter().any(|s| s == JOIN)) {
             v.insert(at, JOIN.to_string());
         }
         v

@@ -39,7 +39,7 @@ pub const MAX_PER_TUNNEL: i64 = 20;
 /// `network:scan` (scans need owner or ADMIN and a tunnel token only has VIEW, so it could never be used; with
 /// `ssh:exec` it can run a scanner on the device itself).
 pub fn machine_scopes() -> Vec<&'static str> {
-    all_scopes().into_iter().filter(|s| *s != MANAGE && *s != SCAN && *s != JOIN).collect()
+    all_scopes().into_iter().filter(|s| *s != MANAGE && *s != SCAN && *s != JOIN && *s != DELETE).collect()
 }
 
 /// 通道 token 不能拿的 scope 為什麼不行（建立時的欄位錯誤）。/ Why a tunnel token may not carry a scope (the create field error).
@@ -47,6 +47,7 @@ pub fn machine_scope_refusal(scope: &str) -> Option<&'static str> {
     match scope {
         MANAGE => Some("A tunnel token can't manage the tunnel (tunnels:manage)."),
         JOIN => Some("A tunnel token can't make join commands (tunnels:join): a join puts a machine on a person's account."),
+        DELETE => Some("A tunnel token can't delete its tunnel (tunnels:delete): that is for the tunnel's owner or an ADMIN."),
         SCAN => Some("A tunnel token can't scan networks (network:scan): scans need the tunnel's owner or an ADMIN. With ssh:exec it can run a scanner on the device."),
         _ => None,
     }
@@ -57,7 +58,7 @@ pub const CACHE_TTL: Duration = Duration::from_secs(5);
 /// 「最後使用」最多多久寫一次。/ How often last-use may be written.
 pub const TOUCH_EVERY: Duration = Duration::from_secs(60);
 
-/// token 能拿的 scope：MCP 的全部 + `tunnels:manage`（REST 的寫入：建立 / 刪除 / 分享 / 標籤 / 結束 session）。
+/// token 能拿的 scope：MCP 的全部 + `tunnels:manage`（REST 的寫入：建立 / 修改 / 分享 / 標籤 / 結束 session；刪除通道是 [`DELETE`]）。
 /// Scopes a token may carry: every MCP scope plus `tunnels:manage` (REST writes).
 pub const MANAGE: &str = "tunnels:manage";
 /// 發 / 查 / 取消加入指令（新加入與重新加入）。`tunnels:manage` 包含它，所以舊的 token 照樣能用；OAuth 登入也能拿，
@@ -65,6 +66,15 @@ pub const MANAGE: &str = "tunnels:manage";
 /// Make, check and cancel join commands (new joins and rejoins). `tunnels:manage` includes it, so older tokens keep
 /// working; an OAuth sign-in may hold it too, when asked for by name (`oauth::OPT_IN_SCOPES`).
 pub const JOIN: &str = "tunnels:join";
+
+/// 刪除通道（以及刪除前的檢查、刪到一半跳過裝置）。**不包含在 `tunnels:manage` 裡**：刪了救不回來，所以要另外給、
+/// 給的時候要再確認一次（`oauth::DANGER_SCOPES`）。分出來之前就有 `tunnels:manage` 的 token，升級時補上它
+/// （`db::schema::migrations` 的 `manage_tokens_keep_delete`），原本能做的事不會少。
+/// Deleting a tunnel (with the check before it and skipping the device half way). **Not part of `tunnels:manage`**: a
+/// delete cannot be undone, so it is given apart and confirmed once more (`oauth::DANGER_SCOPES`). Tokens that held
+/// `tunnels:manage` before the split got it at the upgrade (`manage_tokens_keep_delete` in `db::schema::migrations`),
+/// so nothing they could do is lost.
+pub const DELETE: &str = "tunnels:delete";
 
 /// 一組 scope 有沒有給 `needed`：`tunnels:manage` 也算有 `tunnels:join`。/ Whether scopes grant `needed`:
 /// `tunnels:manage` counts as `tunnels:join` too.
@@ -266,12 +276,15 @@ pub const ROUTES: &[RouteRule] = {
         rule("DELETE", "/api/browser/sessions/*", BROWSER, Handler),
         rule("POST", "/api/browser/sessions/*/navigate|click|type", BROWSER, Handler),
         rule("GET", "/api/browser/sessions/*/text|screenshot", BROWSER, Handler),
-        // 管理：建立 / 改 / 刪隧道、分享、標籤、帳號、區網主機、加入裝置、結束 session。/ Management writes.
+        // 管理：建立 / 改隧道、分享、標籤、帳號、區網主機、加入裝置、結束 session。/ Management writes.
         rule("POST", "/api/reverse/server/keys", MANAGE, Unrestricted),
-        rule("PATCH|PUT|DELETE", "/api/reverse/server/keys/{t}", MANAGE, Path),
-        rule("GET", "/api/reverse/server/{t}/delete-check", MANAGE, Path),
-        rule("POST", "/api/reverse/server/{t}/delete/skip-device", MANAGE, Path),
-        // 裝置上的服務：盤點、改名（刪隧道本來就能移除它，所以同一個 scope）。/ The device's service: survey, rename.
+        rule("PATCH|PUT", "/api/reverse/server/keys/{t}", MANAGE, Path),
+        // 刪除通道是它自己的 scope：刪除前的檢查、刪除、刪到一半跳過裝置。/ Deleting a tunnel is a scope of its own:
+        // the check before it, the delete, skipping the device half way.
+        rule("DELETE", "/api/reverse/server/keys/{t}", DELETE, Path),
+        rule("GET", "/api/reverse/server/{t}/delete-check", DELETE, Path),
+        rule("POST", "/api/reverse/server/{t}/delete/skip-device", DELETE, Path),
+        // 裝置上的服務：盤點、改名。/ The device's service: survey, rename.
         rule("POST", "/api/reverse/server/{t}/device-install/survey|rename|tidy|switch|update", MANAGE, Path),
         // 重新加入這條通道：發一張只認它的加入指令。/ Rejoin this tunnel: a join command bound to it.
         rule("POST", "/api/reverse/server/{t}/rejoin", JOIN, Path),
@@ -468,6 +481,12 @@ mod tests {
     fn scopes_are_checked_and_ordered() {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         assert_eq!(parse_scopes(&s(&["tunnels:manage", "tunnels:read"])).unwrap(), s(&["tunnels:read", "tunnels:join", "tunnels:manage"]), "manage brings the join it includes");
+        // 刪除不在「管理」裡：要自己點名，管理的 token 沒有它。/ Deleting is not part of "manage": it is named by itself,
+        // and a manage token does not hold it.
+        assert_eq!(parse_scopes(&s(&["tunnels:manage", "tunnels:delete"])).unwrap(), s(&["tunnels:join", "tunnels:delete", "tunnels:manage"]));
+        assert!(!grants(&s(&["tunnels:read", "tunnels:join", "tunnels:manage"]), DELETE) && grants(&s(&["tunnels:delete"]), DELETE));
+        assert!(!machine_scopes().contains(&DELETE) && machine_scope_refusal(DELETE).is_some(), "a tunnel token never deletes its tunnel");
+        assert!(crate::oauth::DANGER_SCOPES.iter().all(|d| crate::oauth::is_opt_in_scope(d)), "what needs a second confirmation is never given unasked");
         assert_eq!(parse_scopes(&s(&["ssh:exec", "ssh:exec"])).unwrap(), s(&["ssh:exec"]));
         assert!(parse_scopes(&[]).is_err());
         assert!(parse_scopes(&s(&["admin"])).is_err());
@@ -525,7 +544,10 @@ mod tests {
             ("DELETE", "/api/browser/sessions/aib_x", rule("browser:use", Handler)),
             ("GET", "/api/browser/sessions/aib_x/navigate", Option::None),
             ("POST", "/api/reverse/server/keys", rule("tunnels:manage", Unrestricted)),
-            ("DELETE", "/api/reverse/server/keys/4", rule("tunnels:manage", Path(4))),
+            ("PATCH", "/api/reverse/server/keys/4", rule("tunnels:manage", Path(4))),
+            ("DELETE", "/api/reverse/server/keys/4", rule("tunnels:delete", Path(4))),
+            ("GET", "/api/reverse/server/4/delete-check", rule("tunnels:delete", Path(4))),
+            ("POST", "/api/reverse/server/4/delete/skip-device", rule("tunnels:delete", Path(4))),
             ("POST", "/tunnels/share/4", rule("tunnels:manage", Path(4))),
             ("DELETE", "/api/sessions/12", rule("tunnels:manage", Unrestricted)),
             // 帳號、兩步驟、token 本身、管理員設定、網頁登入：token 不能碰。/ Never reachable with a token.

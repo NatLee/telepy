@@ -552,6 +552,32 @@ async fn cli_against_the_server() {
     assert_eq!(o.code, 4, "{}", o.stderr);
     assert!(o.stderr.contains("API token was not given tunnels:join") && o.stderr.contains(&format!("telepy login {base}")) && o.stdout.is_empty(), "{}", o.stderr);
 
+    // telepy rm：刪除要 tunnels:delete（「管理」不含它）；沒有終端機又沒 --yes 就不刪，但會先列出會帶走什麼；--yes 才刪，
+    // 回的是伺服器的報告。/ telepy rm: deleting needs tunnels:delete (not part of "manage"); with no terminal and no
+    // --yes nothing is deleted, though what goes with the tunnel is listed first; --yes deletes, and the server's
+    // report comes back.
+    let r = lab.app.post("/api/reverse/server/keys", Some(&alice.token), json!({"host_friendly_name": "spare", "key": common::device_key("spare"), "reverse_port": common::lab::free_port()})).await;
+    assert_eq!(r.status.as_u16(), 201, "{}", r.text);
+    let spare = r.json["id"].as_i64().unwrap();
+    let o = telepy(h, &["--token", &read_only, "rm", "spare", "--yes"]).await;
+    assert_eq!(o.code, 4, "{}", o.stderr);
+    assert!(o.stderr.contains("API token was not given tunnels:delete") && o.stdout.is_empty(), "{}", o.stderr);
+    let r = lab.app.post("/api/auth/tokens", Some(&alice.token), json!({"name": "deleter", "scopes": ["tunnels:read", "tunnels:delete"], "confirm": ["tunnels:delete"], "expires_at": expires})).await;
+    assert_eq!(r.status.as_u16(), 201, "{}", r.text);
+    let deleter = r.json["secret"].as_str().unwrap().to_string();
+    let o = telepy(h, &["--token", &deleter, "rm", "spare@pi"]).await;
+    assert_eq!(o.code, 2, "a tunnel, not an account: {}", o.stderr);
+    let o = telepy(h, &["--token", &deleter, "rm", "spare"]).await;
+    assert!(o.code != 0 && o.stderr.contains("Deleting spare takes with it") && o.stderr.contains("offline, so nothing can be cleaned there") && o.stderr.contains("No terminal to ask in"), "{} {}", o.code, o.stderr);
+    assert!(telepy_server::db::tunnels::by_id(&lab.app.state.db, spare).await.unwrap().is_some(), "nobody typed its name, so it is still there");
+    let o = telepy(h, &["--token", &deleter, "rm", "spare", "--yes", "--json"]).await;
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    let report: serde_json::Value = serde_json::from_str(&o.stdout).unwrap_or_else(|e| panic!("{e}: {}", o.stdout));
+    assert!(report["deleted"] == true && report["steps"].is_array(), "{report}");
+    assert!(telepy_server::db::tunnels::by_id(&lab.app.state.db, spare).await.unwrap().is_none());
+    let o = telepy(h, &["--token", &deleter, "rm", "spare", "--yes"]).await;
+    assert!(o.code != 0 && o.stderr.contains("No tunnel called 'spare'"), "{}", o.stderr);
+
     // doctor 通過；撤銷 token 之後一切都失效。/ doctor passes; after a revoke everything fails.
     let o = telepy(h, &["doctor"]).await;
     assert!(o.stdout.contains("✓ sign-in: alice"), "{}", o.stdout);

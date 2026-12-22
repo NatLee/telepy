@@ -28,7 +28,7 @@ import { useShownSelection } from "@/hooks/useShownSelection";
 import { apiFetch } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { matchesTunnel } from "@/lib/oauthFlow";
-import { DEFAULT_SCOPES, TOKEN_SCOPES, toggleTokenScope, tokenExamples, type TokenLimits } from "@/lib/apiTokens";
+import { confirmedScopes, DEFAULT_SCOPES, TOKEN_SCOPES, toggleTokenScope, tokenExamples, type TokenLimits } from "@/lib/apiTokens";
 import { TokenExpiryField } from "@/components/tokens/TokenExpiryField";
 import { TokenMap } from "@/components/tokens/TokenMap";
 import { ProxyDestinationsField } from "@/components/tokens/ProxyDestinationsField";
@@ -130,7 +130,10 @@ export function ApiTokenCreateDialog({ isOpen, onClose, onCreate }: { isOpen: bo
         if (!valid || !expiresAt) return;
         setBusy(true);
         setMessage(null);
-        const r = await onCreate({ name: name.trim(), scopes, tunnel_ids: mode === "all" ? null : picked, expires_at: expiresAt, ...(proxy ? { proxy_destinations: destinations } : {}) });
+        // 危險的 scope 是在勾的時候確認過的（`ScopeChoices` 的那個視窗）；後端要它再被點名一次。/ A danger scope was confirmed
+        // when it was ticked (the dialog in `ScopeChoices`); the backend wants it named once more.
+        const confirm = confirmedScopes(scopes);
+        const r = await onCreate({ name: name.trim(), scopes, tunnel_ids: mode === "all" ? null : picked, expires_at: expiresAt, ...(proxy ? { proxy_destinations: destinations } : {}), ...(confirm.length > 0 ? { confirm } : {}) });
         setBusy(false);
         if (r.ok) {
             setCreated({ name: r.token.name, secret: r.secret });

@@ -52,6 +52,7 @@ telepy join cancel <id>                    # only while nobody has used it
 telepy rejoin box --print                  # set box's tunnel up again on its device, with its own key
 telepy rejoin box --now                    # have Telepy run it on box, through box's own tunnel
 telepy rejoin box --here                   # the same, on box itself
+telepy rm box                              # delete box for good: shows what goes with it, then asks for its name
 ```
 
 Run `telepy join` on the computer you want to add. It says what it is about to do and asks before it does it (`--yes` skips the question), runs the same script as the web's one command, and exits 0 once Telepy has logged in through the new tunnel. Run it as yourself, not with sudo: it asks for sudo itself when the tunnel becomes a system service, and `--no-sudo` makes it a service of your account. On Windows an administrator is asked for permission and the tunnel starts with the computer; for a standard account it starts when you sign in. If the script stops, or you press Ctrl+C or close the terminal before the computer starts to register, the join is cancelled. On Linux and macOS, closing the terminal after that still finishes the install; on Windows, keep the window open until it is done.

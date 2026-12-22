@@ -21,7 +21,7 @@ use crate::{color, table, ui};
 /// The top-level commands by group, in the order the help shows them. Every visible command is in exactly one (tested).
 pub const GROUPS: &[(&str, &[&str])] = &[
     ("Sign-in", &["login", "logout", "whoami", "password", "mfa", "admin", "api"]),
-    ("Devices", &["ls", "status", "ssh", "exec", "run", "snippets", "keys", "join", "rejoin"]),
+    ("Devices", &["ls", "status", "ssh", "exec", "run", "snippets", "keys", "join", "rejoin", "rm"]),
     ("Files", &["cp", "scp", "sftp", "rsync"]),
     ("Network", &["forward", "vpn", "vpn-service", "proxy", "lan", "browse"]),
     ("Sessions", &["sessions", "recordings"]),

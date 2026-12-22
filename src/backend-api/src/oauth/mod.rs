@@ -29,6 +29,7 @@ pub const SCOPES: &[(&str, &str)] = &[
     ("browser:use", "Browse the web through your devices with a remote browser (navigate, read pages, click, type, screenshots)"),
     ("proxy:use", "Use your devices as a network proxy: connections leave from the device, so they reach its network and sites see its address"),
     ("tunnels:join", "Make join and rejoin commands for your devices (a one-time install command, valid 30 minutes)"),
+    ("tunnels:delete", "Delete tunnels you own or administer, for good: their shares, recordings and tokens go with them"),
 ];
 
 /// 要明說才給的 scope：不在「沒指定 = 全部」裡，同意頁也不預先勾。加入指令能把一台機器掛到你的帳號上，所以 MCP app
@@ -36,10 +37,23 @@ pub const SCOPES: &[(&str, &str)] = &[
 /// Scopes given only when asked for by name: not part of "no scope = every scope", and not pre-ticked on the consent
 /// page. A join command puts a machine on your account, so an MCP app that names no scope does not get it, and when
 /// `telepy login` asks for it the person still ticks it themselves.
-pub const OPT_IN_SCOPES: &[&str] = &["tunnels:join"];
+pub const OPT_IN_SCOPES: &[&str] = &["tunnels:join", "tunnels:delete"];
 
 pub fn is_opt_in_scope(s: &str) -> bool {
     OPT_IN_SCOPES.contains(&s)
+}
+
+/// 會造成救不回來的事的 scope：除了要明說，還要人再確認一次（同意頁與 token 視窗跳出警告；建立 token 的 API 要在
+/// `confirm` 裡再點名一次）。刪掉的通道連同分享、錄影、授權都回不來，所以刪除不跟「管理」綁在一起（擁有者 2026-12-22：
+/// 「刪除應該是另外的 scope…要讓使用者 double check」）。一定也在 [`OPT_IN_SCOPES`] 裡。
+/// Scopes that can do what cannot be undone: besides being asked for by name, a person confirms them once more (a
+/// warning on the consent page and in the token dialog; the token API wants them named again in `confirm`). A
+/// deleted tunnel takes its shares, recordings and grants with it, so deleting is not part of "manage" (owner,
+/// 2026-12-22). Always opt-in scopes too.
+pub const DANGER_SCOPES: &[&str] = &["tunnels:delete"];
+
+pub fn is_danger_scope(s: &str) -> bool {
+    DANGER_SCOPES.contains(&s)
 }
 
 /// MCP 端點路徑（protected resource = `<issuer>/mcp`）。/ Path of the MCP endpoint.

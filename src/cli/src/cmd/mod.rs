@@ -13,6 +13,7 @@
 //! - `vpn_socks.rs`：本機的 SOCKS（`ssh -D`）、carrier 的轉接、重連 / the local SOCKS (`ssh -D`), the carrier bridge, reconnects
 //! - `vpn_up.rs`：`vpn --check`、跑起 VPN、特權那一半與 VPN 服務的指令 / `vpn --check`, running the VPN, the privileged half
 //! - `join.rs`：`join` / `rejoin` 印加入指令、`join status` / `wait` / `cancel` / `join` / `rejoin` print a join command, `join status` / `wait` / `cancel`
+//! - `rm.rs`：`rm` 刪除一條通道（先列出會帶走什麼、再確認一次）/ `rm` deletes a tunnel (what goes with it first, then a second check)
 //! - `exec.rs`、`cp.rs`、`sessions.rs`（session / 錄影 / 片段）、`keys_cmd.rs`、`doctor.rs`、`update_cmd.rs`、
 //!   `uninstall_cmd.rs`、`browse.rs`、`lan.rs`（`lan_map.rs` = `lan map` 的圖）、`tokens.rs`（`api tokens` / `api activity`）
 
@@ -30,6 +31,7 @@ mod keys_cmd;
 mod lan;
 mod lan_map;
 mod login;
+mod rm;
 mod sessions;
 mod ssh;
 mod tokens;
@@ -49,6 +51,7 @@ pub(crate) use keys_cmd::*;
 pub(crate) use lan::*;
 pub(crate) use lan_map::*;
 pub use login::*;
+pub(crate) use rm::*;
 pub(crate) use sessions::*;
 pub use ssh::*;
 pub(crate) use tokens::*;

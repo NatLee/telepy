@@ -10,6 +10,7 @@ import Link from "next/link";
 import { ArrowRight, CircleCheck, CircleX, CornerDownLeft, Search, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Input } from "@/components/ui/input";
 import { Chip, Section } from "@/components/ui/section";
 import { Segmented } from "@/components/ui/segmented";
@@ -134,6 +135,13 @@ export function ScopeChoices({
     const { t } = useI18n();
     const foldable = scopes.length > SCOPE_DETAILS_UP_TO;
     const [details, setDetails] = React.useState(!foldable);
+    // 救不回來的權限：勾之前先問一次，答應了才勾上（取消不用問）。/ A permission that cannot be undone asks before it is
+    // ticked and is ticked only on a yes (unticking never asks).
+    const [asking, setAsking] = React.useState<string | null>(null);
+    const toggle = (name: string, checked: boolean) => {
+        if (!checked && SCOPE_META[name]?.danger) setAsking(name);
+        else onToggle(name);
+    };
     const groups = [
         { changes: false, items: scopes.filter((s) => !SCOPE_META[s.name]?.changes) },
         { changes: true, items: scopes.filter((s) => SCOPE_META[s.name]?.changes) },
@@ -144,77 +152,99 @@ export function ScopeChoices({
         </button>
     ) : undefined;
     return (
-        <Section as="h2" title={t("oauth.permissions")} description={hint ?? t("oauth.permissionsHint")} action={action}>
-            <div className="@container overflow-hidden rounded-lg border border-border">
-                {groups.map((g) => {
-                    const picked = g.items.filter((s) => selected.includes(s.name)).length;
-                    return (
-                        <div key={String(g.changes)} className="border-b border-border last:border-b-0">
-                            {/* 組標題取代每一列的晶片：唯讀 / 可以變更 + 這組勾了幾項。/ The group header replaces a chip per row. */}
-                            <div className="flex items-center justify-between gap-3 border-b border-border bg-surface px-3 py-1.5 text-xs">
-                                <Chip tone={g.changes ? "warning" : "neutral"}>{t(g.changes ? "oauth.scope.canChange" : "oauth.scope.readOnly")}</Chip>
-                                <span className="text-muted-foreground tabular-nums">{t("oauth.scopeGroupCount", { count: picked, total: g.items.length })}</span>
+        <>
+            <Section as="h2" title={t("oauth.permissions")} description={hint ?? t("oauth.permissionsHint")} action={action}>
+                <div className="@container overflow-hidden rounded-lg border border-border">
+                    {groups.map((g) => {
+                        const picked = g.items.filter((s) => selected.includes(s.name)).length;
+                        return (
+                            <div key={String(g.changes)} className="border-b border-border last:border-b-0">
+                                {/* 組標題取代每一列的晶片：唯讀 / 可以變更 + 這組勾了幾項。/ The group header replaces a chip per row. */}
+                                <div className="flex items-center justify-between gap-3 border-b border-border bg-surface px-3 py-1.5 text-xs">
+                                    <Chip tone={g.changes ? "warning" : "neutral"}>{t(g.changes ? "oauth.scope.canChange" : "oauth.scope.readOnly")}</Chip>
+                                    <span className="text-muted-foreground tabular-nums">{t("oauth.scopeGroupCount", { count: picked, total: g.items.length })}</span>
+                                </div>
+                                <ul className="divide-y divide-border">
+                                    {g.items.map((s) => {
+                                        const meta = SCOPE_META[s.name];
+                                        const Icon = meta?.Icon;
+                                        const fixed = locked.includes(s.name);
+                                        const checked = fixed || selected.includes(s.name);
+                                        const text = copy?.[s.name] ?? meta;
+                                        const description = text ? t(text.description) : s.description;
+                                        const noteKey = showWhere ? whereNote(s.name) : null;
+                                        const beyond = scopeBeyond(s.name) !== null;
+                                        const warn = warnBeyond !== undefined && beyond && checked;
+                                        const note = noteKey ? { label: t(noteKey), detail: beyond && warnBeyond ? warnBeyond : undefined } : null;
+                                        return (
+                                            <li key={s.name}>
+                                                <label className={cn("flex gap-3 px-3 py-2", fixed ? "cursor-default" : "cursor-pointer hover:bg-muted/40", details && description ? "items-start" : "items-center")}>
+                                                    {/* data-tapi-scope：Tapi 版看到會改東西的權限被勾會提醒。/ The Tapi look warns when a scope that can change things is ticked. */}
+                                                    <input
+                                                        type="checkbox"
+                                                        className={cn("accent-primary", details && description && "mt-1")}
+                                                        checked={checked}
+                                                        disabled={fixed}
+                                                        onChange={() => !fixed && toggle(s.name, checked)}
+                                                        data-tapi-scope={meta?.changes ? "changes" : "read"}
+                                                    />
+                                                    {Icon && (
+                                                        <span className="shrink-0" title={note?.detail}>
+                                                            <Icon size={16} className={cn(details && description && "mt-0.5", meta?.danger && checked ? "text-destructive" : warn ? "text-warning" : checked ? "text-foreground" : "text-muted-foreground")} aria-hidden />
+                                                        </span>
+                                                    )}
+                                                    <span className="min-w-0 flex-1 text-sm">
+                                                        {/* 劃掉的只有名稱；附註不劃，放不下就換到下一行。/ Only the name is struck through, never the note, which wraps below when it doesn't fit. */}
+                                                        <span className="flex flex-wrap items-baseline gap-x-2">
+                                                            <span className={cn(checked ? "text-foreground" : "text-muted-foreground line-through decoration-muted-foreground/50")}>{text ? t(text.label) : s.name}</span>
+                                                            {fixed && <span className="text-xs text-muted-foreground">{t("oauth.scopeAlways")}</span>}
+                                                            {/* 救不回來的：勾不勾都標出來。/ What cannot be undone is marked, ticked or not. */}
+                                                            {meta?.danger && (
+                                                                <span className={cn("inline-flex items-center gap-1 text-xs", checked ? "text-destructive" : "text-muted-foreground")} data-testid="scope-danger">
+                                                                    <TriangleAlert size={12} className="shrink-0" aria-hidden />
+                                                                    {t("oauth.danger.note")}
+                                                                </span>
+                                                            )}
+                                                            {/* 在哪裡發生；往裝置以外的帶箭頭。/ Where it acts; past the device gets an arrow. */}
+                                                            {note && (
+                                                                <span className={cn("inline-flex items-start gap-1 text-xs", warn ? "text-warning" : "text-muted-foreground")} title={note.detail} data-testid="scope-note" data-warn={warn || undefined} data-beyond={beyond || undefined}>
+                                                                    {warn ? <TriangleAlert size={12} className="mt-0.5 shrink-0" aria-hidden /> : beyond ? <ArrowRight size={12} className="mt-0.5 shrink-0" aria-hidden /> : null}
+                                                                    {note.label}
+                                                                </span>
+                                                            )}
+                                                            {warn && note?.detail && <span className="sr-only">{note.detail}</span>}
+                                                            {/* 窄的時候代號接在附註後面。/ When narrow the code follows the note. */}
+                                                            <ScopeCode scope={s.name} className="@sm:hidden" />
+                                                        </span>
+                                                        {details && description && <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">{description}</span>}
+                                                    </span>
+                                                    {/* 代號固定在最右邊一欄，名稱換行也不會把它擠到下一行。/ The code keeps its own column on the right, so a wrapping name never pushes it down. */}
+                                                    <ScopeCode scope={s.name} className={cn("hidden shrink-0 @sm:inline", details && description && "mt-px")} />
+                                                </label>
+                                            </li>
+                                        );
+                                    })}
+                                </ul>
                             </div>
-                            <ul className="divide-y divide-border">
-                                {g.items.map((s) => {
-                                    const meta = SCOPE_META[s.name];
-                                    const Icon = meta?.Icon;
-                                    const fixed = locked.includes(s.name);
-                                    const checked = fixed || selected.includes(s.name);
-                                    const text = copy?.[s.name] ?? meta;
-                                    const description = text ? t(text.description) : s.description;
-                                    const noteKey = showWhere ? whereNote(s.name) : null;
-                                    const beyond = scopeBeyond(s.name) !== null;
-                                    const warn = warnBeyond !== undefined && beyond && checked;
-                                    const note = noteKey ? { label: t(noteKey), detail: beyond && warnBeyond ? warnBeyond : undefined } : null;
-                                    return (
-                                        <li key={s.name}>
-                                            <label className={cn("flex gap-3 px-3 py-2", fixed ? "cursor-default" : "cursor-pointer hover:bg-muted/40", details && description ? "items-start" : "items-center")}>
-                                                {/* data-tapi-scope：Tapi 版看到會改東西的權限被勾會提醒。/ The Tapi look warns when a scope that can change things is ticked. */}
-                                                <input
-                                                    type="checkbox"
-                                                    className={cn("accent-primary", details && description && "mt-1")}
-                                                    checked={checked}
-                                                    disabled={fixed}
-                                                    onChange={() => !fixed && onToggle(s.name)}
-                                                    data-tapi-scope={meta?.changes ? "changes" : "read"}
-                                                />
-                                                {Icon && (
-                                                    <span className="shrink-0" title={note?.detail}>
-                                                        <Icon size={16} className={cn(details && description && "mt-0.5", warn ? "text-warning" : checked ? "text-foreground" : "text-muted-foreground")} aria-hidden />
-                                                    </span>
-                                                )}
-                                                <span className="min-w-0 flex-1 text-sm">
-                                                    {/* 劃掉的只有名稱；附註不劃，放不下就換到下一行。/ Only the name is struck through, never the note, which wraps below when it doesn't fit. */}
-                                                    <span className="flex flex-wrap items-baseline gap-x-2">
-                                                        <span className={cn(checked ? "text-foreground" : "text-muted-foreground line-through decoration-muted-foreground/50")}>{text ? t(text.label) : s.name}</span>
-                                                        {fixed && <span className="text-xs text-muted-foreground">{t("oauth.scopeAlways")}</span>}
-                                                        {/* 在哪裡發生；往裝置以外的帶箭頭。/ Where it acts; past the device gets an arrow. */}
-                                                        {note && (
-                                                            <span className={cn("inline-flex items-start gap-1 text-xs", warn ? "text-warning" : "text-muted-foreground")} title={note.detail} data-testid="scope-note" data-warn={warn || undefined} data-beyond={beyond || undefined}>
-                                                                {warn ? <TriangleAlert size={12} className="mt-0.5 shrink-0" aria-hidden /> : beyond ? <ArrowRight size={12} className="mt-0.5 shrink-0" aria-hidden /> : null}
-                                                                {note.label}
-                                                            </span>
-                                                        )}
-                                                        {warn && note?.detail && <span className="sr-only">{note.detail}</span>}
-                                                        {/* 窄的時候代號接在附註後面。/ When narrow the code follows the note. */}
-                                                        <ScopeCode scope={s.name} className="@sm:hidden" />
-                                                    </span>
-                                                    {details && description && <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">{description}</span>}
-                                                </span>
-                                                {/* 代號固定在最右邊一欄，名稱換行也不會把它擠到下一行。/ The code keeps its own column on the right, so a wrapping name never pushes it down. */}
-                                                <ScopeCode scope={s.name} className={cn("hidden shrink-0 @sm:inline", details && description && "mt-px")} />
-                                            </label>
-                                        </li>
-                                    );
-                                })}
-                            </ul>
-                        </div>
-                    );
-                })}
-            </div>
-            {selected.length === 0 && <p className="text-xs text-destructive">{needOne ?? t("oauth.needOneScope")}</p>}
-        </Section>
+                        );
+                    })}
+                </div>
+                {selected.length === 0 && <p className="text-xs text-destructive">{needOne ?? t("oauth.needOneScope")}</p>}
+            </Section>
+            {/* 第二次確認：說清楚勾了會怎樣，答應了才勾上。/ The second check: what ticking it means, and it is ticked only on a yes. */}
+            <ConfirmDialog
+                isOpen={asking !== null}
+                onClose={() => setAsking(null)}
+                onConfirm={() => {
+                    if (asking) onToggle(asking);
+                    setAsking(null);
+                }}
+                title={t("oauth.danger.deleteTitle")}
+                message={t("oauth.danger.deleteBody")}
+                confirmText={t("oauth.danger.deleteConfirm")}
+                isDestructive
+            />
+        </>
     );
 }
 

@@ -12,6 +12,7 @@ export type ScopeWhere = "telepy" | "shell" | "sftp" | "scan" | "browser" | "pro
 export const SCOPE_WHERE: Readonly<Record<string, ScopeWhere>> = {
     "tunnels:read": "telepy",
     "tunnels:join": "telepy",
+    "tunnels:delete": "telepy",
     "tunnels:manage": "telepy",
     "ssh:exec": "shell",
     "ssh:files": "sftp",

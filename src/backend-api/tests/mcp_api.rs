@@ -277,6 +277,13 @@ const REDIRECT: &str = "http://localhost:33418/callback";
 const VERIFIER: &str = "verifier-verifier-verifier-verifier-verifier-0123";
 
 async fn oauth_token(app: &TestApp, web: &str, scope: &str, tunnel_ids: Value) -> (String, i64) {
+    oauth_token_picking(app, web, scope, tunnel_ids, &[]).await
+}
+
+/// 同上，同意時把 `scope` 裡的每一個都勾上，並把 `opt_in` 裡要明說才給的那幾個再點名一次（同意頁上自己勾的那一下）。
+/// The same, ticking every scope of `scope` when approving and naming the ask-by-name ones in `opt_in` once more (the
+/// tick a person makes on the consent page).
+async fn oauth_token_picking(app: &TestApp, web: &str, scope: &str, tunnel_ids: Value, opt_in: &[&str]) -> (String, i64) {
     let r = app.post("/api/oauth/register", None, json!({"client_name": "Test Agent", "redirect_uris": [REDIRECT], "token_endpoint_auth_method": "none"})).await;
     let client_id = r.json["client_id"].as_str().unwrap().to_string();
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(VERIFIER.as_bytes()));
@@ -284,7 +291,11 @@ async fn oauth_token(app: &TestApp, web: &str, scope: &str, tunnel_ids: Value) -
         .post(
             "/api/oauth/authorize",
             Some(web),
-            json!({"response_type": "code", "client_id": client_id, "redirect_uri": REDIRECT, "code_challenge": challenge, "code_challenge_method": "S256", "scope": scope, "approve": true, "tunnel_ids": tunnel_ids}),
+            if opt_in.is_empty() {
+                json!({"response_type": "code", "client_id": client_id, "redirect_uri": REDIRECT, "code_challenge": challenge, "code_challenge_method": "S256", "scope": scope, "approve": true, "tunnel_ids": tunnel_ids})
+            } else {
+                json!({"response_type": "code", "client_id": client_id, "redirect_uri": REDIRECT, "code_challenge": challenge, "code_challenge_method": "S256", "scope": scope, "approve": true, "tunnel_ids": tunnel_ids, "scopes": scope.split_whitespace().collect::<Vec<_>>(), "opt_in": opt_in})
+            },
         )
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
@@ -520,6 +531,50 @@ async fn sessions_exec_sftp_and_audit() {
     assert!(rows.iter().any(|e| e["tool"] == "ssh_session_close" && e["detail"].as_str().unwrap().starts_with("reason: closed_by_agent")));
     assert!(rows.iter().any(|e| e["tool"] == "ssh_session_open" && e["ok"] == true));
     let _ = (grant_id, s.admin_id);
+}
+
+/// agent 刪通道：預設的授權沒有 `tunnels:delete`（要人自己勾、再確認）；有了還要把通道的名字一字不差地帶上；
+/// 要人確認身分的通道一律不刪。刪掉之後回的是跟 REST 一樣的報告。
+/// An agent deleting a tunnel: a default grant has no `tunnels:delete` (a person ticks and confirms it); with it the
+/// tunnel's exact name still has to come along; a tunnel that asks people to confirm it's them is never deleted. What
+/// comes back is REST's own report.
+#[tokio::test]
+async fn an_app_deletes_a_tunnel_only_with_the_delete_scope_and_the_tunnels_name() {
+    let Some(s) = setup().await else { return };
+    let app = &s.app;
+    let r = app.post("/api/reverse/server/keys", Some(&s.web), json!({"host_friendly_name": "box-gone", "key": common::device_key("box-gone"), "reverse_port": 30998})).await;
+    let gone = r.json["id"].as_i64().unwrap();
+    let there = async || telepy_server::db::tunnels::by_id(&app.state.db, gone).await.unwrap().is_some();
+
+    let (full, _) = oauth_token(app, &s.web, "", json!(null)).await;
+    let (err, v) = call(app, &full, "delete_tunnel", json!({"tunnel_id": gone, "confirm_name": "box-gone"})).await;
+    assert!(err && v.as_str().unwrap().contains("tunnels:delete") && there().await, "every default scope together does not delete: {v}");
+    // 要了，但同意時什麼都沒勾選送回來（沒有清單 = 要明說才給的一個都不給）。/ Asked for, but the approval sent
+    // no list of ticked scopes back (no list = none of the ask-by-name ones).
+    let (unticked, _) = oauth_token(app, &s.web, "tunnels:read tunnels:delete", json!(null)).await;
+    let (err, v) = call(app, &unticked, "delete_tunnel", json!({"tunnel_id": gone, "confirm_name": "box-gone"})).await;
+    assert!(err && v.as_str().unwrap().contains("tunnels:delete") && there().await, "{v}");
+
+    let (deleter, _) = oauth_token_picking(app, &s.web, "tunnels:read tunnels:delete", json!(null), &["tunnels:delete"]).await;
+    let r = mcp_raw(app, Some(&deleter), json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).await;
+    let tool = r.json["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "delete_tunnel").expect("the tool is listed").clone();
+    assert!(tool["annotations"]["destructiveHint"] == true && tool["annotations"]["readOnlyHint"] == false && tool["inputSchema"]["required"].as_array().unwrap().iter().any(|f| f == "confirm_name"), "{tool}");
+    for wrong in ["", "box-Gone", "box-gone ", "30998"] {
+        let (err, v) = call(app, &deleter, "delete_tunnel", json!({"tunnel_id": gone, "confirm_name": wrong})).await;
+        assert!(err && v.as_str().unwrap().starts_with("Nothing was deleted") && !v.as_str().unwrap().contains("box-gone") && there().await, "a wrong name deletes nothing and is not answered with the right one: {wrong:?}: {v}");
+    }
+    // 要人確認身分的通道：agent 一律不刪。/ A tunnel that asks people to confirm it's them: never deleted by an agent.
+    sqlx::query("UPDATE authorized_keys_reverseserverauthorizedkeys SET require_step_up = 1 WHERE id = ?").bind(gone).execute(&app.state.db.write).await.unwrap();
+    let (err, v) = call(app, &deleter, "delete_tunnel", json!({"tunnel_id": gone, "confirm_name": "box-gone"})).await;
+    assert!(err && v.as_str().unwrap().contains("step-up") && there().await, "{v}");
+    sqlx::query("UPDATE authorized_keys_reverseserverauthorizedkeys SET require_step_up = 0 WHERE id = ?").bind(gone).execute(&app.state.db.write).await.unwrap();
+    // 沒有的通道跟看不到的通道一樣。/ A tunnel that is not there reads like one out of sight.
+    let (err, v) = call(app, &deleter, "delete_tunnel", json!({"tunnel_id": 999_999, "confirm_name": "box-gone"})).await;
+    assert!(err && v.as_str().unwrap().contains("not found"), "{v}");
+
+    let (err, v) = call(app, &deleter, "delete_tunnel", json!({"tunnel_id": gone, "confirm_name": "box-gone"})).await;
+    assert!(!err && v["deleted"] == true && v["steps"].is_array() && !there().await, "{v}");
+    assert!(telepy_server::db::tunnels::by_id(&app.state.db, s.tunnel_id).await.unwrap().is_some(), "only that tunnel went");
 }
 
 #[tokio::test]

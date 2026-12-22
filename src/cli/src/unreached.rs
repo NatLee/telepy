@@ -94,6 +94,13 @@ impl Unreached {
         Self { server: server.to_string(), why: why(e, e.is_timeout()) }
     }
 
+    /// 請求可能已經送到伺服器了嗎：逾時或半途斷線 = 可能（伺服器也許正在做）；查不到名稱、被拒絕、沒有路、憑證不對 = 根本
+    /// 沒送出去。/ May the request have reached the server: a timeout or a connection that broke off = maybe (the server
+    /// may be at work on it); no such name, refused, no route, a certificate it does not trust = it never left.
+    pub fn may_have_arrived(&self) -> bool {
+        matches!(self.why, Why::TimedOut | Why::CutOff | Why::Other(_))
+    }
+
     /// 只有「為什麼」那一句（`doctor` 的一欄）。/ Only the why (a value in `doctor`).
     pub fn reason(&self) -> String {
         words(&self.why).0

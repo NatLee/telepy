@@ -29,6 +29,18 @@ pub struct LanScanArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct DeleteTunnelArgs {
+    /// Tunnel id from list_tunnels
+    pub tunnel_id: i64,
+    /// The tunnel's exact name, given again as the confirmation. Ask the person first: a deleted tunnel does not come back
+    pub confirm_name: String,
+    /// Also remove what runs the tunnel on the device (default true; needs the device online)
+    pub remove_service: Option<bool>,
+    /// Also take the keys Telepy installed off the device (default true; needs the device online)
+    pub remove_device_keys: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct LanWakeArgs {
     /// Tunnel id from list_tunnels
     pub tunnel_id: i64,

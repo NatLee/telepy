@@ -9,7 +9,7 @@ import { addDays } from "./keyExpiry.ts";
 import type { SpotState } from "./flow.ts";
 
 /** 順序 = 後端 `auth::api_tokens::all_scopes`。/ Same order as the backend. */
-export const TOKEN_SCOPES = ["tunnels:read", "ssh:exec", "ssh:files", "network:scan", "browser:use", "proxy:use", "tunnels:join", "tunnels:manage"] as const;
+export const TOKEN_SCOPES = ["tunnels:read", "ssh:exec", "ssh:files", "network:scan", "browser:use", "proxy:use", "tunnels:join", "tunnels:delete", "tunnels:manage"] as const;
 export type TokenScope = (typeof TOKEN_SCOPES)[number];
 
 /** 新 token 預設勾的：只讀。/ Ticked by default for a new token: read-only. */
@@ -186,10 +186,24 @@ export function toggleTokenScope(prev: readonly string[], scope: string): string
 }
 
 /** 會改東西的 scope（其餘只讀）；跟 `SCOPE_META.changes` 一樣。/ Scopes that change things (the rest only read); as `SCOPE_META.changes`. */
-export const CHANGING_SCOPES: readonly string[] = ["ssh:exec", "ssh:files", "browser:use", "proxy:use", "tunnels:join", "tunnels:manage"];
+export const CHANGING_SCOPES: readonly string[] = ["ssh:exec", "ssh:files", "browser:use", "proxy:use", "tunnels:join", "tunnels:delete", "tunnels:manage"];
 
-/** CLI 登入（OAuth）能拿到的 scope：沒有 tunnels:manage（tunnels:join 有，要明說）。/ What a CLI sign-in (OAuth) can hold: no
- * tunnels:manage (tunnels:join yes, when asked for by name). */
+/**
+ * 救不回來的 scope（後端 `oauth::DANGER_SCOPES`）：勾的時候畫面會再確認一次，建立 token 時要在 `confirm` 裡再點名一次。
+ * `tunnels:manage` 不包含它：刪除通道是另外給的。
+ * Scopes that can do what cannot be undone (backend `oauth::DANGER_SCOPES`): the page asks once more when one is
+ * ticked, and creating a token names it again in `confirm`. `tunnels:manage` does not include it: deleting a tunnel is
+ * given apart.
+ */
+export const DANGER_SCOPES: readonly string[] = ["tunnels:delete"];
+
+/** 建立 token 時 `confirm` 要帶的：選了的危險 scope。/ What `confirm` carries when a token is created: the danger scopes picked. */
+export function confirmedScopes(scopes: readonly string[]): string[] {
+    return scopes.filter((s) => DANGER_SCOPES.includes(s));
+}
+
+/** CLI 登入（OAuth）能拿到的 scope：沒有 tunnels:manage（tunnels:join 與 tunnels:delete 有，要明說）。/ What a CLI sign-in
+ * (OAuth) can hold: no tunnels:manage (tunnels:join and tunnels:delete yes, when asked for by name). */
 export const OAUTH_SCOPES: readonly string[] = TOKEN_SCOPES.filter((s) => s !== "tunnels:manage");
 
 export type ScopeSummary = { kind: "all" } | { kind: "readOnly" } | { kind: "some"; count: number; total: number };

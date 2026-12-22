@@ -528,6 +528,25 @@ pub enum JoinAction {
 }
 
 #[derive(Args, Debug)]
+pub struct RmArgs {
+    /// Tunnel name or id (yours, or one you are an ADMIN on)
+    #[arg(add = ArgValueCompleter::new(complete::tunnel))]
+    pub tunnel: String,
+    /// Don't ask to type the tunnel's name first (for scripts; a delete cannot be undone)
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+    /// Leave the tunnel's service and the keys Telepy installed for people on the device (Telepy's own login key still goes)
+    #[arg(long)]
+    pub keep_device: bool,
+    /// Also revoke the apps that could reach this tunnel only
+    #[arg(long)]
+    pub revoke_apps: bool,
+    /// Machine-readable output: Telepy's report of the delete
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug)]
 pub struct RejoinArgs {
     /// Tunnel name or id (yours: only its owner can rejoin it)
     #[arg(add = ArgValueCompleter::new(complete::tunnel))]

@@ -22,6 +22,8 @@ export interface NewTokenBody {
     expires_at: string;
     /** 只有勾了 proxy:use 才送；null = 不限。/ Sent only with proxy:use; null = anywhere. */
     proxy_destinations?: string[] | null;
+    /** 危險的 scope 再點名一次（`DANGER_SCOPES`）。/ The danger scopes, named once more. */
+    confirm?: string[];
 }
 
 export type CreateResult = { ok: true; token: ApiToken; secret: string } | { ok: false; errors: Record<string, string>; message?: string } | { ok: false; cancelled: true };
