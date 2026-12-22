@@ -839,7 +839,7 @@ async fn an_account_that_stops_being_an_administrator_leaves_the_shared_file() {
     })
     .await;
     boxm.set_windows_admins(&[]);
-    lab.app.state.device_keys.forget_platform(telepy_server::device_keys::Device { tunnel_id: dev.tunnel_id, port: dev.reverse_port.into() });
+    lab.app.state.device_keys.forget_platform(dev.at());
     let tunnel = telepy_server::db::tunnels::by_id(&lab.app.state.db, dev.tunnel_id).await.unwrap().unwrap();
     let opts = telepy_server::device_keys::CleanupOptions { device_keys: true, device: true };
     let cleanup = wait::within("the cleanup", Duration::from_secs(60), telepy_server::device_keys::forget_tunnel(&lab.app.state, &tunnel, opts, &[], &Default::default())).await;
@@ -1257,7 +1257,7 @@ async fn a_promoted_administrators_revoked_key_does_not_come_back_on_demotion() 
     let r = lab.app.post(&path(dev.tunnel_id, "device-keys"), Some(&alice.token), json!({"user_key_ids": [alice_key], "accounts": [nat]})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let sync = || async {
-        lab.app.state.device_keys.forget_platform(telepy_server::device_keys::Device { tunnel_id: dev.tunnel_id, port: dev.reverse_port.into() });
+        lab.app.state.device_keys.forget_platform(dev.at());
         lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await
     };
     sync().await;
@@ -1318,7 +1318,7 @@ async fn a_delete_cleans_each_key_from_the_file_it_was_written_to() {
     let alice_key = key_id(&lab, &alice).await;
     let bare = alice.key.bare();
     let cleanup = async |dev: &common::lab::Device| {
-        lab.app.state.device_keys.forget_platform(telepy_server::device_keys::Device { tunnel_id: dev.tunnel_id, port: dev.reverse_port.into() });
+        lab.app.state.device_keys.forget_platform(dev.at());
         let tunnel = telepy_server::db::tunnels::by_id(&lab.app.state.db, dev.tunnel_id).await.unwrap().unwrap();
         let opts = telepy_server::device_keys::CleanupOptions { device_keys: true, device: true };
         wait::within("the cleanup", Duration::from_secs(60), telepy_server::device_keys::forget_tunnel(&lab.app.state, &tunnel, opts, &[], &Default::default())).await
@@ -1387,7 +1387,7 @@ async fn a_failed_probe_on_a_windows_device_writes_no_key_to_a_guessed_file() {
     let alice_key = key_id(&lab, &alice).await;
     lab.app.post(&path(dev.tunnel_id, "device-keys"), Some(&alice.token), json!({"user_key_ids": [alice_key], "accounts": [nat]})).await;
     let sync = || async {
-        lab.app.state.device_keys.forget_platform(telepy_server::device_keys::Device { tunnel_id: dev.tunnel_id, port: dev.reverse_port.into() });
+        lab.app.state.device_keys.forget_platform(dev.at());
         lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await
     };
     sync().await;
@@ -1443,7 +1443,7 @@ async fn an_own_file_cleanup_that_failed_is_retried_after_the_account_left() {
     let alice_key = key_id(&lab, &alice).await;
     lab.app.post(&path(dev.tunnel_id, "device-keys"), Some(&alice.token), json!({"user_key_ids": [alice_key], "accounts": [nat]})).await;
     let sync = || async {
-        lab.app.state.device_keys.forget_platform(telepy_server::device_keys::Device { tunnel_id: dev.tunnel_id, port: dev.reverse_port.into() });
+        lab.app.state.device_keys.forget_platform(dev.at());
         lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await
     };
     sync().await;
@@ -1518,7 +1518,7 @@ async fn a_restart_does_not_forget_that_a_device_is_windows() {
     let nat = lab.username(&alice, &dev, "nat").await;
     let pi = lab.username(&alice, &dev, "pi").await;
     let alice_key = key_id(&lab, &alice).await;
-    let device = telepy_server::device_keys::Device { tunnel_id: dev.tunnel_id, port: dev.reverse_port.into() };
+    let device = dev.at();
     // 只裝給一般帳號 pi：共用檔裡沒有任何紀錄。/ Installed for the plain account pi only: no record in the shared file.
     lab.app.post(&path(dev.tunnel_id, "device-keys"), Some(&alice.token), json!({"user_key_ids": [alice_key], "accounts": [pi]})).await;
     let r = lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await;
@@ -1718,7 +1718,7 @@ async fn a_demoted_account_that_cannot_log_in_does_not_keep_its_key_in_the_share
     let alice_key = key_id(&lab, &alice).await;
     lab.app.post(&path(dev.tunnel_id, "device-keys"), Some(&alice.token), json!({"user_key_ids": [alice_key], "accounts": [nat]})).await;
     let sync = || async {
-        lab.app.state.device_keys.forget_platform(telepy_server::device_keys::Device { tunnel_id: dev.tunnel_id, port: dev.reverse_port.into() });
+        lab.app.state.device_keys.forget_platform(dev.at());
         lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await
     };
     sync().await;

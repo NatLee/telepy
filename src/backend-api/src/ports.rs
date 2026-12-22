@@ -1,43 +1,53 @@
-//! 每個 reverse port 換主人的紀錄（#734）。一個全域的 epoch 計數；port 換主人（通道刪了、通道換了號碼或裝置金鑰、新通道拿到
-//! 它）時記下它在哪個 epoch 換的。任何「先查 DB 認出這個 port 屬於誰、之後才用」的事（gateway 認證後登記轉發、連線池握手後
-//! 入池），查之前先記下 epoch，用之前問「這個 port 在那之後換過主人嗎」：換過就作廢。查完 DB、還沒用的那段空檔就這樣蓋住了。
+//! 工作的目的地是誰，以及每個 reverse port 現在是誰的（#773）。
+//!
+//! 規則只有一條：**為一條通道留著的東西（轉發、池裡的連線、開著的檔案管理、交接）記著它是為哪個 [`Device`] 做的，等於現在的
+//! 那個就算數，不等於就作廢。** `Device` 從通道那一列讀出來；[`Ports`] 是「現在的那個」，由提交改動的同一步發布
+//! （`db::tunnels` 的 `published`：唯一的寫入連線還沒放手），所以發布的順序就是提交的順序，晚到的收尾不會蓋掉下一個主人。
 //! 純邏輯，測試在下面。
-//! Who owns each reverse port, as a record of changes (#734). One global epoch counter; when a port changes hands (its
-//! tunnel deleted, the tunnel's number or device key changed, a new tunnel took it) the epoch of that change is kept
-//! for the port. Anything that looks a port's owner up in the DB and uses it later (the gateway registering a forward
-//! after authentication, the pool adding a connection after its handshake) notes the epoch before looking, and before
-//! using asks "has this port changed hands since?": if so, it is void. That covers the gap between the lookup and the
-//! use. Pure; tests below.
+//! Who work is for, and whose each reverse port is now (#773). One rule: **whatever is kept for a tunnel (a forward, a
+//! pooled connection, an open file manager, a handover) remembers the [`Device`] it was made for; it is good while that
+//! equals the current one and void once it does not.** A `Device` is read from the tunnel's row; [`Ports`] is "the
+//! current one", published by the step that commits the change (`published` in `db::tunnels`: the one writer connection
+//! is still held), so the order of publishing is the order of committing and a late cleanup never overwrites the next
+//! owner. Pure; tests below.
+//!
+//! 機器的 host key 不在裡面：那是「信不信這台機器」，不是「要去哪裡」（`ssh::host_keys`）。/ The machine's host key is not part
+//! of it: that is whether a machine is trusted, not where the work goes (`ssh::host_keys`).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+
+use sha2::{Digest, Sha256};
 
 use crate::util::Locked;
 
-/// 一台裝置在 Telepy 裡是誰：它的通道（id），加上通道現在的 reverse port（連線用）。連到裝置的東西都以它為 key（連線池、
-/// 握手、gateway 的轉發核對），不是只用 port：port 會換主人，舊通道的請求拿著舊的 id，到不了新主人的機器。快取、快照、平台
-/// 也記在 id 底下。/ Who a device is to Telepy: its tunnel (id), plus the tunnel's current reverse port (to connect).
-/// Everything that reaches a device is keyed by it (the pool, the handshake, the gateway's forward check), not by the
-/// port alone: a port changes hands, and a request of the old tunnel carries the old id, so it cannot reach the new
-/// owner's machine. Caches, snapshots and the platform are kept under the id.
+/// 一個目的地：哪條通道、它的 reverse port、它的裝置金鑰（摘要；註解不算）。通道換了號碼或金鑰就是另一個目的地。
+/// A destination: the tunnel, its reverse port and its device key (a digest; the comment does not count). A tunnel that
+/// got another number or key is another destination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Device {
     pub tunnel_id: i64,
     pub port: i64,
+    key: [u8; 32],
 }
 
 impl Device {
     pub fn of(t: &crate::db::tunnels::Tunnel) -> Self {
-        Self { tunnel_id: t.id, port: t.reverse_port }
+        Self::new(t.id, t.reverse_port, &t.key)
+    }
+
+    pub fn new(tunnel_id: i64, port: i64, key: &str) -> Self {
+        let bare = crate::device_keys::authorized_keys::parse_public_key(key).map(|p| p.bare);
+        Self { tunnel_id, port, key: Sha256::digest(bare.as_deref().unwrap_or(key.trim())).into() }
     }
 }
 
-/// 這條通道已經不擁有這個 port（port 換了主人）：拿著舊身分的工作到此為止。這是終點，不是一般的連不上：任何退路、重試
-/// 都不能接著做（exec 退路、bulk 退回共用、遠端瀏覽器重試、換帳號再試）。/ The tunnel no longer owns the port (it changed
-/// hands): work holding the old identity ends here. Terminal, not an ordinary connect failure: no fallback or retry may
-/// follow (exec fallback, bulk falling back to shared, the remote browser's retries, another account).
-#[derive(Debug)]
+/// 這份工作的目的地已經不是現在的那個（通道刪了、換了 port 或裝置金鑰）。這是終點，不是一般的連不上：任何退路、重試
+/// 都不能接著做（exec 退路、bulk 退回共用、遠端瀏覽器重試、換帳號再試）。/ The work's destination is not the current one any
+/// more (the tunnel is gone, or has another port or device key). Terminal, not a connection failure: no fallback or
+/// retry may go on (the exec fallback, bulk falling back to the shared channel, the remote browser's retry, trying the
+/// next login).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Superseded;
 
 impl std::fmt::Display for Superseded {
@@ -59,34 +69,37 @@ pub fn superseded(e: &anyhow::Error) -> bool {
     e.chain().any(|c| c.is::<Superseded>())
 }
 
+/// 一次提交之後，一個 port 是誰的（None = 沒人）。/ Whose a port is after a commit (None: nobody's).
+pub type Owned = (i64, Option<Device>);
+
+/// 一條通道從 `before` 變成 `after`（None = 沒有這條）改了哪些 port 的主人；目的地沒變就是空的。
+/// Which ports' owners change when a tunnel goes from `before` to `after` (None: no such tunnel); empty when the
+/// destination is the same.
+pub fn changes(before: Option<Device>, after: Option<Device>) -> Vec<Owned> {
+    if before == after {
+        return Vec::new();
+    }
+    let left = before.filter(|b| after.is_none_or(|a| a.port != b.port)).map(|b| (b.port, None));
+    left.into_iter().chain(after.map(|a| (a.port, Some(a)))).collect()
+}
+
+/// 這個程序開始以來換過主人的 port 現在是誰的。沒在裡面 = 沒換過，資料庫裡讀到的就是。/ Whose each port is, for the ports
+/// that changed since the process started; one that is not here has not changed, and what the DB says holds.
 #[derive(Default)]
 pub struct Ports {
-    epoch: AtomicU64,
-    changed: Mutex<HashMap<i64, u64>>,
+    owners: Mutex<HashMap<i64, Option<Device>>>,
 }
 
 impl Ports {
-    /// 現在的 epoch：在查 DB「這個 port 是誰的」之前記下來。/ The current epoch: noted before looking up who owns a port.
-    pub fn epoch(&self) -> u64 {
-        self.epoch.load(Ordering::SeqCst)
+    /// 只由 `Gateway::publish` 叫（同一步拿掉別人的轉發）。/ Called by `Gateway::publish` only (which takes the others'
+    /// forwards in the same step).
+    pub(crate) fn publish(&self, changes: &[Owned]) {
+        self.owners.locked().extend(changes.iter().copied());
     }
 
-    /// 這個 port 換了主人。/ This port changed hands.
-    pub fn changed_hands(&self, port: i64) {
-        let mut changed = self.changed.locked();
-        let e = self.epoch.fetch_add(1, Ordering::SeqCst).saturating_add(1);
-        changed.insert(port, e);
-    }
-
-    /// 在 `since`（之前記下的 epoch）之後，這個 port 換過主人嗎。/ Has this port changed hands after `since` (an epoch
-    /// noted earlier)?
-    pub fn changed_since(&self, port: i64, since: u64) -> bool {
-        self.changed_at(port).is_some_and(|e| e > since)
-    }
-
-    /// 這個 port 上次換主人的 epoch（沒換過 = None）。/ The epoch of this port's last change of hands (None: never).
-    pub fn changed_at(&self, port: i64) -> Option<u64> {
-        self.changed.locked().get(&port).copied()
+    /// 這份工作的目的地還是現在的那個嗎。/ Whether this is still the current destination.
+    pub fn current(&self, dev: Device) -> bool {
+        self.owners.locked().get(&dev.port).is_none_or(|owner| *owner == Some(dev))
     }
 }
 
@@ -94,19 +107,43 @@ impl Ports {
 mod tests {
     use super::*;
 
+    const A: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBFMTLnePuaGOxl3EJT8Df9aGCEHEd2IuBSV2JJk6b7y";
+    const B: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOKX9aBPl0tyLIgbvNLVy2ZHYTZbXIuYyTMWz4y3Jsns";
+
     #[test]
-    fn a_lookup_is_void_once_its_port_changed_hands_after_it() {
-        let p = Ports::default();
-        let before = p.epoch();
-        assert!(!p.changed_since(40001, before), "nothing changed yet");
-        p.changed_hands(40001);
-        assert!(p.changed_since(40001, before), "changed after the lookup: void");
-        assert!(!p.changed_since(40002, before), "another port is not affected");
-        let after = p.epoch();
-        assert!(!p.changed_since(40001, after), "a lookup made after the change stands");
-        p.changed_hands(40002);
-        assert!(!p.changed_since(40001, after), "a change of another port does not void it");
-        assert_eq!(p.changed_at(40001), Some(1));
-        assert_eq!(p.changed_at(40003), None, "never changed hands");
+    fn a_destination_is_the_tunnel_its_port_and_its_bare_key() {
+        let base = Device::new(1, 40001, A);
+        let cases = [
+            ((1, 40001, format!("{A} pi@box")), true), // a comment is not a new key
+            ((1, 40001, format!("  {A}\n")), true),
+            ((1, 40001, B.to_string()), false),
+            ((1, 40002, A.to_string()), false),
+            ((2, 40001, A.to_string()), false),
+        ];
+        for ((id, port, key), same) in cases {
+            assert_eq!(Device::new(id, port, &key) == base, same, "{id} {port} {key:?}");
+        }
+    }
+
+    #[test]
+    fn work_stands_while_its_destination_is_the_current_one() {
+        let (old, renumbered, rekeyed, next) = (Device::new(1, 40001, A), Device::new(1, 40002, A), Device::new(1, 40001, B), Device::new(2, 40001, B));
+        // (what was committed, in order) → is `old` / `renumbered` / `rekeyed` / `next` still good
+        let cases = [
+            (vec![], [true, true, true, true]), // nothing changed since the start: the row is right
+            (vec![(Some(old), Some(renumbered))], [false, true, false, false]),
+            (vec![(Some(old), Some(rekeyed))], [false, true, true, false]),
+            (vec![(Some(old), None)], [false, true, false, false]),
+            (vec![(Some(old), None), (None, Some(next))], [false, true, false, true]), // the number went to another tunnel
+            (vec![(Some(old), Some(rekeyed)), (Some(rekeyed), Some(old))], [true, true, false, false]), // back to the same: the same destination
+            (vec![(Some(old), Some(old))], [true, true, true, true]), // a rename changes no destination
+        ];
+        for (commits, want) in cases {
+            let p = Ports::default();
+            for (before, after) in &commits {
+                p.publish(&changes(*before, *after));
+            }
+            assert_eq!([old, renumbered, rekeyed, next].map(|d| p.current(d)), want, "{commits:?}");
+        }
     }
 }

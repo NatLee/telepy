@@ -1,6 +1,6 @@
 //! 隧道（ReverseServerAuthorizedKeys）與目標主機使用者名稱（ReverseServerUsernames）。
 
-use sqlx::FromRow;
+use sqlx::{Connection, FromRow};
 
 use super::Db;
 use crate::util::now_db;
@@ -78,10 +78,10 @@ pub async fn all(db: &Db) -> sqlx::Result<Vec<Tunnel>> {
     sqlx::query_as(&format!("SELECT {T_COLS} FROM {T} ORDER BY id")).fetch_all(&db.read).await
 }
 
-pub async fn by_port(db: &Db, port: i64) -> sqlx::Result<Vec<Tunnel>> {
-    sqlx::query_as(&format!("SELECT {T_COLS} FROM {T} WHERE reverse_port = ? ORDER BY id"))
+pub async fn by_port(db: &Db, port: i64) -> sqlx::Result<Option<Tunnel>> {
+    sqlx::query_as(&format!("SELECT {T_COLS} FROM {T} WHERE reverse_port = ?"))
         .bind(port)
-        .fetch_all(&db.read)
+        .fetch_optional(&db.read)
         .await
 }
 
@@ -223,10 +223,19 @@ pub async fn set_require_step_up(db: &Db, id: i64, required: bool) -> sqlx::Resu
 }
 
 pub async fn create(db: &Db, new: NewTunnel<'_>) -> sqlx::Result<Tunnel> {
+    create_and(db, new, |_| ()).await.map(|(t, ())| t)
+}
+
+/// 同 [`create`]，提交之後、放掉寫入連線之前叫 `published`（把這個 port 的新主人發布出去，`crate::ports`）。唯一的寫入連線在手上，
+/// 所以發布的順序就是提交的順序。/ As [`create`], calling `published` once committed and before the writer connection is let
+/// go (it publishes the port's new owner, `crate::ports`). The one writer connection is held, so the order of publishing
+/// is the order of committing.
+pub async fn create_and<P>(db: &Db, new: NewTunnel<'_>, published: impl FnOnce(&Tunnel) -> P) -> sqlx::Result<(Tunnel, P)> {
+    let mut writer = db.write.acquire().await?;
     let now = now_db();
     // 寫進去的那一列直接拿回來（RETURNING），不再另外讀一次：提交了就有完整的一列可以交給換手。/ The inserted row comes
     // back at once (RETURNING), no separate read: once committed there is a whole row to hand the port over with.
-    sqlx::query_as(&format!(
+    let t: Tunnel = sqlx::query_as(&format!(
         "INSERT INTO {T} (user_id, host_friendly_name, key, reverse_port, description, default_username_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING {T_COLS}"
     ))
     .bind(new.user_id)
@@ -237,8 +246,10 @@ pub async fn create(db: &Db, new: NewTunnel<'_>) -> sqlx::Result<Tunnel> {
     .bind(new.default_username_id)
     .bind(&now)
     .bind(&now)
-    .fetch_one(&db.write)
-    .await
+    .fetch_one(&mut *writer)
+    .await?;
+    let p = published(&t);
+    Ok((t, p))
 }
 
 pub struct TunnelPatch<'a> {
@@ -252,8 +263,9 @@ pub struct TunnelPatch<'a> {
 /// 更新一條通道；回傳（更新前、更新後）這一列，不在了 = None。兩者都在同一個交易裡讀，「改了什麼」照這兩列算。
 /// Update a tunnel; returns the row (before, after), None when it is gone. Both are read inside the one transaction, and
 /// what changed is worked out from them.
-pub async fn update(db: &Db, id: i64, p: TunnelPatch<'_>) -> sqlx::Result<Option<(Tunnel, Tunnel)>> {
-    let mut tx = db.write.begin().await?;
+pub async fn update<P>(db: &Db, id: i64, p: TunnelPatch<'_>, published: impl FnOnce(&Tunnel, &Tunnel) -> P) -> sqlx::Result<Option<(Tunnel, Tunnel, P)>> {
+    let mut writer = db.write.acquire().await?;
+    let mut tx = writer.begin().await?;
     let Some(before) = sqlx::query_as::<_, Tunnel>(&format!("SELECT {T_COLS} FROM {T} WHERE id = ?")).bind(id).fetch_optional(&mut *tx).await? else { return Ok(None) };
     if let Some(v) = p.host_friendly_name {
         sqlx::query(&format!("UPDATE {T} SET host_friendly_name = ? WHERE id = ?")).bind(v).bind(id).execute(&mut *tx).await?;
@@ -273,7 +285,8 @@ pub async fn update(db: &Db, id: i64, p: TunnelPatch<'_>) -> sqlx::Result<Option
     sqlx::query(&format!("UPDATE {T} SET updated_at = ? WHERE id = ?")).bind(now_db()).bind(id).execute(&mut *tx).await?;
     let after: Tunnel = sqlx::query_as(&format!("SELECT {T_COLS} FROM {T} WHERE id = ?")).bind(id).fetch_one(&mut *tx).await?;
     tx.commit().await?;
-    Ok(Some((before, after)))
+    let p = published(&before, &after);
+    Ok(Some((before, after, p)))
 }
 
 pub async fn set_default_username(db: &Db, id: i64, username_id: Option<i64>) -> sqlx::Result<()> {
@@ -288,7 +301,13 @@ pub async fn set_default_username(db: &Db, id: i64, username_id: Option<i64>) ->
 /// Django `on_delete=CASCADE` 是在 Python 端做的（SQLite 表沒有 ON DELETE）；這裡手動串聯：
 /// allowed usernames → sharing → usernames → tunnel。
 pub async fn delete(db: &Db, id: i64) -> sqlx::Result<()> {
-    let mut tx = db.write.begin().await?;
+    delete_and(db, id, || ()).await
+}
+
+/// 同 [`delete`]，`published` 見 [`create_and`]。/ As [`delete`]; `published` as in [`create_and`].
+pub async fn delete_and<P>(db: &Db, id: i64, published: impl FnOnce() -> P) -> sqlx::Result<P> {
+    let mut writer = db.write.acquire().await?;
+    let mut tx = writer.begin().await?;
     sqlx::query("DELETE FROM tunnels_tunnelsharingallowedusername WHERE tunnel_sharing_id IN (SELECT id FROM tunnels_tunnelsharing WHERE tunnel_id = ?)")
         .bind(id).execute(&mut *tx).await?;
     sqlx::query(&format!("DELETE FROM tunnels_tunnelsharingallowedusername WHERE reverse_server_username_id IN (SELECT id FROM {U} WHERE reverse_server_id = ?)"))
@@ -324,7 +343,7 @@ pub async fn delete(db: &Db, id: i64) -> sqlx::Result<()> {
     sqlx::query("DELETE FROM telepy_snippet WHERE scope = 'tunnel' AND tunnel_id = ?").bind(id).execute(&mut *tx).await?;
     sqlx::query(&format!("DELETE FROM {T} WHERE id = ?")).bind(id).execute(&mut *tx).await?;
     tx.commit().await?;
-    Ok(())
+    Ok(published())
 }
 
 // ---------------------------------------------------------------- usernames

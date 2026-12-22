@@ -1374,7 +1374,7 @@ async fn a_late_step_of_another_handover_leaves_this_one_alone() {
     let old = gw.forward_conn(port).expect("the device is connected");
     let new_id = "k7m2q9xd";
     let ho = telepy_server::gateway::HandoverKey { dev: dev.at(), install: new_id.to_string() };
-    let earlier_owner = telepy_server::gateway::HandoverKey { dev: telepy_server::ports::Device { tunnel_id: dev.tunnel_id + 1000, port: dev.at().port }, install: "a1b2c3d4".into() };
+    let earlier_owner = telepy_server::gateway::HandoverKey { dev: telepy_server::ports::Device::new(dev.tunnel_id + 1000, dev.at().port, &dev.key.public), install: "a1b2c3d4".into() };
     let other_install = telepy_server::gateway::HandoverKey { dev: dev.at(), install: "zzzzzzzz".into() };
     // port 現在的主轉發不是它的：開不了（還沒有別的交接開著，擋下它的是主轉發的核對）。/ The port's forward is not its
     // own: nothing opens (no other handover is open yet; the forward check is what stops it).

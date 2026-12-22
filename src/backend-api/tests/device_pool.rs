@@ -519,7 +519,7 @@ async fn a_port_that_changes_hands_keeps_no_forward_or_connection_of_its_old_own
     assert_eq!(lab.backend_exec(&dev, "root", "whoami").await.unwrap(), "root");
     let state = &lab.app.state;
     // 池裡借一條（像 SFTP、金鑰同步那樣）。/ A pooled connection, as SFTP and the key sync use.
-    drop(state.pool.session_channel(state, telepy_server::ports::Device { tunnel_id: id, port: i64::from(port) }, "root").await.unwrap());
+    drop(state.pool.session_channel(state, dev.at(), "root").await.unwrap());
     assert_eq!(state.pool.connections(i64::from(port), "root"), 1);
     assert!(state.gateway.forward_conn(port).is_some());
 
@@ -547,10 +547,7 @@ async fn a_handshake_finishing_after_its_port_changed_hands_is_not_pooled() {
         tokio::spawn(async move { state.pool.session_channel(&state, at, "pi").await.map(|_| ()) })
     };
     tokio::time::sleep(Duration::from_millis(700)).await;
-    // port 換主人（`api::tunnels::port_changed_hands` 做的前兩步）。/ The port changes hands (what
-    // `api::tunnels::port_changed_hands` does first).
-    state.gateway.ports.changed_hands(port);
-    state.pool.port_changed_hands(port);
+    given_away(&state, at);
     let r = handshake.await.unwrap();
     let err = r.expect_err("the old owner's connection must not be lent");
     assert!(superseded(&err), "{err:#}");
@@ -715,9 +712,7 @@ async fn a_port_that_changes_hands_during_a_handshake_voids_it() {
     tokio::pin!(follower);
     assert!(futures::poll!(&mut follower).is_pending());
 
-    // port 換主人（`api::tunnels::port_changed_hands` 做的前兩步）。/ The port changes hands (its first two steps).
-    state.gateway.ports.changed_hands(port);
-    state.pool.port_changed_hands(port);
+    given_away(&state, at);
     boxm.release_login();
     let leader = wait::within("the leader", LIMIT, leader).await.unwrap().err().expect("a void handshake is not handed out");
     assert!(superseded(&leader), "{leader:#}");
@@ -763,9 +758,7 @@ async fn callers_queued_when_a_port_changes_hands_get_superseded_and_no_connecti
     assert!(futures::poll!(&mut second).is_pending());
     assert!(futures::poll!(&mut bulk).is_pending());
 
-    // port 換主人（`api::tunnels::port_changed_hands` 做的前兩步）。/ The port changes hands (its first two steps).
-    state.gateway.ports.changed_hands(port);
-    state.pool.port_changed_hands(port);
+    given_away(&state, at);
     boxm.release_login();
     let (first, second, bulk) = wait::within("the queued callers", LIMIT, futures::future::join3(first, second, bulk)).await;
     for (who, r) in [("first", first.map(drop)), ("second", second.map(drop)), ("bulk", bulk.map(drop))] {
@@ -795,8 +788,7 @@ async fn a_superseded_terminal_probe_does_not_handshake_again() {
     tokio::pin!(probe);
     assert!(futures::poll!(&mut probe).is_pending());
     wait::until("the probe's login to reach the device", LIMIT, || boxm.held_logins() == 1).await;
-    state.gateway.ports.changed_hands(port);
-    state.pool.port_changed_hands(port);
+    given_away(&state, at);
     boxm.release_login();
     let e = wait::within("the probe", LIMIT, probe).await.err().expect("Superseded reaches the terminal");
     assert!(superseded(&e), "{e:#}");
@@ -904,8 +896,7 @@ async fn work_from_one_entry_stops_at_a_change_of_hands_but_not_at_a_reconnect()
     let held = state.pool.acquire(state, dev.at(), "pi").await.unwrap();
     // 換主人（`api::tunnels::port_changed_hands` 對 gateway 與連線池做的）。/ A change of hands (what
     // `api::tunnels::port_changed_hands` does to the gateway and the pool).
-    state.gateway.ports.changed_hands(port);
-    state.pool.port_changed_hands(port);
+    given_away(&state, at);
     let e = state.pool.session_channel_from(state, entry, "pi").await.map(drop).expect_err("the old entry is done");
     assert!(superseded(&e), "{e:#}");
     wait::until("the held connection to go", LIMIT, || held.device().is_closed()).await;

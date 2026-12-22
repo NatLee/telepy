@@ -1066,10 +1066,9 @@ pub struct Device {
 }
 
 impl Device {
-    /// 後端認得的那個身分（通道 id + port）：連線池、握手都用它。/ The identity the backend knows (tunnel id + port), as
-    /// the pool and the handshake take it.
+    /// 後端認得的那個目的地（`ports::Device`）。/ The destination the backend knows (`ports::Device`).
     pub fn at(&self) -> telepy_server::ports::Device {
-        telepy_server::ports::Device { tunnel_id: self.tunnel_id, port: i64::from(self.reverse_port) }
+        telepy_server::ports::Device::new(self.tunnel_id, i64::from(self.reverse_port), &self.key.public)
     }
 }
 

@@ -19,7 +19,7 @@ use russh::{Channel, ChannelMsg};
 use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh_sftp::client::SftpSession;
 
-use crate::ports::{Device, Superseded};
+use crate::ports::Device;
 use crate::ssh::host_keys;
 use crate::ssh::sftp_watch::{Watch, Watched};
 use crate::state::AppState;
@@ -112,18 +112,12 @@ async fn authenticate(state: &AppState, handle: &mut Handle<ClientHandler>, user
     bail!("{KEY_REFUSED} for user '{user}': {KEY_REFUSED_HINT}")
 }
 
-/// 到裝置的握手（含主機金鑰鎖定），還沒認證。釘選、登入用的都是 `dev` 這條通道的（不用 port 去查是誰的）。通道已經不擁有
-/// 這個 port（換了號碼、被刪了、port 給了別條）就是 [`Superseded`]；轉發本身也要是這條通道的
-/// （`Gateway::open_stream`），所以查完 DB 之後才換手的也到不了別人的機器。
-/// The handshake with the device (host-key pinning included), not authenticated. The pin and the login are `dev`'s
-/// tunnel's (nothing looks the port's owner up). A tunnel that no longer owns the port (renumbered, deleted, the port
-/// given to another) is [`Superseded`]; the forward itself must be this tunnel's too
-/// (`Gateway::open_stream`), so a change of hands after the DB check cannot reach another machine either.
+/// 到裝置的握手（含主機金鑰鎖定），還沒認證。釘選、登入用的都是 `dev` 這條通道的（不用 port 去查是誰的）；`dev` 不是現在的目的地
+/// 就是 `Superseded`（`Gateway::open_stream`）。/ The handshake with the device (host-key pinning included), not
+/// authenticated. The pin and the login are `dev`'s tunnel's (nothing looks the port's owner up); a `dev` that is not the
+/// current destination is `Superseded` (`Gateway::open_stream`).
 async fn handshake(state: &AppState, dev: Device, standby: bool) -> anyhow::Result<(Handle<ClientHandler>, Unproven)> {
     let port = u16::try_from(dev.port).context("invalid reverse port")?;
-    if !still_owns(state, dev).await? {
-        return Err(Superseded::error());
-    }
     let refused = Arc::new(std::sync::Mutex::new(None));
     let unproven = Arc::new(std::sync::Mutex::new(None));
     let tunnel_id = dev.tunnel_id;
@@ -138,12 +132,6 @@ async fn handshake(state: &AppState, dev: Device, standby: bool) -> anyhow::Resu
             }
         }
     }
-}
-
-/// 這條通道現在還是這個 port 的主人。/ Whether the tunnel still owns this port.
-async fn still_owns(state: &AppState, dev: Device) -> anyhow::Result<bool> {
-    let t = crate::db::tunnels::by_id(&state.db, dev.tunnel_id).await.context("look the tunnel up")?;
-    Ok(t.is_some_and(|t| t.reverse_port == dev.port))
 }
 
 fn refusal(why: host_keys::Decision, fingerprint: &str) -> anyhow::Error {

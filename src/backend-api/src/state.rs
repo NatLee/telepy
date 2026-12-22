@@ -199,4 +199,21 @@ impl AppState {
             db,
         })))
     }
+
+    /// 一條通道的目的地從 `before` 變成 `after`（None = 沒有這條通道）：建立、換號碼或金鑰、刪除都是這一步，由寫入的那個函式在
+    /// 提交之後、放掉寫入連線之前叫（`crate::ports`、`db::tunnels::create_and`）。gateway 發布現在的主人並拿掉別人的轉發，
+    /// 連線池接著退休別人的連線，中間沒有 `await`；拿掉的連線由呼叫的人 `Gateway::cut`。
+    /// A tunnel's destination goes from `before` to `after` (None: no such tunnel): creating, renumbering or rekeying and
+    /// deleting are all this one step, called by the function that writes, once it committed and before the writer
+    /// connection is let go (`crate::ports`, `db::tunnels::create_and`). The gateway publishes the current owner and
+    /// takes the others' forwards, then the pool retires the others' connections, with no `await` between; the caller
+    /// hands what was taken to `Gateway::cut`.
+    pub fn publish_destination(&self, before: Option<Device>, after: Option<Device>) -> Withdrawn {
+        let changes = crate::ports::changes(before, after);
+        let withdrawn = self.gateway.publish(&changes);
+        for (port, _) in &changes {
+            self.pool.port_changed_hands(&self.gateway.ports, *port);
+        }
+        withdrawn
+    }
 }
