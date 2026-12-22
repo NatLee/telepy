@@ -233,17 +233,21 @@ async fn an_identity_change_is_decided_once_it_owns_the_tunnel() {
         (json!({"key": key_of(&second), "reverse_port": old, "reauth": {"method": "recovery_code", "code": codes[1]}}), (None, Some(new)), (new, key_of(&second))),
         (json!({"key": format!("{} renamed", key_of(&second))}), (Some(key_of(&third)), None), (new, key_of(&third))),
     ];
-    for (sent, (key, port), want) in cases {
+    for (mut sent, (key, port), want) in cases {
+        let before = tunnels::by_id(db, t.id).await.unwrap().unwrap().host_friendly_name;
+        let renamed = format!("{before}-r");
+        sent["host_friendly_name"] = json!(before);
         let upkeep = operation::take(db, &t, Kind::Upkeep).await.expect("nothing runs yet");
         let mut asked = Box::pin(lab.app.patch(&one, Some(&alice.token), sent));
         assert!(tokio::time::timeout(Duration::from_millis(300), &mut asked).await.is_err(), "the request waits");
-        let patch = TunnelPatch { host_friendly_name: None, key: key.as_deref(), reverse_port: port, description: None, default_username_id: None };
+        let patch = TunnelPatch { host_friendly_name: Some(&renamed), key: key.as_deref(), reverse_port: port, description: None, default_username_id: None };
         tunnels::update(db, t.id, patch).await.unwrap().unwrap();
         drop(upkeep);
         let r = asked.await;
         assert_eq!(r.status, StatusCode::OK, "{}", r.text);
         let now = tunnels::by_id(db, t.id).await.unwrap().unwrap();
         assert_eq!((now.reverse_port, now.key), want);
+        assert_eq!(now.host_friendly_name, renamed, "a name sent back as it was does not undo a rename");
     }
 }
 
