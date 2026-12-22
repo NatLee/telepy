@@ -30,6 +30,7 @@
 #
 # Options:
 #   -Token TOKEN   join token from Telepy (required unless -Check; single use, expires after 30 minutes)
+#   -TokenFile F   read the token from the file F instead, which is removed once read (-Check leaves it alone)
 #   -Check         preflight only: what this machine has, its SSH server, the gateway; uses no token, installs nothing
 #   -Yes           install what is missing (OpenSSH) without asking
 #   -Name NAME     tunnel name (default: the name set in Telepy, else this machine's name)
@@ -38,6 +39,7 @@
 # This file is ASCII on purpose: Windows PowerShell 5.1 reads a download without a charset as Latin-1.
 param(
     [string]$Token = '',
+    [string]$TokenFile = '',
     [switch]$Check,
     [switch]$Yes,
     [string]$Name = '',
@@ -62,6 +64,35 @@ function Die([string]$Text) { throw [System.InvalidOperationException]::new("TEL
 
 # --- running programs, carrier, launcher and task: the shared installer (templates/telepy_install_lib.ps1) ----------
 # @TELEPY_INSTALL_LIB_PS@
+
+# --- the token in a file: command lines are kept by process lists and logs, so whoever starts this script for someone
+# (the elevated window below, Telepy itself) hands the token over in a file instead -----------------------------------
+# The token in a file, removed once read. Only a plain file: a link could make this delete something else.
+function Read-TokenFile([string]$Path) {
+    $f = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if (-not $f) { Die "cannot read the token file $Path" }
+    if ($f.PSIsContainer) { Die "the token file $Path is a folder; give the file itself" }
+    if ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) { Die "the token file $Path is a link; give the file itself" }
+    try { $text = [IO.File]::ReadAllText($f.FullName) } catch { Die "cannot read the token file $Path" }
+    try { [IO.File]::Delete($f.FullName) } catch { Warn "could not remove the token file $Path; remove it yourself" }
+    return ($text -split "`r?`n")[0].Trim()
+}
+# A new file only this account (and the administrators it may become) can read, holding the token. It is locked down
+# while still empty.
+function New-TokenFile([string]$Text) {
+    $path = Join-Path ([IO.Path]::GetTempPath()) ('telepy-token-' + [guid]::NewGuid().ToString('N'))
+    [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None).Close()
+    try {
+        $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $r = Run-Native "$env:WINDIR\System32\icacls.exe" @($path, '/inheritance:r', '/grant', "*${sid}:F", '*S-1-5-32-544:F', '*S-1-5-18:F')
+        if ($r.Code -ne 0) { Die "could not make a private file for the join token ($(($r.Err + $r.Out).Trim())). Nothing was changed, and the command is still unused." }
+        [IO.File]::WriteAllText($path, $Text)
+    } catch {
+        Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        throw
+    }
+    return $path
+}
 
 # --- HTTP: Telepy's device answers are KEY=value lines; ?soft=1 = always 200 with STATUS=<code> first ----------------
 $script:Body = ''
@@ -339,6 +370,7 @@ function Invoke-TelepyJoin {
         Say 'Join this Windows machine to Telepy as a device.'
         Say ''
         Say '  -Token TOKEN   join token from Telepy (required unless -Check; single use)'
+        Say '  -TokenFile F   read the token from the file F instead (removed once read)'
         Say '  -Check         preflight only (no token used, nothing installed)'
         Say '  -Yes           install what is missing (OpenSSH) without asking'
         Say '  -Name NAME     tunnel name (default: the name set in Telepy, else this machine''s name)'
@@ -347,6 +379,11 @@ function Invoke-TelepyJoin {
         Say 'Run it in PowerShell opened with "Run as administrator" for a tunnel that starts at boot;'
         Say 'in a normal window it starts when you sign in.'
         return
+    }
+    if ($TokenFile -and -not $Check) {
+        if ($Token) { Die "-Token and -TokenFile can't be used together" }
+        $Token = Read-TokenFile $TokenFile
+        if (-not $Token) { Die "the token file $TokenFile is empty" }
     }
     if (-not $Token -and -not $Check) { Die 'missing -Token (copy the whole command from Telepy, or run with -Check first)' }
     if ($Token -and $Token -notmatch '^[A-Za-z0-9_-]+$') { Die 'the token looks wrong; copy the whole command from Telepy again' }
@@ -415,7 +452,10 @@ function Invoke-TelepyJoin {
         }
         Say 'Windows asks for permission (UAC) next; the join goes on in the elevated window, and the tunnel will start at boot.'
         $sidNow = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-        $again = "[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm -UseBasicParsing '$TelepyUrl/api/join/install.ps1'))) -Relaunched -ForSid $sidNow -Token $Token"
+        # The token goes over in a file: Windows records the new window's command line, encoded or not.
+        $handFile = New-TokenFile $Token
+        $handed = "'" + $handFile.Replace("'", "''") + "'"
+        $again = "[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm -UseBasicParsing '$TelepyUrl/api/join/install.ps1'))) -Relaunched -ForSid $sidNow -TokenFile $handed"
         if ($Name) { $again += " -Name $Name" }
         if ($SshPort) { $again += " -SshPort $SshPort" }
         if ($Yes) { $again += ' -Yes' }
@@ -424,6 +464,8 @@ function Invoke-TelepyJoin {
             $p = Start-Process -FilePath "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -Verb RunAs -Wait -PassThru -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encoded)
         } catch {
             Die "the permission prompt was declined. Nothing was changed, and the command is still unused: run it again, or in PowerShell opened with 'Run as administrator'."
+        } finally {
+            Remove-Item -LiteralPath $handFile -Force -ErrorAction SilentlyContinue
         }
         if ($p.ExitCode -eq 0) { Say ''; Say 'Done (in the elevated window).'; return }
         Die 'the join stopped in the elevated window; the reason is shown there.'
