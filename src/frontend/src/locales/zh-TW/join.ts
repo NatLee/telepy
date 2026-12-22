@@ -1,7 +1,7 @@
 import type { join as source } from "../en/join.ts";
 
 export const join: Record<keyof typeof source, string> = {
-    "join.mode.command": "一行指令（Linux / macOS / OpenWrt / Windows）",
+    "join.mode.command": "一行指令（Linux / macOS / OpenWrt / Docker / Windows）",
     "join.mode.steps": "逐步設定",
     "join.pageSubtitle": "在裝置上執行一行指令，其餘交給 Telepy。拓撲圖顯示目前進度，旁邊的卡片說明原因。",
     "join.title": "用一行指令加入裝置",
@@ -51,6 +51,7 @@ export const join: Record<keyof typeof source, string> = {
     "join.rejoin.run.button": "直接在裝置上執行",
     "join.rejoin.run.hint": "Telepy 會透過這條通道登入裝置，在那裡執行一次重新加入（Linux 與 OpenWrt；系統服務用 root，否則用跑那個服務的帳號）。執行時通道會重新啟動。",
     "join.rejoin.run.offline": "裝置離線，Telepy 沒辦法透過通道連到它：請自己在裝置上執行指令。",
+    "join.rejoin.run.container": "通道跑在 Docker 容器裡，Telepy 不會自己換掉它：請在裝置上執行指令。",
     "join.rejoin.run.platform": "Telepy 只能在 Linux 與 OpenWrt 裝置上自己執行重新加入：請自己在這台裝置上執行指令。",
     "join.rejoin.run.confirmTitle": "現在就在裝置上重新加入 {name}？",
     "join.rejoin.run.confirmBody": "Telepy 會透過這條通道在裝置上執行重新加入。通道會重新啟動；如果新的服務連不上，裝置會一直離線，直到有人在裝置上執行指令。只會執行一次，不會重試。",
@@ -116,6 +117,15 @@ export const join: Record<keyof typeof source, string> = {
     "join.osLabel": "裝置的系統",
     "join.osPosix": "Linux · macOS · OpenWrt",
     "join.osWindows": "Windows",
+    "join.dockerHint": "通道跑在一個小容器裡，由 Docker 顧著，重開機後也會自己回來。金鑰、登記、授權登入都由這行指令做完，不用先準備什麼。",
+    "join.composeHint": "一樣是那個容器，但由 compose 檔描述：指令會把檔案寫在通道設定旁邊（~/.ssh），之後可以用 docker compose 啟動、停止、看紀錄。",
+    "join.dockerNeeds": "請在跑 Docker 的那台機器上，用要讓 Telepy 登入的帳號執行。只有這個帳號不能直接用 Docker 時才會問 sudo 密碼。機器本身要有 SSH 伺服器：容器連到它，Telepy 由此登入。",
+    "join.checkBodyDocker": "--check 會做到註冊之前的每一步，不用 token：說出這是哪一種 Docker、核對這台機器的 SSH 伺服器與主機金鑰，並從容器裡實際試連這台的 SSH 伺服器與 Telepy 的 gateway。可能會下載通道要用的 4 MB 映像。",
+    "join.doesAutoDocker": "容器裡跑的是 Telepy 自己的 client（telepy-carrier，核對過 sha256）：先試 SSH 的 port，被擋時把 SSH 連線包進網頁 port 的 WebSocket。",
+    "join.doesWebDocker": "容器裡跑的是 Telepy 自己的 client（telepy-carrier，核對過 sha256），把 SSH 連線包進網頁 port 的 WebSocket。",
+    "join.flow.docker.s1": "看這台機器有什麼：Docker（與 Compose）、SSH 伺服器、帳號",
+    "join.flow.docker.s3": "從容器裡試連：這台機器的 SSH 伺服器（核對主機金鑰）與 Telepy 的 gateway",
+    "join.flow.docker.s6": "啟動容器：沒有任何權限、什麼都不能寫，只看得到這條通道的檔案",
     "join.windowsHint": "在裝置上的 PowerShell 或命令提示字元貼上執行。就像 Linux 的 sudo，由視窗決定層級：用「以系統管理員身分執行」開的視窗，通道開機就啟動（以你的身分執行的工作排程）；一般視窗則在你登入時啟動。管理員帳號的金鑰放在只有提權視窗能改的檔案，所以 Windows 會在改動任何東西之前先請你同意（UAC）。",
     "join.windowsMissing": "沒有 Windows 的 OpenSSH Server 時，腳本會說明缺什麼、為什麼需要、要執行哪些指令，問過你才安裝（以系統管理員身分，Windows 會請你同意）；沒有人能回答時就停下來。指令後面加上 -Yes 就不再詢問。",
     "join.windowsOlderServer": "這台 Telepy 伺服器還沒有 Windows 的指令，請用「逐步設定」→ Windows。",

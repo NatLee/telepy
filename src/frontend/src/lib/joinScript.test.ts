@@ -14,6 +14,15 @@ test("command variants carry the token once and the download forms check syntax 
     assert.ok(noSudo.checkWget.startsWith("wget -O /tmp/telepy-join.sh") && noSudo.checkWget.endsWith("sh /tmp/telepy-join.sh --check"));
     const auto = joinCommands("https://t.example/api/join/install.sh", "tpj_a", { sudo: true, transport: "auto" });
     assert.ok(auto.pipe.endsWith("--token tpj_a --auto") && auto.download.endsWith("--token tpj_a --auto"), auto.pipe);
+    // 容器版：同一支腳本加 --service，平常不帶 sudo，預檢也是容器的。/ A container: the same script with --service, no
+    // sudo unless it replaces a system service, and its preflight is the container's.
+    for (const kind of ["docker", "compose"] as const) {
+        const d = joinCommands("https://t.example/api/join/install.sh", "tpj_d", { sudo: false, transport: "auto", kind });
+        assert.equal(d.pipe, `curl -fsSL 'https://t.example/api/join/install.sh' | sh -s -- --token tpj_d --auto --service ${kind}`);
+        assert.ok(d.check.endsWith(`sh /tmp/telepy-join.sh --check --service ${kind}`) && ![d.download, d.wget, d.check, d.checkWget].some((x) => x.includes("sudo")), d.check);
+        const system = joinCommands("https://t.example/api/join/install.sh", "tpj_d", { sudo: true, transport: "auto", kind });
+        assert.ok(system.wget.endsWith(`sudo sh /tmp/telepy-join.sh --token tpj_d --auto --service ${kind}`), system.wget);
+    }
 });
 
 test("the script's seven steps follow the ticket phase", () => {

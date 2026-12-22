@@ -1,7 +1,7 @@
 import type { join as source } from "../en/join.ts";
 
 export const join: Record<keyof typeof source, string> = {
-    "join.mode.command": "1 行のコマンド（Linux / macOS / OpenWrt / Windows）",
+    "join.mode.command": "1 行のコマンド（Linux / macOS / OpenWrt / Docker / Windows）",
     "join.mode.steps": "ステップごとに設定",
     "join.pageSubtitle": "デバイスで 1 行のコマンドを実行すれば、残りは Telepy が設定します。図で進行状況を、横のカードで理由を確認できます。",
     "join.title": "1 行のコマンドでデバイスを追加",
@@ -51,6 +51,7 @@ export const join: Record<keyof typeof source, string> = {
     "join.rejoin.run.button": "デバイスで代わりに実行",
     "join.rejoin.run.hint": "Telepy がこのトンネル経由でデバイスにログインし、そこで追加し直しを 1 回実行します（Linux と OpenWrt。システムサービスなら root、それ以外はそのサービスのアカウント）。実行中はトンネルが再起動します。",
     "join.rejoin.run.offline": "デバイスがオフラインなので、Telepy はトンネル経由で届きません。デバイスで自分でコマンドを実行してください。",
+    "join.rejoin.run.container": "このトンネルは Docker コンテナで動いていて、Telepy が自分で入れ替えることはありません。デバイスでコマンドを実行してください。",
     "join.rejoin.run.platform": "Telepy が自分で追加し直しを実行できるのは Linux と OpenWrt のデバイスだけです。このデバイスでは自分でコマンドを実行してください。",
     "join.rejoin.run.confirmTitle": "{name} を今デバイスで追加し直しますか？",
     "join.rejoin.run.confirmBody": "Telepy がこのトンネル経由でデバイス上で追加し直しを実行します。トンネルは再起動します。新しいサービスが接続できないと、誰かがデバイスでコマンドを実行するまでオフラインのままです。実行は 1 回だけで、再試行はしません。",
@@ -116,6 +117,15 @@ export const join: Record<keyof typeof source, string> = {
     "join.osLabel": "デバイスのシステム",
     "join.osPosix": "Linux · macOS · OpenWrt",
     "join.osWindows": "Windows",
+    "join.dockerHint": "トンネルは小さなコンテナで動き、Docker が再起動後も動かし続けます。鍵の作成、登録、ログインの許可はこのコマンドがすべて行うので、準備は要りません。",
+    "join.composeHint": "同じコンテナを compose ファイルで定義します。ファイルはトンネルの設定の隣（~/.ssh）に書かれ、docker compose で起動・停止・ログの確認ができます。",
+    "join.dockerNeeds": "Docker が動いているマシンで、Telepy にログインさせたいアカウントとして実行してください。そのアカウントが Docker を直接使えないときだけ sudo を求めます。マシン自身の SSH サーバーが必要です。コンテナがそこにつなぎ、Telepy はそこを通ってログインします。",
+    "join.checkBodyDocker": "--check は登録の手前までのすべてを、トークンを使わずに行います。Docker の種類を示し、このマシンの SSH サーバーとホスト鍵を確かめ、その SSH サーバーと Telepy のゲートウェイに届くかをコンテナの中から実際に試します。トンネルが使う 4 MB のイメージをダウンロードすることがあります。",
+    "join.doesAutoDocker": "コンテナでは Telepy 自身のクライアント（telepy-carrier、sha256 を確認済み）が動きます。まず SSH のポートを試し、塞がれていれば SSH を Web ポートの WebSocket に包んで運びます。",
+    "join.doesWebDocker": "コンテナでは Telepy 自身のクライアント（telepy-carrier、sha256 を確認済み）が動き、SSH を Web ポートの WebSocket に包んで運びます。",
+    "join.flow.docker.s1": "このマシンにあるものを調べます：Docker（と Compose）、SSH サーバー、アカウント",
+    "join.flow.docker.s3": "コンテナの中から試します：このマシンの SSH サーバー（ホスト鍵で確認）と Telepy のゲートウェイ",
+    "join.flow.docker.s6": "コンテナを起動します：権限なし、書き込みなし、見えるのはこのトンネルのファイルだけ",
     "join.windowsHint": "デバイスの PowerShell かコマンド プロンプトに貼り付けて実行します。Linux の sudo と同じく、ウィンドウで動作が決まります。「管理者として実行」で開いたウィンドウならトンネルは起動時に始まり（あなたとして動くタスク）、通常のウィンドウならサインイン時に始まります。管理者アカウントの鍵は昇格したウィンドウでしか変更できないファイルにあるため、何かを変える前に Windows が許可（UAC）を求めます。",
     "join.windowsMissing": "Windows の OpenSSH Server がないとき、スクリプトは何が足りないか・なぜ必要か・実行するコマンドを示し、尋ねてからインストールします（管理者として実行するので Windows が許可を求めます）。答える人がいなければ止まります。コマンドに -Yes を付けると確認を省きます。",
     "join.windowsOlderServer": "この Telepy サーバーにはまだ Windows 用のコマンドがありません。「ステップごとに設定」→ Windows を使ってください。",

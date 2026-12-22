@@ -16,7 +16,7 @@ Windows has a command of its own, a PowerShell script that does the same steps w
 
 ### Get the command
 
-1. Go to **Tunnels → Create Tunnel** and keep **One command (Linux / macOS / OpenWrt / Windows)** selected. It's the default.
+1. Go to **Tunnels → Create Tunnel** and keep **One command (Linux / macOS / OpenWrt / Docker / Windows)** selected. It's the default.
 2. Optionally give the device a name. Under **Your SSH keys on this device**, **Install my keys** puts your personal keys on the device as soon as it connects, so you can ssh in from your own computer.
 3. There is nothing to choose for how the device reaches Telepy: it is always **automatic**, the SSH port first and the web port when that is blocked. See [Networks that block the SSH port](#5-networks-that-block-the-ssh-port).
 4. Click **Create the command**.
@@ -113,8 +113,8 @@ The script assumes nothing: no bash, no GNU tools, no python, no curl, no full O
 - **dbclient options**: for an unknown `-o`, dbclient prints one `Ignoring unknown configuration option` line and then runs normally with exit 0 (measured on 2022.82), so its exit code can't be trusted. Instead `dbclient -o help` must list `ExitOnForwardFailure` (Dropbear 2016.73 or newer), and `-h` must show `-K` and `-R`.
 - **Key tool**: OpenSSH uses `ssh-keygen`; the built-in client uses `ssh-keygen` when there is one, else `telepy-carrier keygen` (ed25519, OpenSSH format, mode 0600, `.pub` next to it); dbclient uses `dropbearkey`.
 - **SSH server**: `/proc/net/tcp` shows who listens on that port and on which address. The banner comes from `nc -w 3` (`SSH-2.0-dropbear_2022.82`, `OpenSSH_9.6`), else from the `remote software version` line of `ssh -v`. A Dropbear bound only to the LAN interface (`option Interface 'lan'`) doesn't answer on 127.0.0.1, so the host-key check and the tunnel's target, `-R 0:<address>:<port>`, both use that LAN address instead.
-- **Host key**: a key file existing doesn't mean it belongs to the server listening now, so every candidate is tested. The candidates are root's `dropbearkey -y /etc/dropbear/*_host_key`, `/etc/ssh/ssh_host_*_key.pub`, `ssh-keyscan` (without `-T`, which prints no key at all on builds with the ppoll bug from [compat mode](#6-compat-mode)) and, last, OpenSSH learning it once over loopback with `accept-new`.
-- **Host key, the test**: each candidate gets one handshake with `StrictHostKeyChecking=yes` and a known_hosts holding only that key, and counts only if the handshake gets as far as `Permission denied`.
+- **Host key**: a key file existing doesn't mean it belongs to the server listening now, so every candidate is tested. The candidates are root's `dropbearkey -y /etc/dropbear/*_host_key`, `/etc/ssh/ssh_host_*_key.pub`, only when none of those match `ssh-keyscan` (OpenSSH 9.8 and later refuses an address for a while after too many connections without a login, and a scan alone makes several; without `-T`, which prints no key at all on builds with the ppoll bug from [compat mode](#6-compat-mode)) and, last, OpenSSH learning it once over loopback with `accept-new`.
+- **Host key, the test**: each candidate gets one handshake with `StrictHostKeyChecking=yes` and a known_hosts holding only that key, and counts only if the handshake gets as far as `Permission denied` (or logs in, on a server that asks this account for nothing).
 - **Host key, built-in client**: the check is `telepy-carrier tunnel --probe --host-key '<that key>'`, a full key exchange that trusts only that key and offers none of its own. Without ssh-keyscan, the same probe reads the key over loopback first.
 - **Nothing passes**: the message then says whether the server answers but its key can't be read, or nothing is listening. It no longer tells you to install openssh-server.
 - **Where keys go**: `~/.ssh` is only a guess. OpenWrt with Dropbear and root reads `/etc/dropbear/authorized_keys` (an OpenWrt patch). OpenSSH, where `sshd -T` is readable, reads the first `AuthorizedKeysFile`, with `%h` and `%u` expanded. Otherwise it's `~/.ssh/authorized_keys`. `--authorized-keys` overrides.
@@ -222,6 +222,28 @@ They need an administrator, so a normal window shows Windows' permission prompt.
 - On the PC: the key `~\.ssh\telepy_tunnel_ed25519`, the gateway's pinned keys in `~\.ssh\telepy_known_hosts`, the launcher `~\.ssh\telepy-<id>.ps1` (a loop around ssh.exe; `telepy-<id>.log` holds the last run's errors), and the task or the Run value. Telepy's service key is appended to the keys file sshd reads.
 - Deleting the tunnel in Telepy with the device clean-up removes the task or the Run value, stops the launcher and its ssh, and removes the files. By hand: `powershell -NoProfile -ExecutionPolicy Bypass -File ~\.ssh\telepy-<id>.ps1 -Uninstall` (the key and its line in the keys file stay, as on Linux).
 - Running a new command on the same account rejoins the same tunnel, because the key is the same.
+
+## 1d. Docker and Docker Compose
+
+Pick **Docker** or **Docker Compose** above the command when you'd rather have the tunnel in a container than as a service. It is the same script and the same one line, with nothing to prepare: it makes the key, registers the device, lets Telepy log in, starts the container and waits until Telepy has really logged in.
+
+```sh
+curl -fsSL '<telepy>/api/join/install.sh' | sh -s -- --token tpj_… --auto --service docker
+```
+
+Run it on the machine Docker runs on, as the account Telepy should log in to. There is no `sudo` in the command: the script uses it for the docker commands only, and only when your account can't use Docker itself. (Rejoining a tunnel that runs as a system service is the exception: only root can replace that one, so the command then has `sudo`.) You need Docker on Linux, or Docker Desktop or OrbStack on a Mac, and the machine's own SSH server. That last one is not a formality: the container carries the connection, but it is the machine you land on.
+
+- **What runs** is a 4 MB BusyBox container with Telepy's own client in it. It has no privileges, can't write anything, and sees five files: the tunnel's settings, launcher, host keys, client and key. Docker restarts it when it stops and, once Docker itself is running again, after a reboot.
+- **How it reaches Telepy** is automatic, as everywhere: the SSH port first, the web port when that is blocked.
+- **With Compose** the container comes from `~/.ssh/telepy-docker-compose-<id>.yml`, which the script writes. The first lines of the file say how to stop, start and read it.
+
+Before the token is used, the script tries from inside a container whether it can reach both Telepy and this machine's SSH server, and compares that server's host key with the one it checked from outside. If a firewall keeps containers away from port 22, or Docker lives on another machine, you hear about it while nothing has been changed yet.
+
+Running the command again replaces the container, and you can move between Docker, Compose and a normal service that way. It is all or nothing: if the new container can't start, the one before it comes back, files included, and a run that was cut off half way is put right by the next one. That is also how a container gets a newer client: switching the way in, updating the helper and **Run it on the device for me** are not done from Telepy for a container. **Delete tunnel** removes the container and its files like any other install, or run `sh ~/.ssh/telepy-<id>.sh uninstall` on the device.
+
+A few setups don't work, and the script says so before it registers anything: Docker with user namespaces (`userns-remap`), a Docker installed as a snap, which may not see hidden folders such as `~/.ssh`, SELinux rules that keep containers away from your home folder, and an SSH server with only an RSA host key. The command without Docker works on all of them.
+
+On a Windows PC use the [Windows](#1c-windows) command.
 
 ## 2. What stays on the device
 

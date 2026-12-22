@@ -16,7 +16,7 @@ Windows 有自己的指令：一支 PowerShell 腳本，用 Windows 內建的 Op
 
 ### 取得指令
 
-1. 到「通道 → 建立通道」，保留預設的「一行指令（Linux / macOS / OpenWrt / Windows）」。
+1. 到「通道 → 建立通道」，保留預設的「一行指令（Linux / macOS / OpenWrt / Docker / Windows）」。
 2. 裝置名稱可以不填。在「這台裝置上你的 SSH 金鑰」選「裝上我的金鑰」，裝置一連上，Telepy 就把你的個人金鑰放上去，你就能從自己的電腦 ssh 進去。
 3. 裝置怎麼連到 Telepy 沒有東西要選：一律**自動**，先走 SSH 連接埠，被擋時改走網頁連接埠。詳見[擋掉 SSH 連接埠的網路](#五擋掉-ssh-連接埠的網路)。
 4. 按「產生指令」。
@@ -113,8 +113,8 @@ Telepy 不需要為這個伺服器開任何 port：通道把它的登入從 127.
 - **dbclient 的選項**：遇到不認得的 `-o`，dbclient 只印一行 `Ignoring unknown configuration option`，然後照常執行、exit 0（2022.82 實測），退出碼完全不能信。所以改看 `dbclient -o help` 有沒有列出 `ExitOnForwardFailure`（Dropbear 2016.73 以上），以及 `-h` 有沒有 `-K` 和 `-R`。
 - **金鑰工具**：OpenSSH 用 `ssh-keygen`；內建 client 有 `ssh-keygen` 就用它，沒有就用 `telepy-carrier keygen`（ed25519、OpenSSH 格式、權限 0600、旁邊放 `.pub`）；dbclient 用 `dropbearkey`。
 - **SSH 伺服器**：從 `/proc/net/tcp` 看誰在聽那個連接埠、聽在哪個位址。banner 用 `nc -w 3` 讀（`SSH-2.0-dropbear_2022.82`、`OpenSSH_9.6`），沒有 nc 就看 `ssh -v` 的 `remote software version` 那一行。只綁在 LAN 介面的 Dropbear（`option Interface 'lan'`）不會回應 127.0.0.1，這時主機金鑰的核對與通道的目標 `-R 0:<位址>:<port>` 都改用那個 LAN 位址。
-- **主機金鑰**：檔案存在，不代表它就是現在正在聽的那個伺服器的金鑰，所以每個候選都要測。候選來源依序是 root 的 `dropbearkey -y /etc/dropbear/*_host_key`、`/etc/ssh/ssh_host_*_key.pub`、`ssh-keyscan`（不帶 `-T`，因為有 ppoll 問題的版本帶了 `-T` 會一把金鑰都印不出來，見[相容模式](#六相容模式compat)），最後才是讓 OpenSSH 經 loopback 用 `accept-new` 學一次。
-- **主機金鑰怎麼測**：每個候選都用 `StrictHostKeyChecking=yes` 加上一份只放那把金鑰的 known_hosts 握手一次，要走到 `Permission denied` 才算數。
+- **主機金鑰**：檔案存在，不代表它就是現在正在聽的那個伺服器的金鑰，所以每個候選都要測。候選來源依序是 root 的 `dropbearkey -y /etc/dropbear/*_host_key`、`/etc/ssh/ssh_host_*_key.pub`；這些都對不上時才用 `ssh-keyscan`（OpenSSH 9.8 以後，太多次連上卻沒登入會暫時拒絕那個位址，掃描一次就算好幾次；不帶 `-T`，因為有 ppoll 問題的版本帶了 `-T` 會一把金鑰都印不出來，見[相容模式](#六相容模式compat)），最後才是讓 OpenSSH 經 loopback 用 `accept-new` 學一次。
+- **主機金鑰怎麼測**：每個候選都用 `StrictHostKeyChecking=yes` 加上一份只放那把金鑰的 known_hosts 握手一次，要走到 `Permission denied`（或這個帳號什麼都不用就登得進去）才算數。
 - **主機金鑰（內建 client）**：改用 `telepy-carrier tunnel --probe --host-key '<那把金鑰>'` 核對，這是一次只信那把金鑰、自己不送金鑰的完整金鑰交換。沒有 ssh-keyscan 時，同一個探測會先經 loopback 把金鑰讀出來。
 - **一個都沒通過**：訊息會分清楚是「連得到但讀不到金鑰」還是「根本沒東西在聽」，不再叫人去裝 openssh-server。
 - **金鑰要放哪**：`~/.ssh` 只是猜測。OpenWrt + Dropbear + root 讀的是 `/etc/dropbear/authorized_keys`（OpenWrt 的 patch）；OpenSSH 而且讀得到 `sshd -T` 時，用第一個 `AuthorizedKeysFile`（展開 `%h` 與 `%u`）；其他情況才是 `~/.ssh/authorized_keys`。`--authorized-keys` 可以覆寫。
@@ -222,6 +222,28 @@ Windows 預設沒有開 OpenSSH Server。跟 Linux 一樣，腳本會說明缺�
 - 電腦上會留下：金鑰 `~\.ssh\telepy_tunnel_ed25519`、釘住的 gateway 金鑰 `~\.ssh\telepy_known_hosts`、啟動器 `~\.ssh\telepy-<id>.ps1`（包著 ssh.exe 的迴圈；`telepy-<id>.log` 是上一次執行的錯誤），以及工作排程或 Run 值。Telepy 的服務金鑰追加在 sshd 讀的金鑰檔裡。
 - 在 Telepy 刪通道並清理裝置，會移除工作排程或 Run 值、停掉啟動器和它的 ssh、刪掉檔案。手動移除：`powershell -NoProfile -ExecutionPolicy Bypass -File ~\.ssh\telepy-<id>.ps1 -Uninstall`（金鑰和金鑰檔裡那一行留著，跟 Linux 一樣）。
 - 在同一個帳號跑新的指令，會重新加入同一條通道，因為金鑰是同一把。
+
+## 一之四、Docker 與 Docker Compose
+
+比起裝成服務，更想把通道放在容器裡時，在指令上方選 **Docker** 或 **Docker Compose**。同一支腳本、同樣一行指令，不用先準備什麼：它會產生金鑰、登記裝置、授權 Telepy 登入、啟動容器，並等到 Telepy 真的登入成功。
+
+```sh
+curl -fsSL '<telepy>/api/join/install.sh' | sh -s -- --token tpj_… --auto --service docker
+```
+
+請在跑 Docker 的那台機器上，用要讓 Telepy 登入的帳號執行。指令裡沒有 `sudo`：只有你的帳號不能直接用 Docker 時，腳本才會用它執行 docker 指令，其他都不需要。（重新加入一條目前是系統服務的通道例外：那只有 root 換得掉，所以指令會帶 `sudo`。）需要的是 Linux 上的 Docker，或 Mac 上的 Docker Desktop、OrbStack，以及機器本身的 SSH 伺服器。最後這項不是形式：容器只負責帶路，你登入的還是那台機器。
+
+- **跑的是什麼**：一個 4 MB 的 BusyBox 容器，裡面是 Telepy 自己的 client。它沒有任何權限、什麼都不能寫，只看得到五個檔案：通道的設定、啟動腳本、主機金鑰、client 與金鑰。它停掉時 Docker 會把它拉起來；機器重開後，等 Docker 自己啟動了也會。
+- **怎麼連到 Telepy**：跟其他地方一樣是自動的，先走 SSH 的連接埠，被擋時改走網頁連接埠。
+- **用 Compose 時**，容器來自腳本寫的 `~/.ssh/telepy-docker-compose-<id>.yml`，檔案開頭幾行就寫著怎麼停、怎麼啟動、怎麼看紀錄。
+
+用掉 token 之前，腳本會先從容器裡實際試連 Telepy 和這台機器的 SSH 伺服器，並拿看到的主機金鑰跟在外面核對過的比對。防火牆不讓容器連 22 埠，或 Docker 其實在另一台機器上，都會在什麼都還沒更動時就告訴你。
+
+再跑一次指令就會換掉容器，也可以這樣在 Docker、Compose 和一般服務之間換來換去。要嘛全換、要嘛全不換：新的容器起不來時，原來那個連同檔案一起回來；換到一半被打斷，下一次執行會先收拾好。容器要換新版的 client 也是這樣做：對容器來說，換連線方式、更新小幫手和**直接在裝置上執行**都不從 Telepy 這邊做。**刪除通道**會像其他安裝一樣把容器和檔案一起拿掉，或在裝置上執行 `sh ~/.ssh/telepy-<id>.sh uninstall`。
+
+有幾種環境不能用，腳本會在登記之前就說：開了使用者命名空間（`userns-remap`）的 Docker、用 snap 裝的 Docker（可能看不到 `~/.ssh` 這種隱藏資料夾）、SELinux 不讓容器讀家目錄，以及只有 RSA 主機金鑰的 SSH 伺服器。這些機器用不帶 Docker 的指令都沒問題。
+
+Windows 電腦請用 [Windows](#一之三windows) 的指令。
 
 ## 二、裝置上會留下什麼
 

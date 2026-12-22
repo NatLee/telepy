@@ -109,11 +109,13 @@ export function runStatus(run: RejoinRun, phase?: JoinPhase): { key: string; var
     return { key: `join.rejoin.run.code.${code}`, tone: run.state === "failed" ? "danger" : "warning" };
 }
 
-/** 這台裝置能不能讓 Telepy 代跑（只看網頁知道的：在線、上次盤點的系統）；其他規則伺服器判斷。純函式。
- * Whether Telepy can run the rejoin on this device, from what the page knows (online, the last survey's system); the
+/** 這台裝置能不能讓 Telepy 代跑（只看網頁知道的：在線、上次盤點的系統、是不是容器）；其他規則伺服器判斷。純函式。
+ * Whether Telepy can run the rejoin on this device, from what the page knows (online, the last survey's system, whether it is a container); the
  * server decides the rest. Pure. */
-export function runAvailability(online: boolean, accounts: { os: string | null; platform: "posix" | "windows" | null }[]): "ok" | "offline" | "platform" {
+export function runAvailability(online: boolean, accounts: { os: string | null; platform: "posix" | "windows" | null }[], container = false): "ok" | "offline" | "platform" | "container" {
     if (!online) return "offline";
+    // 跟伺服器同一個先後：先說是容器。/ The server's order: a container is said first.
+    if (container) return "container";
     const known = accounts.filter((a) => a.os || a.platform);
     if (known.some((a) => a.platform === "windows" || (a.os !== null && a.os !== "Linux"))) return "platform";
     return "ok";

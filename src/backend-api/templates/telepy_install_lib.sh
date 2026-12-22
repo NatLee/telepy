@@ -6,7 +6,7 @@
 # The caller sets:
 #   TI_ID       the install id                         TI_DIR   where the files go (absolute)
 #   TI_USER     the account the tunnel runs as         TI_HOME  its home
-#   TI_SERVICE  procd | systemd | systemd-user | launchd | loop
+#   TI_SERVICE  procd | systemd | systemd-user | launchd | loop, and in the join script docker | compose (join_docker.sh)
 #   TI_SUDO     "" or "sudo -n": how a system file is written when this account is not root
 #   TI_RETIRE_OTHERS  1 = once the new service runs, remove any other service of this id (the join's re-run)
 # then: ti_begin; ti_set KEY VALUE ...; ti_install. Results: TI_FILE, TI_NAME, TI_RUNNING, TI_BOOT, TI_AS; on a
@@ -222,6 +222,9 @@ ti_place() {
             if [ "${TI_SYSTEM:-0}" = 1 ]; then TI_FILE="/Library/LaunchDaemons/$TI_NAME.plist"; else TI_FILE="$TI_HOME/Library/LaunchAgents/$TI_NAME.plist"; fi ;;
         procd) TI_NAME="telepy-$TI_ID"; TI_FILE="/etc/init.d/$TI_NAME" ;;
         loop) TI_NAME=$(ti_launcher); TI_FILE=$TI_NAME ;;
+        # A container has a name and no file of its own; compose's is next to the settings.
+        docker) TI_NAME="telepy-$TI_ID"; TI_FILE="" ;;
+        compose) TI_NAME="telepy-$TI_ID"; TI_FILE="$TI_DIR/telepy-docker-compose-$TI_ID.yml" ;;
         *) TI_ERROR="unknown service kind: $TI_SERVICE"; return 1 ;;
     esac
 }
@@ -311,6 +314,7 @@ ti_stop_service() {
             fi
             ti_pid=$(cat "$(ti_base).pid" 2>/dev/null)
             if ti_is_loop "$ti_pid"; then kill "$ti_pid" 2>/dev/null || ti_sys kill "$ti_pid" 2>/dev/null; fi ;;
+        docker|compose) dj_remove && rm -f "$TI_DIR/telepy-docker-compose-$TI_ID.yml" ;;
     esac
     return 0
 }
@@ -358,18 +362,23 @@ ti_check() {
 ti_retire_others() {
     TI_REPLACED=""; TI_LEFT=""
     ti_keep_service=$TI_SERVICE; ti_keep_name=$TI_NAME; ti_keep_file=$TI_FILE; ti_keep_system=${TI_SYSTEM:-0}; ti_keep_as=$TI_AS; ti_keep_su=$TI_SU; ti_keep_error=$TI_ERROR
-    for ti_other in systemd systemd-user launchd:1 launchd:0 procd loop; do
+    # A container is only asked about when the settings before this run say one ran the tunnel, or may still be there (a
+    # Docker that does not answer can take long); between docker and compose it was replaced already (dj_start).
+    ti_kinds="systemd systemd-user launchd:1 launchd:0 procd loop"
+    case "$TI_PREVIOUS:$TI_SERVICE" in *:docker|*:compose|:*) ;; *) ti_kinds="$ti_kinds $TI_PREVIOUS" ;; esac
+    for ti_other in $ti_kinds; do
         TI_SERVICE=${ti_other%%:*}
         case "$ti_other" in *:*) TI_SYSTEM=${ti_other##*:} ;; esac
         ti_place || continue
         [ "$TI_FILE" != "$ti_keep_file" ] || continue
-        ti_found || continue
+        if ! ti_found; then case "$TI_SERVICE" in docker|compose) dj_settled ;; esac; continue; fi
         ti_stop_service 2>/dev/null
         if [ "$TI_SERVICE" = loop ]; then
             for ti_try in 1 2 3 4 5; do ti_is_loop "$(cat "$(ti_base).pid" 2>/dev/null)" || break; sleep 1; done
             ti_is_loop "$(cat "$(ti_base).pid" 2>/dev/null)" || rm -f "$(ti_base).pid" 2>/dev/null
         fi
-        if ti_found; then TI_LEFT="$TI_LEFT $TI_SERVICE ($TI_FILE)"; else TI_REPLACED="$TI_REPLACED $TI_SERVICE"; fi
+        case "$TI_SERVICE" in docker|compose) ti_found || dj_settled ;; esac
+        if ti_found; then TI_LEFT="$TI_LEFT $TI_SERVICE (${TI_FILE:-$TI_NAME})"; else TI_REPLACED="$TI_REPLACED $TI_SERVICE"; fi
     done
     TI_SERVICE=$ti_keep_service; TI_NAME=$ti_keep_name; TI_FILE=$ti_keep_file; TI_SYSTEM=$ti_keep_system; TI_AS=$ti_keep_as; TI_SU=$ti_keep_su; TI_ERROR=$ti_keep_error
     TI_REPLACED=${TI_REPLACED# }; TI_LEFT=${TI_LEFT# }
@@ -384,6 +393,7 @@ ti_found() {
         command -v crontab >/dev/null 2>&1 && ti_crontab -l 2>/dev/null | grep -qF -- "$(ti_launcher)"
         return
     fi
+    case "$TI_SERVICE" in docker|compose) dj_found; return ;; esac
     [ -e "$TI_FILE" ] || ti_sys test -e "$TI_FILE" 2>/dev/null
 }
 # What the caller must do at the very last moment before the service starts (stop an earlier install of the same
@@ -408,7 +418,7 @@ ti_install() {
     return "$ti_result"
 }
 ti_install_steps() {
-    TI_RUNNING=unknown; TI_BOOT=unknown; TI_AS=$TI_USER; TI_SU=""; TI_REPLACED=""; TI_LEFT=""
+    TI_RUNNING=unknown; TI_BOOT=unknown; TI_AS=$TI_USER; TI_SU=""; TI_REPLACED=""; TI_LEFT=""; TI_PREVIOUS=""
     ti_place || return 1
     if [ "$TI_SERVICE" = loop ]; then ti_loop_as || return 1; fi
     ti_set SERVICE "$TI_SERVICE" && ti_set SERVICE_NAME "$TI_NAME" && ti_set SERVICE_FILE "$TI_FILE" && ti_set RUN_USER "$TI_AS" || return 1
@@ -418,6 +428,9 @@ ti_install_steps() {
         [ -n "$(ti_get "$ti_key")" ] || { TI_ERROR="the settings have no $ti_key"; return 1; }
     done
     ti_arrange || return 1
+    # The container kind before this run, if any (docker, when only the engine is still named: dj_settled).
+    TI_PREVIOUS=$(sed -n 's/^SERVICE=//p' "$(ti_conf)" 2>/dev/null | tail -n 1)
+    case "$TI_PREVIOUS" in docker|compose) ;; *) TI_PREVIOUS=""; if grep -q '^DOCKER_HOST=' "$(ti_conf)" 2>/dev/null; then TI_PREVIOUS=docker; fi ;; esac
     ti_write_launcher || return 1
     ti_put "$(ti_conf)" 600 < "$TI_NEW" || return 1
     ti_drop_new
@@ -477,11 +490,13 @@ ti_install_steps() {
             if ti_is_loop "$ti_pid"; then kill "$ti_pid" 2>/dev/null || ti_sys kill "$ti_pid" 2>/dev/null; sleep 1; fi
             rm -f "$(ti_base).pid" 2>/dev/null
             ti_loop_start ;;
+        docker|compose) dj_start || return 1 ;;
     esac
     # Only a caller that asks for it (the join, run on the device), and only once the new service is in place: a
     # service manager accepted it (else this returned above), or the loop's supervisor runs. Whether its client is
     # connected yet is not the test: while the old one holds the tunnel, the gateway refuses the new one's forward
     # and the manager is still retrying it.
+    if [ -n "${TI_COMMIT:-}" ]; then "$TI_COMMIT"; fi
     if [ "${TI_RETIRE_OTHERS:-0}" = 1 ] && { [ "$TI_SERVICE" != loop ] || [ "$TI_RUNNING" = yes ]; }; then ti_retire_others; fi
     return 0
 }

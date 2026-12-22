@@ -451,6 +451,12 @@ pub struct JoinOutput {
     /// The PowerShell command for a Windows PC (as administrator: a task that starts at boot)
     #[arg(long)]
     pub windows: bool,
+    /// The Docker command: the tunnel runs in a container on the device
+    #[arg(long, conflicts_with_all = ["windows", "no_sudo"])]
+    pub docker: bool,
+    /// The Docker Compose command: the same container, from a compose file it writes on the device
+    #[arg(long, conflicts_with_all = ["windows", "no_sudo", "docker"])]
+    pub compose: bool,
     /// Then wait until Telepy has logged in through the tunnel (Ctrl+C stops waiting, not the command)
     #[arg(long)]
     pub wait: bool,
@@ -506,7 +512,7 @@ pub struct RejoinArgs {
     #[arg(add = ArgValueCompleter::new(complete::tunnel))]
     pub tunnel: String,
     /// Run it on the device now, through its own tunnel (Linux and OpenWrt; Telepy logs in as the account the tunnel's service needs). The tunnel restarts; nothing is retried
-    #[arg(long, conflicts_with_all = ["print", "no_sudo", "windows"])]
+    #[arg(long, conflicts_with_all = ["print", "no_sudo", "windows", "docker", "compose"])]
     pub now: bool,
     #[command(flatten)]
     pub out: JoinOutput,

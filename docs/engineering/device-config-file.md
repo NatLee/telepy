@@ -94,7 +94,7 @@ systemd `Restart=always`、launchd `KeepAlive`、procd `respawn` 的行為都跟
    重新加入既有通道時才有，Telepy 驗證只認帶著它的連線）、`GATEWAY_HOST`、`GATEWAY_PORT`、`HOST_KEY_ALIAS`、`HOST_KEY_CHECK`
    （`yes` / `accept-new` / `no`，不是布林值）、`WAY`（`auto` / `ssh` / `websocket`）、`WS_URL`、`CLIENT`
    （`openssh` / `builtin` / `dbclient`）、`CLIENT_BIN`、`CARRIER`、`USER_AGENT`、`KNOWN_HOSTS`、`FORWARD`、
-   `SERVICE`、`SERVICE_NAME`、`SERVICE_FILE`、`RUN_USER`。
+   `SERVICE`、`SERVICE_NAME`、`SERVICE_FILE`、`DOCKER_HOST`（容器在哪個引擎裡）、`RUN_USER`。
 2. **這台機器的**（重裝時帶到新檔）：`KEY`（可以沒有：有的安裝靠帳號預設的金鑰登入）、`KEEPALIVE`、
    `KEEPALIVE_COUNT`、`ARG`（可重複、有順序，一行一個完整的參數，例如 `-4`、`-o`、
    `HostKeyAlgorithms=+ssh-rsa`）、`PROXY_COMMAND`、`PROXY_JUMP`、`HTTP_PROXY`。

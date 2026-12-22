@@ -146,6 +146,9 @@ pub enum Blocker {
     /// 指令。/ A Windows install that starts at sign-in (a Run value): the new one would have to start in the person's
     /// own sign-in, which can't be done from here; run the one command again on the PC.
     WindowsSignIn,
+    /// 通道在 Docker 容器裡跑：Telepy 不從這裡換它，在裝置上重新執行 Docker 的一行指令。/ The tunnel runs in a Docker
+    /// container: not replaced from here; run the Docker command again on the device.
+    Container,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -250,6 +253,17 @@ fn windows_rename(accounts: &[AccountResult], names: &Names) -> Blocker {
     } else {
         Blocker::Windows
     }
+}
+
+/// 這個安裝是不是在容器裡跑：設定檔說的（`note container`，不必問得到 Docker），或看到以安裝代號取名的容器。
+/// Does this install run in a container: its settings say so (`note container`, whether or not Docker could be asked), or
+/// one named after the install id was seen.
+pub fn in_container(accounts: &[AccountResult], names: &Names) -> bool {
+    accounts.iter().flat_map(|a| a.items.iter()).any(|i| match (i.kind.as_str(), i.what.as_str()) {
+        ("note", "container") => names.base().strip_prefix("telepy-") == Some(i.detail.as_str()),
+        ("found", "docker") => i.detail == names.base(),
+        _ => false,
+    })
 }
 
 /// 從盤點結果排出改名計畫。/ Plan the rename from a survey.

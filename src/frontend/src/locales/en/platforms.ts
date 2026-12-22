@@ -16,6 +16,7 @@ export const platforms = {
     "platforms.join.service": "Yes — installs a service that starts on boot",
     "platforms.join.loop": "Yes — keeps the tunnel up with a background loop",
     "platforms.join.task": "Yes — starts at boot when installed with administrator rights (a scheduled task), otherwise at sign-in",
+    "platforms.join.container": "Yes — a container Docker keeps running (docker or compose)",
     "platforms.join.untested": "Should work (POSIX sh, background loop), not tested",
     "platforms.join.no": "No — use Step by step",
     "platforms.noScripts": "None — use One command",
@@ -45,6 +46,6 @@ export const platforms = {
     "platforms.needs.raspberrypi": "Raspberry Pi OS with SSH turned on (raspi-config → Interface Options → SSH). Everything else is the same as Linux.",
     "platforms.needs.openwrt": "Run as root. Needs curl, wget or uclient-fetch (https also needs ca-bundle). No extra package for the SSH client: OpenSSH when installed, else Telepy's built-in client (telepy-carrier, on ARM and x86 routers). MIPS routers have no built-in client and use Dropbear's own dbclient (its dropbearkey must make ed25519 keys; else install openssh-client). Installs a procd service.",
     "platforms.needs.windows": "Windows 10 1809+ or Server 2019+. The one command runs in PowerShell or a Command Prompt and offers to install Windows' OpenSSH Server when it is missing (it asks first). In a window opened as administrator the tunnel starts at boot, in a normal one at sign-in. Automatic by default: telepy-carrier tries the SSH port first, else the web port.",
-    "platforms.needs.docker": "Docker 20.10+ or Docker Desktop. The container reaches the host's sshd through host.docker.internal.",
+    "platforms.needs.docker": "Docker 20.10+, Docker Desktop or OrbStack on Linux or macOS, and the machine's own SSH server.",
     "platforms.needs.unix": "FreeBSD, NAS boxes and other POSIX systems: the one command should work as a background loop, but it has not been tested there.",
 } as const;

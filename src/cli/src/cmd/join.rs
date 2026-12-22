@@ -134,6 +134,8 @@ pub(crate) enum Flavour {
     Sudo,
     NoSudo,
     Windows,
+    Docker,
+    Compose,
 }
 
 impl Flavour {
@@ -143,7 +145,13 @@ impl Flavour {
             Flavour::Sudo => "command",
             Flavour::NoSudo => "command_no_sudo",
             Flavour::Windows => "command_windows",
+            Flavour::Docker => "command_docker",
+            Flavour::Compose => "command_compose",
         }
+    }
+    /// 直接指定的那一種（`--windows` / `--docker` / `--compose` / `--no-sudo`）。/ The one asked for by a flag.
+    fn asked(out: &JoinOutput) -> Option<Self> {
+        [(out.windows, Flavour::Windows), (out.docker, Flavour::Docker), (out.compose, Flavour::Compose), (out.no_sudo, Flavour::NoSudo)].into_iter().find(|(on, _)| *on).map(|(_, f)| f)
     }
 }
 
@@ -153,11 +161,22 @@ impl Flavour {
 /// `rejoin` only changes what is said when the level is unknown.
 /// `level` = what the last survey found: `system` needs sudo, `user` does not, None = unknown (always so for a new
 /// join). Pure.
-pub(crate) fn choose(no_sudo: bool, windows: bool, level: Option<&str>, rejoin: bool) -> (Flavour, &'static str) {
-    if windows {
-        return (Flavour::Windows, "Paste it into PowerShell or cmd on the Windows PC: as administrator the tunnel starts at boot, otherwise when that account signs in.");
+/// `service` = 這條通道上次加入時是容器（`docker` / `compose`）：沒指定別的就給同一種。/ `service` = the tunnel was last
+/// joined as a container: the same kind again unless a flag says otherwise.
+pub(crate) fn choose(asked: Option<Flavour>, level: Option<&str>, service: Option<&str>, rejoin: bool) -> (Flavour, &'static str) {
+    const DOCKER: &str = "The tunnel runs in a Docker container that Docker keeps running. Run it as an account that may log in; it asks for sudo only when Docker needs it.";
+    const COMPOSE: &str = "The tunnel runs in a container from a compose file the command writes next to the tunnel's settings (~/.ssh). It asks for sudo only when Docker needs it.";
+    const REPLACES_SYSTEM: &str = "Its tunnel runs as a system service, which only root can replace, so the command uses sudo; from then on Docker keeps the tunnel running.";
+    if let (Some(f @ (Flavour::Docker | Flavour::Compose)), Some("system")) = (asked, level) {
+        return (f, REPLACES_SYSTEM);
     }
-    match (no_sudo, level) {
+    match (asked, service) {
+        (Some(Flavour::Windows), _) => return (Flavour::Windows, "Paste it into PowerShell or cmd on the Windows PC: as administrator the tunnel starts at boot, otherwise when that account signs in."),
+        (Some(Flavour::Docker), _) | (None, Some("docker")) => return (Flavour::Docker, DOCKER),
+        (Some(Flavour::Compose), _) | (None, Some("compose")) => return (Flavour::Compose, COMPOSE),
+        _ => {}
+    }
+    match (asked == Some(Flavour::NoSudo), level) {
         (true, Some("system")) => (Flavour::NoSudo, "Without sudo, as asked; but this tunnel runs as a system service, so the script stops without changing anything unless it runs as root."),
         (true, _) => (Flavour::NoSudo, "Without sudo the tunnel runs as a user service of the account that runs it, which may stop when that account signs out."),
         (false, Some("user")) => (Flavour::NoSudo, "Its tunnel runs as a user service, so the command has no sudo: run it as the account that holds the tunnel's key."),
@@ -443,7 +462,7 @@ fn needs_print(command: &str) -> Result<i32> {
 /// Hand out a minted ticket: the command alone on stdout (or `--json`), the rest on stderr; `--wait` then waits.
 fn hand_out(api: &Api, t: &Value, out: &JoinOutput) -> Result<i32> {
     let id = s(t, "id").to_string();
-    let (flavour, note) = choose(out.no_sudo, out.windows, t.at("level").as_str(), rejoin_of(t).is_some());
+    let (flavour, note) = choose(Flavour::asked(out), t.at("level").as_str(), t.at("service").as_str(), rejoin_of(t).is_some());
     let command = s(t, flavour.field());
     if id.is_empty() || command.is_empty() {
         bail!("Telepy's answer has no {} for the device; update the server or telepy (`telepy update`).", flavour.field());
@@ -737,19 +756,25 @@ mod tests {
 
     #[test]
     fn the_command_follows_the_flags_and_the_services_level() {
-        assert_eq!(choose(false, false, None, false).0, Flavour::Sudo, "a new join: sudo by default");
-        assert_eq!(choose(true, false, None, false).0, Flavour::NoSudo);
-        assert_eq!(choose(false, true, Some("user"), true).0, Flavour::Windows, "--windows wins");
-        let (f, note) = choose(false, false, Some("user"), true);
+        let no_sudo = Some(Flavour::NoSudo);
+        assert_eq!(choose(None, None, None, false).0, Flavour::Sudo, "a new join: sudo by default");
+        assert_eq!(choose(no_sudo, None, None, false).0, Flavour::NoSudo);
+        assert_eq!(choose(Some(Flavour::Windows), Some("user"), Some("docker"), true).0, Flavour::Windows, "a flag wins");
+        assert_eq!(choose(Some(Flavour::Compose), None, None, false).0, Flavour::Compose);
+        assert_eq!(choose(None, None, Some("docker"), true).0, Flavour::Docker, "a container is rejoined as one");
+        assert_eq!(choose(no_sudo, None, Some("compose"), true).0, Flavour::NoSudo, "unless asked otherwise");
+        let (f, note) = choose(Some(Flavour::Docker), Some("system"), None, true);
+        assert!(f == Flavour::Docker && note.contains("only root can replace"), "{note}");
+        let (f, note) = choose(None, Some("user"), None, true);
         assert_eq!(f, Flavour::NoSudo, "a user service: no sudo, said on stderr");
         assert!(note.contains("user service"), "{note}");
-        assert_eq!(choose(false, false, Some("system"), true).0, Flavour::Sudo);
-        let (f, note) = choose(false, false, None, true);
+        assert_eq!(choose(None, Some("system"), None, true).0, Flavour::Sudo);
+        let (f, note) = choose(None, None, None, true);
         assert!(f == Flavour::Sudo && note.contains("hasn't seen"), "a rejoin without a survey: {note}");
-        let (f, note) = choose(true, false, Some("system"), true);
+        let (f, note) = choose(no_sudo, Some("system"), None, true);
         assert_eq!(f, Flavour::NoSudo, "as asked");
         assert!(note.contains("system service"), "and warned: {note}");
-        assert_eq!(Flavour::Windows.field(), "command_windows");
+        assert_eq!((Flavour::Windows.field(), Flavour::Docker.field(), Flavour::Compose.field()), ("command_windows", "command_docker", "command_compose"));
     }
 
     #[test]

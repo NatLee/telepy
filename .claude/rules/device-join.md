@@ -38,6 +38,7 @@ The larger parts of this area are in files of their own, each loaded with the fi
 |---|---|
 | `device-join-check.md` | Before the token is used |
 | `device-join-dropbear.md` | Dropbear: the exec limit, the built-in client, pure dbclient devices |
+| `device-join-docker.md` | Into a container (docker, compose) |
 | `device-join-tickets.md` | Join tickets in the database: stored, the token kept out of URLs, an existing tunnel changed only once verified |
 | `device-join-rejoin.md` | Rejoin a tunnel: the bound command, Telepy running it on the device |
 | `device-join-windows.md` | One-command join on Windows |

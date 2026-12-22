@@ -22,7 +22,7 @@ import { apiFetch, readJson } from "@/lib/api";
 import type { DeviceInstallView } from "@/lib/deviceInstall";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { joinCommands } from "@/lib/joinScript";
+import { joinCommands, isContainer, type JoinKind } from "@/lib/joinScript";
 import { useNotificationHandlers } from "@/lib/websocket";
 import { NOTIFICATION_ACTIONS, type NotificationPayload } from "@/types/notification";
 import { REJOIN_STEPS, isKeyMismatch, rejoinProgress, runAvailability, runOver, runSettled, runStatus, type RejoinStep } from "@/lib/rejoin";
@@ -52,9 +52,11 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
     const { ticket, expired, msLeft, form, actions } = join;
     const [view, setView] = useState<DeviceInstallView | null>(null);
     const [sudoChoice, setSudo] = useState<"sudo" | "user" | null>(null);
-    const [osChoice, setOs] = useState<"posix" | "windows" | null>(null);
-    const os = osChoice ?? (windowsFacts ? "windows" : "posix");
-    const windows = os === "windows";
+    const [kindChoice, setKind] = useState<JoinKind | null>(null);
+    // 上次加入時是容器就先給同一種（伺服器說的）。/ Last joined as a container: the same kind first (the server says so).
+    const kind = kindChoice ?? ticket?.service ?? (windowsFacts ? "windows" : "posix");
+    const windows = kind === "windows";
+    const container = isContainer(kind);
     // 產生指令那一刻裝置上的服務：圖上的「舊服務」一直是它（盤點之後可能已經換了名字）。/ The service on the device when
     // the command was made: the "old service" lane keeps showing it (a later survey may already show the new name).
     const [oldName, setOldName] = useState<string | null>(null);
@@ -97,6 +99,7 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
     const create = () => {
         setOldName(service?.name ?? (installId ? `telepy-${installId}` : name));
         setSudo(null);
+        setKind(null);
         void actions.create();
     };
     const runNow = () => {
@@ -107,7 +110,7 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
     // 網頁看得出來不行的先說（離線、不是 Linux）；其他的規則（登入帳號、層級）伺服器判斷，被拒時說原因。
     // What the page can tell is said up front (offline, not Linux); the server decides the rest and says why it refused.
     // 裝置資訊說是 Windows（還沒盤點過也算）。/ The device facts say Windows (even before a survey).
-    const runCan = windowsFacts && online ? "platform" : runAvailability(online, view?.accounts ?? []);
+    const runCan = windowsFacts && online ? "platform" : runAvailability(online, view?.accounts ?? [], service?.kind === "container" || view?.switch?.blocker === "container");
 
     const strip = (
         <div className="grid items-stretch gap-2 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
@@ -149,7 +152,7 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
                     </Button>
                 </div>
                 <p className="text-xs leading-relaxed text-muted-foreground">
-                    {runCan === "offline" ? t("join.rejoin.run.offline") : runCan === "platform" ? t("join.rejoin.run.platform") : t("join.rejoin.run.hint")}
+                    {runCan === "offline" ? t("join.rejoin.run.offline") : runCan === "platform" ? t("join.rejoin.run.platform") : runCan === "container" ? t("join.rejoin.run.container") : t("join.rejoin.run.hint")}
                 </p>
                 <ConfirmDialog
                     isOpen={confirmRun}
@@ -177,8 +180,8 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
     // a reset would lose its log.
     const finished = (ticket.phase === "verified" || ticket.phase === "failed" || expired) && (runSettled(run) || expired);
     const lastMinute = msLeft < 60_000;
-    const command = windows ? (ticket.command_windows ?? "") : sudo === "sudo" ? ticket.command : ticket.command_no_sudo;
-    const wget = joinCommands(ticket.install_url, ticket.token, { sudo: sudo === "sudo", transport: ticket.transport }).wget;
+    const command = windows ? (ticket.command_windows ?? "") : kind === "docker" ? (ticket.command_docker ?? "") : kind === "compose" ? (ticket.command_compose ?? "") : sudo === "sudo" ? ticket.command : ticket.command_no_sudo;
+    const wget = joinCommands(ticket.install_url, ticket.token, { sudo: container ? ticket.level === "system" : sudo === "sudo", transport: ticket.transport, kind }).wget;
     const serviceName = oldName ?? service?.name ?? (installId ? `telepy-${installId}` : name);
 
     const oldText =
@@ -213,15 +216,18 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
                 <div className="rounded-lg border border-border">
                     <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
                         <Segmented
-                            value={os}
-                            onChange={setOs}
+                            value={kind}
+                            onChange={setKind}
+                            wrap
                             ariaLabel={t("join.osLabel")}
                             options={[
                                 { value: "posix", label: t("join.osPosix") },
+                                { value: "docker", label: "Docker" },
+                                { value: "compose", label: "Docker Compose" },
                                 { value: "windows", label: t("join.osWindows") },
                             ]}
                         />
-                        {!windows && (
+                        {!windows && !container && (
                             <Segmented
                                 value={sudo}
                                 onChange={setSudo}
@@ -246,7 +252,7 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
                             <span>{t("join.rejoin.local")}</span>
                         </p>
                         <p className="text-xs leading-relaxed text-muted-foreground">
-                            {windows ? t("join.rejoin.windows") : level === "system" ? t("join.rejoin.system") : sudo === "sudo" && level === "user" ? t("join.rejoin.toSystem") : sudo === "sudo" ? t("join.withSudoHint") : t("join.withoutSudoHint")}
+                            {windows ? t("join.rejoin.windows") : container ? t(kind === "compose" ? "join.composeHint" : "join.dockerHint") : level === "system" ? t("join.rejoin.system") : sudo === "sudo" && level === "user" ? t("join.rejoin.toSystem") : sudo === "sudo" ? t("join.withSudoHint") : t("join.withoutSudoHint")}
                         </p>
                     </div>
                 </div>

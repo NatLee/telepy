@@ -16,11 +16,11 @@ export type PlatformId = "linux" | "macos" | "raspberrypi" | "openwrt" | "window
 /**
  * 一行指令：`service` = 裝成開機服務（systemd / launchd / procd）；`loop` = 背景重連迴圈 + @reboot crontab；
  * `task` = Windows：系統管理員視窗裝成開機啟動的工作排程，一般視窗在登入時啟動；`untested` = 照理可以（POSIX sh），沒測過；
- * `no` = 只能逐步。
+ * `container` = 裝成 Docker 容器（docker 或 compose）；`no` = 只能逐步。
  * One command: a boot service, a background loop, a Windows task (at boot from an administrator window, else at
- * sign-in), should work but untested, or step by step only.
+ * sign-in), a container (docker or compose), should work but untested, or step by step only.
  */
-export type JoinSupport = "service" | "loop" | "task" | "untested" | "no";
+export type JoinSupport = "service" | "loop" | "task" | "container" | "untested" | "no";
 
 /**
  * 網頁 port 靠什麼：預編的 telepy-carrier，沒有就 python3；只有 telepy-carrier（Windows）；或不行。
@@ -50,7 +50,7 @@ export const PLATFORMS: Platform[] = [
     { id: "raspberrypi", join: "service", scripts: ["service", "autossh", "ssh", "docker", "compose"], web: "carrier-or-python" },
     { id: "openwrt", join: "service", scripts: [], web: "carrier-or-python" },
     { id: "windows", join: "task", scripts: ["windows"], web: "carrier" },
-    { id: "docker", join: "no", scripts: ["docker", "compose"], web: "no" },
+    { id: "docker", join: "container", scripts: ["docker", "compose"], web: "carrier" },
     { id: "unix", join: "untested", scripts: ["ssh", "autossh"], web: "carrier-or-python" },
 ];
 

@@ -95,18 +95,21 @@ export function CopyLine({ value, className }: { value: string; className?: stri
     );
 }
 
-export function Segmented<T extends string>({ value, options, onChange, ariaLabel }: {
+export function Segmented<T extends string>({ value, options, onChange, ariaLabel, wrap = false }: {
     value: T;
     options: { value: T; label: React.ReactNode }[];
     onChange: (v: T) => void;
     ariaLabel: string;
+    /** 選項多時：放不下的整個換到下一行，不擠在同一行斷字。/ With many options: one that does not fit goes to the next row
+     * whole, instead of all sharing one row and breaking inside words. */
+    wrap?: boolean;
 }) {
     // 不超過外層寬度：放不下時標籤換行，不會凸出卡片（日文 360 px 的「ダウンロードして検査してから実行」凸出過）；
     // 放得下時跟以前一樣單行；比一個字還窄時在字中間斷，不疊到隔壁。/ Never wider than its container: a label wraps
     // when the row does not fit, instead of sticking out of the card (Japanese at 360 px did); one line as before
     // when it fits; narrower than a word, it breaks inside the word rather than spilling into the next segment.
     return (
-        <div className="inline-flex max-w-full rounded-lg border border-border bg-muted/40 p-0.5" role="group" aria-label={ariaLabel}>
+        <div className={cn("inline-flex max-w-full rounded-lg border border-border bg-muted/40 p-0.5", wrap && "flex-wrap")} role="group" aria-label={ariaLabel}>
             {options.map((o) => (
                 <button
                     key={o.value}

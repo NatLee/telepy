@@ -163,7 +163,10 @@ pub async fn view(state: &AppState, tunnel: &Tunnel) -> sqlx::Result<Value> {
     // Switching: plan with an id nothing uses, so the current service (whatever its name) is the one to replace.
     // Windows：一鍵加入裝的開機工作排程才能換（`windows::plan_switch`）。/ Windows: a one-command join's boot task only.
     let windows_switch = survey.iter().any(|a| a.platform == Some(tunnel_service::Platform::Windows)).then(|| windows::plan_switch(&survey, &id));
+    let container = plan::in_container(&survey, &names);
     let switch = match windows_switch {
+        // 容器：不從這裡換（[`plan::Blocker::Container`]）。/ A container is not replaced from here.
+        None if container => json!({ "possible": false, "blocker": plan::Blocker::Container, "way_in": tunnel.way_in }),
         Some(Ok(w)) => json!({ "possible": true, "blocker": null, "way_in": tunnel.way_in, "old": [windows::task_name(&w.old_id)] }),
         Some(Err(b)) => json!({ "possible": false, "blocker": b, "way_in": tunnel.way_in }),
         None => match plan::plan(&survey, &Names::new("switchprobe")) {
@@ -189,6 +192,8 @@ pub async fn view(state: &AppState, tunnel: &Tunnel) -> sqlx::Result<Value> {
     } else if survey.iter().any(|a| a.platform == Some(tunnel_service::Platform::Windows)) {
         // Windows 的加入沒有「較早的格式」可換（沒有設定檔格式）。/ A Windows join has no earlier layout to move from.
         json!({ "possible": false, "blocker": plan::Blocker::Windows })
+    } else if container {
+        json!({ "possible": false, "blocker": plan::Blocker::Container })
     } else if !seen {
         json!({ "possible": false, "blocker": plan::Blocker::NotSurveyed })
     } else if !extra.is_empty() {
@@ -480,6 +485,11 @@ async fn replace_owned(state: &AppState, tunnel: &Tunnel, by: &str, switch: Opti
             Err((step, code, detail)) => return Ok(run.fail(step, &code, detail).await),
         }
     } else {
+        // 現在的安裝（`current`）在容器裡：說清楚，不要說成「找不到服務」。/ The current install is a container: say so, not
+        // "no service found".
+        if plan::in_container(&survey, &Names::new(&current)) {
+            return Ok(run.fail("survey", "container", "the tunnel runs in a Docker container, which is not replaced from here: run the Docker command again on the device".into()).await);
+        }
         let mut p = match plan::plan(&survey, &names) {
             Ok(p) => p,
             Err(b) => {
@@ -818,6 +828,14 @@ pub fn install_level(row: Option<&db::device_install::Row>) -> Option<&'static s
         level = Some(found);
     }
     level
+}
+
+/// 這條通道上次加入時是不是容器：`docker` / `compose`（加入腳本回報的 `init`），不是就 None。重新加入照它給指令。
+/// Was this tunnel last joined as a container: `docker` / `compose` (the `init` the join script reported), else None. A
+/// rejoin offers the matching command.
+pub fn container_service(row: Option<&db::device_install::Row>) -> Option<&'static str> {
+    let facts: serde_json::Value = serde_json::from_str(row?.join_facts.as_deref()?).ok()?;
+    ["docker", "compose"].into_iter().find(|k| facts.get("init").and_then(serde_json::Value::as_str) == Some(k))
 }
 
 /// 同上，看資料庫裡記的那次盤點。/ The same, from the stored survey.
