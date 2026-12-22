@@ -212,9 +212,12 @@ fn strip(s: &str) -> String {
 const OPEN: &str = "\x1b[?1049h";
 const CLOSE: &str = "\x1b[?1049l\x1b[?25h";
 
-/// 選單關掉之後印在原本畫面上的字；開幾次就要關幾次。/ What was printed on the screen that was there, after the menu closed; it closes as often as it opens.
+/// 選單關掉之後印在原本畫面上的字；每次打開都要先關掉才能再開。/ What was printed on the screen that was there, after the menu closed; every menu closes before another opens.
 fn after_menu(all: &str) -> String {
-    assert_eq!(all.matches(OPEN).count(), all.matches(CLOSE).count(), "{all:?}");
+    let mut parts = all.split(OPEN);
+    assert!(!parts.next().unwrap().contains(CLOSE), "closed before it opened: {all:?}");
+    let menus: Vec<_> = parts.collect();
+    assert!(!menus.is_empty() && menus.iter().all(|m| m.matches(CLOSE).count() == 1), "each menu closes before the next opens: {all:?}");
     strip(all.rsplit(CLOSE).next().unwrap()).replace('\r', "")
 }
 

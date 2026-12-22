@@ -13,7 +13,7 @@
 
 use std::io::{IsTerminal, Write};
 #[cfg(unix)]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use anstyle::{Ansi256Color, Color, RgbColor, Style};
 use anyhow::Result;
@@ -111,6 +111,8 @@ pub struct List {
     at: Option<usize>,
     /// 畫面上第一列是 `shown` 的第幾個。/ The first of `shown` on screen.
     top: usize,
+    /// 終端機只有 16 色：反白用反相。/ The terminal has 16 colours only: the highlight is reverse video.
+    basic: bool,
     /// 上次畫了幾列（PageUp / PageDown 用）。/ How many rows were drawn last (for PageUp / PageDown).
     page: usize,
 }
@@ -139,7 +141,7 @@ impl List {
             .map(|r| Row { name: crate::clean::line(&r.name).into_owned(), cells: r.cells.iter().map(|c| Cell { text: crate::clean::line(&c.text).into_owned(), ..*c }).collect(), ..r })
             .collect();
         let words = Words { title: crate::clean::line(&words.title).into_owned(), ..words };
-        let mut list = List { words, rows, filter: String::new(), shown: Vec::new(), at: None, top: 0, page: 1 };
+        let mut list = List { words, rows, filter: String::new(), shown: Vec::new(), at: None, top: 0, basic: false, page: 1 };
         list.apply();
         list
     }
@@ -248,10 +250,13 @@ impl List {
             out.push(more(self.shown.len().saturating_sub(self.top.saturating_add(room)), "↓"));
         }
         if lines > 2 {
-            out.push(self.keys(block, colour));
+            out.push(self.keys(block, if titled { None } else { self.range(room) }, colour));
         }
-        out.truncate(lines.max(1));
         let left = " ".repeat(margin);
+        if lines <= 1 {
+            // 只有一行：給反白的那列，Enter 會選到什麼要看得到。/ One line: it goes to the highlighted row; what Enter would pick has to be seen.
+            return Frame { lines: out.into_iter().skip(first_row).take(1).map(|l| format!("{left}{l}")).collect(), cursor: (0, margin) };
+        }
         Frame { lines: out.into_iter().map(|l| if l.is_empty() { l } else { format!("{left}{l}") }).collect(), cursor }
     }
 
@@ -260,9 +265,8 @@ impl List {
         let title = ui::clip(&self.words.title, block);
         let (total, shown) = (self.rows.len(), self.shown.len());
         let noun = if total == 1 { self.words.one } else { self.words.many };
-        let count = if !airy && shown > room {
-            // 沒有空行可以寫「還有幾個」時，寫看到的是第幾到第幾個。/ With no blank lines to say "n more" in, say which ones these are.
-            format!("{}-{} of {shown} {noun}", self.top.saturating_add(1), self.top.saturating_add(room).min(shown))
+        let count = if let Some(range) = self.range(room).filter(|_| !airy) {
+            format!("{range} {noun}")
         } else if shown < total {
             format!("{shown} of {total} {noun}")
         } else {
@@ -271,6 +275,13 @@ impl List {
         let gap = block.saturating_sub(table::width(&title)).saturating_sub(table::width(&count));
         let title = color::paint(colour, color::BOLD, &title);
         if gap < GAP { title } else { format!("{title}{}{}", " ".repeat(gap), color::paint(colour, color::DIM, &count)) }
+    }
+
+    /// 看到的是第幾到第幾個；全部都看得到就是 None。沒有空行可以寫「還有幾個」時用。
+    /// Which ones are in sight; None when all are. For when there is no blank line to say "n more" in.
+    fn range(&self, room: usize) -> Option<String> {
+        let shown = self.shown.len();
+        (shown > room).then(|| format!("{}-{} of {shown}", self.top.saturating_add(1), self.top.saturating_add(room).min(shown)))
     }
 
     /// 打字的那一行與游標在第幾格；放不下時留最後面那段。/ The line that is typed on and the cursor's cell; without room the end of the text stays.
@@ -300,7 +311,7 @@ impl List {
     /// 一列。反白的那列整條上底色，補滿到 `block` 寬。/ One row. The highlighted one is a band of colour, filled up to `block`.
     fn row(&self, row: &Row, here: bool, name_w: usize, cell_w: &[usize], block: usize, paint: Paint) -> String {
         let colour = paint != Paint::Mono;
-        let band = band(paint);
+        let band = band(paint, self.basic);
         let base = if here { band } else if row.enabled { color::PLAIN } else { color::DIM };
         let on = |st: Style, t: &str| color::paint(colour, if here { band } else { st }, t);
         let mut text = on(base, if here { POINTER } else { "  " });
@@ -334,16 +345,17 @@ impl List {
 
     /// 最後一行：現在按什麼有用。放不下就先收緊、再從不必說的開始省。
     /// The last line: which keys do something now. Without room it is set tighter, then loses what needs saying least.
-    fn keys(&self, block: usize, colour: bool) -> String {
+    fn keys(&self, block: usize, range: Option<String>, colour: bool) -> String {
         let all: &[(&str, &str)] = &[("↑↓", "move"), ("Enter", self.words.enter), ("Esc", "cancel")];
         let esc = all.get(2..).unwrap_or_default();
-        let (said, keys) = if self.at.is_some() { ("", all) } else if self.shown.is_empty() { ("", esc) } else { (self.words.none_enabled, esc) };
+        let range = range.unwrap_or_default();
+        let (said, st, keys) = if self.at.is_some() { (range.as_str(), color::DIM, all) } else if self.shown.is_empty() { ("", color::PLAIN, esc) } else { (self.words.none_enabled, color::WARN, esc) };
         let wide = |keys: &[(&str, &str)], gap: usize| {
             let parts = keys.iter().map(|(k, v)| table::width(k).saturating_add(1).saturating_add(table::width(v))).chain((!said.is_empty()).then(|| table::width(said)));
             parts.fold(0, |sum: usize, w| sum.saturating_add(w).saturating_add(gap)).saturating_sub(gap)
         };
         let (keys, gap) = [(keys, 4), (keys, 2), (keys.get(1..).unwrap_or_default(), 2), (&[], 2)].into_iter().find(|(k, g)| wide(k, *g) <= block).unwrap_or((&[], 2));
-        let said = (!said.is_empty()).then(|| color::paint(colour, color::WARN, &ui::clip(said, block)));
+        let said = (!said.is_empty()).then(|| color::paint(colour, st, &ui::clip(said, block)));
         let keys = keys.iter().map(|(k, v)| format!("{k} {}", color::paint(colour, color::DIM, v)));
         said.into_iter().chain(keys).collect::<Vec<_>>().join(&" ".repeat(gap))
     }
@@ -396,8 +408,9 @@ impl List {
 /// 自己指定字與底兩種顏色，不會跟使用者的配色撞在一起，也不代表什麼狀態，所以不守 `color.rs` 只用 16 色的規矩。
 /// The highlighted row: dark text on Tapi's persimmon (the nearest of 256 colours when that is all there is), readable on
 /// dark and light terminals alike. It sets both its colours, so it can't clash with the user's palette, and it stands for
-/// no state: that exempts it from `color.rs`'s sixteen colours.
-fn band(paint: Paint) -> Style {
+/// no state: that exempts it from `color.rs`'s sixteen colours. The Linux console turns both into its own sixteen, dark on
+/// dark: there (`basic`) it is reverse video. （Linux 主控台會把這兩色換成自己 16 色裡最近的，變成暗底暗字，所以用反相。）
+fn band(paint: Paint, basic: bool) -> Style {
     const INK: [u8; 3] = [0x1a, 0x14, 0x10];
     let under = mascot::color_of('S').unwrap_or([0xdc, 0x6a, 0x24]);
     let of = |[r, g, b]: [u8; 3]| match paint {
@@ -406,6 +419,7 @@ fn band(paint: Paint) -> Style {
     };
     match paint {
         Paint::Mono => Style::new(),
+        _ if basic => Style::new().invert().bold(),
         _ => Style::new().fg_color(Some(of(INK))).bg_color(Some(of(under))).bold(),
     }
 }
@@ -469,6 +483,8 @@ pub fn may_ask(json: bool) -> bool {
 /// To the other screen, without wrapping: a character wider than we count (`●` takes two cells in some fonts) is cut
 /// off instead of pushing the rows below out of place.
 const OPEN: &str = "\x1b[?1049h\x1b[?7l";
+/// 擦掉選單（在另一個畫面上）；沒有另一個畫面的終端機靠它清乾淨。/ Wipe the menu, on the other screen; a terminal without one is left clean by it.
+const WIPE: &str = "\x1b[H\x1b[J";
 /// 回到原本的畫面。/ Back to the screen that was there.
 const CLOSE: &str = "\x1b[?7h\x1b[?1049l\x1b[?25h";
 
@@ -492,9 +508,17 @@ struct Raw {
 #[cfg(unix)]
 static COOKED: std::sync::OnceLock<libc::termios> = std::sync::OnceLock::new();
 
-/// 選單的畫面開著。/ The menu's screen is up.
+/// 選單的畫面：0 沒開、1 正在開或關、2 開著。只有 2 能擦：其他時候擦掉的可能是原本的畫面。
+/// The menu's screen: 0 not up, 1 opening or closing, 2 up. Only 2 may be wiped: at any other time it could be the screen that was there.
 #[cfg(unix)]
-static SHOWN: AtomicBool = AtomicBool::new(false);
+static SHOWN: AtomicU8 = AtomicU8::new(0);
+
+fn shown(state: u8) {
+    #[cfg(unix)]
+    SHOWN.store(state, Ordering::Relaxed);
+    #[cfg(not(unix))]
+    let _ = state;
+}
 
 /// 只用訊號處理裡可以用的呼叫。/ Only calls that are safe in a signal handler.
 #[cfg(unix)]
@@ -504,7 +528,11 @@ extern "C" fn put_back(sig: libc::c_int) {
         if let Some(t) = COOKED.get() {
             libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, t);
         }
-        if SHOWN.load(Ordering::Relaxed) {
+        let state = SHOWN.load(Ordering::Relaxed);
+        if state == 2 {
+            libc::write(libc::STDERR_FILENO, WIPE.as_ptr().cast(), WIPE.len());
+        }
+        if state > 0 {
             libc::write(libc::STDERR_FILENO, CLOSE.as_ptr().cast(), CLOSE.len());
         }
         libc::signal(sig, libc::SIG_DFL);
@@ -582,15 +610,24 @@ fn size() -> (usize, usize) {
 pub fn pick(words: Words, rows: Vec<Row>) -> Result<usize> {
     let paint = crate::tapi::choose(true, true, color::enabled(Stream::Err), |k| std::env::var(k).ok()).unwrap_or(Paint::Mono);
     let mut list = List::new(words, rows);
+    let term = std::env::var("TERM").ok();
+    list.basic = term.as_deref().is_some_and(|t| t.starts_with("linux"));
     let raw = Raw::on()?;
-    #[cfg(unix)]
-    SHOWN.store(true, Ordering::Relaxed);
-    let scroll = if one_screen(std::env::var("TERM").ok().as_deref()) { format!("\x1b[{0};1H{1}", size().1, "\n".repeat(size().1)) } else { String::new() };
-    let picked = put(&format!("{OPEN}{scroll}\x1b[H\x1b[2J")).map_err(Into::into).and_then(|()| ask(&mut list, paint));
-    // 不管怎麼離開都回到原本的畫面。/ However it ended, back to the screen that was there.
-    let closed = put(&format!("\x1b[H\x1b[J{CLOSE}"));
-    #[cfg(unix)]
-    SHOWN.store(false, Ordering::Relaxed);
+    let lines = size().1;
+    let scroll = if one_screen(term.as_deref()) { format!("\x1b[{lines};1H{}", "\n".repeat(lines)) } else { String::new() };
+    shown(1);
+    // 沒開成就不擦：那還是原本的畫面。/ Not opened, not wiped: it is still the screen that was there.
+    let (picked, closed) = match put(&format!("{OPEN}{scroll}\x1b[H\x1b[2J")) {
+        Ok(()) => {
+            shown(2);
+            let picked = ask(&mut list, paint);
+            shown(1);
+            // 不管怎麼離開都回到原本的畫面。/ However it ended, back to the screen that was there.
+            (picked, put(&format!("{WIPE}{CLOSE}")))
+        }
+        Err(e) => (Err(e.into()), put(CLOSE)),
+    };
+    shown(0);
     drop(raw);
     let picked = picked?;
     closed?;
@@ -678,7 +715,7 @@ mod tests {
         assert_eq!(list().frame(80, 24, Paint::Mono).cursor, (3, 4), "where typing goes");
         let titled: Vec<String> = [title, filter.clone()].into_iter().chain(rows.clone()).chain([keys.clone()]).collect();
         assert_eq!(text(&mut list(), 80, 10), titled);
-        let short: Vec<String> = [filter.clone()].into_iter().chain(rows[..3].to_vec()).chain([keys]).collect();
+        let short: Vec<String> = [filter.clone()].into_iter().chain(rows[..3].to_vec()).chain([keys.replacen("  ", "  1-3 of 4    ", 1)]).collect();
         assert_eq!(text(&mut list(), 80, 5), short);
         assert_eq!(text(&mut list(), 80, 2), [filter, rows[0].clone()]);
         // 很寬的視窗不會把數量拉到最右邊。/ A very wide window doesn't pull the count to its far edge.
@@ -747,6 +784,7 @@ mod tests {
         assert!(chosen(&now).starts_with("box-12"), "{now:?}");
         assert_eq!((now[4].as_str(), now[15].as_str()), ("    ↑ 3 more", "    ↓ 12 more"));
         assert!(text(&mut l, 80, 8)[0].ends_with("9-13 of 25 devices"), "without blank lines the title says it");
+        assert!(text(&mut l, 80, 5).last().unwrap().starts_with("  11-13 of 25    ↑↓ move"), "without a title the last line does");
         assert_eq!(text(&mut l, 80, 50).len(), 25 + 7, "a tall window shows them all");
         text(&mut l, 80, 17);
         l.press(Key::PageUp);
@@ -757,7 +795,7 @@ mod tests {
         assert_eq!(text(&mut four, 80, 3).iter().filter(|x| x.contains("line")).count(), 1);
         assert_eq!(text(&mut four, 80, 24).iter().filter(|x| x.contains("line")).count(), 4);
         // 不管多矮，反白的那一列都在，也不會比視窗高。/ However short, the highlighted row is there and it never exceeds the window.
-        for lines in 2..30 {
+        for lines in 1..30 {
             let t = text(&mut l, 80, lines);
             assert!(t.len() <= lines && chosen(&t).starts_with("box-02"), "{lines}: {t:?}");
         }
@@ -809,6 +847,9 @@ mod tests {
         assert!(l.frame(80, 24, Paint::TrueColor).lines[6].contains("\x1b[32monline"));
         assert!(l.frame(80, 24, Paint::Ansi256).lines[5].contains("48;5;"));
         assert!(!l.frame(80, 24, Paint::Mono).lines.concat().contains('\x1b'));
+        l.basic = true;
+        let row = l.frame(80, 24, Paint::Ansi256).lines[5].clone();
+        assert!(row.contains("7m") && !row.contains("8;5;"), "sixteen colours: reverse video: {row:?}");
     }
 
     #[test]
