@@ -510,13 +510,13 @@ async fn a_rejoin_command_accepts_its_own_tunnel_only() {
     // (a stock image has neither curl nor sudo); the router is recognised by what its join reported.
     let router = r.json["command_openwrt"].as_str().unwrap();
     assert_eq!(router, format!("wget -O- '{}' | sh -s -- --token {} --via-ssh", r.json["install_url"].as_str().unwrap(), r.json["token"].as_str().unwrap()));
-    assert_eq!(r.json["openwrt"], false, "{}", r.json);
+    assert!(r.json["service"].is_null() && r.json.get("openwrt").is_none(), "one field says which kind: {}", r.json);
     let install = telepy_server::db::device_install::ensure(&app.state.db, a).await.unwrap();
     telepy_server::db::device_install::record_join_facts(&app.state.db, a, r#"{"os": "OpenWrt 23.05.5", "init": "procd"}"#).await.unwrap();
     let seen = json!([{"account": "ubuntu", "platform": "posix", "os": "Linux", "error": null, "items": [{"kind": "found", "what": "systemd", "detail": format!("telepy-{install}.service")}]}]).to_string();
     telepy_server::db::device_install::record_survey(&app.state.db, a, Some(&seen), None).await.unwrap();
     let sys = app.post(&format!("/api/reverse/server/{a}/rejoin"), Some(&alice.token), json!({})).await;
-    assert_eq!((sys.json["level"].as_str(), sys.json["openwrt"].as_bool()), (Some("system"), Some(true)), "{}", sys.text);
+    assert_eq!((sys.json["level"].as_str(), sys.json["service"].as_str()), (Some("system"), Some("openwrt")), "{}", sys.text);
     assert!(sys.json["command_openwrt"].as_str().unwrap().contains("' | sh -s -- "), "no sudo on a router, whatever the level: {}", sys.json);
     for (field, service) in [("command_docker", "docker"), ("command_compose", "compose")] {
         let c = sys.json[field].as_str().unwrap();

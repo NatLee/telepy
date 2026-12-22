@@ -19,7 +19,7 @@ import { JoinScriptFlow } from "@/components/tunnels/JoinScriptFlow";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { kindOf, usesSudo, type JoinChoice } from "@/lib/joinDevice";
-import { compatNoServerAlive, factChips, isContainer, joinCommands, kindOfFacts, scriptProgress, windowsCommand, type JoinKind } from "@/lib/joinScript";
+import { compatNoServerAlive, factChips, isContainer, joinCommands, kindOfFacts, scriptProgress, shownCommand, windowsCommand, type JoinKind } from "@/lib/joinScript";
 import { getTerminalPageUrl } from "@/lib/tunnelUrls";
 import type { DeviceJoin, JoinPhase } from "@/hooks/useDeviceJoin";
 import type { TranslationKey } from "@/locales/en";
@@ -166,8 +166,7 @@ export function JoinCommandCard({ join, choice, onChoice }: { join: DeviceJoin; 
     const windows = kind === "windows";
     const container = isContainer(kind);
     const commands = joinCommands(ticket.install_url, ticket.token, { sudo: usesSudo(choice), transport: ticket.transport, kind });
-    const given = { posix: usesSudo(choice) ? ticket.command : ticket.command_no_sudo, openwrt: ticket.command_openwrt, docker: ticket.command_docker, compose: ticket.command_compose, windows: ticket.command_windows }[kind];
-    const command = given ?? (windows ? "" : commands.pipe);
+    const command = shownCommand(ticket, kind, usesSudo(choice), commands);
     const scriptUrl = windows ? (ticket.install_url_windows ?? ticket.install_url) : ticket.install_url;
     return (
         <div className="space-y-5">
@@ -212,7 +211,7 @@ export function JoinCommandCard({ join, choice, onChoice }: { join: DeviceJoin; 
                                 <p>{t("join.howDownloadHint")}</p>
                                 <CopyLine value={commands.download} />
                             </div>
-                            {kind !== "openwrt" && (
+                            {commands.wget && (
                                 <div className="space-y-1.5">
                                     <p className="text-sm text-foreground">{t("join.wgetLabel")}</p>
                                     <CopyLine value={commands.wget} />
@@ -229,7 +228,7 @@ export function JoinCommandCard({ join, choice, onChoice }: { join: DeviceJoin; 
                         ) : (
                             <>
                                 <CopyLine value={commands.check} />
-                                {commands.checkWget !== commands.check && <CopyLine value={commands.checkWget} />}
+                                {commands.checkWget && <CopyLine value={commands.checkWget} />}
                             </>
                         )}
                     </div>

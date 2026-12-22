@@ -1201,6 +1201,10 @@ older_is_ours() {
     return 1
 }
 
+# What a signal does to the run: it ends it, through the EXIT trap's cleaning up. Set at the start, and again once the
+# service is installed: from the registration to there a hangup is ignored, and a container's start ignores all three.
+join_signals() { trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM; }
+
 # ==================================================================================================================
 main() {
     TOKEN=""
@@ -1305,9 +1309,7 @@ main() {
     # A replacement that did not get to its end is undone (dj_undo). Interrupted = ended, through the same door.
     # A second signal must not cut the cleaning up short.
     trap 'trap "" HUP INT TERM; drop_test_key || :; dj_undo || :; rm -rf "$TMP" || :; [ -z "${TI_TMP:-}" ] || rm -rf "$TI_TMP" || :' EXIT
-    trap 'exit 129' HUP
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
+    join_signals
     SELF_CHECK=""
     self_check "$0"
 
@@ -1959,7 +1961,7 @@ main() {
     # [A-Za-z0-9_-] above, so it needs no quoting in JSON).
     BODY=$(printf '{"token":"%s","login_tags":true,"public_key":"%s","hostname":"%s","username":"%s","ssh_port":%s,"os":"%s","name":"%s","host_keys":[%s],"facts":%s}' \
         "$TOKEN" "$PUBLIC_KEY" "$HOST_NAME" "$TARGET_USER" "$SSH_PORT" "$OS_INFO" "$NAME" "$HOST_KEYS_JSON" "$FACTS")
-    # Closing the terminal ended the run up to here. From the registration on it does not (until dj_over): Telepy finishes
+    # Closing the terminal ended the run up to here. From the registration on it does not (until join_signals): Telepy finishes
     # that whether or not the answer is still read, and then this device's services are replaced, which must not stop half
     # way. The terminal may even go because of it, when this runs through the old tunnel (Telepy's web terminal).
     trap '' HUP
@@ -2193,7 +2195,7 @@ main() {
     fi
     TI_COMMIT=join_commit
     ti_install || die "$TI_ERROR"
-    dj_over
+    join_signals
     remove_earlier_layout
     [ -z "$TI_REPLACED" ] || say "this install ran as another service before ($TI_REPLACED): it was stopped and removed"
     [ -z "$TI_LEFT" ] || warn "an earlier service of this install is still on this device and this account may not remove it: $TI_LEFT. It would compete with the new one for the tunnel; run this again with sudo."

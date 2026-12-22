@@ -30,6 +30,17 @@ export const PLATFORM_NAME: Record<PlatformId, TranslationKey> = {
     unix: "platforms.name.unix",
 };
 
+/** 每種裝置需要什麼（一句話）。/ What each kind of device needs, in a sentence. */
+export const PLATFORM_NEEDS: Record<PlatformId, TranslationKey> = {
+    linux: "platforms.needs.linux",
+    macos: "platforms.needs.macos",
+    raspberrypi: "platforms.needs.raspberrypi",
+    openwrt: "platforms.needs.openwrt",
+    windows: "platforms.needs.windows",
+    docker: "platforms.needs.docker",
+    unix: "platforms.needs.unix",
+};
+
 /** 像素圖示；`size` = 小磚的邊長（px）。/ The pixel icon; `size` is the tile's side in px. */
 export function PlatformIcon({ id, size = 16, className }: { id: PlatformId; size?: number; className?: string }) {
     const art = PLATFORM_ART[id];
