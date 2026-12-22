@@ -60,10 +60,10 @@ pub struct SshOpts {
     #[arg(long = "ssh-opt", allow_hyphen_values = true)]
     pub ssh_opt: Vec<String>,
     /// How to reach Telepy: auto = its SSH port, and its web port when that doesn't answer (default); ssh = only the SSH port; web = only the web port
-    #[arg(long, value_parser = ["auto", "ssh", "web"], default_value = "auto", env = "TELEPY_SSH_VIA")]
+    #[arg(long, value_parser = ["auto", "ssh", "web"], default_value = "auto", env = "TELEPY_SSH_VIA", hide_env_values = true)]
     pub via: String,
     /// No longer used: --via auto switches ports by itself (kept so older scripts still run)
-    #[arg(long, hide = true, env = "TELEPY_SSH_FALLBACK")]
+    #[arg(long, hide = true, env = "TELEPY_SSH_FALLBACK", hide_env_values = true)]
     pub fallback: Option<String>,
     /// Skip Telepy's check that your SSH key gets in before connecting (also TELEPY_NO_KEY_CHECK=1)
     #[arg(long)]
@@ -115,10 +115,10 @@ pub struct RsyncArgs {
     #[arg(long = "ssh-opt", allow_hyphen_values = true)]
     pub ssh_opt: Vec<String>,
     /// How to reach Telepy: auto = its SSH port, and its web port when that doesn't answer (default); ssh = only the SSH port; web = only the web port
-    #[arg(long, value_parser = ["auto", "ssh", "web"], default_value = "auto", env = "TELEPY_SSH_VIA")]
+    #[arg(long, value_parser = ["auto", "ssh", "web"], default_value = "auto", env = "TELEPY_SSH_VIA", hide_env_values = true)]
     pub via: String,
     /// No longer used: --via auto switches ports by itself (kept so older scripts still run)
-    #[arg(long, hide = true, env = "TELEPY_SSH_FALLBACK")]
+    #[arg(long, hide = true, env = "TELEPY_SSH_FALLBACK", hide_env_values = true)]
     pub fallback: Option<String>,
     /// Skip Telepy's check that your SSH key gets in before connecting
     #[arg(long)]
@@ -134,6 +134,7 @@ pub struct ForwardArgs {
     #[arg(add = ArgValueCompleter::new(complete::target))]
     pub target: String,
     /// What to reach, as the device sees it: <host>[:port]. A LAN host's address, label or id, or localhost for the device itself; without a port, the host's first web port
+    #[arg(add = ArgValueCompleter::new(complete::lan_host))]
     pub to: String,
     /// Local port (default: the same port, +10000 below 1024, or the next free one)
     #[arg(short = 'l', long)]
@@ -208,6 +209,7 @@ pub enum ConfigAction {
     /// Take tunnels out of the installed hosts
     ///
     /// Only the file `config install` wrote changes; with --all it is deleted.
+    #[command(visible_alias = "rm")]
     Remove {
         /// Tunnels (names or ids); omit with --all
         #[arg(add = ArgValueCompleter::new(complete::tunnel))]
@@ -280,8 +282,8 @@ pub struct ExecArgs {
 
 #[derive(Args, Debug)]
 pub struct CpArgs {
-    #[arg(add = ArgValueCompleter::new(complete::remote_or_path))]
+    #[arg(add = ArgValueCompleter::new(complete::cp_side))]
     pub from: String,
-    #[arg(add = ArgValueCompleter::new(complete::remote_or_path))]
+    #[arg(add = ArgValueCompleter::new(complete::cp_side))]
     pub to: String,
 }

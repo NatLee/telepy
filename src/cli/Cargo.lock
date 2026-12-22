@@ -4650,6 +4650,7 @@ dependencies = [
  "sha2 0.10.9",
  "sqlx",
  "ssh-key",
+ "strsim",
  "tar",
  "telepy-carrier",
  "telepy-server",

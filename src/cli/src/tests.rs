@@ -3,6 +3,22 @@
 
 use super::*;
 
+#[test]
+fn each_keeps_the_order_and_only_a_few_run_at_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (now, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let items: Vec<u64> = (0..40).collect();
+    let out = cmd::each(&items, |n| {
+        most.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(40 - n));
+        now.fetch_sub(1, Ordering::SeqCst);
+        n * 2
+    });
+    assert_eq!(out, items.iter().map(|n| Some(n * 2)).collect::<Vec<_>>());
+    assert!((2..=8).contains(&most.load(Ordering::SeqCst)), "{most:?}");
+    assert!(cmd::each(&Vec::<u64>::new(), |n| *n).is_empty());
+}
+
 /// VPN 的說明行：給腳本的格式照舊；給人看時「標籤 內容」的內容在自己那一欄折行，其他的行留著自己的縮排。
 /// VPN lines: the script format is untouched; for people the text of a "label text" line wraps inside its own
 /// column and other lines keep their indent.

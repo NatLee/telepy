@@ -62,6 +62,13 @@ pub struct SessionsArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum SessionsAction {
+    /// The live sessions on your tunnels
+    ///
+    /// What `telepy sessions` does when no subcommand is given.
+    Ls {
+        #[arg(long)]
+        json: bool,
+    },
     /// End one live session
     ///
     /// They can reconnect: this is not a revoke.
@@ -247,6 +254,7 @@ pub enum LanAction {
         #[arg(add = ArgValueCompleter::new(complete::tunnel))]
         tunnel: String,
         /// Id, address or label
+        #[arg(add = ArgValueCompleter::new(complete::lan_host))]
         host: String,
         /// Ports to probe, comma-separated (default: the ones it had open plus the server's list)
         #[arg(long, value_delimiter = ',')]
@@ -285,6 +293,7 @@ pub enum LanAction {
         #[arg(add = ArgValueCompleter::new(complete::tunnel))]
         tunnel: String,
         /// Id, address or label
+        #[arg(add = ArgValueCompleter::new(complete::lan_host))]
         host: String,
         #[arg(long)]
         off: bool,
@@ -296,6 +305,7 @@ pub enum LanAction {
         #[arg(add = ArgValueCompleter::new(complete::tunnel))]
         tunnel: String,
         /// Id, address or label
+        #[arg(add = ArgValueCompleter::new(complete::lan_host))]
         host: String,
         /// Device account to run it as (default: the tunnel's default)
         #[arg(long)]
@@ -308,6 +318,7 @@ pub enum LanAction {
         #[arg(add = ArgValueCompleter::new(complete::tunnel))]
         tunnel: String,
         /// Id, address or label
+        #[arg(add = ArgValueCompleter::new(complete::lan_host))]
         host: String,
         /// Ask this port's SMB server too (default 445 when the last scan saw it open)
         #[arg(long)]
@@ -325,6 +336,7 @@ pub enum LanAction {
         #[arg(add = ArgValueCompleter::new(complete::tunnel))]
         tunnel: String,
         /// Id, address or label
+        #[arg(add = ArgValueCompleter::new(complete::lan_host))]
         host: String,
         /// Display name (empty clears it)
         #[arg(long)]
@@ -355,6 +367,7 @@ pub enum LanAction {
         #[arg(add = ArgValueCompleter::new(complete::tunnel))]
         tunnel: String,
         /// Id, address or label
+        #[arg(add = ArgValueCompleter::new(complete::lan_host))]
         host: String,
         #[arg(long)]
         json: bool,
@@ -377,9 +390,11 @@ pub enum LanAction {
     /// Remove a host by id, address or label
     ///
     /// A later scan finds it again if it is still there.
+    #[command(visible_alias = "remove")]
     Rm {
         #[arg(add = ArgValueCompleter::new(complete::tunnel))]
         tunnel: String,
+        #[arg(add = ArgValueCompleter::new(complete::lan_host))]
         host: String,
     },
 }

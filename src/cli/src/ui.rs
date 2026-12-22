@@ -813,6 +813,11 @@ pub fn clip(text: &str, max: usize) -> String {
     out
 }
 
+/// `1 host`、`3 hosts`。
+pub fn count(n: usize, one: &str) -> String {
+    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
+}
+
 /// 等待中的轉圈那幾格。/ The spinner's frames.
 pub const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -847,13 +852,14 @@ pub fn over_spinner(print: impl FnOnce()) {
     print();
 }
 
-/// 等 `work` 做完；超過一下子還沒好就在 stderr 畫「⠋ 說明…」，做完把那一行擦掉。不是終端機時什麼都不畫。
-/// Wait for `work`; when it takes more than a moment, "⠋ label…" is drawn on stderr and wiped once it is done. Nothing
-/// is drawn when stderr is no terminal.
+/// 等 `work` 做完；超過一下子還沒好就在 stderr 畫「⠋ 說明…」，做完（或按了 Ctrl+C）把那一行擦掉。不是終端機時什麼都不畫。
+/// Wait for `work`; when it takes more than a moment, "⠋ label…" is drawn on stderr and wiped once it is done (and on
+/// Ctrl+C). Nothing is drawn when stderr is no terminal.
 pub fn wait<T>(label: &str, work: impl FnOnce() -> T) -> T {
     if !can_spin() {
         return work();
     }
+    let _wiped = crate::signals::wiping(&SPINNING);
     let done = Arc::new(AtomicBool::new(false));
     let (flag, label, colour) = (done.clone(), label.to_string(), color::enabled(Stream::Err));
     let spinner = std::thread::spawn(move || {

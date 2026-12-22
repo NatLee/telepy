@@ -21,19 +21,19 @@ pub use manage::*;
 #[command(name = "telepy", version = VERSION, about = "Telepy from the command line: tunnels, SSH, commands, files, sessions and recordings.", styles = color::styles())]
 pub struct Cli {
     /// Telepy server URL (default: the one you signed in to)
-    #[arg(long, global = true, env = "TELEPY_URL", help_heading = help::GLOBAL)]
+    #[arg(long, global = true, env = "TELEPY_URL", hide_env_values = true, help_heading = help::GLOBAL)]
     pub server: Option<String>,
     /// Personal API token (tpt_…) instead of the stored sign-in; handy in CI
     #[arg(long, global = true, env = "TELEPY_TOKEN", hide_env_values = true, help_heading = help::GLOBAL)]
     pub token: Option<String>,
     /// Read the API token from this file instead (a Docker or Kubernetes secret, say); --token wins when both are given
-    #[arg(long, global = true, env = "TELEPY_TOKEN_FILE", value_name = "PATH", value_hint = clap::ValueHint::FilePath, help_heading = help::GLOBAL)]
+    #[arg(long, global = true, env = "TELEPY_TOKEN_FILE", hide_env_values = true, value_name = "PATH", value_hint = clap::ValueHint::FilePath, help_heading = help::GLOBAL)]
     pub token_file: Option<PathBuf>,
     /// Colour the output: auto (a terminal that shows colour; NO_COLOR turns it off), always or never
     #[arg(long, global = true, value_enum, value_name = "WHEN", default_value_t = color::When::Auto, help_heading = help::GLOBAL)]
     pub color: color::When,
     /// Print the stable format scripts read, even in a terminal: no grouping, no wrapping, no cut columns, no spinner (a pipe or a file gets it anyway)
-    #[arg(long, global = true, env = "TELEPY_PLAIN", value_parser = clap::builder::FalseyValueParser::new(), help_heading = help::GLOBAL)]
+    #[arg(long, global = true, env = "TELEPY_PLAIN", hide_env_values = true, value_parser = clap::builder::FalseyValueParser::new(), help_heading = help::GLOBAL)]
     pub plain: bool,
     #[command(subcommand)]
     pub command: Cmd,
@@ -175,7 +175,7 @@ pub enum Cmd {
     /// Check the server, the sign-in and the local ssh
     ///
     /// Checks the server, the sign-in, its scopes and the local ssh, and says whether a newer telepy is out.
-    Doctor,
+    Doctor(JsonFlag),
     /// Update telepy to the latest release
     ///
     /// The download is checked against the release's SHA256SUMS. --check only reports.

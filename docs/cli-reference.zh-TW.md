@@ -19,8 +19,8 @@
 | `telepy password` | 改你的 Telepy 密碼；除非加 `--keep-sign-ins`，帳號在每個瀏覽器上的登入都會登出 | — |
 | `telepy mfa` | 兩步驟登入：看設定了什麼（`--json`）；`totp add`（`--no-qr`、`--save-codes`）、`totp remove`、`recovery-codes`（`--save-codes`）、`passkey add`（在瀏覽器裡） | — |
 | `telepy admin users` | 管理員用：所有帳號（`--pending`：等待核准的申請，`--json`）；`create <名稱>`（`--email`、`--admin`、`--role`、`--group`、`--google`、`--temporary-password`、`--expires`）、`reset-password <名稱>`（`--temporary`、`--keep-sign-ins`）、`approve <名稱>`、`decline <名稱>`（`--reason`）。只限 `telepy login`，每個變更都要代碼 | — |
-| `telepy ls` | 列出通道與健康狀態、延遲、帳號、標籤和群組；`--label`、`--group`、`--online`、`--json` | `tunnels:read` |
-| `telepy status [<tunnel>]` | 單一通道：健康狀態、對外 IP 與內網位址、上線時間、裝置資訊與警告 | `tunnels:read` |
+| `telepy ls` | 列出通道與健康狀態、延遲、帳號、標籤和群組（`?` = 這次問不到；`--json` 是 `null`）；`--label`、`--group`、`--online`、`--json` | `tunnels:read` |
+| `telepy status [<tunnel>]` | 單一通道：健康狀態、對外 IP 與內網位址、上線時間、裝置資訊與警告；帳號問不到時一樣是 `?`／`null` | `tunnels:read` |
 | `telepy ssh [<target>]` | SSH 進裝置；`-N`、`-L`、`-R`、`-D`、`-i`、`--ssh-opt`、`--via`，`--` 後面接指令 | `tunnels:read` + 你的 SSH 金鑰 |
 | `telepy scp [-r] <from>… <to>` | 用 scp 複製；遠端寫成 `<tunnel>[@account]:<path>` | `tunnels:read` + 你的 SSH 金鑰 |
 | `telepy sftp [<target>]` | 對裝置開 sftp | `tunnels:read` + 你的 SSH 金鑰 |
@@ -31,11 +31,11 @@
 | `telepy vpn [<target>] [<network>…]` | 直到按 Ctrl+C 前，連得到裝置後面的整個網段（TCP 與 DNS，`--dns-domain` 底下的名稱，可用 `--dns-server` 指定 DNS；裝置有 carrier 時 ping 和 UDP 也通）；加 `--no-carrier` 時裝置上不跑任何東西；斷了會自己重連；需要管理員權限，照你選的方式取得 | `tunnels:read` + 你的 SSH 金鑰 |
 | `telepy config install` | 把裝置放進 `~/.ssh/telepy.d/` 裡專屬的檔，由 `~/.ssh/config` 最上面引進來；指定通道（`box@root` 只裝一個帳號）或 `--all`、`--print`、`--file`，`--via ssh` 或 `--via web` 只走一個連接埠，`--take-over` | `tunnels:read` |
 | `telepy config update` | 讓那個檔跟上 Telepy；`--check`、`--json`、`--take-over` | `tunnels:read` |
-| `telepy config remove` | 把通道從那個檔拿掉；`--all` 刪掉整個檔 | — |
+| `telepy config remove`（或 `rm`） | 把通道從那個檔拿掉；`--all` 刪掉整個檔 | — |
 | `telepy config tidy` | 簡化 ssh 設定檔；`--check`、`--wildcards`、`--yes`、`--file`；不需要登入 | — |
 | `telepy exec <targets> -- <command>` | 在一台或多台裝置上執行指令；`--label`、`--group`、`-u`、`--timeout`（預設 60，最多 600）、`--wait-approval`、`--json` | `ssh:exec` |
 | `telepy cp <from> <to>` | 經 SFTP 在裝置（或它後面的機器：`<tunnel>/[login@]<host>:<path>`）與本機之間複製檔案 | `ssh:files` |
-| `telepy sessions` | 你的通道上的即時連線；筆電的 ssh 由 `VIA` 欄說明它從 Telepy 的哪個連接埠進來 | `tunnels:read` |
+| `telepy sessions`（或 `sessions ls`） | 你的通道上的即時連線；筆電的 ssh 由 `VIA` 欄說明它從 Telepy 的哪個連接埠進來 | `tunnels:read` |
 | `telepy sessions end <id>` | 結束一條即時連線 | `tunnels:manage` |
 | `telepy recordings ls` | 列出錄影，新的在前；`--tunnel` | `ssh:exec` |
 | `telepy recordings play <id>` | 在這個終端機播放；`--speed`（預設 1）、`--idle-limit`（預設 2 秒） | `ssh:exec` |
@@ -52,7 +52,7 @@
 | `telepy lan wake <tunnel> <host>` | 從裝置送網路喚醒封包（用它上面的 wakeonlan、etherwake 或 python3）；`--account` | `ssh:exec` |
 | `telepy lan os <tunnel> <host>` | 一台主機跑什麼系統，只在你要求時做：裝置 ping 它、讀它的 SSH 問候、問它 SMB 的 Windows 組建號（不登入），裝置上有 nmap 而且是 root 時也跑 `nmap -O`；印出猜測與每條線索；`--smb-port`、`--account`、`--json` | `network:scan` |
 | `telepy lan edit <tunnel> <host>` | 改名稱、登入帳號、SSH port、標籤（`--labels a,b`）或備註（`--note`）；給空值就清掉 | `tunnels:manage` |
-| `telepy lan rm <tunnel> <host>` | 用 id、位址或標籤移除主機 | `tunnels:manage` |
+| `telepy lan rm <tunnel> <host>`（或 `remove`） | 用 id、位址或標籤移除主機 | `tunnels:manage` |
 | `telepy browse <target> [url]` | 開一個腳本化瀏覽器並印出它的 id（等同 `browse open`） | `browser:use` |
 | `telepy browse ls` / `go` / `text` / `shot` / `click` / `type` / `close` | 列出這個登入開著的瀏覽器，或用 id 操作其中一個 | `browser:use` |
 | `telepy api tokens` | 你的 token 與呼叫摘要 | — |
@@ -66,7 +66,7 @@
 | `telepy rejoin <tunnel> --here` | 在這台電腦上做同一件事，它必須是那條通道的裝置；先問過你（`--yes` 跳過），在 SSH 連線裡會拒絕 | `tunnels:join` |
 | `telepy rejoin <tunnel> --now` | 由 Telepy 透過通道在裝置上執行那次重新加入（只限擁有者；Linux、OpenWrt 與 Windows）；不會重試 | `tunnels:join`、`ssh:exec` |
 | `telepy rejoin <tunnel> --print` | 在那條通道的裝置上用它自己的金鑰重新裝好通道的指令（只限擁有者）；`--no-sudo`、`--docker`、`--compose`、`--windows` 或 `--openwrt`、`--wait`、`--json` | `tunnels:join` |
-| `telepy doctor` | 檢查伺服器、登入、scope、到期日、本機的 ssh 工具與版本 | — |
+| `telepy doctor` | 檢查伺服器、登入、scope、到期日、本機的 ssh 工具與版本；`--json` | — |
 | `telepy update` | 更新 telepy；`--check`、`--to <version>` | — |
 | `telepy uninstall` | 列出 telepy 放在這台電腦上的東西之後移除；`--dry-run`、`--yes`、`--purge`（連 ssh 主機一起） | — |
 | `telepy completions [shell]` | 印出 bash、zsh、fish、powershell 或 elvish 的 Tab 補完腳本；不給 shell 就告訴你該加哪一行、加在哪 | — |
@@ -123,6 +123,9 @@ telepy doctor                              # 伺服器、登入、scope、到期
 
 - **macOS 不讓你開執行檔**：用瀏覽器下載的檔案會這樣。執行一次 `xattr -d com.apple.quarantine telepy` 就好。
 - **`ssh`、`scp` 或 `sftp` 跑不起來**：它們需要 PATH 裡有系統的 OpenSSH 用戶端。
+- **「cannot reach …」**：同一行就說為什麼：沒有這個名稱、那裡沒有東西在聽、等太久沒有回應、憑證不受信任，或那個連接埠講的不是 https；下一行說該檢查什麼。對你登入的那台伺服器，`telepy doctor` 也會說同樣的原因。
+- **「something in front of Telepy answered with a web page」**：回答的是代理或別的網站，不是 Telepy；括號裡是那個網頁的標題。遇到 502、503、504 時，多半是 Telepy 正在重新啟動，等一下再試；一直這樣就去看代理。
+- **401**：telepy 會說被拒絕的是哪一個登入（`TELEPY_TOKEN` 的 token、存在這台電腦的 token、瀏覽器登入），以及怎麼換。
 - **`Permission denied (publickey)`**：執行 `telepy keys check <tunnel>[@account]`，它會說金鑰被哪一關擋下（Telepy 不認得、過期了、沒放到裝置那個帳號、要 step-up……），加 `--yes` 能修的就修好。`telepy ssh` 本身也會先跑同樣的檢查。網頁上這條通道的 **SSH 設定**對話框也看得到（「確認你的金鑰進得去」）。
 - **ssh 警告「connection is not using a post-quantum key exchange algorithm」**：OpenSSH 10.1 起，最後連到的那台 SSH 伺服器沒有後量子金鑰交換時，就會印出這樣的三行。在 Telepy 這裡，它說的是裝置自己的 SSH 伺服器，不是 Telepy：Telepy 的 SSH 連接埠有後量子金鑰交換，警告講的是最後一段，也就是你的電腦到裝置 sshd 的那一段。把裝置的 OpenSSH 升到 9.0 以上就不會再出現（也看一下它的 `KexAlgorithms` 有沒有把這類演算法拿掉）。`telepy vpn` 會把那三行換成一句這樣的說明。這是警告不是錯誤：連線照常可用，加密也跟以前一樣。
 - **`telepy vpn` 說「DNS server … can't be asked through the device」**：你的電腦送給那台 DNS 伺服器的查詢進了 VPN，而裝置從它那裡拿不到答案。那一行的後半句會說接下來怎麼處理：那台伺服器留在你自己的網路上（它本來就是你這邊的）、改由裝置自己查名稱，或是沒有辦法、問那台伺服器的名稱都解析不出來。最後一種情況，請改用裝置連得到的 DNS 伺服器，或讓裝置有 Telepy 的 carrier（用「自動」方式重新設定它的服務），讓 DNS 以 UDP 從裝置送出。

@@ -19,8 +19,8 @@
 | `telepy password` | Telepy のパスワードを変更。`--keep-sign-ins` を付けない限り、アカウントにサインインしているブラウザーはすべてサインアウト | — |
 | `telepy mfa` | 2 段階認証：設定の確認（`--json`）、`totp add`（`--no-qr`、`--save-codes`）、`totp remove`、`recovery-codes`（`--save-codes`）、`passkey add`（ブラウザーで） | — |
 | `telepy admin users` | 管理者向け：アカウント一覧（`--pending`：承認待ちの申請、`--json`）、`create <名前>`（`--email`、`--admin`、`--role`、`--group`、`--google`、`--temporary-password`、`--expires`）、`reset-password <名前>`（`--temporary`、`--keep-sign-ins`）、`approve <名前>`、`decline <名前>`（`--reason`）。`telepy login` のみ、変更のたびにコードが必要 | — |
-| `telepy ls` | トンネルとヘルス、遅延、アカウント、ラベル、グループ。`--label`、`--group`、`--online`、`--json` | `tunnels:read` |
-| `telepy status [<tunnel>]` | 1 つのトンネル：ヘルス、グローバル IP と LAN のアドレス、稼働時間、デバイス情報と警告 | `tunnels:read` |
+| `telepy ls` | トンネルとヘルス、遅延、アカウント、ラベル、グループ（`?` は今回読み取れなかったもの。`--json` では `null`）。`--label`、`--group`、`--online`、`--json` | `tunnels:read` |
+| `telepy status [<tunnel>]` | 1 つのトンネル：ヘルス、グローバル IP と LAN のアドレス、稼働時間、デバイス情報と警告。読み取れなかったアカウントは、ここでも `?` / `null` | `tunnels:read` |
 | `telepy ssh [<target>]` | デバイスに SSH。`-N`、`-L`、`-R`、`-D`、`-i`、`--ssh-opt`、`--via`、`--` のあとにコマンド | `tunnels:read` + 自分の SSH 鍵 |
 | `telepy scp [-r] <from>… <to>` | scp でコピー。リモート側は `<tunnel>[@account]:<path>` | `tunnels:read` + 自分の SSH 鍵 |
 | `telepy sftp [<target>]` | デバイスへの sftp を開く | `tunnels:read` + 自分の SSH 鍵 |
@@ -31,11 +31,11 @@
 | `telepy vpn [<target>] [<network>…]` | Ctrl+C までデバイスの向こうのネットワーク全体に届くようにします（TCP と DNS、`--dns-domain` の名前、`--dns-server` で DNS を指定可。デバイスに carrier があれば ping と UDP も）。`--no-carrier` ならデバイスでは何も実行しません。切れたら自動でつなぎ直します。管理者権限が必要で、選んだ方法で取得します | `tunnels:read` + あなたの SSH 鍵 |
 | `telepy config install` | デバイスを `~/.ssh/telepy.d/` の専用ファイルに入れ、`~/.ssh/config` の先頭から読み込む。トンネル名（1 アカウントだけなら `box@root`）か `--all`、`--print`、`--file`、ポートを一つに固定する `--via ssh` か `--via web`、`--take-over` | `tunnels:read` |
 | `telepy config update` | そのファイルを Telepy に合わせて最新にする。`--check`、`--json`、`--take-over` | `tunnels:read` |
-| `telepy config remove` | そのファイルからトンネルを外す。`--all` でファイルごと削除 | — |
+| `telepy config remove`（または `rm`） | そのファイルからトンネルを外す。`--all` でファイルごと削除 | — |
 | `telepy config tidy` | ssh の設定を簡略化。`--check`、`--wildcards`、`--yes`、`--file`。サインイン不要 | — |
 | `telepy exec <targets> -- <command>` | 1 台以上のデバイスでコマンドを実行。`--label`、`--group`、`-u`、`--timeout`（デフォルト 60、最大 600）、`--wait-approval`、`--json` | `ssh:exec` |
 | `telepy cp <from> <to>` | SFTP でデバイス（またはその奥のマシン：`<tunnel>/[login@]<host>:<path>`）とファイルをやり取り | `ssh:files` |
-| `telepy sessions` | 自分のトンネルのライブセッション。ノート PC の ssh は、Telepy のどちらのポートから入ったかを `VIA` 列で示す | `tunnels:read` |
+| `telepy sessions`（または `sessions ls`） | 自分のトンネルのライブセッション。ノート PC の ssh は、Telepy のどちらのポートから入ったかを `VIA` 列で示す | `tunnels:read` |
 | `telepy sessions end <id>` | ライブセッションを 1 つ終了 | `tunnels:manage` |
 | `telepy recordings ls` | 録画の一覧（新しい順）。`--tunnel` | `ssh:exec` |
 | `telepy recordings play <id>` | このターミナルで再生。`--speed`（デフォルト 1）、`--idle-limit`（デフォルト 2 秒） | `ssh:exec` |
@@ -52,7 +52,7 @@
 | `telepy lan wake <tunnel> <host>` | デバイスから Wake-on-LAN パケットを送る（デバイス上の wakeonlan・etherwake・python3）。`--account` | `ssh:exec` |
 | `telepy lan os <tunnel> <host>` | 1 台のホストの OS を、求めたときだけ調べる：デバイスからの ping、SSH のあいさつ、SMB の Windows ビルド（ログインなし）、デバイスに nmap と root があれば `nmap -O`。推定とすべての手がかりを表示。`--smb-port`、`--account`、`--json` | `network:scan` |
 | `telepy lan edit <tunnel> <host>` | 名前・ログイン・SSH ポート・ラベル（`--labels a,b`）・メモ（`--note`）を変更。空の値で消去 | `tunnels:manage` |
-| `telepy lan rm <tunnel> <host>` | ID、アドレス、ラベルでホストを削除 | `tunnels:manage` |
+| `telepy lan rm <tunnel> <host>`（または `remove`） | ID、アドレス、ラベルでホストを削除 | `tunnels:manage` |
 | `telepy browse <target> [url]` | スクリプト用ブラウザーを開き、ID を表示（`browse open` と同じ） | `browser:use` |
 | `telepy browse ls` / `go` / `text` / `shot` / `click` / `type` / `close` | このサインインで開いているブラウザーの一覧、または ID で 1 つを操作 | `browser:use` |
 | `telepy api tokens` | 自分のトークンと呼び出しの集計 | — |
@@ -66,7 +66,7 @@
 | `telepy rejoin <tunnel> --here` | 同じことをこのコンピューターで行う。そのトンネルのデバイスであること。先に確認し（`--yes` で省略）、SSH 接続の中では拒否 | `tunnels:join` |
 | `telepy rejoin <tunnel> --now` | Telepy がトンネル経由でデバイス上で追加し直しを実行（所有者のみ、Linux、OpenWrt、Windows）。再試行なし | `tunnels:join`、`ssh:exec` |
 | `telepy rejoin <tunnel> --print` | そのトンネルを、そのトンネル自身の鍵でデバイスに設定し直すコマンド（所有者のみ）。`--no-sudo`、`--docker`、`--compose`、`--windows`、`--openwrt` のいずれか、`--wait`、`--json` | `tunnels:join` |
-| `telepy doctor` | サーバー、サインイン、スコープ、有効期限、手元の ssh ツール、バージョンを確認 | — |
+| `telepy doctor` | サーバー、サインイン、スコープ、有効期限、手元の ssh ツール、バージョンを確認。`--json` | — |
 | `telepy update` | telepy を更新。`--check`、`--to <version>` | — |
 | `telepy uninstall` | 置いたものを一覧にしてから telepy を削除。`--dry-run`、`--yes`、`--purge`（ssh ホストも） | — |
 | `telepy completions [shell]` | bash、zsh、fish、powershell、elvish の Tab 補完スクリプトを出力。シェルを省くと、どのファイルにどの行を追加するかを表示 | — |
@@ -123,6 +123,9 @@ telepy doctor                              # サーバー、サインイン、�
 
 - **macOS がバイナリーを開かせてくれない**：ブラウザーでダウンロードするとこうなります。`xattr -d com.apple.quarantine telepy` を一度実行してください。
 - **`ssh`・`scp`・`sftp` が起動しない**：PATH 上にシステムの OpenSSH クライアントが必要です。
+- **「cannot reach …」**：同じ行に理由が出ます。その名前がない、そこで何も待ち受けていない、時間内に返事がない、証明書が信頼できない、そのポートは https ではない、のどれかです。次の行には確認することが出ます。サインインしているサーバーについては、`telepy doctor` も同じ理由を示します。
+- **「something in front of Telepy answered with a web page」**：答えたのはプロキシか別のサイトで、Telepy ではありません。かっこの中はそのページのタイトルです。502・503・504 なら、たいてい Telepy が再起動中なので、少し待ってからもう一度試してください。続くようならプロキシを確認してください。
+- **401**：断られたのがどのサインインか（`TELEPY_TOKEN` のトークン、保存したトークン、ブラウザーでのサインイン）と、替え方を telepy が示します。
 - **`Permission denied (publickey)`**：`telepy keys check <tunnel>[@account]` を実行すると、鍵がどの段階で断られているか（Telepy が知らない、期限切れ、デバイスのそのアカウントにない、ステップアップが必要…）が分かり、`--yes` で直せるものは直します。`telepy ssh` も最初に同じ確認をします。Web ではトンネルの **SSH 設定**ダイアログでも確認できます（「鍵でログインできるか確認する」）。
 - **ssh が「connection is not using a post-quantum key exchange algorithm」と警告する**：OpenSSH 10.1 以降は、最後につながった SSH サーバーに耐量子鍵交換がないと、このような 3 行を表示します。Telepy では、これはデバイス自身の SSH サーバーのことで、Telepy のことではありません。Telepy の SSH ポートは耐量子鍵交換に対応していて、警告が指しているのは最後の区間、つまりあなたのコンピューターからデバイスの sshd までです。デバイスの OpenSSH を 9.0 以上にすれば出なくなります（`KexAlgorithms` でこの種のアルゴリズムを外していないかも確認してください）。`telepy vpn` はこの 3 行を、同じ内容の 1 行に置き換えます。これは警告であってエラーではありません。接続はそのまま使え、暗号化もこれまでどおりです。
 - **`telepy vpn` が「DNS server … can't be asked through the device」と言う**：コンピューターがその DNS サーバーへ送った問い合わせが VPN に入り、デバイスはそこから答えをもらえませんでした。行の後半が、そのあとどうなるかを示します。そのサーバーは自分のネットワークに残る（もともと自分側のものだった）、デバイス自身が名前を引く、または打つ手がなく、そのサーバーに尋ねた名前は解決できない、のどれかです。最後の場合は、デバイスから届く DNS サーバーを設定するか、デバイスに Telepy の carrier を入れて（「自動」の方法でサービスを設定し直す）、DNS を UDP のままデバイスから送ってください。

@@ -65,6 +65,7 @@ pub mod time_math;
 pub mod ui;
 pub mod undo;
 pub mod uninstall;
+pub mod unreached;
 pub mod update;
 pub mod vpn;
 pub mod vpn_engine;
@@ -147,7 +148,7 @@ pub fn run(cli: Cli) -> Result<i32> {
         update::clean_leftovers(&exe);
     }
     // `completions` 在每個 shell 開啟時跑（設定檔裡的那行），不該順便查新版。/ `completions` runs at every shell start; no update check there.
-    let check = if matches!(cli.command, Cmd::Update(_) | Cmd::Doctor | Cmd::Dig | Cmd::Carrier(_) | Cmd::VpnHelper(_) | Cmd::VpnServiceHelper(_) | Cmd::Completions(_) | Cmd::Examples(_)) { None } else { update::start() };
+    let check = if matches!(cli.command, Cmd::Update(_) | Cmd::Doctor(_) | Cmd::Dig | Cmd::Carrier(_) | Cmd::VpnHelper(_) | Cmd::VpnServiceHelper(_) | Cmd::Completions(_) | Cmd::Examples(_)) { None } else { update::start() };
     let result = run_command(cli);
     if matches!(result, Ok(0)) {
         update::finish(check);
@@ -216,6 +217,10 @@ fn run_command_inner(cli: Cli) -> Result<i32> {
         _ => None,
     };
     let token = cli.token.as_deref().or(from_file.as_deref());
+    // 401 時說得出是哪裡來的 token。/ So a 401 can name where the token came from.
+    if token.is_some_and(|t| !t.is_empty()) {
+        api::token_from(token_source(cli.token.as_deref(), cli.token_file.is_some(), |k| std::env::var(k).ok()));
+    }
     let open = || Api::open(server, token);
     match cli.command {
         Cmd::Login(a) => {
@@ -224,7 +229,7 @@ fn run_command_inner(cli: Cli) -> Result<i32> {
             login(a, token, from).map(|_| 0)
         }
         Cmd::Logout => logout().map(|_| 0),
-        Cmd::Doctor => doctor(server, token),
+        Cmd::Doctor(a) => doctor(server, token, a.json),
         Cmd::Update(a) => update_cmd(a),
         // 只動這台電腦；登入著的話順便撤銷。/ This computer only; signs out on the way when signed in.
         Cmd::Uninstall(a) => uninstall_cmd(a),

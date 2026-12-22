@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use super::*;
 use crate::ui::Progress;
 use crate::undo::{guarded, Key, Undo};
+use crate::unreached::unreached;
 
 // ---------------------------------------------------------------- cp
 
@@ -292,7 +293,7 @@ fn copy<'a>(api: &'a Api, undo: &Undo<'a>, standing: &Standing, a: &CpArgs) -> R
             let base = Path::new(&path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "download".into());
             let (got, took) = ui::with_progress(&format!("Downloading {}", clean::line(&base)), |progress| -> Result<_> {
                 // 沒有整體時限：大檔 / 大資料夾要多久就多久（資料一直在流）。/ No overall limit: big downloads take as long as they take.
-                let mut res = api.request(Method::GET, &url)?.timeout(Duration::from_secs(24 * 3600)).send().with_context(|| format!("download {}", a.from))?;
+                let mut res = api.request(Method::GET, &url)?.timeout(Duration::from_secs(24 * 3600)).send().map_err(unreached(&api.server)).with_context(|| format!("download {}", a.from))?;
                 if res.status().as_u16() >= 400 {
                     return Err(api::failure(res));
                 }
@@ -348,7 +349,7 @@ fn copy<'a>(api: &'a Api, undo: &Undo<'a>, standing: &Standing, a: &CpArgs) -> R
             let part = reqwest::blocking::multipart::Part::file(src).with_context(|| format!("read {}", src.display()))?.file_name(name);
             let form = reqwest::blocking::multipart::Form::new().part("file", part);
             let url = format!("/api/sftp/upload/{id}/{}?destination_path={}", urlencoding::encode(&user), urlencoding::encode(if path.is_empty() { "." } else { &path }));
-            let v = ui::wait(&format!("Uploading {}", clean::line(&src.display().to_string())), || api::read(api.request(Method::POST, &url)?.timeout(Duration::from_secs(3600)).multipart(form).send()?))?;
+            let v = ui::wait(&format!("Uploading {}", clean::line(&src.display().to_string())), || api::read(api.request(Method::POST, &url)?.timeout(Duration::from_secs(3600)).multipart(form).send().map_err(unreached(&api.server))?))?;
             standing.is(Standing::DONE);
             uploaded(v.get("path").and_then(Value::as_str).unwrap_or(&path), None);
         }
@@ -468,7 +469,7 @@ impl Parts<'_, '_> {
                     std::thread::sleep(Duration::from_secs(1 << attempt.min(4)));
                     continue;
                 }
-                Err(e) => return Err(e).with_context(|| format!("upload {}", src.display())),
+                Err(e) => return Err(unreached(&api.server)(e)).with_context(|| format!("upload {}", src.display())),
             };
             if resend(status, body.at("code").as_str()) && attempt < 5 {
                 attempt = attempt.saturating_add(1);

@@ -137,7 +137,7 @@ fn fetch_script(server: &str, windows: bool) -> Result<String> {
     let (name, knows) = if windows { ("install.ps1", "TokenFile") } else { ("install.sh", "--token-file") };
     let http = reqwest::blocking::Client::builder().user_agent(api::user_agent()).connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(60)).redirect(reqwest::redirect::Policy::none()).build()?;
     let url = format!("{server}/api/join/{name}");
-    let r = http.get(&url).send().with_context(|| format!("cannot reach {server}"))?;
+    let r = http.get(&url).send().map_err(crate::unreached::unreached(server))?;
     if !r.status().is_success() {
         bail!("Telepy did not hand out its join script ({url}: HTTP {}).", r.status().as_u16());
     }

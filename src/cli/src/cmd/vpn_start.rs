@@ -98,7 +98,7 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
             ui::tell(color::PLAIN, &format!("Some hosts behind {name} have addresses on a network this computer is on too; that network stays local."));
         }
         if !routes.is_empty() {
-            ui::tell(color::PLAIN, &format!("  Routing the {} host(s) Telepy knows there one by one instead: {}", routes.len(), routes.iter().map(|n| n.addr.to_string()).collect::<Vec<_>>().join(", ")));
+            ui::tell(color::PLAIN, &format!("  Routing {} Telepy knows there one by one instead: {}", ui::count(routes.len(), "host"), routes.iter().map(|n| n.addr.to_string()).collect::<Vec<_>>().join(", ")));
         }
         if !skipped.is_empty() {
             ui::tell(color::PLAIN, &format!("  Not routed: {} (here that is this computer, its gateway or its DNS server).", skipped.iter().map(|ip| ip.to_string()).collect::<Vec<_>>().join(", ")));
@@ -305,7 +305,7 @@ pub(crate) fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
     let found = target::candidates(target).into_iter().find_map(|c| tunnels.iter().find(|t| s(t, "name") == c.tunnel || id_text(t) == c.tunnel).map(|t| (t.clone(), c.account)));
     let Some((t, account)) = found else {
         let names: Vec<&str> = tunnels.iter().map(|t| s(t, "name")).collect();
-        bail!("No tunnel called '{target}' that you may proxy through. You can use: {}", if names.is_empty() { "(none)".to_string() } else { names.join(", ") });
+        bail!("{}", crate::target::unknown(&format!("No tunnel called '{target}' that you may proxy through"), target, &names));
     };
     let name = s(&t, "name").to_string();
     if !blocked(&t).is_empty() {

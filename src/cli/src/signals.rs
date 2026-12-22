@@ -2,6 +2,10 @@
 //! The signals that ask this program to stop: Ctrl+C, a closed terminal, a request to end (`kill`, a shutdown). Once
 //! taken over they no longer end it at once; whoever took them cleans up.
 
+use std::sync::atomic::AtomicBool;
+#[cfg(unix)]
+use std::sync::atomic::Ordering;
+
 /// 哪一種。/ Which one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stop {
@@ -115,4 +119,61 @@ pub fn watch(on_stop: impl Fn(Stop) + Send + 'static) {
             }
         })
     });
+}
+
+/// 轉圈的時候按 Ctrl+C：先擦掉那一行，再照預設死掉（沒人接管訊號時才裝；放掉就還原）。
+/// Ctrl+C while a spinner turns: its line is wiped, then the default death. Only installed while nobody has taken the
+/// signal over; put back when dropped.
+pub struct Wiping(#[cfg(unix)] bool);
+
+#[cfg(unix)]
+static DRAWN: std::sync::atomic::AtomicPtr<AtomicBool> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+#[cfg(unix)]
+extern "C" fn wipe_and_die(sig: libc::c_int) {
+    const WIPE: &[u8] = b"\r\x1b[2K";
+    // SAFETY: only calls that are allowed in a signal handler (`write`, `signal`, `raise`, atomics). The pointer is null or a `&'static AtomicBool` (`wiping`).
+    unsafe {
+        if DRAWN.load(Ordering::SeqCst).as_ref().is_some_and(|d| d.load(Ordering::SeqCst)) {
+            libc::write(libc::STDERR_FILENO, WIPE.as_ptr().cast(), WIPE.len());
+        }
+        libc::signal(sig, libc::SIG_DFL);
+        libc::raise(sig);
+    }
+}
+
+/// `drawn` = 那一行現在在畫面上嗎。/ `drawn` = whether the line is on screen right now.
+#[cfg(unix)]
+pub fn wiping(drawn: &'static AtomicBool) -> Wiping {
+    DRAWN.store(std::ptr::from_ref(drawn).cast_mut(), Ordering::SeqCst);
+    let ours = wipe_and_die as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    // SAFETY: reads the disposition, and replaces it only when it is the default one.
+    unsafe {
+        let mut now: libc::sigaction = std::mem::zeroed();
+        let default = libc::sigaction(libc::SIGINT, std::ptr::null(), &mut now) == 0 && now.sa_sigaction == libc::SIG_DFL;
+        Wiping(default && libc::signal(libc::SIGINT, ours) != libc::SIG_ERR)
+    }
+}
+
+/// Windows：主控台自己收掉程式，留下的那一行不管。/ Windows: the console ends the program; the line stays.
+#[cfg(not(unix))]
+pub fn wiping(_: &'static AtomicBool) -> Wiping {
+    Wiping()
+}
+
+#[cfg(unix)]
+impl Drop for Wiping {
+    fn drop(&mut self) {
+        if self.0 {
+            let ours = wipe_and_die as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            // 這段時間裡有人接管了訊號就不動它。/ When somebody took the signal over meanwhile, theirs stays.
+            // SAFETY: as in `wiping`.
+            unsafe {
+                let mut now: libc::sigaction = std::mem::zeroed();
+                if libc::sigaction(libc::SIGINT, std::ptr::null(), &mut now) == 0 && now.sa_sigaction == ours {
+                    libc::signal(libc::SIGINT, libc::SIG_DFL);
+                }
+            }
+        }
+    }
 }
