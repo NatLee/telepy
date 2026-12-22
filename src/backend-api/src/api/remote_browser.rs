@@ -88,10 +88,8 @@ async fn ports_account(state: &AppState, user: &crate::db::users::User, t: &crat
         return Err(ports_error(StatusCode::FORBIDDEN, "no_account", "You have no account you may use on this device."));
     }
     let username = permissions::choose_username(&allowed, t.default_username_id, username, &t.host_friendly_name).map_err(|e| ports_error(StatusCode::BAD_REQUEST, "username", e))?;
-    if let Some(listen) = state.status.listen_ports() {
-        if !u16::try_from(t.reverse_port).map(|p| listen.contains(&p)).unwrap_or(false) {
-            return Err(ports_error(StatusCode::BAD_REQUEST, "device_offline", format!("The device '{}' is offline.", t.host_friendly_name)));
-        }
+    if !state.status.online(t.reverse_port) {
+        return Err(ports_error(StatusCode::BAD_REQUEST, "device_offline", format!("The device '{}' is offline.", t.host_friendly_name)));
     }
     Ok(username)
 }

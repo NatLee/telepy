@@ -13,7 +13,6 @@ fn status_of(checks: &[doctor::Check], name: &str) -> Status {
 async fn doctor_reports_what_is_broken() {
     let app = common::spawn().await;
     let mut config = app.state.config.clone();
-    config.gateway_enabled = false;
     config.gateway_host_keys_dir = None;
     config.guacd_addr = "127.0.0.1:1".into();
     config.kasm_api = "http://127.0.0.1:1".into();

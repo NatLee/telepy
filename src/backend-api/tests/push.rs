@@ -293,7 +293,7 @@ async fn status_pushes_wait_follow_the_audience_and_stop_at_the_hourly_cap() {
     // The device's ssh -NR returns once the forward is registered; after a kill, wait until the forward is released.
     let no_pin = ["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"].map(String::from);
     let connect = || lab.spawn_tunnel_to(&key, port, sshd.port, "dev", lab.gw_port, &no_pin);
-    let released = || wait::until("dev's forward to be released", LIMIT, || !lab.app.state.status.listen_ports().is_some_and(|p| p.contains(&port)));
+    let released = || wait::until("dev's forward to be released", LIMIT, || !lab.app.state.status.listen_ports().contains(&port));
     // 「沒送」之前先確定監控真的記下了狀態變化，不是這一輪什麼都沒看到。/ Before a "not sent", make sure the monitor did commit the change.
     let up = || lab.app.state.status.committed_ports().get(&(port as i64)).copied();
     let mut mon = runner::Runner::default();

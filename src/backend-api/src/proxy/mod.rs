@@ -434,10 +434,8 @@ pub async fn authorize(state: &AppState, p: &McpPrincipal, tunnel: &str, account
         return Err(ProxyError::new(StatusCode::FORBIDDEN, "no_account", "You have no account you may use on this device."));
     }
     let account = permissions::choose_username(&allowed, t.default_username_id, account.filter(|a| !a.is_empty()), &t.host_friendly_name).map_err(|e| ProxyError::new(StatusCode::BAD_REQUEST, "username", e))?;
-    if let Some(listen) = state.status.listen_ports() {
-        if !u16::try_from(t.reverse_port).map(|port| listen.contains(&port)).unwrap_or(false) {
-            return Err(ProxyError::new(StatusCode::BAD_GATEWAY, "device_offline", format!("The device '{}' is offline.", t.host_friendly_name)));
-        }
+    if !state.status.online(t.reverse_port) {
+        return Err(ProxyError::new(StatusCode::BAD_GATEWAY, "device_offline", format!("The device '{}' is offline.", t.host_friendly_name)));
     }
     let key: Key = (p.credential, t.id, account.clone());
     let dev = crate::ports::Device::of(&t);
@@ -544,10 +542,8 @@ async fn lost(state: &AppState, s: &ProxySession) -> Option<&'static str> {
     if s.lease.device().is_closed() {
         return Some("the device connection ended");
     }
-    if let Some(listen) = state.status.listen_ports() {
-        if !u16::try_from(s.reverse_port).map(|p| listen.contains(&p)).unwrap_or(false) {
-            return Some("the device went offline");
-        }
+    if !state.status.online(s.reverse_port) {
+        return Some("the device went offline");
     }
     if !db::settings::get_solo(&state.db).await.ok()?.proxy_enabled {
         return Some("the device proxy was turned off");

@@ -153,10 +153,8 @@ pub async fn open(state: &AppState, p: &McpPrincipal, req: OpenBrowserRequest) -
     }
     let allowed = permissions::allowed_usernames(&state.db, p.user.id, &tunnel).await.map_err(db_err)?;
     let username = permissions::choose_username(&allowed, tunnel.default_username_id, req.username.as_deref(), &tunnel.host_friendly_name)?;
-    if let Some(listen) = state.status.listen_ports() {
-        if !u16::try_from(tunnel.reverse_port).map(|port| listen.contains(&port)).unwrap_or(false) {
-            return Err(format!("The device '{}' is offline (its reverse tunnel is not connected).", tunnel.host_friendly_name));
-        }
+    if !state.status.online(tunnel.reverse_port) {
+        return Err(format!("The device '{}' is offline (its reverse tunnel is not connected).", tunnel.host_friendly_name));
     }
     let limits = Limits::from_settings(&db::settings::get_solo(&state.db).await.map_err(db_err)?);
     if limits.max_sessions_per_user == 0 {
@@ -360,11 +358,10 @@ async fn authorization_lost(state: &AppState, b: &AiBrowser) -> Option<CloseReas
 /// reaper 的一輪：時間、裝置離線、remote-browser session 不在了（它自己的 reaper 收掉、代理斷了）、權限；還活著的就續命。
 /// One reaper pass: time, device offline, the remote-browser session gone, authorization; live ones are kept alive.
 pub async fn reap_once(state: &AppState) {
-    let listen = state.status.listen_ports();
     for b in state.ai.browsers.list() {
         let reason = if let Some(r) = b.time_expiry() {
             Some(r)
-        } else if listen.as_ref().is_some_and(|l| !u16::try_from(b.reverse_port).map(|p| l.contains(&p)).unwrap_or(false)) {
+        } else if !state.status.online(b.reverse_port) {
             Some(CloseReason::DeviceOffline)
         } else if !state.remote_browser.ping(&state.db, &b.rb_session_id).await {
             Some(CloseReason::Disconnected)

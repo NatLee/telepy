@@ -334,10 +334,8 @@ pub async fn open(state: &AppState, p: &McpPrincipal, req: OpenRequest) -> Resul
     }
     let allowed = permissions::allowed_usernames(&state.db, p.user.id, &tunnel).await.map_err(db_err)?;
     let username = permissions::choose_username(&allowed, tunnel.default_username_id, req.username.as_deref(), &tunnel.host_friendly_name)?;
-    if let Some(listen) = state.status.listen_ports() {
-        if !u16::try_from(tunnel.reverse_port).map(|port| listen.contains(&port)).unwrap_or(false) {
-            return Err(format!("The device '{}' is offline (its reverse tunnel is not connected).", tunnel.host_friendly_name));
-        }
+    if !state.status.online(tunnel.reverse_port) {
+        return Err(format!("The device '{}' is offline (its reverse tunnel is not connected).", tunnel.host_friendly_name));
     }
     let limits = Limits::from_settings(&db::settings::get_solo(&state.db).await.map_err(db_err)?);
     if limits.max_sessions_per_user == 0 {
@@ -472,7 +470,6 @@ async fn authorization_lost(state: &AppState, s: &AiSession) -> Option<CloseReas
 
 /// 檢查一輪：session、它們的 shell（閒置的關掉）、agent 的瀏覽器。/ One reaper pass: sessions, idle shells, browsers.
 pub async fn reap_once(state: &AppState) {
-    let listen = state.status.listen_ports();
     for s in state.ai.list() {
         for sh in s.shells() {
             if sh.idle_for() >= s.idle_timeout {
@@ -483,7 +480,7 @@ pub async fn reap_once(state: &AppState) {
             Some(r)
         } else if s.conn.device.is_closed() {
             Some(CloseReason::Disconnected)
-        } else if listen.as_ref().is_some_and(|l| !u16::try_from(s.reverse_port).map(|p| l.contains(&p)).unwrap_or(false)) {
+        } else if !state.status.online(s.reverse_port) {
             Some(CloseReason::DeviceOffline)
         } else {
             authorization_lost(state, &s).await

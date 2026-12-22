@@ -78,10 +78,9 @@ pub struct Config {
     /// Login-gated API docs; None = the variable is unset, the site setting decides ([`Config::openapi_on`]).
     pub openapi_enabled: Option<bool>,
     // --- in-process SSH gateway ---
-    /// 沒開 = 沒有裝置連得進來，也連不到任何裝置（只有這一條路）。/ Off = no device can connect and none can be reached
-    /// (there is no other way).
-    pub gateway_enabled: bool,
     pub gateway_bind: String,
+    /// 有 host key 就有 gateway；沒有 = 沒有裝置連得進來，也連不到任何裝置（只有這一條路）。/ With host keys there is a
+    /// gateway; without, no device can connect and none can be reached (there is no other way).
     pub gateway_host_keys_dir: Option<PathBuf>,
     pub gateway_user: String,
     pub gateway_max_connections: usize,
@@ -185,12 +184,11 @@ impl Config {
         // The variable, then `<DATA_DIR>/secret_key`, then the public legacy default (`serve` / `migrate` then generate one).
         let (secret_key, secret_key_source) = crate::secret_key::resolve(env("SECRET_KEY"), crate::secret_key::read_file(&data_dir));
         let secret_key_is_default = secret_key_source == crate::secret_key::Source::Legacy;
-        // gateway：有 host key 目錄就預設啟用（容器掛 /config/ssh_host_keys）。
+        // 容器掛 /config/ssh_host_keys。/ The container mounts /config/ssh_host_keys.
         let gateway_host_keys_dir = env("GATEWAY_HOST_KEYS_DIR")
             .map(PathBuf::from)
             .or_else(|| ["/config/ssh_host_keys"].iter().find(|p| Path::new(p).is_dir()).map(PathBuf::from));
         let ssh_logs_path = env("SSH_LOGS_PATH").map(PathBuf::from);
-        let gateway_enabled = env("GATEWAY_ENABLED").map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")).unwrap_or(gateway_host_keys_dir.is_some());
         let ssh_logs_path = ssh_logs_path.unwrap_or_else(|| log_root.join("ssh-gateway.log"));
         let geoip_dir = env("GEOIP_DIR").map(PathBuf::from).unwrap_or_else(|| data_dir.join("geoip"));
         let oui_dir = env("OUI_DIR").map(PathBuf::from).unwrap_or_else(|| data_dir.join("oui"));
@@ -237,7 +235,6 @@ impl Config {
             remote_browser_gc: env("REMOTE_BROWSER_GC").map(|v| v != "0").unwrap_or(true),
             ssh_binary: env("SSH_BINARY").unwrap_or_else(|| "ssh".to_string()),
             openapi_enabled: env_opt_bool("OPENAPI_ENABLED"),
-            gateway_enabled,
             gateway_bind: env("GATEWAY_BIND").unwrap_or_else(|| "0.0.0.0:2222".to_string()),
             gateway_host_keys_dir,
             gateway_user: env("GATEWAY_USER").unwrap_or_else(|| "telepy".to_string()),

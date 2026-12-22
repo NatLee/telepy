@@ -39,7 +39,7 @@ async fn events(lab: &Lab, user: &LabUser, tunnel_id: i64) -> Vec<Value> {
 }
 
 fn listening(lab: &Lab, port: u16) -> bool {
-    lab.app.state.status.listen_ports().is_some_and(|p| p.contains(&port))
+    lab.app.state.status.listen_ports().contains(&port)
 }
 
 #[tokio::test]

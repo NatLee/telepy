@@ -24,7 +24,7 @@ use crate::ssh::host_keys;
 use crate::ssh::sftp_watch::{Watch, Watched};
 use crate::state::AppState;
 
-/// 握手時要比對的隧道（沒有對應的隧道列時不檢查，例如測試自帶的 sshd）。/ The tunnel to check the host key against.
+/// 握手時要比對的隧道。/ The tunnel to check the host key against.
 struct PinCheck {
     state: AppState,
     tunnel_id: i64,

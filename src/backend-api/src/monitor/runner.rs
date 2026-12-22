@@ -122,10 +122,7 @@ async fn audiences(state: &AppState, tunnels: &[Tunnel]) -> sqlx::Result<HashMap
 }
 
 pub async fn cycle(state: &AppState, runner: &mut Runner) -> sqlx::Result<()> {
-    // 取樣不可用：本輪 no-op，不發假的離線通知。/ Sample unavailable: skip without false offline events.
-    let Some(raw) = state.status.ports_status(&state.db).await? else {
-        return Ok(());
-    };
+    let raw = state.status.ports_status(&state.db).await?;
     let tunnels = db::tunnels::all(&state.db).await?;
     let audience = audiences(state, &tunnels).await?;
 
@@ -171,29 +168,28 @@ pub async fn cycle(state: &AppState, runner: &mut Runner) -> sqlx::Result<()> {
     }
 
     // 延遲廣播刻意放在「狀態沒變就早退」之前。/ Latency runs before the no-change early return.
-    if let Some(latency) = state.status.latency() {
-        if runner.throttle.should_broadcast(&latency) {
-            let mut user_latency: HashMap<i64, BTreeMap<String, f64>> = HashMap::new();
-            for t in &tunnels {
-                let Some(rtt) = u16::try_from(t.reverse_port).ok().and_then(|p| latency.get(&p).copied()) else { continue };
-                state.hub.tunnel_update(t.id, &json!({
-                    "type": "latency_update",
-                    "tunnel_id": t.id,
-                    "reverse_port": t.reverse_port,
-                    "rtt_ms": rtt,
-                }));
-                // key 必須是字串（Django 版的 msgpack 教訓；JSON 這裡本來就是字串）。
-                for uid in audience.get(&t.id).into_iter().flatten() {
-                    user_latency.entry(*uid).or_default().insert(t.reverse_port.to_string(), rtt);
-                }
+    let latency = state.status.latency();
+    if !latency.is_empty() && runner.throttle.should_broadcast(&latency) {
+        let mut user_latency: HashMap<i64, BTreeMap<String, f64>> = HashMap::new();
+        for t in &tunnels {
+            let Some(rtt) = u16::try_from(t.reverse_port).ok().and_then(|p| latency.get(&p).copied()) else { continue };
+            state.hub.tunnel_update(t.id, &json!({
+                "type": "latency_update",
+                "tunnel_id": t.id,
+                "reverse_port": t.reverse_port,
+                "rtt_ms": rtt,
+            }));
+            // key 必須是字串（Django 版的 msgpack 教訓；JSON 這裡本來就是字串）。
+            for uid in audience.get(&t.id).into_iter().flatten() {
+                user_latency.entry(*uid).or_default().insert(t.reverse_port.to_string(), rtt);
             }
-            for (uid, lat) in user_latency {
-                state.hub.notify_user(uid, &json!({
-                    "action": "UPDATE-TUNNEL-LATENCY",
-                    "latency": lat,
-                    "details": "Tunnel latency updated",
-                }));
-            }
+        }
+        for (uid, lat) in user_latency {
+            state.hub.notify_user(uid, &json!({
+                "action": "UPDATE-TUNNEL-LATENCY",
+                "latency": lat,
+                "details": "Tunnel latency updated",
+            }));
         }
     }
 
@@ -201,7 +197,7 @@ pub async fn cycle(state: &AppState, runner: &mut Runner) -> sqlx::Result<()> {
     // Degraded / recovered changes, also before the no-change early return.
     let degraded = state.status.degraded_ports();
     if degraded != runner.degraded {
-        let listen = state.status.listen_ports().unwrap_or_default();
+        let listen = state.status.listen_ports();
         let changed: Vec<u16> = degraded.symmetric_difference(&runner.degraded).copied().collect();
         for port in changed {
             let health = super::health(listen.contains(&port), state.status.probe_failures(port), true);

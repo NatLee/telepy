@@ -200,7 +200,7 @@ async fn delete_check_and_cleanup_on_a_live_device() {
     assert_eq!((shared.revoked_at.is_none(), shared.tunnel_id_list()), (true, Some(vec![other.id])));
     // 裝置被踢掉，forward 釋放。/ The device was dropped and its forward released.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    while lab.app.state.status.listen_ports().is_some_and(|p| p.contains(&dev.reverse_port)) {
+    while lab.app.state.status.listen_ports().contains(&dev.reverse_port) {
         assert!(tokio::time::Instant::now() < deadline, "forward never released");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

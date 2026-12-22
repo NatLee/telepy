@@ -214,7 +214,7 @@ async fn serve(mut config: Config) -> anyhow::Result<()> {
         Ok(n) => tracing::info!(rows = n, "webhook deliveries the previous run didn't finish are now marked failed"),
         Err(e) => tracing::warn!(error = %e, "cannot close unfinished webhook deliveries"),
     }
-    if config.gateway_enabled {
+    if config.gateway_host_keys_dir.is_some() {
         match tokio::net::TcpListener::bind(&config.gateway_bind).await {
             Ok(listener) => match telepy_server::gateway::start(state.gateway.clone(), listener) {
                 Ok(_task) => {
@@ -229,9 +229,7 @@ async fn serve(mut config: Config) -> anyhow::Result<()> {
     tokio::spawn(telepy_server::db::retention::run(state.db.clone()));
     // 裝置自己的位址（hostname / 內網 / 公網 IP），每次連上問一次；開關每一輪讀。
     // Ask each device for its addresses once per connection; the switch is read every round.
-    if config.gateway_enabled {
-        tokio::spawn(telepy_server::device_info::run(state.clone()));
-    }
+    tokio::spawn(telepy_server::device_info::run(state.clone()));
     // 終端機錄影：收重啟前沒收尾的、每小時清過期的。/ Terminal recordings: close leftovers, purge hourly.
     tokio::spawn(telepy_server::recording::run(state.clone()));
     // 指令規則：逾時的核准申請。/ Command rules: expire approval requests nobody answered.

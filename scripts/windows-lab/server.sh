@@ -6,15 +6,14 @@
 set -euo pipefail
 BIN_IN=$1 LOGS=$2 WIN_CARRIER=${3:-}
 D=/root/winlab
-mkdir -p "$D/bin" "$D/hk" "$D/keys" "$D/data" "$LOGS"
+mkdir -p "$D/bin" "$D/hk" "$D/data" "$LOGS"
 exec >"$LOGS/server-setup.log" 2>&1
 # 從 Windows 的磁碟複製進來：drvfs 上的檔案沒有執行權限，SQLite 也不該放在那上面。
 # Copied in from the Windows drive: files on drvfs have no exec bit, and SQLite should not live there either.
 cp "$BIN_IN" "$D/bin/telepy-server" && chmod +x "$D/bin/telepy-server"
-[ -f "$D/keys/svc" ] || ssh-keygen -q -t ed25519 -N '' -C telepy-winlab-svc -f "$D/keys/svc"
 
-export BIND_ADDR=127.0.0.1:18981 GATEWAY_ENABLED=true GATEWAY_BIND=127.0.0.1:24981 REVERSE_SERVER_SSH_PORT=24981
-export GATEWAY_HOST_KEYS_DIR=$D/hk SSH_IDENTITY=$D/keys/svc WEB_SERVICE_SSH_PUBKEY=$D/keys/svc.pub
+export BIND_ADDR=127.0.0.1:18981 GATEWAY_BIND=127.0.0.1:24981 REVERSE_SERVER_SSH_PORT=24981
+export GATEWAY_HOST_KEYS_DIR=$D/hk
 export DATA_DIR=$D/data LOG_ROOT=$LOGS/server SECRET_KEY=windows-lab SERVER_DOMAIN=127.0.0.1 PUBLIC_URL=http://127.0.0.1:18981
 export CARRIER_DIR=$D/carriers DEVICE_PROBE=false REMOTE_BROWSER_GC=0 LOG_LEVEL=info,telepy_server::lan=debug
 

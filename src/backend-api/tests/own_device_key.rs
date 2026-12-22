@@ -65,13 +65,13 @@ async fn your_own_device_key_can_also_be_your_personal_key() {
     let r = lab.ssh_with_config(&lab.laptop_config_named(&as_mac, &work_dev, "ann"), "hop0", "whereami").await;
     assert_eq!(r.stdout, "ann@work", "{r:?}");
     assert!(work.logged_in("ann", &laptop_key));
-    assert!(app.state.status.listen_ports().unwrap_or_default().contains(&mac_port));
+    assert!(app.state.status.listen_ports().contains(&mac_port));
     let r = app.get("/api/reverse/user/keys", Some(&alice.token)).await;
     assert!(r.json.as_array().unwrap().iter().any(|k| k["host_friendly_name"] == "mac-key" && !k["last_used_at"].is_null()), "the personal role records its use: {}", r.text);
 
     // 6) 重新連上（現在兩個身分）：`-R 0` 還是落在 mac 自己的號碼。/ Reconnected with both roles: `-R 0` still lands on mac's number.
     drop(tunnel);
-    wait::until("mac's forward to be released", LIMIT, || !app.state.status.listen_ports().unwrap_or_default().contains(&mac_port)).await;
+    wait::until("mac's forward to be released", LIMIT, || !app.state.status.listen_ports().contains(&mac_port)).await;
     let _tunnel = lab.spawn_tunnel_requesting(&laptop_key, 0, mac_port, laptop_sshd.port, "mac", lab.gw_port, &host_key_opts()).await;
     // 事件比狀態晚：新的 forward 先公布、`forward` 事件才寫；舊連線的 `disconnect` 與其後的 `forward_released` 由 drop 時
     // 另起的 task 寫。等這兩樣都進了事件表再看。/ Events trail the status: a forward is published before its `forward`
@@ -110,7 +110,7 @@ async fn your_own_device_key_can_also_be_your_personal_key() {
     let r = lab.laptop_exec(&as_mac, &[(Hop::Tunnel(&work_dev), "ann")], "whereami").await;
     assert!(!r.ok, "{r:?}");
     assert_eq!(work.login_count("ann", &laptop_key), before);
-    assert!(app.state.status.listen_ports().unwrap_or_default().contains(&mac_port), "the tunnel never depended on the personal key");
+    assert!(app.state.status.listen_ports().contains(&mac_port), "the tunnel never depended on the personal key");
 }
 
 #[tokio::test]

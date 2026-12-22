@@ -340,12 +340,12 @@ async fn the_join_script_checks_joins_and_uninstalls_for_real() {
     assert_eq!(r.status, 0, "{}", r.out);
     let port = u16::try_from(telepy_server::db::tunnels::by_id(&app.state.db, tunnel_id).await.unwrap().unwrap().reverse_port).unwrap();
     for _ in 0..100 {
-        if !app.state.status.listen_ports().map(|p| p.contains(&port)).unwrap_or(false) {
+        if !app.state.status.listen_ports().contains(&port) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(!app.state.status.listen_ports().map(|p| p.contains(&port)).unwrap_or(false), "the tunnel dropped after the uninstall");
+    assert!(!app.state.status.listen_ports().contains(&port), "the tunnel dropped after the uninstall");
     assert!(!record.exists() && !uninstall.exists(), "the settings and the launcher are removed");
     let left: Vec<String> = std::fs::read_dir(&ssh_dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !n.starts_with("telepy_tunnel_")).collect();
     assert!(left.is_empty(), "everything but the key is gone: {left:?}");
@@ -472,12 +472,12 @@ async fn without_any_ssh_client_the_join_uses_the_built_in_one() {
     assert_eq!(r.status, 0, "{}", r.out);
     let port = u16::try_from(telepy_server::db::tunnels::by_id(&app.state.db, tunnel_id).await.unwrap().unwrap().reverse_port).unwrap();
     for _ in 0..100 {
-        if !app.state.status.listen_ports().map(|p| p.contains(&port)).unwrap_or(false) {
+        if !app.state.status.listen_ports().contains(&port) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(!app.state.status.listen_ports().map(|p| p.contains(&port)).unwrap_or(false), "the tunnel dropped after the uninstall");
+    assert!(!app.state.status.listen_ports().contains(&port), "the tunnel dropped after the uninstall");
     let left: Vec<String> = std::fs::read_dir(&ssh_dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     assert!(!left.iter().any(|n| n.ends_with("-ws.bin") || n.ends_with(".install")), "{left:?}");
 }

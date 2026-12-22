@@ -32,7 +32,7 @@ async fn the_key_picks_the_tunnel_whatever_number_the_device_asks_for() {
     lab.username(&bob, &greedy, "ubuntu").await;
     assert_eq!(lab.backend_exec(&greedy, "ubuntu", "whoami").await.unwrap(), "ubuntu");
     assert_eq!(lab.backend_exec(&zero, "ubuntu", "whoami").await.unwrap(), "ubuntu", "alice's tunnel is untouched");
-    let ports = app.state.status.listen_ports().unwrap_or_default();
+    let ports = app.state.status.listen_ports();
     assert!(ports.contains(&zero.reverse_port) && ports.contains(&greedy.reverse_port), "{ports:?}");
 
     // 筆電以名稱連：`-W zero:22`；舊寫法 `localhost:<號碼>` 也還能用。/ A laptop reaches the tunnel by name; the old form still works.

@@ -296,7 +296,11 @@ impl RemoteBrowser {
                 on("proxy", "failed", json!({ "reason": "changed" }));
                 return Err(StartError::Coded { message: "The tunnel's port or device changed while the browser was starting; open it again.".into(), code: "device_changed" });
             }
-            on("proxy", "failed", json!({ "reason": if offline { "offline" } else { "timeout" }, "attempts": attempts }));
+            if offline {
+                on("proxy", "failed", json!({ "reason": "offline" }));
+                return Err(StartError::Coded { message: "The device is offline.".into(), code: "device_offline" });
+            }
+            on("proxy", "failed", json!({ "reason": "timeout", "attempts": attempts }));
             return Err(StartError::Coded {
                 message: format!("Failed to start SSH proxy for target {server_id} after {attempts} attempts (no SOCKS listener within {}s each — is the device online?).", ssh_timeout.as_secs()),
                 code: "device_offline",

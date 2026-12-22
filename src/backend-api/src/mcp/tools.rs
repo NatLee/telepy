@@ -47,7 +47,7 @@ impl TelepyMcp {
                     "name": t.host_friendly_name,
                     "description": t.description,
                     "labels": labels.get(&t.id).cloned().unwrap_or_default(),
-                    "online": self.online(t.reverse_port),
+                    "online": self.state.status.online(t.reverse_port),
                     // 要人在網頁確認身分的隧道：agent 在上面開不了 session。/ Agents can't open sessions on these.
                     "requires_step_up": t.require_step_up,
                     "health": self.health(t.reverse_port),
@@ -107,7 +107,7 @@ impl TelepyMcp {
             "warnings": warnings,
             "id": tunnel.id,
             "name": tunnel.host_friendly_name,
-            "online": self.online(tunnel.reverse_port),
+            "online": self.state.status.online(tunnel.reverse_port),
             "health": self.health(tunnel.reverse_port),
             "rtt_ms": self.rtt(tunnel.reverse_port),
             "uptime_24h": db::tunnel_sessions::summary(db, tunnel.id).await.ok().and_then(|s| s.h24),

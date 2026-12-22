@@ -1,7 +1,7 @@
 //! 隧道狀態來源：哪些 reverse port 正在被監聽、每個 port 的 RTT。
-//! Django 版從 Redis 讀 ssh 容器的取樣；這裡由內建 SSH gateway 直接餵入。
-//! `None` = 狀態不可用（gateway 沒啟動；與舊版語意相同：不可誤判為全部離線）。
-//! Tunnel status source (listening ports + per-port RTT), fed by the in-process gateway.
+//! 由內建 SSH gateway 直接餵入。裝置只有經過 gateway 這一條路，所以沒有「不知道」：不在清單裡就是離線。
+//! Tunnel status source (listening ports + per-port RTT), fed by the in-process gateway. A device is reached through
+//! the gateway only, so there is no "unknown": a port that is not listed is offline.
 
 pub mod alerts;
 pub mod ports;
@@ -10,16 +10,13 @@ pub mod runner;
 use crate::util::RwLocked;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::RwLock;
-use std::time::{Duration, Instant};
 
 use crate::db::{self, Db};
 
 #[derive(Default)]
 struct Inner {
-    listen_ports: Option<HashSet<u16>>,
-    listen_at: Option<Instant>,
-    latency: Option<HashMap<u16, f64>>,
-    latency_at: Option<Instant>,
+    listen_ports: HashSet<u16>,
+    latency: HashMap<u16, f64>,
     /// 去彈跳後「已承認」的狀態（Django 的 cache `ports_status`）。/ The debounced, committed map.
     committed: BTreeMap<i64, bool>,
     /// 每個 forward 是從哪個公網位址連進來的（gateway 看到的 TCP 來源）。/ Who holds each forward, as the gateway sees it.
@@ -81,29 +78,14 @@ pub struct Endpoint {
     pub tls: Option<bool>,
 }
 
+#[derive(Default)]
 pub struct StatusState {
     inner: RwLock<Inner>,
-    /// 取樣超過這個時間沒更新就視為不可用（None = 事件驅動來源，永不過期）。
-    max_age: Option<Duration>,
 }
 
 impl StatusState {
-    pub fn new(max_age: Option<Duration>) -> Self {
-        Self { inner: RwLock::new(Inner::default()), max_age }
-    }
-
-    fn fresh(&self, at: Option<Instant>) -> bool {
-        match (self.max_age, at) {
-            (None, Some(_)) => true,
-            (Some(max), Some(t)) => t.elapsed() <= max,
-            (_, None) => false,
-        }
-    }
-
     pub fn set_listen_ports(&self, ports: HashSet<u16>) {
-        let mut g = self.inner.write_locked();
-        g.listen_ports = Some(ports);
-        g.listen_at = Some(Instant::now());
+        self.inner.write_locked().listen_ports = ports;
     }
 
     pub fn set_endpoints(&self, endpoints: HashMap<u16, Endpoint>) {
@@ -116,9 +98,7 @@ impl StatusState {
     }
 
     pub fn set_latency(&self, latency: HashMap<u16, f64>) {
-        let mut g = self.inner.write_locked();
-        g.latency = Some(latency);
-        g.latency_at = Some(Instant::now());
+        self.inner.write_locked().latency = latency;
     }
 
     /// 一輪探測的結果：`probed` 是這輪探測的 forward，`latency` 是成功的那些。成功的歸零、失敗的加一，
@@ -131,8 +111,7 @@ impl StatusState {
             .iter()
             .map(|p| (*p, if latency.contains_key(p) { 0 } else { previous.get(p).copied().unwrap_or(0).saturating_add(1) }))
             .collect();
-        g.latency = Some(latency);
-        g.latency_at = Some(Instant::now());
+        g.latency = latency;
     }
 
     /// 這個 port 連續探測失敗幾次（沒探測過是 0）。/ Consecutive failed probes for a port (0 when never probed).
@@ -143,8 +122,7 @@ impl StatusState {
     /// 目前降級中的 port。/ Ports that are currently degraded.
     pub fn degraded_ports(&self) -> HashSet<u16> {
         let g = self.inner.read_locked();
-        let listening = g.listen_ports.clone().unwrap_or_default();
-        g.probe_failures.iter().filter(|(p, n)| **n >= DEGRADED_AFTER && listening.contains(p)).map(|(p, _)| *p).collect()
+        g.probe_failures.iter().filter(|(p, n)| **n >= DEGRADED_AFTER && g.listen_ports.contains(p)).map(|(p, _)| *p).collect()
     }
 
     pub fn committed_ports(&self) -> BTreeMap<i64, bool> {
@@ -155,37 +133,32 @@ impl StatusState {
         self.inner.write_locked().committed = committed;
     }
 
-    /// 目前監聽中的埠（含非隧道的 LISTEN）；取樣不可用回 None。
-    pub fn listen_ports(&self) -> Option<HashSet<u16>> {
-        let g = self.inner.read_locked();
-        if !self.fresh(g.listen_at) {
-            return None;
-        }
-        g.listen_ports.clone()
+    /// 現在有 forward 的 port。/ The ports with a forward right now.
+    pub fn listen_ports(&self) -> HashSet<u16> {
+        self.inner.read_locked().listen_ports.clone()
     }
 
-    /// `get_ss_latency_from_redis()`：{reverse_port: rtt_ms}，不可用回 None。
-    pub fn latency(&self) -> Option<HashMap<u16, f64>> {
-        let g = self.inner.read_locked();
-        if !self.fresh(g.latency_at) {
-            return None;
-        }
-        g.latency.clone()
+    /// 這個 port 的裝置連著嗎。/ Is the device of this port connected?
+    pub fn online(&self, reverse_port: i64) -> bool {
+        u16::try_from(reverse_port).is_ok_and(|p| self.inner.read_locked().listen_ports.contains(&p))
     }
 
-    /// `get_ss_output_from_redis(filter=True)`：DB 裡每個 reverse_port → 是否在監聽。
-    pub async fn ports_status(&self, db: &Db) -> sqlx::Result<Option<BTreeMap<i64, bool>>> {
-        let Some(listen) = self.listen_ports() else { return Ok(None) };
+    /// 每個 port 最近量到的 RTT（毫秒）。/ The latest RTT of every port, in ms.
+    pub fn latency(&self) -> HashMap<u16, f64> {
+        self.inner.read_locked().latency.clone()
+    }
+
+    /// DB 裡每個 reverse_port → 裝置連著嗎。/ Every reverse_port in the DB → is its device connected.
+    pub async fn ports_status(&self, db: &Db) -> sqlx::Result<BTreeMap<i64, bool>> {
+        let listen = self.listen_ports();
         let ports = db::tunnels::all_ports(db).await?;
-        Ok(Some(ports.into_iter().map(|p| (p, u16::try_from(p).map(|p16| listen.contains(&p16)).unwrap_or(false))).collect()))
+        Ok(ports.into_iter().map(|p| (p, u16::try_from(p).is_ok_and(|p| listen.contains(&p)))).collect())
     }
 
-    /// `find_multiple_free_ports` 的「已用埠」：取樣可用 → LISTEN ∪ DB；不可用 → 只用 DB。
+    /// 已用的 port：現有的 forward ∪ DB。/ Ports in use: live forwards and the DB's.
     pub async fn used_ports(&self, db: &Db) -> sqlx::Result<HashSet<i64>> {
         let mut used: HashSet<i64> = db::tunnels::all_ports(db).await?.into_iter().collect();
-        if let Some(listen) = self.listen_ports() {
-            used.extend(listen.into_iter().map(i64::from));
-        }
+        used.extend(self.listen_ports().into_iter().map(i64::from));
         Ok(used)
     }
 }
@@ -219,7 +192,7 @@ mod tests {
 
     #[test]
     fn probe_failures_count_and_reset() {
-        let s = StatusState::new(None);
+        let s = StatusState::default();
         s.set_listen_ports([1u16, 2].into_iter().collect());
         s.record_probes(&[1, 2], [(1u16, 3.0)].into_iter().collect());
         assert_eq!((s.probe_failures(1), s.probe_failures(2)), (0, 1));
@@ -231,16 +204,5 @@ mod tests {
         s.record_probes(&[2], [(2u16, 4.0)].into_iter().collect());
         assert_eq!((s.probe_failures(1), s.probe_failures(2)), (0, 0));
         assert!(s.degraded_ports().is_empty());
-    }
-
-    #[test]
-    fn staleness() {
-        let s = StatusState::new(Some(Duration::from_millis(0)));
-        s.set_listen_ports([1u16].into_iter().collect());
-        std::thread::sleep(Duration::from_millis(5));
-        assert!(s.listen_ports().is_none());
-        let live = StatusState::new(None);
-        live.set_listen_ports([1u16].into_iter().collect());
-        assert!(live.listen_ports().is_some());
     }
 }

@@ -248,7 +248,7 @@ async fn telepy_runs_the_rejoin_on_the_device_once() {
     // 收掉：啟動腳本的 uninstall，隧道斷。/ Clean up: the launcher's uninstall; the tunnel drops.
     let (rc, out) = sh(&[launcher.to_str().unwrap(), "uninstall"]);
     assert_eq!(rc, 0, "{out}");
-    wait::until("the tunnel to drop after the uninstall", wait::LIMIT, || !app.state.status.listen_ports().is_some_and(|p| p.contains(&port))).await;
+    wait::until("the tunnel to drop after the uninstall", wait::LIMIT, || !app.state.status.listen_ports().contains(&port)).await;
 }
 
 /// Telepy 正在代跑時：同一條通道的另一行指令不能註冊（兩支腳本會同時改服務），票照樣能用；代跑的那張不能取消。

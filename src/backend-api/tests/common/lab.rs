@@ -1316,7 +1316,6 @@ impl Lab {
 
         let mut app = super::spawn().await;
         let mut config = app.state.config.clone();
-        config.gateway_enabled = true;
         config.gateway_host_keys_dir = Some(dir.path().to_path_buf());
         config.gateway_login_grace = Duration::from_secs(30);
         config.ssh_binary = wrapper.display().to_string();
@@ -1483,7 +1482,7 @@ impl Lab {
             let _ = c.kill().await;
         }
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-        while self.app.state.status.listen_ports().map(|p| p.contains(&device.reverse_port)).unwrap_or(false) {
+        while self.app.state.status.listen_ports().contains(&device.reverse_port) {
             assert!(tokio::time::Instant::now() < deadline, "device {}: forward never released", device.name);
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -1585,7 +1584,7 @@ impl Lab {
             .spawn()
             .unwrap();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-        while !self.app.state.status.listen_ports().map(|p| p.contains(&reverse_port)).unwrap_or(false) {
+        while !self.app.state.status.listen_ports().contains(&reverse_port) {
             // ssh 已經結束（連不上、forward 被拒）就不用等到期限：馬上失敗並附上它的 stderr。
             // An ssh that already exited (refused, forward denied) fails at once with its stderr, not at the deadline.
             let exited = ssh.try_wait().ok().flatten();

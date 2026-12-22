@@ -69,7 +69,7 @@ async fn proxied_devices_get_the_address_from_the_header() {
         let status = lab.app.state.status.clone();
         async move {
             let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-            while status.listen_ports().is_some_and(|p| p.contains(&port)) != want {
+            while status.listen_ports().contains(&port) != want {
                 assert!(tokio::time::Instant::now() < deadline, "forward never became {want}");
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
@@ -153,7 +153,7 @@ async fn an_unlisted_proxy_is_recognised_but_never_trusted() {
         let status = lab.app.state.status.clone();
         async move {
             let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-            while status.listen_ports().is_some_and(|p| p.contains(&port)) != want {
+            while status.listen_ports().contains(&port) != want {
                 assert!(tokio::time::Instant::now() < deadline, "forward never became {want}");
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
@@ -188,7 +188,7 @@ async fn an_unlisted_proxy_is_recognised_but_never_trusted() {
     }
     let status = tokio::time::timeout(Duration::from_secs(15), first.wait()).await.expect("ssh should give up").unwrap();
     assert!(!status.success(), "an unlisted proxy's connection must not get through");
-    assert!(!lab.app.state.status.listen_ports().is_some_and(|p| p.contains(&port)), "no forward through an unlisted proxy");
+    assert!(!lab.app.state.status.listen_ports().contains(&port), "no forward through an unlisted proxy");
     assert_eq!(endpoint().await["ip"], Value::Null, "nothing was recorded from the header");
     let seen = loopback(&sources().await);
     assert_eq!(seen["listed"], false, "{seen}");

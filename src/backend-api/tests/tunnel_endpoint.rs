@@ -126,7 +126,7 @@ async fn device_ip_on_the_tunnel_list() {
 
     let mut ssh = tunnel_ssh(&lab, &dev.key, port, &boxm);
     let status = lab.app.state.status.clone();
-    wait::until_async("forward", LIMIT, async || status.listen_ports().is_some_and(|p| p.contains(&port))).await;
+    wait::until_async("forward", LIMIT, async || status.listen_ports().contains(&port)).await;
     recorded(&lab, t.id, 1).await;
 
     let e = endpoint(&lab, &alice.token, t.id).await;
@@ -151,7 +151,7 @@ async fn device_ip_on_the_tunnel_list() {
 
     // 斷線：最後已知 IP + 最後看到的時間。/ Offline: last known IP and when it was last seen.
     ssh.kill().await.unwrap();
-    wait::until_async("forward released", LIMIT, async || !status.listen_ports().is_some_and(|p| p.contains(&port))).await;
+    wait::until_async("forward released", LIMIT, async || !status.listen_ports().contains(&port)).await;
     let mut last = Value::Null;
     wait::until_async("release recorded", LIMIT, async || {
         last = endpoint(&lab, &alice.token, t.id).await;
@@ -170,7 +170,7 @@ async fn device_ip_on_the_tunnel_list() {
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM telepy_gateway_event WHERE event = 'ip_changed' AND tunnel_id = ?").bind(t.id).fetch_one(&lab.app.state.db.read).await.unwrap()
     };
     let mut ssh = tunnel_ssh(&lab, &dev.key, port, &boxm);
-    wait::until_async("forward again", LIMIT, async || status.listen_ports().is_some_and(|p| p.contains(&port))).await;
+    wait::until_async("forward again", LIMIT, async || status.listen_ports().contains(&port)).await;
     wait::until_async("endpoint live", LIMIT, async || endpoint(&lab, &alice.token, t.id).await["live"] == true).await;
     // 「沒有 ip_changed」要等這次連線寫完才算數。/ "No ip_changed" only counts once this connect is stored.
     recorded(&lab, t.id, 2).await;
@@ -442,7 +442,7 @@ async fn device_facts_and_refresh_now() {
     // 離線：409。/ Offline: 409.
     lab.disconnect_device(&dev).await;
     let status = state.status.clone();
-    wait::until_async("forward released", LIMIT, async || !status.listen_ports().is_some_and(|p| p.contains(&dev.reverse_port))).await;
+    wait::until_async("forward released", LIMIT, async || !status.listen_ports().contains(&dev.reverse_port)).await;
     let r = lab.app.post(&path, Some(&alice.token), serde_json::json!({})).await;
     assert_eq!(r.status, 409, "{}", r.text);
     assert_eq!(r.json["code"], "device_offline");

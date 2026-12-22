@@ -347,7 +347,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
             // Every second: a ping for the network round trip and this second's stats, with the monitor's latency.
             _ = stats_tick.tick() => {
                 let now = Instant::now();
-                let tunnel_ms = reverse_port.and_then(|p| state.status.latency().and_then(|m| m.get(&p).copied()));
+                let tunnel_ms = reverse_port.and_then(|p| state.status.latency().get(&p).copied());
                 let mut out = stats.ping(now);
                 out.push_str(&stats.tick(now, tunnel_ms));
                 if socket.send(Message::Text(Utf8Bytes::from(out))).await.is_err() {

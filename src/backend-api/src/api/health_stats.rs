@@ -232,7 +232,7 @@ async fn server_stats(State(state): State<AppState>, AuthUser(me): AuthUser) -> 
     // 隧道健康：與列表的 `health` 同一個分類。/ Tunnel health: the list items' classification.
     let ports = db::server_stats::tunnel_ports(&state.db).await?;
     let ever = db::server_stats::ever_connected(&state.db).await?;
-    let listen = state.status.listen_ports().unwrap_or_default();
+    let listen = state.status.listen_ports();
     let tunnels = health_counts(ports.iter().map(|&(id, port)| {
         let port = u16::try_from(port).ok();
         let listening = port.is_some_and(|p| listen.contains(&p));
