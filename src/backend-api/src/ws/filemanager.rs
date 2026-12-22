@@ -287,6 +287,15 @@ async fn send_response(socket: &mut WebSocket, action: &str, data: Value) -> boo
     send_json(socket, &json!({ "action": action, "data": data })).await
 }
 
+/// 裝置的檔案管理：通道的裝置換掉時回來；區網主機的不看（它的 session 自己會結束）。/ For a device's files: returns when the
+/// tunnel's device changes. A LAN host's never does (its own session ends).
+async fn device_left(state: &AppState, target: &Target) {
+    match target {
+        Target::Device { dev, .. } => state.gateway.ports.left(*dev).await,
+        Target::Lan(_) => std::future::pending().await,
+    }
+}
+
 /// 開不了時回關閉碼：區網主機 4017、裝置沒回答 4019（`ssh::open::CLOSE_CODE`，不退回 exec —— 那樣只會在新連線上
 /// 悄悄降級成 exec 模式；讓前端說清楚、再連一次）、其餘 4005。
 /// The close code when it can't open: 4017 for a LAN host, 4019 when the device did not answer (no exec fallback: that
@@ -441,6 +450,14 @@ pub async fn handle(state: AppState, mut socket: WebSocket, meta: ClientMeta) {
             by = presence.ended() => {
                 ended_note = Some(presence.ended_note(&by));
                 close_with(&mut socket, CLOSE_ENDED, &by).await;
+                break;
+            }
+            // 通道的裝置換了：畫面上列的是舊的那台，不能讓下一個動作落到新的那台。關掉，前端重連後列的是新的。/ The tunnel's
+            // device changed: what is listed belongs to the old one, and the next action must not land on the new one.
+            // Close; the browser reconnects and lists the new one.
+            () = device_left(&state, &target) => {
+                send_error(&mut socket, crate::ports::Superseded.to_string().into()).await;
+                close(&mut socket, 4005).await;
                 break;
             }
             // 這個瀏覽器的登入被撤銷了。/ This browser's sign-in was revoked.

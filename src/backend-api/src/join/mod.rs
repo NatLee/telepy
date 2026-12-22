@@ -19,6 +19,7 @@ use std::sync::Arc;
 use tokio::sync::{watch, Notify};
 
 use crate::oauth::{hash_token, random_token};
+use crate::ports::Device;
 
 pub mod run;
 
@@ -90,6 +91,8 @@ pub struct Ticket {
     pub phase: Phase,
     /// 失敗原因或補充說明。/ Failure reason or a note.
     pub detail: Option<String>,
+    /// 登記時的目的地（之前存的票沒有）。/ The destination it was registered with (tickets stored earlier have none).
+    pub dev: Option<Device>,
     pub tunnel_id: Option<i64>,
     pub tunnel_name: Option<String>,
     pub reverse_port: Option<i64>,
@@ -164,6 +167,8 @@ struct Stored {
     rejoin: Option<i64>,
     phase: Phase,
     detail: Option<String>,
+    #[serde(default)]
+    dev: Option<Device>,
     tunnel_id: Option<i64>,
     tunnel_name: Option<String>,
     reverse_port: Option<i64>,
@@ -201,6 +206,7 @@ impl Stored {
             rejoin: t.rejoin,
             phase: t.phase,
             detail: t.detail.clone(),
+            dev: t.dev,
             tunnel_id: t.tunnel_id,
             tunnel_name: t.tunnel_name.clone(),
             reverse_port: t.reverse_port,
@@ -244,6 +250,7 @@ impl Stored {
                 p => p,
             },
             detail: resumed.or(self.detail),
+            dev: self.dev,
             tunnel_id: self.tunnel_id,
             tunnel_name: self.tunnel_name,
             reverse_port: self.reverse_port,
@@ -300,9 +307,9 @@ impl Ticket {
 /// 註冊時裝置送來的資料（已驗證）。/ What the device sent, validated.
 #[derive(Debug, Clone)]
 pub struct Registration {
-    pub tunnel_id: i64,
+    /// 登記時的目的地：之後驗證的得是同一個。/ The destination it was registered with: what is verified later must be the same.
+    pub dev: Device,
     pub tunnel_name: String,
-    pub reverse_port: i64,
     pub username: String,
     pub ssh_port: i64,
     pub hostname: String,
@@ -499,6 +506,7 @@ impl JoinTickets {
             rejoin,
             phase: Phase::Waiting,
             detail: None,
+            dev: None,
             tunnel_id: None,
             tunnel_name: None,
             reverse_port: None,
@@ -574,9 +582,10 @@ impl JoinTickets {
         t.phase = Phase::Registered;
         // 先前被拒的原因不再算數。/ An earlier refusal no longer applies.
         t.detail = None;
-        t.tunnel_id = Some(r.tunnel_id);
+        t.dev = Some(r.dev);
+        t.tunnel_id = Some(r.dev.tunnel_id);
         t.tunnel_name = Some(r.tunnel_name);
-        t.reverse_port = Some(r.reverse_port);
+        t.reverse_port = Some(r.dev.port);
         t.username = Some(r.username);
         t.ssh_port = Some(r.ssh_port);
         t.hostname = Some(r.hostname);
@@ -939,7 +948,7 @@ mod tests {
         assert_eq!(s.claim(&token).unwrap_err(), TakeError::Used, "one registration per ticket");
         s.release(&claimed.token_hash);
         assert!(s.claim(&token).is_ok(), "a failed registration can be retried");
-        s.registered(&claimed.token_hash, Registration { same_machine_as: None, facts: None, old_conn: None, pending: None, login_tag: None, tunnel_id: 7, tunnel_name: "pi".into(), reverse_port: 40001, username: "pi".into(), ssh_port: 22, hostname: "pi".into(), os: "Linux".into() });
+        s.registered(&claimed.token_hash, Registration { same_machine_as: None, facts: None, old_conn: None, pending: None, login_tag: None, dev: Device::new(7, 40001, "k"), tunnel_name: "pi".into(), username: "pi".into(), ssh_port: 22, hostname: "pi".into(), os: "Linux".into() });
         assert_eq!(s.by_token(&token).unwrap().tunnel_id, Some(7));
         assert!(s.begin_verify(&claimed.token_hash));
         assert!(!s.begin_verify(&claimed.token_hash), "one check at a time");
@@ -957,7 +966,7 @@ mod tests {
     }
 
     fn reg(tunnel_id: i64) -> Registration {
-        Registration { login_tag: None, same_machine_as: None, facts: None, old_conn: None, pending: Some(Pending { username: "pi".into(), way_in: "ssh".into(), facts: None }), tunnel_id, tunnel_name: "pi".into(), reverse_port: 40001, username: "pi".into(), ssh_port: 22, hostname: "pi".into(), os: "Linux".into() }
+        Registration { login_tag: None, same_machine_as: None, facts: None, old_conn: None, pending: Some(Pending { username: "pi".into(), way_in: "ssh".into(), facts: None }), dev: Device::new(tunnel_id, 40001, "k"), tunnel_name: "pi".into(), username: "pi".into(), ssh_port: 22, hostname: "pi".into(), os: "Linux".into() }
     }
 
     #[test]
