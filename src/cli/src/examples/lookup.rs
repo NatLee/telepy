@@ -107,3 +107,29 @@ fn paths(cmd: &clap::Command, ex: &Example) -> Vec<Vec<String>> {
 pub(super) fn examples_under(cmd: &clap::Command, prefix: &[String]) -> Vec<&'static Example> {
     EXAMPLES.iter().filter(|ex| paths(cmd, ex).iter().any(|p| p.starts_with(prefix))).collect()
 }
+
+/// 隨便幾個字 → 對得上的範例，最像的在前：每個字都要在標題、指令、說明或主題裡（字尾的 s 不算）。標題對到最重，再來是指令。
+/// Any words → the examples that match, the best first: every word must be in the title, a command, the note or the topic (a
+/// closing s doesn't count). A hit in the title weighs most, then one in a command.
+pub(super) fn search(words: &[String]) -> Vec<&'static Example> {
+    let words: Vec<String> = words.iter().flat_map(|w| w.split_whitespace()).map(|w| w.to_lowercase()).map(|w| if w.len() > 3 { w.trim_end_matches('s').to_string() } else { w }).collect();
+    let score = |ex: &Example| -> Option<u32> {
+        let topic = TOPICS.iter().find(|t| t.id == ex.topic).map_or("", |t| t.title);
+        let one = |w: &String| {
+            let has = |text: &str| text.to_lowercase().contains(w.as_str());
+            if has(ex.title) {
+                Some(4)
+            } else if ex.lines.iter().any(|l| has(l)) {
+                Some(3)
+            } else if has(ex.note) || has(topic) {
+                Some(1)
+            } else {
+                None
+            }
+        };
+        words.iter().map(one).sum()
+    };
+    let mut found: Vec<(u32, &'static Example)> = EXAMPLES.iter().filter_map(|ex| Some((score(ex)?, ex))).filter(|(s, _)| *s > 0).collect();
+    found.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
+    found.into_iter().map(|(_, ex)| ex).collect()
+}

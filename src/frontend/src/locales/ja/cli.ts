@@ -236,7 +236,7 @@ export const cli: Record<keyof typeof source, string> = {
     "cli.ex.apiTokens": "API トークン",
     "cli.ex.apiTokensNote": "トークンごとの呼び出しの概要。telepy api activity で呼び出しそのものを一覧できます。",
     "cli.ex.examples": "この例をターミナルで",
-    "cli.ex.examplesNote": "トピック別またはコマンド別に：telepy examples forward、telepy examples lan。",
+    "cli.ex.examplesNote": "トピック、コマンド、好きな単語で：telepy examples forward、telepy examples copy folder。",
     "cli.ex.logout": "サインアウト",
     "cli.ex.logoutNote": "ここでのサインインを消し、サーバー側でも無効にします。",
     "cli.quiet.shell": "デバイス上でセッションを開きます。続いて表示されるのはデバイス自身のプロンプトです。",

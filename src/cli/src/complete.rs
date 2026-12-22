@@ -338,6 +338,23 @@ fn current_server() -> Option<String> {
     std::env::var("TELEPY_URL").ok().filter(|s| !s.is_empty()).map(|s| creds::normalize_server(&s)).or_else(|| creds::load_profile().map(|p| p.server))
 }
 
+/// 這台電腦已經記得的名字（不連網；範例拿來填佔位字）。/ The names this computer already remembers (no network; the examples fill their placeholders with them).
+#[derive(Debug, Clone, Default)]
+pub struct Known {
+    pub server: String,
+    pub tunnels: Vec<Tunnel>,
+    pub accounts: BTreeMap<i64, Vec<String>>,
+    pub groups: Vec<String>,
+    pub snippets: Vec<String>,
+}
+
+pub fn known() -> Known {
+    let Some(server) = current_server() else { return Known::default() };
+    let c = load(&server);
+    let names = |s: Option<Stamped>| s.map(|s| s.names).unwrap_or_default();
+    Known { server, tunnels: c.tunnels, accounts: c.accounts.into_iter().map(|(id, s)| (id, s.names)).collect(), groups: names(c.groups), snippets: names(c.snippets) }
+}
+
 /// 快取過期才開 API（才讀金鑰圈）。`TELEPY_URL` 跟存的登入不是同一台時開不了：寧可沒有，也不把別台的名字記到這台。
 /// Opens the API (and reads the keyring) only when the cache is stale. With `TELEPY_URL` naming another server than the
 /// stored sign-in it fails: no names rather than the other server's names under this one.

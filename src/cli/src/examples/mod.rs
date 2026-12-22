@@ -15,13 +15,14 @@
 
 mod catalogue;
 mod lookup;
+mod mine;
 mod render;
 #[cfg(test)]
 mod tests;
 
 pub use catalogue::{EXAMPLES, QUIET, TOPICS};
 pub use lookup::invocations;
-use lookup::examples_under;
+use lookup::{examples_under, search};
 pub use render::{attach, render, run};
 
 pub struct Topic {

@@ -70,7 +70,7 @@ Every command also takes `--server <url>` and `--token tpt_…` (or `TELEPY_URL`
 | `telepy update` | Update telepy; `--check`, `--to <version>` | — |
 | `telepy uninstall` | Remove telepy from this computer after listing everything it put here; `--dry-run`, `--yes`, `--purge` (ssh hosts too) | — |
 | `telepy completions [shell]` | Print the Tab completion script for bash, zsh, fish, powershell or elvish; without a shell, which line to add where | — |
-| `telepy examples [topic\|command]` | Examples by topic (`forward`, `network`…) or by command (`lan wake`); without one, the topics. `--output` adds what each example prints. No sign-in needed | — |
+| `telepy examples [topic\|command\|words]` | Examples by topic (`forward`, `network`…), by command (`lan wake`) or by any words (`copy folder`); without one, a list to pick from (in a pipe, the topics). A terminal shows them with your own names in place of `<tunnel>` and the like, taken from what `telepy ls` last showed; a pipe gets them as they are. `--output` adds what each example prints. No sign-in needed | — |
 
 </details>
 

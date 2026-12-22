@@ -235,7 +235,7 @@ export const cli = {
     "cli.ex.apiTokens": "Your API tokens",
     "cli.ex.apiTokensNote": "Each token with a summary of its calls; telepy api activity lists the calls themselves.",
     "cli.ex.examples": "These examples in the terminal",
-    "cli.ex.examplesNote": "By topic or by command: telepy examples forward, telepy examples lan.",
+    "cli.ex.examplesNote": "By topic, command or any words: telepy examples forward, telepy examples copy folder.",
     "cli.ex.logout": "Sign out",
     "cli.ex.logoutNote": "Forgets the sign-in here and revokes it on the server.",
     "cli.quiet.shell": "Opens a session on the device: what you see next is the device's own prompt.",

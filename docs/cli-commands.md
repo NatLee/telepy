@@ -8,7 +8,7 @@ What you do with `telepy` day to day. This page is part of the [CLI guide](cli.m
 
 ![How the CLI reaches your devices](images/en/cli-flow.png)
 
-A target is a tunnel, optionally with a device account: `box` uses the tunnel's default account, `box@pi` uses `pi` (`pi@box` works too). `telepy <command> --help` lists every option of a command and ends with its examples; `telepy examples` prints them by topic (`telepy examples forward`) or by command (`telepy examples lan wake`).
+A target is a tunnel, optionally with a device account: `box` uses the tunnel's default account, `box@pi` uses `pi` (`pi@box` works too). `telepy <command> --help` lists every option of a command and ends with its examples; `telepy examples` lists them all to pick from (typing searches), and also takes a topic (`telepy examples forward`), a command (`telepy examples lan wake`) or any words (`telepy examples copy folder`). In a terminal they are filled in with your own device names.
 
 Forgot what a device is called? Leave the tunnel out of `telepy ssh`, `sftp`, `status` or `vpn` and pick it from a list:
 

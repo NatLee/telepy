@@ -8,7 +8,7 @@
 
 ![CLI がデバイスに届く経路](images/ja/cli-flow.png)
 
-ターゲットはトンネルで、デバイスのアカウントを付けることもできます。`box` ならトンネルのデフォルトのアカウント、`box@pi` なら `pi` を使います（`pi@box` でも可）。`telepy <コマンド> --help` で、そのコマンドのすべてのオプションと、最後にその例を表示できます。`telepy examples` はトピック別（`telepy examples forward`）やコマンド別（`telepy examples lan wake`）に例を表示します。
+ターゲットはトンネルで、デバイスのアカウントを付けることもできます。`box` ならトンネルのデフォルトのアカウント、`box@pi` なら `pi` を使います（`pi@box` でも可）。`telepy <コマンド> --help` で、そのコマンドのすべてのオプションと、最後にその例を表示できます。`telepy examples` はすべての例を一覧から選べます（文字を打つと検索）。トピック（`telepy examples forward`）、コマンド（`telepy examples lan wake`）、好きな単語（`telepy examples copy folder`）も指定できます。ターミナルでは自分のデバイス名が入った状態で表示されます。
 
 デバイスの名前を忘れたら、`telepy ssh`、`sftp`、`status`、`vpn` ではトンネルを省略して、一覧から選べます。
 

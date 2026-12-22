@@ -119,7 +119,8 @@ fn the_examples_command_finds_topics_and_commands() {
     assert!(run(&["lan".into(), "wake".into()], false, &root).is_ok());
     assert!(run(&["Port forwarding".into()], false, &root).is_ok());
     assert!(run(&["nonsense".into()], false, &root).is_err());
-    let text = render("Port forwarding", "", &EXAMPLES.iter().filter(|e| e.topic == "forward").collect::<Vec<_>>(), Some(40), false);
+    assert!(run(&["copy".into(), "a".into(), "folder".into()], false, &root).is_ok(), "neither a topic nor a command: a search");
+    let text = render("Port forwarding", "", &EXAMPLES.iter().filter(|e| e.topic == "forward").collect::<Vec<_>>(), Some(40), false, None);
     assert!(text.contains("$ telepy ssh <tunnel>@<account> -N -R 9000:localhost:3000"), "commands are never wrapped");
     assert!(text.lines().all(|l| l.contains("$ telepy") || crate::tapi::visible_width(l) <= 40), "notes are wrapped to the width");
 }
@@ -195,9 +196,9 @@ fn sample_outputs_are_clean_and_follow_their_commands() {
 #[test]
 fn examples_print_their_output_only_when_asked() {
     let found: Vec<&Example> = EXAMPLES.iter().filter(|e| e.id == "ls" || e.id == "lanLs").collect();
-    let plain = render("x", "", &found, None, false);
+    let plain = render("x", "", &found, None, false, None);
     assert!(plain.contains("$ telepy ls") && !plain.contains("NAME       HEALTH"), "{plain}");
-    let with = render("x", "", &found, None, true);
+    let with = render("x", "", &found, None, true, None);
     // 測試裡沒有終端機：顏色碼拿掉，排版不變。/ No terminal in a test: the escapes go, the layout stays.
     assert!(with.contains("$ telepy ls\n  NAME       HEALTH  LATENCY") && !with.contains('\x1b'), "{with}");
     assert!(with.contains("  2 tunnels, 2 online"), "{with}");
@@ -206,9 +207,9 @@ fn examples_print_their_output_only_when_asked() {
     // 沒有輸出的範例：在輸出的位置說一次執行會看到什麼；不加 --output 就不說。/ An example without output says what a run shows, only with --output.
     let none: Vec<&Example> = EXAMPLES.iter().filter(|e| e.id == "ssh").collect();
     let shell = quiet_text("shell").unwrap();
-    assert!(render("x", "", &none, None, true).contains(&format!("$ telepy ssh <tunnel>\n  {shell}")), "{}", render("x", "", &none, None, true));
-    assert!(!render("x", "", &none, None, false).contains(shell));
-    let wrapped = render("x", "", &none, Some(40), true);
+    assert!(render("x", "", &none, None, true, None).contains(&format!("$ telepy ssh <tunnel>\n  {shell}")), "{}", render("x", "", &none, None, true, None));
+    assert!(!render("x", "", &none, None, false, None).contains(shell));
+    let wrapped = render("x", "", &none, Some(40), true, None);
     assert!(wrapped.lines().all(|l| l.contains("$ telepy") || crate::tapi::visible_width(l) <= 40), "the sentence wraps to the width: {wrapped}");
 }
 
@@ -233,4 +234,32 @@ fn every_example_has_output_or_says_why_not() {
         assert!(text.ends_with('.') && !text.contains('\n'), "{id}: one sentence");
         assert!(EXAMPLES.iter().any(|e| e.quiet == *id), "{id}: no example uses it");
     }
+}
+
+/// 隨便幾個字找得到要的那一個，而且排在最前面幾個。/ Everyday words find the one that is meant, among the first few.
+#[test]
+fn a_search_puts_the_example_that_is_meant_first() {
+    for (typed, want) in [("port", "forward"), ("copy folder", "scp"), ("socks", "forwardSocks"), ("wake", "lanWake"), ("Token CI", "ciEnv"), ("tunnels", "ls")] {
+        let words: Vec<String> = typed.split(' ').map(str::to_string).collect();
+        let ids: Vec<&str> = search(&words).iter().map(|e| e.id).take(5).collect();
+        assert!(ids.contains(&want), "{typed}: {ids:?}");
+    }
+    assert!(search(&["no".into(), "such-words".into()]).is_empty());
+}
+
+/// 給人看的樣子：填自己的名字、說要什麼；給腳本的樣子一字不變。/ For people the names are filled in and needs are said; for scripts nothing changes.
+#[test]
+fn for_people_the_names_are_filled_in() {
+    let known = crate::complete::Known { tunnels: vec![crate::complete::Tunnel { id: 1, name: "my-nas".into(), ..Default::default() }], ..Default::default() };
+    let own = mine::Mine::of(&known);
+    let found: Vec<&Example> = EXAMPLES.iter().filter(|e| e.id == "ssh" || e.id == "sshAccount").collect();
+    let people = render("x", "", &found, Some(60), false, Some(&own));
+    assert!(people.contains(" · SSH key\n") && people.matches("(telepy keys add)").count() == 1 && people.contains("$ telepy ssh my-nas\n") && people.contains("my-nas@<account> --"), "{people}");
+    assert!(people.ends_with("\nThe names are your own; replace what is still in <…>.\n"), "{people}");
+    let sample = |own| render("x", "", &EXAMPLES.iter().filter(|e| e.id == "status").collect::<Vec<_>>(), None, true, own);
+    assert!(sample(Some(&own)).contains("sample run") && !sample(None).contains("sample run"));
+    let script = render("x", "", &found, Some(60), false, None);
+    assert!(script.contains("$ telepy ssh <tunnel>\n") && !script.contains("SSH key") && !script.contains("your own"), "{script}");
+    let unknown = render("x", "", &found, Some(60), false, Some(&mine::Mine::default()));
+    assert!(unknown.contains("telepy ls` has run"), "{unknown}");
 }

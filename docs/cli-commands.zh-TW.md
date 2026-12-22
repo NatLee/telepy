@@ -8,7 +8,7 @@
 
 ![CLI 怎麼連到你的裝置](images/zh-TW/cli-flow.png)
 
-目標就是一條通道，也可以加上裝置帳號：`box` 用這條通道的預設帳號，`box@pi` 用 `pi`（寫成 `pi@box` 也行）。`telepy <指令> --help` 會列出該指令的所有選項，最後附上它的範例；`telepy examples` 依主題（`telepy examples forward`）或依指令（`telepy examples lan wake`）列出範例。
+目標就是一條通道，也可以加上裝置帳號：`box` 用這條通道的預設帳號，`box@pi` 用 `pi`（寫成 `pi@box` 也行）。`telepy <指令> --help` 會列出該指令的所有選項，最後附上它的範例；`telepy examples` 會列出全部範例讓你選（打字就能搜尋），也可以給主題（`telepy examples forward`）、指令（`telepy examples lan wake`）或隨便幾個字（`telepy examples copy folder`）。在終端機裡，範例會直接填上你自己的裝置名稱。
 
 忘了裝置叫什麼名字？`telepy ssh`、`sftp`、`status`、`vpn` 可以不填通道，直接從清單裡選：
 
