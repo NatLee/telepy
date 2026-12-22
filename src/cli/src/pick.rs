@@ -1,10 +1,10 @@
-//! 終端機裡的選單：方向鍵移動、打字篩選、Enter 選、Esc / Ctrl+C 取消。前半是純函式（清單的狀態 [`List::press`]、
+//! 終端機裡的選單：方向鍵移動與翻頁、打字篩選、Tab 補完、Enter 選、Esc / Ctrl+C 取消。前半是純函式（清單的狀態 [`List::press`]、
 //! 排成幾行 [`List::frame`]），後半是跟終端機的往來（[`pick`]）。它不知道通道是什麼；什麼時候問、列出什麼在
 //! `cmd/choose.rs`。
 //! 畫在 stderr、終端機的「另一個畫面」（`less`、`vim` 用的那個）：原本的畫面由終端機自己留著，選完就回來。畫在提示下面
 //! 的話，視窗一縮窄就得猜終端機有沒有把游標那一行折成幾列，而每一家不一樣，猜錯會蓋掉上面別人的字。
 //!
-//! The menu in the terminal: arrows move, typing filters, Enter picks, Esc / Ctrl+C cancels. The first half is pure (the
+//! The menu in the terminal: arrows move and turn pages, typing filters, Tab completes, Enter picks, Esc / Ctrl+C cancels. The first half is pure (the
 //! list's state [`List::press`], its lines [`List::frame`]), the second talks to the terminal ([`pick`]). It knows
 //! nothing of tunnels; when to ask and what to list is in `cmd/choose.rs`.
 //! It is drawn on stderr, on the terminal's other screen (the one `less` and `vim` use): the terminal itself keeps what
@@ -78,6 +78,8 @@ pub enum Key {
     Home,
     End,
     Char(char),
+    /// 把打到一半的名稱補完。/ Complete the name that is being typed.
+    Complete,
     Backspace,
     Clear,
     Enter,
@@ -128,6 +130,14 @@ fn find(hay: &str, needle: &str) -> Option<(usize, usize)> {
     hay.windows(needle.len()).position(|w| w == needle).map(|at| (at, needle.len()))
 }
 
+/// `name` 是不是以 `typed` 開頭（不分大小寫）；是的話，後面還沒打的部分。/ What is left of `name` when it begins with `typed`, ignoring case.
+fn rest_of(name: &str, typed: &str) -> Option<String> {
+    match find(name, typed) {
+        Some((0, len)) => Some(name.chars().skip(len).collect()),
+        _ => None,
+    }
+}
+
 /// 把 `text` 補到 `w` 格要幾個空白。/ The blanks that pad `text` to `w` cells.
 fn pad(text: &str, w: usize) -> String {
     " ".repeat(w.saturating_sub(table::width(text)))
@@ -166,12 +176,46 @@ impl List {
         self.at = next.or(self.at);
     }
 
+    /// 翻一頁：整頁換掉，反白的留在同樣的高度；到底就停在最後一個。/ Turn a page: all rows change and the highlight keeps its height; at the end it stops on the last one.
+    fn turn(&mut self, down: bool) {
+        let page = self.page.max(1);
+        self.go(down, page);
+        // 超出去的 `frame` 會拉回來。/ `frame` pulls it back when it went too far.
+        self.top = if down { self.top.saturating_add(page) } else { self.top.saturating_sub(page) };
+    }
+
+    /// 打的字是名稱的開頭時，Tab 會接上什麼：對得上的名稱共同的那一段；共同的都打完了，就是反白那一個剩下的。
+    /// 只有中間或標籤對得上時沒有：接上去會變成別的字。
+    /// What Tab adds when what is typed begins a name: the part the matching names share; once that is typed, the rest of
+    /// the highlighted one. Nothing when only the middle of a name or a label matches: adding to it would make another word.
+    fn completion(&self) -> Option<String> {
+        let rows = || self.shown.iter().filter_map(|i| self.rows.get(*i));
+        let rests: Vec<String> = rows().filter_map(|r| rest_of(&r.name, &self.filter)).collect();
+        let first = rests.first()?;
+        let shared = rests.iter().fold(first.chars().count(), |most, rest| {
+            let same = |(a, b): &(char, char)| a.to_lowercase().eq(b.to_lowercase());
+            first.chars().zip(rest.chars()).take_while(same).count().min(most)
+        });
+        let here = self.at.and_then(|p| self.shown.get(p)).and_then(|i| self.rows.get(*i)).and_then(|r| rest_of(&r.name, &self.filter));
+        let rest = if shared > 0 { first.chars().take(shared).collect() } else { here.unwrap_or_else(|| first.clone()) };
+        (!rest.is_empty()).then_some(rest)
+    }
+
+    /// 接上 [`Self::completion`]；反白的還在就繼續反白它。/ Add [`Self::completion`]; the highlighted row stays so while it is still there.
+    fn complete(&mut self) {
+        let Some(rest) = self.completion() else { return };
+        let here = self.at.and_then(|p| self.shown.get(p)).copied();
+        self.filter.push_str(&rest);
+        self.apply();
+        self.at = here.and_then(|i| self.shown.iter().position(|s| *s == i)).or(self.at);
+    }
+
     pub fn press(&mut self, key: Key) -> Step {
         match key {
             Key::Up => self.go(false, 1),
             Key::Down => self.go(true, 1),
-            Key::PageUp => self.go(false, self.page.max(1)),
-            Key::PageDown => self.go(true, self.page.max(1)),
+            Key::PageUp => self.turn(false),
+            Key::PageDown => self.turn(true),
             Key::Home => self.go(false, usize::MAX),
             Key::End => self.go(true, usize::MAX),
             Key::Char(c) if !crate::clean::dangerous(c) && !c.is_control() => {
@@ -179,6 +223,7 @@ impl List {
                 self.apply();
             }
             Key::Char(_) => {}
+            Key::Complete => self.complete(),
             Key::Backspace => {
                 self.filter.pop();
                 self.apply();
@@ -250,7 +295,7 @@ impl List {
             out.push(more(self.shown.len().saturating_sub(self.top.saturating_add(room)), "↓"));
         }
         if lines > 2 {
-            out.push(self.keys(block, if titled { None } else { self.range(room) }, colour));
+            out.push(self.keys(inner, if titled { None } else { self.range(room) }, self.shown.len() > room, colour));
         }
         let left = " ".repeat(margin);
         if lines <= 1 {
@@ -305,6 +350,11 @@ impl List {
             tail.push(c);
         }
         line.extend(tail.iter().rev());
+        // Tab 會接上的字，淡淡寫在游標後面；沒有顏色時分不出哪些是打的，就只在按鍵說明裡提。
+        // What Tab would add, dimmed after the cursor; without colour it would pass for typed text, so only the keys' line tells.
+        if let Some(rest) = self.completion().filter(|_| colour) {
+            line.push_str(&color::paint(true, color::DIM, &ui::clip(&rest, room.saturating_sub(used))));
+        }
         (line, start.saturating_add(used))
     }
 
@@ -343,19 +393,27 @@ impl List {
         text
     }
 
-    /// 最後一行：現在按什麼有用。放不下就先收緊、再從不必說的開始省。
-    /// The last line: which keys do something now. Without room it is set tighter, then loses what needs saying least.
-    fn keys(&self, block: usize, range: Option<String>, colour: bool) -> String {
-        let all: &[(&str, &str)] = &[("↑↓", "move"), ("Enter", self.words.enter), ("Esc", "cancel")];
-        let esc = all.get(2..).unwrap_or_default();
+    /// 最後一行：現在按什麼有用。一直都有的在前面、不會因為別的出現而移動；放不下就先收緊、再從不必說的開始省。
+    /// The last line: which keys do something now. The ones always there come first and don't move when others show up;
+    /// without room it is set tighter, then loses what needs saying least.
+    fn keys(&self, room: usize, range: Option<String>, pages: bool, colour: bool) -> String {
+        let (steady, esc) = ([("↑↓", "move"), ("Enter", self.words.enter)], [("Esc", "cancel")]);
+        let page = pages.then_some(("←→", "page"));
+        let tab = self.completion().map(|_| ("Tab", "complete"));
         let range = range.unwrap_or_default();
-        let (said, st, keys) = if self.at.is_some() { (range.as_str(), color::DIM, all) } else if self.shown.is_empty() { ("", color::PLAIN, esc) } else { (self.words.none_enabled, color::WARN, esc) };
+        let (said, st) = if self.at.is_some() { (range.as_str(), color::DIM) } else if self.shown.is_empty() { ("", color::PLAIN) } else { (self.words.none_enabled, color::WARN) };
+        // 留下 `from` 之後的固定按鍵，加上翻頁、補完。/ The steady keys from `from` on, with the page and completion keys or without.
+        let set = |from: usize, extra: &[Option<(&'static str, &'static str)>]| -> Vec<(&'static str, &'static str)> {
+            let steady = steady.iter().skip(if self.at.is_some() { from } else { 2 });
+            steady.chain(&esc).copied().chain(extra.iter().flatten().copied()).collect()
+        };
         let wide = |keys: &[(&str, &str)], gap: usize| {
             let parts = keys.iter().map(|(k, v)| table::width(k).saturating_add(1).saturating_add(table::width(v))).chain((!said.is_empty()).then(|| table::width(said)));
             parts.fold(0, |sum: usize, w| sum.saturating_add(w).saturating_add(gap)).saturating_sub(gap)
         };
-        let (keys, gap) = [(keys, 4), (keys, 2), (keys.get(1..).unwrap_or_default(), 2), (keys.get(2..).unwrap_or_default(), 2), (&[], 2)].into_iter().find(|(k, g)| wide(k, *g) <= block).unwrap_or((&[], 2));
-        let said = (!said.is_empty()).then(|| color::paint(colour, st, &ui::clip(said, block)));
+        let choices = [(set(0, &[page, tab]), 4), (set(0, &[page, tab]), 2), (set(0, &[tab]), 2), (set(0, &[]), 4), (set(0, &[]), 2), (set(1, &[]), 2), (set(2, &[]), 2)];
+        let (keys, gap) = choices.into_iter().find(|(k, g)| wide(k, *g) <= room).unwrap_or((Vec::new(), 2));
+        let said = (!said.is_empty()).then(|| color::paint(colour, st, &ui::clip(said, room)));
         let keys = keys.iter().map(|(k, v)| format!("{k} {}", color::paint(colour, color::DIM, v)));
         said.into_iter().chain(keys).collect::<Vec<_>>().join(&" ".repeat(gap))
     }
@@ -434,8 +492,9 @@ fn key_of(k: KeyEvent) -> Option<Key> {
     Some(match k.code {
         KeyCode::Up => Key::Up,
         KeyCode::Down => Key::Down,
-        KeyCode::PageUp => Key::PageUp,
-        KeyCode::PageDown => Key::PageDown,
+        KeyCode::PageUp | KeyCode::Left => Key::PageUp,
+        KeyCode::PageDown | KeyCode::Right => Key::PageDown,
+        KeyCode::Tab => Key::Complete,
         KeyCode::Home => Key::Home,
         KeyCode::End => Key::End,
         KeyCode::Backspace => Key::Backspace,
@@ -717,7 +776,7 @@ mod tests {
         assert_eq!(list().frame(80, 24, Paint::Mono).cursor, (3, 4), "where typing goes");
         let titled: Vec<String> = [title, filter.clone()].into_iter().chain(rows.clone()).chain([keys.clone()]).collect();
         assert_eq!(text(&mut list(), 80, 10), titled);
-        let short: Vec<String> = [filter.clone()].into_iter().chain(rows[..3].to_vec()).chain([keys.replacen("  ", "  1-3 of 4    ", 1)]).collect();
+        let short: Vec<String> = [filter.clone()].into_iter().chain(rows[..3].to_vec()).chain([format!("{}    ←→ page", keys.replacen("  ", "  1-3 of 4    ", 1))]).collect();
         assert_eq!(text(&mut list(), 80, 5), short);
         assert_eq!(text(&mut list(), 80, 2), [filter, rows[0].clone()]);
         // 很寬的視窗不會把數量拉到最右邊。/ A very wide window doesn't pull the count to its far edge.
@@ -745,6 +804,8 @@ mod tests {
             ("only an offline one matches: Enter does nothing", &[Char('o'), Char('l'), Char('d'), Enter], Step::Stay),
             ("moving with nothing to move to", &[Char('z'), Down, Up, PageDown, End, Enter], Step::Stay),
             ("a control character is not typed", &[Char('\u{1b}'), Char('\u{202e}'), Enter], Step::Picked(0)),
+            ("Tab finishes the name, and Enter picks it", &[Char('H'), Complete, Enter], Step::Picked(1)),
+            ("Tab with nothing typed, or nothing it begins, changes nothing", &[Complete, Char('d'), Char('e'), Char('v'), Complete, Enter], Step::Picked(1)),
             ("cancel", &[Char('d'), Cancel], Step::Cancelled),
         ];
         for (what, keys, want) in cases {
@@ -824,6 +885,69 @@ mod tests {
         }
     }
 
+    /// Tab 補到共同的那一段，再按一次補完反白的那一個；灰字寫的就是它會補的。
+    /// Tab completes what the names share, then the highlighted one; the dim text is exactly what it adds.
+    #[test]
+    fn tab_completes_a_name_from_its_beginning() {
+        let list = || List::new(words(), ["Pi-lab-1", "pi-lab-10", "pi-lab-2", "nas", "機房-東京", "機房-大阪", "a b c"].map(|n| row(n, "online", "", "pi-lab")).to_vec());
+        let end = |typed_: &str, keys: &[Key]| {
+            let mut l = list();
+            typed(&mut l, typed_);
+            keys.iter().for_each(|k| assert_eq!(l.press(*k), Step::Stay));
+            let line = l.frame(100, 24, Paint::Ansi256);
+            let (typed_line, cursor) = (strip(&line.lines[3]), line.cursor.1);
+            let ghost = l.completion().unwrap_or_default();
+            assert_eq!(typed_line, format!("  › {}{ghost}", l.filter));
+            assert_eq!(cursor, 4 + table::width(&l.filter), "the cursor is where typing goes, before the dim text");
+            assert_eq!(strip(line.lines.last().unwrap()).contains("Tab complete"), !ghost.is_empty());
+            (l.filter.clone(), ghost, l.at.map(|p| l.rows[l.shown[p]].name.clone()).unwrap_or_default())
+        };
+        use Key::*;
+        for (typed_, keys, filter, ghost, highlighted) in [
+            ("PI", &[][..], "PI", "-lab-", "Pi-lab-1"),
+            ("PI", &[Complete], "PI-lab-", "1", "Pi-lab-1"),
+            ("PI", &[Complete, Complete], "PI-lab-1", "", "Pi-lab-1"),
+            ("pi", &[Complete, Down, Down], "pi-lab-", "2", "pi-lab-2"),
+            ("pi", &[Down, Complete], "pi-lab-", "10", "pi-lab-10"),
+            ("n", &[Complete], "nas", "", "nas"),
+            ("機", &[Complete], "機房-", "東京", "機房-東京"),
+            ("a b", &[Complete], "a b c", "", "a b c"),
+            // 中間、標籤對得上：不補。/ The middle of a name, a label: nothing to complete.
+            ("lab-2", &[], "lab-2", "", "pi-lab-2"),
+            ("zz", &[Complete], "zz", "", ""),
+            ("", &[Complete], "", "", "Pi-lab-1"),
+        ] {
+            if typed_.is_empty() {
+                assert_eq!(list().completion(), None);
+                continue;
+            }
+            assert_eq!(end(typed_, keys), (filter.to_string(), ghost.to_string(), highlighted.to_string()), "{typed_} {keys:?}");
+        }
+        let mut l = list();
+        typed(&mut l, "n");
+        let t = text(&mut l, 100, 24);
+        assert!(t[3] == "  › n" && t.last().unwrap().ends_with("Tab complete"), "without colour it would pass for typed text: {t:?}");
+    }
+
+    #[test]
+    fn the_arrows_turn_pages() {
+        let mut l = List::new(words(), (0..25).map(|i| row(&format!("box-{i:02}"), if i < 24 { "online" } else { "offline" }, "", "")).collect());
+        let mut seen = |keys: &[Key]| {
+            keys.iter().for_each(|k| assert_eq!(l.press(*k), Step::Stay));
+            let t = text(&mut l, 90, 17);
+            assert!(t.last().unwrap().ends_with("Esc cancel    ←→ page"), "{t:?}");
+            (t[5].trim_start().trim_start_matches(POINTER).split(' ').next().unwrap().to_string(), chosen(&t).split(' ').next().unwrap().to_string())
+        };
+        let at = |top: &str, here: &str| (format!("box-{top}"), format!("box-{here}"));
+        assert_eq!(seen(&[Key::Down, Key::Down]), at("00", "02"));
+        assert_eq!(seen(&[Key::PageDown]), at("10", "12"), "the whole page is new and the highlight keeps its height");
+        assert_eq!(seen(&[Key::PageDown]), at("15", "22"));
+        assert_eq!(seen(&[Key::PageDown, Key::PageDown]), at("15", "23"), "it stops on the last that can be picked");
+        assert_eq!(seen(&[Key::PageUp]), at("05", "13"));
+        assert_eq!(seen(&[Key::PageUp, Key::PageUp]), at("00", "00"));
+        assert!(!text(&mut list(), 90, 24).last().unwrap().contains("page"), "one page: nothing to turn");
+    }
+
     fn strip(s: &str) -> String {
         let mut out = String::new();
         let mut it = s.chars();
@@ -885,6 +1009,9 @@ mod tests {
             (KeyCode::Char('@'), KeyModifiers::CONTROL | KeyModifiers::ALT, Some(Key::Char('@'))),
             (KeyCode::Char('z'), KeyModifiers::CONTROL, None),
             (KeyCode::Esc, none, Some(Key::Cancel)),
+            (KeyCode::Left, none, Some(Key::PageUp)),
+            (KeyCode::Right, none, Some(Key::PageDown)),
+            (KeyCode::Tab, none, Some(Key::Complete)),
             (KeyCode::F(1), none, None),
         ] {
             assert_eq!(press(code, m), want, "{code:?} {m:?}");

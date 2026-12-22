@@ -108,6 +108,7 @@ def main():
     check("the arrow keys", url, ["ssh"], [(menu, "\x1b[B"), ("> nas", "\r")], 1, "telepy ssh nas@pi")
     check("the filter, by label", url, ["sftp"], [(menu, "office"), ("1 of 4", "\r")], 1, "telepy sftp nas@pi")
     check("the filter, in Chinese", url, ["ssh"], [(menu, "東"), ("1 of 4", "\r")], 1, "telepy ssh 機房@pi")
+    check("Tab completes, the arrows turn pages", url, ["ssh"], [(menu, "n"), ("Tab complete", "\t\x1b[C"), ("1 of 4", "\r")], 1, "telepy ssh nas@pi")
     check("Esc", url, ["ssh"], [(menu, "\x1b")], 130, "")
     check("Ctrl+C", url, ["ssh"], [(menu, "\x03")], 130, "")
     # 清單還沒到就按 Enter：選單出來時什麼都還沒選，Esc 才結束。/ Enter before the list is there: nothing is picked when the menu comes up; only Esc ends it.
