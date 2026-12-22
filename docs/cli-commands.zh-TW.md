@@ -35,9 +35,9 @@ telepy rejoin box --now                    # 讓 Telepy 透過 box 自己的通�
 telepy rejoin box --here                   # 一樣的事，在 box 本機做
 ```
 
-在要加入的電腦上執行 `telepy join`。它會先說要做什麼、問過你才動手（`--yes` 跳過這個問題），跑的是跟網頁一行指令同一支腳本，等到 Telepy 經新的通道登入成功才以 0 結束。用你自己的帳號執行，不要加 sudo：通道要裝成系統服務時它會自己要求 sudo，`--no-sudo` 則裝成你這個帳號的服務。在 Windows 上由視窗決定：用「以系統管理員身分執行」打開的視窗，通道會跟著電腦啟動，否則在你登入時啟動。如果腳本中途停下來，或你在電腦登記之前按了 Ctrl+C，這次加入就會取消。
+在要加入的電腦上執行 `telepy join`。它會先說要做什麼、問過你才動手（`--yes` 跳過這個問題），跑的是跟網頁一行指令同一支腳本，等到 Telepy 經新的通道登入成功才以 0 結束。用你自己的帳號執行，不要加 sudo：通道要裝成系統服務時它會自己要求 sudo，`--no-sudo` 則裝成你這個帳號的服務。在 Windows 上，管理員會先被要求權限，通道跟著電腦啟動；一般帳號則在登入時啟動。如果腳本中途停下來，或你在電腦登記之前按了 Ctrl+C，這次加入就會取消。
 
-在 SSH 連線裡，`telepy join` 只會加入還沒有通道的電腦。已經有通道的就不動它，因為你的 shell 可能正是經過那條通道進來的，重新安裝會在半路把你切斷。那種情況請用 `telepy rejoin <tunnel> --now`。
+它只會新增。你在這台電腦上的帳號已經有通道時，`telepy join` 什麼都不動，並說出是哪一條：要重新安裝那一條，請用 `telepy rejoin <tunnel> --here`，或在任何地方用 `--now`。
 
 `telepy join --print` 是給別台裝置用的。它印出來的，就是網頁上 **通道 → 建立通道 → 一行指令** 給你的那一行，它在裝置上做什麼請看[一行指令加入裝置](device-join.zh-TW.md)。它只能用一次，30 分鐘後失效。標準輸出只有那一行指令，所以 `telepy join --print | pbcopy` 複製到的就是它；id、什麼時候失效、要不要 sudo 都印在標準錯誤。`--json` 只印 `id`、`expires_at`、`level`、`transport`、`tunnel` 和 `command`。指令裡帶著一次性的密碼，用掉之前別讓它進到紀錄裡。`--via ssh` 或 `--via web` 讓裝置只走 Telepy 的其中一個連接埠，預設是 `auto`。
 
@@ -45,7 +45,7 @@ telepy rejoin box --here                   # 一樣的事，在 box 本機做
 
 `telepy rejoin <tunnel>` 給通道壞掉的裝置用。它的指令只認那條通道的金鑰：不會多出一條通道，也不會換金鑰。Telepy 上次看到這條通道是以使用者服務在跑時，指令就不帶 sudo，並且會說一聲。只有通道的擁有者能重新加入。
 
-`telepy rejoin <tunnel> --here` 在你眼前這台電腦上做，而它必須就是那條通道的裝置。它跟 `telepy join` 一樣會先問，也因為同樣的理由不在 SSH 連線裡執行。
+`telepy rejoin <tunnel> --here` 在你眼前這台電腦上做，而它必須就是那條通道的裝置。它跟 `telepy join` 一樣會先問。在 SSH 連線裡它會拒絕，因為你的 shell 可能正是經過那條通道進來的，會在半路被切斷：那時請用 `--now`。
 
 `telepy rejoin <tunnel> --now` 讓 Telepy 自己在裝置上執行重新加入，走的就是它要換掉的那條通道。支援 Linux 與 OpenWrt 裝置。系統服務 Telepy 會用 root 登入，使用者服務則用跑那個服務的帳號登入，而這個帳號必須是通道的登入帳號之一。token 放在私用檔案裡交給裝置，絕不會出現在指令列上。執行時通道會重新啟動，新服務要用這次重新加入的標記登入才算數。只執行一次，不會重試。失敗時，CLI 會印出裝置上的最後幾行訊息，以及 `telepy rejoin <tunnel> --print` 這條回頭路。除了 `tunnels:join`，還需要 `ssh:exec`。
 

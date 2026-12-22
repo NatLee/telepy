@@ -29,6 +29,10 @@ async fn telepy(home: &Path, args: &[&str]) -> Out {
 /// nothing is left; and no rejoin from inside an SSH session.
 #[cfg(unix)]
 async fn join_on_this_computer(h: &Path) {
+    // root 不經過 sudo，會跑到真的腳本：不測。/ Root goes past sudo and would run the real script: not tested.
+    if String::from_utf8_lossy(&std::process::Command::new("id").arg("-u").output().unwrap().stdout).trim() == "0" {
+        return;
+    }
     use std::os::unix::fs::PermissionsExt;
     let o = telepy_env(h, &["join"], &[("SSH_CONNECTION", "")]).await;
     assert!(o.code == 2 && o.stderr.contains("adds this computer") && o.stderr.contains("--yes") && o.stdout.is_empty(), "no terminal: {} {}", o.code, o.stderr);

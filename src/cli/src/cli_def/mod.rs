@@ -134,7 +134,7 @@ pub enum Cmd {
     Api(ApiArgs),
     /// Add this computer, or another device, to Telepy
     ///
-    /// telepy join adds the computer it runs on: it sets up a key and a tunnel that runs as a service, and is done once Telepy has logged in through it. Run it as yourself; it uses sudo where it has to. telepy join --print prints the one-time command for another device instead (it works once and expires after 30 minutes); status, wait and cancel follow one by its id. Over SSH it only adds a new device: setting up the tunnel you may be connected through could cut you off.
+    /// telepy join adds the computer it runs on: it sets up a key and a tunnel that runs as a service, and is done once Telepy has logged in through it. Run it as yourself; it uses sudo where it has to. telepy join --print prints the one-time command for another device instead (it works once and expires after 30 minutes); status, wait and cancel follow one by its id. It only adds: a tunnel this account already has here is left alone (telepy rejoin sets it up again).
     Join(JoinArgs),
     /// Set a tunnel up again on its device, with its own key
     ///

@@ -684,8 +684,8 @@ async fn a_tunnel_being_deleted_hands_its_service_key_to_nobody() {
     assert!(app.get(&format!("/api/reverse/server/keys/{id}"), Some(&alice.token)).await.json["service_key"].is_string());
 }
 
-/// `telepy join` 在 SSH 連線裡跑時要的票：只收新裝置。已經是通道的機器被拒、什麼都沒動，指令還能用在別台。
-/// The ticket `telepy join` asks for inside an SSH session: new devices only. A machine that already is a tunnel is
+/// `telepy join` 在本機跑時要的票：只收新裝置。已經是通道的機器被拒、什麼都沒動，指令還能用在別台。
+/// The ticket `telepy join` asks for on the computer itself: new devices only. A machine that already is a tunnel is
 /// refused with nothing changed, and the command still works for another.
 #[tokio::test]
 async fn a_new_devices_only_command_leaves_an_existing_tunnel_alone() {
@@ -706,7 +706,7 @@ async fn a_new_devices_only_command_leaves_an_existing_tunnel_alone() {
     assert_eq!(guarded.json["new_only"], true, "{}", guarded.text);
     let refused = register(token_of(&guarded), old.public.clone(), "old-box").await;
     assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
-    assert!(refused.text.contains("already is the tunnel 'old-box'") && refused.text.contains("telepy rejoin old-box --now") && refused.text.contains("REGISTERED=0"), "{}", refused.text);
+    assert!(refused.text.contains("already is the tunnel 'old-box'") && refused.text.contains("telepy rejoin old-box --now") && refused.text.contains("--here") && refused.text.contains("REGISTERED=0"), "{}", refused.text);
     let id = guarded.json["id"].as_str().unwrap();
     assert_eq!(app.get(&format!("/api/reverse/join/{id}"), Some(web)).await.json["phase"], "waiting", "the command stays usable");
     assert_eq!(register(token_of(&guarded), new.public.clone(), "new-box").await.status, StatusCode::CREATED);

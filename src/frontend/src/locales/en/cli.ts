@@ -139,7 +139,7 @@ export const cli = {
     "cli.ex.updateNote": "--check only says whether a newer release is out. The update is checked against the release's SHA-256 and rolled back if the new binary doesn't start; --to v2.9.0 installs a given release.",
     "cli.ex.uninstall": "Remove telepy from this computer",
     "cli.ex.joinHere": "Add this computer",
-    "cli.ex.joinHereNote": "Says what it will do and asks first; --yes skips the question. Run it as yourself: it uses sudo when the tunnel becomes a system service, and --no-sudo makes it a service of your account. Over SSH it only adds a computer that has no tunnel yet.",
+    "cli.ex.joinHereNote": "Says what it will do and asks first; --yes skips the question. Run it as yourself: it uses sudo when the tunnel becomes a system service, and --no-sudo makes it a service of your account. It only adds: a tunnel your account already has here is left alone.",
     "cli.ex.join": "Add a device with one command",
     "cli.ex.joinNote": "Paste the line it prints on the device: only that line goes to standard output, and it works once, for 30 minutes. --no-sudo is for a user service, --docker or --compose for a container, --windows for a Windows PC.",
     "cli.ex.joinWait": "Add a device and wait until it is in",

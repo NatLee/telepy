@@ -797,7 +797,7 @@ pub const EXAMPLES: &[Example] = &[
         id: "joinHere",
         topic: "setup",
         title: "Add this computer",
-        note: "Says what it will do and asks first; --yes skips the question. Run it as yourself: it uses sudo when the tunnel becomes a system service, and --no-sudo makes it a service of your account. Over SSH it only adds a computer that has no tunnel yet.",
+        note: "Says what it will do and asks first; --yes skips the question. Run it as yourself: it uses sudo when the tunnel becomes a system service, and --no-sudo makes it a service of your account. It only adds: a tunnel your account already has here is left alone.",
         lines: &["telepy join", "telepy join --no-sudo --name lab-pi --yes"],
         needs: &["tunnels:join"],
         output: &[],

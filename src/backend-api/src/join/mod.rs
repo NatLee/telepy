@@ -88,11 +88,11 @@ pub struct Ticket {
     /// Rejoin this tunnel (minted on the tunnel's page): only this tunnel's key is accepted; anything else is refused,
     /// never a new tunnel and never a changed key.
     pub rejoin: Option<i64>,
-    /// 只准加入新裝置：這台機器的金鑰已經是一條通道就拒絕，什麼都不動。`telepy join` 在 SSH 連線裡跑時要的——那條連線可能
-    /// 就是經過這條通道進來的，換掉服務會把它自己切斷。
+    /// 只准加入新裝置：這台機器的金鑰已經是一條通道就拒絕，什麼都不動。`telepy join` 在本機跑時要的：再加一次會悄悄換掉那條
+    /// 通道的服務，而那個 shell 可能正是經過它進來的；要做那件事得用重新加入明說。
     /// New devices only: refused, with nothing changed, when this machine's key already is a tunnel. Asked for by
-    /// `telepy join` run inside an SSH session, which may have come in through that very tunnel: replacing the service
-    /// would cut it off.
+    /// `telepy join` on the computer itself: joining again would quietly replace that tunnel's service, and the shell may
+    /// have come in through it; that has to be asked for as a rejoin.
     pub new_only: bool,
     pub phase: Phase,
     /// 失敗原因或補充說明。/ Failure reason or a note.
@@ -371,6 +371,17 @@ pub enum TakeError {
     Used,
 }
 
+/// 一張票收誰。/ Whom a ticket accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Accepts {
+    /// 新裝置，或擁有者自己的一條通道再裝一次。/ A new device, or one of the owner's own tunnels again.
+    Any,
+    /// 只收新裝置（[`Ticket::new_only`]）。/ New devices only.
+    New,
+    /// 只收這條通道（[`Ticket::rejoin`]）。/ This tunnel only.
+    Tunnel(i64),
+}
+
 impl JoinTickets {
     fn sweep(&self, map: &mut HashMap<String, Ticket>) {
         let now = Instant::now();
@@ -466,31 +477,23 @@ impl JoinTickets {
 
     /// 發一張票；回傳 (token 原文, 票)。超過每人上限回 None。/ Mint a ticket; None when the user has too many open.
     pub fn mint(&self, user_id: i64, name: Option<String>, key_list_mine: bool, transport: &str) -> Option<(String, Ticket)> {
-        self.mint_with(user_id, name, key_list_mine, transport, None, false)
+        self.mint_with(user_id, name, key_list_mine, transport, Accepts::Any)
     }
 
     /// 只准加入新裝置的票（[`Ticket::new_only`]）。/ A ticket for new devices only.
     pub fn mint_new_only(&self, user_id: i64, name: Option<String>, key_list_mine: bool, transport: &str) -> Option<(String, Ticket)> {
-        self.mint_with(user_id, name, key_list_mine, transport, None, true)
+        self.mint_with(user_id, name, key_list_mine, transport, Accepts::New)
     }
 
     /// 重新加入這條通道的票（[`Ticket::rejoin`]）。/ A ticket that rejoins this tunnel only.
     pub fn mint_rejoin(&self, user_id: i64, tunnel_id: i64, transport: &str) -> Option<(String, Ticket)> {
-        self.mint_with(user_id, None, false, transport, Some(tunnel_id), false)
+        self.mint_with(user_id, None, false, transport, Accepts::Tunnel(tunnel_id))
     }
 
-    fn mint_with(&self, user_id: i64, name: Option<String>, key_list_mine: bool, transport: &str, rejoin: Option<i64>, new_only: bool) -> Option<(String, Ticket)> {
+    fn mint_with(&self, user_id: i64, name: Option<String>, key_list_mine: bool, transport: &str, accepts: Accepts) -> Option<(String, Ticket)> {
         let mut map = self.inner.locked();
         self.sweep(&mut map);
-        let (token, mut ticket) = self.mint_locked(&mut map, user_id, name, key_list_mine, transport, rejoin)?;
-        if new_only {
-            if let Some(t) = map.get_mut(&ticket.token_hash) {
-                t.new_only = true;
-                ticket = t.clone();
-                self.save(&ticket);
-            }
-        }
-        Some((token, ticket))
+        self.mint_locked(&mut map, user_id, name, key_list_mine, transport, accepts)
     }
 
     /// 代跑的票：在同一把鎖裡確認這條通道沒有別的未完成的票、發票、標成代跑中，中間沒有空隙讓別的註冊插進來。
@@ -502,7 +505,7 @@ impl JoinTickets {
         if Self::unfinished_in(&map, tunnel_id) {
             return Err(RunMint::Busy);
         }
-        let (token, mut ticket) = self.mint_locked(&mut map, user_id, None, false, transport, Some(tunnel_id)).ok_or(RunMint::TooMany)?;
+        let (token, mut ticket) = self.mint_locked(&mut map, user_id, None, false, transport, Accepts::Tunnel(tunnel_id)).ok_or(RunMint::TooMany)?;
         if let Some(t) = map.get_mut(&ticket.token_hash) {
             t.run = Some(info);
             t.run_dir = Some(dir.to_string());
@@ -513,7 +516,7 @@ impl JoinTickets {
         Ok((token, ticket))
     }
 
-    fn mint_locked(&self, map: &mut HashMap<String, Ticket>, user_id: i64, name: Option<String>, key_list_mine: bool, transport: &str, rejoin: Option<i64>) -> Option<(String, Ticket)> {
+    fn mint_locked(&self, map: &mut HashMap<String, Ticket>, user_id: i64, name: Option<String>, key_list_mine: bool, transport: &str, accepts: Accepts) -> Option<(String, Ticket)> {
         if map.values().filter(|t| t.user_id == user_id && t.open()).count() >= MAX_OPEN_PER_USER {
             return None;
         }
@@ -526,8 +529,8 @@ impl JoinTickets {
             name,
             key_list_mine,
             transport: transport.to_string(),
-            rejoin,
-            new_only: false,
+            rejoin: if let Accepts::Tunnel(id) = accepts { Some(id) } else { None },
+            new_only: accepts == Accepts::New,
             phase: Phase::Waiting,
             detail: None,
             dev: None,

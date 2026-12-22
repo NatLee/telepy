@@ -578,7 +578,7 @@ pub(crate) fn join_cmd(a: JoinArgs, open: impl Fn() -> Result<Api>) -> Result<i3
                 return Ok(2);
             }
             let name = a.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
-            join_here::run_here(&open()?, name, &a.via, a.out.no_sudo, a.yes, None)
+            join_here::run_here(&join_here::signed_in(open())?, name, &a.via, a.out.no_sudo, a.yes, None)
         }
         None => {
             let api = open()?;

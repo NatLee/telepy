@@ -140,7 +140,7 @@ export const cli: Record<keyof typeof source, string> = {
     "cli.ex.updateNote": "--check 只說有沒有新版。更新會核對發行版的 SHA-256，新版跑不起來就換回原本的；--to v2.9.0 可以裝指定的版本。",
     "cli.ex.uninstall": "把 telepy 從這台電腦移除",
     "cli.ex.joinHere": "加入這台電腦",
-    "cli.ex.joinHereNote": "先說要做什麼、問過你才動手，--yes 跳過這個問題。用自己的帳號執行：通道要裝成系統服務時它才用 sudo，--no-sudo 則裝成你這個帳號的服務。在 SSH 連線裡只加入還沒有通道的電腦。",
+    "cli.ex.joinHereNote": "先說要做什麼、問過你才動手，--yes 跳過這個問題。用自己的帳號執行：通道要裝成系統服務時它才用 sudo，--no-sudo 則裝成你這個帳號的服務。它只會新增：你的帳號在這裡已有的通道不會動。",
     "cli.ex.join": "一行指令加入裝置",
     "cli.ex.joinNote": "把它印出的那一行貼到裝置上執行：標準輸出只有那一行，只能用一次，30 分鐘內有效。--no-sudo 給使用者層級的服務，--docker 或 --compose 裝成容器，--windows 給 Windows 電腦。",
     "cli.ex.joinWait": "加入裝置並等它完成",

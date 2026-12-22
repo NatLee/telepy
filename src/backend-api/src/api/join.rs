@@ -216,7 +216,7 @@ pub fn rejoin_mismatch(tunnel: &str) -> String {
 /// 只准加入新裝置的指令碰到已經是通道的機器。/ A new-devices-only command met a machine that already is a tunnel.
 pub fn already_a_tunnel(tunnel: &str) -> String {
     format!(
-        "This machine already is the tunnel '{tunnel}', so nothing was changed: the join was started from an SSH session, which may run through that tunnel, and setting it up again would cut it off. To set it up again, have Telepy do it: telepy rejoin {tunnel} --now. Or run telepy join at the machine itself."
+        "This machine's tunnel key already is the tunnel '{tunnel}', so nothing was changed: this command only adds a new device. To set '{tunnel}' up again, use telepy rejoin {tunnel} --now, or telepy rejoin {tunnel} --here at the machine itself."
     )
 }
 
