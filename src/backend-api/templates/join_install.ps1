@@ -26,7 +26,8 @@
 #
 # Everything it installs is named after a random install id that Telepy records on the tunnel (telepy-<id>): Telepy
 # finds and removes it when the tunnel is deleted. By hand: powershell -ExecutionPolicy Bypass -File ~\.ssh\telepy-<id>.ps1 -Uninstall
-# (the key and its authorized_keys line stay, like on Linux).
+# (it then tells Telepy that the tunnel was removed here and asks about the key and its authorized_keys line, like on
+# Linux; -Keys removes both, -KeepKeys keeps both).
 #
 # Options:
 #   -Token TOKEN   join token from Telepy (required unless -Check; single use, expires after 30 minutes)
@@ -876,12 +877,16 @@ function Invoke-TelepyJoin {
         }
         $kind = 'runkey'
         if ($script:Elevated) { $kind = 'task' }
-        $sshArgs = Get-TelepySshArgs @{ ProxyCommand = $(if ($carrier) { Proxy-Command $carrierExe } else { '' }); Key = $key; KnownHosts = $knownHosts; Alias = $gwAlias; Dir = $userSsh; Id = $installId
+        $sshWith = @{ ProxyCommand = $(if ($carrier) { Proxy-Command $carrierExe } else { '' }); Key = $key; KnownHosts = $knownHosts; Alias = $gwAlias; Dir = $userSsh; Id = $installId
             GwPort = $gwPort; LocalPort = $port; GwUser = $gwUser; GwHost = $gwHost; Login = $gwLogin }
+        $sshArgs = Get-TelepySshArgs $sshWith
         $taskName = "\Telepy\telepy-$installId"
         $runName = "Telepy tunnel $installId"
+        # What the launcher's -Uninstall needs when a person runs it: the login that tells Telepy, and the two things
+        # that stay (this key, and the line just written into the keys file).
         $launcher = Write-TelepyLauncher @{ Id = $installId; Dir = $userSsh; Kind = $kind; TunnelName = $tunnelName; TelepyUrl = $TelepyUrl; Ssh = $ssh; SshArgs = $sshArgs
-            UsesCarrier = [bool]$carrier; CarrierUa = $carrierUa; By = "Telepy's one-command join" }
+            UsesCarrier = [bool]$carrier; CarrierUa = $carrierUa; By = "Telepy's one-command join"
+            LeaveArgs = (Get-TelepyLeaveArgs $sshWith); GwHost = $gwHost; Key = $key; AuthFile = $authKeys; AuthLine = $serviceKey }
         $launch = Get-TelepyLaunch $launcher
         Note "launcher: $launcher"
         $ps = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'

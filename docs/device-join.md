@@ -221,7 +221,7 @@ They need an administrator, so a normal window shows Windows' permission prompt.
 
 - `-Check` in place of `-Token …` runs the checks without using the command. The page has it under **Test first without using the command**.
 - On the PC: the key `~\.ssh\telepy_tunnel_ed25519`, the gateway's pinned keys in `~\.ssh\telepy_known_hosts`, the launcher `~\.ssh\telepy-<id>.ps1` (a loop around ssh.exe; `telepy-<id>.log` holds the last run's errors), and the task or the Run value. Telepy's service key is appended to the keys file sshd reads.
-- Deleting the tunnel in Telepy with the device clean-up removes the task or the Run value, stops the launcher and its ssh, and removes the files. By hand: `powershell -NoProfile -ExecutionPolicy Bypass -File ~\.ssh\telepy-<id>.ps1 -Uninstall` (the key and its line in the keys file stay, as on Linux).
+- Deleting the tunnel in Telepy with the device clean-up removes the task or the Run value, stops the launcher and its ssh, and removes the files. By hand: `powershell -NoProfile -ExecutionPolicy Bypass -File ~\.ssh\telepy-<id>.ps1 -Uninstall`. As on Linux, it then tells Telepy that the tunnel was removed here (the tunnel stays in Telepy, marked **Removed on device**) and asks about the two things that stay, the tunnel's key and Telepy's line in the keys file: `-Keys` removes both without asking, `-KeepKeys` keeps both, and neither goes while another launcher or a running ssh still uses the key. Administrators' keys live in a file only an elevated PowerShell may change; from a normal window it shows the line to remove instead.
 - Running a new command on the same account rejoins the same tunnel, because the key is the same.
 
 ## 1d. Docker and Docker Compose
