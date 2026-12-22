@@ -49,7 +49,12 @@ async fn reported(state: &AppState, tunnel: db::tunnels::Tunnel, done: Result<de
 /// been renumbered meanwhile, or deleted: 404).
 async fn now(state: &AppState, id: i64) -> ApiResult<Value> {
     let tunnel = db::tunnels::by_id(&state.db, id).await?.ok_or_else(ApiError::drf_not_found)?;
-    Ok(device_install::view(state, &tunnel).await?)
+    view(state, &tunnel).await
+}
+
+/// 面板的內容；讀的途中通道被刪了 = 404。/ The panel's content; a tunnel deleted while it is read is a 404.
+async fn view(state: &AppState, tunnel: &db::tunnels::Tunnel) -> ApiResult<Value> {
+    device_install::view(state, tunnel).await.map_err(|e| if matches!(e, sqlx::Error::RowNotFound) { ApiError::drf_not_found() } else { ApiError::from(e) })
 }
 
 /// 擁有者 / ADMIN 才行；看不到 → 404。/ Owner or ADMIN only; invisible → 404.
@@ -65,7 +70,7 @@ async fn load(state: &AppState, user_id: i64, id: i64) -> ApiResult<db::tunnels:
 #[utoipa::path(get, path = "/api/reverse/server/{id}/device-install", tag = "Device install", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, body = super::schemas::DeviceInstall), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
 async fn show(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     let tunnel = load(&state, user.id, id).await?;
-    Ok(Json(device_install::view(&state, &tunnel).await?))
+    Ok(Json(view(&state, &tunnel).await?))
 }
 
 #[utoipa::path(post, path = "/api/reverse/server/{id}/device-install/survey", tag = "Device install", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, description = "Surveyed; the fresh view", body = super::schemas::DeviceInstall), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "code = device_offline | busy", body = super::schemas::ErrorBody), (status = 502, description = "code = survey_failed", body = super::schemas::ErrorBody)))]
