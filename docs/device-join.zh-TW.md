@@ -221,7 +221,7 @@ Windows 預設沒有開 OpenSSH Server。跟 Linux 一樣，腳本會說明缺�
 
 - 把 `-Token …` 換成 `-Check`，只做檢查、不用掉指令。頁面上的「先測試，不消耗指令」就是它。
 - 電腦上會留下：金鑰 `~\.ssh\telepy_tunnel_ed25519`、釘住的 gateway 金鑰 `~\.ssh\telepy_known_hosts`、啟動器 `~\.ssh\telepy-<id>.ps1`（包著 ssh.exe 的迴圈；`telepy-<id>.log` 是上一次執行的錯誤），以及工作排程或 Run 值。Telepy 的服務金鑰追加在 sshd 讀的金鑰檔裡。
-- 在 Telepy 刪通道並清理裝置，會移除工作排程或 Run 值、停掉啟動器和它的 ssh、刪掉檔案。手動移除：`powershell -NoProfile -ExecutionPolicy Bypass -File ~\.ssh\telepy-<id>.ps1 -Uninstall`（金鑰和金鑰檔裡那一行留著，跟 Linux 一樣）。
+- 在 Telepy 刪通道並清理裝置，會移除工作排程或 Run 值、停掉啟動器和它的 ssh、刪掉檔案。手動移除：`powershell -NoProfile -ExecutionPolicy Bypass -File ~\.ssh\telepy-<id>.ps1 -Uninstall`。跟 Linux 一樣，它接著會告訴 Telepy「這條通道在這邊被移除了」（通道還留在 Telepy，標成**已在裝置上移除**），並問你留下來的兩樣東西要不要刪：通道的金鑰，以及金鑰檔裡 Telepy 那一行。`-Keys` 兩樣都不問直接刪，`-KeepKeys` 兩樣都留；還有別的啟動器或執行中的 ssh 在用那把金鑰時不會動。管理員的金鑰放在只有以系統管理員身分開啟的 PowerShell 才改得動的檔案裡；在一般視窗執行時，它會把該刪的那一行印給你。
 - 在同一個帳號跑新的指令，會重新加入同一條通道，因為金鑰是同一把。
 
 ## 一之四、Docker 與 Docker Compose

@@ -163,6 +163,14 @@ try {
     if (-not $m.Success -or -not $a.Success) { Out-Telepy 'failed' 'launcher' "cannot read ssh's command from $old"; return }
     $ssh = $m.Groups[1].Value -replace "''", "'"
     $oldArgs = $a.Groups[1].Value -replace "''", "'"
+    # What the launcher being replaced knew of the keys file and Telepy's line in it (the join wrote them): carried
+    # over, so the new launcher's -Uninstall can still offer to take that line out. One from before has neither.
+    $authFile = ''
+    $authLine = ''
+    $af = [regex]::Match($text, '(?m)^\$AuthFile = ''((?:[^'']|'''')*)''')
+    $al = [regex]::Match($text, '(?m)^\$AuthLine = ''((?:[^'']|'''')*)''')
+    if ($af.Success) { $authFile = $af.Groups[1].Value -replace "''", "'" }
+    if ($al.Success) { $authLine = $al.Groups[1].Value -replace "''", "'" }
     # The arguments split the way ssh.exe reads them (CommandLineToArgvW; the join wrote them with Quote-Arg).
     $words = @(Split-WinArgs $oldArgs)
     $key = ''; $port = ''
@@ -207,10 +215,12 @@ try {
     # The gateway's host keys in a known_hosts of the new install's own.
     $kh = Join-Path $dir "telepy-$($v.new).known_hosts"
     [IO.File]::WriteAllText($kh, [string]$v.known_hosts, [Text.Encoding]::ASCII)
-    $sshArgs = Get-TelepySshArgs @{ ProxyCommand = $proxy; Key = $key; KnownHosts = $kh; Alias = $v.alias; Dir = $dir; Id = $v.new
+    $sshWith = @{ ProxyCommand = $proxy; Key = $key; KnownHosts = $kh; Alias = $v.alias; Dir = $dir; Id = $v.new
         GwPort = [string]$v.gw_port; LocalPort = $port; GwUser = $v.gw_user; GwHost = $v.gw_host }
+    $sshArgs = Get-TelepySshArgs $sshWith
     $launcher = Write-TelepyLauncher @{ Id = $v.new; Dir = $dir; Kind = 'task'; TunnelName = $v.tunnel_name; TelepyUrl = $v.telepy_url; Ssh = $ssh; SshArgs = $sshArgs
-        UsesCarrier = $uses; CarrierUa = $v.carrier_ua; By = 'Telepy (a switch of the way in)' }
+        UsesCarrier = $uses; CarrierUa = $v.carrier_ua; By = 'Telepy (a switch of the way in)'
+        LeaveArgs = (Get-TelepyLeaveArgs $sshWith); GwHost = $v.gw_host; Key = $key; AuthFile = $authFile; AuthLine = $authLine }
     $r = Register-TelepyTask $v.new $v.tunnel_name $launcher ([IO.Path]::GetTempPath())
     if ($r.Code -ne 0) { Out-Telepy 'failed' 'task' "the scheduled task could not be created: $($r.Err)"; return }
     $r = Run-Native "$env:WINDIR\System32\schtasks.exe" @('/Run', '/TN', "\Telepy\telepy-$($v.new)")
@@ -287,6 +297,146 @@ mod tests {
             ("two owners, no launcher seen", vec![account("a", &[task]), account("b", &[task])], Err(Blocker::UnknownOwner)),
         ] {
             assert_eq!(plan_switch(&accounts, "k7m2q9xd"), want, "{name}");
+        }
+    }
+
+    /// 啟動器的 `-Uninstall` 在真的 pwsh 裡跑（`PWSH=<pwsh 的路徑>` 才跑；工作排程在 Linux / macOS 上沒有，`schtasks.exe` 與 ssh
+    /// 用替身）。人自己跑的時候：服務停掉之後跟 Telepy 說一聲，再處理留下來的兩樣東西（`-Keys` 都拿掉、`-KeepKeys` 都留、沒有
+    /// 主控台也沒旗標就都留）；Telepy 自己的腳本用 `-NonInteractive` 跑它，那時只移除，跟以前一模一樣。別的啟動器還在用同一把
+    /// 金鑰就留著金鑰，連的又是同一個 gateway 就連登入金鑰那一行也留；不是 Telepy 產生的金鑰不碰；檔案其他位元組不變。
+    /// The launcher's `-Uninstall` in a real pwsh (only with `PWSH=<path to pwsh>`; there is no Task Scheduler on Linux
+    /// or macOS, so `schtasks.exe` and ssh are stand-ins). Run by a person: once the service is stopped it tells Telepy,
+    /// then deals with the two things that stay (`-Keys` takes both, `-KeepKeys` keeps both, no console and no switch
+    /// keeps both). Telepy's own scripts run it with `-NonInteractive`, and then it only removes, exactly as before.
+    /// While another launcher uses the same key the key stays, and when that one dials the same gateway Telepy's line
+    /// stays too; a key Telepy did not make is not touched; every other byte of the file is left as it was.
+    #[test]
+    fn a_person_running_uninstall_tells_telepy_and_is_asked_about_the_keys() {
+        use std::os::unix::fs::PermissionsExt;
+        let Ok(pwsh) = std::env::var("PWSH") else { return };
+        const BEFORE: &str = "ssh-rsa AAAAB3MINE me@laptop\r\nssh-ed25519 AAAAC3TELEPY telepy-tunnel-7\r\nno-pty ssh-ed25519 AAAAC3TELEPY renamed\r\nssh-ed25519 AAAAC3SECOND replaces ssh-ed25519 AAAAC3TELEPY\r\nssh-ed25519 AAAAC3LAST last";
+        const AFTER: &str = "ssh-rsa AAAAB3MINE me@laptop\r\nssh-ed25519 AAAAC3SECOND replaces ssh-ed25519 AAAAC3TELEPY\r\nssh-ed25519 AAAAC3LAST last";
+        const GEN: &str = r#"param([string]$Lib, [string]$Dir, [string]$Ssh, [string]$Line, [string]$KeyName)
+. $Lib
+$with = @{ ProxyCommand = ''; Key = (Join-Path $Dir $KeyName); KnownHosts = (Join-Path $Dir 'telepy_known_hosts'); Alias = 'telepy-gw.example-2222'; Dir = $Dir; Id = 'k7m2q9xd'; GwPort = '2222'; LocalPort = '22'; GwUser = 'telepy'; GwHost = 'gw.example' }
+[void](Write-TelepyLauncher @{ Id = 'k7m2q9xd'; Dir = $Dir; Kind = 'runkey'; TunnelName = "O'Brien's box"; TelepyUrl = 'https://telepy.example'; Ssh = $Ssh; SshArgs = (Get-TelepySshArgs $with); UsesCarrier = $false; CarrierUa = ''; By = 'a test'
+    LeaveArgs = (Get-TelepyLeaveArgs $with); GwHost = 'gw.example'; Key = $with.Key; AuthFile = (Join-Path $Dir 'authorized_keys'); AuthLine = $Line })
+"#;
+        #[derive(Clone, Copy)]
+        struct Case {
+            name: &'static str,
+            /// pwsh 自己的旗標（`-NonInteractive` = Telepy 的腳本）。/ pwsh's own switches (`-NonInteractive`: Telepy's scripts).
+            host: &'static [&'static str],
+            args: &'static [&'static str],
+            key: &'static str,
+            line: &'static str,
+            /// 另一個啟動器的內容（`{key}` = 金鑰路徑）。/ Another launcher's text.
+            other: &'static str,
+            answer: &'static str,
+            told: bool,
+            line_goes: bool,
+            key_goes: bool,
+            says: &'static [&'static str],
+        }
+        const OURS: &str = "ssh-ed25519 AAAAC3TELEPY telepy-tunnel-7";
+        let base = Case { name: "", host: &[], args: &["-Keys"], key: "telepy_tunnel_ed25519", line: OURS, other: "", answer: "TELEPY|left|noted", told: true, line_goes: true, key_goes: true, says: &[] };
+        let kept = Case { line_goes: false, key_goes: false, ..base };
+        let cases = [
+            Case { name: "told to remove", says: &["Removed Telepy's login key from", "Deleted the key", "Telepy was told that the tunnel was removed here", "(https://telepy.example)"], ..base },
+            Case { name: "run by Telepy's own script", host: &["-NonInteractive"], args: &[], told: false, says: &[], ..kept },
+            // 管理工具也常用 -NonInteractive 跑腳本：明講了 -Keys 就是人的意思。/ Management tools start scripts with
+            // -NonInteractive too: a -Keys that was said is a person's word.
+            Case { name: "-NonInteractive with -Keys said", host: &["-NonInteractive"], says: &["Removed Telepy's login key from", "Deleted the key", "Telepy was told"], ..base },
+            Case { name: "a person, no switch, no console", args: &[], says: &["Kept Telepy's login key in", "delete this line: ssh-ed25519 AAAAC3TELEPY telepy-tunnel-7", "Kept the key", "Telepy was told"], ..kept },
+            Case { name: "told to keep", args: &["-KeepKeys"], says: &["Kept Telepy's login key in", "Kept the key", "Telepy was told"], ..kept },
+            Case { name: "the same tunnel has another launcher", other: "$SshArgs = '-i \"{key}\" -p 2222 telepy-xa6r6xpj@gw.example'\n", says: &["it is the same tunnel, and the launcher ", "telepy-xa6r6xpj.ps1 still uses it"], ..kept },
+            Case { name: "another server's launcher shares the key", other: "$SshArgs = '-i {key} -p 22 telepy-xa6r6xpj@other.example'\n", key_goes: false, says: &["Removed Telepy's login key from", "telepy-xa6r6xpj.ps1 still uses it"], ..base },
+            Case { name: "the person's own key", key: "id_ed25519", key_goes: false, says: &["Removed Telepy's login key from", "Telepy did not make it"], ..base },
+            Case { name: "a launcher with no record of the line", line: "", line_goes: false, says: &["has no record of which line it is", "Deleted the key"], ..base },
+            Case { name: "Telepy still sees it connected", answer: "TELEPY|left|connected", says: &["Telepy still sees this tunnel connected"], ..base },
+            Case { name: "no answer from Telepy", answer: "", says: &["Telepy could not be told"], ..base },
+            // 只是開頭一樣的另一個檔、另一台主機，都不是它。/ Another file or host that merely starts the same is not it.
+            Case { name: "a launcher with a key and a host that only start the same", other: "$SshArgs = '-i {key}_2 -p 22 telepy-xa6r6xpj@gw.example.net'\n", says: &["Removed Telepy's login key from", "Deleted the key"], ..base },
+        ];
+        for c in &cases {
+            let dir = tempfile::tempdir().unwrap();
+            let d = dir.path().canonicalize().unwrap();
+            let ssh_dir = d.join("ssh");
+            let bin = d.join("bin");
+            std::fs::create_dir_all(&ssh_dir).unwrap();
+            std::fs::create_dir_all(&bin).unwrap();
+            for (name, body) in [("fake-ssh", format!("#!/bin/sh\nprintf '%s\\n' \"$*\" > '{}/ssh-args'\n[ ! -f '{}' ] || : > '{}/had-key'\nprintf '%s\\n' '{}'\n", d.display(), ssh_dir.join(c.key).display(), d.display(), c.answer)), ("schtasks.exe", "#!/bin/sh\nexit 1\n".to_string())] {
+                std::fs::write(bin.join(name), body).unwrap();
+                std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let key = ssh_dir.join(c.key);
+            std::fs::write(&key, "private\n").unwrap();
+            std::fs::write(ssh_dir.join(format!("{}.pub", c.key)), "public\n").unwrap();
+            let auth = ssh_dir.join("authorized_keys");
+            std::fs::write(&auth, BEFORE).unwrap();
+            if !c.other.is_empty() {
+                std::fs::write(ssh_dir.join("telepy-xa6r6xpj.ps1"), c.other.replace("{key}", &key.display().to_string())).unwrap();
+            }
+            std::fs::write(d.join("lib.ps1"), crate::api::join::INSTALL_LIB_PS).unwrap();
+            std::fs::write(d.join("gen.ps1"), GEN).unwrap();
+            let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+            let run = |host: &[&str], file: &std::path::Path, args: &[&str]| {
+                std::process::Command::new(&pwsh).arg("-NoProfile").args(host).arg("-File").arg(file).args(args).env("HOME", &d).env("PATH", &path).stdin(std::process::Stdio::null()).output().unwrap()
+            };
+            let made = run(&[], &d.join("gen.ps1"), &["-Lib", d.join("lib.ps1").to_str().unwrap(), "-Dir", ssh_dir.to_str().unwrap(), "-Ssh", bin.join("fake-ssh").to_str().unwrap(), "-Line", c.line, "-KeyName", c.key]);
+            let launcher = ssh_dir.join("telepy-k7m2q9xd.ps1");
+            assert!(made.status.success() && launcher.is_file(), "{}: {}", c.name, String::from_utf8_lossy(&made.stderr));
+            let text = std::fs::read_to_string(&launcher).unwrap();
+            assert!(text.is_ascii() && text.contains("param([switch]$Uninstall, [switch]$Keys, [switch]$KeepKeys)"), "{}", c.name);
+            let o = run(c.host, &launcher, &[&["-Uninstall"], c.args].concat());
+            let out = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+            let what = format!("{}: {out}", c.name);
+            assert!(o.status.success() && !launcher.exists() && out.contains("Telepy tunnel k7m2q9xd removed."), "{what}");
+            // 跟 Telepy 說的那一次：同一把金鑰、不開轉發、只說那個字，而且在金鑰還在的時候。Telepy 自己跑的不說。
+            // The word to Telepy: the same key, no forward, only that word, said while the key was still there. Not
+            // said when Telepy runs it.
+            let said = std::fs::read_to_string(d.join("ssh-args")).unwrap_or_default();
+            assert_eq!(!said.is_empty(), c.told, "{what}");
+            if c.told {
+                assert!(said.contains("-o BatchMode=yes") && said.contains(" -T telepy-k7m2q9xd@gw.example telepy-leave") && !said.contains("-NR") && !said.contains("-E "), "{said}: {what}");
+                assert!(d.join("had-key").exists(), "Telepy is told before the key goes: {what}");
+            } else {
+                assert_eq!(out.trim(), "Telepy tunnel k7m2q9xd removed.", "run by Telepy it says what it always said");
+            }
+            assert_eq!(std::fs::read_to_string(&auth).unwrap(), if c.line_goes { AFTER } else { BEFORE }, "{what}");
+            assert_eq!(key.exists(), !c.key_goes, "{what}");
+            assert_eq!(ssh_dir.join(format!("{}.pub", c.key)).exists(), !c.key_goes, "{what}");
+            for say in c.says {
+                assert!(out.contains(say), "missing {say:?}: {what}");
+            }
+            // 從 SSH 登入裡跑（那條登入可能就是走這條通道）：只移除，先說清楚，其他都不做。/ Run from an SSH login
+            // (which may come through this very tunnel): it only removes, says so first, and does nothing else.
+            if c.name == "told to remove" {
+                std::fs::write(&launcher, &text).unwrap();
+                let _ = std::fs::remove_file(d.join("ssh-args"));
+                std::fs::write(&key, "private\n").unwrap();
+                std::fs::write(&auth, BEFORE).unwrap();
+                // （測試用的 pwsh 只把 HOME 與 PATH 帶進去，所以那個環境變數在腳本裡設。）/ (The test's pwsh passes on
+                // only HOME and PATH, so the variable is set inside a script.)
+                let from_ssh = d.join("from-ssh.ps1");
+                std::fs::write(&from_ssh, format!("$env:SSH_CONNECTION = '127.0.0.1 50000 127.0.0.1 22'\n& '{}' -Uninstall\n", launcher.display())).unwrap();
+                let o = run(&[], &from_ssh, &[]);
+                let out = String::from_utf8_lossy(&o.stdout).into_owned();
+                assert!(o.status.success() && out.starts_with("Run from an SSH login") && out.trim_end().ends_with("Telepy tunnel k7m2q9xd removed.") && !launcher.exists(), "{out}");
+                assert!(!d.join("ssh-args").exists() && key.exists() && std::fs::read_to_string(&auth).unwrap() == BEFORE, "nothing told, nothing taken: {out}");
+                // 列不出這台在跑什麼（一般帳號問不到 WMI）：不知道還有沒有程式在用，所以兩樣都留、照實說，而且
+                // 說了 -Keys 卻沒做到，結束碼是 1。/ What runs here cannot be listed (a plain account refused by
+                // WMI): whether a program still uses the key is not known, so both stay, it says exactly that, and a
+                // -Keys that was not carried out ends with 1.
+                std::fs::write(&launcher, &text).unwrap();
+                let unlisted = d.join("unlisted.ps1");
+                std::fs::write(&unlisted, format!("function Get-CimInstance {{ throw 'Access denied' }}\n& '{}' -Uninstall -Keys\nexit $LASTEXITCODE\n", launcher.display())).unwrap();
+                let o = run(&[], &unlisted, &[]);
+                let out = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+                assert_eq!(o.status.code(), Some(1), "{out}");
+                assert!(!launcher.exists() && out.contains("could not be listed, so whether a program still uses the key is not known") && out.contains("delete this line: ssh-ed25519 AAAAC3TELEPY telepy-tunnel-7"), "{out}");
+                assert!(key.exists() && std::fs::read_to_string(&auth).unwrap() == BEFORE && d.join("ssh-args").exists(), "both kept, Telepy told: {out}");
+            }
         }
     }
 

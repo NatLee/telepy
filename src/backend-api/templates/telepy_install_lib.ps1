@@ -92,9 +92,24 @@ function Get-TelepySshArgs([hashtable]$v) {
         '-E', (Join-Path $v.Dir "telepy-$($v.Id).log"), '-p', $v.GwPort, '-NR', "0:127.0.0.1:$($v.LocalPort)", "$login@$($v.GwHost)"))
 }
 
+# ssh.exe's arguments for the one login that tells Telepy the tunnel was removed on this machine (the launcher's
+# -Uninstall): the same key, pinned gateway, login and carrier as Get-TelepySshArgs, with no forward and no log file,
+# and the one word a tunnel's key may run on the gateway as the command.
+function Get-TelepyLeaveArgs([hashtable]$v) {
+    $login = $v.Login
+    if (-not $login) { $login = "$($v.GwUser)-$($v.Id)" }
+    $proxy = @()
+    if ($v.ProxyCommand) { $proxy = @('-o', "ProxyCommand=$($v.ProxyCommand)") }
+    Join-Args (@('-F', 'none') + $proxy + @('-i', $v.Key, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15',
+        '-o', 'StrictHostKeyChecking=yes', '-o', "UserKnownHostsFile=$(Ssh-Path $v.KnownHosts)", '-o', "HostKeyAlias=$($v.Alias)",
+        '-p', $v.GwPort, '-T', "$login@$($v.GwHost)", 'telepy-leave'))
+}
+
 # The launcher ~\.ssh\telepy-<id>.ps1: keeps the reverse tunnel up (ssh.exe, started again 10 s after it ends), owns the
 # install through telepy-<id>.pid, and removes it with -Uninstall. $v: Id, Dir, Kind (task | runkey), TunnelName,
-# TelepyUrl, Ssh, SshArgs, UsesCarrier, CarrierUa, By.
+# TelepyUrl, Ssh, SshArgs, UsesCarrier, CarrierUa, By; and, for what -Uninstall does when a person runs it, LeaveArgs
+# (Get-TelepyLeaveArgs), GwHost, Key, AuthFile and AuthLine (the keys file sshd reads for the account and Telepy's line
+# in it). Any of those five may be missing: that part is then left out.
 function Write-TelepyLauncher([hashtable]$v) {
     $installId = $v.Id
     $launcher = Join-Path $v.Dir "telepy-$installId.ps1"
@@ -107,9 +122,11 @@ function Write-TelepyLauncher([hashtable]$v) {
 # Keeps the reverse tunnel up: ssh.exe to Telepy's gateway, started again 10 s after it ends.
 # Remove it: delete the tunnel in Telepy, or run
 #   powershell -NoProfile -ExecutionPolicy Bypass -File "$launcher" -Uninstall
-# (the key and its line in the authorized keys file stay, like on Linux).
+# Run by a person, -Uninstall also tells Telepy that the tunnel was removed here and asks about the two things that
+# stay: the tunnel's key and Telepy's line in the authorized keys file (-Keys removes both without asking, -KeepKeys
+# keeps both).
 # telepy-service: $kind
-param([switch]`$Uninstall)
+param([switch]`$Uninstall, [switch]`$Keys, [switch]`$KeepKeys)
 `$Self = `$PSCommandPath
 `$Ssh = '$($v.Ssh -replace "'", "''")'
 `$SshArgs = '$($v.SshArgs -replace "'", "''")'
@@ -119,6 +136,12 @@ param([switch]`$Uninstall)
 `$RunName = '$runName'
 `$Carrier = '$($carrierExe -replace "'", "''")'
 `$UsesCarrier = [bool]$(if ($v.UsesCarrier) { 1 } else { 0 })
+`$LeaveArgs = '$(([string]$v.LeaveArgs) -replace "'", "''")'
+`$GwHost = '$(([string]$v.GwHost) -replace "'", "''")'
+`$Key = '$(([string]$v.Key) -replace "'", "''")'
+`$AuthFile = '$(([string]$v.AuthFile) -replace "'", "''")'
+`$AuthLine = '$(([string]$v.AuthLine) -replace "'", "''")'
+`$TelepyUrl = '$(([string]$v.TelepyUrl) -replace "'", "''")'
 $(if ($v.UsesCarrier -and $v.CarrierUa) { "`$env:TELEPY_USER_AGENT = '$($v.CarrierUa)'" })
 # Old carriers an update or a rejoin renamed while they ran: deleted once free. If the carrier itself is missing (a swap
 # cut short), the newest old copy is put back first instead.
@@ -147,6 +170,37 @@ if (`$Uninstall) {
         & schtasks.exe /Delete /TN `$Task /F 2>`$null | Out-Null
         if (`$LASTEXITCODE -ne 0) { Write-Host "the task `$Task starts at boot and only an administrator can remove it: schtasks /Delete /TN `$Task /F (as administrator)" }
     }
+    # Telepy's own scripts run this with -NonInteractive (a switch of the way in, a rejoin, a delete): it then only
+    # removes, as it always did. Run by a person, it also tells Telepy and asks about the two keys that stay.
+    # -Keys or -KeepKeys is a person's own word, whatever started this.
+    `$byTelepy = [bool]([Environment]::GetCommandLineArgs() | Where-Object { `$_ -eq '-NonInteractive' }) -and -not `$Keys -and -not `$KeepKeys
+    # In an SSH login the tunnel being stopped may be what carries that very login, and Windows ends a login's
+    # programs with it: nothing after the stop is sure to run. So from there this also only removes, and says so
+    # before anything is stopped.
+    `$overSsh = (-not `$byTelepy) -and [bool]`$env:SSH_CONNECTION
+    if (`$overSsh) {
+        Write-Host "Run from an SSH login, which may itself come through this tunnel: the tunnel is only removed. Telepy is not told and the two keys stay; run this at the PC itself to be asked about them, or delete the tunnel in Telepy, which cleans this PC first."
+        `$byTelepy = `$true
+    }
+    `$told = ''
+    if (-not `$byTelepy -and `$LeaveArgs) {
+        # The tunnel's ssh is stopped: one more login with the tunnel's key says that the tunnel was removed here.
+        # Telepy only notes it on the tunnel and deletes nothing; no answer within 25 s changes nothing here.
+        try {
+            `$psi = New-Object System.Diagnostics.ProcessStartInfo `$Ssh, `$LeaveArgs
+            `$psi.UseShellExecute = `$false
+            `$psi.RedirectStandardInput = `$true
+            `$psi.RedirectStandardOutput = `$true
+            `$psi.RedirectStandardError = `$true
+            `$lp = [System.Diagnostics.Process]::Start(`$psi)
+            `$lp.StandardInput.Close()
+            `$lo = `$lp.StandardOutput.ReadToEndAsync()
+            `$le = `$lp.StandardError.ReadToEndAsync()
+            if (`$lp.WaitForExit(25000)) {
+                if (`$lo.Wait(2000) -and `$lo.Result -match '(?m)^TELEPY\|left\|([a-z]+)') { `$told = `$Matches[1] }
+            } else { try { `$lp.Kill(); [void]`$lp.WaitForExit(5000) } catch { } }
+        } catch { }
+    }
     Remove-Item -LiteralPath `$Log -Force -ErrorAction SilentlyContinue
     # A known_hosts of the install's own (a switch writes one; the join uses the shared telepy_known_hosts).
     Remove-Item -LiteralPath (Join-Path (Split-Path -Parent `$Carrier) 'telepy-$installId.known_hosts') -Force -ErrorAction SilentlyContinue
@@ -169,8 +223,152 @@ if (`$Uninstall) {
         Set-ItemProperty -LiteralPath `$ro -Name "Telepy cleanup $installId" -Value `$del -ErrorAction SilentlyContinue
         Write-Host "still in use; Windows deletes it at the next sign-in: `$Carrier"
     }
+    `$leftUndone = `$false
+    if (-not `$byTelepy) {
+        `$utf8 = New-Object Text.UTF8Encoding `$false
+        `$atConsole = `$false
+        try { `$atConsole = [Environment]::UserInteractive -and -not [Console]::IsInputRedirected } catch { }
+        # Is this one to be decided now (told to remove, or a person is there to ask)? Else it is kept without a look.
+        `$decides = `$Keys -or (-not `$KeepKeys -and `$atConsole)
+        function Agree([string]`$question) {
+            if (`$Keys) { return `$true }
+            if (`$KeepKeys -or -not `$atConsole) { return `$false }
+            return ((Read-Host "`$question [y/N]") -match '^(y|yes)`$')
+        }
+        function Flat([string]`$text) { ((`$text -replace '\\', '/') -replace '/+', '/') }
+        # Who else here uses the tunnel's key: another launcher of Telepy's in this folder, or a running ssh. One that
+        # also dials this gateway is this very tunnel installed twice, which needs Telepy's login key too. When what
+        # is running cannot be listed, nothing is known: both stay, and that is said as it is.
+        function Others {
+            `$found = @{ Key = ''; Line = ''; Unknown = `$false }
+            if (-not `$Key) { return `$found }
+            # The path and the gateway as whole words: another file or host that merely starts the same is not it.
+            `$isKey = [regex]::Escape((Flat `$Key)) + '(?![A-Za-z0-9_.-])'
+            `$isGateway = '@' + [regex]::Escape(`$GwHost) + '(?![A-Za-z0-9.-])'
+            `$texts = New-Object System.Collections.ArrayList
+            Get-ChildItem -LiteralPath (Split-Path -Parent `$Self) -Filter 'telepy-*.ps1' -ErrorAction SilentlyContinue | Where-Object { `$_.FullName -ne `$Self } | ForEach-Object {
+                try { [void]`$texts.Add(@("the launcher `$(`$_.FullName)", [IO.File]::ReadAllText(`$_.FullName))) } catch { }
+            }
+            try {
+                if (Get-Command Get-CimInstance -ErrorAction SilentlyContinue) {
+                    Get-CimInstance Win32_Process -Filter "Name='ssh.exe'" -ErrorAction Stop | ForEach-Object { if (`$_.CommandLine) { [void]`$texts.Add(@("the running process `$(`$_.ProcessId)", [string]`$_.CommandLine)) } }
+                } else {
+                    Get-Process -ErrorAction Stop | ForEach-Object { if (`$_.CommandLine) { [void]`$texts.Add(@("the running process `$(`$_.Id)", [string]`$_.CommandLine)) } }
+                }
+            } catch { `$found.Unknown = `$true }
+            foreach (`$t in `$texts) {
+                `$text = Flat `$t[1]
+                if (-not [regex]::IsMatch(`$text, `$isKey, 'IgnoreCase')) { continue }
+                if (-not `$found.Key) { `$found.Key = "`$(`$t[0]) still uses it" }
+                if (-not `$found.Line -and `$GwHost -and [regex]::IsMatch(`$text, `$isGateway, 'IgnoreCase')) { `$found.Line = "`$(`$t[0]) still uses it" }
+            }
+            return `$found
+        }
+        `$unlisted = 'what is running on this PC could not be listed, so whether a program still uses the key is not known'
+        # A line's key is the first key type on it and the word after (options may come before, a comment after).
+        function Key-Of([string]`$line) {
+            `$w = @(`$line.Trim() -split '\s+')
+            if (`$w.Count -lt 2 -or `$w[0].StartsWith('#')) { return '' }
+            for (`$i = 0; `$i -lt `$w.Count - 1; `$i++) { if (`$w[`$i] -match '^(ssh-|ecdsa-|sk-)') { return "`$(`$w[`$i]) `$(`$w[`$i + 1])" } }
+            return ''
+        }
+        # --- Telepy's login key in the keys file sshd reads for this account ---
+        `$mine = ''
+        if (`$AuthLine) { `$mine = Key-Of `$AuthLine }
+        if (-not `$mine -or -not `$AuthFile) {
+            Write-Host "Telepy's login key in the authorized keys file was kept: this install has no record of which line it is. Remove it yourself if you no longer need it."
+        } elseif (Test-Path -LiteralPath `$AuthFile) {
+            `$before = `$null
+            try { `$before = [IO.File]::ReadAllText(`$AuthFile) } catch { }
+            if (`$null -eq `$before) {
+                if (`$Keys) { `$leftUndone = `$true }
+                Write-Host "Telepy's login key may still be in `$AuthFile, which this window may not read (administrators' keys need PowerShell opened with 'Run as administrator'). The line to remove there: `$AuthLine"
+            } else {
+                # Each line with its own ending, so every other byte of the file stays as it was.
+                `$lines = @(`$before -split '(?<=\n)')
+                `$kept = @(`$lines | Where-Object { (Key-Of `$_) -ne `$mine })
+                if (`$kept.Count -ne `$lines.Count) {
+                    `$why = ''
+                    `$settled = `$false
+                    if (`$decides) {
+                        `$o = Others
+                        `$why = `$o.Line
+                        if (-not `$why -and `$o.Unknown) { `$why = `$unlisted; if (`$Keys) { `$leftUndone = `$true } }
+                        if (-not `$why -and (Agree "Telepy's login key is still in `${AuthFile}: with it this Telepy server can log in to this account. Remove it?")) {
+                            # Asking took time: look again before the file is touched.
+                            `$o = Others
+                            `$why = `$o.Line
+                            if (-not `$why -and `$o.Unknown) { `$why = `$unlisted; `$leftUndone = `$true }
+                            if (-not `$why) {
+                                `$settled = `$true
+                                `$after = -join `$kept
+                                `$now = `$null
+                                try {
+                                    # Written in place: the file keeps its permissions, which sshd checks.
+                                    [IO.File]::WriteAllText(`$AuthFile, `$after, `$utf8)
+                                } catch { }
+                                try { `$now = [IO.File]::ReadAllText(`$AuthFile) } catch { }
+                                if (`$now -ceq `$after) { Write-Host "Removed Telepy's login key from `$AuthFile." } else {
+                                    `$leftUndone = `$true
+                                    # Not written at all (a read-only file, an administrators' file from a plain window)?
+                                    if (`$now -cne `$before) {
+                                        try { [IO.File]::WriteAllText(`$AuthFile, `$before, `$utf8); `$now = [IO.File]::ReadAllText(`$AuthFile) } catch { }
+                                    }
+                                    if (`$now -ceq `$before) { Write-Host "Could not change `$AuthFile (administrators' keys need PowerShell opened with 'Run as administrator'). Remove this line yourself: `$AuthLine" } else {
+                                        `$copy = Join-Path (Split-Path -Parent `$Self) 'telepy-$($installId).authorized.old'
+                                        try { [IO.File]::WriteAllText(`$copy, `$before, `$utf8) } catch { }
+                                        Write-Host "`$AuthFile could not be rewritten and is not what it was: its text from before is in `$copy. Put it back, then remove this line yourself: `$AuthLine"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (-not `$settled) {
+                        if (`$why -eq `$unlisted) { Write-Host "Kept Telepy's login key in `${AuthFile}: `$why. To remove it, delete this line: `$AuthLine" }
+                        elseif (`$why) { Write-Host "Kept Telepy's login key in `${AuthFile}: it is the same tunnel, and `$why." }
+                        else { Write-Host "Kept Telepy's login key in `$AuthFile. To remove it later, delete this line: `$AuthLine" }
+                    }
+                }
+            }
+        }
+        # --- the tunnel's own key ---
+        if (`$Key -and (Test-Path -LiteralPath `$Key)) {
+            # The join names the key it makes telepy_tunnel_<kind>; any other key was the person's before Telepy came.
+            if ((Split-Path -Leaf `$Key) -notlike 'telepy_tunnel_*') { Write-Host "Kept the key `${Key}: Telepy did not make it." } else {
+                `$why = ''
+                `$deleted = `$false
+                if (`$decides) {
+                    `$o = Others
+                    `$why = `$o.Key
+                    if (-not `$why -and `$o.Unknown) { `$why = `$unlisted; if (`$Keys) { `$leftUndone = `$true } }
+                    if (-not `$why -and (Agree "The tunnel's own key `$Key is still here. With it, joining again brings back the same tunnel; without it a join makes a new one. Delete it?")) {
+                        `$o = Others
+                        `$why = `$o.Key
+                        if (-not `$why -and `$o.Unknown) { `$why = `$unlisted; `$leftUndone = `$true }
+                        if (-not `$why) {
+                            Remove-Item -LiteralPath `$Key -Force -ErrorAction SilentlyContinue
+                            Remove-Item -LiteralPath "`$Key.pub" -Force -ErrorAction SilentlyContinue
+                            if (Test-Path -LiteralPath `$Key) { `$leftUndone = `$true; Write-Host "Could not delete the key `$Key." } else { Write-Host "Deleted the key `$Key." }
+                            `$deleted = `$true
+                        }
+                    }
+                }
+                if (-not `$deleted) {
+                    if (`$why) { Write-Host "Kept the key `${Key}: `$why." }
+                    else { Write-Host "Kept the key `${Key}: joining again with it brings back the same tunnel. Delete it and `$Key.pub when you no longer need them." }
+                }
+            }
+        }
+        `$where = ''
+        if (`$TelepyUrl) { `$where = " (`$TelepyUrl)" }
+        if (`$told -eq 'noted' -or `$told -eq 'known') { Write-Host "Telepy was told that the tunnel was removed here. It stays in its list, marked so, until you delete it there or it connects again`$where." }
+        elseif (`$told -eq 'connected') { Write-Host "Telepy still sees this tunnel connected (is its service still running here, or another copy of it somewhere?), so it was not marked as removed there`$where." }
+        elseif (`$told -eq 'other') { Write-Host "This was not the install Telepy has on record for the tunnel, so it was not marked as removed there`$where." }
+        else { Write-Host "Telepy could not be told. If the tunnel is still listed there, it shows as offline: delete it there too if it is not coming back`$where." }
+    }
     Remove-Item -LiteralPath `$MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
     Write-Host 'Telepy tunnel $installId removed.'
+    if (`$leftUndone) { exit 1 }
     return
 }
 # One launcher at a time: the one named in the pid file. A newer one (a rejoin) takes it over; this one then stops its

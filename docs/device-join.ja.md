@@ -221,7 +221,7 @@ Windows は既定では OpenSSH Server を有効にしていません。Linux �
 
 - `-Token …` の代わりに `-Check` を付けると、コマンドを使わずにチェックだけ行います。画面の「コマンドを使わずに先に試す」にあります。
 - PC に残るもの：鍵 `~\.ssh\telepy_tunnel_ed25519`、ピン留めしたゲートウェイの鍵 `~\.ssh\telepy_known_hosts`、起動スクリプト `~\.ssh\telepy-<id>.ps1`（ssh.exe を回すループ。`telepy-<id>.log` に直前の実行のエラー）、タスクか Run の値。Telepy のサービス鍵は sshd が読む鍵ファイルに追記されます。
-- Telepy でデバイスの後片付け付きでトンネルを削除すると、タスクか Run の値を消し、起動スクリプトとその ssh を止め、ファイルを消します。手動では `powershell -NoProfile -ExecutionPolicy Bypass -File ~\.ssh\telepy-<id>.ps1 -Uninstall`（Linux と同じく、鍵と鍵ファイルの行は残ります）。
+- Telepy でデバイスの後片付け付きでトンネルを削除すると、タスクか Run の値を消し、起動スクリプトとその ssh を止め、ファイルを消します。手動では `powershell -NoProfile -ExecutionPolicy Bypass -File ~\.ssh\telepy-<id>.ps1 -Uninstall`。Linux と同じく、続けて「このトンネルはここで削除された」と Telepy に伝え（トンネルは Telepy に残り、**デバイス側で削除済み**と表示されます）、残る 2 つ、つまりトンネルの鍵と鍵ファイルにある Telepy の行を消すかどうかを尋ねます。`-Keys` は尋ねずに両方を削除し、`-KeepKeys` は両方を残します。別の起動スクリプトや実行中の ssh がその鍵を使っている間は触れません。管理者の鍵は、管理者として開いた PowerShell でしか変更できないファイルにあります。通常のウィンドウで実行した場合は、消すべき行を表示します。
 - 同じアカウントで新しいコマンドを実行すると、鍵が同じなので同じトンネルに再追加されます。
 
 ## 1d. Docker と Docker Compose

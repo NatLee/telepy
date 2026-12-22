@@ -451,7 +451,10 @@ mod tests {
         }
         let file = dir.join("facts.ps1");
         std::fs::write(&file, script).unwrap();
-        let out = std::process::Command::new(pwsh).args(["-NoProfile", "-File"]).arg(&file).output().unwrap();
+        // HOME = 這個暫存資料夾：測試用的 pwsh 可能是個只看得到 HOME 的容器（`join::run_windows` 的測試也這樣跑）。
+        // HOME is this scratch folder: the test's pwsh may be a container that sees only HOME (as the tests of
+        // `join::run_windows` run it).
+        let out = std::process::Command::new(pwsh).args(["-NoProfile", "-File"]).arg(&file).env("HOME", &dir).output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
         let got: Vec<&str> = text.split("--\n").collect();
         assert_eq!(got.len(), cases.len() + 1, "{text}{}", String::from_utf8_lossy(&out.stderr));
