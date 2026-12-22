@@ -692,13 +692,13 @@ async fn upload_part(
     if have != total {
         return Err(ApiError::new(StatusCode::CONFLICT, json!({ "error": format!("The device has {have} of {total} bytes; continue from there"), "code": "upload_offset", "received": have.min(total) })));
     }
-    // 同名衝突時留著暫存檔與帳本（使用者可以選擇取代）；裝置沒回答改名用的 channel 時也留著（完整的暫存檔還在：
-    // 續傳從最後一格接上、再試一次改名，不然 24 小時後的清理會收掉它）；其他結果都把帳本那筆拿掉。
+    // 同名衝突時留著暫存檔與帳本（使用者可以選擇取代）；裝置沒回答、連線斷了、原檔沒能確定放回去（5xx）時也留著（完整的暫存檔
+    // 還在：續傳從最後一格接上、再試一次改名，不然 24 小時後的清理會收掉它）；其他結果都把帳本那筆拿掉。
     // On a name clash the part file and its entry stay (the person may replace). They stay too when the device did not
-    // answer the rename's channel: the complete part is still there, so a resume finishes the rename, or the 24 h
-    // cleanup removes it. Otherwise the entry goes.
+    // answer, the connection broke or the original may not be back (a 5xx): the complete part is still there, so a resume
+    // finishes the rename, or the 24 h cleanup removes it. Otherwise the entry goes.
     match finish_part(&state, &op, &part, &target, overwrite, true).await {
-        Err(e) if e.body.get("kept").is_some() || e.body.get("code").and_then(Value::as_str) == Some(crate::ssh::open::ERROR_CODE) => Err(e),
+        Err(e) if e.body.get("kept").is_some() || e.status.is_server_error() => Err(e),
         done => {
             let _ = upload_parts::remove(&state.db, row_id).await;
             done.map(|_| part_done(&target, total))
