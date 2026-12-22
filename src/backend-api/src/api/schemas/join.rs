@@ -88,6 +88,10 @@ pub struct JoinTicketCreated {
     pub install_url_windows: String,
     /// The Windows command, for PowerShell or cmd: `powershell -NoProfile -ExecutionPolicy Bypass -Command "… & ([scriptblock]::Create((irm '<install_url_windows>'))) -Token <token>"`. Run in a window opened as administrator, the tunnel starts at boot; in a normal one, at sign-in
     pub command_windows: String,
+    /// The tunnel in a Docker container: the sh script with `--service docker`, without sudo (the script asks for it when only the docker commands need it)
+    pub command_docker: String,
+    /// The same from a compose file the script writes: `--service compose`
+    pub command_compose: String,
 }
 
 #[derive(ToSchema)]
@@ -96,6 +100,8 @@ pub struct JoinCommand {
     pub created: JoinTicketCreated,
     /// The level of the service the last survey found: `system` (run the command with sudo), `user`, or null (unknown)
     pub level: Option<String>,
+    /// `docker` or `compose` when this tunnel was last joined as a container (use `command_docker` / `command_compose`), else null
+    pub service: Option<String>,
 }
 
 #[derive(ToSchema)]

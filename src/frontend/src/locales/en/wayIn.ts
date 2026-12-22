@@ -58,6 +58,7 @@ export const wayIn = {
     "wayIn.block.needs_root": "It runs as a system service and no login account has root. Add root as a login account, or allow passwordless sudo, then check again. Or, at the device, run the command from \"Rejoin this tunnel on its device\" with sudo.",
     "wayIn.block.unknown_owner": "The account running the tunnel isn't one of its login accounts. Add it, then check again.",
     "wayIn.block.odd_command": "The command uses a relative key path or unusual characters, so Telepy won't rewrite it. Add the device again with the one-command join.",
+    "wayIn.block.container": "This tunnel runs in a Docker container, which can't be switched from here. Run the Docker command from \"Rejoin this tunnel on its device\" again on the device.",
     "wayIn.block.dbclient": "The device connects with Dropbear's dbclient, and Telepy does not change how such an install connects from here. Run the one-command join on the device again to change it.",
     "wayIn.block.unsupported": "It starts from a hand-written line in /etc/rc.local, which Telepy doesn't replace. Add the device again with the one-command join.",
     "wayIn.block.extra": "An extra copy of the service runs on the device. Remove it under On the device below first.",

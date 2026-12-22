@@ -59,6 +59,7 @@ export const wayIn: Record<keyof typeof source, string> = {
     "wayIn.block.needs_root": "它是系統服務，但沒有能用 root 的登入帳號。把 root 加成登入帳號，或允許免密碼 sudo，再重新檢查。或在裝置前用 sudo 執行「在裝置上重新加入這條通道」的指令。",
     "wayIn.block.unknown_owner": "跑通道的帳號不是它的登入帳號之一。加進去之後再重新檢查。",
     "wayIn.block.odd_command": "指令用了相對的金鑰路徑或特殊字元，Telepy 不會自動改寫。請用一行指令重新加入裝置。",
+    "wayIn.block.container": "這條通道跑在 Docker 容器裡，不能從這裡換。請在裝置上重新執行「在裝置上重新加入這條通道」的 Docker 指令。",
     "wayIn.block.dbclient": "這台裝置用 Dropbear 的 dbclient 連線，Telepy 不會從這裡替這種安裝換連線方式。要換的話，請在裝置上重新執行一行指令加入。",
     "wayIn.block.unsupported": "它是從 /etc/rc.local 裡手寫的一行啟動的，Telepy 不會替換。請用一行指令重新加入裝置。",
     "wayIn.block.extra": "裝置上有多出來的一份服務。先在下面「裝置上的安裝」把它拿掉。",

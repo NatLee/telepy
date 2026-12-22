@@ -503,6 +503,18 @@ async fn a_rejoin_command_accepts_its_own_tunnel_only() {
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
     assert_eq!((r.json["rejoin"].as_i64(), r.json["tunnel_name"].as_str(), r.json["level"].is_null()), (Some(a), Some("rejoin-a"), true), "{}", r.json);
     assert!(r.json["command"].as_str().unwrap().ends_with(" --via-ssh"), "the tunnel's own way in: {}", r.json["command"]);
+    // 換成容器的指令不帶 sudo；現在是系統服務的例外，只有 root 換得掉它。/ The container commands carry no sudo, but for a
+    // tunnel that runs as a system service now: only root can replace that one.
+    assert!(r.json["command_docker"].as_str().unwrap().contains("| sh -s"), "{}", r.json);
+    let install = telepy_server::db::device_install::ensure(&app.state.db, a).await.unwrap();
+    let seen = json!([{"account": "ubuntu", "platform": "posix", "os": "Linux", "error": null, "items": [{"kind": "found", "what": "systemd", "detail": format!("telepy-{install}.service")}]}]).to_string();
+    telepy_server::db::device_install::record_survey(&app.state.db, a, Some(&seen), None).await.unwrap();
+    let sys = app.post(&format!("/api/reverse/server/{a}/rejoin"), Some(&alice.token), json!({})).await;
+    assert_eq!(sys.json["level"], "system", "{}", sys.text);
+    for (field, service) in [("command_docker", "docker"), ("command_compose", "compose")] {
+        let c = sys.json[field].as_str().unwrap();
+        assert!(c.contains("| sudo sh -s") && c.ends_with(&format!("--service {service}")), "{c}");
+    }
     let token = r.json["token"].as_str().unwrap().to_string();
 
     let key_b_before = telepy_server::db::tunnels::by_id(&app.state.db, b).await.unwrap().unwrap().key;

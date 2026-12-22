@@ -71,6 +71,11 @@ pub fn join_script_windows_text(m: &std::collections::HashMap<&str, String>) -> 
 /// SSH over WebSocket 的裝置端小程式（純 python3 標準函式庫）。/ The device-side WebSocket carrier (python3 stdlib only).
 pub const WS_CLIENT: &str = include_str!("../../templates/telepy_ws.py");
 
+/// 容器版（`--service docker` / `compose`）跟其他服務不同的部分，放進加入腳本。/ What the container kinds of service
+/// (`--service docker` / `compose`) do differently, placed in the join script.
+const JOIN_DOCKER: &str = include_str!("../../templates/join_docker.sh");
+const JOIN_DOCKER_MARK: &str = "# @@telepy_join_docker@@\n";
+
 /// 加入腳本：先填它自己的變數，**再**把共用的安裝程式原封不動放進去。順序不能反：填變數的規則會把 `$$` 變成 `$`
 /// （啟動腳本用 `$$` 記自己的 pid），裝置上的啟動腳本就不是每台機器都相同的那一份了。
 /// The join script: its own variables are filled in first and **then** the shared installer goes in untouched. Not
@@ -79,6 +84,7 @@ pub const WS_CLIENT: &str = include_str!("../../templates/telepy_ws.py");
 fn join_script_text(m: &std::collections::HashMap<&str, String>) -> String {
     crate::scripts::safe_substitute(INSTALL, m)
         .replace(crate::device_install::conf::INSTALL_LIB_MARK, &crate::device_install::conf::install_lib())
+        .replace(JOIN_DOCKER_MARK, JOIN_DOCKER)
         .replace(crate::device_install::conf::SSH_WORDS_MARK, crate::device_install::conf::SSH_WORDS)
 }
 
@@ -166,6 +172,17 @@ pub fn install_command(base: &str, token: &str, sudo: bool, transport: &str) -> 
     format!("curl -fsSL '{base}/api/join/install.sh' | {}sh -s -- --token {token}{flag}", if sudo { "sudo " } else { "" })
 }
 
+/// Docker 版的一行指令：同一支腳本加 `--service docker` / `compose`。不帶 sudo：容器由 Docker 顧著，腳本只在這個帳號不能直接
+/// 用 Docker 時才讓 docker 指令走 sudo。/ The Docker commands: the same script with `--service docker` / `compose`. No
+/// sudo: Docker keeps the container running, and the script puts only the docker commands through sudo, when this
+/// account may not use Docker itself.
+///
+/// `sudo` 只在一種情況：重新加入的通道現在是系統服務，只有 root 換得掉它。/ `sudo` in one case only: a rejoin of a tunnel
+/// that runs as a system service now, which only root can replace.
+pub fn install_command_container(base: &str, token: &str, sudo: bool, transport: &str, service: &str) -> String {
+    format!("{} --service {service}", install_command(base, token, sudo, transport))
+}
+
 /// Windows 的一行指令：在 PowerShell 或 cmd 貼上都能跑（開一個自己的 PowerShell，所以腳本可以用結束碼結束）。視窗是否
 /// 「以系統管理員身分執行」決定層級，就像 sudo：開機就啟動的工作排程，或登入時啟動。Windows 裝置目前只走 SSH 的 port。
 /// The Windows command: works pasted into PowerShell or cmd (it starts a PowerShell of its own, so the script may end
@@ -178,12 +195,14 @@ pub fn install_command_windows(base: &str, token: &str) -> String {
 }
 
 /// 加入指令的欄位（新加入與重新加入共用）。/ The command fields of a join answer (new join and rejoin alike).
-fn insert_commands(o: &mut serde_json::Map<String, Value>, base: &str, token: &str, transport: &str) {
+fn insert_commands(o: &mut serde_json::Map<String, Value>, base: &str, token: &str, transport: &str, replaces_system: bool) {
     o.insert("install_url".into(), json!(format!("{base}/api/join/install.sh")));
     o.insert("command".into(), json!(install_command(base, token, true, transport)));
     o.insert("command_no_sudo".into(), json!(install_command(base, token, false, transport)));
     o.insert("install_url_windows".into(), json!(format!("{base}/api/join/install.ps1")));
     o.insert("command_windows".into(), json!(install_command_windows(base, token)));
+    o.insert("command_docker".into(), json!(install_command_container(base, token, replaces_system, transport, "docker")));
+    o.insert("command_compose".into(), json!(install_command_container(base, token, replaces_system, transport, "compose")));
 }
 
 /// 重新加入的指令碰到別的金鑰：說清楚什麼都沒做、為什麼、該怎麼辦。/ A rejoin met another key: nothing was done, why,
@@ -235,7 +254,7 @@ async fn create_ticket(State(state): State<AppState>, AuthUser(user): AuthUser, 
     let mut v = ticket_json(&t);
     if let Some(o) = v.as_object_mut() {
         o.insert("token".into(), json!(token));
-        insert_commands(o, &base, &token, &t.transport);
+        insert_commands(o, &base, &token, &t.transport, false);
     }
     // 票寫進資料庫之後才交出指令：剛發的指令不會因為馬上重開而失效。/ Hand out the command once the ticket is stored,
     // so a restart right away doesn't void it.
@@ -274,9 +293,10 @@ async fn create_rejoin(State(state): State<AppState>, AuthUser(user): AuthUser, 
     let mut v = ticket_json(&t);
     if let Some(o) = v.as_object_mut() {
         o.insert("token".into(), json!(token));
-        insert_commands(o, &base, &token, &t.transport);
+        insert_commands(o, &base, &token, &t.transport, level == Some("system"));
         o.insert("tunnel_name".into(), json!(tunnel.host_friendly_name));
         o.insert("level".into(), json!(level));
+        o.insert("service".into(), json!(crate::device_install::container_service(row.as_ref())));
     }
     // 票寫進資料庫之後才交出指令：剛發的指令不會因為馬上重開而失效。/ Hand out the command once the ticket is stored,
     // so a restart right away doesn't void it.

@@ -17,6 +17,7 @@ export const platforms: Record<keyof typeof source, string> = {
     "platforms.join.service": "可能：起動時に自動で始まるサービスとして入れます",
     "platforms.join.loop": "可能：バックグラウンドのループでトンネルを維持します",
     "platforms.join.task": "可能：管理者権限でインストールすれば起動時に始まるタスク、そうでなければサインイン時に開始",
+    "platforms.join.container": "可能：Docker が動かし続けるコンテナとして入れます（docker または compose）",
     "platforms.join.untested": "動くはずです（POSIX sh・バックグラウンドのループ）が未検証です",
     "platforms.join.no": "使えません。ステップごとで追加してください",
     "platforms.noScripts": "ありません。1 行のコマンドを使ってください",
@@ -46,6 +47,6 @@ export const platforms: Record<keyof typeof source, string> = {
     "platforms.needs.raspberrypi": "SSH を有効にした Raspberry Pi OS（raspi-config → Interface Options → SSH）。ほかは Linux と同じです。",
     "platforms.needs.openwrt": "root で実行してください。curl・wget・uclient-fetch のいずれか（https には ca-bundle も）が必要です。SSH クライアントの追加は不要で、OpenSSH があればそれを、なければ Telepy の内蔵クライアント（telepy-carrier、ARM と x86 のルーター）を使います。MIPS のルーターには内蔵クライアントがないため、Dropbear の dbclient を使います（dropbearkey が ed25519 の鍵を作れない場合は openssh-client を入れてください）。procd のサービスとして入れます。",
     "platforms.needs.windows": "Windows 10 1809 以降または Server 2019 以降。コマンドは PowerShell かコマンド プロンプトで動き、Windows の OpenSSH Server がなければ尋ねてからインストールします。管理者として開いたウィンドウならトンネルは起動時に、通常のウィンドウならサインイン時に始まります。既定は自動で、telepy-carrier がまず SSH ポートを試し、だめなら Web ポートを使います。",
-    "platforms.needs.docker": "Docker 20.10 以降または Docker Desktop。コンテナは host.docker.internal 経由でホストの sshd につなぎます。",
+    "platforms.needs.docker": "Linux または macOS の Docker 20.10 以降、Docker Desktop、OrbStack のいずれかと、マシン自身の SSH サーバー。",
     "platforms.needs.unix": "FreeBSD・NAS・その他の POSIX システム：1 行のコマンドはバックグラウンドのループとして動くはずですが、まだ検証していません。",
 };

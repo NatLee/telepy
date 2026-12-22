@@ -42,6 +42,7 @@
 #   --client openssh|builtin|dbclient  which SSH client runs the tunnel (default: OpenSSH when it is really OpenSSH, else
 #                            the built-in client of telepy-carrier when Telepy has one for this CPU, else dbclient)
 #   --service procd|systemd|launchd|loop  how the tunnel is kept running (default: what the machine has)
+#   --service docker|compose the tunnel in a container that Docker keeps running (compose: from a compose file it writes)
 #   --name NAME              tunnel name (default: the name set in Telepy, else this machine's hostname)
 #   --compat-no-server-alive use TCP keepalive instead of SSH ServerAlive (see --check; applied automatically
 #                            only when the probe shows ServerAlive times out during the key exchange)
@@ -82,13 +83,30 @@ auth_login_with() {
     esac
 }
 
+# The file the key is in at the moment ($f, while t_in=1): taken out there and then, also when the run is interrupted.
+drop_test_key() {
+    [ "${t_in:-0}" -eq 1 ] || return 0
+    t_in=0
+    # Take the line out again: the copy is written back only when it is exactly that line shorter.
+    n=$(grep -cF "$t_mark" "$f" 2>/dev/null || true); [ -n "$n" ] || n=0
+    if [ "$n" -gt 0 ]; then
+        grep -vF "$t_mark" "$f" > "$t_dir/copy" 2>/dev/null || true
+        if [ "$(wc -l < "$t_dir/copy")" -eq "$(( $(wc -l < "$f") - n ))" ] && ! grep -qF "$t_mark" "$t_dir/copy"; then
+            cat "$t_dir/copy" > "$f"
+        else
+            warn "could not take the throwaway key back out of $f; remove the line ending in $t_mark by hand"
+        fi
+    fi
+    [ "$t_new" -eq 1 ] && ! grep -q '[^[:space:]]' "$f" 2>/dev/null && rm -f "$f"
+    return 0
+}
 # Which file this SSH server reads for $TARGET_USER, found by a login: a throwaway key goes into each of
 # $AUTH_CANDIDATES in turn (only where the directory exists, or ~/.ssh), a loopback login with only that key is tried,
 # and the line is taken out again. The first file that works becomes $AUTH_KEYS. Needs an OpenSSH client with
 # ssh-keygen, or dbclient with dropbearkey; otherwise it says why in $AUTH_TEST_WHY and returns 1.
 find_auth_keys() {
     AUTH_TEST_WHY=""
-    t_dir=$(mktemp -d 2>/dev/null) || t_dir="/tmp/telepy-auth-test-$(date +%s)"
+    t_dir="$TMP/auth-test"
     mkdir -p "$t_dir" && chmod 700 "$t_dir" || { AUTH_TEST_WHY="no temporary directory"; return 1; }
     t_key="$t_dir/key"; t_pub=""; t_how=""
     if [ -n "$OSSH_BIN" ] && have ssh-keygen && ssh-keygen -q -t ed25519 -N '' -f "$t_key" >/dev/null 2>&1; then
@@ -120,21 +138,12 @@ find_auth_keys() {
         elif [ -n "$(tail -c 1 "$f" 2>/dev/null)" ]; then
             printf '\n' >> "$f" 2>/dev/null || continue
         fi
-        printf '%s %s\n' "$t_pub" "$t_mark" >> "$f" 2>/dev/null || continue
+        t_in=1
+        printf '%s %s\n' "$t_pub" "$t_mark" >> "$f" 2>/dev/null || { drop_test_key; continue; }
         t_tried="$t_tried $f"
         t_ok=0
         auth_login_with "$t_key" "$t_how" && t_ok=1
-        # Take the line out again: the copy is written back only when it is exactly that line shorter.
-        n=$(grep -cF "$t_mark" "$f" 2>/dev/null || true); [ -n "$n" ] || n=0
-        if [ "$n" -gt 0 ]; then
-            grep -vF "$t_mark" "$f" > "$t_dir/copy" 2>/dev/null || true
-            if [ "$(wc -l < "$t_dir/copy")" -eq "$(( $(wc -l < "$f") - n ))" ] && ! grep -qF "$t_mark" "$t_dir/copy"; then
-                cat "$t_dir/copy" > "$f"
-            else
-                warn "could not take the throwaway key back out of $f; remove the line ending in $t_mark by hand"
-            fi
-        fi
-        [ "$t_new" -eq 1 ] && ! grep -q '[^[:space:]]' "$f" 2>/dev/null && rm -f "$f"
+        drop_test_key
         if [ "$t_ok" -eq 1 ]; then
             AUTH_KEYS=$f; rm -rf "$t_dir"; return 0
         fi
@@ -163,6 +172,7 @@ Join this machine to Telepy as a device.
   --client openssh|builtin|dbclient SSH client for the tunnel (default: OpenSSH if real, else the built-in one of
                           telepy-carrier when Telepy has it for this CPU, else dbclient)
   --service procd|systemd|launchd|loop  how the tunnel is kept running (default: detected)
+  --service docker|compose  the tunnel in a container that Docker keeps running (compose: from a compose file it writes)
   --name NAME             tunnel name (default: the name set in Telepy, else this machine's hostname)
   --compat-no-server-alive          TCP keepalive instead of SSH ServerAlive (see --check)
   --no-compat             never switch to the compat mode automatically
@@ -382,7 +392,7 @@ detect_ssh_server() {
     fi
     if [ -z "$BANNER" ] && [ "$CLIENT" = openssh ]; then
         vout=$(with_timeout 10 "$SSH_BIN" -F /dev/null -v -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PubkeyAuthentication=no \
-            -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -p "$SSH_PORT" "telepy-probe@$SSH_HOST" true 2>&1 </dev/null || true)
+            -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -p "$SSH_PORT" "$TARGET_USER@$SSH_HOST" true 2>&1 </dev/null || true)
         BANNER=$(printf '%s\n' "$vout" | sed -n 's/.*remote software version /SSH-2.0-/p' | head -n 1)
         case "$vout" in *"Connection refused"*|*"timed out"*|*"No route"*|*"Network is unreachable"*) PROBE_REFUSED=1 ;; esac
         # Refused is proof that nothing listens; a timeout or an unreachable address is not.
@@ -533,7 +543,7 @@ fetch_carrier() {
                 elif have openssl; then fc_got=$(openssl dgst -sha256 "$WS_BIN" | sed 's/^.*= *//'); fi
                 if [ -n "$fc_got" ] && [ "$fc_got" != "$fc_want" ]; then
                     CARRIER_WHY="the downloaded telepy-carrier does not match the checksum Telepy published"
-                elif chmod 700 "$WS_BIN" && "$WS_BIN" --version >/dev/null 2>&1; then
+                elif chmod 700 "$WS_BIN" && carrier_exec "$WS_BIN" --version >/dev/null 2>&1; then
                     CARRIER=binary; WS_CMD=$WS_BIN
                     CARRIER_DESC="telepy-carrier${fc_ver:+ $fc_ver} ($CARRIER_TARGET${fc_got:+, checksum verified})"
                     CARRIER_FACT="binary $CARRIER_TARGET"
@@ -575,7 +585,7 @@ builtin_client() {
         CARRIER_OPT=$bc_opt
         [ "$bc_rc" -eq 0 ] || return 1
     fi
-    if ! "$WS_BIN" tunnel --help 2>/dev/null | grep -q 'telepy-carrier tunnel'; then
+    if ! carrier_exec "$WS_BIN" tunnel --help 2>/dev/null | grep -q 'telepy-carrier tunnel'; then
         CARRIER_WHY="the telepy-carrier this Telepy serves is older and has no built-in client (update Telepy)"
         return 1
     fi
@@ -596,7 +606,7 @@ builtin_net() {
     # The site's User-Agent rides with the proxy choice (the probe and the service get both), only when this binary
     # knows the option: an unknown one would stop the tunnel.
     if [ -n "$CARRIER_UA" ]; then
-        if "$SSH_BIN" tunnel --help 2>&1 | grep -q -- '--user-agent'; then
+        if carrier_exec "$SSH_BIN" tunnel --help 2>&1 | grep -q -- '--user-agent'; then
             BI_PROXY="$BI_PROXY --user-agent $CARRIER_UA"
         else
             note "this built-in client predates the site's User-Agent setting: it sends its own"
@@ -609,11 +619,15 @@ builtin_net() {
 # the probe's lines (PROBE= / HOST_KEY= / FINGERPRINT= / WAY=, its messages start with "telepy-carrier:"); returns its
 # exit code (0 = handshake done, 3 = another host key, 4 = nothing reachable).
 builtin_probe() {
-    with_timeout 40 "$SSH_BIN" tunnel --probe "$@" 2>&1 </dev/null
+    if [ "$DJ_ON" -eq 1 ]; then dj_run 40 "$SSH_BIN" tunnel --probe "$@" 2>&1
+    else with_timeout 40 "$SSH_BIN" tunnel --probe "$@" 2>&1 </dev/null; fi
 }
 values() { printf '%s\n' "$HTTP_BODY" | sed -n "s/^$1=//p"; }
 
 # --- host key verification -----------------------------------------------------------------------------------
+# Every probe of this machine's SSH server names the account Telepy will log in to and offers no key or password. Never a
+# made-up name: OpenSSH counts one as an attack (PerSourcePenalties, since 9.8; "invalid user" costs 5 s each) and
+# after a few refuses this address for a while, which is also where Telepy's own login through the tunnel comes from.
 # verify_host_key TYPE BASE64 → 0 when a strict handshake with exactly this key succeeds (the connection gets past
 # the host-key check; authentication is not attempted, so "Permission denied" is the success marker for OpenSSH).
 # 1 = mismatch (the server has another key), 2 = no server / cannot connect, 3 = could not tell, 4 = a key kind this
@@ -626,9 +640,12 @@ verify_host_key() {
             printf 'telepy-local %s %s\n' "$vh_type" "$vh_key" > "$vh_kh"
             vh_algs=$vh_type
             [ "$vh_type" = ssh-rsa ] && vh_algs="rsa-sha2-512,rsa-sha2-256,ssh-rsa"
+            vh_rc=0
             vh_out=$(with_timeout 20 "$SSH_BIN" -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$vh_kh" \
                 -o HostKeyAlias=telepy-local -o "HostKeyAlgorithms=$vh_algs" -o PubkeyAuthentication=no -o PasswordAuthentication=no \
-                -o KbdInteractiveAuthentication=no -o IdentitiesOnly=yes -o LogLevel=ERROR -p "$SSH_PORT" "telepy-probe@$SSH_HOST" true 2>&1 </dev/null) || true
+                -o KbdInteractiveAuthentication=no -o IdentitiesOnly=yes -o LogLevel=ERROR -p "$SSH_PORT" "$TARGET_USER@$SSH_HOST" true 2>&1 </dev/null) || vh_rc=$?
+            # Logged in: a server that lets this account in without a key or password.
+            [ "$vh_rc" -ne 0 ] || return 0
             case "$vh_out" in
                 *"Host key verification failed"*|*"REMOTE HOST IDENTIFICATION"*|*"host key for"*"differs"*) return 1 ;;
                 *"Permission denied"*|*"no more authentication"*) return 0 ;;
@@ -641,7 +658,9 @@ verify_host_key() {
             # tty) or "exited: No auth methods could be used."; -i /dev/null would crash dbclient 2022.82 ("Bad buf_getptr").
             mkdir -p "$TMP/probe-home/.ssh"
             printf '%s %s %s\n' "$SSH_HOST" "$vh_type" "$vh_key" > "$TMP/probe-home/.ssh/known_hosts"
-            vh_out=$(HOME="$TMP/probe-home" with_timeout 20 "$SSH_BIN" -i "$TMP/no-such-key" -p "$SSH_PORT" "telepy-probe@$SSH_HOST" true 2>&1 </dev/null) || true
+            vh_rc=0
+            vh_out=$(HOME="$TMP/probe-home" with_timeout 20 "$SSH_BIN" -i "$TMP/no-such-key" -p "$SSH_PORT" "$TARGET_USER@$SSH_HOST" true 2>&1 </dev/null) || vh_rc=$?
+            [ "$vh_rc" -ne 0 ] || return 0
             case "$vh_out" in
                 *"host key mismatch"*|*"Didn't validate host key"*|*"not in the trusted hosts"*) return 1 ;;
                 *"Connect failed"*|*"Connection refused"*|*"timed out"*|*"Remote closed the connection"*) return 2 ;;
@@ -653,7 +672,7 @@ verify_host_key() {
             # It checks ed25519 / ecdsa host keys (no RSA code in it, to stay small): an RSA candidate is skipped (4).
             case "$vh_type" in ssh-rsa|ssh-dss|rsa-*) return 4 ;; esac
             # Only that key is trusted (and only its kind is negotiated); no key is offered.
-            builtin_probe --no-proxy --user telepy-probe --server "$SSH_HOST:$SSH_PORT" --host-key "$vh_type $vh_key" >/dev/null && vh_rc=0 || vh_rc=$?
+            builtin_probe --no-proxy --user "$TARGET_USER" --server "$SSH_HOST:$SSH_PORT" --host-key "$vh_type $vh_key" >/dev/null && vh_rc=0 || vh_rc=$?
             case "$vh_rc" in
                 0) return 0 ;;
                 3) return 1 ;;
@@ -671,6 +690,17 @@ add_candidate() {
     case "$CANDIDATES" in *"|$1 $2|"*) return 0 ;; esac
     CANDIDATES="$CANDIDATES$3|$1 $2|
 "
+}
+
+# A strict handshake with every candidate that had none yet; `RESULT|SOURCE|TYPE BASE64` lines in $TMP/verified.
+check_candidates() {
+    printf '%s' "$CANDIDATES" | while IFS='|' read -r src pair rest; do
+        if [ -z "$pair" ] || grep -qF -- "|$pair" "$TMP/verified"; then continue; fi
+        # shellcheck disable=SC2086
+        set -- $pair
+        verify_host_key "$1" "$2" && rc=0 || rc=$?
+        printf '%s|%s|%s\n' "$rc" "$src" "$pair" >> "$TMP/verified"
+    done
 }
 
 # --- gateway probe --------------------------------------------------------------------------------------------
@@ -852,6 +882,8 @@ dbclient_usable() {
 
 # --- the files of the install -----------------------------------------------------------------------------------
 # @@telepy_install_lib@@
+
+# @@telepy_join_docker@@
 
 # Why the tunnel did not come up, for the services that keep no log (the loop, launchd): the launcher runs the same
 # command once in the foreground, with a time limit and without its -R, so this run can never become the tunnel
@@ -1079,13 +1111,29 @@ main() {
     case "$SSH_PORT" in ""|*[!0-9]*) [ -z "$SSH_PORT" ] || die "--ssh-port must be a number" ;; esac
     case "$SSH_HOST" in *[!A-Za-z0-9.:_-]*) die "--ssh-host must be an address" ;; esac
     case "$CLIENT_OPT" in ""|openssh|builtin|dbclient) ;; *) die "--client must be openssh, builtin or dbclient" ;; esac
-    case "$SERVICE_OPT" in ""|procd|systemd|launchd|loop) ;; *) die "--service must be procd, systemd, launchd or loop" ;; esac
+    case "$SERVICE_OPT" in ""|procd|systemd|launchd|loop|docker|compose) ;; *) die "--service must be procd, systemd, launchd, loop, docker or compose" ;; esac
+    IN_CONTAINER=0
+    case "$SERVICE_OPT" in docker|compose)
+        IN_CONTAINER=1
+        case "$CLIENT_OPT" in ""|builtin) ;; *) die "--service $SERVICE_OPT runs the tunnel with the built-in client; leave --client out" ;; esac
+        # --client builtin would be fetched for this machine; the container has its own.
+        CLIENT_OPT="" ;;
+    esac
     case "$CARRIER_OPT" in auto|binary|python) ;; *) die "--carrier must be auto, binary or python" ;; esac
 
-    TMP=$(mktemp -d 2>/dev/null || mktemp -d -t telepy-join) || die "cannot create a temporary directory"
+    TMP=""
+    if [ "$IN_CONTAINER" -eq 1 ]; then
+        # Files in it are mounted into containers: the home folder is what every engine can see (Colima shares only that,
+        # and /tmp may be noexec), and its path has no characters a mount cannot carry.
+        case "${HOME:-}" in ""|*[!A-Za-z0-9._/-]*) ;; *) TMP=$(mktemp -d "$HOME/.telepy-join.XXXXXX" 2>/dev/null) || TMP="" ;; esac
+    fi
+    [ -n "$TMP" ] || TMP=$(mktemp -d 2>/dev/null || mktemp -d -t telepy-join) || die "cannot create a temporary directory"
     chmod 700 "$TMP"
     # The installer's temporary settings folder too, when the join ends before ti_install cleans it.
-    trap 'rm -rf "$TMP" || :; [ -z "${TI_TMP:-}" ] || rm -rf "$TI_TMP" || :' EXIT INT TERM
+    # A replacement that did not get to its end is undone (dj_undo). Interrupted = ended, through the same door.
+    trap 'drop_test_key || :; dj_undo || :; rm -rf "$TMP" || :; [ -z "${TI_TMP:-}" ] || rm -rf "$TI_TMP" || :' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     SELF_CHECK=""
     self_check "$0"
 
@@ -1187,7 +1235,7 @@ main() {
                 warn "$SSH_BIN ($CLIENT_DESC) did not accept the tunnel options with -G; a very old OpenSSH may still work, but this is unverified"
                 note "ssh client: $CLIENT_DESC at $SSH_BIN (options NOT verified)"
             fi
-            have ssh-keygen || die "ssh-keygen is missing ($(pkg_hint openssh)), or run with --client builtin" ;;
+            have ssh-keygen || die "ssh-keygen is missing ($(pkg_hint openssh))$([ "$IN_CONTAINER" -eq 1 ] || printf ', or run with --client builtin')" ;;
         builtin)
             why="no OpenSSH client here"
             [ -z "$DB_BIN" ] || why="$why; it comes before $DB_DESC"
@@ -1204,7 +1252,7 @@ main() {
     esac
     # The web-port carrier: which ones this machine could use (the download happens once the gateway is known). The
     # built-in client is its own carrier.
-    if [ "$VIA_WEB" -ne 0 ] && [ "$CLIENT" != builtin ]; then
+    if [ "$VIA_WEB" -ne 0 ] && [ "$CLIENT" != builtin ] && [ "$IN_CONTAINER" -eq 0 ]; then
         case "$CARRIER_OPT" in
             python) [ -n "$PYTHON" ] || { [ "$VIA_WEB" -eq 1 ] && die "--carrier python: no python3 on this machine"; note "no python3 here (--carrier python): the tunnel uses the SSH port only"; VIA_WEB=0; } ;;
             binary) [ -n "$CARRIER_TARGET" ] || { [ "$VIA_WEB" -eq 1 ] && die "--carrier binary: no prebuilt telepy-carrier for $OS/$ARCH"; note "no prebuilt telepy-carrier for $OS/$ARCH (--carrier binary): the tunnel uses the SSH port only"; VIA_WEB=0; } ;;
@@ -1259,6 +1307,7 @@ main() {
                    [ "$IS_ROOT" -eq 1 ] || die "--service procd needs root (writes /etc/init.d)" ;;
             systemd) have systemctl || die "--service systemd: no systemctl" ;;
             launchd) have launchctl || die "--service launchd: no launchctl" ;;
+            docker|compose) dj_engine ;;
         esac
     elif [ "$OS" = Linux ] && [ "$IS_ROOT" -eq 1 ] && [ -x /sbin/procd ] && [ -f /etc/rc.common ] && [ -d /etc/init.d ] && pidof procd >/dev/null 2>&1; then
         SERVICE=procd
@@ -1275,6 +1324,8 @@ main() {
         procd) SERVICE_DESC="procd (/etc/init.d, logread)" ;;
         systemd) if [ "$IS_ROOT" -eq 1 ]; then SERVICE_DESC="systemd (system unit)"; else SERVICE_DESC="systemd --user (stops at logout unless lingering)"; fi ;;
         launchd) if [ "$IS_ROOT" -eq 1 ]; then SERVICE_DESC="launchd (LaunchDaemon)"; else SERVICE_DESC="launchd (LaunchAgent, while logged in)"; fi ;;
+        docker) SERVICE_DESC="a Docker container (restarted by Docker)" ;;
+        compose) SERVICE_DESC="a Docker container from a compose file (restarted by Docker)" ;;
         loop) if have crontab; then SERVICE_DESC="background loop + @reboot crontab"; else SERVICE_DESC="background loop only (no crontab: not restarted at boot)"; fi ;;
     esac
     note "service manager: $SERVICE_DESC"
@@ -1332,7 +1383,15 @@ main() {
         [ -r "$f" ] || continue
         add_candidate "$(awk '{print $1}' "$f")" "$(awk '{print $2}' "$f")" "$f"
     done
-    if have ssh-keyscan; then
+    : > "$TMP/verified"
+    check_candidates
+    # The server is only asked for its keys when the files did not say: a scan is one connection for every kind of key,
+    # and OpenSSH (9.8 and later) counts each one that ends without a login; after about 15 in a short while it refuses
+    # this address, also for Telepy's own login. (Running the command a second time used to be enough.)
+    # (A container's client reads no RSA: there, only a key it can check will do.)
+    hk_enough='^0\|'
+    [ "$IN_CONTAINER" -eq 0 ] || hk_enough='^0\|[^|]*\|(ssh-ed25519|ecdsa-)'
+    if ! grep -qE "$hk_enough" "$TMP/verified" && have ssh-keyscan; then
         # No -T: on some OpenWrt builds a timeout makes ssh-keyscan give up at once (the same ppoll bug as below).
         # (Loop bodies end in `if`, never in a bare `[ ] && …`: under set -e a false test as the last command of a
         # pipeline's while loop would end the whole script silently.)
@@ -1350,25 +1409,20 @@ main() {
         : > "$TMP/learn.known_hosts"
         with_timeout 20 "$SSH_BIN" -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$TMP/learn.known_hosts" \
             -o HostKeyAlias=telepy-local -o PubkeyAuthentication=no -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o LogLevel=ERROR \
-            -p "$SSH_PORT" "telepy-probe@$SSH_HOST" true >/dev/null 2>&1 </dev/null || true
+            -p "$SSH_PORT" "$TARGET_USER@$SSH_HOST" true >/dev/null 2>&1 </dev/null || true
         while read -r h ty k rest; do if [ -n "$k" ]; then add_candidate "$ty" "$k" "learned over loopback"; fi; done < "$TMP/learn.known_hosts"
     fi
-    if [ "$CLIENT" = builtin ] && ! have ssh-keyscan; then
+    if [ "$CLIENT" = builtin ] && ! have ssh-keyscan && ! grep -qE "$hk_enough" "$TMP/verified"; then
         # What ssh-keyscan would do, with the built-in client: the key the server shows over loopback (the same trust:
         # nothing but root can sit between this process and 127.0.0.1), then verified strictly like the others.
-        lo_key=$(builtin_probe --no-proxy --user telepy-probe --server "$SSH_HOST:$SSH_PORT" | sed -n 's/^HOST_KEY=//p' | head -n 1 || true)
+        lo_key=$(builtin_probe --no-proxy --user "$TARGET_USER" --server "$SSH_HOST:$SSH_PORT" | sed -n 's/^HOST_KEY=//p' | head -n 1 || true)
         if [ -n "$lo_key" ]; then add_candidate "${lo_key%% *}" "${lo_key#* }" "telepy-carrier tunnel --probe"; fi
     fi
+    check_candidates
     HOST_KEYS_JSON=""
     HOST_KEY_SOURCE=""
     MISMATCHED=""
     NO_SERVER=0
-    printf '%s' "$CANDIDATES" | while IFS='|' read -r src pair rest; do
-        [ -n "$pair" ] || continue
-        set -- $pair
-        verify_host_key "$1" "$2" && rc=0 || rc=$?
-        printf '%s|%s|%s\n' "$rc" "$src" "$pair"
-    done > "$TMP/verified"
     while IFS='|' read -r rc src pair; do
         case "$rc" in
             0) HOST_KEYS_JSON="$HOST_KEYS_JSON${HOST_KEYS_JSON:+,}\"$pair\""; [ -n "$HOST_KEY_SOURCE" ] || HOST_KEY_SOURCE=$src
@@ -1447,6 +1501,8 @@ main() {
     case "$GATEWAY_HOST$GATEWAY_USER" in ""|*[!A-Za-z0-9._-]*) die "unexpected answer from Telepy (gateway host)" ;; esac
     case "$GATEWAY_ALIAS" in *[!A-Za-z0-9._-]*) die "unexpected answer from Telepy (gateway alias)" ;; esac
     ALIAS=${GATEWAY_ALIAS:-telepy-$GATEWAY_HOST-$GATEWAY_PORT}
+    # From here on the client is the one that will run in the container, and every check below is made from there.
+    [ "$IN_CONTAINER" -eq 0 ] || dj_prepare
     mkdir -p "$TMP/gw-home/.ssh"
     KNOWN_HOSTS_TMP="$TMP/gateway.known_hosts"
     : > "$KNOWN_HOSTS_TMP"
@@ -1595,6 +1651,7 @@ main() {
         if [ "$AUTH_TEST" -eq 1 ]; then say "  authorized_keys  found by a login during the install, among: $AUTH_CANDIDATES"
         else say "  authorized_keys  $AUTH_KEYS"; fi
         say "  service          $SERVICE_DESC"
+        [ "$IN_CONTAINER" -eq 0 ] || say "  container        reaches the SSH server at $DJ_FORWARD ($DJ_NET_DESC)"
         say "  gateway          $GATEWAY_USER@$GATEWAY_HOST:$GATEWAY_PORT (host key pinned: $STRICT)"
         say "  keepalive        ${COMPAT:+TCP only (compat mode) — }$KEEPALIVE_WHY"
         [ "$VIA_WEB" -eq 0 ] || say "  web port         $CARRIER_DESC"
@@ -1708,6 +1765,8 @@ main() {
         *) if [ "$PUB_HAD_D" -eq 0 ]; then PUB_NEW=1; fi ;;
     esac
 
+    [ "$IN_CONTAINER" -eq 0 ] || dj_check_key
+
     # --- register -----------------------------------------------------------------------------------
     step "Registering this machine with Telepy"
     COMPAT_JSON=""
@@ -1776,6 +1835,8 @@ main() {
     RECORD="$SSH_DIR/telepy-$INSTALL_ID.install"
     LAUNCHER="$SSH_DIR/telepy-$INSTALL_ID.sh"
     KNOWN_HOSTS="$SSH_DIR/telepy-$INSTALL_ID.known_hosts"
+    # From here files of the install are replaced: one that runs in a container, now or after this, is copied first.
+    dj_open
     cp "$KNOWN_HOSTS_TMP" "$KNOWN_HOSTS"
     chmod 600 "$KNOWN_HOSTS"
 
@@ -1865,7 +1926,7 @@ main() {
     TI_RETIRE_OTHERS=1; TI_ID=$INSTALL_ID; TI_DIR=$SSH_DIR; TI_USER=$TARGET_USER; TI_HOME=$TARGET_HOME; TI_SUDO=""; TI_SYSTEM=$IS_ROOT
     case "$SERVICE" in
         systemd) if [ "$IS_ROOT" -eq 1 ]; then TI_SERVICE=systemd; else TI_SERVICE=systemd-user; fi ;;
-        procd|launchd) TI_SERVICE=$SERVICE ;;
+        procd|launchd|docker|compose) TI_SERVICE=$SERVICE ;;
         *) TI_SERVICE=loop ;;
     esac
     # Whether the service can be started as this account at all is asked before anything older is touched.
@@ -1894,7 +1955,8 @@ main() {
         ti_add CARRIER_ARG "$CARRIER_FIRST"
         ti_set USER_AGENT "$CARRIER_UA"
     fi
-    ti_set FORWARD "$SSH_HOST:$SSH_PORT"
+    # In a container this machine's SSH server may have another address (SSH_ENDPOINT below stays the one seen from here).
+    if [ "$IN_CONTAINER" -eq 1 ]; then ti_set FORWARD "$DJ_FORWARD"; ti_set DOCKER_HOST "$DJ_ENDPOINT"; else ti_set FORWARD "$SSH_HOST:$SSH_PORT"; ti_carry "$RECORD" DOCKER_HOST; fi
     ti_set KEY "$KEY"
     ti_set KEEPALIVE 30
     if [ "$CLIENT" = openssh ]; then
@@ -1906,7 +1968,13 @@ main() {
     # jump host belong to the client they were written for, and a proxy only matters for the web port (one found in
     # this run's environment wins).
     if grep -q '^FORMAT=' "$RECORD" 2>/dev/null; then
-        [ "$WAY" = ssh ] || ti_carry "$RECORD" HTTP_PROXY
+        # A proxy is an address as the tunnel's client sees it: one of a container (host.docker.internal) means nothing to a
+        # service of this machine, and 127.0.0.1 is the container itself. The way to Telepy was just checked without it.
+        case "$IN_CONTAINER:$(sed -n 's/^SERVICE=//p' "$RECORD" | tail -n 1)" in
+            1:docker|1:compose) [ "$WAY" = ssh ] || ti_carry "$RECORD" HTTP_PROXY ;;
+            1:*|0:docker|0:compose) if grep -q '^HTTP_PROXY=..*' "$RECORD" && [ -z "${HTTPS_PROXY:-${https_proxy:-}}" ]; then warn "the earlier settings of this install name a proxy, which is not kept: it may be out of reach from where the tunnel runs now, and Telepy was reached without it. To use one, run the command again with HTTPS_PROXY set."; fi ;;
+            *) [ "$WAY" = ssh ] || ti_carry "$RECORD" HTTP_PROXY ;;
+        esac
         if [ "$(sed -n 's/^CLIENT=//p' "$RECORD" | tail -n 1)" = "$CLIENT" ]; then
             ti_carry "$RECORD" ARG PROXY_COMMAND PROXY_JUMP
             CARRIED=$(grep -E '^(ARG|PROXY_COMMAND|PROXY_JUMP)=' "$RECORD" 2>/dev/null | cut -c1-200 | tr '\n' ' ')
@@ -1943,7 +2011,9 @@ main() {
             fi
         fi
     fi
+    TI_COMMIT=dj_done
     ti_install || die "$TI_ERROR"
+    dj_over
     remove_earlier_layout
     [ -z "$TI_REPLACED" ] || say "this install ran as another service before ($TI_REPLACED): it was stopped and removed"
     [ -z "$TI_LEFT" ] || warn "an earlier service of this install is still on this device and this account may not remove it: $TI_LEFT. It would compete with the new one for the tunnel; run this again with sudo."
@@ -1971,6 +2041,11 @@ main() {
             NO_LOGS="none kept on this device. The job's state and last exit code: launchctl print ${TI_DOMAIN:-system}/$TI_NAME"
             say "installed the launchd job $TI_NAME"
             [ "$IS_ROOT" -eq 0 ] && { warn "as a LaunchAgent the tunnel runs while $CURRENT_USER is logged in; re-run with sudo to keep it running all the time"; BOOT=login; } ;;
+        docker|compose)
+            [ -z "$TI_FILE" ] || FILES="$FILES $TI_FILE"
+            LOGS="$(dj_sudo)docker logs -f $UNIT"
+            case "$OS:$DJ_OWNER" in Darwin:*|*:0:0) [ "$IS_ROOT" -eq 1 ] || BOOT=docker ;; esac
+            say "started the container $UNIT$([ "$TI_SERVICE" = docker ] || printf ' (compose file: %s)' "$TI_FILE")" ;;
         loop)
             NO_LOGS="none kept on this device. To see what the tunnel's command prints: sh $LAUNCHER try"
             if [ "$BOOT" = yes ]; then say "started in the background as $TI_AS; a crontab @reboot entry starts it after a reboot"
@@ -2019,6 +2094,7 @@ main() {
     say "  files installed        yes"
     case "$BOOT" in
         yes) say "  starts at boot         yes ($SERVICE_KIND: $SERVICE_NAME)" ;;
+        docker) say "  starts at boot         when Docker starts ($SERVICE_KIND: $SERVICE_NAME)" ;;
         login) say "  starts at boot         while $CURRENT_USER is logged in only ($SERVICE_KIND)" ;;
         no) say "  starts at boot         NO ($SERVICE_DESC)" ;;
         *) say "  starts at boot         unknown" ;;

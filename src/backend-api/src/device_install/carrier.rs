@@ -61,6 +61,9 @@ pub enum Skip {
     NoBuild,
     /// 伺服器的快取裡沒有可以送的（還沒抓到、或抓不到）。/ Nothing in the server's cache to send.
     NotCached,
+    /// 在 Docker 容器裡跑：載體掛在容器裡，換檔案不會換到它；重新執行 Docker 的一行指令就是新的。/ Runs in a Docker
+    /// container: the carrier is mounted there, so replacing the file does not reach it; the Docker command run again does.
+    Container,
 }
 
 /// 從盤點找出載體：跑著的、這條隧道的 ssh（或內建 client）指令。/ Find the carrier from the survey: the running ssh (or
@@ -71,6 +74,9 @@ pub fn locate(survey: &[AccountResult], install_id: &str) -> Result<Located, Ski
     }
     if survey.iter().any(|a| a.platform == Some(Platform::Windows)) {
         return locate_windows(survey, install_id);
+    }
+    if super::plan::in_container(survey, &super::names::Names::new(install_id)) {
+        return Err(Skip::Container);
     }
     let mut found: Option<(String, bool, String)> = None; // (hint, builtin, run user)
     for a in survey {

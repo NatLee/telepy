@@ -150,6 +150,8 @@ pub const KEYS: &[KeyDef] = &[
     key("SERVICE", Group::Telepy),
     key("SERVICE_NAME", Group::Telepy),
     key("SERVICE_FILE", Group::Telepy),
+    // 容器在哪個 Docker 引擎裡（一台機器可能有兩個）。/ The Docker engine a container is in (a machine may have two).
+    key("DOCKER_HOST", Group::Telepy),
     key("RUN_USER", Group::Telepy),
     key("KEY", Group::Machine),
     key("KEEPALIVE", Group::Machine),

@@ -34,7 +34,7 @@ fi
 FORMAT="" INSTALL_ID="" CLIENT="" CLIENT_BIN="" GATEWAY_USER="" LOGIN_TAG="" GATEWAY_HOST="" GATEWAY_PORT=""
 HOST_KEY_ALIAS="" HOST_KEY_CHECK="" KNOWN_HOSTS="" WAY="" WS_URL="" CARRIER="" USER_AGENT="" KEY="" FORWARD=""
 SERVICE="" SERVICE_NAME="" SERVICE_FILE="" KEEPALIVE="" KEEPALIVE_COUNT="" TCP_KEEPALIVE="" PROXY_COMMAND="" PROXY_JUMP=""
-HTTP_PROXY_URL="" DBCLIENT_KNOWN_HOSTS=""
+HTTP_PROXY_URL="" DBCLIENT_KNOWN_HOSTS="" DOCKER_AT=""
 while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in ""|"#"*) continue ;; esac
     key=${line%%=*}
@@ -60,6 +60,7 @@ while IFS= read -r line || [ -n "$line" ]; do
         SERVICE) SERVICE=$val ;;
         SERVICE_NAME) SERVICE_NAME=$val ;;
         SERVICE_FILE) SERVICE_FILE=$val ;;
+        DOCKER_HOST) DOCKER_AT=$val ;;
         KEEPALIVE) KEEPALIVE=$val ;;
         KEEPALIVE_COUNT) KEEPALIVE_COUNT=$val ;;
         TCP_KEEPALIVE) TCP_KEEPALIVE=$val ;;
@@ -265,6 +266,16 @@ uninstall() {
             fi
             pid=$(cat "$DIR/telepy-$INSTALL_ID.pid" 2>/dev/null)
             if is_my_loop "$pid"; then kill "$pid" 2>/dev/null; fi ;;
+        docker|compose)
+            command -v docker >/dev/null 2>&1 || fail "there is no docker command here to stop the container $SERVICE_NAME with" 69
+            # The engine the install used, whichever one is the default now. An account that may not use it goes through
+            # sudo, as the install did. By the install's label, whatever the container is called now.
+            dk="docker${DOCKER_AT:+ -H $DOCKER_AT}"
+            $dk ps -q >/dev/null 2>&1 || dk="as_root $dk"
+            ids=$($dk ps -aq --filter "label=telepy.install=$INSTALL_ID" 2>/dev/null) || fail "Docker does not answer; the container $SERVICE_NAME and its files were left" 69
+            for c in $ids; do $dk rm -f "$c" >/dev/null 2>&1; done
+            ids=$($dk ps -aq --filter "label=telepy.install=$INSTALL_ID" 2>/dev/null) && [ -z "$ids" ] || fail "could not remove the container $SERVICE_NAME" 77
+            [ -z "$SERVICE_FILE" ] || rm -f "$SERVICE_FILE" ;;
         *) fail "$CONF: SERVICE is $SERVICE, so this script does not know how to stop it" ;;
     esac
     if [ "$SERVICE" != loop ] && [ -n "$SERVICE_FILE" ] && [ -e "$SERVICE_FILE" ]; then
@@ -280,6 +291,8 @@ uninstall() {
         rm -f "$DBCLIENT_KNOWN_HOSTS.telepy-tmp" "$DBCLIENT_KNOWN_HOSTS.telepy-lines"
     fi
     base="$DIR/telepy-$INSTALL_ID"
+    # The copy a replacement keeps, when one was cut off.
+    [ ! -d "$base.before" ] || { ( cd "$base.before" && rm -f ./telepy-* ); rmdir "$base.before"; }
     rm -f "$base.known_hosts" "$base-ws.bin" "$base-ws.py" "$base.pid" "$CONF" "$SELF"
     printf 'Stopped the tunnel and removed its files.'
     [ -z "$KEY" ] || printf ' The key %s and the Telepy line in authorized_keys were kept; delete them if you no longer need them.' "$KEY"

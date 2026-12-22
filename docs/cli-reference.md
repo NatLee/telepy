@@ -60,10 +60,10 @@ Every command also takes `--server <url>` and `--token tpt_…` (or `TELEPY_URL`
 | `telepy keys` | Your SSH keys in Telepy and which of them this computer has; `--json` | — |
 | `telepy keys add [file]` | Add this computer's key: the Keys page opens with it filled in and you confirm it there; `--name`, `--device <target>` | — |
 | `telepy keys check <target>` | Hop by hop, whether `telepy ssh` gets in; `--yes` puts your key on the device's list for that account, `--json` | `tunnels:read` (`--yes`: `ssh:exec`) |
-| `telepy join --print` | Make a one-time command that adds a device and print it alone on standard output; `--name`, `--via auto\|ssh\|web`, `--no-sudo` or `--windows`, `--wait`, `--json` | `tunnels:join` |
+| `telepy join --print` | Make a one-time command that adds a device and print it alone on standard output; `--name`, `--via auto\|ssh\|web`, `--no-sudo`, `--docker`, `--compose` or `--windows`, `--wait`, `--json` | `tunnels:join` |
 | `telepy join status <id>` / `wait <id>` / `cancel <id>` | Where a join command is; wait until its device is in; cancel one nobody has used; `status --json` | `tunnels:join` |
 | `telepy rejoin <tunnel> --now` | Telepy runs that rejoin on the device itself, through its tunnel (owner only; Linux and OpenWrt); never retried | `tunnels:join`, `ssh:exec` |
-| `telepy rejoin <tunnel> --print` | A command that sets that tunnel up again on its device with its own key (owner only); `--no-sudo` or `--windows`, `--wait`, `--json` | `tunnels:join` |
+| `telepy rejoin <tunnel> --print` | A command that sets that tunnel up again on its device with its own key (owner only); `--no-sudo`, `--docker`, `--compose` or `--windows`, `--wait`, `--json` | `tunnels:join` |
 | `telepy doctor` | Check the server, the sign-in, scopes, expiry, the local ssh tools and the version | — |
 | `telepy update` | Update telepy; `--check`, `--to <version>` | — |
 | `telepy uninstall` | Remove telepy from this computer after listing everything it put here; `--dry-run`, `--yes`, `--purge` (ssh hosts too) | — |

@@ -59,6 +59,7 @@ export const wayIn: Record<keyof typeof source, string> = {
     "wayIn.block.needs_root": "システムサービスとして動いていますが、root を使えるログインアカウントがありません。root をログインアカウントに加えるか、パスワードなしの sudo を許可してから再確認してください。または、デバイスの前で「このトンネルをデバイスで追加し直す」のコマンドを sudo で実行してください。",
     "wayIn.block.unknown_owner": "トンネルを動かしているアカウントがログインアカウントにありません。追加してから再確認してください。",
     "wayIn.block.odd_command": "コマンドが相対パスの鍵や特殊な文字を使っているため、Telepy は書き換えません。1 行のコマンドでデバイスを追加し直してください。",
+    "wayIn.block.container": "このトンネルは Docker コンテナで動いているため、ここからは切り替えられません。「このトンネルをデバイスで追加し直す」の Docker コマンドを、デバイスでもう一度実行してください。",
     "wayIn.block.dbclient": "このデバイスは Dropbear の dbclient で接続しています。Telepy は、このようなインストールの接続方法をここからは切り替えません。変えるには、デバイスで 1 行のコマンドをもう一度実行してください。",
     "wayIn.block.unsupported": "/etc/rc.local に手書きされた行から起動しているので、Telepy は置き換えません。1 行のコマンドでデバイスを追加し直してください。",
     "wayIn.block.extra": "デバイスで余分なサービスのコピーが動いています。先に下の「デバイス上のインストール」で外してください。",

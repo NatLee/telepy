@@ -15,7 +15,7 @@ No port forwarding, no VPN, no public IP. The device only needs to reach the int
 ### Connect devices
 
 - **One command to add a device.** On Linux, macOS, OpenWrt and Windows you paste a single line. The script checks what the device has, sets everything up, and waits until Telepy can actually log in. A Linux or OpenWrt device (x86-64 or ARM) without a usable `ssh` gets a small built-in client.
-- **A wizard for everything else.** Docker and appliances get a step-by-step guide with ready-made scripts.
+- **A wizard for everything else.** Appliances and special cases get a step-by-step guide with ready-made scripts.
 - **Gets out wherever it can.** Devices use the SSH port. When only HTTPS gets out, they carry SSH inside a WebSocket on the web port instead.
 - **Health at a glance.** Online, degraded or offline, latency per hop, uptime, public and LAN addresses, plus a daily look at disk, memory and load.
 - **Ready for hundreds of devices.** Labels, pins, personal groups, and a search that understands things like `status:down` or `label:env=prod`.
@@ -155,7 +155,8 @@ cd ~/telepy && docker compose exec backend telepy-server doctor
 ### Add your first device
 
 - **Linux, macOS, OpenWrt, Windows:** go to **Tunnels → Create Tunnel → One command** (for a Windows PC, pick **Windows** above the command). Run the command on the device and watch the page tick through each step until it turns green.
-- **Docker and the rest:** choose **Step by step**. The wizard gives you a script for your platform and checks the login at the end.
+- **Docker or Docker Compose:** the same page, the same one line: pick **Docker** or **Docker Compose** above the command and the tunnel runs in a small container.
+- **The rest:** choose **Step by step**. The wizard gives you a script for your platform and checks the login at the end.
 
 Once the tunnel shows **Online**, the terminal, files, desktop and browser buttons on its card are ready.
 
