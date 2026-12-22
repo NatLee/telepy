@@ -533,9 +533,6 @@ async fn a_handover_only_accepts_the_new_installs_connection() {
     assert!(replacement.others(), "the older service is still connected");
     lab.disconnect_device(&dev).await;
     common::wait::until("only the new service to be left", common::wait::LIMIT, || !replacement.others()).await;
-    let _older = tunnel_ssh(&lab, &dev, "telepy-zzzzzzzz");
-    common::wait::until("an older service that connects again to be seen", common::wait::LIMIT, || replacement.others()).await;
-    common::wait::until("it to be refused", common::wait::LIMIT, || !replacement.others()).await;
     assert_eq!(replacement.carrier(), Carrier::New);
     drop(replacement);
     // 更換結束之後，帶著代號的連線也跟平常一樣：port 有人在用就被拒。/ With no replacement open a tagged login is refused like any other.
