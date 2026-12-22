@@ -279,7 +279,7 @@ export function AiActivityView({ scope }: { scope: ViewScope }) {
                                     <SelectContent>
                                         <SelectItem value={ALL}>{t("activity.allApps")}</SelectItem>
                                         {apps.map((g) => (
-                                            <SelectItem key={g.id} value={String(g.id)}>{isCliGrant(g) ? signInLabel(t, g) : g.client_name}</SelectItem>
+                                            <SelectItem key={g.id} value={String(g.id)}>{isCliGrant(g) ? signInLabel(t, g, apps) : g.client_name}</SelectItem>
                                         ))}
                                     </SelectContent>
                                 </Select>

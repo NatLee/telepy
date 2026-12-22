@@ -114,7 +114,7 @@ export function ApiCallsView({ scope, tokens, signIns, machines }: { scope: View
         if (credKind === "token") return tokens?.find((x) => String(x.id) === credId)?.name ?? machines?.find((x) => String(x.id) === credId)?.name ?? rows.find((r) => String(r.token?.id) === credId)?.token?.name ?? `#${credId}`;
         if (credKind === "grant") {
             const g = signIns?.find((x) => String(x.id) === credId);
-            if (g) return signInLabel(t, g);
+            if (g) return signInLabel(t, g, signIns ?? []);
             const row = rows.find((r) => String(r.grant_id) === credId);
             const host = row ? cliHost(row.client_name) : null;
             return row ? (host !== null ? t("apiPage.calls.cliWho", { host: host || t("cliSignIns.unnamed") }) : row.client_name) : `#${credId}`;
@@ -164,7 +164,7 @@ export function ApiCallsView({ scope, tokens, signIns, machines }: { scope: View
                                             <SelectLabel>{t("apiPage.calls.groupSignIns")}</SelectLabel>
                                             {signIns!.map((g) => (
                                                 <SelectItem key={`g${g.id}`} value={`grant:${g.id}`}>
-                                                    {signInLabel(t, g)}
+                                                    {signInLabel(t, g, signIns ?? [])}
                                                 </SelectItem>
                                             ))}
                                         </SelectGroup>

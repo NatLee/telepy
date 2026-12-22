@@ -39,9 +39,15 @@ export function grantHost(g: Pick<GrantLike, "client_name" | "kind" | "cli_host"
  * A CLI sign-in's name in a menu: `CLI · mac`, plus a note for one made with a code. Two of the same name (one by
  * browser, one by code) can exist at once, and nobody checked the name of the latter.
  */
-export function signInLabel(t: (key: TranslationKey, vars?: Record<string, string | number>) => string, g: Pick<GrantLike, "client_name" | "kind" | "cli_host" | "device">): string {
-    const who = t("apiPage.calls.cliWho", { host: grantHost(g) || t("cliSignIns.unnamed") });
-    return g.device ? `${who} · ${t("cliSignIns.withCode")}` : who;
+export function signInLabel<T extends Pick<GrantLike, "id" | "client_name" | "kind" | "cli_host" | "device">>(t: (key: TranslationKey, vars?: Record<string, string | number>) => string, g: T, menu: readonly T[] = []): string {
+    const base = (x: T) => {
+        const who = t("apiPage.calls.cliWho", { host: grantHost(x) || t("cliSignIns.unnamed") });
+        return x.device ? `${who} · ${t("cliSignIns.withCode")}` : who;
+    };
+    // 同一台電腦用代碼登入兩次，兩筆都在（代碼的不會取代）：選單裡加編號才分得出來。
+    // Two code sign-ins from one computer both stay (a code replaces nothing), so a menu tells them apart by number.
+    const name = base(g);
+    return menu.some((x) => x.id !== g.id && isCliGrant(x) && base(x) === name) ? `${name} · #${g.id}` : name;
 }
 
 /** 最後活動：用過就是最後使用時間，否則是登入時間。/ Last activity: the last use, else when it signed in. */

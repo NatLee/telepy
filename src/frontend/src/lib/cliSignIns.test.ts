@@ -36,9 +36,17 @@ test("the limit matches the backend", () => {
     assert.equal(Number(m[1]), CLI_SIGNIN_LIMIT);
 });
 
-test("two sign-ins of one name read differently when one was made with a code", () => {
+test("sign-ins of one name read differently in a menu", () => {
     const t = (key: string, vars?: Record<string, string | number>) => (key === "apiPage.calls.cliWho" ? `CLI · ${vars?.host}` : key);
-    assert.equal(signInLabel(t, { client_name: "telepy CLI (mac)", kind: "cli", cli_host: "mac" }), "CLI · mac");
-    assert.equal(signInLabel(t, { client_name: "telepy CLI (mac)", kind: "cli", cli_host: "mac", device: true }), "CLI · mac · cliSignIns.withCode");
-    assert.equal(signInLabel(t, { client_name: "telepy CLI" }), "CLI · cliSignIns.unnamed");
+    const mac = g(1, "telepy CLI (mac)", null);
+    const code = (id: number) => g(id, "telepy CLI (mac)", null, { device: true });
+    const menu = [mac, code(2), code(3), g(4, "Cursor", null)];
+    const cases: [string, GrantLike, GrantLike[], string][] = [
+        ["by browser", mac, menu, "CLI · mac"],
+        ["with a code, twice", code(2), menu, "CLI · mac · cliSignIns.withCode · #2"],
+        ["with a code, once", code(2), [mac, code(2)], "CLI · mac · cliSignIns.withCode"],
+        ["outside a menu", code(3), [], "CLI · mac · cliSignIns.withCode"],
+        ["no name", g(5, "telepy CLI", null), menu, "CLI · cliSignIns.unnamed"],
+    ];
+    for (const [what, x, all, want] of cases) assert.equal(signInLabel(t, x, all), want, what);
 });
