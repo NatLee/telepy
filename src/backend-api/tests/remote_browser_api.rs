@@ -277,6 +277,11 @@ async fn offline_device_reports_device_offline() {
     let log = KasmLog::default();
     let kasm = mock_kasm(log.clone(), 1).await;
     let (token, tunnel_id) = setup(&mut app, &kasm).await;
+    // 找不到瀏覽器容器也一樣：先說裝置離線。/ Even with no browser container to be found: the device being offline comes first.
+    let mut config = app.state.config.clone();
+    config.kasm_host = "kasm.invalid".into();
+    app.state = telepy_server::state::AppState::new(config, app.state.db.clone()).unwrap();
+    app.router = telepy_server::app::build(app.state.clone());
     let me: i64 = sqlx::query_scalar("SELECT id FROM auth_user WHERE username = 'admin'").fetch_one(&app.state.db.read).await.unwrap();
     let mut rx = app.state.hub.subscribe_user(me);
     let r = app.post(&format!("/api/reverse/server/{tunnel_id}/remote-browser/start"), Some(&token), json!({"username": "ubuntu", "progress_id": "tab-1"})).await;

@@ -10,7 +10,7 @@ import type { SpotState } from "./flow.ts";
 export interface ProxyTunnel {
     id: number;
     name: string;
-    online: boolean | null;
+    online: boolean;
     accounts: string[];
     default_account: string | null;
     blocked: "step_up" | "no_account" | "offline" | null;

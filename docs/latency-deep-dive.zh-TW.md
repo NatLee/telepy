@@ -150,7 +150,7 @@ You ●──23ms──● Telepy ●──87ms──● Device   Σ 110ms
 <summary>程式裡的名字（給貢獻者）</summary>
 
 - 探測是 `Gateway::probe_latency`，逾時 `PROBE_TIMEOUT` 4 秒，間隔取自 `GATEWAY_PROBE_INTERVAL_SECS`（預設 15）。結果寫進 `StatusState::record_probes`，它替每個連接埠記下 RTT 和連續失敗次數。
-- 量不到的連接埠不會出現在延遲表裡，而不是 0。gateway 沒在跑時，`StatusState::latency()` 回 `None`，那一輪就不廣播。
+- 量不到的連接埠不會出現在延遲表裡，而不是 0。
 - 廣播迴圈是後端的連接埠監控（每 5 秒一輪）。常數：`FLAP_THRESHOLD` 2（上線／離線防彈跳）、5 ms 變動門檻、6 輪 keep-alive、`DEGRADED_AFTER` 2。
 - 訊息：`/ws/notifications/` 上的 `UPDATE-TUNNEL-LATENCY {latency: {"<port>": rtt_ms}}`；`/ws/tunnel_connection/{id}/` 上的 `latency_update {tunnel_id, reverse_port, rtt_ms}`；健康狀態變化是 `UPDATE-TUNNEL-HEALTH {tunnel_id, name, port, health}`。
 - 健康狀態有 `online` / `degraded` / `offline` / `never`，參考 Cloudflare Tunnel 的分法。gateway 會寫 `degraded` / `recovered` 事件。列表項目帶 `health`，前端再把它和即時的連接埠狀態合起來。
