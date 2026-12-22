@@ -23,6 +23,7 @@ export const tunnelPage: Record<keyof typeof source, string> = {
     "tunnelPage.attention": "対応が必要",
     "tunnelPage.attn.claimed": "このマシンは別のアカウントが管理しているため、Telepy は接続を拒否しています。",
     "tunnelPage.attn.hostKey": "デバイスが別のホスト鍵を提示しました。誰かが確認するまで接続はブロックされます。",
+    "tunnelPage.attn.left": "トンネルのサービスがデバイス上でアンインストールされたため、再びセットアップするまでオフラインのままです。戻す予定がなければトンネルを削除してください。",
     "tunnelPage.attn.degraded": "トンネルはつながっていますが、デバイスの SSH サーバーが応答しません。",
     "tunnelPage.attn.deviceWarning": "デバイスが {count} 件の問題を報告しています（ディスクがほぼ満杯など）。",
     "tunnelPage.attn.extraInstall": "デバイスで余分なトンネルサービスが {count} 個動いています。",

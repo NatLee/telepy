@@ -315,4 +315,9 @@ pub(super) const COLUMNS: &[(&str, &str, &str)] = &[
     ("site_settings_sitesettings", "signin_device_code", "bool NOT NULL DEFAULT 0"),
     // 只做 device flow 的 client（`telepy login` 用代碼登入時註冊的；沒有 redirect URI）。/ A device-flow-only client (no redirect URIs).
     ("telepy_oauth_client", "device", "bool NOT NULL DEFAULT 0"),
+    // 裝置自己說通道的服務在那邊被移除了（gateway 的 `telepy-leave`）：什麼時候、從哪個位址說的。只是個記號，通道還在；
+    // 轉發再登記上來（`db::periods::open`）就清掉。/ The device said its tunnel service was removed there (the gateway's
+    // `telepy-leave`): when, and from which address. A mark only, the tunnel stays; it goes when a forward registers again.
+    ("authorized_keys_reverseserverauthorizedkeys", "left_at", "datetime NULL"),
+    ("authorized_keys_reverseserverauthorizedkeys", "left_from", "varchar(64) NULL"),
 ];

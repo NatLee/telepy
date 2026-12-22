@@ -236,6 +236,15 @@ impl TelepyMcp {
         crate::monitor::health(self.state.status.online(reverse_port), failures, true).as_str()
     }
 
+    /// 裝置說它那邊的通道服務被移除了的時間（連著的時候不算）。/ When the device said its tunnel service was removed
+    /// there (not while it is connected).
+    pub(super) fn left_at(&self, t: &crate::db::tunnels::Tunnel) -> Option<String> {
+        if self.state.status.online(t.reverse_port) {
+            return None;
+        }
+        t.left_at.as_deref().map(crate::util::db_to_iso_utc_z)
+    }
+
     pub(super) fn rtt(&self, reverse_port: i64) -> Option<f64> {
         u16::try_from(reverse_port).ok().and_then(|p| self.state.status.latency().get(&p).copied())
     }

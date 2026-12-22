@@ -379,6 +379,53 @@ async fn the_built_in_client_runs_the_tunnel_without_any_ssh_on_the_device() {
     assert!(String::from_utf8_lossy(&out.stdout).starts_with(public.rsplit_once(' ').unwrap().0), "OpenSSH reads the key");
 }
 
+/// `tunnel --leave`（啟動腳本的 uninstall 對內建 client 跑的）：用通道的金鑰登入、不開通道，說一聲「這條通道的服務在這邊
+/// 被移除了」，把 Telepy 的回答印出來。Telepy 只留一個記號；通道連著的時候不算數。
+/// `tunnel --leave` (what the launcher's uninstall runs for the built-in client): log in with the tunnel's key, open
+/// no tunnel, say that this tunnel's service was removed here, and print Telepy's answer. Telepy only leaves a mark,
+/// and it does not count while the tunnel is connected.
+#[tokio::test]
+async fn the_built_in_client_tells_telepy_its_tunnel_was_removed_here() {
+    let Some(lab) = Lab::start().await else { return };
+    assert_eq!(telepy_carrier::tunnel::LEAVE_COMMAND, telepy_server::gateway::leave::COMMAND, "the client says the word the gateway takes");
+    let alice = lab.user("alice").await;
+    let pi = lab.machine("leave-pi", &[("ubuntu", &[&lab.service])], false).await;
+    let dev = tunnel_row(&lab, &alice, "builtin-leave", &pi).await;
+    let tmp = lab.dir.path().join("leave-tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let known = lab.dir.path().join("leave.known_hosts");
+    std::fs::write(&known, lab.app.state.gateway.host_public_keys().iter().map(|k| format!("telepy-127.0.0.1-{} {k}\n", lab.gw_port)).collect::<String>()).unwrap();
+    let (key, known_s, server) = (dev.key.path.display().to_string(), known.display().to_string(), format!("127.0.0.1:{}", lab.gw_port));
+    let common_args = ["--no-proxy".to_string(), "--identity".into(), key.clone(), "--known-hosts".into(), known_s.clone(), "--server".into(), server.clone()];
+    let leave = async || {
+        let out = tokio::process::Command::new(BIN).args(["tunnel", "--leave"]).args(&common_args).env("TMPDIR", &tmp).stdin(std::process::Stdio::null()).output().await.unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    let left = async || telepy_server::db::tunnels::by_id(&lab.app.state.db, dev.tunnel_id).await.unwrap().expect("the tunnel stays").left_at;
+
+    // 通道連著（內建 client 自己跑著）：不算數，通道照樣在線。/ While the tunnel is up (the built-in client itself
+    // runs it): it does not count, and the tunnel stays up.
+    let mut tunnel = spawn_tunnel(&tmp, &[common_args.to_vec(), vec!["--forward".into(), format!("0:127.0.0.1:{}", pi.port)]].concat());
+    assert!(wait_forward(&lab, dev.reverse_port).await, "{}", stderr_of(&mut tunnel).await);
+    let (code, out, err) = leave().await;
+    assert_eq!((code, out.as_str()), (Some(1), "TELEPY|left|connected\n"), "{err}");
+    assert!(left().await.is_none() && listening(&lab, dev.reverse_port));
+
+    // 停掉之後：記上了；再說一次，早就知道了。/ Once it is stopped: the mark is set; said again, it was known.
+    tunnel.kill().await.unwrap();
+    assert!(wait_released(&lab, dev.reverse_port).await);
+    let (code, out, err) = leave().await;
+    assert_eq!((code, out.as_str()), (Some(0), "TELEPY|left|noted\n"), "{err}");
+    assert!(left().await.is_some());
+    let (code, out, err) = leave().await;
+    assert_eq!((code, out.as_str()), (Some(0), "TELEPY|left|known\n"), "{err}");
+
+    // 沒登記的金鑰說不了這句話。/ A key Telepy does not know cannot say it.
+    let stranger = lab.keygen("leave-stranger");
+    let out = tokio::process::Command::new(BIN).args(["tunnel", "--leave", "--no-proxy", "--identity"]).arg(&stranger.path).args(["--known-hosts", &known_s, "--server", &server]).output().await.unwrap();
+    assert!(out.status.code() == Some(1) && out.stdout.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
 // ------------------------------------------------------------------ back to the SSH port
 
 /// 讓 `port` 變成 gateway 的 SSH port（一個轉到 gateway 的 TCP 轉發）：像重啟後晚幾秒才開的 port 轉發。

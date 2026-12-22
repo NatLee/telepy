@@ -820,7 +820,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         let client = d.join("client");
-        std::fs::write(&client, format!("#!/bin/sh\necho started >> {}/ran\nexec sleep 300\n", d.display())).unwrap();
+        // （uninstall 會用同一個 client 跟 Telepy 說一聲：那一次馬上結束。）/ (The uninstall says a word to Telepy with
+        // the same client: that run ends at once.)
+        std::fs::write(&client, format!("#!/bin/sh\ncase \" $* \" in *\" telepy-leave \"*) exit 1 ;; esac\necho started >> {}/ran\nexec sleep 300\n", d.display())).unwrap();
         std::fs::set_permissions(&client, std::fs::Permissions::from_mode(0o755)).unwrap();
         let conf = GOOD.replace("SERVICE=systemd", "SERVICE=loop").replace("CLIENT_BIN=/usr/bin/ssh", &format!("CLIENT_BIN={}", client.display()));
         let launcher = d.join("telepy-k7m2q9xd.sh");
@@ -923,17 +925,26 @@ mod tests {
             no_ps: bool,
             read_only: bool,
             sudo: &'static str,
+            /// Telepy 對「這條通道在這邊被移除了」的回答（空的 = 沒回答）。/ Telepy's answer to "the tunnel was removed
+            /// here" (empty: none).
+            telepy: &'static str,
             status: i32,
             line_goes: bool,
             key_goes: bool,
             says: &'static [&'static str],
         }
         const OURS: Option<&str> = Some("ssh-ed25519 AAAAC3TELEPY telepy-tunnel-7");
-        let base = Case { name: "", args: &["--keys"], key: "telepy_tunnel_ed25519", line: OURS, others: &[], crontab: "", holder: false, no_ps: false, read_only: false, sudo: NO_SUDO, status: 0, line_goes: true, key_goes: true, says: &[] };
+        let base = Case { name: "", args: &["--keys"], key: "telepy_tunnel_ed25519", line: OURS, others: &[], crontab: "", holder: false, no_ps: false, read_only: false, sudo: NO_SUDO, telepy: "", status: 0, line_goes: true, key_goes: true, says: &[] };
         let kept_both = Case { line_goes: false, key_goes: false, ..base };
         let key_kept = Case { key_goes: false, ..base };
         let cases = [
-            Case { name: "not told, not at a terminal", args: &[], says: &["Kept Telepy's login key in", "delete this line: ssh-ed25519 AAAAC3TELEPY telepy-tunnel-7", "Kept the key", "still listed in Telepy, as offline", "(https://telepy.example)"], ..kept_both },
+            Case { name: "not told, not at a terminal", args: &[], says: &["Kept Telepy's login key in", "delete this line: ssh-ed25519 AAAAC3TELEPY telepy-tunnel-7", "Kept the key", "Telepy could not be told. If the tunnel is still listed there, it shows as offline", "(https://telepy.example)"], ..kept_both },
+            // Telepy 的回答決定最後那一句。/ Telepy's answer decides the last line.
+            Case { name: "Telepy notes it", telepy: "TELEPY|left|noted", says: &["Telepy was told that the tunnel was removed here", "(https://telepy.example)", "Deleted the key"], ..base },
+            Case { name: "Telepy knew", telepy: "TELEPY|left|known\r", says: &["Telepy was told that the tunnel was removed here"], ..base },
+            Case { name: "Telepy still sees it connected", telepy: "TELEPY|left|connected", says: &["Telepy still sees this tunnel connected"], ..base },
+            Case { name: "not the install Telepy has on record", telepy: "TELEPY|left|other", says: &["This was not the install Telepy has on record"], ..base },
+            Case { name: "an answer that is not Telepy's", telepy: "Welcome to some other server; TELEPY|left|noted", says: &["Telepy could not be told"], ..base },
             Case { name: "told to keep", args: &["--keep-keys"], says: &["Kept Telepy's login key in", "Kept the key"], ..kept_both },
             Case { name: "told to remove", says: &["Removed Telepy's login key from", "Deleted the key"], ..base },
             // 同一條通道裝了兩次（同一個 gateway）：兩樣都留。/ The same tunnel installed twice (the same gateway): both stay.
@@ -1026,7 +1037,10 @@ mod tests {
                 // ones are this machine's.
                 let bin = d.join("bin");
                 std::fs::create_dir(&bin).unwrap();
-                let mut stubs = vec![("crontab", format!("#!/bin/sh\n[ \"$1\" = -l ] || exit 1\ncat <<'CRON'\n{}\nCRON\n", fill(c.crontab))), ("sudo", c.sudo.to_string())];
+                // client 的替身：記下它拿到的參數、那時金鑰還在不在，印出 Telepy 的回答。/ The client's stand-in notes its
+                // arguments and whether the key was still there, and prints Telepy's answer.
+                let client = format!("#!/bin/sh\nfor a in \"$@\"; do printf '[%s]' \"$a\"; done > '{d}/client-args'\n[ ! -f '{k}' ] || : > '{d}/client-had-key'\nprintf '%s\\n' '{answer}'\n[ -n '{answer}' ]\n", d = d.display(), k = key.display(), answer = c.telepy);
+                let mut stubs = vec![("crontab", format!("#!/bin/sh\n[ \"$1\" = -l ] || exit 1\ncat <<'CRON'\n{}\nCRON\n", fill(c.crontab))), ("sudo", c.sudo.to_string()), ("client", client)];
                 if c.no_ps {
                     stubs.push(("ps", "#!/bin/sh\nexit 1\n".to_string()));
                 }
@@ -1034,7 +1048,7 @@ mod tests {
                     std::fs::write(bin.join(name), body).unwrap();
                     std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
                 }
-                let mut conf = format!("{}TUNNEL_ID=7\nSERVER=https://telepy.example\nKEY={}\nAUTHORIZED_KEYS={}\n", GOOD.replace("SERVICE=systemd", "SERVICE=loop"), key.display(), auth.display());
+                let mut conf = format!("{}TUNNEL_ID=7\nSERVER=https://telepy.example\nKEY={}\nAUTHORIZED_KEYS={}\n", GOOD.replace("SERVICE=systemd", "SERVICE=loop").replace("CLIENT_BIN=/usr/bin/ssh", &format!("CLIENT_BIN={}/bin/client", d.display())), key.display(), auth.display());
                 if let Some(line) = c.line {
                     conf.push_str(&format!("AUTHORIZED_KEYS_LINE={}\n", fill(line)));
                 }
@@ -1082,6 +1096,13 @@ mod tests {
                     assert!(out.contains(say), "missing {say:?}: {what}");
                 }
                 assert!(!d.join("ran").exists(), "nothing in the settings is executed: {what}");
+                // 跟 Telepy 說的那一次：登入、不開通道、只說那個字，而且是在金鑰還在的時候。/ The word to Telepy: a login
+                // with no tunnel and only that word, said while the key was still there.
+                if c.status != 64 {
+                    let said = std::fs::read_to_string(d.join("client-args")).unwrap_or_default();
+                    assert!(said.starts_with("[-T][-o][ConnectTimeout=15]") && said.ends_with("[telepy-k7m2q9xd@gw.example][telepy-leave]") && !said.contains("[-R]") && !said.contains("[-NT]"), "{said}: {what}");
+                    assert!(d.join("client-had-key").exists(), "Telepy is told before the key goes: {what}");
+                }
                 let left: Vec<String> = std::fs::read_dir(d).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("telepy-k7m2q9xd") && *n != "telepy-k7m2q9xd.authorized.old" && c.status != 64).collect();
                 assert!(left.is_empty(), "no working file is left behind: {left:?}: {what}");
             }
@@ -1107,7 +1128,9 @@ mod tests {
             std::fs::set_permissions(bin.join("crontab"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
             let launcher = d.join("telepy-k7m2q9xd.sh");
             std::fs::write(&launcher, LAUNCHER).unwrap();
-            let conf = format!("{}KEY={}\nAUTHORIZED_KEYS={}\nAUTHORIZED_KEYS_LINE=ssh-ed25519 AAAAC3TELEPY telepy-tunnel-7\n", GOOD.replace("SERVICE=systemd", "SERVICE=loop"), key.display(), auth.display());
+            std::fs::write(bin.join("client"), "#!/bin/sh\nexit 1\n").unwrap();
+            std::fs::set_permissions(bin.join("client"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            let conf = format!("{}KEY={}\nAUTHORIZED_KEYS={}\nAUTHORIZED_KEYS_LINE=ssh-ed25519 AAAAC3TELEPY telepy-tunnel-7\n", GOOD.replace("SERVICE=systemd", "SERVICE=loop").replace("CLIENT_BIN=/usr/bin/ssh", &format!("CLIENT_BIN={}/bin/client", d.display())), key.display(), auth.display());
             std::fs::write(d.join("telepy-k7m2q9xd.install"), conf).unwrap();
             let pty = nix::pty::openpty(None, None).unwrap();
             let slave: std::fs::File = pty.slave.into();

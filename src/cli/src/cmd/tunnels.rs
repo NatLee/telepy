@@ -156,7 +156,7 @@ pub(crate) fn ls(api: &Api, a: &LsArgs) -> Result<()> {
                 json!({
                     "id": t["id"], "name": name_of(t), "health": t["health"], "latency_ms": latency_of(&d, t),
                     "accounts": acc, "labels": t["labels"], "group": t["group_id"].as_i64().and_then(|g| groups.as_ref()?.get(&g)),
-                    "last_seen_at": t["last_seen_at"], "permission": t["user_permission"], "pinned": t["pinned"],
+                    "last_seen_at": t["last_seen_at"], "left_at": t["left_at"], "permission": t["user_permission"], "pinned": t["pinned"],
                 })
             })
             .collect();
@@ -175,7 +175,7 @@ pub(crate) fn ls(api: &Api, a: &LsArgs) -> Result<()> {
         .map(|(t, acc)| {
             vec![
                 name_of(t).to_string(),
-                s(t, "health").to_string(),
+                health_word(t).to_string(),
                 table::ms(latency_of(&d, t)),
                 accounts_cell(acc.as_deref(), ","),
                 label_list(t).join(" "),
@@ -244,12 +244,33 @@ pub(crate) fn address_lines(e: &Value) -> Vec<(&'static str, String)> {
     out
 }
 
+/// 列表上的狀態：離線、而且裝置說通道的服務在它那邊被移除了，就寫 `removed`（不會自己回來）；其他照 `health`。純函式。
+/// The state a list shows: `removed` for an offline tunnel whose device said its service was removed there (it will
+/// not come back by itself), else the tunnel's `health`. Pure.
+pub(crate) fn health_word(t: &Value) -> &str {
+    if s(t, "health") == "offline" && t["left_at"].as_str().is_some() {
+        "removed"
+    } else {
+        s(t, "health")
+    }
+}
+
+/// 「在裝置上被移除了」那一句（沒有就 None）。/ The line for a tunnel removed on its device (None when it was not).
+fn left_note(t: &Value) -> Option<String> {
+    let at = t["left_at"].as_str().filter(|_| health_word(t) == "removed")?;
+    let from = t["left_from"].as_str().map(|ip| format!(" (said from {ip})")).unwrap_or_default();
+    Some(format!("its service was uninstalled on the device {}{from}", table::ago(Some(at), now())))
+}
+
 /// `status` 給人看的樣子：同樣的資訊分成四組（通道、位址、裝置、上線率）。
 /// `status` for people: the same facts in four groups (the tunnel, its addresses, the device, uptime).
 fn status_groups(t: &Value, latency: Option<f64>, acc: Option<&[String]>, conn: &Value, facts: &Value) -> Vec<ui::Group> {
     let mut tunnel = ui::Group::new("Tunnel");
     tunnel.row("name", name_of(t)).styled(color::BOLD);
-    tunnel.row("health", s(t, "health")).styled(color::health(s(t, "health")));
+    tunnel.row("health", health_word(t)).styled(color::health(health_word(t)));
+    if let Some(note) = left_note(t) {
+        tunnel.row("removed", note).hint("it stays offline until it is set up there again; delete the tunnel in Telepy if it is not coming back");
+    }
     tunnel.row("latency", table::ms(latency));
     tunnel.row("accounts", accounts_cell(acc, ", "));
     if !label_list(t).is_empty() {
@@ -314,7 +335,10 @@ pub(crate) fn status(api: &Api, a: &StatusArgs) -> Result<()> {
     }
     let line = |k: &str, v: String| outln!("{k:<12} {v}");
     line("name", color::out(color::BOLD, name_of(&t)));
-    line("health", color::out(color::health(s(&t, "health")), s(&t, "health")));
+    line("health", color::out(color::health(health_word(&t)), health_word(&t)));
+    if let Some(note) = left_note(&t) {
+        line("removed", format!("{note}; it stays offline until it is set up there again"));
+    }
     line("latency", table::ms(latency_of(&d, &t)));
     line("accounts", accounts_cell(acc.as_deref(), ", "));
     line("labels", label_list(&t).join(" "));

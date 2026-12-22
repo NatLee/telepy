@@ -95,6 +95,8 @@ export function notificationKind(msg: Msg): string | null {
             return msg.health === "degraded" ? "tunnel.degraded" : msg.health === "online" ? "tunnel.recovered" : null;
         case "TUNNEL-IP-CHANGED":
             return "tunnel.ip_changed";
+        case "TUNNEL-LEFT":
+            return "tunnel.left";
         case "HOST-KEY-CHANGED":
             return "tunnel.host_key_changed";
         case "DEVICE-CLAIM-ATTEMPT":

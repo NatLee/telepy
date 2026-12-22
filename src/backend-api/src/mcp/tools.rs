@@ -24,7 +24,7 @@ sshd opens the hop, no session needed).";
 
 #[tool_router(vis = "pub(super)")]
 impl TelepyMcp {
-    #[tool(description = "List the tunnels (devices) you can reach: id, name, labels, whether the device is online, its health (degraded = the tunnel is up but the device's SSH server does not answer), latency, your permission, the target usernames you may log in as, and your open sessions.", annotations(title = "List tunnels", read_only_hint = true, open_world_hint = false))]
+    #[tool(description = "List the tunnels (devices) you can reach: id, name, labels, whether the device is online, its health (degraded = the tunnel is up but the device's SSH server does not answer), left_at (when the tunnel's service was removed on the device itself: it stays offline until someone installs it there again), latency, your permission, the target usernames you may log in as, and your open sessions.", annotations(title = "List tunnels", read_only_hint = true, open_world_hint = false))]
     async fn list_tunnels(&self, Extension(parts): Extension<axum::http::request::Parts>) -> Result<CallToolResult, ErrorData> {
         let p = principal(&parts)?;
         let started = Instant::now();
@@ -51,6 +51,7 @@ impl TelepyMcp {
                     // 要人在網頁確認身分的隧道：agent 在上面開不了 session。/ Agents can't open sessions on these.
                     "requires_step_up": t.require_step_up,
                     "health": self.health(t.reverse_port),
+                    "left_at": self.left_at(t),
                     "rtt_ms": self.rtt(t.reverse_port),
                     "permission": eff.map(|e| e.label()),
                     "usernames": allowed.iter().map(|u| u.username.clone()).collect::<Vec<_>>(),
@@ -109,6 +110,7 @@ impl TelepyMcp {
             "name": tunnel.host_friendly_name,
             "online": self.state.status.online(tunnel.reverse_port),
             "health": self.health(tunnel.reverse_port),
+            "left_at": self.left_at(&tunnel),
             "rtt_ms": self.rtt(tunnel.reverse_port),
             "uptime_24h": db::tunnel_sessions::summary(db, tunnel.id).await.ok().and_then(|s| s.h24),
             "recent_events": events,

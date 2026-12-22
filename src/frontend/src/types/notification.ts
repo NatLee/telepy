@@ -11,6 +11,8 @@ export const NOTIFICATION_ACTIONS = {
     UPDATE_TUNNEL_PRESENCE: "UPDATE-TUNNEL-PRESENCE",
     // 裝置從另一家業者 / 另一個國家的 IP 連上來（或分不出來）：{tunnel_id, tunnel_name, ip, previous_ip, change: network|country|unknown, geo, previous_geo}（送給擁有者與 ADMIN；同業者換發的不送）。/ Device IP changed (owner + ADMIN).
     TUNNEL_IP_CHANGED: "TUNNEL-IP-CHANGED",
+    // 裝置說通道的服務在它那邊被移除了：{tunnel_id, tunnel_name, left_at, from, notify}（送給擁有者與 ADMIN；`notify` false = 只刷新列表，這一小時已經提醒過）。/ The device said its tunnel service was removed there (owner + ADMIN; `notify` false = refresh only, already told within the hour).
+    TUNNEL_LEFT: "TUNNEL-LEFT",
     // 隧道降級 / 恢復：{tunnel_id, port, health}（送給看得到它的人）。/ Degraded / recovered (tunnel audience).
     UPDATE_TUNNEL_HEALTH: "UPDATE-TUNNEL-HEALTH",
     TUNNEL_SHARED: "TUNNEL-SHARED",

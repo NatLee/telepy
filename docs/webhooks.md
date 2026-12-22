@@ -57,6 +57,7 @@ The last column marks the curated set that site-wide webhooks can subscribe to.
 | `tunnel.offline` / `tunnel.online` | Tunnel status | The owner and all sharees | ✓ |
 | `tunnel.degraded` / `tunnel.recovered` | Tunnel status | The owner and all sharees | ✓ |
 | `tunnel.ip_changed` | Device identity | The owner and ADMIN sharees. Only when the address moved to another network or country (see below) | ✓ |
+| `tunnel.left` | Device identity | The owner and ADMIN sharees. Someone uninstalled the tunnel's service on the device, and the device said so before it went; at most once an hour per tunnel | ✓ |
 | `tunnel.host_key_changed` | Device identity | The owner and all sharees | ✓ |
 | `device.claim_attempt` | Device identity | The owner and ADMIN sharees | ✓ |
 | `tunnel.device_warning` | Device identity | The owner and ADMIN sharees | ✓ |

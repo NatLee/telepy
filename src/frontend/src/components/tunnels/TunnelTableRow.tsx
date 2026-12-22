@@ -83,11 +83,11 @@ export function TunnelTableRow({ tunnel, isActive, latencyMs, sharedCount, ...ac
             {/* 狀態 + 延遲 / 最後上線 + 連線方式 / Status + latency / last seen + way in */}
             <td className="px-3 py-2 align-top">
                 <div className={cn(LINE, "gap-2 whitespace-nowrap")}>
-                    <TunnelStatusPill health={health} lastSeenAt={tunnel.last_seen_at} />
+                    <TunnelStatusPill health={health} lastSeenAt={tunnel.last_seen_at} leftAt={tunnel.left_at} />
                     {isActive && <LatencyIndicator rttMs={latencyMs} online={isActive} size="xs" />}
                 </div>
                 <div className={cn(QUIET_LINE, "gap-x-2")}>
-                    {health === "offline" && <TunnelLastSeen at={tunnel.last_seen_at} />}
+                    {health === "offline" && <TunnelLastSeen at={tunnel.last_seen_at} leftAt={tunnel.left_at} />}
                     <TransportBadge variant="text" tunnel={tunnel} canManage={!!tunnel.can_share} onOpen={() => actions.onDetails(tunnel.id, "connection")} />
                 </div>
             </td>

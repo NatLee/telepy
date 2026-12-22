@@ -23,6 +23,7 @@ export const tunnelPage: Record<keyof typeof source, string> = {
     "tunnelPage.attention": "需要處理",
     "tunnelPage.attn.claimed": "這台機器由另一個帳號管理，Telepy 拒絕連線。",
     "tunnelPage.attn.hostKey": "裝置出示了不同的主機金鑰。有人確認之前，連線都會被擋。",
+    "tunnelPage.attn.left": "通道的服務在裝置上被解除安裝了，重新安裝之前會一直離線。不打算接回來的話可以刪除通道。",
     "tunnelPage.attn.degraded": "通道還在，但裝置的 SSH 伺服器經由通道沒有回應。",
     "tunnelPage.attn.deviceWarning": "裝置回報 {count} 個問題，例如磁碟快滿了。",
     "tunnelPage.attn.extraInstall": "裝置上有 {count} 份多出來的通道服務。",

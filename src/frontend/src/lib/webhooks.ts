@@ -14,6 +14,7 @@ export const EVENT_KEYS: Record<string, { label: TranslationKey; hint: Translati
     "tunnel.degraded": { label: "webhooks.ev.tunnelDegraded", hint: "webhooks.ev.tunnelDegradedHint" },
     "tunnel.recovered": { label: "webhooks.ev.tunnelRecovered", hint: "webhooks.ev.tunnelRecoveredHint" },
     "tunnel.ip_changed": { label: "webhooks.ev.tunnelIpChanged", hint: "webhooks.ev.tunnelIpChangedHint" },
+    "tunnel.left": { label: "webhooks.ev.tunnelLeft", hint: "webhooks.ev.tunnelLeftHint" },
     "tunnel.host_key_changed": { label: "webhooks.ev.tunnelHostKeyChanged", hint: "webhooks.ev.tunnelHostKeyChangedHint" },
     "device.claim_attempt": { label: "webhooks.ev.deviceClaimAttempt", hint: "webhooks.ev.deviceClaimAttemptHint" },
     "tunnel.device_warning": { label: "webhooks.ev.tunnelDeviceWarning", hint: "webhooks.ev.tunnelDeviceWarningHint" },
@@ -136,7 +137,7 @@ export const PRESET_KEY: Record<PresetId, TranslationKey> = {
     all: "webhooks.preset.all",
 };
 const PRESET_EVENTS: Record<Exclude<PresetId, "all">, string[]> = {
-    status: ["tunnel.offline", "tunnel.online", "tunnel.degraded", "tunnel.recovered", "tunnel.device_warning"],
+    status: ["tunnel.offline", "tunnel.online", "tunnel.degraded", "tunnel.recovered", "tunnel.left", "tunnel.device_warning"],
     security: ["tunnel.ip_changed", "tunnel.host_key_changed", "device.claim_attempt", "lan.new_hosts", "account.sign_in", "account.sign_in_new_device", "account.sign_in_failed", "key.expiring", "key.expired", "token.unused", "user.created", "user.registration_requested"],
     approvals: ["access.requested", "command.approval_requested"],
 };

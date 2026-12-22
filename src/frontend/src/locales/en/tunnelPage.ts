@@ -22,6 +22,7 @@ export const tunnelPage = {
     "tunnelPage.attention": "Needs attention",
     "tunnelPage.attn.claimed": "This machine is managed from another account, so Telepy refuses to connect.",
     "tunnelPage.attn.hostKey": "The device presented a different host key. Connections are blocked until someone checks it.",
+    "tunnelPage.attn.left": "The tunnel's service was uninstalled on the device, so it stays offline until someone sets it up there again. Delete the tunnel if it is not coming back.",
     "tunnelPage.attn.degraded": "The tunnel is up, but the device's SSH server isn't answering through it.",
     "tunnelPage.attn.deviceWarning": "The device reports {count} problem(s), such as a nearly full disk.",
     "tunnelPage.attn.extraInstall": "{count} extra copy of the tunnel service runs on the device.",

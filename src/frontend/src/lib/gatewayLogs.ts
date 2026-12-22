@@ -40,6 +40,10 @@ export const EVENT_KINDS: Record<string, EventKind> = {
     preauth_close: { key: "logs.event.preauth_close", tone: "outline", category: "connection" },
     recovered: { key: "logs.event.recovered", tone: "success", category: "connection" },
     ip_changed: { key: "logs.event.ip_changed", tone: "warning", category: "connection" },
+    // 裝置說通道的服務在它那邊被移除了；沒被採信的（還連著、不是現在的安裝）另外記。/ The device said its tunnel service was
+    // removed there; one that was not taken (still connected, not the current install) is logged apart.
+    left: { key: "logs.event.left", tone: "warning", category: "change" },
+    leave_refused: { key: "logs.event.leave_refused", tone: "outline", category: "change" },
     // 同一家業者換發的新位址：只是紀錄，不是警示。/ A new address from the same network: a record, not a warning.
     ip_rotated: { key: "logs.event.ip_rotated", tone: "outline", category: "connection" },
     join: { key: "logs.event.join", tone: "outline", category: "connection" },

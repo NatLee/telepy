@@ -36,10 +36,19 @@ export function StatusDot({ online, health, className }: { online?: boolean; hea
     return <span className={cn("inline-flex size-2 shrink-0 rounded-full", DOT[h], className)} aria-hidden />;
 }
 
-export function TunnelStatusPill({ health, lastSeenAt, className }: { health: TunnelHealth; lastSeenAt?: string | null; className?: string }) {
+/**
+ * `leftAt`：裝置說通道的服務在它那邊被移除了。離線時才算（連著 = 那個說法已經過時），標成「已在裝置上移除」：琥珀色空心圈，
+ * 跟一般離線（實心灰）分得出來，因為它不會自己回來，等擁有者決定。
+ * `leftAt`: the device said its tunnel service was removed there. It counts only while offline (connected = that word
+ * is out of date) and reads "Removed on the device": an amber ring, apart from a plain offline (solid grey), because
+ * it will not come back by itself and waits for its owner.
+ */
+export function TunnelStatusPill({ health, lastSeenAt, leftAt, className }: { health: TunnelHealth; lastSeenAt?: string | null; leftAt?: string | null; className?: string }) {
     const { t, locale } = useI18n();
-    const hint =
-        health === "degraded"
+    const left = health === "offline" && !!leftAt;
+    const hint = left
+        ? t("tunnels.removedHint", { time: formatRelativeTime(leftAt, locale) })
+        : health === "degraded"
             ? t("tunnels.degradedHint")
             : health === "never"
                 ? t("tunnels.neverHint")
@@ -51,19 +60,29 @@ export function TunnelStatusPill({ health, lastSeenAt, className }: { health: Tu
             title={hint}
             className={cn(
                 "inline-flex items-center gap-1.5 text-xs whitespace-nowrap",
-                health === "online" ? "text-foreground" : health === "degraded" ? "text-warning" : "text-muted-foreground",
+                health === "online" ? "text-foreground" : health === "degraded" || left ? "text-warning" : "text-muted-foreground",
                 className
             )}
         >
-            <StatusDot health={health} />
-            {t(LABEL[health])}
+            {left ? <span className="inline-flex size-2 shrink-0 rounded-full border border-warning" aria-hidden /> : <StatusDot health={health} />}
+            {t(left ? "tunnels.removed" : LABEL[health])}
         </span>
     );
 }
 
-/** 離線隧道的「最後上線 3 小時前」。/ "Last seen 3 hours ago" for an offline tunnel. */
-export function TunnelLastSeen({ at, className }: { at?: string | null; className?: string }) {
+/**
+ * 離線隧道的「最後上線 3 小時前」；在裝置上被移除的，改說「3 小時前在裝置上移除」。
+ * "Last seen 3 hours ago" for an offline tunnel; one removed on its device says "Removed there 3 hours ago" instead.
+ */
+export function TunnelLastSeen({ at, leftAt, className }: { at?: string | null; leftAt?: string | null; className?: string }) {
     const { t, locale } = useI18n();
+    if (leftAt) {
+        return (
+            <span className={cn("text-[0.75rem] text-muted-foreground whitespace-nowrap", className)} title={new Date(leftAt).toLocaleString(locale)}>
+                {t("tunnels.removedAgo", { time: formatRelativeTime(leftAt, locale, undefined, "short") })}
+            </span>
+        );
+    }
     if (!at) return null;
     return (
         <span className={cn("text-[0.75rem] text-muted-foreground whitespace-nowrap", className)} title={new Date(at).toLocaleString(locale)}>

@@ -210,6 +210,8 @@ export const webhooks = {
     "webhooks.ev.tunnelRecoveredHint": "A tunnel reported as not answering answers SSH again.",
     "webhooks.ev.tunnelIpChanged": "New device IP address",
     "webhooks.ev.tunnelIpChangedHint": "The device connected from a public IP on another network or in another country: it moved, changed provider, or someone copied its key. A new address from the same provider is only written to the Logs. Without IP data on the server, every new address counts.",
+    "webhooks.ev.tunnelLeft": "Tunnel removed on its device",
+    "webhooks.ev.tunnelLeftHint": "Someone ran the uninstall on the device, and the device told Telepy before it went. The tunnel stays in Telepy, marked so, until its owner deletes it or it connects again. At most once an hour per tunnel.",
     "webhooks.ev.tunnelHostKeyChanged": "Device host key changed",
     "webhooks.ev.tunnelHostKeyChangedHint": "The device showed a different SSH host key; Telepy blocks connections until the owner reviews it.",
     "webhooks.ev.deviceClaimAttempt": "Device claimed by another account",

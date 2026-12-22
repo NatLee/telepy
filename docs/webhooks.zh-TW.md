@@ -57,6 +57,7 @@ webhook 分兩種。每個人都能建立**個人 webhook**，收自己本來就
 | `tunnel.offline` / `tunnel.online` | 通道狀態 | owner 與所有被分享者 | ✓ |
 | `tunnel.degraded` / `tunnel.recovered` | 通道狀態 | owner 與所有被分享者 | ✓ |
 | `tunnel.ip_changed` | 裝置身分 | owner 與 ADMIN 被分享者；換到另一家業者或另一個國家才送（見下方） | ✓ |
+| `tunnel.left` | 裝置身分 | owner 與 ADMIN 被分享者；有人在裝置上把通道的服務解除安裝，裝置離開前說了一聲。每條通道一小時最多一次 | ✓ |
 | `tunnel.host_key_changed` | 裝置身分 | owner 與所有被分享者 | ✓ |
 | `device.claim_attempt` | 裝置身分 | owner 與 ADMIN 被分享者 | ✓ |
 | `tunnel.device_warning` | 裝置身分 | owner 與 ADMIN 被分享者 | ✓ |

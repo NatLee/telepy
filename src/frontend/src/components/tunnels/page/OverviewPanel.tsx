@@ -46,6 +46,7 @@ export function OverviewPanel({ tunnel, health, online, latency, onTab, onShare 
         hostKeyChanged: tunnel.host_key_changed,
         deviceClaimed: tunnel.device_claimed,
         degraded: health === "degraded",
+        left: health === "offline" && !!tunnel.left_at,
         deviceWarnings: tunnel.endpoint?.facts?.warnings?.length ?? 0,
         extraInstall: tunnel.device_install?.extra?.length ?? 0,
         olderInstall: install.length - (tunnel.device_install?.extra?.length ?? 0),
@@ -70,9 +71,9 @@ export function OverviewPanel({ tunnel, health, online, latency, onTab, onShare 
         <div className="space-y-6">
             <Section icon={<Activity />} title={t("tunnelPage.now")}>
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                    <TunnelStatusPill health={health} lastSeenAt={tunnel.last_seen_at} />
+                    <TunnelStatusPill health={health} lastSeenAt={tunnel.last_seen_at} leftAt={tunnel.left_at} />
                     {online && <LatencyIndicator rttMs={latency} online={online} size="xs" />}
-                    {health === "offline" && <TunnelLastSeen at={tunnel.last_seen_at} />}
+                    {health === "offline" && <TunnelLastSeen at={tunnel.last_seen_at} leftAt={tunnel.left_at} />}
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5 text-xs">
                     <span className="inline-flex items-center rounded-sm bg-muted px-1.5 py-px font-mono text-[0.75rem] text-foreground/80" title={t("tunnels.portTitle")}>

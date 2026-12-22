@@ -76,6 +76,8 @@ pub async fn open(db: &Db, o: &Opening<'_>) -> sqlx::Result<Option<IpChange>> {
     .await?;
     let way = if o.transport == "websocket" { "websocket" } else { "ssh" };
     sqlx::query(&format!("UPDATE {T} SET way_in = ? WHERE id = ? AND way_in IS NULL")).bind(way).bind(o.tunnel_id).execute(&mut *tx).await?;
+    // 連上了，就不是「在裝置上被移除了」。/ Connected, so no longer "removed on the device".
+    sqlx::query(&format!("UPDATE {T} SET left_at = NULL, left_from = NULL WHERE id = ? AND left_at IS NOT NULL")).bind(o.tunnel_id).execute(&mut *tx).await?;
     sqlx::query(&format!("UPDATE {S} SET disconnected_at = ? WHERE disconnected_at IS NULL AND tunnel_id = ?")).bind(o.at).bind(o.tunnel_id).execute(&mut *tx).await?;
     sqlx::query(&format!("INSERT INTO {S} (tunnel_id, ip, connected_at) SELECT id, ?, ? FROM {T} WHERE id = ?")).bind(o.ip).bind(o.at).bind(o.tunnel_id).execute(&mut *tx).await?;
     sqlx::query(&format!("DELETE FROM {S} WHERE tunnel_id = ? AND id NOT IN (SELECT id FROM {S} WHERE tunnel_id = ? ORDER BY id DESC LIMIT {})", super::tunnel_sessions::KEEP_PER_TUNNEL))

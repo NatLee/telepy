@@ -15,6 +15,8 @@ pub enum Kind {
     TunnelDegraded,
     TunnelRecovered,
     TunnelIpChanged,
+    /// 裝置說通道的服務在它那邊被移除了（`gateway::leave`）。/ The device said its tunnel service was removed there.
+    TunnelLeft,
     TunnelHostKeyChanged,
     DeviceClaimAttempt,
     /// 裝置的磁碟 / 記憶體 / 負載 / 重開機警示（`device_facts`）。/ Disk / memory / load / reboot warnings.
@@ -61,6 +63,7 @@ pub const ALL: &[Kind] = &[
     Kind::TunnelDegraded,
     Kind::TunnelRecovered,
     Kind::TunnelIpChanged,
+    Kind::TunnelLeft,
     Kind::TunnelHostKeyChanged,
     Kind::DeviceClaimAttempt,
     Kind::DeviceWarning,
@@ -174,6 +177,7 @@ impl Kind {
             Kind::TunnelDegraded => "tunnel.degraded",
             Kind::TunnelRecovered => "tunnel.recovered",
             Kind::TunnelIpChanged => "tunnel.ip_changed",
+            Kind::TunnelLeft => "tunnel.left",
             Kind::TunnelHostKeyChanged => "tunnel.host_key_changed",
             Kind::DeviceClaimAttempt => "device.claim_attempt",
             Kind::DeviceWarning => "tunnel.device_warning",
@@ -212,7 +216,7 @@ impl Kind {
     pub fn group(self) -> Group {
         match self {
             Kind::TunnelOffline | Kind::TunnelOnline | Kind::TunnelDegraded | Kind::TunnelRecovered => Group::Status,
-            Kind::TunnelIpChanged | Kind::TunnelHostKeyChanged | Kind::DeviceClaimAttempt | Kind::DeviceWarning => Group::Device,
+            Kind::TunnelIpChanged | Kind::TunnelLeft | Kind::TunnelHostKeyChanged | Kind::DeviceClaimAttempt | Kind::DeviceWarning => Group::Device,
             Kind::LanNewHosts | Kind::LanWatchedHost => Group::Network,
             Kind::ShareReceived | Kind::ShareEnded | Kind::AccessRequested | Kind::AccessDecided => Group::Sharing,
             Kind::CommandApprovalRequested | Kind::CommandApprovalDecided | Kind::CommandBlocked => Group::Commands,
@@ -226,7 +230,7 @@ impl Kind {
     pub fn audience(self) -> Audience {
         match self {
             Kind::TunnelOffline | Kind::TunnelOnline | Kind::TunnelDegraded | Kind::TunnelRecovered | Kind::TunnelHostKeyChanged => Audience::Tunnel,
-            Kind::TunnelIpChanged | Kind::DeviceClaimAttempt | Kind::DeviceWarning | Kind::LanNewHosts | Kind::CommandApprovalRequested => Audience::Managers,
+            Kind::TunnelIpChanged | Kind::TunnelLeft | Kind::DeviceClaimAttempt | Kind::DeviceWarning | Kind::LanNewHosts | Kind::CommandApprovalRequested => Audience::Managers,
             Kind::LanWatchedHost => Audience::Watchers,
             Kind::AccessRequested | Kind::CommandBlocked | Kind::SessionStarted => Audience::ManagersOthers,
             Kind::ShareEnded => Audience::ShareParties,
@@ -250,6 +254,7 @@ impl Kind {
                 | Kind::TunnelDegraded
                 | Kind::TunnelRecovered
                 | Kind::TunnelIpChanged
+                | Kind::TunnelLeft
                 | Kind::TunnelHostKeyChanged
                 | Kind::DeviceClaimAttempt
                 | Kind::DeviceWarning
@@ -275,6 +280,7 @@ impl Kind {
         match self {
             Kind::TunnelOffline
             | Kind::TunnelDegraded
+            | Kind::TunnelLeft
             | Kind::TunnelHostKeyChanged
             | Kind::DeviceClaimAttempt
             | Kind::DeviceWarning
@@ -299,6 +305,7 @@ impl Kind {
             Kind::TunnelDegraded => "SSH not answering",
             Kind::TunnelRecovered => "SSH answering again",
             Kind::TunnelIpChanged => "New device IP address",
+            Kind::TunnelLeft => "Tunnel removed on its device",
             Kind::TunnelHostKeyChanged => "Device host key changed",
             Kind::DeviceClaimAttempt => "Device claimed by another account",
             Kind::DeviceWarning => "Device needs attention",

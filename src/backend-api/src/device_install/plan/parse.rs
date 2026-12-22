@@ -151,7 +151,8 @@ fn parse_builtin(program: &str, args: &[&str]) -> Option<SshSpec> {
                     i = i.saturating_add(1);
                 }
             }
-            "--probe" | "--help" | "-h" => return None,
+            // 這幾個不是在跑通道。/ None of these is a running tunnel.
+            "--probe" | "--leave" | "--help" | "-h" => return None,
             _ => {}
         }
         i = i.saturating_add(1);

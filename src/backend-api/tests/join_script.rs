@@ -401,7 +401,7 @@ async fn the_join_script_checks_joins_and_uninstalls_for_real() {
         // 沒人說要動金鑰（也不在終端機前）：兩樣都留著，並說怎麼自己拿掉、Telepy 那邊還列著這條通道。
         // Nobody said to take the keys (and this is no terminal): both stay, with how to remove them and a word
         // that Telepy still lists the tunnel.
-        assert!(gone.out.contains("Kept Telepy's login key in") && gone.out.contains("Kept the key") && gone.out.contains("still listed in Telepy, as offline"), "{}", gone.out);
+        assert!(gone.out.contains("Kept Telepy's login key in") && gone.out.contains("Kept the key"), "{}", gone.out);
         let left: Vec<String> = std::fs::read_dir(&auto_dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !n.starts_with("telepy_tunnel_")).collect();
         assert!(left.is_empty(), "everything but the key is gone: {left:?}");
     }
@@ -420,6 +420,12 @@ async fn the_join_script_checks_joins_and_uninstalls_for_real() {
     let r = run_script(&uninstall, &bin, &["uninstall", "--keys"]);
     assert_eq!(r.status, 0, "{}", r.out);
     assert!(r.out.contains("Removed Telepy's login key from") && r.out.contains("Deleted the key"), "{}", r.out);
+    // uninstall 停掉服務後跟 Telepy 說了一聲（真的 ssh 連真的 gateway）：通道還在，只是記著「在裝置上被移除了」。
+    // Once the service was stopped the uninstall told Telepy (the real ssh to the real gateway): the tunnel is still
+    // there, marked as removed on its device.
+    assert!(r.out.contains("Telepy was told that the tunnel was removed here"), "{}", r.out);
+    let left = telepy_server::db::tunnels::by_id(&app.state.db, tunnel_id).await.unwrap().expect("the tunnel is not deleted");
+    assert!(left.left_at.is_some() && left.left_from.as_deref() == Some("127.0.0.1"), "{left:?}");
     let auth_after = std::fs::read_to_string(&auth_keys).unwrap();
     let expected: String = format!("{auth_before}ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMineMineMineMineMineMineMineMineMineMineMine me@laptop\n").lines().filter(|l| *l != login_line).map(|l| format!("{l}\n")).collect();
     assert_eq!(auth_after, expected, "only Telepy's line left the file");

@@ -59,6 +59,8 @@ export const logs: Record<keyof typeof source, string> = {
     "logs.event.degraded": "SSH 応答なし",
     "logs.event.recovered": "SSH 復旧",
     "logs.event.ip_changed": "IP 変更",
+    "logs.event.left": "デバイス側で削除",
+    "logs.event.leave_refused": "削除の通知を不採用",
     "logs.event.ip_rotated": "同一ネットワークで IP 変更",
     "logs.event.expired_key": "鍵の期限切れ",
     "logs.event.recording_setting": "録画の設定",

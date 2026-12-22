@@ -59,6 +59,8 @@ export const logs: Record<keyof typeof source, string> = {
     "logs.event.degraded": "SSH 無回應",
     "logs.event.recovered": "SSH 已恢復",
     "logs.event.ip_changed": "IP 變更",
+    "logs.event.left": "已在裝置上移除",
+    "logs.event.leave_refused": "移除未採信",
     "logs.event.ip_rotated": "同網路換 IP",
     "logs.event.expired_key": "金鑰已到期",
     "logs.event.recording_setting": "錄影設定",
