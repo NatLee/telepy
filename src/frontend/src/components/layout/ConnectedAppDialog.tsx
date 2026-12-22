@@ -128,6 +128,7 @@ export function ConnectedAppDialog({ grantId, onClose, onRevoked }: ConnectedApp
                     {isCli && (
                         <Callout tone="info" title={t("apps.cliTitle")}>
                             <p>{t("apps.cliBody")}</p>
+                            {d.device && <p className="mt-1.5">{t("cliSignIns.withCodeHint")}</p>}
                             <Link href={cliCalls} prefetch={false} onClick={onClose} className="mt-1.5 inline-flex items-center gap-1 text-foreground underline underline-offset-2">
                                 {t("apps.cliOpen")} <ArrowRight size={13} className="opacity-60" aria-hidden />
                             </Link>

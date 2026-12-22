@@ -233,6 +233,8 @@ pub struct OAuthGrant {
     pub kind: String,
     /// The computer a CLI sign-in came from (may be empty); null for apps
     pub cli_host: Option<String>,
+    /// Approved with a code (RFC 8628): `cli_host` is what that CLI called itself, checked by nobody
+    pub device: bool,
     pub client_id: String,
     pub client_name: String,
     pub client_uri: Option<String>,
