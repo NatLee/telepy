@@ -213,7 +213,7 @@ async fn an_identity_change_is_decided_once_it_owns_the_tunnel() {
     let upkeep = operation::take(db, &t, Kind::Upkeep).await.expect("nothing runs yet");
     let mut asked = Box::pin(lab.app.patch(&one, Some(&alice.token), json!({"reverse_port": new, "description": "moved"})));
     assert!(tokio::time::timeout(Duration::from_millis(300), &mut asked).await.is_err(), "the request waits");
-    let patch = TunnelPatch { host_friendly_name: None, key: None, reverse_port: Some(new), description: None };
+    let patch = TunnelPatch { host_friendly_name: None, key: None, reverse_port: Some(new), description: None, default_username_id: None };
     tunnels::update(db, t.id, patch, |_, _| ()).await.unwrap().unwrap();
     drop(upkeep);
     let r = asked.await;
@@ -237,7 +237,7 @@ async fn an_identity_change_is_decided_once_it_owns_the_tunnel() {
         let upkeep = operation::take(db, &t, Kind::Upkeep).await.expect("nothing runs yet");
         let mut asked = Box::pin(lab.app.patch(&one, Some(&alice.token), sent));
         assert!(tokio::time::timeout(Duration::from_millis(300), &mut asked).await.is_err(), "the request waits");
-        let patch = TunnelPatch { host_friendly_name: None, key: key.as_deref(), reverse_port: port, description: None };
+        let patch = TunnelPatch { host_friendly_name: None, key: key.as_deref(), reverse_port: port, description: None, default_username_id: None };
         tunnels::update(db, t.id, patch, |_, _| ()).await.unwrap().unwrap();
         drop(upkeep);
         let r = asked.await;
