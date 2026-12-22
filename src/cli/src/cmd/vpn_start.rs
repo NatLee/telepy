@@ -22,7 +22,7 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     // 沒填、而且看得到好幾條：在終端機上就讓人選。/ Left out with several in sight: on a terminal, pick.
     let left_out = target.is_empty() && a.target.as_deref() != Some("");
     let target = if left_out && d.tunnels.len() > 1 && pick::may_ask(false) { choose::device(&api, &d, "vpn", choose::For::Connect, true)? } else { target };
-    let (t, _) = resolve(&d.tunnels, &target)?;
+    let (t, named) = resolve(&d.tunnels, &target)?;
     let name = name_of(&t);
     // 之後的訊息（「開始：telepy vpn …」）要寫得出通道。/ Later messages ("Start it: telepy vpn …") name the tunnel.
     let target = if target.is_empty() { name.to_string() } else { target };
@@ -38,8 +38,16 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
         bail!("--carrier starts the device's carrier over SSH, and the proxy path has no SSH session on the device. Leave it out{}.", if machine.is_some() { "" } else { ", or use --over ssh" });
     }
     // 經代理也要知道是哪個帳號：有好幾個、沒有預設、也沒說的，能問就問。/ The proxy needs the account too: with several, no default and none named, ask if that is possible.
-    let target = if over_proxy && machine.is_none() && pick::may_ask(false) { choose::with_account(&api, "vpn", &d.tunnels, &target)? } else { target };
-    let proxy_account = if over_proxy { Some(vpn_proxy_account(&api, &t, &target, machine.is_some())?) } else { None };
+    // 帳號是 `resolve` 讀出來的那個（跟 ssh 那條路同一個讀法）；剛選的寫在新的目標裡，再讀一次。
+    // The account is the one `resolve` read (the same reading as the ssh path); one picked just now is in the new target, read again.
+    let (target, named) = if over_proxy && machine.is_none() && pick::may_ask(false) {
+        let settled = choose::with_account(&api, "vpn", &d.tunnels, &target)?;
+        let named = resolve(&d.tunnels, &settled)?.1;
+        (settled, named)
+    } else {
+        (target, named)
+    };
+    let proxy_account = if over_proxy { Some(vpn_proxy_account(&api, &t, named, machine.is_some())?) } else { None };
     let device_nets = vpn::default_nets(t.at("endpoint").at("lan"));
     let mut nets: Vec<vpn::Net> = given_nets.iter().map(|n| vpn::parse_net(n)).collect::<std::result::Result<_, _>>().map_err(|e| anyhow!(e))?;
     let named = !nets.is_empty();
@@ -132,7 +140,7 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     let (ssh, target) = if over_proxy {
         (None, target)
     } else {
-        let (file, alias, target) = choose::prepare_or_ask(&api, "vpn", &target, &a.opts)?;
+        let (file, alias, target) = choose::prepare_or_ask(&api, "vpn", &d.tunnels, &target, &a.opts)?;
         (Some((file, alias)), target)
     };
     // 連 Telepy 的那條不能自己導進自己：路由範圍蓋到伺服器時，讓伺服器的位址照原本的路走（/32 例外）。
@@ -207,7 +215,7 @@ impl SocksSource {
 /// 經代理走之前先問 Telepy：代理開著、這個憑證有 `proxy:use`、通道能走、用哪個帳號。回傳帳號（None = 交給 Telepy 選）。
 /// Before going over the proxy, ask Telepy: the proxy is on, this credential has `proxy:use`, the tunnel may be used,
 /// and with which account. Returns the account (None = Telepy picks).
-fn vpn_proxy_account(api: &Api, t: &Value, target: &str, machine: bool) -> Result<Option<String>> {
+fn vpn_proxy_account(api: &Api, t: &Value, asked: Option<String>, machine: bool) -> Result<Option<String>> {
     let info = match api.get("/api/proxy/tunnels") {
         Ok(v) => v,
         Err(e) => {
@@ -232,8 +240,6 @@ fn vpn_proxy_account(api: &Api, t: &Value, target: &str, machine: bool) -> Resul
         Some("offline") => bail!("{name} is offline."),
         _ => {}
     }
-    let id = t["id"].to_string();
-    let asked = target::candidates(target).into_iter().find(|c| c.tunnel == name || c.tunnel == id).and_then(|c| c.account);
     Ok(asked.or_else(|| p["default_account"].as_str().map(str::to_string)))
 }
 
