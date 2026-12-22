@@ -374,6 +374,10 @@ fn shape(text: &str) -> Vec<String> {
             if let Some(i) = w.find("SHA256:") {
                 return format!("{}SHA256:#", &w[..i]);
             }
+            // 傳輸速度（KB/s、MB/s…，有沒有小數）看機器忙不忙。/ A transfer speed (KB/s, MB/s…, with a fraction or not) depends on how busy the machine is.
+            if let Some(n) = w.strip_suffix("B/s").map(|n| n.trim_end_matches(['K', 'M', 'G'])).filter(|n| n.chars().all(|c| c.is_ascii_digit() || c == '.')) {
+                return if n.is_empty() { "B/s".into() } else { "0B/s".into() };
+            }
             let mut out = String::new();
             let mut digit = false;
             for c in w.chars() {
@@ -423,11 +427,16 @@ fn sections(output: &[&str]) -> Vec<(Option<String>, Vec<String>)> {
     out
 }
 
+/// 掃描裡一下就過的階段：這一行有沒有印出來看機器忙不忙，不算在範例裡。
+/// Phases of a scan that pass in a moment: whether they get a line depends on how busy the machine is, so they are not
+/// part of a sample.
+const PASSING: &[&str] = &["Finding the device's", "Checking ports on", "Recognising web pages", "Looking up names", "Listing what the device", "/32 (1/1)"];
+
 /// 一次執行印的，名字換過、尾端空白與空行拿掉。/ What a run printed, names swapped, trailing spaces and blank lines dropped.
 fn run_lines(out: &BTreeMap<String, Value>, id: &str, names: &Names) -> Option<Vec<String>> {
     let text = out.get(id)?["output"].as_str()?;
     // 終端機上看得到的：`\r` 之後重畫的那一段（進度列），`script` 多送的 ^D 不算。/ What a terminal shows: what was redrawn after the last `\r` (progress bars), without the ^D `script` adds.
-    let mut lines: Vec<String> = names.apply(text).lines().map(|l| l.rsplit('\r').next().unwrap_or(l).trim_start_matches("^D").trim_start_matches('\u{8}').trim_end().to_string()).collect();
+    let mut lines: Vec<String> = names.apply(text).lines().map(|l| l.rsplit('\r').next().unwrap_or(l).trim_start_matches("^D").trim_start_matches('\u{8}').trim_end().to_string()).filter(|l| !PASSING.iter().any(|p| l.contains(p))).collect();
     while lines.last().is_some_and(|l| l.is_empty()) {
         lines.pop();
     }
@@ -736,7 +745,7 @@ async fn sample_outputs() {
     run(&mut out, "exec", h, &["exec", "office-pi", "--", "uptime"], &[]).await;
     run(&mut out, "execTwo", h, &["exec", "office-pi", "nas-box", "--", "df", "-h", "/"], &[]).await;
     run(&mut out, "execJson", h, &["exec", "--label", "env=prod", "--json", "--", "hostname"], &[]).await;
-    std::fs::write(h.join("backup.tar.gz"), b"backup").unwrap();
+    std::fs::write(h.join("backup.tar.gz"), vec![7u8; 184_320]).unwrap();
     let (up, syslog) = (format!("office-pi:{}/", f.join("up").display()), format!("office-pi:{}", f.join("syslog").display()));
     run_in(&mut out, "cpUp", h, h, &["cp", "./backup.tar.gz", &up], &[]).await;
     std::fs::write(f.join("syslog"), vec![b'l'; 47 * 1024]).unwrap();

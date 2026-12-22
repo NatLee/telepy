@@ -59,6 +59,28 @@ async fn oversized_status(http: &str, path: &str, token: &str, body: &[u8]) -> u
     text.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or_else(|| panic!("{path}: {text}"))
 }
 
+/// 送一段上傳的標頭和一點點內容，讀到回答之後才把剩下的送完；回傳狀態碼。連線被重設就會送不完。
+/// Sends an upload part's headers and a little of its body, reads the answer, then sends the rest; returns the status. A reset connection would not take the rest.
+async fn answered_while_sending(http: &str, path: &str, token: &str, size: usize) -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let host = http.trim_start_matches("http://").trim_end_matches('/');
+    let mut sock = tokio::net::TcpStream::connect(host).await.unwrap();
+    sock.write_all(format!("PUT {path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nContent-Length: {size}\r\n\r\n").as_bytes()).await.unwrap();
+    sock.write_all(&vec![7u8; 1000]).await.unwrap();
+    let mut buf = [0u8; 4096];
+    let n = tokio::time::timeout(std::time::Duration::from_secs(20), sock.read(&mut buf)).await.expect("the answer waited for the rest of the body").unwrap();
+    let status = String::from_utf8_lossy(&buf[..n]).split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap();
+    for _ in 0..(size - 1000) / 1000 {
+        sock.write_all(&[7u8; 1000]).await.expect("the rest is taken in");
+    }
+    // 全部收完之後，同一條連線還能用。/ With all of it taken in, the connection is good for the next request.
+    sock.write_all(format!("GET /api/nothing HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+    let mut rest = Vec::new();
+    sock.read_to_end(&mut rest).await.unwrap();
+    assert!(String::from_utf8_lossy(&rest).contains("HTTP/1.1 404"), "{}", String::from_utf8_lossy(&rest));
+    status
+}
+
 fn pattern(len: usize) -> Vec<u8> {
     (0..len).map(|i| (i * 31 % 251) as u8).collect()
 }
@@ -269,6 +291,42 @@ async fn uploads_go_in_parts_and_land_only_when_complete() {
     let r = lab.app.delete(&format!("/api/sftp/upload-part/{id}/ubuntu?path=~/up/c.bin&upload=cancel01"), Some(&alice.token)).await;
     assert_eq!(r.json["removed"], true, "{}", r.text);
     assert!(!home.join("up/.c.bin.telepy-upload-cancel01.part").exists() && !home.join("up/c.bin").exists());
+
+    // 取消比第一段早到：那一段不留下暫存檔。別人取消同一個 id 不算。/ A cancel that overtakes the first part: that part leaves no file. Someone else cancelling the same id doesn't count.
+    let r = lab.app.delete(&format!("/api/sftp/upload-part/{id}/ubuntu?path=~/up/e.bin&upload=early001"), Some(&alice.token)).await;
+    assert_eq!(r.json["removed"], false, "{}", r.text);
+    let before = ledger_rows(&lab).await;
+    let (s, j) = put("path=~/up/e.bin&upload=early001&offset=0&total=5".into(), b"12345".to_vec()).await;
+    assert_eq!((s, j["code"].as_str()), (409, Some("upload_gone")), "{j}");
+    assert!(!home.join("up/.e.bin.telepy-upload-early001.part").exists() && !home.join("up/e.bin").exists());
+    assert_eq!(ledger_rows(&lab).await, before);
+    lab.app.state.cancelled_uploads.mark(-1, "early002");
+    let (s, j) = put("path=~/up/e.bin&upload=early002&offset=0&total=5".into(), b"12345".to_vec()).await;
+    assert_eq!((s, j["done"].as_bool()), (200, Some(true)), "{j}");
+
+    // 已經傳完的最後一段重送：不讀內容就說完成了，也一樣收完，不然那一邊只看到斷線、又重送。
+    // The last part of a finished upload sent again: "done" without reading it, and taken in all the same, or the sender sees a lost connection and sends it once more.
+    std::fs::write(home.join("up/big.bin"), vec![7u8; 9_000_000]).unwrap();
+    let url = format!("/api/sftp/upload-part/{id}/ubuntu?path=~/up/big.bin&upload=again001&offset=1000000&total=9000000&retry=1");
+    assert_eq!(answered_while_sending(&http, &url, &alice.token, 8_000_000).await, 200);
+
+    if unsafe { libc::geteuid() } != 0 {
+        // 取消時刪不掉（資料夾變成唯讀）：帳本那筆留著，之後的清理才找得到它。/ A cancel that can't remove the file (the folder became read-only) keeps its entry, so the cleanup finds it later.
+        let cancel = format!("/api/sftp/upload-part/{id}/ubuntu?path=~/up/shut/k.bin&upload=kept0001");
+        let shut = |mode: u32| std::fs::set_permissions(home.join("up/shut"), std::fs::Permissions::from_mode(mode)).unwrap();
+        let before = ledger_rows(&lab).await;
+        let (s, j) = put("path=~/up/shut/k.bin&upload=kept0001&offset=0&total=10&parents=1".into(), b"12345".to_vec()).await;
+        assert_eq!(s, 200, "{j}");
+        shut(0o555);
+        let r = lab.app.delete(&cancel, Some(&alice.token)).await;
+        assert_eq!((r.json["removed"].as_bool(), ledger_rows(&lab).await), (Some(false), before + 1), "{}", r.text);
+        // 沒讀內容就說不行：馬上聽得到，剩下的也照樣收完，不是連線被重設。/ Refused before the body is read: heard at once, and the rest is still taken in rather than answered with a reset.
+        let url = format!("/api/sftp/upload-part/{id}/ubuntu?path=~/up/shut/n.bin&upload=early003&offset=0&total=8000000");
+        assert_eq!(answered_while_sending(&http, &url, &alice.token, 8_000_000).await, 403);
+        shut(0o755);
+        let r = lab.app.delete(&cancel, Some(&alice.token)).await;
+        assert_eq!((r.json["removed"].as_bool(), ledger_rows(&lab).await), (Some(true), before), "{}", r.text);
+    }
 
     // 舊的 multipart 上傳也是先寫暫存檔再改名，並回傳放到哪裡。/ The multipart upload also lands via a part file.
     let form = "--tpb\r\nContent-Disposition: form-data; name=\"file\"; filename=\"m.txt\"\r\nContent-Type: application/octet-stream\r\n\r\nmulti\r\n--tpb--\r\n";

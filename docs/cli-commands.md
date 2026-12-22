@@ -216,7 +216,7 @@ telepy exec box nas --json -- df -h /
 telepy exec box --wait-approval -- sudo reboot   # keep waiting while a command rule holds it for approval
 ```
 
-`exec` opens a short-lived session per tunnel through Telepy, runs the command and closes the session (`POST /api/ai/sessions`, then `POST /api/ai/sessions/{id}/exec`). These sessions are treated like an MCP agent's: the same cleanup, command rules and audit. The timeout is 60 s unless you say otherwise. A person may hold only so many of these sessions at once (the site setting **AI Sessions per User**, 3 by default), so with more targets than that the rest wait their turn: the command still runs everywhere, a few devices at a time. Sessions that something else of yours holds (an MCP agent, another `exec`) count too; when they fill every slot, the targets fail with the limit in the message.
+`exec` opens a short-lived session per tunnel through Telepy, runs the command and closes the session (`POST /api/ai/sessions`, then `POST /api/ai/sessions/{id}/exec`). These sessions are treated like an MCP agent's: the same cleanup, command rules and audit. The timeout is 60 s unless you say otherwise. Ctrl+C closes the sessions too and exits 130; a command that had already started may still finish on its device. A person may hold only so many of these sessions at once (the site setting **AI Sessions per User**, 3 by default), so with more targets than that the rest wait their turn: the command still runs everywhere, a few devices at a time. Sessions that something else of yours holds (an MCP agent, another `exec`) count too; when they fill every slot, the targets fail with the limit in the message.
 
 The commands show up on the **AI activity** page under the token's name, or under the CLI's app name after a browser sign-in.
 
@@ -232,7 +232,7 @@ telepy cp box/admin@nas:/srv/backup/db.tgz .   # a machine behind the device
 
 When the device side is a folder, or a link to one (`/tmp` on a Mac), the file goes into it under its own name.
 
-A download is written straight to disk (a device folder arrives as one zip). An upload goes in 8 MiB parts, so a proxy in front of Telepy with a request size limit (Cloudflare allows 100 MB) doesn't stop a big file, and a part that drops is sent again.
+A download is written straight to disk (a device folder arrives as one zip), into a temporary file next to the target that takes its name once everything has arrived. If the network drops or you press Ctrl+C, the file you already had is still there. (If that folder doesn't let you add files, or the file belongs to someone else, it is written into directly.) An upload goes in 8 MiB parts, so a proxy in front of Telepy with a request size limit (Cloudflare allows 100 MB) doesn't stop a big file, and a part that drops is sent again. Ctrl+C removes the unfinished upload from the device.
 
 ### Sessions, recordings and snippets
 

@@ -12,6 +12,7 @@ use reqwest::Method;
 use serde_json::Value;
 
 use crate::creds::{self, Kind, Profile, Secret};
+use crate::time_math::TimeMath;
 use telepy_carrier::Locked;
 
 /// `telepy-cli/<version>`（版本見 `crate::VERSION`）。/ `telepy-cli/<version>` (see `crate::VERSION`).
@@ -152,6 +153,7 @@ impl Api {
     }
 
     /// 現在的 Bearer；OAuth 剩不到一分鐘就先換。/ The bearer now; OAuth renews when under a minute is left.
+    /// 換到存好為止是一件事（[`RENEWING`]）。/ From asking to storing is one thing ([`RENEWING`]).
     fn bearer(&self, force_refresh: bool) -> Result<String> {
         let mut auth = self.auth.locked();
         match &mut *auth {
@@ -159,6 +161,7 @@ impl Api {
             Auth::Oauth { secret, client_id } => {
                 let due = secret.expires_at.map(|e| e.saturating_sub(60) <= now()).unwrap_or(false);
                 if (due || force_refresh) && secret.refresh.is_some() {
+                    let _whole = RENEWING.locked();
                     let fresh = refresh(&self.http, &self.server, client_id, secret.refresh.as_deref().unwrap_or_default())?;
                     *secret = fresh;
                     if self.persist {
@@ -221,6 +224,23 @@ impl Api {
             Auth::Oauth { secret, .. } => secret.access.clone(),
         };
         read(self.http.get(self.url(path)).bearer_auth(bearer).timeout(timeout).send()?)
+    }
+}
+
+/// 正在換登入。refresh token 每次都換新的：伺服器換了、這裡還沒存好就結束，登入就沒了。
+/// A sign-in being renewed. The refresh token changes every time: ending after the server changed it and before it is stored here loses the sign-in.
+static RENEWING: Mutex<()> = Mutex::new(());
+
+/// 被停掉、要結束之前：換到一半的登入先讓它存好（最多等五秒），之後也不再開始新的。
+/// Before ending on a signal: let a renewal under way be stored (five seconds at most), and let no other begin after it.
+pub fn let_renewal_finish() {
+    let end = std::time::Instant::now().plus(Duration::from_secs(5));
+    while std::time::Instant::now() < end {
+        match RENEWING.try_lock() {
+            Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(20)),
+            // 鎖一直留著：程式馬上就結束了。/ Kept for good: the process is about to end.
+            held => return std::mem::forget(held),
+        }
     }
 }
 

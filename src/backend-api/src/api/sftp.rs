@@ -570,17 +570,43 @@ async fn upload_part(
     Query(q): Query<HashMap<String, String>>,
     body: Body,
 ) -> ApiResult<Json<Value>> {
-    let op = Op::open(&state, &user, id, &username, &headers).await?;
+    let mut stream = body.into_data_stream();
+    let done = take_part(&state, &user, &headers, (id, &username), &q, &mut stream).await;
+    read_the_rest(stream);
+    done
+}
+
+/// 沒讀完內容就先回答（不行，或那個檔案其實上次就傳完了）：馬上回答，剩下的在背景讀掉。丟著不讀的話連線是用重設結束的，還在送的那一邊常常只看到「連線斷了」，看不到理由。
+/// Answered before the body was read (a refusal, or a file that turned out complete already): the answer goes out at once and the rest is read in the background. Left unread, the
+/// connection ends in a reset, and whoever is still sending often sees only "connection lost", never the reason.
+fn read_the_rest(mut stream: axum::body::BodyDataStream) {
+    tokio::spawn(async move {
+        let rest = async {
+            let mut left = ops::MAX_PART;
+            while let Some(Ok(chunk)) = stream.next().await {
+                left = left.saturating_sub(chunk.len() as u64);
+                if left == 0 {
+                    break;
+                }
+            }
+        };
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(30), rest).await;
+    });
+}
+
+/// [`upload_part`] 的內容。/ What [`upload_part`] does.
+async fn take_part(state: &AppState, user: &crate::db::users::User, headers: &HeaderMap, (id, username): (i64, &str), q: &HashMap<String, String>, stream: &mut axum::body::BodyDataStream) -> ApiResult<Json<Value>> {
+    let op = Op::open(state, user, id, username, headers).await?;
     let target = op.path(q.get("path").map(String::as_str))?;
     check_name(&target)?;
     let upload = q.get("upload").map(String::as_str).filter(|u| ops::valid_upload_id(u)).ok_or_else(|| coded(StatusCode::BAD_REQUEST, "bad_upload", "upload must be 8–64 letters or digits"))?;
-    let target = ledger_target(&state, &op, target, upload).await?;
-    let offset = number(&q, "offset")?.unwrap_or(0);
-    let total = number(&q, "total")?.ok_or_else(|| coded(StatusCode::BAD_REQUEST, "bad_offset", "total is required"))?;
+    let target = ledger_target(state, &op, target, upload).await?;
+    let offset = number(q, "offset")?.unwrap_or(0);
+    let total = number(q, "total")?.ok_or_else(|| coded(StatusCode::BAD_REQUEST, "bad_offset", "total is required"))?;
     if offset > total {
         return Err(coded(StatusCode::BAD_REQUEST, "bad_offset", "offset is past the end of the file"));
     }
-    let overwrite = flag(&q, "overwrite");
+    let overwrite = flag(q, "overwrite");
     let lease = q.get("lease").map(String::as_str).filter(|l| !l.is_empty());
     let part = ops::part_path(&target, upload);
     // 帳本：別人的、或已經被另一個視窗接手的，不能寫。/ The ledger: someone else's, or taken over by another window, can't be written.
@@ -604,21 +630,28 @@ async fn upload_part(
                 }
                 if !overwrite {
                     // 只有一段的檔案：上一次其實傳完了，只是回覆沒收到。/ A one-part file whose answer was lost.
-                    if flag(&q, "retry") && part_size.is_none() && m.size == Some(total) {
+                    if flag(q, "retry") && part_size.is_none() && m.size == Some(total) {
                         return Ok(part_done(&target, total));
                     }
                     return Err(coded(StatusCode::CONFLICT, "exists", format!("{target} already exists")));
                 }
             }
-            if flag(&q, "parents") {
+            if flag(q, "parents") {
                 ops::mkdir_all(&op.sftp, &ops::parent(&target)).await.map_err(|e| sftp_error(&e, "mkdir"))?;
             }
             if big {
-                bulk = Some(transfer(&state, &op.target).await?);
+                bulk = Some(transfer(state, &op.target).await?);
             }
             let writer: &russh_sftp::client::SftpSession = bulk.as_deref().unwrap_or(&op.sftp);
-            let f = writer.create(part.as_str()).await.map_err(|e| create_error(&op, &e, &target))?;
-            row_id = record_part(&state, &op, user.id, upload, &target, &part, total, None, lease).await?;
+            let mut f = writer.create(part.as_str()).await.map_err(|e| create_error(&op, &e, &target))?;
+            row_id = record_part(state, &op, user.id, upload, &target, &part, total, None, lease).await?;
+            // 記好帳之後才看：在這之前取消的這裡收，之後取消的看得到帳本與檔案。/ Looked at after recording: a cancel before this is dealt with here, a later one sees the entry and the file.
+            if state.cancelled_uploads.has(user.id, upload) {
+                let _ = f.shutdown().await;
+                let _ = op.sftp.remove_file(part.as_str()).await;
+                upload_parts::remove(&state.db, row_id).await?;
+                return Err(coded(StatusCode::CONFLICT, "upload_gone", "This upload was cancelled"));
+            }
             f
         }
         PartStep::Append => {
@@ -634,7 +667,7 @@ async fn upload_part(
                 }
             }
             if big {
-                bulk = Some(transfer(&state, &op.target).await?);
+                bulk = Some(transfer(state, &op.target).await?);
             }
             let writer: &russh_sftp::client::SftpSession = bulk.as_deref().unwrap_or(&op.sftp);
             let mut f = writer.open_with_flags(part.as_str(), russh_sftp::protocol::OpenFlags::WRITE).await.map_err(|e| sftp_error(&e, "open"))?;
@@ -642,7 +675,7 @@ async fn upload_part(
             row_id = match &row {
                 Some(r) => r.id,
                 // 這個版本之前開始的上傳：補記一筆。/ An upload begun before the ledger existed: record it now.
-                None => record_part(&state, &op, user.id, upload, &target, &part, total, None, lease).await?,
+                None => record_part(state, &op, user.id, upload, &target, &part, total, None, lease).await?,
             };
             f
         }
@@ -663,7 +696,6 @@ async fn upload_part(
     };
     let mut written = 0u64;
     let mut beat = std::time::Instant::now();
-    let mut stream = body.into_data_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| coded(StatusCode::BAD_REQUEST, "interrupted", format!("The upload was cut off: {e}")))?;
         written = written.saturating_add(chunk.len() as u64);
@@ -697,7 +729,7 @@ async fn upload_part(
     // On a name clash the part file and its entry stay (the person may replace). They stay too when the device did not
     // answer, the connection broke or the original may not be back (a 5xx): the complete part is still there, so a resume
     // finishes the rename, or the 24 h cleanup removes it. Otherwise the entry goes.
-    match finish_part(&state, &op, &part, &target, overwrite, true).await {
+    match finish_part(state, &op, &part, &target, overwrite, true).await {
         Err(e) if e.body.get("kept").is_some() || e.status.is_server_error() => Err(e),
         done => {
             let _ = upload_parts::remove(&state.db, row_id).await;
@@ -724,17 +756,26 @@ async fn upload_part_cancel(State(state): State<AppState>, AuthUser(user): AuthU
     let upload = q.get("upload").map(String::as_str).filter(|u| ops::valid_upload_id(u)).ok_or_else(|| coded(StatusCode::BAD_REQUEST, "bad_upload", "upload must be 8–64 letters or digits"))?;
     let target = ledger_target(&state, &op, target, upload).await?;
     let part = ops::part_path(&target, upload);
-    if let Some(row) = upload_parts::by_part(&state.db, op.t.id, &op.username, &part).await? {
+    state.cancelled_uploads.mark(user.id, upload);
+    let row = upload_parts::by_part(&state.db, op.t.id, &op.username, &part).await?;
+    if let Some(row) = &row {
         if row.user_id != user.id && !permissions::check_access(&state.db, user.id, &op.t, Permission::Admin).await? {
             return Err(coded(StatusCode::FORBIDDEN, "not_yours", "Only the person uploading it, the owner or an Admin can discard this upload"));
         }
-        upload_parts::remove(&state.db, row.id).await?;
     }
     // 只刪一般檔案（被換成資料夾或連結就不碰）。/ Only a regular file is removed.
-    let removed = match op.sftp.symlink_metadata(part.as_str()).await {
-        Ok(m) if !m.is_dir() && !m.is_symlink() => op.sftp.remove_file(part.as_str()).await.is_ok(),
-        _ => false,
+    let (removed, left) = match op.sftp.symlink_metadata(part.as_str()).await {
+        Ok(m) if !m.is_dir() && !m.is_symlink() => {
+            let removed = op.sftp.remove_file(part.as_str()).await.is_ok();
+            (removed, !removed)
+        }
+        Ok(_) => (false, false),
+        Err(e) => (false, ops::classify(&e).1 != "not_found"),
     };
+    // 檔案還在（或不知道）就留著帳本那筆：定時清理會再試，不然它就永遠留在裝置上。/ The file is still there, or may be: its entry stays, so the cleanup tries again; without it the file would stay on the device for good.
+    if let Some(row) = row.filter(|_| !left) {
+        upload_parts::remove(&state.db, row.id).await?;
+    }
     Ok(Json(json!({ "removed": removed })))
 }
 
