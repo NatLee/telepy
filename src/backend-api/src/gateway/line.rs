@@ -132,10 +132,14 @@ impl<F: Member> Line<F> {
             return false;
         }
         if let Some(at) = self.forwards.iter().position(|f| f.conn() == conn) {
-            let f = self.forwards.remove(at);
-            self.forwards.insert(0, f);
+            self.forwards[..=at].rotate_right(1);
         }
         true
+    }
+
+    /// 名單上有沒有不是新服務的。/ Whether anyone but the new service is in line.
+    pub fn others(&self) -> bool {
+        self.forwards.iter().any(|f| !self.is_new(f))
     }
 
     /// 更換期間帶著這個 port 的是誰。/ Who carries the port during the replacement.

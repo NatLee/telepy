@@ -48,6 +48,45 @@ async fn a_create_cut_midway_leaves_a_whole_tunnel() {
     .await;
 }
 
+/// 加入指令建的通道連同登入帳號是一筆交易：帳號寫不進去就什麼都沒建，同一行指令照樣能用。/ A join makes its tunnel and its
+/// login account in one transaction: when the account cannot be written nothing is made, and the same command still works.
+#[tokio::test]
+async fn a_join_makes_its_login_account_with_the_tunnel() {
+    let Some(lab) = Lab::start().await else { return };
+    let (app, db) = (&lab.app, &lab.app.state.db);
+    let alice = lab.user("alice").await;
+    let r = app.post("/api/reverse/join", Some(&alice.token), json!({"name": "joined"})).await;
+    let path = format!("/api/join/{}", r.json["token"].as_str().unwrap());
+    let body = json!({"public_key": lab.keygen("k1").public, "hostname": "joined", "username": "ubuntu"});
+    sqlx::query("CREATE TRIGGER no_logins BEFORE INSERT ON authorized_keys_reverseserverusernames BEGIN SELECT RAISE(ABORT, 'no'); END").execute(&db.write).await.unwrap();
+    let r = app.post(&path, None, body.clone()).await;
+    assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", r.text);
+    assert!(tunnels::by_name(db, "joined").await.unwrap().is_none(), "no tunnel without its account");
+    sqlx::query("DROP TRIGGER no_logins").execute(&db.write).await.unwrap();
+    let r = app.post(&path, None, body).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    let t = tunnels::by_name(db, "joined").await.unwrap().unwrap();
+    let logins = tunnels::usernames_for_tunnel(db, t.id).await.unwrap();
+    assert_eq!((logins.len(), t.default_username_id, t.way_in.is_some()), (1, Some(logins[0].id), true));
+}
+
+/// 貼上的裝置金鑰中間是 tab：存起來是一個空白（gateway 用前綴找它），再送一次就是重複（400）。/ A device key pasted with a tab is
+/// stored with one space (the gateway finds it by its prefix), and sending it again is a duplicate (400).
+#[tokio::test]
+async fn a_key_pasted_with_a_tab_is_stored_with_one_space() {
+    let Some(lab) = Lab::start().await else { return };
+    let (app, db) = (&lab.app, &lab.app.state.db);
+    let alice = lab.user("alice").await;
+    let clean = lab.keygen("k1").public.trim().to_string();
+    let tabbed = clean.replacen(' ', "\t", 1);
+    let make = |name: &str| app.post("/api/reverse/server/keys", Some(&alice.token), json!({"host_friendly_name": name, "key": tabbed, "reverse_port": free_port()}));
+    let r = make("one").await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    assert_eq!(tunnels::by_name(db, "one").await.unwrap().unwrap().key, clean);
+    let r = make("two").await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+}
+
 /// 被拒絕的建立不用掉代碼；同一個代碼同時送兩次，只建出一條。/ A refused create does not spend the token; the same token sent
 /// twice at once makes one tunnel.
 #[tokio::test]

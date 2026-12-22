@@ -62,6 +62,17 @@ pub fn parse_public_key(text: &str) -> Option<ParsedKey> {
     })
 }
 
+/// 裝置金鑰存進資料庫的寫法：`type base64 comment`，中間一個空白。gateway 用 `type base64` 當前綴找它，貼上時用 tab 或前後帶
+/// 空白的就找不到了。/ How a device key is stored: `type base64 comment`, one space between. The gateway finds it by its
+/// `type base64` prefix, which a pasted tab or leading blank would break.
+pub fn stored_key(text: &str) -> String {
+    match parse_public_key(text) {
+        Some(k) if k.comment.is_empty() => k.bare,
+        Some(k) => format!("{} {}", k.bare, k.comment),
+        None => text.trim().to_string(),
+    }
+}
+
 /// 新增使用者金鑰時的強度規則：拒收 DSA 與 < 2048 位元的 RSA（OpenSSH 早已不接受）。
 pub fn weak_key_reason(k: &ParsedKey) -> Option<&'static str> {
     match k.label {
