@@ -287,6 +287,15 @@ async fn deleting_keeps_another_servers_service_on_the_same_port() {
     std::fs::write(ssh.join("telepy-a.known_hosts"), here).unwrap();
     let mine = home.join("telepy-ssh.sh");
     std::fs::write(&mine, format!("ssh -i ~/.ssh/telepy_tunnel_ed25519 -o UserKnownHostsFile=~/.ssh/telepy-a.known_hosts -p {} -NR '*:0:localhost:22' telepy@gw\n", lab.gw_port)).unwrap();
+    // 檔名有空白的自己的腳本：它的前半段是別人的檔名，刪它不能刪到那個檔。
+    // This server's own script with a space in its name: its first half names somebody's file, which must stay.
+    let spaced = ssh.join("telepy-work ours.sh");
+    std::fs::write(&spaced, format!("#!/bin/sh\nssh\t-i\t~/.ssh/telepy_tunnel_ed25519\t-p\t{}\t-NR\t0:localhost:22 telepy@gw\n", lab.gw_port)).unwrap();
+    std::fs::write(ssh.join("telepy-work ours.log"), "log\n").unwrap();
+    std::fs::write(ssh.join("telepy-work"), "somebody's\n").unwrap();
+    // 別台的腳本，port 前面是 tab。/ Another server's script, a tab before its port.
+    let tabbed = ssh.join("telepy-tabbed.sh");
+    std::fs::write(&tabbed, "#!/bin/sh\nssh -i ~/.ssh/telepy_tunnel_ed25519 -p\t1 -NR 0:localhost:22 telepy@other\n").unwrap();
 
     let r = lab.app.post(&format!("/api/reverse/server/{}/device-install/survey", dev.tunnel_id), Some(&alice.token), serde_json::json!({})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
@@ -305,10 +314,12 @@ async fn deleting_keeps_another_servers_service_on_the_same_port() {
     let cron = std::fs::read_to_string(home.join("crontab.txt")).unwrap_or_default();
     assert!(cron.contains(&b_cron) && cron.contains("keep-me"), "the other server's crontab line stays: {cron}");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    while mine.exists() {
+    while mine.exists() || spaced.exists() || ssh.join("telepy-work ours.log").exists() {
         assert!(tokio::time::Instant::now() < deadline, "this server's own script goes");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    assert!(ssh.join("telepy-work").exists(), "a file named like the first half of a path stays");
+    assert!(tabbed.exists(), "the other server's script stays, a tab before its port or not");
 }
 
 /// 同一把裝置金鑰也給別台 Telepy 用（hdre 與新站就是）：刪這邊的隧道時，那把金鑰與連到別台的腳本都留著。
