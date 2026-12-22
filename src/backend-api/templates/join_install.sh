@@ -998,78 +998,227 @@ try_once() {
     else printf '%s\n' "(it printed nothing in 20 s)"; fi
 }
 
-# A join of this tunnel made before the settings file existed left a loop that names no pid file, a wrapper and an
-# uninstall script under the same install id. Whether this run meets one is noted before anything is written (the
-# new launcher takes the old loop's file name).
+# --- what carried this tunnel before this run ---------------------------------------------------------------------
+# One rule for all of it: it goes once the new service is in place (ti_in_place), never before, so a start that fails
+# leaves exactly what was there; and what this account may not stop is said before anything is started. Until then
+# both exist: Telepy lets the new one in when the old one is gone, and its manager keeps it trying. Three things may
+# be there:
+#   - the same install as another kind of service (a unit where there was a loop): the installer's ti_retire_others;
+#   - a loop from before the settings file existed, under the same install id (note_earlier_layout);
+#   - an install under the older names, telepy-tunnel-<number>, that connects to this server (note_older_join).
+# The same service under the same name is not "before": its manager restarts it in place.
+#
+# The two kinds of loop keep no pid file. They are known by their processes, the shells that run their file, noted by
+# number at the last moment before the new service starts: afterwards the new service's own shell runs a file of the
+# same name, and a container's shows on a Linux machine too.
+
+# A join of this tunnel made before the settings file existed left a loop, a wrapper and an uninstall script under the
+# same install id. Whether this run meets one is noted before anything is written (the new launcher takes the old
+# loop's file name).
 EARLIER_LAYOUT=0
 EARLIER_LOOP=0
 note_earlier_layout() {
     grep -q '^FORMAT=' "$RECORD" 2>/dev/null && return 0
     if [ -f "$RECORD" ] || [ -f "$SSH_DIR/$UNIT.sh" ] || [ -f "$SSH_DIR/$UNIT-ws.sh" ]; then EARLIER_LAYOUT=1; fi
-    if [ -f "$SSH_DIR/$UNIT.sh" ]; then EARLIER_LOOP=1; fi
+    if earlier_loop_there; then EARLIER_LOOP=1; fi
     return 0
 }
-# The earlier loop is stopped at the last moment, when the new files are written and checked (the installer calls
-# this right before it starts the service): were it stopped first and the install then failed, nothing would be
-# left running. Stopped the way that join did: by its runner's path, its ssh by this tunnel's own known_hosts or
-# key, never by the key alone (another server may share it).
-# A container takes over only after it was seen running, and can still be refused by Docker then. Until that is over the
-# loop goes on (Telepy lets the new one in when the old one is gone, and Docker keeps it trying), so a failure leaves
-# exactly what was there; here it is only noted, and retire_earlier_loop ends it. The processes are named by number: by
-# the runner's path the container's own would match as well, a Linux machine sees them.
-EARLIER_PIDS=""
-stop_earlier_loop() {
-    [ "$EARLIER_LOOP" -eq 1 ] || return 0
-    if [ "$IN_CONTAINER" -eq 1 ]; then
-        EARLIER_PIDS=$(ps_args | loop_shells)
-        for sel_p in $EARLIER_PIDS; do
-            kill -0 "$sel_p" 2>/dev/null || { TI_ERROR="$SEL_OTHERS"; return 1; }
-        done
-        return 0
-    fi
-    pkill -f "$SSH_DIR/$UNIT.sh" 2>/dev/null || true
-    pkill -f "UserKnownHostsFile=$KNOWN_HOSTS " 2>/dev/null || true
-    pkill -f "tunnel --identity $KEY --known-hosts $KNOWN_HOSTS " 2>/dev/null || true
-    [ "$CLIENT" != dbclient ] || pkill -f "dbclient .*-i $KEY " 2>/dev/null || true
-    # Still there = it runs as another account (installed with sudo, re-run now without): a second loop next to it
-    # would fight it for the tunnel. The old one goes on carrying the tunnel; say how to replace it.
-    sel_n=0
-    while have pgrep && pgrep -f "$SSH_DIR/$UNIT.sh" >/dev/null 2>&1 && [ "$sel_n" -lt 5 ]; do sleep 1; sel_n=$((sel_n + 1)); done
-    if have pgrep && pgrep -f "$SSH_DIR/$UNIT.sh" >/dev/null 2>&1; then
-        TI_ERROR="$SEL_OTHERS"
-        return 1
-    fi
+# That loop's runner is on this device (the settings are not the settings file's, and the runner's file is there). The
+# new launcher takes its name, so this run is one exchange (dj_open): a start that fails puts the runner back, and the
+# next run finds the loop again.
+earlier_loop_there() {
+    grep -q '^FORMAT=' "$RECORD" 2>/dev/null && return 1
+    [ -f "$SSH_DIR/$UNIT.sh" ]
+}
+
+# An earlier one-command install of this tunnel under the older names (telepy-tunnel-<number>). The number alone does
+# not say whose it is: every Telepy server counts from 1, and this device may have a tunnel of the same number to
+# another one. So each service file is read, and only those that connect to this server are noted here (nothing is
+# changed yet); one that dials another server stays, with a word about it.
+OLD=""
+OLDER_OURS=""
+OLD_KEPT=0
+note_older_join() {
+    OLD="telepy-tunnel-$TUNNEL_ID"
+    [ "$UNIT" != "$OLD" ] || return 0
+    for noj_kind in systemd systemd-user launchd:1 launchd:0 loop; do
+        older_place "$noj_kind"
+        [ -f "$OP_FILE" ] || continue
+        # A system file is root's to take away.
+        case "$noj_kind" in systemd|launchd:1) [ "$IS_ROOT" -eq 1 ] || continue ;; esac
+        older_is_ours "$OP_FILE" || continue
+        OLDER_OURS="$OLDER_OURS $noj_kind"
+    done
+    OLDER_OURS=${OLDER_OURS# }
+    return 0
+}
+# Where the older names put each kind of service ($1: a kind, launchd with :1 for the machine's and :0 for the
+# account's): the tunnel's number where the install id is now.
+older_place() {
+    OP_KIND=${1%%:*}
+    case "$1" in
+        systemd) OP_NAME="$OLD.service"; OP_FILE="${JOIN_SYS_ROOT:-}/etc/systemd/system/$OP_NAME" ;;
+        systemd-user) OP_NAME="$OLD.service"; OP_FILE="$TARGET_HOME/.config/systemd/user/$OP_NAME" ;;
+        launchd:1) OP_NAME="com.telepy.tunnel.$TUNNEL_ID"; OP_FILE="/Library/LaunchDaemons/$OP_NAME.plist" ;;
+        launchd:0) OP_NAME="com.telepy.tunnel.$TUNNEL_ID"; OP_FILE="$TARGET_HOME/Library/LaunchAgents/$OP_NAME.plist" ;;
+        loop) OP_NAME="$SSH_DIR/$OLD.sh"; OP_FILE=$OP_NAME ;;
+    esac
+}
+
+# The runner files of the loops that keep no pid file, one a line.
+earlier_runners() {
+    [ "$EARLIER_LOOP" -eq 0 ] || printf '%s\n' "$SSH_DIR/$UNIT.sh"
+    case " $OLDER_OURS " in *" loop "*) printf '%s\n' "$SSH_DIR/$OLD.sh" ;; esac
     return 0
 }
 SEL_OTHERS="an earlier loop of this tunnel is still running and this account may not stop it (it was installed with sudo). Run this again with sudo."
-# "PID PPID COMMAND LINE" of every process (BusyBox has no -A; macOS cuts lines short without -ww).
-ps_args() { ps -A -ww -o pid= -o ppid= -o args= 2>/dev/null || ps -o pid,ppid,args 2>/dev/null; }
-# Of those lines, the shells that run the earlier loop's file (not an editor that has it open). BusyBox puts the name of
-# a script in front: {telepy-x.sh} /bin/sh /…/telepy-x.sh.
-loop_shells() {
-    awk -v r="$SSH_DIR/$UNIT.sh" '{ n = $0; sub(/^ *[0-9]+ +[0-9]+ +([{][^}]*[}] +)?/, "", n); if (sub(/^([^ ]*busybox )?[^ ]*sh +/, "", n) && index(n " ", r " ") == 1) print $1 }'
+# At the last moment before the new service starts (the installer calls this once every file is written and checked):
+# the processes of those loops, by number, each with its runner. Nothing is stopped. A loop of another account (the
+# join was run with sudo then, and without now) is the reason to stop here: a second client next to it would fight it
+# for the tunnel, and it goes on carrying it.
+note_earlier_loops() {
+    : > "$TMP/earlier_pids"
+    earlier_runners > "$TMP/earlier_runners"
+    [ -s "$TMP/earlier_runners" ] || return 0
+    nel_all=$(ti_procs) || nel_all=""
+    if [ -z "$nel_all" ]; then
+        TI_ERROR="this machine's processes cannot be listed (no /proc, and no ps that prints command lines), so a loop of this tunnel from an earlier install cannot be told from the new service. Stop it by hand (its file: $(head -n 1 "$TMP/earlier_runners")), then run this again."
+        return 1
+    fi
+    while IFS= read -r nel_r; do
+        for nel_p in $(printf '%s\n' "$nel_all" | ti_shells_of "$nel_r"); do
+            if ! kill -0 "$nel_p" 2>/dev/null; then
+                # Ended meanwhile, or another account's.
+                ti_procs | ti_shells_of "$nel_r" | grep -qx "$nel_p" || continue
+                TI_ERROR=$SEL_OTHERS
+                return 1
+            fi
+            printf '%s %s\n' "$nel_p" "$nel_r" >> "$TMP/earlier_pids"
+        done
+    done < "$TMP/earlier_runners"
+    return 0
 }
-# The container is in place: the loop ends, first its shell (it would start the client again), then what it had started.
-retire_earlier_loop() {
-    for rel_p in $EARLIER_PIDS; do
-        rel_all=$(ps_args)
-        # Still that loop, not a number given to something else since.
-        printf '%s\n' "$rel_all" | loop_shells | grep -qx "$rel_p" || continue
-        kill "$rel_p" 2>/dev/null || true
-        for rel_c in $(printf '%s\n' "$rel_all" | awk -v p="$rel_p" '$2 == p { print $1 }'); do kill "$rel_c" 2>/dev/null || true; done
+# The new service is in place: those loops end, each shell with what it had started. The shell is held still first, so
+# that it starts no client between the look at its children and its own end (a client started then would be left
+# with nobody to end it); a held process takes the signal when it is let go.
+retire_earlier_loops() {
+    [ -s "$TMP/earlier_pids" ] || return 0
+    # In a shell of its own that no signal ends: a run interrupted between the hold and the letting go would leave a
+    # shell held for good.
+    (
+        trap '' HUP INT TERM
+        while read -r rel_p rel_r; do
+            kill -s STOP "$rel_p" 2>/dev/null || continue
+            rel_all=$(ti_procs) || rel_all=""
+            # Still that loop, not a number given to something else since.
+            if printf '%s\n' "$rel_all" | ti_shells_of "$rel_r" | grep -qx "$rel_p"; then
+                kill "$rel_p" 2>/dev/null || true
+                for rel_c in $(printf '%s\n' "$rel_all" | awk -v p="$rel_p" '$2 == p { print $1 }'); do kill "$rel_c" 2>/dev/null || true; done
+            fi
+            kill -s CONT "$rel_p" 2>/dev/null || true
+        done < "$TMP/earlier_pids"
+    ) || true
+    : > "$TMP/earlier_pids"
+    return 0
+}
+# The @reboot line of such a loop is in the crontab of the account that ran that join, which is this one's when it is
+# run the same way.
+drop_cron_line() {
+    have crontab || return 0
+    crontab -l 2>/dev/null | grep -qF -- "$1" || return 0
+    crontab -l 2>/dev/null | grep -vF -- "$1" | crontab - 2>/dev/null || true
+}
+# The new service is in place: the install under the older names goes, each service the way its kind is stopped
+# (ti_stop_service, the one place that knows), then its loop's file and line and the files that only it used. The
+# shared ~/.ssh/telepy_known_hosts stays (other tools may use it).
+retire_older_join() {
+    [ -n "$OLDER_OURS" ] || return 0
+    roj_service=$TI_SERVICE; roj_name=$TI_NAME; roj_file=$TI_FILE
+    for roj_kind in $OLDER_OURS; do
+        older_place "$roj_kind"
+        if [ "$OP_KIND" = loop ]; then
+            drop_cron_line "$OP_FILE"
+            rm -f "$OP_FILE" "$SSH_DIR/$OLD.log"
+        else
+            TI_SERVICE=$OP_KIND; TI_NAME=$OP_NAME; TI_FILE=$OP_FILE
+            ti_stop_service
+            [ "$OP_KIND" != launchd ] || rm -f "$TARGET_HOME/Library/Logs/$OLD.log"
+        fi
     done
-    EARLIER_PIDS=""
+    TI_SERVICE=$roj_service; TI_NAME=$roj_name; TI_FILE=$roj_file
+    # The helpers have only the number in their names: they stay while a service that was kept may use them.
+    [ "$OLD_KEPT" -eq 1 ] || rm -f "$SSH_DIR/telepy-uninstall-$TUNNEL_ID.sh" "$SSH_DIR/telepy-ws-$TUNNEL_ID.py" "$SSH_DIR/telepy-ws-$TUNNEL_ID.sh"
+    say "removed the earlier install of this tunnel ($OLD)"
+    return 0
 }
-join_commit() { dj_done; retire_earlier_loop; }
-# The earlier install's own files go only once the new service is installed: its wrapper is what the old service
-# still runs through until then. Its @reboot line goes too when the new service is not a loop (the launcher has the
-# old runner's name, and cron would start a second client next to the service manager's).
+# Before the settings are written: what is on the device now. Nothing is changed. Whether a service of the new one's
+# kind and name is there already decides what a failed start takes away again (join_undo).
+STARTING=0
+NEW_WAS_THERE=1
+LOOP_BEFORE=""
+join_before_start() {
+    note_older_join
+    note_earlier_layout
+    TI_BEFORE_START=note_earlier_loops
+    TI_COMMIT=join_commit
+    # (A container's own exchange takes back what it started.)
+    if [ "$IN_CONTAINER" -eq 0 ]; then
+        ti_place || die "$TI_ERROR"
+        ti_found || NEW_WAS_THERE=0
+        # The loop the pid file names now, if any: one it names later is this run's.
+        LOOP_BEFORE=$(cat "$(ti_base).pid" 2>/dev/null) || LOOP_BEFORE=""
+    fi
+    return 0
+}
+# The settings are complete: install and start. STARTING is 1 from here until the new service is in place (join_commit
+# ends it there, before it touches anything that ran before): an end of the run in between goes through join_undo.
+# From there on the run is not interrupted until what ran before is retired.
+join_start() {
+    STARTING=1
+    ti_install || die "$TI_ERROR"
+    # An exchange that is still open: the new service is not in place (a loop whose supervisor never appeared), and its
+    # files are about to go back.
+    [ "$DJ_OPEN" -eq 0 ] || die "the tunnel's new service did not start, so what carried the tunnel before was left running and its files are put back. Nothing was replaced; run this again."
+    STARTING=0
+    ti_in_place || warn "the tunnel's background loop has not started. To see what its command prints: sh $LAUNCHER try; then run this again. An install of this tunnel under other names, if there is one, was not touched."
+    return 0
+}
+# A start that did not get the new service in place leaves the device as it was. A service this run made goes (one
+# that was there before under that name stays: it was restarted in place); a loop this run started while an exchange
+# is open goes too, since it reads files that are about to go back (the pid file names another one than before the
+# run); then the exchange puts the files back (dj_undo). In a shell of its own: whatever happens there, the files go
+# back.
+join_undo() {
+    if [ "$STARTING" -eq 1 ]; then
+        STARTING=0
+        if [ "$NEW_WAS_THERE" -eq 0 ]; then ( ti_stop_service ) >/dev/null 2>&1 || true
+        elif [ "$DJ_OPEN" -eq 1 ] && [ "$TI_SERVICE" = loop ]; then ( ju_p=$(cat "$(ti_base).pid" 2>/dev/null); [ "$ju_p" != "$LOOP_BEFORE" ] && ti_is_loop "$ju_p" && kill "$ju_p" ) >/dev/null 2>&1 || true
+        fi
+    fi
+    dj_undo
+}
+# Called by the installer once the service is started. Only when it is in place is the exchange over (dj_done: the
+# copy of what was there goes) and does what carried the tunnel before go. Otherwise nothing is touched, and the run
+# ends by putting things back (join_undo).
+join_commit() {
+    ti_in_place || return 0
+    # The point of no return: from here the new service is the tunnel's, and nothing interrupts the rest (a hangup is
+    # ignored since the registration; join_signals, after the install, puts the others back). Cut half-way, a loop
+    # from before the settings file would be left with settings that no longer tell it apart.
+    trap '' HUP INT TERM
+    STARTING=0
+    dj_done
+    retire_earlier_loops
+    remove_earlier_layout
+    retire_older_join
+}
+# The earlier layout's own files go with its loop: its wrapper is what the old service runs through until then. Its
+# @reboot line goes too when the new service is not a loop (the launcher has the old runner's name, and cron would
+# start a second client next to the service manager's).
 remove_earlier_layout() {
     [ "$EARLIER_LAYOUT" -eq 1 ] || return 0
     rm -f "$SSH_DIR/$UNIT-ws.sh" "$SSH_DIR/$UNIT-uninstall.sh" "$SSH_DIR/$UNIT.log" "$TARGET_HOME/Library/Logs/$UNIT.log"
-    if [ "$TI_SERVICE" != loop ] && have crontab && crontab -l 2>/dev/null | grep -qF "$SSH_DIR/$UNIT.sh"; then
-        crontab -l 2>/dev/null | grep -vF "$SSH_DIR/$UNIT.sh" | crontab - 2>/dev/null || true
-    fi
+    [ "$TI_SERVICE" = loop ] || drop_cron_line "$SSH_DIR/$UNIT.sh"
     return 0
 }
 
@@ -1123,61 +1272,6 @@ drop_new_key() {
     return 0
 }
 
-# An earlier one-command install of this tunnel under the older names (telepy-tunnel-<number>): stop and remove it,
-# so the two do not fight over the tunnel. The number alone does not say whose it is: every Telepy server counts from 1,
-# and this device may have a tunnel of the same number to another one. So each file is read first and stays when it dials
-# another server. The shared ~/.ssh/telepy_known_hosts stays (other tools may use it).
-remove_older_join() {
-    OLD="telepy-tunnel-$TUNNEL_ID"
-    [ "$UNIT" = "$OLD" ] && return 0
-    found=0
-    OLD_KEPT=0
-    p="${JOIN_SYS_ROOT:-}/etc/systemd/system/$OLD.service"
-    if [ "$IS_ROOT" -eq 1 ] && [ -f "$p" ] && older_is_ours "$p"; then
-        systemctl disable --now "$OLD.service" >/dev/null 2>&1 || true
-        rm -f "$p"
-        systemctl daemon-reload >/dev/null 2>&1 || true
-        found=1
-    fi
-    p="$TARGET_HOME/.config/systemd/user/$OLD.service"
-    if [ -f "$p" ] && older_is_ours "$p"; then
-        ti_as_user systemctl --user disable --now "$OLD.service" >/dev/null 2>&1 || true
-        rm -f "$p"
-        ti_as_user systemctl --user daemon-reload >/dev/null 2>&1 || true
-        found=1
-    fi
-    for p in "/Library/LaunchDaemons/com.telepy.tunnel.$TUNNEL_ID.plist" "$TARGET_HOME/Library/LaunchAgents/com.telepy.tunnel.$TUNNEL_ID.plist"; do
-        [ -f "$p" ] || continue
-        case "$p" in /Library/*) [ "$IS_ROOT" -eq 1 ] || continue ;; esac
-        older_is_ours "$p" || continue
-        case "$p" in
-            /Library/*)
-                launchctl bootout "system/com.telepy.tunnel.$TUNNEL_ID" >/dev/null 2>&1 || true ;;
-            *)
-                launchctl bootout "gui/$TARGET_UID/com.telepy.tunnel.$TUNNEL_ID" >/dev/null 2>&1 || launchctl bootout "user/$TARGET_UID/com.telepy.tunnel.$TUNNEL_ID" >/dev/null 2>&1 || true ;;
-        esac
-        rm -f "$p" "$TARGET_HOME/Library/Logs/$OLD.log"
-        found=1
-    done
-    if [ -f "$SSH_DIR/$OLD.sh" ] && older_is_ours "$SSH_DIR/$OLD.sh"; then
-        # Its ssh child: the older join wrote the shared known_hosts plus its server's alias.
-        old_alias=$(facts_of alias "$(ssh_facts "$(cat "$SSH_DIR/$OLD.sh" 2>/dev/null)")" | head -n 1)
-        case "$old_alias" in *[!A-Za-z0-9._-]*) old_alias="" ;; esac
-        # pkill reads a pattern: a dot is only a dot (tp.dev is not tp-dev).
-        pkill -f "$(printf '%s' "$SSH_DIR/$OLD.sh" | sed 's/[.]/\\./g')" 2>/dev/null || true
-        pkill -f "$(printf '%s' "UserKnownHostsFile=$SSH_DIR/telepy_known_hosts -o HostKeyAlias=${old_alias:-$ALIAS} " | sed 's/[.]/\\./g')" 2>/dev/null || true
-        if crontab -l 2>/dev/null | grep -qF "$SSH_DIR/$OLD.sh"; then
-            crontab -l 2>/dev/null | grep -vF "$SSH_DIR/$OLD.sh" | crontab - 2>/dev/null || true
-        fi
-        rm -f "$SSH_DIR/$OLD.sh" "$SSH_DIR/$OLD.log"
-        found=1
-    fi
-    [ "$found" -eq 1 ] || return 0
-    # The helpers have only the number in their names: they stay while a service that was kept may use them.
-    [ "$OLD_KEPT" -eq 1 ] || rm -f "$SSH_DIR/telepy-uninstall-$TUNNEL_ID.sh" "$SSH_DIR/telepy-ws-$TUNNEL_ID.py" "$SSH_DIR/telepy-ws-$TUNNEL_ID.sh"
-    say "removed the earlier install of this tunnel ($OLD)"
-    return 0
-}
 # Does this older service file ($1) connect to this server. The host keys pinned for it decide when there are any: they
 # still fit when the server moved, and tell two servers apart that share an address (their web ports differ). Without
 # them its address does. When not, it is kept, with a word about it.
@@ -1306,9 +1400,9 @@ main() {
     [ -n "$TMP" ] || TMP=$(mktemp -d 2>/dev/null || mktemp -d -t telepy-join) || die "cannot create a temporary directory"
     chmod 700 "$TMP"
     # The installer's temporary settings folder too, when the join ends before ti_install cleans it.
-    # A replacement that did not get to its end is undone (dj_undo). Interrupted = ended, through the same door.
+    # A start that did not get to its end is undone (join_undo). Interrupted = ended, through the same door.
     # A second signal must not cut the cleaning up short.
-    trap 'trap "" HUP INT TERM; drop_test_key || :; dj_undo || :; rm -rf "$TMP" || :; [ -z "${TI_TMP:-}" ] || rm -rf "$TI_TMP" || :' EXIT
+    trap 'trap "" HUP INT TERM; drop_test_key || :; join_undo || :; rm -rf "$TMP" || :; [ -z "${TI_TMP:-}" ] || rm -rf "$TI_TMP" || :' EXIT
     join_signals
     SELF_CHECK=""
     self_check "$0"
@@ -2017,7 +2111,8 @@ main() {
     RECORD="$SSH_DIR/telepy-$INSTALL_ID.install"
     LAUNCHER="$SSH_DIR/telepy-$INSTALL_ID.sh"
     KNOWN_HOSTS="$SSH_DIR/telepy-$INSTALL_ID.known_hosts"
-    # From here files of the install are replaced: one that runs in a container, now or after this, is copied first.
+    # From here files of the install are replaced: where what ran before could not be found again from the new ones (a
+    # container, now or after this; a loop from before the settings file), the set is copied first.
     dj_open
     cp "$KNOWN_HOSTS_TMP" "$KNOWN_HOSTS"
     chmod 600 "$KNOWN_HOSTS"
@@ -2113,9 +2208,8 @@ main() {
     esac
     # Whether the service can be started as this account at all is asked before anything older is touched.
     if [ "$TI_SERVICE" = loop ]; then ti_loop_as || die "$TI_ERROR"; fi
-    remove_older_join
-    note_earlier_layout
-    TI_BEFORE_START=stop_earlier_loop
+    # What carried the tunnel until now is only noted here; it goes once the new service is in place (join_commit).
+    join_before_start
     case "$VIA_WEB" in 1) WAY=websocket ;; 2) WAY=auto ;; *) WAY=ssh ;; esac
     # Values in any order: ti_install lays the file out (ti_arrange), the same way for every writer.
     ti_begin || die "$TI_ERROR"
@@ -2195,10 +2289,8 @@ main() {
             fi
         fi
     fi
-    TI_COMMIT=join_commit
-    ti_install || die "$TI_ERROR"
+    join_start
     join_signals
-    remove_earlier_layout
     [ -z "$TI_REPLACED" ] || say "this install ran as another service before ($TI_REPLACED): it was stopped and removed"
     [ -z "$TI_LEFT" ] || warn "an earlier service of this install is still on this device and this account may not remove it: $TI_LEFT. It would compete with the new one for the tunnel; run this again with sudo."
     RUNNING=$TI_RUNNING; BOOT=$TI_BOOT; SERVICE_KIND=$TI_SERVICE; SERVICE_NAME=$TI_NAME; SERVICE_FILE=$TI_FILE
