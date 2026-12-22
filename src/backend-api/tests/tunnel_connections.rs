@@ -143,7 +143,12 @@ async fn a_late_write_touches_only_its_own_period() {
     assert_eq!(endpoint().await, (None, None, second.clone()), "the endpoint row is the second period's, untouched");
     assert_eq!(sessions().await, vec![(second.clone(), true, None), (first.clone(), false, None)]);
     // 第二段自己的照常。/ The second period's own go through.
-    assert_eq!(periods::probed(db, t.id, &second, &answer("new-box", "198.51.100.2"), &at(0)).await.unwrap(), None, "the first address is no change");
+    // 有回答 = 那時看到過它（行程被砍掉後，這一段收在這個時間）；沒回答不算。/ An answer means it was seen then (a period left open by
+    // a killed process is closed at that time); no answer does not.
+    let seen = at(5);
+    assert_eq!(periods::probed(db, t.id, &second, &answer("new-box", "198.51.100.2"), &seen).await.unwrap(), None, "the first address is no change");
+    periods::probed(db, t.id, &second, &Probed { error: Some("timed out".into()), ..Default::default() }, &at(3)).await.unwrap();
+    assert_eq!(endpoint().await.2, seen);
     periods::close(db, t.id, &second, &at(0)).await.unwrap();
     let (ip, host, _) = endpoint().await;
     assert_eq!((ip.as_deref(), host.as_deref()), (Some("198.51.100.2"), Some("new-box")));

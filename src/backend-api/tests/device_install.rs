@@ -513,7 +513,6 @@ async fn a_handover_only_accepts_the_new_installs_connection() {
     let someone_else = telepy_server::ports::Device::new(dev.tunnel_id + 1000, dev.at().port, &dev.key.public);
     assert!(gw.replace(someone_else, new_id).is_none());
     let replacement = gw.replace(dev.at(), new_id).expect("the tunnel is up");
-    assert_eq!(replacement.old, old);
     assert!(gw.replace(dev.at(), "zzzzzzzz").is_none());
     // 被拒的那幾種：ssh 因為 ExitOnForwardFailure（或登入失敗）自己結束，從來沒排進去。
     // The refused ones: ssh exits (ExitOnForwardFailure, or a failed login) and none ever gets in line.
@@ -529,6 +528,15 @@ async fn a_handover_only_accepts_the_new_installs_connection() {
     assert_eq!(gw.install_of(new).as_deref(), Some(new_id));
     assert!(replacement.promote(new).await);
     assert_eq!(gw.forward_conn(port), Some(new));
+    // 舊的 = 不是新服務的任何連線，不是「開始時的那一條」：它走了，剩下的新服務自己不算。/ The older one is any connection that is not
+    // the new service's, not the one it began with: once that is gone, the new service itself does not count.
+    assert!(replacement.others(), "the older service is still connected");
+    lab.disconnect_device(&dev).await;
+    common::wait::until("only the new service to be left", common::wait::LIMIT, || !replacement.others()).await;
+    let _older = tunnel_ssh(&lab, &dev, "telepy-zzzzzzzz");
+    common::wait::until("an older service that connects again to be seen", common::wait::LIMIT, || replacement.others()).await;
+    common::wait::until("it to be refused", common::wait::LIMIT, || !replacement.others()).await;
+    assert_eq!(replacement.carrier(), Carrier::New);
     drop(replacement);
     // 更換結束之後，帶著代號的連線也跟平常一樣：port 有人在用就被拒。/ With no replacement open a tagged login is refused like any other.
     let mut late = tunnel_ssh(&lab, &dev, &format!("telepy-{new_id}"));
