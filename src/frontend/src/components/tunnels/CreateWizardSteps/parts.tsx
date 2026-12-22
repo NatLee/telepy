@@ -64,20 +64,24 @@ export function Code({ children, className }: { children: React.ReactNode; class
 }
 
 export function useCopy(timeout = 1600) {
-    const [copied, setCopied] = useState(false);
-    const copy = (value: string) => {
-        navigator.clipboard?.writeText(value).then(() => {
-            setCopied(true);
-            setTimeout(() => setCopied(false), timeout);
+    // 記的是複製了哪一段：同一格換了指令，就不再是「已複製」。/ What was copied, not just that something was: when the same box
+    // shows another command, that one has not been.
+    const [value, setValue] = useState<string | null>(null);
+    const copy = (text: string) => {
+        navigator.clipboard?.writeText(text).then(() => {
+            setValue(text);
+            // 只收掉自己那一次：期間又複製了別的就不動它。/ Ends its own time only, not that of something copied since.
+            setTimeout(() => setValue((now) => (now === text ? null : now)), timeout);
         }).catch(() => undefined);
     };
-    return { copied, copy };
+    return { copied: value !== null, value, copy };
 }
 
 /** 單行指令 + 複製鈕（短指令用；長腳本用 CodeBlock）。/ One-line command with a copy button (short commands; long scripts use CodeBlock). */
 export function CopyLine({ value, className }: { value: string; className?: string }) {
     const { t } = useI18n();
-    const { copied, copy } = useCopy();
+    const { value: last, copy } = useCopy();
+    const copied = last === value;
     return (
         <div className={cn("flex min-w-0 items-center gap-1 rounded-lg border border-border bg-background/70 py-1 pl-3 pr-1", className)}>
             <span className="select-none font-mono text-xs text-muted-foreground" aria-hidden>$</span>
@@ -91,6 +95,25 @@ export function CopyLine({ value, className }: { value: string; className?: stri
                 {copied ? <Check size={13} className="text-primary" /> : <Copy size={13} />}
                 <span className="hidden sm:inline">{copied ? t("common.copied") : t("common.copy")}</span>
             </button>
+        </div>
+    );
+}
+
+/** 這一頁的主角那行指令：整行折行顯示、看得到全部，複製的仍是原本的一行；複製鈕有字，手機上佔滿一列。
+ *  The page's one command: wrapped so all of it shows, copied as the one line it is; the button has a label and takes a
+ *  row of its own on phones. */
+export function CommandBox({ value }: { value: string }) {
+    const { t } = useI18n();
+    const { value: last, copy } = useCopy();
+    const copied = last === value;
+    return (
+        <div className="@container rounded-xl border border-border bg-background/70 p-3">
+            <div className="flex flex-col gap-3 @md:flex-row @md:items-start">
+                <code className="min-w-0 flex-1 font-mono text-sm leading-relaxed break-all text-foreground">{value}</code>
+                <Button type="button" size="sm" className="shrink-0" onClick={() => copy(value)}>
+                    {copied ? <Check /> : <Copy />} {copied ? t("common.copied") : t("common.copy")}
+                </Button>
+            </div>
         </div>
     );
 }
@@ -161,4 +184,24 @@ export function Disclosure({ title, icon, onOpen, children, defaultOpen = false 
 export function FieldError({ children, id }: { children?: React.ReactNode; id?: string }) {
     if (!children) return null;
     return <p id={id} role="alert" className="text-xs text-destructive">{children}</p>;
+}
+
+/**
+ * 不再需要時平順收起，不是瞬間消失：上面的東西一下子不見，下面正在看的進度會整個往上跳。`children` 要自己帶下方間距（收起時
+ * 一起收掉），外層就不要再用 space-y。
+ * Folds away when it is no longer needed instead of vanishing: when something above disappears at once, the progress being
+ * watched below jumps. `children` bring their own space below (it folds with them), so the parent adds none.
+ */
+export function FoldAway({ open, children }: { open: boolean; children: React.ReactNode }) {
+    return (
+        <div
+            inert={!open}
+            className={cn(
+                "grid transition-[grid-template-rows,opacity,visibility] duration-500 ease-in-out motion-reduce:transition-none",
+                open ? "grid-rows-[1fr] opacity-100" : "invisible grid-rows-[0fr] opacity-0"
+            )}
+        >
+            <div className={cn("min-h-0 min-w-0", !open && "overflow-hidden")}>{children}</div>
+        </div>
+    );
 }

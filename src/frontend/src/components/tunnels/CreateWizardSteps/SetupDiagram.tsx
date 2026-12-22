@@ -873,7 +873,7 @@ export function SetupDiagram({ variant = "wizard", step, deviceName, sshPort, re
                                         {caption}
                                     </span>
                                 </p>
-                                <span className="ml-auto flex shrink-0 items-center gap-1">
+                                <span className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1">
                                     <Button type="button" variant="outline" size="sm" onClick={() => expand(true)}>
                                         <PlayCircle /> {t("wizard.scene.howItWorks")}
                                     </Button>

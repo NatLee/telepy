@@ -88,6 +88,8 @@ pub struct JoinTicketCreated {
     pub command: String,
     /// The same without sudo (user-level service)
     pub command_no_sudo: String,
+    /// The command for an OpenWrt router: `wget -O- '<install_url>' | sh -s -- --token <token>` (a stock image has no curl and no sudo; its login is root)
+    pub command_openwrt: String,
     /// The Windows PowerShell script (`/api/join/install.ps1`)
     pub install_url_windows: String,
     /// The Windows command, for PowerShell or cmd: `powershell -NoProfile -ExecutionPolicy Bypass -Command "… & ([scriptblock]::Create((irm '<install_url_windows>'))) -Token <token>"`. Run in a window opened as administrator, the tunnel starts at boot; in a normal one, at sign-in
@@ -106,6 +108,8 @@ pub struct JoinCommand {
     pub level: Option<String>,
     /// `docker` or `compose` when this tunnel was last joined as a container (use `command_docker` / `command_compose`), else null
     pub service: Option<String>,
+    /// The device is an OpenWrt router, as its last join or its device facts say (use `command_openwrt`)
+    pub openwrt: bool,
 }
 
 #[derive(ToSchema)]

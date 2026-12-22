@@ -55,6 +55,9 @@ export interface JoinCommand extends JoinTicket {
     /** Windows 的腳本與一行指令（PowerShell 或 cmd 都能貼；舊的後端沒有）。/ The Windows script and command (an older backend has none). */
     install_url_windows?: string;
     command_windows?: string;
+    /** OpenWrt 路由器的（wget、不帶 sudo；舊的後端沒有，網頁自己組）。/ For an OpenWrt router (wget, no sudo; an older backend
+     * has none, and the page builds it). */
+    command_openwrt?: string;
     /** 通道在 Docker 容器裡：同一支腳本加 `--service docker` / `compose`（舊的後端沒有）。/ The tunnel in a Docker container: the
      * same script with `--service docker` / `compose` (an older backend has none). */
     command_docker?: string;
@@ -65,6 +68,8 @@ export interface JoinCommand extends JoinTicket {
     level?: "system" | "user" | null;
     /** 上次加入時是容器：重新加入預設給同一種。/ Last joined as a container: a rejoin starts with the same kind. */
     service?: "docker" | "compose" | "windows" | null;
+    /** 裝置是 OpenWrt 路由器（上次加入時或裝置資訊說的）。/ The device is an OpenWrt router (its last join or its facts). */
+    openwrt?: boolean;
 }
 
 const DONE: JoinPhase[] = ["verified", "failed"];
@@ -162,14 +167,22 @@ export function useDeviceJoin(opts: { rejoinTunnelId?: number } = {}) {
     useEffect(() => {
         currentId.current = ticket?.id ?? null;
     }, [ticket?.id]);
+    // 輪詢和通知會同時查：先問的晚到，不能把後問的（已連線）蓋回「等待」。/ The poll and the notification may ask at once: an
+    // earlier question answered late must not put "waiting" back over what a later one said.
+    const asked = useRef(0);
+    const answered = useRef(0);
     const refresh = useCallback(async (id: string) => {
+        const turn = ++asked.current;
         try {
             const res = await apiFetch(`/api/reverse/join/${id}`);
+            const data = await readJson<JoinTicket>(res);
+            // 讀完內容才比先後：標頭先到的不一定先讀完。/ Compared once read: the first to answer need not be the first read.
+            if (turn < answered.current) return;
+            answered.current = turn;
             if (res.status === 404) {
                 if (currentId.current === id) setExpired(true);
                 return;
             }
-            const data = await readJson<JoinTicket>(res);
             if (res.ok && data) setTicket((prev) => (prev && prev.id === data.id ? { ...prev, ...data } : prev));
         } catch { /* 下次再查 / next tick */ }
     }, []);
@@ -203,10 +216,18 @@ export function useDeviceJoin(opts: { rejoinTunnelId?: number } = {}) {
     useNotificationHandlers(handlers);
 
     const cancel = useCallback(async () => {
-        if (ticket) await apiFetch(`/api/reverse/join/${ticket.id}`, { method: "DELETE" }).catch(() => undefined);
+        // 連按兩次時，第二次晚到的回應只能清掉它自己那張，不能清掉之後新產生的。/ Pressed twice, the late second answer may
+        // clear its own ticket only, never one made since.
+        const id = ticket?.id;
+        const res = id ? await apiFetch(`/api/reverse/join/${id}`, { method: "DELETE" }).catch(() => null) : null;
+        if (id && currentId.current !== id) return;
+        // 沒取消成功的指令還能用：留著它，說出來。/ A command that was not cancelled still works: keep it here and say so.
+        if (id && res?.status === 404) return void refresh(id);
+        if (id && !res?.ok) return setError(t("api.unexpectedError"));
+        setError(null);
         setTicket(null);
         setExpired(false);
-    }, [ticket]);
+    }, [ticket, refresh, t]);
 
     /** 再來一台（保留選項）。/ Start over, keeping the options. */
     const reset = useCallback(() => {

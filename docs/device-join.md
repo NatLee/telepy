@@ -16,23 +16,24 @@ Windows has a command of its own, a PowerShell script that does the same steps w
 
 ### Get the command
 
-1. Go to **Tunnels → Create Tunnel** and keep **One command (Linux / macOS / OpenWrt / Docker / Windows)** selected. It's the default.
-2. Optionally give the device a name. Under **Your SSH keys on this device**, **Install my keys** puts your personal keys on the device as soon as it connects, so you can ssh in from your own computer.
-3. There is nothing to choose for how the device reaches Telepy: it is always **automatic**, the SSH port first and the web port when that is blocked. See [Networks that block the SSH port](#5-networks-that-block-the-ssh-port).
-4. Click **Create the command**.
+1. Go to **Tunnels → Create Tunnel** and keep **One command** selected. It's the default.
+2. Under **Where will the tunnel run?**, pick the device: Linux, macOS, OpenWrt, Windows, **Docker / Compose** or another Unix / NAS. Each has its own command, and some have one more question:
+   - **Linux and macOS: with or without sudo.** **With sudo (recommended)** installs a system service that keeps the tunnel up after logouts and reboots, and Telepy logs in as the account that ran sudo. **Without sudo** installs a user service, which may stop when you log out.
+   - **Docker: Docker or Docker Compose.** See [Docker and Docker Compose](#1d-docker-and-docker-compose).
+   - **OpenWrt and Windows** have nothing to choose. OpenWrt gets a command for root that needs neither curl nor sudo ([below](#4-openwrt-and-dropbear)), Windows one for PowerShell ([Windows](#1c-windows)).
+3. Optionally give the device a name. Under **Your SSH keys on this device**, **Install my keys** puts your personal keys on the device as soon as it connects, so you can ssh in from your own computer.
+4. There is nothing to choose for how the device reaches Telepy: it is always **automatic**, the SSH port first and the web port when that is blocked. See [Networks that block the SSH port](#5-networks-that-block-the-ssh-port).
+5. Click **Create the command**, copy it and paste it on the device. The page follows along.
 
-Then choose how to run it:
+Picked the wrong device? **Change** next to the command swaps it for another kind. It stays the same ticket, with the same time left.
 
-- **With sudo (recommended)** installs a system service that keeps the tunnel up after logouts and reboots. Telepy logs in as the account that ran sudo.
-- **Without sudo** installs a user service, which may stop when you log out. Use it when you can't use sudo, or when you are root already, as on an OpenWrt router.
-- **Paste into a shell** is the usual way.
-- **Download, check, run** is for routers and serial consoles, where a paste can lose characters. The file is downloaded first and checked with `sh -n` before it runs. There is a `wget` variant for machines without curl.
-
-Copy the real command from the page. It looks like this:
+On Linux and macOS the command looks like this. Copy the real one from the page:
 
 ```sh
 curl -fsSL '<telepy>/api/join/install.sh' | sudo sh -s -- --token tpj_… --auto
 ```
+
+**Other ways to run it** has two more. **Download, check, run** is for routers and serial consoles, where a paste can lose characters: the file is downloaded first and checked with `sh -n` before it runs. The `wget` variant is for machines without curl.
 
 **View the script** shows exactly what will run, if you'd like to read it first. Pasting the script's own text into a terminal is not supported.
 
@@ -111,7 +112,7 @@ The script assumes nothing: no bash, no GNU tools, no python, no curl, no full O
 - **SSH client**: `-V` runs on both `ssh` and `dbclient`. `OpenSSH_` means OpenSSH, `Dropbear` means dbclient; `command -v ssh` succeeding proves nothing. dbclient comes last: it has its own key format and pins the gateway in the account's shared `~/.ssh/known_hosts` (see [OpenWrt and Dropbear](#4-openwrt-and-dropbear)).
 - **OpenSSH options**: every option the tunnel will use is parsed once with `ssh -G`, so an unknown option fails now instead of after the connection is up.
 - **dbclient options**: for an unknown `-o`, dbclient prints one `Ignoring unknown configuration option` line and then runs normally with exit 0 (measured on 2022.82), so its exit code can't be trusted. Instead `dbclient -o help` must list `ExitOnForwardFailure` (Dropbear 2016.73 or newer), and `-h` must show `-K` and `-R`.
-- **Key tool**: OpenSSH uses `ssh-keygen`; the built-in client uses `ssh-keygen` when there is one, else `telepy-carrier keygen` (ed25519, OpenSSH format, mode 0600, `.pub` next to it); dbclient uses `dropbearkey`.
+- **Key tool**: OpenSSH uses `ssh-keygen`; the built-in client uses `ssh-keygen` when it is OpenSSH's, else `telepy-carrier keygen` (ed25519, OpenSSH format, mode 0600, `.pub` next to it); dbclient uses `dropbearkey`.
 - **SSH server**: `/proc/net/tcp` shows who listens on that port and on which address. The banner comes from `nc -w 3` (`SSH-2.0-dropbear_2022.82`, `OpenSSH_9.6`), else from the `remote software version` line of `ssh -v`. A Dropbear bound only to the LAN interface (`option Interface 'lan'`) doesn't answer on 127.0.0.1, so the host-key check and the tunnel's target, `-R 0:<address>:<port>`, both use that LAN address instead.
 - **Host key**: a key file existing doesn't mean it belongs to the server listening now, so every candidate is tested. The candidates are root's `dropbearkey -y /etc/dropbear/*_host_key`, `/etc/ssh/ssh_host_*_key.pub`, only when none of those match `ssh-keyscan` (OpenSSH 9.8 and later refuses an address for a while after too many connections without a login, and a scan alone makes several; without `-T`, which prints no key at all on builds with the ppoll bug from [compat mode](#6-compat-mode)) and, last, OpenSSH learning it once over loopback with `accept-new`.
 - **Host key, the test**: each candidate gets one handshake with `StrictHostKeyChecking=yes` and a known_hosts holding only that key, and counts only if the handshake gets as far as `Permission denied` (or logs in, on a server that asks this account for nothing).
@@ -173,7 +174,7 @@ The service runs a line like this:
 
 What it does:
 
-- Logs in to the gateway with the tunnel key, which must be in OpenSSH format without a passphrase. Without ssh-keygen on the device, `telepy-carrier keygen` makes it.
+- Logs in to the gateway with the tunnel key, which must be in OpenSSH format without a passphrase. Without OpenSSH's ssh-keygen on the device, `telepy-carrier keygen` makes it.
 - Checks the gateway's host keys against the file the script wrote, which holds the keys Telepy announced through `GET /api/join/gateway`. A different key refuses the connection (exit 3), and nothing is registered.
 - Asks for `tcpip-forward` 0, just like `ssh -R 0:…`: Telepy recognises the tunnel by its key and assigns its number itself. Every connection Telepy opens goes to this machine's SSH server (`--forward 0:<address>:<port>`, the LAN address when Dropbear only listens there).
 - Reaches Telepy the same ways as the web-port helper: the SSH port, the web port (`--via-web`), or the SSH port first with the web port as a fallback (`--auto`). If `HTTPS_PROXY` was set during the install, it goes through that HTTP CONNECT proxy.
@@ -190,7 +191,7 @@ How you'll recognise it:
 
 ## 1c. Windows
 
-Windows 10 1809 or later and Windows Server 2019 or later get their own command. In **One command**, pick **Windows** above the command, and paste it into PowerShell or a Command Prompt on the PC:
+Windows 10 1809 or later and Windows Server 2019 or later get their own command. In **One command**, pick **Windows** as the place the tunnel runs, and paste the command into PowerShell or a Command Prompt on the PC:
 
 ```bat
 powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm -UseBasicParsing '<telepy>/api/join/install.ps1'))) -Token tpj_…"
@@ -225,7 +226,7 @@ They need an administrator, so a normal window shows Windows' permission prompt.
 
 ## 1d. Docker and Docker Compose
 
-Pick **Docker** or **Docker Compose** above the command when you'd rather have the tunnel in a container than as a service. It is the same script and the same one line, with nothing to prepare: it makes the key, registers the device, lets Telepy log in, starts the container and waits until Telepy has really logged in.
+Pick **Docker / Compose**, then **Docker** or **Docker Compose**, when you'd rather have the tunnel in a container than as a service. It is the same script and the same one line, with nothing to prepare: it makes the key, registers the device, lets Telepy log in, starts the container and waits until Telepy has really logged in.
 
 ```sh
 curl -fsSL '<telepy>/api/join/install.sh' | sh -s -- --token tpj_… --auto --service docker
@@ -283,7 +284,7 @@ And one line in the account's authorized_keys: Telepy's service key, appended on
 - **With the CLI on the device itself**: `telepy join` runs this same script there after asking, with the token in a private file instead of on the command line; `telepy rejoin <tunnel> --here` does it for a tunnel you already have. `telepy join` only adds: when the account's key already is a tunnel, it is refused with nothing changed (`new_only` on `POST /api/reverse/join`). See [Add a device](cli-commands.md#add-a-device).
 - **Telepy runs it for you**: **Run it on the device for me** next to the rejoin command on the tunnel page, `telepy rejoin <tunnel> --now`, or `POST /api/reverse/server/{id}/rejoin/run` has Telepy log in to the device through the tunnel and run the same rejoin there once, without anything to paste. It works on Linux and OpenWrt devices, and on Windows PCs whose tunnel starts with the computer, while the tunnel is online, and only for the tunnel's owner (a token needs `tunnels:join` and `ssh:exec`). Telepy logs in as the account the service needs: `root` for a system service (a system unit, an OpenWrt init script, root's loop), the account that runs it for a user service (systemd --user, a loop); that account must be one of the tunnel's login accounts, as there is no sudo path. The script runs detached from the connection it replaces, with the token in a file only that account can read, which the script deletes once read; Telepy follows it to the check, keeps the end of its output, and removes its folder. On a machine run by systemd it is handed to `systemd-run`, so it does not end with the SSH session: for an account other than root that needs lingering (`sudo loginctl enable-linger <account>`), and a tunnel kept by a reconnect loop there is not run this way. When the device's only HTTP tool is a wget without `--post-file`, nothing is installed, because the token would end up on its command line. It is tried once and **never again by itself**: when it fails, or Telepy cannot tell what happened, run `telepy rejoin <tunnel> --print` and paste that command on the device. On Windows, Telepy logs in as the administrator the tunnel runs as, and a one-time scheduled task that removes itself runs the script. When it cannot run at all (another system, no root login, not one service it recognises), nothing is sent and the answer says why.
 - **Run it in a terminal on the device itself**, not in Telepy's web terminal: the service it replaces carries that connection.
-- **Keep the level the service has.** With sudo the tunnel is a system service (a system unit, a LaunchDaemon, an init script); without, a user service (systemd --user, a LaunchAgent, a loop). The tunnel page offers the sudo command only when the last survey found a system service. Without sudo, a system service already running a tunnel with the same key to this server cannot be replaced: the script says so and stops before it touches anything, so no user-level copy ends up fighting it. With sudo, a user-level copy of the tunnel is removed, so exactly one service is left. To move a system service down to the user level, remove it first with `sh ~/.ssh/telepy-<id>.sh uninstall`, run as the tunnel's account (it asks for sudo itself for the system file), then rejoin without sudo. The tunnel page's command for a system service puts the sudo one first; on a machine where you are root already (an OpenWrt router) run the one without sudo.
+- **Keep the level the service has.** With sudo the tunnel is a system service (a system unit, a LaunchDaemon, an init script); without, a user service (systemd --user, a LaunchAgent, a loop). The tunnel page offers the sudo command only when the last survey found a system service. Without sudo, a system service already running a tunnel with the same key to this server cannot be replaced: the script says so and stops before it touches anything, so no user-level copy ends up fighting it. With sudo, a user-level copy of the tunnel is removed, so exactly one service is left. To move a system service down to the user level, remove it first with `sh ~/.ssh/telepy-<id>.sh uninstall`, run as the tunnel's account (it asks for sudo itself for the system file), then rejoin without sudo. The tunnel page's command for a system service puts the sudo one first; an OpenWrt router gets its own line (wget, no sudo); on another machine where you are root already, run the one without sudo.
 
 ### When the download or the answer got lost
 
@@ -306,10 +307,18 @@ It keeps the tunnel key and the Telepy line in authorized_keys on purpose; delet
 
 ## 4. OpenWrt and Dropbear
 
-Stock OpenWrt is the hardest case and the one that shaped the script most: BusyBox ash, no curl, Dropbear as both SSH server and client, procd, and a `/tmp` that is gone after a reboot. What the script does about each:
+Stock OpenWrt is the hardest case and the one that shaped the script most: BusyBox ash, no curl, Dropbear as both SSH server and client, procd, and a `/tmp` that is gone after a reboot. Pick **OpenWrt** on the create page, log in to the router as root (`ssh root@192.168.1.1`, or whatever its address is) and paste:
 
-- **No curl**: `wget` on OpenWrt is uclient-fetch, and the script copes with it. **Download, check, run** has a `wget` variant.
-- **The SSH client**: on stock OpenWrt, `ssh` is Dropbear wearing an OpenSSH name tag. On x86-64 and ARM routers the built-in client runs the tunnel, so no extra package is needed. On MIPS routers, which have no built-in client, dbclient runs it, as long as its `dropbearkey` can make an ed25519 key; when the OpenSSH client is installed (`opkg install openssh-client openssh-keygen`), the script uses that instead.
+```sh
+wget -O- '<telepy>/api/join/install.sh' | sh -s -- --token tpj_… --auto
+```
+
+What the script does about each oddity:
+
+- **No curl, no sudo**: the command uses `wget`, which on OpenWrt is uclient-fetch, and you are root already. The script copes with uclient-fetch too.
+- **https on OpenWrt 19.07**: its `wget` can't open https until you run `opkg update && opkg install ca-bundle libustream-openssl`. 21.02 and later can.
+- **The SSH client**: on stock OpenWrt, `ssh` is Dropbear wearing an OpenSSH name tag. On x86-64 and ARM routers the built-in client runs the tunnel, so no extra package is needed. On MIPS routers, which have no built-in client, dbclient runs it, as long as its `dropbearkey` can make an ed25519 key; when the OpenSSH client is installed (`opkg install openssh-client openssh-keygen`; `apk add openssh-client openssh-keygen` on 25.12), the script uses that instead.
+- **`ssh-keygen` on OpenWrt 25.12**: there it is Dropbear too, and it writes a key the built-in client can't read. The script checks whose it is and makes the key with a tool that fits. A key an earlier attempt left in that format is moved to `telepy_tunnel_dropbear` (converted when `dropbearconvert` is there), and otherwise a new one is made. To keep the tunnel that key belongs to, run the command with `--client dbclient`.
 - **The SSH server**: the host keys are read as root with `dropbearkey -y`. A Dropbear that only listens on the LAN address is reached on that address.
 - **Telepy's key**: root's keys live in `/etc/dropbear/authorized_keys`, and that's where the service key goes.
 - **The service**: a procd init script, `/etc/init.d/telepy-<id>`, that restarts the tunnel 10 seconds after every exit. Its logs are in `logread`.
@@ -491,6 +500,7 @@ On real platforms, as of 2026-10-30 (the built-in client on 2026-11-01):
 - **Windows Server 2025** (GitHub's windows-2025 runner, Windows PowerShell 5.1, OpenSSH for Windows 9.5), 2026-12-21: a standard account joined over SSH (a Run value; another startup item next to it kept). With OpenSSH Server stopped and disabled, an administrator's join stopped with no terminal, stopped on `n`, and on `y` started the server and joined as a boot task with `administrators_authorized_keys`; the command stayed unused after the first two. Deleting the tunnel removed the task, the launcher, its ssh and its `telepy-carrier`. A join for the web port only connected through `telepy-carrier` without touching the SSH port.
 - **Debian 13 without an SSH server** (in Docker), 2026-12-21: the served script stopped with no terminal and on `n`, installing nothing and leaving the command unused; on `y` it installed and started OpenSSH and the join was verified.
 - **Stock OpenWrt 23.05.5 with only dbclient** (in Docker), 2026-12-21: a join with `--client dbclient` reached verified against a gateway on russh 0.66.2, the SSH port first and the web-port helper as the second way; a gateway on russh 0.64.1 dropped the same dbclient during the key exchange.
+- **The one-line OpenWrt command on stock 23.05.5 and 25.12.0** (x86-64, in Docker), 2026-12-22: pasted as it is, without installing anything first, both joined and were verified. On 25.12.0 a second run also repaired the join that Dropbear's `ssh-keygen` had broken.
 
 Telepy's automated tests also run the served script with a real `/bin/sh` against a real gateway on every CI run.
 

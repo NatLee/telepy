@@ -154,8 +154,8 @@ cd ~/telepy && docker compose exec backend telepy-server doctor
 
 ### 加入第一台裝置
 
-- **Linux、macOS、OpenWrt、Windows**：到**通道 → 建立通道 → 一行指令**（Windows 電腦在指令上方選 **Windows**），在裝置上執行那行指令，看著頁面一步步打勾，直到變綠。
-- **Docker 或 Docker Compose**：同一頁、同樣一行指令，在指令上方選 **Docker** 或 **Docker Compose**，通道就會跑在一個小容器裡。
+- **Linux、macOS、OpenWrt、Windows**：到**通道 → 建立通道 → 一行指令**，選好裝置，在裝置上執行那行指令，看著頁面一步步打勾，直到變綠。
+- **Docker 或 Docker Compose**：同一頁、同樣一行指令，選 **Docker / Compose** 再選其中一種，通道就會跑在一個小容器裡。
 - **其他**：選**逐步設定**。精靈會給你對應平台的腳本，最後幫你驗證登入。
 
 通道顯示**上線**後，卡片上的終端機、檔案、桌面與瀏覽器按鈕就能用了。

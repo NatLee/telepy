@@ -8,10 +8,13 @@ import React, { useState, useSyncExternalStore } from "react";
 import { Cable, ListChecks, Terminal } from "lucide-react";
 import { useCreateTunnelWizard, type WizardStep } from "@/hooks/useCreateTunnelWizard";
 import { useDeviceJoin } from "@/hooks/useDeviceJoin";
-import { JoinPanel, JoinWhy } from "@/components/tunnels/JoinPanel";
+import { useJoinChoice } from "@/hooks/useJoinChoice";
+import { joinDeviceOf } from "@/lib/joinDevice";
+import { JoinCommandCard, JoinForm, JoinProgress, JoinWhy } from "@/components/tunnels/JoinPanel";
 import { Segmented } from "@/components/ui/segmented";
 import { SupportedDevices } from "@/components/tunnels/SupportedDevices";
 import { PageHeader } from "@/components/layout/PageHeader";
+import { FoldAway } from "@/components/tunnels/CreateWizardSteps/parts";
 import { WizardStepper } from "@/components/tunnels/CreateWizardSteps/WizardStepper";
 import { SetupDiagram } from "@/components/tunnels/CreateWizardSteps/SetupDiagram";
 import { WhyPanel } from "@/components/tunnels/CreateWizardSteps/WhyPanel";
@@ -21,6 +24,15 @@ import { StepAuthorize } from "@/components/tunnels/CreateWizardSteps/StepAuthor
 import { StepConnect } from "@/components/tunnels/CreateWizardSteps/StepConnect";
 import { StepVerify } from "@/components/tunnels/CreateWizardSteps/StepVerify";
 import { useI18n } from "@/lib/i18n";
+
+/** 產生指令後，畫面與鍵盤焦點帶到那張卡片：表單比它長得多，不帶的話停在頁面中間、看不到指令。只在它出現時一次。
+ * Once the command is made, the view and the focus go to its card: the form was much longer, and without this the page is
+ * left somewhere in the middle with the command out of sight. Once, when it appears. */
+function showCommand(card: HTMLElement | null) {
+    if (!card) return;
+    card.focus({ preventScroll: true });
+    card.scrollIntoView({ block: "start" });
+}
 
 const CARD = "rounded-xl border border-border bg-card shadow-card";
 const MODE_KEY = "telepy.createMode";
@@ -38,19 +50,23 @@ export default function CreateTunnelWizard() {
     const { t } = useI18n();
     const wizard = useCreateTunnelWizard();
     const join = useDeviceJoin();
+    const { choice, setChoice, forgetSudo } = useJoinChoice();
     const { step, created } = wizard;
     const deviceName = created?.name ?? wizard.device.hostName.trim();
 
     // 一行指令（預設）或逐步精靈；記住上次的選擇。/ One command (default) or the step-by-step wizard; remembered.
     const stored = useSyncExternalStore(subscribeStorage, readStoredMode, () => null);
     const [picked, setPicked] = useState<Mode | null>(null);
-    const mode: Mode = picked ?? (stored === "steps" ? "steps" : "command");
+    // 做到一半就固定在那個模式：別的分頁改了記住的模式，不能把這裡的指令或精靈換掉（切換鈕那時也不在）。
+    // Once under way the mode stays: another tab changing the remembered one must not take the command or the wizard away
+    // here, where the switch is gone by then.
+    const mode: Mode = join.ticket || join.form.creating ? "command" : created || wizard.device.creating ? "steps" : (picked ?? (stored === "steps" ? "steps" : "command"));
     const setMode = (m: Mode) => {
         setPicked(m);
         try { localStorage.setItem(MODE_KEY, m); } catch { /* 沒有 localStorage 就只記在這頁 / page-only without storage */ }
     };
     // 精靈開始後（已建立通道）就不再顯示切換。/ Hide the switch once the wizard created a tunnel.
-    const showModes = !created && !join.ticket;
+    const showModes = !created && !join.ticket && !join.form.creating && !wizard.device.creating;
 
     // 一行指令模式的拓撲圖：註冊前 = 裝置把金鑰交給 Telepy；之後 = 連線 / 驗證。
     // The diagram in command mode: before registration the device hands its key over; then connect / verify.
@@ -84,12 +100,48 @@ export default function CreateTunnelWizard() {
                     />
                 </div>
             )}
-            {/* 哪些機器可以用目前的方式加入；一列，不擠到表單。/ Which machines fit the chosen mode; one row. */}
-            {showModes && <SupportedDevices mode={mode} onMode={setMode} />}
+            {/* 逐步的腳本適用哪些機器；一行指令那邊是表單的第一題。/ Which machines the step-by-step scripts fit; for the one
+                command that is the form's first question. */}
+            {showModes && mode === "steps" && (
+                <SupportedDevices
+                    onCommand={(id) => {
+                        setChoice({ ...choice, device: joinDeviceOf(id) });
+                        setMode("command");
+                    }}
+                />
+            )}
 
             {mode === "command" ? (
-                <>
-                    <section className={`${CARD} p-4 sm:p-6`}>
+                <div>
+                    {/* 先回答「要哪一行指令」，圖在下面：以前圖和說明卡擋在表單前，手機要捲過兩個畫面才到第一題。
+                        The question first, the picture under it: the diagram and the side card used to stand before the form,
+                        and on a phone the first question was two screens down. */}
+                    {!jt ? (
+                        // 兩欄看的是這一欄自己的寬度，不是視窗：顯示大小 130 % 時側欄與右欄都變寬，視窗斷點把面板擠到約 190 px。
+                        // 44rem = 100 % 時正好是以前 lg 在 1024 px 的寬度。右欄 sticky 在 4rem 高的頁首下面（top-20）。
+                        // Two columns by this column's own width, not the window's: at a 130 % display size the sidebar and side
+                        // card grow, and a window breakpoint squeezed the panel to about 190 px. 44rem is, at 100 %, exactly the
+                        // width `lg` gave at 1024 px. The side card sticks below the 4rem header (top-20).
+                        <div className="@container mb-6">
+                            <div className="grid grid-cols-1 items-start gap-6 @[44rem]:grid-cols-[minmax(0,1fr)_19rem]">
+                                <section className={`${CARD} p-4 sm:p-6`}>
+                                    <JoinForm join={join} choice={choice} onChoice={setChoice} />
+                                </section>
+                                <div className="@[44rem]:sticky @[44rem]:top-20">
+                                    <JoinWhy />
+                                </div>
+                            </div>
+                        </div>
+                    ) : (
+                        // 裝置註冊後指令用掉了：收起來，進度跟著往上移，不是突然跳上去。
+                        // Once the device registers the command is used: it folds away and the progress slides up, it does not jump.
+                        <FoldAway key={jt.id} open={jt.phase === "waiting"}>
+                            <section ref={showCommand} tabIndex={-1} className={`${CARD} mb-6 scroll-mt-20 p-4 outline-none sm:p-6`}>
+                                <JoinCommandCard join={join} choice={choice} onChoice={setChoice} />
+                            </section>
+                        </FoldAway>
+                    )}
+                    <section className={`${CARD} space-y-6 p-4 sm:p-6`}>
                         <SetupDiagram
                             variant="join"
                             step={joinStep}
@@ -101,25 +153,9 @@ export default function CreateTunnelWizard() {
                             rttMs={join.rttMs}
                             allLoginsOk={jt?.phase === "verified"}
                         />
+                        <JoinProgress join={join} choice={choice} onAnother={forgetSudo} />
                     </section>
-                    {/* 兩欄看的是這一欄自己的寬度，不是視窗：顯示大小 130 % 時側欄與右欄都變寬，視窗斷點把面板擠到約 190 px。
-                        44rem = 100 % 時正好是以前 lg 在 1024 px 的寬度，面板最窄跟以前一樣；放大時一起放大。右欄 sticky 在
-                        4rem 高的頁首下面（top-20，跟其他頁的側欄一樣）。/ Two columns by this column's own width, not the
-                        window's: at a 130 % display size the sidebar and side card grow, and a window breakpoint squeezed the
-                        panel to about 190 px. 44rem is, at 100 %, exactly the width `lg` gave at 1024 px, so the panel is never
-                        narrower than before, and it scales with the display size. The side card sticks below the 4rem
-                        header (top-20, like other pages' side columns). */}
-                    <div className="@container">
-                    <div className="grid grid-cols-1 items-start gap-6 @[44rem]:grid-cols-[minmax(0,1fr)_19rem]">
-                        <section className={`${CARD} p-4 animate-fade-in-up sm:p-6`}>
-                            <JoinPanel join={join} />
-                        </section>
-                        <div className="order-first @[44rem]:order-none @[44rem]:sticky @[44rem]:top-20">
-                            <JoinWhy />
-                        </div>
-                    </div>
-                    </div>
-                </>
+                </div>
             ) : (
             <>
             <section className={`${CARD} space-y-6 p-4 sm:p-6`}>

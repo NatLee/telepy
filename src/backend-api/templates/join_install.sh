@@ -71,6 +71,17 @@ note() { put '    %s\n' "$*"; }
 warn() { put 'warning: %s\n' "$*" >&2 || :; }
 die() { put 'error: %s\n' "$*" >&2 || :; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
+# Is ssh-keygen really OpenSSH's? On OpenWrt 25.12 the name is a link to Dropbear, which takes the same options and
+# writes a Dropbear-format key that neither OpenSSH nor the built-in client reads. Told by its usage text: only
+# OpenSSH's has -N (an unknown option prints it and does nothing else). Asked once, kept in OSSH_KEYGEN.
+OSSH_KEYGEN=""
+openssh_keygen() {
+    if [ -z "$OSSH_KEYGEN" ]; then
+        OSSH_KEYGEN=no
+        if have ssh-keygen && ssh-keygen '-?' </dev/null 2>&1 | grep -q -- '-N'; then OSSH_KEYGEN=yes; fi
+    fi
+    [ "$OSSH_KEYGEN" = yes ]
+}
 
 # One loopback login as $TARGET_USER with only this key ($1; $2 = openssh | openssh-none | dbclient); 0 = it got in.
 auth_login_with() {
@@ -116,7 +127,7 @@ find_auth_keys() {
     t_dir="$TMP/auth-test"
     mkdir -p "$t_dir" && chmod 700 "$t_dir" || { AUTH_TEST_WHY="no temporary directory"; return 1; }
     t_key="$t_dir/key"; t_pub=""; t_how=""
-    if [ -n "$OSSH_BIN" ] && have ssh-keygen && ssh-keygen -q -t ed25519 -N '' -f "$t_key" >/dev/null 2>&1; then
+    if [ -n "$OSSH_BIN" ] && openssh_keygen && ssh-keygen -q -t ed25519 -N '' -f "$t_key" >/dev/null 2>&1; then
         t_pub=$(cut -d' ' -f1,2 "$t_key.pub"); t_how=openssh
     elif [ -n "$DB_BIN" ] && have dropbearkey && dropbearkey -t ed25519 -f "$t_key" >/dev/null 2>&1; then
         t_pub=$(dropbearkey -y -f "$t_key" 2>/dev/null | grep '^ssh-' | head -n 1 | cut -d' ' -f1,2); t_how=dbclient
@@ -1380,11 +1391,13 @@ main() {
                   CLIENT=dbclient ;;
         builtin) builtin_client || die "--client builtin: $CARRIER_WHY" ;;
         *)
-            if [ -n "$OSSH_BIN" ]; then CLIENT=openssh
+            # OpenSSH counts only with its own ssh-keygen: OpenWrt packages the two apart, and there the name may be Dropbear's.
+            if [ -n "$OSSH_BIN" ] && openssh_keygen; then CLIENT=openssh
             elif builtin_client; then :
             elif [ -n "$DB_BIN" ]; then
                 note "the built-in client is not available ($CARRIER_WHY); trying dbclient"
                 CLIENT=dbclient
+            elif [ -n "$OSSH_BIN" ]; then CLIENT=openssh
             else
                 die "no SSH client: no OpenSSH, no built-in client ($CARRIER_WHY) and no dbclient. Install one ($(pkg_hint openssh)), or ask the Telepy admin to make telepy-carrier available (telepy-server fetch-carriers)."
             fi ;;
@@ -1403,13 +1416,14 @@ main() {
                 warn "$SSH_BIN ($CLIENT_DESC) did not accept the tunnel options with -G; a very old OpenSSH may still work, but this is unverified"
                 note "ssh client: $CLIENT_DESC at $SSH_BIN (options NOT verified)"
             fi
-            have ssh-keygen || die "ssh-keygen is missing ($(pkg_hint openssh))$([ "$IN_CONTAINER" -eq 1 ] || printf ', or run with --client builtin')" ;;
+            openssh_keygen || die "OpenSSH's ssh-keygen is missing ($(pkg_hint openssh))$([ "$IN_CONTAINER" -eq 1 ] || printf ', or run with --client builtin')" ;;
         builtin)
             why="no OpenSSH client here"
+            [ -z "$OSSH_BIN" ] || why="OpenSSH's client is here without its ssh-keygen"
             [ -z "$DB_BIN" ] || why="$why; it comes before $DB_DESC"
             [ "$CLIENT_OPT" != builtin ] || why="--client builtin"
             note "ssh client: built-in, $CARRIER_DESC ($why): it speaks SSH to Telepy itself, pins the gateway's host keys and forwards Telepy's connections to this machine's SSH server"
-            if have ssh-keygen; then note "key tool: ssh-keygen"; else note "key tool: telepy-carrier keygen (no ssh-keygen here)"; fi ;;
+            if openssh_keygen; then note "key tool: ssh-keygen"; else note "key tool: telepy-carrier keygen (no OpenSSH ssh-keygen here)"; fi ;;
         dbclient)
             # dbclient ignores unknown -o options and still exits 0, so the capability list (-o help) decides, not the exit code.
             dbclient -o help 2>&1 | grep -q 'ExitOnForwardFailure' || die "$SSH_BIN ($CLIENT_DESC) has no ExitOnForwardFailure option (Dropbear 2016.73 or newer is needed)"
@@ -1835,6 +1849,19 @@ main() {
     fi
     KEY_OPENSSH="$SSH_DIR/telepy_tunnel_ed25519"
     KEY_DROPBEAR="$SSH_DIR/telepy_tunnel_dropbear"
+    # A key an earlier join made with Dropbear's ssh-keygen (see openssh_keygen): Dropbear's format under the OpenSSH
+    # name. It goes where such keys belong, and is converted, replaced or used there below. `ln` never replaces a file
+    # that is there (another join may run at the same moment), and nothing is registered unless the move worked.
+    if [ -f "$KEY_OPENSSH" ] && have dropbearkey && ! grep -q '^-----BEGIN' "$KEY_OPENSSH" 2>/dev/null \
+        && dropbearkey -y -f "$KEY_OPENSSH" 2>/dev/null | grep -q '^ssh-'; then
+        KEPT="$KEY_DROPBEAR"
+        ln "$KEY_OPENSSH" "$KEPT" 2>/dev/null || { KEPT="$KEY_OPENSSH.dropbear"; ln "$KEY_OPENSSH" "$KEPT" 2>/dev/null; } \
+            || die "$KEY_OPENSSH is a Dropbear-format key, which only dbclient reads, and it could not be moved aside. Rename it, then run this again."
+        ! grep -q '^-----BEGIN' "$KEY_OPENSSH" 2>/dev/null || die "another join is changing $KEY_OPENSSH right now; run this again when it is done"
+        rm -f "$KEY_OPENSSH" "$KEY_OPENSSH.pub"
+        note "$KEY_OPENSSH was in Dropbear's format, which only dbclient reads: moved to $KEPT"
+        [ "$KEPT" = "$KEY_DROPBEAR" ] || note "$KEY_DROPBEAR is another key and stays; to use the moved one with --client dbclient, swap the two files first"
+    fi
     PUB_HAD_O=0; if [ -f "$KEY_OPENSSH.pub" ]; then PUB_HAD_O=1; fi
     PUB_HAD_D=0; if [ -f "$KEY_DROPBEAR.pub" ]; then PUB_HAD_D=1; fi
     KEY_FORMAT=openssh
@@ -1848,15 +1875,15 @@ main() {
                     KEY_NEW=1
                     say "converted the existing Dropbear-format key to OpenSSH format (same device, same tunnel)"
                 else
-                    warn "an earlier Dropbear-format key exists ($KEY_DROPBEAR) and cannot be converted (no dropbearconvert): a new key is created, which Telepy sees as a new device; delete the earlier tunnel in Telepy if it is not needed"
+                    warn "an earlier Dropbear-format key exists ($KEY_DROPBEAR) and cannot be converted (no dropbearconvert): a new key is created, which Telepy sees as a new device; delete the earlier tunnel in Telepy if it is not needed$([ -z "$DB_BIN" ] || printf ', or keep it by running this with --client dbclient')"
                 fi
             fi
             if [ ! -f "$KEY" ]; then
-                if have ssh-keygen && [ "$CLIENT" = builtin ] && ssh-keygen -q -t ed25519 -N '' -C "telepy-tunnel@$HOST_NAME" -f "$KEY" </dev/null 2>/dev/null; then
+                if openssh_keygen && [ "$CLIENT" = builtin ] && ssh-keygen -q -t ed25519 -N '' -C "telepy-tunnel@$HOST_NAME" -f "$KEY" </dev/null 2>/dev/null; then
                     # The built-in client reads ed25519 only: never the RSA fallback below.
                     KEY_NEW=1
                     say "created $KEY"
-                elif have ssh-keygen && [ "$CLIENT" = openssh ]; then
+                elif openssh_keygen && [ "$CLIENT" = openssh ]; then
                     ssh-keygen -q -t ed25519 -N '' -C "telepy-tunnel@$HOST_NAME" -f "$KEY" </dev/null 2>/dev/null \
                         || ssh-keygen -q -t rsa -b 3072 -N '' -C "telepy-tunnel@$HOST_NAME" -f "$KEY" </dev/null \
                         || die "could not create $KEY"
@@ -1871,9 +1898,9 @@ main() {
             else
                 say "using $KEY"
             fi
-            if [ ! -f "$KEY.pub" ]; then
-                if have ssh-keygen; then ssh-keygen -y -f "$KEY" > "$KEY.pub"
-                else "$SSH_BIN" keygen -y "$KEY" > "$KEY.pub" || die "cannot read the public key of $KEY"; fi
+            if [ ! -s "$KEY.pub" ]; then
+                if openssh_keygen; then ssh-keygen -y -P '' -f "$KEY" </dev/null > "$KEY.pub" || { rm -f "$KEY.pub"; die "cannot read the public key of $KEY (does it have a passphrase?)"; }
+                else "$SSH_BIN" keygen -y "$KEY" > "$KEY.pub" || { rm -f "$KEY.pub"; die "cannot read the public key of $KEY"; }; fi
             fi
             PUBLIC_KEY=$(tr -d '"\\\r\n' < "$KEY.pub") ;;
         dbclient)

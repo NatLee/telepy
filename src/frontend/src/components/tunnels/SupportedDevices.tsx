@@ -1,12 +1,13 @@
 "use client";
 
 /**
- * 建立頁的「可以加入的機器」：一排小標籤（像素圖示 + 名稱），跟現在選的方式（一行指令 / 逐步）不合的會標出該用哪一種；
- * 點一下看細節（一行指令怎麼裝、逐步有哪些腳本、能不能走網頁 port、需要什麼），並可直接切過去。
- * 一列就好，不擠到下面的表單。資料在 `lib/devicePlatforms.ts`（跟 `join_install.sh` 一致）。
- * The create page's "works on" row: small chips (pixel icon + name); those that don't fit the chosen mode say which
- * mode to use. A click shows the details (how the one command installs, which scripts fit, whether the web port
- * works, what is needed) and can switch the mode. One row, so it never crowds the form below.
+ * 逐步設定的「可以加入的機器」：一排小標籤（像素圖示 + 名稱），沒有腳本的（OpenWrt）會標出要用一行指令；點一下看細節
+ * （一行指令怎麼裝、逐步有哪些腳本、能不能走網頁 port、需要什麼），並可直接切到一行指令、選好那種裝置。一行指令那邊的
+ * 裝置是真的選項（`JoinDevicePicker`），不用這排。資料在 `lib/devicePlatforms.ts`（跟 `join_install.sh` 一致）。
+ * The step-by-step mode's "works on" row: small chips (pixel icon + name); those without a script (OpenWrt) say to use
+ * the one command. A click shows the details (how the one command installs, which scripts fit, whether the web port
+ * works, what is needed) and can switch to the one command with that device chosen. There, the devices are a real choice
+ * (`JoinDevicePicker`), so the row is not shown.
  */
 import React from "react";
 import { Check, Minus } from "lucide-react";
@@ -17,8 +18,6 @@ import { cn } from "@/lib/utils";
 import { PLATFORMS, type JoinSupport, type Platform, type PlatformId, type ScriptKind, type WebHelper } from "@/lib/devicePlatforms";
 import type { TranslationKey } from "@/locales/en";
 import { PLATFORM_NAME, PlatformIcon } from "./DevicePlatform";
-
-export type CreateMode = "command" | "steps";
 
 const WEB_TEXT: Record<WebHelper, TranslationKey> = {
     "carrier-or-python": "platforms.via.httpLong",
@@ -54,11 +53,6 @@ const NEEDS: Record<PlatformId, TranslationKey> = {
     unix: "platforms.needs.unix",
 };
 
-/** 這個平台能不能用目前的方式加入。/ Whether the platform fits the chosen mode. */
-function fits(p: Platform, mode: CreateMode): boolean {
-    return mode === "command" ? p.join !== "no" : p.scripts.length > 0;
-}
-
 function Yes({ ok, children }: { ok: boolean; children: React.ReactNode }) {
     return (
         <span className={cn("inline-flex items-start gap-1.5", ok ? "text-foreground/85" : "text-muted-foreground")}>
@@ -78,11 +72,9 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
     );
 }
 
-function PlatformChip({ p, mode, onMode }: { p: Platform; mode: CreateMode; onMode: (m: CreateMode) => void }) {
+function PlatformChip({ p, onCommand }: { p: Platform; onCommand: (id: PlatformId) => void }) {
     const { t } = useI18n();
-    const ok = fits(p, mode);
-    const other: CreateMode = mode === "command" ? "steps" : "command";
-    const hint = !ok ? t(other === "steps" ? "platforms.useSteps" : "platforms.useCommand") : mode === "command" && p.join === "untested" ? t("platforms.untested") : null;
+    const ok = p.scripts.length > 0;
     return (
         <Popover>
             <PopoverTrigger asChild>
@@ -97,7 +89,7 @@ function PlatformChip({ p, mode, onMode }: { p: Platform; mode: CreateMode; onMo
                 >
                     <PlatformIcon id={p.id} size={18} />
                     <span>{t(PLATFORM_NAME[p.id])}</span>
-                    {hint && <span className="text-xs text-muted-foreground">· {hint}</span>}
+                    {!ok && <span className="text-xs text-muted-foreground">· {t("platforms.useCommand")}</span>}
                 </button>
             </PopoverTrigger>
             <PopoverContent align="start" className="w-[min(22rem,calc(100vw-1.5rem))] space-y-3 p-4 text-sm">
@@ -121,8 +113,8 @@ function PlatformChip({ p, mode, onMode }: { p: Platform; mode: CreateMode; onMo
                 </dl>
                 <p className="text-xs leading-relaxed text-muted-foreground">{t(NEEDS[p.id])}</p>
                 {!ok && (
-                    <Button size="sm" variant="outline" className="w-full" onClick={() => onMode(other)}>
-                        {t(other === "steps" ? "platforms.switchSteps" : "platforms.switchCommand")}
+                    <Button size="sm" variant="outline" className="w-full" onClick={() => onCommand(p.id)}>
+                        {t("platforms.switchCommand")}
                     </Button>
                 )}
             </PopoverContent>
@@ -130,7 +122,7 @@ function PlatformChip({ p, mode, onMode }: { p: Platform; mode: CreateMode; onMo
     );
 }
 
-export function SupportedDevices({ mode, onMode }: { mode: CreateMode; onMode: (m: CreateMode) => void }) {
+export function SupportedDevices({ onCommand }: { onCommand: (id: PlatformId) => void }) {
     const { t } = useI18n();
     return (
         // 每個寬度都換行、全部看得到：手機上原本一列橫向捲動，半個晶片露在邊緣，看起來像被切掉（2026-12-17）。
@@ -139,7 +131,7 @@ export function SupportedDevices({ mode, onMode }: { mode: CreateMode; onMode: (
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t("platforms.title")}>
             <span className="mr-1 shrink-0 text-xs text-muted-foreground">{t("platforms.title")}</span>
             {PLATFORMS.map((p) => (
-                <PlatformChip key={p.id} p={p} mode={mode} onMode={onMode} />
+                <PlatformChip key={p.id} p={p} onCommand={onCommand} />
             ))}
         </div>
     );

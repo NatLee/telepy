@@ -451,11 +451,14 @@ pub struct JoinOutput {
     /// The PowerShell command for a Windows PC (as administrator: a task that starts at boot)
     #[arg(long)]
     pub windows: bool,
+    /// The command for an OpenWrt router: wget and no sudo, as a stock image has neither curl nor sudo
+    #[arg(long, conflicts_with = "windows")]
+    pub openwrt: bool,
     /// The Docker command: the tunnel runs in a container on the device
-    #[arg(long, conflicts_with_all = ["windows", "no_sudo"])]
+    #[arg(long, conflicts_with_all = ["windows", "openwrt", "no_sudo"])]
     pub docker: bool,
     /// The Docker Compose command: the same container, from a compose file it writes on the device
-    #[arg(long, conflicts_with_all = ["windows", "no_sudo", "docker"])]
+    #[arg(long, conflicts_with_all = ["windows", "openwrt", "no_sudo", "docker"])]
     pub compose: bool,
     /// Then wait until Telepy has logged in through the tunnel (Ctrl+C stops waiting, not the command)
     #[arg(long)]
@@ -515,10 +518,10 @@ pub struct RejoinArgs {
     #[arg(add = ArgValueCompleter::new(complete::tunnel))]
     pub tunnel: String,
     /// Run it on the device now, through its own tunnel (Linux, OpenWrt, and Windows when the tunnel starts with the computer; Telepy logs in as the account the tunnel's service needs). The tunnel restarts; nothing is retried
-    #[arg(long, conflicts_with_all = ["print", "no_sudo", "windows", "docker", "compose"])]
+    #[arg(long, conflicts_with_all = ["print", "no_sudo", "windows", "openwrt", "docker", "compose"])]
     pub now: bool,
     /// Run it on this computer, which must be the tunnel's own device
-    #[arg(long, conflicts_with_all = ["now", "print", "windows", "docker", "compose", "wait", "json"])]
+    #[arg(long, conflicts_with_all = ["now", "print", "windows", "openwrt", "docker", "compose", "wait", "json"])]
     pub here: bool,
     /// With --here: go ahead without asking first
     #[arg(long, short = 'y', requires = "here")]

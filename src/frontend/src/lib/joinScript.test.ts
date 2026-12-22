@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { builtinClient, carrierLabel, compatNoServerAlive, factChips, joinCommands, scriptProgress, SCRIPT_STEPS } from "./joinScript.ts";
+import { builtinClient, carrierLabel, compatNoServerAlive, factChips, joinCommands, scriptProgress, SCRIPT_STEPS, kindOfFacts } from "./joinScript.ts";
 
 test("command variants carry the token once and the download forms check syntax first", () => {
     const c = joinCommands("https://t.example/api/join/install.sh", "tpj_abc", { sudo: true, transport: "ssh" });
@@ -23,6 +23,11 @@ test("command variants carry the token once and the download forms check syntax 
         const system = joinCommands("https://t.example/api/join/install.sh", "tpj_d", { sudo: true, transport: "auto", kind });
         assert.ok(system.wget.endsWith(`sudo sh /tmp/telepy-join.sh --token tpj_d --auto --service ${kind}`), system.wget);
     }
+    // OpenWrt：原廠映像沒有 curl 也沒有 sudo，所以沒有一種變體用到它們。/ OpenWrt: a stock image has neither curl nor sudo, so
+    // no variant uses them.
+    const router = joinCommands("https://t.example/api/join/install.sh", "tpj_r", { sudo: true, transport: "auto", kind: "openwrt" });
+    assert.equal(router.pipe, "wget -O- 'https://t.example/api/join/install.sh' | sh -s -- --token tpj_r --auto");
+    assert.ok(Object.values(router).every((c) => !/curl|sudo/.test(c)) && !router.check.includes("tpj_r"), JSON.stringify(router));
 });
 
 test("the script's seven steps follow the ticket phase", () => {
@@ -56,4 +61,16 @@ test("facts become chips, compat mode is detected", () => {
     assert.equal(factChips({ carrier: "python3" })[0].label, "join.facts.carrier");
     assert.ok(compatNoServerAlive({ compat: ["no_server_alive"] }));
     assert.ok(!compatNoServerAlive({ compat: [] }) && !compatNoServerAlive(undefined));
+});
+
+test("the kind shown after the join is the one the device reported", () => {
+    for (const [facts, kind] of [
+        [null, null],
+        [{}, null],
+        [{ os: "Windows 11 Pro", init: "task scheduler (starts at boot)" }, "windows"],
+        [{ os: "Debian GNU/Linux 13", init: "compose" }, "compose"],
+        [{ os: "Debian GNU/Linux 13", init: "docker" }, "docker"],
+        [{ os: "OpenWrt 25.12.0", init: "procd" }, "openwrt"],
+        [{ os: "macOS 15", init: "launchd" }, "posix"],
+    ] as const) assert.equal(kindOfFacts(facts), kind, JSON.stringify(facts));
 });

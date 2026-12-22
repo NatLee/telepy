@@ -846,6 +846,16 @@ pub fn rejoin_service(row: Option<&db::device_install::Row>) -> Option<&'static 
     windows.then_some("windows")
 }
 
+/// 裝置是不是 OpenWrt：上次加入時腳本回報的 `os`（「OpenWrt 23.05.5」）或每天一次的裝置資訊說的。重新加入照它給 wget 那一行。
+/// Is the device an OpenWrt router: what the join script (`os`) or the daily device facts said. A rejoin then offers the
+/// wget line.
+pub fn is_openwrt(join_facts: Option<&str>, device_facts: Option<&str>) -> bool {
+    [join_facts, device_facts].into_iter().flatten().any(|facts| {
+        let os = serde_json::from_str::<serde_json::Value>(facts).ok().and_then(|f| f.get("os").and_then(serde_json::Value::as_str).map(str::to_ascii_lowercase));
+        os.is_some_and(|os| os.contains("openwrt") || os.contains("lede"))
+    })
+}
+
 /// 同上，看資料庫裡記的那次盤點。/ The same, from the stored survey.
 pub fn settings_layout(survey: Option<&str>, install_id: &str) -> bool {
     settings_launcher(survey, install_id).is_some()

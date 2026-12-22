@@ -16,23 +16,24 @@ Windows には専用のコマンドがあります。Windows 標準の OpenSSH �
 
 ### コマンドを用意する
 
-1. 「トンネル → トンネルを作成」を開き、既定の「1 行のコマンド（Linux / macOS / OpenWrt / Docker / Windows）」のままにします。
-2. デバイス名は省略できます。「このデバイス上の自分の SSH キー」で「自分のキーをインストール」を選ぶと、デバイスが接続した時点で Telepy があなたの個人鍵を入れるので、自分のコンピューターから ssh できます。
-3. デバイスから Telepy への接続方法は選ぶ必要がありません。常に**自動**で、まず SSH ポート、ふさがれていれば Web ポートを使います。詳しくは [SSH ポートがふさがれたネットワーク](#5-ssh-ポートがふさがれたネットワーク)を参照してください。
-4. 「コマンドを作成」を押します。
+1. 「トンネル → トンネルを作成」を開き、既定の「1 行のコマンド」のままにします。
+2. 「トンネルをどこで動かしますか？」でデバイスを選びます。Linux、macOS、OpenWrt、Windows、**Docker / Compose**、その他の Unix / NAS があり、それぞれ専用のコマンドになります。もう 1 つだけ選ぶものもあります。
+   - **Linux と macOS：sudo を使うかどうか。**「sudo あり（推奨）」はシステムサービスとして登録し、ログアウトや再起動のあともトンネルを維持します。Telepy は sudo を実行したアカウントでログインします。「sudo なし」はユーザーサービスとして登録します。ログアウトすると止まることがあります。
+   - **Docker：Docker か Docker Compose か。** [Docker と Docker Compose](#1d-docker-と-docker-compose) を参照してください。
+   - **OpenWrt と Windows** には選ぶものがありません。OpenWrt は curl も sudo も要らない root 用のコマンド（[後述](#4-openwrt-と-dropbear)）、Windows は PowerShell 用のコマンドです（[Windows](#1c-windows)）。
+3. デバイス名は省略できます。「このデバイス上の自分の SSH キー」で「自分のキーをインストール」を選ぶと、デバイスが接続した時点で Telepy があなたの個人鍵を入れるので、自分のコンピューターから ssh できます。
+4. デバイスから Telepy への接続方法は選ぶ必要がありません。常に**自動**で、まず SSH ポート、ふさがれていれば Web ポートを使います。詳しくは [SSH ポートがふさがれたネットワーク](#5-ssh-ポートがふさがれたネットワーク)を参照してください。
+5. 「コマンドを作成」を押し、コピーしてデバイスに貼り付けます。進行状況はページに表示されます。
 
-次に実行方法を選びます。
+デバイスを選び間違えたら、コマンドの横の「変更」で別の種類に切り替えられます。同じ追加のままで、残り時間も変わりません。
 
-- **sudo あり（推奨）**：システムサービスとして登録し、ログアウトや再起動のあともトンネルを維持します。Telepy は sudo を実行したアカウントでログインします。
-- **sudo なし**：ユーザーサービスとして登録します。ログアウトすると止まることがあります。sudo を使えないとき、または OpenWrt ルーターのようにすでに root のときに選びます。
-- **シェルに貼り付け**：ふつうの方法です。
-- **ダウンロードして検査してから実行**：貼り付けで文字が欠けやすいルーターやシリアルコンソール向けです。ファイルを先にダウンロードし、`sh -n` で構文を検査してから実行します。curl のないマシン向けに `wget` 版もあります。
-
-実際のコマンドはページからコピーしてください。形はこうなります。
+Linux と macOS のコマンドはこうなります。実際のものはページからコピーしてください。
 
 ```sh
 curl -fsSL '<telepy>/api/join/install.sh' | sudo sh -s -- --token tpj_… --auto
 ```
+
+「ほかの実行方法」にはあと 2 つあります。「ダウンロードして検査してから実行」は、貼り付けで文字が欠けやすいルーターやシリアルコンソール向けです。ファイルを先にダウンロードし、`sh -n` で構文を検査してから実行します。`wget` 版は curl のないマシン向けです。
 
 先に中身を読みたい場合は「スクリプトを見る」で確認できます。スクリプトの本文そのものを端末に貼り付けて実行する使い方は対象外です。
 
@@ -111,7 +112,7 @@ Run them now? [Y/n]
 - **SSH クライアント**：`ssh` と `dbclient` のそれぞれで `-V` を実行します。`OpenSSH_` なら OpenSSH、`Dropbear` なら dbclient です。`command -v ssh` が成功しても何の証明にもなりません。dbclient は最後の選択肢です。独自の鍵形式を使い、ゲートウェイをアカウント共有の `~/.ssh/known_hosts` に固定するためです（[OpenWrt と Dropbear](#4-openwrt-と-dropbear) を参照）。
 - **OpenSSH のオプション**：トンネルで使うオプションをすべて付けて、`ssh -G` で一度解析します。未知のオプションは、接続したあとではなくその場でエラーになります。
 - **dbclient のオプション**：未知の `-o` を渡されても、dbclient は `Ignoring unknown configuration option` を 1 行出すだけで、そのまま実行して exit 0 になります（2022.82 で確認）。終了コードは当てにできません。そこで `dbclient -o help` に `ExitOnForwardFailure`（Dropbear 2016.73 以降）があること、`-h` に `-K` と `-R` があることを確認します。
-- **鍵ツール**：OpenSSH は `ssh-keygen`、内蔵クライアントは `ssh-keygen` があればそれ、なければ `telepy-carrier keygen`（ed25519、OpenSSH 形式、パーミッション 0600、隣に `.pub`）、dbclient は `dropbearkey` です。
+- **鍵ツール**：OpenSSH は `ssh-keygen`、内蔵クライアントは `ssh-keygen` が OpenSSH のものならそれ、なければ `telepy-carrier keygen`（ed25519、OpenSSH 形式、パーミッション 0600、隣に `.pub`）、dbclient は `dropbearkey` です。
 - **SSH サーバー**：`/proc/net/tcp` で、そのポートを誰がどのアドレスで待ち受けているかを見ます。バナーは `nc -w 3` で読み（`SSH-2.0-dropbear_2022.82`、`OpenSSH_9.6`）、nc がなければ `ssh -v` の `remote software version` の行を使います。LAN インターフェースだけに bind した Dropbear（`option Interface 'lan'`）は 127.0.0.1 では応答しないので、ホスト鍵の確認もトンネルの宛先 `-R 0:<アドレス>:<ポート>` も、その LAN アドレスを使います。
 - **ホスト鍵**：鍵ファイルがあっても、いま待ち受けているサーバーの鍵とは限らないので、候補はすべて試します。候補は順に、root の `dropbearkey -y /etc/dropbear/*_host_key`、`/etc/ssh/ssh_host_*_key.pub`、どれも一致しないときだけ `ssh-keyscan`（OpenSSH 9.8 以降は、ログインしない接続が続くとその宛先をしばらく拒否し、スキャンは一度で何回分にもなるためです。`-T` なし。ppoll の問題があるビルドでは `-T` を付けると鍵を 1 つも出力しません。[互換モード](#6-互換モード)を参照）、最後に OpenSSH が loopback 経由で `accept-new` により一度だけ覚える方法です。
 - **ホスト鍵の試し方**：どの候補も、`StrictHostKeyChecking=yes` とその鍵だけを入れた known_hosts で一度ハンドシェイクし、`Permission denied` まで進んだもの（または何も求められずにログインできたもの）だけを採用します。
@@ -173,7 +174,7 @@ SSH サーバーはあっても、Telepy と組める SSH クライアントが�
 
 すること：
 
-- トンネル鍵でゲートウェイにログインします。鍵は OpenSSH 形式でパスフレーズなしである必要があり、デバイスに ssh-keygen がなければ `telepy-carrier keygen` が作ります。
+- トンネル鍵でゲートウェイにログインします。鍵は OpenSSH 形式でパスフレーズなしである必要があり、デバイスに OpenSSH の ssh-keygen がなければ `telepy-carrier keygen` が作ります。
 - スクリプトが書き出したファイルで、ゲートウェイのホスト鍵を確認します。中身は Telepy が `GET /api/join/gateway` で申告した鍵です。鍵が違えば接続を拒否し（終了コード 3）、何も登録されません。
 - `ssh -R 0:…` と同じく `tcpip-forward` 0 を要求します。Telepy は鍵からトンネルを特定し、番号を自分で割り当てます。Telepy が開く各接続は、このマシンの SSH サーバーにつながります（`--forward 0:<アドレス>:<ポート>`。Dropbear が LAN アドレスだけで待ち受けていればそのアドレス）。
 - Telepy への経路は Web ポート用ヘルパーと同じです。SSH ポート、Web ポート（`--via-web`）、またはまず SSH ポートを試し、だめなら Web ポート（`--auto`）。インストール時に `HTTPS_PROXY` が設定されていれば、その HTTP CONNECT プロキシ経由で接続します。
@@ -190,7 +191,7 @@ SSH サーバーはあっても、Telepy と組める SSH クライアントが�
 
 ## 1c. Windows
 
-Windows 10 1809 以降と Windows Server 2019 以降には専用のコマンドがあります。「1 行のコマンド」でコマンドの上の **Windows** を選び、その PC の PowerShell かコマンド プロンプトに貼り付けます。
+Windows 10 1809 以降と Windows Server 2019 以降には専用のコマンドがあります。「1 行のコマンド」で動かす場所に **Windows** を選び、コマンドをその PC の PowerShell かコマンド プロンプトに貼り付けます。
 
 ```bat
 powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm -UseBasicParsing '<telepy>/api/join/install.ps1'))) -Token tpj_…"
@@ -225,7 +226,7 @@ Windows は既定では OpenSSH Server を有効にしていません。Linux �
 
 ## 1d. Docker と Docker Compose
 
-サービスではなくコンテナでトンネルを動かしたいときは、コマンドの上で **Docker** か **Docker Compose** を選びます。スクリプトも 1 行のコマンドも同じで、準備は要りません。鍵を作り、デバイスを登録し、Telepy のログインを許可し、コンテナを起動して、Telepy が実際にログインできるまで待ちます。
+サービスではなくコンテナでトンネルを動かしたいときは、**Docker / Compose** を選び、続けて **Docker** か **Docker Compose** を選びます。スクリプトも 1 行のコマンドも同じで、準備は要りません。鍵を作り、デバイスを登録し、Telepy のログインを許可し、コンテナを起動して、Telepy が実際にログインできるまで待ちます。
 
 ```sh
 curl -fsSL '<telepy>/api/join/install.sh' | sh -s -- --token tpj_… --auto --service docker
@@ -283,7 +284,7 @@ Windows の PC では [Windows](#1c-windows) のコマンドを使ってくだ�
 - **デバイス自身に CLI があるとき**：`telepy join` は確認したうえで同じスクリプトをそこで実行します。トークンはコマンドラインではなく専用のファイルで渡します。すでにあるトンネルには `telepy rejoin <トンネル> --here` を使います。`telepy join` は追加だけを行い、そのアカウントの鍵がすでにトンネルになっているときは何も変えずに拒否します（`POST /api/reverse/join` の `new_only`）。[デバイスを追加する](cli-commands.ja.md#デバイスを追加する)を見てください。
 - **Telepy に実行させる**：トンネルのページで追加し直しコマンドの横にある**デバイスで代わりに実行**、`telepy rejoin <トンネル> --now`（または `POST /api/reverse/server/{id}/rejoin/run`）を使うと、Telepy がトンネル経由でデバイスにログインし、同じ追加し直しをそこで 1 回実行します。貼り付けるものはありません。トンネルがオンラインの Linux と OpenWrt のデバイス、およびトンネルがコンピューターと一緒に始まる Windows PC で使え、使えるのはトンネルの所有者だけです（トークンには `tunnels:join` と `ssh:exec` が必要です）。Telepy はサービスに必要なアカウントでログインします。システムサービス（システムの unit、OpenWrt の init スクリプト、root のループ）なら `root`、ユーザーサービス（systemd --user、ループ）ならそれを実行しているアカウントです。sudo を使う方法はないので、そのアカウントはトンネルのログインアカウントの 1 つである必要があります。スクリプトは置き換える接続から切り離して実行され、トークンはそのアカウントだけが読めるファイルに置かれ、スクリプトが読んだら削除します。Telepy は確認が終わるまで追いかけ、出力の最後の部分を残し、フォルダーを削除します。systemd が管理するマシンでは、SSH 接続と一緒に終わらないよう `systemd-run` に渡して実行します。root 以外のアカウントでは lingering を有効にしておく必要があり（`sudo loginctl enable-linger <アカウント>`）、そうしたマシンで再接続ループが運んでいるトンネルはこの方法では実行できません。デバイスの HTTP ツールが `--post-file` のない wget だけの場合は、トークンがそのコマンドラインに載ってしまうので、何もインストールしません。実行は 1 回だけで、**自分から再試行することはありません**。失敗したとき、または Telepy に結果がわからないときは、`telepy rejoin <トンネル> --print` を実行し、そのコマンドをデバイスに貼ってください。Windows では、Telepy はトンネルを動かしている管理者としてログインし、終わると自分を削除する 1 回限りのタスクがスクリプトを実行します。そもそも実行できないとき（別のシステム、root でログインできない、認識できるサービスが 1 つに定まらない）は何も送らず、理由を返します。
 - **デバイス自身のターミナルで実行してください**。Telepy の Web ターミナルでは実行しないでください。置き換えるサービスがその接続を運んでいます。
-- **サービスのレベルはそのままにします。** sudo で実行するとトンネルはシステムサービス（システムの unit、LaunchDaemon、init スクリプト）、sudo なしではユーザーサービス（systemd --user、LaunchAgent、ループ）になります。前回の確認でシステムサービスが見つかったときは、トンネルのページは sudo 版のコマンドだけを出します。sudo なしでは、同じ鍵でこのサーバーにつなぐシステムサービスがすでにあると置き換えられません。スクリプトは理由を表示し、何かに触れる前に止まるので、ユーザーレベルのコピーが横にできて取り合うことはありません。sudo で実行すると、このトンネルのユーザーレベルのコピーは削除され、サービスは 1 つだけになります。システムサービスをユーザーレベルに下げるには、先にトンネルのアカウントで `sh ~/.ssh/telepy-<id>.sh uninstall` を実行して削除し（システムのファイルを扱うときは自分で sudo を求めます）、sudo なしで追加し直してください。システムサービスのときトンネルのページは sudo 版を先に出します。すでに root のマシン（OpenWrt ルーターなど）では sudo なしの方を実行してください。
+- **サービスのレベルはそのままにします。** sudo で実行するとトンネルはシステムサービス（システムの unit、LaunchDaemon、init スクリプト）、sudo なしではユーザーサービス（systemd --user、LaunchAgent、ループ）になります。前回の確認でシステムサービスが見つかったときは、トンネルのページは sudo 版のコマンドだけを出します。sudo なしでは、同じ鍵でこのサーバーにつなぐシステムサービスがすでにあると置き換えられません。スクリプトは理由を表示し、何かに触れる前に止まるので、ユーザーレベルのコピーが横にできて取り合うことはありません。sudo で実行すると、このトンネルのユーザーレベルのコピーは削除され、サービスは 1 つだけになります。システムサービスをユーザーレベルに下げるには、先にトンネルのアカウントで `sh ~/.ssh/telepy-<id>.sh uninstall` を実行して削除し（システムのファイルを扱うときは自分で sudo を求めます）、sudo なしで追加し直してください。システムサービスのときトンネルのページは sudo 版を先に出します。OpenWrt ルーターには専用の行（wget、sudo なし）が出ます。ほかの、すでに root のマシンでは sudo なしの方を実行してください。
 
 ### ダウンロードや応答が途中で失われたとき
 
@@ -306,10 +307,18 @@ Windows の PC では [Windows](#1c-windows) のコマンドを使ってくだ�
 
 ## 4. OpenWrt と Dropbear
 
-標準の OpenWrt はいちばん手ごわい相手で、このスクリプトの形もほとんどはここで決まりました。BusyBox の ash、curl なし、SSH のサーバーもクライアントも Dropbear、procd、再起動で消える `/tmp`。それぞれへの対処は次のとおりです。
+標準の OpenWrt はいちばん手ごわい相手で、このスクリプトの形もほとんどはここで決まりました。BusyBox の ash、curl なし、SSH のサーバーもクライアントも Dropbear、procd、再起動で消える `/tmp`。作成ページで **OpenWrt** を選び、ルーターに root でログインして（`ssh root@192.168.1.1`、または実際のアドレス）、次を貼り付けます。
 
-- **curl がない**：OpenWrt の `wget` は uclient-fetch ですが、スクリプトはこれで動きます。「ダウンロードして検査してから実行」にも `wget` 版があります。
-- **SSH クライアント**：標準の OpenWrt の `ssh` は、OpenSSH の名札を付けた Dropbear です。x86-64 と ARM のルーターでは内蔵クライアントがトンネルを張るので、追加パッケージは要りません。内蔵クライアントのない MIPS のルーターでは、`dropbearkey` が ed25519 の鍵を作れる限り dbclient が張ります。OpenSSH クライアント（`opkg install openssh-client openssh-keygen`）が入っていれば、スクリプトはそちらを使います。
+```sh
+wget -O- '<telepy>/api/join/install.sh' | sh -s -- --token tpj_… --auto
+```
+
+それぞれのくせへの対処は次のとおりです。
+
+- **curl も sudo もない**：コマンドは `wget`（OpenWrt では uclient-fetch）を使い、あなたはすでに root です。スクリプト自身も uclient-fetch で動きます。
+- **OpenWrt 19.07 の https**：`opkg update && opkg install ca-bundle libustream-openssl` を実行するまで、`wget` は https を開けません。21.02 以降は不要です。
+- **SSH クライアント**：標準の OpenWrt の `ssh` は、OpenSSH の名札を付けた Dropbear です。x86-64 と ARM のルーターでは内蔵クライアントがトンネルを張るので、追加パッケージは要りません。内蔵クライアントのない MIPS のルーターでは、`dropbearkey` が ed25519 の鍵を作れる限り dbclient が張ります。OpenSSH クライアント（`opkg install openssh-client openssh-keygen`、25.12 では `apk add openssh-client openssh-keygen`）が入っていれば、スクリプトはそちらを使います。
+- **OpenWrt 25.12 の `ssh-keygen`**：これも Dropbear で、内蔵クライアントの読めない鍵を書き出します。スクリプトはどちらのものかを確かめ、合うツールで鍵を作ります。以前の実行が残したその形式の鍵は `telepy_tunnel_dropbear` に移し（`dropbearconvert` があれば変換し）、変換できなければ新しい鍵を作ります。その鍵のトンネルを残したいときは、コマンドに `--client dbclient` を付けて実行してください。
 - **SSH サーバー**：ホスト鍵は root で `dropbearkey -y` を使って読みます。Dropbear が LAN アドレスだけで待ち受けていれば、そのアドレスに接続します。
 - **Telepy の鍵**：root の鍵は `/etc/dropbear/authorized_keys` にあり、サービス鍵もそこに追加します。
 - **サービス**：procd の init スクリプト `/etc/init.d/telepy-<id>` で、終了するたびに 10 秒後に再起動します。ログは `logread` にあります。
@@ -491,6 +500,7 @@ Telepy の調査・削除スクリプトは約 25 KB あるので、長いスク
 - **Windows Server 2025**（GitHub の windows-2025 ランナー、Windows PowerShell 5.1、OpenSSH for Windows 9.5）、2026-12-21：標準アカウントが SSH 経由で追加（Run の値。隣の別のスタートアップ項目は残る）。OpenSSH Server を停止・無効にした状態で、管理者の追加は端末なしで止まり、`n` で止まり、`y` でサーバーを起動して起動時のタスクと `administrators_authorized_keys` で追加。最初の 2 回のあともコマンドは未使用のまま。トンネルを削除するとタスク、起動スクリプト、その ssh と `telepy-carrier` が消えました。Web ポートのみの追加は SSH ポートに触れずに `telepy-carrier` 経由で接続しました。
 - **SSH サーバーのない Debian 13**（Docker）、2026-12-21：配信されたスクリプトは端末なしでも `n` でも止まり、何もインストールせずコマンドも未使用のまま。`y` では OpenSSH をインストールして起動し、追加は検証まで通りました。
 - **dbclient だけの標準 OpenWrt 23.05.5**（Docker）、2026-12-21：`--client dbclient` での参加が、russh 0.66.2 のゲートウェイで検証済みまで進みました（SSH ポートが先で、Web ポートのヘルパーが二つ目の道）。同じ dbclient は、russh 0.64.1 のゲートウェイでは鍵交換の途中で切断されました。
+- **標準の OpenWrt 23.05.5 と 25.12.0 での 1 行のコマンド**（x86-64、Docker）、2026-12-22：事前に何も入れず、そのまま貼り付けて、どちらも追加と検証に成功しました。25.12.0 では、Dropbear の `ssh-keygen` で失敗していた前回の追加も、もう一度実行すると直りました。
 
 さらに Telepy の自動テストでは、CI のたびに、サーバーが配信するスクリプトを本物の `/bin/sh` で本物のゲートウェイに対して実行しています。
 

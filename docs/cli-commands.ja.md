@@ -25,7 +25,7 @@ telepy status box                          # ヘルス、グローバル IP と 
 telepy join                                # このコンピューターを追加。先に確認し、必要なときだけ sudo を使う
 telepy join --no-sudo --name lab-pi        # このアカウントのサービスとして、好きな名前で
 telepy join --print                        # デバイスに貼り付ける 1 回限りのコマンド。標準出力にはこれだけ
-telepy join --print --no-sudo              # システムサービスではなくユーザーサービスに。コンテナには --docker / --compose、Windows PC には --windows
+telepy join --print --no-sudo              # システムサービスではなくユーザーサービスに。コンテナには --docker / --compose、Windows PC には --windows、ルーターには --openwrt
 telepy join --print --name lab-pi --wait   # 続けて、Telepy が新しいトンネル経由でログインできるまで待つ
 telepy join status <id>                    # waiting、registered、connected、verified、failed のどれか
 telepy join wait <id>                      # もう一度追う（Ctrl+C のあとなど）

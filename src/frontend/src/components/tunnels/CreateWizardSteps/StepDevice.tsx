@@ -132,7 +132,10 @@ export function StepDevice({ wizard }: { wizard: CreateTunnelWizard }) {
                 </div>
             </div>
 
-            <div className="grid gap-5 sm:grid-cols-[minmax(0,1fr)_11rem]">
+            {/* 並排看這一欄的寬度：看視窗時，130 % 的 768 px 把名稱擠到 70 px。/ Side by side by this column's width: by the
+                window's, 768 px at 130 % left the name 70 px. */}
+            <div className="@container">
+            <div className="grid gap-5 @md:grid-cols-[minmax(0,1fr)_11rem]">
                 <div className="space-y-1.5">
                     <label htmlFor="wizard-name" className="block text-sm font-medium text-foreground">
                         {t("wizard.device.name")} <span className="text-destructive">*</span>
@@ -165,16 +168,17 @@ export function StepDevice({ wizard }: { wizard: CreateTunnelWizard }) {
                     {d.errors.port ? <FieldError>{d.errors.port}</FieldError> : <p className="text-xs text-muted-foreground">{t("wizard.device.portHelper")}</p>}
                 </div>
             </div>
+            </div>
 
             {/* 裝置金鑰清單的起點 / Where the device key list starts */}
-            <fieldset className="space-y-2">
+            <fieldset className="@container min-w-0 space-y-2">
                 <legend className="flex items-center gap-1.5 text-sm font-medium text-foreground">
                     <KeyRound size={14} className="text-primary" aria-hidden /> {t("wizard.device.keyListTitle")}
                 </legend>
                 {d.myKeyCount === 0 ? (
                     <p className="text-xs leading-relaxed text-muted-foreground">{t("wizard.device.keyListNoKeys")}</p>
                 ) : (
-                    <div className="grid gap-2 sm:grid-cols-2">
+                    <div className="grid gap-2 @md:grid-cols-2">
                         {(["mine", "empty"] as const).map((v) => (
                             <label
                                 key={v}

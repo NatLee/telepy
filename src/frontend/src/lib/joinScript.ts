@@ -43,10 +43,11 @@ export interface JoinCommands {
 /** 裝置怎麼連：自動（SSH port 優先，不通走網頁 port）/ 只走 SSH port / 只走網頁 port。/ How the device reaches Telepy. */
 export type JoinTransport = "auto" | "ssh" | "websocket";
 
-/** 在裝置上用哪一種跑：腳本自己挑的服務（Linux / macOS / OpenWrt）、Docker 容器、Docker Compose，或 Windows 的腳本。
- * How the tunnel runs on the device: the service the script picks (Linux / macOS / OpenWrt), a Docker container, Docker
- * Compose, or the Windows script. */
-export type JoinKind = "posix" | "docker" | "compose" | "windows";
+/** 給裝置的是哪一種指令：腳本自己挑服務（Linux / macOS）、OpenWrt（同一支腳本，但用 wget、不帶 sudo）、Docker 容器、
+ * Docker Compose，或 Windows 的腳本。
+ * Which command the device gets: the script picks the service (Linux / macOS), OpenWrt (the same script, fetched with
+ * wget and without sudo), a Docker container, Docker Compose, or the Windows script. */
+export type JoinKind = "posix" | "openwrt" | "docker" | "compose" | "windows";
 
 /** 容器版：同一支 sh 腳本加 `--service`。/ The container kinds: the same sh script with `--service`. */
 export const isContainer = (kind: JoinKind): kind is "docker" | "compose" => kind === "docker" || kind === "compose";
@@ -54,7 +55,9 @@ export const isContainer = (kind: JoinKind): kind is "docker" | "compose" => kin
 /** 每種方式加在指令後面的旗標。/ The flag each way adds to the command. */
 export const TRANSPORT_FLAG: Record<JoinTransport, string> = { auto: " --auto", ssh: " --via-ssh", websocket: " --via-web" };
 
-/** 指令變體；`sudo` = 以 sudo 執行（路由器上本來就是 root，不需要）。/ The command variants. */
+/** 指令變體；`sudo` = 以 sudo 執行。OpenWrt 的原廠映像沒有 curl 也沒有 sudo，登入就是 root：每一種都用 wget、不帶 sudo，
+ * 跟後端 `install_command_openwrt` 一樣。/ The command variants. A stock OpenWrt image has neither curl nor sudo and its
+ * login is root: every form uses wget and no sudo, as in the backend's `install_command_openwrt`. */
 export function joinCommands(installUrl: string, token: string, opts: { sudo: boolean; transport: JoinTransport; kind?: JoinKind }): JoinCommands {
     // 容器版平常不帶 sudo（腳本只在 docker 需要時才問）；換掉系統服務時才要（呼叫的人決定），跟後端
     // `install_command_container` 一樣。/ A container usually needs no sudo (the script asks for it only where docker needs
@@ -62,14 +65,18 @@ export function joinCommands(installUrl: string, token: string, opts: { sudo: bo
     const container = opts.kind && isContainer(opts.kind);
     const service = container ? ` --service ${opts.kind}` : "";
     const flags = `--token ${token}${TRANSPORT_FLAG[opts.transport] ?? ""}${service}`;
-    const su = opts.sudo ? "sudo " : "";
+    const openwrt = opts.kind === "openwrt";
+    const su = opts.sudo && !openwrt ? "sudo " : "";
     const file = "/tmp/telepy-join.sh";
+    const wget = `wget -O ${file} '${installUrl}' && sh -n ${file} && ${su}sh ${file} ${flags}`;
+    const checkWget = `wget -O ${file} '${installUrl}' && ${su}sh ${file} --check${service}`;
+    if (openwrt) return { pipe: `wget -O- '${installUrl}' | sh -s -- ${flags}`, download: wget, wget, check: checkWget, checkWget };
     return {
         pipe: `curl -fsSL '${installUrl}' | ${su}sh -s -- ${flags}`,
         download: `curl -fsSL '${installUrl}' -o ${file} && sh -n ${file} && ${su}sh ${file} ${flags}`,
-        wget: `wget -O ${file} '${installUrl}' && sh -n ${file} && ${su}sh ${file} ${flags}`,
+        wget,
         check: `curl -fsSL '${installUrl}' -o ${file} && ${su}sh ${file} --check${service}`,
-        checkWget: `wget -O ${file} '${installUrl}' && ${su}sh ${file} --check${service}`,
+        checkWget,
     };
 }
 
@@ -141,6 +148,14 @@ const CHIP_LABEL: Record<FactChip["key"], TranslationKey> = {
     http: "join.facts.http",
     carrier: "join.facts.carrier",
 };
+
+/** 裝置回報的是哪一種（還沒回報 = null）。/ Which kind the device reported itself to be (null before it did). */
+export function kindOfFacts(facts: JoinFacts | null | undefined): JoinKind | null {
+    if (!facts?.os && !facts?.init) return null;
+    if (facts.os?.startsWith("Windows")) return "windows";
+    if (facts.init === "docker" || facts.init === "compose") return facts.init;
+    return facts.init === "procd" ? "openwrt" : "posix";
+}
 
 const INIT_NAME: Record<string, string> = { procd: "procd", systemd: "systemd", launchd: "launchd", loop: "reconnect loop", docker: "Docker", compose: "Docker Compose" };
 
