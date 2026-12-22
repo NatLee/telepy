@@ -909,7 +909,7 @@ impl Gateway {
     async fn forward_for(&self, id: &Identity, requested: u32) -> anyhow::Result<Option<Device>> {
         Ok(match id {
             Identity::Tunnel { dev, .. } => Some(*dev),
-            Identity::User { user_id } => db::tunnels::by_port(&self.db, i64::from(requested)).await?.filter(|t| t.user_id == *user_id).map(|t| Device::of(&t)),
+            Identity::User { user_id } => db::tunnels::by_port(&self.db, i64::from(requested)).await?.filter(|t| requested != 0 && t.user_id == *user_id).map(|t| Device::of(&t)),
         })
     }
 
@@ -1366,16 +1366,15 @@ impl Handler for GatewayHandler {
         let tunnel = if loopback { db::tunnels::by_port(&self.gw.db, i64::from(port_to_connect)).await? } else { self.gw.by_name(self.identity.as_ref(), host_to_connect).await? };
         let person = self.identity.as_ref().and_then(Identity::person);
         let reached = match (tunnel.as_ref(), person) {
-            (Some(t), Some(user_id)) => match self.gw.forward_of(Device::of(t)) {
-                Some(fwd) if self.gw.reaches(user_id, t).await? => Some((t, user_id, fwd)),
-                _ => None,
-            },
+            // 轉發等權限查完才挑：查的時候裝置可能重連了。/ The forward is picked after the permission check: the device may
+            // have reconnected during it.
+            (Some(t), Some(user_id)) if self.gw.reaches(user_id, t).await? => self.gw.forward_of(Device::of(t)).map(|fwd| (t, user_id, fwd)),
             _ => None,
         };
         let Some((tunnel, user_id, fwd)) = reached else {
             // 記在那條隧道上（有的話）：擁有者在 Logs 看得到誰敲過門。/ On the tunnel when there is one, so its owner sees it in Logs.
-            let port = tunnel.as_ref().map_or(i64::from(port_to_connect), |t| t.reverse_port);
-            self.gw.event("refused_direct", Some(self.peer), u16::try_from(port).ok(), tunnel.map(|t| t.id), format!("Refused direct-tcpip to {host_to_connect}:{port_to_connect} from {} port {}", self.peer.ip(), self.peer.port())).await;
+            let port = tunnel.as_ref().map(|t| t.reverse_port).or(loopback.then_some(i64::from(port_to_connect)));
+            self.gw.event("refused_direct", Some(self.peer), port.and_then(|p| u16::try_from(p).ok()), tunnel.map(|t| t.id), format!("Refused direct-tcpip to {host_to_connect}:{port_to_connect} from {} port {}", self.peer.ip(), self.peer.port())).await;
             reply.reject(ChannelOpenFailure::AdministrativelyProhibited).await;
             return Ok(());
         };
