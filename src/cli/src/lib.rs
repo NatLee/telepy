@@ -65,6 +65,7 @@ pub mod time_math;
 pub mod ui;
 pub mod undo;
 pub mod uninstall;
+pub mod unreached;
 pub mod update;
 pub mod vpn;
 pub mod vpn_engine;
@@ -216,6 +217,10 @@ fn run_command_inner(cli: Cli) -> Result<i32> {
         _ => None,
     };
     let token = cli.token.as_deref().or(from_file.as_deref());
+    // 401 時說得出是哪裡來的 token。/ So a 401 can name where the token came from.
+    if token.is_some_and(|t| !t.is_empty()) {
+        api::token_from(token_source(cli.token.as_deref(), cli.token_file.is_some(), |k| std::env::var(k).ok()));
+    }
     let open = || Api::open(server, token);
     match cli.command {
         Cmd::Login(a) => {

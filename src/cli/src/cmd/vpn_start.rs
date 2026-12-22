@@ -305,7 +305,7 @@ pub(crate) fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
     let found = target::candidates(target).into_iter().find_map(|c| tunnels.iter().find(|t| s(t, "name") == c.tunnel || id_text(t) == c.tunnel).map(|t| (t.clone(), c.account)));
     let Some((t, account)) = found else {
         let names: Vec<&str> = tunnels.iter().map(|t| s(t, "name")).collect();
-        bail!("No tunnel called '{target}' that you may proxy through. You can use: {}", if names.is_empty() { "(none)".to_string() } else { names.join(", ") });
+        bail!("{}", crate::target::unknown(&format!("No tunnel called '{target}' that you may proxy through"), target, &names));
     };
     let name = s(&t, "name").to_string();
     if !blocked(&t).is_empty() {

@@ -16,6 +16,7 @@
 //! address on any device, types the code and approves, and the CLI polls the token endpoint until there is an answer.
 //! Which way is used is decided by the pure `remote_session` + `choose`.
 
+use crate::unreached::unreached;
 use crate::time_math::TimeMath;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -186,7 +187,7 @@ struct Meta {
 }
 
 fn discover(http: &reqwest::blocking::Client, server: &str) -> Result<Meta> {
-    let meta = read(http.get(format!("{server}/.well-known/oauth-authorization-server")).send().with_context(|| format!("cannot reach {server}"))?)
+    let meta = read(http.get(format!("{server}/.well-known/oauth-authorization-server")).send().map_err(unreached(server))?)
         .context("this server has no OAuth sign-in (is it a Telepy server?)")?;
     let text = |k: &str| meta.get(k).and_then(Value::as_str).map(str::to_string);
     let endpoint = |k: &str| text(k).ok_or_else(|| anyhow!("the server's OAuth metadata has no {k}"));
@@ -320,7 +321,8 @@ fn loopback(http: &reqwest::blocking::Client, server: &str, meta: &Meta, scope: 
                 "grant_types": ["authorization_code", "refresh_token"],
                 "response_types": ["code"],
             }))
-            .send()?,
+            .send()
+            .map_err(unreached(server))?,
     )
     .context("register the CLI with the server")?;
     let client_id = reg.get("client_id").and_then(Value::as_str).ok_or_else(|| anyhow!("registration returned no client_id"))?.to_string();
@@ -404,7 +406,7 @@ fn loopback(http: &reqwest::blocking::Client, server: &str, meta: &Meta, scope: 
         .post(token)
         .form(&[("grant_type", "authorization_code"), ("code", code.as_str()), ("client_id", client_id.as_str()), ("code_verifier", verifier.as_str()), ("redirect_uri", redirect.as_str())])
         .send()
-        .map_err(anyhow::Error::from)
+        .map_err(unreached(server))
         .and_then(read)
         .context("exchange the code for a token")
         .and_then(|v| api::secret_from_token_response(&v));
@@ -574,7 +576,8 @@ fn device(http: &reqwest::blocking::Client, server: &str, meta: &Meta, endpoint:
                 "token_endpoint_auth_method": "none",
                 "response_types": [],
             }))
-            .send()?,
+            .send()
+            .map_err(unreached(server))?,
     )
     .context("register the CLI with the server")?;
     let client_id = reg.get("client_id").and_then(Value::as_str).ok_or_else(|| anyhow!("registration returned no client_id"))?.to_string();
@@ -584,7 +587,7 @@ fn device(http: &reqwest::blocking::Client, server: &str, meta: &Meta, endpoint:
     if !scope.trim().is_empty() {
         form.push(("scope", scope.trim()));
     }
-    let answer = read(http.post(endpoint).form(&form).send().with_context(|| format!("cannot reach {server}"))?).map_err(|e| {
+    let answer = read(http.post(endpoint).form(&form).send().map_err(unreached(server))?).map_err(|e| {
         match e.downcast_ref::<api::HttpError>().and_then(|h| device_refusal(&h.body).map(|message| api::Explained { status: h.status, message })) {
             Some(said) => said.into(),
             None => e.context("ask the server for a sign-in code"),
@@ -604,7 +607,7 @@ fn device(http: &reqwest::blocking::Client, server: &str, meta: &Meta, endpoint:
         // 一次輪詢最多等到代碼到期（再多也只等 30 秒）。/ One poll waits at most until the code expires (and never over 30 s).
         let timeout = grant.expires_in.saturating_sub(issued.elapsed()).min(Duration::from_secs(30)).max(Duration::from_millis(100));
         let poll = match http.post(&meta.token).timeout(timeout).form(&[("grant_type", DEVICE_GRANT), ("device_code", grant.device_code.as_str()), ("client_id", client_id.as_str())]).send() {
-            Err(e) => Poll::Retry(e.to_string()),
+            Err(e) => Poll::Retry(crate::unreached::Unreached::new(server, &e).reason()),
             Ok(res) => match read(res) {
                 Ok(v) => Poll::Token(v),
                 Err(e) => match e.downcast_ref::<api::HttpError>() {

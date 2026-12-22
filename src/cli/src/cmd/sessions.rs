@@ -7,7 +7,7 @@ use super::*;
 
 pub(crate) fn sessions(api: &Api, a: &SessionsArgs) -> Result<()> {
     if let Some(SessionsAction::End { id }) = a.action {
-        api.json(Method::DELETE, &format!("/api/sessions/{id}"), None)?;
+        api.json(Method::DELETE, &format!("/api/sessions/{id}"), None).map_err(|e| api::listed_by(e, "telepy sessions"))?;
         ui::say(ui::Mark::Ok, &format!("Ended session {id}."));
         return Ok(());
     }
@@ -92,7 +92,7 @@ pub(crate) fn recordings(api: &Api, a: RecordingsArgs) -> Result<i32> {
         RecordingsAction::Play { id, speed, idle_limit } => {
             let res = api.send(Method::GET, &format!("/api/recordings/{id}/cast"), None, None)?;
             if res.status().as_u16() >= 400 {
-                return Err(api::failure(res));
+                return Err(api::listed_by(api::failure(res), "telepy recordings ls"));
             }
             let c = cast::parse(&res.text()?).map_err(|e| anyhow!(e))?;
             if std::io::stdout().is_terminal() {

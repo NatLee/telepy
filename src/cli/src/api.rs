@@ -6,13 +6,14 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, Result};
 use reqwest::blocking::{Client, RequestBuilder, Response};
 use reqwest::Method;
 use serde_json::Value;
 
 use crate::creds::{self, Kind, Profile, Secret};
 use crate::time_math::TimeMath;
+use crate::unreached::unreached;
 use telepy_carrier::Locked;
 
 /// `telepy-cli/<version>`（版本見 `crate::VERSION`）。/ `telepy-cli/<version>` (see `crate::VERSION`).
@@ -81,22 +82,95 @@ pub struct HttpError {
     pub body: Value,
 }
 
+/// 這次是拿什麼登入的；401 時說得出該換哪一個。/ What this run signs in with, so a 401 can say which one to replace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SignIn {
+    /// `--token`、`TELEPY_TOKEN`……：哪裡來的。/ A token given for this run, and where it came from.
+    Given(&'static str),
+    StoredToken { server: String },
+    Browser { server: String },
+}
+
+static TOKEN_FROM: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+static SIGN_IN: std::sync::OnceLock<SignIn> = std::sync::OnceLock::new();
+
+/// 記下這次的 token 是哪來的（開 [`Api`] 之前）。/ Note where this run's token came from (before opening [`Api`]).
+pub fn token_from(source: Option<&'static str>) {
+    if let Some(source) = source {
+        let _ = TOKEN_FROM.set(source);
+    }
+}
+
+/// Telepy 不收這個登入時怎麼辦。/ What to do when Telepy refuses this sign-in.
+fn sign_in_advice(how: &SignIn) -> String {
+    const NEW: &str = "Make a new one: personal tokens on the API page, tunnel tokens on the tunnel's page (Access)";
+    match how {
+        SignIn::Given(source) => format!("The token from {source} has expired, was revoked or is wrong. {NEW}."),
+        SignIn::StoredToken { server } => format!("The stored token has expired, was revoked or is wrong. {NEW}, then run `telepy login {server} --with-token <token>`."),
+        SignIn::Browser { server } => format!("Sign in again: telepy login {server}"),
+    }
+}
+
+/// 用代號找不到（404）時，說哪個指令列得出來；其他錯誤原樣。/ When an id isn't there (404), say which command lists them; any other error as it is.
+pub fn listed_by(e: anyhow::Error, command: &str) -> anyhow::Error {
+    match e.downcast_ref::<HttpError>() {
+        Some(h) if h.status == 404 => Explained { status: 404, message: format!("{h}\n  {command} lists them.") }.into(),
+        _ => e,
+    }
+}
+
+/// 知道是哪台伺服器時的 `telepy login` 指令。/ The `telepy login` command, with the server when it is known.
+fn login_command() -> String {
+    match SIGN_IN.get() {
+        Some(SignIn::StoredToken { server } | SignIn::Browser { server }) => format!("telepy login {server}"),
+        _ => "telepy login <url>".into(),
+    }
+}
+
+/// 是網頁的話，怎麼稱呼它：只拿標題。/ What to call a body that is a web page: only its title.
+fn web_page(body: &str) -> Option<String> {
+    let body = body.trim();
+    let lower = body.to_ascii_lowercase();
+    body.starts_with('<').then(|| {
+        let title = lower.find("<title").and_then(|at| at.checked_add(body.get(at..)?.find('>')?.saturating_add(1)));
+        let title = title.and_then(|from| body.get(from..from.checked_add(lower.get(from..)?.find("</title")?)?)).map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "));
+        title.filter(|t| !t.is_empty()).map_or_else(|| "a web page".to_string(), |t| format!("a web page (\"{}\")", crate::ui::clip(&t, 80)))
+    })
+}
+
+/// 不是 Telepy 寫的回答（前面的代理的錯誤頁、純文字）裡看得懂的部分。
+/// What can be said of an answer Telepy didn't write (a proxy's error page, plain text).
+fn not_ours(body: &str) -> String {
+    if let Some(page) = web_page(body) {
+        return format!("something in front of Telepy answered with {page}");
+    }
+    let line = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.is_empty() { "the server gave no reason".into() } else { crate::ui::clip(&line, 200) }
+}
+
 impl std::fmt::Display for HttpError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let msg = ["error", "detail", "error_description"].iter().find_map(|k| self.body.get(*k).and_then(Value::as_str)).map(str::to_string).unwrap_or_else(|| {
-            // DRF 的欄位錯誤 `{field: [msg]}`。/ DRF field errors.
-            self.body
-                .as_object()
-                .and_then(|o| o.iter().find_map(|(k, v)| v.as_array().and_then(|a| a.first()).and_then(Value::as_str).map(|m| format!("{k}: {m}"))))
-                .unwrap_or_else(|| self.body.to_string())
+            match &self.body {
+                Value::String(text) => not_ours(text),
+                Value::Null => not_ours(""),
+                // DRF 的欄位錯誤 `{field: [msg]}`。/ DRF field errors.
+                body => body
+                    .as_object()
+                    .and_then(|o| o.iter().find_map(|(k, v)| v.as_array().and_then(|a| a.first()).and_then(Value::as_str).map(|m| format!("{k}: {m}"))))
+                    .unwrap_or_else(|| body.to_string()),
+            }
         });
         write!(f, "{msg} (HTTP {})", self.status)?;
-        match self.body.get("code").and_then(Value::as_str) {
-            Some("token_scope") => write!(f, "\n  This sign-in lacks that permission. Run `telepy login <url>` again and leave it ticked on the approval page; an API token needs it ticked when it is created."),
-            Some("token_route") => write!(f, "\n  Tokens can't do this; use the Telepy web app."),
-            Some("token_tunnels") => write!(f, "\n  The token is limited to some tunnels; this needs a token without a tunnel limit."),
-            Some("admin_only") => write!(f, "\n  Only admins can see everyone's; leave out --all / --user."),
-            Some("step_up_required") => write!(f, "\n  This tunnel asks you to confirm it's you in the web app; tokens can't."),
+        match (self.status, self.body.get("code").and_then(Value::as_str)) {
+            (_, Some("token_scope")) => write!(f, "\n  This sign-in lacks that permission. Run `{}` again and leave it ticked on the approval page; an API token needs it ticked when it is created.", login_command()),
+            (_, Some("token_route")) => write!(f, "\n  Tokens can't do this; use the Telepy web app."),
+            (_, Some("token_tunnels")) => write!(f, "\n  The token is limited to some tunnels; this needs a token without a tunnel limit."),
+            (_, Some("admin_only")) => write!(f, "\n  Only admins can see everyone's; leave out --all / --user."),
+            (_, Some("step_up_required")) => write!(f, "\n  This tunnel asks you to confirm it's you in the web app; tokens can't."),
+            (401, _) => SIGN_IN.get().map_or(Ok(()), |how| write!(f, "\n  {}", sign_in_advice(how))),
+            // 沒有說明的 502–504：代理找不到後面的 Telepy。/ A 502-504 without a reason of Telepy's own: the proxy can't get to it.
+            (502..=504, None) if !self.body.is_object() => write!(f, "\n  Telepy may be restarting; try again in a moment."),
             _ => Ok(()),
         }
     }
@@ -119,9 +193,13 @@ impl Api {
         let http = http_client()?;
         if let Some(t) = token.filter(|t| !t.is_empty()) {
             let server = server.map(creds::normalize_server).or_else(|| creds::load_profile().map(|p| p.server)).ok_or_else(|| anyhow!("Which server? Pass --server <url> or set TELEPY_URL."))?;
+            let _ = SIGN_IN.set(SignIn::Given(TOKEN_FROM.get().copied().unwrap_or("--token")));
             return Ok(Api { server, http, auth: Mutex::new(Auth::Token(t.to_string())), persist: false });
         }
-        let profile = creds::load_profile().ok_or_else(|| anyhow!("Not signed in. Run `telepy login <url>` first."))?;
+        let profile = creds::load_profile().ok_or_else(|| match server.map(creds::normalize_server) {
+            Some(server) => anyhow!("Not signed in. Run `telepy login {server}` first."),
+            None => anyhow!("Not signed in. Run `telepy login <url>` first."),
+        })?;
         if let Some(s) = server.map(creds::normalize_server) {
             if s != profile.server {
                 bail!("You are signed in to {}, not {s}. Run `telepy login {s}`.", profile.server);
@@ -132,6 +210,10 @@ impl Api {
             Kind::Token => Auth::Token(secret.access),
             Kind::Oauth => Auth::Oauth { secret, client_id: profile.client_id.clone().unwrap_or_default() },
         };
+        let _ = SIGN_IN.set(match profile.kind {
+            Kind::Token => SignIn::StoredToken { server: profile.server.clone() },
+            Kind::Oauth => SignIn::Browser { server: profile.server.clone() },
+        });
         Ok(Api { server: profile.server, http, auth: Mutex::new(auth), persist: true })
     }
 
@@ -192,9 +274,9 @@ impl Api {
             }
             rb
         };
-        let res = build(self.bearer(false)?).send().with_context(|| format!("cannot reach {}", self.server))?;
+        let res = build(self.bearer(false)?).send().map_err(unreached(&self.server))?;
         if res.status() == 401 && !self.is_token() {
-            return build(self.bearer(true)?).send().with_context(|| format!("cannot reach {}", self.server));
+            return build(self.bearer(true)?).send().map_err(unreached(&self.server));
         }
         Ok(res)
     }
@@ -223,7 +305,7 @@ impl Api {
             Auth::Oauth { secret, .. } if secret.expires_at.is_some_and(|e| e.saturating_sub(60) <= now()) => bail!("the sign-in needs renewing"),
             Auth::Oauth { secret, .. } => secret.access.clone(),
         };
-        read(self.http.get(self.url(path)).bearer_auth(bearer).timeout(timeout).send()?)
+        read(self.http.get(self.url(path)).bearer_auth(bearer).timeout(timeout).send().map_err(unreached(&self.server))?)
     }
 }
 
@@ -301,6 +383,7 @@ pub fn read(res: Response) -> Result<Value> {
 /// the control characters a terminal would act on (`clean::value`); an error answer loses them whatever `raw` says,
 /// because an error message is always printed.
 pub fn read_as(res: Response, raw: bool) -> Result<Value> {
+    let at = res.url().origin().ascii_serialization();
     let (status, body, cut) = status_and_body(res, raw);
     if status >= 400 {
         return Err(HttpError { status, body }.into());
@@ -308,6 +391,12 @@ pub fn read_as(res: Response, raw: bool) -> Result<Value> {
     // 成功的回應沒讀完（連線中途斷了）：拿到的一半不能當成整份。/ A success whose body was cut off: half an answer is not the answer.
     if let Some(e) = cut {
         bail!("the answer from Telepy was cut off ({e}); try again");
+    }
+    // 200 的網頁：網址不是 Telepy 的（登入頁、別的網站）。/ A web page with a 200: the address isn't Telepy's (a captive portal, another site).
+    if let Value::String(page) = &body {
+        if let Some(page) = web_page(page) {
+            bail!("{at} answered with {}, not with Telepy's API.\n  Check the address of the server.", crate::clean::line(&page));
+        }
     }
     Ok(body)
 }
@@ -333,19 +422,24 @@ fn status_and_body(res: Response, raw: bool) -> (u16, Value, Option<String>) {
     (status, body, cut)
 }
 
+/// 只有發生了什麼那一句，不帶下一步。/ Only what happened, without its advice.
+fn said_plainly(e: &HttpError) -> String {
+    e.to_string().lines().next().unwrap_or_default().to_string()
+}
+
 /// OAuth refresh_token（每次都輪替）。/ The OAuth refresh grant (rotated on every use).
 pub fn refresh(http: &Client, server: &str, client_id: &str, refresh_token: &str) -> Result<Secret> {
     let res = http
         .post(format!("{server}/api/oauth/token"))
         .form(&[("grant_type", "refresh_token"), ("refresh_token", refresh_token), ("client_id", client_id)])
         .send()
-        .context("renew the sign-in")?;
+        .map_err(unreached(server))?;
     let v = read(res).map_err(|e| {
-        let msg = format!("Your sign-in expired ({e}). Run `telepy login {server}` again.");
-        // 4xx = 伺服器說這個登入不行了；其他（5xx、讀不懂的回應）可能只是一時的。/ A 4xx is the server's no; the rest may pass.
+        // 4xx = 伺服器說這個登入不行了；其他（5xx、讀不懂的回應）可能只是一時的，登入還在。/ A 4xx is the server's no; the rest may pass, and the sign-in is still there.
         match e.downcast_ref::<HttpError>() {
-            Some(h) if (400..500).contains(&h.status) => anyhow::Error::new(SignInGone(msg)),
-            _ => anyhow!(msg),
+            Some(h) if (400..500).contains(&h.status) => anyhow::Error::new(SignInGone(format!("Your sign-in expired ({}). Run `telepy login {server}` again.", said_plainly(h)))),
+            Some(h) => anyhow!("Your sign-in could not be renewed just now: {}\n  You are still signed in; try again in a moment.", said_plainly(h)),
+            None => anyhow!("Your sign-in could not be renewed just now: {e}\n  You are still signed in; try again in a moment."),
         }
     })?;
     secret_from_token_response(&v)
@@ -363,6 +457,40 @@ pub fn profile_of(kind: Kind, server: &str, client_id: Option<String>, username:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_that_is_not_telepys_is_not_printed_whole() {
+        let page = "<html>\r\n<head><title>502 Bad\n Gateway</title></head><body>long</body></html>";
+        let e = |status, body: Value| HttpError { status, body }.to_string();
+        let said = e(502, Value::String(page.into()));
+        assert_eq!(said, "something in front of Telepy answered with a web page (\"502 Bad Gateway\") (HTTP 502)\n  Telepy may be restarting; try again in a moment.");
+        for (status, body, want) in [
+            (500, Value::String("<p>oops".into()), "something in front of Telepy answered with a web page (HTTP 500)"),
+            (500, Value::String("x ".repeat(500)), "… (HTTP 500)"),
+            (404, Value::Null, "the server gave no reason (HTTP 404)"),
+            (502, serde_json::json!({"error": "the device is offline"}), "the device is offline (HTTP 502)"),
+            (400, serde_json::json!({"name": ["too long"]}), "name: too long (HTTP 400)"),
+        ] {
+            let said = e(status, body);
+            assert!(said.ends_with(want) && said.len() < 260, "{said}");
+        }
+    }
+
+    #[test]
+    fn a_refused_sign_in_says_which_one_to_replace() {
+        let server = || "https://t.example.com".to_string();
+        for (how, want) in [
+            (SignIn::Given("TELEPY_TOKEN"), "The token from TELEPY_TOKEN has expired"),
+            (SignIn::StoredToken { server: server() }, "then run `telepy login https://t.example.com --with-token <token>`."),
+            (SignIn::Browser { server: server() }, "Sign in again: telepy login https://t.example.com"),
+        ] {
+            assert!(sign_in_advice(&how).contains(want), "{how:?}");
+        }
+        // 建議的指令照打就能用。/ The command it names is one that works as written.
+        let said = sign_in_advice(&SignIn::StoredToken { server: server() });
+        let words = said.split('`').nth(1).unwrap().split(' ').collect::<Vec<_>>();
+        assert!(<crate::cli_def::Cli as clap::Parser>::try_parse_from(&words).is_ok(), "{words:?}");
+    }
 
     #[test]
     fn a_token_close_to_its_end_is_mentioned() {

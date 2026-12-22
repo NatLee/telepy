@@ -123,6 +123,9 @@ telepy doctor                              # 伺服器、登入、scope、到期
 
 - **macOS 不讓你開執行檔**：用瀏覽器下載的檔案會這樣。執行一次 `xattr -d com.apple.quarantine telepy` 就好。
 - **`ssh`、`scp` 或 `sftp` 跑不起來**：它們需要 PATH 裡有系統的 OpenSSH 用戶端。
+- **「cannot reach …」**：同一行就說為什麼：沒有這個名稱、那裡沒有東西在聽、等太久沒有回應、憑證不受信任，或那個連接埠講的不是 https；下一行說該檢查什麼。對你登入的那台伺服器，`telepy doctor` 也會說同樣的原因。
+- **「something in front of Telepy answered with a web page」**：回答的是代理或別的網站，不是 Telepy；括號裡是那個網頁的標題。遇到 502、503、504 時，多半是 Telepy 正在重新啟動，等一下再試；一直這樣就去看代理。
+- **401**：telepy 會說被拒絕的是哪一個登入（`TELEPY_TOKEN` 的 token、存在這台電腦的 token、瀏覽器登入），以及怎麼換。
 - **`Permission denied (publickey)`**：執行 `telepy keys check <tunnel>[@account]`，它會說金鑰被哪一關擋下（Telepy 不認得、過期了、沒放到裝置那個帳號、要 step-up……），加 `--yes` 能修的就修好。`telepy ssh` 本身也會先跑同樣的檢查。網頁上這條通道的 **SSH 設定**對話框也看得到（「確認你的金鑰進得去」）。
 - **ssh 警告「connection is not using a post-quantum key exchange algorithm」**：OpenSSH 10.1 起，最後連到的那台 SSH 伺服器沒有後量子金鑰交換時，就會印出這樣的三行。在 Telepy 這裡，它說的是裝置自己的 SSH 伺服器，不是 Telepy：Telepy 的 SSH 連接埠有後量子金鑰交換，警告講的是最後一段，也就是你的電腦到裝置 sshd 的那一段。把裝置的 OpenSSH 升到 9.0 以上就不會再出現（也看一下它的 `KexAlgorithms` 有沒有把這類演算法拿掉）。`telepy vpn` 會把那三行換成一句這樣的說明。這是警告不是錯誤：連線照常可用，加密也跟以前一樣。
 - **`telepy vpn` 說「DNS server … can't be asked through the device」**：你的電腦送給那台 DNS 伺服器的查詢進了 VPN，而裝置從它那裡拿不到答案。那一行的後半句會說接下來怎麼處理：那台伺服器留在你自己的網路上（它本來就是你這邊的）、改由裝置自己查名稱，或是沒有辦法、問那台伺服器的名稱都解析不出來。最後一種情況，請改用裝置連得到的 DNS 伺服器，或讓裝置有 Telepy 的 carrier（用「自動」方式重新設定它的服務），讓 DNS 以 UDP 從裝置送出。

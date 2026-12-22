@@ -39,7 +39,7 @@ pub(crate) fn resolve(tunnels: &[Value], raw: &str) -> Result<(Value, Option<Str
         return match tunnels {
             [only] => Ok((only.clone(), account)),
             [] => bail!("There are no tunnels you can use."),
-            _ => bail!("Name a tunnel. You can use: {}", tunnels.iter().map(name_of).collect::<Vec<_>>().join(", ")),
+            _ => bail!("Name a tunnel. You can use: {}", target::listed(&tunnels.iter().map(name_of).collect::<Vec<_>>())),
         };
     }
     for c in target::candidates(raw) {
@@ -48,7 +48,7 @@ pub(crate) fn resolve(tunnels: &[Value], raw: &str) -> Result<(Value, Option<Str
         }
     }
     let names: Vec<&str> = tunnels.iter().map(name_of).collect();
-    bail!("No tunnel called '{raw}'. You can use: {}", if names.is_empty() { "(none)".to_string() } else { names.join(", ") })
+    bail!("{}", target::unknown(&format!("No tunnel called '{raw}'"), raw, &names))
 }
 
 /// 這條隧道上要用哪個帳號（給了就照給的、否則預設、否則唯一的那個）。/ Which device account to use.
