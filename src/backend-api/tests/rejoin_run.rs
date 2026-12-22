@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 
 use common::lab::{Lab, MachineOpts};
 use common::wait;
+use telepy_server::operation::{self, Kind};
 
 fn write_exec(path: &Path, content: &str) {
     std::fs::write(path, content).unwrap();
@@ -90,7 +91,7 @@ async fn a_rejoin_run_is_refused_before_anything_runs() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let tunnel = telepy_server::db::tunnels::by_id(&app.state.db, dev.tunnel_id).await.unwrap().unwrap();
     {
-        let _renaming = telepy_server::device_install::try_busy(&tunnel).unwrap();
+        let _renaming = operation::take(&app.state.db, &tunnel, Kind::Service).await.unwrap();
         let r = app.post(&path, Some(&alice.token), json!({})).await;
         assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::CONFLICT, Some("busy")), "{}", r.text);
     }
@@ -100,7 +101,7 @@ async fn a_rejoin_run_is_refused_before_anything_runs() {
         assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::CONFLICT, Some("platform")), "{}", r.text);
         assert!(r.text.contains("telepy rejoin rr-mac --print"), "{}", r.text);
     }
-    assert!(telepy_server::device_install::try_busy(&tunnel).is_some(), "a refusal leaves the busy lock free");
+    assert!(operation::changing(&tunnel) != Some(Kind::Service), "a refusal lets the tunnel go");
     lab.disconnect_device(&dev).await;
     let r = app.post(&path, Some(&alice.token), json!({})).await;
     assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::CONFLICT, Some("device_offline")), "{}", r.text);

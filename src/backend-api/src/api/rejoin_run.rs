@@ -28,6 +28,7 @@ use crate::device_install::{self, names::Names, plan};
 use crate::error::{ApiError, ApiResult};
 use crate::join::run::{self, Cleanup, RunInfo, RunState};
 use crate::join::Phase;
+use crate::operation::{self, Kind};
 use crate::ssh::{device, exec};
 use crate::state::AppState;
 use crate::util::{JsonAt, TimeMath};
@@ -111,15 +112,26 @@ async fn run_rejoin(State(state): State<AppState>, AuthUser(user): AuthUser, d: 
 /// 檢查、盤點、登入、放檔案、啟動、確認開始了，然後把跟進交給背景。/ Check, survey, log in, place the files, start,
 /// see it start, then hand the following to the background.
 async fn start(state: &AppState, tunnel: Tunnel, by: String, base: String) -> ApiResult<Json<Value>> {
+    let operation = operation::take(&state.db, &tunnel, Kind::Service).await?;
+    let state = state.clone();
+    match launch(&state, operation.tunnel.clone(), by, base).await {
+        Ok((answer, follow, started)) => {
+            // 擁有這條通道直到腳本跑完。/ The tunnel is owned until the script has ended.
+            tokio::spawn(async move {
+                follow.run(started).await;
+                device_install::finish(&state, operation).await;
+            });
+            Ok(answer)
+        }
+        Err(e) => {
+            device_install::finish(&state, operation).await;
+            Err(e)
+        }
+    }
+}
+
+async fn launch(state: &AppState, tunnel: Tunnel, by: String, base: String) -> ApiResult<(Json<Value>, Follow, bool)> {
     let name = tunnel.host_friendly_name.clone();
-    // 跑完之前拿著：這條通道不會開始刪除，也不會同時改名 / 換方式 / 再代跑一次。/ Held until it ends: the tunnel's delete
-    // does not start, and no rename / switch / second run happens meanwhile.
-    let Some(hold) = crate::delete_runs::hold(&tunnel) else {
-        return Err(coded(StatusCode::CONFLICT, "deleting", "This tunnel is being deleted in Telepy."));
-    };
-    let Some(busy) = device_install::try_busy(&tunnel) else {
-        return Err(coded(StatusCode::CONFLICT, "busy", "Something else is changing the device's service right now (a rename, a switch or another rejoin)."));
-    };
     if !crate::device_keys::online(state, tunnel.reverse_port) {
         return Err(coded(StatusCode::CONFLICT, "device_offline", format!("The device '{name}' is offline; Telepy reaches it through its tunnel. Paste the command on the device instead (`telepy rejoin {name} --print`).")));
     }
@@ -224,7 +236,7 @@ async fn start(state: &AppState, tunnel: Tunnel, by: String, base: String) -> Ap
             return Err(launch_failed(p));
         }
     }
-    let mut follow = Follow { state: state.clone(), tunnel, hash: hash.clone(), account: target.account.clone(), dir, conn: Some(conn), _busy: busy, _hold: hold };
+    let mut follow = Follow { state: state.clone(), tunnel, hash: hash.clone(), account: target.account.clone(), dir, conn: Some(conn) };
 
     // 開始了嗎（最多 10 秒，連線斷了就重新登入看）；沒看到就說不知道，但絕不再啟動一次。/ Did it start (10 s at most,
     // logging in again when the connection broke)? Unseen = unknown, but it is never started again.
@@ -267,8 +279,7 @@ async fn start(state: &AppState, tunnel: Tunnel, by: String, base: String) -> Ap
         .await;
     let t = state.join.by_hash(&hash).unwrap_or(ticket);
     let answer = json!({ "id": t.id, "phase": t.phase, "expires_at": t.expires_at, "rejoin": t.rejoin, "tunnel_name": name, "run": t.run });
-    tokio::spawn(follow.run(started));
-    Ok(Json(answer))
+    Ok((Json(answer), follow, started))
 }
 
 /// 這條通道現在的 port 跟一開始讀到的一樣、而且持有那個 port 的連線是以這條通道的金鑰認出來的。登入裝置是照 port
@@ -281,8 +292,8 @@ async fn same_device(state: &AppState, tunnel: &Tunnel) -> bool {
     now.reverse_port == tunnel.reverse_port && state.gateway.forward_tunnel(port) == Some(tunnel.id)
 }
 
-/// 背景跟著代跑的那次：拿著忙碌鎖與刪除的鎖直到結束。/ Following the run in the background, holding the busy and the
-/// delete locks until it ends.
+/// 背景跟著代跑的那次；它結束之前這條通道都算在換服務。/ Following the run in the background; until it ends, the tunnel's
+/// service counts as being changed.
 struct Follow {
     state: AppState,
     tunnel: Tunnel,
@@ -290,8 +301,6 @@ struct Follow {
     account: String,
     dir: String,
     conn: Option<device::DeviceConn>,
-    _busy: device_install::BusyGuard,
-    _hold: crate::delete_runs::Hold,
 }
 
 impl Follow {

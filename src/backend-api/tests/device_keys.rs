@@ -11,6 +11,7 @@ use axum::http::StatusCode;
 use common::lab::{sftp_server_bin, Hop, Lab, LabUser};
 use common::wait::{self, LIMIT};
 use serde_json::{json, Value};
+use telepy_server::operation::{self, Kind};
 
 async fn key_id(lab: &Lab, user: &LabUser) -> i64 {
     let r = lab.app.get("/api/reverse/user/keys", Some(&user.token)).await;
@@ -934,7 +935,7 @@ async fn a_sync_during_a_delete_cannot_put_keys_back() {
     // 刪除開始：還原不寫。清理跑完：兩把都離開裝置。/ The delete starts: a restore writes nothing. The cleanup runs: both
     // keys leave the device.
     let tunnel = telepy_server::db::tunnels::by_id(&lab.app.state.db, dev.tunnel_id).await.unwrap().unwrap();
-    let run = telepy_server::delete_runs::begin(&tunnel).expect("no delete running yet");
+    let run = operation::take(&lab.app.state.db, &tunnel, Kind::Delete).await.expect("no delete running yet");
     let r = lab.app.post(&path(dev.tunnel_id, &format!("authorized-keys/restore/{removal_id}")), Some(&alice.token), json!({})).await;
     assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::CONFLICT, Some("deleting")), "{}", r.text);
     assert!(!boxm.authorized_keys("pi").contains(&hand), "{}", boxm.authorized_keys("pi"));

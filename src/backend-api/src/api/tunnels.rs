@@ -18,6 +18,7 @@ use crate::auth::AuthUser;
 use crate::db::{self, tunnels::{NewTunnel, Tunnel, TunnelPatch}, users::User};
 use crate::device_keys::authorized_keys::parse_public_key;
 use crate::error::{is_unique_violation, ApiError, ApiResult};
+use crate::operation::{self, Kind, Refused};
 use crate::permissions::{self, Permission};
 use crate::state::AppState;
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -157,11 +158,12 @@ async fn single_json(state: &AppState, user_id: i64, t: &Tunnel) -> ApiResult<Va
     v.put("way_in", way_in_json(t.way_in.as_deref(), live.as_ref(), db::tunnel_endpoints::of_tunnel(&state.db, t.id).await?.as_ref()));
     // 這條隧道自己的服務金鑰（裝置要授權的那把）：裝置維運的材料，只給 owner / ADMIN。
     // The tunnel's own service key (the one the device authorizes): upkeep material, owner / ADMIN only.
-    // 刪除中的通道不給（`tunnel_keys::for_device`）。/ None for a tunnel being deleted (`tunnel_keys::for_device`).
-    let hold = eff.is_some_and(|e| e.satisfies(Permission::Admin)).then(|| crate::delete_runs::hold(t)).flatten();
-    v.put("service_key", match &hold {
-        Some(h) => json!(crate::ssh::tunnel_keys::for_device(state, h).await?),
-        None => Value::Null,
+    // 刪除中的通道不給。/ None for a tunnel being deleted.
+    let handing = if eff.is_some_and(|e| e.satisfies(Permission::Admin)) { Some(operation::take(&state.db, t, Kind::HandKey).await) } else { None };
+    v.put("service_key", match handing {
+        Some(Ok(operation)) => json!(crate::ssh::tunnel_keys::for_device(state, &operation).await?),
+        Some(Err(Refused::Db(e))) => return Err(e.into()),
+        Some(Err(_)) | None => Value::Null,
     });
     Ok(v)
 }
@@ -310,7 +312,7 @@ async fn endpoint_for(state: &AppState, user_id: i64, is_superuser: bool, t: &Tu
 const IDENTITY_FORBIDDEN: &str = "Only the tunnel owner or an ADMIN sharee can change the device key or the reverse port.";
 
 async fn apply_update(state: &AppState, user: &User, headers: &HeaderMap, id: i64, body: Value, partial: bool) -> ApiResult<Json<Value>> {
-    let t = visible_tunnel(state, user.id, id).await?;
+    let mut t = visible_tunnel(state, user.id, id).await?;
     if !partial {
         validate_full(&body)?;
     }
@@ -318,9 +320,10 @@ async fn apply_update(state: &AppState, user: &User, headers: &HeaderMap, id: i6
     if !eff.is_some_and(|e| e.satisfies(Permission::Edit)) {
         return Err(ApiError::detail(StatusCode::FORBIDDEN, "You don't have permission to edit this tunnel."));
     }
-    let name = json_str(&body, "host_friendly_name");
-    // 改名才檢查：沿用舊名稱（可能不合現在的規則）照樣能改描述等其他欄位。/ Only a changed name is checked.
-    if let Some(n) = name.as_deref().filter(|n| *n != t.host_friendly_name) {
+    // 照原樣送回來的名稱不是改名：不檢查（可能不合現在的規則），也不寫（不把別人剛改的名字改回去）。/ A name sent back as it
+    // was is no rename: not checked (it may break today's rule) and not written (it must not undo someone else's rename).
+    let name = json_str(&body, "host_friendly_name").filter(|n| *n != t.host_friendly_name);
+    if let Some(n) = name.as_deref() {
         if let Some(msg) = new_name_problem(state, n, Some(t.id)).await? {
             return Err(ApiError::field("host_friendly_name", msg));
         }
@@ -333,36 +336,34 @@ async fn apply_update(state: &AppState, user: &User, headers: &HeaderMap, id: i6
     // 跟存著的原文比（不是修剪過的）：存著的前後帶了空白時，送一把乾淨的就是修正它（gateway 用前綴找金鑰，帶空白的找不到）。
     // Compared with the stored text as it is (not trimmed): when the stored one carries whitespace, sending it clean
     // corrects it (the gateway finds keys by prefix, and one with leading whitespace is never found).
-    let key_text_changed = key.as_deref().is_some_and(|k| k != t.key);
-    let port_changed = port.is_some_and(|p| p != t.reverse_port);
+    let changes = |t: &Tunnel| (key.as_deref().is_some_and(|k| k != t.key), port.is_some_and(|p| p != t.reverse_port));
+    let (mut key_text_changed, mut port_changed) = changes(&t);
     if (key_text_changed || port_changed) && !eff.is_some_and(|e| e.satisfies(Permission::Admin)) {
         return Err(ApiError::detail(StatusCode::FORBIDDEN, IDENTITY_FORBIDDEN));
     }
-    // 只改註解不算換金鑰：不用再驗證、不斷線。/ A comment-only edit is not a new key: no reauth, no disconnect.
+    // 換身分：先拿下這條通道，之後都照它那時的樣子決定。/ A change of identity takes the tunnel first; everything below is
+    // decided on it as it is then.
     let bare = |k: &str| parse_public_key(k).map(|p| p.bare);
+    let mut operation = None;
+    if key_text_changed || port_changed {
+        let taken = operation::take(&state.db, &t, Kind::Identity).await?;
+        // 沒要改的那一樣，等的時候被別人換了也不算要改：照原樣送回來的舊值不能把它換回去；只改註解的，也不能把舊金鑰放回去。
+        // What this request did not ask to change stays so when someone else changed it meanwhile: a value sent back as it
+        // was must not undo that, and neither may an edit of the comment put the old key back.
+        let only_comment = key.as_deref().map(bare) == Some(bare(&t.key)) && bare(&t.key) != bare(&taken.tunnel.key);
+        let asked = (key_text_changed && !only_comment, port_changed);
+        t = taken.tunnel.clone();
+        let now = changes(&t);
+        (key_text_changed, port_changed) = (asked.0 && now.0, asked.1 && now.1);
+        operation = Some(taken);
+    }
+    // 只改註解不算換金鑰：不用再驗證、不斷線。/ A comment-only edit is not a new key: no reauth, no disconnect.
     let key_changed = key_text_changed && key.as_deref().and_then(bare) != bare(&t.key);
     if let Some(k) = key.as_deref().filter(|_| key_text_changed) {
         if let Some(problem) = super::reverse_keys::device_key_problem_except(state, k, t.user_id, Some(t.id)).await? {
             return Err(ApiError::field("key", problem.message()));
         }
     }
-    // 換身分的時候拿著它：刪除進行中不換（刪除會清掉舊 port 上的東西，那時它可能已經是別人的），換到一半也不會開始刪。在要求
-    // 再驗證之前拿：正在刪的時候不必先花掉一個驗證碼。/ Held while the identity changes: none during a delete (the delete
-    // cleans the old port, which by then may be someone else's), and no delete starts half way through. Taken before
-    // asking for reauthentication, so a delete in progress costs no code.
-    // 裝置上的服務正在換（改名、換連線方式、更新載體、代跑的重新加入）時也不換：那些步驟一路照著這條通道現在的 port 與交接
-    // 做，換到一半 port 給了別人，它們就會對著別人的轉發做事（#764）。拿的是同一把忙碌鎖，所以兩邊互斥，不只是先看一眼。
-    // Nor while the device's service is being changed (a rename, a switch, a carrier update, a rejoin Telepy runs):
-    // those steps follow the tunnel's current port and handover all the way, and a port handed to someone else half way
-    // would have them act on another tunnel's forward (#764). The same busy lock is taken, so the two exclude each other
-    // rather than only looking first.
-    let hold = if key_text_changed || port_changed {
-        let deleting = crate::delete_runs::hold(&t).ok_or_else(|| ApiError::detail(StatusCode::CONFLICT, "This tunnel is being deleted."))?;
-        let changing = crate::device_install::try_busy(&t).ok_or_else(|| ApiError::new(StatusCode::CONFLICT, json!({ "error": "The device's service is being changed right now; change the port or device key once that is done.", "code": "busy" })))?;
-        Some((deleting, changing))
-    } else {
-        None
-    };
     if key_changed || port_changed {
         super::mfa::require_reauth(state, headers, user, body.get("reauth")).await?;
     }
@@ -375,11 +376,9 @@ async fn apply_update(state: &AppState, user: &User, headers: &HeaderMap, id: i6
             return Err(not_this_tunnels_account(uid));
         }
     }
-    // 只寫這個請求真的改了的金鑰 / 號碼（跟它讀到的那份比）：送回原值不會把同時另一個人剛換的蓋回去。改了什麼、要不要換手，
-    // 照交易裡讀的前後兩列算（`db::tunnels::update`），整段跑到完，請求中途斷了也一樣（`detached::to_the_end`）。
-    // Only a key / number this request really changed (against what it read) is written: sending the current value
-    // back cannot undo what someone else just changed. What changed, and whether hands change, comes from the two rows
-    // read inside the transaction (`db::tunnels::update`), and it all runs to the end even if the request goes away
+    // 金鑰與號碼只寫這個請求真的改了的；沒改的不送，就不會蓋掉別人剛換的。整段跑到完，請求中途斷了也一樣
+    // （`detached::to_the_end`）。/ A key or number is written only when this request changed it: one it did not change is
+    // left out, so it cannot undo someone else's change. It all runs to the end even if the request goes away
     // (`detached::to_the_end`).
     let change = Change {
         name,
@@ -387,32 +386,24 @@ async fn apply_update(state: &AppState, user: &User, headers: &HeaderMap, id: i6
         port: port.filter(|_| port_changed),
         description,
         default_username,
-        read_key: t.key.clone(),
-        read_port: t.reverse_port,
     };
     let updated = {
         let (state, user) = (state.clone(), user.clone());
         super::detached::to_the_end(async move {
-            let _hold = hold;
-            let (before, after) = match db::tunnels::update(
+            let _operation = operation;
+            let written = db::tunnels::update(
                 &state.db,
                 id,
                 TunnelPatch {
                     host_friendly_name: change.name.as_deref(),
                     key: change.key.as_deref(),
-                    expect_key: Some(change.read_key.as_str()),
                     reverse_port: change.port,
-                    expect_port: Some(change.read_port),
                     description: change.description.as_ref().map(|d| d.as_deref()),
                     default_username_id: change.default_username,
                 },
             )
-            .await?
-            {
-                db::tunnels::Updated::Done { before, after } => (*before, *after),
-                db::tunnels::Updated::Stale => return Ok(Err(ApiError::new(StatusCode::CONFLICT, json!({ "error": "This tunnel's port or device key was changed by someone else meanwhile; reload it and try again.", "code": "changed" })))),
-                db::tunnels::Updated::Gone => return Ok(Err(ApiError::drf_not_found())),
-            };
+            .await?;
+            let Some((before, after)) = written else { return Ok(Err(ApiError::drf_not_found())) };
             let key_changed = bare(&before.key) != bare(&after.key);
             let port_changed = before.reverse_port != after.reverse_port;
             if key_changed || port_changed {
@@ -439,10 +430,6 @@ struct Change {
     port: Option<i64>,
     description: Option<Option<String>>,
     default_username: Option<Option<i64>>,
-    /// 請求讀到的金鑰與號碼：只在它們沒被別人改過時才寫（`TunnelPatch::expect_key` / `expect_port`）。/ The key and number
-    /// the request read: written only while nobody else changed them.
-    read_key: String,
-    read_port: i64,
 }
 
 /// 建一條通道要的欄位。/ What a new tunnel is made of.
@@ -676,26 +663,8 @@ async fn destroy(State(state): State<AppState>, AuthUser(user): AuthUser, Path(i
 async fn destroy_now(state: &AppState, user: &User, id: i64, opts: DeleteOptions) -> ApiResult<Json<Value>> {
     let state = state.clone();
     let t = deletable_tunnel(&state, user.id, id).await?;
-    // 同一條同時只刪一次；改名 / 換連線方式跑著時也先不刪（兩邊都在動裝置上的服務）。
-    // One delete per tunnel at a time, and none while a rename / switch changes the device's service.
-    // 服務金鑰正在交給裝置（加入、安裝腳本）時也先不刪：交完再刪，刪除的清理才不會被它裝回去（#734）。
-    // Nor while the service key is being handed to a device (a join, an install script): once that is done, the
-    // delete's cleanup cannot be undone by it (#734).
-    let run = match crate::delete_runs::begin(&t) {
-        Ok(run) => run,
-        Err(crate::delete_runs::Refused::Deleting) => return Err(ApiError::new(StatusCode::CONFLICT, json!({ "error": "This tunnel is already being deleted.", "code": "deleting" }))),
-        Err(crate::delete_runs::Refused::Busy) => {
-            return Err(ApiError::new(StatusCode::CONFLICT, json!({ "error": "Telepy is changing this tunnel right now (handing its key to its device, or a new port or device key); delete it in a moment.", "code": "busy" })));
-        }
-    };
-    if crate::device_install::busy(&t) {
-        return Err(ApiError::new(StatusCode::CONFLICT, json!({ "error": "The device's service is being changed right now; delete the tunnel once that is done.", "code": "busy" })));
-    }
-    // 拿到刪除之後再讀一次：先前那份讀完到這裡之間可能換過號碼或金鑰（那時還拿得到 hold），清理要照現在的身分做。拿著
-    // 刪除時身分不會再變（`apply_update` 拿不到 hold）。/ Read again now that the delete is held: the number or key may
-    // have changed between the earlier read and here (a hold was still available then), and the cleanup must use the
-    // identity as it is now. While the delete is held the identity cannot change (`apply_update` gets no hold).
-    let t = db::tunnels::by_id(&state.db, t.id).await?.ok_or_else(ApiError::drf_not_found)?;
+    let operation = operation::take(&state.db, &t, Kind::Delete).await?;
+    let t = operation.tunnel.clone();
     let audience = notify::tunnel_audience(&state, &t).await?;
     let accounts: Vec<String> = db::tunnels::usernames_for_tunnel(&state.db, t.id).await?.into_iter().map(|u| u.username).collect();
     // 要整個撤銷的 grant：只接受碰得到這條隧道、而且這個人可以撤銷的。/ Only grants that reach the tunnel and may be revoked.
@@ -712,7 +681,7 @@ async fn destroy_now(state: &AppState, user: &User, id: i64, opts: DeleteOptions
         device_keys: opts.remove_device_keys.unwrap_or(true),
         device: true,
     };
-    // 每個碰裝置的步驟都跟「跳過裝置」賽跑（`delete_runs::skip_device`）：被叫跳過就不再等裝置，Telepy 自己的部分照做。
+    // 每個碰裝置的步驟都跟「跳過裝置」賽跑（`operation::skip_device`）：被叫跳過就不再等裝置，Telepy 自己的部分照做。
     // Every device step races "skip the device": once told, Telepy stops waiting for the device and does its own part.
     // 裝置上的服務：先找出並刪檔（連線留著，等一下服務金鑰可能被移掉），金鑰清完再停它、看它有沒有真的停。
     // The device service: files first (keeping the sessions, the service key may go next), stop it after the keys.
@@ -721,7 +690,7 @@ async fn destroy_now(state: &AppState, user: &User, id: i64, opts: DeleteOptions
         Some("off")
     } else if !crate::device_keys::online(&state, t.reverse_port) {
         Some("offline")
-    } else if run.skipped() {
+    } else if operation.skipped() {
         Some("forced")
     } else {
         None
@@ -736,7 +705,7 @@ async fn destroy_now(state: &AppState, user: &User, id: i64, opts: DeleteOptions
             steps.start("service", json!({}));
             let prepared = tokio::select! {
                 p = crate::tunnel_service::prepare(&state, &t, &accounts) => Some(p),
-                _ = run.skip_requested() => None,
+                _ = operation.skip_requested() => None,
             };
             match prepared {
                 Some(p) => {
@@ -757,7 +726,7 @@ async fn destroy_now(state: &AppState, user: &User, id: i64, opts: DeleteOptions
     // 金鑰還沒動之前先記下 Telepy 裝過幾把：中途被叫跳過時，回報「可能還在裝置上」的數量。
     // How many keys Telepy installed, read first: when skipped halfway, that many may still be on the device.
     let keys_before = crate::device_keys::installed_summary(&state.db, t.id).await.map(|k| k.len()).unwrap_or(0);
-    let mut keys_forced = run.skipped();
+    let mut keys_forced = operation.skipped();
     if keys_forced {
         cleanup_opts.device = false;
     } else if keys_online {
@@ -768,7 +737,7 @@ async fn destroy_now(state: &AppState, user: &User, id: i64, opts: DeleteOptions
     let seen = std::sync::atomic::AtomicUsize::new(0);
     let cleanup = tokio::select! {
         c = crate::device_keys::forget_tunnel(&state, &t, cleanup_opts, &accounts, &seen) => Some(c),
-        _ = run.skip_requested(), if !keys_forced => None,
+        _ = operation.skip_requested(), if !keys_forced => None,
     };
     let mut cleanup = match cleanup {
         Some(c) => c,
@@ -797,7 +766,7 @@ async fn destroy_now(state: &AppState, user: &User, id: i64, opts: DeleteOptions
     } else {
         steps.end("keys", "skipped", json!({ "reason": "offline", "keys_left": cleanup.keys_left }));
     }
-    let service = match service_prep.filter(|_| !run.skipped()) {
+    let service = match service_prep.filter(|_| !operation.skipped()) {
         Some(p) => tokio::select! {
             r = crate::tunnel_service::finish_observed(&state, &t, p, |phase| {
                 use crate::tunnel_service::FinishPhase;
@@ -818,13 +787,13 @@ async fn destroy_now(state: &AppState, user: &User, id: i64, opts: DeleteOptions
                     }
                 }
             }) => Some(r),
-            _ = run.skip_requested() => None,
+            _ = operation.skip_requested() => None,
         },
         None => None,
     };
     if service.is_none() {
         // 沒跑到、或停止 / 觀察途中被叫跳過：還沒結束的步驟記成跳過。/ Not run, or skipped while stopping / watching.
-        let reason = if run.skipped() { "forced" } else { service_skip_reason.unwrap_or("off") };
+        let reason = if operation.skipped() { "forced" } else { service_skip_reason.unwrap_or("off") };
         let ended: Vec<&str> = steps.done.iter().filter_map(|e| e.get("step").and_then(Value::as_str)).collect();
         let (stop_open, watch_open) = (!ended.contains(&"stop"), !ended.contains(&"watch"));
         if stop_open {
@@ -894,7 +863,7 @@ async fn destroy_now(state: &AppState, user: &User, id: i64, opts: DeleteOptions
 #[utoipa::path(post, path = "/api/reverse/server/{id}/delete/skip-device", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, description = "The running delete was told to skip the device", body = super::schemas::DeleteSkipDevice), (status = 403, description = "Needs ADMIN / owner", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "code = not_deleting", body = super::schemas::ErrorBody)))]
 async fn delete_skip_device(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     let t = deletable_tunnel(&state, user.id, id).await?;
-    if !crate::delete_runs::skip_device(&t) {
+    if !operation::skip_device(&t) {
         return Err(ApiError::new(StatusCode::CONFLICT, json!({ "error": "This tunnel is not being deleted right now.", "code": "not_deleting" })));
     }
     tracing::info!(tunnel = t.id, by = %user.username, "tunnel delete told to skip the device");

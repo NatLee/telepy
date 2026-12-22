@@ -20,15 +20,13 @@ pub mod plan;
 pub mod windows;
 
 use crate::util::TimeMath;
-use crate::util::Locked;
-use std::collections::HashSet;
-use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::db::{self, tunnels::Tunnel};
+use crate::operation::{self, Kind, Operation, Refused};
 use crate::ssh::{device, exec};
 use crate::state::AppState;
 use crate::tunnel_service::{self, AccountResult, Item, Mode, Removal};
@@ -47,41 +45,6 @@ pub const STANDBY_WAIT: Duration = Duration::from_secs(45);
 const MAX_OUTPUT: usize = 128 * 1024;
 /// 背景盤點的間隔。/ How old a survey may get before the daily probe redoes it.
 pub const SURVEY_EVERY_DAYS: i64 = 7;
-
-/// 正在改裝置服務的通道（以隧道 id 加建立時間記：換了 port 也是同一把鎖；測試裡每個 app 各有自己的 DB，id 會重複，
-/// 建立時間不會；同一條同時只跑一個）。
-/// Tunnels whose device service is being changed right now, keyed by tunnel id plus creation time (a port change keeps
-/// the same lock; in tests every app has its own DB, so ids repeat but creation times do not); one at a time each.
-type BusyKey = (i64, String);
-static BUSY: LazyLock<Mutex<HashSet<BusyKey>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
-
-fn busy_key(tunnel: &Tunnel) -> BusyKey {
-    // 以隧道 id 記，不是 port：通道換了 port 也還是同一把鎖。/ By tunnel id, not port: a port change keeps the same lock.
-    (tunnel.id, tunnel.created_at.clone())
-}
-
-pub fn busy(tunnel: &Tunnel) -> bool {
-    BUSY.locked().contains(&busy_key(tunnel))
-}
-
-/// 這條通道的裝置服務正被某件事改著（改名、換連線方式、拿掉多的、更新載體、Telepy 代跑的重新加入）；drop 時放掉。
-/// Something is changing this tunnel's device service (a rename, a switch, a tidy, a carrier update, a rejoin Telepy
-/// runs); released on drop.
-pub struct BusyGuard(BusyKey);
-
-/// 拿這條通道的忙碌鎖；已經有別的在做 → None。/ Take the tunnel's busy lock; None when something else holds it.
-pub fn try_busy(tunnel: &Tunnel) -> Option<BusyGuard> {
-    let key = busy_key(tunnel);
-    // `then`, not `then_some`: a guard built for nothing would release the other holder's lock when dropped.
-    let taken = BUSY.locked().insert(key.clone());
-    taken.then(|| BusyGuard(key))
-}
-
-impl Drop for BusyGuard {
-    fn drop(&mut self) {
-        BUSY.locked().remove(&self.0);
-    }
-}
 
 fn online(state: &AppState, tunnel: &Tunnel) -> bool {
     crate::device_keys::online(state, tunnel.reverse_port)
@@ -109,6 +72,15 @@ async fn notify(state: &AppState, tunnel: &Tunnel, extra: Value) {
     state.hub.notify_users(users, &msg);
 }
 
+/// 換完服務：先放掉這條通道，才叫頁面重新讀。先通知的話，讀到的還是「正在換」，之後也不會再有下一則。
+/// A change of the service is over: let the tunnel go, then have the pages read again. Told first, they would read
+/// "being changed" and hear nothing more.
+pub async fn finish(state: &AppState, operation: Operation) {
+    let tunnel = operation.tunnel.clone();
+    drop(operation);
+    notify(state, &tunnel, json!({})).await;
+}
+
 /// 盤點並記下。全部帳號都失敗時只記錯誤（保留上次看到的）。/ Survey and record; when every account fails only the error is kept.
 pub async fn survey_and_record(state: &AppState, tunnel: &Tunnel) -> Result<Vec<AccountResult>, String> {
     db::device_install::ensure(&state.db, tunnel.id).await.map_err(|e| format!("{e:#}"))?;
@@ -134,7 +106,7 @@ pub async fn survey_and_record(state: &AppState, tunnel: &Tunnel) -> Result<Vec<
 /// 背景盤點（device_info 每天那一趟用）：沒盤點過或太舊才跑，同時在改名的不跑。
 /// Background survey for the daily probe: only when never done or stale, and not during a rename.
 pub async fn survey_if_due(state: &AppState, tunnel: &Tunnel) {
-    if busy(tunnel) {
+    if operation::changing(tunnel).is_some() {
         return;
     }
     if db::device_install::survey_due(&state.db, tunnel.id, SURVEY_EVERY_DAYS).await.unwrap_or(false) {
@@ -263,7 +235,7 @@ pub async fn view(state: &AppState, tunnel: &Tunnel) -> sqlx::Result<Value> {
             "description": names.description(),
         },
         "online": online(state, tunnel),
-        "busy": busy(tunnel),
+        "busy": operation::changing(tunnel) == Some(Kind::Service),
         "surveyed_at": row.as_ref().and_then(|r| r.surveyed_at.as_deref()).map(db_to_iso_utc_z),
         "survey_error": row.as_ref().and_then(|r| r.survey_error.clone()),
         "accounts": accounts,
@@ -360,8 +332,10 @@ fn gateway_route(state: &AppState, old_dest: &str, old_port: Option<u16>) -> (St
     (format!("{}@{host}", state.config.gateway_user), port, crate::scripts::gateway_alias(&domain, &port.to_string()))
 }
 
-pub enum RenameError {
-    Busy,
+/// 為什麼沒動裝置上的服務。/ Why the device's service was left alone.
+#[derive(Debug)]
+pub enum NotDone {
+    Refused(Refused),
     Offline,
     NoAccounts,
 }
@@ -386,7 +360,7 @@ impl Run<'_> {
 }
 
 /// 把裝置上跑這條隧道的服務換成用安裝代號取名的新服務（先接上再拆舊的）。/ Rename the device's service, make-before-break.
-pub async fn rename(state: &AppState, tunnel: &Tunnel, by: &str) -> Result<Report, RenameError> {
+pub async fn rename(state: &AppState, tunnel: &Tunnel, by: &str) -> Result<Report, NotDone> {
     replace(state, tunnel, by, None, false).await
 }
 
@@ -395,7 +369,7 @@ pub async fn rename(state: &AppState, tunnel: &Tunnel, by: &str) -> Result<Repor
 /// Switch how the device connects (e.g. to automatic): the same make-before-break, but the new service is named
 /// after a **fresh install id** (so it can run next to the current one), dials the current SSH host and carries the
 /// carrier when needed; once it took over the tunnel adopts the new id and the old one goes to the ledger.
-pub async fn switch_transport(state: &AppState, tunnel: &Tunnel, by: &str, switch: Switch) -> Result<Report, RenameError> {
+pub async fn switch_transport(state: &AppState, tunnel: &Tunnel, by: &str, switch: Switch) -> Result<Report, NotDone> {
     replace(state, tunnel, by, Some(switch), false).await
 }
 
@@ -406,24 +380,26 @@ pub async fn switch_transport(state: &AppState, tunnel: &Tunnel, by: &str, switc
 /// method and account, the same server and port, the same route (the owner's own ProxyCommand / jump host, the carrier
 /// and its URL, the proxy all stay); only a fresh install id, with every value in the settings file. Make-before-break
 /// like a switch; unlike one, no route is chosen anew and the recorded way in is not touched.
-pub async fn update_files(state: &AppState, tunnel: &Tunnel, by: &str) -> Result<Report, RenameError> {
+pub async fn update_files(state: &AppState, tunnel: &Tunnel, by: &str) -> Result<Report, NotDone> {
     replace(state, tunnel, by, None, true).await
 }
 
-async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Switch>, update: bool) -> Result<Report, RenameError> {
-    // 正在刪這條通道時也不動它的服務：拿著刪除的 hold（不是只看一眼），刪除就不會在做到一半時開始（#764）。
-    // Not while the tunnel is being deleted either: holding the delete's hold (not only looking), so no delete starts
-    // half way (#764).
-    let Some(_deleting) = crate::delete_runs::hold(tunnel) else { return Err(RenameError::Busy) };
-    let Some(_guard) = try_busy(tunnel) else { return Err(RenameError::Busy) };
+async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Switch>, update: bool) -> Result<Report, NotDone> {
+    let operation = operation::take(&state.db, tunnel, Kind::Service).await.map_err(NotDone::Refused)?;
+    let done = replace_owned(state, &operation.tunnel, by, switch, update).await;
+    finish(state, operation).await;
+    done
+}
+
+async fn replace_owned(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Switch>, update: bool) -> Result<Report, NotDone> {
     if !online(state, tunnel) {
-        return Err(RenameError::Offline);
+        return Err(NotDone::Offline);
     }
     let accounts = login_accounts(state, tunnel).await.unwrap_or_default();
     if accounts.is_empty() {
-        return Err(RenameError::NoAccounts);
+        return Err(NotDone::NoAccounts);
     }
-    let port = u16::try_from(tunnel.reverse_port).map_err(|_| RenameError::Offline)?;
+    let port = u16::try_from(tunnel.reverse_port).map_err(|_| NotDone::Offline)?;
     let mut run = Run { state, tunnel, report: Report::default() };
 
     // 1. 盤點（每次都重新看，不信舊的紀錄）。換連線方式時用一個新的代號（現在的服務在它眼裡就是「舊的」）。
@@ -726,7 +702,6 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
             ),
         )
         .await;
-    notify(state, tunnel, json!({ "done": true })).await;
     Ok(run.report)
 }
 
@@ -735,20 +710,22 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
 /// Remove the extra copies: the tunnel already runs from its install-id service; the others (e.g. a deleted tunnel's
 /// init script that would fight it on boot) go over the current connection in relabel mode — the key and everything
 /// named after the install id stay, so the connection never drops.
-pub async fn tidy(state: &AppState, tunnel: &Tunnel, by: &str) -> Result<Report, RenameError> {
-    // 正在刪這條通道時也不動它的服務：拿著刪除的 hold（不是只看一眼），刪除就不會在做到一半時開始（#764）。
-    // Not while the tunnel is being deleted either: holding the delete's hold (not only looking), so no delete starts
-    // half way (#764).
-    let Some(_deleting) = crate::delete_runs::hold(tunnel) else { return Err(RenameError::Busy) };
-    let Some(_guard) = try_busy(tunnel) else { return Err(RenameError::Busy) };
+pub async fn tidy(state: &AppState, tunnel: &Tunnel, by: &str) -> Result<Report, NotDone> {
+    let operation = operation::take(&state.db, tunnel, Kind::Service).await.map_err(NotDone::Refused)?;
+    let done = tidy_owned(state, &operation.tunnel, by).await;
+    finish(state, operation).await;
+    done
+}
+
+async fn tidy_owned(state: &AppState, tunnel: &Tunnel, by: &str) -> Result<Report, NotDone> {
     if !online(state, tunnel) {
-        return Err(RenameError::Offline);
+        return Err(NotDone::Offline);
     }
     let accounts = login_accounts(state, tunnel).await.unwrap_or_default();
     if accounts.is_empty() {
-        return Err(RenameError::NoAccounts);
+        return Err(NotDone::NoAccounts);
     }
-    let port = u16::try_from(tunnel.reverse_port).map_err(|_| RenameError::Offline)?;
+    let port = u16::try_from(tunnel.reverse_port).map_err(|_| NotDone::Offline)?;
     let mut run = Run { state, tunnel, report: Report::default() };
 
     // 1. 重新盤點（不信舊紀錄）。/ Survey afresh.
@@ -807,7 +784,6 @@ pub async fn tidy(state: &AppState, tunnel: &Tunnel, by: &str) -> Result<Report,
             ),
         )
         .await;
-    notify(state, tunnel, json!({ "done": true })).await;
     Ok(run.report)
 }
 
@@ -1112,25 +1088,22 @@ impl CarrierResult {
     }
 }
 
-/// 為什麼現在不能檢查（給 API 回 409）。/ Why a check can't run now (409 from the API).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CarrierError {
-    Offline,
-    Busy,
-}
-
 /// 檢查裝置上的載體，比伺服器的舊就換上新的（手動的「立刻更新」與每天的自動檢查都走這裡）。結果記進 DB、通知管理的人；
 /// 換了或換失敗都留一筆事件。`by` = 誰按的（自動 = None）。
 /// Check the device's carrier and replace it when the server's is newer (the manual "update now" and the daily check
 /// both come here). The result is stored and the managers told; an update or a failed one leaves an event. `by` = who
 /// asked (None = automatic).
-pub async fn carrier_check(state: &AppState, tunnel: &Tunnel, by: Option<&str>) -> Result<CarrierResult, CarrierError> {
-    // 拿著刪除的 hold（不是只看一眼）：刪除不會在做到一半時開始（#764）。/ Holding the delete's hold (not only
-    // looking), so no delete starts half way (#764).
-    let Some(_deleting) = crate::delete_runs::hold(tunnel) else { return Err(CarrierError::Busy) };
-    let Some(_guard) = try_busy(tunnel) else { return Err(CarrierError::Busy) };
+pub async fn carrier_check(state: &AppState, tunnel: &Tunnel, by: Option<&str>) -> Result<CarrierResult, NotDone> {
+    let kind = if by.is_some() { Kind::Service } else { Kind::Upkeep };
+    let operation = operation::take(&state.db, tunnel, kind).await.map_err(NotDone::Refused)?;
+    let done = carrier_owned(state, &operation.tunnel, by).await;
+    finish(state, operation).await;
+    done
+}
+
+async fn carrier_owned(state: &AppState, tunnel: &Tunnel, by: Option<&str>) -> Result<CarrierResult, NotDone> {
     if !online(state, tunnel) {
-        return Err(CarrierError::Offline);
+        return Err(NotDone::Offline);
     }
     let mut result = carrier_run(state, tunnel).await;
     result.by = by.map(str::to_string);
@@ -1143,7 +1116,6 @@ pub async fn carrier_check(state: &AppState, tunnel: &Tunnel, by: Option<&str>) 
         state.gateway.event(kind, None, Some(tunnel.reverse_port as u16), Some(tunnel.id), msg).await;
     }
     let _ = db::device_install::record_carrier(&state.db, tunnel.id, &serde_json::to_string(&result).unwrap_or_default()).await;
-    notify(state, tunnel, json!({ "carrier": result.state })).await;
     Ok(result)
 }
 
@@ -1217,7 +1189,7 @@ async fn carrier_run(state: &AppState, tunnel: &Tunnel) -> CarrierResult {
 /// is online and the last check is more than a day old.
 pub async fn carrier_if_due(state: &AppState, tunnel: &Tunnel) {
     let on = db::settings::get_solo(&state.db).await.map(|s| s.carrier_device_update).unwrap_or(true);
-    if !on || busy(tunnel) || !online(state, tunnel) {
+    if !on || !online(state, tunnel) {
         return;
     }
     let since = crate::util::db_time(chrono::Utc::now().minus(crate::util::span::hours(CARRIER_EVERY_HOURS)));

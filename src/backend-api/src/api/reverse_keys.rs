@@ -13,6 +13,7 @@ use crate::db;
 use crate::device_keys::authorized_keys::{parse_public_key, weak_key_reason};
 use crate::error::{is_unique_violation, ApiError, ApiResult};
 use crate::monitor::find_free_port;
+use crate::operation::{self, Kind};
 use crate::state::AppState;
 use utoipa_axum::{router::OpenApiRouter, routes};
 use crate::util::{json_str, now_iso_naive};
@@ -130,8 +131,8 @@ async fn create_key(State(state): State<AppState>, _user: AuthUser, Path(token):
         super::device_keys::seed_key_list(&state, t.id, user.id).await?;
     }
     // 這條隧道自己的服務金鑰：精靈的「授權 Telepy」步驟把它寫進裝置。/ The tunnel's own key for the wizard's authorize step.
-    let hold = crate::delete_runs::hold(&t).ok_or_else(|| ApiError::new(StatusCode::CONFLICT, json!({ "error": "This tunnel is being deleted.", "code": "deleting" })))?;
-    let service_key = crate::ssh::tunnel_keys::for_device(&state, &hold).await?;
+    let operation = operation::take(&state.db, &t, Kind::HandKey).await?;
+    let service_key = crate::ssh::tunnel_keys::for_device(&state, &operation).await?;
     notify::tunnel_updated(&state, &t).await?;
     Ok(Json(json!({
         "id": t.id,

@@ -16,8 +16,9 @@ use serde_json::{json, Value};
 
 use crate::auth::AuthUser;
 use crate::db;
-use crate::device_install::{self, RenameError};
+use crate::device_install::{self, NotDone};
 use crate::error::{ApiError, ApiResult};
+use crate::operation::{self, Refused};
 use crate::permissions::{self, Permission};
 use crate::state::AppState;
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -28,6 +29,32 @@ pub fn router() -> OpenApiRouter<AppState> {
 
 fn coded(status: StatusCode, code: &str, msg: impl Into<String>) -> ApiError {
     ApiError::new(status, json!({ "error": msg.into(), "code": code }))
+}
+
+fn not_done(e: NotDone, tunnel: &db::tunnels::Tunnel) -> ApiError {
+    match e {
+        NotDone::Refused(r) => r.into(),
+        NotDone::Offline => coded(StatusCode::CONFLICT, "device_offline", format!("The device '{}' is offline.", tunnel.host_friendly_name)),
+        NotDone::NoAccounts => coded(StatusCode::CONFLICT, "no_accounts", "The tunnel has no login accounts, so Telepy cannot log in to the device."),
+    }
+}
+
+/// 換完服務的回報，加上現在的樣子。/ What changing the service did, and how things are now.
+async fn reported(state: &AppState, tunnel: db::tunnels::Tunnel, done: Result<device_install::Report, NotDone>) -> ApiResult<Json<Value>> {
+    let report = done.map_err(|e| not_done(e, &tunnel))?;
+    Ok(Json(json!({ "report": report, "view": now(state, tunnel.id).await? })))
+}
+
+/// 做完之後，通道現在的樣子（這期間可能換了號碼、或被刪了 = 404）。/ How the tunnel is once the work is done (it may have
+/// been renumbered meanwhile, or deleted: 404).
+async fn now(state: &AppState, id: i64) -> ApiResult<Value> {
+    let tunnel = db::tunnels::by_id(&state.db, id).await?.ok_or_else(ApiError::drf_not_found)?;
+    view(state, &tunnel).await
+}
+
+/// 面板的內容；讀的途中通道被刪了 = 404。/ The panel's content; a tunnel deleted while it is read is a 404.
+async fn view(state: &AppState, tunnel: &db::tunnels::Tunnel) -> ApiResult<Value> {
+    device_install::view(state, tunnel).await.map_err(|e| if matches!(e, sqlx::Error::RowNotFound) { ApiError::drf_not_found() } else { ApiError::from(e) })
 }
 
 /// 擁有者 / ADMIN 才行；看不到 → 404。/ Owner or ADMIN only; invisible → 404.
@@ -43,7 +70,7 @@ async fn load(state: &AppState, user_id: i64, id: i64) -> ApiResult<db::tunnels:
 #[utoipa::path(get, path = "/api/reverse/server/{id}/device-install", tag = "Device install", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, body = super::schemas::DeviceInstall), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
 async fn show(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     let tunnel = load(&state, user.id, id).await?;
-    Ok(Json(device_install::view(&state, &tunnel).await?))
+    Ok(Json(view(&state, &tunnel).await?))
 }
 
 #[utoipa::path(post, path = "/api/reverse/server/{id}/device-install/survey", tag = "Device install", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, description = "Surveyed; the fresh view", body = super::schemas::DeviceInstall), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "code = device_offline | busy", body = super::schemas::ErrorBody), (status = 502, description = "code = survey_failed", body = super::schemas::ErrorBody)))]
@@ -56,17 +83,16 @@ async fn survey(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id
 }
 
 async fn survey_now(state: &AppState, tunnel: db::tunnels::Tunnel) -> ApiResult<Json<Value>> {
-    let state = state.clone();
-    if device_install::busy(&tunnel) {
-        return Err(coded(StatusCode::CONFLICT, "busy", "The device's service is being renamed right now."));
+    if let Some(kind) = operation::changing(&tunnel) {
+        return Err(Refused::By(kind).into());
     }
-    if !crate::device_keys::online(&state, tunnel.reverse_port) {
-        return Err(coded(StatusCode::CONFLICT, "device_offline", format!("The device '{}' is offline.", tunnel.host_friendly_name)));
+    if !crate::device_keys::online(state, tunnel.reverse_port) {
+        return Err(not_done(NotDone::Offline, &tunnel));
     }
-    if let Err(e) = device_install::survey_and_record(&state, &tunnel).await {
+    if let Err(e) = device_install::survey_and_record(state, &tunnel).await {
         return Err(coded(StatusCode::BAD_GATEWAY, "survey_failed", e));
     }
-    Ok(Json(device_install::view(&state, &tunnel).await?))
+    Ok(Json(now(state, tunnel.id).await?))
 }
 
 #[utoipa::path(post, path = "/api/reverse/server/{id}/device-install/carrier", tag = "Device install", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, description = "The check ran (`carrier.state` = current | updated | failed | skipped); the view after it", body = super::schemas::DeviceInstall), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "code = device_offline | busy", body = super::schemas::ErrorBody)))]
@@ -78,49 +104,30 @@ async fn carrier(State(state): State<AppState>, AuthUser(user): AuthUser, Path(i
 }
 
 async fn carrier_now(state: &AppState, tunnel: db::tunnels::Tunnel, by: String) -> ApiResult<Json<Value>> {
-    match device_install::carrier_check(state, &tunnel, Some(&by)).await {
-        Ok(_) => Ok(Json(device_install::view(state, &tunnel).await?)),
-        Err(device_install::CarrierError::Busy) => Err(coded(StatusCode::CONFLICT, "busy", "Something else is changing the device's service right now.")),
-        Err(device_install::CarrierError::Offline) => Err(coded(StatusCode::CONFLICT, "device_offline", format!("The device '{}' is offline.", tunnel.host_friendly_name))),
-    }
+    device_install::carrier_check(state, &tunnel, Some(&by)).await.map_err(|e| not_done(e, &tunnel))?;
+    Ok(Json(now(state, tunnel.id).await?))
 }
 
 #[utoipa::path(post, path = "/api/reverse/server/{id}/device-install/rename", tag = "Device install", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, description = "The rename ran (see ok / steps / code); the view after it", body = super::schemas::DeviceInstallRename), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "code = device_offline | busy | no_accounts", body = super::schemas::ErrorBody)))]
 async fn rename(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let tunnel = load(&state, user.id, id).await?;
     let st = state.clone();
-    super::detached::run(&state, user.id, &headers, "device_install.rename", Some(id), async move { rename_now(&st, tunnel, user.username).await }).await
-}
-
-async fn rename_now(state: &AppState, tunnel: db::tunnels::Tunnel, by: String) -> ApiResult<Json<Value>> {
-    let state = state.clone();
-    let report = match device_install::rename(&state, &tunnel, &by).await {
-        Ok(r) => r,
-        Err(RenameError::Busy) => return Err(coded(StatusCode::CONFLICT, "busy", "The device's service is being renamed right now.")),
-        Err(RenameError::Offline) => return Err(coded(StatusCode::CONFLICT, "device_offline", format!("The device '{}' is offline.", tunnel.host_friendly_name))),
-        Err(RenameError::NoAccounts) => return Err(coded(StatusCode::CONFLICT, "no_accounts", "The tunnel has no login accounts, so Telepy cannot log in to the device.")),
-    };
-    let view = device_install::view(&state, &tunnel).await?;
-    Ok(Json(json!({ "report": report, "view": view })))
+    super::detached::run(&state, user.id, &headers, "device_install.rename", Some(id), async move {
+        let done = device_install::rename(&st, &tunnel, &user.username).await;
+        reported(&st, tunnel, done).await
+    })
+    .await
 }
 
 #[utoipa::path(post, path = "/api/reverse/server/{id}/device-install/tidy", tag = "Device install", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, description = "The removal of the extra copies ran (see ok / steps / code); the view after it", body = super::schemas::DeviceInstallRename), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "code = device_offline | busy | no_accounts", body = super::schemas::ErrorBody)))]
 async fn tidy(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let tunnel = load(&state, user.id, id).await?;
     let st = state.clone();
-    super::detached::run(&state, user.id, &headers, "device_install.tidy", Some(id), async move { tidy_now(&st, tunnel, user.username).await }).await
-}
-
-async fn tidy_now(state: &AppState, tunnel: db::tunnels::Tunnel, by: String) -> ApiResult<Json<Value>> {
-    let state = state.clone();
-    let report = match device_install::tidy(&state, &tunnel, &by).await {
-        Ok(r) => r,
-        Err(RenameError::Busy) => return Err(coded(StatusCode::CONFLICT, "busy", "The device's service is being changed right now.")),
-        Err(RenameError::Offline) => return Err(coded(StatusCode::CONFLICT, "device_offline", format!("The device '{}' is offline.", tunnel.host_friendly_name))),
-        Err(RenameError::NoAccounts) => return Err(coded(StatusCode::CONFLICT, "no_accounts", "The tunnel has no login accounts, so Telepy cannot log in to the device.")),
-    };
-    let view = device_install::view(&state, &tunnel).await?;
-    Ok(Json(json!({ "report": report, "view": view })))
+    super::detached::run(&state, user.id, &headers, "device_install.tidy", Some(id), async move {
+        let done = device_install::tidy(&st, &tunnel, &user.username).await;
+        reported(&st, tunnel, done).await
+    })
+    .await
 }
 
 /// 把較早格式的安裝換成設定檔格式，怎麼連完全照舊（新的安裝代號；同改名的先接上再拆舊的）。
@@ -130,19 +137,11 @@ async fn tidy_now(state: &AppState, tunnel: db::tunnels::Tunnel, by: String) -> 
 async fn update(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let tunnel = load(&state, user.id, id).await?;
     let st = state.clone();
-    super::detached::run(&state, user.id, &headers, "device_install.update", Some(id), async move { update_now(&st, tunnel, user.username).await }).await
-}
-
-async fn update_now(state: &AppState, tunnel: db::tunnels::Tunnel, by: String) -> ApiResult<Json<Value>> {
-    let state = state.clone();
-    let report = match device_install::update_files(&state, &tunnel, &by).await {
-        Ok(r) => r,
-        Err(RenameError::Busy) => return Err(coded(StatusCode::CONFLICT, "busy", "The device's service is being changed right now.")),
-        Err(RenameError::Offline) => return Err(coded(StatusCode::CONFLICT, "device_offline", format!("The device '{}' is offline.", tunnel.host_friendly_name))),
-        Err(RenameError::NoAccounts) => return Err(coded(StatusCode::CONFLICT, "no_accounts", "The tunnel has no login accounts, so Telepy cannot log in to the device.")),
-    };
-    let view = device_install::view(&state, &tunnel).await?;
-    Ok(Json(json!({ "report": report, "view": view })))
+    super::detached::run(&state, user.id, &headers, "device_install.update", Some(id), async move {
+        let done = device_install::update_files(&st, &tunnel, &user.username).await;
+        reported(&st, tunnel, done).await
+    })
+    .await
 }
 
 /// 換連線方式（`{transport: auto | websocket | ssh}`）：同改名的先接上再拆舊的，新服務用新的安裝代號、連現在的 SSH 主機。
@@ -154,18 +153,9 @@ async fn switch(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id
     let base = crate::oauth::issuer(state.config.public_base().as_deref(), &headers);
     let sw = device_install::Switch { transport, ws_url: super::join::ws_url(&base), carrier_url: format!("{base}/api/join/carrier") };
     let st = state.clone();
-    super::detached::run(&state, user.id, &headers, "device_install.switch", Some(id), async move { switch_now(&st, tunnel, user.username, sw).await }).await
-}
-
-async fn switch_now(state: &AppState, tunnel: db::tunnels::Tunnel, by: String, sw: device_install::Switch) -> ApiResult<Json<Value>> {
-    let state = state.clone();
-    let report = match device_install::switch_transport(&state, &tunnel, &by, sw).await {
-        Ok(r) => r,
-        Err(RenameError::Busy) => return Err(coded(StatusCode::CONFLICT, "busy", "The device's service is being changed right now.")),
-        Err(RenameError::Offline) => return Err(coded(StatusCode::CONFLICT, "device_offline", format!("The device '{}' is offline.", tunnel.host_friendly_name))),
-        Err(RenameError::NoAccounts) => return Err(coded(StatusCode::CONFLICT, "no_accounts", "The tunnel has no login accounts, so Telepy cannot log in to the device.")),
-    };
-    let tunnel = db::tunnels::by_id(&state.db, tunnel.id).await?.unwrap_or(tunnel);
-    let view = device_install::view(&state, &tunnel).await?;
-    Ok(Json(json!({ "report": report, "view": view })))
+    super::detached::run(&state, user.id, &headers, "device_install.switch", Some(id), async move {
+        let done = device_install::switch_transport(&st, &tunnel, &user.username, sw).await;
+        reported(&st, tunnel, done).await
+    })
+    .await
 }
