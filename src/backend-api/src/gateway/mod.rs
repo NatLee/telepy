@@ -42,6 +42,7 @@ use tokio::sync::Mutex;
 use crate::config::Config;
 use crate::db::{self, tunnels::key_pattern, Db};
 use crate::monitor::{Endpoint, StatusState};
+use crate::ports::{Device, Superseded};
 use crate::hub::Hub;
 use crate::presence::{self, Presence, PresenceGuard};
 
@@ -53,10 +54,10 @@ use crate::presence::{self, Presence, PresenceGuard};
 /// tunnel's rule and gets the person's greeting and direct-tcpip.
 #[derive(Debug, Clone)]
 pub enum Identity {
-    /// `since`：認出這條通道之前的 epoch（`crate::ports`）——之後 port 換了主人，這個身分就不能再登記轉發。/ `since`:
-    /// the epoch before the tunnel was looked up (`crate::ports`) — once the port changes hands after it, this identity
-    /// may register no forward.
-    Tunnel { tunnel_id: i64, user_id: i64, reverse_port: i64, person: bool, since: u64 },
+    /// `dev`：認出來的那一刻，這條通道的目的地（`crate::ports`）——之後它換了號碼或金鑰，這個身分就不能再登記轉發。/ `dev`:
+    /// the tunnel's destination when it was looked up (`crate::ports`) — once the tunnel has another number or key, this
+    /// identity may register no forward.
+    Tunnel { dev: Device, user_id: i64, person: bool },
     User { user_id: i64 },
 }
 
@@ -66,6 +67,14 @@ impl Identity {
         match self {
             Self::User { user_id } | Self::Tunnel { user_id, person: true, .. } => Some(*user_id),
             Self::Tunnel { .. } => None,
+        }
+    }
+
+    /// 以隧道金鑰認出的那條通道。/ The tunnel a tunnel key identified.
+    pub fn tunnel_id(&self) -> Option<i64> {
+        match self {
+            Self::Tunnel { dev, .. } => Some(dev.tunnel_id),
+            Self::User { .. } => None,
         }
     }
 }
@@ -101,11 +110,10 @@ pub struct Forward {
     pub client_port: u32,
     pub conn_id: u64,
     pub handle: Handle,
-    /// 登記時這個 port 屬於的通道（之後 port 換了主人，這個轉發就被 [`Gateway::change_hands`] 拿走，所以它在的時候一直對）。
-    /// 連線紀錄寫在它名下，不用 port 再查一次。/ The tunnel that owned the port when the forward was registered (once the
-    /// port changes hands [`Gateway::change_hands`] takes the forward away, so this holds while it is there). The
-    /// connection records are written under it, never looked up again by port (`records`).
-    pub tunnel_id: i64,
+    /// 這個轉發是為哪個目的地登記的；通道換了號碼或金鑰，[`Gateway::publish`] 就把它拿走。連線紀錄寫在它名下。/ The
+    /// destination it was registered for; once the tunnel has another number or key, [`Gateway::publish`] takes it away.
+    /// The connection records are written under it.
+    pub dev: Device,
 }
 
 /// 一條連線斷了之後（[`Gateway::on_disconnect`]）：它放掉的主轉發（port、通道）、接手的（port、連線）、它的資訊。
@@ -117,12 +125,14 @@ struct Disconnected {
     info: Option<ConnInfo>,
 }
 
-/// 一次查詢的結果：轉發登記在哪條通道名下，以及查詢前記下的 epoch（`crate::ports`）。/ What a lookup found: the tunnel the
-/// forward is registered under, and the epoch noted before the lookup (`crate::ports`).
-#[derive(Debug, Clone, Copy)]
-struct Owner {
-    tunnel_id: i64,
-    since: u64,
+/// [`Gateway::publish`] 拿走的：為別的目的地登記的連線，和它們放掉的主轉發（port、通道）。交給 [`Gateway::cut`]。/ What
+/// [`Gateway::publish`] took: the connections registered for another destination, and the primary forwards they let go
+/// (port, tunnel). For [`Gateway::cut`].
+#[derive(Default)]
+#[must_use]
+pub struct Withdrawn {
+    handles: HashMap<u64, Handle>,
+    released: Vec<(u16, i64)>,
 }
 
 /// 連線怎麼到 gateway 的：直接連 24242，或包在 `/ws/gateway/` 的 WebSocket 裡（只放行網頁 port 的網路）。
@@ -191,7 +201,7 @@ impl ConnInfo {
 /// (#764).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HandoverKey {
-    pub dev: crate::ports::Device,
+    pub dev: Device,
     pub install: String,
 }
 
@@ -202,7 +212,7 @@ impl HandoverKey {
 
     /// 這個轉發是這次交接那條通道的。/ Whether this forward is this handover's tunnel's.
     fn owns(&self, f: &Forward) -> bool {
-        f.tunnel_id == self.dev.tunnel_id
+        f.dev == self.dev
     }
 }
 
@@ -481,13 +491,10 @@ impl Gateway {
         self.features.clone()
     }
 
-    /// 筆電經 gateway 連敏感隧道：這個人最近沒在網頁確認過就回那條隧道（要擋）。
-    /// Laptop SSH to a sensitive tunnel: the tunnel when the user hasn't confirmed in the web recently (block it).
-    async fn step_up_blocks(&self, user_id: i64, port: u16) -> anyhow::Result<Option<db::tunnels::Tunnel>> {
-        if self.step_ups.recent(user_id) {
-            return Ok(None);
-        }
-        Ok(db::tunnels::by_port(&self.db, port as i64).await?.into_iter().find(|t| t.require_step_up))
+    /// 筆電經 gateway 連敏感隧道，而這個人最近沒在網頁確認過：要擋。/ Laptop SSH to a sensitive tunnel by someone who has not
+    /// confirmed in the web recently: blocked.
+    fn step_up_blocks(&self, user_id: i64, t: &db::tunnels::Tunnel) -> bool {
+        t.require_step_up && !self.step_ups.recent(user_id)
     }
 
     pub fn active_ports(&self) -> Vec<u16> {
@@ -674,10 +681,7 @@ impl Gateway {
     }
 
     fn tunnel_of(&self, conn_id: u64) -> Option<i64> {
-        self.conns.get(&conn_id).and_then(|c| match c.identity {
-            Identity::Tunnel { tunnel_id, .. } => Some(tunnel_id),
-            Identity::User { .. } => None,
-        })
+        self.conns.get(&conn_id).and_then(|c| c.identity.tunnel_id())
     }
 
     /// 現在持有這個 port 的連線。/ The connection holding this port's forward.
@@ -702,16 +706,16 @@ impl Gateway {
 
     /// 這條隧道（以隧道金鑰認出的）所有活著的連線。/ Every live connection identified as this tunnel.
     pub fn tunnel_conns(&self, tunnel_id: i64) -> Vec<u64> {
-        self.conns.iter().filter(|c| matches!(c.identity, Identity::Tunnel { tunnel_id: t, .. } if t == tunnel_id)).map(|c| *c.key()).collect()
+        self.conns.iter().filter(|c| c.identity.tunnel_id() == Some(tunnel_id)).map(|c| *c.key()).collect()
     }
 
     /// 在備援連線上開 forwarded-tcpip（接手前先確認它真的到得了裝置的 sshd）。/ A channel through the standby, to check it first.
     /// 備援也要是 `dev` 這條通道的（見 [`Self::open_stream`]）。/ The standby must be `dev`'s tunnel's too (see [`Self::open_stream`]).
-    pub async fn open_standby_stream(&self, dev: crate::ports::Device) -> anyhow::Result<ChannelStream<Msg>> {
+    pub async fn open_standby_stream(&self, dev: Device) -> anyhow::Result<ChannelStream<Msg>> {
         let port = u16::try_from(dev.port)?;
         let fwd = self.standby.get(&port).map(|f| f.clone()).ok_or_else(|| anyhow::anyhow!("no standby connection on port {port}"))?;
-        if fwd.tunnel_id != dev.tunnel_id {
-            return Err(crate::ports::Superseded::error());
+        if fwd.dev != dev {
+            return Err(Superseded::error());
         }
         let channel = fwd
             .handle
@@ -764,7 +768,7 @@ impl Gateway {
         // [`Self::close_periods`]): no new period opens, or it would be left open when the process ends.
         let connection = if self.closing.load(Ordering::SeqCst) { None } else { self.conns.get(&f.conn_id) };
         if let Some(c) = connection {
-            let stint = records::Stint { tunnel_id: f.tunnel_id, started: at };
+            let stint = records::Stint { tunnel_id: f.dev.tunnel_id, started: at };
             let ep = c.endpoint();
             self.stints.insert(port, stint.clone());
             let _ = self.records.send(records::Record::Open { port, stint, peer: c.peer, ip: ep.ip, transport: ep.transport, tls: ep.tls });
@@ -776,10 +780,10 @@ impl Gateway {
     /// 開始時記下，結果只寫在這一段（`device_info`，#764）。/ When `dev`'s current period began (its history row's
     /// `connected_at`); None when the tunnel does not carry its port now. A device probe notes it when it starts, and its
     /// results land on this period only (`device_info`, #764).
-    pub fn period(&self, dev: crate::ports::Device) -> Option<String> {
+    pub fn period(&self, dev: Device) -> Option<String> {
         let port = u16::try_from(dev.port).ok()?;
         let _guard = self.transitions.locked();
-        self.forwards.get(&port).filter(|f| f.tunnel_id == dev.tunnel_id)?;
+        self.forwards.get(&port).filter(|f| f.dev == dev)?;
         self.stints.get(&port).map(|s| s.started.clone())
     }
 
@@ -787,10 +791,10 @@ impl Gateway {
     /// 結果前用它再確認一次（`device_info`，#764）。/ Whether `dev` is still in period `period`: if so, the time now (taken
     /// under the lock, so a period that begins later always begins after it). A probe checks again with it before
     /// writing its result (`device_info`, #764).
-    pub fn still_in(&self, dev: crate::ports::Device, period: &str) -> Option<String> {
+    pub fn still_in(&self, dev: Device, period: &str) -> Option<String> {
         let port = u16::try_from(dev.port).ok()?;
         let _guard = self.transitions.locked();
-        self.forwards.get(&port).filter(|f| f.tunnel_id == dev.tunnel_id)?;
+        self.forwards.get(&port).filter(|f| f.dev == dev)?;
         self.stints.get(&port).filter(|s| s.started == period)?;
         Some(crate::util::now_db())
     }
@@ -877,17 +881,25 @@ impl Gateway {
         None
     }
 
+    /// 帶著 `dev` 的轉發。/ The forward that carries `dev`.
+    fn forward_of(&self, dev: Device) -> Option<Arc<Forward>> {
+        self.forwards.get(&u16::try_from(dev.port).ok()?).filter(|f| f.dev == dev).map(|f| f.clone())
+    }
+
     /// 後端自己用：直接在裝置的隧道上開一條 forwarded-tcpip 通道（不經 loopback TCP、不占本機 port）。
     /// Open a forwarded-tcpip channel to the device in-process (no loopback TCP, no local port).
     ///
-    /// 轉發要是 `dev` 這條通道的（[`Forward::tunnel_id`]）：port 已經給了別條通道，這是 `Superseded`，不會接到別人的機器。
-    /// The forward must be `dev`'s tunnel's ([`Forward::tunnel_id`]): when the port belongs to another tunnel now, this is
-    /// `Superseded`, never a channel to another machine.
-    pub async fn open_stream(&self, dev: crate::ports::Device) -> anyhow::Result<ChannelStream<Msg>> {
+    /// 到得了的只有現在的目的地：`dev` 不是現在的那個（或轉發是為別的目的地登記的）就是 `Superseded`，不會接到別人的機器。
+    /// Only the current destination is reached: when `dev` is not the current one (or the forward was registered for
+    /// another) this is `Superseded`, never a channel to another machine.
+    pub async fn open_stream(&self, dev: Device) -> anyhow::Result<ChannelStream<Msg>> {
+        if !self.ports.current(dev) {
+            return Err(Superseded::error());
+        }
         let port = u16::try_from(dev.port)?;
         let fwd = self.forwards.get(&port).map(|f| f.clone()).ok_or_else(|| anyhow::anyhow!("device offline (no tunnel on port {port})"))?;
-        if fwd.tunnel_id != dev.tunnel_id {
-            return Err(crate::ports::Superseded::error());
+        if fwd.dev != dev {
+            return Err(Superseded::error());
         }
         let channel = fwd
             .handle
@@ -897,63 +909,52 @@ impl Gateway {
         Ok(channel.into_stream())
     }
 
-    /// 隧道刪除：斷開這條隧道金鑰的連線（forward 跟著釋放；裝置重連會因金鑰已刪而被拒）。回傳斷開的連線數。
-    /// 只看有 forward 的連線：沒 forward 的連線碰不到任何東西，下次重連一樣會被拒。
-    /// Tunnel deleted: drop the device's connections (their forwards go with them; it cannot reconnect).
-    pub async fn disconnect_tunnel(&self, tunnel_id: i64) -> usize {
-        self.disconnect_tunnel_because(tunnel_id, "tunnel deleted").await
-    }
-
-    /// 同 [`Self::disconnect_tunnel`]，自己給斷線原因（例：裝置金鑰換了，舊金鑰的連線不留）。
-    /// As [`Self::disconnect_tunnel`] with its own reason (e.g. the device key changed; the old key's connection goes).
-    /// 這個 port 換了主人（#734）——一個步驟，拿著 `transitions`：記下換手（`crate::ports`），並把這個 port 上的一切拿掉：
-    /// 主轉發、備援、交接的退路、交接鎖定，不管是用通道金鑰還是擁有者的個人金鑰開的。登記轉發與交接的復原也拿這把鎖，所以
-    /// 不是在這之前登記、被這裡拿掉，就是在這之後、被 epoch 擋下；拿掉的不會再被復原。回傳那些連線，由呼叫的人斷開。
-    /// This port changed hands (#734) — one step under `transitions`: the change is recorded (`crate::ports`) and
-    /// everything on the port is taken away: the primary forward, the standby, a handover's way back and its lock,
-    /// whether opened with the tunnel key or the owner's personal key. Registering a forward and restoring a handover
-    /// take the same lock, so a forward is either registered before and taken here, or comes after and is stopped by
-    /// the epoch; nothing taken can be restored. The primary forward's period of the connection records closes here
-    /// (`records`). Returns those connections for the caller to disconnect, and the tunnel whose primary forward was
-    /// taken (its disconnect will not log the release any more).
-    pub fn change_hands(&self, port: u16) -> (Vec<Handle>, Option<i64>) {
+    /// 一次提交改了這些 port 的主人（`crate::ports::changes`；在寫入連線還沒放手的時候叫，見 `crate::ports`）。一個步驟，拿著
+    /// `transitions`：發布現在的主人，並把這些 port 上為別的目的地登記的一切拿掉（主轉發、備援、交接的退路與鎖定，不管是用
+    /// 通道金鑰還是擁有者的個人金鑰開的）；已經屬於新主人的留著。登記轉發與交接的復原也拿這把鎖，所以不是在這之前登記、被這裡
+    /// 拿掉，就是在這之後、因為目的地不對被擋下。主轉發的那一段連線紀錄在這裡就收（`records`）。
+    /// A commit changed these ports' owners (`crate::ports::changes`; called while the writer connection is still held, see
+    /// `crate::ports`). One step under `transitions`: the current owners are published, and everything on these ports
+    /// registered for another destination is taken away (the primary forward, the standby, a handover's way back and
+    /// its lock, whether opened with the tunnel key or the owner's personal key); what already belongs to the new owner
+    /// stays. Registering a forward and restoring a handover take the same lock, so a forward is either registered
+    /// before and taken here, or comes after and is refused for its destination. A primary forward's period of the
+    /// connection records closes here (`records`).
+    pub fn publish(&self, changes: &[crate::ports::Owned]) -> Withdrawn {
         let guard = self.transitions.locked();
-        self.ports.changed_hands(i64::from(port));
-        let mut handles: HashMap<u64, Handle> = HashMap::new();
-        let primary = self.leave_primary(port);
-        for f in primary.iter().cloned().chain([&self.standby, &self.demoted, &self.given_up].into_iter().filter_map(|m| m.remove(&port).map(|(_, f)| f))) {
-            handles.entry(f.conn_id).or_insert_with(|| f.handle.clone());
-        }
-        self.handovers.remove(&port);
-        self.locked.remove(&port);
-        drop(guard);
-        if primary.is_some() {
-            self.publish_status();
-        }
-        (handles.into_values().collect(), primary.map(|f| f.tunnel_id))
-    }
-
-    /// 斷開 [`Self::change_hands`] 交出來的連線；回傳斷了幾條。/ Disconnect the connections [`Self::change_hands`] gave;
-    /// returns how many.
-    pub async fn disconnect_all(&self, handles: Vec<Handle>, reason: &str) -> usize {
-        for h in &handles {
-            let _ = h.disconnect(Disconnect::ByApplication, reason.into(), String::new()).await;
-        }
-        handles.len()
-    }
-
-    pub async fn disconnect_tunnel_because(&self, tunnel_id: i64, reason: &str) -> usize {
-        let mut handles: HashMap<u64, Handle> = HashMap::new();
-        for f in self.forwards.iter().chain(self.standby.iter()) {
-            let is_tunnel = self.conns.get(&f.conn_id).is_some_and(|c| matches!(c.identity, Identity::Tunnel { tunnel_id: t, .. } if t == tunnel_id));
-            if is_tunnel {
-                handles.entry(f.conn_id).or_insert_with(|| f.handle.clone());
+        self.ports.publish(changes);
+        let mut out = Withdrawn::default();
+        for &(port, owner) in changes {
+            let Ok(port) = u16::try_from(port) else { continue };
+            let stays = |f: &Arc<Forward>| Some(f.dev) == owner;
+            let primary = if self.forwards.get(&port).is_some_and(|f| !stays(&f)) { self.leave_primary(port) } else { None };
+            out.released.extend(primary.iter().map(|f| (port, f.dev.tunnel_id)));
+            let others = [&self.standby, &self.demoted, &self.given_up].into_iter().filter_map(|m| m.remove_if(&port, |_, f| !stays(f)).map(|(_, f)| f));
+            for f in primary.into_iter().chain(others) {
+                out.handles.entry(f.conn_id).or_insert_with(|| f.handle.clone());
+            }
+            if self.handovers.remove_if(&port, |_, (_, key)| Some(key.dev) != owner).is_some() || !self.forwards.contains_key(&port) {
+                self.locked.remove(&port);
             }
         }
-        for h in handles.values() {
+        drop(guard);
+        if !out.released.is_empty() {
+            self.publish_status();
+        }
+        out
+    }
+
+    /// 斷開 [`Self::publish`] 拿走的連線，補記它們放掉的主轉發（它們斷線時已經找不到了）；回傳斷了幾條。/ Disconnect what
+    /// [`Self::publish`] took and log the primary forwards it released (their disconnect no longer finds them);
+    /// returns how many connections were cut.
+    pub async fn cut(&self, withdrawn: Withdrawn, reason: &str) -> usize {
+        for h in withdrawn.handles.values() {
             let _ = h.disconnect(Disconnect::ByApplication, reason.into(), String::new()).await;
         }
-        handles.len()
+        for (port, tunnel) in withdrawn.released {
+            self.event("forward_released", None, Some(port), Some(tunnel), format!("Remote forward on port {port} released (the port changed hands)")).await;
+        }
+        withdrawn.handles.len()
     }
 
     /// 即時的「連上時間」是這一段的開始（跟連線歷史那一列同一個值），不是 SSH 連線認證的時間 —— 交接退回的那條連線早就
@@ -1037,16 +1038,14 @@ impl Gateway {
     /// 筆電經 gateway 連到裝置（使用者金鑰的 direct-tcpip）：算進「誰在用這條隧道」。
     /// A laptop reaching a device through the gateway counts as using that tunnel.
     /// 走哪個 port 進來的也記下（即時 session 清單上看得到）。/ Which port it came in on is kept too (shown in the live sessions).
-    async fn ssh_presence(&self, user_id: i64, port: u16, peer: SocketAddr, transport: Transport) -> Option<PresenceGuard> {
-        let tunnel = db::tunnels::by_port(&self.db, port as i64).await.ok()?.into_iter().next()?;
+    async fn ssh_presence(&self, user_id: i64, tunnel_id: i64, peer: SocketAddr, transport: Transport) -> Option<PresenceGuard> {
         let user = db::users::by_id(&self.db, user_id).await.ok().flatten()?;
         let ip = Some(peer.ip().to_canonical().to_string());
-        Some(self.presence.join(presence::Entry::new(tunnel.id, user_id, &user.username, presence::Kind::Ssh, ip).via(transport.via())))
+        Some(self.presence.join(presence::Entry::new(tunnel_id, user_id, &user.username, presence::Kind::Ssh, ip).via(transport.via())))
     }
 
     /// 金鑰 → 身分（InternalKeysView 的規則，但不含服務金鑰）。
     async fn identify(&self, bare: &str) -> anyhow::Result<Option<Identity>> {
-        let since = self.ports.epoch();
         let like = key_pattern(bare);
         if let Some(t) = db::tunnels::by_key_prefix(&self.db, &like).await? {
             // 也是擁有者自己（沒到期）的個人金鑰？是的話這條連線也能當人用。只認同一個人的：別人的個人金鑰
@@ -1054,7 +1053,7 @@ impl Gateway {
             // Also the owner's own (unexpired) personal key? Then the connection may act as that person too. Only the
             // same person's: another user's personal key cannot become a device key, and old rows don't count either.
             let person = db::keys::user_key_owner_by_prefix(&self.db, &like).await? == Some(t.user_id) && self.person_allowed(t.user_id).await?;
-            return Ok(Some(Identity::Tunnel { tunnel_id: t.id, user_id: t.user_id, reverse_port: t.reverse_port, person, since }));
+            return Ok(Some(Identity::Tunnel { dev: Device::of(&t), user_id: t.user_id, person }));
         }
         if let Some(uid) = db::keys::user_key_owner_by_prefix(&self.db, &like).await? {
             if !self.person_allowed(uid).await? {
@@ -1088,51 +1087,45 @@ impl Gateway {
         Ok(true)
     }
 
-    /// 誰可以要求在 port 上做 reverse forward：隧道金鑰只能開自己的 port；使用者金鑰只能開自己擁有的隧道。
-    /// 被分享的人不行，否則裝置離線時可以佔住該 port 冒充裝置（後端連裝置不驗 host key）。
-    /// 可以的話回傳這個 port 屬於的通道（轉發記在它名下）。/ When allowed, the tunnel the port belongs to (the forward is
-    /// recorded under it).
-    async fn may_forward(&self, id: &Identity, port: u16) -> anyhow::Result<Option<i64>> {
+    /// 這個身分在 `requested` 上要求 reverse forward，是為哪個目的地：隧道金鑰已經認出是哪條隧道，裝置要求哪個號碼都無所謂
+    /// （0 也行），一律是隧道自己的；使用者金鑰認不出隧道，要求的得是自己擁有的隧道的號碼。被分享的人不行，否則裝置離線時可以
+    /// 佔住該 port 冒充裝置。None = 不准。
+    /// Which destination a reverse forward on `requested` is for: a tunnel key identifies the tunnel, so whatever number
+    /// the device asks for (0 included) it is the tunnel's own; a user key cannot, so it has to ask for the number of a
+    /// tunnel the user owns. A sharee may not, or they could hold the port and pose as the device while it is offline.
+    /// None: refused.
+    async fn forward_for(&self, id: &Identity, requested: u32) -> anyhow::Result<Option<Device>> {
         Ok(match id {
-            Identity::Tunnel { tunnel_id, reverse_port, .. } => (*reverse_port == port as i64).then_some(*tunnel_id),
-            Identity::User { user_id } => db::tunnels::by_port(&self.db, port as i64).await?.iter().find(|t| t.user_id == *user_id).map(|t| t.id),
+            Identity::Tunnel { dev, .. } => Some(*dev),
+            Identity::User { user_id } => db::tunnels::by_port(&self.db, i64::from(requested)).await?.filter(|t| requested != 0 && t.user_id == *user_id).map(|t| Device::of(&t)),
         })
     }
 
-    /// 使用者是否可以經 direct-tcpip 連到 port：擁有者、ADMIN sharee，或至少有一個允許帳號的 sharee。
-    /// 只看狀態的 sharee（沒有允許帳號）連不到裝置的 sshd：允許清單是唯一邊界（裝置分不出 Telepy 使用者），
-    /// 沒有金鑰他登不進去，但裝置若開了密碼登入就能一直試。
-    /// Owner, ADMIN sharee, or a sharee with at least one allowed account; a status-only sharee never reaches the device's sshd.
-    async fn user_can_reach(&self, user_id: i64, port: u16) -> anyhow::Result<bool> {
-        for t in db::tunnels::by_port(&self.db, port as i64).await? {
-            if self.reaches(user_id, &t).await? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    /// `direct-tcpip` 的名稱 → 隧道號碼。OpenSSH 會把 `HostName` 轉成小寫再放進 ProxyCommand 的 `%h`（`MyBox` 到這裡是
+    /// `direct-tcpip` 的名稱 → 隧道。OpenSSH 會把 `HostName` 轉成小寫再放進 ProxyCommand 的 `%h`（`MyBox` 到這裡是
     /// `mybox`），所以不分大小寫：完全相同的排前面，挑第一條這個身分有權連的；都沒有權限就回完全相同的那條（沒有完全相同、
     /// 又只有一條時就是那條），拒絕才記在對的隧道上。只差大小寫又都能連的兩條：完全相同的那條。
-    /// A `direct-tcpip` name → the tunnel's number. OpenSSH lowercases `HostName` before ProxyCommand's `%h` (`MyBox`
+    /// A `direct-tcpip` name → the tunnel. OpenSSH lowercases `HostName` before ProxyCommand's `%h` (`MyBox`
     /// arrives as `mybox`), so case is ignored: exact first, then the first match this identity may reach; with none
     /// reachable, the exact match (else the only one), so a refusal is logged on the right tunnel.
-    async fn port_by_name(&self, id: Option<&Identity>, name: &str) -> anyhow::Result<Option<u16>> {
-        let matches = db::tunnels::by_name_ignoring_case(&self.db, name).await?;
+    async fn by_name(&self, id: Option<&Identity>, name: &str) -> anyhow::Result<Option<db::tunnels::Tunnel>> {
+        let mut matches = db::tunnels::by_name_ignoring_case(&self.db, name).await?;
         if let Some(user_id) = id.and_then(Identity::person) {
             for t in &matches {
                 if self.reaches(user_id, t).await? {
-                    return Ok(u16::try_from(t.reverse_port).ok());
+                    return Ok(Some(t.clone()));
                 }
             }
         }
-        let fallback = matches.iter().find(|t| t.host_friendly_name == name).or(if matches.len() == 1 { matches.first() } else { None });
-        Ok(fallback.and_then(|t| u16::try_from(t.reverse_port).ok()))
+        let exact = matches.iter().position(|t| t.host_friendly_name == name).or((matches.len() == 1).then_some(0));
+        Ok(exact.map(|i| matches.swap_remove(i)))
     }
 
-    /// 這個人能不能經 gateway 連到這條隧道的裝置（`user_can_reach` 與招呼的裝置清單共用）。
-    /// Whether this person may reach the tunnel's device through the gateway (shared by `user_can_reach` and the greeting).
+    /// 這個人能不能經 gateway 連到這條隧道的裝置（direct-tcpip 與招呼的裝置清單共用）：擁有者、ADMIN sharee，或至少有一個允許
+    /// 帳號的 sharee。只看狀態的 sharee（沒有允許帳號）連不到裝置的 sshd：允許清單是唯一邊界（裝置分不出 Telepy 使用者），
+    /// 沒有金鑰他登不進去，但裝置若開了密碼登入就能一直試。
+    /// Whether this person may reach the tunnel's device through the gateway (direct-tcpip and the greeting's list):
+    /// owner, ADMIN sharee, or a sharee with at least one allowed account; a status-only sharee never reaches the
+    /// device's sshd.
     async fn reaches(&self, user_id: i64, t: &db::tunnels::Tunnel) -> anyhow::Result<bool> {
         if t.user_id == user_id {
             return Ok(true);
@@ -1158,29 +1151,18 @@ impl Gateway {
         Ok(greeting::text(greeting::Lang::from_setting(language.as_deref()), &username, &names, tty, self.config.public_base().as_deref(), clip))
     }
 
-    async fn may_connect(&self, id: &Identity, port: u16) -> anyhow::Result<bool> {
-        if !self.forwards.contains_key(&port) {
-            return Ok(false);
-        }
-        Ok(match id.person() {
-            Some(user_id) => self.user_can_reach(user_id, port).await?,
-            None => false,
-        })
-    }
-
     /// 記住 port → 這條連線（不綁本機 port）。交接開著、而且是同一條隧道的第二條連線時，先當備援。
     /// Remember port → connection; nothing is bound locally. During a handover a second connection of the same tunnel
     /// becomes the standby instead of being refused.
-    fn register_forward(&self, conn_id: u64, address: &str, port: u16, client_port: u32, handle: Handle, owner: Owner) -> anyhow::Result<Registered> {
-        let Owner { tunnel_id, since } = owner;
+    fn register_forward(&self, conn_id: u64, address: &str, port: u16, client_port: u32, handle: Handle, dev: Device) -> anyhow::Result<Registered> {
         let guard = self.transitions.locked();
-        // 認出身分之後 port 換了主人（[`Self::change_hands`] 也拿這把鎖）：這個轉發屬於舊主人（#734）。/ The port changed
-        // hands after the identity was looked up ([`Self::change_hands`] takes this lock too): the forward is the old
-        // owner's (#734).
-        if self.ports.changed_since(i64::from(port), since) {
+        // 認出身分之後通道換了號碼或金鑰（[`Self::publish`] 也拿這把鎖）：這個轉發是為舊的目的地要的。/ The tunnel got another
+        // number or key after the identity was looked up ([`Self::publish`] takes this lock too): this is for the old
+        // destination.
+        if !self.ports.current(dev) {
             bail!("the port changed hands after this connection logged in");
         }
-        let fwd = || Arc::new(Forward { port, address: address.to_string(), client_port, conn_id, handle: handle.clone(), tunnel_id });
+        let fwd = || Arc::new(Forward { port, address: address.to_string(), client_port, conn_id, handle: handle.clone(), dev });
         let owner = self.forwards.get(&port).is_some_and(|f| f.conn_id == conn_id);
         if let Some(install) = self.locked.get(&port).map(|l| l.clone()) {
             if !owner && self.install_of(conn_id).as_deref() != Some(install.as_str()) {
@@ -1257,7 +1239,7 @@ impl Gateway {
         let mut dropped = Vec::new();
         for port in carried {
             if let Some(f) = self.leave_primary(port) {
-                dropped.push((port, f.tunnel_id));
+                dropped.push((port, f.dev.tunnel_id));
             }
         }
         let mut promoted = Vec::new();
@@ -1307,7 +1289,7 @@ impl Gateway {
     /// Degraded / recovered go to the gateway events (the tunnel's Logs); ports whose forward is gone are skipped.
     async fn log_health_changes(&self, before: &HashSet<u16>, after: &HashSet<u16>) {
         for port in after.difference(before) {
-            let tunnel_id = db::tunnels::by_port(&self.db, *port as i64).await.ok().and_then(|t| t.into_iter().next()).map(|t| t.id);
+            let tunnel_id = db::tunnels::by_port(&self.db, i64::from(*port)).await.ok().flatten().map(|t| t.id);
             let n = self.status.probe_failures(*port);
             self.event("degraded", None, Some(*port), tunnel_id, format!("Tunnel on port {port} is up but the device's SSH server is not answering ({n} probes in a row failed)")).await;
         }
@@ -1315,7 +1297,7 @@ impl Gateway {
             if !self.forwards.contains_key(port) {
                 continue;
             }
-            let tunnel_id = db::tunnels::by_port(&self.db, *port as i64).await.ok().and_then(|t| t.into_iter().next()).map(|t| t.id);
+            let tunnel_id = db::tunnels::by_port(&self.db, i64::from(*port)).await.ok().flatten().map(|t| t.id);
             self.event("recovered", None, Some(*port), tunnel_id, format!("The device's SSH server answers again on port {port}")).await;
         }
     }
@@ -1484,10 +1466,7 @@ impl Handler for GatewayHandler {
         if let Some(id) = &self.identity {
             self.gw.conns.insert(self.conn_id, ConnInfo { peer: self.peer, identity: id.clone(), since: crate::util::now_db(), transport: self.transport, install: self.install.clone(), tag: self.tag.clone() });
         }
-        let tunnel_id = match &self.identity {
-            Some(Identity::Tunnel { tunnel_id, .. }) => Some(*tunnel_id),
-            _ => None,
-        };
+        let tunnel_id = self.identity.as_ref().and_then(Identity::tunnel_id);
         // 使用者金鑰：記下最後使用時間與來源（金鑰頁顯示）。/ Record when and from where a user key was last used.
         if let (Some(_), Some(bare)) = (self.identity.as_ref().and_then(Identity::person), &self.offered) {
             if let Err(e) = db::keys::touch_last_used(&self.gw.db, &key_pattern(bare), &self.peer.ip().to_string()).await {
@@ -1516,34 +1495,18 @@ impl Handler for GatewayHandler {
     async fn tcpip_forward(&mut self, address: &str, port: &mut u32, session: &mut Session) -> Result<bool, Self::Error> {
         let Some(id) = self.identity.clone() else { return Ok(false) };
         let requested = *port;
-        // 隧道金鑰已經認出是哪條隧道：裝置要求哪個號碼都無所謂（0 也行），forward 一律記在隧道自己的號碼下，
-        // 回給裝置的也是那個號碼。使用者金鑰認不出隧道，照舊只能開自己擁有的隧道的號碼。
-        // A tunnel key identifies the tunnel: whatever number the device asks for (0 included), the forward is
-        // registered under the tunnel's own number, which is also what the device is told. A user key cannot
-        // identify a tunnel, so it still has to ask for the number of a tunnel the user owns.
-        let (p, owner) = match &id {
-            Identity::Tunnel { tunnel_id, reverse_port, since, .. } => match u16::try_from(*reverse_port) {
-                Ok(p) => (p, Owner { tunnel_id: *tunnel_id, since: *since }),
-                Err(_) => return Ok(false),
-            },
-            Identity::User { .. } => {
-                let Ok(p) = u16::try_from(requested) else { return Ok(false) };
-                let since = self.gw.ports.epoch();
-                let found = if p == 0 { None } else { self.gw.may_forward(&id, p).await? };
-                let Some(tunnel_id) = found else {
-                    self.gw.event("refused_forward", Some(self.peer), Some(p), None, format!("Refused remote forward for port {p} from {} port {} (not authorized)", self.peer.ip(), self.peer.port())).await;
-                    return Ok(false);
-                };
-                (p, Owner { tunnel_id, since })
-            }
+        let found = self.gw.forward_for(&id, requested).await?;
+        let Some((dev, p)) = found.and_then(|dev| Some((dev, u16::try_from(dev.port).ok()?))) else {
+            self.gw.event("refused_forward", Some(self.peer), u16::try_from(requested).ok(), None, format!("Refused remote forward for port {requested} from {} port {} (not authorized)", self.peer.ip(), self.peer.port())).await;
+            return Ok(false);
         };
-        let tunnel_id = Some(owner.tunnel_id);
+        let tunnel_id = Some(dev.tunnel_id);
         *port = u32::from(p);
         // 裝置要求了一個號碼（不是 0）時，它的 OpenSSH 只記得那個號碼：之後開 forwarded-tcpip 要用它。
         // A device that asked for a number (not 0) only remembers that one: forwarded-tcpip channels must use it.
         let client_port = if requested == 0 { u32::from(p) } else { requested };
         let asked = if requested != u32::from(p) { format!(" (the device asked for {requested})") } else { String::new() };
-        match self.gw.register_forward(self.conn_id, address, p, client_port, session.handle(), owner) {
+        match self.gw.register_forward(self.conn_id, address, p, client_port, session.handle(), dev) {
             Ok(Registered::Standby) => {
                 self.gw.event("standby_forward", Some(self.peer), Some(p), tunnel_id, format!("Standby forward on port {p} from {} port {} (waiting to take over from the running connection)", self.peer.ip(), self.peer.port())).await;
                 Ok(true)
@@ -1561,16 +1524,11 @@ impl Handler for GatewayHandler {
 
     async fn cancel_tcpip_forward(&mut self, _address: &str, port: u32, _session: &mut Session) -> Result<bool, Self::Error> {
         // 隧道金鑰：取消的是它自己的號碼（不管當初要求的是什麼）。/ A tunnel key cancels its own number.
-        let p = match &self.identity {
-            Some(Identity::Tunnel { reverse_port, .. }) => match u16::try_from(*reverse_port) {
-                Ok(p) => p,
-                Err(_) => return Ok(false),
-            },
-            _ => match u16::try_from(port) {
-                Ok(p) => p,
-                Err(_) => return Ok(false),
-            },
+        let own = match &self.identity {
+            Some(Identity::Tunnel { dev, .. }) => dev.port,
+            _ => i64::from(port),
         };
+        let Ok(p) = u16::try_from(own) else { return Ok(false) };
         Ok(self.gw.unregister_forward(self.conn_id, p))
     }
 
@@ -1642,45 +1600,41 @@ impl Handler for GatewayHandler {
         reply: server::ChannelOpenHandle,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
-        // `localhost:<號碼>`（舊寫法）或 `<隧道名稱>:<任意 port>`：名稱全站唯一，直接換成那條隧道的號碼。
-        // `localhost:<number>` (the old form) or `<tunnel name>:<any port>`: names are unique, so the name picks the tunnel.
+        // `localhost:<號碼>`（舊寫法）或 `<隧道名稱>:<任意 port>`：名稱全站唯一。只查這一次，之後的權限、轉發、在場都照這條
+        // 通道。/ `localhost:<number>` (the old form) or `<tunnel name>:<any port>`: names are unique. Looked up once; access,
+        // the forward and presence all go by this tunnel.
         let loopback = matches!(host_to_connect, "localhost" | "127.0.0.1" | "::1");
-        let port = if loopback { u16::try_from(port_to_connect).ok() } else { self.gw.port_by_name(self.identity.as_ref(), host_to_connect).await? };
-        let allowed = match (port, &self.identity) {
-            (Some(p), Some(id)) => self.gw.may_connect(id, p).await?,
-            _ => false,
+        let tunnel = if loopback { db::tunnels::by_port(&self.gw.db, i64::from(port_to_connect)).await? } else { self.gw.by_name(self.identity.as_ref(), host_to_connect).await? };
+        let person = self.identity.as_ref().and_then(Identity::person);
+        let reached = match (tunnel.as_ref(), person) {
+            // 轉發等權限查完才挑：查的時候裝置可能重連了。/ The forward is picked after the permission check: the device may
+            // have reconnected during it.
+            (Some(t), Some(user_id)) if self.gw.reaches(user_id, t).await? => self.gw.forward_of(Device::of(t)).map(|fwd| (t, user_id, fwd)),
+            _ => None,
         };
-        let Some(fwd) = port.and_then(|p| self.gw.forwards.get(&p).map(|f| f.clone())).filter(|_| allowed) else {
+        let Some((tunnel, user_id, fwd)) = reached else {
             // 記在那條隧道上（有的話）：擁有者在 Logs 看得到誰敲過門。/ On the tunnel when there is one, so its owner sees it in Logs.
-            let tunnel_id = match port {
-                Some(p) => db::tunnels::by_port(&self.gw.db, p as i64).await?.first().map(|t| t.id),
-                None => None,
-            };
-            self.gw.event("refused_direct", Some(self.peer), port, tunnel_id, format!("Refused direct-tcpip to {host_to_connect}:{port_to_connect} from {} port {}", self.peer.ip(), self.peer.port())).await;
+            let port = tunnel.as_ref().map(|t| t.reverse_port).or(loopback.then_some(i64::from(port_to_connect)));
+            self.gw.event("refused_direct", Some(self.peer), port.and_then(|p| u16::try_from(p).ok()), tunnel.map(|t| t.id), format!("Refused direct-tcpip to {host_to_connect}:{port_to_connect} from {} port {}", self.peer.ip(), self.peer.port())).await;
             reply.reject(ChannelOpenFailure::AdministrativelyProhibited).await;
             return Ok(());
         };
         // 敏感隧道：這個人 15 分鐘內在網頁確認過才放行；沒有就拒絕，並請他到網頁確認。
         // Sensitive tunnel: only after a web confirmation within the window; otherwise refuse and ask in the web.
-        if let (Some(user_id), Some(p)) = (self.identity.as_ref().and_then(Identity::person), port) {
-            if let Some(t) = self.gw.step_up_blocks(user_id, p).await? {
-                let msg = format!("Refused direct-tcpip to tunnel {} for user {user_id}: confirm it's you in Telepy first (step-up) from {} port {}", t.host_friendly_name, self.peer.ip(), self.peer.port());
-                self.gw.event("step_up_required", Some(self.peer), port, Some(t.id), msg).await;
-                self.gw.hub.notify_user(
-                    user_id,
-                    &serde_json::json!({ "action": "STEP-UP-REQUIRED", "tunnel_id": t.id, "tunnel_name": t.host_friendly_name,
-                                         "details": format!("SSH to \"{}\" needs you to confirm it's you in Telepy first", t.host_friendly_name) }),
-                );
-                reply.reject(ChannelOpenFailure::AdministrativelyProhibited).await;
-                return Ok(());
-            }
+        if self.gw.step_up_blocks(user_id, tunnel) {
+            let msg = format!("Refused direct-tcpip to tunnel {} for user {user_id}: confirm it's you in Telepy first (step-up) from {} port {}", tunnel.host_friendly_name, self.peer.ip(), self.peer.port());
+            self.gw.event("step_up_required", Some(self.peer), Some(fwd.port), Some(tunnel.id), msg).await;
+            self.gw.hub.notify_user(
+                user_id,
+                &serde_json::json!({ "action": "STEP-UP-REQUIRED", "tunnel_id": tunnel.id, "tunnel_name": tunnel.host_friendly_name,
+                                     "details": format!("SSH to \"{}\" needs you to confirm it's you in Telepy first", tunnel.host_friendly_name) }),
+            );
+            reply.reject(ChannelOpenFailure::AdministrativelyProhibited).await;
+            return Ok(());
         }
         reply.accept().await;
         let originator = originator_address.to_string();
-        let guard = match (self.identity.as_ref().and_then(Identity::person), port) {
-            (Some(user_id), Some(p)) => self.gw.ssh_presence(user_id, p, self.peer, self.transport).await,
-            _ => None,
-        };
+        let guard = self.gw.ssh_presence(user_id, tunnel.id, self.peer, self.transport).await;
         let gw = self.gw.clone();
         let peer = self.peer;
         let fwd_port = fwd.port;
@@ -1727,13 +1681,10 @@ impl Drop for GatewayHandler {
         let gw = self.gw.clone();
         let peer = info.as_ref().map(|i| i.peer).unwrap_or(self.peer);
         let identity = info.map(|i| i.identity);
-        let tunnel_id = match &identity {
-            Some(Identity::Tunnel { tunnel_id, .. }) => Some(*tunnel_id),
-            _ => None,
-        };
+        let tunnel_id = identity.as_ref().and_then(Identity::tunnel_id);
         let who = match identity {
-            Some(Identity::Tunnel { tunnel_id, user_id, person: true, .. }) => format!(" (tunnel {tunnel_id}, user {user_id})"),
-            Some(Identity::Tunnel { tunnel_id, .. }) => format!(" (tunnel {tunnel_id})"),
+            Some(Identity::Tunnel { dev, user_id, person: true }) => format!(" (tunnel {}, user {user_id})", dev.tunnel_id),
+            Some(Identity::Tunnel { dev, .. }) => format!(" (tunnel {})", dev.tunnel_id),
             Some(Identity::User { user_id }) => format!(" (user {user_id})"),
             None => String::new(),
         };

@@ -150,7 +150,7 @@ async fn launch(state: &AppState, tunnel: Tunnel, by: String, base: String) -> A
         .map_err(|e| if crate::ports::superseded(&e) { changed() } else { launch_failed(format!("Telepy could not log in as {}: {e:#}", target.account)) })?;
     // 登入是照 port 走的：確認那個 port 還是這條通道的、上面的連線也是它的。/ The login went by port: check the port is
     // still this tunnel's and the connection on it is this tunnel's too.
-    if !same_device(state, &tunnel).await {
+    if !carried_by_its_key(state, &tunnel) {
         return Err(changed());
     }
     let probe = exec::run(&conn.device, run::PROBE, SHORT, 4096).await.map_err(|e| launch_failed(format!("{e:#}")))?;
@@ -210,7 +210,7 @@ async fn launch(state: &AppState, tunnel: Tunnel, by: String, base: String) -> A
     drop(token);
     for (file, bytes) in &files {
         // token 送出前再確認一次裝置。/ The device is checked once more before the token goes.
-        if *file == "token" && !same_device(state, &tunnel).await {
+        if *file == "token" && !carried_by_its_key(state, &tunnel) {
             not_started("device_changed", "the tunnel's port changed hands".into()).await;
             return Err(changed());
         }
@@ -282,14 +282,11 @@ async fn launch(state: &AppState, tunnel: Tunnel, by: String, base: String) -> A
     Ok((Json(answer), follow, started))
 }
 
-/// 這條通道現在的 port 跟一開始讀到的一樣、而且持有那個 port 的連線是以這條通道的金鑰認出來的。登入裝置是照 port
-/// 走的：port 換過主人，token 與腳本就會送到別人的裝置。/ The tunnel's port is the one read at the start, and the
-/// connection holding it was identified by this tunnel's key. A device login goes by port: once the port changed hands,
-/// the token and the script would go to someone else's device.
-async fn same_device(state: &AppState, tunnel: &Tunnel) -> bool {
-    let Ok(Some(now)) = db::tunnels::by_id(&state.db, tunnel.id).await else { return false };
-    let Ok(port) = u16::try_from(now.reverse_port) else { return false };
-    now.reverse_port == tunnel.reverse_port && state.gateway.forward_tunnel(port) == Some(tunnel.id)
+/// 持有這條通道 port 的連線是以它的金鑰認出來的（不是誰的個人登入）。這次代跑擁有這條通道（`operation`），號碼與金鑰不會換。
+/// The connection holding the tunnel's port was identified by its key (not a person's login). This run owns the tunnel
+/// (`operation`), so its number and key do not change.
+fn carried_by_its_key(state: &AppState, tunnel: &Tunnel) -> bool {
+    u16::try_from(tunnel.reverse_port).is_ok_and(|p| state.gateway.forward_tunnel(p) == Some(tunnel.id))
 }
 
 /// 背景跟著代跑的那次；它結束之前這條通道都算在換服務。/ Following the run in the background; until it ends, the tunnel's
@@ -315,7 +312,7 @@ impl Follow {
             }
         }
         // 重新登入也只去這條通道的裝置。/ A new login goes to this tunnel's device only.
-        if !same_device(&self.state, &self.tunnel).await {
+        if !carried_by_its_key(&self.state, &self.tunnel) {
             return None;
         }
         let fresh = tokio::time::timeout(SHORT, device::connect(&self.state, &self.account, crate::ports::Device::of(&self.tunnel))).await.ok()?.ok()?;

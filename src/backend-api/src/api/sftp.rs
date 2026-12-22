@@ -1151,6 +1151,11 @@ async fn replace_file(state: &AppState, op: &Op, tmp: &str, target: &str) -> Api
             tracing::info!(error = format!("{e:#}"), "file save: posix-rename unavailable, using the backup swap");
         }
     }
+    // 通道的裝置換了：這條連線正在斷，備份交換做到一半會把原檔留在備份的名字上。/ The tunnel's device changed: this
+    // connection is going down, and a backup swap cut halfway would leave the original under its backup name.
+    if matches!(op.target, Target::Device { dev, .. } if !state.gateway.ports.current(dev)) {
+        return Err(ApiError::bad_request(crate::ports::Superseded.to_string()));
+    }
     let bak = ops::backup_path(target, &crate::util::random_alnum(8).to_lowercase());
     op.sftp.rename(target, bak.as_str()).await.map_err(|e| sftp_error(&e, "save"))?;
     if let Err(e) = op.sftp.rename(tmp, target).await {

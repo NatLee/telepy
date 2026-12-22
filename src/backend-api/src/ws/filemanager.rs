@@ -135,10 +135,9 @@ pub fn exec_list_command(powershell: bool, path: &str) -> Result<String, String>
 /// Fallback without an SFTP subsystem: one exec channel per command on the shared device connection.
 struct ExecSession {
     state: AppState,
-    /// 這個檔案管理開啟時進入連線池的那一點：每個指令都從這裡起算，port 換過主人之後就不再連（#764）。/ Where this file
-    /// manager entered the pool when it opened: every command counts from it, and none connects once the port changed
-    /// hands (#764).
-    entry: crate::ssh::pool::Entry,
+    /// 這個檔案管理是為哪個目的地開的：通道換了號碼或金鑰之後就不再連。/ The destination this file manager was opened for:
+    /// nothing connects once the tunnel has another number or key.
+    dev: crate::ports::Device,
     username: String,
     /// 偵測到的 shell（PowerShell？）；偵測成功一次就記住，不必每次列目錄都多開一條 channel。
     /// The detected shell (PowerShell?), kept after one successful detection so a listing opens one channel, not two.
@@ -154,7 +153,7 @@ impl ExecSession {
     /// keeping the typed "did not answer", so the caller opens no other channel.
     async fn exec(&self, command: &str) -> anyhow::Result<(String, String, i32)> {
         let ran = async {
-            let (_lease, channel) = self.state.pool.session_channel_from(&self.state, self.entry, &self.username).await?;
+            let (_lease, channel) = self.state.pool.session_channel(&self.state, self.dev, &self.username).await?;
             crate::ssh::exec::run_on(channel, command, COMMAND_TIMEOUT, EXEC_MAX_OUTPUT).await
         };
         let r = ran.await?;
@@ -288,6 +287,15 @@ async fn send_response(socket: &mut WebSocket, action: &str, data: Value) -> boo
     send_json(socket, &json!({ "action": action, "data": data })).await
 }
 
+/// 裝置的檔案管理：通道的裝置換掉時回來；區網主機的不看（它的 session 自己會結束）。/ For a device's files: returns when the
+/// tunnel's device changes. A LAN host's never does (its own session ends).
+async fn device_left(state: &AppState, target: &Target) {
+    match target {
+        Target::Device { dev, .. } => state.gateway.ports.left(*dev).await,
+        Target::Lan(_) => std::future::pending().await,
+    }
+}
+
 /// 開不了時回關閉碼：區網主機 4017、裝置沒回答 4019（`ssh::open::CLOSE_CODE`，不退回 exec —— 那樣只會在新連線上
 /// 悄悄降級成 exec 模式；讓前端說清楚、再連一次）、其餘 4005。
 /// The close code when it can't open: 4017 for a LAN host, 4019 when the device did not answer (no exec fallback: that
@@ -304,9 +312,6 @@ async fn open_backend(state: &AppState, target: &Target) -> Result<Backend, u16>
     let Target::Device { dev, username } = target else { return Err(4005) };
     let (dev, username) = (*dev, username.as_str());
     let reverse_port = dev.port;
-    // 開啟這一刻：exec 後備的每個指令都從這裡起算（裝置重連照常，換了主人就停）。/ This opening moment: every command of the
-    // exec fallback counts from here (a reconnect is fine, a change of hands stops it).
-    let entry = state.pool.entry(state, dev);
     // 共用連線池：同一台、同一個 OS 帳號的檔案管理 / SFTP REST 共用一條 SSH 連線，各自一條 channel。
     match target.sftp(state).await {
         Ok(sftp) => {
@@ -337,7 +342,7 @@ async fn open_backend(state: &AppState, target: &Target) -> Result<Backend, u16>
         Err(e) => tracing::warn!(error = format!("{e:#}"), "FileManager: native SFTP unavailable, falling back to exec"),
     }
     tracing::info!(%username, reverse_port, "FileManager: using the exec fallback");
-    Ok(Backend::Exec(ExecSession { state: state.clone(), entry, username: username.to_string(), powershell: std::sync::Mutex::new(None) }))
+    Ok(Backend::Exec(ExecSession { state: state.clone(), dev, username: username.to_string(), powershell: std::sync::Mutex::new(None) }))
 }
 
 pub async fn handle(state: AppState, mut socket: WebSocket, meta: ClientMeta) {
@@ -445,6 +450,14 @@ pub async fn handle(state: AppState, mut socket: WebSocket, meta: ClientMeta) {
             by = presence.ended() => {
                 ended_note = Some(presence.ended_note(&by));
                 close_with(&mut socket, CLOSE_ENDED, &by).await;
+                break;
+            }
+            // 通道的裝置換了：畫面上列的是舊的那台，不能讓下一個動作落到新的那台。關掉，前端重連後列的是新的。/ The tunnel's
+            // device changed: what is listed belongs to the old one, and the next action must not land on the new one.
+            // Close; the browser reconnects and lists the new one.
+            () = device_left(&state, &target) => {
+                send_error(&mut socket, crate::ports::Superseded.to_string().into()).await;
+                close(&mut socket, 4005).await;
                 break;
             }
             // 這個瀏覽器的登入被撤銷了。/ This browser's sign-in was revoked.

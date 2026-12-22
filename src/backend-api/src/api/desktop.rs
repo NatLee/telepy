@@ -273,11 +273,9 @@ async fn list_screens(State(state): State<AppState>, AuthUser(user): AuthUser, h
     let hop_username = permissions::choose_username(&allowed, tunnel.default_username_id, requested.as_deref(), &tunnel.host_friendly_name).map_err(ApiError::forbidden)?;
     // 先確定連得上（離線 / 金鑰被拒在這裡回 502），之後每個指令各開一個 session channel。
     // Make sure the device answers first (offline / refused key = 502); each command then gets its own channel.
-    // 這個請求從這裡進入連線池：探測與之後的每個指令都從同一點起算（#764）。/ The request enters the pool here: the probe
-    // and every later command count from this one point (#764).
-    let entry = state.pool.entry(&state, crate::ports::Device::of(&tunnel));
+    let dev = crate::ports::Device::of(&tunnel);
     let changed = || coded(StatusCode::CONFLICT, "device_changed", "This tunnel's port or device changed meanwhile; reload the page.".to_string());
-    let probe = state.pool.acquire_from(&state, entry, &hop_username).await.map_err(|e| {
+    let probe = state.pool.acquire(&state, dev, &hop_username).await.map_err(|e| {
         if crate::ports::superseded(&e) {
             return changed();
         }
@@ -289,7 +287,7 @@ async fn list_screens(State(state): State<AppState>, AuthUser(user): AuthUser, h
     let state_ref: &AppState = &state;
     let username: &str = hop_username.as_str();
     let found = screens::detect_with(move |cmd: String, timeout| async move {
-        let (lease, ch) = state_ref.pool.session_channel_from(state_ref, entry, username).await?;
+        let (lease, ch) = state_ref.pool.session_channel(state_ref, dev, username).await?;
         let r = exec::run_on(ch, &cmd, timeout, screens::OUTPUT_LIMIT).await?;
         drop(lease);
         Ok((r.exit_code, r.stdout.text))
@@ -298,7 +296,7 @@ async fn list_screens(State(state): State<AppState>, AuthUser(user): AuthUser, h
     .map_err(|_| changed())?;
     // 最後一個指令跑到一半連線被切斷（換手會切斷），它的輸出可能不完整：再看一次，換過就不用這份結果。/ A command cut off half
     // way (a change of hands cuts connections) may have left partial output: look once more and drop the result if so.
-    if !entry.still_current(&state) {
+    if !state.gateway.ports.current(dev) {
         return Err(changed());
     }
     tracing::debug!(tunnel = tunnel.id, os = found.os, source = ?found.source, screens = found.screens.len(), "desktop: screens detected");
