@@ -12,7 +12,7 @@
  * commands that need root are listed on their own.
  */
 import React from "react";
-import { Bot, Check, ChevronDown, CircleHelp, FastForward, Loader2, Server, ShieldCheck, Trash2 } from "lucide-react";
+import { Bot, Check, ChevronDown, CircleHelp, FastForward, Loader2, Server, ShieldCheck, SquareTerminal, Trash2 } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -24,6 +24,7 @@ import { FlowLink, FlowNode, FlowPath } from "@/components/flow/PathFlow";
 import { Elapsed, ProgressSteps, StepStateLine, type ProgressStep } from "@/components/flow/ProgressSteps";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/locales/en";
+import { grantLabel, isCliGrant } from "@/lib/cliSignIns";
 import { cn } from "@/lib/utils";
 import { activeNumber } from "@/lib/progressSteps";
 import type { SpotState } from "@/lib/flow";
@@ -241,43 +242,54 @@ function PlanView({
     );
 }
 
-/** 第五步裡每個 MCP app 的選擇。/ Each MCP app's choice, inside step 5. */
+/** 第五步裡每個 MCP app 與 CLI 登入的選擇，分兩份清單。/ Each MCP app's and CLI sign-in's choice, inside step 5, in a list each. */
 function AppChoices({ grants, choiceFor, setGrantChoice }: { grants: DeleteCheckGrant[]; choiceFor: (g: DeleteCheckGrant) => GrantChoice; setGrantChoice: (id: number, choice: GrantChoice) => void }) {
     const { t } = useI18n();
-    // 只限這條的「撤銷 / 留著」,涵蓋多條的「只拿掉這條 / 整個撤銷」。/ Single-tunnel apps revoke / keep; multi-tunnel drop this / revoke.
+    // 只限這條的「撤銷 / 留著」,涵蓋多條的「只拿掉這條 / 整個撤銷」；CLI 登入的撤銷就是登出。/ Single-tunnel apps revoke /
+    // keep; multi-tunnel drop this / revoke. Revoking a CLI sign-in is signing it out.
     const grantOptions = (g: DeleteCheckGrant) =>
         g.coverage === "only"
             ? [
-                  { value: "revoke" as const, label: t("deleteTunnel.choiceRevoke") },
+                  { value: "revoke" as const, label: t(isCliGrant(g) ? "cliSignIns.signOut" : "deleteTunnel.choiceRevoke") },
                   { value: "keep" as const, label: t("deleteTunnel.choiceKeepEmpty") },
               ]
             : [
                   { value: "keep" as const, label: g.coverage === "shared" ? t("deleteTunnel.choiceDropThis") : t("deleteTunnel.choiceKeepOthers") },
-                  { value: "revoke" as const, label: t("deleteTunnel.choiceRevokeApp") },
+                  { value: "revoke" as const, label: t(isCliGrant(g) ? "cliSignIns.signOut" : "deleteTunnel.choiceRevokeApp") },
               ];
     const coverageText = (g: DeleteCheckGrant) =>
         g.coverage === "only" ? t("deleteTunnel.coverOnly") : g.coverage === "shared" ? t("deleteTunnel.coverShared", { count: g.other_tunnels }) : t("deleteTunnel.coverAll");
+    const list = (title: string, icon: React.ReactNode, rows: DeleteCheckGrant[]) =>
+        rows.length > 0 && (
+            <div className="space-y-1.5">
+                <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                    {icon}
+                    {title}
+                </p>
+                <ul className="divide-y divide-border rounded-md border border-border bg-surface">
+                    {rows.map((g) => {
+                        const name = grantLabel(t, g, grants);
+                        return (
+                            <li key={g.id} className="flex flex-col gap-2 px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
+                                <span className="min-w-0">
+                                    <span className="block break-words text-sm text-foreground">{g.mine ? name : t("deleteTunnel.grantOf", { app: name, user: g.user.username })}</span>
+                                    <span className="block text-xs text-muted-foreground">{coverageText(g)}</span>
+                                </span>
+                                {g.can_revoke ? (
+                                    <Segmented size="sm" wrap className="self-start sm:shrink-0" options={grantOptions(g)} value={choiceFor(g)} onChange={(v) => setGrantChoice(g.id, v)} aria-label={t("deleteTunnel.choiceFor", { app: name })} />
+                                ) : (
+                                    <span className="text-xs text-muted-foreground sm:max-w-56 sm:text-right">{t(isCliGrant(g) ? "deleteTunnel.choiceNotYoursCli" : "deleteTunnel.choiceNotYours", { user: g.user.username })}</span>
+                                )}
+                            </li>
+                        );
+                    })}
+                </ul>
+            </div>
+        );
     return (
-        <div className="space-y-1.5">
-            <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                <Bot size={13} aria-hidden />
-                {t("deleteTunnel.mcpTitle")}
-            </p>
-            <ul className="divide-y divide-border rounded-md border border-border bg-surface">
-                {grants.map((g) => (
-                    <li key={g.id} className="flex flex-col gap-2 px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
-                        <span className="min-w-0">
-                            <span className="block truncate text-sm text-foreground">{g.mine ? g.client_name : t("deleteTunnel.grantOf", { app: g.client_name, user: g.user.username })}</span>
-                            <span className="block text-xs text-muted-foreground">{coverageText(g)}</span>
-                        </span>
-                        {g.can_revoke ? (
-                            <Segmented size="sm" options={grantOptions(g)} value={choiceFor(g)} onChange={(v) => setGrantChoice(g.id, v)} aria-label={t("deleteTunnel.choiceFor", { app: g.client_name })} />
-                        ) : (
-                            <span className="text-xs text-muted-foreground sm:max-w-56 sm:text-right">{t("deleteTunnel.choiceNotYours", { user: g.user.username })}</span>
-                        )}
-                    </li>
-                ))}
-            </ul>
+        <div className="space-y-3">
+            {list(t("deleteTunnel.mcpTitle"), <Bot size={13} aria-hidden />, grants.filter((g) => !isCliGrant(g)))}
+            {list(t("cliSignIns.title"), <SquareTerminal size={13} aria-hidden />, grants.filter(isCliGrant))}
         </div>
     );
 }

@@ -34,6 +34,10 @@ export interface DeleteCheckKey {
 export interface DeleteCheckGrant {
     id: number;
     client_name: string;
+    /** `telepy login` 的登入還是 MCP app（舊後端沒有：看名字，見 `isCliGrant`）。/ A CLI sign-in or an MCP app (absent on older backends: told by the name, `isCliGrant`). */
+    kind?: "cli" | "app";
+    cli_host?: string | null;
+    device?: boolean;
     user: { id: number; username: string };
     mine: boolean;
     /** only = 只限這條;shared = 這條 + 其他;all = 不限隧道。/ only / shared / all tunnels. */

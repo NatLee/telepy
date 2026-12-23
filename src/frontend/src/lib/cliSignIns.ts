@@ -50,6 +50,11 @@ export function signInLabel<T extends Pick<GrantLike, "id" | "client_name" | "ki
     return menu.some((x) => x.id !== g.id && isCliGrant(x) && base(x) === name) ? `${name} · #${g.id}` : name;
 }
 
+/** 刪除視窗裡一個授權的名字：CLI 登入用 [`signInLabel`]，MCP app 用它的名字。/ A grant's name in the delete dialog. */
+export function grantLabel<T extends Pick<GrantLike, "id" | "client_name" | "kind" | "cli_host" | "device">>(t: (key: TranslationKey, vars?: Record<string, string | number>) => string, g: T, all: readonly T[]): string {
+    return isCliGrant(g) ? signInLabel(t, g, all) : g.client_name;
+}
+
 /** 最後活動：用過就是最後使用時間，否則是登入時間。/ Last activity: the last use, else when it signed in. */
 export function lastActivity(g: Pick<GrantLike, "created_at" | "last_used_at">): string {
     return g.last_used_at ?? g.created_at;
