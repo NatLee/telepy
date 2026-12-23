@@ -399,13 +399,21 @@ async fn detect(conn: &DeviceConn) -> Option<(Platform, String)> {
 /// 登入每個帳號（root 在前）的結果。/ The logins of every account (root first).
 pub type Logins = Vec<(String, anyhow::Result<DeviceConn>)>;
 
-/// 登入每個帳號，同時進行，順序照 [`order_accounts`]。刪除要先全部登入好：清金鑰跟清服務同時做，服務金鑰一拿掉就再也登不進去。
-/// `through` 見 [`prepare_with`]。/ Log in to every account, all at once, in the order of [`order_accounts`]. A delete
+/// 同時登入幾個帳號。sshd 對還沒認證完的連線有上限（OpenSSH 的 `MaxStartups` 從 10 條起隨機丟掉，裝置可能設得更低）。
+/// How many accounts log in at once. An sshd limits connections still signing in (OpenSSH's `MaxStartups` drops some at
+/// random from 10 on, and a device may set it lower).
+const LOGINS_AT_ONCE: usize = 4;
+
+/// 登入每個帳號，幾個一起，順序照 [`order_accounts`]。刪除要先全部登入好：清金鑰跟清服務同時做，服務金鑰一拿掉就再也登不進去。
+/// `through` 見 [`prepare_with`]。/ Log in to every account, a few at a time, in the order of [`order_accounts`]. A delete
 /// has them all before anything else: keys and service are cleaned side by side, and once the service key is gone
 /// nobody gets in. `through`: see [`prepare_with`].
 pub async fn log_in(state: &AppState, tunnel: &Tunnel, accounts: &[String], through: Option<u64>) -> Logins {
     let accounts = order_accounts(accounts);
-    let conns = futures::future::join_all(accounts.iter().map(|a| device::connect_through(state, a, crate::ports::Device::of(tunnel), through))).await;
+    let mut conns = Vec::with_capacity(accounts.len());
+    for some in accounts.chunks(LOGINS_AT_ONCE) {
+        conns.extend(futures::future::join_all(some.iter().map(|a| device::connect_through(state, a, crate::ports::Device::of(tunnel), through))).await);
+    }
     accounts.into_iter().zip(conns).collect()
 }
 
@@ -450,7 +458,9 @@ async fn run_on(conn: &DeviceConn, tunnel: &Tunnel, account: &str, platform: Pla
     };
     let r = match ran {
         Ok(r) => r,
-        Err(e) => return Ran { items: Vec::new(), error: Some(format!("{e:#}")), answered: true },
+        // 沒送成也算沒回答：另一種 shell 很快就結束，不會把腳本收完。/ Not sent counts as no answer too: another kind of
+        // shell ends at once and does not take the script to its end.
+        Err(e) => return Ran { items: Vec::new(), error: Some(format!("{e:#}")), answered: false },
     };
     // 哪一部分慢，從外面看不出來：記下最久的幾個。/ Which part is slow cannot be told from outside: the longest few are logged.
     let slowest: Vec<String> = step_times(&r.stdout.text).iter().filter(|(_, s)| *s >= 0.1).take(4).map(|(step, s)| format!("{step} {s:.1} s")).collect();
@@ -494,8 +504,10 @@ async fn run_scripts(state: &AppState, tunnel: &Tunnel, logins: Logins, mode: Mo
             }
         };
         let mut found = (Platform::Windows, "Windows".to_string());
-        let mut ran = if windows { Some(run_on(&conn, tunnel, &account, found.0, (mode, ctx)).await).filter(|r| r.answered) } else { None };
-        if ran.is_none() {
+        let mut ran = if windows { Some(run_on(&conn, tunnel, &account, found.0, (mode, ctx)).await) } else { None };
+        if !ran.as_ref().is_some_and(|r| r.answered) {
+            // 問也問不出來（連線斷了）：前一次的錯誤說得更清楚，留著它。/ When asking brings nothing either (the connection
+            // broke), what went wrong the first time says more, and stays.
             if let Some(f) = detect(&conn).await {
                 found = f;
                 ran = Some(run_on(&conn, tunnel, &account, found.0, (mode, ctx)).await);

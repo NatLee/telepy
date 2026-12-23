@@ -707,10 +707,8 @@ pub(crate) async fn destroy_now(state: &AppState, user: &User, id: i64, opts: De
     let mut service = device.stop(service).await;
     let stopped_at = tokio::time::Instant::now();
     let watched = service.as_ref().is_ok_and(|s| s.stopped);
-    // 刪掉之前就開始聽，被拒的那一下才不會漏掉；停了之後、刪掉之前又連上的也算又來了。/ Listened to from before the rows
-    // go, so no refused attempt is missed; one that got in between the stop and the delete has come back too.
+    // 刪掉之前就開始聽，被拒的那一下才不會漏掉。/ Listened to from before the rows go, so no refused attempt is missed.
     let mut refused = state.gateway.refused_keys();
-    let back_already = watched && crate::device_keys::online(&state, t.reverse_port);
     steps.start("telepy", json!({}));
     let ai_closed = crate::ai::close_for_tunnel(&state, t.id, crate::ai::CloseReason::TunnelDeleted).await;
     // 錄影檔先刪（列跟著隧道刪）。/ Recording files first (their rows go with the tunnel).
@@ -750,7 +748,9 @@ pub(crate) async fn destroy_now(state: &AppState, user: &User, id: i64, opts: De
         let until = crate::tunnel_service::watch_until(stopped_at);
         let left = until.saturating_duration_since(tokio::time::Instant::now());
         steps.start("watch", json!({ "secs": left.as_secs_f64().ceil() as u64 }));
-        service.came_back = back_already || crate::tunnel_service::comes_back(&t, &mut refused, until).await;
+        // 停了之後還有連線可斷：停與刪之間它又連上了。/ A connection to cut although it had stopped: it got in again
+        // between the stop and the delete.
+        service.came_back = disconnected > 0 || crate::tunnel_service::comes_back(&t, &mut refused, until).await;
         tracing::info!(tunnel = t.id, came_back = service.came_back, "deleted tunnel watched");
         if service.came_back {
             steps.end("watch", "failed", json!({ "reason": "came_back" }));

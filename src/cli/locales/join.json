@@ -79,6 +79,14 @@
     "ja": "追加コマンド {id} を取り消しました。このコマンドはもう使えません。",
     "zh-TW": "已取消加入指令 {id}：它的指令不能再用了。"
   },
+  "Checking {name} stays away": {
+    "ja": "{name} が再接続してこないか確認しています",
+    "zh-TW": "正在確認 {name} 不會再連回來"
+  },
+  "Checking {name} stays away (Ctrl+C: don't wait)": {
+    "ja": "{name} が再接続してこないか確認しています（Ctrl+C で待たずに終了）",
+    "zh-TW": "正在確認 {name} 不會再連回來（Ctrl+C 可以不等）"
+  },
   "Collecting the log from the device": {
     "ja": "デバイスからログを集めています",
     "zh-TW": "從裝置收回紀錄"
@@ -158,10 +166,6 @@
   "Looking at how the tunnel runs on the device": {
     "ja": "デバイスでトンネルがどう動いているか調べています",
     "zh-TW": "正在看通道在裝置上是怎麼跑的"
-  },
-  "Making sure {name} does not come back (Ctrl+C: don't wait)": {
-    "ja": "{name} が再接続してこないか確認しています（Ctrl+C で待たずに終了）",
-    "zh-TW": "正在確認 {name} 不會再連回來（Ctrl+C 可以不等）"
   },
   "Making the join command": {
     "ja": "追加コマンドを作っています",

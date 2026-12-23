@@ -215,16 +215,17 @@ fn reason_words(reason: &str) -> &str {
     }
 }
 
-/// 正在做的那幾步（可能同時兩步）→ 轉圈那一行說什麼。純函式。/ The steps being taken (there may be two at once) → what
-/// the turning line says. Pure.
-fn doing(name: &str, active: &[String]) -> String {
+/// 正在做的那幾步（可能同時兩步）→ 轉圈那一行說什麼。`quiet`（`--json`）：Ctrl+C 離開就沒有報告，不叫人按。純函式。/ The steps being taken (there may be two at once) → what
+/// the turning line says. `quiet` (`--json`): Ctrl+C leaves without the report, so it is not offered. Pure.
+fn doing(name: &str, active: &[String], quiet: bool) -> String {
     let on = |step: &str| active.iter().any(|a| a == step);
     match (on("service"), on("keys")) {
         (true, true) => tr!("Taking the service and the keys off {name}"),
         (true, false) => tr!("Taking the service off {name}"),
         (false, true) => tr!("Taking the keys off {name}"),
         _ if on("stop") => tr!("Waiting for {name} to disconnect"),
-        _ if on("watch") => tr!("Making sure {name} does not come back (Ctrl+C: don't wait)"),
+        _ if on("watch") && !quiet => tr!("Checking {name} stays away (Ctrl+C: don't wait)"),
+        _ if on("watch") => tr!("Checking {name} stays away"),
         _ => tr!("Deleting {name}"),
     }
 }
@@ -266,7 +267,7 @@ impl Live {
                 crate::signals::leave(crate::signals::Why::Signal(stop));
             });
         });
-        let line = ui::spin(&doing(name, &[]), Duration::from_millis(350), None);
+        let line = ui::spin(&doing(name, &[], quiet), Duration::from_millis(350), None);
         Live { name: name.to_string(), quiet, line, active: Vec::new(), printed: Vec::new(), deleted }
     }
 
@@ -283,7 +284,7 @@ impl Live {
         if let Some(line) = &self.line {
             // 只有「看它回不回來」是固定那麼久；其他的秒數是最多等多久。/ Only "does it come back" takes exactly that long; elsewhere the seconds are the longest wait.
             let left = (id == "watch" && state == "active").then(|| st.at("secs").as_u64()).flatten().map(Duration::from_secs);
-            line.say(&doing(&self.name, &self.active), left);
+            line.say(&doing(&self.name, &self.active, self.quiet), left);
         }
     }
 
@@ -308,7 +309,8 @@ impl Live {
     /// 說「刪好了」（只說一次）。/ Say it is deleted (once).
     fn said_deleted(&self) {
         if !self.deleted.swap(true, std::sync::atomic::Ordering::SeqCst) && !self.quiet {
-            ui::over_spinner(|| ui::say_out(ui::Mark::Ok, &tr!("Deleted {}.", self.name)));
+            let name = &self.name;
+            ui::over_spinner(|| ui::say_out(ui::Mark::Ok, &tr!("Deleted {name}.")));
         }
     }
 
@@ -605,10 +607,11 @@ mod tests {
             [("device service", "done", ""), ("device keys", "skipped", "the device is offline"), ("staying away", "failed", "the device tried to connect again"), ("new-step", "failed", "a later reason")].map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string()))
         );
         // 同時做的兩步說在一起；倒數那一步說得出可以不等。/ Two steps taken at once are said together; the one that counts down says it can be left.
-        let on = |steps: &[&str]| doing("lab", &steps.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let say = |steps: &[&str], quiet: bool| doing("lab", &steps.iter().map(|s| s.to_string()).collect::<Vec<_>>(), quiet);
+        let on = |steps: &[&str]| say(steps, false);
         assert_eq!(on(&["service", "keys"]), "Taking the service and the keys off lab");
         assert_eq!(on(&["keys"]), "Taking the keys off lab");
         assert_eq!(on(&["telepy"]), "Deleting lab");
-        assert!(on(&["watch"]).contains("Ctrl+C"));
+        assert!(on(&["watch"]).contains("Ctrl+C") && !say(&["watch"], true).contains("Ctrl+C"), "with --json leaving it means no report");
     }
 }
