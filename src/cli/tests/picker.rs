@@ -460,6 +460,8 @@ fn other_commands_pick_the_one_thing_they_were_not_given() {
         (&["forward", "box", "--local", "0"], &[("Choose what to reach behind box", "print\r")], "→ telepy forward box 192.168.1.20:631 --local 0\n", 1),
         // 通道有好幾個帳號、沒有預設：先問帳號，再選要連到哪裡，印一次。/ A tunnel with several accounts and no default: the account first, then what to reach, printed once.
         (&["forward", "nas"], &[("Choose an account on nas", "\x1b[B\r"), ("Choose what to reach behind nas", "\r")], "→ telepy forward nas@backup 192.168.1.1:80\n", 1),
+        // 打的帳號原樣留著，不再接一次。/ A typed account stays as typed, not added again.
+        (&["forward", "pi@box"], &[("Choose what to reach behind box", "\r")], "→ telepy forward pi@box 192.168.1.1:80\n", 1),
     ];
     std::thread::scope(|scope| {
         for (args, steps, want, code) in cases {
@@ -590,6 +592,9 @@ fn a_picked_device_is_the_one_connected_to_whatever_its_name() {
         (clash, &["lan", "wake"], &[("Choose a device", "@box\r"), ("Choose a host", "printer\r")], 1, &["/api/reverse/server/4/lan/hosts", "/api/reverse/server/4/lan/hosts/3/wake"], Some(unwritable)),
         (clash, &["forward"], &[("Choose a device", "@box\r"), ("Choose what to reach", "luci\r")], 1, &["/api/reverse/server/4/lan/hosts", "/tunnels/server/config/4?username_id=3"], Some(unwritable)),
         (clash, &["run"], &[("Choose a device", "@box\r"), ("Choose a snippet", "up\r")], 255, &["/api/snippets?tunnel_id=4", "/api/reverse/server/4/usernames", "/api/ai/sessions"], Some(unwritable)),
+        // 打的：名稱重複、編號又是別條的名稱，但 `02@admin` 照打的就指它，印出來的也就是它。/ Typed: a name taken twice and
+        // an id that is another's name, but `02@admin` as typed names it, so that is what is printed.
+        (&[(1, "box"), (2, "box"), (3, "2")], &["forward", "02@admin"], &[("Choose what to reach", "\r")], 1, &["/api/reverse/server/2/lan/hosts", "/tunnels/server/config/2?username_id=1"], Some("→ telepy forward 02@admin 192.168.1.1:80\n")),
     ];
     std::thread::scope(|scope| {
         for (tunnels, args, steps, code, wanted, said) in cases {

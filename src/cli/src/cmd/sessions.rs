@@ -257,17 +257,11 @@ pub(crate) fn run_snippet(api: &Api, a: &RunArgs) -> Result<i32> {
     };
     let snip = snippet_named(&list, &wanted).ok_or_else(|| anyhow!("No snippet called '{wanted}'. See `telepy snippets ls --tunnel {}`.", name_of(&t)))?;
     if picked.is_some() || a.snippet.is_none() {
-        // 外層 None = 選的那一台寫不出來（`printable` 說了為什麼）：不印指令，照樣在它上面跑；裡層 None = 這一台不是選的，
-        // 指令裡照打的。/ Outer None = the picked device can't be written (`printable` said why): no command is printed
-        // and it still runs there; inner None = the device wasn't picked, the command keeps what was typed.
-        let device = match &picked {
-            Some(device) => choose::printable(&d.tunnels, device, None).map(Some),
-            None => Some(None),
-        };
-        if let Some(device) = device {
-            let words: Vec<String> = [Some(wanted.clone()), device].into_iter().flatten().collect();
-            choose::say(&["run"], a.snippet.as_deref(), &words);
-        }
+        // 選的那一台接在 snippet 後面；寫不出來就只說為什麼，照樣在它上面跑。/ The picked device goes after the
+        // snippet; when it can't be written only that is said, and it still runs there.
+        let mut words = vec![choose::Said::Word(wanted.clone())];
+        words.extend(picked.as_ref().map(|device| choose::Said::Device(device, None)));
+        choose::say_line(&d.tunnels, &["run"], a.snippet.as_deref(), &words);
     }
     let mut vars: HashMap<String, String> = HashMap::new();
     for v in snip["variables"].as_array().cloned().unwrap_or_default() {

@@ -259,9 +259,8 @@ pub(crate) fn forward_cmd(api: &Api, a: &ForwardArgs) -> Result<i32> {
         // 選出來的：位址與 port 都定了，不必再查一次主機表。/ Picked: the address and the port are settled, with no second look at the host list.
         None => {
             let (address, port) = pick_destination(api, t)?;
-            if let Some(target) = choose::printable(&d.tunnels, &device, a.target.as_deref()) {
-                choose::say(&["forward"], a.target.as_deref(), &[target, destination_text(&address, port)]);
-            }
+            let typed = a.target.as_deref();
+            choose::say_line(&d.tunnels, &["forward"], typed, &[choose::Said::Device(&device, typed), choose::Said::Word(destination_text(&address, port))]);
             (address, port)
         }
     };

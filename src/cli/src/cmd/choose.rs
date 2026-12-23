@@ -71,33 +71,59 @@ fn rows(d: &Dashboard, what: For, now: i64) -> (Vec<usize>, Vec<Row>) {
         .unzip()
 }
 
-/// 印給人照打的那一行裡，指名這條通道（與帳號）的字，`resolve` 讀得回同一條：依序試本來打的字（`typed`）、名稱、編號，
-/// 用第一個讀得回來的。名稱重複（別人分享的）或有 `@` 而讀成別條時落到編號；連編號都是別條的名稱就說出來。要用的那一台
-/// 是 [`Device`]，不是這段字：寫不出來也照樣用選的那一台（[`printable`]）。`config install` 例外，它照這段字做（見那裡）。
+/// 印給人照打的那一行裡，指名這條通道（與帳號）的字，`resolve` 讀得回同一條。打的字本身已經讀得回這一台與這個帳號就照打的
+/// （`pi@box`、`02@pi`），什麼都不改；否則依序試打的字接上帳號、名稱、編號，用第一個讀得回來的。名稱重複（別人分享的）或有
+/// `@` 而讀成別條時落到編號；連編號都是別條的名稱就說出來。要用的那一台是 [`Device`]，不是這段字：寫不出來也照樣用選的那一台
+/// （[`say_line`]）。`config install` 例外，它照這段字做（見那裡）。
 /// The text naming this tunnel (and account) in a line printed for the person to type again, which `resolve` reads back
-/// as the same one: what was typed (`typed`), its name, its id, the first of them that reads back. The id is for a name
-/// taken twice (one shared by someone else) or with an `@` that reads as another; when the id is another tunnel's name
-/// too, that is said. The device used is a [`Device`], not this text: when it can't be written the picked one is still
-/// the one used ([`printable`]). `config install` is the exception, it acts on this text (see there).
+/// as the same one. Typed text that already reads back as this device and account is kept as typed (`pi@box`, `02@pi`),
+/// nothing changed in it; otherwise what was typed with the account added, its name, its id, the first of them that
+/// reads back. The id is for a name taken twice (one shared by someone else) or with an `@` that reads as another; when
+/// the id is another tunnel's name too, that is said. The device used is a [`Device`], not this text: when it can't be
+/// written the picked one is still the one used ([`say_line`]). `config install` is the exception, it acts on this text
+/// (see there).
 fn target_text(tunnels: &[Value], t: &Value, account: Option<&str>, typed: Option<&str>) -> Result<String> {
-    let with = |who: &str| account.map_or_else(|| who.to_string(), |a| format!("{who}@{a}"));
     let same = |text: &String| resolve(tunnels, text).is_ok_and(|(found, acc)| found.at("id") == t.at("id") && acc.as_deref() == account);
+    // 先看打的字原樣：帳號已經在裡面的，再接一次就成了 `pi@box@pi`。/ What was typed, as it is, first: with the
+    // account already in it, adding it again would make `pi@box@pi`.
+    if let Some(as_typed) = typed.map(str::to_string).filter(same) {
+        return Ok(as_typed);
+    }
+    let with = |who: &str| account.map_or_else(|| who.to_string(), |a| format!("{who}@{a}"));
     let id = id_text(t);
     let found = typed.into_iter().chain([name_of(t), id.as_str()]).map(with).find(same);
     found.ok_or_else(|| anyhow!("'{}' (id {id}) can't be written on a command line without reading as another tunnel: one of your tunnels is named like this one's id. Rename one of them.", name_of(t)))
 }
 
-/// 印給人照打的指令裡，選的這一台怎麼寫（[`target_text`]）；寫不出來就在這裡說為什麼、回 None：指令不印，照樣用選的那一台。
-/// How the picked device is written in the command printed for the person ([`target_text`]); when it can't be, that is
-/// said here and it is None: no command is printed, and the picked one is still the one used.
-pub(crate) fn printable(tunnels: &[Value], device: &Device, typed: Option<&str>) -> Option<String> {
-    match target_text(tunnels, &device.tunnel, device.account.as_deref(), typed) {
-        Ok(text) => Some(text),
-        Err(e) => {
-            ui::say(ui::Mark::Warn, &e.to_string());
-            None
+/// 印出來那一行裡的一個字：一台裝置（[`target_text`] 寫；第二個 = 指令列上為它打的字，沒打是 None），或已經是字的
+/// （打的通道、選的主機、port、snippet）。/ One word of the printed line: a device (written by [`target_text`]; the
+/// second = the text typed for it on the command line, None when none was), or one that is text already (a typed
+/// tunnel, a picked host, port or snippet).
+pub(crate) enum Said<'a> {
+    Device(&'a Device, Option<&'a str>),
+    Word(String),
+}
+
+/// 選完之後印完整的指令（[`say`]）：`typed` = 要換掉的那個打的字，`words` = 換上去的。裡面的裝置寫不出來就在這裡說為什麼，
+/// 整行不印，照樣用選的那一台。
+/// After a pick, print the full command ([`say`]): `typed` = the typed word to replace, `words` = what goes in its place.
+/// When a device among them can't be written that is said here instead of the line, and the picked one is still the one
+/// used.
+pub(crate) fn say_line(tunnels: &[Value], path: &[&str], typed: Option<&str>, words: &[Said]) {
+    let mut line = Vec::with_capacity(words.len());
+    for word in words {
+        match word {
+            Said::Word(w) => line.push(w.clone()),
+            Said::Device(device, as_typed) => match target_text(tunnels, &device.tunnel, device.account.as_deref(), *as_typed) {
+                Ok(text) => line.push(text),
+                Err(e) => {
+                    ui::say(ui::Mark::Warn, &e.to_string());
+                    return;
+                }
+            },
         }
     }
+    say(path, typed, &line);
 }
 
 /// 之後的訊息（「開始：telepy vpn …」）裡怎麼寫這一台：[`target_text`]，寫不出來就寫名稱（為什麼寫不出來，選完時說過了）。
@@ -152,15 +178,13 @@ fn asks(path: &[&str], what: For) -> (&'static str, &'static str) {
 /// the [`Device`] returned carries the server's answer.
 pub(crate) fn device(api: &Api, d: &Dashboard, path: &[&str], what: For, accounts: bool) -> Result<Device> {
     let device = device_unsaid(api, d, path, what, accounts)?;
-    if let Some(target) = printable(&d.tunnels, &device, None) {
-        say(path, None, &[target]);
-    }
+    say_line(&d.tunnels, path, None, &[Said::Device(&device, None)]);
     Ok(device)
 }
 
-/// 同 [`device`]，但不印指令：後面還要選別的（主機、snippet），由呼叫的人在都定了之後印一次（[`printable`]、[`say`]）。
+/// 同 [`device`]，但不印指令：後面還要選別的（主機、snippet），由呼叫的人在都定了之後印一次（[`say_line`]）。
 /// Like [`device`], without printing the command: something else is picked next (a host, a snippet), and the caller
-/// prints it once when all is settled ([`printable`], [`say`]).
+/// prints it once when all is settled ([`say_line`]).
 pub(crate) fn device_unsaid(api: &Api, d: &Dashboard, path: &[&str], what: For, accounts: bool) -> Result<Device> {
     if d.tunnels.is_empty() {
         bail!("There are no tunnels you can use.");
@@ -260,24 +284,26 @@ pub(super) fn settle_or_ask(api: &Api, word: &str, tunnels: &[Value], device: De
 /// 從那幾個帳號裡選一個接上去，並印出完整的指令。/ Pick one of those accounts for it, and print the full command.
 fn ask_account(word: &str, tunnels: &[Value], device: Device, several: &SeveralAccounts, typed: Option<&str>) -> Result<Device> {
     let device = device.with(pick_account(several)?);
-    if let Some(target) = printable(tunnels, &device, typed) {
-        say(&[word], typed, &[target]);
-    }
+    say_line(tunnels, &[word], typed, &[Said::Device(&device, typed)]);
     Ok(device)
 }
 
 /// 沒說帳號、通道又有好幾個而且沒有預設時，選一個接上去；其他都照原樣（帳號沒說就交給之後的那一步，例如裝置代理的預設）。
+/// 帳號定得下來就記著伺服器的答案（[`Device::known`]），但仍然算沒說。
 /// When no account was said and the tunnel has several without a default, pick one and add it; anything else stays as it
-/// is (an account not said is left to the next step, the device proxy's default for one).
+/// is (an account not said is left to the next step, the device proxy's default for one). An account that settles is
+/// kept as the server answered it ([`Device::known`]), and still counts as not said.
 pub(super) fn with_account(api: &Api, word: &str, tunnels: &[Value], device: Device, typed: Option<&str>) -> Result<Device> {
     if device.account.is_some() {
         return Ok(device);
     }
-    let Err(e) = account(api, &device.tunnel, None) else { return Ok(device) };
-    // 別的錯誤留給後面說。/ Any other error is reported further on.
-    match e.downcast_ref::<SeveralAccounts>() {
-        Some(several) => ask_account(word, tunnels, device, several, typed),
-        None => Ok(device),
+    match account(api, &device.tunnel, None) {
+        Ok(known) => Ok(Device { known: Some(known), ..device }),
+        Err(e) => match e.downcast_ref::<SeveralAccounts>() {
+            Some(several) => ask_account(word, tunnels, device, several, typed),
+            // 別的錯誤留給後面說。/ Any other error is reported further on.
+            None => Ok(device),
+        },
     }
 }
 
@@ -410,6 +436,10 @@ mod tests {
             (3, Some("root"), Some("04"), "04@root"),
             (3, Some("root"), Some(""), "nas@root"),
             (2, Some("pi"), Some("me@home"), "3@pi"),
+            // 打的字已經帶著這個帳號、也讀得回這一台：一字不改（不會成了 `pi@box@pi`）。/ Typed text with this account in it
+            // that reads back as this device: kept to the letter (never `pi@box@pi`).
+            (0, Some("pi"), Some("pi@box"), "pi@box"),
+            (3, Some("root"), Some("root@nas"), "root@nas"),
         ] {
             let text = target_text(&tunnels, &tunnels[i], account, typed).unwrap();
             assert_eq!(text, want);
@@ -422,6 +452,7 @@ mod tests {
         let said = target_text(&clash, &clash[1], Some("pi"), None).unwrap_err().to_string();
         assert!(said.contains("'box' (id 2)") && said.contains("Rename"), "{said}");
         assert_eq!(target_text(&clash, &clash[1], Some("pi"), Some("02")).unwrap(), "02@pi", "what was typed did name it");
+        assert_eq!(target_text(&clash, &clash[1], Some("pi"), Some("02@pi")).unwrap(), "02@pi", "what was typed, account and all, did name it");
         assert_eq!(target_text(&clash, &clash[2], None, None).unwrap(), "2", "the tunnel that is named 2");
     }
 

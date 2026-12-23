@@ -548,13 +548,9 @@ pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
             Some(named) => find_host(&hosts, named).cloned().ok_or_else(|| no_host(named, &t)).map(|h| (t, h)),
             None => {
                 let (h, word_for_host) = pick_host(&hosts, &t, word)?;
-                let written = match &picked {
-                    Some(device) => choose::printable(&d.tunnels, device, None),
-                    None => tunnel.clone(),
-                };
-                if let Some(written) = written {
-                    choose::say(&path, tunnel.as_deref(), &[written, word_for_host]);
-                }
+                // 沒選的就是打的那一個（照打的寫）。/ One not picked is the one typed (written as typed).
+                let first = picked.as_ref().map_or_else(|| choose::Said::Word(tunnel.clone().unwrap_or_default()), |device| choose::Said::Device(device, None));
+                choose::say_line(&d.tunnels, &path, tunnel.as_deref(), &[first, choose::Said::Word(word_for_host)]);
                 Ok((t, h))
             }
         }
