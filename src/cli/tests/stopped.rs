@@ -371,9 +371,9 @@ fn the_reader_leaving_is_a_stop_too() {
     // the third's session is still open. Approval: the first "waiting for approval" hits it (`| head -1` would be the second,
     // 10 s later; the session is open just the same). A LAN host: the line naming the login is read, the success line hits it,
     // the LAN file session still open.
-    // `--json`：工作中不寫 stdout，做完才寫：那時 SIGPIPE 已經回到預設，照舊被它結束（不是寫不出去卻回 0）。
-    // `--json`: nothing goes to stdout during the work, the result after it: SIGPIPE is back at its default by then and
-    // ends the program as before (not a result that could not be written and exit 0).
+    // `--json`：工作中不寫 stdout，做完才寫的結果撞上關掉的管子：照舊以 SIGPIPE 結束，不是寫不出去卻回 0。
+    // `--json`: nothing goes to stdout during the work, and the result written after it meets the closed pipe: ended by
+    // SIGPIPE as before, not a result that could not be written and exit 0.
     let cases: [(&[&str], bool, usize, &[&str]); 4] = [
         (&["exec", "quick", "later", "nas", "--", "uptime"], false, 1, &["/api/ai/sessions/ais_quick", "/api/ai/sessions/ais_later", "/api/ai/sessions/ais_nas"]),
         (&["exec", "held", "--wait-approval", "--", "reboot"], true, 0, &["/api/ai/sessions/ais_held"]),
