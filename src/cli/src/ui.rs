@@ -804,7 +804,7 @@ pub fn relative(delta: i64) -> String {
 pub fn moment(iso: &str, now: i64) -> String {
     let Some(at) = table::parse_iso(iso) else { return iso.to_string() };
     match chrono::TimeZone::timestamp_opt(&chrono::Local, at, 0).single() {
-        Some(local) => format!("{} ({})", local.format("%Y-%m-%d %H:%M"), relative(at.saturating_sub(now))),
+        Some(local) => tr!("{day} ({far})", day = local.format("%Y-%m-%d %H:%M"), far = relative(at.saturating_sub(now))),
         None => iso.to_string(),
     }
 }

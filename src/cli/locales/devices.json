@@ -655,6 +655,10 @@
     "ja": "Telepy の応答にトンネルの一覧がありません。もう一度試すか、telepy を更新してください（`telepy update`）。",
     "zh-TW": "Telepy 的回應裡沒有通道清單；請再試一次，或更新 telepy（`telepy update`）。"
   },
+  "Telepy's key": {
+    "ja": "Telepy のキー",
+    "zh-TW": "Telepy 的金鑰"
+  },
   "That's a reverse tunnel: nothing on the device's network had to be opened.": {
     "ja": "これがリバーストンネルです：デバイス側のネットワークには穴ひとつ開けていません。",
     "zh-TW": "這就是反向通道：裝置那邊的網路一個洞都不用開。"
@@ -754,6 +758,10 @@
   "[{name}] waiting for approval…": {
     "ja": "[{name}] 承認を待っています…",
     "zh-TW": "[{name}] 正在等待核准…"
+  },
+  "a password": {
+    "ja": "パスワード",
+    "zh-TW": "密碼"
   },
   "accounts": {
     "ja": "アカウント",
@@ -1020,8 +1028,8 @@
     "zh-TW": "顯示"
   },
   "since {0}": {
-    "ja": "{0} から",
-    "zh-TW": "從 {0} 起"
+    "ja": "{0}から",
+    "zh-TW": "從 {0}起"
   },
   "some accounts": {
     "ja": "一部のアカウント",
@@ -1050,6 +1058,10 @@
   "telepy: ignored the ssh config block {0} from the server: it holds lines Telepy never generates.": {
     "ja": "telepy：サーバーからの ssh config ブロック {0} を無視しました：Telepy が生成しない行が含まれています。",
     "zh-TW": "telepy：略過伺服器給的 ssh config 區塊 {0}：裡面有 Telepy 從不產生的設定行。"
+  },
+  "the device itself": {
+    "ja": "デバイス自身",
+    "zh-TW": "裝置本身"
   },
   "this device": {
     "ja": "このデバイス",
@@ -1150,5 +1162,9 @@
   "{failed} failed": {
     "ja": "失敗 {failed}",
     "zh-TW": "{failed} 個失敗"
+  },
+  "{n} ({confidence})": {
+    "ja": "{n}（{confidence}）",
+    "zh-TW": "{n}（{confidence}）"
   }
 }

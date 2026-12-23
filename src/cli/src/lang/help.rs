@@ -119,13 +119,18 @@ pub fn laid_out(rendered: &str, width: usize) -> String {
     out
 }
 
-/// 一列選項或參數（`  -v, --via <WAY>  說明`）的說明從第幾格開始。/ Where the text of an option's or an argument's row (`  -v, --via <WAY>  text`) starts.
+/// 一列選項、參數或子指令（`  -v, --via <WAY>  說明`、`  scan  說明`）的說明從第幾格開始。
+/// Where the text of a row starts: an option, an argument, a subcommand (`  -v, --via <WAY>  text`, `  scan  text`).
 fn column(plain: &str) -> Option<usize> {
     let label = plain.trim_start();
-    if !label.starts_with(['-', '<', '[']) || label.starts_with("- ") {
+    if label.starts_with("- ") {
         return None;
     }
     let (label, rest) = label.split_once("  ")?;
+    let command = plain.starts_with("  ") && label.chars().all(|c| c.is_ascii_lowercase() || c == '-');
+    if !command && !label.starts_with(['-', '<', '[']) {
+        return None;
+    }
     let blanks = rest.len().saturating_sub(rest.trim_start().len());
     let indent = plain.len().saturating_sub(plain.trim_start().len());
     (!rest.trim().is_empty()).then(|| indent.saturating_add(table::width(label)).saturating_add(2).saturating_add(blanks))

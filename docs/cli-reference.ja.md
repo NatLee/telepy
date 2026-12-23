@@ -70,6 +70,7 @@
 | `telepy rejoin <tunnel> --print` | そのトンネルを、そのトンネル自身の鍵でデバイスに設定し直すコマンド（所有者のみ）。`--no-sudo`、`--docker`、`--compose`、`--windows`、`--openwrt` のいずれか、`--wait`、`--json` | `tunnels:join` |
 | `telepy rm <tunnel>` | トンネルを完全に削除します。一緒に消えるものを表示し、トンネル名の入力を求めます。デバイスが接続中なら先にデバイスを片付けます。`--yes`、`--keep-device`、`--revoke-apps`、`--json` | `tunnels:delete` |
 | `telepy doctor` | サーバー、サインイン、スコープ、有効期限、手元の ssh ツール、バージョンを確認。`--json` | — |
+| `telepy language [en\|zh-TW\|ja\|auto]` | telepy が話す言語。省くとメニューから選べます（パイプではいまの言語のコード）。`auto` はこのコンピューターに合わせます。サインイン不要 | — |
 | `telepy update` | telepy を更新。`--check`、`--to <version>` | — |
 | `telepy uninstall` | 置いたものを一覧にしてから telepy を削除。`--dry-run`、`--yes`、`--purge`（ssh ホストも） | — |
 | `telepy completions [shell]` | bash、zsh、fish、powershell、elvish の Tab 補完スクリプトを出力。シェルを省くと、どのファイルにどの行を追加するかを表示 | — |
@@ -106,6 +107,7 @@
 | `TELEPY_RELEASES_URL` | リリースページのミラー。更新の確認と `telepy update` で使う |
 | `TELEPY_RELEASE_KEYS` | 内蔵の鍵の代わりに信頼するリリース公開鍵（署名し直すミラー向け） |
 | `TELEPY_NO_MASCOT=1` | `login` と `doctor` の横に Tapi を表示しない |
+| `TELEPY_LANG` | この 1 回だけ `en`・`zh-TW`・`ja` を使う。保存した選択より優先し、文字を表示できないかもしれないターミナルでも使う |
 | `TELEPY_PLAIN=1` | ターミナルでも、スクリプトが読む安定した形式で出力する（`--plain` と同じ） |
 | `NO_COLOR` | 色を付けない。Tapi も同じ（`--color` が優先） |
 | `CLICOLOR=0` | これも色を付けない |

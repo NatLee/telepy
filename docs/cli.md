@@ -167,6 +167,25 @@ No colour when:
 
 **Names can't draw on your terminal.** A tunnel, label, LAN host or app name is chosen by someone else, and a terminal acts on control characters: an escape sequence can clear the screen, rewrite a line that was already printed or set the window's title. telepy removes them (and the invisible characters that reorder or hide text) from everything Telepy sends before it prints or stores it, and a table cell is always one line, so a name cannot fake a row. Two things stay as they are: the output of a command you run with `exec` or `run`, which is the device's own output just as with `ssh`, and paths on the device.
 
+### Language
+
+telepy speaks English, Traditional Chinese (`zh-TW`) and Japanese (`ja`): `--help`, `telepy examples`, the menus, what a command prints and the errors, which also say what to do next. It follows your computer's language. The first `telepy login` asks once (not when `TELEPY_LANG` is set, with `--with-token`, or in a pipe), and you can change your mind any time:
+
+```sh
+telepy language            # a menu
+telepy language ja         # straight to Japanese
+telepy language auto       # follow this computer again
+TELEPY_LANG=en telepy ls   # for one run
+```
+
+It stays in English when:
+
+- the output goes to a pipe or a file, or with `--plain` or `--json`: scripts read the same words on every computer;
+- the terminal may not be able to show the characters: a character set other than UTF-8, `TERM` is `linux` (a Linux machine's own text console) or `dumb`, or an old Windows console whose system language is another one. Setting `TELEPY_LANG` shows them anyway;
+- your computer uses any other language. Simplified Chinese gets the Traditional Chinese texts.
+
+If your terminal shows boxes instead of characters, its font lacks them: type `telepy language en`, which is plain letters on purpose. Commands, options, paths and scopes are the same in every language, and so is what your devices and the server say. Tab completion explains itself in English. The sample output in these pages is the English one.
+
 ## Sign in
 
 ```sh

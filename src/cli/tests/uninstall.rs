@@ -46,7 +46,7 @@ fn run(home: &Path, exe: &Path, args: &[&str]) -> Output {
         .args(args)
         .env("HOME", home)
         .env("USERPROFILE", home)
-        .env("TELEPY_NO_KEYRING", "1")
+        .env("TELEPY_LANG", "en").env("TELEPY_NO_KEYRING", "1")
         .env("TELEPY_UNINSTALL_SKIP_SERVICE", "1")
         .env("TELEPY_NO_UPDATE_CHECK", "1")
         .env_remove("TELEPY_CONFIG_DIR")

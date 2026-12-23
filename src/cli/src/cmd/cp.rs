@@ -266,7 +266,7 @@ fn open_lan_files<'u, 'a>(api: &'a Api, undo: &'u Undo<'a>, t: &Value, device_ac
             let session = s(&v, "session").to_string();
             let closing = session.clone();
             let open = opening.opened(move || close_lan_files(api, id, &closing));
-            eoutln!("{}", color::err(color::DIM, &tr!("{}@{} through {}@{} ({})", s(&v, "login"), s(&v, "address"), device_account, name_of(t), s(&v, "auth"))));
+            eoutln!("{}", color::err(color::DIM, &tr!("{}@{} through {}@{} ({})", s(&v, "login"), s(&v, "address"), device_account, name_of(t), lang::value::lan_login(s(&v, "auth")))));
             Ok(LanFiles { api, undo, open, tunnel_id: id, session })
         }
         Err(e) => {

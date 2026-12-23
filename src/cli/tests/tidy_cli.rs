@@ -13,7 +13,7 @@ fn telepy(home: &std::path::Path, args: &[&str]) -> Output {
         .args(args)
         .env("HOME", home)
         .env("TELEPY_CONFIG_DIR", home.join("config"))
-        .env("TELEPY_NO_KEYRING", "1")
+        .env("TELEPY_LANG", "en").env("TELEPY_NO_KEYRING", "1")
         .env("TELEPY_NO_UPDATE_CHECK", "1")
         .env("NO_COLOR", "1")
         .env_remove("TELEPY_URL")

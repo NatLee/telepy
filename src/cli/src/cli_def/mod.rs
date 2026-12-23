@@ -105,14 +105,36 @@ pub fn parse(mut args: Vec<std::ffi::OsString>, colour: clap::ColorChoice) -> Cl
     }
 }
 
-/// 打錯的指令只建議人看得到的：clap 也會拿藏起來的（`_update`）來建議。
-/// A mistyped command is only answered with commands people can see: clap suggests hidden ones (`_update`) as well.
+/// 打錯時只建議人看得到的指令與選項：clap 也會拿藏起來的（`_update`、`--fallback`）來建議。
+/// Something mistyped is only answered with commands and flags people can see: clap suggests hidden ones (`_update`, `--fallback`) as well.
 fn without_hidden(mut e: clap::Error) -> clap::Error {
     use clap::error::{ContextKind, ContextValue};
-    if let Some(ContextValue::Strings(near)) = e.remove(ContextKind::SuggestedSubcommand) {
-        let near: Vec<String> = near.into_iter().filter(|name| !name.starts_with('_')).collect();
-        if !near.is_empty() {
-            e.insert(ContextKind::SuggestedSubcommand, ContextValue::Strings(near));
+    // 藏起來的指令底下的也算藏起來的。/ What is under a hidden command counts as hidden too.
+    fn collect(cmd: &clap::Command, seen: bool, hidden: &mut Vec<String>, shown: &mut Vec<String>) {
+        for (long, hide) in cmd.get_arguments().filter_map(|a| Some((a.get_long()?, a.is_hide_set()))) {
+            if seen && !hide { &mut *shown } else { &mut *hidden }.push(format!("--{long}"));
+        }
+        for sub in cmd.get_subcommands() {
+            let seen = seen && !sub.is_hide_set();
+            if seen { &mut *shown } else { &mut *hidden }.push(sub.get_name().to_string());
+            collect(sub, seen, hidden, shown);
+        }
+    }
+    let (mut hidden, mut shown) = (Vec::new(), Vec::new());
+    collect(&command(), true, &mut hidden, &mut shown);
+    hidden.retain(|name| !shown.contains(name));
+    let seen = |name: &String| !hidden.contains(name);
+    // `'ls --online' exists`：打錯地方的選項，說它是哪個指令的。/ `'ls --online' exists`: a flag typed in the wrong place, and whose it is.
+    let of_seen = |tip: &clap::builder::StyledStr| !hidden.iter().any(|name| tip.to_string().starts_with(&format!("'{name} ")));
+    for kind in [ContextKind::SuggestedSubcommand, ContextKind::SuggestedArg, ContextKind::Suggested] {
+        let left = match e.remove(kind) {
+            Some(ContextValue::Strings(near)) => Some(near.into_iter().filter(seen).collect::<Vec<_>>()).filter(|near| !near.is_empty()).map(ContextValue::Strings),
+            Some(ContextValue::String(near)) => Some(near).filter(seen).map(ContextValue::String),
+            Some(ContextValue::StyledStrs(tips)) => Some(tips.into_iter().filter(of_seen).collect::<Vec<_>>()).filter(|tips| !tips.is_empty()).map(ContextValue::StyledStrs),
+            other => other,
+        };
+        if let Some(left) = left {
+            e.insert(kind, left);
         }
     }
     e
@@ -310,10 +332,6 @@ pub enum Cmd {
     /// The language telepy speaks to you
     ///
     /// English, Traditional Chinese or Japanese. Nothing chosen: the one of this computer. A pipe, --plain and --json stay in English, so scripts read the same words everywhere. TELEPY_LANG=en (zh-TW, ja) sets it for one run.
-    // 翻譯齊了（`lang::READY`）才進發行版：藏起來的指令，clap 照樣會拿來建議打錯字的人（`telepy lang`）。
-    // In a release only once the translations are complete (`lang::READY`): clap suggests a hidden command to whoever mistypes one (`telepy lang`).
-    #[cfg(debug_assertions)]
-    #[command(hide = true)]
     Language(lang::LanguageArgs),
     /// Remove telepy from this computer
     ///
@@ -355,6 +373,24 @@ pub enum Cmd {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 藏起來的指令、選項不拿來建議；看得到的照 clap 原本的說法。/ Hidden commands and flags are not suggested; what can be seen is, in clap's own words.
+    #[test]
+    fn only_what_can_be_seen_is_suggested() {
+        for (line, tip) in [
+            ("telepy updat", Some("a similar subcommand exists: 'update'")),
+            ("telepy upd", Some("a similar subcommand exists: 'update'")),
+            ("telepy config fallbak", None),
+            ("telepy ssh box --falback", Some("to pass '--falback' as a value, use '-- --falback'")),
+            ("telepy exec --timeot 3 box -- true", Some("a similar argument exists: '--timeout'")),
+            ("telepy --revoke-apps rm box", Some("'rm --revoke-apps' exists")),
+            ("telepy --bypass x _vpn", None),
+        ] {
+            let e = command().try_get_matches_from(line.split(' ')).map(|_| ()).unwrap_err();
+            let (before, said) = (e.to_string(), without_hidden(e).to_string());
+            assert_eq!(said.lines().find_map(|l| l.trim().strip_prefix("tip: ")), tip, "{line}: {before}");
+        }
+    }
 
     /// [`ASKED`] 的每一個：放寬的定義可以空著（`lacking` 認得出來，`--json` 也看得到），原本的定義不行；填了就兩邊都一樣。
     /// 位置參數的順序不能因為放寬而變（`mut_arg` 會把沒寫 `index` 的移到最後）。

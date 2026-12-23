@@ -1014,6 +1014,16 @@ pub const EXAMPLES: &[Example] = &[
         quiet: "",
     },
     Example {
+        id: "language",
+        topic: "setup",
+        title: "telepy in your language",
+        note: "English, Traditional Chinese or Japanese, chosen from a menu or named; auto follows this computer again. What goes into a pipe stays in English.",
+        lines: &["telepy language", "telepy language auto"],
+        needs: &[],
+        output: &[],
+        quiet: "asks",
+    },
+    Example {
         id: "completions",
         topic: "setup",
         title: "Tab completion",

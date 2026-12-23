@@ -26,22 +26,20 @@ fn the_first_rule_that_holds_decides() {
     let good = Terminal { term: Some("xterm-256color".into()), charset: Some("zh_TW.UTF-8".into()), ..Terminal::default() };
     let bare = Terminal { term: Some("linux".into()), charset: Some("zh_TW.UTF-8".into()), ..Terminal::default() };
     use Lang::*;
-    // (給人看, TELEPY_LANG, 齊了, 存過的, 終端機, 這台電腦) → 語言 / (for people, TELEPY_LANG, ready, saved, terminal, this computer) → language
-    for (why, for_people, forced, ready, saved, terminal, os, want) in [
-        ("a script reads English whatever is set", false, Some("ja"), true, Some("zh-TW"), &good, ZhTw, En),
-        ("TELEPY_LANG wins over the saved one", true, Some("ja"), true, Some("zh-TW"), &good, ZhTw, Ja),
-        ("and over a terminal that may not show it", true, Some("zh-TW"), true, None, &bare, En, ZhTw),
-        ("and before the translations are complete", true, Some("zh-TW"), false, None, &good, En, ZhTw),
-        ("until then nothing else counts", true, None, false, Some("ja"), &good, ZhTw, En),
-        ("auto is as if it were not set", true, Some("auto"), true, Some("ja"), &good, ZhTw, Ja),
-        ("so is a value nobody knows", true, Some("klingon"), true, Some("ja"), &good, ZhTw, Ja),
-        ("a terminal that may not show it stays in English", true, None, true, Some("zh-TW"), &bare, ZhTw, En),
-        ("the saved one wins over the computer's", true, None, true, Some("en"), &good, ZhTw, En),
-        ("a saved auto follows the computer", true, None, true, Some("auto"), &good, Ja, Ja),
-        ("nothing saved follows the computer", true, None, true, None, &good, ZhTw, ZhTw),
-        ("a damaged saved value follows the computer", true, None, true, Some("??"), &good, ZhTw, ZhTw),
+    // (給人看, TELEPY_LANG, 存過的, 終端機, 這台電腦) → 語言 / (for people, TELEPY_LANG, saved, terminal, this computer) → language
+    for (why, for_people, forced, saved, terminal, os, want) in [
+        ("a script reads English whatever is set", false, Some("ja"), Some("zh-TW"), &good, ZhTw, En),
+        ("TELEPY_LANG wins over the saved one", true, Some("ja"), Some("zh-TW"), &good, ZhTw, Ja),
+        ("and over a terminal that may not show it", true, Some("zh-TW"), None, &bare, En, ZhTw),
+        ("auto is as if it were not set", true, Some("auto"), Some("ja"), &good, ZhTw, Ja),
+        ("so is a value nobody knows", true, Some("klingon"), Some("ja"), &good, ZhTw, Ja),
+        ("a terminal that may not show it stays in English", true, None, Some("zh-TW"), &bare, ZhTw, En),
+        ("the saved one wins over the computer's", true, None, Some("en"), &good, ZhTw, En),
+        ("a saved auto follows the computer", true, None, Some("auto"), &good, Ja, Ja),
+        ("nothing saved follows the computer", true, None, None, &good, ZhTw, ZhTw),
+        ("a damaged saved value follows the computer", true, None, Some("??"), &good, ZhTw, ZhTw),
     ] {
-        assert_eq!(decide(&Facts { for_people, forced, ready, saved, terminal, os: &|| os }), want, "{why}");
+        assert_eq!(decide(&Facts { for_people, forced, saved, terminal, os: &|| os }), want, "{why}");
     }
 }
 
@@ -202,6 +200,8 @@ fn an_option_wraps_in_its_column_or_goes_under_it() {
     assert_eq!(help::laid_out(rows, 50), format!("{rows}\n"));
     assert_eq!(help::laid_out(rows, 32), "  -p, --port <PORT>\n          一二三四五六七八九十\n      --all\n          短\n");
     assert_eq!(help::laid_out("  -p, --port <PORT>  一二三四五六七八九十一二三四五六七八九十", 56), "  -p, --port <PORT>  一二三四五六七八九十一二三四五六七\n                     八九十\n");
+    // 子指令的也是。/ So does a subcommand's.
+    assert_eq!(help::laid_out("  scan      一二三四五六七八九十", 30), "  scan      一二三四五六七八九\n            十\n");
     // 要照抄的指令不折；列表的一項對齊它的字。/ A command to copy is not wrapped; an item of a list lines up with its own text.
     assert_eq!(help::laid_out("  $ telepy forward box 192.168.1.10:8080", 20), "  $ telepy forward box 192.168.1.10:8080\n");
     assert_eq!(help::laid_out("  - auto: 一二三四五六", 16), "  - auto: 一二三\n    四五六\n");

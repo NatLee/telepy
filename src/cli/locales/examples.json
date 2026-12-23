@@ -823,6 +823,14 @@
     "zh-TW": "檢查伺服器、登入、權限範圍和本機的 ssh，告訴你 ssh 現在走 Telepy 的哪個 port，也告訴你有沒有新版的 telepy。",
     "ja": "サーバー、サインイン、スコープ、ローカルの ssh を確認し、ssh がいま Telepy のどちらのポートを使っているか、新しい telepy が出ているかも教えます。"
   },
+  "telepy in your language": {
+    "zh-TW": "讓 telepy 說你的語言",
+    "ja": "telepy を自分の言語で"
+  },
+  "English, Traditional Chinese or Japanese, chosen from a menu or named; auto follows this computer again. What goes into a pipe stays in English.": {
+    "zh-TW": "英文、繁體中文或日文，用選單挑或直接指定；auto 改回跟著這台電腦。接到管線的輸出維持英文。",
+    "ja": "英語・繁体字中国語・日本語を、メニューから選ぶか直接指定します。auto はまたこのコンピューターに合わせます。パイプへの出力は英語のままです。"
+  },
   "Tab completion": {
     "zh-TW": "Tab 補完",
     "ja": "Tab 補完"

@@ -10,8 +10,6 @@ pub struct Facts<'a> {
     pub for_people: bool,
     /// `TELEPY_LANG`。
     pub forced: Option<&'a str>,
-    /// 翻譯齊了沒有（[`super::READY`]）。/ Whether the translations are complete enough ([`super::READY`]).
-    pub ready: bool,
     /// 存過的選擇（`en` / `zh-TW` / `ja` / `auto`）。/ The saved choice.
     pub saved: Option<&'a str>,
     pub terminal: &'a Terminal,
@@ -38,9 +36,6 @@ pub fn decide(f: &Facts) -> Lang {
     }
     if let Some(lang) = f.forced.and_then(named) {
         return lang;
-    }
-    if !f.ready {
-        return Lang::En;
     }
     let wanted = wanted(f.saved, f.os);
     if f.terminal.shows(wanted) {

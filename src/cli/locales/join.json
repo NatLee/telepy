@@ -635,6 +635,10 @@
     "ja": "完了",
     "zh-TW": "完成"
   },
+  "done: Telepy logged in through the tunnel": {
+    "ja": "完了：Telepy がトンネル経由でログインしました",
+    "zh-TW": "完成：Telepy 已從通道登入成功"
+  },
   "failed": {
     "ja": "失敗",
     "zh-TW": "失敗"
@@ -735,9 +739,17 @@
     "ja": "SSH ポートのみ",
     "zh-TW": "只走 SSH port"
   },
+  "the device is connected, Telepy tries to log in": {
+    "ja": "デバイスは接続済み、Telepy がログインを確認中",
+    "zh-TW": "裝置連上了，Telepy 正在試登入"
+  },
   "the kind of service it has now (sudo may ask for your password)": {
     "ja": "いまと同じ種類のサービス（sudo がパスワードを求めることがあります）",
     "zh-TW": "它現在的那種服務（sudo 可能會要你的密碼）"
+  },
+  "the tunnel is there, the device not yet": {
+    "ja": "トンネルは作成済み、デバイスの接続待ち",
+    "zh-TW": "通道建好了，等裝置連上"
   },
   "the web port only": {
     "ja": "Web ポートのみ",
@@ -778,6 +790,10 @@
   "tunnel #{0}": {
     "ja": "トンネル #{0}",
     "zh-TW": "通道 #{0}"
+  },
+  "waiting for the device": {
+    "ja": "デバイスでの実行待ち",
+    "zh-TW": "等裝置執行指令"
   },
   "warn": {
     "ja": "警告",

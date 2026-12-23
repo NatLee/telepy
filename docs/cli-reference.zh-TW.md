@@ -70,6 +70,7 @@
 | `telepy rejoin <tunnel> --print` | 在那條通道的裝置上用它自己的金鑰重新裝好通道的指令（只限擁有者）；`--no-sudo`、`--docker`、`--compose`、`--windows` 或 `--openwrt`、`--wait`、`--json` | `tunnels:join` |
 | `telepy rm <tunnel>` | 永久刪除一條通道：先列出會一起消失的東西，再請你輸入通道名稱；裝置連著時會先清理裝置。`--yes`、`--keep-device`、`--revoke-apps`、`--json` | `tunnels:delete` |
 | `telepy doctor` | 檢查伺服器、登入、scope、到期日、本機的 ssh 工具與版本；`--json` | — |
+| `telepy language [en\|zh-TW\|ja\|auto]` | telepy 用哪個語言跟你說話；不給就用選單挑（接管線時印出目前的代號）。`auto` 跟著這台電腦。不用登入 | — |
 | `telepy update` | 更新 telepy；`--check`、`--to <version>` | — |
 | `telepy uninstall` | 列出 telepy 放在這台電腦上的東西之後移除；`--dry-run`、`--yes`、`--purge`（連 ssh 主機一起） | — |
 | `telepy completions [shell]` | 印出 bash、zsh、fish、powershell 或 elvish 的 Tab 補完腳本；不給 shell 就告訴你該加哪一行、加在哪 | — |
@@ -106,6 +107,7 @@
 | `TELEPY_RELEASES_URL` | 發行版頁面的鏡像，給更新檢查與 `telepy update` 用 |
 | `TELEPY_RELEASE_KEYS` | 改信任這些發行公鑰，取代內建的（給重新簽名的鏡像用） |
 | `TELEPY_NO_MASCOT=1` | `login` 與 `doctor` 旁邊不顯示 Tapi |
+| `TELEPY_LANG` | 這一次用 `en`、`zh-TW` 或 `ja`，優先於存下的選擇；終端機可能顯示不出來時也照用 |
 | `TELEPY_PLAIN=1` | 一律用給腳本讀的穩定格式，在終端機上也是；同 `--plain` |
 | `NO_COLOR` | 不上色，Tapi 也是（`--color` 優先） |
 | `CLICOLOR=0` | 一樣不上色 |
