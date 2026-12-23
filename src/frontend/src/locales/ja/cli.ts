@@ -476,7 +476,7 @@ export const cli: Record<keyof typeof source, string> = {
     "cli.cmd.update": "telepy を最新リリースに更新し SHA-256 を確認（--check は報告のみ、--to でリリースを指定）",
     "cli.cmd.uninstall": "このコンピューターから telepy を削除：置いたものをすべて先に一覧にして（ssh ホストは 1 台ずつ、サインイン、設定、VPN サービス、補完の行、telepy 本体）確認します。ssh ホストは --purge を付けない限り telepy なしで使えるように残ります",
     "cli.cmd.completions": "シェルの Tab 補完（トンネル名とアカウントも補完。シェルを省くと、どのファイルに何を追加するかを表示）",
-    "cli.cmd.examples": "トピック別・コマンド別の例。各コマンドの --help の最後にもそのコマンドの例があります",
+    "cli.cmd.examples": "トピック別・コマンド別の例。各コマンドの --help の最後にもそのコマンドの例があります。telepy とだけ打つと、すべてのコマンドを一覧から選べます",
     "cli.cmd.dig": "--help には載っていません。本物のターミナルで試してみて。Tapi が見せたいものがあります。",
     "cli.env.description": "CLI が読む環境変数と、うまくいかないときの出発点。",
     "cli.env.doctor": "うまくいかないときはまず {cmd} を実行してください。サーバー、サインインとスコープ、ローカルの ssh を確認します。",

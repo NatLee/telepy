@@ -255,7 +255,8 @@ fn say_command(word: &str, typed: Option<&str>, target: &str) {
 /// Print the full command, ready to be typed again: the line that was typed with what was picked in it. `path` = the
 /// subcommand (`["config", "remove"]`).
 pub(crate) fn say(path: &[&str], typed: Option<&str>, picked: &[String]) {
-    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    // 從指令清單選進來的（單獨打 `telepy`）：打的就是選出來的那一行。/ Come here through the command list (`telepy` alone): what was typed is the line picked there.
+    let args = crate::launch::typed();
     let (spelled, valued) = spellings(path);
     // 不折行：要能整條複製。/ Never wrapped: it has to copy whole.
     eoutln!("{} {}", color::err(color::DIM, "→"), color::err(color::CODE, &reusable(&args, &valued, &spelled, typed, picked)));

@@ -475,7 +475,7 @@ export const cli = {
     "cli.cmd.update": "Update telepy to the latest release, checked against its SHA-256 (--check only reports, --to picks a release)",
     "cli.cmd.uninstall": "Remove telepy from this computer: lists everything it put here first (ssh hosts one by one, sign-in, settings, the VPN service, the completion line, telepy itself) and asks; ssh hosts keep working without telepy unless --purge",
     "cli.cmd.completions": "Tab completion for your shell, tunnel names and accounts included (without a shell: which line to add where)",
-    "cli.cmd.examples": "Examples by topic or by command; every command's --help ends with its own",
+    "cli.cmd.examples": "Examples by topic or by command; every command's --help ends with its own. telepy with nothing after it lists every command to pick from",
     "cli.cmd.dig": "Not in --help. Try it in a real terminal — Tapi has something to show you.",
     "cli.env.description": "What the CLI reads from the environment, and where to start when something is off.",
     "cli.env.doctor": "Run {cmd} first when something doesn't work: it checks the server, your sign-in and its scopes, and the local ssh.",

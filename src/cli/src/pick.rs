@@ -107,6 +107,9 @@ pub enum Key {
     /// 對得上的全部勾起來；都勾了就全部取消。/ Tick everything that matches; untick it when all of it is ticked.
     All,
     Enter,
+    /// Esc：有上一層的清單是回去（[`List::esc`]），不然就是取消。/ Esc: back in a list that has a level above ([`List::esc`]), otherwise cancel.
+    Back,
+    /// Ctrl+C（與 Ctrl+D、Ctrl+G）：不做了，在哪一層都一樣。/ Ctrl+C (and Ctrl+D, Ctrl+G): leave, at whatever level.
     Cancel,
 }
 
@@ -117,6 +120,8 @@ pub enum Step {
     Picked(usize),
     /// 勾好了：哪幾列問 [`List::chosen`]。/ Done ticking: [`List::chosen`] says which rows.
     Chose,
+    /// 回上一層（[`List::esc`] 的清單按了 Esc）。/ Back a level (Esc in a list of [`List::esc`]).
+    Back,
     Cancelled,
 }
 
@@ -148,6 +153,16 @@ pub struct List {
     ticks: Option<Vec<bool>>,
     /// 什麼都沒勾就按了 Enter：說一聲要先勾，到下一次按鍵為止。/ Enter with nothing ticked: say so, until the next key.
     nudged: bool,
+    /// 篩選時名稱對得上的排前面（指令清單：打 `co` 要先看到 `config`，不是說明裡剛好有這兩個字的）。
+    /// While filtering, rows whose name matches come first (the command list: `co` should show `config` before a row that merely has those letters in its summary).
+    ranked: bool,
+    /// 分組的標題：在第幾列前面、寫什麼。只有沒在篩選時才畫（篩選時列的順序是另一回事）。
+    /// Group headings: before which row, and the text. Drawn only while nothing is typed (a filtered list is in another order).
+    headings: Vec<(usize, String)>,
+    /// Esc 會做什麼（最後一行寫的）：平常是取消；說了別的（[`List::esc`]）就是 [`Step::Back`]，由呼叫的人決定回哪裡。
+    /// What Esc does, as the last line says: cancel; with another word ([`List::esc`]) it is [`Step::Back`], and the caller decides where that leads.
+    esc: &'static str,
+    backs: bool,
 }
 
 /// `needle` 在 `hay` 裡的位置（第幾個字元起、幾個字元），不分大小寫。
@@ -182,9 +197,61 @@ impl List {
             .map(|r| Row { name: crate::clean::line(&r.name).into_owned(), cells: r.cells.iter().map(|c| Cell { text: crate::clean::line(&c.text).into_owned(), ..*c }).collect(), ..r })
             .collect();
         let words = Words { title: crate::clean::line(&words.title).into_owned(), ..words };
-        let mut list = List { words, rows, filter: String::new(), shown: Vec::new(), at: None, top: 0, basic: false, page: 1, ticks: None, nudged: false };
+        let mut list = List { words, rows, filter: String::new(), shown: Vec::new(), at: None, top: 0, basic: false, page: 1, ticks: None, nudged: false, ranked: false, headings: Vec::new(), esc: "cancel", backs: false };
         list.apply();
         list
+    }
+
+    /// 同一份清單，但篩選時名稱對得上的排前面：名稱裡哪個字以打的字開頭的最先，名稱裡有的其次，只有別處對得上的最後；
+    /// 同一級的照原本的順序。/ The same list, but while filtering the rows whose name matches come first: a word of the
+    /// name beginning with what was typed, then the name holding it, then a match elsewhere; within one rank the order stays.
+    pub fn ranked(mut self) -> Self {
+        self.ranked = true;
+        self
+    }
+
+    /// 同一份清單，加上分組的標題（在第幾列前面、寫什麼）。/ The same list with group headings (before which row, the text).
+    pub fn headed(mut self, headings: Vec<(usize, String)>) -> Self {
+        self.headings = headings.into_iter().map(|(at, text)| (at, crate::clean::line(&text).into_owned())).collect();
+        self
+    }
+
+    /// 同一份清單，Esc 不是取消而是別的事（`back`、`help`）：最後一行這樣寫，按了回 [`Step::Back`]。Ctrl+C 還是取消。
+    /// The same list where Esc is not cancel but something else (`back`, `help`): the last line says so and the key gives
+    /// [`Step::Back`]. Ctrl+C still cancels.
+    pub fn esc(mut self, word: &'static str) -> Self {
+        self.esc = word;
+        self.backs = true;
+        self
+    }
+
+    /// 這一列（`shown` 的第幾個）前面的標題；在篩選就沒有。/ The heading before this row (its place in `shown`); none while filtering.
+    fn heading_at(&self, place: usize) -> Option<&str> {
+        if !self.filter.is_empty() {
+            return None;
+        }
+        self.headings.iter().find(|(at, _)| *at == place).map(|(_, text)| text.as_str())
+    }
+
+    /// 從第 `top` 列起，`room` 行畫得下哪些：每一列，與它前面的標題（標題也佔一行；只剩一行時給列，不給標題）。
+    /// What `room` lines hold from row `top` on: each row with the heading before it (a heading takes a line too; with
+    /// one line left it goes to the row, not to a heading).
+    fn window(&self, top: usize, room: usize) -> Vec<(Option<&str>, usize)> {
+        let mut out = Vec::new();
+        let mut left = room.max(1);
+        for place in top..self.shown.len() {
+            let head = self.heading_at(place);
+            let need = if head.is_some() { 2 } else { 1 };
+            if need > left {
+                if out.is_empty() {
+                    out.push((None, place));
+                }
+                break;
+            }
+            left = left.saturating_sub(need);
+            out.push((head, place));
+        }
+        out
     }
 
     /// 同一份清單，但可以選好幾個：空白鍵勾，Enter 送出勾的那些。/ The same list, but several can be picked: Space ticks, Enter takes the ticked ones.
@@ -232,6 +299,14 @@ impl List {
         let wanted: Vec<&str> = self.filter.split_whitespace().collect();
         let hit = |r: &Row| wanted.iter().all(|w| find(&r.name, w).is_some() || r.words.iter().any(|l| find(l, w).is_some()));
         self.shown = self.rows.iter().enumerate().filter(|(_, r)| hit(r)).map(|(i, _)| i).collect();
+        if let (true, Some(first)) = (self.ranked, wanted.first()) {
+            let rank = |i: &usize| match self.rows.get(*i) {
+                Some(r) if r.name.split_whitespace().any(|w| rest_of(w, first).is_some()) => 0,
+                Some(r) if find(&r.name, first).is_some() => 1,
+                _ => 2,
+            };
+            self.shown.sort_by_key(rank);
+        }
         self.at = (0..self.shown.len()).find(|p| self.can(*p));
         self.top = 0;
     }
@@ -315,7 +390,8 @@ impl List {
                     return Step::Picked(*i);
                 }
             }
-            Key::Cancel => return Step::Cancelled,
+            Key::Back if self.backs => return Step::Back,
+            Key::Back | Key::Cancel => return Step::Cancelled,
         }
         Step::Stay
     }
@@ -334,11 +410,20 @@ impl List {
         // 標題、打字、說明，加上空行；只有兩行高時說明讓給清單。/ Title, filter and keys plus the blank lines; in a window two lines high the keys give way to the list.
         let around = if airy { 7 } else if titled { 3 } else if lines > 2 { 2 } else { 1 };
         let room = lines.saturating_sub(around).max(1);
-        self.page = room;
         if let Some(at) = self.at {
-            // 視窗變高時上面空出來的列也補回來。/ A taller window fills up again from above.
-            self.top = self.top.min(at).max(at.saturating_add(1).saturating_sub(room)).min(self.shown.len().saturating_sub(room));
+            // 反白的那一列要在畫面上；視窗變高時上面空出來的列也補回來。/ The highlighted row stays in sight; a taller window fills up again from above.
+            let mut top = self.top.min(at);
+            while at >= top.saturating_add(self.window(top, room).len().max(1)) {
+                top = top.saturating_add(1);
+            }
+            while top > 0 && top.saturating_sub(1).saturating_add(self.window(top.saturating_sub(1), room).len()) >= self.shown.len() {
+                top = top.saturating_sub(1);
+            }
+            self.top = top;
         }
+        self.top = self.top.min(self.shown.len().saturating_sub(1));
+        let page = self.window(self.top, room).len().max(1);
+        self.page = page;
         // 欄寬照全部的列算，篩選時欄位不會跳來跳去。/ Widths follow every row, so columns stay put while filtering.
         let lead = self.lead(inner);
         let (name_w, cell_w) = self.widths(inner.saturating_sub(lead));
@@ -350,7 +435,7 @@ impl List {
             out.push(String::new());
         }
         if titled {
-            out.push(self.title(block, room, airy, colour));
+            out.push(self.title(block, page, airy, colour));
         }
         if airy {
             out.push(String::new());
@@ -363,7 +448,11 @@ impl List {
             out.push(more(self.top, "↑"));
         }
         let first_row = out.len();
-        for (place, i, row) in self.shown.iter().enumerate().skip(self.top).take(room).filter_map(|(p, i)| Some((p, *i, self.rows.get(*i)?))) {
+        for (head, place) in self.window(self.top, room) {
+            if let Some(text) = head {
+                out.push(on(color::DIM, &ui::clip(text, block)));
+            }
+            let Some((i, row)) = self.shown.get(place).and_then(|i| Some((*i, self.rows.get(*i)?))) else { continue };
             let ticked = self.ticks.as_ref().map(|t| t.get(i).copied().unwrap_or(false));
             let tick = match ticked {
                 None => Tick::No,
@@ -375,12 +464,12 @@ impl List {
         if self.shown.is_empty() {
             out.push(on(color::DIM, &ui::clip(&format!("{}Nothing matches", pad("", lead)), block)));
         }
-        out.resize(first_row.saturating_add(self.rows.len().clamp(1, room)), String::new());
+        out.resize(first_row.saturating_add(self.rows.len().saturating_add(self.headings.len()).clamp(1, room)), String::new());
         if airy {
-            out.push(more(self.shown.len().saturating_sub(self.top.saturating_add(room)), "↓"));
+            out.push(more(self.shown.len().saturating_sub(self.top.saturating_add(page)), "↓"));
         }
         if lines > 2 {
-            out.push(self.keys(inner, if titled { None } else { self.range(room) }, self.shown.len() > room, colour));
+            out.push(self.keys(inner, if titled { None } else { self.range(page) }, self.shown.len() > page, colour));
         }
         let left = " ".repeat(margin);
         if lines <= 1 {
@@ -513,14 +602,14 @@ impl List {
         let here = self.at.is_some();
         let ticked = !self.chosen().is_empty();
         let steady: Vec<(&str, &str)> = [here.then_some(("↑↓", "move")), (here && self.ticks.is_some()).then_some(("Space", "select")), (here || ticked).then_some(("Enter", enter.as_str()))].into_iter().flatten().collect();
-        let esc = [("Esc", "cancel")];
+        let esc = [("Esc", self.esc)];
         let page = pages.then_some(("←→", "page"));
         let tab = self.completion().map(|_| ("Tab", "complete"));
         let all = (self.ticks.is_some() && self.at.is_some()).then_some(("^A", "all"));
         let range = range.unwrap_or_default();
         // 提醒要先勾：放不下它與出口兩樣時，留出口。/ The reminder to tick first: when it and the way out don't both fit, the way out stays.
         const NUDGE: &str = "Select with Space first";
-        let nudge = self.nudged && table::width(NUDGE).saturating_add(2).saturating_add(table::width("Esc cancel")) <= room;
+        let nudge = self.nudged && table::width(NUDGE).saturating_add(2).saturating_add(table::width("Esc ")).saturating_add(table::width(self.esc)) <= room;
         let (said, st) = if nudge {
             (NUDGE, color::WARN)
         } else if self.at.is_some() {
@@ -637,7 +726,7 @@ fn key_of(k: KeyEvent) -> Option<Key> {
         KeyCode::End => Key::End,
         KeyCode::Backspace => Key::Backspace,
         KeyCode::Enter => Key::Enter,
-        KeyCode::Esc => Key::Cancel,
+        KeyCode::Esc => Key::Back,
         KeyCode::Char(c) if ctrl => match c.to_ascii_lowercase() {
             'c' | 'd' | 'g' => Key::Cancel,
             'p' => Key::Up,
@@ -655,6 +744,15 @@ fn key_of(k: KeyEvent) -> Option<Key> {
 
 // ---------------------------------------------------------------- 終端機 / the terminal
 
+/// 這次執行有沒有出現過選單。/ Whether a menu came up in this run.
+static ASKED_ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 這次執行有沒有出現過選單：之後問的問題（「要繼續嗎？」）據此不把先前按的鍵當回答。
+/// Whether a menu came up in this run: a question asked afterwards ("Continue?") then takes no key pressed earlier for its answer.
+pub fn came_up() -> bool {
+    ASKED_ONCE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// 取消了：不印錯誤，結束碼 130（跟 Ctrl+C 一樣）。/ Cancelled: no error is printed, exit 130 (like Ctrl+C).
 #[derive(Debug)]
 pub struct Cancelled;
@@ -666,6 +764,18 @@ impl std::fmt::Display for Cancelled {
 }
 
 impl std::error::Error for Cancelled {}
+
+/// 在 [`List::esc`] 的清單按了 Esc：不是取消，呼叫的人知道要回哪裡。/ Esc in a list of [`List::esc`]: not a cancel; the caller knows where it leads.
+#[derive(Debug)]
+pub struct Back;
+
+impl std::fmt::Display for Back {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("back")
+    }
+}
+
+impl std::error::Error for Back {}
 
 /// 現在能不能跳出選單：真的有人在終端機前面（三條都是終端機：`telepy ssh | tee log`、`x=$(telepy status)` 都不算），
 /// 沒有要給腳本的格式（`--plain`、`--json`），不在 CI，終端機吃得下游標控制碼。`--plain` 要先 `ui::set_plain`。
@@ -767,24 +877,30 @@ impl Raw {
         let raw = Raw {};
         crossterm::terminal::enable_raw_mode()?;
         // 清單還在讀的時候按的鍵不算（連按兩下 Enter 不會選到第一台）。/ Keys pressed while the list was loading don't count (a double Enter must not pick the first device).
-        #[cfg(unix)]
-        // SAFETY: a plain call on this process's own stdin.
-        unsafe {
-            libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
-        }
-        // Windows：`poll(0)` 遇到放開按鍵之類的紀錄就說沒有了，後面的 Enter 還在；直接清掉主控台的輸入。
-        // Windows: `poll(0)` says "nothing" at a record such as a key's release while an Enter waits behind it; empty the console's input itself.
-        #[cfg(windows)]
-        // SAFETY: plain calls on this process's own standard input handle.
-        unsafe {
-            use windows_sys::Win32::System::Console::{FlushConsoleInputBuffer, GetStdHandle, STD_INPUT_HANDLE};
-            FlushConsoleInputBuffer(GetStdHandle(STD_INPUT_HANDLE));
-        }
-        while event::poll(std::time::Duration::ZERO)? {
-            let _ = event::read()?;
-        }
+        forget_typed()?;
         Ok(raw)
     }
+}
+
+/// 把已經按了、還沒人讀的鍵丟掉。/ Throw away the keys that were pressed and not read yet.
+fn forget_typed() -> Result<()> {
+    #[cfg(unix)]
+    // SAFETY: a plain call on this process's own stdin.
+    unsafe {
+        libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
+    }
+    // Windows：`poll(0)` 遇到放開按鍵之類的紀錄就說沒有了，後面的 Enter 還在；直接清掉主控台的輸入。
+    // Windows: `poll(0)` says "nothing" at a record such as a key's release while an Enter waits behind it; empty the console's input itself.
+    #[cfg(windows)]
+    // SAFETY: plain calls on this process's own standard input handle.
+    unsafe {
+        use windows_sys::Win32::System::Console::{FlushConsoleInputBuffer, GetStdHandle, STD_INPUT_HANDLE};
+        FlushConsoleInputBuffer(GetStdHandle(STD_INPUT_HANDLE));
+    }
+    while event::poll(std::time::Duration::ZERO)? {
+        let _ = event::read()?;
+    }
+    Ok(())
 }
 
 impl Drop for Raw {
@@ -814,6 +930,16 @@ pub fn pick(words: Words, rows: Vec<Row>) -> Result<usize> {
     }
 }
 
+/// 同 [`pick`]，用一份已經設定好的清單（[`List::ranked`]、[`List::headed`]、[`List::esc`]）。
+/// Like [`pick`], with a list that was set up already ([`List::ranked`], [`List::headed`], [`List::esc`]).
+pub fn pick_from(list: List) -> Result<usize> {
+    match show(list)? {
+        (Step::Picked(at), _) => Ok(at),
+        (Step::Back, _) => Err(Back.into()),
+        _ => Err(Cancelled.into()),
+    }
+}
+
 /// 同 [`pick`]，但可以選好幾列（空白鍵勾、Enter 送出）；回傳勾的那幾列，至少一列。
 /// Like [`pick`], but several rows can be picked (Space ticks, Enter takes them); returns the ticked rows, at least one.
 pub fn pick_several(words: Words, rows: Vec<Row>) -> Result<Vec<usize>> {
@@ -825,6 +951,7 @@ pub fn pick_several(words: Words, rows: Vec<Row>) -> Result<Vec<usize>> {
 
 /// 把清單畫出來，到選好或取消為止；回傳最後那一步。/ Show the list until something is picked or it is cancelled; returns that last step.
 fn show(mut list: List) -> Result<(Step, List)> {
+    ASKED_ONCE.store(true, std::sync::atomic::Ordering::Relaxed);
     let paint = crate::tapi::choose(true, true, color::enabled(Stream::Err), |k| std::env::var(k).ok()).unwrap_or(Paint::Mono);
     let term = std::env::var("TERM").ok();
     list.basic = term.as_deref().is_some_and(|t| t.starts_with("linux"));
@@ -844,6 +971,12 @@ fn show(mut list: List) -> Result<(Step, List)> {
         Err(e) => (Err(e.into()), put(CLOSE)),
     };
     shown(0);
+    // 選的那一刻已經排在後面的鍵也丟掉（貼上的字、慢的連線擠在一起送來的）：那是打給選單的，不是給接下來的東西。
+    // 之後才按的鍵這裡管不到；之後問的問題自己在讀之前再丟一次（`uninstall_cmd::ask`）。
+    // Keys already queued behind the pick go too (a paste, a slow connection delivering them in one piece): they were
+    // meant for the menu, not for what comes next. Keys pressed later are out of reach here; a question asked afterwards
+    // forgets again itself before it reads (`uninstall_cmd::ask`).
+    let _ = forget_typed();
     drop(raw);
     let step = picked?;
     closed?;
@@ -960,6 +1093,7 @@ mod tests {
             ("Tab finishes the name, and Enter picks it", &[Char('H'), Complete, Enter], Step::Picked(1)),
             ("Tab with nothing typed, or nothing it begins, changes nothing", &[Complete, Char('d'), Char('e'), Char('v'), Complete, Enter], Step::Picked(1)),
             ("cancel", &[Char('d'), Cancel], Step::Cancelled),
+            ("Esc cancels too, where it leads nowhere else", &[Char('d'), Back], Step::Cancelled),
         ];
         for (what, keys, want) in cases {
             let mut l = list();
@@ -1220,6 +1354,84 @@ mod tests {
         assert_eq!(rows(&text(&mut l, 12, 24))[0], format!("{TICKED_HERE}natlee-r…"));
     }
 
+    /// 指令清單那種：名稱對得上的排前面，說明裡剛好有那幾個字的排後面；沒打字時順序不變。
+    /// The command list's kind: a match in the name comes first, one in the summary after; with nothing typed the order is as given.
+    #[test]
+    fn a_ranked_list_puts_matching_names_first() {
+        let named = |name: &str, summary: &str| Row { name: name.into(), cells: vec![Cell { text: summary.into(), ..Cell::default() }], words: vec![summary.into()], enabled: true };
+        let rows = || vec![named("login", "Sign in with a code"), named("ls", "List tunnels"), named("exec", "Run a command on many devices"), named("config", "Your devices in ~/.ssh/config"), named("lan scan", "Scan the device's network"), named("cp", "Copy a file")];
+        let shown = |l: &List| l.shown.iter().map(|i| l.rows[*i].name.clone()).collect::<Vec<_>>();
+        let mut l = List::new(words(), rows()).ranked();
+        assert_eq!(shown(&l), ["login", "ls", "exec", "config", "lan scan", "cp"]);
+        typed(&mut l, "co");
+        // `config` 以它開頭；其他的只是說明裡有 co（code、command、Copy），照原本的順序。/ `config` begins with it; the rest only hold it in the summary (code, command, Copy), in their own order.
+        assert_eq!(shown(&l), ["config", "login", "exec", "cp"]);
+        assert_eq!(l.press(Key::Enter), Step::Picked(3));
+        // 名稱裡的哪個字開頭對得上都算（`lan scan` 的 scan）；名稱中間對得上的其次。/ Any word of the name counts (the scan of `lan scan`); a match inside the name comes next.
+        let mut l = List::new(words(), rows()).ranked();
+        typed(&mut l, "s");
+        assert_eq!(shown(&l)[..3], ["lan scan", "ls", "login"]);
+        let mut l = List::new(words(), rows()).ranked();
+        typed(&mut l, "xe");
+        assert_eq!(shown(&l), ["exec"]);
+        // 沒說要排的清單不排（裝置清單：連得上的在前，不因為打了字就換位置）。/ A list not asked to rank doesn't (the device list keeps the reachable ones first whatever is typed).
+        let mut l = List::new(words(), rows());
+        typed(&mut l, "co");
+        assert_eq!(shown(&l), ["login", "exec", "config", "cp"]);
+    }
+
+    /// 分組的標題：畫在那一組第一列的前面，不算在數量裡、選不到；在篩選時不畫。視窗多矮，反白的那一列都在。
+    /// Group headings: drawn before the first row of their group, not counted and never picked; not drawn while filtering.
+    /// However short the window, the highlighted row is in it.
+    #[test]
+    fn headings_sit_before_their_groups_and_are_never_picked() {
+        let named = |name: &str| Row { name: name.into(), enabled: true, ..Row::default() };
+        let list = || List::new(words(), ["login", "logout", "ls", "ssh", "cp"].map(named).to_vec()).headed(vec![(0, "Sign-in".into()), (2, "Devices".into()), (4, "Fi\u{1b}[2Jles".into())]).esc("back");
+        let t = text(&mut list(), 80, 24);
+        assert_eq!(t[5..13], ["  Sign-in".to_string(), format!("  {POINTER}login"), "    logout".into(), "  Devices".into(), "    ls".into(), "    ssh".into(), "  Fi[2Jles".into(), "    cp".into()]);
+        assert!(t[1].ends_with("5 devices"), "headings are not counted: {t:?}");
+        assert_eq!(t.last().unwrap(), "  ↑↓ move    Enter connect    Esc back");
+        // 這種清單的 Esc 是回去，Ctrl+C 還是不做了。/ In such a list Esc goes back, and Ctrl+C still leaves.
+        assert_eq!((list().press(Key::Back), list().press(Key::Cancel)), (Step::Back, Step::Cancelled));
+        // 往下一路走：只停在列上。/ All the way down: it stops on rows only.
+        let mut l = list();
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            seen.push(chosen(&text(&mut l, 80, 24)).to_string());
+            l.press(Key::Down);
+        }
+        assert_eq!(seen, ["login", "logout", "ls", "ssh", "cp", "cp"]);
+        assert_eq!(l.press(Key::Enter), Step::Picked(4));
+        // 打了字：沒有標題，只有對得上的列；說明那一行的位置不變。/ Typing: no headings, only the rows that match; the keys' line stays where it was.
+        let mut l = list();
+        typed(&mut l, "l");
+        let t = text(&mut l, 80, 24);
+        assert_eq!((t[5..8].to_vec(), t.len()), (vec![format!("  {POINTER}login"), "    logout".to_string(), "    ls".to_string()], 15));
+        assert!(!t.concat().contains("Sign-in"));
+        // 矮的視窗：標題也佔一行，反白的那一列一定在，總行數不超過視窗；只有一行時給列。
+        // A short window: a heading takes a line too, the highlighted row is always there, and it never exceeds the window; a single line goes to the row.
+        for at in 0..5 {
+            for lines in 1..24 {
+                let mut l = list();
+                (0..at).for_each(|_| assert_eq!(l.press(Key::Down), Step::Stay));
+                let t = text(&mut l, 80, lines);
+                assert!(t.len() <= lines && !chosen(&t).is_empty(), "{at} {lines}: {t:?}");
+            }
+        }
+        let mut l = list();
+        l.press(Key::End);
+        assert_eq!(text(&mut l, 80, 1), [format!("  {POINTER}cp")]);
+        // 翻頁照畫得下的列數算，到底再翻回來也回得到第一列與它的標題。/ Pages go by the rows that fit, and paging back from the end reaches the first row and its heading again.
+        let mut l = list();
+        text(&mut l, 80, 6);
+        [Key::PageDown, Key::PageDown, Key::PageDown, Key::PageUp, Key::PageUp, Key::PageUp].into_iter().for_each(|k| {
+            l.press(k);
+            text(&mut l, 80, 6);
+        });
+        let t = text(&mut l, 80, 24);
+        assert_eq!((t[5].as_str(), chosen(&t)), ("  Sign-in", "login"));
+    }
+
     #[test]
     fn a_name_cannot_write_to_the_screen() {
         let bad = "box\x1b[2J\nx\u{202e}";
@@ -1251,7 +1463,8 @@ mod tests {
             (KeyCode::Char('z'), KeyModifiers::CONTROL, None),
             (KeyCode::Char('a'), KeyModifiers::CONTROL, Some(Key::All)),
             (KeyCode::Char(' '), none, Some(Key::Char(' '))),
-            (KeyCode::Esc, none, Some(Key::Cancel)),
+            (KeyCode::Esc, none, Some(Key::Back)),
+            (KeyCode::Char('d'), KeyModifiers::CONTROL, Some(Key::Cancel)),
             (KeyCode::Left, none, Some(Key::PageUp)),
             (KeyCode::Right, none, Some(Key::PageDown)),
             (KeyCode::Tab, none, Some(Key::Complete)),

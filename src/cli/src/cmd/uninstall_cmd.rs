@@ -191,6 +191,21 @@ fn dir_writable(dir: &std::path::Path) -> bool {
     ok
 }
 
+/// 把終端機上已經按了、還沒人讀的鍵丟掉（stdin 是終端機時才叫）。/ Throw away the keys pressed on the terminal and not read yet (called only when stdin is one).
+fn forget_typed() {
+    #[cfg(unix)]
+    // SAFETY: a plain call on this process's own stdin.
+    unsafe {
+        libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
+    }
+    #[cfg(windows)]
+    // SAFETY: plain calls on this process's own standard input handle.
+    unsafe {
+        use windows_sys::Win32::System::Console::{FlushConsoleInputBuffer, GetStdHandle, STD_INPUT_HANDLE};
+        FlushConsoleInputBuffer(GetStdHandle(STD_INPUT_HANDLE));
+    }
+}
+
 /// 在終端機上問一個問題，回答案（去掉空白、小寫）。沒有終端機 = None。/ Ask on the terminal; None without one.
 pub(crate) fn ask(question: &str) -> Option<String> {
     use std::io::{BufRead, Write};
@@ -204,6 +219,14 @@ pub(crate) fn ask(question: &str) -> Option<String> {
     let mut err = std::io::stderr();
     if err.write_all(question.as_bytes()).and_then(|_| err.flush()).is_err() {
         return None;
+    }
+    // 前面出現過選單（從指令清單選進來的 `join`）：問題出現之前按的鍵不算回答，連按兩下 Enter 的第二下不能替人答「好」。
+    // 直接打的指令照舊：先打好的答案（`script`、expect 寫的腳本）還是算數。
+    // After a menu (a `join` picked from the command list): keys pressed before the question was there are no answer to
+    // it, so the second Enter of a double one doesn't say "yes" for the person. A command that was typed is as before: an
+    // answer typed ahead (`script`, an expect script) still counts.
+    if crate::pick::came_up() {
+        forget_typed();
     }
     let mut line = String::new();
     // 輸入結束（Ctrl-D）不是「按了 Enter」：當成沒有回答。/ The end of input (Ctrl-D) is not "pressed Enter": no answer.

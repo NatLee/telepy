@@ -476,7 +476,7 @@ export const cli: Record<keyof typeof source, string> = {
     "cli.cmd.update": "把 telepy 更新到最新的發行版，並核對 SHA-256（--check 只回報，--to 指定版本）",
     "cli.cmd.uninstall": "把 telepy 從這台電腦移除：先列出它放在這裡的每樣東西（ssh 主機一台一列、登入、設定、VPN 服務、補全那一行、telepy 自己）再問你；ssh 主機預設留著、不靠 telepy 也能用，加 --purge 才拿掉",
     "cli.cmd.completions": "幫你的 shell 開啟 Tab 補完，連通道名稱和帳號都補得出來（不給 shell 就告訴你該加哪一行、加在哪）",
-    "cli.cmd.examples": "依主題或依指令列出範例；每個指令的 --help 最後也有它自己的範例",
+    "cli.cmd.examples": "依主題或依指令列出範例；每個指令的 --help 最後也有它自己的範例。單獨打 telepy 則列出所有指令讓你選",
     "cli.cmd.dig": "--help 裡找不到它。在真的終端機裡跑跑看——Tapi 有東西要給你看。",
     "cli.env.description": "CLI 會讀的環境變數，以及出問題時從哪裡開始查。",
     "cli.env.doctor": "有東西不對時先跑 {cmd}：它會檢查伺服器、你的登入與 scope，以及本機的 ssh。",
