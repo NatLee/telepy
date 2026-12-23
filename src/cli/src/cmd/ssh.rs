@@ -218,7 +218,7 @@ fn pick_destination(api: &Api, tunnel: &Value) -> Result<(String, u16)> {
         bail!("Telepy knows no open port behind {} yet.\n  Name what to reach (telepy forward {} localhost:8080), or scan first: telepy lan scan {}", name_of(tunnel), name_of(tunnel), name_of(tunnel));
     }
     let words = pick::Words { title: format!("Choose what to reach behind {}", name_of(tunnel)), hint: "type a name, an address or a port", enter: "forward", one: "port", many: "ports", none_enabled: "" };
-    let at = pick::pick(words, rows)?;
+    let at = pick::pick_from(pick::List::new(words, rows).columns(&["HOST:PORT", "ADDRESS", "WHAT"]))?;
     to.get(at).cloned().ok_or_else(|| pick::Cancelled.into())
 }
 

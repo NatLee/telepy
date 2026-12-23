@@ -42,7 +42,7 @@ pub(crate) fn sessions(api: &Api, a: &SessionsArgs) -> Result<()> {
                 if list.is_empty() {
                     bail!("There are no live sessions to end.");
                 }
-                let at = choose::one_of("End a live session", "end", ("session", "sessions"), session_rows(&list, now()))?;
+                let at = choose::one_of("End a live session", "end", ("session", "sessions"), &["TUNNEL", "USER", "KIND", "IP", "SINCE", "CLIENT", "ID"], session_rows(&list, now()))?;
                 let id = list.get(at).map(|e| e["id"].to_string()).ok_or(pick::Cancelled)?;
                 choose::say(&["sessions", "end"], None, std::slice::from_ref(&id));
                 id
@@ -139,7 +139,7 @@ pub(crate) fn recordings(api: &Api, a: RecordingsArgs) -> Result<i32> {
                     if list.is_empty() {
                         bail!("There are no recordings to play.");
                     }
-                    let at = choose::one_of("Play a recording", "play", ("recording", "recordings"), recording_rows(&list, now()))?;
+                    let at = choose::one_of("Play a recording", "play", ("recording", "recordings"), &["TUNNEL", "USER", "ACCOUNT", "STARTED", "LENGTH", "ID"], recording_rows(&list, now()))?;
                     let id = list.get(at).map(|r| r["id"].to_string()).ok_or(pick::Cancelled)?;
                     choose::say(&["recordings", "play"], None, std::slice::from_ref(&id));
                     id
@@ -246,7 +246,7 @@ pub(crate) fn run_snippet(api: &Api, a: &RunArgs) -> Result<i32> {
             if list.is_empty() {
                 bail!("There are no snippets to run on {}. Make one in the web app (Toolbox).", name_of(&t));
             }
-            let at = choose::one_of(&format!("Choose a snippet to run on {}", name_of(&t)), "run", ("snippet", "snippets"), snippet_rows(&list))?;
+            let at = choose::one_of(&format!("Choose a snippet to run on {}", name_of(&t)), "run", ("snippet", "snippets"), &["NAME", "SCOPE", "COMMAND"], snippet_rows(&list))?;
             let x = list.get(at).ok_or(pick::Cancelled)?;
             // 名稱讀不回這一個（重複、或是別個的編號）就用編號；連編號都讀成別個就說出來，不跑另一個。
             // The id when the name doesn't read back as this one (taken twice, or another's id); when the id reads as another too, that is said: never another snippet.

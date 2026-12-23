@@ -163,6 +163,8 @@ pub struct List {
     /// What Esc does, as the last line says: cancel; with another word ([`List::esc`]) it is [`Step::Back`], and the caller decides where that leads.
     esc: &'static str,
     backs: bool,
+    /// 每一欄的名字（第一個是名稱那一欄），畫在第一列上面；空的就不畫。/ The name of each column (the first is the name's), drawn above the first row; none when empty.
+    columns: Vec<&'static str>,
 }
 
 /// `needle` 在 `hay` 裡的位置（第幾個字元起、幾個字元），不分大小寫。
@@ -197,7 +199,7 @@ impl List {
             .map(|r| Row { name: crate::clean::line(&r.name).into_owned(), cells: r.cells.iter().map(|c| Cell { text: crate::clean::line(&c.text).into_owned(), ..*c }).collect(), ..r })
             .collect();
         let words = Words { title: crate::clean::line(&words.title).into_owned(), ..words };
-        let mut list = List { words, rows, filter: String::new(), shown: Vec::new(), at: None, top: 0, basic: false, page: 1, ticks: None, nudged: false, ranked: false, headings: Vec::new(), esc: "cancel", backs: false };
+        let mut list = List { words, rows, filter: String::new(), shown: Vec::new(), at: None, top: 0, basic: false, page: 1, ticks: None, nudged: false, ranked: false, headings: Vec::new(), esc: "cancel", backs: false, columns: Vec::new() };
         list.apply();
         list
     }
@@ -213,6 +215,14 @@ impl List {
     /// 同一份清單，加上分組的標題（在第幾列前面、寫什麼）。/ The same list with group headings (before which row, the text).
     pub fn headed(mut self, headings: Vec<(usize, String)>) -> Self {
         self.headings = headings.into_iter().map(|(at, text)| (at, crate::clean::line(&text).into_owned())).collect();
+        self
+    }
+
+    /// 同一份清單，每一欄上面寫著它是什麼（第一個是名稱那一欄）：欄位多、光看值猜不出是什麼的清單用。
+    /// The same list with what each column is written above it (the first is the name's): for a list of several columns
+    /// whose values don't say what they are.
+    pub fn columns(mut self, names: &[&'static str]) -> Self {
+        self.columns = names.to_vec();
         self
     }
 
@@ -408,7 +418,10 @@ impl List {
         let margin = if cols >= 40 { MARGIN } else { 0 };
         let inner = cols.saturating_sub(1).saturating_sub(margin.saturating_mul(2)).max(1);
         // 標題、打字、說明，加上空行；只有兩行高時說明讓給清單。/ Title, filter and keys plus the blank lines; in a window two lines high the keys give way to the list.
-        let around = if airy { 7 } else if titled { 3 } else if lines > 2 { 2 } else { 1 };
+        // 欄名那一行：有標題的高度才畫。/ The line of column names: only at a height that has the title.
+        let headed = titled && !self.columns.is_empty();
+        let around: usize = if airy { 7 } else if titled { 3 } else if lines > 2 { 2 } else { 1 };
+        let around = around.saturating_add(usize::from(headed));
         let room = lines.saturating_sub(around).max(1);
         if let Some(at) = self.at {
             // 反白的那一列要在畫面上；視窗變高時上面空出來的列也補回來。/ The highlighted row stays in sight; a taller window fills up again from above.
@@ -446,6 +459,9 @@ impl List {
         let more = |n: usize, arrow: &str| if n > 0 { on(color::DIM, &ui::clip(&format!("{}{arrow} {n} more", pad("", lead)), block)) } else { String::new() };
         if airy {
             out.push(more(self.top, "↑"));
+        }
+        if headed {
+            out.push(self.header(lead, (name_w, &cell_w), block, colour));
         }
         let first_row = out.len();
         for (head, place) in self.window(self.top, room) {
@@ -536,6 +552,25 @@ impl List {
         (line, start.saturating_add(used))
     }
 
+    /// 欄名那一行：跟列的欄位對齊，淡色；整欄都是空的不寫名字。/ The line of column names, aligned with the rows' columns and dim; a column that is empty in every row gets no name.
+    fn header(&self, lead: usize, (name_w, cell_w): (usize, &[usize]), block: usize, colour: bool) -> String {
+        let mut names = self.columns.iter();
+        let mut text = format!("{}{}", pad("", lead), ui::clip(names.next().copied().unwrap_or_default(), name_w));
+        let mut at = lead.saturating_add(name_w);
+        for (i, (w, name)) in cell_w.iter().zip(names).enumerate() {
+            at = at.saturating_add(GAP);
+            let (some, right) = self.rows.iter().filter_map(|r| r.cells.get(i)).fold((false, false), |(some, right), c| (some || !c.text.is_empty(), right || c.right));
+            let shown = if some { ui::clip(name, *w) } else { String::new() };
+            let start = if right { at.saturating_add(w.saturating_sub(table::width(&shown))) } else { at };
+            if !shown.is_empty() {
+                text.push_str(&pad(&text, start));
+                text.push_str(&shown);
+            }
+            at = at.saturating_add(*w);
+        }
+        color::paint(colour, color::DIM, &ui::clip(&text, block))
+    }
+
     /// 一列。反白的那列整條上底色，補滿到 `block` 寬。/ One row. The highlighted one is a band of colour, filled up to `block`.
     fn row(&self, row: &Row, here: bool, tick: Tick, (name_w, cell_w): (usize, &[usize]), block: usize, paint: Paint) -> String {
         let colour = paint != Paint::Mono;
@@ -557,12 +592,14 @@ impl List {
             match on_ {
                 // 勾不了的列不畫格子：畫了像是可以勾。/ A row that can't be ticked gets no box: one would look as if it could.
                 _ if !row.enabled => text.push_str(&on(base, &pad("", table::width(UNTICKED)))),
-                true => text.push_str(&on(base.bold(), TICKED)),
+                true => text.push_str(&on(accent(paint, self.basic), TICKED)),
                 false => text.push_str(&on(color::DIM, UNTICKED)),
             }
         }
         let name = ui::clip(&row.name, name_w);
-        text.push_str(&self.marked(&name, base, colour));
+        // 勾了的列名稱加粗：沒反白時也一眼看得出哪幾列勾了。/ A ticked row's name is bold: which rows are ticked shows at a glance, highlighted or not.
+        let named = if matches!(tick, Tick::Box(true) | Tick::Mark(true)) { base.bold() } else { base };
+        text.push_str(&self.marked(&name, named, colour));
         // 還沒寫出去的空白：後面沒東西就不寫。/ Blanks not written yet: dropped when nothing follows.
         let mut gap = pad(&name, name_w);
         used = used.saturating_add(table::width(&name));
@@ -648,12 +685,16 @@ impl List {
     /// 名稱與每一欄的寬度。放不下就從最後一欄開始縮、再不行整欄不要；名稱最後才切。
     /// The widths of the name and of each column. Without room the last column shrinks, then goes; the name is cut last.
     fn widths(&self, inner: usize) -> (usize, Vec<usize>) {
-        let name = self.rows.iter().map(|r| table::width(&r.name)).max().unwrap_or(0).min(inner);
+        // 有欄名的清單：一欄的寬度是欄名與值裡寬的那個（跟 `telepy ls` 的表一樣，欄名不被值切短）；整欄都空的還是 0。
+        // A list with column names: a column is as wide as the wider of its name and its values (as in the tables of `telepy ls`, a name is never cut to its values); a column that is empty in every row stays at 0.
+        let titled = |i: usize| self.columns.get(i).map_or(0, |name| table::width(name));
+        let name = self.rows.iter().map(|r| table::width(&r.name)).max().unwrap_or(0).max(titled(0)).min(inner);
         let count = self.rows.iter().map(|r| r.cells.len()).max().unwrap_or(0);
         let mut left = inner.saturating_sub(name);
         let mut out = Vec::new();
         for i in 0..count {
             let natural = self.rows.iter().filter_map(|r| r.cells.get(i)).map(|c| table::width(&c.text)).max().unwrap_or(0);
+            let natural = if natural > 0 { natural.max(titled(i.saturating_add(1))) } else { natural };
             let room = left.saturating_sub(GAP);
             let last = i.saturating_add(1) == count;
             let w = if natural <= room { natural } else if last && room >= TAIL_MIN { room } else { break };
@@ -687,6 +728,19 @@ impl List {
         out
     }
 
+}
+
+/// 勾了的格子：柿子橘的字（跟反白那一列同一個顏色，是這張選單唯一的強調色）；只有 16 色的終端機就只加粗。
+/// A ticked box: persimmon text (the colour of the highlighted row's band, the one accent of the menu); bold alone on a
+/// terminal of sixteen colours.
+fn accent(paint: Paint, basic: bool) -> Style {
+    let [r, g, b] = mascot::color_of('S').unwrap_or([0xdc, 0x6a, 0x24]);
+    match paint {
+        Paint::Mono => Style::new(),
+        _ if basic => Style::new().bold(),
+        Paint::Ansi256 => Style::new().fg_color(Some(Color::Ansi256(Ansi256Color(mascot::ansi256([r, g, b]))))).bold(),
+        _ => Style::new().fg_color(Some(Color::Rgb(RgbColor(r, g, b)))).bold(),
+    }
 }
 
 /// 反白的那一列：Tapi 的柿子橘當底色（終端機只有 256 色就用最接近的）、深色的字，不管終端機是深是淺都讀得到。那一列
@@ -1430,6 +1484,44 @@ mod tests {
         });
         let t = text(&mut l, 80, 24);
         assert_eq!((t[5].as_str(), chosen(&t)), ("  Sign-in", "login"));
+    }
+
+    /// 欄名：畫在第一列上面、跟欄位對齊，靠右的欄也靠右；整欄空的不寫；太矮（沒有標題的高度）就不畫；欄被擠掉時名字跟著走。
+    /// Column names: above the first row and aligned with the columns, a right-aligned column's name to the right too; none
+    /// for a column that is empty in every row; not drawn in a window too short for the title; gone with a column that is squeezed out.
+    #[test]
+    fn column_names_sit_above_their_columns() {
+        let cell = |text: &str, right: bool| Cell { text: text.into(), style: color::DIM, right };
+        let row = |name: &str, user: &str, note: &str, id: &str| Row { name: name.into(), cells: vec![cell(user, false), cell(note, false), cell(id, true)], words: Vec::new(), enabled: true };
+        let list = || List::new(words(), vec![row("nas", "alice", "", "#12"), row("hd-dev", "bob", "", "#7")]).columns(&["TUNNEL", "USER", "NOTE", "ID"]);
+        let t = text(&mut list(), 80, 24);
+        assert_eq!(t[5..8], ["    TUNNEL  USER      ID".to_string(), format!("  {POINTER}nas     alice    #12"), "    hd-dev  bob       #7".to_string()]);
+        assert_eq!(t.len(), 10, "one line more than without the names");
+        assert_eq!(text(&mut list(), 80, 6)[2], "    TUNNEL  USER      ID", "a short window with the title still has them");
+        assert!(!text(&mut list(), 80, 5).concat().contains("TUNNEL"), "one without the title has not");
+        // 欄名比值寬：照欄名的寬度排，名字不會被值切短；靠右的值還是靠右。/ A name wider than its values sets the column's width and is never cut to them; a right-aligned value is still at the right.
+        let short = text(&mut List::new(words(), vec![row("a", "b", "", "#1"), row("c", "d", "", "#22")]).columns(&["TUNNEL", "USER", "NOTE", "NUMBER"]), 80, 24);
+        assert_eq!(short[5..8], ["    TUNNEL  USER    NUMBER".to_string(), format!("  {POINTER}a       b           #1"), "    c       d          #22".to_string()]);
+        // 多窄都不會比視窗寬，欄被擠掉時名字跟著走。/ Never wider than the window however narrow, and a column that is squeezed out takes its name along.
+        let narrow = text(&mut list(), 22, 24);
+        assert!(narrow[5].trim_start().starts_with("TUNNEL  USER") && !narrow[5].contains("ID"), "{narrow:?}");
+        for cols in 4..120 {
+            for paint in [Paint::Mono, Paint::Ansi256] {
+                let f = list().frame(cols, 24, paint);
+                assert!(f.lines.iter().all(|l| table::width(&strip(l)) < cols), "{cols}: {:?}", f.lines);
+            }
+        }
+        // 沒說欄名的清單跟以前一樣。/ A list without column names is as it was.
+        let plain = text(&mut List::new(words(), vec![row("nas", "alice", "", "#12")]), 80, 24);
+        assert_eq!((plain.len(), plain[5].as_str()), (8, format!("  {POINTER}nas  alice    #12").as_str()));
+        // 顏色：欄名是淡的；勾了的格子是強調色，名稱加粗。/ Colour: the names are dim; a ticked box is in the accent and its name bold.
+        let f = list().frame(80, 24, Paint::TrueColor);
+        assert!(f.lines[5].starts_with("  \x1b[2m") && strip(&f.lines[5]) == t[5], "{:?}", f.lines[5]);
+        let mut l = list().several();
+        [Key::Down, Key::Char(' '), Key::Up].into_iter().for_each(|k| assert_eq!(l.press(k), Step::Stay));
+        let f = l.frame(80, 24, Paint::TrueColor);
+        assert!(f.lines[7].contains("\x1b[1m\x1b[38;2;") && f.lines[7].contains(&format!("{TICKED}\x1b[0m\x1b[1mhd-dev")), "{:?}", f.lines[7]);
+        assert!(!l.frame(80, 24, Paint::Mono).lines.concat().contains('\x1b'));
     }
 
     #[test]

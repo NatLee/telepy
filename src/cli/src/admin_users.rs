@@ -622,7 +622,7 @@ fn pick_sign_up(api: &Api, word: &'static str) -> Result<String> {
         bail!("No sign-ups are waiting for approval.");
     }
     let title = if word == "approve" { "Choose a sign-up to approve" } else { "Choose a sign-up to decline" };
-    let at = crate::cmd::choose::one_of(title, word, ("sign-up", "sign-ups"), waiting_rows(&waiting, now()))?;
+    let at = crate::cmd::choose::one_of(title, word, ("sign-up", "sign-ups"), &["NAME", "METHOD", "EMAIL", "NOTE", "WHEN", "FROM"], waiting_rows(&waiting, now()))?;
     let name = waiting.get(at).map(|r| str_of(r, "username").to_string()).ok_or(crate::pick::Cancelled)?;
     crate::cmd::choose::say(&["admin", "users", word], None, std::slice::from_ref(&name));
     Ok(name)

@@ -66,7 +66,7 @@ fn pick_browser(api: &Api, word: &str) -> Result<String> {
         "shot" => "take it",
         _ => "read",
     };
-    let at = choose::one_of("Choose a browser", enter, ("browser", "browsers"), browser_rows(&list, now()))?;
+    let at = choose::one_of("Choose a browser", enter, ("browser", "browsers"), &["TUNNEL", "ACCOUNT", "LAST USED", "ID"], browser_rows(&list, now()))?;
     let id = list.get(at).map(|b| s(b, "id").to_string()).ok_or(pick::Cancelled)?;
     choose::say(&["browse", word], None, std::slice::from_ref(&id));
     Ok(id)

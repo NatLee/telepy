@@ -302,7 +302,7 @@ fn proxy_rows(tunnels: &[Value]) -> (Vec<usize>, Vec<pick::Row>) {
 fn proxy_target(tunnels: &[Value]) -> Result<(Value, Option<String>)> {
     let (order, rows) = proxy_rows(tunnels);
     let words = pick::Words { title: "Choose a device to leave through".to_string(), hint: "type a name or an account", enter: "start", one: "device", many: "devices", none_enabled: "None of these can be left through" };
-    let at = pick::pick(words, rows)?;
+    let at = pick::pick_from(pick::List::new(words, rows).columns(&["DEVICE", "ACCOUNTS", "NOTE"]))?;
     let t = order.get(at).and_then(|i| tunnels.get(*i)).ok_or(pick::Cancelled)?;
     let accounts: Vec<String> = t["accounts"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
     let account = match (t.at("default_account").as_str(), accounts.as_slice()) {
