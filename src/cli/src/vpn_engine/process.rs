@@ -45,7 +45,8 @@ pub(super) fn socks_owner(socks: SocketAddr) -> Option<(u32, String)> {
     vpn::parse_socks_owner(os(), &String::from_utf8_lossy(&out.stdout))
 }
 
-/// 這個 pid 的程序還在不在（看記錄檔是不是還有人在用）。/ Whether the process with this pid still runs (is a record still in use).
+/// 這個 pid 的程序還在不在（記錄檔是不是還有人在用、啟動引擎的 `telepy vpn` 走了沒）。
+/// Whether the process with this pid still runs (is a record still in use, is the `telepy vpn` that started the engine gone).
 #[cfg(unix)]
 pub(super) fn pid_alive(pid: u32) -> bool {
     alive(pid)

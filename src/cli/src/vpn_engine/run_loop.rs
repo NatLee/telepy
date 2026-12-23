@@ -14,7 +14,10 @@ const ADAPTER_GUID: u128 = 0x7e1e_9a00_5c1d_4b7e_9f3a_7465_6c65_7079;
 /// an idle SSH session after a minute).
 const IDLE: Duration = Duration::from_secs(7 * 24 * 3600);
 
-pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (usize, vpn::Ceiling)) -> Result<()> {
+/// 外層的錯誤 = 沒有起來；裡層 = 起來過，怎麼結束的。`closing` = 收工時畫面上轉著的那一行，留到執行環境也關了才擦掉。
+/// The outer error = it never came up; the inner result = how it ended after being up. `closing` = the line that turns
+/// on screen while stopping, kept until the runtime is closed too.
+pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (usize, vpn::Ceiling), closing: &mut Option<crate::ui::Spinner>) -> Result<Result<()>> {
     rt.block_on(async move {
         // Windows：不給對端位址——tun-rs 在那裡會把它當成「預設閘道」加一條 0.0.0.0/0，只導一個網段的 VPN 也會搶走全部流量。
         // 198.18.0.2 本來就在這張網卡的 /30 裡，直接到得了。
@@ -284,7 +287,8 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
                 });
             }
         }
-        let mut watch = tokio::time::interval(Duration::from_millis(500));
+        // 另一個程序裡的 `telepy vpn` 說收工後，最多晚這麼久才發現。/ How late a stop said by the `telepy vpn` in another process is noticed, at most.
+        let mut watch = tokio::time::interval(Duration::from_millis(200));
         // 例外路由的維護（另一條執行緒：查名稱、跑指令會卡住）：有人連進來就加、定期重查 Telepy 伺服器的位址、
         // 定期看連線表（在聽的埠、誰已經走了）。
         // Keeping the exceptions (its own thread: lookups and commands block): add a caller when one shows up, look the
@@ -366,6 +370,10 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
         // 先讓顧 SSH 的那一邊知道是收工，不是斷線（Windows 上 Ctrl-C 同時也停掉了 ssh）。
         // Tell the side keeping SSH up that this is the end, not a drop (on Windows Ctrl-C stopped ssh too).
         crate::vpn_stop_now();
+        // 馬上回應那一下 Ctrl-C：收拾要幾秒，沒有字會像當掉。/ Answer the Ctrl-C at once: the clean-up takes seconds, and silence looks like a hang.
+        if !told_elsewhere() {
+            *closing = crate::vpn_closing();
+        }
         drop(sig_tx);
         // 還開著的 TCP 連線先在這裡結束。ipstack 的連線被丟掉時會**同步等**它自己的背景工作結束；留到執行環境關閉時
         // 才丟，那個工作永遠不會結束，程序就卡在「VPN down.」之後不退出——Ctrl-C 當下只要有一條連線開著就會這樣
@@ -381,9 +389,15 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
         dns.undo();
         stop_refresh.store(true, Ordering::Relaxed);
         undo_bypass(&bypass);
-        end_socks_ssh(o.socks);
-        say!("VPN down.");
-        result
+        // 只有啟動它的 `telepy vpn` 已經不在（被硬砍）才找它留下的 ssh：還在的話它自己會關。在 Windows 上這一找要開
+        // PowerShell，平常的 Ctrl-C 幾乎所有的等待都是它（量過：測試機上 0.9 秒，其他步驟加起來 5 毫秒）。
+        // Only when the `telepy vpn` that started this is gone (killed) is its ssh looked for: a living one ends it
+        // itself. On Windows the look starts PowerShell and was nearly all of the wait after an ordinary Ctrl-C
+        // (measured: 0.9 s on a test machine, every other step together 5 ms).
+        if o.owner.is_some_and(|pid| !pid_alive(pid)) {
+            end_socks_ssh(o.socks);
+        }
+        Ok(result)
     })
 }
 

@@ -742,7 +742,7 @@ if (-not $SkipVpn) {
             Start-Sleep -Seconds 15
             $logins = @(Get-WinEvent -FilterHashtable @{ LogName = 'OpenSSH/Operational'; StartTime = $since } -ErrorAction SilentlyContinue | Where-Object { $_.Message -match 'Accepted publickey for tpdev' }).Count
             Must ($logins -le 3) "the device was logged into $logins times in about 20 s: the VPN keeps logging in"
-            Must ((VpnLog $v) -match 'No Telepy carrier that can help was found on the device') "telepy vpn never said the device has no carrier:`n$(VpnLog $v)"
+            Must ((VpnLog $v) -match 'No Telepy carrier that can help is in this account''s ~/\.ssh on the device') "telepy vpn never said the device has no carrier:`n$(VpnLog $v)"
             Must ((VpnLog $v) -notmatch 'is not recognized') "telepy vpn ran a POSIX command on the Windows device:`n$(VpnLog $v)"
             $tp = TelepyPid $v
             Must ([bool]$tp) 'telepy.exe not found under its console'

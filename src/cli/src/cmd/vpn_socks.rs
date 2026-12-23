@@ -33,6 +33,18 @@ pub(crate) fn vpn_stop_now() {
     VPN_STOP.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
+/// 收工開始：馬上在畫面上說，並讓那一行一直動，直到都收好（Windows 上要好幾秒）。給腳本的格式不多印這一行；終端機不吃控制碼
+/// 時印成普通的一行。/ The stop begins: say so on screen at once and keep that line moving until everything is put back
+/// (several seconds on Windows). The script format gets no extra line; a terminal that takes no control codes gets a plain one.
+pub(crate) fn vpn_closing() -> Option<ui::Spinner> {
+    let said = ts!("Stopping the VPN and putting this computer's network back");
+    let line = ui::spin(said, std::time::Duration::ZERO, Some(std::time::Duration::from_secs(3)));
+    if line.is_none() && ui::human_err() {
+        ui::tell(color::DIM, &format!("{said}…"));
+    }
+    line
+}
+
 /// Linux：telepy 被硬停（kill -9）時這個子程序跟著結束，不留一條連到裝置的線。
 /// Linux: the child ends with a killed telepy, so no line to the device is left behind.
 pub(super) fn dies_with_us(c: &mut Command) {

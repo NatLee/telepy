@@ -76,7 +76,12 @@ pub(crate) fn say_line(line: String) {
             return;
         }
     }
-    eoutln!("{}", crate::vpn_line(&line));
+    crate::ui::over_spinner(|| eoutln!("{}", crate::vpn_line(&line)));
+}
+
+/// 輸出是不是送去另一個程序的 `telepy vpn`（那邊自己說「正在停止」）。/ Whether the output goes to a `telepy vpn` in another process (which says "stopping" itself).
+fn told_elsewhere() -> bool {
+    SINK.lock().is_ok_and(|sink| sink.is_some())
 }
 
 macro_rules! say {
@@ -146,9 +151,15 @@ pub fn run(o: Options) -> Result<()> {
     let over_ssh = os() != Os::Windows || vpn::socks_is_ssh(socks_owner(o.socks).as_ref().map(|(_, name)| name.as_str()));
     let limit = vpn::max_connections(os(), raise_open_files(), over_ssh);
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
-    let result = run_on(&rt, o, limit);
+    let mut closing = None;
+    let ended = run_on(&rt, o, limit, &mut closing);
     // 設定都收回了：剩下的工作最多再等 2 秒，不讓哪一個卡住的把程序留著（直接丟掉 `rt` 會一直等）。
     // Everything is undone by now: leftover tasks get 2 s more, so a stuck one can't keep the process (dropping `rt` waits for good).
     rt.shutdown_timeout(Duration::from_secs(2));
+    drop(closing);
+    // 真的都收好了（網卡也沒了）才說，這樣它是最後一行，後面沒有不出聲的等待。
+    // Said once everything really is gone (the adapter too), so it is the last line and no silent wait follows it.
+    let result = ended?;
+    say!("{}", vpn::DOWN);
     result
 }
