@@ -73,6 +73,12 @@ pub(super) const INDEXES: &[&str] = &[
     r#"CREATE INDEX IF NOT EXISTS "telepy_command_event_tunnel" ON "telepy_command_event" ("tunnel_id", "status")"#,
     r#"CREATE INDEX IF NOT EXISTS "telepy_command_event_user" ON "telepy_command_event" ("user_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "telepy_gateway_event_tunnel_id" ON "telepy_gateway_event" ("tunnel_id")"#,
+    // 只收連上 / 斷線的事件：每次讀通道清單都要每條的最後一次（`tunnel_endpoints::last_seen_visible_to`），沒有它就得把
+    // 每條通道的全部歷史一列一列翻過。條件要跟查詢寫的一字不差才用得到。
+    // Connects and disconnects only: every read of the tunnel list wants each tunnel's last one
+    // (`tunnel_endpoints::last_seen_visible_to`), and without this it goes through each tunnel's whole history row by
+    // row. Its condition must be written exactly as the queries write it, or it is not used.
+    r#"CREATE INDEX IF NOT EXISTS "telepy_gateway_event_connected" ON "telepy_gateway_event" ("tunnel_id", "at", "event") WHERE event IN ('forward', 'disconnect') AND tunnel_id IS NOT NULL"#,
     r#"CREATE INDEX IF NOT EXISTS "social_account_user_id_5e6e9a7d" ON "social_account" ("user_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "authorized_keys_reverseserverusernames_reverse_server_id_567b60c7" ON "authorized_keys_reverseserverusernames" ("reverse_server_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "authorized_keys_reverseserverusernames_user_id_9104f26d" ON "authorized_keys_reverseserverusernames" ("user_id")"#,
