@@ -55,6 +55,10 @@ export interface DeleteCheck {
     tunnel: { id: number; name: string; reverse_port: number };
     /** 一行指令安裝留下的移除腳本(舊後端沒有)。/ The one-command install's uninstall script (absent on older backends). */
     uninstall_script?: string;
+    /** 裝置說過它那邊的通道服務已經移除（清單上的同一個記號）；沒有、或正連著 = null。較舊的後端沒有這一欄。
+     *  The device said its tunnel service was uninstalled there (the list's own mark); null when it never did or is
+     *  connected. An older backend has no such field. */
+    left_at?: string | null;
     online: boolean;
     /** 這台機器上沒有別的通道了（沒有其他通道釘選同一把 host key）。/ No other tunnel pins this machine's host key. */
     last_on_machine: boolean;

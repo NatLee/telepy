@@ -8,7 +8,7 @@
  * wide enough, a row on top otherwise. The header's "More" is the list's quick-access menu (its page items switch tabs
  * here). Sharing, login accounts, scripts, SSH config and delete stay the existing dialogs.
  */
-import React, { useRef } from "react";
+import React, { useEffect, useRef } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { goToDeviceKeys } from "@/hooks/useInspector";
@@ -93,9 +93,38 @@ export function TunnelPageView() {
     // 頁首麵包屑：Telepy › 通道 › <名稱>。/ The header breadcrumb: Telepy › Tunnels › <name>.
     usePageCrumb(page.tunnel?.host_friendly_name);
 
+    // 刪完之後報告留在畫面上（每一步做了什麼、裝置上還留著什麼要手動處理），關掉它才回清單。所以視窗掛在每個狀態都有的
+    // 同一個位置：通道一刪掉這頁就變成「不存在」，視窗不能跟著頁面內容一起被卸載。
+    // After a delete its report stays on screen (what each step did, what is left on the device for a person to
+    // remove), and closing it is what goes back to the list. So the dialogs sit at one place that every state renders:
+    // the moment the tunnel is gone this page turns into "missing", and the dialog must not go with the page's content.
+    const deleted = useRef(false);
+    const deleteOpen = modals.deleteConfirm.isOpen;
+    useEffect(() => {
+        if (deleted.current && !deleteOpen) router.push("/tunnels");
+    }, [deleteOpen, router]);
+
     const tunnel = page.tunnel;
+    // 通道不在了：留著的只有刪除的報告，其他視窗（分享、設定、帳號…）照以前跟著頁面一起關。/ With the tunnel gone only
+    // the delete's report stays; the other dialogs (share, config, accounts…) close with the page as they always did.
+    const shut = <T extends { isOpen: boolean }>(m: T): T => ({ ...m, isOpen: false });
+    const shown = tunnel
+        ? modals
+        : { ...modals, configModal: shut(modals.configModal), scriptModal: shut(modals.scriptModal), usersModal: shut(modals.usersModal), shareModal: shut(modals.shareModal), requestModal: shut(modals.requestModal), leaveConfirm: shut(modals.leaveConfirm) };
+    const dialogs = (
+        <TunnelModals
+            modals={shown}
+            tunnels={tunnel ? [tunnel] : []}
+            fetchData={reload}
+            onDeleted={() => {
+                deleted.current = true;
+            }}
+            handleLeaveTunnel={(tid, name) => void leave(tid, name)}
+        />
+    );
     if (!id || page.state === "missing" || (page.state === "error" && !tunnel)) {
         return (
+            <>
             <div ref={shellRef} className="space-y-6">
                 <PageHeader icon={<Server />} title={t(page.state === "error" ? "tunnelPage.failedTitle" : "tunnelPage.missingTitle")} />
                 <Callout tone={page.state === "error" ? "danger" : "info"}>{t(page.state === "error" ? "tunnelPage.failed" : "tunnelPage.missing")}</Callout>
@@ -105,15 +134,20 @@ export function TunnelPageView() {
                     </Link>
                 </Button>
             </div>
+            {dialogs}
+            </>
         );
     }
     if (!tunnel) {
         return (
+            <>
             <div ref={shellRef}>
                 <p className="flex items-center gap-2 py-10 text-sm text-muted-foreground">
                     <Loader2 size={16} className="animate-spin" /> {t("common.loading")}
                 </p>
             </div>
+            {dialogs}
+            </>
         );
     }
 
@@ -163,6 +197,7 @@ export function TunnelPageView() {
     };
 
     return (
+        <>
         <div ref={shellRef} className="space-y-6">
             <PageHeader
                 icon={<Server />}
@@ -286,9 +321,10 @@ export function TunnelPageView() {
             </div>
             </SectionOutlineProvider>
 
-            <TunnelModals modals={modals} tunnels={[tunnel]} fetchData={reload} onDeleted={() => router.push("/tunnels")} handleLeaveTunnel={(tid, name) => void leave(tid, name)} />
             {form.state.reauthDialog}
         </div>
+        {dialogs}
+        </>
     );
 }
 

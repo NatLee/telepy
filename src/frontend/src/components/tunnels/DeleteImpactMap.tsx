@@ -88,6 +88,9 @@ export function DeleteImpactMap({
     choiceFor: (g: DeleteCheckGrant) => GrantChoice;
 }) {
     const { t } = useI18n();
+    // 裝置說過它那邊的服務已經移除（清單上的「已在裝置上移除」）。/ The device said its service was removed there
+    // ("Removed on device" in the list).
+    const left = !check.online && !!check.left_at;
 
     const grantOutcome = (g: DeleteCheckGrant): { tone: Tone; label: string } => {
         if (choiceFor(g) === "revoke") return { tone: "danger", label: t("deleteTunnel.outRevoked") };
@@ -171,7 +174,7 @@ export function DeleteImpactMap({
                         name={
                             <span className="inline-flex items-center gap-1.5">
                                 <span className={cn("size-2 rounded-full", check.online ? "bg-success" : "bg-muted-foreground/40")} aria-hidden />
-                                {check.online ? t("deleteTunnel.mapOnline") : t("deleteTunnel.mapOffline")}
+                                {check.online ? t("deleteTunnel.mapOnline") : left ? t("tunnels.removed") : t("deleteTunnel.mapOffline")}
                             </span>
                         }
                         outcome={<Outcome tone={check.online ? "danger" : "neutral"}>{check.online ? t("deleteTunnel.outDisconnected") : t("deleteTunnel.outRefused")}</Outcome>}
@@ -183,6 +186,9 @@ export function DeleteImpactMap({
                         outcome={
                             check.online && options.removeService ? (
                                 <Outcome tone="danger">{t("deleteTunnel.outRemoved")}</Outcome>
+                            ) : left ? (
+                                // 裝置自己說過已經移除：不會再重試。/ The device said it was removed: it will not retry.
+                                <Outcome tone="neutral">{t("deleteTunnel.outAlreadyRemoved")}</Outcome>
                             ) : (
                                 <Outcome tone="warning">{t("deleteTunnel.outKeepsRetrying")}</Outcome>
                             )
