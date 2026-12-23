@@ -51,6 +51,51 @@ pub(crate) fn resolve(tunnels: &[Value], raw: &str) -> Result<(Value, Option<Str
     bail!("{}", target::unknown(&format!("No tunnel called '{raw}'"), raw, &names))
 }
 
+/// 要用的那一台：哪一條通道、哪個帳號。選單選出來的與打的字讀出來的（[`Device::typed`]）是同一種東西，之後的步驟都拿它，
+/// 不再把它寫成字又讀回來（名稱是 `@box`、或是別條的編號時，讀回來會是別台）。
+/// The device to use: which tunnel and which account. What a menu picked and what typed text reads as ([`Device::typed`])
+/// are the same thing, and the steps after take it as it is, never written as text and read back (a name like `@box`, or
+/// another tunnel's id, would read back as another device).
+#[derive(Clone, Debug)]
+pub(crate) struct Device {
+    pub(crate) tunnel: Value,
+    /// 指令列上說的帳號：打的，或選單裡剛選的；None = 沒說（預設的、唯一的那個）。/ The account the command line says:
+    /// typed, or just picked in a menu; None = not said (the default one, the only one).
+    pub(crate) account: Option<String>,
+    /// 伺服器答過的帳號（編號、名稱）：讀過帳號清單就記在這裡，之後不再讀。/ The account as the server answered (id,
+    /// name): once the account list was read it is kept here and not read again.
+    pub(crate) known: Option<(i64, String)>,
+}
+
+impl Device {
+    /// 選單選的一條，帳號還沒說。/ A tunnel picked in a menu, no account said yet.
+    pub(crate) fn of(tunnel: &Value) -> Self {
+        Self { tunnel: tunnel.clone(), account: None, known: None }
+    }
+
+    /// 打的字讀一次（[`resolve`]）：錯誤與讀法都跟原本一樣。/ Typed text, read once ([`resolve`]): the same reading and
+    /// the same errors as ever.
+    pub(crate) fn typed(tunnels: &[Value], raw: &str) -> Result<Self> {
+        let (tunnel, account) = resolve(tunnels, raw)?;
+        Ok(Self { tunnel, account, known: None })
+    }
+
+    /// 帳號定了（伺服器答的，或從它答的清單裡選的）：指令列上從此也說它。/ The account settled (the server's answer, or
+    /// one picked from the list it gave): from now on the command line says it too.
+    pub(super) fn with(self, known: (i64, String)) -> Self {
+        Self { account: Some(known.1.clone()), known: Some(known), ..self }
+    }
+
+    /// 要用的帳號（編號、名稱）：伺服器答過就用那次的答案，否則現在問（[`account`]）。/ The account to use (id, name):
+    /// the server's earlier answer when there is one, else asked now ([`account`]).
+    pub(super) fn settled(&self, api: &Api) -> Result<(i64, String)> {
+        match &self.known {
+            Some(known) => Ok(known.clone()),
+            None => account(api, &self.tunnel, self.account.as_deref()),
+        }
+    }
+}
+
 /// 這條隧道上要用哪個帳號（給了就照給的、否則預設、否則唯一的那個）。/ Which device account to use.
 pub(super) fn account(api: &Api, tunnel: &Value, wanted: Option<&str>) -> Result<(i64, String)> {
     let id = tunnel["id"].as_i64().unwrap_or_default();
@@ -71,7 +116,7 @@ pub(super) fn account(api: &Api, tunnel: &Value, wanted: Option<&str>) -> Result
     if let (1, Some(only)) = (list.len(), list.first()) {
         return Ok(only.clone());
     }
-    Err(choose::SeveralAccounts { tunnel: name_of(tunnel).to_string(), accounts: list.into_iter().map(|(_, n)| n).collect() }.into())
+    Err(choose::SeveralAccounts { tunnel: name_of(tunnel).to_string(), accounts: list }.into())
 }
 
 pub(super) fn label_list(t: &Value) -> Vec<String> {
@@ -316,12 +361,10 @@ fn status_groups(t: &Value, latency: Option<f64>, acc: Option<&[String]>, conn: 
 pub(crate) fn status(api: &Api, a: &StatusArgs) -> Result<()> {
     let d = dashboard(api)?;
     // 沒填、而且看得到好幾條：在終端機上就讓人選（只有一條時照舊就是它）。/ Left out with several in sight: on a terminal, pick (with only one it is that one, as before).
-    let target = match &a.tunnel {
-        Some(named) => named.clone(),
-        None if d.tunnels.len() > 1 && pick::may_ask(a.json) => choose::device(api, &d, &["status"], choose::For::Look, false)?,
-        None => String::new(),
+    let t = match &a.tunnel {
+        None if d.tunnels.len() > 1 && pick::may_ask(a.json) => choose::device(api, &d, &["status"], choose::For::Look, false)?.tunnel,
+        named => resolve(&d.tunnels, named.as_deref().unwrap_or(""))?.0,
     };
-    let (t, _) = resolve(&d.tunnels, &target)?;
     let id = t.at("id").as_i64().unwrap_or_default();
     let conn = ui::wait("Reading its connections", || api.get(&format!("/api/reverse/server/{id}/connections"))).unwrap_or(Value::Null);
     let acc = ui::wait("Reading its accounts", || accounts_of(api, std::slice::from_ref(&t))).pop().flatten();
