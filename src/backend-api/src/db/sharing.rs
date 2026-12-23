@@ -247,6 +247,23 @@ pub async fn allowed_username_ids(db: &Db, sharing_id: i64) -> sqlx::Result<Vec<
         .await
 }
 
+/// 這個人在各條隧道的允許清單上的帳號（編號），一次查完：同一條、還算數的分享，沒過期的列（同 [`get_live`] + [`allowed_username_ids`]）。
+/// The accounts (ids) this person is allowed on every tunnel, in one query: rows not run out, of shares that count, on
+/// the share's own tunnel (as [`get_live`] + [`allowed_username_ids`]).
+pub async fn usernames_allowed_to(db: &Db, user_id: i64) -> sqlx::Result<HashSet<i64>> {
+    let ids: Vec<i64> = sqlx::query_scalar(&format!(
+        "SELECT a.reverse_server_username_id FROM {S} s JOIN {A} a ON a.tunnel_sharing_id = s.id \
+         JOIN authorized_keys_reverseserverusernames u ON u.id = a.reverse_server_username_id AND u.reverse_server_id = s.tunnel_id \
+         WHERE s.shared_with_id = ? AND s.{A_PERSON} AND (a.expires_at IS NULL OR a.expires_at > ?) AND {}",
+        live("s.")
+    ))
+    .bind(user_id)
+    .bind(now_db())
+    .fetch_all(&db.read)
+    .await?;
+    Ok(ids.into_iter().collect())
+}
+
 /// 每個帳號在幾位 sharee 的允許清單上（沒過期的；ADMIN 不用清單、不算在內）。/ How many sharees' allow-lists hold each
 /// account (unexpired rows; ADMIN sharees need no list and are not counted).
 pub async fn allowed_counts(db: &Db, tunnel_id: i64) -> sqlx::Result<std::collections::HashMap<i64, i64>> {

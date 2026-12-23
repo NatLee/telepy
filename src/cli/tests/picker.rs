@@ -749,6 +749,45 @@ fn the_tunnel_list_is_read_once() {
     });
 }
 
+/// `telepy ls` 與 `status` 的帳號跟著清單一起來：一次請求。清單裡沒有（舊的伺服器不認得這個選項）才一條一條問，印出來的一樣。
+/// The accounts `telepy ls` and `status` show come with the list, in one request. A list without them (an older server
+/// does not know the option) has each tunnel asked for its own, and what is printed is the same.
+#[test]
+fn the_accounts_come_with_the_list() {
+    let with = |id: i64, name: &str, accounts: Option<&[&str]>| {
+        let mut t = tunnel(id, name, "online");
+        if let Some(a) = accounts {
+            t["accounts"] = json!(a);
+        }
+        t
+    };
+    let new = || vec![with(1, "box", Some(&["pi"])), with(2, "nas", Some(&["admin", "backup"])), with(3, "old", Some(&["pi"]))];
+    let old = || vec![with(1, "box", None), with(2, "nas", None), with(3, "old", None)];
+    let run = |tunnels: Vec<Value>, args: &[&str]| {
+        let (url, paths) = asked(tunnels, Duration::ZERO);
+        let home = tempfile::tempdir().unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_telepy"))
+            .args(args)
+            .env("HOME", home.path())
+            .env("TELEPY_CONFIG_DIR", home.path().join("config"))
+            .envs([("TELEPY_LANG", "en"), ("TELEPY_NO_KEYRING", "1"), ("TELEPY_NO_UPDATE_CHECK", "1"), ("TELEPY_TOKEN", "tpt_test"), ("TELEPY_UI", "plain")])
+            .env("TELEPY_URL", url)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        let asked = paths.lock().unwrap().iter().filter(|p| p.ends_with("/usernames")).count();
+        (String::from_utf8_lossy(&out.stdout).to_string(), asked)
+    };
+    for args in [&["ls"][..], &["ls", "--json"], &["status", "nas"], &["status", "nas", "--json"]] {
+        let ((now, one), (before, each)) = (run(new(), args), run(old(), args));
+        assert_eq!((one, each), (0, if args[0] == "ls" { 3 } else { 1 }), "{args:?}: requests for accounts");
+        assert_eq!(now, before, "{args:?}");
+        assert!(now.contains("admin") && now.contains("backup"), "{args:?}: {now}");
+    }
+    // 一個都沒有跟問不到是兩回事。/ None at all is not the same as unread.
+    assert!(run(vec![with(1, "box", Some(&[]))], &["ls", "--json"]).0.contains("\"accounts\": []"));
+}
+
 /// 選單裡選的那一台就是用的那一台，名稱怎麼取都一樣：`@box`（寫成字會讀成「沒寫通道、帳號 box」）、別條的編號（`4`）。
 /// 寫不出來的就說為什麼，照樣用它。只有一條、沒寫通道的 `vpn` 也是同一條路，不把名稱當成打的字再讀一次。
 /// The device picked in the menu is the one used, whatever its name: `@box` (as text it reads as "no tunnel, account

@@ -2,6 +2,8 @@
 //! 對應 Django 的 `TunnelPermissionManager` 與 `TunnelPermissionService.get_allowed_usernames`。
 //! Tunnel permission hierarchy and allowed-usernames resolution (pure logic + thin DB wrappers).
 
+use std::collections::HashMap;
+
 use crate::db::{self, tunnels::Tunnel, tunnels::UsernameWithCreator, Db};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -124,6 +126,35 @@ pub async fn allowed_usernames(db: &Db, user_id: i64, tunnel: &Tunnel) -> sqlx::
         }
         None => Ok(vec![]),
     }
+}
+
+/// 看得到的每一條隧道各能用哪些帳號（名稱，順序同 [`allowed_usernames`]）：答案跟一條一條問 [`allowed_usernames`] 一樣，但不管
+/// 幾條都是固定幾次查詢（`telepy ls` 要整份清單的）。沒列到的隧道 = 一個都沒有。
+/// The accounts usable on every tunnel in sight (names, in [`allowed_usernames`]' order): the same answer as asking
+/// [`allowed_usernames`] for each one, in a fixed number of queries however many there are (`telepy ls` wants the whole
+/// list). A tunnel not in the map has none.
+pub async fn accounts_by_tunnel(db: &Db, user_id: i64) -> sqlx::Result<HashMap<i64, Vec<String>>> {
+    let owners: HashMap<i64, i64> = db::tunnels::visible_to(db, user_id).await?.iter().map(|t| (t.id, t.user_id)).collect();
+    let ids: Vec<i64> = owners.keys().copied().collect();
+    let all = db::tunnels::usernames_of(db, &ids).await?;
+    let machine = db::machines::by_user(db, user_id).await?;
+    let (shares, _) = db::sharing::permission_context(db, user_id).await?;
+    let allowed = db::sharing::usernames_allowed_to(db, user_id).await?;
+    let mut out: HashMap<i64, Vec<String>> = HashMap::new();
+    for u in all {
+        let usable = match &machine {
+            Some(m) => m.tunnel_id == u.reverse_server_id && m.account == u.username,
+            None => match owners.get(&u.reverse_server_id).and_then(|owner| effective(user_id, *owner, shares.get(&u.reverse_server_id).map(String::as_str))) {
+                Some(e) if e.satisfies(Permission::Admin) => true,
+                Some(_) => allowed.contains(&u.id),
+                None => false,
+            },
+        };
+        if usable {
+            out.entry(u.reverse_server_id).or_default().push(u.username);
+        }
+    }
+    Ok(out)
 }
 
 /// 用「Telepy 的金鑰」（這條隧道的服務金鑰）以 `login` 登入區網跳板的目標：owner / ADMIN 可以用任何名稱（隧道是他們管的）；

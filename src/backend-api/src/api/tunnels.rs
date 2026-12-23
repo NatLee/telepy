@@ -177,10 +177,30 @@ async fn single_json(state: &AppState, user_id: i64, t: &Tunnel) -> ApiResult<Va
     Ok(v)
 }
 
-#[utoipa::path(get, path = "/api/reverse/server/dashboard", tag = "Reverse Server Keys", security(("bearer" = [])), responses((status = 200, description = "Tunnels visible to the user plus live port status and latency", body = super::schemas::Dashboard)))]
-async fn dashboard(State(state): State<AppState>, AuthUser(user): AuthUser, d: Delegated) -> ApiResult<Json<Value>> {
+/// 清單的選項（query string）。/ Options of the list.
+#[derive(Debug, Deserialize, Default)]
+#[serde(default)]
+struct DashboardOptions {
+    accounts: Option<bool>,
+}
+
+/// `accounts=true`：每一條多一個 `accounts`（這個人能用的裝置帳號的名稱）——`telepy ls` 要整份清單的，一條一條問
+/// `…/{id}/usernames` 會是幾十次請求。網頁不用，所以沒說就不查。
+/// `accounts=true`: every tunnel also carries `accounts` (the names of the device accounts this person may use). `telepy ls`
+/// wants them for the whole list, which took one `…/{id}/usernames` request per tunnel; the web page does not, so they
+/// are only read when asked for.
+#[utoipa::path(get, path = "/api/reverse/server/dashboard", tag = "Reverse Server Keys", security(("bearer" = [])), params(("accounts" = Option<bool>, Query, description = "Also give each tunnel's `accounts`: the names of the device accounts the caller may use on it (default false)")), responses((status = 200, description = "Tunnels visible to the user plus live port status and latency", body = super::schemas::Dashboard)))]
+async fn dashboard(State(state): State<AppState>, AuthUser(user): AuthUser, d: Delegated, Query(opts): Query<DashboardOptions>) -> ApiResult<Json<Value>> {
+    let mut tunnels = restrict(list_json(&state, user.id, user.is_superuser).await?, &d);
+    if opts.accounts == Some(true) {
+        let accounts = permissions::accounts_by_tunnel(&state.db, user.id).await?;
+        for t in &mut tunnels {
+            let names = t.get("id").and_then(Value::as_i64).and_then(|id| accounts.get(&id)).map(Vec::as_slice).unwrap_or(&[]);
+            t.put("accounts", json!(names));
+        }
+    }
     Ok(Json(json!({
-        "tunnels": restrict(list_json(&state, user.id, user.is_superuser).await?, &d),
+        "tunnels": tunnels,
         "ports": ports_json(&state).await?,
         "latency": latency_json(&state),
     })))

@@ -610,6 +610,87 @@ async fn shared_with_names_go_to_owner_and_admin_sharees_only() {
     assert!(item(&r.json)["shared_with"].is_null(), "an expired ADMIN raise no longer shows the list");
 }
 
+/// `dashboard?accounts=true` 給的帳號跟一條一條問 `…/{id}/usernames` 一樣，不管看的人是誰：擁有者、ADMIN、有允許清單的、清單空的、
+/// 清單過期的、暫時升級已經到期的、分享到期的、通道 token 的身分。沒說就沒有那一欄。
+/// The accounts `dashboard?accounts=true` gives are those `…/{id}/usernames` gives one tunnel at a time, whoever looks:
+/// the owner, an ADMIN, someone with an allow-list, an empty one, one that ran out, a temporary raise that ran out, a
+/// share that ran out, a tunnel token's identity. Not asked for, the field is not there.
+#[tokio::test]
+async fn the_list_gives_the_accounts_each_tunnel_gives() {
+    use telepy_server::db::{machines, sharing, tunnels, users};
+    use telepy_server::permissions::{accounts_by_tunnel, allowed_usernames};
+    const PAST: &str = "2000-01-01 00:00:00.000000";
+    let app = common::spawn().await;
+    let db = &app.state.db;
+    let owner_token = app.login("owner", "pw").await;
+    let owner = app.get("/api/auth/user/profile", Some(&owner_token)).await.json["id"].as_i64().unwrap();
+    let mut made = Vec::new();
+    for (name, port, accounts) in [("box", 40001, &["root", "pi"][..]), ("nas", 40002, &["admin", "root", "backup"]), ("bare", 40003, &[])] {
+        let key = format!("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq4u5n7tS1kO6o4m3yQ0tYQd6v7Jc5Zq8Hh3n5{port} {name}");
+        let t = tunnels::create(db, tunnels::NewTunnel { user_id: owner, host_friendly_name: name, key: &key, reverse_port: port, description: None }).await.unwrap();
+        let mut ids = Vec::new();
+        for a in accounts {
+            ids.push(tunnels::username_create(db, owner, t.id, a).await.unwrap().id);
+        }
+        made.push((t, ids));
+    }
+    let (boxes, nas) = (&made[0], &made[1]);
+    // (誰, box 的權限, box 的允許清單, nas 的權限, nas 的允許清單) / (who, on box, allowed there, on nas, allowed there)
+    let mut people = vec![("owner", owner)];
+    for (name, on_box, on_nas) in [
+        ("admin2", Some(("admin", vec![])), None),
+        ("editor", Some(("edit", vec![1])), Some(("view", vec![0, 2]))),
+        ("viewer", Some(("view", vec![])), Some(("view", vec![1]))),
+        ("late", Some(("view", vec![0, 1])), Some(("edit", vec![1]))),
+        ("raised", Some(("admin", vec![0])), None),
+        ("ended", Some(("view", vec![0])), Some(("admin", vec![]))),
+    ] {
+        let u = users::create(db, users::NewUser { username: name, password_hash: "!", email: "", first_name: "", last_name: "" }).await.unwrap();
+        for ((t, ids), share) in [(boxes, on_box), (nas, on_nas)] {
+            if let Some((level, allowed)) = share {
+                let s = sharing::create(db, t.id, owner, u.id, level, None).await.unwrap();
+                sharing::add_allowed_usernames(db, s.id, t.id, &allowed.iter().map(|i: &usize| ids[*i]).collect::<Vec<_>>()).await.unwrap();
+            }
+        }
+        people.push((name, u.id));
+    }
+    let id_of = |who: &str| people.iter().find(|(n, _)| *n == who).unwrap().1;
+    for (sql, who) in [
+        ("UPDATE tunnels_tunnelsharingallowedusername SET expires_at = ? WHERE tunnel_sharing_id IN (SELECT id FROM tunnels_tunnelsharing WHERE shared_with_id = ?)", "late"),
+        ("UPDATE tunnels_tunnelsharing SET base_permission = 'view', permission_until = ? WHERE shared_with_id = ?", "raised"),
+        ("UPDATE tunnels_tunnelsharing SET expires_at = ? WHERE shared_with_id = ?", "ended"),
+    ] {
+        assert!(sqlx::query(sql).bind(PAST).bind(id_of(who)).execute(&db.write).await.unwrap().rows_affected() > 0, "{who}");
+    }
+    let machine = machines::create(db, nas.0.id, "backup", owner, "nas-token").await.unwrap();
+    people.push(("machine", machine.user_id));
+
+    let mut told = std::collections::BTreeMap::new();
+    for (who, id) in &people {
+        let all = accounts_by_tunnel(db, *id).await.unwrap();
+        for (t, _) in &made {
+            let one: Vec<String> = allowed_usernames(db, *id, t).await.unwrap().into_iter().map(|u| u.username).collect();
+            assert_eq!(all.get(&t.id).cloned().unwrap_or_default(), one, "{who} on {}", t.host_friendly_name);
+            told.insert((*who, t.host_friendly_name.as_str()), one.join(","));
+        }
+    }
+    // 兩邊一樣還不夠，也要真的是該有的那些。/ Equal is not enough: they are also the right ones.
+    let expected = [
+        ("owner", "root,pi", "admin,root,backup"), ("admin2", "root,pi", ""), ("editor", "pi", "admin,backup"), ("viewer", "", "root"),
+        ("late", "", ""), ("raised", "root", ""), ("ended", "", ""), ("machine", "", "backup"),
+    ];
+    for (who, on_box, on_nas) in expected {
+        assert_eq!((told[&(who, "box")].as_str(), told[&(who, "nas")].as_str(), told[&(who, "bare")].as_str()), (on_box, on_nas, ""), "{who}");
+    }
+
+    let r = app.get("/api/reverse/server/dashboard?accounts=true", Some(&owner_token)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let given: Vec<Value> = r.json["tunnels"].as_array().unwrap().iter().map(|t| t["accounts"].clone()).collect();
+    assert_eq!(given, vec![json!(["root", "pi"]), json!(["admin", "root", "backup"]), json!([])]);
+    let r = app.get("/api/reverse/server/dashboard", Some(&owner_token)).await;
+    assert!(r.json["tunnels"].as_array().unwrap().iter().all(|t| t.get("accounts").is_none()), "{}", r.text);
+}
+
 /// 一次性 data migration：非 ADMIN 被分享者以前自己建的 username 全部刪掉（連同允許清單、預設值），之後不再跑。
 #[tokio::test]
 async fn legacy_sharee_usernames_are_dropped_once() {
