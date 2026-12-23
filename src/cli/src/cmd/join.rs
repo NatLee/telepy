@@ -48,16 +48,18 @@ pub(crate) fn run_step(t: &Value) -> Option<(ui::Mark, String)> {
     if s(t, "phase") == "verified" {
         return None;
     }
-    let who = match (run.at("account").as_str(), run.at("level").as_str()) {
-        (Some(a), Some(l)) => format!(" as {a} ({l} service)"),
-        (Some(a), None) => format!(" as {a}"),
-        _ => String::new(),
-    };
-    let code = run.at("code").as_str().map(|c| format!(" ({c})")).unwrap_or_default();
+    let code = run.at("code").as_str();
     Some(match (state, s(t, "phase")) {
-        ("failed", _) => (ui::Mark::Bad, format!("The join failed on the device{code}.")),
-        ("unknown", _) => (ui::Mark::Bad, format!("Telepy can't tell how the join on the device went{code}.")),
-        (_, "waiting") => (ui::Mark::Off, format!("Running the join on the device{who}.")),
+        ("failed", _) => (ui::Mark::Bad, code.map_or_else(|| ts!("The join failed on the device.").to_string(), |c| tr!("The join failed on the device ({c}).", c = c))),
+        ("unknown", _) => (ui::Mark::Bad, code.map_or_else(|| ts!("Telepy can't tell how the join on the device went.").to_string(), |c| tr!("Telepy can't tell how the join on the device went ({c}).", c = c))),
+        (_, "waiting") => (
+            ui::Mark::Off,
+            match (run.at("account").as_str(), run.at("level").as_str()) {
+                (Some(a), Some(l)) => tr!("Running the join on the device as {a} ({l} service).", a = a, l = l),
+                (Some(a), None) => tr!("Running the join on the device as {a}.", a = a),
+                _ => ts!("Running the join on the device.").to_string(),
+            },
+        ),
         _ => return None,
     })
 }
@@ -65,24 +67,23 @@ pub(crate) fn run_step(t: &Value) -> Option<(ui::Mark, String)> {
 /// 代跑被拒（409 等）時說的話，附回頭路：在裝置上自己跑的那一行。純函式。/ What a refused run says (409 and such), with
 /// the way back: the line to run on the device yourself. Pure.
 pub(crate) fn now_refusal(body: &Value, tunnel: &str) -> String {
-    let said = body.at("error").as_str().or_else(|| body.at("detail").as_str()).unwrap_or("Telepy can't run the rejoin on this device.");
+    // 伺服器的話是英文、不翻（它自己的字）；前面加的那句才是這次的語言。/ The server's words are its own, in English;
+    // the sentence put in front is in this run's language.
+    let said = body.at("error").as_str().or_else(|| body.at("detail").as_str()).unwrap_or(ts!("Telepy can't run the rejoin on this device."));
     let why = match s(body, "code") {
-        "device_offline" => "The device is offline, so Telepy can't reach it through its tunnel.",
-        "platform" => "Telepy runs the rejoin itself on Linux, OpenWrt and Windows devices only.",
-        "windows_sign_in" => "The tunnel starts when its account signs in to Windows, and Telepy can't start one inside that session.",
-        "needs_admin" => "The tunnel starts with the computer, and Telepy's login there isn't an administrator's.",
-        "needs_root" => "The tunnel runs as a system service, and Telepy can't log in to the device as root.",
-        "unknown_owner" => "Telepy can't log in as the account that runs the tunnel's service.",
-        "unknown_level" => "Telepy can't tell which service runs the tunnel on the device.",
-        "busy" => "Something else is changing this tunnel's service on the device right now; try again in a minute.",
-        "no_public_url" => "Telepy has no public address set, so it can't point the device back at itself.",
-        _ => "",
+        "device_offline" => Some(ts!("The device is offline, so Telepy can't reach it through its tunnel.")),
+        "platform" => Some(ts!("Telepy runs the rejoin itself on Linux, OpenWrt and Windows devices only.")),
+        "windows_sign_in" => Some(ts!("The tunnel starts when its account signs in to Windows, and Telepy can't start one inside that session.")),
+        "needs_admin" => Some(ts!("The tunnel starts with the computer, and Telepy's login there isn't an administrator's.")),
+        "needs_root" => Some(ts!("The tunnel runs as a system service, and Telepy can't log in to the device as root.")),
+        "unknown_owner" => Some(ts!("Telepy can't log in as the account that runs the tunnel's service.")),
+        "unknown_level" => Some(ts!("Telepy can't tell which service runs the tunnel on the device.")),
+        "busy" => Some(ts!("Something else is changing this tunnel's service on the device right now; try again in a minute.")),
+        "no_public_url" => Some(ts!("Telepy has no public address set, so it can't point the device back at itself.")),
+        _ => None,
     };
-    let mut text = said.to_string();
-    if !why.is_empty() && !said.contains(why) {
-        text = format!("{why}\n{said}");
-    }
-    format!("{text}\nRun it on the device yourself instead: telepy rejoin {tunnel} --print")
+    let text = why.map_or_else(|| said.to_string(), |why| format!("{why}\n{said}"));
+    format!("{text}\n{}", tr!("Run it on the device yourself instead: telepy rejoin {tunnel} --print"))
 }
 
 /// 代跑收尾了沒有（成功、失敗或看不出結果）；沒有代跑也算。純函式。/ Whether a run settled (finished, failed or
@@ -107,12 +108,12 @@ pub(crate) fn ambiguous_number(tunnels: &[Value], raw: &str) -> Option<String> {
     let id = raw.trim().parse::<i64>().ok()?;
     let by_name = tunnels.iter().find(|t| name_of(t) == raw.trim())?;
     let by_id = tunnels.iter().find(|t| t.at("id").as_i64() == Some(id))?;
-    (by_name.at("id") != by_id.at("id")).then(|| format!("'{raw}' is the name of tunnel #{} and the id of '{}': name the tunnel the other way to be sure which one restarts.", by_name.at("id"), name_of(by_id)))
+    (by_name.at("id") != by_id.at("id")).then(|| tr!("'{raw}' is the name of tunnel #{} and the id of '{}': name the tunnel the other way to be sure which one restarts.", by_name.at("id"), name_of(by_id)))
 }
 
 /// 代跑的開頭警告（stderr）。純函式。/ The warning before a run (standard error). Pure.
 pub(crate) fn now_warning(tunnel: &str) -> String {
-    format!("Rejoining {tunnel} on its device now. Its tunnel restarts; if the new service can't connect, the device stays offline until someone runs the command on it. This runs once and is never retried.")
+    tr!("Rejoining {tunnel} on its device now. Its tunnel restarts; if the new service can't connect, the device stays offline until someone runs the command on it. This runs once and is never retried.")
 }
 
 /// 檢查使用者給的票 id：伺服器發的是英數字（現在 12 個）。其他字元一律拒絕——id 會接在網址路徑後面，`../` 會讓
@@ -123,10 +124,10 @@ pub(crate) fn now_warning(tunnel: &str) -> String {
 pub(crate) fn ticket_id(raw: &str) -> Result<&str> {
     let id = raw.trim();
     if id.starts_with("tpj_") {
-        bail!("That is the join command's one-time token, not its id: use the id telepy join printed (or the one on the web page). Keep the token to yourself; cancel the command if it was shared.");
+        bail!(ts!("That is the join command's one-time token, not its id: use the id telepy join printed (or the one on the web page). Keep the token to yourself; cancel the command if it was shared."));
     }
     if id.is_empty() || id.len() > 64 || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
-        bail!("A join command's id is letters and digits only, as telepy join printed it.");
+        bail!(ts!("A join command's id is letters and digits only, as telepy join printed it."));
     }
     Ok(id)
 }
@@ -179,27 +180,23 @@ fn kind_of(t: &Value) -> Option<&str> {
 /// 就給那一種。/ `service` = what a rejoin's answer says the device is ([`kind_of`]): that kind's command unless a flag
 /// says otherwise.
 pub(crate) fn choose(asked: Option<Flavour>, level: Option<&str>, service: Option<&str>, rejoin: bool) -> (Flavour, &'static str) {
-    const DOCKER: &str = "The tunnel runs in a Docker container that Docker keeps running. Run it as an account that may log in; it asks for sudo only when Docker needs it.";
-    const COMPOSE: &str = "The tunnel runs in a container from a compose file the command writes next to the tunnel's settings (~/.ssh). It asks for sudo only when Docker needs it.";
-    const REPLACES_SYSTEM: &str = "Its tunnel runs as a system service, which only root can replace, so the command uses sudo; from then on Docker keeps the tunnel running.";
     if let (Some(f @ (Flavour::Docker | Flavour::Compose)), Some("system")) = (asked, level) {
-        return (f, REPLACES_SYSTEM);
+        return (f, ts!("Its tunnel runs as a system service, which only root can replace, so the command uses sudo; from then on Docker keeps the tunnel running."));
     }
-    const OPENWRT: &str = "Run it on the router as root (ssh in, or its web console): wget fetches the script, and the tunnel runs as a procd service that starts at boot.";
     match (asked, service) {
-        (Some(Flavour::OpenWrt), _) | (None, Some("openwrt")) => return (Flavour::OpenWrt, OPENWRT),
-        (Some(Flavour::Windows), _) | (None, Some("windows")) => return (Flavour::Windows, "Paste it into PowerShell or cmd on the Windows PC: as administrator the tunnel starts at boot, otherwise when that account signs in."),
-        (Some(Flavour::Docker), _) | (None, Some("docker")) => return (Flavour::Docker, DOCKER),
-        (Some(Flavour::Compose), _) | (None, Some("compose")) => return (Flavour::Compose, COMPOSE),
+        (Some(Flavour::OpenWrt), _) | (None, Some("openwrt")) => return (Flavour::OpenWrt, ts!("Run it on the router as root (ssh in, or its web console): wget fetches the script, and the tunnel runs as a procd service that starts at boot.")),
+        (Some(Flavour::Windows), _) | (None, Some("windows")) => return (Flavour::Windows, ts!("Paste it into PowerShell or cmd on the Windows PC: as administrator the tunnel starts at boot, otherwise when that account signs in.")),
+        (Some(Flavour::Docker), _) | (None, Some("docker")) => return (Flavour::Docker, ts!("The tunnel runs in a Docker container that Docker keeps running. Run it as an account that may log in; it asks for sudo only when Docker needs it.")),
+        (Some(Flavour::Compose), _) | (None, Some("compose")) => return (Flavour::Compose, ts!("The tunnel runs in a container from a compose file the command writes next to the tunnel's settings (~/.ssh). It asks for sudo only when Docker needs it.")),
         _ => {}
     }
     match (asked == Some(Flavour::NoSudo), level) {
-        (true, Some("system")) => (Flavour::NoSudo, "Without sudo, as asked; but this tunnel runs as a system service, so the script stops without changing anything unless it runs as root."),
-        (true, _) => (Flavour::NoSudo, "Without sudo the tunnel runs as a user service of the account that runs it, which may stop when that account signs out."),
-        (false, Some("user")) => (Flavour::NoSudo, "Its tunnel runs as a user service, so the command has no sudo: run it as the account that holds the tunnel's key."),
-        (false, Some("system")) => (Flavour::Sudo, "Its tunnel runs as a system service, so the command uses sudo."),
-        (false, _) if rejoin => (Flavour::Sudo, "Telepy hasn't seen how its tunnel runs yet: this is the command for a system service; --no-sudo prints the one for a user service."),
-        (false, _) => (Flavour::Sudo, "With sudo the tunnel runs as a system service that survives reboots, and Telepy logs in as the account that ran sudo; --no-sudo prints the command for a user service."),
+        (true, Some("system")) => (Flavour::NoSudo, ts!("Without sudo, as asked; but this tunnel runs as a system service, so the script stops without changing anything unless it runs as root.")),
+        (true, _) => (Flavour::NoSudo, ts!("Without sudo the tunnel runs as a user service of the account that runs it, which may stop when that account signs out.")),
+        (false, Some("user")) => (Flavour::NoSudo, ts!("Its tunnel runs as a user service, so the command has no sudo: run it as the account that holds the tunnel's key.")),
+        (false, Some("system")) => (Flavour::Sudo, ts!("Its tunnel runs as a system service, so the command uses sudo.")),
+        (false, _) if rejoin => (Flavour::Sudo, ts!("Telepy hasn't seen how its tunnel runs yet: this is the command for a system service; --no-sudo prints the one for a user service.")),
+        (false, _) => (Flavour::Sudo, ts!("With sudo the tunnel runs as a system service that survives reboots, and Telepy logs in as the account that ran sudo; --no-sudo prints the command for a user service.")),
     }
 }
 
@@ -226,22 +223,41 @@ fn rejoin_of(t: &Value) -> Option<i64> {
 /// 這張票到了哪一步，一句話（給人看）。純函式。/ Where a ticket is, in one sentence. Pure.
 pub(crate) fn step(t: &Value) -> (ui::Mark, String) {
     let name = t.at("tunnel_name").as_str().filter(|n| !n.is_empty());
-    let named = |fallback: &str| name.map(|n| format!("'{n}'")).unwrap_or_else(|| fallback.to_string());
     let detail = t.at("detail").as_str().filter(|d| !d.is_empty());
     if let Some(text) = run_step(t) {
         return text;
     }
     match s(t, "phase") {
-        "waiting" => (ui::Mark::Off, detail.map(str::to_string).unwrap_or_else(|| "Waiting for the device to run the command.".to_string())),
-        "registered" => (ui::Mark::Off, format!("The device registered{}; waiting for its tunnel to connect.", name.map(|n| format!(" as '{n}'")).unwrap_or_default())),
-        "connected" => (ui::Mark::Off, format!("{} is connected; Telepy is logging in once to check.", named("The tunnel"))),
+        "waiting" => (ui::Mark::Off, detail.map(str::to_string).unwrap_or_else(|| ts!("Waiting for the device to run the command.").to_string())),
+        "registered" => (
+            ui::Mark::Off,
+            match name {
+                Some(n) => tr!("The device registered as '{n}'; waiting for its tunnel to connect.", n = n),
+                None => ts!("The device registered; waiting for its tunnel to connect.").to_string(),
+            },
+        ),
+        "connected" => (
+            ui::Mark::Off,
+            match name {
+                Some(n) => tr!("'{n}' is connected; Telepy is logging in once to check.", n = n),
+                None => ts!("The tunnel is connected; Telepy is logging in once to check.").to_string(),
+            },
+        ),
         "verified" => {
-            let how = if rejoin_of(t).is_some() { "rejoined" } else { "joined" };
-            let who = t.at("username").as_str().map(|u| format!(" as {u}")).unwrap_or_default();
-            (ui::Mark::Ok, format!("{} {how}: Telepy logged in{who} through the tunnel.", named("The device")))
+            let said = match (name, rejoin_of(t).is_some(), t.at("username").as_str()) {
+                (Some(n), true, Some(u)) => tr!("'{n}' rejoined: Telepy logged in as {u} through the tunnel.", n = n, u = u),
+                (Some(n), true, None) => tr!("'{n}' rejoined: Telepy logged in through the tunnel.", n = n),
+                (Some(n), false, Some(u)) => tr!("'{n}' joined: Telepy logged in as {u} through the tunnel.", n = n, u = u),
+                (Some(n), false, None) => tr!("'{n}' joined: Telepy logged in through the tunnel.", n = n),
+                (None, true, Some(u)) => tr!("The device rejoined: Telepy logged in as {u} through the tunnel.", u = u),
+                (None, true, None) => ts!("The device rejoined: Telepy logged in through the tunnel.").to_string(),
+                (None, false, Some(u)) => tr!("The device joined: Telepy logged in as {u} through the tunnel.", u = u),
+                (None, false, None) => ts!("The device joined: Telepy logged in through the tunnel.").to_string(),
+            };
+            (ui::Mark::Ok, said)
         }
-        "failed" => (ui::Mark::Bad, detail.unwrap_or("The join failed.").to_string()),
-        other => (ui::Mark::Off, format!("Step: {other}.")),
+        "failed" => (ui::Mark::Bad, detail.unwrap_or(ts!("The join failed.")).to_string()),
+        other => (ui::Mark::Off, tr!("Step: {other}.")),
     }
 }
 
@@ -252,35 +268,42 @@ pub(crate) fn step(t: &Value) -> (ui::Mark, String) {
 /// failure. Pure.
 pub(crate) fn gone_text(id: &str, last: Option<&Value>, now: i64) -> String {
     let Some(t) = last else {
-        return format!("Telepy knows no join command '{id}': it was cancelled or has expired (or an older Telepy server restarted: those kept join commands in memory only).");
+        let never_seen = tr!("Telepy knows no join command '{id}': it was cancelled or has expired (or an older Telepy server restarted: those kept join commands in memory only).");
+        return never_seen;
     };
     let expires = t.at("expires_at").as_str().and_then(table::parse_iso);
     match expires {
         Some(at) if at <= now => {
             let when = ui::moment(s(t, "expires_at"), now);
-            if s(t, "phase") == "waiting" {
-                format!("The join command expired ({when}) before the device used it.")
-            } else {
-                format!("Telepy stopped following join command '{id}' ({when}) before it was done; the last step it saw: {}.", s(t, "phase"))
+            match (s(t, "phase") == "waiting", rejoin_of(t).is_some()) {
+                (true, true) => tr!("The join command expired ({when}) before the device used it.\n  Make a new one: telepy rejoin <tunnel> --print"),
+                (true, false) => tr!("The join command expired ({when}) before the device used it.\n  Make a new one: telepy join --print"),
+                (false, _) => tr!("Telepy stopped following join command '{id}' ({when}) before it was done; the last step it saw: {}.", s(t, "phase")),
             }
         }
-        _ => format!("Telepy no longer knows join command '{id}' (it was cancelled, or an older Telepy server restarted: those kept join commands in memory only), so whether the device {} can't be told from here.", if rejoin_of(t).is_some() { "rejoined" } else { "joined" }),
+        _ if rejoin_of(t).is_some() => tr!("Telepy no longer knows join command '{id}' (it was cancelled, or an older Telepy server restarted: those kept join commands in memory only), so whether the device rejoined can't be told from here."),
+        _ => tr!("Telepy no longer knows join command '{id}' (it was cancelled, or an older Telepy server restarted: those kept join commands in memory only), so whether the device joined can't be told from here."),
     }
 }
 
 /// 通道現在的樣子（重新加入的結果查不到時，至少說這個）。純函式。
 /// The tunnel as it is now (said when a rejoin's result can't be known). Pure.
 pub(crate) fn tunnel_now(t: &Value, now: i64, rejoin: bool) -> String {
-    let mut text = format!("'{}' is {}", name_of(t), s(t, "health"));
-    for (k, v) in address_lines(t.at("endpoint")) {
-        match k {
-            "connected" => text.push_str(&format!(", connected {}", v.strip_prefix("since ").map(|at| format!("since {}", ui::moment(at, now))).unwrap_or(v))),
-            "last seen" => text.push_str(&format!(", last seen {}", ui::moment(&v, now))),
-            _ => {}
-        }
+    let (name, health) = (name_of(t), lang::value::health(s(t, "health")));
+    // 連上的時刻與最後看到的時刻只會有一個（`address_lines`）。/ Only one of "connected" and "last seen" is there (`address_lines`).
+    let when = address_lines(t.at("endpoint")).into_iter().find_map(|(k, v)| match k {
+        "connected" => Some((true, ui::moment(v.strip_prefix("since ").unwrap_or(&v), now))),
+        "last seen" => Some((false, ui::moment(&v, now))),
+        _ => None,
+    });
+    match (when, rejoin) {
+        (Some((true, at)), true) => tr!("'{name}' is {health}, connected since {at} now; that can't confirm this rejoin's result."),
+        (Some((true, at)), false) => tr!("'{name}' is {health}, connected since {at} now; that can't confirm this join's result."),
+        (Some((false, at)), true) => tr!("'{name}' is {health}, last seen {at} now; that can't confirm this rejoin's result."),
+        (Some((false, at)), false) => tr!("'{name}' is {health}, last seen {at} now; that can't confirm this join's result."),
+        (None, true) => tr!("'{name}' is {health} now; that can't confirm this rejoin's result."),
+        (None, false) => tr!("'{name}' is {health} now; that can't confirm this join's result."),
     }
-    text.push_str(if rejoin { " now; that can't confirm this rejoin's result." } else { " now; that can't confirm this join's result." });
-    text
 }
 
 /// 被拒的原因換成一句人話與該跑的指令（加入要 `tunnels:join`）。不是這幾種就 None（照一般的錯誤印）。純函式。
@@ -291,15 +314,15 @@ pub(crate) fn refusal_text(status: u16, body: &Value, server: &str, token: bool)
         return None;
     }
     match (s(body, "code"), s(body, "scope")) {
-        ("token_scope", "tunnels:join") if token => Some(format!(
+        ("token_scope", "tunnels:join") if token => Some(tr!(
             "This API token was not given tunnels:join, which join commands need.\nMake a token with tunnels:join (or tunnels:manage) on the API page and use that one, or sign in with the browser and tick tunnels:join on the approval page: telepy login {server}\n(A token in TELEPY_TOKEN, TELEPY_TOKEN_FILE or --token is used instead of any sign-in: change or unset it first.)"
         )),
-        ("token_scope", "tunnels:join") => Some(format!(
+        ("token_scope", "tunnels:join") => Some(tr!(
             "This sign-in may not make join commands: that needs tunnels:join, which the approval page leaves unticked.\nSign in again and tick tunnels:join: telepy login {server}\nOr use an API token with tunnels:join (or tunnels:manage): telepy login {server} --with-token -"
         )),
         // 還不認得 tunnels:join 的伺服器：加入指令要 tunnels:manage，只有 API token 拿得到。/ A server without tunnels:join yet: joins need tunnels:manage, which only API tokens carry.
-        ("token_scope", "tunnels:manage") => Some(format!("This Telepy server is older: its join commands need tunnels:manage, which only API tokens have.\nUse an API token with tunnels:manage: telepy login {server} --with-token -")),
-        ("token_tunnels", _) => Some(format!(
+        ("token_scope", "tunnels:manage") => Some(tr!("This Telepy server is older: its join commands need tunnels:manage, which only API tokens have.\nUse an API token with tunnels:manage: telepy login {server} --with-token -")),
+        ("token_tunnels", _) => Some(tr!(
             "A token limited to some tunnels can't make or follow join commands (a join puts a machine on your account).\nUse a token without a tunnel limit, or sign in with the browser: telepy login {server}"
         )),
         _ => None,
@@ -372,14 +395,17 @@ pub(crate) fn stopped_text(id: &str, expires: Option<&str>, phase: Option<&str>,
     // Telepy 在裝置上代跑的：腳本已經在跑，取消不了，只能再看。/ Run by Telepy: the script is already running on the
     // device; it can't be cancelled, only followed.
     if run {
-        return (format!("Stopped waiting. Telepy goes on running the rejoin on the device ({id})."), format!("Follow it again: telepy join wait {id}"));
+        return (tr!("Stopped waiting. Telepy goes on running the rejoin on the device ({id})."), tr!("Follow it again: telepy join wait {id}"));
     }
     // 裝置已經用了這行指令：取消不了，只能再看。/ The device used the command already: it can't be cancelled, only followed.
     if phase.is_some_and(|p| p != "waiting") {
-        return (format!("Stopped waiting. The device already used join command {id}; Telepy goes on checking it."), format!("Follow it again: telepy join wait {id}"));
+        return (tr!("Stopped waiting. The device already used join command {id}; Telepy goes on checking it."), tr!("Follow it again: telepy join wait {id}"));
     }
-    let until = expires.map(|e| format!("; it works until {}", ui::moment(e, now))).unwrap_or_default();
-    (format!("Stopped waiting. Join command {id} was not cancelled{until}."), format!("Follow it again: telepy join wait {id}  ·  cancel it: telepy join cancel {id}"))
+    let stopped = match expires {
+        Some(e) => tr!("Stopped waiting. Join command {id} was not cancelled; it works until {}.", ui::moment(e, now)),
+        None => tr!("Stopped waiting. Join command {id} was not cancelled."),
+    };
+    (stopped, tr!("Follow it again: telepy join wait {id}  ·  cancel it: telepy join cancel {id}"))
 }
 
 /// Ctrl+C（或終端機關掉、被要求結束）：停下來、說票還在，結束碼 130（不取消票）。/ Ctrl+C (or a closed terminal, or a
@@ -417,7 +443,7 @@ pub(crate) fn wait_for(api: &Api, id: &str, start: Option<Value>) -> Result<i32>
     let is_run = |t: Option<&Value>| t.is_some_and(|t| !t.at("run").is_null());
     let seen = std::sync::Arc::new(std::sync::Mutex::new((field(start.as_ref(), "expires_at"), field(start.as_ref(), "phase"), is_run(start.as_ref()))));
     stop_on_ctrl_c(id.to_string(), seen.clone());
-    let end = ui::wait("Waiting for the device", || {
+    let end = ui::wait(ts!("Waiting for the device"), || {
         follow(
             start,
             || look_up(api, id),
@@ -437,13 +463,13 @@ pub(crate) fn wait_for(api: &Api, id: &str, start: Option<Value>) -> Result<i32>
             },
         )
     })
-    .map_err(|e| e.context(format!("telepy join wait {id} picks it up again")))?;
+    .map_err(|e| e.context(tr!("telepy join wait {id} picks it up again")))?;
     match end {
         WaitEnd::Verified(t) => {
             let (mark, text) = step(&t);
             ui::say(mark, &text);
             if let Some(name) = t.at("tunnel_name").as_str().filter(|n| !n.is_empty()) {
-                ui::hint(&format!("Try it: telepy ssh {name}"));
+                ui::hint(&tr!("Try it: telepy ssh {name}"));
             }
             Ok(0)
         }
@@ -481,37 +507,47 @@ fn hand_out(api: &Api, t: &Value, out: &JoinOutput) -> Result<i32> {
         // 票已經開了，但用不上：收回，免得佔著名額到過期。/ A ticket nobody can use: give it back rather than let it count
         // against the limit until it expires.
         let gone = ticket_id(&id).is_ok_and(|id| api.json(Method::DELETE, &format!("/api/reverse/join/{id}"), None).is_ok());
-        let left = if gone || id.is_empty() { String::new() } else { format!(" Its unused command {id} is still open: telepy join cancel {id}") };
-        bail!("Telepy's answer has no {} for the device; update the server or telepy (`telepy update`).{left}", flavour.field());
+        let field = flavour.field();
+        if gone || id.is_empty() {
+            bail!(tr!("Telepy's answer has no {field} for the device; update the server or telepy (`telepy update`)."));
+        }
+        bail!(tr!("Telepy's answer has no {field} for the device; update the server or telepy (`telepy update`). Its unused command {id} is still open: telepy join cancel {id}"));
     }
-    let (what, place) = match t.at("tunnel_name").as_str() {
-        Some(name) if rejoin_of(t).is_some() => (format!("Rejoin command {id} for '{name}'"), "on its device"),
-        _ if rejoin_of(t).is_some() => (format!("Rejoin command {id}"), "on its device"),
-        _ => (format!("Join command {id}"), "on the device"),
-    };
+    let name = t.at("tunnel_name").as_str();
+    let rejoin = rejoin_of(t).is_some();
     if out.json {
         print_json(&json_answer(t, flavour))?;
-        ui::say(ui::Mark::Ok, &format!("{what}: run its command (.command in the JSON) {place}."));
+        let said = match name {
+            Some(name) if rejoin => tr!("Rejoin command {id} for '{name}': run its command (.command in the JSON) on its device."),
+            _ if rejoin => tr!("Rejoin command {id}: run its command (.command in the JSON) on its device."),
+            _ => tr!("Join command {id}: run its command (.command in the JSON) on the device."),
+        };
+        ui::say(ui::Mark::Ok, &said);
     } else {
-        ui::say(ui::Mark::Ok, &format!("{what}: run the line below {place}."));
+        let said = match name {
+            Some(name) if rejoin => tr!("Rejoin command {id} for '{name}': run the line below on its device."),
+            _ if rejoin => tr!("Rejoin command {id}: run the line below on its device."),
+            _ => tr!("Join command {id}: run the line below on the device."),
+        };
+        ui::say(ui::Mark::Ok, &said);
         // 要照抄的那一行：單獨一行、不折、不上色。/ The line to copy: alone, never wrapped or coloured.
         outln!("{command}");
     }
     ui::hint(note);
     if let Some(e) = t.at("expires_at").as_str() {
-        ui::hint(&format!("It works once and expires {}.", ui::moment(e, now())));
+        ui::hint(&tr!("It works once and expires {}.", ui::moment(e, now())));
     }
     if out.wait {
         return wait_for(api, &id, Some(t.clone()));
     }
-    ui::hint(&format!("Follow it: telepy join wait {id}  ·  cancel it: telepy join cancel {id}"));
+    ui::hint(&tr!("Follow it: telepy join wait {id}  ·  cancel it: telepy join cancel {id}"));
     Ok(0)
 }
 
 /// 一張票的欄位（`join status` 印的）。純函式。/ A ticket's fields as `join status` prints them. Pure.
 pub(crate) fn status_rows(t: &Value, now: i64) -> Vec<(&'static str, String)> {
     let mut rows = vec![("id", s(t, "id").to_string()), ("step", s(t, "phase").to_string())];
-    rows.push(("kind", if rejoin_of(t).is_some() { "rejoin of a tunnel".to_string() } else { "a new device".to_string() }));
+    rows.push(("kind", if rejoin_of(t).is_some() { ts!("rejoin of a tunnel").to_string() } else { ts!("a new device").to_string() }));
     if let Some(n) = t.at("tunnel_name").as_str().or_else(|| t.at("name").as_str()).filter(|n| !n.is_empty()) {
         rows.push(("tunnel", n.to_string()));
     }
@@ -523,9 +559,9 @@ pub(crate) fn status_rows(t: &Value, now: i64) -> Vec<(&'static str, String)> {
         rows.push(("account", u.to_string()));
     }
     let way = match s(t, "transport") {
-        "ssh" => "the SSH port only",
-        "websocket" => "the web port only",
-        _ => "auto (the SSH port, the web port when that is blocked)",
+        "ssh" => ts!("the SSH port only"),
+        "websocket" => ts!("the web port only"),
+        _ => ts!("auto (the SSH port, the web port when that is blocked)"),
     };
     rows.push(("way in", way.to_string()));
     if let Some(e) = t.at("expires_at").as_str() {
@@ -538,7 +574,7 @@ pub(crate) fn status_rows(t: &Value, now: i64) -> Vec<(&'static str, String)> {
 }
 
 fn join_status(api: &Api, id: &str, as_json: bool) -> Result<i32> {
-    let t = match ui::wait("Reading the join command", || look_up(api, id))? {
+    let t = match ui::wait(ts!("Reading the join command"), || look_up(api, id))? {
         Look::Ticket(t) => t,
         Look::Gone => bail!("{}", gone_text(id, None, now())),
     };
@@ -548,7 +584,7 @@ fn join_status(api: &Api, id: &str, as_json: bool) -> Result<i32> {
     }
     let rows = status_rows(&t, now());
     if ui::human() {
-        let mut g = ui::Group::new("Join command");
+        let mut g = ui::Group::new(ts!("Join command"));
         for (k, v) in rows {
             let style = match (k, v.as_str()) {
                 ("step", "verified") => Some(color::GOOD),
@@ -556,7 +592,7 @@ fn join_status(api: &Api, id: &str, as_json: bool) -> Result<i32> {
                 ("id", _) => Some(color::BOLD),
                 _ => None,
             };
-            let row = g.row(k, v);
+            let row = g.row(status_label(k), v);
             if let Some(st) = style {
                 row.styled(st);
             }
@@ -570,14 +606,30 @@ fn join_status(api: &Api, id: &str, as_json: bool) -> Result<i32> {
     Ok(0)
 }
 
+/// `join status` 的標籤，給人看的那一份（給腳本的照舊是英文的鍵）。/ A `join status` label as people read it (scripts keep the English key).
+fn status_label(key: &'static str) -> &'static str {
+    match key {
+        "id" => ts!("id"),
+        "step" => ts!("step"),
+        "kind" => ts!("kind"),
+        "tunnel" => ts!("tunnel"),
+        "device" => ts!("device"),
+        "account" => ts!("account"),
+        "way in" => ts!("way in"),
+        "expires" => ts!("expires"),
+        "detail" => ts!("detail"),
+        other => other,
+    }
+}
+
 fn join_cancel(api: &Api, id: &str) -> Result<i32> {
     match api.json(Method::DELETE, &format!("/api/reverse/join/{id}"), None) {
         Ok(_) => {
-            ui::say(ui::Mark::Ok, &format!("Cancelled join command {id}: its command no longer works."));
+            ui::say(ui::Mark::Ok, &tr!("Cancelled join command {id}: its command no longer works."));
             Ok(0)
         }
         Err(e) if e.downcast_ref::<api::HttpError>().is_some_and(|h| h.status == 404) => {
-            bail!("Nothing to cancel: Telepy knows no unused join command '{id}' (it was used, cancelled or has expired).")
+            bail!(tr!("Nothing to cancel: Telepy knows no unused join command '{id}' (it was used, cancelled or has expired)."))
         }
         Err(e) => Err(explained(e, api)),
     }
@@ -591,7 +643,7 @@ pub(crate) fn join_cmd(a: JoinArgs, open: impl Fn() -> Result<Api>) -> Result<i3
         Some(JoinAction::Cancel { id }) => join_cancel(&open()?, ticket_id(&id)?),
         None if a.here() => {
             if let Some(flag) = print_only(&a.out) {
-                print_error(&anyhow!("{flag} goes with --print: telepy join --print {flag} prints the command to run on the device. Without --print, telepy join adds this computer."));
+                print_error(&anyhow!(tr!("{flag} goes with --print: telepy join --print {flag} prints the command to run on the device. Without --print, telepy join adds this computer.")));
                 return Ok(2);
             }
             let name = a.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
@@ -603,7 +655,7 @@ pub(crate) fn join_cmd(a: JoinArgs, open: impl Fn() -> Result<Api>) -> Result<i3
             if let Some(name) = a.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
                 body.put("name", json!(name));
             }
-            let t = ui::wait("Making the join command", || api.json(Method::POST, "/api/reverse/join", Some(&body))).map_err(|e| explained(e, &api))?;
+            let t = ui::wait(ts!("Making the join command"), || api.json(Method::POST, "/api/reverse/join", Some(&body))).map_err(|e| explained(e, &api))?;
             hand_out(&api, &t, &a.out)
         }
     }
@@ -612,18 +664,18 @@ pub(crate) fn join_cmd(a: JoinArgs, open: impl Fn() -> Result<Api>) -> Result<i3
 /// `telepy rejoin <tunnel>`。
 pub(crate) fn rejoin_cmd(a: RejoinArgs, open: impl Fn() -> Result<Api>) -> Result<i32> {
     if !a.out.print && !a.now && !a.here {
-        print_error(&anyhow!("add --now to have Telepy run it on the device through the tunnel, --here when this computer is the device, or --print for the command to run there yourself."));
+        print_error(&anyhow!(ts!("add --now to have Telepy run it on the device through the tunnel, --here when this computer is the device, or --print for the command to run there yourself.")));
         return Ok(2);
     }
     if a.tunnel.contains('@') {
-        print_error(&anyhow!("telepy rejoin takes a tunnel, not an account: the device decides which account runs the tunnel. Use telepy rejoin {} --print", a.tunnel.split('@').find(|p| !p.is_empty()).unwrap_or("<tunnel>")));
+        print_error(&anyhow!(tr!("telepy rejoin takes a tunnel, not an account: the device decides which account runs the tunnel. Use telepy rejoin {} --print", a.tunnel.split('@').find(|p| !p.is_empty()).unwrap_or("<tunnel>"))));
         return Ok(2);
     }
     let api = open()?;
     // 名稱要用清單（`tunnels:read`）換成 id；只有 `tunnels:join` 的登入看不到清單，那就讓它直接給通道的數字 id。
     // A name is turned into an id through the list (`tunnels:read`); a sign-in with `tunnels:join` alone can't read the
     // list, so it may give the tunnel's numeric id instead.
-    let mut label = format!("tunnel #{}", a.tunnel.trim());
+    let mut label = tr!("tunnel #{}", a.tunnel.trim());
     let id = match dashboard(&api) {
         Ok(d) => {
             if a.now || a.here {
@@ -633,14 +685,14 @@ pub(crate) fn rejoin_cmd(a: RejoinArgs, open: impl Fn() -> Result<Api>) -> Resul
                 }
             }
             let (t, _) = resolve(&d.tunnels, &a.tunnel)?;
-            let id = t.at("id").as_i64().ok_or_else(|| anyhow!("Telepy's answer has no id for '{}'; try again.", a.tunnel))?;
+            let id = t.at("id").as_i64().ok_or_else(|| anyhow!(tr!("Telepy's answer has no id for '{}'; try again.", a.tunnel)))?;
             label = format!("'{}' (#{id})", name_of(&t));
             id
         }
         Err(e) if e.downcast_ref::<api::HttpError>().is_some_and(|h| h.status == 403 && s(&h.body, "code") == "token_scope") => match a.tunnel.parse::<i64>() {
             Ok(n) => n,
             // 一樣是被拒（結束碼 4），只是多說怎麼繞過。/ Still a refusal (exit 4), with the way around it.
-            Err(_) => return Err(api::Explained { status: 403, message: "This sign-in can't read your tunnel list (it has no tunnels:read), so name the tunnel by its number: telepy rejoin <id> --print (the number is in the tunnel page's address).".to_string() }.into()),
+            Err(_) => return Err(api::Explained { status: 403, message: ts!("This sign-in can't read your tunnel list (it has no tunnels:read), so name the tunnel by its number: telepy rejoin <id> --print (the number is in the tunnel page's address).").to_string() }.into()),
         },
         Err(e) => return Err(e),
     };
@@ -650,7 +702,7 @@ pub(crate) fn rejoin_cmd(a: RejoinArgs, open: impl Fn() -> Result<Api>) -> Resul
     if a.now {
         return rejoin_now(&api, id, &a.tunnel, &label, a.out.json);
     }
-    let r = ui::wait("Making the rejoin command", || api.json(Method::POST, &format!("/api/reverse/server/{id}/rejoin"), None)).map_err(|e| explained(e, &api))?;
+    let r = ui::wait(ts!("Making the rejoin command"), || api.json(Method::POST, &format!("/api/reverse/server/{id}/rejoin"), None)).map_err(|e| explained(e, &api))?;
     hand_out(&api, &r, &a.out)
 }
 
@@ -659,7 +711,7 @@ pub(crate) fn rejoin_cmd(a: RejoinArgs, open: impl Fn() -> Result<Api>) -> Resul
 /// the end; on failure print the tail of the device's log and the way back.
 fn rejoin_now(api: &Api, id: i64, tunnel: &str, label: &str, as_json: bool) -> Result<i32> {
     ui::say(ui::Mark::Off, &now_warning(label));
-    let started = ui::wait("Starting the rejoin on the device", || api.json(Method::POST, &format!("/api/reverse/server/{id}/rejoin/run"), None));
+    let started = ui::wait(ts!("Starting the rejoin on the device"), || api.json(Method::POST, &format!("/api/reverse/server/{id}/rejoin/run"), None));
     let t = match started {
         Ok(t) => t,
         Err(e) => {
@@ -680,7 +732,7 @@ fn rejoin_now(api: &Api, id: i64, tunnel: &str, label: &str, as_json: bool) -> R
     // that (two minutes at most), so a failure can show the device's log.
     let mut last = None;
     let began = std::time::Instant::now();
-    let _ = ui::wait("Collecting the log from the device", || {
+    let _ = ui::wait(ts!("Collecting the log from the device"), || {
         while began.elapsed() < SETTLE_WAIT {
             if let Ok(Look::Ticket(t)) = look_up(api, &ticket) {
                 let done = run_settled(&t);
@@ -708,18 +760,18 @@ fn rejoin_now(api: &Api, id: i64, tunnel: &str, label: &str, as_json: bool) -> R
     let ok = now_succeeded(last.as_ref(), result.is_ok());
     if !ok {
         if let Some(tail) = last.as_ref().and_then(|t| t.at("run").at("log_tail").as_str()).filter(|l| !l.trim().is_empty()) {
-            ui::hint("The last lines of the join on the device:");
+            ui::hint(ts!("The last lines of the join on the device:"));
             // 原樣（不折行）：那是裝置上印的。/ As it is (never wrapped): it is what the device printed.
             for line in tail.lines() {
                 eoutln!("    {line}");
             }
         }
-        ui::hint(&format!("Nothing is retried. To run it yourself on the device: telepy rejoin {tunnel} --print"));
+        ui::hint(&tr!("Nothing is retried. To run it yourself on the device: telepy rejoin {tunnel} --print"));
     }
     match (ok, result) {
         (true, _) => Ok(0),
         (false, Err(e)) => Err(e),
-        (false, Ok(_)) => Err(anyhow!("The rejoin on the device did not finish: {}", last.as_ref().map(|t| step(t).1).unwrap_or_default())),
+        (false, Ok(_)) => Err(anyhow!(tr!("The rejoin on the device did not finish: {}", last.as_ref().map(|t| step(t).1).unwrap_or_default()))),
     }
 }
 

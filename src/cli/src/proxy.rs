@@ -126,13 +126,13 @@ pub fn refusal_parts(r: &Refused) -> (String, String) {
 /// 第一次遇到某種拒絕時在終端機多說一句怎麼辦（之後同一種不再說）。/ What to add in the terminal the first time a kind of refusal shows up.
 pub fn advice(code: &str, server: &str) -> Option<String> {
     match code {
-        "token_scope" => Some(format!("This sign-in lacks the proxy permission. Sign in again: telepy login {server}   (an API token needs proxy:use ticked when it is created)")),
-        "proxy_disabled" => Some("An administrator turned it off; it is switched back on in Site settings → Features → Device proxy.".into()),
-        "feature_disabled" => Some("The device proxy is turned off for your account. Ask an administrator.".into()),
-        "step_up_refused" => Some("This tunnel asks for a fresh verification before every session; the proxy can't give one. Use the web or ssh for it.".into()),
-        "token_invalid" | "token_required" => Some(format!("Sign in again: telepy login {server}")),
-        "destination_not_allowed" => Some("This token was created with a list of destinations and only reaches those. A different destination needs a new token (or one without a list).".into()),
-        "device_refused_destination" => Some("The device's sshd only forwards to what its PermitOpen lists (or AllowTcpForwarding is off for this account). Use one of those, or ask whoever runs the device.".into()),
+        "token_scope" => Some(tr!("This sign-in lacks the proxy permission. Sign in again: telepy login {server}   (an API token needs proxy:use ticked when it is created)")),
+        "proxy_disabled" => Some(ts!("An administrator turned it off; it is switched back on in Site settings → Features → Device proxy.").into()),
+        "feature_disabled" => Some(ts!("The device proxy is turned off for your account. Ask an administrator.").into()),
+        "step_up_refused" => Some(ts!("This tunnel asks for a fresh verification before every session; the proxy can't give one. Use the web or ssh for it.").into()),
+        "token_invalid" | "token_required" => Some(tr!("Sign in again: telepy login {server}")),
+        "destination_not_allowed" => Some(ts!("This token was created with a list of destinations and only reaches those. A different destination needs a new token (or one without a list).").into()),
+        "device_refused_destination" => Some(ts!("The device's sshd only forwards to what its PermitOpen lists (or AllowTcpForwarding is off for this account). Use one of those, or ask whoever runs the device.").into()),
         _ => None,
     }
 }
@@ -180,18 +180,21 @@ pub fn banner(tunnel: &str, account: Option<&str>, port: u16, only: &[String]) -
 /// 80 columns), with what it is for underneath.
 pub fn banner_human(tunnel: &str, account: Option<&str>, port: u16, only: &[String], width: usize, colour: bool) -> String {
     use crate::ui;
-    let who = account.map(|a| format!(" as {a}")).unwrap_or_default();
     let url = format!("http://127.0.0.1:{port}");
-    let mut out = ui::said(ui::Mark::Ok, &format!("Proxy through {tunnel}{who} is on {url}"), width, colour);
-    out.push_str(&ui::hinted("HTTP proxy and SOCKS5 on the same port. Press Ctrl+C to stop.", width, colour));
-    let mut usage = ui::Group::new("Use it");
+    let on = match account {
+        Some(a) => tr!("Proxy through {tunnel} as {a} is on {url}"),
+        None => tr!("Proxy through {tunnel} is on {url}"),
+    };
+    let mut out = ui::said(ui::Mark::Ok, &on, width, colour);
+    out.push_str(&ui::hinted(ts!("HTTP proxy and SOCKS5 on the same port. Press Ctrl+C to stop."), width, colour));
+    let mut usage = ui::Group::new(ts!("Use it"));
     if only.is_empty() {
-        out.push_str(&ui::hinted("Connections leave from the device: its localhost and its network are reachable, and nothing runs on it.", width, colour));
-        usage.row("curl", "").code(format!("curl -x {url} https://ifconfig.me")).hint("shows the device's address");
+        out.push_str(&ui::hinted(ts!("Connections leave from the device: its localhost and its network are reachable, and nothing runs on it."), width, colour));
+        usage.row("curl", "").code(format!("curl -x {url} https://ifconfig.me")).hint(ts!("shows the device's address"));
     } else {
-        out.push_str(&ui::hinted(&format!("This token only reaches {}; anything else is refused before it gets to the device.", only.join(", ")), width, colour));
+        out.push_str(&ui::hinted(&tr!("This token only reaches {}; anything else is refused before it gets to the device.", only.join(ts!(", "))), width, colour));
     }
-    usage.row("programs", "").code(format!("export HTTPS_PROXY={url}")).code(format!("export HTTP_PROXY={url}")).hint("for programs that read the environment");
+    usage.row(ts!("programs"), "").code(format!("export HTTPS_PROXY={url}")).code(format!("export HTTP_PROXY={url}")).hint(ts!("for programs that read the environment"));
     out.push('\n');
     out.push_str(&ui::render_to(&[usage], colour, width));
     out
@@ -423,7 +426,7 @@ pub fn run(api: Api, tunnel: String, account: Option<String>, port: u16, ready: 
     telepy_carrier::raise_open_files();
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     rt.block_on(async move {
-        let listener = TcpListener::bind(("127.0.0.1", port)).await.with_context(|| format!("port {port} on this computer is taken; pick another with --port"))?;
+        let listener = TcpListener::bind(("127.0.0.1", port)).await.with_context(|| tr!("port {port} on this computer is taken; pick another with --port"))?;
         let port = listener.local_addr()?.port();
         let ctx = Arc::new(Ctx { api: Arc::new(api), tunnel, account, said: Default::default(), label: "telepy proxy" });
         // 先試一條不存在的目標前，確認 token 與通道沒問題：連裝置自己的一個幾乎一定關著的 port 太吵，改成直接讓第一條真的連線說話。
@@ -526,8 +529,8 @@ pub fn spawn(api: Api, tunnel: String, account: Option<String>, label: &'static 
     });
     match rx.recv_timeout(Duration::from_secs(10)) {
         Ok(Ok(port)) => Ok(Background { port, stop, thread: Some(thread) }),
-        Ok(Err(e)) => Err(anyhow!("cannot open a local SOCKS port: {e}")),
-        Err(_) => Err(anyhow!("the local SOCKS port didn't open")),
+        Ok(Err(e)) => Err(anyhow!(tr!("cannot open a local SOCKS port: {e}"))),
+        Err(_) => Err(anyhow!(ts!("the local SOCKS port didn't open"))),
     }
 }
 

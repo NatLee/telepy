@@ -99,10 +99,6 @@
     "ja": "更新するものはありません：telepy はまだこのサーバーのホストを {0} に入れていません。",
     "zh-TW": "沒有東西要更新：telepy 還沒把這台伺服器的主機放進 {0}。"
   },
-  "Nothing was changed.": {
-    "ja": "何も変更していません。",
-    "zh-TW": "什麼都沒改。"
-  },
   "Nothing was written: every name is already used in {0} ({1}).": {
     "ja": "何も書き込んでいません：どの名前も {0} で使われています（{1}）。",
     "zh-TW": "什麼都沒寫入：每個名稱在 {0} 裡都已經被用了（{1}）。"
@@ -379,10 +375,6 @@
     "ja": "Web ポート経由のみ（telepy が中継）",
     "zh-TW": "只透過網頁 port（由 telepy 轉送）"
   },
-  "reading {0}": {
-    "ja": "{0} の読み込み中",
-    "zh-TW": "讀取 {0} 時"
-  },
   "removed with telepy config remove": {
     "ja": "telepy config remove で削除",
     "zh-TW": "已用 telepy config remove 移除"
@@ -430,10 +422,6 @@
   "the web port: the SSH port {tcp} didn't answer at {0}": {
     "ja": "Web ポート：SSH ポート {tcp} が {0} に応答しませんでした",
     "zh-TW": "網頁 port：SSH port {tcp} 在 {0} 沒有回應"
-  },
-  "writing {0}": {
-    "ja": "{0} の書き込み中",
-    "zh-TW": "寫入 {0} 時"
   },
   "{0} (gone from Telepy)": {
     "ja": "{0}（Telepy にはもうありません）",

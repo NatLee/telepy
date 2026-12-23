@@ -161,9 +161,9 @@ impl UpdateParts {
 /// 連上這個帳號的服務並互相確認；回（連線、服務的 telepy 版本）。沒裝過 = 錯誤訊息說怎麼裝。
 /// Connect to this account's service and check each other; returns (the connection, the service's telepy version).
 pub fn connect() -> Result<(TcpStream, String)> {
-    let key = read_key(&user_key_path()).ok_or_else(|| anyhow!("it is not installed for this account"))?;
+    let key = read_key(&user_key_path()).ok_or_else(|| anyhow!(ts!("it is not installed for this account")))?;
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], key.port));
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).map_err(|e| anyhow!("nothing answers on its port ({e})"))?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).map_err(|e| anyhow!(tr!("nothing answers on its port ({e})")))?;
     let version = vpn_link::client_handshake(&mut stream, &key.bytes().unwrap_or_default())?;
     Ok((stream, version))
 }
@@ -177,13 +177,14 @@ pub fn request(stream: &mut TcpStream, argv: &[String]) -> Result<()> {
 }
 
 fn answer(stream: &mut TcpStream) -> Result<String> {
-    let reply = vpn_link::read_line(stream).context("the service closed the connection")?;
+    let reply = vpn_link::read_line(stream).context(ts!("the service closed the connection"))?;
     if let Some(why) = reply.strip_prefix("ERR ") {
-        bail!("the Telepy VPN service refused: {why}");
+        // 服務說的是英文（`wire!`）：這一側才翻。/ The service speaks English (`wire!`): translated on this side.
+        bail!(tr!("the Telepy VPN service refused: {why}", why = crate::lang::wire::said(why)));
     }
     match reply.strip_prefix("OK") {
         Some(rest) => Ok(rest.trim().to_string()),
-        None => bail!("the Telepy VPN service answered something unexpected"),
+        None => bail!(ts!("the Telepy VPN service answered something unexpected")),
     }
 }
 
@@ -201,7 +202,7 @@ pub fn push_update(stream: &mut TcpStream, r: &crate::update::Release) -> Result
 pub fn dir() -> Result<PathBuf> {
     #[cfg(windows)]
     {
-        let base = std::env::var_os("ProgramW6432").or_else(|| std::env::var_os("ProgramFiles")).ok_or_else(|| anyhow!("Windows did not say where Program Files is"))?;
+        let base = std::env::var_os("ProgramW6432").or_else(|| std::env::var_os("ProgramFiles")).ok_or_else(|| anyhow!(wire_str!("Windows did not say where Program Files is")))?;
         Ok(PathBuf::from(base).join("Telepy"))
     }
     #[cfg(target_os = "macos")]
@@ -223,14 +224,14 @@ pub const EXE: &str = if cfg!(windows) { "telepy.exe" } else { "telepy" };
 /// Returns the new version. The new file is written beside the old one and asked for its `--version` before the swap.
 pub fn apply_update(keys: &[crate::ssh_key::PublicKey], r: &crate::update::Release, dir: &Path, current: &str) -> Result<String> {
     use crate::update;
-    let target = update::target().ok_or_else(|| anyhow!("there is no release for this platform"))?;
+    let target = update::target().ok_or_else(|| anyhow!(wire_str!("there is no release for this platform")))?;
     if r.name != update::archive_name(target) {
-        bail!("{} is not this platform's archive", r.name);
+        bail!(wire!("{} is not this platform's archive", r.name));
     }
     update::check_release(keys, r)?;
     let binary = update::extract_binary(&r.archive, &r.name)?;
     let new = dir.join(format!("new-{EXE}"));
-    std::fs::write(&new, &binary).with_context(|| format!("writing {}", new.display()))?;
+    std::fs::write(&new, &binary).with_context(|| wire!("writing {}", new.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -240,11 +241,11 @@ pub fn apply_update(keys: &[crate::ssh_key::PublicKey], r: &crate::update::Relea
     let version = reported.as_deref().and_then(|l| l.strip_prefix("telepy ")).map(str::to_string);
     let Some(version) = version else {
         let _ = std::fs::remove_file(&new);
-        bail!("the release's telepy did not start");
+        bail!(wire_str!("the release's telepy did not start"));
     };
     if !update::newer(&version, current) {
         let _ = std::fs::remove_file(&new);
-        bail!("the service runs telepy {current} and only moves to a newer release, not to {version}; to put that one in, run: telepy vpn-service install");
+        bail!(wire!("the service runs telepy {current} and only moves to a newer release, not to {version}; to put that one in, run: telepy vpn-service install"));
     }
     let exe = dir.join(EXE);
     // Windows 不能蓋掉正在跑的 exe，但可以把它改名：先移開（不成就停，新的刪掉），新的放不上去就把舊的放回來；放不回來
@@ -257,22 +258,22 @@ pub fn apply_update(keys: &[crate::ssh_key::PublicKey], r: &crate::update::Relea
         if exe.exists() {
             if let Err(e) = std::fs::rename(&exe, &old) {
                 let _ = std::fs::remove_file(&new);
-                return Err(e).with_context(|| format!("moving the running telepy aside ({})", exe.display()));
+                return Err(e).with_context(|| wire!("moving the running telepy aside ({})", exe.display()));
             }
         }
         if let Err(e) = std::fs::rename(&new, &exe) {
             let _ = std::fs::remove_file(&new);
             if old.exists() && (std::fs::rename(&old, &exe).is_err() || !exe.exists()) {
-                bail!("putting the new telepy at {} failed ({e}), and the old one could not be put back: it is {}", exe.display(), old.display());
+                bail!(wire!("putting the new telepy at {} failed ({e}), and the old one could not be put back: it is {}", exe.display(), old.display()));
             }
-            return Err(e).with_context(|| format!("putting the new telepy at {}", exe.display()));
+            return Err(e).with_context(|| wire!("putting the new telepy at {}", exe.display()));
         }
         if let Some(dll) = update::extract_named(&r.archive, &r.name, crate::wintun::DLL) {
             let _ = crate::wintun::install(&exe, &dll);
         }
     }
     #[cfg(not(windows))]
-    std::fs::rename(&new, &exe).with_context(|| format!("putting the new telepy at {}", exe.display()))?;
+    std::fs::rename(&new, &exe).with_context(|| wire!("putting the new telepy at {}", exe.display()))?;
     Ok(version)
 }
 
@@ -341,10 +342,10 @@ fn handle(mut stream: TcpStream, secret: &[u8], dir: &Path) {
     };
     if let Ok(Request { proto, update: Some(parts), .. }) = serde_json::from_str::<Request>(&line) {
         if proto != vpn_link::PROTO || !parts.fits() {
-            return refuse(&mut stream, "not an update this service understands");
+            return refuse(&mut stream, wire_str!("not an update this service understands"));
         }
         if BUSY.swap(true, Ordering::SeqCst) {
-            return refuse(&mut stream, "a VPN is running through the service; it is updated once that one stops");
+            return refuse(&mut stream, wire_str!("a VPN is running through the service; it is updated once that one stops"));
         }
         let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
         let release = parts.read(&mut stream);
@@ -352,7 +353,7 @@ fn handle(mut stream: TcpStream, secret: &[u8], dir: &Path) {
         let keys = crate::release_key::parse_keys(&crate::release_key::RELEASE_KEYS.join("\n"));
         let done = match release {
             Ok(r) => apply_update(&keys, &r, dir, crate::VERSION).map_err(|e| format!("{e:#}")),
-            Err(e) => Err(format!("the release did not arrive whole ({e})")),
+            Err(e) => Err(wire!("the release did not arrive whole ({e})")),
         };
         match done {
             Ok(version) => {
@@ -371,7 +372,7 @@ fn handle(mut stream: TcpStream, secret: &[u8], dir: &Path) {
         Err(why) => return refuse(&mut stream, &why),
     };
     if BUSY.swap(true, Ordering::SeqCst) {
-        return refuse(&mut stream, "another VPN is already running through the service; stop that one first");
+        return refuse(&mut stream, wire_str!("another VPN is already running through the service; stop that one first"));
     }
     let _ = stream.write_all(b"OK\n");
     vpn_link::serve(stream, |stop| {
@@ -397,9 +398,9 @@ fn handle(mut stream: TcpStream, secret: &[u8], dir: &Path) {
 /// Put this telepy (and, on Windows, the checked wintun.dll) and the key into the service's folder. The key file gets
 /// its permissions before its content.
 fn place_files(key: &Key) -> Result<PathBuf> {
-    let exe = std::env::current_exe().context("find this telepy")?;
+    let exe = std::env::current_exe().context(wire_str!("find this telepy"))?;
     let dir = dir()?;
-    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    std::fs::create_dir_all(&dir).with_context(|| wire!("creating {}", dir.display()))?;
     let service_exe = dir.join(EXE);
     let mut copied = std::fs::copy(&exe, &service_exe);
     for _ in 0..20 {
@@ -410,20 +411,20 @@ fn place_files(key: &Key) -> Result<PathBuf> {
         std::thread::sleep(Duration::from_millis(300));
         copied = std::fs::copy(&exe, &service_exe);
     }
-    copied.with_context(|| format!("copying telepy to {}", dir.display()))?;
+    copied.with_context(|| wire!("copying telepy to {}", dir.display()))?;
     let key_path = dir.join("vpn-service.json");
     #[cfg(windows)]
     {
-        let dll = std::fs::read(crate::wintun::beside(&exe)).with_context(|| format!("{} is not beside telepy.exe", crate::wintun::DLL))?;
+        let dll = std::fs::read(crate::wintun::beside(&exe)).with_context(|| wire!("{} is not beside telepy.exe", crate::wintun::DLL))?;
         if !crate::wintun::genuine(&dll) {
-            bail!("the {} beside telepy.exe is not Wintun {}'s", crate::wintun::DLL, crate::wintun::VERSION);
+            bail!(wire!("the {} beside telepy.exe is not Wintun {}'s", crate::wintun::DLL, crate::wintun::VERSION));
         }
-        std::fs::write(dir.join(crate::wintun::DLL), &dll).with_context(|| format!("copying {} to {}", crate::wintun::DLL, dir.display()))?;
+        std::fs::write(dir.join(crate::wintun::DLL), &dll).with_context(|| wire!("copying {} to {}", crate::wintun::DLL, dir.display()))?;
         // ACL 收到只剩 SYSTEM 與管理員（S-1-5-18、S-1-5-32-544，不受系統語言影響）。/ The ACL cut down to SYSTEM and administrators (by SID, so the system language doesn't matter).
-        std::fs::write(&key_path, b"").with_context(|| format!("writing {}", key_path.display()))?;
-        let out = std::process::Command::new("icacls").args([key_path.display().to_string().as_str(), "/inheritance:r", "/grant:r", "*S-1-5-18:F", "/grant:r", "*S-1-5-32-544:F"]).output().context("cannot run icacls")?;
+        std::fs::write(&key_path, b"").with_context(|| wire!("writing {}", key_path.display()))?;
+        let out = std::process::Command::new("icacls").args([key_path.display().to_string().as_str(), "/inheritance:r", "/grant:r", "*S-1-5-18:F", "/grant:r", "*S-1-5-32-544:F"]).output().context(wire_str!("cannot run icacls"))?;
         if !out.status.success() {
-            bail!("protecting the service's key: {}", String::from_utf8_lossy(&out.stdout).trim());
+            bail!(wire!("protecting the service's key: {}", String::from_utf8_lossy(&out.stdout).trim()));
         }
         std::fs::write(&key_path, serde_json::to_vec(key)?)?;
     }
@@ -433,7 +434,7 @@ fn place_files(key: &Key) -> Result<PathBuf> {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))?;
         std::fs::set_permissions(&service_exe, std::fs::Permissions::from_mode(0o755))?;
         let _ = std::fs::remove_file(&key_path);
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&key_path).with_context(|| format!("writing {}", key_path.display()))?;
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&key_path).with_context(|| wire!("writing {}", key_path.display()))?;
         f.write_all(&serde_json::to_vec(key)?)?;
     }
     Ok(service_exe)
@@ -442,7 +443,7 @@ fn place_files(key: &Key) -> Result<PathBuf> {
 /// 提升權限後的安裝：停掉舊的、放好檔案與金鑰、向系統註冊並啟動。/ The elevated install: stop an old one, place the files and
 /// the key, register with the system and start.
 pub fn install(key_file: &Path) -> Result<()> {
-    let key = read_key(key_file).ok_or_else(|| anyhow!("{} holds no key", key_file.display()))?;
+    let key = read_key(key_file).ok_or_else(|| anyhow!(wire!("{} holds no key", key_file.display())))?;
     platform::unregister()?;
     let exe = place_files(&key)?;
     platform::register(&exe)
@@ -460,7 +461,7 @@ pub fn remove() -> Result<()> {
         std::thread::sleep(Duration::from_millis(300));
         gone = std::fs::remove_dir_all(&dir);
     }
-    gone.with_context(|| format!("the service is gone, but {} could not be deleted", dir.display()))
+    gone.with_context(|| wire!("the service is gone, but {} could not be deleted", dir.display()))
 }
 
 /// 這台電腦上有沒有註冊這個服務（不用權限）。/ Whether the service is registered on this computer (no rights needed).
@@ -491,7 +492,7 @@ pub fn systemd_unit(exe: &str) -> String {
 
 #[cfg(unix)]
 fn sh(cmd: &str, args: &[&str]) -> Result<()> {
-    let out = std::process::Command::new(cmd).args(args).output().with_context(|| format!("cannot run {cmd}"))?;
+    let out = std::process::Command::new(cmd).args(args).output().with_context(|| wire!("cannot run {}", cmd))?;
     if !out.status.success() {
         bail!("{cmd} {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
     }
@@ -526,14 +527,14 @@ mod platform {
     pub fn unregister() -> Result<()> {
         let _ = sh("launchctl", &["bootout", &format!("system/{LAUNCHD_LABEL}")]);
         if registered() {
-            std::fs::remove_file(LAUNCHD_PLIST).with_context(|| format!("deleting {LAUNCHD_PLIST}"))?;
+            std::fs::remove_file(LAUNCHD_PLIST).with_context(|| wire!("deleting {}", LAUNCHD_PLIST))?;
         }
         Ok(())
     }
 
     pub fn register(exe: &Path) -> Result<()> {
-        std::fs::write(LAUNCHD_PLIST, launchd_plist(&exe.display().to_string())).with_context(|| format!("writing {LAUNCHD_PLIST}"))?;
-        sh("launchctl", &["bootstrap", "system", LAUNCHD_PLIST]).context("starting the service")
+        std::fs::write(LAUNCHD_PLIST, launchd_plist(&exe.display().to_string())).with_context(|| wire!("writing {}", LAUNCHD_PLIST))?;
+        sh("launchctl", &["bootstrap", "system", LAUNCHD_PLIST]).context(wire_str!("starting the service"))
     }
 
     pub fn run() -> Result<()> {
@@ -552,7 +553,7 @@ mod platform {
     pub fn unregister() -> Result<()> {
         if registered() {
             let _ = sh("systemctl", &["disable", "--now", "telepy-vpn.service"]);
-            std::fs::remove_file(SYSTEMD_UNIT).with_context(|| format!("deleting {SYSTEMD_UNIT}"))?;
+            std::fs::remove_file(SYSTEMD_UNIT).with_context(|| wire!("deleting {}", SYSTEMD_UNIT))?;
             let _ = sh("systemctl", &["daemon-reload"]);
         }
         Ok(())
@@ -560,12 +561,12 @@ mod platform {
 
     pub fn register(exe: &Path) -> Result<()> {
         if !Path::new("/run/systemd/system").exists() {
-            bail!("this Linux does not run systemd, so there is nothing to keep the service running; telepy vpn keeps asking through sudo");
+            bail!(wire_str!("this Linux does not run systemd, so there is nothing to keep the service running; telepy vpn keeps asking through sudo"));
         }
-        std::fs::write(SYSTEMD_UNIT, systemd_unit(&exe.display().to_string())).with_context(|| format!("writing {SYSTEMD_UNIT}"))?;
+        std::fs::write(SYSTEMD_UNIT, systemd_unit(&exe.display().to_string())).with_context(|| wire!("writing {}", SYSTEMD_UNIT))?;
         sh("systemctl", &["daemon-reload"])?;
         sh("systemctl", &["enable", "telepy-vpn.service"])?;
-        sh("systemctl", &["restart", "telepy-vpn.service"]).context("starting the service")
+        sh("systemctl", &["restart", "telepy-vpn.service"]).context(wire_str!("starting the service"))
     }
 
     pub fn run() -> Result<()> {
@@ -575,9 +576,9 @@ mod platform {
 
 /// 服務收到一行請求後的判斷：格式版本要認得、參數要是它肯做的。/ What the service decides about a request line: a format it knows, arguments it is willing to act on.
 pub fn check_request(line: &str) -> std::result::Result<Vec<String>, String> {
-    let req: Request = serde_json::from_str(line).map_err(|_| "not a request".to_string())?;
+    let req: Request = serde_json::from_str(line).map_err(|_| wire_str!("not a request").to_string())?;
     if req.proto != vpn_link::PROTO {
-        return Err(format!("this telepy and the service speak different versions; update the service: telepy vpn-service install (service: telepy {})", crate::VERSION));
+        return Err(wire!("this telepy and the service speak different versions; update the service: telepy vpn-service install (service: telepy {})", crate::VERSION));
     }
     vpn_link::service_accepts(&req.argv)?;
     Ok(req.argv)
@@ -602,7 +603,7 @@ mod platform {
     /// 停掉並刪除已有的服務（沒有就算了）；等它真的結束，檔案才換得掉。/ Stop and delete an existing service (fine when
     /// there is none); wait until it really ended, or its files can't be replaced.
     pub fn unregister() -> Result<()> {
-        let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT).context("opening the Windows service manager")?;
+        let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT).context(wire_str!("opening the Windows service manager"))?;
         let Ok(service) = manager.open_service(NAME, ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE) else { return Ok(()) };
         if service.query_status().is_ok_and(|s| s.current_state != ServiceState::Stopped) {
             let _ = service.stop();
@@ -613,7 +614,7 @@ mod platform {
             }
             std::thread::sleep(Duration::from_millis(200));
         }
-        service.delete().context("deleting the old service")?;
+        service.delete().context(wire_str!("deleting the old service"))?;
         drop(service);
         // Windows 要等最後一個 handle 關掉才真的刪。/ Windows really deletes it once the last handle is closed.
         for _ in 0..50 {
@@ -626,7 +627,7 @@ mod platform {
     }
 
     pub fn register(exe: &Path) -> Result<()> {
-        let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE).context("opening the Windows service manager")?;
+        let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE).context(wire_str!("opening the Windows service manager"))?;
         let info = ServiceInfo {
             name: OsString::from(NAME),
             display_name: OsString::from(DISPLAY),
@@ -639,7 +640,7 @@ mod platform {
             account_name: None,
             account_password: None,
         };
-        let service = manager.create_service(&info, ServiceAccess::CHANGE_CONFIG | ServiceAccess::START).context("registering the service")?;
+        let service = manager.create_service(&info, ServiceAccess::CHANGE_CONFIG | ServiceAccess::START).context(wire_str!("registering the service"))?;
         let _ = service.set_description(DESCRIPTION);
         // 被砍掉（工作管理員）或換了新版自己結束：Windows 把它再叫起來，不必重新取得權限。一直起不來就越等越久。
         // Killed (Task Manager), or ended by itself after moving to a new version: Windows starts it again, with no
@@ -647,7 +648,7 @@ mod platform {
         let again = |secs: u64| ServiceAction { action_type: ServiceActionType::Restart, delay: Duration::from_secs(secs) };
         let _ = service.update_failure_actions(ServiceFailureActions { reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(3600)), reboot_msg: None, command: None, actions: Some(vec![again(1), again(5), again(30)]) });
         let _ = service.set_failure_actions_on_non_crash_failures(true);
-        service.start::<&str>(&[]).context("starting the service")?;
+        service.start::<&str>(&[]).context(wire_str!("starting the service"))?;
         Ok(())
     }
 

@@ -12,32 +12,32 @@
     "zh-TW": "  通道 {0}"
   },
   "'{0}' (id {id}) can't be written on a command line without reading as another tunnel: one of your tunnels is named like this one's id. Rename one of them.": {
-    "ja": "'{0}'（id {id}）はコマンドラインに書くと別のトンネルとして読まれてしまいます：このトンネルの id と同じ名前のトンネルがあります。どちらかの名前を変えてください。",
-    "zh-TW": "'{0}'（id {id}）寫在指令列上會被讀成另一條通道：你有一條通道的名稱跟它的 id 一樣。請把其中一條改名。"
+    "ja": "「{0}」（id {id}）はコマンドラインに書くと別のトンネルとして読まれてしまいます：このトンネルの id と同じ名前のトンネルがあります。どちらかの名前を変えてください。",
+    "zh-TW": "「{0}」（id {id}）寫在指令列上會被讀成另一條通道：你有一條通道的名稱跟它的 id 一樣。請把其中一條改名。"
   },
   "'{p}' is not a port (1–65535).": {
-    "ja": "'{p}' はポートではありません（1–65535）。",
-    "zh-TW": "'{p}' 不是 port（1–65535）。"
+    "ja": "「{p}」はポートではありません（1–65535）。",
+    "zh-TW": "「{p}」不是 port（1–65535）。"
   },
   "'{raw}': a [ without its ].": {
-    "ja": "'{raw}'：[ に対応する ] がありません。",
-    "zh-TW": "'{raw}'：有 [ 卻沒有 ]。"
+    "ja": "「{raw}」：[ に対応する ] がありません。",
+    "zh-TW": "「{raw}」：有 [ 卻沒有 ]。"
   },
   "'{raw}': the host is missing.": {
-    "ja": "'{raw}'：ホストがありません。",
-    "zh-TW": "'{raw}'：少了主機。"
+    "ja": "「{raw}」：ホストがありません。",
+    "zh-TW": "「{raw}」：少了主機。"
   },
   "'{raw}': write [address]:port.": {
-    "ja": "'{raw}'：[address]:port の形で書いてください。",
-    "zh-TW": "'{raw}'：請寫成 [address]:port。"
+    "ja": "「{raw}」：[address]:port の形で書いてください。",
+    "zh-TW": "「{raw}」：請寫成 [address]:port。"
   },
   "'{tunnel}' has several accounts; pick one with {tunnel}@<account>: {0}": {
-    "ja": "'{tunnel}' には複数のアカウントがあります。{tunnel}@<account> で 1 つ選んでください：{0}",
-    "zh-TW": "'{tunnel}' 有好幾個帳號；請用 {tunnel}@<account> 選一個：{0}"
+    "ja": "「{tunnel}」には複数のアカウントがあります。{tunnel}@<account> で 1 つ選んでください：{0}",
+    "zh-TW": "「{tunnel}」有好幾個帳號；請用 {tunnel}@<account> 選一個：{0}"
   },
   "'{w}' is not an account you can use on '{0}'. Allowed: {1}": {
-    "ja": "'{w}' は '{0}' で使えるアカウントではありません。使えるもの：{1}",
-    "zh-TW": "'{w}' 不是你在 '{0}' 上能用的帳號。可以用的：{1}"
+    "ja": "「{w}」は「{0}」で使えるアカウントではありません。使えるもの：{1}",
+    "zh-TW": "「{w}」不是你在「{0}」上能用的帳號。可以用的：{1}"
   },
   "(cannot reach the server: {e}; trying again)": {
     "ja": "（サーバーに接続できません：{e}。再試行します）",
@@ -60,24 +60,24 @@
     "zh-TW": "（每 2 秒看一次有沒有新的呼叫；按 Ctrl+C 停止）"
   },
   "--idle-limit must be 0 or a number of seconds (not '{raw}')": {
-    "ja": "--idle-limit は 0 か秒数にしてください（'{raw}' ではなく）",
-    "zh-TW": "--idle-limit 要是 0 或秒數（不是 '{raw}'）"
+    "ja": "--idle-limit は 0 か秒数にしてください（「{raw}」ではなく）",
+    "zh-TW": "--idle-limit 要是 0 或秒數（不是「{raw}」）"
   },
   "--method must be GET, POST, PUT, PATCH, DELETE or MCP (not '{raw}')": {
-    "ja": "--method には GET、POST、PUT、PATCH、DELETE、MCP のどれかを指定してください（'{raw}' ではなく）",
-    "zh-TW": "--method 要是 GET、POST、PUT、PATCH、DELETE 或 MCP（不是 '{raw}'）"
+    "ja": "--method には GET、POST、PUT、PATCH、DELETE、MCP のどれかを指定してください（「{raw}」ではなく）",
+    "zh-TW": "--method 要是 GET、POST、PUT、PATCH、DELETE 或 MCP（不是「{raw}」）"
   },
   "--since {raw} reaches back before 1970; give a smaller number": {
     "ja": "--since {raw} は 1970 年より前までさかのぼります。小さい数字にしてください",
     "zh-TW": "--since {raw} 往回超過 1970 年了；請給小一點的數字"
   },
   "--speed must be a number from 0.01 to 1000 (not '{raw}')": {
-    "ja": "--speed は 0.01～1000 の数字にしてください（'{raw}' ではなく）",
-    "zh-TW": "--speed 要是 0.01 到 1000 之間的數字（不是 '{raw}'）"
+    "ja": "--speed は 0.01～1000 の数字にしてください（「{raw}」ではなく）",
+    "zh-TW": "--speed 要是 0.01 到 1000 之間的數字（不是「{raw}」）"
   },
   "--status must be ok, 4xx, 5xx or error (not '{raw}')": {
-    "ja": "--status には ok、4xx、5xx、error のどれかを指定してください（'{raw}' ではなく）",
-    "zh-TW": "--status 要是 ok、4xx、5xx 或 error（不是 '{raw}'）"
+    "ja": "--status には ok、4xx、5xx、error のどれかを指定してください（「{raw}」ではなく）",
+    "zh-TW": "--status 要是 ok、4xx、5xx 或 error（不是「{raw}」）"
   },
   "...and pops up at Telepy. The tunnel is open.": {
     "ja": "……Telepy 側にひょっこり顔を出します。トンネル開通。",
@@ -100,10 +100,6 @@
     "zh-TW": "7 天"
   },
   "ACCOUNT": {
-    "ja": "アカウント",
-    "zh-TW": "帳號"
-  },
-  "ACCOUNTS": {
     "ja": "アカウント",
     "zh-TW": "帳號"
   },
@@ -340,16 +336,16 @@
     "zh-TW": "沒有 API 呼叫。"
   },
   "No API token called '{raw}'. Yours: {0}": {
-    "ja": "'{raw}' という API トークンはありません。あなたのトークン：{0}",
-    "zh-TW": "沒有叫 '{raw}' 的 API token。你的：{0}"
+    "ja": "「{raw}」という API トークンはありません。あなたのトークン：{0}",
+    "zh-TW": "沒有叫「{raw}」的 API token。你的：{0}"
   },
   "No API tokens. Create one on the web app's API page.": {
     "ja": "API トークンはありません。Web アプリの API ページで作ってください。",
     "zh-TW": "沒有 API token。請在網頁的 API 頁建立一個。"
   },
   "No LAN host '{0}' behind {tunnel}. `telepy lan ls {tunnel}` lists them (by label, address or id).": {
-    "ja": "{tunnel} の先に LAN ホスト '{0}' はありません。`telepy lan ls {tunnel}` で一覧できます（ラベル、アドレス、id で指定）。",
-    "zh-TW": "{tunnel} 後面沒有區網主機 '{0}'。`telepy lan ls {tunnel}` 會列出有哪些（可以用標籤、位址或 id）。"
+    "ja": "{tunnel} の先に LAN ホスト「{0}」はありません。`telepy lan ls {tunnel}` で一覧できます（ラベル、アドレス、id で指定）。",
+    "zh-TW": "{tunnel} 後面沒有區網主機「{0}」。`telepy lan ls {tunnel}` 會列出有哪些（可以用標籤、位址或 id）。"
   },
   "No free local port found.": {
     "ja": "空いているローカルポートが見つかりません。",
@@ -368,28 +364,28 @@
     "zh-TW": "沒有開著的瀏覽器。\n  用 telepy browse <tunnel> 開一個。"
   },
   "No port given and no web port known for '{raw_host}' behind {0}. Write it as {raw_host}:<port>.": {
-    "ja": "ポートの指定がなく、{0} の先の '{raw_host}' の Web ポートもわかりません。{raw_host}:<port> の形で書いてください。",
-    "zh-TW": "沒有給 port，也不知道 {0} 後面的 '{raw_host}' 有哪個網頁 port。請寫成 {raw_host}:<port>。"
+    "ja": "ポートの指定がなく、{0} の先の「{raw_host}」の Web ポートもわかりません。{raw_host}:<port> の形で書いてください。",
+    "zh-TW": "沒有給 port，也不知道 {0} 後面的「{raw_host}」有哪個網頁 port。請寫成 {raw_host}:<port>。"
   },
   "No recordings.": {
     "ja": "録画はありません。",
     "zh-TW": "沒有錄影。"
   },
   "No snippet called '{wanted}'. See `telepy snippets ls --tunnel {0}`.": {
-    "ja": "'{wanted}' というスニペットはありません。`telepy snippets ls --tunnel {0}` を見てください。",
-    "zh-TW": "沒有叫 '{wanted}' 的片段。請看 `telepy snippets ls --tunnel {0}`。"
+    "ja": "「{wanted}」というスニペットはありません。`telepy snippets ls --tunnel {0}` を見てください。",
+    "zh-TW": "沒有叫「{wanted}」的片段。請看 `telepy snippets ls --tunnel {0}`。"
   },
   "No snippets.": {
     "ja": "スニペットはありません。",
     "zh-TW": "沒有片段。"
   },
   "No tunnel called '{raw}'": {
-    "ja": "'{raw}' というトンネルはありません",
-    "zh-TW": "沒有叫 '{raw}' 的通道"
+    "ja": "「{raw}」というトンネルはありません",
+    "zh-TW": "沒有叫「{raw}」的通道"
   },
   "No tunnel group called '{group}'. Yours: {0}": {
-    "ja": "'{group}' というトンネルグループはありません。あなたのグループ：{0}",
-    "zh-TW": "沒有叫 '{group}' 的通道群組。你的群組：{0}"
+    "ja": "「{group}」というトンネルグループはありません。あなたのグループ：{0}",
+    "zh-TW": "沒有叫「{group}」的通道群組。你的群組：{0}"
   },
   "No tunnels match those labels / that group.\n  `telepy ls` shows each tunnel's labels and group.": {
     "ja": "そのラベル / グループに合うトンネルはありません。\n  `telepy ls` で各トンネルのラベルとグループがわかります。",
@@ -627,10 +623,6 @@
     "ja": "トークン",
     "zh-TW": "TOKEN"
   },
-  "TUNNEL": {
-    "ja": "トンネル",
-    "zh-TW": "通道"
-  },
   "TUNNELS": {
     "ja": "トンネル",
     "zh-TW": "通道"
@@ -680,8 +672,8 @@
     "zh-TW": "轉發在 30 秒內都沒有建立起來。"
   },
   "The snippet '{0}' (id {1}) can't be written on a command line without reading as another one: a snippet is named like this one's id. Rename one of them.": {
-    "ja": "スニペット '{0}'（id {1}）はコマンドラインに書くと別のものとして読まれてしまいます：この id と同じ名前のスニペットがあります。どちらかの名前を変えてください。",
-    "zh-TW": "片段 '{0}'（id {1}）寫在指令列上會被讀成另一個：有一個片段的名稱跟它的 id 一樣。請把其中一個改名。"
+    "ja": "スニペット「{0}」（id {1}）はコマンドラインに書くと別のものとして読まれてしまいます：この id と同じ名前のスニペットがあります。どちらかの名前を変えてください。",
+    "zh-TW": "片段「{0}」（id {1}）寫在指令列上會被讀成另一個：有一個片段的名稱跟它的 id 一樣。請把其中一個改名。"
   },
   "There are no live sessions to end.": {
     "ja": "終了できるライブセッションはありません。",
@@ -736,8 +728,8 @@
     "zh-TW": "內容"
   },
   "Write --since as 30m, 2h, 7d (back from now) or an RFC 3339 time such as 2026-10-27T09:00:00+08:00 (not '{raw}')": {
-    "ja": "--since は 30m、2h、7d（今からさかのぼる長さ）か、2026-10-27T09:00:00+08:00 のような RFC 3339 の時刻で書いてください（'{raw}' ではなく）",
-    "zh-TW": "--since 請寫成 30m、2h、7d（從現在往回算），或 RFC 3339 時間，例如 2026-10-27T09:00:00+08:00（不是 '{raw}'）"
+    "ja": "--since は 30m、2h、7d（今からさかのぼる長さ）か、2026-10-27T09:00:00+08:00 のような RFC 3339 の時刻で書いてください（「{raw}」ではなく）",
+    "zh-TW": "--since 請寫成 30m、2h、7d（從現在往回算），或 RFC 3339 時間，例如 2026-10-27T09:00:00+08:00（不是「{raw}」）"
   },
   "Write the device side as <tunnel>[@account]:<path>, or a LAN host behind it as <tunnel>[@account]/[login@]<host>:<path>.": {
     "ja": "デバイス側は <tunnel>[@account]:<path>、その先の LAN ホストは <tunnel>[@account]/[login@]<host>:<path> の形で書いてください。",
@@ -756,8 +748,8 @@
     "zh-TW": "你沿著同一條通道連進去。"
   },
   "You have no accounts on '{0}'. Ask its owner to allow one.": {
-    "ja": "'{0}' で使えるアカウントがありません。所有者に許可を依頼してください。",
-    "zh-TW": "你在 '{0}' 上沒有可用的帳號。請它的擁有者開放一個給你。"
+    "ja": "「{0}」で使えるアカウントがありません。所有者に許可を依頼してください。",
+    "zh-TW": "你在「{0}」上沒有可用的帳號。請它的擁有者開放一個給你。"
   },
   "[{name}] waiting for approval…": {
     "ja": "[{name}] 承認を待っています…",
@@ -818,10 +810,6 @@
   "degraded": {
     "ja": "低下",
     "zh-TW": "降級"
-  },
-  "device": {
-    "ja": "デバイス",
-    "zh-TW": "裝置"
   },
   "disk": {
     "ja": "ディスク",

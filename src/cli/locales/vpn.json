@@ -1,4 +1,48 @@
 {
+  "  A host that isn't listed? Name it: telepy vpn {0} 192.168.1.50   (telepy lan scan {1} finds them)": {
+    "ja": "  一覧にないホストは？指定してください：telepy vpn {0} 192.168.1.50   （telepy lan scan {1} で見つかります）",
+    "zh-TW": "  有主機沒列出來？指定它：telepy vpn {0} 192.168.1.50   （telepy lan scan {1} 可以找出它們）"
+  },
+  "  Carried: TCP, and DNS as TCP. Not ping or other UDP: a ping that gets no answer is expected.": {
+    "ja": "  運ぶもの：TCP と、TCP で送る DNS。ping やほかの UDP は運びません。ping に応答がないのは想定どおりです。",
+    "zh-TW": "  會帶過去的：TCP，以及用 TCP 送的 DNS。不帶 ping 和其他 UDP：ping 沒有回應是正常的。"
+  },
+  "  Carried: TCP, and DNS as TCP. With the device's carrier (when it has one) also ping and UDP, and TCP goes through it.": {
+    "ja": "  運ぶもの：TCP と、TCP で送る DNS。デバイスにキャリアがあれば ping と UDP も運び、TCP もキャリアを通ります。",
+    "zh-TW": "  會帶過去的：TCP，以及用 TCP 送的 DNS。裝置上有載體時，ping 和 UDP 也會帶，TCP 也改走它。"
+  },
+  "  Could not tie ssh to telepy (Windows job object): if telepy is killed, end the ssh it started yourself.": {
+    "ja": "  ssh を telepy に結び付けられませんでした（Windows のジョブオブジェクト）。telepy が強制終了された場合は、起動した ssh を自分で終了してください。",
+    "zh-TW": "  無法把 ssh 綁在 telepy 上（Windows job object）：如果 telepy 被強制結束，請自己結束它啟動的 ssh。"
+  },
+  "  From now on telepy vpn asks for rights each time: {0}.": {
+    "ja": "  今後 telepy vpn は毎回権限を求めます：{0}。",
+    "zh-TW": "  之後 telepy vpn 每次都會要權限：{0}。"
+  },
+  "  Kept on your own network: {0} (the Telepy server; the VPN's own connection)": {
+    "ja": "  自分のネットワークに残すもの：{0}（Telepy サーバー。VPN 自身の接続）",
+    "zh-TW": "  留在你自己的網路上：{0}（Telepy 伺服器；VPN 自己的連線）"
+  },
+  "  Names under {domains}: asked of {s} through the device": {
+    "ja": "  {domains} の下の名前：デバイス経由で {s} に問い合わせます",
+    "zh-TW": "  {domains} 底下的名稱：透過裝置向 {s} 查詢"
+  },
+  "  Names under {domains}: found by the device": {
+    "ja": "  {domains} の下の名前：デバイスが調べます",
+    "zh-TW": "  {domains} 底下的名稱：由裝置查詢"
+  },
+  "  Not routed: {0} (here that is this computer, its gateway or its DNS server).": {
+    "ja": "  転送しないもの：{0}（こちらでは、このコンピューター、そのゲートウェイ、DNS サーバーにあたります）。",
+    "zh-TW": "  不導過去：{0}（在這邊，那是這台電腦、它的閘道或它的 DNS 伺服器）。"
+  },
+  "  Put the service back with: telepy vpn-service install": {
+    "ja": "  サービスを入れ直す：telepy vpn-service install",
+    "zh-TW": "  把服務裝回去：telepy vpn-service install"
+  },
+  "  Routing {0} Telepy knows there one by one instead: {1}": {
+    "ja": "  代わりに、Telepy が把握している {0} を 1 台ずつ転送します：{1}",
+    "zh-TW": "  改成把 Telepy 知道的那裡的 {0} 一台一台導過去：{1}"
+  },
   "  So the VPN stops here instead of reconnecting (exit code {code}). Nothing was revoked: the same command starts it again.": {
     "ja": "  そのため VPN は接続し直さずに停止します（終了コード {code}）。権限はそのままなので、同じコマンドでまた始められます。",
     "zh-TW": "  所以 VPN 停在這裡，不再重連（結束代碼 {code}）。權限沒有被撤銷：再打一次同樣的指令就能啟動。"
@@ -7,33 +51,533 @@
     "ja": "  そのため VPN は接続し直さずに停止します（終了コード {code}）。もう一度始めるには、その権限が必要です。",
     "zh-TW": "  所以 VPN 停在這裡，不再重連（結束代碼 {code}）。要拿回那個權限才能再啟動。"
   },
+  "  Take it off again with: telepy vpn-service remove": {
+    "ja": "  外すには：telepy vpn-service remove",
+    "zh-TW": "  要再拿掉：telepy vpn-service remove"
+  },
+  "  The ones its own interfaces are on. Other networks it can reach (another subnet, the internet) aren't included: name them, or use --all.": {
+    "ja": "  デバイス自身のインターフェースがあるネットワークです。そこから届くほかのネットワーク（別のサブネット、インターネット）は含みません。指定するか、--all を使ってください。",
+    "zh-TW": "  就是它自己的網路介面所在的那些。它連得到的其他網段（別的子網、網際網路）不包含在內：請指定，或用 --all。"
+  },
+  "  This computer's own networks stay local. IPv6 is refused while it runs.": {
+    "ja": "  このコンピューター自身のネットワークはローカルのままです。実行中は IPv6 を拒否します。",
+    "zh-TW": "  這台電腦自己的網段維持走本地。執行期間會拒絕 IPv6。"
+  },
+  "  and, host by host on a network this computer shares: {0}": {
+    "ja": "  さらに、このコンピューターと共通のネットワーク上で 1 台ずつ：{0}",
+    "zh-TW": "  另外，在這台電腦也在的網段上，一台一台導過去：{0}"
+  },
+  "  carrier: {line}": {
+    "ja": "  キャリア：{line}",
+    "zh-TW": "  載體：{line}"
+  },
+  "  not yet ({e}); trying again in {wait} s": {
+    "ja": "  まだです（{e}）。{wait} 秒後にやり直します",
+    "zh-TW": "  還沒連上（{e}）；{wait} 秒後再試"
+  },
+  "'{port}' is not a port": {
+    "ja": "「{port}」はポートではありません",
+    "zh-TW": "「{port}」不是 port"
+  },
   "'{raw}' is not a domain like corp.lan.": {
-    "ja": "'{raw}' は corp.lan のようなドメインではありません。",
-    "zh-TW": "'{raw}' 不是像 corp.lan 這樣的網域。"
+    "ja": "「{raw}」は corp.lan のようなドメインではありません。",
+    "zh-TW": "「{raw}」不是像 corp.lan 這樣的網域。"
   },
   "'{raw}' is not an IPv4 network like 192.168.1.0/24.": {
-    "ja": "'{raw}' は 192.168.1.0/24 のような IPv4 ネットワークではありません。",
-    "zh-TW": "'{raw}' 不是像 192.168.1.0/24 這樣的 IPv4 網段。"
+    "ja": "「{raw}」は 192.168.1.0/24 のような IPv4 ネットワークではありません。",
+    "zh-TW": "「{raw}」不是像 192.168.1.0/24 這樣的 IPv4 網段。"
   },
   "'{raw}': the part after / must be 0–32.": {
-    "ja": "'{raw}'：/ の後は 0–32 にしてください。",
-    "zh-TW": "'{raw}'：/ 後面要是 0–32。"
+    "ja": "「{raw}」：/ の後は 0–32 にしてください。",
+    "zh-TW": "「{raw}」：/ 後面要是 0–32。"
+  },
+  "'{v}' is not one of ask, touchid, password, service": {
+    "ja": "「{v}」は ask、touchid、password、service のどれでもありません",
+    "zh-TW": "「{v}」不是 ask、touchid、password、service 其中之一"
+  },
+  "--carrier starts the device's carrier over SSH, and the proxy path has no SSH session on the device. Leave it out, or use --over ssh.": {
+    "ja": "--carrier は SSH でデバイスのキャリアを起動しますが、プロキシ経由ではデバイスに SSH セッションがありません。外すか、--over ssh を使ってください。",
+    "zh-TW": "--carrier 是透過 SSH 啟動裝置的載體，而代理這條路在裝置上沒有 SSH 工作階段。請拿掉它，或改用 --over ssh。"
+  },
+  "--carrier starts the device's carrier over SSH, and the proxy path has no SSH session on the device. Leave it out.": {
+    "ja": "--carrier は SSH でデバイスのキャリアを起動しますが、プロキシ経由ではデバイスに SSH セッションがありません。外してください。",
+    "zh-TW": "--carrier 是透過 SSH 啟動裝置的載體，而代理這條路在裝置上沒有 SSH 工作階段。請拿掉它。"
+  },
+  "--dns-server answers the names under --dns-domain; add the domain too, e.g. --dns-domain corp.lan": {
+    "ja": "--dns-server は --dns-domain の下の名前に答えます。ドメインも指定してください。例：--dns-domain corp.lan",
+    "zh-TW": "--dns-server 回答的是 --dns-domain 底下的名稱；請一起加上網域，例如 --dns-domain corp.lan"
+  },
+  "--probe takes an IPv4 address and a port, e.g. 192.168.1.20:22": {
+    "ja": "--probe には IPv4 アドレスとポートを指定します。例：192.168.1.20:22",
+    "zh-TW": "--probe 接的是 IPv4 位址和 port，例如 192.168.1.20:22"
+  },
+  "--probe takes host:port, e.g. 192.168.1.20:22": {
+    "ja": "--probe には ホスト:ポート を指定します。例：192.168.1.20:22",
+    "zh-TW": "--probe 接的是 主機:port，例如 192.168.1.20:22"
+  },
+  "A tunnel token has no SSH key: it belongs to the tunnel \"{tunnel}\", not to a person. Leave out --over ssh and the VPN goes through Telepy's device proxy instead.": {
+    "ja": "トンネルトークンには SSH キーがありません。人ではなくトンネル「{tunnel}」のものです。--over ssh を外せば、VPN は Telepy のデバイスプロキシを通ります。",
+    "zh-TW": "通道 token 沒有 SSH 金鑰：它屬於通道「{tunnel}」，不屬於某個人。拿掉 --over ssh，VPN 就會改走 Telepy 的裝置代理。"
+  },
+  "Bringing up the network device needs admin rights here: sudo may ask for your password.": {
+    "ja": "ここでネットワークデバイスを作るには管理者権限が必要です。sudo がパスワードを求めることがあります。",
+    "zh-TW": "在這裡建立網路裝置需要管理員權限：sudo 可能會要你的密碼。"
+  },
+  "Change it later: telepy config vpn-admin": {
+    "ja": "あとで変更する：telepy config vpn-admin",
+    "zh-TW": "之後可以改：telepy config vpn-admin"
+  },
+  "Choose {pick}, or press Enter for 1.": {
+    "ja": "{pick} を選ぶか、Enter で 1 を選んでください。",
+    "zh-TW": "請選 {pick}，或按 Enter 選 1。"
+  },
+  "Every network behind {name} is one this computer is on too, and Telepy knows no host there yet. Name the hosts you want, e.g. telepy vpn {0} 192.168.1.50": {
+    "ja": "{name} の先のネットワークはどれもこのコンピューターと同じで、Telepy はそこのホストをまだ把握していません。使いたいホストを指定してください。例：telepy vpn {0} 192.168.1.50",
+    "zh-TW": "{name} 後面的每個網段，這台電腦也都在上面，而 Telepy 還不知道那裡有哪些主機。請指定你要的主機，例如 telepy vpn {0} 192.168.1.50"
+  },
+  "Forgotten: the next telepy vpn asks how it should get admin rights.": {
+    "ja": "忘れました。次の telepy vpn で、管理者権限をどう得るか聞きます。",
+    "zh-TW": "已忘記：下一次 telepy vpn 會問要怎麼取得管理員權限。"
+  },
+  "Getting {DLL} (Wintun {VERSION}, the network adapter driver telepy vpn uses on Windows) from Telepy release {tag}…": {
+    "ja": "Telepy リリース {tag} から {DLL}（Wintun {VERSION}。Windows で telepy vpn が使うネットワークアダプターのドライバー）を取得しています…",
+    "zh-TW": "正在從 Telepy 發行版本 {tag} 取得 {DLL}（Wintun {VERSION}，telepy vpn 在 Windows 上用的網路介面卡驅動程式）…"
+  },
+  "Going through Telepy's device proxy (the web port; no SSH key).": {
+    "ja": "Telepy のデバイスプロキシを通ります（Web ポート。SSH キーは不要です）。",
+    "zh-TW": "改走 Telepy 的裝置代理（網頁 port；不用 SSH 金鑰）。"
+  },
+  "How should it get them?": {
+    "ja": "どうやって権限を得ますか？",
+    "zh-TW": "要怎麼取得權限？"
+  },
+  "Installing the Telepy VPN service: Windows will ask once whether telepy may make changes.": {
+    "ja": "Telepy VPN サービスをインストールします。telepy に変更を許可するか、Windows が 1 回だけ確認します。",
+    "zh-TW": "正在安裝 Telepy VPN 服務：Windows 會問一次是否允許 telepy 進行變更。"
+  },
+  "Installing the Telepy VPN service: sudo asks for your password this once.": {
+    "ja": "Telepy VPN サービスをインストールします。今回だけ sudo がパスワードを求めます。",
+    "zh-TW": "正在安裝 Telepy VPN 服務：sudo 這次會要一次密碼。"
+  },
+  "It starts with the computer, only this account can use it, and it follows telepy update.": {
+    "ja": "コンピューターの起動時に始まり、このアカウントだけが使え、telepy update に合わせて更新されます。",
+    "zh-TW": "它隨電腦開機啟動，只有這個帳號能用，並跟著 telepy update 更新。"
+  },
+  "It stays at {version} for now ({e}). To replace it by hand: telepy vpn-service install": {
+    "ja": "当面は {version} のままです（{e}）。手で置き換えるには：telepy vpn-service install",
+    "zh-TW": "它暫時維持 {version}（{e}）。要手動換掉：telepy vpn-service install"
+  },
+  "Left out {list}: this computer is on it too, so routing all of it away would cut your own network.": {
+    "ja": "{list} は除外しました。このコンピューターもそこにあるため、丸ごと転送すると自分のネットワークが切れてしまいます。",
+    "zh-TW": "略過 {list}：這台電腦也在上面，整段導走會切斷你自己的網路。"
+  },
+  "Networks behind {name}: {0}": {
+    "ja": "{name} の先のネットワーク：{0}",
+    "zh-TW": "{name} 後面的網段：{0}"
+  },
+  "No fingerprint is enrolled on this Mac, so sudo will still ask for your password until one is (System Settings → Touch ID & Password).": {
+    "ja": "この Mac には指紋が登録されていないため、登録するまで sudo はパスワードを求めます（システム設定 → Touch ID とパスワード）。",
+    "zh-TW": "這台 Mac 沒有登記指紋，所以在登記之前 sudo 還是會要密碼（系統設定 → Touch ID 與密碼）。"
+  },
+  "Note: this computer is on {list} too; while the VPN runs, those addresses go to the device instead.": {
+    "ja": "注意：このコンピューターも {list} にあります。VPN の実行中、それらのアドレスへの通信はデバイスに送られます。",
+    "zh-TW": "注意：這台電腦也在 {list} 上；VPN 執行期間，那些位址會改送到裝置。"
+  },
+  "Nothing is installed or changed.": {
+    "ja": "何もインストール・変更しません。",
+    "zh-TW": "不會安裝或變更任何東西。"
+  },
+  "Nothing is installed.": {
+    "ja": "何もインストールしません。",
+    "zh-TW": "不會安裝任何東西。"
+  },
+  "Nothing to try: Telepy knows no host with an open port in these networks. Scan first (telepy lan scan {tunnel}) or name one: --probe 192.168.1.20:22": {
+    "ja": "試す相手がいません。Telepy はこれらのネットワークでポートが開いているホストを知りません。先にスキャンするか（telepy lan scan {tunnel}）、1 台指定してください：--probe 192.168.1.20:22",
+    "zh-TW": "沒有可以試的：Telepy 不知道這些網段裡有哪台主機開著 port。請先掃描（telepy lan scan {tunnel}），或指定一台：--probe 192.168.1.20:22"
+  },
+  "Nothing was reached. If the device's sshd forbids forwarding (AllowTcpForwarding) nothing can go through it; otherwise those hosts may be off or on another network.": {
+    "ja": "どこにも到達しませんでした。デバイスの sshd が転送を禁止していれば（AllowTcpForwarding）何も通りません。そうでなければ、それらのホストは電源が切れているか、別のネットワークにあるのかもしれません。",
+    "zh-TW": "一台都沒連上。如果裝置的 sshd 禁止轉送（AllowTcpForwarding），什麼都過不去；否則那些主機可能關機了，或在別的網路上。"
+  },
+  "Or put bin\\amd64\\{DLL} from Wintun {VERSION} (https://www.wintun.net) beside {0}.": {
+    "ja": "または Wintun {VERSION}（https://www.wintun.net）の bin\\amd64\\{DLL} を {0} の隣に置いてください。",
+    "zh-TW": "或把 Wintun {VERSION}（https://www.wintun.net）裡的 bin\\amd64\\{DLL} 放到 {0} 旁邊。"
+  },
+  "Password": {
+    "ja": "パスワード",
+    "zh-TW": "密碼"
+  },
+  "Prompt": {
+    "ja": "確認",
+    "zh-TW": "提示"
+  },
+  "Reconnected to {tunnel}.": {
+    "ja": "{tunnel} に再接続しました。",
+    "zh-TW": "已重新連上 {tunnel}。"
+  },
+  "Removing the Telepy VPN service: Windows will ask once whether telepy may make changes.": {
+    "ja": "Telepy VPN サービスを削除します。telepy に変更を許可するか、Windows が 1 回だけ確認します。",
+    "zh-TW": "正在移除 Telepy VPN 服務：Windows 會問一次是否允許 telepy 進行變更。"
+  },
+  "Removing the Telepy VPN service: sudo may ask for your password.": {
+    "ja": "Telepy VPN サービスを削除します。sudo がパスワードを求めることがあります。",
+    "zh-TW": "正在移除 Telepy VPN 服務：sudo 可能會要密碼。"
+  },
+  "Service": {
+    "ja": "サービス",
+    "zh-TW": "服務"
+  },
+  "Some hosts behind {name} have addresses on a network this computer is on too; that network stays local.": {
+    "ja": "{name} の先にあるホストの一部は、このコンピューターと同じネットワークのアドレスです。そのネットワークはローカルのままにします。",
+    "zh-TW": "{name} 後面有些主機的位址，落在這台電腦也在的網段上；那個網段維持走本地。"
   },
   "Someone": {
     "ja": "誰か",
     "zh-TW": "有人"
   },
+  "Take it off any time: telepy vpn-service remove": {
+    "ja": "いつでも外せます：telepy vpn-service remove",
+    "zh-TW": "隨時都能拿掉：telepy vpn-service remove"
+  },
+  "Taking telepy's Touch ID line out of {0}: sudo may ask for your password.": {
+    "ja": "{0} から telepy の Touch ID の行を外します。sudo がパスワードを求めることがあります。",
+    "zh-TW": "正在從 {0} 拿掉 telepy 加的 Touch ID 那一行：sudo 可能會要密碼。"
+  },
   "Telepy closed this VPN's connection: {why}.": {
     "ja": "Telepy がこの VPN の接続を閉じました：{why}。",
     "zh-TW": "Telepy 關掉了這個 VPN 的連線：{why}。"
+  },
+  "Telepy doesn't know {name}'s networks yet. Name them: telepy vpn {0} 192.168.1.0/24 (or send everything through it: --all)": {
+    "ja": "Telepy はまだ {name} のネットワークを把握していません。指定してください：telepy vpn {0} 192.168.1.0/24（すべて通すなら --all）",
+    "zh-TW": "Telepy 還不知道 {name} 有哪些網段。請指定：telepy vpn {0} 192.168.1.0/24（或讓所有流量都走它：--all）"
+  },
+  "Telepy release {tag} has no {DLL} in it (it is older than telepy vpn on Windows). Run `telepy update` first. {manual}": {
+    "ja": "Telepy リリース {tag} には {DLL} が入っていません（Windows 版 telepy vpn より古い版です）。先に `telepy update` を実行してください。{manual}",
+    "zh-TW": "Telepy 發行版本 {tag} 裡沒有 {DLL}（它比 Windows 版的 telepy vpn 還舊）。請先執行 `telepy update`。{manual}"
+  },
+  "That is not one of the choices, so this run asks for rights the usual way; the question comes again next time.": {
+    "ja": "選択肢にないため、今回はいつもの方法で権限を求めます。次回また聞きます。",
+    "zh-TW": "這不是其中一個選項，所以這次照一般的方式要權限；下次還會再問。"
+  },
+  "The SSH connection to {tunnel} didn't come up: {e}. Run with --ssh-opt -v to see why.": {
+    "ja": "{tunnel} への SSH 接続が確立しませんでした：{e}。理由を見るには --ssh-opt -v を付けて実行してください。",
+    "zh-TW": "到 {tunnel} 的 SSH 連線沒有建立起來：{e}。加上 --ssh-opt -v 執行可以看到原因。"
+  },
+  "The SSH connection to {tunnel} ended ({why}); reconnecting…": {
+    "ja": "{tunnel} への SSH 接続が終了しました（{why}）。再接続しています…",
+    "zh-TW": "到 {tunnel} 的 SSH 連線結束了（{why}）；正在重新連線…"
+  },
+  "The SSH connection to {tunnel} ended; reconnecting…": {
+    "ja": "{tunnel} への SSH 接続が終了しました。再接続しています…",
+    "zh-TW": "到 {tunnel} 的 SSH 連線結束了；正在重新連線…"
+  },
+  "The Telepy VPN service can't be used right now ({e}), so this run asks for rights the usual way.": {
+    "ja": "Telepy VPN サービスはいま使えないため（{e}）、今回はいつもの方法で権限を求めます。",
+    "zh-TW": "Telepy VPN 服務現在不能用（{e}），所以這次照一般的方式要權限。"
+  },
+  "The Telepy VPN service is installed; telepy vpn uses it from now on.": {
+    "ja": "Telepy VPN サービスをインストールしました。今後 telepy vpn はこれを使います。",
+    "zh-TW": "Telepy VPN 服務已安裝；之後 telepy vpn 都會用它。"
+  },
+  "The Telepy VPN service is not installed.": {
+    "ja": "Telepy VPN サービスはインストールされていません。",
+    "zh-TW": "Telepy VPN 服務沒有安裝。"
+  },
+  "The Telepy VPN service is removed: the service, its folder and this account's key.": {
+    "ja": "Telepy VPN サービスを削除しました：サービス、そのフォルダー、このアカウントのキー。",
+    "zh-TW": "Telepy VPN 服務已移除：服務本身、它的資料夾和這個帳號的金鑰。"
+  },
+  "The Telepy VPN service is still installed (just not used). Take it off with: telepy vpn-service remove": {
+    "ja": "Telepy VPN サービスはまだ入っています（使っていないだけです）。外すには：telepy vpn-service remove",
+    "zh-TW": "Telepy VPN 服務還裝著（只是沒在用）。拿掉它：telepy vpn-service remove"
+  },
+  "The Telepy VPN service is still installed. {0}": {
+    "ja": "Telepy VPN サービスはまだ入っています。{0}",
+    "zh-TW": "Telepy VPN 服務還裝著。{0}"
+  },
+  "The Telepy VPN service is telepy {VERSION} now.": {
+    "ja": "Telepy VPN サービスは telepy {VERSION} になりました。",
+    "zh-TW": "Telepy VPN 服務現在是 telepy {VERSION}。"
+  },
+  "The Telepy VPN service is telepy {version} and this is {VERSION}: bringing it to the same version…": {
+    "ja": "Telepy VPN サービスは telepy {version}、こちらは {VERSION} です。同じ版にそろえています…",
+    "zh-TW": "Telepy VPN 服務是 telepy {version}，這個是 {VERSION}：正在換成同一版…"
+  },
+  "The Telepy VPN service was installed but is not answering ({e}). Look at it with: telepy vpn-service status": {
+    "ja": "Telepy VPN サービスはインストールされましたが、応答がありません（{e}）。確認するには：telepy vpn-service status",
+    "zh-TW": "Telepy VPN 服務裝好了，但沒有回應（{e}）。用這個查看：telepy vpn-service status"
+  },
+  "The Telepy VPN service was not installed. {why}": {
+    "ja": "Telepy VPN サービスはインストールされませんでした。{why}",
+    "zh-TW": "Telepy VPN 服務沒有裝好。{why}"
+  },
+  "The Telepy VPN service was not removed cleanly: {why}": {
+    "ja": "Telepy VPN サービスをきれいに削除できませんでした：{why}",
+    "zh-TW": "Telepy VPN 服務沒有完整移除：{why}"
+  },
+  "The Telepy VPN service: asked once now, never again.": {
+    "ja": "Telepy VPN サービス：いま 1 回だけ確認し、以後は聞きません。",
+    "zh-TW": "Telepy VPN 服務：現在問一次，之後不再問。"
+  },
+  "The carrier's local bridge could not start ({e}), so the VPN goes without the carrier.": {
+    "ja": "キャリアのローカル中継を起動できなかったため（{e}）、VPN はキャリアなしで動きます。",
+    "zh-TW": "載體的本機轉接無法啟動（{e}），所以 VPN 不經過載體。"
+  },
+  "The device's sshd limits TCP forwarding (AllowTcpForwarding / PermitOpen), so TCP stays on its forwarding; the carrier helps with ping, UDP and names only.": {
+    "ja": "デバイスの sshd が TCP 転送を制限しているため（AllowTcpForwarding / PermitOpen）、TCP は sshd の転送のままです。キャリアが手伝うのは ping、UDP、名前の解決だけです。",
+    "zh-TW": "裝置的 sshd 限制了 TCP 轉送（AllowTcpForwarding / PermitOpen），所以 TCP 照樣走它的轉送；載體只幫忙 ping、UDP 和名稱查詢。"
+  },
+  "The device's sshd refused to forward a connection: AllowTcpForwarding is off for this account, or PermitOpen doesn't list that destination. Its sshd_config decides.": {
+    "ja": "デバイスの sshd が接続の転送を拒否しました。このアカウントの AllowTcpForwarding がオフか、PermitOpen にその宛先がありません。決めるのはデバイスの sshd_config です。",
+    "zh-TW": "裝置的 sshd 拒絕轉送一條連線：這個帳號的 AllowTcpForwarding 關著，或 PermitOpen 沒列出那個目的地。由它的 sshd_config 決定。"
+  },
+  "The path works. Start it: telepy vpn {target}{scope}": {
+    "ja": "経路は使えます。開始する：telepy vpn {target}{scope}",
+    "zh-TW": "這條路通了。啟動它：telepy vpn {target}{scope}"
+  },
+  "These networks include the Telepy server itself, and this computer has no default route to keep it on. Pick narrower networks.": {
+    "ja": "これらのネットワークには Telepy サーバー自体が含まれますが、このコンピューターにはそれを元の経路に残すデフォルトルートがありません。もっと狭いネットワークを選んでください。",
+    "zh-TW": "這些網段包含了 Telepy 伺服器本身，而這台電腦沒有預設路由可以讓它照原本的路走。請選範圍小一點的網段。"
+  },
+  "This run asks for rights the usual way.": {
+    "ja": "今回はいつもの方法で権限を求めます。",
+    "zh-TW": "這次照一般的方式要權限。"
+  },
+  "This tunnel token can't carry a VPN: it lacks proxy:use (\"Use your devices as a network proxy\"). Make one with it ticked on the tunnel's page: Access → Tunnel tokens.": {
+    "ja": "このトンネルトークンでは VPN を使えません。proxy:use（「デバイスをネットワークプロキシとして使う」）がありません。トンネルのページでチェックを入れて作ってください：アクセス → トンネルトークン。",
+    "zh-TW": "這個通道 token 不能跑 VPN：它沒有 proxy:use（「把你的裝置當成網路代理」）。請在通道的頁面上建立一個有勾選它的：存取 → 通道 token。"
+  },
+  "This turns on Touch ID for sudo on this whole Mac, not only for telepy (your password once, now).": {
+    "ja": "telepy だけでなく、この Mac 全体の sudo で Touch ID をオンにします（いま 1 回パスワードが必要です）。",
+    "zh-TW": "這會為整台 Mac 的 sudo 開啟 Touch ID，不只是 telepy（現在要輸入一次密碼）。"
+  },
+  "Touch ID": {
+    "ja": "Touch ID",
+    "zh-TW": "Touch ID"
+  },
+  "Touch ID for sudo": {
+    "ja": "sudo の Touch ID",
+    "zh-TW": "sudo 的 Touch ID"
+  },
+  "Touch ID for sudo was not turned on": {
+    "ja": "sudo の Touch ID はオンになりませんでした",
+    "zh-TW": "sudo 的 Touch ID 沒有開啟"
+  },
+  "Touch ID is a Mac thing; here it is the password (sudo), Windows' prompt, or the service": {
+    "ja": "Touch ID は Mac のものです。ここではパスワード（sudo）、Windows の確認、またはサービスです",
+    "zh-TW": "Touch ID 是 Mac 才有的；這裡能用的是密碼（sudo）、Windows 的提示或服務"
+  },
+  "Touch ID is already on for sudo on this Mac.": {
+    "ja": "この Mac の sudo ではすでに Touch ID がオンです。",
+    "zh-TW": "這台 Mac 的 sudo 已經開啟 Touch ID。"
+  },
+  "Trying the device's network through Telepy's device proxy (the same path the VPN uses)…": {
+    "ja": "Telepy のデバイスプロキシ経由でデバイスのネットワークを試しています（VPN と同じ経路です）…",
+    "zh-TW": "透過 Telepy 的裝置代理試連裝置的網路（跟 VPN 走同一條路）…"
+  },
+  "Trying the device's network through its sshd (the same path the VPN uses)…": {
+    "ja": "デバイスの sshd 経由でそのネットワークを試しています（VPN と同じ経路です）…",
+    "zh-TW": "透過裝置的 sshd 試連它的網路（跟 VPN 走同一條路）…"
+  },
+  "Turning on Touch ID for sudo on this Mac (one line in {0}): sudo asks for your password this once.": {
+    "ja": "この Mac の sudo で Touch ID をオンにします（{0} に 1 行）。今回だけ sudo がパスワードを求めます。",
+    "zh-TW": "正在為這台 Mac 的 sudo 開啟 Touch ID（{0} 裡的一行）：sudo 這次會要一次密碼。"
+  },
+  "Windows did not start it: the prompt was declined, or this account may not approve it. Nothing was changed.": {
+    "ja": "Windows は起動しませんでした。確認が拒否されたか、このアカウントでは承認できません。何も変更していません。",
+    "zh-TW": "Windows 沒有啟動它：提示被拒絕了，或這個帳號不能核准。什麼都沒有改。"
+  },
+  "Windows shows its \"allow this app\" prompt whenever a VPN starts.": {
+    "ja": "VPN を始めるたびに Windows が「このアプリを許可」の確認を表示します。",
+    "zh-TW": "每次啟動 VPN，Windows 都會跳出「允許此 App」的提示。"
+  },
+  "Windows will ask whether telepy may make changes: that is the network adapter and routes for this VPN. (No prompt each time: telepy vpn-service install)": {
+    "ja": "telepy に変更を許可するか Windows が確認します。この VPN のネットワークアダプターと経路のためです。（毎回の確認をなくすには：telepy vpn-service install）",
+    "zh-TW": "Windows 會問是否允許 telepy 進行變更：那是這個 VPN 的網路介面卡和路由。（不想每次都被問：telepy vpn-service install）"
+  },
+  "Windows' prompt each time": {
+    "ja": "毎回 Windows の確認",
+    "zh-TW": "每次由 Windows 提示"
+  },
+  "Would route through {tunnel}: everything (sites see the device's address)": {
+    "ja": "{tunnel} 経由で転送するもの：すべて（サイトからはデバイスのアドレスに見えます）",
+    "zh-TW": "會經由 {tunnel} 導過去：全部（網站看到的是裝置的位址）"
+  },
+  "Would route through {tunnel}: {0}": {
+    "ja": "{tunnel} 経由で転送するもの：{0}",
+    "zh-TW": "會經由 {tunnel} 導過去：{0}"
   },
   "You": {
     "ja": "あなた",
     "zh-TW": "你"
   },
+  "admin rights": {
+    "ja": "管理者権限",
+    "zh-TW": "管理員權限"
+  },
+  "answering, but it is telepy {version} and this is {VERSION}; the next telepy vpn brings it to the same version (or: telepy vpn-service install)": {
+    "ja": "応答あり。ただしサービスは telepy {version}、こちらは {VERSION} です。次の telepy vpn で同じ版にそろえます（または：telepy vpn-service install）",
+    "zh-TW": "有回應，但它是 telepy {version}，這個是 {VERSION}；下一次 telepy vpn 會把它換成同一版（或：telepy vpn-service install）"
+  },
+  "answering, telepy {version} like this one": {
+    "ja": "応答あり。こちらと同じ telepy {version} です",
+    "zh-TW": "有回應，跟這個一樣是 telepy {version}"
+  },
+  "cannot run PowerShell to ask Windows for permission": {
+    "ja": "Windows に許可を求めるための PowerShell を実行できません",
+    "zh-TW": "無法執行 PowerShell 向 Windows 要權限"
+  },
+  "cannot run ssh (is OpenSSH installed?): {e}": {
+    "ja": "ssh を実行できません（OpenSSH は入っていますか？）：{e}",
+    "zh-TW": "無法執行 ssh（有裝 OpenSSH 嗎？）：{e}"
+  },
+  "installed, but this account can't use it: {e}. Put it back with: telepy vpn-service install": {
+    "ja": "インストール済みですが、このアカウントでは使えません：{e}。入れ直すには：telepy vpn-service install",
+    "zh-TW": "已安裝，但這個帳號不能用它：{e}。裝回去：telepy vpn-service install"
+  },
+  "it is not installed for this account": {
+    "ja": "このアカウントにはインストールされていません",
+    "zh-TW": "這個帳號沒有安裝它"
+  },
+  "it took the new version but has not come back yet": {
+    "ja": "新しい版を受け取りましたが、まだ応答が戻っていません",
+    "zh-TW": "它收下了新版本，但還沒有重新回應"
+  },
+  "keeping this account's key for the service": {
+    "ja": "このアカウントのサービス用キーの保存",
+    "zh-TW": "保存這個帳號給服務用的金鑰"
+  },
+  "looking for a Telepy release to take {DLL} from": {
+    "ja": "{DLL} を取り出す Telepy リリースの検索",
+    "zh-TW": "尋找可以拿 {DLL} 的 Telepy 發行版本"
+  },
+  "no answer in 8 s": {
+    "ja": "8 秒以内に応答がありません",
+    "zh-TW": "8 秒內沒有回應"
+  },
+  "no answer within 30 seconds": {
+    "ja": "30 秒以内に応答がありません",
+    "zh-TW": "30 秒內沒有回應"
+  },
+  "not available on this macOS": {
+    "ja": "この macOS では使えません",
+    "zh-TW": "這個 macOS 不支援"
+  },
+  "not chosen yet (telepy vpn asks the first time)": {
+    "ja": "未選択（最初の telepy vpn で聞きます）",
+    "zh-TW": "還沒選（telepy vpn 第一次會問）"
+  },
+  "not installed": {
+    "ja": "未インストール",
+    "zh-TW": "沒有安裝"
+  },
+  "nothing answers on its port ({e})": {
+    "ja": "そのポートで応答がありません（{e}）",
+    "zh-TW": "它的 port 上沒有回應（{e}）"
+  },
+  "off, and no fingerprint is enrolled on this Mac": {
+    "ja": "オフ。この Mac には指紋も登録されていません",
+    "zh-TW": "關閉，而且這台 Mac 沒有登記指紋"
+  },
+  "ok": {
+    "ja": "OK",
+    "zh-TW": "成功"
+  },
+  "ssh ended ({status})": {
+    "ja": "ssh が終了しました（{status}）",
+    "zh-TW": "ssh 結束了（{status}）"
+  },
+  "starting the carrier bridge: {e}": {
+    "ja": "キャリア中継の起動：{e}",
+    "zh-TW": "啟動載體轉接：{e}"
+  },
+  "stopped before the VPN came up": {
+    "ja": "VPN が起動する前に停止しました",
+    "zh-TW": "VPN 建立之前就停止了"
+  },
+  "sudo (your password each time)": {
+    "ja": "sudo（毎回パスワード）",
+    "zh-TW": "sudo（每次輸入密碼）"
+  },
+  "sudo asks for your password whenever a VPN starts, as it does now.": {
+    "ja": "VPN を始めるたびに、いまと同じく sudo がパスワードを求めます。",
+    "zh-TW": "每次啟動 VPN，sudo 都會要你的密碼，跟現在一樣。"
+  },
+  "sudo did not let it run. Nothing was changed.": {
+    "ja": "sudo が実行を許可しませんでした。何も変更していません。",
+    "zh-TW": "sudo 沒有讓它執行。什麼都沒有改。"
+  },
+  "sudo takes your fingerprint instead of your password.": {
+    "ja": "sudo がパスワードの代わりに指紋を使います。",
+    "zh-TW": "sudo 改用你的指紋，不用密碼。"
+  },
+  "sudo with Touch ID": {
+    "ja": "Touch ID 付きの sudo",
+    "zh-TW": "sudo 搭配 Touch ID"
+  },
+  "telepy config vpn-admin touchid turns it on": {
+    "ja": "telepy config vpn-admin touchid でオンにできます",
+    "zh-TW": "telepy config vpn-admin touchid 可以開啟它"
+  },
+  "telepy has no release for this kind of Windows, so it can't get {DLL} by itself. {manual}": {
+    "ja": "この種類の Windows 向けの telepy リリースがないため、{DLL} を自動では取得できません。{manual}",
+    "zh-TW": "telepy 沒有這種 Windows 的發行版本，所以無法自己拿到 {DLL}。{manual}"
+  },
+  "telepy vpn gets admin rights through: {0}.": {
+    "ja": "telepy vpn の管理者権限の得方：{0}。",
+    "zh-TW": "telepy vpn 取得管理員權限的方式：{0}。"
+  },
+  "telepy vpn needs admin rights on this computer to add its network adapter and routes.": {
+    "ja": "telepy vpn がネットワークアダプターと経路を追加するには、このコンピューターの管理者権限が必要です。",
+    "zh-TW": "telepy vpn 需要這台電腦的管理員權限，才能加上它的網路介面卡和路由。"
+  },
+  "telepy vpn needs admin rights on this computer to add its network device and routes.": {
+    "ja": "telepy vpn がネットワークデバイスと経路を追加するには、このコンピューターの管理者権限が必要です。",
+    "zh-TW": "telepy vpn 需要這台電腦的管理員權限，才能加上它的網路裝置和路由。"
+  },
+  "telepy vpn-service install adds it": {
+    "ja": "telepy vpn-service install で追加できます",
+    "zh-TW": "telepy vpn-service install 可以加上它"
+  },
+  "that {DLL} is not Wintun {VERSION}'s (its SHA-256 is {0}, expected {SHA256})": {
+    "ja": "その {DLL} は Wintun {VERSION} のものではありません（SHA-256 が {0} で、期待値は {SHA256}）",
+    "zh-TW": "那個 {DLL} 不是 Wintun {VERSION} 的（它的 SHA-256 是 {0}，應該是 {SHA256}）"
+  },
+  "the SSH connection went away ({e})": {
+    "ja": "SSH 接続が切れました（{e}）",
+    "zh-TW": "SSH 連線斷了（{e}）"
+  },
+  "the Telepy VPN service": {
+    "ja": "Telepy VPN サービス",
+    "zh-TW": "Telepy VPN 服務"
+  },
+  "the Telepy VPN service answered something unexpected": {
+    "ja": "Telepy VPN サービスから予期しない応答がありました",
+    "zh-TW": "Telepy VPN 服務的回應出乎意料"
+  },
+  "the Telepy VPN service refused: {why}": {
+    "ja": "Telepy VPN サービスが拒否しました：{why}",
+    "zh-TW": "Telepy VPN 服務拒絕了：{why}"
+  },
+  "the device could not connect to it (refused, or no such host)": {
+    "ja": "デバイスから接続できませんでした（拒否されたか、そのホストがありません）",
+    "zh-TW": "裝置連不上它（被拒絕，或沒有這台主機）"
+  },
+  "the line is still in {0}": {
+    "ja": "その行はまだ {0} にあります",
+    "zh-TW": "那一行還在 {0} 裡"
+  },
   "the privileged half did not finish in 20 seconds; its routes go when its adapter does.": {
     "ja": "管理者権限で動く側が 20 秒以内に終わりませんでした。経路は、そのネットワークデバイスと一緒に消えます。",
     "zh-TW": "有管理員權限的那一半 20 秒內沒有收完；它的網路卡消失時，路由也會跟著消失。"
+  },
+  "the privileged half of telepy vpn did not come up within a minute": {
+    "ja": "telepy vpn の特権側が 1 分以内に起動しませんでした",
+    "zh-TW": "telepy vpn 的特權那一半在一分鐘內沒有起來"
+  },
+  "the service closed the connection": {
+    "ja": "サービスが接続を閉じました",
+    "zh-TW": "服務把連線關掉了"
   },
   "the service did not answer": {
     "ja": "サービスが応答しません",
@@ -47,9 +591,77 @@
     "ja": "サービスの応答が短すぎます",
     "zh-TW": "服務的回應不完整"
   },
+  "there is no command to ask Windows for permission with": {
+    "ja": "Windows に許可を求めるコマンドがありません",
+    "zh-TW": "沒有可以向 Windows 要權限的指令"
+  },
+  "this macOS has no /etc/pam.d/sudo_local (it came with macOS 14), so Touch ID for sudo can't be turned on from here": {
+    "ja": "この macOS には /etc/pam.d/sudo_local がありません（macOS 14 から）。そのため、ここから sudo の Touch ID をオンにできません",
+    "zh-TW": "這個 macOS 沒有 /etc/pam.d/sudo_local（macOS 14 才有），所以無法從這裡為 sudo 開啟 Touch ID"
+  },
+  "this telepy is not a release build, so there is no signed release to hand over": {
+    "ja": "この telepy はリリースビルドではないため、渡せる署名付きリリースがありません",
+    "zh-TW": "這個 telepy 不是發行版本，所以沒有簽過章的發行檔可以交給它"
+  },
   "what answered on the service's port is not the Telepy VPN service installed for this account": {
     "ja": "サービスのポートで応答したのは、このアカウント用に入れた Telepy VPN サービスではありません",
     "zh-TW": "在服務的 port 上回應的，不是替這個帳號安裝的 Telepy VPN 服務"
+  },
+  "where is telepy?": {
+    "ja": "telepy の場所が分かりません",
+    "zh-TW": "找不到 telepy 在哪裡"
+  },
+  "writing the carrier bridge's token": {
+    "ja": "キャリア中継のトークンの書き込み",
+    "zh-TW": "寫入載體轉接的通行碼"
+  },
+  "writing the token for the privileged half": {
+    "ja": "特権側へのトークンの書き込み",
+    "zh-TW": "寫入給特權那一半的通行碼"
+  },
+  "{0} is another program's {DLL} (not the one Telepy ships), so it was left as it is": {
+    "ja": "{0} はほかのプログラムの {DLL} です（Telepy が同梱するものではありません）。そのままにしました",
+    "zh-TW": "{0} 是別的程式的 {DLL}（不是 Telepy 附的那份），所以維持原樣"
+  },
+  "{0} is not the {DLL} Telepy ships (Wintun {VERSION}), so it will not be loaded. Delete it and run this again: telepy gets the right one.": {
+    "ja": "{0} は Telepy が同梱する {DLL}（Wintun {VERSION}）ではないため、読み込みません。削除してもう一度実行すれば、telepy が正しいものを取得します。",
+    "zh-TW": "{0} 不是 Telepy 附的 {DLL}（Wintun {VERSION}），所以不會載入它。請刪掉它再執行一次：telepy 會拿到正確的那份。"
+  },
+  "{0} or {last}": {
+    "ja": "{0} か {last}",
+    "zh-TW": "{0} 或 {last}"
+  },
+  "{DLL} is missing beside telepy.exe and could not be downloaded. {manual}": {
+    "ja": "telepy.exe の隣に {DLL} がなく、ダウンロードもできませんでした。{manual}",
+    "zh-TW": "telepy.exe 旁邊沒有 {DLL}，也下載不到。{manual}"
+  },
+  "{name} asks for verification before every session, so it can't carry a VPN over the device proxy.": {
+    "ja": "{name} はセッションごとに確認を求めるため、デバイスプロキシ経由の VPN には使えません。",
+    "zh-TW": "{name} 每次連線前都要驗證，所以不能透過裝置代理跑 VPN。"
+  },
+  "{name} can't be used through the device proxy with this sign-in.\n  See the tunnels you may proxy through: telepy proxy": {
+    "ja": "このサインインでは、デバイスプロキシ経由で {name} を使えません。\n  プロキシに使えるトンネルを見る：telepy proxy",
+    "zh-TW": "用這次的登入無法透過裝置代理使用 {name}。\n  看看你可以拿來代理的通道：telepy proxy"
+  },
+  "{name} is a Mac: Apple's sshd ends the whole connection when asked to reach a name, so it can't find names for you. Use the device's carrier (leave out --no-carrier), name the network's DNS server (--dns-server 192.168.1.1), use addresses (telepy lan ls {name} lists the hosts), or put the names in this computer's /etc/hosts.": {
+    "ja": "{name} は Mac です。Apple の sshd は名前への接続を求められると接続全体を切るため、名前を調べられません。デバイスのキャリアを使う（--no-carrier を外す）、ネットワークの DNS サーバーを指定する（--dns-server 192.168.1.1）、アドレスを使う（telepy lan ls {name} でホストを一覧）、またはこのコンピューターの /etc/hosts に名前を書いてください。",
+    "zh-TW": "{name} 是 Mac：被要求連到一個名稱時，Apple 的 sshd 會把整條連線斷掉，所以它無法替你查名稱。請用裝置的載體（拿掉 --no-carrier）、指定那個網路的 DNS 伺服器（--dns-server 192.168.1.1）、改用位址（telepy lan ls {name} 會列出主機），或把名稱寫進這台電腦的 /etc/hosts。"
+  },
+  "{name} is offline.\n  The VPN needs the device connected; telepy status {name} says when it was last seen.": {
+    "ja": "{name} はオフラインです。\n  VPN にはデバイスの接続が必要です。最後に確認された時刻は telepy status {name} で分かります。",
+    "zh-TW": "{name} 離線中。\n  VPN 需要裝置連著；telepy status {name} 會說它最後一次出現是什麼時候。"
+  },
+  "{name} itself is {0} on its network.": {
+    "ja": "{name} 自身はそのネットワーク上で {0} です。",
+    "zh-TW": "{name} 本身在它的網路上是 {0}。"
+  },
+  "{name}: no device account you may use.": {
+    "ja": "{name}：使ってよいデバイスのアカウントがありません。",
+    "zh-TW": "{name}：沒有你可以用的裝置帳號。"
+  },
+  "{what}: reached in {0} ms": {
+    "ja": "{what}：{0} ms で到達",
+    "zh-TW": "{what}：{0} ms 連上"
   },
   "{who} ended this VPN's connection from Telepy's Live sessions page.": {
     "ja": "{who}が Telepy の「ライブセッション」ページから、この VPN の接続を終了しました。",

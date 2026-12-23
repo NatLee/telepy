@@ -1,1 +1,858 @@
-{}
+{
+  "\nThis cannot be undone. Type the tunnel's name ({name}) to delete it: ": {
+    "ja": "\nこの操作は元に戻せません。削除するにはトンネルの名前（{name}）を入力してください：",
+    "zh-TW": "\n這無法復原。輸入通道的名稱（{name}）來刪除它："
+  },
+  "'{name}' is {health} now; that can't confirm this join's result.": {
+    "ja": "「{name}」はいま「{health}」です。これでは今回の追加の結果は確認できません。",
+    "zh-TW": "「{name}」現在是「{health}」；這無法確認這次加入的結果。"
+  },
+  "'{name}' is {health} now; that can't confirm this rejoin's result.": {
+    "ja": "「{name}」はいま「{health}」です。これでは今回の再追加の結果は確認できません。",
+    "zh-TW": "「{name}」現在是「{health}」；這無法確認這次重新加入的結果。"
+  },
+  "'{name}' is {health}, connected since {at} now; that can't confirm this join's result.": {
+    "ja": "「{name}」はいま「{health}」で、{at}から接続しています。これでは今回の追加の結果は確認できません。",
+    "zh-TW": "「{name}」現在是「{health}」，從 {at}起連著；這無法確認這次加入的結果。"
+  },
+  "'{name}' is {health}, connected since {at} now; that can't confirm this rejoin's result.": {
+    "ja": "「{name}」はいま「{health}」で、{at}から接続しています。これでは今回の再追加の結果は確認できません。",
+    "zh-TW": "「{name}」現在是「{health}」，從 {at}起連著；這無法確認這次重新加入的結果。"
+  },
+  "'{name}' is {health}, last seen {at} now; that can't confirm this join's result.": {
+    "ja": "「{name}」はいま「{health}」で、最後に確認されたのは {at}です。これでは今回の追加の結果は確認できません。",
+    "zh-TW": "「{name}」現在是「{health}」，最後出現在 {at}；這無法確認這次加入的結果。"
+  },
+  "'{name}' is {health}, last seen {at} now; that can't confirm this rejoin's result.": {
+    "ja": "「{name}」はいま「{health}」で、最後に確認されたのは {at}です。これでは今回の再追加の結果は確認できません。",
+    "zh-TW": "「{name}」現在是「{health}」，最後出現在 {at}；這無法確認這次重新加入的結果。"
+  },
+  "'{n}' is connected; Telepy is logging in once to check.": {
+    "ja": "「{n}」が接続しました。確認のため Telepy が一度ログインしています。",
+    "zh-TW": "「{n}」已連上；Telepy 正在登入一次確認。"
+  },
+  "'{n}' joined: Telepy logged in as {u} through the tunnel.": {
+    "ja": "「{n}」を追加しました。Telepy がトンネル経由で {u} としてログインできました。",
+    "zh-TW": "「{n}」已加入：Telepy 已透過通道以 {u} 登入。"
+  },
+  "'{n}' joined: Telepy logged in through the tunnel.": {
+    "ja": "「{n}」を追加しました。Telepy がトンネル経由でログインできました。",
+    "zh-TW": "「{n}」已加入：Telepy 已透過通道登入。"
+  },
+  "'{n}' rejoined: Telepy logged in as {u} through the tunnel.": {
+    "ja": "「{n}」を再追加しました。Telepy がトンネル経由で {u} としてログインできました。",
+    "zh-TW": "「{n}」已重新加入：Telepy 已透過通道以 {u} 登入。"
+  },
+  "'{n}' rejoined: Telepy logged in through the tunnel.": {
+    "ja": "「{n}」を再追加しました。Telepy がトンネル経由でログインできました。",
+    "zh-TW": "「{n}」已重新加入：Telepy 已透過通道登入。"
+  },
+  "'{raw}' is the name of tunnel #{0} and the id of '{1}': name the tunnel the other way to be sure which one is deleted.": {
+    "ja": "「{raw}」はトンネル #{0} の名前で、「{1}」の id でもあります。どちらが削除されるか確実にするため、別の指定方法でトンネルを指定してください。",
+    "zh-TW": "「{raw}」是通道 #{0} 的名稱，也是「{1}」的 id：請改用另一種方式指定通道，確定刪除的是哪一條。"
+  },
+  "'{raw}' is the name of tunnel #{0} and the id of '{1}': name the tunnel the other way to be sure which one restarts.": {
+    "ja": "「{raw}」はトンネル #{0} の名前で、「{1}」の id でもあります。どちらが再起動されるか確実にするため、別の指定方法でトンネルを指定してください。",
+    "zh-TW": "「{raw}」是通道 #{0} 的名稱，也是「{1}」的 id：請改用另一種方式指定通道，確定重啟的是哪一條。"
+  },
+  "--keep-device, and it is offline anyway: nothing is touched there": {
+    "ja": "--keep-device で、しかもオフラインです：そこでは何も変更しません",
+    "zh-TW": "--keep-device，而且它本來就離線：那裡什麼都不動"
+  },
+  "--keep-device: the tunnel's service and the keys Telepy installed for people stay there; only Telepy's own login key is taken out of authorized_keys": {
+    "ja": "--keep-device：トンネルのサービスと、Telepy が人のために入れたキーはそこに残ります。authorized_keys から外すのは Telepy 自身のログイン用キーだけです",
+    "zh-TW": "--keep-device：通道的服務和 Telepy 替人裝的金鑰都留在那裡；只有 Telepy 自己的登入金鑰會從 authorized_keys 拿掉"
+  },
+  "A join command's id is letters and digits only, as telepy join printed it.": {
+    "ja": "追加コマンドの id は英字と数字だけです。telepy join が表示したとおりに入力してください。",
+    "zh-TW": "加入指令的 id 只有英文字母和數字，就是 telepy join 印出的那個。"
+  },
+  "A token limited to some tunnels can't make or follow join commands (a join puts a machine on your account).\nUse a token without a tunnel limit, or sign in with the browser: telepy login {server}": {
+    "ja": "一部のトンネルに限定されたトークンでは、追加コマンドを作ることも追跡することもできません（追加はマシンをあなたのアカウントに加えるためです）。\nトンネルの制限がないトークンを使うか、ブラウザーでサインインしてください：telepy login {server}",
+    "zh-TW": "限定某些通道的 token 無法產生或追蹤加入指令（加入會把一台機器放進你的帳號）。\n改用沒有通道限制的 token，或用瀏覽器登入：telepy login {server}"
+  },
+  "Add --no-sudo for that, or leave --yes out and answer here.": {
+    "ja": "そうするなら --no-sudo を付けるか、--yes を外してここで答えてください。",
+    "zh-TW": "要那樣就加上 --no-sudo，或拿掉 --yes，在這裡回答。"
+  },
+  "Cancelled join command {id}: its command no longer works.": {
+    "ja": "追加コマンド {id} を取り消しました。このコマンドはもう使えません。",
+    "zh-TW": "已取消加入指令 {id}：它的指令不能再用了。"
+  },
+  "Collecting the log from the device": {
+    "ja": "デバイスからログを集めています",
+    "zh-TW": "從裝置收回紀錄"
+  },
+  "Continue? [Y/n] ": {
+    "ja": "続けますか？[Y/n] ",
+    "zh-TW": "要繼續嗎？[Y/n] "
+  },
+  "Deleted {name}.": {
+    "ja": "{name} を削除しました。",
+    "zh-TW": "已刪除 {name}。"
+  },
+  "Deleting a tunnel needs the {DELETE_SCOPE} permission, which this sign-in does not have. Signing in again to ask for it: tick \"Delete tunnels\" on the approval page (it warns you first)…": {
+    "ja": "トンネルの削除には {DELETE_SCOPE} 権限が必要ですが、このサインインにはありません。権限を求めてサインインし直します。承認ページで「トンネルの削除」にチェックを入れてください（先に警告が出ます）…",
+    "zh-TW": "刪除通道需要 {DELETE_SCOPE} 權限，這次登入沒有。重新登入來要這個權限：在授權頁勾選「刪除通道」（它會先警告你）…"
+  },
+  "Deleting {name}": {
+    "ja": "{name} を削除しています",
+    "zh-TW": "正在刪除 {name}"
+  },
+  "Deleting {name} takes with it": {
+    "ja": "{name} を削除すると、一緒に消えるもの",
+    "zh-TW": "刪除 {name} 會一起帶走"
+  },
+  "Follow it again: telepy join wait {id}": {
+    "ja": "もう一度追跡する：telepy join wait {id}",
+    "zh-TW": "再接著看：telepy join wait {id}"
+  },
+  "Follow it again: telepy join wait {id}  ·  cancel it: telepy join cancel {id}": {
+    "ja": "もう一度追跡する：telepy join wait {id}  ·  取り消す：telepy join cancel {id}",
+    "zh-TW": "再接著看：telepy join wait {id}  ·  取消：telepy join cancel {id}"
+  },
+  "Follow it: telepy join wait {id}  ·  cancel it: telepy join cancel {id}": {
+    "ja": "追跡する：telepy join wait {id}  ·  取り消す：telepy join cancel {id}",
+    "zh-TW": "追蹤：telepy join wait {id}  ·  取消：telepy join cancel {id}"
+  },
+  "Getting the join script": {
+    "ja": "追加スクリプトを取得しています",
+    "zh-TW": "下載加入腳本"
+  },
+  "Go on with sudo? [Y/n] ": {
+    "ja": "sudo で続けますか？[Y/n] ",
+    "zh-TW": "要用 sudo 繼續嗎？[Y/n] "
+  },
+  "It works once and expires {0}.": {
+    "ja": "使えるのは 1 回だけで、{0}に期限切れになります。",
+    "zh-TW": "只能用一次，{0}過期。"
+  },
+  "Its tunnel runs as a system service, so the command uses sudo.": {
+    "ja": "このトンネルはシステムサービスとして動いているので、コマンドは sudo を使います。",
+    "zh-TW": "它的通道以系統服務執行，所以指令會用 sudo。"
+  },
+  "Its tunnel runs as a system service, which only root can replace, so the command uses sudo; from then on Docker keeps the tunnel running.": {
+    "ja": "このトンネルはシステムサービスとして動いており、置き換えられるのは root だけなので、コマンドは sudo を使います。その後は Docker がトンネルを動かし続けます。",
+    "zh-TW": "它的通道以系統服務執行，只有 root 能換掉，所以指令會用 sudo；之後由 Docker 讓通道持續執行。"
+  },
+  "Its tunnel runs as a user service, so the command has no sudo: run it as the account that holds the tunnel's key.": {
+    "ja": "このトンネルはユーザーサービスとして動いているので、コマンドに sudo はありません。トンネルのキーを持つアカウントで実行してください。",
+    "zh-TW": "它的通道以使用者服務執行，所以指令沒有 sudo：請用持有通道金鑰的那個帳號執行。"
+  },
+  "Join command": {
+    "ja": "追加コマンド",
+    "zh-TW": "加入指令"
+  },
+  "Join command {id}: run its command (.command in the JSON) on the device.": {
+    "ja": "追加コマンド {id}：デバイスでコマンド（JSON の .command）を実行してください。",
+    "zh-TW": "加入指令 {id}：在裝置上執行它的指令（JSON 裡的 .command）。"
+  },
+  "Join command {id}: run the line below on the device.": {
+    "ja": "追加コマンド {id}：デバイスで下の行を実行してください。",
+    "zh-TW": "加入指令 {id}：在裝置上執行下面這一行。"
+  },
+  "LAN hosts": {
+    "ja": "LAN ホスト",
+    "zh-TW": "區網主機"
+  },
+  "Making the join command": {
+    "ja": "追加コマンドを作っています",
+    "zh-TW": "產生加入指令"
+  },
+  "Making the rejoin command": {
+    "ja": "再追加コマンドを作っています",
+    "zh-TW": "產生重新加入指令"
+  },
+  "No terminal to ask in: run telepy rm {raw} --yes to delete without being asked.": {
+    "ja": "確認できる端末がありません。確認なしで削除するには telepy rm {raw} --yes を実行してください。",
+    "zh-TW": "沒有終端機可以詢問：執行 telepy rm {raw} --yes 就能不經詢問直接刪除。"
+  },
+  "Not set up again, as you said.": {
+    "ja": "お答えのとおり、設定し直しませんでした。",
+    "zh-TW": "依你的回答，沒有重新設定。"
+  },
+  "Nothing is retried. To run it yourself on the device: telepy rejoin {tunnel} --print": {
+    "ja": "やり直しはしません。デバイスで自分で実行するには：telepy rejoin {tunnel} --print",
+    "zh-TW": "不會重試。要自己在裝置上執行：telepy rejoin {tunnel} --print"
+  },
+  "Nothing to cancel: Telepy knows no unused join command '{id}' (it was used, cancelled or has expired).": {
+    "ja": "取り消すものがありません。Telepy は未使用の追加コマンド「{id}」を知りません（使用済み、取り消し済み、または期限切れです）。",
+    "zh-TW": "沒有可以取消的：Telepy 不認得未使用的加入指令「{id}」（它已被用過、取消或過期）。"
+  },
+  "Nothing was set up, and the join command was cancelled.": {
+    "ja": "何も設定されず、追加コマンドは取り消されました。",
+    "zh-TW": "什麼都沒有設定，加入指令也已取消。"
+  },
+  "Paste it into PowerShell or cmd on the Windows PC: as administrator the tunnel starts at boot, otherwise when that account signs in.": {
+    "ja": "Windows PC の PowerShell か cmd に貼り付けてください。管理者として実行すればトンネルは起動時に、そうでなければそのアカウントのサインイン時に始まります。",
+    "zh-TW": "貼到 Windows 電腦的 PowerShell 或 cmd 執行：用管理員執行時通道開機就啟動，否則在那個帳號登入時啟動。"
+  },
+  "Reading the join command": {
+    "ja": "追加コマンドを読み込んでいます",
+    "zh-TW": "讀取加入指令"
+  },
+  "Rejoin command {id} for '{name}': run its command (.command in the JSON) on its device.": {
+    "ja": "「{name}」の再追加コマンド {id}：そのデバイスでコマンド（JSON の .command）を実行してください。",
+    "zh-TW": "「{name}」的重新加入指令 {id}：在它的裝置上執行它的指令（JSON 裡的 .command）。"
+  },
+  "Rejoin command {id} for '{name}': run the line below on its device.": {
+    "ja": "「{name}」の再追加コマンド {id}：そのデバイスで下の行を実行してください。",
+    "zh-TW": "「{name}」的重新加入指令 {id}：在它的裝置上執行下面這一行。"
+  },
+  "Rejoin command {id}: run its command (.command in the JSON) on its device.": {
+    "ja": "再追加コマンド {id}：そのデバイスでコマンド（JSON の .command）を実行してください。",
+    "zh-TW": "重新加入指令 {id}：在它的裝置上執行它的指令（JSON 裡的 .command）。"
+  },
+  "Rejoin command {id}: run the line below on its device.": {
+    "ja": "再追加コマンド {id}：そのデバイスで下の行を実行してください。",
+    "zh-TW": "重新加入指令 {id}：在它的裝置上執行下面這一行。"
+  },
+  "Rejoining {tunnel} on its device now. Its tunnel restarts; if the new service can't connect, the device stays offline until someone runs the command on it. This runs once and is never retried.": {
+    "ja": "{tunnel} をデバイス上で再追加します。トンネルは再起動します。新しいサービスが接続できない場合、誰かがデバイスでコマンドを実行するまでデバイスはオフラインのままです。実行は 1 回だけで、やり直しはしません。",
+    "zh-TW": "現在在裝置上重新加入 {tunnel}。它的通道會重啟；新的服務如果連不上，裝置會一直離線，直到有人在裝置上執行指令。這只跑一次，不會重試。"
+  },
+  "Run it on the device yourself instead: telepy rejoin {tunnel} --print": {
+    "ja": "代わりにデバイスで自分で実行してください：telepy rejoin {tunnel} --print",
+    "zh-TW": "改成自己在裝置上執行：telepy rejoin {tunnel} --print"
+  },
+  "Run it on the router as root (ssh in, or its web console): wget fetches the script, and the tunnel runs as a procd service that starts at boot.": {
+    "ja": "ルーターで root として実行してください（ssh でログインするか、Web コンソールで）。wget がスクリプトを取得し、トンネルは起動時に始まる procd サービスとして動きます。",
+    "zh-TW": "在路由器上用 root 執行（ssh 進去，或用它的網頁主控台）：wget 會下載腳本，通道以 procd 服務執行，開機就啟動。"
+  },
+  "Run it without sudo: telepy join uses your own sign-in and asks for sudo itself where it has to.": {
+    "ja": "sudo を付けずに実行してください。telepy join はあなた自身のサインインを使い、必要なところでは自分で sudo を求めます。",
+    "zh-TW": "不要用 sudo 執行：telepy join 用的是你自己的登入，需要的地方它會自己要 sudo。"
+  },
+  "Running the join on the device as {a} ({l} service).": {
+    "ja": "デバイスで {a} として追加を実行しています（{l} サービス）。",
+    "zh-TW": "正在裝置上以 {a} 執行加入（{l} 服務）。"
+  },
+  "Running the join on the device as {a}.": {
+    "ja": "デバイスで {a} として追加を実行しています。",
+    "zh-TW": "正在裝置上以 {a} 執行加入。"
+  },
+  "Running the join on the device.": {
+    "ja": "デバイスで追加を実行しています。",
+    "zh-TW": "正在裝置上執行加入。"
+  },
+  "Something else is changing this tunnel's service on the device right now; try again in a minute.": {
+    "ja": "いまデバイスで別の処理がこのトンネルのサービスを変更しています。1 分ほどしてからやり直してください。",
+    "zh-TW": "裝置上有別的程式正在變更這條通道的服務；過一分鐘再試。"
+  },
+  "Starting the rejoin on the device": {
+    "ja": "デバイスで再追加を始めています",
+    "zh-TW": "在裝置上開始重新加入"
+  },
+  "Step: {other}.": {
+    "ja": "ステップ：{other}。",
+    "zh-TW": "步驟：{other}。"
+  },
+  "Stopped waiting. Join command {id} was not cancelled.": {
+    "ja": "待つのをやめました。追加コマンド {id} は取り消していません。",
+    "zh-TW": "已停止等待。加入指令 {id} 沒有取消。"
+  },
+  "Stopped waiting. Join command {id} was not cancelled; it works until {0}.": {
+    "ja": "待つのをやめました。追加コマンド {id} は取り消していません。{0}まで使えます。",
+    "zh-TW": "已停止等待。加入指令 {id} 沒有取消；它在 {0}以前都能用。"
+  },
+  "Stopped waiting. Telepy goes on running the rejoin on the device ({id}).": {
+    "ja": "待つのをやめました。Telepy はデバイスでの再追加を続けます（{id}）。",
+    "zh-TW": "已停止等待。Telepy 會繼續在裝置上執行重新加入（{id}）。"
+  },
+  "Stopped waiting. The device already used join command {id}; Telepy goes on checking it.": {
+    "ja": "待つのをやめました。デバイスは追加コマンド {id} をすでに使いました。Telepy は確認を続けます。",
+    "zh-TW": "已停止等待。裝置已經用了加入指令 {id}；Telepy 會繼續確認。"
+  },
+  "Stopped. {what}": {
+    "ja": "停止しました。{what}",
+    "zh-TW": "已停止。{what}"
+  },
+  "Telepy can't log in as the account that runs the tunnel's service.": {
+    "ja": "トンネルのサービスを動かしているアカウントで、Telepy はログインできません。",
+    "zh-TW": "Telepy 無法用執行這條通道服務的那個帳號登入。"
+  },
+  "Telepy can't run the rejoin on this device.": {
+    "ja": "このデバイスでは Telepy が再追加を実行できません。",
+    "zh-TW": "Telepy 無法在這台裝置上執行重新加入。"
+  },
+  "Telepy can't tell how the join on the device went ({c}).": {
+    "ja": "デバイスでの追加がどうなったか、Telepy には分かりません（{c}）。",
+    "zh-TW": "Telepy 看不出裝置上的加入結果如何（{c}）。"
+  },
+  "Telepy can't tell how the join on the device went.": {
+    "ja": "デバイスでの追加がどうなったか、Telepy には分かりません。",
+    "zh-TW": "Telepy 看不出裝置上的加入結果如何。"
+  },
+  "Telepy can't tell which service runs the tunnel on the device.": {
+    "ja": "デバイスでどのサービスがトンネルを動かしているか、Telepy には分かりません。",
+    "zh-TW": "Telepy 看不出裝置上是哪個服務在執行這條通道。"
+  },
+  "Telepy did not hand out its join script ({url}: HTTP {0}).": {
+    "ja": "Telepy が追加スクリプトを返しませんでした（{url}：HTTP {0}）。",
+    "zh-TW": "Telepy 沒有給出它的加入腳本（{url}：HTTP {0}）。"
+  },
+  "Telepy has no public address set, so it can't point the device back at itself.": {
+    "ja": "Telepy に公開アドレスが設定されていないため、デバイスに接続先を伝えられません。",
+    "zh-TW": "Telepy 沒有設定公開網址，所以無法讓裝置連回它。"
+  },
+  "Telepy hasn't seen how its tunnel runs yet: this is the command for a system service; --no-sudo prints the one for a user service.": {
+    "ja": "Telepy はまだこのトンネルの動き方を確認していません。これはシステムサービス用のコマンドです。--no-sudo でユーザーサービス用を表示します。",
+    "zh-TW": "Telepy 還沒看過它的通道怎麼執行：這是系統服務用的指令；--no-sudo 會印出使用者服務用的。"
+  },
+  "Telepy hasn't seen yet how this tunnel runs on this computer. With sudo it becomes a system service; --no-sudo keeps it a service of this account.": {
+    "ja": "Telepy はまだ、このトンネルがこのコンピューターでどう動いているか確認していません。sudo を使うとシステムサービスになり、--no-sudo ならこのアカウントのサービスのままです。",
+    "zh-TW": "Telepy 還沒看過這條通道在這台電腦上怎麼執行。用 sudo 會變成系統服務；--no-sudo 會讓它維持這個帳號的服務。"
+  },
+  "Telepy knows no join command '{id}': it was cancelled or has expired (or an older Telepy server restarted: those kept join commands in memory only).": {
+    "ja": "Telepy は追加コマンド「{id}」を知りません。取り消されたか期限切れです（または古い Telepy サーバーが再起動しました。古い版は追加コマンドをメモリーにしか保持しません）。",
+    "zh-TW": "Telepy 不認得加入指令「{id}」：它已被取消或過期（或是比較舊的 Telepy 伺服器重開過：那些版本只把加入指令放在記憶體裡）。"
+  },
+  "Telepy no longer knows join command '{id}' (it was cancelled, or an older Telepy server restarted: those kept join commands in memory only), so whether the device joined can't be told from here.": {
+    "ja": "Telepy は追加コマンド「{id}」をもう把握していません（取り消されたか、古い Telepy サーバーが再起動しました。古い版は追加コマンドをメモリーにしか保持しません）。そのため、デバイスが追加されたかどうかはここからは分かりません。",
+    "zh-TW": "Telepy 已經不認得加入指令「{id}」了（它被取消了，或是比較舊的 Telepy 伺服器重開過：那些版本只把加入指令放在記憶體裡），所以從這裡看不出裝置是否已加入。"
+  },
+  "Telepy no longer knows join command '{id}' (it was cancelled, or an older Telepy server restarted: those kept join commands in memory only), so whether the device rejoined can't be told from here.": {
+    "ja": "Telepy は追加コマンド「{id}」をもう把握していません（取り消されたか、古い Telepy サーバーが再起動しました。古い版は追加コマンドをメモリーにしか保持しません）。そのため、デバイスが再追加されたかどうかはここからは分かりません。",
+    "zh-TW": "Telepy 已經不認得加入指令「{id}」了（它被取消了，或是比較舊的 Telepy 伺服器重開過：那些版本只把加入指令放在記憶體裡），所以從這裡看不出裝置是否已重新加入。"
+  },
+  "Telepy runs the rejoin itself on Linux, OpenWrt and Windows devices only.": {
+    "ja": "Telepy が自分で再追加を実行できるのは、Linux・OpenWrt・Windows のデバイスだけです。",
+    "zh-TW": "Telepy 只能自己在 Linux、OpenWrt 和 Windows 裝置上執行重新加入。"
+  },
+  "Telepy stopped following join command '{id}' ({when}) before it was done; the last step it saw: {0}.": {
+    "ja": "Telepy は追加コマンド「{id}」が終わる前に追跡をやめました（{when}）。最後に確認したステップ：{0}。",
+    "zh-TW": "Telepy 在加入指令「{id}」完成前就停止追蹤了（{when}）；它最後看到的步驟：{0}。"
+  },
+  "Telepy's answer has no id for '{0}'; try again.": {
+    "ja": "Telepy の応答に「{0}」の id がありません。やり直してください。",
+    "zh-TW": "Telepy 的回答裡沒有「{0}」的 id；請再試一次。"
+  },
+  "Telepy's answer has no id for '{raw}'; try again.": {
+    "ja": "Telepy の応答に「{raw}」の id がありません。やり直してください。",
+    "zh-TW": "Telepy 的回答裡沒有「{raw}」的 id；請再試一次。"
+  },
+  "Telepy's answer has no token for the join; update the server or telepy (`telepy update`).": {
+    "ja": "Telepy の応答に追加用のトークンがありません。サーバーか telepy を更新してください（`telepy update`）。",
+    "zh-TW": "Telepy 的回答裡沒有加入用的 token；請更新伺服器或 telepy（`telepy update`）。"
+  },
+  "Telepy's answer has no {field} for the device; update the server or telepy (`telepy update`).": {
+    "ja": "Telepy の応答にデバイス用の {field} がありません。サーバーか telepy を更新してください（`telepy update`）。",
+    "zh-TW": "Telepy 的回答裡沒有給裝置用的 {field}；請更新伺服器或 telepy（`telepy update`）。"
+  },
+  "Telepy's answer has no {field} for the device; update the server or telepy (`telepy update`). Its unused command {id} is still open: telepy join cancel {id}": {
+    "ja": "Telepy の応答にデバイス用の {field} がありません。サーバーか telepy を更新してください（`telepy update`）。使われていないコマンド {id} はまだ有効です：telepy join cancel {id}",
+    "zh-TW": "Telepy 的回答裡沒有給裝置用的 {field}；請更新伺服器或 telepy（`telepy update`）。沒用到的指令 {id} 還開著：telepy join cancel {id}"
+  },
+  "Telepy's own key stays in authorized_keys if the uninstall kept it": {
+    "ja": "アンインストールで残した場合、Telepy 自身のキーは authorized_keys に残ります",
+    "zh-TW": "如果移除時留下了 Telepy 自己的金鑰，它會留在 authorized_keys 裡"
+  },
+  "Telepy's records": {
+    "ja": "Telepy の記録",
+    "zh-TW": "Telepy 的紀錄"
+  },
+  "That is not the tunnel's name: nothing was deleted.": {
+    "ja": "トンネルの名前と一致しません。何も削除していません。",
+    "zh-TW": "這不是通道的名稱：什麼都沒有刪除。"
+  },
+  "That is the join command's one-time token, not its id: use the id telepy join printed (or the one on the web page). Keep the token to yourself; cancel the command if it was shared.": {
+    "ja": "これは追加コマンドの使い捨てトークンで、id ではありません。telepy join が表示した id（または Web ページにあるもの）を使ってください。トークンは人に見せないでください。共有してしまった場合はコマンドを取り消してください。",
+    "zh-TW": "這是加入指令的一次性 token，不是它的 id：請用 telepy join 印出的 id（或網頁上的那個）。token 不要給別人；如果已經分享出去，就取消這個指令。"
+  },
+  "The connection was cut ({0}); the delete goes on at Telepy. Waiting for {name} to leave the list…": {
+    "ja": "接続が切れました（{0}）。削除は Telepy 側で続いています。{name} が一覧から消えるのを待っています…",
+    "zh-TW": "連線被切斷了（{0}）；刪除在 Telepy 上繼續進行。等 {name} 從清單上消失…"
+  },
+  "The device had registered already; see how it ends with: telepy join wait {id}": {
+    "ja": "デバイスはすでに登録されていました。結果はこれで確認できます：telepy join wait {id}",
+    "zh-TW": "裝置已經登記了；用這個看結果：telepy join wait {id}"
+  },
+  "The device is offline, so Telepy can't reach it through its tunnel.": {
+    "ja": "デバイスがオフラインなので、Telepy はトンネル経由で接続できません。",
+    "zh-TW": "裝置離線了，Telepy 無法透過它的通道連到它。"
+  },
+  "The device joined: Telepy logged in as {u} through the tunnel.": {
+    "ja": "デバイスを追加しました。Telepy がトンネル経由で {u} としてログインできました。",
+    "zh-TW": "裝置已加入：Telepy 已透過通道以 {u} 登入。"
+  },
+  "The device joined: Telepy logged in through the tunnel.": {
+    "ja": "デバイスを追加しました。Telepy がトンネル経由でログインできました。",
+    "zh-TW": "裝置已加入：Telepy 已透過通道登入。"
+  },
+  "The device registered as '{n}'; waiting for its tunnel to connect.": {
+    "ja": "デバイスは「{n}」として登録されました。トンネルの接続を待っています。",
+    "zh-TW": "裝置已登記為「{n}」；等它的通道連上。"
+  },
+  "The device registered; waiting for its tunnel to connect.": {
+    "ja": "デバイスが登録されました。トンネルの接続を待っています。",
+    "zh-TW": "裝置已登記；等它的通道連上。"
+  },
+  "The device rejoined: Telepy logged in as {u} through the tunnel.": {
+    "ja": "デバイスを再追加しました。Telepy がトンネル経由で {u} としてログインできました。",
+    "zh-TW": "裝置已重新加入：Telepy 已透過通道以 {u} 登入。"
+  },
+  "The device rejoined: Telepy logged in through the tunnel.": {
+    "ja": "デバイスを再追加しました。Telepy がトンネル経由でログインできました。",
+    "zh-TW": "裝置已重新加入：Telepy 已透過通道登入。"
+  },
+  "The join command expired ({when}) before the device used it.\n  Make a new one: telepy join --print": {
+    "ja": "追加コマンドはデバイスが使う前に期限切れになりました（{when}）。\n  新しく作ってください：telepy join --print",
+    "zh-TW": "加入指令在裝置用到之前就過期了（{when}）。\n  重新產生一個：telepy join --print"
+  },
+  "The join command expired ({when}) before the device used it.\n  Make a new one: telepy rejoin <tunnel> --print": {
+    "ja": "追加コマンドはデバイスが使う前に期限切れになりました（{when}）。\n  新しく作ってください：telepy rejoin <tunnel> --print",
+    "zh-TW": "加入指令在裝置用到之前就過期了（{when}）。\n  重新產生一個：telepy rejoin <tunnel> --print"
+  },
+  "The join failed on the device ({c}).": {
+    "ja": "デバイスでの追加に失敗しました（{c}）。",
+    "zh-TW": "裝置上的加入失敗了（{c}）。"
+  },
+  "The join failed on the device.": {
+    "ja": "デバイスでの追加に失敗しました。",
+    "zh-TW": "裝置上的加入失敗了。"
+  },
+  "The join failed.": {
+    "ja": "追加に失敗しました。",
+    "zh-TW": "加入失敗了。"
+  },
+  "The join had just finished, though: Telepy can log in to this computer.": {
+    "ja": "ただし追加はちょうど完了していました。Telepy はこのコンピューターにログインできます。",
+    "zh-TW": "不過加入剛好已經完成：Telepy 能登入這台電腦。"
+  },
+  "The join script from {url} is far larger than it should be, so it was not run.": {
+    "ja": "{url} から受け取った追加スクリプトが本来よりはるかに大きいため、実行しませんでした。",
+    "zh-TW": "從 {url} 拿到的加入腳本比應有的大太多，所以沒有執行。"
+  },
+  "The join script stopped; its reason is above. {what}": {
+    "ja": "追加スクリプトが止まりました。理由は上に表示されています。{what}",
+    "zh-TW": "加入腳本停下來了，原因在上面。{what}"
+  },
+  "The last lines of the join on the device:": {
+    "ja": "デバイスでの追加の最後の数行：",
+    "zh-TW": "裝置上加入過程的最後幾行："
+  },
+  "The rejoin on the device did not finish: {0}": {
+    "ja": "デバイスでの再追加が完了しませんでした：{0}",
+    "zh-TW": "裝置上的重新加入沒有完成：{0}"
+  },
+  "The tunnel is connected; Telepy is logging in once to check.": {
+    "ja": "トンネルが接続しました。確認のため Telepy が一度ログインしています。",
+    "zh-TW": "通道已連上；Telepy 正在登入一次確認。"
+  },
+  "The tunnel runs as a system service, and Telepy can't log in to the device as root.": {
+    "ja": "このトンネルはシステムサービスとして動いていますが、Telepy はデバイスに root でログインできません。",
+    "zh-TW": "這條通道以系統服務執行，而 Telepy 無法用 root 登入這台裝置。"
+  },
+  "The tunnel runs in a Docker container that Docker keeps running. Run it as an account that may log in; it asks for sudo only when Docker needs it.": {
+    "ja": "トンネルは Docker コンテナの中で動き、Docker が動かし続けます。ログインできるアカウントで実行してください。sudo を求めるのは Docker が必要とするときだけです。",
+    "zh-TW": "通道在 Docker 容器裡執行，由 Docker 讓它持續執行。用一個能登入的帳號執行；只有 Docker 需要時才會要 sudo。"
+  },
+  "The tunnel runs in a container from a compose file the command writes next to the tunnel's settings (~/.ssh). It asks for sudo only when Docker needs it.": {
+    "ja": "トンネルはコンテナの中で動きます。コンテナは、コマンドがトンネルの設定の隣（~/.ssh）に書く compose ファイルから作られます。sudo を求めるのは Docker が必要とするときだけです。",
+    "zh-TW": "通道在容器裡執行，容器來自指令寫在通道設定旁（~/.ssh）的 compose 檔。只有 Docker 需要時才會要 sudo。"
+  },
+  "The tunnel starts when its account signs in to Windows, and Telepy can't start one inside that session.": {
+    "ja": "このトンネルはアカウントが Windows にサインインしたときに始まるもので、Telepy はそのセッションの中で起動できません。",
+    "zh-TW": "這條通道在它的帳號登入 Windows 時才啟動，Telepy 無法在那個工作階段裡啟動它。"
+  },
+  "The tunnel starts with the computer, and Telepy's login there isn't an administrator's.": {
+    "ja": "このトンネルはコンピューターの起動時に始まりますが、Telepy がそこでログインするアカウントは管理者ではありません。",
+    "zh-TW": "這條通道隨電腦開機啟動，但 Telepy 在那裡登入的帳號不是管理員。"
+  },
+  "There is no terminal to ask on. Add --yes to go ahead, or --print for the command to run yourself.": {
+    "ja": "確認できる端末がありません。--yes を付けてそのまま進めるか、--print で自分で実行するコマンドを表示してください。",
+    "zh-TW": "沒有終端機可以詢問。加上 --yes 直接進行，或用 --print 取得指令自己執行。"
+  },
+  "This API token was not given tunnels:join, which join commands need.\nMake a token with tunnels:join (or tunnels:manage) on the API page and use that one, or sign in with the browser and tick tunnels:join on the approval page: telepy login {server}\n(A token in TELEPY_TOKEN, TELEPY_TOKEN_FILE or --token is used instead of any sign-in: change or unset it first.)": {
+    "ja": "この API トークンには、追加コマンドに必要な tunnels:join がありません。\nAPI ページで tunnels:join（または tunnels:manage）付きのトークンを作って使うか、ブラウザーでサインインして承認ページで tunnels:join にチェックを入れてください：telepy login {server}\n（TELEPY_TOKEN、TELEPY_TOKEN_FILE、--token のトークンはどのサインインよりも優先されます。先に変更するか解除してください。）",
+    "zh-TW": "這個 API token 沒有 tunnels:join，加入指令需要它。\n在 API 頁建立一個有 tunnels:join（或 tunnels:manage）的 token 來用，或用瀏覽器登入並在授權頁勾選 tunnels:join：telepy login {server}\n（TELEPY_TOKEN、TELEPY_TOKEN_FILE 或 --token 裡的 token 會取代任何登入：請先改掉或清除它。）"
+  },
+  "This API token was not given {DELETE_SCOPE}, which deleting a tunnel needs.\nMake a token with {DELETE_SCOPE} on the API page (it asks you to confirm, since a delete cannot be undone) and use that one: telepy login {server} --with-token -": {
+    "ja": "この API トークンには、トンネルの削除に必要な {DELETE_SCOPE} がありません。\nAPI ページで {DELETE_SCOPE} 付きのトークンを作って使ってください（削除は元に戻せないため、確認を求められます）：telepy login {server} --with-token -",
+    "zh-TW": "這個 API token 沒有 {DELETE_SCOPE}，刪除通道需要它。\n在 API 頁建立一個有 {DELETE_SCOPE} 的 token（因為刪除無法復原，它會請你確認）來用：telepy login {server} --with-token -"
+  },
+  "This Telepy server ({0}) is older than telepy join on the computer itself. Update the server, or use --print and run the command it prints.": {
+    "ja": "この Telepy サーバー（{0}）は、コンピューター上で直接行う telepy join より古い版です。サーバーを更新するか、--print で表示されるコマンドを実行してください。",
+    "zh-TW": "這台 Telepy 伺服器（{0}）比「直接在電腦上執行的 telepy join」還舊。請更新伺服器，或用 --print，執行它印出的指令。"
+  },
+  "This Telepy server is older and does not let telepy delete tunnels: delete the tunnel in the Telepy web app.": {
+    "ja": "この Telepy サーバーは古い版で、telepy からトンネルを削除できません。Telepy の Web アプリで削除してください。",
+    "zh-TW": "這台 Telepy 伺服器比較舊，不讓 telepy 刪除通道：請在 Telepy 網頁上刪除這條通道。"
+  },
+  "This Telepy server is older than telepy join on the computer itself. Update the server, or use --print and run the command it prints.": {
+    "ja": "この Telepy サーバーは、コンピューター上で直接行う telepy join より古い版です。サーバーを更新するか、--print で表示されるコマンドを実行してください。",
+    "zh-TW": "這台 Telepy 伺服器比「直接在電腦上執行的 telepy join」還舊。請更新伺服器，或用 --print，執行它印出的指令。"
+  },
+  "This Telepy server is older: deleting a tunnel there needs tunnels:manage, which only API tokens have.\nUse an API token with tunnels:manage (telepy login {server} --with-token -), or delete the tunnel in the Telepy web app.": {
+    "ja": "この Telepy サーバーは古い版です。そこでトンネルを削除するには tunnels:manage が必要で、それを持てるのは API トークンだけです。\ntunnels:manage 付きの API トークンを使うか（telepy login {server} --with-token -）、Telepy の Web アプリでトンネルを削除してください。",
+    "zh-TW": "這台 Telepy 伺服器比較舊：在那裡刪除通道需要 tunnels:manage，只有 API token 才有。\n改用有 tunnels:manage 的 API token（telepy login {server} --with-token -），或在 Telepy 網頁上刪除這條通道。"
+  },
+  "This Telepy server is older: its join commands need tunnels:manage, which only API tokens have.\nUse an API token with tunnels:manage: telepy login {server} --with-token -": {
+    "ja": "この Telepy サーバーは古い版です。追加コマンドには tunnels:manage が必要で、それを持てるのは API トークンだけです。\ntunnels:manage 付きの API トークンを使ってください：telepy login {server} --with-token -",
+    "zh-TW": "這台 Telepy 伺服器比較舊：它的加入指令需要 tunnels:manage，只有 API token 才有。\n改用有 tunnels:manage 的 API token：telepy login {server} --with-token -"
+  },
+  "This account is not root and there is no sudo here. Run it as root, or add --no-sudo for a tunnel that runs as a service of this account.": {
+    "ja": "このアカウントは root ではなく、ここには sudo もありません。root で実行するか、--no-sudo を付けてこのアカウントのサービスとしてトンネルを動かしてください。",
+    "zh-TW": "這個帳號不是 root，這裡也沒有 sudo。請用 root 執行，或加上 --no-sudo，讓通道以這個帳號的服務執行。"
+  },
+  "This adds this computer to Telepy at {server} as '{n}'. It gets its own tunnel key and {service}, and Telepy can then log in to it over SSH as {a}.": {
+    "ja": "このコンピューターを「{n}」として {server} の Telepy に追加します。専用のトンネルキーと{service}が用意され、その後 Telepy は {a} として SSH でログインできるようになります。",
+    "zh-TW": "這會把這台電腦以「{n}」加進 {server} 的 Telepy。它會有自己的通道金鑰和{service}，之後 Telepy 就能以 {a} 透過 SSH 登入它。"
+  },
+  "This adds this computer to Telepy at {server} as '{n}'. It gets its own tunnel key and {service}, and Telepy can then log in to it over SSH.": {
+    "ja": "このコンピューターを「{n}」として {server} の Telepy に追加します。専用のトンネルキーと{service}が用意され、その後 Telepy は SSH でログインできるようになります。",
+    "zh-TW": "這會把這台電腦以「{n}」加進 {server} 的 Telepy。它會有自己的通道金鑰和{service}，之後 Telepy 就能透過 SSH 登入它。"
+  },
+  "This adds this computer to Telepy at {server}. It gets its own tunnel key and {service}, and Telepy can then log in to it over SSH as {a}.": {
+    "ja": "このコンピューターを {server} の Telepy に追加します。専用のトンネルキーと{service}が用意され、その後 Telepy は {a} として SSH でログインできるようになります。",
+    "zh-TW": "這會把這台電腦加進 {server} 的 Telepy。它會有自己的通道金鑰和{service}，之後 Telepy 就能以 {a} 透過 SSH 登入它。"
+  },
+  "This adds this computer to Telepy at {server}. It gets its own tunnel key and {service}, and Telepy can then log in to it over SSH.": {
+    "ja": "このコンピューターを {server} の Telepy に追加します。専用のトンネルキーと{service}が用意され、その後 Telepy は SSH でログインできるようになります。",
+    "zh-TW": "這會把這台電腦加進 {server} 的 Telepy。它會有自己的通道金鑰和{service}，之後 Telepy 就能透過 SSH 登入它。"
+  },
+  "This sets '{t}' up again on this computer, against {server}: its service is replaced, so the tunnel restarts. It keeps running as {service}.": {
+    "ja": "このコンピューターで、{server} に対して「{t}」を設定し直します。サービスが置き換わるため、トンネルは再起動します。引き続き{service}として動きます。",
+    "zh-TW": "這會在這台電腦上，對 {server} 重新設定「{t}」：它的服務會被換掉，所以通道會重啟。之後照樣以{service}執行。"
+  },
+  "This shell came in over SSH, maybe through '{tunnel}' itself: setting it up again from here could cut you off half way.\nHave Telepy do it instead: telepy rejoin {tunnel} --now. Or run this at the computer itself.": {
+    "ja": "このシェルは SSH 経由で、もしかすると「{tunnel}」そのものを通って入っています。ここから設定し直すと、途中で接続が切れるおそれがあります。\n代わりに Telepy にやらせてください：telepy rejoin {tunnel} --now。またはそのコンピューターの前で実行してください。",
+    "zh-TW": "這個 shell 是經由 SSH 進來的，可能正是透過「{tunnel}」本身：從這裡重新設定，可能做到一半就把你切斷。\n改請 Telepy 代做：telepy rejoin {tunnel} --now。或是在那台電腦前面執行。"
+  },
+  "This sign-in can't read your tunnel list (it has no tunnels:read), so name the tunnel by its number: telepy rejoin <id> --print (the number is in the tunnel page's address).": {
+    "ja": "このサインインではトンネルの一覧を読めません（tunnels:read がありません）。番号でトンネルを指定してください：telepy rejoin <id> --print（番号はトンネルのページのアドレスにあります）。",
+    "zh-TW": "這次登入讀不到你的通道清單（它沒有 tunnels:read），所以請用編號指定通道：telepy rejoin <id> --print（編號在通道頁面的網址裡）。"
+  },
+  "This sign-in may not delete tunnels: that needs {DELETE_SCOPE}, which the approval page leaves unticked and warns about.\nSign in again and tick it: telepy login {server} --scope \"{DEFAULT_SCOPE} {DELETE_SCOPE}\"\nOr delete the tunnel in the Telepy web app.": {
+    "ja": "このサインインではトンネルを削除できません。{DELETE_SCOPE} が必要ですが、承認ページでは最初チェックされておらず、警告も出ます。\nサインインし直してチェックを入れてください：telepy login {server} --scope \"{DEFAULT_SCOPE} {DELETE_SCOPE}\"\nまたは Telepy の Web アプリでトンネルを削除してください。",
+    "zh-TW": "這次登入不能刪除通道：那需要 {DELETE_SCOPE}，授權頁預設不勾，還會先警告。\n重新登入並勾選它：telepy login {server} --scope \"{DEFAULT_SCOPE} {DELETE_SCOPE}\"\n或在 Telepy 網頁上刪除這條通道。"
+  },
+  "This sign-in may not make join commands: that needs tunnels:join, which the approval page leaves unticked.\nSign in again and tick tunnels:join: telepy login {server}\nOr use an API token with tunnels:join (or tunnels:manage): telepy login {server} --with-token -": {
+    "ja": "このサインインでは追加コマンドを作れません。tunnels:join が必要ですが、承認ページでは最初チェックされていません。\nサインインし直して tunnels:join にチェックを入れてください：telepy login {server}\nまたは tunnels:join（または tunnels:manage）付きの API トークンを使ってください：telepy login {server} --with-token -",
+    "zh-TW": "這次登入不能產生加入指令：那需要 tunnels:join，而授權頁預設不勾它。\n重新登入並勾選 tunnels:join：telepy login {server}\n或改用有 tunnels:join（或 tunnels:manage）的 API token：telepy login {server} --with-token -"
+  },
+  "This sign-in no longer works, which is what --revoke-apps does once {name} is deleted. Sign in again to see the list: telepy login {0}": {
+    "ja": "このサインインはもう使えません。{name} の削除後に --revoke-apps が行うとおりです。一覧を見るにはサインインし直してください：telepy login {0}",
+    "zh-TW": "這次登入已經不能用了，這正是 {name} 刪除後 --revoke-apps 會做的事。重新登入就能看清單：telepy login {0}"
+  },
+  "This tunnel runs as a system service, which only root can replace, and there is no sudo here. Run it as root.": {
+    "ja": "このトンネルはシステムサービスとして動いており、置き換えられるのは root だけですが、ここには sudo がありません。root で実行してください。",
+    "zh-TW": "這條通道以系統服務執行，只有 root 能換掉，而這裡沒有 sudo。請用 root 執行。"
+  },
+  "This tunnel runs in a container. Use --print and run the command it prints.": {
+    "ja": "このトンネルはコンテナの中で動いています。--print で表示されるコマンドを実行してください。",
+    "zh-TW": "這條通道在容器裡執行。請用 --print，執行它印出的指令。"
+  },
+  "Try it: telepy ssh {name}": {
+    "ja": "試してみる：telepy ssh {name}",
+    "zh-TW": "試試看：telepy ssh {name}"
+  },
+  "Waiting for the device": {
+    "ja": "デバイスを待っています",
+    "zh-TW": "等待裝置"
+  },
+  "Waiting for the device to run the command.": {
+    "ja": "デバイスがコマンドを実行するのを待っています。",
+    "zh-TW": "等裝置執行指令。"
+  },
+  "Waiting for {name} to be gone": {
+    "ja": "{name} が消えるのを待っています",
+    "zh-TW": "等 {name} 消失"
+  },
+  "Whether the join command was used can't be told right now: telepy join status {id}": {
+    "ja": "追加コマンドが使われたかどうか、いまは分かりません：telepy join status {id}",
+    "zh-TW": "現在看不出加入指令有沒有被用過：telepy join status {id}"
+  },
+  "Windows has no sudo: the window decides. In PowerShell opened with \"Run as administrator\" the tunnel starts with the computer, in a normal one when you sign in.": {
+    "ja": "Windows には sudo がありません。ウィンドウで決まります。「管理者として実行」で開いた PowerShell ならトンネルはコンピューターの起動時に、通常のウィンドウならサインイン時に始まります。",
+    "zh-TW": "Windows 沒有 sudo：由視窗決定。在用「以系統管理員身分執行」開的 PowerShell 裡，通道隨電腦開機啟動；在一般的視窗裡，則在你登入時啟動。"
+  },
+  "With sudo the tunnel runs as a system service that survives reboots, and Telepy logs in as the account that ran sudo; --no-sudo prints the command for a user service.": {
+    "ja": "sudo を使うと、トンネルは再起動後も残るシステムサービスとして動き、Telepy は sudo を実行したアカウントでログインします。--no-sudo でユーザーサービス用のコマンドを表示します。",
+    "zh-TW": "用 sudo 時，通道以系統服務執行，重開機後還在，Telepy 用執行 sudo 的那個帳號登入；--no-sudo 會印出使用者服務用的指令。"
+  },
+  "Without sudo the tunnel runs as a user service of the account that runs it, which may stop when that account signs out.": {
+    "ja": "sudo なしの場合、トンネルは実行したアカウントのユーザーサービスとして動くため、そのアカウントがサインアウトすると止まることがあります。",
+    "zh-TW": "不用 sudo 時，通道以執行它的帳號的使用者服務執行，那個帳號登出時可能會停。"
+  },
+  "Without sudo, as asked; but this tunnel runs as a system service, so the script stops without changing anything unless it runs as root.": {
+    "ja": "指定どおり sudo なしです。ただしこのトンネルはシステムサービスとして動いているため、root で実行しないとスクリプトは何も変更せずに止まります。",
+    "zh-TW": "依你的要求不用 sudo；但這條通道以系統服務執行，所以腳本不是用 root 執行的話，會什麼都不改就停下來。"
+  },
+  "a new device": {
+    "ja": "新しいデバイス",
+    "zh-TW": "新裝置"
+  },
+  "a service of this account, which may stop when it signs out": {
+    "ja": "このアカウントのサービス（サインアウトすると止まることがあります）",
+    "zh-TW": "這個帳號的服務，帳號登出時可能會停"
+  },
+  "a system service that starts with the computer": {
+    "ja": "コンピューターの起動時に始まるシステムサービス",
+    "zh-TW": "隨電腦開機啟動的系統服務"
+  },
+  "a system service that starts with the computer (sudo may ask for your password)": {
+    "ja": "コンピューターの起動時に始まるシステムサービス（sudo がパスワードを求めることがあります）",
+    "zh-TW": "隨電腦開機啟動的系統服務（sudo 可能會要你的密碼）"
+  },
+  "a task that starts with the computer (an administrator is asked for permission) or, for a standard account, when it signs in": {
+    "ja": "コンピューターの起動時に始まるタスク（管理者に許可を求めます）、標準アカウントならサインイン時に始まるタスク",
+    "zh-TW": "一個隨電腦開機啟動的工作（會請管理員同意），標準帳號則在登入時啟動"
+  },
+  "add --now to have Telepy run it on the device through the tunnel, --here when this computer is the device, or --print for the command to run there yourself.": {
+    "ja": "--now を付けると Telepy がトンネル経由でデバイス上で実行します。このコンピューターがそのデバイスなら --here、自分で実行するなら --print でコマンドを表示します。",
+    "zh-TW": "加上 --now 讓 Telepy 透過通道在裝置上執行；這台電腦就是那台裝置時加 --here；要自己在那裡執行就加 --print 取得指令。"
+  },
+  "app sessions": {
+    "ja": "アプリのセッション",
+    "zh-TW": "app 工作階段"
+  },
+  "apps": {
+    "ja": "アプリ",
+    "zh-TW": "app"
+  },
+  "auto (the SSH port, the web port when that is blocked)": {
+    "ja": "自動（SSH ポート。ふさがれているときは Web ポート）",
+    "zh-TW": "自動（SSH port，被擋時改走網頁 port）"
+  },
+  "detail": {
+    "ja": "詳細",
+    "zh-TW": "說明"
+  },
+  "device keys": {
+    "ja": "デバイスのキー",
+    "zh-TW": "裝置上的金鑰"
+  },
+  "device service": {
+    "ja": "デバイスのサービス",
+    "zh-TW": "裝置上的服務"
+  },
+  "disconnecting": {
+    "ja": "切断",
+    "zh-TW": "中斷連線"
+  },
+  "done": {
+    "ja": "完了",
+    "zh-TW": "完成"
+  },
+  "failed": {
+    "ja": "失敗",
+    "zh-TW": "失敗"
+  },
+  "id": {
+    "ja": "id",
+    "zh-TW": "id"
+  },
+  "in use by": {
+    "ja": "使用中",
+    "zh-TW": "使用中"
+  },
+  "its tunnel service is removed and Telepy's own key taken out of authorized_keys": {
+    "ja": "トンネルのサービスを削除し、Telepy 自身のキーを authorized_keys から外します",
+    "zh-TW": "移除它的通道服務，並把 Telepy 自己的金鑰從 authorized_keys 拿掉"
+  },
+  "its tunnel service is removed and Telepy's own key taken out of authorized_keys ({accounts})": {
+    "ja": "トンネルのサービスを削除し、Telepy 自身のキーを authorized_keys から外します（{accounts}）",
+    "zh-TW": "移除它的通道服務，並把 Telepy 自己的金鑰從 authorized_keys 拿掉（{accounts}）"
+  },
+  "its tunnel service is removed and Telepy's own key taken out of authorized_keys, with {keys} key Telepy installed there": {
+    "ja": "トンネルのサービスを削除し、Telepy 自身のキーと、Telepy がそこに入れたキー {keys} 件を authorized_keys から外します",
+    "zh-TW": "移除它的通道服務，並把 Telepy 自己的金鑰從 authorized_keys 拿掉，連同 Telepy 在那裡裝的 {keys} 把金鑰"
+  },
+  "its tunnel service is removed and Telepy's own key taken out of authorized_keys, with {keys} key Telepy installed there ({accounts})": {
+    "ja": "トンネルのサービスを削除し、Telepy 自身のキーと、Telepy がそこに入れたキー {keys} 件を authorized_keys から外します（{accounts}）",
+    "zh-TW": "移除它的通道服務，並把 Telepy 自己的金鑰從 authorized_keys 拿掉，連同 Telepy 在那裡裝的 {keys} 把金鑰（{accounts}）"
+  },
+  "its tunnel service is removed and Telepy's own key taken out of authorized_keys, with {keys} keys Telepy installed there": {
+    "ja": "トンネルのサービスを削除し、Telepy 自身のキーと、Telepy がそこに入れたキー {keys} 件を authorized_keys から外します",
+    "zh-TW": "移除它的通道服務，並把 Telepy 自己的金鑰從 authorized_keys 拿掉，連同 Telepy 在那裡裝的 {keys} 把金鑰"
+  },
+  "its tunnel service is removed and Telepy's own key taken out of authorized_keys, with {keys} keys Telepy installed there ({accounts})": {
+    "ja": "トンネルのサービスを削除し、Telepy 自身のキーと、Telepy がそこに入れたキー {keys} 件を authorized_keys から外します（{accounts}）",
+    "zh-TW": "移除它的通道服務，並把 Telepy 自己的金鑰從 authorized_keys 拿掉，連同 Telepy 在那裡裝的 {keys} 把金鑰（{accounts}）"
+  },
+  "its tunnel service was already uninstalled there {when}, so there is no service to remove; Telepy cannot reach it: {stay}": {
+    "ja": "トンネルのサービスはすでにそこでアンインストールされています（{when}）。削除するサービスはなく、Telepy は接続できません：{stay}",
+    "zh-TW": "它的通道服務已經在那裡移除了（{when}），沒有服務可移除；Telepy 連不到它：{stay}"
+  },
+  "kind": {
+    "ja": "種類",
+    "zh-TW": "種類"
+  },
+  "making the folder {0}": {
+    "ja": "フォルダー {0} の作成",
+    "zh-TW": "建立資料夾 {0}"
+  },
+  "offline, so nothing can be cleaned there; on the device later: {0}": {
+    "ja": "オフラインのため、そこでは何も片付けられません。あとでデバイスで実行：{0}",
+    "zh-TW": "離線中，所以那裡什麼都清不了；之後在裝置上執行：{0}"
+  },
+  "reading the join script": {
+    "ja": "追加スクリプトの読み込み",
+    "zh-TW": "讀取加入腳本"
+  },
+  "rejoin of a tunnel": {
+    "ja": "トンネルの再追加",
+    "zh-TW": "通道的重新加入"
+  },
+  "shared with": {
+    "ja": "共有相手",
+    "zh-TW": "分享給"
+  },
+  "skipped": {
+    "ja": "スキップ",
+    "zh-TW": "略過"
+  },
+  "starting {program}": {
+    "ja": "{program} の起動",
+    "zh-TW": "啟動 {program}"
+  },
+  "staying away": {
+    "ja": "再接続しないことの確認",
+    "zh-TW": "確認不再連回"
+  },
+  "step": {
+    "ja": "ステップ",
+    "zh-TW": "步驟"
+  },
+  "stopping it": {
+    "ja": "停止",
+    "zh-TW": "停止它"
+  },
+  "telepy join wait {id} picks it up again": {
+    "ja": "telepy join wait {id} で続きから追跡できます",
+    "zh-TW": "telepy join wait {id} 可以接著看"
+  },
+  "telepy rejoin takes a tunnel, not an account: the device decides which account runs the tunnel. Use telepy rejoin {0} --print": {
+    "ja": "telepy rejoin に指定するのはトンネルで、アカウントではありません。どのアカウントでトンネルを動かすかはデバイスが決めます。telepy rejoin {0} --print を使ってください",
+    "zh-TW": "telepy rejoin 接的是通道，不是帳號：由裝置決定用哪個帳號執行通道。請用 telepy rejoin {0} --print"
+  },
+  "telepy rm takes one tunnel, by its name or id (not an account on it): telepy rm <tunnel>": {
+    "ja": "telepy rm にはトンネルを 1 つ、名前か id で指定します（そのアカウントではありません）：telepy rm <tunnel>",
+    "zh-TW": "telepy rm 接一條通道，用它的名稱或 id（不是它上面的帳號）：telepy rm <tunnel>"
+  },
+  "the SSH port only": {
+    "ja": "SSH ポートのみ",
+    "zh-TW": "只走 SSH port"
+  },
+  "the kind of service it has now (sudo may ask for your password)": {
+    "ja": "いまと同じ種類のサービス（sudo がパスワードを求めることがあります）",
+    "zh-TW": "它現在的那種服務（sudo 可能會要你的密碼）"
+  },
+  "the web port only": {
+    "ja": "Web ポートのみ",
+    "zh-TW": "只走網頁 port"
+  },
+  "the {keys} key Telepy installed there (for {holders}) stays in authorized_keys until removed by hand, and so does Telepy's own key if the uninstall kept it": {
+    "ja": "Telepy がそこに入れたキー {keys} 件（{holders} 用）は、手で消すまで authorized_keys に残ります。アンインストールで残した場合は Telepy 自身のキーも同じです",
+    "zh-TW": "Telepy 在那裡裝的 {keys} 把金鑰（給 {holders}）會留在 authorized_keys 裡，直到有人手動移除；如果移除時留下了 Telepy 自己的金鑰，它也一樣"
+  },
+  "the {keys} key Telepy installed there stays in authorized_keys until removed by hand, and so does Telepy's own key if the uninstall kept it": {
+    "ja": "Telepy がそこに入れたキー {keys} 件は、手で消すまで authorized_keys に残ります。アンインストールで残した場合は Telepy 自身のキーも同じです",
+    "zh-TW": "Telepy 在那裡裝的 {keys} 把金鑰會留在 authorized_keys 裡，直到有人手動移除；如果移除時留下了 Telepy 自己的金鑰，它也一樣"
+  },
+  "the {keys} keys Telepy installed there (for {holders}) stay in authorized_keys until removed by hand, and so does Telepy's own key if the uninstall kept it": {
+    "ja": "Telepy がそこに入れたキー {keys} 件（{holders} 用）は、手で消すまで authorized_keys に残ります。アンインストールで残した場合は Telepy 自身のキーも同じです",
+    "zh-TW": "Telepy 在那裡裝的 {keys} 把金鑰（給 {holders}）會留在 authorized_keys 裡，直到有人手動移除；如果移除時留下了 Telepy 自己的金鑰，它也一樣"
+  },
+  "the {keys} keys Telepy installed there stay in authorized_keys until removed by hand, and so does Telepy's own key if the uninstall kept it": {
+    "ja": "Telepy がそこに入れたキー {keys} 件は、手で消すまで authorized_keys に残ります。アンインストールで残した場合は Telepy 自身のキーも同じです",
+    "zh-TW": "Telepy 在那裡裝的 {keys} 把金鑰會留在 authorized_keys 裡，直到有人手動移除；如果移除時留下了 Telepy 自己的金鑰，它也一樣"
+  },
+  "they lose this tunnel and keep their others": {
+    "ja": "このトンネルにはアクセスできなくなり、ほかのトンネルはそのままです",
+    "zh-TW": "它們會失去這條通道，其他的照舊"
+  },
+  "they lose this tunnel; an app that reaches only it stays authorized unless --revoke-apps": {
+    "ja": "このトンネルにはアクセスできなくなります。このトンネルだけにアクセスするアプリは、--revoke-apps を付けない限り承認が残ります",
+    "zh-TW": "它們會失去這條通道；只連得到這條的 app，除非加 --revoke-apps，授權仍在"
+  },
+  "this is the only tunnel they reach: left with none, and still authorized unless --revoke-apps": {
+    "ja": "アクセスできる唯一のトンネルです。1 本もなくなりますが、--revoke-apps を付けない限り承認は残ります",
+    "zh-TW": "這是它們唯一連得到的通道：之後一條都沒有，但除非加 --revoke-apps，授權仍在"
+  },
+  "tunnel": {
+    "ja": "トンネル",
+    "zh-TW": "通道"
+  },
+  "tunnel #{0}": {
+    "ja": "トンネル #{0}",
+    "zh-TW": "通道 #{0}"
+  },
+  "warn": {
+    "ja": "警告",
+    "zh-TW": "警告"
+  },
+  "way in": {
+    "ja": "接続方法",
+    "zh-TW": "連入方式"
+  },
+  "{0} (they lose it)": {
+    "ja": "{0}（アクセスできなくなります）",
+    "zh-TW": "{0}（他們會失去它）"
+  },
+  "{0} ({what})": {
+    "ja": "{0}（{what}）",
+    "zh-TW": "{0}（{what}）"
+  },
+  "{count}: {list}": {
+    "ja": "{count}：{list}",
+    "zh-TW": "{count}：{list}"
+  },
+  "{count}: {list} and {more} more": {
+    "ja": "{count}：{list} ほか {more} 件",
+    "zh-TW": "{count}：{list}，還有 {more} 個"
+  },
+  "{flag} goes with --print: telepy join --print {flag} prints the command to run on the device. Without --print, telepy join adds this computer.": {
+    "ja": "{flag} は --print と一緒に使います：telepy join --print {flag} でデバイスで実行するコマンドを表示します。--print なしの telepy join は、このコンピューターを追加します。",
+    "zh-TW": "{flag} 要跟 --print 一起用：telepy join --print {flag} 會印出要在裝置上執行的指令。不加 --print 時，telepy join 是把這台電腦加進來。"
+  },
+  "{hosts} on record, deleted with it": {
+    "ja": "記録 {hosts} 件、一緒に削除されます",
+    "zh-TW": "記錄了 {hosts} 筆，會一起刪除"
+  },
+  "{left} key Telepy installed is still on the device: remove it from authorized_keys there by hand.": {
+    "ja": "Telepy が入れたキー {left} 件がまだデバイスに残っています。そこで authorized_keys から手で削除してください。",
+    "zh-TW": "Telepy 裝的 {left} 把金鑰還在裝置上：請到那裡手動從 authorized_keys 移除。"
+  },
+  "{left} keys Telepy installed are still on the device: remove them from authorized_keys there by hand.": {
+    "ja": "Telepy が入れたキー {left} 件がまだデバイスに残っています。そこで authorized_keys から手で削除してください。",
+    "zh-TW": "Telepy 裝的 {left} 把金鑰還在裝置上：請到那裡手動從 authorized_keys 移除。"
+  },
+  "{name} (#{id}, port {port}), connected": {
+    "ja": "{name}（#{id}、ポート {port}）、接続中",
+    "zh-TW": "{name}（#{id}，port {port}），已連線"
+  },
+  "{name} (#{id}, port {port}), offline": {
+    "ja": "{name}（#{id}、ポート {port}）、オフライン",
+    "zh-TW": "{name}（#{id}，port {port}），離線"
+  },
+  "{name} is still listed after {0} s: look at it in the Telepy web app (a delete may still be running there).": {
+    "ja": "{0} 秒たっても {name} が一覧に残っています。Telepy の Web アプリで確認してください（削除がまだ続いているかもしれません）。",
+    "zh-TW": "過了 {0} 秒，{name} 還在清單上：請到 Telepy 網頁上看看（刪除可能還在那裡進行）。"
+  },
+  "{people} right now (their sessions end)": {
+    "ja": "いま {people}（セッションは終了します）",
+    "zh-TW": "現在有 {people}（他們的工作階段會結束）"
+  },
+  "{server} (signed in as {w})": {
+    "ja": "{server}（{w} としてサインイン中）",
+    "zh-TW": "{server}（以 {w} 登入）"
+  },
+  "{server} hands out a join script that would talk to Telepy without encryption (its public address is set to http://). Nothing was run; an admin can fix it with PUBLIC_URL.": {
+    "ja": "{server} が返す追加スクリプトは暗号化せずに Telepy と通信してしまいます（公開アドレスが http:// に設定されています）。何も実行していません。管理者が PUBLIC_URL で直せます。",
+    "zh-TW": "{server} 給出的加入腳本會不加密地跟 Telepy 溝通（它的公開網址設成了 http://）。什麼都沒有執行；管理員可以用 PUBLIC_URL 修正。"
+  },
+  "{sessions} open, closed by the delete": {
+    "ja": "{sessions} 件が開いています（削除で閉じます）",
+    "zh-TW": "{sessions} 個開著，刪除時會關閉"
+  },
+  "{step}: {said}": {
+    "ja": "{step}：{said}",
+    "zh-TW": "{step}：{said}"
+  },
+  "{step}: {said} ({reason})": {
+    "ja": "{step}：{said}（{reason}）",
+    "zh-TW": "{step}：{said}（{reason}）"
+  }
+}

@@ -13,33 +13,33 @@ use super::*;
 #[allow(clippy::too_many_arguments)]
 pub(super) fn vpn_check(path: VpnPath, plan: &VpnPlan, tunnel: &str, target: &str, hosts: &[Value], probes: &[String]) -> Result<i32> {
     let everything = plan.nets.iter().any(|n| n.prefix == 0);
-    let list = |nets: &[vpn::Net]| nets.iter().map(|n| if n.prefix == 32 { n.addr.to_string() } else { n.to_string() }).collect::<Vec<_>>().join(", ");
-    ui::tell_out(color::PLAIN, &format!("Would route through {tunnel}: {}", if everything { "everything (sites see the device's address)".to_string() } else { list(&plan.nets) }));
+    let list = |nets: &[vpn::Net]| nets.iter().map(|n| if n.prefix == 32 { n.addr.to_string() } else { n.to_string() }).collect::<Vec<_>>().join(ts!(", "));
+    ui::tell_out(color::PLAIN, &if everything { tr!("Would route through {tunnel}: everything (sites see the device's address)") } else { tr!("Would route through {tunnel}: {}", list(&plan.nets)) });
     if everything {
         let extra_hosts: Vec<vpn::Net> = plan.nets.iter().copied().filter(|n| n.prefix != 0).collect();
         if !extra_hosts.is_empty() {
-            ui::tell_out(color::PLAIN, &format!("  and, host by host on a network this computer shares: {}", list(&extra_hosts)));
+            ui::tell_out(color::PLAIN, &tr!("  and, host by host on a network this computer shares: {}", list(&extra_hosts)));
         }
-        ui::tell_out(color::PLAIN, "  This computer's own networks stay local. IPv6 is refused while it runs.");
+        ui::tell_out(color::PLAIN, ts!("  This computer's own networks stay local. IPv6 is refused while it runs."));
     }
     if !plan.bypass.is_empty() {
-        ui::tell_out(color::PLAIN, &format!("  Kept on your own network: {} (the Telepy server; the VPN's own connection)", plan.bypass.join(", ")));
+        ui::tell_out(color::PLAIN, &tr!("  Kept on your own network: {} (the Telepy server; the VPN's own connection)", plan.bypass.join(ts!(", "))));
     }
-    ui::tell_out(color::PLAIN, &format!("  Carried: TCP, and DNS as TCP.{}", if plan.carrier { " With the device's carrier (when it has one) also ping and UDP, and TCP goes through it." } else { " Not ping or other UDP: a ping that gets no answer is expected." }));
+    ui::tell_out(color::PLAIN, if plan.carrier { ts!("  Carried: TCP, and DNS as TCP. With the device's carrier (when it has one) also ping and UDP, and TCP goes through it.") } else { ts!("  Carried: TCP, and DNS as TCP. Not ping or other UDP: a ping that gets no answer is expected.") });
     if !plan.domains.is_empty() {
-        let how = match plan.dns_server {
-            Some(s) => format!("asked of {s} through the device"),
-            None => "found by the device".to_string(),
-        };
-        ui::tell_out(color::PLAIN, &format!("  Names under {}: {how}", plan.domains.join(", ")));
+        let domains = plan.domains.join(ts!(", "));
+        ui::tell_out(color::PLAIN, &match plan.dns_server {
+            Some(s) => tr!("  Names under {domains}: asked of {s} through the device"),
+            None => tr!("  Names under {domains}: found by the device"),
+        });
     }
     // 要試的目標：--probe 的，再來是掃描看過、在路由範圍裡、有開 port 的主機（最多 5 個）。
     // What to try: the --probe ones, then scanned hosts inside the routed networks with an open port (5 at most).
     let mut tries: Vec<(std::net::Ipv4Addr, u16, String)> = Vec::new();
     for p in probes {
-        let (h, port) = p.rsplit_once(':').ok_or_else(|| anyhow!("--probe takes host:port, e.g. 192.168.1.20:22"))?;
-        let ip: std::net::Ipv4Addr = h.parse().map_err(|_| anyhow!("--probe takes an IPv4 address and a port, e.g. 192.168.1.20:22"))?;
-        tries.push((ip, port.parse().map_err(|_| anyhow!("'{port}' is not a port"))?, String::new()));
+        let (h, port) = p.rsplit_once(':').ok_or_else(|| anyhow!(ts!("--probe takes host:port, e.g. 192.168.1.20:22")))?;
+        let ip: std::net::Ipv4Addr = h.parse().map_err(|_| anyhow!(ts!("--probe takes an IPv4 address and a port, e.g. 192.168.1.20:22")))?;
+        tries.push((ip, port.parse().map_err(|_| anyhow!(tr!("'{port}' is not a port")))?, String::new()));
     }
     for h in hosts {
         if tries.len() >= probes.len().saturating_add(5) {
@@ -53,20 +53,20 @@ pub(super) fn vpn_check(path: VpnPath, plan: &VpnPlan, tunnel: &str, target: &st
         }
     }
     if tries.is_empty() {
-        ui::tell_out(color::PLAIN, &format!("Nothing to try: Telepy knows no host with an open port in these networks. Scan first (telepy lan scan {tunnel}) or name one: --probe 192.168.1.20:22"));
+        ui::tell_out(color::PLAIN, &tr!("Nothing to try: Telepy knows no host with an open port in these networks. Scan first (telepy lan scan {tunnel}) or name one: --probe 192.168.1.20:22"));
         return Ok(0);
     }
     let (port, source) = match path {
         VpnPath::Ssh { file, alias, extra, .. } => {
-            ui::tell_out(color::PLAIN, "Trying the device's network through its sshd (the same path the VPN uses)…");
+            ui::tell_out(color::PLAIN, ts!("Trying the device's network through its sshd (the same path the VPN uses)…"));
             let port = std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
             let mut c = Command::new("ssh");
             c.arg("-F").arg(&file).args(["-N", "-o", "ExitOnForwardFailure=yes", "-D"]).arg(format!("127.0.0.1:{port}")).args(&extra).arg(&alias);
             dies_with_us(&mut c);
-            (port, SocksSource::Ssh(start_socks(c, port).map_err(|e| anyhow!("The SSH connection to {tunnel} didn't come up: {e}. Run with --ssh-opt -v to see why."))?))
+            (port, SocksSource::Ssh(start_socks(c, port).map_err(|e| anyhow!(tr!("The SSH connection to {tunnel} didn't come up: {e}. Run with --ssh-opt -v to see why.")))?))
         }
         VpnPath::Proxy { api, tunnel: id, account } => {
-            ui::tell_out(color::PLAIN, "Trying the device's network through Telepy's device proxy (the same path the VPN uses)…");
+            ui::tell_out(color::PLAIN, ts!("Trying the device's network through Telepy's device proxy (the same path the VPN uses)…"));
             let b = proxy::spawn(api, id, account, "telepy vpn")?;
             (b.port, SocksSource::Proxy(b))
         }
@@ -76,10 +76,11 @@ pub(super) fn vpn_check(path: VpnPath, plan: &VpnPlan, tunnel: &str, target: &st
         let started = std::time::Instant::now();
         let what = if label.is_empty() { format!("{ip}:{p}") } else { format!("{ip}:{p} ({label})") };
         match socks_probe(port, *ip, *p) {
-            Ok(()) => ui::tell_out(color::PLAIN, &format!("  {} {what}: reached in {} ms", color::out(color::GOOD, "ok"), started.elapsed().as_millis())),
+            Ok(()) => ui::tell_out(color::PLAIN, &format!("  {} {}", color::out(color::GOOD, ts!("ok")), tr!("{what}: reached in {} ms", started.elapsed().as_millis()))),
             Err(e) => {
                 failed = failed.saturating_add(1);
-                ui::tell_out(color::PLAIN, &format!("  {} {what}: {e}", color::out(color::BAD, "failed")));
+                // SOCKS 的答覆是引擎那一半的英文（`wire_str!`）。/ A SOCKS reply is the engine half's English (`wire_str!`).
+                ui::tell_out(color::PLAIN, &format!("  {} {what}: {}", color::out(color::BAD, ts!("failed")), lang::wire::said(&e)));
             }
         }
     }
@@ -87,9 +88,9 @@ pub(super) fn vpn_check(path: VpnPath, plan: &VpnPlan, tunnel: &str, target: &st
     if failed == 0 {
         // 開始的指令跟這次檢查的範圍一樣（自己指定的網段要寫回去）。/ The start command covers what was just checked (named networks included).
         let scope = if everything { " --all".to_string() } else { plan.nets.iter().map(|n| format!(" {}", if n.prefix == 32 { n.addr.to_string() } else { n.to_string() })).collect::<String>() };
-        ui::tell_out(color::PLAIN, &format!("The path works. Start it: telepy vpn {target}{scope}"));
+        ui::tell_out(color::PLAIN, &tr!("The path works. Start it: telepy vpn {target}{scope}"));
     } else if failed == tries.len() {
-        ui::tell_out(color::PLAIN, "Nothing was reached. If the device's sshd forbids forwarding (AllowTcpForwarding) nothing can go through it; otherwise those hosts may be off or on another network.");
+        ui::tell_out(color::PLAIN, ts!("Nothing was reached. If the device's sshd forbids forwarding (AllowTcpForwarding) nothing can go through it; otherwise those hosts may be off or on another network."));
     }
     Ok(i32::from(failed > 0))
 }
@@ -98,14 +99,14 @@ pub(super) fn vpn_check(path: VpnPath, plan: &VpnPlan, tunnel: &str, target: &st
 fn socks_probe(socks_port: u16, ip: std::net::Ipv4Addr, port: u16) -> std::result::Result<(), String> {
     use std::io::{Read, Write};
     let limit = std::time::Duration::from_secs(8);
-    let mut s = std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], socks_port)), limit).map_err(|e| format!("the SSH connection went away ({e})"))?;
+    let mut s = std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], socks_port)), limit).map_err(|e| tr!("the SSH connection went away ({e})"))?;
     let _ = s.set_read_timeout(Some(limit));
     let _ = s.set_write_timeout(Some(limit));
     // ssh 對連不上的目標常常不回 SOCKS 錯誤、直接關掉這條連線。/ For a target it can't reach, ssh often closes the connection instead of answering with a SOCKS error.
     let io = |e: std::io::Error| match e.kind() {
-        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => "no answer in 8 s".to_string(),
-        std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset => "the device could not connect to it (refused, or no such host)".to_string(),
-        _ => format!("the SSH connection went away ({e})"),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => ts!("no answer in 8 s").to_string(),
+        std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset => ts!("the device could not connect to it (refused, or no such host)").to_string(),
+        _ => tr!("the SSH connection went away ({e})"),
     };
     s.write_all(&[5, 1, 0]).map_err(io)?;
     let mut hello = [0u8; 2];
@@ -149,7 +150,7 @@ pub(super) fn vpn_run(path: VpnPath, plan: &VpnPlan, tunnel: &str) -> Result<i32
         }
         VpnPath::Proxy { api, tunnel: id, account } => {
             let b = proxy::spawn(api, id, account, "telepy vpn")?;
-            ui::tell(color::PLAIN, "Going through Telepy's device proxy (the web port; no SSH key).");
+            ui::tell(color::PLAIN, ts!("Going through Telepy's device proxy (the web port; no SSH key)."));
             (b.port, None, Some(b))
         }
     };
@@ -177,7 +178,7 @@ pub(super) fn vpn_run(path: VpnPath, plan: &VpnPlan, tunnel: &str) -> Result<i32
     });
     let spawned = std::time::Instant::now();
     let ssh = match &make {
-        Some(make) => Some(start_socks(make(), port).map_err(|e| anyhow!("The SSH connection to {tunnel} didn't come up: {e}. Run with --ssh-opt -v to see why."))?),
+        Some(make) => Some(start_socks(make(), port).map_err(|e| anyhow!(tr!("The SSH connection to {tunnel} didn't come up: {e}. Run with --ssh-opt -v to see why.")))?),
         None => None,
     };
     let life = (spawned, std::time::Instant::now());
@@ -223,7 +224,7 @@ pub(super) fn vpn_run(path: VpnPath, plan: &VpnPlan, tunnel: &str) -> Result<i32
         let ask = (file.clone(), alias.clone(), extra.clone(), control.clone());
         let limited = forwarding_limited(port);
         if limited {
-            ui::tell(color::DIM, "The device's sshd limits TCP forwarding (AllowTcpForwarding / PermitOpen), so TCP stays on its forwarding; the carrier helps with ping, UDP and names only.");
+            ui::tell(color::DIM, ts!("The device's sshd limits TCP forwarding (AllowTcpForwarding / PermitOpen), so TCP stays on its forwarding; the carrier helps with ping, UDP and names only."));
         }
         match agent_bridge(
             move || {
@@ -263,7 +264,7 @@ pub(super) fn vpn_run(path: VpnPath, plan: &VpnPlan, tunnel: &str) -> Result<i32
             // The bridge cannot start (no port, no token file, no thread): the VPN still comes up, without the carrier.
             // No `?` here: the side keeping SSH up already runs, and an early return would leave it behind.
             Err(e) => {
-                ui::tell(color::DIM, &format!("The carrier's local bridge could not start ({e:#}), so the VPN goes without the carrier."));
+                ui::tell(color::DIM, &tr!("The carrier's local bridge could not start ({e:#}), so the VPN goes without the carrier."));
                 None
             }
         }
@@ -292,7 +293,7 @@ pub(super) fn vpn_run(path: VpnPath, plan: &VpnPlan, tunnel: &str) -> Result<i32
             .map(|_| 0)
         }
         Some(how) => {
-            let exe = std::env::current_exe().context("where is telepy?")?;
+            let exe = std::env::current_exe().context(ts!("where is telepy?"))?;
             let helper = vpn::Helper {
                 socks_port: port,
                 nets: plan.nets.clone(),
@@ -407,7 +408,7 @@ fn far_engine(exe: &std::path::Path, helper: &vpn::Helper, how: Far) -> Result<i
     match how {
         #[cfg(unix)]
         Far::Sudo => {
-            ui::tell(color::PLAIN, "Bringing up the network device needs admin rights here: sudo may ask for your password.");
+            ui::tell(color::PLAIN, ts!("Bringing up the network device needs admin rights here: sudo may ask for your password."));
             // 標準輸入是一條管子：關掉它就是請引擎收工（sudo 問密碼用的是終端機本身，不是標準輸入）。
             // Standard input is a pipe: closing it asks the engine to stop (sudo asks for the password on the terminal itself, not on standard input).
             // sudo 不把環境變數帶過去（`NO_COLOR`、`TELEPY_PLAIN`、`TELEPY_LANG`），所以顏色、排版與語言的決定用參數交給特權那一半：它印在同一個終端機上。
@@ -417,7 +418,7 @@ fn far_engine(exe: &std::path::Path, helper: &vpn::Helper, how: Far) -> Result<i
             if ui::forced_plain() {
                 look.push("--plain");
             }
-            let mut helper = Command::new("sudo").arg("--").arg(exe).args(vpn::helper_argv(helper)).arg("--stop-stdin").args(look).stdin(std::process::Stdio::piped()).spawn().context("cannot run sudo")?;
+            let mut helper = Command::new("sudo").arg("--").arg(exe).args(vpn::helper_argv(helper)).arg("--stop-stdin").args(look).stdin(std::process::Stdio::piped()).spawn().context(ts!("cannot run sudo"))?;
             wait_engine(&mut helper)
         }
         #[cfg(windows)]
@@ -475,8 +476,8 @@ pub(crate) fn run_helper(a: &VpnHelperArgs, stop: Option<std::sync::Arc<std::syn
     let nets: Vec<vpn::Net> = a.nets.iter().map(|n| vpn::parse_net(n)).collect::<std::result::Result<_, _>>().map_err(|e| anyhow!(e))?;
     let domains: Vec<String> = a.dns_domain.iter().map(|d| vpn::check_domain(d)).collect::<std::result::Result<_, _>>().map_err(|e| anyhow!(e))?;
     let agent = match (a.agent, &a.agent_token, &a.agent_token_hex) {
-        (Some(addr), Some(path), _) => Some((addr, std::fs::read(path).context("reading the carrier bridge's token")?)),
-        (Some(addr), None, Some(hex)) => Some((addr, vpn_service::unhex(hex).ok_or_else(|| anyhow!("the carrier bridge's token is not hex"))?)),
+        (Some(addr), Some(path), _) => Some((addr, std::fs::read(path).context(wire_str!("reading the carrier bridge's token"))?)),
+        (Some(addr), None, Some(hex)) => Some((addr, vpn_service::unhex(hex).ok_or_else(|| anyhow!(wire_str!("the carrier bridge's token is not hex")))?)),
         _ => None,
     };
     #[cfg(windows)]
@@ -491,9 +492,9 @@ pub(crate) fn run_helper(a: &VpnHelperArgs, stop: Option<std::sync::Arc<std::syn
 /// `telepy _vpn` (root / an administrator): the device, routes, DNS, until stopped. With `--control` it connects back to
 /// the `telepy vpn` that started it: output goes there and a dropped line ends it (the Windows prompt's way).
 pub(crate) fn vpn_helper(a: &VpnHelperArgs) -> Result<i32> {
-    if let Some(chosen) = a.speak.as_deref().and_then(lang::Lang::of_tag) {
-        lang::set(chosen);
-    }
+    // 沒說語言的（Windows 的提示那條路）是跟另一個 telepy 說話：那條線上只有英文，由它翻。
+    // Not told a language (the way through Windows' prompt): it talks to another telepy, and that line is English only; the other side translates.
+    lang::set(a.speak.as_deref().and_then(lang::Lang::of_tag).unwrap_or_default());
     if let Some(addr) = a.control {
         use std::io::Write;
         let token = std::fs::read(a.control_token.as_ref().ok_or_else(|| anyhow!("--control needs --control-token"))?).context("reading the token of the telepy vpn that started this")?;

@@ -4,8 +4,8 @@
     "zh-TW": "# 主機  G 閘道  D 這台裝置  x 這次沒看到  - 網路 / 廣播位址  . 空著"
   },
   "--every takes 1h, 6h, 12h, 1d, 1w or off (not '{other}').": {
-    "ja": "--every には 1h、6h、12h、1d、1w、off のどれかを指定してください（'{other}' ではなく）。",
-    "zh-TW": "--every 可以是 1h、6h、12h、1d、1w 或 off（不是 '{other}'）。"
+    "ja": "--every には 1h、6h、12h、1d、1w、off のどれかを指定してください（「{other}」ではなく）。",
+    "zh-TW": "--every 可以是 1h、6h、12h、1d、1w 或 off（不是「{other}」）。"
   },
   "A Windows device: only its ping was used.": {
     "ja": "Windows デバイス：ping だけを使いました。",
@@ -83,10 +83,6 @@
     "ja": "名前を調べています…",
     "zh-TW": "正在查名稱…"
   },
-  "NOTE": {
-    "ja": "メモ",
-    "zh-TW": "備註"
-  },
   "No LAN hosts on {name} yet.\n  telepy lan scan {name} finds them.": {
     "ja": "{name} にはまだ LAN ホストがありません。\n  telepy lan scan {name} で見つけられます。",
     "zh-TW": "{name} 上還沒有區網主機。\n  telepy lan scan {name} 會把它們找出來。"
@@ -96,8 +92,8 @@
     "zh-TW": "{name} 上還沒有區網主機。請在網頁上掃描（「網路拓撲」頁），或自己加一台：telepy lan add {name} <address>"
   },
   "No host '{host}' behind {name}.\n  telepy lan ls {name} lists them.": {
-    "ja": "{name} の先に '{host}' というホストはありません。\n  telepy lan ls {name} で一覧できます。",
-    "zh-TW": "{name} 後面沒有 '{host}' 這台主機。\n  telepy lan ls {name} 會列出有哪些。"
+    "ja": "{name} の先に「{host}」というホストはありません。\n  telepy lan ls {name} で一覧できます。",
+    "zh-TW": "{name} 後面沒有「{host}」這台主機。\n  telepy lan ls {name} 會列出有哪些。"
   },
   "No longer watching {0}.": {
     "ja": "{0} の監視をやめました。",

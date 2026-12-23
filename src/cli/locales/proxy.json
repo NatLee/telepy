@@ -1,1 +1,170 @@
-{}
+{
+  "'{0}' can't be written on a command line without reading as another tunnel. Rename one of them.": {
+    "ja": "「{0}」はコマンドラインに書くと別のトンネルと読まれてしまいます。どちらかの名前を変えてください。",
+    "zh-TW": "「{0}」寫在指令列上會被讀成另一條通道。請把其中一條改名。"
+  },
+  "An administrator turned it off; it is switched back on in Site settings → Features → Device proxy.": {
+    "ja": "管理者がオフにしています。サイト設定 → 機能 → デバイスプロキシ でオンに戻せます。",
+    "zh-TW": "管理員把它關掉了；要在 網站設定 → 功能 → 裝置代理 重新打開。"
+  },
+  "Choose a device to leave through": {
+    "ja": "出口にするデバイスを選んでください",
+    "zh-TW": "選一台裝置當出口"
+  },
+  "Connections leave from the device: its localhost and its network are reachable, and nothing runs on it.": {
+    "ja": "接続はデバイスから出ていきます。デバイスの localhost とそのネットワークに届き、デバイス上では何も動かしません。",
+    "zh-TW": "連線從裝置出去：連得到它的 localhost 和它的網路，而且裝置上不跑任何東西。"
+  },
+  "Could not start the browser ({e}). Set your browser's proxy to http://127.0.0.1:{port} yourself.": {
+    "ja": "ブラウザーを起動できませんでした（{e}）。ブラウザーのプロキシを自分で http://127.0.0.1:{port} に設定してください。",
+    "zh-TW": "無法啟動瀏覽器（{e}）。請自己把瀏覽器的代理設成 http://127.0.0.1:{port}。"
+  },
+  "DEVICE": {
+    "ja": "デバイス",
+    "zh-TW": "裝置"
+  },
+  "HTTP proxy and SOCKS5 on the same port. Press Ctrl+C to stop.": {
+    "ja": "HTTP プロキシと SOCKS5 は同じポートです。Ctrl+C で停止します。",
+    "zh-TW": "HTTP 代理和 SOCKS5 在同一個 port。按 Ctrl+C 停止。"
+  },
+  "No Chrome, Chromium, Edge or Brave found. Set your browser's proxy to http://127.0.0.1:{port} yourself.": {
+    "ja": "Chrome、Chromium、Edge、Brave が見つかりません。ブラウザーのプロキシを自分で http://127.0.0.1:{port} に設定してください。",
+    "zh-TW": "找不到 Chrome、Chromium、Edge 或 Brave。請自己把瀏覽器的代理設成 http://127.0.0.1:{port}。"
+  },
+  "No tunnel called '{target}' that you may proxy through": {
+    "ja": "プロキシに使える「{target}」という名前のトンネルはありません",
+    "zh-TW": "沒有叫「{target}」、你可以拿來代理的通道"
+  },
+  "No tunnels to proxy through.": {
+    "ja": "プロキシに使えるトンネルがありません。",
+    "zh-TW": "沒有可以拿來代理的通道。"
+  },
+  "None of these can be left through": {
+    "ja": "どれも出口にできません",
+    "zh-TW": "這些都不能當出口"
+  },
+  "Opened a browser with the proxy (its own profile: your everyday browser is untouched).": {
+    "ja": "プロキシ付きでブラウザーを開きました（専用のプロファイルなので、普段のブラウザーには影響しません）。",
+    "zh-TW": "已用代理開啟一個瀏覽器（用它自己的設定檔：你平常的瀏覽器不受影響）。"
+  },
+  "Opened {browser} with the proxy (its own profile: your everyday browser is untouched).": {
+    "ja": "プロキシ付きで {browser} を開きました（専用のプロファイルなので、普段のブラウザーには影響しません）。",
+    "zh-TW": "已用代理開啟 {browser}（用它自己的設定檔：你平常的瀏覽器不受影響）。"
+  },
+  "Proxy through {tunnel} as {a} is on {url}": {
+    "ja": "{tunnel}（{a}）経由のプロキシを {url} で開始しました",
+    "zh-TW": "經由 {tunnel}（以 {a}）的代理已在 {url} 開啟"
+  },
+  "Proxy through {tunnel} is on {url}": {
+    "ja": "{tunnel} 経由のプロキシを {url} で開始しました",
+    "zh-TW": "經由 {tunnel} 的代理已在 {url} 開啟"
+  },
+  "Start one: telepy proxy <tunnel>   (apps connect to {0} with a token that has proxy:use)": {
+    "ja": "開始する：telepy proxy <tunnel>   （アプリは proxy:use 付きのトークンで {0} に接続します）",
+    "zh-TW": "啟動一條：telepy proxy <tunnel>   （app 用有 proxy:use 的 token 連到 {0}）"
+  },
+  "Telepy's web port can't be reached ({err}).": {
+    "ja": "Telepy の Web ポートに接続できません（{err}）。",
+    "zh-TW": "連不上 Telepy 的網頁 port（{err}）。"
+  },
+  "Telepy's web port can't be reached ({err}); connecting on the SSH port {tcp}": {
+    "ja": "Telepy の Web ポートに接続できません（{err}）。SSH ポート {tcp} で接続します",
+    "zh-TW": "連不上 Telepy 的網頁 port（{err}）；改連 SSH port {tcp}"
+  },
+  "The device proxy is turned off for your account. Ask an administrator.": {
+    "ja": "あなたのアカウントではデバイスプロキシがオフです。管理者に相談してください。",
+    "zh-TW": "你的帳號的裝置代理被關閉了。請詢問管理員。"
+  },
+  "The device proxy is turned off on this server. An administrator can turn it back on in Site settings → Features → Device proxy.": {
+    "ja": "このサーバーではデバイスプロキシがオフになっています。管理者が サイト設定 → 機能 → デバイスプロキシ でオンに戻せます。",
+    "zh-TW": "這台伺服器關閉了裝置代理。管理員可以在 網站設定 → 功能 → 裝置代理 把它打開。"
+  },
+  "The device's sshd only forwards to what its PermitOpen lists (or AllowTcpForwarding is off for this account). Use one of those, or ask whoever runs the device.": {
+    "ja": "デバイスの sshd は PermitOpen にある宛先にしか転送しません（またはこのアカウントの AllowTcpForwarding がオフです）。そのどれかを使うか、デバイスの管理者に相談してください。",
+    "zh-TW": "裝置的 sshd 只轉送到它 PermitOpen 列出的目的地（或這個帳號的 AllowTcpForwarding 關著）。請改用其中之一，或詢問管理那台裝置的人。"
+  },
+  "This sign-in doesn't include the proxy permission yet (it was made before it existed). Signing in again to add it…": {
+    "ja": "このサインインにはまだプロキシ権限がありません（権限ができる前に作られました）。追加するためにサインインし直します…",
+    "zh-TW": "這次登入還沒有代理權限（它是在這個權限出現之前建立的）。重新登入來加上它…"
+  },
+  "This sign-in lacks the proxy permission. Sign in again: telepy login {server}   (an API token needs proxy:use ticked when it is created)": {
+    "ja": "このサインインにはプロキシ権限がありません。サインインし直してください：telepy login {server}   （API トークンは作成時に proxy:use にチェックが必要です）",
+    "zh-TW": "這次登入沒有代理權限。重新登入：telepy login {server}   （API token 要在建立時勾選 proxy:use）"
+  },
+  "This token only reaches {0}; anything else is refused before it gets to the device.": {
+    "ja": "このトークンが届くのは {0} だけです。それ以外はデバイスに届く前に拒否されます。",
+    "zh-TW": "這個 token 只連得到 {0}；其他的在到達裝置之前就會被拒絕。"
+  },
+  "This token was created with a list of destinations and only reaches those. A different destination needs a new token (or one without a list).": {
+    "ja": "このトークンは宛先リスト付きで作られたため、そこにしか届きません。別の宛先には新しいトークン（またはリストのないもの）が必要です。",
+    "zh-TW": "這個 token 建立時設了目的地清單，只連得到那些。要連別的目的地，需要新的 token（或沒有清單的）。"
+  },
+  "This tunnel asks for a fresh verification before every session; the proxy can't give one. Use the web or ssh for it.": {
+    "ja": "このトンネルはセッションごとに改めて確認を求めますが、プロキシではそれができません。Web か ssh を使ってください。",
+    "zh-TW": "這條通道每次連線前都要重新驗證；代理沒辦法做到。請用網頁或 ssh 連它。"
+  },
+  "Use it": {
+    "ja": "使い方",
+    "zh-TW": "怎麼用"
+  },
+  "asks for verification before every session: not through the proxy": {
+    "ja": "セッションごとに確認が必要：プロキシ経由では使えません",
+    "zh-TW": "每次連線前都要驗證：不能透過代理"
+  },
+  "asks for verification each time": {
+    "ja": "毎回確認が必要",
+    "zh-TW": "每次都要驗證"
+  },
+  "can't reach Telepy: {e}": {
+    "ja": "Telepy に接続できません：{e}",
+    "zh-TW": "連不上 Telepy：{e}"
+  },
+  "cannot open a local SOCKS port: {e}": {
+    "ja": "ローカルの SOCKS ポートを開けません：{e}",
+    "zh-TW": "無法開啟本機的 SOCKS port：{e}"
+  },
+  "for programs that read the environment": {
+    "ja": "環境変数を読むプログラム向け",
+    "zh-TW": "給會讀環境變數的程式"
+  },
+  "no device account you may use": {
+    "ja": "使ってよいデバイスのアカウントがありません",
+    "zh-TW": "沒有你可以用的裝置帳號"
+  },
+  "port {port} on this computer is taken; pick another with --port": {
+    "ja": "このコンピューターのポート {port} は使用中です。--port で別のポートを選んでください",
+    "zh-TW": "這台電腦的 port {port} 已被占用；請用 --port 換一個"
+  },
+  "programs": {
+    "ja": "プログラム",
+    "zh-TW": "程式"
+  },
+  "shows the device's address": {
+    "ja": "デバイスのアドレスを表示",
+    "zh-TW": "顯示裝置的位址"
+  },
+  "start": {
+    "ja": "開始",
+    "zh-TW": "啟動"
+  },
+  "the local SOCKS port didn't open": {
+    "ja": "ローカルの SOCKS ポートが開きませんでした",
+    "zh-TW": "本機的 SOCKS port 沒有開起來"
+  },
+  "this config never uses the SSH port; run `telepy config install` again to try both ports.": {
+    "ja": "この設定は SSH ポートを使いません。両方のポートを試すには `telepy config install` をもう一度実行してください。",
+    "zh-TW": "這份設定不會用 SSH port；再執行一次 `telepy config install`，兩個 port 都會試。"
+  },
+  "type a name or an account": {
+    "ja": "名前かアカウントを入力",
+    "zh-TW": "輸入名稱或帳號"
+  },
+  "{name} has several accounts and no default. Pick one: telepy proxy {name}@{0}": {
+    "ja": "{name} には複数のアカウントがあり、既定がありません。1 つ選んでください：telepy proxy {name}@{0}",
+    "zh-TW": "{name} 有好幾個帳號，而且沒有預設的。請選一個：telepy proxy {name}@{0}"
+  },
+  "{name}: {0}.": {
+    "ja": "{name}：{0}。",
+    "zh-TW": "{name}：{0}。"
+  }
+}

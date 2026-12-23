@@ -4,8 +4,8 @@
     "zh-TW": " 與 "
   },
   "'{value}' does not work for {arg}.": {
-    "ja": "{arg} に '{value}' は使えません。",
-    "zh-TW": "{arg} 不能是 '{value}'。"
+    "ja": "{arg} に「{value}」は使えません。",
+    "zh-TW": "{arg} 不能是「{value}」。"
   },
   ", ": {
     "ja": "、",
@@ -19,9 +19,17 @@
     "ja": "、",
     "zh-TW": "；"
   },
+  "ACCOUNTS": {
+    "ja": "アカウント",
+    "zh-TW": "帳號"
+  },
   "All commands: telepy --help": {
     "ja": "すべてのコマンド：telepy --help",
     "zh-TW": "所有指令：telepy --help"
+  },
+  "Checking the sign-in": {
+    "ja": "サインインを確認中",
+    "zh-TW": "正在確認登入"
   },
   "Did you mean: {0}": {
     "ja": "もしかして：{0}",
@@ -59,21 +67,41 @@
     "ja": "名前",
     "zh-TW": "名稱"
   },
+  "NOTE": {
+    "ja": "メモ",
+    "zh-TW": "備註"
+  },
+  "Nothing was changed.": {
+    "ja": "何も変更していません。",
+    "zh-TW": "什麼都沒改。"
+  },
+  "Sign in again: telepy login {server}": {
+    "ja": "もう一度サインインしてください：telepy login {server}",
+    "zh-TW": "請重新登入：telepy login {server}"
+  },
+  "TUNNEL": {
+    "ja": "トンネル",
+    "zh-TW": "通道"
+  },
   "That number is out of range.": {
     "ja": "その数字は範囲を超えています。",
     "zh-TW": "這個數字超出範圍。"
   },
   "There is no command '{0}'.": {
-    "ja": "'{0}' というコマンドはありません。",
-    "zh-TW": "沒有 '{0}' 這個指令。"
+    "ja": "「{0}」というコマンドはありません。",
+    "zh-TW": "沒有「{0}」這個指令。"
+  },
+  "VPN service": {
+    "ja": "VPN サービス",
+    "zh-TW": "VPN 服務"
   },
   "What it does and takes: {command} --help": {
     "ja": "できることと指定できるもの：{command} --help",
     "zh-TW": "做什麼、可以加什麼：{command} --help"
   },
   "`{command}` does not take '{0}'.": {
-    "ja": "`{command}` に '{0}' は指定できません。",
-    "zh-TW": "`{command}` 沒有 '{0}' 這個選項或參數。"
+    "ja": "`{command}` に「{0}」は指定できません。",
+    "zh-TW": "`{command}` 沒有「{0}」這個選項或參數。"
   },
   "`{command}` needs one more word: {0}": {
     "ja": "`{command}` の後にもう 1 語必要です：{0}",
@@ -91,9 +119,17 @@
     "ja": "sudo を実行できません",
     "zh-TW": "無法執行 sudo"
   },
+  "device": {
+    "ja": "デバイス",
+    "zh-TW": "裝置"
+  },
   "expired": {
     "ja": "期限切れ",
     "zh-TW": "已過期"
+  },
+  "expires": {
+    "ja": "有効期限",
+    "zh-TW": "到期"
   },
   "in a moment": {
     "ja": "まもなく",
@@ -111,9 +147,17 @@
     "ja": "受信なし {0} 秒",
     "zh-TW": "{0} 秒沒有資料"
   },
+  "off": {
+    "ja": "オフ",
+    "zh-TW": "關閉"
+  },
   "offline": {
     "ja": "オフライン",
     "zh-TW": "離線"
+  },
+  "on": {
+    "ja": "オン",
+    "zh-TW": "開啟"
   },
   "remove": {
     "ja": "削除",

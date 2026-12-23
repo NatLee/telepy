@@ -77,13 +77,13 @@ pub fn run(url: &str, tcp: Option<&str>, fall_back: bool) -> Result<i32> {
             Err(e) => format!("{e:#}"),
         };
         let Some(tcp) = tcp.filter(|_| fall_back) else {
-            eoutln!("telepy: Telepy's web port can't be reached ({err}).");
+            eoutln!("telepy: {}", tr!("Telepy's web port can't be reached ({err})."));
             if tcp.is_some() {
-                eoutln!("telepy: this config never uses the SSH port; run `telepy config install` again to try both ports.");
+                eoutln!("telepy: {}", ts!("this config never uses the SSH port; run `telepy config install` again to try both ports."));
             }
             return Ok(255);
         };
-        eoutln!("telepy: Telepy's web port can't be reached ({err}); connecting on the SSH port {tcp}");
+        eoutln!("telepy: {}", tr!("Telepy's web port can't be reached ({err}); connecting on the SSH port {tcp}"));
         let (host, port) = split_host_port(tcp).ok_or_else(|| anyhow!("--tcp wants host:port, got {tcp}"))?;
         let tcp_proxy = Proxy::from_env(&host);
         let (stream, pending) = tcp_connect(&host, port, tcp_proxy.as_ref(), TCP_TIMEOUT).await?;
@@ -123,7 +123,7 @@ pub fn run_ssh_first(url: &str, tcp: &str) -> Result<i32> {
                 std::process::exit(0);
             }
             Err(e) => {
-                eoutln!("telepy: can't reach Telepy: {e:#}");
+                eoutln!("telepy: {}", tr!("can't reach Telepy: {e:#}"));
                 Ok(255)
             }
         }

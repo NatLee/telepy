@@ -83,7 +83,7 @@ pub(super) fn tie_to_us(child: &std::process::Child) {
         // SAFETY: both handles are live: the job's for the whole process, the child's while `child` is borrowed.
         let tied = job != 0 && unsafe { AssignProcessToJobObject(job as windows_sys::Win32::Foundation::HANDLE, child.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE) } != 0;
         if !tied && !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            eoutln!("{}", ui::stamped("  Could not tie ssh to telepy (Windows job object): if telepy is killed, end the ssh it started yourself."));
+            eoutln!("{}", ui::stamped(ts!("  Could not tie ssh to telepy (Windows job object): if telepy is killed, end the ssh it started yourself.")));
         }
     }
     #[cfg(not(windows))]
@@ -117,13 +117,13 @@ pub(super) fn agent_bridge(make: impl Fn() -> Command + Send + Sync + 'static, n
             use std::os::unix::fs::OpenOptionsExt;
             open.mode(0o600);
         }
-        let mut f = open.open(&path).context("writing the carrier bridge's token")?;
+        let mut f = open.open(&path).context(ts!("writing the carrier bridge's token"))?;
         f.write_all(&token)?;
     }
     let expected = token.clone();
     if let Err(e) = std::thread::Builder::new().name("carrier-bridge".into()).spawn(move || serve_agent_bridge(listener, expected, make, no_tcp)) {
         let _ = std::fs::remove_file(&path);
-        return Err(anyhow!("starting the carrier bridge: {e}"));
+        return Err(anyhow!(tr!("starting the carrier bridge: {e}")));
     }
     Ok((port, path, token))
 }
@@ -285,7 +285,7 @@ pub(crate) fn agent_bridge_conn(seq: u64, mut conn: std::net::TcpStream, expecte
             use std::io::BufRead;
             for line in std::io::BufReader::new(err).lines().map_while(std::result::Result::ok) {
                 if vpn::ssh_stderr_line(&line) == vpn::SshLine::Keep && !line.starts_with("Warning: Permanently added") && !line.starts_with("debug") {
-                    eoutln!("{}", ui::stamped(&format!("  carrier: {line}")));
+                    eoutln!("{}", ui::stamped(&tr!("  carrier: {line}")));
                 }
             }
         }),
@@ -476,7 +476,7 @@ static SSH_FULL: std::sync::Mutex<vpn::FullSpell> = std::sync::Mutex::new(vpn::F
 
 /// 開一條 `ssh -D`，等它的 SOCKS port 能連（最多 30 秒）。/ Start one `ssh -D` and wait until its SOCKS port answers.
 pub(super) fn start_socks(mut cmd: Command, port: u16) -> std::result::Result<std::process::Child, String> {
-    let mut ssh = cmd.stderr(std::process::Stdio::piped()).spawn().map_err(|e| format!("cannot run ssh (is OpenSSH installed?): {e}"))?;
+    let mut ssh = cmd.stderr(std::process::Stdio::piped()).spawn().map_err(|e| tr!("cannot run ssh (is OpenSSH installed?): {e}"))?;
     tie_to_us(&ssh);
     // ssh 每條連不上的轉送都印一行（程式已經收到「連線被拒」，VPN 也說了）；裝置不准轉送要說清楚。
     // ssh prints a line per refused forward (the program got "connection refused" and the VPN said so); a device that
@@ -501,7 +501,7 @@ pub(super) fn start_socks(mut cmd: Command, port: u16) -> std::result::Result<st
                         FORWARDING.store(FORWARDING_LIMITED, std::sync::atomic::Ordering::SeqCst);
                         // 探測自己引起的拒絕不說：那是在問規則，不是哪條連線被拒。/ Not for the refusal the probe itself caused: that was a question about the rules, not a connection refused.
                         if !PROBING.load(std::sync::atomic::Ordering::SeqCst) && !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                            ui::tell(color::PLAIN, "The device's sshd refused to forward a connection: AllowTcpForwarding is off for this account, or PermitOpen doesn't list that destination. Its sshd_config decides.");
+                            ui::tell(color::PLAIN, ts!("The device's sshd refused to forward a connection: AllowTcpForwarding is off for this account, or PermitOpen doesn't list that destination. Its sshd_config decides."));
                         }
                     }
                     vpn::SshLine::NoPostQuantum => {
@@ -538,7 +538,7 @@ pub(super) fn start_socks(mut cmd: Command, port: u16) -> std::result::Result<st
     let started = std::time::Instant::now();
     loop {
         if let Ok(Some(status)) = ssh.try_wait() {
-            return Err(format!("ssh ended ({status})"));
+            return Err(tr!("ssh ended ({status})"));
         }
         if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
             return Ok(ssh);
@@ -546,7 +546,7 @@ pub(super) fn start_socks(mut cmd: Command, port: u16) -> std::result::Result<st
         if started.elapsed() > std::time::Duration::from_secs(30) || vpn_stopping() {
             let _ = ssh.kill();
             let _ = ssh.wait();
-            return Err("no answer within 30 seconds".into());
+            return Err(ts!("no answer within 30 seconds").into());
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
@@ -605,10 +605,10 @@ pub(super) fn keep_socks(mut ssh: std::process::Child, life: (std::time::Instant
                 return;
             }
             match ssh.try_wait() {
-                Ok(Some(s)) if s.success() => break Some(String::new()),
-                Ok(Some(s)) => break Some(format!(" ({s})")),
+                Ok(Some(s)) if s.success() => break Some(None),
+                Ok(Some(s)) => break Some(Some(s.to_string())),
                 Ok(None) => {}
-                Err(e) => break Some(format!(" ({e})")),
+                Err(e) => break Some(Some(e.to_string())),
             }
             // 帶滿了 30 秒還沒好：它留著的是對方一直不關的連線，只有重開才放得掉（`vpn::FullSpell`）。
             // Full for 30 seconds on end: what it holds are connections whose other end never closes, and only starting
@@ -657,14 +657,17 @@ pub(super) fn keep_socks(mut ssh: std::process::Child, life: (std::time::Instant
                 vpn_stop_now();
                 return;
             }
-            ui::tell(color::PLAIN, &format!("The SSH connection to {tunnel} ended{status}; reconnecting…"));
+            ui::tell(color::PLAIN, &match status {
+                Some(why) => tr!("The SSH connection to {tunnel} ended ({why}); reconnecting…"),
+                None => tr!("The SSH connection to {tunnel} ended; reconnecting…"),
+            });
         }
         let mut attempt = 0;
         ssh = loop {
             spawned = std::time::Instant::now();
             match start_socks(make(), port) {
                 Ok(s) => {
-                    ui::tell(color::PLAIN, &format!("Reconnected to {tunnel}."));
+                    ui::tell(color::PLAIN, &tr!("Reconnected to {tunnel}."));
                     ready = std::time::Instant::now();
                     break s;
                 }
@@ -674,7 +677,7 @@ pub(super) fn keep_socks(mut ssh: std::process::Child, life: (std::time::Instant
                     if vpn_stopping() {
                         return;
                     }
-                    ui::tell(color::PLAIN, &format!("  not yet ({e}); trying again in {wait} s"));
+                    ui::tell(color::PLAIN, &tr!("  not yet ({e}); trying again in {wait} s"));
                     if !pause(wait) {
                         return;
                     }

@@ -43,10 +43,6 @@
     "ja": "全員分を見られるのは管理者だけです。--all / --user を外してください。",
     "zh-TW": "只有管理員能看所有人的；請拿掉 --all / --user。"
   },
-  "Sign in again: telepy login {server}": {
-    "ja": "もう一度サインインしてください：telepy login {server}",
-    "zh-TW": "請重新登入：telepy login {server}"
-  },
   "Telepy may be restarting; try again in a moment.": {
     "ja": "Telepy が再起動中かもしれません。少し待ってからもう一度試してください。",
     "zh-TW": "Telepy 可能正在重新啟動，請稍後再試。"

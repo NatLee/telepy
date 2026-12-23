@@ -1,7 +1,7 @@
 {
   "'{value}' is not a host name": {
-    "ja": "'{value}' はホスト名ではありません",
-    "zh-TW": "'{value}' 不是主機名稱"
+    "ja": "「{value}」はホスト名ではありません",
+    "zh-TW": "「{value}」不是主機名稱"
   },
   "1 computer connected to this one keeps its own path": {
     "ja": "ここに接続中の 1 台は元の経路のまま",
@@ -143,9 +143,17 @@
     "ja": "VPN 接続中（{shown}）：{nets}",
     "zh-TW": "VPN 已接通（{shown}）：{nets}"
   },
+  "Windows did not say where Program Files is": {
+    "ja": "Windows が Program Files の場所を返しませんでした",
+    "zh-TW": "Windows 沒有說 Program Files 在哪裡"
+  },
   "Windows did not take the name rule ({e}), so lookups aren't sent here on their own. Ask {DNS_ADDR} directly, e.g. nslookup <name> {DNS_ADDR}.": {
     "ja": "Windows が名前の規則を受け付けなかったため（{e}）、名前の問い合わせは自動ではここに来ません。{DNS_ADDR} に直接たずねてください。例：nslookup <name> {DNS_ADDR}。",
     "zh-TW": "Windows 沒有接受名稱規則（{e}），查名稱不會自動送到這裡。請直接問 {DNS_ADDR}，例如 nslookup <name> {DNS_ADDR}。"
+  },
+  "a VPN is running through the service; it is updated once that one stops": {
+    "ja": "サービス経由で VPN が動いています。それが止まってから更新します",
+    "zh-TW": "有 VPN 正透過服務在跑；等它停了才會更新"
   },
   "a name from before a restart; look it up again": {
     "ja": "再起動前の名前です。もう一度引いてください",
@@ -159,9 +167,17 @@
     "ja": "経路の追加（{0}）",
     "zh-TW": "加入路由時（{0}）"
   },
+  "another VPN is already running through the service; stop that one first": {
+    "ja": "別の VPN がすでにサービス経由で動いています。先にそれを止めてください",
+    "zh-TW": "已經有另一個 VPN 透過服務在跑；請先停掉它"
+  },
   "cannot create the network device ({how})": {
     "ja": "仮想ネットワークデバイスを作れません（{how}）",
     "zh-TW": "無法建立虛擬網路卡（{how}）"
+  },
+  "cannot run icacls": {
+    "ja": "icacls を実行できません",
+    "zh-TW": "無法執行 icacls"
   },
   "cannot run {0}": {
     "ja": "{0} を実行できません",
@@ -174,6 +190,14 @@
   "connection refused": {
     "ja": "接続を拒否されました",
     "zh-TW": "對方拒絕連線"
+  },
+  "copying telepy to {0}": {
+    "ja": "telepy を {0} にコピー",
+    "zh-TW": "把 telepy 複製到 {0}"
+  },
+  "copying {0} to {1}": {
+    "ja": "{0} を {1} にコピー",
+    "zh-TW": "把 {0} 複製到 {1}"
   },
   "could not keep the replies to {ip} outside the VPN: {e}": {
     "ja": "{ip} への返事を VPN の対象外にできませんでした：{e}",
@@ -191,6 +215,18 @@
     "ja": "{0} の名前を引けず、VPN の対象外にできません",
     "zh-TW": "查不到 {0} 的位址，沒辦法讓它不經過 VPN"
   },
+  "creating {0}": {
+    "ja": "{0} の作成",
+    "zh-TW": "建立 {0}"
+  },
+  "deleting the old service": {
+    "ja": "古いサービスの削除",
+    "zh-TW": "刪除舊的服務"
+  },
+  "deleting {0}": {
+    "ja": "{0} の削除",
+    "zh-TW": "刪除 {0}"
+  },
   "domain replies need one more byte": {
     "ja": "名前の応答に 1 バイト足りません",
     "zh-TW": "名稱的回應少了一個位元組"
@@ -203,6 +239,10 @@
     "ja": "それ以外（インターネットも含む）は、これまでどおりこのコンピューターから出ます（グローバル IP は同じ）。--all を付けるとすべてデバイス経由になります",
     "zh-TW": "其他流量（包含上網）照舊從這台電腦出去（對外 IP 不變）；加 --all 就全部經過裝置"
   },
+  "find this telepy": {
+    "ja": "この telepy のファイルが見つかりません",
+    "zh-TW": "找不到這個 telepy 的檔案"
+  },
   "host unreachable (or the device couldn't find that name)": {
     "ja": "ホストに届きません（またはデバイスがその名前を見つけられません）",
     "zh-TW": "到不了那台主機（或裝置查不到那個名稱）"
@@ -214,6 +254,10 @@
   "kept": {
     "ja": "対象外",
     "zh-TW": "不經過"
+  },
+  "moving the running telepy aside ({0})": {
+    "ja": "動作中の telepy の退避（{0}）",
+    "zh-TW": "把執行中的 telepy 移開（{0}）"
   },
   "names": {
     "ja": "名前",
@@ -239,9 +283,17 @@
     "ja": "VPN の要求ではありません",
     "zh-TW": "這不是 VPN 的要求"
   },
+  "not a request": {
+    "ja": "リクエストではありません",
+    "zh-TW": "不是一個請求"
+  },
   "not allowed (by Telepy, or by the device's sshd)": {
     "ja": "許可されていません（Telepy、またはデバイスの sshd）",
     "zh-TW": "不允許（被 Telepy 或裝置的 sshd 擋下）"
+  },
+  "not an update this service understands": {
+    "ja": "このサービスが理解できる更新ではありません",
+    "zh-TW": "這不是這個服務看得懂的更新"
   },
   "odd SOCKS5 address type": {
     "ja": "不明な SOCKS5 アドレスの種類です",
@@ -250,6 +302,10 @@
   "open the terminal as administrator": {
     "ja": "ターミナルを管理者として開いてください",
     "zh-TW": "請用系統管理員身分打開終端機"
+  },
+  "opening the Windows service manager": {
+    "ja": "Windows サービスマネージャーを開く",
+    "zh-TW": "開啟 Windows 服務管理員"
   },
   "ping {0}: the account you log in with may not ping on the device (Linux: net.ipv4.ping_group_range).": {
     "ja": "ping {0}：ログインしているアカウントは、デバイスで ping を使えません（Linux：net.ipv4.ping_group_range）。",
@@ -263,9 +319,41 @@
     "ja": "ping、UDP、名前も通ります",
     "zh-TW": "ping、UDP 與名稱也能通了"
   },
+  "protecting the service's key: {0}": {
+    "ja": "サービスのキーの保護：{0}",
+    "zh-TW": "保護服務的金鑰：{0}"
+  },
+  "putting the new telepy at {0}": {
+    "ja": "新しい telepy を {0} に配置",
+    "zh-TW": "把新的 telepy 放到 {0}"
+  },
+  "putting the new telepy at {0} failed ({e}), and the old one could not be put back: it is {1}": {
+    "ja": "新しい telepy を {0} に置けず（{e}）、古いものも戻せませんでした。古いものは {1} にあります",
+    "zh-TW": "把新的 telepy 放到 {0} 失敗了（{e}），舊的也放不回去：它在 {1}"
+  },
+  "read the tar.gz archive": {
+    "ja": "tar.gz アーカイブの読み込み",
+    "zh-TW": "讀取 tar.gz 壓縮檔"
+  },
+  "read the zip archive": {
+    "ja": "zip アーカイブの読み込み",
+    "zh-TW": "讀取 zip 壓縮檔"
+  },
+  "reading the carrier bridge's token": {
+    "ja": "キャリア中継のトークンの読み込み",
+    "zh-TW": "讀取載體轉接的通行碼"
+  },
+  "reading {0}": {
+    "ja": "{0} の読み込み中",
+    "zh-TW": "讀取 {0} 時"
+  },
   "refused while it runs, so nothing leaves around the VPN": {
     "ja": "実行中は拒否するので、VPN を避けて出ていくものはありません",
     "zh-TW": "執行期間一律拒絕，不會有流量繞過 VPN"
+  },
+  "registering the service": {
+    "ja": "サービスの登録",
+    "zh-TW": "註冊服務"
   },
   "rest": {
     "ja": "その他",
@@ -295,6 +383,10 @@
     "ja": "ssh からの警告：デバイス自身の SSH サーバーには耐量子の鍵交換がありません（OpenSSH 9.0 以降にあります）。今日記録された通信が、将来解読されるおそれがあります。デバイスの OpenSSH を更新すると警告は消えます。Telepy 自身のポートではすでに使っています。",
     "zh-TW": "ssh 提醒：裝置自己的 SSH 伺服器沒有抗量子的金鑰交換（OpenSSH 9.0 以後才有），今天被錄下來的流量，將來有可能被解開。更新裝置上的 OpenSSH 就不會再提醒。Telepy 自己的 port 已經在用了。"
   },
+  "starting the service": {
+    "ja": "サービスの起動",
+    "zh-TW": "啟動服務"
+  },
   "the SOCKS reply was cut short": {
     "ja": "SOCKS の応答が途中で切れました",
     "zh-TW": "SOCKS 的回應不完整"
@@ -302,6 +394,10 @@
   "the Telepy server ({ips}) stays on your own network": {
     "ja": "Telepy サーバー（{ips}）は自分のネットワークのまま",
     "zh-TW": "Telepy 伺服器（{ips}）留在你自己的網路上"
+  },
+  "the carrier bridge's token is not hex": {
+    "ja": "キャリア中継のトークンが 16 進数ではありません",
+    "zh-TW": "載體轉接的通行碼不是十六進位"
   },
   "the device couldn't connect (refused, unreachable, or no such name there)": {
     "ja": "デバイスから接続できませんでした（拒否された、届かない、またはその名前がない）",
@@ -335,13 +431,49 @@
     "ja": "ネットワークスタックが止まりました：{e}",
     "zh-TW": "網路堆疊停止了：{e}"
   },
+  "the release did not arrive whole ({e})": {
+    "ja": "リリースが完全には届きませんでした（{e}）",
+    "zh-TW": "發行檔沒有完整送到（{e}）"
+  },
+  "the release's SHA256SUMS is not signed with a Telepy release key ({e}); nothing was changed": {
+    "ja": "このリリースの SHA256SUMS は Telepy のリリースキーで署名されていません（{e}）。何も変更していません",
+    "zh-TW": "這個版本的 SHA256SUMS 不是用 Telepy 的發行金鑰簽的（{e}）；什麼都沒改"
+  },
+  "the release's checksums don't list {0}": {
+    "ja": "このリリースのチェックサムに {0} がありません",
+    "zh-TW": "這個版本的檢查碼沒有列出 {0}"
+  },
+  "the release's telepy did not start": {
+    "ja": "リリースの telepy が起動しませんでした",
+    "zh-TW": "發行檔裡的 telepy 沒有啟動"
+  },
   "the service does not take {flag}": {
     "ja": "サービスは {flag} を受け付けません",
     "zh-TW": "服務不接受 {flag}"
   },
+  "the service is gone, but {0} could not be deleted": {
+    "ja": "サービスは削除しましたが、{0} を削除できませんでした",
+    "zh-TW": "服務已經移除，但刪不掉 {0}"
+  },
+  "the service runs telepy {current} and only moves to a newer release, not to {version}; to put that one in, run: telepy vpn-service install": {
+    "ja": "サービスは telepy {current} で動いており、新しいリリースにしか移りません。{version} には移りません。その版を入れるには次を実行してください：telepy vpn-service install",
+    "zh-TW": "服務跑的是 telepy {current}，只會換成更新的版本，不會換成 {version}；要裝那一版，請執行：telepy vpn-service install"
+  },
+  "the {0} beside telepy.exe is not Wintun {1}'s": {
+    "ja": "telepy.exe の隣の {0} は Wintun {1} のものではありません",
+    "zh-TW": "telepy.exe 旁邊的 {0} 不是 Wintun {1} 的"
+  },
   "there is no command to run": {
     "ja": "実行するコマンドがありません",
     "zh-TW": "沒有可以執行的指令"
+  },
+  "there is no release for this platform": {
+    "ja": "このプラットフォーム用のリリースはありません",
+    "zh-TW": "沒有給這個平台的版本"
+  },
+  "this Linux does not run systemd, so there is nothing to keep the service running; telepy vpn keeps asking through sudo": {
+    "ja": "この Linux では systemd が動いていないため、サービスを動かし続ける仕組みがありません。telepy vpn は引き続き sudo で権限を求めます",
+    "zh-TW": "這個 Linux 沒有跑 systemd，所以沒有東西能讓服務一直執行；telepy vpn 會繼續透過 sudo 要權限"
   },
   "this computer has no default route, so there is no path to keep the Telepy server on": {
     "ja": "このコンピューターには既定の経路がないため、Telepy サーバーへの経路を残せません",
@@ -350,6 +482,10 @@
   "this computer's limit on open files": {
     "ja": "このコンピューターのファイル数の上限",
     "zh-TW": "這台電腦對開著的檔案數有上限"
+  },
+  "this telepy and the service speak different versions; update the service: telepy vpn-service install (service: telepy {0})": {
+    "ja": "この telepy とサービスの版が違います。サービスを更新してください：telepy vpn-service install（サービス：telepy {0}）",
+    "zh-TW": "這個 telepy 和服務用的版本不同；請更新服務：telepy vpn-service install（服務：telepy {0}）"
   },
   "timed out": {
     "ja": "時間切れです",
@@ -370,6 +506,30 @@
   "without the device's carrier": {
     "ja": "デバイスのキャリアを使わないと",
     "zh-TW": "不用裝置的載體時"
+  },
+  "writing {0}": {
+    "ja": "{0} の書き込み中",
+    "zh-TW": "寫入 {0} 時"
+  },
+  "{0} doesn't match its checksum (expected {want}, got {got}); nothing was changed": {
+    "ja": "{0} がチェックサムと一致しません（期待値 {want}、実際 {got}）。何も変更していません",
+    "zh-TW": "{0} 跟它的檢查碼不符（應為 {want}，實際是 {got}）；什麼都沒改"
+  },
+  "{0} holds no key": {
+    "ja": "{0} にキーがありません",
+    "zh-TW": "{0} 裡沒有金鑰"
+  },
+  "{0} is not beside telepy.exe": {
+    "ja": "{0} が telepy.exe の隣にありません",
+    "zh-TW": "{0} 不在 telepy.exe 旁邊"
+  },
+  "{0} is not this platform's archive": {
+    "ja": "{0} はこのプラットフォーム用のアーカイブではありません",
+    "zh-TW": "{0} 不是這個平台的壓縮檔"
+  },
+  "{archive_name} has no telepy binary in it": {
+    "ja": "{archive_name} に telepy の実行ファイルがありません",
+    "zh-TW": "{archive_name} 裡沒有 telepy 執行檔"
   },
   "{flag} must be an address on this computer (127.0.0.1)": {
     "ja": "{flag} はこのコンピューター上のアドレス（127.0.0.1）にしてください",
