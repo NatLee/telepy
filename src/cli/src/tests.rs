@@ -820,15 +820,26 @@ fn an_older_connection_never_replaces_a_newer_one() {
     let _ = newer_child.locked().wait();
 }
 
-/// 要收尾的長時間指令忽略 SIGPIPE，列表類的指令不忽略。/ Long-running commands that clean up ignore SIGPIPE; the listing commands do not.
+/// 結束前要收尾的指令忽略 SIGPIPE（在這台電腦上的加入也是），列表類與只印指令的不忽略。/ Commands that clean up before they
+/// end ignore SIGPIPE (a join on this computer too); the listing ones and the ones that only print a command do not.
 #[cfg(unix)]
 #[test]
-fn long_running_commands_keep_running_on_closed_pipes() {
-    let cmd = |args: &[&str]| Cli::try_parse_from(args.iter().copied()).unwrap().command;
-    assert!(keeps_running_on_closed_pipes(&cmd(&["telepy", "vpn", "dev"])));
-    assert!(keeps_running_on_closed_pipes(&cmd(&["telepy", "proxy", "dev"])));
-    assert!(!keeps_running_on_closed_pipes(&cmd(&["telepy", "ls"])));
-    assert!(!keeps_running_on_closed_pipes(&cmd(&["telepy", "examples"])));
+fn commands_that_clean_up_keep_running_on_closed_pipes() {
+    for (args, keeps) in [
+        (&["telepy", "vpn", "dev"][..], true),
+        (&["telepy", "proxy", "dev"], true),
+        (&["telepy", "join"], true),
+        (&["telepy", "join", "--yes", "--name", "box"], true),
+        (&["telepy", "rejoin", "dev", "--here"], true),
+        (&["telepy", "join", "--print"], false),
+        (&["telepy", "join", "wait", "abc"], false),
+        (&["telepy", "rejoin", "dev", "--print"], false),
+        (&["telepy", "rejoin", "dev", "--now"], false),
+        (&["telepy", "ls"], false),
+        (&["telepy", "examples"], false),
+    ] {
+        assert_eq!(keeps_running_on_closed_pipes(&Cli::try_parse_from(args.iter().copied()).unwrap().command), keeps, "{args:?}");
+    }
 }
 
 /// 列表上的狀態：離線、而且裝置說它那邊的服務被移除了才寫 `removed`；連著的（那句話過時了）與一般離線的照 `health`。
