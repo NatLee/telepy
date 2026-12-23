@@ -21,10 +21,10 @@ pub enum Stop {
 }
 
 /// 為什麼停：上面三個訊號之一，或讀輸出的那一方走了（`| head -1` 讀夠了：寫進關掉的管子，SIGPIPE）。後者只有
-/// [`watch_with_reader`] 給，所以不放進 [`Stop`]：只接那三個的（加入、更新）照舊被 SIGPIPE 直接結束。
+/// [`watch_with_reader`] 給，所以不放進 [`Stop`]：只接那三個的（在這台電腦上的加入、更新）不會因為它停下來（`keeps_running_on_closed_pipes`）。
 /// Why it stops: one of the three signals, or the reader of the output left (`| head -1` had enough: a write into the
 /// closed pipe, SIGPIPE). Only [`watch_with_reader`] gives the latter, so it is not in [`Stop`]: those that take only the
-/// three (join, update) are still ended by SIGPIPE at once.
+/// three (a join on this computer, an update) do not stop for it (`keeps_running_on_closed_pipes`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Why {
     Signal(Stop),

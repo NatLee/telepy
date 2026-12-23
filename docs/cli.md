@@ -103,7 +103,7 @@ What `telepy update` does:
 
 In a terminal a progress bar shows how far the download is, how fast, and how long is left; it follows the window when you resize it, and says so when no data has come for a few seconds. Ctrl+C before the swap stops with nothing changed. Ctrl+C during the swap waits until the swap is done, so you are never left without telepy. Pipes and scripts get the same plain lines as before.
 
-It needs write access to the folder telepy is in (`sudo telepy update` for `/usr/local/bin`). A telepy installed with `cargo install` or Homebrew is left to those tools. On Windows the old `.exe` is renamed, because a running file can't be deleted, and cleaned up on the next run.
+When telepy is in a folder only an admin can change (`/usr/local/bin`, where the install command puts it), just run `telepy update`: it says before the download that sudo may ask for your password, and only the last step, putting the new telepy in place, runs through sudo. That step checks the signature and the SHA-256 again itself. Say no, or get the password wrong, and nothing has changed. Where nobody can type a password (a script, cron), it stops before the download; there, run it as root with `sudo telepy update`. A telepy installed with `cargo install` or Homebrew is left to those tools. On Windows the old `.exe` is renamed, because a running file can't be deleted, and cleaned up on the next run.
 
 Release builds also look for a newer release on their own:
 

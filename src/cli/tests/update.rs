@@ -3,13 +3,23 @@
 //! `telepy update` against a fake release server (`TELEPY_RELEASES_URL`): `--check` reports the newer release; a
 //! checksum mismatch changes nothing; a new binary that doesn't start is rolled back; a good one replaces it and
 //! leaves no backup behind. The built `telepy` is copied to a temp dir first, never touching a real install.
+//!
+//! 只有管理員能改的資料夾：虛擬終端機 + 一支假的 `sudo`（絕不叫真的）。/ A folder only an admin can change: a
+//! pseudo-terminal and a stand-in `sudo` (never the real one).
 #![cfg(unix)]
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use telepy_cli::update::{archive_name, sha256_hex, target};
 
@@ -17,6 +27,13 @@ const TAG: &str = "v99.0.0";
 
 /// 一個只會發這幾個檔的發行版伺服器；回 base URL（`…/releases`）。/ A release server for these files; returns its base.
 fn serve(files: HashMap<String, Vec<u8>>) -> String {
+    counted(files).0
+}
+
+/// 同上，連同發行檔被下載了幾次。/ The same, with how often a release's file was downloaded.
+fn counted(files: HashMap<String, Vec<u8>>) -> (String, Arc<AtomicUsize>) {
+    let downloads = Arc::new(AtomicUsize::new(0));
+    let count = downloads.clone();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -36,6 +53,7 @@ fn serve(files: HashMap<String, Vec<u8>>) -> String {
                 // 跟 GitHub 一樣：轉址到那個 tag 的頁面。/ Like GitHub: a redirect to the tag's page.
                 format!("HTTP/1.1 302 Found\r\nlocation: /releases/tag/{TAG}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").into_bytes()
             } else if let Some(body) = path.strip_prefix(&format!("/releases/download/{TAG}/")).and_then(|f| files.get(f)) {
+                count.fetch_add(1, Ordering::SeqCst);
                 let mut r = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).into_bytes();
                 r.extend_from_slice(body);
                 r
@@ -45,7 +63,7 @@ fn serve(files: HashMap<String, Vec<u8>>) -> String {
             let _ = stream.write_all(&reply);
         }
     });
-    format!("http://127.0.0.1:{port}/releases")
+    (format!("http://127.0.0.1:{port}/releases"), downloads)
 }
 
 /// 跟發行一樣打包：`telepy` + LICENSE。/ Packed like a release: `telepy` plus LICENSE.
@@ -252,4 +270,230 @@ fn the_vpn_service_only_moves_to_a_signed_newer_release() {
     assert_eq!(std::fs::read(&running).unwrap(), new_telepy);
     assert_eq!(version(&running), "telepy 9.9.9");
     assert_eq!(std::fs::read_dir(&service).unwrap().count(), 1, "the new file replaced the old one");
+}
+
+// ---------------------------------------------------------------- a folder only an admin can change
+
+/// 只有管理員能改的資料夾裡的 telepy：`bin` 寫不進去（0555），旁邊一支假的 `sudo`。它跟真的一樣：從終端機問密碼、清掉環境
+/// 變數、放行才讓裡面的指令寫得進去；`right` 以外的密碼都不放行。絕不叫真的 sudo。
+/// A telepy in a folder only an admin can change: `bin` is read-only (0555), with a stand-in `sudo` that behaves like the
+/// real one: it asks for the password on the terminal, clears the environment, and only when it lets the command run can
+/// that write there; any password but `right` is refused. The real sudo is never called.
+struct AdminOnly {
+    tmp: tempfile::TempDir,
+    exe: PathBuf,
+    key: PathBuf,
+    public: String,
+}
+
+impl AdminOnly {
+    /// None = 這裡沒辦法測（root 什麼都寫得進去；沒有 ssh-keygen 簽不了發行版）。/ None = can't be tested here (root writes
+    /// anywhere; without ssh-keygen there is no signed release).
+    fn new() -> Option<Self> {
+        // SAFETY: takes nothing, cannot fail.
+        if unsafe { libc::geteuid() } == 0 || Command::new("ssh-keygen").arg("-?").output().is_err() {
+            eprintln!("skipping: needs an ordinary account and ssh-keygen");
+            return None;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = install(tmp.path()).canonicalize().unwrap();
+        let (key, public) = release_key(tmp.path(), "release-key");
+        let (bin, tools) = (exe.parent().unwrap().to_path_buf(), tmp.path().join("tools"));
+        std::fs::create_dir(&tools).unwrap();
+        let sudo = tools.join("sudo");
+        let (bin_at, log) = (bin.display(), tmp.path().join("sudo.log"));
+        std::fs::write(
+            &sudo,
+            format!(
+                "#!/bin/sh\nprintf '%s ' \"$@\" >> '{log}'; echo >> '{log}'\n[ \"$1\" = -- ] && shift\nprintf 'Password:' > /dev/tty\nread -r said < /dev/tty\n\
+                 [ \"$said\" = right ] || {{ echo 'sudo: 1 incorrect password attempt' >&2; exit 1; }}\n\
+                 chmod 755 '{bin_at}'\nenv -i HOME=/nowhere PATH=/usr/bin:/bin \"$@\"\ncode=$?\nchmod 555 '{bin_at}'\nexit $code\n",
+                log = log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&sudo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o555)).unwrap();
+        Some(Self { tmp, exe, key, public })
+    }
+
+    fn serve(&self, binary: &[u8]) -> (String, Arc<AtomicUsize>) {
+        counted(release(self.tmp.path(), binary, true, Some(&self.key)))
+    }
+
+    fn command(&self, releases: &str, path: &str) -> Command {
+        let mut c = Command::new(&self.exe);
+        c.arg("update")
+            .env("HOME", self.tmp.path())
+            .env("TELEPY_CONFIG_DIR", self.tmp.path().join("config"))
+            .env("TELEPY_RELEASES_URL", releases)
+            .env("TELEPY_RELEASE_KEYS", &self.public)
+            .env("TELEPY_NO_KEYRING", "1")
+            .env("TERM", "xterm")
+            .env("PATH", path);
+        c
+    }
+
+    fn path(&self) -> String {
+        format!("{}:/usr/bin:/bin", self.tmp.path().join("tools").display())
+    }
+
+    /// 假的 sudo 被叫了幾次、怎麼叫。/ How the stand-in sudo was called, a line each time.
+    fn asked(&self) -> Vec<String> {
+        std::fs::read_to_string(self.tmp.path().join("sudo.log")).unwrap_or_default().lines().map(str::to_string).collect()
+    }
+
+    /// 在虛擬終端機裡跑 `telepy update`，看到 `Password:` 就打 `keys`；回（結束碼、畫面上的字）。
+    /// Run `telepy update` in a pseudo-terminal, type `keys` at `Password:`; returns (exit code, what was on screen).
+    fn update(&self, releases: &str, keys: &str) -> (Option<i32>, String) {
+        let (mut m, mut s) = (0, 0);
+        let mut size = libc::winsize { ws_row: 40, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 };
+        // 一次開一個（見 picker.rs）。/ One at a time (see picker.rs).
+        static OPENING: Mutex<()> = Mutex::new(());
+        let opening = OPENING.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(unsafe { libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) }, 0);
+        drop(opening);
+        let (mut master, slave) = unsafe { (File::from_raw_fd(m), OwnedFd::from_raw_fd(s)) };
+        for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
+            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+        }
+        let end = || Stdio::from(slave.try_clone().unwrap());
+        let mut c = self.command(releases, &self.path());
+        c.stdin(end()).stdout(end()).stderr(end());
+        unsafe {
+            c.pre_exec(|| {
+                // 測試被放到 shell 的背景跑時，Ctrl+C 一開始就是不理會的，telepy 會照辦；這裡的是坐在終端機前的人。
+                // Run as a shell's background job, the tests start with Ctrl+C ignored and telepy keeps to that; here
+                // somebody sits at the terminal.
+                libc::signal(libc::SIGINT, libc::SIG_DFL);
+                libc::setsid();
+                libc::ioctl(0, libc::TIOCSCTTY as _, 0);
+                Ok(())
+            });
+        }
+        let mut child = c.spawn().unwrap();
+        // 這一頭不留著另一端：程式結束後讀的那條執行緒才讀得到盡頭。/ This side keeps none of the other end, so the
+        // reading thread reaches the end once the programs are gone.
+        drop((c, slave));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (mut from, to) = (master.try_clone().unwrap(), seen.clone());
+        let reader = std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n @ 1..) = from.read(&mut buf) {
+                to.lock().unwrap().extend_from_slice(&buf[..n]);
+            }
+        });
+        let text = || String::from_utf8_lossy(&seen.lock().unwrap()).into_owned();
+        let give_up = Instant::now() + Duration::from_secs(60);
+        let mut typed = false;
+        let status = loop {
+            if !typed && text().contains("Password:") {
+                master.write_all(keys.as_bytes()).unwrap();
+                typed = true;
+            }
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(Instant::now() < give_up, "still running: {}", text());
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        // 最後那幾行可能還在路上：讀到盡頭（最多 5 秒）。/ The last lines may still be on their way: read to the end (5 s at most).
+        let give_up = Instant::now() + Duration::from_secs(5);
+        while !reader.is_finished() && Instant::now() < give_up {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // 句子照寬度折行，比對時接回一行。/ Sentences wrap to the width; joined into one line to compare.
+        (status.code(), text().split_whitespace().collect::<Vec<_>>().join(" "))
+    }
+}
+
+impl Drop for AdminOnly {
+    fn drop(&mut self) {
+        let _ = std::fs::set_permissions(self.exe.parent().unwrap(), std::fs::Permissions::from_mode(0o755));
+    }
+}
+
+const NEW: &[u8] = b"#!/bin/sh\necho 'telepy 99.0.0'\n";
+
+/// 寫不進去的資料夾：先說會問密碼、下載、驗過，最後只有換檔那一步經 sudo；問一次。
+/// A folder it can't write to: it says up front that a password is coming, downloads, checks, and only the swap goes
+/// through sudo; asked once.
+#[test]
+fn an_admin_only_folder_is_updated_by_asking_for_the_password_once() {
+    let Some(t) = AdminOnly::new() else { return };
+    let (releases, _) = t.serve(NEW);
+    let (code, seen) = t.update(&releases, "right\n");
+    assert_eq!(code, Some(0), "{seen}");
+    let at = |what: &str| seen.find(what).unwrap_or_else(|| panic!("{what:?} is not in: {seen}"));
+    assert!(at("only an admin can change") < at("Downloaded") && at("checksum matches") < at("Password:") && at("Password:") < at("to 99.0.0 (telepy 99.0.0)"), "{seen}");
+    assert_eq!(version(&t.exe), "telepy 99.0.0");
+    assert_eq!(leftovers(&t.exe), Vec::<String>::new());
+    let asked = t.asked();
+    assert!(asked.len() == 1 && asked[0].starts_with(&format!("-- {} _update", t.exe.display())), "{asked:?}");
+}
+
+/// 密碼不對、問密碼時按 Ctrl+C、新的 telepy 跑不起來：什麼都沒換，也說清楚。
+/// A wrong password, Ctrl+C at the password, a new telepy that doesn't start: nothing is changed, and it says so.
+#[test]
+fn an_admin_only_folder_keeps_the_old_telepy_when_the_swap_does_not_happen() {
+    let Some(t) = AdminOnly::new() else { return };
+    let before = version(&t.exe);
+    // 跟真的一樣比管子裝得下的大：sudo 不放行時，telepy 正卡在把它寫過去。/ Larger than a pipe holds, like a real one: when
+    // sudo says no, telepy is in the middle of writing it.
+    let mut noise = vec![0u8; 1_000_000];
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut noise);
+    let large: Vec<u8> = NEW.iter().copied().chain(*b"exit\n#").chain(noise.into_iter().map(|b| b | 0x80)).collect();
+    assert!(archive(&large).len() > 512 * 1024, "it must not compress to less than a pipe holds");
+    let (good, _) = t.serve(&large);
+    let (broken, _) = t.serve(b"#!/bin/sh\nexit 3\n");
+    for (releases, keys, code, says) in [(&good, "wrong\n", 1, "sudo did not let"), (&good, "\x03", 130, "Stopped. Nothing was changed"), (&broken, "right\n", 1, "didn't start")] {
+        let (got, seen) = t.update(releases, keys);
+        assert!(got == Some(code) && seen.contains(says), "{keys:?}: {got:?} {seen}");
+        assert_eq!(version(&t.exe), before, "{keys:?}");
+        assert_eq!(leftovers(&t.exe), Vec::<String>::new(), "{keys:?}");
+    }
+}
+
+/// 問不了密碼（沒有終端機）或沒有 sudo：下載之前就停，說該怎麼做。/ No terminal to ask in: it stops before the download and says what to do.
+#[test]
+fn an_admin_only_folder_without_a_terminal_stops_before_the_download() {
+    let Some(t) = AdminOnly::new() else { return };
+    let (releases, downloads) = t.serve(NEW);
+    let none = t.tmp.path().join("empty");
+    for (path, says) in [(t.path(), "sudo telepy update"), (none.display().to_string(), "no sudo")] {
+        let out = t.command(&releases, &path).stdin(Stdio::null()).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains("only an admin can change") && err.contains(says) && err.contains("Nothing was downloaded"), "{err}");
+    }
+    assert_eq!(downloads.load(Ordering::SeqCst), 0);
+    assert_eq!(t.asked(), Vec::<String>::new());
+}
+
+/// root 那一半（`_update`）自己再驗一次：別人簽的發行版不放上去。/ The root half (`_update`) checks for itself: a release
+/// signed by someone else is not put in.
+#[test]
+fn the_half_run_as_root_checks_the_release_itself() {
+    let Some(t) = AdminOnly::new() else { return };
+    std::fs::set_permissions(t.exe.parent().unwrap(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let before = version(&t.exe);
+    let (stranger, _) = release_key(t.tmp.path(), "stranger");
+    let name = archive_name(target().unwrap());
+    let ask = |files: &HashMap<String, Vec<u8>>, trust: &[&str]| {
+        let release = telepy_cli::update::Release { name: name.clone(), sums: files["SHA256SUMS"].clone(), sig: files["SHA256SUMS.sig"].clone(), archive: files[&name].clone() };
+        let mut child = Command::new(&t.exe).arg("_update").args(trust).env_remove("TELEPY_RELEASE_KEYS").env("HOME", t.tmp.path()).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        telepy_cli::update_rights::hand_over(&release, &mut child.stdin.take().unwrap()).unwrap();
+        String::from_utf8_lossy(&child.wait_with_output().unwrap().stdout).into_owned()
+    };
+    let foreign = release(t.tmp.path(), NEW, true, Some(&stranger));
+    let ours = release(t.tmp.path(), NEW, true, Some(&t.key));
+    // 沒說信任誰 = 只認編在裡面的發行金鑰。/ With nobody named, only the built-in release keys count.
+    for (files, trust) in [(&foreign, vec!["--trust", t.public.as_str()]), (&ours, vec![])] {
+        let said = ask(files, &trust);
+        assert!(said.contains("not signed with a Telepy release key"), "{said}");
+        assert_eq!(version(&t.exe), before);
+        assert_eq!(leftovers(&t.exe), Vec::<String>::new());
+    }
+    let said = ask(&ours, &["--trust", &t.public]);
+    assert!(said.contains("telepy 99.0.0"), "{said}");
+    assert_eq!(version(&t.exe), "telepy 99.0.0");
 }

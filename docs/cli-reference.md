@@ -140,7 +140,7 @@ It checks the server, your sign-in, its scopes and expiry, the local `ssh` / `sc
 - **A tunnel refuses your token or `browse`.** It asks for step-up. Tokens and scripted browsers can't confirm it's you, so use the web for that tunnel.
 - **Everything is refused after your account was disabled.** Tokens and CLI sign-ins are suspended, not revoked. They work again once an admin enables the account.
 - **`exec` stops at a command rule.** A rule holds the command for approval. Add `--wait-approval` to keep waiting (up to 10 minutes).
-- **`telepy update` can't replace the binary.** It needs write access to telepy's folder (`sudo telepy update` for `/usr/local/bin`). Installed with `cargo install` or Homebrew? Update with those.
+- **`telepy update` can't replace the binary.** In a folder only an admin can change (`/usr/local/bin`) it goes through sudo for the last step, so it needs a terminal to ask for your password in and an account that may use sudo; in a script, run `sudo telepy update`. If it downloads first and then says `can't write to /usr/local/bin`, your telepy is from before it could ask: run `sudo telepy update` once. Installed with `cargo install` or Homebrew? Update with those.
 - **"Only admins can see other people's API activity."** Leave out `--all` / `--user` to see your own.
 
 ## For maintainers: release builds

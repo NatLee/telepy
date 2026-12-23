@@ -140,7 +140,7 @@ telepy doctor                              # 伺服器、登入、scope、到期
 - **通道拒絕你的 token 或 `browse`**：它要求先確認身分（step-up）。token 和腳本化瀏覽器沒辦法確認是你本人，這條通道請改用網頁。
 - **帳號被停用後什麼都被拒**：token 和 CLI 登入只是暫停，不是撤銷。管理員重新啟用帳號後就會恢復。
 - **`exec` 卡在指令規則**：有規則把指令攔下來等核准。加上 `--wait-approval` 就會繼續等（最多 10 分鐘）。
-- **`telepy update` 換不掉執行檔**：它需要 telepy 所在資料夾的寫入權限（`/usr/local/bin` 要用 `sudo telepy update`）。如果是用 `cargo install` 或 Homebrew 裝的，就用那些工具更新。
+- **`telepy update` 換不掉執行檔**：在只有管理員能改的資料夾（`/usr/local/bin`）裡，最後一步會經過 sudo，所以要有終端機可以問密碼，你的帳號也要能用 sudo；在腳本裡請用 `sudo telepy update`。如果它先下載完才說 `can't write to /usr/local/bin`，表示你的 telepy 還是不會問密碼的舊版：用 `sudo telepy update` 更新一次就好。如果是用 `cargo install` 或 Homebrew 裝的，就用那些工具更新。
 - **出現「Only admins can see other people's API activity.」**：拿掉 `--all` / `--user` 就能看你自己的。
 
 ## 給維護者：發行版建置

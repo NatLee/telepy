@@ -2,6 +2,7 @@
 //! The `telepy update` command (download, signature check and the swap are in `update.rs`).
 
 use super::*;
+use crate::update_rights::{self, Outcome, Way};
 
 // ---------------------------------------------------------------- update
 
@@ -44,6 +45,10 @@ pub(crate) fn update_cmd(a: UpdateArgs) -> Result<i32> {
     if let Some(how) = update::managed_by(&exe) {
         bail!("this telepy ({}) was installed with {how}", exe.display());
     }
+    // 寫不寫得進去現在就知道，不等下載完；要密碼的話先說。/ Whether it can write there is known now, not after the download;
+    // a password that will be needed is announced.
+    let dir = exe.parent().map(|d| d.display().to_string()).unwrap_or_default();
+    let way = update_rights::way(&dir, &update::try_folder(&exe), update_rights::Here::now())?;
     update::clean_leftovers(&exe);
     // 給人看時一步一行：下載並檢查 → 換上去；給腳本的那一行不變。/ For people a line a step: downloaded and checked → swapped in; the script line is unchanged.
     let human = ui::human_err();
@@ -54,6 +59,9 @@ pub(crate) fn update_cmd(a: UpdateArgs) -> Result<i32> {
     } else {
         eoutln!("Downloading telepy {version} for {target}…");
     }
+    if way == Way::Sudo {
+        ui::say(ui::Mark::Warn, &format!("{dir} is a folder only an admin can change: once the download is checked, sudo may ask for your password."));
+    }
     let (release, took) = ui::with_progress("Downloading", |p| update::fetch_release_with(&tag, target, &|done, total| p.report(done, total)));
     let release = release?;
     let (archive, name) = (&release.archive, &release.name);
@@ -61,11 +69,25 @@ pub(crate) fn update_cmd(a: UpdateArgs) -> Result<i32> {
         ui::say(ui::Mark::Ok, &format!("Downloaded {name} ({} in {})", ui::size(archive.len() as u64), ui::secs(took)));
         ui::say(ui::Mark::Ok, "Signed by a Telepy release key, and the checksum matches");
     }
-    let bytes = update::extract_binary(archive, name)?;
-    update::interrupt::phase(update::interrupt::SWAP);
-    let reported = ui::wait("Swapping it in and starting it once", || update::replace(&exe, &bytes));
-    let reported = match reported {
-        Ok(r) => r,
+    let swapped = match way {
+        Way::Direct => {
+            let bytes = update::extract_binary(archive, name)?;
+            update::interrupt::phase(update::interrupt::SWAP);
+            ui::wait("Swapping it in and starting it once", || update::replace(&exe, &bytes)).map(Outcome::Done)
+        }
+        // 不轉圈：sudo 要在這裡問密碼。/ No spinner: this is where sudo asks for the password.
+        Way::Sudo => {
+            update::interrupt::phase(update::interrupt::SUDO);
+            update_rights::through_sudo(&exe, &release)
+        }
+    };
+    let reported = match swapped {
+        Ok(Outcome::Done(r)) => r,
+        Ok(Outcome::Stopped) => {
+            ui::say(ui::Mark::Off, update::interrupt::message(update::interrupt::DOWNLOAD).unwrap_or("Stopped."));
+            std::process::exit(130);
+        }
+        Ok(Outcome::Refused) => bail!("sudo did not let telepy change {dir}. Nothing was changed: you still have telepy {VERSION}."),
         Err(e) => {
             update::interrupt::phase(update::interrupt::DOWNLOAD);
             if update::interrupt::pending() {

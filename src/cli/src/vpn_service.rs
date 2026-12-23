@@ -125,10 +125,38 @@ pub struct UpdateParts {
     pub archive: usize,
 }
 
-/// 服務肯收的大小上限。/ The most the service takes.
+/// 收的那一邊（root / SYSTEM）肯收的大小上限。/ The most the receiving side (root / SYSTEM) takes.
 const MAX_SUMS: usize = 256 * 1024;
 const MAX_SIG: usize = 64 * 1024;
 const MAX_ARCHIVE: usize = 128 * 1024 * 1024;
+
+/// 一份發行版怎麼交給高權限的那一邊：先說各段多長，再依序送。VPN 服務（socket）與 `telepy update` 經 sudo 換檔（管子）共用。
+/// How a release is handed to the side with the rights: how long each part is, then the parts in order. Shared by the VPN
+/// service (a socket) and `telepy update`'s swap through sudo (a pipe).
+impl UpdateParts {
+    pub fn of(r: &crate::update::Release) -> UpdateParts {
+        UpdateParts { name: r.name.clone(), sums: r.sums.len(), sig: r.sig.len(), archive: r.archive.len() }
+    }
+
+    pub fn fits(&self) -> bool {
+        self.sums <= MAX_SUMS && self.sig <= MAX_SIG && self.archive <= MAX_ARCHIVE
+    }
+
+    pub fn send(r: &crate::update::Release, to: &mut impl Write) -> std::io::Result<()> {
+        to.write_all(&r.sums)?;
+        to.write_all(&r.sig)?;
+        to.write_all(&r.archive)
+    }
+
+    pub fn read(&self, from: &mut impl Read) -> std::io::Result<crate::update::Release> {
+        let mut read = |len: usize| -> std::io::Result<Vec<u8>> {
+            let mut buf = vec![0u8; len];
+            from.read_exact(&mut buf)?;
+            Ok(buf)
+        };
+        Ok(crate::update::Release { name: self.name.clone(), sums: read(self.sums)?, sig: read(self.sig)?, archive: read(self.archive)? })
+    }
+}
 
 /// 連上這個帳號的服務並互相確認；回（連線、服務的 telepy 版本）。沒裝過 = 錯誤訊息說怎麼裝。
 /// Connect to this account's service and check each other; returns (the connection, the service's telepy version).
@@ -162,12 +190,9 @@ fn answer(stream: &mut TcpStream) -> Result<String> {
 /// 把一份發行檔交給服務換版；回它換成的版本。換好後服務會自己重啟。
 /// Hand a release to the service to move to; returns the version it moved to. The service restarts itself afterwards.
 pub fn push_update(stream: &mut TcpStream, r: &crate::update::Release) -> Result<String> {
-    let parts = UpdateParts { name: r.name.clone(), sums: r.sums.len(), sig: r.sig.len(), archive: r.archive.len() };
-    let line = serde_json::to_string(&Request { proto: vpn_link::PROTO, argv: vec![], update: Some(parts) })?;
+    let line = serde_json::to_string(&Request { proto: vpn_link::PROTO, argv: vec![], update: Some(UpdateParts::of(r)) })?;
     stream.write_all(format!("{line}\n").as_bytes())?;
-    stream.write_all(&r.sums)?;
-    stream.write_all(&r.sig)?;
-    stream.write_all(&r.archive)?;
+    UpdateParts::send(r, stream)?;
     stream.set_read_timeout(Some(Duration::from_secs(120)))?;
     answer(stream)
 }
@@ -305,16 +330,6 @@ pub fn listen() -> Result<bool> {
     Ok(RESTART.load(Ordering::SeqCst))
 }
 
-/// 請求行後面的三段資料。/ The three parts that follow the request line.
-fn read_release(stream: &mut TcpStream, parts: &UpdateParts) -> std::io::Result<crate::update::Release> {
-    let mut read = |len: usize| -> std::io::Result<Vec<u8>> {
-        let mut buf = vec![0u8; len];
-        stream.read_exact(&mut buf)?;
-        Ok(buf)
-    };
-    Ok(crate::update::Release { name: parts.name.clone(), sums: read(parts.sums)?, sig: read(parts.sig)?, archive: read(parts.archive)? })
-}
-
 fn handle(mut stream: TcpStream, secret: &[u8], dir: &Path) {
     if vpn_link::server_handshake(&mut stream, secret, crate::VERSION).is_err() {
         return;
@@ -325,14 +340,14 @@ fn handle(mut stream: TcpStream, secret: &[u8], dir: &Path) {
         let _ = stream.write_all(format!("ERR {}\n", why.replace('\n', " ")).as_bytes());
     };
     if let Ok(Request { proto, update: Some(parts), .. }) = serde_json::from_str::<Request>(&line) {
-        if proto != vpn_link::PROTO || parts.sums > MAX_SUMS || parts.sig > MAX_SIG || parts.archive > MAX_ARCHIVE {
+        if proto != vpn_link::PROTO || !parts.fits() {
             return refuse(&mut stream, "not an update this service understands");
         }
         if BUSY.swap(true, Ordering::SeqCst) {
             return refuse(&mut stream, "a VPN is running through the service; it is updated once that one stops");
         }
         let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
-        let release = read_release(&mut stream, &parts);
+        let release = parts.read(&mut stream);
         // 發行金鑰只認編在服務裡的那幾把（不看環境變數）。/ Only the release keys compiled into the service count (no environment variable).
         let keys = crate::release_key::parse_keys(&crate::release_key::RELEASE_KEYS.join("\n"));
         let done = match release {
@@ -736,7 +751,7 @@ mod tests {
             let req: Request = serde_json::from_str(&vpn_link::read_line(&mut s).unwrap()).unwrap();
             let parts = req.update.expect("an update request");
             assert!(req.argv.is_empty() && req.proto == vpn_link::PROTO);
-            let r = read_release(&mut s, &parts).unwrap();
+            let r = parts.read(&mut s).unwrap();
             s.write_all(b"OK 9.9.9\n").unwrap();
             r
         });
