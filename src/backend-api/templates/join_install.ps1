@@ -598,9 +598,9 @@ function Invoke-TelepyJoin {
         $kh = Join-Path $tmp 'local_known_hosts'
         foreach ($k in $cands) {
             [IO.File]::WriteAllText($kh, "telepy-local $k`n", [Text.Encoding]::ASCII)
-            $r = Run-Native $ssh @('-F', 'none', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', "UserKnownHostsFile=$(Ssh-Path $kh)", '-o', 'HostKeyAlias=telepy-local',
+            $r = Run-Ssh $ssh @('-F', 'none', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', "UserKnownHostsFile=$(Ssh-Path $kh)", '-o', 'HostKeyAlias=telepy-local',
                 '-o', "HostKeyAlgorithms=$(Get-HostKeyAlgorithms $k)", '-o', 'PubkeyAuthentication=no', '-o', 'PasswordAuthentication=no', '-o', 'KbdInteractiveAuthentication=no', '-o', 'GSSAPIAuthentication=no',
-                '-o', 'ConnectTimeout=10', '-p', "$port", "$me@127.0.0.1", 'exit') 30
+                '-o', 'ConnectTimeout=10', '-p', "$port", "$me@127.0.0.1", 'exit') 30 $tmp
             if ($r.Err -match 'Permission denied|Too many authentication failures|No more authentication methods') {
                 $hostKeys.Add($k); Note "host key $($k.Split(' ')[0]): verified by a strict handshake"
             } elseif ($r.Err -match 'Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED') {
@@ -658,9 +658,9 @@ function Invoke-TelepyJoin {
             # Checked against a temporary file; the real one is written after the registration.
             $probeKh = Join-Path $tmp 'gateway_known_hosts'
             [IO.File]::WriteAllText($probeKh, ((@($gwKeys | ForEach-Object { "$gwAlias $_" }) -join "`n") + "`n"), [Text.Encoding]::ASCII)
-            $r = Run-Native $ssh (@('-F', 'none') + $viaProxy + @('-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', "UserKnownHostsFile=$(Ssh-Path $probeKh)", '-o', "HostKeyAlias=$gwAlias",
+            $r = Run-Ssh $ssh (@('-F', 'none') + $viaProxy + @('-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', "UserKnownHostsFile=$(Ssh-Path $probeKh)", '-o', "HostKeyAlias=$gwAlias",
                 '-o', 'PubkeyAuthentication=no', '-o', 'PasswordAuthentication=no', '-o', 'KbdInteractiveAuthentication=no', '-o', 'GSSAPIAuthentication=no', '-o', 'ConnectTimeout=15',
-                '-p', $gwPort, "$gwUser@$gwHost", 'exit')) 40
+                '-p', $gwPort, "$gwUser@$gwHost", 'exit')) 40 $tmp
             if ($r.Err -match 'Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED') { Die "the server at ${gwHost}:$gwPort is not Telepy's gateway (its host key differs from the one Telepy published)" }
             # Refused only after the key exchange (no way to log in was offered) = the gateway is reachable and real.
             if ($r.Err -notmatch 'Permission denied|No more authentication methods') {

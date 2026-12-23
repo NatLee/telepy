@@ -26,8 +26,7 @@ function Run-Native([string]$Exe, [string[]]$List, [int]$TimeoutSec = 60) {
     $psi.FileName = $Exe
     $psi.Arguments = Join-Args $List
     $psi.UseShellExecute = $false
-    # The child shares this console (no window of its own either way). With none at all, Windows' ssh.exe sat until
-    # the timeout when run by a standard account over SSH (the Windows lab).
+    # The child shares this console (no window of its own either way).
     $psi.CreateNoWindow = $false
     $psi.RedirectStandardInput = $true
     $psi.RedirectStandardOutput = $true
@@ -45,6 +44,23 @@ function Run-Native([string]$Exe, [string[]]$List, [int]$TimeoutSec = 60) {
     }
     $p.WaitForExit()
     return @{ Code = $p.ExitCode; Out = $outTask.Result; Err = $errTask.Result }
+}
+
+# Run-Native for ssh.exe, with what ssh says going to a file in $Dir (ssh's -E) and not to its stderr. In an SSH login
+# without a terminal (ssh <pc> "<command>"), whatever the account, Windows' ssh.exe writes its first line into a stderr
+# pipe and then waits for ever to hear that the write is done (stack: do_log, fileio_write, wait_for_any_event), so every
+# call lasted its whole time limit (the Windows lab). A file has no such wait. Err: what a ProxyCommand said on stderr,
+# then ssh's own lines. The file's name is new each time: after a timeout a ProxyCommand may still hold the last one.
+function Run-Ssh([string]$Ssh, [string[]]$List, [int]$TimeoutSec, [string]$Dir) {
+    $log = Join-Path $Dir ('ssh-' + [guid]::NewGuid().ToString('N') + '.log')
+    $r = Run-Native $Ssh (@('-E', $log) + $List) $TimeoutSec
+    $said = ''
+    try { $said = [IO.File]::ReadAllText($log) } catch { }
+    Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue
+    # The callers show the last line: ssh's own, or that the time ran out (with what a ProxyCommand had said, on one line).
+    $parts = if ($r.Code -eq -999) { @($said, ($r.Err -replace '\s*\r?\n\s*', ' ')) } else { @($r.Err, $said) }
+    $r.Err = (@($parts | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) -join "`n")
+    return $r
 }
 
 # Put the carrier at $Dest. Windows renames a running program (a rejoin's tunnel still using the old one) but will not

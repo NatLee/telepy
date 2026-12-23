@@ -99,6 +99,11 @@ async fn one_command_join() {
     let template = include_str!("../templates/join_install.ps1");
     let lib = include_str!("../templates/telepy_install_lib.ps1");
     assert!(!template.contains("$$") && !lib.contains("$$"), "safe_substitute turns $$ into $");
+    // 要連線的 ssh.exe 一律用 `Run-Ssh`：在沒有終端機的 SSH 登入裡，它寫進 stderr 管線之後永遠不結束（Windows 實機測試）。
+    // Every ssh.exe that connects goes through `Run-Ssh`: in an SSH login without a terminal it never ends once it has
+    // written to a stderr pipe (the Windows lab).
+    let bare: Vec<&str> = r.text.lines().filter(|l| l.contains("Run-Native $ssh ") && !l.contains("Run-Native $ssh @('-V')")).collect();
+    assert!(bare.is_empty() && template.matches("Run-Ssh $ssh ").count() == 2, "{bare:#?}");
     assert!(r.text.contains(lib.trim_end()) && !r.text.contains("# @TELEPY_INSTALL_LIB_PS@"), "the shared installer goes in whole, in place of its mark");
     assert_eq!(r.text.lines().filter(|l| !l.starts_with("# telepy-sha256: ")).count(), template.lines().count() - 1 + lib.lines().count(), "the template only gains the shared installer and its checksum line");
 

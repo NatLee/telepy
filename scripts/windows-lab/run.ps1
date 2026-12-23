@@ -924,8 +924,12 @@ Step 'Join (Windows): a plain account over SSH, the whole join (Run key)' {
     # Someone's own startup item next to Telepy's: the join must keep it.
     $null = AsDev '$k = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"; if (-not (Test-Path $k)) { New-Item $k | Out-Null }; Set-ItemProperty -LiteralPath $k -Name LabSentinel -Value "notepad.exe"'
     $j = NewJoin 'win-join-dev'
+    $took = [Diagnostics.Stopwatch]::StartNew()
     $r = RunLineAsDev $j.command_windows "$Logs\join-dev.log"
+    $secs = [int]$took.Elapsed.TotalSeconds
     Must ($r.Code -eq 0 -and $r.Text -match "Done: 'win-join-dev' is connected and Telepy can log in as tpdev") "exit $($r.Code):`n$($r.Text)"
+    # Each ssh.exe handshake ends at once. One run into its limit adds 30 s (three host keys, then the gateway: 139 s before).
+    Must ($secs -lt 30) "the join took $secs s: is an ssh.exe handshake running into its time limit again (Run-Ssh)?`n$($r.Text)"
     Must ($r.Text -match 'warning: started from an SSH login') "no word about the SSH login:`n$($r.Text)"
     Must ((JoinPhase $j) -eq 'verified') 'the ticket is not verified'
     $run = AsDev '(Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run").PSObject.Properties | Where-Object Name -like "Telepy tunnel *" | ForEach-Object { "$($_.Name) = $($_.Value)" }'
@@ -933,7 +937,7 @@ Step 'Join (Windows): a plain account over SSH, the whole join (Run key)' {
     $sentinel = AsDev '(Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run").LabSentinel'
     Must ($sentinel -eq 'notepad.exe') "another startup item was lost: '$sentinel'"
     $script:JoinDevId = (Api Get "/api/reverse/join/$($j.id)").tunnel_id
-    "tunnel $($script:JoinDevId); Run key: $run"
+    "tunnel $($script:JoinDevId), joined in $secs s; Run key: $run"
     ($r.Text -split "`n" | Select-Object -Last 12) -join "`n"
 }
 
