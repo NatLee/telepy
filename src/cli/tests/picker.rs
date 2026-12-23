@@ -519,6 +519,83 @@ fn the_proxy_asks_which_device_to_leave_through() {
     assert!(status.success() && all.contains("\"enabled\": true") && !all.contains(OPEN), "{all:?}");
 }
 
+/// 單獨打 `telepy`：一張指令清單。選到的那條指令照打出來的樣子跑，它還缺的由後面的選單接著問；完整的指令只印一次。
+/// `telepy` alone: a list of the commands. The one picked runs as if it had been typed, what it still lacks is asked by
+/// the menus that follow, and the full command is printed once.
+#[test]
+fn telepy_alone_lists_the_commands_to_pick_from() {
+    let url = devices();
+    // (先等到的字與按的鍵、之後印的字的開頭、結束碼) / (what to wait for and the keys, how what is printed after begins, the exit code)
+    let cases: &[(&[(&str, &str)], &str, i32)] = &[
+        // 不必再問的：印出它的寫法，照跑。/ One that asks nothing more: its line is printed and it runs.
+        (&[("What would you like to do?", "ls"), ("List tunnels", "\r")], "→ telepy ls\n", 0),
+        // 還缺哪一台：後面的選單問，完整的指令只印那一次。/ Still lacking the device: the next menu asks, and the full command is printed that once.
+        (&[("Sign-in", "ssh"), ("A shell or one command", "\r"), ("Choose a device for ssh", "\r")], "→ telepy ssh box@pi\n", 1),
+        // 有子指令的再選一層；兩樣都缺的一樣一樣問。/ One with subcommands asks one level further; two things missing are asked one after the other.
+        (&[("Esc help", "lan\r"), ("telepy lan: choose what to do", "wake"), ("Wake-on-LAN", "\r"), ("Choose a device, then a host behind it", "\r"), ("Choose a host behind box", "printer\r")], "→ telepy lan wake box printer\n", 1),
+        // 不加子指令也能跑的：第一列就是它自己。/ One that runs without a subcommand: itself is the first row.
+        (&[("Esc help", "sessions\r"), ("as it is, with nothing more", "\r")], "→ telepy sessions\n", 0),
+        // 往下一層再按 Esc 是回上一層，不是離開。/ Esc one level down goes back up, it doesn't leave.
+        (&[("Esc help", "keys\r"), ("Esc back", "\x1b"), ("35 commands", "whoami"), ("Who you are", "\r")], "→ telepy whoami\n", 0),
+        // 自己有清單、選完不印指令的（`examples`）：由這裡印。/ One with a list of its own that prints no command after it (`examples`): printed here.
+        (&[("Esc help", "examples"), ("Examples by topic", "\r"), ("What do you want to do?", "\x1b")], "→ telepy examples\n", 130),
+        // 要的不只是「哪一個」的指令：照舊是它的說明，不印一行照打也跑不起來的指令。
+        // A command that needs more than "which one": its help as before, with no line that would not run when typed either.
+        (&[("Esc help", "exec"), ("Run a command on one or many", "\r")], "", 2),
+        (&[("Esc help", "login"), ("Sign in: in a browser", "\r")], "", 2),
+        // Ctrl+C 在哪一層都是離開，什麼都不印。/ Ctrl+C leaves at whatever level, with nothing printed.
+        (&[("Esc help", "\x03")], "", 130),
+        (&[("Esc help", "lan\r"), ("Esc back", "\x03")], "", 130),
+    ];
+    std::thread::scope(|scope| {
+        for (steps, want, code) in cases {
+            let url = &url;
+            scope.spawn(move || {
+                let mut t = Terminal::open(url, &[], &[]);
+                let mut before = String::new();
+                for (seen, keys) in *steps {
+                    t.wait_for(seen);
+                    // 等到的字可能是上一張清單留下的：先收起來再按，下一步才等得到新的。/ What was waited for may be left from the list before: put it aside first, so the next step waits for something new.
+                    before.push_str(&String::from_utf8_lossy(&std::mem::take(&mut *t.seen.lock().unwrap())));
+                    t.press(keys);
+                }
+                let (status, all) = t.end();
+                let said = strip(all.rsplit(CLOSE).next().unwrap()).replace('\r', "");
+                let whole = strip(&format!("{before}{all}")).replace('\r', "");
+                // 完整的指令只印一次（在最後一張清單關掉之後，或它自己有清單時在那之前）；沒有可以照打的指令就一次都不印。
+                // The full command is printed once (after the last list closed, or before a list of the command's own); with no command that could be typed, not at all.
+                assert!(whole.contains(want) && whole.matches("→ telepy").count() == usize::from(!want.is_empty()), "{steps:?}: {whole:?}");
+                assert_eq!(status.code(), Some(*code), "{steps:?}: {all:?}");
+                match (want.is_empty(), code) {
+                    (true, 130) => assert_eq!(said, "", "{steps:?}"),
+                    (true, _) => assert!(said.contains("Usage: telepy"), "{steps:?}: {all:?}"),
+                    _ => {}
+                }
+            });
+        }
+    });
+    // 在最上層按 Esc：印的就是接到管線時的那一份，結束碼也一樣。（測試的環境裡有伺服器與 token，clap 這時說的是「少了子
+    // 指令」；都沒有時是整份說明。兩種都由 clap 自己印，這裡只確認跟管線一樣。）
+    // Esc at the top: what a pipe gets, with the same exit code. (With a server and a token in the environment, as in this
+    // test, clap says a subcommand is missing; with neither it is the whole help. clap prints both itself: all that is
+    // checked here is that it is what a pipe gets.)
+    let piped = command(&url, &[], tempfile::tempdir().unwrap().path()).stdin(Stdio::null()).output().unwrap();
+    let help = String::from_utf8_lossy(&piped.stderr).into_owned();
+    assert!(help.contains("Usage: telepy") && !help.contains(OPEN) && piped.status.code() == Some(2), "{help}");
+    let mut t = Terminal::open(&url, &[], &[]);
+    t.wait_for("Esc help");
+    t.press("\x1b");
+    let (status, all) = t.end();
+    let said = after_menu(&all);
+    let words = |text: &str| text.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+    assert!(status.code() == piped.status.code() && words(&said) == words(&help) && !said.contains('→'), "{all:?}");
+    // 不能問的地方沒有清單。/ No list where nobody can be asked.
+    for more in [&[("CI", "true")][..], &[("TELEPY_PLAIN", "1")], &[("TERM", "dumb")]] {
+        let (status, all) = Terminal::open(&url, &[], more).end();
+        assert!(status.code() == piped.status.code() && all.contains("Usage:") && !all.contains(OPEN), "{more:?}: {all:?}");
+    }
+}
+
 /// 一個指令只讀一次通道清單：選完、問完帳號，或自己先查過通道（`forward`、`vpn`）之後，不再向伺服器要一次。帳號清單
 /// 也只讀一次：選的時候讀過，之後寫設定用的就是那次的答案。
 /// A command reads the tunnel list once: after a pick, after the account was asked, or after it looked the tunnel up
