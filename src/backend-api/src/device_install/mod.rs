@@ -840,6 +840,7 @@ pub fn install_level(row: Option<&db::device_install::Row>) -> Option<&'static s
 /// 2. 它的服務是 Windows 的嗎：用手上最有力的那一項證據：現在裝置上裝的是什麼（盤點）→ 上次怎麼加入的（`shell`）→ 這台
 ///    裝置是什麼（每天一次的裝置資訊）。前一項有說法，後一項就不問：用 sh 加入的通道，裝置資訊寫 Windows 也還是 sh；
 /// 3. 是 OpenWrt 路由器嗎（加入時回報的 `os`，或裝置資訊的）。
+///
 /// Which special command a rejoin of this tunnel needs: `docker` / `compose` / `windows` / `openwrt`, else None (the
 /// usual sh one). The one place that answers "which kind" (the rejoin answer's `service` and the one in
 /// `GET …/device-install`). Three questions in order:
