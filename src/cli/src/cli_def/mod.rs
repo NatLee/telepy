@@ -43,7 +43,11 @@ pub struct Cli {
 /// telepy's clap command (for Tab completion and `main`), each subcommand's help ending with its examples.
 pub fn command() -> clap::Command {
     let width = help::width();
-    examples::attach(help::arrange(Cli::command(), width), width)
+    if lang::current() == lang::Lang::En {
+        return examples::attach(help::arrange(Cli::command(), width), width);
+    }
+    // 其他語言：字換掉，折行不交給 clap（見 `lang/help.rs`）。/ Another language: the texts replaced, the wrapping taken from clap (see `lang/help.rs`).
+    examples::attach(help::arrange(lang::help::translate(Cli::command()), width), width).term_width(0).max_term_width(0)
 }
 
 /// 解析指令列。[`ASKED`] 的那些參數是必填，只有在能跳出選單的地方（`pick::may_ask`）才可以空著：先用放寬的定義解析，
@@ -80,7 +84,8 @@ pub fn parse(mut args: Vec<std::ffi::OsString>, colour: clap::ColorChoice) -> Cl
         }
     }
     let read = |cmd: clap::Command| {
-        let matches = cmd.color(colour).get_matches_from(args.clone());
+        let cmd = cmd.color(colour);
+        let matches = cmd.try_get_matches_from(args.clone()).map_err(without_hidden).unwrap_or_else(|e| if lang::current() == lang::Lang::En { e.exit() } else { lang::help::leave(e, &args) });
         (Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit()), matches)
     };
     if cancelled {
@@ -98,6 +103,19 @@ pub fn parse(mut args: Vec<std::ffi::OsString>, colour: clap::ColorChoice) -> Cl
         Some(json) if !pick::may_ask(json) => read(command()).0,
         _ => cli,
     }
+}
+
+/// 打錯的指令只建議人看得到的：clap 也會拿藏起來的（`_update`）來建議。
+/// A mistyped command is only answered with commands people can see: clap suggests hidden ones (`_update`) as well.
+fn without_hidden(mut e: clap::Error) -> clap::Error {
+    use clap::error::{ContextKind, ContextValue};
+    if let Some(ContextValue::Strings(near)) = e.remove(ContextKind::SuggestedSubcommand) {
+        let near: Vec<String> = near.into_iter().filter(|name| !name.starts_with('_')).collect();
+        if !near.is_empty() {
+            e.insert(ContextKind::SuggestedSubcommand, ContextValue::Strings(near));
+        }
+    }
+    e
 }
 
 /// 這一行是不是寫明了要給程式讀的格式（`--plain`、`--json`，在 `--` 之前）。解析之前就看：這樣連說明與別的錯誤都跟沒有

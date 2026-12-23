@@ -41,12 +41,12 @@ impl Bypass {
             if hosts.is_empty() {
                 return Ok(None);
             }
-            bail!("this computer has no default route, so there is no path to keep the Telepy server on");
+            bail!(wire_str!("this computer has no default route, so there is no path to keep the Telepy server on"));
         };
         let mut b = Bypass { via, hosts: hosts.to_vec(), added: Vec::new(), callers: HashMap::new(), told: false, done: false };
         b.refresh();
         if !hosts.is_empty() && b.added.is_empty() {
-            bail!("could not look up {} to keep it outside the VPN", hosts.join(", "));
+            bail!(wire!("could not look up {} to keep it outside the VPN", hosts.join(", ")));
         }
         Ok(Some(b))
     }
@@ -132,8 +132,10 @@ impl Bypass {
         self.record();
         if !self.told {
             self.told = true;
-            let port = port.map(|p| format!(" (port {p})")).unwrap_or_default();
-            say!("  {ip} connected to this computer{port}. Replies to whoever connects to this computer go back the way they came, not into the VPN.");
+            match port {
+                Some(p) => say!("  {ip} connected to this computer (port {p}). Replies to whoever connects to this computer go back the way they came, not into the VPN."),
+                None => say!("  {ip} connected to this computer. Replies to whoever connects to this computer go back the way they came, not into the VPN."),
+            }
         }
         true
     }

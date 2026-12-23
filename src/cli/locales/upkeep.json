@@ -1,0 +1,46 @@
+{
+  "find this telepy": {
+    "ja": "この telepy のファイルが見つかりません",
+    "zh-TW": "找不到這個 telepy 的檔案"
+  },
+  "telepy can't be replaced in {dir} ({e}). Nothing was downloaded.": {
+    "ja": "{dir} の telepy は置き換えられません（{e}）。何もダウンロードしていません。",
+    "zh-TW": "無法替換 {dir} 裡的 telepy（{e}）。什麼都還沒下載。"
+  },
+  "the release did not arrive whole": {
+    "ja": "リリースが最後まで届きませんでした",
+    "zh-TW": "版本沒有完整送達"
+  },
+  "there is no release for this platform": {
+    "ja": "このプラットフォーム用のリリースはありません",
+    "zh-TW": "沒有給這個平台的版本"
+  },
+  "this is larger than a Telepy release": {
+    "ja": "Telepy のリリースとしては大きすぎます",
+    "zh-TW": "這比任何 Telepy 版本都大"
+  },
+  "this is not a release handed over by telepy update": {
+    "ja": "telepy update から渡されたリリースではありません",
+    "zh-TW": "這不是 telepy update 交過來的版本"
+  },
+  "waiting for sudo": {
+    "ja": "sudo の終了を待てませんでした",
+    "zh-TW": "等待 sudo 時出錯"
+  },
+  "{0} is not this platform's archive": {
+    "ja": "{0} はこのプラットフォーム用のアーカイブではありません",
+    "zh-TW": "{0} 不是這個平台的壓縮檔"
+  },
+  "{dir} is a folder only an admin can change, and there is no sudo here. Nothing was downloaded.\n  Run telepy update as root.": {
+    "ja": "{dir} は管理者だけが変更できるフォルダーで、ここには sudo がありません。何もダウンロードしていません。\n  root で telepy update を実行してください。",
+    "zh-TW": "{dir} 是只有管理員能改的資料夾，而這裡沒有 sudo。什麼都還沒下載。\n  請用 root 執行 telepy update。"
+  },
+  "{dir} is a folder only an admin can change, and there is no terminal here to ask for the password in. Nothing was downloaded.\n  Run telepy update in a terminal, or with the rights already there: sudo telepy update": {
+    "ja": "{dir} は管理者だけが変更できるフォルダーで、ここにはパスワードを聞くターミナルがありません。何もダウンロードしていません。\n  ターミナルで telepy update を実行するか、最初から権限を付けて実行してください：sudo telepy update",
+    "zh-TW": "{dir} 是只有管理員能改的資料夾，而這裡沒有終端機可以問密碼。什麼都還沒下載。\n  請在終端機裡執行 telepy update，或直接帶著權限執行：sudo telepy update"
+  },
+  "{dir} is a folder only an admin can change. Nothing was downloaded.\n  Run telepy update in a PowerShell opened as administrator.": {
+    "ja": "{dir} は管理者だけが変更できるフォルダーです。何もダウンロードしていません。\n  管理者として開いた PowerShell で telepy update を実行してください。",
+    "zh-TW": "{dir} 是只有管理員能改的資料夾。什麼都還沒下載。\n  請用系統管理員身分開啟 PowerShell，再執行 telepy update。"
+  }
+}

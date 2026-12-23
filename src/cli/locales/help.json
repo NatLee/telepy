@@ -1,0 +1,1442 @@
+{
+  "--now has Telepy do it through the tunnel, --here does it on this computer (which must be the device), --print prints the command to run there. It only accepts that tunnel's key: it never adds a tunnel or changes the key. Only the tunnel's owner can rejoin it.": {
+    "zh-TW": "--now 由 Telepy 經過通道去做，--here 在這台電腦上做（這台必須就是那個裝置），--print 印出要在那裡跑的指令。它只認那條通道的金鑰：不會新增通道，也不會換金鑰。只有通道的擁有者能用。",
+    "ja": "--now は Telepy がトンネル越しに行い、--here はこのコンピューターで行い（そのデバイス自身であること）、--print はそこで実行するコマンドを表示します。受け付けるのはそのトンネルのキーだけで、トンネルの追加やキーの変更はしません。使えるのはトンネルの所有者だけです。"
+  },
+  ":": {
+    "zh-TW": "：",
+    "ja": "："
+  },
+  "<tunnel>[@account] (account@tunnel works too); leave it out in a terminal to pick a device from a list": {
+    "zh-TW": "<tunnel>[@account]（寫成 account@tunnel 也行）；在終端機裡不填就從清單裡選裝置",
+    "ja": "<tunnel>[@account]（account@tunnel でも可）。ターミナルで省略すると、一覧からデバイスを選べます"
+  },
+  "<tunnel>[@account] (account@tunnel works too); leave it out in a terminal to pick a device from a list (with only one tunnel, as with a tunnel token, it is that one)": {
+    "zh-TW": "<tunnel>[@account]（寫成 account@tunnel 也行）；在終端機裡不填就從清單裡選裝置（只有一條通道時，例如用通道 token，就是那一條）",
+    "ja": "<tunnel>[@account]（account@tunnel でも可）。ターミナルで省略すると一覧からデバイスを選べます（トンネルトークンのときのように 1 本だけなら、それになります）"
+  },
+  "<tunnel>[@account] to leave through (account@tunnel works too); leave it out to pick one from a list (a pipe gets the list of the tunnels you may use)": {
+    "zh-TW": "要從哪條通道出去：<tunnel>[@account]（寫成 account@tunnel 也行）；不填就從清單裡選（接到管線時印出你能用的通道）",
+    "ja": "出口にするトンネル：<tunnel>[@account]（account@tunnel でも可）。省略すると一覧から選べます（パイプでは使えるトンネルを表示）"
+  },
+  "<tunnel>[@account] to open a browser through (same as `browse open`)": {
+    "zh-TW": "要經過哪台裝置開瀏覽器：<tunnel>[@account]（跟 `browse open` 一樣）",
+    "ja": "ブラウザーを開く経由先：<tunnel>[@account]（`browse open` と同じ）"
+  },
+  "<tunnel>[@account]; leave it out in a terminal to pick a device from a list (with only one tunnel, as with a tunnel token, it is that one)": {
+    "zh-TW": "<tunnel>[@account]；在終端機裡不填就從清單裡選裝置（只有一條通道時，例如用通道 token，就是那一條）",
+    "ja": "<tunnel>[@account]。ターミナルで省略すると一覧からデバイスを選べます（トンネルトークンのときのように 1 本だけなら、それになります）"
+  },
+  "A browser sign-in is also revoked on the server; an API token keeps working until you revoke it in Telepy.": {
+    "zh-TW": "用瀏覽器登入的也會在伺服器上撤銷；API token 則繼續有效，直到你在 Telepy 撤銷它。",
+    "ja": "ブラウザーでのサインインはサーバー側でも取り消します。API トークンは Telepy で取り消すまで使えます。"
+  },
+  "A generated temporary password instead of a link: removes their two-step sign-in, signs them out everywhere": {
+    "zh-TW": "不給連結，改產生一組臨時密碼：會移除對方的兩步驟登入，並把對方在所有地方登出",
+    "ja": "リンクの代わりに一時パスワードを生成：相手の 2 段階サインインを解除し、すべての場所からサインアウトさせます"
+  },
+  "A group to put them in, by name (repeat for more)": {
+    "zh-TW": "要讓對方加入的群組，寫名稱（可重複給）",
+    "ja": "入れるグループの名前（繰り返し指定できます）"
+  },
+  "A group to start in, by name (tunnels shared with it; repeat for more)": {
+    "zh-TW": "一開始就加入的群組，寫名稱（分享給群組的通道都用得到；可重複給）",
+    "ja": "最初に入れるグループの名前（グループに共有されたトンネルを使えます。繰り返し指定できます）"
+  },
+  "A later scan finds it again if it is still there.": {
+    "zh-TW": "如果它還在，之後的掃描會再找到它。",
+    "ja": "まだそこにあれば、次のスキャンでまた見つかります。"
+  },
+  "A new set of recovery codes; the old ones stop working": {
+    "zh-TW": "換一組新的復原碼；舊的就不能用了",
+    "ja": "リカバリーコードを作り直す（古いものは使えなくなります）"
+  },
+  "A note (empty clears it)": {
+    "zh-TW": "備註（給空的就清掉）",
+    "ja": "メモ（空にすると消去）"
+  },
+  "A one-time link by default: they choose the new password, their two-step sign-in stays. --temporary sets a generated password instead, which removes their two-step sign-in and signs them out everywhere.": {
+    "zh-TW": "預設給一條一次性的連結：對方自己設新密碼，兩步驟登入不變。--temporary 則改成產生一組密碼，會移除對方的兩步驟登入，並把對方在所有地方登出。",
+    "ja": "既定では 1 回限りのリンクを発行します。相手が新しいパスワードを決め、2 段階サインインはそのままです。--temporary は代わりに生成したパスワードを設定し、相手の 2 段階サインインを解除して、すべての場所からサインアウトさせます。"
+  },
+  "A password reset link for someone, or a temporary password": {
+    "zh-TW": "給某人重設密碼的連結，或一組臨時密碼",
+    "ja": "パスワードのリセットリンク、または一時パスワードを発行"
+  },
+  "A proxy on this computer whose connections leave from a device": {
+    "zh-TW": "在這台電腦開一個代理，連線從裝置出去",
+    "ja": "このコンピューターにプロキシを開き、接続はデバイスから出す"
+  },
+  "A role to put them in, by name (repeat for more)": {
+    "zh-TW": "要給對方的角色，寫名稱（可重複給）",
+    "ja": "付けるロールの名前（繰り返し指定できます）"
+  },
+  "A role to start in, by name (feature permissions; repeat for more)": {
+    "zh-TW": "一開始就給的角色，寫名稱（決定能用哪些功能；可重複給）",
+    "ja": "最初に付けるロールの名前（使える機能を決めます。繰り返し指定できます）"
+  },
+  "A scripted browser that browses through a device": {
+    "zh-TW": "用腳本控制的瀏覽器，經過裝置上網",
+    "ja": "デバイス経由で閲覧する、スクリプト操作のブラウザー"
+  },
+  "A shell or one command on a device, with your system's ssh": {
+    "zh-TW": "用你系統的 ssh 進裝置開 shell，或跑一個指令",
+    "ja": "システムの ssh でシェルを開くか、コマンドを 1 つ実行"
+  },
+  "A temporary password made here and shown once; they choose their own at the first sign-in": {
+    "zh-TW": "在這裡產生一組臨時密碼，只顯示一次；對方第一次登入時自己換",
+    "ja": "ここで作った一時パスワードを一度だけ表示。相手は最初のサインインで自分のものに変えます"
+  },
+  "A topic (everyday, forward, vpn, many, files, sessions, toolbox, network, ci, setup), a command (lan, lan wake…) or any words to look for": {
+    "zh-TW": "主題（everyday、forward、vpn、many、files、sessions、toolbox、network、ci、setup）、指令（lan、lan wake…），或任何要找的字",
+    "ja": "トピック（everyday、forward、vpn、many、files、sessions、toolbox、network、ci、setup）、コマンド（lan、lan wake…）、または探したい言葉"
+  },
+  "Account on the device for --label / --group targets (default: each tunnel's default)": {
+    "zh-TW": "--label / --group 的對象用裝置上的哪個帳號（預設：每條通道自己的預設帳號）",
+    "ja": "--label / --group の対象で使うデバイスのアカウント（既定：各トンネルの既定のもの）"
+  },
+  "Accounts: list, create, reset passwords, approve sign-ups": {
+    "zh-TW": "帳號：列出、建立、重設密碼、核准註冊申請",
+    "ja": "アカウント：一覧、作成、パスワードのリセット、登録の承認"
+  },
+  "Add a host by hand": {
+    "zh-TW": "手動新增一台主機",
+    "ja": "ホストを手動で追加"
+  },
+  "Add a passkey in your browser; telepy waits until it's there": {
+    "zh-TW": "在瀏覽器加一個 passkey；telepy 會等到加好",
+    "ja": "ブラウザーでパスキーを追加（終わるまで telepy が待ちます）"
+  },
+  "Add these tunnels to your ssh config": {
+    "zh-TW": "把這些通道加進你的 ssh 設定",
+    "ja": "これらのトンネルを ssh の設定に追加"
+  },
+  "Add this computer's key to Telepy; you confirm in the browser": {
+    "zh-TW": "把這台電腦的金鑰加進 Telepy；在瀏覽器確認",
+    "ja": "このコンピューターのキーを Telepy に追加（ブラウザーで確認）"
+  },
+  "Add this computer, or another device, to Telepy": {
+    "zh-TW": "把這台電腦或別台裝置加入 Telepy",
+    "ja": "このコンピューターや別のデバイスを Telepy に追加"
+  },
+  "Added, renamed and removed tunnels, and changed accounts and keys, reach the file `config install` wrote; nothing else is touched.": {
+    "zh-TW": "新增、改名、移除的通道，還有改過的帳號與金鑰，都會更新到 `config install` 寫的檔案；其他的都不動。",
+    "ja": "追加・改名・削除されたトンネルや、変わったアカウントとキーを、`config install` が書いたファイルに反映します。ほかには触れません。"
+  },
+  "Administrators only, signed in with telepy login (not an API token). Every change asks for a code from your authenticator app or a recovery code.": {
+    "zh-TW": "只有管理員能用，而且要用 telepy login 登入（API token 不行）。每個變更都會問驗證器 App 的代碼或復原碼。",
+    "ja": "管理者だけが使えます。telepy login でのサインインが必要です（API トークン不可）。変更のたびに、認証アプリのコードかリカバリーコードをたずねます。"
+  },
+  "Administrators: accounts, password resets, sign-ups": {
+    "zh-TW": "管理員用：帳號、重設密碼、註冊申請",
+    "ja": "管理者向け：アカウント、パスワードのリセット、登録の承認"
+  },
+  "Also open a Chromium-family browser that uses the proxy, with its own profile; optionally the page to open": {
+    "zh-TW": "也打開一個走這個代理的 Chromium 系瀏覽器，用它自己的設定檔；可以再給要打開的網頁",
+    "ja": "このプロキシを使う Chromium 系ブラウザーも、専用のプロファイルで開く。開くページも指定できます"
+  },
+  "Also print what each example prints (sample output from a real run)": {
+    "zh-TW": "也印出每個範例的輸出（真的跑過的樣本）",
+    "ja": "それぞれの例の出力も表示（実際に実行したときのもの）"
+  },
+  "Also revoke the apps that could reach this tunnel only": {
+    "zh-TW": "只連得到這條通道的應用程式也一起撤銷",
+    "ja": "このトンネルだけにつながるアプリも取り消す"
+  },
+  "Also use a wildcard where names share a start or an end (it then applies to other matching names too)": {
+    "zh-TW": "名稱開頭或結尾相同時也用萬用字元（之後其他符合的名稱也會套用）",
+    "ja": "名前の先頭や末尾が共通ならワイルドカードも使う（一致するほかの名前にも適用されます）"
+  },
+  "Also write the codes to this new file (an existing file is never overwritten; on macOS and Linux only you can read it)": {
+    "zh-TW": "也把復原碼寫進這個新檔案（不會蓋掉已經有的檔案；在 macOS 與 Linux 上只有你讀得到）",
+    "ja": "コードをこの新しいファイルにも書き出す（既存のファイルは上書きしません。macOS と Linux では自分だけが読めます）"
+  },
+  "Also write the recovery codes to this new file (an existing file is never overwritten; on macOS and Linux only you can read it)": {
+    "zh-TW": "也把復原碼寫進這個新檔案（不會蓋掉已經有的檔案；在 macOS 與 Linux 上只有你讀得到）",
+    "ja": "リカバリーコードをこの新しいファイルにも書き出す（既存のファイルは上書きしません。macOS と Linux では自分だけが読めます）"
+  },
+  "An HTTP proxy and SOCKS5 on 127.0.0.1: your own browser, curl or any tool then reaches the device's network, and sites see its address. No SSH key and no admin rights. Without a tunnel it lists the ones you may use.": {
+    "zh-TW": "127.0.0.1 上的 HTTP 代理與 SOCKS5：你自己的瀏覽器、curl 或任何工具都連得到裝置的網路，網站看到的是裝置的位址。不用 SSH 金鑰，也不用管理員權限。不填通道就列出你能用的。",
+    "ja": "127.0.0.1 上の HTTP プロキシと SOCKS5 です。自分のブラウザー、curl、その他のツールがデバイスのネットワークに届き、サイトにはデバイスのアドレスが見えます。SSH キーも管理者権限も不要です。トンネルを省略すると、使えるものを一覧にします。"
+  },
+  "An ssh -L through Telepy: `telepy forward <tunnel> <host>[:port] --open` opens a LAN web page in your own browser.": {
+    "zh-TW": "經 Telepy 的 ssh -L：`telepy forward <tunnel> <host>[:port] --open` 用你自己的瀏覽器打開區網裡的網頁。",
+    "ja": "Telepy 経由の ssh -L です。`telepy forward <tunnel> <host>[:port] --open` で LAN の Web ページを自分のブラウザーで開きます。"
+  },
+  "Arguments:": {
+    "zh-TW": "參數：",
+    "ja": "引数："
+  },
+  "Ask this DNS server for the --dns-domain names instead (through the device, over TCP), e.g. 192.168.1.1": {
+    "zh-TW": "--dns-domain 的名稱改問這台 DNS 伺服器（經過裝置，走 TCP），例如 192.168.1.1",
+    "ja": "--dns-domain の名前を、代わりにこの DNS サーバーにたずねる（デバイス経由、TCP）。例：192.168.1.1"
+  },
+  "Ask this port's SMB server too (default 445 when the last scan saw it open)": {
+    "zh-TW": "也問這個 port 的 SMB 伺服器（預設 445，上次掃描看到它開著時）",
+    "ja": "このポートの SMB サーバーにもたずねる（既定：前回のスキャンで開いていれば 445）"
+  },
+  "Asks for a code from your authenticator app or one of your recovery codes first. The new codes are shown once.": {
+    "zh-TW": "會先問驗證器 App 的代碼或你的一組復原碼。新的復原碼只顯示一次。",
+    "ja": "先に認証アプリのコードか、リカバリーコードの 1 つをたずねます。新しいコードは一度だけ表示します。"
+  },
+  "Asks for the current password and the new one twice, never showing them. Every browser signed in to your account is signed out, unless --keep-sign-ins; this telepy stays signed in.": {
+    "zh-TW": "會問目前的密碼一次、新密碼兩次，都不會顯示出來。所有登入你帳號的瀏覽器都會登出，除非加 --keep-sign-ins；這裡的 telepy 會保持登入。",
+    "ja": "現在のパスワードを 1 回、新しいパスワードを 2 回たずねます（画面には表示しません）。--keep-sign-ins を付けない限り、あなたのアカウントにサインインしているブラウザーはすべてサインアウトします。この telepy はサインインしたままです。"
+  },
+  "Authenticator app, passkeys and recovery codes at a glance": {
+    "zh-TW": "一眼看完驗證器 App、passkey 與復原碼",
+    "ja": "認証アプリ、パスキー、リカバリーコードの状態をひと目で"
+  },
+  "Be told when a scan finds a host gone, back or changed": {
+    "zh-TW": "掃描發現主機不見、回來或有變化時通知你",
+    "ja": "ホストが消えた、戻った、変わったときに知らせる"
+  },
+  "Bring a port behind a device to your computer": {
+    "zh-TW": "把裝置後面的一個 port 接到你的電腦",
+    "ja": "デバイスの向こうのポートを手元のコンピューターへ"
+  },
+  "Bring the installed hosts up to date with Telepy": {
+    "zh-TW": "把裝好的 ssh 主機更新到跟 Telepy 一致",
+    "ja": "登録済みの ssh ホストを Telepy の最新に合わせる"
+  },
+  "Calls are counted over the last 24 hours and the last 7 days.": {
+    "zh-TW": "呼叫次數算的是過去 24 小時與過去 7 天。",
+    "ja": "呼び出し回数は直近 24 時間と直近 7 日間のものです。"
+  },
+  "Calls made with your API tokens and CLI sign-ins": {
+    "zh-TW": "用你的 API token 與 CLI 登入做的呼叫",
+    "ja": "API トークンと CLI のサインインによる呼び出し"
+  },
+  "Cancel a join command nobody has used yet": {
+    "zh-TW": "取消還沒有人用過的加入指令",
+    "ja": "まだ使われていない追加コマンドを取り消す"
+  },
+  "Change a host's name, login, SSH port, labels or note": {
+    "zh-TW": "改主機的名稱、登入帳號、SSH port、標籤或備註",
+    "ja": "ホストの名前、ログイン、SSH ポート、ラベル、メモを変更"
+  },
+  "Change your Telepy password": {
+    "zh-TW": "改你的 Telepy 密碼",
+    "ja": "Telepy のパスワードを変更"
+  },
+  "Check hop by hop whether ssh gets into a device, and fix it": {
+    "zh-TW": "一段一段檢查 ssh 進不進得去裝置，並修好",
+    "ja": "ssh がデバイスに入れるかを区間ごとに調べて直す"
+  },
+  "Check one host again now": {
+    "zh-TW": "現在再檢查一台主機",
+    "ja": "1 台のホストを今すぐ確認し直す"
+  },
+  "Check the server, the sign-in and the local ssh": {
+    "zh-TW": "檢查伺服器、登入與本機的 ssh",
+    "ja": "サーバー、サインイン、ローカルの ssh を確認"
+  },
+  "Checks the server, the sign-in, its scopes and the local ssh, and says whether a newer telepy is out.": {
+    "zh-TW": "檢查伺服器、登入、登入的 scope 與本機的 ssh，也會說有沒有新版的 telepy。",
+    "ja": "サーバー、サインイン、そのスコープ、ローカルの ssh を確認し、新しい telepy があれば知らせます。"
+  },
+  "Checks whether `telepy ssh <target>` gets in, and fixes what Telepy can.": {
+    "zh-TW": "檢查 `telepy ssh <target>` 進不進得去，並修好 Telepy 能修的。",
+    "ja": "`telepy ssh <target>` で入れるかを確認し、Telepy で直せるものを直します。"
+  },
+  "Click an element by CSS selector, or by its text with --text": {
+    "zh-TW": "點一個元素：用 CSS selector，或用 --text 找文字",
+    "ja": "要素をクリック（CSS セレクター、または --text の文字で）"
+  },
+  "Close a browser": {
+    "zh-TW": "關掉一個瀏覽器",
+    "ja": "ブラウザーを閉じる"
+  },
+  "Colour the output: auto (a terminal that shows colour; NO_COLOR turns it off), always or never": {
+    "zh-TW": "輸出要不要上色：auto（終端機顯示得出顏色時；設了 NO_COLOR 就關掉）、always 或 never",
+    "ja": "出力の色：auto（色を表示できるターミナルのとき。NO_COLOR でオフ）、always、never"
+  },
+  "Command to run instead of a shell (after --)": {
+    "zh-TW": "不開 shell，改跑這個指令（寫在 -- 後面）",
+    "ja": "シェルの代わりに実行するコマンド（-- の後に）"
+  },
+  "Commands:": {
+    "zh-TW": "指令：",
+    "ja": "コマンド："
+  },
+  "Copy a file to or from a device over SFTP": {
+    "zh-TW": "透過 SFTP 跟裝置互傳檔案",
+    "ja": "SFTP でデバイスとファイルをやり取り"
+  },
+  "Copy directories recursively": {
+    "zh-TW": "連同子資料夾一起複製",
+    "ja": "ディレクトリを中身ごとコピー"
+  },
+  "Copy files with your system's scp": {
+    "zh-TW": "用你系統的 scp 複製檔案",
+    "ja": "システムの scp でファイルをコピー"
+  },
+  "Create an account; a one-time setup link by default": {
+    "zh-TW": "建立帳號；預設給一條一次性的設定連結",
+    "ja": "アカウントを作成（既定では 1 回限りの設定リンクを発行）"
+  },
+  "Default login on that machine (empty clears it)": {
+    "zh-TW": "登入那台機器的預設帳號（給空的就清掉）",
+    "ja": "そのマシンの既定のログイン（空にすると消去）"
+  },
+  "Delete a tunnel for good, cleaning its device first": {
+    "zh-TW": "永久刪除一條通道，會先清理它的裝置",
+    "ja": "トンネルを完全に削除（先にデバイスを片付けます）"
+  },
+  "Device account to run it as (default: the tunnel's default)": {
+    "zh-TW": "用裝置上的哪個帳號執行（預設：通道的預設帳號）",
+    "ja": "実行に使うデバイスのアカウント（既定：トンネルの既定のもの）"
+  },
+  "Device account to run the ping / nmap as (default: the tunnel's default)": {
+    "zh-TW": "用裝置上的哪個帳號跑 ping / nmap（預設：通道的預設帳號）",
+    "ja": "ping / nmap の実行に使うデバイスのアカウント（既定：トンネルの既定のもの）"
+  },
+  "Device account to scan as (default: the tunnel's default)": {
+    "zh-TW": "用裝置上的哪個帳號掃描（預設：通道的預設帳號）",
+    "ja": "スキャンに使うデバイスのアカウント（既定：トンネルの既定のもの）"
+  },
+  "Devices": {
+    "zh-TW": "裝置",
+    "ja": "デバイス"
+  },
+  "Display name (empty clears it)": {
+    "zh-TW": "顯示名稱（給空的就清掉）",
+    "ja": "表示名（空にすると消去）"
+  },
+  "Don't ask (the ssh config is kept working without telepy unless --purge)": {
+    "zh-TW": "不先問（ssh 設定會留著，沒有 telepy 也能用，除非加 --purge）",
+    "ja": "確認しない（ssh の設定は telepy なしでも使える形で残ります。--purge なら別）"
+  },
+  "Don't ask to type the tunnel's name first (for scripts; a delete cannot be undone)": {
+    "zh-TW": "不必先輸入通道的名稱（給腳本用；刪了就救不回來）",
+    "ja": "先にトンネル名を入力しない（スクリプト用。削除は元に戻せません）"
+  },
+  "Don't draw the QR code (the key and the link are printed anyway)": {
+    "zh-TW": "不畫 QR code（金鑰與連結照樣會印）",
+    "ja": "QR コードを描かない（キーとリンクは表示します）"
+  },
+  "Don't draw the QR code (the link is printed anyway)": {
+    "zh-TW": "不畫 QR code（連結照樣會印）",
+    "ja": "QR コードを描かない（リンクは表示します）"
+  },
+  "Don't draw the link as a QR code": {
+    "zh-TW": "不把連結畫成 QR code",
+    "ja": "リンクを QR コードで表示しない"
+  },
+  "Don't draw the setup link as a QR code": {
+    "zh-TW": "不把設定連結畫成 QR code",
+    "ja": "設定リンクを QR コードで表示しない"
+  },
+  "Don't send a GET / to web ports": {
+    "zh-TW": "不對網頁 port 送 GET /",
+    "ja": "Web ポートに GET / を送らない"
+  },
+  "Don't send a GET / to web ports (by default each open web port gets one, so the scan can tell what the machine is)": {
+    "zh-TW": "不對網頁 port 送 GET /（預設會對每個開著的網頁 port 送一次，才認得出那台機器是什麼）",
+    "ja": "Web ポートに GET / を送らない（既定では、何のマシンか見分けるために、開いている Web ポートへ 1 回ずつ送ります）"
+  },
+  "Don't start the VPN: show what it would route and try the device's network through it (no admin rights needed)": {
+    "zh-TW": "不啟動 VPN：只顯示會怎麼走，並試試看經過裝置連不連得到那個網段（不需要管理員權限）",
+    "ja": "VPN を開始せず、どう経路を設定するかを表示し、デバイスのネットワークに届くか試します（管理者権限は不要）"
+  },
+  "Don't use the device's carrier: TCP and DNS only, through the device's sshd, and nothing runs on the device": {
+    "zh-TW": "不用裝置上的載體：只有 TCP 與 DNS，經過裝置的 sshd，裝置上不跑任何東西",
+    "ja": "デバイスのキャリアを使わない：デバイスの sshd 経由で TCP と DNS だけ。デバイスでは何も実行しません"
+  },
+  "Draw the device's networks as a map of addresses": {
+    "zh-TW": "把裝置的網段畫成位址地圖",
+    "ja": "デバイスのネットワークをアドレスのマップで表示"
+  },
+  "Dynamic SOCKS proxy: -D 1080": {
+    "zh-TW": "動態 SOCKS 代理：-D 1080",
+    "ja": "動的 SOCKS プロキシ：-D 1080"
+  },
+  "End one live session": {
+    "zh-TW": "結束一個即時連線",
+    "ja": "ライブセッションを 1 つ終了"
+  },
+  "English, Traditional Chinese or Japanese. Nothing chosen: the one of this computer. A pipe, --plain and --json stay in English, so scripts read the same words everywhere. TELEPY_LANG=en (zh-TW, ja) sets it for one run.": {
+    "zh-TW": "英文、繁體中文或日文。沒選過就跟著這台電腦的語言。接到管線、--plain 與 --json 一律是英文，所以腳本在哪裡讀到的都一樣。只想換這一次，用 TELEPY_LANG=en（zh-TW、ja）。",
+    "ja": "英語、繁体字中国語、日本語。選んでいなければ、このコンピューターの言語です。パイプ、--plain、--json は常に英語なので、スクリプトはどこでも同じ文字を読みます。1 回だけ変えるには TELEPY_LANG=en（zh-TW、ja）。"
+  },
+  "Even into a pipe or a file (for `less -R`)": {
+    "zh-TW": "接到管線或檔案也上色（給 `less -R` 用）",
+    "ja": "パイプやファイルにも色を付ける（`less -R` 用）"
+  },
+  "Every tunnel in this group of yours": {
+    "zh-TW": "你這個群組裡的每一條通道",
+    "ja": "自分のこのグループにあるトンネルすべて"
+  },
+  "Every tunnel with this label (k or k=v)": {
+    "zh-TW": "有這個標籤的每一條通道（k 或 k=v）",
+    "ja": "このラベルのトンネルすべて（k または k=v）"
+  },
+  "Every tunnel you can use": {
+    "zh-TW": "你能用的每一條通道",
+    "ja": "使えるトンネルすべて"
+  },
+  "Everyone's calls (admins only)": {
+    "zh-TW": "所有人的呼叫（只有管理員能用）",
+    "ja": "全員の呼び出し（管理者のみ）"
+  },
+  "Examples by topic or by command": {
+    "zh-TW": "依主題或依指令看範例",
+    "ja": "トピック別・コマンド別の例"
+  },
+  "Extra option for ssh, e.g. --ssh-opt \"-L 8080:localhost:80\" (repeatable)": {
+    "zh-TW": "給 ssh 的其他選項，例如 --ssh-opt \"-L 8080:localhost:80\"（可重複給）",
+    "ja": "ssh に渡す追加オプション。例：--ssh-opt \"-L 8080:localhost:80\"（繰り返し可）"
+  },
+  "Extra option for ssh, e.g. --ssh-opt \"-o ServerAliveInterval=30\" (repeatable)": {
+    "zh-TW": "給 ssh 的其他選項，例如 --ssh-opt \"-o ServerAliveInterval=30\"（可重複給）",
+    "ja": "ssh に渡す追加オプション。例：--ssh-opt \"-o ServerAliveInterval=30\"（繰り返し可）"
+  },
+  "Find out which OS one host runs": {
+    "zh-TW": "找出一台主機跑的是什麼作業系統",
+    "ja": "1 台のホストの OS を調べる"
+  },
+  "First page to load (http / https)": {
+    "zh-TW": "一開始載入的網頁（http / https）",
+    "ja": "最初に開くページ（http / https）"
+  },
+  "Fix without asking: put your key on the device's key list for this account": {
+    "zh-TW": "不先問就修：把你的金鑰放進裝置上這個帳號的金鑰清單",
+    "ja": "確認なしで直す：デバイスのこのアカウントのキーリストに自分のキーを入れます"
+  },
+  "Forget the sign-in stored on this computer": {
+    "zh-TW": "忘掉存在這台電腦上的登入",
+    "ja": "このコンピューターに保存したサインインを消す"
+  },
+  "Forward a local port to the device's side: -L 8080:localhost:80 (repeatable)": {
+    "zh-TW": "把本機的 port 轉送到裝置那一邊：-L 8080:localhost:80（可重複給）",
+    "ja": "ローカルのポートをデバイス側へ転送：-L 8080:localhost:80（繰り返し可）"
+  },
+  "GET, POST, PUT, PATCH, DELETE, or MCP for tool calls": {
+    "zh-TW": "GET、POST、PUT、PATCH、DELETE，工具呼叫則是 MCP",
+    "ja": "GET、POST、PUT、PATCH、DELETE、ツールの呼び出しは MCP"
+  },
+  "Global options:": {
+    "zh-TW": "每個指令都有的選項：",
+    "ja": "どのコマンドにもあるオプション："
+  },
+  "Go to a URL": {
+    "zh-TW": "前往一個網址",
+    "ja": "URL へ移動"
+  },
+  "Health, latency, accounts and labels; the device's public and LAN addresses; device facts such as its hostname; uptime; and warnings.": {
+    "zh-TW": "健康狀態、延遲、帳號與標籤；裝置的對外 IP 與內網位址；主機名稱等裝置資訊；上線時間；還有警告。",
+    "ja": "状態、遅延、アカウント、ラベル。デバイスのグローバル IP と LAN のアドレス。ホスト名などのデバイス情報。稼働時間。そして警告。"
+  },
+  "Help": {
+    "zh-TW": "說明",
+    "ja": "ヘルプ"
+  },
+  "Hosts, the gateway, the device itself and the free addresses.": {
+    "zh-TW": "主機、閘道、裝置自己，還有沒人用的位址。",
+    "ja": "ホスト、ゲートウェイ、デバイス自身、空いているアドレス。"
+  },
+  "How long the link works: 1h, 24h, 3d or 7d (default 3d)": {
+    "zh-TW": "連結多久內有效：1h、24h、3d 或 7d（預設 3d）",
+    "ja": "リンクの有効期間：1h、24h、3d、7d（既定は 3d）"
+  },
+  "How long the setup link works: 1h, 24h, 3d or 7d (default 3d)": {
+    "zh-TW": "設定連結多久內有效：1h、24h、3d 或 7d（預設 3d）",
+    "ja": "設定リンクの有効期間：1h、24h、3d、7d（既定は 3d）"
+  },
+  "How many calls (at most 1000)": {
+    "zh-TW": "要幾筆（最多 1000）",
+    "ja": "件数（最大 1000）"
+  },
+  "How often: 1h, 6h, 12h, 1d or 1w; `off` stops it. Leave out to show the current one": {
+    "zh-TW": "多久一次：1h、6h、12h、1d 或 1w；`off` 停止。不填就顯示目前的設定",
+    "ja": "間隔：1h、6h、12h、1d、1w。`off` で停止。省略すると現在の設定を表示"
+  },
+  "How telepy vpn gets admin rights on this computer": {
+    "zh-TW": "telepy vpn 在這台電腦怎麼取得管理員權限",
+    "ja": "telepy vpn がここで管理者権限を取る方法"
+  },
+  "How the device reaches Telepy: auto = its SSH port, and its web port when that is blocked (default); ssh = only the SSH port; web = only the web port": {
+    "zh-TW": "裝置怎麼連到 Telepy：auto = 先走 SSH port，被擋就走網頁 port（預設）；ssh = 只走 SSH port；web = 只走網頁 port",
+    "ja": "デバイスが Telepy に接続する方法：auto = SSH ポート、ふさがれていれば Web ポート（既定）。ssh = SSH ポートだけ。web = Web ポートだけ"
+  },
+  "How the traffic reaches the device: ssh = your SSH key through the gateway (the default for people); proxy = Telepy's device proxy over the web port, no SSH key (needs proxy:use; the only way for a tunnel token)": {
+    "zh-TW": "流量怎麼到裝置：ssh = 用你的 SSH 金鑰經過 gateway（給人用時的預設）；proxy = 走網頁 port 上的 Telepy 裝置代理，不用 SSH 金鑰（需要 proxy:use；通道 token 只能用這個）",
+    "ja": "デバイスまでの経路：ssh = SSH キーでゲートウェイ経由（人が使うときの既定）。proxy = Web ポート上の Telepy デバイスプロキシ、SSH キー不要（proxy:use が必要。トンネルトークンではこれだけ）"
+  },
+  "How these blocks reach Telepy: auto = its SSH port, and its web port when that doesn't answer (the default, carried by telepy itself); ssh = only the SSH port; web = only the web port. Kept for `config update`": {
+    "zh-TW": "這些區塊怎麼連到 Telepy：auto = 先走 SSH port，沒回應就走網頁 port（預設，由 telepy 自己傳送）；ssh = 只走 SSH port；web = 只走網頁 port。`config update` 會沿用",
+    "ja": "このブロックが Telepy に接続する方法：auto = SSH ポート、応答がなければ Web ポート（既定。telepy 自身が中継）。ssh = SSH ポートだけ。web = Web ポートだけ。`config update` でも引き継がれます"
+  },
+  "How to reach Telepy: auto = its SSH port, and its web port when that doesn't answer (default); ssh = only the SSH port; web = only the web port": {
+    "zh-TW": "怎麼連到 Telepy：auto = 先走 SSH port，沒回應就走網頁 port（預設）；ssh = 只走 SSH port；web = 只走網頁 port",
+    "ja": "Telepy への接続方法：auto = SSH ポート、応答がなければ Web ポート（既定）。ssh = SSH ポートだけ。web = Web ポートだけ"
+  },
+  "Id, address or label; leave it out in a terminal to pick a host from a list": {
+    "zh-TW": "id、位址或標籤；在終端機裡不填就從清單裡選主機",
+    "ja": "id、アドレス、またはラベル。ターミナルで省略すると一覧からホストを選べます"
+  },
+  "Install this release instead of the latest, e.g. v2.9.0 (also to go back)": {
+    "zh-TW": "改裝這個版本，不裝最新的，例如 v2.9.0（要退回舊版也用這個）",
+    "ja": "最新の代わりにこのリリースを入れる。例：v2.9.0（古いものに戻すときも）"
+  },
+  "It goes through Telepy, so command rules apply and it is audited.": {
+    "zh-TW": "它經過 Telepy，所以指令規則有效，也會留下稽核紀錄。",
+    "ja": "Telepy を通るので、コマンドルールが適用され、監査記録に残ります。"
+  },
+  "It lists everything it put here first (ssh config, sign-in, settings, the VPN service, the completion line, telepy itself) and asks.": {
+    "zh-TW": "會先列出它放在這裡的每樣東西（ssh 設定、登入、設定、VPN 服務、補完那一行、telepy 自己），再問你。",
+    "ja": "先に、ここに置いたものをすべて一覧にして（ssh の設定、サインイン、設定、VPN サービス、補完の行、telepy 本体）、確認します。"
+  },
+  "It lists what goes with the tunnel (who it is shared with, who is using it, the apps that reach it, what comes off the device), then asks you to type its name. While the device is connected, Telepy first takes the tunnel's service and the keys it installed off it. Deleting needs the tunnels:delete permission, which a sign-in gets only when you tick it on the approval page: telepy rm signs you in again for it when it is missing.": {
+    "zh-TW": "會先列出跟著消失的東西（分享給誰、誰正在用、哪些應用程式連得到它、裝置上會移除什麼），再請你輸入通道的名稱。裝置連著的時候，Telepy 會先把通道的服務和它裝的金鑰從裝置上移除。刪除需要 tunnels:delete 權限，只有你在授權頁勾選時登入才會有；缺少時 telepy rm 會為此請你再登入一次。",
+    "ja": "一緒に消えるもの（共有相手、使用中の人、つながるアプリ、デバイスから外れるもの）を一覧にし、トンネル名の入力を求めます。デバイスが接続中なら、Telepy が先にトンネルのサービスと、自分が入れたキーを取り除きます。削除には tunnels:delete の権限が必要で、これは承認ページでチェックしたサインインにだけ付きます。足りなければ、telepy rm がそのためにもう一度サインインを行います。"
+  },
+  "Its listening ports, each with the URL to open.": {
+    "zh-TW": "它正在聽的 port，每個都附上可以打開的網址。",
+    "ja": "待ち受けているポートと、それぞれの開く URL。"
+  },
+  "Keep the browsers signed in to your account signed in (by default changing the password signs them all out)": {
+    "zh-TW": "讓登入你帳號的瀏覽器保持登入（預設改密碼會全部登出）",
+    "ja": "アカウントにサインイン中のブラウザーをそのままにする（既定ではパスワードを変えるとすべてサインアウト）"
+  },
+  "Keep waiting while a command rule holds the command for approval (up to 10 minutes)": {
+    "zh-TW": "指令規則要人核准時，一直等到核准（最多 10 分鐘）",
+    "ja": "コマンドルールで承認待ちになったら、そのまま待つ（最大 10 分）"
+  },
+  "Keep watching and print new calls as they come (every 2 s); Ctrl+C stops": {
+    "zh-TW": "一直看著，有新的呼叫就印出來（每 2 秒查一次）；按 Ctrl+C 停止",
+    "ja": "見張り続け、新しい呼び出しを表示（2 秒ごと）。Ctrl+C で停止"
+  },
+  "Labels, comma-separated; replaces them (empty clears them)": {
+    "zh-TW": "標籤，用逗號分開；會整組換掉（給空的就清掉）",
+    "ja": "ラベル（カンマ区切り）。まとめて置き換えます（空にすると消去）"
+  },
+  "Leave the browsers signed in as them signed in (a link signs them out by default)": {
+    "zh-TW": "讓對方登入中的瀏覽器保持登入（預設給連結時會登出）",
+    "ja": "相手がサインイン中のブラウザーをそのままにする（既定ではリンクの発行でサインアウト）"
+  },
+  "Leave the tunnel's service and the keys Telepy installed for people on the device (Telepy's own login key still goes)": {
+    "zh-TW": "通道的服務與 Telepy 幫大家裝的金鑰都留在裝置上（Telepy 自己登入用的金鑰還是會移除）",
+    "ja": "トンネルのサービスと、Telepy がみんなのために入れたキーをデバイスに残す（Telepy 自身のログイン用キーは削除します）"
+  },
+  "Let a waiting sign-up in, optionally into roles and groups": {
+    "zh-TW": "讓等待中的註冊申請通過，可同時給角色與群組",
+    "ja": "承認待ちの登録を受け入れる（ロールやグループも指定可）"
+  },
+  "Let telepy vpn start without asking for admin rights": {
+    "zh-TW": "讓 telepy vpn 啟動時不必問管理員權限",
+    "ja": "telepy vpn を管理者権限の確認なしで開始できるようにする"
+  },
+  "Let the audit log show the text (it only records the length otherwise)": {
+    "zh-TW": "讓稽核日誌留下輸入的文字（不加的話只記長度）",
+    "ja": "監査ログに入力した文字も残す（付けなければ長さだけ）"
+  },
+  "Lines several hosts share are written once and repeats ssh never reads are dropped; every name is checked to read the same.": {
+    "zh-TW": "好幾台主機共用的行只寫一次，ssh 根本不會讀到的重複會拿掉；每個名稱都檢查過，讀到的跟原來一樣。",
+    "ja": "複数のホストに共通する行は 1 度だけ書き、ssh が読まない重複は消します。どの名前も、読み取り結果が同じになることを確認します。"
+  },
+  "List recordings (newest first)": {
+    "zh-TW": "列出錄影（新的在前）",
+    "ja": "録画の一覧（新しい順）"
+  },
+  "List snippets: yours, the site's, a tunnel's with --tunnel": {
+    "zh-TW": "列出片段：你的、全站的，加 --tunnel 再列那條通道的",
+    "ja": "スニペットの一覧：自分用、サイト共通、--tunnel でトンネル用"
+  },
+  "List the LAN hosts Telepy knows behind a device": {
+    "zh-TW": "列出 Telepy 知道的、裝置後面的區網主機",
+    "ja": "Telepy が知っている、デバイスの向こうの LAN ホスト"
+  },
+  "List tunnels with health, latency, accounts and labels": {
+    "zh-TW": "列出通道，含健康狀態、延遲、帳號與標籤",
+    "ja": "トンネルの一覧（状態、遅延、アカウント、ラベル付き）"
+  },
+  "Live sessions on your tunnels; `sessions end <id>` ends one": {
+    "zh-TW": "通道上的即時連線；`sessions end <id>` 結束其中一個",
+    "ja": "トンネルのライブセッション。`sessions end <id>` で終了"
+  },
+  "Local port (default: the same port, +10000 below 1024, or the next free one)": {
+    "zh-TW": "本機的 port（預設：同一個；小於 1024 就加 10000，被佔用就用下一個空的）",
+    "ja": "ローカルのポート（既定：同じ番号。1024 未満なら +10000、使用中なら次の空き）"
+  },
+  "Login for the jump host terminal": {
+    "zh-TW": "從裝置再連過去時用的登入帳號",
+    "ja": "デバイスを踏み台にして開くターミナルのログイン"
+  },
+  "Longest pause in seconds (0 = keep every pause)": {
+    "zh-TW": "停頓最多幾秒（0 = 保留原來的停頓）",
+    "ja": "最長の間（秒。0 = すべてそのまま）"
+  },
+  "Machine-readable output": {
+    "zh-TW": "輸出給程式讀的格式",
+    "ja": "プログラム向けの形式で出力"
+  },
+  "Machine-readable output (for the list)": {
+    "zh-TW": "輸出給程式讀的格式（清單用）",
+    "ja": "プログラム向けの形式で出力（一覧用）"
+  },
+  "Machine-readable output (one object per target)": {
+    "zh-TW": "輸出給程式讀的格式（一個對象一個物件）",
+    "ja": "プログラム向けの形式で出力（対象ごとに 1 オブジェクト）"
+  },
+  "Machine-readable output (the keys offered and the server's answer)": {
+    "zh-TW": "輸出給程式讀的格式（拿出來用的金鑰，與伺服器的回答）",
+    "ja": "プログラム向けの形式で出力（使ったキーとサーバーの応答）"
+  },
+  "Machine-readable output (the list)": {
+    "zh-TW": "輸出給程式讀的格式（清單）",
+    "ja": "プログラム向けの形式で出力（一覧）"
+  },
+  "Machine-readable output (the server's answer as it is)": {
+    "zh-TW": "輸出給程式讀的格式（伺服器回什麼就印什麼）",
+    "ja": "プログラム向けの形式で出力（サーバーの応答そのまま）"
+  },
+  "Machine-readable output (the server's rows as they are)": {
+    "zh-TW": "輸出給程式讀的格式（伺服器給的每一列原樣印出）",
+    "ja": "プログラム向けの形式で出力（サーバーの行をそのまま）"
+  },
+  "Machine-readable output (the status)": {
+    "zh-TW": "輸出給程式讀的格式（目前的狀態）",
+    "ja": "プログラム向けの形式で出力（現在の状態）"
+  },
+  "Machine-readable output (with --follow: one JSON object per line)": {
+    "zh-TW": "輸出給程式讀的格式（加 --follow 時一行一個 JSON 物件）",
+    "ja": "プログラム向けの形式で出力（--follow では 1 行に 1 つの JSON オブジェクト）"
+  },
+  "Machine-readable output: Telepy's report of the delete": {
+    "zh-TW": "輸出給程式讀的格式：Telepy 的刪除報告",
+    "ja": "プログラム向けの形式で出力：Telepy の削除レポート"
+  },
+  "Machine-readable output: id, expires_at, level, transport, tunnel, command. The command holds a one-time secret": {
+    "zh-TW": "輸出給程式讀的格式：id、expires_at、level、transport、tunnel、command。command 裡有一次性的祕密",
+    "ja": "プログラム向けの形式で出力：id、expires_at、level、transport、tunnel、command。command には 1 回限りの秘密が入っています"
+  },
+  "Make it an administrator": {
+    "zh-TW": "設為管理員",
+    "ja": "管理者にする"
+  },
+  "Make them an administrator": {
+    "zh-TW": "把對方設為管理員",
+    "ja": "相手を管理者にする"
+  },
+  "More: telepy <command> --help · telepy examples": {
+    "zh-TW": "更多：telepy <command> --help · telepy examples",
+    "ja": "詳しくは：telepy <command> --help · telepy examples"
+  },
+  "Names under this domain are found by the device, e.g. corp.lan (repeatable)": {
+    "zh-TW": "這個網域底下的名稱交給裝置去查，例如 corp.lan（可重複給）",
+    "ja": "このドメインの名前はデバイス側で引く。例：corp.lan（繰り返し可）"
+  },
+  "Needs network:scan. A ping from the device, the host's SSH greeting, its SMB's NTLM info, and nmap -O when the device has nmap and root.": {
+    "zh-TW": "需要 network:scan。會用到：從裝置送的 ping、主機的 SSH 招呼訊息、它 SMB 的 NTLM 資訊；裝置有 nmap 又有 root 時再加上 nmap -O。",
+    "ja": "network:scan が必要です。デバイスからの ping、ホストの SSH の応答、SMB の NTLM 情報、そしてデバイスに nmap と root があれば nmap -O を使います。"
+  },
+  "Needs network:scan. Every port it had open plus the defaults, on that address only.": {
+    "zh-TW": "需要 network:scan。只查那個位址：它原本開著的每個 port，加上預設的那些。",
+    "ja": "network:scan が必要です。そのアドレスだけを対象に、前に開いていたポートすべてと既定のポートを調べます。"
+  },
+  "Needs network:scan. It waits, shows progress, then lists the hosts.": {
+    "zh-TW": "需要 network:scan。它會等掃描跑完、顯示進度，再列出主機。",
+    "ja": "network:scan が必要です。進み具合を表示しながら待ち、終わるとホストを一覧にします。"
+  },
+  "Needs ssh:exec and the host's MAC address from an earlier scan.": {
+    "zh-TW": "需要 ssh:exec，以及之前掃描到的主機 MAC 位址。",
+    "ja": "ssh:exec と、以前のスキャンで得たホストの MAC アドレスが必要です。"
+  },
+  "Needs tunnels:manage.": {
+    "zh-TW": "需要 tunnels:manage。",
+    "ja": "tunnels:manage が必要です。"
+  },
+  "Network": {
+    "zh-TW": "網路",
+    "ja": "ネットワーク"
+  },
+  "Networks to reach through the device, e.g. 192.168.1.0/24 (default: the device's own networks Telepy knows)": {
+    "zh-TW": "要經過裝置連到的網段，例如 192.168.1.0/24（預設：Telepy 知道的、裝置自己的網段）",
+    "ja": "デバイス経由で使うネットワーク。例：192.168.1.0/24（既定：Telepy が知っているデバイス自身のネットワーク）"
+  },
+  "Never sign in with a code, even over SSH: approve in a browser on this computer": {
+    "zh-TW": "透過 SSH 連進來也不用代碼登入：在這台電腦的瀏覽器核准",
+    "ja": "SSH 越しでもコードを使わず、このコンピューターのブラウザーで承認します"
+  },
+  "Newest first: the web API page's Activity tab, in the terminal.": {
+    "zh-TW": "新的在前：就是網頁「API」頁的活動分頁，搬到終端機裡。",
+    "ja": "新しい順です。Web の API ページの「アクティビティ」タブをターミナルで。"
+  },
+  "No longer used: --via auto switches ports by itself (kept so older scripts still run)": {
+    "zh-TW": "已經用不到了：--via auto 會自己換 port（留著是為了讓舊腳本還能跑）",
+    "ja": "使わなくなりました：--via auto が自動でポートを切り替えます（古いスクリプトのために残しています）"
+  },
+  "No longer used: Telepy's SSH port and web port are tried by themselves (--via auto)": {
+    "zh-TW": "已經用不到了：SSH port 與網頁 port 會自動輪流試（--via auto）",
+    "ja": "廃止：SSH と Web のポートは自動で試します（--via auto）"
+  },
+  "On this computer: go ahead without asking first (the script still asks before it installs anything missing)": {
+    "zh-TW": "加入這台電腦時：不先問就開始（要安裝缺少的東西時，腳本還是會問）",
+    "ja": "このコンピューターの追加で：確認なしで進める（足りないものを入れる前には、スクリプトがたずねます）"
+  },
+  "One look at a join command by its id (the id telepy join printed, not its token).": {
+    "zh-TW": "用 id 看一下加入指令的狀態（是 telepy join 印出來的 id，不是它的 token）。",
+    "ja": "id で追加コマンドの状態を 1 回確認します（telepy join が表示した id。トークンではありません）。"
+  },
+  "One tunnel in detail: health, addresses, uptime, warnings": {
+    "zh-TW": "一條通道的細節：健康、位址、上線時間、警告",
+    "ja": "1 本のトンネルの詳細：状態、アドレス、稼働時間、警告"
+  },
+  "Only calls since then: 30m, 2h, 7d, or an RFC 3339 time": {
+    "zh-TW": "只看這之後的呼叫：30m、2h、7d，或 RFC 3339 格式的時間",
+    "ja": "それ以降の呼び出しだけ：30m、2h、7d、または RFC 3339 の時刻"
+  },
+  "Only forward ports, no shell (like ssh -N); Ctrl+C stops it": {
+    "zh-TW": "只轉送 port，不開 shell（像 ssh -N）；按 Ctrl+C 停止",
+    "ja": "ポートの転送だけでシェルなし（ssh -N と同じ）。Ctrl+C で停止"
+  },
+  "Only on a terminal that shows colour": {
+    "zh-TW": "只在顯示得出顏色的終端機上",
+    "ja": "色を表示できるターミナルのときだけ"
+  },
+  "Only one token's calls: its name, id or prefix (`--token` is taken: it is the sign-in override)": {
+    "zh-TW": "只看一把 token 的呼叫：它的名稱、id 或開頭幾個字（`--token` 已經用在換登入上）",
+    "ja": "1 つのトークンの呼び出しだけ：名前、id、または先頭の文字（`--token` はサインインの切り替えに使っています）"
+  },
+  "Only report; exit 1 when something would change, 2 when it can't tell": {
+    "zh-TW": "只回報；有東西要更新時結束代碼是 1，無法判斷時是 2",
+    "ja": "報告だけ。変更があれば終了コード 1、判断できなければ 2"
+  },
+  "Only report; exit 1 when the file could be simpler or has lines worth a look": {
+    "zh-TW": "只回報；檔案還能更簡單、或有值得看看的行時，結束代碼是 1",
+    "ja": "報告だけ。もっと簡潔にできるか、見ておくべき行があれば終了コード 1"
+  },
+  "Only say whether a newer release is out; change nothing": {
+    "zh-TW": "只說有沒有新版；什麼都不改",
+    "ja": "新しいリリースがあるかを知らせるだけで、何も変えない"
+  },
+  "Only show the list; change nothing": {
+    "zh-TW": "只顯示清單；什麼都不改",
+    "ja": "一覧を表示するだけで、何も変えない"
+  },
+  "Only the file `config install` wrote changes; with --all it is deleted.": {
+    "zh-TW": "只會動到 `config install` 寫的檔案；加 --all 就整個檔案刪掉。",
+    "ja": "変わるのは `config install` が書いたファイルだけです。--all ならファイルごと削除します。"
+  },
+  "Only this person's calls, by username or id (admins only; implies --all)": {
+    "zh-TW": "只看這個人的呼叫，用使用者名稱或 id（只有管理員能用；等於也加了 --all）",
+    "ja": "この人の呼び出しだけ。ユーザー名か id で指定（管理者のみ。--all も付けたことになります）"
+  },
+  "Only this tunnel": {
+    "zh-TW": "只列這條通道的",
+    "ja": "このトンネルだけ"
+  },
+  "Only tunnels in this group of yours": {
+    "zh-TW": "只列在你這個群組裡的通道",
+    "ja": "自分のこのグループにあるトンネルだけ"
+  },
+  "Only tunnels that are online": {
+    "zh-TW": "只列在線的通道",
+    "ja": "オンラインのトンネルだけ"
+  },
+  "Only tunnels with this label (k or k=v; repeat to require several)": {
+    "zh-TW": "只列有這個標籤的通道（k 或 k=v；重複給就要全部符合）",
+    "ja": "このラベルのトンネルだけ（k または k=v。繰り返すとすべてに一致するもの）"
+  },
+  "Open a browser through a device and print its id": {
+    "zh-TW": "經過裝置開一個瀏覽器，印出它的 id",
+    "ja": "デバイス経由でブラウザーを開き、id を表示"
+  },
+  "Open sftp to a device": {
+    "zh-TW": "對裝置開 sftp",
+    "ja": "デバイスへ sftp を開く"
+  },
+  "Open the page in your browser once the forward is up": {
+    "zh-TW": "轉送接通後，在瀏覽器打開那個網頁",
+    "ja": "転送がつながったら、ブラウザーでページを開く"
+  },
+  "Opens Preferences → Security in your browser and shows the same link as a QR code, so a phone can add its own passkey. Removing one stays in the web app.": {
+    "zh-TW": "在瀏覽器打開「偏好設定 → 安全性」，同一個連結也會畫成 QR code，手機就能加它自己的 passkey。要移除請到網頁上。",
+    "ja": "ブラウザーで「環境設定 → セキュリティ」を開き、同じリンクを QR コードでも表示するので、スマートフォンからもパスキーを追加できます。削除は Web 画面で行います。"
+  },
+  "Options:": {
+    "zh-TW": "選項：",
+    "ja": "オプション："
+  },
+  "Other": {
+    "zh-TW": "其他",
+    "ja": "その他"
+  },
+  "Output file (default: <id>.png)": {
+    "zh-TW": "輸出的檔案（預設：<id>.png）",
+    "ja": "出力ファイル（既定：<id>.png）"
+  },
+  "Passkeys: added in your browser, which a terminal can't do": {
+    "zh-TW": "passkey：終端機加不了，要在瀏覽器裡加",
+    "ja": "パスキー：ターミナルではできないので、ブラウザーで追加"
+  },
+  "Personal API token (tpt_…) instead of the stored sign-in; handy in CI": {
+    "zh-TW": "改用這個個人 API token（tpt_…），不用存著的登入；CI 裡很方便",
+    "ja": "保存されたサインインの代わりに使う個人 API トークン（tpt_…）。CI で便利です"
+  },
+  "Plain text": {
+    "zh-TW": "純文字",
+    "ja": "色なし"
+  },
+  "Play a recording in this terminal, with its timing": {
+    "zh-TW": "在這個終端機裡播放錄影，照原來的速度",
+    "ja": "録画をこのターミナルで、元のテンポのまま再生"
+  },
+  "Playback speed (0.01 to 1000)": {
+    "zh-TW": "播放速度（0.01 到 1000）",
+    "ja": "再生速度（0.01～1000）"
+  },
+  "Port on this computer (0 = any free one)": {
+    "zh-TW": "這台電腦上的 port（0 = 隨便一個空的）",
+    "ja": "このコンピューターのポート（0 = 空いているもの）"
+  },
+  "Ports to probe, comma-separated (default: the ones it had open plus the server's list)": {
+    "zh-TW": "要試的 port，用逗號分開（預設：它原本開著的，加上伺服器的清單）",
+    "ja": "調べるポート（カンマ区切り。既定：前に開いていたものとサーバーの一覧）"
+  },
+  "Ports to probe, comma-separated (default: the server's list)": {
+    "zh-TW": "要試的 port，用逗號分開（預設：伺服器的清單）",
+    "ja": "調べるポート（カンマ区切り。既定：サーバーの一覧）"
+  },
+  "Possible values:": {
+    "zh-TW": "可以給的值：",
+    "ja": "指定できる値："
+  },
+  "Press Enter afterwards (submits most forms)": {
+    "zh-TW": "輸入完按 Enter（大多數表單會因此送出）",
+    "ja": "入力後に Enter を押す（多くのフォームが送信されます）"
+  },
+  "Print help": {
+    "zh-TW": "印出說明",
+    "ja": "ヘルプを表示"
+  },
+  "Print help (see a summary with '-h')": {
+    "zh-TW": "印出說明（用 '-h' 看摘要）",
+    "ja": "ヘルプを表示（要約は '-h'）"
+  },
+  "Print help (see more with '--help')": {
+    "zh-TW": "印出說明（用 '--help' 看更多）",
+    "ja": "ヘルプを表示（詳しくは '--help'）"
+  },
+  "Print the blocks instead of writing them": {
+    "zh-TW": "只印出區塊，不寫進檔案",
+    "ja": "書き込まずにブロックを表示"
+  },
+  "Print the command to run on the device: alone on standard output, the details on standard error": {
+    "zh-TW": "印出要在裝置上跑的指令：標準輸出只有指令，其他細節在標準錯誤",
+    "ja": "デバイスで実行するコマンドを表示：標準出力にはコマンドだけ、詳細は標準エラーに"
+  },
+  "Print the page's text (of one element with --selector)": {
+    "zh-TW": "印出網頁上的文字（加 --selector 只印一個元素的）",
+    "ja": "ページのテキストを表示（--selector で 1 つの要素だけ）"
+  },
+  "Print the sign-in URL instead of opening a browser; you still approve on this computer": {
+    "zh-TW": "只印出登入網址，不打開瀏覽器；還是要在這台電腦上核准",
+    "ja": "ブラウザーを開かずサインイン用の URL を表示。承認はこのコンピューターで行います"
+  },
+  "Print the stable format scripts read, even in a terminal: no grouping, no wrapping, no cut columns, no spinner (a pipe or a file gets it anyway)": {
+    "zh-TW": "在終端機裡也印出給腳本讀的固定格式：不分組、不折行、不截斷欄位、沒有轉圈動畫（接到管線或檔案時本來就是）",
+    "ja": "ターミナルでもスクリプト向けの固定形式で表示：グループ分け、折り返し、列の省略、スピナーなし（パイプやファイルでは常にこの形式）"
+  },
+  "Print this message or the help of the given subcommand(s)": {
+    "zh-TW": "這份清單，或某個子指令的說明",
+    "ja": "この一覧、または指定したサブコマンドのヘルプ"
+  },
+  "Print version": {
+    "zh-TW": "印出版本",
+    "ja": "バージョンを表示"
+  },
+  "Private CIDR to scan instead of the device's own networks (repeatable)": {
+    "zh-TW": "改掃這個私有網段，不掃裝置自己的（可重複給）",
+    "ja": "デバイス自身のネットワークの代わりにスキャンするプライベートな CIDR（繰り返し可）"
+  },
+  "Private CIDR to scan instead of the device's own networks (repeatable), e.g. 192.168.1.0/24": {
+    "zh-TW": "改掃這個私有網段，不掃裝置自己的（可重複給），例如 192.168.1.0/24",
+    "ja": "デバイス自身のネットワークの代わりにスキャンするプライベートな CIDR（繰り返し可）。例：192.168.1.0/24"
+  },
+  "Private IPv4 address": {
+    "zh-TW": "私有 IPv4 位址",
+    "ja": "プライベート IPv4 アドレス"
+  },
+  "Private key for both hops (adds IdentityFile + IdentitiesOnly)": {
+    "zh-TW": "兩段連線都用這把私鑰（加上 IdentityFile + IdentitiesOnly）",
+    "ja": "両方の区間で使う秘密鍵（IdentityFile + IdentitiesOnly を追加）"
+  },
+  "Private key for both hops (long form only: rsync's own -i is --itemize-changes)": {
+    "zh-TW": "兩段連線都用這把私鑰（只有長的寫法：rsync 自己的 -i 是 --itemize-changes）",
+    "ja": "両方の区間で使う秘密鍵（長い形だけ：rsync の -i は --itemize-changes）"
+  },
+  "Reach whole networks behind a device as if you were there": {
+    "zh-TW": "像人在現場一樣，連到裝置後面的整個網段",
+    "ja": "その場にいるように、デバイスの向こうのネットワーク全体へ"
+  },
+  "Read the API token from this file instead (a Docker or Kubernetes secret, say); --token wins when both are given": {
+    "zh-TW": "改從這個檔案讀 API token（例如 Docker 或 Kubernetes 的 secret）；兩個都給時以 --token 為準",
+    "ja": "API トークンをこのファイルから読む（Docker や Kubernetes の secret など）。両方あるときは --token が優先"
+  },
+  "Remove Telepy's hosts from your ssh config too (~/.ssh/telepy.conf, the Include, blocks in ~/.ssh/config, telepy_known_hosts) instead of keeping them working without telepy": {
+    "zh-TW": "也從你的 ssh 設定移除 Telepy 的主機（~/.ssh/telepy.conf、Include 那一行、~/.ssh/config 裡的區塊、telepy_known_hosts），不留著給你在沒有 telepy 時用",
+    "ja": "telepy なしで使えるように残す代わりに、Telepy のホストも ssh の設定から消す（~/.ssh/telepy.conf、Include の行、~/.ssh/config のブロック、telepy_known_hosts）"
+  },
+  "Remove a host by id, address or label": {
+    "zh-TW": "移除一台主機：用 id、位址或標籤",
+    "ja": "ホストを削除（id、アドレス、ラベルで指定）"
+  },
+  "Remove this server's whole file": {
+    "zh-TW": "移除這台伺服器的整個檔案",
+    "ja": "このサーバーのファイルをまるごと削除"
+  },
+  "Replace this server's older blocks in ~/.ssh/telepy.conf or ~/.ssh/config without asking": {
+    "zh-TW": "直接取代 ~/.ssh/telepy.conf 或 ~/.ssh/config 裡這台伺服器的舊區塊，不先問",
+    "ja": "~/.ssh/telepy.conf や ~/.ssh/config にある、このサーバーの古いブロックを確認なしで置き換える"
+  },
+  "Run a command on one or many devices through Telepy": {
+    "zh-TW": "經過 Telepy，在一台或多台裝置上跑指令",
+    "ja": "Telepy 経由で、1 台または複数のデバイスでコマンドを実行"
+  },
+  "Run a toolbox snippet on a device": {
+    "zh-TW": "在裝置上執行工具箱片段",
+    "ja": "デバイスでツールボックスのスニペットを実行"
+  },
+  "Run it on the device now, through its own tunnel (Linux, OpenWrt, and Windows when the tunnel starts with the computer; Telepy logs in as the account the tunnel's service needs). The tunnel restarts; nothing is retried": {
+    "zh-TW": "現在就經過它自己的通道在裝置上執行（Linux、OpenWrt，以及通道會隨電腦啟動的 Windows；Telepy 會用通道的服務需要的帳號登入）。通道會重新啟動；失敗不會重試",
+    "ja": "今すぐ、そのトンネル経由でデバイス上で実行（Linux、OpenWrt、そしてトンネルがコンピューターと一緒に始まる Windows。Telepy はトンネルのサービスに必要なアカウントでログインします）。トンネルは再起動します。再試行はしません"
+  },
+  "Run it on this computer, which must be the tunnel's own device": {
+    "zh-TW": "在這台電腦上執行；這台必須就是通道的裝置",
+    "ja": "このコンピューターで実行（トンネルのデバイス自身であること）"
+  },
+  "SSH into a device through its tunnel: the system's ssh with a config Telepy generates, so nothing has to be set up in ~/.ssh first.": {
+    "zh-TW": "經通道 SSH 進裝置：用的是系統的 ssh，設定由 Telepy 產生，所以不必先在 ~/.ssh 設定任何東西。",
+    "ja": "トンネル経由でデバイスに SSH 接続します。Telepy が作った設定でシステムの ssh を使うので、先に ~/.ssh を設定する必要はありません。"
+  },
+  "SSH port (default 22)": {
+    "zh-TW": "SSH port（預設 22）",
+    "ja": "SSH ポート（既定 22）"
+  },
+  "Save a PNG screenshot": {
+    "zh-TW": "把畫面存成 PNG",
+    "ja": "画面を PNG で保存"
+  },
+  "Scan the device's network and list what it found": {
+    "zh-TW": "掃描裝置所在的網段，列出找到的主機",
+    "ja": "デバイスのネットワークをスキャンし、見つけたものを表示"
+  },
+  "Scopes to ask for (space-separated)": {
+    "zh-TW": "要申請的 scope（用空白分開）",
+    "ja": "要求するスコープ（空白区切り）"
+  },
+  "Seconds before the command is killed (max 600)": {
+    "zh-TW": "幾秒後強制結束指令（最多 600）",
+    "ja": "コマンドを強制終了するまでの秒数（最大 600）"
+  },
+  "Send a Wake-on-LAN packet from the device to a host": {
+    "zh-TW": "從裝置對一台主機送出網路喚醒封包",
+    "ja": "デバイスからホストへ Wake-on-LAN パケットを送る"
+  },
+  "Send everything through the device, so sites see the device's address (the Telepy server itself stays on your own network; IPv6 is refused while it runs)": {
+    "zh-TW": "所有流量都經過裝置，網站看到的是裝置的位址（連 Telepy 伺服器還是走你自己的網路；執行期間不走 IPv6）",
+    "ja": "すべての通信をデバイス経由にし、サイトにはデバイスのアドレスが見えるようにします（Telepy サーバーへは自分のネットワークのまま。実行中は IPv6 を拒否します）"
+  },
+  "Sessions": {
+    "zh-TW": "連線與錄影",
+    "ja": "セッションと録画"
+  },
+  "Set a tunnel up again on its device, with its own key": {
+    "zh-TW": "在通道的裝置上，用它原本的金鑰重新設定它",
+    "ja": "トンネルをそのデバイスで、元のキーのまま設定し直す"
+  },
+  "Set up an authenticator app: scan a QR code, type a code": {
+    "zh-TW": "設定驗證器 App：掃 QR code，再輸入代碼",
+    "ja": "認証アプリを設定：QR コードを読み取り、コードを入力"
+  },
+  "Setting it needs network:scan: --every 1h|6h|12h|1d|1w, or --every off.": {
+    "zh-TW": "設定時需要 network:scan：--every 1h|6h|12h|1d|1w，或 --every off。",
+    "ja": "設定には network:scan が必要です：--every 1h|6h|12h|1d|1w、または --every off。"
+  },
+  "Show or set the scheduled rescan": {
+    "zh-TW": "查看或設定定時重掃",
+    "ja": "定期スキャンの確認・設定"
+  },
+  "Shows each step as the device takes it; exits 0 once Telepy has logged in through the tunnel, 1 when it failed or expired. Ctrl+C stops waiting, not the command.": {
+    "zh-TW": "裝置每完成一步就顯示出來；Telepy 從通道登入成功時結束代碼是 0，失敗或過期是 1。按 Ctrl+C 只是不等了，指令還是有效。",
+    "ja": "デバイスが進めた手順を順に表示します。Telepy がトンネルからログインできれば終了コード 0、失敗か期限切れなら 1 です。Ctrl+C は待つのをやめるだけで、コマンドは有効なままです。"
+  },
+  "Sign in with a code you approve on any device (picked by itself over SSH when the server offers it)": {
+    "zh-TW": "用代碼登入，在任何裝置上核准都行（透過 SSH 連進來、伺服器又有開放時會自動用這個）",
+    "ja": "コードでサインインし、どのデバイスからでも承認できます（SSH 越しで、サーバーが対応していれば自動で選ばれます）"
+  },
+  "Sign in with an API token (personal: the API page; machine: the tunnel's page) instead of the browser; - reads it from standard input": {
+    "zh-TW": "不用瀏覽器，改用 API token 登入（個人的在「API」頁，機器用的在通道的頁面）；給 - 就從標準輸入讀",
+    "ja": "ブラウザーの代わりに API トークンでサインイン（個人用は API ページ、マシン用はトンネルのページ）。- なら標準入力から読みます"
+  },
+  "Sign in: in a browser, with a code, or with an API token": {
+    "zh-TW": "登入：用瀏覽器、代碼或 API token",
+    "ja": "サインイン：ブラウザー、コード、または API トークンで"
+  },
+  "Sign-in": {
+    "zh-TW": "登入",
+    "ja": "サインイン"
+  },
+  "Simplify this file instead of ~/.ssh/config": {
+    "zh-TW": "整理這個檔案，不是 ~/.ssh/config",
+    "ja": "~/.ssh/config の代わりにこのファイルを簡潔にする"
+  },
+  "Simplify ~/.ssh/config without changing what ssh reads": {
+    "zh-TW": "把 ~/.ssh/config 整理得更簡單，ssh 讀到的不變",
+    "ja": "ssh の読み取り結果を変えずに ~/.ssh/config を簡潔に"
+  },
+  "Skip Telepy's check that your SSH key gets in before connecting": {
+    "zh-TW": "連線前不檢查你的 SSH 金鑰進不進得去",
+    "ja": "接続前に、SSH キーで入れるかの確認を省く"
+  },
+  "Skip Telepy's check that your SSH key gets in before connecting (also TELEPY_NO_KEY_CHECK=1)": {
+    "zh-TW": "連線前不檢查你的 SSH 金鑰進不進得去（也可以設 TELEPY_NO_KEY_CHECK=1）",
+    "ja": "接続前に、SSH キーで入れるかの確認を省く（TELEPY_NO_KEY_CHECK=1 でも可）"
+  },
+  "Skip the confirmation snippets marked \"ask first\" need": {
+    "zh-TW": "標了「先問過」的片段也不再確認",
+    "ja": "「先に確認」のスニペットの確認を省く"
+  },
+  "Snippet name or id; leave it out in a terminal to pick one from a list": {
+    "zh-TW": "片段名稱或 id；在終端機裡不填就從清單裡選",
+    "ja": "スニペットの名前か id。ターミナルで省略すると一覧から選べます"
+  },
+  "Sources and destination; the remote one as <tunnel>[@account]:<path>": {
+    "zh-TW": "來源與目的地；遠端的寫成 <tunnel>[@account]:<path>",
+    "ja": "コピー元とコピー先。リモート側は <tunnel>[@account]:<path>"
+  },
+  "Sync files with your system's rsync": {
+    "zh-TW": "用你系統的 rsync 同步檔案",
+    "ja": "システムの rsync でファイルを同期"
+  },
+  "TCP, plus names under chosen domains. Nothing runs on the device: only its sshd forwards. It needs admin rights on this computer, asked the way you chose: sudo, Touch ID, Windows' prompt or the Telepy VPN service.": {
+    "zh-TW": "走 TCP，加上你指定網域底下的名稱。裝置上不跑任何東西，只靠它的 sshd 轉送。這台電腦需要管理員權限，照你選的方式取得：sudo、Touch ID、Windows 的提示或 Telepy VPN 服務。",
+    "ja": "TCP と、指定したドメインの名前が使えます。デバイスでは何も実行せず、その sshd が転送するだけです。このコンピューターの管理者権限が必要で、選んだ方法でたずねます：sudo、Touch ID、Windows の確認画面、Telepy VPN サービス。"
+  },
+  "Tab completion for your shell, tunnel names included": {
+    "zh-TW": "幫你的 shell 開啟 Tab 補完，連通道名稱都補得出來",
+    "ja": "シェルの Tab 補完（トンネル名も補完）"
+  },
+  "Take tunnels out of the installed hosts": {
+    "zh-TW": "把通道從裝好的 ssh 主機裡拿掉",
+    "ja": "登録済みの ssh ホストからトンネルを外す"
+  },
+  "Targets: <tunnel>[@account] (several allowed)": {
+    "zh-TW": "對象：<tunnel>[@account]（可以給好幾個）",
+    "ja": "対象：<tunnel>[@account]（複数可）"
+  },
+  "Telepy from the command line: tunnels, SSH, commands, files, sessions and recordings.": {
+    "zh-TW": "在命令列使用 Telepy：通道、SSH、指令、檔案、連線與錄影。",
+    "ja": "コマンドラインで使う Telepy：トンネル、SSH、コマンド、ファイル、セッション、録画。"
+  },
+  "Telepy server URL (default: the one you signed in to)": {
+    "zh-TW": "Telepy 伺服器的網址（預設：你登入的那一台）",
+    "ja": "Telepy サーバーの URL（既定：サインイン中のサーバー）"
+  },
+  "Telepy server URL, e.g. https://telepy.example.com": {
+    "zh-TW": "Telepy 伺服器的網址，例如 https://telepy.example.com",
+    "ja": "Telepy サーバーの URL（例：https://telepy.example.com）"
+  },
+  "Terminal recordings: list or play one in this terminal": {
+    "zh-TW": "終端機錄影：列出來，或在這個終端機裡播放",
+    "ja": "ターミナル録画：一覧、またはこのターミナルで再生"
+  },
+  "The Docker Compose command: the same container, from a compose file it writes on the device": {
+    "zh-TW": "Docker Compose 的指令：同一個容器，由它寫在裝置上的 compose 檔啟動",
+    "ja": "Docker Compose のコマンド：同じコンテナーを、デバイスに書く compose ファイルから"
+  },
+  "The Docker command: the tunnel runs in a container on the device": {
+    "zh-TW": "Docker 的指令：通道跑在裝置上的容器裡",
+    "ja": "Docker のコマンド：トンネルはデバイス上のコンテナーで動きます"
+  },
+  "The LAN hosts behind a device: list, scan, watch, wake": {
+    "zh-TW": "裝置後面的區網主機：列出、掃描、注意、喚醒",
+    "ja": "デバイスの向こうの LAN ホスト：一覧、スキャン、注目、起動"
+  },
+  "The PowerShell command for a Windows PC (as administrator: a task that starts at boot)": {
+    "zh-TW": "給 Windows 電腦的 PowerShell 指令（用系統管理員身分：做成開機就啟動的工作）",
+    "ja": "Windows PC 用の PowerShell コマンド（管理者として実行：起動時に始まるタスクになります）"
+  },
+  "The account stays disabled and is deleted 7 days later; until then nobody can sign up with that name.": {
+    "zh-TW": "帳號會保持停用，7 天後刪除；在那之前沒有人能用這個名稱註冊。",
+    "ja": "アカウントは無効のままで、7 日後に削除されます。それまでは誰もその名前で登録できません。"
+  },
+  "The account's name": {
+    "zh-TW": "帳號的名稱",
+    "ja": "アカウント名"
+  },
+  "The accounts, or the sign-ups waiting for approval": {
+    "zh-TW": "列出帳號，或等待核准的註冊申請",
+    "ja": "アカウントの一覧、または承認待ちの登録"
+  },
+  "The authenticator app (time-based codes): add or remove": {
+    "zh-TW": "驗證器 App（會隨時間變的代碼）：新增或移除",
+    "ja": "認証アプリ（時間で変わるコード）：追加・削除"
+  },
+  "The browser's id, as `telepy browse ls` lists it; leave it out in a terminal to pick one from a list": {
+    "zh-TW": "瀏覽器的 id，`telepy browse ls` 列得出來；在終端機裡不填就從清單裡選",
+    "ja": "ブラウザーの id（`telepy browse ls` に表示されます）。ターミナルで省略すると一覧から選べます"
+  },
+  "The browsers this sign-in has open": {
+    "zh-TW": "這個登入開著的瀏覽器",
+    "ja": "このサインインで開いているブラウザー"
+  },
+  "The command (after --)": {
+    "zh-TW": "要跑的指令（寫在 -- 後面）",
+    "ja": "コマンド（-- の後に）"
+  },
+  "The command for an OpenWrt router: wget and no sudo, as a stock image has neither curl nor sudo": {
+    "zh-TW": "給 OpenWrt 路由器的指令：用 wget、不用 sudo，因為原廠映像沒有 curl 也沒有 sudo",
+    "ja": "OpenWrt ルーター用のコマンド：標準イメージには curl も sudo もないので、wget を使い sudo は使いません"
+  },
+  "The command without sudo: the tunnel runs as a user service of the account that runs it": {
+    "zh-TW": "不用 sudo 的指令：通道以執行者自己的使用者服務執行",
+    "ja": "sudo なしのコマンド：トンネルは、実行したアカウントのユーザーサービスとして動きます"
+  },
+  "The download is checked against the release's SHA256SUMS. --check only reports.": {
+    "zh-TW": "下載的檔案會跟該版本的 SHA256SUMS 核對。--check 只回報。",
+    "ja": "ダウンロードはリリースの SHA256SUMS と照合します。--check は報告だけです。"
+  },
+  "The first second factor of an account asks for your Telepy password; when the account has one already, a code from it (or a recovery code) instead. The key and the otpauth:// link are printed too, for typing it in by hand.": {
+    "zh-TW": "帳號第一次設定兩步驟登入時，會問你的 Telepy 密碼；已經設定過的話，改問它的代碼（或復原碼）。金鑰與 otpauth:// 連結也會印出來，可以手動輸入。",
+    "ja": "アカウントで最初の 2 段階目を設定するときは Telepy のパスワードをたずねます。すでにあるときは、そのコード（またはリカバリーコード）をたずねます。手入力できるように、キーと otpauth:// リンクも表示します。"
+  },
+  "The join command's id": {
+    "zh-TW": "加入指令的 id",
+    "ja": "追加コマンドの id"
+  },
+  "The key's name in Telepy (default: this computer's name)": {
+    "zh-TW": "這把金鑰在 Telepy 裡的名稱（預設：這台電腦的名稱）",
+    "ja": "Telepy でのキーの名前（既定：このコンピューターの名前）"
+  },
+  "The language telepy speaks to you": {
+    "zh-TW": "telepy 跟你說話用的語言",
+    "ja": "telepy の表示言語"
+  },
+  "The link is printed and drawn as a QR code; Telepy doesn't email it. --google links the account at their first Google sign-in with --email; --temporary-password makes a password here that they replace at the first sign-in.": {
+    "zh-TW": "連結會印出來，也畫成 QR code；Telepy 不會幫你寄信。--google 會在對方第一次用 --email 那個 Google 帳號登入時連上；--temporary-password 會在這裡產生一組密碼，對方第一次登入時要換掉。",
+    "ja": "リンクは表示され、QR コードにもなります。Telepy からメールは送りません。--google は、相手が --email のアドレスで初めて Google サインインしたときにアカウントを結び付けます。--temporary-password はここでパスワードを作り、相手は最初のサインインで変更します。"
+  },
+  "The live sessions on your tunnels": {
+    "zh-TW": "你通道上的即時連線",
+    "ja": "自分のトンネルのライブセッション"
+  },
+  "The name they signed up with; leave it out in a terminal to pick one of the sign-ups waiting": {
+    "zh-TW": "對方註冊時用的名稱；在終端機裡不填，就從等待核准的申請裡選",
+    "ja": "登録に使われた名前。ターミナルで省略すると、承認待ちの登録から選べます"
+  },
+  "The new account's name: letters, digits and . @ + - _": {
+    "zh-TW": "新帳號的名稱：英文字母、數字與 . @ + - _",
+    "ja": "新しいアカウントの名前：英字、数字、. @ + - _"
+  },
+  "The new tunnel's name (default: the device's hostname)": {
+    "zh-TW": "新通道的名稱（預設：裝置的主機名稱）",
+    "ja": "新しいトンネルの名前（既定：デバイスのホスト名）"
+  },
+  "The optional service that gives telepy vpn its admin rights, so it doesn't ask each time: status, install or remove.": {
+    "zh-TW": "選用的服務，替 telepy vpn 取得管理員權限，就不必每次都問：status、install 或 remove。",
+    "ja": "telepy vpn に管理者権限を渡す任意のサービスで、毎回の確認が不要になります：status、install、remove。"
+  },
+  "The other way round, a port on the device to this computer: -R 9000:localhost:3000 (repeatable)": {
+    "zh-TW": "反過來，把裝置上的 port 轉送到這台電腦：-R 9000:localhost:3000（可重複給）",
+    "ja": "逆向きに、デバイスのポートをこのコンピューターへ：-R 9000:localhost:3000（繰り返し可）"
+  },
+  "The ports the device itself serves, web pages first": {
+    "zh-TW": "裝置自己提供的 port，網頁排前面",
+    "ja": "デバイス自身が提供しているポート（Web ページが先）"
+  },
+  "The public key file (or a private key with a readable public half); default: the key ssh offers": {
+    "zh-TW": "公鑰檔案（或讀得出公鑰那一半的私鑰）；預設：ssh 會拿出來用的那把",
+    "ja": "公開鍵のファイル（または公開側を読める秘密鍵）。既定：ssh が使うキー"
+  },
+  "The recording's id, as `telepy recordings ls` lists it; leave it out in a terminal to pick one from a list": {
+    "zh-TW": "錄影的 id，`telepy recordings ls` 列得出來；在終端機裡不填就從清單裡選",
+    "ja": "録画の id（`telepy recordings ls` に表示されます）。ターミナルで省略すると一覧から選べます"
+  },
+  "The session's id, as `telepy sessions` lists it; leave it out in a terminal to pick one from a list": {
+    "zh-TW": "連線的 id，`telepy sessions` 列得出來；在終端機裡不填就從清單裡選",
+    "ja": "セッションの id（`telepy sessions` に表示されます）。ターミナルで省略すると一覧から選べます"
+  },
+  "The shell; omit it to see the line for yours": {
+    "zh-TW": "哪個 shell；不填就顯示你該用的那一行",
+    "ja": "シェル。省略すると、あなたのシェル用の行を表示"
+  },
+  "The sign-ups waiting for approval instead: method, email, note, when and from where": {
+    "zh-TW": "改列等待核准的註冊申請：方式、email、備註、時間與來源",
+    "ja": "代わりに承認待ちの登録を表示：方法、メール、メモ、日時と接続元"
+  },
+  "The web app's add dialog opens prefilled and you confirm it there. No key yet? ssh-keygen makes one first.": {
+    "zh-TW": "會打開網頁上的新增對話框並先填好，你在那裡確認。還沒有金鑰的話，先用 ssh-keygen 產生。",
+    "ja": "Web の追加ダイアログが入力済みで開くので、そこで確認します。キーがなければ、先に ssh-keygen で作ります。"
+  },
+  "Their email address (needed with --google)": {
+    "zh-TW": "對方的 email（用 --google 時一定要給）",
+    "ja": "相手のメールアドレス（--google のときは必須）"
+  },
+  "Then also put it on this device's key list: <tunnel>[@account]": {
+    "zh-TW": "順便也放進這台裝置的金鑰清單：<tunnel>[@account]",
+    "ja": "続けて、このデバイスのキーリストにも入れる：<tunnel>[@account]"
+  },
+  "Then wait until Telepy has logged in through the tunnel (Ctrl+C stops waiting, not the command)": {
+    "zh-TW": "接著等到 Telepy 從通道登入成功（按 Ctrl+C 只是不等了，指令還是有效）",
+    "ja": "続けて、Telepy がトンネルからログインできるまで待つ（Ctrl+C は待つのをやめるだけで、コマンドは有効なまま）"
+  },
+  "They can reconnect: this is not a revoke.": {
+    "zh-TW": "對方可以再連回來：這不是撤銷權限。",
+    "ja": "相手は接続し直せます。権限の取り消しではありません。"
+  },
+  "They live in ~/.ssh/telepy.d/, a file per server written by telepy and included at the top of ~/.ssh/config; `telepy config update` keeps it current.": {
+    "zh-TW": "放在 ~/.ssh/telepy.d/，一台伺服器一個檔案，由 telepy 寫入，並在 ~/.ssh/config 最上面引用；`telepy config update` 會讓它保持最新。",
+    "ja": "~/.ssh/telepy.d/ に、サーバーごとに 1 ファイルを telepy が書き、~/.ssh/config の先頭で読み込みます。`telepy config update` で最新に保てます。"
+  },
+  "They sign in with Google: the account is linked at their first Google sign-in with --email": {
+    "zh-TW": "對方用 Google 登入：第一次用 --email 那個 Google 帳號登入時就會連上",
+    "ja": "相手は Google でサインインします：--email のアドレスでの最初の Google サインインで結び付きます"
+  },
+  "This computer": {
+    "zh-TW": "這台電腦",
+    "ja": "このコンピューター"
+  },
+  "This list, or the help of the command you name": {
+    "zh-TW": "這份清單，或你指定的指令的說明",
+    "ja": "この一覧、または指定したコマンドのヘルプ"
+  },
+  "Through Telepy, with rsync on both ends: rsync's options as usual, the remote side as <tunnel>[@account]:<path>. Telepy's own options (--identity, --ssh-opt, --via) go first.": {
+    "zh-TW": "經過 Telepy，兩邊都要有 rsync：rsync 的選項照常寫，遠端那一邊寫成 <tunnel>[@account]:<path>。Telepy 自己的選項（--identity、--ssh-opt、--via）放最前面。",
+    "ja": "Telepy 経由で、両側に rsync が必要です。rsync のオプションはいつもどおり、リモート側は <tunnel>[@account]:<path> と書きます。Telepy 自身のオプション（--identity、--ssh-opt、--via）は先に書きます。"
+  },
+  "Tunnel name or id (yours, or one you are an ADMIN on)": {
+    "zh-TW": "通道名稱或 id（你的，或你是它的 ADMIN）",
+    "ja": "トンネルの名前か id（自分のもの、または ADMIN になっているもの）"
+  },
+  "Tunnel name or id (yours: only its owner can rejoin it)": {
+    "zh-TW": "通道名稱或 id（要是你的：只有擁有者能重新設定）",
+    "ja": "トンネルの名前か id（自分のもの：設定し直せるのは所有者だけ）"
+  },
+  "Tunnel name or id; leave it out in a terminal to pick a device from a list": {
+    "zh-TW": "通道名稱或 id；在終端機裡不填就從清單裡選裝置",
+    "ja": "トンネルの名前か id。ターミナルで省略すると一覧からデバイスを選べます"
+  },
+  "Tunnel name or id; leave it out in a terminal to pick one from a list (with only one tunnel, as with a tunnel token, it is that one)": {
+    "zh-TW": "通道名稱或 id；在終端機裡不填就從清單裡選（只有一條通道時，例如用通道 token，就是那一條）",
+    "ja": "トンネルの名前か id。ターミナルで省略すると一覧から選べます（トンネルトークンのときのように 1 本だけなら、それになります）"
+  },
+  "Tunnels (names or ids); omit with --all, or in a terminal to tick them in a list": {
+    "zh-TW": "通道（名稱或 id）；用 --all 時不必填，在終端機裡不填就從清單裡勾",
+    "ja": "トンネル（名前か id）。--all なら不要。ターミナルで省略すると一覧で選べます"
+  },
+  "Turn a waiting sign-up down": {
+    "zh-TW": "拒絕一個等待中的註冊申請",
+    "ja": "承認待ちの登録を拒否"
+  },
+  "Turn the authenticator app off; asks for a code first": {
+    "zh-TW": "關掉驗證器 App；會先問一組代碼",
+    "ja": "認証アプリをオフにする（先にコードをたずねます）"
+  },
+  "Two-step sign-in: authenticator app, passkeys, recovery codes": {
+    "zh-TW": "兩步驟登入：驗證器 App、passkey、復原碼",
+    "ja": "2 段階サインイン：認証アプリ、パスキー、リカバリーコード"
+  },
+  "Type into a field (logged by length only unless --show)": {
+    "zh-TW": "在欄位裡輸入文字（紀錄只留長度，除非加 --show）",
+    "ja": "入力欄に入力（--show がなければ記録は長さだけ）"
+  },
+  "Update telepy to the latest release": {
+    "zh-TW": "把 telepy 更新到最新版",
+    "ja": "telepy を最新リリースに更新"
+  },
+  "Usage:": {
+    "zh-TW": "用法：",
+    "ja": "使い方："
+  },
+  "Use https:// in the printed address (default: by the port, like the web app)": {
+    "zh-TW": "印出的網址用 https://（預設看 port 決定，跟網頁版一樣）",
+    "ja": "表示する URL を https:// にする（既定はポートで判断。Web 画面と同じ）"
+  },
+  "Use the Telepy carrier already on the device (the default when there is one; only while the VPN runs): TCP, ping, UDP and names through it; nothing is installed or written there": {
+    "zh-TW": "用裝置上已經有的 Telepy 載體（有的話預設就用；只在 VPN 執行時用）：TCP、ping、UDP 與名稱都經過它；不會在那裡安裝或寫入任何東西",
+    "ja": "デバイスにすでにある Telepy キャリアを使う（あれば既定で使います。VPN の実行中だけ）：TCP、ping、UDP、名前をそこ経由に。デバイスに何もインストールせず、書き込みもしません"
+  },
+  "Variable value: --var name=value (repeatable)": {
+    "zh-TW": "變數的值：--var name=value（可重複給）",
+    "ja": "変数の値：--var name=value（繰り返し可）"
+  },
+  "Wait until a join command's device is in": {
+    "zh-TW": "等到加入指令的裝置連進來",
+    "ja": "追加コマンドのデバイスがつながるまで待つ"
+  },
+  "Watch a host: you are told when a scan finds it gone, back or with other ports. --off stops.": {
+    "zh-TW": "注意一台主機：掃描發現它不見、回來，或開的 port 變了，就會通知你。--off 停止。",
+    "ja": "ホストに注目します：スキャンで、消えた、戻った、ポートが変わったとわかると知らせます。--off でやめます。"
+  },
+  "What Telepy saw on one host": {
+    "zh-TW": "Telepy 在一台主機上看到了什麼",
+    "ja": "1 台のホストについて Telepy が見たもの"
+  },
+  "What `telepy admin users` does when no subcommand is given.": {
+    "zh-TW": "就是不加子指令時 `telepy admin users` 做的事。",
+    "ja": "サブコマンドなしの `telepy admin users` と同じです。"
+  },
+  "What `telepy keys` does when no subcommand is given.": {
+    "zh-TW": "就是不加子指令時 `telepy keys` 做的事。",
+    "ja": "サブコマンドなしの `telepy keys` と同じです。"
+  },
+  "What `telepy mfa` does when no subcommand is given.": {
+    "zh-TW": "就是不加子指令時 `telepy mfa` 做的事。",
+    "ja": "サブコマンドなしの `telepy mfa` と同じです。"
+  },
+  "What `telepy sessions` does when no subcommand is given.": {
+    "zh-TW": "就是不加子指令時 `telepy sessions` 做的事。",
+    "ja": "サブコマンドなしの `telepy sessions` と同じです。"
+  },
+  "What it is, and each port's page title, server, certificate or banner.": {
+    "zh-TW": "它是什麼，以及每個 port 的網頁標題、伺服器、憑證或招呼訊息。",
+    "ja": "それが何か、そして各ポートのページのタイトル、サーバー、証明書、バナー。"
+  },
+  "What to reach, as the device sees it: <host>[:port]. A LAN host's address, label or id, or localhost for the device itself; without a port, the host's first web port. Leave it out in a terminal to pick one of the ports Telepy knows behind the device": {
+    "zh-TW": "要連到哪裡，從裝置的角度看：<host>[:port]。可以是區網主機的位址、標籤或 id，裝置自己就寫 localhost；不寫 port 就用那台主機的第一個網頁 port。在終端機裡不填，就從 Telepy 知道的、裝置後面的 port 裡選",
+    "ja": "接続先（デバイスから見たもの）：<host>[:port]。LAN ホストのアドレス、ラベル、id、またはデバイス自身なら localhost。ポートを省くとそのホストの最初の Web ポート。ターミナルで省略すると、Telepy が知っているデバイスの向こうのポートから選べます"
+  },
+  "Where a join command is: waiting, registered, verified…": {
+    "zh-TW": "加入指令進行到哪了：等待中、已註冊、已驗證…",
+    "ja": "追加コマンドの進み具合：待機中、登録済み、確認済み…"
+  },
+  "Who you are signed in as, and with what": {
+    "zh-TW": "你現在以誰、用什麼方式登入",
+    "ja": "誰として、何でサインインしているか"
+  },
+  "Why, shown to them when they sign in with the right password (300 characters at most)": {
+    "zh-TW": "原因，對方用正確的密碼登入時會看到（最多 300 字）",
+    "ja": "理由。相手が正しいパスワードでサインインしたときに表示されます（300 文字まで）"
+  },
+  "With --check, also try this host:port through the device (repeatable)": {
+    "zh-TW": "搭配 --check，再多試這個 host:port（經過裝置；可重複給）",
+    "ja": "--check と一緒に、デバイス経由でこの host:port も試す（繰り返し可）"
+  },
+  "With --here: go ahead without asking first": {
+    "zh-TW": "搭配 --here：不先問就開始",
+    "ja": "--here と一緒に：確認なしで進める"
+  },
+  "Without --with-token it opens Telepy's approval page in your browser. Over SSH, or on a computer without a desktop, it shows a code to approve on any device instead, when the server offers that (an admin turns it on in Site settings → Sign-in).": {
+    "zh-TW": "不加 --with-token 時，會在瀏覽器打開 Telepy 的授權頁。透過 SSH 連進來、或電腦沒有桌面時，改成顯示一組代碼，讓你在任何裝置上核准；伺服器要有開放這個方式（管理員在「網站設定 → 登入」打開）。",
+    "ja": "--with-token を付けなければ、ブラウザーで Telepy の承認ページを開きます。SSH 越しのときやデスクトップのないコンピューターでは、代わりにどのデバイスからでも承認できるコードを表示します。サーバー側で許可されている場合に限ります（管理者が「サイト設定 → サインイン」で有効にします）。"
+  },
+  "Without a subcommand it shows what is set up. Codes are typed as they are shown; passwords are never echoed, and nothing secret goes on the command line. Passkeys are added in your browser.": {
+    "zh-TW": "不加子指令就顯示目前設定了什麼。代碼打的時候看得到，密碼不會顯示；祕密的東西不會寫在指令裡。passkey 要在瀏覽器裡加。",
+    "ja": "サブコマンドなしなら、いまの設定を表示します。コードは入力どおりに表示され、パスワードは表示されません。秘密の値をコマンドラインに書くことはありません。パスキーはブラウザーで追加します。"
+  },
+  "Write a remote side as <tunnel>[@account]:<path>.": {
+    "zh-TW": "遠端那一邊寫成 <tunnel>[@account]:<path>。",
+    "ja": "リモート側は <tunnel>[@account]:<path> と書きます。"
+  },
+  "Write the blocks into this file only (for example ~/.ssh/config itself, as before); `config update` doesn't keep it current": {
+    "zh-TW": "只把區塊寫進這個檔案（例如照以前的方式直接寫 ~/.ssh/config）；`config update` 不會更新它",
+    "ja": "ブロックをこのファイルだけに書く（以前のように ~/.ssh/config 自体など）。`config update` では更新されません"
+  },
+  "Write the remote side as <tunnel>[@account]:<path>, or a LAN host behind it as <tunnel>/[login@]<host>:<path>.": {
+    "zh-TW": "遠端那一邊寫成 <tunnel>[@account]:<path>；它後面的區網主機寫成 <tunnel>/[login@]<host>:<path>。",
+    "ja": "リモート側は <tunnel>[@account]:<path>、その向こうの LAN ホストは <tunnel>/[login@]<host>:<path> と書きます。"
+  },
+  "Write without asking (a backup is still made)": {
+    "zh-TW": "不先問就寫入（還是會留備份）",
+    "ja": "確認なしで書き込む（バックアップは作ります）"
+  },
+  "Your API tokens and the calls made with them": {
+    "zh-TW": "你的 API token 與它們的呼叫紀錄",
+    "ja": "API トークンとその呼び出し"
+  },
+  "Your API tokens: scopes, expiry, last use and call counts": {
+    "zh-TW": "你的 API token：scope、期限、上次使用、呼叫次數",
+    "ja": "API トークン：スコープ、期限、最終使用、呼び出し回数"
+  },
+  "Your SSH keys in Telepy, and why ssh won't get in": {
+    "zh-TW": "你在 Telepy 的 SSH 金鑰，以及 ssh 為什麼進不去",
+    "ja": "Telepy の SSH キーと、ssh で入れない理由"
+  },
+  "Your devices in ~/.ssh/config, and telepy's settings here": {
+    "zh-TW": "把裝置加進 ~/.ssh/config，以及 telepy 在這台的設定",
+    "ja": "~/.ssh/config へのデバイスの登録と、ここでの telepy の設定"
+  },
+  "Your keys in Telepy, and which of them this computer has": {
+    "zh-TW": "你在 Telepy 的金鑰，以及這台電腦有哪幾把",
+    "ja": "Telepy にあるキーと、このコンピューターが持つもの"
+  },
+  "[alias: ": {
+    "zh-TW": "[也可以寫：",
+    "ja": "[別名："
+  },
+  "[aliases: ": {
+    "zh-TW": "[也可以寫：",
+    "ja": "[別名："
+  },
+  "[default: ": {
+    "zh-TW": "[預設：",
+    "ja": "[既定："
+  },
+  "[env: ": {
+    "zh-TW": "[環境變數：",
+    "ja": "[環境変数："
+  },
+  "[possible values: ": {
+    "zh-TW": "[可以給的值：",
+    "ja": "[指定できる値："
+  },
+  "`eval \"$(telepy completions zsh)\"` in your shell's startup file turns it on; without a shell it says what to add where.": {
+    "zh-TW": "在 shell 的啟動檔裡加上 `eval \"$(telepy completions zsh)\"` 就會開啟；不給 shell，它會告訴你該加什麼、加在哪。",
+    "ja": "シェルの起動ファイルに `eval \"$(telepy completions zsh)\"` を書くと有効になります。シェルを省略すると、何をどこに書くかを表示します。"
+  },
+  "`telepy api tokens` lists the tokens; `telepy api activity [--follow]` lists the calls.": {
+    "zh-TW": "`telepy api tokens` 列出 token；`telepy api activity [--follow]` 列出呼叫紀錄。",
+    "ja": "`telepy api tokens` でトークンの一覧、`telepy api activity [--follow]` で呼び出しの一覧を表示します。"
+  },
+  "`telepy browse <tunnel> [url]` opens one and prints its id; text / shot / click / type / go / close then work on that id.": {
+    "zh-TW": "`telepy browse <tunnel> [url]` 開一個並印出它的 id；之後 text / shot / click / type / go / close 都用那個 id。",
+    "ja": "`telepy browse <tunnel> [url]` で 1 つ開き、id を表示します。以後の text / shot / click / type / go / close はその id に対して使います。"
+  },
+  "`telepy examples forward`, `telepy examples lan wake`, or any words: `telepy examples copy folder`. Without one, a terminal gets a list to pick from (typing searches it); a pipe gets the topics.": {
+    "zh-TW": "`telepy examples forward`、`telepy examples lan wake`，或任何字：`telepy examples copy folder`。都不給的話，在終端機裡會列出來讓你選（打字就搜尋），接到管線時則印出主題。",
+    "ja": "`telepy examples forward`、`telepy examples lan wake`、または好きな言葉で `telepy examples copy folder`。何も付けないと、ターミナルでは一覧から選べ（入力で検索）、パイプではトピックを表示します。"
+  },
+  "ask (ask again next time), touchid (macOS), password or service.": {
+    "zh-TW": "ask（下次再問）、touchid（macOS）、password 或 service。",
+    "ja": "ask（次回もう一度たずねる）、touchid（macOS）、password、service。"
+  },
+  "ask | touchid | password | service; omit to show the current way": {
+    "zh-TW": "ask | touchid | password | service；不填就顯示目前的方式",
+    "ja": "ask | touchid | password | service。省略すると現在の方法を表示"
+  },
+  "en, zh-TW, ja, or auto to follow this computer (left out: a menu)": {
+    "zh-TW": "en、zh-TW、ja，或用 auto 跟著這台電腦（不填就顯示選單）",
+    "ja": "en、zh-TW、ja、またはこのコンピューターに合わせる auto（省略するとメニュー）"
+  },
+  "install writes Telepy's ssh config blocks (~/.ssh/telepy.conf, included from ~/.ssh/config, like the web's SSH config dialog) and tidy simplifies your ~/.ssh/config; fallback and vpn-admin are settings kept on this computer.": {
+    "zh-TW": "install 寫入 Telepy 的 ssh 設定區塊（~/.ssh/telepy.conf，由 ~/.ssh/config 引用，跟網頁的「SSH config」對話框一樣），tidy 把你的 ~/.ssh/config 整理得簡單一點；fallback 與 vpn-admin 是存在這台電腦的設定。",
+    "ja": "install は Telepy の ssh 設定ブロックを書き込みます（~/.ssh/config から読み込む ~/.ssh/telepy.conf。Web の「SSH config」ダイアログと同じ）。tidy は ~/.ssh/config を簡潔にします。fallback と vpn-admin は、このコンピューターに保存する設定です。"
+  },
+  "ls lists them, add opens your browser to add this computer's key, and check finds out whether ssh gets into a device and fixes what Telepy can.": {
+    "zh-TW": "ls 列出金鑰，add 打開瀏覽器加入這台電腦的金鑰，check 找出 ssh 進不進得去某台裝置，並修好 Telepy 能修的。",
+    "ja": "ls はキーの一覧、add はブラウザーを開いてこのコンピューターのキーを追加、check は ssh でデバイスに入れるかを調べ、Telepy で直せるものを直します。"
+  },
+  "ok, 4xx, 5xx or error (= 4xx + 5xx)": {
+    "zh-TW": "ok、4xx、5xx 或 error（= 4xx + 5xx）",
+    "ja": "ok、4xx、5xx、error（= 4xx + 5xx）"
+  },
+  "rsync's options, sources and destination, as you would give them to rsync; the remote side as <tunnel>[@account]:<path>": {
+    "zh-TW": "rsync 的選項、來源與目的地，跟平常給 rsync 的一樣；遠端那一邊寫成 <tunnel>[@account]:<path>",
+    "ja": "rsync のオプション、コピー元、コピー先（rsync に渡すのと同じ）。リモート側は <tunnel>[@account]:<path>"
+  },
+  "status (default), install or remove": {
+    "zh-TW": "status（預設）、install 或 remove",
+    "ja": "status（既定）、install、remove"
+  },
+  "telepy admin users lists accounts, creates them, resets passwords and approves sign-ups. It needs the browser sign-in of telepy login (not a sign-in with a code or an API token), and every change asks for a code from your authenticator app or a recovery code.": {
+    "zh-TW": "telepy admin users 可以列出帳號、建立帳號、重設密碼、核准註冊申請。要用 telepy login 的瀏覽器登入（代碼登入或 API token 都不行），而且每個變更都會問驗證器 App 的代碼或復原碼。",
+    "ja": "telepy admin users でアカウントの一覧・作成、パスワードのリセット、登録の承認ができます。telepy login のブラウザーサインインが必要です（コードでのサインインや API トークンでは使えません）。変更のたびに、認証アプリのコードかリカバリーコードをたずねます。"
+  },
+  "telepy join adds the computer it runs on: it sets up a key and a tunnel that runs as a service, and is done once Telepy has logged in through it. Run it as yourself; it uses sudo where it has to. telepy join --print prints the one-time command for another device instead (it works once and expires after 30 minutes); status, wait and cancel follow one by its id. It only adds: a tunnel this account already has here is left alone (telepy rejoin sets it up again).": {
+    "zh-TW": "telepy join 會把執行它的這台電腦加進來：設定一把金鑰與一條以服務方式執行的通道，等 Telepy 從通道登入成功才算完成。請用你自己的帳號執行，需要時它會用 sudo。telepy join --print 則印出給別台裝置用的一次性指令（只能用一次，30 分鐘後過期）；status、wait、cancel 用 id 追蹤它。它只會新增：這個帳號在這裡已經有的通道不會被動到（要重新設定請用 telepy rejoin）。",
+    "ja": "telepy join は、実行したコンピューターを追加します。キーと、サービスとして動くトンネルを設定し、Telepy がそこからログインできたら完了です。自分のアカウントで実行してください。必要なところでは sudo を使います。telepy join --print は、代わりに別のデバイス用の 1 回限りのコマンドを表示します（使えるのは 1 回、30 分で期限切れ）。status、wait、cancel は id でそれを追いかけます。追加だけを行い、このアカウントがここにすでに持っているトンネルには触れません（設定し直すには telepy rejoin）。"
+  }
+}

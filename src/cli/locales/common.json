@@ -1,0 +1,130 @@
+{
+  "'{value}' does not work for {arg}.": {
+    "ja": "{arg} に '{value}' は使えません。",
+    "zh-TW": "{arg} 不能是 '{value}'。"
+  },
+  ", ": {
+    "ja": "、",
+    "zh-TW": "、"
+  },
+  ": ": {
+    "ja": "：",
+    "zh-TW": "："
+  },
+  "All commands: telepy --help": {
+    "ja": "すべてのコマンド：telepy --help",
+    "zh-TW": "所有指令：telepy --help"
+  },
+  "Did you mean: {0}": {
+    "ja": "もしかして：{0}",
+    "zh-TW": "要打的可能是：{0}"
+  },
+  "Examples: telepy examples {words}": {
+    "ja": "例：telepy examples {words}",
+    "zh-TW": "範例：telepy examples {words}"
+  },
+  "How to write it: {0}": {
+    "ja": "書き方：{0}",
+    "zh-TW": "寫法：{0}"
+  },
+  "It can be: {0}": {
+    "ja": "指定できるもの：{0}",
+    "zh-TW": "可以是：{0}"
+  },
+  "It has to be a number from {least} to {most}.": {
+    "ja": "{least}～{most} の数字にしてください。",
+    "zh-TW": "要是 {least} 到 {most} 之間的數字。"
+  },
+  "It has to be a whole number.": {
+    "ja": "整数にしてください。",
+    "zh-TW": "要是整數。"
+  },
+  "That number is out of range.": {
+    "ja": "その数字は範囲を超えています。",
+    "zh-TW": "這個數字超出範圍。"
+  },
+  "There is no command '{0}'.": {
+    "ja": "'{0}' というコマンドはありません。",
+    "zh-TW": "沒有 '{0}' 這個指令。"
+  },
+  "What it does and takes: {command} --help": {
+    "ja": "できることと指定できるもの：{command} --help",
+    "zh-TW": "做什麼、可以加什麼：{command} --help"
+  },
+  "`{command}` does not take '{0}'.": {
+    "ja": "`{command}` に '{0}' は指定できません。",
+    "zh-TW": "`{command}` 沒有 '{0}' 這個選項或參數。"
+  },
+  "`{command}` needs one more word: {0}": {
+    "ja": "`{command}` の後にもう 1 語必要です：{0}",
+    "zh-TW": "`{command}` 後面還要再加一個字：{0}"
+  },
+  "`{command}` still needs: {0}": {
+    "ja": "`{command}` に足りないもの：{0}",
+    "zh-TW": "`{command}` 還少了：{0}"
+  },
+  "cannot run sudo": {
+    "ja": "sudo を実行できません",
+    "zh-TW": "無法執行 sudo"
+  },
+  "in a moment": {
+    "ja": "まもなく",
+    "zh-TW": "馬上"
+  },
+  "in {time}": {
+    "ja": "{time}後",
+    "zh-TW": "{time}後"
+  },
+  "just now": {
+    "ja": "たった今",
+    "zh-TW": "剛剛"
+  },
+  "no data for {0} s": {
+    "ja": "受信なし {0} 秒",
+    "zh-TW": "{0} 秒沒有資料"
+  },
+  "{0} left": {
+    "ja": "残り {0}",
+    "zh-TW": "剩 {0}"
+  },
+  "{0} min {1} s": {
+    "ja": "{0} 分 {1} 秒",
+    "zh-TW": "{0} 分 {1} 秒"
+  },
+  "{0}d ago": {
+    "ja": "{0} 日前",
+    "zh-TW": "{0} 天前"
+  },
+  "{0}h ago": {
+    "ja": "{0} 時間前",
+    "zh-TW": "{0} 小時前"
+  },
+  "{0}m ago": {
+    "ja": "{0} 分前",
+    "zh-TW": "{0} 分鐘前"
+  },
+  "{arg} can be given only once.": {
+    "ja": "{arg} は 1 回だけ指定できます。",
+    "zh-TW": "{arg} 只能給一次。"
+  },
+  "{arg} does not go together with {0}.": {
+    "ja": "{arg} は {0} と一緒には使えません。",
+    "zh-TW": "{arg} 不能跟 {0} 一起用。"
+  },
+  "{arg} needs a value.": {
+    "ja": "{arg} には値が必要です。",
+    "zh-TW": "{arg} 後面要給一個值。"
+  },
+  "{s} s": {
+    "ja": "{s} 秒",
+    "zh-TW": "{s} 秒"
+  },
+  "{s}s ago": {
+    "ja": "{s} 秒前",
+    "zh-TW": "{s} 秒前"
+  },
+  "{time} ago": {
+    "ja": "{time}前",
+    "zh-TW": "{time}前"
+  }
+}

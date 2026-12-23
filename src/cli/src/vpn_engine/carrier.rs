@@ -36,7 +36,7 @@ impl Drop for AgentStream {
 }
 
 fn reset_error() -> std::io::Error {
-    std::io::Error::new(std::io::ErrorKind::ConnectionReset, "the device's end of the connection is gone")
+    std::io::Error::new(std::io::ErrorKind::ConnectionReset, wire_str!("the device's end of the connection is gone"))
 }
 
 impl AsyncRead for AgentStream {
@@ -103,7 +103,7 @@ pub(super) async fn agent_tcp(ctx: &Arc<Ctx>, to: SocketAddrV4) -> std::result::
         Err(_) => {
             forget(ctx);
             let _ = tx.send(Frame::Close { flow: id }).await;
-            return Err(Fail::Refused("the device's carrier didn't answer in time".to_string()));
+            return Err(Fail::Refused(wire_str!("the device's carrier didn't answer in time").to_string()));
         }
     };
     if let Err(fail) = vpn::agent_tcp_result(status) {
@@ -423,7 +423,7 @@ pub(super) fn on_ping(ctx: &Arc<Ctx>, echo: Echo, packet: Vec<u8>) {
     if !ctx.agent.up() || !ctx.agent.can_ping.load(Ordering::Relaxed) {
         refuse(ctx, &packet);
         if ctx.agent.up() {
-            ctx.note(format!("ping {}", echo.dst), format!("ping {}: the account you log in with may not ping on the device (Linux: net.ipv4.ping_group_range).", echo.dst));
+            ctx.note(format!("ping {}", echo.dst), wire!("ping {}: the account you log in with may not ping on the device (Linux: net.ipv4.ping_group_range).", echo.dst));
         } else {
             ctx.refused(&Refused::Ping(echo.dst));
         }
@@ -438,7 +438,7 @@ pub(super) fn on_ping(ctx: &Arc<Ctx>, echo: Echo, packet: Vec<u8>) {
             }
             Some(agent::PONG_NOT_ALLOWED) => {
                 refuse(&ctx, &packet);
-                ctx.note(format!("ping {}", echo.dst), format!("ping {}: the account you log in with may not ping on the device (Linux: net.ipv4.ping_group_range).", echo.dst));
+                ctx.note(format!("ping {}", echo.dst), wire!("ping {}: the account you log in with may not ping on the device (Linux: net.ipv4.ping_group_range).", echo.dst));
             }
             // 沒回應就像真的網路一樣不回。/ No answer, like a real network.
             _ => {}
@@ -451,7 +451,7 @@ pub(super) async fn udp_out(ctx: Arc<Ctx>, d: Datagram) {
     let to = match ctx.real_ip(*d.dst.ip()).await {
         Ok(ip) => SocketAddrV4::new(ip, d.dst.port()),
         Err(why) => {
-            ctx.note(format!("udp {}", d.dst), format!("UDP to {}: {why}", d.dst));
+            ctx.note(format!("udp {}", d.dst), wire!("UDP to {}: {why}", d.dst));
             return;
         }
     };

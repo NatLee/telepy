@@ -30,6 +30,11 @@ pub fn width(s: &str) -> usize {
     s.chars().map(cell_width).sum()
 }
 
+/// 補空白到 `cells` 格（`{:<12}` 數的是字數，中文一個字兩格，欄就歪了）。/ Padded with blanks to `cells` (`{:<12}` counts characters; a Chinese one takes two cells, and the column goes crooked).
+pub fn pad(s: &str, cells: usize) -> String {
+    format!("{s}{}", " ".repeat(cells.saturating_sub(width(s))))
+}
+
 pub fn render(headers: &[&str], rows: &[Vec<String>]) -> String {
     render_styled(headers, rows, false, |_, _| color::PLAIN)
 }
@@ -228,10 +233,10 @@ pub fn ago(iso: Option<&str>, now: i64) -> String {
     let Some(t) = parse_iso(iso) else { return iso.to_string() };
     let s = now.saturating_sub(t).max(0);
     match s {
-        0..=59 => format!("{s}s ago"),
-        60..=3599 => format!("{}m ago", s / 60),
-        3600..=86_399 => format!("{}h ago", s / 3600),
-        _ => format!("{}d ago", s / 86_400),
+        0..=59 => tr!("{s}s ago"),
+        60..=3599 => tr!("{}m ago", s / 60),
+        3600..=86_399 => tr!("{}h ago", s / 3600),
+        _ => tr!("{}d ago", s / 86_400),
     }
 }
 

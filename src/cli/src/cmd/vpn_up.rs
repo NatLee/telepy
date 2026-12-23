@@ -349,7 +349,9 @@ pub(crate) fn vpn_line_at(line: &str, width: Option<usize>, on: bool) -> String 
         vpn::Tone::Dim => color::DIM,
         vpn::Tone::Warn => color::WARN,
     };
-    let tones = vpn::tones(line);
+    let said = in_words(vpn::tones(line));
+    let tones: Vec<(vpn::Tone, &str)> = said.iter().map(|(tone, text)| (*tone, text.as_str())).collect();
+    let line = tones.iter().map(|(_, text)| *text).collect::<String>();
     let Some(width) = width else {
         return tones.into_iter().map(|(tone, text)| color::paint(on, style(tone), text)).collect();
     };
@@ -360,12 +362,33 @@ pub(crate) fn vpn_line_at(line: &str, width: Option<usize>, on: bool) -> String 
             lines.iter().enumerate().map(|(i, l)| format!("{}{}", if i == 0 { color::paint(on, color::DIM, label) } else { " ".repeat(column) }, color::paint(on, style(*tone), l))).collect::<Vec<_>>().join("\n")
         }
         [(vpn::Tone::Good, head), (vpn::Tone::Plain, _)] => {
-            let lines = ui::wrap_hanging(line, width, width.saturating_sub(2));
+            let lines = ui::wrap_hanging(&line, width, width.saturating_sub(2));
             lines.iter().enumerate().map(|(i, l)| if i == 0 { format!("{}{}", color::paint(on, style(vpn::Tone::Good), head), l.strip_prefix(head).unwrap_or(l)) } else { format!("  {l}") }).collect::<Vec<_>>().join("\n")
         }
-        [(tone, _)] => ui::wrap(line, width).iter().map(|l| color::paint(on, style(*tone), l)).collect::<Vec<_>>().join("\n"),
+        [(tone, _)] => ui::wrap(&line, width).iter().map(|l| color::paint(on, style(*tone), l)).collect::<Vec<_>>().join("\n"),
         _ => tones.into_iter().map(|(tone, text)| color::paint(on, style(tone), text)).collect(),
     }
+}
+
+/// 引擎說的是英文（`lang/wire.rs`）：語氣照英文分好之後，才把每一段換成這次的語言。
+/// The engine speaks English (`lang/wire.rs`): each piece is put into this run's language only after the tones were read from the English.
+fn in_words(tones: Vec<(vpn::Tone, &str)>) -> Vec<(vpn::Tone, String)> {
+    let said = lang::wire::said;
+    match tones.as_slice() {
+        _ if lang::current() == lang::Lang::En => {}
+        [(vpn::Tone::Dim, label), (tone, text)] if label.starts_with("  ") => {
+            return vec![(vpn::Tone::Dim, format!("  {}", table::pad(&said(label.trim()), 9))), (*tone, said(text))];
+        }
+        [(vpn::Tone::Good, up), (vpn::Tone::Plain, rest)] => {
+            let (up, line) = (said(up), said(&format!("{up}{rest}")));
+            if let Some(rest) = line.strip_prefix(&up).map(str::to_string) {
+                return vec![(vpn::Tone::Good, up), (vpn::Tone::Plain, rest)];
+            }
+        }
+        [(tone, text)] => return vec![(*tone, said(text))],
+        _ => {}
+    }
+    tones.into_iter().map(|(tone, text)| (tone, text.to_string())).collect()
 }
 
 /// 特權那一半在另一個程序時，怎麼把它叫起來。/ How the privileged half is started when it is another process.
@@ -387,10 +410,10 @@ fn far_engine(exe: &std::path::Path, helper: &vpn::Helper, how: Far) -> Result<i
             ui::tell(color::PLAIN, "Bringing up the network device needs admin rights here: sudo may ask for your password.");
             // 標準輸入是一條管子：關掉它就是請引擎收工（sudo 問密碼用的是終端機本身，不是標準輸入）。
             // Standard input is a pipe: closing it asks the engine to stop (sudo asks for the password on the terminal itself, not on standard input).
-            // sudo 不把環境變數帶過去（`NO_COLOR`、`TELEPY_PLAIN`），所以顏色與排版的決定用參數交給特權那一半：它印在同一個終端機上。
-            // sudo passes no environment on (`NO_COLOR`, `TELEPY_PLAIN`), so the colour and layout decisions go to the
-            // privileged half as arguments: it prints on the same terminal.
-            let mut look = vec!["--color", if color::enabled(color::Stream::Err) { "always" } else { "never" }];
+            // sudo 不把環境變數帶過去（`NO_COLOR`、`TELEPY_PLAIN`、`TELEPY_LANG`），所以顏色、排版與語言的決定用參數交給特權那一半：它印在同一個終端機上。
+            // sudo passes no environment on (`NO_COLOR`, `TELEPY_PLAIN`, `TELEPY_LANG`), so the colour, layout and
+            // language decisions go to the privileged half as arguments: it prints on the same terminal.
+            let mut look = vec!["--color", if color::enabled(color::Stream::Err) { "always" } else { "never" }, "--speak", lang::current().code()];
             if ui::forced_plain() {
                 look.push("--plain");
             }
@@ -468,6 +491,9 @@ pub(crate) fn run_helper(a: &VpnHelperArgs, stop: Option<std::sync::Arc<std::syn
 /// `telepy _vpn` (root / an administrator): the device, routes, DNS, until stopped. With `--control` it connects back to
 /// the `telepy vpn` that started it: output goes there and a dropped line ends it (the Windows prompt's way).
 pub(crate) fn vpn_helper(a: &VpnHelperArgs) -> Result<i32> {
+    if let Some(chosen) = a.speak.as_deref().and_then(lang::Lang::of_tag) {
+        lang::set(chosen);
+    }
     if let Some(addr) = a.control {
         use std::io::Write;
         let token = std::fs::read(a.control_token.as_ref().ok_or_else(|| anyhow!("--control needs --control-token"))?).context("reading the token of the telepy vpn that started this")?;
@@ -495,7 +521,7 @@ pub(crate) fn vpn_helper(a: &VpnHelperArgs) -> Result<i32> {
             });
             stop
         });
-        run_helper(a, stop)?;
+        run_helper(a, stop).map_err(|e| lang::wire::wire(&format!("{e:#}")).map_or(e, |said| anyhow!(said)))?;
         Ok(0)
     }
     #[cfg(not(unix))]

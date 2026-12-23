@@ -76,8 +76,8 @@ pub(super) fn command_of<S: AsRef<std::ffi::OsStr>>(argv: &[S]) -> Option<std::p
 }
 
 pub(super) fn run_cmd(cmd: &[String]) -> Result<()> {
-    let mut command = command_of(cmd).context("there is no command to run")?;
-    let out = command.output().with_context(|| format!("cannot run {}", cmd.first().map_or("", String::as_str)))?;
+    let mut command = command_of(cmd).context(wire_str!("there is no command to run"))?;
+    let out = command.output().with_context(|| wire!("cannot run {}", cmd.first().map_or("", String::as_str)))?;
     if !out.status.success() {
         // netsh 把錯誤印在 stdout（而且是系統語言的編碼）。/ netsh prints its errors on stdout (in the system's own encoding).
         let said = if out.stderr.iter().any(|b| !b.is_ascii_whitespace()) { &out.stderr } else { &out.stdout };

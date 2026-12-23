@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::color::{self, Stream};
+use crate::lang::noun::{self, Noun};
 use crate::{lang, table};
 
 static PLAIN: AtomicBool = AtomicBool::new(false);
@@ -782,18 +783,18 @@ pub fn footer(text: &str) {
 /// 多久以前 / 以後，用一個單位說（`3 hours ago`、`in 2 days`、`just now`）。`delta` = 那個時間減現在（秒）。
 /// How long ago or ahead, in one unit (`3 hours ago`, `in 2 days`, `just now`). `delta` = that time minus now (seconds).
 pub fn relative(delta: i64) -> String {
-    let a = delta.abs();
+    let a = delta.unsigned_abs();
     let (n, unit) = match a {
-        0..=59 => return if delta > 0 { "in a moment".into() } else { "just now".into() },
-        60..=3599 => (a / 60, "minute"),
-        3600..=86_399 => (a / 3600, "hour"),
-        _ => (a / 86_400, "day"),
+        0..=59 => return if delta > 0 { ts!("in a moment").into() } else { ts!("just now").into() },
+        60..=3599 => (a / 60, noun::MINUTE),
+        3600..=86_399 => (a / 3600, noun::HOUR),
+        _ => (a / 86_400, noun::DAY),
     };
-    let unit = if n == 1 { unit.to_string() } else { format!("{unit}s") };
+    let time = unit.count(usize::try_from(n).unwrap_or(usize::MAX));
     if delta > 0 {
-        format!("in {n} {unit}")
+        tr!("in {time}")
     } else {
-        format!("{n} {unit} ago")
+        tr!("{time} ago")
     }
 }
 
@@ -851,7 +852,7 @@ pub fn clip(text: &str, max: usize) -> String {
 }
 
 /// `1 host`、`3 hosts`。
-pub fn count(n: usize, of: crate::lang::noun::Noun) -> String {
+pub fn count(n: usize, of: Noun) -> String {
     of.count(n)
 }
 
@@ -946,12 +947,12 @@ pub fn size(n: u64) -> String {
 pub fn secs(d: Duration) -> String {
     let s = d.as_secs_f64();
     if s < 10.0 {
-        format!("{s:.1} s")
+        tr!("{s:.1} s")
     } else if s < 60.0 {
-        format!("{} s", s.round() as u64)
+        tr!("{s} s", s = s.round() as u64)
     } else {
         let s = s.round() as u64;
-        format!("{} min {} s", s / 60, s % 60)
+        tr!("{} min {} s", s / 60, s % 60)
     }
 }
 
@@ -983,7 +984,7 @@ pub const STALLED: Duration = Duration::from_secs(3);
 /// the numbers matter more than the whole name. No rate is guessed in the first half second.
 pub fn progress_line(label: &str, done: u64, total: Option<u64>, elapsed: Duration, idle: Duration, cols: usize, colour: bool) -> String {
     let rate = (elapsed >= Duration::from_millis(500)).then(|| done as f64 / elapsed.as_secs_f64()).filter(|r| *r > 0.0);
-    let stalled = (idle >= STALLED).then(|| format!("no data for {} s", idle.as_secs()));
+    let stalled = (idle >= STALLED).then(|| tr!("no data for {} s", idle.as_secs()));
     let dim = |t: &str| color::paint(colour, color::DIM, t);
     // 說明最多這麼寬：留 `rest` 給後面的，但在放得下時至少 20 格。/ The label's most: leaves `rest` for what follows, but keeps 20 cells while they fit.
     let cut_to = |rest: usize, least: usize| {
@@ -1023,7 +1024,7 @@ pub fn progress_line(label: &str, done: u64, total: Option<u64>, elapsed: Durati
             } else if let Some(r) = rate {
                 tail.push(format!("{}/s", size(r as u64)));
                 if extras == 3 && done < total {
-                    tail.push(format!("{} left", secs(Duration::try_from_secs_f64((total.saturating_sub(done) as f64 / r).min(5999.0)).unwrap_or_default())));
+                    tail.push(tr!("{} left", secs(Duration::try_from_secs_f64((total.saturating_sub(done) as f64 / r).min(5999.0)).unwrap_or_default())));
                 }
             }
         }
@@ -1333,10 +1334,7 @@ mod tests {
     /// an English word and a command after a colon stay whole.
     #[test]
     fn chinese_and_japanese_wrap_between_characters() {
-        lang::speaking(lang::Lang::ZhTw, wrapped_between_characters);
-    }
-
-    fn wrapped_between_characters() {
+        let _said = lang::Speaking::now(lang::Lang::ZhTw);
         assert_eq!(wrap("這台裝置目前離線，所以連不上。", 12), ["這台裝置目前", "離線，所以連", "不上。"]);
         // 句讀不放在行首：前一個字跟著下來。/ No closing mark starts a line: the character before it comes along.
         assert_eq!(wrap("這台裝置目前，離線。", 12), ["這台裝置目", "前，離線。"]);

@@ -115,6 +115,9 @@ pub struct VpnHelperArgs {
     /// Stop once standard input closes (how the telepy vpn that started this through sudo says "stop")
     #[arg(long = "stop-stdin")]
     pub stop_stdin: bool,
+    /// The language the telepy that started it speaks (sudo passes no environment on)
+    #[arg(long)]
+    pub speak: Option<String>,
 }
 
 #[derive(Args, Debug)]
@@ -187,4 +190,7 @@ pub struct UpdateHelperArgs {
     /// Trust these release keys instead of the built-in ones (a mirror that signs with its own)
     #[arg(long)]
     pub trust: Option<String>,
+    /// The language the telepy that started it speaks (sudo passes no environment on)
+    #[arg(long)]
+    pub speak: Option<String>,
 }

@@ -1,130 +1,158 @@
 {
-  "move": {
-    "zh-TW": "移動",
-    "ja": "移動"
-  },
-  "select": {
-    "zh-TW": "勾選",
-    "ja": "選択"
-  },
-  "page": {
-    "zh-TW": "翻頁",
-    "ja": "ページ"
-  },
-  "complete": {
-    "zh-TW": "補完",
-    "ja": "補完"
-  },
-  "all": {
-    "zh-TW": "全部",
-    "ja": "すべて"
-  },
-  "cancel": {
-    "zh-TW": "取消",
-    "ja": "キャンセル"
-  },
-  "Select with Space first": {
-    "zh-TW": "先用空白鍵勾選",
-    "ja": "先にスペースキーで選択"
-  },
-  "Nothing matches": {
-    "zh-TW": "沒有符合的",
-    "ja": "一致するものがありません"
-  },
-  "{n} more": {
-    "zh-TW": "還有 {n} 個",
-    "ja": "ほか {n} 件"
-  },
-  "{shown} of {total}": {
-    "zh-TW": "{shown}／{total}",
-    "ja": "{shown}／{total}"
-  },
-  "{0}-{1} of {shown}": {
-    "zh-TW": "{0}-{1}／{shown}",
-    "ja": "{0}-{1}／{shown}"
-  },
-  "{count}, {n} selected": {
-    "zh-TW": "{count}，已勾選 {n} 個",
-    "ja": "{count}、{n} 件選択中"
-  },
-  "What do you want to do?": {
-    "zh-TW": "你想做什麼？",
-    "ja": "何をしますか？"
-  },
-  "type a word: port, copy, vpn…": {
-    "zh-TW": "打字搜尋：port、複製、vpn…",
-    "ja": "入力して検索：port、コピー、vpn…"
-  },
-  "show it": {
-    "zh-TW": "看範例",
-    "ja": "表示"
-  },
-  "Examples:": {
-    "zh-TW": "範例：",
-    "ja": "例："
-  },
-  "More:": {
-    "zh-TW": "更多：",
-    "ja": "詳しくは："
-  },
-  "No examples for `telepy {command}` yet; try `telepy {command} --help`.": {
-    "zh-TW": "`telepy {command}` 還沒有範例；看看 `telepy {command} --help`。",
-    "ja": "`telepy {command}` の例はまだありません。`telepy {command} --help` をご覧ください。"
+  "Examples by topic": {
+    "ja": "トピック別の例",
+    "zh-TW": "依主題看範例"
   },
   "Examples for \"{said}\"": {
-    "zh-TW": "「{said}」的範例",
-    "ja": "「{said}」の例"
+    "ja": "「{said}」の例",
+    "zh-TW": "「{said}」的範例"
   },
-  "{more} more match; another word narrows it down.": {
-    "zh-TW": "還有 {more} 個符合；再加一個字可以縮小範圍。",
-    "ja": "ほかに {more} 件一致します。語を足すと絞り込めます。"
+  "Examples:": {
+    "ja": "例：",
+    "zh-TW": "範例："
+  },
+  "More: ": {
+    "ja": "詳しくは：",
+    "zh-TW": "更多："
   },
   "No example has '{said}' in it, and it is neither a topic ({0}) nor a command.": {
-    "zh-TW": "沒有範例提到「{said}」，它也不是主題（{0}）或指令。",
-    "ja": "「{said}」を含む例はなく、トピック（{0}）でもコマンドでもありません。"
+    "ja": "「{said}」を含む例はなく、トピック（{0}）でもコマンドでもありません。",
+    "zh-TW": "沒有範例提到「{said}」，它也不是主題（{0}）或指令。"
   },
-  "SSH key": {
-    "zh-TW": "SSH 金鑰",
-    "ja": "SSH 鍵"
+  "No examples for `telepy {command}` yet; try `telepy {command} --help`.": {
+    "ja": "`telepy {command}` の例はまだありません。`telepy {command} --help` をご覧ください。",
+    "zh-TW": "`telepy {command}` 還沒有範例；看看 `telepy {command} --help`。"
   },
-  "SSH key: yours has to be in Telepy (telepy keys add).": {
-    "zh-TW": "SSH 金鑰：你的金鑰要先加進 Telepy（telepy keys add）。",
-    "ja": "SSH 鍵：先に自分の鍵を Telepy に登録してください（telepy keys add）。"
-  },
-  "tunnels:manage: needs an API token with that scope.": {
-    "zh-TW": "tunnels:manage：需要有這個 scope 的 API token。",
-    "ja": "tunnels:manage：このスコープを持つ API トークンが必要です。"
-  },
-  "{scopes}: tick it when you sign in (telepy login).": {
-    "zh-TW": "{scopes}：登入（telepy login）時要勾選。",
-    "ja": "{scopes}：サインイン（telepy login）のときにチェックを入れてください。"
-  },
-  "{scopes}: tick them when you sign in (telepy login).": {
-    "zh-TW": "{scopes}：登入（telepy login）時都要勾選。",
-    "ja": "{scopes}：サインイン（telepy login）のときに、それぞれチェックを入れてください。"
-  },
-  "The names are your own; replace what is still in <…>.": {
-    "zh-TW": "名稱已經換成你自己的；還寫著 <…> 的地方請自己填。",
-    "ja": "名前はご自分のものに置き換えてあります。<…> の部分は書き換えてください。"
-  },
-  "The names are your own: change them to the ones you mean.": {
-    "zh-TW": "名稱已經換成你自己的，想連別台就改掉。",
-    "ja": "名前はご自分のものです。使いたいものに変えてください。"
+  "Nothing matches": {
+    "ja": "一致するものがありません",
+    "zh-TW": "沒有符合的"
   },
   "Replace what is in <…>. Once `telepy ls` has run, your own devices are filled in here.": {
-    "zh-TW": "<…> 裡的請換成你自己的。執行過一次 `telepy ls` 之後，這裡就會直接寫你的裝置。",
-    "ja": "<…> の部分を書き換えてください。一度 `telepy ls` を実行すると、ここに自分のデバイスが入ります。"
+    "ja": "<…> の部分を書き換えてください。一度 `telepy ls` を実行すると、ここに自分のデバイスが入ります。",
+    "zh-TW": "<…> 裡的請換成你自己的。執行過一次 `telepy ls` 之後，這裡就會直接寫你的裝置。"
   },
-  "Examples by topic": {
-    "zh-TW": "依主題看範例",
-    "ja": "トピック別の例"
+  "SSH key": {
+    "ja": "SSH 鍵",
+    "zh-TW": "SSH 金鑰"
   },
-  "telepy examples <topic>, or by command: telepy examples lan wake": {
-    "zh-TW": "telepy examples <主題>，也可以查指令：telepy examples lan wake",
-    "ja": "telepy examples <トピック>。コマンドでも探せます：telepy examples lan wake"
+  "SSH key: yours has to be in Telepy (telepy keys add).": {
+    "ja": "SSH 鍵：先に自分の鍵を Telepy に登録してください（telepy keys add）。",
+    "zh-TW": "SSH 金鑰：你的金鑰要先加進 Telepy（telepy keys add）。"
+  },
+  "Select with Space first": {
+    "ja": "先にスペースキーで選択",
+    "zh-TW": "先用空白鍵勾選"
+  },
+  "The names are your own: change them to the ones you mean.": {
+    "ja": "名前はご自分のものです。使いたいものに変えてください。",
+    "zh-TW": "名稱已經換成你自己的，想連別台就改掉。"
+  },
+  "The names are your own; replace what is still in <…>.": {
+    "ja": "名前はご自分のものに置き換えてあります。<…> の部分は書き換えてください。",
+    "zh-TW": "名稱已經換成你自己的；還寫著 <…> 的地方請自己填。"
   },
   "The output is from a sample run; yours has your own names in it.": {
-    "zh-TW": "輸出是範例執行的樣子（英文版）；你自己執行時會是你的名稱。",
-    "ja": "出力は実行例（英語表示）です。実際にはご自分の名前で表示されます。"
+    "ja": "出力は実行例（英語表示）です。実際にはご自分の名前で表示されます。",
+    "zh-TW": "輸出是範例執行的樣子（英文版）；你自己執行時會是你的名稱。"
+  },
+  "What do you want to do?": {
+    "ja": "何をしますか？",
+    "zh-TW": "你想做什麼？"
+  },
+  "What would you like to do?": {
+    "ja": "何をしますか？",
+    "zh-TW": "想做什麼？"
+  },
+  "all": {
+    "ja": "すべて",
+    "zh-TW": "全部"
+  },
+  "as it is, with nothing more": {
+    "ja": "このまま、何も付けずに",
+    "zh-TW": "就這樣執行，不加別的"
+  },
+  "back": {
+    "ja": "戻る",
+    "zh-TW": "回上一層"
+  },
+  "cancel": {
+    "ja": "キャンセル",
+    "zh-TW": "取消"
+  },
+  "choose": {
+    "ja": "選ぶ",
+    "zh-TW": "選"
+  },
+  "complete": {
+    "ja": "補完",
+    "zh-TW": "補完"
+  },
+  "help": {
+    "ja": "ヘルプ",
+    "zh-TW": "看說明"
+  },
+  "move": {
+    "ja": "移動",
+    "zh-TW": "移動"
+  },
+  "page": {
+    "ja": "ページ",
+    "zh-TW": "翻頁"
+  },
+  "select": {
+    "ja": "選択",
+    "zh-TW": "勾選"
+  },
+  "show it": {
+    "ja": "表示",
+    "zh-TW": "看範例"
+  },
+  "telepy examples <topic>, or by command: telepy examples lan wake": {
+    "ja": "telepy examples <トピック>。コマンドでも探せます：telepy examples lan wake",
+    "zh-TW": "telepy examples <主題>，也可以查指令：telepy examples lan wake"
+  },
+  "telepy {0}: choose what to do": {
+    "ja": "telepy {0}：することを選ぶ",
+    "zh-TW": "telepy {0}：選要做的事"
+  },
+  "tunnels:manage: needs an API token with that scope.": {
+    "ja": "tunnels:manage：このスコープを持つ API トークンが必要です。",
+    "zh-TW": "tunnels:manage：需要有這個 scope 的 API token。"
+  },
+  "type a word: port, copy, vpn…": {
+    "ja": "入力して検索：port、コピー、vpn…",
+    "zh-TW": "打字搜尋：port、複製、vpn…"
+  },
+  "type to search": {
+    "ja": "入力で検索",
+    "zh-TW": "打字就搜尋"
+  },
+  "{0}-{1} of {shown}": {
+    "ja": "{0}-{1}／{shown}",
+    "zh-TW": "{0}-{1}／{shown}"
+  },
+  "{count}, {n} selected": {
+    "ja": "{count}、{n} 件選択中",
+    "zh-TW": "{count}，已勾選 {n} 個"
+  },
+  "{more} more match; another word narrows it down.": {
+    "ja": "ほかに {more} 件一致します。語を足すと絞り込めます。",
+    "zh-TW": "還有 {more} 個符合；再加一個字可以縮小範圍。"
+  },
+  "{n} more": {
+    "ja": "ほか {n} 件",
+    "zh-TW": "還有 {n} 個"
+  },
+  "{scopes}: tick it when you sign in (telepy login).": {
+    "ja": "{scopes}：サインイン（telepy login）のときにチェックを入れてください。",
+    "zh-TW": "{scopes}：登入（telepy login）時要勾選。"
+  },
+  "{scopes}: tick them when you sign in (telepy login).": {
+    "ja": "{scopes}：サインイン（telepy login）のときに、それぞれチェックを入れてください。",
+    "zh-TW": "{scopes}：登入（telepy login）時都要勾選。"
+  },
+  "{shown} of {total}": {
+    "ja": "{shown}／{total}",
+    "zh-TW": "{shown}／{total}"
   }
 }

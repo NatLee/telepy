@@ -104,7 +104,7 @@ fn paths(cmd: &clap::Command, ex: &Example) -> Vec<Vec<String>> {
 }
 
 /// 某個子指令（含它下面的）的範例。/ The examples of a subcommand and the ones below it.
-pub(super) fn examples_under(cmd: &clap::Command, prefix: &[String]) -> Vec<&'static Example> {
+pub(crate) fn examples_under(cmd: &clap::Command, prefix: &[String]) -> Vec<&'static Example> {
     EXAMPLES.iter().filter(|ex| paths(cmd, ex).iter().any(|p| p.starts_with(prefix))).collect()
 }
 

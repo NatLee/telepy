@@ -23,11 +23,14 @@ nouns! {
     ACCOUNT = "account", "accounts";
     BROWSER = "browser", "browsers";
     COMMAND = "command", "commands";
+    DAY = "day", "days";
     DEVICE = "device", "devices";
     EXAMPLE = "example", "examples";
     HOST = "host", "hosts";
+    HOUR = "hour", "hours";
     KEY = "key", "keys";
     MACHINE = "machine", "machines";
+    MINUTE = "minute", "minutes";
     OLDER_HOST = "older Telepy host", "older Telepy hosts";
     PORT = "port", "ports";
     RECORDING = "recording", "recordings";

@@ -34,11 +34,11 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
                 builder = builder.wintun_file(dll.display().to_string());
             }
         }
-        let how = if cfg!(windows) { "open the terminal as administrator" } else { "run as root / with sudo" };
-        let dev = builder.build_async().with_context(|| format!("cannot create the network device ({how})"))?;
-        let shown = dev.name().context("the network device has no name")?;
+        let how = if cfg!(windows) { wire_str!("open the terminal as administrator") } else { wire_str!("run as root / with sudo") };
+        let dev = builder.build_async().with_context(|| wire!("cannot create the network device ({how})"))?;
+        let shown = dev.name().context(wire_str!("the network device has no name"))?;
         // 指令裡怎麼指這張網卡：Windows 用介面編號，其他用名字。/ How commands name the device: its interface index on Windows, its name elsewhere.
-        let name = if cfg!(windows) { dev.if_index().context("the network device has no interface index")?.to_string() } else { shown.clone() };
+        let name = if cfg!(windows) { dev.if_index().context(wire_str!("the network device has no interface index"))?.to_string() } else { shown.clone() };
         // 先收回上一次被硬砍時留下的，再開這一次的記錄。/ First undo what a killed earlier run left, then open this run's record.
         sweep_leftovers();
         let _ledger = Ledger::open();
@@ -76,7 +76,7 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
             }
         }
         for cmd in vpn::route_commands(os(), &name, &routed) {
-            if let Err(e) = run_cmd_settled(&cmd).with_context(|| format!("adding the route ({})", cmd.join(" "))) {
+            if let Err(e) = run_cmd_settled(&cmd).with_context(|| wire!("adding the route ({})", cmd.join(" "))) {
                 undo_bypass(&bypass);
                 return Err(e);
             }
@@ -101,28 +101,28 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
         };
         let nets = o.nets.iter().map(Net::to_string).collect::<Vec<_>>().join(", ");
         let everything = o.nets.iter().any(|n| n.prefix == 0);
-        let nets = if everything { "everything".to_string() } else { nets };
+        let nets = if everything { wire_str!("everything").to_string() } else { nets };
         // 一件事一行、標籤對齊，不擠成一長串。/ One thing a line with aligned labels, not one long run of text.
         say!("VPN up on {shown}: {nets}");
-        say!("{}", vpn::up_line("carried", if o.agent.is_some() { "TCP and DNS; asking the device's carrier for ping and UDP" } else { "TCP and DNS; not ping or other UDP" }));
+        say!("{}", vpn::up_line("carried", if o.agent.is_some() { wire_str!("TCP and DNS; asking the device's carrier for ping and UDP") } else { wire_str!("TCP and DNS; not ping or other UDP") }));
         if !everything {
             say!("{}", vpn::up_line("rest", vpn::REST_NOTE));
         }
         match (dns.domains.is_empty(), o.dns_server) {
             (true, _) => {}
-            (false, Some(server)) => say!("{}", vpn::up_line("names", &format!("under {} are asked of {server}", dns.domains.join(", ")))),
-            (false, None) => say!("{}", vpn::up_line("names", &format!("under {} are found by the device", dns.domains.join(", ")))),
+            (false, Some(server)) => say!("{}", vpn::up_line("names", &wire!("under {} are asked of {server}", dns.domains.join(", ")))),
+            (false, None) => say!("{}", vpn::up_line("names", &wire!("under {} are found by the device", dns.domains.join(", ")))),
         }
         if let Some(ips) = bypass.as_ref().and_then(|b| b.lock().ok().filter(|b| !b.added.is_empty()).map(|b| b.added.iter().map(Ipv4Addr::to_string).collect::<Vec<_>>().join(", "))) {
-            say!("{}", vpn::up_line("kept", &format!("the Telepy server ({ips}) stays on your own network")));
+            say!("{}", vpn::up_line("kept", &wire!("the Telepy server ({ips}) stays on your own network")));
         }
         match already {
             0 => {}
-            1 => say!("{}", vpn::up_line("kept", "1 computer connected to this one keeps its own path")),
-            n => say!("{}", vpn::up_line("kept", &format!("{n} computers connected to this one keep their own path"))),
+            1 => say!("{}", vpn::up_line("kept", wire_str!("1 computer connected to this one keeps its own path"))),
+            n => say!("{}", vpn::up_line("kept", &wire!("{n} computers connected to this one keep their own path"))),
         }
         if o.block_v6 {
-            say!("{}", vpn::up_line("IPv6", "refused while it runs, so nothing leaves around the VPN"));
+            say!("{}", vpn::up_line("IPv6", wire_str!("refused while it runs, so nothing leaves around the VPN")));
         }
         say!("  Press Ctrl-C to stop.");
         let block_v6 = o.block_v6;
@@ -350,7 +350,7 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
                         }
                     }
                     Ok(_) => {}
-                    Err(e) => break Err(anyhow!("the network stack stopped: {e:?}")),
+                    Err(e) => break Err(anyhow!(wire!("the network stack stopped: {e:?}"))),
                 },
                 // `sig_tx` 還在這個範圍裡，所以 None 不會出現。/ `sig_tx` is still in scope, so this never yields None.
                 Some(()) = sig_rx.recv() => break Ok(()),

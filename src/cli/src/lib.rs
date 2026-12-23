@@ -22,6 +22,19 @@ extern crate telepy_tr;
 /// 巨集展開成 `::telepy_cli::lang::…`，在這個 crate 裡也要找得到。/ The macros expand to `::telepy_cli::lang::…`, which has to resolve inside this crate as well.
 extern crate self as telepy_cli;
 
+/// VPN 特權那一半說的一句英文（使用者這一側才翻，見 `lang/wire.rs`）：就是 `format!`，但檢查會要求它有翻譯。
+/// An English sentence of the VPN's privileged half (translated on the user's side, see `lang/wire.rs`): plain `format!`, but the check wants its translation.
+macro_rules! wire {
+    ($($t:tt)*) => { format!($($t)*) };
+}
+
+/// 同 `wire!`，沒有值的一句。/ Like `wire!`, a sentence without values.
+macro_rules! wire_str {
+    ($text:literal) => {
+        $text
+    };
+}
+
 pub mod account;
 pub mod activity;
 pub mod admin_users;
@@ -274,7 +287,7 @@ fn run_command_inner(cli: Cli) -> Result<i32> {
         },
         // sudo 跑的特權部分：不用登入（root 沒有你的登入資料，需要的都在參數裡）。/ Run under sudo: everything it needs is in its arguments.
         Cmd::VpnHelper(a) => vpn_helper(&a),
-        Cmd::UpdateHelper(a) => update_rights::helper(a.trust.as_deref()),
+        Cmd::UpdateHelper(a) => update_rights::helper(a.trust.as_deref(), a.speak.as_deref()),
         Cmd::VpnService(a) => vpn_service_cmd(&a.action),
         Cmd::VpnServiceHelper(a) => vpn_service_helper(&a),
         // 只讀寫本機的檔，不用登入。/ Only touches a local file: no sign-in needed.
