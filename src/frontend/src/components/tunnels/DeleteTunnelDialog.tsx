@@ -29,7 +29,7 @@ import { cn } from "@/lib/utils";
 import { activeNumber } from "@/lib/progressSteps";
 import type { SpotState } from "@/lib/flow";
 import type { StepState } from "@/lib/progressSteps";
-import { deleteSteps, deleteVerdict, flowStates, stepLine, waitingOnDevice, type DeleteStepView } from "@/lib/deleteTunnel";
+import { deleteSteps, deleteVerdict, flowStates, onlyWatching, stepLine, waitingOnDevice, type DeleteStepView } from "@/lib/deleteTunnel";
 import { useDeleteTunnel, type DeleteCheck, type DeleteCheckGrant, type DeleteOptions, type DeleteReport, type GrantChoice, type ServiceItem, type ServiceRemoval } from "@/hooks/useDeleteTunnel";
 import { DeleteImpactMap } from "./DeleteImpactMap";
 
@@ -55,20 +55,31 @@ export function DeleteTunnelDialog({ isOpen, tunnelId, name, onClose, onDeleted 
     const seen = check && report ? { ...check, online: report.online ?? check.online } : check;
     const views = seen ? deleteSteps(seen.online, options.removeService, report?.steps ?? d.events, phase) : [];
     const current = activeNumber(views);
+    // 通道已經刪掉、只是在看裝置會不會又來：不必陪到最後。/ The tunnel is gone and only its device is being watched: nobody
+    // has to stay for that.
+    const watching = running && onlyWatching(views);
+    const close = () => {
+        if (watching) d.leave();
+        onClose();
+    };
 
     return (
         <Modal
             isOpen={isOpen}
-            onClose={running ? () => {} : onClose}
-            title={report ? t("deleteTunnel.doneTitle") : running ? t("deleteTunnel.runningTitle", { name }) : t("tunnels.deleteTitle")}
-            description={report ? tn("deleteTunnel.doneDescription", { name: strong }) : running ? t("deleteTunnel.runningDescription") : tn("deleteTunnel.description", { name: strong })}
-            icon={report ? <Check /> : <Trash2 />}
-            tone={report ? "default" : "danger"}
+            onClose={running && !watching ? () => {} : close}
+            title={report || watching ? t("deleteTunnel.doneTitle") : running ? t("deleteTunnel.runningTitle", { name }) : t("tunnels.deleteTitle")}
+            description={report ? tn("deleteTunnel.doneDescription", { name: strong }) : watching ? t("deleteTunnel.watchingDescription") : running ? t("deleteTunnel.runningDescription") : tn("deleteTunnel.description", { name: strong })}
+            icon={report || watching ? <Check /> : <Trash2 />}
+            tone={report || watching ? "default" : "danger"}
             size="4xl"
             isLoading={d.loading}
             footer={
                 report ? (
                     <Button type="button" onClick={onClose}>
+                        {t("common.close")}
+                    </Button>
+                ) : watching ? (
+                    <Button type="button" onClick={close}>
                         {t("common.close")}
                     </Button>
                 ) : (
@@ -242,7 +253,7 @@ function PlanView({
     );
 }
 
-/** 第五步裡每個 MCP app 與 CLI 登入的選擇，分兩份清單。/ Each MCP app's and CLI sign-in's choice, inside step 5, in a list each. */
+/** 「從 Telepy 刪除」那一步裡每個 MCP app 與 CLI 登入的選擇，分兩份清單。/ Each MCP app's and CLI sign-in's choice, inside the step that deletes it from Telepy, in a list each. */
 function AppChoices({ grants, choiceFor, setGrantChoice }: { grants: DeleteCheckGrant[]; choiceFor: (g: DeleteCheckGrant) => GrantChoice; setGrantChoice: (id: number, choice: GrantChoice) => void }) {
     const { t } = useI18n();
     // 只限這條的「撤銷 / 留著」,涵蓋多條的「只拿掉這條 / 整個撤銷」；CLI 登入的撤銷就是登出。/ Single-tunnel apps revoke /

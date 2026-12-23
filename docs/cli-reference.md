@@ -68,7 +68,7 @@ In a terminal, a command that lacks only *which one* shows a list to pick from i
 | `telepy rejoin <tunnel> --here` | The same on this computer, which must be the tunnel's device; asks first (`--yes` skips it), refused over SSH | `tunnels:join` |
 | `telepy rejoin <tunnel> --now` | Telepy runs that rejoin on the device itself, through its tunnel (owner only; Linux, OpenWrt and Windows); never retried | `tunnels:join`, `ssh:exec` |
 | `telepy rejoin <tunnel> --print` | A command that sets that tunnel up again on its device with its own key (owner only); `--no-sudo`, `--docker`, `--compose`, `--windows` or `--openwrt`, `--wait`, `--json` | `tunnels:join` |
-| `telepy rm <tunnel>` | Delete a tunnel for good: lists what goes with it and asks you to type its name; the device is cleaned first while it is connected. `--yes`, `--keep-device`, `--revoke-apps`, `--json` | `tunnels:delete` |
+| `telepy rm <tunnel>` | Delete a tunnel for good: lists what goes with it and asks you to type its name; while the device is connected it is cleaned too. Shows each step as it happens; Ctrl+C stops the waiting, not the delete. `--yes`, `--keep-device`, `--revoke-apps`, `--json` | `tunnels:delete` |
 | `telepy doctor` | Check the server, the sign-in, scopes, expiry, the local ssh tools and the version; `--json` | — |
 | `telepy language [en\|zh-TW\|ja\|auto]` | The language telepy speaks to you; without one, a menu (in a pipe, the code of the current one). `auto` follows this computer. No sign-in needed | — |
 | `telepy update` | Update telepy; `--check`, `--to <version>` | — |

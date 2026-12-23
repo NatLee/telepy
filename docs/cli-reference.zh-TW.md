@@ -68,7 +68,7 @@
 | `telepy rejoin <tunnel> --here` | 在這台電腦上做同一件事，它必須是那條通道的裝置；先問過你（`--yes` 跳過），在 SSH 連線裡會拒絕 | `tunnels:join` |
 | `telepy rejoin <tunnel> --now` | 由 Telepy 透過通道在裝置上執行那次重新加入（只限擁有者；Linux、OpenWrt 與 Windows）；不會重試 | `tunnels:join`、`ssh:exec` |
 | `telepy rejoin <tunnel> --print` | 在那條通道的裝置上用它自己的金鑰重新裝好通道的指令（只限擁有者）；`--no-sudo`、`--docker`、`--compose`、`--windows` 或 `--openwrt`、`--wait`、`--json` | `tunnels:join` |
-| `telepy rm <tunnel>` | 永久刪除一條通道：先列出會一起消失的東西，再請你輸入通道名稱；裝置連著時會先清理裝置。`--yes`、`--keep-device`、`--revoke-apps`、`--json` | `tunnels:delete` |
+| `telepy rm <tunnel>` | 永久刪除一條通道：先列出會一起消失的東西，再請你輸入通道名稱；裝置連著時也會清理裝置。每一步做完就顯示；按 Ctrl+C 只是不等了，刪除會繼續做完。`--yes`、`--keep-device`、`--revoke-apps`、`--json` | `tunnels:delete` |
 | `telepy doctor` | 檢查伺服器、登入、scope、到期日、本機的 ssh 工具與版本；`--json` | — |
 | `telepy language [en\|zh-TW\|ja\|auto]` | telepy 用哪個語言跟你說話；不給就用選單挑（接管線時印出目前的代號）。`auto` 跟著這台電腦。不用登入 | — |
 | `telepy update` | 更新 telepy；`--check`、`--to <version>` | — |

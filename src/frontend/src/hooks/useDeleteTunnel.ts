@@ -129,6 +129,9 @@ export function useDeleteTunnel(tunnelId: number | null, isOpen: boolean, onDele
     // pressed (one more look, then the delete) to its end: the check on screen is not replaced meanwhile, and a second
     // press does nothing.
     const starting = useRef(false);
+    // 第幾次刪除：人在最後一步先走了，那一次之後回來的結果就不再放進畫面。/ Which delete this is: once the person has
+    // left during the last step, what that one still brings back no longer goes on screen.
+    const run = useRef(0);
     const [options, setOptions] = useState<DeleteOptions>({ removeDeviceKeys: true, removeService: true });
     // 使用者改過的 app 選擇;沒改過的用預設。/ Per-app choices the user changed; the rest use the default.
     const [grantChoices, setGrantChoices] = useState<Record<number, GrantChoice>>({});
@@ -228,6 +231,7 @@ export function useDeleteTunnel(tunnelId: number | null, isOpen: boolean, onDele
         // Running from the moment of the press (the dialog cannot be closed, the button not pressed again), the look
         // that comes first included.
         starting.current = true;
+        const mine = ++run.current;
         setDeleting(true);
         setError(null);
         setEvents([]);
@@ -254,7 +258,8 @@ export function useDeleteTunnel(tunnelId: number | null, isOpen: boolean, onDele
                 return;
             }
             const qs = deleteQuery(options, data.grants.filter((g) => choiceFor(g) === "revoke").map((g) => g.id));
-            const r = await longFetch<DeleteReport>(`/api/reverse/server/keys/${tunnelId}?${qs.toString()}`, { method: "DELETE" }, { onCut: setCut });
+            const r = await longFetch<DeleteReport>(`/api/reverse/server/keys/${tunnelId}?${qs.toString()}`, { method: "DELETE" }, { onCut: (status) => mine === run.current && setCut(status) });
+            if (mine !== run.current) return;
             if (r.ok && r.body) {
                 setReport(r.body);
                 onDeleted();
@@ -262,12 +267,24 @@ export function useDeleteTunnel(tunnelId: number | null, isOpen: boolean, onDele
                 setError(formatApiError(r.body, "") || `${t("tunnels.deleteFailed")} (${r.status})`);
             }
         } catch (e) {
+            if (mine !== run.current) return;
             setError(e instanceof LongRequestLost ? t("api.cutNoResult") : e instanceof Error ? e.message : t("tunnels.deleteFailed"));
         } finally {
-            setDeleting(false);
-            starting.current = false;
+            if (mine === run.current) {
+                setDeleting(false);
+                starting.current = false;
+            }
         }
     }, [tunnelId, data, options, choiceFor, onDeleted, t]);
+
+    /** 不等最後那一步了（通道已經刪掉，只是在看裝置會不會又來）。/ Don't wait for the last step (the tunnel is gone, only
+     *  its device is still being watched). */
+    const leave = useCallback(() => {
+        run.current++;
+        starting.current = false;
+        setDeleting(false);
+        onDeleted();
+    }, [onDeleted]);
 
     /** 不再等裝置（強制刪除）：還沒做完的裝置步驟結束成「跳過」，Telepy 自己的部分照做。/ Stop waiting for the device. */
     const skipDevice = useCallback(async () => {
@@ -299,6 +316,7 @@ export function useDeleteTunnel(tunnelId: number | null, isOpen: boolean, onDele
         error,
         report,
         submit,
+        leave,
         events,
         startedAt,
         cut,

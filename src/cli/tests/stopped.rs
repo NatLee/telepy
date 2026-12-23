@@ -1,7 +1,9 @@
-//! `cp`、`exec` 做到一半被停掉（Ctrl+C、`kill`）或斷線：本機原本的檔案還在、不留半個檔案，伺服器上開著的東西有關掉。
+//! `cp`、`exec` 做到一半被停掉（Ctrl+C、`kill`）或斷線：本機原本的檔案還在、不留半個檔案，伺服器上開著的東西有關掉；
+//! `rm` 停不下來，就說清楚做到哪裡。
 //! 編好的 `telepy` 對一個假伺服器，訊號是真的。
 //! `cp` and `exec` stopped halfway (Ctrl+C, `kill`) or cut off: the file that was here is still there, no half file is left,
-//! and what was opened on the server is closed. The built `telepy` against a fake server, with real signals.
+//! and what was opened on the server is closed. `rm` cannot be called off, so it says how far it is. The built `telepy`
+//! against a fake server, with real signals.
 #![cfg(unix)]
 
 use std::io::{BufRead, Read, Write};
@@ -43,6 +45,53 @@ fn body_of(stream: &mut TcpStream, mut seen: Vec<u8>) -> String {
         }
     }
     String::from_utf8_lossy(&seen).into_owned()
+}
+
+/// 刪除：`box` 停在還沒刪掉的地方、`nas` 停在刪掉之後的最後一步，等放行；`later` 刪掉之前就斷線；`quick` 是只在做完時才回答的舊伺服器；`held` 被拒絕。
+/// A delete: `box` stops before the tunnel is gone and `nas` in the last step after it, until let go; `later` breaks off before; `quick` is an older server that answers only at the end; `held` is refused.
+fn delete_told(stream: &mut TcpStream, path: &str, told: bool, log: &Mutex<Vec<String>>, let_go: &dyn Fn()) {
+    let id = path.trim_start_matches("/api/reverse/server/keys/").split('?').next().unwrap();
+    let ends = [
+        json!({ "step": "service", "state": "done", "found": 2 }),
+        json!({ "step": "keys", "state": "warn", "failed": 1 }),
+        json!({ "step": "stop", "state": "done" }),
+        json!({ "step": "telepy", "state": "done" }),
+        json!({ "step": "disconnect", "state": "done" }),
+        json!({ "step": "watch", "state": "failed", "reason": "came_back" }),
+    ];
+    let report = json!({ "deleted": true, "keys_left": 1, "service": { "came_back": true }, "steps": ends });
+    if id == "3" {
+        return answer(stream, "200 OK", &report);
+    }
+    assert!(told, "telepy asks to hear the steps");
+    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: alive\n\n");
+    let mut say = |event: &str, data: &Value| {
+        let _ = write!(stream, "event: {event}\ndata: {data}\n\n");
+        let _ = stream.flush();
+    };
+    if id == "5" {
+        return say("result", &json!({ "status": 403, "body": { "error": "not yours to delete" } }));
+    }
+    let start = |step: &str| json!({ "step": step, "state": "active" });
+    // 服務與金鑰同時做，先開始的不一定先結束。/ The service and the keys go side by side; the first to start is not always the first to end.
+    for step in [start("service"), start("keys"), ends[1].clone(), ends[0].clone(), start("stop"), ends[2].clone(), start("telepy")] {
+        say("step", &step);
+    }
+    log.lock().unwrap().push(format!("HALF {id}"));
+    match id {
+        "1" => let_go(),
+        "4" => return,
+        _ => {}
+    }
+    for step in [&ends[3], &start("disconnect"), &ends[4], &json!({ "step": "watch", "state": "active", "secs": 11 })] {
+        say("step", step);
+    }
+    log.lock().unwrap().push(format!("GONE {id}"));
+    if id == "2" {
+        let_go();
+    }
+    say("step", &ends[5]);
+    say("result", &json!({ "status": 200, "body": report }));
 }
 
 /// 假伺服器：下載先給一半，再依路徑卡住（`slow`）、斷掉（`cut`）、過一下（`later`）、等放行（`gated`）或馬上給完；`exec` 在 `quick` 上馬上跑完、`later` 等放行、`held` 要等核准，其他的跟上傳的每一段一樣卡住；開 session 花 `opening`，最多 `room` 個。`box` 後面有一台區網主機 `host`。
@@ -131,6 +180,10 @@ fn fake_closing(opening: Duration, room: usize, closing: Duration) -> Fake {
                     answer(&mut stream, "200 OK", &json!({ "stdout": "up 1 day\n", "stderr": "", "exit_code": 0 }));
                 } else if method == "POST" && path.ends_with("/ais_held/exec") {
                     answer(&mut stream, "400 Bad Request", &json!({ "error": "This command needs the tunnel owner's approval (rule `reboot`). Request #1 is waiting in Telepy." }));
+                } else if path.ends_with("/delete-check") {
+                    answer(&mut stream, "200 OK", &json!({ "tunnel": { "name": "it" }, "online": true, "accounts": ["pi"] }));
+                } else if method == "DELETE" && path.starts_with("/api/reverse/server/keys/") {
+                    delete_told(&mut stream, path, request.contains("text/event-stream"), &log, &let_go);
                 } else if method == "DELETE" {
                     std::thread::sleep(closing);
                     log.lock().unwrap().push(format!("DONE {line}"));
@@ -410,4 +463,61 @@ fn the_reader_leaving_is_a_stop_too() {
             assert!(server.asked(&format!("DONE DELETE {c}")) > 0, "{args:?}: {c} was closed: {:?}", server.asked.lock().unwrap());
         }
     }
+}
+
+/// 刪除邊做邊說：先結束的先印，刪掉的那一刻就說刪好了；舊的伺服器做完才一起說，字一樣。斷線、被拒絕各說各的。
+/// A delete is told as it goes: what ends first is printed first, and "Deleted" comes the moment the tunnel is gone; an
+/// older server's steps come together at the end in the same words. A cut connection and a refusal say what they are.
+#[test]
+fn a_delete_is_told_step_by_step() {
+    let server = fake(Duration::ZERO, 9);
+    server.released.store(true, Ordering::SeqCst);
+    let home = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let out = server.command(args, home.path()).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let steps = |err: &str| err.lines().filter(|l| l.contains(": done") || l.contains(": warn") || l.contains(": failed")).map(str::to_string).collect::<Vec<_>>();
+    let (code, out, live) = run(&["rm", "box", "--yes"]);
+    assert_eq!((code, out.trim()), (Some(0), "✓ Deleted box."), "{live}");
+    let (_, _, late) = run(&["rm", "quick", "--yes"]);
+    for (err, order) in [(&live, [1, 0, 2, 3, 4, 5]), (&late, [0, 1, 2, 3, 4, 5])] {
+        let said = ["device service: done", "device keys: warn", "stopping it: done", "Telepy's records: done", "disconnecting: done", "staying away: failed (the device tried to connect again)"];
+        let seen = steps(err);
+        assert_eq!(seen.len(), said.len(), "each step once: {err}");
+        for (line, i) in seen.iter().zip(order) {
+            assert!(line.contains(said[i]), "{line:?} is not {:?}: {err}", said[i]);
+        }
+        assert!(err.contains("Something on the device still starts this tunnel.") && err.contains("1 key Telepy installed is still on the device"), "{err}");
+    }
+    // `--json`：只有報告，一步都不印。/ `--json`: the report and no step.
+    let (code, out, err) = run(&["rm", "box", "--yes", "--json"]);
+    assert_eq!((code, serde_json::from_str::<Value>(&out).unwrap()["steps"].as_array().unwrap().len(), steps(&err)), (Some(0), 6, vec![]), "{err}");
+    let (code, _, err) = run(&["rm", "held", "--yes"]);
+    assert!(code == Some(4) && err.contains("not yours to delete") && !err.contains("Deleted"), "{code:?} {err}");
+}
+
+/// 停不下來的刪除：還沒刪掉時照訊號結束、說它還在做；刪掉之後是「不等了」，結束碼 0；斷線就說刪除還在做。
+/// A delete cannot be called off: before the tunnel is gone the command ends by the signal and says it goes on; after, it
+/// is only "not waiting" with exit 0; a cut connection says the delete goes on.
+#[test]
+fn leaving_a_delete_says_how_far_it_is() {
+    for (name, id, mark, code, says, not) in [("box", 1, "HALF", None, "box is still being deleted", "Deleted box"), ("nas", 2, "GONE", Some(0), "nas is deleted. Whether its device", "still being deleted")] {
+        let server = fake(Duration::ZERO, 9);
+        let home = tempfile::tempdir().unwrap();
+        let child = server.command(&["rm", name, "--yes"], home.path()).spawn().unwrap();
+        server.wait_for(&format!("{mark} {id}"), 1);
+        std::thread::sleep(Duration::from_millis(300));
+        let (out, err) = stop(child, libc::SIGINT);
+        let all = format!("{}{err}", String::from_utf8_lossy(&out.stdout));
+        assert_eq!((out.status.code(), out.status.signal()), (code, code.is_none().then_some(libc::SIGINT)), "{name}: {all}");
+        assert!(all.contains(says) && !all.contains(not) && all.contains("stopping it: done"), "{name}: {all}");
+    }
+    let server = fake(Duration::ZERO, 9);
+    let home = tempfile::tempdir().unwrap();
+    let child = server.command(&["rm", "later", "--yes"], home.path()).spawn().unwrap();
+    server.wait_for("HALF 4", 1);
+    server.wait_for("GET /api/reverse/server/keys/4", 1);
+    let (_, err) = stop(child, libc::SIGINT);
+    assert!(err.contains("the delete goes on at Telepy") && err.contains("later is still being deleted"), "{err}");
 }

@@ -1,16 +1,17 @@
 /**
  * 刪除隧道的六步（後端 `api/tunnels.rs` `DeleteSteps` 同一份順序）與純函式：事先的計畫（哪幾步會做、為什麼略過）、
  * 每一步做完的那一行結果、整件事的結論，以及圖上「裝置上的服務 / 金鑰」「Telepy」「連線」現在的樣子。
- * service = 找出並刪掉裝置上跑隧道的東西；keys = authorized_keys；stop = 停止服務、等裝置自己斷線；watch = 看它會不會回來；
- * telepy = 從 Telepy 刪掉（帳號、分享、AI session、錄影、授權）；disconnect = 斷開裝置。
+ * service = 找出並刪掉裝置上跑隧道的東西、keys = authorized_keys（這兩步同時做）；stop = 停止服務、等裝置自己斷線；
+ * telepy = 從 Telepy 刪掉（帳號、分享、AI session、錄影、授權）；disconnect = 斷開裝置；watch = 刪掉之後，看它還會不會來。
  * The six steps of a tunnel delete (same order as the backend's `DeleteSteps`) and pure helpers: the plan (which steps
  * run, why the others are skipped), each step's one-line result, the verdict, and what the diagram's device service /
- * keys, Telepy and link look like now.
+ * keys, Telepy and link look like now. The service and the keys are cleaned side by side; watching whether the device
+ * tries again comes last, when the tunnel is already gone.
  */
 import { stepViews, worstEnding, type PlannedStep, type RunPhase, type StepEvent, type StepState, type StepView } from "./progressSteps.ts";
 import type { TranslationKey } from "@/locales/en";
 
-export const DELETE_STEPS = ["service", "keys", "stop", "watch", "telepy", "disconnect"] as const;
+export const DELETE_STEPS = ["service", "keys", "stop", "telepy", "disconnect", "watch"] as const;
 export type DeleteStepId = (typeof DELETE_STEPS)[number];
 
 /** `TUNNEL-DELETE-PROGRESS` / 回應的 `steps` 裡的一步。/ One step of the progress notification / the report's `steps`. */
@@ -76,9 +77,9 @@ export function deletePlan(online: boolean, removeService: boolean): PlannedStep
         { id: "service", run: service, reason: service ? undefined : serviceReason },
         { id: "keys", run: online, reason: online ? undefined : "offline" },
         { id: "stop", run: service, reason: service ? undefined : serviceReason },
-        { id: "watch", run: service, reason: service ? undefined : serviceReason },
         { id: "telepy", run: true },
         { id: "disconnect", run: true },
+        { id: "watch", run: service, reason: service ? undefined : serviceReason },
     ];
 }
 
@@ -182,12 +183,19 @@ export function deleteVerdict(views: readonly DeleteStepView[], device: { left: 
     return { tone: "warning", key: "deleteTunnel.verdict.serviceKept" };
 }
 
-/** 圖上的四樣東西。/ The diagram's four parts. */
-/** 正在等裝置的那步（可以叫它跳過裝置）。/ A device step is running now (the delete can be told to skip the device). */
+/** 正在等裝置的那步（可以叫它跳過裝置）。`watch` 不算：那時通道已經刪掉了，沒有東西可跳過。/ A device step is running now
+ *  (the delete can be told to skip the device). Not `watch`: the tunnel is gone by then and nothing is left to skip. */
 export function waitingOnDevice(views: readonly DeleteStepView[]): boolean {
-    return views.some((v) => v.state === "active" && (v.id === "service" || v.id === "keys" || v.id === "stop" || v.id === "watch"));
+    return views.some((v) => v.state === "active" && (v.id === "service" || v.id === "keys" || v.id === "stop"));
 }
 
+/** 通道已經刪掉，只剩看裝置會不會又來：不想等的人可以走了。/ The tunnel is gone and all that is left is watching whether
+ *  the device tries again: whoever does not want to wait may leave. */
+export function onlyWatching(views: readonly DeleteStepView[]): boolean {
+    return views.some((v) => v.id === "disconnect" && v.state === "done") && views.some((v) => v.id === "watch" && v.state === "active");
+}
+
+/** 圖上的四樣東西。/ The diagram's four parts. */
 export interface DeleteFlowStates {
     /** 裝置上跑隧道的服務。/ The tunnel service on the device. */
     service: StepState;

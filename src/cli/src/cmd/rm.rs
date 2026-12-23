@@ -249,17 +249,22 @@ impl Live {
     fn start(name: &str, quiet: bool) -> Live {
         let deleted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (gone, who) = (deleted.clone(), name.to_string());
-        crate::signals::watch(move |_| {
+        crate::signals::watch(move |stop| {
             let gone = gone.load(std::sync::atomic::Ordering::SeqCst);
+            // 在同一把鎖裡說完就結束：轉圈那一行不會又畫回來。/ Said and ended under one lock: the turning line is not drawn again.
             ui::over_spinner(|| {
                 if gone {
                     ui::say(ui::Mark::Off, &tr!("Not waiting: {who} is deleted. Whether its device keeps trying to connect was not checked."));
+                    // 要做的做完了，只是不等確認。/ What was asked for is done; only the check was not waited for.
+                    if stop == crate::signals::Stop::CtrlC && !quiet {
+                        std::process::exit(0);
+                    }
                 } else {
                     ui::say(ui::Mark::Off, &tr!("Stopped waiting. A delete that has begun goes on at Telepy: {who} is still being deleted."));
                     ui::hint(ts!("See whether it is gone: telepy ls"));
                 }
+                crate::signals::leave(crate::signals::Why::Signal(stop));
             });
-            std::process::exit(if gone { 0 } else { 130 });
         });
         let line = ui::spin(&doing(name, &[]), Duration::from_millis(350), None);
         Live { name: name.to_string(), quiet, line, active: Vec::new(), printed: Vec::new(), deleted }
