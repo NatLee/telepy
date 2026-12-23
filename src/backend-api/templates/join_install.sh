@@ -40,7 +40,8 @@
 #   --ssh-host ADDR          address the SSH server listens on (default: detected; 127.0.0.1 when it listens everywhere)
 #   --authorized-keys PATH   where this SSH server reads this account's keys (default: resolved from the server)
 #   --client openssh|builtin|dbclient  which SSH client runs the tunnel (default: OpenSSH when it is really OpenSSH, else
-#                            the built-in client of telepy-carrier when Telepy has one for this CPU, else dbclient)
+#                            the built-in client of telepy-carrier when Telepy has one for this CPU, else dbclient;
+#                            on OpenWrt an OpenSSH that is only a package gives way to the built-in client)
 #   --service procd|systemd|launchd|loop  how the tunnel is kept running (default: what the machine has)
 #   --service docker|compose the tunnel in a container that Docker keeps running (compose: from a compose file it writes)
 #   --name NAME              tunnel name (default: the name set in Telepy, else this machine's hostname)
@@ -876,6 +877,31 @@ kh_line_for() {
     [ -r "$1" ] || return 0
     awk -v p="$2 $3 " 'index($0, p) == 1 { print; exit }' "$1" 2>/dev/null || true
 }
+# The built-in client in OpenSSH's place, with the ed25519 key in OpenSSH format of $1 (ID_PUB is its public half; empty =
+# no key yet). 0 = it reads the key and passed the gateway probe: CLIENT, SSH_BIN, CLIENT_DESC, KEEPALIVE and
+# KEY_SWITCHED are set. 1 = OpenSSH is back, with the carrier choice and the User-Agent as they were; ALT_WHY says why.
+builtin_takes_over() {
+    bt_saved="$CARRIER|$CARRIER_DESC|$CARRIER_FACT|$WS_BIN|$WS_PY|$WS_CMD|$CARRIER_UA"
+    ALT_WHY=""
+    if [ -n "$ID_PUB" ] && [ "${ID_PUB%% *}" != ssh-ed25519 ]; then
+        ALT_WHY="no built-in client for a ${ID_PUB%% *} key"
+    elif ! builtin_client; then
+        ALT_WHY="no built-in client ($CARRIER_WHY)"
+    elif [ -n "$ID_PUB" ] && [ "$("$SSH_BIN" keygen -y "$1" 2>/dev/null | cut -d' ' -f1,2)" != "$ID_PUB" ]; then
+        ALT_WHY="the built-in client cannot read $1"
+    else
+        builtin_net
+        probe_gateway
+        if [ "$GW_PROBE" = ok ]; then KEEPALIVE="ssh (built-in, 30 s)"; KEY_SWITCHED=1; return 0; fi
+        ALT_WHY="the built-in client did not complete a handshake ($GW_PROBE: $(gw_last))"
+    fi
+    use_openssh
+    IFS='|' read -r CARRIER CARRIER_DESC CARRIER_FACT WS_BIN WS_PY WS_CMD CARRIER_UA <<BT_SAVED
+$bt_saved
+BT_SAVED
+    builtin_net
+    return 1
+}
 keepalive_client() {
     kc_first=$1
     ALT_WHY=""
@@ -897,31 +923,12 @@ keepalive_client() {
             ID_PUB=$kc_dpub; kc_kind=dropbear
         fi
     fi
-    # The built-in client: an ed25519 key in OpenSSH format, or none yet. Fetching it may change the carrier choice
-    # and the User-Agent: kept aside and put back when it is not used.
-    kc_saved="$CARRIER|$CARRIER_DESC|$CARRIER_FACT|$WS_BIN|$WS_PY|$WS_CMD|$CARRIER_UA"
     if [ "$kc_kind" = dropbear ]; then
         ALT_WHY="the built-in client is not tried (this device's key is in Dropbear format, which dbclient keeps as it is)"
-    elif [ -n "$ID_PUB" ] && [ "${ID_PUB%% *}" != ssh-ed25519 ]; then
-        ALT_WHY="no built-in client for a ${ID_PUB%% *} key"
-    elif builtin_client && { [ -z "$ID_PUB" ] || [ "$("$SSH_BIN" keygen -y "$kc_o" 2>/dev/null | cut -d' ' -f1,2)" = "$ID_PUB" ] || { ALT_WHY="the built-in client cannot read $kc_o"; false; }; }; then
-        builtin_net
-        probe_gateway
-        if [ "$GW_PROBE" = ok ]; then
-            KEEPALIVE="ssh (built-in, 30 s)"
-            KEEPALIVE_WHY="OpenSSH's ServerAliveInterval misfires on this machine ($kc_first), so the built-in client runs the tunnel: it keeps its own 30 s keepalive (handshake completed over the ${GW_WAY:-ssh} port)"
-            KEY_SWITCHED=1
-            return 0
-        fi
-        ALT_WHY="the built-in client did not complete a handshake ($GW_PROBE: $(gw_last))"
-    elif [ -z "$ALT_WHY" ]; then
-        ALT_WHY="no built-in client ($CARRIER_WHY)"
+    elif builtin_takes_over "$kc_o"; then
+        KEEPALIVE_WHY="OpenSSH's ServerAliveInterval misfires on this machine ($kc_first), so the built-in client runs the tunnel: it keeps its own 30 s keepalive (handshake completed over the ${GW_WAY:-ssh} port)"
+        return 0
     fi
-    use_openssh
-    IFS='|' read -r CARRIER CARRIER_DESC CARRIER_FACT WS_BIN WS_PY WS_CMD CARRIER_UA <<KC_SAVED
-$kc_saved
-KC_SAVED
-    builtin_net
     # dbclient.
     if [ -z "$DB_BIN" ]; then ALT_WHY="$ALT_WHY; no dbclient"; return 1; fi
     if ! dbclient_usable "$kc_kind" "$kc_o"; then ALT_WHY="$ALT_WHY; $DB_WHY"; return 1; fi
@@ -937,6 +944,34 @@ KC_SAVED
     use_openssh
     return 1
 }
+# --- when OpenSSH is only a package ---------------------------------------------------------------------------
+# OpenWrt: /rom is the firmware itself, and sysupgrade puts back files, never packages. A tunnel that runs a package's
+# ssh is kept by the upgrade and then has no client. Asked about the file behind the name: /usr/bin/ssh is in every
+# firmware, as a link to Dropbear. (ROM_DIR is only ever set by tests.)
+from_a_package() {
+    fp_file=$(readlink -f "$1" 2>/dev/null) || fp_file=$1
+    [ -d "${ROM_DIR:-/rom}/bin" ] && { [ ! -e "${ROM_DIR:-/rom}$fp_file" ] || [ -L "${ROM_DIR:-/rom}$fp_file" ]; }
+}
+# The built-in client, a file of the install itself, takes such an OpenSSH's place, with the same key file. Anything in
+# the way leaves OpenSSH as it was (it just passed the gateway probe): 1, and ALT_WHY says what.
+package_client() {
+    ALT_WHY=""; ID_PUB=""
+    pc_key="$SSH_DIR/telepy_tunnel_ed25519"
+    [ -n "$GW_HOST_KEYS" ] || { ALT_WHY="Telepy sent no gateway host keys to pin for another client"; return 1; }
+    # A jump host or extra arguments added by hand are OpenSSH's: they would be lost, and may be the only way out.
+    for pc_f in "$SSH_DIR"/telepy-*.install; do
+        if grep -q '^CLIENT=openssh$' "$pc_f" 2>/dev/null && grep -qE '^(ARG|PROXY_COMMAND|PROXY_JUMP)=.' "$pc_f"; then
+            ALT_WHY="$pc_f has lines of its own for OpenSSH"; return 1
+        fi
+    done
+    if [ -f "$pc_key" ]; then
+        ID_PUB=$(id_pub_openssh "$pc_key")
+        [ -n "$ID_PUB" ] || { ALT_WHY="the device's key $pc_key cannot be read"; return 1; }
+    fi
+    builtin_takes_over "$pc_key" || return 1
+    KEEPALIVE_WHY="handshake completed over the ${GW_WAY:-ssh} port; the built-in client sends an SSH keepalive after 30 s without traffic"
+}
+
 # Whether dbclient could run this device's tunnel as the same device ($1 = none | openssh | dropbear | both, $2 = the
 # OpenSSH-format key): its options, its key tool, the key, and the account's known_hosts (read only).
 # 1 = not usable, DB_WHY says why.
@@ -1519,6 +1554,8 @@ main() {
 
     # The SSH client that will run the tunnel. "ssh" is not always OpenSSH: stock OpenWrt's /usr/bin/ssh is dbclient.
     # Order: a real OpenSSH, else Telepy's built-in client (telepy-carrier, when Telepy has it for this CPU), else dbclient.
+    # An OpenSSH that is only a package on OpenWrt gives way to the built-in client later (package_client), once the
+    # gateway answered both.
     CLIENT=""; SSH_BIN=""; CLIENT_DESC=""
     OSSH_BIN=""; OSSH_DESC=""; DB_BIN=""; DB_DESC=""
     for cand in ssh dbclient; do
@@ -1926,6 +1963,13 @@ main() {
                             *) die "cannot complete an SSH handshake with $GATEWAY_HOST:$GATEWAY_PORT ($r1 / $GW_PROBE): $(gw_last). Outbound TCP to that port must be allowed (or use --via-web)." ;;
                         esac ;;
                 esac
+            fi
+            if [ "$CLIENT" = openssh ] && [ -z "$CLIENT_OPT$COMPAT" ] && from_a_package "$OSSH_BIN"; then
+                if package_client; then
+                    note "$OSSH_DESC is a package here, which a firmware upgrade takes away: $CLIENT_DESC runs the tunnel instead (--client openssh keeps OpenSSH)"
+                else
+                    note "$OSSH_DESC is a package here, which a firmware upgrade takes away, but it runs the tunnel: $ALT_WHY"
+                fi
             fi ;;
         dbclient)
             probe_gateway ""
@@ -2360,10 +2404,7 @@ main() {
                 yes)
                     FILES="$FILES $(ti_keep_file)"
                     say "a firmware upgrade that keeps the settings (sysupgrade) keeps this tunnel too"
-                    # /rom is the firmware itself: a client from a package is not in the next one. The file behind the
-                    # name is asked for: /usr/bin/ssh is in every firmware, as a link to Dropbear.
-                    client_file=$(readlink -f "$SSH_BIN" 2>/dev/null) || client_file=$SSH_BIN
-                    if [ "$CLIENT" != builtin ] && [ -d /rom/bin ] && { [ ! -e "/rom$client_file" ] || [ -L "/rom$client_file" ]; }; then note "after an upgrade install the package of $SSH_BIN again: the firmware does not have it"; fi ;;
+                    if [ "$CLIENT" != builtin ] && from_a_package "$SSH_BIN"; then note "after an upgrade install the package of $SSH_BIN again: the firmware does not have it"; fi ;;
                 no) warn "could not write $(ti_keep_file): a firmware upgrade will not keep this tunnel, join again after one" ;;
             esac ;;
         systemd)

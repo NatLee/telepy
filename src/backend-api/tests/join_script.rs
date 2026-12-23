@@ -759,6 +759,98 @@ async fn an_openssh_whose_keepalive_misfires_hands_the_tunnel_to_a_client_with_i
     assert_eq!(r.status, 0, "{}", r.out);
 }
 
+/// OpenWrt 的韌體升級只還原檔案，不還原套件：OpenSSH 是套件時（`/rom` 裡沒有它背後的那個檔；這裡用 `ROM_DIR` 假裝），
+/// 沒指定 `--client` 就由內建 client 用同一把金鑰接手。韌體自帶的 OpenSSH、`--client openssh`、沒有內建 client、手動加過
+/// 跳板機、內建 client 讀不了的金鑰，都照舊用 OpenSSH，並說為什麼。最後真的加入一次：同一把金鑰、內建 client、驗證登入。
+/// A firmware upgrade puts back files, never packages: an OpenSSH that is only a package (the file behind it is not in
+/// `/rom`; `ROM_DIR` plays it here) gives way to the built-in client with the same key. The firmware's own OpenSSH,
+/// `--client openssh`, no built-in client, a jump host added by hand and a key the built-in client cannot use leave
+/// OpenSSH, saying why. Then a real join: the same key, the built-in client, the login verified.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_openssh_that_is_only_a_package_gives_way_to_the_built_in_client() {
+    let Some(lab) = Lab::start().await else { return };
+    let app = &lab.app;
+    let which = |tool: &str| String::from_utf8_lossy(&Command::new("/bin/sh").args(["-c", &format!("command -v {tool}")]).output().unwrap().stdout).trim().to_string();
+    if which("curl").is_empty() || which("ssh").is_empty() || cache_carrier(app).is_none() {
+        eprintln!("skipping: needs curl, OpenSSH and a built telepy-carrier for this platform (cargo build in src/carrier)");
+        return;
+    }
+    let alice = lab.user("alice").await;
+    let me = String::from_utf8_lossy(&Command::new("id").arg("-un").output().unwrap().stdout).trim().to_string();
+    let router = lab.machine("router", &[(me.as_str(), &[])], false).await;
+    let auth_keys = router.account_home(&me).join(".ssh").join("authorized_keys");
+    let base = lab.ws_base().await.replacen("ws://", "http://", 1);
+    let dir = lab.dir.path().join("join-package");
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("telepy-join.sh");
+    assert!(Command::new("curl").args(["-fsS", "-o", script.to_str().unwrap(), &format!("{base}/api/join/install.sh")]).status().unwrap().success());
+    let stubs = stub_bin(&dir);
+    // 兩個假的韌體：一個沒有 ssh，一個有（同一條路徑下的真檔）。/ Two firmwares: one without ssh, one with it at the same path.
+    let ssh_file = std::fs::canonicalize(which("ssh")).unwrap();
+    let (bare, full) = (dir.join("rom-bare"), dir.join("rom-full"));
+    for rom in [&bare, &full] {
+        std::fs::create_dir_all(rom.join("bin")).unwrap();
+    }
+    let in_full = full.join(ssh_file.strip_prefix("/").unwrap());
+    std::fs::create_dir_all(in_full.parent().unwrap()).unwrap();
+    std::fs::write(&in_full, "").unwrap();
+
+    let ssh_dir = dir.join("ssh");
+    std::fs::create_dir_all(&ssh_dir).unwrap();
+    let key = ssh_dir.join("telepy_tunnel_ed25519");
+    let make_key = |kind: &str| {
+        let _ = std::fs::remove_file(&key);
+        assert!(Command::new("ssh-keygen").args(["-q", "-t", kind, "-N", "", "-f", key.to_str().unwrap()]).status().unwrap().success());
+    };
+    let port = router.port.to_string();
+    let run = |rom: &Path, extra: &[&str]| {
+        let mut c = Command::new("/bin/sh");
+        c.arg(&script).args(extra).args(["--ssh-port", &port, "--ssh-dir", ssh_dir.to_str().unwrap(), "--authorized-keys", auth_keys.to_str().unwrap(), "--service", "loop"]);
+        c.env("PATH", format!("{}:{}", stubs.display(), std::env::var("PATH").unwrap_or_default())).env("ROM_DIR", rom).env_remove("SUDO_USER").stdin(Stdio::null());
+        let o = c.output().unwrap();
+        Run { status: o.status.code().unwrap_or(-1), out: format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)) }
+    };
+    let own_lines = ssh_dir.join("telepy-abcd1234.install");
+    let no_rom = dir.join("no-rom");
+    // (韌體、多給的參數、金鑰、先前的設定、是不是內建、要說的話) / (firmware, extra arguments, key, earlier settings, built-in?, what it says)
+    let gone = "is a package here, which a firmware upgrade takes away";
+    let cases: [(&str, &Path, &[&str], &str, &str, bool, &str); 8] = [
+        ("a package", &bare, &[], "ed25519", "", true, "runs the tunnel instead (--client openssh keeps OpenSSH)"),
+        ("a package, settings without lines of their own", &bare, &[], "ed25519", "CLIENT=openssh\nPROXY_JUMP=\n", true, gone),
+        ("in the firmware", &full, &[], "ed25519", "", false, "ssh client       OpenSSH"),
+        ("not OpenWrt", &no_rom, &[], "ed25519", "", false, "ssh client       OpenSSH"),
+        ("asked for by name", &bare, &["--client", "openssh"], "ed25519", "", false, "ssh client       OpenSSH"),
+        ("no built-in client", &bare, &["--carrier", "python"], "ed25519", "", false, "but it runs the tunnel: no built-in client (--carrier python"),
+        ("a jump host added by hand", &bare, &[], "ed25519", "CLIENT=openssh\nPROXY_JUMP=me@jump\n", false, "telepy-abcd1234.install has lines of its own for OpenSSH"),
+        ("another kind of key", &bare, &[], "rsa", "", false, "no built-in client for a ssh-rsa key"),
+    ];
+    for (what, rom, extra, kind, settings, builtin, says) in cases {
+        make_key(kind);
+        std::fs::write(&own_lines, settings).unwrap();
+        let r = run(rom, &[&["--check", "--via-ssh"][..], extra].concat());
+        assert_eq!(r.status, 0, "{what}: {}", r.out);
+        assert_eq!(r.out.contains("ssh client       builtin (telepy-carrier"), builtin, "{what}: {}", r.out);
+        assert_eq!(r.out.contains("ssh client       OpenSSH"), !builtin, "{what}: {}", r.out);
+        assert!(r.out.contains(says), "{what}: {}", r.out);
+        assert!(matches!(what, "in the firmware" | "not OpenWrt" | "asked for by name") || r.out.contains(gone), "{what}: {}", r.out);
+    }
+    std::fs::remove_file(&own_lines).unwrap();
+
+    make_key("ed25519");
+    let before = std::fs::read(&key).unwrap();
+    let ticket = app.post("/api/reverse/join", Some(&alice.token), json!({"name": "router", "key_list": "empty"})).await;
+    let token = ticket.json["token"].as_str().unwrap().to_string();
+    let r = run(&bare, &["--token", &token]);
+    assert_eq!(r.status, 0, "{}", r.out);
+    assert!(r.out.contains("login verified         yes") && r.out.contains("the built-in client runs from"), "{}", r.out);
+    assert_eq!(std::fs::read(&key).unwrap(), before, "the device keeps its key");
+    let names: Vec<String> = std::fs::read_dir(&ssh_dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    let rec = std::fs::read_to_string(ssh_dir.join(names.iter().find(|n| n.ends_with(".install")).unwrap())).unwrap();
+    assert!(rec.contains("CLIENT=builtin\n") && rec.contains("-ws.bin\n"), "{rec}");
+    let r = run_script(&ssh_dir.join(names.iter().find(|n| n.starts_with("telepy-") && n.ends_with(".sh")).unwrap()), &stubs, &["uninstall"]);
+    assert_eq!(r.status, 0, "{}", r.out);
+}
+
 /// 這台的 SSH server 沒說它讀哪個 authorized_keys（不是 OpenSSH，或 `sshd -T` 問不到）：腳本在安裝時把一把臨時金鑰依序
 /// 放進已知的位置、用它登入看看，能登入的那個就是。這台 lab sshd 只讀 `~/.ssh/authorized_keys2`（像有些 Dropbear 對 root
 /// 只讀 `/etc/dropbear/authorized_keys`），不靠任何發行版判斷也找得到；`--check` 不寫任何東西，只說會這樣找。

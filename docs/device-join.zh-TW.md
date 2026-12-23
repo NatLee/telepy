@@ -96,7 +96,7 @@ Telepy 不需要為這個伺服器開任何 port：通道把它的登入從 127.
 
 - **Shell**：BusyBox ash、bash、dash 或一般的 sh。腳本本身只用 POSIX sh（在 BusyBox ash 上測過），所以這項只是回報。
 - **HTTP 工具**：`curl`，沒有就 `wget`（要支援 `--post-data`），再沒有就 `uclient-fetch`。
-- **SSH client**：優先用真正的 OpenSSH，沒有就用 [Telepy 內建的 client](#一之二內建的-ssh-clienttelepy-carrier-tunnel)，再沒有才用 Dropbear 的 dbclient。`--client openssh|builtin|dbclient` 可以指定。
+- **SSH client**：優先用真正的 OpenSSH，沒有就用 [Telepy 內建的 client](#一之二內建的-ssh-clienttelepy-carrier-tunnel)，再沒有才用 Dropbear 的 dbclient。在 OpenWrt 上，用套件裝的 OpenSSH 會讓給內建 client（[原因](#四openwrt-與-dropbear)）。`--client openssh|builtin|dbclient` 可以指定。
 - **SSH 伺服器**：誰在聽 SSH 連接埠、聽在哪個位址、是哪一種伺服器。
 - **主機金鑰**：找得到的候選金鑰全部拿來，逐一跟現在正在聽的伺服器核對。
 - **金鑰要放哪**：這個 SSH 伺服器實際上替那個帳號讀的檔案。
@@ -162,7 +162,7 @@ Telepy 不需要為這個伺服器開任何 port：通道把它的登入從 127.
 
 現在預編的 `telepy-carrier` 可以自己跑反向通道。它就是走網頁連接埠時用的那個小程式。
 
-- **什麼時候用它**：沒有真正的 OpenSSH client，而且 Telepy 有這台 CPU 的 `telepy-carrier` 時。腳本會從 Telepy 下載，並核對 sha256。`--client builtin` 可以直接指定它。
+- **什麼時候用它**：沒有真正的 OpenSSH client（或是在 OpenWrt 上，只有用套件裝的那種），而且 Telepy 有這台 CPU 的 `telepy-carrier` 時。腳本會從 Telepy 下載，並核對 sha256。`--client builtin` 可以直接指定它。
 - **哪些平台有**：x86-64、aarch64、armv7、armv6 的 Linux，以及 macOS。MIPS 路由器（例如 GL-AR750S）沒有，就由 dbclient 跑通道（它的金鑰是 ed25519，`dropbearkey` 得做得出來）；有裝 OpenSSH client 時用 OpenSSH。
 
 服務執行的指令長得像這樣：
@@ -324,12 +324,12 @@ wget -O- '<telepy>/api/join/install.sh' | sh -s -- --token tpj_… --auto
 
 - **沒有 curl 也沒有 sudo**：指令用的是 `wget`（在 OpenWrt 上其實是 uclient-fetch），而你本來就是 root。腳本本身也應付得了 uclient-fetch。
 - **OpenWrt 19.07 的 https**：它的 `wget` 要先執行 `opkg update && opkg install ca-bundle libustream-openssl` 才開得了 https。21.02 以上不用。
-- **SSH client**：原廠 OpenWrt 的 `ssh` 其實是 Dropbear 掛名的。x86-64 與 ARM 路由器上由內建 client 跑通道，不用另外裝套件；MIPS 路由器沒有內建 client，只要它的 `dropbearkey` 做得出 ed25519 金鑰，就由 dbclient 跑；有裝 OpenSSH client（`opkg install openssh-client openssh-keygen`；25.12 是 `apk add openssh-client openssh-keygen`）時，腳本改用它。
+- **SSH client**：原廠 OpenWrt 的 `ssh` 其實是 Dropbear 掛名的。x86-64 與 ARM 路由器上由內建 client 跑通道，不用另外裝套件，已經裝了的也不去動它；MIPS 路由器沒有內建 client，只要它的 `dropbearkey` 做得出 ed25519 金鑰，就由 dbclient 跑；有裝 OpenSSH client（`opkg install openssh-client openssh-keygen`；25.12 是 `apk add openssh-client openssh-keygen`）時，腳本改用它。
 - **OpenWrt 25.12 的 `ssh-keygen`**：那版的它也是 Dropbear，寫出來的金鑰內建 client 讀不了。腳本會先認出是誰的，再用合適的工具產生金鑰；前一次留下的那種格式的金鑰會移到 `telepy_tunnel_dropbear`（有 `dropbearconvert` 就轉換），沒辦法轉換時另外做一把新的。想保留那把金鑰原本的通道，執行指令時加 `--client dbclient`。
 - **SSH 伺服器**：以 root 用 `dropbearkey -y` 讀主機金鑰。Dropbear 只聽 LAN 位址時，就從那個位址連。
 - **Telepy 的金鑰**：root 的金鑰在 `/etc/dropbear/authorized_keys`，服務金鑰就加在那裡。
 - **服務**：procd 的 init 腳本 `/etc/init.d/telepy-<代號>`，每次結束 10 秒後重新啟動，log 在 `logread`。
-- **升級韌體**：`sysupgrade` 會寫入整套新系統，只帶回有人登記過的檔案，所以以前升級完，通道就跟著舊韌體一起消失。現在加入時會把自己的檔案（金鑰、設定、服務、root 的 `authorized_keys`）登記在 `/lib/upgrade/keep.d/telepy-<代號>`，保留設定的升級做完後，路由器會自己回到 Telepy。有兩點要知道：不保留設定（`sysupgrade -n`）時，全部都會清掉，這也是你要的；另外裝的 client 套件（韌體本身沒有的 OpenSSH）升級後要再裝一次。路由器上沒有這個檔，就是用較舊的 Telepy 加入的，下次升級前先[重新加入](#三重跑與移除)一次。
+- **升級韌體**：`sysupgrade` 會寫入整套新系統，只帶回有人登記過的檔案，所以以前升級完，通道就跟著舊韌體一起消失。現在加入時會把自己的檔案（金鑰、設定、服務、root 的 `authorized_keys`）登記在 `/lib/upgrade/keep.d/telepy-<代號>`，保留設定的升級做完後，路由器會自己回到 Telepy。有兩點要知道：不保留設定（`sysupgrade -n`）時，全部都會清掉，這也是你要的；套件則從來不會自己回來。所以只要內建 client 能跑，就不讓用套件裝的 OpenSSH 跑通道：內建 client 是通道自己的檔案，也在登記的清單上。金鑰不變，所以還是同一條通道。指定 `--client openssh`（重新加入時要再寫一次）、CPU 沒有內建 client，或是你在它的設定裡加過跳板機或額外參數時，仍由 OpenSSH 跑，加入時會提醒你升級後要再裝一次套件。已經用這種套件在跑的通道，[重新加入](#三重跑與移除)一次就會換過來。路由器上沒有這個檔，就是用較舊的 Telepy 加入的，下次升級前先[重新加入](#三重跑與移除)一次。
 - **儲存空間**：`--ssh-dir` 落在 tmpfs 上時，腳本會警告。
 
 ### Dropbear 的 client 與 Telepy 的 gateway
@@ -510,6 +510,7 @@ Telepy 的盤點與刪除腳本大約 25 KB，所以長腳本會分段寫進裝�
 - **只有 dbclient 的原廠 OpenWrt 23.05.5**（Docker），2026-12-21：加 `--client dbclient` 的加入在 russh 0.66.2 的 gateway 上一路走到驗證成功，先走 SSH 連接埠，網頁連接埠的小幫手當第二條路；同一個 dbclient 遇到 russh 0.64.1 的 gateway，則在金鑰交換時被斷線。
 - **原廠 OpenWrt 23.05.5 與 25.12.0 上的一行指令**（x86-64，Docker），2026-12-22：什麼都沒先裝，原樣貼上，兩台都加入並驗證成功。25.12.0 上再跑一次，也修好了先前被 Dropbear 的 `ssh-keygen` 弄壞的那次加入。
 - **真的升級韌體**（模擬器裡整台原廠 x86-64 路由器），2026-12-22：一台從 23.05.5 升到 24.10.4 再到 25.12.7，另一台從 24.10.4 升到 25.12.7，都用 `sysupgrade` 並保留設定。每次大約一分鐘內通道就自己回來，不用動手。
+- **用套件裝了 OpenSSH client 的韌體升級**（同樣是模擬器裡的路由器，23.05.5 升 24.10.4），2026-12-23：靠套件的 ssh 跑的通道，升級後起不來；先重新加入一次、換成內建 client 並沿用同一把金鑰，升級後約一分鐘就自己回來。
 
 此外，Telepy 每次 CI 都會用真的 `/bin/sh` 執行伺服器送出的腳本，對著真的 gateway 跑自動化測試。
 
