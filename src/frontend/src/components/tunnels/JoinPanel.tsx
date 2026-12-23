@@ -12,6 +12,7 @@ import Link from "next/link";
 import { ArrowLeftRight, Check, CheckCircle2, Circle, Clock, ExternalLink, KeyRound, Lightbulb, Loader2, Lock, MonitorSmartphone, RotateCcw, ScrollText, ShieldCheck, Terminal, XCircle, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
+import { ChoiceCards } from "@/components/ui/choice-cards";
 import { Chip } from "@/components/ui/section";
 import { Input } from "@/components/ui/input";
 import { TunnelNameHelp } from "@/components/tunnels/TunnelNameHelp";
@@ -25,7 +26,7 @@ import type { DeviceJoin, JoinPhase } from "@/hooks/useDeviceJoin";
 import type { TranslationKey } from "@/locales/en";
 import { CancelButton, CommandBox, CopyLine, Disclosure, FoldAway, StepFooter, StepHeading } from "./CreateWizardSteps/parts";
 import { PLATFORM_NAME, PlatformIcon } from "@/components/tunnels/DevicePlatform";
-import { CHOICE, JoinDevicePicker } from "@/components/tunnels/JoinDevicePicker";
+import { JoinDevicePicker } from "@/components/tunnels/JoinDevicePicker";
 import { DialInRadar, type RadarState } from "@/components/tunnels/DialIn";
 import { TransportVisibility } from "@/components/tunnels/TransportVisibility";
 
@@ -97,17 +98,15 @@ export function JoinForm({ join, choice, onChoice }: { join: DeviceJoin; choice:
                     <legend className="flex items-center gap-1.5 text-sm text-foreground">
                         <KeyRound size={14} className="text-primary" aria-hidden /> {t("wizard.device.keyListTitle")}
                     </legend>
-                    <div className="grid gap-2 @md:grid-cols-2">
-                        {(["mine", "empty"] as const).map((v) => (
-                            <label key={v} className={cn(CHOICE, "items-start px-3 py-2.5")}>
-                                <input type="radio" name="join-key-list" value={v} checked={form.keyList === v} onChange={() => form.setKeyList(v)} className="mt-0.5 size-4 shrink-0 accent-primary" />
-                                <span className="min-w-0">
-                                    <span className="block text-sm text-foreground">{v === "mine" ? t("wizard.device.keyListMine", { n: form.myKeyCount ?? "…" }) : t("wizard.device.keyListEmpty")}</span>
-                                    <span className="block text-xs leading-relaxed text-muted-foreground">{v === "mine" ? t(choice.device === "openwrt" ? "join.keyListRootHint" : "join.keyListMineHint") : t("wizard.device.keyListEmptyHint")}</span>
-                                </span>
-                            </label>
-                        ))}
-                    </div>
+                    <ChoiceCards
+                        name="join-key-list"
+                        value={form.keyList}
+                        onChange={form.setKeyList}
+                        options={[
+                            { value: "mine", label: t("wizard.device.keyListMine", { n: form.myKeyCount ?? "…" }), about: t(choice.device === "openwrt" ? "join.keyListRootHint" : "join.keyListMineHint") },
+                            { value: "empty", label: t("wizard.device.keyListEmpty"), about: t("wizard.device.keyListEmptyHint") },
+                        ]}
+                    />
                 </fieldset>
             )}
             {/* 沒有東西可選：每個入口都是自動。/ Nothing to choose: every way in is automatic. */}

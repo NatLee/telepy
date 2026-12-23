@@ -9,6 +9,7 @@
  */
 import React from "react";
 import { Check, ListChecks } from "lucide-react";
+import { CHOICE, ChoiceCards } from "@/components/ui/choice-cards";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { JOIN_DEVICES, asksSudo, type JoinChoice, type JoinDevice } from "@/lib/joinDevice";
@@ -34,25 +35,12 @@ const NOTE: Partial<Record<JoinDevice, TranslationKey>> = {
     unix: "join.where.unixNote",
 };
 
-/** 卡片裡的單選格共用的樣子：選到的是橘框淡底，鍵盤焦點有外框。/ The look every choice here shares. */
-export const CHOICE = "flex cursor-pointer gap-2.5 rounded-xl border border-border transition-colors hover:bg-muted/40 has-[:checked]:border-primary/60 has-[:checked]:bg-primary/6 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/60";
-
 /** 兩個選項並排，每個一句說明。/ Two options side by side, each with one line about it. */
-function Pair<T extends string>({ name, title, value, onChange, options }: { name: string; title: string; value: T; onChange: (v: T) => void; options: { value: T; label: string; about: string }[] }) {
+function Pair<T extends string>({ title, ...cards }: { title: string } & React.ComponentProps<typeof ChoiceCards<T>>) {
     return (
         <fieldset className="min-w-0 space-y-2">
             <legend className="text-sm text-foreground">{title}</legend>
-            <div className="grid gap-2 @md:grid-cols-2">
-                {options.map((o) => (
-                    <label key={o.value} className={cn(CHOICE, "items-start px-3 py-2.5")}>
-                        <input type="radio" name={name} value={o.value} checked={value === o.value} onChange={() => onChange(o.value)} className="mt-0.5 size-4 shrink-0 accent-primary" />
-                        <span className="min-w-0">
-                            <span className="block text-sm text-foreground">{o.label}</span>
-                            <span className="block text-xs leading-relaxed text-muted-foreground">{o.about}</span>
-                        </span>
-                    </label>
-                ))}
-            </div>
+            <ChoiceCards {...cards} />
         </fieldset>
     );
 }
