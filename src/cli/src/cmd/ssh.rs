@@ -243,6 +243,9 @@ fn pick_destination(api: &Api, tunnel: &Value) -> Result<(String, u16)> {
 }
 
 pub(crate) fn forward_cmd(api: &Api, a: &ForwardArgs) -> Result<i32> {
+    // 從選單選來的：設定頁定下來的參數。/ Come here through a menu: the arguments the settings page settled.
+    let chosen;
+    let mut a = a;
     // 打的目的地先看寫得對不對：這不必問伺服器。/ A destination that was typed is checked for its form first: that takes no server.
     let typed_to = a.to.as_deref().map(forward::parse_to).transpose().map_err(|e| anyhow!(e))?;
     let d = dashboard(api)?;
@@ -277,12 +280,19 @@ pub(crate) fn forward_cmd(api: &Api, a: &ForwardArgs) -> Result<i32> {
             (host, port)
         }
         // 選出來的：位址與 port 都定了，不必再查一次主機表。/ Picked: the address and the port are settled, with no second look at the host list.
-        None => {
+        None => loop {
             let (address, port) = pick_destination(api, t)?;
             let typed = a.target.as_deref();
-            choose::say_line(&d.tunnels, &["forward"], typed, &[choose::Said::Device(&device, typed), choose::Said::Word(destination_text(&address, port))]);
-            (address, port)
-        }
+            let first = [choose::Said::Device(&device, typed), choose::Said::Word(destination_text(&address, port))];
+            // Esc 回來再選一次要連到哪裡。/ Esc comes back to picking what to reach.
+            if let Some(cmd) = ready::settle(&d.tunnels, &["forward"], typed, &first, &format!("{} › {}", name_of(t), destination_text(&address, port)), ready::forward(a, port))? {
+                if let Cmd::Forward(settled) = cmd {
+                    chosen = settled;
+                    a = &chosen;
+                }
+                break (address, port);
+            }
+        },
     };
     let local = match a.local {
         Some(p) => {

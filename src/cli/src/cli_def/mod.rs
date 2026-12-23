@@ -105,6 +105,15 @@ pub fn parse(mut args: Vec<std::ffi::OsString>, colour: clap::ColorChoice) -> Cl
     }
 }
 
+/// 這一行（不含 `telepy`）是哪條指令、什麼參數：選單與設定頁選完之後，用選出來的那一行再解析一次（[`crate::cmd::choose::Line`]）。
+/// Which command this line (without `telepy`) is, with which arguments: after the menus and the settings page, the line
+/// they came to is parsed again ([`crate::cmd::choose::Line`]).
+pub(crate) fn again(words: &[String]) -> anyhow::Result<Cmd> {
+    let line = std::iter::once("telepy").chain(words.iter().map(String::as_str));
+    let matches = asking(command()).try_get_matches_from(line)?;
+    Ok(Cli::from_arg_matches(&matches)?.command)
+}
+
 /// 打錯時只建議人看得到的指令與選項：clap 也會拿藏起來的（`_update`、`--fallback`）來建議。
 /// Something mistyped is only answered with commands and flags people can see: clap suggests hidden ones (`_update`, `--fallback`) as well.
 fn without_hidden(mut e: clap::Error) -> clap::Error {
@@ -269,7 +278,7 @@ pub enum Cmd {
     Forward(ForwardArgs),
     /// Reach whole networks behind a device as if you were there
     ///
-    /// TCP, plus names under chosen domains. Nothing runs on the device: only its sshd forwards. It needs admin rights on this computer, asked the way you chose: sudo, Touch ID, Windows' prompt or the Telepy VPN service.
+    /// TCP, plus names under chosen domains; ping and UDP too when the device has Telepy's carrier, a small program that runs there only while the VPN does (--no-carrier leaves it out). Without networks it reaches the ones the device itself is on; --all sends everything through it. It needs admin rights on this computer, asked the way you chose: sudo, Touch ID, Windows' prompt or the Telepy VPN service.
     Vpn(VpnArgs),
     /// A proxy on this computer whose connections leave from a device
     ///
@@ -373,6 +382,35 @@ pub enum Cmd {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 看得到的每個參數都說自己是什麼；有預設值的，`--help` 的那一段看得到它（clap 自己的 `[default: …]`，或寫在說明裡）。
+    /// Every argument that can be seen says what it is, and one with a default shows it in its part of `--help` (clap's own
+    /// `[default: …]`, or in the text).
+    #[test]
+    fn every_argument_says_what_it_is_and_its_default() {
+        fn walk(cmd: &mut clap::Command, path: &str, silent: &mut Vec<String>) {
+            // 值會折行、有空白的會加引號，比對時都拿掉。/ A value wraps, and one with spaces is quoted: both are left out of the comparison.
+            let plain = |s: &str| s.chars().filter(|c| !c.is_whitespace() && *c != '"').collect::<String>();
+            let long = plain(&cmd.render_long_help().to_string());
+            for a in cmd.get_arguments().filter(|a| !a.is_hide_set()) {
+                let name = a.get_long().map_or_else(|| a.get_id().to_string(), |l| format!("--{l}"));
+                let said = a.get_long_help().or_else(|| a.get_help()).map(|h| h.to_string()).unwrap_or_default();
+                let default = a.get_default_values().iter().map(|v| v.to_string_lossy()).collect::<Vec<_>>().join(" ");
+                let told = default.is_empty() || !a.get_action().takes_values() || said.contains("default") || long.contains(&plain(&format!("[default: {default}]")));
+                if said.trim().is_empty() || !told {
+                    silent.push(format!("{path} {name}"));
+                }
+            }
+            for sub in cmd.get_subcommands_mut().filter(|s| !s.is_hide_set()) {
+                let path = format!("{path} {}", sub.get_name());
+                walk(sub, &path, silent);
+            }
+        }
+        let (mut cmd, mut silent) = (command(), Vec::new());
+        cmd.build();
+        walk(&mut cmd, "telepy", &mut silent);
+        assert!(silent.is_empty(), "no description, or a default that is not told: {silent:#?}");
+    }
 
     /// 藏起來的指令、選項不拿來建議；看得到的照 clap 原本的說法。/ Hidden commands and flags are not suggested; what can be seen is, in clap's own words.
     #[test]

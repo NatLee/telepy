@@ -1,4 +1,28 @@
 {
+  "(default)": {
+    "ja": "（既定）",
+    "zh-TW": "（預設）"
+  },
+  "10000 is added to a port below 1024, which some systems keep for admins; the next free one if it is taken.": {
+    "ja": "1024 未満のポートは管理者にしか使えない OS もあるので、10000 を足します。使用中なら次に空いている番号になります。",
+    "zh-TW": "小於 1024 的 port 在有些系統只有管理員能用，所以加上 10000；被占用就用下一個空的。"
+  },
+  "A small Telepy program there, so ping and UDP work too. It runs only while the VPN does.": {
+    "ja": "デバイス側の小さな Telepy プログラムで、ping と UDP も使えるようになります。動くのは VPN の間だけです。",
+    "zh-TW": "裝置上的一個 Telepy 小程式，有它 ping 和 UDP 也能用。只在 VPN 開著時執行。"
+  },
+  "As soon as it works.": {
+    "ja": "つながりしだい開きます。",
+    "zh-TW": "一通就打開。"
+  },
+  "Chrome, Edge, Brave or Chromium, with a profile of its own: your everyday browser is untouched.": {
+    "ja": "Chrome、Edge、Brave、Chromium のどれかを専用プロファイルで開きます。ふだんのブラウザーはそのままです。",
+    "zh-TW": "Chrome、Edge、Brave 或 Chromium，用獨立的設定檔：不影響你平常用的瀏覽器。"
+  },
+  "Everything else stays on your own network.": {
+    "ja": "それ以外は自分のネットワークのままです。",
+    "zh-TW": "其他的都走你自己的網路。"
+  },
   "Examples by topic": {
     "ja": "トピック別の例",
     "zh-TW": "依主題看範例"
@@ -10,6 +34,18 @@
   "Examples:": {
     "ja": "例：",
     "zh-TW": "範例："
+  },
+  "It starts, and runs until you press Ctrl+C. It needs admin rights on this computer and may ask for them.": {
+    "ja": "開始し、Ctrl+C を押すまで動きます。このコンピューターの管理者権限が必要で、求められることがあります。",
+    "zh-TW": "會啟動，並一直開著，直到你按 Ctrl+C。需要這台電腦的管理員權限，可能會先問你。"
+  },
+  "Longer ones are cut short.": {
+    "ja": "それより長いものは縮めます。",
+    "zh-TW": "更久的會縮短。"
+  },
+  "More options: {0} --help": {
+    "ja": "ほかのオプション：{0} --help",
+    "zh-TW": "更多選項：{0} --help"
   },
   "More: ": {
     "ja": "詳しくは：",
@@ -27,9 +63,53 @@
     "ja": "`telepy {command}` の例はまだありません。`telepy {command} --help` をご覧ください。",
     "zh-TW": "`telepy {command}` 還沒有範例；看看 `telepy {command} --help`。"
   },
+  "No page is read: fewer machines are recognised, and pages have no title.": {
+    "ja": "ページは読みません。見分けられる機器が減り、ページのタイトルも出ません。",
+    "zh-TW": "不讀網頁：認得出的機器比較少，網頁也沒有標題。"
+  },
   "Nothing matches": {
     "ja": "一致するものがありません",
     "zh-TW": "沒有符合的"
+  },
+  "One request to each open web port: its title often tells which router, printer or NAS it is.": {
+    "ja": "開いているウェブポートに 1 回ずつリクエストします。ページのタイトルから、どのルーター・プリンター・NAS かがわかることが多いためです。",
+    "zh-TW": "對每個開著的網頁 port 送一個請求：看標題多半就知道是哪一款路由器、印表機或 NAS。"
+  },
+  "Only TCP, through the device's own SSH server: no ping, no UDP.": {
+    "ja": "デバイス自身の SSH サーバーを通る TCP だけです。ping と UDP は使えません。",
+    "zh-TW": "只有 TCP，走裝置自己的 SSH 伺服器：不能 ping，也沒有 UDP。"
+  },
+  "Only try it": {
+    "ja": "試すだけ",
+    "zh-TW": "只測試"
+  },
+  "Only what you point at the proxy goes through the device.": {
+    "ja": "このプロキシを使うよう設定したものだけがデバイスを通ります。",
+    "zh-TW": "只有設成用這個代理的程式會走裝置。"
+  },
+  "Open a browser that uses it": {
+    "ja": "これを使うブラウザーを開く",
+    "zh-TW": "開一個用它的瀏覽器"
+  },
+  "Open it in your browser": {
+    "ja": "ブラウザーで開く",
+    "zh-TW": "用瀏覽器打開"
+  },
+  "Pauses": {
+    "ja": "止まっている時間",
+    "zh-TW": "停頓"
+  },
+  "Port on this computer": {
+    "ja": "このコンピューターのポート",
+    "zh-TW": "這台電腦上的 port"
+  },
+  "Ports to try": {
+    "ja": "試すポート",
+    "zh-TW": "要試的 port"
+  },
+  "Read web pages found": {
+    "ja": "見つけたページを読む",
+    "zh-TW": "讀取找到的網頁"
   },
   "Replace what is in <…>. Once `telepy ls` has run, your own devices are filled in here.": {
     "ja": "<…> の部分を書き換えてください。一度 `telepy ls` を実行すると、ここに自分のデバイスが入ります。",
@@ -47,6 +127,30 @@
     "ja": "先にスペースキーで選択",
     "zh-TW": "先用空白鍵勾選"
   },
+  "Set your browser's or app's proxy to 127.0.0.1 and this port.": {
+    "ja": "ブラウザーやアプリのプロキシを 127.0.0.1 とこのポートに設定します。",
+    "zh-TW": "把瀏覽器或程式的代理設成 127.0.0.1 加這個 port。"
+  },
+  "Shows what would go through and tries the device's network. No admin rights needed.": {
+    "ja": "何が通るかを表示し、デバイスのネットワークを試します。管理者権限は要りません。",
+    "zh-TW": "列出哪些會走裝置，並試試裝置的網路通不通。不需要管理員權限。"
+  },
+  "Speed": {
+    "ja": "速さ",
+    "zh-TW": "速度"
+  },
+  "Telepy's carrier": {
+    "ja": "Telepy のキャリア",
+    "zh-TW": "Telepy 的載體"
+  },
+  "Telepy's own list: SSH, web, file sharing, remote desktops, printers and more.": {
+    "ja": "Telepy のリストです。SSH、ウェブ、ファイル共有、リモートデスクトップ、プリンターなど。",
+    "zh-TW": "Telepy 自己的清單：SSH、網頁、檔案共享、遠端桌面、印表機等等。"
+  },
+  "The address is printed once it works.": {
+    "ja": "つながったらアドレスを表示します。",
+    "zh-TW": "通了之後會印出網址。"
+  },
   "The names are your own: change them to the ones you mean.": {
     "ja": "名前はご自分のものです。使いたいものに変えてください。",
     "zh-TW": "名稱已經換成你自己的，想連別台就改掉。"
@@ -55,9 +159,25 @@
     "ja": "名前はご自分のものに置き換えてあります。<…> の部分は書き換えてください。",
     "zh-TW": "名稱已經換成你自己的；還寫著 <…> 的地方請自己填。"
   },
+  "The number is printed once it runs.": {
+    "ja": "動き始めたら番号を表示します。",
+    "zh-TW": "開始後會印出用的是哪個 port。"
+  },
   "The output is from a sample run; yours has your own names in it.": {
     "ja": "出力は実行例（英語表示）です。実際にはご自分の名前で表示されます。",
     "zh-TW": "輸出是範例執行的樣子（英文版）；你自己執行時會是你的名稱。"
+  },
+  "The same number as there, or the next free one.": {
+    "ja": "向こうと同じ番号です。使用中なら次に空いている番号になります。",
+    "zh-TW": "跟那邊同一個號碼；被占用就用下一個空的。"
+  },
+  "Websites see the device's address. The network you are on and the connection to Telepy stay as they are.": {
+    "ja": "ウェブサイトからはデバイスのアドレスに見えます。今いるネットワークと Telepy への接続はそのままです。",
+    "zh-TW": "網站看到的是裝置的位址。你自己所在的區網，和連到 Telepy 的那條，都照舊。"
+  },
+  "Websites see the device's address. This computer is on {0} too, so there only the machines Telepy knows go through.": {
+    "ja": "ウェブサイトからはデバイスのアドレスに見えます。このコンピューターも {0} にいるので、そこでは Telepy が知っているマシンだけがデバイスを通ります。",
+    "zh-TW": "網站看到的是裝置的位址。這台電腦也在 {0} 上，所以那裡只有 Telepy 知道的機器會走裝置。"
   },
   "What a run shows": {
     "ja": "実行するとこう表示されます",
@@ -67,17 +187,45 @@
     "ja": "何をしますか？",
     "zh-TW": "你想做什麼？"
   },
+  "What goes through": {
+    "ja": "通すもの",
+    "zh-TW": "走裝置的流量"
+  },
   "What would you like to do?": {
     "ja": "何をしますか？",
     "zh-TW": "想做什麼？"
+  },
+  "Where to look": {
+    "ja": "調べる範囲",
+    "zh-TW": "掃描範圍"
+  },
+  "Will run:": {
+    "ja": "実行するコマンド：",
+    "zh-TW": "會執行："
   },
   "all": {
     "ja": "すべて",
     "zh-TW": "全部"
   },
+  "another": {
+    "ja": "ほかの値",
+    "zh-TW": "其他值"
+  },
+  "any free one": {
+    "ja": "空いているどれか",
+    "zh-TW": "任一個空的"
+  },
   "as it is, with nothing more": {
     "ja": "このまま、何も付けずに",
     "zh-TW": "就這樣執行，不加別的"
+  },
+  "as it was typed": {
+    "ja": "入力されたときの速さ",
+    "zh-TW": "當時打字的速度"
+  },
+  "as long as they were": {
+    "ja": "元の長さのまま",
+    "zh-TW": "原本多久就多久"
   },
   "back": {
     "ja": "戻る",
@@ -87,6 +235,10 @@
     "ja": "キャンセル",
     "zh-TW": "取消"
   },
+  "change": {
+    "ja": "切り替え",
+    "zh-TW": "更改"
+  },
   "choose": {
     "ja": "選ぶ",
     "zh-TW": "選"
@@ -94,6 +246,10 @@
   "complete": {
     "ja": "補完",
     "zh-TW": "補完"
+  },
+  "default": {
+    "ja": "既定",
+    "zh-TW": "預設"
   },
   "help": {
     "ja": "ヘルプ",
@@ -107,6 +263,18 @@
     "ja": "移動",
     "zh-TW": "移動"
   },
+  "not used": {
+    "ja": "使わない",
+    "zh-TW": "不用"
+  },
+  "only {n}": {
+    "ja": "{n} だけ",
+    "zh-TW": "只有 {n}"
+  },
+  "or": {
+    "ja": "または",
+    "zh-TW": "或"
+  },
   "page": {
     "ja": "ページ",
     "zh-TW": "翻頁"
@@ -118,6 +286,10 @@
   "print it": {
     "ja": "表示して終了",
     "zh-TW": "印出來"
+  },
+  "recording {id}": {
+    "ja": "録画 {id}",
+    "zh-TW": "錄影 {id}"
   },
   "scroll": {
     "ja": "スクロール",
@@ -139,6 +311,18 @@
     "ja": "telepy {0}：することを選ぶ",
     "zh-TW": "telepy {0}：選要做的事"
   },
+  "the device's own networks": {
+    "ja": "デバイス自身のネットワーク",
+    "zh-TW": "裝置自己所在的網段"
+  },
+  "the networks behind it": {
+    "ja": "デバイスの先のネットワーク",
+    "zh-TW": "它後面的網路"
+  },
+  "the usual ones": {
+    "ja": "よく使われるもの",
+    "zh-TW": "常見的那些"
+  },
   "tunnels:manage: needs an API token with that scope.": {
     "ja": "tunnels:manage：このスコープを持つ API トークンが必要です。",
     "zh-TW": "tunnels:manage：需要有這個 scope 的 API token。"
@@ -151,9 +335,25 @@
     "ja": "入力で検索",
     "zh-TW": "打字就搜尋"
   },
+  "used if the device has it": {
+    "ja": "デバイスにあれば使う",
+    "zh-TW": "裝置上有就用"
+  },
+  "{0} seconds at most": {
+    "ja": "最長 {0} 秒",
+    "zh-TW": "最多 {0} 秒"
+  },
   "{0}-{1} of {shown}": {
     "ja": "{0}-{1}／{shown}",
     "zh-TW": "{0}-{1}／{shown}"
+  },
+  "{0}. Everything else stays on your own network. This computer is on {1} too, so there only the machines Telepy knows go through.": {
+    "ja": "{0}。それ以外は自分のネットワークのままです。このコンピューターも {1} にいるので、そこでは Telepy が知っているマシンだけが通ります。",
+    "zh-TW": "{0}。其他的都走你自己的網路。這台電腦自己也在 {1} 上，所以那一段只有 Telepy 知道的機器會走裝置。"
+  },
+  "{0}. Everything else, websites too, stays on your own network.": {
+    "ja": "{0}。それ以外はウェブサイトも含めて自分のネットワークのままです。",
+    "zh-TW": "{0}。其他的都走你自己的網路，網站也是。"
   },
   "{count}, {n} selected": {
     "ja": "{count}、{n} 件選択中",
@@ -182,5 +382,9 @@
   "{shown} of {total}": {
     "ja": "{shown}／{total}",
     "zh-TW": "{shown}／{total}"
+  },
+  "{x} times as fast": {
+    "ja": "{x} 倍速",
+    "zh-TW": "{x} 倍速"
   }
 }

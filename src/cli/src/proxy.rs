@@ -23,6 +23,9 @@ use tokio::net::{TcpListener, TcpStream};
 
 use crate::api::Api;
 
+/// `telepy proxy` 沒說 port 時用的那個。/ The port `telepy proxy` uses when none is named.
+pub const PORT: u16 = 8118;
+
 /// 請求標頭最多讀這麼多。/ How much of a request head is read at most.
 pub const MAX_HEAD: usize = 32 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);

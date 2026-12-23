@@ -29,6 +29,10 @@ pub fn parse(text: &str) -> Result<Cast, String> {
     Ok(Cast { width: header.at("width").as_u64().unwrap_or(80), height: header.at("height").as_u64().unwrap_or(24), events })
 }
 
+/// `recordings play` 沒說的時候：播放速度、停頓最多幾秒。/ What `recordings play` does when not told: the speed, and the longest pause in seconds.
+pub const SPEED: f64 = 1.0;
+pub const IDLE_LIMIT: f64 = 2.0;
+
 /// `--speed`：0.01 到 1000 倍。太慢的速度會讓一秒的停頓變成好幾年（以前在這裡 panic）。
 /// `--speed`: 0.01 to 1000 times. A tiny speed turns a one-second pause into years (this used to panic).
 pub fn parse_speed(raw: &str) -> Result<f64, String> {

@@ -405,7 +405,7 @@ export const sheet = {
     "sheet.recipe.vpnNet.title": "VPN: reach one network",
     "sheet.recipe.vpnNet.short": "One network",
     "sheet.field.network": "Network behind the device",
-    "sheet.explain.telepyVpn": "telepy vpn routes that network to the device until Ctrl-C. Nothing runs on the device: its sshd only forwards the connections. It needs admin rights here, and the first run asks how: your password or Windows' prompt each time, Touch ID on a Mac, or the Telepy VPN service.",
+    "sheet.explain.telepyVpn": "telepy vpn routes that network to the device until Ctrl-C. Nothing is installed on the device: its sshd forwards the connections, and its carrier, when it has one, adds ping and UDP while the VPN runs. It needs admin rights here, and the first run asks how: your password or Windows' prompt each time, Touch ID on a Mac, or the Telepy VPN service.",
     "sheet.explain.vpnNetwork": "The network {net}: its addresses are reached through the device.",
     "sheet.part.telepyVpn": "VPN through the device",
     "sheet.part.vpnNetwork": "network to reach",

@@ -1,10 +1,11 @@
 """選單（src/cli/src/pick.rs）在真的 Windows 主控台（ConPTY）裡：沒填通道時的裝置清單（按鍵、篩選、取消、清單還沒到就
-按的鍵）、單獨打 `telepy` 的指令清單（選、再往下一層、Esc 回來）、可以勾好幾個的清單（空白鍵、Ctrl+A）。
+按的鍵）、單獨打 `telepy` 的指令清單（選、再往下一層、Esc 回來）、可以勾好幾個的清單（空白鍵、Ctrl+A）、選完到開始之間的設定頁。
 用法：python menu.py <telepy.exe>（要 pywinpty、pyte）。Unix 的同一件事是 src/cli/tests/picker.rs。
 
 The menu (src/cli/src/pick.rs) in a real Windows console (ConPTY): the device list shown when the tunnel is left out
 (keys, the filter, cancelling, keys pressed before the list is there), the command list of `telepy` alone (a pick, a
-level further down, Esc back up), and a list several are ticked in (Space, Ctrl+A). Usage: python menu.py <telepy.exe>
+level further down, Esc back up), a list several are ticked in (Space, Ctrl+A), and the page of settings between a pick and
+the start. Usage: python menu.py <telepy.exe>
 (needs pywinpty and pyte). src/cli/tests/picker.rs is the same on Unix."""
 
 import http.server
@@ -165,6 +166,10 @@ def main():
     check("telepy alone: Esc", url, [], [(top, "\x1b")], 2, "requires a subcommand", never=top)
     # 可以勾好幾個的清單：空白鍵勾一條，Ctrl+A 全部勾起來；Esc 什麼都不做。/ A list several are ticked in: Space ticks one, Ctrl+A all of them; Esc does nothing.
     check("Space and Ctrl+A tick", url, ["config", "install"], [("Choose tunnels for your ssh config", " "), ("1 selected", "\x01"), ("4 selected", "\x1b")], 130, "")
+    # 選完、開始之前那一頁：設定與預設值，→ 換一個，Esc 回清單。/ The page between the pick and the start: settings and defaults, → changes one, Esc goes back to the list.
+    page = "More options: telepy lan scan"
+    check("the page before the start", url, ["lan", "scan"], [(menu, "\r"), (page, "\x1b[B\x1b[B"), ("> Read web pages found  < yes >", "\x1b[C"), ("Will run: telepy lan scan box --no-identify", "\r")], 1, "telepy lan scan box --no-identify", menus=2)
+    check("the page before the start: Esc, another one", url, ["lan", "scan"], [(menu, "\r"), (page, "\x1b"), (menu, "nas\r"), ("telepy lan scan nas", "\x03")], 130, "", menus=4)
     # `telepy examples`：清單、翻開一頁、下一個、Esc 回清單、Esc 離開；從頭到尾只換到另一個畫面一次。
     # `telepy examples`: the list, a page, the next one, Esc back to the list, Esc to leave; the other screen is gone to once for all of it.
     check("examples: a page, the next one and back", url, ["examples"], [("Enter show it", "\r"), ("1 / 15", "\x1b[C"), ("2 / 15", "\x1b"), ("Enter show it", "\x1b")], 130, "", never="Enter print it")

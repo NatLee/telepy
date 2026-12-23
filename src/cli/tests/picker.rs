@@ -77,7 +77,12 @@ fn asked(tunnels: Vec<Value>, slow: Duration) -> (String, Arc<Mutex<Vec<String>>
                 } else if path.starts_with("/api/browser/sessions/") {
                     ("200 OK", json!({}))
                 } else if path == "/api/auth/user/profile" {
-                    ("200 OK", json!({ "id": 7, "username": "nat", "is_superuser": true }))
+                    let mut me = json!({ "id": 7, "username": "nat", "is_superuser": true });
+                    // 只有一條叫 `bot` 的：這個憑證是它的通道 token。/ With a single tunnel called `bot`, the credential is that tunnel's token.
+                    if tunnels.len() == 1 && tunnels[0]["host_friendly_name"] == "bot" {
+                        me["credential"] = json!({ "machine": { "tunnel_id": 1, "tunnel_name": "bot", "account": "pi" } });
+                    }
+                    ("200 OK", me)
                 } else if path == "/api/auth/mfa" {
                     ("200 OK", json!({ "mfa_enabled": true, "totp_enabled": true }))
                 } else if path == "/api/user/registrations" {
@@ -297,6 +302,10 @@ fn strip(s: &str) -> String {
     out
 }
 
+/// 選完、開始之前那一頁都有的一行；在它上面按 Enter = 照預設開始。/ A line of the page between the pick and the start; Enter there starts with the defaults.
+const PAGE: &str = "More options: telepy";
+const GO: (&str, &str) = (PAGE, "\r");
+
 /// 換到另一個畫面 / 回到原本的畫面。/ To the other screen, and back to the one that was there.
 const OPEN: &str = "\x1b[?1049h";
 const CLOSE: &str = "\x1b[?1049l\x1b[?25h";
@@ -327,7 +336,7 @@ fn a_device_is_picked_with_the_keys_and_the_full_command_is_shown() {
         (&["ssh", "nas"], &[("Choose an account", "\r")], "→ telepy ssh nas@admin\n"),
         (&["vpn", "nas", "--over", "proxy", "--check"], &[("Choose an account", "\r")], "→ telepy vpn nas@admin --over proxy --check\n"),
         (&["vpn", "--over", "proxy", "--check"], &[("Choose a device", "nas\r"), ("Choose an account", "\r")], "→ telepy vpn nas@admin --over proxy --check\n"),
-        (&["vpn", "10.9.0.0/24", "--check"], &[("Choose a device for the VPN", "\r")], "→ telepy vpn box@pi 10.9.0.0/24 --check\n"),
+        (&["vpn", "10.9.0.0/24", "--check"], &[("Choose a device for the VPN", "\r"), GO], "→ telepy vpn box@pi 10.9.0.0/24 --check\n"),
     ];
     std::thread::scope(|scope| {
         for (args, steps, want) in cases {
@@ -494,11 +503,11 @@ fn other_commands_pick_the_one_thing_they_were_not_given() {
         // 只是看：離線的也選得了。/ Only looking: an offline one can be picked too.
         (&["lan", "ls"], &[("Choose a device to see the hosts behind it", "old\r")], "→ telepy lan ls old\n", 0),
         (&["lan", "map"], &[("Choose a device to map its networks", "\r")], "→ telepy lan map box\n", 0),
-        (&["lan", "scan", "--subnet", "192.168.1.0/24"], &[("Enter scan", "\r")], "→ telepy lan scan box --subnet 192.168.1.0/24\n", 1),
+        (&["lan", "scan", "--subnet", "192.168.1.0/24"], &[("Enter scan", "\r"), GO], "→ telepy lan scan box --subnet 192.168.1.0/24\n", 1),
         (&["lan", "schedule", "--every", "6h"], &[("Choose a device for the scheduled scan", "\r")], "→ telepy lan schedule box --every 6h\n", 1),
         // 打使用者的名字找到那個 session。/ Typing the user's name finds the session.
         (&["sessions", "end"], &[("End a live session", "bob"), ("1 of 2 sessions", "\r")], "→ telepy sessions end 15\n✓ Ended session 15.\n", 0),
-        (&["recordings", "play", "--speed", "4"], &[("Play a recording", "\x1b[B\r")], "→ telepy recordings play 5 --speed 4\n", 1),
+        (&["recordings", "play", "--speed", "4"], &[("Play a recording", "\x1b[B\r"), GO], "→ telepy recordings play 5 --speed 4\n", 1),
         // 兩樣都沒說：先裝置、再它後面的主機，都定了才印一次。/ Neither named: the device, then a host behind it, printed once when both are settled.
         (&["lan", "wake"], &[("Choose a device, then a host behind it", "\r"), ("Choose a host behind box", "printer\r")], "→ telepy lan wake box printer\n", 1),
         // 沒有名字的主機寫它的位址。/ A host without a name is written by its address.
@@ -508,12 +517,12 @@ fn other_commands_pick_the_one_thing_they_were_not_given() {
         (&["run", "disk", "--timeout", "5"], &[("Choose a device to run it on", "\r")], "→ telepy run disk box --timeout 5\n", 255),
         (&["browse", "close"], &[("Choose a browser", "\r")], "→ telepy browse close b-1\n✓ Closed b-1.\n", 0),
         // 打網頁的標題找到那個 port；轉到位址，標籤不一定讀得回來。/ Typing the page's title finds the port; it forwards to the address, as a label may not read back.
-        (&["forward"], &[("Choose a device to forward through", "\r"), ("Choose what to reach behind box", "luci\r")], "→ telepy forward box@pi 192.168.1.1:80\n", 1),
+        (&["forward"], &[("Choose a device to forward through", "\r"), ("Choose what to reach behind box", "luci\r"), GO], "→ telepy forward box@pi 192.168.1.1:80\n", 1),
         (&["forward", "box", "--local", "0"], &[("Choose what to reach behind box", "print\r")], "→ telepy forward box 192.168.1.20:631 --local 0\n", 1),
         // 通道有好幾個帳號、沒有預設：先問帳號，再選要連到哪裡，印一次。/ A tunnel with several accounts and no default: the account first, then what to reach, printed once.
-        (&["forward", "nas"], &[("Choose an account on nas", "\x1b[B\r"), ("Choose what to reach behind nas", "\r")], "→ telepy forward nas@backup 192.168.1.1:80\n", 1),
+        (&["forward", "nas"], &[("Choose an account on nas", "\x1b[B\r"), ("Choose what to reach behind nas", "\r"), GO], "→ telepy forward nas@backup 192.168.1.1:80\n", 1),
         // 打的帳號原樣留著，不再接一次。/ A typed account stays as typed, not added again.
-        (&["forward", "pi@box"], &[("Choose what to reach behind box", "\r")], "→ telepy forward pi@box 192.168.1.1:80\n", 1),
+        (&["forward", "pi@box"], &[("Choose what to reach behind box", "\r"), GO], "→ telepy forward pi@box 192.168.1.1:80\n", 1),
     ];
     std::thread::scope(|scope| {
         for (args, steps, want, code) in cases {
@@ -609,6 +618,10 @@ fn the_proxy_asks_which_device_to_leave_through() {
     t.press("nas\r");
     t.wait_for("Choose an account on nas");
     t.press("\x1b[B\r");
+    // port 已經說了：那一頁只剩要不要開瀏覽器。/ The port was said: all the page has left is whether to open a browser.
+    t.wait_for(PAGE);
+    assert!(!strip(&t.text()).contains("Port on this computer"));
+    t.press("\r");
     t.wait_for("→ telepy proxy nas@backup -p 0");
     // 選完就照那條指令開始；這裡不等它連上（假伺服器沒有 proxy 的那一端）。/ After the pick it starts as that command would; no waiting for a connection here (the fake server has no proxy end).
     t.signal(libc::SIGTERM);
@@ -620,6 +633,91 @@ fn the_proxy_asks_which_device_to_leave_through() {
     assert!(o.status.success() && out.contains("TUNNEL") && out.contains("nas") && out.contains("offline"), "{o:?}");
     let (status, all) = Terminal::open(&url, &["proxy", "--json"], &[]).end();
     assert!(status.success() && all.contains("\"enabled\": true") && !all.contains(OPEN), "{all:?}");
+}
+
+/// 選了裝置還不會開始：先看到會怎麼做、預設是哪個、還能選什麼（`--all`）。Esc 回去再選一台；換過的印在指令上。
+/// 打完整的指令、說了哪一台的，都跟以前一樣馬上做。
+/// A device picked is not yet started: how it is about to work is shown first, which are the defaults and what else there
+/// is (`--all`). Esc goes back to pick another; what was changed is in the printed command. A command that names its
+/// device starts at once, as before.
+#[test]
+fn a_pick_shows_how_it_will_start() {
+    let lan = |mut t: Value, ip: &str| {
+        t["endpoint"] = json!({ "lan": [{ "iface": "eth0", "ip": ip, "prefix": 24 }] });
+        t
+    };
+    let two = vec![lan(tunnel(1, "box", "online"), "10.77.1.2"), lan(tunnel(2, "nas", "online"), "10.77.2.2")];
+    let url = server(two.clone(), Duration::ZERO);
+    let mut t = Terminal::open(&url, &["vpn"], &[]);
+    t.wait_for("Choose a device for the VPN");
+    t.press("\r");
+    t.wait_for(PAGE);
+    let seen = strip(&t.text());
+    for want in ["10.77.1.0/24. Everything else", "or everything --all", "or yes --check", "Will run: telepy vpn box@pi"] {
+        assert!(seen.contains(want), "{want:?} in {seen:?}");
+    }
+    // Esc：回清單，選另一台。/ Esc: back to the list, and another one.
+    t.press("\x1b");
+    t.wait_for("telepy vpn › box");
+    std::thread::sleep(Duration::from_millis(300));
+    t.press("nas\r");
+    t.wait_for("Choose an account on nas");
+    t.press("\r");
+    t.wait_for("10.77.2.0/24. Everything else");
+    // → 換成全部，走到最後一個換成只試連。/ → for everything, on to the last one for only a try.
+    t.press("\x1b[C\x1b[B\x1b[B\x1b[C");
+    t.wait_for("Will run: telepy vpn nas@admin --all --check");
+    t.press("\r");
+    let (status, all) = t.end();
+    // 假伺服器沒有 ssh 設定：到那裡就停。/ The fake server has no ssh config: it stops there.
+    assert!(status.code() == Some(1) && after_menu(&all).starts_with("→ telepy vpn nas@admin --all --check\n"), "{all:?}");
+    // Ctrl+C：沒有開始，什麼都沒印。/ Ctrl+C: not started, nothing printed.
+    let mut t = Terminal::open(&url, &["vpn"], &[]);
+    t.wait_for("Choose a device");
+    t.press("\r");
+    t.wait_for(PAGE);
+    t.press("\x03");
+    let (status, all) = t.end();
+    assert!(status.code() == Some(130) && after_menu(&all).is_empty(), "{all:?}");
+    // 只有一條通道：不必選，一樣先看；Esc 就是不做了。/ A single tunnel: nothing to pick, and shown all the same; Esc is a no.
+    let person = |url: &str| Terminal::open_in(signed_in(url), url, &["vpn"], &[("TELEPY_TOKEN", "")]);
+    let single = server(two[..1].to_vec(), Duration::ZERO);
+    let mut t = person(&single);
+    t.wait_for("Will run: telepy vpn box");
+    t.press("\x1b");
+    let (status, all) = t.end();
+    assert!(status.code() == Some(130) && after_menu(&all).is_empty(), "{all:?}");
+    // 只有一條、要選帳號的：Esc 回到選帳號，再按才是不做了。/ A single one with an account to pick: Esc goes back to the accounts, and only the next one is a no.
+    let accounts = server(two[1..].to_vec(), Duration::ZERO);
+    let mut t = person(&accounts);
+    t.wait_for("Choose an account on nas");
+    t.press("\r");
+    t.wait_for(PAGE);
+    t.seen.lock().unwrap().clear();
+    t.press("\x1b");
+    t.wait_for("Choose an account on nas");
+    t.press("\x1b");
+    assert_eq!(t.end().0.code(), Some(130));
+    // 用 token、只有一條的（通道 token、容器裡的 API token）：有終端機也不等誰按 Enter。
+    // A token with a single tunnel (a tunnel token, an API token in a container): even on a terminal nobody's Enter is waited for.
+    let bot = server(vec![lan(tunnel(1, "bot", "online"), "10.77.1.2")], Duration::ZERO);
+    for url in [&bot, &single] {
+        let (_, all) = Terminal::open(url, &["vpn", "--check"], &[]).end();
+        assert!(!all.contains(OPEN) && all.contains("10.77.1.0/24"), "{all:?}");
+    }
+    // 名稱寫在 `--` 後面的也選得下去。/ A name typed after a `--` works too.
+    let mut t = Terminal::open(&url, &["forward", "--", "box"], &[]);
+    t.wait_for("Choose what to reach");
+    t.press("\r");
+    t.wait_for(PAGE);
+    t.press("\r");
+    let (_, all) = t.end();
+    assert!(after_menu(&all).starts_with("→ telepy forward box ") && !all.contains("unexpected argument"), "{all:?}");
+    // 說了哪一台：馬上做。/ The device named: at once.
+    for args in [&["vpn", "box", "--check"][..], &["forward", "box", "192.168.1.1:80"], &["lan", "scan", "box"], &["recordings", "play", "5"]] {
+        let (_, all) = Terminal::open(&url, args, &[]).end();
+        assert!(!all.contains(OPEN), "{args:?}: {all:?}");
+    }
 }
 
 /// 單獨打 `telepy`：一張指令清單。選到的那條指令照打出來的樣子跑，它還缺的由後面的選單接著問；完整的指令只印一次。
@@ -716,15 +814,15 @@ fn the_tunnel_list_is_read_once() {
         (&["sftp", "nas"], &[("Choose an account", "\r")], 1, config(2, 1)),
         (&["ssh", "2"], &[("Choose an account", "\r")], 1, config(2, 1)),
         (&["ssh", "box"], &[], 1, config(1, 3)),
-        (&["vpn", "10.9.0.0/24", "--check"], &[("Choose a device", "\r")], 1, config(1, 3)),
-        (&["vpn", "10.9.0.0/24", "--check"], &[("Choose a device", "nas\r"), ("Choose an account", "\r")], 1, config(2, 1)),
+        (&["vpn", "10.9.0.0/24", "--check"], &[("Choose a device", "\r"), GO], 1, config(1, 3)),
+        (&["vpn", "10.9.0.0/24", "--check"], &[("Choose a device", "nas\r"), ("Choose an account", "\r"), GO], 1, config(2, 1)),
         (&["vpn", "nas", "10.9.0.0/24", "--check"], &[("Choose an account", "\r")], 1, config(2, 1)),
         (&["forward", "box", "localhost:8080"], &[], 1, config(1, 3)),
         (&["keys", "check"], &[("Choose a device", "\r")], 1, config(1, 3)),
         (&["keys", "check"], &[("Choose a device", "nas\r"), ("Choose an account", "\x1b[B\r")], 1, config(2, 2)),
-        (&["forward"], &[("Choose a device", "\r"), ("Choose what to reach", "luci\r")], 1, config(1, 3)),
-        (&["forward", "box"], &[("Choose what to reach", "\r")], 1, config(1, 3)),
-        (&["forward", "nas"], &[("Choose an account", "\x1b[B\r"), ("Choose what to reach", "\r")], 1, config(2, 2)),
+        (&["forward"], &[("Choose a device", "\r"), ("Choose what to reach", "luci\r"), GO], 1, config(1, 3)),
+        (&["forward", "box"], &[("Choose what to reach", "\r"), GO], 1, config(1, 3)),
+        (&["forward", "nas"], &[("Choose an account", "\x1b[B\r"), ("Choose what to reach", "\r"), GO], 1, config(2, 2)),
         // 假伺服器不開 session：一台都沒跑成是 255。/ The fake server opens no session: no device done is 255.
         (&["run"], &[("Choose a device", "\r"), ("Choose a snippet", "up\r")], 255, "/api/ai/sessions".to_string()),
     ];
@@ -758,29 +856,30 @@ fn the_tunnel_list_is_read_once() {
 fn a_picked_device_is_the_one_connected_to_whatever_its_name() {
     let clash: &[(i64, &str)] = &[(1, "box"), (4, "@box"), (5, "4")];
     let unwritable = "'@box' (id 4) can't be written";
-    // (通道、指令、等到的字與按的鍵、結束碼、要過的（最後一個是最後要的）、選完印的；None = 沒有選單，也就不印指令)
+    // (通道、指令、等到的字與按的鍵、結束碼、要過的（最後一個是最後要的）、選完印的)
     // (tunnels, command, what to wait for and the keys, the exit code, what it asked for (the last one last), what is
-    // printed after the pick; None = no menu, so no command printed)
-    let cases: &[(&[(i64, &str)], &[&str], &[(&str, &str)], i32, &[&str], Option<&str>)] = &[
-        (clash, &["ssh"], &[("Choose a device", "@box\r")], 1, &["/tunnels/server/config/4?username_id=3"], Some(unwritable)),
-        (clash, &["ssh"], &[("Choose a device", "4\r")], 1, &["/tunnels/server/config/5?username_id=3"], Some("→ telepy ssh 4@pi\n")),
-        (clash, &["vpn", "10.9.0.0/24", "--check"], &[("Choose a device", "@box\r")], 1, &["/tunnels/server/config/4?username_id=3"], Some(unwritable)),
-        (&[(1, "@box")], &["vpn", "10.9.0.0/24", "--check"], &[], 1, &["/tunnels/server/config/1?username_id=3"], None),
+    // printed after the pick)
+    let cases: &[(&[(i64, &str)], &[&str], &[(&str, &str)], i32, &[&str], &str)] = &[
+        (clash, &["ssh"], &[("Choose a device", "@box\r")], 1, &["/tunnels/server/config/4?username_id=3"], unwritable),
+        (clash, &["ssh"], &[("Choose a device", "4\r")], 1, &["/tunnels/server/config/5?username_id=3"], "→ telepy ssh 4@pi\n"),
+        (clash, &["vpn", "10.9.0.0/24", "--check"], &[("Choose a device", "@box\r"), GO], 1, &["/tunnels/server/config/4?username_id=3"], unwritable),
+        (&[(1, "@box")], &["vpn", "10.9.0.0/24", "--check"], &[GO], 1, &["/tunnels/server/config/1?username_id=3"], "→ telepy vpn 1 10.9.0.0/24 --check\n"),
         // #820 的選單：先選裝置、之後還要選別的，或只是看。/ #820's menus: the device first and something else after, or only looking.
-        (clash, &["keys", "check"], &[("Choose a device", "@box\r")], 1, &["/tunnels/server/config/4?username_id=3"], Some(unwritable)),
-        (clash, &["lan", "ls"], &[("Choose a device", "@box\r")], 0, &["/api/reverse/server/4/lan/hosts"], Some(unwritable)),
-        (clash, &["lan", "wake"], &[("Choose a device", "@box\r"), ("Choose a host", "printer\r")], 1, &["/api/reverse/server/4/lan/hosts", "/api/reverse/server/4/lan/hosts/3/wake"], Some(unwritable)),
-        (clash, &["forward"], &[("Choose a device", "@box\r"), ("Choose what to reach", "luci\r")], 1, &["/api/reverse/server/4/lan/hosts", "/tunnels/server/config/4?username_id=3"], Some(unwritable)),
-        (clash, &["run"], &[("Choose a device", "@box\r"), ("Choose a snippet", "up\r")], 255, &["/api/snippets?tunnel_id=4", "/api/reverse/server/4/usernames", "/api/ai/sessions"], Some(unwritable)),
+        (clash, &["keys", "check"], &[("Choose a device", "@box\r")], 1, &["/tunnels/server/config/4?username_id=3"], unwritable),
+        (clash, &["lan", "ls"], &[("Choose a device", "@box\r")], 0, &["/api/reverse/server/4/lan/hosts"], unwritable),
+        (clash, &["lan", "wake"], &[("Choose a device", "@box\r"), ("Choose a host", "printer\r")], 1, &["/api/reverse/server/4/lan/hosts", "/api/reverse/server/4/lan/hosts/3/wake"], unwritable),
+        (clash, &["forward"], &[("Choose a device", "@box\r"), ("Choose what to reach", "luci\r"), GO], 1, &["/api/reverse/server/4/lan/hosts", "/tunnels/server/config/4?username_id=3"], unwritable),
+        (clash, &["run"], &[("Choose a device", "@box\r"), ("Choose a snippet", "up\r")], 255, &["/api/snippets?tunnel_id=4", "/api/reverse/server/4/usernames", "/api/ai/sessions"], unwritable),
         // 打的：名稱重複、編號又是別條的名稱，但 `02@admin` 照打的就指它，印出來的也就是它。/ Typed: a name taken twice and
         // an id that is another's name, but `02@admin` as typed names it, so that is what is printed.
-        (&[(1, "box"), (2, "box"), (3, "2")], &["forward", "02@admin"], &[("Choose what to reach", "\r")], 1, &["/api/reverse/server/2/lan/hosts", "/tunnels/server/config/2?username_id=1"], Some("→ telepy forward 02@admin 192.168.1.1:80\n")),
+        (&[(1, "box"), (2, "box"), (3, "2")], &["forward", "02@admin"], &[("Choose what to reach", "\r"), GO], 1, &["/api/reverse/server/2/lan/hosts", "/tunnels/server/config/2?username_id=1"], "→ telepy forward 02@admin 192.168.1.1:80\n"),
     ];
     std::thread::scope(|scope| {
         for (tunnels, args, steps, code, wanted, said) in cases {
             scope.spawn(move || {
                 let (url, paths) = asked(tunnels.iter().map(|(id, name)| tunnel(*id, name, "online")).collect(), Duration::ZERO);
-                let mut t = Terminal::open(&url, args, &[]);
+                // 用 token、只有一條的不等誰按 Enter；這裡是人登入的。/ With a token and a single tunnel nobody's Enter is waited for; here a person signed in.
+                let mut t = if tunnels.len() == 1 { Terminal::open_in(signed_in(&url), &url, args, &[("TELEPY_TOKEN", "")]) } else { Terminal::open(&url, args, &[]) };
                 for (seen, keys) in *steps {
                     t.wait_for(seen);
                     t.press(keys);
@@ -788,10 +887,7 @@ fn a_picked_device_is_the_one_connected_to_whatever_its_name() {
                 let (status, all) = t.end();
                 let paths = paths.lock().unwrap().clone();
                 assert!(status.code() == Some(*code) && wanted.iter().all(|w| paths.iter().any(|p| p == w)) && paths.last().map(String::as_str) == wanted.last().copied(), "{args:?}: {all:?} {paths:?}");
-                match said {
-                    Some(said) => assert!(after_menu(&all).contains(said), "{args:?}: {all:?}"),
-                    None => assert!(!all.contains("Choose") && !all.contains('→'), "{args:?}: {all:?}"),
-                }
+                assert!(after_menu(&all).contains(said), "{args:?}: {all:?}");
             });
         }
     });

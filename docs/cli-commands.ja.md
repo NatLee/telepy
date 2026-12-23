@@ -27,7 +27,34 @@ $ telepy ssh
   ↑↓ move    Enter connect    Esc cancel
 ```
 
-↑ ↓ で移動、← → でページ送り、文字を打つと名前とラベルで絞り込み、Enter で決定、Esc か Ctrl+C で取り消し（終了コード 130）です。名前の先頭を打つと残りが薄い色で続きに表示され、Tab で補完できます（シェルと同じで、まず共通する部分まで）。一覧は `less` のようにウィンドウ全体を使い、終わると元の画面に戻ります。アカウントが複数あってデフォルトがないトンネルでは、続けてアカウントを選びます。選んだあとに完全なコマンド（`→ telepy ssh natlee-rpi5@pi`）が表示されるので、次からはそのまま打てます（`--` より後ろは、パスワードが入っているかもしれないので `…` と表示します）。オフラインのデバイスは最後に並び、選べるのは `status` だけです。トンネルが 1 本だけなら、`status` と `vpn` はそれをそのまま使います。
+↑ ↓ で移動、← → でページ送り、文字を打つと名前とラベルで絞り込み、Enter で決定、Esc か Ctrl+C で取り消し（終了コード 130）です。名前の先頭を打つと残りが薄い色で続きに表示され、Tab で補完できます（シェルと同じで、まず共通する部分まで）。一覧は `less` のようにウィンドウ全体を使い、終わると元の画面に戻ります。アカウントが複数あってデフォルトがないトンネルでは、続けてアカウントを選びます。選んだあとに完全なコマンド（`→ telepy ssh natlee-rpi5@pi`）が表示されるので、次からはそのまま打てます（`--` より後ろは、パスワードが入っているかもしれないので `…` と表示します）。オフラインのデバイスは最後に並び、選べるのは `status` だけです。トンネルが 1 本だけなら、`status` と `vpn` はどれかを尋ねずにそれを使います。
+
+選んだとたんに勝手に始まることはありません。`vpn`、`forward`、`proxy`、`lan scan`、`recordings play` は、まずこれからどう動くかを見せます。設定ごとに、既定は何か、ほかに何が選べるか、コマンドではどう書くかが並びます。
+
+```
+  telepy vpn › nas
+
+❯ What goes through  ‹ the networks behind it ›                      default
+                       192.168.1.0/24. Everything else, websites too,
+                       stays on your own network.
+                       or everything --all · another <network>
+
+  Telepy's carrier   ‹ used if the device has it ›                   default
+                       A small Telepy program there, so ping and UDP
+                       work too. It runs only while the VPN does.
+                       or not used --no-carrier
+
+  Only try it        ‹ no ›                                          default
+                       It starts, and runs until you press Ctrl+C. …
+                       or yes --check
+
+  Will run: telepy vpn nas@pi
+  More options: telepy vpn --help
+
+  ↑↓ move    ←→ change    Enter start    Esc back
+```
+
+Enter で画面のとおりに開始、← → で反転している設定を切り替え、Esc で戻って選び直せます。変えた内容は表示されるコマンドに入るので、次からはそれを打てばこのページは出ません。デバイスを書いたコマンド（`forward` ではデバイスと接続先）では出ません。コンテナーでも誰かが Enter を押す必要はありません。使えるトンネルが 1 本だけのトークンなら `telepy vpn` はすぐに始まり、トンネルトークンの `telepy proxy` も同じです。コマンドにすでに書いた設定は並びません。あまり使わないオプションは `--help` にあります。
 
 一覧が出るのは、答える人がいるときだけです。パイプにつないだとき、`--plain` や `--json` を付けたとき、`CI` が設定されているときは、トンネルの省略はこれまでどおりの扱いです。`status`、`vpn`、`run` は 1 本しかなければそれを使い、`proxy` は使えるトンネルを表示し、それ以外はエラーです。誰も覚えていないほかのものも同じように選べます。`telepy lan wake`（と `show`、`check`、`os`、`watch`、`edit`、`rm`）のホスト、`telepy forward` の接続先のポート、`telepy run` のスニペット、`telepy sessions end` のセッション、`telepy recordings play` の録画、`telepy browse close`／`text`／`shot` のブラウザー、`telepy admin users approve`／`decline` の登録申請です。二つ足りないコマンド（`telepy lan wake`、`telepy forward`、`telepy run`）は一つずつ尋ね、完全なコマンドは最後に一度だけ表示します。`telepy config install` と `telepy config remove` はトンネルを一覧にし、チェックして選べます（下の**自分の `~/.ssh/config`** を参照）。`exec`、`cp`、`rejoin` は決して尋ねません。急いで選んだデバイスで `exec`、`cp`、`rejoin` が走るのは、便利とは言いません。
 

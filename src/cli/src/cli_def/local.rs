@@ -40,13 +40,13 @@ pub struct VpnArgs {
     pub opts: SshOpts,
 }
 
-#[derive(Args, Debug)]
+#[derive(Args, Debug, Clone)]
 pub struct ProxyArgs {
     /// <tunnel>[@account] to leave through (account@tunnel works too); leave it out to pick one from a list (a pipe gets the list of the tunnels you may use)
     #[arg(add = ArgValueCompleter::new(complete::target))]
     pub target: Option<String>,
     /// Port on this computer (0 = any free one)
-    #[arg(short = 'p', long, default_value_t = 8118)]
+    #[arg(short = 'p', long, default_value_t = proxy::PORT)]
     pub port: u16,
     /// Also open a Chromium-family browser that uses the proxy, with its own profile; optionally the page to open
     #[arg(long, num_args = 0..=1, default_missing_value = "", value_name = "URL")]

@@ -406,7 +406,7 @@ export const sheet: Record<keyof typeof source, string> = {
     "sheet.recipe.vpnNet.title": "VPN：1 つのネットワークに届く",
     "sheet.recipe.vpnNet.short": "1 つのネットワーク",
     "sheet.field.network": "デバイスの向こうのネットワーク",
-    "sheet.explain.telepyVpn": "telepy vpn がそのネットワークを Ctrl-C までデバイスへ向けます。デバイスでは何も実行せず、sshd が接続を転送するだけです。こちらでは管理者権限が必要です。初回にその取り方を聞かれます。毎回パスワード（sudo）か Windows の確認ダイアログ、Mac では Touch ID、または Telepy VPN サービスです。",
+    "sheet.explain.telepyVpn": "telepy vpn がそのネットワークを Ctrl-C までデバイスへ向けます。デバイスには何もインストールしません。sshd が接続を転送し、carrier があれば VPN の間だけそれも使い、ping と UDP が通ります。こちらでは管理者権限が必要です。初回にその取り方を聞かれます。毎回パスワード（sudo）か Windows の確認ダイアログ、Mac では Touch ID、または Telepy VPN サービスです。",
     "sheet.explain.vpnNetwork": "ネットワーク {net}：そのアドレスにはデバイス経由で届きます。",
     "sheet.part.telepyVpn": "デバイス経由の VPN",
     "sheet.part.vpnNetwork": "届けるネットワーク",

@@ -130,7 +130,7 @@ pub(crate) fn recordings(api: &Api, a: RecordingsArgs) -> Result<i32> {
             print_table(&[ts!("ID"), ts!("TUNNEL"), ts!("USER"), ts!("ACCOUNT"), ts!("STARTED"), ts!("LENGTH")], &rows, plain);
             Ok(0)
         }
-        RecordingsAction::Play { id, speed, idle_limit } => {
+        RecordingsAction::Play { id, mut speed, mut idle_limit } => {
             let id = match id {
                 Some(id) => id.to_string(),
                 None => {
@@ -139,10 +139,18 @@ pub(crate) fn recordings(api: &Api, a: RecordingsArgs) -> Result<i32> {
                     if list.is_empty() {
                         bail!(ts!("There are no recordings to play."));
                     }
-                    let at = choose::one_of(ts!("Play a recording"), ts!("play"), noun::RECORDING, &[ts!("TUNNEL"), ts!("USER"), ts!("ACCOUNT"), ts!("STARTED"), ts!("LENGTH"), ts!("ID")], recording_rows(&list, now()))?;
-                    let id = list.get(at).map(|r| r["id"].to_string()).ok_or(pick::Cancelled)?;
-                    choose::say(&["recordings", "play"], None, std::slice::from_ref(&id));
-                    id
+                    loop {
+                        let at = choose::one_of(ts!("Play a recording"), ts!("play"), noun::RECORDING, &[ts!("TUNNEL"), ts!("USER"), ts!("ACCOUNT"), ts!("STARTED"), ts!("LENGTH"), ts!("ID")], recording_rows(&list, now()))?;
+                        let id = list.get(at).map(|r| r["id"].to_string()).ok_or(pick::Cancelled)?;
+                        let settings = ready::play(ready::said(&["--speed"]), ready::said(&["--idle-limit"]));
+                        // Esc 回來再選一段。/ Esc comes back to the list.
+                        if let Some(cmd) = ready::settle(&[], &["recordings", "play"], None, &[choose::Said::Word(id.clone())], &tr!("recording {id}"), settings)? {
+                            if let Cmd::Recordings(RecordingsArgs { action: RecordingsAction::Play { speed: s, idle_limit: i, .. } }) = cmd {
+                                (speed, idle_limit) = (s, i);
+                            }
+                            break id;
+                        }
+                    }
                 }
             };
             let res = ui::wait(ts!("Fetching the recording"), || api.send(Method::GET, &format!("/api/recordings/{id}/cast"), None, None))?;

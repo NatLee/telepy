@@ -4,13 +4,15 @@
 use super::*;
 
 /// `telepy vpn <通道> [網段…]`：裝置後面整個網段像在現場一樣用（TCP，加上指定網域的名稱）。`ssh -D` 開 SOCKS
-/// （裝置的 sshd 開 direct-tcpip），再用 root 開虛擬網卡把網段導過去（`sudo telepy _vpn`）。裝置上不跑任何東西：
-/// 名稱也交給 sshd 用裝置自己的方式解析（假 IP，見 `vpn_engine/`）。SSH 斷了會自己重連。
+/// （裝置的 sshd 開 direct-tcpip），再用 root 開虛擬網卡把網段導過去（`sudo telepy _vpn`）。裝置上有 carrier 就用它
+/// （ping、UDP、名稱；只在 VPN 開著時執行）；沒有、或 `--no-carrier` 時裝置上不跑任何東西，名稱也交給 sshd 用裝置自己的
+/// 方式解析（假 IP，見 `vpn_engine/`）。SSH 斷了會自己重連。
 /// `telepy vpn <tunnel> [networks…]`: whole networks behind a device as if you were there. `ssh -D` gives SOCKS (the
 /// device's sshd opens direct-tcpip), then root brings up a TUN device routing the networks there (`sudo telepy _vpn`; on Windows the whole command
 /// runs in an administrator terminal and the device is a Wintun adapter, see `wintun.rs`).
-/// Nothing runs on the device: names are handed to sshd too, which resolves them the device's way (fake IPs, see
-/// `vpn_engine/`). A dropped SSH connection is reconnected.
+/// The device's carrier is used when it has one (ping, UDP, names; it runs only while the VPN does). Without one, or with
+/// `--no-carrier`, nothing runs on the device: names are handed to sshd too, which resolves them the device's way (fake
+/// IPs, see `vpn_engine/`). A dropped SSH connection is reconnected.
 pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     // 之後啟動的 ssh 繼承這個上限：每條經 VPN 的連線在 `ssh -D` 裡是一個檔案代號（macOS 預設只給 256 個）。
     // The ssh started later inherits this limit: every connection through the VPN is one file descriptor in `ssh -D` (macOS gives 256 by default).
@@ -18,7 +20,7 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     let d = dashboard(&api)?;
     // 通道名稱可以省略：第一個字是網段而不是通道時，它是網段。/ The tunnel may be left out: a first word that is a network and not a tunnel is a network.
     let names: Vec<String> = d.tunnels.iter().flat_map(|t| [name_of(t).to_string(), t["id"].to_string()]).collect();
-    let (target, given_nets) = vpn::split_target(a.target.as_deref(), &a.nets, &names);
+    let (target, mut given_nets) = vpn::split_target(a.target.as_deref(), &a.nets, &names);
     // 沒填、而且看得到好幾條：在終端機上就讓人選。/ Left out with several in sight: on a terminal, pick.
     let left_out = target.is_empty() && a.target.as_deref() != Some("");
     // 選的與打的（空的也是：看得到的只有一條時就是它）都是一個 `Device`，之後同一條路：名稱不當成打的字再讀一次
@@ -26,7 +28,45 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     // it is one `Device`, and the same path after: its name is not read again as if typed (with a single tunnel called
     // `@box` that would read as "the account box").
     let typed = Some(target.as_str()).filter(|t| !t.is_empty());
-    let device = if left_out && d.tunnels.len() > 1 && pick::may_ask(false) { choose::device(&api, &d, &["vpn"], choose::For::Connect, true)? } else { Device::typed(&d.tunnels, &target)? };
+    // 走哪條路：人預設用自己的 SSH 金鑰；通道 token 沒有，只能經 Telepy 的裝置代理。
+    // Which path: people use their own SSH key by default; a tunnel token has none, so only the device proxy.
+    let machine = if api.uses_token() { api.get("/api/auth/user/profile").ok().and_then(|me| machine_of(&me)) } else { None };
+    let over_proxy = match (a.over.as_deref(), &machine) {
+        (Some("ssh"), Some((tunnel, _))) => bail!(tr!("A tunnel token has no SSH key: it belongs to the tunnel \"{tunnel}\", not to a person. Leave out --over ssh and the VPN goes through Telepy's device proxy instead.")),
+        (Some("proxy"), _) | (None, Some(_)) => true,
+        _ => false,
+    };
+    let settled;
+    // 只有一條的不必選，但一樣先給它看會怎麼做（沒連線的照舊直接說）。用 token 的多半不是人在用：就算容器有配終端機也
+    // 照舊直接開始，不等誰按 Enter。/ A single one needs no picking, and how it is about to work is shown all the same (one
+    // that is offline is said at once, as before). With a token it is likely no person: it starts at once as before, even
+    // in a container that was given a terminal, and waits for nobody's Enter.
+    let several = d.tunnels.len() > 1;
+    let (device, a) = if left_out && pick::may_ask(false) && (several || (!api.uses_token() && d.tunnels.iter().any(choose::online))) {
+        let own: Vec<vpn::Net> = local_addrs().iter().map(|(ip, prefix)| vpn::Net::new(*ip, *prefix)).collect();
+        loop {
+            let device = if several { choose::device_unsaid(&api, &d, &["vpn"], choose::For::Connect, true)? } else { choose::with_account_unsaid(&api, Device::typed(&d.tunnels, &target)?)? };
+            let nets = vpn::default_nets(device.tunnel.at("endpoint").at("lan"));
+            let settings = ready::vpn(a, !given_nets.is_empty(), over_proxy, &nets, &vpn::split_own(&nets, &own).1);
+            // Esc 從設定頁回來就再選一次裝置（只有一條的：再選一次帳號）；前面沒有選單就是不做了。
+            // Esc on the settings page comes back to picking a device (with a single one, its account); with no menu before it, it is a no.
+            match ready::settle(&d.tunnels, &["vpn"], None, &[choose::Said::Device(&device, None)], name_of(&device.tunnel), settings)? {
+                Some(Cmd::Vpn(args)) => {
+                    // 選的是單獨幾個網段：它們跟裝置一樣是位置參數。/ Networks picked one by one are positional, like the device.
+                    if given_nets.is_empty() {
+                        given_nets.clone_from(&args.nets);
+                    }
+                    settled = args;
+                    break (device, &settled);
+                }
+                Some(_) => break (device, a),
+                None if several || device.account.is_some() => {}
+                None => return Err(pick::Cancelled.into()),
+            }
+        }
+    } else {
+        (Device::typed(&d.tunnels, &target)?, a)
+    };
     let t = device.tunnel.clone();
     let name = name_of(&t);
     // 之後的訊息（「開始：telepy vpn …」）要寫得出通道：打的照打的；選的、沒打的、剛選了帳號的照 `choose::written` 寫。
@@ -38,14 +78,6 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
         _ => choose::written(&d.tunnels, device, typed),
     };
     let target = shown(&device);
-    // 走哪條路：人預設用自己的 SSH 金鑰；通道 token 沒有，只能經 Telepy 的裝置代理。
-    // Which path: people use their own SSH key by default; a tunnel token has none, so only the device proxy.
-    let machine = if api.uses_token() { api.get("/api/auth/user/profile").ok().and_then(|me| machine_of(&me)) } else { None };
-    let over_proxy = match (a.over.as_deref(), &machine) {
-        (Some("ssh"), Some((tunnel, _))) => bail!(tr!("A tunnel token has no SSH key: it belongs to the tunnel \"{tunnel}\", not to a person. Leave out --over ssh and the VPN goes through Telepy's device proxy instead.")),
-        (Some("proxy"), _) | (None, Some(_)) => true,
-        _ => false,
-    };
     if over_proxy && a.carrier {
         if machine.is_some() {
             bail!(ts!("--carrier starts the device's carrier over SSH, and the proxy path has no SSH session on the device. Leave it out."));
@@ -307,7 +339,7 @@ fn proxy_rows(tunnels: &[Value]) -> (Vec<usize>, Vec<pick::Row>) {
 /// `telepy proxy` without a tunnel: one is picked, then its account when it has several and no default. Returns the
 /// tunnel picked and the account (None = none picked, the default one), and prints the full command; when it can't be
 /// written on a command line that is said, and the proxy still leaves through the one picked.
-fn proxy_target(tunnels: &[Value]) -> Result<(Value, Option<String>)> {
+fn proxy_target(tunnels: &[Value], a: &ProxyArgs) -> Result<Option<(Value, Option<String>, ProxyArgs)>> {
     let (order, rows) = proxy_rows(tunnels);
     let words = pick::Words { title: ts!("Choose a device to leave through").to_string(), hint: ts!("type a name or an account"), enter: ts!("start"), noun: noun::DEVICE, none_enabled: ts!("None of these can be left through") };
     let at = pick::pick_from(pick::List::new(words, rows).columns(&[ts!("DEVICE"), ts!("ACCOUNTS"), ts!("NOTE")]))?;
@@ -317,14 +349,17 @@ fn proxy_target(tunnels: &[Value]) -> Result<(Value, Option<String>)> {
         (Some(_), _) | (None, [] | [_]) => None,
         (None, _) => Some(choose::account_of(s(t, "name"), accounts)?),
     };
-    // 名稱讀不回這一條（重複、有 `@`）就用編號。/ The id when the name doesn't read back as this one (taken twice, an `@` in it).
+    // 名稱讀不回這一條（重複、有 `@`、`-` 開頭會被當成選項）就用編號。/ The id when the name doesn't read back as this one
+    // (taken twice, an `@` in it, a leading `-` that reads as an option).
     let with = |who: &str| account.as_ref().map_or_else(|| who.to_string(), |a| format!("{who}@{a}"));
-    let same = |text: &String| proxy_tunnel(tunnels, text).is_some_and(|(found, acc)| found.at("id") == t.at("id") && acc == account);
-    match [with(s(t, "name")), with(&id_text(t))].into_iter().find(same) {
-        Some(target) => choose::say(&["proxy"], None, &[target]),
-        None => ui::say(ui::Mark::Warn, &tr!("'{}' can't be written on a command line without reading as another tunnel. Rename one of them.", s(t, "name"))),
-    }
-    Ok((t.clone(), account))
+    let same = |text: &String| !text.starts_with('-') && proxy_tunnel(tunnels, text).is_some_and(|(found, acc)| found.at("id") == t.at("id") && acc == account);
+    let target = [with(s(t, "name")), with(&id_text(t))].into_iter().find(same).map_or_else(|| choose::Said::Unwritable(tr!("'{}' can't be written on a command line without reading as another tunnel. Rename one of them.", s(t, "name"))), choose::Said::Word);
+    let settings = ready::proxy(a, ready::said(&["--port", "-p"]));
+    Ok(match ready::settle(&[], &["proxy"], None, &[target], s(t, "name"), settings)? {
+        Some(Cmd::Proxy(settled)) => Some((t.clone(), account, settled)),
+        Some(_) => Some((t.clone(), account, a.clone())),
+        None => None,
+    })
 }
 
 pub(crate) fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
@@ -358,7 +393,20 @@ pub(crate) fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
     // 沒說哪一台、有人可以問、也有能用的：選，不必看完清單再打一次。/ No tunnel named, someone to ask and at least one that can be used: it is picked, with no list to read and type from.
     // 選的那一條就是出去的那一條：不寫成字再讀一次（`proxy_tunnel`）。/ The one picked is the one left through: not
     // written as text and read again (`proxy_tunnel`).
-    let picked = if a.target.is_none() && pick::may_ask(a.json) && info.at("enabled") != false && tunnels.iter().any(|t| blocked(t).is_empty()) { Some(proxy_target(&tunnels)?) } else { None };
+    let picked = if a.target.is_none() && pick::may_ask(a.json) && info.at("enabled") != false && tunnels.iter().any(|t| blocked(t).is_empty()) {
+        // Esc 從設定頁回來就再選一次。/ Esc on the settings page comes back to picking.
+        loop {
+            if let Some(picked) = proxy_target(&tunnels, &a)? {
+                break Some(picked);
+            }
+        }
+    } else {
+        None
+    };
+    let (picked, a) = match picked {
+        Some((t, account, settled)) => (Some((t, account)), settled),
+        None => (None, a),
+    };
     let found = match (picked, a.target.as_deref()) {
         (Some(picked), _) => Some(picked),
         (None, Some(target)) => match proxy_tunnel(&tunnels, target) {

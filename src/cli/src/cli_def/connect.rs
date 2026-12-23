@@ -47,13 +47,14 @@ pub struct StatusArgs {
     /// Tunnel name or id; leave it out in a terminal to pick one from a list (with only one tunnel, as with a tunnel token, it is that one)
     #[arg(add = ArgValueCompleter::new(complete::tunnel))]
     pub tunnel: Option<String>,
+    /// Machine-readable output
     #[arg(long)]
     pub json: bool,
 }
 
 #[derive(Args, Debug, Clone, Default)]
 pub struct SshOpts {
-    /// Private key for both hops (adds IdentityFile + IdentitiesOnly)
+    /// Private key for both hops (adds IdentityFile + IdentitiesOnly; default: the keys your ssh offers by itself)
     #[arg(short = 'i', long, value_hint = clap::ValueHint::FilePath)]
     pub identity: Option<PathBuf>,
     /// Extra option for ssh, e.g. --ssh-opt "-L 8080:localhost:80" (repeatable)
@@ -108,7 +109,7 @@ pub struct ScpArgs {
 
 #[derive(Args, Debug)]
 pub struct RsyncArgs {
-    /// Private key for both hops (long form only: rsync's own -i is --itemize-changes)
+    /// Private key for both hops (default: the keys your ssh offers by itself). Long form only: rsync's own -i is --itemize-changes
     #[arg(long, value_hint = clap::ValueHint::FilePath)]
     pub identity: Option<PathBuf>,
     /// Extra option for ssh, e.g. --ssh-opt "-o ServerAliveInterval=30" (repeatable)
@@ -179,7 +180,7 @@ pub enum ConfigAction {
         /// Print the blocks instead of writing them
         #[arg(long)]
         print: bool,
-        /// Write the blocks into this file only (for example ~/.ssh/config itself, as before); `config update` doesn't keep it current
+        /// Write the blocks into this file only (for example ~/.ssh/config itself, as before), not into Telepy's own file under ~/.ssh/telepy.d (the default); `config update` doesn't keep it current
         #[arg(long, value_hint = clap::ValueHint::FilePath)]
         file: Option<PathBuf>,
         /// How these blocks reach Telepy: auto = its SSH port, and its web port when that doesn't answer (the default, carried by telepy itself); ssh = only the SSH port; web = only the web port. Kept for `config update`
@@ -282,8 +283,10 @@ pub struct ExecArgs {
 
 #[derive(Args, Debug)]
 pub struct CpArgs {
+    /// What to copy: a file here, or <tunnel>[@account]:<path>
     #[arg(add = ArgValueCompleter::new(complete::cp_side))]
     pub from: String,
+    /// Where to put it: a path here, or <tunnel>[@account]:<path>
     #[arg(add = ArgValueCompleter::new(complete::cp_side))]
     pub to: String,
 }

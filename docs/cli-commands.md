@@ -27,7 +27,34 @@ $ telepy ssh
   ↑↓ move    Enter connect    Esc cancel
 ```
 
-↑ ↓ move, ← → turn a page, typing filters by name or label, Enter picks, and Esc or Ctrl+C cancels (exit code 130). While you type the beginning of a name, what's left of it is shown dimmed, and Tab fills it in (what the names have in common first, like a shell does). The list has the whole window to itself, the way `less` does, and what was there comes back when you are done. A tunnel with several accounts and no default asks for the account next. Afterwards the full command is printed (`→ telepy ssh natlee-rpi5@pi`), ready to be typed again (what follows `--` is shown as `…`, in case there is a password in it). Offline devices are listed last; only `status` can pick them. With only one tunnel, `status` and `vpn` just use it.
+↑ ↓ move, ← → turn a page, typing filters by name or label, Enter picks, and Esc or Ctrl+C cancels (exit code 130). While you type the beginning of a name, what's left of it is shown dimmed, and Tab fills it in (what the names have in common first, like a shell does). The list has the whole window to itself, the way `less` does, and what was there comes back when you are done. A tunnel with several accounts and no default asks for the account next. Afterwards the full command is printed (`→ telepy ssh natlee-rpi5@pi`), ready to be typed again (what follows `--` is shown as `…`, in case there is a password in it). Offline devices are listed last; only `status` can pick them. With only one tunnel, `status` and `vpn` use it without asking which.
+
+A pick does not start things behind your back. `vpn`, `forward`, `proxy`, `lan scan` and `recordings play` first show how they are about to work: each setting, its default, and what else it can be, with the option that says so on the command line.
+
+```
+  telepy vpn › nas
+
+❯ What goes through  ‹ the networks behind it ›                      default
+                       192.168.1.0/24. Everything else, websites too,
+                       stays on your own network.
+                       or everything --all · another <network>
+
+  Telepy's carrier   ‹ used if the device has it ›                   default
+                       A small Telepy program there, so ping and UDP
+                       work too. It runs only while the VPN does.
+                       or not used --no-carrier
+
+  Only try it        ‹ no ›                                          default
+                       It starts, and runs until you press Ctrl+C. …
+                       or yes --check
+
+  Will run: telepy vpn nas@pi
+  More options: telepy vpn --help
+
+  ↑↓ move    ←→ change    Enter start    Esc back
+```
+
+Enter starts it as shown, ← → change the highlighted setting, and Esc goes back to pick something else. What you change ends up in the command that is printed, so next time you can type it and skip the page. A command that already names its device never shows it (with `forward`, the device and what to reach). Nobody has to press Enter in a container either: `telepy vpn` with a token that has a single tunnel starts at once, and so does `telepy proxy` with a tunnel token. What the command line already says is not listed again. The rarer options stay in `--help`.
 
 The list appears only when somebody is there to answer. In a pipe, with `--plain` or `--json`, or when `CI` is set, a missing tunnel is handled as it always was: `status`, `vpn` and `run` use the only one there is, `proxy` prints the tunnels you may use, and anything else is an error. The other things nobody remembers are picked the same way: the host of `telepy lan wake` (and `show`, `check`, `os`, `watch`, `edit`, `rm`), the port `telepy forward` reaches, the snippet of `telepy run`, the session of `telepy sessions end`, the recording of `telepy recordings play`, the browser of `telepy browse close` / `text` / `shot`, and the sign-up of `telepy admin users approve` / `decline`. A command that lacks two of them (`telepy lan wake`, `telepy forward`, `telepy run`) asks for one after the other and prints the full command once, at the end. `telepy config install` and `telepy config remove` list tunnels to tick (under **Your `~/.ssh/config`** below). `exec`, `cp` and `rejoin` never ask: one of those on a device picked in a hurry is not a convenience.
 

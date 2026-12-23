@@ -123,6 +123,10 @@
     "zh-TW": "新增、改名、移除的通道，還有改過的帳號與金鑰，都會更新到 `config install` 寫的檔案；其他的都不動。",
     "ja": "追加・改名・削除されたトンネルや、変わったアカウントとキーを、`config install` が書いたファイルに反映します。ほかには触れません。"
   },
+  "Address to go to": {
+    "zh-TW": "要前往的網址",
+    "ja": "移動先のアドレス"
+  },
   "Administrators only, signed in with telepy login (not an API token). Every change asks for a code from your authenticator app or a recovery code.": {
     "zh-TW": "只有管理員能用，而且要用 telepy login 登入（API token 不行）。每個變更都會問驗證器 App 的代碼或復原碼。",
     "ja": "管理者だけが使えます。telepy login でのサインインが必要です（API トークン不可）。変更のたびに、認証アプリのコードかリカバリーコードをたずねます。"
@@ -142,6 +146,10 @@
   "Also revoke the apps that could reach this tunnel only": {
     "zh-TW": "只連得到這條通道的應用程式也一起撤銷",
     "ja": "このトンネルだけにつながるアプリも取り消す"
+  },
+  "Also the snippets that belong to this tunnel (default: yours and the site's)": {
+    "zh-TW": "也列出屬於這條通道的片段（預設：你的與全站的）",
+    "ja": "このトンネルのスニペットも含める（既定：自分のものとサイト共通のもの）"
   },
   "Also use a wildcard where names share a start or an end (it then applies to other matching names too)": {
     "zh-TW": "名稱開頭或結尾相同時也用萬用字元（之後其他符合的名稱也會套用）",
@@ -199,6 +207,14 @@
     "zh-TW": "把裝好的 ssh 主機更新到跟 Telepy 一致",
     "ja": "登録済みの ssh ホストを Telepy の最新に合わせる"
   },
+  "CSS selector of the element": {
+    "zh-TW": "元素的 CSS 選擇器",
+    "ja": "要素の CSS セレクター"
+  },
+  "CSS selector of the field": {
+    "zh-TW": "欄位的 CSS 選擇器",
+    "ja": "入力欄の CSS セレクター"
+  },
   "Calls are counted over the last 24 hours and the last 7 days.": {
     "zh-TW": "呼叫次數算的是過去 24 小時與過去 7 天。",
     "ja": "呼び出し回数は直近 24 時間と直近 7 日間のものです。"
@@ -242,6 +258,10 @@
   "Click an element by CSS selector, or by its text with --text": {
     "zh-TW": "點一個元素：用 CSS selector，或用 --text 找文字",
     "ja": "要素をクリック（CSS セレクター、または --text の文字で）"
+  },
+  "Click the element that says this, instead of a selector": {
+    "zh-TW": "點寫著這段文字的元素，不用選擇器",
+    "ja": "セレクターの代わりに、この文字がある要素をクリックする"
   },
   "Close a browser": {
     "zh-TW": "關掉一個瀏覽器",
@@ -298,6 +318,10 @@
   "Devices": {
     "zh-TW": "裝置",
     "ja": "デバイス"
+  },
+  "Display name": {
+    "zh-TW": "顯示名稱",
+    "ja": "表示名"
   },
   "Display name (empty clears it)": {
     "zh-TW": "顯示名稱（給空的就清掉）",
@@ -715,6 +739,10 @@
     "zh-TW": "只會動到 `config install` 寫的檔案；加 --all 就整個檔案刪掉。要刪除通道請用 `telepy rm <tunnel>`。",
     "ja": "変わるのは `config install` が書いたファイルだけです。--all ならファイルごと削除します。トンネルを削除するのは `telepy rm <tunnel>` です。"
   },
+  "Only this element's text, by CSS selector (default: the whole page)": {
+    "zh-TW": "只要這個元素的文字，用 CSS 選擇器指定（預設：整頁）",
+    "ja": "この要素の文字だけ（CSS セレクターで指定。既定：ページ全体）"
+  },
   "Only this person's calls, by username or id (admins only; implies --all)": {
     "zh-TW": "只看這個人的呼叫，用使用者名稱或 id（只有管理員能用；等於也加了 --all）",
     "ja": "この人の呼び出しだけ。ユーザー名か id で指定（管理者のみ。--all も付けたことになります）"
@@ -762,6 +790,10 @@
   "Output file (default: <id>.png)": {
     "zh-TW": "輸出的檔案（預設：<id>.png）",
     "ja": "出力ファイル（既定：<id>.png）"
+  },
+  "Page to open first; without one, `telepy browse go` opens it later": {
+    "zh-TW": "一開始打開的網頁；沒寫的話，之後用 `telepy browse go` 打開",
+    "ja": "最初に開くページ。書かなければ、あとで `telepy browse go` で開きます"
   },
   "Passkeys: added in your browser, which a terminal can't do": {
     "zh-TW": "passkey：終端機加不了，要在瀏覽器裡加",
@@ -855,13 +887,13 @@
     "zh-TW": "私有 IPv4 位址",
     "ja": "プライベート IPv4 アドレス"
   },
-  "Private key for both hops (adds IdentityFile + IdentitiesOnly)": {
-    "zh-TW": "兩段連線都用這把私鑰（加上 IdentityFile + IdentitiesOnly）",
-    "ja": "両方の区間で使う秘密鍵（IdentityFile + IdentitiesOnly を追加）"
+  "Private key for both hops (adds IdentityFile + IdentitiesOnly; default: the keys your ssh offers by itself)": {
+    "zh-TW": "兩段連線都用這把私鑰（加上 IdentityFile + IdentitiesOnly；預設：ssh 自己會拿出來試的那些金鑰）",
+    "ja": "両方の区間で使う秘密鍵（IdentityFile + IdentitiesOnly を追加。既定：ssh が自分で試す鍵）"
   },
-  "Private key for both hops (long form only: rsync's own -i is --itemize-changes)": {
-    "zh-TW": "兩段連線都用這把私鑰（只有長的寫法：rsync 自己的 -i 是 --itemize-changes）",
-    "ja": "両方の区間で使う秘密鍵（長い形だけ：rsync の -i は --itemize-changes）"
+  "Private key for both hops (default: the keys your ssh offers by itself). Long form only: rsync's own -i is --itemize-changes": {
+    "zh-TW": "兩段連線都用這把私鑰（預設：ssh 自己會拿出來試的那些金鑰）。只有長的寫法：rsync 的 -i 是 --itemize-changes",
+    "ja": "両方の区間で使う秘密鍵（既定：ssh が自分で試す鍵）。長い形だけです：rsync の -i は --itemize-changes"
   },
   "Reach whole networks behind a device as if you were there": {
     "zh-TW": "像人在現場一樣，連到裝置後面的整個網段",
@@ -914,6 +946,10 @@
   "SSH port (default 22)": {
     "zh-TW": "SSH port（預設 22）",
     "ja": "SSH ポート（既定 22）"
+  },
+  "SSH port on that machine": {
+    "zh-TW": "那台機器的 SSH port",
+    "ja": "そのマシンの SSH ポート"
   },
   "Save a PNG screenshot": {
     "zh-TW": "把畫面存成 PNG",
@@ -1007,13 +1043,17 @@
     "zh-TW": "來源與目的地；遠端的寫成 <tunnel>[@account]:<path>",
     "ja": "コピー元とコピー先。リモート側は <tunnel>[@account]:<path>"
   },
+  "Stop watching it": {
+    "zh-TW": "不再注意它",
+    "ja": "注目をやめる"
+  },
   "Sync files with your system's rsync": {
     "zh-TW": "用你系統的 rsync 同步檔案",
     "ja": "システムの rsync でファイルを同期"
   },
-  "TCP, plus names under chosen domains. Nothing runs on the device: only its sshd forwards. It needs admin rights on this computer, asked the way you chose: sudo, Touch ID, Windows' prompt or the Telepy VPN service.": {
-    "zh-TW": "走 TCP，加上你指定網域底下的名稱。裝置上不跑任何東西，只靠它的 sshd 轉送。這台電腦需要管理員權限，照你選的方式取得：sudo、Touch ID、Windows 的提示或 Telepy VPN 服務。",
-    "ja": "TCP と、指定したドメインの名前が使えます。デバイスでは何も実行せず、その sshd が転送するだけです。このコンピューターの管理者権限が必要で、選んだ方法でたずねます：sudo、Touch ID、Windows の確認画面、Telepy VPN サービス。"
+  "TCP, plus names under chosen domains; ping and UDP too when the device has Telepy's carrier, a small program that runs there only while the VPN does (--no-carrier leaves it out). Without networks it reaches the ones the device itself is on; --all sends everything through it. It needs admin rights on this computer, asked the way you chose: sudo, Touch ID, Windows' prompt or the Telepy VPN service.": {
+    "zh-TW": "走 TCP，加上你指定網域底下的名稱；裝置上有 Telepy 的載體時 ping 和 UDP 也能用（載體是一個小程式，只在 VPN 開著時在裝置上執行；--no-carrier 就不用它）。沒寫網段時，連的是裝置自己所在的網段；--all 讓全部流量都走裝置。這台電腦需要管理員權限，照你選的方式取得：sudo、Touch ID、Windows 的提示或 Telepy VPN 服務。",
+    "ja": "TCP と、指定したドメインの名前が使えます。デバイスに Telepy のキャリア（VPN の間だけデバイスで動く小さなプログラム）があれば ping と UDP も使えます（--no-carrier で使いません）。ネットワークを書かなければ、デバイス自身がつながっているネットワークが対象です。--all ならすべてデバイスを通します。このコンピューターの管理者権限が必要で、選んだ方法でたずねます：sudo、Touch ID、Windows の確認画面、Telepy VPN サービス。"
   },
   "Tab completion for your shell, tunnel names included": {
     "zh-TW": "幫你的 shell 開啟 Tab 補完，連通道名稱都補得出來",
@@ -1074,6 +1114,10 @@
   "The authenticator app (time-based codes): add or remove": {
     "zh-TW": "驗證器 App（會隨時間變的代碼）：新增或移除",
     "ja": "認証アプリ（時間で変わるコード）：追加・削除"
+  },
+  "The browser's id, as `telepy browse ls` lists it": {
+    "zh-TW": "瀏覽器的編號，`telepy browse ls` 會列出來",
+    "ja": "ブラウザーの ID（`telepy browse ls` に出るもの）"
   },
   "The browser's id, as `telepy browse ls` lists it; leave it out in a terminal to pick one from a list": {
     "zh-TW": "瀏覽器的 id，`telepy browse ls` 列得出來；在終端機裡不填就從清單裡選",
@@ -1211,6 +1255,10 @@
     "zh-TW": "經過 Telepy，兩邊都要有 rsync：rsync 的選項照常寫，遠端那一邊寫成 <tunnel>[@account]:<path>。Telepy 自己的選項（--identity、--ssh-opt、--via）放最前面。",
     "ja": "Telepy 経由で、両側に rsync が必要です。rsync のオプションはいつもどおり、リモート側は <tunnel>[@account]:<path> と書きます。Telepy 自身のオプション（--identity、--ssh-opt、--via）は先に書きます。"
   },
+  "Tunnel name or id": {
+    "zh-TW": "通道的名稱或編號",
+    "ja": "トンネルの名前か ID"
+  },
   "Tunnel name or id (yours, or one you are an ADMIN on)": {
     "zh-TW": "通道名稱或 id（你的，或你是它的 ADMIN）",
     "ja": "トンネルの名前か id（自分のもの、または ADMIN になっているもの）"
@@ -1299,13 +1347,25 @@
     "zh-TW": "它是什麼，以及每個 port 的網頁標題、伺服器、憑證或招呼訊息。",
     "ja": "それが何か、そして各ポートのページのタイトル、サーバー、証明書、バナー。"
   },
+  "What to copy: a file here, or <tunnel>[@account]:<path>": {
+    "zh-TW": "要複製什麼：這台電腦上的檔案，或 <tunnel>[@account]:<path>",
+    "ja": "コピーするもの：このコンピューターのファイル、または <tunnel>[@account]:<path>"
+  },
   "What to reach, as the device sees it: <host>[:port]. A LAN host's address, label or id, or localhost for the device itself; without a port, the host's first web port. Leave it out in a terminal to pick one of the ports Telepy knows behind the device": {
     "zh-TW": "要連到哪裡，從裝置的角度看：<host>[:port]。可以是區網主機的位址、標籤或 id，裝置自己就寫 localhost；不寫 port 就用那台主機的第一個網頁 port。在終端機裡不填，就從 Telepy 知道的、裝置後面的 port 裡選",
     "ja": "接続先（デバイスから見たもの）：<host>[:port]。LAN ホストのアドレス、ラベル、id、またはデバイス自身なら localhost。ポートを省くとそのホストの最初の Web ポート。ターミナルで省略すると、Telepy が知っているデバイスの向こうのポートから選べます"
   },
+  "What to type": {
+    "zh-TW": "要輸入的文字",
+    "ja": "入力する文字"
+  },
   "Where a join command is: waiting, registered, verified…": {
     "zh-TW": "加入指令進行到哪了：等待中、已註冊、已驗證…",
     "ja": "追加コマンドの進み具合：待機中、登録済み、確認済み…"
+  },
+  "Where to put it: a path here, or <tunnel>[@account]:<path>": {
+    "zh-TW": "放到哪裡：這台電腦上的路徑，或 <tunnel>[@account]:<path>",
+    "ja": "置く場所：このコンピューターのパス、または <tunnel>[@account]:<path>"
   },
   "Who you are signed in as, and with what": {
     "zh-TW": "你現在以誰、用什麼方式登入",
@@ -1335,9 +1395,9 @@
     "zh-TW": "遠端那一邊寫成 <tunnel>[@account]:<path>。",
     "ja": "リモート側は <tunnel>[@account]:<path> と書きます。"
   },
-  "Write the blocks into this file only (for example ~/.ssh/config itself, as before); `config update` doesn't keep it current": {
-    "zh-TW": "只把區塊寫進這個檔案（例如照以前的方式直接寫 ~/.ssh/config）；`config update` 不會更新它",
-    "ja": "ブロックをこのファイルだけに書く（以前のように ~/.ssh/config 自体など）。`config update` では更新されません"
+  "Write the blocks into this file only (for example ~/.ssh/config itself, as before), not into Telepy's own file under ~/.ssh/telepy.d (the default); `config update` doesn't keep it current": {
+    "zh-TW": "只把區塊寫進這個檔案（例如照以前的方式直接寫 ~/.ssh/config），不寫進 ~/.ssh/telepy.d 底下 Telepy 自己的檔案（預設）；`config update` 不會更新它",
+    "ja": "ブロックをこのファイルだけに書き（以前のように ~/.ssh/config 自体など）、~/.ssh/telepy.d にある Telepy 専用のファイル（既定）には書かない。`config update` では更新されません"
   },
   "Write the remote side as <tunnel>[@account]:<path>, or a LAN host behind it as <tunnel>/[login@]<host>:<path>.": {
     "zh-TW": "遠端那一邊寫成 <tunnel>[@account]:<path>；它後面的區網主機寫成 <tunnel>/[login@]<host>:<path>。",

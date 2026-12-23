@@ -406,7 +406,7 @@ export const sheet: Record<keyof typeof source, string> = {
     "sheet.recipe.vpnNet.title": "VPN：連一個網段",
     "sheet.recipe.vpnNet.short": "一個網段",
     "sheet.field.network": "裝置後面的網段",
-    "sheet.explain.telepyVpn": "telepy vpn 把那個網段導到裝置，直到按 Ctrl-C。裝置上不跑任何東西，只靠它的 sshd 轉送連線。在你這台需要管理員權限，第一次執行會問你要怎麼取得：每次輸入密碼或過 Windows 的提示、Mac 上用 Touch ID，或裝 Telepy VPN 服務。",
+    "sheet.explain.telepyVpn": "telepy vpn 把那個網段導到裝置，直到按 Ctrl-C。裝置上不必安裝任何東西：由它的 sshd 轉送連線；裝置有 carrier 時，VPN 開著的期間也會用它，ping 和 UDP 就能通。在你這台需要管理員權限，第一次執行會問你要怎麼取得：每次輸入密碼或過 Windows 的提示、Mac 上用 Touch ID，或裝 Telepy VPN 服務。",
     "sheet.explain.vpnNetwork": "網段 {net}：它的位址都經由裝置連過去。",
     "sheet.part.telepyVpn": "經裝置的 VPN",
     "sheet.part.vpnNetwork": "要連的網段",
