@@ -22,6 +22,7 @@ use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::color::{self, Stream};
+use crate::lang::noun::Noun;
 use crate::mascot::{self, Paint};
 use crate::{table, ui};
 
@@ -85,8 +86,8 @@ pub struct Words {
     pub hint: &'static str,
     /// Enter 會做什麼。/ What Enter does.
     pub enter: &'static str,
-    pub one: &'static str,
-    pub many: &'static str,
+    /// 列的是什麼，數的時候用。/ What the rows are, for counting them.
+    pub noun: Noun,
     /// 對得上的都選不了時說的話。/ Said when nothing that matches can be picked.
     pub none_enabled: &'static str,
 }
@@ -199,7 +200,7 @@ impl List {
             .map(|r| Row { name: crate::clean::line(&r.name).into_owned(), cells: r.cells.iter().map(|c| Cell { text: crate::clean::line(&c.text).into_owned(), ..*c }).collect(), ..r })
             .collect();
         let words = Words { title: crate::clean::line(&words.title).into_owned(), ..words };
-        let mut list = List { words, rows, filter: String::new(), shown: Vec::new(), at: None, top: 0, basic: false, page: 1, ticks: None, nudged: false, ranked: false, headings: Vec::new(), esc: "cancel", backs: false, columns: Vec::new() };
+        let mut list = List { words, rows, filter: String::new(), shown: Vec::new(), at: None, top: 0, basic: false, page: 1, ticks: None, nudged: false, ranked: false, headings: Vec::new(), esc: ts!("cancel"), backs: false, columns: Vec::new() };
         list.apply();
         list
     }
@@ -456,7 +457,7 @@ impl List {
         let (typing, cell) = self.typing(block, colour);
         let cursor = (out.len(), margin.saturating_add(cell));
         out.push(typing);
-        let more = |n: usize, arrow: &str| if n > 0 { on(color::DIM, &ui::clip(&format!("{}{arrow} {n} more", pad("", lead)), block)) } else { String::new() };
+        let more = |n: usize, arrow: &str| if n > 0 { on(color::DIM, &ui::clip(&format!("{}{arrow} {}", pad("", lead), tr!("{n} more")), block)) } else { String::new() };
         if airy {
             out.push(more(self.top, "↑"));
         }
@@ -478,7 +479,7 @@ impl List {
             out.push(self.row(row, self.at == Some(place), tick, (name_w, &cell_w), block, paint));
         }
         if self.shown.is_empty() {
-            out.push(on(color::DIM, &ui::clip(&format!("{}Nothing matches", pad("", lead)), block)));
+            out.push(on(color::DIM, &ui::clip(&format!("{}{}", pad("", lead), ts!("Nothing matches")), block)));
         }
         out.resize(first_row.saturating_add(self.rows.len().saturating_add(self.headings.len()).clamp(1, room)), String::new());
         if airy {
@@ -499,17 +500,17 @@ impl List {
     fn title(&self, block: usize, room: usize, airy: bool, colour: bool) -> String {
         let title = ui::clip(&self.words.title, block);
         let (total, shown) = (self.rows.len(), self.shown.len());
-        let noun = if total == 1 { self.words.one } else { self.words.many };
+        let noun = self.words.noun;
         let count = if let Some(range) = self.range(room).filter(|_| !airy) {
-            format!("{range} {noun}")
+            noun.after(&range, total == 1)
         } else if shown < total {
-            format!("{shown} of {total} {noun}")
+            noun.after(&tr!("{shown} of {total}"), total == 1)
         } else {
-            format!("{total} {noun}")
+            noun.count(total)
         };
         let count = match self.chosen().len() {
             0 => count,
-            n => format!("{count}, {n} selected"),
+            n => tr!("{count}, {n} selected"),
         };
         let gap = block.saturating_sub(table::width(&title)).saturating_sub(table::width(&count));
         let title = color::paint(colour, color::BOLD, &title);
@@ -520,7 +521,7 @@ impl List {
     /// Which ones are in sight; None when all are. For when there is no blank line to say "n more" in.
     fn range(&self, room: usize) -> Option<String> {
         let shown = self.shown.len();
-        (shown > room).then(|| format!("{}-{} of {shown}", self.top.saturating_add(1), self.top.saturating_add(room).min(shown)))
+        (shown > room).then(|| tr!("{}-{} of {shown}", self.top.saturating_add(1), self.top.saturating_add(room).min(shown)))
     }
 
     /// 打字的那一行與游標在第幾格；放不下時留最後面那段。/ The line that is typed on and the cursor's cell; without room the end of the text stays.
@@ -638,17 +639,17 @@ impl List {
         // No highlighted row (nothing that matches can be picked): nothing to move to or tick; Enter still does something only when rows are ticked already.
         let here = self.at.is_some();
         let ticked = !self.chosen().is_empty();
-        let steady: Vec<(&str, &str)> = [here.then_some(("↑↓", "move")), (here && self.ticks.is_some()).then_some(("Space", "select")), (here || ticked).then_some(("Enter", enter.as_str()))].into_iter().flatten().collect();
+        let steady: Vec<(&str, &str)> = [here.then_some(("↑↓", ts!("move"))), (here && self.ticks.is_some()).then_some(("Space", ts!("select"))), (here || ticked).then_some(("Enter", enter.as_str()))].into_iter().flatten().collect();
         let esc = [("Esc", self.esc)];
-        let page = pages.then_some(("←→", "page"));
-        let tab = self.completion().map(|_| ("Tab", "complete"));
-        let all = (self.ticks.is_some() && self.at.is_some()).then_some(("^A", "all"));
+        let page = pages.then_some(("←→", ts!("page")));
+        let tab = self.completion().map(|_| ("Tab", ts!("complete")));
+        let all = (self.ticks.is_some() && self.at.is_some()).then_some(("^A", ts!("all")));
         let range = range.unwrap_or_default();
         // 提醒要先勾：放不下它與出口兩樣時，留出口。/ The reminder to tick first: when it and the way out don't both fit, the way out stays.
-        const NUDGE: &str = "Select with Space first";
-        let nudge = self.nudged && table::width(NUDGE).saturating_add(2).saturating_add(table::width("Esc ")).saturating_add(table::width(self.esc)) <= room;
+        let reminder = ts!("Select with Space first");
+        let nudge = self.nudged && table::width(reminder).saturating_add(2).saturating_add(table::width("Esc ")).saturating_add(table::width(self.esc)) <= room;
         let (said, st) = if nudge {
-            (NUDGE, color::WARN)
+            (reminder, color::WARN)
         } else if self.at.is_some() {
             (range.as_str(), color::DIM)
         } else if self.shown.is_empty() {
@@ -1074,9 +1075,10 @@ fn put(s: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lang::noun;
 
     fn words() -> Words {
-        Words { title: "Choose a device for ssh".into(), hint: "type a name or a label", enter: "connect", one: "device", many: "devices", none_enabled: "Only offline devices match" }
+        Words { title: "Choose a device for ssh".into(), hint: "type a name or a label", enter: "connect", noun: noun::DEVICE, none_enabled: "Only offline devices match" }
     }
 
     fn row(name: &str, health: &str, more: &str, label: &str) -> Row {

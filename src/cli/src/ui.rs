@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::color::{self, Stream};
-use crate::table;
+use crate::{lang, table};
 
 static PLAIN: AtomicBool = AtomicBool::new(false);
 
@@ -287,7 +287,11 @@ pub fn prose_width(stream: Stream) -> usize {
 /// A line as words, each with the number of blanks before it (kept as they were on the same line: the two blanks of
 /// `a  b` stay two). What is inside backticks (`telepy login <url>`) or double quotes (`"my laptop"`,
 /// `"$(telepy completions zsh)"`) is one word, never broken across lines.
-fn atoms(line: &str) -> Vec<(usize, String)> {
+///
+/// `cjk`：中日文的句子才在字與字之間折。英文的句子只在空白折，裡面夾著中文的裝置名稱也不從中間拆開。
+/// `cjk`: only a Chinese or Japanese sentence breaks between characters. An English one breaks at blanks alone, so a
+/// device's Chinese name in it stays whole.
+fn atoms(line: &str, cjk: bool) -> Vec<(usize, String)> {
     let mut out: Vec<(usize, String)> = Vec::new();
     let (mut gap, mut word, mut code, mut quoted) = (0usize, String::new(), false, false);
     for c in line.chars() {
@@ -304,6 +308,15 @@ fn atoms(line: &str) -> Vec<(usize, String)> {
             }
             gap = gap.saturating_add(1);
         } else {
+            // 中日文沒有空白：兩個字之間就能折（接在一起，前面 0 個空白）。反引號與引號裡的照舊整個留著。
+            // Chinese and Japanese have no blanks: a line may break between two characters (they join with 0 blanks before
+            // them). What is inside backticks or quotes still stays whole.
+            let mark = c == '`' || (c == '"' && !code);
+            let (opens, closes) = (mark && (code || quoted), mark && !code && !quoted);
+            if cjk && !closes && (opens || (!code && !quoted)) && word.chars().next_back().is_some_and(|before| may_break(before, c)) {
+                out.push((gap, std::mem::take(&mut word)));
+                gap = 0;
+            }
             word.push(c);
         }
     }
@@ -328,16 +341,35 @@ fn atoms(line: &str) -> Vec<(usize, String)> {
     let mut command = false;
     for (gap, word) in out {
         if let Some(last) = merged.last_mut() {
-            if gap == 1 && ((command && !word.starts_with('(')) || (is_flag(&last.1) && is_value(&word))) {
-                last.1.push(' ');
+            // 前面 0 個空白的是中日文裡切開的：指令裡的中文名稱（`ssh 機房-東京`）要黏回去。
+            // No blank before it = cut between Chinese or Japanese characters: a name inside the command (`ssh 機房-東京`) is put back together.
+            let of_command = command && gap <= 1 && !word.starts_with(['(', '（']) && !last.1.ends_with(['。', '，', '、', '；']);
+            if of_command || (gap == 1 && is_flag(&last.1) && is_value(&word)) {
+                last.1.push_str(&" ".repeat(gap));
                 last.1.push_str(&word);
                 continue;
             }
         }
-        command = COMMANDS.contains(&word.as_str()) && merged.last().is_some_and(|(_, prev)| prev.ends_with(':'));
+        command = COMMANDS.contains(&word.as_str()) && merged.last().is_some_and(|(_, prev)| prev.ends_with([':', '：']));
         merged.push((gap, word));
     }
     merged
+}
+
+/// 沒有空白的兩個字元之間能不能折行：至少一個是中日文（佔兩格的字），而且標點不會落單——句讀、右括號、小寫假名與長音
+/// 不放在行首，左括號不留在行尾。兩個都不是中日文的（一個英文字、一個網址裡面）不折，跟以前一樣。
+/// Whether a line may break between two characters with no blank between them: at least one is Chinese or Japanese (two
+/// cells wide), and no punctuation is left alone — closing marks, small kana and the long-vowel mark never start a
+/// line, opening brackets never end one. Between two others (inside an English word or a URL): no, as before.
+/// 接在前一個字上的（濁點、組合用的符號、膚色、ZWJ 串起來的表情）也不拆開。
+/// Nor before what belongs to the character in front of it (combining marks, skin tones, emoji joined with ZWJ).
+fn may_break(before: char, after: char) -> bool {
+    const NOT_FIRST: &str = "、。，．・：；！？）」』】〕》〉…‥ー〜～々ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ％,.:;!?)]}%";
+    const NOT_LAST: &str = "（「『【〔《〈([{";
+    let cells = |c: char| table::width(c.encode_utf8(&mut [0; 4]));
+    let of_the_one_before = matches!(after, '\u{300}'..='\u{36f}' | '\u{200d}' | '\u{20d0}'..='\u{20ff}' | '\u{3099}' | '\u{309a}' | '\u{fe00}'..='\u{fe0f}' | '\u{ff9e}' | '\u{ff9f}' | '\u{1f3fb}'..='\u{1f3ff}');
+    let joined = before == '\u{200d}' || of_the_one_before;
+    (cells(before) == 2 || cells(after) == 2) && !joined && !NOT_FIRST.contains(after) && !NOT_LAST.contains(before)
 }
 
 /// 句子裡冒號後面接這些字，就是一條要照抄的指令。/ After a colon in a sentence, these words start a command to copy.
@@ -462,12 +494,15 @@ fn cut(word: &str, max: usize) -> (String, String) {
 /// command in backticks stays on one line; only a word wider than a whole line — a long path, a URL — is cut inside).
 /// Line breaks in `text` are kept; a line's leading indent stays, and the lines it wraps into are indented the same.
 /// Widths are terminal cells (CJK = two); colour codes count as none.
+///
+/// 這次說中文或日文時，字與字之間也能折（那兩種文字沒有空白）。/ While telepy speaks Chinese or Japanese, lines also break between characters (they have no blanks).
 pub fn wrap_hanging(text: &str, first: usize, rest: usize) -> Vec<String> {
     let width = |s: &str| table::width(&crate::tapi::strip_ansi(s));
     let mut out = Vec::new();
     let mut limit = first.max(1);
+    let cjk = lang::current() != lang::Lang::En;
     for line in text.split('\n') {
-        let mut queue: std::collections::VecDeque<(usize, String)> = atoms(line).into();
+        let mut queue: std::collections::VecDeque<(usize, String)> = atoms(line, cjk).into();
         // 縮排最多佔一半，不然每行剩不了幾個字。/ The indent takes at most half the line, or hardly a word would fit.
         let indent = queue.front().map(|a| a.0).unwrap_or(0).min(limit.min(rest.max(1)) / 2);
         if let Some(a) = queue.front_mut() {
@@ -495,6 +530,8 @@ pub fn wrap_hanging(text: &str, first: usize, rest: usize) -> Vec<String> {
                 out.push(format!("{pad}{}", std::mem::take(&mut cur)).replace(GLUE, " "));
                 (used, any, limit) = (0, true, rest.max(1));
             }
+            // 行首已經有的只會是不佔格的（顏色碼）：帶著走。/ What a line already starts with takes no cell (a colour code): it goes along.
+            let word = std::mem::take(&mut cur) + &word;
             let room = limit.saturating_sub(indent).max(1);
             if w <= room {
                 (cur, used) = (word, w);
@@ -814,8 +851,8 @@ pub fn clip(text: &str, max: usize) -> String {
 }
 
 /// `1 host`、`3 hosts`。
-pub fn count(n: usize, one: &str) -> String {
-    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
+pub fn count(n: usize, of: crate::lang::noun::Noun) -> String {
+    of.count(n)
 }
 
 /// 等待中的轉圈那幾格。/ The spinner's frames.
@@ -1282,11 +1319,60 @@ mod tests {
         assert_eq!(wrap("run `telepy config install --all --via auto` now", 24), ["run `telepy config", "install --all --via", "auto` now"]);
         // 沒有一行超過寬度（中日文兩格）。/ No line is wider than asked (CJK = two cells).
         let text = "通道 office-pi 已經上線，可以用 `telepy ssh office-pi` 連進去；需要整個網段時用 telepy vpn office-pi --all。";
+        assert_eq!(wrap("No example has '辦公室的樹莓派電腦' in it", 30), ["No example has", "'辦公室的樹莓派電腦' in it"], "an English sentence breaks at blanks alone, whatever a device is called");
         for width in 8..80 {
             for line in wrap(text, width) {
                 assert!(table::width(&line) <= width.max(2), "{width}: {line:?}");
             }
             assert_eq!(wrap(text, width).concat().replace(' ', ""), text.replace(' ', ""), "nothing is lost at {width}");
+        }
+    }
+
+    /// 中日文沒有空白：每一行都填滿，標點不落單，反引號裡的指令、英文字與冒號後面的指令不拆開。
+    /// Chinese and Japanese have no blanks: every line is filled, no punctuation is left alone, and a command in backticks,
+    /// an English word and a command after a colon stay whole.
+    #[test]
+    fn chinese_and_japanese_wrap_between_characters() {
+        lang::speaking(lang::Lang::ZhTw, wrapped_between_characters);
+    }
+
+    fn wrapped_between_characters() {
+        assert_eq!(wrap("這台裝置目前離線，所以連不上。", 12), ["這台裝置目前", "離線，所以連", "不上。"]);
+        // 句讀不放在行首：前一個字跟著下來。/ No closing mark starts a line: the character before it comes along.
+        assert_eq!(wrap("這台裝置目前，離線。", 12), ["這台裝置目", "前，離線。"]);
+        assert_eq!(wrap("請先開啟（或重開）它", 10), ["請先開啟", "（或重開）", "它"]);
+        assert_eq!(wrap("サーバーに接続できませんでした。", 14), ["サーバーに接続", "できませんでし", "た。"]);
+        assert_eq!(wrap("執行 `telepy keys check box` 看看", 26), ["執行", "`telepy keys check box` 看", "看"]);
+        assert_eq!(wrap("修正方法：telepy keys check box@pi --yes", 34), ["修正方法：", "telepy keys check box@pi --yes"]);
+        assert_eq!(wrap("用Telepy的CLI連線", 9), ["用Telepy", "的CLI連線"]);
+        // 引號、反引號：結尾那一個不落單。冒號後面的指令：裡面的中文名稱不拆開；一句說完了，指令也就到那裡。
+        // Quotes and backticks: the closing one is never alone. A command after a colon keeps a Chinese name whole; it ends where the sentence does.
+        assert_eq!(wrap("找不到 \"辦公室的樹莓派\" 這台", 22), ["找不到", "\"辦公室的樹莓派\" 這台"]);
+        assert_eq!(wrap("可以用`ssh 辦公室的樹莓派`連進去", 24), ["可以用", "`ssh 辦公室的樹莓派`連進", "去"]);
+        assert_eq!(wrap("現在可以這樣連線：ssh 機房-東京", 26), ["現在可以這樣連線：", "ssh 機房-東京"]);
+        assert_eq!(wrap("現在可以連線：ssh 機房。之後會自己接回來", 26), ["現在可以連線：ssh 機房。之", "後會自己接回來"]);
+        // 接在前一個字上的不落單：分開寫的濁點、膚色、ZWJ 串起來的表情。/ What belongs to the character before it stays with it: a separate voicing mark, a skin tone, emoji joined with ZWJ.
+        for whole in ["か\u{3099}", "👍\u{1f3fd}", "👩\u{200d}💻"] {
+            for width in 5..12 {
+                let lines = wrap(&whole.repeat(12), width);
+                assert!(lines.iter().all(|l| l.replace(whole, "").is_empty()), "{whole:?} at {width}: {lines:?}");
+            }
+        }
+        // 行首的顏色碼不會不見。/ A colour code at the start of a line is not lost.
+        assert_eq!(wrap("\x1b[1m離線\x1b[0m了", 20), ["\x1b[1m離線\x1b[0m了"]);
+        let texts = [
+            "通道 office-pi 目前離線（最後一次上線：3 小時前），所以 `telepy ssh office-pi` 連不進去；確認裝置有開機、有網路，再執行：telepy status office-pi。",
+            "このコンピューターの鍵はまだ Telepy に登録されていません。`telepy keys add ~/.ssh/id_ed25519.pub` を実行してから、もう一度お試しください（https://telepy.example.com/tunnels/keys）。",
+        ];
+        for text in texts {
+            for width in 24..100 {
+                let lines = wrap(text, width);
+                for line in &lines {
+                    assert!(table::width(line) <= width, "{width}: {line:?}");
+                    assert!(!line.starts_with(['，', '。', '、', '；', '：', '）', 'ー', 'っ', 'ゃ']) && !line.ends_with('（'), "{width}: {line:?}");
+                }
+                assert_eq!(lines.concat().replace(' ', ""), text.replace(' ', ""), "nothing is lost at {width}");
+            }
         }
     }
 

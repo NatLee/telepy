@@ -148,7 +148,7 @@ fn pick_account(SeveralAccounts { tunnel, accounts }: &SeveralAccounts) -> Resul
 
 /// 帳號的選單：選了第幾個。/ The account menu: which of them was picked.
 fn account_at<'a>(tunnel: &str, names: impl Iterator<Item = &'a str>) -> Result<usize> {
-    let words = Words { title: format!("Choose an account on {tunnel}"), hint: "type a name", enter: "choose", one: "account", many: "accounts", none_enabled: "" };
+    let words = Words { title: format!("Choose an account on {tunnel}"), hint: "type a name", enter: "choose", noun: noun::ACCOUNT, none_enabled: "" };
     pick::pick(words, names.map(|a| Row { name: a.to_string(), enabled: true, ..Row::default() }).collect())
 }
 
@@ -194,7 +194,7 @@ pub(crate) fn device_unsaid(api: &Api, d: &Dashboard, path: &[&str], what: For, 
     }
     let (title, enter) = asks(path, what);
     let (order, rows) = rows(d, what, now());
-    let at = pick::pick(Words { title: title.to_string(), hint: "type a name or a label", enter, one: "device", many: "devices", none_enabled: "Only offline devices match" }, rows)?;
+    let at = pick::pick(Words { title: title.to_string(), hint: "type a name or a label", enter, noun: noun::DEVICE, none_enabled: "Only offline devices match" }, rows)?;
     let device = Device::of(order.get(at).and_then(|i| d.tunnels.get(*i)).ok_or(pick::Cancelled)?);
     if !accounts {
         return Ok(device);
@@ -212,8 +212,8 @@ pub(crate) fn device_unsaid(api: &Api, d: &Dashboard, path: &[&str], what: For, 
 /// 從一份不是通道的清單（session、錄影）選一個；回傳選了第幾列。`columns` = 每一欄上面寫什麼（第一個是名稱那一欄）。
 /// Pick one from a list that isn't tunnels (sessions, recordings); returns the row's place. `columns` = what is written
 /// above each column (the first is the name's).
-pub(crate) fn one_of(title: &str, enter: &'static str, (one, many): (&'static str, &'static str), columns: &[&'static str], rows: Vec<Row>) -> Result<usize> {
-    let words = Words { title: title.to_string(), hint: "type to filter", enter, one, many, none_enabled: "" };
+pub(crate) fn one_of(title: &str, enter: &'static str, noun: Noun, columns: &[&'static str], rows: Vec<Row>) -> Result<usize> {
+    let words = Words { title: title.to_string(), hint: "type to filter", enter, noun, none_enabled: "" };
     pick::pick_from(pick::List::new(words, rows).columns(columns))
 }
 
@@ -254,7 +254,7 @@ pub(crate) fn tunnels_to_install(d: &Dashboard, have: &[i64], partly: &[i64]) ->
         bail!("There are no tunnels you can use.");
     }
     let (order, rows) = install_rows(d, have, partly);
-    let words = Words { title: "Choose tunnels for your ssh config".to_string(), hint: "type a name or a label", enter: "install", one: "tunnel", many: "tunnels", none_enabled: "Only installed tunnels match" };
+    let words = Words { title: "Choose tunnels for your ssh config".to_string(), hint: "type a name or a label", enter: "install", noun: noun::TUNNEL, none_enabled: "Only installed tunnels match" };
     let picked = pick::pick_several(words, rows)?;
     let those = picked.iter().filter_map(|at| order.get(*at).and_then(|i| d.tunnels.get(*i)));
     let written = those.map(|t| target_text(&d.tunnels, t, None, None)).collect::<Result<Vec<String>>>()?;

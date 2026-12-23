@@ -236,7 +236,7 @@ pub(crate) fn ls(api: &Api, a: &LsArgs) -> Result<()> {
         _ => color::PLAIN,
     });
     let online = list.iter().filter(|t| s(t, "health") == "online").count();
-    ui::footer(&format!("{}, {online} online", ui::count(list.len(), "tunnel")));
+    ui::footer(&format!("{}, {online} online", ui::count(list.len(), noun::TUNNEL)));
     say_unread(&accounts, groups.is_none());
     Ok(())
 }
@@ -247,8 +247,8 @@ fn say_unread(accounts: &[Option<Vec<String>>], groups_too: bool) {
     let what = match (unread, groups_too) {
         (0, false) => return,
         (0, true) => "the groups".to_string(),
-        (n, false) => format!("the accounts of {}", ui::count(n, "tunnel")),
-        (n, true) => format!("the accounts of {} and the groups", ui::count(n, "tunnel")),
+        (n, false) => format!("the accounts of {}", ui::count(n, noun::TUNNEL)),
+        (n, true) => format!("the accounts of {} and the groups", ui::count(n, noun::TUNNEL)),
     };
     ui::say(ui::Mark::Warn, &format!("Couldn't read {what} (?); try again in a moment."));
 }

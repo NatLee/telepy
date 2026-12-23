@@ -84,6 +84,8 @@ qrcode = { version = "0.14", default-features = false }
 # `telepy ssh` 經網頁 port 連 Telepy（自己當 ProxyCommand，不需要 python3）：連線、代理、轉接都在 telepy-carrier 這個共用 crate。
 # `telepy ssh` through the web port, no python3: the connection, proxy and relay live in the shared telepy-carrier crate.
 telepy-carrier = { path = "../carrier", default-features = false }
+# `tr!` / `ts!`：句子的英文就是查翻譯的鍵（`locales/*.json`）。/ `tr!` / `ts!`: a sentence's English is the key to its translations (`locales/*.json`).
+telepy-tr = { path = "tr" }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "io-std", "io-util", "net", "time", "macros", "sync", "signal"] }
 unicode-width = "0.2"
 url = "2"
@@ -109,12 +111,17 @@ libc = "0.2"
 
 # `telepy vpn` 找系統管理員權限用（IsUserAnAdmin），以及看記錄檔的程序還在不在（OpenProcess）。/ For `telepy vpn`'s administrator check (IsUserAnAdmin) and whether a record's process still runs (OpenProcess).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_Foundation", "Win32_System_Console", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_Security"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_Foundation", "Win32_System_Console", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_Security", "Win32_Globalization"] }
 # 選用的 Telepy VPN 服務（註冊、啟動、跟 Windows 的服務管理員對話）。/ The optional Telepy VPN service (register, start, talk to the Windows service manager).
 windows-service = "0.8"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 keyring = { version = "3", features = ["apple-native", "windows-native"] }
+
+# 這台 Mac 的偏好語言（環境變數沒說時）；別的套件本來就帶著這兩個。/ This Mac's preferred languages (when the environment does not say); other crates bring both anyway.
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+core-foundation-sys = "0.8"
 
 [dev-dependencies]
 # 讀 lab 的資料庫（gateway 事件）。/ Read the lab's database (gateway events).

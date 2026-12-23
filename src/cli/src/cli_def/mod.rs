@@ -105,7 +105,7 @@ pub fn parse(mut args: Vec<std::ffi::OsString>, colour: clap::ColorChoice) -> Cl
 /// Whether the line asks for the format a program reads (`--plain`, `--json`, before a `--`). Looked at before parsing, so
 /// that the help and every other error are those of a telepy without a menu too. An option's value that happens to be one
 /// of the two counts as well: at worst nobody is asked.
-fn for_a_program(args: &[std::ffi::OsString]) -> bool {
+pub(crate) fn for_a_program(args: &[std::ffi::OsString]) -> bool {
     args.iter().skip(1).take_while(|a| *a != "--").any(|a| a == "--plain" || a == "--json")
 }
 
@@ -289,6 +289,14 @@ pub enum Cmd {
     ///
     /// The download is checked against the release's SHA256SUMS. --check only reports.
     Update(UpdateArgs),
+    /// The language telepy speaks to you
+    ///
+    /// English, Traditional Chinese or Japanese. Nothing chosen: the one of this computer. A pipe, --plain and --json stay in English, so scripts read the same words everywhere. TELEPY_LANG=en (zh-TW, ja) sets it for one run.
+    // 翻譯齊了（`lang::READY`）才進發行版：藏起來的指令，clap 照樣會拿來建議打錯字的人（`telepy lang`）。
+    // In a release only once the translations are complete (`lang::READY`): clap suggests a hidden command to whoever mistypes one (`telepy lang`).
+    #[cfg(debug_assertions)]
+    #[command(hide = true)]
+    Language(lang::LanguageArgs),
     /// Remove telepy from this computer
     ///
     /// It lists everything it put here first (ssh config, sign-in, settings, the VPN service, the completion line, telepy itself) and asks.

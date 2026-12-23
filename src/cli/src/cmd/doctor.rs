@@ -257,7 +257,7 @@ pub(crate) fn doctor(server: Option<&str>, token: Option<&str>, as_json: bool) -
             }
         }
     } else if ui::human() {
-        outln!("\n{}", color::out(color::BAD, &format!("{} to fix (marked ✗).", ui::count(bad, "thing"))));
+        outln!("\n{}", color::out(color::BAD, &format!("{} to fix (marked ✗).", ui::count(bad, noun::THING))));
     }
     Ok(if bad > 0 { 1 } else { 0 })
 }
