@@ -57,7 +57,7 @@
   },
   "  The ones its own interfaces are on. Other networks it can reach (another subnet, the internet) aren't included: name them, or use --all.": {
     "ja": "  デバイス自身のインターフェースがあるネットワークです。そこから届くほかのネットワーク（別のサブネット、インターネット）は含みません。指定するか、--all を使ってください。",
-    "zh-TW": "  就是它自己的網路介面所在的那些。它連得到的其他網段（別的子網、網際網路）不包含在內：請指定，或用 --all。"
+    "zh-TW": "  這些是裝置自己接著的網段。它還連得到的其他網段（別的子網、網際網路）不包含在內：要的話請寫出網段，或用 --all。"
   },
   "  This computer's own networks stay local. IPv6 is refused while it runs.": {
     "ja": "  このコンピューター自身のネットワークはローカルのままです。実行中は IPv6 を拒否します。",
