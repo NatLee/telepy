@@ -4,12 +4,13 @@
 //! and what was opened on the server is closed. The built `telepy` against a fake server, with real signals.
 #![cfg(unix)]
 
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -20,7 +21,12 @@ const HANG: Duration = Duration::from_secs(60);
 struct Fake {
     url: String,
     asked: Arc<Mutex<Vec<String>>>,
+    /// 放行：`later` 的指令、`gated` 的下載後半段等到這個才回答。/ Let go: `later`'s command and the second half of a `gated` download answer only then.
+    released: Arc<AtomicBool>,
 }
+
+/// 假伺服器上的通道。/ The fake server's tunnels.
+const TUNNELS: [(i64, &str); 5] = [(1, "box"), (2, "nas"), (3, "quick"), (4, "later"), (5, "held")];
 
 fn answer(stream: &mut TcpStream, status: &str, body: &Value) {
     let body = body.to_string();
@@ -39,8 +45,8 @@ fn body_of(stream: &mut TcpStream, mut seen: Vec<u8>) -> String {
     String::from_utf8_lossy(&seen).into_owned()
 }
 
-/// 假伺服器：下載先給一半，再依路徑卡住（`slow`）、斷掉（`cut`）、過一下（`later`）或馬上給完；`exec` 與上傳的每一段卡住；開 session 花 `opening`，最多 `room` 個。
-/// The fake server: a download sends half, then hangs (`slow`), breaks off (`cut`) or finishes, after a moment (`later`) or at once; `exec` and upload parts hang; opening a session takes `opening`, and there is room for `room`.
+/// 假伺服器：下載先給一半，再依路徑卡住（`slow`）、斷掉（`cut`）、過一下（`later`）、等放行（`gated`）或馬上給完；`exec` 在 `quick` 上馬上跑完、`later` 等放行、`held` 要等核准，其他的跟上傳的每一段一樣卡住；開 session 花 `opening`，最多 `room` 個。`box` 後面有一台區網主機 `host`。
+/// The fake server: a download sends half, then hangs (`slow`), breaks off (`cut`) or finishes, after a moment (`later`), once let go (`gated`) or at once; `exec` ends at once on `quick`, once let go on `later`, waits for approval on `held`, and hangs elsewhere, as upload parts do; opening a session takes `opening`, and there is room for `room`. Behind `box` is a LAN host `host`.
 fn fake(opening: Duration, room: usize) -> Fake {
     fake_closing(opening, room, Duration::ZERO)
 }
@@ -50,12 +56,19 @@ fn fake_closing(opening: Duration, room: usize, closing: Duration) -> Fake {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let asked = Arc::new(Mutex::new(Vec::new()));
-    let log = asked.clone();
+    let released = Arc::new(AtomicBool::new(false));
+    let (log, go) = (asked.clone(), released.clone());
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
-            let log = log.clone();
+            let (log, go) = (log.clone(), go.clone());
             std::thread::spawn(move || {
+                let let_go = || {
+                    let end = Instant::now() + HANG;
+                    while !go.load(Ordering::SeqCst) && Instant::now() < end {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                };
                 let mut seen = Vec::new();
                 let mut buf = [0u8; 4096];
                 while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
@@ -74,15 +87,23 @@ fn fake_closing(opening: Duration, room: usize, closing: Duration) -> Fake {
                 };
                 let (method, path) = line.split_once(' ').unwrap();
                 if path.starts_with("/api/reverse/server/dashboard") {
-                    let t = |id: i64, name: &str| json!({ "id": id, "host_friendly_name": name, "health": "online", "reverse_port": 7000 + id, "is_owner": true, "labels": [] });
-                    answer(&mut stream, "200 OK", &json!({ "tunnels": [t(1, "box"), t(2, "nas")], "latency": {} }));
+                    let t = |(id, name): &(i64, &str)| json!({ "id": id, "host_friendly_name": name, "health": "online", "reverse_port": 7000 + id, "is_owner": true, "labels": [] });
+                    answer(&mut stream, "200 OK", &json!({ "tunnels": TUNNELS.iter().map(t).collect::<Vec<_>>(), "latency": {} }));
                 } else if path.ends_with("/usernames") {
                     answer(&mut stream, "200 OK", &json!({ "usernames": [{ "id": 3, "username": "pi" }], "default_username_id": 3 }));
+                } else if path == "/api/reverse/server/1/lan/hosts" {
+                    answer(&mut stream, "200 OK", &json!({ "hosts": [{ "id": 7, "address": "10.0.0.5", "label": "host" }] }));
+                } else if method == "POST" && path == "/api/reverse/server/1/lan/hosts/7/files" {
+                    body_of(&mut stream, seen);
+                    answer(&mut stream, "200 OK", &json!({ "session": "lanf", "login": "nat", "address": "10.0.0.5", "auth": "telepy" }));
                 } else if path.starts_with("/api/sftp/download") {
                     let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 8\r\nConnection: close\r\n\r\nnew!");
                     let _ = stream.flush();
                     if path.contains("slow") {
                         std::thread::sleep(HANG);
+                    } else if path.contains("gated") {
+                        let_go();
+                        let _ = write!(stream, "new!");
                     } else if !path.contains("cut") {
                         std::thread::sleep(Duration::from_millis(if path.contains("later") { 3000 } else { 0 }));
                         let _ = write!(stream, "new!");
@@ -100,8 +121,16 @@ fn fake_closing(opening: Duration, room: usize, closing: Duration) -> Fake {
                         answer(&mut stream, "400 Bad Request", &json!({ "error": "full", "code": "session_limit" }));
                         return;
                     }
-                    let id = if body_of(&mut stream, seen).contains("\"tunnel_id\":2") { "ais_nas" } else { "ais_box" };
-                    answer(&mut stream, "201 Created", &json!({ "id": id }));
+                    let body = body_of(&mut stream, seen);
+                    let name = TUNNELS.iter().find(|(id, _)| body.contains(&format!("\"tunnel_id\":{id}"))).map_or("box", |t| t.1);
+                    answer(&mut stream, "201 Created", &json!({ "id": format!("ais_{name}") }));
+                } else if method == "POST" && (path.ends_with("/ais_quick/exec") || path.ends_with("/ais_later/exec")) {
+                    if path.contains("later") {
+                        let_go();
+                    }
+                    answer(&mut stream, "200 OK", &json!({ "stdout": "up 1 day\n", "stderr": "", "exit_code": 0 }));
+                } else if method == "POST" && path.ends_with("/ais_held/exec") {
+                    answer(&mut stream, "400 Bad Request", &json!({ "error": "This command needs the tunnel owner's approval (rule `reboot`). Request #1 is waiting in Telepy." }));
                 } else if method == "DELETE" {
                     std::thread::sleep(closing);
                     log.lock().unwrap().push(format!("DONE {line}"));
@@ -113,7 +142,7 @@ fn fake_closing(opening: Duration, room: usize, closing: Duration) -> Fake {
             });
         }
     });
-    Fake { url, asked }
+    Fake { url, asked, released }
 }
 
 impl Fake {
@@ -122,6 +151,20 @@ impl Fake {
         c.args(args).current_dir(home).env("HOME", home).env("TELEPY_CONFIG_DIR", home.join("config"));
         c.env("TELEPY_NO_KEYRING", "1").env("TELEPY_NO_UPDATE_CHECK", "1").env("TELEPY_URL", &self.url).env("TELEPY_TOKEN", "tpt_test");
         c.env_remove("TELEPY_UI").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        // 停下來的訊號一律從預設開始：測試是在 `nohup` 或背景工作（`( … ) &` 把 SIGINT 設成不理會）裡跑的也一樣，telepy
+        // 才不會因為「一開始就不理會的不接管」而不理測試送的訊號。要不理會的測試在這之後自己設。
+        // Every stop signal starts at its default, also when the tests run under `nohup` or as a background job (`( … ) &`
+        // ignores SIGINT), so telepy, which leaves alone what was ignored from the start, still hears the test's signal. A
+        // test that wants one ignored sets it after this.
+        // SAFETY: between fork and exec only `signal`, which is async-signal-safe.
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut c, || {
+                for sig in [libc::SIGINT, libc::SIGHUP, libc::SIGTERM, libc::SIGPIPE] {
+                    libc::signal(sig, libc::SIG_DFL);
+                }
+                Ok(())
+            });
+        }
         c
     }
 
@@ -310,4 +353,61 @@ fn a_second_hangup_does_not_stop_the_clean_up() {
     let (out, err) = stop(child, libc::SIGHUP);
     assert!(out.status.signal() == Some(libc::SIGHUP) && err.contains("may still finish"), "{err}");
     assert_eq!(server.asked("DONE DELETE"), 1, "it waited for the session to close");
+}
+
+/// 讀輸出的那一方走了（`| head -1`、`2>&1 | grep -q .`）也是被停下來：開著的照樣關掉、什麼都不說（沒人在讀），照 SIGPIPE
+/// 結束（shell 裡是 141）。沒接管訊號的指令照舊一寫就被 SIGPIPE 結束：`broken_pipe.rs` 的 `a_closed_pipe_ends_telepy_quietly`。
+/// The reader of the output leaving (`| head -1`, `2>&1 | grep -q .`) is a stop too: what is open is closed all the same,
+/// nothing is said (nobody reads), and it ends by SIGPIPE (141 in a shell). A command that does not take the signals over
+/// still dies at its first write: `a_closed_pipe_ends_telepy_quietly` in `broken_pipe.rs`.
+#[test]
+fn the_reader_leaving_is_a_stop_too() {
+    // （指令, stderr 也接進那條管子（`2>&1`）, 讀幾行就走（0 = 一開始就沒人讀）, 一定要關掉的）
+    // 三台：第一台那行讀完就走，第二台接著印就撞上，第三台的 session 還開著。等核准：第一句「waiting for approval」就撞上
+    // （`| head -1` 會在第二句，那要等 10 秒；session 一樣開著）。區網主機：讀完說登入誰的那行就走，成功那行撞上，區網的檔案
+    // session 還開著。
+    // (The command, whether stderr goes into the pipe too (`2>&1`), how many lines are read before leaving (0 = nobody reads
+    // from the start), what must be closed.) Three devices: the first one's line is read, the second prints next and hits it,
+    // the third's session is still open. Approval: the first "waiting for approval" hits it (`| head -1` would be the second,
+    // 10 s later; the session is open just the same). A LAN host: the line naming the login is read, the success line hits it,
+    // the LAN file session still open.
+    // `--json`：工作中不寫 stdout，做完才寫的結果撞上關掉的管子：照舊以 SIGPIPE 結束，不是寫不出去卻回 0。
+    // `--json`: nothing goes to stdout during the work, and the result written after it meets the closed pipe: ended by
+    // SIGPIPE as before, not a result that could not be written and exit 0.
+    let cases: [(&[&str], bool, usize, &[&str]); 4] = [
+        (&["exec", "quick", "later", "nas", "--", "uptime"], false, 1, &["/api/ai/sessions/ais_quick", "/api/ai/sessions/ais_later", "/api/ai/sessions/ais_nas"]),
+        (&["exec", "held", "--wait-approval", "--", "reboot"], true, 0, &["/api/ai/sessions/ais_held"]),
+        (&["cp", "box/host:/gated", "."], true, 1, &["/api/reverse/server/1/lan/files/lanf"]),
+        (&["exec", "quick", "--json", "--", "uptime"], false, 0, &["/api/ai/sessions/ais_quick"]),
+    ];
+    for (args, both, lines, closed) in cases {
+        let server = fake(Duration::ZERO, 9);
+        let home = tempfile::tempdir().unwrap();
+        let (reader, writer) = std::io::pipe().unwrap();
+        let reader = (lines > 0).then_some(reader);
+        let mut command = server.command(args, home.path());
+        if both {
+            command.stderr(writer.try_clone().unwrap());
+        }
+        let child = command.stdout(writer).spawn().unwrap();
+        drop(command);
+        if let Some(reader) = reader {
+            let mut reader = std::io::BufReader::new(reader);
+            for _ in 0..lines {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).unwrap() > 0, "{args:?}: a line");
+            }
+        }
+        server.released.store(true, Ordering::SeqCst);
+        let since = Instant::now();
+        let out = child.wait_with_output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(since.elapsed() < Duration::from_secs(5), "{args:?}: it ends soon");
+        assert_eq!(out.status.signal(), Some(libc::SIGPIPE), "{args:?}: ended by SIGPIPE: {:?} {err}", out.status);
+        // （stderr 也接進那條管子的，這裡讀不到它說了什麼。）/ (With stderr in the pipe too, what it said cannot be read here.)
+        assert!(both || (!err.contains("Stopped") && !err.contains("error")), "{args:?}: nothing is said about it: {err}");
+        for c in closed {
+            assert!(server.asked(&format!("DONE DELETE {c}")) > 0, "{args:?}: {c} was closed: {:?}", server.asked.lock().unwrap());
+        }
+    }
 }
