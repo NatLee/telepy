@@ -398,26 +398,16 @@ detect_ssh_server() {
         note "listening sockets on port $SSH_PORT: $(printf '%s' "$LISTEN_ADDRS" | tr '\n' ' ')"
     fi
     [ -r /proc/net/tcp ] && [ -z "$LISTEN_ADDRS" ] && warn "nothing seems to listen on TCP port $SSH_PORT (checked /proc/net/tcp)"
-    # The server's banner says what it is (ssh-keyscan is not needed for that).
+    # The server's banner says what it is (ssh-keyscan is not needed for that). A server that refuses for a moment is
+    # waited for: the line read last is its banner then.
     BANNER=""
     PROBE_REFUSED=0
     PROBE_NOLISTEN=0
-    if have nc; then
-        BANNER=$(sshd_line)
-        if sshd_wait "${BANNER:--}"; then BANNER=$(sshd_line); fi
-        case "$BANNER" in SSH-*) ;; *) BANNER="" ;; esac
-    fi
-    if [ -z "$BANNER" ] && [ "$CLIENT" = openssh ]; then
-        vout=$(with_timeout 10 "$SSH_BIN" -F /dev/null -v -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PubkeyAuthentication=no \
-            -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -p "$SSH_PORT" "$TARGET_USER@$SSH_HOST" true 2>&1 </dev/null || true)
-        BANNER=$(printf '%s\n' "$vout" | sed -n 's/.*remote software version /SSH-2.0-/p' | head -n 1)
-        if [ -z "$BANNER" ] && sshd_wait "$(printf '%s\n' "$vout" | sed -n 's/.*banner line 0: //p' | head -n 1 | grep . || echo -)"; then
-            detect_ssh_server; return
-        fi
-        case "$vout" in *"Connection refused"*|*"timed out"*|*"No route"*|*"Network is unreachable"*) PROBE_REFUSED=1 ;; esac
-        # Refused is proof that nothing listens; a timeout or an unreachable address is not.
-        case "$vout" in *"Connection refused"*) PROBE_NOLISTEN=1 ;; esac
-    fi
+    sshd_ask
+    sshd_wait_if_refused || true
+    case "$SSHD_LINE" in SSH-*) BANNER=$SSHD_LINE ;; esac
+    # Refused is proof that nothing listens; a timeout or an unreachable address is not.
+    case "$SSHD_NONE" in refused) PROBE_REFUSED=1; PROBE_NOLISTEN=1 ;; away) PROBE_REFUSED=1 ;; esac
     case "$BANNER" in
         SSH-*dropbear*)
             # OpenWrt's Dropbear hides its version in the banner ("SSH-2.0-dropbear"); the local binary knows it.
@@ -653,39 +643,46 @@ sshd_refuses() {
     case "$(printf '%s' "$1" | tr -d '\r')" in "Not allowed at this time") return 0 ;; esac
     return 1
 }
-# The first line the server says (an extra connection: only asked when something failed, or once before registering).
-sshd_line() {
-    sl_line=""
+# The one place that asks this machine's SSH server what it says first: one connection that offers nothing. Sets
+# SSHD_LINE (its banner, or the one line of a refusal; "" = neither was read) and SSHD_NONE (why not, when the OpenSSH
+# client was the one to ask: refused = nothing listens there, away = no route or no answer in time; "" = not known).
+# Never in a subshell: the caller reads both.
+sshd_said() { case "$SSHD_LINE" in SSH-*) return 0 ;; esac; sshd_refuses "$SSHD_LINE"; }
+sshd_ask() {
+    SSHD_LINE=""; SSHD_NONE=""
     if have nc; then
         # -w: give up after 3 s (macOS and most BusyBox builds); the GL.iNet BusyBox nc has no -w and prints its usage
         # instead, so a second try runs nc under the watchdog. The server sends its banner first.
-        sl_line=$(printf '' | nc -w 3 "$SSH_HOST" "$SSH_PORT" 2>/dev/null | head -n 1 | tr -d '\r' || true)
-        if ! sshd_refuses "$sl_line"; then
-            case "$sl_line" in SSH-*) ;; *) sl_line=$(with_timeout 3 nc "$SSH_HOST" "$SSH_PORT" 2>/dev/null </dev/null | head -n 1 | tr -d '\r' || true) ;; esac
-        fi
+        SSHD_LINE=$(printf '' | nc -w 3 "$SSH_HOST" "$SSH_PORT" 2>/dev/null | head -n 1 | tr -d '\r' || true)
+        sshd_said || SSHD_LINE=$(with_timeout 3 nc "$SSH_HOST" "$SSH_PORT" 2>/dev/null </dev/null | head -n 1 | tr -d '\r' || true)
     fi
-    # No nc, or one that cannot reach this address (an IPv4-only one and ::1).
-    if [ -z "$sl_line" ] && [ -n "$OSSH_BIN" ]; then
-        sl_line=$(with_timeout 10 "$OSSH_BIN" -F /dev/null -v -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PubkeyAuthentication=no \
-            -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -p "$SSH_PORT" "$TARGET_USER@$SSH_HOST" true 2>&1 </dev/null \
-            | sed -n 's/.*banner line 0: //p; s/.*remote software version /SSH-2.0-/p' | head -n 1 | tr -d '\r' || true)
+    # No nc, one that cannot reach this address (an IPv4-only one and ::1), or a server that says something else before
+    # its banner: the client reads past that, and says why when there is no answer.
+    if ! sshd_said && [ -n "$OSSH_BIN" ]; then
+        sa_out=$(with_timeout 10 "$OSSH_BIN" -F /dev/null -v -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PubkeyAuthentication=no \
+            -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -p "$SSH_PORT" "$TARGET_USER@$SSH_HOST" true 2>&1 </dev/null || true)
+        SSHD_LINE=$(printf '%s\n' "$sa_out" | sed -n 's/.*remote software version /SSH-2.0-/p' | head -n 1 | tr -d '\r')
+        [ -n "$SSHD_LINE" ] || SSHD_LINE=$(printf '%s\n' "$sa_out" | sed -n 's/.*banner line 0: //p' | head -n 1 | tr -d '\r')
+        case "$sa_out" in *"Connection refused"*) SSHD_NONE=refused ;; *"timed out"*|*"No route"*|*"Network is unreachable"*) SSHD_NONE=away ;; esac
     fi
-    printf '%s' "$sl_line"
 }
-# 0 = it did refuse and answers again now: do the failed step once more. 1 = that is not the reason. Never in a subshell
-# (the time waited is counted for the whole run). $1 = the line, when it was read already.
+# After sshd_ask, when it refused: wait until it answers again. 0 = it did refuse and answers now (SSHD_LINE is its
+# banner): do the failed step once more. 1 = that is not the reason. The time waited is counted for the whole run.
 SSHD_WAITED=0
-sshd_wait() {
-    sshd_refuses "${1:-$(sshd_line)}" || return 1
+sshd_wait_if_refused() {
+    sshd_refuses "$SSHD_LINE" || return 1
     say "this machine's SSH server refuses new connections for a moment (OpenSSH does that after many in a row); waiting for it"
     while [ "$SSHD_WAITED" -lt 90 ]; do
         sleep 5
         SSHD_WAITED=$((SSHD_WAITED + 5))
+        sshd_ask
         # Only its banner says so: silence may be a server that was stopped meanwhile.
-        case "$(sshd_line)" in SSH-*) note "it answers again ($SSHD_WAITED s)"; return 0 ;; esac
+        case "$SSHD_LINE" in SSH-*) note "it answers again ($SSHD_WAITED s)"; return 0 ;; esac
     done
     die "this machine's SSH server still refuses new connections from this machine (OpenSSH's PerSourcePenalties; it lasts up to 10 minutes). Run this again later. Nothing was registered."
 }
+# A step failed: was a refusal the reason? One more connection to ask, then the wait above.
+sshd_wait() { sshd_ask; sshd_wait_if_refused; }
 
 # --- host key verification -----------------------------------------------------------------------------------
 # Every probe of this machine's SSH server names the account Telepy will log in to and offers no key or password. Never a
