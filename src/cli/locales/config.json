@@ -251,6 +251,10 @@
     "ja": "{shown} に{0}を書き込みました：{1}。接続するには：ssh {2}",
     "zh-TW": "已把 {0}寫進 {shown}：{1}。連線方式：ssh {2}"
   },
+  "Wrote {shown} with no hosts in it.": {
+    "ja": "{shown} を書き込みましたが、ホストは 1 台も入っていません。",
+    "zh-TW": "已寫好 {shown}，但裡面一台主機都沒有。"
+  },
   "You chose to keep them; run this again and choose r or d to move them, or add --take-over.": {
     "ja": "そのままにすることを選びました。移すにはもう一度実行して r か d を選ぶか、--take-over を付けてください。",
     "zh-TW": "你選了保留它們；要搬過來請再執行一次並選 r 或 d，或加上 --take-over。"
@@ -270,6 +274,10 @@
   "`telepy config update` leaves them out from now on; `telepy config install <tunnel>` brings them back.": {
     "ja": "今後 `telepy config update` はこれらを入れません。`telepy config install <tunnel>` で戻せます。",
     "zh-TW": "之後 `telepy config update` 不會再放進它們；`telepy config install <tunnel>` 可以把它們放回來。"
+  },
+  "`telepy ls` lists the tunnels you can use; `telepy config install <tunnel>` puts one in.": {
+    "ja": "`telepy ls` で使えるトンネルを一覧できます。`telepy config install <tunnel>` で 1 本追加できます。",
+    "zh-TW": "`telepy ls` 會列出你能用的通道；`telepy config install <tunnel>` 可以放一條進去。"
   },
   "a tunnel line has no accounts": {
     "ja": "tunnel の行にアカウントがないものがあります",

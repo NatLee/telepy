@@ -546,6 +546,19 @@ fn other_commands_pick_the_one_thing_they_were_not_given() {
     }
 }
 
+/// `config install` 只帶旗標（照現有的範圍做）、而檔裡的通道都不在 Telepy 了：寫出來的檔一台主機都沒有。照實說，
+/// 不印「寫了 0 台：。連線方式：ssh 」那種句子。
+/// `config install` with flags only (the scope as it is), when none of the file's tunnels is in Telepy any more: the
+/// file is written without a single host. That is what is said, not a "Wrote 0 hosts: . Connect with: ssh " sentence.
+#[test]
+fn an_install_that_leaves_no_host_says_so() {
+    let url = devices();
+    let home = installed(&url, &[(9, "gone")]);
+    let o = command(&url, &["config", "install", "--via", "ssh"], home.path()).stdin(Stdio::null()).output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success() && err.contains("with no hosts in it") && err.contains("left out: gone") && !err.contains("Connect with") && !err.contains("SSH port"), "{err}");
+}
+
 /// 一個家目錄，裡面是 `telepy login` 用瀏覽器登入後存的東西（`admin users …` 不收 API token）。
 /// A home holding what `telepy login` stores after a browser sign-in (`admin users …` takes no API token).
 fn signed_in(url: &str) -> tempfile::TempDir {
