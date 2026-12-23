@@ -848,6 +848,32 @@ function RunLineAsAdminTty([string]$Line, [string]$Answer, [string]$Log) {
 function Clean([string]$Text) { $Text -replace '\x1b\][^\x07]*\x07', '' -replace '\x1b\[[0-9;?]*[A-Za-z]', '' }
 # 終端機會把長行折開：比對時拿掉所有空白。/ A terminal wraps long lines: compare with every space removed.
 function Has([string]$Text, [string]$Needle) { ($Text -replace '\s', '').Contains(($Needle -replace '\s', '')) }
+# 盤點會等的幾樣東西各要多久，在跟 Telepy 自己一樣的登入裡量（runneradmin 經第二個 sshd，Windows PowerShell 5.1）：每做完一樣
+# 印一行，所以卡住的話看得出卡在哪一樣（它那一行沒有）。盤點通過時記一次當基準，盤點相關的步驟失敗時再記一次。
+# How long each thing a survey waits for takes, measured in a login like Telepy's own (runneradmin through the second
+# sshd, Windows PowerShell 5.1): one line as each finishes, so a stall shows where (its line is missing). Recorded once
+# when the survey passes, as the baseline, and again when a step that surveys fails.
+function SurveyTimes {
+    $code = @'
+$parts = @(
+    @('compiling C# (Add-Type)', { Add-Type -TypeDefinition ('public static class TelepyLabProbe' + [Guid]::NewGuid().ToString('N') + ' { public static int One() { return 1; } }'); 'done' }),
+    @('processes (CIM)', { @(Get-CimInstance Win32_Process).Count }),
+    @('scheduled tasks', { @(Get-ScheduledTask).Count }),
+    @('services (CIM)', { @(Get-CimInstance Win32_Service).Count }),
+    @('docker ps', { if (Get-Command docker -ErrorAction SilentlyContinue) { $n = @(docker ps -aq 2>$null).Count; "$n, exit $LASTEXITCODE" } else { 'no docker' } })
+)
+foreach ($c in $parts) { $t = [Diagnostics.Stopwatch]::StartNew(); $n = ''; try { $n = & $c[1] } catch { $n = "error: $_" }; '{0}: {1:n1} s ({2})' -f $c[0], $t.Elapsed.TotalSeconds, $n }
+'@
+    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))
+    $log = "$Lab\survey-times.txt"
+    Remove-Item $log, "$log.err" -Force -ErrorAction SilentlyContinue
+    $argLine = ((@('-n') + $AdminArgs + @("powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $enc")) | ForEach-Object { QuoteArg $_ }) -join ' '
+    $p = Start-Process $Ssh -ArgumentList $argLine -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+    $ended = $p.WaitForExit(150000)
+    if (-not $ended) { $p.Kill($true) }
+    $said = @("$(Get-Content $log -Raw -ErrorAction SilentlyContinue)".Trim() -split "\r?\n" | Where-Object { $_ })
+    ($said -join '; ') + $(if (-not $ended) { '; then nothing more for 150 s' })
+}
 
 Step 'Join (Windows): a plain account over SSH, the whole join (Run key)' {
     # Someone's own startup item next to Telepy's: the join must keep it.
@@ -1145,6 +1171,7 @@ Step 'Device install (Windows): the survey lists an administrator''s join (boot 
     # the carrier too (the server has a Windows build): the survey lists it as the tunnel's own.
     $script:AdminCarrier = (@($v.parts) | Where-Object { $_.what -eq 'carrier' -and $_.private } | Select-Object -First 1).name
     Must ([bool]$script:AdminCarrier) "the join's carrier is not listed:`n$seen"
+    "what a survey waits for: $(SurveyTimes)"
     "install id $($v.install_id); rename $($v.rename.blocker); tidy $($v.tidy.blocker); switch $($v.switch.blocker)`n$seen"
 }
 
@@ -1187,6 +1214,8 @@ Step 'Device install (Windows): switching the administrator''s boot task (SSH po
         if (-not $r.ok) {
             # 失敗時裝置那邊是什麼樣子：一個指令來回多久、再盤點一次看到什麼、哪些程序在跑。/ What the device looked like
             # when it failed: how long one command takes, what a fresh survey sees, what is running.
+            $was = ''
+            try { $st = Api Get "/api/reverse/server/$id/device-install"; $was = "survey_error='$($st.survey_error)' accounts=$(@($st.accounts) | ConvertTo-Json -Compress) saw: $((@($st.parts) | ForEach-Object { '{0} {1} {2} private={3}' -f $_.account, $_.what, $_.name, $_.private }) -join ' || ')" } catch { $was = "$_" }
             $t0 = [Diagnostics.Stopwatch]::StartNew(); $who = TelepyRun @('ssh', 'win-join-admin', '--', 'whoami') 120; $whoSecs = [int]$t0.Elapsed.TotalSeconds
             $t0.Restart(); $sv = $null; $svErr = ''
             try { $sv = Api Post "/api/reverse/server/$id/device-install/survey" } catch { $svErr = "$_" }
@@ -1195,7 +1224,7 @@ Step 'Device install (Windows): switching the administrator''s boot task (SSH po
             $parts = (@($sv.parts) | ForEach-Object { '{0} {1} {2} {3} private={4}' -f $_.account, $_.kind, $_.what, $_.name, $_.private }) -join "`n"
             $procs = (Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'telepy' -and $_.ProcessId -ne $PID } | ForEach-Object { '{0} cpu={1}s {2}' -f $_.ProcessId, [int](($_.KernelModeTime + $_.UserModeTime) / 1e7), "$($_.CommandLine)".Substring(0, [Math]::Min(200, "$($_.CommandLine)".Length)) }) -join "`n"
             $busy = (Get-Process | Sort-Object CPU -Descending | Select-Object -First 6 | ForEach-Object { '{0} {1} cpu={2:n0}s' -f $_.Id, $_.ProcessName, $_.CPU }) -join '; '
-            throw "switch to $way failed: $($r.code) $($r.error); steps: $steps; install: $(@($r.install) | ConvertTo-Json -Compress); log: $($r.log)`n--- telepy ssh whoami: ${whoSecs}s exit $($who.Code) $($who.Out)`n--- a survey right after: ${svSecs}s error='$svErr' survey_error='$($sv.survey_error)' accounts=$(@($sv.accounts) | ConvertTo-Json -Compress) switch=$($sv.switch | ConvertTo-Json -Compress)`n$parts`n--- processes:`n$procs`n--- busiest: $busy"
+            throw "switch to $way failed: $($r.code) $($r.error); steps: $steps; install: $(@($r.install) | ConvertTo-Json -Compress); log: $($r.log)`n--- the survey the switch itself made: $was`n--- telepy ssh whoami: ${whoSecs}s exit $($who.Code) $($who.Out)`n--- a survey right after: ${svSecs}s error='$svErr' survey_error='$($sv.survey_error)' accounts=$(@($sv.accounts) | ConvertTo-Json -Compress) switch=$($sv.switch | ConvertTo-Json -Compress)`n$parts`n--- what a survey waits for: $(SurveyTimes)`n--- processes:`n$procs`n--- busiest: $busy"
         }
         $after = (Api Get "/api/reverse/server/$id/device-install").install_id
         Must ($after -and $after -ne $before) "the install id stayed $before"
@@ -1230,7 +1259,16 @@ Step 'Rejoin (Windows): Telepy runs it on the administrator''s PC through the tu
     $before = LauncherPid $install
     $r = TelepyRun @('rejoin', 'win-join-admin', '--now') 420
     $r.Out | Set-Content "$Logs\rejoin-now.log"
-    Must ($r.Code -eq 0 -and (Has $r.Out "'win-join-admin' rejoined")) "exit $($r.Code):`n$($r.Out)"
+    if (-not ($r.Code -eq 0 -and (Has $r.Out "'win-join-admin' rejoined"))) {
+        # 再盤點一次：花多久、每個帳號答了什麼、看到哪些東西。/ One more survey: how long, what each account answered,
+        # what it saw.
+        $was = ''
+        try { $st = Api Get "/api/reverse/server/$id/device-install"; $was = "survey_error='$($st.survey_error)' accounts=$(@($st.accounts) | ConvertTo-Json -Compress) saw: $((@($st.parts) | ForEach-Object { '{0} {1} {2} private={3}' -f $_.account, $_.what, $_.name, $_.private }) -join ' || ')" } catch { $was = "$_" }
+        $t0 = [Diagnostics.Stopwatch]::StartNew(); $sv = $null; $svErr = ''
+        try { $sv = Api Post "/api/reverse/server/$id/device-install/survey" } catch { $svErr = "$_" }
+        $parts = (@($sv.parts) | ForEach-Object { '{0} {1} {2} {3} private={4}' -f $_.account, $_.kind, $_.what, $_.name, $_.private }) -join "`n"
+        throw "exit $($r.Code):`n$($r.Out)`n--- the survey the rejoin itself made: $was`n--- a survey right after: $([int]$t0.Elapsed.TotalSeconds)s error='$svErr' survey_error='$($sv.survey_error)' accounts=$(@($sv.accounts) | ConvertTo-Json -Compress)`n$parts`n--- what a survey waits for: $(SurveyTimes)"
+    }
     Must ("$($r.Out)" -notmatch 'tpj_') 'the token is in the output'
     $after = LauncherPid $install
     Must ($after -and $after -ne $before) "the launcher is still $before"
@@ -1276,7 +1314,7 @@ Step 'Join (Windows): deleting the administrator''s tunnel removes its task and 
     $r | ConvertTo-Json -Depth 8 | Set-Content "$Logs\join-delete-report.json"
     $svc = @($r.service.accounts)[0]
     $seen = ($svc.items | ForEach-Object { '{0} {1}: {2}' -f $_.kind, $_.what, $_.detail }) -join "`n"
-    Must ([bool]($svc.items | Where-Object { $_.kind -eq 'removed' -and $_.what -eq 'task' })) "the task was not removed:`n$seen"
+    if (-not ($svc.items | Where-Object { $_.kind -eq 'removed' -and $_.what -eq 'task' })) { throw "the task was not removed:`n$seen`n--- the accounts' answers: $(@($r.service.accounts) | ForEach-Object { "$($_.account): $($_.error)" })`n--- what a survey waits for: $(SurveyTimes)" }
     WaitFor 'the launcher and its ssh to stop' 45 {
         if (-not (Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'telepy-\w+\.ps1|-NR 0:127\.0\.0\.1:' })) { 'none' }
     } | Out-Null
