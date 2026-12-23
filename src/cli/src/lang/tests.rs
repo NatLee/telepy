@@ -44,6 +44,26 @@ fn the_first_rule_that_holds_decides() {
 }
 
 #[test]
+fn what_a_terminal_cannot_draw() {
+    // (TERM, 編碼, Windows, 認得的程式) → (字型缺字, 不是 UTF-8) / (TERM, charset, Windows, a program we know) → (few glyphs, not UTF-8)
+    for (term, charset, windows, known, want) in [
+        (Some("xterm-256color"), Some("zh_TW.UTF-8"), false, false, (false, false)),
+        (Some("xterm"), Some("en_US.utf8"), false, false, (false, false)),
+        (Some("xterm"), Some("ja_JP.eucJP"), false, false, (false, true)),
+        (Some("xterm"), Some("zh_TW.Big5"), false, false, (false, true)),
+        (Some("xterm"), Some("en_US.ISO8859-1"), false, false, (false, true)),
+        (Some("xterm"), Some("C"), false, false, (false, false)),
+        (Some("xterm"), None, false, false, (false, false)),
+        (Some("linux"), Some("en_US.UTF-8"), false, false, (true, false)),
+        (None, None, true, false, (true, false)),
+        (None, None, true, true, (false, false)),
+    ] {
+        let t = Terminal { term: term.map(str::to_string), charset: charset.map(str::to_string), windows, known, ..Terminal::default() };
+        assert_eq!((t.few_glyphs(), t.other_charset()), want, "{t:?}");
+    }
+}
+
+#[test]
 fn the_environment_names_a_language_or_says_nothing() {
     use Lang::*;
     for (set, want) in [

@@ -473,10 +473,10 @@ pub const EXAMPLES: &[Example] = &[
         id: "scp",
         topic: "files",
         title: "Copy a folder with scp",
-        note: "Through your system's OpenSSH, so -r and every scp option work.",
+        note: "Your system's ssh signs in and one progress covers the whole copy. A file is replaced only once all of it has arrived, so Ctrl+C leaves the old one as it was.",
         lines: &["telepy scp -r ./project <tunnel>@<account>:~/"],
         needs: &["tunnels:read", "ssh-key"],
-        output: &["index.html                                  100%   12    19.4KB/s   00:00", "site.css                                    100% 4096     5.6MB/s   00:00", "app.js                                      100%   18KB  11.1MB/s   00:00"],
+        output: &["\u{1b}[32m✓\u{1b}[0m ./project → office-pi@pi:~/project (3 files, 22 KB)"],
         quiet: "",
     },
     Example {

@@ -395,9 +395,9 @@
     "zh-TW": "用 scp 複製整個資料夾",
     "ja": "scp でフォルダーをコピー"
   },
-  "Through your system's OpenSSH, so -r and every scp option work.": {
-    "zh-TW": "走系統的 OpenSSH，所以 -r 與 scp 的所有選項都能用。",
-    "ja": "システムの OpenSSH を使うので、-r や scp のすべてのオプションが使えます。"
+  "Your system's ssh signs in and one progress covers the whole copy. A file is replaced only once all of it has arrived, so Ctrl+C leaves the old one as it was.": {
+    "zh-TW": "由系統的 ssh 登入，整次複製顯示一個進度。檔案全部到了才會換掉原本的，按 Ctrl+C 停掉也不會弄壞它。",
+    "ja": "システムの ssh でログインし、コピー全体の進み具合を 1 つにまとめて表示します。すべて届いてから元のファイルを置き換えるので、Ctrl+C で止めても元のままです。"
   },
   "Sync a folder with rsync": {
     "zh-TW": "用 rsync 同步資料夾",

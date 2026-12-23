@@ -125,6 +125,27 @@ Each run writes two files into `~/.ssh/telepy/` (move that folder with `TELEPY_S
 
 Then it starts OpenSSH with `-F`. Your own `~/.ssh/config` stays untouched.
 
+### Copying with telepy scp
+
+On a terminal, `telepy scp` shows one progress for the whole copy instead of a line per file:
+
+```
+⠹ project  ━━━━━━━━━━━━━─────────────   51%  44.6 MB / 87.3 MB · 30.7 MB/s · 1.4 s left
+  32 / 128 files · src/assets/note-019.md
+```
+
+and leaves one line behind, however many files there were:
+
+```
+✓ project → box:~/project (128 files, 87.3 MB in 2.9 s)
+```
+
+- **Signing in is still your system's ssh**, so passwords, passphrases and host keys are asked for as always. telepy does the copying after that.
+- **A file is replaced only once all of it has arrived.** Until then it grows next to the target as `.telepy-….part`. Press Ctrl+C, lose the network, close the window: the old file is still the old file, the unfinished part is removed, and telepy says how many files made it. (If the connection is gone, so is the way to tidy up the device; then it tells you what was left there.) Where a file can only be written in place, because the folder takes no new files or the file is somebody else's, telepy says so if that one ends up incomplete.
+- **One bad file doesn't stop the rest.** What could not be copied is listed with the reason, and the exit code is 1.
+
+Your system's `scp` still does the copying, exactly as before, when nobody would see the progress or it could not be drawn: into a pipe or a file, with `--plain`, on a terminal that takes no cursor codes or isn't in UTF-8, or with an option only `scp` has (`--ssh-opt -p`, `--ssh-opt "-l 800"`). A device without SFTP gets `scp`'s older protocol; telepy tells you when that happens.
+
 ### Your SSH key
 
 `ssh`, `scp`, `sftp` and `forward` need a personal SSH key that Telepy knows and that the device accepts for that account. Before OpenSSH starts, telepy asks Telepy what happens to the keys this computer offers (the default key files, `-i`, and your ssh-agent), one hop at a time. When something is in the way, it says which hop and how to fix it, instead of leaving you with OpenSSH's `Permission denied (publickey)` and a `Connection closed by UNKNOWN port 65535` for good measure. In a terminal it offers to fix it on the spot:

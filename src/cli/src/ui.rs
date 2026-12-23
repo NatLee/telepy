@@ -861,12 +861,52 @@ pub fn count(n: usize, of: Noun) -> String {
 pub const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 /// 第 `frame` 格的字（循環）。/ The glyph of frame number `frame` (they cycle).
-fn frame_glyph(frame: usize) -> &'static str {
+pub fn frame_glyph(frame: usize) -> &'static str {
     const COUNT: usize = FRAMES.len();
     FRAMES.get(frame % COUNT).copied().unwrap_or_default()
 }
+
+/// 會動的東西的一格，寫出去之前：字型缺字的終端機換成鍵盤上有的字（一格換一格，寬度不變），並且畫的時候關掉自動換行——
+/// 有的終端機把「━」「…」畫成兩格寬（中日文環境的選項），那一行就比算的寬，折下去之後擦不乾淨，每一格都多留一行。
+/// One frame of something that moves, before it is written: on a terminal whose font lacks them the characters become ones
+/// every keyboard has (cell for cell, the width stays), and wrapping is off while it is drawn: some terminals draw "━" and
+/// "…" two cells wide (an option of Chinese and Japanese set-ups), the line is then wider than counted, and once folded
+/// it is never wiped whole, so every frame would leave a line behind.
+pub fn moving(text: &str) -> String {
+    static FEW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    moving_on(text, *FEW.get_or_init(|| crate::lang::Terminal::here().few_glyphs()))
+}
+
+fn moving_on(text: &str, few_glyphs: bool) -> String {
+    let simple = |c: char| match c {
+        '⠋' | '⠼' | '⠇' => '|',
+        '⠙' | '⠴' | '⠏' => '/',
+        '⠹' | '⠦' => '-',
+        '⠸' | '⠧' => '\\',
+        '━' => '=',
+        '╸' | '─' | '·' => '-',
+        '…' => '.',
+        c => c,
+    };
+    let text: String = if few_glyphs { text.chars().map(simple).collect() } else { text.to_string() };
+    format!("\x1b[?7l{text}\x1b[?7h")
+}
+
 /// 多久之後才開始畫（快的事不閃一下）。/ How long before anything is drawn (quick things don't flicker).
 const SPIN_AFTER: Duration = Duration::from_millis(350);
+
+/// 現在輪到我們用這個終端機嗎。`Ctrl+Z` 再 `bg` 之後不是：那裡是 shell 的提示，畫進度會一直蓋掉它。問不出來就當作是。
+/// Whether the terminal is ours to draw on now. After `Ctrl+Z` and `bg` it is not: the shell's prompt is there, and a progress line would keep wiping it. Where it can't be told, it is.
+pub fn in_front() -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: plain calls; a stderr that is no terminal of ours is an error.
+        let (now, ours) = unsafe { (libc::tcgetpgrp(libc::STDERR_FILENO), libc::getpgrp()) };
+        now <= 0 || now == ours
+    }
+    #[cfg(not(unix))]
+    true
+}
 
 /// 能不能畫轉圈：stderr 是終端機、吃控制碼、不是 `--plain`。/ Whether a spinner may be drawn: stderr is a terminal, takes
 /// control codes, and this is not `--plain`.
@@ -923,12 +963,15 @@ pub fn spin(label: &str, after: Duration, count: Option<Duration>) -> Option<Spi
         let mut frame = 0;
         while !flag.load(Ordering::Relaxed) {
             let waited = started.elapsed();
-            if waited >= after {
+            if !in_front() {
+                SPINNING.store(false, Ordering::SeqCst);
+            } else if waited >= after {
                 let mut err = std::io::stderr().lock();
                 // 留最後一格、太長就切：這一行不能被終端機折成兩列（擦的時候只擦得到一列）。
                 // The last column stays free and a long label is cut: the terminal must not fold this line (only one row gets wiped).
                 let room = columns(Stream::Err).saturating_sub(3).max(1);
-                let _ = write!(err, "\r\x1b[2K{} {}", color::paint(colour, color::CODE, frame_glyph(frame)), color::paint(colour, color::DIM, &spin_text(&label, count.filter(|&from| waited >= from).map(|_| waited.as_secs()), room)));
+                let line = format!("{} {}", color::paint(colour, color::CODE, frame_glyph(frame)), color::paint(colour, color::DIM, &spin_text(&label, count.filter(|&from| waited >= from).map(|_| waited.as_secs()), room)));
+                let _ = err.write_all(format!("\r\x1b[2K{}", moving(&line)).as_bytes());
                 let _ = err.flush();
                 SPINNING.store(true, Ordering::SeqCst);
                 frame = frame.saturating_add(1);
@@ -936,7 +979,7 @@ pub fn spin(label: &str, after: Duration, count: Option<Duration>) -> Option<Spi
             std::thread::sleep(Duration::from_millis(80));
         }
         let mut err = std::io::stderr().lock();
-        if SPINNING.swap(false, Ordering::SeqCst) {
+        if SPINNING.swap(false, Ordering::SeqCst) && in_front() {
             let _ = write!(err, "\r\x1b[2K");
             let _ = err.flush();
         }
@@ -1088,6 +1131,7 @@ static HALT: AtomicBool = AtomicBool::new(false);
 /// 擦掉畫面上的進度那一行（Ctrl+C 時；之後不再畫）。拿著 stderr 的鎖做，畫的執行緒不會插進來。
 /// Wipe the progress line on screen (on Ctrl+C; nothing is drawn after it). Done holding stderr's lock, so the drawer can't cut in.
 pub fn abandon_progress() {
+    crate::xfer::screen::abandon();
     let mut err = std::io::stderr().lock();
     HALT.store(true, Ordering::SeqCst);
     let last = LIVE.swap(0, Ordering::SeqCst);
@@ -1147,7 +1191,9 @@ pub fn with_progress<T>(label: &str, work: impl FnOnce(&Progress) -> T) -> (T, D
         std::thread::spawn(move || {
             let mut frame = 0;
             while !stop.load(Ordering::Relaxed) {
-                if origin.elapsed() >= SPIN_AFTER {
+                if !in_front() {
+                    LIVE.store(0, Ordering::SeqCst);
+                } else if origin.elapsed() >= SPIN_AFTER {
                     let cols = crate::tapi::columns(crate::tapi::Out::Stderr).unwrap_or(80);
                     // 留最後一欄不寫：寫滿一整列時有的終端機會先換行。/ Keep the last column free: a full row makes some terminals wrap.
                     let room = cols.saturating_sub(1).max(1);
@@ -1163,7 +1209,8 @@ pub fn with_progress<T>(label: &str, work: impl FnOnce(&Progress) -> T) -> (T, D
                     if HALT.load(Ordering::SeqCst) {
                         break;
                     }
-                    let _ = write!(err, "{}{spin} {line}", back_over(LIVE.load(Ordering::SeqCst), cols));
+                    // 一次寫完：寫到一半被停掉也不會留下「不換行」的終端機。/ In one write: stopped halfway, no terminal is left without wrapping.
+                    let _ = err.write_all(format!("{}{}", back_over(LIVE.load(Ordering::SeqCst), cols), moving(&format!("{spin} {line}"))).as_bytes());
                     let _ = err.flush();
                     LIVE.store(visible_width(&line).saturating_add(2), Ordering::SeqCst);
                     frame = frame.saturating_add(1);
@@ -1172,7 +1219,7 @@ pub fn with_progress<T>(label: &str, work: impl FnOnce(&Progress) -> T) -> (T, D
             }
             let mut err = std::io::stderr().lock();
             let last = LIVE.swap(0, Ordering::SeqCst);
-            if last > 0 {
+            if last > 0 && in_front() {
                 let cols = crate::tapi::columns(crate::tapi::Out::Stderr).unwrap_or(80);
                 let _ = write!(err, "{}", back_over(last, cols));
                 let _ = err.flush();
@@ -1613,5 +1660,11 @@ mod tests {
     #[test]
     fn the_spinner_has_one_cell_frames() {
         assert!(FRAMES.iter().all(|f| table::width(f) == 1));
+        // 字型缺字的終端機：每個字換成一格寬的 ASCII。/ Where the font lacks them, each becomes one ASCII character, one cell wide.
+        let line = format!("{} {}", FRAMES.concat(), progress_line("a.iso", 30, Some(100), Duration::from_secs(3), Duration::ZERO, 100, false));
+        let simple = moving_on(&line, true);
+        let bare = simple.strip_prefix("\x1b[?7l").and_then(|s| s.strip_suffix("\x1b[?7h")).unwrap();
+        assert!(bare.is_ascii() && bare.len() == table::width(&line), "{bare}");
+        assert_eq!(moving_on("⠋ 資料…", false), "\x1b[?7l⠋ 資料…\x1b[?7h");
     }
 }

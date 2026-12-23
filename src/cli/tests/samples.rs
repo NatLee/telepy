@@ -864,12 +864,13 @@ async fn run_in(out: &mut BTreeMap<String, Value>, id: &str, home: &Path, cwd: &
     text
 }
 
-/// 在一個 78 格寬的假終端機裡跑（`script`）：照終端機寬度折行的（`telepy examples`）、只在終端機上畫進度的（scp）。
-/// Run inside a 78-column pseudo-terminal (`script`): for what wraps to the terminal's width (`telepy examples`) or only draws progress on one (scp).
+/// 在一個 78 格寬的假終端機裡跑（`script`）：照終端機寬度折行的（`telepy examples`）、只在終端機上自己傳、畫進度的（scp）。
+/// Run inside a 78-column pseudo-terminal (`script`): for what wraps to the terminal's width (`telepy examples`) or copies by itself with its progress only on one (scp).
 async fn run_tty(out: &mut BTreeMap<String, Value>, id: &str, home: &Path, cwd: &Path, args: &[&str]) {
     let mut c = tokio::process::Command::new("script");
     c.args(["-q", "/dev/null", "sh", "-c", &format!("stty cols {} rows 40 2>/dev/null; exec \"$0\" --color always \"$@\"", columns())]).arg(telepy_bin()).args(args);
     c.current_dir(cwd)
+        .env("TERM", "xterm-256color")
         .env("TELEPY_UI", "human")
         .env_remove("NO_COLOR")
         .env("FORCE_HYPERLINK", "0")

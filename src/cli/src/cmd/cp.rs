@@ -4,6 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use super::*;
+use crate::landing;
 use crate::ui::Progress;
 use crate::undo::{guarded, Key, Undo};
 use crate::unreached::unreached;
@@ -61,35 +62,18 @@ enum Landing {
     Direct,
 }
 
-/// 決定寫到哪裡並打開它；暫存檔先登記怎麼收、再建立。/ Decide where to write, and open it; a temporary file is listed for removal before it is made.
+/// 決定寫到哪裡並打開它（規則在 [`landing`]）；暫存檔先登記怎麼收、再建立。/ Decide where to write, and open it (the rules are in [`landing`]); a temporary file is listed for removal before it is made.
 fn land(undo: &Undo<'_>, dest: &Path) -> Result<(Landing, std::fs::File)> {
     let failed = |e: std::io::Error| anyhow!(e).context(tr!("write {}", dest.display()));
     let direct = || Ok((Landing::Direct, std::fs::File::create(dest).map_err(failed)?));
-    let old = std::fs::metadata(dest).ok();
-    // 連結指向的那個檔案才是要換的，連結本身留著；指到不存在的地方就照舊由系統決定。/ A link stays: the file it points at is replaced. One that points nowhere is left to the system, as before.
-    let real = match (&old, std::fs::symlink_metadata(dest)) {
-        (Some(old), _) if !old.is_file() => return direct(),
-        (Some(_), _) => std::fs::canonicalize(dest).map_err(failed)?,
-        (None, Ok(_)) => return direct(),
-        (None, Err(_)) => dest.to_path_buf(),
+    let (part, real, old) = match landing::choose(dest).map_err(failed)? {
+        landing::Where::Direct => return direct(),
+        landing::Where::Beside { part, dest, old } => (part, dest, old),
     };
-    // 唯讀的檔案照舊不蓋：改名不看檔案本身的權限。/ A read-only file is refused as before: a rename doesn't look at the file's own permissions.
-    if old.is_some() {
-        std::fs::OpenOptions::new().write(true).open(&real).map_err(failed)?;
-    }
-    let dir = real.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let part = dir.join(format!(".telepy-{:016x}.part", rand::random::<u64>()));
     let gone = part.clone();
-    let mut new = std::fs::OpenOptions::new();
-    new.write(true).create_new(true);
-    #[cfg(unix)]
-    if old.is_some() {
-        // 權限等一下才照舊的：那之前只有自己打得開，舊的不給別人看的，新的也沒有一刻看得到。/ It gets the old one's permissions in a moment; until then only we can open it, so what was private never shows.
-        std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
-    }
-    let (half, made) = undo.add_with(move || drop(std::fs::remove_file(gone)), || new.open(&part));
+    let (half, made) = undo.add_with(move || drop(std::fs::remove_file(gone)), || landing::make(&part, old.as_ref(), None));
     match (made, old) {
-        (Ok(file), Some(old)) if !same_owner(&part, &file, &old) || file.set_permissions(like(&old)).is_err() => {
+        (Ok(file), Some(old)) if !landing::fits(&part, &file, &old) => {
             // 別人的檔案（同一個群組共用的、`sudo` 時）：換成新檔案就變成自己的了，直接寫進去；權限改不成一樣的也是。/ Someone else's file (shared by a group, or under `sudo`): a new one would become ours, so write into it. The same when it can't be given the old permissions.
             drop(file);
             undo.settle(half, || std::fs::remove_file(&part)).map_err(failed)?;
@@ -101,32 +85,6 @@ fn land(undo: &Undo<'_>, dest: &Path) -> Result<(Landing, std::fs::File)> {
             if e.kind() == std::io::ErrorKind::PermissionDenied && old.is_some() { direct() } else { Err(failed(e)) }
         }
     }
-}
-
-/// 新檔案的擁有者、群組跟舊的一樣（不一樣就試著改成一樣）。/ The new file has the old one's owner and group (or can be given them).
-fn same_owner(part: &Path, file: &std::fs::File, old: &std::fs::Metadata) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{chown, MetadataExt};
-        file.metadata().is_ok_and(|new| (new.uid(), new.gid()) == (old.uid(), old.gid())) || chown(part, Some(old.uid()), Some(old.gid())).is_ok()
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (part, file, old);
-        true
-    }
-}
-
-/// 新檔案跟舊的一樣的權限（不帶 setuid 那幾位：寫進一個檔案本來就會把它們清掉）。/ The old file's permissions for the new one
-/// (without setuid and its kin, which writing into a file clears as well).
-fn like(old: &std::fs::Metadata) -> std::fs::Permissions {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::Permissions::from_mode(old.permissions().mode() & 0o777)
-    }
-    #[cfg(not(unix))]
-    old.permissions()
 }
 
 /// 寫的同時回報寫了多少。/ Writes, reporting how much was written.
@@ -288,7 +246,7 @@ pub(crate) fn cp(api: &Api, a: &CpArgs) -> Result<()> {
 }
 
 /// `大小`，給人看時慢的那種再加花了多久。/ The size, and for people how long it took when it was not instant.
-fn size_and_time(size: u64, took: Duration) -> String {
+pub(crate) fn size_and_time(size: u64, took: Duration) -> String {
     // 大小的數字與單位之間用不換行空白：折行不會把「6 B」拆成兩行。/ A no-break space between the number and its unit, so wrapping never splits "6 B".
     let glued = |t: String| t.replace(' ', &ui::GLUE.to_string());
     if took < Duration::from_secs(1) { glued(ui::size(size)) } else { tr!("{} in {}", glued(ui::size(size)), glued(ui::secs(took))) }

@@ -1,0 +1,202 @@
+{
+  "A temporary file may still be there:": {
+    "ja": "一時ファイルが残っている可能性があります：",
+    "zh-TW": "可能還留著的暫存檔："
+  },
+  "Could not be removed (a temporary file):": {
+    "ja": "削除できなかった一時ファイル：",
+    "zh-TW": "刪不掉的暫存檔："
+  },
+  "Counting the files": {
+    "ja": "ファイルを数えています",
+    "zh-TW": "正在數檔案"
+  },
+  "Incomplete, because it had to be written in place:": {
+    "ja": "不完全（元のファイルに直接書き込むしかないため）：",
+    "zh-TW": "不完整（只能直接寫進原本的檔案）："
+  },
+  "May or may not have been replaced:": {
+    "ja": "置き換わったかどうか不明：",
+    "zh-TW": "不確定有沒有被換掉："
+  },
+  "Names that are not UTF-8 can be copied with --plain: the system's scp does it then.": {
+    "ja": "UTF-8 ではない名前は --plain を付けるとコピーできます（システムの scp が処理します）。",
+    "zh-TW": "名稱不是 UTF-8 的可以加上 --plain 來複製：那時由系統的 scp 處理。"
+  },
+  "Nothing was copied.": {
+    "ja": "何もコピーしていません。",
+    "zh-TW": "什麼都沒有複製。"
+  },
+  "Several sources need a folder that is already there, and {0} is not one.": {
+    "ja": "複数をコピーするには既存のフォルダーが必要ですが、{0} はフォルダーではありません。",
+    "zh-TW": "一次複製好幾個時，目的地必須是已經存在的資料夾，而 {0} 不是。"
+  },
+  "Stopped. Nothing was copied.": {
+    "ja": "停止しました。何もコピーしていません。",
+    "zh-TW": "已停止。什麼都沒有複製。"
+  },
+  "Stopped. The file was not copied.": {
+    "ja": "停止しました。ファイルはコピーされていません。",
+    "zh-TW": "已停止。檔案沒有複製過去。"
+  },
+  "Stopped. {0} of {1} files were copied.": {
+    "ja": "停止しました。{1} 件のうち {0} 件をコピーしました。",
+    "zh-TW": "已停止。{1} 個檔案中複製好了 {0} 個。"
+  },
+  "Stopped. {0} of {1} files were copied; the others were not changed.": {
+    "ja": "停止しました。{1} 件のうち {0} 件をコピーしました。残りは変わっていません。",
+    "zh-TW": "已停止。{1} 個檔案中複製好了 {0} 個，其餘的沒有改變。"
+  },
+  "The connection to the device was lost before anything was copied.": {
+    "ja": "何もコピーしないうちにデバイスとの接続が切れました。",
+    "zh-TW": "還沒複製任何東西，與裝置的連線就中斷了。"
+  },
+  "The connection to the device was lost.": {
+    "ja": "デバイスとの接続が切れました。",
+    "zh-TW": "與裝置的連線中斷了。"
+  },
+  "The device answered with something other than SFTP.\n  A start-up file there (such as ~/.bashrc) probably prints text at every login; let it do so only in an interactive shell.": {
+    "ja": "デバイスの応答が SFTP ではありません。\n  デバイスの起動ファイル（~/.bashrc など）がログインのたびに文字を出力していると思われます。対話シェルのときだけ出力するようにしてください。",
+    "zh-TW": "裝置回答的不是 SFTP。\n  多半是裝置上的啟動檔（例如 ~/.bashrc）每次登入都會印出文字；請改成只在互動式 shell 才印。"
+  },
+  "The device's disk is full.": {
+    "ja": "デバイスのディスクがいっぱいです。",
+    "zh-TW": "裝置的磁碟滿了。"
+  },
+  "The file was not copied.": {
+    "ja": "ファイルはコピーされていません。",
+    "zh-TW": "檔案沒有複製過去。"
+  },
+  "There is no folder {0}.": {
+    "ja": "フォルダー {0} はありません。",
+    "zh-TW": "沒有 {0} 這個資料夾。"
+  },
+  "There is nothing to copy.": {
+    "ja": "コピーするものがありません。",
+    "zh-TW": "沒有東西可以複製。"
+  },
+  "This computer's disk is full.": {
+    "ja": "このコンピューターのディスクがいっぱいです。",
+    "zh-TW": "這台電腦的磁碟滿了。"
+  },
+  "This device has no SFTP, so the system's scp copies with its older protocol. You may be asked for the password again.": {
+    "ja": "このデバイスには SFTP がないため、システムの scp が古いプロトコルでコピーします。もう一度パスワードを聞かれることがあります。",
+    "zh-TW": "這台裝置沒有 SFTP，改由系統的 scp 用舊協定複製，可能會再問一次密碼。"
+  },
+  "This device has no SFTP, which telepy scp copies with.\n  Run it again with --plain: this computer's scp speaks the older protocol by itself.": {
+    "ja": "このデバイスには telepy scp がコピーに使う SFTP がありません。\n  --plain を付けてもう一度実行してください。このコンピューターの scp はもともと古いプロトコルを使います。",
+    "zh-TW": "這台裝置沒有 SFTP，而 telepy scp 要靠它複製。\n  加上 --plain 再執行一次：這台電腦的 scp 本來就會用舊協定。"
+  },
+  "This device has no SFTP, which telepy scp copies with.\n  scp's older protocol would let the device's shell read the path, and this one has characters a shell takes differently. Rename it, or copy it with telepy ssh and tar.": {
+    "ja": "このデバイスには telepy scp がコピーに使う SFTP がありません。\n  scp の古いプロトコルではデバイスのシェルがパスを読みますが、このパスにはシェルが別の意味に取る文字があります。名前を変えるか、telepy ssh と tar でコピーしてください。",
+    "zh-TW": "這台裝置沒有 SFTP，而 telepy scp 要靠它複製。\n  scp 的舊協定會讓裝置的 shell 讀路徑，但這個路徑裡有 shell 會另外解讀的字元。請改個名稱，或用 telepy ssh 搭配 tar 複製。"
+  },
+  "a file with that name is already there": {
+    "ja": "同じ名前のファイルがすでにあります",
+    "zh-TW": "那裡已經有同名的檔案"
+  },
+  "a folder (add -r to copy folders)": {
+    "ja": "フォルダーです（コピーするには -r を付けてください）",
+    "zh-TW": "是資料夾（加上 -r 才會複製資料夾）"
+  },
+  "a folder with that name is already there": {
+    "ja": "同じ名前のフォルダーがすでにあります",
+    "zh-TW": "那裡已經有同名的資料夾"
+  },
+  "a link back to a folder it is in": {
+    "ja": "自分を含むフォルダーへのリンクです",
+    "zh-TW": "連結指回它所在的資料夾"
+  },
+  "a name that can't be used safely": {
+    "ja": "安全に使えない名前です",
+    "zh-TW": "這個名稱用起來不安全"
+  },
+  "another file of this copy has the same name but for upper and lower case": {
+    "ja": "今回コピーする別のファイルと、大文字・小文字しか違いません",
+    "zh-TW": "這次複製的另一個檔案跟它只差在大小寫"
+  },
+  "folders more than 64 deep": {
+    "ja": "フォルダーが 64 階層を超えています",
+    "zh-TW": "資料夾超過 64 層"
+  },
+  "it is not there": {
+    "ja": "見つかりません",
+    "zh-TW": "不存在"
+  },
+  "its name is not UTF-8": {
+    "ja": "名前が UTF-8 ではありません",
+    "zh-TW": "名稱不是 UTF-8"
+  },
+  "no permission to read it": {
+    "ja": "読み取る権限がありません",
+    "zh-TW": "沒有權限讀取"
+  },
+  "no permission to write it": {
+    "ja": "書き込む権限がありません",
+    "zh-TW": "沒有權限寫入"
+  },
+  "not a regular file": {
+    "ja": "通常のファイルではありません",
+    "zh-TW": "不是一般檔案"
+  },
+  "ssh ended before the copy began (exit code {code}).": {
+    "ja": "コピーを始める前に ssh が終了しました（終了コード {code}）。",
+    "zh-TW": "ssh 在開始複製之前就結束了（結束碼 {code}）。"
+  },
+  "the connection was lost": {
+    "ja": "接続が切れました",
+    "zh-TW": "連線中斷了"
+  },
+  "the device could not write it (is there a quota?)": {
+    "ja": "デバイスが書き込めませんでした（容量制限がありませんか？）",
+    "zh-TW": "裝置寫不進去（是不是有用量限制？）"
+  },
+  "the device refused, without saying why": {
+    "ja": "デバイスに拒否されました（理由は不明）",
+    "zh-TW": "裝置拒絕了，沒有說原因"
+  },
+  "the device refused: {said}": {
+    "ja": "デバイスに拒否されました：{said}",
+    "zh-TW": "裝置拒絕了：{said}"
+  },
+  "this computer can't store that name": {
+    "ja": "このコンピューターでは使えない名前です",
+    "zh-TW": "這台電腦存不了這個名稱"
+  },
+  "this device can't look up ~user; write the whole path": {
+    "ja": "このデバイスは ~user を調べられません。絶対パスで書いてください",
+    "zh-TW": "這台裝置查不了 ~user，請寫完整路徑"
+  },
+  "{0} of {1}": {
+    "ja": "{0} / {1}",
+    "zh-TW": "{0} / {1}"
+  },
+  "{0} of {1} files were copied.": {
+    "ja": "{1} 件のうち {0} 件をコピーしました。",
+    "zh-TW": "{1} 個檔案中複製好了 {0} 個。"
+  },
+  "{from} was not copied: {0}": {
+    "ja": "{from} はコピーされていません：{0}",
+    "zh-TW": "{from} 沒有複製過去：{0}"
+  },
+  "{from} → {to} ({files}, {size})": {
+    "ja": "{from} → {to}（{files}、{size}）",
+    "zh-TW": "{from} → {to}（{files}，{size}）"
+  },
+  "{from} → {to} ({size})": {
+    "ja": "{from} → {to}（{size}）",
+    "zh-TW": "{from} → {to}（{size}）"
+  },
+  "{from} → {to}: nothing was copied.": {
+    "ja": "{from} → {to}：何もコピーしていません。",
+    "zh-TW": "{from} → {to}：什麼都沒有複製。"
+  },
+  "{why}; it had to be written in place and is incomplete now": {
+    "ja": "{why}。元のファイルに直接書き込むしかなく、今は不完全です",
+    "zh-TW": "{why}；它只能直接寫進原本的檔案，所以現在不完整"
+  },
+  "… and {more} more": {
+    "ja": "…ほか {more} 件",
+    "zh-TW": "……還有 {more} 個"
+  }
+}

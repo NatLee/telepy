@@ -49,6 +49,7 @@ pub mod examples;
 pub mod forward;
 pub mod help;
 pub mod json;
+pub mod landing;
 pub mod keycheck;
 pub mod keys;
 pub mod lang;
@@ -94,6 +95,7 @@ pub mod vpn_engine;
 pub mod vpn_link;
 pub mod vpn_service;
 pub mod wintun;
+pub mod xfer;
 
 mod admin;
 mod cli_def;

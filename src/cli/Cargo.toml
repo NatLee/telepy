@@ -63,6 +63,10 @@ rand = "0.8"
 strsim = "0.11"
 bytes = "1"
 http-body = "1"
+# `telepy scp` 在終端機上自己傳檔（xfer/）：在系統的 ssh 上面講 SFTP；跟後端同一個版本。futures-util：同時好幾個請求在路上（別的套件本來就帶著）。
+# `telepy scp` copies by itself on a terminal (xfer/): SFTP over the system's ssh; the same version as the backend. futures-util: several requests under way at once (other crates bring it anyway).
+russh-sftp = "3"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking", "multipart"] }
 # 發行版簽章（`SHA256SUMS.sig`，OpenSSH 的 SSHSIG）：跟後端同一個 `release_key.rs`。/ Release signatures, shared with the backend.
 ssh-key = { version = "0.7.0-rc.11", default-features = false, features = ["ed25519", "std"] }
@@ -86,7 +90,7 @@ qrcode = { version = "0.14", default-features = false }
 telepy-carrier = { path = "../carrier", default-features = false }
 # `tr!` / `ts!`：句子的英文就是查翻譯的鍵（`locales/*.json`）。/ `tr!` / `ts!`: a sentence's English is the key to its translations (`locales/*.json`).
 telepy-tr = { path = "tr" }
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "io-std", "io-util", "net", "time", "macros", "sync", "signal"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "io-std", "io-util", "net", "time", "macros", "sync", "signal", "process"] }
 unicode-width = "0.2"
 url = "2"
 urlencoding = "2"
@@ -111,7 +115,9 @@ libc = "0.2"
 
 # `telepy vpn` 找系統管理員權限用（IsUserAnAdmin），以及看記錄檔的程序還在不在（OpenProcess）。/ For `telepy vpn`'s administrator check (IsUserAnAdmin) and whether a record's process still runs (OpenProcess).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_Foundation", "Win32_System_Console", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_Security", "Win32_Globalization"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_Foundation", "Win32_System_Console", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_Security", "Win32_Globalization", "Win32_Storage_FileSystem", "Win32_System_Pipes"] }
+# `telepy scp` 接到 ssh.exe 的管子（xfer/pipes.rs）。/ The pipes telepy scp connects to ssh.exe (xfer/pipes.rs).
+tokio = { version = "1", features = ["fs"] }
 # 選用的 Telepy VPN 服務（註冊、啟動、跟 Windows 的服務管理員對話）。/ The optional Telepy VPN service (register, start, talk to the Windows service manager).
 windows-service = "0.8"
 
