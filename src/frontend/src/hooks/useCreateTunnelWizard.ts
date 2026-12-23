@@ -243,6 +243,21 @@ export function useCreateTunnelWizard() {
         }
     };
 
+    /** 放棄這條還沒有裝置連過的通道（路由器改用一行指令，第 4 步）：刪掉它，成功（或早就不在）才回 true。呼叫的人接著讓整頁重來，
+     * 所以這裡不清狀態。/ Give up this tunnel no device has used (a router moving to the one command, step 4): deletes it, true
+     * only once it is gone (or already was). The caller then starts the page over, so no state is cleared here. */
+    const discard = async (): Promise<boolean> => {
+        if (!created) return false;
+        try {
+            const res = await apiFetch(`/api/reverse/server/keys/${created.id}`, { method: "DELETE" });
+            if (res.ok || res.status === 404) return true;
+            showError(responseError(res, await readJson(res), t("tunnels.deleteFailed")));
+        } catch {
+            showError(t("tunnels.deleteFailed"));
+        }
+        return false;
+    };
+
     // ── Step 2 ──
     const fetchAccounts = useCallback(async (tunnelId: number) => {
         try {
@@ -502,7 +517,7 @@ export function useCreateTunnelWizard() {
 
     return {
         step, maxStep, setStep, goTo,
-        created, connected, rttMs, review,
+        created, connected, everConnected, rttMs, review, discard,
         device: {
             sshKey, onKeyChange, keyCheck,
             hostName, onNameChange,

@@ -17,13 +17,14 @@ import { useI18n } from "@/lib/i18n";
 import type { CreateTunnelWizard } from "@/hooks/useCreateTunnelWizard";
 import type { DeviceOs } from "@/lib/tunnelSetup";
 import { Code, CopyLine, FieldError, Segmented, StepFooter, StepHeading } from "./parts";
+import { RouterNote } from "./RouterNote";
 
 const FIND_KEY: Record<DeviceOs, { show: string; generate: string }> = {
     unix: { show: "cat ~/.ssh/id_ed25519.pub", generate: "ssh-keygen -t ed25519" },
     windows: { show: "type $env:USERPROFILE\\.ssh\\id_ed25519.pub", generate: "ssh-keygen -t ed25519" },
 };
 
-export function StepDevice({ wizard }: { wizard: CreateTunnelWizard }) {
+export function StepDevice({ wizard, onRouter }: { wizard: CreateTunnelWizard; onRouter: () => void }) {
     const { t, tn } = useI18n();
     const { created } = wizard;
     const d = wizard.device;
@@ -60,6 +61,8 @@ export function StepDevice({ wizard }: { wizard: CreateTunnelWizard }) {
     return (
         <form onSubmit={d.submitDevice} className="space-y-6" noValidate>
             <StepHeading title={t("wizard.device.title")} subtitle={t("wizard.device.subtitle")} />
+            {/* 正在建立時不能走：通道會留在看不到的地方。/ Not while it is being created: the tunnel would be left out of sight. */}
+            <RouterNote disabled={d.creating} onSwitch={onRouter} />
 
             {/* 去哪裡找公鑰 / Where to find the key */}
             <div className="space-y-2.5 rounded-xl border border-border bg-muted/30 p-3.5">

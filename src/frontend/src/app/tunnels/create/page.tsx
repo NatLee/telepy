@@ -10,7 +10,7 @@ import { useCreateTunnelWizard, type WizardStep } from "@/hooks/useCreateTunnelW
 import { useDeviceJoin } from "@/hooks/useDeviceJoin";
 import { useJoinChoice } from "@/hooks/useJoinChoice";
 import { useStoredOnce } from "@/hooks/useStoredOnce";
-import { joinDeviceOf } from "@/lib/joinDevice";
+import { joinDeviceOf, type JoinDevice } from "@/lib/joinDevice";
 import { JoinCommandCard, JoinForm, JoinProgress, JoinWhy } from "@/components/tunnels/JoinPanel";
 import { Segmented } from "@/components/ui/segmented";
 import { SupportedDevices } from "@/components/tunnels/SupportedDevices";
@@ -38,10 +38,18 @@ function showCommand(card: HTMLElement | null) {
 const CARD = "rounded-xl border border-border bg-card shadow-card";
 type Mode = "command" | "steps";
 
-export default function CreateTunnelWizard() {
+/** 精靈建好的通道被放棄、改用一行指令時，整頁用新的一輪重來（`key`）：舊通道的指令、帳號與狀態一樣都不留，只帶著名稱。
+ * When the wizard's tunnel is given up for the one command, the page starts a new round (`key`): nothing of the old
+ * tunnel stays (its commands, accounts, state), only the name comes along. */
+export default function CreateTunnelPage() {
+    const [round, setRound] = useState({ n: 0, name: "" });
+    return <CreateTunnel key={round.n} name={round.name} onStartOver={(name) => setRound(({ n }) => ({ n: n + 1, name }))} />;
+}
+
+function CreateTunnel({ name, onStartOver }: { name: string; onStartOver: (name: string) => void }) {
     const { t } = useI18n();
     const wizard = useCreateTunnelWizard();
-    const join = useDeviceJoin();
+    const join = useDeviceJoin({ name });
     const { choice, setChoice, forgetSudo } = useJoinChoice();
     const { step, created } = wizard;
     const deviceName = created?.name ?? wizard.device.hostName.trim();
@@ -56,6 +64,16 @@ export default function CreateTunnelWizard() {
     const setMode = (m: Mode) => {
         setPicked(m);
         remember(m);
+    };
+    const commandFor = (device: JoinDevice) => {
+        setChoice({ ...choice, device });
+        setMode("command");
+    };
+    /** 從精靈裡面切換：按鈕在頁面中段，回到最上面才看得到 OpenWrt 已經選好。/ Switching from inside the wizard: the button
+     * is halfway down the page, and OpenWrt being picked is only in view from the top. */
+    const routerCommand = () => {
+        commandFor("openwrt");
+        window.scrollTo({ top: 0 });
     };
     // 精靈開始後（已建立通道）就不再顯示切換。/ Hide the switch once the wizard created a tunnel.
     const showModes = !created && !join.ticket && !join.form.creating && !wizard.device.creating;
@@ -95,12 +113,7 @@ export default function CreateTunnelWizard() {
             {/* 逐步的腳本適用哪些機器；一行指令那邊是表單的第一題。/ Which machines the step-by-step scripts fit; for the one
                 command that is the form's first question. */}
             {showModes && mode === "steps" && (
-                <SupportedDevices
-                    onCommand={(id) => {
-                        setChoice({ ...choice, device: joinDeviceOf(id) });
-                        setMode("command");
-                    }}
-                />
+                <SupportedDevices onCommand={(id) => commandFor(joinDeviceOf(id))} />
             )}
 
             {mode === "command" ? (
@@ -170,10 +183,19 @@ export default function CreateTunnelWizard() {
             <div className="@container">
             <div className="grid grid-cols-1 items-start gap-6 @[44rem]:grid-cols-[minmax(0,1fr)_19rem]">
                 <section key={step} className={`${CARD} p-4 animate-fade-in-up sm:p-6`} aria-live="off">
-                    {step === 1 && <StepDevice wizard={wizard} />}
+                    {step === 1 && <StepDevice wizard={wizard} onRouter={routerCommand} />}
                     {step === 2 && <StepAccounts wizard={wizard} />}
                     {step === 3 && <StepAuthorize wizard={wizard} />}
-                    {step === 4 && <StepConnect wizard={wizard} />}
+                    {step === 4 && (
+                        <StepConnect
+                            wizard={wizard}
+                            onRouter={async () => {
+                                if (!created || !(await wizard.discard())) return;
+                                routerCommand();
+                                onStartOver(created.name);
+                            }}
+                        />
+                    )}
                     {step === 5 && <StepVerify wizard={wizard} />}
                 </section>
                 {/* 手機上「為什麼」放在步驟內容上方；桌面在右側並跟著捲動。/ Above the step on phones; a sticky side card on desktop. */}

@@ -320,6 +320,8 @@ Windows 電腦請用 [Windows](#一之三windows) 的指令。
 wget -O- '<telepy>/api/join/install.sh' | sh -s -- --token tpj_… --auto
 ```
 
+**「逐步設定」不適用路由器**：它的腳本需要 bash、curl 和 systemd。第一步和「連線」那一步都會說明，並附上切換到一行指令的按鈕。走到「連線」時通道已經建好了，而一行指令會自己產生金鑰，所以按鈕會先問過你，再刪掉那條還沒用過的通道，用同一個名稱重新開始。
+
 腳本對每個怪脾氣的處理：
 
 - **沒有 curl 也沒有 sudo**：指令用的是 `wget`（在 OpenWrt 上其實是 uclient-fetch），而你本來就是 root。腳本本身也應付得了 uclient-fetch。

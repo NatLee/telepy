@@ -205,6 +205,11 @@ export const wizard: Record<keyof typeof source, string> = {
     "wizard.authorize.manageKeys": "裝置金鑰",
     "wizard.authorize.userKeysAuto": "你的 {n} 把金鑰已在這台裝置的金鑰清單上。裝置連上後 Telepy 會自己裝，所以不在這條指令裡。",
     "wizard.authorize.done": "我已經執行了",
+    // 路由器改用一行指令（第 1、4 步）/ A router moves to the one command (steps 1 and 4)
+    "wizard.router.note": "OpenWrt 路由器請用一行指令：這裡的腳本在路由器韌體上跑不起來。",
+    "wizard.router.confirmTitle": "改用一行指令？",
+    "wizard.router.confirmBody": "一行指令會自己產生金鑰，接不上「{name}」這條通道。它還沒有裝置連過，所以會先刪掉，再用同一個名稱重新開始。",
+    "wizard.router.confirm": "刪除並切換",
     // Step 4：連線 / Connect
     "wizard.connect.title": "在裝置上啟動通道",
     "wizard.connect.subtitle": "選擇 {name} 要怎麼維持通道，然後把指令貼到裝置上執行。",

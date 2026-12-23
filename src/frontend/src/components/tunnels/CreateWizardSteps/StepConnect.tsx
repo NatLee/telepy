@@ -18,6 +18,7 @@ import { METHOD_LANGUAGE, type ConnectMethod } from "@/lib/tunnelSetup";
 import type { TranslationKey } from "@/locales/en";
 import type { CreateTunnelWizard } from "@/hooks/useCreateTunnelWizard";
 import { Disclosure, StepFooter, StepHeading } from "./parts";
+import { RouterNote } from "./RouterNote";
 import { DialInMonitor } from "@/components/tunnels/DialIn";
 import { TransportVisibility } from "@/components/tunnels/TransportVisibility";
 
@@ -30,7 +31,7 @@ const METHODS: { id: ConnectMethod; icon: LucideIcon; title: TranslationKey; des
     { id: "powershell", icon: Monitor, title: "wizard.connect.windows", desc: "wizard.connect.windowsDesc" },
 ];
 
-export function StepConnect({ wizard }: { wizard: CreateTunnelWizard }) {
+export function StepConnect({ wizard, onRouter }: { wizard: CreateTunnelWizard; onRouter: () => Promise<void> }) {
     const { t } = useI18n();
     const c = wizard.connect;
     const created = wizard.created!;
@@ -40,6 +41,7 @@ export function StepConnect({ wizard }: { wizard: CreateTunnelWizard }) {
     return (
         <div className="space-y-6">
             <StepHeading title={t("wizard.connect.title")} subtitle={t("wizard.connect.subtitle", { name: created.name })} />
+            {!wizard.everConnected && <RouterNote created={created} onSwitch={onRouter} />}
 
             {/* 裝置怎麼連 Telepy：一律自動，沒得選；腳本帶不了載體時（PowerShell、Docker）只走 SSH 的 port。
                 How the device reaches Telepy: always automatic, nothing to choose; the SSH port only where the script can't carry a carrier. */}

@@ -204,6 +204,11 @@ export const wizard = {
     "wizard.authorize.manageKeys": "Device keys",
     "wizard.authorize.userKeysAuto": "Your {n} key(s) are on this device's key list. Telepy installs them itself once the device is connected, so they are not in this command.",
     "wizard.authorize.done": "I've run it",
+    // 路由器改用一行指令（第 1、4 步）/ A router moves to the one command (steps 1 and 4)
+    "wizard.router.note": "An OpenWrt router? Use the one command instead: these scripts don't run on router firmware.",
+    "wizard.router.confirmTitle": "Switch to the one command?",
+    "wizard.router.confirmBody": "The one command makes a key of its own, so it can't continue with \"{name}\". No device has connected with that tunnel yet: it will be deleted, and you start over with the same name.",
+    "wizard.router.confirm": "Delete and switch",
     // Step 4：連線 / Connect
     "wizard.connect.title": "Start the tunnel on the device",
     "wizard.connect.subtitle": "Pick how {name} should keep the tunnel running, then paste the command on the device.",

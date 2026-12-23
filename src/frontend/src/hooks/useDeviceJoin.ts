@@ -6,6 +6,7 @@
  * (a 2 s poll plus `JOIN-UPDATED` notifications).
  * `rejoinTunnelId`：通道頁的「重新加入這條通道」，指令只認那條通道（`POST …/server/<id>/rejoin`）。
  * `rejoinTunnelId`: "Rejoin this tunnel" on its page; the command accepts that tunnel only.
+ * `name`：表單一開始的名稱。/ `name`: the name the form starts with.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { runOver, runSettled, type RejoinRun } from "@/lib/rejoin";
@@ -74,10 +75,10 @@ export interface JoinCommand extends JoinTicket {
 
 const DONE: JoinPhase[] = ["verified", "failed"];
 
-export function useDeviceJoin(opts: { rejoinTunnelId?: number } = {}) {
+export function useDeviceJoin(opts: { rejoinTunnelId?: number; name?: string } = {}) {
     const rejoinTunnelId = opts.rejoinTunnelId;
     const { t } = useI18n();
-    const [name, setName] = useState("");
+    const [name, setName] = useState(opts.name ?? "");
     const [keyList, setKeyList] = useState<"mine" | "empty">("mine");
     const [myKeyCount, setMyKeyCount] = useState<number | null>(null);
     const [creating, setCreating] = useState(false);
