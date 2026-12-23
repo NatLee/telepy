@@ -21,11 +21,23 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     let (target, given_nets) = vpn::split_target(a.target.as_deref(), &a.nets, &names);
     // 沒填、而且看得到好幾條：在終端機上就讓人選。/ Left out with several in sight: on a terminal, pick.
     let left_out = target.is_empty() && a.target.as_deref() != Some("");
-    let target = if left_out && d.tunnels.len() > 1 && pick::may_ask(false) { choose::device(&api, &d, &["vpn"], choose::For::Connect, true)? } else { target };
-    let (t, named) = resolve(&d.tunnels, &target)?;
+    // 選的與打的（空的也是：看得到的只有一條時就是它）都是一個 `Device`，之後同一條路：名稱不當成打的字再讀一次
+    // （只有一條叫 `@box` 的通道時，讀回來會是「帳號 box」）。/ Picked or typed (empty too: the only tunnel in sight),
+    // it is one `Device`, and the same path after: its name is not read again as if typed (with a single tunnel called
+    // `@box` that would read as "the account box").
+    let typed = Some(target.as_str()).filter(|t| !t.is_empty());
+    let device = if left_out && d.tunnels.len() > 1 && pick::may_ask(false) { choose::device(&api, &d, &["vpn"], choose::For::Connect, true)? } else { Device::typed(&d.tunnels, &target)? };
+    let t = device.tunnel.clone();
     let name = name_of(&t);
-    // 之後的訊息（「開始：telepy vpn …」）要寫得出通道。/ Later messages ("Start it: telepy vpn …") name the tunnel.
-    let target = if target.is_empty() { name.to_string() } else { target };
+    // 之後的訊息（「開始：telepy vpn …」）要寫得出通道：打的照打的；選的、沒打的、剛選了帳號的照 `choose::written` 寫。
+    // Later messages ("Start it: telepy vpn …") name the tunnel: as typed; else (picked, left out, an account just
+    // picked) as `choose::written` writes it.
+    let said = device.account.clone();
+    let shown = |device: &Device| match typed {
+        Some(raw) if device.account == said => raw.to_string(),
+        _ => choose::written(&d.tunnels, device, typed),
+    };
+    let target = shown(&device);
     // 走哪條路：人預設用自己的 SSH 金鑰；通道 token 沒有，只能經 Telepy 的裝置代理。
     // Which path: people use their own SSH key by default; a tunnel token has none, so only the device proxy.
     let machine = if api.uses_token() { api.get("/api/auth/user/profile").ok().and_then(|me| machine_of(&me)) } else { None };
@@ -38,16 +50,16 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
         bail!("--carrier starts the device's carrier over SSH, and the proxy path has no SSH session on the device. Leave it out{}.", if machine.is_some() { "" } else { ", or use --over ssh" });
     }
     // 經代理也要知道是哪個帳號：有好幾個、沒有預設、也沒說的，能問就問。/ The proxy needs the account too: with several, no default and none named, ask if that is possible.
-    // 帳號是 `resolve` 讀出來的那個（跟 ssh 那條路同一個讀法）；剛選的寫在新的目標裡，再讀一次。
-    // The account is the one `resolve` read (the same reading as the ssh path); one picked just now is in the new target, read again.
-    let (target, named) = if over_proxy && machine.is_none() && pick::may_ask(false) {
-        let settled = choose::with_account(&api, "vpn", &d.tunnels, &target)?;
-        let named = resolve(&d.tunnels, &settled)?.1;
-        (settled, named)
+    // 帳號是 `Device` 說的那個（跟 ssh 那條路同一個）；剛選的也記在它裡面。/ The account is the one the `Device` says
+    // (the same as on the ssh path); one picked just now is kept in it too.
+    let (device, target) = if over_proxy && machine.is_none() && pick::may_ask(false) {
+        let device = choose::with_account(&api, "vpn", &d.tunnels, device, typed)?;
+        let target = shown(&device);
+        (device, target)
     } else {
-        (target, named)
+        (device, target)
     };
-    let proxy_account = if over_proxy { Some(vpn_proxy_account(&api, &t, named, machine.is_some())?) } else { None };
+    let proxy_account = if over_proxy { Some(vpn_proxy_account(&api, &t, device.account.clone(), machine.is_some())?) } else { None };
     let device_nets = vpn::default_nets(t.at("endpoint").at("lan"));
     let mut nets: Vec<vpn::Net> = given_nets.iter().map(|n| vpn::parse_net(n)).collect::<std::result::Result<_, _>>().map_err(|e| anyhow!(e))?;
     let named = !nets.is_empty();
@@ -140,8 +152,8 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     let (ssh, target) = if over_proxy {
         (None, target)
     } else {
-        let (file, alias, target) = choose::prepare_or_ask(&api, "vpn", &d.tunnels, &target, &a.opts)?;
-        (Some((file, alias)), target)
+        let device = choose::settle_or_ask(&api, "vpn", &d.tunnels, device, typed)?;
+        (Some(prepare_ssh(&api, &device, &a.opts)?), shown(&device))
     };
     // 連 Telepy 的那條不能自己導進自己：路由範圍蓋到伺服器時，讓伺服器的位址照原本的路走（/32 例外）。
     // The connection to Telepy must not be routed into itself: when the routed networks cover the server, its addresses
@@ -282,10 +294,12 @@ fn proxy_rows(tunnels: &[Value]) -> (Vec<usize>, Vec<pick::Row>) {
         .unzip()
 }
 
-/// `telepy proxy` 沒說從哪一台出去：選一條，帳號沒有預設、又有好幾個時再選帳號。回傳指令列上的寫法，並印出完整的指令。
+/// `telepy proxy` 沒說從哪一台出去：選一條，帳號沒有預設、又有好幾個時再選帳號。回傳選的那一條與帳號（None = 沒選，用
+/// 預設的），並印出完整的指令；指令列上寫不出它就說為什麼，照樣從選的那一條出去。
 /// `telepy proxy` without a tunnel: one is picked, then its account when it has several and no default. Returns the
-/// target as written on a command line, and prints the full command.
-fn proxy_target(tunnels: &[Value]) -> Result<String> {
+/// tunnel picked and the account (None = none picked, the default one), and prints the full command; when it can't be
+/// written on a command line that is said, and the proxy still leaves through the one picked.
+fn proxy_target(tunnels: &[Value]) -> Result<(Value, Option<String>)> {
     let (order, rows) = proxy_rows(tunnels);
     let words = pick::Words { title: "Choose a device to leave through".to_string(), hint: "type a name or an account", enter: "start", one: "device", many: "devices", none_enabled: "None of these can be left through" };
     let at = pick::pick(words, rows)?;
@@ -298,9 +312,11 @@ fn proxy_target(tunnels: &[Value]) -> Result<String> {
     // 名稱讀不回這一條（重複、有 `@`）就用編號。/ The id when the name doesn't read back as this one (taken twice, an `@` in it).
     let with = |who: &str| account.as_ref().map_or_else(|| who.to_string(), |a| format!("{who}@{a}"));
     let same = |text: &String| proxy_tunnel(tunnels, text).is_some_and(|(found, acc)| found.at("id") == t.at("id") && acc == account);
-    let target = [with(s(t, "name")), with(&id_text(t))].into_iter().find(same).ok_or_else(|| anyhow!("'{}' can't be written on a command line without reading as another tunnel. Rename one of them.", s(t, "name")))?;
-    choose::say(&["proxy"], None, std::slice::from_ref(&target));
-    Ok(target)
+    match [with(s(t, "name")), with(&id_text(t))].into_iter().find(same) {
+        Some(target) => choose::say(&["proxy"], None, &[target]),
+        None => ui::say(ui::Mark::Warn, &format!("'{}' can't be written on a command line without reading as another tunnel. Rename one of them.", s(t, "name"))),
+    }
+    Ok((t.clone(), account))
 }
 
 pub(crate) fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
@@ -332,9 +348,21 @@ pub(crate) fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
     let a = ProxyArgs { target: a.target.clone().or(own), ..a };
     let blocked = proxy_blocked;
     // 沒說哪一台、有人可以問、也有能用的：選，不必看完清單再打一次。/ No tunnel named, someone to ask and at least one that can be used: it is picked, with no list to read and type from.
+    // 選的那一條就是出去的那一條：不寫成字再讀一次（`proxy_tunnel`）。/ The one picked is the one left through: not
+    // written as text and read again (`proxy_tunnel`).
     let picked = if a.target.is_none() && pick::may_ask(a.json) && info.at("enabled") != false && tunnels.iter().any(|t| blocked(t).is_empty()) { Some(proxy_target(&tunnels)?) } else { None };
-    let a = ProxyArgs { target: picked.or(a.target), ..a };
-    let Some(target) = a.target.as_deref() else {
+    let found = match (picked, a.target.as_deref()) {
+        (Some(picked), _) => Some(picked),
+        (None, Some(target)) => match proxy_tunnel(&tunnels, target) {
+            Some((t, account)) => Some((t.clone(), account)),
+            None => {
+                let names: Vec<&str> = tunnels.iter().map(|t| s(t, "name")).collect();
+                bail!("{}", crate::target::unknown(&format!("No tunnel called '{target}' that you may proxy through"), target, &names));
+            }
+        },
+        (None, None) => None,
+    };
+    let Some((t, account)) = found else {
         if a.json {
             outln!("{}", serde_json::to_string_pretty(&info)?);
             return Ok(0);
@@ -356,10 +384,6 @@ pub(crate) fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
         print_table(&["TUNNEL", "ACCOUNTS", "NOTE"], &rows, plain);
         ui::hint(&format!("Start one: telepy proxy <tunnel>   (apps connect to {} with a token that has proxy:use)", s(info.at("endpoints"), "websocket")));
         return Ok(0);
-    };
-    let Some((t, account)) = proxy_tunnel(&tunnels, target).map(|(t, account)| (t.clone(), account)) else {
-        let names: Vec<&str> = tunnels.iter().map(|t| s(t, "name")).collect();
-        bail!("{}", crate::target::unknown(&format!("No tunnel called '{target}' that you may proxy through"), target, &names));
     };
     let name = s(&t, "name").to_string();
     if !blocked(&t).is_empty() {

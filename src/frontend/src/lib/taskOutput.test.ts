@@ -11,7 +11,8 @@ const out = (id: RecipeId, mode: ConnectMode, params = {}, o = opts) => taskOutp
 
 test("the Forwarding line is the CLI's own format string", () => {
     const rs = readFileSync(new URL("../../../cli/src/cmd/ssh.rs", import.meta.url), "utf8");
-    assert.ok(rs.includes(`eoutln!("${FORWARDING_LINE}", name_of(&t));`), "src/cli/src/cmd/ssh.rs prints something else now");
+    // 只比對格式字串與它填的是通道名稱；變數怎麼借用不算。/ The format string and that the tunnel's name fills it; how the variable is borrowed is not part of it.
+    assert.ok(rs.includes(`eoutln!("${FORWARDING_LINE}", name_of(`), "src/cli/src/cmd/ssh.rs prints something else now");
     assert.ok(rs.includes('outln!("{shown}");'));
 });
 

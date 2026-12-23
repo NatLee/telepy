@@ -460,6 +460,8 @@ fn other_commands_pick_the_one_thing_they_were_not_given() {
         (&["forward", "box", "--local", "0"], &[("Choose what to reach behind box", "print\r")], "→ telepy forward box 192.168.1.20:631 --local 0\n", 1),
         // 通道有好幾個帳號、沒有預設：先問帳號，再選要連到哪裡，印一次。/ A tunnel with several accounts and no default: the account first, then what to reach, printed once.
         (&["forward", "nas"], &[("Choose an account on nas", "\x1b[B\r"), ("Choose what to reach behind nas", "\r")], "→ telepy forward nas@backup 192.168.1.1:80\n", 1),
+        // 打的帳號原樣留著，不再接一次。/ A typed account stays as typed, not added again.
+        (&["forward", "pi@box"], &[("Choose what to reach behind box", "\r")], "→ telepy forward pi@box 192.168.1.1:80\n", 1),
     ];
     std::thread::scope(|scope| {
         for (args, steps, want, code) in cases {
@@ -594,25 +596,37 @@ fn telepy_alone_lists_the_commands_to_pick_from() {
     }
 }
 
-/// 一個指令只讀一次通道清單：選完、問完帳號，或自己先查過通道（`forward`、`vpn`）之後，不再向伺服器要一次。
+/// 一個指令只讀一次通道清單：選完、問完帳號，或自己先查過通道（`forward`、`vpn`）之後，不再向伺服器要一次。帳號清單
+/// 也只讀一次：選的時候讀過，之後寫設定用的就是那次的答案。
 /// A command reads the tunnel list once: after a pick, after the account was asked, or after it looked the tunnel up
-/// itself (`forward`, `vpn`), the server is not asked for it again.
+/// itself (`forward`, `vpn`), the server is not asked for it again. The account list too: read for the pick, and that
+/// answer is the one the config is written with.
 #[test]
 fn the_tunnel_list_is_read_once() {
-    // (指令、等到的字與按的鍵、問了幾次帳號、最後要的是哪一條與哪個帳號的設定)
-    // (command, what to wait for and the keys, how often the accounts were asked for, whose config it asked for last)
-    let cases: &[(&[&str], &[(&str, &str)], usize, &str)] = &[
-        (&["ssh"], &[("Choose a device", "\r")], 2, "/tunnels/server/config/1?username_id=3"),
-        (&["ssh"], &[("Choose a device", "nas\r"), ("Choose an account", "\x1b[B\r")], 2, "/tunnels/server/config/2?username_id=2"),
-        (&["sftp", "nas"], &[("Choose an account", "\r")], 2, "/tunnels/server/config/2?username_id=1"),
-        (&["ssh", "2"], &[("Choose an account", "\r")], 2, "/tunnels/server/config/2?username_id=1"),
-        (&["ssh", "box"], &[], 1, "/tunnels/server/config/1?username_id=3"),
-        (&["vpn", "10.9.0.0/24", "--check"], &[("Choose a device", "\r")], 2, "/tunnels/server/config/1?username_id=3"),
-        (&["vpn", "nas", "10.9.0.0/24", "--check"], &[("Choose an account", "\r")], 2, "/tunnels/server/config/2?username_id=1"),
-        (&["forward", "box", "localhost:8080"], &[], 1, "/tunnels/server/config/1?username_id=3"),
+    // (指令、等到的字與按的鍵、結束碼、最後要的是什麼：哪一條與哪個帳號的設定，`run` 是開 session)
+    // (command, what to wait for and the keys, the exit code, what it asked for last: whose config, for `run` the session)
+    let config = |tunnel: i64, account: i64| format!("/tunnels/server/config/{tunnel}?username_id={account}");
+    let cases: &[(&[&str], &[(&str, &str)], i32, String)] = &[
+        (&["ssh"], &[("Choose a device", "\r")], 1, config(1, 3)),
+        (&["ssh"], &[("Choose a device", "nas\r"), ("Choose an account", "\x1b[B\r")], 1, config(2, 2)),
+        (&["sftp"], &[("Choose a device", "\r")], 1, config(1, 3)),
+        (&["sftp", "nas"], &[("Choose an account", "\r")], 1, config(2, 1)),
+        (&["ssh", "2"], &[("Choose an account", "\r")], 1, config(2, 1)),
+        (&["ssh", "box"], &[], 1, config(1, 3)),
+        (&["vpn", "10.9.0.0/24", "--check"], &[("Choose a device", "\r")], 1, config(1, 3)),
+        (&["vpn", "10.9.0.0/24", "--check"], &[("Choose a device", "nas\r"), ("Choose an account", "\r")], 1, config(2, 1)),
+        (&["vpn", "nas", "10.9.0.0/24", "--check"], &[("Choose an account", "\r")], 1, config(2, 1)),
+        (&["forward", "box", "localhost:8080"], &[], 1, config(1, 3)),
+        (&["keys", "check"], &[("Choose a device", "\r")], 1, config(1, 3)),
+        (&["keys", "check"], &[("Choose a device", "nas\r"), ("Choose an account", "\x1b[B\r")], 1, config(2, 2)),
+        (&["forward"], &[("Choose a device", "\r"), ("Choose what to reach", "luci\r")], 1, config(1, 3)),
+        (&["forward", "box"], &[("Choose what to reach", "\r")], 1, config(1, 3)),
+        (&["forward", "nas"], &[("Choose an account", "\x1b[B\r"), ("Choose what to reach", "\r")], 1, config(2, 2)),
+        // 假伺服器不開 session：一台都沒跑成是 255。/ The fake server opens no session: no device done is 255.
+        (&["run"], &[("Choose a device", "\r"), ("Choose a snippet", "up\r")], 255, "/api/ai/sessions".to_string()),
     ];
     std::thread::scope(|scope| {
-        for (args, steps, accounts, config) in cases {
+        for (args, steps, code, last) in cases {
             scope.spawn(move || {
                 let (url, paths) = asked(vec![tunnel(1, "box", "online"), tunnel(2, "nas", "online"), tunnel(3, "old", "offline")], Duration::ZERO);
                 let mut t = Terminal::open(&url, args, &[]);
@@ -622,11 +636,59 @@ fn the_tunnel_list_is_read_once() {
                 }
                 let (status, all) = t.end();
                 let paths = paths.lock().unwrap().clone();
-                // 走到要 ssh 設定那一步才停（假伺服器沒有），所以清單該讀的都讀過了。/ It got as far as asking for the ssh
-                // config (which the fake server has not), so every read of the list has happened.
-                assert!(status.code() == Some(1) && paths.last().map(String::as_str) == Some(*config), "{args:?}: {all:?} {paths:?}");
+                // 走到要 ssh 設定（或開 session）那一步才停（假伺服器沒有），所以清單該讀的都讀過了。/ It got as far as
+                // asking for the ssh config (or a session), which the fake server has not, so every read has happened.
+                assert!(status.code() == Some(*code) && paths.last() == Some(last), "{args:?}: {all:?} {paths:?}");
                 let count = |what: &str| paths.iter().filter(|p| p.contains(what)).count();
-                assert_eq!((count("/api/reverse/server/dashboard"), count("/usernames"), count("/tunnels/server/config/")), (1, *accounts, 1), "{args:?}: {paths:?}");
+                assert_eq!((count("/api/reverse/server/dashboard"), count("/usernames"), count(last)), (1, 1, 1), "{args:?}: {paths:?}");
+            });
+        }
+    });
+}
+
+/// 選單裡選的那一台就是用的那一台，名稱怎麼取都一樣：`@box`（寫成字會讀成「沒寫通道、帳號 box」）、別條的編號（`4`）。
+/// 寫不出來的就說為什麼，照樣用它。只有一條、沒寫通道的 `vpn` 也是同一條路，不把名稱當成打的字再讀一次。
+/// The device picked in the menu is the one used, whatever its name: `@box` (as text it reads as "no tunnel, account
+/// box"), another tunnel's id (`4`). One that can't be written is said so, and still used. `vpn` with one tunnel and none
+/// written takes the same path: the name is not read again as if it had been typed.
+#[test]
+fn a_picked_device_is_the_one_connected_to_whatever_its_name() {
+    let clash: &[(i64, &str)] = &[(1, "box"), (4, "@box"), (5, "4")];
+    let unwritable = "'@box' (id 4) can't be written";
+    // (通道、指令、等到的字與按的鍵、結束碼、要過的（最後一個是最後要的）、選完印的；None = 沒有選單，也就不印指令)
+    // (tunnels, command, what to wait for and the keys, the exit code, what it asked for (the last one last), what is
+    // printed after the pick; None = no menu, so no command printed)
+    let cases: &[(&[(i64, &str)], &[&str], &[(&str, &str)], i32, &[&str], Option<&str>)] = &[
+        (clash, &["ssh"], &[("Choose a device", "@box\r")], 1, &["/tunnels/server/config/4?username_id=3"], Some(unwritable)),
+        (clash, &["ssh"], &[("Choose a device", "4\r")], 1, &["/tunnels/server/config/5?username_id=3"], Some("→ telepy ssh 4@pi\n")),
+        (clash, &["vpn", "10.9.0.0/24", "--check"], &[("Choose a device", "@box\r")], 1, &["/tunnels/server/config/4?username_id=3"], Some(unwritable)),
+        (&[(1, "@box")], &["vpn", "10.9.0.0/24", "--check"], &[], 1, &["/tunnels/server/config/1?username_id=3"], None),
+        // #820 的選單：先選裝置、之後還要選別的，或只是看。/ #820's menus: the device first and something else after, or only looking.
+        (clash, &["keys", "check"], &[("Choose a device", "@box\r")], 1, &["/tunnels/server/config/4?username_id=3"], Some(unwritable)),
+        (clash, &["lan", "ls"], &[("Choose a device", "@box\r")], 0, &["/api/reverse/server/4/lan/hosts"], Some(unwritable)),
+        (clash, &["lan", "wake"], &[("Choose a device", "@box\r"), ("Choose a host", "printer\r")], 1, &["/api/reverse/server/4/lan/hosts", "/api/reverse/server/4/lan/hosts/3/wake"], Some(unwritable)),
+        (clash, &["forward"], &[("Choose a device", "@box\r"), ("Choose what to reach", "luci\r")], 1, &["/api/reverse/server/4/lan/hosts", "/tunnels/server/config/4?username_id=3"], Some(unwritable)),
+        (clash, &["run"], &[("Choose a device", "@box\r"), ("Choose a snippet", "up\r")], 255, &["/api/snippets?tunnel_id=4", "/api/reverse/server/4/usernames", "/api/ai/sessions"], Some(unwritable)),
+        // 打的：名稱重複、編號又是別條的名稱，但 `02@admin` 照打的就指它，印出來的也就是它。/ Typed: a name taken twice and
+        // an id that is another's name, but `02@admin` as typed names it, so that is what is printed.
+        (&[(1, "box"), (2, "box"), (3, "2")], &["forward", "02@admin"], &[("Choose what to reach", "\r")], 1, &["/api/reverse/server/2/lan/hosts", "/tunnels/server/config/2?username_id=1"], Some("→ telepy forward 02@admin 192.168.1.1:80\n")),
+    ];
+    std::thread::scope(|scope| {
+        for (tunnels, args, steps, code, wanted, said) in cases {
+            scope.spawn(move || {
+                let (url, paths) = asked(tunnels.iter().map(|(id, name)| tunnel(*id, name, "online")).collect(), Duration::ZERO);
+                let mut t = Terminal::open(&url, args, &[]);
+                for (seen, keys) in *steps {
+                    t.wait_for(seen);
+                    t.press(keys);
+                }
+                let (status, all) = t.end();
+                let paths = paths.lock().unwrap().clone();
+                assert!(status.code() == Some(*code) && wanted.iter().all(|w| paths.iter().any(|p| p == w)) && paths.last().map(String::as_str) == wanted.last().copied(), "{args:?}: {all:?} {paths:?}");
+                match said {
+                    Some(said) => assert!(after_menu(&all).contains(said), "{args:?}: {all:?}"),
+                    None => assert!(!all.contains("Choose") && !all.contains('→'), "{args:?}: {all:?}"),
+                }
             });
         }
     });
