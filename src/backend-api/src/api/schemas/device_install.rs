@@ -124,6 +124,8 @@ pub struct DeviceInstall {
     pub layout: Option<String>,
     /// The level of this tunnel's service at the last survey: `system` (rejoin with sudo), `user`, or null
     pub level: Option<String>,
+    /// Which kind of command a rejoin of this tunnel needs, the same answer as `service` of `POST …/rejoin`: `docker`, `compose`, `windows`, `openwrt`, or null (the usual sh command)
+    pub service: Option<String>,
     /// 把較早格式的換成設定檔格式（怎麼連照舊）。/ Moving an earlier-layout install to the settings layout.
     pub update: DeviceInstallUpdatePlan,
     pub renamed_at: Option<String>,

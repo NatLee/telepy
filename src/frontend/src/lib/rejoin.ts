@@ -5,7 +5,7 @@
  * the tunnel and install id exist; what happens on the device is a service being replaced, hence two lanes.
  */
 import type { SpotState } from "@/lib/flow";
-import type { JoinPhase } from "@/lib/joinScript";
+import type { JoinKind, JoinPhase } from "@/lib/joinScript";
 
 export const REJOIN_STEPS = ["run", "match", "swap", "verify"] as const;
 export type RejoinStep = (typeof REJOIN_STEPS)[number];
@@ -115,6 +115,17 @@ export function runStatus(run: RejoinRun, phase?: JoinPhase): { key: string; var
     const known = ["install_failed", "not_verified", "secure_http_unavailable", "launch_failed", "timeout", "restarted"];
     const code = run.code && known.includes(run.code) ? run.code : "other";
     return { key: `join.rejoin.run.code.${code}`, tone: run.state === "failed" ? "danger" : "warning" };
+}
+
+type Said = { service?: Exclude<JoinKind, "posix"> | null } | null | undefined;
+
+/** 重新加入給哪一種指令：自己選的 → 票說的（產生指令那一刻的）→ 票還沒來時裝置安裝的檢視說的。「哪一種」只有伺服器回答
+ * （`rejoin_service`），網頁不自己從裝置資訊推。純函式。
+ * Which kind of command a rejoin shows: the person's own pick → what the ticket says (as of when the command was made) →
+ * before a ticket, what the device-install view says. Only the server answers "which kind" (`rejoin_service`); the
+ * page never works it out from the device facts. Pure. */
+export function rejoinKind(picked: JoinKind | null, ticket: Said, view: Said): JoinKind {
+    return picked ?? (ticket ? ticket.service : view?.service) ?? "posix";
 }
 
 /** 這台裝置能不能讓 Telepy 代跑（只看網頁知道的：在線、上次盤點的系統、是不是容器、Windows 上是不是只在登入時啟動）；其他規則伺服器判斷。純函式。
