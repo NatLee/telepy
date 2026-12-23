@@ -34,7 +34,7 @@ pub(crate) fn two_readings(tunnels: &[Value], raw: &str) -> Option<String> {
     let id = raw.trim().parse::<i64>().ok()?;
     let by_name = tunnels.iter().find(|t| name_of(t) == raw.trim())?;
     let by_id = tunnels.iter().find(|t| t.at("id").as_i64() == Some(id))?;
-    (by_name.at("id") != by_id.at("id")).then(|| format!("'{raw}' is the name of tunnel #{} and the id of '{}': name the tunnel the other way to be sure which one is deleted.", by_name.at("id"), name_of(by_id)))
+    (by_name.at("id") != by_id.at("id")).then(|| tr!("'{raw}' is the name of tunnel #{} and the id of '{}': name the tunnel the other way to be sure which one is deleted.", by_name.at("id"), name_of(by_id)))
 }
 
 /// 被拒的原因換成一句人話與該跑的指令。不是這幾種就 None（照一般的錯誤印）。純函式。
@@ -44,16 +44,16 @@ pub(crate) fn rm_refusal(status: u16, body: &Value, server: &str, token: bool) -
         return None;
     }
     match (s(body, "code"), s(body, "scope")) {
-        ("token_scope", DELETE_SCOPE) if token => Some(format!(
+        ("token_scope", DELETE_SCOPE) if token => Some(tr!(
             "This API token was not given {DELETE_SCOPE}, which deleting a tunnel needs.\nMake a token with {DELETE_SCOPE} on the API page (it asks you to confirm, since a delete cannot be undone) and use that one: telepy login {server} --with-token -"
         )),
-        ("token_scope", DELETE_SCOPE) => Some(format!(
+        ("token_scope", DELETE_SCOPE) => Some(tr!(
             "This sign-in may not delete tunnels: that needs {DELETE_SCOPE}, which the approval page leaves unticked and warns about.\nSign in again and tick it: telepy login {server} --scope \"{DEFAULT_SCOPE} {DELETE_SCOPE}\"\nOr delete the tunnel in the Telepy web app."
         )),
         // 還沒把刪除分出來的伺服器：刪除要 tunnels:manage，只有 API token 拿得到。/ A server from before deleting had a
         // scope of its own: it needs tunnels:manage, which only API tokens carry.
-        ("token_scope", "tunnels:manage") => Some(format!("This Telepy server is older: deleting a tunnel there needs tunnels:manage, which only API tokens have.\nUse an API token with tunnels:manage (telepy login {server} --with-token -), or delete the tunnel in the Telepy web app.")),
-        ("token_route", _) => Some("This Telepy server is older and does not let telepy delete tunnels: delete the tunnel in the Telepy web app.".to_string()),
+        ("token_scope", "tunnels:manage") => Some(tr!("This Telepy server is older: deleting a tunnel there needs tunnels:manage, which only API tokens have.\nUse an API token with tunnels:manage (telepy login {server} --with-token -), or delete the tunnel in the Telepy web app.")),
+        ("token_route", _) => Some(ts!("This Telepy server is older and does not let telepy delete tunnels: delete the tunnel in the Telepy web app.").to_string()),
         _ => None,
     }
 }
@@ -82,7 +82,12 @@ fn counted(names: &[String]) -> String {
     const SHOWN: usize = 6;
     let head: Vec<&str> = names.iter().take(SHOWN).map(String::as_str).collect();
     let more = names.len().saturating_sub(SHOWN);
-    format!("{}: {}{}", names.len(), head.join(", "), if more > 0 { format!(" and {more} more") } else { String::new() })
+    let (count, list) = (names.len(), head.join(ts!(", ")));
+    if more > 0 {
+        tr!("{count}: {list} and {more} more")
+    } else {
+        tr!("{count}: {list}")
+    }
 }
 
 /// 刪除前的檢查 → 給人看的幾行（標籤、內容）：通道本身、會失去存取的人、正在用的人、裝置上會被收掉的、受影響的 app。
@@ -94,19 +99,21 @@ pub(crate) fn impact_lines(check: &Value, keep_device: bool, now: i64) -> Vec<(&
     let names = |v: &Value, key: &str| -> Vec<String> { v.as_array().map(|a| a.iter().filter_map(|x| x.at(key).as_str().map(str::to_string)).collect()).unwrap_or_default() };
     let strings = |v: &Value| -> Vec<String> { v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default() };
     let online = check.at("online").as_bool() == Some(true);
-    let mut out = vec![("tunnel", format!("{} (#{}, port {}), {}", s(check.at("tunnel"), "name"), check.at("tunnel").at("id"), check.at("tunnel").at("reverse_port"), if online { "connected" } else { "offline" }))];
+    let (name, id, port) = (s(check.at("tunnel"), "name"), check.at("tunnel").at("id"), check.at("tunnel").at("reverse_port"));
+    let mut out = vec![("tunnel", if online { tr!("{name} (#{id}, port {port}), connected") } else { tr!("{name} (#{id}, port {port}), offline") })];
     let sharees = names(check.at("sharees"), "username");
     if !sharees.is_empty() {
-        out.push(("shared with", format!("{} (they lose it)", counted(&sharees))));
+        out.push(("shared with", tr!("{} (they lose it)", counted(&sharees))));
     }
     // Telepy 回的是人數（不是名單）。/ Telepy answers with how many people, not who.
     let using = check.at("in_use").as_i64().unwrap_or(0);
     if using > 0 {
-        out.push(("in use by", format!("{using} {} right now (their sessions end)", if using == 1 { "person" } else { "people" })));
+        let people = crate::lang::noun::PERSON.count(usize::try_from(using).unwrap_or(usize::MAX));
+        out.push(("in use by", tr!("{people} right now (their sessions end)")));
     }
     let sessions = check.at("ai_sessions").as_array().map(Vec::len).unwrap_or(0);
     if sessions > 0 {
-        out.push(("app sessions", format!("{sessions} open, closed by the delete")));
+        out.push(("app sessions", tr!("{sessions} open, closed by the delete")));
     }
     // 不限通道的授權（多半就是這次的 CLI 登入）什麼都沒少，不列；範圍沒說、或是這邊不認得的說法，不猜，照兩種都涵蓋的
     // 說法列出來（不能因為不認得就漏掉）。
@@ -118,17 +125,17 @@ pub(crate) fn impact_lines(check: &Value, keep_device: bool, now: i64) -> Vec<(&
         grants.iter().filter(|g| want(g.at("coverage").as_str().unwrap_or_default())).filter_map(|g| g.at("client_name").as_str().map(str::to_string)).collect()
     };
     for (names, what) in [
-        (reach(&|c| c == "only"), "this is the only tunnel they reach: left with none, and still authorized unless --revoke-apps"),
-        (reach(&|c| c == "shared"), "they lose this tunnel and keep their others"),
-        (reach(&|c| !matches!(c, "only" | "shared" | "all")), "they lose this tunnel; an app that reaches only it stays authorized unless --revoke-apps"),
+        (reach(&|c| c == "only"), ts!("this is the only tunnel they reach: left with none, and still authorized unless --revoke-apps")),
+        (reach(&|c| c == "shared"), ts!("they lose this tunnel and keep their others")),
+        (reach(&|c| !matches!(c, "only" | "shared" | "all")), ts!("they lose this tunnel; an app that reaches only it stays authorized unless --revoke-apps")),
     ] {
         if !names.is_empty() {
-            out.push(("apps", format!("{} ({what})", counted(&names))));
+            out.push(("apps", tr!("{} ({what})", counted(&names))));
         }
     }
     let hosts = check.at("lan_hosts").as_i64().or_else(|| check.at("lan_hosts").as_array().map(|a| i64::try_from(a.len()).unwrap_or(i64::MAX))).unwrap_or(0);
     if hosts > 0 {
-        out.push(("LAN hosts", format!("{hosts} on record, deleted with it")));
+        out.push(("LAN hosts", tr!("{hosts} on record, deleted with it")));
     }
     let accounts = strings(check.at("accounts"));
     let keys = check.at("device_keys").as_array().map(Vec::len).unwrap_or(0);
@@ -147,24 +154,31 @@ pub(crate) fn impact_lines(check: &Value, keep_device: bool, now: i64) -> Vec<(&
                 holders.push(account);
             }
         }
-        let stay = if keys > 0 {
-            format!("the {keys} key{} Telepy installed there{} stay{} in authorized_keys until removed by hand, and so does Telepy's own key if the uninstall kept it", if keys == 1 { "" } else { "s" }, if holders.is_empty() { String::new() } else { format!(" (for {})", holders.join(", ")) }, if keys == 1 { "s" } else { "" })
-        } else {
-            "Telepy's own key stays in authorized_keys if the uninstall kept it".to_string()
+        let holders = holders.join(ts!(", "));
+        let stay = match (keys, holders.is_empty()) {
+            (0, _) => ts!("Telepy's own key stays in authorized_keys if the uninstall kept it").to_string(),
+            (1, true) => tr!("the {keys} key Telepy installed there stays in authorized_keys until removed by hand, and so does Telepy's own key if the uninstall kept it"),
+            (1, false) => tr!("the {keys} key Telepy installed there (for {holders}) stays in authorized_keys until removed by hand, and so does Telepy's own key if the uninstall kept it"),
+            (_, true) => tr!("the {keys} keys Telepy installed there stay in authorized_keys until removed by hand, and so does Telepy's own key if the uninstall kept it"),
+            (_, false) => tr!("the {keys} keys Telepy installed there (for {holders}) stay in authorized_keys until removed by hand, and so does Telepy's own key if the uninstall kept it"),
         };
-        format!("its tunnel service was already uninstalled there {when}, so there is no service to remove; Telepy cannot reach it: {stay}")
+        tr!("its tunnel service was already uninstalled there {when}, so there is no service to remove; Telepy cannot reach it: {stay}")
     } else if keep_device && online {
-        "--keep-device: the tunnel's service and the keys Telepy installed for people stay there; only Telepy's own login key is taken out of authorized_keys".to_string()
+        ts!("--keep-device: the tunnel's service and the keys Telepy installed for people stay there; only Telepy's own login key is taken out of authorized_keys").to_string()
     } else if keep_device {
-        "--keep-device, and it is offline anyway: nothing is touched there".to_string()
+        ts!("--keep-device, and it is offline anyway: nothing is touched there").to_string()
     } else if online {
-        format!(
-            "its tunnel service is removed and Telepy's own key taken out of authorized_keys{}{}",
-            if keys > 0 { format!(", with {keys} key{} Telepy installed there", if keys == 1 { "" } else { "s" }) } else { String::new() },
-            if accounts.is_empty() { String::new() } else { format!(" ({})", accounts.join(", ")) }
-        )
+        let accounts = accounts.join(ts!(", "));
+        match (keys, accounts.is_empty()) {
+            (0, true) => ts!("its tunnel service is removed and Telepy's own key taken out of authorized_keys").to_string(),
+            (0, false) => tr!("its tunnel service is removed and Telepy's own key taken out of authorized_keys ({accounts})"),
+            (1, true) => tr!("its tunnel service is removed and Telepy's own key taken out of authorized_keys, with {keys} key Telepy installed there"),
+            (1, false) => tr!("its tunnel service is removed and Telepy's own key taken out of authorized_keys, with {keys} key Telepy installed there ({accounts})"),
+            (_, true) => tr!("its tunnel service is removed and Telepy's own key taken out of authorized_keys, with {keys} keys Telepy installed there"),
+            (_, false) => tr!("its tunnel service is removed and Telepy's own key taken out of authorized_keys, with {keys} keys Telepy installed there ({accounts})"),
+        }
     } else {
-        format!("offline, so nothing can be cleaned there; on the device later: {}", s(check, "uninstall_script"))
+        tr!("offline, so nothing can be cleaned there; on the device later: {}", s(check, "uninstall_script"))
     };
     out.push(("device", device));
     out
@@ -174,16 +188,41 @@ pub(crate) fn impact_lines(check: &Value, keep_device: bool, now: i64) -> Vec<(&
 /// reason). Pure.
 pub(crate) fn step_lines(report: &Value) -> Vec<(String, String, String)> {
     let label = |step: &str| match step {
-        "service" => "device service",
-        "keys" => "device keys",
-        "stop" => "stopping it",
-        "watch" => "staying away",
-        "telepy" => "Telepy's records",
-        "disconnect" => "disconnecting",
+        "service" => ts!("device service"),
+        "keys" => ts!("device keys"),
+        "stop" => ts!("stopping it"),
+        "watch" => ts!("staying away"),
+        "telepy" => ts!("Telepy's records"),
+        "disconnect" => ts!("disconnecting"),
         other => return other.to_string(),
     }
     .to_string();
     report.at("steps").as_array().map(|steps| steps.iter().map(|st| (label(s(st, "step")), s(st, "state").to_string(), s(st, "reason").to_string())).collect()).unwrap_or_default()
+}
+
+/// 一步的結果，給人看的字（認不得的照原樣）。/ A step's outcome in words for people (an unknown one as it is).
+fn state_words(state: &str) -> &str {
+    match state {
+        "done" => ts!("done"),
+        "skipped" => ts!("skipped"),
+        "warn" => ts!("warn"),
+        "failed" => ts!("failed"),
+        other => other,
+    }
+}
+
+/// 檢查的一行的標籤，給人看的那一份。/ A label of the check, as people read it.
+fn impact_label(key: &'static str) -> &'static str {
+    match key {
+        "tunnel" => ts!("tunnel"),
+        "shared with" => ts!("shared with"),
+        "in use by" => ts!("in use by"),
+        "app sessions" => ts!("app sessions"),
+        "apps" => ts!("apps"),
+        "LAN hosts" => ts!("LAN hosts"),
+        "device" => ts!("device"),
+        other => other,
+    }
 }
 
 fn step_mark(state: &str) -> ui::Mark {
@@ -199,7 +238,7 @@ fn step_mark(state: &str) -> ui::Mark {
 pub(crate) fn rm_cmd(mut api: Api, a: RmArgs) -> Result<i32> {
     let raw = a.tunnel.trim();
     if raw.is_empty() || raw.contains('@') {
-        print_error(&anyhow!("telepy rm takes one tunnel, by its name or id (not an account on it): telepy rm <tunnel>"));
+        print_error(&anyhow!(ts!("telepy rm takes one tunnel, by its name or id (not an account on it): telepy rm <tunnel>")));
         return Ok(2);
     }
     let d = dashboard(&api)?;
@@ -208,7 +247,7 @@ pub(crate) fn rm_cmd(mut api: Api, a: RmArgs) -> Result<i32> {
         return Ok(2);
     }
     let (t, _) = resolve(&d.tunnels, raw)?;
-    let id = t.at("id").as_i64().ok_or_else(|| anyhow!("Telepy's answer has no id for '{raw}'; try again."))?;
+    let id = t.at("id").as_i64().ok_or_else(|| anyhow!(tr!("Telepy's answer has no id for '{raw}'; try again.")))?;
     let name = name_of(&t).to_string();
     let check_path = format!("/api/reverse/server/{id}/delete-check");
     let mut check = api.get(&check_path);
@@ -217,7 +256,7 @@ pub(crate) fn rm_cmd(mut api: Api, a: RmArgs) -> Result<i32> {
     // it; the approval page warns first.
     let lacks = |e: &anyhow::Error| e.downcast_ref::<api::HttpError>().is_some_and(|h| h.status == 403 && s(&h.body, "code") == "token_scope" && s(&h.body, "scope") == DELETE_SCOPE);
     if check.as_ref().is_err_and(lacks) && api.is_stored() && !api.is_token() && std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
-        ui::tell(color::PLAIN, &format!("Deleting a tunnel needs the {DELETE_SCOPE} permission, which this sign-in does not have. Signing in again to ask for it: tick \"Delete tunnels\" on the approval page (it warns you first)…"));
+        ui::tell(color::PLAIN, &tr!("Deleting a tunnel needs the {DELETE_SCOPE} permission, which this sign-in does not have. Signing in again to ask for it: tick \"Delete tunnels\" on the approval page (it warns you first)…"));
         let server = api.server.clone();
         // 要的是這次登入本來就有的，再加上刪除：不順便把別的權限要回來。/ What this sign-in already holds, plus the
         // delete: nothing else is asked for along the way.
@@ -228,27 +267,27 @@ pub(crate) fn rm_cmd(mut api: Api, a: RmArgs) -> Result<i32> {
     }
     let check = check.map_err(|e| explained(e, &api))?;
     if !a.json {
-        let mut g = ui::Group::new(&format!("Deleting {name} takes with it"));
+        let mut g = ui::Group::new(&tr!("Deleting {name} takes with it"));
         for (label, text) in impact_lines(&check, a.keep_device, now()) {
-            g.row(label, text);
+            g.row(impact_label(label), text);
         }
         ui::eprint(&[g]);
     }
     if !a.yes {
         // 第二次確認：把名字打一次。沒有終端機可問就不刪。/ The second check: the name, typed. No terminal to ask
         // in means no delete.
-        match uninstall_cmd::ask(&format!("\nThis cannot be undone. Type the tunnel's name ({name}) to delete it: ")) {
-            None => bail!("No terminal to ask in: run telepy rm {raw} --yes to delete without being asked."),
+        match uninstall_cmd::ask(&tr!("\nThis cannot be undone. Type the tunnel's name ({name}) to delete it: ")) {
+            None => bail!(tr!("No terminal to ask in: run telepy rm {raw} --yes to delete without being asked.")),
             Some(typed) if typed == name.to_lowercase() => {}
             Some(_) => {
-                ui::say(ui::Mark::Off, "That is not the tunnel's name: nothing was deleted.");
+                ui::say(ui::Mark::Off, ts!("That is not the tunnel's name: nothing was deleted."));
                 return Ok(1);
             }
         }
     }
     let on_device = !a.keep_device;
     let path = format!("/api/reverse/server/keys/{id}?remove_device_keys={on_device}&remove_service={on_device}&revoke_grants={}", a.revoke_apps);
-    let sent = ui::wait(&format!("Deleting {name}"), || api.json_timeout(Method::DELETE, &path, None, Some(DELETE_TIMEOUT)));
+    let sent = ui::wait(&tr!("Deleting {name}"), || api.json_timeout(Method::DELETE, &path, None, Some(DELETE_TIMEOUT)));
     let report = match sent {
         Ok(report) => report,
         // 被拒絕（403、404、409…）就是沒刪；根本沒送到（連不上、查不到名稱）也是。/ A refusal (403, 404, 409…) means
@@ -258,16 +297,16 @@ pub(crate) fn rm_cmd(mut api: Api, a: RmArgs) -> Result<i32> {
         // the request went out, or a proxy in front gave up: the delete still runs to its end on the server, so wait for
         // the tunnel to leave the list.
         Err(e) => {
-            ui::say(ui::Mark::Warn, &format!("The connection was cut ({}); the delete goes on at Telepy. Waiting for {name} to leave the list…", format!("{e:#}").lines().next().unwrap_or_default()));
-            match ui::wait(&format!("Waiting for {name} to be gone"), || gone(&api, id)) {
+            ui::say(ui::Mark::Warn, &tr!("The connection was cut ({}); the delete goes on at Telepy. Waiting for {name} to leave the list…", format!("{e:#}").lines().next().unwrap_or_default()));
+            match ui::wait(&tr!("Waiting for {name} to be gone"), || gone(&api, id)) {
                 Gone::Yes => {}
                 // `--revoke-apps` 撤掉的可能就是這次登入：走到那一步表示資料已經刪了。/ `--revoke-apps` may have
                 // revoked this very sign-in: reaching that step means the rows were already deleted.
                 Gone::SignedOut => {
-                    ui::say_out(ui::Mark::Ok, &format!("This sign-in no longer works, which is what --revoke-apps does once {name} is deleted. Sign in again to see the list: telepy login {}", api.server));
+                    ui::say_out(ui::Mark::Ok, &tr!("This sign-in no longer works, which is what --revoke-apps does once {name} is deleted. Sign in again to see the list: telepy login {}", api.server));
                     return Ok(0);
                 }
-                Gone::No => bail!("{name} is still listed after {} s: look at it in the Telepy web app (a delete may still be running there).", GONE_WAIT.as_secs()),
+                Gone::No => bail!(tr!("{name} is still listed after {} s: look at it in the Telepy web app (a delete may still be running there).", GONE_WAIT.as_secs())),
             }
             json!({ "deleted": true, "steps": [] })
         }
@@ -275,15 +314,17 @@ pub(crate) fn rm_cmd(mut api: Api, a: RmArgs) -> Result<i32> {
     if a.json {
         return print_json(&report).map(|_| 0);
     }
-    ui::say_out(ui::Mark::Ok, &format!("Deleted {name}."));
+    ui::say_out(ui::Mark::Ok, &tr!("Deleted {name}."));
     for (step, state, reason) in step_lines(&report) {
-        ui::say(step_mark(&state), &format!("{step}: {state}{}", if reason.is_empty() { String::new() } else { format!(" ({reason})") }));
+        let said = state_words(&state);
+        // 原因是伺服器的話。/ The reason is the server's words.
+        ui::say(step_mark(&state), &if reason.is_empty() { tr!("{step}: {said}") } else { tr!("{step}: {said} ({reason})") });
     }
     let left = report.at("keys_left").as_i64().unwrap_or(0);
     if left > 0 {
         // `keys_left` = Telepy 裝過、還留在裝置上的金鑰（離線、失敗或選擇保留）。/ `keys_left`: keys Telepy
         // installed that are still on the device (offline, a failure, or kept on purpose).
-        ui::say(ui::Mark::Off, &format!("{left} key{} Telepy installed {} still on the device: remove {} from authorized_keys there by hand.", if left == 1 { "" } else { "s" }, if left == 1 { "is" } else { "are" }, if left == 1 { "it" } else { "them" }));
+        ui::say(ui::Mark::Off, &if left == 1 { tr!("{left} key Telepy installed is still on the device: remove it from authorized_keys there by hand.") } else { tr!("{left} keys Telepy installed are still on the device: remove them from authorized_keys there by hand.") });
     }
     Ok(0)
 }

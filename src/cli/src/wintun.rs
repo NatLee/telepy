@@ -61,19 +61,19 @@ pub fn genuine(bytes: &[u8]) -> bool {
 /// it is not overwritten but reported: a portable `telepy.exe` must not take another program's file for its own.
 pub fn install(exe: &Path, bytes: &[u8]) -> Result<PathBuf> {
     if !genuine(bytes) {
-        bail!("that {DLL} is not Wintun {VERSION}'s (its SHA-256 is {}, expected {SHA256})", crate::update::sha256_hex(bytes));
+        bail!(tr!("that {DLL} is not Wintun {VERSION}'s (its SHA-256 is {}, expected {SHA256})", crate::update::sha256_hex(bytes)));
     }
     let path = beside(exe);
     match std::fs::read(&path) {
         Ok(have) if genuine(&have) => return Ok(path),
-        Ok(_) => bail!("{} is another program's {DLL} (not the one Telepy ships), so it was left as it is", path.display()),
+        Ok(_) => bail!(tr!("{} is another program's {DLL} (not the one Telepy ships), so it was left as it is", path.display())),
         // 只有「不在」才寫，而且只建新檔：讀不了的檔（也許是別人的）不會被蓋掉。/ Written only when it is not there, and
         // only as a new file: a file that can't be read (another program's, maybe) is never overwritten.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        Err(e) => return Err(e).with_context(|| tr!("reading {}", path.display())),
     }
     use std::io::Write;
-    std::fs::OpenOptions::new().write(true).create_new(true).open(&path).and_then(|mut f| f.write_all(bytes)).with_context(|| format!("writing {}", path.display()))?;
+    std::fs::OpenOptions::new().write(true).create_new(true).open(&path).and_then(|mut f| f.write_all(bytes)).with_context(|| tr!("writing {}", path.display()))?;
     // 標記寫不了不算失敗：檔案本身能用，只是移除時要在 Telepy 自己的資料夾才會被刪。/ A marker that can't be written
     // is no failure: the file works; an uninstall then deletes it only in Telepy's own folder.
     let _ = std::fs::write(marker_beside(exe), MARKER_TEXT);
@@ -100,20 +100,20 @@ pub fn elevated() -> bool {
 #[cfg(windows)]
 pub fn ensure() -> Result<PathBuf> {
     use crate::update;
-    let exe = std::env::current_exe().context("find this telepy")?;
+    let exe = std::env::current_exe().context(ts!("find this telepy"))?;
     let path = beside(&exe);
     if let Ok(have) = std::fs::read(&path) {
         if genuine(&have) {
             return Ok(path);
         }
-        bail!("{} is not the {DLL} Telepy ships (Wintun {VERSION}), so it will not be loaded. Delete it and run this again: telepy gets the right one.", path.display());
+        bail!(tr!("{} is not the {DLL} Telepy ships (Wintun {VERSION}), so it will not be loaded. Delete it and run this again: telepy gets the right one.", path.display()));
     }
-    let manual = format!("Or put bin\\amd64\\{DLL} from Wintun {VERSION} (https://www.wintun.net) beside {}.", exe.display());
-    let Some(target) = update::target() else { bail!("telepy has no release for this kind of Windows, so it can't get {DLL} by itself. {manual}") };
-    let tag = if update::release_build() { format!("v{}", crate::VERSION) } else { update::latest_tag(std::time::Duration::from_secs(10)).with_context(|| format!("looking for a Telepy release to take {DLL} from"))? };
-    eoutln!("Getting {DLL} (Wintun {VERSION}, the network adapter driver telepy vpn uses on Windows) from Telepy release {tag}…");
-    let (archive, name) = update::fetch_archive(&tag, target).with_context(|| format!("{DLL} is missing beside telepy.exe and could not be downloaded. {manual}"))?;
-    let Some(dll) = update::extract_named(&archive, &name, DLL) else { bail!("Telepy release {tag} has no {DLL} in it (it is older than telepy vpn on Windows). Run `telepy update` first. {manual}") };
+    let manual = tr!("Or put bin\\amd64\\{DLL} from Wintun {VERSION} (https://www.wintun.net) beside {}.", exe.display());
+    let Some(target) = update::target() else { bail!(tr!("telepy has no release for this kind of Windows, so it can't get {DLL} by itself. {manual}")) };
+    let tag = if update::release_build() { format!("v{}", crate::VERSION) } else { update::latest_tag(std::time::Duration::from_secs(10)).with_context(|| tr!("looking for a Telepy release to take {DLL} from"))? };
+    eoutln!("{}", tr!("Getting {DLL} (Wintun {VERSION}, the network adapter driver telepy vpn uses on Windows) from Telepy release {tag}…"));
+    let (archive, name) = update::fetch_archive(&tag, target).with_context(|| tr!("{DLL} is missing beside telepy.exe and could not be downloaded. {manual}"))?;
+    let Some(dll) = update::extract_named(&archive, &name, DLL) else { bail!(tr!("Telepy release {tag} has no {DLL} in it (it is older than telepy vpn on Windows). Run `telepy update` first. {manual}")) };
     install(&exe, &dll)
 }
 

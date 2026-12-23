@@ -216,9 +216,9 @@ fn a_wrong_argument_says_what_to_type() {
         let e = crate::command().try_get_matches_from(args.clone()).unwrap_err();
         super::wrong_args::said(&e, &crate::command(), &args).unwrap_or_else(|| panic!("{line}: {e}"))
     };
-    assert_eq!(said("telepy lss"), "沒有 'lss' 這個指令。\n  要打的可能是：ls\n  所有指令：telepy --help");
-    assert_eq!(said("telepy --server x lan foo"), "沒有 'foo' 這個指令。\n  做什麼、可以加什麼：telepy lan --help\n  範例：telepy examples lan");
-    assert_eq!(said("telepy ssh --via foo box"), "--via <VIA> 不能是 'foo'。\n  可以是：auto、ssh、web\n  做什麼、可以加什麼：telepy ssh --help\n  範例：telepy examples ssh");
+    assert_eq!(said("telepy lss"), "沒有「lss」這個指令。\n  要打的可能是：ls\n  所有指令：telepy --help");
+    assert_eq!(said("telepy --server x lan foo"), "沒有「foo」這個指令。\n  做什麼、可以加什麼：telepy lan --help\n  範例：telepy examples lan");
+    assert_eq!(said("telepy ssh --via foo box"), "--via <VIA> 不能是「foo」。\n  可以是：auto、ssh、web\n  做什麼、可以加什麼：telepy ssh --help\n  範例：telepy examples ssh");
     for (line, part) in [
         ("telepy forward --opne", "要打的可能是：--open"),
         ("telepy lan wake box", "還少了：<HOST>"),
@@ -363,6 +363,24 @@ fn sources() -> BTreeMap<String, String> {
     files.into_iter().map(|p| (p.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/"), std::fs::read_to_string(&p).unwrap().replace("\r\n", "\n"))).collect()
 }
 
+fn wire_key(l: &Literal, file: &str) -> Option<String> {
+    let key = text::take_apart(&l.says).unwrap_or_else(|e| panic!("{file}:{}: {e}", l.line)).key.trim().to_string();
+    key.split('}').any(|part| part.split('{').next().is_some_and(|text| text.contains(char::is_alphabetic))).then_some(key)
+}
+
+/// 特權那一半說的每一句都在 `engine.json`：別的檔裡的，`lang/wire.rs` 認不出來。
+/// Every sentence of the privileged half is in `engine.json`: `lang/wire.rs` does not recognise one from another file.
+#[test]
+fn the_privileged_halfs_sentences_are_where_they_are_looked_for() {
+    let engine: BTreeMap<String, serde::de::IgnoredAny> = serde_json::from_str(include_str!("../../locales/engine.json")).unwrap();
+    let mut lost = Vec::new();
+    for (file, source) in sources() {
+        let said = literals(&source).into_iter().filter(|l| matches!(l.of.as_deref(), Some("wire" | "wire_str" | "say")));
+        lost.extend(said.filter_map(|l| wire_key(&l, &file).filter(|key| !engine.contains_key(key)).map(|key| format!("{file}:{}: {key}", l.line))));
+    }
+    assert_eq!(lost, Vec::<String>::new(), "move them to locales/engine.json");
+}
+
 /// 每一句要翻的英文，與它在哪裡。/ Every English sentence that needs translating, and where it is.
 fn wanted() -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
@@ -373,13 +391,10 @@ fn wanted() -> BTreeMap<String, String> {
                 Some("ts") => l.says,
                 // VPN 特權那一半說的（`lang/wire.rs`）：前面的空白不算；只有佔位字的不用翻。
                 // What the VPN's privileged half says (`lang/wire.rs`): blanks in front don't count; placeholders alone need no translation.
-                Some("wire" | "wire_str" | "say") => {
-                    let key = text::take_apart(&l.says).unwrap_or_else(|e| panic!("{file}:{}: {e}", l.line)).key.trim().to_string();
-                    if !key.split('}').any(|part| part.split('{').next().is_some_and(|text| text.contains(char::is_alphabetic))) {
-                        continue;
-                    }
-                    key
-                }
+                Some("wire" | "wire_str" | "say") => match wire_key(&l, &file) {
+                    Some(key) => key,
+                    None => continue,
+                },
                 _ => continue,
             };
             out.entry(key).or_insert(format!("{file}:{}", l.line));

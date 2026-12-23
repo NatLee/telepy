@@ -33,6 +33,7 @@ nouns! {
     MACHINE = "machine", "machines";
     MINUTE = "minute", "minutes";
     OLDER_HOST = "older Telepy host", "older Telepy hosts";
+    PERSON = "person", "people";
     PORT = "port", "ports";
     RECORDING = "recording", "recordings";
     SESSION = "session", "sessions";

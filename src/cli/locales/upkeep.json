@@ -131,10 +131,6 @@
     "ja": "{0} を {VERSION} から {version} に更新しました（{reported}）。",
     "zh-TW": "已把 {0} 從 {VERSION} 更新到 {version}（{reported}）。"
   },
-  "VPN service": {
-    "ja": "VPN サービス",
-    "zh-TW": "VPN 服務"
-  },
   "What's new: {0}/tag/{tag}": {
     "ja": "新機能：{0}/tag/{tag}",
     "zh-TW": "新功能：{0}/tag/{tag}"
@@ -190,10 +186,6 @@
   "find the latest release": {
     "ja": "最新のリリースを調べる",
     "zh-TW": "找出最新的版本"
-  },
-  "find this telepy": {
-    "ja": "この telepy のファイルが見つかりません",
-    "zh-TW": "找不到這個 telepy 的檔案"
   },
   "found": {
     "ja": "あり",
@@ -258,14 +250,6 @@
   "putting the new telepy at {0} failed ({e}), and the one you had could not be put back: it is {1}": {
     "ja": "新しい telepy を {0} に置けませんでした（{e}）。元のものも戻せませんでした。元のものは {1} にあります",
     "zh-TW": "把新的 telepy 放到 {0} 失敗了（{e}），原本那份也放不回去：它在 {1}"
-  },
-  "read the tar.gz archive": {
-    "ja": "tar.gz アーカイブの読み込み",
-    "zh-TW": "讀取 tar.gz 壓縮檔"
-  },
-  "read the zip archive": {
-    "ja": "zip アーカイブの読み込み",
-    "zh-TW": "讀取 zip 壓縮檔"
   },
   "remove {0}": {
     "ja": "{0} の削除中",
@@ -383,21 +367,9 @@
     "ja": "このリリースには SHA256SUMS.sig がありません。telepy update は Telepy のリリースキーで署名されたリリースしかインストールしません",
     "zh-TW": "這個版本沒有 SHA256SUMS.sig：telepy update 只安裝用 Telepy 發行金鑰簽過的版本"
   },
-  "the release's SHA256SUMS is not signed with a Telepy release key ({e}); nothing was changed": {
-    "ja": "このリリースの SHA256SUMS は Telepy のリリースキーで署名されていません（{e}）。何も変更していません",
-    "zh-TW": "這個版本的 SHA256SUMS 不是用 Telepy 的發行金鑰簽的（{e}）；什麼都沒改"
-  },
-  "the release's checksums don't list {0}": {
-    "ja": "このリリースのチェックサムに {0} がありません",
-    "zh-TW": "這個版本的檢查碼沒有列出 {0}"
-  },
   "there is no prebuilt telepy for {0}-{1}; build it from src/cli": {
     "ja": "{0}-{1} 用のビルド済み telepy はありません。src/cli からビルドしてください",
     "zh-TW": "沒有給 {0}-{1} 的預先編譯 telepy；請從 src/cli 自己編譯"
-  },
-  "there is no release for this platform": {
-    "ja": "このプラットフォーム用のリリースはありません",
-    "zh-TW": "沒有給這個平台的版本"
   },
   "this computer has none": {
     "ja": "このコンピューターにはありません",
@@ -471,17 +443,9 @@
     "ja": "{0}（{how}）",
     "zh-TW": "{0}（{how}）"
   },
-  "{0} doesn't match its checksum (expected {want}, got {got}); nothing was changed": {
-    "ja": "{0} がチェックサムと一致しません（期待値 {want}、実際 {got}）。何も変更していません",
-    "zh-TW": "{0} 跟它的檢查碼不符（應為 {want}，實際是 {got}）；什麼都沒改"
-  },
   "{0} is in a folder only an admin can change: sudo may ask for your password.": {
     "ja": "{0} は管理者しか変更できないフォルダーにあります。sudo がパスワードを尋ねることがあります。",
     "zh-TW": "{0} 所在的資料夾只有管理員能改：sudo 可能會問你的密碼。"
-  },
-  "{0} is not this platform's archive": {
-    "ja": "{0} はこのプラットフォーム用のアーカイブではありません",
-    "zh-TW": "{0} 不是這個平台的壓縮檔"
   },
   "{0} line {n}: {1} (backed up first)": {
     "ja": "{0} {n} 行目：{1}（先にバックアップ）",
@@ -518,10 +482,6 @@
   "{VERSION} ({0} is out: run `telepy update`)": {
     "ja": "{VERSION}（{0} が出ています：`telepy update` を実行してください）",
     "zh-TW": "{VERSION}（{0} 已推出：請執行 `telepy update`）"
-  },
-  "{archive_name} has no telepy binary in it": {
-    "ja": "{archive_name} に telepy の実行ファイルがありません",
-    "zh-TW": "{archive_name} 裡沒有 telepy 執行檔"
   },
   "{detail} ({shown})": {
     "ja": "{detail}（{shown}）",

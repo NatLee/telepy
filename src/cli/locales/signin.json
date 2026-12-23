@@ -15,10 +15,6 @@
     "ja": "Telepy にあなたが誰かを確認中",
     "zh-TW": "正在向 Telepy 確認你是誰"
   },
-  "Checking the sign-in": {
-    "ja": "サインインを確認中",
-    "zh-TW": "正在確認登入"
-  },
   "Could not reach Telepy ({why}); still waiting and trying again.": {
     "ja": "Telepy に接続できません（{why}）。引き続き待ちながら再試行します。",
     "zh-TW": "連不上 Telepy（{why}）；會繼續等並重試。"
@@ -154,10 +150,6 @@
   "exchange the code for a token": {
     "ja": "認可コードをトークンに交換",
     "zh-TW": "用授權碼換 token"
-  },
-  "expires": {
-    "ja": "有効期限",
-    "zh-TW": "到期"
   },
   "logs in as": {
     "ja": "ログインするアカウント",

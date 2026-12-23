@@ -42,12 +42,15 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     // Which path: people use their own SSH key by default; a tunnel token has none, so only the device proxy.
     let machine = if api.uses_token() { api.get("/api/auth/user/profile").ok().and_then(|me| machine_of(&me)) } else { None };
     let over_proxy = match (a.over.as_deref(), &machine) {
-        (Some("ssh"), Some((tunnel, _))) => bail!("A tunnel token has no SSH key: it belongs to the tunnel \"{tunnel}\", not to a person. Leave out --over ssh and the VPN goes through Telepy's device proxy instead."),
+        (Some("ssh"), Some((tunnel, _))) => bail!(tr!("A tunnel token has no SSH key: it belongs to the tunnel \"{tunnel}\", not to a person. Leave out --over ssh and the VPN goes through Telepy's device proxy instead.")),
         (Some("proxy"), _) | (None, Some(_)) => true,
         _ => false,
     };
     if over_proxy && a.carrier {
-        bail!("--carrier starts the device's carrier over SSH, and the proxy path has no SSH session on the device. Leave it out{}.", if machine.is_some() { "" } else { ", or use --over ssh" });
+        if machine.is_some() {
+            bail!(ts!("--carrier starts the device's carrier over SSH, and the proxy path has no SSH session on the device. Leave it out."));
+        }
+        bail!(ts!("--carrier starts the device's carrier over SSH, and the proxy path has no SSH session on the device. Leave it out, or use --over ssh."));
     }
     // 經代理也要知道是哪個帳號：有好幾個、沒有預設、也沒說的，能問就問。/ The proxy needs the account too: with several, no default and none named, ask if that is possible.
     // 帳號是 `Device` 說的那個（跟 ssh 那條路同一個）；剛選的也記在它裡面。/ The account is the one the `Device` says
@@ -68,10 +71,10 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     } else if !named {
         nets = device_nets.clone();
         if nets.is_empty() {
-            bail!("Telepy doesn't know {name}'s networks yet. Name them: telepy vpn {} 192.168.1.0/24 (or send everything through it: --all)", target);
+            bail!(tr!("Telepy doesn't know {name}'s networks yet. Name them: telepy vpn {} 192.168.1.0/24 (or send everything through it: --all)", target));
         }
-        ui::tell(color::PLAIN, &format!("Networks behind {name}: {}", nets.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ")));
-        ui::tell(color::DIM, "  The ones its own interfaces are on. Other networks it can reach (another subnet, the internet) aren't included: name them, or use --all.");
+        ui::tell(color::PLAIN, &tr!("Networks behind {name}: {}", nets.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(ts!(", "))));
+        ui::tell(color::DIM, ts!("  The ones its own interfaces are on. Other networks it can reach (another subnet, the internet) aren't included: name them, or use --all."));
     }
     // 這台電腦自己的網段。自己指定的只提醒；預設的（與 --all 時裝置的內網）整段導過去會切斷自己的網路，改成把 Telepy
     // 知道的那幾台主機一台一台導過去。
@@ -87,8 +90,8 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     };
     if named {
         if !mine.is_empty() {
-            let list = mine.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
-            ui::tell(color::PLAIN, &format!("Note: this computer is on {list} too; while the VPN runs, those addresses go to the device instead."));
+            let list = mine.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(ts!(", "));
+            ui::tell(color::PLAIN, &tr!("Note: this computer is on {list} too; while the VPN runs, those addresses go to the device instead."));
         }
     } else if !mine.is_empty() || a.all {
         // 被這台電腦自己的網段蓋住的位址：預設模式是裝置那幾段裡重疊的；--all 是任何落在自己網段裡的已知主機。
@@ -104,33 +107,33 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
         avoid.extend(own_nameservers());
         let (routes, skipped) = vpn::host_routes(&known, &shadow, &avoid);
         if !mine.is_empty() {
-            let list = mine.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
-            ui::tell(color::PLAIN, &format!("Left out {list}: this computer is on it too, so routing all of it away would cut your own network."));
+            let list = mine.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(ts!(", "));
+            ui::tell(color::PLAIN, &tr!("Left out {list}: this computer is on it too, so routing all of it away would cut your own network."));
         } else if !routes.is_empty() || !skipped.is_empty() {
-            ui::tell(color::PLAIN, &format!("Some hosts behind {name} have addresses on a network this computer is on too; that network stays local."));
+            ui::tell(color::PLAIN, &tr!("Some hosts behind {name} have addresses on a network this computer is on too; that network stays local."));
         }
         if !routes.is_empty() {
-            ui::tell(color::PLAIN, &format!("  Routing {} Telepy knows there one by one instead: {}", ui::count(routes.len(), noun::HOST), routes.iter().map(|n| n.addr.to_string()).collect::<Vec<_>>().join(", ")));
+            ui::tell(color::PLAIN, &tr!("  Routing {} Telepy knows there one by one instead: {}", ui::count(routes.len(), noun::HOST), routes.iter().map(|n| n.addr.to_string()).collect::<Vec<_>>().join(ts!(", "))));
         }
         if !skipped.is_empty() {
-            ui::tell(color::PLAIN, &format!("  Not routed: {} (here that is this computer, its gateway or its DNS server).", skipped.iter().map(|ip| ip.to_string()).collect::<Vec<_>>().join(", ")));
+            ui::tell(color::PLAIN, &tr!("  Not routed: {} (here that is this computer, its gateway or its DNS server).", skipped.iter().map(|ip| ip.to_string()).collect::<Vec<_>>().join(ts!(", "))));
         }
         if !mine.is_empty() {
-            ui::tell(color::PLAIN, &format!("  A host that isn't listed? Name it: telepy vpn {} 192.168.1.50   (telepy lan scan {} finds them)", target, name));
+            ui::tell(color::PLAIN, &tr!("  A host that isn't listed? Name it: telepy vpn {} 192.168.1.50   (telepy lan scan {} finds them)", target, name));
         }
         if !a.all {
             nets = keep;
         }
         nets.extend(routes);
         if nets.is_empty() {
-            bail!("Every network behind {name} is one this computer is on too, and Telepy knows no host there yet. Name the hosts you want, e.g. telepy vpn {} 192.168.1.50", target);
+            bail!(tr!("Every network behind {name} is one this computer is on too, and Telepy knows no host there yet. Name the hosts you want, e.g. telepy vpn {} 192.168.1.50", target));
         }
     }
     let domains: Vec<String> = a.dns_domain.iter().map(|d| vpn::check_domain(d)).collect::<std::result::Result<_, _>>().map_err(|e| anyhow!(e))?;
     // Apple 的 sshd 收到「用名稱轉送」會整條斷線（見 docs/device-connections-identity.md），Mac 上名稱不轉。
     // Apple's sshd drops the whole connection on a forward to a name, so names are not carried to a Mac.
     if a.dns_server.is_some() && domains.is_empty() {
-        bail!("--dns-server answers the names under --dns-domain; add the domain too, e.g. --dns-domain corp.lan");
+        bail!(ts!("--dns-server answers the names under --dns-domain; add the domain too, e.g. --dns-domain corp.lan"));
     }
     // 名稱：有 DNS 伺服器就問它；有 carrier 就請裝置查；否則交給裝置的 sshd（SOCKS 帶名稱），Mac 的 sshd 不行。
     // Names: asked of the DNS server when given; looked up by the carrier with --carrier; else handed to the device's
@@ -144,9 +147,9 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     let windows = vpn::device_windows_known(t.at("endpoint").at("facts"));
     let use_carrier = !a.no_carrier && !over_proxy;
     if !domains.is_empty() && a.dns_server.is_none() && !use_carrier && mac {
-        bail!(
+        bail!(tr!(
             "{name} is a Mac: Apple's sshd ends the whole connection when asked to reach a name, so it can't find names for you. Use the device's carrier (leave out --no-carrier), name the network's DNS server (--dns-server 192.168.1.1), use addresses (telepy lan ls {name} lists the hosts), or put the names in this computer's /etc/hosts."
-        );
+        ));
     }
     // 帳號可能是現在才選的：之後的訊息用選好的寫法。/ The account may be picked only now: later messages use the settled target.
     let (ssh, target) = if over_proxy {
@@ -175,13 +178,13 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
         .collect();
     let bypass = if vpn::swallows(&nets, &server_ips).is_some() { servers.clone() } else { Vec::new() };
     if !bypass.is_empty() && own_default_route().is_none() {
-        bail!("These networks include the Telepy server itself, and this computer has no default route to keep it on. Pick narrower networks.");
+        bail!(ts!("These networks include the Telepy server itself, and this computer has no default route to keep it on. Pick narrower networks."));
     }
     let plan = VpnPlan { nets, domains, dns_server: a.dns_server, carrier: use_carrier, windows_device: windows, sshd_names: !mac, bypass, block_v6: a.all };
     if a.check {
         let addrs: Vec<String> = t.at("endpoint").at("lan").as_array().into_iter().flatten().filter_map(|n| n.at("ip").as_str().map(str::to_string)).collect();
         if !addrs.is_empty() {
-            ui::tell_out(color::PLAIN, &format!("{name} itself is {} on its network.", addrs.join(", ")));
+            ui::tell_out(color::PLAIN, &tr!("{name} itself is {} on its network.", addrs.join(ts!(", "))));
         }
         let hosts = hosts_of(&api);
         let path = vpn_path(api, ssh, &t, proxy_account, &a.opts);
@@ -233,7 +236,7 @@ fn vpn_proxy_account(api: &Api, t: &Value, asked: Option<String>, machine: bool)
         Err(e) => {
             let code = e.downcast_ref::<api::HttpError>().and_then(|h| h.body.at("code").as_str().map(str::to_string)).unwrap_or_default();
             if machine && code == "token_scope" {
-                bail!("This tunnel token can't carry a VPN: it lacks proxy:use (\"Use your devices as a network proxy\"). Make one with it ticked on the tunnel's page: Access → Tunnel tokens.");
+                bail!(ts!("This tunnel token can't carry a VPN: it lacks proxy:use (\"Use your devices as a network proxy\"). Make one with it ticked on the tunnel's page: Access → Tunnel tokens."));
             }
             return match proxy::advice(&code, &api.server) {
                 Some(advice) => Err(anyhow!("{e:#}\n  {advice}")),
@@ -244,12 +247,12 @@ fn vpn_proxy_account(api: &Api, t: &Value, asked: Option<String>, machine: bool)
     let name = name_of(t);
     let tunnels = info.at("tunnels").as_array().cloned().unwrap_or_default();
     let Some(p) = tunnels.iter().find(|x| x["id"] == t["id"]) else {
-        bail!("{name} can't be used through the device proxy with this sign-in.");
+        bail!(tr!("{name} can't be used through the device proxy with this sign-in.\n  See the tunnels you may proxy through: telepy proxy"));
     };
     match p["blocked"].as_str() {
-        Some("step_up") => bail!("{name} asks for verification before every session, so it can't carry a VPN over the device proxy."),
-        Some("no_account") => bail!("{name}: no device account you may use."),
-        Some("offline") => bail!("{name} is offline."),
+        Some("step_up") => bail!(tr!("{name} asks for verification before every session, so it can't carry a VPN over the device proxy.")),
+        Some("no_account") => bail!(tr!("{name}: no device account you may use.")),
+        Some("offline") => bail!(tr!("{name} is offline.\n  The VPN needs the device connected; telepy status {name} says when it was last seen.")),
         _ => {}
     }
     Ok(asked.or_else(|| p["default_account"].as_str().map(str::to_string)))
@@ -261,10 +264,18 @@ fn vpn_proxy_account(api: &Api, t: &Value, asked: Option<String>, machine: bool)
 /// 為什麼這條通道不能當 proxy 的出口；可以就是空的。/ Why this tunnel can't be left through by the proxy; empty when it can.
 fn proxy_blocked(t: &Value) -> &'static str {
     match t["blocked"].as_str() {
-        Some("step_up") => "asks for verification before every session: not through the proxy",
-        Some("no_account") => "no device account you may use",
-        Some("offline") => "offline",
+        Some("step_up") => ts!("asks for verification before every session: not through the proxy"),
+        Some("no_account") => ts!("no device account you may use"),
+        Some("offline") => ts!("offline"),
         _ => "",
+    }
+}
+
+/// 同 [`proxy_blocked`]，寫短一點（選單的一列放得下才讀得到）。/ Like [`proxy_blocked`], shorter (a menu row is read only when it fits).
+fn proxy_blocked_short(t: &Value) -> &'static str {
+    match t["blocked"].as_str() {
+        Some("step_up") => ts!("asks for verification each time"),
+        _ => proxy_blocked(t),
     }
 }
 
@@ -285,10 +296,7 @@ fn proxy_rows(tunnels: &[Value]) -> (Vec<usize>, Vec<pick::Row>) {
             let accounts: Vec<String> = t["accounts"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
             let cell = |text: String| pick::Cell { text, style: color::DIM, right: false };
             // 選單裡的原因寫短一點：一列放得下才讀得到。/ The reason is shorter in the menu: it is read only when it fits the row.
-            let why = match proxy_blocked(t) {
-                long if long.starts_with("asks for verification") => "asks for verification each time",
-                other => other,
-            };
+            let why = proxy_blocked_short(t);
             (i, pick::Row { name: s(t, "name").to_string(), cells: vec![cell(accounts.join(",")), cell(why.to_string())], words: accounts, enabled: proxy_blocked(t).is_empty() })
         })
         .unzip()
@@ -301,8 +309,8 @@ fn proxy_rows(tunnels: &[Value]) -> (Vec<usize>, Vec<pick::Row>) {
 /// written on a command line that is said, and the proxy still leaves through the one picked.
 fn proxy_target(tunnels: &[Value]) -> Result<(Value, Option<String>)> {
     let (order, rows) = proxy_rows(tunnels);
-    let words = pick::Words { title: "Choose a device to leave through".to_string(), hint: "type a name or an account", enter: "start", noun: noun::DEVICE, none_enabled: "None of these can be left through" };
-    let at = pick::pick_from(pick::List::new(words, rows).columns(&["DEVICE", "ACCOUNTS", "NOTE"]))?;
+    let words = pick::Words { title: ts!("Choose a device to leave through").to_string(), hint: ts!("type a name or an account"), enter: ts!("start"), noun: noun::DEVICE, none_enabled: ts!("None of these can be left through") };
+    let at = pick::pick_from(pick::List::new(words, rows).columns(&[ts!("DEVICE"), ts!("ACCOUNTS"), ts!("NOTE")]))?;
     let t = order.get(at).and_then(|i| tunnels.get(*i)).ok_or(pick::Cancelled)?;
     let accounts: Vec<String> = t["accounts"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
     let account = match (t.at("default_account").as_str(), accounts.as_slice()) {
@@ -314,7 +322,7 @@ fn proxy_target(tunnels: &[Value]) -> Result<(Value, Option<String>)> {
     let same = |text: &String| proxy_tunnel(tunnels, text).is_some_and(|(found, acc)| found.at("id") == t.at("id") && acc == account);
     match [with(s(t, "name")), with(&id_text(t))].into_iter().find(same) {
         Some(target) => choose::say(&["proxy"], None, &[target]),
-        None => ui::say(ui::Mark::Warn, &format!("'{}' can't be written on a command line without reading as another tunnel. Rename one of them.", s(t, "name"))),
+        None => ui::say(ui::Mark::Warn, &tr!("'{}' can't be written on a command line without reading as another tunnel. Rename one of them.", s(t, "name"))),
     }
     Ok((t.clone(), account))
 }
@@ -326,7 +334,7 @@ pub(crate) fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
     // instead of leaving the person to work out what to ask for.
     let scope_missing = |e: &anyhow::Error| e.downcast_ref::<api::HttpError>().is_some_and(|h| h.body.at("code") == "token_scope");
     if first.as_ref().is_err_and(scope_missing) && api.is_stored() && !api.is_token() && std::io::IsTerminal::is_terminal(&std::io::stderr()) {
-        ui::tell(color::PLAIN, "This sign-in doesn't include the proxy permission yet (it was made before it existed). Signing in again to add it…");
+        ui::tell(color::PLAIN, ts!("This sign-in doesn't include the proxy permission yet (it was made before it existed). Signing in again to add it…"));
         let server = api.server.clone();
         login(LoginArgs { url: server.clone(), with_token: None, scope: DEFAULT_SCOPE.to_string(), no_browser: false, device: false, no_device: false }, None, None)?;
         api = Api::open(Some(&server), None)?;
@@ -357,7 +365,7 @@ pub(crate) fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
             Some((t, account)) => Some((t.clone(), account)),
             None => {
                 let names: Vec<&str> = tunnels.iter().map(|t| s(t, "name")).collect();
-                bail!("{}", crate::target::unknown(&format!("No tunnel called '{target}' that you may proxy through"), target, &names));
+                bail!("{}", crate::target::unknown(&tr!("No tunnel called '{target}' that you may proxy through"), target, &names));
             }
         },
         (None, None) => None,
@@ -368,10 +376,10 @@ pub(crate) fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
             return Ok(0);
         }
         if info.at("enabled") == false {
-            ui::say(ui::Mark::Warn, "The device proxy is turned off on this server. An administrator can turn it back on in Site settings → Features → Device proxy.");
+            ui::say(ui::Mark::Warn, ts!("The device proxy is turned off on this server. An administrator can turn it back on in Site settings → Features → Device proxy."));
         }
         if tunnels.is_empty() {
-            ui::say(ui::Mark::Off, "No tunnels to proxy through.");
+            ui::say(ui::Mark::Off, ts!("No tunnels to proxy through."));
             return Ok(0);
         }
         let rows: Vec<Vec<String>> = tunnels
@@ -381,18 +389,18 @@ pub(crate) fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
                 vec![s(t, "name").to_string(), accounts.join(","), blocked(t).to_string()]
             })
             .collect();
-        print_table(&["TUNNEL", "ACCOUNTS", "NOTE"], &rows, plain);
-        ui::hint(&format!("Start one: telepy proxy <tunnel>   (apps connect to {} with a token that has proxy:use)", s(info.at("endpoints"), "websocket")));
+        print_table(&[ts!("TUNNEL"), ts!("ACCOUNTS"), ts!("NOTE")], &rows, plain);
+        ui::hint(&tr!("Start one: telepy proxy <tunnel>   (apps connect to {} with a token that has proxy:use)", s(info.at("endpoints"), "websocket")));
         return Ok(0);
     };
     let name = s(&t, "name").to_string();
     if !blocked(&t).is_empty() {
-        bail!("{name}: {}.", blocked(&t));
+        bail!(tr!("{name}: {}.", blocked(&t)));
     }
     let account = account.or_else(|| t.at("default_account").as_str().map(str::to_string));
     if account.is_none() {
         let accounts: Vec<&str> = t.at("accounts").as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-        bail!("{name} has several accounts and no default. Pick one: telepy proxy {name}@{}", accounts.first().copied().unwrap_or("<account>"));
+        bail!(tr!("{name} has several accounts and no default. Pick one: telepy proxy {name}@{}", accounts.first().copied().unwrap_or("<account>")));
     }
     let browser = a.browser.clone();
     let (shown_name, shown_account) = (name.clone(), account.clone());
@@ -413,10 +421,13 @@ pub(crate) fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
             let args = proxy::browser_args(port, &profile, Some(url.as_str()).filter(|u| !u.is_empty()));
             match proxy::browser_candidates().into_iter().find(|p| p.exists()) {
                 Some(exe) => match Command::new(&exe).args(&args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
-                    Ok(_) => ui::say(ui::Mark::Ok, &format!("Opened {} with the proxy (its own profile: your everyday browser is untouched).", exe.file_name().and_then(|n| n.to_str()).unwrap_or("a browser"))),
-                    Err(e) => ui::say(ui::Mark::Warn, &format!("Could not start the browser ({e}). Set your browser's proxy to http://127.0.0.1:{port} yourself.")),
+                    Ok(_) => ui::say(ui::Mark::Ok, &match exe.file_name().and_then(|n| n.to_str()) {
+                        Some(browser) => tr!("Opened {browser} with the proxy (its own profile: your everyday browser is untouched)."),
+                        None => ts!("Opened a browser with the proxy (its own profile: your everyday browser is untouched).").to_string(),
+                    }),
+                    Err(e) => ui::say(ui::Mark::Warn, &tr!("Could not start the browser ({e}). Set your browser's proxy to http://127.0.0.1:{port} yourself.")),
                 },
-                None => ui::say(ui::Mark::Warn, &format!("No Chrome, Chromium, Edge or Brave found. Set your browser's proxy to http://127.0.0.1:{port} yourself.")),
+                None => ui::say(ui::Mark::Warn, &tr!("No Chrome, Chromium, Edge or Brave found. Set your browser's proxy to http://127.0.0.1:{port} yourself.")),
             }
         }
         // 開場說完了；之後跑著時說的每一句都帶時間。/ The opening is said; every sentence while it runs carries the time.
