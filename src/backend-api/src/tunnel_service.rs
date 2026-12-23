@@ -165,6 +165,9 @@ pub struct Removal {
 pub struct Prepared {
     accounts: Vec<AccountResult>,
     pending: Vec<(usize, DeviceConn, Platform, String)>,
+    /// 盤點的登入（帳號、連線），給接著要在裝置上做事的人（[`survey_keeping`]）。/ A survey's logins (account, connection), for
+    /// whoever goes on working on the device ([`survey_keeping`]).
+    logins: Vec<(String, DeviceConn)>,
 }
 
 impl Prepared {
@@ -414,8 +417,15 @@ pub async fn prepare(state: &AppState, tunnel: &Tunnel, logins: Logins) -> Prepa
 
 /// 盤點：每個帳號跑一次「只回報」的腳本（Windows 還沒有，只回平台）。/ Survey every account (report only; not on Windows yet).
 pub async fn survey(state: &AppState, tunnel: &Tunnel, accounts: &[String]) -> Vec<AccountResult> {
+    survey_keeping(state, tunnel, accounts).await.0
+}
+
+/// [`survey`]，連同它登入好的連線：接著要在同一台上做事的人不必再登入一次。/ [`survey`] with the connections it made, so
+/// whoever goes on working on the same device need not log in again.
+pub async fn survey_keeping(state: &AppState, tunnel: &Tunnel, accounts: &[String]) -> (Vec<AccountResult>, Vec<(String, DeviceConn)>) {
     let ctx = Context::load(state, tunnel).await;
-    prepare_with(state, tunnel, accounts, Mode::Survey, &ctx, None).await.accounts
+    let done = prepare_with(state, tunnel, accounts, Mode::Survey, &ctx, None).await;
+    (done.accounts, done.logins)
 }
 
 /// 一個帳號上跑完腳本的樣子。/ What running the script on one account came to.
@@ -467,7 +477,7 @@ pub async fn prepare_with(state: &AppState, tunnel: &Tunnel, accounts: &[String]
 /// 帳號一個一個跑（root 先清掉系統層的，後面的帳號就不會再看到）。/ One account after the other (root takes the
 /// system-level parts first, and the next account no longer sees them).
 async fn run_scripts(state: &AppState, tunnel: &Tunnel, logins: Logins, mode: Mode, ctx: &Context) -> Prepared {
-    let mut prepared = Prepared { accounts: Vec::new(), pending: Vec::new() };
+    let mut prepared = Prepared { accounts: Vec::new(), pending: Vec::new(), logins: Vec::new() };
     // 上次探到是 Windows 的不再先試 `uname`、再開一個 PowerShell 問一次（各是一個程式的啟動，PowerShell 要一秒上下）：直接跑它的
     // 腳本，一行都沒回答才當作不是、照舊問。/ A device last found to be Windows is not asked with `uname` and then a PowerShell
     // of its own first (a program start each, about a second for PowerShell): its script runs at once, and only when not
@@ -504,6 +514,8 @@ async fn run_scripts(state: &AppState, tunnel: &Tunnel, logins: Logins, mode: Mo
         prepared.accounts.push(result);
         if let Some(path) = stop {
             prepared.pending.push((idx, conn, platform, path));
+        } else if mode == Mode::Survey {
+            prepared.logins.push((account, conn));
         }
     }
     prepared

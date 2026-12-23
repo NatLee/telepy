@@ -17,7 +17,7 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::time::Duration;
 
-use axum::http::{header, HeaderMap, HeaderName, HeaderValue};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -107,21 +107,23 @@ fn wants_steps(headers: &HeaderMap) -> bool {
 
 /// [`run`]，再加上：請求說它聽得懂事件串流（`telepy`）時，工作說的每一步馬上送過去（`event: step`），最後一則是原本的回應
 /// （`event: result`，`{status, body}`）。一步都還沒說就結束的（被拒絕）照一般的回應回，狀態碼在該在的地方。不說的人
-/// 收到的跟以前一樣。串流一直有東西在動，前面的代理也就不會因為等太久切斷它。
+/// 收到的跟以前一樣。串流一直有東西在動，前面的代理也就不會因為等太久切斷它。`ok` = 做成了的狀態碼。
 /// [`run`], and more: when the request says it takes an event stream (`telepy` does), every step the work says goes out
 /// at once (`event: step`), and the last event is the response it would have had (`event: result`, `{status, body}`).
 /// Work that ends before saying a step (a refusal) gets an ordinary response, with the status where it belongs. Whoever
 /// does not say so gets what it always got. With something always moving, a proxy in front does not give up on it either.
-pub async fn run_with_steps<F>(state: &AppState, user_id: i64, headers: &HeaderMap, what: &'static str, tunnel_id: Option<i64>, work: impl FnOnce(Told) -> F) -> Response
+/// `ok` = the status when it worked.
+pub async fn run_with_steps<F>(state: &AppState, user_id: i64, headers: &HeaderMap, (what, ok): (&'static str, StatusCode), tunnel_id: Option<i64>, work: impl FnOnce(Told) -> F) -> Response
 where
     F: Future<Output = ApiResult<Json<Value>>> + Send + 'static,
 {
+    let plain = move |result: ApiResult<Json<Value>>| result.map(|body| (ok, body)).into_response();
     if !wants_steps(headers) {
-        return run(state, user_id, headers, what, tunnel_id, work(Told::default())).await.into_response();
+        return plain(run(state, user_id, headers, what, tunnel_id, work(Told::default())).await);
     }
     let (to, mut steps) = mpsc::unbounded_channel();
     let task = begin(state, user_id, headers, what, tunnel_id, work(Told(Some(to))));
-    let Some(first) = steps.recv().await else { return ended(what, task.await).into_response() };
+    let Some(first) = steps.recv().await else { return plain(ended(what, task.await)) };
     let told = futures::stream::unfold((Some(first), steps, Some(task)), move |(first, mut steps, mut task)| async move {
         let next = match first {
             Some(step) => Some(step),
@@ -130,7 +132,9 @@ where
         let event = match next {
             Some(step) => Event::default().event("step").data(step.to_string()),
             None => {
-                let (status, body) = status_and_body(&ended(what, task.take()?.await));
+                let result = ended(what, task.take()?.await);
+                let (status, body) = status_and_body(&result);
+                let status = if result.is_ok() { ok.as_u16() } else { status };
                 Event::default().event("result").data(json!({ "status": status, "body": body }).to_string())
             }
         };
@@ -153,7 +157,6 @@ pub async fn to_the_end<T: Send + 'static>(work: impl Future<Output = T> + Send 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::http::{HeaderValue, StatusCode};
 
     fn headers(v: &str) -> HeaderMap {
         let mut h = HeaderMap::new();

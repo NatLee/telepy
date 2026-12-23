@@ -707,12 +707,28 @@ pub(crate) fn rejoin_cmd(a: RejoinArgs, open: impl Fn() -> Result<Api>) -> Resul
     hand_out(&api, &r, &a.out)
 }
 
+/// 啟動一次最久多久：盤點每個登入帳號、送腳本、等它開始。/ The longest starting one may take: a look at every login
+/// account, sending the scripts, seeing it start.
+const START_TIMEOUT: Duration = Duration::from_secs(300);
+
 /// `telepy rejoin <tunnel> --now`：先警告，請 Telepy 在裝置上跑一次（不重試），等它結束；失敗就印裝置上的紀錄尾巴與
 /// 回頭路。/ `telepy rejoin <tunnel> --now`: warn, have Telepy run it once on the device (never retried), wait for
 /// the end; on failure print the tail of the device's log and the way back.
 fn rejoin_now(api: &Api, id: i64, tunnel: &str, label: &str, as_json: bool) -> Result<i32> {
     ui::say(ui::Mark::Off, &now_warning(label));
-    let started = ui::wait(ts!("Starting the rejoin on the device"), || api.json(Method::POST, &format!("/api/reverse/server/{id}/rejoin/run"), None));
+    let line = ui::spin(ts!("Starting the rejoin on the device"), Duration::from_millis(350), None);
+    // 舊的伺服器什麼都不說，那一行就一直是上面那句。/ An older server says nothing, and the line stays as it is above.
+    let started = api.json_told(Method::POST, &format!("/api/reverse/server/{id}/rejoin/run"), START_TIMEOUT, |st| {
+        let text = match s(st, "step") {
+            "look" => ts!("Looking at how the tunnel runs on the device"),
+            "send" => ts!("Sending the join script to the device"),
+            _ => ts!("Starting the rejoin on the device"),
+        };
+        if let Some(line) = &line {
+            line.say(text, None);
+        }
+    });
+    drop(line);
     let t = match started {
         Ok(t) => t,
         Err(e) => {

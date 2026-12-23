@@ -653,7 +653,7 @@ async fn destroy(State(state): State<AppState>, AuthUser(user): AuthUser, d: cra
     let st = state.clone();
     let user_id = user.id;
     let by = if d.0.is_some() { DeletedBy::Credential } else { DeletedBy::Person };
-    super::detached::run_with_steps(&state, user_id, &headers, "tunnel.delete", Some(id), |told| async move { destroy_now(&st, &user, id, opts, by, told).await }).await
+    super::detached::run_with_steps(&state, user_id, &headers, ("tunnel.delete", StatusCode::OK), Some(id), |told| async move { destroy_now(&st, &user, id, opts, by, told).await }).await
 }
 
 /// 誰在刪：人在網頁上，或一把委派出去的憑證（API token、CLI 登入、MCP app）。/ Who deletes: a person in the web app, or

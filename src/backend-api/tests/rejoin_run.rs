@@ -229,9 +229,15 @@ async fn telepy_runs_the_rejoin_on_the_device_once() {
     write_exec(&bin.join("curl"), &curl.replacen("exec ", "case \"$*\" in *api/join/register*) echo 'curl: (7) Failed to connect' >&2; exit 7 ;; esac\nexec ", 1));
     let before = app.state.gateway.forward_conn(port);
     std::fs::write(&argv_log, "").unwrap();
-    let r = app.post(&format!("/api/reverse/server/{tunnel_id}/rejoin/run"), Some(&alice.token), json!({})).await;
-    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.text);
-    let id = r.json["id"].as_str().unwrap().to_string();
+    // 這次邊做邊聽：三個階段照順序，最後是原本的回答。/ This one is listened to: the three stages in order, then the answer.
+    let req = axum::http::Request::builder().method("POST").uri(format!("/api/reverse/server/{tunnel_id}/rejoin/run")).header("authorization", format!("Bearer {}", alice.token));
+    let r = app.send(req.header("accept", "text/event-stream").body(axum::body::Body::empty()).unwrap()).await;
+    let told: Vec<serde_json::Value> = r.text.lines().filter_map(|l| l.strip_prefix("data:")).map(|d| serde_json::from_str(d.trim()).unwrap()).collect();
+    let (result, steps) = told.split_last().expect("told something");
+    assert_eq!(steps.iter().map(|s| s["step"].as_str().unwrap()).collect::<Vec<_>>(), ["look", "send", "start"], "{}", r.text);
+    assert_eq!((r.status, result["status"].as_u64()), (StatusCode::OK, Some(202)), "{}", r.text);
+    assert!(!r.text.contains("tpj_"), "{}", r.text);
+    let id = result["body"]["id"].as_str().unwrap().to_string();
     let failed = wait::some("the failed run to settle", Duration::from_secs(90), async || {
         let t = app.get(&format!("/api/reverse/join/{id}"), Some(&alice.token)).await;
         matches!(t.json["run"]["state"].as_str(), Some("finished" | "failed" | "unknown")).then_some(t)

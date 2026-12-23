@@ -155,6 +155,10 @@
     "ja": "LAN ホスト",
     "zh-TW": "區網主機"
   },
+  "Looking at how the tunnel runs on the device": {
+    "ja": "デバイスでトンネルがどう動いているか調べています",
+    "zh-TW": "正在看通道在裝置上是怎麼跑的"
+  },
   "Making sure {name} does not come back (Ctrl+C: don't wait)": {
     "ja": "{name} が再接続してこないか確認しています（Ctrl+C で待たずに終了）",
     "zh-TW": "正在確認 {name} 不會再連回來（Ctrl+C 可以不等）"
@@ -246,6 +250,10 @@
   "See whether it is gone: telepy ls": {
     "ja": "消えたかどうかの確認：telepy ls",
     "zh-TW": "看它是不是已經不見了：telepy ls"
+  },
+  "Sending the join script to the device": {
+    "ja": "参加スクリプトをデバイスに送っています",
+    "zh-TW": "正在把加入腳本送到裝置"
   },
   "Something else is changing this tunnel's service on the device right now; try again in a minute.": {
     "ja": "いまデバイスで別の処理がこのトンネルのサービスを変更しています。1 分ほどしてからやり直してください。",
