@@ -1184,7 +1184,19 @@ Step 'Device install (Windows): switching the administrator''s boot task (SSH po
         $r = (Api Post "/api/reverse/server/$id/device-install/switch" @{ transport = $way }).report
         $r | ConvertTo-Json -Depth 8 | Set-Content "$Logs\switch-$way.json"
         $steps = (@($r.steps) | ForEach-Object { "$($_.id)=$($_.state)" }) -join ' '
-        Must ($r.ok) "switch to $way failed: $($r.code) $($r.error); steps: $steps; install: $(@($r.install) | ConvertTo-Json -Compress); log: $($r.log)"
+        if (-not $r.ok) {
+            # 失敗時裝置那邊是什麼樣子：一個指令來回多久、再盤點一次看到什麼、哪些程序在跑。/ What the device looked like
+            # when it failed: how long one command takes, what a fresh survey sees, what is running.
+            $t0 = [Diagnostics.Stopwatch]::StartNew(); $who = TelepyRun @('ssh', 'win-join-admin', '--', 'whoami') 120; $whoSecs = [int]$t0.Elapsed.TotalSeconds
+            $t0.Restart(); $sv = $null; $svErr = ''
+            try { $sv = Api Post "/api/reverse/server/$id/device-install/survey" } catch { $svErr = "$_" }
+            $svSecs = [int]$t0.Elapsed.TotalSeconds
+            if ($sv) { $sv | ConvertTo-Json -Depth 8 | Set-Content "$Logs\switch-$way-survey-after.json" }
+            $parts = (@($sv.parts) | ForEach-Object { '{0} {1} {2} {3} private={4}' -f $_.account, $_.kind, $_.what, $_.name, $_.private }) -join "`n"
+            $procs = (Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'telepy' -and $_.ProcessId -ne $PID } | ForEach-Object { '{0} cpu={1}s {2}' -f $_.ProcessId, [int](($_.KernelModeTime + $_.UserModeTime) / 1e7), "$($_.CommandLine)".Substring(0, [Math]::Min(200, "$($_.CommandLine)".Length)) }) -join "`n"
+            $busy = (Get-Process | Sort-Object CPU -Descending | Select-Object -First 6 | ForEach-Object { '{0} {1} cpu={2:n0}s' -f $_.Id, $_.ProcessName, $_.CPU }) -join '; '
+            throw "switch to $way failed: $($r.code) $($r.error); steps: $steps; install: $(@($r.install) | ConvertTo-Json -Compress); log: $($r.log)`n--- telepy ssh whoami: ${whoSecs}s exit $($who.Code) $($who.Out)`n--- a survey right after: ${svSecs}s error='$svErr' survey_error='$($sv.survey_error)' accounts=$(@($sv.accounts) | ConvertTo-Json -Compress) switch=$($sv.switch | ConvertTo-Json -Compress)`n$parts`n--- processes:`n$procs`n--- busiest: $busy"
+        }
         $after = (Api Get "/api/reverse/server/$id/device-install").install_id
         Must ($after -and $after -ne $before) "the install id stayed $before"
         Must ([bool](Get-ScheduledTask -TaskPath '\Telepy\' -TaskName "telepy-$after" -ErrorAction SilentlyContinue)) "no task telepy-$after"
@@ -1287,6 +1299,167 @@ Step 'Join (Windows): deleting the administrator''s tunnel removes its task and 
         } | Out-Null
     }
     $seen
+}
+
+# ══ 在裝置上自己解除安裝 / The device's own uninstall ═════════════════════════════════════════════════════════════
+# launcher 的 -Uninstall 由人執行：通道的服務拿掉之後告訴 Telepy（Telepy 只做標記，不刪），再問留下的兩把金鑰。
+# 經 SSH 登入執行時只拿掉通道（那條通道可能就是這次登入走的路），而且先講清楚。
+# The launcher's -Uninstall run by a person: once the tunnel's service is gone Telepy is told (it only marks the tunnel,
+# never deletes it), then the two keys that stay are asked about. Run from an SSH login it only removes the tunnel (which
+# may be what carries that login), and says so first.
+function Launchers([string]$SshDir) { @(Get-ChildItem -LiteralPath $SshDir -Filter 'telepy-*.ps1' -ErrorAction SilentlyContinue) }
+# launcher 自己記下的：通道金鑰、sshd 讀的金鑰檔、Telepy 在裡面的那一行。/ What the launcher itself recorded: the tunnel's
+# key, the keys file sshd reads, Telepy's line in it.
+function LauncherFacts([string]$Path) {
+    $text = [IO.File]::ReadAllText($Path)
+    $f = @{}
+    foreach ($n in 'Key', 'AuthFile', 'AuthLine') { $f[$n] = [regex]::Match($text, "(?m)^\`$$n = '(.*)'\s*$").Groups[1].Value -replace "''", "'" }
+    Must ($f.Key -and $f.AuthFile -and $f.AuthLine) "the launcher $Path does not record its key, keys file and line:`n$(($text -split "`n" | Select-Object -First 30) -join "`n")"
+    $f.Blob = [regex]::Match($f.AuthLine, '(?:ssh-|ecdsa-|sk-)\S+\s+(\S+)').Groups[1].Value
+    Must ([bool]$f.Blob) "no key on Telepy's line: $($f.AuthLine)"
+    $f
+}
+# 金鑰檔拿掉 Telepy 那一行之後該有的內容：其他每個位元組照舊。/ What the keys file must hold once Telepy's line is out:
+# every other byte as it was.
+function WithoutLine([string]$Text, [string]$Blob) { -join @($Text -split '(?<=\n)' | Where-Object { -not $_.Contains($Blob) }) }
+function HasBom([string]$Path) { $b = [IO.File]::ReadAllBytes($Path); ($b.Length -ge 3 -and $b[0] -eq 0xEF -and $b[1] -eq 0xBB) -or ($b.Length -ge 2 -and $b[0] -eq 0xFF -and $b[1] -eq 0xFE) }
+# Telepy 記下「已在裝置上移除」的時間（連線中是 null）。/ When Telepy noted "removed on its device" (null while connected).
+function TunnelName($Id) { $t = Api Get "/api/reverse/server/keys/$Id"; if ($t.host_friendly_name) { "$($t.host_friendly_name)" } else { "$($t.name)" } }
+function LeftAt($Id) { (Api Get "/api/reverse/server/$Id/delete-check").left_at }
+# 真的主控台（ConPTY，不經 SSH）：console.py 看到問題就打答案。/ A real console (ConPTY, no SSH): console.py types the
+# answers when the questions show.
+function RunAtConsole([string[]]$Command, [string[]]$Answers, [string]$Log) {
+    $said = (& python "$Repo\scripts\windows-lab\console.py" $Log @Answers '--' @Command 2>&1 | Out-String)
+    $m = [regex]::Match($said, 'exit=(-?\d+) asked=(\d+)')
+    Must $m.Success "console.py: $said"
+    [pscustomobject]@{ Code = [int]$m.Groups[1].Value; Asked = [int]$m.Groups[2].Value; Text = [IO.File]::ReadAllText($Log) }
+}
+
+Step 'Uninstall (Windows): run from an SSH login it only removes the tunnel and says so (a plain account)' {
+    Must ([bool]$script:JoinDevId) 'no tunnel from tpdev''s join'
+    $l = @(Launchers 'C:\Users\tpdev\.ssh')
+    Must ($l.Count -eq 1) "tpdev's launchers: $($l.Name -join ', ')"
+    $f = LauncherFacts $l[0].FullName
+    $r = RunLineAsDev "powershell -NoProfile -ExecutionPolicy Bypass -File $($l[0].FullName) -Uninstall" "$Logs\uninstall-ssh.log"
+    Must ($r.Code -eq 0 -and $r.Text -match 'Run from an SSH login' -and $r.Text -match 'Telepy tunnel \w+ removed\.') "exit $($r.Code):`n$($r.Text)"
+    Must ($r.Text -notmatch 'Telepy was told|Telepy could not be told|\[y/N\]') "it told Telepy or asked, from an SSH login:`n$($r.Text)"
+    Must (-not (Test-Path -LiteralPath $l[0].FullName)) 'the launcher is still there'
+    $run = AsDev '(Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -ErrorAction SilentlyContinue).PSObject.Properties | Where-Object Name -like "Telepy tunnel *" | ForEach-Object Name'
+    Must (-not $run) "the Run value stayed: $run"
+    Must (Test-Path -LiteralPath $f.Key) "the tunnel's key was deleted: $($f.Key)"
+    Must ([IO.File]::ReadAllText($f.AuthFile).Contains($f.Blob)) "Telepy's line left $($f.AuthFile)"
+    Must (-not (LeftAt $script:JoinDevId)) 'Telepy marked the tunnel as removed'
+    ($r.Text -split "`n" | Where-Object { $_.Trim() }) -join "`n"
+}
+
+Step 'Uninstall (Windows): a plain account at the PC, -Keys: Telepy is told and both keys go (Windows PowerShell 5.1, no SSH)' {
+    # 留下的金鑰重新加入 = 同一條通道。/ Joining again with the kept key = the same tunnel.
+    $j = NewJoin 'win-leave-dev'
+    $r = RunLineAsDev $j.command_windows "$Logs\leave-dev-join.log"
+    Must ($r.Code -eq 0 -and $r.Text -match "Done: '[^']+' is connected") "exit $($r.Code):`n$($r.Text)"
+    $id = (Api Get "/api/reverse/join/$($j.id)").tunnel_id
+    Must ("$id" -eq "$($script:JoinDevId)") "the kept key made tunnel $id, not $($script:JoinDevId) again"
+    $name = TunnelName $id
+    $l = @(Launchers 'C:\Users\tpdev\.ssh')
+    Must ($l.Count -eq 1) "tpdev's launchers: $($l.Name -join ', ')"
+    $f = LauncherFacts $l[0].FullName
+    $before = [IO.File]::ReadAllText($f.AuthFile)
+    Must ($before.Contains($f.Blob)) "Telepy's line is not in $($f.AuthFile)"
+    # 以 tpdev 在這台電腦上執行（不是 SSH 登入）：launcher 註解裡寫給人的那一行，加 -Keys。/ As tpdev on this PC (not
+    # an SSH login): the line the launcher's own comment gives a person, with -Keys.
+    $cred = [pscredential]::new('tpdev', (ConvertTo-SecureString $DevPassword -AsPlainText -Force))
+    $log = "$Logs\uninstall-keys.log"
+    $p = Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$($l[0].FullName)`" -Uninstall -Keys" -Credential $cred -LoadUserProfile -WorkingDirectory 'C:\Users\tpdev' -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+    $text = ([string](Get-Content $log -Raw) + [string](Get-Content "$log.err" -Raw))
+    Must ($text -notmatch 'could not be listed') "a plain account at the PC could not list what is running:`n$text"
+    Must ($p.ExitCode -eq 0) "exit $($p.ExitCode):`n$text"
+    Must ($text -match 'Telepy was told that the tunnel was removed here') "Telepy was not told:`n$text"
+    Must ($text -match "Removed Telepy's login key from" -and $text -match 'Deleted the key') "the keys were not removed:`n$text"
+    Must (-not (Test-Path -LiteralPath $l[0].FullName)) 'the launcher is still there'
+    Must (-not (Test-Path -LiteralPath $f.Key) -and -not (Test-Path -LiteralPath "$($f.Key).pub")) "the tunnel's key is still there: $($f.Key)"
+    $after = [IO.File]::ReadAllText($f.AuthFile)
+    Must ($after -ceq (WithoutLine $before $f.Blob)) "the keys file is not what it was without Telepy's line:`n--- before`n$before`n--- after`n$after"
+    Must (-not (HasBom $f.AuthFile)) 'the keys file was written with a byte-order mark'
+    $at = WaitFor 'Telepy to mark the tunnel as removed on its device' 30 { LeftAt $id }
+    $ls = TelepyRun @('ls') 60
+    $row = @($ls.Out -split "`n" | Where-Object { $_ -match [regex]::Escape($name) }) -join ' '
+    Must ($row -match 'removed') "telepy ls does not say removed for ${name}:`n$($ls.Out)"
+    "tunnel $id ($name) left_at $at; telepy ls: $($row.Trim())"
+    ($text -split "`n" | Where-Object { $_.Trim() }) -join "`n"
+}
+
+Step 'Uninstall (Windows): an administrator at a console answers the two questions (ConPTY, Windows PowerShell 5.1): Telepy''s login key goes, the tunnel''s own stays' {
+    Must (-not (Launchers "$env:USERPROFILE\.ssh")) "a launcher is left from before: $((Launchers "$env:USERPROFILE\.ssh").Name -join ', ')"
+    $j = NewJoin 'win-leave-admin'
+    $r = RunLineAsAdminTty $j.command_windows "y`r" "$Logs\leave-admin-join.log"
+    Must (-not (Has $r.Text 'killed after 5 minutes') -and (Has $r.Text "Done: 'win-leave-admin' is connected and Telepy can log in as runneradmin")) "exit $($r.Code):`n$($r.Text)"
+    $id = (Api Get "/api/reverse/join/$($j.id)").tunnel_id
+    $script:LeaveAdminId = $id
+    WaitFor 'the tunnel online' 60 { if ((Api Get "/api/reverse/server/keys/$id").way_in.live) { 'online' } } | Out-Null
+    $l = @(Launchers "$env:USERPROFILE\.ssh")
+    Must ($l.Count -eq 1) "the administrator's launchers: $($l.Name -join ', ')"
+    $f = LauncherFacts $l[0].FullName
+    Must ($f.AuthFile -like '*administrators_authorized_keys') "the keys file is $($f.AuthFile)"
+    $before = [IO.File]::ReadAllText($f.AuthFile)
+    $acl = (& icacls.exe $f.AuthFile) -join '; '
+    Must ($before.Contains($f.Blob)) "Telepy's line is not in $($f.AuthFile)"
+    $r = RunAtConsole @('powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $l[0].FullName, '-Uninstall') @('Remove it? [y/N]::y', 'Delete it? [y/N]::n') "$Logs\uninstall-console.log"
+    Must ($r.Asked -eq 2) "asked $($r.Asked) of 2 questions (UserInteractive here: $([Environment]::UserInteractive)):`n$($r.Text)"
+    Must ($r.Code -eq 0) "exit $($r.Code):`n$($r.Text)"
+    Must (Has $r.Text 'Telepy was told that the tunnel was removed here') "Telepy was not told:`n$($r.Text)"
+    Must ((Has $r.Text "Removed Telepy's login key from") -and (Has $r.Text 'joining again with it brings back the same tunnel')) "not what was answered (yes, then no):`n$($r.Text)"
+    Must (-not (Get-ScheduledTask -TaskPath '\Telepy\' -ErrorAction SilentlyContinue)) 'a Telepy task is left'
+    Must (-not (Test-Path -LiteralPath $l[0].FullName)) 'the launcher is still there'
+    Must (Test-Path -LiteralPath $f.Key) "the tunnel's key was deleted after a no: $($f.Key)"
+    $after = [IO.File]::ReadAllText($f.AuthFile)
+    Must ($after -ceq (WithoutLine $before $f.Blob)) "the administrators' keys file is not what it was without Telepy's line:`n--- before`n$before`n--- after`n$after"
+    Must (-not (HasBom $f.AuthFile)) 'the administrators'' keys file was written with a byte-order mark'
+    $aclNow = (& icacls.exe $f.AuthFile) -join '; '
+    Must ($aclNow -eq $acl) "the file's permissions changed:`n$acl`n$aclNow"
+    $at = WaitFor 'Telepy to mark the tunnel as removed on its device' 30 { LeftAt $id }
+    "tunnel $id left_at $at; acl: $aclNow"
+    ($r.Text -split "`n" | Where-Object { $_.Trim() }) -join "`n"
+}
+
+Step 'Uninstall (Windows): joining again with the kept key is the same tunnel; telepy rm deletes it and cleans this PC' {
+    Must ([bool]$script:LeaveAdminId) 'no tunnel from the step before'
+    $j = NewJoin 'win-leave-again'
+    $r = RunLineAsAdminTty $j.command_windows "y`r" "$Logs\leave-admin-rejoin.log"
+    Must (-not (Has $r.Text 'killed after 5 minutes') -and (Has $r.Text 'is connected and Telepy can log in as runneradmin')) "exit $($r.Code):`n$($r.Text)"
+    $id = (Api Get "/api/reverse/join/$($j.id)").tunnel_id
+    Must ("$id" -eq "$($script:LeaveAdminId)") "the kept key made tunnel $id, not $($script:LeaveAdminId) again"
+    WaitFor 'the tunnel online' 60 { if ((Api Get "/api/reverse/server/keys/$id").way_in.live) { 'online' } } | Out-Null
+    # 標記有沒有清掉這裡看不到：通道連線中 left_at 一律不給（清除是伺服器的事，tests/tunnel_left.rs）。/ Whether the mark
+    # was cleared cannot be seen here: left_at is never given while the tunnel is connected (clearing it is the
+    # server's, tests/tunnel_left.rs).
+    $name = TunnelName $id
+    # 刪通道是另外給的權限，建 token 時要再確認一次。/ Deleting is a permission given apart, confirmed once more when the
+    # token is made.
+    $refused = $null
+    try { Api Post '/api/auth/tokens' @{ name = 'windows-lab-delete-unconfirmed'; scopes = @('tunnels:read', 'tunnels:delete'); tunnel_ids = $null; expires_at = (Get-Date).AddDays(1).ToString('yyyy-MM-dd') } | Out-Null } catch { $refused = "$_" }
+    Must ($refused -match 'confirm') "a token that may delete was made without the confirmation: $refused"
+    $tok = Api Post '/api/auth/tokens' @{ name = 'windows-lab-delete'; scopes = @('tunnels:read', 'tunnels:delete'); confirm = @('tunnels:delete'); tunnel_ids = $null; expires_at = (Get-Date).AddDays(1).ToString('yyyy-MM-dd') }
+    $mine = $env:TELEPY_TOKEN
+    try {
+        # 原本的 token 沒有這個權限：什麼都沒刪。/ The lab's usual token has no such permission: nothing is deleted.
+        $no = TelepyRun @('rm', $name, '--yes') 60
+        Must ($no.Code -ne 0 -and $no.Out -match 'tunnels:delete') "telepy rm without the permission: exit $($no.Code):`n$($no.Out)"
+        Must ([bool](Api Get "/api/reverse/server/keys/$id").id) 'the tunnel went without the permission'
+        $env:TELEPY_TOKEN = $tok.secret
+        $rm = TelepyRun @('rm', $name, '--yes') 180
+    } finally { $env:TELEPY_TOKEN = $mine }
+    $rm.Out | Set-Content "$Logs\telepy-rm.log"
+    Must ($rm.Code -eq 0) "telepy rm: exit $($rm.Code):`n$($rm.Out)"
+    $gone = $null
+    try { Api Get "/api/reverse/server/keys/$id" | Out-Null } catch { $gone = "$_" }
+    Must ($gone -match '404|Not Found|not found') "the tunnel is still in Telepy: $gone"
+    WaitFor 'the launcher and its ssh to stop' 45 {
+        if (-not (Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'telepy-\w+\.ps1|-NR 0:127\.0\.0\.1:' })) { 'none' }
+    } | Out-Null
+    Must (-not (Get-ScheduledTask -TaskPath '\Telepy\' -ErrorAction SilentlyContinue)) 'a Telepy task is left'
+    Must (-not (Launchers "$env:USERPROFILE\.ssh")) "a launcher is left: $((Launchers "$env:USERPROFILE\.ssh").Name -join ', ')"
+    "without the permission: $(($no.Out -split "`n" | Where-Object { $_.Trim() } | Select-Object -First 2) -join ' | ')"
+    $rm.Out
 }
 
 Step 'CLI: uninstall on Windows (telepy.exe goes; the folder and its PATH entry stay while telepy-carrier.exe is there; another program''s wintun.dll stays, an identical one too unless it is marked as Telepy''s)' {
