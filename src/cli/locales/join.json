@@ -343,9 +343,9 @@
     "ja": "Telepy の応答にデバイス用の {field} がありません。サーバーか telepy を更新してください（`telepy update`）。使われていないコマンド {id} はまだ有効です：telepy join cancel {id}",
     "zh-TW": "Telepy 的回答裡沒有給裝置用的 {field}；請更新伺服器或 telepy（`telepy update`）。沒用到的指令 {id} 還開著：telepy join cancel {id}"
   },
-  "Telepy's own key stays in authorized_keys if the uninstall kept it": {
-    "ja": "アンインストールで残した場合、Telepy 自身のキーは authorized_keys に残ります",
-    "zh-TW": "如果移除時留下了 Telepy 自己的金鑰，它會留在 authorized_keys 裡"
+  "Telepy's own key stays in authorized_keys if the uninstall on the device kept it": {
+    "ja": "デバイス側のアンインストールで残した場合、Telepy 自身のキーは authorized_keys に残ります",
+    "zh-TW": "如果在裝置上移除時留下了 Telepy 自己的金鑰，它會留在 authorized_keys 裡"
   },
   "Telepy's records": {
     "ja": "Telepy の記録",
@@ -755,21 +755,21 @@
     "ja": "Web ポートのみ",
     "zh-TW": "只走網頁 port"
   },
-  "the {keys} key Telepy installed there (for {holders}) stays in authorized_keys until removed by hand, and so does Telepy's own key if the uninstall kept it": {
-    "ja": "Telepy がそこに入れたキー {keys} 件（{holders} 用）は、手で消すまで authorized_keys に残ります。アンインストールで残した場合は Telepy 自身のキーも同じです",
-    "zh-TW": "Telepy 在那裡裝的 {keys} 把金鑰（給 {holders}）會留在 authorized_keys 裡，直到有人手動移除；如果移除時留下了 Telepy 自己的金鑰，它也一樣"
+  "the {keys} key Telepy installed there (for {holders}) stays in authorized_keys until removed by hand, and so does Telepy's own key if the uninstall on the device kept it": {
+    "ja": "Telepy がそこに入れたキー {keys} 件（{holders} 用）は、手で消すまで authorized_keys に残ります。デバイス側のアンインストールで残した場合は Telepy 自身のキーも同じです",
+    "zh-TW": "Telepy 在那裡裝的 {keys} 把金鑰（給 {holders}）會留在 authorized_keys 裡，直到有人手動移除；如果在裝置上移除時留下了 Telepy 自己的金鑰，它也一樣"
   },
-  "the {keys} key Telepy installed there stays in authorized_keys until removed by hand, and so does Telepy's own key if the uninstall kept it": {
-    "ja": "Telepy がそこに入れたキー {keys} 件は、手で消すまで authorized_keys に残ります。アンインストールで残した場合は Telepy 自身のキーも同じです",
-    "zh-TW": "Telepy 在那裡裝的 {keys} 把金鑰會留在 authorized_keys 裡，直到有人手動移除；如果移除時留下了 Telepy 自己的金鑰，它也一樣"
+  "the {keys} key Telepy installed there stays in authorized_keys until removed by hand, and so does Telepy's own key if the uninstall on the device kept it": {
+    "ja": "Telepy がそこに入れたキー {keys} 件は、手で消すまで authorized_keys に残ります。デバイス側のアンインストールで残した場合は Telepy 自身のキーも同じです",
+    "zh-TW": "Telepy 在那裡裝的 {keys} 把金鑰會留在 authorized_keys 裡，直到有人手動移除；如果在裝置上移除時留下了 Telepy 自己的金鑰，它也一樣"
   },
-  "the {keys} keys Telepy installed there (for {holders}) stay in authorized_keys until removed by hand, and so does Telepy's own key if the uninstall kept it": {
-    "ja": "Telepy がそこに入れたキー {keys} 件（{holders} 用）は、手で消すまで authorized_keys に残ります。アンインストールで残した場合は Telepy 自身のキーも同じです",
-    "zh-TW": "Telepy 在那裡裝的 {keys} 把金鑰（給 {holders}）會留在 authorized_keys 裡，直到有人手動移除；如果移除時留下了 Telepy 自己的金鑰，它也一樣"
+  "the {keys} keys Telepy installed there (for {holders}) stay in authorized_keys until removed by hand, and so does Telepy's own key if the uninstall on the device kept it": {
+    "ja": "Telepy がそこに入れたキー {keys} 件（{holders} 用）は、手で消すまで authorized_keys に残ります。デバイス側のアンインストールで残した場合は Telepy 自身のキーも同じです",
+    "zh-TW": "Telepy 在那裡裝的 {keys} 把金鑰（給 {holders}）會留在 authorized_keys 裡，直到有人手動移除；如果在裝置上移除時留下了 Telepy 自己的金鑰，它也一樣"
   },
-  "the {keys} keys Telepy installed there stay in authorized_keys until removed by hand, and so does Telepy's own key if the uninstall kept it": {
-    "ja": "Telepy がそこに入れたキー {keys} 件は、手で消すまで authorized_keys に残ります。アンインストールで残した場合は Telepy 自身のキーも同じです",
-    "zh-TW": "Telepy 在那裡裝的 {keys} 把金鑰會留在 authorized_keys 裡，直到有人手動移除；如果移除時留下了 Telepy 自己的金鑰，它也一樣"
+  "the {keys} keys Telepy installed there stay in authorized_keys until removed by hand, and so does Telepy's own key if the uninstall on the device kept it": {
+    "ja": "Telepy がそこに入れたキー {keys} 件は、手で消すまで authorized_keys に残ります。デバイス側のアンインストールで残した場合は Telepy 自身のキーも同じです",
+    "zh-TW": "Telepy 在那裡裝的 {keys} 把金鑰會留在 authorized_keys 裡，直到有人手動移除；如果在裝置上移除時留下了 Telepy 自己的金鑰，它也一樣"
   },
   "they lose this tunnel and keep their others": {
     "ja": "このトンネルにはアクセスできなくなり、ほかのトンネルはそのままです",

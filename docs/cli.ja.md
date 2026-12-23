@@ -115,18 +115,20 @@ telepy が管理者しか変更できないフォルダーにある場合（イ�
 
 `telepy doctor` はバージョンと、新しいものが出ているかどうかを表示します（警告であり、失敗にはなりません）。自分でビルドした telepy は、自分からは確認しません。
 
-### telepy を削除する
+### telepy CLI を削除する
+
+ここで削除するのは `telepy` コマンドで、トンネルではありません。トンネルは Telepy に残り、このコンピューターで動いているものも動き続けます。トンネルの削除には `telepy rm <tunnel>` か Web を使います。トンネルを、それが動いているデバイスから外す方法は [Linux・macOS](./device-join.ja.md#削除する) または [Windows](./device-join.ja.md#先に試す残るもの削除) を参照してください。
 
 ```sh
 telepy uninstall --dry-run   # 一覧だけ：何が消えて何が残るか
 telepy uninstall             # 一覧を出し、ssh 設定の扱いを聞いてから「Remove …? [y/N]」
 ```
 
-`telepy uninstall` は何かに触れる前に、telepy がこのコンピューターに置いたものをすべて一覧にします。ssh ホストは 1 台ずつ 1 行で、ほかにサインイン、設定フォルダー、`~/.ssh/telepy` の作業ファイル、Telepy VPN サービス、シェルの起動ファイルにある補完の行、telepy 本体が並びます。
+`telepy uninstall` は何かに触れる前に、CLI がこのコンピューターに置いたものをすべて一覧にします。ssh ホストは 1 台ずつ 1 行で、ほかにサインイン、設定フォルダー、`~/.ssh/telepy` の作業ファイル、Telepy VPN サービス、シェルの起動ファイルにある補完の行、telepy 本体が並びます。
 
-ssh 設定は 2 通りから選べます。既定の**残す**では、ホストはそのまま残り、サーバーのブロックから `telepy _carrier` の段を外して Telepy の SSH ポートに直接つなぎます。telepy がなくなっても `ssh <デバイス>` や VS Code はそのまま使えます。**削除**（`r`、または `--purge`）は `~/.ssh/telepy.conf`、`~/.ssh/telepy.d` のファイル、`~/.ssh/config` の Include と Telepy のブロック、`~/.ssh/telepy_known_hosts` を消します。自分で書いた行は残ります。変更したファイルには `.bak` が残ります。
+ssh 設定は 2 通りから選べます。既定の**残す**では、ホストはそのまま残り、サーバーのブロックから `telepy _carrier` の段を外して Telepy の SSH ポートに直接つなぎます。CLI がなくなっても `ssh <デバイス>` や VS Code はそのまま使えます。**削除**（`r`、または `--purge`）は `~/.ssh/telepy.conf`、`~/.ssh/telepy.d` のファイル、`~/.ssh/config` の Include と Telepy のブロック、`~/.ssh/telepy_known_hosts` を消します。自分で書いた行は残ります。このコンピューターのトンネルが最後のファイルで Telepy を確認している間は（1 行のコマンドで追加した Windows PC がそうです）、それも残します。変更したファイルには `.bak` が残ります。
 
-Web からの CLI サインインは最後にサーバー側で取り消します。API トークンは API ページで取り消すまで有効です。VPN サービスと `/usr/local/bin` の telepy には管理者権限が要るので、sudo（または Windows の確認）が聞いてくることがあります。VPN サービスを外せなかったときは telepy も残すので、もう一度実行できます。Homebrew や `cargo install` で入れた telepy は、それらのツールに任せます。`--yes` なら確認しません。
+Web からの CLI サインインは最後にサーバー側で取り消します。API トークンは API ページで取り消すまで有効です。VPN サービスと `/usr/local/bin` の telepy には管理者権限が要るので、sudo（または Windows の確認）が聞いてくることがあります。VPN サービスを外せなかったときは CLI も残すので、もう一度実行できます。Homebrew や `cargo install` で入れた telepy は、それらのツールに任せます。`--yes` なら確認しません。
 
 ### Tab 補完
 

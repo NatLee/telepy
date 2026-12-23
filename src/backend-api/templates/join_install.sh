@@ -2469,7 +2469,7 @@ main() {
     say ""
     say "Files: $FILES"
     say "Settings: $RECORD"
-    say "Uninstall: $UNINSTALL_HOW"
+    say "Remove this tunnel from this device: $UNINSTALL_HOW"
     [ -n "$LOGS" ] && say "Logs: $LOGS"
     [ -n "$NO_LOGS" ] && say "Logs: $NO_LOGS"
     say ""

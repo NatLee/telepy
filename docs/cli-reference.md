@@ -72,7 +72,7 @@ In a terminal, a command that lacks only *which one* shows a list to pick from i
 | `telepy doctor` | Check the server, the sign-in, scopes, expiry, the local ssh tools and the version; `--json` | — |
 | `telepy language [en\|zh-TW\|ja\|auto]` | The language telepy speaks to you; without one, a menu (in a pipe, the code of the current one). `auto` follows this computer. No sign-in needed | — |
 | `telepy update` | Update telepy; `--check`, `--to <version>` | — |
-| `telepy uninstall` | Remove telepy from this computer after listing everything it put here; `--dry-run`, `--yes`, `--purge` (ssh hosts too) | — |
+| `telepy uninstall` | Remove the telepy CLI from this computer after listing everything it put here; your tunnels stay (`telepy rm` deletes one); `--dry-run`, `--yes`, `--purge` (ssh hosts too) | — |
 | `telepy completions [shell]` | Print the Tab completion script for bash, zsh, fish, powershell or elvish; without a shell, which line to add where | — |
 | `telepy examples [topic\|command\|words]` | Examples by topic (`forward`, `network`…), by command (`lan wake`) or by any words (`copy folder`); without one, the examples by topic to look through, a page each (in a pipe, the topics). A terminal shows them with your own names in place of `<tunnel>` and the like, taken from what `telepy ls` last showed; a pipe gets them as they are. `--output` adds what each example prints. No sign-in needed | — |
 

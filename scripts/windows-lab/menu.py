@@ -10,6 +10,9 @@ level further down, Esc back up), and a list several are ticked in (Space, Ctrl+
 import http.server
 import json
 import os
+import pathlib
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -105,6 +108,33 @@ def check(name, url, args, steps, code, want, never="Esc cancel", menus=1, witho
     assert want in text and never not in text, f"{name}: {text!r}"
 
 
+def uninstall_keeps_what_a_tunnel_reads():
+    """`telepy uninstall --purge` 在一台也是裝置的電腦上：通道的啟動腳本還要用的 telepy_known_hosts 留著，沒有通道時才刪。
+    在暫時的家目錄裡、用 telepy.exe 的一份複本跑（它最後會刪掉自己）；真的 VPN 服務不碰。
+
+    `telepy uninstall --purge` on a PC that is a device too: the telepy_known_hosts the tunnel's launcher reads stays, and
+    goes only when no tunnel needs it. In a scratch home, with a copy of telepy.exe (it deletes itself at the end)."""
+    for tunnel in (True, False):
+        home = pathlib.Path(tempfile.mkdtemp())
+        ssh = home / ".ssh"
+        ssh.mkdir()
+        exe = home / "bin" / "telepy.exe"
+        exe.parent.mkdir()
+        shutil.copy2(sys.argv[1], exe)
+        (ssh / "telepy.conf").write_text("# >>> telepy srv >>>\nHost srv\n    HostName 127.0.0.1\n# <<< telepy srv <<<\n")
+        (ssh / "telepy_known_hosts").write_text("srv ssh-ed25519 AAAA\n")
+        launcher = ssh / "telepy-ab12cd34.ps1"
+        if tunnel:
+            launcher.write_text(f"$SshArgs = '-o StrictHostKeyChecking=yes -o UserKnownHostsFile={(ssh / 'telepy_known_hosts').as_posix()}'\n", encoding="ascii")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("TELEPY_")}
+        env.update(USERPROFILE=str(home), HOME=str(home), APPDATA=str(home / "AppData"), TELEPY_LANG="en", TELEPY_NO_KEYRING="1", TELEPY_NO_UPDATE_CHECK="1", TELEPY_UNINSTALL_SKIP_SERVICE="1")
+        done = subprocess.run([str(exe), "uninstall", "--yes", "--purge"], env=env, capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL, timeout=60)
+        print(f"=== uninstall --purge, a tunnel on this PC: {tunnel}: exit {done.returncode}\n{done.stderr}{done.stdout}", flush=True)
+        assert done.returncode == 0 and "Removed the telepy CLI" in done.stdout, "uninstall failed"
+        assert (ssh / "telepy_known_hosts").exists() == tunnel, "telepy_known_hosts"
+        assert launcher.exists() == tunnel and not (ssh / "telepy.conf").exists(), "the tunnel's launcher stays, Telepy's hosts go"
+
+
 def main():
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -139,6 +169,7 @@ def main():
     # `telepy examples`: the list, a page, the next one, Esc back to the list, Esc to leave; the other screen is gone to once for all of it.
     check("examples: a page, the next one and back", url, ["examples"], [("Enter show it", "\r"), ("1 / 15", "\x1b[C"), ("2 / 15", "\x1b"), ("Enter show it", "\x1b")], 130, "", never="Enter print it")
     check("examples: Enter prints the one that is open", url, ["examples"], [("Enter show it", "\r"), ("Enter print it", "\r")], 0, "telepy ls", never="Enter print it")
+    uninstall_keeps_what_a_tunnel_reads()
     print("the menus work in a Windows console")
 
 

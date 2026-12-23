@@ -206,9 +206,9 @@ pub enum ConfigAction {
         #[arg(long)]
         take_over: bool,
     },
-    /// Take tunnels out of the installed hosts
+    /// Take tunnels out of your ssh config (the tunnels stay)
     ///
-    /// Only the file `config install` wrote changes; with --all it is deleted.
+    /// Only the file `config install` wrote changes; with --all it is deleted. `telepy rm <tunnel>` deletes a tunnel.
     #[command(visible_alias = "rm")]
     Remove {
         /// Tunnels (names or ids); omit with --all, or in a terminal to tick them in a list

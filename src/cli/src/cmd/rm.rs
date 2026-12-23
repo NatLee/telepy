@@ -156,11 +156,11 @@ pub(crate) fn impact_lines(check: &Value, keep_device: bool, now: i64) -> Vec<(&
         }
         let holders = holders.join(ts!(", "));
         let stay = match (keys, holders.is_empty()) {
-            (0, _) => ts!("Telepy's own key stays in authorized_keys if the uninstall kept it").to_string(),
-            (1, true) => tr!("the {keys} key Telepy installed there stays in authorized_keys until removed by hand, and so does Telepy's own key if the uninstall kept it"),
-            (1, false) => tr!("the {keys} key Telepy installed there (for {holders}) stays in authorized_keys until removed by hand, and so does Telepy's own key if the uninstall kept it"),
-            (_, true) => tr!("the {keys} keys Telepy installed there stay in authorized_keys until removed by hand, and so does Telepy's own key if the uninstall kept it"),
-            (_, false) => tr!("the {keys} keys Telepy installed there (for {holders}) stay in authorized_keys until removed by hand, and so does Telepy's own key if the uninstall kept it"),
+            (0, _) => ts!("Telepy's own key stays in authorized_keys if the uninstall on the device kept it").to_string(),
+            (1, true) => tr!("the {keys} key Telepy installed there stays in authorized_keys until removed by hand, and so does Telepy's own key if the uninstall on the device kept it"),
+            (1, false) => tr!("the {keys} key Telepy installed there (for {holders}) stays in authorized_keys until removed by hand, and so does Telepy's own key if the uninstall on the device kept it"),
+            (_, true) => tr!("the {keys} keys Telepy installed there stay in authorized_keys until removed by hand, and so does Telepy's own key if the uninstall on the device kept it"),
+            (_, false) => tr!("the {keys} keys Telepy installed there (for {holders}) stay in authorized_keys until removed by hand, and so does Telepy's own key if the uninstall on the device kept it"),
         };
         tr!("its tunnel service was already uninstalled there {when}, so there is no service to remove; Telepy cannot reach it: {stay}")
     } else if keep_device && online {
@@ -428,7 +428,7 @@ mod tests {
         for keep in [false, true] {
             let text = impact_lines(&gone, keep, NOW).last().map(|(_, t)| t.clone()).unwrap_or_default();
             assert!(text.starts_with("its tunnel service was already uninstalled there 5m ago, so there is no service to remove") && !text.contains("telepy-k7m2q9xd"), "{text}");
-            assert!(text.ends_with("Telepy cannot reach it: Telepy's own key stays in authorized_keys if the uninstall kept it"), "{text}");
+            assert!(text.ends_with("Telepy cannot reach it: Telepy's own key stays in authorized_keys if the uninstall on the device kept it"), "{text}");
         }
         // Telepy 替人裝的金鑰，裝置上的移除不會碰：說出還有幾把、在哪些帳號。/ Keys Telepy installed for people are not
         // touched by an uninstall on the device: how many are still there, and for which accounts.

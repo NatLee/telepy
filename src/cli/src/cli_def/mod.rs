@@ -333,9 +333,9 @@ pub enum Cmd {
     ///
     /// English, Traditional Chinese or Japanese. Nothing chosen: the one of this computer. A pipe, --plain and --json stay in English, so scripts read the same words everywhere. TELEPY_LANG=en (zh-TW, ja) sets it for one run.
     Language(lang::LanguageArgs),
-    /// Remove telepy from this computer
+    /// Remove the telepy CLI from this computer (your tunnels stay)
     ///
-    /// It lists everything it put here first (ssh config, sign-in, settings, the VPN service, the completion line, telepy itself) and asks.
+    /// The telepy command goes, with what it put on this computer (sign-in, settings, the VPN service, the completion line): everything is listed first, then it asks. Your tunnels are not touched: they stay in Telepy, and one that runs on this computer keeps running. `telepy rm <tunnel>` deletes a tunnel.
     Uninstall(UninstallArgs),
     /// Tab completion for your shell, tunnel names included
     ///

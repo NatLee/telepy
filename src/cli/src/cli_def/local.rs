@@ -167,10 +167,10 @@ pub struct UninstallArgs {
     /// Only show the list; change nothing
     #[arg(long)]
     pub dry_run: bool,
-    /// Don't ask (the ssh config is kept working without telepy unless --purge)
+    /// Don't ask (the ssh config is kept working without the CLI unless --purge)
     #[arg(long, short = 'y')]
     pub yes: bool,
-    /// Remove Telepy's hosts from your ssh config too (~/.ssh/telepy.conf, the Include, blocks in ~/.ssh/config, telepy_known_hosts) instead of keeping them working without telepy
+    /// Remove Telepy's hosts from your ssh config too (~/.ssh/telepy.conf, the Include, blocks in ~/.ssh/config, telepy_known_hosts) instead of keeping them working without the CLI
     #[arg(long)]
     pub purge: bool,
 }

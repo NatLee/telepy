@@ -187,9 +187,9 @@
     "zh-TW": "把一台裝置從 ~/.ssh/config 拿掉",
     "ja": "デバイスを ~/.ssh/config から外す"
   },
-  "Only the file config install wrote changes; config update leaves the tunnel out from then on. Without a tunnel, a terminal lists them to tick; --all removes the whole file.": {
-    "zh-TW": "只改 config install 寫的那個檔；之後 config update 也不會把這條通道放回來。不填通道的話，在終端機裡會列出來讓你勾；--all 會刪掉整個檔。",
-    "ja": "変わるのは config install の書いたファイルだけで、以後 config update もそのトンネルを戻しません。トンネルを省略すると、ターミナルでは一覧からチェックして選べます。--all でファイルごと削除します。"
+  "The tunnel itself stays in Telepy: only the file config install wrote changes, and config update leaves the tunnel out from then on. Without a tunnel, a terminal lists them to tick; --all removes the whole file.": {
+    "zh-TW": "通道本身還在 Telepy：只改 config install 寫的那個檔，之後 config update 也不會把這條通道放回來。不填通道的話，在終端機裡會列出來讓你勾；--all 會刪掉整個檔。",
+    "ja": "トンネル自体は Telepy に残ります。変わるのは config install の書いたファイルだけで、以後 config update もそのトンネルを戻しません。トンネルを省略すると、ターミナルでは一覧からチェックして選べます。--all でファイルごと削除します。"
   },
   "Simplify your ~/.ssh/config": {
     "zh-TW": "簡化你的 ~/.ssh/config",
@@ -855,13 +855,13 @@
     "zh-TW": "裝那一版而不是最新版，跟每次更新一樣會核對它的 SHA-256。",
     "ja": "最新版ではなくそのリリースを入れます。ほかの更新と同じく SHA-256 を確認します。"
   },
-  "Remove telepy from this computer": {
-    "zh-TW": "把 telepy 從這台電腦移除",
-    "ja": "このコンピューターから telepy を削除する"
+  "Remove the telepy CLI from this computer": {
+    "zh-TW": "移除這台電腦上的 telepy CLI",
+    "ja": "このコンピューターから telepy CLI を削除する"
   },
-  "Shows everything telepy put on this computer first, each ssh host on its own row, and asks. The hosts stay usable without telepy (the server block drops the telepy hop); --purge removes them instead; --yes doesn't ask.": {
-    "zh-TW": "先列出 telepy 放在這台電腦上的每樣東西（ssh 主機一台一列）再問你。主機預設留著、不靠 telepy 也能用（伺服器區塊拿掉 telepy 那一跳）；--purge 改成拿掉它們；--yes 不問。",
-    "ja": "telepy がこのコンピューターに置いたものを先にすべて一覧にし（ssh ホストは 1 台ずつ）、確認してから削除します。ホストは telepy なしで使えるように残ります（サーバーのブロックから telepy の段を外します）。--purge なら削除し、--yes なら確認しません。"
+  "Your tunnels stay, and one that runs on this computer keeps running; telepy rm deletes a tunnel. Everything the CLI put on this computer is listed first, each ssh host on its own row, then it asks. The hosts stay usable without the CLI (the server block drops the telepy hop); --purge removes them instead; --yes doesn't ask.": {
+    "zh-TW": "你的通道都還在，在這台電腦上跑的也照常運作；要刪除通道請用 telepy rm。會先列出 CLI 放在這台電腦上的每樣東西（ssh 主機一台一列）再問你。主機預設留著、不靠 CLI 也能用（伺服器區塊拿掉 telepy 那一跳）；--purge 改成拿掉它們；--yes 不問。",
+    "ja": "トンネルは残り、このコンピューターで動いているものも動き続けます。トンネルを削除するのは telepy rm です。CLI がこのコンピューターに置いたものを先にすべて一覧にし（ssh ホストは 1 台ずつ）、確認してから削除します。ホストは CLI なしで使えるように残ります（サーバーのブロックから telepy の段を外します）。--purge なら削除し、--yes なら確認しません。"
   },
   "Your API tokens": {
     "zh-TW": "你的 API token",

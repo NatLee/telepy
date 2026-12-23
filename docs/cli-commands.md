@@ -168,7 +168,7 @@ telepy config install box nas              # these two; kept in ~/.ssh/telepy.d/
 telepy config install --all                # every tunnel you can use, new ones included once config update runs
 telepy config update                       # bring the file up to date: new, renamed and deleted tunnels, changed accounts and keys
 telepy config update --check               # report only; exit 1 when something would change (a login script, a cron job)
-telepy config remove nas                   # take one out; update leaves it out from then on
+telepy config remove nas                   # take one out of your ssh config (the tunnel stays); update leaves it out from then on
 telepy config install --all --file ~/.ssh/config   # into one file only, the way it worked before (update leaves it alone)
 ```
 

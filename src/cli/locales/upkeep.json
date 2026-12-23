@@ -1,11 +1,11 @@
 {
-  "\nRemove telepy and everything listed above? [y/N] ": {
-    "ja": "\ntelepy と上に挙げたものをすべて削除しますか？[y/N] ",
-    "zh-TW": "\n要移除 telepy 與上面列出的所有東西嗎？[y/N] "
+  "\nRemove the telepy CLI and what is marked - above? Your tunnels stay. [y/N] ": {
+    "ja": "\ntelepy CLI と、上で - の付いたものを削除しますか？トンネルは残ります。[y/N] ",
+    "zh-TW": "\n要移除 telepy CLI 和上面標了 - 的東西嗎？你的通道都還在。[y/N] "
   },
-  "\nSSH config: [k] keep it working without telepy  [r] remove Telepy's hosts  (k): ": {
-    "ja": "\nSSH config：[k] telepy なしで使えるように残す  [r] Telepy のホストを削除  （k）：",
-    "zh-TW": "\nSSH config：[k] 保留，沒有 telepy 也能用  [r] 移除 Telepy 的主機  （k）："
+  "\nSSH config: [k] keep it working without the CLI  [r] remove Telepy's hosts  (k): ": {
+    "ja": "\nSSH config：[k] CLI なしで使えるように残す  [r] Telepy のホストを削除  （k）：",
+    "zh-TW": "\nSSH config：[k] 保留，沒有 CLI 也能用  [r] 移除 Telepy 的主機  （k）："
   },
   "\"{0}\" ({1}) is in Telepy": {
     "ja": "「{0}」（{1}）は Telepy にあります",
@@ -55,9 +55,9 @@
     "ja": "新しい telepy を探しています",
     "zh-TW": "正在找新版的 telepy"
   },
-  "No terminal to ask in: run `telepy uninstall --yes` (keeps the ssh config working without telepy) or add --purge.": {
-    "ja": "尋ねるためのターミナルがありません：`telepy uninstall --yes` を実行するか（ssh config は telepy なしで使えるように残します）、--purge を付けてください。",
-    "zh-TW": "沒有終端機可以問：請執行 `telepy uninstall --yes`（保留 ssh config，沒有 telepy 也能用），或加上 --purge。"
+  "No terminal to ask in: run `telepy uninstall --yes` (keeps the ssh config working without the CLI) or add --purge.": {
+    "ja": "尋ねるためのターミナルがありません：`telepy uninstall --yes` を実行するか（ssh config は CLI なしで使えるように残します）、--purge を付けてください。",
+    "zh-TW": "沒有終端機可以問：請執行 `telepy uninstall --yes`（保留 ssh config，沒有 CLI 也能用），或加上 --purge。"
   },
   "No terminal to ask in: run `telepy uninstall --yes` to go ahead.": {
     "ja": "尋ねるためのターミナルがありません：続けるには `telepy uninstall --yes` を実行してください。",
@@ -75,13 +75,13 @@
     "ja": "サーバーに接続しています",
     "zh-TW": "正在連線到伺服器"
   },
-  "Removed telepy from {0}.": {
-    "ja": "{0} から telepy を削除しました。",
-    "zh-TW": "已從 {0} 移除 telepy。"
-  },
   "Removed the completion line from {file} (the old file is {file}.telepy.bak).": {
     "ja": "{file} から補完の行を削除しました（古いファイルは {file}.telepy.bak です）。",
     "zh-TW": "已從 {file} 拿掉補全那一行（舊檔是 {file}.telepy.bak）。"
+  },
+  "Removed the telepy CLI ({0}). Your tunnels stay as they are.": {
+    "ja": "telepy CLI（{0}）を削除しました。トンネルはそのままです。",
+    "zh-TW": "已移除 telepy CLI（{0}）。你的通道都沒有變動。"
   },
   "SSH config": {
     "ja": "SSH config",
@@ -126,6 +126,14 @@
   "The next telepy vpn tries again; or replace it by hand: telepy vpn-service install": {
     "ja": "次の telepy vpn でもう一度試します。または手で置き換えてください：telepy vpn-service install",
     "zh-TW": "下次 telepy vpn 會再試；或自己替換：telepy vpn-service install"
+  },
+  "The telepy CLI itself stays: it was installed with {how}.": {
+    "ja": "telepy CLI 自体は残します：{how} でインストールされています。",
+    "zh-TW": "telepy CLI 本身保留：它是用 {how} 安裝的。"
+  },
+  "This removes the telepy CLI from this computer. Your tunnels stay, and one that runs here keeps running; `telepy rm <tunnel>` is what deletes a tunnel.": {
+    "ja": "このコンピューターから telepy CLI を削除します。トンネルは残り、ここで動いているものも動き続けます。トンネルを削除するのは `telepy rm <tunnel>` です。",
+    "zh-TW": "這會移除這台電腦上的 telepy CLI。你的通道都不受影響，在這台電腦上跑的也照常運作；要刪除通道，用的是 `telepy rm <tunnel>`。"
   },
   "Updated {0} from {VERSION} to {version} ({reported}).": {
     "ja": "{0} を {VERSION} から {version} に更新しました（{reported}）。",
@@ -211,13 +219,13 @@
     "ja": "Web ポート、次に SSH ポート（以前のインストール：もう一度 `telepy config install` を実行してください）",
     "zh-TW": "先走網頁 port，再走 SSH port（舊的安裝：請再執行一次 `telepy config install`）"
   },
-  "kept, work without telepy: {0}": {
-    "ja": "残す。telepy なしでも使えます：{0}",
-    "zh-TW": "保留，沒有 telepy 也能用：{0}"
+  "kept, work without the CLI: {0}": {
+    "ja": "残す。CLI なしでも使えます：{0}",
+    "zh-TW": "保留，沒有 CLI 也能用：{0}"
   },
-  "kept, works without telepy": {
-    "ja": "残す。telepy なしでも使えます",
-    "zh-TW": "保留，沒有 telepy 也能用"
+  "kept, works without the CLI": {
+    "ja": "残す。CLI なしでも使えます",
+    "zh-TW": "保留，沒有 CLI 也能用"
   },
   "kept: {0} (an older telepy's, in a folder Windows' ssh doesn't read; remove them by hand unless Git Bash's ssh uses them)": {
     "ja": "残す：{0}（以前の telepy のもので、Windows の ssh が読まないフォルダーにあります。Git Bash の ssh が使っていなければ手で削除してください）",
@@ -311,10 +319,6 @@
     "ja": "telepy はまだ {exe} にあります。次のコマンドで削除してください：sudo rm {exe}",
     "zh-TW": "telepy 還在 {exe}；請用這個指令移除：sudo rm {exe}"
   },
-  "telepy itself stays: it was installed with {how}.": {
-    "ja": "telepy 自体は残します：{how} でインストールされています。",
-    "zh-TW": "telepy 本身保留：它是用 {how} 安裝的。"
-  },
   "telepy keeps them under {0} now. Remove them unless another ssh (Git Bash's) uses them.": {
     "ja": "今の telepy は {0} の下に置きます。ほかの ssh（Git Bash のもの）が使っていなければ削除してください。",
     "zh-TW": "telepy 現在把它們放在 {0}。除非有別的 ssh（Git Bash 的）在用，否則請刪掉。"
@@ -343,9 +347,9 @@
     "ja": "Telepy の VPN サービス（管理者権限が必要）",
     "zh-TW": "Telepy 的 VPN 服務（需要管理員權限）"
   },
-  "the Telepy VPN service is still installed, so telepy stays too; run telepy uninstall again": {
-    "ja": "Telepy の VPN サービスがまだインストールされているため、telepy も残します。もう一度 telepy uninstall を実行してください",
-    "zh-TW": "Telepy 的 VPN 服務還裝著，所以 telepy 也先留著；請再執行一次 telepy uninstall"
+  "the Telepy VPN service is still installed, so the telepy CLI stays too; run telepy uninstall again": {
+    "ja": "Telepy の VPN サービスがまだインストールされているため、telepy CLI も残します。もう一度 telepy uninstall を実行してください",
+    "zh-TW": "Telepy 的 VPN 服務還裝著，所以 telepy CLI 也先留著；請再執行一次 telepy uninstall"
   },
   "the new binary didn't start ({why}), and the one you had could not be put back at {0}: it is {1}": {
     "ja": "新しい実行ファイルが起動しませんでした（{why}）。元のものを {0} に戻せませんでした。元のものは {1} にあります",
@@ -506,6 +510,10 @@
   "{e} ({left} day(s) left)": {
     "ja": "{e}（残り {left} 日）",
     "zh-TW": "{e}（剩 {left} 天）"
+  },
+  "{file} is kept: a tunnel on this computer checks Telepy with it ({0})": {
+    "ja": "{file} は残します：このコンピューターのトンネルが Telepy の確認に使っています（{0}）",
+    "zh-TW": "保留 {file}：這台電腦上有通道用它確認 Telepy 的身分（{0}）"
   },
   "{server} (the API token keeps working until you revoke it on the API page)": {
     "ja": "{server}（API トークンは API ページで取り消すまで使えます）",

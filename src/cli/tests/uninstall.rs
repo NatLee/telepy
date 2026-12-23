@@ -88,14 +88,50 @@ fn dry_run_lists_every_host_and_changes_nothing() {
     let o = run(h, &exe, &["uninstall", "--dry-run"]);
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(o.status.success(), "{err}");
-    for want in [SERVER, "box", "nas", "kept, works without telepy", "~/.config/telepy", "~/.ssh/telepy", "~/.zshrc line 2", "~/bin/telepy", "--purge"] {
+    for want in [SERVER, "box", "nas", "kept, works without the CLI", "~/.config/telepy", "~/.ssh/telepy", "~/.zshrc line 2", "~/bin/telepy", "--purge"] {
         assert!(err.contains(want), "{want}: {err}");
     }
+    // 先說清楚移除的是哪一個：CLI，不是通道（裝置上那支腳本的 `uninstall` 才是通道）。
+    // Which of the two goes is said first: the CLI, not a tunnel (that is the `uninstall` of the script on a device).
+    assert!(err.starts_with("This removes the telepy CLI from this computer. Your tunnels stay") && err.contains("telepy rm <tunnel>"), "{err}");
     assert_eq!(snapshot(h), before, "nothing changed");
     let o = run(h, &exe, &["uninstall", "--dry-run", "--purge"]);
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.contains("removed") && err.contains("~/.ssh/telepy_known_hosts"), "{err}");
     assert_eq!(snapshot(h), before);
+}
+
+/// 同一台電腦上還有通道在用共用的 known_hosts（Windows 的加入都是；Unix 較早的安裝）：--purge 也留著它，清單說明原因。
+/// 刪掉的話那條通道下次重連就認不得 Telepy，從此離線。別人的檔、使用者自己的 ssh 設定提到它都不算。
+/// A tunnel on the same computer still reads the shared known_hosts (every join on Windows does, and older installs on
+/// Unix): --purge keeps it too, and the list says why. Without it that tunnel would no longer know Telepy at its next
+/// reconnect and stay offline. Somebody else's file, or the user's own ssh config naming it, does not count.
+#[test]
+fn a_tunnel_on_this_computer_keeps_the_host_keys_it_reads() {
+    let reads = "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=C:/Users/me/.ssh/telepy_known_hosts";
+    for (file, text, kept) in [
+        (".ssh/telepy-ab12cd34.ps1", reads, true),
+        (".config/systemd/user/telepy-tunnel-3.service", reads, true),
+        ("Library/LaunchAgents/com.telepy.tunnel.plist", reads, true),
+        // 服務的名稱可以自己取。/ A service's name can be chosen.
+        (".config/systemd/user/office-link.service", reads, true),
+        (".ssh/telepy-ab12cd34.sh", "ssh -o UserKnownHostsFile=/home/me/.ssh/telepy-ab12cd34.known_hosts", false),
+        (".ssh/backup.sh", reads, false),
+        (".ssh/my-telepy-setup.sh", reads, false),
+        (".ssh/telepy-notes.txt", reads, false),
+    ] {
+        let (t, exe) = home();
+        let h = t.path();
+        std::fs::create_dir_all(h.join(file).parent().unwrap()).unwrap();
+        std::fs::write(h.join(file), text).unwrap();
+        let o = run(h, &exe, &["uninstall", "--yes", "--purge"]);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.success(), "{file}: {err}");
+        assert_eq!(h.join(".ssh/telepy_known_hosts").exists(), kept, "{file}: {err}");
+        assert_eq!(err.contains("is kept: a tunnel on this computer checks Telepy with it"), kept, "{file}: {err}");
+        assert_eq!(read(h.join(file)), text, "{file}: the tunnel's own file is never touched");
+        assert!(!h.join(".ssh/telepy.conf").exists(), "{file}: the rest of --purge happens all the same");
+    }
 }
 
 #[test]
@@ -118,7 +154,7 @@ fn keeping_the_ssh_config_working_without_telepy() {
     let config = read(h.join(".ssh/config"));
     let o = run(h, &exe, &["uninstall", "--yes"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    assert!(String::from_utf8_lossy(&o.stdout).contains("Removed telepy"), "{}", String::from_utf8_lossy(&o.stdout));
+    assert!(String::from_utf8_lossy(&o.stdout).contains("Removed the telepy CLI (~/bin/telepy). Your tunnels stay as they are."), "{}", String::from_utf8_lossy(&o.stdout));
     let kept = read(h.join(".ssh/telepy.conf"));
     assert!(!kept.contains("_carrier") && !kept.contains("ServerAliveInterval") && kept.contains("Host box") && kept.contains("Host nas") && kept.contains("Port 24242"), "{kept}");
     assert_eq!(read(h.join(".ssh/telepy.conf.bak")), conf());

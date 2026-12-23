@@ -168,7 +168,7 @@ telepy config install box nas              # この 2 台。~/.ssh/telepy.d/ に
 telepy config install --all                # 使えるすべてのトンネル。新しいものも config update で入る
 telepy config update                       # ファイルを最新にする：追加・名前変更・削除されたトンネル、変わったアカウントと鍵
 telepy config update --check               # 報告だけ。変更があれば終了コード 1（ログインスクリプト、cron）
-telepy config remove nas                   # 1 台外す。以後 update も戻さない
+telepy config remove nas                   # ssh の設定から 1 台外す（トンネルは残る）。以後 update も戻さない
 telepy config install --all --file ~/.ssh/config   # 1 つのファイルだけに書く、以前と同じやり方（update は触れない）
 ```
 

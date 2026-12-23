@@ -212,7 +212,7 @@ export const webhooks: Record<keyof typeof source, string> = {
     "webhooks.ev.tunnelIpChanged": "裝置換了 IP",
     "webhooks.ev.tunnelIpChangedHint": "裝置從另一家網路業者或另一個國家的公網 IP 連上來：可能搬了地方、換了業者，也可能金鑰被複製。同一家業者換發的新位址只記在日誌裡。伺服器沒有 IP 資料時分不出來，每次換位址都算。",
     "webhooks.ev.tunnelLeft": "通道在裝置上被移除了",
-    "webhooks.ev.tunnelLeftHint": "有人在裝置上執行了解除安裝，裝置在離開前告訴了 Telepy。通道還留在 Telepy，標成已移除，直到擁有者刪除或它再連上來。每條通道一小時最多一次。",
+    "webhooks.ev.tunnelLeftHint": "有人在裝置上移除了這條通道的服務，裝置在離開前告訴了 Telepy。通道還留在 Telepy，標成已移除，直到擁有者刪除或它再連上來。每條通道一小時最多一次。",
     "webhooks.ev.tunnelHostKeyChanged": "裝置的 host key 變了",
     "webhooks.ev.tunnelHostKeyChangedHint": "裝置出示了不同的 SSH host key，擁有者確認之前 Telepy 會擋下連線。",
     "webhooks.ev.deviceClaimAttempt": "別的帳號想接管裝置",

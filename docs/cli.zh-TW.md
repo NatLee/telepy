@@ -115,18 +115,20 @@ telepy update --to v2.9.0    # 指定某個發行版（也能用來退回舊版�
 
 `telepy doctor` 會顯示版本，以及有沒有新版（只是警告，不算失敗）。自己建置的 telepy 不會主動檢查。
 
-### 移除 telepy
+### 移除 telepy CLI
+
+這裡移除的是 `telepy` 這個指令，不是通道。你的通道都還在 Telepy，在這台電腦上跑的也照常運作。要刪除通道，用 `telepy rm <tunnel>` 或網頁；要把通道從執行它的裝置上拿掉，看 [Linux、macOS](./device-join.zh-TW.md#移除) 或 [Windows](./device-join.zh-TW.md#先測留下什麼移除) 的做法。
 
 ```sh
 telepy uninstall --dry-run   # 只看列表：哪些會拿掉、哪些留著
 telepy uninstall             # 先列出來，問 ssh 設定要怎麼處理，再問「Remove …? [y/N]」
 ```
 
-`telepy uninstall` 動手之前，會先列出 telepy 放在這台電腦上的每樣東西。ssh 主機一台一列，另外還有登入、設定資料夾、`~/.ssh/telepy` 裡的工作檔、Telepy VPN 服務、shell 設定檔裡的補全那一行，以及 telepy 自己。
+`telepy uninstall` 動手之前，會先列出 CLI 放在這台電腦上的每樣東西。ssh 主機一台一列，另外還有登入、設定資料夾、`~/.ssh/telepy` 裡的工作檔、Telepy VPN 服務、shell 設定檔裡的補全那一行，以及 telepy 自己。
 
-ssh 設定有兩種處理方式可以選。**保留**是預設：主機都留著，伺服器區塊拿掉 `telepy _carrier` 那一跳、改成直接連 Telepy 的 SSH port，所以沒有 telepy 之後，`ssh <裝置>` 和 VS Code 照樣能用。**移除**（按 `r`，或加 `--purge`）會拿掉 `~/.ssh/telepy.conf`、`~/.ssh/telepy.d` 裡的檔、`~/.ssh/config` 裡的 Include 和 Telepy 區塊，以及 `~/.ssh/telepy_known_hosts`；你自己寫的設定都會留著。改到的檔案都會留 `.bak`。
+ssh 設定有兩種處理方式可以選。**保留**是預設：主機都留著，伺服器區塊拿掉 `telepy _carrier` 那一跳、改成直接連 Telepy 的 SSH port，所以沒有 CLI 之後，`ssh <裝置>` 和 VS Code 照樣能用。**移除**（按 `r`，或加 `--purge`）會拿掉 `~/.ssh/telepy.conf`、`~/.ssh/telepy.d` 裡的檔、`~/.ssh/config` 裡的 Include 和 Telepy 區塊，以及 `~/.ssh/telepy_known_hosts`；你自己寫的設定都會留著。這台電腦上還有通道用最後那個檔確認 Telepy 的身分時（用一行指令加入的 Windows 電腦就是），它也會留著。改到的檔案都會留 `.bak`。
 
-用網頁登入的 CLI 授權，離開時會在伺服器上撤銷；用 API token 登入的話，token 要到 API 頁面自己撤銷，否則會一直有效。移除 VPN 服務、或刪掉放在 `/usr/local/bin` 的 telepy 都需要管理員權限，所以 sudo（或 Windows 的提示）可能會問你。VPN 服務拿不掉的話，telepy 也會留著，方便你再跑一次。用 Homebrew 或 `cargo install` 裝的 telepy，交給那些工具處理。加 `--yes` 就不問。
+用網頁登入的 CLI 授權，離開時會在伺服器上撤銷；用 API token 登入的話，token 要到 API 頁面自己撤銷，否則會一直有效。移除 VPN 服務、或刪掉放在 `/usr/local/bin` 的 telepy 都需要管理員權限，所以 sudo（或 Windows 的提示）可能會問你。VPN 服務拿不掉的話，CLI 也會留著，方便你再跑一次。用 Homebrew 或 `cargo install` 裝的 telepy，交給那些工具處理。加 `--yes` 就不問。
 
 ### Tab 補完
 

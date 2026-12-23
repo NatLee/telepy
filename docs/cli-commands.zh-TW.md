@@ -168,7 +168,7 @@ telepy config install box nas              # 這兩台；放在 ~/.ssh/telepy.d/
 telepy config install --all                # 你能用的每一條通道，之後新增的也會由 config update 補上
 telepy config update                       # 讓檔案跟上 Telepy：新增、改名、刪除的通道，變動的帳號與金鑰
 telepy config update --check               # 只回報；有東西要改時結束碼是 1（登入腳本、排程）
-telepy config remove nas                   # 拿掉一台；之後 update 也不會放回來
+telepy config remove nas                   # 從 ssh 設定拿掉一台（通道還在）；之後 update 也不會放回來
 telepy config install --all --file ~/.ssh/config   # 只寫進一個檔，跟以前一樣（update 不管它）
 ```
 
