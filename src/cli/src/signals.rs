@@ -347,12 +347,12 @@ impl Drop for Wiping {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
-    use super::*;
-
+    #[cfg(unix)]
     #[test]
     fn ctrl_c_no_longer_stops_the_clean_up_nor_the_commands_it_runs() {
+        use super::*;
         use std::os::unix::process::CommandExt;
         let pressed = |cleaning: bool| {
             let mut sh = std::process::Command::new("sh");
