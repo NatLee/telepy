@@ -219,7 +219,12 @@ umask 077
 set -- {args}
 if [ -f "$conf" ] && [ ! -L "$conf" ]; then
     v=$(sed -n 's/^CLIENT=//p' "$conf" | tail -n 1)
-    case "$v" in openssh|builtin|dbclient) set -- "$@" --client "$v" ;; esac
+    case "$v" in
+        # On OpenWrt (/rom is its firmware) the join script decides about an OpenSSH: one that is only a package gives way
+        # to the built-in client with the same key, which naming it here would forbid. (ROM_DIR is only ever set by tests.)
+        openssh) [ -d "${{ROM_DIR:-/rom}}/bin" ] || set -- "$@" --client openssh ;;
+        builtin|dbclient) set -- "$@" --client "$v" ;;
+    esac
     v=$(sed -n 's/^AUTHORIZED_KEYS=//p' "$conf" | tail -n 1)
     case "$v" in /*) case "$v" in *[!A-Za-z0-9._/-]*) ;; *) [ -f "$v" ] && set -- "$@" --authorized-keys "$v" ;; esac ;; esac
     v=$(sed -n 's/^FORWARD=//p' "$conf" | tail -n 1)
@@ -523,6 +528,18 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(poor.join("wget"), std::fs::Permissions::from_mode(0o755)).unwrap();
         let host_path = std::env::var("PATH").unwrap_or_default();
+        // 假的 OpenWrt：`/rom/bin` 在。/ A stand-in OpenWrt: its `/rom/bin` is there.
+        let (rom, no_rom) = (dir.path().join("rom"), dir.path().join("no-rom"));
+        std::fs::create_dir_all(rom.join("bin")).unwrap();
+        for (client, rom, want) in [("openssh", &no_rom, " --client openssh"), ("openssh", &rom, ""), ("builtin", &rom, " --client builtin"), ("dbclient", &rom, " --client dbclient")] {
+            std::fs::write(&conf, format!("CLIENT={client}\n")).unwrap();
+            std::fs::write(dir.path().join("install.sh"), "printf '%s\\n' \"$*\"\n").unwrap();
+            let a = RunnerArgs { service: "procd".into(), transport: "auto".into(), ssh_dir: None, user: None, settings: conf.display().to_string() };
+            std::fs::write(dir.path().join("runner.sh"), runner_script(&d, &a)).unwrap();
+            assert!(std::process::Command::new("/bin/sh").arg(dir.path().join("runner.sh")).env("PATH", &host_path).env("ROM_DIR", rom).status().unwrap().success());
+            let log = std::fs::read_to_string(dir.path().join("log")).unwrap();
+            assert_eq!(log.trim_end(), format!("--token-file {d}/token --service procd --auto{want}"), "{client} {}", rom.display());
+        }
         let cases = [
             (format!("CLIENT=dbclient\nAUTHORIZED_KEYS={}\nSSH_ENDPOINT=192.168.1.1:22\n", ak.display()), 3, host_path.clone(), Some(format!("--client dbclient --authorized-keys {} --ssh-host 192.168.1.1 --ssh-port 22", ak.display()))),
             ("SSH_ENDPOINT=127.0.0.1:22\nFORWARD=192.168.8.1:2222\n".to_string(), 0, host_path.clone(), Some("--ssh-host 192.168.8.1 --ssh-port 2222".to_string())),

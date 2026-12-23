@@ -96,7 +96,7 @@ The script assumes nothing: no bash, no GNU tools, no python, no curl, no full O
 
 - **Shell**: BusyBox ash, bash, dash or plain sh. The script is plain POSIX sh (tested on BusyBox ash), so this is only reported.
 - **HTTP tool**: `curl`, then `wget` (one that supports `--post-data`), then `uclient-fetch`.
-- **SSH client**: a real OpenSSH first, else [Telepy's built-in client](#1b-the-built-in-ssh-client-telepy-carrier-tunnel), else Dropbear's dbclient. `--client openssh|builtin|dbclient` forces one.
+- **SSH client**: a real OpenSSH first, else [Telepy's built-in client](#1b-the-built-in-ssh-client-telepy-carrier-tunnel), else Dropbear's dbclient. On OpenWrt, an OpenSSH that came as a package gives way to the built-in client ([why](#4-openwrt-and-dropbear)). `--client openssh|builtin|dbclient` forces one.
 - **SSH server**: who listens on the SSH port, on which address, and what it is.
 - **Host key**: every candidate it can find, each one verified against the server that is listening right now.
 - **Where keys go**: the file this SSH server really reads for that account.
@@ -162,7 +162,7 @@ Some devices have an SSH server but no SSH client that can work with Telepy, and
 
 Now the prebuilt `telepy-carrier` can run the reverse tunnel itself. It's the same small binary that carries SSH over the web port.
 
-- **When it's used**: when there is no real OpenSSH client and Telepy has a `telepy-carrier` for the device's CPU. The script downloads it from Telepy and checks it against its sha256. `--client builtin` asks for it explicitly.
+- **When it's used**: when there is no real OpenSSH client, or on OpenWrt only one that came as a package, and Telepy has a `telepy-carrier` for the device's CPU. The script downloads it from Telepy and checks it against its sha256. `--client builtin` asks for it explicitly.
 - **Where it exists**: Linux on x86-64, aarch64, armv7 and armv6, and macOS. MIPS routers (the GL-AR750S, for example) have none: there dbclient runs the tunnel (its key is ed25519, which its `dropbearkey` must be able to make), or the OpenSSH client when it is installed.
 
 The service runs a line like this:
@@ -324,12 +324,12 @@ What the script does about each oddity:
 
 - **No curl, no sudo**: the command uses `wget`, which on OpenWrt is uclient-fetch, and you are root already. The script copes with uclient-fetch too.
 - **https on OpenWrt 19.07**: its `wget` can't open https until you run `opkg update && opkg install ca-bundle libustream-openssl`. 21.02 and later can.
-- **The SSH client**: on stock OpenWrt, `ssh` is Dropbear wearing an OpenSSH name tag. On x86-64 and ARM routers the built-in client runs the tunnel, so no extra package is needed. On MIPS routers, which have no built-in client, dbclient runs it, as long as its `dropbearkey` can make an ed25519 key; when the OpenSSH client is installed (`opkg install openssh-client openssh-keygen`; `apk add openssh-client openssh-keygen` on 25.12), the script uses that instead.
+- **The SSH client**: on stock OpenWrt, `ssh` is Dropbear wearing an OpenSSH name tag. On x86-64 and ARM routers the built-in client runs the tunnel, so no extra package is needed, and one that is there is left alone. On MIPS routers, which have no built-in client, dbclient runs it, as long as its `dropbearkey` can make an ed25519 key; when the OpenSSH client is installed (`opkg install openssh-client openssh-keygen`; `apk add openssh-client openssh-keygen` on 25.12), the script uses that instead.
 - **`ssh-keygen` on OpenWrt 25.12**: there it is Dropbear too, and it writes a key the built-in client can't read. The script checks whose it is and makes the key with a tool that fits. A key an earlier attempt left in that format is moved to `telepy_tunnel_dropbear` (converted when `dropbearconvert` is there), and otherwise a new one is made. To keep the tunnel that key belongs to, run the command with `--client dbclient`.
 - **The SSH server**: the host keys are read as root with `dropbearkey -y`. A Dropbear that only listens on the LAN address is reached on that address.
 - **Telepy's key**: root's keys live in `/etc/dropbear/authorized_keys`, and that's where the service key goes.
 - **The service**: a procd init script, `/etc/init.d/telepy-<id>`, that restarts the tunnel 10 seconds after every exit. Its logs are in `logread`.
-- **Firmware upgrades**: `sysupgrade` writes a new system and brings back only the files it has been told about, so a tunnel used to vanish with the old firmware. Now the join lists its files (the key, the settings, the service, root's `authorized_keys`) in `/lib/upgrade/keep.d/telepy-<id>`, and after an upgrade that keeps the settings the router is back in Telepy by itself. Two things to know: with "Keep settings" off (`sysupgrade -n`), everything goes, as you asked; and a client you installed as a package (OpenSSH, on a firmware without it) has to be installed again. A router without that file joined with an older Telepy: [rejoin](#3-running-it-again-and-removing-it) it once before its next upgrade.
+- **Firmware upgrades**: `sysupgrade` writes a new system and brings back only the files it has been told about, so a tunnel used to vanish with the old firmware. Now the join lists its files (the key, the settings, the service, root's `authorized_keys`) in `/lib/upgrade/keep.d/telepy-<id>`, and after an upgrade that keeps the settings the router is back in Telepy by itself. Two things to know: with "Keep settings" off (`sysupgrade -n`), everything goes, as you asked; and packages never come back by themselves. That's why an OpenSSH client that is only a package doesn't get to run the tunnel when the built-in client can: that one is a file of the tunnel, and it's on the list. The key stays the same, so it's still the same tunnel. OpenSSH keeps the job with `--client openssh` (say it again when you rejoin), on a CPU without a built-in client, or when you added a jump host or extra arguments to its settings; the join then reminds you to install the package again after an upgrade. A tunnel that already runs on such a package: [rejoin](#3-running-it-again-and-removing-it) it once. A router without that file joined with an older Telepy: [rejoin](#3-running-it-again-and-removing-it) it once before its next upgrade.
 - **Storage**: the script warns when `--ssh-dir` sits on tmpfs.
 
 ### Dropbear's client and Telepy's gateway
@@ -510,6 +510,7 @@ On real platforms, as of 2026-10-30 (the built-in client on 2026-11-01):
 - **Stock OpenWrt 23.05.5 with only dbclient** (in Docker), 2026-12-21: a join with `--client dbclient` reached verified against a gateway on russh 0.66.2, the SSH port first and the web-port helper as the second way; a gateway on russh 0.64.1 dropped the same dbclient during the key exchange.
 - **The one-line OpenWrt command on stock 23.05.5 and 25.12.0** (x86-64, in Docker), 2026-12-22: pasted as it is, without installing anything first, both joined and were verified. On 25.12.0 a second run also repaired the join that Dropbear's `ssh-keygen` had broken.
 - **A real firmware upgrade** (whole stock x86-64 routers in an emulator), 2026-12-22: 23.05.5 to 24.10.4 to 25.12.7 on one, 24.10.4 to 25.12.7 on another, with `sysupgrade` and the settings kept. Each time the tunnel was back within about a minute, with nothing done by hand.
+- **A firmware upgrade with the OpenSSH client from a package** (the same emulated routers, 23.05.5 to 24.10.4), 2026-12-23: a tunnel that ran on the package's ssh stayed down afterwards; after one rejoin, which moved it to the built-in client with the same key, it was back in about a minute.
 
 Telepy's automated tests also run the served script with a real `/bin/sh` against a real gateway on every CI run.
 

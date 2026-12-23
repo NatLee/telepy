@@ -1,11 +1,12 @@
-//! 做到一半被叫停（Ctrl+C、關掉終端機、`kill`）時要收拾的東西：寫到一半的暫存檔、伺服器上開著的 session。
+//! 做到一半被叫停（Ctrl+C、關掉終端機、`kill`、讀輸出的那一方走了）時要收拾的東西：寫到一半的暫存檔、伺服器上開著的 session。
 //! 做之前先登記怎麼收（[`Undo::add`]），做完拿掉（[`Undo::done`]）；[`guarded`] 跑一段工作，被叫停就把還登記著的都收掉、
-//! 說一句現在是什麼狀況、照那個訊號結束（shell 裡是 130）。收拾時再按一次 Ctrl+C 就直接走。
+//! 說一句現在是什麼狀況（讀的那一方走了就不說：沒人在讀）、照那個訊號結束（shell 裡是 130、141）。收拾時再按一次 Ctrl+C 就直接走。
 //!
-//! What has to be put right when a command is stopped halfway (Ctrl+C, a closed terminal, `kill`): a half-written
-//! temporary file, a session open on the server. Say how before doing it ([`Undo::add`]) and take it back when it is
-//! done ([`Undo::done`]); [`guarded`] runs the work, and when it is stopped it undoes whatever is still listed, says where
-//! things stand and ends by that signal (130 in a shell). Ctrl+C again while it does so leaves at once.
+//! What has to be put right when a command is stopped halfway (Ctrl+C, a closed terminal, `kill`, the reader of the
+//! output leaving): a half-written temporary file, a session open on the server. Say how before doing it ([`Undo::add`])
+//! and take it back when it is done ([`Undo::done`]); [`guarded`] runs the work, and when it is stopped it undoes whatever
+//! is still listed, says where things stand (not when the reader left: nobody reads) and ends by that signal (130, 141 in
+//! a shell). Ctrl+C again while it does so leaves at once.
 
 use std::collections::BTreeMap;
 use std::sync::{mpsc, Condvar, Mutex};
@@ -13,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use telepy_carrier::Locked;
 
-use crate::signals::{leave, Stop};
+use crate::signals::{leave, Stop, Why};
 use crate::ui;
 
 /// 等正在打開的東西有結果最多多久（開 session 要先連到裝置）。/ How long to wait for what is just being opened (a session first connects to the device).
@@ -165,12 +166,16 @@ impl Drop for Opening<'_, '_> {
     }
 }
 
-/// 不管 `work` 怎麼結束（出錯也算）都告訴等訊號的執行緒「做完了」。/ Tells the thread waiting for signals that the work ended, however it did.
-struct Ended(mpsc::Sender<Option<Stop>>);
+/// 不管 `work` 怎麼結束（出錯也算）都告訴等訊號的執行緒「做完了」。工作最後那一次寫入撞上關掉的管子時，這裡就說
+/// 讀的那一方走了：不留給聽鈴的執行緒跟程式結束去賽跑（輸了就是照常結束，不是 SIGPIPE）。
+/// Tells the thread waiting for signals that the work ended, however it did. When the work's last write met the closed
+/// pipe, this says the reader left, instead of leaving it to a race between the thread hearing the bell and the end of
+/// the program (lost, it would end as usual, not by SIGPIPE).
+struct Ended(mpsc::Sender<Option<Why>>);
 
 impl Drop for Ended {
     fn drop(&mut self) {
-        let _ = self.0.send(None);
+        let _ = self.0.send(crate::signals::reader_left_already().then_some(Why::ReaderLeft));
     }
 }
 
@@ -180,26 +185,36 @@ pub fn guarded<T>(undo: &Undo<'_>, said: impl Fn(usize) -> String + Sync, work: 
     let (tell, told) = mpsc::channel();
     let ended = Ended(tell.clone());
     let asked = Mutex::new(false);
-    crate::signals::watch(move |stop| {
+    // 放掉時 SIGPIPE 回到預設：工作做完之後（`--json` 的結果、最後的統計）寫進關掉的管子照舊立刻結束。
+    // Dropped, SIGPIPE is back at its default: after the work (the `--json` result, the closing tally) a write into a closed pipe ends the program at once, as before.
+    let _reader = crate::signals::watch_with_reader(move |why| {
         let again = std::mem::replace(&mut *asked.locked(), true);
-        // 工作已經做完了（沒有人在聽）就直接走；再按一次 Ctrl+C 也是。終端機關掉時 HUP 常常來兩次（shell 一次、系統一次），那不是催。
-        // Leave when the work is over (nobody listens), or on Ctrl+C once more. A closed terminal often sends HUP twice (the shell's and the system's): that is no hurry.
+        // 工作已經做完了（沒有人在聽）就直接走；再按一次 Ctrl+C 也是。終端機關掉時 HUP 常常來兩次（shell 一次、系統一次），那不是催；
+        // 讀的那一方走了之後，收拾時的寫入也不是（那個鈴本來就只響一次）。
+        // Leave when the work is over (nobody listens), or on Ctrl+C once more. A closed terminal often sends HUP twice (the
+        // shell's and the system's): that is no hurry; nor are the writes while cleaning up after the reader left (that bell rings once anyway).
         if again {
-            if stop == Stop::CtrlC {
-                leave(stop);
+            if why == Why::Signal(Stop::CtrlC) {
+                leave(why);
             }
-        } else if tell.send(Some(stop)).is_err() {
-            leave(stop);
+        } else if tell.send(Some(why)).is_err() {
+            leave(why);
         }
     });
     std::thread::scope(|scope| {
         let said = &said;
         scope.spawn(move || {
-            if let Ok(Some(stop)) = told.recv() {
+            if let Ok(Some(why)) = told.recv() {
                 ui::abandon_progress();
+                // 讀的那一方走了：收拾跟其他的停一樣（慢的時候在終端機上看得到「Stopping」，那時再按 Ctrl+C 才是催），只是
+                // 不多說那一句：管線裡每跑一次就多一行。/ The reader left: undone like any other stop (when it is slow a
+                // terminal shows "Stopping", and only then is another Ctrl+C a hurry), but without the sentence: in a
+                // pipeline that would be one more line on every run.
                 let count = ui::wait("Stopping", || undo.undo(OPENING_MAX));
-                ui::over_spinner(|| ui::say(ui::Mark::Off, &said(count)));
-                leave(stop);
+                if why != Why::ReaderLeft {
+                    ui::over_spinner(|| ui::say(ui::Mark::Off, &said(count)));
+                }
+                leave(why);
             }
         });
         let _ended = ended;
