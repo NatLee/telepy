@@ -7,14 +7,14 @@
  * options as query parameters. While the request runs (tens of seconds when the service goes) every step's start / end
  * arrives as `TUNNEL-DELETE-PROGRESS` and is kept in `events`; the returned report (with `steps`) is shown in place.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch, readJson, responseError } from "@/lib/api";
 import { formatApiError } from "@/lib/formatApiError";
 import { LongRequestLost, longFetch } from "@/lib/longFetch";
 import { useI18n } from "@/lib/i18n";
 import { useNotificationHandlers } from "@/lib/websocket";
 import { NOTIFICATION_ACTIONS, type NotificationPayload } from "@/types/notification";
-import { DELETE_STEPS, type DeleteStepEvent } from "@/lib/deleteTunnel";
+import { DELETE_STEPS, deleteQuery, deviceStateChanged, planDiffers, type DeleteStepEvent } from "@/lib/deleteTunnel";
 import type { RunPhase } from "@/lib/progressSteps";
 import type { AiSession } from "@/hooks/useAiActivityPage";
 
@@ -114,7 +114,17 @@ export interface DeleteOptions {
 
 export function useDeleteTunnel(tunnelId: number | null, isOpen: boolean, onDeleted: () => void) {
     const { t } = useI18n();
-    const [check, setCheck] = useState<{ id: number; data: DeleteCheck | null; error: string | null } | null>(null);
+    // `changed`：視窗開著時裝置的狀態變了，這是重新檢查後的結果。/ `changed`: the device's state changed while the dialog
+    // was open, and this is what the new check says.
+    const [check, setCheck] = useState<{ id: number; data: DeleteCheck | null; error: string | null; changed: boolean } | null>(null);
+    // 收到裝置狀態變了的通知就加一，檢查重跑一次。/ Raised by a notification that the device's state changed: the check runs again.
+    const [recheck, setRecheck] = useState(0);
+    // 這次開啟期間畫面上的那一次檢查（關掉就清空）。/ The check on screen during this opening (cleared on close).
+    const shown = useRef<{ id: number; data: DeleteCheck } | null>(null);
+    // 按下刪除之後（先再看一次、再刪）到結束為止：這段期間畫面上的檢查不換，也不能再按一次。/ From Delete being
+    // pressed (one more look, then the delete) to its end: the check on screen is not replaced meanwhile, and a second
+    // press does nothing.
+    const starting = useRef(false);
     const [options, setOptions] = useState<DeleteOptions>({ removeDeviceKeys: true, removeService: true });
     // 使用者改過的 app 選擇;沒改過的用預設。/ Per-app choices the user changed; the rest use the default.
     const [grantChoices, setGrantChoices] = useState<Record<number, GrantChoice>>({});
@@ -129,6 +139,23 @@ export function useDeleteTunnel(tunnelId: number | null, isOpen: boolean, onDele
     const [cut, setCut] = useState<number | null>(null);
     // 叫刪除不再等裝置了。/ The delete was told to stop waiting for the device.
     const [skipping, setSkipping] = useState(false);
+    // 每次打開都從頭來：上一次開啟留下的檢查（和它的提示）、失敗訊息、進度都不拿來先顯示。執行中關不掉，報告顯示中
+    // 不會重新打開，所以這裡清掉的都是結束了的東西。使用者的選擇（開關、app）留著。/ Each opening starts afresh: the
+    // check the last opening left (and its notice), its failure and its progress are not shown first. A running delete
+    // cannot be closed and a report is never reopened, so only finished things are cleared. The person's choices (the
+    // switches, the apps) stay.
+    const [wasOpen, setWasOpen] = useState(isOpen);
+    if (wasOpen !== isOpen) {
+        setWasOpen(isOpen);
+        if (isOpen) {
+            setCheck(null);
+            setError(null);
+            setReport(null);
+            setEvents([]);
+            setStartedAt(null);
+            setCut(null);
+        }
+    }
 
     useEffect(() => {
         if (!isOpen || tunnelId === null) return;
@@ -143,12 +170,22 @@ export function useDeleteTunnel(tunnelId: number | null, isOpen: boolean, onDele
                 next = { id: tunnelId, data: null, error: e instanceof Error ? e.message : t("deleteTunnel.checkFailed") };
             }
             if (cancelled) return;
-            setCheck(next);
+            // 這次開啟期間已經有一份在畫面上：這是重新檢查。/ One is on screen already during this opening: a re-check.
+            const before = shown.current !== null && shown.current.id === next.id ? shown.current.data : null;
+            // 重新檢查失敗：畫面上原本那一份留著（按下刪除時仍由伺服器判斷）。/ A failed re-check keeps the one on
+            // screen (the server still judges at the moment of the delete).
+            if (before && (!next.data || starting.current)) return;
+            if (next.data) shown.current = { id: next.id, data: next.data };
+            const differs = before !== null && next.data !== null && planDiffers(before, next.data);
+            setCheck((prev) => ({ ...next, changed: before !== null && (differs || (prev?.id === next.id && prev.changed)) }));
         })();
         return () => {
             cancelled = true;
         };
-    }, [isOpen, tunnelId, t]);
+    }, [isOpen, tunnelId, t, recheck]);
+    useEffect(() => {
+        if (!isOpen) shown.current = null;
+    }, [isOpen]);
 
     const current = check && check.id === tunnelId ? check : null;
     const data = current?.data ?? null;
@@ -156,6 +193,13 @@ export function useDeleteTunnel(tunnelId: number | null, isOpen: boolean, onDele
     const choiceFor = useCallback((g: DeleteCheckGrant): GrantChoice => (g.can_revoke ? (grantChoices[g.id] ?? defaultGrantChoice(g)) : "keep"), [grantChoices]);
     const setGrantChoice = useCallback((id: number, choice: GrantChoice) => setGrantChoices((c) => ({ ...c, [id]: choice })), []);
 
+    const watching = isOpen && tunnelId !== null && !deleting && !report;
+    const again = useCallback(
+        (action: string, msg: NotificationPayload) => {
+            if (watching && tunnelId !== null && deviceStateChanged(action, msg as Record<string, unknown>, tunnelId)) setRecheck((n) => n + 1);
+        },
+        [watching, tunnelId],
+    );
     const handlers = useMemo(
         () => ({
             [NOTIFICATION_ACTIONS.TUNNEL_DELETE_PROGRESS]: (msg: NotificationPayload) => {
@@ -164,27 +208,48 @@ export function useDeleteTunnel(tunnelId: number | null, isOpen: boolean, onDele
                 if (!step || !(DELETE_STEPS as readonly string[]).includes(step)) return;
                 setEvents((prev) => [...prev, { ...(msg as unknown as DeleteStepEvent), step, at: Date.now() }]);
             },
+            // 視窗開著、還沒按下刪除時裝置連上、斷線或在裝置上被移除：圖和計畫照新的狀態重畫。
+            // The device connects, drops or is removed on its side while the dialog is open and Delete is not pressed
+            // yet: the diagram and the plan are drawn again from the new state.
+            [NOTIFICATION_ACTIONS.UPDATE_TUNNEL_STATUS]: (msg: NotificationPayload) => again(NOTIFICATION_ACTIONS.UPDATE_TUNNEL_STATUS, msg),
+            [NOTIFICATION_ACTIONS.TUNNEL_LEFT]: (msg: NotificationPayload) => again(NOTIFICATION_ACTIONS.TUNNEL_LEFT, msg),
         }),
-        [deleting, tunnelId],
+        [deleting, tunnelId, again],
     );
     useNotificationHandlers(handlers);
 
     const submit = useCallback(async () => {
-        if (tunnelId === null || !data) return;
+        if (tunnelId === null || !data || starting.current) return;
+        // 從按下的這一刻起就是執行中（視窗關不掉、按鈕不能再按），包含先再看一次的那一小段。
+        // Running from the moment of the press (the dialog cannot be closed, the button not pressed again), the look
+        // that comes first included.
+        starting.current = true;
         setDeleting(true);
         setError(null);
         setEvents([]);
         setCut(null);
         setSkipping(false);
         setStartedAt(Date.now());
-        // 裝置離線時金鑰動不了,不要送出做不到的選項。/ Offline: don't ask for what cannot be done.
-        const qs = new URLSearchParams({
-            remove_device_keys: String(data.online && options.removeDeviceKeys),
-            remove_service: String(data.online && options.removeService),
-            revoke_grants: "false",
-            revoke_grant_ids: data.grants.filter((g) => choiceFor(g) === "revoke").map((g) => g.id).join(","),
-        });
         try {
+            // 先再看一次：裝置的狀態跟畫面上的不一樣（通知沒到、剛好連回來）就不刪，回到計畫、換成新的給人看，再按一次
+            // 才刪。看不到（網路）就照刪：在不在線上最後由伺服器判斷。/ One more look first: when the device's state is
+            // not what the screen shows (a notification that never came, a device just back), nothing is deleted, the
+            // dialog goes back to the plan with the new one, and a second press deletes. A look that fails goes on to
+            // the delete: the server has the last word on whether the device is there.
+            let fresh: DeleteCheck | null = null;
+            try {
+                const res = await apiFetch(`/api/reverse/server/${tunnelId}/delete-check`);
+                fresh = res.ok ? await readJson<DeleteCheck>(res) : null;
+            } catch {
+                fresh = null;
+            }
+            if (fresh && planDiffers(data, fresh)) {
+                shown.current = { id: tunnelId, data: fresh };
+                setCheck({ id: tunnelId, data: fresh, error: null, changed: true });
+                setStartedAt(null);
+                return;
+            }
+            const qs = deleteQuery(options, data.grants.filter((g) => choiceFor(g) === "revoke").map((g) => g.id));
             const r = await longFetch<DeleteReport>(`/api/reverse/server/keys/${tunnelId}?${qs.toString()}`, { method: "DELETE" }, { onCut: setCut });
             if (r.ok && r.body) {
                 setReport(r.body);
@@ -196,6 +261,7 @@ export function useDeleteTunnel(tunnelId: number | null, isOpen: boolean, onDele
             setError(e instanceof LongRequestLost ? t("api.cutNoResult") : e instanceof Error ? e.message : t("tunnels.deleteFailed"));
         } finally {
             setDeleting(false);
+            starting.current = false;
         }
     }, [tunnelId, data, options, choiceFor, onDeleted, t]);
 
@@ -217,6 +283,8 @@ export function useDeleteTunnel(tunnelId: number | null, isOpen: boolean, onDele
 
     return {
         check: data,
+        /** 視窗開著時裝置的狀態變過，畫面是重新檢查後的。/ The device's state changed while open; this is the new check. */
+        planChanged: current?.changed ?? false,
         checkError: current?.error ?? null,
         loading: isOpen && tunnelId !== null && current === null,
         options,

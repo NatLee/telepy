@@ -32,6 +32,40 @@ export interface DeleteStepEvent extends StepEvent<DeleteStepId> {
 export type DeleteStepView = StepView<DeleteStepId> & { event?: DeleteStepEvent };
 
 /**
+ * 刪除請求的選項：使用者選什麼就送什麼，不拿開視窗時那一次檢查的「在不在線上」來改——那是當時的狀態，裝置可能在按下刪除
+ * 前連回來。在不在線上由伺服器在刪的那一刻判斷（離線就自己跳過裝置的步驟），`telepy rm` 也是這樣送。
+ * The delete request's options: what the person chose is what is sent, never changed by the "online" of the check made
+ * when the dialog opened, which is that moment's state: the device may come back before Delete is pressed. The server
+ * judges it at the moment of the delete (offline = it skips the device's steps itself), as it does for `telepy rm`.
+ */
+export function deleteQuery(options: { removeDeviceKeys: boolean; removeService: boolean }, revokeGrantIds: readonly number[]): URLSearchParams {
+    return new URLSearchParams({
+        remove_device_keys: String(options.removeDeviceKeys),
+        remove_service: String(options.removeService),
+        revoke_grants: "false",
+        revoke_grant_ids: revokeGrantIds.join(","),
+    });
+}
+
+/**
+ * 這則通知是不是說這條通道在裝置那邊變了：連上或斷線（`UPDATE-TUNNEL-STATUS`，帶 `tunnels: [{id}]`），或在裝置上被移除
+ * （`TUNNEL-LEFT`，帶 `tunnel_id`）。開著的刪除視窗收到就重新檢查一次。
+ * Whether a notification says this tunnel changed on its device's side: connected or dropped (`UPDATE-TUNNEL-STATUS`,
+ * with `tunnels: [{id}]`), or removed on its device (`TUNNEL-LEFT`, with `tunnel_id`). An open delete dialog then
+ * checks again.
+ */
+export function deviceStateChanged(action: string, msg: Record<string, unknown>, tunnelId: number): boolean {
+    if (action === "TUNNEL-LEFT") return msg.tunnel_id === tunnelId;
+    if (action !== "UPDATE-TUNNEL-STATUS") return false;
+    return Array.isArray(msg.tunnels) && msg.tunnels.some((t) => typeof t === "object" && t !== null && (t as { id?: unknown }).id === tunnelId);
+}
+
+/** 兩次檢查之間，圖和計畫會不一樣的那兩件事變了沒有。/ Whether what the diagram and the plan depend on differs between two checks. */
+export function planDiffers(before: { online: boolean; left_at?: string | null }, after: { online: boolean; left_at?: string | null }): boolean {
+    return before.online !== after.online || (before.left_at ?? null) !== (after.left_at ?? null);
+}
+
+/**
  * 事先的計畫：裝置的三步（找服務、停、看）只有在線又選了移除服務才做；金鑰那步要在線；Telepy 與斷線一定做。
  * The plan: the three service steps need the device online and the option on; keys need it online; the rest always run.
  */
@@ -50,10 +84,11 @@ export function deletePlan(online: boolean, removeService: boolean): PlannedStep
 
 export function deleteSteps(online: boolean, removeService: boolean, events: readonly DeleteStepEvent[], phase: RunPhase): DeleteStepView[] {
     const views = stepViews(DELETE_STEPS, deletePlan(online, removeService), events, phase) as DeleteStepView[];
-    // 裝置離線時這邊不請伺服器收服務（做不到），伺服器於是回報「選項關閉」。對人來說原因是離線，做完之後也一樣，不能
-    // 變成「服務會在裝置上一直重試」。/ For an offline device the request does not ask for the service to be removed
-    // (it cannot be), so the server reports "the option is off". To a person the reason is that it is offline, after
-    // the delete as before it, and not "the service keeps retrying on the device".
+    // 人把「移除服務」關掉之後裝置才離線：伺服器回報「選項關閉」。對人來說原因是離線，做完之後也一樣，不能變成
+    // 「服務會在裝置上一直重試」。（選項開著時伺服器自己就回報離線。）/ The person turned "remove the service" off and
+    // the device went offline afterwards: the server reports "the option is off". To a person the reason is that it
+    // is offline, after the delete as before it, and not "the service keeps retrying on the device". (With the option
+    // on, the server reports offline itself.)
     if (!online) {
         for (const v of views) {
             if (v.state === "skipped" && v.reason === "off") v.reason = "offline";

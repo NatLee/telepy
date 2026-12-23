@@ -3,6 +3,7 @@ import type { deleteTunnel as source } from "../en/deleteTunnel.ts";
 export const deleteTunnel: Record<keyof typeof source, string> = {
     "deleteTunnel.description": "{name} を削除すると元に戻せません。",
     "deleteTunnel.checkFailed": "このトンネルを削除したときの影響を確認できませんでした",
+    "deleteTunnel.planChanged": "このダイアログを開いている間にデバイスの状態が変わりました。以下の手順は現在の状態に合わせて更新されています。",
     "deleteTunnel.confirm": "トンネルを削除",
     "deleteTunnel.deleting": "削除しています…",
     "deleteTunnel.removeKeys": "Telepy が入れた鍵 {count} 本を削除",
