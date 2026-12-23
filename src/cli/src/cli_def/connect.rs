@@ -130,12 +130,12 @@ pub struct RsyncArgs {
 
 #[derive(Args, Debug)]
 pub struct ForwardArgs {
-    /// <tunnel>[@account] (account@tunnel works too)
-    #[arg(add = ArgValueCompleter::new(complete::target))]
-    pub target: String,
-    /// What to reach, as the device sees it: <host>[:port]. A LAN host's address, label or id, or localhost for the device itself; without a port, the host's first web port
-    #[arg(add = ArgValueCompleter::new(complete::lan_host))]
-    pub to: String,
+    /// <tunnel>[@account] (account@tunnel works too); leave it out in a terminal to pick a device from a list
+    #[arg(index = 1, required = true, add = ArgValueCompleter::new(complete::target))]
+    pub target: Option<String>,
+    /// What to reach, as the device sees it: <host>[:port]. A LAN host's address, label or id, or localhost for the device itself; without a port, the host's first web port. Leave it out in a terminal to pick one of the ports Telepy knows behind the device
+    #[arg(index = 2, required = true, add = ArgValueCompleter::new(complete::lan_host))]
+    pub to: Option<String>,
     /// Local port (default: the same port, +10000 below 1024, or the next free one)
     #[arg(short = 'l', long)]
     pub local: Option<u16>,

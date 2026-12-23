@@ -462,6 +462,56 @@ fn lan_hosts(api: &Api, tunnel: &Value) -> Result<Value> {
     Ok(v)
 }
 
+/// 主機選單的列（跟 `lan ls` 一樣的順序：裝置自己、閘道、其他、這次沒看到的）。回傳每一列是 `hosts` 的第幾個。
+/// The rows of the host menu, in the order of `lan ls`: the device itself, the gateway, the others, those not seen last.
+/// Also returns which of `hosts` each row is.
+fn host_rows(hosts: &[Value]) -> (Vec<usize>, Vec<pick::Row>) {
+    let rank = |h: &Value| if h["own"] == true { 0 } else if h["gateway"] == true { 1 } else if h["missing"] == true { 3 } else { 2 };
+    let mut order: Vec<(usize, &Value)> = hosts.iter().enumerate().collect();
+    order.sort_by_key(|(_, h)| rank(h));
+    order
+        .into_iter()
+        .map(|(i, h)| {
+            let (address, label, hostname) = (s(h, "address"), s(h, "label"), s(h, "hostname"));
+            let name = [label, hostname, address].into_iter().find(|x| !x.is_empty()).unwrap_or_default();
+            let ports: Vec<String> = h["open_ports"].as_array().map(|p| p.iter().map(|x| x.to_string()).collect()).unwrap_or_default();
+            let cell = |text: String| pick::Cell { text, style: color::DIM, right: false };
+            let cells = vec![cell(if name == address { String::new() } else { address.to_string() }), cell(lan_what(h)), cell(ports.join(",")), cell(lan_note(h))];
+            // 打位址、它是什麼、開著的 port 或編號都找得到。/ Typing the address, what it is, an open port or the id finds it.
+            let words = [address, label, hostname].into_iter().filter(|x| !x.is_empty()).map(str::to_string).chain([lan_what(h), h["id"].to_string()]).chain(ports).collect();
+            (i, pick::Row { name: name.to_string(), cells, words, enabled: true })
+        })
+        .unzip()
+}
+
+/// 這台主機在指令列上怎麼寫，[`find_host`] 才讀得回它：標籤，標籤指到別台（重複、或是別台的編號或位址）就用位址，再不行
+/// 用編號。/ How this host is written on a command line so that [`find_host`] reads it back: its label, its address when the
+/// label reads as another (taken twice, or another's id or address), else its id.
+fn host_word(hosts: &[Value], h: &Value) -> String {
+    let same = |w: &&str| !w.is_empty() && find_host(hosts, w).is_some_and(|found| found["id"] == h["id"]);
+    [s(h, "label"), s(h, "address")].into_iter().find(same).map_or_else(|| h["id"].to_string(), str::to_string)
+}
+
+/// 沒說哪一台主機：從這條通道後面的主機裡選。回傳那台主機與它在指令列上的寫法（指令由呼叫的人印）。
+/// No host named: one of those behind this tunnel is picked. Returns the host and how it is written on a command line (the
+/// caller prints the command).
+fn pick_host(hosts: &[Value], tunnel: &Value, word: &str) -> Result<(Value, String)> {
+    if hosts.is_empty() {
+        bail!("No LAN hosts on {} yet.\n  telepy lan scan {} finds them.", name_of(tunnel), name_of(tunnel));
+    }
+    let enter = match word {
+        "rm" => "remove",
+        "os" => "ask",
+        "wake" | "check" | "watch" | "show" | "edit" => "choose",
+        _ => "choose",
+    };
+    let (order, rows) = host_rows(hosts);
+    let words = pick::Words { title: format!("Choose a host behind {}", name_of(tunnel)), hint: "type a name, an address or a port", enter, one: "host", many: "hosts", none_enabled: "" };
+    let at = pick::pick(words, rows)?;
+    let h = order.get(at).and_then(|i| hosts.get(*i)).ok_or(pick::Cancelled)?;
+    Ok((h.clone(), host_word(hosts, h)))
+}
+
 fn no_host(host: &str, tunnel: &Value) -> anyhow::Error {
     anyhow!("No host '{host}' behind {}.\n  telepy lan ls {} lists them.", name_of(tunnel), name_of(tunnel))
 }
@@ -470,9 +520,39 @@ pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
     let d = dashboard(api)?;
     let names: Vec<&str> = d.tunnels.iter().map(name_of).collect();
     let tunnel_of = |raw: &str| find_tunnel(&d.tunnels, raw).cloned().ok_or_else(|| anyhow!("{}", target::unknown(&format!("No tunnel called '{raw}'"), raw, &names)));
+    // 沒說哪一台：選（`parse` 只在能問的時候才讓它空著）。/ No device named: it is picked (`parse` lets that be only where asking is possible).
+    let tunnel_or_ask = |raw: &Option<String>, word: &str, what: choose::For| match raw {
+        Some(named) => tunnel_of(named),
+        None => resolve(&d.tunnels, &choose::device(api, &d, &["lan", word], what, false)?).map(|(t, _)| t),
+    };
+    // 通道與它後面的主機：沒說的就選（先裝置、再主機），都定了才印一次完整的指令。
+    // The tunnel and a host behind it: what wasn't named is picked (the device, then the host), and the full command is
+    // printed once, when both are settled.
+    let host_or_ask = |tunnel: &Option<String>, host: &Option<String>, word: &str| -> Result<(Value, Value)> {
+        let path = ["lan", word];
+        // 要從裝置去碰那台主機的（喚醒、再查一次、問作業系統）要連得上的裝置；其他只是看或改 Telepy 記的東西。
+        // Reaching the host from the device (wake, check again, ask its OS) needs a device that is reachable; the others only look at or change what Telepy keeps.
+        let what = if matches!(word, "wake" | "check" | "os") { choose::For::Connect } else { choose::For::Look };
+        let (t, written) = match tunnel {
+            Some(named) => (tunnel_of(named)?, named.clone()),
+            None => {
+                let picked = choose::device_unsaid(api, &d, &path, what, false)?;
+                (resolve(&d.tunnels, &picked)?.0, picked)
+            }
+        };
+        let hosts = lan_hosts(api, &t)?.at("hosts").as_array().cloned().unwrap_or_default();
+        match host {
+            Some(named) => find_host(&hosts, named).cloned().ok_or_else(|| no_host(named, &t)).map(|h| (t, h)),
+            None => {
+                let (h, word_for_host) = pick_host(&hosts, &t, word)?;
+                choose::say(&path, tunnel.as_deref(), &[written, word_for_host]);
+                Ok((t, h))
+            }
+        }
+    };
     match a.action {
         LanAction::Ls { tunnel, json: as_json } => {
-            let t = tunnel_of(&tunnel)?;
+            let t = tunnel_or_ask(&tunnel, "ls", choose::For::Look)?;
             let v = lan_hosts(api, &t)?;
             let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
             if as_json {
@@ -493,7 +573,7 @@ pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
             print_hosts(&hosts);
         }
         LanAction::Scan { tunnel, subnets, ports, no_identify, account, json: as_json } => {
-            let t = tunnel_of(&tunnel)?;
+            let t = tunnel_or_ask(&tunnel, "scan", choose::For::Connect)?;
             let id = t.at("id").as_i64().unwrap_or_default();
             let mut body = json!({ "identify": !no_identify });
             if !subnets.is_empty() {
@@ -521,11 +601,9 @@ pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
             }
         }
         LanAction::Check { tunnel, host, ports, json: as_json } => {
-            let t = tunnel_of(&tunnel)?;
+            let (t, h) = host_or_ask(&tunnel, &host, "check")?;
+            let h = &h;
             let id = t.at("id").as_i64().unwrap_or_default();
-            let v = lan_hosts(api, &t)?;
-            let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
-            let h = find_host(&hosts, &host).ok_or_else(|| no_host(&host, &t))?;
             let hid = h["id"].as_i64().unwrap_or_default();
             let mut body = json!({});
             if !ports.is_empty() {
@@ -553,7 +631,7 @@ pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
             }
         }
         LanAction::Schedule { tunnel, every, subnets, ports, no_identify, account, json: as_json } => {
-            let t = tunnel_of(&tunnel)?;
+            let t = tunnel_or_ask(&tunnel, "schedule", choose::For::Look)?;
             let id = t.at("id").as_i64().unwrap_or_default();
             let path = format!("/api/reverse/server/{id}/lan/schedule");
             let shown = match every.as_deref().map(parse_every).transpose()? {
@@ -587,7 +665,7 @@ pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
             }
         }
         LanAction::Map { tunnel } => {
-            let t = tunnel_of(&tunnel)?;
+            let t = tunnel_or_ask(&tunnel, "map", choose::For::Look)?;
             let v = lan_hosts(api, &t)?;
             let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
             let networks: Vec<String> = v.at("lan").at("networks").as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
@@ -615,10 +693,8 @@ pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
             }
         }
         LanAction::Wake { tunnel, host, account } => {
-            let t = tunnel_of(&tunnel)?;
-            let v = lan_hosts(api, &t)?;
-            let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
-            let h = find_host(&hosts, &host).ok_or_else(|| no_host(&host, &t))?;
+            let (t, h) = host_or_ask(&tunnel, &host, "wake")?;
+            let h = &h;
             let mut body = json!({});
             if let Some(a) = &account {
                 body.put("username", json!(a));
@@ -629,10 +705,8 @@ pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
             ui::hint(&format!("It usually takes 10–60 s to start. Then: telepy lan check {} {}", name_of(&t), s(h, "address")));
         }
         LanAction::Os { tunnel, host, smb_port, account, json: as_json } => {
-            let t = tunnel_of(&tunnel)?;
-            let v = lan_hosts(api, &t)?;
-            let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
-            let h = find_host(&hosts, &host).ok_or_else(|| no_host(&host, &t))?;
+            let (t, h) = host_or_ask(&tunnel, &host, "os")?;
+            let h = &h;
             let mut body = json!({});
             if let Some(a) = &account {
                 body.put("username", json!(a));
@@ -654,10 +728,12 @@ pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
             }
         }
         LanAction::Edit { tunnel, host, label, user, port, labels, note } => {
-            let t = tunnel_of(&tunnel)?;
-            let v = lan_hosts(api, &t)?;
-            let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
-            let h = find_host(&hosts, &host).ok_or_else(|| no_host(&host, &t))?;
+            // 沒說要改什麼：先說，不要等選完才說。/ Nothing to change: said first, not after a host was picked.
+            if label.is_none() && user.is_none() && port.is_none() && labels.is_none() && note.is_none() {
+                bail!("Nothing to change: give --label, --user, --port, --labels or --note.");
+            }
+            let (t, h) = host_or_ask(&tunnel, &host, "edit")?;
+            let h = &h;
             let mut body = json!({});
             if let Some(x) = label {
                 body.put("label", json!(x));
@@ -681,10 +757,8 @@ pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
             print_lan_host(&r);
         }
         LanAction::Watch { tunnel, host, off } => {
-            let t = tunnel_of(&tunnel)?;
-            let v = lan_hosts(api, &t)?;
-            let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
-            let h = find_host(&hosts, &host).ok_or_else(|| no_host(&host, &t))?;
+            let (t, h) = host_or_ask(&tunnel, &host, "watch")?;
+            let h = &h;
             let method = if off { Method::DELETE } else { Method::PUT };
             api.json(method, &format!("/api/reverse/server/{}/lan/hosts/{}/watch", t.at("id"), h.at("id")), None)?;
             if off {
@@ -694,10 +768,8 @@ pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
             }
         }
         LanAction::Show { tunnel, host, json: as_json } => {
-            let t = tunnel_of(&tunnel)?;
-            let v = lan_hosts(api, &t)?;
-            let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
-            let h = find_host(&hosts, &host).ok_or_else(|| no_host(&host, &t))?;
+            let (_, h) = host_or_ask(&tunnel, &host, "show")?;
+            let h = &h;
             if as_json {
                 return print_json(h);
             }
@@ -717,13 +789,44 @@ pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
             }
         }
         LanAction::Rm { tunnel, host } => {
-            let t = tunnel_of(&tunnel)?;
-            let v = lan_hosts(api, &t)?;
-            let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
-            let h = find_host(&hosts, &host).ok_or_else(|| no_host(&host, &t))?;
+            let (t, h) = host_or_ask(&tunnel, &host, "rm")?;
+            let h = &h;
             api.json(Method::DELETE, &format!("/api/reverse/server/{}/lan/hosts/{}", t.at("id"), h.at("id")), None)?;
             ui::say(ui::Mark::Ok, &format!("Removed {} from {}.", s(h, "address"), name_of(&t)));
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hosts() -> Vec<Value> {
+        vec![
+            json!({ "id": 3, "address": "192.168.1.20", "label": "printer", "hostname": "", "open_ports": [80, 631], "identity": { "kind": "printer" } }),
+            json!({ "id": 1, "address": "192.168.1.1", "label": "", "hostname": "router.lan", "open_ports": [53, 80], "gateway": true, "identity": { "product": "OpenWrt" } }),
+            json!({ "id": 2, "address": "192.168.1.5", "label": "", "hostname": "", "open_ports": [22], "own": true }),
+            json!({ "id": 4, "address": "192.168.1.30", "label": "Printer", "hostname": "", "open_ports": [], "missing": true }),
+            json!({ "id": 5, "address": "192.168.1.40", "label": "3", "hostname": "", "open_ports": [] }),
+        ]
+    }
+
+    #[test]
+    fn the_host_menu_lists_them_like_lan_ls_and_writes_each_so_that_it_reads_back() {
+        let hosts = hosts();
+        let (order, rows) = host_rows(&hosts);
+        assert_eq!(order, [2, 1, 0, 4, 3], "the device itself, the gateway, the others, those not seen last");
+        let seen: Vec<(&str, &str, &str)> = rows.iter().map(|r| (r.name.as_str(), r.cells[0].text.as_str(), r.cells[1].text.as_str())).collect();
+        // 沒有名字的就叫它的位址，位址那一格不重複寫。/ One without a name goes by its address, which is not repeated in its own cell.
+        assert_eq!(seen[..3], [("192.168.1.5", "", ""), ("router.lan", "192.168.1.1", "OpenWrt"), ("printer", "192.168.1.20", "printer")]);
+        assert!(["192.168.1.20", "3", "631"].iter().all(|w| rows[2].words.contains(&w.to_string())), "typing the address, the id or an open port finds it");
+        // 標籤、位址、編號，用第一個讀得回這一台的：重複的標籤（大小寫不分）、剛好是別台編號的標籤，都換成位址。
+        // The label, the address, the id: the first that reads back as this host. A label taken twice (any case) or one that is another host's id gives way to the address.
+        for (at, want) in [(0, "printer"), (1, "192.168.1.1"), (2, "192.168.1.5"), (3, "192.168.1.30"), (4, "192.168.1.40")] {
+            let word = host_word(&hosts, &hosts[at]);
+            assert_eq!(word, want);
+            assert_eq!(find_host(&hosts, &word).map(|h| &h["id"]), Some(&hosts[at]["id"]), "{word}");
+        }
+    }
 }

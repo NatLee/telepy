@@ -128,8 +128,9 @@ pub struct ResetArgs {
 
 #[derive(Args, Debug)]
 pub struct ApproveArgs {
-    /// The name they signed up with
-    pub name: String,
+    /// The name they signed up with; leave it out in a terminal to pick one of the sign-ups waiting
+    #[arg(index = 1, required = true)]
+    pub name: Option<String>,
     /// A role to put them in, by name (repeat for more)
     #[arg(long = "role", value_name = "NAME")]
     pub roles: Vec<String>,
@@ -143,8 +144,9 @@ pub struct ApproveArgs {
 
 #[derive(Args, Debug)]
 pub struct DeclineArgs {
-    /// The name they signed up with
-    pub name: String,
+    /// The name they signed up with; leave it out in a terminal to pick one of the sign-ups waiting
+    #[arg(index = 1, required = true)]
+    pub name: Option<String>,
     /// Why, shown to them when they sign in with the right password (300 characters at most)
     #[arg(long, value_name = "TEXT")]
     pub reason: Option<String>,
@@ -597,16 +599,50 @@ fn waiting_sign_up(api: &Api, name: &str) -> Result<i64> {
     }
 }
 
+/// 選單的列：註冊的名稱，後面是怎麼註冊的、信箱、留的話、什麼時候、從哪裡。
+/// The rows of the menu: the name signed up with, then how, the email, the note, when and from where.
+fn waiting_rows(waiting: &[Value], now: i64) -> Vec<crate::pick::Row> {
+    let when = |at: &str| crate::table::parse_iso(at).map(|t| ui::relative(t.saturating_sub(now))).unwrap_or_else(|| at.to_string());
+    let row = |r: &Value| {
+        let mut cells = pending_row(r, when).into_iter();
+        let name = cells.next().unwrap_or_default();
+        let rest: Vec<String> = cells.map(|c| if c == "-" { String::new() } else { c }).collect();
+        crate::pick::Row { name, cells: rest.iter().map(|text| crate::pick::Cell { text: text.clone(), style: crate::color::DIM, right: false }).collect(), words: rest, enabled: true }
+    };
+    waiting.iter().map(row).collect()
+}
+
+/// 沒說是誰：從等著核准的註冊裡選；一個都沒有就說出來、算沒做成。回傳名稱，並印出完整的指令。
+/// Nobody named: one of the sign-ups waiting is picked; with none waiting that is said, and nothing was done. Returns the
+/// name and prints the full command.
+fn pick_sign_up(api: &Api, word: &'static str) -> Result<String> {
+    let v = ui::wait("Reading the sign-ups", || api.get("/api/user/registrations")).map_err(|e| explain(e, ""))?;
+    let waiting: Vec<Value> = v.get("registrations").and_then(Value::as_array).map(|a| a.iter().filter(|r| r["status"] == "pending").cloned().collect()).unwrap_or_default();
+    if waiting.is_empty() {
+        bail!("No sign-ups are waiting for approval.");
+    }
+    let title = if word == "approve" { "Choose a sign-up to approve" } else { "Choose a sign-up to decline" };
+    let at = crate::cmd::choose::one_of(title, word, ("sign-up", "sign-ups"), waiting_rows(&waiting, now()))?;
+    let name = waiting.get(at).map(|r| str_of(r, "username").to_string()).ok_or(crate::pick::Cancelled)?;
+    crate::cmd::choose::say(&["admin", "users", word], None, std::slice::from_ref(&name));
+    Ok(name)
+}
+
 fn approve(api: &Api, a: &ApproveArgs) -> Result<i32> {
     no_token(api)?;
     account::need_terminal("admin users approve")?;
     let (_, methods) = administrator(api)?;
-    let id = waiting_sign_up(api, &a.name)?;
+    // 沒說是誰：`parse` 只在能問的時候才讓它空著。/ Nobody named: `parse` lets that be only where asking is possible.
+    let name = match &a.name {
+        Some(named) => named.clone(),
+        None => pick_sign_up(api, "approve")?,
+    };
+    let id = waiting_sign_up(api, &name)?;
     let body = json!({ "roles": a.roles, "groups": a.groups, "is_superuser": a.admin });
-    with_code(api, Method::POST, &format!("/api/user/registrations/{id}/approve"), body, &methods, &a.name)?;
+    with_code(api, Method::POST, &format!("/api/user/registrations/{id}/approve"), body, &methods, &name)?;
     let tail = joins(a.admin, &a.roles, &a.groups);
     let tail = if tail.is_empty() { String::new() } else { format!(" ({tail})") };
-    ui::say(Mark::Ok, &format!("Approved {}{tail}: they can sign in now.", a.name));
+    ui::say(Mark::Ok, &format!("Approved {name}{tail}: they can sign in now."));
     Ok(0)
 }
 
@@ -621,9 +657,13 @@ fn decline(api: &Api, a: &DeclineArgs) -> Result<i32> {
     }
     account::need_terminal("admin users decline")?;
     let (_, methods) = administrator(api)?;
-    let id = waiting_sign_up(api, &a.name)?;
-    with_code(api, Method::POST, &format!("/api/user/registrations/{id}/decline"), json!({ "reason": reason }), &methods, &a.name)?;
-    ui::say(Mark::Ok, &format!("Declined {}'s sign-up.", a.name));
+    let name = match &a.name {
+        Some(named) => named.clone(),
+        None => pick_sign_up(api, "decline")?,
+    };
+    let id = waiting_sign_up(api, &name)?;
+    with_code(api, Method::POST, &format!("/api/user/registrations/{id}/decline"), json!({ "reason": reason }), &methods, &name)?;
+    ui::say(Mark::Ok, &format!("Declined {name}'s sign-up."));
     ui::hint("The account is deleted in 7 days; until then nobody can sign up with that name.");
     Ok(0)
 }
@@ -727,6 +767,11 @@ mod tests {
     fn sign_ups_become_rows() {
         let r = json!({"user_id": 4, "username": "carol", "email": null, "method": "password", "note": "from ops", "ip": "203.0.113.7", "requested_at": "2026-12-08T01:00:00Z", "status": "pending"});
         assert_eq!(pending_row(&r, |at| at.to_string()), vec!["carol", "password", "-", "from ops", "2026-12-08T01:00:00Z", "203.0.113.7"]);
+        // 選單的列：名稱在前，空的格子不寫 `-`；打留的話或位址也找得到。/ The menu's row: the name first, an empty cell without its `-`; the note or the address finds it too.
+        let now = crate::table::parse_iso("2026-12-08T03:00:00Z").unwrap();
+        let rows = waiting_rows(std::slice::from_ref(&r), now);
+        assert_eq!((rows[0].name.as_str(), rows[0].cells.iter().map(|c| c.text.as_str()).collect::<Vec<_>>()), ("carol", vec!["password", "", "from ops", "2 hours ago", "203.0.113.7"]));
+        assert_eq!(rows[0].words, ["password", "", "from ops", "2 hours ago", "203.0.113.7"]);
         assert!(PENDING_SPARE.iter().all(|s| PENDING_HEADERS.contains(s)));
     }
 

@@ -46,32 +46,100 @@ pub fn command() -> clap::Command {
     examples::attach(help::arrange(Cli::command(), width), width)
 }
 
-/// 解析指令列。`ssh` / `sftp` 的通道是必填，只有在能跳出選單的地方（`pick::may_ask`）才可以空著：先用放寬的定義解析，
-/// 真的沒填又不能問，就用原本的定義再解析一次——印出來的說明、錯誤與結束碼就是沒有選單時的那些。
-/// Parse the command line. `ssh` / `sftp` need their tunnel, except where a menu may come up (`pick::may_ask`): the relaxed
-/// definition parses first, and when the tunnel is missing and asking is not possible the strict one parses again — so
-/// the help, the errors and the exit codes are those of a telepy without a menu.
+/// 解析指令列。[`ASKED`] 的那些參數是必填，只有在能跳出選單的地方（`pick::may_ask`）才可以空著：先用放寬的定義解析，
+/// 真的沒填又不能問（`--plain`、那個子指令的 `--json`），就用原本的定義再解析一次——印出來的說明、錯誤與結束碼就是沒有選單
+/// 時的那些。
+/// Parse the command line. The arguments of [`ASKED`] are required, except where a menu may come up (`pick::may_ask`): the
+/// relaxed definition parses first, and when one is missing and asking is not possible (`--plain`, that subcommand's
+/// `--json`) the strict one parses again — so the help, the errors and the exit codes are those of a telepy without a menu.
 pub fn parse(args: Vec<std::ffi::OsString>, colour: clap::ColorChoice) -> Cli {
-    let read = |cmd: clap::Command| Cli::from_arg_matches(&cmd.color(colour).get_matches_from(args.clone())).unwrap_or_else(|e| e.exit());
-    // 一看就不能問（管線、CI）：直接用原本的定義，連 `--help` 都一樣。`--plain` 要解析完才知道。
-    // Plainly nobody to ask (a pipe, CI): the strict definition at once, `--help` included. `--plain` is only known after parsing.
-    if !pick::may_ask(false) {
-        return read(command());
+    let read = |cmd: clap::Command| {
+        let matches = cmd.color(colour).get_matches_from(args.clone());
+        (Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit()), matches)
+    };
+    // 一看就不能問（管線、CI，或這一行有 `--plain` / `--json`）：直接用原本的定義，連 `--help` 與別的錯誤都一樣。
+    // Plainly nobody to ask (a pipe, CI, or `--plain` / `--json` on the line): the strict definition at once, `--help` and
+    // every other error included.
+    if !pick::may_ask(false) || for_a_program(&args) {
+        return read(command()).0;
     }
-    let cli = read(asking(command()));
-    let missing = matches!(&cli.command, Cmd::Ssh(SshArgs { target: None, .. }) | Cmd::Sftp(SftpArgs { target: None, .. }));
+    let (cli, matches) = read(asking(command()));
     ui::set_plain(cli.plain);
-    if missing && !pick::may_ask(false) {
-        return read(command());
+    match lacking(&matches) {
+        Some(json) if !pick::may_ask(json) => read(command()).0,
+        _ => cli,
     }
-    cli
 }
 
-/// `ssh` / `sftp` 可以不填通道的定義。`mut_arg` 會把參數移到最後，所以它們的位置參數寫明 `index`：不然 `ssh -- uptime`
-/// 的 `uptime` 會被當成通道。/ The definition in which `ssh` / `sftp` may leave the tunnel out. `mut_arg` moves an argument
-/// to the end, so their positionals carry an explicit `index`; else `uptime` in `ssh -- uptime` would be read as the tunnel.
+/// 這一行是不是寫明了要給程式讀的格式（`--plain`、`--json`，在 `--` 之前）。解析之前就看：這樣連說明與別的錯誤都跟沒有
+/// 選單時一樣。某個選項的值剛好是這兩個字也算——頂多是不問。
+/// Whether the line asks for the format a program reads (`--plain`, `--json`, before a `--`). Looked at before parsing, so
+/// that the help and every other error are those of a telepy without a menu too. An option's value that happens to be one
+/// of the two counts as well: at worst nobody is asked.
+fn for_a_program(args: &[std::ffi::OsString]) -> bool {
+    args.iter().skip(1).take_while(|a| *a != "--").any(|a| a == "--plain" || a == "--json")
+}
+
+/// 必填、但有人可以問時能空著的位置參數：子指令（一層一層）與參數的名字。空著的那一個由選單補上（`cmd/choose.rs`）。
+/// `mut_arg` 會把參數移到最後，所以這些子指令的位置參數都寫明 `index`：不然 `ssh -- uptime` 的 `uptime` 會被當成通道。
+/// The required positionals that may be left out when someone can be asked: the subcommand, level by level, and the
+/// argument's name. A menu fills in the one left out (`cmd/choose.rs`). `mut_arg` moves an argument to the end, so the
+/// positionals of these subcommands carry an explicit `index`; else `uptime` in `ssh -- uptime` would be read as the tunnel.
+pub(crate) const ASKED: &[(&[&str], &str)] = &[
+    (&["ssh"], "target"),
+    (&["sftp"], "target"),
+    (&["keys", "check"], "target"),
+    (&["sessions", "end"], "id"),
+    (&["recordings", "play"], "id"),
+    (&["lan", "ls"], "tunnel"),
+    (&["lan", "map"], "tunnel"),
+    (&["lan", "scan"], "tunnel"),
+    (&["lan", "schedule"], "tunnel"),
+    (&["lan", "check"], "tunnel"),
+    (&["lan", "check"], "host"),
+    (&["lan", "wake"], "tunnel"),
+    (&["lan", "wake"], "host"),
+    (&["lan", "os"], "tunnel"),
+    (&["lan", "os"], "host"),
+    (&["lan", "watch"], "tunnel"),
+    (&["lan", "watch"], "host"),
+    (&["lan", "show"], "tunnel"),
+    (&["lan", "show"], "host"),
+    (&["lan", "edit"], "tunnel"),
+    (&["lan", "edit"], "host"),
+    (&["lan", "rm"], "tunnel"),
+    (&["lan", "rm"], "host"),
+    (&["run"], "snippet"),
+    (&["browse", "text"], "id"),
+    (&["browse", "shot"], "id"),
+    (&["browse", "close"], "id"),
+    (&["admin", "users", "approve"], "name"),
+    (&["admin", "users", "decline"], "name"),
+    (&["forward"], "target"),
+    (&["forward"], "to"),
+];
+
+/// [`ASKED`] 的參數可以空著的定義。/ The definition in which the arguments of [`ASKED`] may be left out.
 fn asking(cmd: clap::Command) -> clap::Command {
-    ["ssh", "sftp"].into_iter().fold(cmd, |cmd, name| cmd.mut_subcommand(name, |sub| sub.arg_required_else_help(false).mut_arg("target", |a| a.required(false))))
+    fn relax(cmd: clap::Command, path: &[&str], arg: &'static str) -> clap::Command {
+        match path.split_first() {
+            None => cmd.arg_required_else_help(false).mut_arg(arg, |a| a.required(false)),
+            Some((first, rest)) => cmd.mut_subcommand(first, |sub| relax(sub, rest, arg)),
+        }
+    }
+    ASKED.iter().fold(cmd, |cmd, (path, arg)| relax(cmd, path, arg))
+}
+
+/// 這一行是不是少了 [`ASKED`] 的某個參數；少了的話，那個子指令（或它上面的哪一層）有沒有要 `--json`（要了就不能問）。
+/// Whether this line lacks one of the arguments of [`ASKED`]; when it does, whether that subcommand (or a level above it)
+/// was given `--json`, which means nobody is to be asked.
+fn lacking(matches: &clap::ArgMatches) -> Option<bool> {
+    let json = |m: &clap::ArgMatches| m.try_get_one::<bool>("json").ok().flatten().copied().unwrap_or(false);
+    ASKED.iter().find_map(|(path, arg)| {
+        let (leaf, asked) = path.iter().try_fold((matches, false), |(m, asked), name| m.subcommand().filter(|(n, _)| n == name).map(|(_, sub)| (sub, asked || json(sub))))?;
+        let given = leaf.try_contains_id(arg).unwrap_or(true);
+        (!given).then_some(asked)
+    })
 }
 
 #[derive(Subcommand, Debug)]
@@ -220,6 +288,66 @@ pub enum Cmd {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`ASKED`] 的每一個：放寬的定義可以空著（`lacking` 認得出來，`--json` 也看得到），原本的定義不行；填了就兩邊都一樣。
+    /// 位置參數的順序不能因為放寬而變（`mut_arg` 會把沒寫 `index` 的移到最後）。
+    /// Each of [`ASKED`]: the relaxed definition lets it be missing (`lacking` tells, and sees `--json`), the strict one
+    /// doesn't; given, both read the same. Relaxing must not reorder the positionals (`mut_arg` moves one without an
+    /// `index` to the end).
+    #[test]
+    fn every_asked_argument_may_be_missing_only_in_the_relaxed_definition() {
+        let leaf = |cmd: &clap::Command, path: &[&str]| path.iter().fold(cmd.clone(), |c, name| c.find_subcommand(name).unwrap_or_else(|| panic!("{path:?}")).clone());
+        let mut paths: Vec<&[&str]> = ASKED.iter().map(|(path, _)| *path).collect();
+        paths.dedup();
+        for path in paths {
+            let args: Vec<&str> = ASKED.iter().filter(|(p, _)| *p == path).map(|(_, arg)| *arg).collect();
+            let line = |more: &[&'static str]| -> Vec<&'static str> { [&["telepy"], path, more].concat() };
+            let (strict, relaxed) = (leaf(&command(), path), leaf(&asking(command()), path));
+            // 照位置排（`get_positionals` 給的是定義的順序，`mut_arg` 動過的排到後面）。/ By place (`get_positionals` goes by definition order, and `mut_arg` moves what it touched to the end).
+            let places = |c: &clap::Command| {
+                let mut all: Vec<(Option<usize>, String)> = c.get_positionals().map(|a| (a.get_index(), a.get_id().to_string())).collect();
+                all.sort();
+                all
+            };
+            assert_eq!(places(&strict), places(&relaxed), "{path:?}");
+            assert!(strict.get_positionals().all(|a| a.get_index().is_some()), "{path:?}");
+            // 這個子指令在表裡的參數是它最前面的幾個位置參數，照順序。/ The subcommand's arguments in the table are its first positionals, in order.
+            assert_eq!(places(&strict).iter().take(args.len()).map(|(_, id)| id.as_str()).collect::<Vec<_>>(), args, "{path:?}");
+            let values: Vec<&str> = args.iter().map(|arg| if *arg == "id" { "7" } else { "box" }).collect();
+            // 從一個都沒給，到只差最後一個：放寬的定義都讀得了、認得出少了，原本的定義都不行。
+            // From none given to all but the last: the relaxed definition reads each and tells something is missing, the strict one reads none.
+            for given in 0..args.len() {
+                let some = line(&values[..given]);
+                let read = asking(command()).try_get_matches_from(some.clone()).unwrap_or_else(|e| panic!("{some:?}: {e}"));
+                assert_eq!(lacking(&read), Some(false), "{some:?}");
+                assert!(Cli::from_arg_matches(&read).is_ok(), "{some:?}: the fields take a missing value");
+                assert!(command().try_get_matches_from(some.clone()).is_err(), "{some:?}: the strict one needs {:?}", &args[given..]);
+            }
+            if strict.get_arguments().any(|a| a.get_id() == "json") {
+                assert_eq!(lacking(&asking(command()).try_get_matches_from(line(&["--json"])).unwrap()), Some(true), "{path:?}: --json means nobody is asked");
+            }
+            for cmd in [command(), asking(command())] {
+                assert_eq!(lacking(&cmd.try_get_matches_from(line(&values)).unwrap_or_else(|e| panic!("{path:?}: {e}"))), None, "{path:?}");
+            }
+        }
+        // 上一層的 `--json` 也算。別的指令不受影響。/ A `--json` one level up counts too. Other commands are not affected.
+        let read = |args: &[&str]| lacking(&asking(command()).try_get_matches_from([&["telepy"], args].concat()).unwrap());
+        assert_eq!(read(&["sessions", "--json", "end"]), Some(true));
+        assert_eq!(read(&["sessions"]), None);
+        assert_eq!(read(&["ls", "--json"]), None);
+        assert_eq!(read(&["lan", "scan", "--subnet", "192.168.1.0/24"]), Some(false));
+        assert_eq!(read(&["lan", "scan", "box", "--subnet", "192.168.1.0/24"]), None);
+        assert_eq!(read(&["lan", "wake", "box"]), Some(false), "the host is still missing");
+        assert_eq!(read(&["lan", "add", "box", "192.168.1.9"]), None);
+        assert_eq!(read(&["browse", "close", "--json"]), Some(true));
+        assert_eq!(read(&["browse", "box"]), None);
+        assert_eq!(read(&["run", "deploy"]), None, "the device of `run` was optional all along");
+        // 這一行寫明要給程式讀的格式：解析之前就知道不問。/ A line that asks for the format a program reads: known before parsing that nobody is asked.
+        let line = |args: &[&str]| for_a_program(&[&["telepy"], args].concat().into_iter().map(std::ffi::OsString::from).collect::<Vec<_>>());
+        for (args, plain) in [(&["--plain", "lan", "wake"][..], true), (&["lan", "ls", "--json"], true), (&["ssh", "box", "--", "ls", "--json"], false), (&["lan", "wake"], false), (&["ssh", "--", "--plain"], false)] {
+            assert_eq!(line(args), plain, "{args:?}");
+        }
+    }
 
     /// 放寬的定義只差在「可以沒有通道」：其他寫法解析出來要跟原本的一樣。/ The relaxed definition only lets the tunnel be missing: every other line reads the same.
     #[test]
