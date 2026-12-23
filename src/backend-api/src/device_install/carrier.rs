@@ -215,9 +215,8 @@ pub fn probe_script_windows(file: &str) -> String {
 /// Windows 的換檔：新內容從 stdin 進來（原樣的位元組），寫成旁邊的 `<名稱>.new.exe`（要 .exe 才跑得起來），核對 sha256、
 /// 跑一次 `--version`，再把正在跑的那份改名成 `.old-<亂數>.exe`（Windows 准改名、不准刪或覆蓋跑著的程式）、新的換上；
 /// 換不上就把舊的改回來。舊的那份由啟動腳本在它的 ssh 結束後刪掉。輸出跟 POSIX 一樣的 `TELEPY|…` 行。
-/// stdin 用原生的 handle 讀剛好 `size` 個位元組：Windows PowerShell 5.1 的 `[Console]::OpenStandardInput()` 經 SSH 傳大檔
-/// 會卡住（PowerShell#14478）。/ stdin is read through its native handle, exactly `size` bytes: Windows PowerShell
-/// 5.1's `[Console]::OpenStandardInput()` can hang on large transfers over SSH (PowerShell#14478).
+/// stdin 用原生的 handle 讀剛好 `size` 個位元組：主控台的串流在輸入晚到時會永遠卡住（`templates/stdin_base64.ps1`）。/ stdin is read through its native handle, exactly `size` bytes: the
+/// console's stream hangs for good on input that comes late (`templates/stdin_base64.ps1`).
 /// The Windows swap: the new content arrives on stdin (raw bytes) into `<name>.new.exe` next to it (it must end in .exe
 /// to run), its sha256 is checked and it runs `--version` once; then the running copy is renamed to `.old-<r>.exe`
 /// (Windows renames a running program but won't delete or overwrite it) and the new one put in place, the old one back

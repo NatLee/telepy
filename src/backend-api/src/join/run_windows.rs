@@ -12,10 +12,8 @@
 //! login. The token goes into its file through stdin, never in a command or a script's text (Windows records command
 //! lines, and may record the scripts it ran).
 
-use base64::Engine;
-
 use super::run::{Removed, LOG_MARK, LOG_READ};
-use crate::tunnel_service::{powershell_command, ps_quote};
+use crate::tunnel_service::{powershell_command, ps_quote, stdin_base64, stdin_base64_input};
 
 /// 登入後先看的：這個登入是不是系統管理員權限（經 SSH 的管理員是）、這個安裝的啟動腳本在不在、是不是開機啟動的那種。
 /// Asked first after the login: whether it is elevated (an administrator's is, over SSH), and whether this install's
@@ -62,15 +60,13 @@ pub fn valid_dir(d: &str) -> bool {
 /// 寫一個檔案到資料夾：內容經 stdin（一行長度，再來是 base64），不蓋掉已經在的檔案。
 /// Write one file into the folder: the content on stdin (a length line, then base64), never over an existing file.
 pub fn upload(d: &str, name: &str, content: &[u8]) -> (String, Vec<u8>) {
-    let b64 = base64::engine::general_purpose::STANDARD.encode(content);
     let cmd = powershell_command(&format!(
-        "$ErrorActionPreference = 'Stop'; $n = [int][Console]::In.ReadLine(); $b = New-Object char[] $n; $o = 0; \
-         while ($o -lt $n) {{ $r = [Console]::In.Read($b, $o, $n - $o); if ($r -le 0) {{ throw 'the content was cut off' }}; $o += $r }}; \
-         $bytes = [Convert]::FromBase64CharArray($b, 0, $n); \
+        "$ErrorActionPreference = 'Stop'\n{read}\n\
          $f = [IO.File]::Open({path}, [IO.FileMode]::CreateNew); try {{ $f.Write($bytes, 0, $bytes.Length) }} finally {{ $f.Dispose() }}",
+        read = stdin_base64(),
         path = ps_quote(&format!("{d}\\{name}")),
     ));
-    (cmd, format!("{}\n{b64}\n", b64.len()).into_bytes())
+    (cmd, stdin_base64_input(content))
 }
 
 /// `runner.ps1`：標記開始（標記已經在就不跑：絕不跑第二次）→ 跑一次加入腳本（沒有輸入、輸出進 `log`）→ 刪 token 與腳本 →
@@ -207,6 +203,7 @@ pub fn parse_removed(out: &str) -> Option<Removed> {
 mod tests {
     use super::*;
     use crate::tunnel_service::CMD_LINE_MAX;
+    use base64::Engine;
 
     const DIR: &str = r"C:\Users\O'Brien Lab\AppData\Local\Temp\telepy-rejoin-0123456789abcdef0123456789abcdef";
     const TASK: &str = r"\Telepy\telepy-rejoin-ab12cd34";

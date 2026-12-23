@@ -31,6 +31,7 @@ use crate::state::AppState;
 
 const POSIX: &str = include_str!("../templates/remove_tunnel.sh");
 const WINDOWS: &str = include_str!("../templates/remove_tunnel.ps1");
+const STDIN_BASE64: &str = include_str!("../templates/stdin_base64.ps1");
 
 const DETECT_TIMEOUT: Duration = Duration::from_secs(15);
 const SCRIPT_TIMEOUT: Duration = Duration::from_secs(90);
@@ -269,17 +270,28 @@ pub fn powershell_command(script: &str) -> String {
 /// cmd.exe takes at most 8191 characters a line, and Windows' OpenSSH Server runs every command through `cmd.exe /c`.
 pub const CMD_LINE_MAX: usize = 8191;
 
-/// 長腳本的啟動指令：先說一聲（逾時時看得出它起來了沒），從 stdin 讀一行長度、再讀剛好那麼多字的 base64（UTF-8 的
-/// 腳本），組成 scriptblock 跑。不等 EOF：Windows 實機測試裡有一次等了 90 秒什麼都沒跑。base64 是為了不管主控台的字碼頁。
-/// The starter for a long script: says it started (so a timeout tells whether it did), reads a length line from stdin,
-/// then exactly that many characters of base64 (the script's UTF-8), and runs it as a script block. It never waits for
-/// EOF: in the Windows lab one run waited 90 s with nothing run. Base64 keeps it clear of the console's code page.
+/// 裝置上的 PowerShell 讀 stdin 的唯一寫法（`templates/stdin_base64.ps1`，註解行不送）：一行長度，再讀剛好那麼多字的
+/// base64，解開的位元組放在 `$bytes`。為什麼不能用 `[Console]::In` 寫在那個檔案裡。
+/// The one way a PowerShell on a device reads stdin (`templates/stdin_base64.ps1`, its comment lines not sent): a length
+/// line, then exactly that many characters of base64, the decoded bytes left in `$bytes`. Why never `[Console]::In` is
+/// written in that file.
+pub fn stdin_base64() -> String {
+    STDIN_BASE64.lines().filter(|l| !l.starts_with('#')).collect::<Vec<_>>().join("\n")
+}
+
+/// 給 [`stdin_base64`] 讀的輸入。/ The input [`stdin_base64`] reads.
+pub fn stdin_base64_input(content: &[u8]) -> Vec<u8> {
+    let b64 = base64::engine::general_purpose::STANDARD.encode(content);
+    format!("{}\n{b64}\n", b64.len()).into_bytes()
+}
+
+/// 長腳本的啟動指令：先說一聲（逾時時看得出它起來了沒），從 stdin 讀進整份腳本（UTF-8），組成 scriptblock 跑。長度那一行讓它
+/// 不必等 EOF；base64 是為了不管主控台的字碼頁。
+/// The starter for a long script: says it started (so a timeout tells whether it did), reads the whole script (UTF-8) from
+/// stdin and runs it as a script block. The length line means it need not wait for EOF; base64 keeps it clear of the
+/// console's code page.
 pub fn powershell_stdin_command() -> String {
-    powershell_command(
-        "'TELEPY|step|starter|'; $n = [int][Console]::In.ReadLine(); $b = New-Object char[] $n; $o = 0; \
-         while ($o -lt $n) { $r = [Console]::In.Read($b, $o, $n - $o); if ($r -le 0) { break }; $o += $r }; \
-         $s = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String((New-Object string($b, 0, $o)))); & ([scriptblock]::Create($s))",
-    )
+    powershell_command(&format!("'TELEPY|step|starter|'\n{}\n& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString($bytes)))", stdin_base64()))
 }
 
 /// 在 Windows 裝置上跑一段 PowerShell：放得進 cmd.exe 一行的整段編進指令；放不下的（刪通道的 remove_tunnel.ps1 編碼後
@@ -301,8 +313,7 @@ pub fn powershell_invocation(script: &str) -> (String, Option<Vec<u8>>) {
     if cmd.len() <= CMD_LINE_MAX {
         return (cmd, None);
     }
-    let b64 = base64::engine::general_purpose::STANDARD.encode(script.as_bytes());
-    (powershell_stdin_command(), Some(format!("{}\n{b64}\n", b64.len()).into_bytes()))
+    (powershell_stdin_command(), Some(stdin_base64_input(script.as_bytes())))
 }
 
 /// 在背景啟動停止腳本，脫離這個 SSH session（session 會跟著隧道一起斷）。
@@ -1221,7 +1232,7 @@ T 'the key is kept for the other server' $true $KeyElsewhere.Yes
         assert!(powershell_command(&script).len() > CMD_LINE_MAX, "the case this exists for");
         let (cmd, input) = powershell_invocation(&script);
         assert_eq!(cmd, powershell_stdin_command());
-        assert!(cmd.len() < 1300, "{}", cmd.len());
+        assert!(cmd.len() < 4000, "{}", cmd.len());
         let input = String::from_utf8(input.expect("stdin")).expect("ascii");
         let (len, rest) = input.split_once('\n').expect("a length line");
         let b64 = rest.trim_end();
@@ -1240,8 +1251,30 @@ T 'the key is kept for the other server' $true $KeyElsewhere.Yes
         assert_eq!(String::from_utf8(out.stdout).unwrap().lines().collect::<Vec<_>>(), ["乙太網路", "utf-8", "0"]);
     }
 
-    /// 啟動指令在真的 pwsh 裡：長度那行之後的內容照跑，stdin 不關也不會卡住（`PWSH` 才跑）。
-    /// The starter in a real pwsh: what follows the length line runs, and stdin left open does not stall it (`PWSH` only).
+    /// 裝置上的 PowerShell 一律用同一種讀法，而且不是主控台的（晚到的輸入會讓它永遠卡住；真的重現在 Windows 實驗室）。
+    /// Every PowerShell on a device reads stdin the one way, and not the console's (input that comes late hangs that for
+    /// good; the real thing is in the Windows lab).
+    #[test]
+    fn device_powershell_never_reads_the_console_stream_first() {
+        let piece = stdin_base64();
+        // 主控台的串流只出現在 catch 裡；try 給的是原生 handle 的 FileStream。/ The console's stream appears in the catch
+        // only; what the try gives is a FileStream on the native handle.
+        let (tried, fallback) = piece.split_once("} catch {").expect("one try");
+        assert!(tried.contains("$in = New-Object IO.FileStream((") && tried.contains("GetStdHandle(-10)") && !tried.contains("[Console]"), "{piece}");
+        assert!(fallback.matches("[Console]").count() == 1 && fallback.contains("$in = [Console]::OpenStandardInput()") && !piece.contains('#'), "{piece}");
+        let (upload, _) = crate::join::run_windows::upload(r"C:\t", "f", b"x");
+        for cmd in [powershell_stdin_command(), upload] {
+            let raw = base64::engine::general_purpose::STANDARD.decode(cmd.rsplit(' ').next().expect("encoded")).expect("base64");
+            let text = String::from_utf16(&raw.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()).expect("utf-16");
+            assert_eq!(text.matches(&piece).count(), 1, "{text}");
+            let rest = text.replace(&piece, "");
+            assert!(!rest.contains("[Console]::In") && !rest.contains("OpenStandardInput"), "nothing beside the piece reads stdin: {rest}");
+        }
+    }
+
+    /// 啟動指令在真的 pwsh 裡：長度那行之後的內容照跑，分兩次到也一樣，stdin 不關也不會卡住；少一截就什麼都不跑（`PWSH` 才跑）。
+    /// The starter in a real pwsh: what follows the length line runs, also when it comes in two parts, and stdin left open
+    /// does not stall it; with a piece missing nothing runs (`PWSH` only).
     #[test]
     fn the_powershell_starter_reads_exactly_its_length() {
         let Ok(pwsh) = std::env::var("PWSH") else { return };
@@ -1257,11 +1290,31 @@ T 'the key is kept for the other server' $true $KeyElsewhere.Yes
             .expect("pwsh");
         // stdin 留著不關：啟動指令不能等 EOF。/ stdin stays open: the starter must not wait for EOF.
         let mut stdin = child.stdin.take().expect("stdin");
-        stdin.write_all(&input.expect("stdin input")).expect("write");
+        let input = input.expect("stdin input");
+        let (first, rest) = input.split_at(input.len() / 2);
+        stdin.write_all(first).expect("write");
+        stdin.flush().expect("flush");
+        std::thread::sleep(Duration::from_millis(1500));
+        stdin.write_all(rest).expect("write the rest");
         let out = child.wait_with_output().expect("output");
         drop(stdin);
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(text.contains("TELEPY|step|starter|") && text.contains("TELEPY|done|ok|é"), "{text}");
+
+        let mut cut = std::process::Command::new(&pwsh)
+            .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &starter])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("pwsh");
+        // 切在 base64 的四字邊界：解得開，所以只有長度看得出少了。/ Cut on a base64 boundary: it decodes, so only the
+        // length tells that some is missing.
+        let head = input.iter().position(|b| *b == b'\n').expect("a length line") + 1;
+        cut.stdin.take().expect("stdin").write_all(&input[..head + 4000]).expect("write");
+        let out = cut.wait_with_output().expect("output");
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(!text.contains("TELEPY|done|") && text.contains("cut off"), "{text}");
     }
 
     #[test]
