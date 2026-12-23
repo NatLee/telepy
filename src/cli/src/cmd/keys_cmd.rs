@@ -14,11 +14,19 @@ pub(crate) fn keys_cmd(api: &Api, a: KeysArgs) -> Result<i32> {
             match device {
                 // 指定了金鑰檔：放上裝置的就是那一把（它的私鑰當 identity），不是 ssh 預設會給的那把。
                 // A key file was named: that key goes onto the device (its private half as the identity), not the one ssh offers by default.
-                Some(target) => keys_check(api, &target, true, false, file.as_deref().and_then(private_half)),
+                Some(target) => keys_check(api, &dashboard(api)?.tunnels, &target, (true, false), file.as_deref().and_then(private_half)),
                 None => Ok(0),
             }
         }
-        KeysAction::Check { target, yes, json } => keys_check(api, &target, yes, json, None),
+        KeysAction::Check { target, yes, json } => {
+            let d = dashboard(api)?;
+            // 沒說哪一台：`parse` 只在能問的時候才讓它空著。/ No device named: `parse` lets that be only where asking is possible.
+            let target = match target {
+                Some(named) => named,
+                None => choose::device(api, &d, &["keys", "check"], choose::For::Connect, true)?,
+            };
+            keys_check(api, &d.tunnels, &target, (yes, json), None)
+        }
     }
 }
 
@@ -31,9 +39,9 @@ fn private_half(file: &Path) -> Option<PathBuf> {
 
 /// `telepy keys check <target>`：寫好這條的 ssh config（跟 `telepy ssh` 一樣），再一關一關看。
 /// `telepy keys check <target>`: the same ssh config as `telepy ssh`, then hop by hop.
-fn keys_check(api: &Api, target: &str, yes: bool, as_json: bool, identity: Option<PathBuf>) -> Result<i32> {
+fn keys_check(api: &Api, tunnels: &[Value], target: &str, (yes, as_json): (bool, bool), identity: Option<PathBuf>) -> Result<i32> {
     let opts = SshOpts { via: "auto".into(), no_check: true, identity, ..Default::default() };
-    let p = write_ssh_config(api, &dashboard(api)?.tunnels, target, &opts)?;
+    let p = write_ssh_config(api, tunnels, target, &opts)?;
     keycheck::report(api, &keycheck::Target { tunnel_id: p.tunnel_id, tunnel: &p.tunnel, account: &p.account }, &p.file, &p.alias, yes, as_json)
 }
 

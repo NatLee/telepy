@@ -50,6 +50,31 @@ fn asked(tunnels: Vec<Value>, slow: Duration) -> (String, Arc<Mutex<Vec<String>>
                 let (status, body) = if path.starts_with("/api/reverse/server/dashboard") {
                     std::thread::sleep(slow);
                     ("200 OK", json!({ "tunnels": tunnels, "latency": { "7001": 8.0 } }))
+                } else if path == "/api/sessions" {
+                    // 沒有通道的伺服器也沒有 session、沒有錄影。/ A server without tunnels has no sessions and no recordings either.
+                    let some = !tunnels.is_empty();
+                    let of = |id: i64, tunnel: &str, user: &str, kind: &str| json!({ "id": id, "tunnel": { "name": tunnel }, "user": { "username": user }, "kind": kind, "ip": "203.0.113.7", "since": "2026-12-01T00:00:00Z", "client": "Firefox", "via": "" });
+                    ("200 OK", json!({ "sessions": if some { vec![of(12, "nas", "alice", "terminal"), of(15, "box", "bob", "ssh")] } else { Vec::new() } }))
+                } else if path.starts_with("/api/sessions/") {
+                    ("200 OK", json!({}))
+                } else if path == "/api/recordings" {
+                    let of = |id: i64, account: &str| json!({ "id": id, "tunnel": { "name": "box" }, "user": { "username": "bob" }, "os_user": account, "started_at": "2026-12-01T00:00:00Z", "duration_ms": 125_000 });
+                    ("200 OK", json!({ "recordings": if tunnels.is_empty() { Vec::new() } else { vec![of(6, "root"), of(5, "pi")] } }))
+                } else if path == "/api/proxy/tunnels" {
+                    let list = json!([{ "id": 1, "name": "box", "accounts": ["pi"], "default_account": "pi" }, { "id": 2, "name": "nas", "accounts": ["admin", "backup"] }, { "id": 3, "name": "old", "accounts": ["pi"], "blocked": "offline" }]);
+                    ("200 OK", json!({ "enabled": true, "tunnels": list, "endpoints": { "websocket": "ws://127.0.0.1:9/ws/proxy/" } }))
+                } else if path.ends_with("/lan/hosts") {
+                    let hosts = json!([
+                        { "id": 3, "address": "192.168.1.20", "label": "printer", "hostname": "", "open_ports": [631], "identity": { "kind": "printer" } },
+                        { "id": 1, "address": "192.168.1.1", "label": "", "hostname": "router.lan", "open_ports": [80], "gateway": true, "web": [{ "port": 80, "title": "LuCI" }] },
+                    ]);
+                    ("200 OK", json!({ "hosts": hosts, "lan": {} }))
+                } else if path.starts_with("/api/snippets") {
+                    ("200 OK", json!({ "snippets": [{ "id": 3, "name": "disk", "scope": "site", "command": "df -h" }, { "id": 4, "name": "up", "scope": "mine", "command": "uptime" }] }))
+                } else if path == "/api/browser/sessions" {
+                    ("200 OK", json!([{ "id": "b-1", "tunnel": { "name": "box" }, "username": "pi", "actions": 3, "last_used_at": "2026-12-01T00:00:00Z" }]))
+                } else if path.starts_with("/api/browser/sessions/") {
+                    ("200 OK", json!({}))
                 } else if path == "/api/auth/user/profile" {
                     ("200 OK", json!({ "id": 7, "username": "nat" }))
                 } else if path == "/api/reverse/server/2/usernames" {
@@ -403,6 +428,95 @@ fn tunnels_are_ticked_for_config_remove_and_install() {
     assert!(status.code() == Some(1) && after_menu(&all).starts_with("→ telepy config install old --file "), "{all:?}");
 }
 
+/// 其他只缺「哪一個」的指令：也是選，選完印出完整的指令，然後照那條指令做。
+/// The other commands that lack only "which one": picked the same way, the full command printed, and that command is what runs.
+#[test]
+fn other_commands_pick_the_one_thing_they_were_not_given() {
+    let url = devices();
+    // (指令、先等到的字與按的鍵、之後印的字、結束碼) / (command, what to wait for and the keys, what is printed after, the exit code)
+    // 假伺服器沒有 ssh 設定、錄影檔，也不收掃描與指令：選完走到那一步就停（1；`run` 一台都沒跑成是 255）。
+    // The fake server has no ssh config or recording files and takes no scans or commands: after the pick it stops there (1; `run` with no device done is 255).
+    let cases: &[(&[&str], &[(&str, &str)], &str, i32)] = &[
+        (&["keys", "check"], &[("Choose a device to check your key on", "\r")], "→ telepy keys check box@pi\n", 1),
+        (&["keys", "check", "--yes"], &[("Enter check", "nas\r"), ("Choose an account on nas", "\r")], "→ telepy keys check nas@admin --yes\n", 1),
+        // 只是看：離線的也選得了。/ Only looking: an offline one can be picked too.
+        (&["lan", "ls"], &[("Choose a device to see the hosts behind it", "old\r")], "→ telepy lan ls old\n", 0),
+        (&["lan", "map"], &[("Choose a device to map its networks", "\r")], "→ telepy lan map box\n", 0),
+        (&["lan", "scan", "--subnet", "192.168.1.0/24"], &[("Enter scan", "\r")], "→ telepy lan scan box --subnet 192.168.1.0/24\n", 1),
+        (&["lan", "schedule", "--every", "6h"], &[("Choose a device for the scheduled scan", "\r")], "→ telepy lan schedule box --every 6h\n", 1),
+        // 打使用者的名字找到那個 session。/ Typing the user's name finds the session.
+        (&["sessions", "end"], &[("End a live session", "bob"), ("1 of 2 sessions", "\r")], "→ telepy sessions end 15\n✓ Ended session 15.\n", 0),
+        (&["recordings", "play", "--speed", "4"], &[("Play a recording", "\x1b[B\r")], "→ telepy recordings play 5 --speed 4\n", 1),
+        // 兩樣都沒說：先裝置、再它後面的主機，都定了才印一次。/ Neither named: the device, then a host behind it, printed once when both are settled.
+        (&["lan", "wake"], &[("Choose a device, then a host behind it", "\r"), ("Choose a host behind box", "printer\r")], "→ telepy lan wake box printer\n", 1),
+        // 沒有名字的主機寫它的位址。/ A host without a name is written by its address.
+        (&["lan", "show", "box"], &[("Choose a host behind box", "\r")], "→ telepy lan show box 192.168.1.1\n", 0),
+        (&["lan", "remove", "box"], &[("Enter remove", "631\r")], "→ telepy lan remove box printer\n", 1),
+        (&["run"], &[("Choose a device to run it on", "\r"), ("Choose a snippet to run on box", "up\r")], "→ telepy run up box\n", 255),
+        (&["run", "disk", "--timeout", "5"], &[("Choose a device to run it on", "\r")], "→ telepy run disk box --timeout 5\n", 255),
+        (&["browse", "close"], &[("Choose a browser", "\r")], "→ telepy browse close b-1\n✓ Closed b-1.\n", 0),
+        // 打網頁的標題找到那個 port；轉到位址，標籤不一定讀得回來。/ Typing the page's title finds the port; it forwards to the address, as a label may not read back.
+        (&["forward"], &[("Choose a device to forward through", "\r"), ("Choose what to reach behind box", "luci\r")], "→ telepy forward box@pi 192.168.1.1:80\n", 1),
+        (&["forward", "box", "--local", "0"], &[("Choose what to reach behind box", "print\r")], "→ telepy forward box 192.168.1.20:631 --local 0\n", 1),
+        // 通道有好幾個帳號、沒有預設：先問帳號，再選要連到哪裡，印一次。/ A tunnel with several accounts and no default: the account first, then what to reach, printed once.
+        (&["forward", "nas"], &[("Choose an account on nas", "\x1b[B\r"), ("Choose what to reach behind nas", "\r")], "→ telepy forward nas@backup 192.168.1.1:80\n", 1),
+    ];
+    std::thread::scope(|scope| {
+        for (args, steps, want, code) in cases {
+            let url = &url;
+            scope.spawn(move || {
+                let mut t = Terminal::open(url, args, &[]);
+                for (seen, keys) in *steps {
+                    t.wait_for(seen);
+                    t.press(keys);
+                }
+                let (status, all) = t.end();
+                assert!(after_menu(&all).starts_with(want), "{args:?}: {all:?}");
+                assert_eq!(status.code(), Some(*code), "{args:?}: {all:?}");
+            });
+        }
+    });
+    // 掃描要連得上的裝置：離線的選不了。/ A scan needs a device that is reachable: an offline one can't be picked.
+    let mut t = Terminal::open(&url, &["lan", "scan"], &[]);
+    t.wait_for("Enter scan");
+    t.press("old");
+    t.wait_for("Only offline devices match");
+    t.press("\r\x1b");
+    let (status, all) = t.end();
+    assert!(status.code() == Some(130) && after_menu(&all).is_empty(), "{all:?}");
+    // 沒有東西可以選：說出來，不是一張空的清單。/ Nothing to pick from: that is said, not shown as an empty list.
+    let empty = server(Vec::new(), Duration::ZERO);
+    for (args, said) in [(&["sessions", "end"][..], "There are no live sessions to end."), (&["recordings", "play"], "There are no recordings to play."), (&["keys", "check"], "There are no tunnels you can use.")] {
+        let (status, all) = Terminal::open(&empty, args, &[]).end();
+        assert!(status.code() == Some(1) && all.contains(said) && !all.contains(OPEN), "{args:?}: {all:?}");
+    }
+}
+
+/// `telepy proxy` 沒說從哪一台出去：選，帳號沒有預設再選帳號；管線照舊拿到清單。
+/// `telepy proxy` without a tunnel: it is picked, then the account when there is no default; a pipe gets the list as before.
+#[test]
+fn the_proxy_asks_which_device_to_leave_through() {
+    let url = devices();
+    let mut t = Terminal::open(&url, &["proxy", "-p", "0"], &[]);
+    t.wait_for("Choose a device to leave through");
+    // 不能用的排最後，寫著原因。/ What can't be used is last, with the reason.
+    t.wait_for("offline");
+    t.press("nas\r");
+    t.wait_for("Choose an account on nas");
+    t.press("\x1b[B\r");
+    t.wait_for("→ telepy proxy nas@backup -p 0");
+    // 選完就照那條指令開始；這裡不等它連上（假伺服器沒有 proxy 的那一端）。/ After the pick it starts as that command would; no waiting for a connection here (the fake server has no proxy end).
+    t.signal(libc::SIGTERM);
+    let (_, all) = t.end();
+    assert!(after_menu(&all).starts_with("→ telepy proxy nas@backup -p 0\n"), "{all:?}");
+    // 管線、`--json`：照舊是清單。/ A pipe, `--json`: the list, as before.
+    let o = command(&url, &["proxy"], tempfile::tempdir().unwrap().path()).stdin(Stdio::null()).output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(o.status.success() && out.contains("TUNNEL") && out.contains("nas") && out.contains("offline"), "{o:?}");
+    let (status, all) = Terminal::open(&url, &["proxy", "--json"], &[]).end();
+    assert!(status.success() && all.contains("\"enabled\": true") && !all.contains(OPEN), "{all:?}");
+}
+
 /// 一個指令只讀一次通道清單：選完、問完帳號，或自己先查過通道（`forward`、`vpn`）之後，不再向伺服器要一次。
 /// A command reads the tunnel list once: after a pick, after the account was asked, or after it looked the tunnel up
 /// itself (`forward`, `vpn`), the server is not asked for it again.
@@ -541,6 +655,18 @@ fn scripts_never_see_the_menu() {
         (&["vpn"], 1, "Name a tunnel. You can use: box, nas, old"),
         (&["ssh", "nas"], 1, "'nas' has several accounts; pick one with nas@<account>: admin, backup"),
         (&["config", "install"], 1, "Name the tunnels to install, or pass --all."),
+        (&["keys", "check"], 2, "Usage: telepy keys check"),
+        (&["lan", "ls"], 2, "Usage: telepy lan ls"),
+        (&["lan", "scan", "--subnet", "192.168.1.0/24"], 2, "required arguments were not provided"),
+        (&["sessions", "end"], 2, "Usage: telepy sessions end"),
+        (&["recordings", "play"], 2, "Usage: telepy recordings play"),
+        (&["lan", "wake"], 2, "Usage: telepy lan wake"),
+        (&["lan", "wake", "box"], 2, "required arguments were not provided"),
+        (&["run"], 2, "Usage: telepy run"),
+        (&["run", "disk"], 1, "Name a tunnel. You can use: box, nas, old"),
+        (&["browse", "close"], 2, "Usage: telepy browse close"),
+        (&["forward"], 2, "Usage: telepy forward"),
+        (&["forward", "box"], 2, "required arguments were not provided"),
         (&["config", "install", "--file", "/nonexistent/x"], 1, "Name the tunnels to install, or pass --all."),
     ] {
         let o = command(&url, args, home.path()).stdin(Stdio::null()).output().unwrap();
@@ -552,11 +678,21 @@ fn scripts_never_see_the_menu() {
             let args: Vec<&str> = args.iter().copied().chain(flag).collect();
             let (status, all) = Terminal::open(&url, &args, more).end();
             assert_eq!(status.code(), Some(code), "{args:?} {more:?}: {all:?}");
-            assert!(!all.contains("Choose"), "{args:?} {more:?}: {all:?}");
+            assert!(!all.contains("Choose") && !all.contains(OPEN), "{args:?} {more:?}: {all:?}");
         }
     }
     let (status, all) = Terminal::open(&url, &["status", "--json"], &[]).end();
     assert!(status.code() == Some(1) && !all.contains("Choose"), "{all:?}");
+    // 要了 `--json` 就是給程式讀的：不問。/ `--json` is for a program to read: nobody is asked.
+    for args in [&["lan", "ls", "--json"][..], &["keys", "check", "--json"], &["sessions", "--json", "end"]] {
+        let (status, all) = Terminal::open(&url, args, &[]).end();
+        assert!(status.code() == Some(2) && strip(&all).contains("Usage: telepy") && !all.contains(OPEN), "{args:?}: {all:?}");
+    }
+    // 說明與用法也是原本的寫法（必填就是必填）。/ The help and the usage are the strict ones too (required reads as required).
+    let (status, all) = Terminal::open(&url, &["--plain", "lan", "wake", "--help"], &[]).end();
+    assert!(status.success() && strip(&all).contains("lan wake [OPTIONS] <TUNNEL> <HOST>"), "{all:?}");
+    let (status, all) = Terminal::open(&url, &["lan", "wake", "--help"], &[]).end();
+    assert!(status.success() && strip(&all).contains("lan wake [OPTIONS] [TUNNEL] [HOST]"), "on a terminal both may be left out: {all:?}");
     // `config remove`：檔在那裡，但不能問。/ `config remove`: the file is there, but nobody can be asked.
     let o = command(&url, &["config", "remove"], installed(&url, &[(1, "box")]).path()).stdin(Stdio::null()).output().unwrap();
     assert!(o.status.code() == Some(1) && String::from_utf8_lossy(&o.stderr).contains("Name the tunnels to remove, or pass --all."), "{o:?}");

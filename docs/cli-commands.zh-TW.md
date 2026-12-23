@@ -10,7 +10,7 @@
 
 目標就是一條通道，也可以加上裝置帳號：`box` 用這條通道的預設帳號，`box@pi` 用 `pi`（寫成 `pi@box` 也行）。`telepy <指令> --help` 會列出該指令的所有選項，最後附上它的範例；`telepy examples` 會列出全部範例讓你選（打字就能搜尋），也可以給主題（`telepy examples forward`）、指令（`telepy examples lan wake`）或隨便幾個字（`telepy examples copy folder`）。在終端機裡，範例會直接填上你自己的裝置名稱。
 
-忘了裝置叫什麼名字？`telepy ssh`、`sftp`、`status`、`vpn` 可以不填通道，直接從清單裡選：
+忘了裝置叫什麼名字？`telepy ssh`、`sftp`、`status`、`vpn`、`proxy`、`forward`、`run`、`keys check`，以及 `telepy lan` 底下的指令（`lan add` 除外）都可以不填通道，直接從清單裡選：
 
 ```
 $ telepy ssh
@@ -27,7 +27,7 @@ $ telepy ssh
 
 ↑ ↓ 移動，← → 翻頁，打字會依名稱或標籤篩選，Enter 選定，Esc 或 Ctrl+C 取消（結束碼 130）。打出名稱的開頭時，剩下的部分會用淡色接在後面，按 Tab 就補上（像 shell 一樣，先補到幾個名稱共同的地方）。清單會像 `less` 那樣用整個視窗，選完原本的畫面就回來。通道有好幾個帳號又沒有預設時，接著再選帳號。選完會印出完整的指令（`→ telepy ssh natlee-rpi5@pi`），下次可以直接照打（`--` 後面的部分只寫成 `…`，免得裡面有密碼）。離線的裝置排在最後，只有 `status` 選得了。只有一條通道時，`status` 與 `vpn` 直接用它。
 
-有人能回答時才會出現清單。接到管線、加了 `--plain` 或 `--json`、或設了 `CI` 時，沒填通道就照舊處理：`status` 與 `vpn` 只看得到一條時直接用它，其他情況都是錯誤。`telepy config install` 與 `telepy config remove` 也會用同樣的方式列出通道讓你勾（見下面的**你的 `~/.ssh/config`**）。其他指令一律不問：手一快就在選錯的裝置上跑了 `exec`、`cp` 或 `rejoin`，那可不叫方便。
+有人能回答時才會出現清單。接到管線、加了 `--plain` 或 `--json`、或設了 `CI` 時，沒填通道就照舊處理：`status`、`vpn` 與 `run` 只看得到一條時直接用它，`proxy` 印出你能用的通道，其他情況都是錯誤。其他沒人記得住的東西也是同樣的選法：`telepy lan wake`（還有 `show`、`check`、`os`、`watch`、`edit`、`rm`）的主機、`telepy forward` 要連到的 port、`telepy run` 的 snippet、`telepy sessions end` 的 session、`telepy recordings play` 的錄影、`telepy browse close`／`text`／`shot` 的瀏覽器，以及 `telepy admin users approve`／`decline` 的註冊。一次缺兩樣的指令（`telepy lan wake`、`telepy forward`、`telepy run`）會一樣一樣問，最後才印一次完整的指令。`telepy config install` 與 `telepy config remove` 則列出通道讓你勾（見下面的**你的 `~/.ssh/config`**）。`exec`、`cp`、`rejoin` 一律不問：手一快就在選錯的裝置上跑了其中一個，那可不叫方便。
 
 ### 找出你的通道
 

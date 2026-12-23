@@ -43,6 +43,35 @@ pub(crate) fn port_rows(ports: &[Value]) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// `browse text` / `shot` / `close` 選單的列。/ The rows of the menu of `browse text` / `shot` / `close`.
+fn browser_rows(list: &[Value], now: i64) -> Vec<pick::Row> {
+    let cell = |text: String, right: bool| pick::Cell { text, style: color::DIM, right };
+    let row = |b: &Value| {
+        let (account, used) = (s(b, "username").to_string(), table::ago(b["last_used_at"].as_str(), now));
+        pick::Row { name: s(&b["tunnel"], "name").to_string(), cells: vec![cell(account.clone(), false), cell(used, false), cell(s(b, "id").to_string(), false)], words: vec![account, s(b, "id").to_string()], enabled: true }
+    };
+    list.iter().map(row).collect()
+}
+
+/// 沒說哪一個瀏覽器：從這次登入開著的裡面選；回傳它的 id，並印出完整的指令。
+/// No browser named: one of those this sign-in has open is picked; returns its id and prints the full command.
+fn pick_browser(api: &Api, word: &str) -> Result<String> {
+    let v = ui::wait("Reading the open browsers", || api.get("/api/browser/sessions"))?;
+    let list = v.as_array().cloned().unwrap_or_default();
+    if list.is_empty() {
+        bail!("No open browsers.\n  telepy browse <tunnel> opens one.");
+    }
+    let enter = match word {
+        "close" => "close",
+        "shot" => "take it",
+        _ => "read",
+    };
+    let at = choose::one_of("Choose a browser", enter, ("browser", "browsers"), browser_rows(&list, now()))?;
+    let id = list.get(at).map(|b| s(b, "id").to_string()).ok_or(pick::Cancelled)?;
+    choose::say(&["browse", word], None, std::slice::from_ref(&id));
+    Ok(id)
+}
+
 pub(crate) fn browse(api: &Api, a: BrowseArgs) -> Result<()> {
     let as_json = a.json;
     let action = match (a.action, a.target) {
@@ -122,6 +151,7 @@ pub(crate) fn browse(api: &Api, a: BrowseArgs) -> Result<()> {
         }
         BrowseAction::Go { id, url } => ui::wait("Loading the page", || api.json_timeout(Method::POST, &path(&id, "/navigate"), Some(&json!({ "url": url })), Some(Duration::from_secs(60)))).map_err(gone)?,
         BrowseAction::Text { id, selector } => {
+            let id = id.map_or_else(|| pick_browser(api, "text"), Ok)?;
             let q = selector.map(|sel| format!("?selector={}", url_escape(&sel))).unwrap_or_default();
             let v = ui::wait("Reading the page", || api.json_timeout(Method::GET, &path(&id, &format!("/text{q}")), None, Some(Duration::from_secs(60)))).map_err(gone)?;
             if !as_json {
@@ -135,6 +165,7 @@ pub(crate) fn browse(api: &Api, a: BrowseArgs) -> Result<()> {
             v
         }
         BrowseAction::Shot { id, output } => {
+            let id = id.map_or_else(|| pick_browser(api, "shot"), Ok)?;
             let res = api.send(Method::GET, &path(&id, "/screenshot"), None, Some(Duration::from_secs(60)))?;
             if res.status().as_u16() >= 400 {
                 return Err(api::failure(res));
@@ -161,6 +192,7 @@ pub(crate) fn browse(api: &Api, a: BrowseArgs) -> Result<()> {
             api.json_timeout(Method::POST, &path(&id, "/type"), Some(&body), Some(Duration::from_secs(60)))?
         }
         BrowseAction::Close { id } => {
+            let id = id.map_or_else(|| pick_browser(api, "close"), Ok)?;
             ui::wait("Closing it", || api.json(Method::DELETE, &path(&id, ""), None)).map_err(gone)?;
             if !as_json {
                 ui::say(ui::Mark::Ok, &format!("Closed {id}."));

@@ -8,6 +8,8 @@
 
 每個指令也都接受 `--server <url>` 和 `--token tpt_…`（或 `TELEPY_URL`、`TELEPY_TOKEN`），用來指定這一次要用哪台伺服器、哪個憑證；顏色則用 `--color auto|always|never` 選。
 
+在終端機裡，只缺「哪一個」的指令不會直接失敗，而是列出清單讓你選：`ssh`、`sftp`、`status`、`vpn`、`proxy`、`forward`、`run`、`keys check` 與 `lan` 各指令（`lan add` 除外）的通道，`lan check`／`wake`／`os`／`watch`／`show`／`edit`／`rm` 的主機，`forward` 要連到的 port，`run` 的 snippet，`sessions end` 的 session，`recordings play` 的錄影，`browse close`／`text`／`shot` 的瀏覽器，`admin users approve`／`decline` 的註冊，以及 `config install`／`config remove` 的通道。接到管線、加了 `--plain` 或 `--json`、或在 CI 裡就什麼都不問。
+
 <details>
 <summary>所有指令、用途與需要的 scope</summary>
 
