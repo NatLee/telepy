@@ -178,6 +178,46 @@ Step 'OpenSSH Server running, tpdev created' -Critical {
     "default shell: cmd.exe unless set above"
 }
 
+# 裝置上的 PowerShell 讀 Telepy 送的輸入：資料在它開始讀之後才到，也要讀得到。用產品送出去的那一份（stdin_base64.ps1）。
+# 主控台的串流（[Console]::In）在這裡每次都卡死；以前只有超過 64 KB 的輸入碰運氣，三次實驗有一次失敗。
+# PowerShell on the device reads what Telepy sends, also when the input comes after the read has begun. The very file the
+# product sends (stdin_base64.ps1). The console's stream ([Console]::In) hangs here every time; in use it was a matter of
+# luck for input over 64 KB, and one lab run in three failed on it.
+Step 'PowerShell on the device reads input that comes late (stdin_base64.ps1, as tpdev)' {
+    # 開好串流、第一次讀之前插一行記號：看到它才開始算「晚到」（登入、PowerShell 冷啟動、編譯 C# 都在它前面），也看得出讀的
+    # 是原生的 handle（FileStream），不是退路的主控台串流。/ A mark after the stream is open and before the first read:
+    # "late" is counted from there (the login, PowerShell's cold start and compiling the C# all come before it), and it
+    # tells that the native handle is read (a FileStream), not the console's stream it falls back to.
+    $lines = @(Get-Content "$Repo\src\backend-api\templates\stdin_base64.ps1" | Where-Object { $_ -notlike '#*' })
+    $at = @(0..($lines.Count - 1) | Where-Object { $lines[$_].StartsWith('$n = ') })
+    Must ($at.Count -eq 1) "where the first read is: $($at -join ', ')"
+    $code = @("'up'") + $lines[0..($at[0] - 1)] + @("'open ' + `$in.GetType().Name; [Console]::Out.Flush()") + $lines[$at[0]..($lines.Count - 1)] + @('"got $($bytes.Length)"')
+    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code -join "`n"))
+    $line = ((@($DevArgs) + @("powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $enc")) | ForEach-Object { QuoteArg $_ }) -join ' '
+    $b64 = [Convert]::ToBase64String([byte[]]::new(95142))
+    $text = "$($b64.Length)`n$b64`n"
+    foreach ($c in @(@('nothing before the read begins', 0), @('64 KB, then the rest', 65536), @('all at once', $text.Length))) {
+        $psi = [Diagnostics.ProcessStartInfo]::new($Ssh, $line)
+        $psi.UseShellExecute = $false; $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+        $p = [Diagnostics.Process]::Start($psi)
+        $e = $p.StandardError.ReadToEndAsync()
+        $p.StandardInput.Write($text.Substring(0, $c[1])); $p.StandardInput.Flush()
+        $said = @()
+        while ($said.Count -lt 2) {
+            $next = $p.StandardOutput.ReadLineAsync()
+            if (-not $next.Wait(60000) -or $null -eq $next.Result) { $p.Kill($true); throw "$($c[0]): the stream was never opened: $($said -join ' | ') $($e.Result)" }
+            $said += $next.Result
+        }
+        Must ($said[1] -eq 'open FileStream') "$($c[0]): not read through the handle: $($said -join ' | ')"
+        $o = $p.StandardOutput.ReadToEndAsync()
+        if ($c[1] -lt $text.Length) { Start-Sleep -Seconds 3; $p.StandardInput.Write($text.Substring($c[1])) }
+        $p.StandardInput.Close()
+        if (-not $p.WaitForExit(30000)) { $p.Kill($true); throw "$($c[0]): the read never ended" }
+        Must ($o.Result -match 'got 95142') "$($c[0]): $($o.Result) $($e.Result)"
+        "$($c[0]): read whole"
+    }
+}
+
 Step 'Telepy server answers (WSL1)' -Critical {
     $s = WaitFor 'the server' 90 { Invoke-RestMethod "$Api/api/auth/setup-status" }
     Login
