@@ -52,6 +52,11 @@ pub(crate) fn login(a: LoginArgs, global_token: Option<&str>, token_from: Option
     if let Some(refusal) = device_flag_refusal(a.device || a.no_device, a.with_token.is_some(), global_token.filter(|t| !t.is_empty()).and(token_from)) {
         bail!("{refusal}");
     }
+    // 第一次登入先問要哪個語言，之後的字就都是那個語言；用 token 登入的多半是腳本，不問。
+    // The first sign-in asks for the language first, so everything after it is in it; a token sign-in is mostly a script's and asks nothing.
+    if a.with_token.is_none() && global_token.is_none_or(str::is_empty) {
+        lang::at_login()?;
+    }
     let server = creds::normalize_server(&a.url);
     // `--with-token -`：從標準輸入讀（不會留在 shell 的歷史裡）。/ `--with-token -`: read from standard input (stays out of the shell history).
     let with_token = match a.with_token.as_deref() {
@@ -188,7 +193,7 @@ pub(crate) fn whoami(api: &Api, as_json: bool) -> Result<()> {
             for chunk in scopes.chunks(4) {
                 g.row("scopes", chunk.join("  "));
             }
-            g.row("tunnels", c["tunnel_ids"].as_array().map(|a| ui::count(a.len(), "tunnel")).unwrap_or_else(|| "every tunnel".into()));
+            g.row("tunnels", c["tunnel_ids"].as_array().map(|a| ui::count(a.len(), noun::TUNNEL)).unwrap_or_else(|| "every tunnel".into()));
             if let Some(only) = destinations_of(c) {
                 g.row("proxy only to", only);
             }

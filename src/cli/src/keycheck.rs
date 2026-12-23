@@ -17,6 +17,7 @@
 //! explains; certain failures stop before OpenSSH, uncertain ones connect anyway. An older server (no endpoint) is
 //! skipped quietly, as before.
 
+use crate::lang::noun;
 use crate::json::JsonAt;
 use std::io::{IsTerminal, Write};
 use std::path::Path;
@@ -428,7 +429,7 @@ fn hops(v: &Value, offered: &Offered, t: &Target, home: &Path) -> Vec<(Hop, Stri
     let mut rows: Vec<(Hop, String, String)> = Vec::new();
     let offered_text = match offered.keys.len() {
         0 => "no SSH key found".to_string(),
-        n => format!("offers {}: {}", if crate::ui::human() { crate::ui::count(n, "key") } else { format!("{n} key(s)") }, offered.keys.iter().map(|k| k.path.as_ref().map(|p| keys::display_path(p, home)).unwrap_or_else(|| "ssh agent".into())).collect::<Vec<_>>().join(", ")),
+        n => format!("offers {}: {}", if crate::ui::human() { crate::ui::count(n, noun::KEY) } else { format!("{n} key(s)") }, offered.keys.iter().map(|k| k.path.as_ref().map(|p| keys::display_path(p, home)).unwrap_or_else(|| "ssh agent".into())).collect::<Vec<_>>().join(", ")),
     };
     rows.push((yes(!offered.keys.is_empty()), "this computer".into(), offered_text));
     match v["gateway"].as_str() {

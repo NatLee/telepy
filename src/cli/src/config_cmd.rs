@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 
+use crate::lang::noun;
 use crate::api::Api;
 use crate::json::JsonAt;
 use crate::managed::{self, Accounts, Change, Entry, Header, Older};
@@ -819,7 +820,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
                 "gone": gone,
             }))?;
         } else if !pending {
-            ui::say(ui::Mark::Ok, &format!("{shown} is up to date ({}).", ui::count(hosts.len(), "host")));
+            ui::say(ui::Mark::Ok, &format!("{shown} is up to date ({}).", ui::count(hosts.len(), noun::HOST)));
         } else {
             ui::say(ui::Mark::Warn, &format!("{shown} is out of date:"));
             print_changes(&changes, &visible, &header.excluded, &skipped, &older_kept_names);
@@ -827,7 +828,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
                 ui::hint(&format!("{} doesn't include {}/*.conf yet, so ssh doesn't read the file.", crate::tilde(&f.config), managed::DIR));
             }
             if skipped_older > 0 {
-                ui::hint(&format!("~/.ssh/telepy.conf or ~/.ssh/config still has {} for this server; `telepy config update` in a terminal asks what to do with that.", ui::count(skipped_older, "older Telepy host")));
+                ui::hint(&format!("~/.ssh/telepy.conf or ~/.ssh/config still has {} for this server; `telepy config update` in a terminal asks what to do with that.", ui::count(skipped_older, noun::OLDER_HOST)));
             }
         }
         return Ok(if !check || !pending { 0 } else { 1 });
@@ -880,13 +881,13 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
     if !to_drop.is_empty() {
         let verb = if action == Older::Delete { "Deleted" } else { "Replaced" };
         let wheres: Vec<String> = [(conf_changed, &f.conf), (config_changed && dropped_cfg != config_text, &f.config)].iter().filter(|(c, _)| *c).map(|(_, p)| format!("{} (kept as {})", crate::tilde(p), crate::tilde(&backup_of(p)))).collect();
-        ui::say(ui::Mark::Ok, &format!("{verb} {} in {}: {}.", ui::count(to_drop.len(), "older Telepy host"), wheres.join(" and "), to_drop.join(", ")));
+        ui::say(ui::Mark::Ok, &format!("{verb} {} in {}: {}.", ui::count(to_drop.len(), noun::OLDER_HOST), wheres.join(" and "), to_drop.join(", ")));
     }
     if installing {
-        ui::say(ui::Mark::Ok, &format!("Wrote {} to {shown}: {}. Connect with: ssh {}", ui::count(hosts.len(), "host"), hosts.join(", "), hosts.first().map(String::as_str).unwrap_or("")));
+        ui::say(ui::Mark::Ok, &format!("Wrote {} to {shown}: {}. Connect with: ssh {}", ui::count(hosts.len(), noun::HOST), hosts.join(", "), hosts.first().map(String::as_str).unwrap_or("")));
         ui::say(ui::Mark::Ok, &format!("They reach Telepy {}.", crate::way_in(if carried { &header.via } else { "ssh" })));
     } else if changes.is_empty() {
-        ui::say(ui::Mark::Ok, &format!("{shown} is up to date ({}).", ui::count(hosts.len(), "host")));
+        ui::say(ui::Mark::Ok, &format!("{shown} is up to date ({}).", ui::count(hosts.len(), noun::HOST)));
     } else {
         ui::say(ui::Mark::Ok, &format!("Updated {shown}:"));
         print_changes(&changes, &visible, &header.excluded, &skipped, &older_kept_names);
@@ -1147,7 +1148,7 @@ pub fn into_file(api: &Api, tunnels: &[String], all: bool, print: bool, file: &P
     if !taken.is_empty() {
         ui::say(ui::Mark::Warn, &format!("Left out, the name is already used in {}: {}.", crate::tilde(file), taken.join(", ")));
     }
-    ui::say(ui::Mark::Ok, &format!("Wrote {} to {}: {}. Connect with: ssh {}", ui::count(aliases.len(), "host"), crate::tilde(file), aliases.join(", "), aliases.first().map(String::as_str).unwrap_or("")));
+    ui::say(ui::Mark::Ok, &format!("Wrote {} to {}: {}. Connect with: ssh {}", ui::count(aliases.len(), noun::HOST), crate::tilde(file), aliases.join(", "), aliases.first().map(String::as_str).unwrap_or("")));
     ui::say(ui::Mark::Ok, &format!("They reach Telepy {}.", crate::way_in(if carried { via } else { "ssh" })));
     Ok(0)
 }
@@ -1183,7 +1184,7 @@ pub fn remove(api: &Api, tunnels: &[String], all: bool) -> Result<i32> {
         let n = stanzas.iter().filter(|s| !servers.contains(&s.alias)).count();
         // (伺服器區塊 = 裝置跳過去的那個；其餘都是裝置。/ The server block = the one devices jump through; the rest are devices.)
         delete_with_backup(&f.path, &text)?;
-        ui::say(ui::Mark::Ok, &format!("Removed {shown} ({}). `telepy config install` puts it back.", ui::count(n, "host")));
+        ui::say(ui::Mark::Ok, &format!("Removed {shown} ({}). `telepy config install` puts it back.", ui::count(n, noun::HOST)));
         return Ok(0);
     }
     // 沒說哪幾條：有人在終端機前就列出檔裡的通道讓他勾，不然照舊報錯。/ No tunnels named: someone at a terminal ticks
@@ -1290,7 +1291,7 @@ fn which_to_remove(header: &Header, body: &str, shown: &str) -> Result<Vec<Strin
     if header.tunnels.is_empty() {
         bail!("{shown} lists no tunnel to take out. `telepy config remove --all` deletes the file.");
     }
-    let words = pick::Words { title: "Take tunnels out of your ssh config".to_string(), hint: "type a name", enter: "remove", one: "tunnel", many: "tunnels", none_enabled: "" };
+    let words = pick::Words { title: "Take tunnels out of your ssh config".to_string(), hint: "type a name", enter: "remove", noun: noun::TUNNEL, none_enabled: "" };
     let picked = pick::pick_several(words, remove_rows(header, body))?;
     let those = picked.iter().filter_map(|at| header.tunnels.get(*at));
     let words = those.map(|e| written(&header.tunnels, e).ok_or_else(|| anyhow!("{} (id {}) can't be written on a command line without reading as another tunnel in {shown}; nothing was changed.", e.name, e.id))).collect::<Result<Vec<String>>>()?;

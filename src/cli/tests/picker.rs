@@ -102,7 +102,7 @@ fn devices() -> String {
 fn command(url: &str, args: &[&str], home: &std::path::Path) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_telepy"));
     c.args(args).env("HOME", home).env("TELEPY_CONFIG_DIR", home.join("config")).env("TELEPY_SSH_DIR", home.join("ssh"));
-    c.env("TELEPY_NO_KEYRING", "1").env("TELEPY_NO_UPDATE_CHECK", "1").env("TELEPY_URL", url).env("TELEPY_TOKEN", "tpt_test").env("TERM", "xterm-256color");
+    c.env("TELEPY_NO_KEYRING", "1").env("TELEPY_NO_UPDATE_CHECK", "1").env("TELEPY_URL", url).env("TELEPY_TOKEN", "tpt_test").env("TERM", "xterm-256color").env("TELEPY_LANG", "en");
     for k in ["CI", "NO_COLOR", "TELEPY_PLAIN", "TELEPY_UI", "COLORTERM", "TELEPY_TOKEN_FILE"] {
         c.env_remove(k);
     }
@@ -843,4 +843,52 @@ fn scripts_never_see_the_menu() {
     // 打錯的名稱是錯誤，不是選單。/ A mistyped name is an error, not a menu.
     let (status, all) = Terminal::open(&url, &["ssh", "bax"], &[]).end();
     assert!(status.code() == Some(1) && all.contains("No tunnel called 'bax'") && !all.contains("Choose"), "{all:?}");
+}
+
+/// `telepy language`：號碼、Enter、打錯再問一次、Ctrl+D；選完用選的語言說話，下一次執行也是。接到管線時只印代號、不問。
+/// `telepy language`: a number, Enter, a wrong answer asks again, Ctrl+D; afterwards it speaks the chosen language, in the
+/// next run as well. Into a pipe it prints the code and asks nothing.
+#[test]
+fn the_language_is_asked_saved_and_spoken() {
+    let saved = |home: &tempfile::TempDir| std::fs::read_to_string(home.path().join("config/prefs.json")).unwrap_or_default();
+    let ask = |home: tempfile::TempDir, more: &[(&str, &str)]| {
+        let all: Vec<(&str, &str)> = [("TELEPY_LANG", ""), ("LC_ALL", "zh_TW.UTF-8")].into_iter().chain(more.iter().copied()).collect();
+        Terminal::open_in(home, "http://127.0.0.1:1", &["language"], &all)
+    };
+    let mut t = ask(tempfile::tempdir().unwrap(), &[]);
+    t.wait_for("[1-3, Enter = 2]");
+    assert!(strip(&t.text()).contains("2  繁體中文 (Traditional Chinese)   <- now"), "{}", t.text());
+    t.press("7\r");
+    std::thread::sleep(Duration::from_millis(100));
+    t.press("\r");
+    let (status, said, home) = t.end_at_home();
+    assert!(status.success() && said.matches("[1-3, Enter = 2]").count() == 2 && said.contains("telepy 之後會用繁體中文"), "{said}");
+    assert!(saved(&home).contains("\"language\": \"zh-TW\""), "{}", saved(&home));
+
+    let mut t = ask(home, &[]);
+    t.wait_for("[1-3, Enter = 2]");
+    t.press("3\r");
+    let (status, said, home) = t.end_at_home();
+    assert!(status.success() && said.contains("telepy は日本語で表示します"), "{said}");
+
+    // Ctrl+D（沒有要答）：什麼都沒改，結束碼跟其他選單的取消一樣。/ Ctrl+D (no answer): nothing changed, the exit code of any cancelled menu.
+    let mut t = ask(home, &[]);
+    t.wait_for("Enter = 3]");
+    t.press("\x04");
+    let (status, _, home) = t.end_at_home();
+    assert!(status.code() == Some(130) && saved(&home).contains("\"ja\""), "{}", saved(&home));
+
+    // 純文字主控台：存起來，但用英文說這裡看不到。/ The text console: saved, and told in English that it can't be seen here.
+    let said = {
+        let t = Terminal::open_in(home, "http://127.0.0.1:1", &["language", "zh-TW"], &[("TELEPY_LANG", ""), ("TERM", "linux"), ("LC_ALL", "zh_TW.UTF-8")]);
+        let (status, said, home) = t.end_at_home();
+        assert!(status.success() && saved(&home).contains("zh-TW"));
+        let o = command("http://127.0.0.1:1", &["language"], home.path()).env("LC_ALL", "ja_JP.UTF-8").stdin(Stdio::null()).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "zh-TW\n");
+        said
+    };
+    assert!(said.contains("Saved: Traditional Chinese.") && said.contains("TELEPY_LANG=zh-TW") && !said.contains("繁體"), "{said}");
+    // 看不懂的：說有哪幾種。/ One it doesn't know: which there are.
+    let o = command("http://127.0.0.1:1", &["language", "klingon"], tempfile::tempdir().unwrap().path()).output().unwrap();
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("telepy speaks en, zh-TW and ja"), "{o:?}");
 }

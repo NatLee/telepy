@@ -4629,6 +4629,8 @@ dependencies = [
  "chrono",
  "clap",
  "clap_complete",
+ "core-foundation 0.10.1",
+ "core-foundation-sys",
  "crossterm",
  "flate2",
  "futures",
@@ -4654,6 +4656,7 @@ dependencies = [
  "tar",
  "telepy-carrier",
  "telepy-server",
+ "telepy-tr",
  "tempfile",
  "terminal_size",
  "tokio",
@@ -4733,6 +4736,10 @@ dependencies = [
  "x509-parser",
  "zip 9.0.5",
 ]
+
+[[package]]
+name = "telepy-tr"
+version = "0.1.0"
 
 [[package]]
 name = "tempfile"

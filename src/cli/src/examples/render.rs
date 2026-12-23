@@ -5,6 +5,7 @@
 use super::mine::{self, Mine};
 use super::*;
 use crate::pick::{self, Cell, Row, Words};
+use crate::lang::{self, noun};
 use crate::{color, complete, ui};
 use anyhow::{bail, Result};
 use std::fmt::Write as _;
@@ -51,12 +52,12 @@ fn help_text(found: &[&Example], path: &[String], width: usize) -> String {
     let header = color::styles().get_header().to_owned();
     let dim = color::DIM;
     let mut s = String::new();
-    let _ = writeln!(s, "{}Examples:{}", header.render(), header.render_reset());
+    let _ = writeln!(s, "{}{}{}", header.render(), ts!("Examples:"), header.render_reset());
     for (i, ex) in found.iter().enumerate() {
         if i > 0 {
             s.push('\n');
         }
-        let _ = writeln!(s, "  {}# {}{}", dim.render(), ex.title, dim.render_reset());
+        let _ = writeln!(s, "  {}# {}{}", dim.render(), lang::get(ex.title), dim.render_reset());
         for line in ex.lines {
             let _ = writeln!(s, "  {}${} {line}", dim.render(), dim.render_reset());
         }
@@ -65,14 +66,15 @@ fn help_text(found: &[&Example], path: &[String], width: usize) -> String {
     let here = path.join(" ");
     let topic = found.first().map(|ex| ex.topic).unwrap_or("everyday");
     // 兩個放不下一行（窄的終端機）就各佔一行。/ When the two don't fit one line (a narrow terminal), one line each.
+    let label = ts!("More:");
     let more = if topic == here {
         format!("telepy examples {here}")
-    } else if "More: telepy examples  · telepy examples ".len().saturating_add(here.len()).saturating_add(topic.len()) > width {
-        format!("telepy examples {here}\n      telepy examples {topic}")
+    } else if crate::table::width(label).saturating_add(" telepy examples  · telepy examples ".len()).saturating_add(here.len()).saturating_add(topic.len()) > width {
+        format!("telepy examples {here}\n{} telepy examples {topic}", " ".repeat(crate::table::width(label)))
     } else {
         format!("telepy examples {here} · telepy examples {topic}")
     };
-    let _ = write!(s, "\n{}More: {more}{}", dim.render(), dim.render_reset());
+    let _ = write!(s, "\n{}{label} {more}{}", dim.render(), dim.render_reset());
     s
 }
 
@@ -99,9 +101,9 @@ pub fn run(query: &[String], output: bool, root: &clap::Command) -> Result<i32> 
         return Ok(0);
     }
     if q.len() == 1 {
-        if let Some(topic) = TOPICS.iter().find(|t| q.first().is_some_and(|w| t.id == *w || t.title.to_lowercase() == *w)) {
+        if let Some(topic) = TOPICS.iter().find(|t| q.first().is_some_and(|w| t.id == *w || t.title.to_lowercase() == *w || lang::get(t.title).to_lowercase() == *w)) {
             let found: Vec<&Example> = EXAMPLES.iter().filter(|e| e.topic == topic.id).collect();
-            show(topic.title, topic.intro, &found, output);
+            show(lang::get(topic.title), lang::get(topic.intro), &found, output);
             return Ok(0);
         }
     }
@@ -120,7 +122,8 @@ pub fn run(query: &[String], output: bool, root: &clap::Command) -> Result<i32> 
     if path.len() == q.len() {
         let found = examples_under(root, &path);
         if found.is_empty() {
-            bail!("No examples for `telepy {}` yet; try `telepy {} --help`.", path.join(" "), path.join(" "));
+            let command = path.join(" ");
+            bail!(tr!("No examples for `telepy {command}` yet; try `telepy {command} --help`."));
         }
         show(&format!("telepy {}", path.join(" ")), "", &found, output);
         return Ok(0);
@@ -129,29 +132,29 @@ pub fn run(query: &[String], output: bool, root: &clap::Command) -> Result<i32> 
     let found = search(&q);
     if !found.is_empty() {
         let first: Vec<&Example> = found.iter().take(FOUND_MAX).copied().collect();
-        show(&format!("Examples for \"{said}\""), "", &first, output);
+        show(&tr!("Examples for \"{said}\""), "", &first, output);
         if let Some(more) = found.len().checked_sub(FOUND_MAX).filter(|n| *n > 0) {
-            out!("\n{}\n", color::out(color::DIM, &format!("{more} more match; another word narrows it down.")));
+            out!("\n{}\n", color::out(color::DIM, &tr!("{more} more match; another word narrows it down.")));
         }
         return Ok(0);
     }
     let topics: Vec<&str> = TOPICS.iter().map(|t| t.id).collect();
-    bail!("No example has '{said}' in it, and it is neither a topic ({}) nor a command.", topics.join(", "))
+    bail!(tr!("No example has '{said}' in it, and it is neither a topic ({}) nor a command.", topics.join(", ")))
 }
 
 fn topic_of(ex: &Example) -> &'static str {
-    TOPICS.iter().find(|t| t.id == ex.topic).map_or("", |t| t.title)
+    TOPICS.iter().find(|t| t.id == ex.topic).map_or("", |t| lang::get(t.title))
 }
 
 /// 從全部的範例裡選一個：打字就搜尋標題、指令、說明與主題。/ Pick one of all the examples; typing searches titles, commands, notes and topics.
 fn choose(own: &Mine) -> Result<&'static Example> {
     let row = |ex: &Example| Row {
-        name: ex.title.to_string(),
+        name: lang::get(ex.title).to_string(),
         cells: vec![Cell { text: ex.lines.first().map(|l| own.fill(l)).unwrap_or_default(), style: color::DIM, right: false }],
-        words: ex.lines.iter().chain([&ex.note, &topic_of(ex)]).map(|t| t.to_string()).collect(),
+        words: ex.lines.iter().chain([&ex.title, &ex.note, &lang::get(ex.note), &topic_of(ex)]).map(|t| t.to_string()).collect(),
         enabled: true,
     };
-    let words = Words { title: "What do you want to do?".into(), hint: "type a word: port, copy, vpn…", enter: "show it", one: "example", many: "examples", none_enabled: "" };
+    let words = Words { title: ts!("What do you want to do?").into(), hint: ts!("type a word: port, copy, vpn…"), enter: ts!("show it"), noun: noun::EXAMPLE, none_enabled: "" };
     let at = pick::pick(words, EXAMPLES.iter().map(row).collect())?;
     EXAMPLES.get(at).ok_or_else(|| pick::Cancelled.into())
 }
@@ -159,7 +162,7 @@ fn choose(own: &Mine) -> Result<&'static Example> {
 /// 一般的登入沒有的（標題旁的小標籤）：要先弄好什麼。/ What an ordinary sign-in doesn't bring, the tag beside a title: what has to be set up first.
 fn tag(need: &str) -> Option<&str> {
     match need {
-        "ssh-key" => Some("SSH key"),
+        "ssh-key" => Some(ts!("SSH key")),
         "tunnels:manage" | "tunnels:join" | "network:scan" | "browser:use" | "proxy:use" => Some(need),
         _ => None,
     }
@@ -173,13 +176,14 @@ fn legend(found: &[&Example]) -> Vec<String> {
     let (tick, own): (Vec<&str>, Vec<&str>) = needs.into_iter().partition(|n| !matches!(*n, "ssh-key" | "tunnels:manage"));
     let mut said = Vec::new();
     if own.contains(&"ssh-key") {
-        said.push("SSH key: yours has to be in Telepy (telepy keys add).".to_string());
+        said.push(ts!("SSH key: yours has to be in Telepy (telepy keys add).").to_string());
     }
     if own.contains(&"tunnels:manage") {
-        said.push("tunnels:manage: needs an API token with that scope.".to_string());
+        said.push(ts!("tunnels:manage: needs an API token with that scope.").to_string());
     }
     if !tick.is_empty() {
-        said.push(format!("{}: tick {} when you sign in (telepy login).", tick.join(", "), if tick.len() == 1 { "it" } else { "them" }));
+        let scopes = tick.join(", ");
+        said.push(if tick.len() == 1 { tr!("{scopes}: tick it when you sign in (telepy login).") } else { tr!("{scopes}: tick them when you sign in (telepy login).") });
     }
     said
 }
@@ -190,9 +194,9 @@ fn closing(own: &Mine, found: &[&Example]) -> Option<&'static str> {
     let left = lines().any(|l| mine::unfilled(&own.fill(l)));
     let filled = lines().any(|l| own.fill(l) != *l);
     match (filled, left) {
-        (true, true) => Some("The names are your own; replace what is still in <…>."),
-        (true, false) => Some("The names are your own: change them to the ones you mean."),
-        (false, true) => Some("Replace what is in <…>. Once `telepy ls` has run, your own devices are filled in here."),
+        (true, true) => Some(ts!("The names are your own; replace what is still in <…>.")),
+        (true, false) => Some(ts!("The names are your own: change them to the ones you mean.")),
+        (false, true) => Some(ts!("Replace what is in <…>. Once `telepy ls` has run, your own devices are filled in here.")),
         (false, false) => None,
     }
 }
@@ -200,12 +204,12 @@ fn closing(own: &Mine, found: &[&Example]) -> Option<&'static str> {
 fn list_topics() -> String {
     let width = TOPICS.iter().map(|t| t.id.len()).max().unwrap_or(0);
     let mut s = String::new();
-    let _ = writeln!(s, "{}", color::out(color::BOLD, "Examples by topic"));
+    let _ = writeln!(s, "{}", color::out(color::BOLD, ts!("Examples by topic")));
     for t in TOPICS {
         let n = EXAMPLES.iter().filter(|e| e.topic == t.id).count();
-        let _ = writeln!(s, "  {:width$}  {} {}", t.id, t.title, color::out(color::DIM, &format!("({n})")));
+        let _ = writeln!(s, "  {:width$}  {} {}", t.id, lang::get(t.title), color::out(color::DIM, &format!("({n})")));
     }
-    let _ = writeln!(s, "\n{}", color::out(color::DIM, "telepy examples <topic>, or by command: telepy examples lan wake"));
+    let _ = writeln!(s, "\n{}", color::out(color::DIM, ts!("telepy examples <topic>, or by command: telepy examples lan wake")));
     s
 }
 
@@ -241,8 +245,8 @@ pub fn render(heading: &str, intro: &str, found: &[&Example], cols: Option<usize
     for ex in found {
         let _ = writeln!(s);
         let tags: String = ex.needs.iter().filter(|_| own.is_some()).filter_map(|n| tag(n)).map(|t| format!(" · {t}")).collect();
-        let _ = writeln!(s, "  {}{}", color::out(color::BOLD, ex.title), color::out(color::DIM, &tags));
-        for l in wrapped(ex.note, 2) {
+        let _ = writeln!(s, "  {}{}", color::out(color::BOLD, lang::get(ex.title)), color::out(color::DIM, &tags));
+        for l in wrapped(lang::get(ex.note), 2) {
             let _ = writeln!(s, "  {}", color::out(color::DIM, &l));
         }
         let transcript = output && ex.output.iter().any(|l| l.starts_with("$ "));
@@ -266,7 +270,7 @@ pub fn render(heading: &str, intro: &str, found: &[&Example], cols: Option<usize
             // 沒有可以貼的輸出：在輸出的位置說一次執行會看到什麼。/ Nothing to paste: say what a run shows, where the output would be.
             if ex.output.is_empty() {
                 if let Some(text) = quiet_text(ex.quiet) {
-                    for l in wrapped(text, 2) {
+                    for l in wrapped(lang::get(text), 2) {
                         let _ = writeln!(s, "  {}", color::out(color::DIM, &l));
                     }
                 }
@@ -277,7 +281,7 @@ pub fn render(heading: &str, intro: &str, found: &[&Example], cols: Option<usize
         let mut said = legend(found);
         said.extend(closing(own, found).map(String::from));
         if output && found.iter().any(|ex| !ex.output.is_empty()) {
-            said.push("The output is from a sample run; yours has your own names in it.".into());
+            said.push(ts!("The output is from a sample run; yours has your own names in it.").into());
         }
         if !said.is_empty() {
             let _ = writeln!(s);

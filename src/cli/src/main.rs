@@ -1,7 +1,7 @@
 //! `telepy` 的進入點：解析參數、跑、把錯誤印出來。/ Entry point: parse, run, print errors.
 #[macro_use]
 extern crate telepy_carrier;
-use telepy_cli::{color, complete};
+use telepy_cli::{color, complete, lang};
 
 fn main() {
     // Rust 預設忽略 SIGPIPE，輸出管線被關掉（`telepy ls | head`）時寫入只會得到錯誤（`outln!` 不 panic，但會照樣
@@ -23,6 +23,8 @@ fn main() {
     let when = color::when_from_args(&args);
     color::set(when);
     color::set_links(color::links_supported(|k| std::env::var(k).ok()));
+    // 語言也在解析之前決定：`--help` 與 clap 的錯誤也要用。/ The language before parsing as well: `--help` and clap's errors use it too.
+    lang::init(&args);
     let cli = telepy_cli::parse(args, when.clap());
     match telepy_cli::run(cli) {
         Ok(code) => {

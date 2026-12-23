@@ -16,6 +16,11 @@
 /// 不會 panic 的輸出（`out!` / `outln!` / `eout!` / `eoutln!`，`telepy_carrier::out`）。/ Output that cannot panic.
 #[macro_use]
 extern crate telepy_carrier;
+/// `tr!` / `ts!`：印給人看的句子，英文就是查翻譯的鍵（`lang/`）。/ Sentences for people; the English is the key to their translations (`lang/`).
+#[macro_use]
+extern crate telepy_tr;
+/// 巨集展開成 `::telepy_cli::lang::…`，在這個 crate 裡也要找得到。/ The macros expand to `::telepy_cli::lang::…`, which has to resolve inside this crate as well.
+extern crate self as telepy_cli;
 
 pub mod account;
 pub mod activity;
@@ -33,6 +38,7 @@ pub mod help;
 pub mod json;
 pub mod keycheck;
 pub mod keys;
+pub mod lang;
 pub mod launch;
 /// 區網主機的網頁 port 表：與伺服器共用同一個檔。/ LAN web ports, shared with the server.
 #[path = "../../backend-api/src/lan/web.rs"]
@@ -100,6 +106,7 @@ use serde_json::{json, Value};
 
 use api::Api;
 use telepy_carrier::Locked;
+use lang::noun::{self, Noun};
 use creds::Kind;
 
 /// OAuth 登入預設要的 scope：CLI 的指令用得到的全部（`tunnels:manage` 只有 API token 有）。要哪些由人在同意頁上決定，
@@ -151,6 +158,14 @@ pub fn run(cli: Cli) -> Result<i32> {
     }
     // `completions` 在每個 shell 開啟時跑（設定檔裡的那行），不該順便查新版。/ `completions` runs at every shell start; no update check there.
     let check = if matches!(cli.command, Cmd::Update(_) | Cmd::UpdateHelper(_) | Cmd::Doctor(_) | Cmd::Dig | Cmd::Carrier(_) | Cmd::VpnHelper(_) | Cmd::VpnServiceHelper(_) | Cmd::Completions(_) | Cmd::Examples(_)) { None } else { update::start() };
+    // 換成這台電腦的語言之後提一次怎麼改；自己會問、或沒有人在看的指令不提。
+    // Once, after it took up this computer's language: how to change it. Not from the commands that ask themselves or that nobody watches.
+    let quiet = matches!(cli.command, Cmd::Login(_) | Cmd::Completions(_) | Cmd::UpdateHelper(_) | Cmd::Carrier(_) | Cmd::VpnHelper(_) | Cmd::VpnServiceHelper(_));
+    #[cfg(debug_assertions)]
+    let quiet = quiet || matches!(cli.command, Cmd::Language(_));
+    if !quiet {
+        lang::noted_after_update();
+    }
     let result = run_command(cli);
     if matches!(result, Ok(0)) {
         update::finish(check);
@@ -231,6 +246,9 @@ fn run_command_inner(cli: Cli) -> Result<i32> {
             login(a, token, from).map(|_| 0)
         }
         Cmd::Logout => logout().map(|_| 0),
+        // 只存在這台電腦，不用登入。/ Saved on this computer only: no sign-in needed.
+        #[cfg(debug_assertions)]
+        Cmd::Language(a) => lang::command(&a),
         Cmd::Doctor(a) => doctor(server, token, a.json),
         Cmd::Update(a) => update_cmd(a),
         // 只動這台電腦；登入著的話順便撤銷。/ This computer only; signs out on the way when signed in.

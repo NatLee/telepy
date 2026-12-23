@@ -1,0 +1,21 @@
+[package]
+name = "telepy-tr"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+description = "tr! / ts!: the English sentence in the code is the key its translations are found by (telepy-cli)"
+license = "AGPL-3.0-only"
+publish = false
+
+# 沒有相依套件：只用編譯器附的 proc_macro。/ No dependencies: only the compiler's own proc_macro.
+[lib]
+proc-macro = true
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+unreachable = "warn"
+indexing_slicing = "warn"
+arithmetic_side_effects = "warn"
+string_slice = "warn"

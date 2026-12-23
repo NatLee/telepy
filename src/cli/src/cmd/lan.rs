@@ -198,12 +198,12 @@ fn lan_scan_line(st: &Value) -> String {
         "connecting" => "Connecting to the device…".into(),
         "networks" => "Finding the device's networks…".into(),
         "discovery" => format!("Looking for machines on {nets} ({n}/{total})"),
-        "ports" => format!("Checking ports on {}", ui::count(found as usize, "machine")),
+        "ports" => format!("Checking ports on {}", ui::count(found as usize, noun::MACHINE)),
         "identify" => format!("Recognising web pages ({n}/{total})"),
         "names" => "Looking up names…".into(),
         "self" => "Listing what the device itself listens on…".into(),
         "done" if s(st, "trigger") == "check" => "Done.".into(),
-        "done" => format!("Done: {}.", ui::count(found as usize, "machine")),
+        "done" => format!("Done: {}.", ui::count(found as usize, noun::MACHINE)),
         other => other.to_string(),
     }
 }
@@ -506,7 +506,7 @@ fn pick_host(hosts: &[Value], tunnel: &Value, word: &str) -> Result<(Value, Stri
         _ => "choose",
     };
     let (order, rows) = host_rows(hosts);
-    let words = pick::Words { title: format!("Choose a host behind {}", name_of(tunnel)), hint: "type a name, an address or a port", enter, one: "host", many: "hosts", none_enabled: "" };
+    let words = pick::Words { title: format!("Choose a host behind {}", name_of(tunnel)), hint: "type a name, an address or a port", enter, noun: noun::HOST, none_enabled: "" };
     let at = pick::pick_from(pick::List::new(words, rows).columns(&["HOST", "ADDRESS", "WHAT", "OPEN PORTS", "NOTE"]))?;
     let h = order.get(at).and_then(|i| hosts.get(*i)).ok_or(pick::Cancelled)?;
     Ok((h.clone(), host_word(hosts, h)))

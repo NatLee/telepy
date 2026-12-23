@@ -1,18 +1,23 @@
 /**
  * CLI 範例只有一份：`src/cli/src/examples/catalogue.rs`。這個測試讀它、產生 `cliExamples.gen.ts`（`UPDATE_CLI_EXAMPLES=1 npm test`），
  * 檢查產生檔沒過時，並要求 `en.ts` 的範例 / 主題文字跟 Rust 一字不差（繁中、日文由型別保證存在）。
+ * 繁中與日文只在這裡的字典裡寫一次：CLI 用的 `src/cli/locales/examples.json` 由同一個指令從它們產生。
  * The CLI examples exist once, in `src/cli/src/examples/catalogue.rs`. This test reads it, writes `cliExamples.gen.ts`
  * (`UPDATE_CLI_EXAMPLES=1 npm test`), checks the generated file is current, and requires `en.ts`'s example and topic
- * texts to equal the Rust ones (zh-TW and ja exist by type).
+ * texts to equal the Rust ones (zh-TW and ja exist by type). The zh-TW and ja texts are written once, in the
+ * dictionaries here: the CLI's `src/cli/locales/examples.json` is generated from them by the same command.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { en } from "../locales/en.ts";
+import { ja } from "../locales/ja.ts";
+import { zhTW } from "../locales/zh-TW.ts";
 import { CLI_EXAMPLES, CLI_EXAMPLE_TOPICS } from "./cliExamples.gen.ts";
 
 const RS = new URL("../../../cli/src/examples/catalogue.rs", import.meta.url);
 const GEN = new URL("./cliExamples.gen.ts", import.meta.url);
+const CLI_TEXTS = new URL("../../../cli/locales/examples.json", import.meta.url);
 
 const STRING = /"((?:[^"\\]|\\.)*)"/g;
 // Rust 的 `\u{1b}`（範例輸出的顏色碼）先換成字元，其他 `\x` 是跳脫的那個字。/ Rust's `\u{1b}` (the sample output's colour codes) first, then `\x` = x.
@@ -104,6 +109,35 @@ test("the generated examples are current", () => {
     assert.equal(readFileSync(GEN, "utf8"), want, "run UPDATE_CLI_EXAMPLES=1 npm test after changing src/cli/src/examples/catalogue.rs");
     assert.equal(examples.length, CLI_EXAMPLES.length);
     assert.deepEqual(CLI_EXAMPLE_TOPICS.map((t) => t.id), topics.map((t) => t.id));
+});
+
+/** CLI 的翻譯檔：英文原句 → 這裡字典的繁中與日文。/ The CLI's translation file: the English sentence → this dictionary's zh-TW and ja. */
+function cliTexts(): string {
+    const said = new Map<string, { "zh-TW": string; ja: string }>();
+    const add = (english: string, key: string) => {
+        if (!english) return;
+        const entry = { "zh-TW": (zhTW as Record<string, string>)[key], ja: (ja as Record<string, string>)[key] };
+        const before = said.get(english);
+        // 同一句英文只能有一種譯法：CLI 是用英文找翻譯的。/ One English sentence, one translation: the CLI finds it by the English.
+        if (before) assert.deepEqual(entry, before, `${key}: "${english}" is translated in two ways`);
+        said.set(english, entry);
+    };
+    for (const k of quiet) add(k.text, `cli.quiet.${k.id}`);
+    for (const t of topics) {
+        add(t.title, `cli.topic.${t.id}`);
+        add(t.intro, `cli.topic.${t.id}Intro`);
+    }
+    for (const e of examples) {
+        add(e.title, `cli.ex.${e.id}`);
+        add(e.note, `cli.ex.${e.id}Note`);
+    }
+    return JSON.stringify(Object.fromEntries(said), null, 2) + "\n";
+}
+
+test("the CLI's translated examples are current", () => {
+    const want = cliTexts();
+    if (process.env.UPDATE_CLI_EXAMPLES) writeFileSync(CLI_TEXTS, want);
+    assert.equal(readFileSync(CLI_TEXTS, "utf8"), want, "run UPDATE_CLI_EXAMPLES=1 npm test after changing the cli.ex / cli.topic / cli.quiet texts");
 });
 
 test("en.ts says exactly what the CLI says", () => {

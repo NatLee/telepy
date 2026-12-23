@@ -1,0 +1,10 @@
+{
+  "telepy speaks English from now on. To change it: telepy language": {
+    "zh-TW": "telepy 之後會用繁體中文跟你說話，隨時可以改：telepy language",
+    "ja": "これから telepy は日本語で表示します。変更するには：telepy language"
+  },
+  "telepy now speaks your computer's language. To change it: telepy language": {
+    "zh-TW": "telepy 現在會用這台電腦的語言跟你說話。要改的話：telepy language",
+    "ja": "telepy はこのコンピューターの言語で表示するようになりました。変更するには：telepy language"
+  }
+}

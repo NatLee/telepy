@@ -51,6 +51,27 @@ struct Prefs {
     /// How `telepy vpn` gets admin rights (`prompt` / `touchid` / `service`); not per server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     vpn_admin: Option<String>,
+    /// `telepy language`：`en` / `zh-TW` / `ja`，`auto` = 跟著這台電腦；沒有 = 從沒問過也沒提過。跟伺服器無關。
+    /// `telepy language`: `en` / `zh-TW` / `ja`, `auto` = follow this computer; absent = never asked nor told. Not per server.
+    #[serde(default, deserialize_with = "text", skip_serializing_if = "Option::is_none")]
+    language: Option<String>,
+}
+
+/// 不是文字就當沒有設：手改壞的這一項不該讓整個檔讀不出來。/ Anything but a text counts as unset: this one entry, edited by hand, must not make the whole file unreadable.
+fn text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?.as_str().map(str::to_string))
+}
+
+/// 存過的語言。/ The saved language.
+pub fn language() -> Option<String> {
+    load().language
+}
+
+/// 記下語言（`en` / `zh-TW` / `ja` / `auto`）。/ Save the language.
+pub fn set_language(code: &str) -> Result<()> {
+    let mut p = load();
+    p.language = Some(code.to_string());
+    save(&p)
 }
 
 /// `telepy vpn` 怎麼拿管理員權限。/ How `telepy vpn` gets admin rights.
@@ -209,6 +230,11 @@ mod tests {
         assert!(declined("https://b.example", "4:pi:SHA256:x"), "kept when the fallback goes back to ask");
         let text = std::fs::read_to_string(dir.path().join("prefs.json")).unwrap();
         assert_eq!(text.matches("4:pi:SHA256:x").count(), 1, "{text}");
+        // 手改壞的語言只當沒選過，別的設定還在。/ A language edited into nonsense counts as unset; everything else is still there.
+        std::fs::write(dir.path().join("prefs.json"), r#"{"language": ["ja"], "vpn_admin": "service"}"#).unwrap();
+        assert_eq!((language(), vpn_admin()), (None, Some(VpnAdmin::Service)));
+        set_language("ja").unwrap();
+        assert_eq!((language().as_deref(), vpn_admin()), (Some("ja"), Some(VpnAdmin::Service)));
         std::env::remove_var("TELEPY_CONFIG_DIR");
     }
 }

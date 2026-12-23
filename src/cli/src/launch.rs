@@ -15,6 +15,7 @@ use std::sync::OnceLock;
 use anyhow::Result;
 use clap::Command;
 
+use crate::lang::noun;
 use crate::pick::{self, Cell, List, Row, Words};
 use crate::{color, help};
 
@@ -90,7 +91,7 @@ pub fn choose(root: &Command) -> Result<Option<Vec<String>>> {
         let Some(here) = here else { return Ok(None) };
         let Level { words, rows, headings } = level(here, path.is_empty());
         let title = if path.is_empty() { "What would you like to do?".to_string() } else { format!("telepy {}: choose what to do", path.join(" ")) };
-        let said = Words { title, hint: "type to search", enter: "choose", one: "command", many: "commands", none_enabled: "" };
+        let said = Words { title, hint: "type to search", enter: "choose", noun: noun::COMMAND, none_enabled: "" };
         // 最上層按 Esc 是印出整份說明；底下的是回上一層。/ Esc at the top prints the whole help; below it goes back a level.
         let list = List::new(said, rows).ranked().headed(headings).esc(if path.is_empty() { "help" } else { "back" });
         let at = match pick::pick_from(list) {
