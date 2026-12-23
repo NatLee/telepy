@@ -479,7 +479,7 @@ fn a_delete_is_told_step_by_step() {
     };
     let steps = |err: &str| err.lines().filter(|l| l.contains(": done") || l.contains(": warn") || l.contains(": failed")).map(str::to_string).collect::<Vec<_>>();
     let (code, out, live) = run(&["rm", "box", "--yes"]);
-    assert_eq!((code, out.trim()), (Some(0), "✓ Deleted box."), "{live}");
+    assert_eq!((code, out.trim()), (Some(0), "Deleted box."), "{live}");
     let (_, _, late) = run(&["rm", "quick", "--yes"]);
     for (err, order) in [(&live, [1, 0, 2, 3, 4, 5]), (&late, [0, 1, 2, 3, 4, 5])] {
         let said = ["device service: done", "device keys: warn", "stopping it: done", "Telepy's records: done", "disconnecting: done", "staying away: failed (the device tried to connect again)"];

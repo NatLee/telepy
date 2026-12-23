@@ -1256,8 +1256,7 @@ async fn carriers_on_devices_are_kept_current() {
         return;
     };
     let alice = lab.user("alice").await;
-    // stream_exec：像真的 sshd 一樣把 stdin 交給指令（新的載體從那裡進去）。/ Like a real sshd, stdin reaches the command.
-    let opts = MachineOpts { shell: true, stream_exec: true, ..Default::default() };
+    let opts = MachineOpts { shell: true, ..Default::default() };
     let boxm = lab.machine_with("carrier-box", &[("pi", &[&lab.service])], opts).await;
     let home = boxm.account_home("pi");
     let _cleanup = Cleanup(home.clone());

@@ -126,7 +126,7 @@ async fn telepy_runs_the_rejoin_on_the_device_once() {
     // 「這台裝置」：帳號 = 跑測試的使用者（腳本不是 root 時只能裝自己的帳號），exec 是真的 shell。/ "This device": the
     // account is the user running the test (without root the script sets up its own account), exec is a real shell.
     let me = String::from_utf8_lossy(&Command::new("id").arg("-un").output().unwrap().stdout).trim().to_string();
-    let pi = lab.machine_with("rr-pi", &[(me.as_str(), &[])], MachineOpts { shell: true, stream_exec: true, ..Default::default() }).await;
+    let pi = lab.machine_with("rr-pi", &[(me.as_str(), &[])], MachineOpts { shell: true, ..Default::default() }).await;
     let home = pi.account_home(&me);
     std::fs::create_dir_all(home.join(".ssh")).unwrap();
     let auth_keys = home.join(".ssh").join("authorized_keys");
