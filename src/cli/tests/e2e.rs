@@ -28,7 +28,7 @@ async fn telepy(home: &Path, args: &[&str]) -> Out {
 /// was given: without a terminal it takes --yes, the token is only in a file, a script that stops cancels the ticket,
 /// nothing is left; and no rejoin from inside an SSH session.
 #[cfg(unix)]
-async fn join_on_this_computer(h: &Path) {
+async fn join_on_this_computer(h: &Path, lab: &Lab) {
     // root 不經過 sudo，會跑到真的腳本：不測。/ Root goes past sudo and would run the real script: not tested.
     if String::from_utf8_lossy(&std::process::Command::new("id").arg("-u").output().unwrap().stdout).trim() == "0" {
         return;
@@ -82,12 +82,39 @@ async fn join_on_this_computer(h: &Path) {
         let dir = read("sudo.args").split_whitespace().nth(2).and_then(|p| Path::new(p).parent()).unwrap().to_path_buf();
         assert!(!dir.exists(), "{signal}: {} is still there", dir.display());
     }
+    // 讀輸出的那一頭走了（`telepy join 2>&1 | tee log` 的 tee 被關掉）：不是被 SIGPIPE 結束，結束碼是指令自己的（這裡腳本
+    // 失敗 = 1）。票的取消與檔案的刪除本來就在第一句話之前做完，這裡一併確認還是如此。
+    // The reader of the output left (the `tee` of `telepy join 2>&1 | tee log` was closed): not ended by SIGPIPE, the
+    // exit code is the command's own (1 here: the script failed). The ticket was always cancelled and the files removed
+    // before the first message; that is checked to still hold.
+    std::fs::write(&sudo, "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$HOME/sudo.args\"\ncat \"$5\" > \"$HOME/sudo.token\"\n: > \"$HOME/sudo.up\"\ni=0; while [ $i -lt 200 ] && [ ! -e \"$HOME/sudo.go\" ]; do sleep 0.1; i=$((i+1)); done\nexit 1\n").unwrap();
+    for f in ["sudo.up", "sudo.go", "sudo.token"] {
+        let _ = std::fs::remove_file(h.join(f));
+    }
+    let mut child = telepy_command(h, &["join", "--yes", "--name", "here-box"], &[("PATH", &path), ("SSH_CONNECTION", "")]).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    for _ in 0..200 {
+        if h.join("sudo.up").exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(h.join("sudo.up").exists(), "the stand-in sudo never started");
+    drop((child.stdout.take(), child.stderr.take()));
+    std::fs::write(h.join("sudo.go"), "").unwrap();
+    let status = tokio::task::spawn_blocking(move || child.wait()).await.unwrap().unwrap();
+    assert_eq!(status.code(), Some(1), "the script stopped, and telepy said so to nobody: {status:?}");
+    let dir = read("sudo.args").split_whitespace().nth(2).and_then(|p| Path::new(p).parent()).unwrap().to_path_buf();
+    assert!(!dir.exists(), "nobody reading: {} is still there", dir.display());
+    let token = read("sudo.token");
+    assert!(token.starts_with("tpj_"), "{token}");
+    assert_eq!(lab.app.get(&format!("/api/join/{}/status", token.trim()), None).await.status.as_u16(), 404, "nobody reading: the join command was not cancelled");
+
     let o = telepy_env(h, &["rejoin", "box", "--here", "--yes"], &[("PATH", &path), ("SSH_CONNECTION", "192.0.2.1 5 192.0.2.2 22")]).await;
     assert!(o.code == 2 && o.stderr.contains("telepy rejoin box --now"), "over SSH: {} {}", o.code, o.stderr);
 }
 
 #[cfg(not(unix))]
-async fn join_on_this_computer(_: &Path) {}
+async fn join_on_this_computer(_: &Path, _: &Lab) {}
 
 /// 在這個家目錄裡跑 telepy 的指令，開發者自己的設定都不看。/ The command that runs telepy in this home, blind to the developer's own settings.
 fn telepy_command(home: &Path, args: &[&str], envs: &[(&str, &str)]) -> std::process::Command {
@@ -497,7 +524,7 @@ async fn cli_against_the_server() {
     // 取消之後 Telepy 不認得它（404 說成「不認得」，不是失敗）。/ The one-command join (tunnels:manage includes
     // tunnels:join): stdout holds the command alone; --json only its few fields; status / cancel by id; after a cancel
     // Telepy doesn't know it (a 404 is "unknown", not a failure).
-    join_on_this_computer(h).await;
+    join_on_this_computer(h, &lab).await;
     let o = telepy(h, &["join", "--print", "--via", "web"]).await;
     assert_eq!(o.code, 0, "join --print: {}", o.stderr);
     assert_eq!(o.stdout.lines().count(), 1, "{}", o.stdout);
