@@ -268,8 +268,11 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
             if let Ok(mut sig) = tokio::signal::windows::ctrl_c() {
                 let tx = sig_tx.clone();
                 tokio::spawn(async move {
-                    sig.recv().await;
-                    let _ = tx.send(()).await;
+                    // 一直聽著：沒有人聽的時候再按一次，Windows 就直接把程式結束，路由收到一半。
+                    // Listened to for good: a press nobody listens for ends the program on Windows, half way through the clean-up.
+                    while sig.recv().await.is_some() {
+                        let _ = tx.send(()).await;
+                    }
                 });
             }
             if let Ok(mut sig) = tokio::signal::windows::ctrl_close() {
@@ -389,12 +392,12 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
         dns.undo();
         stop_refresh.store(true, Ordering::Relaxed);
         undo_bypass(&bypass);
-        // 只有啟動它的 `telepy vpn` 已經不在（被硬砍）才找它留下的 ssh：還在的話它自己會關。在 Windows 上這一找要開
-        // PowerShell，平常的 Ctrl-C 幾乎所有的等待都是它（量過：測試機上 0.9 秒，其他步驟加起來 5 毫秒）。
-        // Only when the `telepy vpn` that started this is gone (killed) is its ssh looked for: a living one ends it
-        // itself. On Windows the look starts PowerShell and was nearly all of the wait after an ordinary Ctrl-C
-        // (measured: 0.9 s on a test machine, every other step together 5 ms).
-        if o.owner.is_some_and(|pid| !pid_alive(pid)) {
+        // Windows：只有啟動它的 `telepy vpn` 已經不在（被硬砍）才找它留下的 ssh，還在的話它自己會關。這一找要開 PowerShell，
+        // 平常的 Ctrl-C 幾乎所有的等待都是它（量過：測試機上 0.9 秒，其他步驟加起來 5 毫秒）。別的系統找起來很快，每次都找。
+        // Windows: only when the `telepy vpn` that started this is gone (killed) is its ssh looked for, a living one ends
+        // it itself. The look starts PowerShell there and was nearly all of the wait after an ordinary Ctrl-C (measured:
+        // 0.9 s on a test machine, every other step together 5 ms). Elsewhere the look is quick and always made.
+        if cfg!(not(windows)) || o.owner.is_some_and(|pid| !pid_alive(pid)) {
             end_socks_ssh(o.socks);
         }
         Ok(result)

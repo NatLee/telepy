@@ -119,6 +119,25 @@ async fn rung(bell: &mut Option<tokio::net::UnixStream>) {
     std::future::pending().await
 }
 
+/// 收拾已經開始，要做完：從現在起不理會 Ctrl+C，直到程式結束。人看到畫面沒動會再按一次；Windows 上那一下沒有人聽就直接把程式
+/// 結束，Unix 上會打到正在收路由、名稱設定的小指令（同一個前景群組）。「不理會」會傳給之後叫起來的指令，所以它們也做得完。
+/// The clean-up has begun and has to finish: from now on Ctrl+C is ignored until the program ends. People press it again
+/// when nothing seems to happen; on Windows a press nobody listens for ends the program at once, on Unix it hits the
+/// little commands that are taking routes and name settings back (same foreground group). "Ignored" is inherited by
+/// commands started later, so those finish too.
+pub fn finish_first() {
+    // SAFETY: SIG_IGN is a valid disposition; no handler of ours is involved.
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGINT, libc::SIG_IGN);
+    }
+    // SAFETY: no handler + TRUE = this process (and what it starts) ignores Ctrl+C; no pointer is passed.
+    #[cfg(windows)]
+    unsafe {
+        windows_sys::Win32::System::Console::SetConsoleCtrlHandler(None, 1);
+    }
+}
+
 /// 叫起這個程式的人要它不理會這個訊號（`nohup`：關掉終端機照樣跑完；腳本裡放到背景的：Ctrl+C 是給前面那個的）。接管就等於推翻它。
 /// Whoever started this wants the signal ignored (`nohup`: run on when the terminal closes; a script's background job:
 /// Ctrl+C is meant for the one in front). Taking it over would overrule that.
@@ -325,5 +344,32 @@ impl Drop for Wiping {
                 }
             }
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ctrl_c_no_longer_stops_the_clean_up_nor_the_commands_it_runs() {
+        use std::os::unix::process::CommandExt;
+        let pressed = |cleaning: bool| {
+            let mut sh = std::process::Command::new("sh");
+            sh.args(["-c", "kill -INT $$; echo finished"]);
+            // SAFETY: `signal` may be called between fork and exec; it touches only the child.
+            unsafe {
+                sh.pre_exec(move || {
+                    libc::signal(libc::SIGINT, libc::SIG_DFL);
+                    if cleaning {
+                        finish_first();
+                    }
+                    Ok(())
+                });
+            }
+            String::from_utf8(sh.output().unwrap().stdout).unwrap()
+        };
+        assert_eq!(pressed(false), "", "without it the command dies half way");
+        assert_eq!(pressed(true), "finished\n");
     }
 }

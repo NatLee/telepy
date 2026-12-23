@@ -255,10 +255,12 @@ impl Ctx {
             return;
         }
         said.push(key);
-        eoutln!("{}", crate::ui::stamped(&format!("{}: {message}", self.label)));
-        if let Some(a) = advice(code, &self.api.server) {
-            eoutln!("{}", crate::ui::stamped(&format!("  {a}")));
-        }
+        crate::ui::over_spinner(|| {
+            eoutln!("{}", crate::ui::stamped(&format!("{}: {message}", self.label)));
+            if let Some(a) = advice(code, &self.api.server) {
+                eoutln!("{}", crate::ui::stamped(&format!("  {a}")));
+            }
+        });
     }
 }
 
