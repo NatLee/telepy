@@ -51,6 +51,7 @@ export const wayIn = {
     "wayIn.now.never": "Not connected yet.",
     "wayIn.now.differs": "It was set up as {setup}, but it comes in over {via}: something on the device was changed by hand, or an older install still runs. Switching here puts it on the way you pick.",
     "wayIn.block.not_surveyed": "Telepy hasn't looked at what runs this tunnel on the device yet. Check the device while it is online, then it can be switched.",
+    "wayIn.block.look_failed": "Telepy could not finish looking at the device, so it doesn't know what runs this tunnel there. Check again while it is online.",
     "wayIn.block.windows": "Only a Windows install made by the one command that starts at boot can be switched here, and something else runs this tunnel on the PC. Run the one command again on the PC, in a window opened as administrator.",
     "wayIn.block.windows_sign_in": "This tunnel starts when someone signs in to the PC (it was added from a normal window), so its replacement would have to start inside that person's own sign-in, which Telepy can't do from here. Run the one command again on the PC: from a window opened as administrator it starts at boot, and can be switched here after that.",
     "wayIn.block.no_process": "No ssh running this tunnel was seen on the device, so there is nothing to build the new service from. Check again while it is online.",

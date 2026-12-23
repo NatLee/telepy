@@ -15,6 +15,7 @@ fn router() -> Vec<AccountResult> {
         platform: Some(Platform::Posix),
         os: Some("Linux".into()),
         error: None,
+        interrupted: false,
         items: vec![
             item("platform", "Linux", "root root=1"),
             item("found", "process", "12574 /usr/bin/ssh -NT -o ExitOnForwardFailure=yes -o ServerAliveInterval=0 -o ServerAliveCountMax=3 -o TCPKeepAlive=yes -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/root/.ssh/telepy-47xzwr2e.known_hosts -o HostKeyAlias=telepy-telepy.natlee.info-56767 -i /root/.ssh/telepy_tunnel_ed25519 -p 56767 -R 0:127.0.0.1:22 telepy@telepy.natlee.info"),
@@ -130,6 +131,7 @@ fn builtin_router() -> Vec<AccountResult> {
         platform: Some(Platform::Posix),
         os: Some("Linux".into()),
         error: None,
+        interrupted: false,
         items: vec![
             item("platform", "Linux", "root root=1"),
             item("found", "process", "2210 /root/.ssh/telepy-47xzwr2e-ws.bin tunnel --identity /root/.ssh/telepy_tunnel_ed25519 --known-hosts /root/.ssh/telepy-47xzwr2e.known_hosts --user telepy --server telepy-ssh.natlee.info:56767 --no-proxy --forward 0:192.168.1.1:22 --keepalive 30"),

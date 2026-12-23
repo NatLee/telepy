@@ -149,6 +149,20 @@ pub enum Blocker {
     /// 通道在 Docker 容器裡跑：Telepy 不從這裡換它，在裝置上重新執行 Docker 的一行指令。/ The tunnel runs in a Docker
     /// container: not replaced from here; run the Docker command again on the device.
     Container,
+    /// 有帳號看到一半斷了，而要找的東西沒看到：不能說「沒有」，再看一次。/ The look at an account broke off and what is
+    /// needed was not seen: that is not "there is none"; look again.
+    LookFailed,
+}
+
+/// 「沒看到」得出的原因（不是「看到了什麼」）一律經過這裡：有帳號看到一半斷了，就不能當成沒有。
+/// Every reason that comes from something **not** being seen (rather than from what was seen) goes through here: with an
+/// account whose look broke off, absent from the survey is not absent from the device.
+pub fn not_seen(accounts: &[AccountResult], why: Blocker) -> Blocker {
+    if accounts.iter().any(|a| a.interrupted) {
+        Blocker::LookFailed
+    } else {
+        why
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -269,7 +283,7 @@ pub fn in_container(accounts: &[AccountResult], names: &Names) -> bool {
 /// 從盤點結果排出改名計畫。/ Plan the rename from a survey.
 pub fn plan(accounts: &[AccountResult], names: &Names) -> Result<Plan, Blocker> {
     if accounts.is_empty() || accounts.iter().all(|a| a.platform.is_none()) {
-        return Err(Blocker::NotSurveyed);
+        return Err(not_seen(accounts, Blocker::NotSurveyed));
     }
     if accounts.iter().any(|a| a.platform == Some(Platform::Windows)) {
         return Err(windows_rename(accounts, names));
@@ -297,7 +311,12 @@ pub fn plan(accounts: &[AccountResult], names: &Names) -> Result<Plan, Blocker> 
     if services.is_empty() {
         // 有舊名稱、但只在 Telepy 不會自動換的地方（rc.local 裡的一行）。/ Older names only where Telepy does not replace them.
         let older = accounts.iter().flat_map(|a| a.items.iter()).any(|i| i.kind == "found" && i.what == "rc.local" && !names.owns(&i.detail));
-        return Err(if older { Blocker::Unsupported } else { Blocker::NothingToRename });
+        let own = accounts.iter().flat_map(|a| a.items.iter()).any(|i| i.kind == "found" && names.owns(&i.detail));
+        return Err(match (older, own) {
+            (true, _) => Blocker::Unsupported,
+            (false, true) => Blocker::NothingToRename,
+            (false, false) => not_seen(accounts, Blocker::NothingToRename),
+        });
     }
     let mut old: Vec<String> = services
         .iter()
@@ -316,7 +335,7 @@ pub fn plan(accounts: &[AccountResult], names: &Names) -> Result<Plan, Blocker> 
         }
     }
     if procs.is_empty() {
-        return Err(Blocker::NoProcess);
+        return Err(not_seen(accounts, Blocker::NoProcess));
     }
     let Some((pa, pi, spec)) = procs.iter().find_map(|(a, i)| parse_ssh(&i.detail).map(|s| (*a, *i, s))) else {
         return Err(Blocker::Unparsed);
@@ -331,7 +350,7 @@ pub fn plan(accounts: &[AccountResult], names: &Names) -> Result<Plan, Blocker> 
             (w.next() == Some(pid)).then(|| (w.next().unwrap_or("").to_string(), w.next().unwrap_or("").to_string()))
         });
     let Some((run_user, home)) = owner.filter(|(u, h)| !u.is_empty() && h.starts_with('/')) else {
-        return Err(Blocker::UnknownOwner);
+        return Err(not_seen(accounts, Blocker::UnknownOwner));
     };
     let words = [spec.key.as_deref().unwrap_or("x"), &spec.target, &spec.dest, &home, &run_user, &spec.program];
     if !words.iter().all(|w| safe_word(w)) || spec.key.as_deref().is_some_and(|k| !k.starts_with('/') && !k.starts_with("~/")) {
@@ -356,7 +375,7 @@ pub fn plan(accounts: &[AccountResult], names: &Names) -> Result<Plan, Blocker> 
     let method = services.iter().map(|(m, _, _)| *m).max_by_key(|m| m.rank()).unwrap_or(Method::Loop);
     let (account, sudo) = if method.system() {
         let roots: Vec<&AccountResult> = accounts.iter().filter(|a| platform_of(a).0).collect();
-        let Some(a) = roots.iter().find(|a| platform_of(a).1).or(roots.first()) else { return Err(Blocker::NeedsRoot) };
+        let Some(a) = roots.iter().find(|a| platform_of(a).1).or(roots.first()) else { return Err(not_seen(accounts, Blocker::NeedsRoot)) };
         (a.account.clone(), !platform_of(a).1)
     } else {
         // 使用者層級：只能用跑它的那個帳號裝（systemd --user / LaunchAgent / 迴圈都屬於它）。

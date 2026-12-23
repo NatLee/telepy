@@ -13,7 +13,7 @@ import type { TranslationKey } from "@/locales/en";
 
 export type InstallMethod = "systemd" | "systemd_user" | "launchd_daemon" | "launchd_agent" | "loop" | "procd";
 
-export type RenameBlocker = "not_surveyed" | "windows" | "nothing_to_rename" | "no_process" | "unparsed" | "needs_root" | "unknown_owner" | "odd_command" | "unsupported" | "extra" | "nothing_extra" | "dbclient" | "windows_sign_in" | "container";
+export type RenameBlocker = "not_surveyed" | "look_failed" | "windows" | "nothing_to_rename" | "no_process" | "unparsed" | "needs_root" | "unknown_owner" | "odd_command" | "unsupported" | "extra" | "nothing_extra" | "dbclient" | "windows_sign_in" | "container";
 
 export interface InstallPart {
     kind: "service" | "process" | "cron" | "container" | "script" | "file";
@@ -96,7 +96,7 @@ export interface CarrierCheck {
     file?: string;
     version?: string;
     previous?: string;
-    skip?: "not_surveyed" | "no_carrier" | "windows" | "needs_root" | "unknown" | "no_build" | "not_cached" | "container";
+    skip?: "not_surveyed" | "no_carrier" | "windows" | "needs_root" | "unknown" | "no_build" | "not_cached" | "container" | "look_failed";
     error?: string;
     by?: string;
 }
@@ -131,6 +131,7 @@ export const CARRIER_SKIP_KEY: Record<NonNullable<CarrierCheck["skip"]>, Transla
     no_build: "deviceInstall.carrier.skip.noBuild",
     not_cached: "deviceInstall.carrier.skip.notCached",
     container: "deviceInstall.carrier.skip.container",
+    look_failed: "deviceInstall.carrier.skip.lookFailed",
 };
 
 export interface OtherServerPart {
@@ -261,6 +262,7 @@ export function lanes(reported: ReportedStep[], running: boolean): { old: SpotSt
 
 export const BLOCKER_KEY: Record<RenameBlocker, TranslationKey> = {
     not_surveyed: "deviceInstall.block.not_surveyed",
+    look_failed: "deviceInstall.block.look_failed",
     windows: "deviceInstall.block.windows",
     nothing_to_rename: "deviceInstall.block.nothing_to_rename",
     no_process: "deviceInstall.block.no_process",

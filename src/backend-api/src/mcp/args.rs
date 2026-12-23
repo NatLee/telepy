@@ -8,6 +8,9 @@ use super::*;
 
 /// 敏感隧道（要人確認身分）上 agent 不能開 session。/ Agents can't open sessions on step-up tunnels.
 pub const STEP_UP_REFUSAL: &str = "This tunnel asks people to confirm it's them (step-up) before every session, which an AI agent can't do. Ask the user to run this in the Telepy web app, or to turn the setting off for this tunnel.";
+/// 看裝置時斷了、沒有刪：接下來能做什麼。/ The tunnel was kept because the look at the device broke off: what can be done next.
+pub const UNSEEN_NEXT: &str = " Try again. If it keeps failing, ask the person whether to delete the tunnel anyway, and only then set delete_when_unseen; the service would have to be removed on the device by hand.";
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct TunnelArgs {
     /// Tunnel id from list_tunnels
@@ -38,6 +41,9 @@ pub struct DeleteTunnelArgs {
     pub remove_service: Option<bool>,
     /// Also take the keys Telepy installed off the device (default true; needs the device online)
     pub remove_device_keys: Option<bool>,
+    /// Delete the tunnel although the look at its device broke off, so its service may stay there (default false: the
+    /// tunnel is kept and the answer says so; try again first, and ask the person before setting this)
+    pub delete_when_unseen: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

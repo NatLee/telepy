@@ -577,6 +577,27 @@ async fn an_app_deletes_a_tunnel_only_with_the_delete_scope_and_the_tunnels_name
     assert!(telepy_server::db::tunnels::by_id(&app.state.db, s.tunnel_id).await.unwrap().is_some(), "only that tunnel went");
 }
 
+/// 看裝置看到一半斷了：通道還在，回答要 agent 先再試、照刪之前先問人；`delete_when_unseen` 才照刪。
+/// The look at the device broke off: the tunnel is still there and the answer sends the agent to another try, and to the
+/// person before deleting anyway; only `delete_when_unseen` does.
+#[tokio::test]
+async fn an_app_is_told_when_the_device_could_not_be_looked_at() {
+    let Some(lab) = Lab::start().await else { return };
+    let app = &lab.app;
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine_with("box-cut", &[("pi", &[&lab.service])], common::lab::MachineOpts { shell: true, ..Default::default() }).await;
+    let dev = lab.device_requesting(&alice, "box-cut", &boxm, 0).await;
+    lab.username(&alice, &dev, "pi").await;
+    boxm.set_drops(&["pi"]);
+    let there = async || db::tunnels::by_id(&app.state.db, dev.tunnel_id).await.unwrap().is_some();
+    let (deleter, _) = oauth_token_picking(app, &alice.token, "tunnels:read tunnels:delete", json!(null), &["tunnels:delete"]).await;
+    let (err, v) = call(app, &deleter, "delete_tunnel", json!({"tunnel_id": dev.tunnel_id, "confirm_name": "box-cut"})).await;
+    let said = v.as_str().unwrap_or_default();
+    assert!(err && said.contains("was not deleted") && said.contains("pi: ") && said.contains("ask the person") && there().await, "{v}");
+    let (err, v) = call(app, &deleter, "delete_tunnel", json!({"tunnel_id": dev.tunnel_id, "confirm_name": "box-cut", "delete_when_unseen": true})).await;
+    assert!(!err && v["deleted"] == true && v["steps"][0]["reason"] == "look_failed" && !there().await, "{v}");
+}
+
 #[tokio::test]
 async fn scopes_limits_revocation_and_the_reaper() {
     let Some(s) = setup().await else { return };

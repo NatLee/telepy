@@ -103,6 +103,7 @@ export function wayPicture(setup: WayInSetup | null | undefined, seen: WayInSeen
  */
 export const SWITCH_BLOCK_KEY: Record<string, TranslationKey> = {
     not_surveyed: "wayIn.block.not_surveyed",
+    look_failed: "wayIn.block.look_failed",
     windows: "wayIn.block.windows",
     windows_sign_in: "wayIn.block.windows_sign_in",
     no_process: "wayIn.block.no_process",
