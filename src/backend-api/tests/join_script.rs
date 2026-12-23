@@ -446,13 +446,18 @@ async fn the_join_script_checks_joins_and_uninstalls_for_real() {
 /// PATH 裡沒有任何 ssh 工具（`ssh`、`ssh-keygen`、`ssh-keyscan`、`dbclient`）：系統目錄的其他程式都連過來，只拿掉它們。
 /// A PATH without any ssh tool: every other program of the system directories is linked in, the ssh ones left out.
 fn path_without_ssh(dir: &Path) -> PathBuf {
-    let tools = dir.join("no-ssh-bin");
+    path_without(dir, &["ssh", "dbclient", "dropbear"])
+}
+
+/// 系統的工具，名稱以這幾個字開頭的除外。/ The system's tools, but those whose names start with one of these.
+fn path_without(dir: &Path, hidden: &[&str]) -> PathBuf {
+    let tools = dir.join(format!("no-{}-bin", hidden.first().copied().unwrap_or_default()));
     std::fs::create_dir_all(&tools).unwrap();
     for sys in ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
         let Ok(entries) = std::fs::read_dir(sys) else { continue };
         for e in entries.filter_map(|e| e.ok()) {
             let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with("ssh") || name.starts_with("dbclient") || name.starts_with("dropbear") || tools.join(&name).exists() {
+            if hidden.iter().any(|h| name.starts_with(h)) || tools.join(&name).exists() {
                 continue;
             }
             #[cfg(unix)]
@@ -1222,6 +1227,71 @@ async fn the_join_runs_the_tunnel_in_a_container_and_replaces_it_safely() {
 /// main (and the checksum after it).
 fn functions_of(script: &str) -> &str {
     script.rsplit_once("\nmain \"$@\"").expect("the script ends by calling main").0
+}
+
+/// 問這台機器的 SSH 伺服器「第一句話是什麼」只有一個地方（`sshd_ask`），偵測只問一次：nc 沒讀到時由 OpenSSH 的客戶端問，
+/// 同一次就知道是被拒（沒有東西在聽）還是沒回應；伺服器暫時不收連線就等，等到的那一句就是它的招呼，不再從頭偵測一遍。
+/// 以前 nc 沒讀到時 `ssh -v` 跑兩次（位址丟封包時多等 10 秒），等完又整個重來。
+/// One place asks this machine's SSH server for its first line (`sshd_ask`), and the detection asks once: when nc reads
+/// nothing the OpenSSH client asks, and that same answer says refused (nothing listens) or no answer; a server that
+/// refuses for a moment is waited for, and the line that ends the wait is its banner, with no detection from the top
+/// again. Before, a silent nc meant `ssh -v` twice (10 s more on an address that drops packets), and the wait a restart.
+#[tokio::test]
+async fn this_machines_ssh_server_is_asked_in_one_place() {
+    let app = common::spawn().await;
+    let text = app.get("/api/join/install.sh", None).await.text;
+    let functions = functions_of(&text);
+    const REFUSAL: &str = "Not allowed at this time";
+    const VERSION: &str = "debug1: Remote protocol version 2.0, remote software version OpenSSH_10.0";
+    const REFUSED_LINE: &str = "debug1: kex_exchange_identification: banner line 0: Not allowed at this time";
+    // 說明、nc 每次說的（None = 這台沒有 nc）、ssh -v 每次說的、偵測的結果、ssh 被叫幾次。/ What, nc's answers in turn
+    // (None = no nc on the machine), ssh -v's in turn, what the detection found, how often ssh ran.
+    let cases: [(&str, Option<&[&str]>, &[&str], &str, usize); 8] = [
+        ("nc reads the banner", Some(&["SSH-2.0-OpenSSH_9.6"]), &[], "banner=[SSH-2.0-OpenSSH_9.6] refused=0 nolisten=0 kind=openssh waited=0", 0),
+        ("nc reads nothing, the client does", Some(&[]), &["debug1: Remote protocol version 2.0, remote software version dropbear_2022.83"], "banner=[SSH-2.0-dropbear_2022.83] refused=0 nolisten=0 kind=dropbear waited=0", 1),
+        ("nothing listens", Some(&[]), &["ssh: connect to host 127.0.0.1 port 2022: Connection refused"], "banner=[] refused=1 nolisten=1 kind=unknown waited=0", 1),
+        ("no answer in time", Some(&[]), &["ssh: connect to host 127.0.0.1 port 2022: Operation timed out"], "banner=[] refused=1 nolisten=0 kind=unknown waited=0", 1),
+        ("refused for a moment, read by nc", Some(&[REFUSAL, REFUSAL, "SSH-2.0-OpenSSH_10.0"]), &[], "banner=[SSH-2.0-OpenSSH_10.0] refused=0 nolisten=0 kind=openssh waited=10", 0),
+        ("refused for a moment, read by the client", Some(&[]), &[REFUSED_LINE, VERSION], "banner=[SSH-2.0-OpenSSH_10.0] refused=0 nolisten=0 kind=openssh waited=5", 2),
+        ("no nc on the machine, refused for a moment", None, &[REFUSED_LINE, REFUSED_LINE, VERSION], "banner=[SSH-2.0-OpenSSH_10.0] refused=0 nolisten=0 kind=openssh waited=10", 3),
+        // 招呼之前先說別的（RFC 4253 允許）：nc 讀到的不是招呼，客戶端讀得過去。/ Something else before the banner
+        // (RFC 4253 allows it): what nc read is no banner, and the client reads past it.
+        ("a line before the banner", Some(&["Welcome", "Welcome"]), &["debug1: kex_exchange_identification: banner line 0: Welcome\ndebug1: Remote protocol version 2.0, remote software version OpenSSH_9.6"], "banner=[SSH-2.0-OpenSSH_9.6] refused=0 nolisten=0 kind=openssh waited=0", 1),
+    ];
+    let tmp = tempfile::tempdir().unwrap();
+    let no_nc = path_without(tmp.path(), &["nc", "netcat"]);
+    for (i, (what, nc, ssh, found, ssh_runs)) in cases.into_iter().enumerate() {
+        for sh in ["/bin/sh", "/bin/dash", "/bin/bash"].into_iter().filter(|sh| Path::new(sh).exists()) {
+            let dir = tmp.path().join(format!("{i}{}", sh.replace('/', "-")));
+            std::fs::create_dir_all(&dir).unwrap();
+            let bin = stub_bin(&dir);
+            // 替身：第 n 次被叫就說第 n 份（沒有那一份 = 什麼都不說）。/ Stand-ins: the nth call says the nth answer (none = silence).
+            for (tool, says, to) in [("nc", nc, ""), ("ssh", Some(ssh), " >&2")] {
+                let Some(says) = says else { continue };
+                for (n, answer) in says.iter().enumerate() {
+                    std::fs::write(dir.join(format!("{tool}.says.{}", n + 1)), format!("{answer}\n")).unwrap();
+                }
+                write_exec(&bin.join(tool), &format!("#!/bin/sh\necho x >> '{d}/{tool}.runs'\nf=\"{d}/{tool}.says.$(wc -l < '{d}/{tool}.runs' | tr -d ' ')\"\n[ ! -f \"$f\" ] || cat \"$f\"{to}\nexit 0\n", d = dir.display()));
+            }
+            // 等待不真的睡；時限交給一個只管執行的替身（腳本自己的看門狗要用 sleep）。/ The wait does not really sleep; the
+            // time limit is a stand-in that only runs the command (the script's own watchdog needs sleep).
+            write_exec(&bin.join("timeout"), "#!/bin/sh\nshift\nexec \"$@\"\n");
+            let script = dir.join("ask.sh");
+            let body = format!(
+                "{functions}\nsleep() {{ :; }}\nTIMEOUT_BIN='{b}/timeout'; TMP='{d}'; SSH_PORT=2022; SSH_HOST_OPT=127.0.0.1; TARGET_USER=u; CLIENT=openssh; OSSH_BIN='{b}/ssh'; SSH_BIN=$OSSH_BIN\n\
+                 detect_ssh_server 2>/dev/null\necho \"banner=[$BANNER] refused=$PROBE_REFUSED nolisten=$PROBE_NOLISTEN kind=$SERVER_KIND waited=$SSHD_WAITED\"\n",
+                d = dir.display(),
+                b = bin.display()
+            );
+            std::fs::write(&script, body).unwrap();
+            let path = if nc.is_some() { format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display()) } else { format!("{}:{}", bin.display(), no_nc.display()) };
+            let out = Command::new(sh).arg(&script).env("PATH", &path).output().unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert_eq!(said.lines().last().unwrap_or_default(), found, "{what} ({sh}):\n{said}{}", String::from_utf8_lossy(&out.stderr));
+            let runs = std::fs::read_to_string(dir.join("ssh.runs")).map(|r| r.lines().count()).unwrap_or(0);
+            assert_eq!(runs, ssh_runs, "{what} ({sh}): how often the OpenSSH client asked");
+        }
+    }
 }
 
 /// 舊名稱（`telepy-tunnel-<編號>`）的安裝：編號每台 Telepy 都從 1 數起，所以只有真的連這台伺服器的才收掉；連別台的、看不出
