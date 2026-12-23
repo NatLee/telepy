@@ -38,7 +38,10 @@ pub(crate) fn vpn_stop_now() {
 /// (several seconds on Windows). The script format gets no extra line; a terminal that takes no control codes gets a plain one.
 /// Pressing Ctrl-C again changes nothing: the clean-up has to finish.
 pub(crate) fn vpn_closing() -> Option<ui::Spinner> {
-    crate::signals::finish_first();
+    // 單元測試也會走到這裡：不讓整個測試程式從此不理 Ctrl-C。/ Unit tests come through here too: the test program itself must keep listening to Ctrl-C.
+    if !cfg!(test) {
+        crate::signals::finish_first();
+    }
     let said = ts!("Stopping the VPN and putting this computer's network back");
     let line = ui::spin(said, std::time::Duration::ZERO, Some(std::time::Duration::from_secs(3)));
     if line.is_none() && ui::human_err() {
