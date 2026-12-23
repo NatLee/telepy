@@ -76,7 +76,16 @@ fn asked(tunnels: Vec<Value>, slow: Duration) -> (String, Arc<Mutex<Vec<String>>
                 } else if path.starts_with("/api/browser/sessions/") {
                     ("200 OK", json!({}))
                 } else if path == "/api/auth/user/profile" {
-                    ("200 OK", json!({ "id": 7, "username": "nat" }))
+                    ("200 OK", json!({ "id": 7, "username": "nat", "is_superuser": true }))
+                } else if path == "/api/auth/mfa" {
+                    ("200 OK", json!({ "mfa_enabled": true, "totp_enabled": true }))
+                } else if path == "/api/user/registrations" {
+                    let of = |id: i64, name: &str, status: &str, method: &str, note: &str| json!({ "id": id, "username": name, "status": status, "method": method, "email": format!("{name}@example.com"), "note": note, "requested_at": "2026-12-01T00:00:00Z", "ip": "203.0.113.9" });
+                    ("200 OK", json!({ "registrations": [of(9, "carol", "pending", "password", "ops team"), of(5, "erin", "approved", "password", ""), of(8, "dave", "pending", "google", "")] }))
+                } else if path.starts_with("/api/user/registrations/") {
+                    ("200 OK", json!({}))
+                } else if path == "/api/user/users" {
+                    ("200 OK", json!({ "users": [{ "id": 7, "username": "nat" }, { "id": 9, "username": "carol", "registration": "pending" }, { "id": 8, "username": "dave", "registration": "pending" }, { "id": 5, "username": "erin" }] }))
                 } else if path == "/api/reverse/server/2/usernames" {
                     ("200 OK", json!({ "usernames": [{ "id": 1, "username": "admin" }, { "id": 2, "username": "backup" }] }))
                 } else if path.ends_with("/usernames") {
@@ -494,6 +503,44 @@ fn other_commands_pick_the_one_thing_they_were_not_given() {
     }
 }
 
+/// 一個家目錄，裡面是 `telepy login` 用瀏覽器登入後存的東西（`admin users …` 不收 API token）。
+/// A home holding what `telepy login` stores after a browser sign-in (`admin users …` takes no API token).
+fn signed_in(url: &str) -> tempfile::TempDir {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("config.json"), json!({ "server": url, "kind": "oauth", "client_id": "cli", "username": "nat", "store": "file" }).to_string()).unwrap();
+    std::fs::write(config.join("credentials.json"), json!({ url: { "access": "at_test", "expires_at": 4_102_444_800_i64 } }).to_string()).unwrap();
+    home
+}
+
+/// `admin users approve` / `decline` 沒說是誰：從等著核准的註冊裡選（已經核准的不在裡面），印出完整的指令，問驗證碼，
+/// 然後才對選的那一個做。用 API token 的話在選單之前就被拒絕。
+/// `admin users approve` / `decline` without a name: one of the sign-ups waiting is picked (an approved one is not
+/// listed), the full command is printed, the code is asked for, and only then is it done to the one picked. With an API
+/// token it is refused before any menu.
+#[test]
+fn an_administrator_picks_the_sign_up_to_approve_or_decline() {
+    let (url, paths) = asked(vec![tunnel(1, "box", "online")], Duration::ZERO);
+    for (word, keys, name, id, said) in [("approve", "\r", "carol", 9, "Approved carol: they can sign in now."), ("decline", "dav\r", "dave", 8, "Declined dave's sign-up.")] {
+        let mut t = Terminal::open_in(signed_in(&url), &url, &["admin", "users", word], &[("TELEPY_TOKEN", "")]);
+        t.wait_for(&format!("Enter {word}"));
+        let menu = strip(&t.text());
+        assert!(menu.contains(&format!("Choose a sign-up to {word}")) && menu.contains("2 sign-ups") && menu.contains("METHOD") && menu.contains("ops team") && !menu.contains("erin"), "{word}: {menu:?}");
+        assert!(!paths.lock().unwrap().iter().any(|p| p.starts_with("/api/user/registrations/")), "{word}: nothing is done before the pick and the code");
+        t.press(keys);
+        t.wait_for("recovery code: ");
+        assert!(!paths.lock().unwrap().iter().any(|p| p.starts_with("/api/user/registrations/")), "{word}: nothing is done before the code");
+        t.press("123456\r");
+        let (status, all) = t.end();
+        assert!(status.success() && after_menu(&all).starts_with(&format!("→ telepy admin users {word} {name}\n")) && all.contains(said), "{word}: {all:?}");
+        assert_eq!(paths.lock().unwrap().iter().filter(|p| p.starts_with("/api/user/registrations/")).cloned().collect::<Vec<_>>(), [format!("/api/user/registrations/{id}/{word}")], "{word}");
+        paths.lock().unwrap().clear();
+    }
+    let (status, all) = Terminal::open(&url, &["admin", "users", "approve"], &[]).end();
+    assert!(status.code() == Some(1) && !all.contains(OPEN) && paths.lock().unwrap().iter().all(|p| !p.starts_with("/api/user/")), "an API token: {all:?}");
+}
+
 /// `telepy proxy` 沒說從哪一台出去：選，帳號沒有預設再選帳號；管線照舊拿到清單。
 /// `telepy proxy` without a tunnel: it is picked, then the account when there is no default; a pipe gets the list as before.
 #[test]
@@ -726,16 +773,88 @@ fn cancelling_leaves_nothing_behind() {
     });
 }
 
+/// 清單還在讀的時候打的東西：最前面看得見的字留作篩選的字，Enter、方向鍵之類的（與它們後面的）不算，所以什麼都不會
+/// 在人看到清單之前被選。終端機那時自己把打的東西印在原本的畫面上；有打就把游標那一行擦掉，選完印的那一行才不會
+/// 接在它後面。一次貼上一大段（比終端機函式庫一次讀的、比 macOS 的佇列放得下的還多）也一樣：剩下的不會在選單出來後
+/// 才生效。
+/// What is typed while the list loads: the visible text in front becomes the filter; Enter, an arrow and the like (and
+/// what follows them) do not count, so nothing is picked before the person saw the list. The terminal itself printed
+/// what was typed on the screen that was there; when anything was typed the cursor's line is erased, so the line after
+/// the pick does not follow it. A large paste (more than the terminal library reads at once, and more than macOS's
+/// queue holds) is no different: what is left of it does not take effect once the menu is up.
 #[test]
-fn keys_typed_before_the_list_is_there_pick_nothing() {
-    let url = server(vec![tunnel(1, "box", "online"), tunnel(2, "nas", "online")], Duration::from_millis(700));
+fn what_is_typed_before_the_list_is_there_only_filters() {
+    let three = || vec![tunnel(1, "box", "online"), tunnel(2, "nas", "online"), tunnel(3, "net", "online")];
+    // 計數寫的是全部（`3 devices`）還是篩選後的（`2 of 3 devices`）：前者是後者的結尾，所以兩個都要看。
+    // Whether the count is of all (`3 devices`) or of what the filter left (`2 of 3 devices`): the first ends the second, so both are looked at.
+    let counted = |screen: &str, count: &str| screen.contains(count) && (count.contains(" of ") || !screen.contains(" of 3 devices"));
+    let paste = format!("nas\r{}", format!("{}\r", "y".repeat(200)).repeat(8));
+    let cases: &[(&str, &str, bool)] = &[
+        ("", "3 devices", false),
+        ("\r\rnas\r", "3 devices", true),
+        ("na", "1 of 3 devices", true),
+        ("n", "2 of 3 devices", true),
+        ("n\ras", "2 of 3 devices", true),
+        ("\x1b[Bnas", "3 devices", true),
+        // 有些終端機的 Shift+F3，讀起來像游標位置的回報。/ Shift+F3 in some terminals, which reads like a cursor position report.
+        ("\x1b[1;2R\r", "3 devices", true),
+        (&paste, "1 of 3 devices", true),
+    ];
+    for (keys, count, wiped) in cases {
+        let url = server(three(), Duration::from_millis(700));
+        let mut t = Terminal::open(&url, &["ssh"], &[]);
+        std::thread::sleep(Duration::from_millis(300));
+        t.press(keys);
+        t.wait_for("Esc cancel");
+        let all = t.text();
+        assert!(counted(&strip(&all), count), "{keys:?}: {all:?}");
+        let before = all.split(OPEN).next().unwrap();
+        assert_eq!(before.ends_with("\r\x1b[K"), *wiped, "{keys:?}: {before:?}");
+        // 選單出來後按一個鍵：之前打的、沒算進去的東西這時也不會跑出來。/ A key once the menu is up: what was typed earlier and did not count does not turn up now either.
+        t.seen.lock().unwrap().clear();
+        t.press(DOWN);
+        t.wait_for("Esc cancel");
+        std::thread::sleep(Duration::from_millis(300));
+        let now = strip(&t.text());
+        assert!(t.child.try_wait().unwrap().is_none() && counted(&now, count) && !now.contains("yy"), "{keys:?}: {now:?}");
+        t.press("\x1b");
+        assert_eq!(t.end().0.code(), Some(130), "{keys:?}");
+    }
+    // 清單到的前後一直在打同一個名稱（一個字一個字，跨過它到的那一刻）：一個字都不少。
+    // A name being typed from before the list arrives until after it (a character at a time, across that moment): no letter is lost.
+    let long = "abcdefghijklmnopqrstuvwxyz0123456789".repeat(2);
+    let url = server(vec![tunnel(1, "box", "online"), tunnel(2, &long, "online")], Duration::from_millis(700));
     let mut t = Terminal::open(&url, &["ssh"], &[]);
     std::thread::sleep(Duration::from_millis(300));
-    t.press("\r\rnas\r");
+    let mut before = 0;
+    for c in long.chars() {
+        t.press(&c.to_string());
+        std::thread::sleep(Duration::from_millis(20));
+        before += usize::from(!t.text().contains(OPEN));
+    }
+    // 這個測試要有意義，清單得在打到一半時到。/ For this test to mean anything the list has to arrive mid-name.
+    assert!(before > 0 && before < long.len(), "the list came {before} characters into {}", long.len());
     t.wait_for("Esc cancel");
+    // 只看最後的樣子：打到一半時，游標後面淡色的補完字會讓它看起來已經是整個名稱。少了一個字就什麼都對不上。
+    // Only the final state is looked at: halfway through, the dim completion after the cursor makes it look like the whole name already. With a letter missing nothing would match.
     std::thread::sleep(Duration::from_millis(300));
-    assert!(t.child.try_wait().unwrap().is_none(), "{:?}", t.text());
-    assert!(strip(&t.text()).contains("2 devices"), "nothing was typed into the filter: {:?}", t.text());
+    t.seen.lock().unwrap().clear();
+    t.press("\x1b[A");
+    t.wait_for("Esc cancel");
+    let last = strip(&t.text());
+    assert!(last.contains(&format!("› {long}")) && last.contains("1 of 2 devices"), "{last:?}");
+    t.press("\x1b");
+    assert_eq!(t.end().0.code(), Some(130));
+    // 同一次執行的第二張清單也一樣（那時終端機函式庫已經在讀這個終端機了）。/ The second list of one run is no different (by then the terminal library already reads this terminal).
+    let url = server(three(), Duration::from_millis(700));
+    let mut t = Terminal::open(&url, &[], &[]);
+    t.wait_for("Esc help");
+    t.press("ssh\r");
+    std::thread::sleep(Duration::from_millis(300));
+    t.press("na");
+    t.wait_for("Choose a device for ssh");
+    t.wait_for("Esc cancel");
+    assert!(counted(&strip(&t.text()), "1 of 3 devices"), "{:?}", t.text());
     t.press("\x1b");
     assert_eq!(t.end().0.code(), Some(130));
 }

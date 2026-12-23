@@ -1,9 +1,11 @@
-"""沒填通道時的選單（src/cli/src/pick.rs）在真的 Windows 主控台（ConPTY）裡：按鍵、篩選、取消、清單還沒到就按的 Enter。
+"""選單（src/cli/src/pick.rs）在真的 Windows 主控台（ConPTY）裡：沒填通道時的裝置清單（按鍵、篩選、取消、清單還沒到就
+按的鍵）、單獨打 `telepy` 的指令清單（選、再往下一層、Esc 回來）、可以勾好幾個的清單（空白鍵、Ctrl+A）。
 用法：python menu.py <telepy.exe>（要 pywinpty、pyte）。Unix 的同一件事是 src/cli/tests/picker.rs。
 
-The menu shown when the tunnel is left out (src/cli/src/pick.rs) in a real Windows console (ConPTY): keys, the filter,
-cancelling, and an Enter pressed before the list is there. Usage: python menu.py <telepy.exe> (needs pywinpty and pyte).
-src/cli/tests/picker.rs is the same on Unix."""
+The menu (src/cli/src/pick.rs) in a real Windows console (ConPTY): the device list shown when the tunnel is left out
+(keys, the filter, cancelling, keys pressed before the list is there), the command list of `telepy` alone (a pick, a
+level further down, Esc back up), and a list several are ticked in (Space, Ctrl+A). Usage: python menu.py <telepy.exe>
+(needs pywinpty and pyte). src/cli/tests/picker.rs is the same on Unix."""
 
 import http.server
 import json
@@ -32,6 +34,8 @@ class Server(http.server.BaseHTTPRequestHandler):
         if self.path.startswith("/api/reverse/server/dashboard"):
             time.sleep(SLOW["seconds"])
             status, body = 200, {"tunnels": TUNNELS, "latency": {"7001": 8.0}}
+        elif self.path == "/api/auth/user/profile":
+            status, body = 200, {"id": 7, "username": "nat"}
         elif self.path.endswith("/usernames"):
             status, body = 200, {"usernames": [{"id": 1, "username": "pi"}], "default_username_id": 1}
         data = json.dumps(body).encode()
@@ -81,7 +85,8 @@ class Console:
         return self.pty.exitstatus, self.text()
 
 
-def check(name, url, args, steps, code, want, never="Esc cancel"):
+def check(name, url, args, steps, code, want, never="Esc cancel", menus=1, without=None):
+    """`without`：每一步按鍵之前畫面上都不能有的字。/ `without`: text the screen must not show before any step's keys."""
     console = Console(url, args)
     for what, keys in steps:
         if isinstance(what, str):
@@ -89,12 +94,13 @@ def check(name, url, args, steps, code, want, never="Esc cancel"):
         else:
             time.sleep(what)
         print(f"--- {name}\n{console.text()}\n")
+        assert without is None or without not in console.text(), f"{name}: {without!r} in:\n{console.text()}"
         console.pty.write(keys)
     got, text = console.end()
     print(f"=== {name}: exit {got}\n{text}\n", flush=True)
-    # 換到另一個畫面一次、回來一次。/ To the other screen once, and back once.
+    # 每張清單換到另一個畫面一次、回來一次。/ Each list goes to the other screen once, and comes back once.
     opened, closed = console.raw.find("\x1b[?1049h"), console.raw.find("\x1b[?1049l")
-    assert 0 <= opened < closed and console.raw.count("\x1b[?1049h") == console.raw.count("\x1b[?1049l") == 1, f"{name}: the other screen: {opened}, {closed}"
+    assert 0 <= opened < closed and console.raw.count("\x1b[?1049h") == console.raw.count("\x1b[?1049l") == menus, f"{name}: the other screen: {opened}, {closed}, not {menus} time(s)"
     assert got == code, f"{name}: exit {got}, not {code}"
     assert want in text and never not in text, f"{name}: {text!r}"
 
@@ -114,7 +120,22 @@ def main():
     # 清單還沒到就按 Enter：選單出來時什麼都還沒選，Esc 才結束。/ Enter before the list is there: nothing is picked when the menu comes up; only Esc ends it.
     SLOW["seconds"] = 3.0
     check("Enter while it loads", url, ["ssh"], [(1.5, "\r\r"), (menu, ""), (1.0, "\x1b")], 130, "")
-    print("the menu works in a Windows console")
+    # 清單還沒到就打的字：Windows 上一個都不留（`typed_before`），所以四台都還在，也沒有哪一台被選。
+    # Characters typed before the list is there: Windows keeps none (`typed_before`), so all four are still listed and none is picked.
+    # 「4 devices」也是「1 of 4 devices」的結尾，所以另外看沒有「 of 4」。/ "4 devices" also ends "1 of 4 devices", so " of 4" is looked for as well.
+    check("a name while it loads", url, ["ssh"], [(1.5, "na"), (menu, ""), (1.0, ""), ("4 devices", "\x1b")], 130, "", without=" of 4")
+    SLOW["seconds"] = 0.0
+    # 單獨打 telepy：指令清單。選了不必再問的就照跑；還缺哪一台的接著問；有子指令的往下一層，Esc 回來；最上層的 Esc 是原本那段說明。
+    # telepy alone: the list of commands. One that asks nothing more runs; one lacking the device asks next; one with
+    # subcommands goes a level down and Esc comes back; Esc at the top is the text it always printed.
+    top = "Esc help"
+    check("telepy alone: a command", url, [], [(top, "ls"), ("List tunnels", "\r")], 0, "telepy ls", never=top)
+    check("telepy alone: then the device", url, [], [(top, "ssh"), ("A shell or one command", "\r"), (menu, "\r")], 1, "telepy ssh box@pi", menus=2)
+    check("telepy alone: a level down and back", url, [], [(top, "keys\r"), ("Esc back", "\x1b"), (top, "\x03")], 130, "", never=top, menus=3)
+    check("telepy alone: Esc", url, [], [(top, "\x1b")], 2, "requires a subcommand", never=top)
+    # 可以勾好幾個的清單：空白鍵勾一條，Ctrl+A 全部勾起來；Esc 什麼都不做。/ A list several are ticked in: Space ticks one, Ctrl+A all of them; Esc does nothing.
+    check("Space and Ctrl+A tick", url, ["config", "install"], [("Choose tunnels for your ssh config", " "), ("1 selected", "\x01"), ("4 selected", "\x1b")], 130, "")
+    print("the menus work in a Windows console")
 
 
 if __name__ == "__main__":

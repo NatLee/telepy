@@ -363,6 +363,21 @@ impl List {
         self.at = here.and_then(|i| self.shown.iter().position(|s| *s == i)).or(self.at);
     }
 
+    /// 選單畫出來之前已經打的字（清單還在讀的時候，[`leading_text`] 給的）成為篩選的字，到第一個不會進篩選的字為止
+    /// （可以勾的清單裡的空白鍵是「勾」）。這裡只會改篩選：人還沒看到清單，什麼都不該被選、被勾、被取消。回傳留下來的字。
+    /// What was typed before the menu was drawn (while the list was loading, as [`leading_text`] gives it) becomes the
+    /// filter, up to the first character that would not go into it (Space ticks where rows are ticked). Only the filter
+    /// changes here: nobody has seen the list yet, so nothing may be picked, ticked or cancelled. Returns what was kept.
+    pub fn typed_ahead(&mut self, text: &str) -> String {
+        let several = self.ticks.is_some();
+        let kept: String = text.chars().take_while(|c| !(several && *c == ' ') && !crate::clean::dangerous(*c) && !c.is_control()).collect();
+        if !kept.is_empty() {
+            self.filter.push_str(&kept);
+            self.apply();
+        }
+        kept
+    }
+
     pub fn press(&mut self, key: Key) -> Step {
         self.nudged = false;
         match key {
@@ -931,19 +946,150 @@ impl Raw {
         #[cfg(not(unix))]
         let raw = Raw {};
         crossterm::terminal::enable_raw_mode()?;
-        // 清單還在讀的時候按的鍵不算（連按兩下 Enter 不會選到第一台）。/ Keys pressed while the list was loading don't count (a double Enter must not pick the first device).
-        forget_typed()?;
         Ok(raw)
     }
+}
+
+/// 清單還在讀的時候打進來的位元組裡，最前面那段看得見的字：到第一個控制字元（Enter、Esc 與方向鍵的開頭、Tab、
+/// Ctrl+…、DEL）或不是 UTF-8 的地方為止。後面的都是打給一張沒人看過的清單的，不算。
+/// Of the bytes typed while the list was loading, the visible text in front: up to the first control character (Enter,
+/// the Esc that also begins an arrow key, Tab, Ctrl+…, DEL) or the first byte that is not UTF-8. What follows was meant
+/// for a list nobody had seen, and does not count.
+#[cfg(any(unix, test))]
+fn leading_text(bytes: &[u8]) -> &str {
+    let text = match std::str::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(e) => bytes.get(..e.valid_up_to()).and_then(|b| std::str::from_utf8(b).ok()).unwrap_or_default(),
+    };
+    let end = text.char_indices().find(|(_, c)| c.is_control()).map_or(text.len(), |(at, _)| at);
+    text.get(..end).unwrap_or_default()
+}
+
+/// 一次最多看這麼多位元組的預打字（名稱沒有這麼長；再多的照樣丟掉）。/ At most this many bytes of typing ahead are
+/// looked at (no name is that long; the rest is thrown away all the same).
+#[cfg(unix)]
+const AHEAD_MAX: usize = 1024;
+
+/// 有人先打了東西時，讀完再等這麼久沒有新的才算完，最多等 [`SETTLE_MAX`]：接著打的字（還在打名稱）一起收進來；
+/// 貼上一大段時，核心的佇列放不下的部分（macOS 是 1024 個位元組）要等前面的被讀走才進得來，那些也要在選單出來
+/// 之前丟掉。沒人先打東西就不等，平常開選單不多花時間。
+/// When something was typed ahead, reading ends once nothing new came for this long, [`SETTLE_MAX`] at most: what is
+/// typed right after (a name still being typed) is taken along; and with a large paste, what does not fit the
+/// kernel's queue (1024 bytes on macOS) only gets in once what was there is read, and has to be thrown away before the
+/// menu is up as well. With nothing typed ahead there is no wait, so a menu opens no later than before.
+#[cfg(unix)]
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(30);
+#[cfg(unix)]
+const SETTLE_MAX: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// 核心的佇列裡等著幾個位元組；問不到就是 0。/ How many bytes wait in the kernel's queue; 0 when it cannot be asked.
+#[cfg(unix)]
+fn waiting() -> usize {
+    let mut n: libc::c_int = 0;
+    // SAFETY: a plain call on this process's own stdin, with a valid pointer to an int.
+    if unsafe { libc::ioctl(libc::STDIN_FILENO, libc::FIONREAD as _, &mut n) } == 0 { usize::try_from(n).unwrap_or(0) } else { 0 }
+}
+
+/// 這些位元組到最後都還是看得見的字嗎（最後一個字只來了一半不算斷）：是的話後面來的還可以接上去。
+/// Whether these bytes are visible text to their end (a last character that only half arrived is no break): then what
+/// comes next may still be added.
+#[cfg(any(unix, test))]
+fn still_text(bytes: &[u8]) -> bool {
+    let whole = match std::str::from_utf8(bytes) {
+        Ok(_) => bytes.len(),
+        Err(e) if e.error_len().is_none() => e.valid_up_to(),
+        Err(_) => return false,
+    };
+    leading_text(bytes).len() == whole
+}
+
+/// 清單還在讀的時候打的東西：回 (最前面那段看得見的字, 有沒有打任何東西)。終端機的佇列在這之後是空的。
+/// 直接問核心佇列裡有多少、讀那麼多（總共最多 [`AHEAD_MAX`]），不經 crossterm：它一次只讀 1024 個位元組，遇到某些
+/// 回報就說沒有了，留在後面的 Enter 會在選單出來後才生效，選到沒人看過的清單裡的一列。讀到的還都是字時，接著來的
+/// 繼續收（[`SETTLE`]）；一旦出現不算數的（Enter、方向鍵…）或滿了，之後來的全部丟掉。
+/// Windows 一個都不留：主控台的輸入是一筆筆紀錄，不是位元組，那裡照舊整個清掉。
+/// What was typed while the list was loading: (the visible text in front of it, whether anything was typed at all).
+/// The terminal's queue is empty afterwards. The kernel's queue is asked how much it holds and that much is read
+/// ([`AHEAD_MAX`] in all), without crossterm: it reads 1024 bytes at a time and says "nothing" at some reports, and an
+/// Enter left behind would take effect once the menu was up, picking a row of a list nobody had seen. While all that
+/// was read is text, what comes next is taken too ([`SETTLE`]); once something that does not count turned up (Enter,
+/// an arrow…) or the room is used up, everything after it is thrown away. Windows keeps none: a console's input is
+/// records, not bytes, so there the whole input is thrown away as before.
+fn typed_before() -> Result<(String, bool)> {
+    #[cfg(unix)]
+    {
+        let mut buf = [0u8; AHEAD_MAX];
+        let (mut got, mut typed) = (0usize, false);
+        // 只有 stdin 真的是終端機才讀：不是的話這裡會吃掉別人的資料（`may_ask` 已經看過，這是第二道）。
+        // Only when stdin really is a terminal: otherwise this would eat somebody's data (`may_ask` looked already; this is the second look).
+        if std::io::stdin().is_terminal() && waiting() > 0 {
+            typed = true;
+            // 還收得下嗎：到目前為止都是字，而且還有位置。/ Whether more may be added: text so far, and room left.
+            let more_fits = |buf: &[u8], got: usize| got < buf.len() && still_text(buf.get(..got).unwrap_or_default());
+            let (start, mut quiet) = (std::time::Instant::now(), std::time::Instant::now());
+            while quiet.elapsed() < SETTLE && start.elapsed() < SETTLE_MAX {
+                let n = waiting();
+                if n == 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    continue;
+                }
+                quiet = std::time::Instant::now();
+                if !more_fits(&buf, got) {
+                    forget_queued();
+                    continue;
+                }
+                let room = buf.get_mut(got..).unwrap_or_default();
+                // SAFETY: `read` gets a buffer and its length, and is asked for no more than the queue holds, so it does not wait.
+                let more = unsafe { libc::read(libc::STDIN_FILENO, room.as_mut_ptr().cast(), n.min(room.len())) };
+                match usize::try_from(more) {
+                    Ok(more) if more > 0 => got = got.saturating_add(more),
+                    _ => break,
+                }
+            }
+            // 出現過不算數的鍵（或滿了）：之後到的也丟。都還是字的話什麼都不丟：這之後才到的留在佇列裡，選單照打的
+            // 順序讀到（這裡再清一次的話，剛好這幾毫秒到的那個字就不見了）。
+            // Something that does not count turned up (or the room is used up): what came after goes too. While it is
+            // all text nothing is thrown away: what arrives from now on stays queued and the menu reads it in the order
+            // typed (another flush here would lose the very letter that arrived in these few milliseconds).
+            if !more_fits(&buf, got) {
+                forget_queued();
+            }
+        }
+        Ok((leading_text(buf.get(..got).unwrap_or_default()).to_string(), typed))
+    }
+    #[cfg(not(unix))]
+    {
+        forget_typed()?;
+        Ok((String::new(), false))
+    }
+}
+
+/// 核心佇列裡還沒人讀的丟掉（只有這個；crossterm 已經讀進去的是 [`forget_typed`] 的事，每張選單關掉時做）。
+/// Throw away what waits unread in the kernel's queue (only that; what crossterm has already read is [`forget_typed`]'s
+/// business, done when each menu closes).
+#[cfg(unix)]
+fn forget_queued() {
+    // SAFETY: a plain call on this process's own stdin.
+    unsafe {
+        libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
+    }
+}
+
+/// 終端機在清單還在讀的時候自己把打的東西印在原本的畫面上；有打的話把游標那一行擦掉，選完印的那一行才不會接在它
+/// 後面。那一行只會是那些字（或它們最後一次換行之後的部分）：選單之前印的東西都以換行結尾，「Reading…」的轉圈自己
+/// 也是這樣擦這一行的。
+/// The terminal itself printed what was typed while the list was loading on the screen that was there; when anything
+/// was typed, the cursor's line is erased, so the line printed after the pick does not follow it. That line holds
+/// nothing else (those characters, or what came after their last line break): everything printed before a menu ends
+/// with a line break, and the "Reading…" spinner erases this same line the same way.
+fn wipe_echo(typed: bool) -> &'static str {
+    if typed { "\r\x1b[K" } else { "" }
 }
 
 /// 把已經按了、還沒人讀的鍵丟掉。/ Throw away the keys that were pressed and not read yet.
 fn forget_typed() -> Result<()> {
     #[cfg(unix)]
-    // SAFETY: a plain call on this process's own stdin.
-    unsafe {
-        libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
-    }
+    forget_queued();
     // Windows：`poll(0)` 遇到放開按鍵之類的紀錄就說沒有了，後面的 Enter 還在；直接清掉主控台的輸入。
     // Windows: `poll(0)` says "nothing" at a record such as a key's release while an Enter waits behind it; empty the console's input itself.
     #[cfg(windows)]
@@ -952,11 +1098,25 @@ fn forget_typed() -> Result<()> {
         use windows_sys::Win32::System::Console::{FlushConsoleInputBuffer, GetStdHandle, STD_INPUT_HANDLE};
         FlushConsoleInputBuffer(GetStdHandle(STD_INPUT_HANDLE));
     }
-    while event::poll(std::time::Duration::ZERO)? {
-        let _ = event::read()?;
+    // 一次「沒有」不算數：crossterm 遇到不是給我們的回報（游標位置，有些終端機的 Shift+F3 讀起來就是）會先說沒有，
+    // 排在它後面、已經讀進來的 Enter 還在。連續幾次都沒有才是真的沒有。
+    // One "nothing" does not settle it: at a report that is not for us (a cursor position, which is what Shift+F3 reads
+    // as in some terminals) crossterm says "nothing" first, and an Enter it has already read waits behind it. Nothing
+    // several times in a row is nothing.
+    let mut nothing: u8 = 0;
+    while nothing < QUIET_POLLS {
+        if event::poll(std::time::Duration::ZERO)? {
+            let _ = event::read()?;
+            nothing = 0;
+        } else {
+            nothing = nothing.saturating_add(1);
+        }
     }
     Ok(())
 }
+
+/// [`forget_typed`] 連續幾次問不到東西才算清完。/ How many times in a row [`forget_typed`] must find nothing.
+const QUIET_POLLS: u8 = 16;
 
 impl Drop for Raw {
     fn drop(&mut self) {
@@ -1011,11 +1171,16 @@ fn show(mut list: List) -> Result<(Step, List)> {
     let term = std::env::var("TERM").ok();
     list.basic = term.as_deref().is_some_and(|t| t.starts_with("linux"));
     let raw = Raw::on()?;
+    // 清單還在讀的時候打的字是篩選的字，Enter 之類的不算（連按兩下 Enter 不會選到第一台）。
+    // What was typed while the list was loading is the filter; Enter and the like don't count (a double Enter must not pick the first device).
+    let (before, typed) = typed_before()?;
+    list.typed_ahead(&before);
+    let echo = wipe_echo(typed);
     let lines = size().1;
     let scroll = if one_screen(term.as_deref()) { format!("\x1b[{lines};1H{}", "\n".repeat(lines)) } else { String::new() };
     shown(1);
     // 沒開成就不擦：那還是原本的畫面。/ Not opened, not wiped: it is still the screen that was there.
-    let (picked, closed) = match put(&format!("{OPEN}{scroll}\x1b[H\x1b[2J")) {
+    let (picked, closed) = match put(&format!("{echo}{OPEN}{scroll}\x1b[H\x1b[2J")) {
         Ok(()) => {
             shown(2);
             let picked = ask(&mut list, paint);
@@ -1543,6 +1708,48 @@ mod tests {
             assert_eq!(one_screen(Some(term)), one, "{term}");
         }
         assert!(!one_screen(None));
+    }
+
+    /// 選單畫出來之前打的東西：最前面那段看得見的字是篩選的字，從第一個控制字元起都不算；什麼都不會被選、被勾。
+    /// What was typed before the menu was drawn: the visible text in front is the filter, and from the first control
+    /// character on nothing counts; nothing is ever picked or ticked.
+    #[test]
+    fn what_was_typed_before_the_menu_is_only_ever_the_filter() {
+        let cases: &[(&str, bool, &[u8], &str)] = &[
+            ("nothing", false, b"", ""),
+            ("the beginning of a name", false, b"hd", "hd"),
+            ("Enter ends it, and what follows was meant for a list nobody saw", false, b"h\nd", "h"),
+            ("the Enter of a terminal in raw mode", false, b"h\rd", "h"),
+            ("a double Enter picks nothing", false, b"\n\n", ""),
+            ("Enter first: the name after it is not kept either", false, b"\nhd\n", ""),
+            ("an arrow", false, b"\x1b[Bhd", ""),
+            ("Esc, which with a letter after it would read as Alt and the letter", false, b"h\x1bd", "h"),
+            ("a key some terminals send as a report (Shift+F3), then Enter", false, b"\x1b[1;2R\r", ""),
+            ("Ctrl+C", false, b"h\x03", "h"),
+            ("Ctrl+A", true, b"\x01hd", ""),
+            ("Tab", false, b"h\td", "h"),
+            ("DEL", false, b"h\x7fd", "h"),
+            ("a C1 control", false, "h\u{85}d".as_bytes(), "h"),
+            ("a direction override", false, "h\u{202e}d".as_bytes(), "h"),
+            ("a space is part of a name", false, b"h d", "h d"),
+            ("where several are ticked a space ticks, so it ends it", true, b"h d", "h"),
+            ("Chinese", false, "機房".as_bytes(), "機房"),
+            ("a character cut in half at the end", false, &[b'h', 0xe6, 0xa9], "h"),
+            ("a byte that is no UTF-8", false, b"h\xffd", "h"),
+        ];
+        for (what, several, bytes, kept) in cases {
+            let mut l = if *several { list().several() } else { list() };
+            assert_eq!(l.typed_ahead(leading_text(bytes)), *kept, "{what}");
+            assert_eq!((l.filter.as_str(), l.chosen().len()), (*kept, 0), "{what}");
+            let lines = text(&mut l, 80, 24);
+            assert_eq!(lines.iter().any(|x| x.contains("1 of 4")) && chosen(&lines).starts_with("hd-dev"), *kept == "hd", "{what}: the list is filtered by what was kept: {lines:?}");
+        }
+        // 還可以接著收的：到最後都是字，最後一個字只來一半也算。/ What may still be added to: text to its end, a last character half arrived included.
+        for (bytes, more) in [(&b"hd"[..], true), (b"", true), (&[b'h', 0xe6, 0xa9], true), (b"h\n", false), (b"h\x1b", false), (b"h\xffd", false), ("h\u{85}".as_bytes(), false)] {
+            assert_eq!(still_text(bytes), more, "{bytes:?}");
+        }
+        // 有打東西才擦終端機印的那一行。/ The line the terminal printed is erased only when something was typed.
+        assert_eq!([wipe_echo(true), wipe_echo(false)], ["\r\x1b[K", ""]);
     }
 
     #[test]
