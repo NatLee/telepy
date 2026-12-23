@@ -40,9 +40,9 @@ pub enum KeysAction {
     ///
     /// Checks whether `telepy ssh <target>` gets in, and fixes what Telepy can.
     Check {
-        /// <tunnel>[@account] (account@tunnel works too)
-        #[arg(add = ArgValueCompleter::new(complete::target))]
-        target: String,
+        /// <tunnel>[@account] (account@tunnel works too); leave it out in a terminal to pick a device from a list
+        #[arg(index = 1, required = true, add = ArgValueCompleter::new(complete::target))]
+        target: Option<String>,
         /// Fix without asking: put your key on the device's key list for this account
         #[arg(long, short = 'y')]
         yes: bool,
@@ -72,7 +72,11 @@ pub enum SessionsAction {
     /// End one live session
     ///
     /// They can reconnect: this is not a revoke.
-    End { id: u64 },
+    End {
+        /// The session's id, as `telepy sessions` lists it; leave it out in a terminal to pick one from a list
+        #[arg(index = 1, required = true)]
+        id: Option<u64>,
+    },
 }
 
 #[derive(Args, Debug)]
@@ -93,7 +97,9 @@ pub enum RecordingsAction {
     },
     /// Play a recording in this terminal, with its timing
     Play {
-        id: i64,
+        /// The recording's id, as `telepy recordings ls` lists it; leave it out in a terminal to pick one from a list
+        #[arg(index = 1, required = true)]
+        id: Option<i64>,
         /// Playback speed (0.01 to 1000)
         #[arg(long, default_value_t = 1.0, value_parser = cast::parse_speed)]
         speed: f64,
@@ -122,11 +128,11 @@ pub enum SnippetsAction {
 
 #[derive(Args, Debug)]
 pub struct RunArgs {
-    /// Snippet name or id
-    #[arg(add = ArgValueCompleter::new(complete::snippet))]
-    pub snippet: String,
-    /// <tunnel>[@account] (may be left out when you can use only one tunnel, as with a tunnel token)
-    #[arg(add = ArgValueCompleter::new(complete::target))]
+    /// Snippet name or id; leave it out in a terminal to pick one from a list
+    #[arg(index = 1, required = true, add = ArgValueCompleter::new(complete::snippet))]
+    pub snippet: Option<String>,
+    /// <tunnel>[@account]; leave it out in a terminal to pick a device from a list (with only one tunnel, as with a tunnel token, it is that one)
+    #[arg(index = 2, add = ArgValueCompleter::new(complete::target))]
     pub target: Option<String>,
     /// Variable value: --var name=value (repeatable)
     #[arg(long = "var")]
@@ -176,13 +182,17 @@ pub enum BrowseAction {
     Go { id: String, url: String },
     /// Print the page's text (of one element with --selector)
     Text {
-        id: String,
+        /// The browser's id, as `telepy browse ls` lists it; leave it out in a terminal to pick one from a list
+        #[arg(index = 1, required = true)]
+        id: Option<String>,
         #[arg(long)]
         selector: Option<String>,
     },
     /// Save a PNG screenshot
     Shot {
-        id: String,
+        /// The browser's id, as `telepy browse ls` lists it; leave it out in a terminal to pick one from a list
+        #[arg(index = 1, required = true)]
+        id: Option<String>,
         /// Output file (default: <id>.png)
         #[arg(long, short = 'o')]
         output: Option<PathBuf>,
@@ -207,7 +217,11 @@ pub enum BrowseAction {
         show: bool,
     },
     /// Close a browser
-    Close { id: String },
+    Close {
+        /// The browser's id, as `telepy browse ls` lists it; leave it out in a terminal to pick one from a list
+        #[arg(index = 1, required = true)]
+        id: Option<String>,
+    },
 }
 
 #[derive(Args, Debug)]
@@ -220,9 +234,9 @@ pub struct LanArgs {
 pub enum LanAction {
     /// List the LAN hosts Telepy knows behind a device
     Ls {
-        /// Tunnel name or id
-        #[arg(add = ArgValueCompleter::new(complete::tunnel))]
-        tunnel: String,
+        /// Tunnel name or id; leave it out in a terminal to pick a device from a list
+        #[arg(index = 1, required = true, add = ArgValueCompleter::new(complete::tunnel))]
+        tunnel: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -230,8 +244,9 @@ pub enum LanAction {
     ///
     /// Needs network:scan. It waits, shows progress, then lists the hosts.
     Scan {
-        #[arg(add = ArgValueCompleter::new(complete::tunnel))]
-        tunnel: String,
+        /// Tunnel name or id; leave it out in a terminal to pick a device from a list
+        #[arg(index = 1, required = true, add = ArgValueCompleter::new(complete::tunnel))]
+        tunnel: Option<String>,
         /// Private CIDR to scan instead of the device's own networks (repeatable), e.g. 192.168.1.0/24
         #[arg(long = "subnet")]
         subnets: Vec<String>,
@@ -251,11 +266,12 @@ pub enum LanAction {
     ///
     /// Needs network:scan. Every port it had open plus the defaults, on that address only.
     Check {
-        #[arg(add = ArgValueCompleter::new(complete::tunnel))]
-        tunnel: String,
-        /// Id, address or label
-        #[arg(add = ArgValueCompleter::new(complete::lan_host))]
-        host: String,
+        /// Tunnel name or id; leave it out in a terminal to pick a device from a list
+        #[arg(index = 1, required = true, add = ArgValueCompleter::new(complete::tunnel))]
+        tunnel: Option<String>,
+        /// Id, address or label; leave it out in a terminal to pick a host from a list
+        #[arg(index = 2, required = true, add = ArgValueCompleter::new(complete::lan_host))]
+        host: Option<String>,
         /// Ports to probe, comma-separated (default: the ones it had open plus the server's list)
         #[arg(long, value_delimiter = ',')]
         ports: Vec<u16>,
@@ -266,8 +282,9 @@ pub enum LanAction {
     ///
     /// Setting it needs network:scan: --every 1h|6h|12h|1d|1w, or --every off.
     Schedule {
-        #[arg(add = ArgValueCompleter::new(complete::tunnel))]
-        tunnel: String,
+        /// Tunnel name or id; leave it out in a terminal to pick a device from a list
+        #[arg(index = 1, required = true, add = ArgValueCompleter::new(complete::tunnel))]
+        tunnel: Option<String>,
         /// How often: 1h, 6h, 12h, 1d or 1w; `off` stops it. Leave out to show the current one
         #[arg(long)]
         every: Option<String>,
@@ -290,11 +307,12 @@ pub enum LanAction {
     ///
     /// Watch a host: you are told when a scan finds it gone, back or with other ports. --off stops.
     Watch {
-        #[arg(add = ArgValueCompleter::new(complete::tunnel))]
-        tunnel: String,
-        /// Id, address or label
-        #[arg(add = ArgValueCompleter::new(complete::lan_host))]
-        host: String,
+        /// Tunnel name or id; leave it out in a terminal to pick a device from a list
+        #[arg(index = 1, required = true, add = ArgValueCompleter::new(complete::tunnel))]
+        tunnel: Option<String>,
+        /// Id, address or label; leave it out in a terminal to pick a host from a list
+        #[arg(index = 2, required = true, add = ArgValueCompleter::new(complete::lan_host))]
+        host: Option<String>,
         #[arg(long)]
         off: bool,
     },
@@ -302,11 +320,12 @@ pub enum LanAction {
     ///
     /// Needs ssh:exec and the host's MAC address from an earlier scan.
     Wake {
-        #[arg(add = ArgValueCompleter::new(complete::tunnel))]
-        tunnel: String,
-        /// Id, address or label
-        #[arg(add = ArgValueCompleter::new(complete::lan_host))]
-        host: String,
+        /// Tunnel name or id; leave it out in a terminal to pick a device from a list
+        #[arg(index = 1, required = true, add = ArgValueCompleter::new(complete::tunnel))]
+        tunnel: Option<String>,
+        /// Id, address or label; leave it out in a terminal to pick a host from a list
+        #[arg(index = 2, required = true, add = ArgValueCompleter::new(complete::lan_host))]
+        host: Option<String>,
         /// Device account to run it as (default: the tunnel's default)
         #[arg(long)]
         account: Option<String>,
@@ -315,11 +334,12 @@ pub enum LanAction {
     ///
     /// Needs network:scan. A ping from the device, the host's SSH greeting, its SMB's NTLM info, and nmap -O when the device has nmap and root.
     Os {
-        #[arg(add = ArgValueCompleter::new(complete::tunnel))]
-        tunnel: String,
-        /// Id, address or label
-        #[arg(add = ArgValueCompleter::new(complete::lan_host))]
-        host: String,
+        /// Tunnel name or id; leave it out in a terminal to pick a device from a list
+        #[arg(index = 1, required = true, add = ArgValueCompleter::new(complete::tunnel))]
+        tunnel: Option<String>,
+        /// Id, address or label; leave it out in a terminal to pick a host from a list
+        #[arg(index = 2, required = true, add = ArgValueCompleter::new(complete::lan_host))]
+        host: Option<String>,
         /// Ask this port's SMB server too (default 445 when the last scan saw it open)
         #[arg(long)]
         smb_port: Option<u16>,
@@ -333,11 +353,12 @@ pub enum LanAction {
     ///
     /// Needs tunnels:manage.
     Edit {
-        #[arg(add = ArgValueCompleter::new(complete::tunnel))]
-        tunnel: String,
-        /// Id, address or label
-        #[arg(add = ArgValueCompleter::new(complete::lan_host))]
-        host: String,
+        /// Tunnel name or id; leave it out in a terminal to pick a device from a list
+        #[arg(index = 1, required = true, add = ArgValueCompleter::new(complete::tunnel))]
+        tunnel: Option<String>,
+        /// Id, address or label; leave it out in a terminal to pick a host from a list
+        #[arg(index = 2, required = true, add = ArgValueCompleter::new(complete::lan_host))]
+        host: Option<String>,
         /// Display name (empty clears it)
         #[arg(long)]
         label: Option<String>,
@@ -357,18 +378,20 @@ pub enum LanAction {
     ///
     /// Hosts, the gateway, the device itself and the free addresses.
     Map {
-        #[arg(add = ArgValueCompleter::new(complete::tunnel))]
-        tunnel: String,
+        /// Tunnel name or id; leave it out in a terminal to pick a device from a list
+        #[arg(index = 1, required = true, add = ArgValueCompleter::new(complete::tunnel))]
+        tunnel: Option<String>,
     },
     /// What Telepy saw on one host
     ///
     /// What it is, and each port's page title, server, certificate or banner.
     Show {
-        #[arg(add = ArgValueCompleter::new(complete::tunnel))]
-        tunnel: String,
-        /// Id, address or label
-        #[arg(add = ArgValueCompleter::new(complete::lan_host))]
-        host: String,
+        /// Tunnel name or id; leave it out in a terminal to pick a device from a list
+        #[arg(index = 1, required = true, add = ArgValueCompleter::new(complete::tunnel))]
+        tunnel: Option<String>,
+        /// Id, address or label; leave it out in a terminal to pick a host from a list
+        #[arg(index = 2, required = true, add = ArgValueCompleter::new(complete::lan_host))]
+        host: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -392,10 +415,12 @@ pub enum LanAction {
     /// A later scan finds it again if it is still there.
     #[command(visible_alias = "remove")]
     Rm {
-        #[arg(add = ArgValueCompleter::new(complete::tunnel))]
-        tunnel: String,
-        #[arg(add = ArgValueCompleter::new(complete::lan_host))]
-        host: String,
+        /// Tunnel name or id; leave it out in a terminal to pick a device from a list
+        #[arg(index = 1, required = true, add = ArgValueCompleter::new(complete::tunnel))]
+        tunnel: Option<String>,
+        /// Id, address or label; leave it out in a terminal to pick a host from a list
+        #[arg(index = 2, required = true, add = ArgValueCompleter::new(complete::lan_host))]
+        host: Option<String>,
     },
 }
 

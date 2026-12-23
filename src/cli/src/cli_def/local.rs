@@ -42,7 +42,7 @@ pub struct VpnArgs {
 
 #[derive(Args, Debug)]
 pub struct ProxyArgs {
-    /// <tunnel>[@account] to leave through (account@tunnel works too); omit to list the tunnels you may use
+    /// <tunnel>[@account] to leave through (account@tunnel works too); leave it out to pick one from a list (a pipe gets the list of the tunnels you may use)
     #[arg(add = ArgValueCompleter::new(complete::target))]
     pub target: Option<String>,
     /// Port on this computer (0 = any free one)

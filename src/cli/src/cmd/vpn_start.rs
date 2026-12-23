@@ -21,7 +21,7 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     let (target, given_nets) = vpn::split_target(a.target.as_deref(), &a.nets, &names);
     // 沒填、而且看得到好幾條：在終端機上就讓人選。/ Left out with several in sight: on a terminal, pick.
     let left_out = target.is_empty() && a.target.as_deref() != Some("");
-    let target = if left_out && d.tunnels.len() > 1 && pick::may_ask(false) { choose::device(&api, &d, "vpn", choose::For::Connect, true)? } else { target };
+    let target = if left_out && d.tunnels.len() > 1 && pick::may_ask(false) { choose::device(&api, &d, &["vpn"], choose::For::Connect, true)? } else { target };
     let (t, named) = resolve(&d.tunnels, &target)?;
     let name = name_of(&t);
     // 之後的訊息（「開始：telepy vpn …」）要寫得出通道。/ Later messages ("Start it: telepy vpn …") name the tunnel.
@@ -246,6 +246,63 @@ fn vpn_proxy_account(api: &Api, t: &Value, asked: Option<String>, machine: bool)
 /// `telepy proxy [<tunnel>[@account]]`：沒給通道 = 列出能代理的通道；給了 = 在這台電腦開代理（見 `proxy.rs`）。
 /// `telepy proxy [<tunnel>[@account]]`: without a tunnel, the tunnels you may proxy through; with one, the proxy on this
 /// computer (see `proxy.rs`).
+/// 為什麼這條通道不能當 proxy 的出口；可以就是空的。/ Why this tunnel can't be left through by the proxy; empty when it can.
+fn proxy_blocked(t: &Value) -> &'static str {
+    match t["blocked"].as_str() {
+        Some("step_up") => "asks for verification before every session: not through the proxy",
+        Some("no_account") => "no device account you may use",
+        Some("offline") => "offline",
+        _ => "",
+    }
+}
+
+/// `telepy proxy <目標>` 指的是清單裡的哪一條，與帳號。/ Which tunnel of the list `telepy proxy <target>` names, and the account.
+fn proxy_tunnel<'a>(tunnels: &'a [Value], target: &str) -> Option<(&'a Value, Option<String>)> {
+    target::candidates(target).into_iter().find_map(|c| tunnels.iter().find(|t| s(t, "name") == c.tunnel || id_text(t) == c.tunnel).map(|t| (t, c.account)))
+}
+
+/// `telepy proxy` 選單的列：能用的在前，不能用的寫著原因、選不了。回傳每一列是 `tunnels` 的第幾條。
+/// The rows of the menu of `telepy proxy`: the usable ones first, the others with the reason and out of reach. Also
+/// returns which of `tunnels` each row is.
+fn proxy_rows(tunnels: &[Value]) -> (Vec<usize>, Vec<pick::Row>) {
+    let mut order: Vec<(usize, &Value)> = tunnels.iter().enumerate().collect();
+    order.sort_by_key(|(_, t)| !proxy_blocked(t).is_empty());
+    order
+        .into_iter()
+        .map(|(i, t)| {
+            let accounts: Vec<String> = t["accounts"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+            let cell = |text: String| pick::Cell { text, style: color::DIM, right: false };
+            // 選單裡的原因寫短一點：一列放得下才讀得到。/ The reason is shorter in the menu: it is read only when it fits the row.
+            let why = match proxy_blocked(t) {
+                long if long.starts_with("asks for verification") => "asks for verification each time",
+                other => other,
+            };
+            (i, pick::Row { name: s(t, "name").to_string(), cells: vec![cell(accounts.join(",")), cell(why.to_string())], words: accounts, enabled: proxy_blocked(t).is_empty() })
+        })
+        .unzip()
+}
+
+/// `telepy proxy` 沒說從哪一台出去：選一條，帳號沒有預設、又有好幾個時再選帳號。回傳指令列上的寫法，並印出完整的指令。
+/// `telepy proxy` without a tunnel: one is picked, then its account when it has several and no default. Returns the
+/// target as written on a command line, and prints the full command.
+fn proxy_target(tunnels: &[Value]) -> Result<String> {
+    let (order, rows) = proxy_rows(tunnels);
+    let words = pick::Words { title: "Choose a device to leave through".to_string(), hint: "type a name or an account", enter: "start", one: "device", many: "devices", none_enabled: "None of these can be left through" };
+    let at = pick::pick(words, rows)?;
+    let t = order.get(at).and_then(|i| tunnels.get(*i)).ok_or(pick::Cancelled)?;
+    let accounts: Vec<String> = t["accounts"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+    let account = match (t.at("default_account").as_str(), accounts.as_slice()) {
+        (Some(_), _) | (None, [] | [_]) => None,
+        (None, _) => Some(choose::account_of(s(t, "name"), accounts)?),
+    };
+    // 名稱讀不回這一條（重複、有 `@`）就用編號。/ The id when the name doesn't read back as this one (taken twice, an `@` in it).
+    let with = |who: &str| account.as_ref().map_or_else(|| who.to_string(), |a| format!("{who}@{a}"));
+    let same = |text: &String| proxy_tunnel(tunnels, text).is_some_and(|(found, acc)| found.at("id") == t.at("id") && acc == account);
+    let target = [with(s(t, "name")), with(&id_text(t))].into_iter().find(same).ok_or_else(|| anyhow!("'{}' can't be written on a command line without reading as another tunnel. Rename one of them.", s(t, "name")))?;
+    choose::say(&["proxy"], None, std::slice::from_ref(&target));
+    Ok(target)
+}
+
 pub(crate) fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
     let mut first = api.get("/api/proxy/tunnels");
     // 這次登入是在有 proxy 權限之前做的（瀏覽器登入）：在終端機上就直接重新登入一次補上，不用人自己查要加什麼。
@@ -273,12 +330,10 @@ pub(crate) fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
     // 通道 token 沒給通道：就是它那一條（不必先列出來）。/ A tunnel token without a tunnel: its own one (no list first).
     let own = if a.target.is_none() && api.uses_token() { api.get("/api/auth/user/profile").ok().and_then(|me| machine_of(&me)).map(|(tunnel, _)| tunnel) } else { None };
     let a = ProxyArgs { target: a.target.clone().or(own), ..a };
-    let blocked = |t: &Value| match t["blocked"].as_str() {
-        Some("step_up") => "asks for verification before every session: not through the proxy",
-        Some("no_account") => "no device account you may use",
-        Some("offline") => "offline",
-        _ => "",
-    };
+    let blocked = proxy_blocked;
+    // 沒說哪一台、有人可以問、也有能用的：選，不必看完清單再打一次。/ No tunnel named, someone to ask and at least one that can be used: it is picked, with no list to read and type from.
+    let picked = if a.target.is_none() && pick::may_ask(a.json) && info.at("enabled") != false && tunnels.iter().any(|t| blocked(t).is_empty()) { Some(proxy_target(&tunnels)?) } else { None };
+    let a = ProxyArgs { target: picked.or(a.target), ..a };
     let Some(target) = a.target.as_deref() else {
         if a.json {
             outln!("{}", serde_json::to_string_pretty(&info)?);
@@ -302,8 +357,7 @@ pub(crate) fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
         ui::hint(&format!("Start one: telepy proxy <tunnel>   (apps connect to {} with a token that has proxy:use)", s(info.at("endpoints"), "websocket")));
         return Ok(0);
     };
-    let found = target::candidates(target).into_iter().find_map(|c| tunnels.iter().find(|t| s(t, "name") == c.tunnel || id_text(t) == c.tunnel).map(|t| (t.clone(), c.account)));
-    let Some((t, account)) = found else {
+    let Some((t, account)) = proxy_tunnel(&tunnels, target).map(|(t, account)| (t.clone(), account)) else {
         let names: Vec<&str> = tunnels.iter().map(|t| s(t, "name")).collect();
         bail!("{}", crate::target::unknown(&format!("No tunnel called '{target}' that you may proxy through"), target, &names));
     };
@@ -395,4 +449,31 @@ pub(crate) fn local_addrs() -> Vec<(std::net::Ipv4Addr, u8)> {
             .collect()
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_proxy_menu_puts_what_cannot_be_used_last_with_the_reason() {
+        let tunnels = [
+            json!({ "id": 1, "name": "old", "accounts": ["pi"], "blocked": "offline" }),
+            json!({ "id": 2, "name": "nas", "accounts": ["admin", "backup"], "blocked": null }),
+            json!({ "id": 3, "name": "guarded", "accounts": ["pi"], "blocked": "step_up" }),
+            json!({ "id": 4, "name": "box", "accounts": ["pi"], "default_account": "pi" }),
+        ];
+        let (order, rows) = proxy_rows(&tunnels);
+        assert_eq!(order, [1, 3, 0, 2]);
+        let seen: Vec<(&str, &str, bool)> = rows.iter().map(|r| (r.name.as_str(), r.cells[0].text.as_str(), r.enabled)).collect();
+        assert_eq!(seen, [("nas", "admin,backup", true), ("box", "pi", true), ("old", "pi", false), ("guarded", "pi", false)]);
+        assert_eq!(rows[2].cells[1].text, "offline");
+        assert_eq!(rows[3].cells[1].text, "asks for verification each time");
+        // 目標讀回哪一條：名稱在先，再來是編號；帳號兩種寫法都行。/ Which tunnel a target names: the name first, then the id; the account either way round.
+        let named = |target: &str| proxy_tunnel(&tunnels, target).map(|(t, account)| (t["id"].as_i64().unwrap(), account));
+        assert_eq!(named("nas@backup"), Some((2, Some("backup".to_string()))));
+        assert_eq!(named("backup@nas"), Some((2, Some("backup".to_string()))));
+        assert_eq!(named("4"), Some((4, None)));
+        assert_eq!(named("nope"), None);
+    }
 }

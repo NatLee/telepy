@@ -10,7 +10,7 @@ What you do with `telepy` day to day. This page is part of the [CLI guide](cli.m
 
 A target is a tunnel, optionally with a device account: `box` uses the tunnel's default account, `box@pi` uses `pi` (`pi@box` works too). `telepy <command> --help` lists every option of a command and ends with its examples; `telepy examples` lists them all to pick from (typing searches), and also takes a topic (`telepy examples forward`), a command (`telepy examples lan wake`) or any words (`telepy examples copy folder`). In a terminal they are filled in with your own device names.
 
-Forgot what a device is called? Leave the tunnel out of `telepy ssh`, `sftp`, `status` or `vpn` and pick it from a list:
+Forgot what a device is called? Leave the tunnel out of `telepy ssh`, `sftp`, `status`, `vpn`, `proxy`, `forward`, `run`, `keys check` or a `telepy lan` command (all but `lan add`) and pick it from a list:
 
 ```
 $ telepy ssh
@@ -27,7 +27,7 @@ $ telepy ssh
 
 ↑ ↓ move, ← → turn a page, typing filters by name or label, Enter picks, and Esc or Ctrl+C cancels (exit code 130). While you type the beginning of a name, what's left of it is shown dimmed, and Tab fills it in (what the names have in common first, like a shell does). The list has the whole window to itself, the way `less` does, and what was there comes back when you are done. A tunnel with several accounts and no default asks for the account next. Afterwards the full command is printed (`→ telepy ssh natlee-rpi5@pi`), ready to be typed again (what follows `--` is shown as `…`, in case there is a password in it). Offline devices are listed last; only `status` can pick them. With only one tunnel, `status` and `vpn` just use it.
 
-The list appears only when somebody is there to answer. In a pipe, with `--plain` or `--json`, or when `CI` is set, a missing tunnel is handled as it always was: `status` and `vpn` use the only one there is, and anything else is an error. `telepy config install` and `telepy config remove` list tunnels to tick in the same way (under **Your `~/.ssh/config`** below). The other commands never ask: `exec`, `cp` or `rejoin` on a device picked in a hurry is not a convenience.
+The list appears only when somebody is there to answer. In a pipe, with `--plain` or `--json`, or when `CI` is set, a missing tunnel is handled as it always was: `status`, `vpn` and `run` use the only one there is, `proxy` prints the tunnels you may use, and anything else is an error. The other things nobody remembers are picked the same way: the host of `telepy lan wake` (and `show`, `check`, `os`, `watch`, `edit`, `rm`), the port `telepy forward` reaches, the snippet of `telepy run`, the session of `telepy sessions end`, the recording of `telepy recordings play`, the browser of `telepy browse close` / `text` / `shot`, and the sign-up of `telepy admin users approve` / `decline`. A command that lacks two of them (`telepy lan wake`, `telepy forward`, `telepy run`) asks for one after the other and prints the full command once, at the end. `telepy config install` and `telepy config remove` list tunnels to tick (under **Your `~/.ssh/config`** below). `exec`, `cp` and `rejoin` never ask: one of those on a device picked in a hurry is not a convenience.
 
 ### Find your tunnels
 

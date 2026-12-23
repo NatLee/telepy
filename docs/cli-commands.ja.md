@@ -10,7 +10,7 @@
 
 ターゲットはトンネルで、デバイスのアカウントを付けることもできます。`box` ならトンネルのデフォルトのアカウント、`box@pi` なら `pi` を使います（`pi@box` でも可）。`telepy <コマンド> --help` で、そのコマンドのすべてのオプションと、最後にその例を表示できます。`telepy examples` はすべての例を一覧から選べます（文字を打つと検索）。トピック（`telepy examples forward`）、コマンド（`telepy examples lan wake`）、好きな単語（`telepy examples copy folder`）も指定できます。ターミナルでは自分のデバイス名が入った状態で表示されます。
 
-デバイスの名前を忘れたら、`telepy ssh`、`sftp`、`status`、`vpn` ではトンネルを省略して、一覧から選べます。
+デバイスの名前を忘れたら、`telepy ssh`、`sftp`、`status`、`vpn`、`proxy`、`forward`、`run`、`keys check`、そして `telepy lan` のコマンド（`lan add` を除く）ではトンネルを省略して、一覧から選べます。
 
 ```
 $ telepy ssh
@@ -27,7 +27,7 @@ $ telepy ssh
 
 ↑ ↓ で移動、← → でページ送り、文字を打つと名前とラベルで絞り込み、Enter で決定、Esc か Ctrl+C で取り消し（終了コード 130）です。名前の先頭を打つと残りが薄い色で続きに表示され、Tab で補完できます（シェルと同じで、まず共通する部分まで）。一覧は `less` のようにウィンドウ全体を使い、終わると元の画面に戻ります。アカウントが複数あってデフォルトがないトンネルでは、続けてアカウントを選びます。選んだあとに完全なコマンド（`→ telepy ssh natlee-rpi5@pi`）が表示されるので、次からはそのまま打てます（`--` より後ろは、パスワードが入っているかもしれないので `…` と表示します）。オフラインのデバイスは最後に並び、選べるのは `status` だけです。トンネルが 1 本だけなら、`status` と `vpn` はそれをそのまま使います。
 
-一覧が出るのは、答える人がいるときだけです。パイプにつないだとき、`--plain` や `--json` を付けたとき、`CI` が設定されているときは、トンネルの省略はこれまでどおりの扱いです。`status` と `vpn` は 1 本しかなければそれを使い、それ以外はエラーです。`telepy config install` と `telepy config remove` も同じやり方でトンネルを一覧にし、チェックして選べます（下の**自分の `~/.ssh/config`** を参照）。ほかのコマンドは決して尋ねません。急いで選んだデバイスで `exec`、`cp`、`rejoin` が走るのは、便利とは言いません。
+一覧が出るのは、答える人がいるときだけです。パイプにつないだとき、`--plain` や `--json` を付けたとき、`CI` が設定されているときは、トンネルの省略はこれまでどおりの扱いです。`status`、`vpn`、`run` は 1 本しかなければそれを使い、`proxy` は使えるトンネルを表示し、それ以外はエラーです。誰も覚えていないほかのものも同じように選べます。`telepy lan wake`（と `show`、`check`、`os`、`watch`、`edit`、`rm`）のホスト、`telepy forward` の接続先のポート、`telepy run` のスニペット、`telepy sessions end` のセッション、`telepy recordings play` の録画、`telepy browse close`／`text`／`shot` のブラウザー、`telepy admin users approve`／`decline` の登録申請です。二つ足りないコマンド（`telepy lan wake`、`telepy forward`、`telepy run`）は一つずつ尋ね、完全なコマンドは最後に一度だけ表示します。`telepy config install` と `telepy config remove` はトンネルを一覧にし、チェックして選べます（下の**自分の `~/.ssh/config`** を参照）。`exec`、`cp`、`rejoin` は決して尋ねません。急いで選んだデバイスで `exec`、`cp`、`rejoin` が走るのは、便利とは言いません。
 
 ### トンネルを探す
 

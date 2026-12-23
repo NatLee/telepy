@@ -81,30 +81,59 @@ fn target_text(tunnels: &[Value], t: &Value, account: Option<&str>, typed: Optio
     found.ok_or_else(|| anyhow!("'{}' (id {id}) can't be written on a command line without reading as another tunnel: one of your tunnels is named like this one's id. Rename one of them.", name_of(t)))
 }
 
+/// 從這條通道的幾個帳號裡選一個。/ Pick one of this tunnel's accounts.
+pub(crate) fn account_of(tunnel: &str, accounts: Vec<String>) -> Result<String> {
+    pick_account(&SeveralAccounts { tunnel: tunnel.to_string(), accounts })
+}
+
 fn pick_account(SeveralAccounts { tunnel, accounts }: &SeveralAccounts) -> Result<String> {
     let words = Words { title: format!("Choose an account on {tunnel}"), hint: "type a name", enter: "choose", one: "account", many: "accounts", none_enabled: "" };
     let at = pick::pick(words, accounts.iter().map(|a| Row { name: a.clone(), enabled: true, ..Row::default() }).collect())?;
     accounts.get(at).cloned().ok_or_else(|| pick::Cancelled.into())
 }
 
-/// 選一條通道；`accounts` 為真時連帳號一起定下來（預設的那個，沒有預設就再選）。回傳指令列上的寫法，並印出完整的指令。
-/// Pick a tunnel; with `accounts` the account is settled too (the default one, else picked). Returns it as written on the
-/// command line, and prints the full command.
-pub(crate) fn device(api: &Api, d: &Dashboard, word: &str, what: For, accounts: bool) -> Result<String> {
+/// 選裝置的選單上寫什麼：標題，與 Enter 會做什麼。/ What the device menu says: its title, and what Enter does.
+fn asks(path: &[&str], what: For) -> (&'static str, &'static str) {
+    match path {
+        ["ssh"] => ("Choose a device for ssh", "connect"),
+        ["sftp"] => ("Choose a device for sftp", "connect"),
+        ["vpn"] => ("Choose a device for the VPN", "connect"),
+        ["keys", "check"] => ("Choose a device to check your key on", "check"),
+        ["lan", "ls"] => ("Choose a device to see the hosts behind it", "show"),
+        ["lan", "map"] => ("Choose a device to map its networks", "show"),
+        ["lan", "scan"] => ("Choose a device to scan from", "scan"),
+        ["lan", "schedule"] => ("Choose a device for the scheduled scan", "choose"),
+        ["lan", _] => ("Choose a device, then a host behind it", "choose"),
+        ["run"] => ("Choose a device to run it on", "choose"),
+        ["forward"] => ("Choose a device to forward through", "choose"),
+        _ if what == For::Connect => ("Choose a device", "connect"),
+        _ => ("Choose a device", "show"),
+    }
+}
+
+/// 選一條通道；`accounts` 為真時連帳號一起定下來（預設的那個，沒有預設就再選）。`path` = 是哪個子指令在問
+/// （`["lan", "ls"]`）。回傳指令列上的寫法，並印出完整的指令。
+/// Pick a tunnel; with `accounts` the account is settled too (the default one, else picked). `path` = the subcommand that
+/// asks (`["lan", "ls"]`). Returns it as written on the command line, and prints the full command.
+pub(crate) fn device(api: &Api, d: &Dashboard, path: &[&str], what: For, accounts: bool) -> Result<String> {
+    let target = device_unsaid(api, d, path, what, accounts)?;
+    say(path, None, std::slice::from_ref(&target));
+    Ok(target)
+}
+
+/// 同 [`device`]，但不印指令：後面還要選別的（主機、snippet），由呼叫的人在都定了之後印一次。
+/// Like [`device`], without printing the command: something else is picked next (a host, a snippet), and the caller
+/// prints it once when all is settled.
+pub(crate) fn device_unsaid(api: &Api, d: &Dashboard, path: &[&str], what: For, accounts: bool) -> Result<String> {
     if d.tunnels.is_empty() {
         bail!("There are no tunnels you can use.");
     }
     if what == For::Connect && !d.tunnels.iter().any(online) {
         bail!("None of your devices is online right now. `telepy ls` shows when each was last seen.");
     }
-    let title = match word {
-        "ssh" => "Choose a device for ssh",
-        "sftp" => "Choose a device for sftp",
-        "vpn" => "Choose a device for the VPN",
-        _ => "Choose a device",
-    };
+    let (title, enter) = asks(path, what);
     let (order, rows) = rows(d, what, now());
-    let at = pick::pick(Words { title: title.to_string(), hint: "type a name or a label", enter: if what == For::Connect { "connect" } else { "show" }, one: "device", many: "devices", none_enabled: "Only offline devices match" }, rows)?;
+    let at = pick::pick(Words { title: title.to_string(), hint: "type a name or a label", enter, one: "device", many: "devices", none_enabled: "Only offline devices match" }, rows)?;
     let t = order.get(at).and_then(|i| d.tunnels.get(*i)).ok_or(pick::Cancelled)?;
     let account = if accounts {
         Some(match account(api, t, None) {
@@ -117,9 +146,12 @@ pub(crate) fn device(api: &Api, d: &Dashboard, word: &str, what: For, accounts: 
     } else {
         None
     };
-    let target = target_text(&d.tunnels, t, account.as_deref(), None)?;
-    say_command(word, None, &target);
-    Ok(target)
+    target_text(&d.tunnels, t, account.as_deref(), None)
+}
+
+/// 從一份不是通道的清單（session、錄影）選一個；回傳選了第幾列。/ Pick one from a list that isn't tunnels (sessions, recordings); returns the row's place.
+pub(crate) fn one_of(title: &str, enter: &'static str, (one, many): (&'static str, &'static str), rows: Vec<Row>) -> Result<usize> {
+    pick::pick(Words { title: title.to_string(), hint: "type to filter", enter, one, many, none_enabled: "" }, rows)
 }
 
 /// `config install` 的列：還沒裝的在前、可以勾；`have` 裡已經在檔裡的排最後、勾不了；`partly` 裡只裝了幾個帳號的照樣
@@ -198,6 +230,21 @@ pub(super) fn with_account(api: &Api, word: &str, tunnels: &[Value], raw: &str) 
     let Some(e) = named.is_none().then(|| account(api, &t, None).err()).flatten() else { return Ok(raw.to_string()) };
     // 別的錯誤留給後面說。/ Any other error is reported further on.
     e.downcast_ref::<SeveralAccounts>().map_or_else(|| Ok(raw.to_string()), |several| ask_account(word, tunnels, raw, several))
+}
+
+/// 同 [`with_account`]，但不印指令（後面還要選別的，由呼叫的人印一次），而且只在能問的時候問。
+/// Like [`with_account`], without printing the command (something else is picked next and the caller prints once), and
+/// asking only where that is possible.
+pub(super) fn with_account_unsaid(api: &Api, tunnels: &[Value], raw: &str) -> Result<String> {
+    if !pick::may_ask(false) {
+        return Ok(raw.to_string());
+    }
+    let (t, named) = resolve(tunnels, raw)?;
+    let Some(e) = named.is_none().then(|| account(api, &t, None).err()).flatten() else { return Ok(raw.to_string()) };
+    match e.downcast_ref::<SeveralAccounts>() {
+        Some(several) => target_text(tunnels, &t, Some(&pick_account(several)?), Some(raw)),
+        None => Ok(raw.to_string()),
+    }
 }
 
 fn say_command(word: &str, typed: Option<&str>, target: &str) {

@@ -142,7 +142,7 @@ fn ready(api: &Api, word: &str, target: Option<&str>, opts: &SshOpts) -> Result<
     let d = dashboard(api)?;
     match target {
         Some(named) => choose::prepare_or_ask(api, word, &d.tunnels, named, opts).map(|(file, alias, _)| (file, alias)),
-        None => prepare_ssh(api, &d.tunnels, &choose::device(api, &d, word, choose::For::Connect, true)?, opts),
+        None => prepare_ssh(api, &d.tunnels, &choose::device(api, &d, &[word], choose::For::Connect, true)?, opts),
     }
 }
 
@@ -176,24 +176,91 @@ pub fn forward_args(a: &SshArgs) -> Vec<String> {
 /// `telepy forward`: the ssh config, then `ssh -N -L 127.0.0.1:<local>:<host>:<port>` through the device; once the
 /// local port answers, print the address (`--open` opens the browser) and keep forwarding until Ctrl+C. The host may
 /// be an address, label or id from the device's LAN host list.
+/// 位址與 port 在指令列上怎麼寫（IPv6 加中括號），[`forward::parse_to`] 讀得回來。
+/// An address and a port as written on a command line (an IPv6 address in brackets), which [`forward::parse_to`] reads back.
+fn destination_text(address: &str, port: u16) -> String {
+    if address.contains(':') { format!("[{address}]:{port}") } else { format!("{address}:{port}") }
+}
+
+/// `forward` 選單的列：Telepy 知道的每一個開著的 port（裝置自己的在最前面），網頁的寫出標題。回傳每一列要轉到哪裡
+/// （位址與 port：位址一定讀得回來，標籤不一定）。
+/// The rows of the menu of `forward`: every open port Telepy knows, the device's own first, a web page with its title.
+/// Also returns where each row forwards to (address and port: an address always reads back, a label may not).
+fn destination_rows(hosts: &[Value]) -> (Vec<(String, u16)>, Vec<pick::Row>) {
+    let rank = |h: &Value| if h["own"] == true { 0 } else if h["gateway"] == true { 1 } else if h["missing"] == true { 3 } else { 2 };
+    let mut order: Vec<&Value> = hosts.iter().collect();
+    order.sort_by_key(|h| rank(h));
+    let cell = |text: String| pick::Cell { text, style: color::DIM, right: false };
+    let mut out = (Vec::new(), Vec::new());
+    for h in order {
+        let (address, label, hostname) = (s(h, "address"), s(h, "label"), s(h, "hostname"));
+        let name = [label, hostname, address].into_iter().find(|x| !x.is_empty()).unwrap_or_default();
+        // 沒有位址的主機轉不過去，不列。/ A host without an address can't be forwarded to and isn't listed.
+        let ports = h["open_ports"].as_array().into_iter().flatten().filter_map(|p| p.as_u64().and_then(|p| u16::try_from(p).ok())).filter(|p| *p > 0 && !address.is_empty());
+        for port in ports {
+            let web = h["web"].as_array().into_iter().flatten().find(|w| w["port"].as_u64() == Some(u64::from(port)));
+            let what = web.and_then(|w| ["title", "server"].into_iter().map(|k| s(w, k)).find(|x| !x.is_empty())).unwrap_or(if h["own"] == true { "this device" } else { "" });
+            let cells = vec![cell(if name == address { String::new() } else { address.to_string() }), cell(what.to_string())];
+            out.0.push((address.to_string(), port));
+            out.1.push(pick::Row { name: format!("{name}:{port}"), cells, words: vec![address.to_string(), what.to_string()], enabled: true });
+        }
+    }
+    out
+}
+
+/// 沒說要連到哪裡：從 Telepy 知道的 port 裡選；回傳位址與 port。/ Nothing named to reach: one of the ports Telepy knows is picked; returns the address and the port.
+fn pick_destination(api: &Api, tunnel: &Value) -> Result<(String, u16)> {
+    let hosts = ui::wait("Reading its LAN hosts", || api.get(&format!("/api/reverse/server/{}/lan/hosts", tunnel.at("id"))))?.at("hosts").as_array().cloned().unwrap_or_default();
+    let (to, rows) = destination_rows(&hosts);
+    if rows.is_empty() {
+        bail!("Telepy knows no open port behind {} yet.\n  Name what to reach (telepy forward {} localhost:8080), or scan first: telepy lan scan {}", name_of(tunnel), name_of(tunnel), name_of(tunnel));
+    }
+    let words = pick::Words { title: format!("Choose what to reach behind {}", name_of(tunnel)), hint: "type a name, an address or a port", enter: "forward", one: "port", many: "ports", none_enabled: "" };
+    let at = pick::pick(words, rows)?;
+    to.get(at).cloned().ok_or_else(|| pick::Cancelled.into())
+}
+
 pub(crate) fn forward_cmd(api: &Api, a: &ForwardArgs) -> Result<i32> {
-    let (raw_host, raw_port) = forward::parse_to(&a.to).map_err(|e| anyhow!(e))?;
+    // 打的目的地先看寫得對不對：這不必問伺服器。/ A destination that was typed is checked for its form first: that takes no server.
+    let typed_to = a.to.as_deref().map(forward::parse_to).transpose().map_err(|e| anyhow!(e))?;
     let d = dashboard(api)?;
-    let (t, _) = resolve(&d.tunnels, &a.target)?;
-    // 區網主機表裡的名字 → 位址；沒給 port 就用它第一個網頁 port。/ A LAN host's name → its address; its first web port by default.
-    let (host, known_web) = if forward::is_device_itself(&raw_host) {
-        (raw_host.clone(), None)
-    } else {
-        let hosts = api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id"))).ok().and_then(|v| v.at("hosts").as_array().cloned()).unwrap_or_default();
-        match find_host(&hosts, &raw_host) {
-            Some(h) => {
-                let web = h["web"].as_array().and_then(|w| w.first()).and_then(|w| w["port"].as_u64()).and_then(|p| u16::try_from(p).ok());
-                (s(h, "address").to_string(), web)
-            }
-            None => (raw_host.clone(), None),
+    // 沒說哪一台、沒說要連到哪裡：選（`parse` 只在能問的時候才讓它們空著），都定了才印一次完整的指令。
+    // No device named, nothing named to reach: picked (`parse` lets them be missing only where asking is possible), and
+    // the full command is printed once, when both are settled.
+    let target = match &a.target {
+        // 還要選連到哪裡的話，先把帳號定下來（好幾個、沒有預設就問）：不然選完才發現連不進去。
+        // When what to reach is still to be picked, the account is settled first (asked when there are several and no
+        // default): otherwise the pick would be made before finding out there is no way in.
+        Some(named) if typed_to.is_none() => choose::with_account_unsaid(api, &d.tunnels, named)?,
+        Some(named) => named.clone(),
+        None => choose::device_unsaid(api, &d, &["forward"], choose::For::Connect, true)?,
+    };
+    let (t, _) = resolve(&d.tunnels, &target)?;
+    let (host, port) = match typed_to {
+        Some((raw_host, raw_port)) => {
+            // 區網主機表裡的名字 → 位址；沒給 port 就用它第一個網頁 port。/ A LAN host's name → its address; its first web port by default.
+            let (host, known_web) = if forward::is_device_itself(&raw_host) {
+                (raw_host.clone(), None)
+            } else {
+                let hosts = api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id"))).ok().and_then(|v| v.at("hosts").as_array().cloned()).unwrap_or_default();
+                match find_host(&hosts, &raw_host) {
+                    Some(h) => {
+                        let web = h["web"].as_array().and_then(|w| w.first()).and_then(|w| w["port"].as_u64()).and_then(|p| u16::try_from(p).ok());
+                        (s(h, "address").to_string(), web)
+                    }
+                    None => (raw_host.clone(), None),
+                }
+            };
+            let port = raw_port.or(known_web).ok_or_else(|| anyhow!("No port given and no web port known for '{raw_host}' behind {}. Write it as {raw_host}:<port>.", name_of(&t)))?;
+            (host, port)
+        }
+        // 選出來的：位址與 port 都定了，不必再查一次主機表。/ Picked: the address and the port are settled, with no second look at the host list.
+        None => {
+            let (address, port) = pick_destination(api, &t)?;
+            choose::say(&["forward"], a.target.as_deref(), &[target.clone(), destination_text(&address, port)]);
+            (address, port)
         }
     };
-    let port = raw_port.or(known_web).ok_or_else(|| anyhow!("No port given and no web port known for '{raw_host}' behind {}. Write it as {raw_host}:<port>.", name_of(&t)))?;
     let local = match a.local {
         Some(p) => {
             if std::net::TcpListener::bind(("127.0.0.1", p)).is_err() {
@@ -207,7 +274,7 @@ pub(crate) fn forward_cmd(api: &Api, a: &ForwardArgs) -> Result<i32> {
             .or_else(|| std::net::TcpListener::bind(("127.0.0.1", 0)).ok().and_then(|l| l.local_addr().ok()).map(|a| a.port()))
             .ok_or_else(|| anyhow!("No free local port found."))?,
     };
-    let (file, alias) = prepare_ssh(api, &d.tunnels, &a.target, &a.opts)?;
+    let (file, alias) = prepare_ssh(api, &d.tunnels, &target, &a.opts)?;
     let mut cmd = Command::new("ssh");
     cmd.arg("-F").arg(&file).args(["-N", "-o", "ExitOnForwardFailure=yes", "-L"]).arg(forward::local_spec(local, &host, port));
     cmd.args(extra_opts(&a.opts)).arg(&alias);
@@ -382,4 +449,32 @@ pub(crate) fn sftp(api: &Api, a: &SftpArgs) -> Result<i32> {
     let mut cmd = Command::new("sftp");
     cmd.arg("-F").arg(&file).args(extra_opts(&a.opts)).arg(&alias);
     hand_over(cmd)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_forward_menu_lists_every_known_port_and_forwards_to_its_address() {
+        let hosts = [
+            json!({ "id": 3, "address": "192.168.1.20", "label": "nas", "open_ports": [22, 5000], "web": [{ "port": 5000, "title": "Synology DSM" }] }),
+            json!({ "id": 2, "address": "192.168.1.5", "label": "", "hostname": "", "open_ports": [8080], "own": true, "web": [{ "port": 8080, "title": "", "server": "nginx" }] }),
+            json!({ "id": 4, "address": "192.168.1.30", "label": "quiet", "open_ports": [] }),
+            json!({ "id": 5, "address": "", "label": "nowhere", "open_ports": [80] }),
+            json!({ "id": 6, "address": "fd00::9", "label": "six", "open_ports": [443, 70000, 0] }),
+        ];
+        let (to, rows) = destination_rows(&hosts);
+        let to: Vec<String> = to.iter().map(|(address, port)| destination_text(address, *port)).collect();
+        // 裝置自己的在最前面；沒有開著的 port、沒有位址的主機不列；不是 port 的數字不列；IPv6 加中括號。
+        // The device's own first; a host with no open port or no address isn't listed, nor a number that is no port; IPv6 goes in brackets.
+        assert_eq!(to, ["192.168.1.5:8080", "192.168.1.20:22", "192.168.1.20:5000", "[fd00::9]:443"]);
+        let seen: Vec<(&str, &str, &str)> = rows.iter().map(|r| (r.name.as_str(), r.cells[0].text.as_str(), r.cells[1].text.as_str())).collect();
+        assert_eq!(seen[..3], [("192.168.1.5:8080", "", "nginx"), ("nas:22", "192.168.1.20", ""), ("nas:5000", "192.168.1.20", "Synology DSM")]);
+        // 印出來的寫法 `forward` 自己讀得回同一個位址與 port。/ What is printed reads back in `forward` itself as the same address and port.
+        for ((address, port), text) in destination_rows(&hosts).0.iter().zip(&to) {
+            assert_eq!(forward::parse_to(text), Ok((address.clone(), Some(*port))), "{text}");
+        }
+        assert!(destination_rows(&[]).1.is_empty());
+    }
 }

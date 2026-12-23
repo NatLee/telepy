@@ -318,7 +318,7 @@ pub(crate) fn status(api: &Api, a: &StatusArgs) -> Result<()> {
     // 沒填、而且看得到好幾條：在終端機上就讓人選（只有一條時照舊就是它）。/ Left out with several in sight: on a terminal, pick (with only one it is that one, as before).
     let target = match &a.tunnel {
         Some(named) => named.clone(),
-        None if d.tunnels.len() > 1 && pick::may_ask(a.json) => choose::device(api, &d, "status", choose::For::Look, false)?,
+        None if d.tunnels.len() > 1 && pick::may_ask(a.json) => choose::device(api, &d, &["status"], choose::For::Look, false)?,
         None => String::new(),
     };
     let (t, _) = resolve(&d.tunnels, &target)?;
