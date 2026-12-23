@@ -45,6 +45,13 @@ fn telepy_bin() -> String {
     std::env::var("TELEPY_SAMPLES_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_telepy").to_string())
 }
 
+/// 用哪個語言跑。範例輸出是英文的；`TELEPY_SAMPLES_LANG=zh-TW`（`ja`）配 `TELEPY_SAMPLES_OUT` 用來看翻譯放進真的畫面是什麼樣子。
+/// The language to run in. The samples are in English; `TELEPY_SAMPLES_LANG=zh-TW` (`ja`) with `TELEPY_SAMPLES_OUT` is
+/// for looking at the translations on real screens.
+fn language() -> String {
+    std::env::var("TELEPY_SAMPLES_LANG").unwrap_or_else(|_| "en".to_string())
+}
+
 fn command(home: &Path, args: &[&str], envs: &[(&str, &str)]) -> tokio::process::Command {
     command_of(&telepy_bin(), home, args, envs)
 }
@@ -65,6 +72,7 @@ fn command_of(bin: &str, home: &Path, args: &[&str], envs: &[(&str, &str)]) -> t
         .env("USERPROFILE", home)
         .env("TELEPY_CONFIG_DIR", home.join("config"))
         .env("TELEPY_SSH_DIR", home.join("ssh"))
+        .env("TELEPY_LANG", language())
         .env("TELEPY_NO_KEYRING", "1")
         .env("TELEPY_NO_EXEC", "1")
         .env("TELEPY_NO_UPDATE_CHECK", "1")
@@ -868,6 +876,7 @@ async fn run_tty(out: &mut BTreeMap<String, Value>, id: &str, home: &Path, cwd: 
         .env("TMPDIR", "/tmp")
         .env("TELEPY_CONFIG_DIR", home.join("config"))
         .env("TELEPY_SSH_DIR", home.join("ssh"))
+        .env("TELEPY_LANG", language())
         .env("TELEPY_NO_KEYRING", "1")
         .env("TELEPY_NO_EXEC", "1")
         .env("TELEPY_NO_UPDATE_CHECK", "1")

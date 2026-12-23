@@ -1,1 +1,266 @@
-{}
+{
+  "(Could not start a browser.)": {
+    "ja": "（ブラウザーを起動できませんでした。）",
+    "zh-TW": "（沒辦法啟動瀏覽器。）"
+  },
+  "--device and --no-device choose how a browser sign-in is approved, but a token was given ({source}), which would sign in with that token instead. Drop {source} to sign in through the browser or with a code, or drop --device / --no-device to sign in with the token.": {
+    "ja": "--device と --no-device はブラウザーでのサインインをどう承認するかを選ぶものですが、トークン（{source}）も指定されていて、その場合はトークンでサインインすることになります。ブラウザーかコードでサインインするなら {source} を外し、トークンでサインインするなら --device / --no-device を外してください。",
+    "zh-TW": "--device 與 --no-device 是選擇瀏覽器登入要怎麼核准，但這次也給了 token（{source}），那樣會改用這個 token 登入。要用瀏覽器或代碼登入，請拿掉 {source}；要用 token 登入，請拿掉 --device / --no-device。"
+  },
+  "An admin can turn on signing in with a code (Site settings → Sign-in); then telepy login can be approved from any device.": {
+    "ja": "管理者はコードでのサインインを有効にできます（「サイト設定 → サインイン」）。有効にすると、telepy login をどのデバイスからでも承認できます。",
+    "zh-TW": "管理員可以打開用代碼登入（「網站設定 → 登入」）；打開後，telepy login 就能從任何裝置核准。"
+  },
+  "Asking Telepy who you are": {
+    "ja": "Telepy にあなたが誰かを確認中",
+    "zh-TW": "正在向 Telepy 確認你是誰"
+  },
+  "Checking the sign-in": {
+    "ja": "サインインを確認中",
+    "zh-TW": "正在確認登入"
+  },
+  "Could not reach Telepy ({why}); still waiting and trying again.": {
+    "ja": "Telepy に接続できません（{why}）。引き続き待ちながら再試行します。",
+    "zh-TW": "連不上 Telepy（{why}）；會繼續等並重試。"
+  },
+  "Could not reach Telepy while waiting for the approval ({why}), and the code has expired. Run telepy login again.": {
+    "ja": "承認を待つ間 Telepy に接続できず（{why}）、コードの期限が切れました。もう一度 telepy login を実行してください。",
+    "zh-TW": "等核准時連不上 Telepy（{why}），代碼也已經過期了。請再執行一次 telepy login。"
+  },
+  "No approval came before the code expired. Run telepy login again for a new code.": {
+    "ja": "コードの期限が切れるまでに承認されませんでした。もう一度 telepy login を実行して新しいコードを取得してください。",
+    "zh-TW": "代碼過期前都沒有等到核准。請再執行一次 telepy login 拿新的代碼。"
+  },
+  "Not signed in.": {
+    "ja": "サインインしていません。",
+    "zh-TW": "沒有登入。"
+  },
+  "Open this address on this computer to approve the CLI:": {
+    "ja": "このコンピューターでこのアドレスを開き、CLI を承認してください：",
+    "zh-TW": "請在這台電腦上打開這個網址來核准 CLI："
+  },
+  "Opening Telepy in your browser to approve the CLI. If nothing opens, visit:": {
+    "ja": "ブラウザーで Telepy を開きます。そこで CLI を承認してください。開かない場合は次のアドレスへ：",
+    "zh-TW": "正在瀏覽器裡打開 Telepy，請在那裡核准 CLI。如果沒有打開，請前往："
+  },
+  "Signed in to {server} as {0} (credentials in the config file).": {
+    "ja": "{0} として {server} にサインインしました（資格情報は設定ファイルに保存）。",
+    "zh-TW": "已用 {0} 登入 {server}（登入資料存在設定檔）。"
+  },
+  "Signed in to {server} as {0} (credentials in the system keyring).": {
+    "ja": "{0} として {server} にサインインしました（資格情報はシステムのキーチェーンに保存）。",
+    "zh-TW": "已用 {0} 登入 {server}（登入資料存在系統鑰匙圈）。"
+  },
+  "Signed out of {0}.": {
+    "ja": "{0} からサインアウトしました。",
+    "zh-TW": "已登出 {0}。"
+  },
+  "Signing in with a code was turned off on this server. Run telepy login on a computer with a browser, or use --with-token.": {
+    "ja": "このサーバーではコードでのサインインが無効にされました。ブラウザーのあるコンピューターで telepy login を実行するか、--with-token を使ってください。",
+    "zh-TW": "這台伺服器關掉了用代碼登入。請在有瀏覽器的電腦上執行 telepy login，或改用 --with-token。"
+  },
+  "Signing in with a code, because there is no desktop here to open a browser in.": {
+    "ja": "ここにはブラウザーを開けるデスクトップがないので、コードでサインインします。",
+    "zh-TW": "這裡沒有桌面可以開瀏覽器，所以改用代碼登入。"
+  },
+  "Signing in with a code, because this looks like an SSH session.": {
+    "ja": "SSH セッションのようなので、コードでサインインします。",
+    "zh-TW": "這看起來是 SSH 連線，所以改用代碼登入。"
+  },
+  "Telepy refused the code: {d}. Run telepy login again.": {
+    "ja": "Telepy がコードを拒否しました：{d}。もう一度 telepy login を実行してください。",
+    "zh-TW": "Telepy 拒絕了這組代碼：{d}。請再執行一次 telepy login。"
+  },
+  "Telepy says this code belongs to another sign-in. Run telepy login again.": {
+    "ja": "Telepy によると、このコードは別のサインインのものです。もう一度 telepy login を実行してください。",
+    "zh-TW": "Telepy 說這組代碼屬於另一次登入。請再執行一次 telepy login。"
+  },
+  "Telepy's entry (telepy.conf / telepy.d) in the Include line of {0} (the whole line when nothing else is on it)": {
+    "ja": "{0} の Include 行にある Telepy の項目（telepy.conf / telepy.d。ほかに何もなければその行全体）",
+    "zh-TW": "{0} 的 Include 那一行裡 Telepy 的部分（telepy.conf / telepy.d；那一行沒有別的東西時就是整行）"
+  },
+  "That does not look like a Telepy API token (they start with tpt_).\n  Tokens are made on the API page of the Telepy web app (Your tokens).": {
+    "ja": "Telepy の API トークンではないようです（トークンは tpt_ で始まります）。\n  トークンは Telepy の Web アプリの API ページ（あなたのトークン）で作れます。",
+    "zh-TW": "這看起來不是 Telepy 的 API token（token 都以 tpt_ 開頭）。\n  token 可以在 Telepy 網頁的 API 頁（「你的 token」）建立。"
+  },
+  "The API token itself still works until you revoke it in Telepy (the API page → Your tokens).": {
+    "ja": "API トークン自体は、Telepy で取り消すまで使えます（API ページ → あなたのトークン）。",
+    "zh-TW": "API token 本身還能用，直到你在 Telepy 撤銷它（API 頁 →「你的 token」）。"
+  },
+  "The callback did not match this sign-in (state mismatch). Try again.": {
+    "ja": "コールバックがこのサインインと一致しません（state の不一致）。もう一度試してください。",
+    "zh-TW": "回呼對不上這次的登入（state 不符）。請再試一次。"
+  },
+  "The code is no longer valid: it expired, was already used, or Telepy restarted. Run telepy login again for a new code.": {
+    "ja": "このコードはもう使えません：期限切れか、使用済みか、Telepy が再起動しました。もう一度 telepy login を実行して新しいコードを取得してください。",
+    "zh-TW": "這組代碼已經不能用了：過期了、已經用過，或是 Telepy 重新啟動過。請再執行一次 telepy login 拿新的代碼。"
+  },
+  "The sign-in failed (HTTP {status}).": {
+    "ja": "サインインに失敗しました（HTTP {status}）。",
+    "zh-TW": "登入失敗（HTTP {status}）。"
+  },
+  "The sign-in failed: {0} (HTTP {status}).": {
+    "ja": "サインインに失敗しました：{0}（HTTP {status}）。",
+    "zh-TW": "登入失敗：{0}（HTTP {status}）。"
+  },
+  "The sign-in was denied on the approval page. Nothing was signed in.": {
+    "ja": "承認ページでサインインが拒否されました。サインインは行われていません。",
+    "zh-TW": "登入在授權頁上被拒絕了，沒有登入任何東西。"
+  },
+  "The sign-in was not approved: {0}": {
+    "ja": "サインインは承認されませんでした：{0}",
+    "zh-TW": "登入沒有被核准：{0}"
+  },
+  "This server does not offer signing in with a code (an admin can turn it on in Site settings → Sign-in). Run telepy login on a computer with a browser, or use --with-token.": {
+    "ja": "このサーバーではコードでのサインインが使えません（管理者が「サイト設定 → サインイン」で有効にできます）。ブラウザーのあるコンピューターで telepy login を実行するか、--with-token を使ってください。",
+    "zh-TW": "這台伺服器沒有開放用代碼登入（管理員可以在「網站設定 → 登入」打開）。請在有瀏覽器的電腦上執行 telepy login，或改用 --with-token。"
+  },
+  "Timed out waiting for the browser.\n  Run `telepy login {server}` again and approve the sign-in within 10 minutes.": {
+    "ja": "ブラウザーからの応答を待つうちに時間切れになりました。\n  もう一度 `telepy login {server}` を実行し、10 分以内にサインインを承認してください。",
+    "zh-TW": "等瀏覽器等太久了。\n  請再執行一次 `telepy login {server}`，並在 10 分鐘內核准登入。"
+  },
+  "To approve the CLI, open this address on any device and enter the code:\n\n  {0}\n\n  Code: {1}\n\nWaiting for approval… (Ctrl+C to stop)": {
+    "ja": "CLI を承認するには、どのデバイスでもよいのでこのアドレスを開き、コードを入力してください：\n\n  {0}\n\n  コード：{1}\n\n承認を待っています…（Ctrl+C で中止）",
+    "zh-TW": "要核准 CLI，請在任何裝置上打開這個網址並輸入代碼：\n\n  {0}\n\n  代碼：{1}\n\n正在等待核准…（按 Ctrl+C 停止）"
+  },
+  "Too many sign-ins with a code just now. Wait a minute and try again.": {
+    "ja": "コードでのサインインが短時間に多すぎます。1 分ほど待ってからもう一度試してください。",
+    "zh-TW": "剛剛用代碼登入的次數太多了。請等一分鐘再試。"
+  },
+  "account": {
+    "ja": "アカウント",
+    "zh-TW": "帳號"
+  },
+  "ask the server for a sign-in code": {
+    "ja": "サーバーにサインイン用のコードを要求",
+    "zh-TW": "向伺服器要登入代碼"
+  },
+  "bad request": {
+    "ja": "不正なリクエスト",
+    "zh-TW": "請求格式不對"
+  },
+  "cannot read the token file {0}": {
+    "ja": "トークンファイル {0} を読み込めません",
+    "zh-TW": "讀不到 token 檔 {0}"
+  },
+  "check the sign-in": {
+    "ja": "サインインの確認",
+    "zh-TW": "確認登入"
+  },
+  "create {0}": {
+    "ja": "{0} の作成",
+    "zh-TW": "建立 {0}"
+  },
+  "every tunnel": {
+    "ja": "すべてのトンネル",
+    "zh-TW": "所有通道"
+  },
+  "exchange the code for a token": {
+    "ja": "認可コードをトークンに交換",
+    "zh-TW": "用授權碼換 token"
+  },
+  "expires": {
+    "ja": "有効期限",
+    "zh-TW": "到期"
+  },
+  "logs in as": {
+    "ja": "ログインするアカウント",
+    "zh-TW": "登入裝置的帳號"
+  },
+  "never": {
+    "ja": "なし",
+    "zh-TW": "永不過期"
+  },
+  "open a local port for the sign-in callback": {
+    "ja": "サインインのコールバック用にローカルポートを開く",
+    "zh-TW": "開啟接收登入回呼的本機 port"
+  },
+  "proxy only to": {
+    "ja": "プロキシの宛先",
+    "zh-TW": "代理只限"
+  },
+  "reading the token from standard input": {
+    "ja": "標準入力からトークンを読み込み中",
+    "zh-TW": "從標準輸入讀取 token"
+  },
+  "register the CLI with the server": {
+    "ja": "サーバーに CLI を登録",
+    "zh-TW": "向伺服器註冊 CLI"
+  },
+  "registration returned no client_id": {
+    "ja": "登録の応答に client_id がありません",
+    "zh-TW": "註冊的回應裡沒有 client_id"
+  },
+  "scopes": {
+    "ja": "スコープ",
+    "zh-TW": "scope"
+  },
+  "server": {
+    "ja": "サーバー",
+    "zh-TW": "伺服器"
+  },
+  "signed in": {
+    "ja": "サインイン",
+    "zh-TW": "登入方式"
+  },
+  "telepy login <url> --device lets you approve from any device instead.": {
+    "ja": "telepy login <url> --device なら、どのデバイスからでも承認できます。",
+    "zh-TW": "改用 telepy login <url> --device，就能從任何裝置核准。"
+  },
+  "telepy {command} needs a personal SSH key, and a tunnel token has none: it belongs to the tunnel \"{tunnel}\", not to a person.\nUse these with a tunnel token instead:\n  telepy exec {tunnel} -- <command>   run a command\n  telepy cp <from> <to>               copy files\n  telepy proxy {tunnel}                reach what the device can reach (needs proxy:use)\n  telepy vpn {tunnel}                  route networks through the device (needs proxy:use)": {
+    "ja": "telepy {command} には個人の SSH キーが必要ですが、トンネルのトークンにはありません：これはトンネル「{tunnel}」のもので、人のものではありません。\nトンネルのトークンでは代わりにこれらを使ってください：\n  telepy exec {tunnel} -- <command>   コマンドを実行\n  telepy cp <from> <to>               ファイルをコピー\n  telepy proxy {tunnel}                デバイスから届く先へ接続（proxy:use が必要）\n  telepy vpn {tunnel}                  ネットワークをデバイス経由にする（proxy:use が必要）",
+    "zh-TW": "telepy {command} 需要個人的 SSH 金鑰，但通道 token 沒有：它屬於通道「{tunnel}」，不屬於任何人。\n通道 token 可以改用這些：\n  telepy exec {tunnel} -- <command>   執行一個指令\n  telepy cp <from> <to>               複製檔案\n  telepy proxy {tunnel}                連到裝置連得到的地方（需要 proxy:use）\n  telepy vpn {tunnel}                  讓網路經過這台裝置（需要 proxy:use）"
+  },
+  "that is not a Telepy API token (one line starting with tpt_)": {
+    "ja": "Telepy の API トークンではありません（tpt_ で始まる 1 行のはずです）",
+    "zh-TW": "這不是 Telepy 的 API token（應該是一行、以 tpt_ 開頭）"
+  },
+  "the callback had no code": {
+    "ja": "コールバックに認可コードがありません",
+    "zh-TW": "回呼裡沒有授權碼"
+  },
+  "the server's OAuth metadata has no {k}": {
+    "ja": "サーバーの OAuth メタデータに {k} がありません",
+    "zh-TW": "伺服器的 OAuth 資訊裡沒有 {k}"
+  },
+  "the server's answer had no expires_in": {
+    "ja": "サーバーの応答に expires_in がありません",
+    "zh-TW": "伺服器的回應裡沒有 expires_in"
+  },
+  "the server's answer had no {k}": {
+    "ja": "サーバーの応答に {k} がありません",
+    "zh-TW": "伺服器的回應裡沒有 {k}"
+  },
+  "the token file is empty": {
+    "ja": "トークンファイルが空です",
+    "zh-TW": "token 檔是空的"
+  },
+  "this server has no OAuth sign-in (is it a Telepy server?)": {
+    "ja": "このサーバーには OAuth サインインがありません（Telepy のサーバーですか？）",
+    "zh-TW": "這台伺服器沒有 OAuth 登入（它是 Telepy 伺服器嗎？）"
+  },
+  "tunnel token": {
+    "ja": "トンネルのトークン",
+    "zh-TW": "通道 token"
+  },
+  "tunnels": {
+    "ja": "トンネル",
+    "zh-TW": "通道"
+  },
+  "via {0}": {
+    "ja": "{0} 経由",
+    "zh-TW": "透過 {0}"
+  },
+  "write {0}": {
+    "ja": "{0} への書き込み",
+    "zh-TW": "寫入 {0}"
+  },
+  "{e} (standard input)": {
+    "ja": "{e}（標準入力）",
+    "zh-TW": "{e}（標準輸入）"
+  },
+  "{e} ({path})": {
+    "ja": "{e}（{path}）",
+    "zh-TW": "{e}（{path}）"
+  }
+}

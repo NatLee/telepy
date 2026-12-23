@@ -33,7 +33,7 @@ fn main() {
             // script takes the missing output for the whole result: fail instead and say why.
             match telepy_carrier::out::finish() {
                 Some(why) if code == 0 => {
-                    eoutln!("{} could not write the output: {why}", color::err(color::ERROR, "telepy:"));
+                    eoutln!("{}", telepy_tr::tr!("{} could not write the output: {why}", color::err(color::ERROR, "telepy:")));
                     std::process::exit(1);
                 }
                 _ => std::process::exit(code),

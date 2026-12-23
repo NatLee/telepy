@@ -13,20 +13,21 @@ pub(super) fn local_offset() -> chrono::FixedOffset {
 pub(crate) fn api_cmd(api: &Api, a: ApiArgs) -> Result<()> {
     match a.action {
         ApiAction::Tokens { json: as_json } => {
-            let list = ui::wait("Reading your tokens", || api.get("/api/auth/tokens"))?.as_array().cloned().unwrap_or_default();
+            let list = ui::wait(ts!("Reading your tokens"), || api.get("/api/auth/tokens"))?.as_array().cloned().unwrap_or_default();
             if as_json {
                 return print_json(&Value::Array(list));
             }
             if list.is_empty() {
-                ui::say(ui::Mark::Off, "No API tokens. Create one on the web app's API page.");
+                ui::say(ui::Mark::Off, ts!("No API tokens. Create one on the web app's API page."));
                 return Ok(());
             }
             let (n, off) = (now(), local_offset());
             let rows: Vec<Vec<String>> = list.iter().map(|t| activity::token_row(t, n, off)).collect();
-            print_table(activity::TOKEN_HEADERS, &rows, |col, text| match (activity::TOKEN_HEADERS.get(col).copied().unwrap_or_default(), text) {
-                ("STATE", "active") => color::GOOD,
-                ("STATE", _) => color::DIM,
-                ("ERRORS 7D", n) if n != "0" => color::WARN,
+            // 上色照欄的位置，不照翻譯過的表頭。/ The colour goes by the column's place, not by its translated header.
+            print_table(&activity::token_headers(), &rows, |col, text| match (col, text) {
+                (activity::TOKEN_STATE_COLUMN, state) if state == lang::value::token("active") => color::GOOD,
+                (activity::TOKEN_STATE_COLUMN, _) => color::DIM,
+                (activity::TOKEN_ERRORS_COLUMN, n) if n != "0" => color::WARN,
                 _ => color::PLAIN,
             });
             Ok(())
@@ -38,7 +39,7 @@ pub(crate) fn api_cmd(api: &Api, a: ApiArgs) -> Result<()> {
 /// 管理員才能看全站：把 403 admin_only 說清楚。/ Say plainly that the admin view needs an admin.
 fn admin_only(e: anyhow::Error) -> anyhow::Error {
     match e.downcast_ref::<api::HttpError>() {
-        Some(h) if h.status == 403 && h.body.at("code") == "admin_only" => anyhow!("Only admins can see other people's API activity. Leave out --all / --user to see your own."),
+        Some(h) if h.status == 403 && h.body.at("code") == "admin_only" => anyhow!(ts!("Only admins can see other people's API activity. Leave out --all / --user to see your own.")),
         _ => e,
     }
 }
@@ -77,30 +78,31 @@ fn api_activity(api: &Api, a: &ActivityArgs) -> Result<()> {
         activity::user_filter(u, &mut f);
     }
     if let Some(t) = &a.api_token {
-        let tokens = ui::wait("Reading your tokens", || api.get("/api/auth/tokens"))?.as_array().cloned().unwrap_or_default();
+        let tokens = ui::wait(ts!("Reading your tokens"), || api.get("/api/auth/tokens"))?.as_array().cloned().unwrap_or_default();
         f.token_id = Some(activity::find_token(&tokens, t).map_err(|e| anyhow!(e))?);
     }
     let since = a.since.as_deref().map(|s| activity::parse_since(s, now())).transpose().map_err(|e| anyhow!(e))?;
     let show_user = f.all;
     let off = local_offset();
     if !a.follow {
-        let rows = ui::wait("Reading the call log", || fetch_calls(api, &f, a.limit as usize, since, |_| false))?;
+        let rows = ui::wait(ts!("Reading the call log"), || fetch_calls(api, &f, a.limit as usize, since, |_| false))?;
         if a.json {
             return print_json(&Value::Array(rows));
         }
         if rows.is_empty() {
-            ui::say(ui::Mark::Off, &format!("No API calls{}.", if f == (activity::Filters { all: f.all, ..Default::default() }) && since.is_none() { "" } else { " match" }));
+            ui::say(ui::Mark::Off, if f == (activity::Filters { all: f.all, ..Default::default() }) && since.is_none() { ts!("No API calls.") } else { ts!("No API calls match.") });
             return Ok(());
         }
         let cells: Vec<Vec<String>> = rows.iter().map(|c| activity::row(c, off, show_user)).collect();
         let headers = activity::headers(show_user);
         // 很多列的清單：視窗窄時先不印位址、花了多久、哪個 token，路由才看得完整。/ A list with many rows: a narrow window goes without the address, the duration and the token first, so the route stays readable.
-        print_table_sparing(&headers, &cells, &["IP", "DURATION", "TOKEN"], |col, text| if headers.get(col).is_some_and(|h| *h == "STATUS") { color::status_code(text) } else { color::PLAIN });
+        let status = activity::status_column(show_user);
+        print_table_sparing(&headers, &cells, &[ts!("IP"), ts!("DURATION"), ts!("TOKEN")], |col, text| if col == status { color::status_code(text) } else { color::PLAIN });
         return Ok(());
     }
     // --follow：先印最近的（舊的在上，像 tail），再每 2 秒印新的；自己的輪詢不印。
     // --follow: the recent ones first (oldest on top, like tail), then new ones every 2 s; our own polling is hidden.
-    let first = ui::wait("Reading the call log", || fetch_calls(api, &f, a.limit as usize, since, activity::is_log_read))?;
+    let first = ui::wait(ts!("Reading the call log"), || fetch_calls(api, &f, a.limit as usize, since, activity::is_log_read))?;
     let mut last_id = first.iter().filter_map(|c| c["id"].as_i64()).max().unwrap_or(0);
     let emit = |c: &Value| -> Result<()> {
         if a.json {
@@ -120,7 +122,7 @@ fn api_activity(api: &Api, a: &ActivityArgs) -> Result<()> {
         return Ok(());
     }
     if !a.json {
-        eoutln!("(watching for new calls every 2 s; Ctrl+C stops)");
+        eoutln!("{}", ts!("(watching for new calls every 2 s; Ctrl+C stops)"));
     }
     loop {
         std::thread::sleep(Duration::from_secs(2));
@@ -131,7 +133,7 @@ fn api_activity(api: &Api, a: &ActivityArgs) -> Result<()> {
                 if e.downcast_ref::<api::HttpError>().is_some_and(|h| matches!(h.status, 401 | 403)) {
                     return Err(admin_only(e));
                 }
-                eoutln!("(cannot reach the server: {e:#}; trying again)");
+                eoutln!("{}", tr!("(cannot reach the server: {e:#}; trying again)"));
                 continue;
             }
         };

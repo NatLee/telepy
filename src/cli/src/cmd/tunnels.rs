@@ -11,9 +11,9 @@ pub(crate) struct Dashboard {
 }
 
 pub(crate) fn dashboard(api: &Api) -> Result<Dashboard> {
-    let d = ui::wait("Reading your tunnels", || api.get("/api/reverse/server/dashboard"))?;
+    let d = ui::wait(ts!("Reading your tunnels"), || api.get("/api/reverse/server/dashboard"))?;
     // 少了清單不能當成「沒有通道」：之後的指令照這份清單做事。/ A missing list is not "no tunnels": what follows acts on it.
-    let tunnels = d.at("tunnels").as_array().cloned().ok_or_else(|| anyhow!("Telepy's answer has no tunnel list; try again, or update telepy (`telepy update`)."))?;
+    let tunnels = d.at("tunnels").as_array().cloned().ok_or_else(|| anyhow!(ts!("Telepy's answer has no tunnel list; try again, or update telepy (`telepy update`).")))?;
     // Tab 補完的名字順手更新；CI 用環境變數的 token 時不留檔。/ Tab completion's names, refreshed on the way; none written for a token from the environment (CI).
     if api.is_stored() {
         complete::remember_tunnels(&api.server, &tunnels);
@@ -38,8 +38,8 @@ pub(crate) fn resolve(tunnels: &[Value], raw: &str) -> Result<(Value, Option<Str
         let account = bare.strip_prefix('@').filter(|a| !a.is_empty()).map(str::to_string);
         return match tunnels {
             [only] => Ok((only.clone(), account)),
-            [] => bail!("There are no tunnels you can use."),
-            _ => bail!("Name a tunnel. You can use: {}", target::listed(&tunnels.iter().map(name_of).collect::<Vec<_>>())),
+            [] => bail!(ts!("There are no tunnels you can use.\n  `telepy join` adds this computer as a device; `telepy join --print` prints the command that adds another one.")),
+            _ => bail!(tr!("Name a tunnel. You can use: {}", target::listed(&tunnels.iter().map(name_of).collect::<Vec<_>>()))),
         };
     }
     for c in target::candidates(raw) {
@@ -48,7 +48,7 @@ pub(crate) fn resolve(tunnels: &[Value], raw: &str) -> Result<(Value, Option<Str
         }
     }
     let names: Vec<&str> = tunnels.iter().map(name_of).collect();
-    bail!("{}", target::unknown(&format!("No tunnel called '{raw}'"), raw, &names))
+    bail!("{}", target::unknown(&tr!("No tunnel called '{raw}'"), raw, &names))
 }
 
 /// 要用的那一台：哪一條通道、哪個帳號。選單選出來的與打的字讀出來的（[`Device::typed`]）是同一種東西，之後的步驟都拿它，
@@ -101,12 +101,12 @@ pub(super) fn account(api: &Api, tunnel: &Value, wanted: Option<&str>) -> Result
     let id = tunnel["id"].as_i64().unwrap_or_default();
     let v = api.get(&format!("/api/reverse/server/{id}/usernames"))?;
     let list: Vec<(i64, String)> = v.at("usernames").as_array().map(|a| a.iter().map(|u| (u.at("id").as_i64().unwrap_or_default(), s(u, "username").to_string())).collect()).unwrap_or_default();
-    let names = || list.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", ");
+    let names = || list.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(ts!(", "));
     if list.is_empty() {
-        bail!("You have no accounts on '{}'. Ask its owner to allow one.", name_of(tunnel));
+        bail!(tr!("You have no accounts on '{}'. Ask its owner to allow one.", name_of(tunnel)));
     }
     if let Some(w) = wanted {
-        return list.iter().find(|(_, n)| n == w).cloned().ok_or_else(|| anyhow!("'{w}' is not an account you can use on '{}'. Allowed: {}", name_of(tunnel), names()));
+        return list.iter().find(|(_, n)| n == w).cloned().ok_or_else(|| anyhow!(tr!("'{w}' is not an account you can use on '{}'. Allowed: {}", name_of(tunnel), names())));
     }
     if let Some(d) = v.at("default_username_id").as_i64() {
         if let Some(hit) = list.iter().find(|(i, _)| *i == d) {
@@ -129,7 +129,7 @@ fn group_ids(api: &Api, group: &str) -> Result<Option<i64>> {
     let hit = groups.iter().find(|g| s(g, "name").eq_ignore_ascii_case(group) || g["id"].as_i64().map(|i| i.to_string()) == Some(group.to_string()));
     match hit {
         Some(g) => Ok(g["id"].as_i64()),
-        None => bail!("No tunnel group called '{group}'. Yours: {}", groups.iter().map(|g| s(g, "name")).collect::<Vec<_>>().join(", ")),
+        None => bail!(tr!("No tunnel group called '{group}'. Yours: {}", groups.iter().map(|g| s(g, "name")).collect::<Vec<_>>().join(ts!(", ")))),
     }
 }
 
@@ -186,7 +186,7 @@ pub(crate) fn ls(api: &Api, a: &LsArgs) -> Result<()> {
     let d = dashboard(api)?;
     let list = filter_tunnels(api, &d, &a.label, a.group.as_deref(), a.online)?;
     let grouped = list.iter().any(|t| t["group_id"].is_i64());
-    let (accounts, groups) = ui::wait("Reading their accounts", || {
+    let (accounts, groups) = ui::wait(ts!("Reading their accounts"), || {
         std::thread::scope(|scope| {
             let groups = scope.spawn(|| if grouped { group_names(api) } else { Some(HashMap::new()) });
             (accounts_of(api, &list), groups.join().ok().flatten())
@@ -210,7 +210,7 @@ pub(crate) fn ls(api: &Api, a: &LsArgs) -> Result<()> {
         return Ok(());
     }
     if list.is_empty() {
-        ui::say(ui::Mark::Off, &format!("No tunnels{}.", if a.label.is_empty() && a.group.is_none() && !a.online { "" } else { " match" }));
+        ui::say(ui::Mark::Off, if a.label.is_empty() && a.group.is_none() && !a.online { ts!("No tunnels.") } else { ts!("No tunnels match.") });
         return Ok(());
     }
     let n = now();
@@ -220,23 +220,24 @@ pub(crate) fn ls(api: &Api, a: &LsArgs) -> Result<()> {
         .map(|(t, acc)| {
             vec![
                 name_of(t).to_string(),
-                health_word(t).to_string(),
+                lang::value::health(health_word(t)).to_string(),
                 table::ms(latency_of(&d, t)),
                 accounts_cell(acc.as_deref(), ","),
                 label_list(t).join(" "),
                 group_of(t).flatten().unwrap_or_default(),
-                if s(t, "health") == "online" || s(t, "health") == "degraded" { "now".into() } else { table::ago(t["last_seen_at"].as_str(), n) },
+                if s(t, "health") == "online" || s(t, "health") == "degraded" { ts!("now").into() } else { table::ago(t["last_seen_at"].as_str(), n) },
             ]
         })
         .collect();
-    print_table_sparing(&["NAME", "HEALTH", "LATENCY", "ACCOUNTS", "LABELS", "GROUP", "SEEN"], &rows, &["GROUP", "LABELS", "LATENCY"], |col, text| match col {
-        1 => color::health(text),
+    let headers = [ts!("NAME"), ts!("HEALTH"), ts!("LATENCY"), ts!("ACCOUNTS"), ts!("LABELS"), ts!("GROUP"), ts!("SEEN")];
+    print_table_sparing(&headers, &rows, &[ts!("GROUP"), ts!("LABELS"), ts!("LATENCY")], |col, text| match col {
+        1 => health_style(text),
         3 if text == "?" => color::WARN,
         _ if text == "-" => color::DIM,
         _ => color::PLAIN,
     });
     let online = list.iter().filter(|t| s(t, "health") == "online").count();
-    ui::footer(&format!("{}, {online} online", ui::count(list.len(), noun::TUNNEL)));
+    ui::footer(&tr!("{}, {online} online", ui::count(list.len(), noun::TUNNEL)));
     say_unread(&accounts, groups.is_none());
     Ok(())
 }
@@ -244,13 +245,13 @@ pub(crate) fn ls(api: &Api, a: &LsArgs) -> Result<()> {
 /// 清單裡有 `?` 時說一次是什麼意思。/ Says once what the `?`s in the list are.
 fn say_unread(accounts: &[Option<Vec<String>>], groups_too: bool) {
     let unread = accounts.iter().filter(|a| a.is_none()).count();
-    let what = match (unread, groups_too) {
+    let said = match (unread, groups_too) {
         (0, false) => return,
-        (0, true) => "the groups".to_string(),
-        (n, false) => format!("the accounts of {}", ui::count(n, noun::TUNNEL)),
-        (n, true) => format!("the accounts of {} and the groups", ui::count(n, noun::TUNNEL)),
+        (0, true) => ts!("Couldn't read the groups (?); try again in a moment.").to_string(),
+        (n, false) => tr!("Couldn't read the accounts of {} (?); try again in a moment.", ui::count(n, noun::TUNNEL)),
+        (n, true) => tr!("Couldn't read the accounts of {} and the groups (?); try again in a moment.", ui::count(n, noun::TUNNEL)),
     };
-    ui::say(ui::Mark::Warn, &format!("Couldn't read {what} (?); try again in a moment."));
+    ui::say(ui::Mark::Warn, &said);
 }
 
 /// 裝置的位址與連線（`status` 印的那幾行）：對外 IP（附國家 / 網路業者）、Telepy 看到的來源（跟對外 IP 不同時：
@@ -289,6 +290,18 @@ pub(crate) fn address_lines(e: &Value) -> Vec<(&'static str, String)> {
     out
 }
 
+/// [`address_lines`] 的鍵給人看時的標籤（腳本拿到的是鍵本身）。/ The label people see for a key of [`address_lines`] (scripts get the key itself).
+pub(crate) fn address_label(key: &str) -> &str {
+    match key {
+        "address" => ts!("address"),
+        "seen from" => ts!("seen from"),
+        "lan" => ts!("lan"),
+        "connected" => ts!("connected"),
+        "last seen" => ts!("last seen"),
+        other => other,
+    }
+}
+
 /// 列表上的狀態：離線、而且裝置說通道的服務在它那邊被移除了，就寫 `removed`（不會自己回來）；其他照 `health`。純函式。
 /// The state a list shows: `removed` for an offline tunnel whose device said its service was removed there (it will
 /// not come back by itself), else the tunnel's `health`. Pure.
@@ -300,60 +313,68 @@ pub(crate) fn health_word(t: &Value) -> &str {
     }
 }
 
+/// 表格裡印出來的那個說法是哪個狀態的顏色。/ The colour of the state a table cell's text stands for.
+fn health_style(said: &str) -> anstyle::Style {
+    ["online", "degraded", "offline", "removed", "never"].into_iter().find(|word| lang::value::health(word) == said).map_or(color::PLAIN, color::health)
+}
+
 /// 「在裝置上被移除了」那一句（沒有就 None）。/ The line for a tunnel removed on its device (None when it was not).
 fn left_note(t: &Value) -> Option<String> {
     let at = t["left_at"].as_str().filter(|_| health_word(t) == "removed")?;
-    let from = t["left_from"].as_str().map(|ip| format!(" (said from {ip})")).unwrap_or_default();
-    Some(format!("its service was uninstalled on the device {}{from}", table::ago(Some(at), now())))
+    let ago = table::ago(Some(at), now());
+    Some(match t["left_from"].as_str() {
+        Some(ip) => tr!("its service was uninstalled on the device {ago} (said from {ip})"),
+        None => tr!("its service was uninstalled on the device {ago}"),
+    })
 }
 
 /// `status` 給人看的樣子：同樣的資訊分成四組（通道、位址、裝置、上線率）。
 /// `status` for people: the same facts in four groups (the tunnel, its addresses, the device, uptime).
 fn status_groups(t: &Value, latency: Option<f64>, acc: Option<&[String]>, conn: &Value, facts: &Value) -> Vec<ui::Group> {
-    let mut tunnel = ui::Group::new("Tunnel");
-    tunnel.row("name", name_of(t)).styled(color::BOLD);
-    tunnel.row("health", health_word(t)).styled(color::health(health_word(t)));
+    let mut tunnel = ui::Group::new(ts!("Tunnel"));
+    tunnel.row(ts!("name"), name_of(t)).styled(color::BOLD);
+    tunnel.row(ts!("health"), lang::value::health(health_word(t))).styled(color::health(health_word(t)));
     if let Some(note) = left_note(t) {
-        tunnel.row("removed", note).hint("it stays offline until it is set up there again; delete the tunnel in Telepy if it is not coming back");
+        tunnel.row(ts!("removed"), note).hint(ts!("it stays offline until it is set up there again; delete the tunnel in Telepy if it is not coming back"));
     }
-    tunnel.row("latency", table::ms(latency));
-    tunnel.row("accounts", accounts_cell(acc, ", "));
+    tunnel.row(ts!("latency"), table::ms(latency));
+    tunnel.row(ts!("accounts"), accounts_cell(acc, ts!(", ")));
     if !label_list(t).is_empty() {
-        tunnel.row("labels", label_list(t).join("  "));
+        tunnel.row(ts!("labels"), label_list(t).join("  "));
     }
-    tunnel.row("permission", s(t, "user_permission"));
+    tunnel.row(ts!("permission"), lang::value::permission(s(t, "user_permission")));
     if t["require_step_up"].as_bool() == Some(true) {
-        tunnel.row("note", "this tunnel asks to confirm it's you").hint("tokens can't open sessions on it");
+        tunnel.row(ts!("note"), ts!("this tunnel asks to confirm it's you")).hint(ts!("tokens can't open sessions on it"));
     }
-    let mut addresses = ui::Group::new("Addresses");
+    let mut addresses = ui::Group::new(ts!("Addresses"));
     for (k, v) in address_lines(&t["endpoint"]) {
         // 時間寫成這台電腦的時區，附上多久了。/ Times in this computer's zone, with how long that is.
         let v = match k {
-            "connected" => v.strip_prefix("since ").map(|at| format!("since {}", ui::moment(at, now()))).unwrap_or(v),
+            "connected" => v.strip_prefix("since ").map(|at| tr!("since {}", ui::moment(at, now()))).unwrap_or(v),
             "last seen" => ui::moment(&v, now()),
             _ => v,
         };
-        addresses.row(k, v);
+        addresses.row(address_label(k), v);
     }
-    let mut device = ui::Group::new("Device");
+    let mut device = ui::Group::new(ts!("Device"));
     if let Some(h) = t.at("endpoint").at("hostname").as_str() {
-        device.row("hostname", h);
+        device.row(ts!("hostname"), h);
     }
     if facts.is_object() {
-        for k in ["os", "kernel", "uptime", "load", "disk", "memory"] {
+        for (k, label) in [("os", ts!("os")), ("kernel", ts!("kernel")), ("uptime", ts!("uptime")), ("load", ts!("load")), ("disk", ts!("disk")), ("memory", ts!("memory"))] {
             if let Some(v) = facts.get(k).filter(|v| !v.is_null()) {
-                device.row(k, v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()));
+                device.row(label, v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()));
             }
         }
         for w in facts["warnings"].as_array().cloned().unwrap_or_default() {
-            device.row("warning", w.as_str().map(str::to_string).or_else(|| w.get("message").and_then(Value::as_str).map(str::to_string)).unwrap_or_else(|| w.to_string())).styled(color::WARN);
+            device.row(ts!("warning"), w.as_str().map(str::to_string).or_else(|| w.get("message").and_then(Value::as_str).map(str::to_string)).unwrap_or_else(|| w.to_string())).styled(color::WARN);
         }
     }
-    let mut uptime = ui::Group::new("Uptime");
+    let mut uptime = ui::Group::new(ts!("Uptime"));
     let pct = |v: &Value| v.as_f64().map(|x| format!("{:.1}%", x * 100.0)).unwrap_or_else(|| "-".into());
     if conn.is_object() {
-        uptime.row("24 hours", pct(conn.at("uptime").at("h24")));
-        uptime.row("7 days", pct(conn.at("uptime").at("d7")));
+        uptime.row(ts!("24 hours"), pct(conn.at("uptime").at("h24")));
+        uptime.row(ts!("7 days"), pct(conn.at("uptime").at("d7")));
     }
     vec![tunnel, addresses, device, uptime]
 }
@@ -366,8 +387,8 @@ pub(crate) fn status(api: &Api, a: &StatusArgs) -> Result<()> {
         named => resolve(&d.tunnels, named.as_deref().unwrap_or(""))?.0,
     };
     let id = t.at("id").as_i64().unwrap_or_default();
-    let conn = ui::wait("Reading its connections", || api.get(&format!("/api/reverse/server/{id}/connections"))).unwrap_or(Value::Null);
-    let acc = ui::wait("Reading its accounts", || accounts_of(api, std::slice::from_ref(&t))).pop().flatten();
+    let conn = ui::wait(ts!("Reading its connections"), || api.get(&format!("/api/reverse/server/{id}/connections"))).unwrap_or(Value::Null);
+    let acc = ui::wait(ts!("Reading its accounts"), || accounts_of(api, std::slice::from_ref(&t))).pop().flatten();
     let facts = t.at("endpoint").at("facts").clone();
     if a.json {
         return print_json(&json!({ "tunnel": t, "latency_ms": latency_of(&d, &t), "accounts": acc, "connections": conn, "facts": facts }));

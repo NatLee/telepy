@@ -66,7 +66,7 @@ pub(crate) fn lan_map_lines(networks: &[String], hosts: &[Value], device_ips: &[
     let blocks = map_blocks(networks, &host_at.iter().map(|(ip, _)| *ip).collect::<Vec<_>>());
     let mut out = Vec::new();
     if blocks.is_empty() {
-        out.push("No scanned network or LAN hosts yet.".to_string());
+        out.push(ts!("No scanned network or LAN hosts yet.").to_string());
         return out;
     }
     for b in &blocks {
@@ -101,10 +101,10 @@ pub(crate) fn lan_map_lines(networks: &[String], hosts: &[Value], device_ips: &[
             }
             rows.push(line.trim_end().to_string());
         }
-        out.push(format!("{}  {used} used, {free} free", b.label));
+        out.push(tr!("{}  {used} used, {free} free", b.label));
         out.extend(rows);
         out.push(String::new());
     }
-    out.push("# host  G gateway  D this device  x not seen this time  - network / broadcast  . free".into());
+    out.push(ts!("# host  G gateway  D this device  x not seen this time  - network / broadcast  . free").into());
     out
 }

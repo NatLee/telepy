@@ -9,15 +9,15 @@ use crate::lan_web;
 pub fn parse_to(raw: &str) -> Result<(String, Option<u16>), String> {
     let raw = raw.trim();
     if raw.is_empty() {
-        return Err("Say what to reach: <host>[:port], e.g. 192.168.1.10:8080".into());
+        return Err(ts!("Say what to reach: <host>[:port], e.g. 192.168.1.10:8080").into());
     }
-    let port = |p: &str| p.parse::<u16>().ok().filter(|p| *p > 0).ok_or_else(|| format!("'{p}' is not a port (1–65535)."));
+    let port = |p: &str| p.parse::<u16>().ok().filter(|p| *p > 0).ok_or_else(|| tr!("'{p}' is not a port (1–65535)."));
     if let Some(rest) = raw.strip_prefix('[') {
-        let (host, after) = rest.split_once(']').ok_or_else(|| format!("'{raw}': a [ without its ]."))?;
+        let (host, after) = rest.split_once(']').ok_or_else(|| tr!("'{raw}': a [ without its ]."))?;
         return match after.strip_prefix(':') {
             Some(p) => Ok((host.to_string(), Some(port(p)?))),
             None if after.is_empty() => Ok((host.to_string(), None)),
-            None => Err(format!("'{raw}': write [address]:port.")),
+            None => Err(tr!("'{raw}': write [address]:port.")),
         };
     }
     match raw.matches(':').count() {
@@ -25,7 +25,7 @@ pub fn parse_to(raw: &str) -> Result<(String, Option<u16>), String> {
         1 => {
             let (h, p) = raw.split_once(':').unwrap_or((raw, ""));
             if h.is_empty() {
-                return Err(format!("'{raw}': the host is missing."));
+                return Err(tr!("'{raw}': the host is missing."));
             }
             Ok((h.to_string(), Some(port(p)?)))
         }

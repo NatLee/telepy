@@ -14,9 +14,9 @@ pub struct Cast {
 
 pub fn parse(text: &str) -> Result<Cast, String> {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
-    let header: serde_json::Value = serde_json::from_str(lines.next().ok_or("empty recording")?).map_err(|e| format!("bad header: {e}"))?;
+    let header: serde_json::Value = serde_json::from_str(lines.next().ok_or(ts!("empty recording"))?).map_err(|e| tr!("bad header: {e}"))?;
     if header.get("version").and_then(|v| v.as_u64()) != Some(2) {
-        return Err("not an asciicast v2 recording".into());
+        return Err(ts!("not an asciicast v2 recording").into());
     }
     let mut events = Vec::new();
     for l in lines {
@@ -32,12 +32,12 @@ pub fn parse(text: &str) -> Result<Cast, String> {
 /// `--speed`：0.01 到 1000 倍。太慢的速度會讓一秒的停頓變成好幾年（以前在這裡 panic）。
 /// `--speed`: 0.01 to 1000 times. A tiny speed turns a one-second pause into years (this used to panic).
 pub fn parse_speed(raw: &str) -> Result<f64, String> {
-    raw.trim().parse::<f64>().ok().filter(|s| (0.01..=1000.0).contains(s)).ok_or_else(|| format!("--speed must be a number from 0.01 to 1000 (not '{raw}')"))
+    raw.trim().parse::<f64>().ok().filter(|s| (0.01..=1000.0).contains(s)).ok_or_else(|| tr!("--speed must be a number from 0.01 to 1000 (not '{raw}')"))
 }
 
 /// `--idle-limit`：0（不限）或正的秒數。/ `--idle-limit`: 0 (no limit) or a positive number of seconds.
 pub fn parse_idle_limit(raw: &str) -> Result<f64, String> {
-    raw.trim().parse::<f64>().ok().filter(|s| s.is_finite() && *s >= 0.0).ok_or_else(|| format!("--idle-limit must be 0 or a number of seconds (not '{raw}')"))
+    raw.trim().parse::<f64>().ok().filter(|s| s.is_finite() && *s >= 0.0).ok_or_else(|| tr!("--idle-limit must be 0 or a number of seconds (not '{raw}')"))
 }
 
 /// 每個事件前要等多久（秒）：除以速度、停頓上限 `idle_limit`（0 = 不限）。/ The delay before each event.

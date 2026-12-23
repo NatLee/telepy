@@ -47,7 +47,7 @@ pub(super) fn write_ssh_config(api: &Api, device: &Device, opts: &SshOpts) -> Re
     let stanzas = sshcfg::server_stanzas(&cfg);
     let alias = sshcfg::device_alias(&stanzas, sshcfg::server_alias(&cfg)).ok_or_else(|| anyhow!("the server sent no device stanza"))?.to_string();
     let dir = ssh_dir();
-    std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
+    std::fs::create_dir_all(&dir).with_context(|| tr!("create {}", dir.display()))?;
     let kh = dir.join(format!("known_hosts-{}", server_slug(&api.server)));
     std::fs::write(&kh, s(&cfg, "known_hosts"))?;
     let file = dir.join(format!("{}.conf", alias));
@@ -89,7 +89,7 @@ pub(crate) fn proxy_for(exe: &str, url: &str, tcp: Option<&str>, via: &str, serv
 /// Someone still passes `--fallback` (an older script, `TELEPY_SSH_FALLBACK`): carry on, and say it does nothing now.
 pub(super) fn fallback_gone(value: Option<&str>) {
     if value.is_some_and(|v| !v.trim().is_empty()) {
-        eoutln!("telepy: --fallback (TELEPY_SSH_FALLBACK) does nothing now: Telepy's SSH port is tried first and its web port when that doesn't answer (--via auto); --via ssh or --via web keeps to one.");
+        eoutln!("{}", ts!("telepy: --fallback (TELEPY_SSH_FALLBACK) does nothing now: Telepy's SSH port is tried first and its web port when that doesn't answer (--via auto); --via ssh or --via web keeps to one."));
     }
 }
 
@@ -123,17 +123,37 @@ pub(super) fn extra_opts(opts: &SshOpts) -> Vec<String> {
     opts.ssh_opt.iter().flat_map(|o| o.split_whitespace().map(str::to_string).collect::<Vec<_>>()).collect()
 }
 
+/// 交出去的是哪個程式：跑不起來時說要裝什麼。/ Which program is handed over to: what to install when it won't start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tool {
+    OpenSsh,
+    Rsync,
+}
+
 /// 交給 OpenSSH：Unix 直接換成那個 process，Windows 等它結束。/ Hand over to OpenSSH (exec on Unix, wait on Windows).
-fn hand_over(mut cmd: Command) -> Result<i32> {
+fn hand_over(cmd: Command) -> Result<i32> {
+    hand_over_to(cmd, Tool::OpenSsh)
+}
+
+/// 同 [`hand_over`]，`tool` 決定跑不起來時說什麼。/ Like [`hand_over`]; `tool` decides what is said when it won't start.
+fn hand_over_to(mut cmd: Command, tool: Tool) -> Result<i32> {
+    let program = format!("{:?}", cmd.get_program());
     #[cfg(unix)]
     {
         if std::env::var_os("TELEPY_NO_EXEC").is_none() {
             use std::os::unix::process::CommandExt;
             let err = cmd.exec();
-            bail!("cannot run {:?}: {err} (is OpenSSH installed?)", cmd.get_program());
+            match tool {
+                Tool::OpenSsh => bail!(tr!("cannot run {program}: {err} (is OpenSSH installed?)")),
+                Tool::Rsync => bail!(ts!("cannot run rsync: is it installed on this computer?")),
+            }
         }
     }
-    let status = cmd.status().with_context(|| format!("cannot run {:?} (is OpenSSH installed?)", cmd.get_program()))?;
+    let status = match (cmd.status(), tool) {
+        (Ok(status), _) => status,
+        (Err(e), Tool::OpenSsh) => return Err(anyhow::Error::new(e).context(tr!("cannot run {program} (is OpenSSH installed?)"))),
+        (Err(_), Tool::Rsync) => bail!(ts!("cannot run rsync: is it installed on this computer?")),
+    };
     Ok(status.code().unwrap_or(1))
 }
 
@@ -201,7 +221,7 @@ fn destination_rows(hosts: &[Value]) -> (Vec<(String, u16)>, Vec<pick::Row>) {
         let ports = h["open_ports"].as_array().into_iter().flatten().filter_map(|p| p.as_u64().and_then(|p| u16::try_from(p).ok())).filter(|p| *p > 0 && !address.is_empty());
         for port in ports {
             let web = h["web"].as_array().into_iter().flatten().find(|w| w["port"].as_u64() == Some(u64::from(port)));
-            let what = web.and_then(|w| ["title", "server"].into_iter().map(|k| s(w, k)).find(|x| !x.is_empty())).unwrap_or(if h["own"] == true { "this device" } else { "" });
+            let what = web.and_then(|w| ["title", "server"].into_iter().map(|k| s(w, k)).find(|x| !x.is_empty())).unwrap_or(if h["own"] == true { ts!("this device") } else { "" });
             let cells = vec![cell(if name == address { String::new() } else { address.to_string() }), cell(what.to_string())];
             out.0.push((address.to_string(), port));
             out.1.push(pick::Row { name: format!("{name}:{port}"), cells, words: vec![address.to_string(), what.to_string()], enabled: true });
@@ -212,13 +232,13 @@ fn destination_rows(hosts: &[Value]) -> (Vec<(String, u16)>, Vec<pick::Row>) {
 
 /// 沒說要連到哪裡：從 Telepy 知道的 port 裡選；回傳位址與 port。/ Nothing named to reach: one of the ports Telepy knows is picked; returns the address and the port.
 fn pick_destination(api: &Api, tunnel: &Value) -> Result<(String, u16)> {
-    let hosts = ui::wait("Reading its LAN hosts", || api.get(&format!("/api/reverse/server/{}/lan/hosts", tunnel.at("id"))))?.at("hosts").as_array().cloned().unwrap_or_default();
+    let hosts = ui::wait(ts!("Reading its LAN hosts"), || api.get(&format!("/api/reverse/server/{}/lan/hosts", tunnel.at("id"))))?.at("hosts").as_array().cloned().unwrap_or_default();
     let (to, rows) = destination_rows(&hosts);
     if rows.is_empty() {
-        bail!("Telepy knows no open port behind {} yet.\n  Name what to reach (telepy forward {} localhost:8080), or scan first: telepy lan scan {}", name_of(tunnel), name_of(tunnel), name_of(tunnel));
+        bail!(tr!("Telepy knows no open port behind {name} yet.\n  Name what to reach (telepy forward {name} localhost:8080), or scan first: telepy lan scan {name}", name = name_of(tunnel)));
     }
-    let words = pick::Words { title: format!("Choose what to reach behind {}", name_of(tunnel)), hint: "type a name, an address or a port", enter: "forward", noun: noun::PORT, none_enabled: "" };
-    let at = pick::pick_from(pick::List::new(words, rows).columns(&["HOST:PORT", "ADDRESS", "WHAT"]))?;
+    let words = pick::Words { title: tr!("Choose what to reach behind {}", name_of(tunnel)), hint: ts!("type a name, an address or a port"), enter: ts!("forward"), noun: noun::PORT, none_enabled: "" };
+    let at = pick::pick_from(pick::List::new(words, rows).columns(&[ts!("HOST:PORT"), ts!("ADDRESS"), ts!("WHAT")]))?;
     to.get(at).cloned().ok_or_else(|| pick::Cancelled.into())
 }
 
@@ -253,7 +273,7 @@ pub(crate) fn forward_cmd(api: &Api, a: &ForwardArgs) -> Result<i32> {
                     None => (raw_host.clone(), None),
                 }
             };
-            let port = raw_port.or(known_web).ok_or_else(|| anyhow!("No port given and no web port known for '{raw_host}' behind {}. Write it as {raw_host}:<port>.", name_of(t)))?;
+            let port = raw_port.or(known_web).ok_or_else(|| anyhow!(tr!("No port given and no web port known for '{raw_host}' behind {}. Write it as {raw_host}:<port>.", name_of(t))))?;
             (host, port)
         }
         // 選出來的：位址與 port 都定了，不必再查一次主機表。/ Picked: the address and the port are settled, with no second look at the host list.
@@ -267,7 +287,7 @@ pub(crate) fn forward_cmd(api: &Api, a: &ForwardArgs) -> Result<i32> {
     let local = match a.local {
         Some(p) => {
             if std::net::TcpListener::bind(("127.0.0.1", p)).is_err() {
-                bail!("Port {p} on this computer is in use. Pick another with --local, or leave it out.");
+                bail!(tr!("Port {p} on this computer is in use. Pick another with --local, or leave it out."));
             }
             p
         }
@@ -275,25 +295,25 @@ pub(crate) fn forward_cmd(api: &Api, a: &ForwardArgs) -> Result<i32> {
             .into_iter()
             .find(|p| std::net::TcpListener::bind(("127.0.0.1", *p)).is_ok())
             .or_else(|| std::net::TcpListener::bind(("127.0.0.1", 0)).ok().and_then(|l| l.local_addr().ok()).map(|a| a.port()))
-            .ok_or_else(|| anyhow!("No free local port found."))?,
+            .ok_or_else(|| anyhow!(ts!("No free local port found.")))?,
     };
     let (file, alias) = prepare_ssh(api, &device, &a.opts)?;
     let mut cmd = Command::new("ssh");
     cmd.arg("-F").arg(&file).args(["-N", "-o", "ExitOnForwardFailure=yes", "-L"]).arg(forward::local_spec(local, &host, port));
     cmd.args(extra_opts(&a.opts)).arg(&alias);
-    let mut child = cmd.spawn().with_context(|| "cannot run ssh (is OpenSSH installed?)")?;
+    let mut child = cmd.spawn().with_context(|| ts!("cannot run ssh (is OpenSSH installed?)"))?;
     // 本機 port 接得通 = 轉好了（ssh 起不來就說它怎麼結束的）。/ The local port answering = forwarding (or say how ssh ended).
     let started = std::time::Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
-            bail!("ssh ended before the forward was up ({status}). Run with --ssh-opt -v to see why.");
+            bail!(tr!("ssh ended before the forward was up ({status}). Run with --ssh-opt -v to see why."));
         }
         if std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], local)), std::time::Duration::from_millis(300)).is_ok() {
             break;
         }
         if started.elapsed() > std::time::Duration::from_secs(30) {
             let _ = child.kill();
-            bail!("The forward did not come up within 30 seconds.");
+            bail!(ts!("The forward did not come up within 30 seconds."));
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
@@ -301,8 +321,8 @@ pub(crate) fn forward_cmd(api: &Api, a: &ForwardArgs) -> Result<i32> {
     let target_text = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
     outln!("{shown}");
     if ui::human_err() {
-        ui::say(ui::Mark::Ok, &format!("Forwarding {shown} → {target_text} behind {}", name_of(t)));
-        ui::hint("Press Ctrl+C to stop.");
+        ui::say(ui::Mark::Ok, &tr!("Forwarding {shown} → {target_text} behind {}", name_of(t)));
+        ui::hint(ts!("Press Ctrl+C to stop."));
     } else {
         eoutln!("Forwarding {shown} → {target_text} behind {}. Press Ctrl+C to stop.", name_of(t));
     }
@@ -310,10 +330,10 @@ pub(crate) fn forward_cmd(api: &Api, a: &ForwardArgs) -> Result<i32> {
         match forward::local_url(port, local, a.https) {
             Some(url) => {
                 if let Err(e) = open_in_browser(&url) {
-                    ui::say(ui::Mark::Warn, &format!("Could not open a browser ({e}); open {url} yourself."));
+                    ui::say(ui::Mark::Warn, &tr!("Could not open a browser ({e}); open {url} yourself."));
                 }
             }
-            None => ui::say(ui::Mark::Off, &format!("Port {port} is not a known web port, so nothing was opened (add --https or open it yourself).")),
+            None => ui::say(ui::Mark::Off, &tr!("Port {port} is not a known web port, so nothing was opened (add --https or open it yourself).")),
         }
     }
     let status = child.wait()?;
@@ -325,15 +345,15 @@ pub(crate) fn open_in_browser(url: &str) -> std::io::Result<()> {
     if std::env::var_os("TELEPY_NO_BROWSER").is_some() || oauth::open_browser(url) {
         Ok(())
     } else {
-        Err(std::io::Error::other("no browser opener worked"))
+        Err(std::io::Error::other(ts!("no browser opener worked")))
     }
 }
 
 pub(crate) fn scp(api: &Api, a: &ScpArgs) -> Result<i32> {
     let remote: Vec<(usize, String, String)> = a.paths.iter().enumerate().filter_map(|(i, p)| target::parse_remote(p).map(|(t, path)| (i, t, path))).collect();
-    let Some((_, tgt, _)) = remote.first() else { bail!("Write the remote side as <tunnel>[@account]:<path>.") };
+    let Some((_, tgt, _)) = remote.first() else { bail!(ts!("Write the remote side as <tunnel>[@account]:<path>.")) };
     if remote.iter().any(|(_, t, _)| t != tgt) {
-        bail!("All remote paths must be on the same tunnel and account.");
+        bail!(ts!("All remote paths must be on the same tunnel and account."));
     }
     let (file, alias) = prepare_ssh(api, &Device::typed(&dashboard(api)?.tunnels, tgt)?, &a.opts)?;
     let mut cmd = Command::new("scp");
@@ -392,32 +412,32 @@ pub fn rsync_remotes(args: &[String]) -> Result<(String, Vec<(usize, String)>)> 
         if !after_dashes && a.starts_with("--") {
             let name = a.split('=').next().unwrap_or(a);
             if name == "--rsh" {
-                bail!("telepy rsync sets rsync's -e itself (its ssh through Telepy); put extra ssh options in --ssh-opt before rsync's options.");
+                bail!(ts!("telepy rsync sets rsync's -e itself (its ssh through Telepy); put extra ssh options in --ssh-opt before rsync's options."));
             }
             value_next = !a.contains('=') && RSYNC_VALUE_OPTS.contains(&name);
             continue;
         }
         if let Some(shorts) = a.strip_prefix('-').filter(|s| !after_dashes && !s.is_empty()) {
             if shorts.contains('e') {
-                bail!("telepy rsync sets rsync's -e itself (its ssh through Telepy); put extra ssh options in --ssh-opt before rsync's options.");
+                bail!(ts!("telepy rsync sets rsync's -e itself (its ssh through Telepy); put extra ssh options in --ssh-opt before rsync's options."));
             }
             value_next = shorts.ends_with(RSYNC_VALUE_SHORTS);
             continue;
         }
         if a.starts_with("rsync://") {
-            bail!("{a} is an rsync daemon address; telepy rsync goes over ssh: write <tunnel>[@account]:<path>.");
+            bail!(tr!("{a} is an rsync daemon address; telepy rsync goes over ssh: write <tunnel>[@account]:<path>."));
         }
         if let Some((t, path)) = target::parse_remote(a) {
             if path.starts_with(':') {
-                bail!("{a} is an rsync daemon module; telepy rsync goes over ssh: write <tunnel>[@account]:<path>.");
+                bail!(tr!("{a} is an rsync daemon module; telepy rsync goes over ssh: write <tunnel>[@account]:<path>."));
             }
             remotes.push((i, t, path));
         }
     }
-    let Some((_, tgt, _)) = remotes.first() else { bail!("Write the remote side as <tunnel>[@account]:<path>.") };
+    let Some((_, tgt, _)) = remotes.first() else { bail!(ts!("Write the remote side as <tunnel>[@account]:<path>.")) };
     let tgt = tgt.clone();
     if remotes.iter().any(|(_, t, _)| *t != tgt) {
-        bail!("All remote paths must be on the same tunnel and account.");
+        bail!(ts!("All remote paths must be on the same tunnel and account."));
     }
     Ok((tgt, remotes.into_iter().map(|(i, _, p)| (i, p)).collect()))
 }
@@ -444,7 +464,7 @@ pub(crate) fn rsync(api: &Api, a: &RsyncArgs) -> Result<i32> {
     let (file, alias) = prepare_ssh(api, &Device::typed(&dashboard(api)?.tunnels, &tgt)?, &opts)?;
     let mut cmd = Command::new("rsync");
     cmd.args(rsync_argv(&a.args, &remotes, &file, &alias, &extra_opts(&opts)));
-    hand_over(cmd).map_err(|e| if e.to_string().contains("is OpenSSH installed") { anyhow!("cannot run rsync: is it installed on this computer?") } else { e })
+    hand_over_to(cmd, Tool::Rsync)
 }
 
 pub(crate) fn sftp(api: &Api, a: &SftpArgs) -> Result<i32> {

@@ -19,6 +19,7 @@ mod ask;
 mod choose;
 pub mod help;
 pub mod noun;
+pub mod value;
 pub mod wire;
 mod wrong_args;
 mod os;

@@ -1,1 +1,1190 @@
-{}
+{
+  "\nSet TELEPY_LAN_PASSWORD to log in with a password instead (it's used once and not stored).": {
+    "ja": "\nパスワードでログインするには TELEPY_LAN_PASSWORD を設定してください（1 回だけ使い、保存しません）。",
+    "zh-TW": "\n要改用密碼登入，請設定 TELEPY_LAN_PASSWORD（只用這一次，不會存下來）。"
+  },
+  "\nWrite the login as <tunnel>/<login>@<host>:<path>.": {
+    "ja": "\nログイン名は <tunnel>/<login>@<host>:<path> の形で書いてください。",
+    "zh-TW": "\n請把登入帳號寫成 <tunnel>/<login>@<host>:<path>。"
+  },
+  "  tunnel {0}": {
+    "ja": "  トンネル {0}",
+    "zh-TW": "  通道 {0}"
+  },
+  "'{0}' (id {id}) can't be written on a command line without reading as another tunnel: one of your tunnels is named like this one's id. Rename one of them.": {
+    "ja": "'{0}'（id {id}）はコマンドラインに書くと別のトンネルとして読まれてしまいます：このトンネルの id と同じ名前のトンネルがあります。どちらかの名前を変えてください。",
+    "zh-TW": "'{0}'（id {id}）寫在指令列上會被讀成另一條通道：你有一條通道的名稱跟它的 id 一樣。請把其中一條改名。"
+  },
+  "'{p}' is not a port (1–65535).": {
+    "ja": "'{p}' はポートではありません（1–65535）。",
+    "zh-TW": "'{p}' 不是 port（1–65535）。"
+  },
+  "'{raw}': a [ without its ].": {
+    "ja": "'{raw}'：[ に対応する ] がありません。",
+    "zh-TW": "'{raw}'：有 [ 卻沒有 ]。"
+  },
+  "'{raw}': the host is missing.": {
+    "ja": "'{raw}'：ホストがありません。",
+    "zh-TW": "'{raw}'：少了主機。"
+  },
+  "'{raw}': write [address]:port.": {
+    "ja": "'{raw}'：[address]:port の形で書いてください。",
+    "zh-TW": "'{raw}'：請寫成 [address]:port。"
+  },
+  "'{tunnel}' has several accounts; pick one with {tunnel}@<account>: {0}": {
+    "ja": "'{tunnel}' には複数のアカウントがあります。{tunnel}@<account> で 1 つ選んでください：{0}",
+    "zh-TW": "'{tunnel}' 有好幾個帳號；請用 {tunnel}@<account> 選一個：{0}"
+  },
+  "'{w}' is not an account you can use on '{0}'. Allowed: {1}": {
+    "ja": "'{w}' は '{0}' で使えるアカウントではありません。使えるもの：{1}",
+    "zh-TW": "'{w}' 不是你在 '{0}' 上能用的帳號。可以用的：{1}"
+  },
+  "(cannot reach the server: {e}; trying again)": {
+    "ja": "（サーバーに接続できません：{e}。再試行します）",
+    "zh-TW": "（連不上伺服器：{e}；會再試）"
+  },
+  "(cut at 100,000 characters)": {
+    "ja": "（100,000 文字で切り捨て）",
+    "zh-TW": "（在 100,000 個字元處截斷）"
+  },
+  "(output truncated; the start and the end are kept)": {
+    "ja": "（出力を切り詰めました。先頭と末尾は残しています）",
+    "zh-TW": "（輸出被截斷；保留開頭與結尾）"
+  },
+  "(timed out and killed)": {
+    "ja": "（タイムアウトのため強制終了）",
+    "zh-TW": "（逾時，已強制結束）"
+  },
+  "(watching for new calls every 2 s; Ctrl+C stops)": {
+    "ja": "（2 秒ごとに新しい呼び出しを確認中。Ctrl+C で停止）",
+    "zh-TW": "（每 2 秒看一次有沒有新的呼叫；按 Ctrl+C 停止）"
+  },
+  "--idle-limit must be 0 or a number of seconds (not '{raw}')": {
+    "ja": "--idle-limit は 0 か秒数にしてください（'{raw}' ではなく）",
+    "zh-TW": "--idle-limit 要是 0 或秒數（不是 '{raw}'）"
+  },
+  "--method must be GET, POST, PUT, PATCH, DELETE or MCP (not '{raw}')": {
+    "ja": "--method には GET、POST、PUT、PATCH、DELETE、MCP のどれかを指定してください（'{raw}' ではなく）",
+    "zh-TW": "--method 要是 GET、POST、PUT、PATCH、DELETE 或 MCP（不是 '{raw}'）"
+  },
+  "--since {raw} reaches back before 1970; give a smaller number": {
+    "ja": "--since {raw} は 1970 年より前までさかのぼります。小さい数字にしてください",
+    "zh-TW": "--since {raw} 往回超過 1970 年了；請給小一點的數字"
+  },
+  "--speed must be a number from 0.01 to 1000 (not '{raw}')": {
+    "ja": "--speed は 0.01～1000 の数字にしてください（'{raw}' ではなく）",
+    "zh-TW": "--speed 要是 0.01 到 1000 之間的數字（不是 '{raw}'）"
+  },
+  "--status must be ok, 4xx, 5xx or error (not '{raw}')": {
+    "ja": "--status には ok、4xx、5xx、error のどれかを指定してください（'{raw}' ではなく）",
+    "zh-TW": "--status 要是 ok、4xx、5xx 或 error（不是 '{raw}'）"
+  },
+  "...and pops up at Telepy. The tunnel is open.": {
+    "ja": "……Telepy 側にひょっこり顔を出します。トンネル開通。",
+    "zh-TW": "……在 Telepy 這邊冒出頭來。通道打通了。"
+  },
+  "24 hours": {
+    "ja": "24 時間",
+    "zh-TW": "24 小時"
+  },
+  "24H": {
+    "ja": "24 時間",
+    "zh-TW": "24 小時"
+  },
+  "7 days": {
+    "ja": "7 日",
+    "zh-TW": "7 天"
+  },
+  "7D": {
+    "ja": "7 日",
+    "zh-TW": "7 天"
+  },
+  "ACCOUNT": {
+    "ja": "アカウント",
+    "zh-TW": "帳號"
+  },
+  "ACCOUNTS": {
+    "ja": "アカウント",
+    "zh-TW": "帳號"
+  },
+  "ACTIONS": {
+    "ja": "操作数",
+    "zh-TW": "動作數"
+  },
+  "ADDRESS": {
+    "ja": "アドレス",
+    "zh-TW": "位址"
+  },
+  "Addresses": {
+    "ja": "アドレス",
+    "zh-TW": "位址"
+  },
+  "All remote paths must be on the same tunnel and account.": {
+    "ja": "リモートのパスはすべて同じトンネル・同じアカウントにしてください。",
+    "zh-TW": "所有遠端路徑都要在同一條通道、同一個帳號上。"
+  },
+  "Asking the device what listens there": {
+    "ja": "デバイスで待ち受けているものを確認中",
+    "zh-TW": "正在問裝置有哪些 port 在聽"
+  },
+  "CLIENT": {
+    "ja": "クライアント",
+    "zh-TW": "客戶端"
+  },
+  "COMMAND": {
+    "ja": "コマンド",
+    "zh-TW": "指令"
+  },
+  "Choose a browser": {
+    "ja": "ブラウザーを選んでください",
+    "zh-TW": "選擇一個瀏覽器"
+  },
+  "Choose a device": {
+    "ja": "デバイスを選んでください",
+    "zh-TW": "選擇一台裝置"
+  },
+  "Choose a device for sftp": {
+    "ja": "sftp するデバイスを選んでください",
+    "zh-TW": "選擇要 sftp 的裝置"
+  },
+  "Choose a device for ssh": {
+    "ja": "ssh するデバイスを選んでください",
+    "zh-TW": "選擇要 ssh 的裝置"
+  },
+  "Choose a device for the VPN": {
+    "ja": "VPN に使うデバイスを選んでください",
+    "zh-TW": "選擇 VPN 要經過的裝置"
+  },
+  "Choose a device for the scheduled scan": {
+    "ja": "定期スキャンのデバイスを選んでください",
+    "zh-TW": "選擇定時掃描的裝置"
+  },
+  "Choose a device to check your key on": {
+    "ja": "キーを確認するデバイスを選んでください",
+    "zh-TW": "選擇要檢查金鑰的裝置"
+  },
+  "Choose a device to forward through": {
+    "ja": "転送に使うデバイスを選んでください",
+    "zh-TW": "選擇要經過哪台裝置轉發"
+  },
+  "Choose a device to map its networks": {
+    "ja": "ネットワークを図にするデバイスを選んでください",
+    "zh-TW": "選擇要畫網路圖的裝置"
+  },
+  "Choose a device to run it on": {
+    "ja": "実行するデバイスを選んでください",
+    "zh-TW": "選擇要在哪台裝置上執行"
+  },
+  "Choose a device to scan from": {
+    "ja": "スキャン元のデバイスを選んでください",
+    "zh-TW": "選擇要從哪台裝置掃描"
+  },
+  "Choose a device to see the hosts behind it": {
+    "ja": "先のホストを見るデバイスを選んでください",
+    "zh-TW": "選擇裝置，看它後面的主機"
+  },
+  "Choose a device, then a host behind it": {
+    "ja": "デバイスを選び、次にその先のホストを選んでください",
+    "zh-TW": "先選裝置，再選它後面的主機"
+  },
+  "Choose a snippet to run on {0}": {
+    "ja": "{0} で実行するスニペットを選んでください",
+    "zh-TW": "選擇要在 {0} 上執行的片段"
+  },
+  "Choose an account on {tunnel}": {
+    "ja": "{tunnel} のアカウントを選んでください",
+    "zh-TW": "選擇 {tunnel} 上的帳號"
+  },
+  "Choose tunnels for your ssh config": {
+    "ja": "ssh config に入れるトンネルを選んでください",
+    "zh-TW": "選擇要放進 ssh config 的通道"
+  },
+  "Choose what to reach behind {0}": {
+    "ja": "{0} の先の接続先を選んでください",
+    "zh-TW": "選擇要連到 {0} 後面的哪裡"
+  },
+  "Clicked {c}.": {
+    "ja": "{c} をクリックしました。",
+    "zh-TW": "已點擊 {c}。"
+  },
+  "Closed {id}.": {
+    "ja": "{id} を閉じました。",
+    "zh-TW": "已關閉 {id}。"
+  },
+  "Closing it": {
+    "ja": "閉じています",
+    "zh-TW": "正在關閉"
+  },
+  "Copy between a device and this computer; device-to-device isn't supported.": {
+    "ja": "デバイスとこのコンピューターの間でコピーしてください。デバイス間のコピーはできません。",
+    "zh-TW": "請在裝置與這台電腦之間複製；不支援裝置到裝置。"
+  },
+  "Could not open a browser ({e}); open {url} yourself.": {
+    "ja": "ブラウザーを開けませんでした（{e}）。{url} を自分で開いてください。",
+    "zh-TW": "沒辦法打開瀏覽器（{e}）；請自己打開 {url}。"
+  },
+  "Couldn't read the accounts of {0} (?); try again in a moment.": {
+    "ja": "{0}のアカウントを読み込めませんでした（?）。少し待ってからもう一度試してください。",
+    "zh-TW": "讀不到 {0}的帳號（?）；請稍後再試。"
+  },
+  "Couldn't read the accounts of {0} and the groups (?); try again in a moment.": {
+    "ja": "{0}のアカウントとグループを読み込めませんでした（?）。少し待ってからもう一度試してください。",
+    "zh-TW": "讀不到 {0}的帳號與群組（?）；請稍後再試。"
+  },
+  "Couldn't read the groups (?); try again in a moment.": {
+    "ja": "グループを読み込めませんでした（?）。少し待ってからもう一度試してください。",
+    "zh-TW": "讀不到群組（?）；請稍後再試。"
+  },
+  "DURATION": {
+    "ja": "所要時間",
+    "zh-TW": "耗時"
+  },
+  "Device": {
+    "ja": "デバイス",
+    "zh-TW": "裝置"
+  },
+  "Downloading {0}": {
+    "ja": "{0} をダウンロード中",
+    "zh-TW": "正在下載 {0}"
+  },
+  "ERRORS 7D": {
+    "ja": "7 日のエラー",
+    "zh-TW": "7 天錯誤"
+  },
+  "EXPIRES": {
+    "ja": "有効期限",
+    "zh-TW": "到期"
+  },
+  "End a live session": {
+    "ja": "ライブセッションを終了",
+    "zh-TW": "結束一個即時連線"
+  },
+  "Ended session {id}.": {
+    "ja": "セッション {id} を終了しました。",
+    "zh-TW": "已結束連線 {id}。"
+  },
+  "Ending it": {
+    "ja": "終了しています",
+    "zh-TW": "正在結束"
+  },
+  "Fetching the recording": {
+    "ja": "録画を取得中",
+    "zh-TW": "正在取得錄影"
+  },
+  "Forwarding {shown} → {target_text} behind {0}": {
+    "ja": "{shown} → {0} の先の {target_text} に転送中",
+    "zh-TW": "正在轉發 {shown} → {0} 後面的 {target_text}"
+  },
+  "GROUP": {
+    "ja": "グループ",
+    "zh-TW": "群組"
+  },
+  "Give a CSS selector, or --text with the visible text to click.": {
+    "ja": "CSS セレクターを指定するか、--text でクリックする表示テキストを指定してください。",
+    "zh-TW": "請給一個 CSS selector，或用 --text 加上要點的那段看得到的文字。"
+  },
+  "HEALTH": {
+    "ja": "状態",
+    "zh-TW": "狀態"
+  },
+  "HOST:PORT": {
+    "ja": "ホスト:ポート",
+    "zh-TW": "主機:PORT"
+  },
+  "ID": {
+    "ja": "ID",
+    "zh-TW": "ID"
+  },
+  "IP": {
+    "ja": "IP",
+    "zh-TW": "IP"
+  },
+  "KIND": {
+    "ja": "種類",
+    "zh-TW": "種類"
+  },
+  "LABELS": {
+    "ja": "ラベル",
+    "zh-TW": "標籤"
+  },
+  "LAST USED": {
+    "ja": "最終使用",
+    "zh-TW": "上次使用"
+  },
+  "LATENCY": {
+    "ja": "遅延",
+    "zh-TW": "延遲"
+  },
+  "LENGTH": {
+    "ja": "長さ",
+    "zh-TW": "長度"
+  },
+  "Left out to fit: {0} (a wider window or --plain shows them).": {
+    "ja": "収めるために省略：{0}（ウィンドウを広げるか --plain で表示されます）。",
+    "zh-TW": "為了放得下而省略：{0}（把視窗拉寬或加 --plain 就看得到）。"
+  },
+  "Loading the page": {
+    "ja": "ページを読み込み中",
+    "zh-TW": "正在載入網頁"
+  },
+  "METHOD": {
+    "ja": "メソッド",
+    "zh-TW": "方法"
+  },
+  "NAME": {
+    "ja": "名前",
+    "zh-TW": "名稱"
+  },
+  "Name a tunnel, or pick tunnels with --label / --group.": {
+    "ja": "トンネルを指定するか、--label / --group でトンネルを選んでください。",
+    "zh-TW": "請指定一條通道，或用 --label / --group 選通道。"
+  },
+  "Name a tunnel. You can use: {0}": {
+    "ja": "トンネルを指定してください。使えるもの：{0}",
+    "zh-TW": "請指定一條通道。可以用的有：{0}"
+  },
+  "No API calls match.": {
+    "ja": "条件に合う API の呼び出しはありません。",
+    "zh-TW": "沒有符合的 API 呼叫。"
+  },
+  "No API calls.": {
+    "ja": "API の呼び出しはありません。",
+    "zh-TW": "沒有 API 呼叫。"
+  },
+  "No API token called '{raw}'. Yours: {0}": {
+    "ja": "'{raw}' という API トークンはありません。あなたのトークン：{0}",
+    "zh-TW": "沒有叫 '{raw}' 的 API token。你的：{0}"
+  },
+  "No API tokens. Create one on the web app's API page.": {
+    "ja": "API トークンはありません。Web アプリの API ページで作ってください。",
+    "zh-TW": "沒有 API token。請在網頁的 API 頁建立一個。"
+  },
+  "No LAN host '{0}' behind {tunnel}. `telepy lan ls {tunnel}` lists them (by label, address or id).": {
+    "ja": "{tunnel} の先に LAN ホスト '{0}' はありません。`telepy lan ls {tunnel}` で一覧できます（ラベル、アドレス、id で指定）。",
+    "zh-TW": "{tunnel} 後面沒有區網主機 '{0}'。`telepy lan ls {tunnel}` 會列出有哪些（可以用標籤、位址或 id）。"
+  },
+  "No free local port found.": {
+    "ja": "空いているローカルポートが見つかりません。",
+    "zh-TW": "找不到空著的本機 port。"
+  },
+  "No live sessions.": {
+    "ja": "ライブセッションはありません。",
+    "zh-TW": "沒有即時連線。"
+  },
+  "No open browsers.": {
+    "ja": "開いているブラウザーはありません。",
+    "zh-TW": "沒有開著的瀏覽器。"
+  },
+  "No open browsers.\n  telepy browse <tunnel> opens one.": {
+    "ja": "開いているブラウザーはありません。\n  telepy browse <tunnel> で開けます。",
+    "zh-TW": "沒有開著的瀏覽器。\n  用 telepy browse <tunnel> 開一個。"
+  },
+  "No port given and no web port known for '{raw_host}' behind {0}. Write it as {raw_host}:<port>.": {
+    "ja": "ポートの指定がなく、{0} の先の '{raw_host}' の Web ポートもわかりません。{raw_host}:<port> の形で書いてください。",
+    "zh-TW": "沒有給 port，也不知道 {0} 後面的 '{raw_host}' 有哪個網頁 port。請寫成 {raw_host}:<port>。"
+  },
+  "No recordings.": {
+    "ja": "録画はありません。",
+    "zh-TW": "沒有錄影。"
+  },
+  "No snippet called '{wanted}'. See `telepy snippets ls --tunnel {0}`.": {
+    "ja": "'{wanted}' というスニペットはありません。`telepy snippets ls --tunnel {0}` を見てください。",
+    "zh-TW": "沒有叫 '{wanted}' 的片段。請看 `telepy snippets ls --tunnel {0}`。"
+  },
+  "No snippets.": {
+    "ja": "スニペットはありません。",
+    "zh-TW": "沒有片段。"
+  },
+  "No tunnel called '{raw}'": {
+    "ja": "'{raw}' というトンネルはありません",
+    "zh-TW": "沒有叫 '{raw}' 的通道"
+  },
+  "No tunnel group called '{group}'. Yours: {0}": {
+    "ja": "'{group}' というトンネルグループはありません。あなたのグループ：{0}",
+    "zh-TW": "沒有叫 '{group}' 的通道群組。你的群組：{0}"
+  },
+  "No tunnels match those labels / that group.\n  `telepy ls` shows each tunnel's labels and group.": {
+    "ja": "そのラベル / グループに合うトンネルはありません。\n  `telepy ls` で各トンネルのラベルとグループがわかります。",
+    "zh-TW": "沒有符合這些標籤 / 這個群組的通道。\n  `telepy ls` 會顯示每條通道的標籤與群組。"
+  },
+  "No tunnels match.": {
+    "ja": "条件に合うトンネルはありません。",
+    "zh-TW": "沒有符合的通道。"
+  },
+  "No tunnels.": {
+    "ja": "トンネルはありません。",
+    "zh-TW": "沒有通道。"
+  },
+  "None of your devices is online right now. `telepy ls` shows when each was last seen.": {
+    "ja": "オンラインのデバイスが今ありません。`telepy ls` で各デバイスの最終確認時刻がわかります。",
+    "zh-TW": "你的裝置現在都不在線上。`telepy ls` 會顯示每台上次出現的時間。"
+  },
+  "Not run.": {
+    "ja": "実行しませんでした。",
+    "zh-TW": "沒有執行。"
+  },
+  "Nothing on {0} listens on localhost or every address.": {
+    "ja": "{0} で localhost またはすべてのアドレスを待ち受けているものはありません。",
+    "zh-TW": "{0} 上沒有程式在 localhost 或所有位址上聽。"
+  },
+  "Only admins can see other people's API activity. Leave out --all / --user to see your own.": {
+    "ja": "他の人の API アクティビティを見られるのは管理者だけです。--all / --user を外すと自分の分を見られます。",
+    "zh-TW": "只有管理員能看別人的 API 活動。拿掉 --all / --user 就能看你自己的。"
+  },
+  "Only installed tunnels match": {
+    "ja": "一致するのはインストール済みのトンネルだけです",
+    "zh-TW": "符合的都已經安裝了"
+  },
+  "Only offline devices match": {
+    "ja": "一致するのはオフラインのデバイスだけです",
+    "zh-TW": "符合的都是離線的裝置"
+  },
+  "Open one through the device: telepy browse {target} {first}": {
+    "ja": "デバイス経由で開くには：telepy browse {target} {first}",
+    "zh-TW": "透過裝置打開其中一個：telepy browse {target} {first}"
+  },
+  "Opened browser {id} through {tunnel}. Next: telepy browse go {id} <url>": {
+    "ja": "{tunnel} 経由でブラウザー {id} を開きました。次は：telepy browse go {id} <url>",
+    "zh-TW": "已透過 {tunnel} 開啟瀏覽器 {id}。接著：telepy browse go {id} <url>"
+  },
+  "Opened browser {id} through {tunnel}: {page}": {
+    "ja": "{tunnel} 経由でブラウザー {id} を開きました：{page}",
+    "zh-TW": "已透過 {tunnel} 開啟瀏覽器 {id}：{page}"
+  },
+  "Opened through {tunnel}. Next: telepy browse go {id} <url>": {
+    "ja": "{tunnel} 経由で開きました。次は：telepy browse go {id} <url>",
+    "zh-TW": "已透過 {tunnel} 開啟。接著：telepy browse go {id} <url>"
+  },
+  "Opened through {tunnel}: {page}": {
+    "ja": "{tunnel} 経由で開きました：{page}",
+    "zh-TW": "已透過 {tunnel} 開啟：{page}"
+  },
+  "Opening a browser through it": {
+    "ja": "このデバイス経由でブラウザーを開いています",
+    "zh-TW": "正在透過它開瀏覽器"
+  },
+  "Other shells": {
+    "ja": "ほかのシェル",
+    "zh-TW": "其他 shell"
+  },
+  "PORT": {
+    "ja": "ポート",
+    "zh-TW": "PORT"
+  },
+  "PREFIX": {
+    "ja": "プレフィックス",
+    "zh-TW": "前綴"
+  },
+  "Plain sh, dash and BusyBox ash have no programmable completion, so there is nothing to add there.": {
+    "ja": "素の sh、dash、BusyBox ash にはプログラム可能な補完がないので、追加するものはありません。",
+    "zh-TW": "單純的 sh、dash 與 BusyBox ash 沒有可設定的補完，所以那裡不用加任何東西。"
+  },
+  "Play a recording": {
+    "ja": "録画を再生",
+    "zh-TW": "播放一段錄影"
+  },
+  "Playing recording {id} ({0}x{1}); Ctrl+C stops.": {
+    "ja": "録画 {id} を再生中（{0}x{1}）。Ctrl+C で停止します。",
+    "zh-TW": "正在播放錄影 {id}（{0}x{1}）；按 Ctrl+C 停止。"
+  },
+  "Port {port} is not a known web port, so nothing was opened (add --https or open it yourself).": {
+    "ja": "ポート {port} は既知の Web ポートではないため、何も開きませんでした（--https を付けるか、自分で開いてください）。",
+    "zh-TW": "port {port} 不是已知的網頁 port，所以沒有打開任何東西（請加上 --https，或自己打開）。"
+  },
+  "Port {p} on this computer is in use. Pick another with --local, or leave it out.": {
+    "ja": "このコンピューターのポート {p} は使用中です。--local で別のポートを選ぶか、指定を外してください。",
+    "zh-TW": "這台電腦的 port {p} 已經被用了。請用 --local 換一個，或是不要指定。"
+  },
+  "Press Ctrl+C to stop.": {
+    "ja": "Ctrl+C で停止します。",
+    "zh-TW": "按 Ctrl+C 停止。"
+  },
+  "ROUTE": {
+    "ja": "ルート",
+    "zh-TW": "路徑"
+  },
+  "Reading its LAN hosts": {
+    "ja": "LAN ホストを読み込み中",
+    "zh-TW": "正在讀取它的區網主機"
+  },
+  "Reading its accounts": {
+    "ja": "アカウントを読み込み中",
+    "zh-TW": "正在讀取它的帳號"
+  },
+  "Reading its connections": {
+    "ja": "接続を読み込み中",
+    "zh-TW": "正在讀取它的連線"
+  },
+  "Reading the call log": {
+    "ja": "呼び出し履歴を読み込み中",
+    "zh-TW": "正在讀取呼叫紀錄"
+  },
+  "Reading the live sessions": {
+    "ja": "ライブセッションを読み込み中",
+    "zh-TW": "正在讀取即時連線"
+  },
+  "Reading the open browsers": {
+    "ja": "開いているブラウザーを読み込み中",
+    "zh-TW": "正在讀取開著的瀏覽器"
+  },
+  "Reading the page": {
+    "ja": "ページを読み取り中",
+    "zh-TW": "正在讀取網頁"
+  },
+  "Reading the recordings": {
+    "ja": "録画を読み込み中",
+    "zh-TW": "正在讀取錄影"
+  },
+  "Reading the toolbox": {
+    "ja": "ツールボックスを読み込み中",
+    "zh-TW": "正在讀取工具箱"
+  },
+  "Reading their accounts": {
+    "ja": "アカウントを読み込み中",
+    "zh-TW": "正在讀取它們的帳號"
+  },
+  "Reading your tokens": {
+    "ja": "トークンを読み込み中",
+    "zh-TW": "正在讀取你的 token"
+  },
+  "Reading your tunnels": {
+    "ja": "トンネルを読み込み中",
+    "zh-TW": "正在讀取你的通道"
+  },
+  "Run on {0}?\n  {command}\n[y/N] ": {
+    "ja": "{0} で実行しますか？\n  {command}\n[y/N] ",
+    "zh-TW": "要在 {0} 上執行嗎？\n  {command}\n[y/N] "
+  },
+  "SCOPE": {
+    "ja": "範囲",
+    "zh-TW": "範圍"
+  },
+  "SCOPES": {
+    "ja": "スコープ",
+    "zh-TW": "SCOPE"
+  },
+  "SEEN": {
+    "ja": "最終確認",
+    "zh-TW": "上次出現"
+  },
+  "SINCE": {
+    "ja": "開始",
+    "zh-TW": "開始"
+  },
+  "SSH port": {
+    "ja": "SSH ポート",
+    "zh-TW": "SSH port"
+  },
+  "STARTED": {
+    "ja": "開始",
+    "zh-TW": "開始"
+  },
+  "STATE": {
+    "ja": "状態",
+    "zh-TW": "狀態"
+  },
+  "STATUS": {
+    "ja": "ステータス",
+    "zh-TW": "狀態碼"
+  },
+  "Say what to reach: <host>[:port], e.g. 192.168.1.10:8080": {
+    "ja": "接続先を指定してください：<host>[:port]、例：192.168.1.10:8080",
+    "zh-TW": "請說要連到哪裡：<host>[:port]，例如 192.168.1.10:8080"
+  },
+  "Shells": {
+    "ja": "シェル",
+    "zh-TW": "Shell"
+  },
+  "Stopped.": {
+    "ja": "停止しました。",
+    "zh-TW": "已停止。"
+  },
+  "Stopped. A command that had already started may still finish on its device.": {
+    "ja": "停止しました。すでに始まったコマンドはデバイス上で最後まで実行されるかもしれません。",
+    "zh-TW": "已停止。已經開始的指令可能還是會在裝置上跑完。"
+  },
+  "Stopped. All of it had been sent: the file on the device may already be replaced.": {
+    "ja": "停止しました。すべて送信済みでした：デバイス上のファイルはすでに置き換わっている可能性があります。",
+    "zh-TW": "已停止。內容已經全部送出：裝置上的檔案可能已經被換掉了。"
+  },
+  "Stopped. Nothing here was changed.": {
+    "ja": "停止しました。このコンピューターでは何も変わっていません。",
+    "zh-TW": "已停止。這台電腦上沒有任何改變。"
+  },
+  "Stopped. The copy had already finished.": {
+    "ja": "停止しました。コピーはすでに完了していました。",
+    "zh-TW": "已停止。複製在那之前就完成了。"
+  },
+  "Stopped. The file on the device may have been replaced.": {
+    "ja": "停止しました。デバイス上のファイルは置き換わっている可能性があります。",
+    "zh-TW": "已停止。裝置上的檔案可能已經被換掉了。"
+  },
+  "Stopped. The file on the device was not changed.": {
+    "ja": "停止しました。デバイス上のファイルは変わっていません。",
+    "zh-TW": "已停止。裝置上的檔案沒有改變。"
+  },
+  "Stopped. What was written so far is incomplete.": {
+    "ja": "停止しました。ここまで書き込んだ分は不完全です。",
+    "zh-TW": "已停止。目前寫好的部分是不完整的。"
+  },
+  "Stopping": {
+    "ja": "停止しています",
+    "zh-TW": "正在停止"
+  },
+  "TIME": {
+    "ja": "時刻",
+    "zh-TW": "時間"
+  },
+  "TOKEN": {
+    "ja": "トークン",
+    "zh-TW": "TOKEN"
+  },
+  "TUNNEL": {
+    "ja": "トンネル",
+    "zh-TW": "通道"
+  },
+  "TUNNELS": {
+    "ja": "トンネル",
+    "zh-TW": "通道"
+  },
+  "Tab completion for {0}: add this line to {1} and open a new terminal.": {
+    "ja": "{0} の Tab 補完：この行を {1} に追加して、新しいターミナルを開いてください。",
+    "zh-TW": "{0} 的 Tab 補完：把這一行加進 {1}，再開一個新的終端機。"
+  },
+  "Tab completion: add the line for your shell to its startup file and open a new terminal.": {
+    "ja": "Tab 補完：使っているシェルの行をその起動ファイルに追加して、新しいターミナルを開いてください。",
+    "zh-TW": "Tab 補完：把你的 shell 那一行加進它的啟動檔，再開一個新的終端機。"
+  },
+  "Tab then completes commands and flags, and also your tunnel names, accounts (box@<Tab>), labels, groups, snippets and LAN hosts.": {
+    "ja": "以後は Tab でコマンドとオプションのほか、トンネル名、アカウント（box@<Tab>）、ラベル、グループ、スニペット、LAN ホストも補完されます。",
+    "zh-TW": "之後按 Tab 就會補完指令與選項，也會補完你的通道名稱、帳號（box@<Tab>）、標籤、群組、片段與區網主機。"
+  },
+  "Tapi floats out from the device, under the firewall...": {
+    "ja": "Tapi がデバイスからふわっと出て、ファイアウォールの下をくぐり……",
+    "zh-TW": "Tapi 從裝置飄出來，從防火牆底下鑽過去……"
+  },
+  "Tapi keeps {name}'s key, day and night.": {
+    "ja": "Tapi は昼も夜も {name} の鍵を守っています。",
+    "zh-TW": "Tapi 日日夜夜替 {name} 守著鑰匙。"
+  },
+  "Telepy knows no open port behind {name} yet.\n  Name what to reach (telepy forward {name} localhost:8080), or scan first: telepy lan scan {name}": {
+    "ja": "Telepy は {name} の先で開いているポートをまだ知りません。\n  接続先を指定するか（telepy forward {name} localhost:8080）、先にスキャンしてください：telepy lan scan {name}",
+    "zh-TW": "Telepy 還不知道 {name} 後面有哪些開著的 port。\n  請寫出要連到哪裡（telepy forward {name} localhost:8080），或先掃描：telepy lan scan {name}"
+  },
+  "Telepy's answer has no tunnel list; try again, or update telepy (`telepy update`).": {
+    "ja": "Telepy の応答にトンネルの一覧がありません。もう一度試すか、telepy を更新してください（`telepy update`）。",
+    "zh-TW": "Telepy 的回應裡沒有通道清單；請再試一次，或更新 telepy（`telepy update`）。"
+  },
+  "That's a reverse tunnel: nothing on the device's network had to be opened.": {
+    "ja": "これがリバーストンネルです：デバイス側のネットワークには穴ひとつ開けていません。",
+    "zh-TW": "這就是反向通道：裝置那邊的網路一個洞都不用開。"
+  },
+  "The device dialled out to Telepy; you came back in the same way.": {
+    "ja": "デバイスのほうから Telepy に電話をかけ、あなたは同じ道を通って入りました。",
+    "zh-TW": "裝置先打給 Telepy；你再沿著同一條路連進去。"
+  },
+  "The first page did not load: {e}": {
+    "ja": "最初のページを読み込めませんでした：{e}",
+    "zh-TW": "第一頁沒有載入：{e}"
+  },
+  "The forward did not come up within 30 seconds.": {
+    "ja": "30 秒以内に転送が始まりませんでした。",
+    "zh-TW": "轉發在 30 秒內都沒有建立起來。"
+  },
+  "The snippet '{0}' (id {1}) can't be written on a command line without reading as another one: a snippet is named like this one's id. Rename one of them.": {
+    "ja": "スニペット '{0}'（id {1}）はコマンドラインに書くと別のものとして読まれてしまいます：この id と同じ名前のスニペットがあります。どちらかの名前を変えてください。",
+    "zh-TW": "片段 '{0}'（id {1}）寫在指令列上會被讀成另一個：有一個片段的名稱跟它的 id 一樣。請把其中一個改名。"
+  },
+  "There are no live sessions to end.": {
+    "ja": "終了できるライブセッションはありません。",
+    "zh-TW": "沒有可以結束的即時連線。"
+  },
+  "There are no recordings to play.": {
+    "ja": "再生できる録画はありません。",
+    "zh-TW": "沒有可以播放的錄影。"
+  },
+  "There are no snippets to run on {0}. Make one in the web app (Toolbox).": {
+    "ja": "{0} で実行できるスニペットはありません。Web アプリで作ってください（ツールボックス）。",
+    "zh-TW": "沒有能在 {0} 上執行的片段。請在網頁上建立一個（工具箱）。"
+  },
+  "There are no tunnels you can use.\n  `telepy join` adds this computer as a device; `telepy join --print` prints the command that adds another one.": {
+    "ja": "使えるトンネルがありません。\n  `telepy join` でこのコンピューターをデバイスとして追加できます。`telepy join --print` は別のデバイスを追加するコマンドを表示します。",
+    "zh-TW": "沒有你能用的通道。\n  `telepy join` 會把這台電腦加成裝置；`telepy join --print` 會印出加入另一台的指令。"
+  },
+  "This snippet needs: {0}. Pass them with --var name=value.": {
+    "ja": "このスニペットに必要なもの：{0}。--var name=value で指定してください。",
+    "zh-TW": "這個片段需要：{0}。請用 --var name=value 給。"
+  },
+  "Tunnel": {
+    "ja": "トンネル",
+    "zh-TW": "通道"
+  },
+  "URL": {
+    "ja": "URL",
+    "zh-TW": "網址"
+  },
+  "URL guessed": {
+    "ja": "URL は推測",
+    "zh-TW": "網址是猜的"
+  },
+  "USER": {
+    "ja": "ユーザー",
+    "zh-TW": "使用者"
+  },
+  "Uploading {0}": {
+    "ja": "{0} をアップロード中",
+    "zh-TW": "正在上傳 {0}"
+  },
+  "Uptime": {
+    "ja": "稼働率",
+    "zh-TW": "上線率"
+  },
+  "VIA": {
+    "ja": "経由",
+    "zh-TW": "經由"
+  },
+  "WHAT": {
+    "ja": "内容",
+    "zh-TW": "內容"
+  },
+  "Write --since as 30m, 2h, 7d (back from now) or an RFC 3339 time such as 2026-10-27T09:00:00+08:00 (not '{raw}')": {
+    "ja": "--since は 30m、2h、7d（今からさかのぼる長さ）か、2026-10-27T09:00:00+08:00 のような RFC 3339 の時刻で書いてください（'{raw}' ではなく）",
+    "zh-TW": "--since 請寫成 30m、2h、7d（從現在往回算），或 RFC 3339 時間，例如 2026-10-27T09:00:00+08:00（不是 '{raw}'）"
+  },
+  "Write the device side as <tunnel>[@account]:<path>, or a LAN host behind it as <tunnel>[@account]/[login@]<host>:<path>.": {
+    "ja": "デバイス側は <tunnel>[@account]:<path>、その先の LAN ホストは <tunnel>[@account]/[login@]<host>:<path> の形で書いてください。",
+    "zh-TW": "裝置那一側請寫成 <tunnel>[@account]:<path>；它後面的區網主機寫成 <tunnel>[@account]/[login@]<host>:<path>。"
+  },
+  "Write the remote side as <tunnel>[@account]:<path>.": {
+    "ja": "リモート側は <tunnel>[@account]:<path> の形で書いてください。",
+    "zh-TW": "遠端那一側請寫成 <tunnel>[@account]:<path>。"
+  },
+  "Write variables as --var name=value.": {
+    "ja": "変数は --var name=value の形で書いてください。",
+    "zh-TW": "變數請寫成 --var name=value。"
+  },
+  "You come back in through the same tunnel.": {
+    "ja": "あなたは同じトンネルを通って入っていきます。",
+    "zh-TW": "你沿著同一條通道連進去。"
+  },
+  "You have no accounts on '{0}'. Ask its owner to allow one.": {
+    "ja": "'{0}' で使えるアカウントがありません。所有者に許可を依頼してください。",
+    "zh-TW": "你在 '{0}' 上沒有可用的帳號。請它的擁有者開放一個給你。"
+  },
+  "[{name}] waiting for approval…": {
+    "ja": "[{name}] 承認を待っています…",
+    "zh-TW": "[{name}] 正在等待核准…"
+  },
+  "accounts": {
+    "ja": "アカウント",
+    "zh-TW": "帳號"
+  },
+  "active": {
+    "ja": "有効",
+    "zh-TW": "有效"
+  },
+  "added by hand": {
+    "ja": "手動",
+    "zh-TW": "手動新增"
+  },
+  "address": {
+    "ja": "アドレス",
+    "zh-TW": "位址"
+  },
+  "bad header: {e}": {
+    "ja": "ヘッダーが不正です：{e}",
+    "zh-TW": "檔頭不對：{e}"
+  },
+  "cannot run rsync: is it installed on this computer?": {
+    "ja": "rsync を実行できません：このコンピューターにインストールされていますか？",
+    "zh-TW": "無法執行 rsync：這台電腦有安裝它嗎？"
+  },
+  "cannot run ssh (is OpenSSH installed?)": {
+    "ja": "ssh を実行できません（OpenSSH はインストールされていますか？）",
+    "zh-TW": "無法執行 ssh（有安裝 OpenSSH 嗎？）"
+  },
+  "cannot run {program} (is OpenSSH installed?)": {
+    "ja": "{program} を実行できません（OpenSSH はインストールされていますか？）",
+    "zh-TW": "無法執行 {program}（有安裝 OpenSSH 嗎？）"
+  },
+  "cannot run {program}: {err} (is OpenSSH installed?)": {
+    "ja": "{program} を実行できません：{err}（OpenSSH はインストールされていますか？）",
+    "zh-TW": "無法執行 {program}：{err}（有安裝 OpenSSH 嗎？）"
+  },
+  "check": {
+    "ja": "確認",
+    "zh-TW": "檢查"
+  },
+  "close": {
+    "ja": "閉じる",
+    "zh-TW": "關閉"
+  },
+  "connect": {
+    "ja": "接続",
+    "zh-TW": "連線"
+  },
+  "connected": {
+    "ja": "接続",
+    "zh-TW": "連線"
+  },
+  "degraded": {
+    "ja": "低下",
+    "zh-TW": "降級"
+  },
+  "device": {
+    "ja": "デバイス",
+    "zh-TW": "裝置"
+  },
+  "disk": {
+    "ja": "ディスク",
+    "zh-TW": "磁碟"
+  },
+  "download {0}": {
+    "ja": "{0} のダウンロード",
+    "zh-TW": "下載 {0}"
+  },
+  "empty recording": {
+    "ja": "録画が空です",
+    "zh-TW": "錄影是空的"
+  },
+  "end": {
+    "ja": "終了",
+    "zh-TW": "結束"
+  },
+  "error:": {
+    "ja": "エラー：",
+    "zh-TW": "錯誤："
+  },
+  "everyone's": {
+    "ja": "サイト全体",
+    "zh-TW": "全站"
+  },
+  "expired": {
+    "ja": "期限切れ",
+    "zh-TW": "已過期"
+  },
+  "firewall": {
+    "ja": "ファイアウォール",
+    "zh-TW": "防火牆"
+  },
+  "forward": {
+    "ja": "転送",
+    "zh-TW": "轉發"
+  },
+  "found by a scan": {
+    "ja": "スキャン",
+    "zh-TW": "掃描"
+  },
+  "health": {
+    "ja": "状態",
+    "zh-TW": "狀態"
+  },
+  "hostname": {
+    "ja": "ホスト名",
+    "zh-TW": "主機名稱"
+  },
+  "install": {
+    "ja": "インストール",
+    "zh-TW": "安裝"
+  },
+  "installed": {
+    "ja": "インストール済み",
+    "zh-TW": "已安裝"
+  },
+  "it stays offline until it is set up there again; delete the tunnel in Telepy if it is not coming back": {
+    "ja": "デバイス上でもう一度セットアップするまでオフラインのままです。戻ってこないなら Telepy でトンネルを削除してください",
+    "zh-TW": "在那台裝置上重新設定之前都會是離線的；如果它不會回來了，請在 Telepy 刪除這條通道"
+  },
+  "its service was uninstalled on the device {ago}": {
+    "ja": "{ago}、デバイス上でサービスがアンインストールされました",
+    "zh-TW": "{ago}，它的服務在裝置上被移除了"
+  },
+  "its service was uninstalled on the device {ago} (said from {ip})": {
+    "ja": "{ago}、デバイス上でサービスがアンインストールされました（{ip} から通知）",
+    "zh-TW": "{ago}，它的服務在裝置上被移除了（從 {ip} 回報）"
+  },
+  "kernel": {
+    "ja": "カーネル",
+    "zh-TW": "核心"
+  },
+  "labels": {
+    "ja": "ラベル",
+    "zh-TW": "標籤"
+  },
+  "lan": {
+    "ja": "LAN",
+    "zh-TW": "區網"
+  },
+  "last seen": {
+    "ja": "最終確認",
+    "zh-TW": "上次出現"
+  },
+  "latency": {
+    "ja": "遅延",
+    "zh-TW": "延遲"
+  },
+  "load": {
+    "ja": "負荷",
+    "zh-TW": "負載"
+  },
+  "localhost only": {
+    "ja": "localhost のみ",
+    "zh-TW": "只聽 localhost"
+  },
+  "may be a web page": {
+    "ja": "Web ページかもしれません",
+    "zh-TW": "可能是網頁"
+  },
+  "may edit it": {
+    "ja": "編集",
+    "zh-TW": "編輯"
+  },
+  "may manage it": {
+    "ja": "管理",
+    "zh-TW": "管理"
+  },
+  "may view it": {
+    "ja": "閲覧",
+    "zh-TW": "檢視"
+  },
+  "memory": {
+    "ja": "メモリ",
+    "zh-TW": "記憶體"
+  },
+  "mine": {
+    "ja": "自分の",
+    "zh-TW": "我的"
+  },
+  "name": {
+    "ja": "名前",
+    "zh-TW": "名稱"
+  },
+  "never connected": {
+    "ja": "未接続",
+    "zh-TW": "從未連線"
+  },
+  "no browser opener worked": {
+    "ja": "ブラウザーを開けるプログラムがありませんでした",
+    "zh-TW": "沒有能打開瀏覽器的程式"
+  },
+  "not a web page": {
+    "ja": "Web ページではありません",
+    "zh-TW": "不是網頁"
+  },
+  "not an asciicast v2 recording": {
+    "ja": "asciicast v2 の録画ではありません",
+    "zh-TW": "這不是 asciicast v2 的錄影"
+  },
+  "note": {
+    "ja": "メモ",
+    "zh-TW": "備註"
+  },
+  "nothing answered, URL guessed": {
+    "ja": "応答なし、URL は推測",
+    "zh-TW": "沒有回應，網址是猜的"
+  },
+  "now": {
+    "ja": "今",
+    "zh-TW": "現在"
+  },
+  "offline": {
+    "ja": "オフライン",
+    "zh-TW": "離線"
+  },
+  "online": {
+    "ja": "オンライン",
+    "zh-TW": "上線"
+  },
+  "os": {
+    "ja": "OS",
+    "zh-TW": "作業系統"
+  },
+  "owner": {
+    "ja": "所有者",
+    "zh-TW": "擁有者"
+  },
+  "permission": {
+    "ja": "権限",
+    "zh-TW": "權限"
+  },
+  "play": {
+    "ja": "再生",
+    "zh-TW": "播放"
+  },
+  "read": {
+    "ja": "読む",
+    "zh-TW": "讀取"
+  },
+  "read the screenshot": {
+    "ja": "スクリーンショットの読み込み",
+    "zh-TW": "讀取截圖"
+  },
+  "read {0}": {
+    "ja": "{0} の読み込み",
+    "zh-TW": "讀取 {0}"
+  },
+  "recording": {
+    "ja": "録画中",
+    "zh-TW": "錄影中"
+  },
+  "removed": {
+    "ja": "削除済み",
+    "zh-TW": "已移除"
+  },
+  "revoked": {
+    "ja": "取り消し済み",
+    "zh-TW": "已撤銷"
+  },
+  "run": {
+    "ja": "実行",
+    "zh-TW": "執行"
+  },
+  "scan": {
+    "ja": "スキャン",
+    "zh-TW": "掃描"
+  },
+  "seen from": {
+    "ja": "Telepy から見た送信元",
+    "zh-TW": "Telepy 看到的來源"
+  },
+  "show": {
+    "ja": "表示",
+    "zh-TW": "顯示"
+  },
+  "since {0}": {
+    "ja": "{0} から",
+    "zh-TW": "從 {0} 起"
+  },
+  "some accounts": {
+    "ja": "一部のアカウント",
+    "zh-TW": "部分帳號"
+  },
+  "ssh ended before the forward was up ({status}). Run with --ssh-opt -v to see why.": {
+    "ja": "転送が始まる前に ssh が終了しました（{status}）。--ssh-opt -v を付けて実行すると理由がわかります。",
+    "zh-TW": "轉發還沒建立好 ssh 就結束了（{status}）。加上 --ssh-opt -v 再執行可以看到原因。"
+  },
+  "stopped unexpectedly": {
+    "ja": "予期せず停止しました",
+    "zh-TW": "意外停止了"
+  },
+  "take it": {
+    "ja": "撮る",
+    "zh-TW": "截圖"
+  },
+  "telepy rsync sets rsync's -e itself (its ssh through Telepy); put extra ssh options in --ssh-opt before rsync's options.": {
+    "ja": "telepy rsync は rsync の -e を自分で設定します（Telepy 経由の ssh）。追加の ssh オプションは --ssh-opt に入れ、rsync のオプションより前に書いてください。",
+    "zh-TW": "telepy rsync 會自己設定 rsync 的 -e（經過 Telepy 的 ssh）；額外的 ssh 選項請放在 --ssh-opt，寫在 rsync 的選項前面。"
+  },
+  "telepy: --fallback (TELEPY_SSH_FALLBACK) does nothing now: Telepy's SSH port is tried first and its web port when that doesn't answer (--via auto); --via ssh or --via web keeps to one.": {
+    "ja": "telepy：--fallback（TELEPY_SSH_FALLBACK）は今は何もしません：まず Telepy の SSH ポートを試し、応答がなければ Web ポートを使います（--via auto）。どちらか一方だけにするには --via ssh か --via web を使ってください。",
+    "zh-TW": "telepy：--fallback（TELEPY_SSH_FALLBACK）現在沒有作用了：會先試 Telepy 的 SSH port，連不上再走網頁 port（--via auto）；要只走其中一種，請用 --via ssh 或 --via web。"
+  },
+  "telepy: ignored the ssh config block {0} from the server: it holds lines Telepy never generates.": {
+    "ja": "telepy：サーバーからの ssh config ブロック {0} を無視しました：Telepy が生成しない行が含まれています。",
+    "zh-TW": "telepy：略過伺服器給的 ssh config 區塊 {0}：裡面有 Telepy 從不產生的設定行。"
+  },
+  "this device": {
+    "ja": "このデバイス",
+    "zh-TW": "這台裝置"
+  },
+  "this tunnel asks to confirm it's you": {
+    "ja": "このトンネルでは本人確認が必要です",
+    "zh-TW": "這條通道要求確認是本人"
+  },
+  "tokens can't open sessions on it": {
+    "ja": "トークンではセッションを開けません",
+    "zh-TW": "token 不能在它上面開連線"
+  },
+  "type a name": {
+    "ja": "名前を入力",
+    "zh-TW": "輸入名稱"
+  },
+  "type a name or a label": {
+    "ja": "名前かラベルを入力",
+    "zh-TW": "輸入名稱或標籤"
+  },
+  "type a name, an address or a port": {
+    "ja": "名前、アドレス、ポートを入力",
+    "zh-TW": "輸入名稱、位址或 port"
+  },
+  "type to filter": {
+    "ja": "入力して絞り込み",
+    "zh-TW": "輸入文字篩選"
+  },
+  "upload {0}": {
+    "ja": "{0} のアップロード",
+    "zh-TW": "上傳 {0}"
+  },
+  "uptime": {
+    "ja": "稼働時間",
+    "zh-TW": "開機時間"
+  },
+  "usually a web page": {
+    "ja": "通常は Web ページ",
+    "zh-TW": "通常是網頁"
+  },
+  "warning": {
+    "ja": "警告",
+    "zh-TW": "警告"
+  },
+  "web port (WS)": {
+    "ja": "Web ポート（WS）",
+    "zh-TW": "網頁 port（WS）"
+  },
+  "web port (WSS)": {
+    "ja": "Web ポート（WSS）",
+    "zh-TW": "網頁 port（WSS）"
+  },
+  "you · Telepy": {
+    "ja": "あなた · Telepy",
+    "zh-TW": "你 · Telepy"
+  },
+  "{0} ({tunnel}; {first} has it)": {
+    "ja": "{0}（{tunnel}。{first} が使用中）",
+    "zh-TW": "{0}（{tunnel}；{first} 已經用了）"
+  },
+  "{0} has no tool that lists its ports (ss, netstat, lsof or PowerShell).": {
+    "ja": "{0} にはポートを一覧できるツール（ss、netstat、lsof、PowerShell）がありません。",
+    "zh-TW": "{0} 上沒有能列出 port 的工具（ss、netstat、lsof 或 PowerShell）。"
+  },
+  "{0} in {1}": {
+    "ja": "{0}（{1}）",
+    "zh-TW": "{0}，花了 {1}"
+  },
+  "{0} is a directory; telepy cp copies files (use `telepy scp -r` for directories).": {
+    "ja": "{0} はフォルダーです。telepy cp はファイルをコピーします（フォルダーには `telepy scp -r` を使ってください）。",
+    "zh-TW": "{0} 是資料夾；telepy cp 只複製檔案（資料夾請用 `telepy scp -r`）。"
+  },
+  "{0} is incomplete": {
+    "ja": "{0} は不完全です",
+    "zh-TW": "{0} 不完整"
+  },
+  "{0} ok": {
+    "ja": "成功 {0}",
+    "zh-TW": "{0} 個成功"
+  },
+  "{0} → {1} ({2}, zipped directory)": {
+    "ja": "{0} → {1}（{2}、zip に圧縮したフォルダー）",
+    "zh-TW": "{0} → {1}（{2}，壓縮成 zip 的資料夾）"
+  },
+  "{0}, {online} online": {
+    "ja": "{0}、オンライン {online}",
+    "zh-TW": "{0}，{online} 條上線"
+  },
+  "{0}@{1} through {2}@{3} ({4})": {
+    "ja": "{0}@{1}、{2}@{3} 経由（{4}）",
+    "zh-TW": "{0}@{1}，經過 {2}@{3}（{4}）"
+  },
+  "{a} is an rsync daemon address; telepy rsync goes over ssh: write <tunnel>[@account]:<path>.": {
+    "ja": "{a} は rsync デーモンのアドレスです。telepy rsync は ssh を使います：<tunnel>[@account]:<path> の形で書いてください。",
+    "zh-TW": "{a} 是 rsync daemon 的位址；telepy rsync 走的是 ssh：請寫成 <tunnel>[@account]:<path>。"
+  },
+  "{a} is an rsync daemon module; telepy rsync goes over ssh: write <tunnel>[@account]:<path>.": {
+    "ja": "{a} は rsync デーモンのモジュールです。telepy rsync は ssh を使います：<tunnel>[@account]:<path> の形で書いてください。",
+    "zh-TW": "{a} 是 rsync daemon 的模組；telepy rsync 走的是 ssh：請寫成 <tunnel>[@account]:<path>。"
+  },
+  "{failed} failed": {
+    "ja": "失敗 {failed}",
+    "zh-TW": "{failed} 個失敗"
+  }
+}

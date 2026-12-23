@@ -1,1 +1,366 @@
-{}
+{
+  "# host  G gateway  D this device  x not seen this time  - network / broadcast  . free": {
+    "zh-TW": "# 主機  G 閘道  D 這台裝置  x 這次沒看到  - 網路 / 廣播位址  . 空著",
+    "ja": "# ホスト  G ゲートウェイ  D このデバイス  x 今回未検出  - ネットワーク / ブロードキャスト  . 空き"
+  },
+  "--every takes 1h, 6h, 12h, 1d, 1w or off (not '{other}').": {
+    "zh-TW": "--every 可以是 1h、6h、12h、1d、1w 或 off（不是 '{other}'）。",
+    "ja": "--every には 1h、6h、12h、1d、1w、off のどれかを指定してください（'{other}' ではなく）。"
+  },
+  "A Windows device: only its ping was used.": {
+    "zh-TW": "Windows 裝置：只用了它的 ping。",
+    "ja": "Windows デバイス：ping だけを使いました。"
+  },
+  "Added {0} behind {1} (host {2}).": {
+    "zh-TW": "已在 {1} 後面加入 {0}（主機 {2}）。",
+    "ja": "{1} の先に {0} を追加しました（ホスト {2}）。"
+  },
+  "Added {0} behind {1}.": {
+    "zh-TW": "已在 {1} 後面加入 {0}。",
+    "ja": "{1} の先に {0} を追加しました。"
+  },
+  "Asking {0} through {1}…": {
+    "zh-TW": "正在經過 {1} 詢問 {0}…",
+    "ja": "{1} 経由で {0} に問い合わせ中…"
+  },
+  "Checking ports on {0}": {
+    "zh-TW": "正在檢查 {0}的 port",
+    "ja": "{0}のポートを確認中"
+  },
+  "Choose a host behind {0}": {
+    "zh-TW": "選擇 {0} 後面的主機",
+    "ja": "{0} の先のホストを選んでください"
+  },
+  "Clues": {
+    "zh-TW": "線索",
+    "ja": "手がかり"
+  },
+  "Connecting to the device…": {
+    "zh-TW": "正在連到裝置…",
+    "ja": "デバイスに接続中…"
+  },
+  "Done.": {
+    "zh-TW": "完成。",
+    "ja": "完了しました。"
+  },
+  "Done: {0}.": {
+    "zh-TW": "完成：{0}。",
+    "ja": "完了：{0}。"
+  },
+  "Finding the device's networks…": {
+    "zh-TW": "正在找裝置所在的網段…",
+    "ja": "デバイスのネットワークを確認中…"
+  },
+  "HOST": {
+    "zh-TW": "主機",
+    "ja": "ホスト"
+  },
+  "It usually takes 10–60 s to start. Then: telepy lan check {0} {1}": {
+    "zh-TW": "機器通常要 10–60 秒開機。之後：telepy lan check {0} {1}",
+    "ja": "起動には通常 10～60 秒かかります。その後：telepy lan check {0} {1}"
+  },
+  "LOGIN": {
+    "zh-TW": "登入帳號",
+    "ja": "ログイン"
+  },
+  "Last scan {at} of {nets}, gateway {gateway}.": {
+    "zh-TW": "上次掃描：{at}，範圍 {nets}，閘道 {gateway}。",
+    "ja": "前回のスキャン：{at}、範囲 {nets}、ゲートウェイ {gateway}。"
+  },
+  "Last scan {at} of {nets}.": {
+    "zh-TW": "上次掃描：{at}，範圍 {nets}。",
+    "ja": "前回のスキャン：{at}、範囲 {nets}。"
+  },
+  "Listing what the device itself listens on…": {
+    "zh-TW": "正在列出裝置自己在聽的 port…",
+    "ja": "デバイス自身が待ち受けているものを一覧中…"
+  },
+  "Looking for machines on {nets} ({n}/{total})": {
+    "zh-TW": "正在 {nets} 上找機器（{n}/{total}）",
+    "ja": "{nets} でマシンを探しています（{n}/{total}）"
+  },
+  "Looking up names…": {
+    "zh-TW": "正在查名稱…",
+    "ja": "名前を調べています…"
+  },
+  "NOTE": {
+    "zh-TW": "備註",
+    "ja": "メモ"
+  },
+  "No LAN hosts on {name} yet.\n  telepy lan scan {name} finds them.": {
+    "zh-TW": "{name} 上還沒有區網主機。\n  telepy lan scan {name} 會把它們找出來。",
+    "ja": "{name} にはまだ LAN ホストがありません。\n  telepy lan scan {name} で見つけられます。"
+  },
+  "No LAN hosts on {name} yet. Scan in the web app (Network page) or add one: telepy lan add {name} <address>": {
+    "zh-TW": "{name} 上還沒有區網主機。請在網頁上掃描（「網路拓撲」頁），或自己加一台：telepy lan add {name} <address>",
+    "ja": "{name} にはまだ LAN ホストがありません。Web アプリでスキャンするか（「ネットワーク」ページ）、追加してください：telepy lan add {name} <address>"
+  },
+  "No host '{host}' behind {name}.\n  telepy lan ls {name} lists them.": {
+    "zh-TW": "{name} 後面沒有 '{host}' 這台主機。\n  telepy lan ls {name} 會列出有哪些。",
+    "ja": "{name} の先に '{host}' というホストはありません。\n  telepy lan ls {name} で一覧できます。"
+  },
+  "No longer watching {0}.": {
+    "zh-TW": "已不再關注 {0}。",
+    "ja": "{0} の監視をやめました。"
+  },
+  "No nmap on the device (install it there for a stronger guess).": {
+    "zh-TW": "裝置上沒有 nmap（裝了會猜得更準）。",
+    "ja": "デバイスに nmap がありません（入れると推定が強くなります）。"
+  },
+  "No scanned network or LAN hosts yet.": {
+    "zh-TW": "還沒有掃描過的網段或區網主機。",
+    "ja": "スキャンしたネットワークや LAN ホストはまだありません。"
+  },
+  "No scheduled rescan for {name}. Set one with: telepy lan schedule {name} --every 6h": {
+    "zh-TW": "{name} 沒有排定的定時掃描。要設定的話：telepy lan schedule {name} --every 6h",
+    "ja": "{name} の定期スキャンはありません。設定するには：telepy lan schedule {name} --every 6h"
+  },
+  "Nothing changed since the previous scan.": {
+    "zh-TW": "跟上次掃描比起來沒有變化。",
+    "ja": "前回のスキャンから変化はありません。"
+  },
+  "Nothing conclusive.": {
+    "zh-TW": "沒有明確的結論。",
+    "ja": "はっきりした結論は出ませんでした。"
+  },
+  "Nothing to change: give --label, --user, --port, --labels or --note.": {
+    "zh-TW": "沒有要改的東西：請給 --label、--user、--port、--labels 或 --note。",
+    "ja": "変更する内容がありません：--label、--user、--port、--labels、--note のどれかを指定してください。"
+  },
+  "OPEN PORTS": {
+    "zh-TW": "開著的 PORT",
+    "ja": "開いているポート"
+  },
+  "Ports": {
+    "zh-TW": "Port",
+    "ja": "ポート"
+  },
+  "Probably a {f} system ({confidence}).": {
+    "zh-TW": "大概是 {f} 系統（{confidence}）。",
+    "ja": "おそらく {f} 系のシステムです（{confidence}）。"
+  },
+  "Recognising web pages ({n}/{total})": {
+    "zh-TW": "正在辨認網頁（{n}/{total}）",
+    "ja": "Web ページを判別中（{n}/{total}）"
+  },
+  "Removed {0} from {1}.": {
+    "zh-TW": "已從 {1} 移除 {0}。",
+    "ja": "{1} から {0} を削除しました。"
+  },
+  "Rescans {every}, next {next} (set by {by}).": {
+    "zh-TW": "{every}重新掃描一次，下次在 {next}（由 {by} 設定）。",
+    "ja": "{every}に再スキャンします。次回は {next}（{by} が設定）。"
+  },
+  "Rescans {every}, next {next}.": {
+    "zh-TW": "{every}重新掃描一次，下次在 {next}。",
+    "ja": "{every}に再スキャンします。次回は {next}。"
+  },
+  "SOURCE": {
+    "zh-TW": "來源",
+    "ja": "取得元"
+  },
+  "Sent a wake-up packet for {address} ({mac}) to {to} with {tool}.": {
+    "zh-TW": "已用 {tool} 把 {address}（{mac}）的喚醒封包送到 {to}。",
+    "ja": "{tool} で {address}（{mac}）の起動パケットを {to} に送りました。"
+  },
+  "Sent a wake-up packet for {address} ({mac}) with {tool}.": {
+    "zh-TW": "已用 {tool} 送出 {address}（{mac}）的喚醒封包。",
+    "ja": "{tool} で {address}（{mac}）に起動パケットを送りました。"
+  },
+  "Since the previous scan: {0}.": {
+    "zh-TW": "跟上次掃描比：{0}。",
+    "ja": "前回のスキャンからの変化：{0}。"
+  },
+  "Some clues point to {0} instead.": {
+    "zh-TW": "有些線索指向 {0}。",
+    "ja": "一部の手がかりは {0} を示しています。"
+  },
+  "Stopped the rescans of {0}.": {
+    "zh-TW": "已停止 {0} 的定時掃描。",
+    "ja": "{0} の定期スキャンを止めました。"
+  },
+  "The check failed: {0}": {
+    "zh-TW": "檢查失敗：{0}",
+    "ja": "確認に失敗しました：{0}"
+  },
+  "The scan failed: {0}": {
+    "zh-TW": "掃描失敗：{0}",
+    "ja": "スキャンに失敗しました：{0}"
+  },
+  "The scan is still running after 10 minutes; check the web app's Network page.": {
+    "zh-TW": "掃描過了 10 分鐘還在跑；請到網頁的「網路拓撲」頁看看。",
+    "ja": "10 分経ってもスキャンが続いています。Web アプリの「ネットワーク」ページを確認してください。"
+  },
+  "Watching {0}: you'll be told when a scan finds it gone, back or with other ports.": {
+    "zh-TW": "正在關注 {0}：掃描發現它不見、回來或 port 有變時會通知你。",
+    "ja": "{0} を監視しています：スキャンで消えた・戻った・ポートが変わったときに通知されます。"
+  },
+  "also via": {
+    "zh-TW": "也能經過",
+    "ja": "ほかの経路"
+  },
+  "ask": {
+    "zh-TW": "詢問",
+    "ja": "問い合わせ"
+  },
+  "cert: {0} (self-signed)": {
+    "zh-TW": "cert: {0}（自簽）",
+    "ja": "cert: {0}（自己署名）"
+  },
+  "every day": {
+    "zh-TW": "每天",
+    "ja": "毎日"
+  },
+  "every hour": {
+    "zh-TW": "每小時",
+    "ja": "1 時間ごと"
+  },
+  "every week": {
+    "zh-TW": "每週",
+    "ja": "毎週"
+  },
+  "every {0} hours": {
+    "zh-TW": "每 {0} 小時",
+    "ja": "{0} 時間ごと"
+  },
+  "every {s} s": {
+    "zh-TW": "每 {s} 秒",
+    "ja": "{s} 秒ごと"
+  },
+  "from {0}": {
+    "zh-TW": "依據 {0}",
+    "ja": "根拠：{0}"
+  },
+  "gateway": {
+    "zh-TW": "閘道",
+    "ja": "ゲートウェイ"
+  },
+  "high confidence": {
+    "zh-TW": "高信心",
+    "ja": "確度：高"
+  },
+  "is": {
+    "zh-TW": "是",
+    "ja": "種類"
+  },
+  "last scan": {
+    "zh-TW": "上次掃描",
+    "ja": "前回のスキャン"
+  },
+  "low confidence": {
+    "zh-TW": "低信心",
+    "ja": "確度：低"
+  },
+  "medium confidence": {
+    "zh-TW": "中等信心",
+    "ja": "確度：中"
+  },
+  "new": {
+    "zh-TW": "新出現",
+    "ja": "新規"
+  },
+  "nmap -O ran on the device.": {
+    "zh-TW": "裝置上跑了 nmap -O。",
+    "ja": "デバイスで nmap -O を実行しました。"
+  },
+  "nmap is on the device but needs root (or passwordless sudo) for -O.": {
+    "zh-TW": "裝置上有 nmap，但 -O 需要 root（或免密碼 sudo）。",
+    "ja": "デバイスに nmap はありますが、-O には root（またはパスワードなしの sudo）が必要です。"
+  },
+  "not seen": {
+    "zh-TW": "這次沒看到",
+    "ja": "今回未検出"
+  },
+  "not seen (last seen {0})": {
+    "zh-TW": "這次沒看到（上次看到：{0}）",
+    "ja": "今回未検出（最後に見えたのは {0}）"
+  },
+  "ports changed on {0} ({shown})": {
+    "zh-TW": "{0} 台的 port 有變動（{shown}）",
+    "ja": "{0} 台でポートが変化（{shown}）"
+  },
+  "ports changed on {0} ({shown}, …)": {
+    "zh-TW": "{0} 台的 port 有變動（{shown}、…）",
+    "ja": "{0} 台でポートが変化（{shown}、…）"
+  },
+  "ports since the previous scan: {ports}": {
+    "zh-TW": "跟上次掃描比，port 的變化：{ports}",
+    "ja": "前回のスキャンからのポートの変化：{ports}"
+  },
+  "remove": {
+    "zh-TW": "移除",
+    "ja": "削除"
+  },
+  "role": {
+    "zh-TW": "角色",
+    "ja": "役割"
+  },
+  "the device's default gateway": {
+    "zh-TW": "裝置的預設閘道",
+    "ja": "デバイスの既定ゲートウェイ"
+  },
+  "this device: what the device itself listens on (reached at localhost on it)": {
+    "zh-TW": "這台裝置：裝置自己在聽的 port（在它上面用 localhost 連）",
+    "ja": "このデバイス：デバイス自身が待ち受けているもの（デバイス上の localhost で接続）"
+  },
+  "unknown": {
+    "zh-TW": "不明",
+    "ja": "不明"
+  },
+  "vendor": {
+    "zh-TW": "廠商",
+    "ja": "ベンダー"
+  },
+  "watch": {
+    "zh-TW": "關注",
+    "ja": "監視"
+  },
+  "watched": {
+    "zh-TW": "關注中",
+    "ja": "監視中"
+  },
+  "web": {
+    "zh-TW": "網頁",
+    "ja": "Web"
+  },
+  "you are told when a scan finds it gone, back or with other ports": {
+    "zh-TW": "掃描發現它不見、回來或 port 有變時會通知你",
+    "ja": "スキャンで消えた・戻った・ポートが変わったときに通知されます"
+  },
+  "{0}  {used} used, {free} free": {
+    "zh-TW": "{0}  已用 {used}，空著 {free}",
+    "ja": "{0}  使用中 {used}、空き {free}"
+  },
+  "{0} answered: ports {1}.": {
+    "zh-TW": "{0} 有回應：port {1}。",
+    "ja": "{0} が応答しました：ポート {1}。"
+  },
+  "{0} didn't answer on any of the ports tried.": {
+    "zh-TW": "{0} 在試過的 port 上都沒有回應。",
+    "ja": "{0} は試したどのポートにも応答しませんでした。"
+  },
+  "{0} new ({1})": {
+    "zh-TW": "新出現 {0} 台（{1}）",
+    "ja": "新規 {0} 台（{1}）"
+  },
+  "{0} not seen ({1})": {
+    "zh-TW": "{0} 台沒看到（{1}）",
+    "ja": "未検出 {0} 台（{1}）"
+  },
+  "{0}, checked {1} by {2}": {
+    "zh-TW": "{0}，{1} 由 {2} 檢查",
+    "ja": "{0}、{1} に {2} が確認"
+  },
+  "{line} The last run failed: {error}": {
+    "zh-TW": "{line}上次執行失敗：{error}",
+    "ja": "{line}前回の実行は失敗しました：{error}"
+  },
+  "{other} confidence": {
+    "zh-TW": "信心：{other}",
+    "ja": "確度：{other}"
+  },
+  "{shown} +{0} more": {
+    "zh-TW": "{shown}，還有 {0} 個",
+    "ja": "{shown} ほか {0} 件"
+  }
+}

@@ -21,7 +21,7 @@ fn session_rows(list: &[Value], now: i64) -> Vec<pick::Row> {
 /// `recordings play` 選單的列（伺服器給的順序：新的在前）。/ The rows of the menu of `recordings play` (the server's order: newest first).
 fn recording_rows(list: &[Value], now: i64) -> Vec<pick::Row> {
     let length = |r: &Value| match r["live"].as_bool() {
-        Some(true) => "recording".to_string(),
+        Some(true) => ts!("recording").to_string(),
         _ => {
             let secs = r["duration_ms"].as_i64().unwrap_or(0) / 1000;
             format!("{}m{:02}s", secs / 60, secs % 60)
@@ -36,29 +36,29 @@ pub(crate) fn sessions(api: &Api, a: &SessionsArgs) -> Result<()> {
         let id = match id {
             Some(id) => id.to_string(),
             None => {
-                let v = ui::wait("Reading the live sessions", || api.get("/api/sessions"))?;
+                let v = ui::wait(ts!("Reading the live sessions"), || api.get("/api/sessions"))?;
                 let list = v.at("sessions").as_array().cloned().unwrap_or_default();
                 // 沒有東西可以選：跟沒有裝置可選一樣，說出來、算沒做成。/ Nothing to pick from: said, and not done, as with no device to pick.
                 if list.is_empty() {
-                    bail!("There are no live sessions to end.");
+                    bail!(ts!("There are no live sessions to end."));
                 }
-                let at = choose::one_of("End a live session", "end", noun::SESSION, &["TUNNEL", "USER", "KIND", "IP", "SINCE", "CLIENT", "ID"], session_rows(&list, now()))?;
+                let at = choose::one_of(ts!("End a live session"), ts!("end"), noun::SESSION, &[ts!("TUNNEL"), ts!("USER"), ts!("KIND"), ts!("IP"), ts!("SINCE"), ts!("CLIENT"), ts!("ID")], session_rows(&list, now()))?;
                 let id = list.get(at).map(|e| e["id"].to_string()).ok_or(pick::Cancelled)?;
                 choose::say(&["sessions", "end"], None, std::slice::from_ref(&id));
                 id
             }
         };
-        ui::wait("Ending it", || api.json(Method::DELETE, &format!("/api/sessions/{id}"), None)).map_err(|e| api::listed_by(e, "telepy sessions"))?;
-        ui::say(ui::Mark::Ok, &format!("Ended session {id}."));
+        ui::wait(ts!("Ending it"), || api.json(Method::DELETE, &format!("/api/sessions/{id}"), None)).map_err(|e| api::listed_by(e, "telepy sessions"))?;
+        ui::say(ui::Mark::Ok, &tr!("Ended session {id}."));
         return Ok(());
     }
-    let v = ui::wait("Reading the live sessions", || api.get("/api/sessions"))?;
+    let v = ui::wait(ts!("Reading the live sessions"), || api.get("/api/sessions"))?;
     let list = v.at("sessions").as_array().cloned().unwrap_or_default();
     if a.json || matches!(a.action, Some(SessionsAction::Ls { json: true })) {
         return print_json(&Value::Array(list));
     }
     if list.is_empty() {
-        ui::say(ui::Mark::Off, "No live sessions.");
+        ui::say(ui::Mark::Off, ts!("No live sessions."));
         return Ok(());
     }
     let n = now();
@@ -78,7 +78,7 @@ pub(crate) fn sessions(api: &Api, a: &SessionsArgs) -> Result<()> {
         })
         .collect();
     // VIA 加在最後：照欄位位置讀的腳本不受影響。/ VIA goes last, so scripts reading columns by position are unaffected.
-    print_table(&["ID", "TUNNEL", "USER", "KIND", "IP", "SINCE", "CLIENT", "VIA"], &rows, plain);
+    print_table(&[ts!("ID"), ts!("TUNNEL"), ts!("USER"), ts!("KIND"), ts!("IP"), ts!("SINCE"), ts!("CLIENT"), ts!("VIA")], &rows, plain);
     Ok(())
 }
 
@@ -86,9 +86,9 @@ pub(crate) fn sessions(api: &Api, a: &SessionsArgs) -> Result<()> {
 /// Which of Telepy's ports a laptop's ssh came in on (a live session's `via`); empty for other kinds.
 fn via_words(via: &str) -> &'static str {
     match via {
-        "ssh" => "SSH port",
-        "wss" => "web port (WSS)",
-        "ws" => "web port (WS)",
+        "ssh" => ts!("SSH port"),
+        "wss" => ts!("web port (WSS)"),
+        "ws" => ts!("web port (WS)"),
         _ => "",
     }
 }
@@ -102,14 +102,14 @@ pub(crate) fn recordings(api: &Api, a: RecordingsArgs) -> Result<i32> {
                 let (t, _) = resolve(&d.tunnels, &tn)?;
                 path = format!("{path}?tunnel_id={}", t.at("id"));
             }
-            let v = ui::wait("Reading the recordings", || api.get(&path))?;
+            let v = ui::wait(ts!("Reading the recordings"), || api.get(&path))?;
             let list = v.at("recordings").as_array().cloned().unwrap_or_default();
             if as_json {
                 print_json(&Value::Array(list))?;
                 return Ok(0);
             }
             if list.is_empty() {
-                ui::say(ui::Mark::Off, "No recordings.");
+                ui::say(ui::Mark::Off, ts!("No recordings."));
                 return Ok(0);
             }
             let n = now();
@@ -123,35 +123,35 @@ pub(crate) fn recordings(api: &Api, a: RecordingsArgs) -> Result<i32> {
                         s(&r["user"], "username").to_string(),
                         s(r, "os_user").to_string(),
                         table::ago(r["started_at"].as_str(), n),
-                        if r["live"].as_bool() == Some(true) { "recording".into() } else { format!("{}m{:02}s", secs / 60, secs % 60) },
+                        if r["live"].as_bool() == Some(true) { ts!("recording").into() } else { format!("{}m{:02}s", secs / 60, secs % 60) },
                     ]
                 })
                 .collect();
-            print_table(&["ID", "TUNNEL", "USER", "ACCOUNT", "STARTED", "LENGTH"], &rows, plain);
+            print_table(&[ts!("ID"), ts!("TUNNEL"), ts!("USER"), ts!("ACCOUNT"), ts!("STARTED"), ts!("LENGTH")], &rows, plain);
             Ok(0)
         }
         RecordingsAction::Play { id, speed, idle_limit } => {
             let id = match id {
                 Some(id) => id.to_string(),
                 None => {
-                    let v = ui::wait("Reading the recordings", || api.get("/api/recordings"))?;
+                    let v = ui::wait(ts!("Reading the recordings"), || api.get("/api/recordings"))?;
                     let list = v.at("recordings").as_array().cloned().unwrap_or_default();
                     if list.is_empty() {
-                        bail!("There are no recordings to play.");
+                        bail!(ts!("There are no recordings to play."));
                     }
-                    let at = choose::one_of("Play a recording", "play", noun::RECORDING, &["TUNNEL", "USER", "ACCOUNT", "STARTED", "LENGTH", "ID"], recording_rows(&list, now()))?;
+                    let at = choose::one_of(ts!("Play a recording"), ts!("play"), noun::RECORDING, &[ts!("TUNNEL"), ts!("USER"), ts!("ACCOUNT"), ts!("STARTED"), ts!("LENGTH"), ts!("ID")], recording_rows(&list, now()))?;
                     let id = list.get(at).map(|r| r["id"].to_string()).ok_or(pick::Cancelled)?;
                     choose::say(&["recordings", "play"], None, std::slice::from_ref(&id));
                     id
                 }
             };
-            let res = ui::wait("Fetching the recording", || api.send(Method::GET, &format!("/api/recordings/{id}/cast"), None, None))?;
+            let res = ui::wait(ts!("Fetching the recording"), || api.send(Method::GET, &format!("/api/recordings/{id}/cast"), None, None))?;
             if res.status().as_u16() >= 400 {
                 return Err(api::listed_by(api::failure(res), "telepy recordings ls"));
             }
             let c = cast::parse(&res.text()?).map_err(|e| anyhow!(e))?;
             if std::io::stdout().is_terminal() {
-                eoutln!("Playing recording {id} ({}x{}); Ctrl+C stops.", c.width, c.height);
+                eoutln!("{}", tr!("Playing recording {id} ({}x{}); Ctrl+C stops.", c.width, c.height));
             }
             for ((_, data), wait) in c.events.iter().zip(cast::schedule(&c.events, speed, idle_limit)) {
                 // 錄影檔裡的時間是別人的資料：算不出來的等待（太大、不是數字）就不等。/ The file's times are someone
@@ -181,11 +181,11 @@ pub(crate) fn snippet_list(api: &Api, a: SnippetsArgs) -> Result<()> {
         return print_json(&Value::Array(v));
     }
     if v.is_empty() {
-        ui::say(ui::Mark::Off, "No snippets.");
+        ui::say(ui::Mark::Off, ts!("No snippets."));
         return Ok(());
     }
-    let rows: Vec<Vec<String>> = v.iter().map(|x| vec![x["id"].to_string(), s(x, "scope").into(), s(x, "name").into(), s(x, "command").replace('\n', " ⏎ ")]).collect();
-    print_table(&["ID", "SCOPE", "NAME", "COMMAND"], &rows, plain);
+    let rows: Vec<Vec<String>> = v.iter().map(|x| vec![x["id"].to_string(), lang::value::snippet(s(x, "scope")).into(), s(x, "name").into(), s(x, "command").replace('\n', " ⏎ ")]).collect();
+    print_table(&[ts!("ID"), ts!("SCOPE"), ts!("NAME"), ts!("COMMAND")], &rows, plain);
     Ok(())
 }
 
@@ -206,7 +206,7 @@ fn snippets_of(api: &Api, tunnel: Option<&Value>) -> Result<Vec<Value>> {
         Some(t) => format!("/api/snippets?tunnel_id={}", t.at("id")),
         None => "/api/snippets".to_string(),
     };
-    Ok(ui::wait("Reading the toolbox", || api.get(&path))?.at("snippets").as_array().cloned().unwrap_or_default())
+    Ok(ui::wait(ts!("Reading the toolbox"), || api.get(&path))?.at("snippets").as_array().cloned().unwrap_or_default())
 }
 
 /// `telepy run <字>` 指的是哪一個 snippet：清單裡第一個名稱或編號是這個字的。/ Which snippet `telepy run <word>` names: the first of the list whose name or id is that word.
@@ -220,7 +220,7 @@ fn snippet_rows(list: &[Value]) -> Vec<pick::Row> {
     let cell = |text: String| pick::Cell { text, style: color::DIM, right: false };
     let row = |x: &Value| {
         let command = s(x, "command").replace('\n', " ⏎ ");
-        pick::Row { name: s(x, "name").to_string(), cells: vec![cell(s(x, "scope").to_string()), cell(command.clone())], words: vec![s(x, "scope").to_string(), command], enabled: true }
+        pick::Row { name: s(x, "name").to_string(), cells: vec![cell(lang::value::snippet(s(x, "scope")).to_string()), cell(command.clone())], words: vec![lang::value::snippet(s(x, "scope")).to_string(), command], enabled: true }
     };
     list.iter().map(row).collect()
 }
@@ -244,18 +244,18 @@ pub(crate) fn run_snippet(api: &Api, a: &RunArgs) -> Result<i32> {
         Some(named) => named.clone(),
         None => {
             if list.is_empty() {
-                bail!("There are no snippets to run on {}. Make one in the web app (Toolbox).", name_of(&t));
+                bail!(tr!("There are no snippets to run on {}. Make one in the web app (Toolbox).", name_of(&t)));
             }
-            let at = choose::one_of(&format!("Choose a snippet to run on {}", name_of(&t)), "run", noun::SNIPPET, &["NAME", "SCOPE", "COMMAND"], snippet_rows(&list))?;
+            let at = choose::one_of(&tr!("Choose a snippet to run on {}", name_of(&t)), ts!("run"), noun::SNIPPET, &[ts!("NAME"), ts!("SCOPE"), ts!("COMMAND")], snippet_rows(&list))?;
             let x = list.get(at).ok_or(pick::Cancelled)?;
             // 名稱讀不回這一個（重複、或是別個的編號）就用編號；連編號都讀成別個就說出來，不跑另一個。
             // The id when the name doesn't read back as this one (taken twice, or another's id); when the id reads as another too, that is said: never another snippet.
             let same = |w: &String| snippet_named(&list, w).is_some_and(|found| found["id"] == x["id"]);
             let written = [s(x, "name").to_string(), x["id"].to_string()].into_iter().find(same);
-            written.ok_or_else(|| anyhow!("The snippet '{}' (id {}) can't be written on a command line without reading as another one: a snippet is named like this one's id. Rename one of them.", s(x, "name"), x["id"]))?
+            written.ok_or_else(|| anyhow!(tr!("The snippet '{}' (id {}) can't be written on a command line without reading as another one: a snippet is named like this one's id. Rename one of them.", s(x, "name"), x["id"])))?
         }
     };
-    let snip = snippet_named(&list, &wanted).ok_or_else(|| anyhow!("No snippet called '{wanted}'. See `telepy snippets ls --tunnel {}`.", name_of(&t)))?;
+    let snip = snippet_named(&list, &wanted).ok_or_else(|| anyhow!(tr!("No snippet called '{wanted}'. See `telepy snippets ls --tunnel {}`.", name_of(&t))))?;
     if picked.is_some() || a.snippet.is_none() {
         // 選的那一台接在 snippet 後面；寫不出來就只說為什麼，照樣在它上面跑。/ The picked device goes after the
         // snippet; when it can't be written only that is said, and it still runs there.
@@ -270,20 +270,20 @@ pub(crate) fn run_snippet(api: &Api, a: &RunArgs) -> Result<i32> {
         }
     }
     for kv in &a.vars {
-        let (k, v) = kv.split_once('=').ok_or_else(|| anyhow!("Write variables as --var name=value."))?;
+        let (k, v) = kv.split_once('=').ok_or_else(|| anyhow!(ts!("Write variables as --var name=value.")))?;
         vars.insert(k.to_string(), v.to_string());
     }
     let missing: Vec<&str> = snip["variables"].as_array().map(|a| a.iter().map(|v| s(v, "name")).filter(|n| !vars.contains_key(*n)).collect()).unwrap_or_default();
     if !missing.is_empty() {
-        bail!("This snippet needs: {}. Pass them with --var name=value.", missing.join(", "));
+        bail!(tr!("This snippet needs: {}. Pass them with --var name=value.", missing.join(ts!(", "))));
     }
     let command = snippets::substitute(s(snip, "command"), &vars);
     if snip["confirm"].as_bool() == Some(true) && !a.yes {
-        eout!("Run on {}?\n  {command}\n[y/N] ", name_of(&t));
+        eout!("{}", tr!("Run on {}?\n  {command}\n[y/N] ", name_of(&t)));
         let mut answer = String::new();
         std::io::stdin().read_line(&mut answer)?;
         if !matches!(answer.trim(), "y" | "Y" | "yes") {
-            ui::say(ui::Mark::Off, "Not run.");
+            ui::say(ui::Mark::Off, ts!("Not run."));
             return Ok(1);
         }
     }

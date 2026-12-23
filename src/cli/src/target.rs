@@ -85,11 +85,11 @@ fn alike<'a>(typed: &str, names: &[&'a str]) -> Vec<&'a str> {
 /// 有哪些可以用：太多就只列前幾個。/ What there is to choose from; only the first few when there are many.
 pub fn listed(names: &[&str]) -> String {
     let more = names.len().saturating_sub(LISTED);
-    let first = names.iter().take(LISTED).copied().collect::<Vec<_>>().join(", ");
+    let first = names.iter().take(LISTED).copied().collect::<Vec<_>>().join(ts!(", "));
     match (names.is_empty(), more) {
-        (true, _) => "(none)".into(),
+        (true, _) => ts!("(none)").into(),
         (_, 0) => first,
-        _ => format!("{first} and {more} more (telepy ls lists them)"),
+        _ => tr!("{first} and {more} more (telepy ls lists them)"),
     }
 }
 
@@ -97,11 +97,11 @@ pub fn listed(names: &[&str]) -> String {
 /// What is said of a tunnel name that isn't there: which ones it is like, then what there is. Only a hint; none is ever used instead.
 pub fn unknown(what: &str, typed: &str, names: &[&str]) -> String {
     let near = alike(typed, names);
-    let have = format!("You can use: {}", listed(names));
+    let have = tr!("You can use: {}", listed(names));
     match near.split_last() {
-        None => format!("{what}. {have}"),
-        Some((last, [])) => format!("{what}. Did you mean {last}?\n  {have}"),
-        Some((last, before)) => format!("{what}. Did you mean {} or {last}?\n  {have}", before.join(", ")),
+        None => tr!("{what}. {have}"),
+        Some((last, [])) => tr!("{what}. Did you mean {last}?\n  {have}"),
+        Some((last, before)) => tr!("{what}. Did you mean {} or {last}?\n  {have}", before.join(ts!(", "))),
     }
 }
 

@@ -103,18 +103,17 @@ pub fn token_from(source: Option<&'static str>) {
 
 /// Telepy 不收這個登入時怎麼辦。/ What to do when Telepy refuses this sign-in.
 fn sign_in_advice(how: &SignIn) -> String {
-    const NEW: &str = "Make a new one: personal tokens on the API page, tunnel tokens on the tunnel's page (Access)";
     match how {
-        SignIn::Given(source) => format!("The token from {source} has expired, was revoked or is wrong. {NEW}."),
-        SignIn::StoredToken { server } => format!("The stored token has expired, was revoked or is wrong. {NEW}, then run `telepy login {server} --with-token <token>`."),
-        SignIn::Browser { server } => format!("Sign in again: telepy login {server}"),
+        SignIn::Given(source) => tr!("The token from {source} has expired, was revoked or is wrong. Make a new one: personal tokens on the API page, tunnel tokens on the tunnel's page (Access)."),
+        SignIn::StoredToken { server } => tr!("The stored token has expired, was revoked or is wrong. Make a new one: personal tokens on the API page, tunnel tokens on the tunnel's page (Access), then run `telepy login {server} --with-token <token>`."),
+        SignIn::Browser { server } => tr!("Sign in again: telepy login {server}"),
     }
 }
 
 /// 用代號找不到（404）時，說哪個指令列得出來；其他錯誤原樣。/ When an id isn't there (404), say which command lists them; any other error as it is.
 pub fn listed_by(e: anyhow::Error, command: &str) -> anyhow::Error {
     match e.downcast_ref::<HttpError>() {
-        Some(h) if h.status == 404 => Explained { status: 404, message: format!("{h}\n  {command} lists them.") }.into(),
+        Some(h) if h.status == 404 => Explained { status: 404, message: tr!("{h}\n  {command} lists them.") }.into(),
         _ => e,
     }
 }
@@ -127,25 +126,27 @@ fn login_command() -> String {
     }
 }
 
-/// 是網頁的話，怎麼稱呼它：只拿標題。/ What to call a body that is a web page: only its title.
-fn web_page(body: &str) -> Option<String> {
+/// 是網頁的話：Some(它的標題)，沒有標題是 Some(None)。/ When the body is a web page: Some(its title), Some(None) without one.
+fn web_page(body: &str) -> Option<Option<String>> {
     let body = body.trim();
     let lower = body.to_ascii_lowercase();
     body.starts_with('<').then(|| {
         let title = lower.find("<title").and_then(|at| at.checked_add(body.get(at..)?.find('>')?.saturating_add(1)));
         let title = title.and_then(|from| body.get(from..from.checked_add(lower.get(from..)?.find("</title")?)?)).map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "));
-        title.filter(|t| !t.is_empty()).map_or_else(|| "a web page".to_string(), |t| format!("a web page (\"{}\")", crate::ui::clip(&t, 80)))
+        title.filter(|t| !t.is_empty()).map(|t| crate::ui::clip(&t, 80))
     })
 }
 
 /// 不是 Telepy 寫的回答（前面的代理的錯誤頁、純文字）裡看得懂的部分。
 /// What can be said of an answer Telepy didn't write (a proxy's error page, plain text).
 fn not_ours(body: &str) -> String {
-    if let Some(page) = web_page(body) {
-        return format!("something in front of Telepy answered with {page}");
-    }
     let line = body.split_whitespace().collect::<Vec<_>>().join(" ");
-    if line.is_empty() { "the server gave no reason".into() } else { crate::ui::clip(&line, 200) }
+    match web_page(body) {
+        Some(Some(title)) => tr!("something in front of Telepy answered with a web page (\"{title}\")"),
+        Some(None) => ts!("something in front of Telepy answered with a web page").to_string(),
+        None if line.is_empty() => ts!("the server gave no reason").into(),
+        None => crate::ui::clip(&line, 200),
+    }
 }
 
 impl std::fmt::Display for HttpError {
@@ -163,14 +164,14 @@ impl std::fmt::Display for HttpError {
         });
         write!(f, "{msg} (HTTP {})", self.status)?;
         match (self.status, self.body.get("code").and_then(Value::as_str)) {
-            (_, Some("token_scope")) => write!(f, "\n  This sign-in lacks that permission. Run `{}` again and leave it ticked on the approval page; an API token needs it ticked when it is created.", login_command()),
-            (_, Some("token_route")) => write!(f, "\n  Tokens can't do this; use the Telepy web app."),
-            (_, Some("token_tunnels")) => write!(f, "\n  The token is limited to some tunnels; this needs a token without a tunnel limit."),
-            (_, Some("admin_only")) => write!(f, "\n  Only admins can see everyone's; leave out --all / --user."),
-            (_, Some("step_up_required")) => write!(f, "\n  This tunnel asks you to confirm it's you in the web app; tokens can't."),
+            (_, Some("token_scope")) => write!(f, "\n  {}", tr!("This sign-in lacks that permission. Run `{}` again and leave it ticked on the approval page; an API token needs it ticked when it is created.", login_command())),
+            (_, Some("token_route")) => write!(f, "\n  {}", ts!("Tokens can't do this; use the Telepy web app.")),
+            (_, Some("token_tunnels")) => write!(f, "\n  {}", ts!("The token is limited to some tunnels; this needs a token without a tunnel limit.")),
+            (_, Some("admin_only")) => write!(f, "\n  {}", ts!("Only admins can see everyone's; leave out --all / --user.")),
+            (_, Some("step_up_required")) => write!(f, "\n  {}", ts!("This tunnel asks you to confirm it's you in the web app; tokens can't.")),
             (401, _) => SIGN_IN.get().map_or(Ok(()), |how| write!(f, "\n  {}", sign_in_advice(how))),
             // 沒有說明的 502–504：代理找不到後面的 Telepy。/ A 502-504 without a reason of Telepy's own: the proxy can't get to it.
-            (502..=504, None) if !self.body.is_object() => write!(f, "\n  Telepy may be restarting; try again in a moment."),
+            (502..=504, None) if !self.body.is_object() => write!(f, "\n  {}", ts!("Telepy may be restarting; try again in a moment.")),
             _ => Ok(()),
         }
     }
@@ -192,20 +193,20 @@ impl Api {
     pub fn open(server: Option<&str>, token: Option<&str>) -> Result<Api> {
         let http = http_client()?;
         if let Some(t) = token.filter(|t| !t.is_empty()) {
-            let server = server.map(creds::normalize_server).or_else(|| creds::load_profile().map(|p| p.server)).ok_or_else(|| anyhow!("Which server? Pass --server <url> or set TELEPY_URL."))?;
+            let server = server.map(creds::normalize_server).or_else(|| creds::load_profile().map(|p| p.server)).ok_or_else(|| anyhow!(ts!("Which server? Pass --server <url> or set TELEPY_URL.")))?;
             let _ = SIGN_IN.set(SignIn::Given(TOKEN_FROM.get().copied().unwrap_or("--token")));
             return Ok(Api { server, http, auth: Mutex::new(Auth::Token(t.to_string())), persist: false });
         }
         let profile = creds::load_profile().ok_or_else(|| match server.map(creds::normalize_server) {
-            Some(server) => anyhow!("Not signed in. Run `telepy login {server}` first."),
-            None => anyhow!("Not signed in. Run `telepy login <url>` first."),
+            Some(server) => anyhow!(tr!("Not signed in. Run `telepy login {server}` first.")),
+            None => anyhow!(ts!("Not signed in. Run `telepy login <url>` first.")),
         })?;
         if let Some(s) = server.map(creds::normalize_server) {
             if s != profile.server {
-                bail!("You are signed in to {}, not {s}. Run `telepy login {s}`.", profile.server);
+                bail!(tr!("You are signed in to {}, not {s}. Run `telepy login {s}`.", profile.server));
             }
         }
-        let secret = creds::load_secret(&profile.server).ok_or_else(|| anyhow!("The stored sign-in for {} is gone. Run `telepy login {}` again.", profile.server, profile.server))?;
+        let secret = creds::load_secret(&profile.server).ok_or_else(|| anyhow!(tr!("The stored sign-in for {server} is gone. Run `telepy login {server}` again.", server = profile.server)))?;
         let auth = match profile.kind {
             Kind::Token => Auth::Token(secret.access),
             Kind::Oauth => Auth::Oauth { secret, client_id: profile.client_id.clone().unwrap_or_default() },
@@ -326,23 +327,27 @@ pub fn let_renewal_finish() {
     }
 }
 
-/// token 快到期（≤ 7 天）時要說的兩句：(什麼時候到期, 怎麼辦)；還早、已過、看不懂 = None。純函式。
-/// The two sentences for a token that expires within 7 days: (when it ends, what to do); None when it is far off,
-/// past or unreadable. Pure.
-pub fn expiry_parts(expires: &str, now: i64) -> Option<(String, &'static str)> {
+/// token 快到期（≤ 7 天）時：(還剩幾天，不到一天算 1, 到期的日子)；還早、已過、看不懂 = None。純函式。
+/// For a token that expires within 7 days: (the days left, under one counting as 1, the date it ends); None when it is
+/// far off, past or unreadable. Pure.
+pub fn expiry_parts(expires: &str, now: i64) -> Option<(i64, String)> {
     let at = crate::table::parse_iso(expires)?;
     let left = at.saturating_sub(now);
     if left <= 0 || left > 7 * 86_400 {
         return None;
     }
-    let days = left.saturating_add(86_399) / 86_400;
-    let when = if days <= 1 { "within a day".to_string() } else { format!("in {days} days") };
-    Some((format!("this API token expires {when} ({})", expires.get(..10).unwrap_or(expires)), "Make a new one before then: personal tokens on the API page, tunnel tokens on the tunnel's page (Access)."))
+    Some((left.saturating_add(86_399) / 86_400, expires.get(..10).unwrap_or(expires).to_string()))
 }
 
-/// 給腳本、CI 紀錄的那一行（跟以前一字不差）。/ The one line scripts and CI logs get (to the letter what it always was).
+/// 怎麼辦。/ What to do.
+const EXPIRY_TODO: &str = "Make a new one before then: personal tokens on the API page, tunnel tokens on the tunnel's page (Access).";
+
+/// 給腳本、CI 紀錄的那一行（跟以前一字不差；腳本拿到的一定是英文）。/ The one line scripts and CI logs get (to the letter what it always was; a script always gets English).
 pub fn expiry_notice(expires: &str, now: i64) -> Option<String> {
-    expiry_parts(expires, now).map(|(what, todo)| format!("telepy: note: {what}. {todo}"))
+    expiry_parts(expires, now).map(|(days, date)| {
+        let when = if days <= 1 { "within a day".to_string() } else { format!("in {days} days") };
+        format!("telepy: note: this API token expires {when} ({date}). {EXPIRY_TODO}")
+    })
 }
 
 static EXPIRY_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -355,21 +360,18 @@ static EXPIRY_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 fn note_expiry(res: &Response) {
     let Some(at) = res.headers().get("telepy-token-expires").and_then(|v| v.to_str().ok()) else { return };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-    let Some((what, todo)) = expiry_parts(at, now) else { return };
+    let Some((days, date)) = expiry_parts(at, now) else { return };
     if EXPIRY_SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return;
     }
     if crate::ui::human_err() {
         crate::ui::over_spinner(|| {
-            let mut sentence = what.clone();
-            if let Some(first) = sentence.get(..1).map(str::to_uppercase) {
-                sentence.replace_range(..1, &first);
-            }
-            crate::ui::say(crate::ui::Mark::Warn, &format!("{sentence}."));
-            crate::ui::hint(todo);
+            let sentence = if days <= 1 { tr!("This API token expires within a day ({date}).") } else { tr!("This API token expires in {days} days ({date}).") };
+            crate::ui::say(crate::ui::Mark::Warn, &sentence);
+            crate::ui::hint(ts!("Make a new one before then: personal tokens on the API page, tunnel tokens on the tunnel's page (Access)."));
         });
-    } else {
-        eoutln!("{}", crate::color::err(crate::color::WARN, &format!("telepy: note: {what}. {todo}")));
+    } else if let Some(line) = expiry_notice(at, now) {
+        eoutln!("{}", crate::color::err(crate::color::WARN, &line));
     }
 }
 
@@ -390,12 +392,14 @@ pub fn read_as(res: Response, raw: bool) -> Result<Value> {
     }
     // 成功的回應沒讀完（連線中途斷了）：拿到的一半不能當成整份。/ A success whose body was cut off: half an answer is not the answer.
     if let Some(e) = cut {
-        bail!("the answer from Telepy was cut off ({e}); try again");
+        bail!(tr!("the answer from Telepy was cut off ({e}); try again"));
     }
     // 200 的網頁：網址不是 Telepy 的（登入頁、別的網站）。/ A web page with a 200: the address isn't Telepy's (a captive portal, another site).
     if let Value::String(page) = &body {
-        if let Some(page) = web_page(page) {
-            bail!("{at} answered with {}, not with Telepy's API.\n  Check the address of the server.", crate::clean::line(&page));
+        match web_page(page) {
+            Some(Some(title)) => bail!(tr!("{at} answered with a web page (\"{}\"), not with Telepy's API.\n  Check the address of the server.", crate::clean::line(&title))),
+            Some(None) => bail!(tr!("{at} answered with a web page, not with Telepy's API.\n  Check the address of the server.")),
+            None => {}
         }
     }
     Ok(body)
@@ -437,9 +441,9 @@ pub fn refresh(http: &Client, server: &str, client_id: &str, refresh_token: &str
     let v = read(res).map_err(|e| {
         // 4xx = 伺服器說這個登入不行了；其他（5xx、讀不懂的回應）可能只是一時的，登入還在。/ A 4xx is the server's no; the rest may pass, and the sign-in is still there.
         match e.downcast_ref::<HttpError>() {
-            Some(h) if (400..500).contains(&h.status) => anyhow::Error::new(SignInGone(format!("Your sign-in expired ({}). Run `telepy login {server}` again.", said_plainly(h)))),
-            Some(h) => anyhow!("Your sign-in could not be renewed just now: {}\n  You are still signed in; try again in a moment.", said_plainly(h)),
-            None => anyhow!("Your sign-in could not be renewed just now: {e}\n  You are still signed in; try again in a moment."),
+            Some(h) if (400..500).contains(&h.status) => anyhow::Error::new(SignInGone(tr!("Your sign-in expired ({}). Run `telepy login {server}` again.", said_plainly(h)))),
+            Some(h) => anyhow!(tr!("Your sign-in could not be renewed just now: {}\n  You are still signed in; try again in a moment.", said_plainly(h))),
+            None => anyhow!(tr!("Your sign-in could not be renewed just now: {e}\n  You are still signed in; try again in a moment.")),
         }
     })?;
     secret_from_token_response(&v)

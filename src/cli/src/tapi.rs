@@ -175,7 +175,10 @@ pub fn strip_ansi(s: &str) -> String {
 pub const W: usize = 64;
 const FPS: u64 = 12;
 
-pub const EXPLAIN: [&str; 2] = ["The device dialled out to Telepy; you came back in the same way.", "That's a reverse tunnel: nothing on the device's network had to be opened."];
+/// 動畫之後的兩句。/ The two sentences after the animation.
+pub fn explain() -> [&'static str; 2] {
+    [ts!("The device dialled out to Telepy; you came back in the same way."), ts!("That's a reverse tunnel: nothing on the device's network had to be opened.")]
+}
 
 /// 場景的各列與各欄，全部從圖的大小算出來（換圖不用改這裡）。
 /// Rows and columns of the scene, all derived from the sprite sizes (new art needs no change here).
@@ -234,13 +237,23 @@ impl Grid {
         Grid { cells: vec![vec![None; W]; h] }
     }
 
+    /// 一個寬字（中日文）佔兩格：第二格留空字串，一列才不會比 [`W`] 寬。/ A wide character (Chinese, Japanese) takes
+    /// two cells: the second holds an empty string, so no row gets wider than [`W`].
     fn put(&mut self, y: usize, x: usize, text: &str, style: Option<&str>, paint: Paint) {
-        for (i, c) in text.chars().enumerate() {
-            if let Some(cell) = self.cells.get_mut(y).and_then(|r| r.get_mut(x.saturating_add(i))) {
+        let mut at = x;
+        for c in text.chars() {
+            if let Some(cell) = self.cells.get_mut(y).and_then(|r| r.get_mut(at)) {
                 *cell = Some(match style {
                     Some(sgr) if paint != Paint::Mono => format!("{sgr}{c}"),
                     _ => c.to_string(),
                 });
+            }
+            at = at.saturating_add(1);
+            if char_width(c) > 1 {
+                if let Some(cell) = self.cells.get_mut(y).and_then(|r| r.get_mut(at)) {
+                    *cell = Some(String::new());
+                }
+                at = at.saturating_add(1);
             }
         }
     }
@@ -284,10 +297,10 @@ const PACKET_STYLE: &str = "\x1b[1;38;5;220m";
 /// 不動的背景：標籤、防火牆、裝置、地面、裝置下的豎井。/ The still background: labels, firewall, device, ground, the device's shaft.
 fn backdrop(l: &Layout, paint: Paint, caption: &str) -> Grid {
     let mut g = Grid::new(l.h);
-    g.put(0, 1, "you · Telepy", None, paint);
-    g.put(0, l.device_x, "device", None, paint);
+    g.put(0, 1, ts!("you · Telepy"), None, paint);
+    g.put(0, l.device_x, ts!("device"), None, paint);
     let wall_top = l.ground.saturating_sub(5).max(l.sky_top.saturating_add(1));
-    g.put(wall_top.saturating_sub(1), l.wall_x.saturating_sub(3), "firewall", Some(WALL_STYLE), paint);
+    g.put(wall_top.saturating_sub(1), l.wall_x.saturating_sub(3), ts!("firewall"), Some(WALL_STYLE), paint);
     for y in wall_top..l.ground {
         g.put(y, l.wall_x, "▓▓", Some(WALL_STYLE), paint);
     }
@@ -315,7 +328,7 @@ pub fn frames(paint: Paint) -> Vec<Vec<String>> {
 /// `telepy dig` run with a tunnel token: at the end Tapi holds this tunnel's key ([`mascot::KEY`]) and says for whom.
 pub fn machine_caption(tunnel: &str) -> String {
     let name: String = if tunnel.chars().count() > 18 { tunnel.chars().take(17).chain(std::iter::once('…')).collect() } else { tunnel.to_string() };
-    format!("Tapi keeps {name}'s key, day and night.")
+    tr!("Tapi keeps {name}'s key, day and night.")
 }
 
 /// 每一格；`machine` = 通道 token 的通道名稱。/ Every frame; `machine` = the tunnel token's tunnel.
@@ -326,7 +339,7 @@ pub fn frames_for(paint: Paint, machine: Option<&str>) -> Vec<Vec<String>> {
     let mut x = l.shaft_dev.saturating_sub(l.side_w);
     let mut step: i32 = 0;
     loop {
-        let mut g = backdrop(&l, paint, "Tapi floats out from the device, under the firewall...");
+        let mut g = backdrop(&l, paint, ts!("Tapi floats out from the device, under the firewall..."));
         for tx in x.saturating_add(l.side_w)..l.shaft_dev {
             g.put(l.tunnel, tx, "═", Some(TUNNEL_STYLE), paint);
         }
@@ -352,14 +365,14 @@ pub fn frames_for(paint: Paint, machine: Option<&str>) -> Vec<Vec<String>> {
     };
     // 冒出來、揮手。/ Pop up and wave.
     for i in 0..5 {
-        let mut g = tunnel("...and pops up at Telepy. The tunnel is open.");
+        let mut g = tunnel(ts!("...and pops up at Telepy. The tunnel is open."));
         g.sprite(l.sky_top, 1, if i % 2 == 0 { mascot::WAVE } else { mascot::IDLE }, paint);
         out.push(g.lines(paint));
     }
     // 封包從 Telepy 沿同一條隧道回到裝置。/ A packet runs from Telepy back along the same tunnel to the device.
     let mut px = l.shaft_telepy.saturating_add(1);
     while px < l.shaft_dev {
-        let mut g = tunnel("You come back in through the same tunnel.");
+        let mut g = tunnel(ts!("You come back in through the same tunnel."));
         g.sprite(l.sky_top, 1, mascot::WAVE, paint);
         g.put(l.tunnel, px, "▶", Some(PACKET_STYLE), paint);
         out.push(g.lines(paint));
@@ -367,7 +380,7 @@ pub fn frames_for(paint: Paint, machine: Option<&str>) -> Vec<Vec<String>> {
     }
     let last = machine.map(machine_caption);
     for _ in 0..6 {
-        let mut g = tunnel(last.as_deref().unwrap_or("You come back in through the same tunnel."));
+        let mut g = tunnel(last.as_deref().unwrap_or(ts!("You come back in through the same tunnel.")));
         g.sprite(l.sky_top, 1, if machine.is_some() { mascot::KEY } else { mascot::HAPPY }, paint);
         g.put(l.under, l.shaft_dev, "▲", Some(PACKET_STYLE), paint);
         out.push(g.lines(paint));
@@ -392,7 +405,7 @@ pub fn dig(machine: Option<&str>) -> std::io::Result<()> {
     // The animation moves the cursor with escape codes: a terminal without ANSI gets the still picture.
     let Some(paint) = paint.filter(|_| animates(cols) && color::escapes(Stream::Out)) else {
         let caption = machine.map(machine_caption);
-        let text: Vec<&str> = EXPLAIN.iter().copied().chain(caption.as_deref()).collect();
+        let text: Vec<&str> = explain().into_iter().chain(caption.as_deref()).collect();
         let pose = if machine.is_some() { mascot::KEY } else { mascot::WAVE };
         for line in beside(&mascot::render(pose, paint.unwrap_or(Paint::Mono)), &text, cols) {
             writeln!(out, "{line}")?;
@@ -410,7 +423,7 @@ pub fn dig(machine: Option<&str>) -> std::io::Result<()> {
         out.flush()?;
         std::thread::sleep(Duration::from_millis(1000 / FPS));
     }
-    for line in EXPLAIN {
+    for line in explain() {
         writeln!(out, "{line}")?;
     }
     Ok(())

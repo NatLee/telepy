@@ -11,6 +11,10 @@
     "ja": "：",
     "zh-TW": "："
   },
+  "; ": {
+    "ja": "、",
+    "zh-TW": "；"
+  },
   "All commands: telepy --help": {
     "ja": "すべてのコマンド：telepy --help",
     "zh-TW": "所有指令：telepy --help"

@@ -112,17 +112,17 @@ pub fn old_home_files(old: &std::path::Path) -> Vec<String> {
     let config = ssh.join("config");
     let text = std::fs::read_to_string(&config).unwrap_or_default();
     if crate::sshcfg::has_include(&text) || crate::managed::has_dir_include(&text, &old.display().to_string()) {
-        out.push(format!("Telepy's entry (telepy.conf / telepy.d) in the Include line of {} (the whole line when nothing else is on it)", config.display()));
+        out.push(tr!("Telepy's entry (telepy.conf / telepy.d) in the Include line of {} (the whole line when nothing else is on it)", config.display()));
     }
     out
 }
 
 pub(crate) fn write_private(path: &std::path::Path, data: &str) -> Result<()> {
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+        std::fs::create_dir_all(dir).with_context(|| tr!("create {}", dir.display()))?;
     }
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, data).with_context(|| format!("write {}", tmp.display()))?;
+    std::fs::write(&tmp, data).with_context(|| tr!("write {}", tmp.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

@@ -132,7 +132,7 @@ fn run_on<'a>(api: &'a Api, undo: &Undo<'a>, job: &Job, command: &str, timeout: 
                 // 指令規則要核准：`--wait-approval` 時每 10 秒再問一次（核准一次只能跑一次、10 分鐘內）。
                 // Held for approval: with --wait-approval ask again every 10 s (an approval is good for one run within 10 minutes).
                 if wait && msg.contains("is waiting in Telepy") && std::time::Instant::now() < deadline {
-                    eoutln!("[{name}] waiting for approval…");
+                    eoutln!("{}", tr!("[{name}] waiting for approval…"));
                     std::thread::sleep(Duration::from_secs(10));
                     continue;
                 }
@@ -158,7 +158,7 @@ fn exec_jobs(api: &Api, targets: &[String], labels: &[String], group: Option<&st
     if !labels.is_empty() || group.is_some() {
         let more = filter_tunnels(api, &d, labels, group, false)?;
         if more.is_empty() {
-            bail!("No tunnels match those labels / that group.");
+            bail!(ts!("No tunnels match those labels / that group.\n  `telepy ls` shows each tunnel's labels and group."));
         }
         for t in more {
             if !jobs.iter().any(|j| j.tunnel.at("id") == t.at("id")) {
@@ -167,7 +167,7 @@ fn exec_jobs(api: &Api, targets: &[String], labels: &[String], group: Option<&st
         }
     }
     if jobs.is_empty() {
-        bail!("Name a tunnel, or pick tunnels with --label / --group.");
+        bail!(ts!("Name a tunnel, or pick tunnels with --label / --group."));
     }
     Ok(jobs)
 }
@@ -185,7 +185,7 @@ pub(super) fn run_jobs(api: &Api, jobs: &[Job], command: &str, timeout: u64, wai
     let stdout = std::sync::Mutex::new(());
     let slots = Slots::default();
     let undo = Undo::default();
-    let stopped = |open: usize| if open == 0 { "Stopped.".to_string() } else { "Stopped. A command that had already started may still finish on its device.".to_string() };
+    let stopped = |open: usize| if open == 0 { ts!("Stopped.").to_string() } else { ts!("Stopped. A command that had already started may still finish on its device.").to_string() };
     let outcomes: Vec<Outcome> = guarded(&undo, stopped, || std::thread::scope(|scope| {
         let handles: Vec<_> = jobs
             .iter()
@@ -203,7 +203,7 @@ pub(super) fn run_jobs(api: &Api, jobs: &[Job], command: &str, timeout: u64, wai
             })
             .collect();
         // 一個目標的 thread 自己出錯（panic）：算它失敗，其他目標的結果照樣回報。/ A target whose thread panicked counts as failed; the others still report.
-        let stopped = |job: &Job| Outcome { name: name_of(&job.tunnel).to_string(), account: job.account.clone().unwrap_or_default(), result: Err("stopped unexpectedly".to_string()) };
+        let stopped = |job: &Job| Outcome { name: name_of(&job.tunnel).to_string(), account: job.account.clone().unwrap_or_default(), result: Err(ts!("stopped unexpectedly").to_string()) };
         handles.into_iter().zip(jobs).map(|(h, job)| h.join().unwrap_or_else(|_| stopped(job))).collect()
     }));
     let code_of = |o: &Outcome| match &o.result {
@@ -225,9 +225,9 @@ pub(super) fn run_jobs(api: &Api, jobs: &[Job], command: &str, timeout: u64, wai
     }
     let failed = outcomes.iter().filter(|o| code_of(o) != 0).count();
     if !as_json {
-        let ok = format!("{} ok", outcomes.len().saturating_sub(failed));
-        let bad = format!("{failed} failed");
-        eoutln!("{}, {}", color::err(color::GOOD, &ok), if failed > 0 { color::err(color::BAD, &bad) } else { bad });
+        let ok = tr!("{} ok", outcomes.len().saturating_sub(failed));
+        let bad = tr!("{failed} failed");
+        eoutln!("{}{}{}", color::err(color::GOOD, &ok), ts!(", "), if failed > 0 { color::err(color::BAD, &bad) } else { bad });
     }
     Ok(if failed > 0 { 1 } else { 0 })
 }
@@ -261,10 +261,10 @@ fn print_outcome(o: &Outcome, single: bool, style: anstyle::Style) {
             emit(s(v, "stdout"), false);
             emit(s(v, "stderr"), true);
             if v["truncated"].as_bool() == Some(true) {
-                eoutln!("{eprefix}{}", color::err(color::WARN, "(output truncated; the start and the end are kept)"));
+                eoutln!("{eprefix}{}", color::err(color::WARN, ts!("(output truncated; the start and the end are kept)")));
             }
             if v["timed_out"].as_bool() == Some(true) {
-                eoutln!("{eprefix}{}", color::err(color::WARN, "(timed out and killed)"));
+                eoutln!("{eprefix}{}", color::err(color::WARN, ts!("(timed out and killed)")));
             }
             if !single {
                 let code = v["exit_code"].as_i64();
@@ -272,7 +272,7 @@ fn print_outcome(o: &Outcome, single: bool, style: anstyle::Style) {
                 eoutln!("{eprefix}{}", color::err(if code == Some(0) { color::GOOD } else { color::BAD }, &text));
             }
         }
-        Err(e) => eoutln!("{eprefix}{} {e}", color::err(color::BAD, "error:")),
+        Err(e) => eoutln!("{eprefix}{} {e}", color::err(color::BAD, ts!("error:"))),
     }
     let _ = std::io::stdout().flush();
 }
