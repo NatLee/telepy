@@ -50,6 +50,11 @@ fn asked(tunnels: Vec<Value>, slow: Duration) -> (String, Arc<Mutex<Vec<String>>
                 paths.lock().unwrap().push(path.to_string());
                 let (status, body) = if path.starts_with("/api/reverse/server/dashboard") {
                     std::thread::sleep(slow);
+                    // 帳號有要才給（真的伺服器也是）。/ The accounts only when asked for, as the real server does.
+                    let mut tunnels = tunnels;
+                    if !path.contains("accounts=true") {
+                        tunnels.iter_mut().filter_map(Value::as_object_mut).for_each(|t| drop(t.remove("accounts")));
+                    }
                     ("200 OK", json!({ "tunnels": tunnels, "latency": { "7001": 8.0 } }))
                 } else if path == "/api/sessions" {
                     // 沒有通道的伺服器也沒有 session、沒有錄影。/ A server without tunnels has no sessions and no recordings either.
