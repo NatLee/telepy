@@ -40,7 +40,7 @@ impl std::fmt::Display for SeveralAccounts {
 
 impl std::error::Error for SeveralAccounts {}
 
-fn online(t: &Value) -> bool {
+pub(super) fn online(t: &Value) -> bool {
     !matches!(s(t, "health"), "offline" | "never")
 }
 
@@ -83,7 +83,8 @@ fn rows(d: &Dashboard, what: For, now: i64) -> (Vec<usize>, Vec<Row>) {
 /// written the picked one is still the one used ([`say_line`]). `config install` is the exception, it acts on this text
 /// (see there).
 fn target_text(tunnels: &[Value], t: &Value, account: Option<&str>, typed: Option<&str>) -> Result<String> {
-    let same = |text: &String| resolve(tunnels, text).is_ok_and(|(found, acc)| found.at("id") == t.at("id") && acc.as_deref() == account);
+    // `-` 開頭的會被當成選項（打的人用了 `--`），寫編號。/ One with a leading `-` would read as an option (typed after a `--`): the id then.
+    let same = |text: &String| !text.starts_with('-') && resolve(tunnels, text).is_ok_and(|(found, acc)| found.at("id") == t.at("id") && acc.as_deref() == account);
     // 先看打的字原樣：帳號已經在裡面的，再接一次就成了 `pi@box@pi`。/ What was typed, as it is, first: with the
     // account already in it, adding it again would make `pi@box@pi`.
     if let Some(as_typed) = typed.map(str::to_string).filter(same) {
@@ -96,12 +97,14 @@ fn target_text(tunnels: &[Value], t: &Value, account: Option<&str>, typed: Optio
 }
 
 /// 印出來那一行裡的一個字：一台裝置（[`target_text`] 寫；第二個 = 指令列上為它打的字，沒打是 None），或已經是字的
-/// （打的通道、選的主機、port、snippet）。/ One word of the printed line: a device (written by [`target_text`]; the
-/// second = the text typed for it on the command line, None when none was), or one that is text already (a typed
-/// tunnel, a picked host, port or snippet).
+/// （打的通道、選的主機、port、snippet），或寫不成一個字的（裡面是為什麼）。/ One word of the printed line: a device
+/// (written by [`target_text`]; the second = the text typed for it on the command line, None when none was), one that is
+/// text already (a typed tunnel, a picked host, port or snippet), or one that can't be written (why not).
+#[derive(Clone)]
 pub(crate) enum Said<'a> {
     Device(&'a Device, Option<&'a str>),
     Word(String),
+    Unwritable(String),
 }
 
 /// 選完之後印完整的指令（[`say`]）：`typed` = 要換掉的那個打的字，`words` = 換上去的。裡面的裝置寫不出來就在這裡說為什麼，
@@ -110,20 +113,55 @@ pub(crate) enum Said<'a> {
 /// When a device among them can't be written that is said here instead of the line, and the picked one is still the one
 /// used.
 pub(crate) fn say_line(tunnels: &[Value], path: &[&str], typed: Option<&str>, words: &[Said]) {
-    let mut line = Vec::with_capacity(words.len());
-    for word in words {
-        match word {
-            Said::Word(w) => line.push(w.clone()),
-            Said::Device(device, as_typed) => match target_text(tunnels, &device.tunnel, device.account.as_deref(), *as_typed) {
-                Ok(text) => line.push(text),
-                Err(e) => {
-                    ui::say(ui::Mark::Warn, &e.to_string());
-                    return;
-                }
-            },
-        }
+    match line(tunnels, path, typed, words).shown {
+        Ok(text) => print_line(&text),
+        Err(e) => ui::say(ui::Mark::Warn, &e),
     }
-    say(path, typed, &line);
+}
+
+/// 選完之後的那一整行：印出來的樣子，與它的每個字（重新解析用，[`Line::parse`]）。
+/// The whole line after a pick: as it is printed, and its words (for parsing it again, [`Line::parse`]).
+pub(crate) struct Line {
+    /// 寫不出來（裝置的名稱寫不成一個參數）就是為什麼。/ When it can't be written (a device's name that makes no argument), why.
+    pub(crate) shown: std::result::Result<String, String>,
+    raw: Vec<String>,
+}
+
+impl Line {
+    /// 把這一行當成打的，重新解析：印出來的指令與這次執行的參數就是同一份。裝置那個字只佔位置（選的那一台另外帶著，見
+    /// [`Device`]）。
+    /// Parse the line as if it had been typed, so the command printed and the arguments of this run are one thing. The
+    /// device's word only holds its place (the picked device is carried by itself, see [`Device`]).
+    pub(crate) fn parse(&self) -> Result<crate::cli_def::Cmd> {
+        crate::cli_def::again(&self.raw)
+    }
+}
+
+/// 組出那一行（[`say_line`] 的參數）。/ Put the line together (arguments as for [`say_line`]).
+pub(crate) fn line(tunnels: &[Value], path: &[&str], typed: Option<&str>, words: &[Said]) -> Line {
+    line_in(&crate::launch::typed(), tunnels, path, typed, words)
+}
+
+/// 同 [`line`]，打的那一行是 `args`（純函式）。/ As [`line`], with `args` as what was typed (pure).
+pub(super) fn line_in(args: &[String], tunnels: &[Value], path: &[&str], typed: Option<&str>, words: &[Said]) -> Line {
+    let mut why = None;
+    let mut spelled: Vec<(String, String)> = Vec::with_capacity(words.len());
+    for word in words {
+        let text = match word {
+            Said::Word(w) => {
+                spelled.push((w.clone(), w.clone()));
+                continue;
+            }
+            Said::Device(device, as_typed) => target_text(tunnels, &device.tunnel, device.account.as_deref(), *as_typed).map_err(|e| e.to_string()),
+            Said::Unwritable(reason) => Err(reason.clone()),
+        };
+        spelled.push(("device".to_string(), text.unwrap_or_else(|e| {
+            why.get_or_insert(e);
+            String::new()
+        })));
+    }
+    let words = put_together(args, &spellings(path), typed, &spelled);
+    Line { shown: why.map_or_else(|| Ok(shown(&words)), Err), raw: words.into_iter().map(|(raw, _)| raw).collect() }
 }
 
 /// 之後的訊息（「開始：telepy vpn …」）裡怎麼寫這一台：[`target_text`]，寫不出來就寫名稱（為什麼寫不出來，選完時說過了）。
@@ -334,16 +372,25 @@ pub(super) fn with_account_unsaid(api: &Api, device: Device) -> Result<Device> {
 /// subcommand (`["config", "remove"]`).
 pub(crate) fn say(path: &[&str], typed: Option<&str>, picked: &[String]) {
     // 從指令清單選進來的（單獨打 `telepy`）：打的就是選出來的那一行。/ Come here through the command list (`telepy` alone): what was typed is the line picked there.
-    let args = crate::launch::typed();
-    let (spelled, valued) = spellings(path);
-    // 不折行：要能整條複製。/ Never wrapped: it has to copy whole.
-    eoutln!("{} {}", color::err(color::DIM, "→"), color::err(color::CODE, &reusable(&args, &valued, &spelled, typed, picked)));
+    print_line(&reusable(&crate::launch::typed(), &spellings(path), typed, picked));
 }
 
-/// 這個子指令每一層可以怎麼打（名稱與別名：`remove`、`rm`），以及它（與全域）會吃掉下一個字的選項；都直接問 clap。
-/// How each level of this subcommand may be spelled (its name and aliases: `remove`, `rm`), and the options of it (and the
-/// global ones) that take the next word; both asked of clap itself.
-fn spellings(path: &[&str]) -> (Vec<Vec<String>>, Vec<String>) {
+/// 不折行：要能整條複製。/ Never wrapped: it has to copy whole.
+pub(crate) fn print_line(text: &str) {
+    eoutln!("{} {}", color::err(color::DIM, "→"), color::err(color::CODE, text));
+}
+
+/// 讀懂打的那一行要知道的，都直接問 clap。/ What it takes to read the typed line, all asked of clap itself.
+struct Spellings {
+    /// 子指令每一層可以怎麼打（名稱與別名：`remove`、`rm`）。/ How each level of the subcommand may be spelled (its name and aliases: `remove`, `rm`).
+    levels: Vec<Vec<String>>,
+    /// 它（與全域）會吃掉下一個字的選項。/ The options of it (and the global ones) that take the next word.
+    valued: Vec<String>,
+    /// `--` 後面是給裝置的指令（`ssh`、`exec`），不是這個子指令自己的參數。/ What follows `--` is a command for the device (`ssh`, `exec`), not this subcommand's own arguments.
+    command_after: bool,
+}
+
+fn spellings(path: &[&str]) -> Spellings {
     let root = Cli::command();
     let of = |c: &clap::Command| -> Vec<String> {
         c.get_arguments()
@@ -351,55 +398,93 @@ fn spellings(path: &[&str]) -> (Vec<Vec<String>>, Vec<String>) {
             .flat_map(|a| a.get_long_and_visible_aliases().unwrap_or_default().into_iter().map(|l| format!("--{l}")).chain(a.get_short().map(|s| format!("-{s}"))))
             .collect()
     };
-    let (mut spelled, mut valued) = (Vec::new(), of(&root));
+    let (mut levels, mut valued) = (Vec::new(), of(&root));
     let mut at = &root;
     for word in path {
         let Some(sub) = at.find_subcommand(word) else { break };
-        spelled.push(std::iter::once(sub.get_name()).chain(sub.get_all_aliases()).map(str::to_string).collect());
+        levels.push(std::iter::once(sub.get_name()).chain(sub.get_all_aliases()).map(str::to_string).collect());
         valued.extend(of(sub));
         at = sub;
     }
-    (spelled, valued)
+    let command_after = at.get_positionals().any(clap::Arg::is_last_set);
+    Spellings { levels, valued, command_after }
 }
 
-/// 打的那一行加上選的東西（純函式）：換掉本來打的那個 `typed`，沒打就接在子指令後面。`path` = 子指令一層一層可以怎麼打。
+/// 打的那一行加上選的東西（純函式）：換掉本來打的那個 `typed`，沒打就接在子指令後面。
 /// 不印可能是秘密的東西：`--token` 的值，與 `--` 後面給裝置的指令（shell 已經把 `"$TOKEN"` 展開了）。
 /// The line that was typed with what was picked in it (pure): in place of `typed`, or right after the subcommand when
-/// none was typed. `path` = how the subcommand may be spelled, level by level. What may be a secret is not printed: the
-/// value of `--token`, and the device's command after `--` (the shell has already expanded a `"$TOKEN"` in it).
-fn reusable(args: &[String], valued: &[String], path: &[Vec<String>], typed: Option<&str>, picked: &[String]) -> String {
-    let mut out: Vec<String> = Vec::new();
+/// none was typed. What may be a secret is not printed: the value of `--token`, and the device's command after `--` (the
+/// shell has already expanded a `"$TOKEN"` in it).
+fn reusable(args: &[String], how: &Spellings, typed: Option<&str>, picked: &[String]) -> String {
+    let picked: Vec<(String, String)> = picked.iter().map(|w| (w.clone(), w.clone())).collect();
+    shown(&put_together(args, how, typed, &picked))
+}
+
+/// 印出來的樣子。/ As it is printed.
+fn shown(words: &[(String, String)]) -> String {
+    let words: Vec<&str> = words.iter().map(|(_, shown)| shown.as_str()).filter(|w| !w.is_empty()).collect();
+    format!("telepy {}", words.join(" "))
+}
+
+/// 打的那一行換上選的字：每個字的 (原文, 印出來的樣子)；不印的（給裝置的指令、token）印出來的樣子是 `…` 或空的。
+/// The typed line with the picked words in it: each word as (itself, as printed); what isn't printed (a command for the
+/// device, a token) prints as `…` or as nothing.
+fn put_together(args: &[String], how: &Spellings, typed: Option<&str>, picked: &[(String, String)]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
     // 子指令（走到第幾層的那個字）在 `out` 的第幾個、`typed` 在第幾個。/ Where in `out` the subcommand is (the word of the level reached), and `typed`.
     let (mut command, mut named) = (None, None);
+    // 不是給裝置的指令時，`--` 在第幾個：後面的字都是參數，不是選項。/ Where the `--` is when no command for the device follows it: the words after it are arguments, none is an option.
+    let mut plain_after = None;
     let mut level: usize = 0;
     let mut value_of: Option<&str> = None;
-    for a in args {
+    let mut args = args.iter();
+    while let Some(a) = args.next() {
         if let Some(flag) = value_of.take() {
-            out.push(if flag == "--token" { "…".to_string() } else { shell_word(a) });
+            out.push((a.clone(), if flag == "--token" { "…".to_string() } else { shell_word(a) }));
+        } else if plain_after.is_some() {
+            if named.is_none() && typed == Some(a.as_str()) {
+                named = Some(out.len());
+            }
+            out.push((a.clone(), shell_word(a)));
+        } else if a == "--" && !how.command_after {
+            plain_after = Some(out.len());
+            out.push(("--".to_string(), "--".to_string()));
         } else if a == "--" {
-            out.extend(["--".to_string(), "…".to_string()]);
-            break;
+            out.push(("--".to_string(), "-- …".to_string()));
+            out.extend(args.by_ref().map(|rest| (rest.clone(), String::new())));
         } else if a.starts_with("--token=") {
-            out.push("--token=…".to_string());
+            out.push((a.clone(), "--token=…".to_string()));
         } else {
-            if valued.contains(a) {
+            if how.valued.contains(a) {
                 value_of = Some(a);
-            } else if path.get(level).is_some_and(|names| names.contains(a)) {
+            } else if how.levels.get(level).is_some_and(|names| names.contains(a)) {
                 command = Some(out.len());
                 level = level.saturating_add(1);
             } else if named.is_none() && typed == Some(a.as_str()) {
                 named = Some(out.len());
             }
-            out.push(shell_word(a));
+            out.push((a.clone(), shell_word(a)));
         }
     }
     let place = command.map_or(0, |c| c.saturating_add(1)).min(out.len());
-    let words = picked.iter().map(|w| shell_word(w));
+    let words = picked.iter().map(|(raw, text)| (raw.clone(), shell_word(text)));
     match named {
+        // `telepy forward -- nas`：選的字裡有選項，要在 `--` 前面；打的那個在它後面，拿掉。打的字照用而且以 `-` 開頭的
+        // （`run -- -disk`）就是要留在 `--` 後面。
+        // `telepy forward -- nas`: among the picked words are options, which go before the `--`; the typed one after it is
+        // taken out. A typed word that is kept and begins with `-` (`run -- -disk`) has to stay behind the `--`.
+        Some(n) if plain_after.is_some_and(|dashes| dashes < n) && !picked.iter().any(|(raw, _)| raw.starts_with('-') && typed == Some(raw.as_str())) => {
+            drop(out.splice(n..n.saturating_add(1).min(out.len()), []));
+            drop(out.splice(place..place, words));
+        }
         Some(n) => drop(out.splice(n..n.saturating_add(1).min(out.len()), words)),
         None => drop(out.splice(place..place, words)),
     }
-    format!("telepy {}", out.join(" "))
+    // 後面沒有字了的 `--` 沒有用處。/ A `--` with nothing left after it serves nothing.
+    if plain_after.is_some() && out.last().is_some_and(|(raw, _)| raw == "--") {
+        out.pop();
+    }
+    out
 }
 
 /// 一個字怎麼打進 shell：沒有特別的字就照原樣。/ How a word is typed into a shell: as it is when nothing in it is special.
@@ -450,6 +535,10 @@ mod tests {
             let (found, acc) = resolve(&tunnels, &text).unwrap();
             assert_eq!((found["id"].clone(), acc.as_deref()), (tunnels[i]["id"].clone(), account), "{want}");
         }
+        // `-` 開頭的名稱會被當成選項，打的人就算寫在 `--` 後面，印出來的也是編號。
+        // A name with a leading `-` would read as an option: the id is printed, even when it was typed after a `--`.
+        let dash = [tunnel(7, "-nas", "online")];
+        assert_eq!(target_text(&dash, &dash[0], Some("pi"), Some("-nas")).unwrap(), "7@pi");
         // 名稱跟別條重複、編號又是另一條的名稱：沒有一種寫法只指它，就說出來，不連到別台。
         // A name shared with another tunnel and an id that is a third one's name: no spelling names only it, so that is said.
         let clash = [tunnel(1, "box", "online"), tunnel(2, "box", "online"), tunnel(3, "2", "online")];
@@ -491,10 +580,14 @@ mod tests {
             (&["ssh", "--token", "tpt_secret"], "ssh", None, "telepy ssh box@pi --token …"),
             (&["ssh", "--", "deploy", "--key", "tpt_secret"], "ssh", None, "telepy ssh box@pi -- …"),
             (&["ssh", "--ssh-opt", "--", "--token", "tpt_secret"], "ssh", None, "telepy ssh box@pi --ssh-opt -- --token …"),
+            // `--` 後面不是給裝置的指令：是參數，照印，打的通道也找得到。/ After a `--` that starts no command for the device: arguments, printed as they are, the typed tunnel among them found.
+            (&["vpn", "--", "192.168.1.0/24"], "vpn", None, "telepy vpn box@pi -- 192.168.1.0/24"),
+            (&["vpn", "--check", "--", "box", "192.168.1.0/24"], "vpn", Some("box"), "telepy vpn box@pi --check -- 192.168.1.0/24"),
+            (&["forward", "--local", "80", "--", "-box"], "forward", Some("-box"), "telepy forward box@pi --local 80"),
+            (&["forward", "--"], "forward", None, "telepy forward box@pi"),
         ] {
             let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-            let (spelled, valued) = spellings(&[word]);
-            let got = reusable(&args, &valued, &spelled, typed, &["box@pi".to_string()]);
+            let got = reusable(&args, &spellings(&[word]), typed, &["box@pi".to_string()]);
             assert_eq!(if cfg!(windows) { got.replace('"', "'") } else { got.clone() }, want);
             assert!(!got.contains("tpt_secret"));
         }
@@ -502,6 +595,9 @@ mod tests {
         for (args, path, picked, want) in [
             (&["config", "remove"][..], &["config", "remove"][..], &["nas", "web 1"][..], "telepy config remove nas 'web 1'"),
             (&["config", "rm"], &["config", "remove"], &["nas"], "telepy config rm nas"),
+            // 打的字照用、又以 `-` 開頭：留在 `--` 後面，照打才讀得回來。/ A typed word kept that begins with `-` stays behind the `--`, so the line reads back when typed.
+            (&["run", "--", "-disk"], &["run"], &["-disk", "box"], "telepy run -- -disk box"),
+            (&["run", "--", "disk"], &["run"], &["disk", "box"], "telepy run disk box"),
             (&["--server", "https://t", "config", "install", "--file", "x", "--via", "web"], &["config", "install"], &["a", "b"], "telepy --server https://t config install a b --file x --via web"),
             (&["config", "install", "--file", "install", "--print"], &["config", "install"], &["a"], "telepy config install a --file install --print"),
             (&["--server", "config", "config", "remove"], &["config", "remove"], &["nas"], "telepy --server config config remove nas"),
@@ -509,8 +605,8 @@ mod tests {
         ] {
             let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
             let picked: Vec<String> = picked.iter().map(|a| a.to_string()).collect();
-            let (spelled, valued) = spellings(path);
-            let got = reusable(&args, &valued, &spelled, None, &picked);
+            let typed = args.iter().skip_while(|a| *a != "--").nth(1).map(String::as_str);
+            let got = reusable(&args, &spellings(path), typed, &picked);
             assert_eq!(if cfg!(windows) { got.replace('"', "'") } else { got }, want);
         }
     }

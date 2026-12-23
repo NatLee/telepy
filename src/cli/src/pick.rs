@@ -792,7 +792,7 @@ pub(crate) fn accent(paint: Paint, basic: bool) -> Style {
 /// dark and light terminals alike. It sets both its colours, so it can't clash with the user's palette, and it stands for
 /// no state: that exempts it from `color.rs`'s sixteen colours. The Linux console turns both into its own sixteen, dark on
 /// dark: there (`basic`) it is reverse video. （Linux 主控台會把這兩色換成自己 16 色裡最近的，變成暗底暗字，所以用反相。）
-fn band(paint: Paint, basic: bool) -> Style {
+pub(crate) fn band(paint: Paint, basic: bool) -> Style {
     const INK: [u8; 3] = [0x1a, 0x14, 0x10];
     let under = mascot::color_of('S').unwrap_or([0xdc, 0x6a, 0x24]);
     let of = |[r, g, b]: [u8; 3]| match paint {
@@ -1290,6 +1290,45 @@ pub trait Screen {
 pub struct Look {
     pub paint: Paint,
     pub basic: bool,
+}
+
+/// 一行不比 `room` 寬：太長就切掉、補上 `…`，顏色留著（顏色碼不佔格子）。
+/// A line no wider than `room`: cut when it is longer, with `…` at the end and its colours kept (colour codes take no
+/// cells).
+pub(crate) fn fit(line: String, room: usize) -> String {
+    if table::width(&crate::tapi::strip_ansi(&line)) <= room {
+        return line;
+    }
+    let keep = room.saturating_sub(1);
+    let (mut out, mut used, mut coloured) = (String::new(), 0usize, false);
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            // 一個顏色碼：到第一個字母為止。/ One colour code: up to its first letter.
+            coloured = true;
+            out.push(c);
+            for e in chars.by_ref() {
+                out.push(e);
+                if e.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+            continue;
+        }
+        let wide = table::width(c.encode_utf8(&mut [0; 4]));
+        if used.saturating_add(wide) > keep {
+            break;
+        }
+        used = used.saturating_add(wide);
+        out.push(c);
+    }
+    if room > 0 {
+        out.push('…');
+    }
+    if coloured {
+        out.push_str("\u{1b}[0m");
+    }
+    out
 }
 
 impl Screen for List {

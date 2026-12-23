@@ -31,6 +31,7 @@ mod keys_cmd;
 mod lan;
 mod lan_map;
 mod login;
+mod ready;
 mod rm;
 mod sessions;
 mod ssh;

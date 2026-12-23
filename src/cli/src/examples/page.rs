@@ -10,7 +10,7 @@ use anstyle::Style;
 use super::explain::{self, Link, Node, Path, Piece};
 use super::mine::Mine;
 use super::{quiet_text, Example, EXAMPLES, TOPICS};
-use crate::pick::{self, Frame, Look};
+use crate::pick::{self, fit, Frame, Look};
 use crate::{color, lang, table, ui};
 
 /// 畫線用的字；舊的 Windows 主控台只有 ASCII 保險。/ The characters lines are drawn with; an old Windows console is only safe with ASCII.
@@ -144,45 +144,6 @@ fn explained(pieces: Option<&[Piece]>, line: &str, own: &Mine, room: usize, look
         let first = said.next().map(String::as_str).unwrap_or_default();
         out.push(format!("  {}  {first}", on(look, *style, &table::pad(&ui::clip(text, part), part))));
         out.extend(said.map(|more| format!("{}{more}", " ".repeat(lead))));
-    }
-    out
-}
-
-/// 一行不比 `room` 寬：太長就切掉、補上 `…`，顏色留著（顏色碼不佔格子）。指令也切：整行在按 Enter 印出來的那一份裡。
-/// A line no wider than `room`: cut when it is longer, with `…` at the end and its colours kept (colour codes take no
-/// cells). Commands are cut too: the whole line is in what Enter prints.
-fn fit(line: String, room: usize) -> String {
-    if table::width(&crate::tapi::strip_ansi(&line)) <= room {
-        return line;
-    }
-    let keep = room.saturating_sub(1);
-    let (mut out, mut used, mut coloured) = (String::new(), 0usize, false);
-    let mut chars = line.chars();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            // 一個顏色碼：到第一個字母為止。/ One colour code: up to its first letter.
-            coloured = true;
-            out.push(c);
-            for e in chars.by_ref() {
-                out.push(e);
-                if e.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-            continue;
-        }
-        let wide = table::width(c.encode_utf8(&mut [0; 4]));
-        if used.saturating_add(wide) > keep {
-            break;
-        }
-        used = used.saturating_add(wide);
-        out.push(c);
-    }
-    if room > 0 {
-        out.push('…');
-    }
-    if coloured {
-        out.push_str("\u{1b}[0m");
     }
     out
 }

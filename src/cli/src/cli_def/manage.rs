@@ -19,6 +19,7 @@ pub enum KeysAction {
     ///
     /// What `telepy keys` does when no subcommand is given.
     Ls {
+        /// Machine-readable output
         #[arg(long)]
         json: bool,
     },
@@ -56,6 +57,7 @@ pub enum KeysAction {
 pub struct SessionsArgs {
     #[command(subcommand)]
     pub action: Option<SessionsAction>,
+    /// Machine-readable output
     #[arg(long)]
     pub json: bool,
 }
@@ -66,6 +68,7 @@ pub enum SessionsAction {
     ///
     /// What `telepy sessions` does when no subcommand is given.
     Ls {
+        /// Machine-readable output
         #[arg(long)]
         json: bool,
     },
@@ -92,6 +95,7 @@ pub enum RecordingsAction {
         /// Only this tunnel
         #[arg(long, add = ArgValueCompleter::new(complete::tunnel))]
         tunnel: Option<String>,
+        /// Machine-readable output
         #[arg(long)]
         json: bool,
     },
@@ -101,10 +105,10 @@ pub enum RecordingsAction {
         #[arg(index = 1, required = true)]
         id: Option<i64>,
         /// Playback speed (0.01 to 1000)
-        #[arg(long, default_value_t = 1.0, value_parser = cast::parse_speed)]
+        #[arg(long, default_value_t = cast::SPEED, value_parser = cast::parse_speed)]
         speed: f64,
         /// Longest pause in seconds (0 = keep every pause)
-        #[arg(long, default_value_t = 2.0, value_parser = cast::parse_idle_limit)]
+        #[arg(long, default_value_t = cast::IDLE_LIMIT, value_parser = cast::parse_idle_limit)]
         idle_limit: f64,
     },
 }
@@ -119,8 +123,10 @@ pub struct SnippetsArgs {
 pub enum SnippetsAction {
     /// List snippets: yours, the site's, a tunnel's with --tunnel
     Ls {
+        /// Also the snippets that belong to this tunnel (default: yours and the site's)
         #[arg(long, add = ArgValueCompleter::new(complete::tunnel))]
         tunnel: Option<String>,
+        /// Machine-readable output
         #[arg(long)]
         json: bool,
     },
@@ -140,6 +146,7 @@ pub struct RunArgs {
     /// Skip the confirmation snippets marked "ask first" need
     #[arg(long, short = 'y')]
     pub yes: bool,
+    /// Seconds before the command is killed (max 600)
     #[arg(long, default_value_t = 60)]
     pub timeout: u64,
 }
@@ -166,6 +173,7 @@ pub enum BrowseAction {
         /// <tunnel>[@account]
         #[arg(add = ArgValueCompleter::new(complete::target))]
         target: String,
+        /// Page to open first; without one, `telepy browse go` opens it later
         url: Option<String>,
     },
     /// The browsers this sign-in has open
@@ -179,12 +187,18 @@ pub enum BrowseAction {
         target: String,
     },
     /// Go to a URL
-    Go { id: String, url: String },
+    Go {
+        /// The browser's id, as `telepy browse ls` lists it
+        id: String,
+        /// Address to go to
+        url: String,
+    },
     /// Print the page's text (of one element with --selector)
     Text {
         /// The browser's id, as `telepy browse ls` lists it; leave it out in a terminal to pick one from a list
         #[arg(index = 1, required = true)]
         id: Option<String>,
+        /// Only this element's text, by CSS selector (default: the whole page)
         #[arg(long)]
         selector: Option<String>,
     },
@@ -199,15 +213,21 @@ pub enum BrowseAction {
     },
     /// Click an element by CSS selector, or by its text with --text
     Click {
+        /// The browser's id, as `telepy browse ls` lists it
         id: String,
+        /// CSS selector of the element
         selector: Option<String>,
+        /// Click the element that says this, instead of a selector
         #[arg(long)]
         text: Option<String>,
     },
     /// Type into a field (logged by length only unless --show)
     Type {
+        /// The browser's id, as `telepy browse ls` lists it
         id: String,
+        /// CSS selector of the field
         selector: String,
+        /// What to type
         text: String,
         /// Press Enter afterwards (submits most forms)
         #[arg(long)]
@@ -237,6 +257,7 @@ pub enum LanAction {
         /// Tunnel name or id; leave it out in a terminal to pick a device from a list
         #[arg(index = 1, required = true, add = ArgValueCompleter::new(complete::tunnel))]
         tunnel: Option<String>,
+        /// Machine-readable output
         #[arg(long)]
         json: bool,
     },
@@ -259,6 +280,7 @@ pub enum LanAction {
         /// Device account to scan as (default: the tunnel's default)
         #[arg(long)]
         account: Option<String>,
+        /// Machine-readable output
         #[arg(long)]
         json: bool,
     },
@@ -275,6 +297,7 @@ pub enum LanAction {
         /// Ports to probe, comma-separated (default: the ones it had open plus the server's list)
         #[arg(long, value_delimiter = ',')]
         ports: Vec<u16>,
+        /// Machine-readable output
         #[arg(long)]
         json: bool,
     },
@@ -300,6 +323,7 @@ pub enum LanAction {
         /// Device account to scan as (default: the tunnel's default)
         #[arg(long)]
         account: Option<String>,
+        /// Machine-readable output
         #[arg(long)]
         json: bool,
     },
@@ -313,6 +337,7 @@ pub enum LanAction {
         /// Id, address or label; leave it out in a terminal to pick a host from a list
         #[arg(index = 2, required = true, add = ArgValueCompleter::new(complete::lan_host))]
         host: Option<String>,
+        /// Stop watching it
         #[arg(long)]
         off: bool,
     },
@@ -346,6 +371,7 @@ pub enum LanAction {
         /// Device account to run the ping / nmap as (default: the tunnel's default)
         #[arg(long)]
         account: Option<String>,
+        /// Machine-readable output
         #[arg(long)]
         json: bool,
     },
@@ -365,6 +391,7 @@ pub enum LanAction {
         /// Default login on that machine (empty clears it)
         #[arg(long)]
         user: Option<String>,
+        /// SSH port on that machine
         #[arg(long)]
         port: Option<u16>,
         /// Labels, comma-separated; replaces them (empty clears them)
@@ -392,15 +419,18 @@ pub enum LanAction {
         /// Id, address or label; leave it out in a terminal to pick a host from a list
         #[arg(index = 2, required = true, add = ArgValueCompleter::new(complete::lan_host))]
         host: Option<String>,
+        /// Machine-readable output
         #[arg(long)]
         json: bool,
     },
     /// Add a host by hand
     Add {
+        /// Tunnel name or id
         #[arg(add = ArgValueCompleter::new(complete::tunnel))]
         tunnel: String,
         /// Private IPv4 address
         address: String,
+        /// Display name
         #[arg(long)]
         label: Option<String>,
         /// Login for the jump host terminal
@@ -436,6 +466,7 @@ pub enum ApiAction {
     ///
     /// Calls are counted over the last 24 hours and the last 7 days.
     Tokens {
+        /// Machine-readable output
         #[arg(long)]
         json: bool,
     },

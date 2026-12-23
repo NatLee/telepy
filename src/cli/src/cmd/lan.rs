@@ -603,7 +603,21 @@ pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
             print_hosts(&hosts);
         }
         LanAction::Scan { tunnel, subnets, ports, no_identify, account, json: as_json } => {
-            let t = tunnel_or_ask(&tunnel, "scan", choose::For::Connect)?;
+            let (mut subnets, mut ports, mut no_identify) = (subnets, ports, no_identify);
+            let t = match &tunnel {
+                Some(named) => tunnel_of(named)?,
+                None => loop {
+                    let device = choose::device_unsaid(api, &d, &["lan", "scan"], choose::For::Connect, false)?;
+                    let settings = ready::scan(&subnets, &ports, no_identify, &ready::scan_nets(device.tunnel.at("endpoint").at("lan")));
+                    // Esc 從設定頁回來就再選一次裝置。/ Esc on the settings page comes back to picking a device.
+                    if let Some(cmd) = ready::settle(&d.tunnels, &["lan", "scan"], None, &[choose::Said::Device(&device, None)], name_of(&device.tunnel), settings)? {
+                        if let Cmd::Lan(LanArgs { action: LanAction::Scan { subnets: s, ports: p, no_identify: n, .. } }) = cmd {
+                            (subnets, ports, no_identify) = (s, p, n);
+                        }
+                        break device.tunnel;
+                    }
+                },
+            };
             let id = t.at("id").as_i64().unwrap_or_default();
             let mut body = json!({ "identify": !no_identify });
             if !subnets.is_empty() {

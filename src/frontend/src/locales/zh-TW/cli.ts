@@ -531,7 +531,7 @@ export const cli: Record<keyof typeof source, string> = {
     "cli.ex.configTidy": "簡化你的 ~/.ssh/config",
     "cli.ex.configTidyNote": "好幾台共用的設定只寫一次、ssh 讀不到的重複行拿掉，每個名稱都驗證讀起來一樣。先列出差異、問過才寫；不用登入。",
 
-    "cli.cmd.vpn": "把裝置後面的整個網段當成就在現場一樣用（TCP，加上指定網域底下的名稱）；裝置上不跑任何東西，只靠它的 sshd 轉送；在你這台需要管理員權限，照你選的方式取得：sudo、Touch ID、Windows 的提示或 Telepy VPN 服務",
+    "cli.cmd.vpn": "把裝置後面的整個網段當成就在現場一樣用（TCP，加上指定網域底下的名稱；裝置有 carrier 時 ping 和 UDP 也通）；裝置上不必安裝任何東西；在你這台需要管理員權限，照你選的方式取得：sudo、Touch ID、Windows 的提示或 Telepy VPN 服務",
     "cli.cmd.proxy": "在這台電腦上開一個代理，連線從裝置出去（127.0.0.1 上的 HTTP 與 SOCKS5）：你自己的瀏覽器、curl 或任何工具都連得到裝置的網路，網站看到的是裝置的位址；不用 SSH 金鑰、不用管理員權限；不填通道就從清單裡選（接到管線時則印出你能用的通道）",
     "cli.ex.vpn": "裝置後面的整個網段",
     "cli.ex.vpnNote": "192.168.1.0/24 上的每台機器，在你電腦上直接用它自己的位址就連得到，直到按 Ctrl-C（TCP 與 DNS；裝置有 Telepy 的 carrier 時 ping 和 UDP 也通）。裝置上不安裝任何東西：它的 sshd 負責轉送，有 carrier 的話也會在 VPN 開著時幫忙。在你這台加網路裝置需要管理員權限，第一次執行會問你要怎麼取得：每次輸入密碼（sudo）或過 Windows 的提示、Mac 上用 Touch ID，或裝 Telepy VPN 服務。",

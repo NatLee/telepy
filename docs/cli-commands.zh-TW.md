@@ -27,7 +27,34 @@ $ telepy ssh
   ↑↓ move    Enter connect    Esc cancel
 ```
 
-↑ ↓ 移動，← → 翻頁，打字會依名稱或標籤篩選，Enter 選定，Esc 或 Ctrl+C 取消（結束碼 130）。打出名稱的開頭時，剩下的部分會用淡色接在後面，按 Tab 就補上（像 shell 一樣，先補到幾個名稱共同的地方）。清單會像 `less` 那樣用整個視窗，選完原本的畫面就回來。通道有好幾個帳號又沒有預設時，接著再選帳號。選完會印出完整的指令（`→ telepy ssh natlee-rpi5@pi`），下次可以直接照打（`--` 後面的部分只寫成 `…`，免得裡面有密碼）。離線的裝置排在最後，只有 `status` 選得了。只有一條通道時，`status` 與 `vpn` 直接用它。
+↑ ↓ 移動，← → 翻頁，打字會依名稱或標籤篩選，Enter 選定，Esc 或 Ctrl+C 取消（結束碼 130）。打出名稱的開頭時，剩下的部分會用淡色接在後面，按 Tab 就補上（像 shell 一樣，先補到幾個名稱共同的地方）。清單會像 `less` 那樣用整個視窗，選完原本的畫面就回來。通道有好幾個帳號又沒有預設時，接著再選帳號。選完會印出完整的指令（`→ telepy ssh natlee-rpi5@pi`），下次可以直接照打（`--` 後面的部分只寫成 `…`，免得裡面有密碼）。離線的裝置排在最後，只有 `status` 選得了。只有一條通道時，`status` 與 `vpn` 就用它，不問是哪一條。
+
+選完不會背著你就開始。`vpn`、`forward`、`proxy`、`lan scan` 與 `recordings play` 會先讓你看它打算怎麼做：每一項設定、預設是什麼、還能改成什麼，以及那在指令上怎麼寫。
+
+```
+  telepy vpn › nas
+
+❯ What goes through  ‹ the networks behind it ›                      default
+                       192.168.1.0/24. Everything else, websites too,
+                       stays on your own network.
+                       or everything --all · another <network>
+
+  Telepy's carrier   ‹ used if the device has it ›                   default
+                       A small Telepy program there, so ping and UDP
+                       work too. It runs only while the VPN does.
+                       or not used --no-carrier
+
+  Only try it        ‹ no ›                                          default
+                       It starts, and runs until you press Ctrl+C. …
+                       or yes --check
+
+  Will run: telepy vpn nas@pi
+  More options: telepy vpn --help
+
+  ↑↓ move    ←→ change    Enter start    Esc back
+```
+
+Enter 照畫面上的開始，← → 更改反白的那一項，Esc 回去重選。改了什麼都會寫進印出來的指令，下次直接照打就能跳過這一頁。已經寫了是哪一台的指令不會看到它（`forward` 是寫了裝置與要連到哪裡）。容器裡也不必有人按 Enter：token 只看得到一條通道時，`telepy vpn` 直接開始；用通道 token 的 `telepy proxy` 也是。指令上已經寫了的不會再列一次。比較少用的選項留在 `--help`。
 
 有人能回答時才會出現清單。接到管線、加了 `--plain` 或 `--json`、或設了 `CI` 時，沒填通道就照舊處理：`status`、`vpn` 與 `run` 只看得到一條時直接用它，`proxy` 印出你能用的通道，其他情況都是錯誤。其他沒人記得住的東西也是同樣的選法：`telepy lan wake`（還有 `show`、`check`、`os`、`watch`、`edit`、`rm`）的主機、`telepy forward` 要連到的 port、`telepy run` 的 snippet、`telepy sessions end` 的 session、`telepy recordings play` 的錄影、`telepy browse close`／`text`／`shot` 的瀏覽器，以及 `telepy admin users approve`／`decline` 的註冊。一次缺兩樣的指令（`telepy lan wake`、`telepy forward`、`telepy run`）會一樣一樣問，最後才印一次完整的指令。`telepy config install` 與 `telepy config remove` 則列出通道讓你勾（見下面的**你的 `~/.ssh/config`**）。`exec`、`cp`、`rejoin` 一律不問：手一快就在選錯的裝置上跑了其中一個，那可不叫方便。
 

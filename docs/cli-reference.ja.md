@@ -8,7 +8,7 @@
 
 どのコマンドも `--server <url>` と `--token tpt_…`（または `TELEPY_URL` と `TELEPY_TOKEN`）を受け付け、その実行で使うサーバーと認証情報を選べます。色は `--color auto|always|never` で選べます。
 
-ターミナルでは、「どれか」だけが足りないコマンドは失敗せず、一覧を出して選ばせます。`ssh`、`sftp`、`status`、`vpn`、`proxy`、`forward`、`run`、`keys check`、`lan` の各コマンド（`lan add` を除く）のトンネル、`lan check`／`wake`／`os`／`watch`／`show`／`edit`／`rm` のホスト、`forward` の接続先のポート、`run` のスニペット、`sessions end` のセッション、`recordings play` の録画、`browse close`／`text`／`shot` のブラウザー、`admin users approve`／`decline` の登録申請、`config install`／`config remove` のトンネルです。パイプや `--plain`、`--json`、CI では何も聞きません。何も付けない `telepy` も同じようにコマンドを一覧にして選ばせます（Esc でこれまでどおりプレーンテキストの一覧を表示、Ctrl+C はそのまま終了）。`telepy --help` は常にプレーンテキストです。
+ターミナルでは、「どれか」だけが足りないコマンドは失敗せず、一覧を出して選ばせます。`ssh`、`sftp`、`status`、`vpn`、`proxy`、`forward`、`run`、`keys check`、`lan` の各コマンド（`lan add` を除く）のトンネル、`lan check`／`wake`／`os`／`watch`／`show`／`edit`／`rm` のホスト、`forward` の接続先のポート、`run` のスニペット、`sessions end` のセッション、`recordings play` の録画、`browse close`／`text`／`shot` のブラウザー、`admin users approve`／`decline` の登録申請、`config install`／`config remove` のトンネルです。選んだあと、`vpn`、`forward`、`proxy`、`lan scan`、`recordings play` は設定と既定値を見せてから始まります（Enter で開始、← → で変更）。パイプや `--plain`、`--json`、CI では何も聞きません。何も付けない `telepy` も同じようにコマンドを一覧にして選ばせます（Esc でこれまでどおりプレーンテキストの一覧を表示、Ctrl+C はそのまま終了）。`telepy --help` は常にプレーンテキストです。
 
 <details>
 <summary>すべてのコマンド、その働きと必要なスコープ</summary>
