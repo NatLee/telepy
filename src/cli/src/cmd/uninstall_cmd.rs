@@ -22,6 +22,8 @@ struct Footprint {
     conf: String,
     conf_exists: bool,
     known_hosts: bool,
+    /// 這台電腦上還在用那份 known_hosts 的通道（它們的檔）；有就不刪。/ The tunnels on this computer that still read that known_hosts (their files); with any, it stays.
+    known_hosts_users: Vec<PathBuf>,
     carrier: Vec<String>,
     devices: Vec<String>,
     signed_in: Option<(String, bool)>,
@@ -61,6 +63,31 @@ fn rc_files(home: &std::path::Path) -> Vec<(PathBuf, Vec<(usize, String)>)> {
         .collect()
 }
 
+/// 通道的啟動腳本與服務檔都只有幾 KB；再大的不是。/ A tunnel's launcher or service file is a few KB; anything larger is not one.
+const TUNNEL_FILE_MAX: u64 = 1 << 20;
+
+/// 這台電腦上還在用共用那份 known_hosts 的通道：`~/.ssh` 裡的啟動腳本，以及使用者與系統的服務檔
+/// （[`uninstall::may_run_a_tunnel`]、[`uninstall::reads_known_hosts`]）。讀不到的就當沒有。
+/// The tunnels on this computer that still use the shared known_hosts: the launchers in `~/.ssh`, and the user's and the
+/// system's service files ([`uninstall::may_run_a_tunnel`], [`uninstall::reads_known_hosts`]). What cannot be read
+/// counts as none.
+fn known_hosts_users(home: &std::path::Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<(PathBuf, bool)> = [(".ssh", true), (".config/systemd/user", false), ("Library/LaunchAgents", false)].iter().map(|(d, ssh)| (home.join(d), *ssh)).collect();
+    // 測試時不看真的系統。/ Tests never look at the real system.
+    if cfg!(unix) && std::env::var_os("TELEPY_UNINSTALL_SKIP_SERVICE").is_none() {
+        dirs.extend(["/etc/systemd/system", "/Library/LaunchDaemons", "/etc/init.d"].map(|d| (PathBuf::from(d), false)));
+    }
+    let files = dirs.iter().filter_map(|(d, ssh)| Some((std::fs::read_dir(d).ok()?, *ssh))).flat_map(|(d, ssh)| d.flatten().map(move |e| (e.path(), ssh)));
+    let mut found: Vec<PathBuf> = files
+        .filter(|(p, ssh)| p.file_name().is_some_and(|n| uninstall::may_run_a_tunnel(&n.to_string_lossy(), *ssh)))
+        .map(|(p, _)| p)
+        .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() <= TUNNEL_FILE_MAX))
+        .filter(|p| std::fs::read(p).is_ok_and(|text| uninstall::reads_known_hosts(&String::from_utf8_lossy(&text))))
+        .collect();
+    found.sort();
+    found
+}
+
 fn footprint() -> Result<Footprint> {
     let home = creds::home_dir();
     let ssh_home = home.join(".ssh");
@@ -86,7 +113,8 @@ fn footprint() -> Result<Footprint> {
     let service = std::env::var_os("TELEPY_UNINSTALL_SKIP_SERVICE").is_none() && (vpn_service::registered() || vpn_service::user_key_path().exists());
     let exe = std::env::current_exe().and_then(|p| p.canonicalize()).context(ts!("find this telepy"))?;
     Ok(Footprint {
-        known_hosts: ssh_home.join("telepy_known_hosts").exists(),
+        known_hosts: ssh_home.join(uninstall::KNOWN_HOSTS).exists(),
+        known_hosts_users: known_hosts_users(&home),
         conf_exists: conf_path.exists(),
         ssh_home,
         config,
@@ -126,10 +154,10 @@ fn uninstall_plan(f: &Footprint, way: SshWay) -> Vec<ui::Group> {
                 }
                 if f.devices.len() <= HOST_ROWS {
                     for d in &f.devices {
-                        ssh.marked(Stay, d, ts!("kept, works without telepy"));
+                        ssh.marked(Stay, d, ts!("kept, works without the CLI"));
                     }
                 } else {
-                    ssh.marked(Stay, &ui::count(f.devices.len(), noun::HOST), tr!("kept, work without telepy: {}", uninstall::name_list(&f.devices, HOST_ROWS)));
+                    ssh.marked(Stay, &ui::count(f.devices.len(), noun::HOST), tr!("kept, work without the CLI: {}", uninstall::name_list(&f.devices, HOST_ROWS)));
                 }
             }
             SshWay::Remove => {
@@ -151,7 +179,11 @@ fn uninstall_plan(f: &Footprint, way: SshWay) -> Vec<ui::Group> {
                     ssh.marked(Off, "config", tr!("Telepy's Include and blocks leave {} (the rest stays; config.bak first)", tilde(&f.ssh_home.join("config"))));
                 }
                 if f.known_hosts {
-                    ssh.marked(Off, ts!("host keys"), tilde(&f.ssh_home.join("telepy_known_hosts")));
+                    let file = tilde(&f.ssh_home.join(uninstall::KNOWN_HOSTS));
+                    match f.known_hosts_users.first() {
+                        Some(by) => ssh.marked(Stay, ts!("host keys"), tr!("{file} is kept: a tunnel on this computer checks Telepy with it ({})", tilde(by))),
+                        None => ssh.marked(Off, ts!("host keys"), file),
+                    };
                 }
             }
         }
@@ -240,6 +272,10 @@ pub(crate) fn uninstall_cmd(a: UninstallArgs) -> Result<i32> {
     let f = footprint()?;
     let has_ssh = f.conf_exists || !f.files.is_empty() || !f.carrier.is_empty() || !f.devices.is_empty() || sshcfg::has_include(&f.config) || managed::has_dir_include(&f.config, &creds::home_dir().display().to_string());
     let mut way = if a.purge { SshWay::Remove } else { SshWay::Keep };
+    // 裝置上那支腳本的 `uninstall` 移除的是通道，這裡移除的是 CLI：先講清楚是哪一個（使用者 2026-12-24 說會誤會）。
+    // The `uninstall` of the script on a device removes a tunnel, this one the CLI: which of the two is said first (the owner, 2026-12-24: it reads as the tunnel).
+    ui::tell(color::PLAIN, ts!("This removes the telepy CLI from this computer. Your tunnels stay, and one that runs here keeps running; `telepy rm <tunnel>` is what deletes a tunnel."));
+    eoutln!();
     ui::eprint(&uninstall_plan(&f, way));
     if a.dry_run {
         eoutln!();
@@ -248,8 +284,8 @@ pub(crate) fn uninstall_cmd(a: UninstallArgs) -> Result<i32> {
     }
     if !a.yes {
         if has_ssh && !a.purge {
-            match ask(ts!("\nSSH config: [k] keep it working without telepy  [r] remove Telepy's hosts  (k): ")).as_deref() {
-                None => bail!(ts!("No terminal to ask in: run `telepy uninstall --yes` (keeps the ssh config working without telepy) or add --purge.")),
+            match ask(ts!("\nSSH config: [k] keep it working without the CLI  [r] remove Telepy's hosts  (k): ")).as_deref() {
+                None => bail!(ts!("No terminal to ask in: run `telepy uninstall --yes` (keeps the ssh config working without the CLI) or add --purge.")),
                 Some("r") => {
                     way = SshWay::Remove;
                     eoutln!();
@@ -258,7 +294,7 @@ pub(crate) fn uninstall_cmd(a: UninstallArgs) -> Result<i32> {
                 _ => {}
             }
         }
-        match ask(ts!("\nRemove telepy and everything listed above? [y/N] ")).as_deref() {
+        match ask(ts!("\nRemove the telepy CLI and what is marked - above? Your tunnels stay. [y/N] ")).as_deref() {
             None => bail!(ts!("No terminal to ask in: run `telepy uninstall --yes` to go ahead.")),
             Some("y") | Some("yes") => {}
             _ => {
@@ -304,8 +340,9 @@ pub(crate) fn uninstall_cmd(a: UninstallArgs) -> Result<i32> {
                     write_backup(&cfg_path, &f.config)?;
                     write_owner_only(&cfg_path, &rest)?;
                 }
-                for p in [conf_path, f.ssh_home.join("telepy_known_hosts")] {
-                    let _ = std::fs::remove_file(p);
+                let _ = std::fs::remove_file(conf_path);
+                if f.known_hosts_users.is_empty() {
+                    let _ = std::fs::remove_file(f.ssh_home.join(uninstall::KNOWN_HOSTS));
                 }
                 for (path, _, intact) in &f.files {
                     if *intact {
@@ -331,7 +368,7 @@ pub(crate) fn uninstall_cmd(a: UninstallArgs) -> Result<i32> {
     // 3. VPN 服務（要管理員權限；不成就停在這裡，telepy 還在，之後可以再跑一次）。
     // The VPN service (admin rights; on failure stop here with telepy still in place, so this can run again).
     if f.service {
-        admin::remove().context(ts!("the Telepy VPN service is still installed, so telepy stays too; run telepy uninstall again"))?;
+        admin::remove().context(ts!("the Telepy VPN service is still installed, so the telepy CLI stays too; run telepy uninstall again"))?;
     }
     // 4. shell 的補全那一行（先備份）。/ The completion line (backed up first).
     let known = completion_known();
@@ -347,12 +384,12 @@ pub(crate) fn uninstall_cmd(a: UninstallArgs) -> Result<i32> {
     }
     // 6. telepy 自己，最後。/ telepy itself, last.
     if let Some(how) = f.managed {
-        ui::say(ui::Mark::Warn, &tr!("telepy itself stays: it was installed with {how}."));
+        ui::say(ui::Mark::Warn, &tr!("The telepy CLI itself stays: it was installed with {how}."));
         return Ok(0);
     }
     update::clean_leftovers(&f.exe);
     remove_self(&f.exe)?;
-    ui::say_out(ui::Mark::Ok, &tr!("Removed telepy from {}.", tilde(&f.exe)));
+    ui::say_out(ui::Mark::Ok, &tr!("Removed the telepy CLI ({}). Your tunnels stay as they are.", tilde(&f.exe)));
     Ok(0)
 }
 

@@ -52,6 +52,29 @@ fn carrier_line(line: &str) -> bool {
     key(line) == "proxycommand" && line.split_whitespace().any(|w| w == "_carrier")
 }
 
+/// 筆電的 ssh 設定與這台電腦上的通道共用的 known_hosts。/ The known_hosts that a laptop's ssh config and a tunnel on this computer share.
+pub const KNOWN_HOSTS: &str = "telepy_known_hosts";
+
+/// 這個檔名看起來是不是這台電腦上某條通道的（讀內容之前先看，那些資料夾裡也有好幾 MB 的執行檔與記錄檔）：`~/.ssh` 裡是
+/// 通道自己的啟動腳本與紀錄（`telepy-…`；使用者自己的檔提到它不算），服務的資料夾裡是任何服務檔（名稱可以自己取）。
+/// Whether a file's name looks like a tunnel's on this computer (asked before reading it: those folders also hold
+/// binaries and logs of several MB): in `~/.ssh` a tunnel's own launcher or record (`telepy-…`; a file of the user's
+/// that names it does not count), in a folder of services any service file (its name can be chosen).
+pub fn may_run_a_tunnel(name: &str, in_ssh_folder: bool) -> bool {
+    let name = name.to_ascii_lowercase();
+    let ends = |with: &[&str]| with.iter().any(|end| name.ends_with(end));
+    if in_ssh_folder { name.starts_with("telepy-") && ends(&[".ps1", ".sh", ".install", ".cmd"]) } else { ends(&[".service", ".plist"]) || name.contains("telepy") }
+}
+
+/// 這個檔的內容是不是用 [`KNOWN_HOSTS`] 確認 Telepy 的身分（刪了它，下次重連就驗證失敗、通道一直離線）：Windows 的加入
+/// 用的是這個共用檔；Unix 的從 2026-10-29 起各用各的，更早裝的還是用它。
+/// Whether the file checks Telepy's identity with [`KNOWN_HOSTS`] (without it the next reconnect fails the check and the
+/// tunnel stays offline): a join on Windows uses the shared file; on Unix each has had its own since 2026-10-29, but
+/// older installs still use it.
+pub fn reads_known_hosts(text: &str) -> bool {
+    text.contains(KNOWN_HOSTS)
+}
+
 /// 這段文字裡的 Telepy 主機：(要經 telepy 才連得到的伺服器區塊, 裝置區塊)。/ Telepy's hosts in this text: (server
 /// blocks that need telepy to reach Telepy, device blocks).
 pub fn hosts(text: &str) -> (Vec<String>, Vec<String>) {
@@ -136,6 +159,32 @@ mod tests {
     use super::*;
 
     const CONF: &str = "# >>> telepy telepy-t.example-24242 >>>\nHost telepy-t.example-24242\n    HostName t.example\n    Port 24242\n    ProxyCommand telepy _carrier --url wss://t.example/ws/gateway/ --tcp t.example:24242 --prefer ssh --server https://t.example\n    ServerAliveInterval 30\n# <<< telepy telepy-t.example-24242 <<<\n# >>> telepy box >>>\nHost box\n    HostName box\n    ProxyCommand ssh -W %h:%p telepy-t.example-24242\n# <<< telepy box <<<\n";
+
+    /// 哪些檔算是通道的：`~/.ssh` 裡只有它自己的腳本與紀錄（執行檔、記錄檔、金鑰、別人的腳本都不是）；服務的資料夾裡任何服務檔都看。
+    /// Which files count as a tunnel's: in `~/.ssh` only its own scripts and record (no binary, log, key or script of somebody's); in a folder of services every service file is looked at.
+    #[test]
+    fn a_tunnels_files_are_told_by_name() {
+        for (name, in_ssh, yes) in [
+            ("telepy-ab12cd34.ps1", true, true),
+            ("Telepy-AB12.PS1", true, true),
+            ("telepy-tunnel-3.sh", true, true),
+            ("telepy-ab12cd34.install", true, true),
+            ("telepy-ab12cd34-ws.exe", true, false),
+            ("telepy-ab12cd34-ws.bin", true, false),
+            ("telepy-ab12cd34.log", true, false),
+            ("telepy_tunnel_ed25519", true, false),
+            ("telepy.conf", true, false),
+            ("my-telepy-setup.sh", true, false),
+            ("telepy-tunnel-3.service", false, true),
+            ("office-link.service", false, true),
+            ("info.example.link.plist", false, true),
+            ("telepy-ab12cd34", false, true),
+            ("cron", false, false),
+        ] {
+            assert_eq!(may_run_a_tunnel(name, in_ssh), yes, "{name}");
+        }
+        assert!(reads_known_hosts("-o UserKnownHostsFile=C:/Users/me/.ssh/telepy_known_hosts") && !reads_known_hosts("-o UserKnownHostsFile=/home/me/.ssh/telepy-ab12cd34.known_hosts"));
+    }
 
     #[test]
     fn hosts_tell_servers_that_need_telepy_from_devices() {

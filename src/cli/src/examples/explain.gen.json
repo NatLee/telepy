@@ -1451,9 +1451,9 @@
           "text": "telepy config remove",
           "space": false,
           "label": {
-            "en": "take tunnels out of the installed hosts",
-            "zh-TW": "把通道從裝好的主機拿掉",
-            "ja": "入れたホストからトンネルを外す"
+            "en": "take tunnels out of your ssh config",
+            "zh-TW": "把通道從你的 ssh 設定拿掉",
+            "ja": "ssh の設定からトンネルを外す"
           },
           "command": true
         },
@@ -4752,9 +4752,9 @@
           "text": "telepy uninstall",
           "space": false,
           "label": {
-            "en": "remove telepy",
-            "zh-TW": "移除 telepy",
-            "ja": "telepy を削除"
+            "en": "remove the telepy CLI",
+            "zh-TW": "移除 telepy CLI",
+            "ja": "telepy CLI を削除"
           },
           "command": true
         },
@@ -4773,9 +4773,9 @@
           "text": "telepy uninstall",
           "space": false,
           "label": {
-            "en": "remove telepy",
-            "zh-TW": "移除 telepy",
-            "ja": "telepy を削除"
+            "en": "remove the telepy CLI",
+            "zh-TW": "移除 telepy CLI",
+            "ja": "telepy CLI を削除"
           },
           "command": true
         }

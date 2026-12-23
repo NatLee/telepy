@@ -303,9 +303,9 @@
     "zh-TW": "顯示名稱（給空的就清掉）",
     "ja": "表示名（空にすると消去）"
   },
-  "Don't ask (the ssh config is kept working without telepy unless --purge)": {
-    "zh-TW": "不先問（ssh 設定會留著，沒有 telepy 也能用，除非加 --purge）",
-    "ja": "確認しない（ssh の設定は telepy なしでも使える形で残ります。--purge なら別）"
+  "Don't ask (the ssh config is kept working without the CLI unless --purge)": {
+    "zh-TW": "不先問（ssh 設定會留著，沒有 CLI 也能用，除非加 --purge）",
+    "ja": "確認しない（ssh の設定は CLI なしでも使える形で残ります。--purge なら別）"
   },
   "Don't ask to type the tunnel's name first (for scripts; a delete cannot be undone)": {
     "zh-TW": "不必先輸入通道的名稱（給腳本用；刪了就救不回來）",
@@ -482,10 +482,6 @@
   "It goes through Telepy, so command rules apply and it is audited.": {
     "zh-TW": "它經過 Telepy，所以指令規則有效，也會留下稽核紀錄。",
     "ja": "Telepy を通るので、コマンドルールが適用され、監査記録に残ります。"
-  },
-  "It lists everything it put here first (ssh config, sign-in, settings, the VPN service, the completion line, telepy itself) and asks.": {
-    "zh-TW": "會先列出它放在這裡的每樣東西（ssh 設定、登入、設定、VPN 服務、補完那一行、telepy 自己），再問你。",
-    "ja": "先に、ここに置いたものをすべて一覧にして（ssh の設定、サインイン、設定、VPN サービス、補完の行、telepy 本体）、確認します。"
   },
   "It lists what goes with the tunnel (who it is shared with, who is using it, the apps that reach it, what comes off the device), then asks you to type its name. While the device is connected, Telepy first takes the tunnel's service and the keys it installed off it. Deleting needs the tunnels:delete permission, which a sign-in gets only when you tick it on the approval page: telepy rm signs you in again for it when it is missing.": {
     "zh-TW": "會先列出跟著消失的東西（分享給誰、誰正在用、哪些應用程式連得到它、裝置上會移除什麼），再請你輸入通道的名稱。裝置連著的時候，Telepy 會先把通道的服務和它裝的金鑰從裝置上移除。刪除需要 tunnels:delete 權限，只有你在授權頁勾選時登入才會有；缺少時 telepy rm 會為此請你再登入一次。",
@@ -715,9 +711,9 @@
     "zh-TW": "只顯示清單；什麼都不改",
     "ja": "一覧を表示するだけで、何も変えない"
   },
-  "Only the file `config install` wrote changes; with --all it is deleted.": {
-    "zh-TW": "只會動到 `config install` 寫的檔案；加 --all 就整個檔案刪掉。",
-    "ja": "変わるのは `config install` が書いたファイルだけです。--all ならファイルごと削除します。"
+  "Only the file `config install` wrote changes; with --all it is deleted. `telepy rm <tunnel>` deletes a tunnel.": {
+    "zh-TW": "只會動到 `config install` 寫的檔案；加 --all 就整個檔案刪掉。要刪除通道請用 `telepy rm <tunnel>`。",
+    "ja": "変わるのは `config install` が書いたファイルだけです。--all ならファイルごと削除します。トンネルを削除するのは `telepy rm <tunnel>` です。"
   },
   "Only this person's calls, by username or id (admins only; implies --all)": {
     "zh-TW": "只看這個人的呼叫，用使用者名稱或 id（只有管理員能用；等於也加了 --all）",
@@ -875,13 +871,17 @@
     "zh-TW": "改從這個檔案讀 API token（例如 Docker 或 Kubernetes 的 secret）；兩個都給時以 --token 為準",
     "ja": "API トークンをこのファイルから読む（Docker や Kubernetes の secret など）。両方あるときは --token が優先"
   },
-  "Remove Telepy's hosts from your ssh config too (~/.ssh/telepy.conf, the Include, blocks in ~/.ssh/config, telepy_known_hosts) instead of keeping them working without telepy": {
-    "zh-TW": "也從你的 ssh 設定移除 Telepy 的主機（~/.ssh/telepy.conf、Include 那一行、~/.ssh/config 裡的區塊、telepy_known_hosts），不留著給你在沒有 telepy 時用",
-    "ja": "telepy なしで使えるように残す代わりに、Telepy のホストも ssh の設定から消す（~/.ssh/telepy.conf、Include の行、~/.ssh/config のブロック、telepy_known_hosts）"
+  "Remove Telepy's hosts from your ssh config too (~/.ssh/telepy.conf, the Include, blocks in ~/.ssh/config, telepy_known_hosts) instead of keeping them working without the CLI": {
+    "zh-TW": "也從你的 ssh 設定移除 Telepy 的主機（~/.ssh/telepy.conf、Include 那一行、~/.ssh/config 裡的區塊、telepy_known_hosts），不留著給你在沒有 CLI 時用",
+    "ja": "CLI なしで使えるように残す代わりに、Telepy のホストも ssh の設定から消す（~/.ssh/telepy.conf、Include の行、~/.ssh/config のブロック、telepy_known_hosts）"
   },
   "Remove a host by id, address or label": {
     "zh-TW": "移除一台主機：用 id、位址或標籤",
     "ja": "ホストを削除（id、アドレス、ラベルで指定）"
+  },
+  "Remove the telepy CLI from this computer (your tunnels stay)": {
+    "zh-TW": "移除這台電腦上的 telepy CLI（你的通道都還在）",
+    "ja": "このコンピューターから telepy CLI を削除（トンネルは残る）"
   },
   "Remove this server's whole file": {
     "zh-TW": "移除這台伺服器的整個檔案",
@@ -1019,9 +1019,9 @@
     "zh-TW": "幫你的 shell 開啟 Tab 補完，連通道名稱都補得出來",
     "ja": "シェルの Tab 補完（トンネル名も補完）"
   },
-  "Take tunnels out of the installed hosts": {
-    "zh-TW": "把通道從裝好的 ssh 主機裡拿掉",
-    "ja": "登録済みの ssh ホストからトンネルを外す"
+  "Take tunnels out of your ssh config (the tunnels stay)": {
+    "zh-TW": "把通道從你的 ssh 設定拿掉（通道本身還在）",
+    "ja": "ssh の設定からトンネルを外す（トンネルは残ります）"
   },
   "Targets: <tunnel>[@account] (several allowed)": {
     "zh-TW": "對象：<tunnel>[@account]（可以給好幾個）",
@@ -1166,6 +1166,10 @@
   "The sign-ups waiting for approval instead: method, email, note, when and from where": {
     "zh-TW": "改列等待核准的註冊申請：方式、email、備註、時間與來源",
     "ja": "代わりに承認待ちの登録を表示：方法、メール、メモ、日時と接続元"
+  },
+  "The telepy command goes, with what it put on this computer (sign-in, settings, the VPN service, the completion line): everything is listed first, then it asks. Your tunnels are not touched: they stay in Telepy, and one that runs on this computer keeps running. `telepy rm <tunnel>` deletes a tunnel.": {
+    "zh-TW": "移除 telepy 這個指令，以及它放在這台電腦上的東西（登入、設定、VPN 服務、補全那一行）：會先全部列出來，再問你。你的通道不受影響：它們都還在 Telepy，在這台電腦上跑的也照常運作。要刪除通道請用 `telepy rm <tunnel>`。",
+    "ja": "telepy コマンドと、このコンピューターに置いたもの（サインイン、設定、VPN サービス、補完の行）を削除します。先にすべて一覧にしてから確認します。トンネルには触れません。トンネルは Telepy に残り、このコンピューターで動いているものも動き続けます。トンネルを削除するのは `telepy rm <tunnel>` です。"
   },
   "The web app's add dialog opens prefilled and you confirm it there. No key yet? ssh-keygen makes one first.": {
     "zh-TW": "會打開網頁上的新增對話框並先填好，你在那裡確認。還沒有金鑰的話，先用 ssh-keygen 產生。",

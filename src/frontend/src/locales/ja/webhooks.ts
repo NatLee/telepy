@@ -212,7 +212,7 @@ export const webhooks: Record<keyof typeof source, string> = {
     "webhooks.ev.tunnelIpChanged": "デバイスの IP が変更",
     "webhooks.ev.tunnelIpChangedHint": "デバイスが別のネットワークまたは別の国のグローバル IP から接続しました。移動、プロバイダーの変更、または鍵のコピーが考えられます。同じプロバイダーから割り当てられた新しいアドレスはログに記録されるだけです。サーバーに IP データがない場合は区別できないため、アドレスが変わるたびに通知します。",
     "webhooks.ev.tunnelLeft": "デバイス側でトンネルを削除",
-    "webhooks.ev.tunnelLeftHint": "デバイス上でアンインストールが実行され、デバイスが終了前に Telepy へ通知しました。所有者が削除するか再接続するまで、トンネルは削除済みの表示で Telepy に残ります。トンネルごとに 1 時間に 1 回までです。",
+    "webhooks.ev.tunnelLeftHint": "デバイス上でトンネルのサービスが削除され、デバイスが終了前に Telepy へ通知しました。所有者が削除するか再接続するまで、トンネルは削除済みの表示で Telepy に残ります。トンネルごとに 1 時間に 1 回までです。",
     "webhooks.ev.tunnelHostKeyChanged": "ホストキーが変更",
     "webhooks.ev.tunnelHostKeyChangedHint": "デバイスが別の SSH ホストキーを提示しました。所有者が確認するまで Telepy は接続をブロックします。",
     "webhooks.ev.deviceClaimAttempt": "別アカウントによるデバイスの登録",

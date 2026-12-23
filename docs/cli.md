@@ -115,18 +115,20 @@ Release builds also look for a newer release on their own:
 
 `telepy doctor` shows the version and whether a newer one is out (a warning, never a failure). A telepy you built yourself never checks on its own.
 
-### Remove telepy
+### Remove the telepy CLI
+
+This is about the `telepy` command, not about a tunnel. Your tunnels stay in Telepy, and one that runs on this computer keeps running. To delete a tunnel, use `telepy rm <tunnel>` or the web; to take one off the device it runs on, see how on [Linux, macOS](./device-join.md#removing-it) or [Windows](./device-join.md#testing-first-what-stays-removing-it).
 
 ```sh
 telepy uninstall --dry-run   # only the list: what would go and what would stay
 telepy uninstall             # the list, a question about your ssh config, then "Remove …? [y/N]"
 ```
 
-`telepy uninstall` lists everything telepy put on this computer before it touches anything. Every ssh host gets its own row, and so do the sign-in, the settings folder, the working files in `~/.ssh/telepy`, the Telepy VPN service, the completion line in your shell's startup file, and telepy itself.
+`telepy uninstall` lists everything the CLI put on this computer before it touches anything. Every ssh host gets its own row, and so do the sign-in, the settings folder, the working files in `~/.ssh/telepy`, the Telepy VPN service, the completion line in your shell's startup file, and telepy itself.
 
-For the ssh config you choose between two ways. **Keep** is the default: the hosts stay, and the server block drops the `telepy _carrier` hop and reaches Telepy's SSH port directly, so `ssh <device>` and VS Code keep working without telepy. **Remove** (`r`, or `--purge`) takes `~/.ssh/telepy.conf`, the files in `~/.ssh/telepy.d`, the Includes and Telepy's blocks in `~/.ssh/config`, and `~/.ssh/telepy_known_hosts` away; your own lines stay. Files it changes keep a `.bak`.
+For the ssh config you choose between two ways. **Keep** is the default: the hosts stay, and the server block drops the `telepy _carrier` hop and reaches Telepy's SSH port directly, so `ssh <device>` and VS Code keep working without the CLI. **Remove** (`r`, or `--purge`) takes `~/.ssh/telepy.conf`, the files in `~/.ssh/telepy.d`, the Includes and Telepy's blocks in `~/.ssh/config`, and `~/.ssh/telepy_known_hosts` away; your own lines stay, and so does that last file while a tunnel on this computer still checks Telepy with it (a Windows PC that was joined with the one-line command does). Files it changes keep a `.bak`.
 
-A CLI sign-in is revoked on the server on the way out; an API token keeps working until you revoke it on the API page. The VPN service and a telepy in `/usr/local/bin` need admin rights, so sudo (or Windows' prompt) may ask. If the VPN service can't be removed, telepy stays too, so you can run it again. A telepy from Homebrew or `cargo install` is left to those tools. `--yes` doesn't ask.
+A CLI sign-in is revoked on the server on the way out; an API token keeps working until you revoke it on the API page. The VPN service and a telepy in `/usr/local/bin` need admin rights, so sudo (or Windows' prompt) may ask. If the VPN service can't be removed, the CLI stays too, so you can run it again. A telepy from Homebrew or `cargo install` is left to those tools. `--yes` doesn't ask.
 
 ### Tab completion
 

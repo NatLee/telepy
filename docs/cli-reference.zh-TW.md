@@ -72,7 +72,7 @@
 | `telepy doctor` | 檢查伺服器、登入、scope、到期日、本機的 ssh 工具與版本；`--json` | — |
 | `telepy language [en\|zh-TW\|ja\|auto]` | telepy 用哪個語言跟你說話；不給就用選單挑（接管線時印出目前的代號）。`auto` 跟著這台電腦。不用登入 | — |
 | `telepy update` | 更新 telepy；`--check`、`--to <version>` | — |
-| `telepy uninstall` | 列出 telepy 放在這台電腦上的東西之後移除；`--dry-run`、`--yes`、`--purge`（連 ssh 主機一起） | — |
+| `telepy uninstall` | 移除這台電腦上的 telepy CLI，會先列出它放在這裡的東西；你的通道都還在（刪除通道用 `telepy rm`）；`--dry-run`、`--yes`、`--purge`（連 ssh 主機一起） | — |
 | `telepy completions [shell]` | 印出 bash、zsh、fish、powershell 或 elvish 的 Tab 補完腳本；不給 shell 就告訴你該加哪一行、加在哪 | — |
 | `telepy examples [topic\|command\|words]` | 依主題（`forward`、`network`…）、依指令（`lan wake`）或用隨便幾個字（`copy folder`）找範例；不給就照主題列出全部，一個範例一頁慢慢看（接管線時列出主題）。在終端機裡，`<tunnel>` 這類佔位字會換成你自己的名稱（取自上次 `telepy ls` 看到的）；接管線時維持原樣。加 `--output` 連每個範例印出來的樣子一起列。不用登入 | — |
 
