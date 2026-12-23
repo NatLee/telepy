@@ -70,7 +70,7 @@ pub fn said(e: &clap::Error, root: &Command, args: &[OsString]) -> Option<String
             let (arg, value) = (arg?, one(ContextKind::InvalidValue)?);
             let head = if value.is_empty() { tr!("{arg} needs a value.") } else { tr!("'{value}' does not work for {arg}.") };
             let allowed = list(ContextKind::ValidValue);
-            let mut advice: Vec<String> = std::error::Error::source(e).map(|why| reason(&why.to_string())).into_iter().collect();
+            let mut advice: Vec<String> = std::error::Error::source(e).filter(|_| !value.is_empty()).map(|why| reason(&why.to_string())).into_iter().collect();
             if !allowed.is_empty() {
                 advice.push(tr!("It can be: {}", allowed.join(comma)));
             }

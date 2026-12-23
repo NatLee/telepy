@@ -45,7 +45,7 @@ class Console:
     def __init__(self, url, args):
         home = tempfile.mkdtemp()
         env = {k: v for k, v in os.environ.items() if k not in ("CI", "NO_COLOR", "TELEPY_PLAIN", "TERM")}
-        env.update(TELEPY_CONFIG_DIR=home, TELEPY_SSH_DIR=home + "\\ssh", TELEPY_NO_KEYRING="1", TELEPY_NO_UPDATE_CHECK="1", TELEPY_URL=url, TELEPY_TOKEN="tpt_test")
+        env.update(TELEPY_CONFIG_DIR=home, TELEPY_SSH_DIR=home + "\\ssh", TELEPY_LANG="en", TELEPY_NO_KEYRING="1", TELEPY_NO_UPDATE_CHECK="1", TELEPY_URL=url, TELEPY_TOKEN="tpt_test")
         self.screen = pyte.Screen(90, 24)
         self.stream = pyte.Stream(self.screen)
         self.raw = ""

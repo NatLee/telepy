@@ -592,6 +592,7 @@ fn join_status(api: &Api, id: &str, as_json: bool) -> Result<i32> {
                 ("id", _) => Some(color::BOLD),
                 _ => None,
             };
+            let v = if k == "step" { lang::value::join_phase(&v).to_string() } else { v };
             let row = g.row(status_label(k), v);
             if let Some(st) = style {
                 row.styled(st);

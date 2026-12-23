@@ -18,7 +18,7 @@ fn a_closed_pipe_ends_telepy_quietly() {
         .env("HOME", tmp.path())
         .env("TELEPY_CONFIG_DIR", tmp.path().join("config"))
         .env("TELEPY_SSH_DIR", tmp.path().join("ssh"))
-        .env("TELEPY_NO_KEYRING", "1")
+        .env("TELEPY_LANG", "en").env("TELEPY_NO_KEYRING", "1")
         .env_remove("TELEPY_URL")
         .env_remove("TELEPY_TOKEN")
         .stdout(Stdio::from(writer))
@@ -44,7 +44,7 @@ fn run_with_a_full_file(args: &[&str], to_stderr: bool) -> std::process::Output 
         .env("HOME", tmp.path())
         .env("TELEPY_CONFIG_DIR", tmp.path().join("config"))
         .env("TELEPY_SSH_DIR", tmp.path().join("ssh"))
-        .env("TELEPY_NO_KEYRING", "1")
+        .env("TELEPY_LANG", "en").env("TELEPY_NO_KEYRING", "1")
         .env_remove("TELEPY_URL")
         .env_remove("TELEPY_TOKEN");
     if to_stderr {
@@ -99,7 +99,7 @@ fn a_vpn_is_not_ended_by_sigpipe() {
         .env("HOME", tmp.path())
         .env("TELEPY_CONFIG_DIR", tmp.path().join("config"))
         .env("TELEPY_SSH_DIR", tmp.path().join("ssh"))
-        .env("TELEPY_NO_KEYRING", "1")
+        .env("TELEPY_LANG", "en").env("TELEPY_NO_KEYRING", "1")
         .env_remove("TELEPY_URL")
         .env_remove("TELEPY_TOKEN")
         .stdout(Stdio::from(out_writer))

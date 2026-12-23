@@ -25,7 +25,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[
     ("Files", &["cp", "scp", "sftp", "rsync"]),
     ("Network", &["forward", "vpn", "vpn-service", "proxy", "lan", "browse"]),
     ("Sessions", &["sessions", "recordings"]),
-    ("This computer", &["config", "completions", "doctor", "update", "uninstall"]),
+    ("This computer", &["config", "language", "completions", "doctor", "update", "uninstall"]),
     ("Help", &["examples", "help"]),
 ];
 

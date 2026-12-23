@@ -234,7 +234,7 @@ fn os_human(os: &Value, width: usize, colour: bool) -> String {
     let head = match (s(os, "name"), s(os, "family")) {
         ("", "") => ts!("Nothing conclusive.").to_string(),
         ("", f) => tr!("Probably a {f} system ({confidence})."),
-        (n, _) => format!("{n} ({confidence})"),
+        (n, _) => tr!("{n} ({confidence})"),
     };
     let mark = match conf {
         "high" => ui::Mark::Ok,

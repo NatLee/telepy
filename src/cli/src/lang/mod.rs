@@ -145,7 +145,6 @@ pub fn init(args: &[OsString]) {
     let decided = choose::decide(&choose::Facts {
         for_people: for_people(args),
         forced: asked.as_deref(),
-        ready: READY,
         saved: crate::prefs::language().as_deref(),
         terminal: &terminal,
         os: &|| os::language(env),
@@ -156,11 +155,6 @@ pub fn init(args: &[OsString]) {
         crate::ui::say(crate::ui::Mark::Warn, &format!("TELEPY_LANG is '{}', which is none of en, zh-TW, ja, auto; it is ignored.", crate::clean::line(&value)));
     }
 }
-
-/// 翻譯齊了沒有：新手會遇到的（`--help`、範例、錯誤）都翻好之前，只有設了 `TELEPY_LANG` 才看得到翻譯，也不問、不提示。
-/// Whether the translations are complete enough: until what a beginner meets (`--help`, the examples, the errors) is all
-/// there, only `TELEPY_LANG` shows them, and nobody is asked or told.
-pub const READY: bool = false;
 
 /// 這次的輸出是不是給人看的：stdout 與 stderr 都是（同一次執行不會一條中文、一條英文），而且這一行沒有要給程式讀的格式。
 /// `_carrier` 的 stdout 是 ssh 的資料，只看 stderr。

@@ -236,6 +236,7 @@ export const CLI_PARTS: Readonly<Record<string, CommandSpec>> = {
     "config tidy": { is: "cli.part.configTidy" },
     completions: { is: "cli.part.completions" },
     doctor: { is: "cli.part.doctor" },
+    language: { is: "cli.part.language", args: ["cli.part.languageValue"] },
     update: { is: "cli.part.update", flags: { "--check": { label: "cli.part.updateCheck" }, "--to": { label: "cli.part.updateTo", value: "required" } } },
     uninstall: { is: "cli.part.uninstall", flags: { "--dry-run": { label: "cli.part.dryRun" } } },
     examples: { is: "cli.part.examples", args: ["cli.part.examplesWhat"] },

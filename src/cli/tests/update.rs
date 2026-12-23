@@ -138,7 +138,7 @@ fn telepy_trusting(exe: &Path, home: &Path, releases: &str, keys: &str, args: &[
         .env("TELEPY_CONFIG_DIR", home.join("config"))
         .env("TELEPY_RELEASES_URL", releases)
         .env("TELEPY_RELEASE_KEYS", keys)
-        .env("TELEPY_NO_KEYRING", "1")
+        .env("TELEPY_LANG", "en").env("TELEPY_NO_KEYRING", "1")
         .output()
         .unwrap();
     (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
@@ -346,6 +346,10 @@ impl AdminOnly {
     /// 在虛擬終端機裡跑 `telepy update`，看到 `Password:` 就打 `keys`；回（結束碼、畫面上的字）。
     /// Run `telepy update` in a pseudo-terminal, type `keys` at `Password:`; returns (exit code, what was on screen).
     fn update(&self, releases: &str, keys: &str) -> (Option<i32>, String) {
+        self.update_in("en", releases, keys)
+    }
+
+    fn update_in(&self, lang: &str, releases: &str, keys: &str) -> (Option<i32>, String) {
         let (mut m, mut s) = (0, 0);
         let mut size = libc::winsize { ws_row: 40, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 };
         // 一次開一個（見 picker.rs）。/ One at a time (see picker.rs).
@@ -359,7 +363,7 @@ impl AdminOnly {
         }
         let end = || Stdio::from(slave.try_clone().unwrap());
         let mut c = self.command(releases, &self.path());
-        c.stdin(end()).stdout(end()).stderr(end());
+        c.env("TELEPY_LANG", lang).stdin(end()).stdout(end()).stderr(end());
         unsafe {
             c.pre_exec(|| {
                 // 測試被放到 shell 的背景跑時，Ctrl+C 一開始就是不理會的，telepy 會照辦；這裡的是坐在終端機前的人。
@@ -452,6 +456,9 @@ fn an_admin_only_folder_keeps_the_old_telepy_when_the_swap_does_not_happen() {
         assert_eq!(version(&t.exe), before, "{keys:?}");
         assert_eq!(leftovers(&t.exe), Vec::<String>::new(), "{keys:?}");
     }
+    // sudo 那一半的錯誤也用這次的語言（`--speak`：sudo 不帶環境變數）。/ What the half under sudo says is in this run's language too (`--speak`: sudo drops the environment).
+    let (got, seen) = t.update_in("zh-TW", &broken, "right\n");
+    assert!(got == Some(1) && seen.contains("跑不起來") && !seen.contains("didn't start"), "{got:?} {seen}");
 }
 
 /// 問不了密碼（沒有終端機）或沒有 sudo：下載之前就停，說該怎麼做。/ No terminal to ask in: it stops before the download and says what to do.

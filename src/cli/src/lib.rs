@@ -173,9 +173,7 @@ pub fn run(cli: Cli) -> Result<i32> {
     let check = if matches!(cli.command, Cmd::Update(_) | Cmd::UpdateHelper(_) | Cmd::Doctor(_) | Cmd::Dig | Cmd::Carrier(_) | Cmd::VpnHelper(_) | Cmd::VpnServiceHelper(_) | Cmd::Completions(_) | Cmd::Examples(_)) { None } else { update::start() };
     // 換成這台電腦的語言之後提一次怎麼改；自己會問、或沒有人在看的指令不提。
     // Once, after it took up this computer's language: how to change it. Not from the commands that ask themselves or that nobody watches.
-    let quiet = matches!(cli.command, Cmd::Login(_) | Cmd::Completions(_) | Cmd::UpdateHelper(_) | Cmd::Carrier(_) | Cmd::VpnHelper(_) | Cmd::VpnServiceHelper(_));
-    #[cfg(debug_assertions)]
-    let quiet = quiet || matches!(cli.command, Cmd::Language(_));
+    let quiet = matches!(cli.command, Cmd::Login(_) | Cmd::Completions(_) | Cmd::UpdateHelper(_) | Cmd::Carrier(_) | Cmd::VpnHelper(_) | Cmd::VpnServiceHelper(_) | Cmd::Language(_));
     if !quiet {
         lang::noted_after_update();
     }
@@ -260,7 +258,6 @@ fn run_command_inner(cli: Cli) -> Result<i32> {
         }
         Cmd::Logout => logout().map(|_| 0),
         // 只存在這台電腦，不用登入。/ Saved on this computer only: no sign-in needed.
-        #[cfg(debug_assertions)]
         Cmd::Language(a) => lang::command(&a),
         Cmd::Doctor(a) => doctor(server, token, a.json),
         Cmd::Update(a) => update_cmd(a),

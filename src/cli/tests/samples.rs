@@ -52,6 +52,12 @@ fn language() -> String {
     std::env::var("TELEPY_SAMPLES_LANG").unwrap_or_else(|_| "en".to_string())
 }
 
+/// 輸出裡 `lead`（一條指令的開頭，每種語言都一樣）後面的那個字。/ The word after `lead` (the start of a command, the same in every language) in the output.
+fn after(text: &str, lead: &str) -> Option<String> {
+    let rest = text.split_once(lead)?.1;
+    rest.split_whitespace().next().map(str::to_string)
+}
+
 fn command(home: &Path, args: &[&str], envs: &[(&str, &str)]) -> tokio::process::Command {
     command_of(&telepy_bin(), home, args, envs)
 }
@@ -801,12 +807,12 @@ async fn sample_outputs() {
     // 一行指令加入：發一張、看一眼、取消；office-pi 的重新加入（沒有盤點過 = 不知道層級，給 sudo 的那條）。
     // The one-command join: mint one, look at it, cancel it; a rejoin of office-pi (never surveyed = level unknown, the sudo command).
     let joined = telepy_cli::tapi::strip_ansi(&run(&mut out, "join", h, &["join", "--print"], &[]).await);
-    let ticket = joined.split("Join command ").nth(1).and_then(|r| r.split(':').next()).unwrap_or_else(|| panic!("no id in: {joined}")).to_string();
+    let ticket = after(&joined, "telepy join wait ").unwrap_or_else(|| panic!("no id in: {joined}"));
     run(&mut out, "joinCheck1", h, &["join", "status", &ticket], &[]).await;
     run(&mut out, "joinCheck2", h, &["join", "cancel", &ticket], &[]).await;
     let rejoined = telepy_cli::tapi::strip_ansi(&run(&mut out, "rejoin", h, &["rejoin", "office-pi", "--print"], &[]).await);
-    if let Some(id) = rejoined.split("Rejoin command ").nth(1).and_then(|r| r.split([' ', ':']).next()) {
-        run(&mut aside, "rejoinCancel", h, &["join", "cancel", id], &[]).await;
+    if let Some(id) = after(&rejoined, "telepy join wait ") {
+        run(&mut aside, "rejoinCancel", h, &["join", "cancel", &id], &[]).await;
     }
     run(&mut out, "completions", h, &["completions"], &[("SHELL", "/bin/zsh")]).await;
     // 兩步驟登入都設好的帳號：驗證器 App 走真的 API（七天前開的），兩把通行金鑰（一把三小時前用過），用掉兩組備用碼。
@@ -1253,12 +1259,12 @@ async fn sample_outputs_of_the_rest() {
         let mut stdout = child.stdout.take().unwrap();
         let mut seen = String::new();
         let mut buf = [0u8; 4096];
-        while !seen.contains("Waiting for approval") {
+        while !seen.contains("Ctrl+C") {
             let n = tokio::time::timeout(Duration::from_secs(20), stdout.read(&mut buf)).await.expect("the code").unwrap();
             assert!(n > 0, "telepy login --device ended early: {seen}");
             seen.push_str(&String::from_utf8_lossy(&buf[..n]));
         }
-        let code = seen.lines().find_map(|l| l.trim().strip_prefix("Code: ")).expect("a code line").trim().to_string();
+        let code = seen.split_whitespace().map(|w| w.trim_start_matches(|c: char| !c.is_ascii())).find(|w| w.len() == 9 && w.char_indices().all(|(i, c)| if i == 4 { c == '-' } else { c.is_ascii_uppercase() })).expect("a code").to_string();
         let r = lab.app.post("/api/oauth/device/lookup", Some(alice.token.as_str()), json!({"user_code": code})).await;
         out.insert("zloginDeviceLookup".to_string(), json!({"status": r.status.as_u16(), "text": r.text.chars().take(300).collect::<String>()}));
         // 預設勾著的那些（opt-in 的不勾，跟頁面一樣）。/ The ones ticked by default (opt-in ones unticked, as on the page).

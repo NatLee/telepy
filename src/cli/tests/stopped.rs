@@ -149,7 +149,7 @@ impl Fake {
     fn command(&self, args: &[&str], home: &Path) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_telepy"));
         c.args(args).current_dir(home).env("HOME", home).env("TELEPY_CONFIG_DIR", home.join("config"));
-        c.env("TELEPY_NO_KEYRING", "1").env("TELEPY_NO_UPDATE_CHECK", "1").env("TELEPY_URL", &self.url).env("TELEPY_TOKEN", "tpt_test");
+        c.env("TELEPY_LANG", "en").env("TELEPY_NO_KEYRING", "1").env("TELEPY_NO_UPDATE_CHECK", "1").env("TELEPY_URL", &self.url).env("TELEPY_TOKEN", "tpt_test");
         c.env_remove("TELEPY_UI").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // 停下來的訊號一律從預設開始：測試是在 `nohup` 或背景工作（`( … ) &` 把 SIGINT 設成不理會）裡跑的也一樣，telepy
         // 才不會因為「一開始就不理會的不接管」而不理測試送的訊號。要不理會的測試在這之後自己設。

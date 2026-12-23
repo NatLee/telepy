@@ -52,7 +52,7 @@ fn telepy(url: &str, ui: &str, args: &[&str]) -> std::process::Output {
         .env("HOME", tmp.path())
         .env("TELEPY_CONFIG_DIR", tmp.path().join("config"))
         .env("TELEPY_SSH_DIR", tmp.path().join("ssh"))
-        .env("TELEPY_NO_KEYRING", "1")
+        .env("TELEPY_LANG", "en").env("TELEPY_NO_KEYRING", "1")
         .env("TELEPY_NO_UPDATE_CHECK", "1")
         .env("TELEPY_URL", url)
         .env("TELEPY_TOKEN", "tpt_test")

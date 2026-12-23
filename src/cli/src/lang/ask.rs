@@ -6,7 +6,7 @@ use std::io::BufRead;
 use anyhow::{bail, Result};
 use clap::Args;
 
-use super::{choose, os, Lang, Terminal, READY};
+use super::{choose, os, Lang, Terminal};
 use crate::ui::{self, Mark};
 use crate::{creds, pick, prefs};
 
@@ -30,7 +30,7 @@ impl Choice {
         match choose::forced(value) {
             Some(Some(lang)) => Ok(Choice::Is(lang)),
             Some(None) => Ok(Choice::Auto),
-            None => Err("telepy speaks en, zh-TW and ja; auto follows this computer".into()),
+            None => Err(ts!("telepy speaks en, zh-TW and ja; auto follows this computer").into()),
         }
     }
 
@@ -88,6 +88,11 @@ fn ask(marked: Lang, mark: &str) -> Result<Option<Lang>> {
     }
 }
 
+/// 這個環境裡 `TELEPY_LANG` 指定的語言：它排在存下的選擇前面。/ The language `TELEPY_LANG` names in this environment: it goes before the saved choice.
+fn forced_here() -> Option<Lang> {
+    std::env::var("TELEPY_LANG").ok().as_deref().and_then(choose::forced).flatten()
+}
+
 /// 這次執行換過去（終端機顯示得出來才換）、存下選擇，並用那個語言說一聲；存不下來的錯誤也用那個語言說。
 /// Switch this run to it (only if the terminal can show it), save the choice, and say so in that language; an error
 /// from saving is said in that language too.
@@ -96,6 +101,11 @@ fn take(choice: Choice) -> Result<()> {
         Choice::Auto => of_this_computer(),
         Choice::Is(lang) => lang,
     };
+    if let Some(forced) = forced_here().filter(|forced| *forced != wanted) {
+        prefs::set_language(choice.code())?;
+        ui::say(Mark::Warn, &tr!("Saved: {}. It shows once TELEPY_LANG is gone: that is set to {} here and goes first.", wanted.own_name(), forced.code()));
+        return Ok(());
+    }
     if ui::human() && ui::human_err() && Terminal::here().shows(wanted) {
         super::set(wanted);
     }
@@ -116,7 +126,7 @@ pub fn command(a: &LanguageArgs) -> Result<i32> {
         take(choice)?;
         return Ok(0);
     }
-    let now = choose::wanted(prefs::language().as_deref(), &of_this_computer);
+    let now = forced_here().unwrap_or_else(|| choose::wanted(prefs::language().as_deref(), &of_this_computer));
     if !pick::may_ask(false) {
         outln!("{}", now.code());
         return Ok(0);
@@ -131,7 +141,7 @@ pub fn command(a: &LanguageArgs) -> Result<i32> {
 /// The first sign-in: which language, before any other text. Already asked or chosen, or nobody to ask: nothing. A
 /// choice that cannot be saved does not stop the sign-in.
 pub fn at_login() -> Result<()> {
-    if !READY || prefs::language().is_some() || std::env::var("TELEPY_LANG").is_ok_and(|v| !v.is_empty()) || !pick::may_ask(false) {
+    if prefs::language().is_some() || std::env::var("TELEPY_LANG").is_ok_and(|v| !v.is_empty()) || !pick::may_ask(false) {
         return Ok(());
     }
     let here = of_this_computer();
@@ -151,11 +161,25 @@ pub fn at_login() -> Result<()> {
     Ok(())
 }
 
+/// 設定資料夾是執行的這個人的。`sudo telepy …` 在 macOS 讀的是使用者的設定：那時寫下的檔會是 root 的，之後使用者自己就改不了。
+/// The settings folder belongs to whoever runs this. On macOS `sudo telepy …` reads the person's settings: a file written
+/// then would be root's, and the person could not change it any more.
+fn own_settings() -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid 沒有參數、不會失敗。/ geteuid takes nothing and cannot fail.
+        std::fs::metadata(creds::config_dir()).is_ok_and(|dir| dir.uid() == unsafe { libc::geteuid() })
+    }
+    #[cfg(not(unix))]
+    true
+}
+
 /// 更新之後第一次說這台電腦的語言：提一次怎麼改，之後不再說。給已經登入的人；新的人登入時會被問。
 /// The first time it speaks this computer's language after an update: how to change it, said once. For people already
 /// signed in; a new one is asked at the sign-in.
 pub fn noted_after_update() {
-    if READY && super::current() != Lang::En && prefs::language().is_none() && std::env::var("TELEPY_LANG").map_or(true, |v| v.is_empty()) && creds::load_profile().is_some() && prefs::set_language("auto").is_ok() {
+    if own_settings() && super::current() != Lang::En && prefs::language().is_none() && std::env::var("TELEPY_LANG").map_or(true, |v| v.is_empty()) && creds::load_profile().is_some() && prefs::set_language("auto").is_ok() {
         ui::hint(ts!("telepy now speaks your computer's language. To change it: telepy language"));
     }
 }

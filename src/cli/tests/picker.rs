@@ -536,7 +536,7 @@ fn telepy_alone_lists_the_commands_to_pick_from() {
         // 不加子指令也能跑的：第一列就是它自己。/ One that runs without a subcommand: itself is the first row.
         (&[("Esc help", "sessions\r"), ("as it is, with nothing more", "\r")], "→ telepy sessions\n", 0),
         // 往下一層再按 Esc 是回上一層，不是離開。/ Esc one level down goes back up, it doesn't leave.
-        (&[("Esc help", "keys\r"), ("Esc back", "\x1b"), ("35 commands", "whoami"), ("Who you are", "\r")], "→ telepy whoami\n", 0),
+        (&[("Esc help", "keys\r"), ("Esc back", "\x1b"), ("36 commands", "whoami"), ("Who you are", "\r")], "→ telepy whoami\n", 0),
         // 自己有清單、選完不印指令的（`examples`）：由這裡印。/ One with a list of its own that prints no command after it (`examples`): printed here.
         (&[("Esc help", "examples"), ("Examples by topic", "\r"), ("What do you want to do?", "\x1b")], "→ telepy examples\n", 130),
         // 要的不只是「哪一個」的指令：照舊是它的說明，不印一行照打也跑不起來的指令。
@@ -883,11 +883,15 @@ fn the_language_is_asked_saved_and_spoken() {
         let t = Terminal::open_in(home, "http://127.0.0.1:1", &["language", "zh-TW"], &[("TELEPY_LANG", ""), ("TERM", "linux"), ("LC_ALL", "zh_TW.UTF-8")]);
         let (status, said, home) = t.end_at_home();
         assert!(status.success() && saved(&home).contains("zh-TW"));
-        let o = command("http://127.0.0.1:1", &["language"], home.path()).env("LC_ALL", "ja_JP.UTF-8").stdin(Stdio::null()).output().unwrap();
+        let o = command("http://127.0.0.1:1", &["language"], home.path()).env("LC_ALL", "ja_JP.UTF-8").env_remove("TELEPY_LANG").stdin(Stdio::null()).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&o.stdout), "zh-TW\n");
         said
     };
     assert!(said.contains("Saved: Traditional Chinese.") && said.contains("TELEPY_LANG=zh-TW") && !said.contains("繁體"), "{said}");
+    // `TELEPY_LANG` 排在存下的選擇前面：照存，但不說「之後都是」。/ `TELEPY_LANG` goes before the saved choice: saved, without claiming it takes over.
+    let t = Terminal::open_in(tempfile::tempdir().unwrap(), "http://127.0.0.1:1", &["language", "en"], &[("TELEPY_LANG", "zh-TW")]);
+    let (status, said, home) = t.end_at_home();
+    assert!(status.success() && said.contains("已存下：English。") && said.contains("TELEPY_LANG（zh-TW）") && saved(&home).contains("\"en\""), "{said}");
     // 看不懂的：說有哪幾種。/ One it doesn't know: which there are.
     let o = command("http://127.0.0.1:1", &["language", "klingon"], tempfile::tempdir().unwrap().path()).output().unwrap();
     assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("telepy speaks en, zh-TW and ja"), "{o:?}");

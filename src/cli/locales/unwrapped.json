@@ -22,7 +22,7 @@
   "complete.rs": 10,
   "creds.rs": 3,
   "examples/render.rs": 3,
-  "lang/ask.rs": 4,
+  "lang/ask.rs": 3,
   "lang/help.rs": 3,
   "lang/noun.rs": 2,
   "lang/wrong_args.rs": 1,

@@ -45,6 +45,32 @@ pub fn source(word: &str) -> &str {
         Some(match w {
             "manual" => ts!("added by hand"),
             "scan" => ts!("found by a scan"),
+            "self" => ts!("the device itself"),
+            _ => return None,
+        })
+    })
+}
+
+/// 登入區網主機用的是什麼。/ What a login to a LAN host used.
+pub fn lan_login(word: &str) -> &str {
+    said(word, |w| {
+        Some(match w {
+            "Telepy's key" => ts!("Telepy's key"),
+            "a password" => ts!("a password"),
+            _ => return None,
+        })
+    })
+}
+
+/// 加入指令走到哪一步。/ How far a join command is.
+pub fn join_phase(word: &str) -> &str {
+    said(word, |w| {
+        Some(match w {
+            "waiting" => ts!("waiting for the device"),
+            "registered" => ts!("the tunnel is there, the device not yet"),
+            "connected" => ts!("the device is connected, Telepy tries to log in"),
+            "verified" => ts!("done: Telepy logged in through the tunnel"),
+            "failed" => ts!("failed"),
             _ => return None,
         })
     })

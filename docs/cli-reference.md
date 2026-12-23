@@ -70,6 +70,7 @@ In a terminal, a command that lacks only *which one* shows a list to pick from i
 | `telepy rejoin <tunnel> --print` | A command that sets that tunnel up again on its device with its own key (owner only); `--no-sudo`, `--docker`, `--compose`, `--windows` or `--openwrt`, `--wait`, `--json` | `tunnels:join` |
 | `telepy rm <tunnel>` | Delete a tunnel for good: lists what goes with it and asks you to type its name; the device is cleaned first while it is connected. `--yes`, `--keep-device`, `--revoke-apps`, `--json` | `tunnels:delete` |
 | `telepy doctor` | Check the server, the sign-in, scopes, expiry, the local ssh tools and the version; `--json` | — |
+| `telepy language [en\|zh-TW\|ja\|auto]` | The language telepy speaks to you; without one, a menu (in a pipe, the code of the current one). `auto` follows this computer. No sign-in needed | — |
 | `telepy update` | Update telepy; `--check`, `--to <version>` | — |
 | `telepy uninstall` | Remove telepy from this computer after listing everything it put here; `--dry-run`, `--yes`, `--purge` (ssh hosts too) | — |
 | `telepy completions [shell]` | Print the Tab completion script for bash, zsh, fish, powershell or elvish; without a shell, which line to add where | — |
@@ -106,6 +107,7 @@ In a terminal, a command that lacks only *which one* shows a list to pick from i
 | `TELEPY_RELEASES_URL` | A mirror of the releases page, for the update check and `telepy update` |
 | `TELEPY_RELEASE_KEYS` | Release public keys to trust instead of the built-in ones (for a re-signing mirror) |
 | `TELEPY_NO_MASCOT=1` | No Tapi next to `login` and `doctor` |
+| `TELEPY_LANG` | `en`, `zh-TW` or `ja` for this run, over the saved choice and even in a terminal that may not show the characters |
 | `TELEPY_PLAIN=1` | Always the stable format scripts read, even in a terminal; same as `--plain` |
 | `NO_COLOR` | No colour, Tapi included (`--color` wins over it) |
 | `CLICOLOR=0` | No colour either |

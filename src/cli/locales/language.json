@@ -1,4 +1,8 @@
 {
+  "Saved: {0}. It shows once TELEPY_LANG is gone: that is set to {1} here and goes first.": {
+    "ja": "保存しました：{0}。ただしここでは TELEPY_LANG が {1} に設定されていて優先されるため、それを外すと反映されます。",
+    "zh-TW": "已存下：{0}。不過這裡設了 TELEPY_LANG（{1}），它優先；拿掉它之後才看得到。"
+  },
   "telepy now speaks your computer's language. To change it: telepy language": {
     "ja": "telepy はこのコンピューターの言語で表示するようになりました。変更するには：telepy language",
     "zh-TW": "telepy 現在會用這台電腦的語言跟你說話。要改的話：telepy language"
@@ -6,5 +10,9 @@
   "telepy speaks English from now on. To change it: telepy language": {
     "ja": "これから telepy は日本語で表示します。変更するには：telepy language",
     "zh-TW": "telepy 之後會用繁體中文跟你說話，隨時可以改：telepy language"
+  },
+  "telepy speaks en, zh-TW and ja; auto follows this computer": {
+    "ja": "telepy が話せるのは en、zh-TW、ja です。auto はこのコンピューターに合わせます",
+    "zh-TW": "telepy 會說 en、zh-TW、ja；auto 跟著這台電腦"
   }
 }
