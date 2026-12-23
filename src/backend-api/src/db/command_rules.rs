@@ -395,14 +395,19 @@ pub async fn create_event(db: &Db, e: &NewEvent<'_>) -> sqlx::Result<EventRow> {
     .execute(&db.write)
     .await?
     .last_insert_rowid();
-    // 上限：刪掉最舊的已結束紀錄。/ Cap: drop the oldest finished rows.
-    sqlx::query(&format!(
-        "DELETE FROM {E} WHERE status != 'pending' AND id <= (SELECT id FROM {E} ORDER BY id DESC LIMIT 1 OFFSET ?)"
-    ))
-    .bind(MAX_EVENTS)
-    .execute(&db.write)
-    .await?;
+    // 上限，每 64 筆看一次：要數過留下的每一列。/ The cap, looked at every 64 rows: it counts through every row that stays.
+    if id % 64 == 0 {
+        keep_newest_events(db, MAX_EVENTS).await?;
+    }
     event(db, id).await?.ok_or(sqlx::Error::RowNotFound)
+}
+
+/// 只留最新的 `keep` 列，更舊的已結束紀錄刪掉。刪通道會帶走它的紀錄，id 中間有缺，所以真的數列，不拿 id 相減。
+/// Keep the newest `keep` rows and delete the older finished ones. A deleted tunnel takes its rows along, so ids have
+/// gaps: the rows are counted, not worked out from the id.
+async fn keep_newest_events(db: &Db, keep: i64) -> sqlx::Result<()> {
+    sqlx::query(&format!("DELETE FROM {E} WHERE status != 'pending' AND id <= (SELECT id FROM {E} ORDER BY id DESC LIMIT 1 OFFSET ?)")).bind(keep).execute(&db.write).await?;
+    Ok(())
 }
 
 pub async fn event(db: &Db, id: i64) -> sqlx::Result<Option<EventRow>> {
@@ -497,4 +502,30 @@ pub async fn list(db: &Db, tunnel_ids: &[i64], own_user: i64, only_tunnel: Optio
         q = q.bind(t);
     }
     q.bind(limit).fetch_all(&db.read).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 刪通道讓 id 有缺之後，上限照樣數真的列：留最新的五列，等核准的不刪。
+    /// With gaps in the ids after a tunnel was deleted, the cap still counts rows: the newest five stay, and one that
+    /// waits for approval is not removed.
+    #[tokio::test]
+    async fn the_cap_counts_rows_and_not_ids() {
+        let db = Db::open_memory().await.unwrap();
+        super::super::schema::ensure_schema(&db.write).await.unwrap();
+        sqlx::query(&format!(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20) \
+             INSERT INTO {E} (tunnel_id, user_id, username, source, account, command, rule_pattern, rule_kind, rule_scope, rule_note, status, created_at, reason) \
+             SELECT i % 2, 1, 'alice', 'terminal', 'pi', 'reboot', 'reboot', 'block', 'all', '', CASE i WHEN 4 THEN 'pending' ELSE 'blocked' END, '2026-12-01', '' FROM n"
+        ))
+        .execute(&db.write)
+        .await
+        .unwrap();
+        sqlx::query(&format!("DELETE FROM {E} WHERE tunnel_id = 1")).execute(&db.write).await.unwrap();
+        keep_newest_events(&db, 5).await.unwrap();
+        let left: Vec<i64> = sqlx::query_scalar(&format!("SELECT id FROM {E} ORDER BY id")).fetch_all(&db.read).await.unwrap();
+        assert_eq!(left, [4, 12, 14, 16, 18, 20]);
+    }
 }

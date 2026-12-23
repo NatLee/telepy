@@ -451,21 +451,13 @@ impl Gateway {
             ("tunnel_id", Field::Int(tunnel_id)),
             ("message", Field::text(message.as_str())),
         ];
-        if let Err(e) = audit_chain::append(&self.db, Table::Gateway, &row).await {
-            tracing::warn!(error = %e, "gateway: cannot record event");
-        }
+        let written = audit_chain::append(&self.db, Table::Gateway, &row).await.inspect_err(|e| tracing::warn!(error = %e, "gateway: cannot record event"));
         self.log(&message).await;
         // 保留：最多 EVENT_RETENTION_ROWS 列（每 128 筆順手清一次；先寫 prune 錨點，雜湊鏈照樣驗得過）。
         // Retention: cap the table size (every 128 events, behind a prune anchor so the chain still verifies).
         if self.event_counter.fetch_add(1, Ordering::Relaxed).is_multiple_of(128) {
-            let cut: Option<i64> = sqlx::query_scalar("SELECT id FROM telepy_gateway_event ORDER BY id DESC LIMIT 1 OFFSET ?")
-                .bind(EVENT_RETENTION_ROWS)
-                .fetch_optional(&self.db.read)
-                .await
-                .ok()
-                .flatten();
-            if let Some(cut) = cut {
-                if let Err(e) = audit_chain::prune_through(&self.db, Table::Gateway, cut).await {
+            if let Ok(id) = written {
+                if let Err(e) = audit_chain::keep_newest(&self.db, Table::Gateway, id, EVENT_RETENTION_ROWS).await {
                     tracing::warn!(error = %e, "gateway: cannot prune events");
                 }
             }

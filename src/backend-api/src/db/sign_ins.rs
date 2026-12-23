@@ -53,16 +53,10 @@ pub async fn insert(db: &Db, e: &NewSignIn<'_>) -> sqlx::Result<()> {
         ("user_agent", Field::opt_text(e.user_agent)),
         ("reason", Field::opt_text(e.reason)),
     ];
-    audit_chain::append(db, Table::SignIn, &row).await?;
+    let id = audit_chain::append(db, Table::SignIn, &row).await?;
     // 列數上限：每 64 筆順手清一次（90 天由 `db::retention` 清；先寫 prune 錨點）。/ Row cap, every 64 inserts.
     if INSERTS.fetch_add(1, Ordering::Relaxed).is_multiple_of(64) {
-        let cut: Option<i64> = sqlx::query_scalar("SELECT id FROM telepy_sign_in_event ORDER BY id DESC LIMIT 1 OFFSET ?")
-            .bind(RETENTION_ROWS)
-            .fetch_optional(&db.read)
-            .await?;
-        if let Some(cut) = cut {
-            audit_chain::prune_through(db, Table::SignIn, cut).await?;
-        }
+        audit_chain::keep_newest(db, Table::SignIn, id, RETENTION_ROWS).await?;
     }
     Ok(())
 }
