@@ -1,10 +1,12 @@
-//! 終端機裡的選單：方向鍵移動與翻頁、打字篩選、Tab 補完、Enter 選、Esc / Ctrl+C 取消。前半是純函式（清單的狀態 [`List::press`]、
+//! 終端機裡的選單：方向鍵移動與翻頁、打字篩選、Tab 補完、Enter 選、Esc / Ctrl+C 取消；可以選好幾個的清單（[`pick_several`]）
+//! 用空白鍵勾。前半是純函式（清單的狀態 [`List::press`]、
 //! 排成幾行 [`List::frame`]），後半是跟終端機的往來（[`pick`]）。它不知道通道是什麼；什麼時候問、列出什麼在
 //! `cmd/choose.rs`。
 //! 畫在 stderr、終端機的「另一個畫面」（`less`、`vim` 用的那個）：原本的畫面由終端機自己留著，選完就回來。畫在提示下面
 //! 的話，視窗一縮窄就得猜終端機有沒有把游標那一行折成幾列，而每一家不一樣，猜錯會蓋掉上面別人的字。
 //!
-//! The menu in the terminal: arrows move and turn pages, typing filters, Tab completes, Enter picks, Esc / Ctrl+C cancels. The first half is pure (the
+//! The menu in the terminal: arrows move and turn pages, typing filters, Tab completes, Enter picks, Esc / Ctrl+C cancels; a
+//! list several can be picked from ([`pick_several`]) is ticked with Space. The first half is pure (the
 //! list's state [`List::press`], its lines [`List::frame`]), the second talks to the terminal ([`pick`]). It knows
 //! nothing of tunnels; when to ask and what to list is in `cmd/choose.rs`.
 //! It is drawn on stderr, on the terminal's other screen (the one `less` and `vim` use): the terminal itself keeps what
@@ -34,6 +36,26 @@ const MARGIN: usize = 2;
 const BLOCK_MIN: usize = 60;
 /// 一列前面的記號：舊的 Windows 主控台字型沒有 `❯`。/ The mark before a row; old Windows console fonts have no `❯`.
 const POINTER: &str = if cfg!(windows) { "> " } else { "❯ " };
+/// 可以選好幾個時每一列前面的格子：勾了、沒勾（一樣寬）。/ The box before each row where several can be picked: ticked, not ticked (equally wide).
+const TICKED: &str = if cfg!(windows) { "[x] " } else { "[✓] " };
+const UNTICKED: &str = "[ ] ";
+/// 窄到放不下格子時，勾了的列在記號那兩格裡的樣子：反白的、沒反白的。
+/// In a window too narrow for the boxes, a ticked row within the mark's two cells: highlighted, not highlighted.
+const TICKED_HERE: &str = if cfg!(windows) { ">x" } else { "❯✓" };
+const TICKED_THERE: &str = if cfg!(windows) { " x" } else { " ✓" };
+/// 視窗裡至少要有這麼寬才畫格子。/ The boxes are drawn only in a window with at least this much room.
+const BOXES_MIN: usize = 16;
+
+/// 一列勾了沒，怎麼畫。/ Whether a row is ticked, and how that is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tick {
+    /// 一次選一個的清單：沒有勾這回事。/ A list of one at a time: nothing to tick.
+    No,
+    /// 名稱前面的格子。/ A box before the name.
+    Box(bool),
+    /// 放不下格子：寫在記號那兩格裡。/ No room for a box: within the mark's two cells.
+    Mark(bool),
+}
 
 /// 名稱後面的一格。/ A cell after the name.
 #[derive(Debug, Clone, Default)]
@@ -82,6 +104,8 @@ pub enum Key {
     Complete,
     Backspace,
     Clear,
+    /// 對得上的全部勾起來；都勾了就全部取消。/ Tick everything that matches; untick it when all of it is ticked.
+    All,
     Enter,
     Cancel,
 }
@@ -91,6 +115,8 @@ pub enum Step {
     Stay,
     /// 選了第幾列（原本的順序）。/ Picked this row (its place in the original order).
     Picked(usize),
+    /// 勾好了：哪幾列問 [`List::chosen`]。/ Done ticking: [`List::chosen`] says which rows.
+    Chose,
     Cancelled,
 }
 
@@ -117,6 +143,11 @@ pub struct List {
     basic: bool,
     /// 上次畫了幾列（PageUp / PageDown 用）。/ How many rows were drawn last (for PageUp / PageDown).
     page: usize,
+    /// 可以選好幾個時，每一列勾了沒（`rows` 的順序）；None = 一次選一個。
+    /// Where several can be picked, whether each row is ticked (in the order of `rows`); None = one at a time.
+    ticks: Option<Vec<bool>>,
+    /// 什麼都沒勾就按了 Enter：說一聲要先勾，到下一次按鍵為止。/ Enter with nothing ticked: say so, until the next key.
+    nudged: bool,
 }
 
 /// `needle` 在 `hay` 裡的位置（第幾個字元起、幾個字元），不分大小寫。
@@ -151,9 +182,45 @@ impl List {
             .map(|r| Row { name: crate::clean::line(&r.name).into_owned(), cells: r.cells.iter().map(|c| Cell { text: crate::clean::line(&c.text).into_owned(), ..*c }).collect(), ..r })
             .collect();
         let words = Words { title: crate::clean::line(&words.title).into_owned(), ..words };
-        let mut list = List { words, rows, filter: String::new(), shown: Vec::new(), at: None, top: 0, basic: false, page: 1 };
+        let mut list = List { words, rows, filter: String::new(), shown: Vec::new(), at: None, top: 0, basic: false, page: 1, ticks: None, nudged: false };
         list.apply();
         list
+    }
+
+    /// 同一份清單，但可以選好幾個：空白鍵勾，Enter 送出勾的那些。/ The same list, but several can be picked: Space ticks, Enter takes the ticked ones.
+    pub fn several(mut self) -> Self {
+        self.ticks = Some(vec![false; self.rows.len()]);
+        self
+    }
+
+    /// 勾了哪幾列（`rows` 的順序）。/ The ticked rows, in the order of `rows`.
+    pub fn chosen(&self) -> Vec<usize> {
+        self.ticks.iter().flatten().enumerate().filter(|(_, on)| **on).map(|(i, _)| i).collect()
+    }
+
+    /// 每一列名稱前面佔幾格：記號，放得下的話加上勾選的格子。/ The cells before each row's name: the mark, and the box when there is one and room for it.
+    fn lead(&self, inner: usize) -> usize {
+        table::width(POINTER).saturating_add(if self.ticks.is_some() && inner >= BOXES_MIN { table::width(UNTICKED) } else { 0 })
+    }
+
+    /// 勾或取消反白的那一列。/ Tick the highlighted row, or untick it.
+    fn tick(&mut self) {
+        let here = self.at.and_then(|p| self.shown.get(p)).copied();
+        if let Some(on) = here.and_then(|i| self.ticks.as_mut()?.get_mut(i)) {
+            *on = !*on;
+        }
+    }
+
+    /// 對得上篩選、選得了的全部勾起來；已經都勾了就全部取消。/ Tick every row the filter shows that can be picked; untick them when all are ticked already.
+    fn tick_all(&mut self) {
+        let those: Vec<usize> = self.shown.iter().copied().filter(|i| self.rows.get(*i).is_some_and(|r| r.enabled)).collect();
+        let Some(ticks) = self.ticks.as_mut() else { return };
+        let all = those.iter().all(|i| ticks.get(*i).copied().unwrap_or(false));
+        for i in those {
+            if let Some(on) = ticks.get_mut(i) {
+                *on = !all;
+            }
+        }
     }
 
     fn can(&self, place: usize) -> bool {
@@ -211,6 +278,7 @@ impl List {
     }
 
     pub fn press(&mut self, key: Key) -> Step {
+        self.nudged = false;
         match key {
             Key::Up => self.go(false, 1),
             Key::Down => self.go(true, 1),
@@ -218,6 +286,8 @@ impl List {
             Key::PageDown => self.turn(true),
             Key::Home => self.go(false, usize::MAX),
             Key::End => self.go(true, usize::MAX),
+            // 可以選好幾個時空白鍵是勾，不是篩選的字。/ Where several can be picked, Space ticks; it is no part of the filter.
+            Key::Char(' ') if self.ticks.is_some() => self.tick(),
             Key::Char(c) if !crate::clean::dangerous(c) && !c.is_control() => {
                 self.filter.push(c);
                 self.apply();
@@ -231,6 +301,14 @@ impl List {
             Key::Clear => {
                 self.filter.clear();
                 self.apply();
+            }
+            Key::All => self.tick_all(),
+            Key::Enter if self.ticks.is_some() => {
+                if !self.chosen().is_empty() {
+                    return Step::Chose;
+                }
+                // 不拿反白的那一列當答案：沒勾就是還沒選。/ The highlighted row is no answer: nothing ticked is nothing picked.
+                self.nudged = self.at.is_some();
             }
             Key::Enter => {
                 if let Some(i) = self.at.and_then(|p| self.shown.get(p)) {
@@ -262,8 +340,9 @@ impl List {
             self.top = self.top.min(at).max(at.saturating_add(1).saturating_sub(room)).min(self.shown.len().saturating_sub(room));
         }
         // 欄寬照全部的列算，篩選時欄位不會跳來跳去。/ Widths follow every row, so columns stay put while filtering.
-        let (name_w, cell_w) = self.widths(inner.saturating_sub(table::width(POINTER)));
-        let natural = cell_w.iter().fold(table::width(POINTER).saturating_add(name_w), |sum, w| sum.saturating_add(GAP).saturating_add(*w));
+        let lead = self.lead(inner);
+        let (name_w, cell_w) = self.widths(inner.saturating_sub(lead));
+        let natural = cell_w.iter().fold(lead.saturating_add(name_w), |sum, w| sum.saturating_add(GAP).saturating_add(*w));
         let block = natural.saturating_add(1).max(BLOCK_MIN).min(inner);
 
         let mut out: Vec<String> = Vec::new();
@@ -279,16 +358,22 @@ impl List {
         let (typing, cell) = self.typing(block, colour);
         let cursor = (out.len(), margin.saturating_add(cell));
         out.push(typing);
-        let more = |n: usize, arrow: &str| if n > 0 { on(color::DIM, &ui::clip(&format!("{}{arrow} {n} more", pad("", table::width(POINTER))), block)) } else { String::new() };
+        let more = |n: usize, arrow: &str| if n > 0 { on(color::DIM, &ui::clip(&format!("{}{arrow} {n} more", pad("", lead)), block)) } else { String::new() };
         if airy {
             out.push(more(self.top, "↑"));
         }
         let first_row = out.len();
-        for (place, row) in self.shown.iter().enumerate().skip(self.top).take(room).filter_map(|(p, i)| Some((p, self.rows.get(*i)?))) {
-            out.push(self.row(row, self.at == Some(place), name_w, &cell_w, block, paint));
+        for (place, i, row) in self.shown.iter().enumerate().skip(self.top).take(room).filter_map(|(p, i)| Some((p, *i, self.rows.get(*i)?))) {
+            let ticked = self.ticks.as_ref().map(|t| t.get(i).copied().unwrap_or(false));
+            let tick = match ticked {
+                None => Tick::No,
+                Some(on) if lead > table::width(POINTER) => Tick::Box(on),
+                Some(on) => Tick::Mark(on),
+            };
+            out.push(self.row(row, self.at == Some(place), tick, (name_w, &cell_w), block, paint));
         }
         if self.shown.is_empty() {
-            out.push(on(color::DIM, &ui::clip(&format!("{}Nothing matches", pad("", table::width(POINTER))), block)));
+            out.push(on(color::DIM, &ui::clip(&format!("{}Nothing matches", pad("", lead)), block)));
         }
         out.resize(first_row.saturating_add(self.rows.len().clamp(1, room)), String::new());
         if airy {
@@ -316,6 +401,10 @@ impl List {
             format!("{shown} of {total} {noun}")
         } else {
             format!("{total} {noun}")
+        };
+        let count = match self.chosen().len() {
+            0 => count,
+            n => format!("{count}, {n} selected"),
         };
         let gap = block.saturating_sub(table::width(&title)).saturating_sub(table::width(&count));
         let title = color::paint(colour, color::BOLD, &title);
@@ -359,13 +448,30 @@ impl List {
     }
 
     /// 一列。反白的那列整條上底色，補滿到 `block` 寬。/ One row. The highlighted one is a band of colour, filled up to `block`.
-    fn row(&self, row: &Row, here: bool, name_w: usize, cell_w: &[usize], block: usize, paint: Paint) -> String {
+    fn row(&self, row: &Row, here: bool, tick: Tick, (name_w, cell_w): (usize, &[usize]), block: usize, paint: Paint) -> String {
         let colour = paint != Paint::Mono;
         let band = band(paint, self.basic);
         let base = if here { band } else if row.enabled { color::PLAIN } else { color::DIM };
         let on = |st: Style, t: &str| color::paint(colour, if here { band } else { st }, t);
-        let mut text = on(base, if here { POINTER } else { "  " });
+        let mut text = on(
+            base,
+            match (here, tick) {
+                (true, Tick::Mark(true)) => TICKED_HERE,
+                (false, Tick::Mark(true)) => TICKED_THERE,
+                (true, _) => POINTER,
+                (false, _) => "  ",
+            },
+        );
         let mut used = table::width(POINTER);
+        if let Tick::Box(on_) = tick {
+            used = used.saturating_add(table::width(UNTICKED));
+            match on_ {
+                // 勾不了的列不畫格子：畫了像是可以勾。/ A row that can't be ticked gets no box: one would look as if it could.
+                _ if !row.enabled => text.push_str(&on(base, &pad("", table::width(UNTICKED)))),
+                true => text.push_str(&on(base.bold(), TICKED)),
+                false => text.push_str(&on(color::DIM, UNTICKED)),
+            }
+        }
         let name = ui::clip(&row.name, name_w);
         text.push_str(&self.marked(&name, base, colour));
         // 還沒寫出去的空白：後面沒東西就不寫。/ Blanks not written yet: dropped when nothing follows.
@@ -397,21 +503,53 @@ impl List {
     /// The last line: which keys do something now. The ones always there come first and don't move when others show up;
     /// without room it is set tighter, then loses what needs saying least.
     fn keys(&self, room: usize, range: Option<String>, pages: bool, colour: bool) -> String {
-        let (steady, esc) = ([("↑↓", "move"), ("Enter", self.words.enter)], [("Esc", "cancel")]);
+        // 勾了幾個寫在 Enter 後面：沒有標題的矮視窗也看得到。/ How many are ticked follows Enter, seen in a short window without a title too.
+        let enter = match self.chosen().len() {
+            0 => self.words.enter.to_string(),
+            n => format!("{} {n}", self.words.enter),
+        };
+        // 沒有反白的列（對得上的都選不了）：移動與勾都沒得做；Enter 只在已經勾了東西時還有用。
+        // No highlighted row (nothing that matches can be picked): nothing to move to or tick; Enter still does something only when rows are ticked already.
+        let here = self.at.is_some();
+        let ticked = !self.chosen().is_empty();
+        let steady: Vec<(&str, &str)> = [here.then_some(("↑↓", "move")), (here && self.ticks.is_some()).then_some(("Space", "select")), (here || ticked).then_some(("Enter", enter.as_str()))].into_iter().flatten().collect();
+        let esc = [("Esc", "cancel")];
         let page = pages.then_some(("←→", "page"));
         let tab = self.completion().map(|_| ("Tab", "complete"));
+        let all = (self.ticks.is_some() && self.at.is_some()).then_some(("^A", "all"));
         let range = range.unwrap_or_default();
-        let (said, st) = if self.at.is_some() { (range.as_str(), color::DIM) } else if self.shown.is_empty() { ("", color::PLAIN) } else { (self.words.none_enabled, color::WARN) };
-        // 留下 `from` 之後的固定按鍵，加上翻頁、補完。/ The steady keys from `from` on, with the page and completion keys or without.
-        let set = |from: usize, extra: &[Option<(&'static str, &'static str)>]| -> Vec<(&'static str, &'static str)> {
-            let steady = steady.iter().skip(if self.at.is_some() { from } else { 2 });
+        // 提醒要先勾：放不下它與出口兩樣時，留出口。/ The reminder to tick first: when it and the way out don't both fit, the way out stays.
+        const NUDGE: &str = "Select with Space first";
+        let nudge = self.nudged && table::width(NUDGE).saturating_add(2).saturating_add(table::width("Esc cancel")) <= room;
+        let (said, st) = if nudge {
+            (NUDGE, color::WARN)
+        } else if self.at.is_some() {
+            (range.as_str(), color::DIM)
+        } else if self.shown.is_empty() {
+            ("", color::PLAIN)
+        } else {
+            (self.words.none_enabled, color::WARN)
+        };
+        // 留下 `from` 之後的固定按鍵，加上翻頁、補完、全選。/ The steady keys from `from` on, with the page, completion and all keys or without.
+        let set = |from: usize, extra: &[Option<(&'static str, &'static str)>]| -> Vec<(&str, &str)> {
+            let steady = steady.iter().skip(from);
             steady.chain(&esc).copied().chain(extra.iter().flatten().copied()).collect()
         };
         let wide = |keys: &[(&str, &str)], gap: usize| {
             let parts = keys.iter().map(|(k, v)| table::width(k).saturating_add(1).saturating_add(table::width(v))).chain((!said.is_empty()).then(|| table::width(said)));
             parts.fold(0, |sum: usize, w| sum.saturating_add(w).saturating_add(gap)).saturating_sub(gap)
         };
-        let choices = [(set(0, &[page, tab]), 4), (set(0, &[page, tab]), 2), (set(0, &[tab]), 2), (set(0, &[]), 4), (set(0, &[]), 2), (set(1, &[]), 2), (set(2, &[]), 2)];
+        let choices = [
+            (set(0, &[page, tab, all]), 4),
+            (set(0, &[page, tab, all]), 2),
+            (set(0, &[page, tab]), 2),
+            (set(0, &[tab]), 2),
+            (set(0, &[]), 4),
+            (set(0, &[]), 2),
+            (set(1, &[]), 2),
+            (set(2, &[]), 2),
+            (set(3, &[]), 2),
+        ];
         let (keys, gap) = choices.into_iter().find(|(k, g)| wide(k, *g) <= room).unwrap_or((Vec::new(), 2));
         let said = (!said.is_empty()).then(|| color::paint(colour, st, &ui::clip(said, room)));
         let keys = keys.iter().map(|(k, v)| format!("{k} {}", color::paint(colour, color::DIM, v)));
@@ -505,6 +643,7 @@ fn key_of(k: KeyEvent) -> Option<Key> {
             'p' => Key::Up,
             'n' => Key::Down,
             'u' => Key::Clear,
+            'a' => Key::All,
             'h' => Key::Backspace,
             'j' | 'm' => Key::Enter,
             _ => return None,
@@ -669,8 +808,24 @@ fn size() -> (usize, usize) {
 /// 列出來讓人選；回傳選了第幾列（`rows` 的順序）。取消 = [`Cancelled`]。先問 [`may_ask`]。
 /// List the rows and let the person pick; returns the row's place in `rows`. Cancelling = [`Cancelled`]. Ask [`may_ask`] first.
 pub fn pick(words: Words, rows: Vec<Row>) -> Result<usize> {
+    match show(List::new(words, rows))? {
+        (Step::Picked(at), _) => Ok(at),
+        _ => Err(Cancelled.into()),
+    }
+}
+
+/// 同 [`pick`]，但可以選好幾列（空白鍵勾、Enter 送出）；回傳勾的那幾列，至少一列。
+/// Like [`pick`], but several rows can be picked (Space ticks, Enter takes them); returns the ticked rows, at least one.
+pub fn pick_several(words: Words, rows: Vec<Row>) -> Result<Vec<usize>> {
+    match show(List::new(words, rows).several())? {
+        (Step::Chose, list) => Ok(list.chosen()),
+        _ => Err(Cancelled.into()),
+    }
+}
+
+/// 把清單畫出來，到選好或取消為止；回傳最後那一步。/ Show the list until something is picked or it is cancelled; returns that last step.
+fn show(mut list: List) -> Result<(Step, List)> {
     let paint = crate::tapi::choose(true, true, color::enabled(Stream::Err), |k| std::env::var(k).ok()).unwrap_or(Paint::Mono);
-    let mut list = List::new(words, rows);
     let term = std::env::var("TERM").ok();
     list.basic = term.as_deref().is_some_and(|t| t.starts_with("linux"));
     let raw = Raw::on()?;
@@ -690,12 +845,12 @@ pub fn pick(words: Words, rows: Vec<Row>) -> Result<usize> {
     };
     shown(0);
     drop(raw);
-    let picked = picked?;
+    let step = picked?;
     closed?;
-    picked.ok_or_else(|| Cancelled.into())
+    Ok((step, list))
 }
 
-fn ask(list: &mut List, paint: Paint) -> Result<Option<usize>> {
+fn ask(list: &mut List, paint: Paint) -> Result<Step> {
     loop {
         let (cols, lines) = size();
         put(&drawn(&list.frame(cols, lines, paint)))?;
@@ -703,10 +858,8 @@ fn ask(list: &mut List, paint: Paint) -> Result<Option<usize>> {
             Event::Key(k) => key_of(k).map_or(Step::Stay, |k| list.press(k)),
             _ => Step::Stay,
         };
-        match step {
-            Step::Stay => {}
-            Step::Picked(i) => return Ok(Some(i)),
-            Step::Cancelled => return Ok(None),
+        if step != Step::Stay {
+            return Ok(step);
         }
     }
 }
@@ -979,6 +1132,94 @@ mod tests {
         assert!(row.contains("7m") && !row.contains("8;5;"), "sixteen colours: reverse video: {row:?}");
     }
 
+    /// 可以選好幾個的清單：空白鍵勾、Enter 送出勾的那些；沒勾就按 Enter 不會拿反白的那一列當答案。
+    /// A list several can be picked from: Space ticks, Enter takes the ticked ones; Enter with nothing ticked never takes the highlighted row.
+    #[test]
+    fn several_are_ticked_with_space_and_taken_with_enter() {
+        use Key::*;
+        let sp = Char(' ');
+        let cases: &[(&str, &[Key], Step, &[usize])] = &[
+            ("Enter with nothing ticked picks nothing", &[Enter], Step::Stay, &[]),
+            ("one", &[sp, Enter], Step::Chose, &[0]),
+            ("Space again unticks", &[sp, sp, Enter], Step::Stay, &[]),
+            ("two, in the list's order whatever the order of ticking", &[Down, Down, sp, Home, sp, Enter], Step::Chose, &[0, 2]),
+            ("a ticked row stays ticked while the filter hides it", &[sp, Char('d'), Char('e'), Char('v'), sp, Enter], Step::Chose, &[0, 1]),
+            ("Space is no part of the filter", &[Char('d'), Char('e'), sp, Char('v'), Enter], Step::Chose, &[1]),
+            ("all that can be ticked: not the offline one", &[All, Enter], Step::Chose, &[0, 1, 2]),
+            ("all of what the filter shows", &[Char('r'), Char('p'), Char('i'), All, Enter], Step::Chose, &[0]),
+            ("all again unticks them", &[All, All, Enter], Step::Stay, &[]),
+            ("all, when some are ticked, ticks the rest", &[sp, All, Enter], Step::Chose, &[0, 1, 2]),
+            ("a row that can't be picked can't be ticked", &[Char('o'), Char('l'), Char('d'), sp, All, Enter], Step::Stay, &[]),
+            ("cancel forgets the ticks", &[sp, Cancel], Step::Cancelled, &[0]),
+        ];
+        for (what, keys, want, ticked) in cases {
+            let mut l = list().several();
+            text(&mut l, 80, 24);
+            let got = keys.iter().map(|k| l.press(*k)).last().unwrap();
+            assert_eq!((got, l.chosen().as_slice()), (*want, *ticked), "{what}");
+        }
+        // 一次選一個的清單不受影響：空白是篩選的字，全選不做事。/ A list of one at a time is as it was: a blank is typed, "all" does nothing.
+        let mut one = list();
+        assert_eq!([Char('d'), sp, Char('o'), All, Enter].map(|k| one.press(k)).last(), Some(&Step::Picked(1)));
+        assert!(one.chosen().is_empty());
+    }
+
+    #[test]
+    fn a_list_of_several_shows_its_boxes_its_count_and_its_keys() {
+        let mut l = list().several();
+        let rows = |t: &[String]| t[5..9].to_vec();
+        let t = text(&mut l, 80, 24);
+        assert_eq!(rows(&t), [format!("  {POINTER}{UNTICKED}natlee-rpi5  online     8 ms  home"), format!("    {UNTICKED}hd-dev       online    24 ms  office"), format!("    {UNTICKED}機房-東京    online    31 ms  env=prod"), "        rpi-old      offline  3d ago  home".to_string()]);
+        assert!(t[1].ends_with("4 devices"), "{t:?}");
+        assert_eq!(t.last().unwrap(), "  ↑↓ move    Space select    Enter connect    Esc cancel    ^A all");
+        [Key::Char(' '), Key::Down, Key::Down, Key::Char(' ')].into_iter().for_each(|k| assert_eq!(l.press(k), Step::Stay));
+        let t = text(&mut l, 80, 24);
+        assert_eq!(rows(&t)[..3], [format!("    {TICKED}natlee-rpi5  online     8 ms  home"), format!("    {UNTICKED}hd-dev       online    24 ms  office"), format!("  {POINTER}{TICKED}機房-東京    online    31 ms  env=prod")]);
+        assert!(t[1].ends_with("4 devices, 2 selected"), "{t:?}");
+        assert_eq!(t.last().unwrap(), "  ↑↓ move    Space select    Enter connect 2    Esc cancel    ^A all");
+        // 沒有標題的矮視窗：勾了幾個還是看得到。/ A window too short for the title still says how many are ticked.
+        assert!(text(&mut l, 80, 5).last().unwrap().contains("Enter connect 2"));
+        // 沒勾就按 Enter：說要先勾，下一個鍵就收起來；說明那一行的位置不變。/ Enter with nothing ticked: told to tick first, until the next key; the line stays where it is.
+        let mut l = list().several();
+        assert_eq!(l.press(Key::Enter), Step::Stay);
+        let t = text(&mut l, 100, 24);
+        assert_eq!((t.len(), t.last().unwrap().as_str()), (11, "  Select with Space first    ↑↓ move    Space select    Enter connect    Esc cancel    ^A all"));
+        l.press(Key::Down);
+        assert!(!text(&mut l, 100, 24).last().unwrap().contains("first"));
+        // 窄的時候跟一次選一個的一樣：先收緊，再從不必說的開始省，最後只剩出口。/ Narrower, as with one at a time: tighter, then without what needs saying least, the way out last.
+        let mut l = list().several();
+        for (cols, want) in [(62, "↑↓ move  Space select  Enter connect  Esc cancel  ^A all"), (54, "↑↓ move  Space select  Enter connect  Esc cancel"), (44, "Space select  Enter connect  Esc cancel"), (30, "Enter connect  Esc cancel"), (20, "Esc cancel")] {
+            assert_eq!(text(&mut l, cols, 24).last().unwrap().trim_start(), want, "{cols}");
+        }
+        for paint in [Paint::Mono, Paint::Ansi256] {
+            for cols in 4..120 {
+                let mut l = list().several();
+                l.press(Key::Char(' '));
+                let f = l.frame(cols, 24, paint);
+                assert!(f.lines.iter().all(|line| table::width(&strip(line)) < cols), "{cols}: {:?}", f.lines);
+            }
+        }
+        // 提醒放不下時留出口，不留提醒。/ Where the reminder doesn't fit, the way out stays and the reminder goes.
+        for (cols, want) in [(44, "Select with Space first  Esc cancel"), (30, "Enter connect  Esc cancel")] {
+            let mut l = list().several();
+            assert_eq!(l.press(Key::Enter), Step::Stay);
+            assert_eq!(text(&mut l, cols, 24).last().unwrap().trim_start(), want, "{cols}");
+        }
+        // 對得上的都勾不了，但先前勾的還在：Enter 還是會送出，說明那一行也這樣寫。
+        // Nothing that matches can be ticked, but rows ticked before still are: Enter still takes them, and the keys' line says so.
+        let mut l = list().several();
+        l.press(Key::Char(' '));
+        typed(&mut l, "old");
+        assert_eq!(text(&mut l, 100, 24).last().unwrap(), "  Only offline devices match    Enter connect 1    Esc cancel");
+        assert_eq!((l.press(Key::Enter), l.chosen()), (Step::Chose, vec![0]));
+        // 窄到放不下格子：勾了沒寫在記號那兩格裡。/ Too narrow for the boxes: the tick goes within the mark's two cells.
+        let mut l = list().several();
+        [Key::Char(' '), Key::Down, Key::Down, Key::Char(' '), Key::Up].into_iter().for_each(|k| assert_eq!(l.press(k), Step::Stay));
+        assert_eq!(rows(&text(&mut l, 12, 24))[..3], [format!("{TICKED_THERE}natlee-r…"), format!("{POINTER}hd-dev"), format!("{TICKED_THERE}機房-東京")]);
+        l.press(Key::Up);
+        assert_eq!(rows(&text(&mut l, 12, 24))[0], format!("{TICKED_HERE}natlee-r…"));
+    }
+
     #[test]
     fn a_name_cannot_write_to_the_screen() {
         let bad = "box\x1b[2J\nx\u{202e}";
@@ -1008,6 +1249,8 @@ mod tests {
             (KeyCode::Char('c'), KeyModifiers::CONTROL, Some(Key::Cancel)),
             (KeyCode::Char('@'), KeyModifiers::CONTROL | KeyModifiers::ALT, Some(Key::Char('@'))),
             (KeyCode::Char('z'), KeyModifiers::CONTROL, None),
+            (KeyCode::Char('a'), KeyModifiers::CONTROL, Some(Key::All)),
+            (KeyCode::Char(' '), none, Some(Key::Char(' '))),
             (KeyCode::Esc, none, Some(Key::Cancel)),
             (KeyCode::Left, none, Some(Key::PageUp)),
             (KeyCode::Right, none, Some(Key::PageDown)),

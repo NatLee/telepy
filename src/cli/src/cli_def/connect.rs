@@ -170,7 +170,7 @@ pub enum ConfigAction {
     ///
     /// They live in ~/.ssh/telepy.d/, a file per server written by telepy and included at the top of ~/.ssh/config; `telepy config update` keeps it current.
     Install {
-        /// Tunnels (names or ids); omit with --all
+        /// Tunnels (names or ids); omit with --all, or in a terminal to tick them in a list
         #[arg(add = ArgValueCompleter::new(complete::tunnel))]
         tunnels: Vec<String>,
         /// Every tunnel you can use
@@ -211,7 +211,7 @@ pub enum ConfigAction {
     /// Only the file `config install` wrote changes; with --all it is deleted.
     #[command(visible_alias = "rm")]
     Remove {
-        /// Tunnels (names or ids); omit with --all
+        /// Tunnels (names or ids); omit with --all, or in a terminal to tick them in a list
         #[arg(add = ArgValueCompleter::new(complete::tunnel))]
         tunnels: Vec<String>,
         /// Remove this server's whole file
