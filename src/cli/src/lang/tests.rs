@@ -247,7 +247,7 @@ fn literals(source: &str) -> Vec<Literal> {
     let chars: Vec<char> = source.chars().collect();
     let at = |i: usize| chars.get(i).copied().unwrap_or('\0');
     let (mut out, mut i, mut line) = (Vec::new(), 0, 1);
-    let mut code = String::new(); // 到這裡為止的程式（沒有字串、註解、空白）/ the code so far, without strings, comments and blanks
+    let mut code = String::new(); // 到這裡為止的程式（沒有字串與註解）/ the code so far, without strings and comments
     let mut attribute = 0i32;
     while i < chars.len() {
         let c = at(i);
@@ -334,8 +334,11 @@ fn literals(source: &str) -> Vec<Literal> {
                 _ => 0,
             };
         }
+        // 空白只在兩個字之間留一個：`return tr!(` 的 tr 才認得出來。/ A blank stays only between two words, or the tr of `return tr!(` would not be seen.
         if !c.is_whitespace() {
             code.push(c);
+        } else if code.ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+            code.push(' ');
         }
         i += 1;
     }

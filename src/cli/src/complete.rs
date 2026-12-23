@@ -89,7 +89,7 @@ pub fn detect_shell(windows: bool, env: impl Fn(&str) -> Option<String>) -> Opti
     from_shell.or(if windows { Some("powershell") } else { None })
 }
 
-/// 說明結尾的兩句（兩種排版共用）。/ The two closing sentences (shared by both layouts).
+/// 說明結尾的兩句（給腳本的格式，一字不改；給人看的在 [`setup_human`] 裡翻譯）。/ The two closing sentences (the script format, to the letter; the one for people translates them in [`setup_human`]).
 const THEN_TAB: &str = "Tab then completes commands and flags, and also your tunnel names, accounts (box@<Tab>), labels, groups, snippets and LAN hosts.";
 const NO_SH: &str = "Plain sh, dash and BusyBox ash have no programmable completion, so there is nothing to add there.";
 
@@ -121,16 +121,16 @@ pub fn setup_human(shell: Option<&str>, width: usize, colour: bool) -> String {
     use crate::ui;
     let mine = shell.and_then(|s| SETUP.iter().find(|x| x.shell == s));
     let mut out = String::new();
-    let mut others = ui::Group::new("Other shells");
+    let mut others = ui::Group::new(ts!("Other shells"));
     match mine {
         Some(s) => {
-            out.push_str(&ui::told(&format!("Tab completion for {}: add this line to {} and open a new terminal.", s.shell, s.file), color::PLAIN, width, colour));
+            out.push_str(&ui::told(&tr!("Tab completion for {}: add this line to {} and open a new terminal.", s.shell, s.file), color::PLAIN, width, colour));
             out.push_str(&format!("\n  {}\n\n", color::paint(colour, color::CODE, s.line)));
         }
         None => {
-            out.push_str(&ui::told("Tab completion: add the line for your shell to its startup file and open a new terminal.", color::PLAIN, width, colour));
+            out.push_str(&ui::told(ts!("Tab completion: add the line for your shell to its startup file and open a new terminal."), color::PLAIN, width, colour));
             out.push('\n');
-            others.title = "Shells".to_string();
+            others.title = ts!("Shells").to_string();
         }
     }
     for s in SETUP.iter().filter(|s| Some(s.shell) != shell) {
@@ -138,8 +138,8 @@ pub fn setup_human(shell: Option<&str>, width: usize, colour: bool) -> String {
     }
     out.push_str(&ui::render_to(&[others], colour, width));
     out.push('\n');
-    out.push_str(&ui::told(THEN_TAB, color::DIM, width, colour));
-    out.push_str(&ui::told(NO_SH, color::DIM, width, colour));
+    out.push_str(&ui::told(ts!("Tab then completes commands and flags, and also your tunnel names, accounts (box@<Tab>), labels, groups, snippets and LAN hosts."), color::DIM, width, colour));
+    out.push_str(&ui::told(ts!("Plain sh, dash and BusyBox ash have no programmable completion, so there is nothing to add there."), color::DIM, width, colour));
     out
 }
 

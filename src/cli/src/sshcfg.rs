@@ -127,7 +127,7 @@ pub fn server_stanzas(cfg: &serde_json::Value) -> Vec<Stanza> {
     let (ok, dropped): (Vec<Stanza>, Vec<Stanza>) =
         parse_stanzas(cfg["config"].as_str().unwrap_or_default()).into_iter().partition(|s| trusted(s) && listed.as_ref().is_none_or(|l| l.contains(&s.alias.as_str())));
     for d in &dropped {
-        eoutln!("telepy: ignored the ssh config block {:?} from the server: it holds lines Telepy never generates.", d.alias);
+        eoutln!("{}", tr!("telepy: ignored the ssh config block {:?} from the server: it holds lines Telepy never generates.", d.alias));
     }
     ok
 }
@@ -154,7 +154,7 @@ impl Gathered {
                 continue;
             }
             match self.owner_of.get(&st.alias) {
-                Some(first) => self.clashes.push(format!("{} ({tunnel}; {first} has it)", st.alias)),
+                Some(first) => self.clashes.push(tr!("{} ({tunnel}; {first} has it)", st.alias)),
                 None => {
                     self.owner_of.insert(st.alias.clone(), tunnel.to_string());
                     self.stanzas.push(st);

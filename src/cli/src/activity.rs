@@ -19,7 +19,7 @@ pub fn parse_status(raw: &str) -> Result<String, String> {
     let s = raw.trim().to_ascii_lowercase();
     match s.as_str() {
         "ok" | "4xx" | "5xx" | "error" => Ok(s),
-        _ => Err(format!("--status must be ok, 4xx, 5xx or error (not '{raw}')")),
+        _ => Err(tr!("--status must be ok, 4xx, 5xx or error (not '{raw}')")),
     }
 }
 
@@ -28,7 +28,7 @@ pub fn parse_method(raw: &str) -> Result<String, String> {
     let m = raw.trim().to_ascii_uppercase();
     match m.as_str() {
         "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "MCP" => Ok(m),
-        _ => Err(format!("--method must be GET, POST, PUT, PATCH, DELETE or MCP (not '{raw}')")),
+        _ => Err(tr!("--method must be GET, POST, PUT, PATCH, DELETE or MCP (not '{raw}')")),
     }
 }
 
@@ -36,7 +36,7 @@ pub fn parse_method(raw: &str) -> Result<String, String> {
 /// `--since`: a duration back from now (`45s`, `30m`, `2h`, `7d`, `1w`) or an RFC 3339 time → Unix seconds.
 pub fn parse_since(raw: &str, now: i64) -> Result<i64, String> {
     let r = raw.trim();
-    let bad = || format!("Write --since as 30m, 2h, 7d (back from now) or an RFC 3339 time such as 2026-10-27T09:00:00+08:00 (not '{raw}')");
+    let bad = || tr!("Write --since as 30m, 2h, 7d (back from now) or an RFC 3339 time such as 2026-10-27T09:00:00+08:00 (not '{raw}')");
     let mut chars = r.chars();
     if let Some(unit) = chars.next_back().filter(|c| c.is_ascii_alphabetic()) {
         let n: i64 = chars.as_str().parse().map_err(|_| bad())?;
@@ -53,7 +53,7 @@ pub fn parse_since(raw: &str, now: i64) -> Result<i64, String> {
         }
         // 往回超過 1970 年（或大到算不出來）：說清楚，不要悄悄變成「從最早開始」。
         // Further back than 1970 (or too large to compute): say so instead of quietly meaning "from the start".
-        let back = n.checked_mul(secs).filter(|b| *b <= now).ok_or_else(|| format!("--since {raw} reaches back before 1970; give a smaller number"))?;
+        let back = n.checked_mul(secs).filter(|b| *b <= now).ok_or_else(|| tr!("--since {raw} reaches back before 1970; give a smaller number"))?;
         return Ok(now.saturating_sub(back));
     }
     table::parse_iso(r).ok_or_else(bad)
@@ -137,12 +137,17 @@ pub fn duration(call: &Value) -> String {
 }
 
 pub fn headers(show_user: bool) -> Vec<&'static str> {
-    let mut h = vec!["TIME"];
+    let mut h = vec![ts!("TIME")];
     if show_user {
-        h.push("USER");
+        h.push(ts!("USER"));
     }
-    h.extend(["TOKEN", "METHOD", "ROUTE", "TUNNEL", "STATUS", "DURATION", "IP"]);
+    h.extend([ts!("TOKEN"), ts!("METHOD"), ts!("ROUTE"), ts!("TUNNEL"), ts!("STATUS"), ts!("DURATION"), ts!("IP")]);
     h
+}
+
+/// STATUS 在 [`headers`] 的第幾欄（上色照位置，不照翻譯過的表頭）。/ Which column of [`headers`] is STATUS (the colour goes by place, not by the translated header).
+pub fn status_column(show_user: bool) -> usize {
+    if show_user { 6 } else { 5 }
 }
 
 /// 表格的一列（跟 [`headers`] 同順序）。/ One table row, in [`headers`] order.
@@ -185,7 +190,7 @@ pub fn follow_line(call: &Value, offset: FixedOffset, show_user: bool) -> String
     push(cell(i.saturating_add(2)), 0); // route
     out.push_str(&format!("→ {}  {}", cell(i.saturating_add(4)), cell(i.saturating_add(5))));
     if cell(i.saturating_add(3)) != "-" {
-        out.push_str(&format!("  tunnel {}", cell(i.saturating_add(3))));
+        out.push_str(&tr!("  tunnel {}", cell(i.saturating_add(3))));
     }
     if cell(i.saturating_add(6)) != "-" {
         out.push_str(&format!("  {}", cell(i.saturating_add(6))));
@@ -207,17 +212,24 @@ pub fn token_state(t: &Value) -> &'static str {
     }
 }
 
-pub const TOKEN_HEADERS: &[&str] = &["NAME", "PREFIX", "SCOPES", "TUNNELS", "EXPIRES", "LAST USED", "24H", "7D", "ERRORS 7D", "STATE"];
+/// `telepy api tokens` 的表頭（跟 [`token_row`] 同順序）。/ The headers of `telepy api tokens`, in [`token_row`] order.
+pub fn token_headers() -> [&'static str; 10] {
+    [ts!("NAME"), ts!("PREFIX"), ts!("SCOPES"), ts!("TUNNELS"), ts!("EXPIRES"), ts!("LAST USED"), ts!("24H"), ts!("7D"), ts!("ERRORS 7D"), ts!("STATE")]
+}
+
+/// [`token_headers`] 裡 ERRORS 7D 與 STATE 是第幾欄。/ Where ERRORS 7D and STATE are in [`token_headers`].
+pub const TOKEN_ERRORS_COLUMN: usize = 8;
+pub const TOKEN_STATE_COLUMN: usize = 9;
 
 /// `telepy api tokens` 的一列。/ One row of `telepy api tokens`.
 pub fn token_row(t: &Value, now: i64, offset: FixedOffset) -> Vec<String> {
     let scopes: Vec<&str> = t["scopes"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
     let tunnels = match t["tunnels"].as_array() {
-        None => "all".to_string(),
+        None => ts!("all").to_string(),
         Some(a) => a.iter().map(|x| x["name"].as_str().map(str::to_string).unwrap_or_else(|| format!("#{}", x["id"]))).collect::<Vec<_>>().join(","),
     };
     // 不會到期的寫 never（`expires_at` 是 null）。/ A token that never expires says so (`expires_at` is null).
-    let expires = if t["never_expires"].as_bool() == Some(true) { "never".to_string() } else { local_time(t["expires_at"].as_str(), offset) };
+    let expires = if t["never_expires"].as_bool() == Some(true) { ts!("never").to_string() } else { local_time(t["expires_at"].as_str(), offset) };
     let n = |k: &str| t.at("calls")[k].as_i64().map(|x| x.to_string()).unwrap_or_else(|| "0".into());
     vec![
         dash(t["name"].as_str()),
@@ -229,7 +241,7 @@ pub fn token_row(t: &Value, now: i64, offset: FixedOffset) -> Vec<String> {
         n("calls_24h"),
         n("calls_7d"),
         n("errors_7d"),
-        token_state(t).to_string(),
+        crate::lang::value::token(token_state(t)).to_string(),
     ]
 }
 
@@ -250,7 +262,7 @@ pub fn find_token(tokens: &[Value], raw: &str) -> Result<i64, String> {
         return Ok(id);
     }
     let names: Vec<&str> = tokens.iter().filter_map(|t| t["name"].as_str()).collect();
-    Err(format!("No API token called '{raw}'. Yours: {}", if names.is_empty() { "(none)".to_string() } else { names.join(", ") }))
+    Err(tr!("No API token called '{raw}'. Yours: {}", if names.is_empty() { ts!("(none)").to_string() } else { names.join(ts!(", ")) }))
 }
 
 #[cfg(test)]

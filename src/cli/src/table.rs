@@ -174,7 +174,7 @@ pub fn render_human_sparing(headers: &[&str], rows: &[Vec<String>], color: bool,
         );
     }
     if !left_out.is_empty() {
-        for line in crate::ui::wrap(&format!("Left out to fit: {} (a wider window or --plain shows them).", left_out.join(", ")), max_width) {
+        for line in crate::ui::wrap(&tr!("Left out to fit: {} (a wider window or --plain shows them).", left_out.join(ts!(", "))), max_width) {
             out.push_str(&color::paint(color, color::DIM, &line));
             out.push('\n');
         }

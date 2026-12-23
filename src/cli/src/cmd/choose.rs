@@ -34,7 +34,7 @@ pub(crate) struct SeveralAccounts {
 impl std::fmt::Display for SeveralAccounts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let names: Vec<&str> = self.accounts.iter().map(|(_, n)| n.as_str()).collect();
-        write!(f, "'{}' has several accounts; pick one with {}@<account>: {}", self.tunnel, self.tunnel, names.join(", "))
+        f.write_str(&tr!("'{tunnel}' has several accounts; pick one with {tunnel}@<account>: {}", names.join(ts!(", ")), tunnel = self.tunnel))
     }
 }
 
@@ -62,7 +62,7 @@ fn rows(d: &Dashboard, what: For, now: i64) -> (Vec<usize>, Vec<Row>) {
             };
             let dot = if online(t) { "●" } else { "○" };
             let cells = vec![
-                Cell { text: format!("{dot} {health}"), style: color::health(health), right: false },
+                Cell { text: format!("{dot} {}", lang::value::health(health)), style: color::health(health), right: false },
                 Cell { text: more, style: color::DIM, right: true },
                 Cell { text: labels.join(" "), style: color::DIM, right: false },
             ];
@@ -92,7 +92,7 @@ fn target_text(tunnels: &[Value], t: &Value, account: Option<&str>, typed: Optio
     let with = |who: &str| account.map_or_else(|| who.to_string(), |a| format!("{who}@{a}"));
     let id = id_text(t);
     let found = typed.into_iter().chain([name_of(t), id.as_str()]).map(with).find(same);
-    found.ok_or_else(|| anyhow!("'{}' (id {id}) can't be written on a command line without reading as another tunnel: one of your tunnels is named like this one's id. Rename one of them.", name_of(t)))
+    found.ok_or_else(|| anyhow!(tr!("'{}' (id {id}) can't be written on a command line without reading as another tunnel: one of your tunnels is named like this one's id. Rename one of them.", name_of(t))))
 }
 
 /// 印出來那一行裡的一個字：一台裝置（[`target_text`] 寫；第二個 = 指令列上為它打的字，沒打是 None），或已經是字的
@@ -148,26 +148,26 @@ fn pick_account(SeveralAccounts { tunnel, accounts }: &SeveralAccounts) -> Resul
 
 /// 帳號的選單：選了第幾個。/ The account menu: which of them was picked.
 fn account_at<'a>(tunnel: &str, names: impl Iterator<Item = &'a str>) -> Result<usize> {
-    let words = Words { title: format!("Choose an account on {tunnel}"), hint: "type a name", enter: "choose", noun: noun::ACCOUNT, none_enabled: "" };
+    let words = Words { title: tr!("Choose an account on {tunnel}"), hint: ts!("type a name"), enter: ts!("choose"), noun: noun::ACCOUNT, none_enabled: "" };
     pick::pick(words, names.map(|a| Row { name: a.to_string(), enabled: true, ..Row::default() }).collect())
 }
 
 /// 選裝置的選單上寫什麼：標題，與 Enter 會做什麼。/ What the device menu says: its title, and what Enter does.
 fn asks(path: &[&str], what: For) -> (&'static str, &'static str) {
     match path {
-        ["ssh"] => ("Choose a device for ssh", "connect"),
-        ["sftp"] => ("Choose a device for sftp", "connect"),
-        ["vpn"] => ("Choose a device for the VPN", "connect"),
-        ["keys", "check"] => ("Choose a device to check your key on", "check"),
-        ["lan", "ls"] => ("Choose a device to see the hosts behind it", "show"),
-        ["lan", "map"] => ("Choose a device to map its networks", "show"),
-        ["lan", "scan"] => ("Choose a device to scan from", "scan"),
-        ["lan", "schedule"] => ("Choose a device for the scheduled scan", "choose"),
-        ["lan", _] => ("Choose a device, then a host behind it", "choose"),
-        ["run"] => ("Choose a device to run it on", "choose"),
-        ["forward"] => ("Choose a device to forward through", "choose"),
-        _ if what == For::Connect => ("Choose a device", "connect"),
-        _ => ("Choose a device", "show"),
+        ["ssh"] => (ts!("Choose a device for ssh"), ts!("connect")),
+        ["sftp"] => (ts!("Choose a device for sftp"), ts!("connect")),
+        ["vpn"] => (ts!("Choose a device for the VPN"), ts!("connect")),
+        ["keys", "check"] => (ts!("Choose a device to check your key on"), ts!("check")),
+        ["lan", "ls"] => (ts!("Choose a device to see the hosts behind it"), ts!("show")),
+        ["lan", "map"] => (ts!("Choose a device to map its networks"), ts!("show")),
+        ["lan", "scan"] => (ts!("Choose a device to scan from"), ts!("scan")),
+        ["lan", "schedule"] => (ts!("Choose a device for the scheduled scan"), ts!("choose")),
+        ["lan", _] => (ts!("Choose a device, then a host behind it"), ts!("choose")),
+        ["run"] => (ts!("Choose a device to run it on"), ts!("choose")),
+        ["forward"] => (ts!("Choose a device to forward through"), ts!("choose")),
+        _ if what == For::Connect => (ts!("Choose a device"), ts!("connect")),
+        _ => (ts!("Choose a device"), ts!("show")),
     }
 }
 
@@ -187,14 +187,14 @@ pub(crate) fn device(api: &Api, d: &Dashboard, path: &[&str], what: For, account
 /// prints it once when all is settled ([`say_line`]).
 pub(crate) fn device_unsaid(api: &Api, d: &Dashboard, path: &[&str], what: For, accounts: bool) -> Result<Device> {
     if d.tunnels.is_empty() {
-        bail!("There are no tunnels you can use.");
+        bail!(ts!("There are no tunnels you can use.\n  `telepy join` adds this computer as a device; `telepy join --print` prints the command that adds another one."));
     }
     if what == For::Connect && !d.tunnels.iter().any(online) {
-        bail!("None of your devices is online right now. `telepy ls` shows when each was last seen.");
+        bail!(ts!("None of your devices is online right now. `telepy ls` shows when each was last seen."));
     }
     let (title, enter) = asks(path, what);
     let (order, rows) = rows(d, what, now());
-    let at = pick::pick(Words { title: title.to_string(), hint: "type a name or a label", enter, noun: noun::DEVICE, none_enabled: "Only offline devices match" }, rows)?;
+    let at = pick::pick(Words { title: title.to_string(), hint: ts!("type a name or a label"), enter, noun: noun::DEVICE, none_enabled: ts!("Only offline devices match") }, rows)?;
     let device = Device::of(order.get(at).and_then(|i| d.tunnels.get(*i)).ok_or(pick::Cancelled)?);
     if !accounts {
         return Ok(device);
@@ -213,7 +213,7 @@ pub(crate) fn device_unsaid(api: &Api, d: &Dashboard, path: &[&str], what: For, 
 /// Pick one from a list that isn't tunnels (sessions, recordings); returns the row's place. `columns` = what is written
 /// above each column (the first is the name's).
 pub(crate) fn one_of(title: &str, enter: &'static str, noun: Noun, columns: &[&'static str], rows: Vec<Row>) -> Result<usize> {
-    let words = Words { title: title.to_string(), hint: "type to filter", enter, noun, none_enabled: "" };
+    let words = Words { title: title.to_string(), hint: ts!("type to filter"), enter, noun, none_enabled: "" };
     pick::pick_from(pick::List::new(words, rows).columns(columns))
 }
 
@@ -233,11 +233,11 @@ fn install_rows(d: &Dashboard, have: &[i64], partly: &[i64]) -> (Vec<usize>, Vec
             let labels = label_list(t);
             let health = s(t, "health");
             let state = if there(t) {
-                Cell { text: "installed".to_string(), style: color::DIM, right: false }
+                Cell { text: ts!("installed").to_string(), style: color::DIM, right: false }
             } else if within(t, partly) {
-                Cell { text: "some accounts".to_string(), style: color::DIM, right: false }
+                Cell { text: ts!("some accounts").to_string(), style: color::DIM, right: false }
             } else {
-                Cell { text: format!("{} {health}", if online(t) { "●" } else { "○" }), style: color::health(health), right: false }
+                Cell { text: format!("{} {}", if online(t) { "●" } else { "○" }, lang::value::health(health)), style: color::health(health), right: false }
             };
             let cells = vec![state, Cell { text: labels.join(" "), style: color::DIM, right: false }];
             (i, Row { name: name_of(t).to_string(), cells, words: labels, enabled: !there(t) })
@@ -251,10 +251,10 @@ fn install_rows(d: &Dashboard, have: &[i64], partly: &[i64]) -> (Vec<usize>, Vec
 /// those in it for some accounts only). Returns them as written on a command line, and prints the full command.
 pub(crate) fn tunnels_to_install(d: &Dashboard, have: &[i64], partly: &[i64]) -> Result<Vec<String>> {
     if d.tunnels.is_empty() {
-        bail!("There are no tunnels you can use.");
+        bail!(ts!("There are no tunnels you can use.\n  `telepy join` adds this computer as a device; `telepy join --print` prints the command that adds another one."));
     }
     let (order, rows) = install_rows(d, have, partly);
-    let words = Words { title: "Choose tunnels for your ssh config".to_string(), hint: "type a name or a label", enter: "install", noun: noun::TUNNEL, none_enabled: "Only installed tunnels match" };
+    let words = Words { title: ts!("Choose tunnels for your ssh config").to_string(), hint: ts!("type a name or a label"), enter: ts!("install"), noun: noun::TUNNEL, none_enabled: ts!("Only installed tunnels match") };
     let picked = pick::pick_several(words, rows)?;
     let those = picked.iter().filter_map(|at| order.get(*at).and_then(|i| d.tunnels.get(*i)));
     let written = those.map(|t| target_text(&d.tunnels, t, None, None)).collect::<Result<Vec<String>>>()?;

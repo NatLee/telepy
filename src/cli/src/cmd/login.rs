@@ -8,18 +8,18 @@ use super::*;
 /// 從檔案讀 token：去掉前後空白（檔案結尾常有換行）；空的或看起來不是 token 就說清楚。
 /// Read a token from a file: surrounding whitespace dropped (files often end in a newline); empty or not a token is said plainly.
 pub(crate) fn read_token_file(path: &Path) -> Result<String> {
-    let text = std::fs::read_to_string(path).with_context(|| format!("cannot read the token file {}", path.display()))?;
-    token_from_text(&text).map_err(|e| anyhow!("{} ({})", e, path.display()))
+    let text = std::fs::read_to_string(path).with_context(|| tr!("cannot read the token file {}", path.display()))?;
+    token_from_text(&text).map_err(|e| anyhow!(tr!("{e} ({path})", path = path.display())))
 }
 
 /// 一段文字裡的 token（純函式）。/ The token in a piece of text (pure).
 pub fn token_from_text(text: &str) -> std::result::Result<String, String> {
     let t = text.trim();
     if t.is_empty() {
-        return Err("the token file is empty".into());
+        return Err(ts!("the token file is empty").into());
     }
     if !t.starts_with("tpt_") || t.contains(char::is_whitespace) {
-        return Err("that is not a Telepy API token (one line starting with tpt_)".into());
+        return Err(ts!("that is not a Telepy API token (one line starting with tpt_)").into());
     }
     Ok(t.to_string())
 }
@@ -44,7 +44,7 @@ pub fn token_source(token: Option<&str>, token_file: bool, env: impl Fn(&str) ->
 pub fn device_flag_refusal(device_flag: bool, with_token: bool, global: Option<&str>) -> Option<String> {
     let source = if with_token { Some("--with-token") } else { global }?;
     device_flag.then(|| {
-        format!("--device and --no-device choose how a browser sign-in is approved, but a token was given ({source}), which would sign in with that token instead. Drop {source} to sign in through the browser or with a code, or drop --device / --no-device to sign in with the token.")
+        tr!("--device and --no-device choose how a browser sign-in is approved, but a token was given ({source}), which would sign in with that token instead. Drop {source} to sign in through the browser or with a code, or drop --device / --no-device to sign in with the token.")
     })
 }
 
@@ -62,8 +62,8 @@ pub(crate) fn login(a: LoginArgs, global_token: Option<&str>, token_from: Option
     let with_token = match a.with_token.as_deref() {
         Some("-") => {
             let mut text = String::new();
-            std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).context("reading the token from standard input")?;
-            Some(token_from_text(&text).map_err(|e| anyhow!("{e} (standard input)"))?)
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).context(ts!("reading the token from standard input"))?;
+            Some(token_from_text(&text).map_err(|e| anyhow!(tr!("{e} (standard input)")))?)
         }
         _ => a.with_token,
     };
@@ -72,7 +72,7 @@ pub(crate) fn login(a: LoginArgs, global_token: Option<&str>, token_from: Option
     let (kind, secret, client_id) = match token {
         Some(t) => {
             if !t.starts_with("tpt_") {
-                bail!("That does not look like a Telepy API token (they start with tpt_).");
+                bail!(ts!("That does not look like a Telepy API token (they start with tpt_).\n  Tokens are made on the API page of the Telepy web app (Your tokens)."));
             }
             (Kind::Token, creds::Secret { access: t, refresh: None, expires_at: None }, None)
         }
@@ -88,12 +88,16 @@ pub(crate) fn login(a: LoginArgs, global_token: Option<&str>, token_from: Option
         }
     };
     let probe = Api::with_token(&server, &secret.access)?;
-    let me = ui::wait("Checking the sign-in", || probe.get("/api/auth/user/profile")).context("check the sign-in")?;
+    let me = ui::wait(ts!("Checking the sign-in"), || probe.get("/api/auth/user/profile")).context(ts!("check the sign-in"))?;
     let store = creds::save_secret(&server, &secret)?;
     creds::save_profile(&api::profile_of(kind, &server, client_id, Some(s(&me, "username").to_string()), store))?;
     // 可能換了人：上一個人的名字不留給補完與範例。/ It may be someone else now: the last person's names don't stay for completion and the examples.
     complete::forget();
-    let msg = format!("Signed in to {server} as {} (credentials in the {}).", s(&me, "username"), if store == "keyring" { "system keyring" } else { "config file" });
+    let msg = if store == "keyring" {
+        tr!("Signed in to {server} as {} (credentials in the system keyring).", s(&me, "username"))
+    } else {
+        tr!("Signed in to {server} as {} (credentials in the config file).", s(&me, "username"))
+    };
     match tapi::paint_for(color::Stream::Err) {
         // 終端機：Tapi 揮手，訊息在旁邊；不是終端機時輸出跟以前一樣。/ A terminal gets Tapi waving beside it; otherwise unchanged.
         Some(paint) => {
@@ -110,7 +114,7 @@ pub(crate) fn login(a: LoginArgs, global_token: Option<&str>, token_from: Option
 
 pub(crate) fn logout() -> Result<()> {
     let Some(p) = creds::load_profile() else {
-        ui::say(ui::Mark::Off, "Not signed in.");
+        ui::say(ui::Mark::Off, ts!("Not signed in."));
         return Ok(());
     };
     if p.kind == Kind::Oauth {
@@ -123,9 +127,9 @@ pub(crate) fn logout() -> Result<()> {
     }
     creds::forget(&p.server)?;
     complete::forget();
-    ui::say(ui::Mark::Ok, &format!("Signed out of {}.", p.server));
+    ui::say(ui::Mark::Ok, &tr!("Signed out of {}.", p.server));
     if p.kind == Kind::Token {
-        ui::hint("The API token itself still works until you revoke it in Telepy (the API page → Your tokens).");
+        ui::hint(ts!("The API token itself still works until you revoke it in Telepy (the API page → Your tokens)."));
     }
     Ok(())
 }
@@ -142,7 +146,7 @@ pub fn machine_of(me: &Value) -> Option<(String, String)> {
 /// `telepy ssh` and its kind go over SSH and need a person's SSH key; a tunnel token has none, so this says so
 /// first and points at the commands that work.
 pub fn machine_refusal(command: &str, tunnel: &str) -> String {
-    format!(
+    tr!(
         "telepy {command} needs a personal SSH key, and a tunnel token has none: it belongs to the tunnel \"{tunnel}\", not to a person.\n\
          Use these with a tunnel token instead:\n  telepy exec {tunnel} -- <command>   run a command\n  telepy cp <from> <to>               copy files\n  telepy proxy {tunnel}                reach what the device can reach (needs proxy:use)\n  telepy vpn {tunnel}                  route networks through the device (needs proxy:use)"
     )
@@ -165,11 +169,11 @@ pub(crate) fn refuse_machine(api: &Api, command: &str) -> Result<()> {
 /// 憑證的代理目的地清單，給人看的一行（沒有清單 = None）。/ A credential's proxy destinations as one line (None = no list).
 fn destinations_of(c: &Value) -> Option<String> {
     let list: Vec<&str> = c["proxy_destinations"].as_array()?.iter().filter_map(Value::as_str).collect();
-    Some(list.join(", "))
+    Some(list.join(ts!(", ")))
 }
 
 pub(crate) fn whoami(api: &Api, as_json: bool) -> Result<()> {
-    let me = ui::wait("Asking Telepy who you are", || api.get("/api/auth/user/profile"))?;
+    let me = ui::wait(ts!("Asking Telepy who you are"), || api.get("/api/auth/user/profile"))?;
     if as_json {
         return print_json(&json!({ "server": api.server, "user": me }));
     }
@@ -178,34 +182,34 @@ pub(crate) fn whoami(api: &Api, as_json: bool) -> Result<()> {
         // 通道 token 不是誰的帳號：說它是哪條通道的機器、以哪個帳號登入裝置。/ A tunnel token is nobody's account: name its tunnel and its account on the device.
         match machine_of(&me) {
             Some((tunnel, account)) => {
-                g.row("tunnel token", tunnel).styled(color::BOLD);
-                g.row("logs in as", account);
+                g.row(ts!("tunnel token"), tunnel).styled(color::BOLD);
+                g.row(ts!("logs in as"), account);
             }
             None => {
-                g.row("account", s(&me, "username")).styled(color::BOLD);
+                g.row(ts!("account"), s(&me, "username")).styled(color::BOLD);
             }
         }
-        g.row("server", api.server.clone());
+        g.row(ts!("server"), api.server.clone());
         if let Some(c) = me.get("credential").filter(|c| c.is_object()) {
-            g.row("signed in", format!("via {}", s(c, "name")));
+            g.row(ts!("signed in"), tr!("via {}", s(c, "name")));
             let scopes: Vec<&str> = c["scopes"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
             // 一行放四個，不讓一長串 scope 被終端機折得亂七八糟。/ Four a line, so a long run of scopes is never wrapped at random.
             for chunk in scopes.chunks(4) {
-                g.row("scopes", chunk.join("  "));
+                g.row(ts!("scopes"), chunk.join("  "));
             }
-            g.row("tunnels", c["tunnel_ids"].as_array().map(|a| ui::count(a.len(), noun::TUNNEL)).unwrap_or_else(|| "every tunnel".into()));
+            g.row(ts!("tunnels"), c["tunnel_ids"].as_array().map(|a| ui::count(a.len(), noun::TUNNEL)).unwrap_or_else(|| ts!("every tunnel").into()));
             if let Some(only) = destinations_of(c) {
-                g.row("proxy only to", only);
+                g.row(ts!("proxy only to"), only);
             }
             if let Some(e) = c["expires_at"].as_str() {
                 let soon = table::parse_iso(e).is_some_and(|t| t.saturating_sub(now()) <= 3 * 86_400);
-                let row = g.row("expires", ui::moment(e, now()));
+                let row = g.row(ts!("expires"), ui::moment(e, now()));
                 if soon {
                     row.styled(color::WARN);
                 }
             } else if c["never_expires"].as_bool() == Some(true) {
                 // 不會到期：只有撤銷才會停，所以標出來。/ Never expires: only a revoke stops it, so it is marked.
-                g.row("expires", "never").styled(color::WARN);
+                g.row(ts!("expires"), ts!("never")).styled(color::WARN);
             }
         }
         ui::print(&[g]);

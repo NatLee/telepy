@@ -210,7 +210,7 @@ pub fn guarded<T>(undo: &Undo<'_>, said: impl Fn(usize) -> String + Sync, work: 
                 // 不多說那一句：管線裡每跑一次就多一行。/ The reader left: undone like any other stop (when it is slow a
                 // terminal shows "Stopping", and only then is another Ctrl+C a hurry), but without the sentence: in a
                 // pipeline that would be one more line on every run.
-                let count = ui::wait("Stopping", || undo.undo(OPENING_MAX));
+                let count = ui::wait(ts!("Stopping"), || undo.undo(OPENING_MAX));
                 if why != Why::ReaderLeft {
                     ui::over_spinner(|| ui::say(ui::Mark::Off, &said(count)));
                 }

@@ -12,20 +12,43 @@ use crate::unreached::unreached;
 
 /// 現在停下來的話，檔案是什麼狀況。/ How the file stands if the copy is stopped now.
 #[derive(Clone)]
-struct Standing(Arc<Mutex<&'static str>>);
+struct Standing(Arc<Mutex<Stand>>);
+
+/// 檔案的狀況。/ How the file stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stand {
+    Here,
+    HereHalf,
+    Device,
+    /// 最後一段已經送出去：來不及知道換上去了沒有。/ The last of it is on its way: too late to know whether it took the file's place.
+    DeviceMaybe,
+    /// 一個請求送整個檔案（舊的伺服器）：不知道到哪裡了。/ The whole file in one request (an older server): no telling how far it got.
+    DeviceUnsure,
+    Done,
+}
 
 impl Standing {
-    const HERE: &'static str = "Nothing here was changed.";
-    const HERE_HALF: &'static str = "What was written so far is incomplete.";
-    const DEVICE: &'static str = "The file on the device was not changed.";
-    /// 最後一段已經送出去：來不及知道換上去了沒有。/ The last of it is on its way: too late to know whether it took the file's place.
-    const DEVICE_MAYBE: &'static str = "All of it had been sent: the file on the device may already be replaced.";
-    /// 一個請求送整個檔案（舊的伺服器）：不知道到哪裡了。/ The whole file in one request (an older server): no telling how far it got.
-    const DEVICE_UNSURE: &'static str = "The file on the device may have been replaced.";
-    const DONE: &'static str = "The copy had already finished.";
+    const HERE: Stand = Stand::Here;
+    const HERE_HALF: Stand = Stand::HereHalf;
+    const DEVICE: Stand = Stand::Device;
+    const DEVICE_MAYBE: Stand = Stand::DeviceMaybe;
+    const DEVICE_UNSURE: Stand = Stand::DeviceUnsure;
+    const DONE: Stand = Stand::Done;
 
-    fn is(&self, now: &'static str) {
+    fn is(&self, now: Stand) {
         *self.0.locked() = now;
+    }
+
+    /// 被停下來時說的話。/ What is said when the copy is stopped.
+    fn stopped(&self) -> &'static str {
+        match *self.0.locked() {
+            Stand::Here => ts!("Stopped. Nothing here was changed."),
+            Stand::HereHalf => ts!("Stopped. What was written so far is incomplete."),
+            Stand::Device => ts!("Stopped. The file on the device was not changed."),
+            Stand::DeviceMaybe => ts!("Stopped. All of it had been sent: the file on the device may already be replaced."),
+            Stand::DeviceUnsure => ts!("Stopped. The file on the device may have been replaced."),
+            Stand::Done => ts!("Stopped. The copy had already finished."),
+        }
     }
 }
 
@@ -40,7 +63,7 @@ enum Landing {
 
 /// 決定寫到哪裡並打開它；暫存檔先登記怎麼收、再建立。/ Decide where to write, and open it; a temporary file is listed for removal before it is made.
 fn land(undo: &Undo<'_>, dest: &Path) -> Result<(Landing, std::fs::File)> {
-    let failed = |e: std::io::Error| anyhow!(e).context(format!("write {}", dest.display()));
+    let failed = |e: std::io::Error| anyhow!(e).context(tr!("write {}", dest.display()));
     let direct = || Ok((Landing::Direct, std::fs::File::create(dest).map_err(failed)?));
     let old = std::fs::metadata(dest).ok();
     // 連結指向的那個檔案才是要換的，連結本身留著；指到不存在的地方就照舊由系統決定。/ A link stays: the file it points at is replaced. One that points nowhere is left to the system, as before.
@@ -136,7 +159,7 @@ fn save(undo: &Undo<'_>, standing: &Standing, res: &mut reqwest::blocking::Respo
     match landing {
         Landing::Direct => {
             standing.is(Standing::HERE_HALF);
-            let n = res.copy_to(&mut out).with_context(|| format!("{} is incomplete", dest.display()))?;
+            let n = res.copy_to(&mut out).with_context(|| tr!("{} is incomplete", dest.display()))?;
             standing.is(Standing::DONE);
             Ok(n)
         }
@@ -145,7 +168,7 @@ fn save(undo: &Undo<'_>, standing: &Standing, res: &mut reqwest::blocking::Respo
             // Windows 上開著的檔案不能改名。/ Windows can't rename an open file.
             drop(out);
             undo.settle(half, || {
-                let saved = saved.and_then(|n| std::fs::rename(&part, &dest).map(|()| n).with_context(|| format!("write {}", dest.display())));
+                let saved = saved.and_then(|n| std::fs::rename(&part, &dest).map(|()| n).with_context(|| tr!("write {}", dest.display())));
                 if saved.is_ok() {
                     standing.is(Standing::DONE);
                 } else {
@@ -225,7 +248,7 @@ impl Drop for LanFiles<'_, '_> {
 fn open_lan_files<'u, 'a>(api: &'a Api, undo: &'u Undo<'a>, t: &Value, device_account: &str, side: &target::LanSide) -> Result<LanFiles<'u, 'a>> {
     let id = t["id"].as_i64().unwrap_or_default();
     let hosts = api.get(&format!("/api/reverse/server/{id}/lan/hosts"))?.at("hosts").as_array().cloned().unwrap_or_default();
-    let h = find_host(&hosts, &side.host).ok_or_else(|| anyhow!("No LAN host '{}' behind {}. `telepy lan ls {}` lists them (by label, address or id).", side.host, name_of(t), name_of(t)))?;
+    let h = find_host(&hosts, &side.host).ok_or_else(|| anyhow!(tr!("No LAN host '{}' behind {tunnel}. `telepy lan ls {tunnel}` lists them (by label, address or id).", side.host, tunnel = name_of(t))))?;
     let mut body = json!({ "account": device_account, "auth": "telepy" });
     if let Some(login) = &side.login {
         body.put("login", json!(login));
@@ -243,14 +266,14 @@ fn open_lan_files<'u, 'a>(api: &'a Api, undo: &'u Undo<'a>, t: &Value, device_ac
             let session = s(&v, "session").to_string();
             let closing = session.clone();
             let open = opening.opened(move || close_lan_files(api, id, &closing));
-            eoutln!("{}", color::err(color::DIM, &format!("{}@{} through {}@{} ({})", s(&v, "login"), s(&v, "address"), device_account, name_of(t), s(&v, "auth"))));
+            eoutln!("{}", color::err(color::DIM, &tr!("{}@{} through {}@{} ({})", s(&v, "login"), s(&v, "address"), device_account, name_of(t), s(&v, "auth"))));
             Ok(LanFiles { api, undo, open, tunnel_id: id, session })
         }
         Err(e) => {
             let code = e.downcast_ref::<api::HttpError>().and_then(|h| h.body.at("code").as_str().map(str::to_string)).unwrap_or_default();
             let hint = match code.as_str() {
-                "lan_files_login" if body.at("auth") == "telepy" => "\nSet TELEPY_LAN_PASSWORD to log in with a password instead (it's used once and not stored).",
-                "lan_login_required" => "\nWrite the login as <tunnel>/<login>@<host>:<path>.",
+                "lan_files_login" if body.at("auth") == "telepy" => ts!("\nSet TELEPY_LAN_PASSWORD to log in with a password instead (it's used once and not stored)."),
+                "lan_login_required" => ts!("\nWrite the login as <tunnel>/<login>@<host>:<path>."),
                 _ => "",
             };
             Err(anyhow!("{e}{hint}"))
@@ -261,14 +284,14 @@ fn open_lan_files<'u, 'a>(api: &'a Api, undo: &'u Undo<'a>, t: &Value, device_ac
 pub(crate) fn cp(api: &Api, a: &CpArgs) -> Result<()> {
     let undo = Undo::default();
     let standing = Standing(Arc::new(Mutex::new(if target::parse_remote(&a.to).is_some() { Standing::DEVICE } else { Standing::HERE })));
-    guarded(&undo, |_| format!("Stopped. {}", *standing.0.locked()), || copy(api, &undo, &standing, a))
+    guarded(&undo, |_| standing.stopped().to_string(), || copy(api, &undo, &standing, a))
 }
 
 /// `大小`，給人看時慢的那種再加花了多久。/ The size, and for people how long it took when it was not instant.
 fn size_and_time(size: u64, took: Duration) -> String {
     // 大小的數字與單位之間用不換行空白：折行不會把「6 B」拆成兩行。/ A no-break space between the number and its unit, so wrapping never splits "6 B".
     let glued = |t: String| t.replace(' ', &ui::GLUE.to_string());
-    if took < Duration::from_secs(1) { glued(ui::size(size)) } else { format!("{} in {}", glued(ui::size(size)), glued(ui::secs(took))) }
+    if took < Duration::from_secs(1) { glued(ui::size(size)) } else { tr!("{} in {}", glued(ui::size(size)), glued(ui::secs(took))) }
 }
 
 fn copy<'a>(api: &'a Api, undo: &Undo<'a>, standing: &Standing, a: &CpArgs) -> Result<()> {
@@ -291,9 +314,9 @@ fn copy<'a>(api: &'a Api, undo: &Undo<'a>, standing: &Standing, a: &CpArgs) -> R
             };
             let url = format!("/api/sftp/download/{id}/{}?path={}", urlencoding::encode(&user), urlencoding::encode(&path));
             let base = Path::new(&path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "download".into());
-            let (got, took) = ui::with_progress(&format!("Downloading {}", clean::line(&base)), |progress| -> Result<_> {
+            let (got, took) = ui::with_progress(&tr!("Downloading {}", clean::line(&base)), |progress| -> Result<_> {
                 // 沒有整體時限：大檔 / 大資料夾要多久就多久（資料一直在流）。/ No overall limit: big downloads take as long as they take.
-                let mut res = api.request(Method::GET, &url)?.timeout(Duration::from_secs(24 * 3600)).send().map_err(unreached(&api.server)).with_context(|| format!("download {}", a.from))?;
+                let mut res = api.request(Method::GET, &url)?.timeout(Duration::from_secs(24 * 3600)).send().map_err(unreached(&api.server)).with_context(|| tr!("download {}", a.from))?;
                 if res.status().as_u16() >= 400 {
                     return Err(api::failure(res));
                 }
@@ -302,12 +325,17 @@ fn copy<'a>(api: &'a Api, undo: &Undo<'a>, standing: &Standing, a: &CpArgs) -> R
                 if dest.is_dir() {
                     dest = dest.join(if zip { format!("{base}.zip") } else { base.clone() });
                 }
-                let written = save(undo, standing, &mut res, &dest, progress).with_context(|| format!("download {}", a.from))?;
+                let written = save(undo, standing, &mut res, &dest, progress).with_context(|| tr!("download {}", a.from))?;
                 Ok((written, zip, dest))
             });
             let (written, zip, dest) = got?;
             if ui::human_err() {
-                ui::say(ui::Mark::Ok, &format!("{} → {} ({}{})", a.from, dest.display(), size_and_time(written, took), if zip { ", zipped directory" } else { "" }));
+                let said = if zip {
+                    tr!("{} → {} ({}, zipped directory)", a.from, dest.display(), size_and_time(written, took))
+                } else {
+                    format!("{} → {} ({})", a.from, dest.display(), size_and_time(written, took))
+                };
+                ui::say(ui::Mark::Ok, &said);
             } else {
                 eoutln!("{} → {} ({} bytes{})", a.from, dest.display(), written, if zip { ", zipped directory" } else { "" });
             }
@@ -327,7 +355,7 @@ fn copy<'a>(api: &'a Api, undo: &Undo<'a>, standing: &Standing, a: &CpArgs) -> R
             };
             let src = Path::new(&a.from);
             if src.is_dir() {
-                bail!("{} is a directory; telepy cp copies files (use `telepy scp -r` for directories).", src.display());
+                bail!(tr!("{} is a directory; telepy cp copies files (use `telepy scp -r` for directories).", src.display()));
             }
             let name = file_name(src);
             // 給人看：裝置那一邊寫成指令裡的樣子（`通道:路徑`）。/ For people the device side reads as it is written in the command (`tunnel:path`).
@@ -338,7 +366,7 @@ fn copy<'a>(api: &'a Api, undo: &Undo<'a>, standing: &Standing, a: &CpArgs) -> R
                     eoutln!("{} → {} {}", a.from, tgt, landed);
                 }
             };
-            let (sent, took) = ui::with_progress(&format!("Uploading {}", clean::line(&name)), |progress| upload_in_parts(api, undo, id, &user, src, &path, &Told { progress: progress.clone(), standing: standing.clone() }));
+            let (sent, took) = ui::with_progress(&tr!("Uploading {}", clean::line(&name)), |progress| upload_in_parts(api, undo, id, &user, src, &path, &Told { progress: progress.clone(), standing: standing.clone() }));
             if let Some((landed, size)) = sent? {
                 uploaded(&landed, Some(size_and_time(size, took)));
                 return Ok(());
@@ -346,15 +374,15 @@ fn copy<'a>(api: &'a Api, undo: &Undo<'a>, standing: &Standing, a: &CpArgs) -> R
             // 舊的伺服器沒有分段上傳：整個檔案一個請求。/ An older server without parts: one request.
             undo.go_on();
             standing.is(Standing::DEVICE_UNSURE);
-            let part = reqwest::blocking::multipart::Part::file(src).with_context(|| format!("read {}", src.display()))?.file_name(name);
+            let part = reqwest::blocking::multipart::Part::file(src).with_context(|| tr!("read {}", src.display()))?.file_name(name);
             let form = reqwest::blocking::multipart::Form::new().part("file", part);
             let url = format!("/api/sftp/upload/{id}/{}?destination_path={}", urlencoding::encode(&user), urlencoding::encode(if path.is_empty() { "." } else { &path }));
-            let v = ui::wait(&format!("Uploading {}", clean::line(&src.display().to_string())), || api::read(api.request(Method::POST, &url)?.timeout(Duration::from_secs(3600)).multipart(form).send().map_err(unreached(&api.server))?))?;
+            let v = ui::wait(&tr!("Uploading {}", clean::line(&src.display().to_string())), || api::read(api.request(Method::POST, &url)?.timeout(Duration::from_secs(3600)).multipart(form).send().map_err(unreached(&api.server))?))?;
             standing.is(Standing::DONE);
             uploaded(v.get("path").and_then(Value::as_str).unwrap_or(&path), None);
         }
-        (Some(_), Some(_)) => bail!("Copy between a device and this computer; device-to-device isn't supported."),
-        (None, None) => bail!("Write the device side as <tunnel>[@account]:<path>, or a LAN host behind it as <tunnel>[@account]/[login@]<host>:<path>."),
+        (Some(_), Some(_)) => bail!(ts!("Copy between a device and this computer; device-to-device isn't supported.")),
+        (None, None) => bail!(ts!("Write the device side as <tunnel>[@account]:<path>, or a LAN host behind it as <tunnel>[@account]/[login@]<host>:<path>.")),
     }
     Ok(())
 }
@@ -398,7 +426,7 @@ fn upload_in_parts<'a>(api: &'a Api, undo: &Undo<'a>, id: i64, user: &str, src: 
         404 => remote.to_string(),
         _ => return Err(api::failure(stat)),
     };
-    let file = std::fs::File::open(src).with_context(|| format!("read {}", src.display()))?;
+    let file = std::fs::File::open(src).with_context(|| tr!("read {}", src.display()))?;
     let size = file.metadata()?.len();
     let upload: String = {
         use rand::seq::SliceRandom;
@@ -447,7 +475,7 @@ impl Parts<'_, '_> {
             let len = UPLOAD_PART.min(size.saturating_sub(offset));
             let mut buf = vec![0u8; len as usize];
             file.seek(SeekFrom::Start(offset))?;
-            file.read_exact(&mut buf).with_context(|| format!("read {}", src.display()))?;
+            file.read_exact(&mut buf).with_context(|| tr!("read {}", src.display()))?;
             let q = format!("path={}&upload={upload}&offset={offset}&total={size}&overwrite=1{}", urlencoding::encode(target), if attempt > 0 { "&retry=1" } else { "" });
             let bearer = api.bearer_now()?;
             undo.go_on();
@@ -469,7 +497,7 @@ impl Parts<'_, '_> {
                     std::thread::sleep(Duration::from_secs(1 << attempt.min(4)));
                     continue;
                 }
-                Err(e) => return Err(unreached(&api.server)(e)).with_context(|| format!("upload {}", src.display())),
+                Err(e) => return Err(unreached(&api.server)(e)).with_context(|| tr!("upload {}", src.display())),
             };
             if resend(status, body.at("code").as_str()) && attempt < 5 {
                 attempt = attempt.saturating_add(1);

@@ -12,12 +12,22 @@ enum Why {
     NoRoute,
     TimedOut,
     /// 憑證：哪裡不對。/ The certificate: what is wrong with it.
-    Certificate(String),
+    Certificate(Cert),
     /// 那個 port 不是 https。/ That port doesn't speak https.
     NotTls,
     /// 講到一半斷了。/ The connection broke off.
     CutOff,
     Other(String),
+}
+
+/// 憑證哪裡不對。/ What is wrong with a certificate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Cert {
+    SelfSigned,
+    Expired,
+    OtherName,
+    /// 函式庫的原話。/ The library's own words.
+    Said(String),
 }
 
 /// 從錯誤的一串原因看是哪一種。/ Tells the kind from an error's chain of causes.
@@ -39,10 +49,10 @@ fn why(e: &(dyn Error + 'static), timed_out: bool) -> Why {
     } else if said(&["certificate"]) {
         let last = last.trim_start_matches("invalid peer certificate: ");
         Why::Certificate(match last {
-            "UnknownIssuer" => "it is self-signed, or from an authority this computer doesn't know".into(),
-            t if t.starts_with("certificate expired") || t.starts_with("Expired") => "it has expired (or this computer's clock is wrong)".into(),
-            t if t.starts_with("certificate not valid for name") || t.starts_with("NotValidForName") => "it is for another name".into(),
-            t => t.to_string(),
+            "UnknownIssuer" => Cert::SelfSigned,
+            t if t.starts_with("certificate expired") || t.starts_with("Expired") => Cert::Expired,
+            t if t.starts_with("certificate not valid for name") || t.starts_with("NotValidForName") => Cert::OtherName,
+            t => Cert::Said(t.to_string()),
         })
     } else if said(&["invalidcontenttype", "invalid content type"]) {
         Why::NotTls
@@ -60,14 +70,22 @@ fn why(e: &(dyn Error + 'static), timed_out: bool) -> Why {
 /// (發生什麼事, 怎麼辦)。/ (What happened, what to do.)
 fn words(why: &Why) -> (String, &'static str) {
     let (what, todo) = match why {
-        Why::NoSuchName => ("there is no such name", "Check the address, and whether this computer is online."),
-        Why::Refused => ("nothing is listening there (connection refused)", "Check the address and its port, and that the server is running."),
-        Why::NoRoute => ("this computer has no way to it", "Check that it is online; a VPN or a firewall may be in the way."),
-        Why::TimedOut => ("no answer in time", "Try again; if it keeps happening, a firewall may be in the way."),
-        Why::Certificate(reason) => return (format!("its certificate isn't trusted: {reason}"), "Check the address; telepy only talks to servers whose certificate it can check."),
-        Why::NotTls => ("that port doesn't speak https", "Check the address: its port, and http or https."),
-        Why::CutOff => ("the connection broke off", "Try again."),
-        Why::Other(cause) => return (cause.clone(), "Check the address and this computer's network."),
+        Why::NoSuchName => (ts!("there is no such name"), ts!("Check the address, and whether this computer is online.")),
+        Why::Refused => (ts!("nothing is listening there (connection refused)"), ts!("Check the address and its port, and that the server is running.")),
+        Why::NoRoute => (ts!("this computer has no way to it"), ts!("Check that it is online; a VPN or a firewall may be in the way.")),
+        Why::TimedOut => (ts!("no answer in time"), ts!("Try again; if it keeps happening, a firewall may be in the way.")),
+        Why::Certificate(reason) => {
+            let todo = ts!("Check the address; telepy only talks to servers whose certificate it can check.");
+            return match reason {
+                Cert::SelfSigned => (ts!("its certificate isn't trusted: it is self-signed, or from an authority this computer doesn't know").to_string(), todo),
+                Cert::Expired => (ts!("its certificate isn't trusted: it has expired (or this computer's clock is wrong)").to_string(), todo),
+                Cert::OtherName => (ts!("its certificate isn't trusted: it is for another name").to_string(), todo),
+                Cert::Said(said) => (tr!("its certificate isn't trusted: {said}"), todo),
+            };
+        }
+        Why::NotTls => (ts!("that port doesn't speak https"), ts!("Check the address: its port, and http or https.")),
+        Why::CutOff => (ts!("the connection broke off"), ts!("Try again.")),
+        Why::Other(cause) => return (cause.clone(), ts!("Check the address and this computer's network.")),
     };
     (what.to_string(), todo)
 }
@@ -83,7 +101,7 @@ pub struct Unreached {
 impl std::fmt::Display for Unreached {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (what, todo) = words(&self.why);
-        write!(f, "cannot reach {}: {what}.\n  {todo}", self.server)
+        f.write_str(&tr!("cannot reach {server}: {what}.\n  {todo}", server = self.server))
     }
 }
 

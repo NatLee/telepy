@@ -256,8 +256,7 @@ test("the output previews are what the CLI really prints", () => {
     const lib = ["login", "doctor"].map((f) => readFileSync(new URL(`../../../cli/src/cmd/${f}.rs`, import.meta.url), "utf8")).join("\n");
     const oauth = readFileSync(new URL("../../../cli/src/oauth.rs", import.meta.url), "utf8");
     assert.ok(oauth.includes("Opening Telepy in your browser to approve the CLI. If nothing opens, visit:"));
-    assert.ok(lib.includes('"Signed in to {server} as {} (credentials in the {}).'));
-    assert.ok(lib.includes('"system keyring" } else { "config file" }'));
+    for (const store of ["system keyring", "config file"]) assert.ok(lib.includes(`"Signed in to {server} as {} (credentials in the ${store}).`), store);
     assert.ok(lib.includes('"Everything looks good."'));
     for (const what of ["server", "sign-in", "scopes", "ssh config dir"]) assert.ok(lib.includes(`"${what}"`), what);
     const login = signInSample("https://t.example", "alice", "macos");

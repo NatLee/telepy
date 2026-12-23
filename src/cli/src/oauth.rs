@@ -55,15 +55,15 @@ pub struct CallbackError {
 /// 回呼請求的第一行 → (code, state) 或錯誤。純函式。/ Parse the callback request line. Pure.
 pub fn parse_callback(request_line: &str) -> Result<(String, String), CallbackError> {
     let bad = |m: &str| CallbackError { code: "invalid_request".into(), message: m.into() };
-    let target = request_line.split_whitespace().nth(1).ok_or_else(|| bad("bad request"))?;
-    let url = url::Url::parse(&format!("http://127.0.0.1{target}")).map_err(|_| bad("bad request"))?;
+    let target = request_line.split_whitespace().nth(1).ok_or_else(|| bad(ts!("bad request")))?;
+    let url = url::Url::parse(&format!("http://127.0.0.1{target}")).map_err(|_| bad(ts!("bad request")))?;
     let q: std::collections::HashMap<String, String> = url.query_pairs().into_owned().collect();
     if let Some(e) = q.get("error") {
         return Err(CallbackError { code: e.clone(), message: q.get("error_description").cloned().unwrap_or_else(|| e.clone()) });
     }
     match (q.get("code"), q.get("state")) {
         (Some(c), Some(s)) => Ok((c.clone(), s.clone())),
-        _ => Err(bad("the callback had no code")),
+        _ => Err(bad(ts!("the callback had no code"))),
     }
 }
 
@@ -188,9 +188,9 @@ struct Meta {
 
 fn discover(http: &reqwest::blocking::Client, server: &str) -> Result<Meta> {
     let meta = read(http.get(format!("{server}/.well-known/oauth-authorization-server")).send().map_err(unreached(server))?)
-        .context("this server has no OAuth sign-in (is it a Telepy server?)")?;
+        .context(ts!("this server has no OAuth sign-in (is it a Telepy server?)"))?;
     let text = |k: &str| meta.get(k).and_then(Value::as_str).map(str::to_string);
-    let endpoint = |k: &str| text(k).ok_or_else(|| anyhow!("the server's OAuth metadata has no {k}"));
+    let endpoint = |k: &str| text(k).ok_or_else(|| anyhow!(tr!("the server's OAuth metadata has no {k}")));
     Ok(Meta {
         authorize: endpoint("authorization_endpoint")?,
         token: endpoint("token_endpoint")?,
@@ -223,8 +223,8 @@ impl Remote {
     /// 自動改用代碼登入時說的那一行。/ The line said when the code sign-in is picked by itself.
     pub fn reason(self) -> &'static str {
         match self {
-            Remote::Ssh => "Signing in with a code, because this looks like an SSH session.",
-            Remote::NoDesktop => "Signing in with a code, because there is no desktop here to open a browser in.",
+            Remote::Ssh => ts!("Signing in with a code, because this looks like an SSH session."),
+            Remote::NoDesktop => ts!("Signing in with a code, because there is no desktop here to open a browser in."),
         }
     }
 }
@@ -251,11 +251,27 @@ pub fn remote_session(set: impl Fn(&str) -> bool, desktop_may_be_missing: bool) 
 }
 
 /// 伺服器沒開代碼登入（`--device` 時）。/ The server offers no code sign-in (with `--device`).
-pub const UNOFFERED: &str = "This server does not offer signing in with a code (an admin can turn it on in Site settings → Sign-in). Run telepy login on a computer with a browser, or use --with-token.";
-/// 自動會選代碼登入、但伺服器沒開時，網址下面的提示。/ The hint under the address when the code sign-in would have been picked but the server doesn't offer it.
-pub const TURN_ON_HINT: &str = "An admin can turn on signing in with a code (Site settings → Sign-in); then telepy login can be approved from any device.";
-/// 遠端、伺服器有代碼登入，人卻說了 `--no-browser`。/ Remote, the server offers the code sign-in, and `--no-browser` was given.
-pub const DEVICE_HINT: &str = "telepy login <url> --device lets you approve from any device instead.";
+pub fn unoffered() -> &'static str {
+    ts!("This server does not offer signing in with a code (an admin can turn it on in Site settings → Sign-in). Run telepy login on a computer with a browser, or use --with-token.")
+}
+
+/// 瀏覽器登入時網址下面多的一行。/ The extra line under the address of a browser sign-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hint {
+    /// 自動會選代碼登入、但伺服器沒開。/ The code sign-in would have been picked but the server doesn't offer it.
+    TurnOn,
+    /// 遠端、伺服器有代碼登入，人卻說了 `--no-browser`。/ Remote, the server offers the code sign-in, and `--no-browser` was given.
+    Device,
+}
+
+impl Hint {
+    pub fn text(self) -> &'static str {
+        match self {
+            Hint::TurnOn => ts!("An admin can turn on signing in with a code (Site settings → Sign-in); then telepy login can be approved from any device."),
+            Hint::Device => ts!("telepy login <url> --device lets you approve from any device instead."),
+        }
+    }
+}
 
 /// 用哪一種登入。/ Which sign-in to run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -264,7 +280,7 @@ pub enum Flow {
     Device { because: Option<Remote> },
     /// 這台電腦上的瀏覽器（loopback）；`open` = 打開瀏覽器，`hint` = 網址下面多一行。
     /// The browser on this computer (loopback); `open` = start a browser, `hint` = one more line under the address.
-    Loopback { open: bool, hint: Option<&'static str> },
+    Loopback { open: bool, hint: Option<Hint> },
     /// `--device`，伺服器卻沒開。/ `--device`, and the server offers none.
     Unoffered,
 }
@@ -282,9 +298,9 @@ pub fn choose(device: Option<bool>, no_browser: bool, offered: bool, remote: Opt
         Some(false) => Flow::Loopback { open, hint: None },
         None => match remote {
             None => Flow::Loopback { open, hint: None },
-            Some(_) if no_browser => Flow::Loopback { open, hint: offered.then_some(DEVICE_HINT) },
+            Some(_) if no_browser => Flow::Loopback { open, hint: offered.then_some(Hint::Device) },
             Some(r) if offered => Flow::Device { because: Some(r) },
-            Some(_) => Flow::Loopback { open, hint: Some(TURN_ON_HINT) },
+            Some(_) => Flow::Loopback { open, hint: Some(Hint::TurnOn) },
         },
     }
 }
@@ -301,15 +317,15 @@ pub fn login(server: &str, scope: &str, optional: &[&str], ask: Ask) -> Result<L
             }
             device(&http, server, &meta, endpoint, &scope)
         }
-        (Flow::Device { .. } | Flow::Unoffered, _) => bail!(UNOFFERED),
+        (Flow::Device { .. } | Flow::Unoffered, _) => bail!(unoffered()),
         (Flow::Loopback { open, hint }, _) => loopback(&http, server, &meta, &scope, open, hint),
     }
 }
 
 /// 瀏覽器登入：同意頁在這台電腦上打開，授權碼回到 loopback。/ The browser sign-in: the consent page opens on this computer, the code comes back to a loopback port.
-fn loopback(http: &reqwest::blocking::Client, server: &str, meta: &Meta, scope: &str, open: bool, hint: Option<&str>) -> Result<Login> {
+fn loopback(http: &reqwest::blocking::Client, server: &str, meta: &Meta, scope: &str, open: bool, hint: Option<Hint>) -> Result<Login> {
     let Meta { authorize, token, register, done_page, .. } = meta;
-    let listener = TcpListener::bind("127.0.0.1:0").context("open a local port for the sign-in callback")?;
+    let listener = TcpListener::bind("127.0.0.1:0").context(ts!("open a local port for the sign-in callback"))?;
     let port = listener.local_addr()?.port();
     let redirect = format!("http://127.0.0.1:{port}/callback");
     let reg = read(
@@ -324,8 +340,8 @@ fn loopback(http: &reqwest::blocking::Client, server: &str, meta: &Meta, scope: 
             .send()
             .map_err(unreached(server))?,
     )
-    .context("register the CLI with the server")?;
-    let client_id = reg.get("client_id").and_then(Value::as_str).ok_or_else(|| anyhow!("registration returned no client_id"))?.to_string();
+    .context(ts!("register the CLI with the server"))?;
+    let client_id = reg.get("client_id").and_then(Value::as_str).ok_or_else(|| anyhow!(ts!("registration returned no client_id")))?.to_string();
 
     let verifier = random(48);
     let state = random(16);
@@ -342,14 +358,14 @@ fn loopback(http: &reqwest::blocking::Client, server: &str, meta: &Meta, scope: 
         url.query_pairs_mut().append_pair("scope", scope.trim());
     }
     // 不開瀏覽器（`--no-browser`、SSH 連線裡）就別說要開。/ When no browser is started (`--no-browser`, an SSH session), it doesn't say one is.
-    let lead = if open { "Opening Telepy in your browser to approve the CLI. If nothing opens, visit:" } else { "Open this address on this computer to approve the CLI:" };
+    let lead = if open { ts!("Opening Telepy in your browser to approve the CLI. If nothing opens, visit:") } else { ts!("Open this address on this computer to approve the CLI:") };
     eoutln!("{lead}\n\n  {}\n", crate::ui::linked_err(url.as_str()));
     if let Some(hint) = hint {
-        ui::hint(hint);
+        ui::hint(hint.text());
     }
     // `TELEPY_NO_BROWSER`：測試裡不真的開（跟 `telepy forward --open` 一樣）。/ `TELEPY_NO_BROWSER`: tests start none (as with `telepy forward --open`).
     if open && std::env::var_os("TELEPY_NO_BROWSER").is_none() && !open_browser(url.as_str()) {
-        eoutln!("(Could not start a browser.)");
+        eoutln!("{}", ts!("(Could not start a browser.)"));
     }
 
     // 等瀏覽器回呼（最多 10 分鐘，同意頁的授權碼也只活 10 分鐘）。/ Wait for the callback (10 minutes, like the code).
@@ -380,7 +396,7 @@ fn loopback(http: &reqwest::blocking::Client, server: &str, meta: &Meta, scope: 
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 if Instant::now() > deadline {
-                    bail!("Timed out waiting for the browser.");
+                    bail!(tr!("Timed out waiting for the browser.\n  Run `telepy login {server}` again and approve the sign-in within 10 minutes."));
                 }
                 std::thread::sleep(Duration::from_millis(150));
             }
@@ -395,12 +411,12 @@ fn loopback(http: &reqwest::blocking::Client, server: &str, meta: &Meta, scope: 
         Ok(v) => v,
         Err(e) => {
             fail(&mut stream, if e.code == "access_denied" { Outcome::Denied } else { Outcome::Failed(Failure::Error) });
-            bail!("The sign-in was not approved: {}", e.message);
+            bail!(tr!("The sign-in was not approved: {}", e.message));
         }
     };
     if got_state != state {
         fail(&mut stream, Outcome::Failed(Failure::State));
-        bail!("The callback did not match this sign-in (state mismatch). Try again.");
+        bail!(ts!("The callback did not match this sign-in (state mismatch). Try again."));
     }
     let secret = http
         .post(token)
@@ -408,7 +424,7 @@ fn loopback(http: &reqwest::blocking::Client, server: &str, meta: &Meta, scope: 
         .send()
         .map_err(unreached(server))
         .and_then(read)
-        .context("exchange the code for a token")
+        .context(ts!("exchange the code for a token"))
         .and_then(|v| api::secret_from_token_response(&v));
     let secret = match secret {
         Ok(s) => s,
@@ -443,13 +459,13 @@ pub struct DeviceGrant {
 /// Read the device authorization response (pure): `interval` defaults to 5 s (RFC 8628 §3.2), at least 1 s, and an
 /// absurd one (over an hour) counts as an hour; `expires_in` is at most an hour.
 pub fn device_grant(v: &Value) -> Result<DeviceGrant> {
-    let text = |k: &str| v.get(k).and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_string).ok_or_else(|| anyhow!("the server's answer had no {k}"));
+    let text = |k: &str| v.get(k).and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_string).ok_or_else(|| anyhow!(tr!("the server's answer had no {k}")));
     let secs = |k: &str| v.get(k).and_then(Value::as_u64);
     Ok(DeviceGrant {
         device_code: text("device_code")?,
         user_code: text("user_code")?,
         verification_uri: text("verification_uri")?,
-        expires_in: Duration::from_secs(secs("expires_in").ok_or_else(|| anyhow!("the server's answer had no expires_in"))?.min(3600)),
+        expires_in: Duration::from_secs(secs("expires_in").ok_or_else(|| anyhow!(ts!("the server's answer had no expires_in")))?.min(3600)),
         interval: Duration::from_secs(secs("interval").unwrap_or(5).clamp(1, 3600)),
     })
 }
@@ -483,18 +499,18 @@ pub fn poll_error(status: u16, body: &Value) -> Poll {
         "authorization_pending" => Poll::Pending,
         "slow_down" => Poll::SlowDown,
         "temporarily_unavailable" => Poll::Retry(said.unwrap_or(code).to_string()),
-        "access_denied" => stop("The sign-in was denied on the approval page. Nothing was signed in.".into()),
-        "expired_token" => stop("The code is no longer valid: it expired, was already used, or Telepy restarted. Run telepy login again for a new code.".into()),
+        "access_denied" => stop(ts!("The sign-in was denied on the approval page. Nothing was signed in.").into()),
+        "expired_token" => stop(ts!("The code is no longer valid: it expired, was already used, or Telepy restarted. Run telepy login again for a new code.").into()),
         "invalid_grant" => stop(match said {
-            Some(d) => format!("Telepy refused the code: {d}. Run telepy login again."),
-            None => "Telepy says this code belongs to another sign-in. Run telepy login again.".into(),
+            Some(d) => tr!("Telepy refused the code: {d}. Run telepy login again."),
+            None => ts!("Telepy says this code belongs to another sign-in. Run telepy login again.").into(),
         }),
-        "unauthorized_client" => stop("Signing in with a code was turned off on this server. Run telepy login on a computer with a browser, or use --with-token.".into()),
+        "unauthorized_client" => stop(ts!("Signing in with a code was turned off on this server. Run telepy login on a computer with a browser, or use --with-token.").into()),
         // 5xx / 429 帶的不是 OAuth 的錯誤碼（代理的「Bad Gateway」、伺服器內部錯誤的文字）：暫時的，再問。
         // A 5xx / 429 without an OAuth error code (a proxy's "Bad Gateway", a server error's text): passing; ask again.
         c if (status >= 500 || status == 429) && !OAUTH_STOPS.contains(&c) => Poll::Retry(format!("HTTP {status}")),
-        "" => stop(format!("The sign-in failed (HTTP {status}).")),
-        _ => stop(format!("The sign-in failed: {} (HTTP {status}).", said.unwrap_or(code))),
+        "" => stop(tr!("The sign-in failed (HTTP {status}).")),
+        _ => stop(tr!("The sign-in failed: {} (HTTP {status}).", said.unwrap_or(code))),
     }
 }
 
@@ -522,8 +538,8 @@ pub fn wait_for_approval(grant_interval: Duration, life: Duration, mut ask: impl
         // 到期那一刻伺服器已經不認得它：落在那一刻或之後的輪詢都不送；睡過頭也再看一次。
         // At the expiry the server no longer knows the code: no poll at or after it, checked again after a late wake.
         let expired = |unreachable: &Option<String>| match unreachable {
-            Some(why) => anyhow!("Could not reach Telepy while waiting for the approval ({why}), and the code has expired. Run telepy login again."),
-            None => anyhow!("No approval came before the code expired. Run telepy login again for a new code."),
+            Some(why) => anyhow!(tr!("Could not reach Telepy while waiting for the approval ({why}), and the code has expired. Run telepy login again.")),
+            None => anyhow!(ts!("No approval came before the code expired. Run telepy login again for a new code.")),
         };
         if elapsed().saturating_add(wait) >= life {
             return Err(expired(&unreachable));
@@ -555,11 +571,11 @@ pub fn wait_for_approval(grant_interval: Duration, life: Duration, mut ask: impl
 pub fn device_refusal(body: &Value) -> Option<String> {
     let said = body.get("error_description").and_then(Value::as_str).filter(|d| !d.is_empty());
     match body.get("error").and_then(Value::as_str)? {
-        "unauthorized_client" => Some(UNOFFERED.to_string()),
+        "unauthorized_client" => Some(unoffered().to_string()),
         "slow_down" => Some(match said {
             // 伺服器的說明已經說了要等多久。/ The server's text already says how long to wait.
             Some(d) => d.to_string(),
-            None => "Too many sign-ins with a code just now. Wait a minute and try again.".into(),
+            None => ts!("Too many sign-ins with a code just now. Wait a minute and try again.").into(),
         }),
         _ => None,
     }
@@ -579,8 +595,8 @@ fn device(http: &reqwest::blocking::Client, server: &str, meta: &Meta, endpoint:
             .send()
             .map_err(unreached(server))?,
     )
-    .context("register the CLI with the server")?;
-    let client_id = reg.get("client_id").and_then(Value::as_str).ok_or_else(|| anyhow!("registration returned no client_id"))?.to_string();
+    .context(ts!("register the CLI with the server"))?;
+    let client_id = reg.get("client_id").and_then(Value::as_str).ok_or_else(|| anyhow!(ts!("registration returned no client_id")))?.to_string();
 
     let resource = format!("{server}/mcp");
     let mut form = vec![("client_id", client_id.as_str()), ("resource", resource.as_str())];
@@ -590,15 +606,14 @@ fn device(http: &reqwest::blocking::Client, server: &str, meta: &Meta, endpoint:
     let answer = read(http.post(endpoint).form(&form).send().map_err(unreached(server))?).map_err(|e| {
         match e.downcast_ref::<api::HttpError>().and_then(|h| device_refusal(&h.body).map(|message| api::Explained { status: h.status, message })) {
             Some(said) => said.into(),
-            None => e.context("ask the server for a sign-in code"),
+            None => e.context(ts!("ask the server for a sign-in code")),
         }
     })?;
     let grant = device_grant(&answer)?;
     let issued = Instant::now();
     eoutln!(
-        "To approve the CLI, open this address on any device and enter the code:\n\n  {}\n\n  Code: {}\n\nWaiting for approval… (Ctrl+C to stop)",
-        crate::ui::linked_err(&grant.verification_uri),
-        grant.user_code
+        "{}",
+        tr!("To approve the CLI, open this address on any device and enter the code:\n\n  {}\n\n  Code: {}\n\nWaiting for approval… (Ctrl+C to stop)", crate::ui::linked_err(&grant.verification_uri), grant.user_code)
     );
 
     // 連不上時說一次（不是每次都說）。/ Say it once when Telepy can't be reached (not on every try).
@@ -619,7 +634,7 @@ fn device(http: &reqwest::blocking::Client, server: &str, meta: &Meta, endpoint:
         match &poll {
             Poll::Retry(why) if !said_unreachable => {
                 said_unreachable = true;
-                ui::hint(&format!("Could not reach Telepy ({why}); still waiting and trying again."));
+                ui::hint(&tr!("Could not reach Telepy ({why}); still waiting and trying again."));
             }
             Poll::Retry(_) => {}
             _ => said_unreachable = false,
@@ -683,8 +698,8 @@ mod tests {
             (None, true, true, None, browser(false, None), "--no-browser at a desktop: as before"),
             (None, false, true, ssh, code(ssh), "SSH and the server offers it: a code, saying why"),
             (None, false, true, Some(Remote::NoDesktop), code(Some(Remote::NoDesktop)), "no desktop: a code"),
-            (None, false, false, ssh, browser(false, Some(TURN_ON_HINT)), "SSH, not offered: this computer, and who can turn it on"),
-            (None, true, true, ssh, browser(false, Some(DEVICE_HINT)), "--no-browser over SSH keeps its meaning, with a pointer"),
+            (None, false, false, ssh, browser(false, Some(Hint::TurnOn)), "SSH, not offered: this computer, and who can turn it on"),
+            (None, true, true, ssh, browser(false, Some(Hint::Device)), "--no-browser over SSH keeps its meaning, with a pointer"),
             (None, true, false, ssh, browser(false, None), "--no-browser over SSH, nothing to point at"),
         ];
         for (device, no_browser, offered, remote, want, what) in cases {
@@ -751,7 +766,7 @@ mod tests {
             let got = poll_error(*status, body);
             assert!(check(&got), "{what}: {got:?}");
         }
-        assert_eq!(device_refusal(&e("unauthorized_client")).as_deref(), Some(UNOFFERED));
+        assert_eq!(device_refusal(&e("unauthorized_client")).as_deref(), Some(unoffered()));
         assert!(device_refusal(&e("slow_down")).is_some_and(|m| m.starts_with("said by the server") && !m.contains("Wait a minute")), "the server tells which limit and how long");
         assert!(device_refusal(&json!({"error": "slow_down"})).is_some_and(|m| m.contains("Wait a minute")));
         assert_eq!(device_refusal(&e("invalid_scope")), None, "the server's own words");
