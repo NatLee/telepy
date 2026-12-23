@@ -193,12 +193,28 @@ async fn load_head(conn: &mut SqliteConnection, table: Table) -> sqlx::Result<He
         return Ok(Head { hash });
     }
     // 表被修剪到空了：下一列接在最後一個 prune 錨點後面。/ Emptied by pruning: continue from the prune anchor.
-    let anchor: Option<Option<String>> =
-        sqlx::query_scalar("SELECT row_hash FROM telepy_audit_anchor WHERE table_name = ? AND kind = 'prune' ORDER BY id DESC LIMIT 1")
-            .bind(table.name())
-            .fetch_optional(&mut *conn)
-            .await?;
-    Ok(Head { hash: anchor.flatten() })
+    Ok(Head { hash: newest_prune(conn, table).await?.and_then(|(_, hash)| hash) })
+}
+
+/// 這張表最新的 prune 錨點：刪掉的最後一列（id 與 hash）。沒修剪過就沒有。/ The table's newest prune anchor: the last row
+/// that was removed (id and hash). None when it was never pruned.
+pub(super) async fn newest_prune(conn: &mut SqliteConnection, table: Table) -> sqlx::Result<Option<(i64, Option<String>)>> {
+    // 'prune' 寫在句子裡，不用參數：部分索引（`telepy_audit_anchor_prune`）才用得上。/ 'prune' is written out, not bound: only
+    // then can the partial index (`telepy_audit_anchor_prune`) be used.
+    sqlx::query_as("SELECT row_id, row_hash FROM telepy_audit_anchor WHERE table_name = ? AND kind = 'prune' ORDER BY id DESC LIMIT 1")
+        .bind(table.name())
+        .fetch_optional(conn)
+        .await
+}
+
+/// 只留最新的 `keep` 列：`newest` = 剛寫進去的那一列。id 連著編（鏈只從頭剪），所以往回數就好，不必走過要留的每一列。
+/// Keep only the newest `keep` rows; `newest` = the row just written. Ids run on without gaps (the chain is only cut at
+/// its start), so counting back is enough: the rows that stay need not be walked.
+pub async fn keep_newest(db: &Db, table: Table, newest: i64, keep: i64) -> sqlx::Result<u64> {
+    match newest.saturating_sub(keep) {
+        last @ 1.. => prune_through(db, table, last).await,
+        _ => Ok(0),
+    }
 }
 
 /// 寫入一列並接上鏈（同一個 transaction 裡算好 prev_hash / hash）。回傳新列 id。
@@ -602,11 +618,7 @@ struct Rehash {
 }
 
 async fn rehash(conn: &mut SqliteConnection, table: Table, write: bool) -> sqlx::Result<Rehash> {
-    let anchor: Option<(i64, Option<String>)> =
-        sqlx::query_as("SELECT row_id, row_hash FROM telepy_audit_anchor WHERE table_name = ? AND kind = 'prune' ORDER BY id DESC LIMIT 1")
-            .bind(table.name())
-            .fetch_optional(&mut *conn)
-            .await?;
+    let anchor = newest_prune(conn, table).await?;
     let mut cursor = anchor.as_ref().map(|a| a.0).unwrap_or(0);
     let mut expected_prev: Option<String> = anchor.and_then(|a| a.1);
     let mut out = Rehash { rows: 0, from_row: None, head: None };
@@ -765,11 +777,7 @@ pub async fn reseal(db: &Db, targets: &[(Table, String)], by: &ResealBy<'_>) -> 
 /// Walk one table in id order in batches inside one read transaction (consistent snapshot).
 pub async fn verify_table(db: &Db, table: Table, checkpoints: &[&CheckpointLine]) -> sqlx::Result<TableReport> {
     let mut tx = db.read.begin().await?;
-    let anchor: Option<(i64, Option<String>)> =
-        sqlx::query_as("SELECT row_id, row_hash FROM telepy_audit_anchor WHERE table_name = ? AND kind = 'prune' ORDER BY id DESC LIMIT 1")
-            .bind(table.name())
-            .fetch_optional(&mut *tx)
-            .await?;
+    let anchor = newest_prune(&mut tx, table).await?;
     let start = anchor.as_ref().map(|a| a.0).unwrap_or(0);
     let mut expected_prev: Option<String> = anchor.and_then(|a| a.1);
     // row_id → 外部錨點記的 hash（同一列可能被記多次）。/ Checkpointed hashes per row id.
@@ -1199,7 +1207,8 @@ mod tests {
         }
         checkpoint(&db, Table::Gateway).await.unwrap();
         assert_eq!(prune_through(&db, Table::Gateway, 7).await.unwrap(), 7);
-        assert_eq!(prune_through(&db, Table::Gateway, 12).await.unwrap(), 5);
+        assert_eq!(keep_newest(&db, Table::Gateway, 20, 20).await.unwrap(), 0, "20 rows are allowed and 20 were written");
+        assert_eq!(keep_newest(&db, Table::Gateway, 20, 8).await.unwrap(), 5, "8 stay, and 7 were gone already");
         gw(&db, "after").await;
         let r = report(&db, Table::Gateway).await;
         assert!(r.ok, "{r:?}");

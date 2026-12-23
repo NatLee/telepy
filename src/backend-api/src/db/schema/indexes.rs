@@ -50,6 +50,9 @@ pub(super) const INDEXES: &[&str] = &[
     r#"CREATE INDEX IF NOT EXISTS "telepy_key_group_grant_tunnel" ON "telepy_key_group_grant" ("tunnel_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "telepy_key_group_grant_tunnel_group" ON "telepy_key_group_grant" ("tunnel_group_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "telepy_audit_anchor_table_name_id" ON "telepy_audit_anchor" ("table_name", "id")"#,
+    // 最新的 prune 錨點：從沒修剪過的表，不然要把它的每個 checkpoint 都看過一遍才知道沒有。/ The newest prune anchor: for a
+    // table that was never pruned, every one of its checkpoints was read to find that there is none.
+    r#"CREATE INDEX IF NOT EXISTS "telepy_audit_anchor_prune" ON "telepy_audit_anchor" ("table_name", "id") WHERE kind = 'prune'"#,
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "telepy_device_host_key_tunnel_key" ON "telepy_device_host_key" ("tunnel_id", "public_key")"#,
     // 同一把 host key 被哪些隧道信任（= 同一台機器）。/ Which tunnels trust one host key (= the same machine).
     r#"CREATE INDEX IF NOT EXISTS "telepy_device_host_key_public_key" ON "telepy_device_host_key" ("public_key")"#,
