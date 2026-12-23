@@ -11,6 +11,7 @@ use std::net::TcpListener;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -119,11 +120,30 @@ fn command(url: &str, args: &[&str], home: &std::path::Path) -> Command {
 }
 
 struct Terminal {
-    master: File,
+    /// 主控端；[`Self::hang_up`] 之後是 None。/ The master end; None once [`Self::hang_up`] was called.
+    master: Option<File>,
     slave: OwnedFd,
     child: Child,
     seen: Arc<Mutex<Vec<u8>>>,
-    _home: tempfile::TempDir,
+    /// 讀主控端的執行緒（它握著主控端的另一份），與叫它停的旗子。/ The thread reading the master (it holds another copy of it), and the flag that stops it.
+    reading: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
+    home: Option<tempfile::TempDir>,
+}
+
+/// 測試沒走到結尾（斷言失敗）時，子程序整組收掉：不然 sh 與 telepy 會留下來。
+/// When a test never reached its end (an assertion failed), the child's whole group is ended: sh and telepy would stay behind otherwise.
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            // SAFETY: the child is its session's leader (`setsid`), so its id is the group's; still ours, not yet waited for.
+            unsafe { libc::kill(-(self.child.id() as i32), libc::SIGKILL) };
+            let _ = self.child.wait();
+        }
+        if let Some((stop, thread)) = self.reading.take() {
+            stop.store(true, Ordering::Relaxed);
+            let _ = thread.join();
+        }
+    }
 }
 
 fn window(cols: u16, rows: u16) -> libc::winsize {
@@ -173,13 +193,24 @@ impl Terminal {
         let child = c.spawn().unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let (mut from, to) = (master.try_clone().unwrap(), seen.clone());
-        std::thread::spawn(move || {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        // 有東西才讀，每隔一下看一次要不要停：卡在 read 裡的話，這份主控端就關不掉（`hang_up`）。
+        // Reads only when there is something, and looks now and then whether to stop: stuck in `read`, this copy of the master could never be closed (`hang_up`).
+        let thread = std::thread::spawn(move || {
             let mut buf = [0u8; 4096];
-            while let Ok(n @ 1..) = from.read(&mut buf) {
-                to.lock().unwrap().extend_from_slice(&buf[..n]);
+            while !stopped.load(Ordering::Relaxed) {
+                let mut fd = libc::pollfd { fd: from.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+                if unsafe { libc::poll(&mut fd, 1, 20) } <= 0 {
+                    continue;
+                }
+                match from.read(&mut buf) {
+                    Ok(n @ 1..) => to.lock().unwrap().extend_from_slice(&buf[..n]),
+                    _ => break,
+                }
             }
         });
-        Self { master, slave, child, seen, _home: home }
+        Self { master: Some(master), slave, child, seen, reading: Some((stop, thread)), home: Some(home) }
     }
 
     fn text(&self) -> String {
@@ -196,7 +227,19 @@ impl Terminal {
     }
 
     fn press(&mut self, keys: &str) {
-        self.master.write_all(keys.as_bytes()).unwrap();
+        self.master.as_mut().unwrap().write_all(keys.as_bytes()).unwrap();
+    }
+
+    /// 終端機沒了：主控端的每一份都關掉。sh 是這個終端機的工作階段的頭，核心只告訴它（HUP），而它接住不理、也不轉給
+    /// telepy：telepy 只會發現終端機讀不到東西了。
+    /// The terminal is gone: every copy of the master is closed. sh leads this terminal's session, so the kernel tells
+    /// only it (HUP), and it catches that and passes nothing on: all telepy finds is a terminal with nothing left to read.
+    fn hang_up(&mut self) {
+        if let Some((stop, thread)) = self.reading.take() {
+            stop.store(true, Ordering::Relaxed);
+            thread.join().unwrap();
+        }
+        self.master = None;
     }
 
     fn signal(&self, sig: i32) {
@@ -237,7 +280,7 @@ impl Terminal {
         for flag in ["echo", "icanon", "isig"] {
             assert!(mode.split([' ', ';']).any(|w| w == flag), "the terminal was left without {flag}: {mode:?}");
         }
-        (status, said.to_string(), self._home)
+        (status, said.to_string(), self.home.take().unwrap())
     }
 }
 
@@ -859,13 +902,39 @@ fn what_is_typed_before_the_list_is_there_only_filters() {
     assert_eq!(t.end().0.code(), Some(130));
 }
 
+/// 選單開著時終端機沒了，而外面那一層沒把掛斷傳下來（一支接住 HUP 的腳本、不轉送訊號的包裝）：telepy 自己看得出來，
+/// 像收到 HUP 一樣結束。以前它會一直讀一個讀不到東西的終端機，佔滿一顆 CPU，直到有人把它殺掉。
+/// The terminal goes away while a menu is up, and whatever is around telepy does not pass the hangup on (a script that
+/// catches HUP, a wrapper that forwards no signals): telepy notices by itself and ends as if it had got the HUP. Before,
+/// it went on reading a terminal with nothing left to read, at a full CPU core, until someone killed it.
+#[test]
+fn a_menu_ends_when_its_terminal_is_gone() {
+    let url = devices();
+    for args in [&["ssh"][..], &[], &["config", "install"]] {
+        let mut t = Terminal::open(&url, args, &[]);
+        t.wait_for("↑↓ move");
+        t.hang_up();
+        // 兩秒內：它每 0.2 秒看一次，看到就照 HUP 結束；三秒後才是它自己結束的那條退路，那條不算。
+        // Within two seconds: it looks every 0.2 s and then ends by the HUP; only after three would it be its own last resort, which does not count.
+        let end = Instant::now() + Duration::from_secs(2);
+        let status = loop {
+            if let Some(status) = t.child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(Instant::now() < end, "{args:?}: still running with its terminal gone");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(status.code(), Some(129), "{args:?}");
+    }
+}
+
 #[test]
 fn a_resize_redraws_it_to_fit() {
     let mut t = Terminal::open(&devices(), &["ssh"], &[]);
     t.wait_for("Esc cancel");
     for (cols, rows, want) in [(24, 5, "box"), (90, 30, "3 devices")] {
         t.seen.lock().unwrap().clear();
-        assert_eq!(unsafe { libc::ioctl(t.master.as_raw_fd(), libc::TIOCSWINSZ as _, &window(cols, rows)) }, 0);
+        assert_eq!(unsafe { libc::ioctl(t.master.as_ref().unwrap().as_raw_fd(), libc::TIOCSWINSZ as _, &window(cols, rows)) }, 0);
         t.wait_for(want);
         t.wait_for("○ offline");
         // 每一行自己定位：不靠換行，也就不管終端機怎麼搬舊的字。/ Every line is placed by itself, with no line feeds: how the terminal moved the old text doesn't matter.
