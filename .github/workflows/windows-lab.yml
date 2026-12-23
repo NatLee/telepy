@@ -105,6 +105,37 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/windows-lab/menu.py lab-bin/telepy.exe
 
+  # The launcher's own -Uninstall by itself (scripts/windows-lab/launcher.ps1): no server and nothing to build, so its
+  # answer comes in a few minutes. Windows 11 is the ARM64 runner; Python is x64 on both, so both install the same
+  # pywinpty wheel.
+  launcher:
+    name: The launcher's uninstall (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - name: At a console, and from a window that is not elevated
+        shell: pwsh
+        run: |
+          python -m pip install --quiet pywinpty==2.0.15
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/windows-lab/launcher.ps1 -Logs "$env:GITHUB_WORKSPACE\launcher-logs"
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: launcher-logs-${{ matrix.os }}
+          path: launcher-logs/
+          retention-days: 14
+
   lab:
     name: Windows lab
     needs: [server, cli]
