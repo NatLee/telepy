@@ -408,6 +408,12 @@ pub async fn usernames_for_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<U
     .await
 }
 
+/// 這幾條隧道上的帳號，一次查完（順序同 [`usernames_for_tunnel`]）。/ The accounts on these tunnels, in one query (ordered as [`usernames_for_tunnel`]).
+pub async fn usernames_of(db: &Db, tunnel_ids: &[i64]) -> sqlx::Result<Vec<Username>> {
+    let ids = serde_json::to_string(tunnel_ids).unwrap_or_else(|_| "[]".into());
+    sqlx::query_as(&format!("SELECT {U_COLS} FROM {U} WHERE reverse_server_id IN (SELECT value FROM json_each(?)) ORDER BY id")).bind(ids).fetch_all(&db.read).await
+}
+
 pub async fn usernames_exist_for_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<bool> {
     let n: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {U} WHERE reverse_server_id = ?"))
         .bind(tunnel_id)

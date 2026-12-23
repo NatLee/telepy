@@ -11,7 +11,18 @@ pub(crate) struct Dashboard {
 }
 
 pub(crate) fn dashboard(api: &Api) -> Result<Dashboard> {
-    let d = ui::wait(ts!("Reading your tunnels"), || api.get("/api/reverse/server/dashboard"))?;
+    read(api, "/api/reverse/server/dashboard")
+}
+
+/// 同 [`dashboard`]，每一條連同我能用的帳號一起要（舊的伺服器不認得這個選項，就沒有那一欄：[`accounts_of`] 會自己去問）。
+/// Like [`dashboard`], each tunnel with the accounts I may use on it (an older server does not know the option and leaves
+/// them out: [`accounts_of`] then asks for them itself).
+fn dashboard_with_accounts(api: &Api) -> Result<Dashboard> {
+    read(api, "/api/reverse/server/dashboard?accounts=true")
+}
+
+fn read(api: &Api, path: &str) -> Result<Dashboard> {
+    let d = ui::wait(ts!("Reading your tunnels"), || api.get(path))?;
     // 少了清單不能當成「沒有通道」：之後的指令照這份清單做事。/ A missing list is not "no tunnels": what follows acts on it.
     let tunnels = d.at("tunnels").as_array().cloned().ok_or_else(|| anyhow!(ts!("Telepy's answer has no tunnel list; try again, or update telepy (`telepy update`).")))?;
     // Tab 補完的名字順手更新；CI 用環境變數的 token 時不留檔。/ Tab completion's names, refreshed on the way; none written for a token from the environment (CI).
@@ -157,15 +168,21 @@ pub(super) fn filter_tunnels(api: &Api, d: &Dashboard, labels: &[String], group:
         .collect())
 }
 
-/// 每條隧道我能用的帳號（並行查；也記給 Tab 補完）；問不到的是 `None`，跟「一個都沒有」不同。
-/// The accounts I may use on each tunnel, fetched in parallel (and noted for Tab completion). `None` = could not be
-/// read, which is not "none".
+/// 每條隧道我能用的帳號（也記給 Tab 補完）：清單帶了就用它的，沒帶（舊的伺服器）才一條一條問，並行；問不到的是 `None`，
+/// 跟「一個都沒有」不同。
+/// The accounts I may use on each tunnel (noted for Tab completion too): the list's own when it carries them, else (an
+/// older server) asked one tunnel at a time, in parallel. `None` = could not be read, which is not "none".
 fn accounts_of(api: &Api, tunnels: &[Value]) -> Vec<Option<Vec<String>>> {
-    let asked = each(tunnels, |t| -> Option<Vec<String>> {
-        let v = api.get(&format!("/api/reverse/server/{}/usernames", t["id"].as_i64().unwrap_or_default())).ok()?;
-        Some(v.at("usernames").as_array()?.iter().map(|u| s(u, "username").to_string()).collect())
-    });
-    let found: Vec<_> = asked.into_iter().map(Option::flatten).collect();
+    let given = |t: &Value| -> Option<Vec<String>> { Some(t["accounts"].as_array()?.iter().filter_map(Value::as_str).map(str::to_string).collect()) };
+    let found: Vec<_> = each(tunnels, |t| {
+        given(t).or_else(|| {
+            let v = api.get(&format!("/api/reverse/server/{}/usernames", t["id"].as_i64().unwrap_or_default())).ok()?;
+            Some(v.at("usernames").as_array()?.iter().map(|u| s(u, "username").to_string()).collect())
+        })
+    })
+    .into_iter()
+    .map(Option::flatten)
+    .collect();
     if api.is_stored() {
         let known = tunnels.iter().zip(&found).filter_map(|(t, names)| Some((t["id"].as_i64()?, names.clone()?)));
         complete::remember_accounts(&api.server, &known.collect::<Vec<_>>());
@@ -183,7 +200,7 @@ fn accounts_cell(names: Option<&[String]>, between: &str) -> String {
 }
 
 pub(crate) fn ls(api: &Api, a: &LsArgs) -> Result<()> {
-    let d = dashboard(api)?;
+    let d = dashboard_with_accounts(api)?;
     let list = filter_tunnels(api, &d, &a.label, a.group.as_deref(), a.online)?;
     let grouped = list.iter().any(|t| t["group_id"].is_i64());
     let (accounts, groups) = ui::wait(ts!("Reading their accounts"), || {
@@ -380,15 +397,19 @@ fn status_groups(t: &Value, latency: Option<f64>, acc: Option<&[String]>, conn: 
 }
 
 pub(crate) fn status(api: &Api, a: &StatusArgs) -> Result<()> {
-    let d = dashboard(api)?;
+    let d = dashboard_with_accounts(api)?;
     // 沒填、而且看得到好幾條：在終端機上就讓人選（只有一條時照舊就是它）。/ Left out with several in sight: on a terminal, pick (with only one it is that one, as before).
-    let t = match &a.tunnel {
+    let mut t = match &a.tunnel {
         None if d.tunnels.len() > 1 && pick::may_ask(a.json) => choose::device(api, &d, &["status"], choose::For::Look, false)?.tunnel,
         named => resolve(&d.tunnels, named.as_deref().unwrap_or(""))?.0,
     };
     let id = t.at("id").as_i64().unwrap_or_default();
     let conn = ui::wait(ts!("Reading its connections"), || api.get(&format!("/api/reverse/server/{id}/connections"))).unwrap_or(Value::Null);
     let acc = ui::wait(ts!("Reading its accounts"), || accounts_of(api, std::slice::from_ref(&t))).pop().flatten();
+    // `tunnel` 給出去的樣子不因伺服器新舊而不同：帳號另有一欄。/ `tunnel` reads the same whatever the server's age: the accounts have a field of their own.
+    if let Some(fields) = t.as_object_mut() {
+        fields.remove("accounts");
+    }
     let facts = t.at("endpoint").at("facts").clone();
     if a.json {
         return print_json(&json!({ "tunnel": t, "latency_ms": latency_of(&d, &t), "accounts": acc, "connections": conn, "facts": facts }));

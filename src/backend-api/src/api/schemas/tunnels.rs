@@ -67,6 +67,10 @@ pub struct Tunnel {
     pub share_group_owner: Option<String>,
     /// 只有列表帶：owner / ADMIN 看得到還在等的存取申請數；其他人 0。/ List only: pending access requests (owner / ADMIN; else 0).
     pub access_requests: Option<i64>,
+    /// 只有 `dashboard?accounts=true` 帶：我在這條上能用的裝置帳號（名稱）。
+    /// `dashboard?accounts=true` only: the device accounts I may use on it (their names).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accounts: Option<Vec<String>>,
     /// 只有列表帶：分享給誰（分享的先後順序，權限是現在有效的那個）；只給 owner / ADMIN（能管分享的人），其他人 null。
     /// List / dashboard only: who the tunnel is shared with (in sharing order, the permission in force); owner / ADMIN only, null for everyone else.
     pub shared_with: Option<Vec<TunnelSharee>>,
