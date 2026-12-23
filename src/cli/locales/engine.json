@@ -67,9 +67,9 @@
     "ja": "そこにたずねる名前は引けません。デバイスが Mac で、その sshd は名前を引けず、Telepy キャリアもないためです。デバイスから届く DNS サーバーを指定してください。",
     "zh-TW": "問它的名稱查不到：裝置是 Mac，它的 sshd 不會查名稱，上面也沒有 Telepy 載體。請設一台裝置連得到的 DNS 伺服器。"
   },
-  "No Telepy carrier that can help was found on the device (one is installed with the automatic or web-port way, and needs this release or newer), so ping and UDP other than DNS don't go through.": {
-    "ja": "手伝える Telepy キャリアがデバイスに見つかりません（自動または Web ポートの方法で追加すると入ります。このリリース以降が必要です）。そのため ping と DNS 以外の UDP は通りません。",
-    "zh-TW": "裝置上找不到能幫忙的 Telepy 載體（用自動或網頁 port 的方式加入裝置時會裝，而且要這個版本以上），所以 ping 和 DNS 以外的 UDP 過不去。"
+  "No Telepy carrier that can help is in this account's ~/.ssh on the device, so ping and UDP other than DNS don't go through. The tunnel's owner can put one in, on the tunnel's page in Telepy: Device to Telepy, then Reinstall (or Switch to automatic).": {
+    "ja": "デバイスのこのアカウントの ~/.ssh に、手伝える Telepy キャリアがありません。そのため ping と DNS 以外の UDP は通りません。トンネルの所有者が入れられます：Telepy でトンネルページの「デバイスから Telepy へ」タブを開き、「再インストール」（または「自動に切り替える」）を押してください。",
+    "zh-TW": "裝置上這個帳號的 ~/.ssh 裡沒有能幫忙的 Telepy 載體，所以 ping 和 DNS 以外的 UDP 過不去。通道的擁有者可以補上：在 Telepy 打開通道頁的「裝置連到 Telepy」分頁，按「重新安裝」（或「改成自動」）。"
   },
   "Press Ctrl-C to stop.": {
     "ja": "Ctrl-C で停止します。",

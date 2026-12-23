@@ -65,7 +65,7 @@ TCP 會轉送，DNS 也會：問裝置後面任何一台 DNS 伺服器的查詢�
 - **`--dns-domain` 的名稱由裝置查**，裝置是 Mac 也行。
 - **TCP 連線也走在同一條連線裡**（裝置上的 carrier 要是 v2.38.0 或更新的）。每條連線不再各佔你電腦上 `ssh` 的一個位置，也不佔裝置 SSH 伺服器的，所以兩邊的上限都不算（Windows 上 ssh 的 256 個檔案也是）。VPN 一放掉某條連線，裝置那頭就馬上關，就算遠端一直不關也一樣。連不上的連線會說原因：被拒絕、裝置到不了那裡，或沒有回應。用上這個功能時，`telepy vpn` 會說「TCP connections … go through it」；carrier 比較舊的話，TCP 照舊走 ssh 的轉送。裝置的 sshd 限制了轉送（關掉 `AllowTcpForwarding`，或設了 `PermitOpen`）時，TCP 會留在 sshd 的轉送上，讓那些規則照樣算數，並說明一句；`telepy vpn` 啟動時會請裝置連一個沒人用的 port 來判斷。
 
-這不會替裝置安裝任何東西：裝置上沒有 carrier，或是舊版的 carrier，`telepy vpn` 會說明，然後照常只帶 TCP 與 DNS。裝置的服務重新設定一次（通道頁的「裝置連到 Telepy」分頁）就會換上新版 carrier。在這台電腦上，引擎經 127.0.0.1 的一個本機 port 接到那條連線，這個 port 只認一組一次性的通行碼，存在只有你讀得到的檔案裡。
+這不會替裝置安裝任何東西：裝置上沒有 carrier、只有某些裝置安裝時用的 python3 小幫手，或 carrier 比 v2.18.0 舊時，`telepy vpn` 會說明，然後照常只帶 TCP 與 DNS。裝置的服務重新設定一次（通道頁的「裝置連到 Telepy」分頁）就會換上新版 carrier。在這台電腦上，引擎經 127.0.0.1 的一個本機 port 接到那條連線，這個 port 只認一組一次性的通行碼，存在只有你讀得到的檔案裡。
 
 ## 裝置網路上的瀏覽器
 

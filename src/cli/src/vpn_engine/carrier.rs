@@ -283,7 +283,7 @@ pub(super) async fn run_agent(ctx: Arc<Ctx>) {
         let end = agent_session(&ctx, addr, &token).await;
         ctx.agent.reset();
         if let AgentEnd::NoCarrier = end {
-            say!("  No Telepy carrier that can help was found on the device (one is installed with the automatic or web-port way, and needs this release or newer), so ping and UDP other than DNS don't go through.");
+            say!("  No Telepy carrier that can help is in this account's ~/.ssh on the device, so ping and UDP other than DNS don't go through. The tunnel's owner can put one in, on the tunnel's page in Telepy: Device to Telepy, then Reinstall (or Switch to automatic).");
             return;
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
