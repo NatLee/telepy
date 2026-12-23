@@ -501,6 +501,13 @@ pub struct JoinArgs {
     pub out: JoinOutput,
 }
 
+impl JoinArgs {
+    /// 在這台電腦上加入：沒有子指令，也不是只印指令。/ Joins this computer: no action, and not only printing the command.
+    pub fn here(&self) -> bool {
+        self.action.is_none() && !self.out.print
+    }
+}
+
 #[derive(Subcommand, Debug)]
 pub enum JoinAction {
     /// Where a join command is: waiting, registered, verified…

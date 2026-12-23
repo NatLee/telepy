@@ -589,7 +589,7 @@ pub(crate) fn join_cmd(a: JoinArgs, open: impl Fn() -> Result<Api>) -> Result<i3
         Some(JoinAction::Status { id, json }) => join_status(&open()?, ticket_id(&id)?, json),
         Some(JoinAction::Wait { id }) => wait_for(&open()?, ticket_id(&id)?, None),
         Some(JoinAction::Cancel { id }) => join_cancel(&open()?, ticket_id(&id)?),
-        None if !a.out.print => {
+        None if a.here() => {
             if let Some(flag) = print_only(&a.out) {
                 print_error(&anyhow!("{flag} goes with --print: telepy join --print {flag} prints the command to run on the device. Without --print, telepy join adds this computer."));
                 return Ok(2);
