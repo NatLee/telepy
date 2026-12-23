@@ -140,6 +140,9 @@ jobs:
       - name: Run the lab
         shell: pwsh
         run: |
+          # The device's own uninstall is answered at a real console (scripts/windows-lab/console.py).
+          python -m pip install --quiet pywinpty==2.0.15
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $opt = @{ Telepy = "$env:GITHUB_WORKSPACE\lab-bin\windows\telepy.exe"; Logs = "$env:GITHUB_WORKSPACE\lab-logs" }
           if ('${{ inputs.vpn }}' -eq 'false') { $opt.SkipVpn = $true }
           ./scripts/windows-lab/run.ps1 @opt
