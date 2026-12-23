@@ -361,6 +361,14 @@ fn sibling(exe: &Path, what: &str) -> PathBuf {
     exe.with_file_name(format!(".telepy-{what}-{tag}"))
 }
 
+/// 在 `exe` 的資料夾放一個檔再拿掉：換檔要做的事，這個帳號做得到嗎（下載之前問）。
+/// Put a file in `exe`'s folder and take it away again: can this account do what the swap needs? (Asked before the download.)
+pub fn try_folder(exe: &Path) -> std::io::Result<()> {
+    let probe = sibling(exe, "new");
+    std::fs::OpenOptions::new().write(true).create_new(true).open(&probe)?;
+    std::fs::remove_file(&probe)
+}
+
 /// 換掉 `exe`：新檔寫在旁邊 → 舊的改名當備份 → 新的放上去 → 跑 `--version`；不行就換回來。回新 binary 印的版本。
 /// Windows 可以改名正在跑的 exe，但刪不掉，所以備份留到下次（`clean_leftovers`）。
 /// Replace `exe`: write the new file beside it → move the old one aside → put the new one in place → run
@@ -460,6 +468,10 @@ pub mod interrupt {
     pub const SWAP: u8 = 1;
     /// 換好之後（同步 VPN 服務）：直接停，telepy 已經是新版。/ After the swap (syncing the VPN service): stop at once; telepy is already new.
     pub const AFTER: u8 = 2;
+    /// 換檔經 sudo，它正在問密碼或正在換：只記下來，sudo 自己會收掉問密碼的那一行、還原終端機，等它結束再說話。
+    /// The swap goes through sudo, which is asking for the password or swapping: only noted. sudo ends its own prompt and
+    /// puts the terminal back; what to say is known once it has ended.
+    pub const SUDO: u8 = 3;
 
     static PHASE: AtomicU8 = AtomicU8::new(DOWNLOAD);
     static PENDING: AtomicBool = AtomicBool::new(false);
@@ -473,12 +485,25 @@ pub mod interrupt {
         PENDING.load(Ordering::SeqCst)
     }
 
+    /// sudo 沒做事就結束了：是因為按了 Ctrl+C 嗎？它跟這個程式同時收到，但可能比這邊記下來還早結束，所以等一下下再說沒有。
+    /// sudo ended without doing anything: was it Ctrl+C? Both get it at the same time, but sudo may be gone before it is
+    /// noted here, so this waits a moment before saying no.
+    pub fn noted_soon() -> bool {
+        for _ in 0..20 {
+            if pending() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        pending()
+    }
+
     /// 收到 Ctrl+C（或終端機關掉、被要求結束）時，照現在在哪一步說一句話。純函式，測試用：None = 先不停。
     /// What to say on Ctrl+C (or a closed terminal, or a request to end) in this phase. Pure; None = don't stop yet.
     pub fn message(phase: u8) -> Option<&'static str> {
         match phase {
             DOWNLOAD => Some("Stopped. Nothing was changed: you still have the telepy you had."),
-            SWAP => None,
+            SWAP | SUDO => None,
             _ => Some("Stopped. telepy is already updated; the Telepy VPN service catches up on the next telepy vpn."),
         }
     }
@@ -500,7 +525,7 @@ pub mod interrupt {
                 std::process::exit(130);
             }
             None => {
-                if !PENDING.swap(true, Ordering::SeqCst) {
+                if !PENDING.swap(true, Ordering::SeqCst) && PHASE.load(Ordering::SeqCst) != SUDO {
                     crate::ui::abandon_progress();
                     crate::ui::say(crate::ui::Mark::Warn, "Finishing the swap first, so you are never left without telepy; then it stops.");
                 }
@@ -541,6 +566,7 @@ mod tests {
     fn ctrl_c_says_where_things_stand() {
         assert!(interrupt::message(interrupt::DOWNLOAD).unwrap().contains("Nothing was changed"));
         assert_eq!(interrupt::message(interrupt::SWAP), None);
+        assert_eq!(interrupt::message(interrupt::SUDO), None);
         assert!(interrupt::message(interrupt::AFTER).unwrap().contains("already updated"));
     }
 

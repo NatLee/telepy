@@ -181,3 +181,10 @@ pub struct UpdateArgs {
     #[arg(long, value_name = "VERSION")]
     pub to: Option<String>,
 }
+
+#[derive(Args, Debug)]
+pub struct UpdateHelperArgs {
+    /// Trust these release keys instead of the built-in ones (a mirror that signs with its own)
+    #[arg(long)]
+    pub trust: Option<String>,
+}

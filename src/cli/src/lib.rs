@@ -68,6 +68,7 @@ pub mod undo;
 pub mod uninstall;
 pub mod unreached;
 pub mod update;
+pub mod update_rights;
 pub mod vpn;
 pub mod vpn_engine;
 pub mod vpn_link;
@@ -149,7 +150,7 @@ pub fn run(cli: Cli) -> Result<i32> {
         update::clean_leftovers(&exe);
     }
     // `completions` 在每個 shell 開啟時跑（設定檔裡的那行），不該順便查新版。/ `completions` runs at every shell start; no update check there.
-    let check = if matches!(cli.command, Cmd::Update(_) | Cmd::Doctor(_) | Cmd::Dig | Cmd::Carrier(_) | Cmd::VpnHelper(_) | Cmd::VpnServiceHelper(_) | Cmd::Completions(_) | Cmd::Examples(_)) { None } else { update::start() };
+    let check = if matches!(cli.command, Cmd::Update(_) | Cmd::UpdateHelper(_) | Cmd::Doctor(_) | Cmd::Dig | Cmd::Carrier(_) | Cmd::VpnHelper(_) | Cmd::VpnServiceHelper(_) | Cmd::Completions(_) | Cmd::Examples(_)) { None } else { update::start() };
     let result = run_command(cli);
     if matches!(result, Ok(0)) {
         update::finish(check);
@@ -255,6 +256,7 @@ fn run_command_inner(cli: Cli) -> Result<i32> {
         },
         // sudo 跑的特權部分：不用登入（root 沒有你的登入資料，需要的都在參數裡）。/ Run under sudo: everything it needs is in its arguments.
         Cmd::VpnHelper(a) => vpn_helper(&a),
+        Cmd::UpdateHelper(a) => update_rights::helper(a.trust.as_deref()),
         Cmd::VpnService(a) => vpn_service_cmd(&a.action),
         Cmd::VpnServiceHelper(a) => vpn_service_helper(&a),
         // 只讀寫本機的檔，不用登入。/ Only touches a local file: no sign-in needed.
