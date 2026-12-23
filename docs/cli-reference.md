@@ -29,9 +29,9 @@ Every command also takes `--server <url>` and `--token tpt_…` (or `TELEPY_URL`
 | `telepy vpn-service [status\|install\|remove]` | The optional service that lets `telepy vpn` start without asking for admin rights; `status` (the default) says what is installed and in use | none |
 | `telepy config vpn-admin [ask\|touchid\|password\|service]` | Show or choose how `telepy vpn` gets admin rights on this computer (`ask` = ask again at the next run; `touchid` on macOS only) | none |
 | `telepy vpn [<target>] [<network>…]` | Reach whole networks behind the device until Ctrl+C (TCP and DNS, names under `--dns-domain`, optionally from `--dns-server`; ping and UDP through the device's carrier when it has one); with `--no-carrier` nothing runs on the device; reconnects by itself; needs admin rights, asked the way you chose | `tunnels:read` + your SSH key |
-| `telepy config install` | Put your devices into a file of their own in `~/.ssh/telepy.d/`, included at the top of `~/.ssh/config`; tunnels (`box@root` for one account) or `--all`, `--print`, `--file`, `--via ssh` or `--via web` to keep to one port, `--take-over` | `tunnels:read` |
+| `telepy config install` | Put your devices into a file of their own in `~/.ssh/telepy.d/`, included at the top of `~/.ssh/config`; tunnels (`box@root` for one account) or `--all` (with neither, a terminal lists them to tick), `--print`, `--file`, `--via ssh` or `--via web` to keep to one port, `--take-over` | `tunnels:read` |
 | `telepy config update` | Bring that file up to date with Telepy; `--check`, `--json`, `--take-over` | `tunnels:read` |
-| `telepy config remove` (or `rm`) | Take tunnels out of that file; `--all` deletes it | — |
+| `telepy config remove` (or `rm`) | Take tunnels out of that file; without tunnels, a terminal lists them to tick; `--all` deletes it | — |
 | `telepy config tidy` | Simplify an ssh config; `--check`, `--wildcards`, `--yes`, `--file`; no sign-in needed | — |
 | `telepy exec <targets> -- <command>` | Run a command on one or more devices; `--label`, `--group`, `-u`, `--timeout` (default 60, at most 600), `--wait-approval`, `--json` | `ssh:exec` |
 | `telepy cp <from> <to>` | Copy a file to or from a device (or a machine behind it: `<tunnel>/[login@]<host>:<path>`) over SFTP | `ssh:files` |

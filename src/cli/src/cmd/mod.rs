@@ -20,7 +20,7 @@
 use super::*;
 
 mod browse;
-mod choose;
+pub(crate) mod choose;
 mod config;
 mod cp;
 mod doctor;

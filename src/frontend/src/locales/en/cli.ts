@@ -100,7 +100,7 @@ export const cli = {
     "cli.ex.configInstallNote": "The hosts get a file of their own in ~/.ssh/telepy.d, included at the top of ~/.ssh/config, so your own Host * defaults can't override them. Plain ssh, rsync and VS Code Remote reach the devices too; telepy config update keeps the file current.",
     "cli.ex.configInstallWeb": "Open a device in VS Code or VSCodium",
     "cli.ex.configInstallWebNote": "Remote-SSH (VS Code) or Open Remote - SSH (VSCodium) then lists every device. The blocks try Telepy's SSH port first and use its web port when that doesn't answer, with telepy itself as the carrier: no python3 needed, and it still works where only HTTPS gets out.",
-    "cli.ex.configRemoveNote": "Only the file config install wrote changes; config update leaves the tunnel out from then on. --all removes the whole file.",
+    "cli.ex.configRemoveNote": "Only the file config install wrote changes; config update leaves the tunnel out from then on. Without a tunnel, a terminal lists them to tick; --all removes the whole file.",
     "cli.ex.configRemove": "Take a device out of ~/.ssh/config",
     "cli.ex.configUpdateNote": "New, renamed and deleted tunnels and changed accounts or keys reach the file config install wrote; nothing else in your ssh config is touched. --check only reports (exit 1 when something would change), for a login script or a cron job.",
     "cli.ex.configUpdate": "Keep ~/.ssh/config current",

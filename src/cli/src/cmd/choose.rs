@@ -1,12 +1,14 @@
 //! 沒填通道時讓人自己選（`ssh`、`sftp`、`status`、`vpn`），以及通道有好幾個帳號、又沒有預設時選帳號。
 //! 規則：只缺「哪一台」才問；缺「做什麼」照舊報錯，從來不猜。打錯的名稱也是錯誤，不會跳出選單。什麼時候能問是
 //! `pick::may_ask`；不能問的時候這裡的東西都不跑，輸出跟沒有選單時一字不差。選完在 stderr 印一行可以照打的完整指令。
+//! `config install` / `config remove` 沒說哪幾條通道時也列出來，一次可以勾好幾條（`remove` 的清單來自檔案，在 `config_cmd.rs`）。
 //!
 //! Letting people pick the tunnel they left out (`ssh`, `sftp`, `status`, `vpn`), and the account when a tunnel has several
 //! and no default. The rule: ask only when "which device" is all that is missing; "what to do" missing stays an error, and
 //! nothing is ever guessed. A mistyped name is an error too, never a menu. `pick::may_ask` says when asking is allowed;
 //! when it isn't, nothing here runs and the output is what it was without a menu, to the letter. After picking, one line
-//! on stderr is the full command, ready to be typed again.
+//! on stderr is the full command, ready to be typed again. `config install` / `config remove` without tunnels list them
+//! too, several to be ticked at once (the list of `remove` comes from the file and is in `config_cmd.rs`).
 
 use super::*;
 use crate::pick::{self, Cell, Row, Words};
@@ -120,6 +122,51 @@ pub(crate) fn device(api: &Api, d: &Dashboard, word: &str, what: For, accounts: 
     Ok(target)
 }
 
+/// `config install` 的列：還沒裝的在前、可以勾；`have` 裡已經在檔裡的排最後、勾不了；`partly` 裡只裝了幾個帳號的照樣
+/// 可以勾（勾了就是全部帳號）。回傳每一列是 `tunnels` 的第幾條。
+/// The rows of `config install`: the ones not installed yet first, to be ticked; those in `have`, already in the file, last
+/// and not to be ticked; those in `partly`, in it for some accounts only, to be ticked like any other (which means all
+/// their accounts). Also returns which of `tunnels` each row is.
+fn install_rows(d: &Dashboard, have: &[i64], partly: &[i64]) -> (Vec<usize>, Vec<Row>) {
+    let within = |t: &Value, ids: &[i64]| t.at("id").as_i64().is_some_and(|id| ids.contains(&id));
+    let there = |t: &Value| within(t, have);
+    let mut order: Vec<(usize, &Value)> = d.tunnels.iter().enumerate().collect();
+    order.sort_by_key(|(_, t)| there(t));
+    order
+        .into_iter()
+        .map(|(i, t)| {
+            let labels = label_list(t);
+            let health = s(t, "health");
+            let state = if there(t) {
+                Cell { text: "installed".to_string(), style: color::DIM, right: false }
+            } else if within(t, partly) {
+                Cell { text: "some accounts".to_string(), style: color::DIM, right: false }
+            } else {
+                Cell { text: format!("{} {health}", if online(t) { "●" } else { "○" }), style: color::health(health), right: false }
+            };
+            let cells = vec![state, Cell { text: labels.join(" "), style: color::DIM, right: false }];
+            (i, Row { name: name_of(t).to_string(), cells, words: labels, enabled: !there(t) })
+        })
+        .unzip()
+}
+
+/// `config install` 沒說哪幾條：列出你能用的通道讓人勾（`have` = 已經在檔裡的，`partly` = 只裝了幾個帳號的）。回傳指令
+/// 列上的寫法，並印出完整的指令。
+/// `config install` without tunnels: the ones you can use, to be ticked (`have` = those already in the file, `partly` =
+/// those in it for some accounts only). Returns them as written on a command line, and prints the full command.
+pub(crate) fn tunnels_to_install(d: &Dashboard, have: &[i64], partly: &[i64]) -> Result<Vec<String>> {
+    if d.tunnels.is_empty() {
+        bail!("There are no tunnels you can use.");
+    }
+    let (order, rows) = install_rows(d, have, partly);
+    let words = Words { title: "Choose tunnels for your ssh config".to_string(), hint: "type a name or a label", enter: "install", one: "tunnel", many: "tunnels", none_enabled: "Only installed tunnels match" };
+    let picked = pick::pick_several(words, rows)?;
+    let those = picked.iter().filter_map(|at| order.get(*at).and_then(|i| d.tunnels.get(*i)));
+    let written = those.map(|t| target_text(&d.tunnels, t, None, None)).collect::<Result<Vec<String>>>()?;
+    say(&["config", "install"], None, &written);
+    Ok(written)
+}
+
 /// 同 [`prepare_ssh`]，但通道有好幾個帳號、沒說要哪個時，能問就問。第三個 = 定下來的目標。
 /// Like [`prepare_ssh`], but when the tunnel has several accounts and none was named, ask if that is possible. The
 /// third value is the settled target.
@@ -154,13 +201,23 @@ pub(super) fn with_account(api: &Api, word: &str, tunnels: &[Value], raw: &str) 
 }
 
 fn say_command(word: &str, typed: Option<&str>, target: &str) {
-    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
-    // 不折行：要能整條複製。/ Never wrapped: it has to copy whole.
-    eoutln!("{} {}", color::err(color::DIM, "→"), color::err(color::CODE, &reusable(&args, &valued(word), word, typed, target)));
+    say(&[word], typed, &[target.to_string()]);
 }
 
-/// 這個子指令（與全域）會吃掉下一個字的選項，直接問 clap。/ The options of this subcommand (and the global ones) that take the next word, asked of clap itself.
-fn valued(word: &str) -> Vec<String> {
+/// 印出可以照打的完整指令：打的那一行，加上選的東西。`path` = 子指令（`["config", "remove"]`）。
+/// Print the full command, ready to be typed again: the line that was typed with what was picked in it. `path` = the
+/// subcommand (`["config", "remove"]`).
+pub(crate) fn say(path: &[&str], typed: Option<&str>, picked: &[String]) {
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    let (spelled, valued) = spellings(path);
+    // 不折行：要能整條複製。/ Never wrapped: it has to copy whole.
+    eoutln!("{} {}", color::err(color::DIM, "→"), color::err(color::CODE, &reusable(&args, &valued, &spelled, typed, picked)));
+}
+
+/// 這個子指令每一層可以怎麼打（名稱與別名：`remove`、`rm`），以及它（與全域）會吃掉下一個字的選項；都直接問 clap。
+/// How each level of this subcommand may be spelled (its name and aliases: `remove`, `rm`), and the options of it (and the
+/// global ones) that take the next word; both asked of clap itself.
+fn spellings(path: &[&str]) -> (Vec<Vec<String>>, Vec<String>) {
     let root = Cli::command();
     let of = |c: &clap::Command| -> Vec<String> {
         c.get_arguments()
@@ -168,18 +225,27 @@ fn valued(word: &str) -> Vec<String> {
             .flat_map(|a| a.get_long_and_visible_aliases().unwrap_or_default().into_iter().map(|l| format!("--{l}")).chain(a.get_short().map(|s| format!("-{s}"))))
             .collect()
     };
-    of(&root).into_iter().chain(root.find_subcommand(word).map(of).unwrap_or_default()).collect()
+    let (mut spelled, mut valued) = (Vec::new(), of(&root));
+    let mut at = &root;
+    for word in path {
+        let Some(sub) = at.find_subcommand(word) else { break };
+        spelled.push(std::iter::once(sub.get_name()).chain(sub.get_all_aliases()).map(str::to_string).collect());
+        valued.extend(of(sub));
+        at = sub;
+    }
+    (spelled, valued)
 }
 
-/// 打的那一行加上選的通道（純函式）：換掉本來打的那個 `typed`，沒打就接在子指令後面。不印可能是秘密的東西：`--token`
-/// 的值，與 `--` 後面給裝置的指令（shell 已經把 `"$TOKEN"` 展開了）。
-/// The line that was typed with the picked tunnel in it (pure): in place of `typed`, or right after the subcommand when
-/// none was typed. What may be a secret is not printed: the value of `--token`, and the device's command after `--` (the
-/// shell has already expanded a `"$TOKEN"` in it).
-fn reusable(args: &[String], valued: &[String], word: &str, typed: Option<&str>, target: &str) -> String {
+/// 打的那一行加上選的東西（純函式）：換掉本來打的那個 `typed`，沒打就接在子指令後面。`path` = 子指令一層一層可以怎麼打。
+/// 不印可能是秘密的東西：`--token` 的值，與 `--` 後面給裝置的指令（shell 已經把 `"$TOKEN"` 展開了）。
+/// The line that was typed with what was picked in it (pure): in place of `typed`, or right after the subcommand when
+/// none was typed. `path` = how the subcommand may be spelled, level by level. What may be a secret is not printed: the
+/// value of `--token`, and the device's command after `--` (the shell has already expanded a `"$TOKEN"` in it).
+fn reusable(args: &[String], valued: &[String], path: &[Vec<String>], typed: Option<&str>, picked: &[String]) -> String {
     let mut out: Vec<String> = Vec::new();
-    // 子指令在 `out` 的第幾個、`typed` 在第幾個。/ Where in `out` the subcommand is, and `typed`.
+    // 子指令（走到第幾層的那個字）在 `out` 的第幾個、`typed` 在第幾個。/ Where in `out` the subcommand is (the word of the level reached), and `typed`.
     let (mut command, mut named) = (None, None);
+    let mut level: usize = 0;
     let mut value_of: Option<&str> = None;
     for a in args {
         if let Some(flag) = value_of.take() {
@@ -192,8 +258,9 @@ fn reusable(args: &[String], valued: &[String], word: &str, typed: Option<&str>,
         } else {
             if valued.contains(a) {
                 value_of = Some(a);
-            } else if command.is_none() && a == word {
+            } else if path.get(level).is_some_and(|names| names.contains(a)) {
                 command = Some(out.len());
+                level = level.saturating_add(1);
             } else if named.is_none() && typed == Some(a.as_str()) {
                 named = Some(out.len());
             }
@@ -201,9 +268,10 @@ fn reusable(args: &[String], valued: &[String], word: &str, typed: Option<&str>,
         }
     }
     let place = command.map_or(0, |c| c.saturating_add(1)).min(out.len());
-    match named.and_then(|n| out.get_mut(n)) {
-        Some(old) => *old = shell_word(target),
-        None => out.insert(place, shell_word(target)),
+    let words = picked.iter().map(|w| shell_word(w));
+    match named {
+        Some(n) => drop(out.splice(n..n.saturating_add(1).min(out.len()), words)),
+        None => drop(out.splice(place..place, words)),
     }
     format!("telepy {}", out.join(" "))
 }
@@ -294,9 +362,37 @@ mod tests {
             (&["ssh", "--ssh-opt", "--", "--token", "tpt_secret"], "ssh", None, "telepy ssh box@pi --ssh-opt -- --token …"),
         ] {
             let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-            let got = reusable(&args, &valued(word), word, typed, "box@pi");
+            let (spelled, valued) = spellings(&[word]);
+            let got = reusable(&args, &valued, &spelled, typed, &["box@pi".to_string()]);
             assert_eq!(if cfg!(windows) { got.replace('"', "'") } else { got.clone() }, want);
             assert!(!got.contains("tpt_secret"));
         }
+        // 兩層的子指令、別名、一次好幾個：接在最後一層的那個字後面。/ A subcommand two levels deep, an alias, several at once: after the word of the last level.
+        for (args, path, picked, want) in [
+            (&["config", "remove"][..], &["config", "remove"][..], &["nas", "web 1"][..], "telepy config remove nas 'web 1'"),
+            (&["config", "rm"], &["config", "remove"], &["nas"], "telepy config rm nas"),
+            (&["--server", "https://t", "config", "install", "--file", "x", "--via", "web"], &["config", "install"], &["a", "b"], "telepy --server https://t config install a b --file x --via web"),
+            (&["config", "install", "--file", "install", "--print"], &["config", "install"], &["a"], "telepy config install a --file install --print"),
+            (&["--server", "config", "config", "remove"], &["config", "remove"], &["nas"], "telepy --server config config remove nas"),
+            (&["--token", "remove", "config", "remove"], &["config", "remove"], &["nas"], "telepy --token … config remove nas"),
+        ] {
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            let picked: Vec<String> = picked.iter().map(|a| a.to_string()).collect();
+            let (spelled, valued) = spellings(path);
+            let got = reusable(&args, &valued, &spelled, None, &picked);
+            assert_eq!(if cfg!(windows) { got.replace('"', "'") } else { got }, want);
+        }
+    }
+
+    #[test]
+    fn the_list_of_install_puts_what_is_installed_last_and_out_of_reach() {
+        let d = Dashboard { tunnels: vec![tunnel(1, "in", "online"), tunnel(2, "box", "online"), tunnel(3, "old", "offline"), tunnel(4, "in-too", "offline"), tunnel(5, "half", "online")], latency: json!({}) };
+        let (order, list) = install_rows(&d, &[1, 4], &[5]);
+        assert_eq!(order, [1, 2, 4, 0, 3]);
+        let seen: Vec<(&str, &str, bool)> = list.iter().map(|r| (r.name.as_str(), r.cells[0].text.as_str(), r.enabled)).collect();
+        // 離線的也裝得了：裝的是 ssh 設定，不是連線。只裝了幾個帳號的還勾得了。
+        // An offline one can be installed too: it is ssh config, not a connection. One in for some accounts only can still be ticked.
+        assert_eq!(seen, [("box", "● online", true), ("old", "○ offline", true), ("half", "some accounts", true), ("in", "installed", false), ("in-too", "installed", false)]);
+        assert_eq!(list[0].words, ["env=prod"]);
     }
 }

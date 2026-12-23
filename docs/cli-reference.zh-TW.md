@@ -29,9 +29,9 @@
 | `telepy vpn-service [status\|install\|remove]` | 選用的服務，裝了之後 `telepy vpn` 啟動時不必每次取得管理員權限；`status`（預設）顯示目前裝了什麼、用哪一種 | 不需要 |
 | `telepy config vpn-admin [ask\|touchid\|password\|service]` | 顯示或選擇這台電腦上 `telepy vpn` 怎麼取得管理員權限（`ask` = 下次執行時再問；`touchid` 只有 macOS） | 不需要 |
 | `telepy vpn [<target>] [<network>…]` | 直到按 Ctrl+C 前，連得到裝置後面的整個網段（TCP 與 DNS，`--dns-domain` 底下的名稱，可用 `--dns-server` 指定 DNS；裝置有 carrier 時 ping 和 UDP 也通）；加 `--no-carrier` 時裝置上不跑任何東西；斷了會自己重連；需要管理員權限，照你選的方式取得 | `tunnels:read` + 你的 SSH 金鑰 |
-| `telepy config install` | 把裝置放進 `~/.ssh/telepy.d/` 裡專屬的檔，由 `~/.ssh/config` 最上面引進來；指定通道（`box@root` 只裝一個帳號）或 `--all`、`--print`、`--file`，`--via ssh` 或 `--via web` 只走一個連接埠，`--take-over` | `tunnels:read` |
+| `telepy config install` | 把裝置放進 `~/.ssh/telepy.d/` 裡專屬的檔，由 `~/.ssh/config` 最上面引進來；指定通道（`box@root` 只裝一個帳號）或 `--all`（兩個都沒給時，在終端機裡會列出來讓你勾）、`--print`、`--file`，`--via ssh` 或 `--via web` 只走一個連接埠，`--take-over` | `tunnels:read` |
 | `telepy config update` | 讓那個檔跟上 Telepy；`--check`、`--json`、`--take-over` | `tunnels:read` |
-| `telepy config remove`（或 `rm`） | 把通道從那個檔拿掉；`--all` 刪掉整個檔 | — |
+| `telepy config remove`（或 `rm`） | 把通道從那個檔拿掉；不填通道，在終端機裡會列出來讓你勾；`--all` 刪掉整個檔 | — |
 | `telepy config tidy` | 簡化 ssh 設定檔；`--check`、`--wildcards`、`--yes`、`--file`；不需要登入 | — |
 | `telepy exec <targets> -- <command>` | 在一台或多台裝置上執行指令；`--label`、`--group`、`-u`、`--timeout`（預設 60，最多 600）、`--wait-approval`、`--json` | `ssh:exec` |
 | `telepy cp <from> <to>` | 經 SFTP 在裝置（或它後面的機器：`<tunnel>/[login@]<host>:<path>`）與本機之間複製檔案 | `ssh:files` |

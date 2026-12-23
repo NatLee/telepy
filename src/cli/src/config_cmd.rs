@@ -27,7 +27,9 @@ use serde_json::{json, Value};
 use crate::api::Api;
 use crate::json::JsonAt;
 use crate::managed::{self, Accounts, Change, Entry, Header, Older};
-use crate::{creds, sshcfg, ui};
+use crate::cmd::choose;
+use crate::pick;
+use crate::{color, creds, sshcfg, ui};
 
 /// 要做的事。/ What to do.
 pub enum Run {
@@ -508,10 +510,40 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
     let visible: HashMap<i64, String> = d.tunnels.iter().filter_map(|t| Some((t.at("id").as_i64()?, crate::name_of(t).to_string()))).collect();
 
     // install：給的參數改範圍。/ install: the arguments change the scope.
+    let mut from_menu = false;
     if let Run::Install { tunnels, all, via, .. } = &what {
-        if tunnels.is_empty() && !all {
-            bail!("Name the tunnels to install, or pass --all.");
-        }
+        // 沒說哪幾條。已經裝過、這一行是要改別的（`--via`、`--take-over`、`--print`）：照現在的範圍做，不必再說一次裝了
+        // 什麼。不然有人在終端機前就列出來讓他勾，沒有人可以問就照舊報錯。
+        // No tunnels named. Installed already and the line is there to change something else (`--via`, `--take-over`,
+        // `--print`): the scope as it is, with no need to say again what is installed. Otherwise someone at a terminal
+        // ticks them in a list, and with nobody to ask it is the error it always was.
+        let ticked;
+        let tunnels = if tunnels.is_empty() && !all {
+            if current.is_some() && (via.is_some() || take_over || print) {
+                ticked = Vec::new();
+            } else {
+                if !pick::may_ask(false) {
+                    bail!("Name the tunnels to install, or pass --all.");
+                }
+                if visible.is_empty() {
+                    bail!("There are no tunnels you can use.");
+                }
+                // 只裝了幾個帳號的（`box@root`）不算裝好了：勾它就是全部帳號。/ One installed for some accounts only (`box@root`) isn't done: ticking it means all its accounts.
+                let partly: Vec<i64> = header.tunnels.iter().filter(|e| e.accounts != Accounts::All).map(|e| e.id).collect();
+                let within = |id: &i64| if header.all { !header.excluded.iter().any(|(x, _)| x == id) } else { header.tunnels.iter().any(|e| e.id == *id) };
+                let have: Vec<i64> = visible.keys().copied().filter(|id| within(id) && !partly.contains(id)).collect();
+                if visible.keys().all(|id| have.contains(id)) {
+                    ui::say(ui::Mark::Ok, &format!("Every tunnel you can use is already in {}.", crate::tilde(&f.path)));
+                    ui::hint("`telepy config update` brings it up to date with Telepy.");
+                    return Ok(0);
+                }
+                ticked = choose::tunnels_to_install(&d, &have, &partly)?;
+                from_menu = true;
+            }
+            &ticked
+        } else {
+            tunnels
+        };
         if let Some(v) = via {
             header.via = v.clone();
         }
@@ -877,6 +909,10 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
     if installing && !gone.is_empty() {
         ui::say(ui::Mark::Warn, &format!("No longer in Telepy, so left out: {} (deleted, or no longer shared with you).", gone.join(", ")));
     }
+    // 勾出來的只有那幾條：說一聲「全部、連以後新的」怎麼裝。/ Ticking installs just those: say how to get all of them, later ones included.
+    if from_menu && !header.all {
+        ui::hint("`telepy config install --all` puts in every tunnel you can use, and `telepy config update` then adds new ones.");
+    }
     Ok(0)
 }
 
@@ -960,6 +996,14 @@ pub fn into_file(api: &Api, tunnels: &[String], all: bool, print: bool, file: &P
         bail!("Telepy's tunnel list has an entry without an id ({}); nothing was changed. Try again, or update telepy (`telepy update`).", crate::name_of(t));
     }
     let mut selected: Vec<Entry> = Vec::new();
+    // 沒說哪幾條：能問就列出來讓人勾（跟不寫 `--file` 時一樣）。/ No tunnels named: ticked in a list when someone can be asked, as without `--file`.
+    let ticked;
+    let tunnels = if tunnels.is_empty() && !all && pick::may_ask(false) {
+        ticked = choose::tunnels_to_install(&d, &[], &[])?;
+        &ticked
+    } else {
+        tunnels
+    };
     if all {
         for t in &d.tunnels {
             if let Some(id) = t.at("id").as_i64() {
@@ -1142,25 +1186,28 @@ pub fn remove(api: &Api, tunnels: &[String], all: bool) -> Result<i32> {
         ui::say(ui::Mark::Ok, &format!("Removed {shown} ({}). `telepy config install` puts it back.", ui::count(n, "host")));
         return Ok(0);
     }
-    if tunnels.is_empty() {
-        bail!("Name the tunnels to remove, or pass --all.");
-    }
+    // 沒說哪幾條：有人在終端機前就列出檔裡的通道讓他勾，不然照舊報錯。/ No tunnels named: someone at a terminal ticks
+    // them in a list of what the file holds, anyone else gets the error as before.
+    let ticked;
+    let tunnels = if tunnels.is_empty() {
+        if !pick::may_ask(false) {
+            bail!("Name the tunnels to remove, or pass --all.");
+        }
+        ticked = which_to_remove(&p.header, &p.body, &shown)?;
+        ticked.as_slice()
+    } else {
+        tunnels
+    };
     let mut header = p.header.clone();
     let key = header.alias.clone();
     let mut body = p.body.clone();
     let mut taken_out: Vec<String> = Vec::new();
     for raw in tunnels {
-        // 先比名字、再比 id（跟 install 的 `resolve` 一樣：叫「7」的通道不會被 id 7 搶走）。/ The name first, then the id
-        // (as install's `resolve`: a tunnel called "7" is never taken for id 7).
-        let by_name = header.tunnels.iter().find(|e| e.name == managed::one_line(raw));
-        let by_id = header.tunnels.iter().find(|e| e.id.to_string() == *raw);
-        // 一個字同時是某條的名字、又是另一條的 id：不猜。/ One word that is one tunnel's name and another's id: no guessing.
-        if let (Some(a), Some(b)) = (by_name, by_id) {
-            if a.id != b.id {
-                bail!("{raw} is the name of one tunnel and the id of another ({}); nothing was changed. Use the name.", b.name);
-            }
-        }
-        let by_entry = by_name.or(by_id).map(|e| (e.id, e.name.clone()));
+        let by_entry = match named(&header.tunnels, raw) {
+            Named::Two(other) => bail!("{raw} is the name of one tunnel and the id of another ({}); nothing was changed. Use the name.", other.name),
+            Named::One(e) => Some((e.id, e.name.clone())),
+            Named::Nobody => None,
+        };
         // 只認通道名稱與 id（ssh 的別名會隨前綴與帳號變，同一個字下次可能指到別條）。/ Tunnel names and ids only (ssh
         // aliases change with the prefix and accounts, so the same word could mean another tunnel next time).
         let Some((id, name)) = by_entry else { bail!("{raw} isn't a tunnel in {shown} (give its name or id); nothing was changed.") };
@@ -1195,6 +1242,60 @@ pub fn remove(api: &Api, tunnels: &[String], all: bool) -> Result<i32> {
         ui::hint(&format!("`telepy config update` leaves {them} out from now on; `telepy config install <tunnel>` brings {them} back."));
     }
     Ok(0)
+}
+
+/// 一個字指的是檔頭裡的哪一條。/ Which of the header's tunnels a word names.
+enum Named<'a> {
+    One(&'a Entry),
+    Nobody,
+    /// 是某條的名字、又是另一條（這一條）的 id：不猜。/ One tunnel's name and another's (this one's) id: no guessing.
+    Two(&'a Entry),
+}
+
+/// 先比名字、再比 id（跟 install 的 `resolve` 一樣：叫「7」的通道不會被 id 7 搶走）。/ The name first, then the id (as
+/// install's `resolve`: a tunnel called "7" is never taken for id 7).
+fn named<'a>(tunnels: &'a [Entry], raw: &str) -> Named<'a> {
+    let by_name = tunnels.iter().find(|e| e.name == managed::one_line(raw));
+    let by_id = tunnels.iter().find(|e| e.id.to_string() == raw);
+    match (by_name, by_id) {
+        (Some(a), Some(b)) if a.id != b.id => Named::Two(b),
+        (Some(e), _) | (None, Some(e)) => Named::One(e),
+        (None, None) => Named::Nobody,
+    }
+}
+
+/// 檔頭裡的這一條在指令列上怎麼寫，[`named`] 才讀得回它：名字，名字指到別條（重複、或是別條的 id）就用 id。兩種都不行
+/// 就沒有。/ How this tunnel of the header is written on a command line so that [`named`] reads it back: its name, or its
+/// id when the name reads as another (taken twice, or another's id). None when neither does.
+fn written(tunnels: &[Entry], e: &Entry) -> Option<String> {
+    [e.name.clone(), e.id.to_string()].into_iter().find(|w| matches!(named(tunnels, w), Named::One(found) if found.id == e.id))
+}
+
+/// `config remove` 的清單：檔頭裡的每一條通道，後面是它在檔裡的主機名（跟通道同名就不重複寫）。
+/// The list of `config remove`: every tunnel of the header, followed by its host names in the file (not repeated when it is
+/// just the tunnel's name).
+fn remove_rows(header: &Header, body: &str) -> Vec<pick::Row> {
+    let row = |e: &Entry| {
+        let hosts = managed::without_tunnel(body, e.id, &header.alias).1;
+        let text = if hosts.len() == 1 && hosts.first() == Some(&e.name) { String::new() } else { hosts.join(", ") };
+        pick::Row { name: e.name.clone(), cells: vec![pick::Cell { text, style: color::DIM, right: false }], words: hosts, enabled: true }
+    };
+    header.tunnels.iter().map(row).collect()
+}
+
+/// `config remove` 沒說哪幾條：列出來讓人勾。回傳指令列上的寫法，並印出完整的指令。
+/// `config remove` without tunnels: they are ticked in a list. Returns them as written on a command line, and prints the
+/// full command.
+fn which_to_remove(header: &Header, body: &str, shown: &str) -> Result<Vec<String>> {
+    if header.tunnels.is_empty() {
+        bail!("{shown} lists no tunnel to take out. `telepy config remove --all` deletes the file.");
+    }
+    let words = pick::Words { title: "Take tunnels out of your ssh config".to_string(), hint: "type a name", enter: "remove", one: "tunnel", many: "tunnels", none_enabled: "" };
+    let picked = pick::pick_several(words, remove_rows(header, body))?;
+    let those = picked.iter().filter_map(|at| header.tunnels.get(*at));
+    let words = those.map(|e| written(&header.tunnels, e).ok_or_else(|| anyhow!("{} (id {}) can't be written on a command line without reading as another tunnel in {shown}; nothing was changed.", e.name, e.id))).collect::<Result<Vec<String>>>()?;
+    choose::say(&["config", "remove"], None, &words);
+    Ok(words)
 }
 
 /// `doctor` 的一行：這個人的檔跟 Telepy 現在的通道清單一不一致（一次 dashboard 請求）。沒有檔 = None。
@@ -1256,6 +1357,40 @@ pub fn installed_files() -> Result<Vec<(PathBuf, String, bool)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `config remove` 的清單勾出來的字，`remove` 自己讀回來要是同一條：名字，名字指到別條就用 id，兩種都不行就沒有。
+    /// What the list of `config remove` writes for a ticked tunnel must read back as that tunnel: its name, its id when the
+    /// name reads as another, nothing when neither does.
+    #[test]
+    fn a_ticked_tunnel_is_written_so_that_remove_reads_it_back() {
+        let entry = |id: i64, name: &str| Entry { id, name: name.to_string(), accounts: Accounts::All };
+        let tunnels = [entry(1, "box"), entry(2, "box"), entry(3, "nas"), entry(4, "3"), entry(7, "two  blanks"), entry(8, "9"), entry(9, "8")];
+        for (at, want) in [(0, Some("box")), (1, Some("2")), (2, Some("nas")), (3, Some("4")), (4, Some("two  blanks")), (5, None), (6, None)] {
+            let got = written(&tunnels, &tunnels[at]);
+            assert_eq!(got.as_deref(), want, "{}", tunnels[at].name);
+            if let Some(word) = got {
+                assert!(matches!(named(&tunnels, &word), Named::One(e) if e.id == tunnels[at].id), "{word}");
+            }
+        }
+        assert!(matches!(named(&tunnels, "3"), Named::Two(e) if e.id == 3), "one tunnel's name and another's id: no guessing");
+        assert!(matches!(named(&tunnels, "nope"), Named::Nobody));
+        assert!(matches!(named(&tunnels, " box\t"), Named::One(e) if e.id == 1), "as the header keeps names: one line, trimmed");
+    }
+
+    #[test]
+    fn the_list_of_remove_shows_each_tunnel_with_its_hosts() {
+        let dev = |alias: &str, id: i64| format!("# >>> telepy {alias} >>>\nHost {alias}\n    HostKeyAlias srv-device-{id}\n    ProxyCommand ssh -W %h:%p srv\n# <<< telepy {alias} <<<\n");
+        let body = format!("{}{}{}", dev("box", 1), dev("nas", 2), dev("nas-root", 2));
+        let mut header = Header::new("https://t", 7, "nat", "auto");
+        header.alias = "srv".to_string();
+        header.tunnels = [(1, "box"), (2, "nas"), (3, "gone")].map(|(id, name)| Entry { id, name: name.to_string(), accounts: Accounts::All }).to_vec();
+        let rows = remove_rows(&header, &body);
+        let seen: Vec<(&str, &str, bool)> = rows.iter().map(|r| (r.name.as_str(), r.cells[0].text.as_str(), r.enabled)).collect();
+        // 跟通道同名的那一個主機不重複寫；檔裡沒有區塊的也列出來（拿得掉它在檔頭的那一行）。
+        // A host named like its tunnel isn't repeated; one without a block is listed too (its header line can still go).
+        assert_eq!(seen, [("box", "", true), ("nas", "nas, nas-root", true), ("gone", "", true)]);
+        assert_eq!(rows[1].words, ["nas", "nas-root"], "typing a host name finds its tunnel");
+    }
 
     #[test]
     fn include_paths_expand_like_ssh() {

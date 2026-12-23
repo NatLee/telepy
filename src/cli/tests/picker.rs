@@ -50,6 +50,8 @@ fn asked(tunnels: Vec<Value>, slow: Duration) -> (String, Arc<Mutex<Vec<String>>
                 let (status, body) = if path.starts_with("/api/reverse/server/dashboard") {
                     std::thread::sleep(slow);
                     ("200 OK", json!({ "tunnels": tunnels, "latency": { "7001": 8.0 } }))
+                } else if path == "/api/auth/user/profile" {
+                    ("200 OK", json!({ "id": 7, "username": "nat" }))
                 } else if path == "/api/reverse/server/2/usernames" {
                     ("200 OK", json!({ "usernames": [{ "id": 1, "username": "admin" }, { "id": 2, "username": "backup" }] }))
                 } else if path.ends_with("/usernames") {
@@ -96,7 +98,11 @@ fn window(cols: u16, rows: u16) -> libc::winsize {
 
 impl Terminal {
     fn open(url: &str, args: &[&str], more: &[(&str, &str)]) -> Self {
-        let home = tempfile::tempdir().unwrap();
+        Self::open_in(tempfile::tempdir().unwrap(), url, args, more)
+    }
+
+    /// 同 [`Self::open`]，家目錄是準備好的那一個。/ Like [`Self::open`], in a home that was prepared.
+    fn open_in(home: tempfile::TempDir, url: &str, args: &[&str], more: &[(&str, &str)]) -> Self {
         let (mut m, mut s) = (0, 0);
         let mut size = window(80, 24);
         // 一次開一個：macOS 的 openpty 用 ptsname 的共用緩衝區找自己的另一端，幾個執行緒同時開會拿錯或開不成。
@@ -171,7 +177,13 @@ impl Terminal {
     }
 
     /// 等它結束；回結束狀態與印過的字。終端機模式一定要還原。/ Wait for the end; the status and what was printed. The terminal's mode must be back.
-    fn end(mut self) -> (std::process::ExitStatus, String) {
+    fn end(self) -> (std::process::ExitStatus, String) {
+        let (status, said, _home) = self.end_at_home();
+        (status, said)
+    }
+
+    /// 同 [`Self::end`]，家目錄留著讓人看它寫了什麼。/ Like [`Self::end`], keeping the home so what it wrote can be looked at.
+    fn end_at_home(mut self) -> (std::process::ExitStatus, String, tempfile::TempDir) {
         let end = Instant::now() + Duration::from_secs(20);
         let status = loop {
             if let Some(s) = self.child.try_wait().unwrap() {
@@ -191,7 +203,7 @@ impl Terminal {
         for flag in ["echo", "icanon", "isig"] {
             assert!(mode.split([' ', ';']).any(|w| w == flag), "the terminal was left without {flag}: {mode:?}");
         }
-        (status, said.to_string())
+        (status, said.to_string(), self._home)
     }
 }
 
@@ -262,6 +274,133 @@ fn a_device_is_picked_with_the_keys_and_the_full_command_is_shown() {
     t.press("old\r");
     let (status, all) = t.end();
     assert!(status.success() && after_menu(&all).starts_with("→ telepy status old\n"), "{all:?}");
+}
+
+/// 這個人在這台伺服器的 ssh 設定檔（`telepy config install` 寫的那一個）在哪裡。/ Where this person's ssh file for this server is (the one `telepy config install` writes).
+fn managed_file(home: &std::path::Path, url: &str) -> std::path::PathBuf {
+    home.join(".ssh").join(telepy_cli::managed::DIR).join(telepy_cli::managed::file_name(url, 7))
+}
+
+/// 一個家目錄，裡面有 `telepy config install` 會寫出來的檔：這幾條通道，`nas` 有兩個主機名。
+/// A home holding the file `telepy config install` would have written: these tunnels, `nas` with two host names.
+fn installed(url: &str, tunnels: &[(i64, &str)]) -> tempfile::TempDir {
+    use telepy_cli::managed::{render, Accounts, Entry, Header};
+    let home = tempfile::tempdir().unwrap();
+    let mut header = Header::new(url, 7, "nat", "auto");
+    header.alias = "srv".to_string();
+    header.endpoint = Some(("127.0.0.1".to_string(), "2222".to_string()));
+    header.tunnels = tunnels.iter().map(|(id, name)| Entry { id: *id, name: name.to_string(), accounts: Accounts::All }).collect();
+    let block = |alias: &str, lines: &str| format!("# >>> telepy {alias} >>>\nHost {alias}\n{lines}# <<< telepy {alias} <<<\n");
+    let mut body = block("srv", "    HostName 127.0.0.1\n    Port 2222\n    User telepy\n");
+    for (id, name) in tunnels {
+        let hosts = if *name == "nas" { vec![name.to_string(), format!("{name}-backup")] } else { vec![name.to_string()] };
+        for host in hosts {
+            body.push_str(&block(&host, &format!("    HostKeyAlias srv-device-{id}\n    ProxyCommand ssh -W %h:%p srv\n")));
+        }
+    }
+    let file = managed_file(home.path(), url);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, render(&header, &body)).unwrap();
+    home
+}
+
+/// `config remove` / `config install` 沒說哪幾條：勾出來，印出完整的指令，然後照那條指令做。
+/// `config remove` / `config install` without tunnels: they are ticked, the full command is printed, and that command is what runs.
+#[test]
+fn tunnels_are_ticked_for_config_remove_and_install() {
+    let url = devices();
+    let all_three = [(1, "box"), (2, "nas"), (3, "old")];
+    // 拿掉兩條：空白鍵勾、往下、再勾；檔裡只剩沒勾的那一條。/ Two go: Space, down, Space; the file keeps the one not ticked.
+    let home = installed(&url, &all_three);
+    let file = managed_file(home.path(), &url);
+    let mut t = Terminal::open_in(home, &url, &["config", "remove"], &[]);
+    t.wait_for("Take tunnels out of your ssh config");
+    t.wait_for("nas, nas-backup");
+    t.press(" ");
+    t.wait_for("Enter remove 1");
+    t.press(&format!("{DOWN}{DOWN} "));
+    t.wait_for("3 tunnels, 2 selected");
+    t.press("\r");
+    let (status, all, _home) = t.end_at_home();
+    let said = after_menu(&all);
+    assert!(status.success() && said.starts_with("→ telepy config remove box old\n✓ Removed box, old from"), "{all:?}");
+    let left = telepy_cli::managed::parse(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert!(left.intact && left.header.tunnels.iter().map(|e| e.name.as_str()).eq(["nas"]) && !left.body.contains("Host box") && left.body.contains("Host nas-backup"), "{}", left.body);
+
+    // 沒勾就按 Enter 不會拿反白的那一列：說要先勾。打主機名也找得到它的通道；別名 `rm` 照打的印。
+    // Enter with nothing ticked never takes the highlighted row: it says to tick first. A host name finds its tunnel; the alias `rm` is printed as typed.
+    let mut t = Terminal::open_in(installed(&url, &all_three), &url, &["config", "rm"], &[]);
+    t.wait_for("Esc cancel");
+    t.press("\r");
+    t.wait_for("Select with Space first");
+    t.press("backup");
+    t.wait_for("1 of 3 tunnels");
+    t.press(" \r");
+    let (status, all) = t.end();
+    assert!(status.success() && after_menu(&all).starts_with("→ telepy config rm nas\n✓ Removed nas (nas, nas-backup) from"), "{all:?}");
+
+    // 取消：什麼都沒動。/ Cancelled: nothing changed.
+    let home = installed(&url, &all_three);
+    let file = managed_file(home.path(), &url);
+    let before = std::fs::read_to_string(&file).unwrap();
+    let mut t = Terminal::open_in(home, &url, &["config", "remove"], &[]);
+    t.wait_for("Esc cancel");
+    t.press(" \x1b");
+    let (status, all, _home) = t.end_at_home();
+    assert!(status.code() == Some(130) && after_menu(&all).is_empty() && std::fs::read_to_string(&file).unwrap() == before, "{all:?}");
+
+    // install：已經在檔裡的排最後、勾不了；Ctrl+A 勾其餘的全部。假伺服器沒有 ssh 設定，到要設定那一步就停。
+    // install: what is in the file already comes last and can't be ticked; Ctrl+A ticks all the rest. The fake server has no ssh config, so it stops when asking for one.
+    let (url, paths) = asked(vec![tunnel(1, "box", "online"), tunnel(2, "nas", "online"), tunnel(3, "old", "offline")], Duration::ZERO);
+    let mut t = Terminal::open_in(installed(&url, &[(2, "nas")]), &url, &["--color", "always", "config", "install"], &[]);
+    t.wait_for("Choose tunnels for your ssh config");
+    t.wait_for("installed");
+    t.press("\x01");
+    t.wait_for("Enter install 2");
+    t.press("\r");
+    let (status, all) = t.end();
+    assert!(status.code() == Some(1) && after_menu(&all).starts_with("→ telepy --color always config install box old\n"), "{all:?}");
+    let paths = paths.lock().unwrap().clone();
+    assert_eq!(paths.iter().filter(|p| p.contains("/api/reverse/server/dashboard")).count(), 1, "the list is read once: {paths:?}");
+    // 整個檔重寫，所以先要的是已經在檔裡的那一條。/ The file is written whole, so the one already in it is asked for first.
+    assert_eq!(paths.last().map(String::as_str), Some("/tunnels/server/config/2"), "it went on to install: {paths:?}");
+
+    // 每一條都裝了：沒有東西可以勾，直接說。/ Everything is installed: nothing to tick, and that is said.
+    let url = devices();
+    let (status, all) = Terminal::open_in(installed(&url, &all_three), &url, &["config", "install"], &[]).end();
+    assert!(status.success() && all.contains("Every tunnel you can use is already in") && !all.contains(OPEN), "{all:?}");
+
+    // 已經裝過，這一行只是要換連接埠：照現在的範圍做下去，不出清單，也不是說一句「都在了」就當作做完。還有沒裝的通道
+    // 時也一樣，腳本裡也一樣。
+    // Installed already, and the line is there to change the port: it goes on with the scope as it is, with no list and
+    // without calling "all there" done. The same while tunnels are left to add, and the same from a script.
+    for there in [&all_three[..], &[(2, "nas")]] {
+        let (url, paths) = asked(vec![tunnel(1, "box", "online"), tunnel(2, "nas", "online"), tunnel(3, "old", "offline")], Duration::ZERO);
+        let (status, all) = Terminal::open_in(installed(&url, there), &url, &["config", "install", "--via", "web"], &[]).end();
+        let seen = paths.lock().unwrap().clone();
+        assert!(status.code() == Some(1) && !all.contains("already in") && !all.contains(OPEN) && seen.last().is_some_and(|p| p.starts_with("/tunnels/server/config/")), "{all:?} {seen:?}");
+        let o = command(&url, &["config", "install", "--via", "web"], installed(&url, there).path()).stdin(Stdio::null()).output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.code() == Some(1) && !err.contains("Name the tunnels") && err.contains("/tunnels/server/config/"), "{err}");
+    }
+
+    // 一條通道都沒有：說出來，不是一張空的清單。/ No tunnel at all: that is said, not shown as an empty list.
+    let nobody = server(Vec::new(), Duration::ZERO);
+    for args in [&["config", "install"][..], &["config", "install", "--file", "/nonexistent/own.conf"]] {
+        let (status, all) = Terminal::open(&nobody, args, &[]).end();
+        assert!(status.code() == Some(1) && all.contains("There are no tunnels you can use.") && !all.contains(OPEN), "{args:?}: {all:?}");
+    }
+
+    // `--file`：一樣勾，檔裡有什麼不影響清單。/ `--file`: ticked the same way; what a file holds doesn't change the list.
+    let home = installed(&url, &all_three);
+    let own = home.path().join("own.conf");
+    let mut t = Terminal::open_in(home, &url, &["config", "install", "--file", own.to_str().unwrap()], &[]);
+    t.wait_for("○ offline");
+    t.press("o");
+    t.wait_for("2 of 3 tunnels");
+    t.press(&format!("{DOWN} \r"));
+    let (status, all) = t.end();
+    assert!(status.code() == Some(1) && after_menu(&all).starts_with("→ telepy config install old --file "), "{all:?}");
 }
 
 /// 一個指令只讀一次通道清單：選完、問完帳號，或自己先查過通道（`forward`、`vpn`）之後，不再向伺服器要一次。
@@ -401,6 +540,8 @@ fn scripts_never_see_the_menu() {
         (&["status"], 1, "Name a tunnel. You can use: box, nas, old"),
         (&["vpn"], 1, "Name a tunnel. You can use: box, nas, old"),
         (&["ssh", "nas"], 1, "'nas' has several accounts; pick one with nas@<account>: admin, backup"),
+        (&["config", "install"], 1, "Name the tunnels to install, or pass --all."),
+        (&["config", "install", "--file", "/nonexistent/x"], 1, "Name the tunnels to install, or pass --all."),
     ] {
         let o = command(&url, args, home.path()).stdin(Stdio::null()).output().unwrap();
         let err = String::from_utf8_lossy(&o.stderr);
@@ -416,6 +557,14 @@ fn scripts_never_see_the_menu() {
     }
     let (status, all) = Terminal::open(&url, &["status", "--json"], &[]).end();
     assert!(status.code() == Some(1) && !all.contains("Choose"), "{all:?}");
+    // `config remove`：檔在那裡，但不能問。/ `config remove`: the file is there, but nobody can be asked.
+    let o = command(&url, &["config", "remove"], installed(&url, &[(1, "box")]).path()).stdin(Stdio::null()).output().unwrap();
+    assert!(o.status.code() == Some(1) && String::from_utf8_lossy(&o.stderr).contains("Name the tunnels to remove, or pass --all."), "{o:?}");
+    for (more, flag) in [(&[("CI", "true")][..], None), (&[("TELEPY_PLAIN", "1")], None), (&[], Some("--plain"))] {
+        let args: Vec<&str> = ["config", "remove"].into_iter().chain(flag).collect();
+        let (status, all) = Terminal::open_in(installed(&url, &[(1, "box")]), &url, &args, more).end();
+        assert!(status.code() == Some(1) && all.contains("Name the tunnels to remove, or pass --all.") && !all.contains(OPEN), "{more:?}: {all:?}");
+    }
     // 打錯的名稱是錯誤，不是選單。/ A mistyped name is an error, not a menu.
     let (status, all) = Terminal::open(&url, &["ssh", "bax"], &[]).end();
     assert!(status.code() == Some(1) && all.contains("No tunnel called 'bax'") && !all.contains("Choose"), "{all:?}");
