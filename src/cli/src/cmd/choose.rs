@@ -469,9 +469,11 @@ fn put_together(args: &[String], how: &Spellings, typed: Option<&str>, picked: &
     let place = command.map_or(0, |c| c.saturating_add(1)).min(out.len());
     let words = picked.iter().map(|(raw, text)| (raw.clone(), shell_word(text)));
     match named {
-        // `telepy forward -- nas`：選的字裡有選項，要在 `--` 前面；打的那個在它後面，拿掉。
-        // `telepy forward -- nas`: among the picked words are options, which go before the `--`; the typed one after it is taken out.
-        Some(n) if plain_after.is_some_and(|dashes| dashes < n) => {
+        // `telepy forward -- nas`：選的字裡有選項，要在 `--` 前面；打的那個在它後面，拿掉。打的字照用而且以 `-` 開頭的
+        // （`run -- -disk`）就是要留在 `--` 後面。
+        // `telepy forward -- nas`: among the picked words are options, which go before the `--`; the typed one after it is
+        // taken out. A typed word that is kept and begins with `-` (`run -- -disk`) has to stay behind the `--`.
+        Some(n) if plain_after.is_some_and(|dashes| dashes < n) && !picked.iter().any(|(raw, _)| raw.starts_with('-') && typed == Some(raw.as_str())) => {
             drop(out.splice(n..n.saturating_add(1).min(out.len()), []));
             drop(out.splice(place..place, words));
         }
@@ -593,6 +595,9 @@ mod tests {
         for (args, path, picked, want) in [
             (&["config", "remove"][..], &["config", "remove"][..], &["nas", "web 1"][..], "telepy config remove nas 'web 1'"),
             (&["config", "rm"], &["config", "remove"], &["nas"], "telepy config rm nas"),
+            // 打的字照用、又以 `-` 開頭：留在 `--` 後面，照打才讀得回來。/ A typed word kept that begins with `-` stays behind the `--`, so the line reads back when typed.
+            (&["run", "--", "-disk"], &["run"], &["-disk", "box"], "telepy run -- -disk box"),
+            (&["run", "--", "disk"], &["run"], &["disk", "box"], "telepy run disk box"),
             (&["--server", "https://t", "config", "install", "--file", "x", "--via", "web"], &["config", "install"], &["a", "b"], "telepy --server https://t config install a b --file x --via web"),
             (&["config", "install", "--file", "install", "--print"], &["config", "install"], &["a"], "telepy config install a --file install --print"),
             (&["--server", "config", "config", "remove"], &["config", "remove"], &["nas"], "telepy --server config config remove nas"),
@@ -600,7 +605,8 @@ mod tests {
         ] {
             let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
             let picked: Vec<String> = picked.iter().map(|a| a.to_string()).collect();
-            let got = reusable(&args, &spellings(path), None, &picked);
+            let typed = args.iter().skip_while(|a| *a != "--").nth(1).map(String::as_str);
+            let got = reusable(&args, &spellings(path), typed, &picked);
             assert_eq!(if cfg!(windows) { got.replace('"', "'") } else { got }, want);
         }
     }
