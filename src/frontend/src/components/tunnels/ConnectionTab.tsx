@@ -138,7 +138,7 @@ export function ConnectionTab({ tunnel, active, manager, onChanged, onConnect }:
                         ) : (
                             <Callout tone="info">
                                 <p>{t(switchBlockKey(v.switch?.blocker))}</p>
-                                {(v.switch?.blocker === "not_surveyed" || v.switch?.blocker === "no_process") && (
+                                {(v.switch?.blocker === "not_surveyed" || v.switch?.blocker === "look_failed" || v.switch?.blocker === "no_process") && (
                                     <Button type="button" size="sm" variant="outline" className="mt-2" onClick={() => void d.survey()} disabled={!v.online || busy}>
                                         {d.surveying ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />} {t("deviceInstall.check")}
                                     </Button>

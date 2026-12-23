@@ -636,6 +636,10 @@ pub(crate) struct DeleteOptions {
     pub(crate) revoke_grant_ids: Option<String>,
     /// 也把裝置上跑這條隧道的服務移除（每種安裝方式都試）。/ Also remove the tunnel's service from the device.
     pub(crate) remove_service: Option<bool>,
+    /// 看裝置時斷了、也沒有找到可以停的服務：停下來，什麼都不從 Telepy 刪（409 `device_not_seen`）。沒帶 = 照刪（舊的
+    /// client 不會問人）。/ When the look at the device broke off with no service found to stop: stop there, with nothing
+    /// deleted from Telepy (409 `device_not_seen`). Omitted = delete all the same (older clients cannot ask).
+    pub(crate) stop_when_unseen: Option<bool>,
 }
 
 #[utoipa::path(delete, path = "/api/reverse/server/keys/{id}", tag = "Reverse Server Keys", security(("bearer" = [])), params(
@@ -644,7 +648,8 @@ pub(crate) struct DeleteOptions {
     ("revoke_grants" = Option<bool>, Query, description = "Revoke the MCP authorizations restricted to this tunnel alone (default false; the tunnel is always dropped from restricted authorizations)"),
     ("revoke_grant_ids" = Option<String>, Query, description = "Comma-separated grant ids from the delete check to revoke entirely; only those with can_revoke (your own, admins, or limited to this tunnel) are honoured"),
     ("remove_service" = Option<bool>, Query, description = "Also remove what runs the tunnel on the device (one-command install, systemd, launchd, cron / background loop, Docker, ssh / autossh scripts, Windows tasks / services / loops) with its files and logs; every login account is tried, root first (default false; needs the device online)"),
-), responses((status = 200, description = "Deleted (usernames, shares, LAN hosts cascade; AI sessions closed; the device is disconnected). Body = what was cleaned up", body = super::schemas::TunnelDeleteReport), (status = 403, description = "Needs ADMIN / owner", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
+    ("stop_when_unseen" = Option<bool>, Query, description = "When the look at the device breaks off (dropped, no answer, timed out) with no service found to stop, stop with 409 `device_not_seen` and nothing deleted from Telepy, instead of deleting all the same (default false)"),
+), responses((status = 200, description = "Deleted (usernames, shares, LAN hosts cascade; AI sessions closed; the device is disconnected). Body = what was cleaned up", body = super::schemas::TunnelDeleteReport), (status = 403, description = "Needs ADMIN / owner", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "`device_not_seen` (with `stop_when_unseen`): nothing was deleted from Telepy; `accounts` says where each look broke off", body = super::schemas::ErrorBody)))]
 async fn destroy(State(state): State<AppState>, AuthUser(user): AuthUser, d: crate::auth::extractor::Delegated, Path(id): Path<i64>, Query(opts): Query<DeleteOptions>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     // 一兩分鐘的事：在自己的 task 裡做完，前面的代理放棄這個請求也不會停在半路（見 `super::detached`）。
     // A minute or two of work: it runs to the end even when a proxy in front gives up on the request.
@@ -673,6 +678,20 @@ fn step_up_refusal(t: &Tunnel, by: DeletedBy) -> ApiResult<()> {
         ));
     }
     Ok(())
+}
+
+/// 看裝置時斷了：通道還在，說出是哪個帳號、斷在哪，由人決定再試還是照刪。/ The look at the device broke off: the tunnel
+/// is still there; which account and where it broke off, for a person to decide between another try and deleting anyway.
+fn not_seen(t: &Tunnel, why: &str, p: &crate::tunnel_service::Prepared) -> ApiError {
+    let accounts: Vec<Value> = p.interrupted().iter().map(|a| json!({ "account": a.account, "error": a.error })).collect();
+    ApiError::new(
+        StatusCode::CONFLICT,
+        json!({
+            "error": format!("\"{}\" was not deleted: Telepy could not finish looking at the device ({why}), so what runs the tunnel may still be there.", t.host_friendly_name),
+            "code": "device_not_seen",
+            "accounts": accounts,
+        }),
+    )
 }
 
 /// 刪除本身（REST 與 MCP 的 `delete_tunnel` 共用；兩邊都讓它在自己的 task 裡跑到完）。/ The delete itself, shared by REST
@@ -729,7 +748,19 @@ pub(crate) async fn destroy_now(state: &AppState, user: &User, id: i64, opts: De
                 Some(p) => {
                     let (found, errors, tried) = p.summary();
                     let outcome = if errors > 0 && errors == tried { "failed" } else if errors > 0 || found == 0 { "warn" } else { "done" };
-                    steps.end("service", outcome, json!({ "found": found, "errors": errors }));
+                    let unseen = p.unseen();
+                    let mut said = json!({ "found": found, "errors": errors });
+                    if unseen.is_some() {
+                        said.put("reason", json!("look_failed"));
+                    }
+                    steps.end("service", outcome, said);
+                    // 已經叫它別等裝置了：不再問。/ Told not to wait for the device already: not asked again.
+                    if let (Some(why), Some(true), false) = (unseen, opts.stop_when_unseen, operation.skipped()) {
+                        let refusal = not_seen(&t, &why, &p);
+                        // 先放掉這條通道，才叫頁面重新讀。/ Let the tunnel go, then have the pages read again.
+                        crate::device_install::finish(&state, operation).await;
+                        return Err(refusal);
+                    }
                     Some(p)
                 }
                 None => {

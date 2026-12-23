@@ -530,3 +530,55 @@ async fn a_survey_finishes_although_a_program_on_the_device_never_answers() {
     assert!(survey.contains("did not answer within 15 s"), "the slow engine is reported: {survey}");
     assert!(survey.contains("stopped looking for downloaded tunnel scripts"), "the stuck folder is reported: {survey}");
 }
+
+/// 看裝置看到一半斷了：會問人的 client（`stop_when_unseen`）得到 409，通道還在、那條通道也放開了；沒帶的（舊的 client）照刪，
+/// 但報告說這步沒看完，不說「找不到」。登入被拒的帳號再試也一樣，不拿來問人；別的帳號上找到服務了（會停掉它）也不問。
+/// The look at the device breaks off: a client that can ask (`stop_when_unseen`) gets a 409 with the tunnel still there and
+/// free again; one that does not say so (an older client) deletes, with a report that says the look was not finished
+/// rather than "nothing found". An account whose login is refused stays so however often it is tried: nobody is asked.
+/// Nor when the service was found on another account: it is stopped there.
+#[tokio::test]
+async fn a_delete_asks_when_the_look_at_the_device_broke_off() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let opts = common::lab::MachineOpts { shell: true, ..Default::default() };
+    let boxm = lab.machine_with("box", &[("pi", &[&lab.service]), ("amy", &[&lab.service])], opts).await;
+    let dev = lab.device_requesting(&alice, "box", &boxm, 0).await;
+    lab.username(&alice, &dev, "pi").await;
+    let id = dev.tunnel_id;
+    boxm.set_drops(&["pi"]);
+    let there = async || db::tunnels::by_id(&lab.app.state.db, id).await.unwrap().is_some();
+
+    let mut rx = lab.app.state.hub.subscribe_user(alice.id);
+    let url = format!("/api/reverse/server/keys/{id}?remove_device_keys=true&remove_service=true");
+    for attempt in 1..=2 {
+        let r = lab.app.delete(&format!("{url}&stop_when_unseen=true"), Some(&alice.token)).await;
+        assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::CONFLICT, Some("device_not_seen")), "attempt {attempt} (the first one let the tunnel go): {}", r.text);
+        let accounts = r.json["accounts"].as_array().unwrap();
+        assert!(accounts.len() == 1 && accounts[0]["account"] == "pi" && accounts[0]["error"].as_str().unwrap().contains("dropped"), "{}", r.text);
+        assert!(r.json["error"].as_str().unwrap().contains("was not deleted") && there().await, "{}", r.text);
+        assert_eq!(progress(&mut rx, id), pairs(&[("service", "active"), ("service", "failed")]), "nothing after the look");
+    }
+
+    let r = lab.app.delete(&url, Some(&alice.token)).await;
+    assert_eq!((r.status, r.json["deleted"].as_bool()), (StatusCode::OK, Some(true)), "{}", r.text);
+    let looked = &r.json["steps"][0];
+    assert_eq!((looked["step"].as_str(), looked["state"].as_str(), looked["reason"].as_str()), (Some("service"), Some("failed"), Some("look_failed")), "{}", r.json["steps"]);
+    assert!(r.json["service"]["accounts"][0]["interrupted"] == true && !there().await, "{}", r.text);
+
+    let refused = lab.device_requesting(&alice, "box-refused", &boxm, 0).await;
+    lab.username(&alice, &refused, "nobody-here").await;
+    let r = lab.app.delete(&format!("/api/reverse/server/keys/{}?remove_service=true&stop_when_unseen=true", refused.tunnel_id), Some(&alice.token)).await;
+    assert_eq!(r.status, StatusCode::OK, "a refused login is not asked about: {}", r.text);
+    assert!(r.json["steps"][0]["state"] == "failed" && r.json["steps"][0].get("reason").is_none(), "{}", r.json["steps"]);
+
+    boxm.set_drops(&["amy"]);
+    let half = lab.device_requesting(&alice, "box-half", &boxm, 0).await;
+    for user in ["pi", "amy"] {
+        lab.username(&alice, &half, user).await;
+    }
+    let r = lab.app.delete(&format!("/api/reverse/server/keys/{}?remove_service=true&stop_when_unseen=true", half.tunnel_id), Some(&alice.token)).await;
+    let steps = &r.json["steps"];
+    assert_eq!((r.status, steps[0]["errors"].as_i64(), steps[2]["state"].as_str()), (StatusCode::OK, Some(1), Some("done")), "found on one account, stopped there: {}", r.text);
+    assert!(steps[0].get("reason").is_none(), "{steps}");
+}

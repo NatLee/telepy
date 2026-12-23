@@ -68,7 +68,7 @@
 | `telepy rejoin <tunnel> --here` | 同じことをこのコンピューターで行う。そのトンネルのデバイスであること。先に確認し（`--yes` で省略）、SSH 接続の中では拒否 | `tunnels:join` |
 | `telepy rejoin <tunnel> --now` | Telepy がトンネル経由でデバイス上で追加し直しを実行（所有者のみ、Linux、OpenWrt、Windows）。再試行なし | `tunnels:join`、`ssh:exec` |
 | `telepy rejoin <tunnel> --print` | そのトンネルを、そのトンネル自身の鍵でデバイスに設定し直すコマンド（所有者のみ）。`--no-sudo`、`--docker`、`--compose`、`--windows`、`--openwrt` のいずれか、`--wait`、`--json` | `tunnels:join` |
-| `telepy rm <tunnel>` | トンネルを完全に削除します。一緒に消えるものを表示し、トンネル名の入力を求めます。デバイスが接続中なら先にデバイスを片付けます。`--yes`、`--keep-device`、`--revoke-apps`、`--json` | `tunnels:delete` |
+| `telepy rm <tunnel>` | トンネルを完全に削除します。一緒に消えるものを表示し、トンネル名の入力を求めます。デバイスが接続中なら先にデバイスを片付け、確認が途中で途切れたときはもう一度たずねます。`--yes`、`--keep-device`、`--revoke-apps`、`--json` | `tunnels:delete` |
 | `telepy doctor` | サーバー、サインイン、スコープ、有効期限、手元の ssh ツール、バージョンを確認。`--json` | — |
 | `telepy language [en\|zh-TW\|ja\|auto]` | telepy が話す言語。省くとメニューから選べます（パイプではいまの言語のコード）。`auto` はこのコンピューターに合わせます。サインイン不要 | — |
 | `telepy update` | telepy を更新。`--check`、`--to <version>` | — |

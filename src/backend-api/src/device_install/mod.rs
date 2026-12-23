@@ -80,6 +80,10 @@ pub async fn finish(state: &AppState, operation: Operation) {
     notify(state, &tunnel, json!({})).await;
 }
 
+/// 盤點失敗的原因結尾有這句 = 看到一半斷了，再試一次可能就好（`view` 靠它分辨）。/ A failed survey's reason ending in this
+/// broke off and may work on another try (`view` tells by it).
+const TRY_AGAIN: &str = "; try again";
+
 /// 盤點並記下。全部帳號都失敗時只記錯誤（保留上次看到的）。/ Survey and record; when every account fails only the error is kept.
 pub async fn survey_and_record(state: &AppState, tunnel: &Tunnel) -> Result<Vec<AccountResult>, String> {
     db::device_install::ensure(&state.db, tunnel.id).await.map_err(|e| format!("{e:#}"))?;
@@ -92,7 +96,9 @@ pub async fn survey_and_record(state: &AppState, tunnel: &Tunnel) -> Result<Vec<
     }
     let results = tunnel_service::survey(state, tunnel, &accounts).await;
     let ok = results.iter().any(|a| a.error.is_none() && a.platform.is_some());
-    let error = if ok { None } else { results.iter().find_map(|a| a.error.clone()).or_else(|| Some("no account could be surveyed".into())) };
+    // 看到一半斷了的先說（再試一次可能就好），其他的錯誤再試也一樣。/ A look that broke off is said first (another try may
+    // do); the other errors stay as they are however often it is tried.
+    let error = if ok { None } else { tunnel_service::broke_off(&results).map(|why| format!("{why}{TRY_AGAIN}")).or_else(|| results.iter().find_map(|a| a.error.clone())).or_else(|| Some("no account could be surveyed".into())) };
     let json = serde_json::to_string(&results).unwrap_or_else(|_| "[]".into());
     let _ = db::device_install::record_survey(&state.db, tunnel.id, ok.then_some(json.as_str()), error.as_deref()).await;
     notify(state, tunnel, json!({})).await;
@@ -155,8 +161,14 @@ pub async fn view(state: &AppState, tunnel: &Tunnel) -> sqlx::Result<Value> {
     let older = plan::older_services(&parts);
     let earlier = plan::earlier_services(&parts);
     let extra = plan::extra_services(&parts);
-    let planned = plan::plan(&survey, &names);
-    let tidy = match plan::tidy_check(&survey, &names) {
+    // 看過但沒看成（上一次盤點失敗，也沒有更早的可用）：不說「還沒看過」。/ Looked at, but the look failed and nothing
+    // earlier is known: not "not looked at yet".
+    // （登入被拒也有 `survey_error`，但再看一次也一樣：不算。）/ (A refused login leaves a `survey_error` too, but another
+    // look changes nothing: not counted.)
+    let not_surveyed = if row.as_ref().and_then(|r| r.survey_error.as_deref()).is_some_and(|e| e.ends_with(TRY_AGAIN)) { plan::Blocker::LookFailed } else { plan::Blocker::NotSurveyed };
+    let said = |b: plan::Blocker| if b == plan::Blocker::NotSurveyed { not_surveyed } else { b };
+    let planned = plan::plan(&survey, &names).map_err(said);
+    let tidy = match plan::tidy_check(&survey, &names).map_err(said) {
         Ok(names) => json!({ "possible": true, "blocker": null, "names": names }),
         Err(b) => json!({ "possible": false, "blocker": b, "names": extra }),
     };
@@ -170,7 +182,7 @@ pub async fn view(state: &AppState, tunnel: &Tunnel) -> sqlx::Result<Value> {
         None if container => json!({ "possible": false, "blocker": plan::Blocker::Container, "way_in": tunnel.way_in }),
         Some(Ok(w)) => json!({ "possible": true, "blocker": null, "way_in": tunnel.way_in, "old": [windows::task_name(&w.old_id)] }),
         Some(Err(b)) => json!({ "possible": false, "blocker": b, "way_in": tunnel.way_in }),
-        None => match plan::plan(&survey, &Names::new("switchprobe")) {
+        None => match plan::plan(&survey, &Names::new("switchprobe")).map_err(said) {
         Ok(p) if p.spec.dbclient => json!({ "possible": false, "blocker": plan::Blocker::Dbclient, "way_in": tunnel.way_in }),
         Ok(p) => json!({ "possible": true, "blocker": null, "way_in": tunnel.way_in, "old": p.old }),
         Err(b) => json!({ "possible": false, "blocker": b, "way_in": tunnel.way_in }),
@@ -196,7 +208,7 @@ pub async fn view(state: &AppState, tunnel: &Tunnel) -> sqlx::Result<Value> {
     } else if container {
         json!({ "possible": false, "blocker": plan::Blocker::Container })
     } else if !seen {
-        json!({ "possible": false, "blocker": plan::Blocker::NotSurveyed })
+        json!({ "possible": false, "blocker": not_surveyed })
     } else if !extra.is_empty() {
         // 多出來的那份先拿掉：用新代號排計畫時分不出哪個才是現在的。/ An extra copy goes first: a plan under a fresh
         // id cannot tell which one is the current service.
@@ -480,8 +492,8 @@ async fn replace_owned(state: &AppState, tunnel: &Tunnel, by: &str, switch: Opti
         win_plan = match windows::plan_switch(&survey, &current) {
             Ok(w) => w,
             Err(b) => {
-                let code = serde_json::to_value(b).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
-                return Ok(run.fail("survey", &code, format!("the service cannot be replaced automatically: {code}")).await);
+                let (code, why) = refusal(b, &survey, "the service cannot be replaced automatically");
+                return Ok(run.fail("survey", &code, why).await);
             }
         };
         match install_windows(&mut run, sw, &win_plan, &id).await {
@@ -497,8 +509,8 @@ async fn replace_owned(state: &AppState, tunnel: &Tunnel, by: &str, switch: Opti
         let mut p = match plan::plan(&survey, &names) {
             Ok(p) => p,
             Err(b) => {
-                let code = serde_json::to_value(b).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
-                return Ok(run.fail("survey", &code, format!("the service cannot be replaced automatically: {code}")).await);
+                let (code, why) = refusal(b, &survey, "the service cannot be replaced automatically");
+                return Ok(run.fail("survey", &code, why).await);
             }
         };
         p.gateway_user = state.config.gateway_user.clone();
@@ -722,6 +734,17 @@ pub async fn tidy(state: &AppState, tunnel: &Tunnel, by: &str) -> Result<Report,
     done
 }
 
+/// 計畫被擋下時的代碼與說明；看到一半斷了就說斷在哪。/ A refused plan's code and its detail; a look that broke off says
+/// where.
+fn refusal(b: plan::Blocker, survey: &[AccountResult], what: &str) -> (String, String) {
+    let code = serde_json::to_value(b).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
+    let why = match tunnel_service::broke_off(survey) {
+        Some(why) if b == plan::Blocker::LookFailed => format!("{why}; nothing was changed, try again"),
+        _ => format!("{what}: {code}"),
+    };
+    (code, why)
+}
+
 async fn tidy_owned(state: &AppState, tunnel: &Tunnel, by: &str) -> Result<Report, NotDone> {
     if !online(state, tunnel) {
         return Err(NotDone::Offline);
@@ -746,8 +769,8 @@ async fn tidy_owned(state: &AppState, tunnel: &Tunnel, by: &str) -> Result<Repor
     let extra = match plan::tidy_check(&survey, &names) {
         Ok(e) => e,
         Err(b) => {
-            let code = serde_json::to_value(b).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
-            return Ok(run.fail("survey", &code, format!("nothing to remove automatically: {code}")).await);
+            let (code, why) = refusal(b, &survey, "nothing to remove automatically");
+            return Ok(run.fail("survey", &code, why).await);
         }
     };
     run.report.old = extra.clone();
@@ -1169,7 +1192,7 @@ async fn carrier_run(state: &AppState, tunnel: &Tunnel) -> CarrierResult {
     if survey.is_empty() {
         match survey_and_record(state, tunnel).await {
             Ok(s) => survey = s,
-            Err(_) => return skipped(carrier::Skip::NotSurveyed),
+            Err(e) => return skipped(if e.ends_with(TRY_AGAIN) { carrier::Skip::LookFailed } else { carrier::Skip::NotSurveyed }),
         }
     }
     let install_id = row.as_ref().map(|r| r.install_id.clone()).unwrap_or_default();

@@ -286,8 +286,27 @@ pub(crate) fn rm_cmd(mut api: Api, a: RmArgs) -> Result<i32> {
         }
     }
     let on_device = !a.keep_device;
-    let path = format!("/api/reverse/server/keys/{id}?remove_device_keys={on_device}&remove_service={on_device}&revoke_grants={}", a.revoke_apps);
-    let sent = ui::wait(&tr!("Deleting {name}"), || api.json_timeout(Method::DELETE, &path, None, Some(DELETE_TIMEOUT)));
+    let send = |stop_when_unseen: bool| {
+        let path = format!("/api/reverse/server/keys/{id}?remove_device_keys={on_device}&remove_service={on_device}&revoke_grants={}&stop_when_unseen={stop_when_unseen}", a.revoke_apps);
+        ui::wait(&tr!("Deleting {name}"), || api.json_timeout(Method::DELETE, &path, None, Some(DELETE_TIMEOUT)))
+    };
+    // 看裝置時斷了，不知道服務還在不在：先問要不要照刪。`--yes` 說了不要問，就照刪（報告會說沒看成）。
+    // The look at the device broke off, so nobody knows whether the service is there: ask before deleting anyway.
+    // `--yes` said not to ask, so it goes on (the report says that the device was not seen).
+    let mut sent = send(!a.yes);
+    if let Some(accounts) = sent.as_ref().err().and_then(unseen) {
+        ui::say(ui::Mark::Warn, ts!("Telepy could not finish looking at the device, so the tunnel is not deleted yet:"));
+        for (account, why) in &accounts {
+            ui::say(ui::Mark::Off, &format!("{account}: {why}"));
+        }
+        match uninstall_cmd::ask(&tr!("Delete {name} anyway? What runs the tunnel may stay on the device. [y/N] ")).as_deref() {
+            Some("y" | "yes") => sent = send(false),
+            _ => {
+                ui::say(ui::Mark::Off, &tr!("{name} is still there. To try again: telepy rm {raw}"));
+                return Ok(1);
+            }
+        }
+    }
     let report = match sent {
         Ok(report) => report,
         // 被拒絕（403、404、409…）就是沒刪；根本沒送到（連不上、查不到名稱）也是。/ A refusal (403, 404, 409…) means
@@ -327,6 +346,13 @@ pub(crate) fn rm_cmd(mut api: Api, a: RmArgs) -> Result<i32> {
         ui::say(ui::Mark::Off, &if left == 1 { tr!("{left} key Telepy installed is still on the device: remove it from authorized_keys there by hand.") } else { tr!("{left} keys Telepy installed are still on the device: remove them from authorized_keys there by hand.") });
     }
     Ok(0)
+}
+
+/// Telepy 看裝置時斷了、停下來沒有刪：哪些帳號、斷在哪。別的錯誤 = None。純函式。/ Telepy stopped without deleting because
+/// its look at the device broke off: which accounts, and where. None for any other error. Pure.
+fn unseen(e: &anyhow::Error) -> Option<Vec<(String, String)>> {
+    let h = e.downcast_ref::<api::HttpError>().filter(|h| h.status == 409 && s(&h.body, "code") == "device_not_seen")?;
+    Some(h.body.at("accounts").as_array().map(|all| all.iter().map(|a| (s(a, "account").to_string(), s(a, "error").to_string())).collect()).unwrap_or_default())
 }
 
 /// 刪除的請求出錯之後，伺服器上的刪除可能還在跑嗎：前面的代理等不及（502 / 504 / 52x）或送出之後連線斷了、逾時 = 可能；
@@ -389,6 +415,20 @@ mod tests {
                 assert!(text.as_deref().unwrap_or_default().contains(say), "{say:?} in {text:?}");
             }
         }
+    }
+
+    /// 只有「看裝置時斷了」才問要不要照刪；別的 409（正在刪、正在換服務）照一般的錯誤說。
+    /// Only a look that broke off asks about deleting anyway; any other 409 (being deleted, being switched) is an error.
+    #[test]
+    fn only_a_look_that_broke_off_asks_about_deleting_anyway() {
+        let http = |status: u16, body: Value| anyhow::Error::from(api::HttpError { status, body });
+        let accounts = json!([{ "account": "pi", "error": "the connection to the device dropped" }]);
+        assert_eq!(unseen(&http(409, json!({ "code": "device_not_seen", "accounts": accounts }))), Some(vec![("pi".to_string(), "the connection to the device dropped".to_string())]));
+        assert_eq!(unseen(&http(409, json!({ "code": "device_not_seen" }))), Some(vec![]));
+        for (status, code) in [(409, "busy"), (502, "device_not_seen"), (404, "")] {
+            assert_eq!(unseen(&http(status, json!({ "code": code, "accounts": accounts }))), None, "{status} {code}");
+        }
+        assert_eq!(unseen(&anyhow!("no route")), None);
     }
 
     /// 刪除前給人看的：每一行只在有東西時出現；裝置那一行照「連著 / 離線 / 不動裝置」說不同的話。

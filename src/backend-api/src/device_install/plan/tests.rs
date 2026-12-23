@@ -49,7 +49,7 @@ fn item(kind: &str, what: &str, detail: &str) -> Item {
 fn account(name: &str, root: bool, items: Vec<Item>) -> AccountResult {
     let mut all = vec![item("platform", "Linux", &format!("{name} root={}", root as u8))];
     all.extend(items);
-    AccountResult { account: name.into(), platform: Some(Platform::Posix), os: Some("Linux".into()), items: all, error: None }
+    AccountResult { account: name.into(), platform: Some(Platform::Posix), os: Some("Linux".into()), items: all, error: None, interrupted: false }
 }
 
 const HDRE: &str = "4242 /usr/bin/ssh -N -o BatchMode=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/ssh/telepy_natlee_known_hosts -o HostKeyAlias=telepy-telepy.natlee.info-56767 -o IdentitiesOnly=yes -i /home/pi/.ssh/id_ed25519 -p 56767 -R *:0:localhost:22 telepy@telepy.natlee.info";
@@ -412,4 +412,44 @@ fn blockers_say_why() {
     let odd = HDRE.replace("-o ServerAliveInterval=30", "-o SetEnv=A=$(id)");
     let s = vec![account("root", true, vec![item("found", "systemd", "/etc/systemd/system/x.service"), item("found", "process", &odd), item("found", "owner", "4242 pi /home/pi")])];
     assert_eq!(plan(&s, &names), Err(Blocker::OddCommand));
+}
+
+/// 有帳號看到一半斷了：靠「沒看到」得出的原因一律變成 `LookFailed`；靠看到的東西得出的照舊。
+/// With an account whose look broke off, every reason drawn from something not being seen becomes `LookFailed`; one drawn
+/// from what was seen stays.
+#[test]
+fn what_was_not_seen_is_not_called_absent() {
+    let names = Names::new("k7m2q9xd");
+    let unit = |root: bool, more: Vec<Item>| {
+        let mut items = vec![item("found", "systemd", "/etc/systemd/system/telepy-natlee.service")];
+        items.extend(more);
+        vec![account("pi", root, items)]
+    };
+    let ssh = || item("found", "process", HDRE);
+    let owner = || item("found", "owner", "4242 pi /home/pi");
+    let windows = |items: Vec<Item>| vec![AccountResult { platform: Some(Platform::Windows), ..account("u", false, items) }];
+    let mut leftover = survey_router();
+    leftover[0].items[0] = item("platform", "Linux", "pi root=0");
+    leftover[0].items.insert(1, item("found", "process", "15185 /usr/bin/ssh -o UserKnownHostsFile=/root/.ssh/telepy-47xzwr2e.known_hosts -R 0:127.0.0.1:22 telepy@h"));
+    let router = Names::new("47xzwr2e");
+    let (rename, tidy) = (|s: &[AccountResult], n: &Names| plan(s, n).err(), |s: &[AccountResult], n: &Names| tidy_check(s, n).err());
+    type Check = fn(&[AccountResult], &Names) -> Option<Blocker>;
+    let cases: Vec<(&str, Check, &Names, Vec<AccountResult>, Blocker, bool)> = vec![
+        ("no account seen", rename, &names, vec![], Blocker::NotSurveyed, true),
+        ("no account seen, tidying", tidy, &names, vec![], Blocker::NotSurveyed, true),
+        ("no service", rename, &names, vec![account("pi", false, vec![])], Blocker::NothingToRename, true),
+        ("this install's own service", rename, &names, vec![account("pi", false, vec![item("found", "systemd-user", "/home/pi/.config/systemd/user/telepy-k7m2q9xd.service")])], Blocker::NothingToRename, false),
+        ("a service whose ssh was not found", rename, &names, unit(true, vec![]), Blocker::NoProcess, true),
+        ("an ssh whose owner was not found", rename, &names, unit(true, vec![ssh()]), Blocker::UnknownOwner, true),
+        ("no account with root", rename, &names, unit(false, vec![ssh(), owner()]), Blocker::NeedsRoot, true),
+        ("a command Telepy cannot read", rename, &names, unit(true, vec![item("found", "process", "5 autossh -M 0 telepy@h")]), Blocker::Unparsed, false),
+        ("no extra copy", tidy, &names, vec![account("pi", false, vec![])], Blocker::NothingExtra, true),
+        ("no extra copy on Windows", tidy, &names, windows(vec![]), Blocker::NothingExtra, true),
+        ("an extra copy that needs root", tidy, &router, leftover, Blocker::NeedsRoot, true),
+    ];
+    for (name, check, names, mut seen, whole, absent) in cases {
+        assert_eq!(check(&seen, names), Some(whole), "{name}");
+        seen.push(AccountResult { platform: None, os: None, error: Some("the connection dropped".into()), interrupted: true, ..account("amy", false, vec![]) });
+        assert_eq!(check(&seen, names), Some(if absent { Blocker::LookFailed } else { whole }), "{name}, with an account whose look broke off");
+    }
 }

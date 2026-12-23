@@ -55,7 +55,7 @@ async fn a_rejoin_run_is_refused_before_anything_runs() {
     let app = &lab.app;
     let alice = lab.user("alice").await;
     let bob = lab.user("bob").await;
-    let m = lab.machine_with("rr-mac", &[("pi", &[&lab.service])], MachineOpts { shell: true, ..Default::default() }).await;
+    let m = lab.machine_with("rr-mac", &[("pi", &[&lab.service]), ("amy", &[&lab.service])], MachineOpts { shell: true, ..Default::default() }).await;
     let home = m.account_home("pi");
     std::fs::create_dir_all(home.join(".ssh")).unwrap();
     // 這台說自己是 Mac：這一版只代跑 Linux 與 OpenWrt。/ This box says it is a Mac: Linux and OpenWrt only for now.
@@ -101,6 +101,19 @@ async fn a_rejoin_run_is_refused_before_anything_runs() {
         assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::CONFLICT, Some("platform")), "{}", r.text);
         assert!(r.text.contains("telepy rejoin rr-mac --print"), "{}", r.text);
     }
+    // 看到一半斷了：說斷在哪、再試一次，不說「看不出是哪個服務」。/ The look broke off: where, and try again; not "can't tell
+    // which service".
+    m.set_drops(&["pi"]);
+    let r = app.post(&path, Some(&alice.token), json!({})).await;
+    assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::BAD_GATEWAY, Some("survey_failed")), "{}", r.text);
+    assert!(r.text.contains("pi: the connection to the device dropped") && r.text.contains("try again"), "{}", r.text);
+    // 看得完的帳號已經說了是 Mac：另一個帳號斷了也照樣這麼說，再試不會變。/ The account seen through says it is a Mac:
+    // another one's look breaking off does not change that, and neither would another try.
+    lab.username(&alice, &dev, "amy").await;
+    m.set_drops(&["amy"]);
+    let r = app.post(&path, Some(&alice.token), json!({})).await;
+    assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::CONFLICT, Some("platform")), "{}", r.text);
+    m.set_drops(&[]);
     assert!(operation::changing(&tunnel) != Some(Kind::Service), "a refusal lets the tunnel go");
     lab.disconnect_device(&dev).await;
     let r = app.post(&path, Some(&alice.token), json!({})).await;

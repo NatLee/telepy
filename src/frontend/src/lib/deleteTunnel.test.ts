@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { DELETE_STEPS, deletePlan, deleteQuery, deleteSteps, deleteVerdict, deviceStateChanged, flowStates, planDiffers, stepLine, waitingOnDevice, type DeleteStepEvent } from "./deleteTunnel.ts";
+import { DELETE_STEPS, deletePlan, deleteQuery, deleteSteps, deleteVerdict, deviceStateChanged, flowStates, planDiffers, stepLine, unseenDevice, waitingOnDevice, type DeleteStepEvent } from "./deleteTunnel.ts";
 import { NOTIFICATION_ACTIONS } from "../types/notification.ts";
 import { activeNumber, countdown, stepViews } from "./progressSteps.ts";
 
@@ -134,8 +134,8 @@ test("the request carries what was chosen, whatever the check said when the dial
     // 開視窗時裝置離線、按下刪除前連回來：送出去的仍是「移除服務」，由伺服器在那一刻判斷。
     // Offline when the dialog opened, back before Delete was pressed: "remove the service" is still what is sent, and
     // the server judges at that moment.
-    assert.equal(deleteQuery({ removeDeviceKeys: true, removeService: true }, []).toString(), "remove_device_keys=true&remove_service=true&revoke_grants=false&revoke_grant_ids=");
-    assert.equal(deleteQuery({ removeDeviceKeys: false, removeService: false }, [4, 9]).toString(), "remove_device_keys=false&remove_service=false&revoke_grants=false&revoke_grant_ids=4%2C9");
+    assert.equal(deleteQuery({ removeDeviceKeys: true, removeService: true }, []).toString(), "remove_device_keys=true&remove_service=true&revoke_grants=false&revoke_grant_ids=&stop_when_unseen=true");
+    assert.equal(deleteQuery({ removeDeviceKeys: false, removeService: false }, [4, 9]).toString(), "remove_device_keys=false&remove_service=false&revoke_grants=false&revoke_grant_ids=4%2C9&stop_when_unseen=true");
 });
 
 test("an open dialog checks again when its own tunnel connects, drops or is removed on its device", () => {
@@ -158,4 +158,20 @@ test("an open dialog checks again when its own tunnel connects, drops or is remo
     assert.equal(planDiffers({ online: false }, { online: false, left_at: at }), true);
     assert.equal(planDiffers({ online: false, left_at: null }, { online: false }), false);
     assert.equal(planDiffers({ online: true }, { online: true, left_at: null }), false);
+});
+
+test("a look that broke off is asked about, and never read as nothing there", () => {
+    const options = { removeDeviceKeys: true, removeService: true };
+    assert.equal(deleteQuery(options, []).get("stop_when_unseen"), "true", "the first press lets the server stop and ask");
+    assert.equal(deleteQuery(options, [], true).get("stop_when_unseen"), "false", "deleting anyway does not ask again");
+    const accounts = [{ account: "pi", error: "the connection dropped" }];
+    assert.deepEqual(unseenDevice(409, { code: "device_not_seen", accounts }), accounts);
+    assert.deepEqual(unseenDevice(409, { code: "device_not_seen" }), []);
+    for (const [status, body] of [[409, { error: "busy" }], [500, { code: "device_not_seen" }], [409, null]] as const) assert.equal(unseenDevice(status, body), null);
+    for (const state of ["failed", "warn"] as const) {
+        const events = [ev("service", state, { found: 0, errors: 1, reason: "look_failed" }), ev("keys", "failed", { failed: 1 }), ev("stop", "warn", { reason: "not_found" }), ev("watch", "skipped", { reason: "not_stopped" }), ev("telepy", "done"), ev("disconnect", "done")];
+        const views = deleteSteps(true, true, events, "done");
+        assert.equal(stepLine(views[0], { keys: 0, lanHosts: 0 }).key, "deleteTunnel.line.serviceUnseen");
+        assert.deepEqual(deleteVerdict(views), { tone: "warning", key: "deleteTunnel.verdict.unseen" });
+    }
 });

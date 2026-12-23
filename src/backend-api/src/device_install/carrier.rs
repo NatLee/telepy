@@ -64,6 +64,18 @@ pub enum Skip {
     /// 在 Docker 容器裡跑：載體掛在容器裡，換檔案不會換到它；重新執行 Docker 的一行指令就是新的。/ Runs in a Docker
     /// container: the carrier is mounted there, so replacing the file does not reach it; the Docker command run again does.
     Container,
+    /// 有帳號看到一半斷了，載體沒看到：不能說它沒有。/ The look at an account broke off and no carrier was seen: not "there
+    /// is none".
+    LookFailed,
+}
+
+/// 沒看到載體：盤點有看到一半斷掉的帳號時，不能當成沒有。/ No carrier seen: not "none" while an account's look broke off.
+fn not_seen(survey: &[AccountResult], why: Skip) -> Skip {
+    if survey.iter().any(|a| a.interrupted) {
+        Skip::LookFailed
+    } else {
+        why
+    }
 }
 
 /// 從盤點找出載體：跑著的、這條隧道的 ssh（或內建 client）指令。/ Find the carrier from the survey: the running ssh (or
@@ -97,7 +109,7 @@ pub fn locate(survey: &[AccountResult], install_id: &str) -> Result<Located, Ski
             break;
         }
     }
-    let Some((hint, builtin, owner)) = found else { return Err(Skip::NoCarrier) };
+    let Some((hint, builtin, owner)) = found else { return Err(not_seen(survey, Skip::NoCarrier)) };
     if !hint.starts_with('/') || !safe_path(&hint) {
         return Err(Skip::Unknown);
     }
@@ -110,7 +122,7 @@ pub fn locate(survey: &[AccountResult], install_id: &str) -> Result<Located, Ski
     let roots: Vec<&AccountResult> = survey.iter().filter(root).collect();
     match roots.iter().find(|a| a.account == "root").or(roots.first()) {
         Some(a) => Ok(Located { account: a.account.clone(), sudo: a.account != "root", hint, builtin, windows: false }),
-        None => Err(Skip::NeedsRoot),
+        None => Err(not_seen(survey, Skip::NeedsRoot)),
     }
 }
 
@@ -140,7 +152,7 @@ fn locate_windows(survey: &[AccountResult], install_id: &str) -> Result<Located,
             return Ok(Located { account: a.account.clone(), sudo: false, hint: path.to_string(), builtin: false, windows: true });
         }
     }
-    Err(Skip::NoCarrier)
+    Err(not_seen(survey, Skip::NoCarrier))
 }
 
 /// Windows 的路徑：磁碟機代號開頭，只有安全的字（空白可以，引號不行）。/ A Windows path: a drive letter, then safe
@@ -390,13 +402,13 @@ mod tests {
     }
 
     fn account_named(name: &str, items: Vec<Item>) -> AccountResult {
-        AccountResult { account: name.into(), platform: None, os: None, items, error: None }
+        AccountResult { account: name.into(), platform: None, os: None, items, error: None, interrupted: false }
     }
 
     fn account(name: &str, root: bool, items: Vec<Item>) -> AccountResult {
         let mut all = vec![item("platform", "posix", if root { "Linux root=1" } else { "Linux root=0" })];
         all.extend(items);
-        AccountResult { account: name.into(), platform: Some(Platform::Posix), os: Some("Linux".into()), items: all, error: None }
+        AccountResult { account: name.into(), platform: Some(Platform::Posix), os: Some("Linux".into()), items: all, error: None, interrupted: false }
     }
 
     const WRAPPED: &str = "4242 ssh -N -o ProxyCommand=/home/pi/.ssh/telepy-ab12cd34-ws.sh -i /home/pi/.ssh/telepy-ab12cd34 -R 0:localhost:22 -p 24242 telepy@t.example";
@@ -405,15 +417,21 @@ mod tests {
     #[test]
     fn the_carrier_is_found_from_the_running_command() {
         let pi = account("pi", false, vec![item("found", "process", WRAPPED), item("found", "owner", "4242 pi /home/pi")]);
-        assert_eq!(locate(&[pi], "ab12cd34"), Ok(Located { account: "pi".into(), sudo: false, hint: "/home/pi/.ssh/telepy-ab12cd34-ws.sh".into(), builtin: false, windows: false }));
+        assert_eq!(locate(std::slice::from_ref(&pi), "ab12cd34"), Ok(Located { account: "pi".into(), sudo: false, hint: "/home/pi/.ssh/telepy-ab12cd34-ws.sh".into(), builtin: false, windows: false }));
         // root 的服務：登入的是能用 root 的帳號（不是 root 就 sudo）。/ A root service: an account that can use root.
         let admin = account("admin", true, vec![item("found", "process", BUILTIN), item("found", "owner", "77 root /root")]);
         assert_eq!(locate(&[admin], "ab12cd34"), Ok(Located { account: "admin".into(), sudo: true, hint: "/usr/local/bin/telepy-carrier".into(), builtin: true, windows: false }));
         let plain = account("pi", false, vec![item("found", "process", "1 ssh -N -i /home/pi/.ssh/k -R 0:localhost:22 -p 24242 telepy@t.example")]);
-        assert_eq!(locate(&[plain], "ab12cd34"), Err(Skip::NoCarrier));
+        assert_eq!(locate(std::slice::from_ref(&plain), "ab12cd34"), Err(Skip::NoCarrier));
         let nobody = account("pi", false, vec![item("found", "process", BUILTIN), item("found", "owner", "77 root /root")]);
-        assert_eq!(locate(&[nobody], "ab12cd34"), Err(Skip::NeedsRoot));
+        assert_eq!(locate(std::slice::from_ref(&nobody), "ab12cd34"), Err(Skip::NeedsRoot));
         assert_eq!(locate(&[], "ab12cd34"), Err(Skip::NotSurveyed));
+        // 另一個帳號看到一半斷了：沒看到不等於沒有；看到了的照樣用。/ Another account's look broke off: not seen is not
+        // "none"; one that was seen is used all the same.
+        let cut = AccountResult { error: Some("the connection dropped".into()), interrupted: true, ..account_named("amy", vec![]) };
+        assert_eq!(locate(&[plain, cut.clone()], "ab12cd34"), Err(Skip::LookFailed));
+        assert_eq!(locate(&[nobody, cut.clone()], "ab12cd34"), Err(Skip::LookFailed));
+        assert_eq!(locate(&[cut, pi], "ab12cd34").map(|l| l.account), Ok("pi".into()));
     }
 
     /// Windows：從 ssh 的 ProxyCommand 找到加入裝的 `telepy-<id>-ws.exe`（有空白的路徑帶引號）。/ Windows: the join's
@@ -434,6 +452,8 @@ mod tests {
         let copy = win("tpdev", vec![car(r"C:\Users\tpdev\.ssh\telepy-ab12cd34-ws.old-1a2b3c4d.exe")]);
         assert_eq!(locate(&[copy], "ab12cd34"), Err(Skip::NoCarrier), "a renamed copy is not the carrier");
         assert_eq!(locate(&[win("tpdev", vec![])], "ab12cd34"), Err(Skip::NoCarrier), "the SSH port only");
+        let cut = AccountResult { interrupted: true, ..account_named("ann", vec![]) };
+        assert_eq!(locate(&[win("tpdev", vec![]), cut], "ab12cd34"), Err(Skip::LookFailed), "another account's look broke off");
         assert_eq!(locate(&[tpdev], ""), Err(Skip::NotSurveyed));
     }
 

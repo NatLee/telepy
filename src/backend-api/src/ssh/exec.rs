@@ -98,6 +98,17 @@ pub fn upload_commands(path: &str, content: &str) -> Vec<String> {
     out
 }
 
+/// 送不出去：期限內裝置那頭沒有收。/ Could not be sent: the device's side took nothing in time.
+#[derive(Debug, thiserror::Error)]
+#[error("timed out sending {0}")]
+struct SendTimedOut(&'static str);
+
+/// 裝置一直沒有回應（開不了 channel，或送不出去）：不是拒絕。/ The device never responded (no channel opened, or nothing
+/// could be sent): not a refusal.
+pub fn no_response(e: &anyhow::Error) -> bool {
+    super::open::unanswered(e) || e.chain().any(|c| c.is::<SendTimedOut>())
+}
+
 /// 開一個 exec channel 跑指令。/ Open an exec channel and run the command.
 pub async fn run(handle: &Handle<ClientHandler>, command: &str, timeout: Duration, max_output: usize) -> anyhow::Result<ExecResult> {
     let ch = open_channel(handle).await?;
@@ -153,6 +164,9 @@ pub async fn run_script(handle: &Handle<ClientHandler>, script: &str, timeout: D
     let Some((run_step, writes)) = commands.split_last() else { bail!("there is no script to run") };
     for (i, cmd) in writes.iter().enumerate() {
         let r = run(handle, cmd, Duration::from_secs(20), max_output).await?;
+        if r.timed_out {
+            bail!(SendTimedOut("the script"));
+        }
         if r.exit_code != Some(0) {
             bail!("could not write the script to the device's temp folder (step {} of {}): {}", i.saturating_add(1), writes.len(), r.stderr.text.trim());
         }
@@ -182,14 +196,14 @@ async fn run_on_with(mut ch: Channel<Msg>, command: &str, input: Option<&[u8]>, 
     // Sending is bounded too: with a stuck queue the send itself may never return (the command's timer starts after it).
     let sent = match tokio::time::timeout(timeout, ch.exec(true, command.as_bytes())).await {
         Ok(r) => r.map_err(anyhow::Error::from),
-        Err(_) => Err(anyhow::anyhow!("timed out sending the command")),
+        Err(_) => Err(anyhow::Error::new(SendTimedOut("the command"))),
     };
     if let Err(e) = sent {
         let _ = cleanup(ch.close()).await;
         return Err(e).context("send the command");
     }
     if let Some(data) = input {
-        if let Err(e) = tokio::time::timeout(timeout, ch.data(data)).await.map_err(|_| anyhow::anyhow!("timed out sending the input")).and_then(|r| r.map_err(anyhow::Error::from)) {
+        if let Err(e) = tokio::time::timeout(timeout, ch.data(data)).await.map_err(|_| anyhow::Error::new(SendTimedOut("the input"))).and_then(|r| r.map_err(anyhow::Error::from)) {
             let _ = cleanup(ch.close()).await;
             return Err(e).context("send the input");
         }
@@ -202,7 +216,7 @@ async fn run_on_with(mut ch: Channel<Msg>, command: &str, input: Option<&[u8]>, 
     // the command and the input (the carrier install allows 180 s); failing to send it fails the command.
     let eof = match tokio::time::timeout(timeout, ch.eof()).await {
         Ok(r) => r.map_err(anyhow::Error::from),
-        Err(_) => Err(anyhow::anyhow!("timed out sending the end of the input")),
+        Err(_) => Err(anyhow::Error::new(SendTimedOut("the end of the input"))),
     };
     if let Err(e) = eof {
         let _ = cleanup(ch.close()).await;

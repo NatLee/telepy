@@ -115,6 +115,14 @@ pub fn timeout_message(secs: u64, step: Option<&str>) -> String {
     }
 }
 
+/// 連線斷在腳本跑到一半時的說明。/ The message when the connection dropped with the script half way.
+pub fn dropped_message(step: Option<&str>) -> String {
+    match step {
+        Some(step) => format!("the connection to the device dropped while Telepy was looking at {step}"),
+        None => "the connection to the device dropped before Telepy had looked".to_string(),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct AccountResult {
     pub account: String,
@@ -123,6 +131,19 @@ pub struct AccountResult {
     pub os: Option<String>,
     pub items: Vec<Item>,
     pub error: Option<String>,
+    /// 看到一半斷了（連不上、連線掉了、沒回應、逾時）：這個帳號上沒看到的，不等於沒有。登入被拒、不支援的 shell、腳本自己
+    /// 失敗不算（再看一次也一樣）。/ The look broke off (no connection, a dropped one, no answer, a timeout): what was not
+    /// seen on this account is not known to be absent. A refused login, an unsupported shell or a script that failed by
+    /// itself do not count (looking again changes nothing).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interrupted: bool,
+}
+
+/// 盤點有沒有看到一半就斷的帳號：是哪幾個、斷在哪（給人看的一句）；都看完了 = None。
+/// Whether the look at some account broke off: which, and where (one line for a person); None when all were seen through.
+pub fn broke_off(accounts: &[AccountResult]) -> Option<String> {
+    let said: Vec<String> = accounts.iter().filter(|a| a.interrupted).map(|a| format!("{}: {}", a.account, a.error.as_deref().unwrap_or("the look broke off"))).collect();
+    (!said.is_empty()).then(|| said.join("; "))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -158,6 +179,18 @@ impl Prepared {
         let found = self.accounts.iter().map(|a| a.items.iter().filter(|i| i.kind == "found").count()).sum();
         let errors = self.accounts.iter().filter(|a| a.error.is_some()).count();
         (found, errors, self.accounts.len())
+    }
+
+    /// 沒看完、也沒有東西可以停：不能說「裝置上沒有這條通道的服務」。有停止腳本可跑時不算（服務找到了，會停掉它）。
+    /// Not seen through, and nothing ready to stop: "no service on the device" cannot be said. Not so when a stop script is
+    /// ready (the service was found and will be stopped).
+    pub fn unseen(&self) -> Option<String> {
+        if self.pending.is_empty() { broke_off(&self.accounts) } else { None }
+    }
+
+    /// 看到一半斷掉的帳號（回應用）。/ The accounts whose look broke off, for an answer.
+    pub fn interrupted(&self) -> Vec<&AccountResult> {
+        self.accounts.iter().filter(|a| a.interrupted).collect()
     }
 }
 
@@ -368,14 +401,37 @@ pub fn posix_from_uname(exit_code: Option<u32>, out: &str) -> Option<String> {
     (exit_code == Some(0) && !os.is_empty() && !os.contains(' ') && !crate::util::uname_says_windows(os)).then(|| os.to_string())
 }
 
-async fn detect(conn: &DeviceConn) -> Option<(Platform, String)> {
-    if let Ok(r) = exec::run(&conn.device, "uname -s", DETECT_TIMEOUT, 4096).await {
-        if let Some(os) = posix_from_uname(r.exit_code, &r.stdout.text) {
-            return Some((Platform::Posix, os));
-        }
+/// 裝置是哪種系統。`Ok(None)` = 有回答，但兩種 shell 都不是；Err = 還沒回答就斷了，或一直沒回應。
+/// Which system the device runs. `Ok(None)`: it answered, as neither shell; Err: it dropped or never answered.
+async fn detect(conn: &DeviceConn) -> Result<Option<(Platform, String)>, &'static str> {
+    let uname = exec::run(&conn.device, "uname -s", DETECT_TIMEOUT, 4096).await;
+    if let Some(os) = uname.as_ref().ok().and_then(|r| posix_from_uname(r.exit_code, &r.stdout.text)) {
+        return Ok(Some((Platform::Posix, os)));
     }
-    let r = exec::run(&conn.device, &powershell_command("Write-Output 'telepy-windows'"), DETECT_TIMEOUT, 4096).await.ok()?;
-    r.stdout.text.contains("telepy-windows").then(|| (Platform::Windows, "Windows".to_string()))
+    let asked = exec::run(&conn.device, &powershell_command("Write-Output 'telepy-windows'"), DETECT_TIMEOUT, 4096).await;
+    if asked.as_ref().is_ok_and(|r| r.stdout.text.contains("telepy-windows")) {
+        return Ok(Some((Platform::Windows, "Windows".to_string())));
+    }
+    if dropped(conn, asked.as_ref().map_or(true, |r| r.exit_code.is_none())).await {
+        return Err("the connection to the device dropped before Telepy could tell which system it runs");
+    }
+    // 兩個問題有一個沒回答，就不能說兩種都不是（`uname` 卡住、接著「沒有 powershell」回得很快）。/ With either question
+    // left unanswered it cannot be called neither (a stuck `uname`, then a quick "no powershell here").
+    let unanswered = |r: anyhow::Result<exec::ExecResult>| r.map_or_else(|e| exec::no_response(&e), |r| r.timed_out);
+    if unanswered(uname) || unanswered(asked) {
+        return Err("the device did not answer when asked which system it runs");
+    }
+    Ok(None)
+}
+
+/// 這條連線斷了嗎。`unfinished` = 剛才的指令沒有結束狀態：channel 與連線幾乎同時收掉，先等一下再看，才不會早一步看到
+/// 「還連著」。/ Has this connection dropped? `unfinished`: the last command had no exit status; the channel and the
+/// connection go at nearly the same moment, so wait a little before looking, or it may still read as connected.
+async fn dropped(conn: &DeviceConn, unfinished: bool) -> bool {
+    if unfinished && !conn.device.is_closed() {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    conn.device.is_closed()
 }
 
 /// 第一段：每個帳號找出並刪掉檔案、寫好停止腳本。/ Phase 1 on every account.
@@ -396,19 +452,29 @@ pub async fn survey(state: &AppState, tunnel: &Tunnel, accounts: &[String]) -> V
 pub async fn prepare_with(state: &AppState, tunnel: &Tunnel, accounts: &[String], mode: Mode, ctx: &Context, through: Option<u64>) -> Prepared {
     let mut prepared = Prepared { accounts: Vec::new(), pending: Vec::new() };
     for account in order_accounts(accounts) {
-        let mut result = AccountResult { account: account.clone(), platform: None, os: None, items: Vec::new(), error: None };
+        let mut result = AccountResult { account: account.clone(), platform: None, os: None, items: Vec::new(), error: None, interrupted: false };
         let conn = match device::connect_through(state, &account, crate::ports::Device::of(tunnel), through).await {
             Ok(c) => c,
             Err(e) => {
                 result.error = Some(format!("cannot log in: {e:#}"));
+                result.interrupted = !device::refused(&e);
                 prepared.accounts.push(result);
                 continue;
             }
         };
-        let Some((platform, os)) = detect(&conn).await else {
-            result.error = Some("unsupported shell (neither POSIX sh nor PowerShell answered)".to_string());
-            prepared.accounts.push(result);
-            continue;
+        let (platform, os) = match detect(&conn).await {
+            Ok(Some(known)) => known,
+            Ok(None) => {
+                result.error = Some("unsupported shell (neither POSIX sh nor PowerShell answered)".to_string());
+                prepared.accounts.push(result);
+                continue;
+            }
+            Err(why) => {
+                result.error = Some(why.to_string());
+                result.interrupted = true;
+                prepared.accounts.push(result);
+                continue;
+            }
         };
         result.platform = Some(platform);
         result.os = Some(os);
@@ -429,14 +495,30 @@ pub async fn prepare_with(state: &AppState, tunnel: &Tunnel, accounts: &[String]
         match ran {
             Ok(r) => {
                 result.items = parse_items(&r.stdout.text);
+                let done = result.items.iter().any(|i| i.kind == "done");
                 if r.timed_out {
                     result.error = Some(timeout_message(SCRIPT_TIMEOUT.as_secs(), last_step(&r.stdout.text).as_deref()));
-                } else if !result.items.iter().any(|i| i.kind == "done") {
+                    result.interrupted = true;
+                } else if !done && r.exit_code.is_none() && (r.signal.is_none() || dropped(&conn, true).await) {
+                    // 沒有結束狀態 = 腳本還在跑，連線就沒了。裝置說它是被訊號結束的、連線也還在，就是腳本自己的事。
+                    // No exit status: the connection went while the script still ran. When the device says a signal ended
+                    // it and the connection is still there, it is the script's own failure.
+                    result.error = Some(dropped_message(last_step(&r.stdout.text).as_deref()));
+                    result.interrupted = true;
+                } else if !done {
                     let err = r.stderr.text.trim();
-                    result.error = Some(if err.is_empty() { format!("the script stopped early (exit {:?})", r.exit_code) } else { err.chars().take(500).collect() });
+                    result.error = Some(if err.is_empty() { r.signal.as_deref().map_or_else(|| format!("the script stopped early (exit {:?})", r.exit_code), |s| format!("the script stopped early (signal {s})")) } else { err.chars().take(500).collect() });
                 }
             }
-            Err(e) => result.error = Some(format!("{e:#}")),
+            // 腳本送不進去或開不了 channel：連線斷了、裝置沒回答算沒看完，裝置明白拒絕不算。/ The script could not be sent or
+            // no channel opened: a drop or no answer is a look that broke off; a plain refusal by the device is not.
+            Err(e) => {
+                let gone = dropped(&conn, true).await;
+                result.interrupted = gone || exec::no_response(&e);
+                // 斷了就說斷了：錯誤本身會說成「寫不進裝置的暫存資料夾」。/ A drop is called a drop: the error itself would
+                // read as "could not write to the device's temp folder".
+                result.error = Some(if gone { dropped_message(None) } else { format!("{e:#}") });
+            }
         }
         let stop = result.items.iter().find(|i| i.kind == "stopscript").map(|i| i.detail.clone());
         let idx = prepared.accounts.len();
@@ -628,6 +710,24 @@ mod tests {
         assert_eq!(last_step("TELEPY|platform|Linux|x\n"), None);
         assert_eq!(timeout_message(90, Some("docker")), "timed out after 90 s while looking at docker on the device");
         assert_eq!(timeout_message(90, None), "timed out after 90 s");
+        assert_eq!(dropped_message(Some("docker")), "the connection to the device dropped while Telepy was looking at docker");
+        assert_eq!(dropped_message(None), "the connection to the device dropped before Telepy had looked");
+    }
+
+    #[test]
+    fn only_a_look_that_broke_off_is_worth_another_try() {
+        let account = |name: &str, error: Option<&str>, interrupted: bool| AccountResult { account: name.into(), platform: None, os: None, items: Vec::new(), error: error.map(Into::into), interrupted };
+        let seen = account("root", None, false);
+        let refused = account("bob", Some("cannot log in: refused"), false);
+        let cut = account("pi", Some("the connection dropped"), true);
+        assert_eq!(broke_off(&[seen.clone(), refused.clone()]), None);
+        assert_eq!(broke_off(&[seen.clone(), cut.clone(), refused, account("amy", None, true)]).as_deref(), Some("pi: the connection dropped; amy: the look broke off"));
+        let p = Prepared { accounts: vec![seen, cut], pending: Vec::new() };
+        assert_eq!(p.unseen().as_deref(), Some("pi: the connection dropped"));
+        assert_eq!(p.interrupted().iter().map(|a| a.account.as_str()).collect::<Vec<_>>(), ["pi"]);
+        // 舊的紀錄沒有這一欄；看完的不寫出來。/ An older record has no such field; one seen through does not write it.
+        let old: AccountResult = serde_json::from_str(r#"{"account":"pi","platform":"posix","os":"Linux","items":[],"error":null}"#).unwrap();
+        assert!(!old.interrupted && !serde_json::to_string(&old).unwrap().contains("interrupted"));
     }
 
     #[test]

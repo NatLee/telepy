@@ -139,6 +139,9 @@ const SLOW_LOGINS_FILE: &str = ".lab-slow-logins";
 /// [`Machine::set_slow_accept`] 寫的檔：`<帳號> <秒>` 一行一個。/ The file [`Machine::set_slow_accept`] writes.
 const SLOW_ACCEPTS_FILE: &str = ".lab-slow-accepts";
 
+/// [`Machine::set_drops`] 寫的檔：一行一個帳號。/ The file [`Machine::set_drops`] writes: one account a line.
+const DROPS_FILE: &str = ".lab-drops";
+
 /// 這個帳號的金鑰登入要拖多久才接受（沒設 = 不拖）。/ How long this account's key login stalls before it is accepted.
 fn slow_accept(home: &std::path::Path, user: &str) -> Option<Duration> {
     let text = std::fs::read_to_string(home.join(SLOW_ACCEPTS_FILE)).ok()?;
@@ -372,6 +375,12 @@ impl Machine {
         } else {
             let _ = std::fs::remove_file(path);
         }
+    }
+    /// 這些帳號登入得了、也答得出是什麼系統，接下來的第一個指令一送到連線就斷（網路在看到一半時斷掉）；空的 = 恢復正常。
+    /// These accounts can log in and say which system it is, and the connection drops with the next command (a network
+    /// that goes half way through a look); empty = back to normal.
+    pub fn set_drops(&self, users: &[&str]) {
+        std::fs::write(self.home.join(DROPS_FILE), users.join("\n")).unwrap();
     }
     pub fn set_windows_admins(&self, names: &[&str]) {
         std::fs::write(self.home.join(WINDOWS_ADMINS_FILE), names.join("\n")).unwrap();
@@ -807,6 +816,9 @@ impl server::Handler for SshdHandler {
         let cmd = String::from_utf8_lossy(data).trim().to_string();
         self.m.execs.lock().unwrap().push(cmd.clone());
         let user = self.user.clone().unwrap_or_default();
+        if cmd != "uname -s" && std::fs::read_to_string(self.m.home.join(DROPS_FILE)).is_ok_and(|t| t.lines().any(|l| l == user)) {
+            anyhow::bail!("the lab drops this connection here");
+        }
         if self.m.opts.shell {
             let login_shell = self.m.opts.login_shell;
             let home = self.m.home.join(&user);
