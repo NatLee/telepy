@@ -190,12 +190,22 @@ pub(crate) fn snippet_list(api: &Api, a: SnippetsArgs) -> Result<()> {
 }
 
 fn snippets_for(api: &Api, tunnel: Option<&str>) -> Result<Vec<Value>> {
-    let mut path = "/api/snippets".to_string();
-    if let Some(tn) = tunnel {
-        let d = dashboard(api)?;
-        let (t, _) = resolve(&d.tunnels, tn)?;
-        path = format!("{path}?tunnel_id={}", t.at("id"));
-    }
+    let found = match tunnel {
+        Some(tn) => Some(resolve(&dashboard(api)?.tunnels, tn)?.0),
+        None => None,
+    };
+    snippets_of(api, found.as_ref())
+}
+
+/// 這條通道（None = 不限通道）能用的 snippet。拿的是通道本身：`run` 的那一台已經定了，不再把它的編號當成打的字讀一次
+/// （名稱是別條編號的通道會讀成別條）。/ The snippets usable on this tunnel (None = on any). It takes the tunnel itself:
+/// `run`'s device is settled, and its id is not read again as if typed (a tunnel named like another's id would read as
+/// that one).
+fn snippets_of(api: &Api, tunnel: Option<&Value>) -> Result<Vec<Value>> {
+    let path = match tunnel {
+        Some(t) => format!("/api/snippets?tunnel_id={}", t.at("id")),
+        None => "/api/snippets".to_string(),
+    };
     Ok(ui::wait("Reading the toolbox", || api.get(&path))?.at("snippets").as_array().cloned().unwrap_or_default())
 }
 
@@ -218,12 +228,17 @@ fn snippet_rows(list: &[Value]) -> Vec<pick::Row> {
 pub(crate) fn run_snippet(api: &Api, a: &RunArgs) -> Result<i32> {
     let d = dashboard(api)?;
     // 沒說哪一台、又不只一條：能問就選（只有一條時照舊直接用它）。/ No device named and more than one: it is picked when someone can be asked (a single tunnel is simply used, as before).
+    // 選的與打的（沒打的也是：看得到的只有一條時就是它）都是一個 `Device`，之後同一條路。/ Picked or typed (or left
+    // out: the only tunnel in sight), it is one `Device`, and the same path after.
     let picked = match &a.target {
         None if d.tunnels.len() > 1 && pick::may_ask(false) => Some(choose::device_unsaid(api, &d, &["run"], choose::For::Connect, false)?),
         _ => None,
     };
-    let (t, acc) = resolve(&d.tunnels, picked.as_deref().or(a.target.as_deref()).unwrap_or(""))?;
-    let list = snippets_for(api, Some(&t.at("id").to_string()))?;
+    let Device { tunnel: t, account: acc, .. } = match &picked {
+        Some(device) => device.clone(),
+        None => Device::typed(&d.tunnels, a.target.as_deref().unwrap_or(""))?,
+    };
+    let list = snippets_of(api, Some(&t))?;
     // 沒說哪一個 snippet：`parse` 只在能問的時候才讓它空著。/ No snippet named: `parse` lets that be only where asking is possible.
     let wanted = match &a.snippet {
         Some(named) => named.clone(),
@@ -242,8 +257,17 @@ pub(crate) fn run_snippet(api: &Api, a: &RunArgs) -> Result<i32> {
     };
     let snip = snippet_named(&list, &wanted).ok_or_else(|| anyhow!("No snippet called '{wanted}'. See `telepy snippets ls --tunnel {}`.", name_of(&t)))?;
     if picked.is_some() || a.snippet.is_none() {
-        let words: Vec<String> = [Some(wanted.clone()), picked.clone()].into_iter().flatten().collect();
-        choose::say(&["run"], a.snippet.as_deref(), &words);
+        // 外層 None = 選的那一台寫不出來（`printable` 說了為什麼）：不印指令，照樣在它上面跑；裡層 None = 這一台不是選的，
+        // 指令裡照打的。/ Outer None = the picked device can't be written (`printable` said why): no command is printed
+        // and it still runs there; inner None = the device wasn't picked, the command keeps what was typed.
+        let device = match &picked {
+            Some(device) => choose::printable(&d.tunnels, device, None).map(Some),
+            None => Some(None),
+        };
+        if let Some(device) = device {
+            let words: Vec<String> = [Some(wanted.clone()), device].into_iter().flatten().collect();
+            choose::say(&["run"], a.snippet.as_deref(), &words);
+        }
     }
     let mut vars: HashMap<String, String> = HashMap::new();
     for v in snip["variables"].as_array().cloned().unwrap_or_default() {

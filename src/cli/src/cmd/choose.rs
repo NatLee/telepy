@@ -22,16 +22,19 @@ pub(crate) enum For {
     Look,
 }
 
-/// 這條通道有好幾個帳號、沒有預設，也沒說要哪個。/ The tunnel has several accounts, no default, and none was named.
+/// 這條通道有好幾個帳號、沒有預設，也沒說要哪個。`accounts` = 伺服器答的（編號、名稱）：選了就是定下來的帳號，不必再問一次。
+/// The tunnel has several accounts, no default, and none was named. `accounts` = the server's answer (id, name): the one
+/// picked is the settled account, with no second request.
 #[derive(Debug)]
 pub(crate) struct SeveralAccounts {
     pub(super) tunnel: String,
-    pub(super) accounts: Vec<String>,
+    pub(super) accounts: Vec<(i64, String)>,
 }
 
 impl std::fmt::Display for SeveralAccounts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "'{}' has several accounts; pick one with {}@<account>: {}", self.tunnel, self.tunnel, self.accounts.join(", "))
+        let names: Vec<&str> = self.accounts.iter().map(|(_, n)| n.as_str()).collect();
+        write!(f, "'{}' has several accounts; pick one with {}@<account>: {}", self.tunnel, self.tunnel, names.join(", "))
     }
 }
 
@@ -68,11 +71,14 @@ fn rows(d: &Dashboard, what: For, now: i64) -> (Vec<usize>, Vec<Row>) {
         .unzip()
 }
 
-/// 指名這條通道（與帳號）的字，`resolve` 讀得回同一條：依序試本來打的字（`typed`）、名稱、編號，用第一個讀得回來的。
-/// 名稱重複（別人分享的）或有 `@` 而讀成別條時落到編號；連編號都是別條的名稱就說出來，不連到別台去。
-/// The text naming this tunnel (and account) that `resolve` reads back as the same one: what was typed (`typed`), its
-/// name, its id, the first of them that reads back. The id is for a name taken twice (one shared by someone else) or
-/// with an `@` that reads as another; when the id is another tunnel's name too, that is said: never another device.
+/// 印給人照打的那一行裡，指名這條通道（與帳號）的字，`resolve` 讀得回同一條：依序試本來打的字（`typed`）、名稱、編號，
+/// 用第一個讀得回來的。名稱重複（別人分享的）或有 `@` 而讀成別條時落到編號；連編號都是別條的名稱就說出來。要用的那一台
+/// 是 [`Device`]，不是這段字：寫不出來也照樣用選的那一台（[`printable`]）。`config install` 例外，它照這段字做（見那裡）。
+/// The text naming this tunnel (and account) in a line printed for the person to type again, which `resolve` reads back
+/// as the same one: what was typed (`typed`), its name, its id, the first of them that reads back. The id is for a name
+/// taken twice (one shared by someone else) or with an `@` that reads as another; when the id is another tunnel's name
+/// too, that is said. The device used is a [`Device`], not this text: when it can't be written the picked one is still
+/// the one used ([`printable`]). `config install` is the exception, it acts on this text (see there).
 fn target_text(tunnels: &[Value], t: &Value, account: Option<&str>, typed: Option<&str>) -> Result<String> {
     let with = |who: &str| account.map_or_else(|| who.to_string(), |a| format!("{who}@{a}"));
     let same = |text: &String| resolve(tunnels, text).is_ok_and(|(found, acc)| found.at("id") == t.at("id") && acc.as_deref() == account);
@@ -81,15 +87,43 @@ fn target_text(tunnels: &[Value], t: &Value, account: Option<&str>, typed: Optio
     found.ok_or_else(|| anyhow!("'{}' (id {id}) can't be written on a command line without reading as another tunnel: one of your tunnels is named like this one's id. Rename one of them.", name_of(t)))
 }
 
-/// 從這條通道的幾個帳號裡選一個。/ Pick one of this tunnel's accounts.
-pub(crate) fn account_of(tunnel: &str, accounts: Vec<String>) -> Result<String> {
-    pick_account(&SeveralAccounts { tunnel: tunnel.to_string(), accounts })
+/// 印給人照打的指令裡，選的這一台怎麼寫（[`target_text`]）；寫不出來就在這裡說為什麼、回 None：指令不印，照樣用選的那一台。
+/// How the picked device is written in the command printed for the person ([`target_text`]); when it can't be, that is
+/// said here and it is None: no command is printed, and the picked one is still the one used.
+pub(crate) fn printable(tunnels: &[Value], device: &Device, typed: Option<&str>) -> Option<String> {
+    match target_text(tunnels, &device.tunnel, device.account.as_deref(), typed) {
+        Ok(text) => Some(text),
+        Err(e) => {
+            ui::say(ui::Mark::Warn, &e.to_string());
+            None
+        }
+    }
 }
 
-fn pick_account(SeveralAccounts { tunnel, accounts }: &SeveralAccounts) -> Result<String> {
-    let words = Words { title: format!("Choose an account on {tunnel}"), hint: "type a name", enter: "choose", one: "account", many: "accounts", none_enabled: "" };
-    let at = pick::pick(words, accounts.iter().map(|a| Row { name: a.clone(), enabled: true, ..Row::default() }).collect())?;
+/// 之後的訊息（「開始：telepy vpn …」）裡怎麼寫這一台：[`target_text`]，寫不出來就寫名稱（為什麼寫不出來，選完時說過了）。
+/// How later messages ("Start it: telepy vpn …") write this device: [`target_text`], else its name (why it can't be
+/// written was said after the pick).
+pub(super) fn written(tunnels: &[Value], device: &Device, typed: Option<&str>) -> String {
+    target_text(tunnels, &device.tunnel, device.account.as_deref(), typed).unwrap_or_else(|_| name_of(&device.tunnel).to_string())
+}
+
+/// 從這條通道的幾個帳號裡選一個。/ Pick one of this tunnel's accounts.
+pub(crate) fn account_of(tunnel: &str, accounts: Vec<String>) -> Result<String> {
+    let at = account_at(tunnel, accounts.iter().map(String::as_str))?;
     accounts.get(at).cloned().ok_or_else(|| pick::Cancelled.into())
+}
+
+/// 從伺服器答的那幾個帳號裡選一個：定下來的帳號（編號、名稱）。/ Pick one of the accounts the server gave: the settled
+/// account (id, name).
+fn pick_account(SeveralAccounts { tunnel, accounts }: &SeveralAccounts) -> Result<(i64, String)> {
+    let at = account_at(tunnel, accounts.iter().map(|(_, n)| n.as_str()))?;
+    accounts.get(at).cloned().ok_or_else(|| pick::Cancelled.into())
+}
+
+/// 帳號的選單：選了第幾個。/ The account menu: which of them was picked.
+fn account_at<'a>(tunnel: &str, names: impl Iterator<Item = &'a str>) -> Result<usize> {
+    let words = Words { title: format!("Choose an account on {tunnel}"), hint: "type a name", enter: "choose", one: "account", many: "accounts", none_enabled: "" };
+    pick::pick(words, names.map(|a| Row { name: a.to_string(), enabled: true, ..Row::default() }).collect())
 }
 
 /// 選裝置的選單上寫什麼：標題，與 Enter 會做什麼。/ What the device menu says: its title, and what Enter does.
@@ -112,19 +146,22 @@ fn asks(path: &[&str], what: For) -> (&'static str, &'static str) {
 }
 
 /// 選一條通道；`accounts` 為真時連帳號一起定下來（預設的那個，沒有預設就再選）。`path` = 是哪個子指令在問
-/// （`["lan", "ls"]`）。回傳指令列上的寫法，並印出完整的指令。
+/// （`["lan", "ls"]`）。回傳選的那一台，並印出完整的指令。帳號清單只讀這一次：回傳的 [`Device`] 帶著伺服器的答案。
 /// Pick a tunnel; with `accounts` the account is settled too (the default one, else picked). `path` = the subcommand that
-/// asks (`["lan", "ls"]`). Returns it as written on the command line, and prints the full command.
-pub(crate) fn device(api: &Api, d: &Dashboard, path: &[&str], what: For, accounts: bool) -> Result<String> {
-    let target = device_unsaid(api, d, path, what, accounts)?;
-    say(path, None, std::slice::from_ref(&target));
-    Ok(target)
+/// asks (`["lan", "ls"]`). Returns the device picked, and prints the full command. The account list is read this once:
+/// the [`Device`] returned carries the server's answer.
+pub(crate) fn device(api: &Api, d: &Dashboard, path: &[&str], what: For, accounts: bool) -> Result<Device> {
+    let device = device_unsaid(api, d, path, what, accounts)?;
+    if let Some(target) = printable(&d.tunnels, &device, None) {
+        say(path, None, &[target]);
+    }
+    Ok(device)
 }
 
-/// 同 [`device`]，但不印指令：後面還要選別的（主機、snippet），由呼叫的人在都定了之後印一次。
+/// 同 [`device`]，但不印指令：後面還要選別的（主機、snippet），由呼叫的人在都定了之後印一次（[`printable`]、[`say`]）。
 /// Like [`device`], without printing the command: something else is picked next (a host, a snippet), and the caller
-/// prints it once when all is settled.
-pub(crate) fn device_unsaid(api: &Api, d: &Dashboard, path: &[&str], what: For, accounts: bool) -> Result<String> {
+/// prints it once when all is settled ([`printable`], [`say`]).
+pub(crate) fn device_unsaid(api: &Api, d: &Dashboard, path: &[&str], what: For, accounts: bool) -> Result<Device> {
     if d.tunnels.is_empty() {
         bail!("There are no tunnels you can use.");
     }
@@ -134,19 +171,18 @@ pub(crate) fn device_unsaid(api: &Api, d: &Dashboard, path: &[&str], what: For, 
     let (title, enter) = asks(path, what);
     let (order, rows) = rows(d, what, now());
     let at = pick::pick(Words { title: title.to_string(), hint: "type a name or a label", enter, one: "device", many: "devices", none_enabled: "Only offline devices match" }, rows)?;
-    let t = order.get(at).and_then(|i| d.tunnels.get(*i)).ok_or(pick::Cancelled)?;
-    let account = if accounts {
-        Some(match account(api, t, None) {
-            Ok((_, name)) => name,
-            Err(e) => match e.downcast_ref::<SeveralAccounts>() {
-                Some(several) => pick_account(several)?,
-                None => return Err(e),
-            },
-        })
-    } else {
-        None
-    };
-    target_text(&d.tunnels, t, account.as_deref(), None)
+    let device = Device::of(order.get(at).and_then(|i| d.tunnels.get(*i)).ok_or(pick::Cancelled)?);
+    if !accounts {
+        return Ok(device);
+    }
+    // 選單選的，印出來的指令連預設的帳號也寫上。/ A picked one's printed command names even the default account.
+    match account(api, &device.tunnel, None) {
+        Ok(known) => Ok(device.with(known)),
+        Err(e) => match e.downcast_ref::<SeveralAccounts>() {
+            Some(several) => Ok(device.with(pick_account(several)?)),
+            None => Err(e),
+        },
+    }
 }
 
 /// 從一份不是通道的清單（session、錄影）選一個；回傳選了第幾列。/ Pick one from a list that isn't tunnels (sessions, recordings); returns the row's place.
@@ -199,56 +235,69 @@ pub(crate) fn tunnels_to_install(d: &Dashboard, have: &[i64], partly: &[i64]) ->
     Ok(written)
 }
 
-/// 同 [`prepare_ssh`]，但通道有好幾個帳號、沒說要哪個時，能問就問。第三個 = 定下來的目標。
-/// Like [`prepare_ssh`], but when the tunnel has several accounts and none was named, ask if that is possible. The
-/// third value is the settled target.
-pub(super) fn prepare_or_ask(api: &Api, word: &str, tunnels: &[Value], raw: &str, opts: &SshOpts) -> Result<(PathBuf, String, String)> {
-    // 先試再問：帳號定得下來的（平常都是）不必為了問而多問伺服器一次。/ Try first, ask after: an account that settles by
-    // itself (the usual case) costs no extra request just to find out.
-    let e = match prepare_ssh(api, tunnels, raw, opts) {
-        Err(e) if pick::may_ask(false) => e,
-        done => return done.map(|(file, alias)| (file, alias, raw.to_string())),
+/// 把帳號定下來（帳號清單讀一次，答案記在 [`Device`] 裡）；通道有好幾個帳號、沒有預設、也沒說要哪個時，能問就問。
+/// 已經定下來的（選單選的）原樣回傳。`typed` = 指令列上打的通道（印出完整指令時換掉它）。
+/// Settle the account (the account list read once, the answer kept in the [`Device`]); when the tunnel has several, no
+/// default and none was named, ask if that is possible. One already settled (picked in a menu) comes back as it is.
+/// `typed` = the tunnel as typed on the command line (replaced in the printed command).
+pub(super) fn settle_or_ask(api: &Api, word: &str, tunnels: &[Value], device: Device, typed: Option<&str>) -> Result<Device> {
+    if device.known.is_some() {
+        return Ok(device);
+    }
+    // 先試再問：帳號定得下來的（平常都是）不必為了問而多問伺服器一次；問了，選的就是伺服器那次答的其中一個。
+    // Try first, ask after: an account that settles by itself (the usual case) costs no extra request just to find out;
+    // when asked, the one picked is one of that same answer's.
+    let e = match account(api, &device.tunnel, device.account.as_deref()) {
+        Ok(known) => return Ok(Device { known: Some(known), ..device }),
+        Err(e) => e,
     };
-    let Some(several) = e.downcast_ref::<SeveralAccounts>() else { return Err(e) };
-    let target = ask_account(word, tunnels, raw, several)?;
-    prepare_ssh(api, tunnels, &target, opts).map(|(file, alias)| (file, alias, target))
-}
-
-/// 從那幾個帳號裡選一個，回傳接上帳號的目標（[`target_text`] 寫的），並印出完整的指令。
-/// Pick one of those accounts; returns the target with it (written by [`target_text`]) and prints the full command.
-fn ask_account(word: &str, tunnels: &[Value], raw: &str, several: &SeveralAccounts) -> Result<String> {
-    let (t, _) = resolve(tunnels, raw)?;
-    let target = target_text(tunnels, &t, Some(&pick_account(several)?), Some(raw))?;
-    say_command(word, Some(raw), &target);
-    Ok(target)
-}
-
-/// 目標沒說帳號、通道又有好幾個而且沒有預設時，選一個接上去；其他都照原樣。
-/// When the target names no account and the tunnel has several without a default, pick one and add it; anything else stays as it is.
-pub(super) fn with_account(api: &Api, word: &str, tunnels: &[Value], raw: &str) -> Result<String> {
-    let (t, named) = resolve(tunnels, raw)?;
-    let Some(e) = named.is_none().then(|| account(api, &t, None).err()).flatten() else { return Ok(raw.to_string()) };
-    // 別的錯誤留給後面說。/ Any other error is reported further on.
-    e.downcast_ref::<SeveralAccounts>().map_or_else(|| Ok(raw.to_string()), |several| ask_account(word, tunnels, raw, several))
-}
-
-/// 同 [`with_account`]，但不印指令（後面還要選別的，由呼叫的人印一次），而且只在能問的時候問。
-/// Like [`with_account`], without printing the command (something else is picked next and the caller prints once), and
-/// asking only where that is possible.
-pub(super) fn with_account_unsaid(api: &Api, tunnels: &[Value], raw: &str) -> Result<String> {
-    if !pick::may_ask(false) {
-        return Ok(raw.to_string());
-    }
-    let (t, named) = resolve(tunnels, raw)?;
-    let Some(e) = named.is_none().then(|| account(api, &t, None).err()).flatten() else { return Ok(raw.to_string()) };
     match e.downcast_ref::<SeveralAccounts>() {
-        Some(several) => target_text(tunnels, &t, Some(&pick_account(several)?), Some(raw)),
-        None => Ok(raw.to_string()),
+        Some(several) if pick::may_ask(false) => ask_account(word, tunnels, device, several, typed),
+        _ => Err(e),
     }
 }
 
-fn say_command(word: &str, typed: Option<&str>, target: &str) {
-    say(&[word], typed, &[target.to_string()]);
+/// 從那幾個帳號裡選一個接上去，並印出完整的指令。/ Pick one of those accounts for it, and print the full command.
+fn ask_account(word: &str, tunnels: &[Value], device: Device, several: &SeveralAccounts, typed: Option<&str>) -> Result<Device> {
+    let device = device.with(pick_account(several)?);
+    if let Some(target) = printable(tunnels, &device, typed) {
+        say(&[word], typed, &[target]);
+    }
+    Ok(device)
+}
+
+/// 沒說帳號、通道又有好幾個而且沒有預設時，選一個接上去；其他都照原樣（帳號沒說就交給之後的那一步，例如裝置代理的預設）。
+/// When no account was said and the tunnel has several without a default, pick one and add it; anything else stays as it
+/// is (an account not said is left to the next step, the device proxy's default for one).
+pub(super) fn with_account(api: &Api, word: &str, tunnels: &[Value], device: Device, typed: Option<&str>) -> Result<Device> {
+    if device.account.is_some() {
+        return Ok(device);
+    }
+    let Err(e) = account(api, &device.tunnel, None) else { return Ok(device) };
+    // 別的錯誤留給後面說。/ Any other error is reported further on.
+    match e.downcast_ref::<SeveralAccounts>() {
+        Some(several) => ask_account(word, tunnels, device, several, typed),
+        None => Ok(device),
+    }
+}
+
+/// 同 [`with_account`]，但不印指令（後面還要選別的，由呼叫的人印一次），而且只在能問的時候問。帳號定得下來就記著伺服器的
+/// 答案（[`Device::known`]），寫設定時不必再讀一次；沒說的照樣沒說，印出來的指令也就照打的。
+/// Like [`with_account`], without printing the command (something else is picked next and the caller prints once), and
+/// asking only where that is possible. An account that settles is kept as the server answered it ([`Device::known`]), so
+/// the config needs no second read; one not said stays not said, so the printed command keeps what was typed.
+pub(super) fn with_account_unsaid(api: &Api, device: Device) -> Result<Device> {
+    if !pick::may_ask(false) || device.account.is_some() {
+        return Ok(device);
+    }
+    match account(api, &device.tunnel, None) {
+        Ok(known) => Ok(Device { known: Some(known), ..device }),
+        Err(e) => match e.downcast_ref::<SeveralAccounts>() {
+            Some(several) => Ok(device.with(pick_account(several)?)),
+            // 別的錯誤留給後面說。/ Any other error is reported further on.
+            None => Ok(device),
+        },
+    }
 }
 
 /// 印出可以照打的完整指令：打的那一行，加上選的東西。`path` = 子指令（`["config", "remove"]`）。

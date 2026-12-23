@@ -523,7 +523,7 @@ pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
     // 沒說哪一台：選（`parse` 只在能問的時候才讓它空著）。/ No device named: it is picked (`parse` lets that be only where asking is possible).
     let tunnel_or_ask = |raw: &Option<String>, word: &str, what: choose::For| match raw {
         Some(named) => tunnel_of(named),
-        None => resolve(&d.tunnels, &choose::device(api, &d, &["lan", word], what, false)?).map(|(t, _)| t),
+        None => choose::device(api, &d, &["lan", word], what, false).map(|device| device.tunnel),
     };
     // 通道與它後面的主機：沒說的就選（先裝置、再主機），都定了才印一次完整的指令。
     // The tunnel and a host behind it: what wasn't named is picked (the device, then the host), and the full command is
@@ -533,11 +533,14 @@ pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
         // 要從裝置去碰那台主機的（喚醒、再查一次、問作業系統）要連得上的裝置；其他只是看或改 Telepy 記的東西。
         // Reaching the host from the device (wake, check again, ask its OS) needs a device that is reachable; the others only look at or change what Telepy keeps.
         let what = if matches!(word, "wake" | "check" | "os") { choose::For::Connect } else { choose::For::Look };
-        let (t, written) = match tunnel {
-            Some(named) => (tunnel_of(named)?, named.clone()),
+        // 選的那一台就是用的那一台（不寫成字再讀一次）；指令裡怎麼寫它，等主機也選了再說。
+        // The device picked is the one used (not written as text and read again); how the command writes it waits until
+        // the host is picked too.
+        let (t, picked) = match tunnel {
+            Some(named) => (tunnel_of(named)?, None),
             None => {
-                let picked = choose::device_unsaid(api, &d, &path, what, false)?;
-                (resolve(&d.tunnels, &picked)?.0, picked)
+                let device = choose::device_unsaid(api, &d, &path, what, false)?;
+                (device.tunnel.clone(), Some(device))
             }
         };
         let hosts = lan_hosts(api, &t)?.at("hosts").as_array().cloned().unwrap_or_default();
@@ -545,7 +548,13 @@ pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
             Some(named) => find_host(&hosts, named).cloned().ok_or_else(|| no_host(named, &t)).map(|h| (t, h)),
             None => {
                 let (h, word_for_host) = pick_host(&hosts, &t, word)?;
-                choose::say(&path, tunnel.as_deref(), &[written, word_for_host]);
+                let written = match &picked {
+                    Some(device) => choose::printable(&d.tunnels, device, None),
+                    None => tunnel.clone(),
+                };
+                if let Some(written) = written {
+                    choose::say(&path, tunnel.as_deref(), &[written, word_for_host]);
+                }
                 Ok((t, h))
             }
         }

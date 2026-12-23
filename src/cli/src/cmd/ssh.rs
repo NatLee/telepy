@@ -26,8 +26,8 @@ pub(super) struct Prepared {
 
 /// 寫好這條隧道 + 帳號的 `ssh -F` 檔，再檢查這台電腦的金鑰進不進得去（`--no-check` 不檢查），回 (檔案, 別名)。
 /// Write the `ssh -F` file for a tunnel + account, check that this computer's key gets in (unless `--no-check`).
-pub(super) fn prepare_ssh(api: &Api, tunnels: &[Value], raw: &str, opts: &SshOpts) -> Result<(PathBuf, String)> {
-    let p = write_ssh_config(api, tunnels, raw, opts)?;
+pub(super) fn prepare_ssh(api: &Api, device: &Device, opts: &SshOpts) -> Result<(PathBuf, String)> {
+    let p = write_ssh_config(api, device, opts)?;
     // 交給 OpenSSH 之前先問 Telepy 這台電腦的金鑰進不進得去（被擋就說哪一關、為什麼、怎麼修）。
     // Before OpenSSH: ask Telepy whether this computer's key gets in (a refusal says which hop, why and the fix).
     if !opts.no_check {
@@ -36,11 +36,12 @@ pub(super) fn prepare_ssh(api: &Api, tunnels: &[Value], raw: &str, opts: &SshOpt
     Ok((p.file, p.alias))
 }
 
-/// `tunnels` = 這個指令已經讀到的通道清單（[`dashboard`]）：一個指令只讀一次。
-/// `tunnels` = the tunnel list this command has read ([`dashboard`]): a command reads it once.
-pub(super) fn write_ssh_config(api: &Api, tunnels: &[Value], raw: &str, opts: &SshOpts) -> Result<Prepared> {
-    let (t, wanted) = resolve(tunnels, raw)?;
-    let (uid, account_name) = account(api, &t, wanted.as_deref())?;
+/// `device` = 這個指令已經定下來的那一台（選的，或打的字讀一次：[`Device::typed`]）：不再讀通道清單，帳號清單讀過就不再讀。
+/// `device` = the device this command has settled on (picked, or typed text read once: [`Device::typed`]): the tunnel
+/// list is not read again, nor the account list once it was read.
+pub(super) fn write_ssh_config(api: &Api, device: &Device, opts: &SshOpts) -> Result<Prepared> {
+    let t = &device.tunnel;
+    let (uid, account_name) = device.settled(api)?;
     let id = t.at("id").as_i64().unwrap_or_default();
     let cfg = api.get(&format!("/tunnels/server/config/{id}?username_id={uid}"))?;
     let stanzas = sshcfg::server_stanzas(&cfg);
@@ -61,7 +62,7 @@ pub(super) fn write_ssh_config(api: &Api, tunnels: &[Value], raw: &str, opts: &S
         let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
         let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600));
     }
-    Ok(Prepared { file, alias, tunnel_id: id, tunnel: name_of(&t).to_string(), account: account_name })
+    Ok(Prepared { file, alias, tunnel_id: id, tunnel: name_of(t).to_string(), account: account_name })
 }
 
 /// 連 Telepy 那一跳的 ProxyCommand：`--via auto` = `telepy _carrier --url <ws> --tcp <SSH 主機:port> --prefer ssh --server …`
@@ -140,10 +141,11 @@ fn hand_over(mut cmd: Command) -> Result<i32> {
 /// The tunnel of `ssh` / `sftp`: the one named, else picked (`parse` lets it be missing only where asking is possible).
 fn ready(api: &Api, word: &str, target: Option<&str>, opts: &SshOpts) -> Result<(PathBuf, String)> {
     let d = dashboard(api)?;
-    match target {
-        Some(named) => choose::prepare_or_ask(api, word, &d.tunnels, named, opts).map(|(file, alias, _)| (file, alias)),
-        None => prepare_ssh(api, &d.tunnels, &choose::device(api, &d, &[word], choose::For::Connect, true)?, opts),
-    }
+    let device = match target {
+        Some(named) => choose::settle_or_ask(api, word, &d.tunnels, Device::typed(&d.tunnels, named)?, Some(named))?,
+        None => choose::device(api, &d, &[word], choose::For::Connect, true)?,
+    };
+    prepare_ssh(api, &device, opts)
 }
 
 pub(crate) fn ssh(api: &Api, a: &SshArgs) -> Result<i32> {
@@ -227,15 +229,15 @@ pub(crate) fn forward_cmd(api: &Api, a: &ForwardArgs) -> Result<i32> {
     // 沒說哪一台、沒說要連到哪裡：選（`parse` 只在能問的時候才讓它們空著），都定了才印一次完整的指令。
     // No device named, nothing named to reach: picked (`parse` lets them be missing only where asking is possible), and
     // the full command is printed once, when both are settled.
-    let target = match &a.target {
+    let device = match &a.target {
         // 還要選連到哪裡的話，先把帳號定下來（好幾個、沒有預設就問）：不然選完才發現連不進去。
         // When what to reach is still to be picked, the account is settled first (asked when there are several and no
         // default): otherwise the pick would be made before finding out there is no way in.
-        Some(named) if typed_to.is_none() => choose::with_account_unsaid(api, &d.tunnels, named)?,
-        Some(named) => named.clone(),
+        Some(named) if typed_to.is_none() => choose::with_account_unsaid(api, Device::typed(&d.tunnels, named)?)?,
+        Some(named) => Device::typed(&d.tunnels, named)?,
         None => choose::device_unsaid(api, &d, &["forward"], choose::For::Connect, true)?,
     };
-    let (t, _) = resolve(&d.tunnels, &target)?;
+    let t = &device.tunnel;
     let (host, port) = match typed_to {
         Some((raw_host, raw_port)) => {
             // 區網主機表裡的名字 → 位址；沒給 port 就用它第一個網頁 port。/ A LAN host's name → its address; its first web port by default.
@@ -251,13 +253,15 @@ pub(crate) fn forward_cmd(api: &Api, a: &ForwardArgs) -> Result<i32> {
                     None => (raw_host.clone(), None),
                 }
             };
-            let port = raw_port.or(known_web).ok_or_else(|| anyhow!("No port given and no web port known for '{raw_host}' behind {}. Write it as {raw_host}:<port>.", name_of(&t)))?;
+            let port = raw_port.or(known_web).ok_or_else(|| anyhow!("No port given and no web port known for '{raw_host}' behind {}. Write it as {raw_host}:<port>.", name_of(t)))?;
             (host, port)
         }
         // 選出來的：位址與 port 都定了，不必再查一次主機表。/ Picked: the address and the port are settled, with no second look at the host list.
         None => {
-            let (address, port) = pick_destination(api, &t)?;
-            choose::say(&["forward"], a.target.as_deref(), &[target.clone(), destination_text(&address, port)]);
+            let (address, port) = pick_destination(api, t)?;
+            if let Some(target) = choose::printable(&d.tunnels, &device, a.target.as_deref()) {
+                choose::say(&["forward"], a.target.as_deref(), &[target, destination_text(&address, port)]);
+            }
             (address, port)
         }
     };
@@ -274,7 +278,7 @@ pub(crate) fn forward_cmd(api: &Api, a: &ForwardArgs) -> Result<i32> {
             .or_else(|| std::net::TcpListener::bind(("127.0.0.1", 0)).ok().and_then(|l| l.local_addr().ok()).map(|a| a.port()))
             .ok_or_else(|| anyhow!("No free local port found."))?,
     };
-    let (file, alias) = prepare_ssh(api, &d.tunnels, &target, &a.opts)?;
+    let (file, alias) = prepare_ssh(api, &device, &a.opts)?;
     let mut cmd = Command::new("ssh");
     cmd.arg("-F").arg(&file).args(["-N", "-o", "ExitOnForwardFailure=yes", "-L"]).arg(forward::local_spec(local, &host, port));
     cmd.args(extra_opts(&a.opts)).arg(&alias);
@@ -298,10 +302,10 @@ pub(crate) fn forward_cmd(api: &Api, a: &ForwardArgs) -> Result<i32> {
     let target_text = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
     outln!("{shown}");
     if ui::human_err() {
-        ui::say(ui::Mark::Ok, &format!("Forwarding {shown} → {target_text} behind {}", name_of(&t)));
+        ui::say(ui::Mark::Ok, &format!("Forwarding {shown} → {target_text} behind {}", name_of(t)));
         ui::hint("Press Ctrl+C to stop.");
     } else {
-        eoutln!("Forwarding {shown} → {target_text} behind {}. Press Ctrl+C to stop.", name_of(&t));
+        eoutln!("Forwarding {shown} → {target_text} behind {}. Press Ctrl+C to stop.", name_of(t));
     }
     if a.open {
         match forward::local_url(port, local, a.https) {
@@ -332,7 +336,7 @@ pub(crate) fn scp(api: &Api, a: &ScpArgs) -> Result<i32> {
     if remote.iter().any(|(_, t, _)| t != tgt) {
         bail!("All remote paths must be on the same tunnel and account.");
     }
-    let (file, alias) = prepare_ssh(api, &dashboard(api)?.tunnels, tgt, &a.opts)?;
+    let (file, alias) = prepare_ssh(api, &Device::typed(&dashboard(api)?.tunnels, tgt)?, &a.opts)?;
     let mut cmd = Command::new("scp");
     cmd.arg("-F").arg(&file).args(extra_opts(&a.opts));
     if a.recursive {
@@ -438,7 +442,7 @@ pub fn rsync_argv(args: &[String], remotes: &[(usize, String)], file: &std::path
 pub(crate) fn rsync(api: &Api, a: &RsyncArgs) -> Result<i32> {
     let (tgt, remotes) = rsync_remotes(&a.args)?;
     let opts = SshOpts { identity: a.identity.clone(), ssh_opt: a.ssh_opt.clone(), via: a.via.clone(), fallback: a.fallback.clone(), no_check: a.no_check };
-    let (file, alias) = prepare_ssh(api, &dashboard(api)?.tunnels, &tgt, &opts)?;
+    let (file, alias) = prepare_ssh(api, &Device::typed(&dashboard(api)?.tunnels, &tgt)?, &opts)?;
     let mut cmd = Command::new("rsync");
     cmd.args(rsync_argv(&a.args, &remotes, &file, &alias, &extra_opts(&opts)));
     hand_over(cmd).map_err(|e| if e.to_string().contains("is OpenSSH installed") { anyhow!("cannot run rsync: is it installed on this computer?") } else { e })
