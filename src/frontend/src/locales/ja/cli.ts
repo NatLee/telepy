@@ -123,7 +123,7 @@ export const cli: Record<keyof typeof source, string> = {
     "cli.ex.cpDown": "デバイスからファイルをコピー",
     "cli.ex.cpDownNote": "左右を入れ替えるとダウンロードです。",
     "cli.ex.scp": "scp でフォルダーをコピー",
-    "cli.ex.scpNote": "システムの OpenSSH を使うので、-r や scp のすべてのオプションが使えます。",
+    "cli.ex.scpNote": "システムの ssh でログインし、コピー全体の進み具合を 1 つにまとめて表示します。すべて届いてから元のファイルを置き換えるので、Ctrl+C で止めても元のままです。",
     "cli.ex.rsync": "rsync でフォルダーを同期",
     "cli.ex.rsyncNote": "rsync のオプションはいつもどおり。変わった部分だけが送られます。デバイス側にも rsync が必要です。",
     "cli.ex.sftp": "sftp を開く",

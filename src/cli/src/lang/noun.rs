@@ -27,8 +27,10 @@ nouns! {
     DAY = "day", "days";
     DEVICE = "device", "devices";
     EXAMPLE = "example", "examples";
+    FILE = "file", "files";
     HOST = "host", "hosts";
     HOUR = "hour", "hours";
+    ITEM = "item", "items";
     KEY = "key", "keys";
     MACHINE = "machine", "machines";
     MINUTE = "minute", "minutes";

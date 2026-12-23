@@ -3,7 +3,10 @@
 //! The commands handed to the system's OpenSSH: the `ssh -F` file and known_hosts, the carrier's ProxyCommand, then
 //! `ssh` / `scp` / `rsync` / `forward` / `sftp`.
 
+use std::io::IsTerminal;
+
 use super::*;
+use crate::xfer::{self, route};
 
 // ---------------------------------------------------------------- ssh / scp / sftp / config
 
@@ -366,8 +369,25 @@ pub(crate) fn scp(api: &Api, a: &ScpArgs) -> Result<i32> {
         bail!(ts!("All remote paths must be on the same tunnel and account."));
     }
     let (file, alias) = prepare_ssh(api, &Device::typed(&dashboard(api)?.tunnels, tgt)?, &a.opts)?;
+    let extra = extra_opts(&a.opts);
     let mut cmd = Command::new("scp");
-    cmd.arg("-F").arg(&file).args(extra_opts(&a.opts));
+    // 在終端機上、單純的上傳或下載：telepy 自己傳，畫一個總進度。其他的照舊換成系統的 `scp`。
+    // On a terminal, a plain upload or download: telepy copies by itself with one overall progress. Everything else goes to the system's `scp` as before.
+    let on_device: Vec<bool> = (0..a.paths.len()).map(|i| remote.iter().any(|(j, _, _)| *j == i)).collect();
+    if let Some(way) = route::way(&on_device).filter(|_| scp_shows_progress(&extra)) {
+        let bare = |i: usize, typed: &String| remote.iter().find(|(j, _, _)| *j == i).map_or_else(|| typed.clone(), |(_, _, path)| path.clone());
+        let mut froms: Vec<String> = a.paths.iter().enumerate().map(|(i, typed)| bare(i, typed)).collect();
+        let to = froms.pop().unwrap_or_default();
+        let job = xfer::Job { way, recursive: a.recursive, device: tgt.clone(), froms, to };
+        match xfer::run(&job, sftp_over_ssh(&file, &alias, &extra))? {
+            xfer::End::Code(code) => return Ok(code),
+            xfer::End::NoSftp => {
+                without_sftp(remote.iter().map(|(_, _, path)| path.as_str()))?;
+                cmd.arg("-O");
+            }
+        }
+    }
+    cmd.arg("-F").arg(&file).args(extra);
     if a.recursive {
         cmd.arg("-r");
     }
@@ -378,6 +398,40 @@ pub(crate) fn scp(api: &Api, a: &ScpArgs) -> Result<i32> {
         };
     }
     hand_over(cmd)
+}
+
+/// 有人在看，那個終端機畫得出來（兩條輸出都接著它、吃控制碼、是 UTF-8），`--ssh-opt` 的意思 `ssh` 跟 `scp` 一樣，`ssh` 也問得到密碼。
+/// Somebody is watching, on a terminal that can show it (both outputs go to it, it takes control codes, it is UTF-8), `--ssh-opt` means the same to `ssh` and `scp`, and `ssh` can ask for a password.
+fn scp_shows_progress(extra: &[String]) -> bool {
+    let shows = std::io::stdout().is_terminal() && std::io::stderr().is_terminal() && color::escapes(color::Stream::Err) && !crate::lang::Terminal::here().other_charset();
+    ui::human_err() && shows && route::same_for_both(extra) && xfer::link::may_ask()
+}
+
+/// 系統的 ssh，登入後打開裝置的 SFTP。前面那幾個是系統的 `scp` 自己也會加的：不轉發 agent、不開轉發、不要 tty；再加上不當
+/// 共用連線的主人，那樣它傳完也不會走。ssh 用先看到的那個值，所以斷線多久才算的那個放在使用者的後面。
+/// The system's ssh, opening the device's SFTP once signed in. The first few are what the system's `scp` adds as well: no
+/// agent, no forwards, no tty; and it never becomes the master of a shared connection, which would stay after the copy.
+/// ssh takes the first value it sees, so how soon a dead connection is noticed comes after the user's own.
+fn sftp_over_ssh(file: &Path, alias: &str, extra: &[String]) -> Command {
+    let mut ssh = Command::new("ssh");
+    ssh.args(["-x", "-oPermitLocalCommand=no", "-oClearAllForwardings=yes", "-oRequestTTY=no", "-oForwardAgent=no", "-oControlMaster=no"]);
+    ssh.args(extra).args(["-o", "ServerAliveInterval=15"]).arg("-F").arg(file).args(["-s", alias, "sftp"]);
+    ssh
+}
+
+/// 裝置沒有 SFTP：能不能改用 `scp` 的舊協定。那個協定讓裝置的 shell 讀路徑，所以只有普通字元的路徑才自動換。
+/// The device has no SFTP: whether `scp`'s older protocol may take over. That one lets the device's shell read the path, so only paths of plain characters are handed to it.
+fn without_sftp<'a>(mut paths: impl Iterator<Item = &'a str>) -> Result<()> {
+    if !paths.all(route::plain_for_a_shell) {
+        bail!(ts!("This device has no SFTP, which telepy scp copies with.\n  scp's older protocol would let the device's shell read the path, and this one has characters a shell takes differently. Rename it, or copy it with telepy ssh and tar."));
+    }
+    // 舊的 `scp` 不認得 `-O`（也用不著：它本來就只會那個協定）。/ An old `scp` doesn't know `-O` (nor needs it: that protocol is all it speaks).
+    let knows = Command::new("scp").arg("-O").stdin(std::process::Stdio::null()).output().is_ok_and(|out| !String::from_utf8_lossy(&out.stderr).contains("option -- "));
+    if !knows {
+        bail!(ts!("This device has no SFTP, which telepy scp copies with.\n  Run it again with --plain: this computer's scp speaks the older protocol by itself."));
+    }
+    ui::say(ui::Mark::Warn, ts!("This device has no SFTP, so the system's scp copies with its older protocol. You may be asked for the password again."));
+    Ok(())
 }
 
 /// rsync 的選項裡另外吃一個值的（`--exclude node_modules`、`-f '- *.log'`）：那個值不是路徑，不能當成遠端那一側。

@@ -24,7 +24,7 @@
 | `telepy ls` | 列出通道與健康狀態、延遲、帳號、標籤和群組（`?` = 這次問不到；`--json` 是 `null`）；`--label`、`--group`、`--online`、`--json` | `tunnels:read` |
 | `telepy status [<tunnel>]` | 單一通道：健康狀態、對外 IP 與內網位址、上線時間、裝置資訊與警告；帳號問不到時一樣是 `?`／`null` | `tunnels:read` |
 | `telepy ssh [<target>]` | SSH 進裝置；`-N`、`-L`、`-R`、`-D`、`-i`、`--ssh-opt`、`--via`，`--` 後面接指令 | `tunnels:read` + 你的 SSH 金鑰 |
-| `telepy scp [-r] <from>… <to>` | 用 scp 複製；遠端寫成 `<tunnel>[@account]:<path>` | `tunnels:read` + 你的 SSH 金鑰 |
+| `telepy scp [-r] <from>… <to>` | 複製檔案與資料夾，在終端機上顯示一個總進度；遠端寫成 `<tunnel>[@account]:<path>` | `tunnels:read` + 你的 SSH 金鑰 |
 | `telepy sftp [<target>]` | 對裝置開 sftp | `tunnels:read` + 你的 SSH 金鑰 |
 | `telepy rsync [rsync 選項…] <from>… <to>` | 用同一個 ssh 跑 rsync 同步；`--identity`、`--ssh-opt`、`--via` 放在 rsync 的選項前面 | `tunnels:read` + 你的 SSH 金鑰 |
 | `telepy forward <target> <host>[:port]` | 把裝置後面的一個 port 開到這台電腦（`ssh -L`）；`--open`、`--local`、`--https` | `tunnels:read` + 你的 SSH 金鑰 |
@@ -83,6 +83,7 @@
 - 對單一目標執行的 `exec` 和 `run`，會以遠端指令的結束碼結束。逾時並被終止時是 124，Telepy 拒絕或無法執行時是 255。
 - 有多個目標時，只要其中一個失敗，`exec` 就以 1 結束。
 - `ssh`、`scp`、`sftp` 以 OpenSSH 的結束碼結束；金鑰檢查在 OpenSSH 之前就擋下時是 1（會印出原因）。
+- `telepy scp` 自己複製時（在終端機上），有東西沒複製成功是 1，連線中斷是 255，按 Ctrl+C 是 130。
 - Telepy 不接受這個登入（HTTP 401：token 過期、被撤銷或打錯）時以 3 結束，讓 CI 分得出「該換 token」。
 - Telepy 接受了但不准這個請求（HTTP 403：少了 scope、功能或權限）時以 4 結束。
 - `vpn` 按 Ctrl+C 結束是 0；有人在即時連線頁按了結束（你自己按的也算）是 **5**；連線因為權限被拿掉或功能被關掉而收掉是 4。5 不拿來表示別的事，所以顧著 VPN 的程式分得出「被要求停下來」和「故障」：systemd 單元用 `Restart=on-failure` 時加上 `RestartPreventExitStatus=4 5`，shell 迴圈遇到它們就停。只有確定是它自己那一條才算數：「結束」跟它的連線斷掉發生在同一刻，而且被結束的那條連線活的時間跟它的一樣長。其他情況都當成網路斷線，照舊重連。

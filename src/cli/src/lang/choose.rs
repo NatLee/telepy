@@ -80,6 +80,22 @@ pub struct Terminal {
 }
 
 impl Terminal {
+    /// 字型沒有「⠋」「━」那些字：Linux 的純文字主控台（最多 512 個字）、Windows 傳統的主控台。動畫改用鍵盤上有的字畫。
+    /// Its font lacks characters such as "⠋" and "━": Linux' text console (512 characters at most) and Windows' classic one. What moves is drawn with characters every keyboard has.
+    pub fn few_glyphs(&self) -> bool {
+        if self.windows {
+            return !self.known;
+        }
+        self.term.as_deref().is_some_and(|t| t == "linux" || t.starts_with("linux-"))
+    }
+
+    /// 明說了是 UTF-8 以外的編碼（`zh_TW.Big5`、`en_US.ISO8859-1`）：我們印的字在那裡是好幾個亂碼，寬度也不對。只說 `C` 或沒說的不算（多半只是沒設）。
+    /// It says outright that its charset is not UTF-8 (`zh_TW.Big5`, `en_US.ISO8859-1`): what we print becomes several wrong characters there, of the wrong width. `C` or nothing doesn't count (mostly just not set).
+    pub fn other_charset(&self) -> bool {
+        let named = self.charset.as_deref().and_then(|v| v.split_once('.')).map(|(_, set)| set.to_ascii_lowercase());
+        !self.windows && named.is_some_and(|set| !set.starts_with("utf-8") && !set.starts_with("utf8"))
+    }
+
     pub fn here() -> Terminal {
         Terminal::from(|k| std::env::var(k).ok(), super::os::code_page())
     }

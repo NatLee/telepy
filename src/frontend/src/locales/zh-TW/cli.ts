@@ -123,7 +123,7 @@ export const cli: Record<keyof typeof source, string> = {
     "cli.ex.cpDown": "從裝置複製檔案回來",
     "cli.ex.cpDownNote": "兩邊對調就是下載。",
     "cli.ex.scp": "用 scp 複製整個資料夾",
-    "cli.ex.scpNote": "走系統的 OpenSSH，所以 -r 與 scp 的所有選項都能用。",
+    "cli.ex.scpNote": "由系統的 ssh 登入，整次複製顯示一個進度。檔案全部到了才會換掉原本的，按 Ctrl+C 停掉也不會弄壞它。",
     "cli.ex.rsync": "用 rsync 同步資料夾",
     "cli.ex.rsyncNote": "rsync 的選項照常寫；只傳有變的部分。裝置上也要裝 rsync。",
     "cli.ex.sftp": "開 sftp",

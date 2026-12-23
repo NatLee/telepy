@@ -52,7 +52,7 @@ pub(crate) fn vpn_closing() -> Option<ui::Spinner> {
 
 /// Linux：telepy 被硬停（kill -9）時這個子程序跟著結束，不留一條連到裝置的線。
 /// Linux: the child ends with a killed telepy, so no line to the device is left behind.
-pub(super) fn dies_with_us(c: &mut Command) {
+pub(crate) fn dies_with_us(c: &mut Command) {
     #[cfg(target_os = "linux")]
     unsafe {
         use std::os::unix::process::CommandExt;
@@ -75,36 +75,39 @@ pub(super) fn dies_with_us(c: &mut Command) {
 /// elsewhere (Linux: [`dies_with_us`]).
 pub(super) fn tie_to_us(child: &std::process::Child) {
     #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE};
-        static JOB: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-        let job = *JOB.get_or_init(|| {
-            // SAFETY: a new unnamed job with default security; the limit struct is zeroed, its flag set, and passed with
-            // its exact size. The handle is kept for the life of the process on purpose (closing it is what ends the job).
-            unsafe {
-                let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-                if h.is_null() {
-                    return 0;
-                }
-                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-                let size = u32::try_from(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()).unwrap_or(0);
-                if SetInformationJobObject(h, JobObjectExtendedLimitInformation, std::ptr::from_ref(&info).cast(), size) == 0 {
-                    return 0;
-                }
-                h as usize
-            }
-        });
-        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        // SAFETY: both handles are live: the job's for the whole process, the child's while `child` is borrowed.
-        let tied = job != 0 && unsafe { AssignProcessToJobObject(job as windows_sys::Win32::Foundation::HANDLE, child.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE) } != 0;
-        if !tied && !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            ui::over_spinner(|| eoutln!("{}", ui::stamped(ts!("  Could not tie ssh to telepy (Windows job object): if telepy is killed, end the ssh it started yourself."))));
-        }
-    }
+    tie_handle_to_us(std::os::windows::io::AsRawHandle::as_raw_handle(child));
     #[cfg(not(windows))]
     let _ = child;
+}
+
+/// 同上，給自己拿著子程序把手的（`handle` 在呼叫期間要開著）。/ The same, for who holds the child's handle itself (`handle` has to stay open during the call).
+#[cfg(windows)]
+pub(crate) fn tie_handle_to_us(handle: std::os::windows::io::RawHandle) {
+    use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE};
+    static JOB: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let job = *JOB.get_or_init(|| {
+        // SAFETY: a new unnamed job with default security; the limit struct is zeroed, its flag set, and passed with
+        // its exact size. The handle is kept for the life of the process on purpose (closing it is what ends the job).
+        unsafe {
+            let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if h.is_null() {
+                return 0;
+            }
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let size = u32::try_from(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()).unwrap_or(0);
+            if SetInformationJobObject(h, JobObjectExtendedLimitInformation, std::ptr::from_ref(&info).cast(), size) == 0 {
+                return 0;
+            }
+            h as usize
+        }
+    });
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    // SAFETY: both handles are live: the job's for the whole process, the child's is the caller's to keep open.
+    let tied = job != 0 && unsafe { AssignProcessToJobObject(job as windows_sys::Win32::Foundation::HANDLE, handle as windows_sys::Win32::Foundation::HANDLE) } != 0;
+    if !tied && !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        ui::over_spinner(|| eoutln!("{}", ui::stamped(ts!("  Could not tie ssh to telepy (Windows job object): if telepy is killed, end the ssh it started yourself."))));
+    }
 }
 
 /// `--carrier` 的本機轉接：特權那一半連到 127.0.0.1 的這個 port、先送 32 位元組的通行碼（存在只有這個帳號讀得到的

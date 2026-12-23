@@ -24,7 +24,7 @@ In a terminal, a command that lacks only *which one* shows a list to pick from i
 | `telepy ls` | Tunnels with health, latency, accounts, labels and group (a `?` = it couldn't be read this time; `null` with `--json`); `--label`, `--group`, `--online`, `--json` | `tunnels:read` |
 | `telepy status [<tunnel>]` | One tunnel: health, public and LAN addresses, uptime, device facts and warnings; accounts that couldn't be read are `?` / `null` here too | `tunnels:read` |
 | `telepy ssh [<target>]` | SSH into the device; `-N`, `-L`, `-R`, `-D`, `-i`, `--ssh-opt`, `--via`, a command after `--` | `tunnels:read` + your SSH key |
-| `telepy scp [-r] <from>… <to>` | Copy with scp; the remote side is `<tunnel>[@account]:<path>` | `tunnels:read` + your SSH key |
+| `telepy scp [-r] <from>… <to>` | Copy files and folders, with one progress on a terminal; the remote side is `<tunnel>[@account]:<path>` | `tunnels:read` + your SSH key |
 | `telepy sftp [<target>]` | Open sftp to the device | `tunnels:read` + your SSH key |
 | `telepy rsync [rsync options…] <from>… <to>` | Sync with rsync over the same ssh; `--identity`, `--ssh-opt`, `--via` go before rsync's options | `tunnels:read` + your SSH key |
 | `telepy forward <target> <host>[:port]` | Bring a port behind the device to this computer (`ssh -L`); `--open`, `--local`, `--https` | `tunnels:read` + your SSH key |
@@ -83,6 +83,7 @@ In a terminal, a command that lacks only *which one* shows a list to pick from i
 - `exec` and `run` on a single target exit with the remote command's code. It is 124 when the command timed out and was killed, and 255 when Telepy refused it or couldn't run it.
 - With several targets, `exec` exits 1 when any of them failed.
 - `ssh`, `scp` and `sftp` exit with OpenSSH's code, or 1 when the key check stopped them before OpenSSH started (the reason is printed).
+- When `telepy scp` does the copying itself (on a terminal), it exits 1 when something was not copied, 255 when the connection was lost, and 130 after Ctrl+C.
 - Telepy refusing the sign-in (HTTP 401: the token expired, was revoked or is wrong) exits 3, so CI can tell "replace the token" apart.
 - Telepy accepting it but not allowing the request (HTTP 403: a scope, a feature or a permission is missing) exits 4.
 - `vpn` exits 0 after Ctrl+C, **5** when someone pressed End on the Live sessions page (you included), and 4 when the connection was closed because access was taken away or the feature turned off. 5 is used for nothing else, so whatever keeps a VPN running can tell "asked to stop" from a failure: a systemd unit with `Restart=on-failure` takes `RestartPreventExitStatus=4 5`, a shell loop stops on them. It only stops for an end that is its own: one that happened at the moment its connection dropped, of a session that lived exactly as long as that connection did. Anything else is a dropped network, and it reconnects.

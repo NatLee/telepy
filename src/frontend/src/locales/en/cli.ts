@@ -122,7 +122,7 @@ export const cli = {
     "cli.ex.cpDown": "Copy a file from the device",
     "cli.ex.cpDownNote": "Swap the two sides to download.",
     "cli.ex.scp": "Copy a folder with scp",
-    "cli.ex.scpNote": "Through your system's OpenSSH, so -r and every scp option work.",
+    "cli.ex.scpNote": "Your system's ssh signs in and one progress covers the whole copy. A file is replaced only once all of it has arrived, so Ctrl+C leaves the old one as it was.",
     "cli.ex.rsync": "Sync a folder with rsync",
     "cli.ex.rsyncNote": "rsync's own options as usual; only what changed travels. rsync has to be installed on the device too.",
     "cli.ex.sftp": "An sftp prompt",

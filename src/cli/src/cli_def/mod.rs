@@ -262,9 +262,9 @@ pub enum Cmd {
     ///
     /// SSH into a device through its tunnel: the system's ssh with a config Telepy generates, so nothing has to be set up in ~/.ssh first.
     Ssh(SshArgs),
-    /// Copy files with your system's scp
+    /// Copy files and folders to or from a device over SSH
     ///
-    /// Write a remote side as <tunnel>[@account]:<path>.
+    /// Write a remote side as <tunnel>[@account]:<path>. On a terminal telepy shows one progress for the whole copy and replaces a file only once all of it has arrived; into a pipe or with --plain, your system's scp copies.
     Scp(ScpArgs),
     /// Open sftp to a device
     Sftp(SftpArgs),

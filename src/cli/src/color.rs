@@ -102,7 +102,7 @@ pub fn decide(when: When, tty: bool, ansi: bool, windows: bool, env: impl Fn(&st
             if !tty || !ansi {
                 return false;
             }
-            match env("TERM").as_deref() {
+            match env("TERM").filter(|t| !t.is_empty()).as_deref() {
                 Some("dumb") => false,
                 // Windows 通常沒有 TERM；Unix 沒有 TERM 是很怪的環境（cron、某些服務），除非另外說可以。
                 // Windows usually has no TERM; on Unix a missing TERM is an odd place (cron, some services) unless told otherwise.
@@ -286,6 +286,7 @@ mod tests {
         assert!(!decide(When::Auto, false, true, false, env(term)), "a pipe gets plain text");
         assert!(!decide(When::Auto, true, true, false, env(&[("TERM", "dumb")])));
         assert!(!decide(When::Auto, true, true, false, env(&[])), "no TERM on Unix: an odd place, no colour");
+        assert!(!decide(When::Auto, true, true, false, env(&[("TERM", "")])), "an empty TERM is none");
         assert!(decide(When::Auto, true, true, true, env(&[])), "Windows has no TERM");
         assert!(!decide(When::Auto, true, false, true, env(&[])), "a Windows console without ANSI gets plain text");
         assert!(!decide(When::Auto, true, true, false, env(&[("TERM", "xterm"), ("NO_COLOR", "1")])));

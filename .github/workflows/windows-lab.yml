@@ -105,6 +105,33 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/windows-lab/menu.py lab-bin/telepy.exe
 
+  # telepy scp 自己傳檔，在真的主控台、對這台自己的 OpenSSH Server（scripts/windows-lab/scp.py）。/ telepy scp copying by
+  # itself, in a real console, against this machine's own OpenSSH Server.
+  scp:
+    name: telepy scp in a console
+    needs: [cli]
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: telepy-windows
+          path: lab-bin
+      - name: Up, down, stopped halfway, stopped at the password prompt
+        shell: pwsh
+        run: |
+          python -m pip install --quiet pywinpty==2.0.15 pyte==0.8.2
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # 映像的 sshd_config 只放行它自己的群組。/ The image's sshd_config lets only its own groups in.
+          $conf = "$env:ProgramData\ssh\sshd_config"
+          (Get-Content $conf) -replace '^\s*(AllowGroups.*)$', '# $1' -replace '^#?\s*PasswordAuthentication.*$', 'PasswordAuthentication yes' | Set-Content $conf -Encoding ascii
+          Restart-Service sshd
+          $password = 'Lab-' + [guid]::NewGuid().ToString('N').Substring(0, 12) + '!9a'
+          New-LocalUser tpscp -Password (ConvertTo-SecureString $password -AsPlainText -Force) -PasswordNeverExpires -AccountNeverExpires | Out-Null
+          Add-LocalGroupMember -Group Users -Member tpscp
+          python scripts/windows-lab/scp.py lab-bin/telepy.exe tpscp $password
+
   # The launcher's own -Uninstall by itself (scripts/windows-lab/launcher.ps1): no server and nothing to build, so its
   # answer comes in a few minutes. Windows 11 is the ARM64 runner; Python is x64 on both, so both install the same
   # pywinpty wheel.

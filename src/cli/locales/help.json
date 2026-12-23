@@ -287,10 +287,6 @@
     "zh-TW": "連同子資料夾一起複製",
     "ja": "ディレクトリを中身ごとコピー"
   },
-  "Copy files with your system's scp": {
-    "zh-TW": "用你系統的 scp 複製檔案",
-    "ja": "システムの scp でファイルをコピー"
-  },
   "Create an account; a one-time setup link by default": {
     "zh-TW": "建立帳號；預設給一條一次性的設定連結",
     "ja": "アカウントを作成（既定では 1 回限りの設定リンクを発行）"
@@ -1391,10 +1387,6 @@
     "zh-TW": "不加子指令就顯示目前設定了什麼。代碼打的時候看得到，密碼不會顯示；祕密的東西不會寫在指令裡。passkey 要在瀏覽器裡加。",
     "ja": "サブコマンドなしなら、いまの設定を表示します。コードは入力どおりに表示され、パスワードは表示されません。秘密の値をコマンドラインに書くことはありません。パスキーはブラウザーで追加します。"
   },
-  "Write a remote side as <tunnel>[@account]:<path>.": {
-    "zh-TW": "遠端那一邊寫成 <tunnel>[@account]:<path>。",
-    "ja": "リモート側は <tunnel>[@account]:<path> と書きます。"
-  },
   "Write the blocks into this file only (for example ~/.ssh/config itself, as before), not into Telepy's own file under ~/.ssh/telepy.d (the default); `config update` doesn't keep it current": {
     "zh-TW": "只把區塊寫進這個檔案（例如照以前的方式直接寫 ~/.ssh/config），不寫進 ~/.ssh/telepy.d 底下 Telepy 自己的檔案（預設）；`config update` 不會更新它",
     "ja": "ブロックをこのファイルだけに書き（以前のように ~/.ssh/config 自体など）、~/.ssh/telepy.d にある Telepy 専用のファイル（既定）には書かない。`config update` では更新されません"
@@ -1502,5 +1494,13 @@
   "telepy join adds the computer it runs on: it sets up a key and a tunnel that runs as a service, and is done once Telepy has logged in through it. Run it as yourself; it uses sudo where it has to. telepy join --print prints the one-time command for another device instead (it works once and expires after 30 minutes); status, wait and cancel follow one by its id. It only adds: a tunnel this account already has here is left alone (telepy rejoin sets it up again).": {
     "zh-TW": "telepy join 會把執行它的這台電腦加進來：設定一把金鑰與一條以服務方式執行的通道，等 Telepy 從通道登入成功才算完成。請用你自己的帳號執行，需要時它會用 sudo。telepy join --print 則印出給別台裝置用的一次性指令（只能用一次，30 分鐘後過期）；status、wait、cancel 用 id 追蹤它。它只會新增：這個帳號在這裡已經有的通道不會被動到（要重新設定請用 telepy rejoin）。",
     "ja": "telepy join は、実行したコンピューターを追加します。キーと、サービスとして動くトンネルを設定し、Telepy がそこからログインできたら完了です。自分のアカウントで実行してください。必要なところでは sudo を使います。telepy join --print は、代わりに別のデバイス用の 1 回限りのコマンドを表示します（使えるのは 1 回、30 分で期限切れ）。status、wait、cancel は id でそれを追いかけます。追加だけを行い、このアカウントがここにすでに持っているトンネルには触れません（設定し直すには telepy rejoin）。"
+  },
+  "Copy files and folders to or from a device over SSH": {
+    "zh-TW": "透過 SSH 在這台電腦與裝置之間複製檔案、資料夾",
+    "ja": "SSH でデバイスとの間でファイルやフォルダーをコピー"
+  },
+  "Write a remote side as <tunnel>[@account]:<path>. On a terminal telepy shows one progress for the whole copy and replaces a file only once all of it has arrived; into a pipe or with --plain, your system's scp copies.": {
+    "zh-TW": "遠端那一側寫成 <tunnel>[@account]:<path>。在終端機上，telepy 會為整次複製顯示一個進度，而且檔案全部到了才會換掉原本的；接到管線或加上 --plain 時，由你系統的 scp 複製。",
+    "ja": "リモート側は <tunnel>[@account]:<path> と書きます。端末では、コピー全体の進み具合を一つの表示にまとめ、すべて届いてから元のファイルを置き換えます。パイプにつなぐか --plain を付けると、システムの scp がコピーします。"
   }
 }
