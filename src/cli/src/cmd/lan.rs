@@ -507,7 +507,7 @@ fn pick_host(hosts: &[Value], tunnel: &Value, word: &str) -> Result<(Value, Stri
     };
     let (order, rows) = host_rows(hosts);
     let words = pick::Words { title: format!("Choose a host behind {}", name_of(tunnel)), hint: "type a name, an address or a port", enter, one: "host", many: "hosts", none_enabled: "" };
-    let at = pick::pick(words, rows)?;
+    let at = pick::pick_from(pick::List::new(words, rows).columns(&["HOST", "ADDRESS", "WHAT", "OPEN PORTS", "NOTE"]))?;
     let h = order.get(at).and_then(|i| hosts.get(*i)).ok_or(pick::Cancelled)?;
     Ok((h.clone(), host_word(hosts, h)))
 }

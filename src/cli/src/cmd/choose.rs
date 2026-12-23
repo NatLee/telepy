@@ -209,9 +209,12 @@ pub(crate) fn device_unsaid(api: &Api, d: &Dashboard, path: &[&str], what: For, 
     }
 }
 
-/// 從一份不是通道的清單（session、錄影）選一個；回傳選了第幾列。/ Pick one from a list that isn't tunnels (sessions, recordings); returns the row's place.
-pub(crate) fn one_of(title: &str, enter: &'static str, (one, many): (&'static str, &'static str), rows: Vec<Row>) -> Result<usize> {
-    pick::pick(Words { title: title.to_string(), hint: "type to filter", enter, one, many, none_enabled: "" }, rows)
+/// 從一份不是通道的清單（session、錄影）選一個；回傳選了第幾列。`columns` = 每一欄上面寫什麼（第一個是名稱那一欄）。
+/// Pick one from a list that isn't tunnels (sessions, recordings); returns the row's place. `columns` = what is written
+/// above each column (the first is the name's).
+pub(crate) fn one_of(title: &str, enter: &'static str, (one, many): (&'static str, &'static str), columns: &[&'static str], rows: Vec<Row>) -> Result<usize> {
+    let words = Words { title: title.to_string(), hint: "type to filter", enter, one, many, none_enabled: "" };
+    pick::pick_from(pick::List::new(words, rows).columns(columns))
 }
 
 /// `config install` 的列：還沒裝的在前、可以勾；`have` 裡已經在檔裡的排最後、勾不了；`partly` 裡只裝了幾個帳號的照樣
