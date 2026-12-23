@@ -243,6 +243,8 @@ pub struct GrantOverview {
     pub user_id: i64,
     pub username: String,
     pub client_name: String,
+    /// 用代碼登入的（device flow）。/ A code sign-in.
+    pub device: bool,
     pub tunnel_ids: Option<String>,
 }
 
@@ -254,7 +256,7 @@ impl GrantOverview {
 
 pub async fn active_grant_overview(db: &Db) -> sqlx::Result<Vec<GrantOverview>> {
     sqlx::query_as(&format!(
-        "SELECT g.id, g.user_id, u.username, c.client_name, g.tunnel_ids \
+        "SELECT g.id, g.user_id, u.username, c.client_name, c.device, g.tunnel_ids \
          FROM {G} g JOIN {C} c ON c.client_id = g.client_id JOIN auth_user u ON u.id = g.user_id \
          WHERE g.revoked_at IS NULL AND g.refresh_expires_at > ? ORDER BY g.id"
     ))

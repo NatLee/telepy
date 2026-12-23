@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { CLI_SIGNIN_LIMIT, grantHost, isCliGrant, overflowOnNext, signInLabel, splitGrants, type GrantLike } from "./cliSignIns.ts";
+import { CLI_SIGNIN_LIMIT, grantHost, grantLabel, isCliGrant, overflowOnNext, signInLabel, splitGrants, type GrantLike } from "./cliSignIns.ts";
 
 const g = (id: number, client_name: string, used: string | null, extra: Partial<GrantLike> = {}): GrantLike => ({ id, client_name, created_at: "2026-10-01T00:00:00Z", last_used_at: used, ...extra });
 
@@ -49,4 +49,16 @@ test("sign-ins of one name read differently in a menu", () => {
         ["no name", g(5, "telepy CLI", null), menu, "CLI · cliSignIns.unnamed"],
     ];
     for (const [what, x, all, want] of cases) assert.equal(signInLabel(t, x, all), want, what);
+});
+
+test("in the delete dialog a CLI sign-in is not named like an app", () => {
+    const t = (key: string, vars?: Record<string, string | number>) => (vars ? `${key}(${Object.values(vars).join(",")})` : key);
+    const one = { id: 1, client_name: "telepy CLI (mac)", kind: "cli", cli_host: "mac" };
+    const coded = { ...one, id: 2, device: true };
+    const old = { id: 3, client_name: "telepy CLI (nas)" };
+    const app = { id: 4, client_name: "Notes", kind: "app", cli_host: null };
+    const all = [one, coded, old, app];
+    assert.deepEqual(all.map((g) => isCliGrant(g)), [true, true, true, false], "an older backend without `kind` is read by the name");
+    assert.deepEqual(all.map((g) => grantLabel(t as never, g, all)), ["apiPage.calls.cliWho(mac)", "apiPage.calls.cliWho(mac) · cliSignIns.withCode", "apiPage.calls.cliWho(nas)", "Notes"]);
+    assert.equal(grantLabel(t as never, coded, [...all, { ...coded, id: 9 }]), "apiPage.calls.cliWho(mac) · cliSignIns.withCode · #2");
 });

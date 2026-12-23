@@ -538,9 +538,15 @@ async fn delete_check(State(state): State<AppState>, AuthUser(user): AuthUser, P
         .into_iter()
         .map(|(g, coverage)| {
             let mine = g.user_id == user.id;
+            // `telepy login` 的登入跟 MCP app 分開說，欄位同 `/api/oauth/grants`。/ A `telepy login` sign-in is told apart
+            // from an MCP app, with the fields of `/api/oauth/grants`.
+            let cli_host = crate::oauth::cli_host(&g.client_name);
             json!({
                 "id": g.id,
                 "client_name": g.client_name,
+                "kind": if cli_host.is_some() { "cli" } else { "app" },
+                "cli_host": cli_host,
+                "device": g.device,
                 "user": { "id": g.user_id, "username": g.username },
                 "mine": mine,
                 "coverage": coverage.as_str(),

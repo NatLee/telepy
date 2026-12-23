@@ -394,6 +394,13 @@ pub struct TunnelDeleteKey {
 pub struct TunnelDeleteGrant {
     pub id: i64,
     pub client_name: String,
+    /// `cli` = a `telepy login` sign-in, `app` = an MCP app
+    #[schema(example = "app")]
+    pub kind: String,
+    /// The computer a CLI sign-in names ("" = unnamed); null for an app
+    pub cli_host: Option<String>,
+    /// Approved with a code: nobody checked the computer's name
+    pub device: bool,
     pub user: AiUserRef,
     pub mine: bool,
     /// `only` = restricted to this tunnel alone, `shared` = this and `other_tunnels` more, `all` = every tunnel

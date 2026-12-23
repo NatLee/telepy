@@ -220,6 +220,10 @@ async fn offline_delete_keeps_grants_by_default_and_app_details() {
     .await
     .unwrap();
     db::device_keys::installed_insert(&lab.app.state.db, t.id, "pi", &alice.key.bare(), "SHA256:x", None, Some(alice.id)).await.unwrap();
+    // `telepy login` 的登入也是一筆授權（不限通道）；確認畫面要說得出它不是 app。
+    // A `telepy login` sign-in is a grant too (any tunnel); the confirmation has to be able to say it is not an app.
+    client(&lab, "c-cli", "telepy CLI (mac)").await;
+    let cli = grant(&lab, &alice, "c-cli", None).await;
     client(&lab, "c-only", "Only App").await;
     let g = grant(&lab, &alice, "c-only", Some(&[t.id])).await;
     db::ai_audit::insert(
@@ -251,6 +255,8 @@ async fn offline_delete_keeps_grants_by_default_and_app_details() {
     let r = lab.app.get(&format!("/api/reverse/server/{}/delete-check", t.id), Some(&alice.token)).await;
     assert_eq!((r.json["online"].as_bool(), r.json["device_keys"][0]["in_list"].as_bool()), (Some(false), Some(false)), "{}", r.text);
     assert_eq!(r.json["device_keys"][0]["owner"], "alice");
+    let kinds: Vec<Value> = r.json["grants"].as_array().unwrap().iter().map(|g| json!([g["id"], g["kind"], g["cli_host"], g["device"]])).collect();
+    assert_eq!(kinds, vec![json!([cli, "cli", "mac", false]), json!([g, "app", null, false])], "{}", r.text);
 
     // --- 沒帶選項：離線所以金鑰留在裝置上；授權不撤銷，但這條隧道從清單拿掉
     let r = lab.app.delete(&format!("/api/reverse/server/keys/{}", t.id), Some(&alice.token)).await;

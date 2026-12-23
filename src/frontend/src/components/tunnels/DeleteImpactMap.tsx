@@ -11,9 +11,10 @@
  * Three columns on desktop, stacked on phones.
  */
 import React from "react";
-import { Bot, FileKey, HardDrive, KeyRound, Network, RefreshCw, Scissors, ShieldCheck, UserRound, Users } from "lucide-react";
+import { Bot, FileKey, HardDrive, KeyRound, Network, RefreshCw, Scissors, ShieldCheck, SquareTerminal, UserRound, Users } from "lucide-react";
 import { Chip } from "@/components/ui/section";
 import { useI18n } from "@/lib/i18n";
+import { grantLabel, isCliGrant } from "@/lib/cliSignIns";
 import { cn } from "@/lib/utils";
 import type { DeleteCheck, DeleteCheckGrant, DeleteOptions, GrantChoice } from "@/hooks/useDeleteTunnel";
 import { AccountDisabled } from "@/components/tunnels/AccountDisabled";
@@ -35,7 +36,7 @@ function Row({ icon, name, detail, outcome }: { icon?: React.ReactNode; name: Re
             {icon && <span className="mt-0.5 shrink-0 text-muted-foreground [&_svg]:size-3.5" aria-hidden>{icon}</span>}
             <span className="min-w-0 flex-1">
                 <span className="block break-words text-foreground">{name}</span>
-                {detail && <span className="block truncate text-xs text-muted-foreground">{detail}</span>}
+                {detail && <span className="block break-words text-xs text-muted-foreground">{detail}</span>}
             </span>
             {outcome}
         </li>
@@ -93,7 +94,7 @@ export function DeleteImpactMap({
     const left = !check.online && !!check.left_at;
 
     const grantOutcome = (g: DeleteCheckGrant): { tone: Tone; label: string } => {
-        if (choiceFor(g) === "revoke") return { tone: "danger", label: t("deleteTunnel.outRevoked") };
+        if (choiceFor(g) === "revoke") return { tone: "danger", label: t(isCliGrant(g) ? "deleteTunnel.outSignedOut" : "deleteTunnel.outRevoked") };
         if (g.coverage === "only") return { tone: "warning", label: t("deleteTunnel.outNoTunnels") };
         if (g.coverage === "shared") return { tone: "warning", label: t("deleteTunnel.outLosesThis") };
         return { tone: "neutral", label: t("deleteTunnel.outKeepsOthers") };
@@ -109,7 +110,16 @@ export function DeleteImpactMap({
     const serviceKey = keyOutcome(true);
 
     const nobody = check.sharees.length === 0 && check.in_use === 0;
-    const noApps = check.grants.length === 0 && check.ai_sessions.length === 0;
+    // `telepy login` 的登入不是 AI 應用程式：自己一組，沒有就不列。/ A `telepy login` sign-in is no AI app: a group of its
+    // own, left out when there is none.
+    const cli = check.grants.filter(isCliGrant);
+    const apps = check.grants.filter((g) => !isCliGrant(g));
+    const noApps = apps.length === 0 && check.ai_sessions.length === 0;
+    const grantRow = (g: DeleteCheckGrant) => {
+        const o = grantOutcome(g);
+        const name = grantLabel(t, g, check.grants);
+        return <Row key={g.id} name={g.mine ? name : t("deleteTunnel.grantOf", { app: name, user: g.user.username })} detail={coverageText(g)} outcome={<Outcome tone={o.tone}>{o.label}</Outcome>} />;
+    };
 
     return (
         <div className="space-y-3">
@@ -137,21 +147,16 @@ export function DeleteImpactMap({
                     </Group>
                     <Group icon={<Bot />} title={t("deleteTunnel.mapApps")}>
                         {noApps && <Row name={<span className="text-muted-foreground">{t("deleteTunnel.noMcp")}</span>} />}
-                        {check.grants.map((g) => {
-                            const o = grantOutcome(g);
-                            return (
-                                <Row
-                                    key={g.id}
-                                    name={g.mine ? g.client_name : t("deleteTunnel.grantOf", { app: g.client_name, user: g.user.username })}
-                                    detail={coverageText(g)}
-                                    outcome={<Outcome tone={o.tone}>{o.label}</Outcome>}
-                                />
-                            );
-                        })}
+                        {apps.map(grantRow)}
                         {check.ai_sessions.length > 0 && (
                             <Row name={t("deleteTunnel.mapAiSessions", { count: check.ai_sessions.length })} outcome={<Outcome tone="danger">{t("deleteTunnel.outClosed")}</Outcome>} />
                         )}
                     </Group>
+                    {cli.length > 0 && (
+                        <Group icon={<SquareTerminal />} title={t("cliSignIns.title")}>
+                            {cli.map(grantRow)}
+                        </Group>
+                    )}
                 </Card>
 
                 <Cut label={t("deleteTunnel.legendCut")} />
