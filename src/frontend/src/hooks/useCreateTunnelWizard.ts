@@ -244,11 +244,24 @@ export function useCreateTunnelWizard() {
     };
 
     /** 放棄這條還沒有裝置連過的通道（路由器改用一行指令，第 4 步）：刪掉它，成功（或早就不在）才回 true。呼叫的人接著讓整頁重來，
-     * 所以這裡不清狀態。/ Give up this tunnel no device has used (a router moving to the one command, step 4): deletes it, true
-     * only once it is gone (or already was). The caller then starts the page over, so no state is cleared here. */
+     * 所以這裡不清狀態。刪之前問一次伺服器：即時狀態斷線時這頁不知道裝置已經連上，連著的不刪。
+     * Give up this tunnel no device has used (a router moving to the one command, step 4): deletes it, true only once it is
+     * gone (or already was). The caller then starts the page over, so no state is cleared here. The server is asked first:
+     * with the live status cut off this page can't know a device came in, and a connected tunnel is not deleted. */
     const discard = async (): Promise<boolean> => {
         if (!created) return false;
         try {
+            const check = await apiFetch(`/api/reverse/server/${created.id}/delete-check`);
+            if (check.status === 404) return true;
+            const now = await readJson<{ online?: boolean }>(check);
+            if (!check.ok || typeof now?.online !== "boolean") {
+                showError(responseError(check, now, t("tunnels.deleteFailed")));
+                return false;
+            }
+            if (now.online) {
+                showError(t("wizard.router.online", { name: created.name }));
+                return false;
+            }
             const res = await apiFetch(`/api/reverse/server/keys/${created.id}`, { method: "DELETE" });
             if (res.ok || res.status === 404) return true;
             showError(responseError(res, await readJson(res), t("tunnels.deleteFailed")));
@@ -520,7 +533,7 @@ export function useCreateTunnelWizard() {
         created, connected, everConnected, rttMs, review, discard,
         device: {
             sshKey, onKeyChange, keyCheck,
-            hostName, onNameChange,
+            hostName, onNameChange, typedName: nameTouched ? hostName.trim() : "",
             sshPort, onPortChange,
             errors, creating, submitDevice,
             keyList, setKeyList, myKeyCount, ownPersonalKey,

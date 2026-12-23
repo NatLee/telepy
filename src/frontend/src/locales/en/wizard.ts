@@ -209,6 +209,7 @@ export const wizard = {
     "wizard.router.confirmTitle": "Switch to the one command?",
     "wizard.router.confirmBody": "The one command makes a key of its own, so it can't continue with \"{name}\". No device has connected with that tunnel yet: it will be deleted, and you start over with the same name.",
     "wizard.router.confirm": "Delete and switch",
+    "wizard.router.online": "A device has just connected with \"{name}\", so the tunnel stays.",
     // Step 4：連線 / Connect
     "wizard.connect.title": "Start the tunnel on the device",
     "wizard.connect.subtitle": "Pick how {name} should keep the tunnel running, then paste the command on the device.",

@@ -183,7 +183,11 @@ function CreateTunnel({ name, onStartOver }: { name: string; onStartOver: (name:
             <div className="@container">
             <div className="grid grid-cols-1 items-start gap-6 @[44rem]:grid-cols-[minmax(0,1fr)_19rem]">
                 <section key={step} className={`${CARD} p-4 animate-fade-in-up sm:p-6`} aria-live="off">
-                    {step === 1 && <StepDevice wizard={wizard} onRouter={routerCommand} />}
+                    {step === 1 && <StepDevice wizard={wizard} onRouter={() => {
+                        // 自己打的名稱帶過去（從公鑰註解猜的不帶）。/ A typed name comes along, one guessed from the key's comment does not.
+                        if (wizard.device.typedName) join.form.setName(wizard.device.typedName);
+                        routerCommand();
+                    }} />}
                     {step === 2 && <StepAccounts wizard={wizard} />}
                     {step === 3 && <StepAuthorize wizard={wizard} />}
                     {step === 4 && (

@@ -210,6 +210,7 @@ export const wizard: Record<keyof typeof source, string> = {
     "wizard.router.confirmTitle": "1 行のコマンドに切り替えますか？",
     "wizard.router.confirmBody": "1 行のコマンドは自分で鍵を作るため、「{name}」を引き継げません。このトンネルにはまだどのデバイスも接続していないので、削除してから同じ名前でやり直します。",
     "wizard.router.confirm": "削除して切り替える",
+    "wizard.router.online": "デバイスが「{name}」で接続したため、トンネルは削除していません。",
     // Step 4：連線 / Connect
     "wizard.connect.title": "デバイスでトンネルを起動",
     "wizard.connect.subtitle": "{name} でトンネルを維持する方法を選び、コマンドをデバイスに貼り付けて実行してください。",

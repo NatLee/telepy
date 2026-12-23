@@ -210,6 +210,7 @@ export const wizard: Record<keyof typeof source, string> = {
     "wizard.router.confirmTitle": "改用一行指令？",
     "wizard.router.confirmBody": "一行指令會自己產生金鑰，接不上「{name}」這條通道。它還沒有裝置連過，所以會先刪掉，再用同一個名稱重新開始。",
     "wizard.router.confirm": "刪除並切換",
+    "wizard.router.online": "裝置剛用「{name}」連上了，所以通道留著，沒有刪除。",
     // Step 4：連線 / Connect
     "wizard.connect.title": "在裝置上啟動通道",
     "wizard.connect.subtitle": "選擇 {name} 要怎麼維持通道，然後把指令貼到裝置上執行。",
