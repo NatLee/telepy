@@ -206,11 +206,12 @@ pub fn guarded<T>(undo: &Undo<'_>, said: impl Fn(usize) -> String + Sync, work: 
         scope.spawn(move || {
             if let Ok(Some(why)) = told.recv() {
                 ui::abandon_progress();
-                if why == Why::ReaderLeft {
-                    // 沒人在讀：不轉圈、不說話，收完就走。/ Nobody reads: no spinner, not a word; undo, then leave.
-                    undo.undo(OPENING_MAX);
-                } else {
-                    let count = ui::wait("Stopping", || undo.undo(OPENING_MAX));
+                // 讀的那一方走了：收拾跟其他的停一樣（慢的時候在終端機上看得到「Stopping」，那時再按 Ctrl+C 才是催），只是
+                // 不多說那一句：管線裡每跑一次就多一行。/ The reader left: undone like any other stop (when it is slow a
+                // terminal shows "Stopping", and only then is another Ctrl+C a hurry), but without the sentence: in a
+                // pipeline that would be one more line on every run.
+                let count = ui::wait("Stopping", || undo.undo(OPENING_MAX));
+                if why != Why::ReaderLeft {
                     ui::over_spinner(|| ui::say(ui::Mark::Off, &said(count)));
                 }
                 leave(why);

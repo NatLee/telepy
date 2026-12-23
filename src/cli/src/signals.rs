@@ -219,6 +219,16 @@ pub fn watch_with_reader(on_stop: impl Fn(Why) + Send + 'static) -> Reader {
     watching(true, on_stop)
 }
 
+/// 鈴：一頭給等訊號的執行緒聽，另一頭（一個從不關掉的描述元）給訊號處理去寫。要在 runtime 裡叫。
+/// The bell: one end for the waiting thread to hear, the other (a descriptor that is never closed) for the handler to
+/// write to. Called inside the runtime.
+#[cfg(unix)]
+fn bell() -> Option<(tokio::net::UnixStream, std::os::fd::RawFd)> {
+    let (hears, rings) = std::os::unix::net::UnixStream::pair().ok()?;
+    hears.set_nonblocking(true).ok()?;
+    Some((tokio::net::UnixStream::from_std(hears).ok()?, std::os::fd::IntoRawFd::into_raw_fd(rings)))
+}
+
 fn watching(reader: bool, on_stop: impl Fn(Why) + Send + 'static) -> Reader {
     let not_taken = Reader {
         #[cfg(unix)]
@@ -230,15 +240,13 @@ fn watching(reader: bool, on_stop: impl Fn(Why) + Send + 'static) -> Reader {
         listen()
     };
     let Some(mut waiting) = waiting else { return not_taken };
-    // 鈴：一頭給等訊號的執行緒聽，另一頭給訊號處理去寫。/ The bell: one end for the waiting thread, the other for the handler.
     #[cfg(unix)]
     let taken = reader && now(libc::SIGPIPE) == Some(libc::SIG_DFL) && {
         let _inside = rt.enter();
-        let pair = std::os::unix::net::UnixStream::pair().ok().filter(|(hears, _)| hears.set_nonblocking(true).is_ok());
-        match pair.and_then(|(hears, rings)| Some((tokio::net::UnixStream::from_std(hears).ok()?, rings))) {
+        match bell() {
             Some((hears, rings)) => {
                 waiting.1 = Some(hears);
-                BELL.store(std::os::fd::IntoRawFd::into_raw_fd(rings), Ordering::SeqCst);
+                BELL.store(rings, Ordering::SeqCst);
                 true
             }
             None => false,

@@ -371,10 +371,14 @@ fn the_reader_leaving_is_a_stop_too() {
     // the third's session is still open. Approval: the first "waiting for approval" hits it (`| head -1` would be the second,
     // 10 s later; the session is open just the same). A LAN host: the line naming the login is read, the success line hits it,
     // the LAN file session still open.
-    let cases: [(&[&str], bool, usize, &[&str]); 3] = [
+    // `--json`：工作中不寫 stdout，做完才寫：那時 SIGPIPE 已經回到預設，照舊被它結束（不是寫不出去卻回 0）。
+    // `--json`: nothing goes to stdout during the work, the result after it: SIGPIPE is back at its default by then and
+    // ends the program as before (not a result that could not be written and exit 0).
+    let cases: [(&[&str], bool, usize, &[&str]); 4] = [
         (&["exec", "quick", "later", "nas", "--", "uptime"], false, 1, &["/api/ai/sessions/ais_quick", "/api/ai/sessions/ais_later", "/api/ai/sessions/ais_nas"]),
         (&["exec", "held", "--wait-approval", "--", "reboot"], true, 0, &["/api/ai/sessions/ais_held"]),
         (&["cp", "box/host:/gated", "."], true, 1, &["/api/reverse/server/1/lan/files/lanf"]),
+        (&["exec", "quick", "--json", "--", "uptime"], false, 0, &["/api/ai/sessions/ais_quick"]),
     ];
     for (args, both, lines, closed) in cases {
         let server = fake(Duration::ZERO, 9);
@@ -400,7 +404,8 @@ fn the_reader_leaving_is_a_stop_too() {
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(since.elapsed() < Duration::from_secs(5), "{args:?}: it ends soon");
         assert_eq!(out.status.signal(), Some(libc::SIGPIPE), "{args:?}: ended by SIGPIPE: {:?} {err}", out.status);
-        assert!(!err.contains("Stopped") && !err.contains("error"), "{args:?}: nothing is said about it: {err}");
+        // （stderr 也接進那條管子的，這裡讀不到它說了什麼。）/ (With stderr in the pipe too, what it said cannot be read here.)
+        assert!(both || (!err.contains("Stopped") && !err.contains("error")), "{args:?}: nothing is said about it: {err}");
         for c in closed {
             assert!(server.asked(&format!("DONE DELETE {c}")) > 0, "{args:?}: {c} was closed: {:?}", server.asked.lock().unwrap());
         }
