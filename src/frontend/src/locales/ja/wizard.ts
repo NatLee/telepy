@@ -205,6 +205,12 @@ export const wizard: Record<keyof typeof source, string> = {
     "wizard.authorize.manageKeys": "デバイスのキー",
     "wizard.authorize.userKeysAuto": "あなたのキー {n} 件はこのデバイスのキーリストにあります。デバイスが接続されると Telepy が自分でインストールするため、このコマンドには含まれていません。",
     "wizard.authorize.done": "実行しました",
+    // 路由器改用一行指令（第 1、4 步）/ A router moves to the one command (steps 1 and 4)
+    "wizard.router.note": "OpenWrt ルーターでは、「1 行のコマンド」を使ってください。ここのスクリプトはルーターのファームウェアでは動きません。",
+    "wizard.router.confirmTitle": "1 行のコマンドに切り替えますか？",
+    "wizard.router.confirmBody": "1 行のコマンドは自分で鍵を作るため、「{name}」を引き継げません。このトンネルにはまだどのデバイスも接続していないので、削除してから同じ名前でやり直します。",
+    "wizard.router.confirm": "削除して切り替える",
+    "wizard.router.online": "デバイスが「{name}」で接続したため、トンネルは削除していません。",
     // Step 4：連線 / Connect
     "wizard.connect.title": "デバイスでトンネルを起動",
     "wizard.connect.subtitle": "{name} でトンネルを維持する方法を選び、コマンドをデバイスに貼り付けて実行してください。",

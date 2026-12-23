@@ -320,6 +320,8 @@ Stock OpenWrt is the hardest case and the one that shaped the script most: BusyB
 wget -O- '<telepy>/api/join/install.sh' | sh -s -- --token tpj_… --auto
 ```
 
+**Step by step** has nothing for routers: its scripts want bash, curl and systemd. Its first step and its connect step say so and have a button that switches to the one command. In the connect step the tunnel already exists, and the one command makes a key of its own, so the button asks first, then deletes that unused tunnel and starts over with the same name. If you already ran the authorize step on the device, the key line it added stays there; it no longer opens anything, and you can remove it.
+
 What the script does about each oddity:
 
 - **No curl, no sudo**: the command uses `wget`, which on OpenWrt is uclient-fetch, and you are root already. The script copes with uclient-fetch too.
