@@ -320,6 +320,10 @@ pub enum Cmd {
     #[command(name = "_vpn-service")]
     #[command(hide = true)]
     VpnServiceHelper(VpnServiceHelperArgs),
+    /// The part of `telepy update` that needs admin rights (putting the new telepy in place), started with sudo
+    #[command(name = "_update")]
+    #[command(hide = true)]
+    UpdateHelper(UpdateHelperArgs),
 }
 
 #[cfg(test)]

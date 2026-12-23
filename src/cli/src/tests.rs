@@ -831,6 +831,8 @@ fn commands_that_clean_up_keep_running_on_closed_pipes() {
         (&["telepy", "join"], true),
         (&["telepy", "join", "--yes", "--name", "box"], true),
         (&["telepy", "rejoin", "dev", "--here"], true),
+        (&["telepy", "update"], true),
+        (&["telepy", "_update"], true),
         (&["telepy", "join", "--print"], false),
         (&["telepy", "join", "wait", "abc"], false),
         (&["telepy", "rejoin", "dev", "--print"], false),

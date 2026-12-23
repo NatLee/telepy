@@ -103,7 +103,7 @@ telepy update --to v2.9.0    # 指定某個發行版（也能用來退回舊版�
 
 在終端機裡會有一條進度條，顯示下載到哪裡、速度多快、還要多久；視窗拉寬拉窄它會跟著排，幾秒沒收到資料也會直接說。換檔之前按 Ctrl+C，會停下來，什麼都不會動；換檔中按的話，它會先換完再停，不會讓你突然沒有 telepy 可用。管線和腳本拿到的還是原本那幾行。
 
-它需要 telepy 所在資料夾的寫入權限（裝在 `/usr/local/bin` 就要用 `sudo telepy update`）。用 `cargo install` 或 Homebrew 裝的 telepy，就交給那些工具更新。在 Windows 上，執行中的檔案刪不掉，所以舊的 `.exe` 會先改名，下次執行時再清掉。
+如果 telepy 裝在只有管理員能改的資料夾（安裝指令放的 `/usr/local/bin` 就是），照樣打 `telepy update` 就好：下載前它會先說 sudo 可能會問密碼，而且只有最後「換上新檔」那一步經過 sudo，那一步也會自己再核對一次簽章和 SHA-256。不想給密碼、或打錯了，什麼都不會動。沒有人能打密碼的地方（腳本、cron），它在下載前就會停下來；那裡請用 root 執行：`sudo telepy update`。用 `cargo install` 或 Homebrew 裝的 telepy，就交給那些工具更新。在 Windows 上，執行中的檔案刪不掉，所以舊的 `.exe` 會先改名，下次執行時再清掉。
 
 發行版建置也會自己留意有沒有新版：
 

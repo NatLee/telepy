@@ -129,16 +129,17 @@ pub(super) fn agent_bridge(make: impl Fn() -> Command + Send + Sync + 'static, n
 }
 
 /// 這個指令結束前要收尾（VPN 的路由與 DNS、代理、特權那一半、VPN 服務；在這台電腦上的加入：票要取消、放 token 的暫存
-/// 資料夾要刪）：寫進關掉的管子（`| tee` 那一頭走了）不該讓它被 SIGPIPE 結束。加入腳本自己也是這樣（`join_install.sh` 的
-/// `put`）：沒人讀了，做到一半的照樣做完。
+/// 資料夾要刪；更新：換到一半的檔，而且 sudo 不放行時送發行版的那條管子會被關掉）：寫進關掉的管子（`| tee` 那一頭走了）
+/// 不該讓它被 SIGPIPE 結束。加入腳本自己也是這樣（`join_install.sh` 的 `put`）：沒人讀了，做到一半的照樣做完。
 /// Whether this command must clean up before it ends (the VPN's routes and DNS, the proxy, the privileged half, the VPN
-/// service; a join on this computer: a ticket to cancel, the temporary folder that holds the token to remove): a write
-/// into a closed pipe (the far end of `| tee` left) must not end it by SIGPIPE. The join script keeps the same rule
-/// (`put` in `join_install.sh`): with nobody reading, what was begun is still finished.
+/// service; a join on this computer: a ticket to cancel, the temporary folder that holds the token to remove; an update:
+/// a swap half done; and a sudo that said no closes the pipe the release goes through): a write into a closed pipe (the
+/// far end of `| tee` left) must not end it by SIGPIPE. The join script keeps the same rule (`put` in
+/// `join_install.sh`): with nobody reading, what was begun is still finished.
 #[cfg(unix)]
 pub(crate) fn keeps_running_on_closed_pipes(cmd: &Cmd) -> bool {
     match cmd {
-        Cmd::Vpn(_) | Cmd::Proxy(_) | Cmd::VpnHelper(_) | Cmd::VpnServiceHelper(_) => true,
+        Cmd::Vpn(_) | Cmd::Proxy(_) | Cmd::VpnHelper(_) | Cmd::VpnServiceHelper(_) | Cmd::Update(_) | Cmd::UpdateHelper(_) => true,
         Cmd::Join(a) => a.here(),
         Cmd::Rejoin(a) => a.here,
         _ => false,
