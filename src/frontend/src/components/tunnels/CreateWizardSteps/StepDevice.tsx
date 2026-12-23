@@ -8,6 +8,7 @@
 import React, { useState } from "react";
 import { AlertTriangle, CheckCircle2, ChevronRight, Fingerprint, KeyRound, Laptop, Loader2, Lock, ShieldAlert } from "lucide-react";
 import { Callout } from "@/components/ui/callout";
+import { ChoiceCards } from "@/components/ui/choice-cards";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { TunnelNameHelp } from "@/components/tunnels/TunnelNameHelp";
@@ -178,31 +179,15 @@ export function StepDevice({ wizard }: { wizard: CreateTunnelWizard }) {
                 {d.myKeyCount === 0 ? (
                     <p className="text-xs leading-relaxed text-muted-foreground">{t("wizard.device.keyListNoKeys")}</p>
                 ) : (
-                    <div className="grid gap-2 @md:grid-cols-2">
-                        {(["mine", "empty"] as const).map((v) => (
-                            <label
-                                key={v}
-                                className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-border px-3 py-2.5 transition-colors hover:bg-muted/40 has-[:checked]:border-primary/40 has-[:checked]:bg-primary/6"
-                            >
-                                <input
-                                    type="radio"
-                                    name="wizard-key-list"
-                                    value={v}
-                                    checked={d.keyList === v}
-                                    onChange={() => d.setKeyList(v)}
-                                    className="mt-0.5 size-4 accent-primary"
-                                />
-                                <span className="min-w-0">
-                                    <span className="block text-sm text-foreground">
-                                        {v === "mine" ? t("wizard.device.keyListMine", { n: d.myKeyCount ?? "…" }) : t("wizard.device.keyListEmpty")}
-                                    </span>
-                                    <span className="block text-xs leading-relaxed text-muted-foreground">
-                                        {v === "mine" ? t("wizard.device.keyListMineHint") : t("wizard.device.keyListEmptyHint")}
-                                    </span>
-                                </span>
-                            </label>
-                        ))}
-                    </div>
+                    <ChoiceCards
+                        name="wizard-key-list"
+                        value={d.keyList}
+                        onChange={d.setKeyList}
+                        options={[
+                            { value: "mine", label: t("wizard.device.keyListMine", { n: d.myKeyCount ?? "…" }), about: t("wizard.device.keyListMineHint") },
+                            { value: "empty", label: t("wizard.device.keyListEmpty"), about: t("wizard.device.keyListEmptyHint") },
+                        ]}
+                    />
                 )}
             </fieldset>
 
