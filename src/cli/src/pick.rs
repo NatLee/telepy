@@ -1131,6 +1131,83 @@ impl Drop for Raw {
     }
 }
 
+/// 選單開著的期間看著終端機還在不在；丟掉它就不看了。/ Watches whether the terminal is still there while a menu is up; dropping it ends the watch.
+struct Watching(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for Watching {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// 多久看一次終端機還在不在。/ How often the terminal is looked at.
+#[cfg(unix)]
+const GONE_EVERY: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// 終端機掛斷了沒（視窗關了、連線斷了）。問「讀得到嗎」才看得出來：macOS 在什麼都不問時不會說掛斷，屬性照樣讀得到，
+/// 等著的位元組數也只是 0。
+/// Whether the terminal hung up (its window closed, its connection dropped). Only asking "is there something to read"
+/// shows it: macOS reports no hangup when nothing is asked for, its attributes still read, and the count of bytes
+/// waiting is just 0.
+#[cfg(unix)]
+fn hung_up() -> bool {
+    let mut fd = libc::pollfd { fd: libc::STDIN_FILENO, events: libc::POLLIN, revents: 0 };
+    // SAFETY: one valid `pollfd`, and no waiting.
+    let ready = unsafe { libc::poll(&mut fd, 1, 0) };
+    // 只認掛斷：macOS 上 `< /dev/tty` 開的 stdin 問了就是 NVAL（那個裝置不能這樣問），終端機明明好好的。
+    // Only a hangup counts: on macOS a stdin opened with `< /dev/tty` answers NVAL whenever asked (that device cannot be polled), with the terminal alive and well.
+    ready > 0 && fd.revents & libc::POLLHUP != 0
+}
+
+/// 選單開著時終端機沒了：像收到 HUP 一樣結束。平常 HUP 會來（shell 把它轉給前景的程式），但只有工作階段的頭收得到；
+/// 它接住不理、或不轉送時（一支 `trap` 了 HUP 的腳本、某些包裝），這個程式只會讀到「結束」，而 crossterm 遇到這個不會
+/// 回來：它在自己的迴圈裡一直重讀，佔滿一顆 CPU，直到有人把它殺掉。所以另外一條執行緒看著，不靠等按鍵的那一條。
+/// The terminal went away while a menu was up: end as if the HUP had come. It usually does (a shell passes it on to its
+/// foreground program), but only the session's leader is sent it; when that one catches it or passes nothing on (a
+/// script that traps HUP, some wrappers), this program only reads "end of file", and crossterm never comes back from
+/// that: it rereads in a loop of its own, at a full CPU core, until someone kills the process. Hence a thread of its
+/// own that watches, apart from the one waiting for keys.
+fn watch_terminal() -> Watching {
+    let open = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    #[cfg(unix)]
+    {
+        let still = open.clone();
+        let look = move || {
+            while still.load(std::sync::atomic::Ordering::Relaxed) {
+                if hung_up() {
+                    gone();
+                }
+                std::thread::sleep(GONE_EVERY);
+            }
+        };
+        // 開不成執行緒就沒人看著：跟以前一樣。/ Without the thread nobody watches: as it was before.
+        let _ = std::thread::Builder::new().name("terminal".into()).spawn(look);
+    }
+    Watching(open)
+}
+
+/// [`gone`] 送了 HUP 之後多久還沒結束就自己結束（不該發生；測試靠這段時間分辨是不是走了 HUP 那條路）。
+/// How long after [`gone`] sent the HUP the process ends itself if it is still there (it should not be; the test tells
+/// the HUP's path from this one by that time).
+#[cfg(unix)]
+const GONE_LAST_RESORT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// 終端機沒了：給自己一個 HUP，走的就是 HUP 真的傳到時那條路（[`put_back`]：模式還原、畫面關掉、照 HUP 結束，
+/// shell 看到 129）。那個處理在選單開著時一定裝著；萬一沒有結束，自己結束。
+/// The terminal is gone: send ourselves the HUP, which is the very path of a HUP that did arrive ([`put_back`]: the mode
+/// back, the screen closed, the end by HUP, 129 in a shell). That handler is in place for as long as a menu is up;
+/// should the process still be there afterwards, it ends itself.
+#[cfg(unix)]
+fn gone() -> ! {
+    crate::api::let_renewal_finish();
+    // SAFETY: a signal to this very process.
+    unsafe {
+        libc::kill(libc::getpid(), libc::SIGHUP);
+    }
+    std::thread::sleep(GONE_LAST_RESORT);
+    std::process::exit(129)
+}
+
 /// 終端機幾欄、幾行。/ The terminal's columns and lines.
 fn size() -> (usize, usize) {
     crossterm::terminal::size().map(|(w, h)| (usize::from(w), usize::from(h))).ok().filter(|(w, h)| *w > 0 && *h > 0).unwrap_or((80, 24))
@@ -1173,6 +1250,7 @@ fn show(mut list: List) -> Result<(Step, List)> {
     let raw = Raw::on()?;
     // 清單還在讀的時候打的字是篩選的字，Enter 之類的不算（連按兩下 Enter 不會選到第一台）。
     // What was typed while the list was loading is the filter; Enter and the like don't count (a double Enter must not pick the first device).
+    let watching = watch_terminal();
     let (before, typed) = typed_before()?;
     list.typed_ahead(&before);
     let echo = wipe_echo(typed);
@@ -1197,6 +1275,7 @@ fn show(mut list: List) -> Result<(Step, List)> {
     // meant for the menu, not for what comes next. Keys pressed later are out of reach here; a question asked afterwards
     // forgets again itself before it reads (`uninstall_cmd::ask`).
     let _ = forget_typed();
+    drop(watching);
     drop(raw);
     let step = picked?;
     closed?;
