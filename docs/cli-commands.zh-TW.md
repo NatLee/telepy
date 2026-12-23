@@ -10,6 +10,8 @@
 
 目標就是一條通道，也可以加上裝置帳號：`box` 用這條通道的預設帳號，`box@pi` 用 `pi`（寫成 `pi@box` 也行）。`telepy <指令> --help` 會列出該指令的所有選項，最後附上它的範例；`telepy examples` 會列出全部範例讓你選（打字就能搜尋），也可以給主題（`telepy examples forward`）、指令（`telepy examples lan wake`）或隨便幾個字（`telepy examples copy folder`）。在終端機裡，範例會直接填上你自己的裝置名稱。
 
+不確定指令叫什麼？直接打 `telepy`，後面什麼都不加。在終端機裡它會照 `telepy --help` 的分組列出所有指令；打字可以搜尋指令的名稱與用途，Enter 選定。有子指令的（`lan`、`config`、`keys`）會再問一層，在那一層按 Esc 是回上一層。選到的指令就照你親手打的那樣執行：它列得出來的裝置、主機或編號，缺了就接著問；需要的不只這些的指令（`login` 要伺服器的網址，`exec` 要指令），或是一律不問的指令（`rm`、`rejoin`），則顯示它的說明與範例。在最上層按 Esc 會離開清單，印出單獨打 `telepy` 一直以來印的那份純文字指令清單；Ctrl+C 則直接離開。`telepy --help` 永遠是純文字，說明就該能往上捲、複製、接管線。
+
 忘了裝置叫什麼名字？`telepy ssh`、`sftp`、`status`、`vpn`、`proxy`、`forward`、`run`、`keys check`，以及 `telepy lan` 底下的指令（`lan add` 除外）都可以不填通道，直接從清單裡選：
 
 ```

@@ -10,6 +10,8 @@ What you do with `telepy` day to day. This page is part of the [CLI guide](cli.m
 
 A target is a tunnel, optionally with a device account: `box` uses the tunnel's default account, `box@pi` uses `pi` (`pi@box` works too). `telepy <command> --help` lists every option of a command and ends with its examples; `telepy examples` lists them all to pick from (typing searches), and also takes a topic (`telepy examples forward`), a command (`telepy examples lan wake`) or any words (`telepy examples copy folder`). In a terminal they are filled in with your own device names.
 
+Not sure what the command is called? Run `telepy` with nothing after it. In a terminal it lists the commands in the groups of `telepy --help`; typing searches their names and what they do, and Enter picks one. A command that has subcommands (`lan`, `config`, `keys`) asks one level further, where Esc goes back. The command you arrive at then runs as if you had typed it: a device, a host or an id it can list is asked next, and a command that needs more than that (`login` wants the server's address, `exec` a command) or that never asks (`rm`, `rejoin`) shows its help with examples. Esc at the top leaves the list and prints what `telepy` alone always printed, the plain list of commands; Ctrl+C just leaves. `telepy --help` is always plain text: help should scroll back, copy and pipe.
+
 Forgot what a device is called? Leave the tunnel out of `telepy ssh`, `sftp`, `status`, `vpn`, `proxy`, `forward`, `run`, `keys check` or a `telepy lan` command (all but `lan add`) and pick it from a list:
 
 ```

@@ -33,6 +33,7 @@ pub mod help;
 pub mod json;
 pub mod keycheck;
 pub mod keys;
+pub mod launch;
 /// 區網主機的網頁 port 表：與伺服器共用同一個檔。/ LAN web ports, shared with the server.
 #[path = "../../backend-api/src/lan/web.rs"]
 pub mod lan_web;

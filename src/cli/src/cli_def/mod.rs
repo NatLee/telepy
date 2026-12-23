@@ -52,11 +52,40 @@ pub fn command() -> clap::Command {
 /// Parse the command line. The arguments of [`ASKED`] are required, except where a menu may come up (`pick::may_ask`): the
 /// relaxed definition parses first, and when one is missing and asking is not possible (`--plain`, that subcommand's
 /// `--json`) the strict one parses again — so the help, the errors and the exit codes are those of a telepy without a menu.
-pub fn parse(args: Vec<std::ffi::OsString>, colour: clap::ColorChoice) -> Cli {
+pub fn parse(mut args: Vec<std::ffi::OsString>, colour: clap::ColorChoice) -> Cli {
+    // 只打了 `telepy`、又有人可以問：先從清單選一條指令（`launch.rs`），再照那一行解析。取消就照舊印出說明。
+    // Only `telepy` was typed and someone can be asked: a command is picked from the list first (`launch.rs`), and that
+    // line is what gets parsed. Cancelled, it is the help as before.
+    let mut cancelled = false;
+    if args.len() == 1 && pick::may_ask(false) {
+        match launch::choose(&command()) {
+            Ok(Some(words)) => {
+                launch::remember(&words);
+                let path: Vec<&str> = words.iter().map(String::as_str).collect();
+                args.extend(words.iter().map(std::ffi::OsString::from));
+                // 這一行本身就跑得起來、後面也不會再問的指令：這裡印出它的寫法。會再問的由最後那張選單印一次完整的；還缺
+                // 參數的（`login`、`exec`）不印：那一行照打也跑不起來，接著印的是它的說明。
+                // A command whose line runs as it is and asks nothing more: its line is printed here. One that asks prints
+                // the full line once, after its last menu; one that still lacks arguments (`login`, `exec`) prints none:
+                // that line would not run when typed either, and what follows is its help.
+                if !asks_more(&path) && asking(command()).try_get_matches_from(args.clone()).is_ok() {
+                    crate::cmd::choose::say(&path, None, &[]);
+                }
+            }
+            // Ctrl+C：不做了，跟其他選單一樣什麼都不印。/ Ctrl+C: leave, with nothing printed, as in every other menu.
+            Err(e) if e.downcast_ref::<pick::Cancelled>().is_some() => std::process::exit(130),
+            // 沒選（或清單畫不出來）：就是沒有清單時的那個 `telepy`，用原本的定義，印的字一個都不差。
+            // No pick (or the list could not be drawn): the `telepy` of before there was a list, by the strict definition, to the letter.
+            _ => cancelled = true,
+        }
+    }
     let read = |cmd: clap::Command| {
         let matches = cmd.color(colour).get_matches_from(args.clone());
         (Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit()), matches)
     };
+    if cancelled {
+        return read(command()).0;
+    }
     // 一看就不能問（管線、CI，或這一行有 `--plain` / `--json`）：直接用原本的定義，連 `--help` 與別的錯誤都一樣。
     // Plainly nobody to ask (a pipe, CI, or `--plain` / `--json` on the line): the strict definition at once, `--help` and
     // every other error included.
@@ -118,6 +147,14 @@ pub(crate) const ASKED: &[(&[&str], &str)] = &[
     (&["forward"], "target"),
     (&["forward"], "to"),
 ];
+
+/// 參數本來就可以不填、沒填時自己會跳出選單的子指令（不在 [`ASKED`] 裡）。/ The subcommands whose argument was optional all along and that open a menu themselves when it is missing (not in [`ASKED`]).
+const ASKING_ANYWAY: &[&[&str]] = &[&["status"], &["vpn"], &["proxy"], &["config", "install"], &["config", "remove"]];
+
+/// 這條指令（沒有任何參數）還會不會再跳出選單、選完自己印出完整的指令。/ Whether this command, given no arguments, opens a menu of its own and prints the full command after it.
+fn asks_more(path: &[&str]) -> bool {
+    ASKED.iter().any(|(p, _)| *p == path) || ASKING_ANYWAY.contains(&path)
+}
 
 /// [`ASKED`] 的參數可以空著的定義。/ The definition in which the arguments of [`ASKED`] may be left out.
 fn asking(cmd: clap::Command) -> clap::Command {
