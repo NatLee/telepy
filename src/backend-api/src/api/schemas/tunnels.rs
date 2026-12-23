@@ -418,6 +418,9 @@ pub struct TunnelDeleteCheck {
     #[schema(example = "~/.ssh/telepy-k7m2q9xd-uninstall.sh")]
     pub uninstall_script: String,
     pub online: bool,
+    /// When the device said its tunnel service was uninstalled there (the list's `left_at`); null when it never did, and while it is connected. With it there is no service left to remove on the device
+    #[schema(example = "2026-12-23T05:12:58.303023Z")]
+    pub left_at: Option<String>,
     /// No other tunnel pins this machine's host key: removing the service key is the default, or the machine stays reachable with it and has no owner
     pub last_on_machine: bool,
     /// Your other tunnels on the same machine (the ones you can see)

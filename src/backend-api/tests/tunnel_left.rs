@@ -122,6 +122,11 @@ async fn a_device_says_its_tunnel_was_removed_there_and_only_a_mark_is_made() {
     let (hers, his) = (listed(&lab, &alice.token, dev.tunnel_id).await, listed(&lab, &bob.token, dev.tunnel_id).await);
     assert!(hers["left_at"].as_str().is_some_and(|at| at.ends_with('Z')) && hers["left_from"] == "127.0.0.1" && hers["health"] == "offline", "{hers}");
     assert!(his["left_at"] == hers["left_at"] && his["left_from"].is_null(), "{his}");
+    // 刪除前的檢查也知道：服務已經不在裝置上，不必再叫人去那邊跑移除。/ The check before a delete knows it too: the
+    // service is no longer on the device, so nobody is sent there to run the uninstall.
+    let check_path = format!("/api/reverse/server/{}/delete-check", dev.tunnel_id);
+    let check = lab.app.get(&check_path, Some(&alice.token)).await.json;
+    assert!(check["online"] == false && check["left_at"] == hers["left_at"], "{check}");
 
     // 4) 再說一次：早就知道了，不再記事件、不再通知。/ Said again: known already, no second event and no second notice.
     let (code, out) = says(&lab, &dev.key, &mine, &["telepy-leave"]).await;
@@ -136,6 +141,8 @@ async fn a_device_says_its_tunnel_was_removed_there_and_only_a_mark_is_made() {
     assert!(t.left_at.is_none() && t.left_from.is_none(), "{t:?}");
     let hers = listed(&lab, &alice.token, dev.tunnel_id).await;
     assert!(hers["left_at"].is_null() && hers["left_from"].is_null(), "{hers}");
+    let check = lab.app.get(&check_path, Some(&alice.token)).await.json;
+    assert!(check["online"] == true && check["left_at"].is_null(), "{check}");
 
     // 6) 握著金鑰的人可以連上又說離開：記號照記、列表照更新，但跳出來的通知一小時內只有一次。
     // Whoever holds the key can connect and leave again: the mark is set and the list follows, but the notice that
