@@ -1339,6 +1339,45 @@ Step 'Join (Windows): telepy join leaves this PC''s tunnel alone, telepy rejoin 
     "launcher $before -> $after"
 }
 
+# 這台電腦既是裝置、又裝了 CLI：移除 CLI（連 ssh 主機一起，--purge）之後通道重新連得上。2.48.0 以前會刪掉它用來確認伺服器的
+# telepy_known_hosts，下次重連就離線：模擬那個樣子，再看重新加入救不救得回來。
+# This PC is a device and has the CLI: after the CLI is removed (its ssh hosts too, --purge) the tunnel still reconnects.
+# Up to 2.48.0 that deleted the telepy_known_hosts it checks the server with, and it stayed offline from its next reconnect
+# on: made so by hand, then the rejoin has to bring it back.
+function RestartTunnelSsh([string]$Id) {
+    $was = ([IO.File]::ReadAllText("$env:USERPROFILE\.ssh\telepy-$Id.pid").Trim() -split '\s+')[2]
+    Stop-Process -Id $was -Force -ErrorAction SilentlyContinue
+    WaitFor 'another ssh of the launcher' 90 { $now = ([IO.File]::ReadAllText("$env:USERPROFILE\.ssh\telepy-$Id.pid").Trim() -split '\s+')[2]; if ($now -ne $was) { "$was -> $now" } }
+}
+Step 'CLI (Windows): uninstall --purge on a PC that is a device leaves its tunnel working; one that lost its known_hosts comes back with a rejoin' {
+    $id = $script:JoinAdminId
+    $install = (Api Get "/api/reverse/server/$id/device-install").install_id
+    $kh = "$env:USERPROFILE\.ssh\telepy_known_hosts"
+    Must (Select-String -LiteralPath "$env:USERPROFILE\.ssh\telepy-$install.ps1" -SimpleMatch 'telepy_known_hosts' -Quiet) 'the launcher does not read telepy_known_hosts: this step tests nothing'
+    $r = TelepyRun @('config', 'install', '--all')
+    Must ($r.Code -eq 0) "config install: $($r.Out)"
+    $dir = "$env:TEMP\telepy-purge"; New-Item -ItemType Directory -Force $dir | Out-Null
+    Copy-Item $Telepy "$dir\telepy.exe" -Force
+    $keep = $script:Telepy; $script:Telepy = "$dir\telepy.exe"
+    try { $r = TelepyRun @('uninstall', '--yes', '--purge') } finally { $script:Telepy = $keep }
+    $r.Out | Set-Content "$Logs\uninstall-purge-device.log"
+    Must ($r.Code -eq 0 -and (Has $r.Out 'is kept: a tunnel on this computer')) "uninstall: exit $($r.Code):`n$($r.Out)"
+    Must (Test-Path -LiteralPath $kh) 'telepy_known_hosts is gone'
+    $first = RestartTunnelSsh $install
+    WaitFor 'the tunnel online after the uninstall and a reconnect' 90 { $x = Api Get "/api/reverse/server/keys/$id"; if ($x.way_in.live) { $x } } | Out-Null
+    # 舊版做的事。/ What the older ones did.
+    Copy-Item -LiteralPath $kh "$dir\known_hosts" -Force
+    Remove-Item -LiteralPath $kh -Force
+    RestartTunnelSsh $install | Out-Null
+    Start-Sleep 25
+    Must (-not (Api Get "/api/reverse/server/keys/$id").way_in.live) 'online without its known_hosts: the older behaviour is not what this step thinks'
+    $r = TelepyRun @('rejoin', 'win-join-admin', '--here', '--yes') 240
+    $r.Out | Set-Content "$Logs\rejoin-after-purge.log"
+    Must ($r.Code -eq 0 -and (Has $r.Out "'win-join-admin' rejoined")) "rejoin: exit $($r.Code):`n$($r.Out)"
+    Must (Test-Path -LiteralPath $kh) 'the rejoin did not write telepy_known_hosts'
+    WaitFor 'the tunnel online after the rejoin' 60 { $x = Api Get "/api/reverse/server/keys/$id"; if ($x.way_in.live) { $x } } | Out-Null
+    "after the uninstall: ssh $first, online; without the file: offline; after rejoin --here: online"
+}
 Step 'Join (Windows): deleting the administrator''s tunnel removes its task and launcher' {
     Must ([bool]$script:JoinAdminId) 'no tunnel from the administrator''s join'
     # 同一把金鑰撥另一台 Telepy 伺服器（別的 port）的程序：不是這條通道的，刪的時候不碰，金鑰也留著。
