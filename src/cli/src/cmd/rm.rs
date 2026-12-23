@@ -184,9 +184,9 @@ pub(crate) fn impact_lines(check: &Value, keep_device: bool, now: i64) -> Vec<(&
     out
 }
 
-/// 刪完的報告 → 每一步一行（步驟、結果、原因）。純函式。/ The report of a delete → one line a step (step, outcome,
+/// 做完的一步 → 給人看的一行：（步驟、結果、原因）。純函式。/ A finished step → its line for people: (step, outcome,
 /// reason). Pure.
-pub(crate) fn step_lines(report: &Value) -> Vec<(String, String, String)> {
+pub(crate) fn step_line(st: &Value) -> (String, String, String) {
     let label = |step: &str| match step {
         "service" => ts!("device service"),
         "keys" => ts!("device keys"),
@@ -197,7 +197,125 @@ pub(crate) fn step_lines(report: &Value) -> Vec<(String, String, String)> {
         other => return other.to_string(),
     }
     .to_string();
-    report.at("steps").as_array().map(|steps| steps.iter().map(|st| (label(s(st, "step")), s(st, "state").to_string(), s(st, "reason").to_string())).collect()).unwrap_or_default()
+    (label(s(st, "step")), s(st, "state").to_string(), reason_words(s(st, "reason")).to_string())
+}
+
+/// 一步為什麼是這個結果：伺服器給的代號，用人話說（認不得的照原樣）。/ Why a step ended as it did: the server's code in
+/// words for people (an unknown one as it is).
+fn reason_words(reason: &str) -> &str {
+    match reason {
+        "off" => ts!("not asked for"),
+        "offline" => ts!("the device is offline"),
+        "forced" => ts!("the device was skipped"),
+        "not_found" => ts!("nothing to stop was found"),
+        "still_connected" => ts!("the device is still connected"),
+        "not_stopped" => ts!("it never stopped"),
+        "came_back" => ts!("the device tried to connect again"),
+        other => other,
+    }
+}
+
+/// 正在做的那幾步（可能同時兩步）→ 轉圈那一行說什麼。純函式。/ The steps being taken (there may be two at once) → what
+/// the turning line says. Pure.
+fn doing(name: &str, active: &[String]) -> String {
+    let on = |step: &str| active.iter().any(|a| a == step);
+    match (on("service"), on("keys")) {
+        (true, true) => tr!("Taking the service and the keys off {name}"),
+        (true, false) => tr!("Taking the service off {name}"),
+        (false, true) => tr!("Taking the keys off {name}"),
+        _ if on("stop") => tr!("Waiting for {name} to disconnect"),
+        _ if on("watch") => tr!("Making sure {name} does not come back (Ctrl+C: don't wait)"),
+        _ => tr!("Deleting {name}"),
+    }
+}
+
+/// 一步一步印出來的刪除。/ A delete shown step by step.
+struct Live {
+    name: String,
+    /// `--json`：只換轉圈那一行，不印每一步。/ `--json`: only the turning line changes, no step is printed.
+    quiet: bool,
+    line: Option<ui::Spinner>,
+    active: Vec<String>,
+    /// 印過的步驟。/ The steps already printed.
+    printed: Vec<String>,
+    /// 從 Telepy 刪掉了：Ctrl+C 時說的話看它。/ Deleted from Telepy: what Ctrl+C says depends on it.
+    deleted: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Live {
+    /// 開始畫，並接管 Ctrl+C：刪除在伺服器上停不下來，離開時要說清楚，不能讓人以為取消了。
+    /// Start drawing, and take Ctrl+C over: the delete cannot be called off on the server, and leaving has to say so
+    /// rather than let anyone think it was cancelled.
+    fn start(name: &str, quiet: bool) -> Live {
+        let deleted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (gone, who) = (deleted.clone(), name.to_string());
+        crate::signals::watch(move |_| {
+            let gone = gone.load(std::sync::atomic::Ordering::SeqCst);
+            ui::over_spinner(|| {
+                if gone {
+                    ui::say(ui::Mark::Off, &tr!("Not waiting: {who} is deleted. Whether its device keeps trying to connect was not checked."));
+                } else {
+                    ui::say(ui::Mark::Off, &tr!("Stopped waiting. A delete that has begun goes on at Telepy: {who} is still being deleted."));
+                    ui::hint(ts!("See whether it is gone: telepy ls"));
+                }
+            });
+            std::process::exit(if gone { 0 } else { 130 });
+        });
+        let line = ui::spin(&doing(name, &[]), Duration::from_millis(350), None);
+        Live { name: name.to_string(), quiet, line, active: Vec::new(), printed: Vec::new(), deleted }
+    }
+
+    /// 伺服器說的一步：開始了就換那一行，結束了就印出來。/ A step as the server tells it: one that starts changes the
+    /// line, one that ends is printed.
+    fn step(&mut self, st: &Value) {
+        let (id, state) = (s(st, "step").to_string(), s(st, "state"));
+        self.active.retain(|a| *a != id);
+        if state == "active" {
+            self.active.push(id.clone());
+        } else {
+            self.ended(st);
+        }
+        if let Some(line) = &self.line {
+            // 只有「看它回不回來」是固定那麼久；其他的秒數是最多等多久。/ Only "does it come back" takes exactly that long; elsewhere the seconds are the longest wait.
+            let left = (id == "watch" && state == "active").then(|| st.at("secs").as_u64()).flatten().map(Duration::from_secs);
+            line.say(&doing(&self.name, &self.active), left);
+        }
+    }
+
+    fn ended(&mut self, st: &Value) {
+        let id = s(st, "step").to_string();
+        if self.printed.contains(&id) {
+            return;
+        }
+        if !self.quiet {
+            let (step, state, reason) = step_line(st);
+            let said = state_words(&state);
+            let text = if reason.is_empty() { tr!("{step}: {said}") } else { tr!("{step}: {said} ({reason})") };
+            ui::over_spinner(|| ui::say(step_mark(&state), &text));
+        }
+        let gone = id == "disconnect";
+        self.printed.push(id);
+        if gone {
+            self.said_deleted();
+        }
+    }
+
+    /// 說「刪好了」（只說一次）。/ Say it is deleted (once).
+    fn said_deleted(&self) {
+        if !self.deleted.swap(true, std::sync::atomic::Ordering::SeqCst) && !self.quiet {
+            ui::over_spinner(|| ui::say_out(ui::Mark::Ok, &tr!("Deleted {}.", self.name)));
+        }
+    }
+
+    /// 做完了：補上伺服器沒有邊做邊說的（舊的伺服器、連線斷過）。/ It is over: whatever the server did not tell on the way
+    /// (an older server, a connection that was cut).
+    fn finish(mut self, report: &Value) {
+        self.line = None;
+        for st in report.at("steps").as_array().into_iter().flatten() {
+            self.ended(st);
+        }
+        self.said_deleted();
+    }
 }
 
 /// 一步的結果，給人看的字（認不得的照原樣）。/ A step's outcome in words for people (an unknown one as it is).
@@ -287,7 +405,8 @@ pub(crate) fn rm_cmd(mut api: Api, a: RmArgs) -> Result<i32> {
     }
     let on_device = !a.keep_device;
     let path = format!("/api/reverse/server/keys/{id}?remove_device_keys={on_device}&remove_service={on_device}&revoke_grants={}", a.revoke_apps);
-    let sent = ui::wait(&tr!("Deleting {name}"), || api.json_timeout(Method::DELETE, &path, None, Some(DELETE_TIMEOUT)));
+    let mut live = Live::start(&name, a.json);
+    let sent = api.json_told(Method::DELETE, &path, DELETE_TIMEOUT, |st| live.step(st));
     let report = match sent {
         Ok(report) => report,
         // 被拒絕（403、404、409…）就是沒刪；根本沒送到（連不上、查不到名稱）也是。/ A refusal (403, 404, 409…) means
@@ -297,6 +416,7 @@ pub(crate) fn rm_cmd(mut api: Api, a: RmArgs) -> Result<i32> {
         // the request went out, or a proxy in front gave up: the delete still runs to its end on the server, so wait for
         // the tunnel to leave the list.
         Err(e) => {
+            live.line = None;
             ui::say(ui::Mark::Warn, &tr!("The connection was cut ({}); the delete goes on at Telepy. Waiting for {name} to leave the list…", format!("{e:#}").lines().next().unwrap_or_default()));
             match ui::wait(&tr!("Waiting for {name} to be gone"), || gone(&api, id)) {
                 Gone::Yes => {}
@@ -311,14 +431,12 @@ pub(crate) fn rm_cmd(mut api: Api, a: RmArgs) -> Result<i32> {
             json!({ "deleted": true, "steps": [] })
         }
     };
+    live.finish(&report);
     if a.json {
         return print_json(&report).map(|_| 0);
     }
-    ui::say_out(ui::Mark::Ok, &tr!("Deleted {name}."));
-    for (step, state, reason) in step_lines(&report) {
-        let said = state_words(&state);
-        // 原因是伺服器的話。/ The reason is the server's words.
-        ui::say(step_mark(&state), &if reason.is_empty() { tr!("{step}: {said}") } else { tr!("{step}: {said} ({reason})") });
+    if report.at("service").at("came_back").as_bool() == Some(true) {
+        ui::hint(ts!("Something on the device still starts this tunnel. It can't get in any more; to end it, look there for a service, a crontab line or a container that runs it."));
     }
     let left = report.at("keys_left").as_i64().unwrap_or(0);
     if left > 0 {
@@ -475,11 +593,17 @@ mod tests {
         let tunnels = [json!({ "id": 42, "host_friendly_name": "lab" }), json!({ "id": 7, "host_friendly_name": "42" })];
         assert!(two_readings(&tunnels, "42").is_some_and(|w| w.contains("which one is deleted")));
         assert!(two_readings(&tunnels, "lab").is_none() && two_readings(&tunnels, "7").is_none());
-        let report = json!({ "steps": [{ "step": "service", "state": "done" }, { "step": "keys", "state": "skipped", "reason": "offline" }, { "step": "watch", "state": "warn", "reason": "came back" }, { "step": "new-step", "state": "failed" }] });
+        let lines = |report: &Value| report.at("steps").as_array().into_iter().flatten().map(step_line).collect::<Vec<_>>();
+        let report = json!({ "steps": [{ "step": "service", "state": "done" }, { "step": "keys", "state": "skipped", "reason": "offline" }, { "step": "watch", "state": "failed", "reason": "came_back" }, { "step": "new-step", "state": "failed", "reason": "a later reason" }] });
         assert_eq!(
-            step_lines(&report),
-            [("device service", "done", ""), ("device keys", "skipped", "offline"), ("staying away", "warn", "came back"), ("new-step", "failed", "")].map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string()))
+            lines(&report),
+            [("device service", "done", ""), ("device keys", "skipped", "the device is offline"), ("staying away", "failed", "the device tried to connect again"), ("new-step", "failed", "a later reason")].map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string()))
         );
-        assert!(step_lines(&json!({})).is_empty());
+        // 同時做的兩步說在一起；倒數那一步說得出可以不等。/ Two steps taken at once are said together; the one that counts down says it can be left.
+        let on = |steps: &[&str]| doing("lab", &steps.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(on(&["service", "keys"]), "Taking the service and the keys off lab");
+        assert_eq!(on(&["keys"]), "Taking the keys off lab");
+        assert_eq!(on(&["telepy"]), "Deleting lab");
+        assert!(on(&["watch"]).contains("Ctrl+C"));
     }
 }

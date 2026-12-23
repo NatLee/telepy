@@ -155,6 +155,10 @@
     "ja": "LAN ホスト",
     "zh-TW": "區網主機"
   },
+  "Making sure {name} does not come back (Ctrl+C: don't wait)": {
+    "ja": "{name} が再接続してこないか確認しています（Ctrl+C で待たずに終了）",
+    "zh-TW": "正在確認 {name} 不會再連回來（Ctrl+C 可以不等）"
+  },
   "Making the join command": {
     "ja": "追加コマンドを作っています",
     "zh-TW": "產生加入指令"
@@ -170,6 +174,10 @@
   "Not set up again, as you said.": {
     "ja": "お答えのとおり、設定し直しませんでした。",
     "zh-TW": "依你的回答，沒有重新設定。"
+  },
+  "Not waiting: {who} is deleted. Whether its device keeps trying to connect was not checked.": {
+    "ja": "待たずに終了します。{who} は削除済みですが、デバイスが再接続を試みるかどうかは確認していません。",
+    "zh-TW": "不等了：{who} 已經刪除，只是沒確認它的裝置會不會再連過來。"
   },
   "Nothing is retried. To run it yourself on the device: telepy rejoin {tunnel} --print": {
     "ja": "やり直しはしません。デバイスで自分で実行するには：telepy rejoin {tunnel} --print",
@@ -235,9 +243,17 @@
     "ja": "デバイスで追加を実行しています。",
     "zh-TW": "正在裝置上執行加入。"
   },
+  "See whether it is gone: telepy ls": {
+    "ja": "消えたかどうかの確認：telepy ls",
+    "zh-TW": "看它是不是已經不見了：telepy ls"
+  },
   "Something else is changing this tunnel's service on the device right now; try again in a minute.": {
     "ja": "いまデバイスで別の処理がこのトンネルのサービスを変更しています。1 分ほどしてからやり直してください。",
     "zh-TW": "裝置上有別的程式正在變更這條通道的服務；過一分鐘再試。"
+  },
+  "Something on the device still starts this tunnel. It can't get in any more; to end it, look there for a service, a crontab line or a container that runs it.": {
+    "ja": "デバイス上にまだこのトンネルを起動しているものがあります。もう接続はできません。止めるには、デバイス上でそれを動かしているサービス、crontab の行、またはコンテナを探してください。",
+    "zh-TW": "裝置上還有東西在啟動這條通道。它已經連不進來了；要讓它停下來，請到裝置上找執行它的服務、crontab 項目或容器。"
   },
   "Starting the rejoin on the device": {
     "ja": "デバイスで再追加を始めています",
@@ -246,6 +262,10 @@
   "Step: {other}.": {
     "ja": "ステップ：{other}。",
     "zh-TW": "步驟：{other}。"
+  },
+  "Stopped waiting. A delete that has begun goes on at Telepy: {who} is still being deleted.": {
+    "ja": "待つのをやめました。始まった削除は Telepy 側で最後まで続きます。{who} はまだ削除の途中です。",
+    "zh-TW": "不等了。已經開始的刪除會在 Telepy 那邊繼續做完：{who} 還在刪除中。"
   },
   "Stopped waiting. Join command {id} was not cancelled.": {
     "ja": "待つのをやめました。追加コマンド {id} は取り消していません。",
@@ -266,6 +286,18 @@
   "Stopped. {what}": {
     "ja": "停止しました。{what}",
     "zh-TW": "已停止。{what}"
+  },
+  "Taking the keys off {name}": {
+    "ja": "{name} の鍵を取り除いています",
+    "zh-TW": "正在移除 {name} 上的金鑰"
+  },
+  "Taking the service and the keys off {name}": {
+    "ja": "{name} のサービスと鍵を取り除いています",
+    "zh-TW": "正在移除 {name} 上的服務與金鑰"
+  },
+  "Taking the service off {name}": {
+    "ja": "{name} のサービスを取り除いています",
+    "zh-TW": "正在移除 {name} 上的服務"
   },
   "Telepy can't log in as the account that runs the tunnel's service.": {
     "ja": "トンネルのサービスを動かしているアカウントで、Telepy はログインできません。",
@@ -559,6 +591,10 @@
     "ja": "{name} が消えるのを待っています",
     "zh-TW": "等 {name} 消失"
   },
+  "Waiting for {name} to disconnect": {
+    "ja": "{name} の切断を待っています",
+    "zh-TW": "正在等 {name} 斷線"
+  },
   "Whether the join command was used can't be told right now: telepy join status {id}": {
     "ja": "追加コマンドが使われたかどうか、いまは分かりません：telepy join status {id}",
     "zh-TW": "現在看不出加入指令有沒有被用過：telepy join status {id}"
@@ -651,6 +687,10 @@
     "ja": "使用中",
     "zh-TW": "使用中"
   },
+  "it never stopped": {
+    "ja": "止まらなかった",
+    "zh-TW": "它沒有停下來"
+  },
   "its tunnel service is removed and Telepy's own key taken out of authorized_keys": {
     "ja": "トンネルのサービスを削除し、Telepy 自身のキーを authorized_keys から外します",
     "zh-TW": "移除它的通道服務，並把 Telepy 自己的金鑰從 authorized_keys 拿掉"
@@ -686,6 +726,14 @@
   "making the folder {0}": {
     "ja": "フォルダー {0} の作成",
     "zh-TW": "建立資料夾 {0}"
+  },
+  "not asked for": {
+    "ja": "指定なし",
+    "zh-TW": "沒有要求"
+  },
+  "nothing to stop was found": {
+    "ja": "止めるものが見つからない",
+    "zh-TW": "沒有找到要停的東西"
   },
   "offline, so nothing can be cleaned there; on the device later: {0}": {
     "ja": "オフラインのため、そこでは何も片付けられません。あとでデバイスで実行：{0}",
@@ -742,6 +790,22 @@
   "the device is connected, Telepy tries to log in": {
     "ja": "デバイスは接続済み、Telepy がログインを確認中",
     "zh-TW": "裝置連上了，Telepy 正在試登入"
+  },
+  "the device is offline": {
+    "ja": "デバイスがオフライン",
+    "zh-TW": "裝置離線"
+  },
+  "the device is still connected": {
+    "ja": "デバイスがまだ接続中",
+    "zh-TW": "裝置還連著"
+  },
+  "the device tried to connect again": {
+    "ja": "デバイスが再接続を試みた",
+    "zh-TW": "裝置又試著連過來"
+  },
+  "the device was skipped": {
+    "ja": "デバイスをスキップ",
+    "zh-TW": "跳過了裝置"
   },
   "the kind of service it has now (sudo may ask for your password)": {
     "ja": "いまと同じ種類のサービス（sudo がパスワードを求めることがあります）",

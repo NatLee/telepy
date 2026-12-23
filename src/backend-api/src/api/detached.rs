@@ -2,20 +2,28 @@
 //! Nginx Proxy Manager 約 90 s、Cloudflare 100 s）會先放棄這個請求回 504。axum 在連線斷掉時直接丟掉 handler 的 future，
 //! 做到一半的刪除或交接就停在半路。這裡把工作交給 `tokio::spawn`：請求斷了工作照樣做完。
 //! 瀏覽器在 `X-Telepy-Request` 帶一個自己產生的代號時，做完會送 `REQUEST-FINISHED {request, what, tunnel_id, status,
-//! body}` 給發出請求的人（body 就是原本的回應），前端 `lib/longRequest.ts` 在請求被切斷時等它。
+//! body}` 給發出請求的人（body 就是原本的回應），前端 `lib/longRequest.ts` 在請求被切斷時等它。命令列沒有通知可收：它可以讓
+//! 每一步與結果直接在回應裡送來（[`run_with_steps`]）。
 //!
 //! Long requests run to the end in their own task: deleting a tunnel and surveying / renaming / switching a device's
 //! service take a minute or two, and a proxy in front gives up first with a 504 (Nginx 60 s by default, Nginx Proxy
 //! Manager ~90 s, Cloudflare 100 s). axum drops the handler's future when the connection goes, which stopped a delete or
 //! a handover halfway. The work is spawned instead, so a cut request still finishes. When the browser sent its own id in
 //! `X-Telepy-Request`, the person gets `REQUEST-FINISHED {request, what, tunnel_id, status, body}` (body = the response
-//! it would have had); the frontend's `lib/longRequest.ts` waits for it when its request was cut.
+//! it would have had); the frontend's `lib/longRequest.ts` waits for it when its request was cut. A command line has no
+//! such notifications: it can have the steps and the result in the answer itself ([`run_with_steps`]).
 
+use std::convert::Infallible;
 use std::future::Future;
+use std::time::Duration;
 
-use axum::http::HeaderMap;
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
+use tokio::sync::mpsc;
+use tokio::task::{JoinError, JoinHandle};
 
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
@@ -30,12 +38,17 @@ pub fn request_id(headers: &HeaderMap) -> Option<String> {
     ok.then(|| raw.to_string())
 }
 
-/// 做完的通知：狀態碼與原本的回應 body。純函式。/ The finish notification: the status and the response body. Pure.
-pub fn finished_message(request: &str, what: &str, tunnel_id: Option<i64>, result: &ApiResult<Json<Value>>) -> Value {
-    let (status, body) = match result {
+/// 回應本來的狀態碼與 body。/ The status and body the response would have had.
+fn status_and_body(result: &ApiResult<Json<Value>>) -> (u16, Value) {
+    match result {
         Ok(Json(v)) => (200, v.clone()),
         Err(e) => (e.status.as_u16(), e.body.clone()),
-    };
+    }
+}
+
+/// 做完的通知：狀態碼與原本的回應 body。純函式。/ The finish notification: the status and the response body. Pure.
+pub fn finished_message(request: &str, what: &str, tunnel_id: Option<i64>, result: &ApiResult<Json<Value>>) -> Value {
+    let (status, body) = status_and_body(result);
     json!({ "action": "REQUEST-FINISHED", "request": request, "what": what, "tunnel_id": tunnel_id, "status": status, "body": body })
 }
 
@@ -46,22 +59,87 @@ pub async fn run<F>(state: &AppState, user_id: i64, headers: &HeaderMap, what: &
 where
     F: Future<Output = ApiResult<Json<Value>>> + Send + 'static,
 {
+    ended(what, begin(state, user_id, headers, what, tunnel_id, work).await)
+}
+
+/// [`run`] 的 task。/ [`run`]'s task.
+fn begin<F>(state: &AppState, user_id: i64, headers: &HeaderMap, what: &'static str, tunnel_id: Option<i64>, work: F) -> JoinHandle<ApiResult<Json<Value>>>
+where
+    F: Future<Output = ApiResult<Json<Value>>> + Send + 'static,
+{
     let request = request_id(headers);
     let hub = state.hub.clone();
-    let task = to_the_end(async move {
+    tokio::spawn(async move {
         let result = work.await;
         if let Some(id) = request {
             hub.notify_users([user_id], &finished_message(&id, what, tunnel_id, &result));
         }
         result
-    });
-    match task.await {
-        Ok(result) => result,
-        Err(e) => {
-            tracing::error!(what, error = %e, "a detached request's task failed");
-            Err(ApiError::internal(format!("The work stopped unexpectedly: {e}")))
+    })
+}
+
+fn ended(what: &str, task: Result<ApiResult<Json<Value>>, JoinError>) -> ApiResult<Json<Value>> {
+    task.unwrap_or_else(|e| {
+        tracing::error!(what, error = %e, "a detached request's task failed");
+        Err(ApiError::internal(format!("The work stopped unexpectedly: {e}")))
+    })
+}
+
+/// 工作邊做邊說做到哪（[`run_with_steps`]）；沒有人要聽就什麼都不送。/ Lets the work say how far it is while it runs
+/// ([`run_with_steps`]); with nobody listening nothing is sent.
+#[derive(Default)]
+pub struct Told(Option<mpsc::UnboundedSender<Value>>);
+
+impl Told {
+    pub fn say(&self, step: &Value) {
+        if let Some(to) = &self.0 {
+            // 請求走了：沒有人聽，工作照做。/ The request went away: nobody listens, the work goes on.
+            let _ = to.send(step.clone());
         }
     }
+}
+
+/// 請求要邊做邊聽嗎：`Accept` 裡有 `text/event-stream`。/ Whether the request wants to hear the steps: `text/event-stream`
+/// in its `Accept`.
+fn wants_steps(headers: &HeaderMap) -> bool {
+    headers.get_all(header::ACCEPT).iter().filter_map(|v| v.to_str().ok()).any(|v| v.split(',').any(|t| t.split(';').next().is_some_and(|t| t.trim().eq_ignore_ascii_case("text/event-stream"))))
+}
+
+/// [`run`]，再加上：請求說它聽得懂事件串流（`telepy`）時，工作說的每一步馬上送過去（`event: step`），最後一則是原本的回應
+/// （`event: result`，`{status, body}`）。一步都還沒說就結束的（被拒絕）照一般的回應回，狀態碼在該在的地方。不說的人
+/// 收到的跟以前一樣。串流一直有東西在動，前面的代理也就不會因為等太久切斷它。
+/// [`run`], and more: when the request says it takes an event stream (`telepy` does), every step the work says goes out
+/// at once (`event: step`), and the last event is the response it would have had (`event: result`, `{status, body}`).
+/// Work that ends before saying a step (a refusal) gets an ordinary response, with the status where it belongs. Whoever
+/// does not say so gets what it always got. With something always moving, a proxy in front does not give up on it either.
+pub async fn run_with_steps<F>(state: &AppState, user_id: i64, headers: &HeaderMap, what: &'static str, tunnel_id: Option<i64>, work: impl FnOnce(Told) -> F) -> Response
+where
+    F: Future<Output = ApiResult<Json<Value>>> + Send + 'static,
+{
+    if !wants_steps(headers) {
+        return run(state, user_id, headers, what, tunnel_id, work(Told::default())).await.into_response();
+    }
+    let (to, mut steps) = mpsc::unbounded_channel();
+    let task = begin(state, user_id, headers, what, tunnel_id, work(Told(Some(to))));
+    let Some(first) = steps.recv().await else { return ended(what, task.await).into_response() };
+    let told = futures::stream::unfold((Some(first), steps, Some(task)), move |(first, mut steps, mut task)| async move {
+        let next = match first {
+            Some(step) => Some(step),
+            None => steps.recv().await,
+        };
+        let event = match next {
+            Some(step) => Event::default().event("step").data(step.to_string()),
+            None => {
+                let (status, body) = status_and_body(&ended(what, task.take()?.await));
+                Event::default().event("result").data(json!({ "status": status, "body": body }).to_string())
+            }
+        };
+        Some((Ok::<_, Infallible>(event), (None, steps, task)))
+    });
+    // `X-Accel-Buffering`：Nginx（和 Nginx Proxy Manager）預設先攢再送。/ Nginx (and Nginx Proxy Manager) collects an
+    // answer before passing it on unless told not to.
+    let unbuffered = [(HeaderName::from_static("x-accel-buffering"), HeaderValue::from_static("no"))];
+    (unbuffered, Sse::new(told).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))).into_response()
 }
 
 /// 在自己的 task 裡跑到完，呼叫的人（請求）走了也一樣；錯誤只有 task 本身停了（panic、runtime 關了）。[`run`] 與通道身分
@@ -92,6 +170,17 @@ mod tests {
         assert_eq!(request_id(&headers("<script>")), None);
         assert_eq!(request_id(&headers(&"x".repeat(65))), None);
         assert_eq!(request_id(&HeaderMap::new()), None);
+    }
+
+    #[test]
+    fn only_a_request_that_takes_an_event_stream_hears_the_steps() {
+        let accept = |v: &str| {
+            let mut h = HeaderMap::new();
+            h.insert(header::ACCEPT, HeaderValue::from_str(v).unwrap());
+            wants_steps(&h)
+        };
+        assert!(accept("text/event-stream") && accept("application/json, Text/Event-Stream;q=0.9"));
+        assert!(!accept("*/*") && !accept("application/json") && !accept("text/event-streams") && !wants_steps(&HeaderMap::new()));
     }
 
     #[test]

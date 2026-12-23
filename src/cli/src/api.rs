@@ -268,8 +268,15 @@ impl Api {
 
     /// 送出；OAuth 被 401 時換一次 token 再送。/ Send; on a 401 with OAuth, renew once and retry.
     pub fn send(&self, method: Method, path: &str, body: Option<&Value>, timeout: Option<Duration>) -> Result<Response> {
+        self.send_accepting(None, method, path, body, timeout)
+    }
+
+    fn send_accepting(&self, accept: Option<&str>, method: Method, path: &str, body: Option<&Value>, timeout: Option<Duration>) -> Result<Response> {
         let build = |bearer: String| {
             let mut rb = self.http.request(method.clone(), self.url(path)).bearer_auth(bearer).timeout(timeout.unwrap_or(Duration::from_secs(120)));
+            if let Some(accept) = accept {
+                rb = rb.header(reqwest::header::ACCEPT, accept);
+            }
             if let Some(b) = body {
                 rb = rb.json(b);
             }
@@ -289,6 +296,20 @@ impl Api {
     pub fn json_timeout(&self, method: Method, path: &str, body: Option<&Value>, timeout: Option<Duration>) -> Result<Value> {
         let res = self.send(method, path, body, timeout)?;
         read_as(res, crate::clean::raw_path(path))
+    }
+
+    /// 要做一陣子的請求：伺服器每做一步就告訴 `step`，最後回傳原本的回答。舊的伺服器不認得這種問法，照樣只在做完時回答
+    /// （一步都不會說）。`timeout` = 從頭到尾最多多久。/ A request that takes a while: `step` is told each step as the
+    /// server takes it, and the usual answer is returned at the end. An older server does not know the question and only
+    /// answers once it is done (no step is told). `timeout`: the longest it may take from beginning to end.
+    pub fn json_told(&self, method: Method, path: &str, timeout: Duration, step: impl FnMut(&Value)) -> Result<Value> {
+        let res = self.send_accepting(Some("text/event-stream, application/json"), method, path, None, Some(timeout))?;
+        let told = res.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with("text/event-stream"));
+        if !told {
+            return read(res);
+        }
+        note_expiry(&res);
+        told_result(std::io::BufReader::new(res), step)
     }
 
     pub fn get(&self, path: &str) -> Result<Value> {
@@ -373,6 +394,38 @@ fn note_expiry(res: &Response) {
     } else if let Some(line) = expiry_notice(at, now) {
         eoutln!("{}", crate::color::err(crate::color::WARN, &line));
     }
+}
+
+/// 讀事件串流（[`Api::json_told`]）：`event: step` 交給 `step`，`event: result` 的 `{status, body}` 就是回答。沒等到結果就
+/// 斷了 = 錯誤（伺服器上的工作不一定停了）。/ Read the event stream ([`Api::json_told`]): each `event: step` goes to `step`,
+/// and `{status, body}` of `event: result` is the answer. Cut off before that is an error (which does not say the work
+/// on the server stopped).
+fn told_result(stream: impl std::io::BufRead, mut step: impl FnMut(&Value)) -> Result<Value> {
+    let (mut event, mut data) = (String::new(), String::new());
+    for line in stream.lines() {
+        let line = line.map_err(|_| anyhow!(ts!("the connection broke off")))?;
+        if let Some(name) = line.strip_prefix("event:") {
+            event = name.trim().to_string();
+        } else if let Some(text) = line.strip_prefix("data:") {
+            data.push_str(text.trim_start());
+        } else if line.is_empty() {
+            // 別人的字：控制字元先拿掉（同 `read_as`）。/ Other people's text: its control characters go first (as in `read_as`).
+            let mut said: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+            crate::clean::value(&mut said);
+            match event.as_str() {
+                "step" => step(&said),
+                "result" => {
+                    let status = said.at("status").as_u64().and_then(|s| u16::try_from(s).ok()).unwrap_or(500);
+                    let body = said.at("body").clone();
+                    return if status >= 400 { Err(HttpError { status, body }.into()) } else { Ok(body) };
+                }
+                _ => {}
+            }
+            event.clear();
+            data.clear();
+        }
+    }
+    Err(anyhow!(ts!("the connection broke off")))
 }
 
 pub fn read(res: Response) -> Result<Value> {

@@ -11,11 +11,12 @@
 //! 2. 金鑰清理做完後才在背景啟動每個停止腳本（systemd-run / setsid / start-stop-daemon / nohup / 背景子 shell；Windows 用 WMI 建立行程，
 //!    不受 session 結束影響），它停掉服務 / 容器 / 程序、最後刪 log 和自己。
 //!
-//! 驗證：等隧道的 forward **自己**消失（裝置真的停了），再觀察一下會不會又連回來（還有東西在重啟它）。
+//! 驗證：等隧道的 forward **自己**消失（裝置真的停了）；從 Telepy 刪掉之後，再看它的金鑰還會不會來敲門（還有東西在重啟它）。
 //!
 //! Removing a deleted tunnel's service from the device: every install method is tried, only things that
 //! belong to this tunnel are touched, files go in phase 1, stopping is a detached one-shot script started
-//! last, and the gateway confirms it (the forward drops by itself and does not come back).
+//! last, and the gateway confirms it: the forward drops by itself, and once the tunnel is deleted its key is not
+//! offered again (`comes_back`).
 
 use crate::util::TimeMath;
 use std::time::Duration;
@@ -392,10 +393,23 @@ async fn detect(conn: &DeviceConn) -> Option<(Platform, String)> {
     r.stdout.text.contains("telepy-windows").then(|| (Platform::Windows, "Windows".to_string()))
 }
 
-/// 第一段：每個帳號找出並刪掉檔案、寫好停止腳本。/ Phase 1 on every account.
-pub async fn prepare(state: &AppState, tunnel: &Tunnel, accounts: &[String]) -> Prepared {
+/// 登入每個帳號（root 在前）的結果。/ The logins of every account (root first).
+pub type Logins = Vec<(String, anyhow::Result<DeviceConn>)>;
+
+/// 登入每個帳號，同時進行，順序照 [`order_accounts`]。刪除要先全部登入好：清金鑰跟清服務同時做，服務金鑰一拿掉就再也登不進去。
+/// `through` 見 [`prepare_with`]。/ Log in to every account, all at once, in the order of [`order_accounts`]. A delete
+/// has them all before anything else: keys and service are cleaned side by side, and once the service key is gone
+/// nobody gets in. `through`: see [`prepare_with`].
+pub async fn log_in(state: &AppState, tunnel: &Tunnel, accounts: &[String], through: Option<u64>) -> Logins {
+    let accounts = order_accounts(accounts);
+    let conns = futures::future::join_all(accounts.iter().map(|a| device::connect_through(state, a, crate::ports::Device::of(tunnel), through))).await;
+    accounts.into_iter().zip(conns).collect()
+}
+
+/// 第一段：在登入好的每個帳號上找出並刪掉檔案、寫好停止腳本。/ Phase 1 on every account logged in to.
+pub async fn prepare(state: &AppState, tunnel: &Tunnel, logins: Logins) -> Prepared {
     let ctx = Context::load(state, tunnel).await;
-    prepare_with(state, tunnel, accounts, Mode::Delete, &ctx, None).await
+    run_scripts(state, tunnel, logins, Mode::Delete, &ctx).await
 }
 
 /// 盤點：每個帳號跑一次「只回報」的腳本（Windows 還沒有，只回平台）。/ Survey every account (report only; not on Windows yet).
@@ -447,15 +461,21 @@ async fn run_on(conn: &DeviceConn, tunnel: &Tunnel, account: &str, platform: Pla
 /// `through`: log in by this connection in the port's line only (replacing a service, the new one that was checked: should
 /// it drop, there is no login and nothing is removed); None: whichever carries the port.
 pub async fn prepare_with(state: &AppState, tunnel: &Tunnel, accounts: &[String], mode: Mode, ctx: &Context, through: Option<u64>) -> Prepared {
+    run_scripts(state, tunnel, log_in(state, tunnel, accounts, through).await, mode, ctx).await
+}
+
+/// 帳號一個一個跑（root 先清掉系統層的，後面的帳號就不會再看到）。/ One account after the other (root takes the
+/// system-level parts first, and the next account no longer sees them).
+async fn run_scripts(state: &AppState, tunnel: &Tunnel, logins: Logins, mode: Mode, ctx: &Context) -> Prepared {
     let mut prepared = Prepared { accounts: Vec::new(), pending: Vec::new() };
     // 上次探到是 Windows 的不再先試 `uname`、再開一個 PowerShell 問一次（各是一個程式的啟動，PowerShell 要一秒上下）：直接跑它的
     // 腳本，一行都沒回答才當作不是、照舊問。/ A device last found to be Windows is not asked with `uname` and then a PowerShell
     // of its own first (a program start each, about a second for PowerShell): its script runs at once, and only when not
     // one line comes back is the device asked what it is, as before.
     let windows = matches!(db::device_keys::platform_known(&state.db, tunnel.id).await, Ok(Some(true)));
-    for account in order_accounts(accounts) {
+    for (account, conn) in logins {
         let mut result = AccountResult { account: account.clone(), platform: None, os: None, items: Vec::new(), error: None };
-        let conn = match device::connect_through(state, &account, crate::ports::Device::of(tunnel), through).await {
+        let conn = match conn {
             Ok(c) => c,
             Err(e) => {
                 result.error = Some(format!("cannot log in: {e:#}"));
@@ -493,38 +513,22 @@ fn listening(state: &AppState, port: i64) -> bool {
     crate::device_keys::online(state, port)
 }
 
-async fn wait_for(state: &AppState, port: i64, want_listening: bool, limit: Duration) -> bool {
+/// 等這個 port 上沒有裝置連著，最多 `limit`。/ Wait until no device is on this port, `limit` at most.
+async fn dropped(state: &AppState, port: i64, limit: Duration) -> bool {
     let deadline = tokio::time::Instant::now().plus(limit);
-    loop {
-        if listening(state, port) == want_listening {
-            return true;
-        }
+    while listening(state, port) {
         if tokio::time::Instant::now() >= deadline {
             return false;
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
+    true
 }
 
-/// 第二段的兩個等待（刪除對話框即時顯示）。/ The two waits of phase 2, shown live by the delete dialog.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FinishPhase {
-    /// 停止腳本啟動了，等裝置自己斷線（最多這麼多秒）。/ Stop scripts started; waiting for the drop (at most `secs`).
-    Stopping { secs: u64 },
-    /// 等完了：斷了沒、有沒有啟動任何停止腳本。/ Done waiting: whether it dropped and whether anything was launched.
-    Stopped { stopped: bool, launched: bool },
-    /// 看它會不會又連回來（這麼多秒）。/ Watching for a comeback for `secs`.
-    Watching { secs: u64 },
-    Watched { came_back: bool },
-}
-
-/// 第二段：啟動停止腳本，確認裝置自己斷線、而且沒有再連回來。/ Phase 2: start the stop scripts and confirm.
-pub async fn finish(state: &AppState, tunnel: &Tunnel, prepared: Prepared) -> Removal {
-    finish_observed(state, tunnel, prepared, |_| {}).await
-}
-
-/// [`finish`]，每個等待開始 / 結束時呼叫 `on`。/ [`finish`], calling `on` as each wait starts and ends.
-pub async fn finish_observed(state: &AppState, tunnel: &Tunnel, mut prepared: Prepared, mut on: impl FnMut(FinishPhase)) -> Removal {
+/// 第二段：啟動停止腳本，等裝置自己斷線。`waiting`：開始等了（最多這麼多秒）。之後還會不會再來，由 [`comes_back`] 看。
+/// Phase 2: start the stop scripts and wait for the device to drop by itself. `waiting`: the wait began (at most this
+/// many seconds). Whether it comes again afterwards is for [`comes_back`] to see.
+pub async fn stop(state: &AppState, tunnel: &Tunnel, mut prepared: Prepared, waiting: impl FnOnce(u64)) -> Removal {
     let mut launched = false;
     for (idx, conn, platform, path) in std::mem::take(&mut prepared.pending) {
         let items = match exec::run(&conn.device, &launch_command(platform, &path), LAUNCH_TIMEOUT, 4096).await {
@@ -539,19 +543,36 @@ pub async fn finish_observed(state: &AppState, tunnel: &Tunnel, mut prepared: Pr
         drop(conn);
     }
     let found = prepared.accounts.iter().any(|a| a.items.iter().any(|i| i.kind == "found"));
-    let (mut stopped, mut came_back) = (false, false);
+    let mut stopped = false;
     if launched {
-        on(FinishPhase::Stopping { secs: DROP_WAIT.as_secs() });
-        stopped = wait_for(state, tunnel.reverse_port, false, DROP_WAIT).await;
+        waiting(DROP_WAIT.as_secs());
+        stopped = dropped(state, tunnel.reverse_port, DROP_WAIT).await;
     }
-    on(FinishPhase::Stopped { stopped, launched });
-    if stopped {
-        on(FinishPhase::Watching { secs: COMEBACK_WATCH.as_secs() });
-        came_back = wait_for(state, tunnel.reverse_port, true, COMEBACK_WATCH).await;
-        on(FinishPhase::Watched { came_back });
-    }
-    tracing::info!(tunnel = tunnel.id, found, launched, stopped, came_back, "device tunnel service removal");
-    Removal { accounts: prepared.accounts, found, launched, stopped, came_back, handed_over: None, kept: None }
+    tracing::info!(tunnel = tunnel.id, found, launched, stopped, "device tunnel service removal");
+    Removal { accounts: prepared.accounts, found, launched, stopped, came_back: false, handed_over: None, kept: None }
+}
+
+/// 停掉之後要看多久（[`comes_back`]）。/ How long a stopped tunnel is watched ([`comes_back`]).
+pub fn watch_until(stopped_at: tokio::time::Instant) -> tokio::time::Instant {
+    stopped_at.plus(COMEBACK_WATCH)
+}
+
+/// 刪掉的通道，它的裝置在 `until` 之前又來了嗎：資料列已經不在，它的金鑰會被拒，`refused` 收得到（刪除之前就開始聽）。
+/// Whether the device of a deleted tunnel tries again before `until`: its row is gone, so its key is refused and turns
+/// up in `refused` (listened to from before the delete).
+pub async fn comes_back(tunnel: &Tunnel, refused: &mut tokio::sync::broadcast::Receiver<std::sync::Arc<str>>, until: tokio::time::Instant) -> bool {
+    use tokio::sync::broadcast::error::RecvError;
+    let key = crate::ssh::tunnel_keys::bare(&tunnel.key);
+    let tried = async {
+        loop {
+            match refused.recv().await {
+                Ok(k) if *k == *key => return true,
+                Ok(_) | Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => return false,
+            }
+        }
+    };
+    tokio::time::timeout_at(until, tried).await.unwrap_or(false)
 }
 
 /// 改名的第二段：舊服務的停止腳本跑在**新**連線上（舊的會斷，我們不在它上面）。確認這條通道只剩新服務的連線、它帶著 port，
