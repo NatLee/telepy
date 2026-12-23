@@ -66,15 +66,15 @@ fn help_text(found: &[&Example], path: &[String], width: usize) -> String {
     let here = path.join(" ");
     let topic = found.first().map(|ex| ex.topic).unwrap_or("everyday");
     // 兩個放不下一行（窄的終端機）就各佔一行。/ When the two don't fit one line (a narrow terminal), one line each.
-    let label = ts!("More:");
+    let label = ts!("More: ");
     let more = if topic == here {
         format!("telepy examples {here}")
-    } else if crate::table::width(label).saturating_add(" telepy examples  · telepy examples ".len()).saturating_add(here.len()).saturating_add(topic.len()) > width {
-        format!("telepy examples {here}\n{} telepy examples {topic}", " ".repeat(crate::table::width(label)))
+    } else if crate::table::width(label).saturating_add("telepy examples  · telepy examples ".len()).saturating_add(here.len()).saturating_add(topic.len()) > width {
+        format!("telepy examples {here}\n{}telepy examples {topic}", " ".repeat(crate::table::width(label)))
     } else {
         format!("telepy examples {here} · telepy examples {topic}")
     };
-    let _ = write!(s, "\n{}{label} {more}{}", dim.render(), dim.render_reset());
+    let _ = write!(s, "\n{}{label}{more}{}", dim.render(), dim.render_reset());
     s
 }
 

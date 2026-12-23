@@ -132,6 +132,105 @@ fn things_are_counted_in_english_with_a_plural() {
     assert_eq!(noun::DEVICE.after("3 of 8", false), "3 of 8 devices");
 }
 
+/// VPN 特權那一半說英文，這一側認得出來才換；值照原樣，值本身是一句時也換。
+/// The VPN's privileged half speaks English; this side replaces what it recognises. Values stay, unless they are a sentence themselves.
+#[test]
+fn the_engines_english_is_translated_on_this_side() {
+    assert_eq!(wire::wire("  The SSH connection is back."), None, "English stays as it came");
+    let _said = Speaking::now(Lang::ZhTw);
+    for (english, want) in [
+        ("  The SSH connection is back.", Some("  SSH 連線恢復了。")),
+        ("could not keep 10.0.0.1 (t.example) outside the VPN: cannot run route", Some("沒辦法讓 10.0.0.1（t.example）不經過 VPN：無法執行 route")),
+        // 原因不是要跑的程式的一部分。/ The cause is not a part of the program that could not run.
+        ("could not keep 10.0.0.1 outside the VPN: cannot run route: No such file or directory (os error 2)", Some("沒辦法讓 10.0.0.1 不經過 VPN：無法執行 route：No such file or directory (os error 2)")),
+        ("VPN up on utun4: everything", Some("VPN 已接通（utun4）：全部流量")),
+        ("could not keep 10.0.0.1 outside the VPN: File exists", Some("沒辦法讓 10.0.0.1 不經過 VPN：File exists")),
+        ("DNS server 10.0.0.53 can't be asked through the device: timed out. Names asked of it won't resolve. Set a DNS server the device can reach.", Some("經過裝置問不到 DNS 伺服器 10.0.0.53：等太久沒有回應。問它的名稱查不到。請設一台裝置連得到的 DNS 伺服器。")),
+        ("  An earlier telepy vpn was stopped without cleaning up; removed what it left: 2 routes and 1 name setting.", Some("  之前的 telepy vpn 沒有收拾就結束了；已移除它留下的：2 條路由、1 筆名稱設定。")),
+        ("cannot create the network device (run as root / with sudo): Operation not permitted (os error 1)", Some("無法建立虛擬網路卡（請用 root 或 sudo 執行）：Operation not permitted (os error 1)")),
+        ("a sentence only a newer service knows", None),
+        ("", None),
+    ] {
+        assert_eq!(wire::wire(english).as_deref(), want, "{english}");
+    }
+    // 上色照英文分段，分完才翻：標籤對齊成一欄。/ The tones are read from the English and only then translated; the labels stay one column.
+    let line = |text: &str| crate::cmd::vpn_line_at(text, Some(80), false);
+    assert_eq!(line("VPN up on utun4: 192.168.1.0/24"), "VPN 已接通（utun4）：192.168.1.0/24");
+    assert_eq!(line(&crate::vpn::up_line("kept", "the Telepy server (203.0.113.9) stays on your own network")), "  不經過   Telepy 伺服器（203.0.113.9）留在你自己的網路上");
+}
+
+// ---------------------------------------------------------------- --help
+
+/// 每個指令的 `-h` 與 `--help`，三種寬度：沒有一行超過寬度，沒有一行從句讀開始，clap 自己的標題也翻了。短說明一行放得下。
+/// Every command's `-h` and `--help` at three widths: no line past the width or starting with a full stop, clap's own
+/// headings translated too. The summaries fit one line.
+#[test]
+fn help_fits_and_is_translated() {
+    fn walk(cmd: &mut clap::Command, size: usize, path: &str) {
+        for text in [cmd.render_help().ansi().to_string(), cmd.render_long_help().ansi().to_string()] {
+            for line in crate::tapi::strip_ansi(&help::laid_out(&text, size)).lines() {
+                let said = line.trim_start();
+                assert!(width(line) <= size || said.starts_with("$ "), "{path} at {size}: {line}");
+                assert!(!said.starts_with(['。', '，', '、', '）', '」', '：', '；', 'ー']), "{path} at {size}: {line}");
+                assert!(!help::OWN.iter().any(|own| said.starts_with(own)), "{path}: {line}");
+            }
+        }
+        let names: Vec<String> = cmd.get_subcommands().filter(|s| !s.is_hide_set() && s.get_name() != "help").map(|s| s.get_name().to_string()).collect();
+        for name in names {
+            let sub = cmd.find_subcommand_mut(&name).unwrap();
+            let about = sub.get_about().unwrap().to_string();
+            assert!(width(&about) <= crate::help::SUMMARY_MAX && !about.ends_with('。') && !about.is_ascii(), "{path} {name}: {about}");
+            walk(sub, size, &format!("{path} {name}"));
+        }
+    }
+    for lang in [Lang::ZhTw, Lang::Ja] {
+        let _said = Speaking::now(lang);
+        for size in [60, 80, 100] {
+            let mut cmd = crate::command();
+            cmd.build();
+            walk(&mut cmd, size, "telepy");
+        }
+    }
+}
+
+/// 選項的說明折在自己那一欄；那一欄佔太多時，整欄都改排在底下。/ An option's text wraps in its own column; when that column takes too much, all of its rows go underneath.
+#[test]
+fn an_option_wraps_in_its_column_or_goes_under_it() {
+    let _said = Speaking::now(Lang::ZhTw);
+    let rows = "  -p, --port <PORT>  一二三四五六七八九十\n      --all          短";
+    assert_eq!(help::laid_out(rows, 60), format!("{rows}\n"));
+    assert_eq!(help::laid_out(rows, 50), format!("{rows}\n"));
+    assert_eq!(help::laid_out(rows, 32), "  -p, --port <PORT>\n          一二三四五六七八九十\n      --all\n          短\n");
+    assert_eq!(help::laid_out("  -p, --port <PORT>  一二三四五六七八九十一二三四五六七八九十", 56), "  -p, --port <PORT>  一二三四五六七八九十一二三四五六七\n                     八九十\n");
+    // 要照抄的指令不折；列表的一項對齊它的字。/ A command to copy is not wrapped; an item of a list lines up with its own text.
+    assert_eq!(help::laid_out("  $ telepy forward box 192.168.1.10:8080", 20), "  $ telepy forward box 192.168.1.10:8080\n");
+    assert_eq!(help::laid_out("  - auto: 一二三四五六", 16), "  - auto: 一二三\n    四五六\n");
+}
+
+/// 參數打錯：說是哪個指令、怎麼寫、去哪裡看。/ Wrong arguments: which command, how to write it, where to look.
+#[test]
+fn a_wrong_argument_says_what_to_type() {
+    let _said = Speaking::now(Lang::ZhTw);
+    let said = |line: &str| {
+        let args: Vec<OsString> = line.split(' ').map(OsString::from).collect();
+        let e = crate::command().try_get_matches_from(args.clone()).unwrap_err();
+        super::wrong_args::said(&e, &crate::command(), &args).unwrap_or_else(|| panic!("{line}: {e}"))
+    };
+    assert_eq!(said("telepy lss"), "沒有 'lss' 這個指令。\n  要打的可能是：ls\n  所有指令：telepy --help");
+    assert_eq!(said("telepy --server x lan foo"), "沒有 'foo' 這個指令。\n  做什麼、可以加什麼：telepy lan --help\n  範例：telepy examples lan");
+    assert_eq!(said("telepy ssh --via foo box"), "--via <VIA> 不能是 'foo'。\n  可以是：auto、ssh、web\n  做什麼、可以加什麼：telepy ssh --help\n  範例：telepy examples ssh");
+    for (line, part) in [
+        ("telepy forward --opne", "要打的可能是：--open"),
+        ("telepy lan wake box", "還少了：<HOST>"),
+        ("telepy login --scope", "--scope <SCOPE> 後面要給一個值"),
+        ("telepy ls --online --online", "--online 只能給一次"),
+        ("telepy api activity --limit 0", "要是 1 到 1000 之間的數字"),
+        ("telepy exec --timeout x box -- true", "要是整數"),
+    ] {
+        assert!(said(line).contains(part), "{line}: {}", said(line));
+    }
+}
+
 // ---------------------------------------------------------------- reading the source
 
 /// 原始碼裡的一個字串常值。/ A string literal in the source.
@@ -269,6 +368,15 @@ fn wanted() -> BTreeMap<String, String> {
             let key = match l.of.as_deref() {
                 Some("tr") => text::take_apart(&l.says).unwrap_or_else(|e| panic!("{file}:{}: {e}", l.line)).key,
                 Some("ts") => l.says,
+                // VPN 特權那一半說的（`lang/wire.rs`）：前面的空白不算；只有佔位字的不用翻。
+                // What the VPN's privileged half says (`lang/wire.rs`): blanks in front don't count; placeholders alone need no translation.
+                Some("wire" | "wire_str" | "say") => {
+                    let key = text::take_apart(&l.says).unwrap_or_else(|e| panic!("{file}:{}: {e}", l.line)).key.trim().to_string();
+                    if !key.split('}').any(|part| part.split('{').next().is_some_and(|text| text.contains(char::is_alphabetic))) {
+                        continue;
+                    }
+                    key
+                }
                 _ => continue,
             };
             out.entry(key).or_insert(format!("{file}:{}", l.line));
@@ -277,12 +385,35 @@ fn wanted() -> BTreeMap<String, String> {
     for n in noun::ALL {
         out.entry(n.key()).or_insert("lang/noun.rs".into());
     }
+    for t in help::OWN.iter().copied().chain(crate::help::GROUPS.iter().map(|(title, _)| *title)).chain(["Other"]) {
+        out.entry(t.to_string()).or_insert("lang/help.rs, help.rs".into());
+    }
+    help_texts(&<crate::Cli as clap::CommandFactory>::command(), "telepy", &mut out);
     use crate::examples::{EXAMPLES, QUIET, TOPICS};
     let examples = QUIET.iter().map(|(_, t)| *t).chain(TOPICS.iter().flat_map(|t| [t.title, t.intro])).chain(EXAMPLES.iter().flat_map(|e| [e.title, e.note]));
     for t in examples.filter(|t| !t.is_empty()) {
         out.entry(t.to_string()).or_insert("examples/catalogue.rs".into());
     }
     out
+}
+
+/// 指令樹裡每一段說明（內部用的 `_…` 指令不算；像 `<tunnel>[@account]` 這種沒有字要翻的也不算）。
+/// Every paragraph of help in the command tree (not the internal `_…` commands, nor one with no words, like `<tunnel>[@account]`).
+fn help_texts(cmd: &clap::Command, path: &str, out: &mut BTreeMap<String, String>) {
+    let mut add = |at: &str, text: Option<&clap::builder::StyledStr>| {
+        for p in text.map(|t| t.to_string()).unwrap_or_default().split("\n\n").filter(|p| p.contains(' ')) {
+            out.entry(p.to_string()).or_insert(format!("{path} --help{at}"));
+        }
+    };
+    [cmd.get_about(), cmd.get_long_about()].into_iter().for_each(|t| add("", t));
+    for arg in cmd.get_arguments() {
+        let at = format!(", {}", arg.get_id());
+        [arg.get_help(), arg.get_long_help()].into_iter().for_each(|t| add(&at, t));
+        arg.get_possible_values().iter().for_each(|v| add(&at, v.get_help()));
+    }
+    for sub in cmd.get_subcommands().filter(|s| !s.get_name().starts_with('_')) {
+        help_texts(sub, &format!("{path} {}", sub.get_name()), out);
+    }
 }
 
 fn files() -> Vec<(&'static str, BTreeMap<String, BTreeMap<String, String>>)> {
@@ -344,7 +475,7 @@ fn a_new_sentence_goes_through_the_macro() {
         if file == "examples/catalogue.rs" {
             continue;
         }
-        let left: Vec<_> = literals(&source).into_iter().filter(|l| !matches!(l.of.as_deref(), Some("tr" | "ts")) && sentence(&l.says)).collect();
+        let left: Vec<_> = literals(&source).into_iter().filter(|l| !matches!(l.of.as_deref(), Some("tr" | "ts" | "wire" | "wire_str" | "say")) && sentence(&l.says)).collect();
         if std::env::var("TELEPY_UNWRAPPED").is_ok() {
             left.iter().for_each(|l| println!("{file}:{}: {}", l.line, l.says.replace('\n', "⏎")));
         }

@@ -15,7 +15,7 @@ use std::fmt::Write as _;
 
 use clap::Command;
 
-use crate::{color, table, ui};
+use crate::{color, lang, table, ui};
 
 /// 最上層指令的分組，順序就是說明裡的順序。每個看得到的指令都要在其中一組（測試會檢查）。
 /// The top-level commands by group, in the order the help shows them. Every visible command is in exactly one (tested).
@@ -48,8 +48,8 @@ pub fn width() -> usize {
 pub fn arrange(cmd: Command, width: usize) -> Command {
     let header = cmd.get_styles().get_header().to_owned();
     let list = command_list(&cmd, width);
-    let more = format!("{}More: telepy <command> --help · telepy examples{}", color::DIM.render(), color::DIM.render_reset());
-    let template = format!("{{before-help}}{{about-with-newline}}\n{{usage-heading}} {{usage}}\n\n{list}\n{}Options:{}\n{{options}}\n\n{more}", header.render(), header.render_reset());
+    let more = format!("{}{}{}", color::DIM.render(), ts!("More: telepy <command> --help · telepy examples"), color::DIM.render_reset());
+    let template = format!("{{before-help}}{{about-with-newline}}\n{{usage-heading}} {{usage}}\n\n{list}\n{}{}{}\n{{options}}\n\n{more}", header.render(), ts!("Options:"), header.render_reset());
     cmd.max_term_width(ui::PROSE_MAX).help_template(template)
 }
 
@@ -62,7 +62,7 @@ pub fn command_list(cmd: &Command, width: usize) -> String {
     // `help` 是 clap 在 build 時才加的子指令；這裡自己補上同一句。/ clap only adds `help` when it builds; say the same here.
     let mut subs: Vec<(String, String)> = cmd.get_subcommands().filter(|s| !s.is_hide_set()).map(|s| (s.get_name().to_string(), s.get_about().map(|a| a.to_string()).unwrap_or_default())).collect();
     if !subs.iter().any(|(n, _)| n == "help") {
-        subs.push(("help".to_string(), "This list, or the help of the command you name".to_string()));
+        subs.push(("help".to_string(), ts!("This list, or the help of the command you name").to_string()));
     }
     let name_w = subs.iter().map(|(n, _)| table::width(n)).max().unwrap_or(0);
     let room = width.saturating_sub(name_w.saturating_add(2).saturating_add(2)).max(16);
@@ -74,7 +74,7 @@ pub fn command_list(cmd: &Command, width: usize) -> String {
         if rows.is_empty() {
             continue;
         }
-        let _ = writeln!(out, "{}{title}:{}", header.render(), header.render_reset());
+        let _ = writeln!(out, "{}{}{}{}", header.render(), lang::get(title), ts!(":"), header.render_reset());
         for (name, about) in rows {
             let pad = " ".repeat(name_w.saturating_sub(table::width(name)));
             for (i, line) in ui::wrap(about, room).iter().enumerate() {

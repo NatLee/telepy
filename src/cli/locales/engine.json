@@ -1,0 +1,422 @@
+{
+  "'{value}' is not a host name": {
+    "ja": "'{value}' はホスト名ではありません",
+    "zh-TW": "'{value}' 不是主機名稱"
+  },
+  "1 computer connected to this one keeps its own path": {
+    "ja": "ここに接続中の 1 台は元の経路のまま",
+    "zh-TW": "1 台連進這台的電腦照原本的路走"
+  },
+  "1 name setting": {
+    "ja": "名前の設定 1 件",
+    "zh-TW": "1 筆名稱設定"
+  },
+  "1 route": {
+    "ja": "経路 1 件",
+    "zh-TW": "1 條路由"
+  },
+  "An earlier telepy vpn was stopped without cleaning up; removed what it left: {0}.": {
+    "ja": "以前の telepy vpn が後片付けをせずに終わっていました。残っていたものを削除しました：{0}。",
+    "zh-TW": "之前的 telepy vpn 沒有收拾就結束了；已移除它留下的：{0}。"
+  },
+  "Could not write {0}: {e}; if telepy is killed, the next start cannot undo what this run added.": {
+    "ja": "{0} に書き込めません：{e}。telepy が強制終了されると、次の起動時に今回の変更を元に戻せません。",
+    "zh-TW": "寫不進 {0}：{e}；如果 telepy 被強制結束，下次啟動時沒辦法收回這次加的東西。"
+  },
+  "DNS server {server} answers through the device again; lookups go to it.": {
+    "ja": "DNS サーバー {server} がデバイス経由でまた答えるようになりました。名前はそこにたずねます。",
+    "zh-TW": "DNS 伺服器 {server} 又可以經過裝置回答了；名稱改回去問它。"
+  },
+  "DNS server {server} can't be asked through the device: {why}.": {
+    "ja": "デバイス経由では DNS サーバー {server} にたずねられません：{why}。",
+    "zh-TW": "經過裝置問不到 DNS 伺服器 {server}：{why}。"
+  },
+  "DNS server {server} could not be asked.": {
+    "ja": "DNS サーバー {server} にたずねられませんでした。",
+    "zh-TW": "沒辦法問 DNS 伺服器 {server}。"
+  },
+  "DNS server {server} took the device's connection but gave no answer over TCP.": {
+    "ja": "DNS サーバー {server} はデバイスの接続を受け付けましたが、TCP では答えが返りません。",
+    "zh-TW": "DNS 伺服器 {server} 接受了裝置的連線，但走 TCP 時沒有回答。"
+  },
+  "IP protocol {proto} doesn't go through the VPN, only TCP does.": {
+    "ja": "IP プロトコル {proto} は VPN を通りません。通るのは TCP だけです。",
+    "zh-TW": "IP 協定 {proto} 過不了 VPN，只有 TCP 可以。"
+  },
+  "IPv6": {
+    "ja": "IPv6",
+    "zh-TW": "IPv6"
+  },
+  "IPv6 could not be taken into the VPN ({e}). If this computer has IPv6, sites that support it may still see its own address.": {
+    "ja": "IPv6 を VPN に入れられませんでした（{e}）。このコンピューターに IPv6 があると、対応するサイトには自身のアドレスが見えることがあります。",
+    "zh-TW": "沒辦法讓 IPv6 走 VPN（{e}）。這台電腦如果有 IPv6，支援它的網站還是可能看到這台自己的位址。"
+  },
+  "It belongs to this computer's own network, so it stays there: lookups sent to it no longer go through the VPN.": {
+    "ja": "このコンピューター自身のネットワークにあるので、そのままにします。以後、そこへの問い合わせは VPN を通りません。",
+    "zh-TW": "它在這台電腦自己的網路上，所以留在那裡：之後查名稱問它時不再經過 VPN。"
+  },
+  "Names are found by the device instead; programs see stand-in addresses from {FAKE_NET}.": {
+    "ja": "名前は代わりにデバイスが引きます。プログラムには {FAKE_NET} の代用アドレスが見えます。",
+    "zh-TW": "名稱改由裝置去查；程式看到的是 {FAKE_NET} 裡的代用位址。"
+  },
+  "Names asked of it won't resolve. Set a DNS server the device can reach.": {
+    "ja": "そこにたずねる名前は引けません。デバイスから届く DNS サーバーを指定してください。",
+    "zh-TW": "問它的名稱查不到。請設一台裝置連得到的 DNS 伺服器。"
+  },
+  "Names asked of it won't resolve: the device is a Mac, whose sshd can't look names up, and it has no Telepy carrier. Set a DNS server the device can reach.": {
+    "ja": "そこにたずねる名前は引けません。デバイスが Mac で、その sshd は名前を引けず、Telepy キャリアもないためです。デバイスから届く DNS サーバーを指定してください。",
+    "zh-TW": "問它的名稱查不到：裝置是 Mac，它的 sshd 不會查名稱，上面也沒有 Telepy 載體。請設一台裝置連得到的 DNS 伺服器。"
+  },
+  "No Telepy carrier that can help was found on the device (one is installed with the automatic or web-port way, and needs this release or newer), so ping and UDP other than DNS don't go through.": {
+    "ja": "手伝える Telepy キャリアがデバイスに見つかりません（自動または Web ポートの方法で追加すると入ります。このリリース以降が必要です）。そのため ping と DNS 以外の UDP は通りません。",
+    "zh-TW": "裝置上找不到能幫忙的 Telepy 載體（用自動或網頁 port 的方式加入裝置時會裝，而且要這個版本以上），所以 ping 和 DNS 以外的 UDP 過不去。"
+  },
+  "Press Ctrl-C to stop.": {
+    "ja": "Ctrl-C で停止します。",
+    "zh-TW": "按 Ctrl-C 停止。"
+  },
+  "TCP and DNS; asking the device's carrier for ping and UDP": {
+    "ja": "TCP と DNS。ping と UDP はデバイスのキャリアに頼んでいます",
+    "zh-TW": "TCP 與 DNS；正在請裝置的載體幫忙 ping 與 UDP"
+  },
+  "TCP and DNS; not ping or other UDP": {
+    "ja": "TCP と DNS。ping とその他の UDP は対象外",
+    "zh-TW": "TCP 與 DNS；不含 ping 和其他 UDP"
+  },
+  "TCP connections, UDP and names go through it (this account may not ping there)": {
+    "ja": "TCP 接続、UDP、名前がここを通ります（このアカウントはデバイスで ping を使えません）",
+    "zh-TW": "TCP 連線、UDP 與名稱都經過它（這個帳號在那裡不能 ping）"
+  },
+  "TCP connections, ping, UDP and names go through it": {
+    "ja": "TCP 接続、ping、UDP、名前がここを通ります",
+    "zh-TW": "TCP 連線、ping、UDP 與名稱都經過它"
+  },
+  "The SSH connection is back.": {
+    "ja": "SSH 接続が戻りました。",
+    "zh-TW": "SSH 連線恢復了。"
+  },
+  "The SSH connection to the device is down; telepy is reconnecting.": {
+    "ja": "デバイスへの SSH 接続が切れました。telepy が接続し直しています。",
+    "zh-TW": "到裝置的 SSH 連線斷了；telepy 正在重連。"
+  },
+  "The device's SSH server holds all the connections it can (too many open files on the device); new ones are refused until others close.": {
+    "ja": "デバイスの SSH サーバーの接続数がいっぱいです（デバイスで開いているファイルが多すぎます）。ほかが閉じるまで、新しい接続は拒否されます。",
+    "zh-TW": "裝置的 SSH 伺服器連線已經滿了（裝置上開著的檔案太多）；其他的關掉之前，新的會被拒絕。"
+  },
+  "The device's carrier ({version}) is helping: {what}.": {
+    "ja": "デバイスのキャリア（{version}）が手伝っています：{what}。",
+    "zh-TW": "裝置的載體（{version}）開始幫忙：{what}。"
+  },
+  "The device's carrier holds all the connections it can (the device's limit on open files); new ones are refused until others close.": {
+    "ja": "デバイスのキャリアの接続数がいっぱいです（デバイスのファイル数の上限）。ほかが閉じるまで、新しい接続は拒否されます。",
+    "zh-TW": "裝置的載體連線已經滿了（裝置對開著的檔案數有上限）；其他的關掉之前，新的會被拒絕。"
+  },
+  "This computer can't open another connection right now (too many open files); new ones are refused until others close.": {
+    "ja": "このコンピューターは今これ以上接続を開けません（開いているファイルが多すぎます）。ほかが閉じるまで、新しい接続は拒否されます。",
+    "zh-TW": "這台電腦現在開不了更多連線（開著的檔案太多）；其他的關掉之前，新的會被拒絕。"
+  },
+  "This computer has no systemd-resolved (resolvectl), so lookups aren't sent here on their own. Ask {DNS_ADDR} directly, e.g. dig @{DNS_ADDR} <name>.": {
+    "ja": "このコンピューターには systemd-resolved（resolvectl）がないため、名前の問い合わせは自動ではここに来ません。{DNS_ADDR} に直接たずねてください。例：dig @{DNS_ADDR} <name>。",
+    "zh-TW": "這台電腦沒有 systemd-resolved（resolvectl），查名稱不會自動送到這裡。請直接問 {DNS_ADDR}，例如 dig @{DNS_ADDR} <name>。"
+  },
+  "UDP (seen to {to}) doesn't go through the VPN {without}; DNS does, as TCP. Programs fall back to TCP.": {
+    "ja": "{without}、UDP（{to} 宛て）は VPN を通りません。DNS は TCP で通ります。プログラムは自動で TCP に切り替えます。",
+    "zh-TW": "{without}，UDP（剛才要到 {to}）過不了 VPN；DNS 會改走 TCP。程式會自己改用 TCP。"
+  },
+  "UDP and names go through too (this account may not ping there)": {
+    "ja": "UDP と名前も通ります（このアカウントはデバイスで ping を使えません）",
+    "zh-TW": "UDP 與名稱也能通了（這個帳號在那裡不能 ping）"
+  },
+  "UDP to {0}: {why}": {
+    "ja": "{0} への UDP：{why}",
+    "zh-TW": "UDP 到 {0}：{why}"
+  },
+  "VPN down.": {
+    "ja": "VPN を切りました。",
+    "zh-TW": "VPN 已中斷。"
+  },
+  "VPN up": {
+    "ja": "VPN 接続中",
+    "zh-TW": "VPN 已接通"
+  },
+  "VPN up on {shown}: {nets}": {
+    "ja": "VPN 接続中（{shown}）：{nets}",
+    "zh-TW": "VPN 已接通（{shown}）：{nets}"
+  },
+  "Windows did not take the name rule ({e}), so lookups aren't sent here on their own. Ask {DNS_ADDR} directly, e.g. nslookup <name> {DNS_ADDR}.": {
+    "ja": "Windows が名前の規則を受け付けなかったため（{e}）、名前の問い合わせは自動ではここに来ません。{DNS_ADDR} に直接たずねてください。例：nslookup <name> {DNS_ADDR}。",
+    "zh-TW": "Windows 沒有接受名稱規則（{e}），查名稱不會自動送到這裡。請直接問 {DNS_ADDR}，例如 nslookup <name> {DNS_ADDR}。"
+  },
+  "a name from before a restart; look it up again": {
+    "ja": "再起動前の名前です。もう一度引いてください",
+    "zh-TW": "重新啟動之前的名稱；請再查一次"
+  },
+  "a name too long for SOCKS": {
+    "ja": "SOCKS には長すぎる名前です",
+    "zh-TW": "名稱太長，SOCKS 放不下"
+  },
+  "adding the route ({0})": {
+    "ja": "経路の追加（{0}）",
+    "zh-TW": "加入路由時（{0}）"
+  },
+  "cannot create the network device ({how})": {
+    "ja": "仮想ネットワークデバイスを作れません（{how}）",
+    "zh-TW": "無法建立虛擬網路卡（{how}）"
+  },
+  "cannot run {0}": {
+    "ja": "{0} を実行できません",
+    "zh-TW": "無法執行 {0}"
+  },
+  "carried": {
+    "ja": "VPN 経由",
+    "zh-TW": "走 VPN"
+  },
+  "connection refused": {
+    "ja": "接続を拒否されました",
+    "zh-TW": "對方拒絕連線"
+  },
+  "could not keep the replies to {ip} outside the VPN: {e}": {
+    "ja": "{ip} への返事を VPN の対象外にできませんでした：{e}",
+    "zh-TW": "沒辦法讓回給 {ip} 的流量不經過 VPN：{e}"
+  },
+  "could not keep {ip} ({host}) outside the VPN: {e}": {
+    "ja": "{ip}（{host}）を VPN の対象外にできませんでした：{e}",
+    "zh-TW": "沒辦法讓 {ip}（{host}）不經過 VPN：{e}"
+  },
+  "could not keep {ip} outside the VPN: {e}": {
+    "ja": "{ip} を VPN の対象外にできませんでした：{e}",
+    "zh-TW": "沒辦法讓 {ip} 不經過 VPN：{e}"
+  },
+  "could not look up {0} to keep it outside the VPN": {
+    "ja": "{0} の名前を引けず、VPN の対象外にできません",
+    "zh-TW": "查不到 {0} 的位址，沒辦法讓它不經過 VPN"
+  },
+  "domain replies need one more byte": {
+    "ja": "名前の応答に 1 バイト足りません",
+    "zh-TW": "名稱的回應少了一個位元組"
+  },
+  "everything": {
+    "ja": "すべて",
+    "zh-TW": "全部流量"
+  },
+  "everything else, the internet included, still leaves from this computer (same public IP); add --all to send it through the device too": {
+    "ja": "それ以外（インターネットも含む）は、これまでどおりこのコンピューターから出ます（グローバル IP は同じ）。--all を付けるとすべてデバイス経由になります",
+    "zh-TW": "其他流量（包含上網）照舊從這台電腦出去（對外 IP 不變）；加 --all 就全部經過裝置"
+  },
+  "host unreachable (or the device couldn't find that name)": {
+    "ja": "ホストに届きません（またはデバイスがその名前を見つけられません）",
+    "zh-TW": "到不了那台主機（或裝置查不到那個名稱）"
+  },
+  "its own limit": {
+    "ja": "VPN 自身の上限",
+    "zh-TW": "它自己的上限"
+  },
+  "kept": {
+    "ja": "対象外",
+    "zh-TW": "不經過"
+  },
+  "names": {
+    "ja": "名前",
+    "zh-TW": "名稱"
+  },
+  "network unreachable": {
+    "ja": "ネットワークに届きません",
+    "zh-TW": "到不了那個網段"
+  },
+  "no answer from it (timed out)": {
+    "ja": "応答がありません（時間切れ）",
+    "zh-TW": "對方沒有回應（等太久）"
+  },
+  "no route to it from the device": {
+    "ja": "デバイスからそこへの経路がありません",
+    "zh-TW": "從裝置到不了那裡"
+  },
+  "not a SOCKS5 reply": {
+    "ja": "SOCKS5 の応答ではありません",
+    "zh-TW": "回來的不是 SOCKS5 的回應"
+  },
+  "not a VPN request": {
+    "ja": "VPN の要求ではありません",
+    "zh-TW": "這不是 VPN 的要求"
+  },
+  "not allowed (by Telepy, or by the device's sshd)": {
+    "ja": "許可されていません（Telepy、またはデバイスの sshd）",
+    "zh-TW": "不允許（被 Telepy 或裝置的 sshd 擋下）"
+  },
+  "odd SOCKS5 address type": {
+    "ja": "不明な SOCKS5 アドレスの種類です",
+    "zh-TW": "看不懂的 SOCKS5 位址種類"
+  },
+  "open the terminal as administrator": {
+    "ja": "ターミナルを管理者として開いてください",
+    "zh-TW": "請用系統管理員身分打開終端機"
+  },
+  "ping {0}: the account you log in with may not ping on the device (Linux: net.ipv4.ping_group_range).": {
+    "ja": "ping {0}：ログインしているアカウントは、デバイスで ping を使えません（Linux：net.ipv4.ping_group_range）。",
+    "zh-TW": "ping {0}：你登入的帳號在裝置上不能 ping（Linux：net.ipv4.ping_group_range）。"
+  },
+  "ping {ip}: ping (ICMP) doesn't go through the VPN {without}; TCP does. To check a host, try a port: nc -vz {ip} 22": {
+    "ja": "ping {ip}：{without}、ping（ICMP）は VPN を通りません。TCP は通ります。ホストの確認にはポートを試してください：nc -vz {ip} 22",
+    "zh-TW": "ping {ip}：{without}，ping（ICMP）過不了 VPN，TCP 可以。要確認主機在不在，試一個 port：nc -vz {ip} 22"
+  },
+  "ping, UDP and names go through too": {
+    "ja": "ping、UDP、名前も通ります",
+    "zh-TW": "ping、UDP 與名稱也能通了"
+  },
+  "refused while it runs, so nothing leaves around the VPN": {
+    "ja": "実行中は拒否するので、VPN を避けて出ていくものはありません",
+    "zh-TW": "執行期間一律拒絕，不會有流量繞過 VPN"
+  },
+  "rest": {
+    "ja": "その他",
+    "zh-TW": "其他"
+  },
+  "run as root / with sudo": {
+    "ja": "root か sudo で実行してください",
+    "zh-TW": "請用 root 或 sudo 執行"
+  },
+  "ssh has been full for 30 seconds: it still holds connections whose other end never closed. Starting it again; connections open through the VPN are cut, and programs reconnect.": {
+    "ja": "ssh が 30 秒間いっぱいのままです。相手側が閉じない接続を持ち続けています。ssh を起動し直します。VPN 経由の接続は切れますが、プログラムが接続し直します。",
+    "zh-TW": "ssh 已經滿了 30 秒：它還留著對方一直沒關的連線。現在重新啟動它；經過 VPN 的連線會斷，程式會自己重連。"
+  },
+  "ssh on Windows holds no more": {
+    "ja": "Windows の ssh の上限",
+    "zh-TW": "Windows 上的 ssh 只能這麼多"
+  },
+  "ssh on this computer holds all the connections it can (too many open files); new ones wait until others close.": {
+    "ja": "このコンピューターの ssh の接続数がいっぱいです（開いているファイルが多すぎます）。新しい接続は、ほかが閉じるまで待ちます。",
+    "zh-TW": "這台電腦上的 ssh 連線已經滿了（開著的檔案太多）；新的要等其他的關掉。"
+  },
+  "ssh on this computer isn't taking new connections (it holds all it can); new ones are refused until others close.": {
+    "ja": "このコンピューターの ssh が新しい接続を受け付けません（いっぱいです）。ほかが閉じるまで、新しい接続は拒否されます。",
+    "zh-TW": "這台電腦上的 ssh 不接新連線了（已經滿了）；其他的關掉之前，新的會被拒絕。"
+  },
+  "ssh warns that the device's own SSH server has no post-quantum key exchange (OpenSSH 9.0 and newer have one): traffic recorded today could be decrypted one day. Updating OpenSSH on the device ends the warning. Telepy's own port already uses one.": {
+    "ja": "ssh からの警告：デバイス自身の SSH サーバーには耐量子の鍵交換がありません（OpenSSH 9.0 以降にあります）。今日記録された通信が、将来解読されるおそれがあります。デバイスの OpenSSH を更新すると警告は消えます。Telepy 自身のポートではすでに使っています。",
+    "zh-TW": "ssh 提醒：裝置自己的 SSH 伺服器沒有抗量子的金鑰交換（OpenSSH 9.0 以後才有），今天被錄下來的流量，將來有可能被解開。更新裝置上的 OpenSSH 就不會再提醒。Telepy 自己的 port 已經在用了。"
+  },
+  "the SOCKS reply was cut short": {
+    "ja": "SOCKS の応答が途中で切れました",
+    "zh-TW": "SOCKS 的回應不完整"
+  },
+  "the Telepy server ({ips}) stays on your own network": {
+    "ja": "Telepy サーバー（{ips}）は自分のネットワークのまま",
+    "zh-TW": "Telepy 伺服器（{ips}）留在你自己的網路上"
+  },
+  "the device couldn't connect (refused, unreachable, or no such name there)": {
+    "ja": "デバイスから接続できませんでした（拒否された、届かない、またはその名前がない）",
+    "zh-TW": "裝置連不上（被拒絕、到不了，或那裡沒有這個名稱）"
+  },
+  "the device couldn't open it": {
+    "ja": "デバイスから接続できません",
+    "zh-TW": "裝置連不上"
+  },
+  "the device didn't get through within {0} seconds": {
+    "ja": "デバイスが {0} 秒以内に接続できませんでした",
+    "zh-TW": "裝置在 {0} 秒內沒有連上"
+  },
+  "the device's carrier didn't answer in time": {
+    "ja": "デバイスのキャリアが時間内に応答しませんでした",
+    "zh-TW": "裝置的載體太久沒有回應"
+  },
+  "the device's end of the connection is gone": {
+    "ja": "デバイス側の接続がなくなりました",
+    "zh-TW": "裝置那一端的連線不見了"
+  },
+  "the network device has no interface index": {
+    "ja": "仮想ネットワークデバイスにインターフェイス番号がありません",
+    "zh-TW": "虛擬網路卡沒有介面編號"
+  },
+  "the network device has no name": {
+    "ja": "仮想ネットワークデバイスに名前がありません",
+    "zh-TW": "虛擬網路卡沒有名稱"
+  },
+  "the network stack stopped: {e}": {
+    "ja": "ネットワークスタックが止まりました：{e}",
+    "zh-TW": "網路堆疊停止了：{e}"
+  },
+  "the service does not take {flag}": {
+    "ja": "サービスは {flag} を受け付けません",
+    "zh-TW": "服務不接受 {flag}"
+  },
+  "there is no command to run": {
+    "ja": "実行するコマンドがありません",
+    "zh-TW": "沒有可以執行的指令"
+  },
+  "this computer has no default route, so there is no path to keep the Telepy server on": {
+    "ja": "このコンピューターには既定の経路がないため、Telepy サーバーへの経路を残せません",
+    "zh-TW": "這台電腦沒有預設路由，沒有路可以讓 Telepy 伺服器留在原本的網路上"
+  },
+  "this computer's limit on open files": {
+    "ja": "このコンピューターのファイル数の上限",
+    "zh-TW": "這台電腦對開著的檔案數有上限"
+  },
+  "timed out": {
+    "ja": "時間切れです",
+    "zh-TW": "等太久沒有回應"
+  },
+  "under {0} are asked of {server}": {
+    "ja": "{0} の名前は {server} にたずねます",
+    "zh-TW": "{0} 底下的問 {server}"
+  },
+  "under {0} are found by the device": {
+    "ja": "{0} の名前はデバイスが引きます",
+    "zh-TW": "{0} 底下的由裝置去查"
+  },
+  "without a carrier on the device": {
+    "ja": "デバイスにキャリアがないと",
+    "zh-TW": "裝置上沒有載體時"
+  },
+  "without the device's carrier": {
+    "ja": "デバイスのキャリアを使わないと",
+    "zh-TW": "不用裝置的載體時"
+  },
+  "{flag} must be an address on this computer (127.0.0.1)": {
+    "ja": "{flag} はこのコンピューター上のアドレス（127.0.0.1）にしてください",
+    "zh-TW": "{flag} 必須是這台電腦上的位址（127.0.0.1）"
+  },
+  "{flag} needs a value": {
+    "ja": "{flag} には値が必要です",
+    "zh-TW": "{flag} 後面要給一個值"
+  },
+  "{ip} connected to this computer (port {p}). Replies to whoever connects to this computer go back the way they came, not into the VPN.": {
+    "ja": "{ip} がこのコンピューターに接続しました（ポート {p}）。接続してきた相手への返事は、VPN ではなく来た経路で戻ります。",
+    "zh-TW": "{ip} 連進了這台電腦（port {p}）。不管誰連進來，回覆都照原路回去，不會走進 VPN。"
+  },
+  "{ip} connected to this computer. Replies to whoever connects to this computer go back the way they came, not into the VPN.": {
+    "ja": "{ip} がこのコンピューターに接続しました。接続してきた相手への返事は、VPN ではなく来た経路で戻ります。",
+    "zh-TW": "{ip} 連進了這台電腦。不管誰連進來，回覆都照原路回去，不會走進 VPN。"
+  },
+  "{max} connections at once is the most this VPN carries here ({why}); new ones are refused until others close.": {
+    "ja": "この VPN で同時に扱える接続は {max} 本までです（{why}）。ほかが閉じるまで、新しい接続は拒否されます。",
+    "zh-TW": "這個 VPN 在這裡最多同時 {max} 條連線（{why}）；其他的關掉之前，新的會被拒絕。"
+  },
+  "{name}: names need the device's carrier here": {
+    "ja": "{name}：ここで名前を使うには、デバイスのキャリアが必要です",
+    "zh-TW": "{name}：這裡要有裝置的載體才查得到名稱"
+  },
+  "{name}: no such name on the device": {
+    "ja": "{name}：デバイスではこの名前が見つかりません",
+    "zh-TW": "{name}：裝置上查不到這個名稱"
+  },
+  "{name}: the device is a Mac, whose sshd can't take a name; names need its carrier or --dns-server": {
+    "ja": "{name}：デバイスが Mac で、その sshd は名前を受け付けません。名前にはキャリアか --dns-server が必要です",
+    "zh-TW": "{name}：裝置是 Mac，它的 sshd 不接受名稱；要用名稱，需要它的載體或 --dns-server"
+  },
+  "{n} computers connected to this one keep their own path": {
+    "ja": "ここに接続中の {n} 台は元の経路のまま",
+    "zh-TW": "{n} 台連進這台的電腦照原本的路走"
+  },
+  "{n} name settings": {
+    "ja": "名前の設定 {n} 件",
+    "zh-TW": "{n} 筆名稱設定"
+  },
+  "{n} routes": {
+    "ja": "経路 {n} 件",
+    "zh-TW": "{n} 條路由"
+  },
+  "{path} already exists and isn't Telepy's; names under {domain} keep using it.": {
+    "ja": "{path} はすでにあり、Telepy のものではありません。{domain} の名前は引き続きそれを使います。",
+    "zh-TW": "{path} 本來就有，不是 Telepy 的；{domain} 底下的名稱繼續照它的設定。"
+  }
+}

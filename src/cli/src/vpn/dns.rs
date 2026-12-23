@@ -190,15 +190,15 @@ pub fn dns_way(server: Ipv4Addr, fail: &DnsFail, named: bool, can_keep: bool, de
 /// 說給人看的那一句。`device_is_mac` 只影響「沒辦法」時的建議。/ The line for people. `device_is_mac` only changes the advice when nothing can be done.
 pub fn dns_note(server: Ipv4Addr, fail: &DnsFail, way: DnsWay, device_is_mac: bool) -> String {
     let what = match fail {
-        DnsFail::Unreachable(why) => format!("DNS server {server} can't be asked through the device: {why}."),
-        DnsFail::Silent => format!("DNS server {server} took the device's connection but gave no answer over TCP."),
-        DnsFail::NotItsFault => format!("DNS server {server} could not be asked."),
+        DnsFail::Unreachable(why) => wire!("DNS server {server} can't be asked through the device: {why}."),
+        DnsFail::Silent => wire!("DNS server {server} took the device's connection but gave no answer over TCP."),
+        DnsFail::NotItsFault => wire!("DNS server {server} could not be asked."),
     };
     let then = match way {
-        DnsWay::Own => "It belongs to this computer's own network, so it stays there: lookups sent to it no longer go through the VPN.".to_string(),
-        DnsWay::ByDevice => format!("Names are found by the device instead; programs see stand-in addresses from {FAKE_NET}."),
-        DnsWay::Nothing if device_is_mac => "Names asked of it won't resolve: the device is a Mac, whose sshd can't look names up, and it has no Telepy carrier. Set a DNS server the device can reach.".to_string(),
-        DnsWay::Nothing => "Names asked of it won't resolve. Set a DNS server the device can reach.".to_string(),
+        DnsWay::Own => wire_str!("It belongs to this computer's own network, so it stays there: lookups sent to it no longer go through the VPN.").to_string(),
+        DnsWay::ByDevice => wire!("Names are found by the device instead; programs see stand-in addresses from {FAKE_NET}."),
+        DnsWay::Nothing if device_is_mac => wire_str!("Names asked of it won't resolve: the device is a Mac, whose sshd can't look names up, and it has no Telepy carrier. Set a DNS server the device can reach.").to_string(),
+        DnsWay::Nothing => wire_str!("Names asked of it won't resolve. Set a DNS server the device can reach.").to_string(),
     };
     format!("{what} {then}")
 }

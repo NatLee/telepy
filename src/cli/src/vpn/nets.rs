@@ -25,10 +25,10 @@ pub fn split_target(first: Option<&str>, rest: &[String], tunnels: &[String]) ->
 pub fn parse_net(raw: &str) -> Result<Net, String> {
     let raw = raw.trim();
     let (ip, prefix) = match raw.split_once('/') {
-        Some((ip, p)) => (ip, p.parse::<u8>().ok().filter(|p| *p <= 32).ok_or_else(|| format!("'{raw}': the part after / must be 0–32."))?),
+        Some((ip, p)) => (ip, p.parse::<u8>().ok().filter(|p| *p <= 32).ok_or_else(|| tr!("'{raw}': the part after / must be 0–32."))?),
         None => (raw, 32),
     };
-    let ip: Ipv4Addr = ip.parse().map_err(|_| format!("'{raw}' is not an IPv4 network like 192.168.1.0/24."))?;
+    let ip: Ipv4Addr = ip.parse().map_err(|_| tr!("'{raw}' is not an IPv4 network like 192.168.1.0/24."))?;
     Ok(Net::new(ip, prefix))
 }
 
@@ -122,7 +122,7 @@ pub fn check_domain(raw: &str) -> Result<String, String> {
     if ok {
         Ok(d)
     } else {
-        Err(format!("'{raw}' is not a domain like corp.lan."))
+        Err(tr!("'{raw}' is not a domain like corp.lan."))
     }
 }
 

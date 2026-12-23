@@ -25,26 +25,26 @@ pub fn socks5_connect_name(name: &str, port: u16) -> Option<Vec<u8>> {
 /// After a SOCKS5 reply's first 4 bytes: how many more to read; Err when the connection was refused.
 pub fn socks5_reply_rest(head: [u8; 4]) -> Result<usize, String> {
     if head[0] != 5 {
-        return Err("not a SOCKS5 reply".into());
+        return Err(wire_str!("not a SOCKS5 reply").into());
     }
     if head[1] != 0 {
         let why = match head[1] {
             // `ssh -D` 連不上時直接關掉、不回這個；回 2 的是裝置代理（沒權限、到了站台的上限、裝置的 sshd 不准）。
             // `ssh -D` just closes when it can't connect; 2 comes from the device proxy (no permission, the site's limit reached, or the device's sshd forbids it).
-            2 => "not allowed (by Telepy, or by the device's sshd)",
-            3 => "network unreachable",
-            4 => "host unreachable (or the device couldn't find that name)",
-            5 => "connection refused",
-            6 => "timed out",
-            _ => "the device couldn't open it",
+            2 => wire_str!("not allowed (by Telepy, or by the device's sshd)"),
+            3 => wire_str!("network unreachable"),
+            4 => wire_str!("host unreachable (or the device couldn't find that name)"),
+            5 => wire_str!("connection refused"),
+            6 => wire_str!("timed out"),
+            _ => wire_str!("the device couldn't open it"),
         };
         return Err(why.into());
     }
     match head[3] {
         1 => Ok(4 + 2),
         4 => Ok(16 + 2),
-        3 => Err("domain replies need one more byte".into()),
-        _ => Err("odd SOCKS5 address type".into()),
+        3 => Err(wire_str!("domain replies need one more byte").into()),
+        _ => Err(wire_str!("odd SOCKS5 address type").into()),
     }
 }
 
@@ -93,18 +93,18 @@ pub fn ssh_stderr_line(line: &str) -> SshLine {
 /// What to say when ssh warns about no post-quantum key exchange. The warning is about **the device's own sshd**:
 /// Telepy's SSH port has always offered `mlkem768x25519-sha256`, and any ssh that prints this warning (10.1 on) picks
 /// it; OpenSSH's own text only says "the server", which reads as if it meant the Telepy server.
-pub const NO_POST_QUANTUM_NOTE: &str = "ssh warns that the device's own SSH server has no post-quantum key exchange (OpenSSH 9.0 and newer have one): traffic recorded today could be decrypted one day. Updating OpenSSH on the device ends the warning. Telepy's own port already uses one.";
+pub const NO_POST_QUANTUM_NOTE: &str = wire_str!("ssh warns that the device's own SSH server has no post-quantum key exchange (OpenSSH 9.0 and newer have one): traffic recorded today could be decrypted one day. Updating OpenSSH on the device ends the warning. Telepy's own port already uses one.");
 
 /// 這台電腦的 ssh 帶滿了。/ This computer's ssh holds all it can.
-pub const SSH_FULL_NOTE: &str = "ssh on this computer holds all the connections it can (too many open files); new ones wait until others close.";
+pub const SSH_FULL_NOTE: &str = wire_str!("ssh on this computer holds all the connections it can (too many open files); new ones wait until others close.");
 
 /// 裝置的 sshd 帶滿了：ssh 對每條被拒的連線只說「連不上」，這一種值得另外說，因為換個目的地也一樣連不上。
 /// The device's sshd holds all it can: ssh reports each refused connection alike, and this kind is worth its own line
 /// because another destination would be refused just the same.
-pub const DEVICE_FULL_NOTE: &str = "The device's SSH server holds all the connections it can (too many open files on the device); new ones are refused until others close.";
+pub const DEVICE_FULL_NOTE: &str = wire_str!("The device's SSH server holds all the connections it can (too many open files on the device); new ones are refused until others close.");
 
 /// ssh 帶滿了一直沒好，重開它時說的話。/ Said when ssh stayed full and is started again.
-pub const SSH_RESTART_NOTE: &str = "ssh has been full for 30 seconds: it still holds connections whose other end never closed. Starting it again; connections open through the VPN are cut, and programs reconnect.";
+pub const SSH_RESTART_NOTE: &str = wire_str!("ssh has been full for 30 seconds: it still holds connections whose other end never closed. Starting it again; connections open through the VPN are cut, and programs reconnect.");
 
 /// ssh 連續說了多久「帶滿了」。它滿的時候只要還有連線在等，就每秒印一行；中間停了 `FULL_GAP` 以上就是好了、重新算。
 /// 連續滿 `FULL_FOR`：不會自己好了（它留著的是對方一直不關的連線，OpenSSH 要兩邊都結束才放），重開它是唯一放得掉的辦法。
@@ -206,23 +206,23 @@ pub fn agent_tcp_result(status: u8) -> Result<(), AgentTcpFail> {
     use telepy_carrier::agent as a;
     match status {
         a::TCP_OK => Ok(()),
-        a::TCP_REFUSED => Err(AgentTcpFail::Refused("connection refused")),
-        a::TCP_UNREACHABLE => Err(AgentTcpFail::Refused("no route to it from the device")),
-        a::TCP_TIMED_OUT => Err(AgentTcpFail::Refused("no answer from it (timed out)")),
-        a::TCP_FULL => Err(AgentTcpFail::Full("The device's carrier holds all the connections it can (the device's limit on open files); new ones are refused until others close.")),
-        _ => Err(AgentTcpFail::Refused("the device couldn't open it")),
+        a::TCP_REFUSED => Err(AgentTcpFail::Refused(wire_str!("connection refused"))),
+        a::TCP_UNREACHABLE => Err(AgentTcpFail::Refused(wire_str!("no route to it from the device"))),
+        a::TCP_TIMED_OUT => Err(AgentTcpFail::Refused(wire_str!("no answer from it (timed out)"))),
+        a::TCP_FULL => Err(AgentTcpFail::Full(wire_str!("The device's carrier holds all the connections it can (the device's limit on open files); new ones are refused until others close."))),
+        _ => Err(AgentTcpFail::Refused(wire_str!("the device couldn't open it"))),
     }
 }
 
 /// agent 接上時說的那一句。`tcp` = TCP 連線也經它走。/ The line said when the agent connects. `tcp` = TCP connections go through it too.
 pub fn agent_up_note(version: &str, ping: bool, tcp: bool) -> String {
     let what = match (ping, tcp) {
-        (true, true) => "TCP connections, ping, UDP and names go through it",
-        (false, true) => "TCP connections, UDP and names go through it (this account may not ping there)",
-        (true, false) => "ping, UDP and names go through too",
-        (false, false) => "UDP and names go through too (this account may not ping there)",
+        (true, true) => wire_str!("TCP connections, ping, UDP and names go through it"),
+        (false, true) => wire_str!("TCP connections, UDP and names go through it (this account may not ping there)"),
+        (true, false) => wire_str!("ping, UDP and names go through too"),
+        (false, false) => wire_str!("UDP and names go through too (this account may not ping there)"),
     };
-    format!("The device's carrier ({version}) is helping: {what}.")
+    wire!("The device's carrier ({version}) is helping: {what}.")
 }
 
 /// 滿了的時候先放掉哪一條：只在「有一頭已經講完」的連線裡挑最久沒動靜的（`(連線, 一頭講完了, 最後有動靜的時刻)`）。
@@ -237,9 +237,9 @@ pub fn quietest_closing<K>(conns: impl Iterator<Item = (K, bool, u64)>) -> Optio
 /// 滿了、也沒有快結束的可以放：拒絕新連線時說的話。/ Full, and nothing that is ending to let go: said when a new connection is refused.
 pub fn full_note(why: Ceiling, max: usize) -> String {
     let why = match why {
-        Ceiling::WindowsSsh => "ssh on Windows holds no more",
-        Ceiling::OpenFiles => "this computer's limit on open files",
-        Ceiling::BuiltIn => "its own limit",
+        Ceiling::WindowsSsh => wire_str!("ssh on Windows holds no more"),
+        Ceiling::OpenFiles => wire_str!("this computer's limit on open files"),
+        Ceiling::BuiltIn => wire_str!("its own limit"),
     };
-    format!("{max} connections at once is the most this VPN carries here ({why}); new ones are refused until others close.")
+    wire!("{max} connections at once is the most this VPN carries here ({why}); new ones are refused until others close.")
 }

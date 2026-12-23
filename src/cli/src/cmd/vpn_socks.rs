@@ -506,7 +506,7 @@ pub(super) fn start_socks(mut cmd: Command, port: u16) -> std::result::Result<st
                     }
                     vpn::SshLine::NoPostQuantum => {
                         if !SAID_PQ.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                            ui::tell(color::PLAIN, vpn::NO_POST_QUANTUM_NOTE);
+                            ui::tell(color::PLAIN, &lang::wire::said(vpn::NO_POST_QUANTUM_NOTE));
                         }
                     }
                     // ssh 帶滿時每秒印一行；一分鐘說一次就好。連續滿多久另外記著：一直不好的話 `keep_socks` 會重開它。
@@ -520,7 +520,7 @@ pub(super) fn start_socks(mut cmd: Command, port: u16) -> std::result::Result<st
                         let Ok(mut said) = SAID_FULL.lock() else { continue };
                         if said.is_none_or(|at| now.duration_since(at) >= std::time::Duration::from_secs(60)) {
                             *said = Some(now);
-                            ui::tell(color::PLAIN, vpn::SSH_FULL_NOTE);
+                            ui::tell(color::PLAIN, &lang::wire::said(vpn::SSH_FULL_NOTE));
                         }
                     }
                     vpn::SshLine::DeviceFull => {
@@ -528,7 +528,7 @@ pub(super) fn start_socks(mut cmd: Command, port: u16) -> std::result::Result<st
                         let Ok(mut said) = SAID_DEVICE_FULL.lock() else { continue };
                         if said.is_none_or(|at| now.duration_since(at) >= std::time::Duration::from_secs(60)) {
                             *said = Some(now);
-                            ui::tell(color::PLAIN, vpn::DEVICE_FULL_NOTE);
+                            ui::tell(color::PLAIN, &lang::wire::said(vpn::DEVICE_FULL_NOTE));
                         }
                     }
                 }
@@ -614,7 +614,7 @@ pub(super) fn keep_socks(mut ssh: std::process::Child, life: (std::time::Instant
             // Full for 30 seconds on end: what it holds are connections whose other end never closes, and only starting
             // it again lets them go (`vpn::FullSpell`).
             if SSH_FULL.lock().is_ok_and(|spell| spell.restart_due(std::time::Instant::now())) {
-                ui::tell(color::PLAIN, vpn::SSH_RESTART_NOTE);
+                ui::tell(color::PLAIN, &lang::wire::said(vpn::SSH_RESTART_NOTE));
                 end_ssh(&mut ssh);
                 break None;
             }

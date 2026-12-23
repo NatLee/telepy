@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 use anyhow::Result;
 use clap::Command;
 
-use crate::lang::noun;
+use crate::lang::{self, noun};
 use crate::pick::{self, Cell, List, Row, Words};
 use crate::{color, help};
 
@@ -47,9 +47,9 @@ pub fn level(cmd: &Command, top: bool) -> Level {
     let visible: Vec<&Command> = cmd.get_subcommands().filter(|s| !s.is_hide_set() && s.get_name() != "help").collect();
     let mut out = Level::default();
     // 打分組的名字也找得到它底下的指令。/ Typing a group's name finds the commands under it too.
-    let push = |out: &mut Level, word: Option<String>, name: String, summary: String, group: &str| {
+    let push = |out: &mut Level, word: Option<String>, name: String, summary: String, group: &'static str| {
         out.words.push(word);
-        out.rows.push(Row { name, cells: vec![cell(summary.clone())], words: vec![summary, group.to_string()], enabled: true });
+        out.rows.push(Row { name, cells: vec![cell(summary.clone())], words: vec![summary, lang::get(group).to_string()], enabled: true });
     };
     if top {
         // 跟說明一樣的分組與順序；沒分到組的排最後，不會因為忘了分組就選不到。/ The groups and the order of the help; one in no group comes last, so forgetting to group it never hides it.
@@ -59,7 +59,7 @@ pub fn level(cmd: &Command, top: bool) -> Level {
         for (group, names) in help::GROUPS.iter().copied().chain(std::iter::once(("Other", other.as_slice()))) {
             let subs: Vec<&Command> = names.iter().filter_map(|n| named(n)).collect();
             if !subs.is_empty() {
-                out.headings.push((out.rows.len(), group.to_string()));
+                out.headings.push((out.rows.len(), lang::get(group).to_string()));
             }
             for sub in subs {
                 push(&mut out, Some(sub.get_name().to_string()), sub.get_name().to_string(), about(sub), group);
@@ -68,7 +68,7 @@ pub fn level(cmd: &Command, top: bool) -> Level {
     } else {
         // 不加子指令也能跑的（`telepy keys` = 列出金鑰）：第一列就是它自己。/ One that runs without a subcommand (`telepy keys` lists the keys): itself is the first row.
         if !cmd.is_subcommand_required_set() {
-            push(&mut out, None, cmd.get_name().to_string(), "as it is, with nothing more".to_string(), "");
+            push(&mut out, None, cmd.get_name().to_string(), ts!("as it is, with nothing more").to_string(), "");
         }
         for sub in &visible {
             push(&mut out, Some(sub.get_name().to_string()), format!("{} {}", cmd.get_name(), sub.get_name()), about(sub), "");
@@ -90,10 +90,10 @@ pub fn choose(root: &Command) -> Result<Option<Vec<String>>> {
         let here = path.iter().try_fold(root, |c, word| c.find_subcommand(word));
         let Some(here) = here else { return Ok(None) };
         let Level { words, rows, headings } = level(here, path.is_empty());
-        let title = if path.is_empty() { "What would you like to do?".to_string() } else { format!("telepy {}: choose what to do", path.join(" ")) };
-        let said = Words { title, hint: "type to search", enter: "choose", noun: noun::COMMAND, none_enabled: "" };
+        let title = if path.is_empty() { ts!("What would you like to do?").to_string() } else { tr!("telepy {}: choose what to do", path.join(" ")) };
+        let said = Words { title, hint: ts!("type to search"), enter: ts!("choose"), noun: noun::COMMAND, none_enabled: "" };
         // 最上層按 Esc 是印出整份說明；底下的是回上一層。/ Esc at the top prints the whole help; below it goes back a level.
-        let list = List::new(said, rows).ranked().headed(headings).esc(if path.is_empty() { "help" } else { "back" });
+        let list = List::new(said, rows).ranked().headed(headings).esc(if path.is_empty() { ts!("help") } else { ts!("back") });
         let at = match pick::pick_from(list) {
             Ok(at) => at,
             // Esc：回上一層；已經在最上層就是不選了（印出說明）。Ctrl+C 是別的錯誤，往外傳：在哪一層都是離開。

@@ -75,15 +75,15 @@ pub fn client_handshake(stream: &mut TcpStream, key: &[u8]) -> Result<String> {
     let nc = nonce();
     stream.write_all(&nc)?;
     let mut reply = [0u8; KEY_LEN * 2];
-    stream.read_exact(&mut reply).context("the service did not answer")?;
-    let (ns, proof) = reply.split_first_chunk::<KEY_LEN>().map(|(ns, proof)| (ns.as_slice(), proof)).context("the service's answer is too short")?;
+    stream.read_exact(&mut reply).context(ts!("the service did not answer"))?;
+    let (ns, proof) = reply.split_first_chunk::<KEY_LEN>().map(|(ns, proof)| (ns.as_slice(), proof)).context(ts!("the service's answer is too short"))?;
     if !same(proof, &tag(key, "server", &nc, ns)) {
-        bail!("what answered on the service's port is not the Telepy VPN service installed for this account");
+        bail!(ts!("what answered on the service's port is not the Telepy VPN service installed for this account"));
     }
     stream.write_all(&tag(key, "client", &nc, ns))?;
     let version = read_line(stream)?;
     stream.set_read_timeout(None)?;
-    version.strip_prefix("HELLO ").map(str::to_string).ok_or_else(|| anyhow!("the service refused this account's key"))
+    version.strip_prefix("HELLO ").map(str::to_string).ok_or_else(|| anyhow!(ts!("the service refused this account's key")))
 }
 
 /// 服務這一邊：證明自己，再確認對方有金鑰。/ The service's side: prove itself, then check the caller holds the key.
@@ -161,7 +161,7 @@ pub fn drive(stream: TcpStream, stopping: impl Fn() -> bool) -> i32 {
             match line.strip_prefix(ERR_MARK) {
                 Some(err) => {
                     failed = true;
-                    eoutln!("{}", crate::ui::stamped(&format!("telepy: {err}")));
+                    eoutln!("{}", crate::ui::stamped(&format!("telepy: {}", crate::lang::wire::said(err))));
                 }
                 None => eoutln!("{}", crate::vpn_line(&line)),
             }
@@ -181,7 +181,7 @@ pub fn drive(stream: TcpStream, stopping: impl Fn() -> bool) -> i32 {
                 asked = Some(std::time::Instant::now());
             }
             Some(at) if at.elapsed() > Duration::from_secs(20) => {
-                eoutln!("telepy: the privileged half did not finish in 20 seconds; its routes go when its adapter does.");
+                eoutln!("telepy: {}", ts!("the privileged half did not finish in 20 seconds; its routes go when its adapter does."));
                 let _ = stream.shutdown(Shutdown::Both);
                 return 1;
             }
@@ -200,21 +200,21 @@ pub fn service_accepts(argv: &[String]) -> std::result::Result<(), String> {
     const ALONE: [&str; 2] = ["--no-sshd-names", "--block-v6"];
     let mut it = argv.iter();
     if it.next().map(String::as_str) != Some("_vpn") {
-        return Err("not a VPN request".into());
+        return Err(wire_str!("not a VPN request").into());
     }
     while let Some(flag) = it.next() {
         if ALONE.contains(&flag.as_str()) {
             continue;
         }
         if !WITH_VALUE.contains(&flag.as_str()) {
-            return Err(format!("the service does not take {flag}"));
+            return Err(wire!("the service does not take {flag}"));
         }
-        let value = it.next().ok_or_else(|| format!("{flag} needs a value"))?;
+        let value = it.next().ok_or_else(|| wire!("{flag} needs a value"))?;
         if matches!(flag.as_str(), "--socks" | "--agent") && !value.parse::<std::net::SocketAddr>().is_ok_and(|a| a.ip().is_loopback()) {
-            return Err(format!("{flag} must be an address on this computer (127.0.0.1)"));
+            return Err(wire!("{flag} must be an address on this computer (127.0.0.1)"));
         }
         if flag == "--bypass" && !(value.len() <= 253 && !value.starts_with('-') && value.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | ':'))) {
-            return Err(format!("'{value}' is not a host name"));
+            return Err(wire!("'{value}' is not a host name"));
         }
     }
     Ok(())

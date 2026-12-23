@@ -75,7 +75,7 @@ async fn dns_ask(ctx: &Arc<Ctx>, server: Ipv4Addr, query: &[u8]) -> Option<Vec<u
                         }
                     }
                     if back {
-                        ctx.note(format!("dns back {server}"), format!("DNS server {server} answers through the device again; lookups go to it."));
+                        ctx.note(format!("dns back {server}"), wire!("DNS server {server} answers through the device again; lookups go to it."));
                     }
                 });
             }

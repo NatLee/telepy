@@ -93,13 +93,13 @@ impl Ctx {
     pub(super) fn refused(&self, why: &Refused) {
         // 給了 --carrier 卻沒找到 carrier：不要再叫人加 --carrier。/ --carrier given but none found: don't suggest it again.
         // 「加 --carrier」由 `telepy vpn` 自己在走 SSH 時說（經裝置代理時不能加）。/ "Add --carrier" is said by `telepy vpn` on the SSH path (the proxy path can't take it).
-        let without = if self.agent.link.is_some() { "without a carrier on the device" } else { "without the device's carrier" };
+        let without = if self.agent.link.is_some() { wire_str!("without a carrier on the device") } else { wire_str!("without the device's carrier") };
         match why {
-            Refused::Ping(ip) => self.note(format!("ping {ip}"), format!("ping {ip}: ping (ICMP) doesn't go through the VPN {without}; TCP does. To check a host, try a port: nc -vz {ip} 22")),
+            Refused::Ping(ip) => self.note(format!("ping {ip}"), wire!("ping {ip}: ping (ICMP) doesn't go through the VPN {without}; TCP does. To check a host, try a port: nc -vz {ip} 22")),
             // 一分鐘一句就好，不要每個目的地各一句：`--all` 時瀏覽器的 QUIC 會連幾十個站。
             // One line a minute, not one per destination: with `--all` a browser's QUIC reaches dozens of sites.
-            Refused::Udp(to) => self.note("udp".to_string(), format!("UDP (seen to {to}) doesn't go through the VPN {without}; DNS does, as TCP. Programs fall back to TCP.")),
-            Refused::Other(proto) => self.note(format!("proto {proto}"), format!("IP protocol {proto} doesn't go through the VPN, only TCP does.")),
+            Refused::Udp(to) => self.note("udp".to_string(), wire!("UDP (seen to {to}) doesn't go through the VPN {without}; DNS does, as TCP. Programs fall back to TCP.")),
+            Refused::Other(proto) => self.note(format!("proto {proto}"), wire!("IP protocol {proto} doesn't go through the VPN, only TCP does.")),
         }
     }
 
@@ -144,10 +144,10 @@ impl Ctx {
         if !FAKE_NET.contains(ip) {
             return Ok(ip);
         }
-        let name = self.name_of(ip).ok_or("a name from before a restart; look it up again")?;
+        let name = self.name_of(ip).ok_or(wire_str!("a name from before a restart; look it up again"))?;
         match self.agent.resolve(&name).await {
-            Some(ips) => ips.first().copied().ok_or_else(|| format!("{name}: no such name on the device")),
-            None => Err(format!("{name}: names need the device's carrier here")),
+            Some(ips) => ips.first().copied().ok_or_else(|| wire!("{name}: no such name on the device")),
+            None => Err(wire!("{name}: names need the device's carrier here")),
         }
     }
 
@@ -158,15 +158,15 @@ impl Ctx {
         if !FAKE_NET.contains(ip) {
             return Ok((vpn::socks5_connect(ip, port), ip.to_string()));
         }
-        let name = self.name_of(ip).ok_or("a name from before a restart; look it up again")?;
+        let name = self.name_of(ip).ok_or(wire_str!("a name from before a restart; look it up again"))?;
         if self.agent.up() {
             let real = self.real_ip(ip).await?;
             return Ok((vpn::socks5_connect(real, port), name));
         }
         if !self.sshd_names {
-            return Err(format!("{name}: the device is a Mac, whose sshd can't take a name; names need its carrier or --dns-server"));
+            return Err(wire!("{name}: the device is a Mac, whose sshd can't take a name; names need its carrier or --dns-server"));
         }
-        Ok((vpn::socks5_connect_name(&name, port).ok_or("a name too long for SOCKS")?, name))
+        Ok((vpn::socks5_connect_name(&name, port).ok_or(wire_str!("a name too long for SOCKS"))?, name))
     }
 
     /// 堆疊接下一條連線：拿走先連好的那頭。/ The stack accepted a connection: take the upstream connected for it.

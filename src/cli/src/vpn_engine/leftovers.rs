@@ -121,7 +121,17 @@ pub(super) fn sweep_leftovers() {
             }
         }
     }
-    let what = [(routes, "route"), (names, "name setting")].iter().filter(|(n, _)| *n > 0).map(|(n, w)| format!("{n} {w}{}", if *n == 1 { "" } else { "s" })).collect::<Vec<_>>();
+    let routes = match routes {
+        0 => None,
+        1 => Some(wire_str!("1 route").to_string()),
+        n => Some(wire!("{n} routes")),
+    };
+    let names = match names {
+        0 => None,
+        1 => Some(wire_str!("1 name setting").to_string()),
+        n => Some(wire!("{n} name settings")),
+    };
+    let what: Vec<String> = routes.into_iter().chain(names).collect();
     if !what.is_empty() {
         say!("  An earlier telepy vpn was stopped without cleaning up; removed what it left: {}.", what.join(" and "));
     }

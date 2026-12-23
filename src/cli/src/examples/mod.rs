@@ -22,7 +22,8 @@ mod tests;
 
 pub use catalogue::{EXAMPLES, QUIET, TOPICS};
 pub use lookup::invocations;
-use lookup::{examples_under, search};
+pub(crate) use lookup::examples_under;
+use lookup::search;
 pub use render::{attach, render, run};
 
 pub struct Topic {

@@ -18,14 +18,17 @@ pub enum Tone {
     Warn,
 }
 
+/// VPN 接通了。/ The VPN is up.
+pub const UP: &str = wire_str!("VPN up");
+
 /// 「VPN up」底下每一行開頭的標籤（對齊成一欄）。/ The labels that start the lines under "VPN up" (aligned as one column).
-pub const UP_LABELS: [&str; 5] = ["carried", "rest", "names", "kept", "IPv6"];
+pub const UP_LABELS: [&str; 5] = [wire_str!("carried"), wire_str!("rest"), wire_str!("names"), wire_str!("kept"), wire_str!("IPv6")];
 
 /// 沒有 `--all` 時「VPN up」底下說的那句：其他流量照舊從這台電腦出去，所以網站看到的位址沒變。有人開了 VPN 去查
 /// 自己的 IP、發現沒變，才想起來要加 `--all`。
 /// What "VPN up" says without `--all`: everything else still leaves from this computer, so sites see the same address.
 /// Someone brought the VPN up, looked up their IP, found it unchanged, and only then remembered `--all`.
-pub const REST_NOTE: &str = "everything else, the internet included, still leaves from this computer (same public IP); add --all to send it through the device too";
+pub const REST_NOTE: &str = wire_str!("everything else, the internet included, still leaves from this computer (same public IP); add --all to send it through the device too");
 
 /// 標籤欄寬。/ The label column's width.
 pub fn up_line(label: &str, text: &str) -> String {
@@ -36,8 +39,8 @@ pub fn up_line(label: &str, text: &str) -> String {
 /// Split one line of the engine's output into toned pieces: "VPN up" green, labels and hints dim, drops and failures
 /// yellow, everything else as it is.
 pub fn tones(line: &str) -> Vec<(Tone, &str)> {
-    if let Some(rest) = line.strip_prefix("VPN up") {
-        return vec![(Tone::Good, "VPN up"), (Tone::Plain, rest)];
+    if let Some(rest) = line.strip_prefix(UP) {
+        return vec![(Tone::Good, UP), (Tone::Plain, rest)];
     }
     if line == "VPN down." || line.trim() == "Press Ctrl-C to stop." {
         return vec![(Tone::Dim, line)];
@@ -158,23 +161,23 @@ pub fn ended_by(answer: &Value, tunnel_id: i64, d: Dropped) -> Option<EndedBy> {
             && (e["lived_ms"].is_null() || e["lived_ms"].as_u64().is_some_and(life_fits))
     })?;
     let who = match (e["by_me"].as_bool(), e["by"].as_str().map(|by| printable(by, 64))) {
-        (Some(true), _) => "You".to_string(),
+        (Some(true), _) => ts!("You").to_string(),
         (_, Some(by)) if !by.is_empty() => by,
-        _ => "Someone".to_string(),
+        _ => ts!("Someone").to_string(),
     };
     Some(match e["reason"].as_str().map(|why| printable(why, 200)).filter(|why| !why.is_empty()) {
         // 這時「誰」是伺服器自己（"Telepy (access changed)"）或改設定的管理員，原因才是重點。
         // Here "who" is the server itself ("Telepy (access changed)") or the admin who changed a setting; the reason is the point.
-        Some(why) => EndedBy { note: format!("Telepy closed this VPN's connection: {why}."), code: EXIT_NOT_ALLOWED },
-        None => EndedBy { note: format!("{who} ended this VPN's connection from Telepy's Live sessions page."), code: EXIT_ENDED },
+        Some(why) => EndedBy { note: tr!("Telepy closed this VPN's connection: {why}."), code: EXIT_NOT_ALLOWED },
+        None => EndedBy { note: tr!("{who} ended this VPN's connection from Telepy's Live sessions page."), code: EXIT_ENDED },
     })
 }
 
 /// 被結束之後第二行說的話（依結束碼）。/ The second line after an end (by exit code).
 pub fn ended_hint(code: i32) -> String {
     if code == EXIT_NOT_ALLOWED {
-        format!("  So the VPN stops here instead of reconnecting (exit code {code}). Starting it again needs that access back.")
+        tr!("  So the VPN stops here instead of reconnecting (exit code {code}). Starting it again needs that access back.")
     } else {
-        format!("  So the VPN stops here instead of reconnecting (exit code {code}). Nothing was revoked: the same command starts it again.")
+        tr!("  So the VPN stops here instead of reconnecting (exit code {code}). Nothing was revoked: the same command starts it again.")
     }
 }

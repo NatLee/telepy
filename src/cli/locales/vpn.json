@@ -1,0 +1,58 @@
+{
+  "  So the VPN stops here instead of reconnecting (exit code {code}). Nothing was revoked: the same command starts it again.": {
+    "zh-TW": "  所以 VPN 停在這裡，不再重連（結束代碼 {code}）。權限沒有被撤銷：再打一次同樣的指令就能啟動。",
+    "ja": "  そのため VPN は接続し直さずに停止します（終了コード {code}）。権限はそのままなので、同じコマンドでまた始められます。"
+  },
+  "  So the VPN stops here instead of reconnecting (exit code {code}). Starting it again needs that access back.": {
+    "zh-TW": "  所以 VPN 停在這裡，不再重連（結束代碼 {code}）。要拿回那個權限才能再啟動。",
+    "ja": "  そのため VPN は接続し直さずに停止します（終了コード {code}）。もう一度始めるには、その権限が必要です。"
+  },
+  "'{raw}' is not a domain like corp.lan.": {
+    "zh-TW": "'{raw}' 不是像 corp.lan 這樣的網域。",
+    "ja": "'{raw}' は corp.lan のようなドメインではありません。"
+  },
+  "'{raw}' is not an IPv4 network like 192.168.1.0/24.": {
+    "zh-TW": "'{raw}' 不是像 192.168.1.0/24 這樣的 IPv4 網段。",
+    "ja": "'{raw}' は 192.168.1.0/24 のような IPv4 ネットワークではありません。"
+  },
+  "'{raw}': the part after / must be 0–32.": {
+    "zh-TW": "'{raw}'：/ 後面要是 0–32。",
+    "ja": "'{raw}'：/ の後は 0–32 にしてください。"
+  },
+  "Someone": {
+    "zh-TW": "有人",
+    "ja": "誰か"
+  },
+  "Telepy closed this VPN's connection: {why}.": {
+    "zh-TW": "Telepy 關掉了這個 VPN 的連線：{why}。",
+    "ja": "Telepy がこの VPN の接続を閉じました：{why}。"
+  },
+  "You": {
+    "zh-TW": "你",
+    "ja": "あなた"
+  },
+  "the privileged half did not finish in 20 seconds; its routes go when its adapter does.": {
+    "zh-TW": "有管理員權限的那一半 20 秒內沒有收完；它的網路卡消失時，路由也會跟著消失。",
+    "ja": "管理者権限で動く側が 20 秒以内に終わりませんでした。経路は、そのネットワークデバイスと一緒に消えます。"
+  },
+  "the service did not answer": {
+    "zh-TW": "服務沒有回應",
+    "ja": "サービスが応答しません"
+  },
+  "the service refused this account's key": {
+    "zh-TW": "服務拒絕了這個帳號的金鑰",
+    "ja": "サービスがこのアカウントのキーを拒否しました"
+  },
+  "the service's answer is too short": {
+    "zh-TW": "服務的回應不完整",
+    "ja": "サービスの応答が短すぎます"
+  },
+  "what answered on the service's port is not the Telepy VPN service installed for this account": {
+    "zh-TW": "在服務的 port 上回應的，不是替這個帳號安裝的 Telepy VPN 服務",
+    "ja": "サービスのポートで応答したのは、このアカウント用に入れた Telepy VPN サービスではありません"
+  },
+  "{who} ended this VPN's connection from Telepy's Live sessions page.": {
+    "zh-TW": "{who}在 Telepy 的「即時 session」頁結束了這個 VPN 的連線。",
+    "ja": "{who}が Telepy の「ライブセッション」ページから、この VPN の接続を終了しました。"
+  }
+}

@@ -5,6 +5,10 @@
 //! - `choose.rs`：怎麼決定（純函式）/ how it is decided (pure)
 //! - `os.rs`：這台電腦的語言 / this computer's language
 //! - `ask.rs`：第一次登入時問、`telepy language` / asking at the first sign-in, `telepy language`
+//! - `noun.rs`：數得出來的東西 / things that are counted
+//! - `wire.rs`：VPN 特權那一半說的英文，印之前才翻 / what the VPN's privileged half says in English, translated right before printing
+//! - `wrong_args.rs`：不是英文時，參數打錯了怎麼說 / wrong arguments in the other languages
+//! - `help.rs`：不是英文時的 `--help` / `--help` in the other languages
 //!
 //! Which language this run uses, and the sentences' translations. The English stays in the code and is itself the key
 //! (`tr!` / `ts!`, `src/cli/tr`); the translations are in `src/cli/locales/<subject>.json`. A run has one language,
@@ -13,7 +17,10 @@
 
 mod ask;
 mod choose;
+pub mod help;
 pub mod noun;
+pub mod wire;
+mod wrong_args;
 mod os;
 #[cfg(test)]
 mod tests;
@@ -93,13 +100,23 @@ static NOW: AtomicU8 = AtomicU8::new(0);
 #[cfg(test)]
 thread_local!(static HERE: std::cell::Cell<Option<Lang>> = const { std::cell::Cell::new(None) });
 
-/// 測試：用這個語言跑一段，跑完換回來。/ Tests: run something in this language, then switch back.
+/// 測試：說這個語言，直到它被丟掉。/ Tests: speak this language until this is dropped.
 #[cfg(test)]
-pub(crate) fn speaking<T>(lang: Lang, run: impl FnOnce() -> T) -> T {
-    let before = HERE.replace(Some(lang));
-    let out = run();
-    HERE.set(before);
-    out
+pub(crate) struct Speaking(Option<Lang>);
+
+#[cfg(test)]
+impl Speaking {
+    #[must_use]
+    pub(crate) fn now(lang: Lang) -> Speaking {
+        Speaking(HERE.replace(Some(lang)))
+    }
+}
+
+#[cfg(test)]
+impl Drop for Speaking {
+    fn drop(&mut self) {
+        HERE.set(self.0);
+    }
 }
 
 /// 這次執行的語言。/ This run's language.
@@ -157,7 +174,21 @@ fn for_people(args: &[OsString]) -> bool {
 
 /// 翻譯檔：主題與內容。/ The translation files: subject and content.
 pub(crate) const FILES: &[(&str, &str)] = &[
+    ("common", include_str!("../../locales/common.json")),
     ("examples", include_str!("../../locales/examples.json")), // 從網頁的字典產生，不要手改 / generated from the web's dictionaries, not by hand
+    ("help", include_str!("../../locales/help.json")),
+    ("engine", include_str!("../../locales/engine.json")),
+    ("errors", include_str!("../../locales/errors.json")),
+    ("signin", include_str!("../../locales/signin.json")),
+    ("devices", include_str!("../../locales/devices.json")),
+    ("lan", include_str!("../../locales/lan.json")),
+    ("account", include_str!("../../locales/account.json")),
+    ("config", include_str!("../../locales/config.json")),
+    ("keys", include_str!("../../locales/keys.json")),
+    ("upkeep", include_str!("../../locales/upkeep.json")),
+    ("join", include_str!("../../locales/join.json")),
+    ("vpn", include_str!("../../locales/vpn.json")),
+    ("proxy", include_str!("../../locales/proxy.json")),
     ("language", include_str!("../../locales/language.json")),
     ("menus", include_str!("../../locales/menus.json")),
     ("nouns", include_str!("../../locales/nouns.json")),

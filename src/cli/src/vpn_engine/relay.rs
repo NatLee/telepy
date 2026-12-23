@@ -190,7 +190,7 @@ pub(super) async fn socks_connect_within(ctx: &Ctx, request: &[u8], device_wait:
         }
         // 不是 SSH 斷了，是這台電腦開不出更多 socket：照實說，不要說「重連中」。
         // Not SSH being down: this computer can't open another socket. Say that, not "reconnecting".
-        Ok(Err(e)) if out_of_files(&e) => return Err(Fail::Busy("This computer can't open another connection right now (too many open files); new ones are refused until others close.")),
+        Ok(Err(e)) if out_of_files(&e) => return Err(Fail::Busy(wire_str!("This computer can't open another connection right now (too many open files); new ones are refused until others close."))),
         _ => {
             if !ctx.down.swap(true, Ordering::Relaxed) {
                 say!("  The SSH connection to the device is down; telepy is reconnecting.");
@@ -204,20 +204,20 @@ pub(super) async fn socks_connect_within(ctx: &Ctx, request: &[u8], device_wait:
     // 會一直等下去。/ ssh answers this exchange itself, locally. No answer = ssh isn't taking new connections (it
     // holds all it can), not the device's doing; without a limit this used to wait for good.
     match tokio::time::timeout(Duration::from_secs(10), async { s.write_all(&[5, 1, 0]).await.is_ok() && s.read_exact(&mut hello).await.is_ok() }).await {
-        Err(_) => return Err(Fail::Busy("ssh on this computer isn't taking new connections (it holds all it can); new ones are refused until others close.")),
+        Err(_) => return Err(Fail::Busy(wire_str!("ssh on this computer isn't taking new connections (it holds all it can); new ones are refused until others close."))),
         Ok(ok) if !ok || hello != [5, 0] => return Err(Fail::Down),
         Ok(_) => {}
     }
     s.write_all(request).await.map_err(|_| Fail::Down)?;
     let mut head = [0u8; 4];
     match tokio::time::timeout(device_wait, s.read_exact(&mut head)).await {
-        Err(_) => return Err(refused(&format!("the device didn't get through within {} seconds", device_wait.as_secs()))),
+        Err(_) => return Err(refused(&wire!("the device didn't get through within {} seconds", device_wait.as_secs()))),
         // ssh -D 在裝置開不出連線時直接關掉（不回 SOCKS 錯誤）。/ ssh -D just closes when the device couldn't open it.
-        Ok(Err(_)) => return Err(refused("the device couldn't connect (refused, unreachable, or no such name there)")),
+        Ok(Err(_)) => return Err(refused(wire_str!("the device couldn't connect (refused, unreachable, or no such name there)"))),
         Ok(Ok(_)) => {}
     }
     let rest = vpn::socks5_reply_rest(head).map_err(|e| refused(&e))?;
     let mut skip = vec![0u8; rest];
-    s.read_exact(&mut skip).await.map_err(|_| refused("the SOCKS reply was cut short"))?;
+    s.read_exact(&mut skip).await.map_err(|_| refused(wire_str!("the SOCKS reply was cut short")))?;
     Ok(s)
 }

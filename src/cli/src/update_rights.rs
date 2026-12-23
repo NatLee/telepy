@@ -17,6 +17,7 @@ use std::path::Path;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::lang;
 use crate::update::{self, Release};
 use crate::vpn_service::UpdateParts;
 
@@ -63,16 +64,16 @@ pub fn way(dir: &str, tried: &std::io::Result<()>, here: Here) -> Result<Way> {
     // 不是權限的問題（唯讀的磁碟、磁碟滿了），或已經是 root：換個身分也沒用。/ Not a matter of rights (a read-only or full
     // disk), or root already: another account would not help.
     if e.kind() != std::io::ErrorKind::PermissionDenied || here.root {
-        bail!("telepy can't be replaced in {dir} ({e}). Nothing was downloaded.");
+        bail!(tr!("telepy can't be replaced in {dir} ({e}). Nothing was downloaded."));
     }
     if here.windows {
-        bail!("{dir} is a folder only an admin can change. Nothing was downloaded.\n  Run telepy update in a PowerShell opened as administrator.");
+        bail!(tr!("{dir} is a folder only an admin can change. Nothing was downloaded.\n  Run telepy update in a PowerShell opened as administrator."));
     }
     if !here.sudo {
-        bail!("{dir} is a folder only an admin can change, and there is no sudo here. Nothing was downloaded.\n  Run telepy update as root.");
+        bail!(tr!("{dir} is a folder only an admin can change, and there is no sudo here. Nothing was downloaded.\n  Run telepy update as root."));
     }
     if !here.can_ask {
-        bail!("{dir} is a folder only an admin can change, and there is no terminal here to ask for the password in. Nothing was downloaded.\n  Run telepy update in a terminal, or with the rights already there: sudo telepy update");
+        bail!(tr!("{dir} is a folder only an admin can change, and there is no terminal here to ask for the password in. Nothing was downloaded.\n  Run telepy update in a terminal, or with the rights already there: sudo telepy update"));
     }
     Ok(Way::Sudo)
 }
@@ -91,11 +92,11 @@ const MAX_LINE: u64 = 64 * 1024;
 fn take_over(from: &mut impl BufRead) -> Result<Release> {
     let mut line = Vec::new();
     from.by_ref().take(MAX_LINE).read_until(b'\n', &mut line)?;
-    let parts: UpdateParts = serde_json::from_slice(&line).context("this is not a release handed over by telepy update")?;
+    let parts: UpdateParts = serde_json::from_slice(&line).context(ts!("this is not a release handed over by telepy update"))?;
     if !parts.fits() {
-        bail!("this is larger than a Telepy release");
+        bail!(ts!("this is larger than a Telepy release"));
     }
-    parts.read(from).context("the release did not arrive whole")
+    parts.read(from).context(ts!("the release did not arrive whole"))
 }
 
 /// root 那一半的回答（標準輸出的一行）。/ The root half's answer (one line on stdout).
@@ -112,7 +113,13 @@ enum Answer {
 /// 所以寫在參數上，看得到），沒有就只認內建的發行金鑰。
 /// `telepy _update`: the half run through sudo. `trust` = a mirror that signs with its own keys (`TELEPY_RELEASE_KEYS`; sudo
 /// clears the environment, so it is an argument, in plain sight); without it only the built-in release keys count.
-pub fn helper(trust: Option<&str>) -> Result<i32> {
+///
+/// `speak` = 前面那個 telepy 說的語言，理由跟 `trust` 一樣：這裡的錯誤由它原樣印出來。
+/// `speak` = the language of the telepy in front, an argument for the same reason: it prints this half's errors as they come.
+pub fn helper(trust: Option<&str>, speak: Option<&str>) -> Result<i32> {
+    if let Some(chosen) = speak.and_then(lang::Lang::of_tag) {
+        lang::set(chosen);
+    }
     // 換到一半的 Ctrl+C 不理會：一下子就換完，前面那個 telepy 會說停在哪。/ Ctrl+C during the swap is ignored: it takes a
     // moment, and the telepy in front says where things stand.
     crate::signals::watch(|_| {});
@@ -127,12 +134,12 @@ pub fn helper(trust: Option<&str>) -> Result<i32> {
 }
 
 fn put_in(keys: &[crate::ssh_key::PublicKey], r: &Release) -> Result<String> {
-    let target = update::target().context("there is no release for this platform")?;
+    let target = update::target().context(ts!("there is no release for this platform"))?;
     if r.name != update::archive_name(target) {
-        bail!("{} is not this platform's archive", r.name);
+        bail!(tr!("{} is not this platform's archive", r.name));
     }
     update::check_release(keys, r)?;
-    let exe = std::env::current_exe().and_then(|p| p.canonicalize()).context("find this telepy")?;
+    let exe = std::env::current_exe().and_then(|p| p.canonicalize()).context(ts!("find this telepy"))?;
     update::clean_leftovers(&exe);
     update::replace(&exe, &update::extract_binary(&r.archive, &r.name)?)
 }
@@ -151,18 +158,18 @@ pub enum Outcome {
 /// 經 sudo 換檔。/ Swap through sudo.
 pub fn through_sudo(exe: &Path, r: &Release) -> Result<Outcome> {
     let mut cmd = std::process::Command::new("sudo");
-    cmd.arg("--").arg(exe).arg("_update");
+    cmd.arg("--").arg(exe).args(["_update", "--speak", lang::current().code()]);
     if let Some(keys) = std::env::var(crate::release_key::ENV).ok().filter(|k| !k.trim().is_empty()) {
         cmd.arg("--trust").arg(keys);
     }
     // sudo 自己在終端機上問密碼，標準輸入留給發行版。/ sudo asks on the terminal itself, so stdin is free for the release.
-    let mut child = cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().context("cannot run sudo")?;
+    let mut child = cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().context(ts!("cannot run sudo"))?;
     if let Some(mut to) = child.stdin.take() {
         // 寫不進去 = 那一頭沒跑起來或先走了；它怎麼回答才算數。/ Can't be written = the other end did not start or left early;
         // its answer is what counts.
         let _ = hand_over(r, &mut to);
     }
-    let out = child.wait_with_output().context("waiting for sudo")?;
+    let out = child.wait_with_output().context(ts!("waiting for sudo"))?;
     match serde_json::from_slice(&out.stdout) {
         Ok(Answer::Done(reported)) => Ok(Outcome::Done(reported)),
         Ok(Answer::Failed(why)) => bail!("{why}"),
