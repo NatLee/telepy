@@ -27,7 +27,7 @@ $ telepy ssh
 
 ↑ ↓ 移動，← → 翻頁，打字會依名稱或標籤篩選，Enter 選定，Esc 或 Ctrl+C 取消（結束碼 130）。打出名稱的開頭時，剩下的部分會用淡色接在後面，按 Tab 就補上（像 shell 一樣，先補到幾個名稱共同的地方）。清單會像 `less` 那樣用整個視窗，選完原本的畫面就回來。通道有好幾個帳號又沒有預設時，接著再選帳號。選完會印出完整的指令（`→ telepy ssh natlee-rpi5@pi`），下次可以直接照打（`--` 後面的部分只寫成 `…`，免得裡面有密碼）。離線的裝置排在最後，只有 `status` 選得了。只有一條通道時，`status` 與 `vpn` 直接用它。
 
-有人能回答時才會出現清單。接到管線、加了 `--plain` 或 `--json`、或設了 `CI` 時，沒填通道就照舊處理：`status` 與 `vpn` 只看得到一條時直接用它，其他情況都是錯誤。其他指令一律不問：手一快就在選錯的裝置上跑了 `exec`、`cp` 或 `rejoin`，那可不叫方便。
+有人能回答時才會出現清單。接到管線、加了 `--plain` 或 `--json`、或設了 `CI` 時，沒填通道就照舊處理：`status` 與 `vpn` 只看得到一條時直接用它，其他情況都是錯誤。`telepy config install` 與 `telepy config remove` 也會用同樣的方式列出通道讓你勾（見下面的**你的 `~/.ssh/config`**）。其他指令一律不問：手一快就在選錯的裝置上跑了 `exec`、`cp` 或 `rejoin`，那可不叫方便。
 
 ### 找出你的通道
 
@@ -169,6 +169,8 @@ telepy config update --check               # 只回報；有東西要改時結�
 telepy config remove nas                   # 拿掉一台；之後 update 也不會放回來
 telepy config install --all --file ~/.ssh/config   # 只寫進一個檔，跟以前一樣（update 不管它）
 ```
+
+在終端機裡，`config install` 或 `config remove` 不填通道的話，telepy 會把通道列出來讓你勾：空白鍵勾一條，Ctrl+A 把符合你打的字的全部勾起來，Enter 就照勾的那些去做。什麼都沒勾時 Enter 不做事：反白的那一列不會被當成答案。`install` 列的是你能用的通道，已經裝過的排在最後、勾不了；`remove` 列的是檔裡有的通道，後面附上它的主機名稱。做完會印出完整的指令（`→ telepy config remove nas cam`）。接到管線、加了 `--plain` 或在 CI 裡就什麼都不問，不填通道照舊是錯誤。
 
 你登入的每台伺服器在 `~/.ssh/telepy.d/` 裡都有自己的檔，`~/.ssh/config` 最上面則加一行 `Include telepy.d/*.conf`，只加一次。ssh 採用第一個讀到的值，所以你寫在後面的 `Host *` 預設值，蓋不過 Telepy 的主機金鑰釘選和 keepalive。檔案開頭幾行記著這是誰的、裝了什麼，telepy 每次都整份重寫，所以改了名的通道就是換個名字，刪掉的就不見了。主機只在三件事都成立時才會被拿掉：這個檔是你在這台伺服器上裝的、沒人改過、你的登入沒有限定通道。有限定的話，telepy 分不出通道是被刪了還是你看不到，所以乾脆不替你管這個檔。手動改過會被發現、原樣留著（在終端機裡會問要不要換掉，你的版本會留一份備份）；自己的設定請寫在 `~/.ssh/config`。主機金鑰存在 `~/.ssh/telepy_known_hosts`，ssh 第一次連線時記下的金鑰也會留著。改動或刪掉的每個檔都會先備份到 telepy 設定資料夾裡的 `backups`（`~/.config/telepy/backups`），放在那裡是因為任何 `Include` 都讀不到它。`telepy doctor` 會告訴你這個檔是不是落後 Telepy 的通道清單。
 

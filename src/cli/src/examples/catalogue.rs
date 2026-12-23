@@ -208,7 +208,7 @@ pub const EXAMPLES: &[Example] = &[
         id: "configRemove",
         topic: "everyday",
         title: "Take a device out of ~/.ssh/config",
-        note: "Only the file config install wrote changes; config update leaves the tunnel out from then on. --all removes the whole file.",
+        note: "Only the file config install wrote changes; config update leaves the tunnel out from then on. Without a tunnel, a terminal lists them to tick; --all removes the whole file.",
         lines: &["telepy config remove <tunnel>"],
         needs: &[],
         output: &["\u{1b}[32m✓\u{1b}[0m Removed cam from ~/.ssh/telepy.d/telepy.example.com-43a4bc5b.conf.", "  \u{1b}[2m`telepy config update` leaves it out from now on;\u{1b}[0m", "  \u{1b}[2m`telepy config install <tunnel>` brings it back.\u{1b}[0m"],

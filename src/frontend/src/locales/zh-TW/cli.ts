@@ -101,7 +101,7 @@ export const cli: Record<keyof typeof source, string> = {
     "cli.ex.configInstallNote": "主機放在 ~/.ssh/telepy.d 裡專屬的檔案，由 ~/.ssh/config 最上面引進來，所以你自己的 Host * 預設值蓋不過它們。一般的 ssh、rsync、VS Code Remote 也能連；telepy config update 讓這個檔保持最新。",
     "cli.ex.configInstallWeb": "在 VS Code 裡開裝置",
     "cli.ex.configInstallWebNote": "之後 VS Code 的 Remote-SSH、VSCodium 的 Open Remote - SSH 會列出每台裝置。這些區塊先走 Telepy 的 SSH port，連不上才改走網頁 port，由 telepy 自己當載體：不需要 python3，只放行 HTTPS 的網路也照樣能用。",
-    "cli.ex.configRemoveNote": "只改 config install 寫的那個檔；之後 config update 也不會把這條通道放回來。--all 會刪掉整個檔。",
+    "cli.ex.configRemoveNote": "只改 config install 寫的那個檔；之後 config update 也不會把這條通道放回來。不填通道的話，在終端機裡會列出來讓你勾；--all 會刪掉整個檔。",
     "cli.ex.configRemove": "把一台裝置從 ~/.ssh/config 拿掉",
     "cli.ex.configUpdateNote": "新增、改名、刪除的通道，以及變動的帳號或金鑰，都會反映到 config install 寫的那個檔；ssh 設定裡的其他東西一律不動。--check 只回報（有東西要改時結束碼是 1），適合放進登入腳本或排程。",
     "cli.ex.configUpdate": "讓 ~/.ssh/config 保持最新",

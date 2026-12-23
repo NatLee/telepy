@@ -101,7 +101,7 @@ export const cli: Record<keyof typeof source, string> = {
     "cli.ex.configInstallNote": "ホストは ~/.ssh/telepy.d の専用ファイルに入り、~/.ssh/config の先頭から読み込まれるので、あなたの Host * の既定値に上書きされません。普通の ssh・rsync・VS Code Remote でも届きます。telepy config update でこのファイルを最新に保てます。",
     "cli.ex.configInstallWeb": "VS Code や VSCodium でデバイスを開く",
     "cli.ex.configInstallWebNote": "その後は VS Code の Remote-SSH や VSCodium の Open Remote - SSH にすべてのデバイスが並びます。ブロックはまず Telepy の SSH ポートを試し、応答がなければ Web ポートを使います。運び役は telepy 自身なので python3 は要らず、HTTPS しか通らないネットワークでも使えます。",
-    "cli.ex.configRemoveNote": "変わるのは config install の書いたファイルだけで、以後 config update もそのトンネルを戻しません。--all でファイルごと削除します。",
+    "cli.ex.configRemoveNote": "変わるのは config install の書いたファイルだけで、以後 config update もそのトンネルを戻しません。トンネルを省略すると、ターミナルでは一覧からチェックして選べます。--all でファイルごと削除します。",
     "cli.ex.configRemove": "デバイスを ~/.ssh/config から外す",
     "cli.ex.configUpdateNote": "追加・名前変更・削除されたトンネルや、変わったアカウント・鍵が、config install の書いたファイルに反映されます。ssh 設定のほかの部分には触れません。--check は報告だけで（変更があれば終了コード 1）、ログインスクリプトや cron に向いています。",
     "cli.ex.configUpdate": "~/.ssh/config を最新に保つ",
