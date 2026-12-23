@@ -96,7 +96,7 @@ Run them now? [Y/n]
 
 - **シェル**：BusyBox の ash、bash、dash、素の sh のどれか。スクリプト自体は POSIX sh だけで書かれている（BusyBox ash で検証済み）ので、これは報告するだけです。
 - **HTTP ツール**：`curl`、なければ `wget`（`--post-data` に対応しているもの）、それもなければ `uclient-fetch`。
-- **SSH クライアント**：本物の OpenSSH を最優先し、なければ [Telepy の内蔵クライアント](#1b-内蔵-ssh-クライアントtelepy-carrier-tunnel)、それもなければ Dropbear の dbclient を使います。`--client openssh|builtin|dbclient` で指定もできます。
+- **SSH クライアント**：本物の OpenSSH を最優先し、なければ [Telepy の内蔵クライアント](#1b-内蔵-ssh-クライアントtelepy-carrier-tunnel)、それもなければ Dropbear の dbclient を使います。OpenWrt では、パッケージで入れた OpenSSH は内蔵クライアントに役目を譲ります（[理由](#4-openwrt-と-dropbear)）。`--client openssh|builtin|dbclient` で指定もできます。
 - **SSH サーバー**：SSH ポートで誰が、どのアドレスで待ち受けていて、それが何なのか。
 - **ホスト鍵**：見つかる候補をすべて集め、いま待ち受けているサーバーと 1 つずつ照合します。
 - **鍵の置き場所**：その SSH サーバーが、そのアカウントのために実際に読むファイル。
@@ -162,7 +162,7 @@ SSH サーバーはあっても、Telepy と組める SSH クライアントが�
 
 今はビルド済みの `telepy-carrier` が、リバーストンネルを自分で張れます。Web ポート経由で SSH を運ぶときに使う、あの小さなバイナリです。
 
-- **使われる条件**：本物の OpenSSH クライアントがなく、Telepy にそのデバイスの CPU 向けの `telepy-carrier` があるときです。スクリプトが Telepy からダウンロードし、sha256 を検証します。`--client builtin` で明示的に指定することもできます。
+- **使われる条件**：本物の OpenSSH クライアントがなく（OpenWrt では、パッケージで入れたものしかない場合も含みます）、Telepy にそのデバイスの CPU 向けの `telepy-carrier` があるときです。スクリプトが Telepy からダウンロードし、sha256 を検証します。`--client builtin` で明示的に指定することもできます。
 - **対応プラットフォーム**：x86-64、aarch64、armv7、armv6 の Linux と macOS です。MIPS のルーター（GL-AR750S など）向けはなく、そこでは dbclient がトンネルを張ります（鍵は ed25519 なので、その `dropbearkey` が作れる必要があります）。OpenSSH クライアントが入っていればそちらを使います。
 
 サービスが実行するコマンドは、たとえば次のようになります。
@@ -324,12 +324,12 @@ wget -O- '<telepy>/api/join/install.sh' | sh -s -- --token tpj_… --auto
 
 - **curl も sudo もない**：コマンドは `wget`（OpenWrt では uclient-fetch）を使い、あなたはすでに root です。スクリプト自身も uclient-fetch で動きます。
 - **OpenWrt 19.07 の https**：`opkg update && opkg install ca-bundle libustream-openssl` を実行するまで、`wget` は https を開けません。21.02 以降は不要です。
-- **SSH クライアント**：標準の OpenWrt の `ssh` は、OpenSSH の名札を付けた Dropbear です。x86-64 と ARM のルーターでは内蔵クライアントがトンネルを張るので、追加パッケージは要りません。内蔵クライアントのない MIPS のルーターでは、`dropbearkey` が ed25519 の鍵を作れる限り dbclient が張ります。OpenSSH クライアント（`opkg install openssh-client openssh-keygen`、25.12 では `apk add openssh-client openssh-keygen`）が入っていれば、スクリプトはそちらを使います。
+- **SSH クライアント**：標準の OpenWrt の `ssh` は、OpenSSH の名札を付けた Dropbear です。x86-64 と ARM のルーターでは内蔵クライアントがトンネルを張るので、追加パッケージは要りません。すでに入っているものにも触れません。内蔵クライアントのない MIPS のルーターでは、`dropbearkey` が ed25519 の鍵を作れる限り dbclient が張ります。OpenSSH クライアント（`opkg install openssh-client openssh-keygen`、25.12 では `apk add openssh-client openssh-keygen`）が入っていれば、スクリプトはそちらを使います。
 - **OpenWrt 25.12 の `ssh-keygen`**：これも Dropbear で、内蔵クライアントの読めない鍵を書き出します。スクリプトはどちらのものかを確かめ、合うツールで鍵を作ります。以前の実行が残したその形式の鍵は `telepy_tunnel_dropbear` に移し（`dropbearconvert` があれば変換し）、変換できなければ新しい鍵を作ります。その鍵のトンネルを残したいときは、コマンドに `--client dbclient` を付けて実行してください。
 - **SSH サーバー**：ホスト鍵は root で `dropbearkey -y` を使って読みます。Dropbear が LAN アドレスだけで待ち受けていれば、そのアドレスに接続します。
 - **Telepy の鍵**：root の鍵は `/etc/dropbear/authorized_keys` にあり、サービス鍵もそこに追加します。
 - **サービス**：procd の init スクリプト `/etc/init.d/telepy-<id>` で、終了するたびに 10 秒後に再起動します。ログは `logread` にあります。
-- **ファームウェアの更新**：`sysupgrade` は新しいシステムを書き込み、登録されたファイルだけを戻します。そのため以前は、更新するとトンネルも古いファームウェアと一緒に消えていました。今は追加のときに自分のファイル（鍵、設定、サービス、root の `authorized_keys`）を `/lib/upgrade/keep.d/telepy-<id>` に登録するので、設定を残す更新のあと、ルーターはひとりでに Telepy へ戻ります。知っておくことは 2 つです。設定を残さない更新（`sysupgrade -n`）では、指定どおりすべて消えます。パッケージで入れたクライアント（ファームウェアにない OpenSSH）は、もう一度入れる必要があります。ルーターにこのファイルがなければ、古い Telepy で追加したものなので、次の更新の前に一度[追加し直して](#3-再実行と削除)ください。
+- **ファームウェアの更新**：`sysupgrade` は新しいシステムを書き込み、登録されたファイルだけを戻します。そのため以前は、更新するとトンネルも古いファームウェアと一緒に消えていました。今は追加のときに自分のファイル（鍵、設定、サービス、root の `authorized_keys`）を `/lib/upgrade/keep.d/telepy-<id>` に登録するので、設定を残す更新のあと、ルーターはひとりでに Telepy へ戻ります。知っておくことは 2 つです。設定を残さない更新（`sysupgrade -n`）では、指定どおりすべて消えます。そしてパッケージは、ひとりでには戻りません。そのため、内蔵クライアントが使えるときは、パッケージで入れた OpenSSH にはトンネルを任せません。内蔵クライアントはトンネル自身のファイルで、登録の一覧にも入っています。鍵は変わらないので、同じトンネルのままです。`--client openssh` を指定したとき（追加し直すときも毎回指定します）、CPU 向けの内蔵クライアントがないとき、設定に踏み台や追加の引数を自分で書いていたときは OpenSSH のままで、更新後にパッケージを入れ直すよう追加時に知らせます。すでにそのようなパッケージで動いているトンネルは、一度[追加し直す](#3-再実行と削除)と切り替わります。ルーターにこのファイルがなければ、古い Telepy で追加したものなので、次の更新の前に一度[追加し直して](#3-再実行と削除)ください。
 - **保存先**：`--ssh-dir` が tmpfs 上にあると警告します。
 
 ### Dropbear のクライアントと Telepy のゲートウェイ
@@ -510,6 +510,7 @@ Telepy の調査・削除スクリプトは約 25 KB あるので、長いスク
 - **dbclient だけの標準 OpenWrt 23.05.5**（Docker）、2026-12-21：`--client dbclient` での参加が、russh 0.66.2 のゲートウェイで検証済みまで進みました（SSH ポートが先で、Web ポートのヘルパーが二つ目の道）。同じ dbclient は、russh 0.64.1 のゲートウェイでは鍵交換の途中で切断されました。
 - **標準の OpenWrt 23.05.5 と 25.12.0 での 1 行のコマンド**（x86-64、Docker）、2026-12-22：事前に何も入れず、そのまま貼り付けて、どちらも追加と検証に成功しました。25.12.0 では、Dropbear の `ssh-keygen` で失敗していた前回の追加も、もう一度実行すると直りました。
 - **本物のファームウェア更新**（エミュレーター上の標準 x86-64 ルーター丸ごと）、2026-12-22：1 台は 23.05.5 から 24.10.4、さらに 25.12.7 へ、もう 1 台は 24.10.4 から 25.12.7 へ、設定を残して `sysupgrade` で更新しました。どちらも毎回 1 分ほどで、何もしなくてもトンネルが戻りました。
+- **OpenSSH クライアントをパッケージで入れた状態でのファームウェア更新**（同じくエミュレーター上のルーター、23.05.5 から 24.10.4）、2026-12-23：パッケージの ssh で動いていたトンネルは、更新後に戻りませんでした。先に一度追加し直して、同じ鍵のまま内蔵クライアントに切り替えておくと、更新後約 1 分で自動で復帰しました。
 
 さらに Telepy の自動テストでは、CI のたびに、サーバーが配信するスクリプトを本物の `/bin/sh` で本物のゲートウェイに対して実行しています。
 
