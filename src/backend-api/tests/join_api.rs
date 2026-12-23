@@ -511,6 +511,25 @@ async fn a_rejoin_command_accepts_its_own_tunnel_only() {
     let router = r.json["command_openwrt"].as_str().unwrap();
     assert_eq!(router, format!("wget -O- '{}' | sh -s -- --token {} --via-ssh", r.json["install_url"].as_str().unwrap(), r.json["token"].as_str().unwrap()));
     assert!(r.json["service"].is_null() && r.json.get("openwrt").is_none(), "one field says which kind: {}", r.json);
+    // 這台裝置是什麼（每天一次的裝置資訊）只在沒有更有力的說法時才算。`a` 是用加入腳本加入的（不是 PowerShell）：裝置資訊
+    // 說 Windows 也還是 sh。精靈裝的、沒盤點過的 `pc` 只有裝置資訊知道：回答與裝置安裝的檢視說同一件事（網頁在開票前讀後者）。
+    // What the device is (the daily facts) counts only when nothing stronger speaks. `a` was joined with the join script
+    // (not PowerShell): sh even when its facts say Windows. `pc`, installed by the wizard and never surveyed, is known by
+    // its facts alone: the answer and the device-install view say the same (the page reads the latter before a ticket).
+    let pc = telepy_server::db::tunnels::create(&app.state.db, telepy_server::db::tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "rejoin-pc", key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIrejoinpc0000000000000000000000000000000000 pc", reverse_port: 61234, description: None }).await.unwrap().id;
+    let at = telepy_server::util::now_db();
+    let facts = json!({"os": "Microsoft Windows 11 Pro 10.0.26100", "kernel": "Windows 10.0.26100"}).to_string();
+    for tunnel in [a, pc] {
+        telepy_server::db::periods::open(&app.state.db, &telepy_server::db::periods::Opening { tunnel_id: tunnel, at: &at, ip: "192.168.167.1", public: false, transport: "tcp", tls: None }).await.unwrap();
+        telepy_server::db::periods::probed(&app.state.db, tunnel, &at, &telepy_server::db::periods::Probed { facts: Some(facts.clone()), ..Default::default() }, &at).await.unwrap();
+    }
+    for (tunnel, kind) in [(a, None), (pc, Some("windows"))] {
+        let view = app.get(&format!("/api/reverse/server/{tunnel}/device-install"), Some(&alice.token)).await;
+        let ticket = app.post(&format!("/api/reverse/server/{tunnel}/rejoin"), Some(&alice.token), json!({})).await;
+        assert_eq!((ticket.json["service"].as_str(), view.json["service"].as_str()), (kind, kind), "tunnel {tunnel}: {} {}", ticket.text, view.json["service"]);
+        assert_eq!(app.delete(&format!("/api/reverse/join/{}", ticket.json["id"].as_str().unwrap()), Some(&alice.token)).await.status, StatusCode::NO_CONTENT);
+    }
+    telepy_server::db::tunnels::delete(&app.state.db, pc).await.unwrap();
     let install = telepy_server::db::device_install::ensure(&app.state.db, a).await.unwrap();
     telepy_server::db::device_install::record_join_facts(&app.state.db, a, r#"{"os": "OpenWrt 23.05.5", "init": "procd"}"#).await.unwrap();
     let seen = json!([{"account": "ubuntu", "platform": "posix", "os": "Linux", "error": null, "items": [{"kind": "found", "what": "systemd", "detail": format!("telepy-{install}.service")}]}]).to_string();

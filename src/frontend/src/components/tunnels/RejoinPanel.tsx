@@ -25,7 +25,7 @@ import { cn } from "@/lib/utils";
 import { joinCommands, isContainer, shownCommand, type JoinKind } from "@/lib/joinScript";
 import { useNotificationHandlers } from "@/lib/websocket";
 import { NOTIFICATION_ACTIONS, type NotificationPayload } from "@/types/notification";
-import { REJOIN_STEPS, isKeyMismatch, rejoinProgress, runAvailability, runOver, runSettled, runStatus, type RejoinStep } from "@/lib/rejoin";
+import { REJOIN_STEPS, isKeyMismatch, rejoinKind, rejoinProgress, runAvailability, runOver, runSettled, runStatus, type RejoinStep } from "@/lib/rejoin";
 import type { TranslationKey } from "@/locales/en";
 
 function formatLeft(ms: number): string {
@@ -43,22 +43,18 @@ function Side({ title, children }: { title: string; children: React.ReactNode })
     );
 }
 
-/** `windows`：裝置資訊說它是 Windows，預設給 PowerShell 的指令（視窗是否以系統管理員執行決定層級，不必選 sudo）；還沒讀到
- * 裝置資訊時也能自己切換。/ `windows`: the device facts say Windows, so the PowerShell command comes first (the window's
- * elevation decides the level); switchable, for a device whose facts were not read yet. */
-export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = false }: { tunnelId: number; name: string; online: boolean; windows?: boolean }) {
+export function RejoinPanel({ tunnelId, name, online }: { tunnelId: number; name: string; online: boolean }) {
     const { t } = useI18n();
     const join = useDeviceJoin({ rejoinTunnelId: tunnelId });
     const { ticket, expired, msLeft, form, actions } = join;
     const [view, setView] = useState<DeviceInstallView | null>(null);
     const [sudoChoice, setSudo] = useState<"sudo" | "user" | null>(null);
     const [kindChoice, setKind] = useState<JoinKind | null>(null);
-    // 伺服器說這台是哪一種（容器、Windows、OpenWrt）就先給那一種；票還沒來之前，Windows 看裝置資訊與盤點。
-    // The kind the server says this device is (a container, Windows, OpenWrt) comes first; before the ticket is there,
-    // Windows is read from the device facts and the survey.
-    const surveyed = (view?.accounts ?? []).filter((a) => a.platform);
-    const onWindows = windowsFacts || (surveyed.length > 0 && surveyed.every((a) => a.platform === "windows"));
-    const kind = kindChoice ?? ticket?.service ?? (onWindows ? "windows" : "posix");
+    // 這台是哪一種（容器、Windows、OpenWrt）只有伺服器回答；這裡還是能自己切換。/ Only the server says which kind this
+    // device is (a container, Windows, OpenWrt); the person can still switch here.
+    const kind = rejoinKind(kindChoice, ticket, view);
+    // 現在裝置上的那個服務在 Windows 上：層級的說法不同。/ The service on the device now is on Windows: the level is worded differently.
+    const onWindows = view?.service === "windows";
     const windows = kind === "windows";
     const openwrt = kind === "openwrt";
     const container = isContainer(kind);
@@ -114,7 +110,6 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
     };
     // 網頁看得出來不行的先說（離線、不是 Linux）；其他的規則（登入帳號、層級）伺服器判斷，被拒時說原因。
     // What the page can tell is said up front (offline, not Linux); the server decides the rest and says why it refused.
-    // 裝置資訊說是 Windows（還沒盤點過也算）。/ The device facts say Windows (even before a survey).
     const runCan = runAvailability(online, view?.accounts ?? [], service?.kind === "container" || view?.switch?.blocker === "container", view?.switch?.blocker === "windows_sign_in" || !!view?.join?.facts.init?.startsWith("Run key"));
 
     const strip = (

@@ -1,7 +1,7 @@
 // node --test（Node 23 會直接拿掉型別）。/ Run with `npm test` (Node strips the types).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isKeyMismatch, rejoinProgress, runAvailability, runOver, runSettled, runStatus, type RejoinRun } from "./rejoin.ts";
+import { isKeyMismatch, rejoinKind, rejoinProgress, runAvailability, runOver, runSettled, runStatus, type RejoinRun } from "./rejoin.ts";
 
 test("a rejoin walks the old service out and the new one in", () => {
     const w = rejoinProgress({ phase: "waiting", detail: null }, true, false);
@@ -87,4 +87,18 @@ test("a run that failed before it registered changed nothing on the device", () 
     assert.equal(unseen.steps.swap, "active", "an unknown outcome may still turn out well");
     // 登記到通道之後才失敗：照一般的失敗畫。/ Failed after it reached the tunnel: drawn as any failure.
     assert.equal(rejoinProgress({ ...failedEarly, tunnel_id: 34 }, true, false).steps.verify, "failed");
+});
+
+test("the kind of a rejoin command is the server's answer unless the person picked one", () => {
+    const cases: [string, Parameters<typeof rejoinKind>, ReturnType<typeof rejoinKind>][] = [
+        ["nothing read yet", [null, null, null], "posix"],
+        ["the view says Windows before a ticket", [null, null, { service: "windows" }], "windows"],
+        ["the view says nothing special", [null, undefined, { service: null }], "posix"],
+        ["the ticket decides once it is there", [null, { service: "openwrt" }, { service: "windows" }], "openwrt"],
+        ["a ticket that says the usual command is not overruled by a later view", [null, { service: null }, { service: "windows" }], "posix"],
+        ["a ticket from a server that sends no field", [null, {}, { service: "windows" }], "posix"],
+        ["the person's pick comes first", ["compose", { service: "windows" }, { service: "windows" }], "compose"],
+        ["and may be the usual command on a Windows device", ["posix", null, { service: "windows" }], "posix"],
+    ];
+    for (const [what, args, kind] of cases) assert.equal(rejoinKind(...args), kind, what);
 });

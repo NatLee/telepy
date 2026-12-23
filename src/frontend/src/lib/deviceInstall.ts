@@ -8,7 +8,7 @@
  * and both the step list and the old / new lanes of the diagram are derived from the reported steps.
  */
 import type { SpotState } from "@/lib/flow";
-import type { JoinFacts } from "@/lib/joinScript";
+import type { JoinFacts, JoinKind } from "@/lib/joinScript";
 import type { TranslationKey } from "@/locales/en";
 
 export type InstallMethod = "systemd" | "systemd_user" | "launchd_daemon" | "launchd_agent" | "loop" | "procd";
@@ -75,6 +75,9 @@ export interface DeviceInstallView {
     layout?: "settings" | "earlier" | null;
     /** 上次盤點看到的服務層級（重新加入要不要 sudo）。/ The service level the last survey saw. */
     level?: "system" | "user" | null;
+    /** 重新加入要用哪一種指令（伺服器的 `rejoin_service`，跟重新加入的回答同一個欄位）：null = 一般的 sh 指令。
+     * Which kind of command a rejoin needs (the server's `rejoin_service`, the rejoin answer's field): null = the usual sh one. */
+    service?: Exclude<JoinKind, "posix"> | null;
     /** 更新檔案：換成設定檔格式，怎麼連照舊。/ Updating the files: to the settings layout, the way it connects unchanged. */
     update?: { possible: boolean; blocker: RenameBlocker | null; old?: string[] };
     renamed_at: string | null;

@@ -148,6 +148,7 @@ async fn parts_with_ledger(state: &AppState, tunnel: &Tunnel, survey: &[AccountR
 pub async fn view(state: &AppState, tunnel: &Tunnel) -> sqlx::Result<Value> {
     let id = db::device_install::ensure(&state.db, tunnel.id).await?;
     let row = db::device_install::get(&state.db, tunnel.id).await?;
+    let endpoint = db::tunnel_endpoints::of_tunnel(&state.db, tunnel.id).await?;
     let names = Names::new(&id);
     let survey = row.as_ref().map(stored).unwrap_or_default();
     let parts = parts_with_ledger(state, tunnel, &survey, &names).await;
@@ -256,6 +257,9 @@ pub async fn view(state: &AppState, tunnel: &Tunnel) -> sqlx::Result<Value> {
         "layout": layout,
         // 上次盤點看到的服務層級（重新加入的指令要不要 sudo）。/ The service level the last survey saw (sudo for a rejoin?).
         "level": install_level(row.as_ref()),
+        // 重新加入要用哪一種指令（跟重新加入的回答同一個欄位、同一個函式）。/ Which kind of command a rejoin needs (the
+        // rejoin answer's field, from the same function).
+        "service": rejoin_service(row.as_ref(), endpoint.as_ref().and_then(|e| e.facts.as_deref())),
         "update": update,
         "renamed_at": row.as_ref().and_then(|r| r.renamed_at.as_deref()).map(db_to_iso_utc_z),
         "renamed_from": renamed_from,
@@ -830,27 +834,46 @@ pub fn install_level(row: Option<&db::device_install::Row>) -> Option<&'static s
     level
 }
 
-/// 重新加入這條通道要用哪一種特別的指令，照這個順序：`docker` / `compose`（上次加入時是容器，腳本回報的 `init`）、
-/// `windows`（盤點看到 Windows，沒盤點過就看加入腳本是不是 PowerShell）、`openwrt`（加入腳本回報的 `os`「OpenWrt 23.05.5」
-/// 或每天一次的裝置資訊 `device_facts` 說的：給 wget 那一行）；其他 = None（一般的 sh 指令）。這是唯一回答「哪一種」的地方。
-/// Which special command a rejoin of this tunnel needs, in this order: `docker` / `compose` (last joined as a container,
-/// the script's `init`), `windows` (the survey saw Windows; without one, the join script was PowerShell), `openwrt` (the
-/// join script's `os` or the daily device facts say so: the wget line); else None (the usual sh one). The one place
-/// that answers "which kind".
+/// 重新加入這條通道要用哪一種特別的指令：`docker` / `compose` / `windows` / `openwrt`，其他 = None（一般的 sh 指令）。
+/// 這是唯一回答「哪一種」的地方（重新加入的回答與 `GET …/device-install` 的 `service` 都是它）。依序問三件事：
+/// 1. 上次是加入成容器嗎（加入腳本回報的 `init`）；
+/// 2. 它的服務是 Windows 的嗎：用手上最有力的那一項證據：現在裝置上裝的是什麼（盤點）→ 上次怎麼加入的（`shell`）→ 這台
+///    裝置是什麼（每天一次的裝置資訊）。前一項有說法，後一項就不問：用 sh 加入的通道，裝置資訊寫 Windows 也還是 sh；
+/// 3. 是 OpenWrt 路由器嗎（加入時回報的 `os`，或裝置資訊的）。
+///
+/// Which special command a rejoin of this tunnel needs: `docker` / `compose` / `windows` / `openwrt`, else None (the
+/// usual sh one). The one place that answers "which kind" (the rejoin answer's `service` and the one in
+/// `GET …/device-install`). Three questions in order:
+/// 1. was it last joined as a container (the join script's `init`);
+/// 2. is its service a Windows one, from the strongest evidence there is: what is installed on the device now (the
+///    survey) → how it was joined (`shell`) → what the device is (the daily device facts). A later one is asked only
+///    when the one before says nothing: a tunnel joined with sh stays sh on a device whose facts say Windows;
+/// 3. is it an OpenWrt router (the `os` its join reported, or the device facts').
 pub fn rejoin_service(row: Option<&db::device_install::Row>, device_facts: Option<&str>) -> Option<&'static str> {
     let read = |facts: Option<&str>| facts.and_then(|f| serde_json::from_str::<serde_json::Value>(f).ok()).unwrap_or_default();
     let (joined, device) = (read(row.and_then(|r| r.join_facts.as_deref())), read(device_facts));
     let fact = |k: &str| joined.get(k).and_then(serde_json::Value::as_str).unwrap_or_default();
+    // 這幾欄裡有沒有哪一個字（不分大小寫）。/ Whether one of these fields holds one of the words, whatever the case.
+    let says = |facts: &serde_json::Value, keys: &[&str], words: &[&str]| {
+        let values = keys.iter().filter_map(|k| facts.get(*k).and_then(serde_json::Value::as_str)).map(str::to_ascii_lowercase);
+        values.into_iter().any(|v| words.iter().any(|w| v.contains(w)))
+    };
     if let Some(container) = ["docker", "compose"].into_iter().find(|k| fact("init") == *k) {
         return Some(container);
     }
     let seen: Vec<_> = row.map(stored).unwrap_or_default().iter().filter(|a| a.error.is_none()).filter_map(|a| a.platform).collect();
-    let windows = if seen.is_empty() { fact("shell").contains("PowerShell") } else { seen.iter().all(|p| *p == crate::tunnel_service::Platform::Windows) };
+    let windows = if !seen.is_empty() {
+        seen.iter().all(|p| *p == crate::tunnel_service::Platform::Windows)
+    } else if joined.as_object().is_some_and(|o| !o.is_empty()) {
+        // PowerShell 的加入腳本一定回報 `shell`。/ The PowerShell join script always reports its `shell`.
+        fact("shell").contains("PowerShell")
+    } else {
+        says(&device, &["os", "kernel"], &["windows"])
+    };
     if windows {
         return Some("windows");
     }
-    let openwrt = [&joined, &device].into_iter().filter_map(|f| f.get("os").and_then(serde_json::Value::as_str)).map(str::to_ascii_lowercase).any(|os| os.contains("openwrt") || os.contains("lede"));
-    openwrt.then_some("openwrt")
+    (says(&joined, &["os"], &["openwrt", "lede"]) || says(&device, &["os"], &["openwrt", "lede"])).then_some("openwrt")
 }
 
 /// 同上，看資料庫裡記的那次盤點。/ The same, from the stored survey.
@@ -1261,5 +1284,52 @@ mod level_tests {
         // system; an HKCU Run value = user.
         assert_eq!(install_level(Some(&row(&[("task", r"\Telepy\telepy-k7m2q9xd"), ("loop", r"123 powershell.exe -File C:\Users\a\.ssh\telepy-k7m2q9xd.ps1")]))), Some("system"));
         assert_eq!(install_level(Some(&row(&[("run-key", r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Run\Telepy tunnel k7m2q9xd")]))), Some("user"));
+    }
+
+    /// 重新加入給哪一種指令：最有力的那一項證據說了算（盤點 → 加入時回報的 → 裝置資訊），前一項有說法就不問後一項。
+    /// Which kind of command a rejoin gets: the strongest evidence there is decides (the survey → what the join
+    /// reported → the device facts), and a later one is asked only when the one before says nothing.
+    #[test]
+    fn the_rejoin_kind_comes_from_the_strongest_evidence_there_is() {
+        let with = |survey: Option<&str>, joined: Option<&str>| {
+            let accounts = survey.map(|platform| json!([{ "account": "u", "platform": platform, "os": null, "items": [], "error": null }]).to_string());
+            db::device_install::Row { survey: accounts, join_facts: joined.map(str::to_string), ..row(&[]) }
+        };
+        const WINDOWS: &str = r#"{"os": "Microsoft Windows 11 Pro 10.0.26100", "kernel": "Windows 10.0.26100"}"#;
+        const ROUTER: &str = r#"{"os": "OpenWrt 23.05.5", "kernel": "Linux 5.15.167"}"#;
+        const LINUX: &str = r#"{"os": "Debian GNU/Linux 12 (bookworm)", "kernel": "Linux 6.1.0"}"#;
+        for (what, survey, joined, device, kind) in [
+            ("nothing known", None, None, None, None),
+            ("a Linux device", None, None, Some(LINUX), None),
+            // 精靈裝的、沒盤點過的 Windows：只有每天那一次的裝置資訊知道。/ Installed by the wizard and never surveyed:
+            // only the daily facts know.
+            ("Windows by its facts alone", None, None, Some(WINDOWS), Some("windows")),
+            ("Windows by its kernel alone", None, None, Some(r#"{"kernel": "Windows 10.0.26100"}"#), Some("windows")),
+            ("a router by its facts alone", None, None, Some(ROUTER), Some("openwrt")),
+            ("joined with PowerShell", None, Some(r#"{"shell": "PowerShell 7.4.6"}"#), None, Some("windows")),
+            ("joined with sh on a device whose facts say Windows", None, Some(r#"{"shell": "bash 5.2", "init": "loop"}"#), Some(WINDOWS), None),
+            ("joined without saying its shell", None, Some(r#"{"init": "systemd"}"#), Some(WINDOWS), None),
+            ("a router by what its join said", None, Some(r#"{"os": "OpenWrt 23.05.5", "init": "procd"}"#), None, Some("openwrt")),
+            ("the survey saw Windows", Some("windows"), Some(r#"{"shell": "bash 5.2"}"#), Some(LINUX), Some("windows")),
+            ("the survey saw a POSIX account", Some("posix"), Some(r#"{"shell": "PowerShell 7.4.6"}"#), Some(WINDOWS), None),
+            ("the survey saw a POSIX account on a router", Some("posix"), None, Some(ROUTER), Some("openwrt")),
+            ("a container comes first", Some("posix"), Some(r#"{"init": "docker", "os": "OpenWrt 23.05.5"}"#), Some(WINDOWS), Some("docker")),
+            ("a compose container", None, Some(r#"{"init": "compose"}"#), None, Some("compose")),
+            ("facts that are not JSON", None, Some("{"), Some("windows"), None),
+            ("a Mac", None, None, Some(r#"{"os": "macOS 15.1", "kernel": "Darwin 24.1.0"}"#), None),
+            ("device facts with nothing in them", None, None, Some("{}"), None),
+        ] {
+            assert_eq!(rejoin_service(Some(&with(survey, joined)), device), kind, "{what}");
+        }
+        // 盤點裡出錯的帳號什麼都沒看到（不算）；兩種系統的帳號都有 = 不是 Windows 的服務。/ An account whose survey
+        // failed saw nothing and does not count; accounts of both systems = not a Windows service.
+        let accounts = |list: &[(&str, Option<&str>)]| {
+            let list: Vec<Value> = list.iter().map(|(platform, error)| json!({ "account": "u", "platform": platform, "os": null, "items": [], "error": error })).collect();
+            db::device_install::Row { survey: Some(Value::Array(list).to_string()), ..row(&[]) }
+        };
+        assert_eq!(rejoin_service(Some(&accounts(&[("windows", Some("timed out"))])), Some(LINUX)), None, "only a failed account");
+        assert_eq!(rejoin_service(Some(&accounts(&[("posix", Some("timed out"))])), Some(WINDOWS)), Some("windows"), "a failed account leaves it to the facts");
+        assert_eq!(rejoin_service(Some(&accounts(&[("windows", None), ("posix", None)])), Some(WINDOWS)), None, "accounts of both systems");
+        assert_eq!(rejoin_service(None, Some(WINDOWS)), Some("windows"), "no install row yet");
     }
 }
