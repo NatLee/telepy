@@ -1,1 +1,346 @@
-{}
+{
+  "    (ssh agent)  {0}": {
+    "ja": "    （ssh agent）  {0}",
+    "zh-TW": "    （ssh agent）  {0}"
+  },
+  "    … and {0} more": {
+    "ja": "    … ほか {0} 件",
+    "zh-TW": "    … 還有 {0} 把"
+  },
+  "  Ask a Telepy admin to turn them back on (Admin → Users & access → Feature access).": {
+    "ja": "  Telepy の管理者にオンに戻すよう依頼してください（管理 → ユーザーとアクセス → 機能の権限）。",
+    "zh-TW": "  請 Telepy 管理員重新開啟（管理 → 使用者與權限 → 功能權限）。"
+  },
+  "  Ask its owner to allow an account (the web app's Request access on {0}/tunnels/{1}).": {
+    "ja": "  所有者にアカウントの許可を依頼してください（Web アプリの {0}/tunnels/{1} にある「アクセスを申請」）。",
+    "zh-TW": "  請它的擁有者開放一個帳號（網頁 {0}/tunnels/{1} 上的「申請存取」）。"
+  },
+  "  Confirm at {0}, then run this again within 15 minutes.": {
+    "ja": "  {0} で確認し、15 分以内にもう一度実行してください。",
+    "zh-TW": "  請到 {0} 確認，再在 15 分鐘內重新執行。"
+  },
+  "  Couldn't read the public half of {0} (no .pub next to it); if that one is registered, run with --no-check.": {
+    "ja": "  {0} の公開鍵を読めませんでした（隣に .pub がありません）。それが登録済みなら --no-check を付けて実行してください。",
+    "zh-TW": "  讀不到 {0} 的公鑰（旁邊沒有 .pub）；如果它已經登記過，請加 --no-check 執行。"
+  },
+  "  Fix: telepy keys add": {
+    "ja": "  対処：telepy keys add",
+    "zh-TW": "  解法：telepy keys add"
+  },
+  "  Fix: telepy keys add   (adds {0}.pub in your browser)": {
+    "ja": "  対処：telepy keys add   （ブラウザーで {0}.pub を追加します）",
+    "zh-TW": "  解法：telepy keys add   （在瀏覽器新增 {0}.pub）"
+  },
+  "  Fix: telepy keys add   (creates ~/.ssh/id_ed25519 with ssh-keygen, then adds it in your browser)": {
+    "ja": "  対処：telepy keys add   （ssh-keygen で ~/.ssh/id_ed25519 を作り、ブラウザーで追加します）",
+    "zh-TW": "  解法：telepy keys add   （用 ssh-keygen 建立 ~/.ssh/id_ed25519，再到瀏覽器新增它）"
+  },
+  "  Fix: telepy keys check {t}@{a} --yes   (puts it on the list; Telepy installs it within seconds)": {
+    "ja": "  対処：telepy keys check {t}@{a} --yes   （リストに追加し、Telepy が数秒でインストールします）",
+    "zh-TW": "  解法：telepy keys check {t}@{a} --yes   （放上清單；Telepy 幾秒內就會裝好）"
+  },
+  "  On the list; {0} is offline, so Telepy installs it once the device is back.": {
+    "ja": "  リストに追加しました。{0} はオフラインなので、デバイスが戻り次第 Telepy がインストールします。",
+    "zh-TW": "  已放上清單；{0} 現在離線，裝置回來後 Telepy 就會裝好。"
+  },
+  "  Open this in your browser: {url}": {
+    "ja": "  ブラウザーで開いてください：{url}",
+    "zh-TW": "  請在瀏覽器打開：{url}"
+  },
+  "  Renew it on the Keys page: {0}/tunnels/keys": {
+    "ja": "  キーのページで更新してください：{0}/tunnels/keys",
+    "zh-TW": "  請到金鑰頁更新：{0}/tunnels/keys"
+  },
+  "  Run with --no-check to try anyway.": {
+    "ja": "  それでも試すには --no-check を付けて実行してください。",
+    "zh-TW": "  要硬試的話，請加 --no-check 執行。"
+  },
+  "  The key you added to Telepy belongs to another computer.": {
+    "ja": "  Telepy に追加したキーは別のコンピューターのものです。",
+    "zh-TW": "  你在 Telepy 新增的金鑰屬於另一台電腦。"
+  },
+  "  The {n} keys you added to Telepy belong to other computers.": {
+    "ja": "  Telepy に追加した {n} 件のキーはほかのコンピューターのものです。",
+    "zh-TW": "  你在 Telepy 新增的 {n} 把金鑰都屬於其他電腦。"
+  },
+  "  This computer offers:": {
+    "ja": "  このコンピューターが送るキー：",
+    "zh-TW": "  這台電腦送出的："
+  },
+  "  Tick \"{name}\" for {0} on {1}'s key panel in the browser instead.": {
+    "ja": "  代わりにブラウザーで {1} のキーパネルを開き、{0} の「{name}」にチェックを入れてください。",
+    "zh-TW": "  請改在瀏覽器裡 {1} 的金鑰面板，替 {0} 勾選「{name}」。"
+  },
+  "  Unless it was added there another way, {t} will refuse it. Fix: telepy keys check {t}@{a} --yes": {
+    "ja": "  別の方法で追加していない限り、{t} は拒否します。対処：telepy keys check {t}@{a} --yes",
+    "zh-TW": "  除非用別的方式加過，否則 {t} 會拒絕它。解法：telepy keys check {t}@{a} --yes"
+  },
+  "  You haven't added any key to Telepy yet.": {
+    "ja": "  まだ Telepy にキーを追加していません。",
+    "zh-TW": "  你還沒有在 Telepy 新增任何金鑰。"
+  },
+  "  Your sign-in can't change key lists here ({0}).": {
+    "ja": "  このサインインではここのキーリストを変更できません（{0}）。",
+    "zh-TW": "  你這次的登入不能改這裡的金鑰清單（{0}）。"
+  },
+  "  ssh will probably be refused; see {0}": {
+    "ja": "  ssh はおそらく拒否されます。{0} を確認してください",
+    "zh-TW": "  ssh 大概會被拒絕；請看 {0}"
+  },
+  "\"{0}\" ({1})": {
+    "ja": "「{0}」（{1}）",
+    "zh-TW": "「{0}」（{1}）"
+  },
+  "\"{name}\" is installed on {0} for {1}.": {
+    "ja": "「{name}」を {0} の {1} にインストールしました。",
+    "zh-TW": "「{name}」已裝到 {0} 給 {1}。"
+  },
+  "'{a}' is not an account you may use on {t}.": {
+    "ja": "「{a}」は {t} で使えるアカウントではありません。",
+    "zh-TW": "「{a}」不是你在 {t} 上能用的帳號。"
+  },
+  "Add {0}.pub to Telepy now? It opens {1} in your browser.": {
+    "ja": "今 {0}.pub を Telepy に追加しますか？ブラウザーで {1} を開きます。",
+    "zh-TW": "現在把 {0}.pub 新增到 Telepy 嗎？會在瀏覽器打開 {1}。"
+  },
+  "Added \"{0}\" to Telepy.": {
+    "ja": "「{0}」を Telepy に追加しました。",
+    "zh-TW": "已把「{0}」新增到 Telepy。"
+  },
+  "Adding {shown} to Telepy as \"{name}\". Confirm it in the browser;": {
+    "ja": "{shown} を「{name}」として Telepy に追加します。ブラウザーで確認してください。",
+    "zh-TW": "正在把 {shown} 以「{name}」新增到 Telepy。請在瀏覽器裡確認；"
+  },
+  "Confirmed for 15 minutes.": {
+    "ja": "確認しました。15 分間有効です。",
+    "zh-TW": "已確認，15 分鐘內有效。"
+  },
+  "Create a key with ssh-keygen and add it to Telepy now?": {
+    "ja": "今 ssh-keygen でキーを作って Telepy に追加しますか？",
+    "zh-TW": "現在用 ssh-keygen 建立一把金鑰並新增到 Telepy 嗎？"
+  },
+  "Created {0} (keep the private half on this computer).": {
+    "ja": "{0} を作りました（秘密鍵はこのコンピューターに置いたままにしてください）。",
+    "zh-TW": "已建立 {0}（私鑰請留在這台電腦上）。"
+  },
+  "FINGERPRINT": {
+    "ja": "フィンガープリント",
+    "zh-TW": "指紋"
+  },
+  "None of these is on this computer, so `telepy ssh` from here would be refused. Add its key: telepy keys add": {
+    "ja": "どれもこのコンピューターにないため、ここからの `telepy ssh` は拒否されます。このコンピューターのキーを追加するには：telepy keys add",
+    "zh-TW": "這些都不在這台電腦上，所以從這裡 `telepy ssh` 會被拒絕。新增這台的金鑰：telepy keys add"
+  },
+  "Not installed yet; Telepy keeps trying in the background.": {
+    "ja": "まだインストールされていません。Telepy はバックグラウンドで試し続けます。",
+    "zh-TW": "還沒裝好；Telepy 會在背景繼續試。"
+  },
+  "ON THIS COMPUTER": {
+    "ja": "このコンピューター",
+    "zh-TW": "在這台電腦"
+  },
+  "On the list; waiting for Telepy to install it on {0} for {1}…": {
+    "ja": "リストに追加しました。Telepy が {0} の {1} にインストールするのを待っています…",
+    "zh-TW": "已放上清單；正在等 Telepy 把它裝到 {0} 給 {1}…"
+  },
+  "Open it in your browser and wait here for the confirmation?": {
+    "ja": "ブラウザーで開いて、ここで確認を待ちますか？",
+    "zh-TW": "在瀏覽器打開，並在這裡等你確認嗎？"
+  },
+  "Personal SSH keys are turned off for your account, so Telepy's gateway refuses every key you offer.": {
+    "ja": "このアカウントでは個人の SSH キーがオフになっているため、Telepy のゲートウェイは送られたキーをすべて拒否します。",
+    "zh-TW": "你的帳號關閉了個人 SSH 金鑰，所以 Telepy 的閘道會拒絕你送出的每一把金鑰。"
+  },
+  "Put \"{name}\" on {0}'s key list for {1} now? (n = try anyway; won't ask again for this device)": {
+    "ja": "今「{name}」を {0} の {1} 用キーリストに追加しますか？（n = そのまま試す。このデバイスでは二度と尋ねません）",
+    "zh-TW": "現在把「{name}」放到 {0} 給 {1} 的金鑰清單上嗎？（n = 照樣試；這台裝置不會再問）"
+  },
+  "Put \"{name}\" on {0}'s key list for {1} now? Telepy installs it within seconds.": {
+    "ja": "今「{name}」を {0} の {1} 用キーリストに追加しますか？Telepy が数秒でインストールします。",
+    "zh-TW": "現在把「{name}」放到 {0} 給 {1} 的金鑰清單上嗎？Telepy 幾秒內就會裝好。"
+  },
+  "Ready; connecting.": {
+    "ja": "準備ができました。接続します。",
+    "zh-TW": "好了，連線中。"
+  },
+  "Still not installed; trying anyway.": {
+    "ja": "まだインストールされていませんが、試してみます。",
+    "zh-TW": "還沒裝好；照樣試試看。"
+  },
+  "TYPE": {
+    "ja": "種類",
+    "zh-TW": "類型"
+  },
+  "Telepy couldn't install your key {0} for {a} on {t}: {1}": {
+    "ja": "Telepy は {t} の {a} にキー {0} をインストールできませんでした：{1}",
+    "zh-TW": "Telepy 無法在 {t} 上替 {a} 裝你的金鑰 {0}：{1}"
+  },
+  "Telepy doesn't know any SSH key this computer offers, so its gateway will refuse ssh (\"Permission denied (publickey)\").": {
+    "ja": "このコンピューターが送る SSH キーを Telepy はどれも知らないため、ゲートウェイは ssh を拒否します（「Permission denied (publickey)」）。",
+    "zh-TW": "Telepy 不認得這台電腦送出的任何 SSH 金鑰，所以它的閘道會拒絕 ssh（「Permission denied (publickey)」）。"
+  },
+  "Telepy hasn't put your key {0} on {t} for {a} (it isn't on the device's key list).": {
+    "ja": "Telepy はキー {0} を {t} の {a} に入れていません（デバイスのキーリストにありません）。",
+    "zh-TW": "Telepy 沒有把你的金鑰 {0} 放到 {t} 給 {a}（它不在裝置的金鑰清單上）。"
+  },
+  "This computer has no SSH key, and Telepy only lets ssh in with a key you registered.": {
+    "ja": "このコンピューターには SSH キーがありません。Telepy は登録したキーでしか ssh を通しません。",
+    "zh-TW": "這台電腦沒有 SSH 金鑰，而 Telepy 只讓你登記過的金鑰用 ssh 進來。"
+  },
+  "Waiting for Telepy to install it on {0} (up to 30 s)…": {
+    "ja": "Telepy が {0} にインストールするのを待っています（最大 30 秒）…",
+    "zh-TW": "正在等 Telepy 把它裝到 {0}（最多 30 秒）…"
+  },
+  "Waiting for the key to reach the device (Ctrl+C to stop)…": {
+    "ja": "キーがデバイスに届くのを待っています（Ctrl+C で中止）…",
+    "zh-TW": "正在等金鑰送到裝置（按 Ctrl+C 停止）…"
+  },
+  "Waiting for you to add it (Ctrl+C to stop)…": {
+    "ja": "追加されるのを待っています（Ctrl+C で中止）…",
+    "zh-TW": "正在等你新增（按 Ctrl+C 停止）…"
+  },
+  "Waiting for you to confirm in the browser (Ctrl+C to stop)…": {
+    "ja": "ブラウザーでの確認を待っています（Ctrl+C で中止）…",
+    "zh-TW": "正在等你在瀏覽器確認（按 Ctrl+C 停止）…"
+  },
+  "You have no SSH keys in Telepy yet; `telepy ssh` needs one. Add this computer's: telepy keys add": {
+    "ja": "Telepy にまだ SSH キーがありません。`telepy ssh` には 1 つ必要です。このコンピューターのキーを追加するには：telepy keys add",
+    "zh-TW": "你在 Telepy 還沒有 SSH 金鑰；`telepy ssh` 需要一把。新增這台電腦的：telepy keys add"
+  },
+  "You may not use any account on {t}, so Telepy won't open a path to it.": {
+    "ja": "{t} で使えるアカウントがないため、Telepy は接続経路を開きません。",
+    "zh-TW": "你在 {t} 上沒有能用的帳號，所以 Telepy 不會替你開通往它的路。"
+  },
+  "Your key {0} expired on {when}; Telepy's gateway refuses expired keys.": {
+    "ja": "キー {0} は {when} に期限切れになりました。Telepy のゲートウェイは期限切れのキーを拒否します。",
+    "zh-TW": "你的金鑰 {0} 已在 {when} 過期；Telepy 的閘道會拒絕過期的金鑰。"
+  },
+  "Your key {0} is on {t}'s key list but not installed for {a} yet.": {
+    "ja": "キー {0} は {t} のキーリストにありますが、まだ {a} にインストールされていません。",
+    "zh-TW": "你的金鑰 {0} 已在 {t} 的金鑰清單上，但還沒替 {a} 裝好。"
+  },
+  "can't read {0}.pub": {
+    "ja": "{0}.pub を読み込めません",
+    "zh-TW": "無法讀取 {0}.pub"
+  },
+  "can't tell until Telepy knows your key": {
+    "ja": "Telepy がキーを知るまでわかりません",
+    "zh-TW": "要等 Telepy 認得你的金鑰才知道"
+  },
+  "cannot run ssh-keygen ({e}); is OpenSSH installed?": {
+    "ja": "ssh-keygen を実行できません（{e}）。OpenSSH はインストールされていますか？",
+    "zh-TW": "無法執行 ssh-keygen（{e}）；有裝 OpenSSH 嗎？"
+  },
+  "doesn't know any key this computer offers": {
+    "ja": "このコンピューターが送るキーをどれも知りません",
+    "zh-TW": "不認得這台電腦送出的任何金鑰"
+  },
+  "installing it failed: {0}": {
+    "ja": "インストールに失敗しました：{0}",
+    "zh-TW": "安裝失敗：{0}"
+  },
+  "knows your key \"{0}\"": {
+    "ja": "キー「{0}」を知っています",
+    "zh-TW": "認得你的金鑰「{0}」"
+  },
+  "no SSH key found": {
+    "ja": "SSH キーが見つかりません",
+    "zh-TW": "找不到 SSH 金鑰"
+  },
+  "not an SSH public key": {
+    "ja": "SSH の公開鍵ではありません",
+    "zh-TW": "不是 SSH 公鑰"
+  },
+  "not an account you may use": {
+    "ja": "使えるアカウントではありません",
+    "zh-TW": "不是你能用的帳號"
+  },
+  "not on the key list (refused unless added another way)": {
+    "ja": "キーリストにありません（別の方法で追加していなければ拒否されます）",
+    "zh-TW": "不在金鑰清單上（除非用別的方式加過，否則會被拒絕）"
+  },
+  "offers {0}: {1}": {
+    "ja": "送るキー {0}：{1}",
+    "zh-TW": "送出 {0}：{1}"
+  },
+  "on the key list, not installed yet": {
+    "ja": "キーリストにありますが、まだインストールされていません",
+    "zh-TW": "在金鑰清單上，還沒裝好"
+  },
+  "personal SSH keys are turned off for you": {
+    "ja": "個人の SSH キーがオフになっています",
+    "zh-TW": "你的個人 SSH 金鑰被關閉了"
+  },
+  "ssh agent": {
+    "ja": "ssh agent",
+    "zh-TW": "ssh agent"
+  },
+  "ssh-keygen didn't create {0}": {
+    "ja": "ssh-keygen は {0} を作りませんでした",
+    "zh-TW": "ssh-keygen 沒有建立 {0}"
+  },
+  "the fingerprint there should read {0}.": {
+    "ja": "そこに表示されるフィンガープリントは {0} のはずです。",
+    "zh-TW": "那裡的指紋應該是 {0}。"
+  },
+  "the key didn't show up in Telepy within 15 minutes; run `telepy keys add` again when you're ready": {
+    "ja": "15 分以内にキーが Telepy に現れませんでした。準備ができたらもう一度 `telepy keys add` を実行してください",
+    "zh-TW": "15 分鐘內金鑰沒有出現在 Telepy；準備好了請再執行一次 `telepy keys add`"
+  },
+  "this computer": {
+    "ja": "このコンピューター",
+    "zh-TW": "這台電腦"
+  },
+  "unknown error": {
+    "ja": "不明なエラー",
+    "zh-TW": "不明的錯誤"
+  },
+  "wants you to confirm it's you in the web first (step-up)": {
+    "ja": "先に Web で本人確認が必要です（step-up）",
+    "zh-TW": "要你先在網頁上確認是你本人（step-up）"
+  },
+  "you may use no account on this device": {
+    "ja": "このデバイスで使えるアカウントがありません",
+    "zh-TW": "你在這台裝置上沒有能用的帳號"
+  },
+  "your key has expired": {
+    "ja": "キーの期限が切れています",
+    "zh-TW": "你的金鑰已過期"
+  },
+  "your key is in authorized_keys (added another way)": {
+    "ja": "キーは authorized_keys にあります（別の方法で追加）",
+    "zh-TW": "你的金鑰在 authorized_keys 裡（用別的方式加的）"
+  },
+  "your key is installed": {
+    "ja": "キーはインストール済みです",
+    "zh-TW": "你的金鑰已裝好"
+  },
+  "your key isn't in authorized_keys": {
+    "ja": "キーが authorized_keys にありません",
+    "zh-TW": "你的金鑰不在 authorized_keys 裡"
+  },
+  "{0} is not an SSH public key (or a private key whose public half can be read)": {
+    "ja": "{0} は SSH の公開鍵ではありません（公開鍵を読める秘密鍵でもありません）",
+    "zh-TW": "{0} 不是 SSH 公鑰（也不是讀得到公鑰的私鑰）"
+  },
+  "{path} already exists but its public half couldn't be read; add it with `telepy keys add {path}.pub`.": {
+    "ja": "{path} はすでにありますが、公開鍵を読めませんでした。`telepy keys add {path}.pub` で追加してください。",
+    "zh-TW": "{path} 已經存在，但讀不到它的公鑰；請用 `telepy keys add {path}.pub` 新增。"
+  },
+  "{shown} is already in Telepy as \"{0}\".": {
+    "ja": "{shown} はすでに「{0}」として Telepy にあります。",
+    "zh-TW": "{shown} 已經在 Telepy 裡，名稱是「{0}」。"
+  },
+  "{t} asks you to confirm it's you in the Telepy web app first (step-up); until then the gateway refuses ssh.": {
+    "ja": "{t} では、先に Telepy の Web アプリで本人確認（step-up）が必要です。それまでゲートウェイは ssh を拒否します。",
+    "zh-TW": "{t} 要你先在 Telepy 網頁上確認是你本人（step-up）；在那之前閘道會拒絕 ssh。"
+  },
+  "{t} is offline right now, so there is nothing to connect to (telepy status {t}).": {
+    "ja": "{t} は今オフラインなので、接続先がありません（telepy status {t}）。",
+    "zh-TW": "{t} 現在離線，沒有東西可以連（telepy status {t}）。"
+  },
+  "{t} won't let your key {0} in as {a}: it isn't on {t}'s key list for {a}, and that account's authorized_keys doesn't have it.": {
+    "ja": "{t} はキー {0} で {a} として入ることを許しません。{t} の {a} 用キーリストになく、そのアカウントの authorized_keys にもありません。",
+    "zh-TW": "{t} 不會讓你的金鑰 {0} 以 {a} 進入：它不在 {t} 給 {a} 的金鑰清單上，那個帳號的 authorized_keys 也沒有它。"
+  }
+}

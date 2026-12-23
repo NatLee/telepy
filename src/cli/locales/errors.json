@@ -1,214 +1,214 @@
 {
   "(none)": {
-    "zh-TW": "（沒有）",
-    "ja": "（なし）"
+    "ja": "（なし）",
+    "zh-TW": "（沒有）"
   },
   "Check that it is online; a VPN or a firewall may be in the way.": {
-    "zh-TW": "請確認它在線上；也可能是 VPN 或防火牆擋住了。",
-    "ja": "相手がオンラインか確認してください。VPN やファイアウォールが妨げている可能性もあります。"
+    "ja": "相手がオンラインか確認してください。VPN やファイアウォールが妨げている可能性もあります。",
+    "zh-TW": "請確認它在線上；也可能是 VPN 或防火牆擋住了。"
   },
   "Check the address and its port, and that the server is running.": {
-    "zh-TW": "請檢查網址與 port，以及伺服器有沒有在執行。",
-    "ja": "アドレスとポート、サーバーが動いているかを確認してください。"
+    "ja": "アドレスとポート、サーバーが動いているかを確認してください。",
+    "zh-TW": "請檢查網址與 port，以及伺服器有沒有在執行。"
   },
   "Check the address and this computer's network.": {
-    "zh-TW": "請檢查網址與這台電腦的網路。",
-    "ja": "アドレスとこのコンピューターのネットワークを確認してください。"
+    "ja": "アドレスとこのコンピューターのネットワークを確認してください。",
+    "zh-TW": "請檢查網址與這台電腦的網路。"
   },
   "Check the address, and whether this computer is online.": {
-    "zh-TW": "請檢查網址，以及這台電腦有沒有連上網路。",
-    "ja": "アドレスと、このコンピューターがネットにつながっているかを確認してください。"
+    "ja": "アドレスと、このコンピューターがネットにつながっているかを確認してください。",
+    "zh-TW": "請檢查網址，以及這台電腦有沒有連上網路。"
   },
   "Check the address: its port, and http or https.": {
-    "zh-TW": "請檢查網址：port，以及該用 http 還是 https。",
-    "ja": "アドレスを確認してください：ポートと、http か https か。"
+    "ja": "アドレスを確認してください：ポートと、http か https か。",
+    "zh-TW": "請檢查網址：port，以及該用 http 還是 https。"
   },
   "Check the address; telepy only talks to servers whose certificate it can check.": {
-    "zh-TW": "請檢查網址；telepy 只跟憑證驗證得過的伺服器連線。",
-    "ja": "アドレスを確認してください。telepy は証明書を検証できるサーバーとしか通信しません。"
+    "ja": "アドレスを確認してください。telepy は証明書を検証できるサーバーとしか通信しません。",
+    "zh-TW": "請檢查網址；telepy 只跟憑證驗證得過的伺服器連線。"
   },
   "Make a new one before then: personal tokens on the API page, tunnel tokens on the tunnel's page (Access).": {
-    "zh-TW": "請在那之前建立新的：個人 token 在 API 頁，通道 token 在那條通道頁面的「存取權限」。",
-    "ja": "それまでに新しく作ってください：個人のトークンは API ページ、トンネルのトークンはそのトンネルのページ（アクセス権）で作れます。"
+    "ja": "それまでに新しく作ってください：個人のトークンは API ページ、トンネルのトークンはそのトンネルのページ（アクセス権）で作れます。",
+    "zh-TW": "請在那之前建立新的：個人 token 在 API 頁，通道 token 在那條通道頁面的「存取權限」。"
   },
   "Not signed in. Run `telepy login <url>` first.": {
-    "zh-TW": "還沒登入。請先執行 `telepy login <url>`。",
-    "ja": "サインインしていません。先に `telepy login <url>` を実行してください。"
+    "ja": "サインインしていません。先に `telepy login <url>` を実行してください。",
+    "zh-TW": "還沒登入。請先執行 `telepy login <url>`。"
   },
   "Not signed in. Run `telepy login {server}` first.": {
-    "zh-TW": "還沒登入。請先執行 `telepy login {server}`。",
-    "ja": "サインインしていません。先に `telepy login {server}` を実行してください。"
+    "ja": "サインインしていません。先に `telepy login {server}` を実行してください。",
+    "zh-TW": "還沒登入。請先執行 `telepy login {server}`。"
   },
   "Only admins can see everyone's; leave out --all / --user.": {
-    "zh-TW": "只有管理員能看所有人的；請拿掉 --all / --user。",
-    "ja": "全員分を見られるのは管理者だけです。--all / --user を外してください。"
+    "ja": "全員分を見られるのは管理者だけです。--all / --user を外してください。",
+    "zh-TW": "只有管理員能看所有人的；請拿掉 --all / --user。"
   },
   "Sign in again: telepy login {server}": {
-    "zh-TW": "請重新登入：telepy login {server}",
-    "ja": "もう一度サインインしてください：telepy login {server}"
+    "ja": "もう一度サインインしてください：telepy login {server}",
+    "zh-TW": "請重新登入：telepy login {server}"
   },
   "Telepy may be restarting; try again in a moment.": {
-    "zh-TW": "Telepy 可能正在重新啟動，請稍後再試。",
-    "ja": "Telepy が再起動中かもしれません。少し待ってからもう一度試してください。"
+    "ja": "Telepy が再起動中かもしれません。少し待ってからもう一度試してください。",
+    "zh-TW": "Telepy 可能正在重新啟動，請稍後再試。"
   },
   "The stored sign-in for {server} is gone. Run `telepy login {server}` again.": {
-    "zh-TW": "{server} 儲存的登入資料不見了。請再執行一次 `telepy login {server}`。",
-    "ja": "{server} の保存されたサインイン情報が見つかりません。もう一度 `telepy login {server}` を実行してください。"
+    "ja": "{server} の保存されたサインイン情報が見つかりません。もう一度 `telepy login {server}` を実行してください。",
+    "zh-TW": "{server} 儲存的登入資料不見了。請再執行一次 `telepy login {server}`。"
   },
   "The stored token has expired, was revoked or is wrong. Make a new one: personal tokens on the API page, tunnel tokens on the tunnel's page (Access), then run `telepy login {server} --with-token <token>`.": {
-    "zh-TW": "儲存的 token 已過期、被撤銷或打錯了。請建立一個新的（個人 token 在 API 頁，通道 token 在那條通道頁面的「存取權限」），再執行 `telepy login {server} --with-token <token>`。",
-    "ja": "保存されているトークンは期限切れか、取り消されたか、間違っています。新しく作り（個人のトークンは API ページ、トンネルのトークンはそのトンネルのページのアクセス権）、`telepy login {server} --with-token <token>` を実行してください。"
+    "ja": "保存されているトークンは期限切れか、取り消されたか、間違っています。新しく作り（個人のトークンは API ページ、トンネルのトークンはそのトンネルのページのアクセス権）、`telepy login {server} --with-token <token>` を実行してください。",
+    "zh-TW": "儲存的 token 已過期、被撤銷或打錯了。請建立一個新的（個人 token 在 API 頁，通道 token 在那條通道頁面的「存取權限」），再執行 `telepy login {server} --with-token <token>`。"
   },
   "The token from {source} has expired, was revoked or is wrong. Make a new one: personal tokens on the API page, tunnel tokens on the tunnel's page (Access).": {
-    "zh-TW": "{source} 給的 token 已過期、被撤銷或打錯了。請建立一個新的：個人 token 在 API 頁，通道 token 在那條通道頁面的「存取權限」。",
-    "ja": "{source} のトークンは期限切れか、取り消されたか、間違っています。新しく作ってください：個人のトークンは API ページ、トンネルのトークンはそのトンネルのページ（アクセス権）で作れます。"
+    "ja": "{source} のトークンは期限切れか、取り消されたか、間違っています。新しく作ってください：個人のトークンは API ページ、トンネルのトークンはそのトンネルのページ（アクセス権）で作れます。",
+    "zh-TW": "{source} 給的 token 已過期、被撤銷或打錯了。請建立一個新的：個人 token 在 API 頁，通道 token 在那條通道頁面的「存取權限」。"
   },
   "The token is limited to some tunnels; this needs a token without a tunnel limit.": {
-    "zh-TW": "這個 token 只能用在部分通道；這件事要用不限通道的 token。",
-    "ja": "このトークンは一部のトンネルに限定されています。この操作にはトンネルの制限がないトークンが必要です。"
+    "ja": "このトークンは一部のトンネルに限定されています。この操作にはトンネルの制限がないトークンが必要です。",
+    "zh-TW": "這個 token 只能用在部分通道；這件事要用不限通道的 token。"
   },
   "This API token expires in {days} days ({date}).": {
-    "zh-TW": "這個 API token 再 {days} 天就會過期（{date}）。",
-    "ja": "この API トークンはあと {days} 日で期限切れになります（{date}）。"
+    "ja": "この API トークンはあと {days} 日で期限切れになります（{date}）。",
+    "zh-TW": "這個 API token 再 {days} 天就會過期（{date}）。"
   },
   "This API token expires within a day ({date}).": {
-    "zh-TW": "這個 API token 一天內就會過期（{date}）。",
-    "ja": "この API トークンは 1 日以内に期限切れになります（{date}）。"
+    "ja": "この API トークンは 1 日以内に期限切れになります（{date}）。",
+    "zh-TW": "這個 API token 一天內就會過期（{date}）。"
   },
   "This sign-in lacks that permission. Run `{0}` again and leave it ticked on the approval page; an API token needs it ticked when it is created.": {
-    "zh-TW": "這個登入沒有這項權限。請再執行一次 `{0}`，在授權頁上保留這項的勾選；API token 則要在建立時就勾選。",
-    "ja": "このサインインにはその権限がありません。もう一度 `{0}` を実行し、承認ページでチェックを入れたままにしてください。API トークンは作成時にチェックが必要です。"
+    "ja": "このサインインにはその権限がありません。もう一度 `{0}` を実行し、承認ページでチェックを入れたままにしてください。API トークンは作成時にチェックが必要です。",
+    "zh-TW": "這個登入沒有這項權限。請再執行一次 `{0}`，在授權頁上保留這項的勾選；API token 則要在建立時就勾選。"
   },
   "This tunnel asks you to confirm it's you in the web app; tokens can't.": {
-    "zh-TW": "這條通道要你在網頁上確認是本人；token 做不到。",
-    "ja": "このトンネルでは Web アプリでの本人確認が必要です。トークンではできません。"
+    "ja": "このトンネルでは Web アプリでの本人確認が必要です。トークンではできません。",
+    "zh-TW": "這條通道要你在網頁上確認是本人；token 做不到。"
   },
   "Tokens can't do this; use the Telepy web app.": {
-    "zh-TW": "token 不能做這件事，請改用 Telepy 網頁。",
-    "ja": "トークンではこの操作はできません。Telepy の Web アプリを使ってください。"
+    "ja": "トークンではこの操作はできません。Telepy の Web アプリを使ってください。",
+    "zh-TW": "token 不能做這件事，請改用 Telepy 網頁。"
   },
   "Try again.": {
-    "zh-TW": "請再試一次。",
-    "ja": "もう一度試してください。"
+    "ja": "もう一度試してください。",
+    "zh-TW": "請再試一次。"
   },
   "Try again; if it keeps happening, a firewall may be in the way.": {
-    "zh-TW": "請再試一次；一直這樣的話，可能是防火牆擋住了。",
-    "ja": "もう一度試してください。何度も起きるなら、ファイアウォールが妨げている可能性があります。"
+    "ja": "もう一度試してください。何度も起きるなら、ファイアウォールが妨げている可能性があります。",
+    "zh-TW": "請再試一次；一直這樣的話，可能是防火牆擋住了。"
   },
   "Which server? Pass --server <url> or set TELEPY_URL.": {
-    "zh-TW": "要連哪台伺服器？請加上 --server <url>，或設定 TELEPY_URL。",
-    "ja": "どのサーバーですか？ --server <url> を指定するか、TELEPY_URL を設定してください。"
+    "ja": "どのサーバーですか？ --server <url> を指定するか、TELEPY_URL を設定してください。",
+    "zh-TW": "要連哪台伺服器？請加上 --server <url>，或設定 TELEPY_URL。"
   },
   "You are signed in to {0}, not {s}. Run `telepy login {s}`.": {
-    "zh-TW": "你登入的是 {0}，不是 {s}。請執行 `telepy login {s}`。",
-    "ja": "サインインしているのは {0} で、{s} ではありません。`telepy login {s}` を実行してください。"
+    "ja": "サインインしているのは {0} で、{s} ではありません。`telepy login {s}` を実行してください。",
+    "zh-TW": "你登入的是 {0}，不是 {s}。請執行 `telepy login {s}`。"
   },
   "You can use: {0}": {
-    "zh-TW": "可以用的有：{0}",
-    "ja": "使えるもの：{0}"
+    "ja": "使えるもの：{0}",
+    "zh-TW": "可以用的有：{0}"
   },
   "Your sign-in could not be renewed just now: {0}\n  You are still signed in; try again in a moment.": {
-    "zh-TW": "現在沒辦法延長你的登入：{0}\n  你還是登入的狀態，請稍後再試。",
-    "ja": "今はサインインを更新できませんでした：{0}\n  サインインは続いています。少し待ってからもう一度試してください。"
+    "ja": "今はサインインを更新できませんでした：{0}\n  サインインは続いています。少し待ってからもう一度試してください。",
+    "zh-TW": "現在沒辦法延長你的登入：{0}\n  你還是登入的狀態，請稍後再試。"
   },
   "Your sign-in could not be renewed just now: {e}\n  You are still signed in; try again in a moment.": {
-    "zh-TW": "現在沒辦法延長你的登入：{e}\n  你還是登入的狀態，請稍後再試。",
-    "ja": "今はサインインを更新できませんでした：{e}\n  サインインは続いています。少し待ってからもう一度試してください。"
+    "ja": "今はサインインを更新できませんでした：{e}\n  サインインは続いています。少し待ってからもう一度試してください。",
+    "zh-TW": "現在沒辦法延長你的登入：{e}\n  你還是登入的狀態，請稍後再試。"
   },
   "Your sign-in expired ({0}). Run `telepy login {server}` again.": {
-    "zh-TW": "你的登入已過期（{0}）。請再執行一次 `telepy login {server}`。",
-    "ja": "サインインの期限が切れました（{0}）。もう一度 `telepy login {server}` を実行してください。"
+    "ja": "サインインの期限が切れました（{0}）。もう一度 `telepy login {server}` を実行してください。",
+    "zh-TW": "你的登入已過期（{0}）。請再執行一次 `telepy login {server}`。"
   },
   "cannot reach {server}: {what}.\n  {todo}": {
-    "zh-TW": "連不上 {server}：{what}。\n  {todo}",
-    "ja": "{server} に接続できません：{what}。\n  {todo}"
+    "ja": "{server} に接続できません：{what}。\n  {todo}",
+    "zh-TW": "連不上 {server}：{what}。\n  {todo}"
   },
   "its certificate isn't trusted: it has expired (or this computer's clock is wrong)": {
-    "zh-TW": "它的憑證不受信任：已經過期（或是這台電腦的時間不對）",
-    "ja": "証明書が信頼されていません：期限切れです（またはこのコンピューターの時計がずれています）"
+    "ja": "証明書が信頼されていません：期限切れです（またはこのコンピューターの時計がずれています）",
+    "zh-TW": "它的憑證不受信任：已經過期（或是這台電腦的時間不對）"
   },
   "its certificate isn't trusted: it is for another name": {
-    "zh-TW": "它的憑證不受信任：那是給別的名稱用的",
-    "ja": "証明書が信頼されていません：別の名前用の証明書です"
+    "ja": "証明書が信頼されていません：別の名前用の証明書です",
+    "zh-TW": "它的憑證不受信任：那是給別的名稱用的"
   },
   "its certificate isn't trusted: it is self-signed, or from an authority this computer doesn't know": {
-    "zh-TW": "它的憑證不受信任：是自簽的，或是這台電腦不認得的憑證機構發的",
-    "ja": "証明書が信頼されていません：自己署名か、このコンピューターが知らない認証局のものです"
+    "ja": "証明書が信頼されていません：自己署名か、このコンピューターが知らない認証局のものです",
+    "zh-TW": "它的憑證不受信任：是自簽的，或是這台電腦不認得的憑證機構發的"
   },
   "its certificate isn't trusted: {said}": {
-    "zh-TW": "它的憑證不受信任：{said}",
-    "ja": "証明書が信頼されていません：{said}"
+    "ja": "証明書が信頼されていません：{said}",
+    "zh-TW": "它的憑證不受信任：{said}"
   },
   "no answer in time": {
-    "zh-TW": "等不到回應",
-    "ja": "時間内に応答がありません"
+    "ja": "時間内に応答がありません",
+    "zh-TW": "等不到回應"
   },
   "nothing is listening there (connection refused)": {
-    "zh-TW": "那裡沒有服務在等連線（連線被拒絕）",
-    "ja": "そこで待ち受けているものがありません（接続が拒否されました）"
+    "ja": "そこで待ち受けているものがありません（接続が拒否されました）",
+    "zh-TW": "那裡沒有服務在等連線（連線被拒絕）"
   },
   "something in front of Telepy answered with a web page": {
-    "zh-TW": "Telepy 前面的某個東西回了一個網頁",
-    "ja": "Telepy の手前にある何かが Web ページを返しました"
+    "ja": "Telepy の手前にある何かが Web ページを返しました",
+    "zh-TW": "Telepy 前面的某個東西回了一個網頁"
   },
   "something in front of Telepy answered with a web page (\"{title}\")": {
-    "zh-TW": "Telepy 前面的某個東西回了一個網頁（「{title}」）",
-    "ja": "Telepy の手前にある何かが Web ページ（「{title}」）を返しました"
+    "ja": "Telepy の手前にある何かが Web ページ（「{title}」）を返しました",
+    "zh-TW": "Telepy 前面的某個東西回了一個網頁（「{title}」）"
   },
   "that port doesn't speak https": {
-    "zh-TW": "那個 port 不是 https",
-    "ja": "そのポートは https ではありません"
+    "ja": "そのポートは https ではありません",
+    "zh-TW": "那個 port 不是 https"
   },
   "the answer from Telepy was cut off ({e}); try again": {
-    "zh-TW": "Telepy 的回應中途斷掉了（{e}），請再試一次",
-    "ja": "Telepy からの応答が途中で切れました（{e}）。もう一度試してください"
+    "ja": "Telepy からの応答が途中で切れました（{e}）。もう一度試してください",
+    "zh-TW": "Telepy 的回應中途斷掉了（{e}），請再試一次"
   },
   "the connection broke off": {
-    "zh-TW": "連線中途斷了",
-    "ja": "接続が途中で切れました"
+    "ja": "接続が途中で切れました",
+    "zh-TW": "連線中途斷了"
   },
   "the server gave no reason": {
-    "zh-TW": "伺服器沒有說明原因",
-    "ja": "サーバーは理由を返しませんでした"
+    "ja": "サーバーは理由を返しませんでした",
+    "zh-TW": "伺服器沒有說明原因"
   },
   "there is no such name": {
-    "zh-TW": "沒有這個名稱",
-    "ja": "その名前は見つかりません"
+    "ja": "その名前は見つかりません",
+    "zh-TW": "沒有這個名稱"
   },
   "this computer has no way to it": {
-    "zh-TW": "這台電腦連不到那裡",
-    "ja": "このコンピューターからそこへ届く経路がありません"
+    "ja": "このコンピューターからそこへ届く経路がありません",
+    "zh-TW": "這台電腦連不到那裡"
   },
   "{0} could not write the output: {why}": {
-    "zh-TW": "{0} 輸出寫不出去：{why}",
-    "ja": "{0} 出力を書き込めませんでした：{why}"
+    "ja": "{0} 出力を書き込めませんでした：{why}",
+    "zh-TW": "{0} 輸出寫不出去：{why}"
   },
   "{at} answered with a web page (\"{0}\"), not with Telepy's API.\n  Check the address of the server.": {
-    "zh-TW": "{at} 回的是一個網頁（「{0}」），不是 Telepy 的 API。\n  請檢查伺服器的網址。",
-    "ja": "{at} から返ってきたのは Web ページ（「{0}」）で、Telepy の API ではありません。\n  サーバーのアドレスを確認してください。"
+    "ja": "{at} から返ってきたのは Web ページ（「{0}」）で、Telepy の API ではありません。\n  サーバーのアドレスを確認してください。",
+    "zh-TW": "{at} 回的是一個網頁（「{0}」），不是 Telepy 的 API。\n  請檢查伺服器的網址。"
   },
   "{at} answered with a web page, not with Telepy's API.\n  Check the address of the server.": {
-    "zh-TW": "{at} 回的是一個網頁，不是 Telepy 的 API。\n  請檢查伺服器的網址。",
-    "ja": "{at} から返ってきたのは Web ページで、Telepy の API ではありません。\n  サーバーのアドレスを確認してください。"
+    "ja": "{at} から返ってきたのは Web ページで、Telepy の API ではありません。\n  サーバーのアドレスを確認してください。",
+    "zh-TW": "{at} 回的是一個網頁，不是 Telepy 的 API。\n  請檢查伺服器的網址。"
   },
   "{first} and {more} more (telepy ls lists them)": {
-    "zh-TW": "{first}，還有 {more} 個（telepy ls 會全部列出）",
-    "ja": "{first} ほか {more} 件（telepy ls で一覧を表示）"
+    "ja": "{first} ほか {more} 件（telepy ls で一覧を表示）",
+    "zh-TW": "{first}，還有 {more} 個（telepy ls 會全部列出）"
   },
   "{h}\n  {command} lists them.": {
-    "zh-TW": "{h}\n  用 {command} 可以看有哪些。",
-    "ja": "{h}\n  {command} で一覧を見られます。"
+    "ja": "{h}\n  {command} で一覧を見られます。",
+    "zh-TW": "{h}\n  用 {command} 可以看有哪些。"
   },
   "{what}. Did you mean {0} or {last}?\n  {have}": {
-    "zh-TW": "{what}。你是不是要打 {0} 或 {last}？\n  {have}",
-    "ja": "{what}。もしかして {0} か {last} ですか？\n  {have}"
+    "ja": "{what}。もしかして {0} か {last} ですか？\n  {have}",
+    "zh-TW": "{what}。你是不是要打 {0} 或 {last}？\n  {have}"
   },
   "{what}. Did you mean {last}?\n  {have}": {
-    "zh-TW": "{what}。你是不是要打 {last}？\n  {have}",
-    "ja": "{what}。もしかして {last} ですか？\n  {have}"
+    "ja": "{what}。もしかして {last} ですか？\n  {have}",
+    "zh-TW": "{what}。你是不是要打 {last}？\n  {have}"
   },
   "{what}. {have}": {
-    "zh-TW": "{what}。{have}",
-    "ja": "{what}。{have}"
+    "ja": "{what}。{have}",
+    "zh-TW": "{what}。{have}"
   }
 }

@@ -1,4 +1,8 @@
 {
+  " and ": {
+    "ja": " と ",
+    "zh-TW": " 與 "
+  },
   "'{value}' does not work for {arg}.": {
     "ja": "{arg} に '{value}' は使えません。",
     "zh-TW": "{arg} 不能是 '{value}'。"
@@ -23,6 +27,10 @@
     "ja": "もしかして：{0}",
     "zh-TW": "要打的可能是：{0}"
   },
+  "EXPIRES": {
+    "ja": "有効期限",
+    "zh-TW": "到期"
+  },
   "Examples: telepy examples {words}": {
     "ja": "例：telepy examples {words}",
     "zh-TW": "範例：telepy examples {words}"
@@ -42,6 +50,14 @@
   "It has to be a whole number.": {
     "ja": "整数にしてください。",
     "zh-TW": "要是整數。"
+  },
+  "LAST USED": {
+    "ja": "最終使用",
+    "zh-TW": "上次使用"
+  },
+  "NAME": {
+    "ja": "名前",
+    "zh-TW": "名稱"
   },
   "That number is out of range.": {
     "ja": "その数字は範囲を超えています。",
@@ -67,9 +83,17 @@
     "ja": "`{command}` に足りないもの：{0}",
     "zh-TW": "`{command}` 還少了：{0}"
   },
+  "account": {
+    "ja": "アカウント",
+    "zh-TW": "帳號"
+  },
   "cannot run sudo": {
     "ja": "sudo を実行できません",
     "zh-TW": "無法執行 sudo"
+  },
+  "expired": {
+    "ja": "期限切れ",
+    "zh-TW": "已過期"
   },
   "in a moment": {
     "ja": "まもなく",
@@ -86,6 +110,26 @@
   "no data for {0} s": {
     "ja": "受信なし {0} 秒",
     "zh-TW": "{0} 秒沒有資料"
+  },
+  "offline": {
+    "ja": "オフライン",
+    "zh-TW": "離線"
+  },
+  "remove": {
+    "ja": "削除",
+    "zh-TW": "移除"
+  },
+  "scopes": {
+    "ja": "スコープ",
+    "zh-TW": "scope"
+  },
+  "server": {
+    "ja": "サーバー",
+    "zh-TW": "伺服器"
+  },
+  "type a name": {
+    "ja": "名前を入力",
+    "zh-TW": "輸入名稱"
   },
   "{0} left": {
     "ja": "残り {0}",

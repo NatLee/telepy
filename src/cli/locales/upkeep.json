@@ -1,19 +1,407 @@
 {
+  "\nRemove telepy and everything listed above? [y/N] ": {
+    "ja": "\ntelepy と上に挙げたものをすべて削除しますか？[y/N] ",
+    "zh-TW": "\n要移除 telepy 與上面列出的所有東西嗎？[y/N] "
+  },
+  "\nSSH config: [k] keep it working without telepy  [r] remove Telepy's hosts  (k): ": {
+    "ja": "\nSSH config：[k] telepy なしで使えるように残す  [r] Telepy のホストを削除  （k）：",
+    "zh-TW": "\nSSH config：[k] 保留，沒有 telepy 也能用  [r] 移除 Telepy 的主機  （k）："
+  },
+  "\"{0}\" ({1}) is in Telepy": {
+    "ja": "「{0}」（{1}）は Telepy にあります",
+    "zh-TW": "「{0}」（{1}）在 Telepy 裡"
+  },
+  "Bringing the Telepy VPN service to the same version": {
+    "ja": "Telepy の VPN サービスを同じバージョンにしています",
+    "zh-TW": "正在把 Telepy 的 VPN 服務更新到同一版"
+  },
+  "Comparing your ssh hosts with Telepy": {
+    "ja": "ssh ホストを Telepy と比べています",
+    "zh-TW": "正在比對你的 ssh 主機與 Telepy"
+  },
+  "Could not take {dir_plain} off your PATH; remove it in Settings > Environment variables.": {
+    "ja": "{dir_plain} を PATH から外せませんでした。「設定 > 環境変数」で削除してください。",
+    "zh-TW": "無法把 {dir_plain} 從你的 PATH 拿掉；請到「設定 > 環境變數」移除。"
+  },
+  "Downloaded {name} ({0} in {1})": {
+    "ja": "{name} をダウンロードしました（{0}、{1}）",
+    "zh-TW": "已下載 {name}（{0}，花了 {1}）"
+  },
+  "Downloading": {
+    "ja": "ダウンロード中",
+    "zh-TW": "下載中"
+  },
+  "Downloading telepy {version} for {target}…": {
+    "ja": "{target} 用の telepy {version} をダウンロードしています…",
+    "zh-TW": "正在下載給 {target} 的 telepy {version}…"
+  },
+  "Everything looks good.": {
+    "ja": "すべて問題なさそうです。",
+    "zh-TW": "一切看起來都很好。"
+  },
+  "Finishing the swap first, so you are never left without telepy; then it stops.": {
+    "ja": "telepy がなくなることのないよう、先に置き換えを終えてから止まります。",
+    "zh-TW": "先把替換做完，免得你沒有 telepy 可用；之後就會停。"
+  },
+  "Homebrew (use `brew upgrade`)": {
+    "ja": "Homebrew（`brew upgrade` を使ってください）",
+    "zh-TW": "Homebrew（請用 `brew upgrade`）"
+  },
+  "Looking at your SSH keys": {
+    "ja": "SSH キーを確認中",
+    "zh-TW": "正在看你的 SSH 金鑰"
+  },
+  "Looking for a newer telepy": {
+    "ja": "新しい telepy を探しています",
+    "zh-TW": "正在找新版的 telepy"
+  },
+  "No terminal to ask in: run `telepy uninstall --yes` (keeps the ssh config working without telepy) or add --purge.": {
+    "ja": "尋ねるためのターミナルがありません：`telepy uninstall --yes` を実行するか（ssh config は telepy なしで使えるように残します）、--purge を付けてください。",
+    "zh-TW": "沒有終端機可以問：請執行 `telepy uninstall --yes`（保留 ssh config，沒有 telepy 也能用），或加上 --purge。"
+  },
+  "No terminal to ask in: run `telepy uninstall --yes` to go ahead.": {
+    "ja": "尋ねるためのターミナルがありません：続けるには `telepy uninstall --yes` を実行してください。",
+    "zh-TW": "沒有終端機可以問：要繼續請執行 `telepy uninstall --yes`。"
+  },
+  "Nothing was changed (--dry-run).": {
+    "ja": "何も変更していません（--dry-run）。",
+    "zh-TW": "什麼都沒改（--dry-run）。"
+  },
+  "Nothing was changed (--dry-run). With --purge Telepy's hosts would leave your ssh config instead.": {
+    "ja": "何も変更していません（--dry-run）。--purge を付けると、代わりに Telepy のホストを ssh config から削除します。",
+    "zh-TW": "什麼都沒改（--dry-run）。加上 --purge 的話，Telepy 的主機會改成從你的 ssh config 拿掉。"
+  },
+  "Reaching the server": {
+    "ja": "サーバーに接続しています",
+    "zh-TW": "正在連線到伺服器"
+  },
+  "Removed telepy from {0}.": {
+    "ja": "{0} から telepy を削除しました。",
+    "zh-TW": "已從 {0} 移除 telepy。"
+  },
+  "Removed the completion line from {file} (the old file is {file}.telepy.bak).": {
+    "ja": "{file} から補完の行を削除しました（古いファイルは {file}.telepy.bak です）。",
+    "zh-TW": "已從 {file} 拿掉補全那一行（舊檔是 {file}.telepy.bak）。"
+  },
+  "SSH config": {
+    "ja": "SSH config",
+    "zh-TW": "SSH config"
+  },
+  "Signed by a Telepy release key, and the checksum matches": {
+    "ja": "Telepy のリリースキーで署名され、チェックサムも一致しています",
+    "zh-TW": "由 Telepy 的發行金鑰簽署，檢查碼也相符"
+  },
+  "Signing out: {why}": {
+    "ja": "サインアウト中：{why}",
+    "zh-TW": "登出時：{why}"
+  },
+  "Stopped. Nothing was changed: you still have the telepy you had.": {
+    "ja": "中止しました。何も変更していません。telepy は元のままです。",
+    "zh-TW": "已停止。什麼都沒改：你的 telepy 還是原本那份。"
+  },
+  "Stopped. telepy is already updated; the Telepy VPN service catches up on the next telepy vpn.": {
+    "ja": "中止しました。telepy はすでに更新済みです。Telepy の VPN サービスは次の telepy vpn で追いつきます。",
+    "zh-TW": "已停止。telepy 已經更新好了；Telepy 的 VPN 服務會在下次 telepy vpn 時跟上。"
+  },
+  "Swapping it in and starting it once": {
+    "ja": "置き換えて一度起動しています",
+    "zh-TW": "正在換上新版並試跑一次"
+  },
+  "Telepy's Include and blocks leave {0} (the rest stays; config.bak first)": {
+    "ja": "Telepy の Include とブロックを {0} から削除します（ほかはそのまま。先に config.bak を作ります）",
+    "zh-TW": "Telepy 的 Include 與區塊會從 {0} 拿掉（其他的保留；先備份成 config.bak）"
+  },
+  "Telepy's hosts left your ssh config (the old file is kept as config.bak).": {
+    "ja": "Telepy のホストを ssh config から削除しました（古いファイルは config.bak として残ります）。",
+    "zh-TW": "Telepy 的主機已從你的 ssh config 拿掉（舊檔留成 config.bak）。"
+  },
+  "The Telepy VPN service is telepy {version} too.": {
+    "ja": "Telepy の VPN サービスも telepy {version} になりました。",
+    "zh-TW": "Telepy 的 VPN 服務也是 telepy {version} 了。"
+  },
+  "The Telepy VPN service was not updated ({why}).": {
+    "ja": "Telepy の VPN サービスは更新できませんでした（{why}）。",
+    "zh-TW": "Telepy 的 VPN 服務沒有更新（{why}）。"
+  },
+  "The next telepy vpn tries again; or replace it by hand: telepy vpn-service install": {
+    "ja": "次の telepy vpn でもう一度試します。または手で置き換えてください：telepy vpn-service install",
+    "zh-TW": "下次 telepy vpn 會再試；或自己替換：telepy vpn-service install"
+  },
+  "Updated {0} from {VERSION} to {version} ({reported}).": {
+    "ja": "{0} を {VERSION} から {version} に更新しました（{reported}）。",
+    "zh-TW": "已把 {0} 從 {VERSION} 更新到 {version}（{reported}）。"
+  },
+  "VPN service": {
+    "ja": "VPN サービス",
+    "zh-TW": "VPN 服務"
+  },
+  "What's new: {0}/tag/{tag}": {
+    "ja": "新機能：{0}/tag/{tag}",
+    "zh-TW": "新功能：{0}/tag/{tag}"
+  },
+  "Your ssh config keeps {0}, reaching Telepy on its SSH port now.": {
+    "ja": "ssh config には{0}が残り、これからは SSH ポートで Telepy に接続します。",
+    "zh-TW": "你的 ssh config 保留了 {0}，現在直接走 SSH port 連到 Telepy。"
+  },
+  "`telepy keys add` adds it (ssh / scp / sftp need it)": {
+    "ja": "`telepy keys add` で追加できます（ssh / scp / sftp に必要です）",
+    "zh-TW": "`telepy keys add` 會新增它（ssh / scp / sftp 需要它）"
+  },
+  "`telepy keys add` makes and adds one (ssh / scp / sftp need it)": {
+    "ja": "`telepy keys add` で作成して追加できます（ssh / scp / sftp に必要です）",
+    "zh-TW": "`telepy keys add` 會建立並新增一把（ssh / scp / sftp 需要它）"
+  },
+  "an API token, in the config file": {
+    "ja": "API トークン、設定ファイルに保存",
+    "zh-TW": "API token，存在設定檔"
+  },
+  "an API token, in the system keyring": {
+    "ja": "API トークン、システムのキーチェーンに保存",
+    "zh-TW": "API token，存在系統鑰匙圈"
+  },
+  "can't replace {0} ({e})": {
+    "ja": "{0} を置き換えられません（{e}）",
+    "zh-TW": "無法替換 {0}（{e}）"
+  },
+  "can't write to {dir} ({e}); run `sudo telepy update`, or reinstall with the command on Telepy's CLI page": {
+    "ja": "{dir} に書き込めません（{e}）。`sudo telepy update` を実行するか、Telepy の CLI ページのコマンドで入れ直してください",
+    "zh-TW": "無法寫入 {dir}（{e}）；請執行 `sudo telepy update`，或用 Telepy 的 CLI 頁上的指令重新安裝"
+  },
+  "can't write to {dir} ({e}); run it from an administrator PowerShell, or reinstall with the command on Telepy's CLI page": {
+    "ja": "{dir} に書き込めません（{e}）。管理者の PowerShell で実行するか、Telepy の CLI ページのコマンドで入れ直してください",
+    "zh-TW": "無法寫入 {dir}（{e}）；請在系統管理員的 PowerShell 裡執行，或用 Telepy 的 CLI 頁上的指令重新安裝"
+  },
+  "cargo (run `cargo install` again)": {
+    "ja": "cargo（もう一度 `cargo install` を実行してください）",
+    "zh-TW": "cargo（請再執行一次 `cargo install`）"
+  },
+  "download {url}": {
+    "ja": "{url} のダウンロード中",
+    "zh-TW": "下載 {url} 時"
+  },
+  "download {url}: HTTP {0}": {
+    "ja": "{url} のダウンロード：HTTP {0}",
+    "zh-TW": "下載 {url}：HTTP {0}"
+  },
+  "expiry": {
+    "ja": "有効期限",
+    "zh-TW": "到期"
+  },
+  "find the latest release": {
+    "ja": "最新のリリースを調べる",
+    "zh-TW": "找出最新的版本"
+  },
   "find this telepy": {
     "ja": "この telepy のファイルが見つかりません",
     "zh-TW": "找不到這個 telepy 的檔案"
+  },
+  "found": {
+    "ja": "あり",
+    "zh-TW": "找到了"
+  },
+  "host keys": {
+    "ja": "ホストキー",
+    "zh-TW": "主機金鑰"
+  },
+  "it answered HTTP {0}, not the way a Telepy server does": {
+    "ja": "HTTP {0} が返りました。Telepy サーバーの応答ではありません",
+    "zh-TW": "它回了 HTTP {0}，不像 Telepy 伺服器會有的回應"
+  },
+  "it answered HTTP {0}; Telepy may be restarting, try again in a moment": {
+    "ja": "HTTP {0} が返りました。Telepy が再起動中かもしれません。少し待ってからもう一度お試しください",
+    "zh-TW": "它回了 HTTP {0}；Telepy 可能正在重新啟動，等一下再試"
+  },
+  "it exited with {0} ({1})": {
+    "ja": "終了コード {0} で終了しました（{1}）",
+    "zh-TW": "它結束時回了 {0}（{1}）"
+  },
+  "its web port, then its SSH port (an older install: run `telepy config install` again)": {
+    "ja": "Web ポート、次に SSH ポート（以前のインストール：もう一度 `telepy config install` を実行してください）",
+    "zh-TW": "先走網頁 port，再走 SSH port（舊的安裝：請再執行一次 `telepy config install`）"
+  },
+  "kept, work without telepy: {0}": {
+    "ja": "残す。telepy なしでも使えます：{0}",
+    "zh-TW": "保留，沒有 telepy 也能用：{0}"
+  },
+  "kept, works without telepy": {
+    "ja": "残す。telepy なしでも使えます",
+    "zh-TW": "保留，沒有 telepy 也能用"
+  },
+  "kept: {0} (an older telepy's, in a folder Windows' ssh doesn't read; remove them by hand unless Git Bash's ssh uses them)": {
+    "ja": "残す：{0}（以前の telepy のもので、Windows の ssh が読まないフォルダーにあります。Git Bash の ssh が使っていなければ手で削除してください）",
+    "zh-TW": "保留：{0}（舊版 telepy 的，放在 Windows 的 ssh 不會讀的資料夾；除非 Git Bash 的 ssh 在用，否則請手動刪掉）"
+  },
+  "kept; reaches Telepy on its SSH port directly (the `telepy _carrier` hop goes)": {
+    "ja": "残す。SSH ポートで直接 Telepy に接続します（`telepy _carrier` の中継はなくなります）",
+    "zh-TW": "保留；直接走 SSH port 連到 Telepy（拿掉 `telepy _carrier` 那一跳）"
+  },
+  "never (only a revoke stops this token)": {
+    "ja": "期限なし（このトークンを止めるには取り消すしかありません）",
+    "zh-TW": "永不過期（只有撤銷能停掉這個 token）"
+  },
+  "none of this computer's keys is in Telepy": {
+    "ja": "このコンピューターのキーはどれも Telepy にありません",
+    "zh-TW": "這台電腦的金鑰都不在 Telepy 裡"
+  },
+  "not found on PATH (needed for `telepy {bin}`)": {
+    "ja": "PATH にありません（`telepy {bin}` に必要です）",
+    "zh-TW": "PATH 裡找不到（`telepy {bin}` 需要它）"
+  },
+  "not signed in": {
+    "ja": "サインインしていません",
+    "zh-TW": "沒有登入"
+  },
+  "older ssh files": {
+    "ja": "以前の ssh ファイル",
+    "zh-TW": "舊的 ssh 檔案"
+  },
+  "putting the new telepy at {0} failed ({e}), and the one you had could not be put back: it is {1}": {
+    "ja": "新しい telepy を {0} に置けませんでした（{e}）。元のものも戻せませんでした。元のものは {1} にあります",
+    "zh-TW": "把新的 telepy 放到 {0} 失敗了（{e}），原本那份也放不回去：它在 {1}"
+  },
+  "read the tar.gz archive": {
+    "ja": "tar.gz アーカイブの読み込み",
+    "zh-TW": "讀取 tar.gz 壓縮檔"
+  },
+  "read the zip archive": {
+    "ja": "zip アーカイブの読み込み",
+    "zh-TW": "讀取 zip 壓縮檔"
+  },
+  "remove {0}": {
+    "ja": "{0} の削除中",
+    "zh-TW": "刪除 {0} 時"
+  },
+  "removed: {0}": {
+    "ja": "削除：{0}",
+    "zh-TW": "移除：{0}"
+  },
+  "right now": {
+    "ja": "現在",
+    "zh-TW": "現在"
+  },
+  "run `telepy login <url>`": {
+    "ja": "`telepy login <url>` を実行してください",
+    "zh-TW": "請執行 `telepy login <url>`"
+  },
+  "schedule the removal of telepy.exe": {
+    "ja": "telepy.exe の削除を予約する",
+    "zh-TW": "排定刪除 telepy.exe"
+  },
+  "settings": {
+    "ja": "設定",
+    "zh-TW": "設定"
+  },
+  "shell": {
+    "ja": "シェル",
+    "zh-TW": "shell"
+  },
+  "sign-in": {
+    "ja": "サインイン",
+    "zh-TW": "登入"
+  },
+  "ssh config": {
+    "ja": "ssh config",
+    "zh-TW": "ssh config"
+  },
+  "ssh config dir": {
+    "ja": "ssh 設定フォルダー",
+    "zh-TW": "ssh 設定資料夾"
+  },
+  "ssh hosts": {
+    "ja": "ssh ホスト",
+    "zh-TW": "ssh 主機"
+  },
+  "ssh key": {
+    "ja": "ssh キー",
+    "zh-TW": "ssh 金鑰"
+  },
+  "sudo did not let telepy change {dir}. Nothing was changed: you still have telepy {VERSION}.": {
+    "ja": "sudo が telepy による {dir} の変更を許可しませんでした。何も変更していません：いまも telepy {VERSION} のままです。",
+    "zh-TW": "sudo 不讓 telepy 改 {dir}。什麼都沒有改：你用的還是 telepy {VERSION}。"
   },
   "telepy can't be replaced in {dir} ({e}). Nothing was downloaded.": {
     "ja": "{dir} の telepy は置き換えられません（{e}）。何もダウンロードしていません。",
     "zh-TW": "無法替換 {dir} 裡的 telepy（{e}）。什麼都還沒下載。"
   },
+  "telepy is still at {exe}; remove it with: sudo rm {exe}": {
+    "ja": "telepy はまだ {exe} にあります。次のコマンドで削除してください：sudo rm {exe}",
+    "zh-TW": "telepy 還在 {exe}；請用這個指令移除：sudo rm {exe}"
+  },
+  "telepy itself stays: it was installed with {how}.": {
+    "ja": "telepy 自体は残します：{how} でインストールされています。",
+    "zh-TW": "telepy 本身保留：它是用 {how} 安裝的。"
+  },
+  "telepy keeps them under {0} now. Remove them unless another ssh (Git Bash's) uses them.": {
+    "ja": "今の telepy は {0} の下に置きます。ほかの ssh（Git Bash のもの）が使っていなければ削除してください。",
+    "zh-TW": "telepy 現在把它們放在 {0}。除非有別的 ssh（Git Bash 的）在用，否則請刪掉。"
+  },
+  "telepy was updated, but {dll} beside it was not ({why}). If another program's {dll} sits there, keep telepy.exe in a folder of its own.": {
+    "ja": "telepy は更新しましたが、隣の {dll} は更新できませんでした（{why}）。ほかのプログラムの {dll} がある場合は、telepy.exe を専用のフォルダーに置いてください。",
+    "zh-TW": "telepy 已更新，但旁邊的 {dll} 沒有（{why}）。如果那裡放的是別的程式的 {dll}，請把 telepy.exe 放在它自己的資料夾。"
+  },
+  "telepy {0} is out (you have {current}): run `telepy update`. Turn this off with TELEPY_NO_UPDATE_CHECK=1.": {
+    "ja": "telepy {0} が出ています（お使いのものは {current}）：`telepy update` を実行してください。この通知は TELEPY_NO_UPDATE_CHECK=1 でオフにできます。",
+    "zh-TW": "telepy {0} 推出了（你的是 {current}）：請執行 `telepy update`。要關掉這個提示，請設 TELEPY_NO_UPDATE_CHECK=1。"
+  },
+  "telepy {VERSION} is up to date (the latest release is {version}).": {
+    "ja": "telepy {VERSION} は最新です（最新のリリースは {version}）。",
+    "zh-TW": "telepy {VERSION} 已是最新（最新版本是 {version}）。"
+  },
+  "telepy {VERSION} is up to date.": {
+    "ja": "telepy {VERSION} は最新です。",
+    "zh-TW": "telepy {VERSION} 已是最新。"
+  },
+  "telepy {version} is out (you have {VERSION}): run `telepy update`.": {
+    "ja": "telepy {version} が出ています（お使いのものは {VERSION}）：`telepy update` を実行してください。",
+    "zh-TW": "telepy {version} 推出了（你的是 {VERSION}）：請執行 `telepy update`。"
+  },
+  "the Telepy VPN service (needs admin rights)": {
+    "ja": "Telepy の VPN サービス（管理者権限が必要）",
+    "zh-TW": "Telepy 的 VPN 服務（需要管理員權限）"
+  },
+  "the Telepy VPN service is still installed, so telepy stays too; run telepy uninstall again": {
+    "ja": "Telepy の VPN サービスがまだインストールされているため、telepy も残します。もう一度 telepy uninstall を実行してください",
+    "zh-TW": "Telepy 的 VPN 服務還裝著，所以 telepy 也先留著；請再執行一次 telepy uninstall"
+  },
+  "the new binary didn't start ({why}), and the one you had could not be put back at {0}: it is {1}": {
+    "ja": "新しい実行ファイルが起動しませんでした（{why}）。元のものを {0} に戻せませんでした。元のものは {1} にあります",
+    "zh-TW": "新的執行檔跑不起來（{why}），原本那份也放不回 {0}：它在 {1}"
+  },
+  "the new binary didn't start ({why}); kept the one you had": {
+    "ja": "新しい実行ファイルが起動しませんでした（{why}）。元のものをそのまま使います",
+    "zh-TW": "新的執行檔跑不起來（{why}）；保留原本那份"
+  },
   "the release did not arrive whole": {
     "ja": "リリースが最後まで届きませんでした",
     "zh-TW": "版本沒有完整送達"
   },
+  "the release has no SHA256SUMS, so it can't be checked": {
+    "ja": "このリリースには SHA256SUMS がないため、確認できません",
+    "zh-TW": "這個版本沒有 SHA256SUMS，所以無法檢查"
+  },
+  "the release has no SHA256SUMS.sig: telepy update only installs releases signed with a Telepy release key": {
+    "ja": "このリリースには SHA256SUMS.sig がありません。telepy update は Telepy のリリースキーで署名されたリリースしかインストールしません",
+    "zh-TW": "這個版本沒有 SHA256SUMS.sig：telepy update 只安裝用 Telepy 發行金鑰簽過的版本"
+  },
+  "the release's SHA256SUMS is not signed with a Telepy release key ({e}); nothing was changed": {
+    "ja": "このリリースの SHA256SUMS は Telepy のリリースキーで署名されていません（{e}）。何も変更していません",
+    "zh-TW": "這個版本的 SHA256SUMS 不是用 Telepy 的發行金鑰簽的（{e}）；什麼都沒改"
+  },
+  "the release's checksums don't list {0}": {
+    "ja": "このリリースのチェックサムに {0} がありません",
+    "zh-TW": "這個版本的檢查碼沒有列出 {0}"
+  },
+  "there is no prebuilt telepy for {0}-{1}; build it from src/cli": {
+    "ja": "{0}-{1} 用のビルド済み telepy はありません。src/cli からビルドしてください",
+    "zh-TW": "沒有給 {0}-{1} 的預先編譯 telepy；請從 src/cli 自己編譯"
+  },
   "there is no release for this platform": {
     "ja": "このプラットフォーム用のリリースはありません",
     "zh-TW": "沒有給這個平台的版本"
+  },
+  "this computer has none": {
+    "ja": "このコンピューターにはありません",
+    "zh-TW": "這台電腦沒有"
   },
   "this is larger than a Telepy release": {
     "ja": "Telepy のリリースとしては大きすぎます",
@@ -23,13 +411,121 @@
     "ja": "telepy update から渡されたリリースではありません",
     "zh-TW": "這不是 telepy update 交過來的版本"
   },
+  "this telepy ({0}) was installed with {how}": {
+    "ja": "この telepy（{0}）は {how} でインストールされています",
+    "zh-TW": "這個 telepy（{0}）是用 {how} 安裝的"
+  },
+  "through the browser, in the config file": {
+    "ja": "ブラウザーでサインイン、設定ファイルに保存",
+    "zh-TW": "用瀏覽器登入，存在設定檔"
+  },
+  "through the browser, in the system keyring": {
+    "ja": "ブラウザーでサインイン、システムのキーチェーンに保存",
+    "zh-TW": "用瀏覽器登入，存在系統鑰匙圈"
+  },
+  "token from the environment": {
+    "ja": "環境変数のトークン",
+    "zh-TW": "環境變數裡的 token"
+  },
+  "under HOME": {
+    "ja": "HOME の下",
+    "zh-TW": "HOME 底下"
+  },
+  "version": {
+    "ja": "バージョン",
+    "zh-TW": "版本"
+  },
+  "vpn admin rights": {
+    "ja": "VPN の管理者権限",
+    "zh-TW": "VPN 管理員權限"
+  },
+  "vpn service": {
+    "ja": "VPN サービス",
+    "zh-TW": "VPN 服務"
+  },
   "waiting for sudo": {
     "ja": "sudo の終了を待てませんでした",
     "zh-TW": "等待 sudo 時出錯"
   },
+  "without {need}: {what} won't work": {
+    "ja": "{need} がないと {what} は使えません",
+    "zh-TW": "沒有 {need}：{what} 用不了"
+  },
+  "working files": {
+    "ja": "作業ファイル",
+    "zh-TW": "工作檔案"
+  },
+  "{0} (TELEPY_SSH_VIA)": {
+    "ja": "{0}（TELEPY_SSH_VIA）",
+    "zh-TW": "{0}（TELEPY_SSH_VIA）"
+  },
+  "{0} (needs admin rights)": {
+    "ja": "{0}（管理者権限が必要）",
+    "zh-TW": "{0}（需要管理員權限）"
+  },
+  "{0} (telepy config vpn-admin)": {
+    "ja": "{0}（telepy config vpn-admin）",
+    "zh-TW": "{0}（telepy config vpn-admin）"
+  },
+  "{0} ({how})": {
+    "ja": "{0}（{how}）",
+    "zh-TW": "{0}（{how}）"
+  },
+  "{0} doesn't match its checksum (expected {want}, got {got}); nothing was changed": {
+    "ja": "{0} がチェックサムと一致しません（期待値 {want}、実際 {got}）。何も変更していません",
+    "zh-TW": "{0} 跟它的檢查碼不符（應為 {want}，實際是 {got}）；什麼都沒改"
+  },
+  "{0} is in a folder only an admin can change: sudo may ask for your password.": {
+    "ja": "{0} は管理者しか変更できないフォルダーにあります。sudo がパスワードを尋ねることがあります。",
+    "zh-TW": "{0} 所在的資料夾只有管理員能改：sudo 可能會問你的密碼。"
+  },
   "{0} is not this platform's archive": {
     "ja": "{0} はこのプラットフォーム用のアーカイブではありません",
     "zh-TW": "{0} 不是這個平台的壓縮檔"
+  },
+  "{0} line {n}: {1} (backed up first)": {
+    "ja": "{0} {n} 行目：{1}（先にバックアップ）",
+    "zh-TW": "{0} 第 {n} 行：{1}（先備份）"
+  },
+  "{0} stays: it was installed with {how}": {
+    "ja": "{0} は残します：{how} でインストールされています",
+    "zh-TW": "{0} 保留：它是用 {how} 安裝的"
+  },
+  "{0} to fix (marked ✗).": {
+    "ja": "直すものが {0}あります（✗ の付いたもの）。",
+    "zh-TW": "有 {0}要修（標了 ✗）。"
+  },
+  "{0}: an older telepy wrote these under HOME ({1}), which Windows' ssh doesn't read": {
+    "ja": "{0}：以前の telepy が HOME（{1}）の下に書いたもので、Windows の ssh は読みません",
+    "zh-TW": "{0}：這些是舊版 telepy 寫在 HOME（{1}）底下的，Windows 的 ssh 不會讀"
+  },
+  "{0}: {detail} ({shown})": {
+    "ja": "{0}：{detail}（{shown}）",
+    "zh-TW": "{0}：{detail}（{shown}）"
+  },
+  "{VERSION} (a local build, not checked for updates)": {
+    "ja": "{VERSION}（ローカルビルドのため更新は確認しません）",
+    "zh-TW": "{VERSION}（自己編譯的版本，不檢查更新）"
+  },
+  "{VERSION} (couldn't check for a newer release: {why})": {
+    "ja": "{VERSION}（新しいリリースを確認できませんでした：{why}）",
+    "zh-TW": "{VERSION}（無法檢查有沒有新版：{why}）"
+  },
+  "{VERSION} (latest)": {
+    "ja": "{VERSION}（最新）",
+    "zh-TW": "{VERSION}（最新）"
+  },
+  "{VERSION} ({0} is out: run `telepy update`)": {
+    "ja": "{VERSION}（{0} が出ています：`telepy update` を実行してください）",
+    "zh-TW": "{VERSION}（{0} 已推出：請執行 `telepy update`）"
+  },
+  "{archive_name} has no telepy binary in it": {
+    "ja": "{archive_name} に telepy の実行ファイルがありません",
+    "zh-TW": "{archive_name} 裡沒有 telepy 執行檔"
+  },
+  "{detail} ({shown})": {
+    "ja": "{detail}（{shown}）",
+    "zh-TW": "{detail}（{shown}）"
   },
   "{dir} is a folder only an admin can change, and there is no sudo here. Nothing was downloaded.\n  Run telepy update as root.": {
     "ja": "{dir} は管理者だけが変更できるフォルダーで、ここには sudo がありません。何もダウンロードしていません。\n  root で telepy update を実行してください。",
@@ -42,5 +538,33 @@
   "{dir} is a folder only an admin can change. Nothing was downloaded.\n  Run telepy update in a PowerShell opened as administrator.": {
     "ja": "{dir} は管理者だけが変更できるフォルダーです。何もダウンロードしていません。\n  管理者として開いた PowerShell で telepy update を実行してください。",
     "zh-TW": "{dir} 是只有管理員能改的資料夾。什麼都還沒下載。\n  請用系統管理員身分開啟 PowerShell，再執行 telepy update。"
+  },
+  "{dir} is a folder only an admin can change: once the download is checked, sudo may ask for your password.": {
+    "ja": "{dir} は管理者だけが変更できるフォルダーです。ダウンロードを確認したあと、sudo がパスワードを聞くことがあります。",
+    "zh-TW": "{dir} 是只有管理員能改的資料夾：下載並檢查完之後，sudo 可能會問你的密碼。"
+  },
+  "{e} ({left} day(s) left)": {
+    "ja": "{e}（残り {left} 日）",
+    "zh-TW": "{e}（剩 {left} 天）"
+  },
+  "{server} (the API token keeps working until you revoke it on the API page)": {
+    "ja": "{server}（API トークンは API ページで取り消すまで使えます）",
+    "zh-TW": "{server}（API token 會繼續有效，直到你在 API 頁撤銷它）"
+  },
+  "{server} (the CLI's grant is revoked on the server)": {
+    "ja": "{server}（サーバー上の CLI の許可を取り消します）",
+    "zh-TW": "{server}（伺服器上 CLI 的授權會被撤銷）"
+  },
+  "{url} ({why})": {
+    "ja": "{url}（{why}）",
+    "zh-TW": "{url}（{why}）"
+  },
+  "{url} did not point at a release (HTTP {0})": {
+    "ja": "{url} はリリースを指していませんでした（HTTP {0}）",
+    "zh-TW": "{url} 沒有指向一個版本（HTTP {0}）"
+  },
+  "{v} is not a version (e.g. v2.9.0)": {
+    "ja": "{v} はバージョンではありません（例：v2.9.0）",
+    "zh-TW": "{v} 不是版本號（例如 v2.9.0）"
   }
 }

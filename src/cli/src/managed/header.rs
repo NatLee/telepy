@@ -231,29 +231,29 @@ pub fn parse(text: &str) -> Result<Parsed, Unreadable> {
         return Err(Unreadable::Newer(format.trim().to_string()));
     }
     let field = |key: &str| head.iter().find_map(|l| l.strip_prefix("# ").and_then(|r| r.strip_prefix(key)).and_then(|r| r.strip_prefix(' ')));
-    let server = field("server").ok_or(Unreadable::Broken("no server line"))?.to_string();
-    let user = field("user").ok_or(Unreadable::Broken("no user line"))?;
+    let server = field("server").ok_or(Unreadable::Broken(ts!("no server line")))?.to_string();
+    let user = field("user").ok_or(Unreadable::Broken(ts!("no user line")))?;
     let (uid, uname) = user.split_once(' ').unwrap_or((user, ""));
-    let user_id = uid.parse::<i64>().map_err(|_| Unreadable::Broken("the user line has no id"))?;
-    let via = field("via").ok_or(Unreadable::Broken("no via line"))?.to_string();
+    let user_id = uid.parse::<i64>().map_err(|_| Unreadable::Broken(ts!("the user line has no id")))?;
+    let via = field("via").ok_or(Unreadable::Broken(ts!("no via line")))?.to_string();
     let alias = field("alias").unwrap_or_default().to_string();
     let endpoint = field("endpoint").and_then(|e| e.split_once(' ')).map(|(h, p)| (h.to_string(), p.to_string()));
     let all = match field("scope") {
         Some("all") => true,
         Some("tunnels") => false,
-        _ => return Err(Unreadable::Broken("no scope line")),
+        _ => return Err(Unreadable::Broken(ts!("no scope line"))),
     };
     let mut tunnels = Vec::new();
     let mut excluded = Vec::new();
     for l in &head {
         if let Some(rest) = l.strip_prefix("# tunnel ") {
             let mut w = rest.splitn(3, ' ');
-            let id = w.next().and_then(|s| s.parse::<i64>().ok()).ok_or(Unreadable::Broken("a tunnel line has no id"))?;
-            let accounts = w.next().and_then(Accounts::parse).ok_or(Unreadable::Broken("a tunnel line has no accounts"))?;
+            let id = w.next().and_then(|s| s.parse::<i64>().ok()).ok_or(Unreadable::Broken(ts!("a tunnel line has no id")))?;
+            let accounts = w.next().and_then(Accounts::parse).ok_or(Unreadable::Broken(ts!("a tunnel line has no accounts")))?;
             tunnels.push(Entry { id, name: w.next().unwrap_or_default().to_string(), accounts });
         } else if let Some(rest) = l.strip_prefix("# exclude ") {
             let (id, name) = rest.split_once(' ').unwrap_or((rest, ""));
-            excluded.push((id.parse::<i64>().map_err(|_| Unreadable::Broken("an exclude line has no id"))?, name.to_string()));
+            excluded.push((id.parse::<i64>().map_err(|_| Unreadable::Broken(ts!("an exclude line has no id")))?, name.to_string()));
         }
     }
     let (plain, digest) = without_digest(text);

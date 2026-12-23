@@ -1,1 +1,734 @@
-{}
+{
+  " It works until {day} (UTC); after that they need another one, or a reset link.": {
+    "ja": "{day}（UTC）まで有効です。その後は新しいものか、リセットリンクが必要です。",
+    "zh-TW": "有效到 {day}（UTC）；之後要再給一個，或改用重設連結。"
+  },
+  "\"{n}\"": {
+    "ja": "「{n}」",
+    "zh-TW": "「{n}」"
+  },
+  "1 browser was signed out": {
+    "ja": "ブラウザー 1 件をサインアウトしました",
+    "zh-TW": "1 個瀏覽器已登出"
+  },
+  "6-digit code from the app": {
+    "ja": "アプリに表示された 6 桁のコード",
+    "zh-TW": "App 上的 6 位數驗證碼"
+  },
+  "A link works for {0} only.": {
+    "ja": "リンクの有効期間は {0} のいずれかだけです。",
+    "zh-TW": "連結的效期只能是 {0}。"
+  },
+  "A new set replaces the old one: the codes you have now stop working.": {
+    "ja": "新しいセットは古いものと置き換わり、今お持ちのコードは使えなくなります。",
+    "zh-TW": "新的一組會取代舊的：你現在手上的碼會失效。"
+  },
+  "A passkey is made by your browser or phone together with Telepy's own page, which a terminal can't do. So it continues in the web app: Preferences → Security → Add a passkey.": {
+    "ja": "パスキーはブラウザーやスマートフォンが Telepy 自身のページと一緒に作るもので、ターミナルではできません。続きは Web アプリで行います：環境設定 → セキュリティ → パスキーを追加。",
+    "zh-TW": "passkey 要由你的瀏覽器或手機跟 Telepy 自己的網頁一起建立，終端機做不到。所以接下來在網頁上進行：偏好設定 → 安全性 → 新增 passkey。"
+  },
+  "A reset link for {0}: they choose the new password and their two-step sign-in stays. Every browser signed in as {0} is signed out now; --keep-sign-ins keeps them.": {
+    "ja": "{0} のリセットリンク：新しいパスワードは本人が決め、2 段階サインインはそのままです。{0} としてサインインしているすべてのブラウザーは今サインアウトされます。--keep-sign-ins でそのままにできます。",
+    "zh-TW": "給 {0} 的重設連結：他會自己設定新密碼，兩步驟登入保留。所有以 {0} 登入的瀏覽器現在會登出；加 --keep-sign-ins 可以讓它們維持登入。"
+  },
+  "A reset link for {0}: they choose the new password; their two-step sign-in stays, and so do the browsers signed in as {0} (--keep-sign-ins).": {
+    "ja": "{0} のリセットリンク：新しいパスワードは本人が決めます。2 段階サインインも、{0} としてサインインしているブラウザーもそのままです（--keep-sign-ins）。",
+    "zh-TW": "給 {0} 的重設連結：他會自己設定新密碼；他的兩步驟登入保留，以 {0} 登入的瀏覽器也維持登入（--keep-sign-ins）。"
+  },
+  "A temporary password removes {0}'s two-step sign-in (authenticator app, passkeys, recovery codes), signs out every browser signed in as {0} and cancels a reset link. At the next sign-in they choose their own password, and set two-step sign-in up again if they had it.": {
+    "ja": "仮パスワードを設定すると、{0} の 2 段階サインイン（認証アプリ、パスキー、リカバリーコード）が削除され、{0} としてサインインしているすべてのブラウザーがサインアウトされ、リセットリンクも取り消されます。次のサインインで自分のパスワードを決め、2 段階サインインを使っていた場合は設定し直します。",
+    "zh-TW": "臨時密碼會移除 {0} 的兩步驟登入（驗證器 App、passkey、復原碼）、登出所有以 {0} 登入的瀏覽器，並取消重設連結。下次登入時他會自己設定密碼，原本有兩步驟登入的話也要重新設定。"
+  },
+  "ACTIVE": {
+    "ja": "有効",
+    "zh-TW": "啟用"
+  },
+  "ADMIN": {
+    "ja": "管理者",
+    "zh-TW": "管理員"
+  },
+  "ASKED": {
+    "ja": "申請日時",
+    "zh-TW": "申請時間"
+  },
+  "Add an authenticator app or a passkey to turn it on:": {
+    "ja": "認証アプリかパスキーを追加するとオンになります：",
+    "zh-TW": "加一個驗證器 App 或 passkey 就會開啟："
+  },
+  "Added the passkey \"{0}\".": {
+    "ja": "パスキー「{0}」を追加しました。",
+    "zh-TW": "已新增 passkey「{0}」。"
+  },
+  "Approved {name} ({tail}): they can sign in now.": {
+    "ja": "{name} を承認しました（{tail}）。今からサインインできます。",
+    "zh-TW": "已核准 {name}（{tail}）：他現在可以登入了。"
+  },
+  "Approved {name}: they can sign in now.": {
+    "ja": "{name} を承認しました。今からサインインできます。",
+    "zh-TW": "已核准 {name}：他現在可以登入了。"
+  },
+  "Asking Telepy": {
+    "ja": "Telepy に問い合わせ中",
+    "zh-TW": "正在詢問 Telepy"
+  },
+  "Changes to accounts from the CLI ask for a code from your authenticator app every time, and your account has no second factor. Turn one on first: telepy mfa totp add (or use the web app).": {
+    "ja": "CLI からのアカウント変更では毎回認証アプリのコードが必要ですが、このアカウントには 2 つ目の要素がありません。先に設定してください：telepy mfa totp add（または Web アプリを使ってください）。",
+    "zh-TW": "從 CLI 更改帳號時每次都要驗證器 App 的驗證碼，而你的帳號沒有第二因素。請先開啟一個：telepy mfa totp add（或改用網頁）。"
+  },
+  "Changing the password of {username} signs out every browser signed in to your account, this computer's too. --keep-sign-ins keeps them signed in.": {
+    "ja": "{username} のパスワードを変更すると、このコンピューターのものも含め、このアカウントにサインインしているすべてのブラウザーがサインアウトされます。--keep-sign-ins を付けるとサインインしたままにできます。",
+    "zh-TW": "更改 {username} 的密碼會登出所有登入你帳號的瀏覽器，包括這台電腦上的。加 --keep-sign-ins 可以讓它們維持登入。"
+  },
+  "Changing the password of {username}. Browsers signed in to your account stay signed in (--keep-sign-ins).": {
+    "ja": "{username} のパスワードを変更します。このアカウントにサインインしているブラウザーはそのままです（--keep-sign-ins）。",
+    "zh-TW": "正在更改 {username} 的密碼。登入你帳號的瀏覽器會維持登入（--keep-sign-ins）。"
+  },
+  "Checking the code": {
+    "ja": "コードを確認中",
+    "zh-TW": "正在檢查驗證碼"
+  },
+  "Choose a password different from the current one.": {
+    "ja": "現在とは違うパスワードにしてください。",
+    "zh-TW": "請選一個跟目前不同的密碼。"
+  },
+  "Choose a sign-up to approve": {
+    "ja": "承認する登録申請を選んでください",
+    "zh-TW": "選一筆要核准的註冊申請"
+  },
+  "Choose a sign-up to decline": {
+    "ja": "却下する登録申請を選んでください",
+    "zh-TW": "選一筆要拒絕的註冊申請"
+  },
+  "Code from your authenticator app, or a recovery code": {
+    "ja": "認証アプリのコード、またはリカバリーコード",
+    "zh-TW": "驗證器 App 上的驗證碼，或一組復原碼"
+  },
+  "Couldn't open a browser here; open the link above yourself.": {
+    "ja": "ここではブラウザーを開けませんでした。上のリンクをご自身で開いてください。",
+    "zh-TW": "這裡打不開瀏覽器；請自己打開上面的連結。"
+  },
+  "Couldn't save them to {0} ({e}); copy them from above.": {
+    "ja": "{0} に保存できませんでした（{e}）。上からコピーしてください。",
+    "zh-TW": "無法存到 {0}（{e}）；請從上面複製。"
+  },
+  "Created the account {name} ({tail}) with a temporary password, shown once below.": {
+    "ja": "仮パスワードでアカウント {name} を作成しました（{tail}）。パスワードは下に一度だけ表示します。",
+    "zh-TW": "已用臨時密碼建立帳號 {name}（{tail}），密碼只在下面顯示這一次。"
+  },
+  "Created the account {name} ({tail}).": {
+    "ja": "アカウント {name} を作成しました（{tail}）。",
+    "zh-TW": "已建立帳號 {name}（{tail}）。"
+  },
+  "Created the account {name} ({tail}). It is linked to the Google account {email} at their first Google sign-in.": {
+    "ja": "アカウント {name} を作成しました（{tail}）。最初の Google サインイン時に Google アカウント {email} と結び付けられます。",
+    "zh-TW": "已建立帳號 {name}（{tail}）。他第一次用 Google 登入時會連結到 Google 帳號 {email}。"
+  },
+  "Created the account {name} with a temporary password, shown once below.": {
+    "ja": "仮パスワードでアカウント {name} を作成しました。パスワードは下に一度だけ表示します。",
+    "zh-TW": "已用臨時密碼建立帳號 {name}，密碼只在下面顯示這一次。"
+  },
+  "Created the account {name}.": {
+    "ja": "アカウント {name} を作成しました。",
+    "zh-TW": "已建立帳號 {name}。"
+  },
+  "Created the account {name}. It is linked to the Google account {email} at their first Google sign-in.": {
+    "ja": "アカウント {name} を作成しました。最初の Google サインイン時に Google アカウント {email} と結び付けられます。",
+    "zh-TW": "已建立帳號 {name}。他第一次用 Google 登入時會連結到 Google 帳號 {email}。"
+  },
+  "Current password": {
+    "ja": "現在のパスワード",
+    "zh-TW": "目前的密碼"
+  },
+  "Declined {name}'s sign-up.": {
+    "ja": "{name} の登録申請を却下しました。",
+    "zh-TW": "已拒絕 {name} 的註冊申請。"
+  },
+  "EMAIL": {
+    "ja": "メール",
+    "zh-TW": "Email"
+  },
+  "FROM": {
+    "ja": "送信元",
+    "zh-TW": "來源"
+  },
+  "Give it to {name} privately ({0}).{until}": {
+    "ja": "{name} さんに個別に渡してください（{0}）。{until}",
+    "zh-TW": "請私下交給 {name}（{0}）。{until}"
+  },
+  "Give it to {name} privately. They choose their own password at their first sign-in.{0}": {
+    "ja": "{name} さんに個別に渡してください。最初のサインイン時に自分のパスワードを決めます。{0}",
+    "zh-TW": "請私下交給 {name}。他第一次登入時會自己設定密碼。{0}"
+  },
+  "Give it to {name} privately.{until}": {
+    "ja": "{name} さんに個別に渡してください。{until}",
+    "zh-TW": "請私下交給 {name}。{until}"
+  },
+  "Google sign-in": {
+    "ja": "Google サインイン",
+    "zh-TW": "Google 登入"
+  },
+  "Google sign-in isn't set up on this server, so --google can't work. Send a setup link (the default) or use --temporary-password.": {
+    "ja": "このサーバーでは Google サインインが設定されていないため、--google は使えません。設定リンクを送る（既定）か、--temporary-password を使ってください。",
+    "zh-TW": "這台伺服器沒有設定 Google 登入，所以 --google 用不了。請傳設定連結（預設），或用 --temporary-password。"
+  },
+  "It is your first second factor, so Telepy showed your recovery codes in the browser: keep them somewhere safe.": {
+    "ja": "これは最初の 2 つ目の要素なので、Telepy はブラウザーにリカバリーコードを表示しました。安全な場所に保管してください。",
+    "zh-TW": "這是你的第一個第二因素，所以 Telepy 在瀏覽器裡顯示了你的復原碼：請存在安全的地方。"
+  },
+  "It is your only second factor: removing it turns two-step sign-in off, and your recovery codes stop working too.": {
+    "ja": "これが唯一の 2 つ目の要素です。削除すると 2 段階サインインがオフになり、リカバリーコードも使えなくなります。",
+    "zh-TW": "這是你唯一的第二因素：移除它會關閉兩步驟登入，你的復原碼也會失效。"
+  },
+  "Keep --reason under {REASON_MAX} characters.": {
+    "ja": "--reason は {REASON_MAX} 文字以内にしてください。",
+    "zh-TW": "--reason 請在 {REASON_MAX} 個字元以內。"
+  },
+  "Keep these somewhere safe, such as a password manager: each works once, for when your authenticator app or passkey isn't at hand, and Telepy doesn't show them again.": {
+    "ja": "パスワードマネージャーなど安全な場所に保管してください。各コードは 1 回だけ、認証アプリやパスキーが手元にないときに使えます。Telepy は二度と表示しません。",
+    "zh-TW": "請把這些碼存在安全的地方，例如密碼管理器：每組只能用一次，用在驗證器 App 或 passkey 不在手邊的時候，而且 Telepy 不會再顯示一次。"
+  },
+  "LAST SIGN-IN": {
+    "ja": "最終サインイン",
+    "zh-TW": "上次登入"
+  },
+  "Made a reset link for {name}.": {
+    "ja": "{name} のリセットリンクを作りました。",
+    "zh-TW": "已建立 {name} 的重設連結。"
+  },
+  "Made a reset link for {name}. 1 browser was signed out.": {
+    "ja": "{name} のリセットリンクを作りました。ブラウザー 1 件をサインアウトしました。",
+    "zh-TW": "已建立 {name} 的重設連結。1 個瀏覽器已登出。"
+  },
+  "Made a reset link for {name}. {n} browsers were signed out.": {
+    "ja": "{name} のリセットリンクを作りました。ブラウザー {n} 件をサインアウトしました。",
+    "zh-TW": "已建立 {name} 的重設連結。{n} 個瀏覽器已登出。"
+  },
+  "New password": {
+    "ja": "新しいパスワード",
+    "zh-TW": "新密碼"
+  },
+  "New password again": {
+    "ja": "新しいパスワード（確認）",
+    "zh-TW": "再打一次新密碼"
+  },
+  "No new passkey showed up within 10 minutes. Run telepy mfa passkey add again when you're ready.": {
+    "ja": "10 分以内に新しいパスキーは現れませんでした。準備ができたらもう一度 telepy mfa passkey add を実行してください。",
+    "zh-TW": "10 分鐘內沒有出現新的 passkey。準備好了再執行一次 telepy mfa passkey add。"
+  },
+  "No sign-ups are waiting for approval.": {
+    "ja": "承認待ちの登録申請はありません。",
+    "zh-TW": "沒有等待核准的註冊申請。"
+  },
+  "Nobody signed up as {name}. telepy admin users ls --pending lists the sign-ups waiting.": {
+    "ja": "{name} で登録した人はいません。telepy admin users ls --pending で待機中の登録申請を表示できます。",
+    "zh-TW": "沒有人用 {name} 註冊。telepy admin users ls --pending 會列出等待中的註冊申請。"
+  },
+  "Only administrators can manage accounts, and the account you are signed in as isn't one.": {
+    "ja": "アカウントを管理できるのは管理者だけですが、サインイン中のアカウントは管理者ではありません。",
+    "zh-TW": "只有管理員能管理帳號，而你登入的帳號不是管理員。"
+  },
+  "Only administrators can manage accounts, and {username} isn't one.": {
+    "ja": "アカウントを管理できるのは管理者だけで、{username} は管理者ではありません。",
+    "zh-TW": "只有管理員能管理帳號，而 {username} 不是管理員。"
+  },
+  "Or let them scan the QR code above with their phone.": {
+    "ja": "または、上の QR コードをスマートフォンで読み取ってもらってください。",
+    "zh-TW": "或讓他用手機掃描上面的 QR code。"
+  },
+  "Password changed. Browsers signed in to your account stay signed in.": {
+    "ja": "パスワードを変更しました。このアカウントにサインインしているブラウザーはそのままです。",
+    "zh-TW": "密碼改好了。登入你帳號的瀏覽器維持登入。"
+  },
+  "Password changed. No browser was signed in to your account.": {
+    "ja": "パスワードを変更しました。このアカウントにサインインしていたブラウザーはありません。",
+    "zh-TW": "密碼改好了。原本沒有瀏覽器登入你的帳號。"
+  },
+  "Password changed. The 1 browser signed in to your account was signed out.": {
+    "ja": "パスワードを変更しました。このアカウントにサインインしていたブラウザー 1 件をサインアウトしました。",
+    "zh-TW": "密碼改好了。登入你帳號的 1 個瀏覽器已登出。"
+  },
+  "Password changed. The {n} browsers signed in to your account were signed out.": {
+    "ja": "パスワードを変更しました。このアカウントにサインインしていたブラウザー {n} 件をサインアウトしました。",
+    "zh-TW": "密碼改好了。登入你帳號的 {n} 個瀏覽器已登出。"
+  },
+  "Password set. Browsers signed in to your account stay signed in.": {
+    "ja": "パスワードを設定しました。このアカウントにサインインしているブラウザーはそのままです。",
+    "zh-TW": "密碼設定好了。登入你帳號的瀏覽器維持登入。"
+  },
+  "Password set. No browser was signed in to your account.": {
+    "ja": "パスワードを設定しました。このアカウントにサインインしていたブラウザーはありません。",
+    "zh-TW": "密碼設定好了。原本沒有瀏覽器登入你的帳號。"
+  },
+  "Password set. The 1 browser signed in to your account was signed out.": {
+    "ja": "パスワードを設定しました。このアカウントにサインインしていたブラウザー 1 件をサインアウトしました。",
+    "zh-TW": "密碼設定好了。登入你帳號的 1 個瀏覽器已登出。"
+  },
+  "Password set. The {n} browsers signed in to your account were signed out.": {
+    "ja": "パスワードを設定しました。このアカウントにサインインしていたブラウザー {n} 件をサインアウトしました。",
+    "zh-TW": "密碼設定好了。登入你帳號的 {n} 個瀏覽器已登出。"
+  },
+  "Reading the account": {
+    "ja": "アカウントを読み込み中",
+    "zh-TW": "正在讀取帳號"
+  },
+  "Reading the accounts": {
+    "ja": "アカウントを読み込み中",
+    "zh-TW": "正在讀取帳號"
+  },
+  "Reading the sign-ups": {
+    "ja": "登録申請を読み込み中",
+    "zh-TW": "正在讀取註冊申請"
+  },
+  "Reading your two-step sign-in": {
+    "ja": "2 段階サインインの設定を読み込み中",
+    "zh-TW": "正在讀取你的兩步驟登入"
+  },
+  "Recovery code": {
+    "ja": "リカバリーコード",
+    "zh-TW": "復原碼"
+  },
+  "Recovery codes": {
+    "ja": "リカバリーコード",
+    "zh-TW": "復原碼"
+  },
+  "Recovery codes come with two-step sign-in, which is off for your account. Turn it on first: telepy mfa totp add.": {
+    "ja": "リカバリーコードは 2 段階サインインと一緒に使うもので、このアカウントではオフです。先にオンにしてください：telepy mfa totp add。",
+    "zh-TW": "復原碼跟著兩步驟登入一起，而你的帳號沒有開啟兩步驟登入。請先開啟：telepy mfa totp add。"
+  },
+  "SIGNS IN WITH": {
+    "ja": "方法",
+    "zh-TW": "方式"
+  },
+  "Saved them to {0} (only you can read it).": {
+    "ja": "{0} に保存しました（読めるのはあなただけです）。",
+    "zh-TW": "已存到 {0}（只有你讀得到）。"
+  },
+  "Saved them to {0}; it can be read by whoever can read that folder, so keep it in one of your own.": {
+    "ja": "{0} に保存しました。そのフォルダーを読める人は誰でも読めるので、ご自身のフォルダーに置いてください。",
+    "zh-TW": "已存到 {0}；讀得到那個資料夾的人都讀得到它，所以請放在你自己的資料夾裡。"
+  },
+  "Scan the QR code above with your authenticator app, or type the key into it by hand:": {
+    "ja": "認証アプリで上の QR コードを読み取るか、キーを手で入力してください：",
+    "zh-TW": "用驗證器 App 掃描上面的 QR code，或手動輸入金鑰："
+  },
+  "Stopped; nothing was changed.": {
+    "ja": "中止しました。何も変更していません。",
+    "zh-TW": "已停止，什麼都沒改。"
+  },
+  "TWO-STEP": {
+    "ja": "2 段階",
+    "zh-TW": "兩步驟"
+  },
+  "Telepy doesn't email them: tell them to sign in with Google at {0}.": {
+    "ja": "Telepy はメールを送りません。{0} で Google でサインインするよう伝えてください。",
+    "zh-TW": "Telepy 不會寄信給他：請告訴他到 {0} 用 Google 登入。"
+  },
+  "Telepy password": {
+    "ja": "Telepy のパスワード",
+    "zh-TW": "Telepy 密碼"
+  },
+  "Telepy wants a code from your authenticator app or a recovery code for this; run the command again in a terminal.": {
+    "ja": "この操作には認証アプリのコードかリカバリーコードが必要です。ターミナルでもう一度コマンドを実行してください。",
+    "zh-TW": "這件事 Telepy 要驗證器 App 的驗證碼或一組復原碼；請在終端機裡再執行一次這個指令。"
+  },
+  "Telepy's answer had no codes in it; make a new set in the web app (Preferences → Security).": {
+    "ja": "Telepy の応答にコードがありませんでした。Web アプリで新しいセットを作ってください（環境設定 → セキュリティ）。",
+    "zh-TW": "Telepy 的回應裡沒有復原碼；請到網頁產生新的一組（偏好設定 → 安全性）。"
+  },
+  "Telepy's answer had no id for {0}.": {
+    "ja": "Telepy の応答に {0} の id がありませんでした。",
+    "zh-TW": "Telepy 的回應裡沒有 {0} 的 id。"
+  },
+  "Telepy's answer had no id for {name}.": {
+    "ja": "Telepy の応答に {name} の id がありませんでした。",
+    "zh-TW": "Telepy 的回應裡沒有 {name} 的 id。"
+  },
+  "Telepy's answer had no key in it; try the web app (Preferences → Security).": {
+    "ja": "Telepy の応答にキーがありませんでした。Web アプリでお試しください（環境設定 → セキュリティ）。",
+    "zh-TW": "Telepy 的回應裡沒有金鑰；請改用網頁（偏好設定 → 安全性）。"
+  },
+  "That code didn't work either. Nothing was changed.": {
+    "ja": "このコードも使えませんでした。何も変更していません。",
+    "zh-TW": "這組碼也不對。什麼都沒改。"
+  },
+  "That code didn't work either. The authenticator app is not on; run telepy mfa totp add again (and check the phone's clock).": {
+    "ja": "このコードも使えませんでした。認証アプリはオンになっていません。もう一度 telepy mfa totp add を実行してください（スマートフォンの時刻も確認してください）。",
+    "zh-TW": "這組碼也不對。驗證器 App 沒有開啟；請再執行一次 telepy mfa totp add（並檢查手機的時間）。"
+  },
+  "That code didn't work. An authenticator code is good for about 30 seconds; a recovery code works once.": {
+    "ja": "このコードは使えませんでした。認証アプリのコードの有効時間は約 30 秒、リカバリーコードは 1 回だけ使えます。",
+    "zh-TW": "這組碼不對。驗證器 App 的碼大約 30 秒內有效；復原碼只能用一次。"
+  },
+  "That code didn't work. An authenticator code works once, so after another telepy admin command wait for the next one; a recovery code works once too.": {
+    "ja": "このコードは使えませんでした。認証アプリのコードは 1 回しか使えないので、別の telepy admin コマンドの後は次のコードを待ってください。リカバリーコードも 1 回だけです。",
+    "zh-TW": "這組碼不對。驗證器 App 的碼只能用一次，所以剛跑過另一個 telepy admin 指令的話，請等下一組；復原碼也只能用一次。"
+  },
+  "That code didn't work. Check that the phone's clock is right, then type the next code the app shows.": {
+    "ja": "このコードは使えませんでした。スマートフォンの時刻が正しいか確認し、アプリに次に表示されるコードを入力してください。",
+    "zh-TW": "這組碼不對。請確認手機的時間正確，再打 App 顯示的下一組碼。"
+  },
+  "That isn't the right password either. Nothing was changed.": {
+    "ja": "このパスワードも違います。何も変更していません。",
+    "zh-TW": "這個密碼也不對。什麼都沒改。"
+  },
+  "That isn't the right password.": {
+    "ja": "パスワードが違います。",
+    "zh-TW": "密碼不對。"
+  },
+  "That's your own account: change your password with telepy password.": {
+    "ja": "これはご自身のアカウントです。パスワードは telepy password で変更してください。",
+    "zh-TW": "這是你自己的帳號：請用 telepy password 改密碼。"
+  },
+  "The account is deleted in 7 days; until then nobody can sign up with that name.": {
+    "ja": "アカウントは 7 日後に削除されます。それまではその名前で誰も登録できません。",
+    "zh-TW": "這個帳號 7 天後刪除；在那之前沒有人能用這個名稱註冊。"
+  },
+  "The authenticator app is already on. To move it to another phone: telepy mfa totp remove, then telepy mfa totp add.": {
+    "ja": "認証アプリはすでにオンです。別のスマートフォンに移すには：telepy mfa totp remove の後に telepy mfa totp add。",
+    "zh-TW": "驗證器 App 已經開啟了。要換到另一支手機：先 telepy mfa totp remove，再 telepy mfa totp add。"
+  },
+  "The authenticator app is off.": {
+    "ja": "認証アプリをオフにしました。",
+    "zh-TW": "驗證器 App 已關閉。"
+  },
+  "The authenticator app is on: signing in to Telepy now asks for a code from it.": {
+    "ja": "認証アプリがオンになりました。これから Telepy へのサインインではアプリのコードを尋ねます。",
+    "zh-TW": "驗證器 App 開啟了：之後登入 Telepy 都會要它上面的驗證碼。"
+  },
+  "The authenticator app isn't on; there is nothing to remove.": {
+    "ja": "認証アプリはオンになっていないので、削除するものはありません。",
+    "zh-TW": "驗證器 App 沒有開啟，沒有東西可以移除。"
+  },
+  "The folder {0} doesn't exist; --save-codes writes a new file into an existing folder.": {
+    "ja": "フォルダー {0} がありません。--save-codes は既存のフォルダーに新しいファイルを作ります。",
+    "zh-TW": "資料夾 {0} 不存在；--save-codes 只會在已經有的資料夾裡建立新檔。"
+  },
+  "The name": {
+    "ja": "名前",
+    "zh-TW": "名稱"
+  },
+  "The name {name} belongs to a declined sign-up for a few more days.": {
+    "ja": "名前 {name} は却下された登録申請のもので、あと数日はそのままです。",
+    "zh-TW": "名稱 {name} 屬於一筆被拒絕的註冊申請，還會保留幾天。"
+  },
+  "The new password breaks one of Telepy's password rules.": {
+    "ja": "新しいパスワードが Telepy のパスワードのルールに合っていません。",
+    "zh-TW": "新密碼不符合 Telepy 的某條密碼規則。"
+  },
+  "The password breaks one of Telepy's password rules.": {
+    "ja": "このパスワードは Telepy のパスワードのルールに合っていません。",
+    "zh-TW": "這個密碼不符合 Telepy 的某條密碼規則。"
+  },
+  "The password can't be the account name.": {
+    "ja": "パスワードをアカウント名と同じにはできません。",
+    "zh-TW": "密碼不能跟帳號名稱一樣。"
+  },
+  "The reset link works once, for {life} (until {until}). Telepy doesn't email it: send it to {whose} yourself, privately, since whoever opens it chooses the password.": {
+    "ja": "リセットリンクは 1 回だけ、{life}使えます（{until} まで）。Telepy はメールで送りません。開いた人がパスワードを決められるので、{whose} さんにご自身で個別に送ってください。",
+    "zh-TW": "重設連結只能用一次，效期 {life}（到 {until}）。Telepy 不會寄信：請你自己私下傳給 {whose}，因為打開連結的人就能設定密碼。"
+  },
+  "The reset link works once, for {life}. Telepy doesn't email it: send it to {whose} yourself, privately, since whoever opens it chooses the password.": {
+    "ja": "リセットリンクは 1 回だけ、{life}使えます。Telepy はメールで送りません。開いた人がパスワードを決められるので、{whose} さんにご自身で個別に送ってください。",
+    "zh-TW": "重設連結只能用一次，效期 {life}。Telepy 不會寄信：請你自己私下傳給 {whose}，因為打開連結的人就能設定密碼。"
+  },
+  "The setup link works once, for {life} (until {until}). Telepy doesn't email it: send it to {whose} yourself, privately, since whoever opens it chooses the password.": {
+    "ja": "設定リンクは 1 回だけ、{life}使えます（{until} まで）。Telepy はメールで送りません。開いた人がパスワードを決められるので、{whose} さんにご自身で個別に送ってください。",
+    "zh-TW": "設定連結只能用一次，效期 {life}（到 {until}）。Telepy 不會寄信：請你自己私下傳給 {whose}，因為打開連結的人就能設定密碼。"
+  },
+  "The setup link works once, for {life}. Telepy doesn't email it: send it to {whose} yourself, privately, since whoever opens it chooses the password.": {
+    "ja": "設定リンクは 1 回だけ、{life}使えます。Telepy はメールで送りません。開いた人がパスワードを決められるので、{whose} さんにご自身で個別に送ってください。",
+    "zh-TW": "設定連結只能用一次，效期 {life}。Telepy 不會寄信：請你自己私下傳給 {whose}，因為打開連結的人就能設定密碼。"
+  },
+  "The two passwords were different. Nothing was changed.": {
+    "ja": "2 回入力したパスワードが違います。何も変更していません。",
+    "zh-TW": "兩次打的密碼不一樣。什麼都沒改。"
+  },
+  "The two passwords were different. Once more:": {
+    "ja": "2 回入力したパスワードが違います。もう一度：",
+    "zh-TW": "兩次打的密碼不一樣。再來一次："
+  },
+  "There is already an account called {name}.": {
+    "ja": "{name} というアカウントはすでにあります。",
+    "zh-TW": "已經有叫 {name} 的帳號了。"
+  },
+  "There is no account called {name}. telepy admin users ls lists them.": {
+    "ja": "{name} というアカウントはありません。telepy admin users ls で一覧を表示できます。",
+    "zh-TW": "沒有叫 {name} 的帳號。telepy admin users ls 會列出所有帳號。"
+  },
+  "This is a tunnel token: it belongs to the tunnel \"{tunnel}\", not to a person, so it has no password or two-step sign-in of its own.\nSign in as yourself (telepy login <url>) to change yours.": {
+    "ja": "これはトンネルトークンです。人ではなくトンネル「{tunnel}」のものなので、独自のパスワードや 2 段階サインインはありません。\nご自身の設定を変えるには、ご自身でサインインしてください（telepy login <url>）。",
+    "zh-TW": "這是通道 token：它屬於通道「{tunnel}」而不是某個人，所以沒有自己的密碼或兩步驟登入。\n要改你自己的，請用你本人登入（telepy login <url>）。"
+  },
+  "This is your account's first second factor, so Telepy asks for your password to make sure it's you.": {
+    "ja": "これはこのアカウントの最初の 2 つ目の要素なので、本人確認のために Telepy がパスワードを尋ねます。",
+    "zh-TW": "這是你帳號的第一個第二因素，所以 Telepy 會問你的密碼來確認是你本人。"
+  },
+  "This telepy, your other CLI sign-ins and your API tokens stay signed in.": {
+    "ja": "この telepy、ほかの CLI のサインイン、API トークンはサインインしたままです。",
+    "zh-TW": "這個 telepy、你在其他地方的 CLI 登入和 API token 都維持登入。"
+  },
+  "To add a passkey on your phone instead, scan the QR code above with it.": {
+    "ja": "スマートフォンでパスキーを追加するには、上の QR コードをスマートフォンで読み取ってください。",
+    "zh-TW": "要改在手機上新增 passkey，用手機掃描上面的 QR code。"
+  },
+  "Too many wrong codes. Try again in 15 minutes.": {
+    "ja": "コードの間違いが多すぎます。15 分後にもう一度お試しください。",
+    "zh-TW": "打錯太多次驗證碼了。請 15 分鐘後再試。"
+  },
+  "Too many wrong passwords for this account from your address. Try again in {0}.": {
+    "ja": "このアドレスからこのアカウントへのパスワード間違いが多すぎます。{0}後にもう一度お試しください。",
+    "zh-TW": "從你的位址對這個帳號打錯太多次密碼了。請在 {0}後再試。"
+  },
+  "Type the key into your authenticator app by hand (or open the link on the phone):": {
+    "ja": "認証アプリにキーを手で入力してください（またはスマートフォンでリンクを開いてください）：",
+    "zh-TW": "在驗證器 App 裡手動輸入金鑰（或在手機上打開連結）："
+  },
+  "Use at least {0} characters.": {
+    "ja": "{0} 文字以上にしてください。",
+    "zh-TW": "至少要 {0} 個字元。"
+  },
+  "Use at most {0} characters.": {
+    "ja": "{0} 文字以内にしてください。",
+    "zh-TW": "最多 {0} 個字元。"
+  },
+  "WAITING FOR": {
+    "ja": "待機中",
+    "zh-TW": "等待中"
+  },
+  "WHEN": {
+    "ja": "日時",
+    "zh-TW": "時間"
+  },
+  "Waiting for the new passkey (Ctrl+C to stop)…": {
+    "ja": "新しいパスキーを待っています（Ctrl+C で中止）…",
+    "zh-TW": "正在等新的 passkey（按 Ctrl+C 停止）…"
+  },
+  "Your account confirms it's you with a passkey, which a terminal can't use. Type one of your recovery codes instead, or do this in the web app.": {
+    "ja": "このアカウントは本人確認にパスキーを使いますが、ターミナルではパスキーを使えません。代わりにリカバリーコードを 1 つ入力するか、Web アプリで操作してください。",
+    "zh-TW": "你的帳號用 passkey 確認身分，而終端機用不了 passkey。請改打一組復原碼，或到網頁上做這件事。"
+  },
+  "Your account has no Telepy password to confirm this with, so it can't be done from here.\nSet up two-step sign-in in the web app: Preferences → Security ({0}).": {
+    "ja": "このアカウントには確認に使える Telepy のパスワードがないため、ここではできません。\nWeb アプリで 2 段階サインインを設定してください：環境設定 → セキュリティ（{0}）。",
+    "zh-TW": "你的帳號沒有可以用來確認的 Telepy 密碼，所以這裡做不到。\n請到網頁設定兩步驟登入：偏好設定 → 安全性（{0}）。"
+  },
+  "Your account has no Telepy password to confirm this with, so the first second factor can't be set up from here.\nSet it up in the web app: Preferences → Security ({0}).": {
+    "ja": "このアカウントには確認に使える Telepy のパスワードがないため、最初の 2 つ目の要素はここでは設定できません。\nWeb アプリで設定してください：環境設定 → セキュリティ（{0}）。",
+    "zh-TW": "你的帳號沒有可以用來確認的 Telepy 密碼，所以第一個第二因素沒辦法在這裡設定。\n請到網頁設定：偏好設定 → 安全性（{0}）。"
+  },
+  "Your account has no Telepy password yet (it signs in another way, such as Google, single sign-on or a passkey).\nSet a first one in the web app, right after signing in: Preferences → Security ({web}).": {
+    "ja": "このアカウントにはまだ Telepy のパスワードがありません（Google、シングルサインオン、パスキーなど別の方法でサインインしています）。\n最初のパスワードは Web アプリでサインインした直後に設定してください：環境設定 → セキュリティ（{web}）。",
+    "zh-TW": "你的帳號還沒有 Telepy 密碼（它用別的方式登入，例如 Google、單一登入或 passkey）。\n請在網頁上剛登入後設定第一個密碼：偏好設定 → 安全性（{web}）。"
+  },
+  "Your account has no Telepy password yet, and a first one can only be set right after signing in to the web app.\nSet it there: Preferences → Security ({web}).": {
+    "ja": "このアカウントにはまだ Telepy のパスワードがなく、最初のパスワードは Web アプリでサインインした直後にしか設定できません。\nそちらで設定してください：環境設定 → セキュリティ（{web}）。",
+    "zh-TW": "你的帳號還沒有 Telepy 密碼，而第一個密碼只能在網頁上剛登入後設定。\n請到那裡設定：偏好設定 → 安全性（{web}）。"
+  },
+  "Your recovery codes are the ones you already have, so nothing was written to {path}. For a new set saved to a file: telepy mfa recovery-codes --save-codes {path}": {
+    "ja": "リカバリーコードは今お持ちのものなので、{path} には何も書き込んでいません。新しいセットをファイルに保存するには：telepy mfa recovery-codes --save-codes {path}",
+    "zh-TW": "你的復原碼還是原本那些，所以沒有寫入 {path}。要一組新的並存到檔案：telepy mfa recovery-codes --save-codes {path}"
+  },
+  "approval": {
+    "ja": "承認待ち",
+    "zh-TW": "等待核准"
+  },
+  "approve": {
+    "ja": "承認",
+    "zh-TW": "核准"
+  },
+  "as an administrator": {
+    "ja": "管理者として",
+    "zh-TW": "身分為管理員"
+  },
+  "authenticator app": {
+    "ja": "認証アプリ",
+    "zh-TW": "驗證器 App"
+  },
+  "cannot read the password from the terminal": {
+    "ja": "ターミナルからパスワードを読み取れません",
+    "zh-TW": "無法從終端機讀取密碼"
+  },
+  "decline": {
+    "ja": "却下",
+    "zh-TW": "拒絕"
+  },
+  "declined": {
+    "ja": "却下済み",
+    "zh-TW": "已拒絕"
+  },
+  "group {0}": {
+    "ja": "グループ {0}",
+    "zh-TW": "群組 {0}"
+  },
+  "groups {0}": {
+    "ja": "グループ {0}",
+    "zh-TW": "群組 {0}"
+  },
+  "key": {
+    "ja": "キー",
+    "zh-TW": "金鑰"
+  },
+  "link": {
+    "ja": "リンク",
+    "zh-TW": "連結"
+  },
+  "never signed in": {
+    "ja": "なし",
+    "zh-TW": "從未"
+  },
+  "no": {
+    "ja": "いいえ",
+    "zh-TW": "否"
+  },
+  "none": {
+    "ja": "なし",
+    "zh-TW": "沒有"
+  },
+  "none until two-step sign-in is on": {
+    "ja": "2 段階サインインをオンにするまでなし",
+    "zh-TW": "開啟兩步驟登入後才會有"
+  },
+  "off": {
+    "ja": "オフ",
+    "zh-TW": "關閉"
+  },
+  "on": {
+    "ja": "オン",
+    "zh-TW": "開啟"
+  },
+  "on since {0}": {
+    "ja": "{0}からオン",
+    "zh-TW": "從 {0} 開始開啟"
+  },
+  "passkeys": {
+    "ja": "パスキー",
+    "zh-TW": "passkey"
+  },
+  "recovery codes": {
+    "ja": "リカバリーコード",
+    "zh-TW": "復原碼"
+  },
+  "role {0}": {
+    "ja": "ロール {0}",
+    "zh-TW": "角色 {0}"
+  },
+  "roles {0}": {
+    "ja": "ロール {0}",
+    "zh-TW": "角色 {0}"
+  },
+  "setup link": {
+    "ja": "設定リンク",
+    "zh-TW": "設定連結"
+  },
+  "telepy admin users needs the browser sign-in of telepy login on your own computer, not a sign-in with a code, an API token or another app: a token copied out of a script, or a code someone was tricked into approving, must not be able to manage accounts. Run telepy login <url> --no-device on your own computer, or use the web app.": {
+    "ja": "telepy admin users には、ご自身のコンピューターでの telepy login のブラウザーサインインが必要です。コードによるサインイン、API トークン、ほかのアプリは使えません。スクリプトからコピーされたトークンや、だまされて承認されたコードでアカウントを管理できてはいけないためです。ご自身のコンピューターで telepy login <url> --no-device を実行するか、Web アプリを使ってください。",
+    "zh-TW": "telepy admin users 需要你在自己的電腦上用 telepy login 的瀏覽器登入，不能用代碼登入、API token 或其他 App：從腳本裡複製出來的 token、或有人被騙去核准的代碼，都不該能管理帳號。請在自己的電腦上執行 telepy login <url> --no-device，或改用網頁。"
+  },
+  "telepy mfa totp add sets one up again, on a new phone too.": {
+    "ja": "telepy mfa totp add でもう一度設定できます。新しいスマートフォンでも使えます。",
+    "zh-TW": "telepy mfa totp add 可以重新設定一個，換新手機也行。"
+  },
+  "telepy {command} needs a terminal: it asks for passwords and codes as it goes, and never takes them from arguments or a pipe.": {
+    "ja": "telepy {command} はターミナルで実行する必要があります。途中でパスワードやコードを尋ね、引数やパイプからは決して受け取りません。",
+    "zh-TW": "telepy {command} 需要在終端機裡執行：它會一路問你密碼和驗證碼，從不從參數或管線讀取。"
+  },
+  "their two-step sign-in was removed": {
+    "ja": "2 段階サインインを削除しました",
+    "zh-TW": "他的兩步驟登入已移除"
+  },
+  "time-based, 6 digits": {
+    "ja": "時間ベース、6 桁",
+    "zh-TW": "依時間產生，6 位數"
+  },
+  "two-step sign-in": {
+    "ja": "2 段階サインイン",
+    "zh-TW": "兩步驟登入"
+  },
+  "type": {
+    "ja": "種類",
+    "zh-TW": "類型"
+  },
+  "yes": {
+    "ja": "はい",
+    "zh-TW": "是"
+  },
+  "{0} Nothing was changed.": {
+    "ja": "{0}何も変更していません。",
+    "zh-TW": "{0}什麼都沒改。"
+  },
+  "{0} already exists, and telepy never overwrites it. Name a new file for --save-codes.": {
+    "ja": "{0} はすでにあり、telepy は上書きしません。--save-codes には新しいファイル名を指定してください。",
+    "zh-TW": "{0} 已經存在，telepy 不會覆寫它。請給 --save-codes 一個新的檔名。"
+  },
+  "{0} has a temporary password now, shown once below.": {
+    "ja": "{0} に仮パスワードを設定しました。下に一度だけ表示します。",
+    "zh-TW": "{0} 現在有臨時密碼了，只在下面顯示這一次。"
+  },
+  "{0} waiting. telepy admin users approve <name> lets one in; decline <name> turns it down.": {
+    "ja": "{0}が待機中です。telepy admin users approve <name> で受け入れ、decline <name> で却下します。",
+    "zh-TW": "{0}等待中。telepy admin users approve <name> 讓他加入；decline <name> 拒絕。"
+  },
+  "{0}: {msg}": {
+    "ja": "{0}：{msg}",
+    "zh-TW": "{0}：{msg}"
+  },
+  "{left} left": {
+    "ja": "残り {left} 個",
+    "zh-TW": "剩 {left} 組"
+  },
+  "{name} is waiting for approval under that name: telepy admin users approve {name}.": {
+    "ja": "{name} はその名前で承認待ちです：telepy admin users approve {name}。",
+    "zh-TW": "{name} 正用這個名稱等待核准：telepy admin users approve {name}。"
+  },
+  "{name} isn't waiting for approval: it is an account already.": {
+    "ja": "{name} は承認待ちではなく、すでにアカウントです。",
+    "zh-TW": "{name} 不是在等待核准：它已經是一個帳號了。"
+  },
+  "{name}'s account is disabled, so this is no use to them until an administrator enables it in the web app.": {
+    "ja": "{name} のアカウントは無効なので、管理者が Web アプリで有効にするまで使えません。",
+    "zh-TW": "{name} 的帳號已停用，要等管理員在網頁上啟用後這才有用。"
+  },
+  "{name}'s sign-in is managed by the identity provider, so Telepy doesn't set a password for it: reset it there.": {
+    "ja": "{name} のサインインは ID プロバイダーが管理しているため、Telepy ではパスワードを設定しません。そちらでリセットしてください。",
+    "zh-TW": "{name} 的登入由身分提供者管理，所以 Telepy 不替它設定密碼：請到那裡重設。"
+  },
+  "{name}'s sign-in is managed by {provider}, so Telepy doesn't set a password for it: reset it there.": {
+    "ja": "{name} のサインインは {provider} が管理しているため、Telepy ではパスワードを設定しません。そちらでリセットしてください。",
+    "zh-TW": "{name} 的登入由 {provider} 管理，所以 Telepy 不替它設定密碼：請到那裡重設。"
+  },
+  "{name}'s sign-up is still waiting for approval, so this is no use to them yet: telepy admin users approve {name}": {
+    "ja": "{name} の登録申請はまだ承認待ちなので、今は使えません：telepy admin users approve {name}",
+    "zh-TW": "{name} 的註冊申請還在等待核准，所以現在對他還沒有用：telepy admin users approve {name}"
+  },
+  "{name}'s sign-up isn't waiting any more: another administrator already approved or declined it.": {
+    "ja": "{name} の登録申請はもう待機していません。ほかの管理者がすでに承認または却下しました。",
+    "zh-TW": "{name} 的註冊申請已經不在等待了：另一位管理員已經核准或拒絕了它。"
+  },
+  "{name}'s sign-up was already declined; the account goes in a few days.": {
+    "ja": "{name} の登録申請はすでに却下されています。アカウントは数日で削除されます。",
+    "zh-TW": "{name} 的註冊申請已經被拒絕了；帳號過幾天就會刪除。"
+  },
+  "{name}'s sign-up was declined and the account goes in a few days, so this is no use to them.": {
+    "ja": "{name} の登録申請は却下され、アカウントは数日で削除されるため、これは使えません。",
+    "zh-TW": "{name} 的註冊申請已被拒絕，帳號過幾天就會刪除，所以這對他沒有用。"
+  },
+  "{name}, last used {0}": {
+    "ja": "{name}、最終使用 {0}",
+    "zh-TW": "{name}，上次使用：{0}"
+  },
+  "{name}, not used yet": {
+    "ja": "{name}、未使用",
+    "zh-TW": "{name}，還沒用過"
+  },
+  "{n} browsers were signed out": {
+    "ja": "ブラウザー {n} 件をサインアウトしました",
+    "zh-TW": "{n} 個瀏覽器已登出"
+  },
+  "{prompt}: ": {
+    "ja": "{prompt}：",
+    "zh-TW": "{prompt}："
+  },
+  "{waiting} waiting for approval (telepy admin users ls --pending)": {
+    "ja": "承認待ち {waiting} 件（telepy admin users ls --pending）",
+    "zh-TW": "{waiting} 筆等待核准（telepy admin users ls --pending）"
+  }
+}

@@ -1,1 +1,578 @@
-{}
+{
+  "\n  It is not UTF-8 text: open it in an editor, save it as UTF-8, and run this again.": {
+    "ja": "\n  UTF-8 のテキストではありません。エディターで開いて UTF-8 で保存し、もう一度実行してください。",
+    "zh-TW": "\n  它不是 UTF-8 文字檔：用編輯器打開、另存成 UTF-8，再執行一次。"
+  },
+  "\n  Your account may not do that: check whose the file and its folder are, and their permissions.": {
+    "ja": "\n  このアカウントには権限がありません。ファイルとフォルダーの所有者と権限を確認してください。",
+    "zh-TW": "\n  你的帳號沒有權限：看看這個檔案與它的資料夾是誰的、權限怎麼設。"
+  },
+  "\nOlder Telepy hosts for this server are in {place}: {0}.\n  [r] replace them with the new file (hosts it doesn't have stay)\n  [d] delete them all\n  [k] keep them as they are (the same names are left out of the new file)\nChoose (r): ": {
+    "ja": "\n{place} に、このサーバーの以前の Telepy ホストがあります：{0}。\n  [r] 新しいファイルで置き換える（新しいファイルにないホストは残ります）\n  [d] すべて削除する\n  [k] そのままにする（同じ名前のものは新しいファイルに入れません）\n選択（r）：",
+    "zh-TW": "\n{place} 裡有這台伺服器以前的 Telepy 主機：{0}。\n  [r] 用新檔取代它們（新檔沒有的主機會留著）\n  [d] 全部刪掉\n  [k] 維持原樣（同名的不會寫進新檔）\n請選擇（r）："
+  },
+  "\nWrite it to {0}? The current file is kept as {1}. [y/N] ": {
+    "ja": "\n{0} に書き込みますか？今のファイルは {1} として残ります。[y/N] ",
+    "zh-TW": "\n要寫入 {0} 嗎？目前的檔會留成 {1}。[y/N] "
+  },
+  "\n{shown} was edited by hand. Replace it? Your version is kept as {0} [y/N] ": {
+    "ja": "\n{shown} は手で編集されています。置き換えますか？あなたの版は {0} として残ります [y/N] ",
+    "zh-TW": "\n{shown} 被手動改過。要換掉嗎？你的版本會留成 {0} [y/N] "
+  },
+  "\"{other}\" isn't one of r, d or k, so the older hosts are kept.": {
+    "ja": "「{other}」は r、d、k のどれでもないので、以前のホストはそのままにします。",
+    "zh-TW": "「{other}」不是 r、d 或 k，所以舊的主機保留。"
+  },
+  "Added `Include {0}/*.conf` at the top of {1}, so ssh reads Telepy's hosts before your own `Host *` defaults.": {
+    "ja": "{1} の先頭に `Include {0}/*.conf` を追加しました。ssh はご自身の `Host *` の既定より先に Telepy のホストを読みます。",
+    "zh-TW": "已在 {1} 最上面加上 `Include {0}/*.conf`，讓 ssh 先讀 Telepy 的主機，再讀你自己的 `Host *` 預設。"
+  },
+  "Checked {0} names: ssh reads each one exactly as before.": {
+    "ja": "{0} 個の名前を確認しました：ssh はどれも以前とまったく同じように読みます。",
+    "zh-TW": "檢查了 {0} 個名稱：ssh 讀到的每一個都跟之前完全一樣。"
+  },
+  "Deleted {n} in {wheres}: {names}.": {
+    "ja": "{wheres} の{n}を削除しました：{names}。",
+    "zh-TW": "已刪除 {wheres} 裡的 {n}：{names}。"
+  },
+  "Every name tried for this server's block is already used in your ssh config ({server}, {0}…); nothing was changed.": {
+    "ja": "このサーバーのブロックに試した名前は、すべて ssh config で使われています（{server}、{0}…）。何も変更していません。",
+    "zh-TW": "這台伺服器區塊試過的名稱在你的 ssh config 裡都已經被用了（{server}、{0}…）；什麼都沒改。"
+  },
+  "Every name tried for this server's block is already used in {0}; nothing was changed.": {
+    "ja": "このサーバーのブロックに試した名前は、すべて {0} で使われています。何も変更していません。",
+    "zh-TW": "這台伺服器區塊試過的名稱在 {0} 裡都已經被用了；什麼都沒改。"
+  },
+  "Every tunnel you can use is already in {0}.": {
+    "ja": "使えるトンネルはすべて {0} に入っています。",
+    "zh-TW": "你能用的通道都已經在 {0} 裡了。"
+  },
+  "Host {pattern} instead of {0} (also applies to other names matching {pattern})": {
+    "ja": "{0} の代わりに Host {pattern}（{pattern} に一致するほかの名前にも適用されます）",
+    "zh-TW": "用 Host {pattern} 代替 {0}（也會套用到其他符合 {pattern} 的名稱）"
+  },
+  "Left out, older Telepy hosts of the same name are still in ~/.ssh/telepy.conf or ~/.ssh/config: {0}.": {
+    "ja": "~/.ssh/telepy.conf または ~/.ssh/config に同じ名前の以前の Telepy ホストがあるため、入れませんでした：{0}。",
+    "zh-TW": "沒寫進去，因為 ~/.ssh/telepy.conf 或 ~/.ssh/config 裡還有同名的舊 Telepy 主機：{0}。"
+  },
+  "Left out, the name is already used in your ssh config or by another Telepy server: {0}. Set a name prefix for this server (web: SSH config dialog, or ssh_alias_prefix in your settings) and run this again.": {
+    "ja": "名前が ssh config かほかの Telepy サーバーで使われているため、入れませんでした：{0}。このサーバーに名前の接頭辞を設定して（Web の SSH config ダイアログ、または設定の ssh_alias_prefix）、もう一度実行してください。",
+    "zh-TW": "沒寫進去，因為名稱已經被你的 ssh config 或另一台 Telepy 伺服器用了：{0}。請替這台伺服器設定名稱前綴（網頁的 SSH config 對話框，或設定裡的 ssh_alias_prefix），再執行一次。"
+  },
+  "Left out, the name is already used in {0}: {1}.": {
+    "ja": "{0} で名前が使われているため、入れませんでした：{1}。",
+    "zh-TW": "沒寫進去，因為名稱在 {0} 裡已經被用了：{1}。"
+  },
+  "Name the tunnels to install, or pass --all.": {
+    "ja": "インストールするトンネルを指定するか、--all を付けてください。",
+    "zh-TW": "請指定要安裝的通道，或加上 --all。"
+  },
+  "Name the tunnels to remove, or pass --all.": {
+    "ja": "削除するトンネルを指定するか、--all を付けてください。",
+    "zh-TW": "請指定要移除的通道，或加上 --all。"
+  },
+  "No host in {shown} says it is {name}'s (an older server's blocks don't), so only its line in the header goes. `telepy config update` rewrites the file.": {
+    "ja": "{shown} には {name} のものだと示すホストがないため（以前のサーバーのブロックには示されません）、ヘッダーの行だけを削除します。`telepy config update` でファイルを書き直せます。",
+    "zh-TW": "{shown} 裡沒有主機標明是 {name} 的（舊伺服器的區塊沒有標），所以只拿掉檔頭裡它那一行。`telepy config update` 會重寫這個檔。"
+  },
+  "No longer in Telepy, so left out: {0} (deleted, or no longer shared with you).": {
+    "ja": "Telepy にもうないため、入れませんでした：{0}（削除されたか、共有されなくなりました）。",
+    "zh-TW": "Telepy 裡已經沒有，所以沒寫進去：{0}（已刪除，或不再分享給你）。"
+  },
+  "None of these tunnels has an account you can use.": {
+    "ja": "これらのトンネルには使えるアカウントがありません。",
+    "zh-TW": "這些通道都沒有你能用的帳號。"
+  },
+  "Not written, the name is taken by another tunnel: {0}. Rename one of the tunnels to reach both with plain ssh (`telepy ssh <tunnel>` reaches either).": {
+    "ja": "名前がほかのトンネルで使われているため、書き込みませんでした：{0}。普通の ssh で両方に接続するには、どちらかのトンネルの名前を変えてください（`telepy ssh <tunnel>` ならどちらにも接続できます）。",
+    "zh-TW": "沒寫入，因為名稱被另一條通道用了：{0}。要用一般的 ssh 連到兩條，請把其中一條改名（`telepy ssh <tunnel>` 兩條都連得到）。"
+  },
+  "Not written.": {
+    "ja": "書き込んでいません。",
+    "zh-TW": "沒有寫入。"
+  },
+  "Nothing to remove: telepy hasn't put this server's hosts in {shown}.": {
+    "ja": "削除するものはありません：telepy はこのサーバーのホストを {shown} に入れていません。",
+    "zh-TW": "沒有東西要移除：telepy 沒有把這台伺服器的主機放進 {shown}。"
+  },
+  "Nothing to update: telepy hasn't put this server's hosts in {0} yet.": {
+    "ja": "更新するものはありません：telepy はまだこのサーバーのホストを {0} に入れていません。",
+    "zh-TW": "沒有東西要更新：telepy 還沒把這台伺服器的主機放進 {0}。"
+  },
+  "Nothing was changed.": {
+    "ja": "何も変更していません。",
+    "zh-TW": "什麼都沒改。"
+  },
+  "Nothing was written: every name is already used in {0} ({1}).": {
+    "ja": "何も書き込んでいません：どの名前も {0} で使われています（{1}）。",
+    "zh-TW": "什麼都沒寫入：每個名稱在 {0} 裡都已經被用了（{1}）。"
+  },
+  "Removed {0} from {shown}.": {
+    "ja": "{shown} から {0} を削除しました。",
+    "zh-TW": "已從 {shown} 移除 {0}。"
+  },
+  "Removed {0}; nothing was left, so {shown} is gone too.": {
+    "ja": "{0} を削除しました。何も残らないので、{shown} も削除しました。",
+    "zh-TW": "已移除 {0}；什麼都不剩了，所以 {shown} 也刪掉了。"
+  },
+  "Removed {shown} ({0}). `telepy config install` puts it back.": {
+    "ja": "{shown} を削除しました（{0}）。`telepy config install` で元に戻せます。",
+    "zh-TW": "已移除 {shown}（{0}）。`telepy config install` 可以放回去。"
+  },
+  "Replaced {n} in {wheres}: {names}.": {
+    "ja": "{wheres} の{n}を置き換えました：{names}。",
+    "zh-TW": "已取代 {wheres} 裡的 {n}：{names}。"
+  },
+  "Run `telepy config install --all` (or name the tunnels) first.": {
+    "ja": "先に `telepy config install --all` を実行してください（またはトンネルを指定してください）。",
+    "zh-TW": "請先執行 `telepy config install --all`（或指定通道）。"
+  },
+  "Run `telepy config install --all`: it takes over the blocks in ~/.ssh/telepy.conf after asking.": {
+    "ja": "`telepy config install --all` を実行してください。確認のうえ、~/.ssh/telepy.conf のブロックを引き継ぎます。",
+    "zh-TW": "請執行 `telepy config install --all`：它會先問過你，再接手 ~/.ssh/telepy.conf 裡的區塊。"
+  },
+  "Run `telepy config update` in a terminal to replace it (your version is kept as .bak), and put your own settings in ~/.ssh/config.": {
+    "ja": "ターミナルで `telepy config update` を実行すると置き換えられます（あなたの版は .bak として残ります）。ご自身の設定は ~/.ssh/config に書いてください。",
+    "zh-TW": "在終端機裡執行 `telepy config update` 就能換掉它（你的版本會留成 .bak），你自己的設定請放在 ~/.ssh/config。"
+  },
+  "Run again with --yes to write it (the current file is kept as {0}).": {
+    "ja": "書き込むには --yes を付けてもう一度実行してください（今のファイルは {0} として残ります）。",
+    "zh-TW": "加上 --yes 再執行一次就會寫入（目前的檔會留成 {0}）。"
+  },
+  "Run this in a terminal to replace or delete them, or add --take-over.": {
+    "ja": "置き換えか削除をするにはターミナルで実行するか、--take-over を付けてください。",
+    "zh-TW": "在終端機裡執行這個指令就能取代或刪掉它們，或加上 --take-over。"
+  },
+  "Take tunnels out of your ssh config": {
+    "ja": "ssh config からトンネルを取り出す",
+    "zh-TW": "從你的 ssh config 拿掉通道"
+  },
+  "Telepy's answer about your account has no id; try again, or update telepy (`telepy update`).": {
+    "ja": "Telepy のアカウント情報の応答に id がありません。もう一度試すか、telepy を更新してください（`telepy update`）。",
+    "zh-TW": "Telepy 關於你帳號的回應裡沒有 id；請再試一次，或更新 telepy（`telepy update`）。"
+  },
+  "Telepy's answer for {name} has a block for {0} that isn't this tunnel's; nothing was changed. Try again, or update telepy (`telepy update`).": {
+    "ja": "{name} についての Telepy の応答に、このトンネルのものではない {0} のブロックがあります。何も変更していません。もう一度試すか、telepy を更新してください（`telepy update`）。",
+    "zh-TW": "Telepy 對 {name} 的回應裡有 {0} 的區塊，但它不是這條通道的；什麼都沒改。請再試一次，或更新 telepy（`telepy update`）。"
+  },
+  "Telepy's answer for {name} has no account list; nothing was changed. Try again, or update telepy (`telepy update`).": {
+    "ja": "{name} についての Telepy の応答にアカウントの一覧がありません。何も変更していません。もう一度試すか、telepy を更新してください（`telepy update`）。",
+    "zh-TW": "Telepy 對 {name} 的回應裡沒有帳號清單；什麼都沒改。請再試一次，或更新 telepy（`telepy update`）。"
+  },
+  "Telepy's answer for {name} has no block for the server itself; nothing was changed. Try again, or update telepy (`telepy update`).": {
+    "ja": "{name} についての Telepy の応答にサーバー自身のブロックがありません。何も変更していません。もう一度試すか、telepy を更新してください（`telepy update`）。",
+    "zh-TW": "Telepy 對 {name} 的回應裡沒有伺服器本身的區塊；什麼都沒改。請再試一次，或更新 telepy（`telepy update`）。"
+  },
+  "Telepy's answer for {name} is not an ssh config; nothing was changed. Try again, or update telepy (`telepy update`).": {
+    "ja": "{name} についての Telepy の応答は ssh config ではありません。何も変更していません。もう一度試すか、telepy を更新してください（`telepy update`）。",
+    "zh-TW": "Telepy 對 {name} 的回應不是 ssh config；什麼都沒改。請再試一次，或更新 telepy（`telepy update`）。"
+  },
+  "Telepy's answer for {name} lists accounts but no block for any of them; nothing was changed. Try again, or update telepy (`telepy update`).": {
+    "ja": "{name} についての Telepy の応答にはアカウントがありますが、どのブロックもありません。何も変更していません。もう一度試すか、telepy を更新してください（`telepy update`）。",
+    "zh-TW": "Telepy 對 {name} 的回應列了帳號，卻一個區塊都沒有；什麼都沒改。請再試一次，或更新 telepy（`telepy update`）。"
+  },
+  "Telepy's answer for {name} lists {a} but has no block for it; nothing was changed. Try again, or update telepy (`telepy update`).": {
+    "ja": "{name} についての Telepy の応答には {a} がありますが、そのブロックがありません。何も変更していません。もう一度試すか、telepy を更新してください（`telepy update`）。",
+    "zh-TW": "Telepy 對 {name} 的回應列了 {a}，卻沒有它的區塊；什麼都沒改。請再試一次，或更新 telepy（`telepy update`）。"
+  },
+  "Telepy's answer gave a block for {a} that doesn't go through the server's own block; nothing was changed. Try again, or update telepy (`telepy update`).": {
+    "ja": "Telepy の応答の {a} のブロックがサーバー自身のブロックを経由していません。何も変更していません。もう一度試すか、telepy を更新してください（`telepy update`）。",
+    "zh-TW": "Telepy 的回應給的 {a} 區塊沒有經過伺服器自己的區塊；什麼都沒改。請再試一次，或更新 telepy（`telepy update`）。"
+  },
+  "Telepy's tunnel list has an entry without an id ({0}); nothing was changed. Try again, or update telepy (`telepy update`).": {
+    "ja": "Telepy のトンネル一覧に id のない項目があります（{0}）。何も変更していません。もう一度試すか、telepy を更新してください（`telepy update`）。",
+    "zh-TW": "Telepy 的通道清單裡有一筆沒有 id（{0}）；什麼都沒改。請再試一次，或更新 telepy（`telepy update`）。"
+  },
+  "Telepy's tunnel list has an entry without an id ({name}); nothing was changed.": {
+    "ja": "Telepy のトンネル一覧に id のない項目があります（{name}）。何も変更していません。",
+    "zh-TW": "Telepy 的通道清單裡有一筆沒有 id（{name}）；什麼都沒改。"
+  },
+  "The SSH config editor in Telepy (SSH config editor in the sidebar) offers one-click fixes for these.": {
+    "ja": "Telepy の SSH config エディター（サイドバーの SSH config エディター）で、これらをワンクリックで直せます。",
+    "zh-TW": "Telepy 的 SSH config 編輯器（側邊欄的 SSH config 編輯器）可以一鍵修正這些。"
+  },
+  "The files your ssh config includes changed while telepy was working; nothing more was written. Run this again.": {
+    "ja": "telepy の処理中に、ssh config が読み込むファイルが変更されたため、それ以上は書き込んでいません。もう一度実行してください。",
+    "zh-TW": "telepy 執行期間，你的 ssh config 引入的檔案被改動了；之後的都沒有寫入。請再執行一次。"
+  },
+  "The files your ssh config includes changed while telepy was working; nothing was written. Run this again.": {
+    "ja": "telepy の処理中に、ssh config が読み込むファイルが変更されたため、何も書き込んでいません。もう一度実行してください。",
+    "zh-TW": "telepy 執行期間，你的 ssh config 引入的檔案被改動了；什麼都沒寫入。請再執行一次。"
+  },
+  "The final check found a difference for {0}, so nothing was changed. Please report this config.": {
+    "ja": "最後の確認で {0} に違いが見つかったため、何も変更していません。この設定を報告してください。",
+    "zh-TW": "最後的檢查發現 {0} 有差異，所以什麼都沒改。請回報這份設定。"
+  },
+  "There are no tunnels you can use.": {
+    "ja": "使えるトンネルがありません。",
+    "zh-TW": "沒有你能用的通道。"
+  },
+  "They reach Telepy on its SSH port, and through its web port when that doesn't answer (carried by telepy).": {
+    "ja": "Telepy へは SSH ポートで接続し、応答がないときは Web ポート経由で接続します（telepy が中継）。",
+    "zh-TW": "它們透過 SSH port 連到 Telepy，沒有回應時改走網頁 port（由 telepy 轉送）。"
+  },
+  "They reach Telepy only on its SSH port.": {
+    "ja": "Telepy へは SSH ポートでのみ接続します。",
+    "zh-TW": "它們只透過 SSH port 連到 Telepy。"
+  },
+  "They reach Telepy only through its web port (carried by telepy).": {
+    "ja": "Telepy へは Web ポート経由でのみ接続します（telepy が中継）。",
+    "zh-TW": "它們只透過網頁 port 連到 Telepy（由 telepy 轉送）。"
+  },
+  "This Telepy server is too old to be reached through its web port; leave out --via web.": {
+    "ja": "この Telepy サーバーは古いため、Web ポート経由では接続できません。--via web を外してください。",
+    "zh-TW": "這台 Telepy 伺服器太舊，無法透過網頁 port 連線；請拿掉 --via web。"
+  },
+  "This Telepy server is too old to keep the accounts chosen for {0}; update the server, or install the tunnel without @account.": {
+    "ja": "この Telepy サーバーは古いため、{0} に選んだアカウントを保てません。サーバーを更新するか、@account を付けずにトンネルをインストールしてください。",
+    "zh-TW": "這台 Telepy 伺服器太舊，記不住 {0} 選的帳號；請更新伺服器，或安裝通道時不加 @account。"
+  },
+  "This sign-in is limited to some tunnels, so Telepy can't tell a deleted tunnel from one outside the limit, and telepy won't keep a file it might empty by mistake.\nSign in without a tunnel limit (`telepy login`), or write the blocks into a file of your own: telepy config install <tunnel> --file ~/.ssh/config": {
+    "ja": "このサインインは一部のトンネルに限定されているため、Telepy は削除されたトンネルと範囲外のトンネルを区別できません。誤って空にするかもしれないファイルを telepy は管理しません。\nトンネルの限定なしでサインインするか（`telepy login`）、ブロックをご自身のファイルに書き込んでください：telepy config install <tunnel> --file ~/.ssh/config",
+    "zh-TW": "這次登入只限定某些通道，所以 Telepy 分不出通道是被刪了、還是在限定範圍之外，telepy 不會維護一份可能誤刪成空的檔案。\n請用沒有通道限制的方式登入（`telepy login`），或把區塊寫進你自己的檔案：telepy config install <tunnel> --file ~/.ssh/config"
+  },
+  "Updated {shown}:": {
+    "ja": "{shown} を更新しました：",
+    "zh-TW": "已更新 {shown}："
+  },
+  "What changed": {
+    "ja": "変更点",
+    "zh-TW": "改了什麼"
+  },
+  "Worth a look": {
+    "ja": "確認したほうがよいもの",
+    "zh-TW": "值得看一下"
+  },
+  "Wrote {0} ({1} -> {2} lines); the previous version is {3}.": {
+    "ja": "{0} に書き込みました（{1} -> {2} 行）。以前の版は {3} です。",
+    "zh-TW": "已寫入 {0}（{1} -> {2} 行）；之前的版本是 {3}。"
+  },
+  "Wrote {0} to {1}: {2}. Connect with: ssh {3}": {
+    "ja": "{1} に{0}を書き込みました：{2}。接続するには：ssh {3}",
+    "zh-TW": "已把 {0}寫進 {1}：{2}。連線方式：ssh {3}"
+  },
+  "Wrote {0} to {shown}: {1}. Connect with: ssh {2}": {
+    "ja": "{shown} に{0}を書き込みました：{1}。接続するには：ssh {2}",
+    "zh-TW": "已把 {0}寫進 {shown}：{1}。連線方式：ssh {2}"
+  },
+  "You chose to keep them; run this again and choose r or d to move them, or add --take-over.": {
+    "ja": "そのままにすることを選びました。移すにはもう一度実行して r か d を選ぶか、--take-over を付けてください。",
+    "zh-TW": "你選了保留它們；要搬過來請再執行一次並選 r 或 d，或加上 --take-over。"
+  },
+  "`telepy config install --all` puts in every tunnel you can use, and `telepy config update` then adds new ones.": {
+    "ja": "`telepy config install --all` で使えるすべてのトンネルを入れ、その後は `telepy config update` で新しいものが追加されます。",
+    "zh-TW": "`telepy config install --all` 會放進你能用的每條通道，之後 `telepy config update` 會再加入新的。"
+  },
+  "`telepy config update` brings it up to date with Telepy.": {
+    "ja": "`telepy config update` で Telepy と同じ内容に更新できます。",
+    "zh-TW": "`telepy config update` 會讓它跟 Telepy 保持一致。"
+  },
+  "`telepy config update` leaves it out from now on; `telepy config install <tunnel>` brings it back.": {
+    "ja": "今後 `telepy config update` はこれを入れません。`telepy config install <tunnel>` で戻せます。",
+    "zh-TW": "之後 `telepy config update` 不會再放進它；`telepy config install <tunnel>` 可以把它放回來。"
+  },
+  "`telepy config update` leaves them out from now on; `telepy config install <tunnel>` brings them back.": {
+    "ja": "今後 `telepy config update` はこれらを入れません。`telepy config install <tunnel>` で戻せます。",
+    "zh-TW": "之後 `telepy config update` 不會再放進它們；`telepy config install <tunnel>` 可以把它們放回來。"
+  },
+  "a tunnel line has no accounts": {
+    "ja": "tunnel の行にアカウントがないものがあります",
+    "zh-TW": "有一行 tunnel 沒有帳號"
+  },
+  "a tunnel line has no id": {
+    "ja": "tunnel の行に id がないものがあります",
+    "zh-TW": "有一行 tunnel 沒有 id"
+  },
+  "added": {
+    "ja": "追加",
+    "zh-TW": "已新增"
+  },
+  "an exclude line has no id": {
+    "ja": "exclude の行に id がないものがあります",
+    "zh-TW": "有一行 exclude 沒有 id"
+  },
+  "can't list {0}: {e}\n  Check that you may read that folder.": {
+    "ja": "{0} の一覧を取得できません：{e}\n  そのフォルダーを読む権限があるか確認してください。",
+    "zh-TW": "無法列出 {0}：{e}\n  請確認你有權限讀取那個資料夾。"
+  },
+  "can't list {0}: {e}; nothing was changed\n  Check that you may read that folder.": {
+    "ja": "{0} の一覧を取得できません：{e}。何も変更していません\n  そのフォルダーを読む権限があるか確認してください。",
+    "zh-TW": "無法列出 {0}：{e}；什麼都沒改\n  請確認你有權限讀取那個資料夾。"
+  },
+  "can't read {0}: {e}; nothing was changed": {
+    "ja": "{0} を読み込めません：{e}。何も変更していません",
+    "zh-TW": "讀不到 {0}：{e}；什麼都沒改"
+  },
+  "can't write {0}: {e}": {
+    "ja": "{0} に書き込めません：{e}",
+    "zh-TW": "寫不進 {0}：{e}"
+  },
+  "changed": {
+    "ja": "変更",
+    "zh-TW": "已更改"
+  },
+  "gone: {0}": {
+    "ja": "削除済み：{0}",
+    "zh-TW": "不在了：{0}"
+  },
+  "it is tried first again after {0}": {
+    "ja": "{0} 以降はまたそちらを先に試します",
+    "zh-TW": "{0} 之後會再先試它"
+  },
+  "left to the older host of the same name in ~/.ssh/telepy.conf or ~/.ssh/config": {
+    "ja": "~/.ssh/telepy.conf または ~/.ssh/config にある同じ名前の以前のホストに任せました",
+    "zh-TW": "交給 ~/.ssh/telepy.conf 或 ~/.ssh/config 裡同名的舊主機"
+  },
+  "line {n} can't be read (an unclosed quote?); its block is left alone": {
+    "ja": "{n} 行目を読めません（引用符が閉じていない？）。そのブロックはそのままにします",
+    "zh-TW": "第 {n} 行讀不懂（引號沒有關？）；它的區塊維持原樣"
+  },
+  "line {n}: ssh ignores {key}, an option it no longer supports": {
+    "ja": "{n} 行目：{key} はもうサポートされていないオプションなので、ssh は無視します",
+    "zh-TW": "第 {n} 行：ssh 會忽略 {key}，它已經不支援這個選項"
+  },
+  "line {n}: {key} is not an OpenSSH option; ssh refuses the whole file unless IgnoreUnknown lists it": {
+    "ja": "{n} 行目：{key} は OpenSSH のオプションではありません。IgnoreUnknown に書かれていない限り、ssh はファイル全体を拒否します",
+    "zh-TW": "第 {n} 行：{key} 不是 OpenSSH 的選項；除非 IgnoreUnknown 列了它，否則 ssh 會拒絕整個檔"
+  },
+  "line {n}: {key} is set again in the same block (Host {host}); removed, ssh only reads the first": {
+    "ja": "{n} 行目：{key} が同じブロック（Host {host}）で再び設定されています。削除しました（ssh は最初のものだけを読みます）",
+    "zh-TW": "第 {n} 行：{key} 在同一個區塊（Host {host}）裡又設了一次；已移除，ssh 只讀第一個"
+  },
+  "line {n}: {key} repeats what line {by} already gives Host {host}; removed": {
+    "ja": "{n} 行目：{key} は {by} 行目が Host {host} にすでに設定しているものと同じです。削除しました",
+    "zh-TW": "第 {n} 行：{key} 重複了第 {by} 行已經給 Host {host} 的設定；已移除"
+  },
+  "line {n}: {key} {value} (Host {host}) never takes effect: line {by} already sets {winner}": {
+    "ja": "{n} 行目：{key} {value}（Host {host}）は効きません。{by} 行目ですでに {winner} が設定されています",
+    "zh-TW": "第 {n} 行：{key} {value}（Host {host}）永遠不會生效：第 {by} 行已經設成 {winner}"
+  },
+  "new: {0}": {
+    "ja": "新規：{0}",
+    "zh-TW": "新的：{0}"
+  },
+  "no scope line": {
+    "ja": "scope の行がありません",
+    "zh-TW": "沒有 scope 這一行"
+  },
+  "no server line": {
+    "ja": "server の行がありません",
+    "zh-TW": "沒有 server 這一行"
+  },
+  "no user line": {
+    "ja": "user の行がありません",
+    "zh-TW": "沒有 user 這一行"
+  },
+  "no via line": {
+    "ja": "via の行がありません",
+    "zh-TW": "沒有 via 這一行"
+  },
+  "on its SSH port, and through its web port when that doesn't answer (carried by telepy)": {
+    "ja": "SSH ポート、応答がないときは Web ポート経由（telepy が中継）",
+    "zh-TW": "走 SSH port，沒有回應時改走網頁 port（由 telepy 轉送）"
+  },
+  "only on its SSH port": {
+    "ja": "SSH ポートのみ",
+    "zh-TW": "只走 SSH port"
+  },
+  "only through its web port (carried by telepy)": {
+    "ja": "Web ポート経由のみ（telepy が中継）",
+    "zh-TW": "只透過網頁 port（由 telepy 轉送）"
+  },
+  "reading {0}": {
+    "ja": "{0} の読み込み中",
+    "zh-TW": "讀取 {0} 時"
+  },
+  "removed with telepy config remove": {
+    "ja": "telepy config remove で削除",
+    "zh-TW": "已用 telepy config remove 移除"
+  },
+  "removed: that account is no longer yours": {
+    "ja": "削除：そのアカウントはもうあなたのものではありません",
+    "zh-TW": "已移除：那個帳號已經不是你的了"
+  },
+  "removed: the name is taken elsewhere": {
+    "ja": "削除：名前がほかで使われています",
+    "zh-TW": "已移除：名稱在別處被用掉了"
+  },
+  "removed: the tunnel is gone, or no longer shared with you": {
+    "ja": "削除：トンネルがなくなったか、共有されなくなりました",
+    "zh-TW": "已移除：通道已經不在，或不再分享給你"
+  },
+  "renamed from {from}": {
+    "ja": "{from} から名前を変更",
+    "zh-TW": "由 {from} 改名"
+  },
+  "renamed: {0}": {
+    "ja": "名前変更：{0}",
+    "zh-TW": "改名：{0}"
+  },
+  "run `telepy config update`": {
+    "ja": "`telepy config update` を実行してください",
+    "zh-TW": "請執行 `telepy config update`"
+  },
+  "telepy config fallback is gone: Telepy's SSH port is tried first and its web port when that doesn't answer, by itself. To keep to one port, run `telepy config install --via ssh` or `--via web` (or give `telepy ssh` the same flag). {0}": {
+    "ja": "telepy config fallback はなくなりました：Telepy の SSH ポートを先に試し、応答がないときは自動で Web ポートを使います。1 つのポートだけにするには `telepy config install --via ssh` か `--via web` を実行してください（`telepy ssh` にも同じフラグを付けられます）。{0}",
+    "zh-TW": "telepy config fallback 已經拿掉了：現在會自動先試 Telepy 的 SSH port，沒有回應時再走網頁 port。要固定只用一個 port，請執行 `telepy config install --via ssh` 或 `--via web`（或給 `telepy ssh` 同樣的旗標）。{0}"
+  },
+  "the SSH port {tcp} (the web port only when it doesn't answer)": {
+    "ja": "SSH ポート {tcp}（応答がないときだけ Web ポート）",
+    "zh-TW": "SSH port {tcp}（沒有回應時才走網頁 port）"
+  },
+  "the user line has no id": {
+    "ja": "user の行に id がありません",
+    "zh-TW": "user 這一行沒有 id"
+  },
+  "the way to Telepy changed": {
+    "ja": "Telepy への接続方法が変わりました",
+    "zh-TW": "連到 Telepy 的方式變了"
+  },
+  "the web port: the SSH port {tcp} didn't answer at {0}": {
+    "ja": "Web ポート：SSH ポート {tcp} が {0} に応答しませんでした",
+    "zh-TW": "網頁 port：SSH port {tcp} 在 {0} 沒有回應"
+  },
+  "writing {0}": {
+    "ja": "{0} の書き込み中",
+    "zh-TW": "寫入 {0} 時"
+  },
+  "{0} (gone from Telepy)": {
+    "ja": "{0}（Telepy にはもうありません）",
+    "zh-TW": "{0}（Telepy 裡已經沒有）"
+  },
+  "{0} (id {1}) can't be written on a command line without reading as another tunnel in {shown}; nothing was changed.": {
+    "ja": "{0}（id {1}）は、{shown} の別のトンネルと取り違えずにコマンドラインに書けません。何も変更していません。",
+    "zh-TW": "{0}（id {1}）沒辦法寫在指令列上而不被當成 {shown} 裡的另一條通道；什麼都沒改。"
+  },
+  "{0} (kept as {1})": {
+    "ja": "{0}（{1} として保存）",
+    "zh-TW": "{0}（留成 {1}）"
+  },
+  "{0} ({name}; {1} has it)": {
+    "ja": "{0}（{name}、{1} が使用中）",
+    "zh-TW": "{0}（{name}；{1} 已經用了）"
+  },
+  "{0} changed while telepy was working; nothing more was written. Run this again.": {
+    "ja": "telepy の処理中に {0} が変更されたため、それ以上は書き込んでいません。もう一度実行してください。",
+    "zh-TW": "telepy 執行期間 {0} 被改動了；之後的都沒有寫入。請再執行一次。"
+  },
+  "{0} doesn't include {1}/*.conf yet, so ssh doesn't read the file.": {
+    "ja": "{0} にはまだ {1}/*.conf の Include がないため、ssh はこのファイルを読みません。",
+    "zh-TW": "{0} 還沒有 Include {1}/*.conf，所以 ssh 不會讀這個檔。"
+  },
+  "{0} is a file `telepy config install` keeps itself; leave out --file to update it.": {
+    "ja": "{0} は `telepy config install` が自分で管理するファイルです。更新するには --file を外してください。",
+    "zh-TW": "{0} 是 `telepy config install` 自己維護的檔；要更新它請拿掉 --file。"
+  },
+  "{0} is a link to a file that isn't there; nothing was changed\n  Put the file it points to in place, or remove the link.": {
+    "ja": "{0} は存在しないファイルへのリンクです。何も変更していません\n  リンク先のファイルを用意するか、リンクを削除してください。",
+    "zh-TW": "{0} 是指向不存在檔案的連結；什麼都沒改\n  請把它指向的檔案放好，或刪掉這個連結。"
+  },
+  "{0} is a link to a file that isn't there; nothing was written\n  Put the file it points to in place, or remove the link.": {
+    "ja": "{0} は存在しないファイルへのリンクです。何も書き込んでいません\n  リンク先のファイルを用意するか、リンクを削除してください。",
+    "zh-TW": "{0} 是指向不存在檔案的連結；什麼都沒寫入\n  請把它指向的檔案放好，或刪掉這個連結。"
+  },
+  "{0} is written by `telepy config install` and kept current by `telepy config update`; there is nothing to simplify by hand.": {
+    "ja": "{0} は `telepy config install` が書き、`telepy config update` が最新に保つファイルです。手で簡単にするものはありません。",
+    "zh-TW": "{0} 是 `telepy config install` 寫的，由 `telepy config update` 保持最新；沒有需要手動簡化的。"
+  },
+  "{0} written once for {1} ({removed} lines moved into one block)": {
+    "ja": "{0} を {1} に 1 回だけ書きました（{removed} 行をブロック 1 つにまとめました）",
+    "zh-TW": "{0} 對 {1} 只寫一次（{removed} 行移進一個區塊）"
+  },
+  "{0} written once for {1} ({removed} lines moved into one telepy shared block)": {
+    "ja": "{0} を {1} に 1 回だけ書きました（{removed} 行を telepy の共有ブロック 1 つにまとめました）",
+    "zh-TW": "{0} 對 {1} 只寫一次（{removed} 行移進一個 telepy 共用區塊）"
+  },
+  "{0}: nothing to simplify.": {
+    "ja": "{0}：簡単にできるものはありません。",
+    "zh-TW": "{0}：沒有可以簡化的。"
+  },
+  "{0}: {1} -> {2} lines ({3} -> {4} settings)": {
+    "ja": "{0}：{1} -> {2} 行（設定 {3} -> {4} 件）",
+    "zh-TW": "{0}：{1} -> {2} 行（{3} -> {4} 項設定）"
+  },
+  "{0}: {lost} of the accounts chosen for it are no longer yours.": {
+    "ja": "{0}：選んだアカウントのうち {lost} 件はもうあなたのものではありません。",
+    "zh-TW": "{0}：選的帳號裡有 {lost} 個已經不是你的了。"
+  },
+  "{name} ({0})": {
+    "ja": "{name}（{0}）",
+    "zh-TW": "{name}（{0}）"
+  },
+  "{name} has no account {acc} you can use.": {
+    "ja": "{name} には使えるアカウント {acc} がありません。",
+    "zh-TW": "{name} 沒有你能用的帳號 {acc}。"
+  },
+  "{raw} is the name of one tunnel and the id of another ({0}); nothing was changed. Use the name.": {
+    "ja": "{raw} はあるトンネルの名前であり、別のトンネル（{0}）の id でもあります。何も変更していません。名前を使ってください。",
+    "zh-TW": "{raw} 是某條通道的名稱，也是另一條（{0}）的 id；什麼都沒改。請用名稱。"
+  },
+  "{raw} isn't a tunnel in {shown} (give its name or id); nothing was changed.": {
+    "ja": "{raw} は {shown} にあるトンネルではありません（名前か id を指定してください）。何も変更していません。",
+    "zh-TW": "{raw} 不是 {shown} 裡的通道（請給它的名稱或 id）；什麼都沒改。"
+  },
+  "{shown} (not compared: this sign-in is limited to some tunnels)": {
+    "ja": "{shown}（比較していません：このサインインは一部のトンネルに限定されています）",
+    "zh-TW": "{shown}（沒有比對：這次登入只限定某些通道）"
+  },
+  "{shown} belongs to user {0} on {1}, not to this sign-in; move it elsewhere and run this again.": {
+    "ja": "{shown} は {1} のユーザー {0} のもので、このサインインのものではありません。別の場所に移してから、もう一度実行してください。",
+    "zh-TW": "{shown} 屬於 {1} 上的使用者 {0}，不是這次登入的；請把它移到別處，再執行一次。"
+  },
+  "{shown} can't be read by this telepy": {
+    "ja": "この telepy では {shown} を読めません",
+    "zh-TW": "這個 telepy 讀不懂 {shown}"
+  },
+  "{shown} has a damaged header ({why}); move it elsewhere and run `telepy config install` again.": {
+    "ja": "{shown} のヘッダーが壊れています（{why}）。別の場所に移してから、もう一度 `telepy config install` を実行してください。",
+    "zh-TW": "{shown} 的檔頭壞了（{why}）；請把它移到別處，再執行一次 `telepy config install`。"
+  },
+  "{shown} is behind Telepy ({0})": {
+    "ja": "{shown} は Telepy より古いです（{0}）",
+    "zh-TW": "{shown} 落後於 Telepy（{0}）"
+  },
+  "{shown} is out of date:": {
+    "ja": "{shown} は最新ではありません：",
+    "zh-TW": "{shown} 不是最新："
+  },
+  "{shown} is up to date ({0}).": {
+    "ja": "{shown} は最新です（{0}）。",
+    "zh-TW": "{shown} 已是最新（{0}）。"
+  },
+  "{shown} lists Telepy's tunnels as they are ({0})": {
+    "ja": "{shown} は Telepy のトンネルと一致しています（{0}）",
+    "zh-TW": "{shown} 列的通道跟 Telepy 一致（{0}）"
+  },
+  "{shown} lists no tunnel to take out. `telepy config remove --all` deletes the file.": {
+    "ja": "{shown} には取り出すトンネルがありません。`telepy config remove --all` でファイルを削除できます。",
+    "zh-TW": "{shown} 裡沒有可以拿掉的通道。`telepy config remove --all` 會刪掉這個檔。"
+  },
+  "{shown} was edited by hand, so `telepy config update` leaves it alone": {
+    "ja": "{shown} は手で編集されているため、`telepy config update` はそのままにします",
+    "zh-TW": "{shown} 被手動改過，所以 `telepy config update` 不會動它"
+  },
+  "{shown} was edited by hand, so it was left as it is. Run this in a terminal to replace it (your version is kept as .bak), or move your settings to ~/.ssh/config and delete the file.": {
+    "ja": "{shown} は手で編集されているため、そのままにしました。ターミナルで実行すると置き換えられます（あなたの版は .bak として残ります）。または設定を ~/.ssh/config に移してこのファイルを削除してください。",
+    "zh-TW": "{shown} 被手動改過，所以沒有動它。請在終端機裡執行這個指令來換掉它（你的版本會留成 .bak），或把你的設定移到 ~/.ssh/config 再刪掉這個檔。"
+  },
+  "{shown} was edited by hand, so telepy leaves it as it is.": {
+    "ja": "{shown} は手で編集されているため、telepy はそのままにします。",
+    "zh-TW": "{shown} 被手動改過，所以 telepy 不動它。"
+  },
+  "{shown} was edited by hand, so telepy won't take tunnels out of it. Run `telepy config update` in a terminal to replace the file (your version is kept as .bak), or edit it yourself.": {
+    "ja": "{shown} は手で編集されているため、telepy はトンネルを取り出しません。ターミナルで `telepy config update` を実行してファイルを置き換えるか（あなたの版は .bak として残ります）、ご自身で編集してください。",
+    "zh-TW": "{shown} 被手動改過，所以 telepy 不會從裡面拿掉通道。請在終端機裡執行 `telepy config update` 換掉這個檔（你的版本會留成 .bak），或自己編輯。"
+  },
+  "{shown} was written by a newer telepy (format {v}); run `telepy update` first.": {
+    "ja": "{shown} は新しい telepy が書いたものです（形式 {v}）。先に `telepy update` を実行してください。",
+    "zh-TW": "{shown} 是較新的 telepy 寫的（格式 {v}）；請先執行 `telepy update`。"
+  },
+  "{shown} wasn't written by telepy; move it elsewhere and run this again.": {
+    "ja": "{shown} は telepy が書いたものではありません。別の場所に移してから、もう一度実行してください。",
+    "zh-TW": "{shown} 不是 telepy 寫的；請把它移到別處，再執行一次。"
+  },
+  "~/.ssh/telepy.conf or ~/.ssh/config still has {0} for this server; `telepy config update` in a terminal asks what to do with that.": {
+    "ja": "~/.ssh/telepy.conf または ~/.ssh/config に、このサーバーの {0} が残っています。ターミナルで `telepy config update` を実行すると、どうするか尋ねます。",
+    "zh-TW": "~/.ssh/telepy.conf 或 ~/.ssh/config 裡還有這台伺服器的 {0}；在終端機裡執行 `telepy config update` 會問你要怎麼處理。"
+  }
+}

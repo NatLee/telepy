@@ -128,20 +128,20 @@ pub(crate) fn need_terminal(command: &str) -> Result<()> {
     if std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
         return Ok(());
     }
-    bail!("telepy {command} needs a terminal: it asks for passwords and codes as it goes, and never takes them from arguments or a pipe.")
+    bail!(tr!("telepy {command} needs a terminal: it asks for passwords and codes as it goes, and never takes them from arguments or a pipe."))
 }
 
 /// 這次登入的帳號；通道 token 不是人，沒有密碼也沒有兩步驟。/ The account signed in; a tunnel token is no person.
 fn person(api: &Api) -> Result<Value> {
-    let me = ui::wait("Asking Telepy who you are", || api.get("/api/auth/user/profile"))?;
+    let me = ui::wait(ts!("Asking Telepy who you are"), || api.get("/api/auth/user/profile"))?;
     if let Some((tunnel, _)) = crate::machine_of(&me) {
-        bail!("This is a tunnel token: it belongs to the tunnel \"{tunnel}\", not to a person, so it has no password or two-step sign-in of its own.\nSign in as yourself (telepy login <url>) to change yours.");
+        bail!(tr!("This is a tunnel token: it belongs to the tunnel \"{tunnel}\", not to a person, so it has no password or two-step sign-in of its own.\nSign in as yourself (telepy login <url>) to change yours."));
     }
     Ok(me)
 }
 
 fn mfa_status(api: &Api) -> Result<Value> {
-    ui::wait("Reading your two-step sign-in", || api.get("/api/auth/mfa"))
+    ui::wait(ts!("Reading your two-step sign-in"), || api.get("/api/auth/mfa"))
 }
 
 pub(crate) fn str_of<'a>(v: &'a Value, k: &str) -> &'a str {
@@ -172,31 +172,28 @@ pub(crate) fn code_of(e: &anyhow::Error) -> &str {
 
 /// `1 minute`、`15 minutes`（向上取整，至少一分鐘）。純函式。/ Whole minutes, rounded up, at least one. Pure.
 pub fn minutes(secs: u64) -> String {
-    match secs.div_ceil(60).max(1) {
-        1 => "1 minute".to_string(),
-        n => format!("{n} minutes"),
-    }
+    ui::count(usize::try_from(secs.div_ceil(60).max(1)).unwrap_or(usize::MAX), crate::lang::noun::MINUTE)
 }
 
 /// 打錯太多次（密碼）的那句話。/ The sentence for too many wrong passwords.
 fn too_many(h: &HttpError) -> anyhow::Error {
     let secs = h.body.get("retry_after").and_then(Value::as_u64).unwrap_or(900);
-    anyhow!("Too many wrong passwords for this account from your address. Try again in {}.", minutes(secs))
+    anyhow!(tr!("Too many wrong passwords for this account from your address. Try again in {}.", minutes(secs)))
 }
 
 /// 沒說完就停了（Ctrl+D、空的輸入）。/ Stopped before the end (Ctrl+D).
 fn stopped() -> anyhow::Error {
-    anyhow!("Stopped; nothing was changed.")
+    anyhow!(ts!("Stopped; nothing was changed."))
 }
 
 /// 不回顯地問一個密碼。Ctrl+C 由 rpassword 先把終端機設定還原再送出 SIGINT。
 /// Ask for a password without echo. On Ctrl+C rpassword restores the terminal first, then raises SIGINT.
 fn hidden(prompt: &str) -> Result<String> {
-    match rpassword::prompt_password(format!("{prompt}: ")) {
+    match rpassword::prompt_password(tr!("{prompt}: ")) {
         Ok(s) if s.is_empty() => Err(stopped()),
         Ok(s) => Ok(s),
         Err(e) if matches!(e.kind(), std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::Interrupted) => Err(stopped()),
-        Err(e) => Err(e).context("cannot read the password from the terminal"),
+        Err(e) => Err(e).context(ts!("cannot read the password from the terminal")),
     }
 }
 
@@ -204,7 +201,7 @@ fn hidden(prompt: &str) -> Result<String> {
 /// Ask for one line, shown as typed (a code works once; seeing it avoids typos). An empty line asks again.
 fn visible(prompt: &str) -> Result<String> {
     loop {
-        eout!("{prompt}: ");
+        eout!("{}", tr!("{prompt}: "));
         let _ = std::io::stderr().flush();
         let mut line = String::new();
         if std::io::stdin().lock().read_line(&mut line)? == 0 {
@@ -235,10 +232,10 @@ pub fn proof(typed: &str, methods: &[String]) -> Value {
 /// 問一個確認用的碼（伺服器的 `reauth_required` 帶著能用的方法）。/ Ask for a code to confirm it's you.
 pub(crate) fn ask_code(methods: &[String]) -> Result<Value> {
     let prompt = if methods.is_empty() || methods.iter().any(|m| m == "totp") {
-        "Code from your authenticator app, or a recovery code"
+        ts!("Code from your authenticator app, or a recovery code")
     } else {
-        ui::say(Mark::Warn, "Your account confirms it's you with a passkey, which a terminal can't use. Type one of your recovery codes instead, or do this in the web app.");
-        "Recovery code"
+        ui::say(Mark::Warn, ts!("Your account confirms it's you with a passkey, which a terminal can't use. Type one of your recovery codes instead, or do this in the web app."));
+        ts!("Recovery code")
     };
     Ok(proof(&visible(prompt)?, methods))
 }
@@ -252,7 +249,7 @@ fn confirmed(api: &Api, method: Method, path: &str, mut body: Value, password: (
     let (mut wrong_password, mut wrong_code) = (0usize, 0usize);
     let mut methods: Vec<String> = Vec::new();
     loop {
-        let e = match ui::wait("Asking Telepy", || api.json(method.clone(), path, Some(&body))) {
+        let e = match ui::wait(ts!("Asking Telepy"), || api.json(method.clone(), path, Some(&body))) {
             Ok(v) => return Ok(v),
             Err(e) => e,
         };
@@ -265,9 +262,9 @@ fn confirmed(api: &Api, method: Method, path: &str, mut body: Value, password: (
             "mfa_invalid" if body.get("reauth").is_some() => {
                 wrong_code = wrong_code.saturating_add(1);
                 if wrong_code >= TRIES {
-                    bail!("That code didn't work either. Nothing was changed.");
+                    bail!(ts!("That code didn't work either. Nothing was changed."));
                 }
-                ui::say(Mark::Bad, "That code didn't work. An authenticator code is good for about 30 seconds; a recovery code works once.");
+                ui::say(Mark::Bad, ts!("That code didn't work. An authenticator code is good for about 30 seconds; a recovery code works once."));
                 body.put("reauth", ask_code(&methods)?);
             }
             "password_required" => {
@@ -276,14 +273,14 @@ fn confirmed(api: &Api, method: Method, path: &str, mut body: Value, password: (
             "wrong_password" => {
                 wrong_password = wrong_password.saturating_add(1);
                 if wrong_password >= TRIES {
-                    bail!("That isn't the right password either. Nothing was changed.");
+                    bail!(ts!("That isn't the right password either. Nothing was changed."));
                 }
-                ui::say(Mark::Bad, "That isn't the right password.");
+                ui::say(Mark::Bad, ts!("That isn't the right password."));
                 body.put(password.0, Value::String(hidden(password.1)?));
             }
             "too_many_attempts" => return Err(too_many(h)),
-            "mfa_locked" => bail!("Too many wrong codes. Try again in 15 minutes."),
-            "use_browser" => bail!("Your account has no Telepy password to confirm this with, so it can't be done from here.\nSet up two-step sign-in in the web app: Preferences → Security ({}).", security_url(server)),
+            "mfa_locked" => bail!(ts!("Too many wrong codes. Try again in 15 minutes.")),
+            "use_browser" => bail!(tr!("Your account has no Telepy password to confirm this with, so it can't be done from here.\nSet up two-step sign-in in the web app: Preferences → Security ({}).", security_url(server))),
             _ => return Err(e),
         }
     }
@@ -295,40 +292,56 @@ fn confirmed(api: &Api, method: Method, path: &str, mut body: Value, password: (
 /// The sentence for the server's `password_rule` `rule` (the rules the web and the server share). Pure.
 pub fn rule_message(rule: &str) -> Option<String> {
     use password_rules::Problem::*;
-    [TooShort, TooLong, SameAsUsername, Unchanged].into_iter().find(|p| p.code() == rule).map(|p| p.message())
+    [TooShort, TooLong, SameAsUsername, Unchanged].into_iter().find(|p| p.code() == rule).map(problem_said)
+}
+
+/// 一條密碼規則的句子，用這次的語言（`password_rules` 跟伺服器共用，它的 `message()` 只有英文、一字不差）。
+/// The sentence for a password rule, in this run's language (`password_rules` is shared with the server, so its
+/// `message()` is the English, word for word).
+pub fn problem_said(p: password_rules::Problem) -> String {
+    use password_rules::Problem::*;
+    match p {
+        TooShort => tr!("Use at least {} characters.", password_rules::MIN_CHARS),
+        TooLong => tr!("Use at most {} characters.", password_rules::MAX_CHARS),
+        SameAsUsername => ts!("The password can't be the account name.").to_string(),
+        Unchanged => ts!("Choose a password different from the current one.").to_string(),
+    }
 }
 
 /// 改完之後說什麼：(結果, 提示)。純函式。/ What to say once it is done: (the outcome, a hint). Pure.
 pub fn password_outcome(first: bool, sign_out: bool, signed_out: u64) -> (String, String) {
-    let done = if first { "Password set" } else { "Password changed" };
-    let outcome = match (sign_out, signed_out) {
-        (false, _) => format!("{done}. Browsers signed in to your account stay signed in."),
-        (true, 0) => format!("{done}. No browser was signed in to your account."),
-        (true, 1) => format!("{done}. The 1 browser signed in to your account was signed out."),
-        (true, n) => format!("{done}. The {n} browsers signed in to your account were signed out."),
+    let outcome = match (first, sign_out, signed_out) {
+        (true, false, _) => ts!("Password set. Browsers signed in to your account stay signed in.").to_string(),
+        (true, true, 0) => ts!("Password set. No browser was signed in to your account.").to_string(),
+        (true, true, 1) => ts!("Password set. The 1 browser signed in to your account was signed out.").to_string(),
+        (true, true, n) => tr!("Password set. The {n} browsers signed in to your account were signed out."),
+        (false, false, _) => ts!("Password changed. Browsers signed in to your account stay signed in.").to_string(),
+        (false, true, 0) => ts!("Password changed. No browser was signed in to your account.").to_string(),
+        (false, true, 1) => ts!("Password changed. The 1 browser signed in to your account was signed out.").to_string(),
+        (false, true, n) => tr!("Password changed. The {n} browsers signed in to your account were signed out."),
     };
-    (outcome, "This telepy, your other CLI sign-ins and your API tokens stay signed in.".to_string())
+    (outcome, ts!("This telepy, your other CLI sign-ins and your API tokens stay signed in.").to_string())
 }
 
 /// 新密碼問兩次，先照同一套規則檢查；不合規則或兩次不一樣就再問（最多 [`TRIES`] 次）。
 /// The new password, twice, checked against the shared rules first; asked again when it breaks one or the two differ.
 fn new_password(username: &str, current: Option<&str>) -> Result<String> {
     for attempt in 1..=TRIES {
-        let new = hidden("New password")?;
+        let new = hidden(ts!("New password"))?;
         if let Some(p) = password_rules::problem(&new, username, current) {
             if attempt == TRIES {
-                bail!("{} Nothing was changed.", p.message());
+                bail!(tr!("{} Nothing was changed.", problem_said(p)));
             }
-            ui::say(Mark::Bad, &p.message());
+            ui::say(Mark::Bad, &problem_said(p));
             continue;
         }
-        if hidden("New password again")? == new {
+        if hidden(ts!("New password again"))? == new {
             return Ok(new);
         }
         if attempt == TRIES {
-            bail!("The two passwords were different. Nothing was changed.");
+            bail!(ts!("The two passwords were different. Nothing was changed."));
         }
-        ui::say(Mark::Bad, "The two passwords were different. Once more:");
+        ui::say(Mark::Bad, ts!("The two passwords were different. Once more:"));
     }
     Err(stopped())
 }
@@ -343,30 +356,30 @@ pub fn password(api: &Api, a: &PasswordArgs) -> Result<i32> {
     let web = security_url(&api.server);
     if !has_password && !has_factor {
         // 沒有舊密碼、也沒有第二因素可以證明是本人：只有剛登入的網頁做得到。/ Nothing to prove it with: only a fresh web sign-in can.
-        bail!("Your account has no Telepy password yet (it signs in another way, such as Google, single sign-on or a passkey).\nSet a first one in the web app, right after signing in: Preferences → Security ({web}).");
+        bail!(tr!("Your account has no Telepy password yet (it signs in another way, such as Google, single sign-on or a passkey).\nSet a first one in the web app, right after signing in: Preferences → Security ({web})."));
     }
     if a.keep_sign_ins {
-        ui::say(Mark::Ok, &format!("Changing the password of {username}. Browsers signed in to your account stay signed in (--keep-sign-ins)."));
+        ui::say(Mark::Ok, &tr!("Changing the password of {username}. Browsers signed in to your account stay signed in (--keep-sign-ins)."));
     } else {
         // CLI 不是瀏覽器：「登出其他瀏覽器」= 每一個，包括這台電腦上的。/ The CLI is no browser: "the others" means every one, this computer's too.
-        ui::say(Mark::Warn, &format!("Changing the password of {username} signs out every browser signed in to your account, this computer's too. --keep-sign-ins keeps them signed in."));
+        ui::say(Mark::Warn, &tr!("Changing the password of {username} signs out every browser signed in to your account, this computer's too. --keep-sign-ins keeps them signed in."));
     }
-    let current = if has_password { Some(hidden("Current password")?) } else { None };
+    let current = if has_password { Some(hidden(ts!("Current password"))?) } else { None };
     let new = new_password(&username, current.as_deref())?;
     let mut body = json!({ "new_password": new, "sign_out_others": !a.keep_sign_ins });
     if let Some(c) = &current {
         body.put("current_password", Value::String(c.clone()));
     }
-    let res = match confirmed(api, Method::POST, "/api/auth/password", body, ("current_password", "Current password"), &api.server) {
+    let res = match confirmed(api, Method::POST, "/api/auth/password", body, ("current_password", ts!("Current password")), &api.server) {
         Ok(v) => v,
         Err(e) => {
             let h = http(&e);
             return Err(match code_of(&e) {
                 "password_rule" => {
                     let rule = h.and_then(|h| h.body.get("rule")).and_then(Value::as_str).unwrap_or("");
-                    anyhow!("{} Nothing was changed.", rule_message(rule).unwrap_or_else(|| "The new password breaks one of Telepy's password rules.".into()))
+                    anyhow!(tr!("{} Nothing was changed.", rule_message(rule).unwrap_or_else(|| ts!("The new password breaks one of Telepy's password rules.").into())))
                 }
-                "recent_sign_in_required" => anyhow!("Your account has no Telepy password yet, and a first one can only be set right after signing in to the web app.\nSet it there: Preferences → Security ({web})."),
+                "recent_sign_in_required" => anyhow!(tr!("Your account has no Telepy password yet, and a first one can only be set right after signing in to the web app.\nSet it there: Preferences → Security ({web}).")),
                 _ => e,
             });
         }
@@ -418,8 +431,8 @@ fn status(api: &Api, as_json: bool) -> Result<i32> {
 fn passkey_line(p: &Value, when: impl Fn(&str) -> String) -> String {
     let name = str_of(p, "name");
     match p.get("last_used_at").and_then(Value::as_str) {
-        Some(at) => format!("{name}, last used {}", when(at)),
-        None => format!("{name}, not used yet"),
+        Some(at) => tr!("{name}, last used {}", when(at)),
+        None => tr!("{name}, not used yet"),
     }
 }
 
@@ -436,31 +449,31 @@ pub fn status_groups(v: &Value, now: i64) -> Vec<ui::Group> {
     let on = v.get("mfa_enabled").and_then(Value::as_bool).unwrap_or(false);
     let mut g = ui::Group::new("");
     if on {
-        g.marked(Mark::Ok, "two-step sign-in", "on");
+        g.marked(Mark::Ok, ts!("two-step sign-in"), ts!("on"));
     } else {
-        g.marked(Mark::Warn, "two-step sign-in", "off").hint("Add an authenticator app or a passkey to turn it on:");
+        g.marked(Mark::Warn, ts!("two-step sign-in"), ts!("off")).hint(ts!("Add an authenticator app or a passkey to turn it on:"));
     }
     if v.get("totp_enabled").and_then(Value::as_bool).unwrap_or(false) {
-        let since = v.get("totp_enabled_at").and_then(Value::as_str).map(|at| format!("on since {}", ui::moment(at, now))).unwrap_or_else(|| "on".into());
-        g.marked(Mark::Ok, "authenticator app", since);
+        let since = v.get("totp_enabled_at").and_then(Value::as_str).map(|at| tr!("on since {}", ui::moment(at, now))).unwrap_or_else(|| ts!("on").into());
+        g.marked(Mark::Ok, ts!("authenticator app"), since);
     } else {
-        g.marked(Mark::Off, "authenticator app", "off").code("telepy mfa totp add");
+        g.marked(Mark::Off, ts!("authenticator app"), ts!("off")).code("telepy mfa totp add");
     }
     let passkeys = v.get("passkeys").and_then(Value::as_array).cloned().unwrap_or_default();
     if passkeys.is_empty() {
-        g.marked(Mark::Off, "passkeys", "none").code("telepy mfa passkey add");
+        g.marked(Mark::Off, ts!("passkeys"), ts!("none")).code("telepy mfa passkey add");
     } else {
         for p in &passkeys {
-            g.marked(Mark::Ok, "passkeys", passkey_line(p, |at| ago(at, now)));
+            g.marked(Mark::Ok, ts!("passkeys"), passkey_line(p, |at| ago(at, now)));
         }
     }
     let left = v.get("recovery_codes_remaining").and_then(Value::as_u64).unwrap_or(0);
     if !on {
-        g.marked(Mark::Off, "recovery codes", "none until two-step sign-in is on");
+        g.marked(Mark::Off, ts!("recovery codes"), ts!("none until two-step sign-in is on"));
     } else if left > CODES_LOW {
-        g.marked(Mark::Ok, "recovery codes", format!("{left} left"));
+        g.marked(Mark::Ok, ts!("recovery codes"), tr!("{left} left"));
     } else {
-        g.marked(Mark::Warn, "recovery codes", format!("{left} left")).code("telepy mfa recovery-codes");
+        g.marked(Mark::Warn, ts!("recovery codes"), tr!("{left} left")).code("telepy mfa recovery-codes");
     }
     vec![g]
 }
@@ -501,11 +514,11 @@ pub fn otpauth_account(uri: &str) -> Option<String> {
 fn check_save_path(path: Option<&Path>) -> Result<()> {
     let Some(p) = path else { return Ok(()) };
     if p.exists() {
-        bail!("{} already exists, and telepy never overwrites it. Name a new file for --save-codes.", p.display());
+        bail!(tr!("{} already exists, and telepy never overwrites it. Name a new file for --save-codes.", p.display()));
     }
     let dir = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     if !dir.is_dir() {
-        bail!("The folder {} doesn't exist; --save-codes writes a new file into an existing folder.", dir.display());
+        bail!(tr!("The folder {} doesn't exist; --save-codes writes a new file into an existing folder.", dir.display()));
     }
     Ok(())
 }
@@ -539,7 +552,7 @@ fn show_codes(codes: &[String], save: Option<&Path>, username: &str, server: &st
     let human = ui::human();
     if human {
         outln!();
-        outln!("{}", color::out(color::BOLD, "Recovery codes"));
+        outln!("{}", color::out(color::BOLD, ts!("Recovery codes")));
         for c in codes {
             outln!("  {c}");
         }
@@ -549,19 +562,23 @@ fn show_codes(codes: &[String], save: Option<&Path>, username: &str, server: &st
             outln!("{c}");
         }
     }
-    ui::say(Mark::Warn, "Keep these somewhere safe, such as a password manager: each works once, for when your authenticator app or passkey isn't at hand, and Telepy doesn't show them again.");
+    ui::say(Mark::Warn, ts!("Keep these somewhere safe, such as a password manager: each works once, for when your authenticator app or passkey isn't at hand, and Telepy doesn't show them again."));
     let Some(path) = save else { return 0 };
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     match write_private(path, &codes_file(codes, username, server, &today)) {
         Ok(()) => {
             // Unix：檔案是 0600。Windows 的檔案權限跟著資料夾，Telepy 沒辦法替人保證。
             // Unix: the file is 0600. On Windows a file takes its folder's permissions, which telepy can't vouch for.
-            let who = if cfg!(unix) { " (only you can read it)" } else { "; it can be read by whoever can read that folder, so keep it in one of your own" };
-            ui::say(Mark::Ok, &format!("Saved them to {}{who}.", path.display()));
+            let saved = if cfg!(unix) {
+                tr!("Saved them to {} (only you can read it).", path.display())
+            } else {
+                tr!("Saved them to {}; it can be read by whoever can read that folder, so keep it in one of your own.", path.display())
+            };
+            ui::say(Mark::Ok, &saved);
             0
         }
         Err(e) => {
-            ui::say(Mark::Bad, &format!("Couldn't save them to {} ({e}); copy them from above.", path.display()));
+            ui::say(Mark::Bad, &tr!("Couldn't save them to {} ({e}); copy them from above.", path.display()));
             1
         }
     }
@@ -577,50 +594,50 @@ fn totp_add(api: &Api, no_qr: bool, save: Option<&Path>) -> Result<i32> {
     let me = person(api)?;
     let st = mfa_status(api)?;
     if st.get("totp_enabled").and_then(Value::as_bool).unwrap_or(false) {
-        bail!("The authenticator app is already on. To move it to another phone: telepy mfa totp remove, then telepy mfa totp add.");
+        bail!(ts!("The authenticator app is already on. To move it to another phone: telepy mfa totp remove, then telepy mfa totp add."));
     }
     let first = !st.get("mfa_enabled").and_then(Value::as_bool).unwrap_or(false);
     if first && me.get("has_password").and_then(Value::as_bool) == Some(false) {
-        bail!("Your account has no Telepy password to confirm this with, so the first second factor can't be set up from here.\nSet it up in the web app: Preferences → Security ({}).", security_url(&api.server));
+        bail!(tr!("Your account has no Telepy password to confirm this with, so the first second factor can't be set up from here.\nSet it up in the web app: Preferences → Security ({}).", security_url(&api.server)));
     }
     if first {
         // 第一個因素：沒有因素可以確認是本人，改用帳號密碼（被偷的登入不能自己綁一個驗證器）。
         // The first factor: there is no factor to confirm with yet, so the account password is asked instead.
-        ui::say(Mark::Warn, "This is your account's first second factor, so Telepy asks for your password to make sure it's you.");
+        ui::say(Mark::Warn, ts!("This is your account's first second factor, so Telepy asks for your password to make sure it's you."));
     }
     let mut body = json!({});
     if first {
-        body.put("password", Value::String(hidden("Telepy password")?));
+        body.put("password", Value::String(hidden(ts!("Telepy password"))?));
     }
-    let setup = confirmed(api, Method::POST, "/api/auth/mfa/totp/setup", body, ("password", "Telepy password"), &api.server)?;
+    let setup = confirmed(api, Method::POST, "/api/auth/mfa/totp/setup", body, ("password", ts!("Telepy password")), &api.server)?;
     let (secret, uri) = (str_of(&setup, "secret"), str_of(&setup, "otpauth_uri"));
     if secret.is_empty() || uri.is_empty() {
-        bail!("Telepy's answer had no key in it; try the web app (Preferences → Security).");
+        bail!(ts!("Telepy's answer had no key in it; try the web app (Preferences → Security)."));
     }
     show_setup(secret, uri, no_qr);
     let mut wrong: usize = 0;
     let enabled = loop {
-        let code: String = visible("6-digit code from the app")?.chars().filter(|c| !c.is_whitespace()).collect();
-        match ui::wait("Checking the code", || api.json(Method::POST, "/api/auth/mfa/totp/enable", Some(&json!({ "code": code })))) {
+        let code: String = visible(ts!("6-digit code from the app"))?.chars().filter(|c| !c.is_whitespace()).collect();
+        match ui::wait(ts!("Checking the code"), || api.json(Method::POST, "/api/auth/mfa/totp/enable", Some(&json!({ "code": code })))) {
             Ok(v) => break v,
             Err(e) if code_of(&e) == "mfa_invalid" => {
                 wrong = wrong.saturating_add(1);
                 if wrong >= TRIES {
-                    bail!("That code didn't work either. The authenticator app is not on; run telepy mfa totp add again (and check the phone's clock).");
+                    bail!(ts!("That code didn't work either. The authenticator app is not on; run telepy mfa totp add again (and check the phone's clock)."));
                 }
-                ui::say(Mark::Bad, "That code didn't work. Check that the phone's clock is right, then type the next code the app shows.");
+                ui::say(Mark::Bad, ts!("That code didn't work. Check that the phone's clock is right, then type the next code the app shows."));
             }
-            Err(e) if code_of(&e) == "mfa_locked" => bail!("Too many wrong codes. Try again in 15 minutes."),
+            Err(e) if code_of(&e) == "mfa_locked" => bail!(ts!("Too many wrong codes. Try again in 15 minutes.")),
             Err(e) => return Err(e),
         }
     };
-    ui::say(Mark::Ok, "The authenticator app is on: signing in to Telepy now asks for a code from it.");
+    ui::say(Mark::Ok, ts!("The authenticator app is on: signing in to Telepy now asks for a code from it."));
     let codes = recovery_list(&enabled);
     if codes.is_empty() {
         // 帳號本來就有第二因素（passkey）：復原碼照舊，沒有新的可以存。/ The account had a factor already (a passkey):
         // its recovery codes stay, so there is nothing new to save.
         if let Some(path) = save {
-            ui::say(Mark::Warn, &format!("Your recovery codes are the ones you already have, so nothing was written to {}. For a new set saved to a file: telepy mfa recovery-codes --save-codes {}", path.display(), path.display()));
+            ui::say(Mark::Warn, &tr!("Your recovery codes are the ones you already have, so nothing was written to {path}. For a new set saved to a file: telepy mfa recovery-codes --save-codes {path}", path = path.display()));
         }
         return Ok(0);
     }
@@ -631,16 +648,16 @@ fn totp_add(api: &Api, no_qr: bool, save: Option<&Path>) -> Result<i32> {
 fn show_setup(secret: &str, uri: &str, no_qr: bool) {
     let human = ui::human_err();
     let drawn = !no_qr && draw_qr(uri);
-    let say_how = if drawn { "Scan the QR code above with your authenticator app, or type the key into it by hand:" } else { "Type the key into your authenticator app by hand (or open the link on the phone):" };
+    let say_how = if drawn { ts!("Scan the QR code above with your authenticator app, or type the key into it by hand:") } else { ts!("Type the key into your authenticator app by hand (or open the link on the phone):") };
     if human {
         ui::tell(color::PLAIN, say_how);
         let mut g = ui::Group::new("");
-        g.row("key", grouped(secret));
+        g.row(ts!("key"), grouped(secret));
         if let Some(account) = otpauth_account(uri) {
-            g.row("account", account);
+            g.row(ts!("account"), account);
         }
-        g.row("type", "time-based, 6 digits");
-        g.row("link", "").code(uri);
+        g.row(ts!("type"), ts!("time-based, 6 digits"));
+        g.row(ts!("link"), "").code(uri);
         ui::eprint(&[g]);
         eoutln!();
     } else {
@@ -659,16 +676,16 @@ fn totp_remove(api: &Api) -> Result<i32> {
     person(api)?;
     let st = mfa_status(api)?;
     if !st.get("totp_enabled").and_then(Value::as_bool).unwrap_or(false) {
-        ui::say(Mark::Off, "The authenticator app isn't on; there is nothing to remove.");
+        ui::say(Mark::Off, ts!("The authenticator app isn't on; there is nothing to remove."));
         return Ok(0);
     }
     let passkeys = st.get("passkeys").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
     if passkeys == 0 {
-        ui::say(Mark::Warn, "It is your only second factor: removing it turns two-step sign-in off, and your recovery codes stop working too.");
+        ui::say(Mark::Warn, ts!("It is your only second factor: removing it turns two-step sign-in off, and your recovery codes stop working too."));
     }
-    confirmed(api, Method::DELETE, "/api/auth/mfa/totp", json!({}), ("password", "Telepy password"), &api.server)?;
-    ui::say(Mark::Ok, "The authenticator app is off.");
-    ui::hint("telepy mfa totp add sets one up again, on a new phone too.");
+    confirmed(api, Method::DELETE, "/api/auth/mfa/totp", json!({}), ("password", ts!("Telepy password")), &api.server)?;
+    ui::say(Mark::Ok, ts!("The authenticator app is off."));
+    ui::hint(ts!("telepy mfa totp add sets one up again, on a new phone too."));
     Ok(0)
 }
 
@@ -678,13 +695,13 @@ fn recovery_codes(api: &Api, save: Option<&Path>) -> Result<i32> {
     let me = person(api)?;
     let st = mfa_status(api)?;
     if !st.get("mfa_enabled").and_then(Value::as_bool).unwrap_or(false) {
-        bail!("Recovery codes come with two-step sign-in, which is off for your account. Turn it on first: telepy mfa totp add.");
+        bail!(ts!("Recovery codes come with two-step sign-in, which is off for your account. Turn it on first: telepy mfa totp add."));
     }
-    ui::say(Mark::Warn, "A new set replaces the old one: the codes you have now stop working.");
-    let v = confirmed(api, Method::POST, "/api/auth/mfa/recovery-codes", json!({}), ("password", "Telepy password"), &api.server)?;
+    ui::say(Mark::Warn, ts!("A new set replaces the old one: the codes you have now stop working."));
+    let v = confirmed(api, Method::POST, "/api/auth/mfa/recovery-codes", json!({}), ("password", ts!("Telepy password")), &api.server)?;
     let codes = recovery_list(&v);
     if codes.is_empty() {
-        bail!("Telepy's answer had no codes in it; make a new set in the web app (Preferences → Security).");
+        bail!(ts!("Telepy's answer had no codes in it; make a new set in the web app (Preferences → Security)."));
     }
     Ok(show_codes(&codes, save, str_of(&me, "username"), &api.server))
 }
@@ -702,15 +719,15 @@ fn passkey_add(api: &Api, no_qr: bool) -> Result<i32> {
     let url = security_url(&api.server);
     // passkey 是瀏覽器（或手機）跟網站自己的頁面一起做出來的（WebAuthn），終端機做不到，所以交給網頁。
     // A passkey is made by the browser (or a phone) together with the site's own page (WebAuthn); a terminal can't, so the web app does it.
-    ui::tell(color::PLAIN, "A passkey is made by your browser or phone together with Telepy's own page, which a terminal can't do. So it continues in the web app: Preferences → Security → Add a passkey.");
+    ui::tell(color::PLAIN, ts!("A passkey is made by your browser or phone together with Telepy's own page, which a terminal can't do. So it continues in the web app: Preferences → Security → Add a passkey."));
     if !no_qr && draw_qr(&url) {
-        ui::tell(color::PLAIN, "To add a passkey on your phone instead, scan the QR code above with it.");
+        ui::tell(color::PLAIN, ts!("To add a passkey on your phone instead, scan the QR code above with it."));
     }
     eoutln!("  {}", ui::linked_err(&url));
     if crate::open_in_browser(&url).is_err() {
-        ui::say(Mark::Warn, "Couldn't open a browser here; open the link above yourself.");
+        ui::say(Mark::Warn, ts!("Couldn't open a browser here; open the link above yourself."));
     }
-    eoutln!("{} Waiting for the new passkey (Ctrl+C to stop)…", color::err(color::DIM, "…"));
+    eoutln!("{} {}", color::err(color::DIM, "…"), ts!("Waiting for the new passkey (Ctrl+C to stop)…"));
     let start = Instant::now();
     while start.elapsed() < PASSKEY_WAIT {
         std::thread::sleep(PASSKEY_POLL);
@@ -722,14 +739,14 @@ fn passkey_add(api: &Api, no_qr: bool) -> Result<i32> {
             Err(_) => continue,
         };
         if let Some(p) = new_passkey(&now, &before) {
-            ui::say(Mark::Ok, &format!("Added the passkey \"{}\".", str_of(p, "name")));
+            ui::say(Mark::Ok, &tr!("Added the passkey \"{}\".", str_of(p, "name")));
             if first {
-                ui::hint("It is your first second factor, so Telepy showed your recovery codes in the browser: keep them somewhere safe.");
+                ui::hint(ts!("It is your first second factor, so Telepy showed your recovery codes in the browser: keep them somewhere safe."));
             }
             return Ok(0);
         }
     }
-    bail!("No new passkey showed up within 10 minutes. Run telepy mfa passkey add again when you're ready.")
+    bail!(ts!("No new passkey showed up within 10 minutes. Run telepy mfa passkey add again when you're ready."))
 }
 
 // ---------------------------------------------------------------- QR codes in the terminal

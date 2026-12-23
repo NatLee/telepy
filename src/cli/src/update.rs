@@ -108,7 +108,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// 從發行檔裡拿出 `telepy`（Windows：`telepy.exe`）。/ Take `telepy` (`telepy.exe` on Windows) out of a release archive.
 pub fn extract_binary(archive: &[u8], archive_name: &str) -> Result<Vec<u8>> {
     if archive_name.ends_with(".zip") {
-        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(archive)).context("read the zip archive")?;
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(archive)).context(ts!("read the zip archive"))?;
         for i in 0..zip.len() {
             let mut entry = zip.by_index(i)?;
             if entry.is_file() && is_binary_name(entry.name()) {
@@ -119,7 +119,7 @@ pub fn extract_binary(archive: &[u8], archive_name: &str) -> Result<Vec<u8>> {
         }
     } else {
         let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(archive));
-        for entry in tar.entries().context("read the tar.gz archive")? {
+        for entry in tar.entries().context(ts!("read the tar.gz archive"))? {
             let mut entry = entry?;
             let name = entry.path()?.to_string_lossy().into_owned();
             if entry.header().entry_type().is_file() && is_binary_name(&name) {
@@ -129,7 +129,7 @@ pub fn extract_binary(archive: &[u8], archive_name: &str) -> Result<Vec<u8>> {
             }
         }
     }
-    bail!("{archive_name} has no telepy binary in it")
+    bail!(tr!("{archive_name} has no telepy binary in it"))
 }
 
 /// 發行檔裡另一個檔（照檔名，不管資料夾）；沒有就是 `None`。/ Another file of a release archive (by file name, whatever the folder); `None` when it isn't there.
@@ -198,7 +198,7 @@ pub fn due(now: i64, cache: Option<&Cache>, release: bool, terminal: bool, ci: b
 
 /// 提示的那一行（有新版才有）。/ The notice line, only when there is something newer.
 pub fn notice(current: &str, latest: &str) -> Option<String> {
-    newer(latest, current).then(|| format!("telepy {} is out (you have {current}): run `telepy update`. Turn this off with TELEPY_NO_UPDATE_CHECK=1.", plain(latest)))
+    newer(latest, current).then(|| tr!("telepy {} is out (you have {current}): run `telepy update`. Turn this off with TELEPY_NO_UPDATE_CHECK=1.", plain(latest)))
 }
 
 fn env_on(name: &str) -> bool {
@@ -252,7 +252,7 @@ pub fn latest_tag(timeout: Duration) -> Result<String> {
     let location = res.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()).map(str::to_string);
     match location.as_deref().and_then(tag_from_location) {
         Some(tag) => Ok(tag),
-        None => bail!("{url} did not point at a release (HTTP {})", res.status().as_u16()),
+        None => bail!(tr!("{url} did not point at a release (HTTP {})", res.status().as_u16())),
     }
 }
 
@@ -268,14 +268,14 @@ fn download_with(url: &str, progress: &dyn Fn(u64, Option<u64>)) -> Result<Vec<u
     let http = reqwest::blocking::Client::builder().user_agent(crate::api::user_agent()).timeout(Duration::from_secs(300)).build()?;
     let mut res = http.get(url).send().map_err(crate::unreached::unreached(url))?;
     if !res.status().is_success() {
-        bail!("download {url}: HTTP {}", res.status().as_u16());
+        bail!(tr!("download {url}: HTTP {}", res.status().as_u16()));
     }
     let total = res.content_length().filter(|&n| n > 0);
     let mut out = Vec::with_capacity(total.unwrap_or(0).min(256 << 20) as usize);
     let mut chunk = [0u8; 64 * 1024];
     progress(0, total);
     loop {
-        let n = res.read(&mut chunk).with_context(|| format!("download {url}"))?;
+        let n = res.read(&mut chunk).with_context(|| tr!("download {url}"))?;
         if n == 0 {
             break;
         }
@@ -305,11 +305,11 @@ pub struct Release {
 /// 檢查一份發行檔：`SHA256SUMS` 要是 `keys` 裡某一把簽的，發行檔的雜湊要跟它列的一樣。
 /// Check a release: `SHA256SUMS` must be signed by one of `keys`, and the archive must match the hash it lists.
 pub fn check_release(keys: &[crate::ssh_key::PublicKey], r: &Release) -> Result<()> {
-    crate::release_key::verify_with(keys, &r.sums, &String::from_utf8_lossy(&r.sig)).map_err(|e| anyhow!("the release's SHA256SUMS is not signed with a Telepy release key ({e}); nothing was changed"))?;
-    let want = sum_for(&String::from_utf8_lossy(&r.sums), &r.name).ok_or_else(|| anyhow!("the release's checksums don't list {}", r.name))?;
+    crate::release_key::verify_with(keys, &r.sums, &String::from_utf8_lossy(&r.sig)).map_err(|e| anyhow!(tr!("the release's SHA256SUMS is not signed with a Telepy release key ({e}); nothing was changed")))?;
+    let want = sum_for(&String::from_utf8_lossy(&r.sums), &r.name).ok_or_else(|| anyhow!(tr!("the release's checksums don't list {}", r.name)))?;
     let got = sha256_hex(&r.archive);
     if got != want {
-        bail!("{} doesn't match its checksum (expected {want}, got {got}); nothing was changed", r.name);
+        bail!(tr!("{} doesn't match its checksum (expected {want}, got {got}); nothing was changed", r.name));
     }
     Ok(())
 }
@@ -324,10 +324,10 @@ pub fn fetch_release(tag: &str, target: &str) -> Result<Release> {
 pub fn fetch_release_with(tag: &str, target: &str, progress: &dyn Fn(u64, Option<u64>)) -> Result<Release> {
     let base = format!("{}/download/{tag}", releases_url());
     let name = archive_name(target);
-    let sums = download(&format!("{base}/SHA256SUMS")).context("the release has no SHA256SUMS, so it can't be checked")?;
-    let sig = download(&format!("{base}/SHA256SUMS.sig")).context("the release has no SHA256SUMS.sig: telepy update only installs releases signed with a Telepy release key")?;
+    let sums = download(&format!("{base}/SHA256SUMS")).context(ts!("the release has no SHA256SUMS, so it can't be checked"))?;
+    let sig = download(&format!("{base}/SHA256SUMS.sig")).context(ts!("the release has no SHA256SUMS.sig: telepy update only installs releases signed with a Telepy release key"))?;
     // 先驗簽章再下載大的那個檔。/ The signature is checked before the big file is downloaded.
-    crate::release_key::verify(&sums, &String::from_utf8_lossy(&sig)).map_err(|e| anyhow!("the release's SHA256SUMS is not signed with a Telepy release key ({e}); nothing was changed"))?;
+    crate::release_key::verify(&sums, &String::from_utf8_lossy(&sig)).map_err(|e| anyhow!(tr!("the release's SHA256SUMS is not signed with a Telepy release key ({e}); nothing was changed")))?;
     let archive = download_with(&format!("{base}/{name}"), progress)?;
     let release = Release { name, sums, sig, archive };
     check_release(&crate::release_key::keys(), &release)?;
@@ -346,9 +346,9 @@ pub fn fetch_archive(tag: &str, target: &str) -> Result<(Vec<u8>, String)> {
 pub fn managed_by(exe: &Path) -> Option<&'static str> {
     let p = exe.to_string_lossy().replace('\\', "/");
     if p.contains("/.cargo/bin/") {
-        Some("cargo (run `cargo install` again)")
+        Some(ts!("cargo (run `cargo install` again)"))
     } else if p.contains("/Cellar/") || p.contains("/homebrew/") || p.contains("/linuxbrew/") {
-        Some("Homebrew (use `brew upgrade`)")
+        Some(ts!("Homebrew (use `brew upgrade`)"))
     } else {
         None
     }
@@ -407,7 +407,7 @@ pub fn replace(exe: &Path, bytes: &[u8]) -> Result<String> {
         if let Err(e) = std::fs::rename(&new, exe) {
             let _ = std::fs::remove_file(&new);
             if std::fs::rename(&old, exe).is_err() || !exe.exists() {
-                bail!("putting the new telepy at {} failed ({e}), and the one you had could not be put back: it is {}", exe.display(), old.display());
+                bail!(tr!("putting the new telepy at {} failed ({e}), and the one you had could not be put back: it is {}", exe.display(), old.display()));
             }
             return Err(writable_hint(exe, e));
         }
@@ -443,15 +443,15 @@ pub fn replace(exe: &Path, bytes: &[u8]) -> Result<String> {
             }
             let back = std::fs::rename(&old, exe);
             let why = match other {
-                Ok(out) => format!("it exited with {} ({})", out.status, String::from_utf8_lossy(&out.stderr).trim()),
+                Ok(out) => tr!("it exited with {} ({})", out.status, String::from_utf8_lossy(&out.stderr).trim()),
                 Err(e) => e.to_string(),
             };
             // 換回去也失敗：照實說舊的那份在哪，不說「留著原本那份」。/ Putting it back failed too: say where the old one
             // is instead of claiming it was kept.
             if back.is_err() || !exe.exists() {
-                bail!("the new binary didn't start ({why}), and the one you had could not be put back at {}: it is {}", exe.display(), old.display());
+                bail!(tr!("the new binary didn't start ({why}), and the one you had could not be put back at {}: it is {}", exe.display(), old.display()));
             }
-            bail!("the new binary didn't start ({why}); kept the one you had")
+            bail!(tr!("the new binary didn't start ({why}); kept the one you had"))
         }
     }
 }
@@ -502,9 +502,9 @@ pub mod interrupt {
     /// What to say on Ctrl+C (or a closed terminal, or a request to end) in this phase. Pure; None = don't stop yet.
     pub fn message(phase: u8) -> Option<&'static str> {
         match phase {
-            DOWNLOAD => Some("Stopped. Nothing was changed: you still have the telepy you had."),
+            DOWNLOAD => Some(ts!("Stopped. Nothing was changed: you still have the telepy you had.")),
             SWAP | SUDO => None,
-            _ => Some("Stopped. telepy is already updated; the Telepy VPN service catches up on the next telepy vpn."),
+            _ => Some(ts!("Stopped. telepy is already updated; the Telepy VPN service catches up on the next telepy vpn.")),
         }
     }
 
@@ -527,7 +527,7 @@ pub mod interrupt {
             None => {
                 if !PENDING.swap(true, Ordering::SeqCst) && PHASE.load(Ordering::SeqCst) != SUDO {
                     crate::ui::abandon_progress();
-                    crate::ui::say(crate::ui::Mark::Warn, "Finishing the swap first, so you are never left without telepy; then it stops.");
+                    crate::ui::say(crate::ui::Mark::Warn, ts!("Finishing the swap first, so you are never left without telepy; then it stops."));
                 }
             }
         }
@@ -537,10 +537,13 @@ pub mod interrupt {
 fn writable_hint(exe: &Path, e: std::io::Error) -> anyhow::Error {
     let dir = exe.parent().map(|d| d.display().to_string()).unwrap_or_default();
     if e.kind() == std::io::ErrorKind::PermissionDenied {
-        let how = if cfg!(windows) { "run it from an administrator PowerShell" } else { "run `sudo telepy update`" };
-        anyhow!("can't write to {dir} ({e}); {how}, or reinstall with the command on Telepy's CLI page")
+        if cfg!(windows) {
+            anyhow!(tr!("can't write to {dir} ({e}); run it from an administrator PowerShell, or reinstall with the command on Telepy's CLI page"))
+        } else {
+            anyhow!(tr!("can't write to {dir} ({e}); run `sudo telepy update`, or reinstall with the command on Telepy's CLI page"))
+        }
     } else {
-        anyhow!("can't replace {} ({e})", exe.display())
+        anyhow!(tr!("can't replace {} ({e})", exe.display()))
     }
 }
 

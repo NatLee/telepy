@@ -185,7 +185,7 @@ pub struct Ctx<'a> {
 }
 
 fn key_label(k: &Value) -> String {
-    format!("\"{}\" ({})", k["name"].as_str().unwrap_or("?"), k["fingerprint"].as_str().unwrap_or("?"))
+    tr!("\"{}\" ({})", k["name"].as_str().unwrap_or("?"), k["fingerprint"].as_str().unwrap_or("?"))
 }
 
 /// 這台電腦送出的金鑰，一行一把（最多 4 把，其餘算數量）。/ The offered keys, one per line (4 at most, then a count).
@@ -196,11 +196,11 @@ fn offered_lines(offered: &Offered, home: &Path) -> Vec<String> {
         .take(4)
         .map(|k| match &k.path {
             Some(p) => format!("    {}  {}", display_path(p, home), k.fingerprint),
-            None => format!("    (ssh agent)  {}", k.fingerprint),
+            None => tr!("    (ssh agent)  {}", k.fingerprint),
         })
         .collect();
     if offered.keys.len() > 4 {
-        out.push(format!("    … and {} more", offered.keys.len().saturating_sub(4)));
+        out.push(tr!("    … and {} more", offered.keys.len().saturating_sub(4)));
     }
     out
 }
@@ -213,31 +213,31 @@ pub fn explain(problem: &str, check: &Value, offered: &Offered, c: &Ctx) -> Opti
     let e = |tone, lines: Vec<String>| Some(Explained { tone, lines });
     match problem {
         "keys_off" => e(Tone::Bad, vec![
-            "Personal SSH keys are turned off for your account, so Telepy's gateway refuses every key you offer.".into(),
-            "  Ask a Telepy admin to turn them back on (Admin → Users & access → Feature access).".into(),
+            ts!("Personal SSH keys are turned off for your account, so Telepy's gateway refuses every key you offer.").into(),
+            ts!("  Ask a Telepy admin to turn them back on (Admin → Users & access → Feature access).").into(),
         ]),
         "no_key" if offered.keys.is_empty() && offered.unreadable.is_empty() => e(Tone::Bad, vec![
-            "This computer has no SSH key, and Telepy only lets ssh in with a key you registered.".into(),
-            "  Fix: telepy keys add   (creates ~/.ssh/id_ed25519 with ssh-keygen, then adds it in your browser)".into(),
+            ts!("This computer has no SSH key, and Telepy only lets ssh in with a key you registered.").into(),
+            ts!("  Fix: telepy keys add   (creates ~/.ssh/id_ed25519 with ssh-keygen, then adds it in your browser)").into(),
         ]),
         "no_key" => {
-            let mut lines = vec!["Telepy doesn't know any SSH key this computer offers, so its gateway will refuse ssh (\"Permission denied (publickey)\").".to_string()];
+            let mut lines = vec![ts!("Telepy doesn't know any SSH key this computer offers, so its gateway will refuse ssh (\"Permission denied (publickey)\").").to_string()];
             if !offered.keys.is_empty() {
-                lines.push("  This computer offers:".into());
+                lines.push(ts!("  This computer offers:").into());
                 lines.extend(offered_lines(offered, c.home));
             }
             for p in &offered.unreadable {
-                lines.push(format!("  Couldn't read the public half of {} (no .pub next to it); if that one is registered, run with --no-check.", display_path(p, c.home)));
+                lines.push(tr!("  Couldn't read the public half of {} (no .pub next to it); if that one is registered, run with --no-check.", display_path(p, c.home)));
             }
             let registered = check["registered"].as_i64().unwrap_or(0);
             lines.push(match registered {
-                0 => "  You haven't added any key to Telepy yet.".into(),
-                1 => "  The key you added to Telepy belongs to another computer.".into(),
-                n => format!("  The {n} keys you added to Telepy belong to other computers."),
+                0 => ts!("  You haven't added any key to Telepy yet.").into(),
+                1 => ts!("  The key you added to Telepy belongs to another computer.").into(),
+                n => tr!("  The {n} keys you added to Telepy belong to other computers."),
             });
             lines.push(match offered.first_file().and_then(|k| k.path.as_ref()) {
-                Some(p) => format!("  Fix: telepy keys add   (adds {}.pub in your browser)", display_path(p, c.home)),
-                None => "  Fix: telepy keys add".into(),
+                Some(p) => tr!("  Fix: telepy keys add   (adds {}.pub in your browser)", display_path(p, c.home)),
+                None => ts!("  Fix: telepy keys add").into(),
             });
             e(Tone::Bad, lines)
         }
@@ -245,35 +245,35 @@ pub fn explain(problem: &str, check: &Value, offered: &Offered, c: &Ctx) -> Opti
             let k = check["matched"].as_array().and_then(|m| m.iter().find(|k| k["expired"] == true)).cloned().unwrap_or(Value::Null);
             let when = k.at("expires_at").as_str().map(|s| s.get(..10).unwrap_or(s).to_string()).unwrap_or_default();
             e(Tone::Bad, vec![
-                format!("Your key {} expired on {when}; Telepy's gateway refuses expired keys.", key_label(&k)),
-                format!("  Renew it on the Keys page: {}/tunnels/keys", c.server.trim_end_matches('/')),
+                tr!("Your key {} expired on {when}; Telepy's gateway refuses expired keys.", key_label(&k)),
+                tr!("  Renew it on the Keys page: {}/tunnels/keys", c.server.trim_end_matches('/')),
             ])
         }
         "no_access" => e(Tone::Bad, vec![
-            format!("You may not use any account on {t}, so Telepy won't open a path to it."),
-            format!("  Ask its owner to allow an account (the web app's Request access on {}/tunnels/{}).", c.server.trim_end_matches('/'), c.tunnel_id),
+            tr!("You may not use any account on {t}, so Telepy won't open a path to it."),
+            tr!("  Ask its owner to allow an account (the web app's Request access on {}/tunnels/{}).", c.server.trim_end_matches('/'), c.tunnel_id),
         ]),
-        "account_not_allowed" => e(Tone::Bad, vec![format!("'{a}' is not an account you may use on {t}.")]),
+        "account_not_allowed" => e(Tone::Bad, vec![tr!("'{a}' is not an account you may use on {t}.")]),
         "step_up" => e(Tone::Bad, vec![
-            format!("{t} asks you to confirm it's you in the Telepy web app first (step-up); until then the gateway refuses ssh."),
-            format!("  Confirm at {}, then run this again within 15 minutes.", step_up_url(c.server, c.tunnel_id)),
+            tr!("{t} asks you to confirm it's you in the Telepy web app first (step-up); until then the gateway refuses ssh."),
+            tr!("  Confirm at {}, then run this again within 15 minutes.", step_up_url(c.server, c.tunnel_id)),
         ]),
         "offline" => e(Tone::Bad, vec![
-            format!("{t} is offline right now, so there is nothing to connect to (telepy status {t})."),
-            "  Run with --no-check to try anyway.".into(),
+            tr!("{t} is offline right now, so there is nothing to connect to (telepy status {t})."),
+            ts!("  Run with --no-check to try anyway.").into(),
         ]),
         "not_on_device" => e(Tone::Bad, vec![
-            format!("{t} won't let your key {} in as {a}: it isn't on {t}'s key list for {a}, and that account's authorized_keys doesn't have it.", key_label(dev_key)),
-            format!("  Fix: telepy keys check {t}@{a} --yes   (puts it on the list; Telepy installs it within seconds)"),
+            tr!("{t} won't let your key {} in as {a}: it isn't on {t}'s key list for {a}, and that account's authorized_keys doesn't have it.", key_label(dev_key)),
+            tr!("  Fix: telepy keys check {t}@{a} --yes   (puts it on the list; Telepy installs it within seconds)"),
         ]),
         "not_listed" => e(Tone::Warn, vec![
-            format!("Telepy hasn't put your key {} on {t} for {a} (it isn't on the device's key list).", key_label(dev_key)),
-            format!("  Unless it was added there another way, {t} will refuse it. Fix: telepy keys check {t}@{a} --yes"),
+            tr!("Telepy hasn't put your key {} on {t} for {a} (it isn't on the device's key list).", key_label(dev_key)),
+            tr!("  Unless it was added there another way, {t} will refuse it. Fix: telepy keys check {t}@{a} --yes"),
         ]),
-        "pending" => e(Tone::Warn, vec![format!("Your key {} is on {t}'s key list but not installed for {a} yet.", key_label(dev_key))]),
+        "pending" => e(Tone::Warn, vec![tr!("Your key {} is on {t}'s key list but not installed for {a} yet.", key_label(dev_key))]),
         "sync_error" => e(Tone::Warn, vec![
-            format!("Telepy couldn't install your key {} for {a} on {t}: {}", key_label(dev_key), check.at("device").at("error").as_str().unwrap_or("unknown error")),
-            format!("  ssh will probably be refused; see {}", device_url(c.server, c.tunnel_id)),
+            tr!("Telepy couldn't install your key {} for {a} on {t}: {}", key_label(dev_key), check.at("device").at("error").as_str().unwrap_or(ts!("unknown error"))),
+            tr!("  ssh will probably be refused; see {}", device_url(c.server, c.tunnel_id)),
         ]),
         _ => None,
     }
