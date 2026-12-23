@@ -702,13 +702,14 @@ function VpnLog($v) { Get-Content $v.Log -Raw -ErrorAction SilentlyContinue }
 function TelepyPid($v) { (Get-CimInstance Win32_Process -Filter "ParentProcessId=$($v.Cmd.Id) AND Name='$(Split-Path $Telepy -Leaf)'").ProcessId }
 # Ctrl+C 送進 telepy vpn 的主控台：另開一個 Windows PowerShell 掛上那個主控台再送，自己不受影響。
 # Ctrl+C into telepy vpn's console: a separate Windows PowerShell attaches to that console and sends it.
-function SendCtrlC([int]$ProcessId) {
+# $Times：連按幾下，每 50 毫秒一下（人看畫面沒動就會這樣按）。/ $Times: pressed that often, 50 ms apart (what people do when nothing seems to happen).
+function SendCtrlC([int]$ProcessId, [int]$Times = 1) {
     $code = @"
 Add-Type -Namespace W -Name K -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool FreeConsole(); [DllImport("kernel32.dll")] public static extern bool AttachConsole(uint p); [DllImport("kernel32.dll")] public static extern bool SetConsoleCtrlHandler(System.IntPtr h, bool add); [DllImport("kernel32.dll")] public static extern bool GenerateConsoleCtrlEvent(uint e, uint g);'
 [W.K]::FreeConsole() | Out-Null
 if (-not [W.K]::AttachConsole($ProcessId)) { exit 3 }
 [W.K]::SetConsoleCtrlHandler([System.IntPtr]::Zero, `$true) | Out-Null
-if (-not [W.K]::GenerateConsoleCtrlEvent(0, 0)) { exit 4 }
+foreach (`$i in 1..$Times) { if (-not [W.K]::GenerateConsoleCtrlEvent(0, 0)) { exit 4 }; Start-Sleep -Milliseconds 50 }
 Start-Sleep -Milliseconds 500
 "@
     $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))
@@ -742,17 +743,21 @@ if (-not $SkipVpn) {
             Start-Sleep -Seconds 15
             $logins = @(Get-WinEvent -FilterHashtable @{ LogName = 'OpenSSH/Operational'; StartTime = $since } -ErrorAction SilentlyContinue | Where-Object { $_.Message -match 'Accepted publickey for tpdev' }).Count
             Must ($logins -le 3) "the device was logged into $logins times in about 20 s: the VPN keeps logging in"
-            Must ((VpnLog $v) -match 'No Telepy carrier that can help was found on the device') "telepy vpn never said the device has no carrier:`n$(VpnLog $v)"
+            Must ((VpnLog $v) -match 'No Telepy carrier that can help is in this account''s ~/\.ssh on the device') "telepy vpn never said the device has no carrier:`n$(VpnLog $v)"
             Must ((VpnLog $v) -notmatch 'is not recognized') "telepy vpn ran a POSIX command on the Windows device:`n$(VpnLog $v)"
             $tp = TelepyPid $v
             Must ([bool]$tp) 'telepy.exe not found under its console'
-            SendCtrlC $tp
+            # 連按好幾下：第一下就開始收，後面的不能把它在收到一半時打斷（名稱規則要開 PowerShell 才收得掉，夠久）。
+            # Pressed again and again: the first press starts the clean-up and the others must not end it half way
+            # (taking the name rule out starts a PowerShell, so there is time for them).
+            SendCtrlC $tp 12
             WaitFor 'telepy vpn to end after Ctrl+C' 30 { $v.Cmd.HasExited -or -not (Get-Process -Id $tp -ErrorAction SilentlyContinue) } | Out-Null
             WaitFor 'the route to go' 15 { -not (VpnRoute) } | Out-Null
             Must (-not (Get-DnsClientNrptRule | Where-Object Comment -eq 'telepy vpn')) 'the NRPT rule is still there'
+            Must ("$(VpnLog $v)".TrimEnd().EndsWith('VPN down.')) "'VPN down.' is not the last thing telepy vpn said:`n$(VpnLog $v)"
             $up
             "logins into the device while up (about 20 s): $logins"
-            'after Ctrl+C: route and NRPT rule gone'
+            'after Ctrl+C, twelve times in a row: route and NRPT rule gone, "VPN down." the last line'
         } catch { throw "$_`n--- telepy vpn said:`n$(VpnLog $v)" } finally { if (-not $v.Cmd.HasExited) { Stop-Process -Id $v.Cmd.Id -Force -ErrorAction SilentlyContinue } }
     }
 

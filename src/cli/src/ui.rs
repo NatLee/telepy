@@ -758,7 +758,8 @@ pub fn stamp_at(text: &str, time: &str, colour: bool) -> String {
 /// (in `style` as before).
 pub fn tell(style: anstyle::Style, text: &str) {
     if human_err() {
-        eout!("{}", stamped(&told(text, style, prose_width(Stream::Err).saturating_sub(stamp_width()), color::enabled(Stream::Err))));
+        let said = stamped(&told(text, style, prose_width(Stream::Err).saturating_sub(stamp_width()), color::enabled(Stream::Err)));
+        over_spinner(|| eout!("{said}"));
     } else {
         eoutln!("{}", stamped(&color::err(style, text)));
     }
@@ -894,22 +895,40 @@ pub fn over_spinner(print: impl FnOnce()) {
 /// Wait for `work`; when it takes more than a moment, "⠋ label…" is drawn on stderr and wiped once it is done (and on
 /// Ctrl+C). Nothing is drawn when stderr is no terminal.
 pub fn wait<T>(label: &str, work: impl FnOnce() -> T) -> T {
+    let _spinner = spin(label, SPIN_AFTER, None);
+    work()
+}
+
+/// 畫面上正在轉的那一行；丟掉就擦掉。/ The line that turns on screen; dropping it wipes it.
+pub struct Spinner {
+    done: Arc<AtomicBool>,
+    drawer: Option<std::thread::JoinHandle<()>>,
+    _wiped: crate::signals::Wiping,
+}
+
+/// [`wait`] 那一行本身，給頭尾不在同一個函式裡的等待用。`after` = 多久之後才畫；`count` = 多久之後把等了幾秒也寫出來。
+/// 不能畫（不是終端機、`--plain`、不吃控制碼）= `None`。
+/// [`wait`]'s line by itself, for a wait that begins and ends in different functions. `after` = how long before it is
+/// drawn; `count` = after how long the seconds waited are written too. `None` when nothing may be drawn (no terminal,
+/// `--plain`, no control codes).
+pub fn spin(label: &str, after: Duration, count: Option<Duration>) -> Option<Spinner> {
     if !can_spin() {
-        return work();
+        return None;
     }
-    let _wiped = crate::signals::wiping(&SPINNING);
+    let wiped = crate::signals::wiping(&SPINNING);
     let done = Arc::new(AtomicBool::new(false));
     let (flag, label, colour) = (done.clone(), label.to_string(), color::enabled(Stream::Err));
-    let spinner = std::thread::spawn(move || {
+    let drawer = std::thread::spawn(move || {
         let started = std::time::Instant::now();
         let mut frame = 0;
         while !flag.load(Ordering::Relaxed) {
-            if started.elapsed() >= SPIN_AFTER {
+            let waited = started.elapsed();
+            if waited >= after {
                 let mut err = std::io::stderr().lock();
                 // 留最後一格、太長就切：這一行不能被終端機折成兩列（擦的時候只擦得到一列）。
                 // The last column stays free and a long label is cut: the terminal must not fold this line (only one row gets wiped).
                 let room = columns(Stream::Err).saturating_sub(3).max(1);
-                let _ = write!(err, "\r\x1b[2K{} {}", color::paint(colour, color::CODE, frame_glyph(frame)), color::paint(colour, color::DIM, &clip(&format!("{label}…"), room)));
+                let _ = write!(err, "\r\x1b[2K{} {}", color::paint(colour, color::CODE, frame_glyph(frame)), color::paint(colour, color::DIM, &spin_text(&label, count.filter(|&from| waited >= from).map(|_| waited.as_secs()), room)));
                 let _ = err.flush();
                 SPINNING.store(true, Ordering::SeqCst);
                 frame = frame.saturating_add(1);
@@ -922,10 +941,24 @@ pub fn wait<T>(label: &str, work: impl FnOnce() -> T) -> T {
             let _ = err.flush();
         }
     });
-    let out = work();
-    done.store(true, Ordering::Relaxed);
-    let _ = spinner.join();
-    out
+    Some(Spinner { done, drawer: Some(drawer), _wiped: wiped })
+}
+
+/// 轉圈那一行的字，最多 `room` 格；秒數放得下才寫（說明被切掉的時候，先留說明）。
+/// The spinner line's words, at most `room` cells; the seconds only where they fit (a label that has to be cut comes first).
+fn spin_text(label: &str, seconds: Option<u64>, room: usize) -> String {
+    let said = format!("{label}…");
+    let counted = seconds.map(|s| format!("{said} {}", tr!("{s} s")));
+    counted.filter(|text| visible_width(text) <= room).unwrap_or_else(|| clip(&said, room))
+}
+
+impl Drop for Spinner {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::Relaxed);
+        if let Some(drawer) = self.drawer.take() {
+            let _ = drawer.join();
+        }
+    }
 }
 
 /// 大小給人看：`812 B`、`64 KB`、`6.0 MB`、`1.2 GB`（1024 進位）。/ A size for people (1024-based).
@@ -1160,6 +1193,22 @@ fn visible_width(text: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_seconds_of_a_wait_are_shown_where_they_fit() {
+        for (seconds, room, want) in [
+            (None, 40, "Putting it back…"),
+            (Some(4), 40, "Putting it back… 4 s"),
+            (Some(12), 21, "Putting it back… 12 s"),
+            // 放不下就先不寫秒數；再窄才切說明。/ No room: the seconds go first, the label is cut only when it has to be.
+            (Some(12), 20, "Putting it back…"),
+            (Some(12), 8, "Putting…"),
+        ] {
+            assert_eq!(spin_text("Putting it back", seconds, room), want, "{seconds:?} {room}");
+        }
+        let _said = lang::Speaking::now(lang::Lang::ZhTw);
+        assert_eq!(spin_text("正在停止", Some(4), 40), "正在停止… 4 秒");
+    }
 
     #[test]
     fn a_stamp_goes_before_the_first_line_and_wrapped_lines_stay_under_the_text() {

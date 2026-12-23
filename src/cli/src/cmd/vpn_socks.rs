@@ -33,6 +33,23 @@ pub(crate) fn vpn_stop_now() {
     VPN_STOP.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
+/// 收工開始：馬上在畫面上說，並讓那一行一直動，直到都收好（Windows 上要好幾秒）。給腳本的格式不多印這一行；終端機不吃控制碼
+/// 時印成普通的一行。再按 Ctrl-C 也不理，要收完。/ The stop begins: say so on screen at once and keep that line moving until everything is put back
+/// (several seconds on Windows). The script format gets no extra line; a terminal that takes no control codes gets a plain one.
+/// Pressing Ctrl-C again changes nothing: the clean-up has to finish.
+pub(crate) fn vpn_closing() -> Option<ui::Spinner> {
+    // 單元測試也會走到這裡：不讓整個測試程式從此不理 Ctrl-C。/ Unit tests come through here too: the test program itself must keep listening to Ctrl-C.
+    if !cfg!(test) {
+        crate::signals::finish_first();
+    }
+    let said = ts!("Stopping the VPN and putting this computer's network back");
+    let line = ui::spin(said, std::time::Duration::ZERO, Some(std::time::Duration::from_secs(3)));
+    if line.is_none() && ui::human_err() {
+        ui::tell(color::DIM, &format!("{said}…"));
+    }
+    line
+}
+
 /// Linux：telepy 被硬停（kill -9）時這個子程序跟著結束，不留一條連到裝置的線。
 /// Linux: the child ends with a killed telepy, so no line to the device is left behind.
 pub(super) fn dies_with_us(c: &mut Command) {
@@ -83,7 +100,7 @@ pub(super) fn tie_to_us(child: &std::process::Child) {
         // SAFETY: both handles are live: the job's for the whole process, the child's while `child` is borrowed.
         let tied = job != 0 && unsafe { AssignProcessToJobObject(job as windows_sys::Win32::Foundation::HANDLE, child.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE) } != 0;
         if !tied && !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            eoutln!("{}", ui::stamped(ts!("  Could not tie ssh to telepy (Windows job object): if telepy is killed, end the ssh it started yourself.")));
+            ui::over_spinner(|| eoutln!("{}", ui::stamped(ts!("  Could not tie ssh to telepy (Windows job object): if telepy is killed, end the ssh it started yourself."))));
         }
     }
     #[cfg(not(windows))]
@@ -285,7 +302,7 @@ pub(crate) fn agent_bridge_conn(seq: u64, mut conn: std::net::TcpStream, expecte
             use std::io::BufRead;
             for line in std::io::BufReader::new(err).lines().map_while(std::result::Result::ok) {
                 if vpn::ssh_stderr_line(&line) == vpn::SshLine::Keep && !line.starts_with("Warning: Permanently added") && !line.starts_with("debug") {
-                    eoutln!("{}", ui::stamped(&tr!("  carrier: {line}")));
+                    ui::over_spinner(|| eoutln!("{}", ui::stamped(&tr!("  carrier: {line}"))));
                 }
             }
         }),
@@ -495,7 +512,7 @@ pub(super) fn start_socks(mut cmd: Command, port: u16) -> std::result::Result<st
                     let _ = FORWARDING.compare_exchange(FORWARDING_UNKNOWN, FORWARDING_OPEN, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst);
                 }
                 match vpn::ssh_stderr_line(&line) {
-                    vpn::SshLine::Keep => eoutln!("{}", ui::stamped(&line)),
+                    vpn::SshLine::Keep => ui::over_spinner(|| eoutln!("{}", ui::stamped(&line))),
                     vpn::SshLine::Drop => {}
                     vpn::SshLine::NoForwarding => {
                         FORWARDING.store(FORWARDING_LIMITED, std::sync::atomic::Ordering::SeqCst);

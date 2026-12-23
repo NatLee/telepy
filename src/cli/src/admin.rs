@@ -457,9 +457,13 @@ pub fn status() -> Result<i32> {
 fn stop_on_ctrl_c() {
     std::thread::spawn(|| {
         let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
-        if rt.block_on(tokio::signal::ctrl_c()).is_ok() {
-            vpn_stop_now();
-        }
+        rt.block_on(async {
+            let Ok(mut keys) = tokio::signal::windows::ctrl_c() else { return };
+            // 一直聽著：沒有人聽的時候再按一次，Windows 就直接把程式結束。/ Listened to for good: a press nobody listens for ends the program on Windows.
+            while keys.recv().await.is_some() {
+                vpn_stop_now();
+            }
+        });
     });
 }
 

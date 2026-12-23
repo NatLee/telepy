@@ -132,8 +132,8 @@
     "zh-TW": "UDP 到 {0}：{why}"
   },
   "VPN down.": {
-    "ja": "VPN を切りました。",
-    "zh-TW": "VPN 已中斷。"
+    "ja": "VPN を停止しました。",
+    "zh-TW": "VPN 已停止。"
   },
   "VPN up": {
     "ja": "VPN 接続中",

@@ -153,34 +153,47 @@ pub fn serve(stream: TcpStream, run: impl FnOnce(Arc<AtomicBool>) -> Result<()>)
 /// the writing end is closed to ask it to stop, and it gets up to 20 s to finish. Returns the exit code: 0 = fine,
 /// 1 = it reported an error or did not finish.
 pub fn drive(stream: TcpStream, stopping: impl Fn() -> bool) -> i32 {
-    let (tx, rx) = std::sync::mpsc::channel::<bool>();
+    let (tx, rx) = std::sync::mpsc::channel::<(bool, bool)>();
     let Ok(reader) = stream.try_clone() else { return 1 };
     std::thread::spawn(move || {
-        let mut failed = false;
+        let (mut failed, mut down) = (false, false);
         for line in BufReader::new(reader).lines().map_while(std::result::Result::ok) {
             match line.strip_prefix(ERR_MARK) {
                 Some(err) => {
                     failed = true;
-                    eoutln!("{}", crate::ui::stamped(&format!("telepy: {}", crate::lang::wire::said(err))));
+                    crate::ui::over_spinner(|| eoutln!("{}", crate::ui::stamped(&format!("telepy: {}", crate::lang::wire::said(err)))));
                 }
-                None => eoutln!("{}", crate::vpn_line(&line)),
+                // 服務可能是舊版：它說完這句還在收網卡。留到它關線才印，這樣它是最後一行。
+                // The service may be an older one that still takes its adapter down after saying this: kept until it closes the line, so it is the last one.
+                None if line == crate::vpn::DOWN => down = true,
+                None => crate::ui::over_spinner(|| eoutln!("{}", crate::vpn_line(&line))),
             }
         }
-        let _ = tx.send(failed);
+        let _ = tx.send((failed, down));
     });
+    // 收工時畫面上轉著的那一行。/ The line that turns on screen while stopping.
+    let mut closing = None;
     let mut asked: Option<std::time::Instant> = None;
     loop {
         match rx.recv_timeout(Duration::from_millis(200)) {
-            Ok(failed) => return i32::from(failed),
+            Ok((failed, down)) => {
+                drop(closing);
+                if down {
+                    eoutln!("{}", crate::vpn_line(crate::vpn::DOWN));
+                }
+                return i32::from(failed);
+            }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return 1,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
         }
         match asked {
             None if stopping() => {
+                closing = crate::vpn_closing();
                 let _ = stream.shutdown(Shutdown::Write);
                 asked = Some(std::time::Instant::now());
             }
             Some(at) if at.elapsed() > Duration::from_secs(20) => {
+                drop(closing);
                 eoutln!("telepy: {}", ts!("the privileged half did not finish in 20 seconds; its routes go when its adapter does."));
                 let _ = stream.shutdown(Shutdown::Both);
                 return 1;

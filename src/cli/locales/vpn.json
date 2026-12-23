@@ -235,6 +235,10 @@
     "ja": "誰か",
     "zh-TW": "有人"
   },
+  "Stopping the VPN and putting this computer's network back": {
+    "ja": "VPN を停止し、このコンピューターのネットワークを元に戻しています",
+    "zh-TW": "正在停止 VPN，把這台電腦的網路恢復原狀"
+  },
   "Take it off any time: telepy vpn-service remove": {
     "ja": "いつでも外せます：telepy vpn-service remove",
     "zh-TW": "隨時都能拿掉：telepy vpn-service remove"

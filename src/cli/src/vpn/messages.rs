@@ -21,6 +21,9 @@ pub enum Tone {
 /// VPN 接通了。/ The VPN is up.
 pub const UP: &str = wire_str!("VPN up");
 
+/// 都收回了：最後一行。/ Everything is put back: the last line.
+pub const DOWN: &str = wire_str!("VPN down.");
+
 /// 「VPN up」底下每一行開頭的標籤（對齊成一欄）。/ The labels that start the lines under "VPN up" (aligned as one column).
 pub const UP_LABELS: [&str; 5] = [wire_str!("carried"), wire_str!("rest"), wire_str!("names"), wire_str!("kept"), wire_str!("IPv6")];
 
@@ -42,7 +45,7 @@ pub fn tones(line: &str) -> Vec<(Tone, &str)> {
     if let Some(rest) = line.strip_prefix(UP) {
         return vec![(Tone::Good, UP), (Tone::Plain, rest)];
     }
-    if line == "VPN down." || line.trim() == "Press Ctrl-C to stop." {
+    if line == DOWN || line.trim() == "Press Ctrl-C to stop." {
         return vec![(Tone::Dim, line)];
     }
     if let Some(body) = line.strip_prefix("  ") {
