@@ -915,6 +915,82 @@ fn what_is_typed_before_the_list_is_there_only_filters() {
     assert_eq!(t.end().0.code(), Some(130));
 }
 
+/// `telepy examples`：照主題分組的清單；選一個翻到它那一頁（這類指令走哪條路、指令每一段是什麼、執行起來的樣子），
+/// 左右換同一個主題的上一個／下一個，Esc 回清單而且反白停在剛看的那一個，Enter 把它印在原本的畫面上離開。整段只換到
+/// 另一個畫面一次。打了字的照舊是搜尋；接到管線的照舊是主題清單。
+/// `telepy examples`: the list grouped by topic; a pick turns to that example's page (the path such commands take, what
+/// each part of the command is, what a run shows), left and right go to the one before or after it in its topic, Esc
+/// goes back to the list with the highlight on the one just looked at, and Enter leaves with the example printed on the
+/// screen that was there. The other screen is gone to once for all of it. Typed words search as before; a pipe gets
+/// the list of topics as before.
+#[test]
+fn examples_are_looked_through_a_page_at_a_time() {
+    let url = devices();
+    let mut t = Terminal::open(&url, &["examples"], &[]);
+    t.wait_for("Enter show it");
+    let list = strip(&t.text());
+    assert!(list.contains("What do you want to do?") && list.contains("  Everyday  ❯ Your tunnels") && list.contains("101 examples"), "the list begins with its first topic: {list:?}");
+    // 下一個主題的標題在它第一個範例前面。/ The next topic's title sits before its first example.
+    t.press(&"\x1b[B".repeat(15));
+    t.wait_for("Port forwarding");
+    t.seen.lock().unwrap().clear();
+    t.press(&"\x1b[A".repeat(15));
+    t.wait_for("❯ Your tunnels");
+    // 第一個範例的那一頁。/ The first example's page.
+    t.seen.lock().unwrap().clear();
+    t.press("\r");
+    t.wait_for("Enter print it");
+    let page = strip(&t.text());
+    assert!(page.contains("What a run shows") && page.contains("Everyday › Your tunnels") && page.contains("1 / 15") && page.contains("Your computer") && page.contains("Telepy") && page.contains("$ telepy ls") && page.contains("Esc list"), "{page:?}");
+    // 下一個、再回來。/ The next one and back again.
+    t.seen.lock().unwrap().clear();
+    t.press("\x1b[C");
+    t.wait_for("2 / 15");
+    t.seen.lock().unwrap().clear();
+    t.press("\x1b[D");
+    t.wait_for("1 / 15");
+    // 回清單，搜尋，翻到搜到的那一個：是埠轉發往回的那一種，圖也是那一種。
+    // Back to the list, a search, and on to what it found: the kind of port forwarding that comes back, and so is its picture.
+    t.seen.lock().unwrap().clear();
+    t.press("\x1b");
+    t.wait_for("Enter show it");
+    t.press("lend");
+    t.wait_for("1 of 101 examples");
+    t.seen.lock().unwrap().clear();
+    t.press("\r");
+    t.wait_for("Enter print it");
+    let back = strip(&t.text());
+    assert!(back.contains("◀══ Telepy ══") && back.contains("starts here") && back.contains("-R 9000:localhost:3000") && back.contains("6 / 7"), "{back:?}");
+    // Esc 回清單時反白停在它那一列（篩選還在，所以只有它）。/ Esc goes back to the list with the highlight on its row (the filter is still there, so it is the only one).
+    t.seen.lock().unwrap().clear();
+    t.press("\x1b");
+    t.wait_for("Enter show it");
+    assert!(strip(&t.text()).contains("❯ Lend the device a port of yours"), "{:?}", t.text());
+    // 再翻開，Enter：印在原本的畫面上，結束。/ Open it again, Enter: printed on the screen that was there, and done.
+    t.press("\r");
+    t.wait_for("Enter print it");
+    t.press("\r");
+    let (status, all) = t.end();
+    // 從頭到尾只換到另一個畫面一次（那一次在前面清掉的字裡），這時才回來。/ The other screen was gone to once for all of it (in what was cleared above), and only now is it left.
+    assert!(!all.contains(OPEN) && all.matches(CLOSE).count() == 1, "{all:?}");
+    let said = strip(all.rsplit(CLOSE).next().unwrap()).replace('\r', "");
+    assert!(status.success() && said.contains("Lend the device a port of yours") && said.contains("$ telepy ssh <tunnel>@<account> -N -R 9000:localhost:3000") && !said.contains("starts here"), "{said:?}");
+    // 那一頁的 Ctrl+C 是不做了；清單的 Esc 也是。/ Ctrl+C on a page leaves without one; so does Esc on the list.
+    for keys in ["\r\x03", "\x1b"] {
+        let mut t = Terminal::open(&url, &["examples"], &[]);
+        t.wait_for("What do you want to do?");
+        t.press(keys);
+        let (status, all) = t.end();
+        assert!(status.code() == Some(130) && after_menu(&all).is_empty(), "{keys:?}: {all:?}");
+    }
+    // 打了字、或接到管線：跟以前一樣。/ With words, or into a pipe: as before.
+    let home = tempfile::tempdir().unwrap();
+    let o = command(&url, &["examples"], home.path()).stdin(Stdio::null()).output().unwrap();
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).starts_with("Examples by topic\n"), "{o:?}");
+    let o = command(&url, &["examples", "forward"], home.path()).stdin(Stdio::null()).output().unwrap();
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).starts_with("Port forwarding\n") && !String::from_utf8_lossy(&o.stdout).contains("starts here"), "{o:?}");
+}
+
 /// 選單開著時終端機沒了，而外面那一層沒把掛斷傳下來（一支接住 HUP 的腳本、不轉送訊號的包裝）：telepy 自己看得出來，
 /// 像收到 HUP 一樣結束。以前它會一直讀一個讀不到東西的終端機，佔滿一顆 CPU，直到有人把它殺掉。
 /// The terminal goes away while a menu is up, and whatever is around telepy does not pass the hangup on (a script that
@@ -923,7 +999,7 @@ fn what_is_typed_before_the_list_is_there_only_filters() {
 #[test]
 fn a_menu_ends_when_its_terminal_is_gone() {
     let url = devices();
-    for args in [&["ssh"][..], &[], &["config", "install"]] {
+    for args in [&["ssh"][..], &[], &["config", "install"], &["examples"]] {
         let mut t = Terminal::open(&url, args, &[]);
         t.wait_for("↑↓ move");
         t.hang_up();

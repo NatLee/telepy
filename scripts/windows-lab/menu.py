@@ -135,6 +135,10 @@ def main():
     check("telepy alone: Esc", url, [], [(top, "\x1b")], 2, "requires a subcommand", never=top)
     # 可以勾好幾個的清單：空白鍵勾一條，Ctrl+A 全部勾起來；Esc 什麼都不做。/ A list several are ticked in: Space ticks one, Ctrl+A all of them; Esc does nothing.
     check("Space and Ctrl+A tick", url, ["config", "install"], [("Choose tunnels for your ssh config", " "), ("1 selected", "\x01"), ("4 selected", "\x1b")], 130, "")
+    # `telepy examples`：清單、翻開一頁、下一個、Esc 回清單、Esc 離開；從頭到尾只換到另一個畫面一次。
+    # `telepy examples`: the list, a page, the next one, Esc back to the list, Esc to leave; the other screen is gone to once for all of it.
+    check("examples: a page, the next one and back", url, ["examples"], [("Enter show it", "\r"), ("1 / 15", "\x1b[C"), ("2 / 15", "\x1b"), ("Enter show it", "\x1b")], 130, "", never="Enter print it")
+    check("examples: Enter prints the one that is open", url, ["examples"], [("Enter show it", "\r"), ("Enter print it", "\r")], 0, "telepy ls", never="Enter print it")
     print("the menus work in a Windows console")
 
 

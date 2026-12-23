@@ -36,7 +36,7 @@ const MARGIN: usize = 2;
 /// The least width a short list is laid out in (the count stays apart from the title); a wide window doesn't stretch it.
 const BLOCK_MIN: usize = 60;
 /// 一列前面的記號：舊的 Windows 主控台字型沒有 `❯`。/ The mark before a row; old Windows console fonts have no `❯`.
-const POINTER: &str = if cfg!(windows) { "> " } else { "❯ " };
+pub(crate) const POINTER: &str = if cfg!(windows) { "> " } else { "❯ " };
 /// 可以選好幾個時每一列前面的格子：勾了、沒勾（一樣寬）。/ The box before each row where several can be picked: ticked, not ticked (equally wide).
 const TICKED: &str = if cfg!(windows) { "[x] " } else { "[✓] " };
 const UNTICKED: &str = "[ ] ";
@@ -132,6 +132,8 @@ pub enum Step {
 pub struct Frame {
     pub lines: Vec<String>,
     pub cursor: (usize, usize),
+    /// 不顯示游標（沒有打字的地方的一頁）。/ The cursor is not shown (a page with nowhere to type).
+    pub hidden: bool,
 }
 
 #[derive(Debug)]
@@ -378,6 +380,13 @@ impl List {
         kept
     }
 
+    /// 把反白放到這一列（原本的順序）；篩選沒讓它出現、或它選不了就不動。/ Put the highlight on this row (its place in the original order); unchanged when the filter hides it or it cannot be picked.
+    pub fn point_at(&mut self, row: usize) {
+        if let Some(place) = self.shown.iter().position(|at| *at == row).filter(|place| self.can(*place)) {
+            self.at = Some(place);
+        }
+    }
+
     pub fn press(&mut self, key: Key) -> Step {
         self.nudged = false;
         match key {
@@ -506,9 +515,9 @@ impl List {
         let left = " ".repeat(margin);
         if lines <= 1 {
             // 只有一行：給反白的那列，Enter 會選到什麼要看得到。/ One line: it goes to the highlighted row; what Enter would pick has to be seen.
-            return Frame { lines: out.into_iter().skip(first_row).take(1).map(|l| format!("{left}{l}")).collect(), cursor: (0, margin) };
+            return Frame { lines: out.into_iter().skip(first_row).take(1).map(|l| format!("{left}{l}")).collect(), cursor: (0, margin), hidden: false };
         }
-        Frame { lines: out.into_iter().map(|l| if l.is_empty() { l } else { format!("{left}{l}") }).collect(), cursor }
+        Frame { lines: out.into_iter().map(|l| if l.is_empty() { l } else { format!("{left}{l}") }).collect(), cursor, hidden: false }
     }
 
     /// 標題，右邊是有幾個；放不下就只有標題。/ The title with the count at the right; just the title when there is no room.
@@ -767,7 +776,7 @@ impl List {
 /// 勾了的格子：柿子橘的字（跟反白那一列同一個顏色，是這張選單唯一的強調色）；只有 16 色的終端機就只加粗。
 /// A ticked box: persimmon text (the colour of the highlighted row's band, the one accent of the menu); bold alone on a
 /// terminal of sixteen colours.
-fn accent(paint: Paint, basic: bool) -> Style {
+pub(crate) fn accent(paint: Paint, basic: bool) -> Style {
     let [r, g, b] = mascot::color_of('S').unwrap_or([0xdc, 0x6a, 0x24]);
     match paint {
         Paint::Mono => Style::new(),
@@ -1259,30 +1268,77 @@ pub fn pick_several(words: Words, rows: Vec<Row>) -> Result<Vec<usize>> {
     }
 }
 
+/// 另一個畫面上的一頁東西：畫成一格（[`Frame`]），按鍵改變它，到它說要離開為止。清單（[`List`]）是其中一種；
+/// 一頁不只一張清單的（`telepy examples`：清單 ↔ 一個範例）自己實作它，中間不必回到原本的畫面再過來。
+/// Something shown on the other screen: drawn as a [`Frame`], changed by keys, until it says it is done. A [`List`] is
+/// one; what is more than a single list (`telepy examples`: the list ↔ one example) implements it itself, without
+/// going back to the screen that was there in between.
+pub trait Screen {
+    /// 離開時帶走的東西。/ What it leaves with.
+    type Out;
+    /// 它畫出來之前已經打的字（[`leading_text`]）；預設不管。/ The text typed before it was drawn ([`leading_text`]); ignored by default.
+    fn typed_before(&mut self, _text: &str) {}
+    /// 這個大小的畫面。/ The frame for a window of this size.
+    fn draw(&mut self, cols: usize, lines: usize, look: Look) -> Frame;
+    /// 一個鍵；`Some` = 離開。/ A key; `Some` = leave.
+    fn key(&mut self, key: Key) -> Option<Self::Out>;
+}
+
+/// 怎麼上色：幾種顏色，以及終端機是不是只有 16 色（反白用反相）。
+/// How to colour: how many colours, and whether the terminal has 16 only (the highlight is reverse video).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Look {
+    pub paint: Paint,
+    pub basic: bool,
+}
+
+impl Screen for List {
+    type Out = Step;
+
+    fn typed_before(&mut self, text: &str) {
+        self.typed_ahead(text);
+    }
+
+    fn draw(&mut self, cols: usize, lines: usize, look: Look) -> Frame {
+        self.basic = look.basic;
+        self.frame(cols, lines, look.paint)
+    }
+
+    fn key(&mut self, key: Key) -> Option<Step> {
+        Some(self.press(key)).filter(|step| *step != Step::Stay)
+    }
+}
+
 /// 把清單畫出來，到選好或取消為止；回傳最後那一步。/ Show the list until something is picked or it is cancelled; returns that last step.
 fn show(mut list: List) -> Result<(Step, List)> {
+    let step = run(&mut list)?;
+    Ok((step, list))
+}
+
+/// 在另一個畫面上顯示，到它說要離開為止。先問 [`may_ask`]。/ Show it on the other screen until it says it is done. Ask [`may_ask`] first.
+pub fn run<S: Screen>(screen: &mut S) -> Result<S::Out> {
     ASKED_ONCE.store(true, std::sync::atomic::Ordering::Relaxed);
     let paint = crate::tapi::choose(true, true, color::enabled(Stream::Err), |k| std::env::var(k).ok()).unwrap_or(Paint::Mono);
     let term = std::env::var("TERM").ok();
-    list.basic = term.as_deref().is_some_and(|t| t.starts_with("linux"));
+    let look = Look { paint, basic: term.as_deref().is_some_and(|t| t.starts_with("linux")) };
     let raw = Raw::on()?;
     // 清單還在讀的時候打的字是篩選的字，Enter 之類的不算（連按兩下 Enter 不會選到第一台）。
     // What was typed while the list was loading is the filter; Enter and the like don't count (a double Enter must not pick the first device).
     let watching = watch_terminal();
     let (before, typed) = typed_before()?;
-    list.typed_ahead(&before);
+    screen.typed_before(&before);
     let echo = wipe_echo(typed);
     let lines = size().1;
     let scroll = if one_screen(term.as_deref()) { format!("\x1b[{lines};1H{}", "\n".repeat(lines)) } else { String::new() };
     shown(1);
     // 沒開成就不擦：那還是原本的畫面。/ Not opened, not wiped: it is still the screen that was there.
-    let (picked, closed) = match put(&format!("{echo}{OPEN}{scroll}\x1b[H\x1b[2J")) {
+    let (out, closed) = match put(&format!("{echo}{OPEN}{scroll}\x1b[H\x1b[2J")) {
         Ok(()) => {
             shown(2);
-            let picked = ask(&mut list, paint);
+            let out = ask(screen, look);
             shown(1);
             // 不管怎麼離開都回到原本的畫面。/ However it ended, back to the screen that was there.
-            (picked, put(&format!("{WIPE}{CLOSE}")))
+            (out, put(&format!("{WIPE}{CLOSE}")))
         }
         Err(e) => (Err(e.into()), put(CLOSE)),
     };
@@ -1295,21 +1351,21 @@ fn show(mut list: List) -> Result<(Step, List)> {
     let _ = forget_typed();
     drop(watching);
     drop(raw);
-    let step = picked?;
+    let out = out?;
     closed?;
-    Ok((step, list))
+    Ok(out)
 }
 
-fn ask(list: &mut List, paint: Paint) -> Result<Step> {
+fn ask<S: Screen>(screen: &mut S, look: Look) -> Result<S::Out> {
     loop {
         let (cols, lines) = size();
-        put(&drawn(&list.frame(cols, lines, paint)))?;
-        let step = match event::read()? {
-            Event::Key(k) => key_of(k).map_or(Step::Stay, |k| list.press(k)),
-            _ => Step::Stay,
+        put(&drawn(&screen.draw(cols, lines, look)))?;
+        let out = match event::read()? {
+            Event::Key(k) => key_of(k).and_then(|k| screen.key(k)),
+            _ => None,
         };
-        if step != Step::Stay {
-            return Ok(step);
+        if let Some(out) = out {
+            return Ok(out);
         }
     }
 }
@@ -1323,7 +1379,10 @@ fn drawn(frame: &Frame) -> String {
         s.push_str(&format!("\x1b[{};1H{line}\x1b[K", i.saturating_add(1)));
     }
     let (row, cell) = frame.cursor;
-    s.push_str(&format!("\x1b[J\x1b[{};{}H\x1b[?25h", row.saturating_add(1), cell.saturating_add(1)));
+    s.push_str(&format!("\x1b[J\x1b[{};{}H", row.saturating_add(1), cell.saturating_add(1)));
+    if !frame.hidden {
+        s.push_str("\x1b[?25h");
+    }
     s
 }
 
@@ -1828,7 +1887,7 @@ mod tests {
 
     #[test]
     fn a_frame_goes_to_absolute_places() {
-        let f = Frame { lines: vec!["one".into(), String::new(), "three".into()], cursor: (1, 4) };
+        let f = Frame { lines: vec!["one".into(), String::new(), "three".into()], cursor: (1, 4), hidden: false };
         assert_eq!(drawn(&f), "\x1b[?25l\x1b[1;1Hone\x1b[K\x1b[2;1H\x1b[K\x1b[3;1Hthree\x1b[K\x1b[J\x1b[2;5H\x1b[?25h");
         for (term, one) in [("linux", true), ("screen", true), ("screen.xterm-256color", true), ("xterm-256color", false), ("tmux-256color", false)] {
             assert_eq!(one_screen(Some(term)), one, "{term}");
