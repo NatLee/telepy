@@ -2,6 +2,7 @@
 export const deleteTunnel = {
     "deleteTunnel.description": "Deleting {name} can't be undone.",
     "deleteTunnel.checkFailed": "Couldn't check what deleting this tunnel affects",
+    "deleteTunnel.planChanged": "The device's state changed while this was open. The steps below now follow its current state.",
     "deleteTunnel.confirm": "Delete tunnel",
     "deleteTunnel.deleting": "Deleting…",
     "deleteTunnel.removeKeys": "Remove the {count} key(s) Telepy installed",

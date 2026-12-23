@@ -95,6 +95,11 @@ export function DeleteTunnelDialog({ isOpen, tunnelId, name, onClose, onDeleted 
                 )
             }
         >
+            {phase === "idle" && check && !d.checkError && d.planChanged && (
+                <Callout tone="info" className="mb-4" role="status">
+                    {t("deleteTunnel.planChanged")}
+                </Callout>
+            )}
             {d.checkError ? (
                 <Callout tone="danger">{d.checkError}</Callout>
             ) : check ? (

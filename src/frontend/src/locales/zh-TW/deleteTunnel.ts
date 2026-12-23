@@ -3,6 +3,7 @@ import type { deleteTunnel as source } from "../en/deleteTunnel.ts";
 export const deleteTunnel: Record<keyof typeof source, string> = {
     "deleteTunnel.description": "刪除 {name} 之後無法復原。",
     "deleteTunnel.checkFailed": "無法檢查刪除這條通道會影響什麼",
+    "deleteTunnel.planChanged": "這個視窗開著的時候，裝置的狀態變了，下面的步驟已依目前的狀態更新。",
     "deleteTunnel.confirm": "刪除通道",
     "deleteTunnel.deleting": "刪除中…",
     "deleteTunnel.removeKeys": "移除 Telepy 安裝的 {count} 把金鑰",

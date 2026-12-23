@@ -2,7 +2,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { DELETE_STEPS, deletePlan, deleteSteps, deleteVerdict, flowStates, stepLine, waitingOnDevice, type DeleteStepEvent } from "./deleteTunnel.ts";
+import { DELETE_STEPS, deletePlan, deleteQuery, deleteSteps, deleteVerdict, deviceStateChanged, flowStates, planDiffers, stepLine, waitingOnDevice, type DeleteStepEvent } from "./deleteTunnel.ts";
+import { NOTIFICATION_ACTIONS } from "../types/notification.ts";
 import { activeNumber, countdown, stepViews } from "./progressSteps.ts";
 
 const states = (v: { state: string }[]) => v.map((s) => s.state);
@@ -127,4 +128,34 @@ test("skipping the device: the lines and the verdict say so, and only device ste
     assert.deepEqual(done.slice(0, 4).map((v) => stepLine(v, ctx).key), ["deleteTunnel.line.serviceForced", "deleteTunnel.line.keysForced", "deleteTunnel.line.stopForced", "deleteTunnel.line.watchForced"]);
     assert.deepEqual(stepLine(done[1], ctx).vars, { count: 3 });
     assert.deepEqual(deleteVerdict(done), { tone: "warning", key: "deleteTunnel.verdict.forced" });
+});
+
+test("the request carries what was chosen, whatever the check said when the dialog opened", () => {
+    // 開視窗時裝置離線、按下刪除前連回來：送出去的仍是「移除服務」，由伺服器在那一刻判斷。
+    // Offline when the dialog opened, back before Delete was pressed: "remove the service" is still what is sent, and
+    // the server judges at that moment.
+    assert.equal(deleteQuery({ removeDeviceKeys: true, removeService: true }, []).toString(), "remove_device_keys=true&remove_service=true&revoke_grants=false&revoke_grant_ids=");
+    assert.equal(deleteQuery({ removeDeviceKeys: false, removeService: false }, [4, 9]).toString(), "remove_device_keys=false&remove_service=false&revoke_grants=false&revoke_grant_ids=4%2C9");
+});
+
+test("an open dialog checks again when its own tunnel connects, drops or is removed on its device", () => {
+    const status = NOTIFICATION_ACTIONS.UPDATE_TUNNEL_STATUS;
+    const left = NOTIFICATION_ACTIONS.TUNNEL_LEFT;
+    const cases: [string, Record<string, unknown>, boolean][] = [
+        [status, { port: 1029, status: "connected", tunnels: [{ id: 6, name: "box" }] }, true],
+        [status, { port: 1029, status: "disconnected", tunnels: [{ id: 2, name: "other" }, { id: 6, name: "box" }] }, true],
+        [status, { port: 1030, status: "connected", tunnels: [{ id: 7, name: "other" }] }, false],
+        [status, { port: 1029, status: "connected" }, false],
+        [status, { tunnels: [null, 6, "6"] }, false],
+        [left, { tunnel_id: 6, left_at: "2026-12-23T07:49:26Z" }, true],
+        [left, { tunnel_id: 7 }, false],
+        [NOTIFICATION_ACTIONS.UPDATE_TUNNEL_LATENCY, { tunnel_id: 6, tunnels: [{ id: 6 }] }, false],
+    ];
+    for (const [action, msg, want] of cases) assert.equal(deviceStateChanged(action, msg, 6), want, `${action} ${JSON.stringify(msg)}`);
+    // 提示只在圖和計畫真的會不一樣時出現。/ The notice shows only when the diagram and the plan really differ.
+    const at = "2026-12-23T07:49:26Z";
+    assert.equal(planDiffers({ online: false, left_at: at }, { online: true, left_at: null }), true);
+    assert.equal(planDiffers({ online: false }, { online: false, left_at: at }), true);
+    assert.equal(planDiffers({ online: false, left_at: null }, { online: false }), false);
+    assert.equal(planDiffers({ online: true }, { online: true, left_at: null }), false);
 });
