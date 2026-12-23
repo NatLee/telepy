@@ -90,7 +90,7 @@ fn counted(names: &[String]) -> String {
 /// The check before a delete → the lines a person reads (label, text): the tunnel, who loses access, who is using it,
 /// what comes off the device, the apps it touches. A line with nothing to say is left out. `keep_device`: the device
 /// is left alone. Pure.
-pub(crate) fn impact_lines(check: &Value, keep_device: bool) -> Vec<(&'static str, String)> {
+pub(crate) fn impact_lines(check: &Value, keep_device: bool, now: i64) -> Vec<(&'static str, String)> {
     let names = |v: &Value, key: &str| -> Vec<String> { v.as_array().map(|a| a.iter().filter_map(|x| x.at(key).as_str().map(str::to_string)).collect()).unwrap_or_default() };
     let strings = |v: &Value| -> Vec<String> { v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default() };
     let online = check.at("online").as_bool() == Some(true);
@@ -99,17 +99,32 @@ pub(crate) fn impact_lines(check: &Value, keep_device: bool) -> Vec<(&'static st
     if !sharees.is_empty() {
         out.push(("shared with", format!("{} (they lose it)", counted(&sharees))));
     }
-    let using = names(check.at("in_use"), "username");
-    if !using.is_empty() {
-        out.push(("in use by", format!("{} (their sessions end)", counted(&using))));
+    // Telepy 回的是人數（不是名單）。/ Telepy answers with how many people, not who.
+    let using = check.at("in_use").as_i64().unwrap_or(0);
+    if using > 0 {
+        out.push(("in use by", format!("{using} {} right now (their sessions end)", if using == 1 { "person" } else { "people" })));
     }
     let sessions = check.at("ai_sessions").as_array().map(Vec::len).unwrap_or(0);
     if sessions > 0 {
         out.push(("app sessions", format!("{sessions} open, closed by the delete")));
     }
-    let apps = names(check.at("grants"), "client_name");
-    if !apps.is_empty() {
-        out.push(("apps", format!("{} (they lose this tunnel; an app that reaches only it stays authorized unless --revoke-apps)", counted(&apps))));
+    // 不限通道的授權（多半就是這次的 CLI 登入）什麼都沒少，不列；範圍沒說、或是這邊不認得的說法，不猜，照兩種都涵蓋的
+    // 說法列出來（不能因為不認得就漏掉）。
+    // An authorization for every tunnel (this very CLI sign-in, as a rule) loses nothing and is not listed; one whose
+    // reach is not said, or said in a word this version does not know, is not guessed at: it is listed with the
+    // wording that covers both (never dropped for being unknown).
+    let reach = |want: &dyn Fn(&str) -> bool| -> Vec<String> {
+        let grants = check.at("grants").as_array().map(Vec::as_slice).unwrap_or_default();
+        grants.iter().filter(|g| want(g.at("coverage").as_str().unwrap_or_default())).filter_map(|g| g.at("client_name").as_str().map(str::to_string)).collect()
+    };
+    for (names, what) in [
+        (reach(&|c| c == "only"), "this is the only tunnel they reach: left with none, and still authorized unless --revoke-apps"),
+        (reach(&|c| c == "shared"), "they lose this tunnel and keep their others"),
+        (reach(&|c| !matches!(c, "only" | "shared" | "all")), "they lose this tunnel; an app that reaches only it stays authorized unless --revoke-apps"),
+    ] {
+        if !names.is_empty() {
+            out.push(("apps", format!("{} ({what})", counted(&names))));
+        }
     }
     let hosts = check.at("lan_hosts").as_i64().or_else(|| check.at("lan_hosts").as_array().map(|a| i64::try_from(a.len()).unwrap_or(i64::MAX))).unwrap_or(0);
     if hosts > 0 {
@@ -117,7 +132,28 @@ pub(crate) fn impact_lines(check: &Value, keep_device: bool) -> Vec<(&'static st
     }
     let accounts = strings(check.at("accounts"));
     let keys = check.at("device_keys").as_array().map(Vec::len).unwrap_or(0);
-    let device = if keep_device && online {
+    // 裝置說過它那邊的服務已經移除（清單上的 removed）：那邊沒有服務可收了。/ The device said its service was removed
+    // there (`removed` in the list): no service is left to take off it.
+    let left = check.at("left_at").as_str().filter(|_| !online).map(|at| table::ago(Some(at), now));
+    let device = if let Some(when) = left {
+        // 裝置上的移除只問通道金鑰與 Telepy 的登入金鑰；Telepy 替人裝的金鑰它不碰，所以一定還在。
+        // The uninstall on a device asks only about the tunnel's key and Telepy's login key; keys Telepy installed for
+        // people are not its to touch, so they are still there.
+        // 哪些帳號：讀得到這些金鑰的那幾個（不是通道全部的登入帳號）。/ Which accounts: the ones that read these keys,
+        // not every login account of the tunnel.
+        let mut holders: Vec<&str> = Vec::new();
+        for account in check.at("device_keys").as_array().into_iter().flatten().flat_map(|k| k.at("accounts").as_array().into_iter().flatten()).filter_map(Value::as_str) {
+            if !holders.contains(&account) {
+                holders.push(account);
+            }
+        }
+        let stay = if keys > 0 {
+            format!("the {keys} key{} Telepy installed there{} stay{} in authorized_keys until removed by hand, and so does Telepy's own key if the uninstall kept it", if keys == 1 { "" } else { "s" }, if holders.is_empty() { String::new() } else { format!(" (for {})", holders.join(", ")) }, if keys == 1 { "s" } else { "" })
+        } else {
+            "Telepy's own key stays in authorized_keys if the uninstall kept it".to_string()
+        };
+        format!("its tunnel service was already uninstalled there {when}, so there is no service to remove; Telepy cannot reach it: {stay}")
+    } else if keep_device && online {
         "--keep-device: the tunnel's service and the keys Telepy installed for people stay there; only Telepy's own login key is taken out of authorized_keys".to_string()
     } else if keep_device {
         "--keep-device, and it is offline anyway: nothing is touched there".to_string()
@@ -193,7 +229,7 @@ pub(crate) fn rm_cmd(mut api: Api, a: RmArgs) -> Result<i32> {
     let check = check.map_err(|e| explained(e, &api))?;
     if !a.json {
         let mut g = ui::Group::new(&format!("Deleting {name} takes with it"));
-        for (label, text) in impact_lines(&check, a.keep_device) {
+        for (label, text) in impact_lines(&check, a.keep_device, now()) {
             g.row(label, text);
         }
         ui::eprint(&[g]);
@@ -245,7 +281,9 @@ pub(crate) fn rm_cmd(mut api: Api, a: RmArgs) -> Result<i32> {
     }
     let left = report.at("keys_left").as_i64().unwrap_or(0);
     if left > 0 {
-        ui::say(ui::Mark::Off, &format!("{left} key{} not from Telepy stay{} on the device.", if left == 1 { "" } else { "s" }, if left == 1 { "s" } else { "" }));
+        // `keys_left` = Telepy 裝過、還留在裝置上的金鑰（離線、失敗或選擇保留）。/ `keys_left`: keys Telepy
+        // installed that are still on the device (offline, a failure, or kept on purpose).
+        ui::say(ui::Mark::Off, &format!("{left} key{} Telepy installed {} still on the device: remove {} from authorized_keys there by hand.", if left == 1 { "" } else { "s" }, if left == 1 { "is" } else { "are" }, if left == 1 { "it" } else { "them" }));
     }
     Ok(0)
 }
@@ -317,26 +355,66 @@ mod tests {
     /// it is connected, offline or left alone.
     #[test]
     fn the_impact_lists_what_goes_and_what_happens_on_the_device() {
+        // 「現在」是固定的：已在裝置上移除的那一條是 5 分鐘前說的。/ "Now" is fixed: the tunnel removed on its device
+        // said so five minutes before.
+        const LEFT_AT: &str = "2026-12-23T05:12:58.303023Z";
+        const NOW: i64 = 1_798_002_778 + 300;
+        assert_eq!(table::parse_iso(LEFT_AT), Some(NOW - 300));
         let full = json!({
             "tunnel": { "id": 7, "name": "pi-box", "reverse_port": 40007 }, "online": true, "uninstall_script": "sh ~/.ssh/telepy-k7m2q9xd.sh uninstall",
-            "accounts": ["pi", "root"], "sharees": [{ "username": "bob" }, { "username": "dave" }], "in_use": [{ "username": "bob" }], "lan_hosts": 3,
+            "accounts": ["pi", "root"], "sharees": [{ "username": "bob" }, { "username": "dave" }], "in_use": 2, "lan_hosts": 3,
             "device_keys": [{}, {}], "grants": [{ "client_name": "Claude" }], "ai_sessions": [{}],
         });
-        let lines = impact_lines(&full, false);
+        let lines = impact_lines(&full, false, NOW);
         assert_eq!(lines.iter().map(|(l, _)| *l).collect::<Vec<_>>(), ["tunnel", "shared with", "in use by", "app sessions", "apps", "LAN hosts", "device"]);
+        assert_eq!(lines.iter().find(|(l, _)| *l == "apps").map(|(_, t)| t.as_str()), Some("1: Claude (they lose this tunnel; an app that reaches only it stays authorized unless --revoke-apps)"), "no reach said: nothing is guessed");
         let text = |label: &str| lines.iter().find(|(l, _)| *l == label).map(|(_, t)| t.clone()).unwrap_or_default();
         assert_eq!(text("tunnel"), "pi-box (#7, port 40007), connected");
         assert_eq!(text("shared with"), "2: bob, dave (they lose it)");
+        assert_eq!(text("in use by"), "2 people right now (their sessions end)");
         assert!(text("device").starts_with("its tunnel service is removed") && text("device").contains("2 keys Telepy installed there (pi, root)"), "{}", text("device"));
-        let bare = json!({ "tunnel": { "id": 7, "name": "pi-box", "reverse_port": 40007 }, "online": false, "uninstall_script": "sh ~/.ssh/telepy-k7m2q9xd.sh uninstall", "accounts": [], "sharees": [], "in_use": [], "lan_hosts": 0, "device_keys": [], "grants": [], "ai_sessions": [] });
-        let lines = impact_lines(&bare, false);
+        let bare = json!({ "tunnel": { "id": 7, "name": "pi-box", "reverse_port": 40007 }, "online": false, "uninstall_script": "sh ~/.ssh/telepy-k7m2q9xd.sh uninstall", "accounts": [], "sharees": [], "in_use": 0, "lan_hosts": 0, "device_keys": [], "grants": [], "ai_sessions": [] });
+        let lines = impact_lines(&bare, false, NOW);
         assert_eq!(lines.iter().map(|(l, _)| *l).collect::<Vec<_>>(), ["tunnel", "device"]);
         assert_eq!(lines.last().map(|(_, t)| t.as_str()), Some("offline, so nothing can be cleaned there; on the device later: sh ~/.ssh/telepy-k7m2q9xd.sh uninstall"));
-        assert!(impact_lines(&full, true).last().is_some_and(|(_, t)| t.starts_with("--keep-device: the tunnel's service and the keys Telepy installed for people stay") && t.contains("only Telepy's own login key")));
-        assert!(impact_lines(&bare, true).last().is_some_and(|(_, t)| t.starts_with("--keep-device, and it is offline anyway")));
+        assert!(impact_lines(&full, true, NOW).last().is_some_and(|(_, t)| t.starts_with("--keep-device: the tunnel's service and the keys Telepy installed for people stay") && t.contains("only Telepy's own login key")));
+        assert!(impact_lines(&bare, true, NOW).last().is_some_and(|(_, t)| t.starts_with("--keep-device, and it is offline anyway")));
+        // 已經在裝置上移除的：不再叫人去那邊跑移除（--keep-device 也一樣，本來就沒有可留的）；又連上了就不算。
+        // Removed on its device already: nobody is sent there to run the uninstall (the same with --keep-device, there
+        // is nothing to keep); connected again, the mark does not count.
+        let mut gone = bare.clone();
+        gone["left_at"] = json!(LEFT_AT);
+        for keep in [false, true] {
+            let text = impact_lines(&gone, keep, NOW).last().map(|(_, t)| t.clone()).unwrap_or_default();
+            assert!(text.starts_with("its tunnel service was already uninstalled there 5m ago, so there is no service to remove") && !text.contains("telepy-k7m2q9xd"), "{text}");
+            assert!(text.ends_with("Telepy cannot reach it: Telepy's own key stays in authorized_keys if the uninstall kept it"), "{text}");
+        }
+        // Telepy 替人裝的金鑰，裝置上的移除不會碰：說出還有幾把、在哪些帳號。/ Keys Telepy installed for people are not
+        // touched by an uninstall on the device: how many are still there, and for which accounts.
+        // 帳號是讀得到那些金鑰的帳號，不是通道全部的登入帳號（這裡 root 沒有任何一把）。/ The accounts are those that
+        // read the keys, not every login account of the tunnel (root has none of them here).
+        gone["accounts"] = json!(["pi", "root", "deploy"]);
+        gone["device_keys"] = json!([{ "accounts": ["pi"] }, { "accounts": ["deploy", "pi"] }]);
+        assert!(impact_lines(&gone, false, NOW).last().is_some_and(|(_, t)| t.contains("the 2 keys Telepy installed there (for pi, deploy) stay in authorized_keys until removed by hand, and so does Telepy's own key")));
+        gone["device_keys"] = json!([{}]);
+        assert!(impact_lines(&gone, false, NOW).last().is_some_and(|(_, t)| t.contains("the 1 key Telepy installed there stays in authorized_keys until removed by hand")));
+        let mut back = full.clone();
+        back["left_at"] = json!(LEFT_AT);
+        assert!(impact_lines(&back, false, NOW).last().is_some_and(|(_, t)| t.starts_with("its tunnel service is removed")));
+        // app：只碰得到這一條的、還有別條的各說各的；不限通道的（這次的 CLI 登入）不列。/ Apps: one line for those
+        // that reach only this tunnel, one for those with others; one for every tunnel (this CLI sign-in) is not listed.
+        let mut apps = bare.clone();
+        apps["grants"] = json!([{ "client_name": "telepy CLI (laptop)", "coverage": "all" }, { "client_name": "Notes", "coverage": "only" }, { "client_name": "Ops", "coverage": "shared" }, { "client_name": "Bot", "coverage": "shared" }]);
+        let lines: Vec<String> = impact_lines(&apps, false, NOW).into_iter().filter(|(l, _)| *l == "apps").map(|(_, t)| t).collect();
+        assert_eq!(lines, ["1: Notes (this is the only tunnel they reach: left with none, and still authorized unless --revoke-apps)", "2: Ops, Bot (they lose this tunnel and keep their others)"]);
+        // 不認得的說法不能讓那個 app 消失。/ A word this version does not know must not make the app vanish.
+        apps["grants"] = json!([{ "client_name": "Later", "coverage": "some-new-word" }]);
+        assert!(impact_lines(&apps, false, NOW).iter().any(|(l, t)| *l == "apps" && t.starts_with("1: Later (they lose this tunnel; an app that reaches only it")));
+        apps["grants"] = json!([{ "client_name": "telepy CLI (laptop)", "coverage": "all" }]);
+        assert!(impact_lines(&apps, false, NOW).iter().all(|(l, _)| *l != "apps"));
         let many: Vec<Value> = (0..9).map(|i| json!({ "username": format!("u{i}") })).collect();
         let crowded = json!({ "tunnel": {}, "sharees": many });
-        assert!(impact_lines(&crowded, false).iter().any(|(l, t)| *l == "shared with" && t.starts_with("9: u0, u1, u2, u3, u4, u5 and 3 more")));
+        assert!(impact_lines(&crowded, false, NOW).iter().any(|(l, t)| *l == "shared with" && t.starts_with("9: u0, u1, u2, u3, u4, u5 and 3 more")));
     }
 
     /// 重新登入要的是現在有的加上刪除，不多要；問不到現在有什麼才用預設的。

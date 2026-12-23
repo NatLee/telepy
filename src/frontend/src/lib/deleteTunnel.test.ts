@@ -48,9 +48,27 @@ test("each step's line: plan before, reason when skipped, result after", () => {
     const [service, keys, stop, watch, telepy] = deleteSteps(false, true, [], "idle");
     assert.equal(stepLine(service, ctx).key, "deleteTunnel.line.serviceOffline");
     assert.deepEqual(stepLine(keys, ctx), { key: "deleteTunnel.line.keysOffline", vars: { count: 2 } });
+    assert.deepEqual(stepLine(keys, { keys: 0, lanHosts: 0 }), { key: "deleteTunnel.line.keysOfflineNone" }, "no \"0 keys stay\"");
     assert.equal(stepLine(stop, ctx).key, "deleteTunnel.line.stopOffline");
     assert.equal(stepLine(watch, ctx).key, "deleteTunnel.line.watchOffline");
     assert.equal(stepLine(telepy, { keys: 0, lanHosts: 3 }).key, "deleteTunnel.plan.telepyLan");
+    // 裝置說過服務已經移除：服務那一行說這件事；它裝的金鑰照樣留在那邊。連著的裝置不受影響。
+    // The device said its service was removed: the service's line says so; the keys Telepy installed still stay
+    // there. A connected device is not affected.
+    const gone = { ...ctx, left: true };
+    assert.equal(stepLine(service, gone).key, "deleteTunnel.line.serviceLeft");
+    assert.deepEqual(stepLine(keys, gone), { key: "deleteTunnel.line.keysOffline", vars: { count: 2 } });
+    assert.equal(stepLine(stop, gone).key, "deleteTunnel.line.stopOffline");
+    assert.deepEqual(stepLine(keys, { keys: 0, lanHosts: 0, left: true }), { key: "deleteTunnel.line.keysLeftNone" });
+    assert.equal(stepLine(deleteSteps(true, false, [], "idle")[0], gone).key, "deleteTunnel.line.serviceOff");
+    // 離線時刪完，伺服器回報的是「選項關閉」（這邊沒請它收服務）：每一行仍然說離線，跟刪之前一樣。
+    // After a delete of an offline device the server reports "the option is off" (it was not asked to remove the
+    // service): every line still says offline, as before the delete.
+    const after = deleteSteps(false, true, [ev("service", "skipped", { reason: "off" }), ev("keys", "skipped", { reason: "offline" }), ev("stop", "skipped", { reason: "off" }), ev("watch", "skipped", { reason: "off" })], "done");
+    assert.deepEqual(after.slice(0, 4).map((v) => stepLine(v, ctx).key), ["deleteTunnel.line.serviceOffline", "deleteTunnel.line.keysOffline", "deleteTunnel.line.stopOffline", "deleteTunnel.line.watchOffline"]);
+    assert.equal(stepLine(after[0], gone).key, "deleteTunnel.line.serviceLeft");
+    // 連著、自己把選項關掉的，照樣是「關閉」。/ Connected with the option turned off by hand stays "off".
+    assert.equal(stepLine(deleteSteps(true, false, [ev("service", "skipped", { reason: "off" })], "done")[0], ctx).key, "deleteTunnel.line.serviceOff");
     const done = deleteSteps(true, true, [ev("service", "warn", { found: 0 }), ev("keys", "done", { removed: 2, service_key: true }), ev("stop", "warn", { reason: "not_found" }), ev("watch", "skipped", { reason: "not_stopped" }), ev("telepy", "done", { revoked: 1 }), ev("disconnect", "done", { was_connected: true })], "done");
     assert.deepEqual(done.map((v) => stepLine(v, ctx).key), [
         "deleteTunnel.line.serviceNone",
@@ -72,6 +90,14 @@ test("the verdict follows the worst step", () => {
     assert.equal(deleteVerdict(all([ev("stop", "warn", { reason: "still_connected" })])).key, "deleteTunnel.verdict.serviceLeft");
     assert.equal(deleteVerdict(deleteSteps(true, false, [], "done")).key, "deleteTunnel.verdict.serviceKept");
     assert.equal(deleteVerdict(deleteSteps(false, true, [], "done")).key, "deleteTunnel.verdict.offline");
+    // 已經在裝置上移除的：不再叫人去跑移除腳本；連著時刪的照原樣。/ Removed on its device already: nobody is sent to run
+    // the uninstall script; a delete while connected reads as before.
+    assert.deepEqual(deleteVerdict(deleteSteps(false, true, [], "done"), { left: true, keys: 0 }), { tone: "tip", key: "deleteTunnel.verdict.left" });
+    assert.equal(deleteVerdict(all([]), { left: true, keys: 0 }).key, "deleteTunnel.verdict.clean");
+    // 裝置上的移除不碰 Telepy 替人裝的金鑰：還有的話結論仍是警告，並說幾把。/ An uninstall on the device never touches
+    // the keys Telepy installed for people: with some left the verdict is still a warning and says how many.
+    assert.deepEqual(deleteVerdict(deleteSteps(false, true, [], "done"), { left: true, keys: 2 }), { tone: "warning", key: "deleteTunnel.verdict.leftKeys", vars: { count: 2 } });
+    assert.equal(deleteVerdict(deleteSteps(false, true, [], "done"), { left: false, keys: 2 }).key, "deleteTunnel.verdict.offline");
 });
 
 test("the diagram merges the three service steps", () => {

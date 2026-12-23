@@ -49,7 +49,17 @@ export function deletePlan(online: boolean, removeService: boolean): PlannedStep
 }
 
 export function deleteSteps(online: boolean, removeService: boolean, events: readonly DeleteStepEvent[], phase: RunPhase): DeleteStepView[] {
-    return stepViews(DELETE_STEPS, deletePlan(online, removeService), events, phase) as DeleteStepView[];
+    const views = stepViews(DELETE_STEPS, deletePlan(online, removeService), events, phase) as DeleteStepView[];
+    // 裝置離線時這邊不請伺服器收服務（做不到），伺服器於是回報「選項關閉」。對人來說原因是離線，做完之後也一樣，不能
+    // 變成「服務會在裝置上一直重試」。/ For an offline device the request does not ask for the service to be removed
+    // (it cannot be), so the server reports "the option is off". To a person the reason is that it is offline, after
+    // the delete as before it, and not "the service keeps retrying on the device".
+    if (!online) {
+        for (const v of views) {
+            if (v.state === "skipped" && v.reason === "off") v.reason = "offline";
+        }
+    }
+    return views;
 }
 
 /** 翻譯鍵 + 變數。/ A translation key with its variables. */
@@ -62,12 +72,23 @@ export interface Text {
  * 一步的那一行：還沒做 = 會怎麼做（`plan`），略過 = 為什麼，做完 = 結果。
  * The step's line: before it runs what it will do, when skipped why, when finished the result.
  */
-export function stepLine(view: DeleteStepView, ctx: { keys: number; lanHosts: number }): Text {
+export function stepLine(view: DeleteStepView, ctx: { keys: number; lanHosts: number; left?: boolean }): Text {
     const e = view.event;
     const s = view.state;
     if (s === "skipped") {
+        // 裝置自己說過服務已經移除：不是「連不到」，是那邊沒有東西可收。/ The device itself said the service was removed:
+        // not "can't reach it", there is nothing to take off it.
+        if (view.id === "service" && view.reason === "offline" && ctx.left) return { key: "deleteTunnel.line.serviceLeft" };
         const why = view.reason === "offline" ? "Offline" : view.reason === "not_stopped" ? "NotStopped" : view.reason === "forced" ? "Forced" : "Off";
-        if (view.id === "keys") return { key: view.reason === "forced" ? "deleteTunnel.line.keysForced" : "deleteTunnel.line.keysOffline", vars: { count: e?.keys_left ?? ctx.keys } };
+        if (view.id === "keys") {
+            const count = e?.keys_left ?? ctx.keys;
+            // 離線、Telepy 也沒替人裝過金鑰：留在那邊的只有它自己的登入金鑰，不寫「0 把」。/ Offline with no key Telepy
+            // installed for people: only its own login key stays there, and "0 keys" is not written.
+            // （裝置自己移除過的：那把金鑰當時可能已經一起拿掉了，所以說「如果留著」。）/ (Removed on the device
+            // itself: that key may have gone with the uninstall, so it is "if it was kept".)
+            if (view.reason !== "forced" && count === 0) return { key: ctx.left ? "deleteTunnel.line.keysLeftNone" : "deleteTunnel.line.keysOfflineNone" };
+            return { key: view.reason === "forced" ? "deleteTunnel.line.keysForced" : "deleteTunnel.line.keysOffline", vars: { count } };
+        }
         return { key: `deleteTunnel.line.${view.id}${why}` as TranslationKey };
     }
     if (s === "waiting" || s === "active" || !e || (s === "failed" && e.state !== "failed")) {
@@ -98,10 +119,13 @@ export function stepLine(view: DeleteStepView, ctx: { keys: number; lanHosts: nu
 }
 
 /**
- * 做完之後的一句結論：失敗 / 要注意的那步說了算，全部順利時看服務有沒有一起拿掉。
+ * 做完之後的一句結論：失敗 / 要注意的那步說了算，全部順利時看服務有沒有一起拿掉。裝置離線時，看它是不是自己說過
+ * 服務已經移除（`device.left`），以及 Telepy 替人裝的金鑰還有幾把留在那邊（`device.keys`）。
  * The verdict once finished: a failed / warning step decides; when everything went fine, whether the service went too.
+ * For an offline device, whether it had said itself that the service was removed (`device.left`) and how many keys
+ * Telepy installed for people are still there (`device.keys`).
  */
-export function deleteVerdict(views: readonly DeleteStepView[]): { tone: "tip" | "warning" | "danger"; key: TranslationKey } {
+export function deleteVerdict(views: readonly DeleteStepView[], device: { left: boolean; keys: number } = { left: false, keys: 0 }): { tone: "tip" | "warning" | "danger"; key: TranslationKey; vars?: Record<string, number> } {
     const worst = worstEnding(views);
     const by = (id: DeleteStepId) => views.find((v) => v.id === id);
     // 跳過了裝置：Telepy 這邊刪乾淨了，裝置上的東西沒人看過。/ The device was skipped: nobody looked at what is left there.
@@ -113,7 +137,13 @@ export function deleteVerdict(views: readonly DeleteStepView[]): { tone: "tip" |
         return { tone: "warning", key: "deleteTunnel.verdict.serviceLeft" };
     }
     if (by("service")?.state === "done") return { tone: "tip", key: "deleteTunnel.verdict.clean" };
-    if (by("keys")?.reason === "offline") return { tone: "warning", key: "deleteTunnel.verdict.offline" };
+    if (by("keys")?.reason === "offline") {
+        if (!device.left) return { tone: "warning", key: "deleteTunnel.verdict.offline" };
+        // 裝置說過服務已經在那邊移除：不必再叫人去跑移除腳本。但裝置上的移除不碰 Telepy 替人裝的金鑰，還有的話照樣要提醒。
+        // The device said the service was already removed there, so nobody is sent to run the uninstall script. An
+        // uninstall there never touches the keys Telepy installed for people, so those still call for a warning.
+        return device.keys > 0 ? { tone: "warning", key: "deleteTunnel.verdict.leftKeys", vars: { count: device.keys } } : { tone: "tip", key: "deleteTunnel.verdict.left" };
+    }
     return { tone: "warning", key: "deleteTunnel.verdict.serviceKept" };
 }
 

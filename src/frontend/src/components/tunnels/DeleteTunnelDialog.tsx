@@ -47,7 +47,12 @@ export function DeleteTunnelDialog({ isOpen, tunnelId, name, onClose, onDeleted 
     const { check, options, report, phase } = d;
     const strong = <strong>{name}</strong>;
     const running = phase === "running";
-    const views = check ? deleteSteps(check.online, options.removeService, report?.steps ?? d.events, phase) : [];
+    // 做完之後，裝置連不連著看的是刪除當下（報告說的），不是開視窗時：中間連回來的裝置，服務就還在那邊跑，不能寫成
+    // 「離線」或「已在裝置上解除安裝」。/ Once done, whether the device was connected is what the report says about the
+    // moment of the delete, not what the check saw when the dialog opened: a device that came back in between still
+    // runs its service, and must not read "offline" or "already uninstalled on the device".
+    const seen = check && report ? { ...check, online: report.online ?? check.online } : check;
+    const views = seen ? deleteSteps(seen.online, options.removeService, report?.steps ?? d.events, phase) : [];
     const current = activeNumber(views);
 
     return (
@@ -96,7 +101,7 @@ export function DeleteTunnelDialog({ isOpen, tunnelId, name, onClose, onDeleted 
                 phase === "idle" ? (
                     <PlanView check={check} views={views} options={options} setOption={d.setOption} choiceFor={d.choiceFor} setGrantChoice={d.setGrantChoice} />
                 ) : (
-                    <RunView check={check} views={views} report={report} tunnelId={tunnelId} />
+                    <RunView check={seen ?? check} views={views} report={report} tunnelId={tunnelId} />
                 )
             ) : (
                 <div className="min-h-40" aria-hidden />
@@ -114,7 +119,7 @@ export function DeleteTunnelDialog({ isOpen, tunnelId, name, onClose, onDeleted 
 /** 步驟的名稱 + 這一行（計畫 / 原因 / 結果）。/ A step's title and its line. */
 function useStepText(check: DeleteCheck) {
     const { t } = useI18n();
-    const ctx = { keys: check.device_keys.length, lanHosts: check.lan_hosts };
+    const ctx = { keys: check.device_keys.length, lanHosts: check.lan_hosts, left: !check.online && !!check.left_at };
     return (v: DeleteStepView) => {
         const line = stepLine(v, ctx);
         return {
@@ -279,7 +284,10 @@ function DeleteFlow({ check, views }: { check: DeleteCheck; views: DeleteStepVie
     const { t } = useI18n();
     const f = flowStates(views);
     const deviceState: SpotState = f.service === "failed" || f.keys === "failed" ? "failed" : f.service === "active" || f.keys === "active" ? "active" : f.link === "done" ? "ok" : "waiting";
-    const part = (state: StepState, prefix: "service" | "keys") => t(`deleteTunnel.flow.${prefix}.${state}` as TranslationKey);
+    // 裝置說過它那邊的服務已經移除：圖上不寫「留著」，也不只是「離線」。/ The device said its service was removed
+    // there: the diagram does not say "stays", nor merely "offline".
+    const left = !check.online && !!check.left_at;
+    const part = (state: StepState, prefix: "service" | "keys") => (left && prefix === "service" && state === "skipped" ? t("deleteTunnel.outAlreadyRemoved") : t(`deleteTunnel.flow.${prefix}.${state}` as TranslationKey));
     return (
         <FlowPath>
             <FlowNode brand title="Telepy" sub={t("deleteTunnel.flow.telepySub")} state={SPOT[f.telepy]} stateText={t(`deleteTunnel.flow.telepy.${f.telepy}` as TranslationKey)} />
@@ -289,7 +297,7 @@ function DeleteFlow({ check, views }: { check: DeleteCheck; views: DeleteStepVie
                 wide
                 title={check.tunnel.name}
                 state={deviceState}
-                stateText={f.link === "done" ? t(check.online ? "deleteTunnel.flow.deviceDone" : "deleteTunnel.flow.deviceRefused") : check.online ? undefined : t("deleteTunnel.mapOffline")}
+                stateText={f.link === "done" ? t(check.online ? "deleteTunnel.flow.deviceDone" : "deleteTunnel.flow.deviceRefused") : check.online ? undefined : left ? t("tunnels.removed") : t("deleteTunnel.mapOffline")}
                 control={
                     <ul className="space-y-1.5">
                         <li className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface px-2.5 py-1.5">
@@ -311,7 +319,7 @@ function RunView({ check, views, report, tunnelId }: { check: DeleteCheck; views
     const { t, tn } = useI18n();
     const text = useStepText(check);
     const script = <code>{check.uninstall_script ?? `~/.ssh/telepy-uninstall-${tunnelId ?? ""}.sh`}</code>;
-    const verdict = report ? deleteVerdict(views) : null;
+    const verdict = report ? deleteVerdict(views, { left: !check.online && !!check.left_at, keys: check.device_keys.length }) : null;
     const service = report?.service ?? null;
     const roots = service ? service.accounts.flatMap((a) => a.items.filter((i) => i.kind === "needs_root").map((i) => ({ account: a.account, detail: i.detail }))) : [];
     const failedAccounts = report?.accounts.filter((a) => a.error) ?? [];
@@ -339,7 +347,7 @@ function RunView({ check, views, report, tunnelId }: { check: DeleteCheck; views
     return (
         <div className="space-y-5">
             <DeleteFlow check={check} views={views} />
-            {verdict && <Callout tone={verdict.tone}>{tn(verdict.key, { script })}</Callout>}
+            {verdict && <Callout tone={verdict.tone}>{tn(verdict.key, { script, ...verdict.vars })}</Callout>}
             <ProgressSteps steps={steps} aria-label={t("deleteTunnel.planTitle")} />
             {roots.length > 0 && (
                 <Callout tone="warning" title={t("deleteTunnel.svcNeedsRoot")}>

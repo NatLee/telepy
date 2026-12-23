@@ -578,10 +578,15 @@ async fn delete_check(State(state): State<AppState>, AuthUser(user): AuthUser, P
         },
         None => format!("~/.ssh/telepy-uninstall-{}.sh", t.id),
     };
+    let online = crate::device_keys::online(&state, t.reverse_port);
     Ok(Json(json!({
         "tunnel": { "id": t.id, "name": t.host_friendly_name, "reverse_port": t.reverse_port },
         "uninstall_script": uninstall,
-        "online": crate::device_keys::online(&state, t.reverse_port),
+        "online": online,
+        // 裝置說過它那邊的服務已經移除（清單上的同一個記號）：那就不必再叫人去裝置上跑移除了。連著的時候不算。
+        // The device said its service was removed there (the list's own mark), so nobody has to be sent to run the
+        // uninstall on it. Not while it is connected.
+        "left_at": t.left_at.as_deref().filter(|_| !online).map(crate::util::db_to_iso_utc_z),
         "last_on_machine": on_machine.is_empty(),
         "same_machine": same_machine,
         "accounts": accounts,
