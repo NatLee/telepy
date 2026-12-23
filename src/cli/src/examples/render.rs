@@ -4,8 +4,8 @@
 
 use super::mine::{self, Mine};
 use super::*;
-use crate::pick::{self, Cell, Row, Words};
-use crate::lang::{self, noun};
+use crate::pick;
+use crate::lang;
 use crate::{color, complete, ui};
 use anyhow::{bail, Result};
 use std::fmt::Write as _;
@@ -93,7 +93,7 @@ pub fn run(query: &[String], output: bool, root: &clap::Command) -> Result<i32> 
     if q.is_empty() {
         match own.as_ref().filter(|_| pick::may_ask(false)) {
             Some(own) => {
-                let ex = choose(own)?;
+                let ex = super::browse::browse(own)?;
                 show(topic_of(ex), "", &[ex], true);
             }
             None => out!("{}", list_topics()),
@@ -146,21 +146,8 @@ fn topic_of(ex: &Example) -> &'static str {
     TOPICS.iter().find(|t| t.id == ex.topic).map_or("", |t| lang::get(t.title))
 }
 
-/// 從全部的範例裡選一個：打字就搜尋標題、指令、說明與主題。/ Pick one of all the examples; typing searches titles, commands, notes and topics.
-fn choose(own: &Mine) -> Result<&'static Example> {
-    let row = |ex: &Example| Row {
-        name: lang::get(ex.title).to_string(),
-        cells: vec![Cell { text: ex.lines.first().map(|l| own.fill(l)).unwrap_or_default(), style: color::DIM, right: false }],
-        words: ex.lines.iter().chain([&ex.title, &ex.note, &lang::get(ex.note), &topic_of(ex)]).map(|t| t.to_string()).collect(),
-        enabled: true,
-    };
-    let words = Words { title: ts!("What do you want to do?").into(), hint: ts!("type a word: port, copy, vpn…"), enter: ts!("show it"), noun: noun::EXAMPLE, none_enabled: "" };
-    let at = pick::pick(words, EXAMPLES.iter().map(row).collect())?;
-    EXAMPLES.get(at).ok_or_else(|| pick::Cancelled.into())
-}
-
 /// 一般的登入沒有的（標題旁的小標籤）：要先弄好什麼。/ What an ordinary sign-in doesn't bring, the tag beside a title: what has to be set up first.
-fn tag(need: &str) -> Option<&str> {
+pub(super) fn tag(need: &str) -> Option<&str> {
     match need {
         "ssh-key" => Some(ts!("SSH key")),
         "tunnels:manage" | "tunnels:join" | "network:scan" | "browser:use" | "proxy:use" => Some(need),

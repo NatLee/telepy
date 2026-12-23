@@ -13,9 +13,12 @@
 //! Placeholders: `<tunnel>`, `<account>`, `<tunnel2>`, `<label>`, `<group>`, `<snippet>`, `<url>`; the web fills in
 //! the person's own. Keep `catalogue.rs` in the format the web test reads with regexes: one field per line, plain `"…"` strings.
 
+mod browse;
 mod catalogue;
+mod explain;
 mod lookup;
 mod mine;
+mod page;
 mod render;
 #[cfg(test)]
 mod tests;

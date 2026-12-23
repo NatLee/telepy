@@ -263,3 +263,116 @@ fn for_people_the_names_are_filled_in() {
     let unknown = render("x", "", &found, Some(60), false, Some(&mine::Mine::default()));
     assert!(unknown.contains("telepy ls` has run"), "{unknown}");
 }
+
+// ---------------------------------------------------------------- 範例的一頁 / an example's page
+
+fn nobody() -> mine::Mine {
+    mine::Mine::of(&crate::complete::Known::default())
+}
+
+fn bare(line: &str) -> String {
+    crate::tapi::strip_ansi(line)
+}
+
+/// 產生的資料讀得懂、每個範例都有：一條路，每一行指令的幾片，而且那幾片接起來就是那一行。
+/// The generated data can be read and covers every example: a path, the pieces of every command line, and those pieces
+/// joined give the line back.
+#[test]
+fn every_example_is_explained() {
+    let known = explain::parse().expect("explain.gen.json can be read");
+    for ex in EXAMPLES {
+        let (path, what) = known.path_of(ex).unwrap_or_else(|| panic!("{}: no path", ex.id));
+        assert!(path.nodes.len() >= 2 && path.links.len() + 1 == path.nodes.len() && !what.get().is_empty(), "{}", ex.id);
+        // 圖就畫在指令正上方：圖上與那一句裡的每個數字，都要是這個範例的指令裡有的。
+        // The picture sits right above the command: every number in it and in its sentence has to be one of this example's command.
+        let shown = format!("{} {}", path.nodes.iter().filter_map(|n| n.port.as_deref()).collect::<Vec<_>>().join(" "), what.get());
+        for number in shown.split(|c: char| !c.is_ascii_digit()).filter(|n| !n.is_empty()) {
+            let own = |l: &&str| l.split(|c: char| !c.is_ascii_digit()).any(|n| n == number);
+            assert!(ex.topic != "forward" || ex.lines.iter().any(own), "{}: {number} is in its picture but not in its command", ex.id);
+        }
+        for (i, line) in ex.lines.iter().enumerate() {
+            let pieces = known.pieces_of(ex, i).unwrap_or_else(|| panic!("{}: line {i} has no pieces (run UPDATE_CLI_EXAMPLES=1 in src/frontend)", ex.id));
+            let joined: String = pieces.iter().map(|p| format!("{}{}", if p.space { " " } else { "" }, p.text)).collect();
+            assert_eq!(joined, line.split_whitespace().collect::<Vec<_>>().join(" "), "{}", ex.id);
+            assert!(!line.starts_with("telepy ") || pieces.iter().any(|p| p.label.is_some()), "{}: a telepy line with nothing explained", ex.id);
+        }
+    }
+}
+
+/// 清單照主題分組：同一個主題的範例要排在一起（標題放在它第一個範例前面）。
+/// The list is grouped by topic: a topic's examples have to sit together (its title goes before its first example).
+#[test]
+fn a_topics_examples_sit_together() {
+    let mut seen: Vec<&str> = Vec::new();
+    for ex in EXAMPLES {
+        if seen.last() != Some(&ex.topic) {
+            assert!(!seen.contains(&ex.topic), "{} is apart from the other {} examples", ex.id, ex.topic);
+            seen.push(ex.topic);
+        }
+    }
+    assert_eq!(seen, TOPICS.iter().map(|t| t.id).collect::<Vec<_>>(), "in the order of the topics");
+}
+
+/// 每個範例的那一頁，在各種大小的視窗、三種語言、有沒有顏色：不比視窗寬、不比視窗高，最後一行是按鍵。
+/// Every example's page at every window size, in the three languages, with and without colour: never wider than the
+/// window nor taller, and its last line is the keys.
+#[test]
+fn every_page_fits_its_window() {
+    use crate::mascot::Paint;
+    let own = nobody();
+    for lang in crate::lang::Lang::ALL {
+        let _speaking = crate::lang::Speaking::now(lang);
+        for ex in EXAMPLES {
+            for (cols, lines) in [(20, 24), (28, 10), (40, 2), (44, 20), (60, 5), (80, 24), (80, 9), (100, 30), (132, 50)] {
+                for paint in [Paint::Mono, Paint::TrueColor] {
+                    let look = crate::pick::Look { paint, basic: false };
+                    let (mut top, mut end) = (0, usize::MAX);
+                    for scroll in [&mut top, &mut end] {
+                        let f = page::frame(ex, &own, scroll, cols, lines, look);
+                        assert!(f.lines.len() <= lines && f.hidden, "{} at {cols} x {lines}: {} lines", ex.id, f.lines.len());
+                        for l in &f.lines {
+                            assert!(crate::table::width(&bare(l)) < cols, "{} at {cols} x {lines} in {lang:?}: {:?}", ex.id, bare(l));
+                            assert!(paint != Paint::Mono || !l.contains('\u{1b}'), "{}: colour without colour: {l:?}", ex.id);
+                        }
+                        assert!(bare(f.lines.last().unwrap()).contains("Esc"), "{} at {cols} x {lines}: the way out is always there: {:?}", ex.id, f.lines.last());
+                    }
+                    assert!(end < 10_000, "{}: scrolling stops at the end", ex.id);
+                }
+            }
+        }
+    }
+}
+
+/// 一頁上有什麼：這類指令走哪條路（放得下橫著畫，放不下一站一行）、指令每一段是什麼、執行起來的樣子。
+/// What a page holds: the path such commands take (across when it fits, a stop a line when not), what each part of the
+/// command is, and what a run shows.
+#[test]
+fn a_page_shows_the_path_the_parts_and_a_run() {
+    let own = nobody();
+    let look = crate::pick::Look { paint: crate::mascot::Paint::Mono, basic: false };
+    let of = |id: &str| EXAMPLES.iter().find(|e| e.id == id).unwrap();
+    let page = |id: &str, cols: usize| page::frame(of(id), &own, &mut 0, cols, 40, look).lines.iter().map(|l| l.trim_end().to_string()).collect::<Vec<_>>();
+    let wide = page("forward", 100);
+    assert!(wide[0].starts_with("  Port forwarding › Forward a port  ") && wide[0].ends_with("  2 / 7") && page::place(of("forward")) == (2, 7), "{wide:?}");
+    assert_eq!(wide[2], "  Your computer :8080 ══ Telepy ══▶ Device ────▶ localhost :80", "{wide:?}");
+    assert_eq!(wide[3], "  starts here", "{wide:?}");
+    let at = wide.iter().position(|l| l.starts_with("  $ telepy forward")).unwrap();
+    assert_eq!(wide[at..at + 4], ["  $ telepy forward <tunnel>@<account> localhost:80 --local 8080", "    telepy forward      forward one port", "    <tunnel>@<account>  device @ account", "    localhost:80        target, seen from the device"], "{wide:?}");
+    assert!(wide.iter().any(|l| l == "  What a run shows") && wide.last().unwrap().contains("←→ previous / next") && wide.last().unwrap().contains("Enter print it"), "{wide:?}");
+    // 每個範例畫的是它自己的數字；一次轉好幾個埠的沒有「那一組」，只畫方向。
+    // Each example draws its own numbers; one that forwards several ports has no single set, and draws the direction only.
+    assert_eq!(page("forwardLan", 100)[2], "  Your computer :8443 ══ Telepy ══▶ Device ────▶ 192.168.1.1 :443");
+    assert_eq!(page("forwardMany", 100)[2..4], ["  Your computer ══ Telepy ══▶ Device", "  starts here"]);
+    assert!(wide.iter().any(|l| l == "  The output is from a sample run; yours has your own names in it."), "{wide:?}");
+    // 往回的那一種：箭頭朝著你的電腦，先開始的是裝置。/ The kind that comes back: the arrow points at your computer, and the device starts.
+    let back = page("forwardRemote", 100);
+    assert_eq!(back[2..4], ["  Your computer :3000 ◀══ Telepy ══ Device :9000", "                                    starts here"], "{back:?}");
+    // 放不下：一站一行往下。/ Without the room: a stop a line, downwards.
+    let narrow = page("forwardRemote", 30);
+    assert_eq!(narrow[2..6], ["Your computer :3000", "  ▲", "  │ Telepy", "Device :9000  starts here"], "{narrow:?}");
+    // 自己的名稱填進去，逐段說明裡也是。/ The person's own names are filled in, in the legend too.
+    let known = crate::complete::Known { tunnels: vec![crate::complete::Tunnel { id: 1, name: "my-nas".into(), ..Default::default() }], ..Default::default() };
+    let mine = mine::Mine::of(&known);
+    let filled: Vec<String> = page::frame(of("forward"), &mine, &mut 0, 100, 40, look).lines;
+    assert!(filled.iter().any(|l| l.contains("$ telepy forward my-nas")) && filled.iter().any(|l| l.trim_start().starts_with("my-nas") && l.contains("device")), "{filled:?}");
+}

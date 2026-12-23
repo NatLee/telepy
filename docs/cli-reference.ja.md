@@ -74,7 +74,7 @@
 | `telepy update` | telepy を更新。`--check`、`--to <version>` | — |
 | `telepy uninstall` | 置いたものを一覧にしてから telepy を削除。`--dry-run`、`--yes`、`--purge`（ssh ホストも） | — |
 | `telepy completions [shell]` | bash、zsh、fish、powershell、elvish の Tab 補完スクリプトを出力。シェルを省くと、どのファイルにどの行を追加するかを表示 | — |
-| `telepy examples [topic\|command\|words]` | トピック（`forward`、`network`…）、コマンド（`lan wake`）、好きな単語（`copy folder`）で例を探します。省くと一覧から選べます（パイプではトピックの一覧）。ターミナルでは `<tunnel>` などが自分の名前に置き換わります（最後に `telepy ls` で見えたもの）。パイプではそのままです。`--output` を付けると各例の出力例も表示します。サインイン不要 | — |
+| `telepy examples [topic\|command\|words]` | トピック（`forward`、`network`…）、コマンド（`lan wake`）、好きな単語（`copy folder`）で例を探します。省くとトピックごとの一覧から 1 つずつページで見られます（パイプではトピックの一覧）。ターミナルでは `<tunnel>` などが自分の名前に置き換わります（最後に `telepy ls` で見えたもの）。パイプではそのままです。`--output` を付けると各例の出力例も表示します。サインイン不要 | — |
 
 </details>
 

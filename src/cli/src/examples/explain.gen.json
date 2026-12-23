@@ -1,0 +1,4836 @@
+{
+  "topics": {
+    "everyday": {
+      "what": {
+        "en": "The few lines you use every day: list your devices, check one, open a shell, put your key and ~/.ssh/config in place.",
+        "zh-TW": "每天會用到的那幾行：列出裝置、看其中一台、開 shell、把金鑰和 ~/.ssh/config 裝好。",
+        "ja": "毎日使う数行です。デバイスの一覧、1 台の確認、シェルを開く、鍵と ~/.ssh/config の用意。"
+      },
+      "path": {
+        "nodes": [
+          {
+            "title": {
+              "en": "Your computer",
+              "zh-TW": "你的電腦",
+              "ja": "あなたのコンピューター"
+            },
+            "sub": {
+              "en": "telepy finds the tunnel for you",
+              "zh-TW": "telepy 替你找到通道",
+              "ja": "telepy がトンネルを探します"
+            }
+          },
+          {
+            "title": {
+              "en": "Telepy",
+              "zh-TW": "Telepy",
+              "ja": "Telepy"
+            },
+            "sub": {
+              "en": "SSH gateway + API",
+              "zh-TW": "SSH 閘道 + API",
+              "ja": "SSH ゲートウェイ + API"
+            }
+          },
+          {
+            "title": {
+              "en": "Device",
+              "zh-TW": "裝置",
+              "ja": "デバイス"
+            },
+            "sub": {
+              "en": "its own sshd",
+              "zh-TW": "它自己的 sshd",
+              "ja": "デバイス自身の sshd"
+            }
+          }
+        ],
+        "links": [
+          {
+            "label": {
+              "en": "SSH + HTTPS",
+              "zh-TW": "SSH + HTTPS",
+              "ja": "SSH + HTTPS"
+            }
+          },
+          {
+            "label": {
+              "en": "tunnel",
+              "zh-TW": "通道",
+              "ja": "トンネル"
+            }
+          }
+        ]
+      }
+    },
+    "forward": {
+      "what": {
+        "en": "Bring a port of the device, or of a host on its network, to your computer, or send one of yours the other way.",
+        "zh-TW": "把裝置的埠（或它網路裡某台主機的埠）帶到你的電腦，或把你的埠送過去。",
+        "ja": "デバイスのポート（またはそのネットワーク上のホストのポート）を手元に持ってくる、あるいは手元のポートを向こうへ送ります。"
+      },
+      "path": {
+        "nodes": [
+          {
+            "title": {
+              "en": "Your computer",
+              "zh-TW": "你的電腦",
+              "ja": "あなたのコンピューター"
+            },
+            "port": ":8080",
+            "starts": true
+          },
+          {
+            "title": {
+              "en": "Device",
+              "zh-TW": "裝置",
+              "ja": "デバイス"
+            }
+          },
+          {
+            "title": {
+              "en": "localhost",
+              "zh-TW": "localhost",
+              "ja": "localhost"
+            },
+            "port": ":80"
+          }
+        ],
+        "links": [
+          {
+            "label": {
+              "en": "Telepy",
+              "zh-TW": "Telepy",
+              "ja": "Telepy"
+            },
+            "tunnel": true
+          },
+          {}
+        ]
+      }
+    },
+    "vpn": {
+      "what": {
+        "en": "Use the network behind a device as if this computer were on it: every host by its own address, without forwarding ports one by one.",
+        "zh-TW": "把裝置後面的網路當成這台電腦也在裡面：每台主機用它自己的位址連，不必一個一個轉發埠。",
+        "ja": "このコンピューターもその中にいるかのように、デバイスの向こうのネットワークを使います。ホストにはそれぞれのアドレスで、ポートを 1 つずつ転送せずに届きます。"
+      },
+      "path": {
+        "nodes": [
+          {
+            "title": {
+              "en": "Your computer",
+              "zh-TW": "你的電腦",
+              "ja": "あなたのコンピューター"
+            },
+            "sub": {
+              "en": "a network device and routes",
+              "zh-TW": "多一個網路裝置和路由",
+              "ja": "ネットワークデバイスと経路"
+            }
+          },
+          {
+            "title": {
+              "en": "Telepy",
+              "zh-TW": "Telepy",
+              "ja": "Telepy"
+            },
+            "sub": {
+              "en": "SSH gateway",
+              "zh-TW": "SSH 閘道",
+              "ja": "SSH ゲートウェイ"
+            }
+          },
+          {
+            "title": {
+              "en": "Device",
+              "zh-TW": "裝置",
+              "ja": "デバイス"
+            },
+            "sub": {
+              "en": "connects on your behalf",
+              "zh-TW": "替你連過去",
+              "ja": "代わりに接続する"
+            }
+          },
+          {
+            "title": {
+              "en": "Hosts on its LAN",
+              "zh-TW": "它區網裡的主機",
+              "ja": "その LAN 上のホスト"
+            },
+            "sub": {
+              "en": "router, NAS, printer…",
+              "zh-TW": "路由器、NAS、印表機…",
+              "ja": "ルーター、NAS、プリンター…"
+            }
+          }
+        ],
+        "links": [
+          {
+            "label": {
+              "en": "SSH, with your key",
+              "zh-TW": "SSH，用你的金鑰",
+              "ja": "SSH（あなたの鍵）"
+            }
+          },
+          {
+            "label": {
+              "en": "tunnel",
+              "zh-TW": "通道",
+              "ja": "トンネル"
+            }
+          },
+          {
+            "label": {
+              "en": "hosts by their own addresses",
+              "zh-TW": "主機用自己的位址",
+              "ja": "ホストにそのままのアドレスで"
+            }
+          }
+        ]
+      }
+    },
+    "many": {
+      "what": {
+        "en": "One line runs on several devices at once. Telepy connects to each of them for you, so there is no ssh to one after another.",
+        "zh-TW": "同一行指令一次跑在好幾台裝置上。Telepy 替你連到每一台，不必一台一台 ssh。",
+        "ja": "1 行のコマンドを複数のデバイスで一度に実行します。各デバイスへは Telepy が接続するので、1 台ずつ ssh する必要はありません。"
+      },
+      "path": {
+        "nodes": [
+          {
+            "title": {
+              "en": "Your computer",
+              "zh-TW": "你的電腦",
+              "ja": "あなたのコンピューター"
+            },
+            "sub": {
+              "en": "one line",
+              "zh-TW": "一行指令",
+              "ja": "コマンド 1 行"
+            }
+          },
+          {
+            "title": {
+              "en": "Telepy",
+              "zh-TW": "Telepy",
+              "ja": "Telepy"
+            },
+            "sub": {
+              "en": "picks the devices by name, label or group",
+              "zh-TW": "照名稱、標籤或群組挑出裝置",
+              "ja": "名前・ラベル・グループでデバイスを選ぶ"
+            }
+          },
+          {
+            "title": {
+              "en": "Several devices",
+              "zh-TW": "好幾台裝置",
+              "ja": "複数のデバイス"
+            },
+            "sub": {
+              "en": "each reports its output and exit code",
+              "zh-TW": "各自回報輸出與結束碼",
+              "ja": "それぞれ出力と終了コードを返す"
+            }
+          }
+        ],
+        "links": [
+          {
+            "label": {
+              "en": "HTTPS with your sign-in",
+              "zh-TW": "HTTPS，用你的登入",
+              "ja": "HTTPS（あなたのサインイン）"
+            }
+          },
+          {
+            "label": {
+              "en": "once on each device",
+              "zh-TW": "每台各跑一次",
+              "ja": "デバイスごとに 1 回"
+            }
+          }
+        ]
+      }
+    },
+    "files": {
+      "what": {
+        "en": "Put files on a device or bring them back: cp for a file or two, scp or rsync for whole folders.",
+        "zh-TW": "把檔案放上裝置或拿回來：一兩個檔案用 cp，整個資料夾用 scp 或 rsync。",
+        "ja": "ファイルをデバイスに置く、または持ち帰ります。1〜2 個なら cp、フォルダーごとなら scp か rsync。"
+      },
+      "path": {
+        "nodes": [
+          {
+            "title": {
+              "en": "Your computer",
+              "zh-TW": "你的電腦",
+              "ja": "あなたのコンピューター"
+            },
+            "sub": {
+              "en": "files on this computer",
+              "zh-TW": "這台電腦上的檔案",
+              "ja": "このコンピューターのファイル"
+            }
+          },
+          {
+            "title": {
+              "en": "Telepy",
+              "zh-TW": "Telepy",
+              "ja": "Telepy"
+            },
+            "sub": {
+              "en": "SSH gateway + API",
+              "zh-TW": "SSH 閘道 + API",
+              "ja": "SSH ゲートウェイ + API"
+            }
+          },
+          {
+            "title": {
+              "en": "Device",
+              "zh-TW": "裝置",
+              "ja": "デバイス"
+            },
+            "sub": {
+              "en": "paths on the device",
+              "zh-TW": "裝置上的路徑",
+              "ja": "デバイス上のパス"
+            }
+          }
+        ],
+        "links": [
+          {
+            "label": {
+              "en": "cp: the API · scp, rsync, sftp: SSH",
+              "zh-TW": "cp 走 API · scp、rsync、sftp 走 SSH",
+              "ja": "cp は API · scp、rsync、sftp は SSH"
+            }
+          },
+          {
+            "label": {
+              "en": "tunnel",
+              "zh-TW": "通道",
+              "ja": "トンネル"
+            }
+          }
+        ]
+      }
+    },
+    "sessions": {
+      "what": {
+        "en": "See who is connected right now, end a session, replay a recording in your terminal. All of this is kept by Telepy, not by the device.",
+        "zh-TW": "看現在有誰連著、結束某個連線、在終端機裡重播錄影。這些都記在 Telepy 上，不在裝置上。",
+        "ja": "いま誰が接続しているかを見る、セッションを終了する、録画をターミナルで再生する。どれもデバイスではなく Telepy が保持しています。"
+      },
+      "path": {
+        "nodes": [
+          {
+            "title": {
+              "en": "Your computer",
+              "zh-TW": "你的電腦",
+              "ja": "あなたのコンピューター"
+            },
+            "sub": {
+              "en": "asks, ends, replays",
+              "zh-TW": "查詢、結束、重播",
+              "ja": "照会・終了・再生"
+            }
+          },
+          {
+            "title": {
+              "en": "Telepy",
+              "zh-TW": "Telepy",
+              "ja": "Telepy"
+            },
+            "sub": {
+              "en": "knows who is connected and keeps the recordings",
+              "zh-TW": "記著誰連著，也存著錄影",
+              "ja": "接続中の人を把握し、録画を保存"
+            }
+          },
+          {
+            "title": {
+              "en": "Device",
+              "zh-TW": "裝置",
+              "ja": "デバイス"
+            },
+            "sub": {
+              "en": "the sessions under way",
+              "zh-TW": "正在進行的連線",
+              "ja": "進行中のセッション"
+            }
+          }
+        ],
+        "links": [
+          {
+            "label": {
+              "en": "HTTPS with your sign-in",
+              "zh-TW": "HTTPS，用你的登入",
+              "ja": "HTTPS（あなたのサインイン）"
+            }
+          },
+          {
+            "label": {
+              "en": "tunnel",
+              "zh-TW": "通道",
+              "ja": "トンネル"
+            }
+          }
+        ]
+      }
+    },
+    "toolbox": {
+      "what": {
+        "en": "Save the commands you keep typing as snippets, then run one by name on any device.",
+        "zh-TW": "把常打的指令存成片段，之後用名字就能在任何一台裝置上執行。",
+        "ja": "よく打つコマンドをスニペットとして保存し、名前を指定してどのデバイスでも実行します。"
+      },
+      "path": {
+        "nodes": [
+          {
+            "title": {
+              "en": "Your computer",
+              "zh-TW": "你的電腦",
+              "ja": "あなたのコンピューター"
+            },
+            "sub": {
+              "en": "names a snippet",
+              "zh-TW": "指定片段的名字",
+              "ja": "スニペット名を指定"
+            }
+          },
+          {
+            "title": {
+              "en": "Telepy",
+              "zh-TW": "Telepy",
+              "ja": "Telepy"
+            },
+            "sub": {
+              "en": "keeps your snippets",
+              "zh-TW": "存著你的片段",
+              "ja": "スニペットを保存"
+            }
+          },
+          {
+            "title": {
+              "en": "Device",
+              "zh-TW": "裝置",
+              "ja": "デバイス"
+            },
+            "sub": {
+              "en": "runs it and reports back",
+              "zh-TW": "執行並回報結果",
+              "ja": "実行して結果を返す"
+            }
+          }
+        ],
+        "links": [
+          {
+            "label": {
+              "en": "HTTPS with your sign-in",
+              "zh-TW": "HTTPS，用你的登入",
+              "ja": "HTTPS（あなたのサインイン）"
+            }
+          },
+          {
+            "label": {
+              "en": "sends the snippet to run",
+              "zh-TW": "把片段送過去執行",
+              "ja": "スニペットを送って実行"
+            }
+          }
+        ]
+      }
+    },
+    "network": {
+      "what": {
+        "en": "Look at the device's own network from the device: which hosts are there and what they have open, then use it as a proxy or open a browser from it.",
+        "zh-TW": "從裝置往它自己的區網看：有哪些主機、開了哪些埠，再借它當代理，或從它那裡開一個瀏覽器。",
+        "ja": "デバイスからその LAN を見ます。どんなホストがあり、何が開いているか。さらにデバイスをプロキシにしたり、そこからブラウザーを開いたりできます。"
+      },
+      "path": {
+        "nodes": [
+          {
+            "title": {
+              "en": "Your computer",
+              "zh-TW": "你的電腦",
+              "ja": "あなたのコンピューター"
+            },
+            "sub": {
+              "en": "asks, and sees the result",
+              "zh-TW": "發問，看結果",
+              "ja": "尋ねて、結果を見る"
+            }
+          },
+          {
+            "title": {
+              "en": "Telepy",
+              "zh-TW": "Telepy",
+              "ja": "Telepy"
+            },
+            "sub": {
+              "en": "SSH gateway + API",
+              "zh-TW": "SSH 閘道 + API",
+              "ja": "SSH ゲートウェイ + API"
+            }
+          },
+          {
+            "title": {
+              "en": "Device",
+              "zh-TW": "裝置",
+              "ja": "デバイス"
+            },
+            "sub": {
+              "en": "scans, proxies and browsers start here",
+              "zh-TW": "掃描、代理、瀏覽器都從這裡出發",
+              "ja": "スキャン・プロキシ・ブラウザーの出発点"
+            }
+          },
+          {
+            "title": {
+              "en": "Hosts on its LAN",
+              "zh-TW": "它區網裡的主機",
+              "ja": "その LAN 上のホスト"
+            },
+            "sub": {
+              "en": "router, NAS, printer…",
+              "zh-TW": "路由器、NAS、印表機…",
+              "ja": "ルーター、NAS、プリンター…"
+            }
+          }
+        ],
+        "links": [
+          {
+            "label": {
+              "en": "SSH + HTTPS",
+              "zh-TW": "SSH + HTTPS",
+              "ja": "SSH + HTTPS"
+            }
+          },
+          {
+            "label": {
+              "en": "tunnel",
+              "zh-TW": "通道",
+              "ja": "トンネル"
+            }
+          },
+          {
+            "label": {
+              "en": "its LAN",
+              "zh-TW": "它的區網",
+              "ja": "その LAN"
+            }
+          }
+        ]
+      }
+    },
+    "ci": {
+      "what": {
+        "en": "Where no browser can sign in (CI, cron), an API token does it. Every other command stays the same.",
+        "zh-TW": "沒有瀏覽器可以登入的地方（CI、排程）改用 API token，其他指令都一樣。",
+        "ja": "ブラウザーでサインインできない場所（CI、cron）では API トークンを使います。ほかのコマンドはそのままです。"
+      },
+      "path": {
+        "nodes": [
+          {
+            "title": {
+              "en": "CI or a script",
+              "zh-TW": "CI 或腳本",
+              "ja": "CI やスクリプト"
+            },
+            "sub": {
+              "en": "TELEPY_URL + TELEPY_TOKEN",
+              "zh-TW": "TELEPY_URL + TELEPY_TOKEN",
+              "ja": "TELEPY_URL + TELEPY_TOKEN"
+            }
+          },
+          {
+            "title": {
+              "en": "Telepy",
+              "zh-TW": "Telepy",
+              "ja": "Telepy"
+            },
+            "sub": {
+              "en": "keeps a record of every call",
+              "zh-TW": "每次呼叫都留下紀錄",
+              "ja": "呼び出しをすべて記録"
+            }
+          },
+          {
+            "title": {
+              "en": "Several devices",
+              "zh-TW": "好幾台裝置",
+              "ja": "複数のデバイス"
+            },
+            "sub": {
+              "en": "each reports its output and exit code",
+              "zh-TW": "各自回報輸出與結束碼",
+              "ja": "それぞれ出力と終了コードを返す"
+            }
+          }
+        ],
+        "links": [
+          {
+            "label": {
+              "en": "HTTPS with an API token",
+              "zh-TW": "HTTPS，用 API token",
+              "ja": "HTTPS（API トークン）"
+            }
+          },
+          {
+            "label": {
+              "en": "once on each device",
+              "zh-TW": "每台各跑一次",
+              "ja": "デバイスごとに 1 回"
+            }
+          }
+        ]
+      }
+    },
+    "setup": {
+      "what": {
+        "en": "Sign in, check who you are and whether everything is in place, update telepy. Needed once, then now and again.",
+        "zh-TW": "登入、確認自己是誰、檢查環境、更新 telepy。裝好之後偶爾才會用到。",
+        "ja": "サインイン、自分が誰かの確認、環境のチェック、telepy の更新。最初に一度、あとはときどき使います。"
+      },
+      "path": {
+        "nodes": [
+          {
+            "title": {
+              "en": "Your computer",
+              "zh-TW": "你的電腦",
+              "ja": "あなたのコンピューター"
+            },
+            "sub": {
+              "en": "telepy, ~/.ssh/config, shell completions",
+              "zh-TW": "telepy、~/.ssh/config、shell 補全",
+              "ja": "telepy、~/.ssh/config、シェル補完"
+            }
+          },
+          {
+            "title": {
+              "en": "Telepy",
+              "zh-TW": "Telepy",
+              "ja": "Telepy"
+            },
+            "sub": {
+              "en": "your sign-in and tokens",
+              "zh-TW": "你的登入與 token",
+              "ja": "あなたのサインインとトークン"
+            }
+          }
+        ],
+        "links": [
+          {
+            "label": {
+              "en": "HTTPS: sign in, check, update",
+              "zh-TW": "HTTPS：登入、檢查、更新",
+              "ja": "HTTPS：サインイン・確認・更新"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "forward": {
+    "kinds": {
+      "local": {
+        "title": {
+          "en": "Reach a port behind the device",
+          "zh-TW": "連到裝置那邊的埠",
+          "ja": "デバイス側のポートにつなぐ"
+        },
+        "what": {
+          "en": "You open localhost:8080 here; the device connects on to localhost:80.",
+          "zh-TW": "你在這台電腦打開 localhost:8080，裝置再接到 localhost:80。",
+          "ja": "ここで localhost:8080 を開くと、デバイスが localhost:80 に接続します。"
+        },
+        "via": "telepy forward · telepy ssh -L",
+        "path": {
+          "nodes": [
+            {
+              "title": {
+                "en": "Your computer",
+                "zh-TW": "你的電腦",
+                "ja": "あなたのコンピューター"
+              },
+              "port": ":8080",
+              "starts": true
+            },
+            {
+              "title": {
+                "en": "Device",
+                "zh-TW": "裝置",
+                "ja": "デバイス"
+              }
+            },
+            {
+              "title": {
+                "en": "localhost",
+                "zh-TW": "localhost",
+                "ja": "localhost"
+              },
+              "port": ":80"
+            }
+          ],
+          "links": [
+            {
+              "label": {
+                "en": "Telepy",
+                "zh-TW": "Telepy",
+                "ja": "Telepy"
+              },
+              "tunnel": true
+            },
+            {}
+          ]
+        }
+      },
+      "remote": {
+        "title": {
+          "en": "Lend the device a port of yours",
+          "zh-TW": "把你的埠借給裝置",
+          "ja": "自分のポートをデバイスに貸す"
+        },
+        "what": {
+          "en": "Something on the device opens localhost:9000; it arrives at localhost:3000 on your computer.",
+          "zh-TW": "裝置上的程式打開 localhost:9000，連線會到你電腦的 localhost:3000。",
+          "ja": "デバイス上で localhost:9000 を開くと、あなたのコンピューターの localhost:3000 に届きます。"
+        },
+        "via": "telepy ssh -R",
+        "path": {
+          "nodes": [
+            {
+              "title": {
+                "en": "Your computer",
+                "zh-TW": "你的電腦",
+                "ja": "あなたのコンピューター"
+              },
+              "port": ":3000"
+            },
+            {
+              "title": {
+                "en": "Device",
+                "zh-TW": "裝置",
+                "ja": "デバイス"
+              },
+              "port": ":9000",
+              "starts": true
+            }
+          ],
+          "links": [
+            {
+              "label": {
+                "en": "Telepy",
+                "zh-TW": "Telepy",
+                "ja": "Telepy"
+              },
+              "back": true,
+              "tunnel": true
+            }
+          ]
+        }
+      },
+      "socks": {
+        "title": {
+          "en": "Everything through the device",
+          "zh-TW": "所有連線都經過裝置",
+          "ja": "すべてデバイス経由で"
+        },
+        "what": {
+          "en": "Your browser uses localhost:1080 as its SOCKS proxy; the device opens every address.",
+          "zh-TW": "瀏覽器把 localhost:1080 當 SOCKS 代理，每個網址都由裝置去連。",
+          "ja": "ブラウザーが localhost:1080 を SOCKS プロキシとして使い、どのアドレスにもデバイスが接続します。"
+        },
+        "via": "telepy ssh -D",
+        "path": {
+          "nodes": [
+            {
+              "title": {
+                "en": "Your browser",
+                "zh-TW": "你的瀏覽器",
+                "ja": "ブラウザー"
+              },
+              "port": ":1080",
+              "starts": true
+            },
+            {
+              "title": {
+                "en": "Device",
+                "zh-TW": "裝置",
+                "ja": "デバイス"
+              }
+            },
+            {
+              "title": {
+                "en": "Any address",
+                "zh-TW": "任何網址",
+                "ja": "任意のアドレス"
+              }
+            }
+          ],
+          "links": [
+            {
+              "label": {
+                "en": "Telepy",
+                "zh-TW": "Telepy",
+                "ja": "Telepy"
+              },
+              "tunnel": true
+            },
+            {}
+          ]
+        }
+      }
+    },
+    "of": {
+      "lanWeb": "local",
+      "forward": "local",
+      "forwardLan": "local",
+      "forwardMany": "local",
+      "forwardSocks": "socks",
+      "forwardRemote": "remote",
+      "forwardRustdesk": "local"
+    },
+    "paths": {
+      "lanWeb": {
+        "what": {
+          "en": "Reach a port behind the device",
+          "zh-TW": "連到裝置那邊的埠",
+          "ja": "デバイス側のポートにつなぐ"
+        },
+        "path": {
+          "nodes": [
+            {
+              "title": {
+                "en": "Your computer",
+                "zh-TW": "你的電腦",
+                "ja": "あなたのコンピューター"
+              },
+              "starts": true
+            },
+            {
+              "title": {
+                "en": "Device",
+                "zh-TW": "裝置",
+                "ja": "デバイス"
+              }
+            },
+            {
+              "title": {
+                "en": "192.168.1.20",
+                "zh-TW": "192.168.1.20",
+                "ja": "192.168.1.20"
+              },
+              "port": ":8080"
+            }
+          ],
+          "links": [
+            {
+              "label": {
+                "en": "Telepy",
+                "zh-TW": "Telepy",
+                "ja": "Telepy"
+              },
+              "tunnel": true
+            },
+            {}
+          ]
+        }
+      },
+      "forward": {
+        "what": {
+          "en": "You open localhost:8080 here; the device connects on to localhost:80.",
+          "zh-TW": "你在這台電腦打開 localhost:8080，裝置再接到 localhost:80。",
+          "ja": "ここで localhost:8080 を開くと、デバイスが localhost:80 に接続します。"
+        },
+        "path": {
+          "nodes": [
+            {
+              "title": {
+                "en": "Your computer",
+                "zh-TW": "你的電腦",
+                "ja": "あなたのコンピューター"
+              },
+              "port": ":8080",
+              "starts": true
+            },
+            {
+              "title": {
+                "en": "Device",
+                "zh-TW": "裝置",
+                "ja": "デバイス"
+              }
+            },
+            {
+              "title": {
+                "en": "localhost",
+                "zh-TW": "localhost",
+                "ja": "localhost"
+              },
+              "port": ":80"
+            }
+          ],
+          "links": [
+            {
+              "label": {
+                "en": "Telepy",
+                "zh-TW": "Telepy",
+                "ja": "Telepy"
+              },
+              "tunnel": true
+            },
+            {}
+          ]
+        }
+      },
+      "forwardLan": {
+        "what": {
+          "en": "You open localhost:8443 here; the device connects on to 192.168.1.1:443.",
+          "zh-TW": "你在這台電腦打開 localhost:8443，裝置再接到 192.168.1.1:443。",
+          "ja": "ここで localhost:8443 を開くと、デバイスが 192.168.1.1:443 に接続します。"
+        },
+        "path": {
+          "nodes": [
+            {
+              "title": {
+                "en": "Your computer",
+                "zh-TW": "你的電腦",
+                "ja": "あなたのコンピューター"
+              },
+              "port": ":8443",
+              "starts": true
+            },
+            {
+              "title": {
+                "en": "Device",
+                "zh-TW": "裝置",
+                "ja": "デバイス"
+              }
+            },
+            {
+              "title": {
+                "en": "192.168.1.1",
+                "zh-TW": "192.168.1.1",
+                "ja": "192.168.1.1"
+              },
+              "port": ":443"
+            }
+          ],
+          "links": [
+            {
+              "label": {
+                "en": "Telepy",
+                "zh-TW": "Telepy",
+                "ja": "Telepy"
+              },
+              "tunnel": true
+            },
+            {}
+          ]
+        }
+      },
+      "forwardMany": {
+        "what": {
+          "en": "Reach a port behind the device",
+          "zh-TW": "連到裝置那邊的埠",
+          "ja": "デバイス側のポートにつなぐ"
+        },
+        "path": {
+          "nodes": [
+            {
+              "title": {
+                "en": "Your computer",
+                "zh-TW": "你的電腦",
+                "ja": "あなたのコンピューター"
+              },
+              "starts": true
+            },
+            {
+              "title": {
+                "en": "Device",
+                "zh-TW": "裝置",
+                "ja": "デバイス"
+              }
+            }
+          ],
+          "links": [
+            {
+              "label": {
+                "en": "Telepy",
+                "zh-TW": "Telepy",
+                "ja": "Telepy"
+              },
+              "tunnel": true
+            }
+          ]
+        }
+      },
+      "forwardSocks": {
+        "what": {
+          "en": "Your browser uses localhost:1080 as its SOCKS proxy; the device opens every address.",
+          "zh-TW": "瀏覽器把 localhost:1080 當 SOCKS 代理，每個網址都由裝置去連。",
+          "ja": "ブラウザーが localhost:1080 を SOCKS プロキシとして使い、どのアドレスにもデバイスが接続します。"
+        },
+        "path": {
+          "nodes": [
+            {
+              "title": {
+                "en": "Your browser",
+                "zh-TW": "你的瀏覽器",
+                "ja": "ブラウザー"
+              },
+              "port": ":1080",
+              "starts": true
+            },
+            {
+              "title": {
+                "en": "Device",
+                "zh-TW": "裝置",
+                "ja": "デバイス"
+              }
+            },
+            {
+              "title": {
+                "en": "Any address",
+                "zh-TW": "任何網址",
+                "ja": "任意のアドレス"
+              }
+            }
+          ],
+          "links": [
+            {
+              "label": {
+                "en": "Telepy",
+                "zh-TW": "Telepy",
+                "ja": "Telepy"
+              },
+              "tunnel": true
+            },
+            {}
+          ]
+        }
+      },
+      "forwardRemote": {
+        "what": {
+          "en": "Something on the device opens localhost:9000; it arrives at localhost:3000 on your computer.",
+          "zh-TW": "裝置上的程式打開 localhost:9000，連線會到你電腦的 localhost:3000。",
+          "ja": "デバイス上で localhost:9000 を開くと、あなたのコンピューターの localhost:3000 に届きます。"
+        },
+        "path": {
+          "nodes": [
+            {
+              "title": {
+                "en": "Your computer",
+                "zh-TW": "你的電腦",
+                "ja": "あなたのコンピューター"
+              },
+              "port": ":3000"
+            },
+            {
+              "title": {
+                "en": "Device",
+                "zh-TW": "裝置",
+                "ja": "デバイス"
+              },
+              "port": ":9000",
+              "starts": true
+            }
+          ],
+          "links": [
+            {
+              "label": {
+                "en": "Telepy",
+                "zh-TW": "Telepy",
+                "ja": "Telepy"
+              },
+              "back": true,
+              "tunnel": true
+            }
+          ]
+        }
+      },
+      "forwardRustdesk": {
+        "what": {
+          "en": "You open localhost:21118 here; the device connects on to localhost:21118.",
+          "zh-TW": "你在這台電腦打開 localhost:21118，裝置再接到 localhost:21118。",
+          "ja": "ここで localhost:21118 を開くと、デバイスが localhost:21118 に接続します。"
+        },
+        "path": {
+          "nodes": [
+            {
+              "title": {
+                "en": "Your computer",
+                "zh-TW": "你的電腦",
+                "ja": "あなたのコンピューター"
+              },
+              "port": ":21118",
+              "starts": true
+            },
+            {
+              "title": {
+                "en": "Device",
+                "zh-TW": "裝置",
+                "ja": "デバイス"
+              }
+            },
+            {
+              "title": {
+                "en": "localhost",
+                "zh-TW": "localhost",
+                "ja": "localhost"
+              },
+              "port": ":21118"
+            }
+          ],
+          "links": [
+            {
+              "label": {
+                "en": "Telepy",
+                "zh-TW": "Telepy",
+                "ja": "Telepy"
+              },
+              "tunnel": true
+            },
+            {}
+          ]
+        }
+      }
+    }
+  },
+  "words": {
+    "starts": {
+      "en": "starts here",
+      "zh-TW": "從這裡開始",
+      "ja": "ここから"
+    }
+  },
+  "examples": {
+    "ls": [
+      [
+        {
+          "text": "telepy ls",
+          "space": false,
+          "label": {
+            "en": "list your tunnels",
+            "zh-TW": "列出你的通道",
+            "ja": "トンネルの一覧"
+          },
+          "command": true
+        }
+      ]
+    ],
+    "lsJson": [
+      [
+        {
+          "text": "telepy ls",
+          "space": false,
+          "label": {
+            "en": "list your tunnels",
+            "zh-TW": "列出你的通道",
+            "ja": "トンネルの一覧"
+          },
+          "command": true
+        },
+        {
+          "text": "--online",
+          "space": true,
+          "label": {
+            "en": "only the online ones",
+            "zh-TW": "只列在線的",
+            "ja": "オンラインのものだけ"
+          }
+        },
+        {
+          "text": "--json",
+          "space": true,
+          "label": {
+            "en": "output for scripts (JSON)",
+            "zh-TW": "給程式讀的輸出（JSON）",
+            "ja": "スクリプト向けの出力（JSON）"
+          }
+        }
+      ]
+    ],
+    "status": [
+      [
+        {
+          "text": "telepy status",
+          "space": false,
+          "label": {
+            "en": "one tunnel's status",
+            "zh-TW": "一條通道的狀態",
+            "ja": "トンネル 1 本の状態"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        }
+      ]
+    ],
+    "ssh": [
+      [
+        {
+          "text": "telepy ssh",
+          "space": false,
+          "label": {
+            "en": "ssh via Telepy",
+            "zh-TW": "經 Telepy 的 ssh",
+            "ja": "Telepy 経由の ssh"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        }
+      ]
+    ],
+    "sshAccount": [
+      [
+        {
+          "text": "telepy ssh",
+          "space": false,
+          "label": {
+            "en": "ssh via Telepy",
+            "zh-TW": "經 Telepy 的 ssh",
+            "ja": "Telepy 経由の ssh"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>@<account>",
+          "space": true,
+          "label": {
+            "en": "device @ account",
+            "zh-TW": "裝置 @ 帳號",
+            "ja": "デバイス @ アカウント"
+          }
+        },
+        {
+          "text": "-- uname -a",
+          "space": true,
+          "label": {
+            "en": "command to run",
+            "zh-TW": "要執行的指令",
+            "ja": "実行するコマンド"
+          }
+        }
+      ]
+    ],
+    "sshVia": [
+      [
+        {
+          "text": "telepy ssh",
+          "space": false,
+          "label": {
+            "en": "ssh via Telepy",
+            "zh-TW": "經 Telepy 的 ssh",
+            "ja": "Telepy 経由の ssh"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        },
+        {
+          "text": "--via ssh",
+          "space": true,
+          "label": {
+            "en": "which port reaches Telepy",
+            "zh-TW": "走哪個埠到 Telepy",
+            "ja": "Telepy へ届くポート"
+          }
+        }
+      ],
+      [
+        {
+          "text": "telepy config install",
+          "space": false,
+          "label": {
+            "en": "write the blocks into ~/.ssh/config",
+            "zh-TW": "把區塊寫進 ~/.ssh/config",
+            "ja": "~/.ssh/config にブロックを書く"
+          },
+          "command": true
+        },
+        {
+          "text": "--all",
+          "space": true,
+          "label": {
+            "en": "every tunnel you can use",
+            "zh-TW": "你能用的每條通道",
+            "ja": "使えるトンネルすべて"
+          }
+        },
+        {
+          "text": "--via web",
+          "space": true,
+          "label": {
+            "en": "which port reaches Telepy",
+            "zh-TW": "走哪個埠到 Telepy",
+            "ja": "Telepy へ届くポート"
+          }
+        }
+      ]
+    ],
+    "keysAdd": [
+      [
+        {
+          "text": "telepy keys add",
+          "space": false,
+          "label": {
+            "en": "add a key to Telepy",
+            "zh-TW": "把金鑰加進 Telepy",
+            "ja": "Telepy にキーを追加"
+          },
+          "command": true
+        }
+      ]
+    ],
+    "keysCheck": [
+      [
+        {
+          "text": "telepy keys check",
+          "space": false,
+          "label": {
+            "en": "check hop by hop whether ssh gets in",
+            "zh-TW": "一關一關檢查 ssh 進不進得去",
+            "ja": "ssh で入れるかを段階ごとに確認"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>@<account>",
+          "space": true,
+          "label": {
+            "en": "device @ account",
+            "zh-TW": "裝置 @ 帳號",
+            "ja": "デバイス @ アカウント"
+          }
+        },
+        {
+          "text": "--yes",
+          "space": true,
+          "label": {
+            "en": "and put your key on the device",
+            "zh-TW": "順便把金鑰放上裝置",
+            "ja": "キーもデバイスに載せる"
+          }
+        }
+      ]
+    ],
+    "keysLs": [
+      [
+        {
+          "text": "telepy keys ls",
+          "space": false,
+          "label": {
+            "en": "your SSH keys in Telepy",
+            "zh-TW": "你在 Telepy 的 SSH 金鑰",
+            "ja": "Telepy にある SSH キー"
+          },
+          "command": true
+        }
+      ]
+    ],
+    "keysAddDevice": [
+      [
+        {
+          "text": "telepy keys add",
+          "space": false,
+          "label": {
+            "en": "add a key to Telepy",
+            "zh-TW": "把金鑰加進 Telepy",
+            "ja": "Telepy にキーを追加"
+          },
+          "command": true
+        },
+        {
+          "text": "~/.ssh/id_work.pub",
+          "space": true,
+          "label": {
+            "en": "the public key file",
+            "zh-TW": "公鑰檔",
+            "ja": "公開鍵のファイル"
+          }
+        },
+        {
+          "text": "--device <tunnel>@<account>",
+          "space": true,
+          "label": {
+            "en": "then put it on this device",
+            "zh-TW": "接著放上這台裝置",
+            "ja": "続けてこのデバイスに載せる"
+          }
+        }
+      ]
+    ],
+    "configInstall": [
+      [
+        {
+          "text": "telepy config install",
+          "space": false,
+          "label": {
+            "en": "write the blocks into ~/.ssh/config",
+            "zh-TW": "把區塊寫進 ~/.ssh/config",
+            "ja": "~/.ssh/config にブロックを書く"
+          },
+          "command": true
+        },
+        {
+          "text": "--all",
+          "space": true,
+          "label": {
+            "en": "every tunnel you can use",
+            "zh-TW": "你能用的每條通道",
+            "ja": "使えるトンネルすべて"
+          }
+        }
+      ]
+    ],
+    "configInstallWeb": [
+      [
+        {
+          "text": "telepy config install",
+          "space": false,
+          "label": {
+            "en": "write the blocks into ~/.ssh/config",
+            "zh-TW": "把區塊寫進 ~/.ssh/config",
+            "ja": "~/.ssh/config にブロックを書く"
+          },
+          "command": true
+        },
+        {
+          "text": "--all",
+          "space": true,
+          "label": {
+            "en": "every tunnel you can use",
+            "zh-TW": "你能用的每條通道",
+            "ja": "使えるトンネルすべて"
+          }
+        }
+      ]
+    ],
+    "configUpdate": [
+      [
+        {
+          "text": "telepy config update",
+          "space": false,
+          "label": {
+            "en": "bring the installed hosts up to date",
+            "zh-TW": "讓裝好的主機跟上 Telepy",
+            "ja": "入れたホストを Telepy に合わせる"
+          },
+          "command": true
+        }
+      ]
+    ],
+    "configRemove": [
+      [
+        {
+          "text": "telepy config remove",
+          "space": false,
+          "label": {
+            "en": "take tunnels out of the installed hosts",
+            "zh-TW": "把通道從裝好的主機拿掉",
+            "ja": "入れたホストからトンネルを外す"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        }
+      ]
+    ],
+    "configTidy": [
+      [
+        {
+          "text": "telepy config tidy",
+          "space": false,
+          "label": {
+            "en": "simplify ~/.ssh/config",
+            "zh-TW": "簡化 ~/.ssh/config",
+            "ja": "~/.ssh/config を簡潔にする"
+          },
+          "command": true
+        }
+      ]
+    ],
+    "lanWeb": [
+      [
+        {
+          "text": "telepy forward",
+          "space": false,
+          "label": {
+            "en": "forward one port",
+            "zh-TW": "轉發一個埠",
+            "ja": "ポートを 1 つ転送"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>@<account>",
+          "space": true,
+          "label": {
+            "en": "device @ account",
+            "zh-TW": "裝置 @ 帳號",
+            "ja": "デバイス @ アカウント"
+          }
+        },
+        {
+          "text": "192.168.1.20:8080",
+          "space": true,
+          "label": {
+            "en": "target, seen from the device",
+            "zh-TW": "目標（從裝置看）",
+            "ja": "接続先（デバイスから）"
+          }
+        },
+        {
+          "text": "--open",
+          "space": true,
+          "label": {
+            "en": "open it in your browser",
+            "zh-TW": "用你的瀏覽器打開",
+            "ja": "自分のブラウザーで開く"
+          }
+        }
+      ]
+    ],
+    "forward": [
+      [
+        {
+          "text": "telepy forward",
+          "space": false,
+          "label": {
+            "en": "forward one port",
+            "zh-TW": "轉發一個埠",
+            "ja": "ポートを 1 つ転送"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>@<account>",
+          "space": true,
+          "label": {
+            "en": "device @ account",
+            "zh-TW": "裝置 @ 帳號",
+            "ja": "デバイス @ アカウント"
+          }
+        },
+        {
+          "text": "localhost:80",
+          "space": true,
+          "label": {
+            "en": "target, seen from the device",
+            "zh-TW": "目標（從裝置看）",
+            "ja": "接続先（デバイスから）"
+          }
+        },
+        {
+          "text": "--local 8080",
+          "space": true,
+          "label": {
+            "en": "your port",
+            "zh-TW": "你的埠",
+            "ja": "手元のポート"
+          }
+        }
+      ]
+    ],
+    "forwardLan": [
+      [
+        {
+          "text": "telepy forward",
+          "space": false,
+          "label": {
+            "en": "forward one port",
+            "zh-TW": "轉發一個埠",
+            "ja": "ポートを 1 つ転送"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>@<account>",
+          "space": true,
+          "label": {
+            "en": "device @ account",
+            "zh-TW": "裝置 @ 帳號",
+            "ja": "デバイス @ アカウント"
+          }
+        },
+        {
+          "text": "192.168.1.1:443",
+          "space": true,
+          "label": {
+            "en": "target, seen from the device",
+            "zh-TW": "目標（從裝置看）",
+            "ja": "接続先（デバイスから）"
+          }
+        },
+        {
+          "text": "--local 8443",
+          "space": true,
+          "label": {
+            "en": "your port",
+            "zh-TW": "你的埠",
+            "ja": "手元のポート"
+          }
+        }
+      ]
+    ],
+    "forwardMany": [
+      [
+        {
+          "text": "telepy ssh",
+          "space": false,
+          "label": {
+            "en": "ssh via Telepy",
+            "zh-TW": "經 Telepy 的 ssh",
+            "ja": "Telepy 経由の ssh"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>@<account>",
+          "space": true,
+          "label": {
+            "en": "device @ account",
+            "zh-TW": "裝置 @ 帳號",
+            "ja": "デバイス @ アカウント"
+          }
+        },
+        {
+          "text": "-N",
+          "space": true,
+          "label": {
+            "en": "no shell, just the tunnel",
+            "zh-TW": "不開 shell，只建通道",
+            "ja": "シェルなし、転送のみ"
+          }
+        },
+        {
+          "text": "-L 8080:localhost:80",
+          "space": true,
+          "label": {
+            "en": "your 8080 → localhost:80",
+            "zh-TW": "你的 8080 → localhost:80",
+            "ja": "手元 8080 → localhost:80"
+          }
+        },
+        {
+          "text": "-L 15432:localhost:5432",
+          "space": true,
+          "label": {
+            "en": "your 15432 → localhost:5432",
+            "zh-TW": "你的 15432 → localhost:5432",
+            "ja": "手元 15432 → localhost:5432"
+          }
+        }
+      ]
+    ],
+    "forwardSocks": [
+      [
+        {
+          "text": "telepy ssh",
+          "space": false,
+          "label": {
+            "en": "ssh via Telepy",
+            "zh-TW": "經 Telepy 的 ssh",
+            "ja": "Telepy 経由の ssh"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>@<account>",
+          "space": true,
+          "label": {
+            "en": "device @ account",
+            "zh-TW": "裝置 @ 帳號",
+            "ja": "デバイス @ アカウント"
+          }
+        },
+        {
+          "text": "-N",
+          "space": true,
+          "label": {
+            "en": "no shell, just the tunnel",
+            "zh-TW": "不開 shell，只建通道",
+            "ja": "シェルなし、転送のみ"
+          }
+        },
+        {
+          "text": "-D 1080",
+          "space": true,
+          "label": {
+            "en": "SOCKS proxy on 1080",
+            "zh-TW": "SOCKS 代理開在 1080",
+            "ja": "1080 で SOCKS プロキシ"
+          }
+        }
+      ]
+    ],
+    "forwardRemote": [
+      [
+        {
+          "text": "telepy ssh",
+          "space": false,
+          "label": {
+            "en": "ssh via Telepy",
+            "zh-TW": "經 Telepy 的 ssh",
+            "ja": "Telepy 経由の ssh"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>@<account>",
+          "space": true,
+          "label": {
+            "en": "device @ account",
+            "zh-TW": "裝置 @ 帳號",
+            "ja": "デバイス @ アカウント"
+          }
+        },
+        {
+          "text": "-N",
+          "space": true,
+          "label": {
+            "en": "no shell, just the tunnel",
+            "zh-TW": "不開 shell，只建通道",
+            "ja": "シェルなし、転送のみ"
+          }
+        },
+        {
+          "text": "-R 9000:localhost:3000",
+          "space": true,
+          "label": {
+            "en": "device 9000 → your 3000",
+            "zh-TW": "裝置 9000 → 你的 3000",
+            "ja": "デバイス 9000 → 手元 3000"
+          }
+        }
+      ]
+    ],
+    "forwardRustdesk": [
+      [
+        {
+          "text": "telepy forward",
+          "space": false,
+          "label": {
+            "en": "forward one port",
+            "zh-TW": "轉發一個埠",
+            "ja": "ポートを 1 つ転送"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>@<account>",
+          "space": true,
+          "label": {
+            "en": "device @ account",
+            "zh-TW": "裝置 @ 帳號",
+            "ja": "デバイス @ アカウント"
+          }
+        },
+        {
+          "text": "localhost:21118",
+          "space": true,
+          "label": {
+            "en": "target, seen from the device",
+            "zh-TW": "目標（從裝置看）",
+            "ja": "接続先（デバイスから）"
+          }
+        },
+        {
+          "text": "--local 21118",
+          "space": true,
+          "label": {
+            "en": "your port",
+            "zh-TW": "你的埠",
+            "ja": "手元のポート"
+          }
+        }
+      ]
+    ],
+    "vpn": [
+      [
+        {
+          "text": "telepy vpn",
+          "space": false,
+          "label": {
+            "en": "VPN through the device",
+            "zh-TW": "經裝置的 VPN",
+            "ja": "デバイス経由の VPN"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>@<account>",
+          "space": true,
+          "label": {
+            "en": "device @ account",
+            "zh-TW": "裝置 @ 帳號",
+            "ja": "デバイス @ アカウント"
+          }
+        },
+        {
+          "text": "192.168.1.0/24",
+          "space": true,
+          "label": {
+            "en": "network to reach",
+            "zh-TW": "要連的網段",
+            "ja": "届けるネットワーク"
+          }
+        }
+      ]
+    ],
+    "vpnService": [
+      [
+        {
+          "text": "telepy vpn-service",
+          "space": false,
+          "label": {
+            "en": "the Telepy VPN service",
+            "zh-TW": "Telepy VPN 服務",
+            "ja": "Telepy VPN サービス"
+          },
+          "command": true
+        },
+        {
+          "text": "install",
+          "space": true,
+          "label": {
+            "en": "install it or remove it",
+            "zh-TW": "安裝或移除",
+            "ja": "インストールまたは削除"
+          }
+        }
+      ],
+      [
+        {
+          "text": "telepy vpn-service",
+          "space": false,
+          "label": {
+            "en": "the Telepy VPN service",
+            "zh-TW": "Telepy VPN 服務",
+            "ja": "Telepy VPN サービス"
+          },
+          "command": true
+        },
+        {
+          "text": "remove",
+          "space": true,
+          "label": {
+            "en": "install it or remove it",
+            "zh-TW": "安裝或移除",
+            "ja": "インストールまたは削除"
+          }
+        }
+      ]
+    ],
+    "vpnAdmin": [
+      [
+        {
+          "text": "telepy config vpn-admin",
+          "space": false,
+          "label": {
+            "en": "how telepy vpn gets admin rights",
+            "zh-TW": "telepy vpn 怎麼取得管理員權限",
+            "ja": "telepy vpn が管理者権限を得る方法"
+          },
+          "command": true
+        }
+      ],
+      [
+        {
+          "text": "telepy config vpn-admin",
+          "space": false,
+          "label": {
+            "en": "how telepy vpn gets admin rights",
+            "zh-TW": "telepy vpn 怎麼取得管理員權限",
+            "ja": "telepy vpn が管理者権限を得る方法"
+          },
+          "command": true
+        },
+        {
+          "text": "touchid",
+          "space": true,
+          "label": {
+            "en": "the way to use from now on",
+            "zh-TW": "之後要用的方式",
+            "ja": "今後使う方法"
+          }
+        }
+      ]
+    ],
+    "vpnAll": [
+      [
+        {
+          "text": "telepy vpn",
+          "space": false,
+          "label": {
+            "en": "VPN through the device",
+            "zh-TW": "經裝置的 VPN",
+            "ja": "デバイス経由の VPN"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>@<account>",
+          "space": true,
+          "label": {
+            "en": "device @ account",
+            "zh-TW": "裝置 @ 帳號",
+            "ja": "デバイス @ アカウント"
+          }
+        },
+        {
+          "text": "--all",
+          "space": true,
+          "label": {
+            "en": "everything through it",
+            "zh-TW": "全部都經過它",
+            "ja": "すべてデバイス経由"
+          }
+        }
+      ]
+    ],
+    "vpnCheck": [
+      [
+        {
+          "text": "telepy vpn",
+          "space": false,
+          "label": {
+            "en": "VPN through the device",
+            "zh-TW": "經裝置的 VPN",
+            "ja": "デバイス経由の VPN"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>@<account>",
+          "space": true,
+          "label": {
+            "en": "device @ account",
+            "zh-TW": "裝置 @ 帳號",
+            "ja": "デバイス @ アカウント"
+          }
+        },
+        {
+          "text": "--all",
+          "space": true,
+          "label": {
+            "en": "everything through it",
+            "zh-TW": "全部都經過它",
+            "ja": "すべてデバイス経由"
+          }
+        },
+        {
+          "text": "--check",
+          "space": true,
+          "label": {
+            "en": "only try it, start nothing",
+            "zh-TW": "只試，不啟動",
+            "ja": "試すだけで起動しない"
+          }
+        },
+        {
+          "text": "--probe 192.168.1.20:22",
+          "space": true,
+          "label": {
+            "en": "a host and port to try",
+            "zh-TW": "要試的主機與埠",
+            "ja": "試すホストとポート"
+          }
+        }
+      ]
+    ],
+    "vpnDns": [
+      [
+        {
+          "text": "telepy vpn",
+          "space": false,
+          "label": {
+            "en": "VPN through the device",
+            "zh-TW": "經裝置的 VPN",
+            "ja": "デバイス経由の VPN"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>@<account>",
+          "space": true,
+          "label": {
+            "en": "device @ account",
+            "zh-TW": "裝置 @ 帳號",
+            "ja": "デバイス @ アカウント"
+          }
+        },
+        {
+          "text": "192.168.1.0/24",
+          "space": true,
+          "label": {
+            "en": "network to reach",
+            "zh-TW": "要連的網段",
+            "ja": "届けるネットワーク"
+          }
+        },
+        {
+          "text": "--dns-domain corp.lan",
+          "space": true,
+          "label": {
+            "en": "names under this domain",
+            "zh-TW": "這個網域底下的名稱",
+            "ja": "このドメインの名前"
+          }
+        }
+      ]
+    ],
+    "vpnDnsServer": [
+      [
+        {
+          "text": "telepy vpn",
+          "space": false,
+          "label": {
+            "en": "VPN through the device",
+            "zh-TW": "經裝置的 VPN",
+            "ja": "デバイス経由の VPN"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>@<account>",
+          "space": true,
+          "label": {
+            "en": "device @ account",
+            "zh-TW": "裝置 @ 帳號",
+            "ja": "デバイス @ アカウント"
+          }
+        },
+        {
+          "text": "192.168.1.0/24",
+          "space": true,
+          "label": {
+            "en": "network to reach",
+            "zh-TW": "要連的網段",
+            "ja": "届けるネットワーク"
+          }
+        },
+        {
+          "text": "--dns-domain corp.lan",
+          "space": true,
+          "label": {
+            "en": "names under this domain",
+            "zh-TW": "這個網域底下的名稱",
+            "ja": "このドメインの名前"
+          }
+        },
+        {
+          "text": "--dns-server 192.168.1.1",
+          "space": true,
+          "label": {
+            "en": "ask this DNS server",
+            "zh-TW": "問這台 DNS 伺服器",
+            "ja": "この DNS サーバーに問い合わせる"
+          }
+        }
+      ]
+    ],
+    "vpnNoCarrier": [
+      [
+        {
+          "text": "telepy vpn",
+          "space": false,
+          "label": {
+            "en": "VPN through the device",
+            "zh-TW": "經裝置的 VPN",
+            "ja": "デバイス経由の VPN"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>@<account>",
+          "space": true,
+          "label": {
+            "en": "device @ account",
+            "zh-TW": "裝置 @ 帳號",
+            "ja": "デバイス @ アカウント"
+          }
+        },
+        {
+          "text": "192.168.1.0/24",
+          "space": true,
+          "label": {
+            "en": "network to reach",
+            "zh-TW": "要連的網段",
+            "ja": "届けるネットワーク"
+          }
+        },
+        {
+          "text": "--no-carrier",
+          "space": true,
+          "label": {
+            "en": "without the device's carrier",
+            "zh-TW": "不用裝置的 carrier",
+            "ja": "デバイスの carrier を使わない"
+          }
+        }
+      ]
+    ],
+    "vpnProxy": [
+      [
+        {
+          "text": "telepy vpn",
+          "space": false,
+          "label": {
+            "en": "VPN through the device",
+            "zh-TW": "經裝置的 VPN",
+            "ja": "デバイス経由の VPN"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        },
+        {
+          "text": "--all",
+          "space": true,
+          "label": {
+            "en": "everything through it",
+            "zh-TW": "全部都經過它",
+            "ja": "すべてデバイス経由"
+          }
+        },
+        {
+          "text": "--over proxy",
+          "space": true,
+          "label": {
+            "en": "over the device proxy, no SSH key",
+            "zh-TW": "走裝置代理，不用 SSH 金鑰",
+            "ja": "デバイスプロキシ経由（SSH キー不要）"
+          }
+        }
+      ]
+    ],
+    "exec": [
+      [
+        {
+          "text": "telepy exec",
+          "space": false,
+          "label": {
+            "en": "run a command on devices",
+            "zh-TW": "在裝置上跑指令",
+            "ja": "デバイスでコマンドを実行"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        },
+        {
+          "text": "-- uptime",
+          "space": true,
+          "label": {
+            "en": "command to run",
+            "zh-TW": "要執行的指令",
+            "ja": "実行するコマンド"
+          }
+        }
+      ]
+    ],
+    "execTwo": [
+      [
+        {
+          "text": "telepy exec",
+          "space": false,
+          "label": {
+            "en": "run a command on devices",
+            "zh-TW": "在裝置上跑指令",
+            "ja": "デバイスでコマンドを実行"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        },
+        {
+          "text": "<tunnel2>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        },
+        {
+          "text": "-- df -h /",
+          "space": true,
+          "label": {
+            "en": "command to run",
+            "zh-TW": "要執行的指令",
+            "ja": "実行するコマンド"
+          }
+        }
+      ]
+    ],
+    "execLabel": [
+      [
+        {
+          "text": "telepy exec",
+          "space": false,
+          "label": {
+            "en": "run a command on devices",
+            "zh-TW": "在裝置上跑指令",
+            "ja": "デバイスでコマンドを実行"
+          },
+          "command": true
+        },
+        {
+          "text": "--label <label>",
+          "space": true,
+          "label": {
+            "en": "every device with this label",
+            "zh-TW": "有這個標籤的每台裝置",
+            "ja": "このラベルのデバイスすべて"
+          }
+        },
+        {
+          "text": "-- systemctl is-active nginx",
+          "space": true,
+          "label": {
+            "en": "command to run",
+            "zh-TW": "要執行的指令",
+            "ja": "実行するコマンド"
+          }
+        }
+      ]
+    ],
+    "execGroup": [
+      [
+        {
+          "text": "telepy exec",
+          "space": false,
+          "label": {
+            "en": "run a command on devices",
+            "zh-TW": "在裝置上跑指令",
+            "ja": "デバイスでコマンドを実行"
+          },
+          "command": true
+        },
+        {
+          "text": "--group <group>",
+          "space": true,
+          "label": {
+            "en": "every device in this group",
+            "zh-TW": "這個群組裡的每台裝置",
+            "ja": "このグループのデバイスすべて"
+          }
+        },
+        {
+          "text": "-- free -h",
+          "space": true,
+          "label": {
+            "en": "command to run",
+            "zh-TW": "要執行的指令",
+            "ja": "実行するコマンド"
+          }
+        }
+      ]
+    ],
+    "execJson": [
+      [
+        {
+          "text": "telepy exec",
+          "space": false,
+          "label": {
+            "en": "run a command on devices",
+            "zh-TW": "在裝置上跑指令",
+            "ja": "デバイスでコマンドを実行"
+          },
+          "command": true
+        },
+        {
+          "text": "--label <label>",
+          "space": true,
+          "label": {
+            "en": "every device with this label",
+            "zh-TW": "有這個標籤的每台裝置",
+            "ja": "このラベルのデバイスすべて"
+          }
+        },
+        {
+          "text": "--json",
+          "space": true,
+          "label": {
+            "en": "output for scripts (JSON)",
+            "zh-TW": "給程式讀的輸出（JSON）",
+            "ja": "スクリプト向けの出力（JSON）"
+          }
+        },
+        {
+          "text": "-- hostname",
+          "space": true,
+          "label": {
+            "en": "command to run",
+            "zh-TW": "要執行的指令",
+            "ja": "実行するコマンド"
+          }
+        }
+      ]
+    ],
+    "execApproval": [
+      [
+        {
+          "text": "telepy exec",
+          "space": false,
+          "label": {
+            "en": "run a command on devices",
+            "zh-TW": "在裝置上跑指令",
+            "ja": "デバイスでコマンドを実行"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        },
+        {
+          "text": "--wait-approval",
+          "space": true,
+          "label": {
+            "en": "wait if a rule asks for approval",
+            "zh-TW": "規則要核准時，等到核准",
+            "ja": "ルールが承認を求めたら待つ"
+          }
+        },
+        {
+          "text": "-- sudo systemctl restart nginx",
+          "space": true,
+          "label": {
+            "en": "command to run",
+            "zh-TW": "要執行的指令",
+            "ja": "実行するコマンド"
+          }
+        }
+      ]
+    ],
+    "cpUp": [
+      [
+        {
+          "text": "telepy cp",
+          "space": false,
+          "label": {
+            "en": "copy over SFTP",
+            "zh-TW": "經 SFTP 複製",
+            "ja": "SFTP でコピー"
+          },
+          "command": true
+        },
+        {
+          "text": "./backup.tar.gz",
+          "space": true,
+          "label": {
+            "en": "from",
+            "zh-TW": "來源",
+            "ja": "コピー元"
+          }
+        },
+        {
+          "text": "<tunnel>:/tmp/",
+          "space": true,
+          "label": {
+            "en": "to",
+            "zh-TW": "目的地",
+            "ja": "コピー先"
+          }
+        }
+      ]
+    ],
+    "cpDown": [
+      [
+        {
+          "text": "telepy cp",
+          "space": false,
+          "label": {
+            "en": "copy over SFTP",
+            "zh-TW": "經 SFTP 複製",
+            "ja": "SFTP でコピー"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>:/var/log/syslog",
+          "space": true,
+          "label": {
+            "en": "from",
+            "zh-TW": "來源",
+            "ja": "コピー元"
+          }
+        },
+        {
+          "text": "./syslog",
+          "space": true,
+          "label": {
+            "en": "to",
+            "zh-TW": "目的地",
+            "ja": "コピー先"
+          }
+        }
+      ]
+    ],
+    "scp": [
+      [
+        {
+          "text": "telepy scp",
+          "space": false,
+          "label": {
+            "en": "scp via Telepy",
+            "zh-TW": "經 Telepy 的 scp",
+            "ja": "Telepy 経由の scp"
+          },
+          "command": true
+        },
+        {
+          "text": "-r",
+          "space": true,
+          "label": {
+            "en": "folders too",
+            "zh-TW": "連資料夾一起",
+            "ja": "フォルダーごと"
+          }
+        },
+        {
+          "text": "./project",
+          "space": true,
+          "label": {
+            "en": "from",
+            "zh-TW": "來源",
+            "ja": "コピー元"
+          }
+        },
+        {
+          "text": "<tunnel>@<account>:~/",
+          "space": true,
+          "label": {
+            "en": "to",
+            "zh-TW": "目的地",
+            "ja": "コピー先"
+          }
+        }
+      ]
+    ],
+    "rsync": [
+      [
+        {
+          "text": "telepy rsync",
+          "space": false,
+          "label": {
+            "en": "rsync via Telepy",
+            "zh-TW": "經 Telepy 的 rsync",
+            "ja": "Telepy 経由の rsync"
+          },
+          "command": true
+        },
+        {
+          "text": "-avz",
+          "space": true,
+          "label": {
+            "en": "keep attributes, compress",
+            "zh-TW": "保留屬性、壓縮傳輸",
+            "ja": "属性を保ち、圧縮して送る"
+          }
+        },
+        {
+          "text": "--progress",
+          "space": true,
+          "label": {
+            "en": "show each file",
+            "zh-TW": "顯示每個檔的進度",
+            "ja": "ファイルごとの進み具合を表示"
+          }
+        },
+        {
+          "text": "./project",
+          "space": true,
+          "label": {
+            "en": "from",
+            "zh-TW": "來源",
+            "ja": "コピー元"
+          }
+        },
+        {
+          "text": "<tunnel>@<account>:~/",
+          "space": true,
+          "label": {
+            "en": "to",
+            "zh-TW": "目的地",
+            "ja": "コピー先"
+          }
+        }
+      ]
+    ],
+    "sftp": [
+      [
+        {
+          "text": "telepy sftp",
+          "space": false,
+          "label": {
+            "en": "sftp via Telepy",
+            "zh-TW": "經 Telepy 的 sftp",
+            "ja": "Telepy 経由の sftp"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        }
+      ]
+    ],
+    "sessions": [
+      [
+        {
+          "text": "telepy sessions",
+          "space": false,
+          "label": {
+            "en": "who is connected right now",
+            "zh-TW": "現在誰連著",
+            "ja": "いま接続している人"
+          },
+          "command": true
+        }
+      ]
+    ],
+    "sessionsEnd": [
+      [
+        {
+          "text": "telepy sessions end",
+          "space": false,
+          "label": {
+            "en": "end a session",
+            "zh-TW": "結束一個連線",
+            "ja": "セッションを終了"
+          },
+          "command": true
+        },
+        {
+          "text": "42",
+          "space": true,
+          "label": {
+            "en": "the session's id",
+            "zh-TW": "連線的 id",
+            "ja": "セッションの ID"
+          }
+        }
+      ]
+    ],
+    "recordings": [
+      [
+        {
+          "text": "telepy recordings ls",
+          "space": false,
+          "label": {
+            "en": "list recordings",
+            "zh-TW": "列出錄影",
+            "ja": "録画の一覧"
+          },
+          "command": true
+        },
+        {
+          "text": "--tunnel <tunnel>",
+          "space": true,
+          "label": {
+            "en": "only this tunnel",
+            "zh-TW": "只看這條通道",
+            "ja": "このトンネルだけ"
+          }
+        }
+      ]
+    ],
+    "play": [
+      [
+        {
+          "text": "telepy recordings play",
+          "space": false,
+          "label": {
+            "en": "play a recording",
+            "zh-TW": "播放錄影",
+            "ja": "録画を再生"
+          },
+          "command": true
+        },
+        {
+          "text": "17",
+          "space": true,
+          "label": {
+            "en": "the recording's id",
+            "zh-TW": "錄影的 id",
+            "ja": "録画の ID"
+          }
+        },
+        {
+          "text": "--speed 2",
+          "space": true,
+          "label": {
+            "en": "playback speed",
+            "zh-TW": "播放速度",
+            "ja": "再生速度"
+          }
+        }
+      ]
+    ],
+    "snippets": [
+      [
+        {
+          "text": "telepy snippets ls",
+          "space": false,
+          "label": {
+            "en": "list snippets",
+            "zh-TW": "列出片段",
+            "ja": "スニペットの一覧"
+          },
+          "command": true
+        },
+        {
+          "text": "--tunnel <tunnel>",
+          "space": true,
+          "label": {
+            "en": "only this tunnel",
+            "zh-TW": "只看這條通道",
+            "ja": "このトンネルだけ"
+          }
+        }
+      ]
+    ],
+    "run": [
+      [
+        {
+          "text": "telepy run",
+          "space": false,
+          "label": {
+            "en": "run a toolbox snippet",
+            "zh-TW": "執行工具箱片段",
+            "ja": "ツールボックスのスニペットを実行"
+          },
+          "command": true
+        },
+        {
+          "text": "<snippet>",
+          "space": true,
+          "label": {
+            "en": "the snippet",
+            "zh-TW": "片段名稱",
+            "ja": "スニペット名"
+          }
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        }
+      ]
+    ],
+    "lanLs": [
+      [
+        {
+          "text": "telepy lan ls",
+          "space": false,
+          "label": {
+            "en": "LAN hosts behind the device",
+            "zh-TW": "裝置後面的區網主機",
+            "ja": "デバイスの先にある LAN ホスト"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        }
+      ],
+      [
+        {
+          "text": "telepy lan map",
+          "space": false,
+          "label": {
+            "en": "draw the address map",
+            "zh-TW": "畫出位址地圖",
+            "ja": "アドレスの地図を描く"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        }
+      ]
+    ],
+    "lanScan": [
+      [
+        {
+          "text": "telepy lan scan",
+          "space": false,
+          "label": {
+            "en": "scan its LAN",
+            "zh-TW": "掃描它的區網",
+            "ja": "LAN をスキャン"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        }
+      ],
+      [
+        {
+          "text": "telepy lan show",
+          "space": false,
+          "label": {
+            "en": "one host in detail",
+            "zh-TW": "一台主機的詳情",
+            "ja": "ホスト 1 台の詳細"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        },
+        {
+          "text": "192.168.1.20",
+          "space": true,
+          "label": {
+            "en": "the LAN host (address or label)",
+            "zh-TW": "區網主機（位址或標籤）",
+            "ja": "LAN ホスト（アドレスかラベル）"
+          }
+        }
+      ]
+    ],
+    "lanWatch": [
+      [
+        {
+          "text": "telepy lan schedule",
+          "space": false,
+          "label": {
+            "en": "scan again on a schedule",
+            "zh-TW": "定時重新掃描",
+            "ja": "定期的に再スキャン"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        },
+        {
+          "text": "--every 6h",
+          "space": true,
+          "label": {
+            "en": "how often",
+            "zh-TW": "多久一次",
+            "ja": "間隔"
+          }
+        }
+      ],
+      [
+        {
+          "text": "telepy lan watch",
+          "space": false,
+          "label": {
+            "en": "watch a host",
+            "zh-TW": "注意這台主機",
+            "ja": "ホストを見守る"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        },
+        {
+          "text": "192.168.1.20",
+          "space": true,
+          "label": {
+            "en": "the LAN host (address or label)",
+            "zh-TW": "區網主機（位址或標籤）",
+            "ja": "LAN ホスト（アドレスかラベル）"
+          }
+        }
+      ],
+      [
+        {
+          "text": "telepy lan check",
+          "space": false,
+          "label": {
+            "en": "check one host again",
+            "zh-TW": "再檢查一台",
+            "ja": "1 台をもう一度確認"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        },
+        {
+          "text": "192.168.1.20",
+          "space": true,
+          "label": {
+            "en": "the LAN host (address or label)",
+            "zh-TW": "區網主機（位址或標籤）",
+            "ja": "LAN ホスト（アドレスかラベル）"
+          }
+        }
+      ]
+    ],
+    "lanWake": [
+      [
+        {
+          "text": "telepy lan wake",
+          "space": false,
+          "label": {
+            "en": "wake it (Wake-on-LAN)",
+            "zh-TW": "喚醒它（Wake-on-LAN）",
+            "ja": "起こす（Wake-on-LAN）"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        },
+        {
+          "text": "192.168.1.20",
+          "space": true,
+          "label": {
+            "en": "the LAN host (address or label)",
+            "zh-TW": "區網主機（位址或標籤）",
+            "ja": "LAN ホスト（アドレスかラベル）"
+          }
+        }
+      ],
+      [
+        {
+          "text": "telepy lan check",
+          "space": false,
+          "label": {
+            "en": "check one host again",
+            "zh-TW": "再檢查一台",
+            "ja": "1 台をもう一度確認"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        },
+        {
+          "text": "192.168.1.20",
+          "space": true,
+          "label": {
+            "en": "the LAN host (address or label)",
+            "zh-TW": "區網主機（位址或標籤）",
+            "ja": "LAN ホスト（アドレスかラベル）"
+          }
+        }
+      ]
+    ],
+    "lanOs": [
+      [
+        {
+          "text": "telepy lan os",
+          "space": false,
+          "label": {
+            "en": "find out its OS",
+            "zh-TW": "認出它的作業系統",
+            "ja": "OS を調べる"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        },
+        {
+          "text": "192.168.1.20",
+          "space": true,
+          "label": {
+            "en": "the LAN host (address or label)",
+            "zh-TW": "區網主機（位址或標籤）",
+            "ja": "LAN ホスト（アドレスかラベル）"
+          }
+        }
+      ],
+      [
+        {
+          "text": "telepy lan show",
+          "space": false,
+          "label": {
+            "en": "one host in detail",
+            "zh-TW": "一台主機的詳情",
+            "ja": "ホスト 1 台の詳細"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        },
+        {
+          "text": "192.168.1.20",
+          "space": true,
+          "label": {
+            "en": "the LAN host (address or label)",
+            "zh-TW": "區網主機（位址或標籤）",
+            "ja": "LAN ホスト（アドレスかラベル）"
+          }
+        }
+      ]
+    ],
+    "lanShell": [
+      [
+        {
+          "text": "telepy ssh",
+          "space": false,
+          "label": {
+            "en": "ssh via Telepy",
+            "zh-TW": "經 Telepy 的 ssh",
+            "ja": "Telepy 経由の ssh"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>@<account>",
+          "space": true,
+          "label": {
+            "en": "device @ account",
+            "zh-TW": "裝置 @ 帳號",
+            "ja": "デバイス @ アカウント"
+          }
+        },
+        {
+          "text": "--ssh-opt -t",
+          "space": true,
+          "label": {
+            "en": "give it a terminal",
+            "zh-TW": "給它終端機",
+            "ja": "端末を付ける"
+          }
+        },
+        {
+          "text": "-- ssh ubuntu@192.168.1.20",
+          "space": true,
+          "label": {
+            "en": "ssh from the device",
+            "zh-TW": "從裝置 ssh",
+            "ja": "デバイスから ssh"
+          }
+        }
+      ]
+    ],
+    "lanCp": [
+      [
+        {
+          "text": "telepy cp",
+          "space": false,
+          "label": {
+            "en": "copy over SFTP",
+            "zh-TW": "經 SFTP 複製",
+            "ja": "SFTP でコピー"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>/admin@192.168.1.20:/etc/hosts",
+          "space": true,
+          "label": {
+            "en": "from",
+            "zh-TW": "來源",
+            "ja": "コピー元"
+          }
+        },
+        {
+          "text": "./hosts",
+          "space": true,
+          "label": {
+            "en": "to",
+            "zh-TW": "目的地",
+            "ja": "コピー先"
+          }
+        }
+      ],
+      [
+        {
+          "text": "TELEPY_LAN_PASSWORD=…",
+          "space": false,
+          "label": {
+            "en": "that LAN host's password",
+            "zh-TW": "那台區網主機的密碼",
+            "ja": "その LAN ホストのパスワード"
+          }
+        },
+        {
+          "text": "telepy cp",
+          "space": true,
+          "label": {
+            "en": "copy over SFTP",
+            "zh-TW": "經 SFTP 複製",
+            "ja": "SFTP でコピー"
+          },
+          "command": true
+        },
+        {
+          "text": "./backup.tgz",
+          "space": true,
+          "label": {
+            "en": "from",
+            "zh-TW": "來源",
+            "ja": "コピー元"
+          }
+        },
+        {
+          "text": "<tunnel>/nas:/srv/backup/",
+          "space": true,
+          "label": {
+            "en": "to",
+            "zh-TW": "目的地",
+            "ja": "コピー先"
+          }
+        }
+      ]
+    ],
+    "lanAdd": [
+      [
+        {
+          "text": "telepy lan add",
+          "space": false,
+          "label": {
+            "en": "add a host",
+            "zh-TW": "新增一台主機",
+            "ja": "ホストを追加"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        },
+        {
+          "text": "192.168.1.20",
+          "space": true,
+          "label": {
+            "en": "the LAN host (address or label)",
+            "zh-TW": "區網主機（位址或標籤）",
+            "ja": "LAN ホスト（アドレスかラベル）"
+          }
+        },
+        {
+          "text": "--label nas",
+          "space": true,
+          "label": {
+            "en": "its name here",
+            "zh-TW": "給它的名字",
+            "ja": "ここでの名前"
+          }
+        },
+        {
+          "text": "--user admin",
+          "space": true,
+          "label": {
+            "en": "the login for its terminal",
+            "zh-TW": "開它的終端機用的帳號",
+            "ja": "ターミナル用のログイン"
+          }
+        }
+      ],
+      [
+        {
+          "text": "telepy lan edit",
+          "space": false,
+          "label": {
+            "en": "edit a host",
+            "zh-TW": "編輯一台主機",
+            "ja": "ホストを編集"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        },
+        {
+          "text": "nas",
+          "space": true,
+          "label": {
+            "en": "the LAN host (address or label)",
+            "zh-TW": "區網主機（位址或標籤）",
+            "ja": "LAN ホスト（アドレスかラベル）"
+          }
+        },
+        {
+          "text": "--labels rack-2,prod",
+          "space": true,
+          "label": {
+            "en": "its labels",
+            "zh-TW": "它的標籤",
+            "ja": "ラベル"
+          }
+        },
+        {
+          "text": "--note \"top shelf, UPS on the left\"",
+          "space": true,
+          "label": {
+            "en": "a note",
+            "zh-TW": "備註",
+            "ja": "メモ"
+          }
+        }
+      ]
+    ],
+    "lanRm": [
+      [
+        {
+          "text": "telepy lan rm",
+          "space": false,
+          "label": {
+            "en": "remove a host",
+            "zh-TW": "移除一台主機",
+            "ja": "ホストを削除"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        },
+        {
+          "text": "nas",
+          "space": true,
+          "label": {
+            "en": "the LAN host (address or label)",
+            "zh-TW": "區網主機（位址或標籤）",
+            "ja": "LAN ホスト（アドレスかラベル）"
+          }
+        }
+      ]
+    ],
+    "proxy": [
+      [
+        {
+          "text": "telepy proxy",
+          "space": false,
+          "label": {
+            "en": "a proxy that leaves from the device",
+            "zh-TW": "從裝置出去的代理",
+            "ja": "デバイスから出ていくプロキシ"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        },
+        {
+          "text": "--browser http://localhost:3000/",
+          "space": true,
+          "label": {
+            "en": "open a browser that uses it",
+            "zh-TW": "開一個走它的瀏覽器",
+            "ja": "これを使うブラウザーを開く"
+          }
+        }
+      ]
+    ],
+    "proxyCurl": [
+      [
+        {
+          "text": "telepy proxy",
+          "space": false,
+          "label": {
+            "en": "a proxy that leaves from the device",
+            "zh-TW": "從裝置出去的代理",
+            "ja": "デバイスから出ていくプロキシ"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        },
+        {
+          "text": "--port 8118",
+          "space": true,
+          "label": {
+            "en": "the port on this computer",
+            "zh-TW": "這台電腦上的埠",
+            "ja": "このコンピューターのポート"
+          }
+        }
+      ],
+      [
+        {
+          "text": "curl",
+          "space": false
+        },
+        {
+          "text": "-x http://127.0.0.1:8118",
+          "space": true,
+          "label": {
+            "en": "through that proxy",
+            "zh-TW": "經過那個代理",
+            "ja": "そのプロキシ経由で"
+          }
+        },
+        {
+          "text": "https://ifconfig.me",
+          "space": true
+        }
+      ]
+    ],
+    "proxyList": [
+      [
+        {
+          "text": "telepy proxy",
+          "space": false,
+          "label": {
+            "en": "a proxy that leaves from the device",
+            "zh-TW": "從裝置出去的代理",
+            "ja": "デバイスから出ていくプロキシ"
+          },
+          "command": true
+        }
+      ]
+    ],
+    "browsePorts": [
+      [
+        {
+          "text": "telepy browse ports",
+          "space": false,
+          "label": {
+            "en": "ports the device serves",
+            "zh-TW": "裝置開著的埠",
+            "ja": "デバイスが開いているポート"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        }
+      ]
+    ],
+    "browse": [
+      [
+        {
+          "text": "ID=$(",
+          "space": false,
+          "label": {
+            "en": "keep its id in $ID",
+            "zh-TW": "把它的 id 存進 $ID",
+            "ja": "その ID を $ID に入れておく"
+          }
+        },
+        {
+          "text": "telepy browse",
+          "space": false,
+          "label": {
+            "en": "a browser on the device's network",
+            "zh-TW": "在裝置的網路上開瀏覽器",
+            "ja": "デバイスのネットワークでブラウザーを開く"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        },
+        {
+          "text": "http://192.168.1.1/",
+          "space": true,
+          "label": {
+            "en": "the page to open",
+            "zh-TW": "要開的頁面",
+            "ja": "開くページ"
+          }
+        },
+        {
+          "text": ")",
+          "space": false
+        }
+      ],
+      [
+        {
+          "text": "telepy browse text",
+          "space": false,
+          "label": {
+            "en": "read the page's text",
+            "zh-TW": "讀頁面的文字",
+            "ja": "ページの文字を読む"
+          },
+          "command": true
+        },
+        {
+          "text": "\"$ID\"",
+          "space": true,
+          "label": {
+            "en": "that browser's id",
+            "zh-TW": "那個瀏覽器的 id",
+            "ja": "そのブラウザーの ID"
+          }
+        },
+        {
+          "text": "--selector main",
+          "space": true,
+          "label": {
+            "en": "only this part of the page",
+            "zh-TW": "只讀頁面的這一塊",
+            "ja": "ページのこの部分だけ"
+          }
+        }
+      ],
+      [
+        {
+          "text": "telepy browse shot",
+          "space": false,
+          "label": {
+            "en": "take a screenshot",
+            "zh-TW": "截圖",
+            "ja": "スクリーンショットを撮る"
+          },
+          "command": true
+        },
+        {
+          "text": "\"$ID\"",
+          "space": true,
+          "label": {
+            "en": "that browser's id",
+            "zh-TW": "那個瀏覽器的 id",
+            "ja": "そのブラウザーの ID"
+          }
+        },
+        {
+          "text": "-o router.png",
+          "space": true,
+          "label": {
+            "en": "save it here",
+            "zh-TW": "存到這個檔",
+            "ja": "保存先"
+          }
+        }
+      ],
+      [
+        {
+          "text": "telepy browse close",
+          "space": false,
+          "label": {
+            "en": "close the browser",
+            "zh-TW": "關掉瀏覽器",
+            "ja": "ブラウザーを閉じる"
+          },
+          "command": true
+        },
+        {
+          "text": "\"$ID\"",
+          "space": true,
+          "label": {
+            "en": "that browser's id",
+            "zh-TW": "那個瀏覽器的 id",
+            "ja": "そのブラウザーの ID"
+          }
+        }
+      ]
+    ],
+    "browseActions": [
+      [
+        {
+          "text": "telepy browse click",
+          "space": false,
+          "label": {
+            "en": "click something",
+            "zh-TW": "點一下",
+            "ja": "クリックする"
+          },
+          "command": true
+        },
+        {
+          "text": "\"$ID\"",
+          "space": true,
+          "label": {
+            "en": "that browser's id",
+            "zh-TW": "那個瀏覽器的 id",
+            "ja": "そのブラウザーの ID"
+          }
+        },
+        {
+          "text": "--text \"Status\"",
+          "space": true,
+          "label": {
+            "en": "the element with this text",
+            "zh-TW": "有這段文字的元素",
+            "ja": "この文字がある要素"
+          }
+        }
+      ],
+      [
+        {
+          "text": "telepy browse type",
+          "space": false,
+          "label": {
+            "en": "type into a field",
+            "zh-TW": "在欄位裡打字",
+            "ja": "入力欄に文字を入れる"
+          },
+          "command": true
+        },
+        {
+          "text": "\"$ID\"",
+          "space": true,
+          "label": {
+            "en": "that browser's id",
+            "zh-TW": "那個瀏覽器的 id",
+            "ja": "そのブラウザーの ID"
+          }
+        },
+        {
+          "text": "\"#q\"",
+          "space": true,
+          "label": {
+            "en": "the field (CSS selector)",
+            "zh-TW": "欄位（CSS 選擇器）",
+            "ja": "入力欄（CSS セレクター）"
+          }
+        },
+        {
+          "text": "\"uptime\"",
+          "space": true,
+          "label": {
+            "en": "what to type",
+            "zh-TW": "要打的字",
+            "ja": "入力する文字"
+          }
+        },
+        {
+          "text": "--enter",
+          "space": true,
+          "label": {
+            "en": "then press Enter",
+            "zh-TW": "打完按 Enter",
+            "ja": "入力後に Enter"
+          }
+        }
+      ],
+      [
+        {
+          "text": "telepy browse go",
+          "space": false,
+          "label": {
+            "en": "go to another page",
+            "zh-TW": "前往另一頁",
+            "ja": "別のページへ移動"
+          },
+          "command": true
+        },
+        {
+          "text": "\"$ID\"",
+          "space": true,
+          "label": {
+            "en": "that browser's id",
+            "zh-TW": "那個瀏覽器的 id",
+            "ja": "そのブラウザーの ID"
+          }
+        },
+        {
+          "text": "http://192.168.1.1/logs",
+          "space": true,
+          "label": {
+            "en": "the page to open",
+            "zh-TW": "要開的頁面",
+            "ja": "開くページ"
+          }
+        }
+      ],
+      [
+        {
+          "text": "telepy browse ls",
+          "space": false,
+          "label": {
+            "en": "the remote browsers open now",
+            "zh-TW": "開著的遠端瀏覽器",
+            "ja": "開いているリモートブラウザー"
+          },
+          "command": true
+        }
+      ]
+    ],
+    "ciEnv": [
+      [
+        {
+          "text": "export TELEPY_URL=<url>",
+          "space": false,
+          "label": {
+            "en": "the Telepy server",
+            "zh-TW": "Telepy 伺服器的網址",
+            "ja": "Telepy サーバーの URL"
+          }
+        }
+      ],
+      [
+        {
+          "text": "export TELEPY_TOKEN=tpt_…",
+          "space": false,
+          "label": {
+            "en": "the API token",
+            "zh-TW": "API token",
+            "ja": "API トークン"
+          }
+        }
+      ],
+      [
+        {
+          "text": "telepy exec",
+          "space": false,
+          "label": {
+            "en": "run a command on devices",
+            "zh-TW": "在裝置上跑指令",
+            "ja": "デバイスでコマンドを実行"
+          },
+          "command": true
+        },
+        {
+          "text": "--label <label>",
+          "space": true,
+          "label": {
+            "en": "every device with this label",
+            "zh-TW": "有這個標籤的每台裝置",
+            "ja": "このラベルのデバイスすべて"
+          }
+        },
+        {
+          "text": "-- uptime",
+          "space": true,
+          "label": {
+            "en": "command to run",
+            "zh-TW": "要執行的指令",
+            "ja": "実行するコマンド"
+          }
+        }
+      ]
+    ],
+    "ciTunnelToken": [
+      [
+        {
+          "text": "export TELEPY_URL=<url>",
+          "space": false,
+          "label": {
+            "en": "the Telepy server",
+            "zh-TW": "Telepy 伺服器的網址",
+            "ja": "Telepy サーバーの URL"
+          }
+        }
+      ],
+      [
+        {
+          "text": "export TELEPY_TOKEN_FILE=/run/secrets/telepy",
+          "space": false,
+          "label": {
+            "en": "a file that holds the token",
+            "zh-TW": "放 token 的檔案",
+            "ja": "トークンを入れたファイル"
+          }
+        }
+      ],
+      [
+        {
+          "text": "telepy exec",
+          "space": false,
+          "label": {
+            "en": "run a command on devices",
+            "zh-TW": "在裝置上跑指令",
+            "ja": "デバイスでコマンドを実行"
+          },
+          "command": true
+        },
+        {
+          "text": "-- uptime",
+          "space": true,
+          "label": {
+            "en": "command to run",
+            "zh-TW": "要執行的指令",
+            "ja": "実行するコマンド"
+          }
+        }
+      ],
+      [
+        {
+          "text": "telepy cp",
+          "space": false,
+          "label": {
+            "en": "copy over SFTP",
+            "zh-TW": "經 SFTP 複製",
+            "ja": "SFTP でコピー"
+          },
+          "command": true
+        },
+        {
+          "text": "./release.tar.gz",
+          "space": true,
+          "label": {
+            "en": "from",
+            "zh-TW": "來源",
+            "ja": "コピー元"
+          }
+        },
+        {
+          "text": ":/tmp/",
+          "space": true,
+          "label": {
+            "en": "to",
+            "zh-TW": "目的地",
+            "ja": "コピー先"
+          }
+        }
+      ]
+    ],
+    "activity": [
+      [
+        {
+          "text": "telepy api activity",
+          "space": false,
+          "label": {
+            "en": "the API call log",
+            "zh-TW": "API 呼叫紀錄",
+            "ja": "API の呼び出し記録"
+          },
+          "command": true
+        },
+        {
+          "text": "--since 1h",
+          "space": true,
+          "label": {
+            "en": "from how long ago",
+            "zh-TW": "從多久以前開始",
+            "ja": "いつからの分か"
+          }
+        },
+        {
+          "text": "--follow",
+          "space": true,
+          "label": {
+            "en": "keep printing new calls",
+            "zh-TW": "持續印出新的呼叫",
+            "ja": "新しい呼び出しを表示し続ける"
+          }
+        }
+      ]
+    ],
+    "login": [
+      [
+        {
+          "text": "telepy login",
+          "space": false,
+          "label": {
+            "en": "sign in",
+            "zh-TW": "登入",
+            "ja": "サインイン"
+          },
+          "command": true
+        },
+        {
+          "text": "<url>",
+          "space": true,
+          "label": {
+            "en": "the Telepy server",
+            "zh-TW": "Telepy 伺服器的網址",
+            "ja": "Telepy サーバーの URL"
+          }
+        }
+      ]
+    ],
+    "loginToken": [
+      [
+        {
+          "text": "telepy login",
+          "space": false,
+          "label": {
+            "en": "sign in",
+            "zh-TW": "登入",
+            "ja": "サインイン"
+          },
+          "command": true
+        },
+        {
+          "text": "<url>",
+          "space": true,
+          "label": {
+            "en": "the Telepy server",
+            "zh-TW": "Telepy 伺服器的網址",
+            "ja": "Telepy サーバーの URL"
+          }
+        },
+        {
+          "text": "--with-token tpt_…",
+          "space": true,
+          "label": {
+            "en": "with this API token",
+            "zh-TW": "用這個 API token",
+            "ja": "この API トークンで"
+          }
+        }
+      ]
+    ],
+    "loginOptions": [
+      [
+        {
+          "text": "telepy login",
+          "space": false,
+          "label": {
+            "en": "sign in",
+            "zh-TW": "登入",
+            "ja": "サインイン"
+          },
+          "command": true
+        },
+        {
+          "text": "<url>",
+          "space": true,
+          "label": {
+            "en": "the Telepy server",
+            "zh-TW": "Telepy 伺服器的網址",
+            "ja": "Telepy サーバーの URL"
+          }
+        },
+        {
+          "text": "--no-browser",
+          "space": true,
+          "label": {
+            "en": "print the URL, open no browser",
+            "zh-TW": "只印網址，不開瀏覽器",
+            "ja": "URL を表示するだけ（ブラウザーは開かない）"
+          }
+        }
+      ],
+      [
+        {
+          "text": "telepy login",
+          "space": false,
+          "label": {
+            "en": "sign in",
+            "zh-TW": "登入",
+            "ja": "サインイン"
+          },
+          "command": true
+        },
+        {
+          "text": "<url>",
+          "space": true,
+          "label": {
+            "en": "the Telepy server",
+            "zh-TW": "Telepy 伺服器的網址",
+            "ja": "Telepy サーバーの URL"
+          }
+        },
+        {
+          "text": "--scope \"tunnels:read ssh:exec\"",
+          "space": true,
+          "label": {
+            "en": "only these permissions",
+            "zh-TW": "只要求這些權限",
+            "ja": "この権限だけ"
+          }
+        }
+      ]
+    ],
+    "loginDevice": [
+      [
+        {
+          "text": "telepy login",
+          "space": false,
+          "label": {
+            "en": "sign in",
+            "zh-TW": "登入",
+            "ja": "サインイン"
+          },
+          "command": true
+        },
+        {
+          "text": "<url>",
+          "space": true,
+          "label": {
+            "en": "the Telepy server",
+            "zh-TW": "Telepy 伺服器的網址",
+            "ja": "Telepy サーバーの URL"
+          }
+        },
+        {
+          "text": "--device",
+          "space": true,
+          "label": {
+            "en": "sign in with a code, approved on any device",
+            "zh-TW": "用代碼登入，在任何裝置上核可",
+            "ja": "コードでサインインし、どのデバイスからでも承認"
+          }
+        }
+      ]
+    ],
+    "whoami": [
+      [
+        {
+          "text": "telepy whoami",
+          "space": false,
+          "label": {
+            "en": "who you are signed in as",
+            "zh-TW": "目前登入的是誰",
+            "ja": "サインイン中のアカウント"
+          },
+          "command": true
+        }
+      ]
+    ],
+    "joinHere": [
+      [
+        {
+          "text": "telepy join",
+          "space": false,
+          "label": {
+            "en": "set up a join: this computer, or a command for another device",
+            "zh-TW": "加入：這台電腦，或給別台裝置的指令",
+            "ja": "追加：このコンピューター、または別のデバイス用のコマンド"
+          },
+          "command": true
+        }
+      ],
+      [
+        {
+          "text": "telepy join",
+          "space": false,
+          "label": {
+            "en": "set up a join: this computer, or a command for another device",
+            "zh-TW": "加入：這台電腦，或給別台裝置的指令",
+            "ja": "追加：このコンピューター、または別のデバイス用のコマンド"
+          },
+          "command": true
+        },
+        {
+          "text": "--no-sudo",
+          "space": true,
+          "label": {
+            "en": "the command without sudo (a user service)",
+            "zh-TW": "不用 sudo 的指令（使用者層級的服務）",
+            "ja": "sudo なしのコマンド（ユーザーサービス）"
+          }
+        },
+        {
+          "text": "--name lab-pi",
+          "space": true,
+          "label": {
+            "en": "the new tunnel's name",
+            "zh-TW": "新通道的名稱",
+            "ja": "新しいトンネルの名前"
+          }
+        },
+        {
+          "text": "--yes",
+          "space": true,
+          "label": {
+            "en": "go ahead without asking first",
+            "zh-TW": "不先詢問，直接進行",
+            "ja": "確認せずに進める"
+          }
+        }
+      ]
+    ],
+    "join": [
+      [
+        {
+          "text": "telepy join",
+          "space": false,
+          "label": {
+            "en": "set up a join: this computer, or a command for another device",
+            "zh-TW": "加入：這台電腦，或給別台裝置的指令",
+            "ja": "追加：このコンピューター、または別のデバイス用のコマンド"
+          },
+          "command": true
+        },
+        {
+          "text": "--print",
+          "space": true,
+          "label": {
+            "en": "print the command to run on the device",
+            "zh-TW": "印出要在裝置上執行的指令",
+            "ja": "デバイスで実行するコマンドを表示"
+          }
+        }
+      ]
+    ],
+    "joinWait": [
+      [
+        {
+          "text": "telepy join",
+          "space": false,
+          "label": {
+            "en": "set up a join: this computer, or a command for another device",
+            "zh-TW": "加入：這台電腦，或給別台裝置的指令",
+            "ja": "追加：このコンピューター、または別のデバイス用のコマンド"
+          },
+          "command": true
+        },
+        {
+          "text": "--print",
+          "space": true,
+          "label": {
+            "en": "print the command to run on the device",
+            "zh-TW": "印出要在裝置上執行的指令",
+            "ja": "デバイスで実行するコマンドを表示"
+          }
+        },
+        {
+          "text": "--name lab-pi",
+          "space": true,
+          "label": {
+            "en": "the new tunnel's name",
+            "zh-TW": "新通道的名稱",
+            "ja": "新しいトンネルの名前"
+          }
+        },
+        {
+          "text": "--wait",
+          "space": true,
+          "label": {
+            "en": "wait until the device is in",
+            "zh-TW": "等到裝置加入為止",
+            "ja": "デバイスが追加されるまで待つ"
+          }
+        }
+      ],
+      [
+        {
+          "text": "telepy join wait",
+          "space": false,
+          "label": {
+            "en": "wait for a join command",
+            "zh-TW": "等待加入指令完成",
+            "ja": "追加コマンドを待つ"
+          },
+          "command": true
+        },
+        {
+          "text": "\"$ID\"",
+          "space": true,
+          "label": {
+            "en": "the join command's id",
+            "zh-TW": "加入指令的代號",
+            "ja": "追加コマンドの ID"
+          }
+        }
+      ]
+    ],
+    "joinCheck": [
+      [
+        {
+          "text": "telepy join status",
+          "space": false,
+          "label": {
+            "en": "where a join command is",
+            "zh-TW": "加入指令進行到哪裡",
+            "ja": "追加コマンドの状況"
+          },
+          "command": true
+        },
+        {
+          "text": "\"$ID\"",
+          "space": true,
+          "label": {
+            "en": "the join command's id",
+            "zh-TW": "加入指令的代號",
+            "ja": "追加コマンドの ID"
+          }
+        }
+      ],
+      [
+        {
+          "text": "telepy join cancel",
+          "space": false,
+          "label": {
+            "en": "cancel an unused join command",
+            "zh-TW": "取消還沒用過的加入指令",
+            "ja": "未使用の追加コマンドを取り消す"
+          },
+          "command": true
+        },
+        {
+          "text": "\"$ID\"",
+          "space": true,
+          "label": {
+            "en": "the join command's id",
+            "zh-TW": "加入指令的代號",
+            "ja": "追加コマンドの ID"
+          }
+        }
+      ]
+    ],
+    "rejoin": [
+      [
+        {
+          "text": "telepy rejoin",
+          "space": false,
+          "label": {
+            "en": "make a rejoin command for this tunnel",
+            "zh-TW": "為這條通道產生重新加入指令",
+            "ja": "このトンネルの追加し直しコマンドを作る"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        },
+        {
+          "text": "--print",
+          "space": true,
+          "label": {
+            "en": "print the command to run on the device",
+            "zh-TW": "印出要在裝置上執行的指令",
+            "ja": "デバイスで実行するコマンドを表示"
+          }
+        }
+      ]
+    ],
+    "rejoinHere": [
+      [
+        {
+          "text": "telepy rejoin",
+          "space": false,
+          "label": {
+            "en": "make a rejoin command for this tunnel",
+            "zh-TW": "為這條通道產生重新加入指令",
+            "ja": "このトンネルの追加し直しコマンドを作る"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        },
+        {
+          "text": "--here",
+          "space": true,
+          "label": {
+            "en": "run it on this computer, the tunnel's device",
+            "zh-TW": "在這台電腦上執行，它就是通道的裝置",
+            "ja": "このコンピューター（トンネルのデバイス）で実行"
+          }
+        }
+      ]
+    ],
+    "rejoinNow": [
+      [
+        {
+          "text": "telepy rejoin",
+          "space": false,
+          "label": {
+            "en": "make a rejoin command for this tunnel",
+            "zh-TW": "為這條通道產生重新加入指令",
+            "ja": "このトンネルの追加し直しコマンドを作る"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        },
+        {
+          "text": "--now",
+          "space": true,
+          "label": {
+            "en": "run it on the device now, through the tunnel",
+            "zh-TW": "現在就透過通道在裝置上執行",
+            "ja": "今すぐトンネル経由でデバイス上で実行"
+          }
+        }
+      ]
+    ],
+    "rm": [
+      [
+        {
+          "text": "telepy rm",
+          "space": false,
+          "label": {
+            "en": "delete this tunnel for good",
+            "zh-TW": "永久刪除這條通道",
+            "ja": "このトンネルを完全に削除"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        }
+      ]
+    ],
+    "password": [
+      [
+        {
+          "text": "telepy password",
+          "space": false,
+          "label": {
+            "en": "change your password",
+            "zh-TW": "改你的密碼",
+            "ja": "パスワードを変更"
+          },
+          "command": true
+        }
+      ]
+    ],
+    "mfa": [
+      [
+        {
+          "text": "telepy mfa",
+          "space": false,
+          "label": {
+            "en": "your two-step sign-in",
+            "zh-TW": "你的兩步驟登入",
+            "ja": "2 段階認証の状態"
+          },
+          "command": true
+        }
+      ]
+    ],
+    "mfaTotp": [
+      [
+        {
+          "text": "telepy mfa totp add",
+          "space": false,
+          "label": {
+            "en": "set up an authenticator app",
+            "zh-TW": "設定驗證器 App",
+            "ja": "認証アプリを設定"
+          },
+          "command": true
+        },
+        {
+          "text": "--save-codes telepy-codes.txt",
+          "space": true,
+          "label": {
+            "en": "save the recovery codes here",
+            "zh-TW": "復原碼存到這個檔",
+            "ja": "リカバリーコードの保存先"
+          }
+        }
+      ]
+    ],
+    "mfaTotpMove": [
+      [
+        {
+          "text": "telepy mfa totp remove",
+          "space": false,
+          "label": {
+            "en": "turn the authenticator app off",
+            "zh-TW": "關掉驗證器 App",
+            "ja": "認証アプリをオフにする"
+          },
+          "command": true
+        }
+      ],
+      [
+        {
+          "text": "telepy mfa totp add",
+          "space": false,
+          "label": {
+            "en": "set up an authenticator app",
+            "zh-TW": "設定驗證器 App",
+            "ja": "認証アプリを設定"
+          },
+          "command": true
+        }
+      ]
+    ],
+    "mfaCodes": [
+      [
+        {
+          "text": "telepy mfa recovery-codes",
+          "space": false,
+          "label": {
+            "en": "new recovery codes",
+            "zh-TW": "換新的復原碼",
+            "ja": "リカバリーコードを作り直す"
+          },
+          "command": true
+        },
+        {
+          "text": "--save-codes telepy-codes.txt",
+          "space": true,
+          "label": {
+            "en": "save the recovery codes here",
+            "zh-TW": "復原碼存到這個檔",
+            "ja": "リカバリーコードの保存先"
+          }
+        }
+      ]
+    ],
+    "mfaPasskey": [
+      [
+        {
+          "text": "telepy mfa passkey add",
+          "space": false,
+          "label": {
+            "en": "add a passkey",
+            "zh-TW": "新增通行金鑰",
+            "ja": "パスキーを追加"
+          },
+          "command": true
+        }
+      ]
+    ],
+    "adminUsers": [
+      [
+        {
+          "text": "telepy admin users ls",
+          "space": false,
+          "label": {
+            "en": "list accounts",
+            "zh-TW": "列出帳號",
+            "ja": "アカウントの一覧"
+          },
+          "command": true
+        }
+      ]
+    ],
+    "adminUsersPending": [
+      [
+        {
+          "text": "telepy admin users ls",
+          "space": false,
+          "label": {
+            "en": "list accounts",
+            "zh-TW": "列出帳號",
+            "ja": "アカウントの一覧"
+          },
+          "command": true
+        },
+        {
+          "text": "--pending",
+          "space": true,
+          "label": {
+            "en": "only sign-ups waiting",
+            "zh-TW": "只列等核准的",
+            "ja": "承認待ちだけ"
+          }
+        }
+      ]
+    ],
+    "adminUsersCreate": [
+      [
+        {
+          "text": "telepy admin users create",
+          "space": false,
+          "label": {
+            "en": "create an account",
+            "zh-TW": "建立帳號",
+            "ja": "アカウントを作成"
+          },
+          "command": true
+        },
+        {
+          "text": "alice",
+          "space": true,
+          "label": {
+            "en": "the account's name",
+            "zh-TW": "帳號名稱",
+            "ja": "アカウント名"
+          }
+        },
+        {
+          "text": "--email alice@example.com",
+          "space": true,
+          "label": {
+            "en": "their email",
+            "zh-TW": "對方的電子郵件",
+            "ja": "相手のメールアドレス"
+          }
+        },
+        {
+          "text": "--role ops",
+          "space": true,
+          "label": {
+            "en": "role (feature permissions)",
+            "zh-TW": "角色（功能權限）",
+            "ja": "ロール（機能の権限）"
+          }
+        },
+        {
+          "text": "--group sre",
+          "space": true,
+          "label": {
+            "en": "group (tunnels shared with it)",
+            "zh-TW": "群組（分享給它的通道）",
+            "ja": "グループ（共有されるトンネル）"
+          }
+        }
+      ]
+    ],
+    "adminUsersGoogle": [
+      [
+        {
+          "text": "telepy admin users create",
+          "space": false,
+          "label": {
+            "en": "create an account",
+            "zh-TW": "建立帳號",
+            "ja": "アカウントを作成"
+          },
+          "command": true
+        },
+        {
+          "text": "bob",
+          "space": true,
+          "label": {
+            "en": "the account's name",
+            "zh-TW": "帳號名稱",
+            "ja": "アカウント名"
+          }
+        },
+        {
+          "text": "--email bob@example.com",
+          "space": true,
+          "label": {
+            "en": "their email",
+            "zh-TW": "對方的電子郵件",
+            "ja": "相手のメールアドレス"
+          }
+        },
+        {
+          "text": "--google",
+          "space": true,
+          "label": {
+            "en": "they sign in with Google",
+            "zh-TW": "對方用 Google 登入",
+            "ja": "Google でサインインさせる"
+          }
+        }
+      ]
+    ],
+    "adminUsersTemporary": [
+      [
+        {
+          "text": "telepy admin users create",
+          "space": false,
+          "label": {
+            "en": "create an account",
+            "zh-TW": "建立帳號",
+            "ja": "アカウントを作成"
+          },
+          "command": true
+        },
+        {
+          "text": "carol",
+          "space": true,
+          "label": {
+            "en": "the account's name",
+            "zh-TW": "帳號名稱",
+            "ja": "アカウント名"
+          }
+        },
+        {
+          "text": "--temporary-password",
+          "space": true,
+          "label": {
+            "en": "a temporary password",
+            "zh-TW": "給一組臨時密碼",
+            "ja": "一時パスワードを発行"
+          }
+        }
+      ]
+    ],
+    "adminUsersReset": [
+      [
+        {
+          "text": "telepy admin users reset-password",
+          "space": false,
+          "label": {
+            "en": "reset a password",
+            "zh-TW": "重設密碼",
+            "ja": "パスワードをリセット"
+          },
+          "command": true
+        },
+        {
+          "text": "bob",
+          "space": true,
+          "label": {
+            "en": "the account's name",
+            "zh-TW": "帳號名稱",
+            "ja": "アカウント名"
+          }
+        }
+      ],
+      [
+        {
+          "text": "telepy admin users reset-password",
+          "space": false,
+          "label": {
+            "en": "reset a password",
+            "zh-TW": "重設密碼",
+            "ja": "パスワードをリセット"
+          },
+          "command": true
+        },
+        {
+          "text": "bob",
+          "space": true,
+          "label": {
+            "en": "the account's name",
+            "zh-TW": "帳號名稱",
+            "ja": "アカウント名"
+          }
+        },
+        {
+          "text": "--temporary",
+          "space": true,
+          "label": {
+            "en": "a temporary password",
+            "zh-TW": "給一組臨時密碼",
+            "ja": "一時パスワードを発行"
+          }
+        }
+      ]
+    ],
+    "adminUsersApprove": [
+      [
+        {
+          "text": "telepy admin users approve",
+          "space": false,
+          "label": {
+            "en": "approve a sign-up",
+            "zh-TW": "核准註冊申請",
+            "ja": "登録を承認"
+          },
+          "command": true
+        },
+        {
+          "text": "dave",
+          "space": true,
+          "label": {
+            "en": "the account's name",
+            "zh-TW": "帳號名稱",
+            "ja": "アカウント名"
+          }
+        },
+        {
+          "text": "--role ops",
+          "space": true,
+          "label": {
+            "en": "role (feature permissions)",
+            "zh-TW": "角色（功能權限）",
+            "ja": "ロール（機能の権限）"
+          }
+        }
+      ],
+      [
+        {
+          "text": "telepy admin users decline",
+          "space": false,
+          "label": {
+            "en": "decline a sign-up",
+            "zh-TW": "拒絕註冊申請",
+            "ja": "登録を拒否"
+          },
+          "command": true
+        },
+        {
+          "text": "erin",
+          "space": true,
+          "label": {
+            "en": "the account's name",
+            "zh-TW": "帳號名稱",
+            "ja": "アカウント名"
+          }
+        },
+        {
+          "text": "--reason \"Not on the team\"",
+          "space": true,
+          "label": {
+            "en": "the reason they are shown",
+            "zh-TW": "給對方看的原因",
+            "ja": "相手に表示する理由"
+          }
+        }
+      ]
+    ],
+    "doctor": [
+      [
+        {
+          "text": "telepy doctor",
+          "space": false,
+          "label": {
+            "en": "check sign-in and this computer",
+            "zh-TW": "檢查登入與這台電腦",
+            "ja": "サインインとこのコンピューターを確認"
+          },
+          "command": true
+        }
+      ]
+    ],
+    "language": [
+      [
+        {
+          "text": "telepy language",
+          "space": false,
+          "label": {
+            "en": "which language telepy speaks to you",
+            "zh-TW": "telepy 用哪個語言跟你說話",
+            "ja": "telepy が話す言語"
+          },
+          "command": true
+        }
+      ],
+      [
+        {
+          "text": "telepy language",
+          "space": false,
+          "label": {
+            "en": "which language telepy speaks to you",
+            "zh-TW": "telepy 用哪個語言跟你說話",
+            "ja": "telepy が話す言語"
+          },
+          "command": true
+        },
+        {
+          "text": "auto",
+          "space": true,
+          "label": {
+            "en": "en, zh-TW, ja, or auto to follow this computer",
+            "zh-TW": "en、zh-TW、ja，或用 auto 跟著這台電腦",
+            "ja": "en・zh-TW・ja、または auto でこのコンピューターに合わせる"
+          }
+        }
+      ]
+    ],
+    "completions": [
+      [
+        {
+          "text": "telepy completions",
+          "space": false,
+          "label": {
+            "en": "set up Tab completion",
+            "zh-TW": "設定 Tab 補完",
+            "ja": "Tab 補完を設定"
+          },
+          "command": true
+        }
+      ]
+    ],
+    "update": [
+      [
+        {
+          "text": "telepy update",
+          "space": false,
+          "label": {
+            "en": "update telepy",
+            "zh-TW": "更新 telepy",
+            "ja": "telepy を更新"
+          },
+          "command": true
+        },
+        {
+          "text": "--check",
+          "space": true,
+          "label": {
+            "en": "only say whether a newer one is out",
+            "zh-TW": "只看有沒有新版",
+            "ja": "新しい版があるかだけ確認"
+          }
+        }
+      ],
+      [
+        {
+          "text": "telepy update",
+          "space": false,
+          "label": {
+            "en": "update telepy",
+            "zh-TW": "更新 telepy",
+            "ja": "telepy を更新"
+          },
+          "command": true
+        }
+      ]
+    ],
+    "updateTo": [
+      [
+        {
+          "text": "telepy update",
+          "space": false,
+          "label": {
+            "en": "update telepy",
+            "zh-TW": "更新 telepy",
+            "ja": "telepy を更新"
+          },
+          "command": true
+        },
+        {
+          "text": "--to v2.30.0",
+          "space": true,
+          "label": {
+            "en": "this release",
+            "zh-TW": "指定這一版",
+            "ja": "このリリース"
+          }
+        }
+      ]
+    ],
+    "uninstall": [
+      [
+        {
+          "text": "telepy uninstall",
+          "space": false,
+          "label": {
+            "en": "remove telepy",
+            "zh-TW": "移除 telepy",
+            "ja": "telepy を削除"
+          },
+          "command": true
+        },
+        {
+          "text": "--dry-run",
+          "space": true,
+          "label": {
+            "en": "only list, remove nothing",
+            "zh-TW": "只列出來，不移除",
+            "ja": "一覧するだけで削除しない"
+          }
+        }
+      ],
+      [
+        {
+          "text": "telepy uninstall",
+          "space": false,
+          "label": {
+            "en": "remove telepy",
+            "zh-TW": "移除 telepy",
+            "ja": "telepy を削除"
+          },
+          "command": true
+        }
+      ]
+    ],
+    "apiTokens": [
+      [
+        {
+          "text": "telepy api tokens",
+          "space": false,
+          "label": {
+            "en": "your API tokens",
+            "zh-TW": "你的 API token",
+            "ja": "API トークンの一覧"
+          },
+          "command": true
+        }
+      ]
+    ],
+    "examples": [
+      [
+        {
+          "text": "telepy examples",
+          "space": false,
+          "label": {
+            "en": "examples",
+            "zh-TW": "範例",
+            "ja": "例"
+          },
+          "command": true
+        },
+        {
+          "text": "forward",
+          "space": true,
+          "label": {
+            "en": "a topic or a command",
+            "zh-TW": "主題或指令",
+            "ja": "トピックかコマンド"
+          }
+        }
+      ]
+    ],
+    "logout": [
+      [
+        {
+          "text": "telepy logout",
+          "space": false,
+          "label": {
+            "en": "sign out on this computer",
+            "zh-TW": "在這台電腦登出",
+            "ja": "このコンピューターでサインアウト"
+          },
+          "command": true
+        }
+      ]
+    ]
+  }
+}

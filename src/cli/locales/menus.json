@@ -15,6 +15,10 @@
     "ja": "詳しくは：",
     "zh-TW": "更多："
   },
+  "Needs: {0}": {
+    "ja": "必要なもの：{0}",
+    "zh-TW": "需要：{0}"
+  },
   "No example has '{said}' in it, and it is neither a topic ({0}) nor a command.": {
     "ja": "「{said}」を含む例はなく、トピック（{0}）でもコマンドでもありません。",
     "zh-TW": "沒有範例提到「{said}」，它也不是主題（{0}）或指令。"
@@ -55,6 +59,10 @@
     "ja": "出力は実行例（英語表示）です。実際にはご自分の名前で表示されます。",
     "zh-TW": "輸出是範例執行的樣子（英文版）；你自己執行時會是你的名稱。"
   },
+  "What a run shows": {
+    "ja": "実行するとこう表示されます",
+    "zh-TW": "執行起來的樣子"
+  },
   "What do you want to do?": {
     "ja": "何をしますか？",
     "zh-TW": "你想做什麼？"
@@ -91,6 +99,10 @@
     "ja": "ヘルプ",
     "zh-TW": "看說明"
   },
+  "list": {
+    "ja": "一覧へ",
+    "zh-TW": "回清單"
+  },
   "move": {
     "ja": "移動",
     "zh-TW": "移動"
@@ -98,6 +110,18 @@
   "page": {
     "ja": "ページ",
     "zh-TW": "翻頁"
+  },
+  "previous / next": {
+    "ja": "前へ／次へ",
+    "zh-TW": "上一個／下一個"
+  },
+  "print it": {
+    "ja": "表示して終了",
+    "zh-TW": "印出來"
+  },
+  "scroll": {
+    "ja": "スクロール",
+    "zh-TW": "捲動"
   },
   "select": {
     "ja": "選択",
@@ -134,6 +158,10 @@
   "{count}, {n} selected": {
     "ja": "{count}、{n} 件選択中",
     "zh-TW": "{count}，已勾選 {n} 個"
+  },
+  "{more} more below": {
+    "ja": "この下にあと {more} 行",
+    "zh-TW": "下面還有 {more} 行"
   },
   "{more} more match; another word narrows it down.": {
     "ja": "ほかに {more} 件一致します。語を足すと絞り込めます。",

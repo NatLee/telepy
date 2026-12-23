@@ -16,24 +16,13 @@ import { TelepyGlyph } from "@/components/brand/TelepyGlyph";
 import { Chip } from "@/components/ui/section";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+import { EXAMPLE_FORWARD_VALUES, FORWARD_VIA, type ForwardKind, type ForwardValues } from "@/lib/cliExplain";
 
-export type ForwardKind = "local" | "remote" | "socks";
-
-export interface ForwardValues {
-    local: { local: string; host: string; port: string };
-    remote: { remote: string; local: string };
-    socks: { local: string };
-}
-
-/** 跟 CLI 範例（`examples/catalogue.rs` 的 forward / forwardRemote / forwardSocks）同一組數字。/ The same numbers as the CLI examples. */
-export const EXAMPLE_FORWARD_VALUES: ForwardValues = {
-    local: { local: "8080", host: "localhost", port: "80" },
-    remote: { remote: "9000", local: "3000" },
-    socks: { local: "1080" },
-};
+// 數字與指令在 `lib/cliExplain.ts`（CLI 的範例頁也從那裡產生）。/ The numbers and commands live in `lib/cliExplain.ts` (the CLI's example page is generated from there too).
+export type { ForwardKind, ForwardValues } from "@/lib/cliExplain";
+export { EXAMPLE_FORWARD_VALUES } from "@/lib/cliExplain";
 
 const FLAG: Record<ForwardKind, string> = { local: "-L", remote: "-R", socks: "-D" };
-const VIA: Record<ForwardKind, string> = { local: "telepy forward · telepy ssh -L", remote: "telepy ssh -R", socks: "telepy ssh -D" };
 
 function Node({ icon: Icon, label, port, starts }: { icon: typeof Laptop; label: string; port?: string; starts?: boolean }) {
     const { t } = useI18n();
@@ -135,7 +124,7 @@ export function ForwardKinds({ active, values = EXAMPLE_FORWARD_VALUES, only, ti
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                             <Chip mono>{FLAG[l.kind]}</Chip>
                             <span className="text-sm text-foreground">{l.title}</span>
-                            <span className="ml-auto font-mono text-xs text-muted-foreground">{VIA[l.kind]}</span>
+                            <span className="ml-auto font-mono text-xs text-muted-foreground">{FORWARD_VIA[l.kind]}</span>
                         </div>
                         <div className="flex min-w-0 flex-col items-center gap-0.5 @lg:flex-row @lg:gap-1.5" aria-hidden>
                             {l.row}
