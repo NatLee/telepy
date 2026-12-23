@@ -69,6 +69,9 @@ pub enum RejoinBlock {
     UnknownLevel,
     /// 通道在 Docker 容器裡跑：這一版不代跑。/ The tunnel runs in a Docker container: not run by Telepy for now.
     Container,
+    /// 有帳號看到一半斷了，要的東西沒看到：不是裝置上沒有，再看一次（API 說 `survey_failed`）。/ The look at an account
+    /// broke off and what is needed was not seen: not "the device has none"; look again (the API says `survey_failed`).
+    LookFailed,
 }
 
 impl RejoinBlock {
@@ -80,6 +83,7 @@ impl RejoinBlock {
             RejoinBlock::UnknownOwner => "unknown_owner",
             RejoinBlock::UnknownLevel => "unknown_level",
             RejoinBlock::Container => "container",
+            RejoinBlock::LookFailed => "look_failed",
         }
     }
 
@@ -93,6 +97,7 @@ impl RejoinBlock {
             RejoinBlock::UnknownOwner => format!("Telepy could not tell which account runs the tunnel, or that account is not one of this tunnel's login accounts; {print}."),
             RejoinBlock::UnknownLevel => format!("Telepy found no single service of this install on the device (none, more than one, or one it does not reinstall), so it cannot tell how to reinstall it; {print}."),
             RejoinBlock::Container => format!("The tunnel runs in a Docker container, which Telepy does not replace by itself; {print}."),
+            RejoinBlock::LookFailed => format!("Telepy could not finish looking at the device, so it cannot tell what runs the tunnel there; try again, or {print}."),
         }
     }
 }
@@ -121,7 +126,12 @@ const SERVICE_KINDS: &[&str] = &["systemd", "systemd-user", "initd", "loop", "la
 /// way in).
 fn windows_target(all: &[AccountResult], surveyed: &[AccountResult], names: &Names, logins: &[String]) -> Result<RejoinTarget, RejoinBlock> {
     use crate::device_install::{plan::Blocker, windows::plan_switch};
-    let found = plan_switch(surveyed, &names.id).map_err(|b| match b {
+    // 看到一半斷掉的帳號也帶進去（不帶它看到的東西）：沒找到時才不會說成沒有。/ The accounts whose look broke off go along,
+    // without what they saw, so that "not found" is not read as "none".
+    let cut = all.iter().filter(|a| a.interrupted).map(|a| AccountResult { items: Vec::new(), ..a.clone() });
+    let seen: Vec<AccountResult> = surveyed.iter().cloned().chain(cut).collect();
+    let found = plan_switch(&seen, &names.id).map_err(|b| match b {
+        Blocker::LookFailed => RejoinBlock::LookFailed,
         Blocker::WindowsSignIn => RejoinBlock::WindowsSignIn,
         Blocker::UnknownOwner => RejoinBlock::UnknownOwner,
         _ => RejoinBlock::UnknownLevel,
@@ -144,8 +154,12 @@ fn windows_target(all: &[AccountResult], surveyed: &[AccountResult], names: &Nam
 /// just made. `logins` = the tunnel's login accounts.
 pub fn rejoin_target(accounts: &[AccountResult], names: &Names, logins: &[String]) -> Result<RejoinTarget, RejoinBlock> {
     let surveyed: Vec<&AccountResult> = accounts.iter().filter(|a| a.platform.is_some() && a.error.is_none()).collect();
+    // 「沒看到」得出的原因都經過這兩個：誰都看到一半斷了，或就是那個帳號斷了。/ Every reason that comes from not seeing
+    // something goes through these two: any account whose look broke off, or that very account.
+    let cut = |name: Option<&str>| accounts.iter().any(|a| a.interrupted && name.is_none_or(|n| a.account == n));
+    let unless_cut = |name: Option<&str>, why: RejoinBlock| if cut(name) { RejoinBlock::LookFailed } else { why };
     if surveyed.is_empty() {
-        return Err(RejoinBlock::UnknownLevel);
+        return Err(unless_cut(None, RejoinBlock::UnknownLevel));
     }
     if surveyed.iter().all(|a| a.platform == Some(Platform::Windows)) {
         return windows_target(accounts, &surveyed.into_iter().cloned().collect::<Vec<_>>(), names, logins);
@@ -170,7 +184,11 @@ pub fn rejoin_target(accounts: &[AccountResult], names: &Names, logins: &[String
             services.push(item);
         }
     }
-    let [service] = services.as_slice() else { return Err(RejoinBlock::UnknownLevel) };
+    let service = match services.as_slice() {
+        [service] => service,
+        [] => return Err(unless_cut(None, RejoinBlock::UnknownLevel)),
+        _ => return Err(RejoinBlock::UnknownLevel),
+    };
     if !names.owns(&service.detail) {
         return Err(RejoinBlock::UnknownLevel);
     }
@@ -191,7 +209,11 @@ pub fn rejoin_target(accounts: &[AccountResult], names: &Names, logins: &[String
     let mut owners: Vec<(String, String)> = procs.iter().filter_map(|p| owner_of(p)).collect();
     owners.sort();
     owners.dedup();
-    let [(run_user, home)] = owners.as_slice() else { return Err(RejoinBlock::UnknownOwner) };
+    let (run_user, home) = match owners.as_slice() {
+        [(run_user, home)] => (run_user, home),
+        [] => return Err(unless_cut(None, RejoinBlock::UnknownOwner)),
+        _ => return Err(RejoinBlock::UnknownOwner),
+    };
     if run_user.is_empty() || !home.starts_with('/') || !safe_word(run_user) || !safe_word(home) {
         return Err(RejoinBlock::UnknownOwner);
     }
@@ -212,10 +234,13 @@ pub fn rejoin_target(accounts: &[AccountResult], names: &Names, logins: &[String
 
     let level = level.unwrap_or(if run_user == "root" { RejoinLevel::System } else { RejoinLevel::User });
     let logged = |name: &str| logins.iter().any(|l| l == name) && surveyed.iter().any(|a| a.account == name);
+    // 登入帳號裡有它、只是這次看到一半斷了：再試一次；根本不是登入帳號：再試也一樣。/ A login account whose look broke
+    // off: try again; not a login account at all: trying again changes nothing.
+    let not_logged = |name: &str, why: RejoinBlock| if logins.iter().any(|l| l == name) { unless_cut(Some(name), why) } else { why };
     let (account, user_arg) = match level {
         RejoinLevel::System => {
             if !logged("root") {
-                return Err(RejoinBlock::NeedsRoot);
+                return Err(not_logged("root", RejoinBlock::NeedsRoot));
             }
             ("root".to_string(), (run_user != "root").then(|| run_user.clone()))
         }
@@ -225,7 +250,7 @@ pub fn rejoin_target(accounts: &[AccountResult], names: &Names, logins: &[String
                 return Err(RejoinBlock::UnknownLevel);
             }
             if !logged(run_user) {
-                return Err(RejoinBlock::UnknownOwner);
+                return Err(not_logged(run_user, RejoinBlock::UnknownOwner));
             }
             (run_user.clone(), None)
         }
@@ -246,7 +271,7 @@ mod tests {
     fn account(name: &str, root: bool, items: Vec<Item>) -> AccountResult {
         let mut all = vec![item("platform", "Linux", &format!("{name} root={}", root as u8))];
         all.extend(items);
-        AccountResult { account: name.into(), platform: Some(Platform::Posix), os: Some("Linux".into()), items: all, error: None }
+        AccountResult { account: name.into(), platform: Some(Platform::Posix), os: Some("Linux".into()), items: all, error: None, interrupted: false }
     }
 
     fn ssh(pid: u32, key: &str) -> Item {
@@ -270,9 +295,10 @@ mod tests {
         let tmp_loop = format!("/tmp/tp/telepy-{ID}.sh");
         let root_key = "/root/.ssh/telepy_tunnel_ed25519";
         let pi_key = "/home/pi/.ssh/telepy_tunnel_ed25519";
-        let windows = |items: &[(&str, &str)]| AccountResult { account: "u".into(), platform: Some(Platform::Windows), os: Some("Windows".into()), items: items.iter().map(|(w, d)| item("found", w, d)).collect(), error: None };
+        let windows = |items: &[(&str, &str)]| AccountResult { account: "u".into(), platform: Some(Platform::Windows), os: Some("Windows".into()), items: items.iter().map(|(w, d)| item("found", w, d)).collect(), error: None, interrupted: false };
         let (task, launcher) = (format!(r"\Telepy\telepy-{ID}"), format!(r"C:\Users\u\.ssh\telepy-{ID}.ps1"));
         let boot = RejoinTarget { account: "u".into(), level: RejoinLevel::System, run_user: "u".into(), service: "task", dir: String::new(), ssh_dir: None, user_arg: None };
+        let cut = |name: &str| AccountResult { platform: None, os: None, error: Some("the connection dropped".into()), interrupted: true, ..account(name, false, vec![]) };
         let cases: Vec<(&str, Vec<AccountResult>, Vec<String>, Result<RejoinTarget, RejoinBlock>)> = vec![
             (
                 "root procd on OpenWrt",
@@ -336,6 +362,17 @@ mod tests {
                 Err(RejoinBlock::UnknownLevel),
             ),
             ("nothing found", vec![account("root", true, vec![])], logins(&["root"]), Err(RejoinBlock::UnknownLevel)),
+            // 有帳號看到一半斷了：靠「沒看到」的說再試一次；靠看到的、或再試也一樣的照舊。/ An account's look broke off:
+            // what comes from not seeing says try again; what was seen, or what another try cannot change, stays.
+            ("nothing found, an account broke off", vec![account("root", true, vec![]), cut("pi")], logins(&["root", "pi"]), Err(RejoinBlock::LookFailed)),
+            ("every account broke off", vec![cut("root")], logins(&["root"]), Err(RejoinBlock::LookFailed)),
+            ("no owner found, an account broke off", vec![account("root", true, vec![item("found", "loop", &pi_loop)]), cut("pi")], logins(&["root", "pi"]), Err(RejoinBlock::LookFailed)),
+            ("a system service, the root login broke off", vec![account("pi", false, vec![item("found", "systemd", &unit), ssh(40, pi_key), item("found", "owner", "40 pi /home/pi")]), cut("root")], logins(&["pi", "root"]), Err(RejoinBlock::LookFailed)),
+            ("a system service, no root login, another account broke off", vec![account("pi", false, vec![item("found", "systemd", &unit), ssh(40, pi_key), item("found", "owner", "40 pi /home/pi")]), cut("bob")], logins(&["pi", "bob"]), Err(RejoinBlock::NeedsRoot)),
+            ("the loop's own login broke off", vec![account("root", true, vec![item("found", "loop", &pi_loop), ssh(44, pi_key), item("found", "owner", "44 pi /home/pi")]), cut("pi")], logins(&["root", "pi"]), Err(RejoinBlock::LookFailed)),
+            ("two services, an account broke off", vec![account("root", true, vec![item("found", "systemd", &unit), item("found", "systemd", "/etc/systemd/system/telepy-natlee.service")]), cut("pi")], logins(&["root", "pi"]), Err(RejoinBlock::UnknownLevel)),
+            ("Windows, nothing found, an account broke off", vec![windows(&[]), cut("v")], logins(&["u", "v"]), Err(RejoinBlock::LookFailed)),
+            ("Windows, something else runs it, an account broke off", vec![windows(&[("task", r"\Mine"), ("process", "900 ssh.exe -NR 0:localhost:22 telepy@h")]), cut("v")], logins(&["u", "v"]), Err(RejoinBlock::UnknownLevel)),
             (
                 "no process: nobody known to run it",
                 vec![account("pi", false, vec![item("found", "loop", &pi_loop)])],
@@ -375,7 +412,7 @@ mod tests {
 
     #[test]
     fn every_block_points_to_the_command_to_paste() {
-        for b in [RejoinBlock::Platform, RejoinBlock::WindowsSignIn, RejoinBlock::NeedsRoot, RejoinBlock::UnknownOwner, RejoinBlock::UnknownLevel] {
+        for b in [RejoinBlock::Platform, RejoinBlock::WindowsSignIn, RejoinBlock::NeedsRoot, RejoinBlock::UnknownOwner, RejoinBlock::UnknownLevel, RejoinBlock::Container, RejoinBlock::LookFailed] {
             assert!(b.message("pi").contains("telepy rejoin pi --print"), "{b:?}");
             assert_eq!(serde_json::to_value(b).unwrap(), serde_json::json!(b.code()));
         }

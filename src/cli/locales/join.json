@@ -95,6 +95,10 @@
     "ja": "続けますか？[Y/n] ",
     "zh-TW": "要繼續嗎？[Y/n] "
   },
+  "Delete {name} anyway? What runs the tunnel may stay on the device. [y/N] ": {
+    "ja": "それでも {name} を削除しますか？トンネルを動かしているものがデバイスに残るかもしれません。[y/N] ",
+    "zh-TW": "還是要刪除 {name} 嗎？裝置上跑這條通道的東西可能會留著。[y/N] "
+  },
   "Deleted {name}.": {
     "ja": "{name} を削除しました。",
     "zh-TW": "已刪除 {name}。"
@@ -330,6 +334,10 @@
   "Telepy can't tell which service runs the tunnel on the device.": {
     "ja": "デバイスでどのサービスがトンネルを動かしているか、Telepy には分かりません。",
     "zh-TW": "Telepy 看不出裝置上是哪個服務在執行這條通道。"
+  },
+  "Telepy could not finish looking at the device, so the tunnel is not deleted yet:": {
+    "ja": "Telepy はデバイスの確認を最後まで終えられなかったため、トンネルはまだ削除していません：",
+    "zh-TW": "Telepy 查看裝置時中斷了，通道還沒有刪除："
   },
   "Telepy did not hand out its join script ({url}: HTTP {0}).": {
     "ja": "Telepy が追加スクリプトを返しませんでした（{url}：HTTP {0}）。",
@@ -823,6 +831,10 @@
     "ja": "いまと同じ種類のサービス（sudo がパスワードを求めることがあります）",
     "zh-TW": "它現在的那種服務（sudo 可能會要你的密碼）"
   },
+  "the look at the device broke off": {
+    "ja": "デバイスの確認が途中で切れました",
+    "zh-TW": "查看裝置時中斷了"
+  },
   "the tunnel is there, the device not yet": {
     "ja": "トンネルは作成済み、デバイスの接続待ち",
     "zh-TW": "通道建好了，等裝置連上"
@@ -922,6 +934,10 @@
   "{name} is still listed after {0} s: look at it in the Telepy web app (a delete may still be running there).": {
     "ja": "{0} 秒たっても {name} が一覧に残っています。Telepy の Web アプリで確認してください（削除がまだ続いているかもしれません）。",
     "zh-TW": "過了 {0} 秒，{name} 還在清單上：請到 Telepy 網頁上看看（刪除可能還在那裡進行）。"
+  },
+  "{name} is still there. To try again: telepy rm {raw}": {
+    "ja": "{name} はそのまま残っています。もう一度試すには：telepy rm {raw}",
+    "zh-TW": "{name} 還在，沒有刪除。要再試一次：telepy rm {raw}"
   },
   "{people} right now (their sessions end)": {
     "ja": "いま {people}（セッションは終了します）",

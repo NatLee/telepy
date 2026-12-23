@@ -638,6 +638,10 @@ pub(crate) struct DeleteOptions {
     pub(crate) revoke_grant_ids: Option<String>,
     /// 也把裝置上跑這條隧道的服務移除（每種安裝方式都試）。/ Also remove the tunnel's service from the device.
     pub(crate) remove_service: Option<bool>,
+    /// 看裝置時斷了、也沒有找到可以停的服務：停下來，什麼都不從 Telepy 刪（409 `device_not_seen`）。沒帶 = 照刪（舊的
+    /// client 不會問人）。/ When the look at the device broke off with no service found to stop: stop there, with nothing
+    /// deleted from Telepy (409 `device_not_seen`). Omitted = delete all the same (older clients cannot ask).
+    pub(crate) stop_when_unseen: Option<bool>,
 }
 
 #[utoipa::path(delete, path = "/api/reverse/server/keys/{id}", tag = "Reverse Server Keys", security(("bearer" = [])), params(
@@ -646,7 +650,8 @@ pub(crate) struct DeleteOptions {
     ("revoke_grants" = Option<bool>, Query, description = "Revoke the MCP authorizations restricted to this tunnel alone (default false; the tunnel is always dropped from restricted authorizations)"),
     ("revoke_grant_ids" = Option<String>, Query, description = "Comma-separated grant ids from the delete check to revoke entirely; only those with can_revoke (your own, admins, or limited to this tunnel) are honoured"),
     ("remove_service" = Option<bool>, Query, description = "Also remove what runs the tunnel on the device (one-command install, systemd, launchd, cron / background loop, Docker, ssh / autossh scripts, Windows tasks / services / loops) with its files and logs; every login account is tried, root first (default false; needs the device online)"),
-), responses((status = 200, description = "Deleted (usernames, shares, LAN hosts cascade; AI sessions closed; the device is disconnected). Body = what was cleaned up. With `Accept: text/event-stream` the steps arrive while it runs: `event: step` (as in `steps`, plus `state: active` when one starts, with `secs` = its longest wait), then one `event: result` with `{status, body}`", body = super::schemas::TunnelDeleteReport), (status = 403, description = "Needs ADMIN / owner", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
+    ("stop_when_unseen" = Option<bool>, Query, description = "When the look at the device breaks off (dropped, no answer, timed out) with no service found to stop, stop with 409 `device_not_seen` and nothing deleted from Telepy, instead of deleting all the same (default false)"),
+), responses((status = 200, description = "Deleted (usernames, shares, LAN hosts cascade; AI sessions closed; the device is disconnected). Body = what was cleaned up. With `Accept: text/event-stream` the steps arrive while it runs: `event: step` (as in `steps`, plus `state: active` when one starts, with `secs` = its longest wait), then one `event: result` with `{status, body}`", body = super::schemas::TunnelDeleteReport), (status = 403, description = "Needs ADMIN / owner", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "`device_not_seen` (with `stop_when_unseen`): nothing was deleted from Telepy; `accounts` says where each look broke off", body = super::schemas::ErrorBody)))]
 async fn destroy(State(state): State<AppState>, AuthUser(user): AuthUser, d: crate::auth::extractor::Delegated, Path(id): Path<i64>, Query(opts): Query<DeleteOptions>, headers: HeaderMap) -> Response {
     // 一兩分鐘的事：在自己的 task 裡做完，前面的代理放棄這個請求也不會停在半路（見 `super::detached`）。
     // A minute or two of work: it runs to the end even when a proxy in front gives up on the request.
@@ -677,6 +682,20 @@ fn step_up_refusal(t: &Tunnel, by: DeletedBy) -> ApiResult<()> {
     Ok(())
 }
 
+/// 看裝置時斷了：通道還在，說出是哪個帳號、斷在哪，由人決定再試還是照刪。/ The look at the device broke off: the tunnel
+/// is still there; which account and where it broke off, for a person to decide between another try and deleting anyway.
+fn not_seen(t: &Tunnel, why: &str, p: &crate::tunnel_service::Prepared) -> ApiError {
+    let accounts: Vec<Value> = p.interrupted().iter().map(|a| json!({ "account": a.account, "error": a.error })).collect();
+    ApiError::new(
+        StatusCode::CONFLICT,
+        json!({
+            "error": format!("\"{}\" was not deleted: Telepy could not finish looking at the device ({why}), so what runs the tunnel may still be there.", t.host_friendly_name),
+            "code": "device_not_seen",
+            "accounts": accounts,
+        }),
+    )
+}
+
 /// 刪除本身（REST 與 MCP 的 `delete_tunnel` 共用；兩邊都讓它在自己的 task 裡跑到完）。裝置上的服務與金鑰同時清，服務一停就
 /// 從 Telepy 刪掉，最後才看它會不會又來：看的那十幾秒只決定報告怎麼寫，不該擋著刪除。
 /// The delete itself, shared by REST and MCP's `delete_tunnel`; both let it run to the end in a task of its own. The
@@ -703,7 +722,22 @@ pub(crate) async fn destroy_now(state: &AppState, user: &User, id: i64, opts: De
     let device = DeviceSide { state: &state, tunnel: &t, accounts: &accounts, operation: &operation, steps: &steps };
     // 裝置的部分要趁通道還連著時做（之後裝置就被踢掉了）。/ The device's part goes while the tunnel is still up.
     let logins = device.log_in(opts.remove_service.unwrap_or(false)).await;
-    let (service, cleanup) = tokio::join!(device.clean_service(logins), device.clean_keys(opts.remove_device_keys.unwrap_or(true)));
+    // 金鑰等到確定會刪下去才動：停下來問人的話，通道要能再試一次，而服務金鑰一拿掉就再也登不進去。
+    // The keys wait until it is certain that the delete goes on: when it stops to ask, the tunnel must be there for another
+    // try, and without the service key nobody logs in again.
+    let going_on = tokio::sync::Notify::new();
+    let cleaned = tokio::try_join!(device.clean_service(logins, opts.stop_when_unseen.unwrap_or(false), &going_on), async {
+        going_on.notified().await;
+        Ok(device.clean_keys(opts.remove_device_keys.unwrap_or(true)).await)
+    });
+    let (service, cleanup) = match cleaned {
+        Ok(both) => both,
+        Err(refusal) => {
+            // 先放掉這條通道，才叫頁面重新讀。/ Let the tunnel go, then have the pages read again.
+            crate::device_install::finish(&state, operation).await;
+            return Err(refusal);
+        }
+    };
     let mut service = device.stop(service).await;
     let stopped_at = tokio::time::Instant::now();
     let watched = service.as_ref().is_ok_and(|s| s.stopped);
@@ -831,13 +865,34 @@ impl DeviceSide<'_> {
         }
     }
 
-    /// 找出並刪掉跑這條通道的東西；連線留著，等一下才停它。/ Find and delete what runs the tunnel; the sessions stay, it is
-    /// stopped later.
-    async fn clean_service(&self, logins: Result<crate::tunnel_service::Logins, Untouched>) -> Result<crate::tunnel_service::Prepared, Untouched> {
-        let prepared = self.or_skipped("service", crate::tunnel_service::prepare(self.state, self.tunnel, logins?)).await?;
-        let (found, errors, tried) = prepared.summary();
-        let outcome = if errors > 0 && errors == tried { "failed" } else if errors > 0 || found == 0 { "warn" } else { "done" };
-        self.steps.end("service", outcome, json!({ "found": found, "errors": errors }));
+    /// 找出並刪掉跑這條通道的東西；連線留著，等一下才停它。`ask`：看裝置時斷了、又沒有東西可以停，就停下來讓人決定（Err）。
+    /// `going_on`：確定會刪下去了（找到可以停的，或看完了），金鑰可以動了。
+    /// Find and delete what runs the tunnel; the sessions stay, it is stopped later. `ask`: when the look at the device
+    /// broke off with nothing to stop, stop there for a person to decide (Err). `going_on`: it is certain that the delete
+    /// goes on (something to stop was found, or the look is over), so the keys may go.
+    async fn clean_service(&self, logins: Result<crate::tunnel_service::Logins, Untouched>, ask: bool, going_on: &tokio::sync::Notify) -> ApiResult<Result<crate::tunnel_service::Prepared, Untouched>> {
+        if !ask {
+            going_on.notify_one();
+        }
+        let prepared = match logins {
+            Ok(logins) => self.or_skipped("service", crate::tunnel_service::prepare(self.state, self.tunnel, logins, || going_on.notify_one())).await,
+            Err(untouched) => Err(untouched),
+        };
+        if let Ok(p) = &prepared {
+            let (found, errors, tried) = p.summary();
+            let outcome = if errors > 0 && errors == tried { "failed" } else if errors > 0 || found == 0 { "warn" } else { "done" };
+            let unseen = p.unseen();
+            let mut said = json!({ "found": found, "errors": errors });
+            if unseen.is_some() {
+                said.put("reason", json!("look_failed"));
+            }
+            self.steps.end("service", outcome, said);
+            // 已經叫它別等裝置了：不再問。/ Told not to wait for the device already: not asked again.
+            if let (Some(why), true, false) = (unseen, ask, self.operation.skipped()) {
+                return Err(not_seen(self.tunnel, &why, p));
+            }
+        }
+        going_on.notify_one();
         Ok(prepared)
     }
 
@@ -927,11 +982,11 @@ async fn delete_skip_device(State(state): State<AppState>, AuthUser(user): AuthU
     Ok(Json(json!({ "skipped": true })))
 }
 
-/// 刪除的六步，照順序：service（找出並刪掉裝置上跑隧道的東西）與 keys（authorized_keys）同時做 → stop（停止腳本 + 等裝置
+/// 刪除的六步，照順序：service（找出並刪掉裝置上跑隧道的東西）與 keys（authorized_keys；確定會刪下去就開始）同時做 → stop（停止腳本 + 等裝置
 /// 自己斷線）→ telepy（AI session、錄影、資料列、授權）→ disconnect → watch（刪掉之後，看它還會不會來）。前端
 /// `lib/deleteTunnel.ts` 的 `DELETE_STEPS` 是同一份。
-/// The six steps of a delete, in order: service (find and delete what runs the tunnel) and keys (authorized_keys), side
-/// by side → stop (the stop script, then the device dropping by itself) → telepy (AI sessions, recordings, rows,
+/// The six steps of a delete, in order: service (find and delete what runs the tunnel) and keys (authorized_keys; begun
+/// once it is certain that the delete goes on), side by side → stop (the stop script, then the device dropping by itself) → telepy (AI sessions, recordings, rows,
 /// grants) → disconnect → watch (whether it tries again once deleted). The frontend's `DELETE_STEPS` is the same list.
 const DELETE_STEPS: [&str; 6] = ["service", "keys", "stop", "telepy", "disconnect", "watch"];
 

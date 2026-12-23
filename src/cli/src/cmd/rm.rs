@@ -200,6 +200,9 @@ pub(crate) fn step_line(st: &Value) -> (String, String, String) {
     (label(s(st, "step")), s(st, "state").to_string(), reason_words(s(st, "reason")).to_string())
 }
 
+/// 看裝置看到一半斷了，也沒有找到可以停的服務。/ The look at the device broke off with nothing found to stop.
+const LOOK_FAILED: &str = "look_failed";
+
 /// 一步為什麼是這個結果：伺服器給的代號，用人話說（認不得的照原樣）。/ Why a step ended as it did: the server's code in
 /// words for people (an unknown one as it is).
 fn reason_words(reason: &str) -> &str {
@@ -211,6 +214,7 @@ fn reason_words(reason: &str) -> &str {
         "still_connected" => ts!("the device is still connected"),
         "not_stopped" => ts!("it never stopped"),
         "came_back" => ts!("the device tried to connect again"),
+        LOOK_FAILED => ts!("the look at the device broke off"),
         other => other,
     }
 }
@@ -230,6 +234,22 @@ fn doing(name: &str, active: &[String], quiet: bool) -> String {
     }
 }
 
+/// 刪除走到哪了：Ctrl+C 時說的話看它。/ How far the delete got: what Ctrl+C says depends on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reached {
+    /// 在伺服器上跑，停不下來。/ Running on the server; it cannot be called off.
+    UnderWay,
+    /// 伺服器停下來沒有刪，正在問要不要照刪。/ The server stopped without deleting, and the person is being asked.
+    Kept,
+    /// 從 Telepy 刪掉了。/ Deleted from Telepy.
+    Gone,
+}
+
+/// 沒有刪，還在。/ Not deleted, still there.
+fn still_there(name: &str, raw: &str) {
+    ui::say(ui::Mark::Off, &tr!("{name} is still there. To try again: telepy rm {raw}"));
+}
+
 /// 一步一步印出來的刪除。/ A delete shown step by step.
 struct Live {
     name: String,
@@ -239,36 +259,65 @@ struct Live {
     active: Vec<String>,
     /// 印過的步驟。/ The steps already printed.
     printed: Vec<String>,
-    /// 從 Telepy 刪掉了：Ctrl+C 時說的話看它。/ Deleted from Telepy: what Ctrl+C says depends on it.
-    deleted: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// 看裝置時斷了就會停下來問人：那一步不必先印（問題裡說得更清楚）。/ A look that breaks off stops and asks: that step
+    /// is not printed first (the question says more).
+    asks: bool,
+    reached: std::sync::Arc<std::sync::Mutex<Reached>>,
 }
 
 impl Live {
     /// 開始畫，並接管 Ctrl+C：刪除在伺服器上停不下來，離開時要說清楚，不能讓人以為取消了。
     /// Start drawing, and take Ctrl+C over: the delete cannot be called off on the server, and leaving has to say so
     /// rather than let anyone think it was cancelled.
-    fn start(name: &str, quiet: bool) -> Live {
-        let deleted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (gone, who) = (deleted.clone(), name.to_string());
+    fn start(name: &str, raw: &str, quiet: bool, asks: bool) -> Live {
+        let reached = std::sync::Arc::new(std::sync::Mutex::new(Reached::UnderWay));
+        let (now, who, raw) = (reached.clone(), name.to_string(), raw.to_string());
         crate::signals::watch(move |stop| {
-            let gone = gone.load(std::sync::atomic::Ordering::SeqCst);
+            let reached = *now.locked();
             // 在同一把鎖裡說完就結束：轉圈那一行不會又畫回來。/ Said and ended under one lock: the turning line is not drawn again.
             ui::over_spinner(|| {
-                if gone {
-                    ui::say(ui::Mark::Off, &tr!("Not waiting: {who} is deleted. Whether its device keeps trying to connect was not checked."));
-                    // 要做的做完了，只是不等確認。/ What was asked for is done; only the check was not waited for.
-                    if stop == crate::signals::Stop::CtrlC && !quiet {
-                        std::process::exit(0);
+                match reached {
+                    Reached::Gone => {
+                        ui::say(ui::Mark::Off, &tr!("Not waiting: {who} is deleted. Whether its device keeps trying to connect was not checked."));
+                        // 要做的做完了，只是不等確認。/ What was asked for is done; only the check was not waited for.
+                        if stop == crate::signals::Stop::CtrlC && !quiet {
+                            std::process::exit(0);
+                        }
                     }
-                } else {
-                    ui::say(ui::Mark::Off, &tr!("Stopped waiting. A delete that has begun goes on at Telepy: {who} is still being deleted."));
-                    ui::hint(ts!("See whether it is gone: telepy ls"));
+                    Reached::Kept => {
+                        // 游標還在問題那一行。/ The cursor is still on the question's line.
+                        eprintln!();
+                        still_there(&who, &raw);
+                    }
+                    Reached::UnderWay => {
+                        ui::say(ui::Mark::Off, &tr!("Stopped waiting. A delete that has begun goes on at Telepy: {who} is still being deleted."));
+                        ui::hint(ts!("See whether it is gone: telepy ls"));
+                    }
                 }
                 crate::signals::leave(crate::signals::Why::Signal(stop));
             });
         });
-        let line = ui::spin(&doing(name, &[], quiet), Duration::from_millis(350), None);
-        Live { name: name.to_string(), quiet, line, active: Vec::new(), printed: Vec::new(), deleted }
+        Live { line: Self::turning(name, quiet), name: name.to_string(), quiet, active: Vec::new(), printed: Vec::new(), asks, reached }
+    }
+
+    /// 轉圈的那一行，還沒有哪一步在做。/ The turning line, before any step is being taken.
+    fn turning(name: &str, quiet: bool) -> Option<ui::Spinner> {
+        ui::spin(&doing(name, &[], quiet), Duration::from_millis(350), None)
+    }
+
+    /// 伺服器停下來沒有刪：擦掉那一行，接下來要問人。/ The server stopped without deleting: the line goes, a question comes.
+    fn kept(&mut self) {
+        self.line = None;
+        *self.reached.locked() = Reached::Kept;
+    }
+
+    /// 說了照刪：從頭再來一次，這次不會再問。/ Told to delete anyway: from the beginning, with no more questions.
+    fn again(&mut self) {
+        *self.reached.locked() = Reached::UnderWay;
+        self.asks = false;
+        self.active.clear();
+        self.printed.clear();
+        self.line = Self::turning(&self.name, self.quiet);
     }
 
     /// 伺服器說的一步：開始了就換那一行，結束了就印出來。/ A step as the server tells it: one that starts changes the
@@ -278,7 +327,7 @@ impl Live {
         self.active.retain(|a| *a != id);
         if state == "active" {
             self.active.push(id.clone());
-        } else {
+        } else if !(self.asks && s(st, "reason") == LOOK_FAILED) {
             self.ended(st);
         }
         if let Some(line) = &self.line {
@@ -308,7 +357,7 @@ impl Live {
 
     /// 說「刪好了」（只說一次）。/ Say it is deleted (once).
     fn said_deleted(&self) {
-        if !self.deleted.swap(true, std::sync::atomic::Ordering::SeqCst) && !self.quiet {
+        if std::mem::replace(&mut *self.reached.locked(), Reached::Gone) != Reached::Gone && !self.quiet {
             let name = &self.name;
             ui::over_spinner(|| ui::say_out(ui::Mark::Ok, &tr!("Deleted {name}.")));
         }
@@ -411,9 +460,32 @@ pub(crate) fn rm_cmd(mut api: Api, a: RmArgs) -> Result<i32> {
         }
     }
     let on_device = !a.keep_device;
-    let path = format!("/api/reverse/server/keys/{id}?remove_device_keys={on_device}&remove_service={on_device}&revoke_grants={}", a.revoke_apps);
-    let mut live = Live::start(&name, a.json);
-    let sent = api.json_told(Method::DELETE, &path, DELETE_TIMEOUT, |st| live.step(st));
+    let mut live = Live::start(&name, raw, a.json, !a.yes);
+    let send = |live: &mut Live, stop_when_unseen: bool| {
+        let path = format!("/api/reverse/server/keys/{id}?remove_device_keys={on_device}&remove_service={on_device}&revoke_grants={}&stop_when_unseen={stop_when_unseen}", a.revoke_apps);
+        api.json_told(Method::DELETE, &path, DELETE_TIMEOUT, |st| live.step(st))
+    };
+    // 看裝置時斷了，不知道服務還在不在：先問要不要照刪。`--yes` 說了不要問，就照刪（報告會說沒看成）。
+    // The look at the device broke off, so nobody knows whether the service is there: ask before deleting anyway.
+    // `--yes` said not to ask, so it goes on (the report says that the device was not seen).
+    let mut sent = send(&mut live, !a.yes);
+    if let Some(accounts) = sent.as_ref().err().and_then(unseen) {
+        live.kept();
+        ui::say(ui::Mark::Warn, ts!("Telepy could not finish looking at the device, so the tunnel is not deleted yet:"));
+        for (account, why) in &accounts {
+            ui::say(ui::Mark::Off, &format!("{account}: {why}"));
+        }
+        match uninstall_cmd::ask(&tr!("Delete {name} anyway? What runs the tunnel may stay on the device. [y/N] ")).as_deref() {
+            Some("y" | "yes") => {
+                live.again();
+                sent = send(&mut live, false);
+            }
+            _ => {
+                still_there(&name, raw);
+                return Ok(1);
+            }
+        }
+    }
     let report = match sent {
         Ok(report) => report,
         // 被拒絕（403、404、409…）就是沒刪；根本沒送到（連不上、查不到名稱）也是。/ A refusal (403, 404, 409…) means
@@ -452,6 +524,13 @@ pub(crate) fn rm_cmd(mut api: Api, a: RmArgs) -> Result<i32> {
         ui::say(ui::Mark::Off, &if left == 1 { tr!("{left} key Telepy installed is still on the device: remove it from authorized_keys there by hand.") } else { tr!("{left} keys Telepy installed are still on the device: remove them from authorized_keys there by hand.") });
     }
     Ok(0)
+}
+
+/// Telepy 看裝置時斷了、停下來沒有刪：哪些帳號、斷在哪。別的錯誤 = None。純函式。/ Telepy stopped without deleting because
+/// its look at the device broke off: which accounts, and where. None for any other error. Pure.
+fn unseen(e: &anyhow::Error) -> Option<Vec<(String, String)>> {
+    let h = e.downcast_ref::<api::HttpError>().filter(|h| h.status == 409 && s(&h.body, "code") == "device_not_seen")?;
+    Some(h.body.at("accounts").as_array().map(|all| all.iter().map(|a| (s(a, "account").to_string(), s(a, "error").to_string())).collect()).unwrap_or_default())
 }
 
 /// 刪除的請求出錯之後，伺服器上的刪除可能還在跑嗎：前面的代理等不及（502 / 504 / 52x）或送出之後連線斷了、逾時 = 可能；
@@ -514,6 +593,20 @@ mod tests {
                 assert!(text.as_deref().unwrap_or_default().contains(say), "{say:?} in {text:?}");
             }
         }
+    }
+
+    /// 只有「看裝置時斷了」才問要不要照刪；別的 409（正在刪、正在換服務）照一般的錯誤說。
+    /// Only a look that broke off asks about deleting anyway; any other 409 (being deleted, being switched) is an error.
+    #[test]
+    fn only_a_look_that_broke_off_asks_about_deleting_anyway() {
+        let http = |status: u16, body: Value| anyhow::Error::from(api::HttpError { status, body });
+        let accounts = json!([{ "account": "pi", "error": "the connection to the device dropped" }]);
+        assert_eq!(unseen(&http(409, json!({ "code": "device_not_seen", "accounts": accounts }))), Some(vec![("pi".to_string(), "the connection to the device dropped".to_string())]));
+        assert_eq!(unseen(&http(409, json!({ "code": "device_not_seen" }))), Some(vec![]));
+        for (status, code) in [(409, "busy"), (502, "device_not_seen"), (404, "")] {
+            assert_eq!(unseen(&http(status, json!({ "code": code, "accounts": accounts }))), None, "{status} {code}");
+        }
+        assert_eq!(unseen(&anyhow!("no route")), None);
     }
 
     /// 刪除前給人看的：每一行只在有東西時出現；裝置那一行照「連著 / 離線 / 不動裝置」說不同的話。

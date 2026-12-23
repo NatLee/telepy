@@ -14,7 +14,7 @@ import { LongRequestLost, longFetch } from "@/lib/longFetch";
 import { useI18n } from "@/lib/i18n";
 import { useNotificationHandlers } from "@/lib/websocket";
 import { NOTIFICATION_ACTIONS, type NotificationPayload } from "@/types/notification";
-import { DELETE_STEPS, deleteQuery, deviceStateChanged, planDiffers, type DeleteStepEvent } from "@/lib/deleteTunnel";
+import { DELETE_STEPS, deleteQuery, deviceStateChanged, planDiffers, unseenDevice, type DeleteStepEvent, type UnseenAccount } from "@/lib/deleteTunnel";
 import type { RunPhase } from "@/lib/progressSteps";
 import type { AiSession } from "@/hooks/useAiActivityPage";
 
@@ -137,6 +137,9 @@ export function useDeleteTunnel(tunnelId: number | null, isOpen: boolean, onDele
     const [grantChoices, setGrantChoices] = useState<Record<number, GrantChoice>>({});
     const [deleting, setDeleting] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    // 看裝置時斷了，伺服器停下來沒有刪：哪些帳號，讓人選再試一次或照刪。/ The look at the device broke off and the server
+    // stopped without deleting: which accounts; the person picks another try or deleting anyway.
+    const [unseen, setUnseen] = useState<UnseenAccount[] | null>(null);
     const [report, setReport] = useState<DeleteReport | null>(null);
     // 這次刪除收到的進度(收到的時間記在 `at`,倒數用)與開始的時間。/ Progress received for this delete, and when it started.
     const [events, setEvents] = useState<DeleteStepEvent[]>([]);
@@ -157,6 +160,7 @@ export function useDeleteTunnel(tunnelId: number | null, isOpen: boolean, onDele
         if (isOpen) {
             setCheck(null);
             setError(null);
+            setUnseen(null);
             setReport(null);
             setEvents([]);
             setStartedAt(null);
@@ -225,7 +229,7 @@ export function useDeleteTunnel(tunnelId: number | null, isOpen: boolean, onDele
     );
     useNotificationHandlers(handlers);
 
-    const submit = useCallback(async () => {
+    const submit = useCallback(async (anyway = false) => {
         if (tunnelId === null || !data || starting.current) return;
         // 從按下的這一刻起就是執行中（視窗關不掉、按鈕不能再按），包含先再看一次的那一小段。
         // Running from the moment of the press (the dialog cannot be closed, the button not pressed again), the look
@@ -234,6 +238,7 @@ export function useDeleteTunnel(tunnelId: number | null, isOpen: boolean, onDele
         const mine = ++run.current;
         setDeleting(true);
         setError(null);
+        setUnseen(null);
         setEvents([]);
         setCut(null);
         setSkipping(false);
@@ -257,12 +262,20 @@ export function useDeleteTunnel(tunnelId: number | null, isOpen: boolean, onDele
                 setStartedAt(null);
                 return;
             }
-            const qs = deleteQuery(options, data.grants.filter((g) => choiceFor(g) === "revoke").map((g) => g.id));
+            const qs = deleteQuery(options, data.grants.filter((g) => choiceFor(g) === "revoke").map((g) => g.id), anyway);
             const r = await longFetch<DeleteReport>(`/api/reverse/server/keys/${tunnelId}?${qs.toString()}`, { method: "DELETE" }, { onCut: (status) => mine === run.current && setCut(status) });
             if (mine !== run.current) return;
             if (r.ok && r.body) {
                 setReport(r.body);
                 onDeleted();
+            } else if (unseenDevice(r.status, r.body)) {
+                // 通道還在：回到計畫，不是「做到一半失敗」。/ The tunnel is still there: back to the plan, not "failed halfway".
+                setUnseen(unseenDevice(r.status, r.body));
+                setEvents([]);
+                setStartedAt(null);
+                // 斷線的通知在刪除途中沒有收：現在再看一次，裝置真的離線了就換成離線的計畫。/ A notification that it dropped
+                // was not taken during the delete: look again now, so that a device really gone gets the offline plan.
+                setRecheck((n) => n + 1);
             } else {
                 setError(formatApiError(r.body, "") || `${t("tunnels.deleteFailed")} (${r.status})`);
             }
@@ -314,6 +327,7 @@ export function useDeleteTunnel(tunnelId: number | null, isOpen: boolean, onDele
         setGrantChoice,
         deleting,
         error,
+        unseen,
         report,
         submit,
         leave,

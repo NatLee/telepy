@@ -147,9 +147,13 @@ async fn launch(state: &AppState, tunnel: Tunnel, by: String, base: String, told
     }
     let logins: Vec<String> = db::tunnels::usernames_for_tunnel(&state.db, tunnel.id).await?.into_iter().map(|u| u.username).collect();
     doing("look");
-    let (survey, logged_in) = device_install::survey_and_record_keeping(state, &tunnel).await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "survey_failed", format!("Telepy could not look at the device's service: {e}")))?;
+    let not_looked = |e: String| coded(StatusCode::BAD_GATEWAY, "survey_failed", format!("Telepy could not look at the device's service: {e}"));
+    let (survey, logged_in) = device_install::survey_and_record_keeping(state, &tunnel).await.map_err(not_looked)?;
     let install_id = db::device_install::ensure(&state.db, tunnel.id).await?;
-    let target = plan::rejoin_target(&survey, &Names::new(&install_id), &logins).map_err(|b| coded(StatusCode::CONFLICT, b.code(), b.message(&name)))?;
+    let target = plan::rejoin_target(&survey, &Names::new(&install_id), &logins).map_err(|b| match (b, crate::tunnel_service::broke_off(&survey)) {
+        (plan::RejoinBlock::LookFailed, Some(why)) => not_looked(format!("{why}; try again")),
+        _ => coded(StatusCode::CONFLICT, b.code(), b.message(&name)),
+    })?;
     let port = tunnel.reverse_port;
 
     let launch_failed = |what: String| coded(StatusCode::BAD_GATEWAY, "launch_failed", format!("Nothing was started on the device: {what}. Paste the command yourself (`telepy rejoin {name} --print`)."));

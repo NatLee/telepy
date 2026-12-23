@@ -17,7 +17,7 @@ export type DeleteStepId = (typeof DELETE_STEPS)[number];
 /** `TUNNEL-DELETE-PROGRESS` / 回應的 `steps` 裡的一步。/ One step of the progress notification / the report's `steps`. */
 export interface DeleteStepEvent extends StepEvent<DeleteStepId> {
     /** `forced` = 刪除時選了「跳過裝置」。/ `forced` = "skip the device" was chosen during the delete. */
-    reason?: "off" | "offline" | "forced" | "not_stopped" | "not_found" | "still_connected" | "came_back" | string;
+    reason?: "off" | "offline" | "forced" | "look_failed" | "not_stopped" | "not_found" | "still_connected" | "came_back" | string;
     found?: number;
     errors?: number;
     removed?: number;
@@ -38,14 +38,33 @@ export type DeleteStepView = StepView<DeleteStepId> & { event?: DeleteStepEvent 
  * The delete request's options: what the person chose is what is sent, never changed by the "online" of the check made
  * when the dialog opened, which is that moment's state: the device may come back before Delete is pressed. The server
  * judges it at the moment of the delete (offline = it skips the device's steps itself), as it does for `telepy rm`.
+ * `anyway`：看裝置時斷了也照刪；沒說就停下來問人（409 `device_not_seen`）。/ `anyway`: delete even when the look at the
+ * device breaks off; otherwise the server stops there and the person is asked (409 `device_not_seen`).
  */
-export function deleteQuery(options: { removeDeviceKeys: boolean; removeService: boolean }, revokeGrantIds: readonly number[]): URLSearchParams {
+export function deleteQuery(options: { removeDeviceKeys: boolean; removeService: boolean }, revokeGrantIds: readonly number[], anyway = false): URLSearchParams {
     return new URLSearchParams({
         remove_device_keys: String(options.removeDeviceKeys),
         remove_service: String(options.removeService),
         revoke_grants: "false",
         revoke_grant_ids: revokeGrantIds.join(","),
+        stop_when_unseen: String(!anyway),
     });
+}
+
+/** 沒看完的一個帳號與斷在哪。/ An account whose look broke off, and where. */
+export interface UnseenAccount {
+    account: string;
+    error: string | null;
+}
+
+/**
+ * 伺服器停下來沒有刪，因為看裝置時斷了：哪些帳號；別的回應 = null。
+ * The server stopped without deleting because its look at the device broke off: which accounts; null for any other answer.
+ */
+export function unseenDevice(status: number, body: unknown): UnseenAccount[] | null {
+    const b = body as { code?: unknown; accounts?: unknown } | null;
+    if (status !== 409 || b?.code !== "device_not_seen") return null;
+    return Array.isArray(b.accounts) ? (b.accounts as UnseenAccount[]) : [];
 }
 
 /**
@@ -134,6 +153,8 @@ export function stepLine(view: DeleteStepView, ctx: { keys: number; lanHosts: nu
     }
     switch (view.id) {
         case "service":
+            // 看到一半斷了：沒找到不等於沒有。/ The look broke off: not found is not absent.
+            if (e.reason === "look_failed") return { key: "deleteTunnel.line.serviceUnseen" };
             if (s === "failed") return { key: "deleteTunnel.line.serviceFailed" };
             if ((e.found ?? 0) === 0) return { key: "deleteTunnel.line.serviceNone" };
             return { key: (e.errors ?? 0) > 0 ? "deleteTunnel.line.serviceSome" : "deleteTunnel.line.serviceFound", vars: { count: e.found ?? 0, errors: e.errors ?? 0 } };
@@ -169,6 +190,7 @@ export function deleteVerdict(views: readonly DeleteStepView[], device: { left: 
     if (worst === "failed" || worst === "warn") {
         const watch = by("watch");
         if (watch?.state === "failed") return { tone: "danger", key: "deleteTunnel.verdict.cameBack" };
+        if (by("service")?.event?.reason === "look_failed") return { tone: "warning", key: "deleteTunnel.verdict.unseen" };
         if (by("keys")?.state === "failed" || by("keys")?.state === "warn") return { tone: "warning", key: "deleteTunnel.verdict.keysLeft" };
         return { tone: "warning", key: "deleteTunnel.verdict.serviceLeft" };
     }

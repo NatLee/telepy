@@ -14,7 +14,7 @@
 
 use serde::Serialize;
 
-use super::plan::Blocker;
+use super::plan::{self, Blocker};
 use crate::tunnel_service::AccountResult;
 
 /// 能換的那個安裝：誰的、被換掉的代號。/ The install that can be switched: whose, and the id being replaced.
@@ -58,7 +58,12 @@ pub fn plan_switch(accounts: &[AccountResult], current: &str) -> Result<WinPlan,
     let owners: Vec<&str> = found(&["task"]).into_iter().filter(|(_, i)| i.detail.eq_ignore_ascii_case(&task)).map(|(a, _)| a.account.as_str()).collect();
     if owners.is_empty() {
         let sign_in = found(&["run-key"]).into_iter().any(|(_, i)| i.detail.ends_with(&run_value));
-        return Err(if sign_in && !others { Blocker::WindowsSignIn } else { Blocker::Windows });
+        // 別的東西在跑它，或根本沒找到這個安裝。/ Something else runs it, or this install was not found at all.
+        return Err(match (others, sign_in) {
+            (true, _) => Blocker::Windows,
+            (false, true) => Blocker::WindowsSignIn,
+            (false, false) => plan::not_seen(accounts, Blocker::Windows),
+        });
     }
     if others {
         return Err(Blocker::Windows);
@@ -75,7 +80,7 @@ pub fn plan_switch(accounts: &[AccountResult], current: &str) -> Result<WinPlan,
     match (account, owners.as_slice()) {
         (Some(a), _) => Ok(WinPlan { account: (*a).to_string(), old_id: current.to_string() }),
         (None, [only]) => Ok(WinPlan { account: (*only).to_string(), old_id: current.to_string() }),
-        _ => Err(Blocker::UnknownOwner),
+        _ => Err(plan::not_seen(accounts, Blocker::UnknownOwner)),
     }
 }
 
@@ -274,6 +279,7 @@ mod tests {
             os: Some("Windows".into()),
             items: items.iter().map(|(k, w, d)| crate::tunnel_service::Item { kind: (*k).into(), what: (*w).into(), detail: (*d).into() }).collect(),
             error: None,
+            interrupted: false,
         }
     }
 
@@ -282,6 +288,7 @@ mod tests {
         let task = ("found", "task", r"\Telepy\telepy-k7m2q9xd");
         let launcher = ("found", "script", r"C:\Users\runneradmin\.ssh\telepy-k7m2q9xd.ps1");
         let run_value = ("found", "run-key", r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Run\Telepy tunnel k7m2q9xd");
+        let cut = |a: &str| AccountResult { platform: None, os: None, error: Some("the connection dropped".into()), interrupted: true, ..account(a, &[]) };
         let ok = |a: &str| Ok(WinPlan { account: a.into(), old_id: "k7m2q9xd".into() });
         for (name, accounts, want) in [
             ("a boot task", vec![account("runneradmin", &[task, launcher])], ok("runneradmin")),
@@ -295,6 +302,12 @@ mod tests {
             ("another install id's task", vec![account("runneradmin", &[("found", "task", r"\Telepy\telepy-a3b4c5d6")])], Err(Blocker::Windows)),
             ("the wizard's loop only", vec![account("tpdev", &[("found", "loop", "77 powershell.exe .\\telepy-tunnel-7.ps1")])], Err(Blocker::Windows)),
             ("two owners, no launcher seen", vec![account("a", &[task]), account("b", &[task])], Err(Blocker::UnknownOwner)),
+            // 有帳號看到一半斷了：「沒找到」不能當成「沒有」；看到的別的東西照樣算數。
+            // An account whose look broke off: not found is not absent; something else that was seen still counts.
+            ("nothing found, an account broke off", vec![account("tpdev", &[]), cut("runneradmin")], Err(Blocker::LookFailed)),
+            ("two owners, an account broke off", vec![account("a", &[task]), account("b", &[task]), cut("runneradmin")], Err(Blocker::LookFailed)),
+            ("another ssh runs it, an account broke off", vec![account("tpdev", &[("found", "process", "900 ssh.exe -NR 0:localhost:22 telepy@h")]), cut("runneradmin")], Err(Blocker::Windows)),
+            ("the boot task was seen, another account broke off", vec![account("runneradmin", &[task, launcher]), cut("tpdev")], ok("runneradmin")),
         ] {
             assert_eq!(plan_switch(&accounts, "k7m2q9xd"), want, "{name}");
         }

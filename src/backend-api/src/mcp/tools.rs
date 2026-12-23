@@ -212,14 +212,18 @@ impl TelepyMcp {
         if args.confirm_name != tunnel.host_friendly_name {
             return Ok(fail("Nothing was deleted: confirm_name is not this tunnel's exact name. Ask the person which tunnel to delete and to confirm it, then call again with the name as list_tunnels shows it.".to_string()));
         }
-        let opts = crate::api::tunnels::DeleteOptions { remove_device_keys: Some(args.remove_device_keys.unwrap_or(true)), remove_service: Some(args.remove_service.unwrap_or(true)), ..Default::default() };
+        let opts = crate::api::tunnels::DeleteOptions { remove_device_keys: Some(args.remove_device_keys.unwrap_or(true)), remove_service: Some(args.remove_service.unwrap_or(true)), stop_when_unseen: Some(!args.delete_when_unseen.unwrap_or(false)), ..Default::default() };
         // 跟 REST 一樣在自己的 task 裡跑到完：客戶端等不及走了，刪除也不會停在半路。/ As over REST, in a task of its
         // own to the end: a client that stops waiting does not leave the delete half done.
         let (state, user, id) = (self.state.clone(), p.user.clone(), tunnel.id);
         let out = crate::api::detached::to_the_end(async move { crate::api::tunnels::destroy_now(&state, &user, id, opts, crate::api::tunnels::DeletedBy::Credential, Default::default()).await }).await;
         let (report, error) = match out {
             Ok(Ok(axum::Json(report))) => (Some(report), None),
-            Ok(Err(e)) => (None, Some(e.body.get("detail").or_else(|| e.body.get("error")).and_then(Value::as_str).unwrap_or("The tunnel could not be deleted.").to_string())),
+            Ok(Err(e)) => {
+                let said = e.body.get("detail").or_else(|| e.body.get("error")).and_then(Value::as_str).unwrap_or("The tunnel could not be deleted.");
+                let next = if e.body.get("code").and_then(Value::as_str) == Some("device_not_seen") { UNSEEN_NEXT } else { "" };
+                (None, Some(format!("{said}{next}")))
+            }
             Err(_) => (None, Some("The delete stopped before it finished; call list_tunnels to see whether the tunnel is still there.".to_string())),
         };
         self.audit(&p, "delete_tunnel", started, Audit { tunnel_id: Some(tunnel.id), detail: Some(tunnel.host_friendly_name.clone()), error: error.clone(), ..Default::default() }).await;

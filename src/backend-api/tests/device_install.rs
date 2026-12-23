@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use common::lab::{Device, Lab, MachineOpts};
-use serde_json::Value;
+use serde_json::{json, Value};
 use telepy_server::gateway::Carrier;
 use tokio::process::{Child, Command};
 
@@ -1331,4 +1331,51 @@ async fn carrier_now(lab: &Lab, id: i64, token: &str) -> Value {
     let r = lab.app.post(&format!("/api/reverse/server/{id}/device-install/carrier"), Some(token), serde_json::json!({})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     r.json["carrier"].clone()
+}
+
+/// 一個帳號看完了、另一個看到一半斷了：沒找到服務不等於沒有。畫面與切換都說「看裝置時斷了，再試一次」，什麼都不動；
+/// 全部都斷了，盤點本身失敗，也說得出斷在哪。看得完之後就照實說沒有。
+/// One account seen through and another whose look broke off: no service found is not "there is none". The page and a switch
+/// both say the look broke off and to try again, and nothing is touched; with every account broken off the survey itself
+/// fails and says where. Once the look goes through, "there is none" is said again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_that_broke_off_is_never_read_as_nothing_there() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine_with("cut-box", &[("pi", &[&lab.service]), ("amy", &[&lab.service])], MachineOpts { shell: true, ..Default::default() }).await;
+    let dev = lab.device_requesting(&alice, "cut-box", &boxm, 0).await;
+    for user in ["pi", "amy"] {
+        lab.username(&alice, &dev, user).await;
+        stub_crontab(&boxm.account_home(user), "");
+    }
+    let path = |what: &str| format!("/api/reverse/server/{}/device-install/{what}", dev.tunnel_id);
+    let post = async |what: &str, body: Value| lab.app.post(&path(what), Some(&alice.token), body).await;
+    let blockers = |v: &Value| [v["switch"]["blocker"].clone(), v["tidy"]["blocker"].clone()];
+
+    // 還沒看過就失敗：不是「還沒看過」。/ The very first look fails: not "not looked at yet".
+    boxm.set_drops(&["pi", "amy"]);
+    let r = post("survey", json!({})).await;
+    let said = r.text.clone();
+    assert!(said.contains("pi: the connection to the device dropped") && said.contains("amy: ") && said.contains("try again"), "{said}");
+    let view = lab.app.get(&format!("/api/reverse/server/{}/device-install", dev.tunnel_id), Some(&alice.token)).await;
+    assert_eq!(blockers(&view.json), [json!("look_failed"), json!("look_failed")], "{}", view.text);
+    // 更新載體也是：它自己先看一次，斷了就說沒看成，不說「還沒看過」或「沒有載體」。/ The carrier update too: it looks
+    // first, and says that the look broke off, not "not looked at yet" or "no carrier".
+    let r = post("carrier", json!({})).await;
+    assert_eq!(r.json["carrier"]["skip"], "look_failed", "{}", r.text);
+
+    boxm.set_drops(&["amy"]);
+    let r = post("survey", json!({})).await;
+    assert_eq!((r.status, blockers(&r.json)), (StatusCode::OK, [json!("look_failed"), json!("look_failed")]), "{}", r.text);
+    let r = post("switch", json!({"transport": "auto"})).await;
+    let report = &r.json["report"];
+    assert_eq!((report["ok"].as_bool(), report["code"].as_str(), report["steps"].as_array().map(Vec::len)), (Some(false), Some("look_failed"), Some(1)), "{}", r.text);
+    let detail = report["error"].as_str().unwrap();
+    assert!(detail.contains("amy: the connection to the device dropped") && detail.contains("nothing was changed, try again"), "{detail}");
+    let r = post("carrier", json!({})).await;
+    assert_eq!(r.json["carrier"]["skip"], "look_failed", "{}", r.text);
+
+    boxm.set_drops(&[]);
+    let r = post("survey", json!({})).await;
+    assert!(r.status == StatusCode::OK && blockers(&r.json).iter().all(|b| b != "look_failed"), "{}", r.text);
 }

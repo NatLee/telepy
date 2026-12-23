@@ -29,8 +29,8 @@ struct PinCheck {
     state: AppState,
     tunnel_id: i64,
     reverse_port: u16,
-    /// 被拒絕時記下原因與這次看到的指紋（給錯誤訊息用）。/ Why and which fingerprint we refused, for the error message.
-    refused: Arc<std::sync::Mutex<Option<(host_keys::Decision, String)>>>,
+    /// 被拒絕時記下原因（說得出這次看到的指紋）。/ Why it was refused (it names the fingerprint seen).
+    refused: Arc<std::sync::Mutex<Option<anyhow::Error>>>,
     /// 還沒釘選、握手時看到的那把：登入成功後才釘（[`settle`]）。/ The not-yet-pinned key the handshake saw; pinned after a login.
     unproven: Arc<std::sync::Mutex<Option<host_keys::KeyInfo>>>,
 }
@@ -59,13 +59,13 @@ impl Handler for ClientHandler {
                 Ok(true)
             }
             Ok(why) => {
-                *pin.refused.locked() = Some((why, info.fingerprint));
+                *pin.refused.locked() = Some(refusal(why, &info.fingerprint));
                 Ok(false)
             }
             // 查不到就拒絕（fail closed）。/ Fail closed when the check itself fails.
             Err(e) => {
                 tracing::error!(tunnel_id = pin.tunnel_id, error = %e, "device host key check failed; refusing the connection");
-                *pin.refused.locked() = Some((host_keys::Decision::Changed, info.fingerprint));
+                *pin.refused.locked() = Some(key_not_checked());
                 Ok(false)
             }
         }
@@ -99,17 +99,29 @@ pub const KEY_REFUSED: &str = "the device does not accept this tunnel's service 
 pub const KEY_REFUSED_HINT: &str =
     "its authorized_keys does not list the key, so authorize the device again: run the one-line join again, or add the key from step 3 of the tunnel's setup (the tunnel's Service Keys shows it)";
 
+/// 登入被拒絕：裝置不收金鑰、主機金鑰不對、Telepy 自己的金鑰讀不出來。再試一次也一樣，跟「連線斷了、沒回應」不同
+/// （[`refused`]）。/ A login refused: the device does not take the key, its host key is wrong, or Telepy cannot read its
+/// own key. Trying again changes nothing, unlike a connection that dropped or never answered ([`refused`]).
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct LoginRefused(String);
+
+/// 錯誤鏈裡有沒有「登入被拒絕」。/ Whether an error chain holds a refused login.
+pub fn refused(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<LoginRefused>())
+}
+
 /// 只用這條隧道自己的金鑰（全站共用一把的做法已經拿掉：誰能把隧道指到一台機器，就能讓後端用那把登入）。
 /// The tunnel's own key only. (There used to be one site-wide key; whoever could point a tunnel at a machine could
 /// make the backend log in there with it.)
 async fn authenticate(state: &AppState, handle: &mut Handle<ClientHandler>, user: &str, id: i64) -> anyhow::Result<()> {
     let Some(key) = crate::ssh::tunnel_keys::private(state, id).await else {
-        bail!("this tunnel's service key cannot be read (a changed SECRET_KEY makes the stored keys unreadable; `telepy-server doctor` lists them). Put the previous SECRET_KEY back");
+        bail!(LoginRefused("this tunnel's service key cannot be read (a changed SECRET_KEY makes the stored keys unreadable; `telepy-server doctor` lists them). Put the previous SECRET_KEY back".to_string()));
     };
     if try_key(handle, user, &key).await? {
         return Ok(());
     }
-    bail!("{KEY_REFUSED} for user '{user}': {KEY_REFUSED_HINT}")
+    bail!(LoginRefused(format!("{KEY_REFUSED} for user '{user}': {KEY_REFUSED_HINT}")))
 }
 
 /// 到裝置的握手（含主機金鑰鎖定），還沒認證。釘選、登入用的都是 `dev` 這條通道的（不用 port 去查是誰的）；`dev` 不是現在的目的地
@@ -126,19 +138,23 @@ async fn handshake(state: &AppState, dev: Device, through: Option<u64>) -> anyho
     match client::connect_stream(client_config(), stream, handler).await.context("ssh handshake with the device") {
         Ok(d) => Ok((d, Unproven { tunnel_id, port, key: unproven.locked().take() })),
         Err(e) => {
-            match refused.locked().take() {
-                Some((why, fp)) => Err(refusal(why, &fp)),
-                None => Err(e),
-            }
+            Err(refused.locked().take().unwrap_or(e))
         }
     }
 }
 
 fn refusal(why: host_keys::Decision, fingerprint: &str) -> anyhow::Error {
-    match why {
-        host_keys::Decision::Claimed => anyhow::anyhow!("{}: the device presented {fingerprint}; {}.", host_keys::CLAIMED, host_keys::CLAIMED_HINT),
-        _ => anyhow::anyhow!("{}: the device presented {fingerprint}, which is not the key Telepy pinned for this tunnel. The owner can review it in the tunnel's details.", host_keys::CHANGED),
-    }
+    anyhow::Error::new(LoginRefused(match why {
+        host_keys::Decision::Claimed => format!("{}: the device presented {fingerprint}; {}.", host_keys::CLAIMED, host_keys::CLAIMED_HINT),
+        _ => format!("{}: the device presented {fingerprint}, which is not the key Telepy pinned for this tunnel. The owner can review it in the tunnel's details.", host_keys::CHANGED),
+    }))
+}
+
+/// 主機金鑰查不了、釘不上（資料庫的問題）：一樣不連，但不是裝置換了金鑰，再試一次可能就好（不算 [`refused`]）。
+/// The host key could not be checked or pinned (a database trouble): no connection either, but the device's key did not
+/// change and another try may work (not [`refused`]).
+fn key_not_checked() -> anyhow::Error {
+    anyhow::anyhow!("Telepy could not check the device's host key against its database")
 }
 
 /// 握手時看到、還沒釘選的主機金鑰。釘選等於認領這台機器，所以等登入成功才做。
@@ -159,7 +175,7 @@ impl Unproven {
             Ok(why) => Err(refusal(why, &key.fingerprint)),
             Err(e) => {
                 tracing::error!(tunnel_id, error = %e, "device host key could not be pinned; refusing the connection");
-                Err(refusal(host_keys::Decision::Changed, &key.fingerprint))
+                Err(key_not_checked())
             }
         }
     }

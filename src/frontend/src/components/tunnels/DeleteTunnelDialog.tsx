@@ -62,6 +62,10 @@ export function DeleteTunnelDialog({ isOpen, tunnelId, name, onClose, onDeleted 
         if (watching) d.leave();
         onClose();
     };
+    // 還連著才有「再看一次」可選；斷線了，計畫已經換成離線的那一份，按一次就照它做。
+    // Another look is a choice only while the device is connected; once it dropped, the plan on screen is the offline one
+    // and one press follows it.
+    const lookAgain = d.unseen !== null && !!check?.online && !running && !report;
 
     return (
         <Modal
@@ -99,14 +103,34 @@ export function DeleteTunnelDialog({ isOpen, tunnelId, name, onClose, onDeleted 
                         <Button type="button" variant="outline" onClick={onClose} disabled={running}>
                             {t("common.cancel")}
                         </Button>
-                        <Button type="button" variant="destructive" onClick={d.submit} disabled={!check || running}>
+                        {lookAgain && (
+                            <Button type="button" variant="outline" onClick={() => void d.submit(true)}>
+                                <Trash2 />
+                                {t("deleteTunnel.deleteAnyway")}
+                            </Button>
+                        )}
+                        <Button type="button" variant="destructive" onClick={() => void d.submit()} disabled={!check || running}>
                             {running ? <Loader2 className="animate-spin" /> : <Trash2 />}
-                            {running ? (current > 0 ? t("deleteTunnel.runningStep", { n: current, total: views.length }) : t("deleteTunnel.deleting")) : phase === "failed" ? t("deleteTunnel.retry") : t("deleteTunnel.confirm")}
+                            {running ? (current > 0 ? t("deleteTunnel.runningStep", { n: current, total: views.length }) : t("deleteTunnel.deleting")) : phase === "failed" || lookAgain ? t("deleteTunnel.retry") : t("deleteTunnel.confirm")}
                         </Button>
                     </>
                 )
             }
         >
+            {phase === "idle" && check && d.unseen && (
+                <Callout ref={intoView} tone="warning" className="mb-4 scroll-mt-4" title={t("deleteTunnel.unseenTitle")} role="alert">
+                    {lookAgain && <p>{t("deleteTunnel.unseenBody")}</p>}
+                    {d.unseen.length > 0 && (
+                        <ul className="mt-1.5 space-y-0.5 text-xs">
+                            {d.unseen.map((a) => (
+                                <li key={a.account} className="break-words">
+                                    <code>{a.account}</code> {a.error}
+                                </li>
+                            ))}
+                        </ul>
+                    )}
+                </Callout>
+            )}
             {phase === "idle" && check && !d.checkError && d.planChanged && (
                 <Callout tone="info" className="mb-4" role="status">
                     {t("deleteTunnel.planChanged")}
@@ -131,6 +155,11 @@ export function DeleteTunnelDialog({ isOpen, tunnelId, name, onClose, onDeleted 
             {!report && d.error && <Callout tone="danger" className="mt-4">{d.error}</Callout>}
         </Modal>
     );
+}
+
+/** 剛出現時捲到看得到的地方（按下刪除時可能已經捲到底）。/ Scrolled into view as it appears (Delete is pressed from the bottom). */
+function intoView(el: HTMLElement | null) {
+    el?.scrollIntoView({ block: "nearest" });
 }
 
 /** 步驟的名稱 + 這一行（計畫 / 原因 / 結果）。/ A step's title and its line. */
@@ -315,7 +344,10 @@ function DeleteFlow({ check, views }: { check: DeleteCheck; views: DeleteStepVie
     // 裝置說過它那邊的服務已經移除：圖上不寫「留著」，也不只是「離線」。/ The device said its service was removed
     // there: the diagram does not say "stays", nor merely "offline".
     const left = !check.online && !!check.left_at;
-    const part = (state: StepState, prefix: "service" | "keys") => (left && prefix === "service" && state === "skipped" ? t("deleteTunnel.outAlreadyRemoved") : t(`deleteTunnel.flow.${prefix}.${state}` as TranslationKey));
+    // 服務那格的「失敗」有兩種：停了又連回來，或是根本沒看成。/ The service's "failed" is one of two: it came back after it
+    // was stopped, or the look itself failed.
+    const cameBack = views.some((v) => v.id === "watch" && v.state === "failed");
+    const part = (state: StepState, prefix: "service" | "keys") => (prefix === "service" && state === "failed" && !cameBack ? t("deleteTunnel.flow.service.unseen") : left && prefix === "service" && state === "skipped" ? t("deleteTunnel.outAlreadyRemoved") : t(`deleteTunnel.flow.${prefix}.${state}` as TranslationKey));
     return (
         <FlowPath>
             <FlowNode brand title="Telepy" sub={t("deleteTunnel.flow.telepySub")} state={SPOT[f.telepy]} stateText={t(`deleteTunnel.flow.telepy.${f.telepy}` as TranslationKey)} />

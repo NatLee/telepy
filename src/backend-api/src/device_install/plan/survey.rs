@@ -129,17 +129,17 @@ pub fn extra_services(parts: &[Part]) -> Vec<String> {
 /// the install id stay)?
 pub fn tidy_check(accounts: &[AccountResult], names: &Names) -> Result<Vec<String>, Blocker> {
     if accounts.is_empty() || accounts.iter().all(|a| a.platform.is_none()) {
-        return Err(Blocker::NotSurveyed);
+        return Err(not_seen(accounts, Blocker::NotSurveyed));
     }
     let parts = parts(accounts, names);
     let extra = extra_services(&parts);
     // Windows：沒有多出來的就照實說；有的話只列出來，不自動拿掉。/ Windows: nothing extra is said as such; extra
     // copies are listed only, never removed automatically.
     if accounts.iter().any(|a| a.platform == Some(Platform::Windows)) {
-        return Err(if extra.is_empty() { Blocker::NothingExtra } else { Blocker::Windows });
+        return Err(if extra.is_empty() { not_seen(accounts, Blocker::NothingExtra) } else { Blocker::Windows });
     }
     if extra.is_empty() {
-        return Err(Blocker::NothingExtra);
+        return Err(not_seen(accounts, Blocker::NothingExtra));
     }
     // 系統層的（/etc 底下的 unit、init.d、LaunchDaemon）要有能用 root 的登入帳號。/ System-level ones need a root login.
     let system = accounts.iter().flat_map(|a| a.items.iter()).filter(|i| i.kind == "found").any(|i| {
@@ -147,7 +147,7 @@ pub fn tidy_check(accounts: &[AccountResult], names: &Names) -> Result<Vec<Strin
         under_root && parts.iter().any(|p| p.extra && p.what == i.what && i.detail.contains(&p.name))
     });
     if system && !accounts.iter().any(|a| platform_of(a).0) {
-        return Err(Blocker::NeedsRoot);
+        return Err(not_seen(accounts, Blocker::NeedsRoot));
     }
     Ok(extra)
 }

@@ -484,7 +484,7 @@ pub struct TunnelDeleteStep {
     /// active (only in the live notification) / done / warn / failed / skipped
     #[schema(example = "done")]
     pub state: String,
-    /// skipped: off / offline / not_stopped; stop warn: not_found / still_connected; watch failed: came_back
+    /// skipped: off / offline / not_stopped; service: look_failed (the look at the device broke off with nothing found to stop); stop warn: not_found / still_connected; watch failed: came_back
     pub reason: Option<String>,
     /// stop / watch while active: the longest wait in seconds
     pub secs: Option<i64>,

@@ -52,6 +52,7 @@ export const wayIn: Record<keyof typeof source, string> = {
     "wayIn.now.never": "還沒連上過。",
     "wayIn.now.differs": "設定的是「{setup}」，但實際走 {via}：可能有人在裝置上手動改過，或舊的安裝還在跑。在這裡換一次，就會照你選的方式。",
     "wayIn.block.not_surveyed": "Telepy 還沒看過裝置上是什麼在跑這條通道。趁裝置在線上檢查一次，之後就能改。",
+    "wayIn.block.look_failed": "Telepy 查看裝置時中斷了，不知道裝置上是什麼在跑這條通道。請在裝置上線時再檢查一次。",
     "wayIn.block.windows": "只有用一行指令裝、開機就啟動的 Windows 安裝能在這裡換，這台電腦上還有別的東西在跑這條通道。請在電腦上用系統管理員開的視窗重新執行一行指令。",
     "wayIn.block.windows_sign_in": "這條通道要有人登入電腦才會啟動（當初是在一般視窗加入的），換上的新服務也得在那個人自己的登入裡啟動，Telepy 從這裡做不到。請在電腦上重新執行一行指令：在系統管理員開的視窗執行會改成開機就啟動，之後就能在這裡換。",
     "wayIn.block.no_process": "裝置上沒看到跑這條通道的 ssh，沒有東西可以照著裝新服務。在線時再檢查一次。",

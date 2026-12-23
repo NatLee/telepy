@@ -130,6 +130,14 @@ pub fn timeout_message(secs: u64, step: Option<&str>) -> String {
     }
 }
 
+/// 連線斷在腳本跑到一半時的說明。/ The message when the connection dropped with the script half way.
+pub fn dropped_message(step: Option<&str>) -> String {
+    match step {
+        Some(step) => format!("the connection to the device dropped while Telepy was looking at {step}"),
+        None => "the connection to the device dropped before Telepy had looked".to_string(),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct AccountResult {
     pub account: String,
@@ -138,6 +146,19 @@ pub struct AccountResult {
     pub os: Option<String>,
     pub items: Vec<Item>,
     pub error: Option<String>,
+    /// 看到一半斷了（連不上、連線掉了、沒回應、逾時）：這個帳號上沒看到的，不等於沒有。登入被拒、不支援的 shell、腳本自己
+    /// 失敗不算（再看一次也一樣）。/ The look broke off (no connection, a dropped one, no answer, a timeout): what was not
+    /// seen on this account is not known to be absent. A refused login, an unsupported shell or a script that failed by
+    /// itself do not count (looking again changes nothing).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interrupted: bool,
+}
+
+/// 盤點有沒有看到一半就斷的帳號：是哪幾個、斷在哪（給人看的一句）；都看完了 = None。
+/// Whether the look at some account broke off: which, and where (one line for a person); None when all were seen through.
+pub fn broke_off(accounts: &[AccountResult]) -> Option<String> {
+    let said: Vec<String> = accounts.iter().filter(|a| a.interrupted).map(|a| format!("{}: {}", a.account, a.error.as_deref().unwrap_or("the look broke off"))).collect();
+    (!said.is_empty()).then(|| said.join("; "))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -176,6 +197,18 @@ impl Prepared {
         let found = self.accounts.iter().map(|a| a.items.iter().filter(|i| i.kind == "found").count()).sum();
         let errors = self.accounts.iter().filter(|a| a.error.is_some()).count();
         (found, errors, self.accounts.len())
+    }
+
+    /// 沒看完、也沒有東西可以停：不能說「裝置上沒有這條通道的服務」。有停止腳本可跑時不算（服務找到了，會停掉它）。
+    /// Not seen through, and nothing ready to stop: "no service on the device" cannot be said. Not so when a stop script is
+    /// ready (the service was found and will be stopped).
+    pub fn unseen(&self) -> Option<String> {
+        if self.pending.is_empty() { broke_off(&self.accounts) } else { None }
+    }
+
+    /// 看到一半斷掉的帳號（回應用）。/ The accounts whose look broke off, for an answer.
+    pub fn interrupted(&self) -> Vec<&AccountResult> {
+        self.accounts.iter().filter(|a| a.interrupted).collect()
     }
 }
 
@@ -386,14 +419,37 @@ pub fn posix_from_uname(exit_code: Option<u32>, out: &str) -> Option<String> {
     (exit_code == Some(0) && !os.is_empty() && !os.contains(' ') && !crate::util::uname_says_windows(os)).then(|| os.to_string())
 }
 
-async fn detect(conn: &DeviceConn) -> Option<(Platform, String)> {
-    if let Ok(r) = exec::run(&conn.device, "uname -s", DETECT_TIMEOUT, 4096).await {
-        if let Some(os) = posix_from_uname(r.exit_code, &r.stdout.text) {
-            return Some((Platform::Posix, os));
-        }
+/// 裝置是哪種系統。`Ok(None)` = 有回答，但兩種 shell 都不是；Err = 還沒回答就斷了，或一直沒回應。
+/// Which system the device runs. `Ok(None)`: it answered, as neither shell; Err: it dropped or never answered.
+async fn detect(conn: &DeviceConn) -> Result<Option<(Platform, String)>, &'static str> {
+    let uname = exec::run(&conn.device, "uname -s", DETECT_TIMEOUT, 4096).await;
+    if let Some(os) = uname.as_ref().ok().and_then(|r| posix_from_uname(r.exit_code, &r.stdout.text)) {
+        return Ok(Some((Platform::Posix, os)));
     }
-    let r = exec::run(&conn.device, &powershell_command("Write-Output 'telepy-windows'"), DETECT_TIMEOUT, 4096).await.ok()?;
-    r.stdout.text.contains("telepy-windows").then(|| (Platform::Windows, "Windows".to_string()))
+    let asked = exec::run(&conn.device, &powershell_command("Write-Output 'telepy-windows'"), DETECT_TIMEOUT, 4096).await;
+    if asked.as_ref().is_ok_and(|r| r.stdout.text.contains("telepy-windows")) {
+        return Ok(Some((Platform::Windows, "Windows".to_string())));
+    }
+    if dropped(conn, asked.as_ref().map_or(true, |r| r.exit_code.is_none())).await {
+        return Err("the connection to the device dropped before Telepy could tell which system it runs");
+    }
+    // 兩個問題有一個沒回答，就不能說兩種都不是（`uname` 卡住、接著「沒有 powershell」回得很快）。/ With either question
+    // left unanswered it cannot be called neither (a stuck `uname`, then a quick "no powershell here").
+    let unanswered = |r: anyhow::Result<exec::ExecResult>| r.map_or_else(|e| exec::no_response(&e), |r| r.timed_out);
+    if unanswered(uname) || unanswered(asked) {
+        return Err("the device did not answer when asked which system it runs");
+    }
+    Ok(None)
+}
+
+/// 這條連線斷了嗎。`unfinished` = 剛才的指令沒有結束狀態：channel 與連線幾乎同時收掉，先等一下再看，才不會早一步看到
+/// 「還連著」。/ Has this connection dropped? `unfinished`: the last command had no exit status; the channel and the
+/// connection go at nearly the same moment, so wait a little before looking, or it may still read as connected.
+async fn dropped(conn: &DeviceConn, unfinished: bool) -> bool {
+    if unfinished && !conn.device.is_closed() {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    conn.device.is_closed()
 }
 
 /// 登入每個帳號（root 在前）的結果。/ The logins of every account (root first).
@@ -418,9 +474,10 @@ pub async fn log_in(state: &AppState, tunnel: &Tunnel, accounts: &[String], thro
 }
 
 /// 第一段：在登入好的每個帳號上找出並刪掉檔案、寫好停止腳本。/ Phase 1 on every account logged in to.
-pub async fn prepare(state: &AppState, tunnel: &Tunnel, logins: Logins) -> Prepared {
+/// `found` 見 [`run_scripts`]。/ `found`: see [`run_scripts`].
+pub async fn prepare(state: &AppState, tunnel: &Tunnel, logins: Logins, found: impl Fn()) -> Prepared {
     let ctx = Context::load(state, tunnel).await;
-    run_scripts(state, tunnel, logins, Mode::Delete, &ctx).await
+    run_scripts(state, tunnel, logins, Mode::Delete, &ctx, found).await
 }
 
 /// 盤點：每個帳號跑一次「只回報」的腳本（Windows 還沒有，只回平台）。/ Survey every account (report only; not on Windows yet).
@@ -440,8 +497,17 @@ pub async fn survey_keeping(state: &AppState, tunnel: &Tunnel, accounts: &[Strin
 struct Ran {
     items: Vec<Item>,
     error: Option<String>,
+    /// 看到一半斷了（[`AccountResult::interrupted`]）。/ The look broke off ([`AccountResult::interrupted`]).
+    interrupted: bool,
     /// 腳本有沒有回答過一行（沒有 = 那裡不是這種 shell）。/ Whether the script answered with a line at all (none: that is not its kind of shell).
     answered: bool,
+}
+
+impl Ran {
+    /// 什麼都沒看到，只說得出為什麼。/ Nothing was seen; only why.
+    fn nothing(why: String, interrupted: bool) -> Self {
+        Self { items: Vec::new(), error: Some(why), interrupted, answered: false }
+    }
 }
 
 async fn run_on(conn: &DeviceConn, tunnel: &Tunnel, account: &str, platform: Platform, (mode, ctx): (Mode, &Context)) -> Ran {
@@ -449,7 +515,7 @@ async fn run_on(conn: &DeviceConn, tunnel: &Tunnel, account: &str, platform: Pla
     // On Windows only a switch relabels (it needs the new install id; renaming is not done). Without one nothing is
     // run, or it would be a delete.
     if platform == Platform::Windows && mode == Mode::Relabel && (ctx.install_id.is_none() || ctx.old_install.is_none()) {
-        return Ran { items: vec![Item { kind: "note".into(), what: "windows".into(), detail: "renaming is not done on Windows".into() }], error: None, answered: true };
+        return Ran { items: vec![Item { kind: "note".into(), what: "windows".into(), detail: "renaming is not done on Windows".into() }], error: None, interrupted: false, answered: true };
     }
     let script = render(platform, tunnel, mode, ctx);
     let ran = match platform {
@@ -458,74 +524,101 @@ async fn run_on(conn: &DeviceConn, tunnel: &Tunnel, account: &str, platform: Pla
     };
     let r = match ran {
         Ok(r) => r,
-        // 沒送成也算沒回答：另一種 shell 很快就結束，不會把腳本收完。/ Not sent counts as no answer too: another kind of
-        // shell ends at once and does not take the script to its end.
-        Err(e) => return Ran { items: Vec::new(), error: Some(format!("{e:#}")), answered: false },
+        // 沒送成也算沒回答：另一種 shell 很快就結束，不會把腳本收完。連線斷了、裝置沒回應算沒看完，裝置明白拒絕不算；斷了就說
+        // 斷了（錯誤本身會說成「寫不進裝置的暫存資料夾」）。/ Not sent counts as no answer too: another kind of shell ends at
+        // once and does not take the script to its end. A drop or no response is a look that broke off, a plain refusal by
+        // the device is not; and a drop is called a drop (the error itself would read as "could not write to the device's
+        // temp folder").
+        Err(e) => {
+            let gone = dropped(conn, true).await;
+            return Ran::nothing(if gone { dropped_message(None) } else { format!("{e:#}") }, gone || exec::no_response(&e));
+        }
     };
     // 哪一部分慢，從外面看不出來：記下最久的幾個。/ Which part is slow cannot be told from outside: the longest few are logged.
     let slowest: Vec<String> = step_times(&r.stdout.text).iter().filter(|(_, s)| *s >= 0.1).take(4).map(|(step, s)| format!("{step} {s:.1} s")).collect();
     tracing::info!(tunnel = tunnel.id, account, mode = mode.as_str(), ?platform, took_ms = r.duration.as_millis() as u64, slowest = slowest.join(", "), "device script ran");
     let items = parse_items(&r.stdout.text);
-    let error = if r.timed_out {
-        Some(timeout_message(SCRIPT_TIMEOUT.as_secs(), last_step(&r.stdout.text).as_deref()))
-    } else if !items.iter().any(|i| i.kind == "done") {
-        let err = r.stderr.text.trim();
-        Some(if err.is_empty() { format!("the script stopped early (exit {:?})", r.exit_code) } else { err.chars().take(500).collect() })
+    let step = last_step(&r.stdout.text);
+    let (error, interrupted) = if r.timed_out {
+        (Some(timeout_message(SCRIPT_TIMEOUT.as_secs(), step.as_deref())), true)
+    } else if items.iter().any(|i| i.kind == "done") {
+        (None, false)
+    } else if r.exit_code.is_none() && (r.signal.is_none() || dropped(conn, true).await) {
+        // 沒有結束狀態 = 腳本還在跑，連線就沒了。裝置說它是被訊號結束的、連線也還在，就是腳本自己的事。
+        // No exit status: the connection went while the script still ran. When the device says a signal ended it and the
+        // connection is still there, it is the script's own failure.
+        (Some(dropped_message(step.as_deref())), true)
     } else {
-        None
+        let said = r.stderr.text.trim();
+        let how = r.signal.as_deref().map_or_else(|| format!("exit {:?}", r.exit_code), |s| format!("signal {s}"));
+        (Some(if said.is_empty() { format!("the script stopped early ({how})") } else { said.chars().take(500).collect() }), false)
     };
-    Ran { items, error, answered: r.timed_out || r.stdout.text.contains("TELEPY|") }
+    Ran { items, error, interrupted, answered: r.timed_out || r.stdout.text.contains("TELEPY|") }
+}
+
+/// 在一個帳號上跑腳本，連同那裡是哪種系統（None = 說不出來，為什麼寫在 `Ran` 裡）。
+///
+/// 上次探到是 Windows 的（`windows`）不先試 `uname`、再開一個 PowerShell 問一次（各是一個程式的啟動，PowerShell 要一秒上下）：直接
+/// 跑它的腳本，一行都沒回答才當作不是、照舊問。
+/// Run the script on one account, with the system found there (None: it could not be told, and `Ran` says why). A device
+/// last found to be Windows (`windows`) is not asked with `uname` and then a PowerShell of its own first (a program start
+/// each, about a second for PowerShell): its script runs at once, and only when not one line comes back is the device
+/// asked what it is, as before.
+async fn run_on_any(conn: &DeviceConn, tunnel: &Tunnel, account: &str, windows: bool, what: (Mode, &Context)) -> (Option<(Platform, String)>, Ran) {
+    let first = if windows { Some(run_on(conn, tunnel, account, Platform::Windows, what).await) } else { None };
+    let first = match first {
+        Some(ran) if ran.answered => return (Some((Platform::Windows, "Windows".to_string())), ran),
+        other => other,
+    };
+    match detect(conn).await {
+        Ok(Some((platform, os))) => {
+            let ran = run_on(conn, tunnel, account, platform, what).await;
+            (Some((platform, os)), ran)
+        }
+        // 第一次有出錯的話，它說得更清楚（例如 PowerShell 被那台的規則擋下）。/ What went wrong the first time says more (say,
+        // PowerShell blocked by a rule of that machine).
+        Ok(None) => (None, first.unwrap_or_else(|| Ran::nothing("unsupported shell (neither POSIX sh nor PowerShell answered)".to_string(), false))),
+        Err(why) => (None, Ran::nothing(why.to_string(), true)),
+    }
 }
 
 /// `through` = 只經名單上的這條連線登入（換服務時是檢查過的新服務：它斷了就登不進去、什麼都不會拆）；None = 帶著 port 的那條。
 /// `through`: log in by this connection in the port's line only (replacing a service, the new one that was checked: should
 /// it drop, there is no login and nothing is removed); None: whichever carries the port.
 pub async fn prepare_with(state: &AppState, tunnel: &Tunnel, accounts: &[String], mode: Mode, ctx: &Context, through: Option<u64>) -> Prepared {
-    run_scripts(state, tunnel, log_in(state, tunnel, accounts, through).await, mode, ctx).await
+    run_scripts(state, tunnel, log_in(state, tunnel, accounts, through).await, mode, ctx, || ()).await
 }
 
-/// 帳號一個一個跑（root 先清掉系統層的，後面的帳號就不會再看到）。/ One account after the other (root takes the
-/// system-level parts first, and the next account no longer sees them).
-async fn run_scripts(state: &AppState, tunnel: &Tunnel, logins: Logins, mode: Mode, ctx: &Context) -> Prepared {
+/// 帳號一個一個跑（root 先清掉系統層的，後面的帳號就不會再看到）。`found`：第一個停止腳本寫好了（一定有東西可以停）。
+/// One account after the other (root takes the system-level parts first, and the next account no longer sees them).
+/// `found`: the first stop script is ready (there is something to stop, whatever the other accounts say).
+async fn run_scripts(state: &AppState, tunnel: &Tunnel, logins: Logins, mode: Mode, ctx: &Context, found: impl Fn()) -> Prepared {
     let mut prepared = Prepared { accounts: Vec::new(), pending: Vec::new(), logins: Vec::new() };
-    // 上次探到是 Windows 的不再先試 `uname`、再開一個 PowerShell 問一次（各是一個程式的啟動，PowerShell 要一秒上下）：直接跑它的
-    // 腳本，一行都沒回答才當作不是、照舊問。/ A device last found to be Windows is not asked with `uname` and then a PowerShell
-    // of its own first (a program start each, about a second for PowerShell): its script runs at once, and only when not
-    // one line comes back is the device asked what it is, as before.
     let windows = matches!(db::device_keys::platform_known(&state.db, tunnel.id).await, Ok(Some(true)));
     for (account, conn) in logins {
-        let mut result = AccountResult { account: account.clone(), platform: None, os: None, items: Vec::new(), error: None };
+        let mut result = AccountResult { account: account.clone(), platform: None, os: None, items: Vec::new(), error: None, interrupted: false };
         let conn = match conn {
             Ok(c) => c,
             Err(e) => {
                 result.error = Some(format!("cannot log in: {e:#}"));
+                result.interrupted = !device::refused(&e);
                 prepared.accounts.push(result);
                 continue;
             }
         };
-        let mut found = (Platform::Windows, "Windows".to_string());
-        let mut ran = if windows { Some(run_on(&conn, tunnel, &account, found.0, (mode, ctx)).await) } else { None };
-        if !ran.as_ref().is_some_and(|r| r.answered) {
-            // 問也問不出來（連線斷了）：前一次的錯誤說得更清楚，留著它。/ When asking brings nothing either (the connection
-            // broke), what went wrong the first time says more, and stays.
-            if let Some(f) = detect(&conn).await {
-                found = f;
-                ran = Some(run_on(&conn, tunnel, &account, found.0, (mode, ctx)).await);
-            }
-        }
-        let Some(ran) = ran else {
-            result.error = Some("unsupported shell (neither POSIX sh nor PowerShell answered)".to_string());
+        let (system, ran) = run_on_any(&conn, tunnel, &account, windows, (mode, ctx)).await;
+        (result.items, result.error, result.interrupted) = (ran.items, ran.error, ran.interrupted);
+        let Some((platform, os)) = system else {
             prepared.accounts.push(result);
             continue;
         };
-        let platform = found.0;
-        (result.platform, result.os) = (Some(platform), Some(found.1));
-        (result.items, result.error) = (ran.items, ran.error);
+        (result.platform, result.os) = (Some(platform), Some(os));
         let stop = result.items.iter().find(|i| i.kind == "stopscript").map(|i| i.detail.clone());
         let idx = prepared.accounts.len();
         prepared.accounts.push(result);
         if let Some(path) = stop {
             prepared.pending.push((idx, conn, platform, path));
+            found();
         } else if mode == Mode::Survey {
             prepared.logins.push((account, conn));
         }
@@ -538,7 +631,7 @@ fn listening(state: &AppState, port: i64) -> bool {
 }
 
 /// 等這個 port 上沒有裝置連著，最多 `limit`。/ Wait until no device is on this port, `limit` at most.
-async fn dropped(state: &AppState, port: i64, limit: Duration) -> bool {
+async fn port_left(state: &AppState, port: i64, limit: Duration) -> bool {
     let deadline = tokio::time::Instant::now().plus(limit);
     while listening(state, port) {
         if tokio::time::Instant::now() >= deadline {
@@ -570,7 +663,7 @@ pub async fn stop(state: &AppState, tunnel: &Tunnel, mut prepared: Prepared, wai
     let mut stopped = false;
     if launched {
         waiting(DROP_WAIT.as_secs());
-        stopped = dropped(state, tunnel.reverse_port, DROP_WAIT).await;
+        stopped = port_left(state, tunnel.reverse_port, DROP_WAIT).await;
     }
     tracing::info!(tunnel = tunnel.id, found, launched, stopped, "device tunnel service removal");
     Removal { accounts: prepared.accounts, found, launched, stopped, came_back: false, handed_over: None, kept: None }
@@ -718,6 +811,24 @@ mod tests {
         assert_eq!(last_step("TELEPY|platform|Linux|x\n"), None);
         assert_eq!(timeout_message(90, Some("docker")), "timed out after 90 s while looking at docker on the device");
         assert_eq!(timeout_message(90, None), "timed out after 90 s");
+        assert_eq!(dropped_message(Some("docker")), "the connection to the device dropped while Telepy was looking at docker");
+        assert_eq!(dropped_message(None), "the connection to the device dropped before Telepy had looked");
+    }
+
+    #[test]
+    fn only_a_look_that_broke_off_is_worth_another_try() {
+        let account = |name: &str, error: Option<&str>, interrupted: bool| AccountResult { account: name.into(), platform: None, os: None, items: Vec::new(), error: error.map(Into::into), interrupted };
+        let seen = account("root", None, false);
+        let refused = account("bob", Some("cannot log in: refused"), false);
+        let cut = account("pi", Some("the connection dropped"), true);
+        assert_eq!(broke_off(&[seen.clone(), refused.clone()]), None);
+        assert_eq!(broke_off(&[seen.clone(), cut.clone(), refused, account("amy", None, true)]).as_deref(), Some("pi: the connection dropped; amy: the look broke off"));
+        let p = Prepared { accounts: vec![seen, cut], pending: Vec::new(), logins: Vec::new() };
+        assert_eq!(p.unseen().as_deref(), Some("pi: the connection dropped"));
+        assert_eq!(p.interrupted().iter().map(|a| a.account.as_str()).collect::<Vec<_>>(), ["pi"]);
+        // 舊的紀錄沒有這一欄；看完的不寫出來。/ An older record has no such field; one seen through does not write it.
+        let old: AccountResult = serde_json::from_str(r#"{"account":"pi","platform":"posix","os":"Linux","items":[],"error":null}"#).unwrap();
+        assert!(!old.interrupted && !serde_json::to_string(&old).unwrap().contains("interrupted"));
     }
 
     #[test]
