@@ -66,33 +66,36 @@ fn keys_ls(api: &Api, as_json: bool) -> Result<()> {
         return print_json(&Value::Array(rows));
     }
     if mine.is_empty() {
-        ui::say_out(ui::Mark::Warn, "You have no SSH keys in Telepy yet; `telepy ssh` needs one. Add this computer's: telepy keys add");
+        ui::say_out(ui::Mark::Warn, ts!("You have no SSH keys in Telepy yet; `telepy ssh` needs one. Add this computer's: telepy keys add"));
         return Ok(());
     }
     let t = now();
+    // 「過期」那一格上色，比的是同一個 `ts!` 寫出來的字（這一欄其他格是日期或「從不」）。/ The "expired" cell is
+    // coloured by the very word `ts!` wrote into it (the column's other cells are dates or "never").
+    let expired = ts!("expired");
     let rows: Vec<Vec<String>> = mine
         .iter()
         .map(|k| {
             let expires = match (k["expired"].as_bool(), k["expires_at"].as_str()) {
-                (Some(true), _) => "expired".to_string(),
+                (Some(true), _) => expired.to_string(),
                 (_, Some(e)) => e.get(..10).unwrap_or(e).to_string(),
-                _ => "never".to_string(),
+                _ => ts!("never").to_string(),
             };
             let local = match here(k) {
-                Some(l) => l.path.as_ref().map(|p| keys::display_path(p, &home)).unwrap_or_else(|| "ssh agent".into()),
+                Some(l) => l.path.as_ref().map(|p| keys::display_path(p, &home)).unwrap_or_else(|| ts!("ssh agent").into()),
                 None => String::new(),
             };
             vec![s(k, "host_friendly_name").to_string(), s(k, "key_type").to_string(), s(k, "fingerprint").to_string(), expires, table::ago(k["last_used_at"].as_str(), t), local]
         })
         .collect();
-    print_table(&["NAME", "TYPE", "FINGERPRINT", "EXPIRES", "LAST USED", "ON THIS COMPUTER"], &rows, |col, text| match (col, text) {
-        (3, "expired") => color::BAD,
+    print_table(&[ts!("NAME"), ts!("TYPE"), ts!("FINGERPRINT"), ts!("EXPIRES"), ts!("LAST USED"), ts!("ON THIS COMPUTER")], &rows, |col, text| match (col, text) {
+        (3, t) if t == expired => color::BAD,
         (5, t) if !t.is_empty() => color::GOOD,
         _ => color::PLAIN,
     });
     if !mine.iter().any(|k| here(k).is_some() && k["expired"] != true) {
         outln!();
-        ui::say_out(ui::Mark::Warn, "None of these is on this computer, so `telepy ssh` from here would be refused. Add its key: telepy keys add");
+        ui::say_out(ui::Mark::Warn, ts!("None of these is on this computer, so `telepy ssh` from here would be refused. Add its key: telepy keys add"));
     }
     Ok(())
 }

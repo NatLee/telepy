@@ -79,9 +79,9 @@
     "ja": "{0} の Include 行にある Telepy の項目（telepy.conf / telepy.d。ほかに何もなければその行全体）",
     "zh-TW": "{0} 的 Include 那一行裡 Telepy 的部分（telepy.conf / telepy.d；那一行沒有別的東西時就是整行）"
   },
-  "That does not look like a Telepy API token (they start with tpt_).\n  Tokens are made on the API page of the Telepy web app (Your tokens).": {
-    "ja": "Telepy の API トークンではないようです（トークンは tpt_ で始まります）。\n  トークンは Telepy の Web アプリの API ページ（あなたのトークン）で作れます。",
-    "zh-TW": "這看起來不是 Telepy 的 API token（token 都以 tpt_ 開頭）。\n  token 可以在 Telepy 網頁的 API 頁（「你的 token」）建立。"
+  "That does not look like a Telepy API token (they start with tpt_).\n  Make one in the Telepy web app: a personal token on the API page, a tunnel token on the tunnel's page (Access).": {
+    "ja": "Telepy の API トークンではないようです（tpt_ で始まります）。\n  Telepy の Web ページで作成してください：個人のトークンは API ページ、トンネルのトークンはそのトンネルのページ（アクセス権）です。",
+    "zh-TW": "這看起來不是 Telepy 的 API token（它們都以 tpt_ 開頭）。\n  請到 Telepy 網頁產生：個人 token 在 API 頁，通道 token 在那條通道頁面的「存取權限」。"
   },
   "The API token itself still works until you revoke it in Telepy (the API page → Your tokens).": {
     "ja": "API トークン自体は、Telepy で取り消すまで使えます（API ページ → あなたのトークン）。",
@@ -126,10 +126,6 @@
   "Too many sign-ins with a code just now. Wait a minute and try again.": {
     "ja": "コードでのサインインが短時間に多すぎます。1 分ほど待ってからもう一度試してください。",
     "zh-TW": "剛剛用代碼登入的次數太多了。請等一分鐘再試。"
-  },
-  "account": {
-    "ja": "アカウント",
-    "zh-TW": "帳號"
   },
   "ask the server for a sign-in code": {
     "ja": "サーバーにサインイン用のコードを要求",
@@ -190,14 +186,6 @@
   "registration returned no client_id": {
     "ja": "登録の応答に client_id がありません",
     "zh-TW": "註冊的回應裡沒有 client_id"
-  },
-  "scopes": {
-    "ja": "スコープ",
-    "zh-TW": "scope"
-  },
-  "server": {
-    "ja": "サーバー",
-    "zh-TW": "伺服器"
   },
   "signed in": {
     "ja": "サインイン",

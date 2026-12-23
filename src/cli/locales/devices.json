@@ -251,10 +251,6 @@
     "ja": "7 日のエラー",
     "zh-TW": "7 天錯誤"
   },
-  "EXPIRES": {
-    "ja": "有効期限",
-    "zh-TW": "到期"
-  },
   "End a live session": {
     "ja": "ライブセッションを終了",
     "zh-TW": "結束一個即時連線"
@@ -307,10 +303,6 @@
     "ja": "ラベル",
     "zh-TW": "標籤"
   },
-  "LAST USED": {
-    "ja": "最終使用",
-    "zh-TW": "上次使用"
-  },
   "LATENCY": {
     "ja": "遅延",
     "zh-TW": "延遲"
@@ -330,10 +322,6 @@
   "METHOD": {
     "ja": "メソッド",
     "zh-TW": "方法"
-  },
-  "NAME": {
-    "ja": "名前",
-    "zh-TW": "名稱"
   },
   "Name a tunnel, or pick tunnels with --label / --group.": {
     "ja": "トンネルを指定するか、--label / --group でトンネルを選んでください。",
@@ -859,10 +847,6 @@
     "ja": "サイト全体",
     "zh-TW": "全站"
   },
-  "expired": {
-    "ja": "期限切れ",
-    "zh-TW": "已過期"
-  },
   "firewall": {
     "ja": "ファイアウォール",
     "zh-TW": "防火牆"
@@ -987,10 +971,6 @@
     "ja": "今",
     "zh-TW": "現在"
   },
-  "offline": {
-    "ja": "オフライン",
-    "zh-TW": "離線"
-  },
   "online": {
     "ja": "オンライン",
     "zh-TW": "上線"
@@ -1094,10 +1074,6 @@
   "tokens can't open sessions on it": {
     "ja": "トークンではセッションを開けません",
     "zh-TW": "token 不能在它上面開連線"
-  },
-  "type a name": {
-    "ja": "名前を入力",
-    "zh-TW": "輸入名稱"
   },
   "type a name or a label": {
     "ja": "名前かラベルを入力",

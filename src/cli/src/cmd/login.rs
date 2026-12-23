@@ -72,7 +72,7 @@ pub(crate) fn login(a: LoginArgs, global_token: Option<&str>, token_from: Option
     let (kind, secret, client_id) = match token {
         Some(t) => {
             if !t.starts_with("tpt_") {
-                bail!(ts!("That does not look like a Telepy API token (they start with tpt_).\n  Tokens are made on the API page of the Telepy web app (Your tokens)."));
+                bail!(ts!("That does not look like a Telepy API token (they start with tpt_).\n  Make one in the Telepy web app: a personal token on the API page, a tunnel token on the tunnel's page (Access)."));
             }
             (Kind::Token, creds::Secret { access: t, refresh: None, expires_at: None }, None)
         }

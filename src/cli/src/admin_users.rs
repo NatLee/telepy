@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 use crate::account::{self, code_of, http, str_of};
 use crate::api::Api;
 use crate::color;
+use crate::lang::{self, noun};
 use crate::password_rules;
 use crate::ui::{self, Mark};
 
@@ -167,8 +168,8 @@ pub fn expiry_secs(v: Option<&str>) -> i64 {
 /// 連結的效期寫成字（`1 hour`、`24 hours`、`3 days`）；不是整點 / 整天的照秒數換算。純函式。
 /// A link's lifetime in words (`1 hour`, `24 hours`, `3 days`). Pure.
 pub fn lifetime_words(secs: i64) -> String {
-    let (n, unit) = if secs >= 86_400 && secs % 86_400 == 0 && secs != 86_400 { (secs / 86_400, "day") } else { (secs.saturating_add(3599) / 3600, "hour") };
-    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+    let (n, unit) = if secs >= 86_400 && secs % 86_400 == 0 && secs != 86_400 { (secs / 86_400, noun::DAY) } else { (secs.saturating_add(3599) / 3600, noun::HOUR) };
+    ui::count(usize::try_from(n).unwrap_or(0), unit)
 }
 
 /// 伺服器的時間 → 這台電腦時區的 `2026-12-11 19:49`；讀不懂就原樣。/ A server time in this computer's zone; unreadable = as it is.
@@ -201,37 +202,78 @@ fn os_pick(n: usize) -> usize {
     rand::rngs::OsRng.gen_range(0..n)
 }
 
-/// 「等著什麼」：等核准、已拒絕、等設定連結、等第一次 Google 登入；沒有 = `-`。純函式。
-/// What an account waits for: approval, declined, its setup link, its first Google sign-in; `-` = nothing. Pure.
-pub fn waiting_for(u: &Value) -> &'static str {
+/// 一個帳號在等什麼。/ What an account waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Waiting {
+    Approval,
+    Declined,
+    GoogleSignIn,
+    SetupLink,
+    Nothing,
+}
+
+/// 「等著什麼」：等核准、已拒絕、等設定連結、等第一次 Google 登入。純函式。
+/// What an account waits for: approval, declined, its setup link, its first Google sign-in. Pure.
+pub fn waiting(u: &Value) -> Waiting {
     match u.get("registration").and_then(Value::as_str) {
-        Some("pending") => return "approval",
-        Some("declined") => return "declined",
+        Some("pending") => return Waiting::Approval,
+        Some("declined") => return Waiting::Declined,
         _ => {}
     }
     match u.get("sign_in_pending").and_then(|p| p.get("kind")).and_then(Value::as_str) {
-        Some("google") => "Google sign-in",
-        Some("link") => "setup link",
-        _ => "-",
+        Some("google") => Waiting::GoogleSignIn,
+        Some("link") => Waiting::SetupLink,
+        _ => Waiting::Nothing,
     }
 }
 
-pub const USER_HEADERS: &[&str] = &["NAME", "EMAIL", "ADMIN", "ACTIVE", "TWO-STEP", "LAST SIGN-IN", "WAITING FOR"];
+/// 表格裡的寫法；沒有 = `-`。/ How the table says it; `-` = nothing.
+pub fn waiting_for(u: &Value) -> &'static str {
+    match waiting(u) {
+        Waiting::Approval => ts!("approval"),
+        Waiting::Declined => ts!("declined"),
+        Waiting::GoogleSignIn => ts!("Google sign-in"),
+        Waiting::SetupLink => ts!("setup link"),
+        Waiting::Nothing => "-",
+    }
+}
+
+/// 帳號表格的欄位（腳本拿到的是英文）。/ The account table's columns (scripts get the English).
+pub fn user_headers() -> [&'static str; 7] {
+    [ts!("NAME"), ts!("EMAIL"), ts!("ADMIN"), ts!("ACTIVE"), ts!("TWO-STEP"), ts!("LAST SIGN-IN"), ts!("WAITING FOR")]
+}
 /// 視窗太窄時先不印的欄位（最不重要的在前）。/ Columns a narrow window may go without, least important first.
-pub const USER_SPARE: &[&str] = &["LAST SIGN-IN", "EMAIL"];
+pub fn user_spare() -> [&'static str; 2] {
+    [ts!("LAST SIGN-IN"), ts!("EMAIL")]
+}
+
+/// 是 / 不是、開 / 關、從沒有：表格裡的字，上色也照它們（同一個函式寫出來的）。
+/// Yes / no, on / off, never: the table's words, also what its colours go by (written by these same functions).
+fn yes() -> &'static str {
+    ts!("yes")
+}
+fn no() -> &'static str {
+    ts!("no")
+}
+fn on() -> &'static str {
+    ts!("on")
+}
+fn off() -> &'static str {
+    ts!("off")
+}
 
 /// 一個帳號一列。`when` 把伺服器的時間寫成要給誰看的樣子（人：多久以前；腳本：原樣）。純函式。
 /// One account a row. `when` writes a server time for its reader (people: how long ago; scripts: as it is). Pure.
 pub fn user_row(u: &Value, when: impl Fn(&str) -> String) -> Vec<String> {
-    let yes = |k: &str| u.get(k).and_then(Value::as_bool).unwrap_or(false);
+    let set = |k: &str| u.get(k).and_then(Value::as_bool).unwrap_or(false);
     let email = str_of(u, "email");
     vec![
         str_of(u, "username").to_string(),
         if email.is_empty() { "-".into() } else { email.to_string() },
-        if yes("is_superuser") { "yes" } else { "-" }.into(),
-        if yes("is_active") { "yes" } else { "no" }.into(),
-        if yes("mfa_enabled") { "on" } else { "off" }.into(),
-        u.get("last_login").and_then(Value::as_str).map(&when).unwrap_or_else(|| "never".into()),
+        if set("is_superuser") { yes() } else { "-" }.into(),
+        if set("is_active") { yes() } else { no() }.into(),
+        if set("mfa_enabled") { on() } else { off() }.into(),
+        u.get("last_login").and_then(Value::as_str).map(&when).unwrap_or_else(|| lang::means("never", ts!("never signed in")).into()),
         waiting_for(u).into(),
     ]
 }
@@ -241,15 +283,20 @@ pub fn users_footer(users: &[Value]) -> String {
     let n = users.len();
     let admins = users.iter().filter(|u| u["is_superuser"] == true).count();
     let waiting = users.iter().filter(|u| u["registration"] == "pending").count();
-    let mut s = format!("{n} {}, {admins} {}", if n == 1 { "account" } else { "accounts" }, if admins == 1 { "administrator" } else { "administrators" });
+    let mut parts = vec![ui::count(n, noun::ACCOUNT), ui::count(admins, noun::ADMINISTRATOR)];
     if waiting > 0 {
-        s += &format!(", {waiting} waiting for approval (telepy admin users ls --pending)");
+        parts.push(tr!("{waiting} waiting for approval (telepy admin users ls --pending)"));
     }
-    s
+    parts.join(ts!(", "))
 }
 
-pub const PENDING_HEADERS: &[&str] = &["NAME", "METHOD", "EMAIL", "NOTE", "ASKED", "FROM"];
-pub const PENDING_SPARE: &[&str] = &["FROM", "EMAIL"];
+/// 等著核准的註冊表格的欄位。/ The columns of the sign-ups table.
+pub fn pending_headers() -> [&'static str; 6] {
+    [ts!("NAME"), lang::means("METHOD", ts!("SIGNS IN WITH")), ts!("EMAIL"), ts!("NOTE"), ts!("ASKED"), ts!("FROM")]
+}
+pub fn pending_spare() -> [&'static str; 2] {
+    [ts!("FROM"), ts!("EMAIL")]
+}
 
 /// 一筆等著核准的註冊一列。純函式。/ One waiting sign-up a row. Pure.
 pub fn pending_row(r: &Value, when: impl Fn(&str) -> String) -> Vec<String> {
@@ -263,24 +310,28 @@ pub fn pending_row(r: &Value, when: impl Fn(&str) -> String) -> Vec<String> {
 /// 新帳號 / 核准時的角色、群組、管理員，寫成一句話的尾巴：`as an administrator; roles "ops"; groups "sre"`。純函式。
 /// Roles, groups and the admin flag as a sentence's tail. Pure.
 pub fn joins(admin: bool, roles: &[String], groups: &[String]) -> String {
-    let quoted = |v: &[String]| v.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ");
+    let quoted = |v: &[String]| v.iter().map(|n| tr!("\"{n}\"")).collect::<Vec<_>>().join(ts!(", "));
     let mut parts = Vec::new();
     if admin {
-        parts.push("as an administrator".to_string());
+        parts.push(ts!("as an administrator").to_string());
     }
-    if !roles.is_empty() {
-        parts.push(format!("{} {}", if roles.len() == 1 { "role" } else { "roles" }, quoted(roles)));
+    match roles {
+        [] => {}
+        [_] => parts.push(tr!("role {}", quoted(roles))),
+        _ => parts.push(tr!("roles {}", quoted(roles))),
     }
-    if !groups.is_empty() {
-        parts.push(format!("{} {}", if groups.len() == 1 { "group" } else { "groups" }, quoted(groups)));
+    match groups {
+        [] => {}
+        [_] => parts.push(tr!("group {}", quoted(groups))),
+        _ => parts.push(tr!("groups {}", quoted(groups))),
     }
-    parts.join("; ")
+    parts.join(ts!("; "))
 }
 
 /// 伺服器的欄位名稱 → 指令上的寫法。/ A server field → how the command spells it.
 fn field_label(field: &str) -> &str {
     match field {
-        "username" => "The name",
+        "username" => ts!("The name"),
         "email" => "--email",
         "roles" => "--role",
         "groups" => "--group",
@@ -290,8 +341,12 @@ fn field_label(field: &str) -> &str {
     }
 }
 
-pub const CLI_SIGN_IN: &str = "telepy admin users needs the browser sign-in of telepy login on your own computer, not a sign-in with a code, an API token or another app: a token copied out of a script, or a code someone was tricked into approving, must not be able to manage accounts. Run telepy login <url> --no-device on your own computer, or use the web app.";
-pub const SECOND_FACTOR: &str = "Changes to accounts from the CLI ask for a code from your authenticator app every time, and your account has no second factor. Turn one on first: telepy mfa totp add (or use the web app).";
+pub fn cli_sign_in() -> &'static str {
+    ts!("telepy admin users needs the browser sign-in of telepy login on your own computer, not a sign-in with a code, an API token or another app: a token copied out of a script, or a code someone was tricked into approving, must not be able to manage accounts. Run telepy login <url> --no-device on your own computer, or use the web app.")
+}
+pub fn second_factor() -> &'static str {
+    ts!("Changes to accounts from the CLI ask for a code from your authenticator app every time, and your account has no second factor. Turn one on first: telepy mfa totp add (or use the web app).")
+}
 
 /// 伺服器拒絕時說什麼（一行；`name` = 指令裡的帳號）。不認得 = None（照伺服器的原話）。純函式。
 /// What to say when the server refuses (one line; `name` = the account in the command). None = unknown (the server's
@@ -299,27 +354,26 @@ pub const SECOND_FACTOR: &str = "Changes to accounts from the CLI ask for a code
 pub fn refusal(status: u16, body: &Value, name: &str) -> Option<String> {
     let code = body.get("code").and_then(Value::as_str).unwrap_or("");
     Some(match code {
-        "cli_sign_in_required" => CLI_SIGN_IN.into(),
-        "second_factor_required" => SECOND_FACTOR.into(),
-        "reauth_required" => "Telepy wants a code from your authenticator app or a recovery code for this; run the command again in a terminal.".into(),
-        "mfa_locked" => "Too many wrong codes. Try again in 15 minutes.".into(),
-        "password_managed_elsewhere" => {
-            let provider = str_of(body, "provider");
-            let at = if provider.is_empty() { "the identity provider".to_string() } else { provider.to_string() };
-            format!("{name}'s sign-in is managed by {at}, so Telepy doesn't set a password for it: reset it there.")
-        }
-        "not_pending" => format!("{name}'s sign-up isn't waiting any more: another administrator already approved or declined it."),
-        "google_not_configured" => "Google sign-in isn't set up on this server, so --google can't work. Send a setup link (the default) or use --temporary-password.".into(),
-        "self" => "That's your own account: change your password with telepy password.".into(),
+        "cli_sign_in_required" => cli_sign_in().into(),
+        "second_factor_required" => second_factor().into(),
+        "reauth_required" => ts!("Telepy wants a code from your authenticator app or a recovery code for this; run the command again in a terminal.").into(),
+        "mfa_locked" => ts!("Too many wrong codes. Try again in 15 minutes.").into(),
+        "password_managed_elsewhere" => match str_of(body, "provider") {
+            "" => tr!("{name}'s sign-in is managed by the identity provider, so Telepy doesn't set a password for it: reset it there."),
+            provider => tr!("{name}'s sign-in is managed by {provider}, so Telepy doesn't set a password for it: reset it there."),
+        },
+        "not_pending" => tr!("{name}'s sign-up isn't waiting any more: another administrator already approved or declined it."),
+        "google_not_configured" => ts!("Google sign-in isn't set up on this server, so --google can't work. Send a setup link (the default) or use --temporary-password.").into(),
+        "self" => ts!("That's your own account: change your password with telepy password.").into(),
         "password_rule" => {
             let rule = str_of(body, "rule");
-            account::rule_message(rule).unwrap_or_else(|| "The password breaks one of Telepy's password rules.".into())
+            account::rule_message(rule).unwrap_or_else(|| ts!("The password breaks one of Telepy's password rules.").into())
         }
-        "bad_expiry" => format!("A link works for {} only.", EXPIRES.join(", ")),
-        "" if status == 403 => "Only administrators can manage accounts, and the account you are signed in as isn't one.".into(),
+        "bad_expiry" => tr!("A link works for {} only.", EXPIRES.join(ts!(", "))),
+        "" if status == 403 => ts!("Only administrators can manage accounts, and the account you are signed in as isn't one.").into(),
         "" if status == 400 => {
             let (field, msg) = body.as_object()?.iter().find_map(|(k, v)| v.as_array().and_then(|a| a.first()).and_then(Value::as_str).map(|m| (k.clone(), m.to_string())))?;
-            format!("{}: {msg}", field_label(&field))
+            tr!("{}: {msg}", field_label(&field))
         }
         _ => return None,
     })
@@ -337,7 +391,7 @@ fn explain(e: anyhow::Error, name: &str) -> anyhow::Error {
 /// older server that doesn't.
 pub fn works_until(res: &Value, key: &str) -> String {
     match res.get(key).and_then(Value::as_str).and_then(|at| at.get(..10)).filter(|d| d.len() == 10 && d.as_bytes().get(4) == Some(&b'-')) {
-        Some(day) => format!(" It works until {day} (UTC); after that they need another one, or a reset link."),
+        Some(day) => tr!(" It works until {day} (UTC); after that they need another one, or a reset link."),
         None => String::new(),
     }
 }
@@ -351,9 +405,9 @@ pub fn not_usable_yet(u: &Value, name: &str) -> Option<String> {
         return None;
     }
     Some(match u.get("registration").and_then(Value::as_str) {
-        Some("pending") => format!("{name}'s sign-up is still waiting for approval, so this is no use to them yet: telepy admin users approve {name}"),
-        Some("declined") => format!("{name}'s sign-up was declined and the account goes in a few days, so this is no use to them."),
-        _ => format!("{name}'s account is disabled, so this is no use to them until an administrator enables it in the web app."),
+        Some("pending") => tr!("{name}'s sign-up is still waiting for approval, so this is no use to them yet: telepy admin users approve {name}"),
+        Some("declined") => tr!("{name}'s sign-up was declined and the account goes in a few days, so this is no use to them."),
+        _ => tr!("{name}'s account is disabled, so this is no use to them until an administrator enables it in the web app."),
     })
 }
 
@@ -376,7 +430,7 @@ pub fn run(api: &Api, a: AdminArgs) -> Result<i32> {
 /// 用 API token 的登入不行（伺服器也會拒絕，這裡先說清楚）。/ A token sign-in can't (the server refuses too; say it first).
 fn no_token(api: &Api) -> Result<()> {
     if api.uses_token() {
-        bail!(CLI_SIGN_IN);
+        bail!(cli_sign_in());
     }
     Ok(())
 }
@@ -384,44 +438,44 @@ fn no_token(api: &Api) -> Result<()> {
 /// 執行寫入的管理員：先確認是管理員、有第二因素；回 (名稱, 能用的證明方法)。
 /// The administrator making a change: an administrator with a second factor; returns (name, the proofs it can give).
 fn administrator(api: &Api) -> Result<(String, Vec<String>)> {
-    let me = ui::wait("Asking Telepy who you are", || api.get("/api/auth/user/profile"))?;
+    let me = ui::wait(ts!("Asking Telepy who you are"), || api.get("/api/auth/user/profile"))?;
     let username = str_of(&me, "username").to_string();
     if !me.get("is_superuser").and_then(Value::as_bool).unwrap_or(false) {
-        bail!("Only administrators can manage accounts, and {username} isn't one.");
+        bail!(tr!("Only administrators can manage accounts, and {username} isn't one."));
     }
-    let st = ui::wait("Reading your two-step sign-in", || api.get("/api/auth/mfa"))?;
+    let st = ui::wait(ts!("Reading your two-step sign-in"), || api.get("/api/auth/mfa"))?;
     if !st.get("mfa_enabled").and_then(Value::as_bool).unwrap_or(false) {
-        bail!(SECOND_FACTOR);
+        bail!(second_factor());
     }
     let methods: Vec<String> = if st.get("totp_enabled").and_then(Value::as_bool).unwrap_or(false) { vec!["totp".into(), "recovery_code".into()] } else { vec!["recovery_code".into()] };
     Ok((username, methods))
 }
 
 fn users(api: &Api) -> Result<Vec<Value>> {
-    let v = ui::wait("Reading the accounts", || api.get("/api/user/users")).map_err(|e| explain(e, ""))?;
+    let v = ui::wait(ts!("Reading the accounts"), || api.get("/api/user/users")).map_err(|e| explain(e, ""))?;
     Ok(v.get("users").and_then(Value::as_array).cloned().unwrap_or_default())
 }
 
 /// 名稱 → 那個帳號（完全相同的名稱）。/ A name → its account (the exact name).
 fn find(list: &[Value], name: &str) -> Result<Value> {
-    list.iter().find(|u| str_of(u, "username") == name).cloned().ok_or_else(|| anyhow!("There is no account called {name}. telepy admin users ls lists them."))
+    list.iter().find(|u| str_of(u, "username") == name).cloned().ok_or_else(|| anyhow!(tr!("There is no account called {name}. telepy admin users ls lists them.")))
 }
 
 /// 送一個寫入：先問碼（每次都要），打錯再問一次。/ Send a write: ask for a code first (every time), once more after a wrong one.
 fn with_code(api: &Api, method: Method, path: &str, mut body: Value, methods: &[String], name: &str) -> Result<Value> {
-    let send = |body: &Value| ui::wait("Asking Telepy", || api.json(method.clone(), path, Some(body)));
+    let send = |body: &Value| ui::wait(ts!("Asking Telepy"), || api.json(method.clone(), path, Some(body)));
     body.put("reauth", account::ask_code(methods)?);
     match send(&body) {
         Ok(v) => return Ok(v),
         Err(e) if code_of(&e) == "mfa_invalid" => {
-            ui::say(Mark::Bad, "That code didn't work. An authenticator code works once, so after another telepy admin command wait for the next one; a recovery code works once too.");
+            ui::say(Mark::Bad, ts!("That code didn't work. An authenticator code works once, so after another telepy admin command wait for the next one; a recovery code works once too."));
         }
         Err(e) => return Err(explain(e, name)),
     }
     body.put("reauth", account::ask_code(methods)?);
     match send(&body) {
         Ok(v) => Ok(v),
-        Err(e) if code_of(&e) == "mfa_invalid" => bail!("That code didn't work either. Nothing was changed."),
+        Err(e) if code_of(&e) == "mfa_invalid" => bail!(ts!("That code didn't work either. Nothing was changed.")),
         Err(e) => Err(explain(e, name)),
     }
 }
@@ -440,12 +494,14 @@ fn ls(api: &Api, as_json: bool) -> Result<i32> {
     let human = ui::human();
     let n = now();
     let rows: Vec<Vec<String>> = list.iter().map(|u| user_row(u, |at| if human { crate::table::parse_iso(at).map(|t| ui::relative(t.saturating_sub(n))).unwrap_or_else(|| at.to_string()) } else { at.to_string() })).collect();
-    crate::print_table_sparing(USER_HEADERS, &rows, USER_SPARE, |col, text| match (USER_HEADERS.get(col).copied().unwrap_or_default(), text) {
-        ("ADMIN", "yes") => color::BOLD,
-        ("ACTIVE", "no") | ("TWO-STEP", "off") => color::DIM,
-        ("TWO-STEP", "on") => color::GOOD,
-        ("WAITING FOR", "-") => color::PLAIN,
-        ("WAITING FOR", _) => color::WARN,
+    // 上色看欄位的位置，字是 `user_row` 用同樣的函式寫的（翻譯過的表頭不拿來比）。/ Colours go by the column's place;
+    // the words are the ones `user_row` wrote with the same functions (translated headers are never compared).
+    crate::print_table_sparing(&user_headers(), &rows, &user_spare(), |col, text| match col {
+        2 if text == yes() => color::BOLD,
+        3 if text == no() => color::DIM,
+        4 if text == off() => color::DIM,
+        4 if text == on() => color::GOOD,
+        6 if text != "-" => color::WARN,
         _ => color::PLAIN,
     });
     ui::footer(&users_footer(&list));
@@ -454,36 +510,42 @@ fn ls(api: &Api, as_json: bool) -> Result<i32> {
 
 fn ls_pending(api: &Api, as_json: bool) -> Result<i32> {
     no_token(api)?;
-    let v = ui::wait("Reading the sign-ups", || api.get("/api/user/registrations")).map_err(|e| explain(e, ""))?;
+    let v = ui::wait(ts!("Reading the sign-ups"), || api.get("/api/user/registrations")).map_err(|e| explain(e, ""))?;
     let waiting: Vec<Value> = v.get("registrations").and_then(Value::as_array).map(|a| a.iter().filter(|r| r["status"] == "pending").cloned().collect()).unwrap_or_default();
     if as_json {
         outln!("{}", serde_json::to_string_pretty(&Value::Array(waiting))?);
         return Ok(0);
     }
     if waiting.is_empty() {
-        ui::say_out(Mark::Off, "No sign-ups are waiting for approval.");
+        ui::say_out(Mark::Off, ts!("No sign-ups are waiting for approval."));
         return Ok(0);
     }
     let human = ui::human();
     let n = now();
     let rows: Vec<Vec<String>> = waiting.iter().map(|r| pending_row(r, |at| if human { crate::table::parse_iso(at).map(|t| ui::relative(t.saturating_sub(n))).unwrap_or_else(|| at.to_string()) } else { at.to_string() })).collect();
-    crate::print_table_sparing(PENDING_HEADERS, &rows, PENDING_SPARE, |_, _| color::PLAIN);
-    ui::footer(&format!("{} waiting. telepy admin users approve <name> lets one in; decline <name> turns it down.", if waiting.len() == 1 { "1 sign-up".to_string() } else { format!("{} sign-ups", waiting.len()) }));
+    crate::print_table_sparing(&pending_headers(), &rows, &pending_spare(), |_, _| color::PLAIN);
+    ui::footer(&tr!("{} waiting. telepy admin users approve <name> lets one in; decline <name> turns it down.", ui::count(waiting.len(), noun::SIGN_UP)));
     Ok(0)
 }
 
 /// 一條設定 / 重設連結：說它到什麼時候、Telepy 不寄信，畫 QR code，連結本身印在標準輸出（腳本可以接）。
 /// A setup / reset link: until when, that Telepy doesn't email it, the QR code, and the link itself on stdout.
-fn show_link(api: &Api, link: &Value, whose: &str, purpose: &str, secs: i64, no_qr: bool) {
+fn show_link(api: &Api, link: &Value, whose: &str, reset: bool, secs: i64, no_qr: bool) {
     let url = match link.get("url").and_then(Value::as_str) {
         Some(u) if !u.is_empty() => u.to_string(),
         _ => format!("{}{}", api.server, str_of(link, "path")),
     };
     // 「還有多久」用選的效期說（相對時間往下取整，3 天的連結會變成「2 天後」）。/ Said with the chosen lifetime (relative time rounds down: a 3-day link would read "in 2 days").
-    let until = link.get("expires_at").and_then(Value::as_str).map(|at| format!(" (until {})", local_time(at))).unwrap_or_default();
-    ui::tell(color::PLAIN, &format!("The {purpose} link works once, for {}{until}. Telepy doesn't email it: send it to {whose} yourself, privately, since whoever opens it chooses the password.", lifetime_words(secs)));
+    let life = lifetime_words(secs);
+    let said = match (reset, link.get("expires_at").and_then(Value::as_str).map(local_time)) {
+        (false, Some(until)) => tr!("The setup link works once, for {life} (until {until}). Telepy doesn't email it: send it to {whose} yourself, privately, since whoever opens it chooses the password."),
+        (false, None) => tr!("The setup link works once, for {life}. Telepy doesn't email it: send it to {whose} yourself, privately, since whoever opens it chooses the password."),
+        (true, Some(until)) => tr!("The reset link works once, for {life} (until {until}). Telepy doesn't email it: send it to {whose} yourself, privately, since whoever opens it chooses the password."),
+        (true, None) => tr!("The reset link works once, for {life}. Telepy doesn't email it: send it to {whose} yourself, privately, since whoever opens it chooses the password."),
+    };
+    ui::tell(color::PLAIN, &said);
     if !no_qr && account::draw_qr(&url) {
-        ui::hint("Or let them scan the QR code above with their phone.");
+        ui::hint(ts!("Or let them scan the QR code above with their phone."));
     }
     outln!("{}", ui::linked_out(&url));
 }
@@ -494,10 +556,11 @@ fn create(api: &Api, a: &CreateArgs) -> Result<i32> {
     let (_, methods) = administrator(api)?;
     let list = users(api)?;
     if let Some(u) = list.iter().find(|u| str_of(u, "username") == a.name) {
-        bail!(match waiting_for(u) {
-            "approval" => format!("{} is waiting for approval under that name: telepy admin users approve {}.", a.name, a.name),
-            "declined" => format!("The name {} belongs to a declined sign-up for a few more days.", a.name),
-            _ => format!("There is already an account called {}.", a.name),
+        let name = &a.name;
+        bail!(match waiting(u) {
+            Waiting::Approval => tr!("{name} is waiting for approval under that name: telepy admin users approve {name}."),
+            Waiting::Declined => tr!("The name {name} belongs to a declined sign-up for a few more days."),
+            _ => tr!("There is already an account called {name}."),
         });
     }
     let mut body = json!({ "username": a.name, "is_superuser": a.admin, "roles": a.roles, "groups": a.groups });
@@ -516,18 +579,22 @@ fn create(api: &Api, a: &CreateArgs) -> Result<i32> {
     }
     let res = with_code(api, Method::POST, "/api/user/users", body, &methods, &a.name)?;
     let tail = joins(a.admin, &a.roles, &a.groups);
-    let tail = if tail.is_empty() { String::new() } else { format!(" ({tail})") };
+    let name = &a.name;
     if a.google {
         let email = a.email.as_deref().unwrap_or("");
-        ui::say(Mark::Ok, &format!("Created the account {}{tail}. It is linked to the Google account {email} at their first Google sign-in.", a.name));
-        ui::hint(&format!("Telepy doesn't email them: tell them to sign in with Google at {}.", api.server));
+        ui::say(Mark::Ok, &if tail.is_empty() {
+            tr!("Created the account {name}. It is linked to the Google account {email} at their first Google sign-in.")
+        } else {
+            tr!("Created the account {name} ({tail}). It is linked to the Google account {email} at their first Google sign-in.")
+        });
+        ui::hint(&tr!("Telepy doesn't email them: tell them to sign in with Google at {}.", api.server));
     } else if let Some(pw) = temporary {
-        ui::say(Mark::Ok, &format!("Created the account {}{tail} with a temporary password, shown once below.", a.name));
+        ui::say(Mark::Ok, &if tail.is_empty() { tr!("Created the account {name} with a temporary password, shown once below.") } else { tr!("Created the account {name} ({tail}) with a temporary password, shown once below.") });
         outln!("{pw}");
-        ui::hint(&format!("Give it to {} privately. They choose their own password at their first sign-in.{}", a.name, works_until(&res, "temporary_expires_at")));
+        ui::hint(&tr!("Give it to {name} privately. They choose their own password at their first sign-in.{}", works_until(&res, "temporary_expires_at")));
     } else {
-        ui::say(Mark::Ok, &format!("Created the account {}{tail}.", a.name));
-        show_link(api, res.get("link").unwrap_or(&Value::Null), &a.name, "setup", expiry_secs(a.expires.as_deref()), a.no_qr);
+        ui::say(Mark::Ok, &if tail.is_empty() { tr!("Created the account {name}.") } else { tr!("Created the account {name} ({tail}).") });
+        show_link(api, res.get("link").unwrap_or(&Value::Null), &a.name, false, expiry_secs(a.expires.as_deref()), a.no_qr);
     }
     Ok(0)
 }
@@ -537,51 +604,56 @@ fn reset_password(api: &Api, a: &ResetArgs) -> Result<i32> {
     account::need_terminal("admin users reset-password")?;
     let (me, methods) = administrator(api)?;
     if me == a.name {
-        bail!("That's your own account: change your password with telepy password.");
+        bail!(ts!("That's your own account: change your password with telepy password."));
     }
     let target = find(&users(api)?, &a.name)?;
-    let id = target.get("id").and_then(Value::as_i64).ok_or_else(|| anyhow!("Telepy's answer had no id for {}.", a.name))?;
+    let id = target.get("id").and_then(Value::as_i64).ok_or_else(|| anyhow!(tr!("Telepy's answer had no id for {}.", a.name)))?;
     // 由身分提供者管的帳號：Telepy 不給它密碼（不必白問一個碼）。/ Managed elsewhere: no password from Telepy (no code wasted).
-    let state = ui::wait("Reading the account", || api.get(&format!("/api/user/users/{id}/password"))).map_err(|e| explain(e, &a.name))?;
+    let state = ui::wait(ts!("Reading the account"), || api.get(&format!("/api/user/users/{id}/password"))).map_err(|e| explain(e, &a.name))?;
     if let Some(m) = state.get("managed_by").filter(|m| m.is_object()) {
         return Err(anyhow!(refusal(400, &json!({"code": "password_managed_elsewhere", "provider": m["provider"]}), &a.name).unwrap_or_default()));
     }
     if a.temporary {
-        ui::say(Mark::Warn, &format!("A temporary password removes {0}'s two-step sign-in (authenticator app, passkeys, recovery codes), signs out every browser signed in as {0} and cancels a reset link. At the next sign-in they choose their own password, and set two-step sign-in up again if they had it.", a.name));
+        ui::say(Mark::Warn, &tr!("A temporary password removes {0}'s two-step sign-in (authenticator app, passkeys, recovery codes), signs out every browser signed in as {0} and cancels a reset link. At the next sign-in they choose their own password, and set two-step sign-in up again if they had it.", a.name));
         let pw = generate_password(&a.name, os_pick);
         let res = with_code(api, Method::POST, &format!("/api/user/users/{id}/temporary-password"), json!({ "password": pw }), &methods, &a.name)?;
-        ui::say(Mark::Ok, &format!("{} has a temporary password now, shown once below.", a.name));
+        ui::say(Mark::Ok, &tr!("{} has a temporary password now, shown once below.", a.name));
         outln!("{pw}");
         let mut facts = Vec::new();
         if res.get("factors_removed").and_then(Value::as_bool).unwrap_or(false) {
-            facts.push("their two-step sign-in was removed".to_string());
+            facts.push(ts!("their two-step sign-in was removed").to_string());
         }
         match res.get("signed_out").and_then(Value::as_u64).unwrap_or(0) {
             0 => {}
-            1 => facts.push("1 browser was signed out".into()),
-            n => facts.push(format!("{n} browsers were signed out")),
+            1 => facts.push(ts!("1 browser was signed out").into()),
+            n => facts.push(tr!("{n} browsers were signed out")),
         }
-        let facts = if facts.is_empty() { String::new() } else { format!(" ({})", facts.join("; ")) };
-        ui::hint(&format!("Give it to {} privately{facts}.{}", a.name, works_until(&res, "expires_at")));
+        let (name, until) = (&a.name, works_until(&res, "expires_at"));
+        ui::hint(&if facts.is_empty() {
+            tr!("Give it to {name} privately.{until}")
+        } else {
+            tr!("Give it to {name} privately ({}).{until}", facts.join(ts!("; ")))
+        });
         if let Some(note) = not_usable_yet(&target, &a.name) {
             ui::say(Mark::Warn, &note);
         }
         return Ok(0);
     }
     if a.keep_sign_ins {
-        ui::say(Mark::Ok, &format!("A reset link for {0}: they choose the new password; their two-step sign-in stays, and so do the browsers signed in as {0} (--keep-sign-ins).", a.name));
+        ui::say(Mark::Ok, &tr!("A reset link for {0}: they choose the new password; their two-step sign-in stays, and so do the browsers signed in as {0} (--keep-sign-ins).", a.name));
     } else {
-        ui::say(Mark::Warn, &format!("A reset link for {0}: they choose the new password and their two-step sign-in stays. Every browser signed in as {0} is signed out now; --keep-sign-ins keeps them.", a.name));
+        ui::say(Mark::Warn, &tr!("A reset link for {0}: they choose the new password and their two-step sign-in stays. Every browser signed in as {0} is signed out now; --keep-sign-ins keeps them.", a.name));
     }
     let body = json!({ "expires_in": expiry_secs(a.expires.as_deref()), "sign_out": !a.keep_sign_ins });
     let res = with_code(api, Method::POST, &format!("/api/user/users/{id}/password-link"), body, &methods, &a.name)?;
-    let out = match res.get("signed_out").and_then(Value::as_u64).unwrap_or(0) {
-        0 => String::new(),
-        1 => " 1 browser was signed out.".into(),
-        n => format!(" {n} browsers were signed out."),
+    let name = &a.name;
+    let made = match res.get("signed_out").and_then(Value::as_u64).unwrap_or(0) {
+        0 => tr!("Made a reset link for {name}."),
+        1 => tr!("Made a reset link for {name}. 1 browser was signed out."),
+        n => tr!("Made a reset link for {name}. {n} browsers were signed out."),
     };
-    ui::say(Mark::Ok, &format!("Made a reset link for {}.{out}", a.name));
-    show_link(api, &res, &a.name, "reset", expiry_secs(a.expires.as_deref()), a.no_qr);
+    ui::say(Mark::Ok, &made);
+    show_link(api, &res, &a.name, true, expiry_secs(a.expires.as_deref()), a.no_qr);
     if let Some(note) = not_usable_yet(&target, &a.name) {
         ui::say(Mark::Warn, &note);
     }
@@ -591,11 +663,11 @@ fn reset_password(api: &Api, a: &ResetArgs) -> Result<i32> {
 /// 等著核准的那一筆（名稱完全相同）。/ The waiting sign-up of that exact name.
 fn waiting_sign_up(api: &Api, name: &str) -> Result<i64> {
     let list = users(api)?;
-    let u = list.iter().find(|u| str_of(u, "username") == name).ok_or_else(|| anyhow!("Nobody signed up as {name}. telepy admin users ls --pending lists the sign-ups waiting."))?;
-    match waiting_for(u) {
-        "approval" => u.get("id").and_then(Value::as_i64).ok_or_else(|| anyhow!("Telepy's answer had no id for {name}.")),
-        "declined" => bail!("{name}'s sign-up was already declined; the account goes in a few days."),
-        _ => bail!("{name} isn't waiting for approval: it is an account already."),
+    let u = list.iter().find(|u| str_of(u, "username") == name).ok_or_else(|| anyhow!(tr!("Nobody signed up as {name}. telepy admin users ls --pending lists the sign-ups waiting.")))?;
+    match waiting(u) {
+        Waiting::Approval => u.get("id").and_then(Value::as_i64).ok_or_else(|| anyhow!(tr!("Telepy's answer had no id for {name}."))),
+        Waiting::Declined => bail!(tr!("{name}'s sign-up was already declined; the account goes in a few days.")),
+        _ => bail!(tr!("{name} isn't waiting for approval: it is an account already.")),
     }
 }
 
@@ -616,13 +688,13 @@ fn waiting_rows(waiting: &[Value], now: i64) -> Vec<crate::pick::Row> {
 /// Nobody named: one of the sign-ups waiting is picked; with none waiting that is said, and nothing was done. Returns the
 /// name and prints the full command.
 fn pick_sign_up(api: &Api, word: &'static str) -> Result<String> {
-    let v = ui::wait("Reading the sign-ups", || api.get("/api/user/registrations")).map_err(|e| explain(e, ""))?;
+    let v = ui::wait(ts!("Reading the sign-ups"), || api.get("/api/user/registrations")).map_err(|e| explain(e, ""))?;
     let waiting: Vec<Value> = v.get("registrations").and_then(Value::as_array).map(|a| a.iter().filter(|r| r["status"] == "pending").cloned().collect()).unwrap_or_default();
     if waiting.is_empty() {
-        bail!("No sign-ups are waiting for approval.");
+        bail!(ts!("No sign-ups are waiting for approval."));
     }
-    let title = if word == "approve" { "Choose a sign-up to approve" } else { "Choose a sign-up to decline" };
-    let at = crate::cmd::choose::one_of(title, word, crate::lang::noun::SIGN_UP, &["NAME", "METHOD", "EMAIL", "NOTE", "WHEN", "FROM"], waiting_rows(&waiting, now()))?;
+    let (title, enter) = if word == "approve" { (ts!("Choose a sign-up to approve"), ts!("approve")) } else { (ts!("Choose a sign-up to decline"), ts!("decline")) };
+    let at = crate::cmd::choose::one_of(title, enter, noun::SIGN_UP, &[ts!("NAME"), lang::means("METHOD", ts!("SIGNS IN WITH")), ts!("EMAIL"), ts!("NOTE"), ts!("WHEN"), ts!("FROM")], waiting_rows(&waiting, now()))?;
     let name = waiting.get(at).map(|r| str_of(r, "username").to_string()).ok_or(crate::pick::Cancelled)?;
     crate::cmd::choose::say(&["admin", "users", word], None, std::slice::from_ref(&name));
     Ok(name)
@@ -641,8 +713,7 @@ fn approve(api: &Api, a: &ApproveArgs) -> Result<i32> {
     let body = json!({ "roles": a.roles, "groups": a.groups, "is_superuser": a.admin });
     with_code(api, Method::POST, &format!("/api/user/registrations/{id}/approve"), body, &methods, &name)?;
     let tail = joins(a.admin, &a.roles, &a.groups);
-    let tail = if tail.is_empty() { String::new() } else { format!(" ({tail})") };
-    ui::say(Mark::Ok, &format!("Approved {name}{tail}: they can sign in now."));
+    ui::say(Mark::Ok, &if tail.is_empty() { tr!("Approved {name}: they can sign in now.") } else { tr!("Approved {name} ({tail}): they can sign in now.") });
     Ok(0)
 }
 
@@ -653,7 +724,7 @@ fn decline(api: &Api, a: &DeclineArgs) -> Result<i32> {
     no_token(api)?;
     let reason = a.reason.as_deref().unwrap_or("").trim().to_string();
     if reason.chars().count() > REASON_MAX {
-        bail!("Keep --reason under {REASON_MAX} characters.");
+        bail!(tr!("Keep --reason under {REASON_MAX} characters."));
     }
     account::need_terminal("admin users decline")?;
     let (_, methods) = administrator(api)?;
@@ -663,8 +734,8 @@ fn decline(api: &Api, a: &DeclineArgs) -> Result<i32> {
     };
     let id = waiting_sign_up(api, &name)?;
     with_code(api, Method::POST, &format!("/api/user/registrations/{id}/decline"), json!({ "reason": reason }), &methods, &name)?;
-    ui::say(Mark::Ok, &format!("Declined {name}'s sign-up."));
-    ui::hint("The account is deleted in 7 days; until then nobody can sign up with that name.");
+    ui::say(Mark::Ok, &tr!("Declined {name}'s sign-up."));
+    ui::hint(ts!("The account is deleted in 7 days; until then nobody can sign up with that name."));
     Ok(0)
 }
 
@@ -757,8 +828,8 @@ mod tests {
         assert_eq!(rows[2][6], "Google sign-in");
         assert_eq!((rows[3][3].as_str(), rows[3][6].as_str()), ("no", "approval"));
         assert_eq!(rows[4][6], "declined");
-        assert!(rows.iter().all(|r| r.len() == USER_HEADERS.len()));
-        assert!(USER_SPARE.iter().all(|s| USER_HEADERS.contains(s)));
+        assert!(rows.iter().all(|r| r.len() == user_headers().len()));
+        assert!(user_spare().iter().all(|s| user_headers().contains(s)));
         assert_eq!(users_footer(&sample()), "5 accounts, 1 administrator, 1 waiting for approval (telepy admin users ls --pending)");
         assert_eq!(users_footer(&sample()[..1]), "1 account, 1 administrator");
     }
@@ -772,7 +843,7 @@ mod tests {
         let rows = waiting_rows(std::slice::from_ref(&r), now);
         assert_eq!((rows[0].name.as_str(), rows[0].cells.iter().map(|c| c.text.as_str()).collect::<Vec<_>>()), ("carol", vec!["password", "", "from ops", "2 hours ago", "203.0.113.7"]));
         assert_eq!(rows[0].words, ["password", "", "from ops", "2 hours ago", "203.0.113.7"]);
-        assert!(PENDING_SPARE.iter().all(|s| PENDING_HEADERS.contains(s)));
+        assert!(pending_spare().iter().all(|s| pending_headers().contains(s)));
     }
 
     #[test]

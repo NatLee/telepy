@@ -47,12 +47,12 @@ struct Me {
 /// must be told from not visible, which a credential limited to some tunnels can't do.
 fn me(api: &Api, strict: bool) -> Result<Me> {
     let p = api.get("/api/auth/user/profile")?;
-    let id = p.at("id").as_i64().ok_or_else(|| anyhow!("Telepy's answer about your account has no id; try again, or update telepy (`telepy update`)."))?;
+    let id = p.at("id").as_i64().ok_or_else(|| anyhow!(ts!("Telepy's answer about your account has no id; try again, or update telepy (`telepy update`).")))?;
     if strict && p.at("credential").at("tunnel_ids").is_array() {
-        bail!(
+        bail!(ts!(
             "This sign-in is limited to some tunnels, so Telepy can't tell a deleted tunnel from one outside the limit, and telepy won't keep a file it might empty by mistake.\n\
              Sign in without a tunnel limit (`telepy login`), or write the blocks into a file of your own: telepy config install <tunnel> --file ~/.ssh/config"
-        );
+        ));
     }
     Ok(Me { id, username: p.at("username").as_str().unwrap_or_default().to_string() })
 }
@@ -79,12 +79,12 @@ fn load(text: &str, path: &Path, server: &str, user_id: i64) -> Result<Option<ma
     let shown = crate::tilde(path);
     let p = match managed::parse(text) {
         Ok(p) => p,
-        Err(managed::Unreadable::NotManaged) => bail!("{shown} wasn't written by telepy; move it elsewhere and run this again."),
-        Err(managed::Unreadable::Newer(v)) => bail!("{shown} was written by a newer telepy (format {v}); run `telepy update` first."),
-        Err(managed::Unreadable::Broken(why)) => bail!("{shown} has a damaged header ({why}); move it elsewhere and run `telepy config install` again."),
+        Err(managed::Unreadable::NotManaged) => bail!(tr!("{shown} wasn't written by telepy; move it elsewhere and run this again.")),
+        Err(managed::Unreadable::Newer(v)) => bail!(tr!("{shown} was written by a newer telepy (format {v}); run `telepy update` first.")),
+        Err(managed::Unreadable::Broken(why)) => bail!(tr!("{shown} has a damaged header ({why}); move it elsewhere and run `telepy config install` again.")),
     };
     if p.header.server != server || p.header.user_id != user_id {
-        bail!("{shown} belongs to user {} on {}, not to this sign-in; move it elsewhere and run this again.", p.header.user_id, p.header.server);
+        bail!(tr!("{shown} belongs to user {} on {}, not to this sign-in; move it elsewhere and run this again.", p.header.user_id, p.header.server));
     }
     let mut p = p;
     // `# alias` 那一行之前寫的檔：從內容推回 S。/ A file from before the `# alias` line: S from its blocks.
@@ -100,17 +100,17 @@ fn load(text: &str, path: &Path, server: &str, user_id: i64) -> Result<Option<ma
 fn edited(path: &Path, check: bool) -> Result<Option<i32>> {
     let shown = crate::tilde(path);
     if check {
-        ui::say(ui::Mark::Warn, &format!("{shown} was edited by hand, so telepy leaves it as it is."));
-        ui::hint("Run `telepy config update` in a terminal to replace it (your version is kept as .bak), and put your own settings in ~/.ssh/config.");
+        ui::say(ui::Mark::Warn, &tr!("{shown} was edited by hand, so telepy leaves it as it is."));
+        ui::hint(ts!("Run `telepy config update` in a terminal to replace it (your version is kept as .bak), and put your own settings in ~/.ssh/config."));
         return Ok(Some(2));
     }
-    match crate::ask(&format!("\n{shown} was edited by hand. Replace it? Your version is kept as {} [y/N] ", crate::tilde(&backup_of(path)))).as_deref() {
+    match crate::ask(&tr!("\n{shown} was edited by hand. Replace it? Your version is kept as {} [y/N] ", crate::tilde(&backup_of(path)))).as_deref() {
         Some("y") | Some("yes") => Ok(None),
         Some(_) => {
-            eoutln!("Nothing was changed.");
+            eoutln!("{}", ts!("Nothing was changed."));
             Ok(Some(1))
         }
-        None => bail!("{shown} was edited by hand, so it was left as it is. Run this in a terminal to replace it (your version is kept as .bak), or move your settings to ~/.ssh/config and delete the file."),
+        None => bail!(tr!("{shown} was edited by hand, so it was left as it is. Run this in a terminal to replace it (your version is kept as .bak), or move your settings to ~/.ssh/config and delete the file.")),
     }
 }
 
@@ -120,7 +120,7 @@ fn other_files(dir: &Path, mine: &Path) -> Result<Vec<(PathBuf, String)>> {
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => bail!("can't list {}: {e}; nothing was changed", crate::tilde(dir)),
+        Err(e) => bail!(tr!("can't list {}: {e}; nothing was changed\n  Check that you may read that folder.", crate::tilde(dir))),
     };
     let mut out = Vec::new();
     for e in entries.flatten() {
@@ -210,6 +210,16 @@ fn pattern_matches(pattern: &Path, target: &Path) -> bool {
     let a = parts(pattern);
     let b = parts(target);
     a.len() == b.len() && a.iter().zip(&b).all(|(p, t)| managed::glob(p, t))
+}
+
+/// 寫好之後說它們怎麼連到 Telepy（與 [`crate::way_in`] 同樣的三種連法，各一整句）。/ How the hosts written reach
+/// Telepy (the three ways of [`crate::way_in`], a whole sentence each).
+fn reach_said(via: &str) -> &'static str {
+    match via {
+        "web" => ts!("They reach Telepy only through its web port (carried by telepy)."),
+        "ssh" => ts!("They reach Telepy only on its SSH port."),
+        _ => ts!("They reach Telepy on its SSH port, and through its web port when that doesn't answer (carried by telepy)."),
+    }
 }
 
 /// `config` 引進來的每個檔（往下最多 8 層）。`skip_main` = 不跟著回到 `~/.ssh/config`（主流程從它出發）。`ours` 的
@@ -321,7 +331,7 @@ fn expand_all(path: &Path) -> Result<Vec<PathBuf>> {
             match std::fs::read_dir(dir) {
                 Ok(entries) => next.extend(entries.flatten().map(|e| e.path()).filter(|e| e.file_name().is_some_and(|n| managed::glob(&text, &n.to_string_lossy())))),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.kind() == std::io::ErrorKind::NotADirectory => {}
-                Err(e) => bail!("can't list {}: {e}; nothing was changed", crate::tilde(dir)),
+                Err(e) => bail!(tr!("can't list {}: {e}; nothing was changed\n  Check that you may read that folder.", crate::tilde(dir))),
             }
         }
         next.sort();
@@ -334,7 +344,7 @@ fn expand_all(path: &Path) -> Result<Vec<PathBuf>> {
 /// read at first = something else is changing it, so stop.
 fn unchanged(path: &Path, was: &str) -> Result<()> {
     if crate::read_or_empty(path)? != was {
-        bail!("{} changed while telepy was working; nothing more was written. Run this again.", crate::tilde(path));
+        bail!(tr!("{} changed while telepy was working; nothing more was written. Run this again.", crate::tilde(path)));
     }
     Ok(())
 }
@@ -383,20 +393,20 @@ fn delete_with_backup(path: &Path, was: &str) -> Result<()> {
 /// 一個變化給人看的一句。/ One change as a phrase for people.
 fn describe(c: &Change, visible: &HashMap<i64, String>, excluded: &[(i64, String)], skipped: &[String], older: &[String]) -> (String, String) {
     match c {
-        Change::Added(a) => (a.clone(), "added".into()),
-        Change::Changed(a) => (a.clone(), "changed".into()),
-        Change::Renamed(from, to) => (to.clone(), format!("renamed from {from}")),
-        Change::Server => ("Telepy".into(), "the way to Telepy changed".into()),
+        Change::Added(a) => (a.clone(), ts!("added").into()),
+        Change::Changed(a) => (a.clone(), ts!("changed").into()),
+        Change::Renamed(from, to) => (to.clone(), tr!("renamed from {from}")),
+        Change::Server => ("Telepy".into(), ts!("the way to Telepy changed").into()),
         Change::Removed(a, id) => {
             let why = if older.contains(a) {
-                "left to the older host of the same name in ~/.ssh/telepy.conf or ~/.ssh/config".to_string()
+                ts!("left to the older host of the same name in ~/.ssh/telepy.conf or ~/.ssh/config").to_string()
             } else if skipped.contains(a) {
-                "removed: the name is taken elsewhere".to_string()
+                ts!("removed: the name is taken elsewhere").to_string()
             } else {
                 match id {
-                    Some(id) if excluded.iter().any(|(x, _)| x == id) => "removed with telepy config remove".into(),
-                    Some(id) if visible.contains_key(id) => "removed: that account is no longer yours".into(),
-                    _ => "removed: the tunnel is gone, or no longer shared with you".into(),
+                    Some(id) if excluded.iter().any(|(x, _)| x == id) => ts!("removed with telepy config remove").into(),
+                    Some(id) if visible.contains_key(id) => ts!("removed: that account is no longer yours").into(),
+                    _ => ts!("removed: the tunnel is gone, or no longer shared with you").into(),
                 }
             };
             (a.clone(), why)
@@ -431,35 +441,34 @@ struct Answer {
 /// server block whenever there are devices, and with a server alias every device telling its tunnel. Missing any of
 /// these, it must not overwrite a file.
 fn answer(cfg: &Value, name: &str, id: i64, all_accounts: bool) -> Result<Answer> {
-    let broken = |what: &str| anyhow!("Telepy's answer for {name} {what}; nothing was changed. Try again, or update telepy (`telepy update`).");
     if !cfg.is_object() || !cfg.at("config").is_string() {
-        return Err(broken("is not an ssh config"));
+        return Err(anyhow!(tr!("Telepy's answer for {name} is not an ssh config; nothing was changed. Try again, or update telepy (`telepy update`).")));
     }
     // 推理要用到的欄位一定要在：沒有帳號清單的回答分不出「沒有帳號」與「少了一段」。/ The fields the reasoning
     // uses must be there: without the account list "no accounts" can't be told from "a part missing".
     if !cfg.at("usernames").is_array() {
-        return Err(broken("has no account list"));
+        return Err(anyhow!(tr!("Telepy's answer for {name} has no account list; nothing was changed. Try again, or update telepy (`telepy update`).")));
     }
     let server = sshcfg::server_alias(cfg).to_string();
     let alias = cfg.at("server").at("alias").as_str().filter(|a| !a.is_empty()).map(str::to_string);
     let (gateways, devices): (Vec<sshcfg::Stanza>, Vec<sshcfg::Stanza>) = sshcfg::server_stanzas(cfg).into_iter().partition(|s| s.alias == server);
     let listed: Vec<&str> = cfg.at("hosts").as_array().map(|hs| hs.iter().filter_map(|h| h.at("alias").as_str()).collect()).unwrap_or_default();
     if let Some(a) = listed.iter().find(|a| !devices.iter().any(|d| d.alias == **a)) {
-        return Err(broken(&format!("lists {a} but has no block for it")));
+        return Err(anyhow!(tr!("Telepy's answer for {name} lists {a} but has no block for it; nothing was changed. Try again, or update telepy (`telepy update`).")));
     }
     if !devices.is_empty() && gateways.is_empty() {
-        return Err(broken("has no block for the server itself"));
+        return Err(anyhow!(tr!("Telepy's answer for {name} has no block for the server itself; nothing was changed. Try again, or update telepy (`telepy update`).")));
     }
     if let Some(s) = &alias {
         if let Some(d) = devices.iter().find(|d| managed::tunnel_in(&d.options, s) != Some(id)) {
-            return Err(broken(&format!("has a block for {} that isn't this tunnel's", d.alias)));
+            return Err(anyhow!(tr!("Telepy's answer for {name} has a block for {} that isn't this tunnel's; nothing was changed. Try again, or update telepy (`telepy update`).", d.alias)));
         }
     }
     // 有你能用的帳號（而且要的是全部帳號），卻一個裝置區塊都沒有：不完整，不是「沒有」。/ Accounts you can use (all of
     // them wanted) but not one device block: incomplete, not "none".
     let usable = cfg.at("usernames").as_array().is_some_and(|u| !u.is_empty());
     if all_accounts && usable && devices.is_empty() {
-        return Err(broken("lists accounts but no block for any of them"));
+        return Err(anyhow!(tr!("Telepy's answer for {name} lists accounts but no block for any of them; nothing was changed. Try again, or update telepy (`telepy update`).")));
     }
     let known = crate::s(cfg, "known_hosts").lines().filter(|l| !l.trim().is_empty()).map(str::to_string).collect();
     Ok(Answer { server, alias, gateway: gateways.into_iter().next(), devices, known, carrier: crate::carrier_target(cfg) })
@@ -497,8 +506,8 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
         }
         (Run::Update { .. }, None) => {
             let old = sshcfg::marked(&crate::read_or_empty(&f.conf)?).len();
-            ui::say(ui::Mark::Warn, &format!("Nothing to update: telepy hasn't put this server's hosts in {} yet.", crate::tilde(&f.path)));
-            ui::hint(if old > 0 { "Run `telepy config install --all`: it takes over the blocks in ~/.ssh/telepy.conf after asking." } else { "Run `telepy config install --all` (or name the tunnels) first." });
+            ui::say(ui::Mark::Warn, &tr!("Nothing to update: telepy hasn't put this server's hosts in {} yet.", crate::tilde(&f.path)));
+            ui::hint(if old > 0 { ts!("Run `telepy config install --all`: it takes over the blocks in ~/.ssh/telepy.conf after asking.") } else { ts!("Run `telepy config install --all` (or name the tunnels) first.") });
             return Ok(if check { 2 } else { 1 });
         }
     };
@@ -506,7 +515,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
     let d = crate::dashboard(api)?;
     // 清單裡少了 id 的一筆不能當成「不在了」：它的主機會被拿掉。/ An entry without an id is not "gone": its hosts would leave.
     if let Some(t) = d.tunnels.iter().find(|t| t.at("id").as_i64().is_none()) {
-        bail!("Telepy's tunnel list has an entry without an id ({}); nothing was changed. Try again, or update telepy (`telepy update`).", crate::name_of(t));
+        bail!(tr!("Telepy's tunnel list has an entry without an id ({}); nothing was changed. Try again, or update telepy (`telepy update`).", crate::name_of(t)));
     }
     let visible: HashMap<i64, String> = d.tunnels.iter().filter_map(|t| Some((t.at("id").as_i64()?, crate::name_of(t).to_string()))).collect();
 
@@ -524,18 +533,18 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
                 ticked = Vec::new();
             } else {
                 if !pick::may_ask(false) {
-                    bail!("Name the tunnels to install, or pass --all.");
+                    bail!(ts!("Name the tunnels to install, or pass --all."));
                 }
                 if visible.is_empty() {
-                    bail!("There are no tunnels you can use.");
+                    bail!(ts!("There are no tunnels you can use."));
                 }
                 // 只裝了幾個帳號的（`box@root`）不算裝好了：勾它就是全部帳號。/ One installed for some accounts only (`box@root`) isn't done: ticking it means all its accounts.
                 let partly: Vec<i64> = header.tunnels.iter().filter(|e| e.accounts != Accounts::All).map(|e| e.id).collect();
                 let within = |id: &i64| if header.all { !header.excluded.iter().any(|(x, _)| x == id) } else { header.tunnels.iter().any(|e| e.id == *id) };
                 let have: Vec<i64> = visible.keys().copied().filter(|id| within(id) && !partly.contains(id)).collect();
                 if visible.keys().all(|id| have.contains(id)) {
-                    ui::say(ui::Mark::Ok, &format!("Every tunnel you can use is already in {}.", crate::tilde(&f.path)));
-                    ui::hint("`telepy config update` brings it up to date with Telepy.");
+                    ui::say(ui::Mark::Ok, &tr!("Every tunnel you can use is already in {}.", crate::tilde(&f.path)));
+                    ui::hint(ts!("`telepy config update` brings it up to date with Telepy."));
                     return Ok(0);
                 }
                 ticked = choose::tunnels_to_install(&d, &have, &partly)?;
@@ -555,13 +564,13 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
         for raw in tunnels {
             let (t, account) = crate::resolve(&d.tunnels, raw)?;
             let name = crate::name_of(&t).to_string();
-            let id = t.at("id").as_i64().ok_or_else(|| anyhow!("Telepy's tunnel list has an entry without an id ({name}); nothing was changed."))?;
+            let id = t.at("id").as_i64().ok_or_else(|| anyhow!(tr!("Telepy's tunnel list has an entry without an id ({name}); nothing was changed.")))?;
             let accounts = match account {
                 None => Accounts::All,
                 Some(acc) => {
                     let cfg = api.get(&format!("/tunnels/server/config/{id}"))?;
                     let uid = cfg.at("usernames").as_array().and_then(|list| list.iter().find(|u| u.at("username").as_str() == Some(acc.as_str()))).and_then(|u| u.at("id").as_i64());
-                    let uid = uid.ok_or_else(|| anyhow!("{name} has no account {acc} you can use."))?;
+                    let uid = uid.ok_or_else(|| anyhow!(tr!("{name} has no account {acc} you can use.")))?;
                     match header.tunnels.iter().find(|e| e.id == id).map(|e| e.accounts.clone()) {
                         Some(Accounts::Ids(mut ids)) => {
                             if !ids.contains(&uid) {
@@ -609,11 +618,11 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
     for e in &selected {
         let cfg = api.get(&format!("/tunnels/server/config/{}{}", e.id, e.accounts.query()))?;
         if let Accounts::Ids(ids) = &e.accounts {
-            let hosts = cfg.at("hosts").as_array().ok_or_else(|| anyhow!("This Telepy server is too old to keep the accounts chosen for {}; update the server, or install the tunnel without @account.", e.name))?;
+            let hosts = cfg.at("hosts").as_array().ok_or_else(|| anyhow!(tr!("This Telepy server is too old to keep the accounts chosen for {}; update the server, or install the tunnel without @account.", e.name)))?;
             let got: Vec<i64> = hosts.iter().filter_map(|h| h.at("username_id").as_i64()).collect();
             let lost = ids.iter().filter(|i| !got.contains(i)).count();
             if lost > 0 {
-                notes.push(format!("{}: {lost} of the accounts chosen for it are no longer yours", e.name));
+                notes.push(tr!("{}: {lost} of the accounts chosen for it are no longer yours.", e.name));
             }
         }
         answers.push((e.clone(), answer(&cfg, &e.name, e.id, e.accounts == Accounts::All)?));
@@ -634,7 +643,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
     }
     let devices: Vec<(String, sshcfg::Stanza)> = answers.iter().flat_map(|(e, a)| a.devices.iter().map(move |d| (e.name.clone(), d.clone()))).collect();
     if installing && !selected.is_empty() && devices.is_empty() {
-        bail!("None of these tunnels has an account you can use.");
+        bail!(ts!("None of these tunnels has an account you can use."));
     }
     let wants: Vec<managed::Want> = devices
         .iter()
@@ -649,7 +658,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
         // 一條都沒有：沒有伺服器區塊，連法無從談起。/ None at all: no server block, nothing to carry.
         _ if gateway.is_empty() => false,
         ("ssh", _) => false,
-        ("web", None) => bail!("This Telepy server is too old to be reached through its web port; leave out --via web."),
+        ("web", None) => bail!(ts!("This Telepy server is too old to be reached through its web port; leave out --via web.")),
         (_, None) => false,
         (_, Some((url, tcp))) => {
             let cmd = crate::proxy_for(&crate::exe_for_config()?, &url, tcp.as_deref(), &header.via, &api.server);
@@ -708,18 +717,18 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
         let listed: Vec<String> = older
             .iter()
             .map(|h| match h.role {
-                managed::Role::Device { tunnel, .. } if !visible.contains_key(&tunnel) => format!("{} (gone from Telepy)", h.alias),
+                managed::Role::Device { tunnel, .. } if !visible.contains_key(&tunnel) => tr!("{} (gone from Telepy)", h.alias),
                 _ => h.alias.clone(),
             })
             .collect();
         let place = match (older.iter().any(|h| h.file == 2), older.iter().any(|h| h.file == 1)) {
             (true, false) => crate::tilde(&f.conf),
             (false, true) => crate::tilde(&f.config),
-            _ => format!("{} and {}", crate::tilde(&f.conf), crate::tilde(&f.config)),
+            _ => [crate::tilde(&f.conf), crate::tilde(&f.config)].join(ts!(" and ")),
         };
-        let question = format!(
+        let question = tr!(
             "\nOlder Telepy hosts for this server are in {place}: {}.\n  [r] replace them with the new file (hosts it doesn't have stay)\n  [d] delete them all\n  [k] keep them as they are (the same names are left out of the new file)\nChoose (r): ",
-            listed.join(", ")
+            listed.join(ts!(", "))
         );
         match crate::ask(&question).as_deref() {
             Some("") | Some("r") | Some("replace") => Older::Replace,
@@ -727,7 +736,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
             Some("k") | Some("keep") => Older::Keep,
             // 看不懂的回答、或輸入結束（Ctrl-D）：什麼都不動。/ An answer not understood, or the end of input (Ctrl-D): nothing moves.
             Some(other) => {
-                ui::say(ui::Mark::Warn, &format!("\"{other}\" isn't one of r, d or k, so the older hosts are kept."));
+                ui::say(ui::Mark::Warn, &tr!("\"{other}\" isn't one of r, d or k, so the older hosts are kept."));
                 Older::Keep
             }
             None => Older::Keep,
@@ -748,7 +757,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
         match why {
             None => continue,
             Some(managed::Skip::Older) => older_kept_names.push(d.alias.clone()),
-            Some(managed::Skip::Clash(winner)) => clashes.push(format!("{} ({name}; {} has it)", d.alias, devices.get(*winner).map(|(n, _)| n.as_str()).unwrap_or("?"))),
+            Some(managed::Skip::Clash(winner)) => clashes.push(tr!("{} ({name}; {} has it)", d.alias, devices.get(*winner).map(|(n, _)| n.as_str()).unwrap_or("?"))),
             Some(managed::Skip::Taken) => {}
         }
         if !skipped.contains(&d.alias) {
@@ -779,7 +788,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
         .chain(std::iter::once(managed::gateway_alias(&server, &api.server, me.id)))
         .chain((2..100).map(|n: u32| format!("{}-{n}", managed::gateway_alias(&server, &api.server, me.id))))
         .find(|a| !held.contains(a))
-        .ok_or_else(|| anyhow!("Every name tried for this server's block is already used in your ssh config ({server}, {}…); nothing was changed.", managed::gateway_alias(&server, &api.server, me.id)))?;
+        .ok_or_else(|| anyhow!(tr!("Every name tried for this server's block is already used in your ssh config ({server}, {}…); nothing was changed.", managed::gateway_alias(&server, &api.server, me.id))))?;
     let written: Vec<sshcfg::Stanza> = gateway.into_iter().chain(devices.iter().zip(&plan.skip).filter(|(_, s)| s.is_none()).map(|((_, d), _)| d.clone())).collect();
     let written = managed::rehome(&written, &server, &own);
     let hosts: Vec<String> = written.iter().filter(|s| s.alias != own).map(|s| s.alias.clone()).collect();
@@ -790,7 +799,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
     if let (Some(e), false) = (ep.as_ref(), key.is_empty()) {
         let proven = managed::hosts_in(0, &body, &key, Some(e), false);
         if let Some(a) = hosts.iter().find(|a| !proven.iter().any(|h| h.alias == **a && matches!(h.role, managed::Role::Device { .. }))) {
-            bail!("Telepy's answer gave a block for {a} that doesn't go through the server's own block; nothing was changed. Try again, or update telepy (`telepy update`).");
+            bail!(tr!("Telepy's answer gave a block for {a} that doesn't go through the server's own block; nothing was changed. Try again, or update telepy (`telepy update`)."));
         }
     }
     let text = managed::render(&header, &body);
@@ -820,15 +829,15 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
                 "gone": gone,
             }))?;
         } else if !pending {
-            ui::say(ui::Mark::Ok, &format!("{shown} is up to date ({}).", ui::count(hosts.len(), noun::HOST)));
+            ui::say(ui::Mark::Ok, &tr!("{shown} is up to date ({}).", ui::count(hosts.len(), noun::HOST)));
         } else {
-            ui::say(ui::Mark::Warn, &format!("{shown} is out of date:"));
+            ui::say(ui::Mark::Warn, &tr!("{shown} is out of date:"));
             print_changes(&changes, &visible, &header.excluded, &skipped, &older_kept_names);
             if !managed::has_dir_include(&config_text, &home) {
-                ui::hint(&format!("{} doesn't include {}/*.conf yet, so ssh doesn't read the file.", crate::tilde(&f.config), managed::DIR));
+                ui::hint(&tr!("{} doesn't include {}/*.conf yet, so ssh doesn't read the file.", crate::tilde(&f.config), managed::DIR));
             }
             if skipped_older > 0 {
-                ui::hint(&format!("~/.ssh/telepy.conf or ~/.ssh/config still has {} for this server; `telepy config update` in a terminal asks what to do with that.", ui::count(skipped_older, noun::OLDER_HOST)));
+                ui::hint(&tr!("~/.ssh/telepy.conf or ~/.ssh/config still has {} for this server; `telepy config update` in a terminal asks what to do with that.", ui::count(skipped_older, noun::OLDER_HOST)));
             }
         }
         return Ok(if !check || !pending { 0 } else { 1 });
@@ -845,7 +854,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
     // 也不能多出、少了會被讀到的檔（例如等你回答時，`Include conf.d/*.conf` 底下多了一個檔）。/ Nor may a file ssh
     // reads have appeared or gone (say a new file under `Include conf.d/*.conf` while you were answering).
     if include_graph(&format!("{config_text}\nInclude {}/*.conf\n", managed::DIR), &f.ssh, &f.path, true)? != graph_was {
-        bail!("The files your ssh config includes changed while telepy was working; nothing more was written. Run this again.");
+        bail!(ts!("The files your ssh config includes changed while telepy was working; nothing more was written. Run this again."));
     }
     if kh_now != kh_was {
         // ssh 可能剛記下別台裝置的金鑰：寫之前再讀一次、照最新的合併。/ ssh may have just learned another device's key:
@@ -876,43 +885,43 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
         return Ok(0);
     }
     if config_changed && !managed::has_dir_include(&config_text, &home) {
-        ui::say(ui::Mark::Ok, &format!("Added `Include {}/*.conf` at the top of {}, so ssh reads Telepy's hosts before your own `Host *` defaults.", managed::DIR, crate::tilde(&f.config)));
+        ui::say(ui::Mark::Ok, &tr!("Added `Include {}/*.conf` at the top of {}, so ssh reads Telepy's hosts before your own `Host *` defaults.", managed::DIR, crate::tilde(&f.config)));
     }
     if !to_drop.is_empty() {
-        let verb = if action == Older::Delete { "Deleted" } else { "Replaced" };
-        let wheres: Vec<String> = [(conf_changed, &f.conf), (config_changed && dropped_cfg != config_text, &f.config)].iter().filter(|(c, _)| *c).map(|(_, p)| format!("{} (kept as {})", crate::tilde(p), crate::tilde(&backup_of(p)))).collect();
-        ui::say(ui::Mark::Ok, &format!("{verb} {} in {}: {}.", ui::count(to_drop.len(), noun::OLDER_HOST), wheres.join(" and "), to_drop.join(", ")));
+        let wheres: Vec<String> = [(conf_changed, &f.conf), (config_changed && dropped_cfg != config_text, &f.config)].iter().filter(|(c, _)| *c).map(|(_, p)| tr!("{} (kept as {})", crate::tilde(p), crate::tilde(&backup_of(p)))).collect();
+        let (n, wheres, names) = (ui::count(to_drop.len(), noun::OLDER_HOST), wheres.join(ts!(" and ")), to_drop.join(ts!(", ")));
+        ui::say(ui::Mark::Ok, &if action == Older::Delete { tr!("Deleted {n} in {wheres}: {names}.") } else { tr!("Replaced {n} in {wheres}: {names}.") });
     }
     if installing {
-        ui::say(ui::Mark::Ok, &format!("Wrote {} to {shown}: {}. Connect with: ssh {}", ui::count(hosts.len(), noun::HOST), hosts.join(", "), hosts.first().map(String::as_str).unwrap_or("")));
-        ui::say(ui::Mark::Ok, &format!("They reach Telepy {}.", crate::way_in(if carried { &header.via } else { "ssh" })));
+        ui::say(ui::Mark::Ok, &tr!("Wrote {} to {shown}: {}. Connect with: ssh {}", ui::count(hosts.len(), noun::HOST), hosts.join(ts!(", ")), hosts.first().map(String::as_str).unwrap_or("")));
+        ui::say(ui::Mark::Ok, reach_said(if carried { &header.via } else { "ssh" }));
     } else if changes.is_empty() {
-        ui::say(ui::Mark::Ok, &format!("{shown} is up to date ({}).", ui::count(hosts.len(), noun::HOST)));
+        ui::say(ui::Mark::Ok, &tr!("{shown} is up to date ({}).", ui::count(hosts.len(), noun::HOST)));
     } else {
-        ui::say(ui::Mark::Ok, &format!("Updated {shown}:"));
+        ui::say(ui::Mark::Ok, &tr!("Updated {shown}:"));
         print_changes(&changes, &visible, &header.excluded, &skipped, &older_kept_names);
     }
     let older_kept: Vec<&str> = older_kept_names.iter().map(String::as_str).collect();
     if !older_kept.is_empty() {
-        ui::say(ui::Mark::Warn, &format!("Left out, older Telepy hosts of the same name are still in ~/.ssh/telepy.conf or ~/.ssh/config: {}.", older_kept.join(", ")));
-        ui::hint(if asked { "You chose to keep them; run this again and choose r or d to move them, or add --take-over." } else { "Run this in a terminal to replace or delete them, or add --take-over." });
+        ui::say(ui::Mark::Warn, &tr!("Left out, older Telepy hosts of the same name are still in ~/.ssh/telepy.conf or ~/.ssh/config: {}.", older_kept.join(ts!(", "))));
+        ui::hint(if asked { ts!("You chose to keep them; run this again and choose r or d to move them, or add --take-over.") } else { ts!("Run this in a terminal to replace or delete them, or add --take-over.") });
     }
     let taken: Vec<&str> = skipped.iter().filter(|a| !older_kept.contains(&a.as_str())).map(String::as_str).collect();
     if !taken.is_empty() {
-        ui::say(ui::Mark::Warn, &format!("Left out, the name is already used in your ssh config or by another Telepy server: {}. Set a name prefix for this server (web: SSH config dialog, or ssh_alias_prefix in your settings) and run this again.", taken.join(", ")));
+        ui::say(ui::Mark::Warn, &tr!("Left out, the name is already used in your ssh config or by another Telepy server: {}. Set a name prefix for this server (web: SSH config dialog, or ssh_alias_prefix in your settings) and run this again.", taken.join(ts!(", "))));
     }
     if !clashes.is_empty() {
-        ui::say(ui::Mark::Warn, &format!("Not written, the name is taken by another tunnel: {}. Rename one of the tunnels to reach both with plain ssh (`telepy ssh <tunnel>` reaches either).", clashes.join(", ")));
+        ui::say(ui::Mark::Warn, &tr!("Not written, the name is taken by another tunnel: {}. Rename one of the tunnels to reach both with plain ssh (`telepy ssh <tunnel>` reaches either).", clashes.join(ts!(", "))));
     }
     for n in &notes {
-        ui::say(ui::Mark::Warn, &format!("{n}."));
+        ui::say(ui::Mark::Warn, n);
     }
     if installing && !gone.is_empty() {
-        ui::say(ui::Mark::Warn, &format!("No longer in Telepy, so left out: {} (deleted, or no longer shared with you).", gone.join(", ")));
+        ui::say(ui::Mark::Warn, &tr!("No longer in Telepy, so left out: {} (deleted, or no longer shared with you).", gone.join(ts!(", "))));
     }
     // 勾出來的只有那幾條：說一聲「全部、連以後新的」怎麼裝。/ Ticking installs just those: say how to get all of them, later ones included.
     if from_menu && !header.all {
-        ui::hint("`telepy config install --all` puts in every tunnel you can use, and `telepy config update` then adds new ones.");
+        ui::hint(ts!("`telepy config install --all` puts in every tunnel you can use, and `telepy config update` then adds new ones."));
     }
     Ok(0)
 }
@@ -994,7 +1003,7 @@ pub fn into_file(api: &Api, tunnels: &[String], all: bool, print: bool, file: &P
     crate::refuse_machine(api, "config install")?;
     let d = crate::dashboard(api)?;
     if let Some(t) = d.tunnels.iter().find(|t| t.at("id").as_i64().is_none()) {
-        bail!("Telepy's tunnel list has an entry without an id ({}); nothing was changed. Try again, or update telepy (`telepy update`).", crate::name_of(t));
+        bail!(tr!("Telepy's tunnel list has an entry without an id ({}); nothing was changed. Try again, or update telepy (`telepy update`).", crate::name_of(t)));
     }
     let mut selected: Vec<Entry> = Vec::new();
     // 沒說哪幾條：能問就列出來讓人勾（跟不寫 `--file` 時一樣）。/ No tunnels named: ticked in a list when someone can be asked, as without `--file`.
@@ -1013,12 +1022,12 @@ pub fn into_file(api: &Api, tunnels: &[String], all: bool, print: bool, file: &P
         }
         selected.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.id.cmp(&b.id)));
     } else if tunnels.is_empty() {
-        bail!("Name the tunnels to install, or pass --all.");
+        bail!(ts!("Name the tunnels to install, or pass --all."));
     } else {
         for raw in tunnels {
             let (t, account) = crate::resolve(&d.tunnels, raw)?;
             let name = crate::name_of(&t).to_string();
-            let id = t.at("id").as_i64().ok_or_else(|| anyhow!("Telepy's tunnel list has an entry without an id ({name}); nothing was changed."))?;
+            let id = t.at("id").as_i64().ok_or_else(|| anyhow!(tr!("Telepy's tunnel list has an entry without an id ({name}); nothing was changed.")))?;
             // 同一條通道的幾個帳號（`box@pi box@root`）併成一次：分開問會各得到一個叫 `box` 的區塊。/ Several accounts of
             // one tunnel go in one request: asked apart, each would come back as `box`.
             let accounts = match account {
@@ -1026,7 +1035,7 @@ pub fn into_file(api: &Api, tunnels: &[String], all: bool, print: bool, file: &P
                 Some(acc) => {
                     let cfg = api.get(&format!("/tunnels/server/config/{id}"))?;
                     let uid = cfg.at("usernames").as_array().and_then(|l| l.iter().find(|u| u.at("username").as_str() == Some(acc.as_str()))).and_then(|u| u.at("id").as_i64());
-                    Accounts::Ids(vec![uid.ok_or_else(|| anyhow!("{name} has no account {acc} you can use."))?])
+                    Accounts::Ids(vec![uid.ok_or_else(|| anyhow!(tr!("{name} has no account {acc} you can use.")))?])
                 }
             };
             match selected.iter_mut().find(|e| e.id == id) {
@@ -1055,7 +1064,7 @@ pub fn into_file(api: &Api, tunnels: &[String], all: bool, print: bool, file: &P
     let ep: Option<(String, String)> = answers.iter().find_map(|(_, a)| a.gateway.as_ref()).map(managed::endpoint);
     let devices: Vec<(String, sshcfg::Stanza)> = answers.iter().flat_map(|(e, a)| a.devices.iter().map(move |d| (e.name.clone(), d.clone()))).collect();
     if devices.is_empty() {
-        bail!("None of these tunnels has an account you can use.");
+        bail!(ts!("None of these tunnels has an account you can use."));
     }
     let wants: Vec<managed::Want> = devices
         .iter()
@@ -1064,7 +1073,7 @@ pub fn into_file(api: &Api, tunnels: &[String], all: bool, print: bool, file: &P
     let mut gateway: Vec<sshcfg::Stanza> = answers.iter().find_map(|(_, a)| a.gateway.clone()).into_iter().collect();
     let carried = match (via, answers.first().and_then(|(_, a)| a.carrier.clone())) {
         ("ssh", _) => false,
-        ("web", None) => bail!("This Telepy server is too old to be reached through its web port; leave out --via web."),
+        ("web", None) => bail!(ts!("This Telepy server is too old to be reached through its web port; leave out --via web.")),
         (_, None) => false,
         (_, Some((url, tcp))) => {
             let cmd = crate::proxy_for(&crate::exe_for_config()?, &url, tcp.as_deref(), via, &api.server);
@@ -1076,7 +1085,7 @@ pub fn into_file(api: &Api, tunnels: &[String], all: bool, print: bool, file: &P
     // blocks written now are file 0). S's older hosts are replaced.
     let text = crate::read_or_empty(file)?;
     if managed::parse(&text).is_ok() {
-        bail!("{} is a file `telepy config install` keeps itself; leave out --file to update it.", crate::tilde(file));
+        bail!(tr!("{} is a file `telepy config install` keeps itself; leave out --file to update it.", crate::tilde(file)));
     }
     let ssh = creds::home_dir().join(".ssh");
     let graph = file_graph(&text, file, &ssh)?;
@@ -1101,7 +1110,7 @@ pub fn into_file(api: &Api, tunnels: &[String], all: bool, print: bool, file: &P
         .chain(std::iter::once(tag.clone()))
         .chain((2..100).map(|n: u32| format!("{tag}-{n}")))
         .find(|a| !held.contains(a))
-        .ok_or_else(|| anyhow!("Every name tried for this server's block is already used in {}; nothing was changed.", crate::tilde(file)))?;
+        .ok_or_else(|| anyhow!(tr!("Every name tried for this server's block is already used in {}; nothing was changed.", crate::tilde(file))))?;
     let written: Vec<sshcfg::Stanza> = gateway.into_iter().chain(devices.iter().zip(&plan.skip).filter(|(_, s)| s.is_none()).map(|((_, d), _)| d.clone())).collect();
     let written = managed::rehome(&written, &server, &own);
     let aliases: Vec<String> = written.iter().filter(|s| s.alias != own).map(|s| s.alias.clone()).collect();
@@ -1109,7 +1118,7 @@ pub fn into_file(api: &Api, tunnels: &[String], all: bool, print: bool, file: &P
     if let (Some(e), false) = (ep.as_ref(), key.is_empty()) {
         let proven = managed::hosts_in(0, &body, &key, Some(e), false);
         if let Some(a) = aliases.iter().find(|a| !proven.iter().any(|h| h.alias == **a && matches!(h.role, managed::Role::Device { .. }))) {
-            bail!("Telepy's answer gave a block for {a} that doesn't go through the server's own block; nothing was changed. Try again, or update telepy (`telepy update`).");
+            bail!(tr!("Telepy's answer gave a block for {a} that doesn't go through the server's own block; nothing was changed. Try again, or update telepy (`telepy update`)."));
         }
     }
     if print {
@@ -1118,7 +1127,7 @@ pub fn into_file(api: &Api, tunnels: &[String], all: bool, print: bool, file: &P
     }
     let taken: Vec<&str> = devices.iter().zip(&plan.skip).filter(|(_, s)| s.is_some()).map(|((_, d), _)| d.alias.as_str()).collect();
     if aliases.is_empty() {
-        bail!("Nothing was written: every name is already used in {} ({}).", crate::tilde(file), taken.join(", "));
+        bail!(tr!("Nothing was written: every name is already used in {} ({}).", crate::tilde(file), taken.join(ts!(", "))));
     }
     let new_text = if kept.is_empty() || kept.ends_with('\n') { format!("{kept}{body}") } else { format!("{kept}\n{body}") };
     let known: Vec<String> = answers.iter().flat_map(|(_, a)| a.known.iter().cloned()).fold(Vec::new(), |mut v, l| {
@@ -1133,7 +1142,7 @@ pub fn into_file(api: &Api, tunnels: &[String], all: bool, print: bool, file: &P
         unchanged(p, t)?;
     }
     if file_graph(&text, file, &ssh)? != graph {
-        bail!("The files your ssh config includes changed while telepy was working; nothing was written. Run this again.");
+        bail!(ts!("The files your ssh config includes changed while telepy was working; nothing was written. Run this again."));
     }
     if !known.is_empty() {
         let kh = ssh.join("telepy_known_hosts");
@@ -1146,10 +1155,10 @@ pub fn into_file(api: &Api, tunnels: &[String], all: bool, print: bool, file: &P
     }
     replace(file, &text, &new_text)?;
     if !taken.is_empty() {
-        ui::say(ui::Mark::Warn, &format!("Left out, the name is already used in {}: {}.", crate::tilde(file), taken.join(", ")));
+        ui::say(ui::Mark::Warn, &tr!("Left out, the name is already used in {}: {}.", crate::tilde(file), taken.join(ts!(", "))));
     }
-    ui::say(ui::Mark::Ok, &format!("Wrote {} to {}: {}. Connect with: ssh {}", ui::count(aliases.len(), noun::HOST), crate::tilde(file), aliases.join(", "), aliases.first().map(String::as_str).unwrap_or("")));
-    ui::say(ui::Mark::Ok, &format!("They reach Telepy {}.", crate::way_in(if carried { via } else { "ssh" })));
+    ui::say(ui::Mark::Ok, &tr!("Wrote {} to {}: {}. Connect with: ssh {}", ui::count(aliases.len(), noun::HOST), crate::tilde(file), aliases.join(ts!(", ")), aliases.first().map(String::as_str).unwrap_or("")));
+    ui::say(ui::Mark::Ok, reach_said(if carried { via } else { "ssh" }));
     Ok(0)
 }
 
@@ -1162,14 +1171,14 @@ pub fn remove(api: &Api, tunnels: &[String], all: bool) -> Result<i32> {
     let text = crate::read_or_empty(&f.path)?;
     let shown = crate::tilde(&f.path);
     let Some(p) = load(&text, &f.path, &api.server, me.id)? else {
-        ui::say(ui::Mark::Warn, &format!("Nothing to remove: telepy hasn't put this server's hosts in {shown}."));
+        ui::say(ui::Mark::Warn, &tr!("Nothing to remove: telepy hasn't put this server's hosts in {shown}."));
         return Ok(1);
     };
     // 手改過的檔：remove 只會拿掉區塊、留下其餘的改動再重新封好，等於替那些改動蓋章——不做，交給 update 或你自己。
     // An edited file: remove would take blocks out and seal the rest of the edits as its own — it doesn't; that is for
     // update or for you.
     if !p.intact && !all {
-        bail!("{shown} was edited by hand, so telepy won't take tunnels out of it. Run `telepy config update` in a terminal to replace the file (your version is kept as .bak), or edit it yourself.");
+        bail!(tr!("{shown} was edited by hand, so telepy won't take tunnels out of it. Run `telepy config update` in a terminal to replace the file (your version is kept as .bak), or edit it yourself."));
     }
     // 整個刪掉也一樣問（沒有終端機就停）：手改的內容不會被一個指令悄悄帶走。/ Deleting it whole asks too (no terminal =
     // stop): hand edits never leave quietly with one command.
@@ -1184,7 +1193,7 @@ pub fn remove(api: &Api, tunnels: &[String], all: bool) -> Result<i32> {
         let n = stanzas.iter().filter(|s| !servers.contains(&s.alias)).count();
         // (伺服器區塊 = 裝置跳過去的那個；其餘都是裝置。/ The server block = the one devices jump through; the rest are devices.)
         delete_with_backup(&f.path, &text)?;
-        ui::say(ui::Mark::Ok, &format!("Removed {shown} ({}). `telepy config install` puts it back.", ui::count(n, noun::HOST)));
+        ui::say(ui::Mark::Ok, &tr!("Removed {shown} ({}). `telepy config install` puts it back.", ui::count(n, noun::HOST)));
         return Ok(0);
     }
     // 沒說哪幾條：有人在終端機前就列出檔裡的通道讓他勾，不然照舊報錯。/ No tunnels named: someone at a terminal ticks
@@ -1192,7 +1201,7 @@ pub fn remove(api: &Api, tunnels: &[String], all: bool) -> Result<i32> {
     let ticked;
     let tunnels = if tunnels.is_empty() {
         if !pick::may_ask(false) {
-            bail!("Name the tunnels to remove, or pass --all.");
+            bail!(ts!("Name the tunnels to remove, or pass --all."));
         }
         ticked = which_to_remove(&p.header, &p.body, &shown)?;
         ticked.as_slice()
@@ -1205,26 +1214,26 @@ pub fn remove(api: &Api, tunnels: &[String], all: bool) -> Result<i32> {
     let mut taken_out: Vec<String> = Vec::new();
     for raw in tunnels {
         let by_entry = match named(&header.tunnels, raw) {
-            Named::Two(other) => bail!("{raw} is the name of one tunnel and the id of another ({}); nothing was changed. Use the name.", other.name),
+            Named::Two(other) => bail!(tr!("{raw} is the name of one tunnel and the id of another ({}); nothing was changed. Use the name.", other.name)),
             Named::One(e) => Some((e.id, e.name.clone())),
             Named::Nobody => None,
         };
         // 只認通道名稱與 id（ssh 的別名會隨前綴與帳號變，同一個字下次可能指到別條）。/ Tunnel names and ids only (ssh
         // aliases change with the prefix and accounts, so the same word could mean another tunnel next time).
-        let Some((id, name)) = by_entry else { bail!("{raw} isn't a tunnel in {shown} (give its name or id); nothing was changed.") };
+        let Some((id, name)) = by_entry else { bail!(tr!("{raw} isn't a tunnel in {shown} (give its name or id); nothing was changed.")) };
         let (rest, aliases) = managed::without_tunnel(&body, id, &key);
         // 認不出是哪條通道的區塊（很舊的伺服器沒有 `HostKeyAlias`）不照名字猜：只拿掉檔頭那一行，說清楚。/ Blocks that
         // don't tell their tunnel (a very old server has no `HostKeyAlias`) are never matched by name: only the header
         // line goes, and that is said.
         if aliases.is_empty() {
-            ui::say(ui::Mark::Warn, &format!("No host in {shown} says it is {name}'s (an older server's blocks don't), so only its line in the header goes. `telepy config update` rewrites the file."));
+            ui::say(ui::Mark::Warn, &tr!("No host in {shown} says it is {name}'s (an older server's blocks don't), so only its line in the header goes. `telepy config update` rewrites the file."));
         }
         body = rest;
         header.tunnels.retain(|e| e.id != id);
         if header.all && !header.excluded.iter().any(|(x, _)| *x == id) {
             header.excluded.push((id, name.clone()));
         }
-        taken_out.push(if aliases.is_empty() || aliases == [name.clone()] { name } else { format!("{name} ({})", aliases.join(", ")) });
+        taken_out.push(if aliases.is_empty() || aliases == [name.clone()] { name } else { tr!("{name} ({})", aliases.join(ts!(", "))) });
     }
     // 範圍空了、檔裡也沒有任何裝置區塊了才刪檔；還有證明不了的區塊就留著。/ The file goes only when the scope is
     // empty and no device block is left in it; unproven blocks keep it.
@@ -1233,14 +1242,17 @@ pub fn remove(api: &Api, tunnels: &[String], all: bool) -> Result<i32> {
     let devices_left = left.iter().filter(|s| !managed::jump_targets(std::slice::from_ref(*s)).is_empty()).count();
     if !header.all && header.tunnels.is_empty() && devices_left == 0 {
         delete_with_backup(&f.path, &text)?;
-        ui::say(ui::Mark::Ok, &format!("Removed {}; nothing was left, so {shown} is gone too.", taken_out.join(", ")));
+        ui::say(ui::Mark::Ok, &tr!("Removed {}; nothing was left, so {shown} is gone too.", taken_out.join(ts!(", "))));
         return Ok(0);
     }
     replace(&f.path, &text, &managed::render(&header, &body))?;
-    ui::say(ui::Mark::Ok, &format!("Removed {} from {shown}.", taken_out.join(", ")));
+    ui::say(ui::Mark::Ok, &tr!("Removed {} from {shown}.", taken_out.join(ts!(", "))));
     if header.all {
-        let them = if taken_out.len() == 1 { "it" } else { "them" };
-        ui::hint(&format!("`telepy config update` leaves {them} out from now on; `telepy config install <tunnel>` brings {them} back."));
+        ui::hint(if taken_out.len() == 1 {
+            ts!("`telepy config update` leaves it out from now on; `telepy config install <tunnel>` brings it back.")
+        } else {
+            ts!("`telepy config update` leaves them out from now on; `telepy config install <tunnel>` brings them back.")
+        });
     }
     Ok(0)
 }
@@ -1289,51 +1301,52 @@ fn remove_rows(header: &Header, body: &str) -> Vec<pick::Row> {
 /// full command.
 fn which_to_remove(header: &Header, body: &str, shown: &str) -> Result<Vec<String>> {
     if header.tunnels.is_empty() {
-        bail!("{shown} lists no tunnel to take out. `telepy config remove --all` deletes the file.");
+        bail!(tr!("{shown} lists no tunnel to take out. `telepy config remove --all` deletes the file."));
     }
-    let words = pick::Words { title: "Take tunnels out of your ssh config".to_string(), hint: "type a name", enter: "remove", noun: noun::TUNNEL, none_enabled: "" };
+    let words = pick::Words { title: ts!("Take tunnels out of your ssh config").to_string(), hint: ts!("type a name"), enter: ts!("remove"), noun: noun::TUNNEL, none_enabled: "" };
     let picked = pick::pick_several(words, remove_rows(header, body))?;
     let those = picked.iter().filter_map(|at| header.tunnels.get(*at));
-    let words = those.map(|e| written(&header.tunnels, e).ok_or_else(|| anyhow!("{} (id {}) can't be written on a command line without reading as another tunnel in {shown}; nothing was changed.", e.name, e.id))).collect::<Result<Vec<String>>>()?;
+    let words = those.map(|e| written(&header.tunnels, e).ok_or_else(|| anyhow!(tr!("{} (id {}) can't be written on a command line without reading as another tunnel in {shown}; nothing was changed.", e.name, e.id)))).collect::<Result<Vec<String>>>()?;
     choose::say(&["config", "remove"], None, &words);
     Ok(words)
 }
 
-/// `doctor` 的一行：這個人的檔跟 Telepy 現在的通道清單一不一致（一次 dashboard 請求）。沒有檔 = None。
-/// `doctor`'s line: whether this person's file matches Telepy's tunnel list now (one dashboard request). No file = None.
-pub fn doctor_line(api: &Api, user_id: i64, limited: bool) -> Option<(ui::Mark, String)> {
+/// `doctor` 的一行：這個人的檔跟 Telepy 現在的通道清單一不一致（一次 dashboard 請求）。沒有檔 = None。回 (記號, 結論,
+/// 怎麼辦)。/ `doctor`'s line: whether this person's file matches Telepy's tunnel list now (one dashboard request). No
+/// file = None. Returns (mark, finding, what to do).
+pub fn doctor_line(api: &Api, user_id: i64, limited: bool) -> Option<(ui::Mark, String, Option<String>)> {
     let f = files(&api.server, user_id);
     let text = std::fs::read_to_string(&f.path).ok()?;
     let shown = crate::tilde(&f.path);
     let p = match managed::parse(&text) {
         Ok(p) => p,
-        Err(_) => return Some((ui::Mark::Warn, format!("{shown} can't be read by this telepy"))),
+        Err(_) => return Some((ui::Mark::Warn, tr!("{shown} can't be read by this telepy"), None)),
     };
     if !p.intact {
-        return Some((ui::Mark::Warn, format!("{shown} was edited by hand, so `telepy config update` leaves it alone")));
+        return Some((ui::Mark::Warn, tr!("{shown} was edited by hand, so `telepy config update` leaves it alone"), None));
     }
     // 限定通道的登入看不到全部：比對只會誤報「不見了」。/ A sign-in limited to some tunnels can't see them all: a
     // comparison would only report false "gone"s.
     if limited {
-        return Some((ui::Mark::Ok, format!("{shown} (not compared: this sign-in is limited to some tunnels)")));
+        return Some((ui::Mark::Ok, tr!("{shown} (not compared: this sign-in is limited to some tunnels)"), None));
     }
     let d = api.get("/api/reverse/server/dashboard").ok()?;
     let visible: Vec<(i64, String)> = d.at("tunnels").as_array()?.iter().filter_map(|t| Some((t.at("id").as_i64()?, crate::name_of(t).to_string()))).collect();
     let drift = managed::drift(&p.header, &visible);
     if drift.is_empty() {
-        return Some((ui::Mark::Ok, format!("{shown} lists Telepy's tunnels as they are ({})", p.header.tunnels.len())));
+        return Some((ui::Mark::Ok, tr!("{shown} lists Telepy's tunnels as they are ({})", p.header.tunnels.len()), None));
     }
     let mut parts = Vec::new();
     if !drift.added.is_empty() {
-        parts.push(format!("new: {}", drift.added.join(", ")));
+        parts.push(tr!("new: {}", drift.added.join(ts!(", "))));
     }
     if !drift.renamed.is_empty() {
-        parts.push(format!("renamed: {}", drift.renamed.iter().map(|(a, b)| format!("{a} → {b}")).collect::<Vec<_>>().join(", ")));
+        parts.push(tr!("renamed: {}", drift.renamed.iter().map(|(a, b)| format!("{a} → {b}")).collect::<Vec<_>>().join(ts!(", "))));
     }
     if !drift.gone.is_empty() {
-        parts.push(format!("gone: {}", drift.gone.join(", ")));
+        parts.push(tr!("gone: {}", drift.gone.join(ts!(", "))));
     }
-    Some((ui::Mark::Warn, format!("{shown} is behind Telepy ({}); run `telepy config update`", parts.join("; "))))
+    Some((ui::Mark::Warn, tr!("{shown} is behind Telepy ({})", parts.join(ts!("; "))), Some(ts!("run `telepy config update`").to_string())))
 }
 
 /// `telepy.d` 裡的每個檔（`doctor`、`uninstall` 用）。/ Every file in `telepy.d` (for `doctor` and `uninstall`).
@@ -1342,7 +1355,7 @@ pub fn installed_files() -> Result<Vec<(PathBuf, String, bool)>> {
     let entries = match std::fs::read_dir(&dir) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => bail!("can't list {}: {e}", crate::tilde(&dir)),
+        Err(e) => bail!(tr!("can't list {}: {e}\n  Check that you may read that folder.", crate::tilde(&dir))),
     };
     let mut out: Vec<(PathBuf, String, bool)> = entries
         .flatten()

@@ -171,6 +171,13 @@ fn for_people(args: &[OsString]) -> bool {
     crate::ui::human_err() && (carrier || crate::ui::human()) && !crate::cli_def::for_a_program(args)
 }
 
+/// 同一個英文字、兩個意思（`never`：永不過期、從未登入過）：英文照印那個字，翻譯用說得更清楚的那一句當鍵。
+/// One English word with two meanings (`never`: never expires, never signed in): English prints the word, the
+/// translations go by the clearer sentence.
+pub fn means(english: &'static str, clearer: &'static str) -> &'static str {
+    if current() == Lang::En { english } else { clearer }
+}
+
 // ---------------------------------------------------------------- the sentences
 
 /// 翻譯檔：主題與內容。/ The translation files: subject and content.

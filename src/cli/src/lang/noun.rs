@@ -21,6 +21,7 @@ macro_rules! nouns {
 
 nouns! {
     ACCOUNT = "account", "accounts";
+    ADMINISTRATOR = "administrator", "administrators";
     BROWSER = "browser", "browsers";
     COMMAND = "command", "commands";
     DAY = "day", "days";

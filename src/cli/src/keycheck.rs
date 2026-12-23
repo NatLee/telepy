@@ -115,7 +115,7 @@ fn wait_check(api: &Api, t: &Target, offered: &Offered, limit: Duration, done: i
 
 fn open(url: &str) {
     if std::env::var_os("TELEPY_NO_BROWSER").is_some() || !crate::oauth::open_browser(url) {
-        ui::tell(color::PLAIN, &format!("  Open this in your browser: {url}"));
+        ui::tell(color::PLAIN, &tr!("  Open this in your browser: {url}"));
     }
 }
 
@@ -160,14 +160,14 @@ pub fn before_ssh(api: &Api, t: &Target, config: &Path, alias: &str, extra: &[St
                 Placed::Skip => return Ok(()),
             },
             "pending" => {
-                waiting(&format!("Waiting for Telepy to install it on {} (up to 30 s)…", t.tunnel));
+                waiting(&tr!("Waiting for Telepy to install it on {} (up to 30 s)…", t.tunnel));
                 match wait_check(api, t, &offered, Duration::from_secs(30), |v| problems(v).iter().all(|p| p != "pending"))? {
                     Some(next) => {
                         v = next;
                         continue;
                     }
                     None => {
-                        ui::flag(ui::Mark::Warn, "Still not installed; trying anyway.");
+                        ui::flag(ui::Mark::Warn, ts!("Still not installed; trying anyway."));
                         return Ok(());
                     }
                 }
@@ -182,7 +182,7 @@ pub fn before_ssh(api: &Api, t: &Target, config: &Path, alias: &str, extra: &[St
         }
         v = check(api, t, &offered)?;
         if v.at("ready") == true {
-            good("Ready; connecting.");
+            good(ts!("Ready; connecting."));
             return Ok(());
         }
     }
@@ -193,8 +193,8 @@ pub fn before_ssh(api: &Api, t: &Target, config: &Path, alias: &str, extra: &[St
 fn offer_register(api: &Api, offered: &Offered) -> Result<bool> {
     let home = creds::home_dir();
     let question = match offered.first_file().and_then(|k| k.path.as_ref()) {
-        Some(p) => format!("Add {}.pub to Telepy now? It opens {} in your browser.", keys::display_path(p, &home), api.server),
-        None if offered.keys.is_empty() => "Create a key with ssh-keygen and add it to Telepy now?".to_string(),
+        Some(p) => tr!("Add {}.pub to Telepy now? It opens {} in your browser.", keys::display_path(p, &home), api.server),
+        None if offered.keys.is_empty() => ts!("Create a key with ssh-keygen and add it to Telepy now?").to_string(),
         None => return Ok(false),
     };
     if ask(&question) != Some(true) {
@@ -205,14 +205,14 @@ fn offer_register(api: &Api, offered: &Offered) -> Result<bool> {
 
 /// 敏感隧道：開隧道頁請網頁確認，等確認。/ Step-up: open the tunnel page and wait for the confirmation.
 fn offer_step_up(api: &Api, t: &Target, offered: &Offered) -> Result<bool> {
-    if ask("Open it in your browser and wait here for the confirmation?") != Some(true) {
+    if ask(ts!("Open it in your browser and wait here for the confirmation?")) != Some(true) {
         return Ok(false);
     }
     open(&keys::step_up_url(&api.server, t.tunnel_id));
-    waiting("Waiting for you to confirm in the browser (Ctrl+C to stop)…");
+    waiting(ts!("Waiting for you to confirm in the browser (Ctrl+C to stop)…"));
     match wait_check(api, t, offered, Duration::from_secs(600), |v| v.at("step_up").at("confirmed") == true || v.at("step_up").at("required") == false)? {
         Some(_) => {
-            good("Confirmed for 15 minutes.");
+            good(ts!("Confirmed for 15 minutes."));
             Ok(true)
         }
         None => Ok(false),
@@ -242,9 +242,9 @@ fn offer_place(api: &Api, t: &Target, offered: &Offered, v: &Value, yes: bool) -
             return Ok(Placed::Skip);
         }
         let q = if uncertain {
-            format!("Put \"{name}\" on {}'s key list for {} now? (n = try anyway; won't ask again for this device)", t.tunnel, t.account)
+            tr!("Put \"{name}\" on {}'s key list for {} now? (n = try anyway; won't ask again for this device)", t.tunnel, t.account)
         } else {
-            format!("Put \"{name}\" on {}'s key list for {} now? Telepy installs it within seconds.", t.tunnel, t.account)
+            tr!("Put \"{name}\" on {}'s key list for {} now? Telepy installs it within seconds.", t.tunnel, t.account)
         };
         match ask(&q) {
             Some(true) => {}
@@ -262,13 +262,13 @@ fn offer_place(api: &Api, t: &Target, offered: &Offered, v: &Value, yes: bool) -
         Ok(_) => {}
         // 這次的登入不能改金鑰清單（沒有 ssh:exec）：到網頁放。/ This sign-in can't change key lists: do it in the web.
         Err(e) if e.downcast_ref::<HttpError>().is_some_and(|h| h.status == 403) => {
-            ui::tell(color::PLAIN, &format!("  Your sign-in can't change key lists here ({}).", e.downcast_ref::<HttpError>().and_then(|h| h.body.at("code").as_str()).unwrap_or("forbidden")));
-            ui::tell(color::PLAIN, &format!("  Tick \"{name}\" for {} on {}'s key panel in the browser instead.", t.account, t.tunnel));
+            ui::tell(color::PLAIN, &tr!("  Your sign-in can't change key lists here ({}).", e.downcast_ref::<HttpError>().and_then(|h| h.body.at("code").as_str()).unwrap_or("forbidden")));
+            ui::tell(color::PLAIN, &tr!("  Tick \"{name}\" for {} on {}'s key panel in the browser instead.", t.account, t.tunnel));
             open(&keys::device_url(&api.server, t.tunnel_id));
-            waiting("Waiting for the key to reach the device (Ctrl+C to stop)…");
+            waiting(ts!("Waiting for the key to reach the device (Ctrl+C to stop)…"));
             return Ok(match wait_check(api, t, offered, Duration::from_secs(600), installed)? {
                 Some(_) => {
-                    good(&format!("\"{name}\" is installed on {} for {}.", t.tunnel, t.account));
+                    good(&tr!("\"{name}\" is installed on {} for {}.", t.tunnel, t.account));
                     Placed::Yes
                 }
                 None => Placed::No,
@@ -277,13 +277,13 @@ fn offer_place(api: &Api, t: &Target, offered: &Offered, v: &Value, yes: bool) -
         Err(e) => return Err(e),
     }
     if v.at("tunnel").at("online") == false {
-        ui::tell(color::PLAIN, &format!("  On the list; {} is offline, so Telepy installs it once the device is back.", t.tunnel));
+        ui::tell(color::PLAIN, &tr!("  On the list; {} is offline, so Telepy installs it once the device is back.", t.tunnel));
         return Ok(Placed::No);
     }
-    waiting(&format!("On the list; waiting for Telepy to install it on {} for {}…", t.tunnel, t.account));
+    waiting(&tr!("On the list; waiting for Telepy to install it on {} for {}…", t.tunnel, t.account));
     match wait_check(api, t, offered, Duration::from_secs(45), |v| installed(v) || problems(v).iter().any(|p| p == "sync_error"))? {
         Some(next) if installed(&next) => {
-            good(&format!("\"{name}\" is installed on {} for {}.", t.tunnel, t.account));
+            good(&tr!("\"{name}\" is installed on {} for {}.", t.tunnel, t.account));
             Ok(Placed::Yes)
         }
         Some(next) => {
@@ -295,7 +295,7 @@ fn offer_place(api: &Api, t: &Target, offered: &Offered, v: &Value, yes: bool) -
             Ok(Placed::No)
         }
         None => {
-            ui::flag(ui::Mark::Warn, "Not installed yet; Telepy keeps trying in the background.");
+            ui::flag(ui::Mark::Warn, ts!("Not installed yet; Telepy keeps trying in the background."));
             Ok(Placed::No)
         }
     }
@@ -316,7 +316,7 @@ fn create_key() -> Result<std::path::PathBuf> {
     let dir = home.join(".ssh");
     let path = dir.join("id_ed25519");
     if path.exists() {
-        bail!("{} already exists but its public half couldn't be read; add it with `telepy keys add {}.pub`.", path.display(), path.display());
+        bail!(tr!("{path} already exists but its public half couldn't be read; add it with `telepy keys add {path}.pub`.", path = path.display()));
     }
     std::fs::create_dir_all(&dir)?;
     #[cfg(unix)]
@@ -325,11 +325,11 @@ fn create_key() -> Result<std::path::PathBuf> {
         let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
     }
     let comment = format!("{}@{}", std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default(), keys::name_base(&keys::hostname()));
-    let status = std::process::Command::new("ssh-keygen").args(["-t", "ed25519", "-C", &comment, "-f"]).arg(&path).status().map_err(|e| anyhow!("cannot run ssh-keygen ({e}); is OpenSSH installed?"))?;
+    let status = std::process::Command::new("ssh-keygen").args(["-t", "ed25519", "-C", &comment, "-f"]).arg(&path).status().map_err(|e| anyhow!(tr!("cannot run ssh-keygen ({e}); is OpenSSH installed?")))?;
     if !status.success() || !path.exists() {
-        bail!("ssh-keygen didn't create {}", path.display());
+        bail!(tr!("ssh-keygen didn't create {}", path.display()));
     }
-    good(&format!("Created {} (keep the private half on this computer).", keys::display_path(&path, &home)));
+    good(&tr!("Created {} (keep the private half on this computer).", keys::display_path(&path, &home)));
     Ok(path)
 }
 
@@ -341,37 +341,37 @@ fn create_key() -> Result<std::path::PathBuf> {
 pub fn register(api: &Api, offered: &Offered, file: Option<&Path>, name: Option<&str>) -> Result<Value> {
     let home = creds::home_dir();
     let (line, shown) = match file {
-        Some(f) => (keys::public_of(f).ok_or_else(|| anyhow!("{} is not an SSH public key (or a private key whose public half can be read)", f.display()))?, f.display().to_string()),
+        Some(f) => (keys::public_of(f).ok_or_else(|| anyhow!(tr!("{} is not an SSH public key (or a private key whose public half can be read)", f.display())))?, f.display().to_string()),
         None => match offered.first_file() {
             Some(k) => (k.line.clone(), format!("{}.pub", keys::display_path(k.path.as_deref().unwrap_or(Path::new("?")), &home))),
             None => {
                 let p = create_key()?;
-                (keys::public_of(&p).ok_or_else(|| anyhow!("can't read {}.pub", p.display()))?, format!("{}.pub", keys::display_path(&p, &home)))
+                (keys::public_of(&p).ok_or_else(|| anyhow!(tr!("can't read {}.pub", p.display())))?, format!("{}.pub", keys::display_path(&p, &home)))
             }
         },
     };
-    let fp = keys::fingerprint(&line).ok_or_else(|| anyhow!("not an SSH public key"))?;
+    let fp = keys::fingerprint(&line).ok_or_else(|| anyhow!(ts!("not an SSH public key")))?;
     let mine = my_keys(api)?;
     if let Some(k) = mine.iter().find(|k| k["fingerprint"].as_str() == Some(fp.as_str())) {
-        good(&format!("{shown} is already in Telepy as \"{}\".", k["host_friendly_name"].as_str().unwrap_or("?")));
+        good(&tr!("{shown} is already in Telepy as \"{}\".", k["host_friendly_name"].as_str().unwrap_or("?")));
         return Ok(k.clone());
     }
     let taken: Vec<String> = mine.iter().filter_map(|k| k["host_friendly_name"].as_str().map(str::to_string)).collect();
     let name = name.map(str::to_string).unwrap_or_else(|| keys::unique_name(&keys::name_base(&keys::hostname()), &taken));
     let url = keys::add_url(&api.server, &line, &name);
-    eoutln!("Adding {shown} to Telepy as \"{name}\". Confirm it in the browser;");
-    eoutln!("the fingerprint there should read {}.", color::err(color::BOLD, &fp));
+    eoutln!("{}", tr!("Adding {shown} to Telepy as \"{name}\". Confirm it in the browser;"));
+    eoutln!("{}", tr!("the fingerprint there should read {}.", color::err(color::BOLD, &fp)));
     open(&url);
-    waiting("Waiting for you to add it (Ctrl+C to stop)…");
+    waiting(ts!("Waiting for you to add it (Ctrl+C to stop)…"));
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(900) {
         std::thread::sleep(Duration::from_secs(2));
         if let Some(k) = my_keys(api)?.into_iter().find(|k| k["fingerprint"].as_str() == Some(fp.as_str())) {
-            good(&format!("Added \"{}\" to Telepy.", k.at("host_friendly_name").as_str().unwrap_or(&name)));
+            good(&tr!("Added \"{}\" to Telepy.", k.at("host_friendly_name").as_str().unwrap_or(&name)));
             return Ok(k);
         }
     }
-    bail!("the key didn't show up in Telepy within 15 minutes; run `telepy keys add` again when you're ready")
+    bail!(ts!("the key didn't show up in Telepy within 15 minutes; run `telepy keys add` again when you're ready"))
 }
 
 /// `telepy keys check <target>`：每一關一行，能修的照 `yes` / 問了再修。回結束碼（0 = 進得去）。
@@ -428,37 +428,37 @@ fn hops(v: &Value, offered: &Offered, t: &Target, home: &Path) -> Vec<(Hop, Stri
     let yes = |ok: bool| if ok { Hop::Ok } else { Hop::Bad };
     let mut rows: Vec<(Hop, String, String)> = Vec::new();
     let offered_text = match offered.keys.len() {
-        0 => "no SSH key found".to_string(),
-        n => format!("offers {}: {}", if crate::ui::human() { crate::ui::count(n, noun::KEY) } else { format!("{n} key(s)") }, offered.keys.iter().map(|k| k.path.as_ref().map(|p| keys::display_path(p, home)).unwrap_or_else(|| "ssh agent".into())).collect::<Vec<_>>().join(", ")),
+        0 => ts!("no SSH key found").to_string(),
+        n => tr!("offers {}: {}", if crate::ui::human() { crate::ui::count(n, noun::KEY) } else { format!("{n} key(s)") }, offered.keys.iter().map(|k| k.path.as_ref().map(|p| keys::display_path(p, home)).unwrap_or_else(|| ts!("ssh agent").into())).collect::<Vec<_>>().join(ts!(", "))),
     };
-    rows.push((yes(!offered.keys.is_empty()), "this computer".into(), offered_text));
+    rows.push((yes(!offered.keys.is_empty()), ts!("this computer").into(), offered_text));
     match v["gateway"].as_str() {
         Some("ok") => {
             let k = v["matched"].as_array().and_then(|m| m.iter().find(|k| k["expired"] != true)).cloned().unwrap_or(Value::Null);
-            rows.push((Hop::Ok, "Telepy".into(), format!("knows your key \"{}\"", k.at("name").as_str().unwrap_or("?"))));
+            rows.push((Hop::Ok, "Telepy".into(), tr!("knows your key \"{}\"", k.at("name").as_str().unwrap_or("?"))));
         }
-        Some("expired") => rows.push((Hop::Bad, "Telepy".into(), "your key has expired".into())),
-        Some("keys_off") => rows.push((Hop::Bad, "Telepy".into(), "personal SSH keys are turned off for you".into())),
-        _ => rows.push((Hop::Bad, "Telepy".into(), "doesn't know any key this computer offers".into())),
+        Some("expired") => rows.push((Hop::Bad, "Telepy".into(), ts!("your key has expired").into())),
+        Some("keys_off") => rows.push((Hop::Bad, "Telepy".into(), ts!("personal SSH keys are turned off for you").into())),
+        _ => rows.push((Hop::Bad, "Telepy".into(), ts!("doesn't know any key this computer offers").into())),
     }
     if has("step_up") {
-        rows.push((Hop::Bad, "Telepy".into(), "wants you to confirm it's you in the web first (step-up)".into()));
+        rows.push((Hop::Bad, "Telepy".into(), ts!("wants you to confirm it's you in the web first (step-up)").into()));
     }
-    rows.push((yes(!has("offline")), t.tunnel.to_string(), (if has("offline") { "offline" } else { "online" }).into()));
+    rows.push((yes(!has("offline")), t.tunnel.to_string(), (if has("offline") { ts!("offline") } else { ts!("online") }).into()));
     let label = format!("{}@{}", t.account, t.tunnel);
     let last = if has("no_access") {
-        (Hop::Bad, "you may use no account on this device".to_string())
+        (Hop::Bad, ts!("you may use no account on this device").to_string())
     } else if has("account_not_allowed") {
-        (Hop::Bad, "not an account you may use".to_string())
+        (Hop::Bad, ts!("not an account you may use").to_string())
     } else {
         match v.at("device").at("state").as_str() {
-            Some("installed") => (Hop::Ok, "your key is installed".to_string()),
-            Some("added_by_hand") => (Hop::Ok, "your key is in authorized_keys (added another way)".to_string()),
-            Some("pending") => (Hop::Warn, "on the key list, not installed yet".to_string()),
-            Some("error") => (Hop::Bad, format!("installing it failed: {}", v.at("device").at("error").as_str().unwrap_or("?"))),
-            Some("not_on_device") => (Hop::Bad, "your key isn't in authorized_keys".to_string()),
-            Some("not_listed") => (Hop::Warn, "not on the key list (refused unless added another way)".to_string()),
-            _ => (Hop::Unknown, "can't tell until Telepy knows your key".to_string()),
+            Some("installed") => (Hop::Ok, ts!("your key is installed").to_string()),
+            Some("added_by_hand") => (Hop::Ok, ts!("your key is in authorized_keys (added another way)").to_string()),
+            Some("pending") => (Hop::Warn, ts!("on the key list, not installed yet").to_string()),
+            Some("error") => (Hop::Bad, tr!("installing it failed: {}", v.at("device").at("error").as_str().unwrap_or("?"))),
+            Some("not_on_device") => (Hop::Bad, ts!("your key isn't in authorized_keys").to_string()),
+            Some("not_listed") => (Hop::Warn, ts!("not on the key list (refused unless added another way)").to_string()),
+            _ => (Hop::Unknown, ts!("can't tell until Telepy knows your key").to_string()),
         }
     };
     rows.push((last.0, label, last.1));
