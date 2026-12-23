@@ -48,4 +48,18 @@ impl Db {
         let pool = SqlitePoolOptions::new().max_connections(1).connect_with(opts).await?;
         Ok(Self { read: pool.clone(), write: pool, audit: Default::default() })
     }
+
+    /// 測試用（[`Db::open_memory`] 的那一條連線）：SQLite 每走約一百步就加一。看一個查詢會不會隨著歷史變長而變慢。
+    /// For tests, on the one connection of [`Db::open_memory`]: goes up by one about every hundred steps SQLite takes,
+    /// to see whether a query gets slower as a history grows.
+    #[cfg(test)]
+    pub async fn count_steps(&self) -> Arc<std::sync::atomic::AtomicUsize> {
+        let steps = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = steps.clone();
+        self.read.acquire().await.unwrap().lock_handle().await.unwrap().set_progress_handler(100, move || {
+            seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            true
+        });
+        steps
+    }
 }

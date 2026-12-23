@@ -416,13 +416,13 @@ async fn summaries_by(db: &Db, column: &'static str, ids: &[i64]) -> sqlx::Resul
     q.push(format!(") GROUP BY {column}"));
     let rows: Vec<(i64, i64, i64, i64)> = q.build_query_as().fetch_all(&db.read).await?;
     let mut out: HashMap<i64, Summary> = rows.into_iter().map(|(id, d, w, e)| (id, Summary { calls_24h: d, calls_7d: w, errors_7d: e, ..Default::default() })).collect();
-    // 最後一次（不限 7 天）：每個的最大 id。/ The latest call of each (any age).
-    let mut q: QueryBuilder<Sqlite> = QueryBuilder::new(format!("SELECT c.{column}, c.at, c.status FROM telepy_api_call c JOIN (SELECT {column}, MAX(id) AS id FROM telepy_api_call WHERE {column} IN ("));
-    let mut sep = q.separated(", ");
-    for id in ids {
-        sep.push_bind(*id);
-    }
-    q.push(format!(") GROUP BY {column}) m ON m.id = c.id"));
+    // 最後一次（不限 7 天）：每個從索引的尾端拿一筆，不翻它全部的呼叫。/ The latest call of each (any age): one row
+    // from the end of the index for each, not a walk through all its calls.
+    let mut q: QueryBuilder<Sqlite> = QueryBuilder::new("WITH want(id) AS (");
+    q.push_values(ids, |mut row, id| {
+        row.push_bind(*id);
+    });
+    q.push(format!(") SELECT want.id, c.at, c.status FROM want JOIN telepy_api_call c ON c.id = (SELECT id FROM telepy_api_call WHERE {column} = want.id ORDER BY at DESC, id DESC LIMIT 1)"));
     let last: Vec<(i64, String, i64)> = q.build_query_as().fetch_all(&db.read).await?;
     for (id, at, status) in last {
         let s = out.entry(id).or_default();
@@ -528,7 +528,7 @@ mod tests {
 
         let s = summaries(&db, &[5, 9, 77]).await.unwrap();
         assert_eq!((s[&5].calls_24h, s[&5].calls_7d, s[&5].errors_7d), (1, 2, 1));
-        assert_eq!(s[&5].last_status, Some(200), "the latest row (id 4) is the 100-day-old one");
+        assert_eq!((s[&5].last_status, s[&5].last_call_at.as_deref()), (Some(200), Some(now.as_str())), "the latest by its time, although the 100-day-old one was written after it");
         assert!(!s.contains_key(&77));
 
         // 90 天 + 已刪除的使用者（user 2 不存在）。/ 90 days and deleted users.
@@ -634,5 +634,23 @@ mod tests {
         assert_eq!((s[&7].calls_24h, s[&7].calls_7d, s[&7].errors_7d, s[&7].last_status), (1, 2, 1, Some(403)), "token 7's call is not grant 7's");
         assert_eq!((s[&8].calls_24h, s[&8].calls_7d), (0, 1));
         assert!(!s.contains_key(&9));
+    }
+
+    /// 一把憑證用得再多，摘要都一樣快：最後一次呼叫只拿一筆。/ However much a credential was used, its summary takes as
+    /// long: its last call is one row.
+    #[tokio::test]
+    async fn the_last_call_costs_the_same_however_many_there_were() {
+        let db = Db::open_memory().await.unwrap();
+        super::super::schema::ensure_schema(&db.write).await.unwrap();
+        let steps = db.count_steps().await;
+        let mut cost = Vec::new();
+        for (calls, last) in [(50, "2026-01-01 00050"), (5_000, "2026-01-01 05000")] {
+            sqlx::query(&format!("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {calls}) INSERT INTO telepy_api_call (at, user_id, grant_id, client_name, kind, method, route, status, duration_ms) SELECT printf('2026-01-01 %05d', i), 1, 7, '', 'rest', 'GET', '/', 200, 1 FROM n")).execute(&db.write).await.unwrap();
+            steps.store(0, std::sync::atomic::Ordering::Relaxed);
+            let s = grant_summaries(&db, &[7, 8]).await.unwrap();
+            cost.push(steps.load(std::sync::atomic::Ordering::Relaxed));
+            assert_eq!((s.len(), s[&7].last_call_at.as_deref()), (1, Some(last)));
+        }
+        assert!(cost[1] <= cost[0] + 2, "steps of a hundred, with 50 calls and with 5,000: {cost:?}");
     }
 }
