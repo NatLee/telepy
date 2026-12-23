@@ -455,7 +455,7 @@ impl List {
         self.page = page;
         // 欄寬照全部的列算，篩選時欄位不會跳來跳去。/ Widths follow every row, so columns stay put while filtering.
         let lead = self.lead(inner);
-        let (name_w, cell_w) = self.widths(inner.saturating_sub(lead));
+        let (name_w, cell_w) = self.widths(inner.saturating_sub(lead), headed);
         let natural = cell_w.iter().fold(lead.saturating_add(name_w), |sum, w| sum.saturating_add(GAP).saturating_add(*w));
         let block = natural.saturating_add(1).max(BLOCK_MIN).min(inner);
 
@@ -698,12 +698,30 @@ impl List {
         said.into_iter().chain(keys).collect::<Vec<_>>().join(&" ".repeat(gap))
     }
 
-    /// 名稱與每一欄的寬度。放不下就從最後一欄開始縮、再不行整欄不要；名稱最後才切。
-    /// The widths of the name and of each column. Without room the last column shrinks, then goes; the name is cut last.
-    fn widths(&self, inner: usize) -> (usize, Vec<usize>) {
-        // 有欄名的清單：一欄的寬度是欄名與值裡寬的那個（跟 `telepy ls` 的表一樣，欄名不被值切短）；整欄都空的還是 0。
-        // A list with column names: a column is as wide as the wider of its name and its values (as in the tables of `telepy ls`, a name is never cut to its values); a column that is empty in every row stays at 0.
-        let titled = |i: usize| self.columns.get(i).map_or(0, |name| table::width(name));
+    /// 名稱與每一欄的寬度。放不下就從最後一欄開始縮、再不行整欄不要；名稱最後才切。`named` = 欄名那一行有畫。
+    /// 有畫欄名時，一欄的寬度是欄名與值裡寬的那個（跟 `telepy ls` 的表一樣，欄名不被值切短），但欄名不能讓任何一欄
+    /// 因此不見或變窄：會的話就全部照值的寬度排，欄名自己切短（[`Self::header`]）。值是人要看的，欄名只是說明。
+    /// The widths of the name and of each column. Without room the last column shrinks, then goes; the name is cut
+    /// last. `named` = the line of column names is drawn. Then a column is as wide as the wider of its name and its
+    /// values (as in the tables of `telepy ls`, a name is never cut to its values), unless that would cost a column
+    /// or part of one: then all of them follow their values and the names are the ones cut ([`Self::header`]). The
+    /// values are what the person came for; a name only explains them.
+    fn widths(&self, inner: usize, named: bool) -> (usize, Vec<usize>) {
+        let plain = self.widths_for(inner, false);
+        if !named {
+            return plain;
+        }
+        let wide = self.widths_for(inner, true);
+        // 一欄都不能少，也沒有哪一欄因此變窄（最後一欄拿的是剩下的，前面的被欄名撐寬它就變短）。
+        // Not a column fewer, and none narrower for it (the last one takes what is left, so wider ones before it cut it short).
+        let costs_nothing = wide.1.len() == plain.1.len() && wide.1.iter().zip(&plain.1).all(|(wide, plain)| wide >= plain);
+        if costs_nothing { wide } else { plain }
+    }
+
+    /// `titles` = 欄名算不算進寬度。/ `titles` = whether the column names count towards the widths.
+    fn widths_for(&self, inner: usize, titles: bool) -> (usize, Vec<usize>) {
+        // 整欄都空的還是 0。/ A column that is empty in every row stays at 0.
+        let titled = |i: usize| self.columns.get(i).filter(|_| titles).map_or(0, |name| table::width(name));
         let name = self.rows.iter().map(|r| table::width(&r.name)).max().unwrap_or(0).max(titled(0)).min(inner);
         let count = self.rows.iter().map(|r| r.cells.len()).max().unwrap_or(0);
         let mut left = inner.saturating_sub(name);
@@ -1768,6 +1786,35 @@ mod tests {
         let f = l.frame(80, 24, Paint::TrueColor);
         assert!(f.lines[7].contains("\x1b[1m\x1b[38;2;") && f.lines[7].contains(&format!("{TICKED}\x1b[0m\x1b[1mhd-dev")), "{:?}", f.lines[7]);
         assert!(!l.frame(80, 24, Paint::Mono).lines.concat().contains('\x1b'));
+    }
+
+    /// 欄名比值寬、視窗又放不下欄名時：值放得下的欄還在（欄名切短），不會連同後面的欄整個不見；不畫欄名的高度，欄寬
+    /// 也不照欄名算。有欄名的清單在任何大小都不比沒欄名的少畫一個值。
+    /// A name wider than its values, in a window without room for the name: a column whose values fit stays (its name
+    /// is cut), instead of going together with the columns after it; at a height that draws no names they do not set
+    /// the widths either. At any size a list with names shows every value the same list shows without them.
+    #[test]
+    fn a_column_name_never_costs_a_column() {
+        let cell = |text: &str| Cell { text: text.into(), style: color::DIM, right: false };
+        let row = |name: &str, cells: [&str; 4]| Row { name: name.into(), cells: cells.into_iter().map(cell).collect(), words: Vec::new(), enabled: true };
+        let rows = || vec![row("nas", ["192.168.1.20", "printer", "22,80", "attic, top shelf"]), row("box", ["192.168.1.1", "router", "80", ""])];
+        let named = || List::new(words(), rows()).columns(&["HOST", "ADDRESS", "WHAT", "OPEN PORTS", "NOTE"]);
+        for cols in 4..100 {
+            for lines in [5, 6, 24] {
+                let (with, without) = (text(&mut named(), cols, lines).concat(), text(&mut List::new(words(), rows()), cols, lines).concat());
+                // 最後一欄放不下時可以切短：它也不能因為欄名而被切得更短。/ The last column may be cut when it does not fit: a name must not cut it shorter either.
+                let note = "attic, top shelf";
+                let cut = (4..=note.len()).filter_map(|n| note.get(..n));
+                for value in ["192.168.1.20", "printer", "22,80"].into_iter().chain(cut) {
+                    assert!(with.contains(value) || !without.contains(value), "{cols} x {lines}: {value} went because of a name: {with:?}");
+                }
+            }
+        }
+        assert_eq!(text(&mut named(), 80, 24)[5], "    HOST  ADDRESS       WHAT     OPEN PORTS  NOTE", "with room, a column is as wide as its name");
+        let cut = text(&mut named(), 60, 24);
+        assert!(cut[5].contains("OPEN…") && cut[6].contains("attic, top shelf"), "a note that fits is not cut to make room for a name: {cut:?}");
+        let narrow = text(&mut named(), 44, 24);
+        assert!(narrow[5].contains("OPEN…") && narrow[6].contains("22,80"), "without, the name is cut and the values stay: {narrow:?}");
     }
 
     #[test]

@@ -892,7 +892,14 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
         let (n, wheres, names) = (ui::count(to_drop.len(), noun::OLDER_HOST), wheres.join(ts!(" and ")), to_drop.join(ts!(", ")));
         ui::say(ui::Mark::Ok, &if action == Older::Delete { tr!("Deleted {n} in {wheres}: {names}.") } else { tr!("Replaced {n} in {wheres}: {names}.") });
     }
-    if installing {
+    if installing && hosts.is_empty() {
+        // 一台都沒有：沒有可以連的，也沒有「怎麼連到 Telepy」可說；為什麼沒有，後面那幾行會講（不在 Telepy 了、名字被用了）。
+        // Not one host: nothing to connect to and no way in to describe; the lines after this say why (no longer in Telepy, the name is taken).
+        ui::say(ui::Mark::Warn, &tr!("Wrote {shown} with no hosts in it."));
+        if gone.is_empty() && skipped.is_empty() && clashes.is_empty() {
+            ui::hint(ts!("`telepy ls` lists the tunnels you can use; `telepy config install <tunnel>` puts one in."));
+        }
+    } else if installing {
         ui::say(ui::Mark::Ok, &tr!("Wrote {} to {shown}: {}. Connect with: ssh {}", ui::count(hosts.len(), noun::HOST), hosts.join(ts!(", ")), hosts.first().map(String::as_str).unwrap_or("")));
         ui::say(ui::Mark::Ok, reach_said(if carried { &header.via } else { "ssh" }));
     } else if changes.is_empty() {
