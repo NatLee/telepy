@@ -35,7 +35,12 @@ no_secrets() { sed -E -e 's#(--proxy[= ])[^ ]*@#\1***@#g' -e 's#://[^ /]*:[^ /]*
 # waiting until Telepy gives up on the whole script.
 exec </dev/null
 # Which part the script is looking at now: when the device takes too long, Telepy says where it stopped.
-step() { out step "$1" ""; }
+# (With the device's own clock where there is one to read without starting a program: Telepy logs what took long.)
+step() {
+    st_at=""
+    [ ! -r /proc/uptime ] || IFS=' ' read -r st_at st_idle < /proc/uptime
+    out step "$1" "$st_at"
+}
 # Run a command for at most $1 seconds (macOS has no `timeout`): for programs that wait on something outside this
 # script — a container engine that is starting or asleep, sudo, crontab, a key file. The command keeps its output; a
 # watcher ends it when the time is up (then the status is 143, or 137 when it had to be killed).
@@ -84,6 +89,18 @@ expand_path() {
 # Files the login account cannot read (a root-run unit's key in /root, another account's loop) are read with
 # sudo -n when the account has it; nothing is ever changed this way.
 rd() { cat "$1" 2>/dev/null || { [ -n "$SUDO" ] && $SUDO cat "$1" 2>/dev/null; }; }
+# The text of all these files, one after the other (those this account can read in one go).
+rd_all() {
+    ra_left=$#
+    while [ "$ra_left" -gt 0 ]; do
+        ra_f=$1
+        shift
+        ra_left=$((ra_left - 1))
+        [ -f "$ra_f" ] || continue
+        if [ -r "$ra_f" ]; then set -- "$@" "$ra_f"; else rd "$ra_f"; fi
+    done
+    [ $# -eq 0 ] || cat -- "$@" 2>/dev/null
+}
 exists() { [ -f "$1" ] || { [ -n "$SUDO" ] && $SUDO test -f "$1" 2>/dev/null; }; }
 km_check() {
     exists "$1" || return 1
@@ -373,7 +390,7 @@ text_of() {
     case "$1" in */telepy-*.sh) conf_line "$1" && return 0 ;; esac
     to_text=$(rd "$1")
     printf '%s\n' "$to_text"
-    for to_launcher in $(printf '%s\n' "$to_text" | grep -oE "/[^ '\"<>]*/telepy-[a-z0-9]+\.sh" | sort -u); do
+    for to_launcher in $(printf '%s\n' "$to_text" | grep -oE -- "$LAUNCHER_RE" | sort -u); do
         conf_line "$to_launcher"
     done
     return 0
@@ -394,6 +411,22 @@ is_program() { [ -n "$(find -L "$1" -size +2048 2>/dev/null)" ]; }
 # seconds, and nothing Telepy does on such a device after looking at it could work. A new spelling in ssh_facts is needed here too.
 OPT_AT="(^|[^A-Za-z0-9_-])-[A-Za-z0-9]*"
 KEY_HINT="$T_PORT:|SSH_TUNNEL_PORT|${OPT_AT}[iR]|[Ii][Dd][Ee][Nn][Tt][Ii][Tt][Yy]|KEY_FILE=|:/id_rsa"
+# Of many files ($@), those has_port has to read, one a line: what it says yes to has a KEY_HINT in the file itself, or
+# in the settings of a launcher the file starts (text_of). One grep reads them all; a look at each took a router's 66
+# init scripts 650 processes. A file only sudo can read is one to look at, a name that is no plain file never is.
+LAUNCHER_RE="/[^ '\"<>]*/telepy-[a-z0-9]+\.sh"
+worth_reading() {
+    wr_left=$#
+    while [ "$wr_left" -gt 0 ]; do
+        wr_f=$1
+        shift
+        wr_left=$((wr_left - 1))
+        if [ ! -r "$wr_f" ]; then
+            if [ -e "$wr_f" ] || [ -n "$SUDO" ]; then printf '%s\n' "$wr_f"; fi
+        elif [ -f "$wr_f" ]; then set -- "$@" "$wr_f"; fi
+    done
+    [ $# -eq 0 ] || grep -lE -e "$KEY_HINT" -e "$LAUNCHER_RE" -- "$@" </dev/null 2>/dev/null
+}
 # A file of this tunnel: it carries its number (older scripts) or refers to its key, and dials this server.
 has_port() {
     exists "$1" || return 1
@@ -453,13 +486,34 @@ starts_runner() {
     lines_off
     return 1
 }
+# Is it plain, without reading it word by word (some ninety processes a line), that a crontab / rc.local line is neither
+# this tunnel's nor starts one of its runners? The first needs an R among the letters of an option or --forward
+# (FWD_HINT, as for processes), the second a runner's own file name; quotes and backslashes may stand anywhere in
+# either, so they are taken out first, and a line with a variable or a command in it is always read in full.
+plain_line() {
+    pl_text=$1
+    case "$1" in
+        *'$'*|*'`'*) return 1 ;;
+        *[\\\"\']*) pl_text=$(printf '%s' "$1" | tr -d "\\\\\"'") ;;
+    esac
+    case "$pl_text" in *-*R*|*--forward*) return 1 ;; esac
+    lines_on
+    for pl_r in $RUNNERS; do
+        lines_off
+        pl_r=${pl_r##*/}
+        case "$pl_r" in *[\\\"\']*) return 1 ;; esac
+        case "$pl_text" in *"$pl_r"*) return 1 ;; esac
+    done
+    lines_off
+    return 0
+}
 # The lines of a crontab / rc.local ($1, of the account whose home is $2) that stay, each as it was (read -r, printf):
 # all but those that run this tunnel or start one of its runners.
 keep_lines() {
     # A table with a HOME= of its own: its ~ and $HOME are not the account's home, so only full paths count.
     kl_home=$2
     printf '%s\n' "$1" | grep -Eq '^[[:blank:]]*HOME[[:blank:]]*=' && kl_home=
-    printf '%s\n' "$1" | while IFS= read -r kl; do line_is_mine "$kl" "$2" || starts_runner "$kl" "$kl_home" || printf '%s\n' "$kl"; done
+    printf '%s\n' "$1" | while IFS= read -r kl; do plain_line "$kl" || { ! line_is_mine "$kl" "$2" && ! starts_runner "$kl" "$kl_home"; } && printf '%s\n' "$kl"; done
 }
 
 OS=$(uname -s 2>/dev/null || echo unknown)
@@ -540,7 +594,7 @@ INSTALL_DIRS="$NL$HOME/.ssh$NL"
 if [ -n "$T_INSTALL$T_OLD_INSTALL" ]; then
     id_re="${T_INSTALL:-$T_OLD_INSTALL}"
     [ -z "$T_INSTALL" ] || [ -z "$T_OLD_INSTALL" ] || id_re="$T_INSTALL|$T_OLD_INSTALL"
-    dirs=$( { for f in /etc/systemd/system/*.service "$HOME"/.config/systemd/user/*.service /Library/LaunchDaemons/*.plist "$HOME"/Library/LaunchAgents/*.plist /etc/init.d/telepy*; do [ -f "$f" ] && rd "$f"; done; command -v crontab >/dev/null 2>&1 && lim 10 crontab -l 2>/dev/null; } | grep -oE "/[^ '\"<>]*/telepy-($id_re)\.sh" | sed 's#/[^/]*$##' | sort -u )
+    dirs=$( { rd_all /etc/systemd/system/*.service "$HOME"/.config/systemd/user/*.service /Library/LaunchDaemons/*.plist "$HOME"/Library/LaunchAgents/*.plist /etc/init.d/telepy*; command -v crontab >/dev/null 2>&1 && lim 10 crontab -l 2>/dev/null; } | grep -oE "/[^ '\"<>]*/telepy-($id_re)\.sh" | sed 's#/[^/]*$##' | sort -u )
     lines_on
     for d in $dirs; do
         lines_off
@@ -552,7 +606,10 @@ fi
 # --- systemd (system units: join as root, the autossh service script, units written by hand) ---------
 step "systemd units"
 if command -v systemctl >/dev/null 2>&1; then
-    for f in /etc/systemd/system/*.service /lib/systemd/system/telepy*.service /usr/lib/systemd/system/telepy*.service; do
+    units=$(worth_reading /etc/systemd/system/*.service /lib/systemd/system/telepy*.service /usr/lib/systemd/system/telepy*.service)
+    lines_on
+    for f in $units; do
+        lines_off
         has_port "$f" || continue
         name=$(basename "$f")
         out found systemd "$f"
@@ -583,8 +640,12 @@ if command -v systemctl >/dev/null 2>&1; then
         fi
         out note journal "journald keeps the old log lines of $name until it rotates them"
     done
+    lines_off
     # systemd --user units (join without sudo).
-    for f in "$HOME"/.config/systemd/user/*.service; do
+    units=$(worth_reading "$HOME"/.config/systemd/user/*.service)
+    lines_on
+    for f in $units; do
+        lines_off
         has_port "$f" || continue
         name=$(basename "$f")
         out found systemd-user "$f"
@@ -599,12 +660,16 @@ if command -v systemctl >/dev/null 2>&1; then
         done
         later "systemctl --user stop $(q "$name") >/dev/null 2>&1; systemctl --user daemon-reload >/dev/null 2>&1; systemctl --user reset-failed $(q "$name") >/dev/null 2>&1" stop "systemd --user $name"
     done
+    lines_off
 fi
 
 # --- launchd (macOS: join as LaunchDaemon / LaunchAgent) ---------------------------------------------
 step "launchd jobs"
 if command -v launchctl >/dev/null 2>&1; then
-    for f in /Library/LaunchDaemons/*.plist "$HOME"/Library/LaunchAgents/*.plist; do
+    jobs=$(worth_reading /Library/LaunchDaemons/*.plist "$HOME"/Library/LaunchAgents/*.plist)
+    lines_on
+    for f in $jobs; do
+        lines_off
         has_port "$f" || continue
         label=$(basename "$f" .plist)
         out found launchd "$f"
@@ -633,6 +698,7 @@ if command -v launchctl >/dev/null 2>&1; then
         done
         lines_off
     done
+    lines_off
 fi
 
 # --- processes running this tunnel, and the scripts that started them ---------------------------------
@@ -709,7 +775,19 @@ in_container() {
 }
 step "running processes"
 if [ -r /proc/1/cmdline ]; then
-    ALL=$(for d in /proc/[0-9]*; do printf '%s %s\n' "${d#/proc/}" "$(tr '\000' ' ' < "$d/cmdline" 2>/dev/null)"; done)
+    # What is asked of these lines below is about an ssh, a telepy or a shell. The shell's own read tells whether a
+    # process is one (it leaves the zero bytes between the arguments out), so only those cost a process to read; one
+    # whose read stops at a zero byte (an old bash) reads them all, as before.
+    skips_zero=$(printf 'a\000sh\n' | { IFS= read -r z; printf '%s' "$z"; })
+    ALL=$(for d in /proc/[0-9]*; do
+        if [ "$skips_zero" = ash ]; then
+            seen=""
+            while IFS= read -r z || [ -n "$z" ]; do seen="$seen$z"; done < "$d/cmdline"
+            # (With the opening bracket: bash 3.2 loses count of one in a case inside $( ).)
+            case "$seen" in (*sh*|*telepy*) ;; (*) continue ;; esac
+        fi
+        printf '%s %s\n' "${d#/proc/}" "$(tr '\000' ' ' < "$d/cmdline")"
+    done 2>/dev/null)
 else
     ALL=$(ps -A -o pid= -o args= 2>/dev/null)
 fi
@@ -815,7 +893,10 @@ fi
 # OpenWrt (procd) init scripts and /etc/rc.local: what a router's tunnel is usually started from.
 step "init.d scripts"
 if [ -f /etc/rc.common ]; then
-    for f in /etc/init.d/*; do
+    scripts=$(worth_reading /etc/init.d/*)
+    lines_on
+    for f in $scripts; do
+        lines_off
         has_port "$f" || continue
         name=$(basename "$f")
         out found initd "$f"
@@ -833,6 +914,7 @@ if [ -f /etc/rc.common ]; then
             out needs_root initd "sudo $f disable; sudo $f stop; sudo rm -f $f"
         fi
     done
+    lines_off
 fi
 step "/etc/rc.local"
 if [ -f /etc/rc.local ]; then
@@ -1171,4 +1253,5 @@ elif [ "$STOPS" -gt 0 ]; then
 else
     rm -f "$STOP"
 fi
+step "end"
 out done "$OS" "$ME"

@@ -22,6 +22,10 @@ $Keep = '${t_keep}'
 function Out-Telepy([string]$Kind, [string]$What, [string]$Detail) {
     Write-Output ('TELEPY|{0}|{1}|{2}' -f $Kind, $What, ($Detail -replace '[\r\n]+', ' '))
 }
+# Which part the script is looking at now, with the seconds since it started: when the device takes too long, Telepy says
+# where it stopped, and it logs what took long.
+$Clock = [Diagnostics.Stopwatch]::StartNew()
+function Out-Step([string]$What) { Out-Telepy 'step' $What $Clock.Elapsed.TotalSeconds.ToString('0.00', [Globalization.CultureInfo]::InvariantCulture) }
 # A file worth reading for a forward at all (the facts below decide): ssh's options are case-sensitive (-r is scp's
 # "recursive", not -R), so this is matched with -cmatch.
 $FwdHint = '-[A-Za-z0-9]*R|--forward|RemoteForward'
@@ -226,7 +230,7 @@ function Add-Script([string]$Text) {
 }
 
 # --- processes: ssh.exe running this tunnel, and the PowerShell loop of the Telepy script around it ----
-Out-Telepy 'step' 'processes' ''
+Out-Step 'processes'
 # Read with NtQueryInformationProcess (command line, parent) and the process token (whose it is): it needs only
 # PROCESS_QUERY_LIMITED_INFORMATION, so it works for a plain account, whom WMI refuses over SSH (the Windows lab),
 # and for administrators alike. CIM only when that cannot be compiled; then no process counts as this account's.
@@ -341,7 +345,7 @@ foreach ($p in $Procs) {
 }
 
 # --- scheduled tasks -------------------------------------------------------------------------------
-Out-Telepy 'step' 'scheduled tasks' ''
+Out-Step 'scheduled tasks'
 foreach ($t in @(Get-ScheduledTask)) {
     $text = (@($t.Actions) | ForEach-Object { '{0} {1}' -f $_.Execute, $_.Arguments }) -join ' '
     if (-not (Test-Command $text)) { continue }
@@ -357,7 +361,7 @@ foreach ($t in @(Get-ScheduledTask)) {
 }
 
 # --- services (sc.exe / NSSM wrappers) --------------------------------------------------------------
-Out-Telepy 'step' 'services' ''
+Out-Step 'services'
 foreach ($s in @(Get-CimInstance Win32_Service)) {
     $params = [string](Get-ItemProperty -LiteralPath ('HKLM:\SYSTEM\CurrentControlSet\Services\{0}\Parameters' -f $s.Name)).AppParameters
     $text = [string]$s.PathName + ' ' + $params
@@ -373,7 +377,7 @@ foreach ($s in @(Get-CimInstance Win32_Service)) {
 }
 
 # --- Run keys --------------------------------------------------------------------------------------
-Out-Telepy 'step' 'run keys' ''
+Out-Step 'run keys'
 foreach ($rk in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run')) {
     $props = Get-ItemProperty -LiteralPath $rk
     if (-not $props) { continue }
@@ -393,7 +397,7 @@ foreach ($rk in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\
 }
 
 # --- Startup folders ---------------------------------------------------------------------------------
-Out-Telepy 'step' 'startup folders' ''
+Out-Step 'startup folders'
 $Shell = New-Object -ComObject WScript.Shell
 foreach ($dir in @([Environment]::GetFolderPath('Startup'), [Environment]::GetFolderPath('CommonStartup'))) {
     if (-not $dir) { continue }
@@ -414,7 +418,7 @@ foreach ($dir in @([Environment]::GetFolderPath('Startup'), [Environment]::GetFo
 }
 
 # --- Docker (docker run / docker compose templates) -------------------------------------------------
-Out-Telepy 'step' 'docker' ''
+Out-Step 'docker'
 if (Get-Command docker -ErrorAction SilentlyContinue) {
     $ids = @(docker ps -aq 2>$null)
     if ($LASTEXITCODE -ne 0) {
@@ -458,7 +462,7 @@ if (Get-Command docker -ErrorAction SilentlyContinue) {
 }
 
 # --- scripts: the ones the loop / tasks ran, and downloaded copies near the user ----------------------
-Out-Telepy 'step' 'scripts' ''
+Out-Step 'scripts'
 foreach ($dir in $NearDirs) {
     if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
     foreach ($f in @(Get-ChildItem -Path (Join-Path $dir '*') -File -Include *.ps1, *.bat, *.cmd, *.sh, *.yml)) {
@@ -472,7 +476,7 @@ foreach ($s in $Scripts) {
 
 # --- this tunnel's key -------------------------------------------------------------------------------
 foreach ($o in $OtherSaid) { Out-Telepy 'kept' 'other-server' $o }
-Out-Telepy 'step' 'keys' ''
+Out-Step 'keys'
 foreach ($k in @(Get-ChildItem -LiteralPath (Join-Path $HOME '.ssh') -File -Filter 'telepy_tunnel_*')) {
     if ($k.Extension -eq '.pub') { continue }
     $pub = $k.FullName + '.pub'
@@ -496,7 +500,7 @@ foreach ($k in @(Get-ChildItem -LiteralPath (Join-Path $HOME '.ssh') -File -Filt
 }
 
 # --- the join's carrier: removed by the stop script, once the ssh using it has been stopped ------------------
-Out-Telepy 'step' 'carrier' ''
+Out-Step 'carrier'
 if ($Install -match '^[a-z0-9]+$') {
     # The carrier and old copies a rejoin left (telepy-<id>-ws.old-*.exe). Windows renames a running program but will
     # not delete it, and a plain account's stop script may end with the connection before its last line: renamed now
@@ -541,7 +545,7 @@ if ($Install -match '^[a-z0-9]+$') {
 }
 
 # --- the stop script: processes last, parents (the loop) first --------------------------------------
-Out-Telepy 'step' 'stop script' ''
+Out-Step 'stop script'
 if (-not $Survey -and $Pids.Count -gt 0) {
     # Each PID with its start time, checked again right before: a PID freed in the meantime may be someone else's.
     $list = ($Pids | ForEach-Object { "'" + $_ + "'" }) -join ','
@@ -555,4 +559,5 @@ if ($Stop.Count + $Late.Count -gt 0) {
     Set-Content -LiteralPath $path -Value $body -Encoding UTF8
     if (Test-Path -LiteralPath $path) { Out-Telepy 'stopscript' 'ps1' $path } else { Out-Telepy 'failed' 'stopscript' $path }
 }
+Out-Step 'end'
 Out-Telepy 'done' 'Windows' $Me

@@ -23,7 +23,7 @@ use std::time::Duration;
 use base64::Engine;
 use serde::Serialize;
 
-use crate::db::tunnels::Tunnel;
+use crate::db::{self, tunnels::Tunnel};
 use crate::scripts::safe_substitute;
 use crate::ssh::device::{self, DeviceConn};
 use crate::ssh::exec;
@@ -104,6 +104,20 @@ pub fn last_step(stdout: &str) -> Option<String> {
         .next_back()
         .map(|rest| rest.split('|').next().unwrap_or("").to_string())
         .filter(|s| !s.is_empty())
+}
+
+/// 腳本每一部分花了幾秒，久的在前：步驟那行的第三欄是裝置自己的時鐘（讀不到就沒有，例如 macOS）。
+/// How many seconds each part of the script took, longest first: the third field of a step line is the device's own
+/// clock (missing where there is none to read, as on macOS).
+pub fn step_times(stdout: &str) -> Vec<(String, f64)> {
+    let at: Vec<(&str, f64)> = stdout
+        .lines()
+        .filter_map(|l| l.trim_end_matches('\r').strip_prefix("TELEPY|step|")?.split_once('|'))
+        .filter_map(|(step, clock)| Some((step, clock.trim().parse().ok()?)))
+        .collect();
+    let mut took: Vec<(String, f64)> = at.iter().zip(at.iter().skip(1)).map(|((step, from), (_, to))| (step.to_string(), to - from)).filter(|(_, s)| *s >= 0.0).collect();
+    took.sort_by(|a, b| b.1.total_cmp(&a.1));
+    took
 }
 
 /// 逾時的說明：多久、停在哪一部分（裝置上卡住的通常是那部分問的外部程式：docker、sudo、crontab…）。
@@ -390,11 +404,55 @@ pub async fn survey(state: &AppState, tunnel: &Tunnel, accounts: &[String]) -> V
     prepare_with(state, tunnel, accounts, Mode::Survey, &ctx, None).await.accounts
 }
 
+/// 一個帳號上跑完腳本的樣子。/ What running the script on one account came to.
+struct Ran {
+    items: Vec<Item>,
+    error: Option<String>,
+    /// 腳本有沒有回答過一行（沒有 = 那裡不是這種 shell）。/ Whether the script answered with a line at all (none: that is not its kind of shell).
+    answered: bool,
+}
+
+async fn run_on(conn: &DeviceConn, tunnel: &Tunnel, account: &str, platform: Platform, (mode, ctx): (Mode, &Context)) -> Ran {
+    // Windows 只有換連線方式會 relabel（有新的安裝代號才行，改名不做）。沒有新代號就不動，免得變成刪除。
+    // On Windows only a switch relabels (it needs the new install id; renaming is not done). Without one nothing is
+    // run, or it would be a delete.
+    if platform == Platform::Windows && mode == Mode::Relabel && (ctx.install_id.is_none() || ctx.old_install.is_none()) {
+        return Ran { items: vec![Item { kind: "note".into(), what: "windows".into(), detail: "renaming is not done on Windows".into() }], error: None, answered: true };
+    }
+    let script = render(platform, tunnel, mode, ctx);
+    let ran = match platform {
+        Platform::Posix => exec::run_script(&conn.device, &script, SCRIPT_TIMEOUT, MAX_OUTPUT).await,
+        Platform::Windows => run_powershell(&conn.device, &script, SCRIPT_TIMEOUT, MAX_OUTPUT).await,
+    };
+    let r = match ran {
+        Ok(r) => r,
+        Err(e) => return Ran { items: Vec::new(), error: Some(format!("{e:#}")), answered: true },
+    };
+    // 哪一部分慢，從外面看不出來：記下最久的幾個。/ Which part is slow cannot be told from outside: the longest few are logged.
+    let slowest: Vec<String> = step_times(&r.stdout.text).iter().filter(|(_, s)| *s >= 0.1).take(4).map(|(step, s)| format!("{step} {s:.1} s")).collect();
+    tracing::info!(tunnel = tunnel.id, account, mode = mode.as_str(), ?platform, took_ms = r.duration.as_millis() as u64, slowest = slowest.join(", "), "device script ran");
+    let items = parse_items(&r.stdout.text);
+    let error = if r.timed_out {
+        Some(timeout_message(SCRIPT_TIMEOUT.as_secs(), last_step(&r.stdout.text).as_deref()))
+    } else if !items.iter().any(|i| i.kind == "done") {
+        let err = r.stderr.text.trim();
+        Some(if err.is_empty() { format!("the script stopped early (exit {:?})", r.exit_code) } else { err.chars().take(500).collect() })
+    } else {
+        None
+    };
+    Ran { items, error, answered: r.timed_out || r.stdout.text.contains("TELEPY|") }
+}
+
 /// `through` = 只經名單上的這條連線登入（換服務時是檢查過的新服務：它斷了就登不進去、什麼都不會拆）；None = 帶著 port 的那條。
 /// `through`: log in by this connection in the port's line only (replacing a service, the new one that was checked: should
 /// it drop, there is no login and nothing is removed); None: whichever carries the port.
 pub async fn prepare_with(state: &AppState, tunnel: &Tunnel, accounts: &[String], mode: Mode, ctx: &Context, through: Option<u64>) -> Prepared {
     let mut prepared = Prepared { accounts: Vec::new(), pending: Vec::new() };
+    // 上次探到是 Windows 的不再先試 `uname`、再開一個 PowerShell 問一次（各是一個程式的啟動，PowerShell 要一秒上下）：直接跑它的
+    // 腳本，一行都沒回答才當作不是、照舊問。/ A device last found to be Windows is not asked with `uname` and then a PowerShell
+    // of its own first (a program start each, about a second for PowerShell): its script runs at once, and only when not
+    // one line comes back is the device asked what it is, as before.
+    let windows = matches!(db::device_keys::platform_known(&state.db, tunnel.id).await, Ok(Some(true)));
     for account in order_accounts(accounts) {
         let mut result = AccountResult { account: account.clone(), platform: None, os: None, items: Vec::new(), error: None };
         let conn = match device::connect_through(state, &account, crate::ports::Device::of(tunnel), through).await {
@@ -405,39 +463,22 @@ pub async fn prepare_with(state: &AppState, tunnel: &Tunnel, accounts: &[String]
                 continue;
             }
         };
-        let Some((platform, os)) = detect(&conn).await else {
+        let mut found = (Platform::Windows, "Windows".to_string());
+        let mut ran = if windows { Some(run_on(&conn, tunnel, &account, found.0, (mode, ctx)).await).filter(|r| r.answered) } else { None };
+        if ran.is_none() {
+            if let Some(f) = detect(&conn).await {
+                found = f;
+                ran = Some(run_on(&conn, tunnel, &account, found.0, (mode, ctx)).await);
+            }
+        }
+        let Some(ran) = ran else {
             result.error = Some("unsupported shell (neither POSIX sh nor PowerShell answered)".to_string());
             prepared.accounts.push(result);
             continue;
         };
-        result.platform = Some(platform);
-        result.os = Some(os);
-        // Windows 只有換連線方式會 relabel（有新的安裝代號才行，改名不做）。沒有新代號就不動，免得變成刪除。
-        // On Windows only a switch relabels (it needs the new install id; renaming is not done). Without one nothing is
-        // run, or it would be a delete.
-        if platform == Platform::Windows && mode == Mode::Relabel && (ctx.install_id.is_none() || ctx.old_install.is_none()) {
-            result.items.push(Item { kind: "note".into(), what: "windows".into(), detail: "renaming is not done on Windows".into() });
-            prepared.accounts.push(result);
-            continue;
-        }
-        let script = render(platform, tunnel, mode, ctx);
-        // POSIX：長腳本分段送（dropbear 不收超過 9000 字的指令）。/ POSIX: long scripts go in pieces (dropbear's limit).
-        let ran = match platform {
-            Platform::Posix => exec::run_script(&conn.device, &script, SCRIPT_TIMEOUT, MAX_OUTPUT).await,
-            Platform::Windows => run_powershell(&conn.device, &script, SCRIPT_TIMEOUT, MAX_OUTPUT).await,
-        };
-        match ran {
-            Ok(r) => {
-                result.items = parse_items(&r.stdout.text);
-                if r.timed_out {
-                    result.error = Some(timeout_message(SCRIPT_TIMEOUT.as_secs(), last_step(&r.stdout.text).as_deref()));
-                } else if !result.items.iter().any(|i| i.kind == "done") {
-                    let err = r.stderr.text.trim();
-                    result.error = Some(if err.is_empty() { format!("the script stopped early (exit {:?})", r.exit_code) } else { err.chars().take(500).collect() });
-                }
-            }
-            Err(e) => result.error = Some(format!("{e:#}")),
-        }
+        let platform = found.0;
+        (result.platform, result.os) = (Some(platform), Some(found.1));
+        (result.items, result.error) = (ran.items, ran.error);
         let stop = result.items.iter().find(|i| i.kind == "stopscript").map(|i| i.detail.clone());
         let idx = prepared.accounts.len();
         prepared.accounts.push(result);
@@ -621,7 +662,11 @@ mod tests {
 
     #[test]
     fn step_lines_say_where_a_timed_out_script_stopped() {
+        let clocked = "TELEPY|step|sudo|100.50\nTELEPY|step|crontab|100.75\r\nTELEPY|found|cron|x\nTELEPY|step|Docker|103.75\nTELEPY|step|end|104.00\n";
+        assert_eq!(step_times(clocked), vec![("crontab".to_string(), 3.0), ("sudo".to_string(), 0.25), ("Docker".to_string(), 0.25)]);
+        assert_eq!((parse_items(clocked).len(), last_step(clocked).as_deref()), (1, Some("end")), "the clock is for the log only");
         let out = "TELEPY|platform|Darwin|gil root=0\nTELEPY|step|launchd|\nTELEPY|found|launchd|/x.plist\nTELEPY|step|docker|\r\n";
+        assert_eq!(step_times(out), Vec::new());
         assert_eq!(last_step(out).as_deref(), Some("docker"));
         assert!(parse_items(out).iter().all(|i| i.kind != "step"));
         assert_eq!(parse_items(out).len(), 2);
@@ -704,6 +749,94 @@ mod tests {
         assert_eq!(lines[5..7], ["kh:/root/.ssh/telepy-k7m2q9xd.known_hosts", "kh:/srv/production telepy.kh"], "{text}");
         assert_eq!((lines[7], lines[8]), ("quoted-mine", "24242"), "{text}");
         assert!(lines[9..].contains(&key.display().to_string().as_str()), "{text}");
+    }
+
+    /// 不逐字讀就能說「不是這條的」的（crontab 行、一整個資料夾的檔案），跟逐字讀完的答案一樣：快篩只能少做事，不能改變結論。
+    /// `plain_line` / `worth_reading` 換成「每一個都要讀」再跑一次來比；也確認它們真的有省到（平常的行與檔案不必讀）。
+    /// What is told without reading it word by word (crontab lines, a folder of files) gets the answer a full reading
+    /// gives: a quick look may only save work, never change the outcome. Compared with `plain_line` / `worth_reading`
+    /// replaced by "read them all"; and they do save something (ordinary lines and files are not read).
+    #[test]
+    fn a_quick_look_never_changes_the_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().display().to_string();
+        let write = |name: &str, text: &str| {
+            let p = dir.path().join(name);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        write("key", "private");
+        write("key.pub", "ssh-ed25519 AAAAC3Nza+/= pi@box\n");
+        let run_it = format!("ssh -N -p 24242 -i {d}/key -R 0:localhost:22 telepy@here");
+        // (行, 留下來嗎, 要逐字讀嗎) / (the line, does it stay, does it have to be read word by word)
+        let table = [
+            ("# m h dom mon dow command".to_string(), true, false),
+            ("# don't touch the \"nightly\" job".to_string(), true, false),
+            ("*/5 * * * * /usr/bin/check-wan.sh >/dev/null 2>&1".to_string(), true, false),
+            ("0 3 * * 1 echo 'a b' \\; reboot".to_string(), true, false),
+            ("PATH=/usr/bin:/bin".to_string(), true, false),
+            ("0 4 * * * /usr/bin/backup --recursive /srv".to_string(), true, false),
+            ("0 4 * * * rsync -aR /srv nas:/srv".to_string(), true, true),
+            ("0 4 * * * $HOME/bin/tidy".to_string(), true, true),
+            (format!("@reboot {d}/run ours.sh"), true, true),
+            (format!("@reboot \"{d}/run ours.sh\""), false, true),
+            (format!("@reboot {d}/run\\ ours.sh &"), false, true),
+            // 引號開在字中間、裡面又有空白：完整讀取也接不起來，所以留著。/ Quotes that open inside a word around a space: a
+            // full reading does not put it together either, so the line stays.
+            (format!("@reboot {d}/r'un ours'.sh"), true, true),
+            (format!("@reboot sh -c 'sleep 5; exec {d}/loop.sh'"), false, true),
+            (format!("@reboot {d}/lo\\op.sh"), false, true),
+            (format!("@reboot {d}/loop.sh.bak"), true, true),
+            ("@reboot ~/loop.sh".to_string(), false, true),
+            ("@reboot ${HOME}/loop.sh".to_string(), false, true),
+            (format!("@reboot {run_it}"), false, true),
+            (format!("@reboot {}", run_it.replace("-R", "-\"R\"")), false, true),
+            (format!("@reboot {}", run_it.replace("-R", "-'NR'")), false, true),
+            (format!("@reboot {}", run_it.replace("24242", "2222")), true, true),
+            (format!("@reboot telepy-carrier tunnel --server here:24242 --identity {d}/key --forward 0:localhost:22"), false, true),
+        ];
+        let files = [
+            ("init/dnsmasq", "#!/bin/sh /etc/rc.common\nUSE_PROCD=1\nstart_service() { procd_set_param command /usr/sbin/dnsmasq -k; }\n".to_string(), false, false),
+            ("init/ours here", format!("#!/bin/sh\n{run_it}\n"), true, true),
+            ("init/through the launcher", format!("#!/bin/sh\nprocd_set_param command {d}/telepy-k7m2q9xd.sh\n"), true, true),
+            ("init/backup", format!("#!/bin/sh\nscp -i {d}/key x nas:\n"), false, true),
+        ];
+        write("telepy-k7m2q9xd.sh", "#!/bin/sh\nexec telepy-launch\n");
+        write("telepy-k7m2q9xd.install", &format!("FORMAT=2\nINSTALL_ID=k7m2q9xd\nKEY={d}/key\nGATEWAY_PORT=24242\nGATEWAY_HOST=here\nGATEWAY_USER=telepy\nFORWARD=localhost:22\n"));
+        for (name, text, ..) in &files {
+            write(name, text);
+        }
+        std::fs::create_dir_all(dir.path().join("init/a folder")).unwrap();
+        write("table", &table.iter().map(|(line, ..)| format!("{line}\n")).collect::<String>());
+
+        let ctx = Context { install_id: None, gateway_port: "24242".into(), gateway_keys: Vec::new(), old_install: None };
+        let sh = render(Platform::Posix, &tunnel(), Mode::Survey, &ctx);
+        let helpers = &sh[..sh.find("\nOS=$(uname").expect("helpers end before the first command")];
+        let run = |shell: &str, change: &str| -> Vec<String> {
+            let test = format!(
+                "{helpers}\nSUDO=\nHOME={h}\nowner_home() {{ printf '%s' \"$HOME\"; }}\nRUNNERS=\"$NL{d}/run ours.sh$NL{d}/loop.sh$NL\"\n{change}\n\
+                 keep_lines \"$(cat {h}/table)\" {h} | sed 's/^/kept:/'\n\
+                 found=$(worth_reading {h}/init/* {h}/nothing-*)\nlines_on\nfor f in $found; do lines_off; echo \"read:${{f##*/}}\"; has_port \"$f\" && echo \"ours:${{f##*/}}\"; done\nlines_off\n\
+                 while IFS= read -r l; do plain_line \"$l\" || printf 'full:%s\\n' \"$l\"; done < {h}/table\n",
+                h = sh_quote(&d),
+            );
+            let out = std::process::Command::new(shell).arg("-c").arg(&test).output().unwrap();
+            assert!(out.stderr.is_empty(), "{shell}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect()
+        };
+        let of = |lines: &[String], kind: &str| lines.iter().filter_map(|l| l.strip_prefix(kind)).map(str::to_string).collect::<Vec<_>>();
+        for shell in ["/bin/sh", "/bin/bash", "/bin/dash"].into_iter().filter(|s| std::path::Path::new(s).exists()) {
+            let quick = run(shell, "");
+            let full = run(shell, "plain_line() { return 1; }\nworth_reading() { printf '%s\\n' \"$@\"; }");
+            for kind in ["kept:", "ours:"] {
+                assert_eq!(of(&quick, kind), of(&full, kind), "{shell}: {kind}");
+            }
+            assert_eq!(of(&quick, "kept:"), table.iter().filter(|(_, stays, _)| *stays).map(|(l, ..)| l.clone()).collect::<Vec<_>>(), "{shell}");
+            assert_eq!(of(&quick, "full:"), table.iter().filter(|(.., read)| *read).map(|(l, ..)| l.clone()).collect::<Vec<_>>(), "{shell}: the lines read word by word");
+            let named = |want: fn(&(&str, String, bool, bool)) -> bool| files.iter().filter(|f| want(f)).map(|f| f.0.trim_start_matches("init/").to_string()).collect::<std::collections::BTreeSet<_>>();
+            let set = |kind: &str| of(&quick, kind).into_iter().collect::<std::collections::BTreeSet<_>>();
+            assert_eq!((set("ours:"), set("read:")), (named(|f| f.2), named(|f| f.3)), "{shell}");
+        }
     }
 
     /// 路徑裡的空白、glob、引號裡的指令、設定檔、crontab 行裡啟動的腳本：從讀出來到判斷完，都還是同一個路徑、同一台伺服器。
