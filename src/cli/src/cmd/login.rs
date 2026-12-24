@@ -142,8 +142,10 @@ pub(crate) fn sign_in_to(server: String, meta: Option<oauth::Meta>, a: LoginArgs
         let _ = prefs::set_last_server(&server);
         store
     };
-    // 可能換了人：上一個人的名字不留給補完與範例。/ It may be someone else now: the last person's names don't stay for completion and the examples.
+    // 可能換了人：上一個人的名字不留給補完與範例，上一個登入留著的連線也收掉。/ It may be someone else now: the last person's names don't stay for completion and the examples, and the connections kept under the last sign-in are ended.
     complete::forget();
+    #[cfg(unix)]
+    super::ssh_keep::stop_all();
     let msg = if store == "keyring" {
         tr!("Signed in to {server} as {} (credentials in the system keyring).", s(&me, "username"))
     } else {
@@ -164,6 +166,9 @@ pub(crate) fn sign_in_to(server: String, meta: Option<oauth::Meta>, a: LoginArgs
 }
 
 pub(crate) fn logout() -> Result<()> {
+    // 留著的連線是登入著的：先收掉，沒登入也收（上一次登出到一半的）。/ Kept connections are signed in: they go first, also when not signed in (left by a sign-out that was cut short).
+    #[cfg(unix)]
+    super::ssh_keep::stop_all();
     let Some(p) = creds::load_profile() else {
         ui::say(ui::Mark::Off, ts!("Not signed in."));
         return Ok(());

@@ -50,6 +50,7 @@ pub mod forward;
 pub mod help;
 pub mod json;
 pub mod landing;
+pub mod keep;
 pub mod keycheck;
 pub mod keys;
 pub mod lang;

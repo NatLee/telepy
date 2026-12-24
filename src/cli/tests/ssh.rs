@@ -25,6 +25,11 @@ const OTHER_FINGERPRINT: &str = "SHA256:5STu0AihlhTQyhSXzHpJCGIWGT2KBM5+xu8Cz7Pi
 
 /// 替身 `ssh`、`scp`……：`ssh -G` 說會送哪一把金鑰（設定檔裡寫的，沒寫就是 `key`），其他的把收到的字記下來。
 /// The stand-in for `ssh`, `scp` and so on: `ssh -G` names the key it would offer (the one in the config, else `key`), anything else writes down the words it got.
+/// 留著的連線（`-S <位置>`）照 `$HOME` 裡的檔案演：`-M` 開一條（`slow` = 先等幾秒、`no-start` = 開不成、`banner` = 登入時說的話），
+/// `id -G…` 是問它（`dead` = 連不上，內容是 `hang` 就不回答，是 `2` 就只有接下來兩次連不上；`ids` = 它答的），`-O stop` 收掉。
+/// A kept connection (`-S <place>`) is played by the files in `$HOME`: `-M` starts one (`slow` = wait that many seconds
+/// first, `no-start` = it can't, `banner` = what it says while signing in), `id -G…` asks it (`dead` = unreachable, and
+/// with `hang` in it no answer at all, with `2` only the next two times; `ids` = what it answers), `-O stop` ends it.
 const TOOL: &str = r#"#!/bin/sh
 if [ "$1" = -G ]; then
   echo identitiesonly yes
@@ -32,6 +37,24 @@ if [ "$1" = -G ]; then
   exit 0
 fi
 echo "${0##*/} $*" >> "$HOME/log"
+sock=; before=
+for word in "$@"; do [ "$before" = -S ] && sock=$word; before=$word; done
+case " $* " in
+*" -O stop "*) rm -f "$sock"; exit 0;;
+*" -M "*)
+  [ -f "$HOME/slow" ] && sleep "$(cat "$HOME/slow")"
+  [ -f "$HOME/no-start" ] && { echo "Permission denied (publickey)." >&2; exit 255; }
+  [ -f "$HOME/banner" ] && cat "$HOME/banner" >&2
+  : > "$sock"; exit 0;;
+*" id -G"*)
+  [ -e "$sock" ] || exit 255
+  if [ -f "$HOME/dead" ]; then
+    case "$(cat "$HOME/dead")" in hang) sleep 30;; 2) echo 1 > "$HOME/dead";; 1) rm "$HOME/dead";; esac
+    exit 255
+  fi
+  if [ -f "$HOME/ids" ]; then cat "$HOME/ids"; else echo 1000 27; echo 27 1000; fi
+  exit 0;;
+esac
 echo signed in
 "#;
 
@@ -219,7 +242,8 @@ impl Laptop {
         let path = format!("{}:{}", home.join("bin").display(), std::env::var("PATH").unwrap());
         let mut c = Command::new(name);
         c.args(args).current_dir(home).env("PATH", path).env("HOME", home).env("TELEPY_CONFIG_DIR", home.join("config")).env("TELEPY_SSH_DIR", home.join("ssh"));
-        c.env("TELEPY_NO_KEYRING", "1").env("TELEPY_NO_UPDATE_CHECK", "1").env("TELEPY_LANG", "en");
+        // 連線留不留，只有說要留的測試才留（[`KEEP`]）。/ A connection is kept only by the tests that say so ([`KEEP`]).
+        c.env("TELEPY_NO_KEYRING", "1").env("TELEPY_NO_UPDATE_CHECK", "1").env("TELEPY_LANG", "en").env("TELEPY_SSH_KEEP", "0");
         for k in ["CI", "TELEPY_URL", "TELEPY_TOKEN", "TELEPY_TOKEN_FILE", "TELEPY_PLAIN", "TELEPY_UI", "SSH_AUTH_SOCK"] {
             c.env_remove(k);
         }
@@ -742,4 +766,355 @@ fn the_question_promises_only_what_can_be_done() {
     assert!(question.contains("Add ~/key.pub to Telepy now?") && !question.contains("put it on"), "{question}");
     screen.press("n\r");
     assert_eq!(screen.end().0, 1);
+}
+
+// ---------------------------------------------------------------- 留著的連線 / the kept connection
+
+/// 留五分鐘（預設）。/ Kept for five minutes (the default).
+const KEEP: (&str, &str) = ("TELEPY_SSH_KEEP", "5");
+/// 一把要碰一下才能用的公鑰。/ The public half of a key that has to be touched.
+const TOUCH_KEY: &str = "sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fAAAABHNzaDo= touch@laptop\n";
+
+impl Laptop {
+    /// 在終端機上，連線會留著。/ On a terminal, with connections kept.
+    fn keeping(&self, args: &[&str], more: &[(&str, &str)]) -> Terminal {
+        let mut all = vec![("TERM", "xterm-256color"), KEEP];
+        all.extend_from_slice(more);
+        Terminal::open(around(&self.telepy(args, &all)), window(100, 24))
+    }
+
+    /// 留著的連線放在哪裡。/ Where the kept connections are.
+    fn kept(&self) -> Vec<String> {
+        self.working_files().into_iter().filter(|n| n.starts_with("k-") && !n.contains('.')).collect()
+    }
+
+    /// ssh 的工作資料夾裡有哪些檔。/ The files in ssh's working folder.
+    fn working_files(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(self.home.path().join("ssh")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    fn put(&self, name: &str, text: &str) {
+        std::fs::write(self.home.path().join(name), text).unwrap();
+    }
+}
+
+/// 替身 ssh 被叫去做了哪幾件事，照順序：`start` 在背景登入一條、`ask` 問留著的、`stop` 收掉、`onto` 接上留著的、`plain` 以前的方式。
+/// What the stand-in ssh was called for, in order: `start` signs one in in the background, `ask` asks the kept one, `stop`
+/// ends it, `onto` goes onto the kept one, `plain` is the way it always was.
+fn steps(log: &str) -> Vec<&'static str> {
+    let step = |line: &str| {
+        let words = format!(" {line} ");
+        match () {
+            () if words.contains(" -M ") => "start",
+            () if words.contains(" -O stop ") => "stop",
+            () if words.contains(" id -G") => "ask",
+            () if words.contains(" -S ") => "onto",
+            () => "plain",
+        }
+    };
+    log.lines().map(step).collect()
+}
+
+/// 離開之後那條連線還在；下一次問它一句就接上去，不再登入，畫面上說了是沿用的。
+/// After leaving, the connection is still there; the next run asks it one thing and goes onto it without signing in, and the screen says it is a kept one.
+#[test]
+fn a_shell_leaves_its_connection_for_the_next() {
+    let telepy = Telepy::new(with_device(1, 3, "pi"));
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    laptop.put("banner", "Welcome to box\n");
+    let (code, output) = laptop.keeping(&["ssh", "box"], &[]).end();
+    let (log, kept) = (laptop.handed_over(), laptop.kept());
+    assert_eq!((steps(&log), kept.len()), (vec!["start", "onto"], 1), "{log}");
+    let sock = laptop.home.path().join("ssh").join(&kept[0]);
+    let config = laptop.home.path().join("ssh").join(laptop.working_files().into_iter().find(|name| name.ends_with(".conf")).unwrap());
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines[0], format!("ssh -F {} -M -S {} -o ControlPersist=300 -o BatchMode=yes -N box-pi", config.display(), sock.display()));
+    assert_eq!(lines[1], format!("ssh -F {} -S {} box-pi", config.display(), sock.display()));
+    // 背景那條登入時說的話照樣看得到。/ What the background one said while signing in is shown all the same.
+    assert_eq!((code, left(&output, 100)), (0, vec!["… Connecting to box as pi".to_string(), "Welcome to box".into(), "signed in".into()]), "{output:?}");
+    let (code, output) = laptop.keeping(&["ssh", "box"], &[]).end();
+    let log = laptop.handed_over();
+    assert_eq!((steps(&log), laptop.kept()), (vec!["ask", "onto"], kept), "{log}");
+    assert_eq!(log.lines().next().unwrap(), format!("ssh -F {} -S {} -o ProxyCommand=false -o BatchMode=yes -o ControlMaster=no box-pi id -G; id -G pi", config.display(), sock.display()));
+    assert_eq!((code, left(&output, 100)), (0, vec!["… Connecting to box as pi (signed in just now)".to_string(), "signed in".into()]), "{output:?}");
+}
+
+/// 留著的那條不能用的時候：群組變了、連不上、不回答。請它不再接新的，重新登入一條，那一行不說沿用。
+/// When the kept one is not to be used: its groups changed, it can't be reached, it gives no answer. It is told to take no new ones, a new one is signed in, and the line says nothing of a kept one.
+#[test]
+fn a_kept_one_that_will_not_do_is_replaced() {
+    for (file, text) in [("ids", "1000\n1000 998\n"), ("ids", "1000 998\n1000\n"), ("dead", ""), ("dead", "hang")] {
+        let again = file == "dead" && text == "hang";
+        let telepy = Telepy::new(with_device(1, 3, "pi"));
+        let laptop = Laptop::signed_in(&telepy, BROWSER);
+        laptop.keeping(&["ssh", "box"], &[]).end();
+        laptop.handed_over();
+        laptop.put(file, text);
+        let since = std::time::Instant::now();
+        let (code, output) = laptop.keeping(&["ssh", "box"], &[]).end();
+        let log = laptop.handed_over();
+        assert_eq!(steps(&log), ["ask", "stop", "start", "onto"], "{file} {text:?}: {log}");
+        assert_eq!((code, left(&output, 100)), (0, vec!["… Connecting to box as pi".to_string(), "signed in".into()]), "{file} {text:?}: {output:?}");
+        // 不回答的不等它（替身要三十秒才會回）。/ One that gives no answer is not waited for (the stand-in would take thirty seconds).
+        assert!(since.elapsed() < Duration::from_secs(20), "{file} {text:?}: {:?}", since.elapsed());
+        if again {
+            // 接連第二次不回答：這台裝置答得比我們等的慢。不再開一條，照以前的方式連，接下來一陣子也不問了。
+            // No answer a second time in a row: this device answers slower than we wait. No new one is started, it is the way it always was, and for a while nothing is asked either.
+            laptop.keeping(&["ssh", "box"], &[]).end();
+            assert_eq!(steps(&laptop.handed_over()), ["ask", "stop", "plain"]);
+            laptop.keeping(&["ssh", "box"], &[]).end();
+            assert_eq!((steps(&laptop.handed_over()), laptop.kept().len()), (vec!["plain"], 0));
+        }
+    }
+}
+
+/// 沒回答一次之後又答了：那一次不算數，之後再沒回答也是重新登入一條。/ An answer after one that never came: that one counts no more, and the next time none comes a new one is signed in again.
+#[test]
+fn one_time_without_an_answer_is_forgotten_by_the_next_answer() {
+    let telepy = Telepy::new(with_device(1, 3, "pi"));
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    laptop.keeping(&["ssh", "box"], &[]).end();
+    for _ in 0..2 {
+        laptop.put("dead", "hang");
+        laptop.keeping(&["ssh", "box"], &[]).end();
+        std::fs::remove_file(laptop.home.path().join("dead")).unwrap();
+        laptop.handed_over();
+        laptop.keeping(&["ssh", "box"], &[]).end();
+        assert_eq!(steps(&laptop.handed_over()), ["ask", "onto"]);
+    }
+}
+
+/// 群組比不出來（裝置沒有 `id`、不認得帳號）：照用，那一行多說怎麼重新登入。
+/// Groups that can't be compared (a device without `id`, an account it doesn't know by name): used all the same, and the line adds how to sign in again.
+#[test]
+fn groups_that_cannot_be_told_are_said() {
+    let telepy = Telepy::new(with_device(1, 3, "pi"));
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    laptop.keeping(&["ssh", "box"], &[]).end();
+    laptop.handed_over();
+    laptop.put("ids", "1000\nid: unknown user pi\n");
+    let (_, output) = laptop.keeping(&["ssh", "box"], &[]).end();
+    assert_eq!(steps(&laptop.handed_over()), ["ask", "onto"]);
+    assert_eq!(left(&output, 100), ["… Connecting to box as pi (signed in just now; --new signs in again)", "signed in"], "{output:?}");
+}
+
+/// 背景登入不成（裝置要密碼）：照以前的方式連，一個字都不差，接下來一陣子也不再試。
+/// A background sign-in that fails (the device wants a password): connect as before, to the letter, and don't try again for a while.
+#[test]
+fn a_start_that_fails_connects_as_before_and_is_not_tried_again() {
+    let telepy = Telepy::new(with_device(1, 3, "pi"));
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    laptop.run(&["ssh", "box"], &[]);
+    let before = laptop.handed_over();
+    laptop.put("no-start", "");
+    let (code, output) = laptop.keeping(&["ssh", "box"], &[]).end();
+    let log = laptop.handed_over();
+    assert_eq!((steps(&log), log.lines().last().unwrap()), (vec!["start", "plain"], before.trim_end()), "{log}");
+    assert_eq!((code, left(&output, 100), laptop.kept().len()), (0, vec!["… Connecting to box as pi".to_string(), "signed in".into()], 0), "{output:?}");
+    std::fs::remove_file(laptop.home.path().join("no-start")).unwrap();
+    laptop.keeping(&["ssh", "box"], &[]).end();
+    assert_eq!(laptop.handed_over(), before);
+}
+
+/// `--new`：不問，收掉留著的，重新登入一條。/ `--new`: no question; the kept one is ended and a new one signed in.
+#[test]
+fn new_signs_in_again() {
+    let telepy = Telepy::new(with_device(1, 3, "pi"));
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    laptop.keeping(&["ssh", "box"], &[]).end();
+    laptop.handed_over();
+    let (code, output) = laptop.keeping(&["ssh", "--new", "box"], &[]).end();
+    assert_eq!(steps(&laptop.handed_over()), ["stop", "start", "onto"]);
+    assert_eq!((code, left(&output, 100)), (0, vec!["… Connecting to box as pi".to_string(), "signed in".into()]), "{output:?}");
+}
+
+/// 兩個視窗同時開，還沒有留著的：只登入一條，兩個都接上去。/ Two windows opened together with none kept: one is signed in, and both go onto it.
+#[test]
+fn two_windows_at_once_start_one() {
+    let telepy = Telepy::new(with_device(1, 3, "pi"));
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    laptop.put("slow", "1");
+    let windows = [laptop.keeping(&["ssh", "box"], &[]), laptop.keeping(&["ssh", "box"], &[])];
+    for window in windows {
+        assert_eq!(window.end().0, 0);
+    }
+    let mut did = steps(&laptop.handed_over());
+    did.sort_unstable();
+    assert_eq!(did, ["ask", "onto", "onto", "start"]);
+}
+
+/// 兩個視窗同時開，留著的那條都說不能用：第一個收掉它、重新登入一條；第二個那時問到的已經是舊的，要再問一次，接上新的那條，
+/// 不是把它也收掉再開一條。
+/// Two windows opened together, and the kept one is no good to either: the first ends it and signs a new one in; what the
+/// second was told is about the old one by then, so it asks again and goes onto the new one instead of ending that too.
+#[test]
+fn an_answer_about_a_replaced_one_is_asked_again() {
+    let telepy = Telepy::new(with_device(1, 3, "pi"));
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    laptop.keeping(&["ssh", "box"], &[]).end();
+    laptop.handed_over();
+    laptop.put("dead", "2");
+    // Telepy 先不回答，等兩個視窗都問過留著的那條。/ Telepy holds its answers until both windows have asked the kept one.
+    telepy.hold(usize::MAX);
+    let windows = [laptop.keeping(&["ssh", "box"], &[]), laptop.keeping(&["ssh", "box"], &[])];
+    let both = (0..500).any(|_| {
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::read_to_string(laptop.home.path().join("log")).is_ok_and(|log| steps(&log) == ["ask", "ask"])
+    });
+    telepy.hold(0);
+    for window in windows {
+        assert_eq!(window.end().0, 0);
+    }
+    let mut did = steps(&laptop.handed_over());
+    did.sort_unstable();
+    assert!(both, "{did:?}");
+    assert_eq!(did, ["ask", "ask", "ask", "onto", "onto", "start", "stop"]);
+}
+
+/// 兩個視窗同時開，背景登入不成：只試一次，第二個不再試。/ Two windows opened together, and the background sign-in fails: it is tried once, and the second window does not try again.
+#[test]
+fn two_windows_at_once_try_a_start_that_fails_once() {
+    let telepy = Telepy::new(with_device(1, 3, "pi"));
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    laptop.put("slow", "1");
+    laptop.put("no-start", "");
+    let windows = [laptop.keeping(&["ssh", "box"], &[]), laptop.keeping(&["ssh", "box"], &[])];
+    for window in windows {
+        assert_eq!(window.end().0, 0);
+    }
+    let mut did = steps(&laptop.handed_over());
+    did.sort_unstable();
+    assert_eq!(did, ["plain", "plain", "start"]);
+}
+
+/// 只有要進去打字的、用這台電腦上的登入的才留。其他的交給 ssh 的跟不留的時候一字不差，也不去問、不去開；已經有一條留著也一樣。
+/// Only a shell, under the sign-in stored on this computer, keeps one. Anything else hands ssh what it does with keeping
+/// turned off, to the letter, and neither asks nor starts; also when one is already kept.
+#[test]
+fn only_a_plain_shell_keeps_one() {
+    let step_up = |path: &str| {
+        let (status, mut answer) = with_device(1, 3, "pi")(path);
+        if let Some(tunnel) = answer.pointer_mut("/tunnels/0") {
+            tunnel["require_step_up"] = json!(true);
+        }
+        (status, answer)
+    };
+    let odd = tempfile::tempdir().unwrap();
+    let (odd, deep) = (odd.path().join("50%").display().to_string(), odd.path().join("d".repeat(90)).display().to_string());
+    type Case<'a> = (&'a str, &'a [&'a str], &'a [(&'a str, &'a str)]);
+    let cases: [Case; 12] = [
+        ("a command", &["ssh", "box", "--", "uptime"], &[]),
+        ("a forward", &["ssh", "-N", "-L", "1:x:1", "box"], &[]),
+        ("a forward beside a shell", &["ssh", "-D", "1080", "box"], &[]),
+        ("--ssh-opt", &["ssh", "--ssh-opt", "-v", "box"], &[]),
+        ("--no-check", &["ssh", "--no-check", "box"], &[]),
+        ("no key check, by the variable", &["ssh", "box"], &[("TELEPY_NO_KEY_CHECK", "1")]),
+        ("a key named from this folder", &["ssh", "-i", "key", "box"], &[]),
+        ("turned off", &["ssh", "box"], &[("TELEPY_SSH_KEEP", "0")]),
+        ("a folder ssh would read as something else", &["ssh", "box"], &[("TELEPY_SSH_DIR", &odd)]),
+        ("a folder too deep for a socket", &["ssh", "box"], &[("TELEPY_SSH_DIR", &deep)]),
+        ("step-up", &["ssh", "box"], &[]),
+        ("a key to touch", &["ssh", "box"], &[]),
+    ];
+    for (what, args, more) in cases {
+        let telepy = Telepy::new(with_device(1, 3, "pi"));
+        let laptop = Laptop::signed_in(&telepy, BROWSER);
+        // 失敗的時候看得出是哪一個。/ So that a failure says which one it was.
+        println!("{what}");
+        // 先留一條（照平常的方式連一次），看有了留著的之後它們會不會去用。/ One is kept first (by an ordinary run), to see whether they would use it once it is there.
+        let there = !more.iter().any(|(name, _)| *name == "TELEPY_SSH_DIR");
+        if there {
+            laptop.keeping(&["ssh", "box"], &[]).end();
+            assert_eq!(laptop.kept().len(), 1, "{what}");
+            laptop.handed_over();
+        }
+        match what {
+            "step-up" => telepy.now_says(step_up),
+            "a key to touch" => laptop.put("key.pub", TOUCH_KEY),
+            _ => {}
+        }
+        // 不留的時候交給 ssh 的。/ What ssh is handed with keeping turned off.
+        let mut off = more.to_vec();
+        off.push(("TELEPY_SSH_KEEP", "0"));
+        laptop.keeping(args, &off).end();
+        let before = laptop.handed_over();
+        let (code, _) = laptop.keeping(args, more).end();
+        let log = laptop.handed_over();
+        // 要碰一下的金鑰：有留著的就用（它登入時不必碰），沒有的話不在背景開。/ A key to touch: a kept one is used (it took no touch to sign in), and none is started in the background.
+        if what == "a key to touch" {
+            assert_eq!((code, steps(&log)), (0, vec!["ask", "onto"]), "{what}: {log}");
+            laptop.run(&["logout"], &[]);
+            let laptop = Laptop::signed_in(&telepy, BROWSER);
+            laptop.put("key.pub", TOUCH_KEY);
+            laptop.keeping(args, more).end();
+            assert_eq!((steps(&laptop.handed_over()), laptop.kept().len()), (vec!["plain"], 0), "{what}");
+            continue;
+        }
+        // 留著之後才改成每次都要再驗證的通道：留著的那條先被問到（那時 Telepy 還沒回答），知道之後收掉，不用它。
+        // A tunnel that came to ask for verification every time after one was kept: the kept one is asked first (Telepy has not answered yet), then ended once that is known, and not used.
+        if what == "step-up" {
+            assert_eq!((code, steps(&log), laptop.kept().len()), (0, vec!["ask", "stop", "plain"], 0), "{what}: {log}");
+            assert_eq!(log.lines().last().unwrap(), before.trim_end(), "{what}");
+            continue;
+        }
+        assert_eq!((code, steps(&log), laptop.kept().len()), (0, vec!["plain"], usize::from(there)), "{what}: {log}");
+        assert!(!log.contains(" -S ") && log == before && !before.is_empty(), "{what}: {log} / {before}");
+    }
+    // 這次才給的 token。/ A token given for this run.
+    let telepy = Telepy::new(with_device(1, 3, "pi"));
+    let laptop = Laptop::new();
+    let (code, _) = laptop.keeping(&["ssh", "box"], &[("TELEPY_URL", &telepy.url), ("TELEPY_TOKEN", "tpt_test")]).end();
+    assert_eq!((code, steps(&laptop.handed_over()), laptop.kept().len()), (0, vec!["plain"], 0));
+    // 輸入、輸出、錯誤有一個不是終端機。/ Input, output or errors that are no terminal.
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    laptop.keeping(&["ssh", "box"], &[]).end();
+    laptop.handed_over();
+    assert!(laptop.telepy(&["ssh", "box"], &[KEEP]).output().unwrap().status.success());
+    assert_eq!(steps(&laptop.handed_over()), ["plain"], "no input");
+    for (what, elsewhere) in [("output", "\"$0\" ssh box > \"$HOME/out\""), ("errors", "\"$0\" ssh box 2> \"$HOME/err\"")] {
+        let wrapped = laptop.program("/bin/sh", &["-c", elsewhere, TELEPY], &[("TERM", "xterm-256color"), KEEP]);
+        assert_eq!(Terminal::open(around(&wrapped), window(100, 24)).end().0, 0, "{what}");
+        assert_eq!(steps(&laptop.handed_over()), ["plain"], "{what}");
+    }
+}
+
+/// 留著的那一問跟問 Telepy 的事同時進行：Telepy 一個字都還沒答，它已經問了。
+/// The question to the kept one goes out while Telepy is being asked: it is asked before Telepy has answered a thing.
+#[test]
+fn the_kept_one_is_asked_while_telepy_is() {
+    let telepy = Telepy::new(with_device(1, 3, "pi"));
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    laptop.keeping(&["ssh", "box"], &[]).end();
+    laptop.handed_over();
+    telepy.hold(usize::MAX);
+    let screen = laptop.keeping(&["ssh", "box"], &[]);
+    let asked = (0..500).any(|_| {
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::read_to_string(laptop.home.path().join("log")).is_ok_and(|log| steps(&log) == ["ask"])
+    });
+    telepy.hold(0);
+    assert!(asked && screen.end().0 == 0);
+    assert_eq!(steps(&laptop.handed_over()), ["ask", "onto"]);
+}
+
+/// 登出、再登入：留著的都收掉，旁邊的小檔也不留。之後連的是新的一條。
+/// Signing out, signing in again: every kept one is ended, and the small files beside them go too. What is connected to afterwards is a new one.
+#[test]
+fn signing_out_or_in_ends_what_was_kept() {
+    let telepy = Telepy::new(with_device(1, 3, "pi"));
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    // 鎖檔會留著（空的）：別的 telepy 可能正鎖著它。/ The lock files stay (empty): another telepy may be holding one.
+    let files = |laptop: &Laptop| laptop.working_files().into_iter().filter(|name| name.starts_with("k-") && !name.ends_with(".lock")).count();
+    laptop.keeping(&["ssh", "box"], &[]).end();
+    assert!(laptop.kept().len() == 1 && files(&laptop) > 1, "{:?}", laptop.working_files());
+    laptop.handed_over();
+    laptop.run(&["logout"], &[]);
+    assert_eq!((steps(&laptop.handed_over()), files(&laptop)), (vec!["stop"], 0), "{:?}", laptop.working_files());
+    laptop.run(&["login", &telepy.url, "--with-token", "tpt_test"], &[]);
+    laptop.keeping(&["ssh", "box"], &[]).end();
+    assert_eq!((steps(&laptop.handed_over()), laptop.kept().len()), (vec!["start", "onto"], 1));
+    laptop.run(&["login", &telepy.url, "--with-token", "tpt_other"], &[]);
+    assert_eq!((steps(&laptop.handed_over()), files(&laptop)), (vec!["stop"], 0));
 }

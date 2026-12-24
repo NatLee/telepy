@@ -23,7 +23,7 @@ In a terminal, a command that lacks only *which one* shows a list to pick from i
 | `telepy admin users` | Administrators: the accounts (`--pending`: sign-ups waiting, `--json`); `create <name>` (`--email`, `--admin`, `--role`, `--group`, `--google`, `--temporary-password`, `--expires`), `reset-password <name>` (`--temporary`, `--keep-sign-ins`), `approve <name>`, `decline <name>` (`--reason`). `telepy login` only, a code for every change | — |
 | `telepy ls` | Tunnels with health, latency, accounts, labels and group (a `?` = it couldn't be read this time; `null` with `--json`); `--label`, `--group`, `--online`, `--json` | `tunnels:read` |
 | `telepy status [<tunnel>]` | One tunnel: health, public and LAN addresses, uptime, device facts and warnings; accounts that couldn't be read are `?` / `null` here too | `tunnels:read` |
-| `telepy ssh [<target>]` | SSH into the device; `-N`, `-L`, `-R`, `-D`, `-i`, `--ssh-opt`, `--via`, a command after `--` | `tunnels:read` + your SSH key |
+| `telepy ssh [<target>]` | SSH into the device; `-N`, `-L`, `-R`, `-D`, `-i`, `--ssh-opt`, `--via`, `--new` (sign in again, not the kept connection), a command after `--` | `tunnels:read` + your SSH key |
 | `telepy scp [-r] <from>… <to>` | Copy files and folders, with one progress on a terminal; the remote side is `<tunnel>[@account]:<path>` | `tunnels:read` + your SSH key |
 | `telepy sftp [<target>]` | Browse the device's files at a prompt: `ls`, `cd`, `get`, `put`, `rm` and sftp's other commands, with one progress per copy on a terminal | `tunnels:read` + your SSH key |
 | `telepy rsync [rsync options…] <from>… <to>` | Sync with rsync over the same ssh, with one progress on a terminal; `--identity`, `--ssh-opt`, `--via` go before rsync's options | `tunnels:read` + your SSH key |
@@ -105,6 +105,7 @@ In a terminal, a command that lacks only *which one* shows a list to pick from i
 | `TELEPY_NO_KEYRING=1` | Keep the sign-in in `credentials.json` instead of the system keyring |
 | `TELEPY_SSH_DIR` | Where `ssh` / `scp` / `sftp` write their config and known_hosts (default `~/.ssh/telepy`) |
 | `TELEPY_SSH_VIA` | `auto` (default: the SSH port, else the web port), `ssh` or `web`, like `--via` |
+| `TELEPY_SSH_KEEP` | Minutes a shell's signed-in connection stays for the next `telepy ssh` (default 5; `0` = never) |
 | `TELEPY_NO_UPDATE_CHECK=1` | No daily look for a newer release |
 | `TELEPY_NO_KEY_CHECK=1` | Skip the key check before `ssh` / `scp` / `sftp` / `forward`, like `--no-check` |
 | `TELEPY_RELEASES_URL` | A mirror of the releases page, for the update check and `telepy update` |
