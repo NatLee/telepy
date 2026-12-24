@@ -432,7 +432,7 @@ impl Memberships {
             super::access::after_write(state, me, kind, message).await;
         }
         if !self.groups.is_empty() {
-            crate::group_shares::reconcile(state, &std::collections::HashMap::new()).await?;
+            crate::group_shares::reconcile(state).await?;
         }
         Ok(())
     }

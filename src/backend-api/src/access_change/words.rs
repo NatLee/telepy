@@ -99,6 +99,23 @@ fn names(row: &Row, tunnel: &Tunnel) -> String {
     each.collect::<Vec<_>>().join(", ")
 }
 
+/// 設定改了哪幾樣：「permission view → edit; accounts pi → pi, root」。/ Which settings changed: "permission view → edit; accounts pi → pi, root".
+pub(super) fn settings(was: (&Row, &Tunnel), is: (&Row, &Tunnel)) -> String {
+    let side = |(row, t): (&Row, &Tunnel)| {
+        let accounts = match names(row, t) {
+            // 「管理」就是每一個帳號。/ ADMIN is every account.
+            _ if row.level == Permission::Admin => "every".to_string(),
+            none if none.is_empty() => "none".to_string(),
+            some => some,
+        };
+        (level(row), accounts, row.expires_at.as_deref().map_or_else(|| "none".to_string(), utc_minutes))
+    };
+    let (was, is) = (side(was), side(is));
+    let one = |what: &str, was: String, is: String| (was != is).then(|| format!("{what} {was} → {is}"));
+    let accounts = one("accounts", was.1, is.1.clone()).filter(|_| is.1 != "every");
+    [one("permission", was.0, is.0), accounts, one("end", was.2, is.2)].into_iter().flatten().collect::<Vec<_>>().join("; ")
+}
+
 /// 那一筆是哪個群組給的。/ The group that gives a row.
 pub(super) fn giver<'w>(w: &'w World, row: Option<&Row>) -> Option<(i64, &'w Group)> {
     let id = w.shares.get(&row?.group_share?)?.group;
@@ -178,20 +195,9 @@ impl Say<'_> {
 
     /// 自己的設定改了哪幾樣。/ Which of their own settings changed.
     fn settings(&self) -> String {
-        let side = |w: &World, row: &Option<Row>| {
-            let (Some(row), Some(t)) = (row.as_ref(), w.tunnels.get(&self.l.tunnel)) else { return Default::default() };
-            let accounts = match names(row, t) {
-                // 「管理」就是每一個帳號。/ ADMIN is every account.
-                _ if row.level == Permission::Admin => "every".to_string(),
-                none if none.is_empty() => "none".to_string(),
-                some => some,
-            };
-            (level(row), accounts, row.expires_at.as_deref().map_or_else(|| "none".to_string(), utc_minutes))
-        };
-        let (was, is) = (side(self.before, &self.l.row_before), side(self.after, &self.l.row_after));
-        let one = |what: &str, was: String, is: String| (was != is).then(|| format!("{what} {was} → {is}"));
-        let accounts = one("accounts", was.1, is.1.clone()).filter(|_| is.1 != "every");
-        [one("permission", was.0, is.0), accounts, one("end", was.2, is.2)].into_iter().flatten().collect::<Vec<_>>().join("; ")
+        let was = self.l.row_before.as_ref().zip(self.before.tunnels.get(&self.l.tunnel));
+        let is = self.l.row_after.as_ref().zip(self.after.tunnels.get(&self.l.tunnel));
+        was.zip(is).map(|(was, is)| settings(was, is)).unwrap_or_default()
     }
 
     /// 沒被點名、跟著變的人：先說變成怎樣，再說是誰的哪個動作。/ Someone reached without being named: what became of it, then whose action did it.

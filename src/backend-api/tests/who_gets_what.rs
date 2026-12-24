@@ -130,6 +130,36 @@ impl Scene {
         r.json["id"].as_i64().unwrap()
     }
 
+    /// 站台的管理員。/ The site's administrator.
+    fn admin(&self) -> LabUser {
+        LabUser { id: 1, username: "admin".into(), token: self.lab.admin_token.clone(), key: self.lab.keygen("admin") }
+    }
+
+    /// nas 分享給哪些群組的路由。/ The route for the groups nas is shared with.
+    fn group_shares(&self) -> String {
+        format!("/api/reverse/server/{}/group-shares", self.nas)
+    }
+
+    /// nas 分享給這個群組的那一筆。/ The share of nas with this group.
+    async fn share_of(&self, group: i64) -> i64 {
+        let shares = self.lab.app.get(&self.group_shares(), Some(&self.alice.token)).await;
+        shares.json["shares"].as_array().unwrap().iter().find(|s| s["group_id"] == group).unwrap_or_else(|| panic!("{}", shares.text))["id"].as_i64().unwrap()
+    }
+
+    /// 送一個會改到 nas 的請求。`asks` = 還沒確認是本人的話先被擋下，而且什麼都沒變。
+    /// Sends a request that changes who has nas. `asks` = refused first, with nothing changed, until they confirm it's them.
+    async fn step(&self, who: &LabUser, call: Call, asks: bool) {
+        let before = self.shares().await;
+        if asks {
+            let r = self.send(&who.token, None, call.clone()).await;
+            assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("step_up_required")), "{call:?}: {}", r.text);
+            assert_eq!(self.shares().await, before, "{call:?}: refused, so nothing changed");
+        }
+        let r = self.send(&who.token, asks.then_some(who), call.clone()).await;
+        assert!(r.status.is_success(), "{call:?}: {}", r.text);
+        assert_ne!(self.shares().await, before, "{call:?}");
+    }
+
     /// 這個人在 nas 上那一筆的（編號、權限、是不是群組給的）。/ This person's row on nas: (id, permission, whether a group gives it).
     async fn row(&self, person: &LabUser) -> Option<(i64, String, bool)> {
         let row = db::sharing::get(&self.lab.app.state.db, self.nas, person.id).await.unwrap()?;
@@ -591,4 +621,147 @@ async fn a_request_is_decided_once_and_only_while_the_tunnel_is_shared() {
         }
         assert_eq!(s.row(&s.bob).await, None, "round {round}");
     }
+}
+
+#[tokio::test]
+async fn groups_ask_before_giving_and_never_before_taking() {
+    let Some(s) = Scene::start().await else { return };
+    let (admin, dave) = (s.admin(), s.lab.user("dave").await);
+    let (ops, night) = (s.group("ops", &[&s.bob]).await, s.own_group(&s.alice, "night-shift", &[&s.bob]).await);
+    s.ask_first().await;
+    let (kept, own) = (format!("/api/access/share-groups/{ops}"), format!("/api/user/groups/{night}"));
+    let with = |group: i64| (Method::POST, s.group_shares(), json!({ "group_id": group, "permission_type": "view", "allowed_target_username_ids": [s.pi] }));
+
+    // 分享給群組，和改它得到什麼。/ Sharing with a group, and changing what it gets.
+    s.step(&s.alice, with(ops), true).await;
+    let share = format!("{}/{}", s.group_shares(), s.share_of(ops).await);
+    s.step(&s.alice, (Method::PATCH, share.clone(), json!({ "permission_type": "edit", "allowed_target_username_ids": [s.pi, s.root] })), true).await;
+    s.step(&s.alice, (Method::PATCH, share.clone(), json!({ "permission_type": "view", "allowed_target_username_ids": [s.pi] })), false).await;
+    // 誰在管理員維護的群組裡。/ Who is in a group the admins keep.
+    s.step(&admin, (Method::POST, format!("{kept}/members"), json!({ "add": [s.carol.id] })), true).await;
+    s.step(&admin, (Method::POST, format!("{kept}/members"), json!({ "remove": [s.carol.id] })), false).await;
+    s.step(&admin, (Method::PATCH, kept.clone(), json!({ "members": [s.bob.id, s.carol.id] })), true).await;
+    s.step(&admin, (Method::PATCH, kept.clone(), json!({ "members": [s.bob.id] })), false).await;
+    // 每個人都已經有一樣多的，沒有誰變多，所以不問。/ Everyone in it has as much already: nobody gains, so it asks nothing.
+    let r = s.send(&s.alice.token, None, with(night)).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    // 誰在自己的群組裡，和對方自己退出。/ Who is in a group of one's own, and somebody leaving it.
+    s.step(&s.alice, (Method::POST, format!("{own}/members"), json!({ "add": [dave.id] })), true).await;
+    s.step(&dave, (Method::DELETE, format!("{own}/membership"), Value::Null), false).await;
+    s.step(&s.alice, (Method::PATCH, own.clone(), json!({ "members": [dave.id, s.carol.id] })), true).await;
+    s.step(&s.alice, (Method::PATCH, own.clone(), json!({ "members": [dave.id] })), false).await;
+    // 整個收掉。/ Taking it away altogether.
+    s.step(&s.alice, (Method::DELETE, share, Value::Null), false).await;
+    s.step(&s.alice, (Method::DELETE, own, Value::Null), false).await;
+    s.step(&s.alice, with(ops), true).await;
+    s.step(&admin, (Method::DELETE, kept, Value::Null), false).await;
+    assert_eq!(s.shares().await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn one_confirmation_covers_every_tunnel_of_the_group() {
+    let Some(s) = Scene::start().await else { return };
+    let (admin, state, ops) = (s.admin(), &s.lab.app.state, s.group("ops", &[]).await);
+    for tunnel in [s.nas, tunnel(&s.lab, &s.alice, "pi-1").await, tunnel(&s.lab, &s.alice, "pi-2").await] {
+        let share = Change::GroupShare { tunnel, group: ops, by: s.alice.id, level: View, accounts: [].into(), expires_at: None };
+        s.change(&s.alice, share).await.unwrap();
+        db::tunnels::set_require_step_up(&state.db, tunnel, true).await.unwrap();
+    }
+    let mut people = Vec::new();
+    for n in 0..60 {
+        let new = db::users::NewUser { username: &format!("p{n:02}"), password_hash: "!", email: "", first_name: "", last_name: "" };
+        people.push(db::users::create(&state.db, new).await.unwrap().id);
+    }
+    let count = async |what: &str| sqlx::query_scalar::<_, i64>(&format!("SELECT COUNT(*) FROM {what}")).fetch_one(&state.db.read).await.unwrap();
+    let (rows, lines) = ("tunnels_tunnelsharing", "telepy_gateway_event WHERE event = 'share'");
+
+    let add = (Method::POST, format!("/api/access/share-groups/{ops}/members"), json!({ "add": people }));
+    let r = s.send(&admin.token, None, add.clone()).await;
+    assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("step_up_required")), "{}", r.text);
+    assert_eq!((count("telepy_user_group_member").await, count(rows).await, count(lines).await), (0, 0, 0), "refused: nobody is in the group");
+    let r = s.send(&admin.token, Some(&admin), add).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!((count("telepy_user_group_member").await, count(rows).await, count(lines).await), (60, 180, 180), "once for all three tunnels");
+}
+
+#[tokio::test]
+async fn a_group_change_is_made_whole_or_not_at_all() {
+    let Some(s) = Scene::start().await else { return };
+    let (admin, db) = (s.admin(), &s.lab.app.state.db);
+    let ops = s.group("ops", &[&s.bob]).await;
+    s.change(&s.alice, s.share_with_group(ops, View, &[s.pi])).await.unwrap();
+    let everything = async || {
+        let share = "SELECT json_array(permission_type, (SELECT json_group_array(username_id) FROM telepy_group_share_username WHERE group_share_id = s.id)) FROM telepy_group_share s";
+        let members = "SELECT json_group_array(user_id) FROM telepy_user_group_member";
+        let of = async |sql| sqlx::query_scalar::<_, String>(sql).fetch_one(&db.read).await.unwrap();
+        (of(share).await, of(members).await, s.shares().await, s.log(&["share", "group_share"]).await)
+    };
+    let before = everything().await;
+    // 最後一步（每個人那一筆）寫不進去。/ The last step, each person's own row, can't be written.
+    for on in ["UPDATE", "INSERT"] {
+        sqlx::query(&format!("CREATE TRIGGER no_{on} BEFORE {on} ON tunnels_tunnelsharing BEGIN SELECT RAISE(ABORT, 'no'); END")).execute(&db.write).await.unwrap();
+    }
+    let share = format!("{}/{}", s.group_shares(), s.share_of(ops).await);
+    for (who, call) in [
+        (&s.alice, (Method::PATCH, share, json!({ "permission_type": "edit", "allowed_target_username_ids": [s.pi, s.root] }))),
+        (&admin, (Method::POST, format!("/api/access/share-groups/{ops}/members"), json!({ "add": [s.carol.id] }))),
+    ] {
+        let r = s.send(&who.token, None, call.clone()).await;
+        assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR, "{call:?}: {}", r.text);
+        assert_eq!(everything().await, before, "{call:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_log_says_whose_change_reached_the_people_in_a_group() {
+    let Some(s) = Scene::start().await else { return };
+    let (admin, dave, erin) = (s.admin(), s.lab.user("dave").await, s.lab.user("erin").await);
+    let (ops, night) = (s.group("ops", &[&s.bob]).await, s.own_group(&s.alice, "night-shift", &[&erin]).await);
+    let (kept, own) = (format!("/api/access/share-groups/{ops}"), format!("/api/user/groups/{night}"));
+    let with = |group: i64, accounts: &[i64]| (Method::POST, s.group_shares(), json!({ "group_id": group, "permission_type": "view", "allowed_target_username_ids": accounts }));
+    let mut seen = 0;
+    let mut says = async |who: &LabUser, call: Call, want: &[&str]| {
+        let r = s.send(&who.token, None, call.clone()).await;
+        assert!(r.status.is_success(), "{call:?}: {}", r.text);
+        let lines = s.log(&["share", "group_share"]).await.split_off(seen);
+        assert_eq!(lines, want, "{call:?}");
+        seen += lines.len();
+    };
+
+    says(&s.alice, with(ops, &[s.pi]), &["alice shared \"nas\" with the group \"ops\": view, accounts pi, no end", "bob can use \"nas\" through the group \"ops\" (view, accounts pi): alice shared it with the group"]).await;
+    let share = format!("{}/{}", s.group_shares(), s.share_of(ops).await);
+    says(&admin, (Method::POST, format!("{kept}/members"), json!({ "add": [dave.id] })), &["dave can use \"nas\" through the group \"ops\" (view, accounts pi): admin added them to the group"]).await;
+    let more = json!({ "permission_type": "edit", "allowed_target_username_ids": [s.pi, s.root], "expires_at": "2099-01-01" });
+    says(
+        &s.alice,
+        (Method::PATCH, share.clone(), more.clone()),
+        &[
+            "alice changed the share of \"nas\" with the group \"ops\": permission view → edit; accounts pi → pi, root; end none → 2099-01-01 23:59 UTC",
+            "bob's access to \"nas\" through the group \"ops\" is now edit, accounts pi, root, until 2099-01-01 23:59 UTC (it was view, accounts pi): alice changed what the group gets",
+            "dave's access to \"nas\" through the group \"ops\" is now edit, accounts pi, root, until 2099-01-01 23:59 UTC (it was view, accounts pi): alice changed what the group gets",
+        ],
+    )
+    .await;
+    // 再送一次一樣的：什麼都沒變，就沒有紀錄。/ The same again: nothing changes, so nothing is logged.
+    says(&s.alice, (Method::PATCH, share, more), &[]).await;
+    says(&admin, (Method::PATCH, kept.clone(), json!({ "name": "ops-2", "members": [s.bob.id] })), &["dave can no longer use \"nas\" through the group \"ops\": admin took them out of the group"]).await;
+    says(&admin, (Method::DELETE, kept, Value::Null), &["The share of \"nas\" with the group \"ops-2\" ended: admin deleted the group", "bob can no longer use \"nas\" through the group \"ops-2\": admin deleted the group"]).await;
+
+    says(&s.alice, with(night, &[]), &["alice shared \"nas\" with the personal group \"night-shift\": view, no accounts, no end", "erin can use \"nas\" through the group \"night-shift\" (view, no accounts): alice shared it with the group"]).await;
+    says(&erin, (Method::DELETE, format!("{own}/membership"), Value::Null), &["erin left alice's personal group \"night-shift\"", "erin can no longer use \"nas\" through the group \"night-shift\": they left the group"]).await;
+    let share = format!("{}/{}", s.group_shares(), s.share_of(night).await);
+    says(&s.alice, (Method::DELETE, share, Value::Null), &["alice stopped sharing \"nas\" with the personal group \"night-shift\""]).await;
+
+    // 給管理員看的：群組本身。/ For the admins: the group itself.
+    let admins: Vec<String> = sqlx::query_scalar("SELECT message FROM telepy_gateway_event WHERE event = 'share_group' ORDER BY id").fetch_all(&s.lab.app.state.db.read).await.unwrap();
+    assert_eq!(
+        admins,
+        [
+            "admin created the group \"ops\" with bob",
+            "admin changed the group \"ops\": added dave",
+            "admin changed the group \"ops\": removed dave",
+            "admin changed the group \"ops\": renamed it to \"ops-2\"",
+            "admin deleted the group \"ops-2\" (1 tunnel shares ended)",
+        ]
+    );
 }

@@ -434,16 +434,6 @@ pub async fn usernames_visible_to(db: &Db, user_id: i64) -> sqlx::Result<Vec<Use
     .await
 }
 
-pub async fn username_exists(db: &Db, user_id: i64, tunnel_id: i64, username: &str) -> sqlx::Result<bool> {
-    let n: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {U} WHERE user_id = ? AND reverse_server_id = ? AND username = ?"))
-        .bind(user_id)
-        .bind(tunnel_id)
-        .bind(username)
-        .fetch_one(&db.read)
-        .await?;
-    Ok(n > 0)
-}
-
 /// 隧道上是否已有這個名字（不分建立者；`except` = 改名時排除自己）。
 pub async fn username_taken(db: &Db, tunnel_id: i64, username: &str, except: Option<i64>) -> sqlx::Result<bool> {
     let n: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {U} WHERE reverse_server_id = ? AND username = ? AND id <> ?"))
@@ -493,26 +483,6 @@ pub async fn username_delete(db: &Db, id: i64) -> sqlx::Result<()> {
     sqlx::query(&format!("UPDATE {T} SET default_username_id = NULL WHERE default_username_id = ?")).bind(id).execute(&mut *tx).await?;
     sqlx::query(&format!("DELETE FROM {U} WHERE id = ?")).bind(id).execute(&mut *tx).await?;
     tx.commit().await?;
-    Ok(())
-}
-
-/// `_transfer_usernames_to_owner`：把 `user` 在該隧道建立的 usernames 轉給擁有者；擁有者已有同名者則刪除。
-pub async fn transfer_usernames_to_owner(db: &Db, tunnel_id: i64, owner_id: i64, user_id: i64) -> sqlx::Result<()> {
-    if owner_id == user_id {
-        return Ok(());
-    }
-    let mine: Vec<Username> = sqlx::query_as(&format!("SELECT {U_COLS} FROM {U} WHERE reverse_server_id = ? AND user_id = ?"))
-        .bind(tunnel_id)
-        .bind(user_id)
-        .fetch_all(&db.read)
-        .await?;
-    for u in mine {
-        if username_exists(db, owner_id, tunnel_id, &u.username).await? {
-            username_delete(db, u.id).await?;
-        } else {
-            sqlx::query(&format!("UPDATE {U} SET user_id = ? WHERE id = ?")).bind(owner_id).bind(u.id).execute(&db.write).await?;
-        }
-    }
     Ok(())
 }
 

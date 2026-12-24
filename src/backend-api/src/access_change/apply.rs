@@ -33,6 +33,7 @@ pub enum Change {
 #[derive(Debug, Clone, PartialEq)]
 pub enum MemberEdit {
     Exactly(BTreeSet<i64>),
+    /// 先拿掉再加進來，所以兩邊都有的人會在裡面。/ Taken out first, then added: someone named in both ends up in.
     Delta { add: BTreeSet<i64>, remove: BTreeSet<i64> },
 }
 
@@ -147,8 +148,8 @@ impl World {
                 match edit {
                     MemberEdit::Exactly(all) => members.clone_from(all),
                     MemberEdit::Delta { add, remove } => {
-                        members.extend(add);
                         members.retain(|m| !remove.contains(m));
+                        members.extend(add);
                     }
                 }
             }
@@ -518,6 +519,7 @@ mod tests {
         let w = nas().with_ops(View, &[PI, SU], &[BOB, DAVE]).with_row(ERIN, own(View, &[SU])).stored();
         let members = |edit| Change::Members { group: OPS, edit };
         assert_eq!(holders(&after(&w, members(MemberEdit::Delta { add: [CAROL].into(), remove: [BOB].into() }))), vec![CAROL, DAVE, ERIN]);
+        assert_eq!(holders(&after(&w, members(MemberEdit::Delta { add: [BOB].into(), remove: [BOB, DAVE].into() }))), vec![BOB, ERIN], "taken out and added in one request: in");
         assert_eq!(holders(&after(&w, members(MemberEdit::Exactly([CAROL].into())))), vec![CAROL, ERIN]);
         assert_eq!(holders(&after(&w, Change::DeleteGroup { group: OPS })), vec![ERIN]);
         assert_eq!(holders(&after(&w, Change::EndGroupShare { share: OPS_SHARE })), vec![ERIN]);

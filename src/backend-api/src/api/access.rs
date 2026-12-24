@@ -24,6 +24,7 @@ use serde_json::{json, Map, Value};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::AppJson;
+use crate::access_change::{self, words, Acting, Ask, Change, MemberEdit};
 use crate::auth::AuthUser;
 use crate::db::{self, users::User};
 use crate::error::{ApiError, ApiResult};
@@ -269,7 +270,7 @@ async fn create_group(State(state): State<AppState>, AuthUser(me): AuthUser, App
     let id = db::features::create_group(&state.db, &name, &description).await?;
     let mut msg = format!("{} created the role \"{name}\"", me.username);
     if let Some(m) = &members {
-        db::features::set_members(&state.db, id, m).await?;
+        db::features::set_role_members(&state.db, id, m).await?;
         if !m.is_empty() {
             msg.push_str(&format!(" with {}", usernames(&state, m).await?));
         }
@@ -309,7 +310,7 @@ async fn update_group(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
     }
     if let Some(m) = &members {
         let before = db::features::members_of(&state.db, id).await?;
-        db::features::set_members(&state.db, id, m).await?;
+        db::features::set_role_members(&state.db, id, m).await?;
         let (added, removed) = member_changes(&before, m);
         if !added.is_empty() {
             changes.push(format!("added {}", usernames(&state, &added).await?));
@@ -328,7 +329,7 @@ async fn update_group(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
 async fn delete_group(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     admin(&me)?;
     let group = db::features::group(&state.db, id).await?.ok_or_else(|| ApiError::not_found("Role not found."))?;
-    db::features::delete_group(&state.db, id).await?;
+    db::features::delete_role(&state.db, id).await?;
     // 單一登入規則、紀錄與 SCIM 對應指向它的一起走。/ Sign-in rules, grant records and the SCIM mapping pointing at it go too.
     db::oidc::forget_user_group(&state.db, id).await?;
     db::scim::forget_group(&state.db, id).await?;
@@ -346,41 +347,35 @@ async fn share_group_or_404(state: &AppState, id: i64) -> ApiResult<db::features
     db::features::share_group(&state.db, id).await?.ok_or_else(|| ApiError::not_found("Group not found."))
 }
 
-/// 管理員維護的群組寫入之後：稽核（不分通道）+ 比對群組分享（同步，讓存取立刻跟著走）。
-/// After an admin-kept group write: audit (tunnel-less) + reconcile group shares (inline, so access follows at once).
-pub(crate) async fn after_share_write(state: &AppState, message: String, gone: &HashMap<i64, String>) -> ApiResult<()> {
-    state.gateway.event("share_group", None, None, None, message).await;
-    crate::group_shares::reconcile(state, gone).await
+/// 紀錄裡關於群組本身的一行（不屬於哪一條通道）。誰進來、誰離開、刪掉，由 `access_change` 寫。
+/// The log's line about a group itself (about no tunnel in particular). Who joins or leaves, and deleting one, is written by
+/// `access_change`.
+async fn note(state: &AppState, text: String) {
+    state.gateway.event("share_group", None, None, None, text).await;
 }
 
 #[utoipa::path(post, path = "/api/access/share-groups", tag = "Access", security(("bearer" = [])), request_body = super::schemas::ShareGroupWrite, responses((status = 201, description = "The whole policy, plus `created_id`", body = super::schemas::AccessPolicy), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody)))]
-async fn create_share_group(State(state): State<AppState>, AuthUser(me): AuthUser, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
+async fn create_share_group(State(state): State<AppState>, Acting(me, actor): Acting, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
     admin(&me)?;
     let name = parse_name(&body)?.ok_or_else(|| ApiError::field("name", "This field is required."))?;
     let description = parse_description(&body)?.unwrap_or_default();
-    let members = parse_members(&state, &body).await?;
+    let members = parse_members(&state, &body).await?.unwrap_or_default();
     if db::features::share_groups(&state.db).await?.len() >= MAX_SHARE_GROUPS {
         return Err(ApiError::bad_request(format!("At most {MAX_SHARE_GROUPS} groups.")));
     }
     if db::features::share_group_name_taken(&state.db, &name, None).await? {
         return Err(ApiError::field("name", "A group with this name already exists."));
     }
-    let id = db::features::create_share_group(&state.db, &name, &description).await?;
-    let mut msg = format!("{} created the group \"{name}\"", me.username);
-    if let Some(m) = &members {
-        db::features::set_members(&state.db, id, m).await?;
-        if !m.is_empty() {
-            msg.push_str(&format!(" with {}", usernames(&state, m).await?));
-        }
-    }
-    after_share_write(&state, msg, &HashMap::new()).await?;
+    let id = db::features::create_share_group(&state.db, &name, &description, &members).await?;
+    let with = if members.is_empty() { String::new() } else { format!(" with {}", usernames(&state, &members).await?) };
+    note(&state, format!("{} created the group \"{name}\"{with}", words::actor(&actor))).await;
     let mut out = policy_json(&state).await?;
     out.put("created_id", json!(id));
     Ok((StatusCode::CREATED, Json(out)))
 }
 
 #[utoipa::path(patch, path = "/api/access/share-groups/{id}", tag = "Access", security(("bearer" = [])), params(("id" = i64, Path, description = "Group id")), request_body = super::schemas::ShareGroupWrite, responses((status = 200, body = super::schemas::AccessPolicy), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn update_share_group(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+async fn update_share_group(State(state): State<AppState>, Acting(me, actor): Acting, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     admin(&me)?;
     let group = share_group_or_404(&state, id).await?;
     let name = parse_name(&body)?;
@@ -391,6 +386,11 @@ async fn update_share_group(State(state): State<AppState>, AuthUser(me): AuthUse
             return Err(ApiError::field("name", "A group with this name already exists."));
         }
     }
+    // 先改成員：規矩不讓改的話，這個請求就什麼都沒動到。/ Members first: when the rules say no, nothing of the request was done.
+    if let Some(m) = members {
+        let edit = MemberEdit::Exactly(m.into_iter().collect());
+        access_change::run(&state, Ask::new(actor.clone(), vec![Change::Members { group: id, edit }])).await?;
+    }
     db::features::update_share_group(&state.db, id, name.as_deref(), description.as_deref()).await?;
     let mut changes: Vec<String> = Vec::new();
     if let Some(n) = name.as_deref().filter(|n| *n != group.label()) {
@@ -399,19 +399,8 @@ async fn update_share_group(State(state): State<AppState>, AuthUser(me): AuthUse
     if description.as_deref().is_some_and(|d| d != group.description) {
         changes.push("changed its description".into());
     }
-    if let Some(m) = &members {
-        let before = db::features::members_of(&state.db, id).await?;
-        db::features::set_members(&state.db, id, m).await?;
-        let (added, removed) = member_changes(&before, m);
-        if !added.is_empty() {
-            changes.push(format!("added {}", usernames(&state, &added).await?));
-        }
-        if !removed.is_empty() {
-            changes.push(format!("removed {}", usernames(&state, &removed).await?));
-        }
-    }
     if !changes.is_empty() {
-        after_share_write(&state, format!("{} changed the group \"{}\": {}", me.username, group.label(), changes.join("; ")), &HashMap::new()).await?;
+        note(&state, format!("{} changed the group \"{}\": {}", words::actor(&actor), group.label(), changes.join("; "))).await;
     }
     Ok(Json(policy_json(&state).await?))
 }
@@ -423,38 +412,27 @@ async fn update_share_group(State(state): State<AppState>, AuthUser(me): AuthUse
 async fn preview_share_group(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     admin(&me)?;
     share_group_or_404(&state, id).await?;
-    let change = preview_change(&state, &body).await?;
-    Ok(Json(crate::group_shares::preview(&state, id, &change).await?))
+    let change = previewed(id, parse_members(&state, &body).await?, &body)?;
+    Ok(Json(access_change::preview(&state, change).await?))
 }
 
-/// 預告的 body → 改動。/ A preview body → the change.
-pub async fn preview_change(state: &AppState, body: &Value) -> ApiResult<crate::group_shares::Change> {
-    if let Some(m) = parse_members(state, body).await? {
-        return Ok(crate::group_shares::Change::Members(m));
+/// 要預告的改動：換成這些成員，或刪掉。/ The change to preview: these members instead, or the group deleted.
+pub fn previewed(group: i64, members: Option<Vec<i64>>, body: &Value) -> ApiResult<Change> {
+    match members {
+        Some(m) => Ok(Change::Members { group, edit: MemberEdit::Exactly(m.into_iter().collect()) }),
+        None if body.get("delete") == Some(&Value::Bool(true)) => Ok(Change::DeleteGroup { group }),
+        None => Err(ApiError::bad_request("Send one of: members, delete: true.")),
     }
-    if body.get("delete") == Some(&Value::Bool(true)) {
-        return Ok(crate::group_shares::Change::Unshared);
-    }
-    Err(ApiError::bad_request("Send one of: members, delete: true."))
 }
 
 #[utoipa::path(delete, path = "/api/access/share-groups/{id}", tag = "Access", security(("bearer" = [])), params(("id" = i64, Path, description = "Group id")), responses((status = 200, body = super::schemas::AccessPolicy), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn delete_share_group(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+async fn delete_share_group(State(state): State<AppState>, Acting(me, actor): Acting, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     admin(&me)?;
-    let group = share_group_or_404(&state, id).await?;
-    let shares = db::group_shares::shares_of_groups(&state.db, &[id]).await?;
-    let gone = crate::group_shares::gone_for_group(&state, id, group.label()).await?;
-    db::features::delete_group(&state.db, id).await?;
+    share_group_or_404(&state, id).await?;
+    access_change::run(&state, Ask::new(actor, vec![Change::DeleteGroup { group: id }])).await?;
     // 單一登入規則、紀錄與 SCIM 對應指向它的一起走。/ Sign-in rules, grant records and the SCIM mapping pointing at it go too.
     db::oidc::forget_user_group(&state.db, id).await?;
     db::scim::forget_group(&state.db, id).await?;
-    for (_, _, tunnel_id, tunnel_name, ..) in &shares {
-        state
-            .gateway
-            .event("group_share", None, None, Some(*tunnel_id), format!("The share of \"{tunnel_name}\" with the group \"{}\" ended: {} deleted the group", group.label(), me.username))
-            .await;
-    }
-    after_share_write(&state, format!("{} deleted the group \"{}\" ({} tunnel shares ended)", me.username, group.label(), shares.len()), &gone).await?;
     Ok(Json(policy_json(&state).await?))
 }
 
@@ -465,7 +443,7 @@ async fn role_members(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
     admin(&me)?;
     let group = db::features::group(&state.db, id).await?.ok_or_else(|| ApiError::not_found("Role not found."))?;
     let (add, remove) = parse_delta(&state, &body, false).await?;
-    let (added, removed) = db::features::apply_delta(&state.db, id, &add, &remove).await?;
+    let (added, removed) = db::features::apply_role_delta(&state.db, id, &add, &remove).await?;
     let mut changes: Vec<String> = Vec::new();
     if !added.is_empty() {
         changes.push(format!("added {}", usernames(&state, &added).await?));
@@ -481,22 +459,12 @@ async fn role_members(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
 
 /// 管理員維護群組成員的增減；通道分享立刻跟著走。/ Add / remove admin-kept group members as a delta; group shares follow at once.
 #[utoipa::path(post, path = "/api/access/share-groups/{id}/members", tag = "Access", security(("bearer" = [])), params(("id" = i64, Path, description = "Group id")), request_body = super::schemas::MembersDelta, responses((status = 200, body = super::schemas::AccessPolicy), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn share_group_members(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+async fn share_group_members(State(state): State<AppState>, Acting(me, actor): Acting, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     admin(&me)?;
-    let group = share_group_or_404(&state, id).await?;
+    share_group_or_404(&state, id).await?;
     let (add, remove) = parse_delta(&state, &body, false).await?;
-    let (added, removed) = db::features::apply_delta(&state.db, id, &add, &remove).await?;
-    let mut changes: Vec<String> = Vec::new();
-    if !added.is_empty() {
-        changes.push(format!("added {}", usernames(&state, &added).await?));
-    }
-    if !removed.is_empty() {
-        changes.push(format!("removed {}", usernames(&state, &removed).await?));
-    }
-    if changes.is_empty() {
-        return Ok(Json(policy_json(&state).await?));
-    }
-    after_share_write(&state, format!("{} changed the group \"{}\": {}", me.username, group.label(), changes.join("; ")), &HashMap::new()).await?;
+    let edit = MemberEdit::Delta { add: add.into_iter().collect(), remove: remove.into_iter().collect() };
+    access_change::run(&state, Ask::new(actor, vec![Change::Members { group: id, edit }])).await?;
     Ok(Json(policy_json(&state).await?))
 }
 

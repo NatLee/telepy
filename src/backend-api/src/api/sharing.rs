@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use super::AppJson;
 use crate::access_change::{self, words::Still, Acting, Ask, Change};
 use crate::auth::AuthUser;
-use crate::db::{self, tunnels::Tunnel};
+use crate::db::{self, access_world::Scope, tunnels::Tunnel};
 use crate::error::{ApiError, ApiResult};
 use crate::permissions::{self, Permission};
 use crate::state::AppState;
@@ -34,37 +34,11 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(update_group_share, delete_group_share))
 }
 
-/// 分享為什麼結束：被撤銷、自己離開、或到期。/ Why a share ended.
+/// 一個人自己的分享為什麼結束：被撤銷、自己離開、或到期。/ Why a share of someone's own ended.
 pub enum EndReason<'a> {
     Revoked { by: &'a str },
     Left,
     Expired,
-    /// 經由群組的分享結束：離開群組、群組分享被收回或改掉。/ A share through a group ended (left the group, the group share went).
-    Group { group: &'a str },
-}
-
-/// 結束一筆分享（撤銷、離開、到期共用）：他用的帳號交還給 owner、刪分享與釘選、他的金鑰離開這台裝置的清單，
-/// 然後通知他和 owner。`actor` = 做這件事的人（到期時是 None）。
-/// End a share (revoke, leave or expiry): hand their accounts back to the owner, drop the share and their pin,
-/// take their keys off this device's list, then tell them and the owner. `actor` is None on expiry.
-pub async fn end_share(state: &AppState, t: &Tunnel, sharing: &db::sharing::Sharing, actor: Option<i64>, reason: EndReason<'_>) -> ApiResult<()> {
-    let uid = sharing.shared_with_id;
-    let target_name = db::users::by_id(&state.db, uid).await?.map(|u| u.username).unwrap_or_default();
-    db::tunnels::transfer_usernames_to_owner(&state.db, t.id, t.user_id, uid).await?;
-    db::sharing::delete(&state.db, sharing.id).await?;
-    // 看不到了，他的釘選也沒意義。/ They can't see it any more, so their pin goes too.
-    db::tunnel_tags::set_pin(&state.db, uid, t.id, false).await?;
-    // 分享撤銷：他的金鑰離開這台裝置的清單，並從裝置上移除。/ Their keys leave this device.
-    db::device_keys::delete_entries_of_user(&state.db, t.id, uid).await?;
-    // 他在這台裝置上開著的網頁終端機（含斷線保留中的）跟著結束。/ Their open web terminals there (detached too) end.
-    crate::access_recheck::kick(state, Some(t.id), Some(uid));
-    // 他的分組與他的金鑰群組對這條通道的授予也拿掉。/ Their grouping of it and their key groups' grants to it go too.
-    db::groups::forget_tunnel_for_user(&state.db, uid, t.id).await?;
-    state.device_keys.kick(t.id);
-    // 還在等的存取申請一併取消。/ Their pending access requests go too.
-    db::access_requests::cancel_pending_of(&state.db, t.id, uid).await?;
-    tell_ended(state, t, (uid, &target_name), actor, &reason, None);
-    Ok(())
 }
 
 /// 告訴對方和擁有者分享結束了；還經由群組（`still`）能用的，說現在有什麼。
@@ -84,10 +58,6 @@ pub fn tell_ended(state: &AppState, t: &Tunnel, (uid, target_name): (i64, &str),
             Some(format!("Your own share of \"{name}\" expired. You now have {now}")),
             format!("{target_name}'s own share of your tunnel \"{name}\" expired. They now have {now}"),
         ),
-        (EndReason::Group { group }, _) => (
-            Some(format!("Your access to tunnel \"{name}\" through the group \"{group}\" has ended")),
-            format!("{target_name} no longer has access to your tunnel \"{name}\" through the group \"{group}\""),
-        ),
     };
     if let Some(details) = to_sharee {
         let mut msg = json!({ "action": "TUNNEL-UNSHARED", "details": details, "tunnel_id": t.id });
@@ -99,10 +69,7 @@ pub fn tell_ended(state: &AppState, t: &Tunnel, (uid, target_name): (i64, &str),
         }
         state.hub.notify_user(uid, &msg);
     }
-    if matches!(reason, EndReason::Group { .. }) {
-        // 一個群組可以有很多人：主人只收重新整理，細節在通道的紀錄裡。/ A group can be many people: the owner only refreshes.
-        state.hub.notify_user(t.user_id, &json!({ "action": "TUNNEL-UNSHARED", "tunnel_id": t.id }));
-    } else if Some(t.user_id) != actor {
+    if Some(t.user_id) != actor {
         state.hub.notify_user(t.user_id, &json!({ "action": "TUNNEL-UNSHARED", "details": to_owner, "tunnel_id": t.id, "revoked_from": target_name }));
     }
     if let Some(actor) = actor {
@@ -112,19 +79,12 @@ pub fn tell_ended(state: &AppState, t: &Tunnel, (uid, target_name): (i64, &str),
         EndReason::Revoked { by } => ("revoked", Some(by.to_string())),
         EndReason::Left => ("left", Some(target_name.to_string())),
         EndReason::Expired => ("expired", None),
-        EndReason::Group { .. } => ("group", None),
     };
-    let group = match reason {
-        EndReason::Group { group } => Some(group.to_string()),
-        _ => None,
-    };
-    // 群組的變動不寄給主人（可能一次很多人）。/ Group changes don't go to the owner (could be many people at once).
-    let audience: Vec<i64> = if group.is_some() { vec![uid] } else { vec![uid, t.user_id] };
     state.webhooks.emit(
         Event::new(Kind::ShareEnded)
             .tunnel(t)
-            .to(audience, actor)
-            .data(json!({ "user": target_name, "reason": reason_name, "by": by, "group": group, "now_group": still.map(|s| s.group) }))
+            .to([uid, t.user_id], actor)
+            .data(json!({ "user": target_name, "reason": reason_name, "by": by, "group": null, "now_group": still.map(|s| s.group) }))
             .link("/tunnels"),
     );
 }
@@ -448,10 +408,11 @@ async fn update_expiry(State(state): State<AppState>, Acting(me, actor): Acting,
 
 // ---------------------------------------------------------------- shared with a user group
 
-fn id_list(body: &Value) -> ApiResult<Option<Vec<i64>>> {
+/// 有給才算；不是清單就擋下來。/ None when it is left out; anything but a list is refused.
+fn id_list(body: &Value) -> ApiResult<Option<BTreeSet<i64>>> {
     match body.get("allowed_target_username_ids") {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::Array(a)) => Ok(Some(a.iter().filter_map(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))).collect())),
+        list @ Some(Value::Array(_)) => Ok(Some(account_ids(list))),
         Some(_) => Err(ApiError::bad_request("allowed_target_username_ids must be a list")),
     }
 }
@@ -463,7 +424,7 @@ fn id_list(body: &Value) -> ApiResult<Option<Vec<i64>>> {
 /// `kind`: `org` = an admin-kept group, `personal` = a personal group.
 async fn group_shares_json(state: &AppState, t: &Tunnel, me: i64, can_manage: bool) -> ApiResult<Value> {
     let rows = db::sharing::for_tunnel(&state.db, t.id).await?;
-    let active = crate::group_shares::active_shares(state).await?;
+    let active = access_change::active_shares(state, &Scope::tunnel(t.id)).await?;
     let synced = db::group_shares::synced_groups(&state.db).await?;
     // 停用的帳號：成員名單上標出來（分享還在，但他們登不進來）。/ Disabled accounts, marked in member lists.
     let inactive = db::users::inactive_ids(&state.db).await?;
@@ -538,7 +499,7 @@ async fn list_group_shares(State(state): State<AppState>, AuthUser(me): AuthUser
 /// 分享給一個使用者群組：成員各自拿到一筆分享，之後跟著群組成員增減（owner / ADMIN）。
 /// Share with a user group: each member gets a share, which follows the group's members from then on (owner / ADMIN).
 #[utoipa::path(post, path = "/api/reverse/server/{id}/group-shares", tag = "Tunnel Sharing", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), request_body = super::schemas::GroupShareRequest, responses((status = 201, body = super::schemas::GroupShares), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn create_group_share(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
+async fn create_group_share(State(state): State<AppState>, Acting(me, actor): Acting, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
     let t = tunnel_or_404(&state, id).await?;
     if !permissions::check_share_access(&state.db, me.id, &t).await? {
         return Err(ApiError::forbidden("You do not have permission to share this tunnel"));
@@ -552,13 +513,10 @@ async fn create_group_share(State(state): State<AppState>, AuthUser(me): AuthUse
     }
     let raw = json_str(&body, "permission_type").unwrap_or_else(|| "view".to_string());
     let perm = Permission::parse(&raw).ok_or_else(|| invalid_permission(&raw))?;
-    let expires = requested_expiry(&body)?.flatten();
-    let gsid = db::group_shares::create(&state.db, t.id, group.id, me.id, perm.as_str(), expires.as_deref()).await?;
-    if let Some(ids) = id_list(&body)? {
-        db::group_shares::set_usernames(&state.db, gsid, t.id, &ids).await?;
-    }
-    state.gateway.event("group_share", None, None, Some(t.id), format!("{} shared \"{}\" with the {} \"{}\" ({})", me.username, t.host_friendly_name, group_noun(&group), group.label(), perm.as_str())).await;
-    crate::group_shares::reconcile(&state, &std::collections::HashMap::new()).await?;
+    let expires_at = requested_expiry(&body)?.flatten();
+    let accounts = id_list(&body)?.unwrap_or_default();
+    let share = Change::GroupShare { tunnel: t.id, group: group.id, by: me.id, level: perm, accounts, expires_at };
+    access_change::run(&state, Ask::new(actor, vec![share])).await?;
     if t.user_id != me.id {
         state.hub.notify_user(
             t.user_id,
@@ -571,35 +529,18 @@ async fn create_group_share(State(state): State<AppState>, AuthUser(me): AuthUse
 
 /// 改群組分享的權限、帳號或期限；成員的分享跟著改（owner / ADMIN）。/ Change a group share; members' shares follow.
 #[utoipa::path(patch, path = "/api/reverse/server/{id}/group-shares/{gsid}", tag = "Tunnel Sharing", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("gsid" = i64, Path, description = "Group share id")), request_body = super::schemas::GroupShareRequest, responses((status = 200, body = super::schemas::GroupShares), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn update_group_share(State(state): State<AppState>, AuthUser(me): AuthUser, Path((id, gsid)): Path<(i64, i64)>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+async fn update_group_share(State(state): State<AppState>, Acting(me, actor): Acting, Path((id, gsid)): Path<(i64, i64)>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let t = tunnel_or_404(&state, id).await?;
     if !permissions::check_share_access(&state.db, me.id, &t).await? {
         return Err(ApiError::forbidden("You do not have permission to manage sharing for this tunnel"));
     }
     let g = group_share_of(&state, &t, gsid).await?;
-    let perm = match json_str(&body, "permission_type") {
+    let level = match json_str(&body, "permission_type") {
         Some(raw) => Some(Permission::parse(&raw).ok_or_else(|| invalid_permission(&raw))?),
         None => None,
     };
-    let expires = requested_expiry(&body)?;
-    let ids = id_list(&body)?;
-    db::group_shares::update(&state.db, g.id, perm.map(|p| p.as_str()), expires.as_ref().map(|e| e.as_deref())).await?;
-    if let Some(ids) = &ids {
-        db::group_shares::set_usernames(&state.db, g.id, t.id, ids).await?;
-    }
-    let name = db::features::sharing_group(&state.db, g.group_id).await?.map(|g| g.label().to_string()).unwrap_or_default();
-    let mut what = Vec::new();
-    if let Some(p) = perm {
-        what.push(format!("permission {}", p.as_str()));
-    }
-    if ids.is_some() {
-        what.push("accounts".to_string());
-    }
-    if expires.is_some() {
-        what.push("end".to_string());
-    }
-    state.gateway.event("group_share", None, None, Some(t.id), format!("{} changed the share of \"{}\" with the group \"{name}\": {}", me.username, t.host_friendly_name, what.join(", "))).await;
-    crate::group_shares::reconcile(&state, &std::collections::HashMap::new()).await?;
+    let edit = Change::EditGroupShare { share: g.id, level, accounts: id_list(&body)?, expires_at: requested_expiry(&body)? };
+    access_change::run(&state, Ask::new(actor, vec![edit])).await?;
     state.hub.notify_user(me.id, &json!({ "action": "TUNNEL-PERMISSION-UPDATED", "tunnel_id": t.id }));
     // 改完之後重新看一次：經由這個群組拿到 ADMIN 的人可能剛把自己降下來（成員名單只給還能管分享的人）。
     // Look again after the change: someone holding ADMIN through this group may just have lowered it (member names are for managers only).
@@ -610,23 +551,20 @@ async fn update_group_share(State(state): State<AppState>, AuthUser(me): AuthUse
 /// 不再分享給這個群組：經由它拿到的人都結束（直接分享的人不受影響；owner / ADMIN）。
 /// Stop sharing with the group: everyone holding access through it loses it (direct shares stay; owner / ADMIN).
 #[utoipa::path(delete, path = "/api/reverse/server/{id}/group-shares/{gsid}", tag = "Tunnel Sharing", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("gsid" = i64, Path, description = "Group share id")), responses((status = 200, body = super::schemas::GroupShares), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn delete_group_share(State(state): State<AppState>, AuthUser(me): AuthUser, Path((id, gsid)): Path<(i64, i64)>) -> ApiResult<Json<Value>> {
+async fn delete_group_share(State(state): State<AppState>, Acting(me, actor): Acting, Path((id, gsid)): Path<(i64, i64)>) -> ApiResult<Json<Value>> {
     let t = tunnel_or_404(&state, id).await?;
     if !permissions::check_share_access(&state.db, me.id, &t).await? {
         return Err(ApiError::forbidden("You do not have permission to manage sharing for this tunnel"));
     }
     let g = group_share_of(&state, &t, gsid).await?;
-    let name = db::features::sharing_group(&state.db, g.group_id).await?.map(|g| g.label().to_string()).unwrap_or_default();
-    db::group_shares::delete(&state.db, g.id).await?;
-    state.gateway.event("group_share", None, None, Some(t.id), format!("{} stopped sharing \"{}\" with the group \"{name}\"", me.username, t.host_friendly_name)).await;
-    crate::group_shares::reconcile(&state, &std::collections::HashMap::from([(g.id, name)])).await?;
+    access_change::run(&state, Ask::new(actor, vec![Change::EndGroupShare { share: g.id }])).await?;
     state.hub.notify_user(me.id, &json!({ "action": "TUNNEL-UNSHARED", "tunnel_id": t.id }));
     // 刪的人自己可能也是經由這個群組拿到的（ADMIN）：那就看不到了。/ The deleter may have held it through this group.
     let can_manage = permissions::check_share_access(&state.db, me.id, &t).await?;
     Ok(Json(group_shares_json(&state, &t, me.id, can_manage).await?))
 }
 
-/// 稽核事件裡的群組種類。/ The group's kind in audit wording.
+/// 通知裡的群組種類。/ The group's kind in a notice.
 fn group_noun(g: &db::features::Group) -> &'static str {
     if g.is_personal() {
         "personal group"

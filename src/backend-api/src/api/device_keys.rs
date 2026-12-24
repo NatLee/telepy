@@ -435,7 +435,7 @@ async fn people_here(state: &AppState, t: &Tunnel) -> ApiResult<Vec<Value>> {
     // 每個人經由的「每一條」群組分享（同一個人可能在好幾個分享到這裡的群組裡，權限、到期各不同；暫停的不算）。
     // Every group share each person holds the tunnel through (one person may be in several shared groups, each with its own
     // permission and end; paused ones don't count).
-    let active = crate::group_shares::active_shares(state).await?;
+    let active = crate::access_change::active_shares(state, &db::access_world::Scope::tunnel(t.id)).await?;
     let mut paths: HashMap<i64, Vec<Value>> = HashMap::new();
     for gs in db::group_shares::for_tunnel(&state.db, t.id).await? {
         if !active.contains(&gs.id) {

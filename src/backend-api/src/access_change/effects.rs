@@ -45,11 +45,11 @@ impl Round<'_> {
         state.device_keys.kick_many(on(&|l| l.shift() != Shift::Later));
 
         let headlines = headlines(self.before, self.after, self.actor, self.changes);
-        let tunnels = tunnels(state, on(&|_| true).into_iter().chain(headlines.iter().map(|h| h.tunnel)).collect()).await;
+        let tunnels = tunnels(state, on(&|_| true).into_iter().chain(headlines.iter().filter_map(|h| h.tunnel)).collect()).await;
         for h in &headlines {
             // 申請的每一行都有通道的埠號，跟提出時那一行一樣。/ Every line about a request carries the tunnel's port, like the one from when it was made.
-            let port = tunnels.get(&h.tunnel).filter(|_| h.kind == "access_request").and_then(|t| u16::try_from(t.reverse_port).ok());
-            state.gateway.event(h.kind, None, port, Some(h.tunnel), h.text.clone()).await;
+            let port = h.tunnel.and_then(|t| tunnels.get(&t)).filter(|_| h.kind == "access_request").and_then(|t| u16::try_from(t.reverse_port).ok());
+            state.gateway.event(h.kind, None, port, h.tunnel, h.text.clone()).await;
         }
         // 一個群組可以有很多人：每條通道的擁有者只收一次重新整理。/ A group can be many people: a tunnel's owner is asked to refresh once.
         let mut owners: BTreeSet<(i64, &str)> = BTreeSet::new();
@@ -62,7 +62,7 @@ impl Round<'_> {
                 }
                 continue;
             }
-            if !headlines.iter().any(|h| (h.tunnel, h.about) == (line.tunnel, Some(line.person))) {
+            if !headlines.iter().any(|h| (h.tunnel, h.about) == (Some(line.tunnel), Some(line.person))) {
                 state.gateway.event("share", None, None, Some(line.tunnel), words::line(line, self.before, self.after, self.actor, self.changes)).await;
             }
             if let Some(t) = t.filter(|_| self.told != Some(line.person)) {

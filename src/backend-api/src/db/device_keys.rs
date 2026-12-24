@@ -231,12 +231,6 @@ pub async fn delete_entry(db: &Db, tunnel_id: i64, user_key_id: i64) -> sqlx::Re
     Ok(r.rows_affected() > 0)
 }
 
-/// 分享被撤銷：這位使用者在這台裝置清單上的金鑰全部移除。
-pub async fn delete_entries_of_user(db: &Db, tunnel_id: i64, user_id: i64) -> sqlx::Result<u64> {
-    let r = sqlx::query("DELETE FROM telepy_device_key WHERE tunnel_id = ? AND user_id = ?").bind(tunnel_id).bind(user_id).execute(&db.write).await?;
-    Ok(r.rows_affected())
-}
-
 /// 金鑰被刪除：從每台裝置的清單移除（已裝上的由同步移除）。
 pub async fn delete_entries_for_key(db: &Db, user_key_id: i64) -> sqlx::Result<()> {
     sqlx::query("DELETE FROM telepy_device_key WHERE user_key_id = ?").bind(user_key_id).execute(&db.write).await?;

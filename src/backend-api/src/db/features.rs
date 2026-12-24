@@ -15,6 +15,8 @@
 //! Feature permissions read roles only; sharing reads groups only. Each function's name says which kind it reads, so
 //! callers never have to filter again.
 
+use sqlx::SqliteConnection;
+
 use super::Db;
 
 const GROUP: &str = "telepy_user_group";
@@ -25,6 +27,8 @@ const COLS: &str = "id, name, description, created_at, owner_id, display_name, p
 pub const ROLE: &str = "owner_id IS NULL AND purpose = 'role'";
 /// 管理員維護的群組（分享）。/ Admin-kept groups (sharing).
 pub const ADMIN_KEPT: &str = "owner_id IS NULL AND purpose = 'group'";
+/// 角色的成員資格。/ A role's memberships.
+const OF_A_ROLE: &str = "group_id IN (SELECT id FROM telepy_user_group WHERE owner_id IS NULL AND purpose = 'role')";
 /// 分享用的群組（管理員維護的或個人的）。/ Groups used for sharing (admin-kept or personal).
 pub const SHARING: &str = "purpose = 'group'";
 /// SQL 裡群組給人看的名稱（`g` = 群組表）。/ A group's shown name in SQL (`g` = the group table).
@@ -124,11 +128,6 @@ pub async fn sharing_group(db: &Db, id: i64) -> sqlx::Result<Option<Group>> {
     sqlx::query_as(&format!("SELECT {COLS} FROM {GROUP} WHERE id = ? AND {SHARING}")).bind(id).fetch_optional(&db.read).await
 }
 
-/// 每一列（三種都有；呼叫的地方自己看 `is_role()` 等）。/ Every row of all three kinds (callers check `is_role()` etc.).
-pub async fn all_groups(db: &Db) -> sqlx::Result<Vec<Group>> {
-    sqlx::query_as(&format!("SELECT {COLS} FROM {GROUP} ORDER BY id")).fetch_all(&db.read).await
-}
-
 /// 單一登入規則能指向的：角色與管理員維護的群組（永遠不含個人群組）。/ What a sign-in rule may target: roles and
 /// admin-kept groups (never a personal group).
 pub async fn sso_targets(db: &Db) -> sqlx::Result<Vec<Group>> {
@@ -185,17 +184,30 @@ pub fn placeholder(prefix: &str) -> String {
     format!("{prefix}:{}", crate::util::random_alnum(32))
 }
 
-/// 建一個管理員維護的群組。/ Creates an admin-kept group.
-pub async fn create_share_group(db: &Db, name: &str, description: &str) -> sqlx::Result<i64> {
+/// 建一個管理員維護的群組，連同成員。/ Creates an admin-kept group with its members.
+pub async fn create_share_group(db: &Db, name: &str, description: &str, members: &[i64]) -> sqlx::Result<i64> {
+    let mut tx = db.write.begin().await?;
     // `shareable` = 1 只是給退回舊版用（新程式不讀）。/ `shareable` = 1 only helps a rollback (nothing reads it now).
     let res = sqlx::query(&format!("INSERT INTO {GROUP} (name, description, created_at, display_name, purpose, shareable) VALUES (?, ?, ?, ?, 'group', 1)"))
         .bind(placeholder("group"))
         .bind(description)
         .bind(crate::util::now_db())
         .bind(name)
-        .execute(&db.write)
+        .execute(&mut *tx)
         .await?;
+    first_members(&mut tx, res.last_insert_rowid(), members).await?;
+    tx.commit().await?;
     Ok(res.last_insert_rowid())
+}
+
+/// 剛建好的群組裡有誰。還沒有通道分享給它，所以誰能用什麼都不變；之後的進出只走 `access_change`。
+/// Who is in a group that was just made. No tunnel is shared with it yet, so nobody's access changes; from then on people
+/// come and go through `access_change` only.
+async fn first_members(c: &mut SqliteConnection, group: i64, members: &[i64]) -> sqlx::Result<()> {
+    for uid in members {
+        sqlx::query(&format!("INSERT OR IGNORE INTO {MEMBER} (group_id, user_id) VALUES (?, ?)")).bind(group).bind(uid).execute(&mut *c).await?;
+    }
+    Ok(())
 }
 
 /// 改管理員維護的群組（只動那種列）。/ Changes an admin-kept group (only ever such a row).
@@ -234,15 +246,18 @@ pub async fn personal_name_taken(db: &Db, owner: i64, name: &str, except: Option
 /// 這個帶 32 個隨機英數字）；給人看的名稱在 `display_name`。
 /// Creates a personal group. The table-wide UNIQUE `name` gets a placeholder that never collides (32 random
 /// letters and digits); the shown name lives in `display_name`.
-pub async fn create_personal(db: &Db, owner: i64, name: &str, description: &str) -> sqlx::Result<i64> {
+pub async fn create_personal(db: &Db, owner: i64, name: &str, description: &str, members: &[i64]) -> sqlx::Result<i64> {
+    let mut tx = db.write.begin().await?;
     let res = sqlx::query(&format!("INSERT INTO {GROUP} (name, description, created_at, owner_id, display_name, purpose) VALUES (?, ?, ?, ?, ?, 'group')"))
         .bind(placeholder(&format!("personal:{owner}")))
         .bind(description)
         .bind(crate::util::now_db())
         .bind(owner)
         .bind(name)
-        .execute(&db.write)
+        .execute(&mut *tx)
         .await?;
+    first_members(&mut tx, res.last_insert_rowid(), members).await?;
+    tx.commit().await?;
     Ok(res.last_insert_rowid())
 }
 
@@ -305,6 +320,54 @@ pub async fn sso_groups_of(db: &Db, user_id: i64) -> sqlx::Result<std::collectio
         .fetch_all(&db.read)
         .await?;
     Ok(ids.into_iter().collect())
+}
+
+/// 換掉角色的成員名單；`role` 不是角色的話什麼都不動。/ Replaces a role's member list; does nothing when `role` is not one.
+pub async fn set_role_members(db: &Db, role: i64, users: &[i64]) -> sqlx::Result<()> {
+    let mut tx = db.write.begin().await?;
+    sqlx::query(&format!("DELETE FROM {MEMBER} WHERE group_id = ? AND {OF_A_ROLE}")).bind(role).execute(&mut *tx).await?;
+    for uid in users {
+        join_role(&mut tx, role, *uid).await?;
+    }
+    tx.commit().await
+}
+
+/// 一個交易裡套用角色成員的增減（已在 / 不在的忽略），回傳 (真的加進的, 真的拿掉的)；兩個管理員同時改不會互相覆蓋。
+/// Applies a role's member delta in one transaction (already in / not in is ignored); returns (really added, really
+/// removed), so two concurrent edits never overwrite each other like a whole-list replace would.
+pub async fn apply_role_delta(db: &Db, role: i64, add: &[i64], remove: &[i64]) -> sqlx::Result<(Vec<i64>, Vec<i64>)> {
+    let mut tx = db.write.begin().await?;
+    let (mut added, mut removed) = (Vec::new(), Vec::new());
+    for uid in remove {
+        if sqlx::query(&format!("DELETE FROM {MEMBER} WHERE group_id = ? AND user_id = ? AND {OF_A_ROLE}")).bind(role).bind(uid).execute(&mut *tx).await?.rows_affected() > 0 {
+            removed.push(*uid);
+        }
+    }
+    for uid in add {
+        if join_role(&mut tx, role, *uid).await? {
+            added.push(*uid);
+        }
+    }
+    tx.commit().await?;
+    Ok((added, removed))
+}
+
+/// 回傳是不是真的加進去了。/ Whether they really joined.
+async fn join_role(c: &mut SqliteConnection, role: i64, user: i64) -> sqlx::Result<bool> {
+    let done = sqlx::query(&format!("INSERT OR IGNORE INTO {MEMBER} (group_id, user_id) SELECT id, ? FROM {GROUP} WHERE id = ? AND {ROLE}")).bind(user).bind(role).execute(&mut *c).await?;
+    Ok(done.rows_affected() > 0)
+}
+
+/// 刪一個角色，連同成員和指向它的允許 / 拒絕。/ Deletes a role with its members and the allow / deny rows pointing at it.
+pub async fn delete_role(db: &Db, id: i64) -> sqlx::Result<bool> {
+    let mut tx = db.write.begin().await?;
+    sqlx::query(&format!("DELETE FROM {MEMBER} WHERE group_id = ? AND {OF_A_ROLE}")).bind(id).execute(&mut *tx).await?;
+    let gone = sqlx::query(&format!("DELETE FROM {GROUP} WHERE id = ? AND {ROLE}")).bind(id).execute(&mut *tx).await?.rows_affected() > 0;
+    if gone {
+        sqlx::query(&format!("DELETE FROM {GRANT} WHERE subject_kind = 'group' AND subject_id = ?")).bind(id).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(gone)
 }
 
 /// 加進一個群組（已經在就不動）。/ Add to a group (no-op when already in).

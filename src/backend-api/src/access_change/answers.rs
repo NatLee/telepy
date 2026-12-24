@@ -1,10 +1,14 @@
-//! 沒做成時怎麼回，和「沒有自己的設定的話，群組還給什麼」。
-//! What is answered when a change was not made, and what the groups would still give without settings of one's own.
+//! 沒做成時怎麼回，「沒有自己的設定的話，群組還給什麼」，和「這樣改的話誰會多了、少了什麼」。
+//! What is answered when a change was not made, what the groups would still give without settings of one's own, and who a
+//! change would give something to or take something from.
+
+use std::collections::BTreeMap;
 
 use axum::http::StatusCode;
 use serde_json::{json, Value};
 
 use super::apply::Unfit;
+use super::lines::{lines, Shift};
 use super::rules::Refusal;
 use super::words::{giver, what};
 use super::world::{Group, Row, Tunnel, World};
@@ -131,6 +135,22 @@ pub fn fallback(before: &World, after: &World, tunnel: i64, person: i64) -> Opti
     }))
 }
 
+/// 從 `now` 改成 `then` 的話，誰會多了、少了哪些通道，和幾筆群組分享會結束。
+/// Going from `now` to `then`: who gains and who loses which tunnels, and how many group shares end.
+pub(super) fn preview(now: &World, then: &World) -> Value {
+    let lines = lines(now, then);
+    let side = |shift: Shift| {
+        let mut people: BTreeMap<i64, Vec<Value>> = BTreeMap::new();
+        for l in lines.iter().filter(|l| l.shift() == shift) {
+            people.entry(l.person).or_default().push(json!({ "id": l.tunnel, "name": now.tunnels.get(&l.tunnel).map(|t| t.name.as_str()) }));
+        }
+        let person = |(id, tunnels)| json!({ "user_id": id, "username": now.name(id), "is_active": now.people.get(&id).is_some_and(|p| p.active), "tunnels": tunnels });
+        people.into_iter().map(person).collect::<Vec<_>>()
+    };
+    let ended = now.shares.keys().filter(|id| !then.shares.contains_key(id)).count();
+    json!({ "gain": side(Shift::Gained), "lose": side(Shift::Lost), "shares": ended })
+}
+
 /// 規矩不讓做時怎麼回。`link` 把網頁裡的路徑變成完整的網址（知道這個網站在哪裡的話）。
 /// The answer when the rules say no. `link` turns a path in the web app into a full address, when the site knows its own.
 pub(super) fn refusal(no: &Refusal, before: &World, after: &World, link: &dyn Fn(&str) -> Option<String>) -> ApiError {
@@ -169,7 +189,7 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::super::actor::{Actor, Via};
-    use super::super::apply::{Change, Unfit};
+    use super::super::apply::{Change, MemberEdit, Unfit};
     use super::super::lines::lines;
     use super::super::rules::judge;
     use super::super::rules::tests::busy;
@@ -201,6 +221,27 @@ mod tests {
         let ends = nas().with_group(DAY, Some(ALICE), "day-shift", &[BOB]).with_share(DAY_SHARE, DAY, ALICE, View, &[], Some("2026-12-31 15:59:00.000000"));
         let personal = json!({ "group": "day-shift", "group_id": DAY, "personal": true, "permission_type": "view", "expires_at": "2026-12-31T15:59:00Z" });
         assert_eq!(bob(ends.with_row(ALICE, own(Admin, &[]))), ops(false, personal), "a personal group's, with an end");
+    }
+
+    #[test]
+    fn a_preview_says_who_gains_and_who_loses_which_tunnels() {
+        // bob 有自己的分享，群組怎麼改都還有。erin 靠 carol 的群組，它只在 ops 讓 carol 當「管理」時算數。frank 的帳號停用了。
+        // bob has a share of their own and keeps the tunnel whatever groups do. erin has it through carol's group, which counts
+        // only while ops makes carol ADMIN. frank's account is off.
+        let mut w = nas().with_ops(Admin, &[], &[BOB, CAROL, DAVE]).with_night(View, &[], &[ERIN]).with_row(BOB, own(View, &[]));
+        w.people.get_mut(&FRANK).unwrap().active = false;
+        let w = w.stored();
+        let person = |id: i64, name: &str, active: bool| json!({ "user_id": id, "username": name, "is_active": active, "tunnels": [{ "id": NAS, "name": "nas" }] });
+        let (carol, dave, erin) = (person(CAROL, "carol", true), person(DAVE, "dave", true), person(ERIN, "erin", true));
+        let members = |all: &[i64]| Change::Members { group: OPS, edit: MemberEdit::Exactly(all.iter().copied().collect()) };
+        let cases = [
+            (members(&[CAROL, FRANK]), json!({ "gain": [person(FRANK, "frank", false)], "lose": [&dave], "shares": 0 })),
+            (members(&[DAVE]), json!({ "gain": [], "lose": [&carol, &erin], "shares": 0 })),
+            (Change::DeleteGroup { group: OPS }, json!({ "gain": [], "lose": [&carol, &dave, &erin], "shares": 1 })),
+        ];
+        for (change, want) in cases {
+            assert_eq!(preview(&w, &w.apply(std::slice::from_ref(&change)).unwrap()), want, "{change:?}");
+        }
     }
 
     #[test]

@@ -210,16 +210,6 @@ pub async fn set_permission(db: &Db, id: i64, permission: &str) -> sqlx::Result<
     Ok(())
 }
 
-pub async fn set_expiry(db: &Db, id: i64, expires_at: Option<&str>) -> sqlx::Result<()> {
-    sqlx::query(&format!("UPDATE {S} SET expires_at = ?, updated_at = ? WHERE id = ?")).bind(expires_at).bind(now_db()).bind(id).execute(&db.write).await?;
-    Ok(())
-}
-
-/// 已經到期、還沒收掉的分享。/ Shares past their end that haven't been removed yet.
-pub async fn expired(db: &Db) -> sqlx::Result<Vec<Sharing>> {
-    sqlx::query_as(&format!("SELECT {S_COLS} FROM {S} WHERE expires_at IS NOT NULL AND expires_at <= ? ORDER BY id")).bind(now_db()).fetch_all(&db.read).await
-}
-
 /// 我被分享的隧道各自到什麼時候（只列有期限的）。/ When each share I hold ends (timed ones only).
 pub async fn my_expiries(db: &Db, user_id: i64) -> sqlx::Result<HashMap<i64, String>> {
     let rows: Vec<(i64, String)> = sqlx::query_as(&format!("SELECT tunnel_id, expires_at FROM {S} WHERE shared_with_id = ? AND expires_at IS NOT NULL AND {A_PERSON}"))
@@ -227,14 +217,6 @@ pub async fn my_expiries(db: &Db, user_id: i64) -> sqlx::Result<HashMap<i64, Str
         .fetch_all(&db.read)
         .await?;
     Ok(rows.into_iter().collect())
-}
-
-pub async fn delete(db: &Db, id: i64) -> sqlx::Result<()> {
-    let mut tx = db.write.begin().await?;
-    sqlx::query(&format!("DELETE FROM {A} WHERE tunnel_sharing_id = ?")).bind(id).execute(&mut *tx).await?;
-    sqlx::query(&format!("DELETE FROM {S} WHERE id = ?")).bind(id).execute(&mut *tx).await?;
-    tx.commit().await?;
-    Ok(())
 }
 
 // ---------------------------------------------------------------- allowed usernames
@@ -317,36 +299,6 @@ pub async fn allowed_usernames(db: &Db, sharing_id: i64) -> sqlx::Result<Vec<(i6
     .bind(now_db())
     .fetch_all(&db.read)
     .await
-}
-
-/// 以 ids 取代整組（只接受屬於該隧道的 username id）。留下來的暫時帳號保留原本的期限——改清單不會讓它變成永久的。
-/// Replace the allow-list (validated against the tunnel). Temporary accounts that stay keep their end, so editing
-/// the list never makes one permanent.
-pub async fn replace_allowed_usernames(db: &Db, sharing_id: i64, tunnel_id: i64, ids: &[i64]) -> sqlx::Result<()> {
-    let mut tx = db.write.begin().await?;
-    let ends: HashMap<i64, String> = sqlx::query_as::<_, (i64, String)>(&format!(
-        "SELECT reverse_server_username_id, expires_at FROM {A} WHERE tunnel_sharing_id = ? AND expires_at IS NOT NULL"
-    ))
-    .bind(sharing_id)
-    .fetch_all(&mut *tx)
-    .await?
-    .into_iter()
-    .collect();
-    sqlx::query(&format!("DELETE FROM {A} WHERE tunnel_sharing_id = ?")).bind(sharing_id).execute(&mut *tx).await?;
-    for id in ids {
-        sqlx::query(&format!(
-            "INSERT OR IGNORE INTO {A} (tunnel_sharing_id, reverse_server_username_id, expires_at) \
-             SELECT ?, id, ? FROM authorized_keys_reverseserverusernames WHERE id = ? AND reverse_server_id = ?"
-        ))
-        .bind(sharing_id)
-        .bind(ends.get(id))
-        .bind(id)
-        .bind(tunnel_id)
-        .execute(&mut *tx)
-        .await?;
-    }
-    tx.commit().await?;
-    Ok(())
 }
 
 pub async fn add_allowed_usernames(db: &Db, sharing_id: i64, tunnel_id: i64, ids: &[i64]) -> sqlx::Result<()> {

@@ -28,6 +28,7 @@ mod world;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use serde_json::Value;
 use tokio::sync::{Mutex, MutexGuard, Notify};
 
 pub use actor::{Acting, Actor, Via};
@@ -144,6 +145,18 @@ pub async fn what_if(state: &AppState, scope: &Scope, changes: &[Change]) -> Res
     let now = access_world::load(&state.db, scope).await?.apply(&[])?;
     let after = now.apply(changes)?;
     Ok((now, after))
+}
+
+/// 這樣改的話誰會多了、少了哪些通道；什麼都不寫。/ Who a change would give or take which tunnels. Writes nothing.
+pub async fn preview(state: &AppState, change: Change) -> ApiResult<Value> {
+    let changes = [change];
+    let (now, then) = what_if(state, &Scope::of(&changes), &changes).await?;
+    Ok(answers::preview(&now, &then))
+}
+
+/// 這個範圍裡現在算數的群組分享（暫停的不在裡面）。/ The group shares in this scope that count now (paused ones are not among them).
+pub async fn active_shares(state: &AppState, scope: &Scope) -> ApiResult<BTreeSet<i64>> {
+    Ok(what_if(state, scope, &[]).await?.0.active_shares())
 }
 
 /// 時間到了的都收掉，把群組給的對齊。/ Ends everything whose time has come and brings what the groups give in line.

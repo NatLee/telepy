@@ -112,17 +112,6 @@ pub async fn decide(db: &Db, id: i64, status: &str, by: Option<i64>, ends_at: Op
     Ok(n == 1)
 }
 
-/// 分享結束時，他在這條隧道上還在等的申請一併取消。/ Cancel pending requests when the share ends.
-pub async fn cancel_pending_of(db: &Db, tunnel_id: i64, requester_id: i64) -> sqlx::Result<()> {
-    sqlx::query(&format!("UPDATE {R} SET status = 'cancelled', decided_at = ? WHERE tunnel_id = ? AND requester_id = ? AND status = 'pending'"))
-        .bind(now_db())
-        .bind(tunnel_id)
-        .bind(requester_id)
-        .execute(&db.write)
-        .await?;
-    Ok(())
-}
-
 // ---------------------------------------------------------------- temporary grants
 
 /// 分享列上的暫時權限：(base_permission, permission_until)。/ The temporary raise on a share, if any.

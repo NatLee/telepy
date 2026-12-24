@@ -136,6 +136,14 @@ impl Row {
     }
 }
 
+impl Share {
+    /// 它給每個人的，寫成一個人那一筆的樣子。/ What it gives each person, in the form of one person's row.
+    pub fn row(&self) -> Row {
+        let accounts = self.accounts.iter().map(|a| (*a, None)).collect();
+        Row { id: None, shared_by: self.shared_by, group_share: None, level: self.level, raise: None, accounts, expires_at: self.expires_at.clone() }
+    }
+}
+
 impl World {
     /// 一個人在一條通道上，從現在起的每一刻。/ What one person holds on one tunnel, from now on.
     pub fn timeline(&self, tunnel: i64, person: i64) -> Timeline {
@@ -288,7 +296,6 @@ impl OnTunnel<'_> {
         let group = self.world.groups.get(&share.group)?;
         let rule = Rule {
             id,
-            group_id: share.group,
             tunnel_id: self.id,
             owner_id: self.tunnel.owner,
             shared_by: share.shared_by,

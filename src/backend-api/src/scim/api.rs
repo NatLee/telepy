@@ -7,7 +7,7 @@
 //! a SCIM token opens nothing else).
 
 use crate::util::JsonAt;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -338,14 +338,14 @@ async fn set_members(state: &AppState, p: &Provider, group_id: i64, role: bool, 
         return Ok(());
     }
     db::features::set_members(&state.db, group_id, &next).await.map_err(internal)?;
-    after_group_change(state, p, role, HashMap::new());
+    after_group_change(state, p, role);
     Ok(())
 }
 
 /// 改了之後：角色 → 功能權限跟著變（快取作廢、結束失去功能的 session）；群組 → 分享給它的通道跟著成員走（比對群組分享）。
 /// After a change: a role → feature access follows (invalidate, end sessions that lost a feature); a group → the
 /// tunnels shared with it follow its members (reconcile group shares).
-fn after_group_change(state: &AppState, p: &Provider, role: bool, gone: HashMap<i64, String>) {
+fn after_group_change(state: &AppState, p: &Provider, role: bool) {
     if role {
         state.features.invalidate();
         let (state, by) = (state.clone(), format!("{} (SCIM)", p.name));
@@ -353,7 +353,7 @@ fn after_group_change(state: &AppState, p: &Provider, role: bool, gone: HashMap<
             crate::features::end_denied_sessions(&state, &by).await;
         });
     } else {
-        crate::group_shares::kick_with(state, gone);
+        crate::group_shares::kick(state);
     }
 }
 
@@ -434,7 +434,7 @@ async fn create_group(State(state): State<AppState>, headers: HeaderMap, body: B
     let id = if role {
         db::features::create_group(&state.db, &g.display_name, &description).await
     } else {
-        db::features::create_share_group(&state.db, &g.display_name, &description).await
+        db::features::create_share_group(&state.db, &g.display_name, &description, &[]).await
     }
     .map_err(internal)?;
     db::scim::insert_group(&state.db, p.id, id, g.external_id.as_deref()).await.map_err(internal)?;
@@ -496,11 +496,10 @@ async fn patch_group(State(state): State<AppState>, headers: HeaderMap, Path(id)
 async fn delete_group(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> Res {
     let p = provider(&state, &headers).await?;
     let row = managed_group(&state, &p, id_of(&id)?).await?;
-    let gone = crate::group_shares::gone_for_group(&state, row.group_id, &row.name).await.map_err(|e| internal(format!("{e:?}")))?;
     db::features::delete_group(&state.db, row.group_id).await.map_err(internal)?;
     db::oidc::forget_user_group(&state.db, row.group_id).await.map_err(internal)?;
     db::scim::forget_group(&state.db, row.group_id).await.map_err(internal)?;
-    after_group_change(&state, &p, row.is_role(), gone);
+    after_group_change(&state, &p, row.is_role());
     let noun = if row.is_role() { "role" } else { "group" };
     state.gateway.event("scim_group", None, None, None, format!("{} (SCIM) deleted the {noun} \"{}\"", p.name, row.name)).await;
     Ok(StatusCode::NO_CONTENT.into_response())
