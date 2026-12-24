@@ -601,9 +601,23 @@ fn said_plainly(e: &HttpError) -> String {
     e.to_string().lines().next().unwrap_or_default().to_string()
 }
 
+/// 這次沒換成，登入還在：一時的事。等著的指令靠它知道可以再看一次（跟 [`SignInGone`] 相反）。
+/// Not renewed this time, and the sign-in is still there: it passes. A command that is waiting uses this to know it
+/// may look again (the opposite of [`SignInGone`]).
+#[derive(Debug)]
+pub struct NotJustNow(pub String);
+
+impl std::fmt::Display for NotJustNow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotJustNow {}
+
 /// 這次沒換成，登入還在。/ Not renewed this time; the sign-in is still there.
 fn not_just_now(why: &str) -> anyhow::Error {
-    anyhow!(tr!("Your sign-in could not be renewed just now: {why}\n  You are still signed in; try again in a moment."))
+    NotJustNow(tr!("Your sign-in could not be renewed just now: {why}\n  You are still signed in; try again in a moment.")).into()
 }
 
 /// OAuth refresh_token（每次都輪替）。/ The OAuth refresh grant (rotated on every use).
