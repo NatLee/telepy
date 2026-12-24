@@ -10,8 +10,10 @@ pub(crate) struct Dashboard {
     pub(super) latency: Value,
 }
 
+pub(super) const DASHBOARD: &str = "/api/reverse/server/dashboard";
+
 pub(crate) fn dashboard(api: &Api) -> Result<Dashboard> {
-    read(api, "/api/reverse/server/dashboard")
+    read(api, DASHBOARD)
 }
 
 /// 同 [`dashboard`]，每一條連同我能用的帳號一起要（舊的伺服器不認得這個選項，就沒有那一欄：[`accounts_of`] 會自己去問）。
@@ -73,6 +75,8 @@ pub(crate) struct Device {
     /// 指令列上說的帳號：打的，或選單裡剛選的；None = 沒說（預設的、唯一的那個）。/ The account the command line says:
     /// typed, or just picked in a menu; None = not said (the default one, the only one).
     pub(crate) account: Option<String>,
+    /// 指令列上打的字；選單選的 = None。/ What was typed on the command line; None = picked in a menu.
+    pub(super) typed: Option<String>,
     /// 伺服器答過的帳號（編號、名稱）：讀過帳號清單就記在這裡，之後不再讀。/ The account as the server answered (id,
     /// name): once the account list was read it is kept here and not read again.
     pub(crate) known: Option<(i64, String)>,
@@ -81,14 +85,14 @@ pub(crate) struct Device {
 impl Device {
     /// 選單選的一條，帳號還沒說。/ A tunnel picked in a menu, no account said yet.
     pub(crate) fn of(tunnel: &Value) -> Self {
-        Self { tunnel: tunnel.clone(), account: None, known: None }
+        Self { tunnel: tunnel.clone(), account: None, typed: None, known: None }
     }
 
     /// 打的字讀一次（[`resolve`]）：錯誤與讀法都跟原本一樣。/ Typed text, read once ([`resolve`]): the same reading and
     /// the same errors as ever.
     pub(crate) fn typed(tunnels: &[Value], raw: &str) -> Result<Self> {
         let (tunnel, account) = resolve(tunnels, raw)?;
-        Ok(Self { tunnel, account, known: None })
+        Ok(Self { tunnel, account, typed: Some(raw.to_string()), known: None })
     }
 
     /// 帳號定了（伺服器答的，或從它答的清單裡選的）：指令列上從此也說它。/ The account settled (the server's answer, or
@@ -107,10 +111,15 @@ impl Device {
     }
 }
 
+/// 問這條通道上我能用哪些帳號的路徑。/ The path that says which accounts I may use on this tunnel.
+pub(super) fn usernames_of(tunnel: i64) -> String {
+    format!("/api/reverse/server/{tunnel}/usernames")
+}
+
 /// 這條隧道上要用哪個帳號（給了就照給的、否則預設、否則唯一的那個）。/ Which device account to use.
 pub(super) fn account(api: &Api, tunnel: &Value, wanted: Option<&str>) -> Result<(i64, String)> {
     let id = tunnel["id"].as_i64().unwrap_or_default();
-    let v = api.get(&format!("/api/reverse/server/{id}/usernames"))?;
+    let v = api.get(&usernames_of(id))?;
     let list: Vec<(i64, String)> = v.at("usernames").as_array().map(|a| a.iter().map(|u| (u.at("id").as_i64().unwrap_or_default(), s(u, "username").to_string())).collect()).unwrap_or_default();
     let names = || list.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(ts!(", "));
     if list.is_empty() {
@@ -176,7 +185,7 @@ fn accounts_of(api: &Api, tunnels: &[Value]) -> Vec<Option<Vec<String>>> {
     let given = |t: &Value| -> Option<Vec<String>> { Some(t["accounts"].as_array()?.iter().filter_map(Value::as_str).map(str::to_string).collect()) };
     let found: Vec<_> = each(tunnels, |t| {
         given(t).or_else(|| {
-            let v = api.get(&format!("/api/reverse/server/{}/usernames", t["id"].as_i64().unwrap_or_default())).ok()?;
+            let v = api.get(&usernames_of(t["id"].as_i64().unwrap_or_default())).ok()?;
             Some(v.at("usernames").as_array()?.iter().map(|u| s(u, "username").to_string()).collect())
         })
     })

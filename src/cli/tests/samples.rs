@@ -783,14 +783,15 @@ async fn sample_outputs() {
     run(&mut out, "lanWatch", h, &["lan", "watch", "office-pi", "127.0.0.20"], &[]).await;
     run(&mut out, "browsePorts", h, &["browse", "ports", "office-pi"], &[]).await;
     let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
-    let to = format!("localhost:{web_port}");
-    run_for(&mut out, "forward", h, &["forward", "office-pi@pi", &to, "--local", &free, "-i", &key], 6).await;
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
     run_for(&mut out, "proxyCurl", h, &["proxy", "office-pi", "--port", &free], 4).await;
+    // 走 SSH 的指令一次問好幾件事，紀錄裡誰先誰後不一定：在它們之前錄。/ A command over SSH asks several things at once, logged in no fixed order: recorded before those.
     run(&mut out, "activity", h, &["api", "activity", "--since", "1h", "--limit", "4"], &[]).await;
     run(&mut out, "apiTokens", h, &["api", "tokens"], &[]).await;
-    // forward 的另外三種：區網的網頁（--open，測試裡不開瀏覽器）、HTTPS 的 port、不是網頁的 port。
-    // The other three forwards: a LAN web page (--open; no browser in a test), an HTTPS port, a port that isn't a web page.
+    // forward 四種：裝置自己的網頁、區網的網頁（--open，測試裡不開瀏覽器）、HTTPS 的 port、不是網頁的 port。
+    // Four forwards: the device's own web page, a LAN web page (--open; no browser in a test), an HTTPS port, a port that isn't a web page.
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+    let to = format!("localhost:{web_port}");
+    run_for(&mut out, "forward", h, &["forward", "office-pi@pi", &to, "--local", &free, "-i", &key], 6).await;
     let no_browser = [("TELEPY_NO_BROWSER", "1")];
     let lan_web = format!("127.0.0.1:{web_port}");
     let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();

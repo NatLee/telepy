@@ -1356,6 +1356,7 @@ fn show(mut list: List) -> Result<(Step, List)> {
 
 /// 在另一個畫面上顯示，到它說要離開為止。先問 [`may_ask`]。/ Show it on the other screen until it says it is done. Ask [`may_ask`] first.
 pub fn run<S: Screen>(screen: &mut S) -> Result<S::Out> {
+    crate::ui::quiet();
     ASKED_ONCE.store(true, std::sync::atomic::Ordering::Relaxed);
     let paint = crate::tapi::choose(true, true, color::enabled(Stream::Err), |k| std::env::var(k).ok()).unwrap_or(Paint::Mono);
     let term = std::env::var("TERM").ok();

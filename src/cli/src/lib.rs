@@ -300,26 +300,11 @@ fn run_command_inner(cli: Cli) -> Result<i32> {
         Cmd::Whoami(a) => whoami(&open()?, a.json).map(|_| 0),
         Cmd::Ls(a) => ls(&open()?, &a).map(|_| 0),
         Cmd::Status(a) => status(&open()?, &a).map(|_| 0),
-        Cmd::Ssh(a) => {
-            let api = open()?;
-            refuse_machine(&api, "ssh").and_then(|_| ssh(&api, &a))
-        }
-        Cmd::Scp(a) => {
-            let api = open()?;
-            refuse_machine(&api, "scp").and_then(|_| scp(&api, &a))
-        }
-        Cmd::Rsync(a) => {
-            let api = open()?;
-            refuse_machine(&api, "rsync").and_then(|_| rsync(&api, &a))
-        }
-        Cmd::Sftp(a) => {
-            let api = open()?;
-            refuse_machine(&api, "sftp").and_then(|_| sftp(&api, &a))
-        }
-        Cmd::Forward(a) => {
-            let api = open()?;
-            refuse_machine(&api, "forward").and_then(|_| forward_cmd(&api, &a))
-        }
+        Cmd::Ssh(a) => ssh(&open()?, &a),
+        Cmd::Scp(a) => scp(&open()?, &a),
+        Cmd::Rsync(a) => rsync(&open()?, &a),
+        Cmd::Sftp(a) => sftp(&open()?, &a),
+        Cmd::Forward(a) => forward_cmd(&open()?, &a),
         Cmd::Vpn(a) => vpn_cmd(open()?, &a),
         Cmd::Proxy(a) => proxy_cmd(open()?, a),
         Cmd::Config(a) => config(&open()?, a),

@@ -1,0 +1,492 @@
+//! `telepy ssh` 從按下 Enter 到 ssh 接手：要問 Telepy 的事一起問。編好的 `telepy` 對一個假的 Telepy 與替身 `ssh`、`scp`……。
+//! `telepy ssh` from Enter until ssh takes over: what has to be asked of Telepy is asked at once. The built `telepy`
+//! against a fake Telepy and stand-ins for `ssh`, `scp` and so on.
+#![cfg(unix)]
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
+use std::process::Command;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+mod rig;
+use rig::{around, shown, strip, window, Terminal};
+
+/// 一把真的公鑰（`ssh-keygen -lf` 說的指紋是 [`FINGERPRINT`]）。/ A real public key ([`FINGERPRINT`] is what `ssh-keygen -lf` says of it).
+const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIP9okCJLGxc8/j1w3aE8G8wpr4HPc58yJqSSkyHATPgP alice@laptop\n";
+const FINGERPRINT: &str = "SHA256:XrAviYRuym9sxS6l8fdPR+9txtD69RctrPT1vHi+5YY";
+/// 另一把。/ Another one.
+const OTHER_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIINnHZLxPfA0dcJOEXxddnczxMCwiaXiI7PNBj2XxjRn bob@laptop\n";
+const OTHER_FINGERPRINT: &str = "SHA256:5STu0AihlhTQyhSXzHpJCGIWGT2KBM5+xu8Cz7Piedk";
+
+/// 替身 `ssh`、`scp`……：`ssh -G` 說會送哪一把金鑰（設定檔裡寫的，沒寫就是 `key`），其他的把收到的字記下來。
+/// The stand-in for `ssh`, `scp` and so on: `ssh -G` names the key it would offer (the one in the config, else `key`), anything else writes down the words it got.
+const TOOL: &str = r#"#!/bin/sh
+if [ "$1" = -G ]; then
+  echo identitiesonly yes
+  sed -n 's/^ *IdentityFile/identityfile/p' "$3" | grep . || echo "identityfile $HOME/key"
+  exit 0
+fi
+echo "${0##*/} $*" >> "$HOME/log"
+echo signed in
+"#;
+
+/// 先不回答，等到 `want` 個問題都在手上。/ No answer yet, until `want` questions are in hand.
+#[derive(Default)]
+struct Held {
+    want: usize,
+    have: usize,
+    /// 等不到那麼多。/ That many never came.
+    late: bool,
+}
+
+type Says = Arc<Mutex<Box<dyn FnMut(&str) -> (u16, Value) + Send>>>;
+
+/// 假的 Telepy。/ The fake Telepy.
+struct Telepy {
+    url: String,
+    /// `GET /路徑`，有內容的接在後面。/ `GET /path`, with the body after it where there is one.
+    asked: Arc<Mutex<Vec<String>>>,
+    held: Arc<(Mutex<Held>, Condvar)>,
+    says: Says,
+}
+
+fn serve(mut stream: TcpStream, asked: &Mutex<Vec<String>>, held: &(Mutex<Held>, Condvar), says: &Says) {
+    let (mut seen, mut buf) = (Vec::new(), [0u8; 4096]);
+    let (head, mut body) = loop {
+        match stream.read(&mut buf) {
+            Ok(n @ 1..) => seen.extend_from_slice(&buf[..n]),
+            _ => return,
+        }
+        if let Some(end) = seen.windows(4).position(|w| w == b"\r\n\r\n") {
+            break (String::from_utf8_lossy(&seen[..end]).into_owned(), seen[end + 4..].to_vec());
+        }
+    };
+    let length = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|n| n.trim().parse::<usize>().unwrap())).unwrap_or(0);
+    while body.len() < length {
+        match stream.read(&mut buf) {
+            Ok(n @ 1..) => body.extend_from_slice(&buf[..n]),
+            _ => return,
+        }
+    }
+    let mut words = head.split_whitespace();
+    let (method, path) = (words.next().unwrap(), words.next().unwrap());
+    asked.lock().unwrap().push(format!("{method} {path} {}", String::from_utf8_lossy(&body)).trim_end().to_string());
+    let (lock, told) = held;
+    let mut now = lock.lock().unwrap();
+    now.have += 1;
+    told.notify_all();
+    let (mut now, _) = told.wait_timeout_while(now, Duration::from_secs(5), |h| h.have < h.want).unwrap();
+    if now.have < now.want {
+        now.late = true;
+        now.want = 0;
+        told.notify_all();
+    }
+    drop(now);
+    let (status, answer) = (says.lock().unwrap())(path);
+    let answer = answer.to_string();
+    let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len());
+}
+
+/// 一條通道 `box`（編號 `tunnel`），上面有一個帳號 `account`（編號 `id`）。/ One tunnel `box` (number `tunnel`) with one account, `account` (number `id`).
+fn with_device(tunnel: i64, id: i64, account: &'static str) -> impl FnMut(&str) -> (u16, Value) + Send {
+    move |path| {
+        let of = |rest: &str| path == format!("/api/reverse/server/{tunnel}/{rest}");
+        if path == "/api/auth/user/profile" {
+            (200, json!({ "id": 7, "username": "nat" }))
+        } else if path == "/api/reverse/server/dashboard" {
+            (200, json!({ "tunnels": [{ "id": tunnel, "host_friendly_name": "box", "health": "online", "reverse_port": 7001, "is_owner": true, "labels": [] }], "latency": {} }))
+        } else if of("usernames") {
+            (200, json!({ "usernames": [{ "id": id, "username": account }], "default_username_id": id }))
+        } else if path == format!("/tunnels/server/config/{tunnel}?username_id={id}") {
+            let config = format!("Host telepy-ssh\n    HostName 127.0.0.1\n    User telepy\nHost box-{account}\n    HostName box\n    User {account}\n    ProxyCommand ssh -W %h:%p telepy-ssh\n");
+            (200, json!({ "known_hosts": "", "server": { "alias": "telepy-ssh" }, "hosts": [{ "alias": format!("box-{account}") }], "config": config }))
+        } else if of("ssh-check") {
+            (200, json!({ "ready": true, "problems": [] }))
+        } else if path == "/api/oauth/token" {
+            (200, json!({ "access_token": "a2", "refresh_token": "r2", "expires_in": 3600 }))
+        } else {
+            (404, json!({ "detail": format!("nothing at {path}") }))
+        }
+    }
+}
+
+/// 連到那個帳號之前要問的四件事，照一件一件問的順序。/ The four questions before getting into that account, in the order they are asked one by one.
+fn questions(tunnel: i64, id: i64, account: &str) -> [String; 4] {
+    let check = json!({ "account": account, "fingerprints": [FINGERPRINT] });
+    [
+        "GET /api/reverse/server/dashboard".into(),
+        format!("GET /api/reverse/server/{tunnel}/usernames"),
+        format!("GET /tunnels/server/config/{tunnel}?username_id={id}"),
+        format!("POST /api/reverse/server/{tunnel}/ssh-check {check}"),
+    ]
+}
+
+impl Telepy {
+    fn new(says: impl FnMut(&str) -> (u16, Value) + Send + 'static) -> Telepy {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let telepy = Telepy { url: format!("http://{}", listener.local_addr().unwrap()), asked: Arc::default(), held: Arc::default(), says: Arc::new(Mutex::new(Box::new(says))) };
+        let (asked, held, says) = (telepy.asked.clone(), telepy.held.clone(), telepy.says.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let (asked, held, says) = (asked.clone(), held.clone(), says.clone());
+                std::thread::spawn(move || serve(stream, &asked, &held, &says));
+            }
+        });
+        telepy
+    }
+
+    fn now_says(&self, says: impl FnMut(&str) -> (u16, Value) + Send + 'static) {
+        *self.says.lock().unwrap() = Box::new(says);
+    }
+
+    /// 從這裡起，`want` 個問題都到了才回答（0 = 馬上，正在等的也是）。/ From here on it answers once `want` questions have come (0 = at once, those that wait already too).
+    fn hold(&self, want: usize) {
+        *self.held.0.lock().unwrap() = Held { want, have: 0, late: false };
+        self.held.1.notify_all();
+        self.asked.lock().unwrap().clear();
+    }
+
+    /// 上次 [`Self::hold`] 之後被問了什麼；那麼多個真的一起到了。/ What was asked since the last [`Self::hold`]; that many did come together.
+    fn asked(&self) -> Vec<String> {
+        assert!(!self.held.0.lock().unwrap().late, "asked one after another: {:?}", self.asked.lock().unwrap());
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum SignIn {
+    Browser { expired: bool },
+    Token,
+}
+
+const BROWSER: SignIn = SignIn::Browser { expired: false };
+
+/// 用 token 時多問一次自己是誰（通道的 token 沒有 SSH 金鑰）。/ With a token one more question comes first: whose it is (a tunnel's has no SSH key).
+const WHO: &str = "GET /api/auth/user/profile";
+
+struct Laptop {
+    home: tempfile::TempDir,
+}
+
+impl Laptop {
+    fn new() -> Laptop {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join("bin")).unwrap();
+        for tool in ["ssh", "scp", "sftp", "rsync"] {
+            let at = home.path().join("bin").join(tool);
+            std::fs::write(&at, TOOL).unwrap();
+            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        for (key, public) in [("key", KEY), ("other", OTHER_KEY)] {
+            std::fs::write(home.path().join(key), "private\n").unwrap();
+            std::fs::write(home.path().join(key).with_extension("pub"), public).unwrap();
+        }
+        Laptop { home }
+    }
+
+    /// `telepy login` 過的電腦：在瀏覽器登入的，或用 API token 的。/ A computer that did `telepy login`: in the browser, or with an API token.
+    fn signed_in(telepy: &Telepy, how: SignIn) -> Laptop {
+        let laptop = Laptop::new();
+        match how {
+            SignIn::Token => drop(laptop.run(&["login", &telepy.url, "--with-token", "tpt_test"], &[])),
+            SignIn::Browser { expired } => {
+                let config = laptop.home.path().join("config");
+                std::fs::create_dir(&config).unwrap();
+                std::fs::write(config.join("config.json"), json!({ "server": telepy.url, "kind": "oauth", "client_id": "c1", "username": "nat", "store": "file" }).to_string()).unwrap();
+                let until = if expired { 1_000 } else { 9_000_000_000_i64 };
+                std::fs::write(config.join("credentials.json"), json!({ &telepy.url: { "access": "a1", "refresh": "r1", "expires_at": until } }).to_string()).unwrap();
+            }
+        }
+        laptop
+    }
+
+    fn telepy(&self, args: &[&str], more: &[(&str, &str)]) -> Command {
+        self.program(env!("CARGO_BIN_EXE_telepy"), args, more)
+    }
+
+    fn program(&self, name: &str, args: &[&str], more: &[(&str, &str)]) -> Command {
+        let home = self.home.path();
+        let path = format!("{}:{}", home.join("bin").display(), std::env::var("PATH").unwrap());
+        let mut c = Command::new(name);
+        c.args(args).current_dir(home).env("PATH", path).env("HOME", home).env("TELEPY_CONFIG_DIR", home.join("config")).env("TELEPY_SSH_DIR", home.join("ssh"));
+        c.env("TELEPY_NO_KEYRING", "1").env("TELEPY_NO_UPDATE_CHECK", "1").env("TELEPY_LANG", "en");
+        for k in ["CI", "TELEPY_URL", "TELEPY_TOKEN", "TELEPY_TOKEN_FILE", "TELEPY_PLAIN", "TELEPY_UI", "SSH_AUTH_SOCK"] {
+            c.env_remove(k);
+        }
+        c.envs(more.iter().copied());
+        c
+    }
+
+    fn run(&self, args: &[&str], more: &[(&str, &str)]) {
+        let out = self.telepy(args, more).output().unwrap();
+        // 替身不會真的轉發，所以 `forward` 說它沒開成。/ The stand-in forwards nothing, so `forward` says it did not come up.
+        assert!(out.status.success() || args[0] == "forward", "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    fn on_a_terminal(&self, args: &[&str]) -> Terminal {
+        self.on_one_of(args, 100)
+    }
+
+    /// `cols` 格寬的。/ One `cols` cells wide.
+    fn on_one_of(&self, args: &[&str], cols: u16) -> Terminal {
+        Terminal::open(around(&self.telepy(args, &[("TERM", "xterm-256color")])), window(cols, 24))
+    }
+
+    /// 記得連過的地方。/ The places it remembers having been to.
+    fn ways(&self) -> Value {
+        let kept: Value = serde_json::from_str(&std::fs::read_to_string(self.home.path().join("config/completion.json")).unwrap()).unwrap();
+        kept["ways"].clone()
+    }
+
+    /// 替身收到的字；讀完就清掉。/ The words the stand-ins got; read once, then gone.
+    fn handed_over(&self) -> String {
+        let log = self.home.path().join("log");
+        let said = std::fs::read_to_string(&log).unwrap_or_default();
+        let _ = std::fs::remove_file(log);
+        said
+    }
+}
+
+/// 同一台第二次起，要問的一起問：Telepy 等到問題都到了才回答，一件一件問的話它就等不到。第一次還不知道編號，一件一件來。
+/// From the second time on, all that has to be asked about the same device is asked at once: Telepy answers only when all
+/// the questions are there, which asked one after another they never are. The first time the numbers aren't known yet and
+/// they come one by one.
+#[test]
+fn from_the_second_time_on_everything_is_asked_at_once() {
+    for how in [BROWSER, SignIn::Token] {
+        let telepy = Telepy::new(with_device(1, 3, "pi"));
+        let laptop = Laptop::signed_in(&telepy, how);
+        let mut questions = questions(1, 3, "pi").to_vec();
+        if matches!(how, SignIn::Token) {
+            questions.insert(0, WHO.into());
+        }
+        telepy.hold(0);
+        laptop.run(&["ssh", "box"], &[]);
+        assert_eq!(telepy.asked(), questions, "{how:?}");
+        let said = laptop.handed_over();
+        for args in [&["ssh", "box"][..], &["ssh", "box", "--", "uptime"], &["ssh", "--no-check", "box"], &["sftp", "box"], &["scp", "box:there", "here"], &["rsync", "-a", "box:there", "here"], &["forward", "box", "localhost:8080"]] {
+            let mut questions = questions.clone();
+            questions.retain(|q| !(args.contains(&"--no-check") && q.contains("/ssh-check")));
+            telepy.hold(questions.len());
+            laptop.run(args, &[]);
+            assert_eq!(sorted(telepy.asked()), sorted(questions), "{how:?} {args:?}");
+            let now = laptop.handed_over();
+            assert!(args.len() > 2 || now.replacen("sftp", "ssh", 1) == said, "{args:?} is handed over as before: {now:?} {said:?}");
+        }
+    }
+}
+
+fn sorted(mut questions: Vec<String>) -> Vec<String> {
+    questions.sort();
+    questions
+}
+
+/// 從選單挑的也是：挑完就一起問。/ One picked in the menu too: once it is picked, all is asked at once.
+#[test]
+fn a_device_picked_in_the_menu_is_asked_about_at_once() {
+    let telepy = Telepy::new(with_device(1, 3, "pi"));
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    laptop.run(&["ssh", "box"], &[]);
+    let said = laptop.handed_over();
+    let mut screen = laptop.on_a_terminal(&["ssh"]);
+    screen.wait_for("Choose a device");
+    telepy.hold(3);
+    screen.press("\r");
+    let (code, shown) = screen.end();
+    assert!(code == 0 && shown.contains("telepy ssh box@pi"), "{code} {shown:?}");
+    assert_eq!(sorted(telepy.asked()), sorted(questions(1, 3, "pi")[1..].to_vec()));
+    assert_eq!(laptop.handed_over(), said);
+}
+
+/// 這次用別把金鑰：問的是那一把，不是照上次的設定算的。/ Another key this time: that one is asked about, not the one last time's config names.
+#[test]
+fn the_keys_asked_about_are_this_times() {
+    let telepy = Telepy::new(with_device(1, 3, "pi"));
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    laptop.run(&["ssh", "box"], &[]);
+    telepy.hold(4);
+    laptop.run(&["ssh", "-i", "other", "box"], &[]);
+    let (asked, about_the_other) = (telepy.asked(), questions(1, 3, "pi")[3].replace(FINGERPRINT, OTHER_FINGERPRINT));
+    assert_eq!((asked.len(), asked.last()), (5, Some(&about_the_other)), "{asked:?}");
+}
+
+/// 登入過期了：先換一次新的，再一起問，每個問題都帶著新的。/ The sign-in has expired: it is renewed once, and then all is asked at once with the new one.
+#[test]
+fn an_expired_sign_in_is_renewed_once_and_first() {
+    let telepy = Telepy::new(with_device(1, 3, "pi"));
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    laptop.run(&["ssh", "box"], &[]);
+    let credentials = laptop.home.path().join("config/credentials.json");
+    std::fs::write(&credentials, std::fs::read_to_string(&credentials).unwrap().replace("9000000000", "1000")).unwrap();
+    telepy.hold(0);
+    laptop.run(&["ssh", "box"], &[]);
+    let asked = telepy.asked();
+    assert_eq!(asked[0], "POST /api/oauth/token grant_type=refresh_token&refresh_token=r1&client_id=c1");
+    assert_eq!(asked.len(), 5, "{asked:?}");
+    let kept = std::fs::read_to_string(&credentials).unwrap();
+    assert!(kept.contains("\"r2\""));
+    // 換不成：照樣說要重新登入，別的都不必問。/ When it can't be renewed: signing in again is asked for as ever, and nothing else is asked.
+    let mut kept: Value = serde_json::from_str(&kept).unwrap();
+    kept[&telepy.url]["expires_at"] = json!(1000);
+    std::fs::write(&credentials, kept.to_string()).unwrap();
+    telepy.now_says(|_| (400, json!({ "error": "invalid_grant" })));
+    telepy.hold(0);
+    let out = laptop.telepy(&["ssh", "box"], &[]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.code() == Some(3) && said.contains("telepy login"), "{:?} {said}", out.status);
+    assert_eq!(telepy.asked().len(), 1, "{:?}", telepy.asked());
+}
+
+/// 上次的編號這次不對了（同一個名字，換了一條通道、換了帳號）：用的一定是這次問到的。/ Last time's numbers are wrong now (the same name, another tunnel and account): what is used is always what was asked for this time.
+#[test]
+fn a_device_that_changed_is_asked_for_again() {
+    let telepy = Telepy::new(with_device(1, 3, "pi"));
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    laptop.run(&["ssh", "box"], &[]);
+    assert!(laptop.handed_over().ends_with("/box-pi.conf box-pi\n"));
+    // 最後一種：編號都一樣，只有帳號改了名。/ The last one: the same numbers, only the account has another name.
+    for (account, together) in [("root", 0), ("root", 4), ("admin", 4)] {
+        telepy.now_says(with_device(7, 9, account));
+        telepy.hold(together);
+        laptop.run(&["ssh", "box"], &[]);
+        assert!(laptop.handed_over().ends_with(&format!("/box-{account}.conf box-{account}\n")));
+        let asked = telepy.asked();
+        assert!(questions(7, 9, account).iter().all(|q| asked.iter().filter(|a| *a == q).count() == 1), "{account}: {asked:?}");
+    }
+    assert_eq!(laptop.ways(), json!([{ "typed": "box", "tunnel": 7, "account_id": 9, "account": "admin", "alias": "box-admin" }]), "a tunnel that is gone is forgotten");
+}
+
+/// 先問的那一次失敗了就當作沒問過：照平常再問一次，不會因為搶快而連不上。/ An early question that failed counts as never asked: it is asked again in the usual way, so being early never costs the connection.
+#[test]
+fn an_early_question_that_failed_is_asked_again() {
+    let telepy = Telepy::new(with_device(1, 3, "pi"));
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    laptop.run(&["ssh", "box"], &[]);
+    laptop.handed_over();
+    let mut failed = std::collections::HashSet::new();
+    let mut well = with_device(1, 3, "pi");
+    telepy.now_says(move |path| if path != "/api/reverse/server/dashboard" && failed.insert(path.to_string()) { (502, json!({})) } else { well(path) });
+    telepy.hold(4);
+    laptop.run(&["ssh", "box"], &[]);
+    assert!(laptop.handed_over().ends_with("/box-pi.conf box-pi\n"));
+    assert_eq!(telepy.asked().len(), 7);
+}
+
+/// 這次才給的 token（CI）：不在這台電腦上留東西，每次都一件一件問；電腦上那個登入記得的編號也不用。
+/// A token given for this run (CI): nothing is kept on this computer, and every run asks one by one; the numbers that the sign-in on this computer remembers are not used either.
+#[test]
+fn a_token_of_this_run_leaves_nothing_behind() {
+    let telepy = Telepy::new(with_device(1, 3, "pi"));
+    let laptop = Laptop::new();
+    for _ in 0..2 {
+        telepy.hold(0);
+        laptop.run(&["ssh", "box"], &[("TELEPY_URL", &telepy.url), ("TELEPY_TOKEN", "tpt_test")]);
+        let asked = telepy.asked();
+        assert_eq!((asked[0].as_str(), &asked[1..]), (WHO, &questions(1, 3, "pi")[..]));
+    }
+    assert!(!laptop.home.path().join("config").exists());
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    laptop.run(&["ssh", "box"], &[]);
+    let known = laptop.ways();
+    telepy.now_says(with_device(7, 9, "root"));
+    telepy.hold(0);
+    laptop.run(&["--server", &telepy.url, "--token", "tpt_test", "ssh", "box"], &[]);
+    let asked = telepy.asked();
+    assert_eq!((asked[0].as_str(), &asked[1..], laptop.ways()), (WHO, &questions(7, 9, "root")[..], known));
+}
+
+/// `cols` 格寬的畫面上最後留下的；有選單（另一個畫面）的話，是它關掉之後的。/ What is left on a screen of `cols` cells; after the menu (another screen) where there was one.
+fn left(output: &str, cols: u16) -> Vec<String> {
+    shown(output.rsplit("\x1b[?1049l\x1b[?25h").next().unwrap(), cols.into(), false)
+}
+
+/// 要進去打字的：一按下去就說正在連到哪裡，不等 Telepy 回答；交給 ssh 之後那句話還在，不會動了。
+/// For a shell: where it is going is on screen at once, before Telepy has answered anything; once ssh took over the words stay, standing still.
+#[test]
+fn a_shell_says_at_once_where_it_is_going() {
+    let telepy = Telepy::new(with_device(1, 3, "pi"));
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    // Telepy 馬上答完的時候也說了：不是等一下還沒好才說。/ Also when Telepy answers right away: it is not only said once that takes a moment.
+    assert!((0..5).any(|_| laptop.on_a_terminal(&["ssh", "box"]).end().1.contains("Connecting to box…")));
+    for (cols, stays) in [(100, &["… Connecting to box as pi", "signed in"][..]), (20, &["… Connecting to box", "as pi", "signed in"])] {
+        telepy.hold(usize::MAX);
+        let screen = laptop.on_one_of(&["ssh", "box"], cols);
+        screen.wait_for("Connecting to bo");
+        std::thread::sleep(Duration::from_millis(500));
+        telepy.hold(0);
+        let (code, output) = screen.end();
+        assert!(!output.contains("Reading"), "two lines at once: {output:?}");
+        assert_eq!((code, &left(&output, cols)[..]), (0, &stays.iter().map(|s| s.to_string()).collect::<Vec<_>>()[..]), "{output:?}");
+    }
+}
+
+/// 其他的什麼都不留：指令的輸出是它自己的，`-N` 之後永遠不會有別的字，`--plain` 與管線一個字都不多。
+/// Anything else leaves nothing: a command's output is its own, after `-N` no other word would ever come, and with `--plain` or into a pipe not a word is added.
+#[test]
+fn only_a_shell_leaves_a_word_of_it() {
+    let telepy = Telepy::new(with_device(1, 3, "pi"));
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    for args in [&["ssh", "box", "--", "uptime"][..], &["ssh", "-N", "box"], &["--plain", "ssh", "box"], &["sftp", "box"]] {
+        telepy.hold(usize::MAX);
+        let screen = laptop.on_a_terminal(args);
+        // 等久了它們也說正在連到哪裡，交給 ssh 之前擦掉。/ When it takes a while they too say where they are connecting, and wipe it before ssh takes over.
+        if args.contains(&"--plain") { std::thread::sleep(Duration::from_millis(600)) } else { screen.wait_for("Connecting to box…") }
+        telepy.hold(0);
+        let (code, output) = screen.end();
+        assert!(!args.contains(&"--plain") || !output.contains("Connecting"), "{output:?}");
+        assert_eq!((code, left(&output, 100)), (0, vec!["signed in".to_string()]), "{args:?}: {output:?}");
+    }
+    // 在背景開的：畫面是 shell 的（有的 shell 會自己多說一句做完了）。/ Started in the background: the screen is the shell's (some shells add that it is done).
+    let behind = laptop.program("/bin/sh", &["-c", "set -m; \"$0\" ssh box & wait", env!("CARGO_BIN_EXE_telepy")], &[("TERM", "xterm-256color")]);
+    let (_, output) = Terminal::open(around(&behind), window(100, 24)).end();
+    assert!(left(&output, 100)[0] == "signed in" && !output.contains("Connecting"), "{output:?}");
+    // 中間要說別的，也不會接在那一行後面。/ Something else said meanwhile does not end up behind it on its line.
+    let (_, output) = laptop.on_a_terminal(&["ssh", "--fallback", "web", "box"]).end();
+    let said = left(&output, 100);
+    assert!(said[0].starts_with("telepy: --fallback ") && said.ends_with(&["… Connecting to box as pi".into(), "signed in".into()]), "{said:?}");
+    let piped = laptop.telepy(&["ssh", "box"], &[]).output().unwrap();
+    assert_eq!((String::from_utf8_lossy(&piped.stdout), String::from_utf8_lossy(&piped.stderr)), ("signed in\n".into(), "".into()));
+}
+
+/// 不必連了就擦掉：打錯名字的只剩錯誤，按 Ctrl+C 的什麼都不剩。/ Gone when there is nothing to connect to any more: a mistyped name leaves the error alone, Ctrl+C leaves nothing.
+#[test]
+fn the_words_go_when_it_does_not_connect() {
+    let telepy = Telepy::new(with_device(1, 3, "pi"));
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    let (code, output) = laptop.on_a_terminal(&["ssh", "nobox"]).end();
+    let said = left(&output, 100);
+    assert!(code == 1 && said[0].starts_with("✗ telepy: ") && !said.concat().contains("Connecting"), "{code} {output:?}");
+    telepy.hold(usize::MAX);
+    let mut screen = laptop.on_a_terminal(&["ssh", "box"]);
+    screen.wait_for("Connecting to box…");
+    screen.press("\u{3}");
+    let (code, output) = screen.end();
+    assert_eq!((code, left(&output, 100).concat().replace("^C", "")), (130, String::new()), "{output:?}");
+}
+
+/// 要問人的時候先讓開：選單裡、問題後面都沒有東西在轉。/ It makes way for a question: nothing turns in a menu or behind a question.
+#[test]
+fn nothing_turns_while_a_question_is_open() {
+    let mut well = with_device(1, 3, "pi");
+    let telepy = Telepy::new(move |path| match path {
+        "/api/reverse/server/1/usernames" => (200, json!({ "usernames": [{ "id": 3, "username": "pi" }, { "id": 4, "username": "root" }], "default_username_id": null })),
+        "/api/reverse/server/1/ssh-check" => (200, json!({ "ready": false, "problems": ["not_on_device"], "tunnel": { "online": true }, "device": { "state": "missing", "place_accounts": ["pi"], "key": { "id": 1, "name": "laptop", "fingerprint": FINGERPRINT } } })),
+        path => well(path),
+    });
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    let mut screen = laptop.on_a_terminal(&["ssh", "box"]);
+    for (question, answer) in [("Choose an account", "\r"), ("[Y/n]", "n\r")] {
+        screen.wait_for(question);
+        std::thread::sleep(Duration::from_millis(600));
+        let after = strip(screen.text().rsplit(question).next().unwrap());
+        assert!(!after.contains("Connecting"), "{question}: {after:?}");
+        screen.press(answer);
+    }
+    let (code, output) = screen.end();
+    let said = left(&output, 100);
+    assert!(code == 1 && said[0] == "→ telepy ssh box@pi" && !said.concat().contains("Connecting"), "{code} {said:?}");
+}

@@ -234,10 +234,13 @@ pub(crate) fn device_unsaid(api: &Api, d: &Dashboard, path: &[&str], what: For, 
     let (order, rows) = rows(d, what, now());
     let at = pick::pick(Words { title: title.to_string(), hint: ts!("type a name or a label"), enter, noun: noun::DEVICE, none_enabled: ts!("Only offline devices match") }, rows)?;
     let device = Device::of(order.get(at).and_then(|i| d.tunnels.get(*i)).ok_or(pick::Cancelled)?);
-    if !accounts {
-        return Ok(device);
-    }
-    // 選單選的，印出來的指令連預設的帳號也寫上。/ A picked one's printed command names even the default account.
+    if accounts { its_account(api, device) } else { Ok(device) }
+}
+
+/// 選單選的那一條，帳號也定下來（預設的那個，沒有預設就再選）；印出來的指令連預設的帳號也寫上。
+/// The account of the tunnel picked in the menu, settled too (the default one, else picked); the printed command names
+/// even the default account.
+pub(super) fn its_account(api: &Api, device: Device) -> Result<Device> {
     match account(api, &device.tunnel, None) {
         Ok(known) => Ok(device.with(known)),
         Err(e) => match e.downcast_ref::<SeveralAccounts>() {

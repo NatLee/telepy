@@ -4,6 +4,7 @@
 //! `ssh` / `scp` / `rsync` / `forward` / `sftp`.
 
 use std::io::IsTerminal;
+use std::time::Duration;
 
 use super::*;
 use crate::xfer::{self, route};
@@ -18,6 +19,56 @@ pub(crate) fn server_slug(server: &str) -> String {
     server.split("://").nth(1).unwrap_or(server).chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect()
 }
 
+/// 走 SSH 的指令都從這裡開始。`typed` 上次連過的話，要問 Telepy 的事現在就一起問（[`ask_ahead`]），再看這個登入能不能用 SSH
+/// （[`refuse_machine`]）。`after` 之後還沒好就說正在連到哪裡，說到 [`prepared`] 好了或回傳值放掉為止。
+/// Every command that goes over SSH begins here. When `typed` was connected to before, what has to be asked of Telepy is
+/// asked now, all at once ([`ask_ahead`]); then whether this sign-in may use SSH at all ([`refuse_machine`]). Not done
+/// after `after`, a line says where it is connecting, until [`prepared`] is done or what this returns is dropped.
+fn begin(api: &Api, command: &str, typed: Option<&str>, opts: &SshOpts, after: Duration) -> Result<Option<ui::Busy>> {
+    let busy = typed.map(|to| ui::busy(&tr!("Connecting to {to}"), after));
+    if let Some(way) = typed.and_then(|typed| last_way(api, |w| w.typed == typed)) {
+        // 接下來自己要問的那一件不必搶先：用 token 的是「我是誰」，不然就是通道清單。
+        // What is asked next anyway needs no head start: with a token that is whose it is, else the tunnel list.
+        if api.uses_token() {
+            api.ask_early(Method::GET, DASHBOARD, None, || None)?;
+        }
+        ask_ahead(api, &way, opts)?;
+    }
+    refuse_machine(api, command)?;
+    Ok(busy)
+}
+
+/// 這個登入上次連到了哪裡。只給這次用的 token 不看：記得的是電腦上那個登入的編號。
+/// Where this sign-in got to last time. Not looked at for a token given for this run: the numbers kept are those of the sign-in on this computer.
+fn last_way(api: &Api, which: impl Fn(&complete::Way) -> bool) -> Option<complete::Way> {
+    if api.is_stored() { complete::way(&api.server, which) } else { None }
+}
+
+/// 上次連到那裡問的事，現在一起問（[`Api::ask_early`]）：一件一件問的話，每件都要等一趟來回。這次還是連到同一個地方，回答就用
+/// 上了；不是的話沒有人會問同一件事，照平常問。
+/// What getting there took last time, all asked now ([`Api::ask_early`]): one after another, each is a round trip to wait
+/// for. When this time leads to the same place the answers are used; when it doesn't, nobody asks the same, and the
+/// questions are asked as usual.
+fn ask_ahead(api: &Api, way: &complete::Way, opts: &SshOpts) -> Result<()> {
+    api.ask_early(Method::GET, &usernames_of(way.tunnel), None, || None)?;
+    api.ask_early(Method::GET, &config_of(way.tunnel, way.account_id), None, || None)?;
+    if opts.no_check {
+        return Ok(());
+    }
+    keycheck::ask_early(api, way.tunnel, &way.account, &ssh_dir().join(format!("{}.conf", way.alias)), &way.alias, &extra_opts(opts))
+}
+
+/// 問這條通道、這個帳號的 ssh 設定的路徑。/ The path of the ssh config for this tunnel and account.
+fn config_of(tunnel: i64, account: i64) -> String {
+    format!("/tunnels/server/config/{tunnel}?username_id={account}")
+}
+
+/// 內容不一樣才寫：這個檔可能正有人在讀（同時開的另一個 `telepy ssh`，搶先算金鑰的那條執行緒）。
+/// Written only when it says something else: somebody may be reading it (another `telepy ssh` at the same time, the thread that works out the keys early).
+fn write_if_changed(path: &Path, text: &str) -> std::io::Result<()> {
+    if std::fs::read(path).is_ok_and(|now| now == text.as_bytes()) { Ok(()) } else { std::fs::write(path, text) }
+}
+
 /// 寫好的 `ssh -F` 檔與它是給哪條隧道、哪個帳號的。/ A written `ssh -F` file and the tunnel + account it is for.
 pub(super) struct Prepared {
     pub(super) file: PathBuf,
@@ -30,13 +81,19 @@ pub(super) struct Prepared {
 /// 寫好這條隧道 + 帳號的 `ssh -F` 檔，再檢查這台電腦的金鑰進不進得去（`--no-check` 不檢查），回 (檔案, 別名)。
 /// Write the `ssh -F` file for a tunnel + account, check that this computer's key gets in (unless `--no-check`).
 pub(super) fn prepare_ssh(api: &Api, device: &Device, opts: &SshOpts) -> Result<(PathBuf, String)> {
+    prepared(api, device, opts).map(|p| (p.file, p.alias))
+}
+
+/// 同 [`prepare_ssh`]，也說是哪條通道、哪個帳號。/ As [`prepare_ssh`], naming the tunnel and the account as well.
+fn prepared(api: &Api, device: &Device, opts: &SshOpts) -> Result<Prepared> {
+    let _busy = ui::busy(&tr!("Connecting to {to}", to = name_of(&device.tunnel)), ui::SPIN_AFTER);
     let p = write_ssh_config(api, device, opts)?;
     // 交給 OpenSSH 之前先問 Telepy 這台電腦的金鑰進不進得去（被擋就說哪一關、為什麼、怎麼修）。
     // Before OpenSSH: ask Telepy whether this computer's key gets in (a refusal says which hop, why and the fix).
     if !opts.no_check {
         keycheck::before_ssh(api, &keycheck::Target { tunnel_id: p.tunnel_id, tunnel: &p.tunnel, account: &p.account }, &p.file, &p.alias, &extra_opts(opts))?;
     }
-    Ok((p.file, p.alias))
+    Ok(p)
 }
 
 /// `device` = 這個指令已經定下來的那一台（選的，或打的字讀一次：[`Device::typed`]）：不再讀通道清單，帳號清單讀過就不再讀。
@@ -46,24 +103,28 @@ pub(super) fn write_ssh_config(api: &Api, device: &Device, opts: &SshOpts) -> Re
     let t = &device.tunnel;
     let (uid, account_name) = device.settled(api)?;
     let id = t.at("id").as_i64().unwrap_or_default();
-    let cfg = api.get(&format!("/tunnels/server/config/{id}?username_id={uid}"))?;
+    let cfg = api.get(&config_of(id, uid))?;
     let stanzas = sshcfg::server_stanzas(&cfg);
     let alias = sshcfg::device_alias(&stanzas, sshcfg::server_alias(&cfg)).ok_or_else(|| anyhow!("the server sent no device stanza"))?.to_string();
     let dir = ssh_dir();
     std::fs::create_dir_all(&dir).with_context(|| tr!("create {}", dir.display()))?;
     let kh = dir.join(format!("known_hosts-{}", server_slug(&api.server)));
-    std::fs::write(&kh, s(&cfg, "known_hosts"))?;
+    write_if_changed(&kh, s(&cfg, "known_hosts"))?;
     let file = dir.join(format!("{}.conf", alias));
     let identity = opts.identity.as_ref().map(|p| sshcfg::config_path(p));
     let proxy = if opts.via == "ssh" { None } else { carrier_command(api, &cfg, opts)? };
     let server_alias = sshcfg::server_alias(&cfg).to_string();
     let text = sshcfg::standalone(&stanzas, &sshcfg::config_path(&file), &sshcfg::config_path(&kh), identity.as_deref(), proxy.as_deref().map(|c| (server_alias.as_str(), c)));
-    std::fs::write(&file, text)?;
+    write_if_changed(&file, &text)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
         let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600));
+    }
+    if api.is_stored() {
+        let typed = device.typed.clone().unwrap_or_else(|| format!("{}@{account_name}", name_of(t)));
+        complete::remember_way(&api.server, complete::Way { typed, tunnel: id, account_id: uid, account: account_name.clone(), alias: alias.clone() });
     }
     Ok(Prepared { file, alias, tunnel_id: id, tunnel: name_of(t).to_string(), account: account_name })
 }
@@ -92,7 +153,7 @@ pub(crate) fn proxy_for(exe: &str, url: &str, tcp: Option<&str>, via: &str, serv
 /// Someone still passes `--fallback` (an older script, `TELEPY_SSH_FALLBACK`): carry on, and say it does nothing now.
 pub(super) fn fallback_gone(value: Option<&str>) {
     if value.is_some_and(|v| !v.trim().is_empty()) {
-        eoutln!("{}", ts!("telepy: --fallback (TELEPY_SSH_FALLBACK) does nothing now: Telepy's SSH port is tried first and its web port when that doesn't answer (--via auto); --via ssh or --via web keeps to one."));
+        ui::over_spinner(|| eoutln!("{}", ts!("telepy: --fallback (TELEPY_SSH_FALLBACK) does nothing now: Telepy's SSH port is tried first and its web port when that doesn't answer (--via auto); --via ssh or --via web keeps to one.")));
     }
 }
 
@@ -162,17 +223,32 @@ fn hand_over_to(mut cmd: Command, tool: Tool) -> Result<i32> {
 
 /// `ssh` / `sftp` 的通道：填了就用；沒填就讓人選（`parse` 只在能問的時候才讓它空著）。
 /// The tunnel of `ssh` / `sftp`: the one named, else picked (`parse` lets it be missing only where asking is possible).
-fn ready(api: &Api, word: &str, target: Option<&str>, opts: &SshOpts) -> Result<(PathBuf, String)> {
+fn ready(api: &Api, word: &str, target: Option<&str>, opts: &SshOpts) -> Result<Prepared> {
     let d = dashboard(api)?;
     let device = match target {
         Some(named) => choose::settle_or_ask(api, word, &d.tunnels, Device::typed(&d.tunnels, named)?, Some(named))?,
-        None => choose::device(api, &d, &[word], choose::For::Connect, true)?,
+        None => {
+            let picked = choose::device_unsaid(api, &d, &[word], choose::For::Connect, false)?;
+            if let Some(way) = last_way(api, |w| picked.tunnel.at("id") == w.tunnel) {
+                ask_ahead(api, &way, opts)?;
+            }
+            let device = choose::its_account(api, picked)?;
+            choose::say_line(&d.tunnels, &[word], None, &[choose::Said::Device(&device, None)]);
+            device
+        }
     };
-    prepare_ssh(api, &device, opts)
+    prepared(api, &device, opts)
 }
 
 pub(crate) fn ssh(api: &Api, a: &SshArgs) -> Result<i32> {
-    let (file, alias) = ready(api, "ssh", a.target.as_deref(), &a.opts)?;
+    // 要進去打字的（ssh 也這樣分）：一按下去就說正在連到哪裡，ssh 接手之後那句話也還在。
+    // For a shell (told apart as ssh does it): where it is going is said at once, and the words stay when ssh takes over.
+    let shell = a.command.is_empty() && !a.no_shell && std::io::stdin().is_terminal();
+    let _busy = begin(api, "ssh", a.target.as_deref(), &a.opts, if shell { Duration::ZERO } else { ui::SPIN_AFTER })?;
+    let Prepared { file, alias, tunnel, account, .. } = ready(api, "ssh", a.target.as_deref(), &a.opts)?;
+    if shell {
+        ui::still(&tr!("Connecting to {tunnel} as {account}"));
+    }
     let mut cmd = Command::new("ssh");
     cmd.arg("-F").arg(&file).args(forward_args(a)).args(extra_opts(&a.opts)).arg(&alias).args(&a.command);
     hand_over(cmd)
@@ -251,6 +327,7 @@ pub(crate) fn forward_cmd(api: &Api, a: &ForwardArgs) -> Result<i32> {
     let mut a = a;
     // 打的目的地先看寫得對不對：這不必問伺服器。/ A destination that was typed is checked for its form first: that takes no server.
     let typed_to = a.to.as_deref().map(forward::parse_to).transpose().map_err(|e| anyhow!(e))?;
+    let _busy = begin(api, "forward", a.target.as_deref(), &a.opts, ui::SPIN_AFTER)?;
     let d = dashboard(api)?;
     // 沒說哪一台、沒說要連到哪裡：選（`parse` 只在能問的時候才讓它們空著），都定了才印一次完整的指令。
     // No device named, nothing named to reach: picked (`parse` lets them be missing only where asking is possible), and
@@ -368,6 +445,7 @@ pub(crate) fn scp(api: &Api, a: &ScpArgs) -> Result<i32> {
     if remote.iter().any(|(_, t, _)| t != tgt) {
         bail!(ts!("All remote paths must be on the same tunnel and account."));
     }
+    let _busy = begin(api, "scp", Some(tgt), &a.opts, ui::SPIN_AFTER)?;
     let (file, alias) = prepare_ssh(api, &Device::typed(&dashboard(api)?.tunnels, tgt)?, &a.opts)?;
     let extra = extra_opts(&a.opts);
     let mut cmd = Command::new("scp");
@@ -440,6 +518,7 @@ fn without_sftp<'a>(mut paths: impl Iterator<Item = &'a str>) -> Result<()> {
 pub(crate) fn rsync(api: &Api, a: &RsyncArgs) -> Result<i32> {
     let (tgt, remotes) = rsync::remotes(&a.args)?;
     let opts = SshOpts { identity: a.identity.clone(), ssh_opt: a.ssh_opt.clone(), via: a.via.clone(), fallback: a.fallback.clone(), no_check: a.no_check };
+    let _busy = begin(api, "rsync", Some(&tgt), &opts, ui::SPIN_AFTER)?;
     let (file, alias) = prepare_ssh(api, &Device::typed(&dashboard(api)?.tunnels, &tgt)?, &opts)?;
     let argv = rsync::argv(&a.args, &remotes, &file, &alias, &extra_opts(&opts));
     // 在終端機上、沒有要自己看 rsync 的進度：讀它說的數字，畫一個總進度。其他的照舊直接變成 rsync。
@@ -455,7 +534,8 @@ pub(crate) fn rsync(api: &Api, a: &RsyncArgs) -> Result<i32> {
 }
 
 pub(crate) fn sftp(api: &Api, a: &SftpArgs) -> Result<i32> {
-    let (file, alias) = ready(api, "sftp", a.target.as_deref(), &a.opts)?;
+    let _busy = begin(api, "sftp", a.target.as_deref(), &a.opts, ui::SPIN_AFTER)?;
+    let Prepared { file, alias, .. } = ready(api, "sftp", a.target.as_deref(), &a.opts)?;
     let mut cmd = Command::new("sftp");
     cmd.arg("-F").arg(&file).args(extra_opts(&a.opts)).arg(&alias);
     hand_over(cmd)

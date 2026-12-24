@@ -211,6 +211,14 @@
     "ja": "閉じています",
     "zh-TW": "正在關閉"
   },
+  "Connecting to {to}": {
+    "ja": "{to} に接続中",
+    "zh-TW": "正在連到 {to}"
+  },
+  "Connecting to {tunnel} as {account}": {
+    "ja": "{tunnel} に {account} で接続中",
+    "zh-TW": "正在以 {account} 連到 {tunnel}"
+  },
   "Copy between a device and this computer; device-to-device isn't supported.": {
     "ja": "デバイスとこのコンピューターの間でコピーしてください。デバイス間のコピーはできません。",
     "zh-TW": "請在裝置與這台電腦之間複製；不支援裝置到裝置。"

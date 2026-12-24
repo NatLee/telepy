@@ -739,7 +739,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "The API page's Activity tab, live in the terminal.",
         lines: &["telepy api activity --since 1h --follow"],
         needs: &[],
-        output: &["\u{1b}[2mTIME\u{1b}[0m                 \u{1b}[2mMETHOD\u{1b}[0m  \u{1b}[2mROUTE\u{1b}[0m                          \u{1b}[2mTUNNEL\u{1b}[0m     \u{1b}[2mSTATUS\u{1b}[0m", "2026-12-11 00:22:34  GET     /api/proxy/tunnels             -          \u{1b}[32m200\u{1b}[0m", "2026-12-11 00:22:28  POST    /api/reverse/server/{id}/ssh…  office-pi  \u{1b}[32m200\u{1b}[0m", "2026-12-11 00:22:28  GET     /tunnels/server/config/{id}    office-pi  \u{1b}[32m200\u{1b}[0m", "2026-12-11 00:22:28  GET     /api/reverse/server/{id}/use…  office-pi  \u{1b}[32m200\u{1b}[0m", "\u{1b}[2mLeft out to fit: ip, duration, token (a wider window or --plain shows them).\u{1b}[0m"],
+        output: &["\u{1b}[2mTIME\u{1b}[0m                 \u{1b}[2mMETHOD\u{1b}[0m  \u{1b}[2mROUTE\u{1b}[0m                          \u{1b}[2mTUNNEL\u{1b}[0m     \u{1b}[2mSTATUS\u{1b}[0m", "2026-12-24 18:13:35  GET     /api/proxy/tunnels             -          \u{1b}[32m200\u{1b}[0m", "2026-12-24 18:13:35  GET     /api/reverse/server/{id}/rem…  office-pi  \u{1b}[32m200\u{1b}[0m", "2026-12-24 18:13:35  GET     /api/reverse/server/dashboard  -          \u{1b}[32m200\u{1b}[0m", "2026-12-24 18:13:34  PUT     /api/reverse/server/{id}/lan…  office-pi  \u{1b}[32m200\u{1b}[0m", "\u{1b}[2mLeft out to fit: ip, duration, token (a wider window or --plain shows them).\u{1b}[0m"],
         quiet: "",
     },
     // ---------------------------------------------------------------- sign-in & upkeep
