@@ -165,6 +165,15 @@ impl World {
         people.into_iter().map(|p| (p, Timeline::build(&self.now, &ends, |at| held(p, at)))).collect()
     }
 
+    /// 一筆群組分享答應給裡面的人什麼，從現在起的每一刻；不管現在裡面有沒有人、是不是暫停中，之後加入的人都會照這個拿到。
+    /// What a group share promises whoever is in the group, from now on. Whether anyone is in it, or it is paused, does not
+    /// matter: those who join later get it.
+    pub fn promised(&self, share: i64) -> Timeline {
+        let Some((s, tunnel)) = self.shares.get(&share).and_then(|s| Some((s, self.tunnels.get(&s.tunnel)?))) else { return Timeline::nothing() };
+        let over = |at: &str| s.expires_at.as_deref().is_some_and(|end| end <= at);
+        Timeline::build(&self.now, &s.expires_at.iter().cloned().collect(), |at| if over(at) { Access::none() } else { s.row().access(tunnel) })
+    }
+
     /// 這個人的名字；不認得的寫編號。/ This person's name; the id for someone unknown.
     pub fn name(&self, person: i64) -> String {
         self.people.get(&person).map_or_else(|| format!("#{person}"), |p| p.name.clone())

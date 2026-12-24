@@ -64,9 +64,9 @@ async fn shares_can_end_on_their_own() {
 
     // 到期（改 DB 模擬時間到了）：收掉。/ Expired: the share ends.
     sqlx::query("UPDATE tunnels_tunnelsharing SET expires_at = '2000-01-01 00:00:00.000000' WHERE tunnel_id = ?").bind(t.id).execute(&lab.app.state.db.write).await.unwrap();
-    // 到期的那一刻就不算了，不必等收掉它的那一輪（每 30 秒）：看不到通道、讀不到它的帳號、權限沒了、gateway 也不放行；
+    // 到期的那一刻就不算了，不必等收掉它：看不到通道、讀不到它的帳號、權限沒了、gateway 也不放行；
     // 擁有者的分享名單在收掉之前還看得到這一列。
-    // It stops counting the moment it runs out, before the reaper's round (every 30 s): bob no longer sees the tunnel or
+    // It stops counting the moment it runs out, before anybody settles it: bob no longer sees the tunnel or
     // its accounts, holds no permission, and the gateway turns him away; the owner's share list still shows the row.
     let tunnel = db::tunnels::by_id(&lab.app.state.db, t.id).await.unwrap().unwrap();
     assert!(db::sharing::get(&lab.app.state.db, t.id, bob.id).await.unwrap().is_some(), "not reaped yet");
@@ -144,4 +144,12 @@ async fn a_share_that_ends_hands_over_to_the_group_and_nothing_drops() {
     terminal.expect("still-here").await;
     let r = lab.app.get(&keys, Some(&bob.token)).await;
     assert_eq!(r.json["entries"].as_array().map(Vec::len), Some(1), "the key bob listed stays: {}", r.text);
+
+    // 又有自己的、又到期了，這次剛好在收掉之前檢查連線：群組還給，所以不切。
+    // Their own again, and it ends again; this time the look comes before it is settled: the group still gives, so nothing is cut.
+    lab.share(&alice, &dev, &bob, "edit", &[pi]).await;
+    sqlx::query("UPDATE tunnels_tunnelsharing SET expires_at = '2020-01-01 00:00:00.000000' WHERE shared_with_id = ?").bind(bob.id).execute(&state.db.write).await.unwrap();
+    assert_eq!(access_recheck::recheck(state, Some(id), Some(bob.id), "test").await.sessions, 0);
+    terminal.input("echo here-too\r").await;
+    terminal.expect("here-too").await;
 }

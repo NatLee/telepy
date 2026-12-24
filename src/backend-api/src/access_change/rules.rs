@@ -3,8 +3,10 @@
 //! 1. 動手的人現在管得了那條通道。/ Whoever does it manages the tunnel now.
 //! 2. 拿走不會讓人變多：自己離開不行，管理的人要明說「改照群組的」。/ Taking away never gives more: leaving is refused,
 //!    and a manager has to say "back to the group".
-//! 3. 「要先確認是你」的通道上有人會變多，就要先確認；CLI、token、app 沒辦法確認，所以不做。/ On a tunnel that asks
-//!    first, someone getting more needs a confirmation; a CLI, a token or an app can't give one, so it is refused.
+//! 3. 「要先確認是你」的通道上有人會變多，就要先確認；CLI、token、app 沒辦法確認，所以不做。群組也算：答應給它的變多了，之後
+//!    加入的人就會拿到，所以就算現在裡面沒有人、或暫停中，也要先確認。/ On a tunnel that asks first, someone getting more
+//!    needs a confirmation; a CLI, a token or an app can't give one, so it is refused. A group counts too: what it is
+//!    promised goes to whoever joins later, so it asks even while nobody is in the group, or its share is paused.
 //!
 //! 公司帳號同步、時間到了、主控台不擋：沒有人可以問。啟用帳號也不擋：只是恢復以前給過的。
 //! Company directory sync, time and the console are never stopped: there is nobody to ask. Nor is switching an account
@@ -37,9 +39,11 @@ pub fn judge(before: &World, after: &World, lines: &[Line], actor: &Actor, chang
         Via::Directory { .. } | Via::Time | Via::Console => return None,
     };
     let me = actor.person.as_ref().map(|(id, _)| *id);
-    // 照鎖拿到之後讀的來看：等的時候被拿掉「管理」的人，到這裡就擋下來。
-    // Judged by what was read once it was their turn: someone who lost ADMIN while waiting is stopped here.
-    if let Some(tunnel) = changes.iter().filter_map(|c| managed(before, me, c)).find(|t| !me.is_some_and(|me| before.manages(*t, me))) {
+    // 照鎖拿到之後讀的來看：等的時候被拿掉「管理」、或帳號被停用的人，到這裡就擋下來。
+    // Judged by what was read once it was their turn: someone who lost ADMIN, or whose account was switched off, while
+    // waiting is stopped here.
+    let works = |person: i64| before.people.get(&person).is_some_and(|p| p.active);
+    if let Some(tunnel) = changes.iter().filter_map(|c| managed(before, me, c)).find(|t| !me.is_some_and(|me| works(me) && before.manages(*t, me))) {
         return Some(Refusal::NotAManager { tunnel });
     }
     for change in changes {
@@ -55,7 +59,9 @@ pub fn judge(before: &World, after: &World, lines: &[Line], actor: &Actor, chang
     if actor.confirmed || changes.iter().all(|c| matches!(c, Change::Active { .. })) {
         return None;
     }
-    let tunnel = lines.iter().find(|l| l.more() && after.tunnels.get(&l.tunnel).is_some_and(|t| t.step_up))?.tunnel;
+    let people = lines.iter().filter(|l| l.more()).map(|l| l.tunnel);
+    let groups = after.shares.iter().filter(|(id, _)| after.promised(**id).more_than(&before.promised(**id))).map(|(_, s)| s.tunnel);
+    let tunnel = people.chain(groups).find(|t| after.tunnels.get(t).is_some_and(|t| t.step_up))?;
     Some(if can_confirm { Refusal::AskFirst { tunnel } } else { Refusal::NotFromHere { tunnel } })
 }
 
@@ -224,16 +230,49 @@ pub(crate) mod tests {
         assert_eq!(kinds, (0..12).collect());
     }
 
+    /// 要先確認的話，從這裡來的會得到什麼。/ What someone coming this way gets when a confirmation is due.
+    fn unconfirmed(actor: &Actor) -> Option<&'static str> {
+        match (&actor.via, actor.confirmed) {
+            (Via::Directory { .. } | Via::Time | Via::Console, _) | (_, true) => None,
+            (Via::Web, false) => Some("ask first"),
+            (Via::Cli { .. } | Via::Token { .. } | Via::App { .. }, false) => Some("not from here"),
+        }
+    }
+
     #[test]
     fn on_a_tunnel_that_asks_first_nobody_gets_more_unasked() {
         for (what, change) in changes_that_give() {
             for (way, actor) in every_way_in() {
-                let want = match (&actor.via, actor.confirmed, &change) {
-                    (_, _, Change::Active { .. }) | (Via::Directory { .. } | Via::Time | Via::Console, _, _) | (_, true, _) => None,
-                    (Via::Web, false, _) => Some("ask first"),
-                    (Via::Cli { .. } | Via::Token { .. } | Via::App { .. }, false, _) => Some("not from here"),
-                };
+                let want = if matches!(change, Change::Active { .. }) { None } else { unconfirmed(&actor) };
                 assert_eq!(judged(&busy(), &actor, &change, true), want, "{what} from {way}");
+            }
+        }
+    }
+
+    #[test]
+    fn giving_to_a_group_asks_even_while_nobody_gets_more_by_it() {
+        // staff 還沒有人（之後由公司帳號同步放人進來）；day-shift 的建立者帳號停用了，所以它的分享暫停中。
+        // Nobody is in staff yet (the company directory fills it later); the maker of day-shift is switched off, so its share is paused.
+        const STAFF: i64 = 35;
+        const STAFF_SHARE: i64 = 45;
+        let w = busy().with_group(STAFF, None, "staff", &[]).with_share(STAFF_SHARE, STAFF, ROOT, View, &[PI], None).with_group(36, None, "nobody", &[]).with_group(37, None, "managers", &[ALICE, CAROL]);
+        let with = |group| Change::GroupShare { tunnel: NAS, group, by: ALICE, level: View, accounts: BTreeSet::new(), expires_at: None };
+        let gets = |share, level, accounts: Option<&[i64]>, end: Option<Option<&str>>| Change::EditGroupShare { share, level, accounts: accounts.map(|a| a.iter().copied().collect()), expires_at: end.map(|e| e.map(Into::into)) };
+        let cases = [
+            ("share with a group nobody is in", with(36), true),
+            ("share with a group where everyone has as much", with(37), true),
+            ("a higher level for an empty group", gets(STAFF_SHARE, Some(Edit), None, None), true),
+            ("one more account for a paused share", gets(DAY_SHARE, None, Some(&[PI, SU]), None), true),
+            ("fewer accounts for a paused share", gets(DAY_SHARE, None, Some(&[]), None), false),
+            ("an end for an empty group", gets(STAFF_SHARE, None, None, Some(Some(NOON))), false),
+            ("stop sharing with an empty group", Change::EndGroupShare { share: STAFF_SHARE }, false),
+            ("delete a group whose share is paused", Change::DeleteGroup { group: DAY }, false),
+        ];
+        for (what, change, asks) in cases {
+            let after = w.apply(std::slice::from_ref(&change)).unwrap();
+            assert!(!lines(&w, &after).iter().any(|l| l.more()), "{what}: nobody gets more by it now");
+            for (way, actor) in every_way_in() {
+                assert_eq!(judged(&w, &actor, &change, false), unconfirmed(&actor).filter(|_| asks), "{what} from {way}");
             }
         }
     }
@@ -307,6 +346,13 @@ pub(crate) mod tests {
         ];
         for (what, who, change, want) in cases {
             assert_eq!(judged(&w, &web(who), &change, false), want, "{what}");
+        }
+        // 排隊的時候帳號被停用了。/ Their account was switched off while they waited.
+        for who in [ROOT, CAROL] {
+            let mut w = busy();
+            assert_eq!(judged(&w, &web(who), &to(BOB, Edit), false), None, "{who}");
+            w.people.get_mut(&who).unwrap().active = false;
+            assert_eq!(judged(&w, &web(who), &to(BOB, Edit), false), Some("not a manager"), "{who}, switched off");
         }
     }
 

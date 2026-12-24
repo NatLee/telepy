@@ -32,7 +32,7 @@ use serde_json::Value;
 use tokio::sync::{Mutex, MutexGuard, Notify};
 
 pub use actor::{Acting, Actor, Via};
-pub use answers::{fallback, without_own, Stopped};
+pub use answers::{after_end, fallback, without_own, Stopped};
 pub use apply::{Change, MemberEdit, Unfit, NEW_SHARE};
 pub use lines::{lines, overdue, Line, Shift};
 pub use permit::AccessTx;

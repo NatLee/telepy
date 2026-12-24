@@ -26,8 +26,13 @@ pub struct Sharing {
 }
 
 impl Sharing {
-    /// 現在有效的權限：暫時提升過期了（回收前那 30 秒內）就算回原本的。
-    /// The permission in force now: once a temporary raise has run out it counts as the original, even before the reaper reverts it.
+    /// 還算數：沒有期限，或還沒到。/ Still counts: no end, or not there yet.
+    pub fn counts(&self) -> bool {
+        self.expires_at.as_deref().is_none_or(|end| end > now_db().as_str())
+    }
+
+    /// 現在有效的權限：暫時提升一過期就算回原本的，不管收掉了沒有。
+    /// The permission in force now: a temporary raise counts as reverted the moment it runs out, settled or not.
     pub fn permission(&self) -> &str {
         match (&self.base_permission, &self.permission_until) {
             (Some(base), Some(until)) if until.as_str() <= now_db().as_str() => base,
@@ -75,12 +80,14 @@ const A: &str = "tunnels_tunnelsharingallowedusername";
 /// (which the API cannot create) is never read — permission, allowed accounts and list labels stay as they were.
 const A_PERSON: &str = "shared_with_id NOT IN (SELECT user_id FROM telepy_machine_identity)";
 
-/// 「這筆分享還沒到期」的 SQL 條件（`alias` = 分享表的別名加點，或空字串）。到期的分享每 30 秒才被收掉
-/// （`api::sharing::run_expiry`），但權限在 `expires_at` 一過就不算：決定「能不能」的查詢都帶這個條件；管理用的
-/// （分享名單、改期限、收掉到期的）照樣看得到那一列。時間格式同 `util::db_time`（字串可直接比）。
-/// The SQL condition "this share has not run out". Expired shares are reaped every 30 s, but they stop counting the
-/// moment `expires_at` passes: every query that decides access carries this; the managing ones (the share list,
-/// changing the end, the reaper) still see the row.
+/// 「這筆分享還沒到期」的 SQL 條件（`alias` = 分享表的別名加點，或空字串）。權限在 `expires_at` 一過就不算，收掉它
+/// （`api::sharing::run_expiry`）是接著的事，最多晚 30 秒：決定「能不能」的查詢都帶這個條件；管理用的（分享名單、改期限、收掉
+/// 到期的）照樣看得到那一列。時間格式同 `util::db_time`（字串可直接比）。只看這一列，看不到接下來群組給的：要問一個人在一條通道上
+/// 現在有什麼，用 `permissions::effective_for` 和 `allowed_usernames`。
+/// The SQL condition "this share has not run out". A share stops counting the moment `expires_at` passes; settling it
+/// (`api::sharing::run_expiry`) follows, 30 s later at most: every query that decides access carries this; the managing
+/// ones (the share list, changing the end, settling) still see the row. It looks at this row only, not at what a group
+/// gives next: for what one person holds on one tunnel now, ask `permissions::effective_for` and `allowed_usernames`.
 pub fn live(alias: &str) -> String {
     format!("({alias}expires_at IS NULL OR {alias}expires_at > strftime('%Y-%m-%d %H:%M:%f', 'now'))")
 }

@@ -87,9 +87,14 @@ pub async fn effective_for(db: &Db, user_id: i64, tunnel: &Tunnel) -> sqlx::Resu
     if user_id == tunnel.user_id {
         return Ok(Some(Effective::Owner));
     }
-    // 到期的分享一過期就不算（收掉它的那一輪最多晚 30 秒）。/ A share stops counting the moment it runs out (the reaper may be 30 s behind).
-    let sharing = db::sharing::get_live(db, tunnel.id, user_id).await?;
-    Ok(effective(user_id, tunnel.user_id, sharing.as_ref().map(|s| s.permission())))
+    // 寫著的那一筆一到期就不算。接下來可能是群組給的，而收掉它是下一步的事：那之前照模型算，不然還能用的連線會被當成沒有權限切掉。
+    // A row stops counting the moment it runs out. A group may give what comes next, and settling that is a step of its own:
+    // until then the model says, or connections that are still allowed would be cut as having no access.
+    let Some(sharing) = db::sharing::get(db, tunnel.id, user_id).await? else { return Ok(None) };
+    if sharing.counts() {
+        return Ok(effective(user_id, tunnel.user_id, Some(sharing.permission())));
+    }
+    Ok(db::access_world::row_now(db, tunnel.id, user_id).await?.map(|row| Effective::Shared(row.level_now())))
 }
 
 /// `TunnelPermissionManager.check_access`
@@ -119,9 +124,12 @@ pub async fn allowed_usernames(db: &Db, user_id: i64, tunnel: &Tunnel) -> sqlx::
     match eff {
         Some(e) if e.satisfies(Permission::Admin) => Ok(all),
         Some(_) => {
-            let sharing = db::sharing::get_live(db, tunnel.id, user_id).await?;
-            let Some(sharing) = sharing else { return Ok(vec![]) };
-            let allowed = db::sharing::allowed_username_ids(db, sharing.id).await?;
+            let allowed = match db::sharing::get(db, tunnel.id, user_id).await? {
+                Some(sharing) if sharing.counts() => db::sharing::allowed_username_ids(db, sharing.id).await?,
+                // 同 [`effective_for`]。/ As in [`effective_for`].
+                Some(_) => db::access_world::row_now(db, tunnel.id, user_id).await?.map(|row| row.accounts.into_keys().collect()).unwrap_or_default(),
+                None => vec![],
+            };
             Ok(filter_allowed(all, &allowed))
         }
         None => Ok(vec![]),

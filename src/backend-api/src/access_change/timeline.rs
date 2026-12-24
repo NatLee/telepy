@@ -90,6 +90,11 @@ impl Timeline {
         self.later.iter().rev().find(|(from, _)| from.as_str() <= moment).map_or(&self.now, |(_, a)| a)
     }
 
+    /// `moment` 那一刻的樣子是從什麼時候起的；None = 現在就是這樣。/ Since when things are as they are at `moment`; None = they are so now.
+    pub fn since(&self, moment: &str) -> Option<&str> {
+        self.later.iter().rev().map(|(from, _)| from.as_str()).find(|from| *from <= moment)
+    }
+
     /// 往後有任何一刻比 `before` 多。別的時候變少不能抵銷。
     /// More than `before` at any moment from now on. Being less at another moment does not make up for it.
     pub fn more_than(&self, before: &Self) -> bool {
@@ -199,8 +204,8 @@ mod tests {
         let ends = ["17:00", "18:00", "18:40", "19:00", "20:00"].map(String::from).into();
         let t = Timeline::build("18:00", &ends, |m| if m < "19:00" { v(&["pi"]) } else { Access::none() });
         assert_eq!(t, tl(v(&["pi"]), &[("19:00", Access::none())]));
-        for (moment, want) in [("18:00", v(&["pi"])), ("18:59", v(&["pi"])), ("19:00", Access::none()), ("23:00", Access::none())] {
-            assert_eq!(t.at(moment), &want, "{moment}");
+        for (moment, want, since) in [("18:00", v(&["pi"]), None), ("18:59", v(&["pi"]), None), ("19:00", Access::none(), Some("19:00")), ("23:00", Access::none(), Some("19:00"))] {
+            assert_eq!((t.at(moment), t.since(moment)), (&want, since), "{moment}");
         }
     }
 }

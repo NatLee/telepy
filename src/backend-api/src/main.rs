@@ -199,7 +199,7 @@ async fn serve(mut config: Config) -> anyhow::Result<()> {
     }
     tokio::spawn(telepy_server::monitor::runner::run(state.clone(), std::time::Duration::from_secs(5)));
     state.remote_browser.cleanup_orphans(&state.db).await;
-    // 限時分享：到期的每 30 秒收掉。/ Timed shares end within 30 s of their expiry.
+    // 限時分享：一到期就收掉，沒有到期的也每 30 秒看一次。/ Timed shares end the moment they run out, with a look every 30 s besides.
     tokio::spawn(telepy_server::api::sharing::run_expiry(state.clone()));
     // 網頁終端機 shell 失去存取（暫時授權到期、站台關掉斷線保留…）就結束，每 10 秒。/ Shells that lost access end.
     tokio::spawn(telepy_server::access_recheck::run(state.clone()));

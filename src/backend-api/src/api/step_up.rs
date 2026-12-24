@@ -52,9 +52,10 @@ async fn grant(State(state): State<AppState>, AuthUser(user): AuthUser, headers:
     Ok(Json(json!({ "token": token, "until": until.to_rfc3339_opts(chrono::SecondsFormat::Secs, true), "window_secs": window })))
 }
 
-/// 開 / 關隧道的 step-up（owner / ADMIN）。打開時自己要有第二因素（不然自己也進不去）；關掉要再確認一次。
-/// Switch a tunnel's step-up (owner / ADMIN). Turning it on needs a second factor of your own (or you'd lock yourself
-/// out); turning it off needs a re-authentication.
+/// 開 / 關隧道的 step-up（owner / ADMIN）。兩邊都要自己有第二因素：沒有的話，打開之後自己也進不去；關掉要再確認一次，而沒有東西可以
+/// 確認的人不能就這樣跳過。
+/// Switch a tunnel's step-up (owner / ADMIN). Either way needs a second factor of your own: without one you'd lock yourself
+/// out by turning it on, and turning it off needs a confirmation, which having nothing to confirm with does not waive.
 #[utoipa::path(put, path = "/api/reverse/server/{id}/step-up", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), request_body = super::schemas::StepUpSetting, responses((status = 200, body = super::schemas::StepUpSetting), (status = 400, description = "step_up_enroll", body = super::schemas::ErrorBody), (status = 403, description = "Needs owner / ADMIN, or reauth_required", body = super::schemas::MfaError), (status = 404, body = super::schemas::ErrorBody)))]
 async fn set_required(State(state): State<AppState>, AuthUser(user): AuthUser, headers: HeaderMap, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let not_found = || ApiError::not_found("Tunnel not found");
@@ -67,12 +68,14 @@ async fn set_required(State(state): State<AppState>, AuthUser(user): AuthUser, h
     if required == t.require_step_up {
         return Ok(Json(json!({ "required": required })));
     }
-    if required {
-        if !mfa::factors(&state, user.id).await?.any() {
-            return Err(coded(StatusCode::BAD_REQUEST, "step_up_enroll", "Set up two-step sign-in on your own account first, or you couldn't open this tunnel either."));
-        }
-    } else {
-        mfa::require_reauth(&state, &headers, &user, body.get("reauth")).await?;
+    let enrolled = if required { mfa::factors(&state, user.id).await?.any() } else { mfa::require_reauth(&state, &headers, &user, body.get("reauth")).await? };
+    if !enrolled {
+        let why = if required {
+            "Set up two-step sign-in on your own account first, or you couldn't open this tunnel either."
+        } else {
+            "Turning this off asks you to confirm it's you as well. Set up two-step sign-in on your own account first."
+        };
+        return Err(coded(StatusCode::BAD_REQUEST, "step_up_enroll", why));
     }
     db::tunnels::set_require_step_up(&state.db, t.id, required).await?;
     let t = db::tunnels::by_id(&state.db, t.id).await?.unwrap_or(t);

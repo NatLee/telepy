@@ -12,7 +12,7 @@ use common::{wait, Resp};
 use serde_json::{json, Value};
 use telepy_server::access_change::{self, Actor, Ask, Change, Done, Stopped, Unfit, Via};
 use telepy_server::permissions::Permission::{self, Admin, Edit, View};
-use telepy_server::{db, step_up, util};
+use telepy_server::{db, permissions, step_up, util};
 
 /// 一個請求：方法、路徑、內容。/ One request: method, path, body.
 type Call = (Method, String, Value);
@@ -642,8 +642,10 @@ async fn groups_ask_before_giving_and_never_before_taking() {
     s.step(&admin, (Method::POST, format!("{kept}/members"), json!({ "remove": [s.carol.id] })), false).await;
     s.step(&admin, (Method::PATCH, kept.clone(), json!({ "members": [s.bob.id, s.carol.id] })), true).await;
     s.step(&admin, (Method::PATCH, kept.clone(), json!({ "members": [s.bob.id] })), false).await;
-    // 每個人都已經有一樣多的，沒有誰變多，所以不問。/ Everyone in it has as much already: nobody gains, so it asks nothing.
+    // 裡面的人都已經有一樣多了，還是要問：之後加入這個群組的人也會拿到。/ It asks even though everyone in it has as much: whoever joins the group later gets it too.
     let r = s.send(&s.alice.token, None, with(night)).await;
+    assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("step_up_required")), "{}", r.text);
+    let r = s.send(&s.alice.token, Some(&s.alice), with(night)).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
     // 誰在自己的群組裡，和對方自己退出。/ Who is in a group of one's own, and somebody leaving it.
     s.step(&s.alice, (Method::POST, format!("{own}/members"), json!({ "add": [dave.id] })), true).await;
@@ -915,6 +917,65 @@ async fn the_list_says_what_someone_would_have_without_their_own_share() {
 }
 
 #[tokio::test]
+async fn the_list_says_what_is_left_at_the_end_of_a_share() {
+    let Some(s) = Scene::start().await else { return };
+    let (ops, leads) = (s.group("ops", &[&s.bob, &s.carol]).await, s.group("leads", &[&s.carol]).await);
+    let own = |who: &LabUser, level, account, end: Option<&str>| Change::Share { tunnel: s.nas, person: who.id, by: s.alice.id, level, accounts: [account].into(), expires_at: end.map(Into::into) };
+    let gives = |group, level, account, end: Option<&str>| Change::GroupShare { tunnel: s.nas, group, by: s.alice.id, level, accounts: [account].into(), expires_at: end.map(Into::into) };
+    let (first, later) = ("2098-01-01 00:00:00.000000", "2099-01-01 00:00:00.000000");
+    // ops 的分享比每個人自己的先到期，之後只剩 leads。/ The share with ops ends before anybody's own; after that only leads is left.
+    for change in [gives(ops, Edit, s.pi, Some(first)), gives(leads, View, s.root, None), own(&s.bob, View, s.pi, Some(later)), own(&s.carol, Edit, s.pi, Some(later))] {
+        s.change(&s.alice, change).await.unwrap();
+    }
+    let list = async |who: &LabUser| {
+        let r = s.lab.app.get(&format!("/tunnels/shared-users/{}", s.nas), Some(&who.token)).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+        r.json["users"].as_array().unwrap().iter().map(|u| (u["username"].as_str().unwrap().to_string(), u["after_end"].clone())).collect::<Value>()
+    };
+    let leads_gives = json!({ "group": "leads", "group_id": leads, "personal": false, "owner": null, "permission_type": "view", "every_account": false, "accounts": ["root"], "expires_at": null, "more": true, "from": null });
+    assert_eq!(list(&s.alice).await, json!({ "bob": null, "carol": leads_gives }), "not what ops gives them today");
+    assert_eq!(list(&s.bob).await, json!({ "bob": null, "carol": null }), "only for those who manage the sharing");
+    // 沒有期限的，就沒有「到期之後」。/ Without an end there is no "after it".
+    s.change(&s.alice, Change::Edit { tunnel: s.nas, person: s.carol.id, level: None, accounts: None, expires_at: Some(None) }).await.unwrap();
+    assert_eq!(list(&s.alice).await["carol"], Value::Null);
+}
+
+#[tokio::test]
+async fn between_an_end_and_its_settling_people_have_what_comes_next() {
+    let Some(s) = Scene::start().await else { return };
+    let (state, dave) = (&s.lab.app.state, s.lab.user("dave").await);
+    let (ops, leads) = (s.group("ops", &[&s.bob]).await, s.group("leads", &[&s.carol]).await);
+    let own = |who: &LabUser, level, accounts: &[i64]| Change::Share { tunnel: s.nas, person: who.id, by: s.alice.id, level, accounts: accounts.iter().copied().collect(), expires_at: Some("2099-01-01 00:00:00.000000".into()) };
+    for change in [s.share_with_group(ops, View, &[s.pi]), s.share_with_group(leads, Admin, &[]), own(&s.bob, Edit, &[s.root]), own(&s.carol, Admin, &[]), own(&dave, Edit, &[s.root])] {
+        s.change(&s.alice, change).await.unwrap();
+    }
+    let token = json!({ "name": "carol ci", "scopes": ["tunnels:read"], "account": "pi", "expires_at": "2099-01-01" });
+    let r = s.lab.app.post(&format!("/api/reverse/server/{}/machine-tokens", s.nas), Some(&s.carol.token), token).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+
+    // 三個人自己的都到期了，還沒有人去收。/ All three of their own shares have run out, and nobody has settled them yet.
+    for who in [&s.bob, &s.carol, &dave] {
+        s.ran_out("tunnels_tunnelsharing", "expires_at", who.id).await;
+    }
+    let nas = db::tunnels::by_id(&state.db, s.nas).await.unwrap().unwrap();
+    let now = async |who: &LabUser| {
+        let level = permissions::effective_for(&state.db, who.id, &nas).await.unwrap().map(|e| e.label());
+        let accounts: Vec<String> = permissions::allowed_usernames(&state.db, who.id, &nas).await.unwrap().into_iter().map(|u| u.username).collect();
+        (level, accounts.join(" "))
+    };
+    let want = [(&s.bob, Some("view"), "pi"), (&s.carol, Some("admin"), "pi root"), (&dave, None, "")];
+    for (who, level, accounts) in want {
+        assert_eq!(now(who).await, (level, accounts.to_string()), "{}", who.username);
+    }
+    assert_eq!(telepy_server::api::machine_tokens::sweep(state, None).await.unwrap(), 0, "carol manages the tunnel all along, so the token carol made stays");
+    // 收掉之後就是剛剛說的那樣。/ Once settled, it is what was said.
+    assert_eq!(access_change::settle_due(state).await.unwrap().shares, 3);
+    for (who, level, accounts) in want {
+        assert_eq!(now(who).await, (level, accounts.to_string()), "{}, settled", who.username);
+    }
+}
+
+#[tokio::test]
 async fn a_group_preview_says_who_ends_up_with_more() {
     let Some(s) = Scene::start().await else { return };
     let (admin, dave, erin) = (s.admin(), s.lab.user("dave").await, s.lab.user("erin").await);
@@ -986,7 +1047,7 @@ async fn every_route_that_gives_access_is_covered() {
         (r.json["secret"].as_str().unwrap().to_string(), cli)
     };
     let (alices, admins) = (sign_in(&s.alice).await, sign_in(&admin).await);
-    // API token 和 `telepy login` 各自聽到什麼。開給它們的路由會走到規矩；其他的走不到（PR 2 才開）。
+    // API token 和 `telepy login` 各自聽到什麼。開給它們的路由會走到規矩；其他的還沒開給它們，走不到。
     // What an API token and a `telepy login` sign-in hear. Routes open to them reach the rules; the others stay closed.
     let (person, closed, accounts) = (("step_up_refused", "token_scope"), ("token_route", "token_route"), ("cli_sign_in_required", "second_factor_required"));
     let (kept, own) = (format!("/api/access/share-groups/{ops}"), format!("/api/user/groups/{night}"));

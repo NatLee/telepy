@@ -30,6 +30,9 @@ const GU: &str = "telepy_group_share_username";
 const GROUP: &str = "telepy_user_group";
 const MEMBER: &str = "telepy_user_group_member";
 const R: &str = "telepy_access_request";
+/// 登入帳號的編號寫成 JSON 清單的地方：金鑰只裝到哪幾個、申請要哪幾個。
+/// Where ids of login accounts are kept as a JSON list: the ones a key goes to, the ones a request asks for.
+const LISTS: [(&str, &str); 2] = [("telepy_device_key", "accounts"), (R, "username_ids")];
 
 /// 要讀哪些通道。通道之間互不影響，所以只讀改動碰得到的。
 /// Which tunnels to read. Tunnels do not affect each other, so only those a change can reach.
@@ -136,6 +139,13 @@ pub async fn load(db: &Db, scope: &Scope) -> sqlx::Result<World> {
     let found: Vec<(i64, String, bool)> = sqlx::query_as(&format!("SELECT id, username, is_active FROM auth_user WHERE id {IN} AND id NOT IN ({NOT_A_PERSON})")).bind(ids(&people)).fetch_all(&mut *tx).await?;
     w.people = found.into_iter().map(|(id, name, active)| (id, Person { name, active })).collect();
     Ok(w)
+}
+
+/// 這個人在這條通道上現在那一筆，到期了但還沒有人收掉的也算進去。給「寫著的那一筆已經到期」的那一小段時間用；其他時候寫著的就是答案，
+/// 直接讀那一列。/ What this person holds on this tunnel now, with the ends nobody has settled yet taken into account. For the
+/// short while in which the row written down has run out; at any other time that row is the answer, so just read it.
+pub async fn row_now(db: &Db, tunnel: i64, person: i64) -> sqlx::Result<Option<Row>> {
+    Ok(load(db, &Scope::tunnel(tunnel)).await?.settled().rows.remove(&(tunnel, person)))
 }
 
 /// 這個範圍是哪些通道。/ Which tunnels the scope comes to.
@@ -322,7 +332,18 @@ async fn drop_accounts(c: &mut SqliteConnection, before: &World, after: &World) 
         if t.default_account != now.default_account {
             sqlx::query(&format!("UPDATE {T} SET default_username_id = ? WHERE id = ?")).bind(now.default_account).bind(tunnel).execute(&mut *c).await?;
         }
-        for id in t.accounts.keys().filter(|id| !now.accounts.contains_key(id)) {
+        for (id, gone) in t.accounts.iter().filter(|(id, _)| !now.accounts.contains_key(id)) {
+            // 名稱一樣的，在裝置上就是同一個帳號：還有一個的話，別的地方寫著的編號改成那一個的。
+            // The same name is the same account on the device: while there is another one, ids written down elsewhere become its.
+            if let Some((same, _)) = now.accounts.iter().find(|(_, a)| a.name == gone.name) {
+                for (table, list) in LISTS {
+                    let sql = format!(
+                        "UPDATE {table} SET {list} = (SELECT json_group_array(id) FROM (SELECT iif(value = ?1, ?2, value) AS id FROM json_each({list}) GROUP BY 1 ORDER BY MIN(key))) \
+                         WHERE tunnel_id = ?3 AND CASE WHEN json_valid({list}) THEN ?1 IN (SELECT value FROM json_each({list})) END"
+                    );
+                    sqlx::query(&sql).bind(id).bind(same).bind(tunnel).execute(&mut *c).await?;
+                }
+            }
             for sql in [format!("DELETE FROM {A} WHERE reverse_server_username_id = ?"), format!("DELETE FROM {GU} WHERE username_id = ?"), format!("DELETE FROM {U} WHERE id = ?")] {
                 sqlx::query(&sql).bind(id).execute(&mut *c).await?;
             }
@@ -711,6 +732,29 @@ mod tests {
         }
         let how: (String, String) = sqlx::query_as(&format!("SELECT status, decided_at FROM {R} WHERE requester_id = {CAROL} AND tunnel_id = {NAS}")).fetch_one(&db.read).await.unwrap();
         assert_eq!(how, ("cancelled".into(), NOW.into()));
+    }
+
+    #[tokio::test]
+    async fn lists_kept_elsewhere_follow_an_account_that_became_another() {
+        // bob 登記的 pi 交還擁有者，而擁有者已經有一個 pi：選了它的金鑰、點名它的申請，改指擁有者的那一個。
+        // The pi bob registered goes back to the owner, who has a pi already: keys chosen for it and requests naming it now mean the owner's.
+        const BOBS_PI: i64 = 24;
+        let mut w = nas().with_row(BOB, own(Edit, &[SU])).with_row(CAROL, own(View, &[SU])).stored();
+        w.tunnels.get_mut(&NAS).unwrap().accounts.insert(BOBS_PI, Account { name: "pi".into(), owner: BOB });
+        let db = db().await;
+        store(&db, &w).await;
+        let lists = [("[24]", "[21]"), ("[24,22]", "[21,22]"), ("[21,24]", "[21]"), ("[22]", "[22]"), ("[]", "[]")];
+        for (n, (was, _)) in lists.iter().enumerate() {
+            exec(&db, &format!("INSERT INTO telepy_device_key (tunnel_id, user_key_id, user_id, added_by_id, created_at, accounts) VALUES ({NAS}, {n}, {CAROL}, {CAROL}, '', '{was}')")).await;
+            exec(&db, &format!("INSERT INTO {R} (id, tunnel_id, requester_id, username_ids, duration_secs, reason, status, created_at) VALUES ({}, {NAS}, {CAROL}, '{was}', 60, '', 'pending', '')", 100 + n)).await;
+        }
+        exec(&db, &format!("INSERT INTO telepy_device_key (tunnel_id, user_key_id, user_id, added_by_id, created_at) VALUES ({NAS}, 99, {CAROL}, {CAROL}, '')")).await;
+        let before = read(&db, &all()).await;
+        change(&db, &before, &before.apply(&[Change::End { tunnel: NAS, person: BOB }]).unwrap()).await.unwrap();
+        let of = async |sql: String| sqlx::query_scalar::<_, Option<String>>(&sql).fetch_all(&db.read).await.unwrap();
+        let want: Vec<Option<String>> = lists.iter().map(|(_, is)| Some(is.to_string())).collect();
+        assert_eq!(of(format!("SELECT username_ids FROM {R} WHERE requester_id = {CAROL} ORDER BY id")).await, want);
+        assert_eq!(of("SELECT accounts FROM telepy_device_key ORDER BY user_key_id".into()).await, [want, vec![None]].concat(), "a key for every account stays so");
     }
 
     #[tokio::test]

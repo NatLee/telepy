@@ -320,9 +320,8 @@ async fn shared_users(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
     let via = db::group_shares::row_groups(&state.db, t.id).await?;
     // 管理者才看得到每個人建的通道 token（取消分享 / 降級時要決定留哪些）。/ Managers see each person's tunnel tokens.
     let manager = permissions::check_share_access(&state.db, me.id, &t).await?;
-    // 取消分享之前就看得到：沒有自己的設定的話，群組會給什麼。/ To be seen before a share is stopped: what the groups would give without it.
+    // 取消分享之前、期限到之前就看得到：之後群組會給什麼。/ To be seen before a share is stopped or ends: what the groups give after it.
     let now = if manager { Some(access_change::what_if(&state, &Scope::tunnel(t.id), &[]).await?.0) } else { None };
-    let without_own = |person: i64| access_change::without_own(now.as_ref()?, t.id, person);
     for s in db::sharing::for_tunnel(&state.db, t.id).await? {
         let allowed = db::sharing::allowed_usernames(&state.db, s.id).await?;
         let ends = db::access_requests::username_ends(&state.db, s.id).await?;
@@ -344,7 +343,8 @@ async fn shared_users(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
             "allowed_target_usernames": allowed.iter().map(|(id, u)| json!({ "id": id, "username": u, "until": ends.get(id).map(|e| crate::util::db_to_iso_utc_z(e)) })).collect::<Vec<_>>(),
             // 經由哪個群組（null = 直接分享給他）。/ Which group it comes through (null = shared with them directly).
             "via_group": via.get(&s.id).map(|(gs, g, name)| json!({ "group_share_id": gs, "group_id": g, "name": name })),
-            "without_own": without_own(s.shared_with_id),
+            "without_own": now.as_ref().and_then(|now| access_change::without_own(now, t.id, s.shared_with_id)),
+            "after_end": now.as_ref().and_then(|now| access_change::after_end(now, t.id, s.shared_with_id)),
         }));
     }
     Ok(Json(json!({ "users": users })))

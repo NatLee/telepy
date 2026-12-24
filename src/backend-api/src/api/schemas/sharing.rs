@@ -198,6 +198,9 @@ pub struct SharedUser {
     /// 取消他自己的分享之後，群組會給什麼（只給 owner / ADMIN 看）；null = 就沒有了。
     /// What a group would give once their own share is stopped (owner / ADMIN only); null = nothing.
     pub without_own: Option<NowThrough>,
+    /// 他自己的分享到期的那一刻，群組會給什麼（只給 owner / ADMIN 看）；null = 沒有期限，或那時候就沒有了。
+    /// What a group gives the moment their own share ends (owner / ADMIN only); null = no end, or nothing by then.
+    pub after_end: Option<NowThrough>,
     /// 他在這條通道建的、還有效的通道 token（只給 owner / ADMIN 看；擁有者自己的不列）。
     /// Live tunnel tokens this person made on the tunnel (owner / ADMIN only; the owner's own aren't listed).
     pub machine_tokens: Vec<SharedUserMachineToken>,
