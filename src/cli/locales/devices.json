@@ -219,6 +219,14 @@
     "ja": "{tunnel} に {account} で接続中",
     "zh-TW": "正在以 {account} 連到 {tunnel}"
   },
+  "Connecting to {tunnel} as {account} (signed in {ago})": {
+    "ja": "{tunnel} に {account} で接続中（{ago}のログインを利用）",
+    "zh-TW": "正在以 {account} 連到 {tunnel}（沿用 {ago}的登入）"
+  },
+  "Connecting to {tunnel} as {account} (signed in {ago}; --new signs in again)": {
+    "ja": "{tunnel} に {account} で接続中（{ago}のログインを利用。ログインし直すには --new）",
+    "zh-TW": "正在以 {account} 連到 {tunnel}（沿用 {ago}的登入；要重新登入：--new）"
+  },
   "Copy between a device and this computer; device-to-device isn't supported.": {
     "ja": "デバイスとこのコンピューターの間でコピーしてください。デバイス間のコピーはできません。",
     "zh-TW": "請在裝置與這台電腦之間複製；不支援裝置到裝置。"

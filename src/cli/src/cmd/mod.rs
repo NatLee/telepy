@@ -39,6 +39,8 @@ mod ready;
 mod rm;
 mod sessions;
 mod ssh;
+#[cfg(unix)]
+mod ssh_keep;
 mod tokens;
 mod tunnels;
 mod uninstall_cmd;

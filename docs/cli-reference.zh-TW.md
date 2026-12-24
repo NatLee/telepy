@@ -23,7 +23,7 @@
 | `telepy admin users` | 管理員用：所有帳號（`--pending`：等待核准的申請，`--json`）；`create <名稱>`（`--email`、`--admin`、`--role`、`--group`、`--google`、`--temporary-password`、`--expires`）、`reset-password <名稱>`（`--temporary`、`--keep-sign-ins`）、`approve <名稱>`、`decline <名稱>`（`--reason`）。只限 `telepy login`，每個變更都要代碼 | — |
 | `telepy ls` | 列出通道與健康狀態、延遲、帳號、標籤和群組（`?` = 這次問不到；`--json` 是 `null`）；`--label`、`--group`、`--online`、`--json` | `tunnels:read` |
 | `telepy status [<tunnel>]` | 單一通道：健康狀態、對外 IP 與內網位址、上線時間、裝置資訊與警告；帳號問不到時一樣是 `?`／`null` | `tunnels:read` |
-| `telepy ssh [<target>]` | SSH 進裝置；`-N`、`-L`、`-R`、`-D`、`-i`、`--ssh-opt`、`--via`，`--` 後面接指令 | `tunnels:read` + 你的 SSH 金鑰 |
+| `telepy ssh [<target>]` | SSH 進裝置；`-N`、`-L`、`-R`、`-D`、`-i`、`--ssh-opt`、`--via`、`--new`（重新登入，不用留著的連線），`--` 後面接指令 | `tunnels:read` + 你的 SSH 金鑰 |
 | `telepy scp [-r] <from>… <to>` | 複製檔案與資料夾，在終端機上顯示一個總進度；遠端寫成 `<tunnel>[@account]:<path>` | `tunnels:read` + 你的 SSH 金鑰 |
 | `telepy sftp [<target>]` | 在提示字元瀏覽裝置上的檔案：`ls`、`cd`、`get`、`put`、`rm` 等 sftp 指令，在終端機上每次複製顯示一個總進度 | `tunnels:read` + 你的 SSH 金鑰 |
 | `telepy rsync [rsync 選項…] <from>… <to>` | 用同一個 ssh 跑 rsync 同步，在終端機上顯示一個總進度；`--identity`、`--ssh-opt`、`--via` 放在 rsync 的選項前面 | `tunnels:read` + 你的 SSH 金鑰 |
@@ -105,6 +105,7 @@
 | `TELEPY_NO_KEYRING=1` | 登入資料存在 `credentials.json`，不用系統的鑰匙圈 |
 | `TELEPY_SSH_DIR` | `ssh` / `scp` / `sftp` 寫設定檔與 known_hosts 的地方（預設 `~/.ssh/telepy`） |
 | `TELEPY_SSH_VIA` | `auto`（預設：先走 SSH 連接埠，不通才走網頁連接埠）、`ssh` 或 `web`，等同 `--via` |
+| `TELEPY_SSH_KEEP` | 進去打字的連線登入後留幾分鐘給下一次 `telepy ssh` 用（預設 5；`0` = 不留） |
 | `TELEPY_NO_UPDATE_CHECK=1` | 不做每天一次的新版檢查 |
 | `TELEPY_NO_KEY_CHECK=1` | `ssh` / `scp` / `sftp` / `forward` 之前不檢查金鑰，等同 `--no-check` |
 | `TELEPY_RELEASES_URL` | 發行版頁面的鏡像，給更新檢查與 `telepy update` 用 |
