@@ -14,7 +14,7 @@ import { LongRequestLost, longFetch } from "@/lib/longFetch";
 import { useI18n } from "@/lib/i18n";
 import { useNotificationHandlers } from "@/lib/websocket";
 import { NOTIFICATION_ACTIONS, type NotificationPayload } from "@/types/notification";
-import { DELETE_STEPS, deleteQuery, deviceStateChanged, planDiffers, unseenDevice, type DeleteStepEvent, type UnseenAccount } from "@/lib/deleteTunnel";
+import { DELETE_STEPS, deleteQuery, deviceStateChanged, planDiffers, reportBeforeWatch, unseenDevice, type DeleteStepEvent, type UnseenAccount } from "@/lib/deleteTunnel";
 import type { RunPhase } from "@/lib/progressSteps";
 import type { AiSession } from "@/hooks/useAiActivityPage";
 
@@ -141,6 +141,10 @@ export function useDeleteTunnel(tunnelId: number | null, isOpen: boolean, onDele
     // stopped without deleting: which accounts; the person picks another try or deleting anyway.
     const [unseen, setUnseen] = useState<UnseenAccount[] | null>(null);
     const [report, setReport] = useState<DeleteReport | null>(null);
+    // 開始看裝置會不會又來時伺服器先說的報告（只差那一件事）：人在那幾秒就看得到要自己動手的事，不必等到最後。
+    // The report the server tells as it starts watching whether the device comes back (all but that): what is left to
+    // do by hand is on screen during those seconds, not only at the end.
+    const [soFar, setSoFar] = useState<DeleteReport | null>(null);
     // 這次刪除收到的進度(收到的時間記在 `at`,倒數用)與開始的時間。/ Progress received for this delete, and when it started.
     const [events, setEvents] = useState<DeleteStepEvent[]>([]);
     const [startedAt, setStartedAt] = useState<number | null>(null);
@@ -162,6 +166,7 @@ export function useDeleteTunnel(tunnelId: number | null, isOpen: boolean, onDele
             setError(null);
             setUnseen(null);
             setReport(null);
+            setSoFar(null);
             setEvents([]);
             setStartedAt(null);
             setCut(null);
@@ -217,7 +222,12 @@ export function useDeleteTunnel(tunnelId: number | null, isOpen: boolean, onDele
                 if (!deleting || msg.tunnel_id !== tunnelId) return;
                 const step = msg.step as DeleteStepEvent["step"] | undefined;
                 if (!step || !(DELETE_STEPS as readonly string[]).includes(step)) return;
-                setEvents((prev) => [...prev, { ...(msg as unknown as DeleteStepEvent), step, at: Date.now() }]);
+                // 報告另外收著，不跟著每一步的進度走。/ The report is kept apart from the step's own progress.
+                const event: Record<string, unknown> = { ...msg };
+                delete event.report;
+                const told = reportBeforeWatch<DeleteReport>(msg as Record<string, unknown>);
+                if (told) setSoFar(told);
+                setEvents((prev) => [...prev, { ...(event as unknown as DeleteStepEvent), step, at: Date.now() }]);
             },
             // 視窗開著、還沒按下刪除時裝置連上、斷線或在裝置上被移除：圖和計畫照新的狀態重畫。
             // The device connects, drops or is removed on its side while the dialog is open and Delete is not pressed
@@ -239,6 +249,7 @@ export function useDeleteTunnel(tunnelId: number | null, isOpen: boolean, onDele
         setDeleting(true);
         setError(null);
         setUnseen(null);
+        setSoFar(null);
         setEvents([]);
         setCut(null);
         setSkipping(false);
@@ -329,6 +340,9 @@ export function useDeleteTunnel(tunnelId: number | null, isOpen: boolean, onDele
         error,
         unseen,
         report,
+        /** 還在看裝置會不會又來時已經知道的報告（做完之後看 `report`）。/ The report as known while the device is still
+         *  watched (once finished, `report`). */
+        soFar,
         submit,
         leave,
         events,

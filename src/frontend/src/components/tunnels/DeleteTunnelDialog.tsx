@@ -29,7 +29,7 @@ import { cn } from "@/lib/utils";
 import { activeNumber } from "@/lib/progressSteps";
 import type { SpotState } from "@/lib/flow";
 import type { StepState } from "@/lib/progressSteps";
-import { deleteSteps, deleteVerdict, flowStates, onlyWatching, stepLine, waitingOnDevice, type DeleteStepView } from "@/lib/deleteTunnel";
+import { deleteSteps, flowStates, onlyWatching, stepLine, verdictSoFar, waitingOnDevice, type DeleteStepView } from "@/lib/deleteTunnel";
 import { useDeleteTunnel, type DeleteCheck, type DeleteCheckGrant, type DeleteOptions, type DeleteReport, type GrantChoice, type ServiceItem, type ServiceRemoval } from "@/hooks/useDeleteTunnel";
 import { DeleteImpactMap } from "./DeleteImpactMap";
 
@@ -52,7 +52,11 @@ export function DeleteTunnelDialog({ isOpen, tunnelId, name, onClose, onDeleted 
     // 「離線」或「已在裝置上解除安裝」。/ Once done, whether the device was connected is what the report says about the
     // moment of the delete, not what the check saw when the dialog opened: a device that came back in between still
     // runs its service, and must not read "offline" or "already uninstalled on the device".
-    const seen = check && report ? { ...check, online: report.online ?? check.online } : check;
+    // 最後一步（看它會不會又來）開始時伺服器先說了一次報告：那幾秒裡就照它顯示，人不必等到最後才看得到要自己動手的事。
+    // The server tells the report once as the last step (does it come back) begins: those seconds already show it, so
+    // nobody has to stay to the end to see what is left to do by hand.
+    const known = report ?? d.soFar;
+    const seen = check && known ? { ...check, online: known.online ?? check.online } : check;
     const views = seen ? deleteSteps(seen.online, options.removeService, report?.steps ?? d.events, phase) : [];
     const current = activeNumber(views);
     // 通道已經刪掉、只是在看裝置會不會又來：不必陪到最後。/ The tunnel is gone and only its device is being watched: nobody
@@ -142,7 +146,7 @@ export function DeleteTunnelDialog({ isOpen, tunnelId, name, onClose, onDeleted 
                 phase === "idle" ? (
                     <PlanView check={check} views={views} options={options} setOption={d.setOption} choiceFor={d.choiceFor} setGrantChoice={d.setGrantChoice} />
                 ) : (
-                    <RunView check={seen ?? check} views={views} report={report} tunnelId={tunnelId} />
+                    <RunView check={seen ?? check} views={views} report={known} tunnelId={tunnelId} />
                 )
             ) : (
                 <div className="min-h-40" aria-hidden />
@@ -379,7 +383,8 @@ function RunView({ check, views, report, tunnelId }: { check: DeleteCheck; views
     const { t, tn } = useI18n();
     const text = useStepText(check);
     const script = <code>{check.uninstall_script ?? `~/.ssh/telepy-uninstall-${tunnelId ?? ""}.sh`}</code>;
-    const verdict = report ? deleteVerdict(views, { left: !check.online && !!check.left_at, keys: check.device_keys.length }) : null;
+    // 還在看裝置時只有已經確定的結論（`verdictSoFar`）。/ While the device is still watched, only the verdict that is certain.
+    const verdict = report ? verdictSoFar(views, { left: !check.online && !!check.left_at, keys: check.device_keys.length }) : null;
     const service = report?.service ?? null;
     const roots = service ? service.accounts.flatMap((a) => a.items.filter((i) => i.kind === "needs_root").map((i) => ({ account: a.account, detail: i.detail }))) : [];
     const failedAccounts = report?.accounts.filter((a) => a.error) ?? [];
@@ -410,7 +415,7 @@ function RunView({ check, views, report, tunnelId }: { check: DeleteCheck; views
             {verdict && <Callout tone={verdict.tone}>{tn(verdict.key, { script, ...verdict.vars })}</Callout>}
             <ProgressSteps steps={steps} aria-label={t("deleteTunnel.planTitle")} />
             {roots.length > 0 && (
-                <Callout tone="warning" title={t("deleteTunnel.svcNeedsRoot")}>
+                <Callout ref={intoView} tone="warning" className="scroll-mt-4" title={t("deleteTunnel.svcNeedsRoot")}>
                     <ul className="mt-1 space-y-1.5">
                         {roots.map((r, i) => (
                             <li key={i} className="flex items-start gap-2">
