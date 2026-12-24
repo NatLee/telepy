@@ -479,7 +479,7 @@ async fn leaving_or_unsharing_never_gives_more() {
     for (by, query, code) in [(&s.bob, "", "leave_gives_more"), (&s.bob, "?back_to_group=true", "leave_gives_more"), (&s.alice, "", "back_to_group")] {
         let r = s.send(&by.token, None, s.unshare(&s.bob, query)).await;
         assert_eq!((r.status, r.json["code"].as_str(), r.json["group"].as_str()), (StatusCode::CONFLICT, Some(code), Some("ops")), "{}", r.text);
-        assert!(by.id == s.bob.id || r.json["now"]["permission_type"] == "admin", "{}", r.text);
+        assert_eq!((&r.json["now"]["permission_type"], &r.json["now"]["more"]), (&json!("admin"), &json!(true)), "{}", r.text);
     }
     assert_eq!(s.shares().await, before, "refused, so nothing changed");
 
@@ -890,4 +890,57 @@ async fn deleting_a_tunnel_waits_for_the_change_being_made() {
     let late = s.change(&s.alice, s.share(&s.alice, &s.carol, View, &[])).await;
     assert!(matches!(late, Err(Stopped::Unfit(Unfit::NoTunnel))), "{late:?}");
     assert_eq!(s.shares().await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn the_list_says_what_someone_would_have_without_their_own_share() {
+    let Some(s) = Scene::start().await else { return };
+    let dave = s.lab.user("dave").await;
+    let ops = s.group("ops", &[&s.bob, &dave]).await;
+    for change in [s.share(&s.alice, &s.bob, View, &[]), s.share(&s.alice, &s.carol, View, &[]), s.share_with_group(ops, Edit, &[s.pi])] {
+        s.change(&s.alice, change).await.unwrap();
+    }
+    let list = async |who: &LabUser| {
+        let r = s.lab.app.get(&format!("/tunnels/shared-users/{}", s.nas), Some(&who.token)).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+        r.json["users"].as_array().unwrap().iter().map(|u| (u["username"].as_str().unwrap().to_string(), u["without_own"].clone())).collect::<Value>()
+    };
+
+    let gives = json!({ "group": "ops", "group_id": ops, "personal": false, "owner": null, "permission_type": "edit", "every_account": false, "accounts": ["pi"], "expires_at": null, "more": true, "from": null });
+    assert_eq!(list(&s.alice).await, json!({ "bob": gives, "carol": null, "dave": null }), "dave has it through ops already");
+    assert_eq!(list(&s.bob).await, json!({ "bob": null, "carol": null, "dave": null }), "only for those who manage the sharing");
+    // 清單說的，就是取消之後真的會有的。/ What the list says is what they really have afterwards.
+    let r = s.send(&s.alice.token, None, s.unshare(&s.bob, "?back_to_group=true")).await;
+    assert_eq!((r.status, &r.json["now_through"]), (StatusCode::OK, &gives), "{}", r.text);
+}
+
+#[tokio::test]
+async fn a_group_preview_says_who_ends_up_with_more() {
+    let Some(s) = Scene::start().await else { return };
+    let (admin, dave, erin) = (s.admin(), s.lab.user("dave").await, s.lab.user("erin").await);
+    let (ops, leads) = (s.group("ops", &[&dave]).await, s.group("leads", &[&s.carol]).await);
+    let until = Change::Share { tunnel: s.nas, person: s.bob.id, by: s.alice.id, level: View, accounts: [s.pi].into(), expires_at: Some("2099-01-01 00:00:00.000000".into()) };
+    for change in [until, s.share_with_group(ops, View, &[s.pi]), s.share_with_group(leads, Admin, &[])] {
+        s.change(&s.alice, change).await.unwrap();
+    }
+
+    let (path, members) = (format!("/api/access/share-groups/{leads}"), json!({ "members": [s.bob.id, dave.id, erin.id] }));
+    let r = s.lab.app.post(&format!("{path}/preview"), Some(&admin.token), members.clone()).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let who = |list: &str| r.json[list].as_array().unwrap().iter().map(|p| p["username"].as_str().unwrap()).collect::<Vec<_>>();
+    assert_eq!((who("gain"), who("lose"), who("changed")), (vec!["erin"], vec!["carol"], vec!["bob", "dave"]));
+    let (nothing, pi) = (json!({ "permission_type": null, "every_account": false, "accounts": [] }), json!({ "permission_type": "view", "every_account": false, "accounts": ["pi"] }));
+    let all = json!({ "permission_type": "admin", "every_account": true, "accounts": [] });
+    // bob 自己的到期之後才照群組的；dave 馬上變成「管理」。/ bob goes by the group only once their own ends; dave is ADMIN at once.
+    let on_nas = |before: &Value, from: Value| json!([{ "id": s.nas, "name": "nas", "more": true, "before": before, "after": all, "from": from }]);
+    assert_eq!((&r.json["changed"][0]["tunnels"], &r.json["changed"][1]["tunnels"]), (&on_nas(&nothing, json!("2099-01-01T00:00:00Z")), &on_nas(&pi, Value::Null)));
+
+    // 存了之後就是預告的那樣。/ Once saved, it is what the preview said.
+    let r = s.send(&admin.token, None, (Method::PATCH, path, members)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let mut now = Vec::new();
+    for person in [&s.bob, &s.carol, &dave, &erin] {
+        now.push(s.row(person).await.map(|(_, level, _)| level));
+    }
+    assert_eq!(now, [Some("view".into()), None, Some("admin".into()), Some("admin".into())]);
 }

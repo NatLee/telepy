@@ -153,6 +153,9 @@ pub struct NowThrough {
     pub group_id: i64,
     /// 某個人建的群組（不是管理員維護的）。/ A group someone made, not one the admins keep.
     pub personal: bool,
+    /// 建那個群組的人；null = 管理員維護的。/ Who made it; null = the admins keep it.
+    #[schema(example = json!(null))]
+    pub owner: Option<String>,
     #[schema(example = "view")]
     pub permission_type: String,
     /// 「管理」：每一個帳號都能用（`accounts` 是空的）。/ ADMIN: every account, and `accounts` is empty.
@@ -192,6 +195,9 @@ pub struct SharedUser {
     pub allowed_target_usernames: Vec<AllowedUsername>,
     /// 經由哪個群組（null = 直接分享給他）。/ The group it comes through (null = shared directly).
     pub via_group: Option<ViaGroup>,
+    /// 取消他自己的分享之後，群組會給什麼（只給 owner / ADMIN 看）；null = 就沒有了。
+    /// What a group would give once their own share is stopped (owner / ADMIN only); null = nothing.
+    pub without_own: Option<NowThrough>,
     /// 他在這條通道建的、還有效的通道 token（只給 owner / ADMIN 看；擁有者自己的不列）。
     /// Live tunnel tokens this person made on the tunnel (owner / ADMIN only; the owner's own aren't listed).
     pub machine_tokens: Vec<SharedUserMachineToken>,

@@ -7,9 +7,10 @@ use std::collections::BTreeMap;
 use axum::http::StatusCode;
 use serde_json::{json, Value};
 
-use super::apply::Unfit;
-use super::lines::{lines, Shift};
+use super::apply::{Change, Unfit};
+use super::lines::{lines, Line, Shift};
 use super::rules::Refusal;
+use super::timeline::{Access, Accounts};
 use super::words::{giver, what};
 use super::world::{Group, Row, Tunnel, World};
 use crate::db::access_world::WriteError;
@@ -115,6 +116,12 @@ fn moment(before: &World, after: &World, tunnel: i64, person: i64) -> Option<(Wo
     Some((after.at(more.or_else(|| will.held_from(&after.now))?), more.is_some()))
 }
 
+/// 現在把這個人自己的設定拿掉的話，群組給什麼；本來就是群組給的、或群組沒給 = None。
+/// What the groups would give this person if their own settings went now; None when they have none, or no group gives anything.
+pub fn without_own(now: &World, tunnel: i64, person: i64) -> Option<Value> {
+    fallback(now, &now.apply(&[Change::End { tunnel, person }]).ok()?, tunnel, person)
+}
+
 /// 沒有自己的設定時，這個人照群組會怎樣；群組沒給 = None。`before` = 現在，`after` = 沒有之後。`more` = 反而比現在多；
 /// `from` = 不是馬上，是到那時候。/ What the groups would give this person without settings of their own; None = nothing.
 /// `before` = now, `after` = once those are gone. `more` = more than now; `from` = not at once but from then on.
@@ -127,6 +134,7 @@ pub fn fallback(before: &World, after: &World, tunnel: i64, person: i64) -> Opti
         "group": g.group.label,
         "group_id": g.group_id,
         "personal": g.group.maker.is_some(),
+        "owner": g.group.maker.map(|by| after.name(by)),
         "permission_type": g.row.level_now().as_str(),
         "every_account": every,
         "accounts": accounts,
@@ -136,20 +144,43 @@ pub fn fallback(before: &World, after: &World, tunnel: i64, person: i64) -> Opti
     }))
 }
 
-/// 從 `now` 改成 `then` 的話，誰會多了、少了哪些通道，和幾筆群組分享會結束。
-/// Going from `now` to `then`: who gains and who loses which tunnels, and how many group shares end.
+/// 從 `now` 改成 `then` 的話，誰會多了、少了哪些通道，誰在同一條通道上的權限或帳號會變，和幾筆群組分享會結束。
+/// Going from `now` to `then`: who gains and who loses which tunnels, whose level or accounts change on one they keep, and
+/// how many group shares end.
 pub(super) fn preview(now: &World, then: &World) -> Value {
     let lines = lines(now, then);
-    let side = |shift: Shift| {
-        let mut people: BTreeMap<i64, Vec<Value>> = BTreeMap::new();
-        for l in lines.iter().filter(|l| l.shift() == shift) {
-            people.entry(l.person).or_default().push(json!({ "id": l.tunnel, "name": now.tunnels.get(&l.tunnel).map(|t| t.name.as_str()) }));
+    let name = |l: &Line| now.tunnels.get(&l.tunnel).map(|t| t.name.as_str());
+    let people = |tunnel: &dyn Fn(&Line) -> Option<Value>| {
+        let mut found: BTreeMap<i64, Vec<Value>> = BTreeMap::new();
+        for l in &lines {
+            if let Some(t) = tunnel(l) {
+                found.entry(l.person).or_default().push(t);
+            }
         }
         let person = |(id, tunnels)| json!({ "user_id": id, "username": now.name(id), "is_active": now.people.get(&id).is_some_and(|p| p.active), "tunnels": tunnels });
-        people.into_iter().map(person).collect::<Vec<_>>()
+        found.into_iter().map(person).collect::<Vec<_>>()
     };
+    let side = |shift: Shift| people(&|l| (l.shift() == shift).then(|| json!({ "id": l.tunnel, "name": name(l) })));
+    let changed = people(&|l| {
+        if matches!(l.shift(), Shift::Gained | Shift::Lost) {
+            return None;
+        }
+        let more = l.will.more_from(&l.was, &now.now);
+        let at = more.or_else(|| l.will.differs_from(&l.was, &now.now))?;
+        let from = Some(at).filter(|at| *at > now.now.as_str()).map(db_to_iso_utc_z);
+        Some(json!({ "id": l.tunnel, "name": name(l), "more": more.is_some(), "before": access(l.was.at(at)), "after": access(l.will.at(at)), "from": from }))
+    });
     let ended = now.shares.keys().filter(|id| !then.shares.contains_key(id)).count();
-    json!({ "gain": side(Shift::Gained), "lose": side(Shift::Lost), "shares": ended })
+    json!({ "gain": side(Shift::Gained), "lose": side(Shift::Lost), "changed": changed, "shares": ended })
+}
+
+/// 某一刻的存取；看不到這條通道的話，權限是 null。/ What is held at one moment; the level is null when the tunnel is out of sight.
+fn access(a: &Access) -> Value {
+    let (every, names) = match &a.accounts {
+        Accounts::Every => (true, Vec::new()),
+        Accounts::Named(names) => (false, names.iter().collect()),
+    };
+    json!({ "permission_type": a.level.map(Permission::as_str), "every_account": every, "accounts": names })
 }
 
 /// 規矩不讓做時怎麼回。`link` 把網頁裡的路徑變成完整的網址（知道這個網站在哪裡的話）。
@@ -171,14 +202,14 @@ pub(super) fn refusal(no: &Refusal, before: &World, after: &World, link: &dyn Fn
             let (group, group_id, personal) = g.as_ref().map_or((String::new(), None, false), |g| (g.group.label.clone(), Some(g.group_id), g.group.maker.is_some()));
             let from = g.as_ref().and_then(|g| g.from).map(|at| format!(" from {}", utc_minutes(at))).unwrap_or_default();
             let gives = format!("the group \"{group}\" gives {}{from}", g.as_ref().map(|g| what(g.row, g.tunnel)).unwrap_or_default());
-            let mut about = vec![("group", json!(group)), ("group_id", json!(group_id)), ("personal", json!(personal))];
+            let now = fallback(before, after, line.tunnel, line.person);
+            let about = vec![("group", json!(group)), ("group_id", json!(group_id)), ("personal", json!(personal)), ("now", json!(now))];
             if matches!(no, Refusal::LeavingGivesMore(_)) {
                 let instead = if personal { "Leave the group instead" } else { "An admin can take you out of the group" };
                 let msg = format!("Leaving would give you more: {gives}. {instead}, or whoever manages \"{}\" can stop sharing it with the group.", nas(&line.tunnel));
                 return coded(StatusCode::CONFLICT, "leave_gives_more", msg, about);
             }
             let msg = format!("Without a share of their own, {} gets more: {gives}. To do it anyway, add back_to_group=true.", after.name(line.person));
-            about.push(("now", json!(fallback(before, after, line.tunnel, line.person))));
             coded(StatusCode::CONFLICT, "back_to_group", msg, about)
         }
     }
@@ -210,7 +241,7 @@ mod tests {
     #[test]
     fn what_the_groups_give_without_a_share_of_ones_own() {
         let ops = |more: bool, gives: Value| {
-            let mut all = json!({ "group": "ops", "group_id": OPS, "personal": false, "every_account": false, "accounts": [], "expires_at": null, "more": more, "from": null });
+            let mut all = json!({ "group": "ops", "group_id": OPS, "personal": false, "owner": null, "every_account": false, "accounts": [], "expires_at": null, "more": more, "from": null });
             all.as_object_mut().unwrap().extend(gives.as_object().unwrap().clone());
             Some(all)
         };
@@ -220,7 +251,7 @@ mod tests {
         assert_eq!(bob(nas().with_ops(Edit, &[SU, PI], &[BOB])), ops(true, json!({ "permission_type": "edit", "accounts": ["pi", "root"] })), "more");
         assert_eq!(bob(nas().with_ops(Admin, &[PI], &[BOB])), ops(true, json!({ "permission_type": "admin", "every_account": true })), "every account, so none is named");
         let ends = nas().with_group(DAY, Some(ALICE), "day-shift", &[BOB]).with_share(DAY_SHARE, DAY, ALICE, View, &[], Some("2026-12-31 15:59:00.000000"));
-        let personal = json!({ "group": "day-shift", "group_id": DAY, "personal": true, "permission_type": "view", "expires_at": "2026-12-31T15:59:00Z" });
+        let personal = json!({ "group": "day-shift", "group_id": DAY, "personal": true, "owner": "alice", "permission_type": "view", "expires_at": "2026-12-31T15:59:00Z" });
         assert_eq!(bob(ends.with_row(ALICE, own(Admin, &[]))), ops(false, personal), "a personal group's, with an end");
     }
 
@@ -236,13 +267,38 @@ mod tests {
         let (carol, dave, erin) = (person(CAROL, "carol", true), person(DAVE, "dave", true), person(ERIN, "erin", true));
         let members = |all: &[i64]| Change::Members { group: OPS, edit: MemberEdit::Exactly(all.iter().copied().collect()) };
         let cases = [
-            (members(&[CAROL, FRANK]), json!({ "gain": [person(FRANK, "frank", false)], "lose": [&dave], "shares": 0 })),
-            (members(&[DAVE]), json!({ "gain": [], "lose": [&carol, &erin], "shares": 0 })),
-            (Change::DeleteGroup { group: OPS }, json!({ "gain": [], "lose": [&carol, &dave, &erin], "shares": 1 })),
+            (members(&[CAROL, FRANK]), json!({ "gain": [person(FRANK, "frank", false)], "lose": [&dave], "changed": [], "shares": 0 })),
+            (members(&[DAVE]), json!({ "gain": [], "lose": [&carol, &erin], "changed": [], "shares": 0 })),
+            (Change::DeleteGroup { group: OPS }, json!({ "gain": [], "lose": [&carol, &dave, &erin], "changed": [], "shares": 1 })),
         ];
         for (change, want) in cases {
             assert_eq!(preview(&w, &w.apply(std::slice::from_ref(&change)).unwrap()), want, "{change:?}");
         }
+    }
+
+    #[test]
+    fn a_preview_says_whose_access_changes_on_a_tunnel_they_keep() {
+        // ops 給檢視，leads 給「管理」。bob 自己的分享中午到期，之後才輪到群組。
+        // ops gives view, leads gives ADMIN. bob's own share ends at noon, and only then do groups count.
+        let w = nas()
+            .with_ops(View, &[PI], &[DAVE, FRANK])
+            .with_group(LEADS, None, "leads", &[FRANK])
+            .with_share(44, LEADS, ROOT, Admin, &[], None)
+            .with_row(BOB, until(own(Edit, &[SU]), NOON))
+            .stored();
+        let leads = |all: &[i64]| preview(&w, &w.apply(&[Change::Members { group: LEADS, edit: MemberEdit::Exactly(all.iter().copied().collect()) }]).unwrap());
+        let access = |level: Value, every: bool, accounts: &[&str]| json!({ "permission_type": level, "every_account": every, "accounts": accounts });
+        let (all, pi, nothing) = (access(json!("admin"), true, &[]), access(json!("view"), false, &["pi"]), access(Value::Null, false, &[]));
+        let who = |id: i64, name: &str, more: bool, before: &Value, after: &Value, from: Value| {
+            json!({ "user_id": id, "username": name, "is_active": true, "tunnels": [{ "id": NAS, "name": "nas", "more": more, "before": before, "after": after, "from": from }] })
+        };
+        let changed = [
+            who(BOB, "bob", true, &nothing, &all, json!(db_to_iso_utc_z(NOON))),
+            who(DAVE, "dave", true, &pi, &all, Value::Null),
+            who(FRANK, "frank", false, &all, &pi, Value::Null),
+        ];
+        assert_eq!(leads(&[BOB, DAVE]), json!({ "gain": [], "lose": [], "changed": changed, "shares": 0 }));
+        assert_eq!(leads(&[FRANK])["changed"], json!([]), "the same members");
     }
 
     #[test]
@@ -283,7 +339,7 @@ mod tests {
             (
                 answer(&grace, &end(GRACE), &site),
                 StatusCode::CONFLICT,
-                json!({ "code": "leave_gives_more", "group": "ops", "group_id": OPS, "personal": false,
+                json!({ "code": "leave_gives_more", "group": "ops", "group_id": OPS, "personal": false, "now": without(&w, GRACE),
                         "error": "Leaving would give you more: the group \"ops\" gives view, accounts pi. An admin can take you out of the group, or whoever manages \"nas\" can stop sharing it with the group." }),
             ),
             (answer(&dave, &more, &site), StatusCode::FORBIDDEN, json!({ "error": "You do not have permission to manage sharing for this tunnel" })),
@@ -300,7 +356,7 @@ mod tests {
         let bob = Actor { person: Some((BOB, "bob".into())), via: Via::Web, confirmed: false };
         let no = judge(&w, &after, &lines(&w, &after), &bob, &[end(BOB)], false).unwrap();
         let e = refusal(&no, &w, &after, &|_| None);
-        assert_eq!(e.body["personal"], true);
+        assert_eq!((&e.body["personal"], &e.body["now"]["owner"]), (&json!(true), &json!("alice")));
         assert_eq!(e.body["error"], "Leaving would give you more: the group \"day-shift\" gives view, accounts pi. Leave the group instead, or whoever manages \"nas\" can stop sharing it with the group.");
     }
 

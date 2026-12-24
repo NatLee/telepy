@@ -111,12 +111,46 @@ pub struct PreviewPerson {
     pub tunnels: Vec<PreviewTunnel>,
 }
 
+/// 某一刻能用什麼。/ What is held at one moment.
+#[derive(ToSchema)]
+pub struct PreviewAccess {
+    /// null = 看不到這條通道。/ null = the tunnel is out of their sight.
+    #[schema(example = "view")]
+    pub permission_type: Option<String>,
+    /// 「管理」：每一個帳號都能用（`accounts` 是空的）。/ ADMIN: every account, and `accounts` is empty.
+    pub every_account: bool,
+    #[schema(example = json!(["pi"]))]
+    pub accounts: Vec<String>,
+}
+
+#[derive(ToSchema)]
+pub struct ChangedTunnel {
+    pub id: i64,
+    pub name: String,
+    /// 某一刻起會比原本多。/ From some moment on it is more than before.
+    pub more: bool,
+    pub before: PreviewAccess,
+    pub after: PreviewAccess,
+    /// 從什麼時候開始不同（UTC）；null = 馬上。/ From when it differs (UTC); null = at once.
+    pub from: Option<String>,
+}
+
+#[derive(ToSchema)]
+pub struct ChangedPerson {
+    pub user_id: i64,
+    pub username: String,
+    pub is_active: bool,
+    pub tunnels: Vec<ChangedTunnel>,
+}
+
 #[derive(ToSchema)]
 pub struct GroupPreview {
     /// 會多拿到通道的人（自己另有分享或經由別的群組的不算）。/ People who would gain tunnels (not those holding them another way).
     pub gain: Vec<PreviewPerson>,
     /// 會失去通道的人。/ People who would lose tunnels.
     pub lose: Vec<PreviewPerson>,
+    /// 通道還在，但權限或帳號會變的人。/ People who keep a tunnel but whose level or accounts change.
+    pub changed: Vec<ChangedPerson>,
     /// 會結束的群組分享數（刪群組）。/ Group shares that would end (delete).
     pub shares: i64,
 }
