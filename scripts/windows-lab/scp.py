@@ -7,7 +7,8 @@ OpenSSH Server（密碼在主控台打），上傳與下載一個資料夾、傳
 computer's own OpenSSH Server (the password is typed at the console), a folder goes up and comes back, Ctrl+C halfway,
 Ctrl+C at the password prompt. Also a shell with `telepy ssh` (src/cli/src/cmd/ssh.rs): the line "Connecting to …" and
 the questions asked at once from the second time on. Usage: python scp.py <telepy.exe> <account> <password> (needs
-pywinpty and pyte). src/cli/tests/scp.rs and ssh.rs are the same on Unix."""
+pywinpty and pyte). src/cli/tests/scp.rs and ssh.rs are the same on Unix. sftp.py uses the console and the server from
+here."""
 
 import ctypes
 import hashlib
@@ -30,7 +31,7 @@ def console_mode():
     return mode.value if kernel.GetConsoleMode(ctypes.c_void_p(kernel.GetStdHandle(-10)), ctypes.byref(mode)) else None
 
 
-if sys.argv[1] == "--inside":
+if sys.argv[1:2] == ["--inside"]:
     # 主控台裡的那一層：telepy 結束後主控台還在，看得到它留下的模式。/ The layer inside the console: it outlives telepy, so the mode it leaves can be seen.
     signal.signal(signal.SIGINT, lambda *_: None)
     before = console_mode()
@@ -91,14 +92,14 @@ def around(more):
 
 
 class Console:
-    def __init__(self, url, args, first="", command=("scp", "--no-check")):
+    def __init__(self, url, args, first="", command=("scp", "--no-check"), rows=30):
         """`url` = None：用存好的登入。/ `url` = None: with the stored sign-in."""
         env = around({"PATH": ";".join(filter(None, [first, os.environ["PATH"]]))} | ({"TELEPY_URL": url, "TELEPY_TOKEN": "tpt_test"} if url else {}))
-        self.screen = pyte.Screen(100, 30)
+        self.screen = pyte.Screen(100, rows)
         self.stream = pyte.Stream(self.screen)
         self.raw = ""
         self.most = 0
-        self.pty = PtyProcess.spawn([sys.executable, __file__, "--inside", TELEPY, *command, *args], env=env, cwd=str(HERE), dimensions=(30, 100))
+        self.pty = PtyProcess.spawn([sys.executable, __file__, "--inside", TELEPY, *command, *args], env=env, cwd=str(HERE), dimensions=(rows, 100))
         threading.Thread(target=self.read, daemon=True).start()
 
     def read(self):
@@ -174,11 +175,15 @@ def shells(url):
     Server.want = 0
 
 
-def main():
+def serve():
     sys.stdout.reconfigure(encoding="utf-8")
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    url = f"http://127.0.0.1:{server.server_port}"
+    return f"http://127.0.0.1:{server.server_port}"
+
+
+def main():
+    url = serve()
     shells(url)
     photos = HERE / "照片"
     (photos / "深").mkdir(parents=True)
@@ -265,4 +270,5 @@ def main():
     print("telepy ssh and scp in a Windows console: all as expected")
 
 
-main()
+if __name__ == "__main__":
+    main()

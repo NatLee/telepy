@@ -112,6 +112,7 @@ getifaddrs = "0.6"
 # SIGPIPE back to its default: a closed output pipe (`telepy ls | head`) ends telepy quietly instead of running on (writes would only get an error).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+signal-hook = { version = "0.3", default-features = false }
 
 # `telepy vpn` 找系統管理員權限用（IsUserAnAdmin），以及看記錄檔的程序還在不在（OpenProcess）。/ For `telepy vpn`'s administrator check (IsUserAnAdmin) and whether a record's process still runs (OpenProcess).
 [target.'cfg(windows)'.dependencies]

@@ -424,13 +424,13 @@ fn a_shell_says_at_once_where_it_is_going() {
     }
 }
 
-/// 其他的什麼都不留：指令的輸出是它自己的，`-N` 之後永遠不會有別的字，`--plain` 與管線一個字都不多。
-/// Anything else leaves nothing: a command's output is its own, after `-N` no other word would ever come, and with `--plain` or into a pipe not a word is added.
+/// 其他的什麼都不留（`telepy sftp` 的提示也算是進去打字的，在 `sftp.rs`）：指令的輸出是它自己的，`-N` 之後永遠不會有別的字，`--plain` 與管線一個字都不多。
+/// Anything else leaves nothing (the prompt of `telepy sftp` counts as a shell, see `sftp.rs`): a command's output is its own, after `-N` no other word would ever come, and with `--plain` or into a pipe not a word is added.
 #[test]
 fn only_a_shell_leaves_a_word_of_it() {
     let telepy = Telepy::new(with_device(1, 3, "pi"));
     let laptop = Laptop::signed_in(&telepy, BROWSER);
-    for args in [&["ssh", "box", "--", "uptime"][..], &["ssh", "-N", "box"], &["--plain", "ssh", "box"], &["sftp", "box"]] {
+    for args in [&["ssh", "box", "--", "uptime"][..], &["ssh", "-N", "box"], &["--plain", "ssh", "box"], &["--plain", "sftp", "box"]] {
         telepy.hold(usize::MAX);
         let screen = laptop.on_a_terminal(args);
         // 等久了它們也說正在連到哪裡，交給 ssh 之前擦掉。/ When it takes a while they too say where they are connecting, and wipe it before ssh takes over.

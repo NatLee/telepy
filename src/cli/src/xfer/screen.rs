@@ -1,5 +1,5 @@
-//! `telepy scp` 的進度：傳了幾個、多少，現在是哪一個；怎麼畫、怎麼擦在 `picture.rs`。
-//! `telepy scp`'s progress: how many files and bytes are done and which one is under way; how it is drawn and wiped is in `picture.rs`.
+//! `telepy scp` 與 `telepy sftp` 的進度：傳了幾個、多少，現在是哪一個；怎麼畫、怎麼擦在 `picture.rs`。
+//! The progress of `telepy scp` and `telepy sftp`: how many files and bytes are done and which one is under way; how it is drawn and wiped is in `picture.rs`.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -9,14 +9,18 @@ use std::time::{Duration, Instant};
 use telepy_carrier::Locked;
 
 use super::link::Flow;
+use super::{Halter, Tool};
 use crate::picture::{self, Picture, DRAW_AFTER, TWO_LINES_MIN};
 use crate::{clean, color, table, ui};
 
 /// 傳到哪裡了。/ How far the copy is.
 pub struct Screen {
+    tool: Tool,
     label: String,
     files: usize,
     flow: Arc<Flow>,
+    /// 按了 Ctrl+C，正在收拾（`telepy scp` 停下來時不是在這裡說的）。/ Ctrl+C was pressed and things are being put right (`telepy scp` says so elsewhere).
+    stop: Option<Arc<Halter>>,
     bytes: AtomicU64,
     total: AtomicU64,
     done: AtomicUsize,
@@ -70,8 +74,8 @@ impl Drop for Tally<'_> {
 }
 
 impl Screen {
-    pub fn new(label: &str, files: usize, total: u64, flow: Arc<Flow>) -> Screen {
-        Screen { label: clean::line(label).into_owned(), files, flow, bytes: AtomicU64::new(0), total: AtomicU64::new(total), done: AtomicUsize::new(0), running: Mutex::new(BTreeMap::new()), since: Instant::now() }
+    pub fn new(tool: Tool, label: &str, files: usize, total: u64, flow: Arc<Flow>, stop: Option<Arc<Halter>>) -> Screen {
+        Screen { tool, label: clean::line(label).into_owned(), files, flow, stop, bytes: AtomicU64::new(0), total: AtomicU64::new(total), done: AtomicUsize::new(0), running: Mutex::new(BTreeMap::new()), since: Instant::now() }
     }
 
     pub fn file(&self, index: usize, name: &str, size: u64) -> Tally<'_> {
@@ -97,9 +101,13 @@ impl Screen {
         // 留最後一欄不寫：寫滿一整列時有的終端機會先換行。/ Keep the last column free: a full row makes some terminals wrap.
         let room = cols.saturating_sub(1).max(1);
         let total = self.total.load(Ordering::Relaxed);
-        let mut lines = vec![ui::headed("scp", frame, room, colour, |room| {
+        let still = |text: &str, room: usize| color::paint(colour, color::DIM, &ui::clip(&format!("{text}…"), room.saturating_sub(2)));
+        if self.stop.as_ref().is_some_and(|stop| stop.pressed()) {
+            return vec![ui::headed(self.tool.name(), frame, room, colour, |room| still(ts!("Stopping"), room))];
+        }
+        let mut lines = vec![ui::headed(self.tool.name(), frame, room, colour, |room| {
             if total == 0 {
-                return color::paint(colour, color::DIM, &ui::clip(&format!("{}…", self.label), room.saturating_sub(2)));
+                return still(&self.label, room);
             }
             ui::progress_line(&self.label, self.bytes.load(Ordering::Relaxed), Some(total), self.since.elapsed(), self.flow.idle(), room, colour)
         })];
@@ -154,7 +162,7 @@ mod tests {
     use super::*;
 
     fn screen(files: usize, total: u64) -> Screen {
-        Screen::new("project", files, total, Arc::new(Flow::default()))
+        Screen::new(Tool::Scp, "project", files, total, Arc::new(Flow::default()), None)
     }
 
     #[test]

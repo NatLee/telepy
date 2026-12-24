@@ -1091,14 +1091,20 @@ fn typed_before() -> Result<(String, bool)> {
     }
 }
 
-/// 核心佇列裡還沒人讀的丟掉（只有這個；crossterm 已經讀進去的是 [`forget_typed`] 的事，每張選單關掉時做）。
-/// Throw away what waits unread in the kernel's queue (only that; what crossterm has already read is [`forget_typed`]'s
-/// business, done when each menu closes).
-#[cfg(unix)]
-fn forget_queued() {
+/// 終端機裡還沒人讀的丟掉（只有這個；crossterm 已經讀進去的是 [`forget_typed`] 的事，每張選單關掉時做）。哪一條執行緒都能叫。
+/// Throw away what waits unread in the terminal (only that; what crossterm has already read is [`forget_typed`]'s
+/// business, done when each menu closes). Any thread may call it.
+pub(crate) fn forget_queued() {
+    #[cfg(unix)]
     // SAFETY: a plain call on this process's own stdin.
     unsafe {
         libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
+    }
+    // SAFETY: plain calls on this process's own standard input handle.
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Console::{FlushConsoleInputBuffer, GetStdHandle, STD_INPUT_HANDLE};
+        FlushConsoleInputBuffer(GetStdHandle(STD_INPUT_HANDLE));
     }
 }
 
@@ -1114,17 +1120,10 @@ fn wipe_echo(typed: bool) -> &'static str {
 }
 
 /// 把已經按了、還沒人讀的鍵丟掉。/ Throw away the keys that were pressed and not read yet.
-fn forget_typed() -> Result<()> {
-    #[cfg(unix)]
+pub(crate) fn forget_typed() -> Result<()> {
+    // Windows 上一定要這樣清：`poll(0)` 遇到放開按鍵之類的紀錄就說沒有了，後面的 Enter 還在。
+    // On Windows there is no way without it: `poll(0)` says "nothing" at a record such as a key's release while an Enter waits behind it.
     forget_queued();
-    // Windows：`poll(0)` 遇到放開按鍵之類的紀錄就說沒有了，後面的 Enter 還在；直接清掉主控台的輸入。
-    // Windows: `poll(0)` says "nothing" at a record such as a key's release while an Enter waits behind it; empty the console's input itself.
-    #[cfg(windows)]
-    // SAFETY: plain calls on this process's own standard input handle.
-    unsafe {
-        use windows_sys::Win32::System::Console::{FlushConsoleInputBuffer, GetStdHandle, STD_INPUT_HANDLE};
-        FlushConsoleInputBuffer(GetStdHandle(STD_INPUT_HANDLE));
-    }
     // 一次「沒有」不算數：crossterm 遇到不是給我們的回報（游標位置，有些終端機的 Shift+F3 讀起來就是）會先說沒有，
     // 排在它後面、已經讀進來的 Enter 還在。連續幾次都沒有才是真的沒有。
     // One "nothing" does not settle it: at a report that is not for us (a cursor position, which is what Shift+F3 reads
@@ -1159,7 +1158,7 @@ impl Drop for Raw {
 }
 
 /// 選單開著的期間看著終端機還在不在；丟掉它就不看了。/ Watches whether the terminal is still there while a menu is up; dropping it ends the watch.
-struct Watching(std::sync::Arc<std::sync::atomic::AtomicBool>);
+pub(crate) struct Watching(std::sync::Arc<std::sync::atomic::AtomicBool>);
 
 impl Drop for Watching {
     fn drop(&mut self) {
@@ -1194,7 +1193,7 @@ fn hung_up() -> bool {
 /// script that traps HUP, some wrappers), this program only reads "end of file", and crossterm never comes back from
 /// that: it rereads in a loop of its own, at a full CPU core, until someone kills the process. Hence a thread of its
 /// own that watches, apart from the one waiting for keys.
-fn watch_terminal() -> Watching {
+pub(crate) fn watch_terminal() -> Watching {
     let open = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     #[cfg(unix)]
     {

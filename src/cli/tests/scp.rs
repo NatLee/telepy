@@ -201,7 +201,8 @@ fn a_stop_leaves_everything_as_it_was() {
                 rig.wait_for("reached");
                 t.wait_for("%");
                 if stop == libc::SIGINT { t.press("\u{3}") } else { t.signal(stop) }
-                std::thread::sleep(Duration::from_millis(100));
+                // 「Stopping」或「Stopped」：它知道要停了，裝置才又動起來。/ "Stopping" or "Stopped": it knows it has to stop before the device moves again.
+                t.wait_for("Stopp");
                 File::create(rig.at("go")).unwrap();
                 let (got, said) = t.end();
                 assert!(!said.contains("client_loop"), "signal {stop}, up {up}, many {many}: {said:?}");
@@ -240,6 +241,7 @@ fn the_password_prompt_belongs_to_ssh() {
         let (got, said) = t.end();
         assert_eq!(got, code, "{said}");
         assert!(!rig.log().contains("said"), "an answer was sent: {}", rig.log());
+        assert!(!said.contains("ssh ended"), "it did not end by itself: {said}");
         assert!(!rig.at("dev/a").exists());
         rig.nothing_left();
     }
@@ -274,6 +276,8 @@ fn it_goes_on_after_ctrl_z_and_says_when_nothing_moves() {
     t.wait_for("no data for 3 s");
     t.stop_and_go_on();
     t.resize(30, 24);
+    // 變窄之前畫的可能還在路上。/ What was drawn before it got narrow may still be on its way.
+    std::thread::sleep(Duration::from_millis(300));
     let before = t.text().len();
     std::thread::sleep(Duration::from_millis(600));
     let drawn = strip(&t.text()[before..]);

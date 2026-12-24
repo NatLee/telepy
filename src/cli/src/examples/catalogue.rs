@@ -492,12 +492,12 @@ pub const EXAMPLES: &[Example] = &[
     Example {
         id: "sftp",
         topic: "files",
-        title: "An sftp prompt",
-        note: "Browse and move files interactively.",
+        title: "Browse files with sftp",
+        note: "One sign-in, then ls, cd, get, put, rm and the rest at a prompt. Copies show one progress, Ctrl+C stops a copy without leaving, and Tab completes names on both sides.",
         lines: &["telepy sftp <tunnel>"],
         needs: &["tunnels:read", "ssh-key"],
-        output: &[],
-        quiet: "shell",
+        output: &["\u{1b}[2m… Connecting to office-pi as pi\u{1b}[0m", "Connected to office-pi as pi. `help` lists the commands, `exit` leaves.", "\u{1b}[1moffice-pi\u{1b}[0m:\u{1b}[36m~\u{1b}[0m> cd project", "\u{1b}[1moffice-pi\u{1b}[0m:\u{1b}[36m~/project\u{1b}[0m> ls", "\u{1b}[36mcss/\u{1b}[0m   app.js   index.html", "\u{1b}[1moffice-pi\u{1b}[0m:\u{1b}[36m~/project\u{1b}[0m> get -r css", "\u{1b}[32m✓\u{1b}[0m \u{1b}[1msftp\u{1b}[0m  css → ./css (4 KB)", "\u{1b}[1moffice-pi\u{1b}[0m:\u{1b}[36m~/project\u{1b}[0m> put new.css css", "\u{1b}[32m✓\u{1b}[0m \u{1b}[1msftp\u{1b}[0m  new.css → office-pi:~/project/css/new.css (3 KB)", "\u{1b}[1moffice-pi\u{1b}[0m:\u{1b}[36m~/project\u{1b}[0m> exit"],
+        quiet: "",
     },
     // ---------------------------------------------------------------- sessions & recordings
     Example {

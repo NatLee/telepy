@@ -21,8 +21,9 @@ fn has_rsync() -> bool {
     has
 }
 
-/// 40 MB 要兩秒多：看得到中間，也來得及停。/ Makes 40 MB take over two seconds: long enough to see it halfway, and to stop it.
-const SLOWLY: &str = "--bwlimit=16000";
+/// 40 MB 要四秒多：rsync 每秒才說一次，電腦忙的時候也看得到中間、來得及停。
+/// Makes 40 MB take over four seconds: rsync says something once a second, so on a busy computer too it can be seen halfway, and stopped.
+const SLOWLY: &str = "--bwlimit=9000";
 
 /// 照稿子唸的 rsync：說的話寫在 `says`（`@` = 等 `go` 這個檔案出現），收到的參數記在 `log`，用 `CODE` 結束。
 /// An rsync that reads from a script: what it says is in `says` (`@` = wait until the file `go` is there), its arguments go into `log`, and it ends with `CODE`.
@@ -166,7 +167,7 @@ fn the_password_prompt_is_left_alone() {
         let mut t = rig.telepy(&["a", "box:"], &[("MODE", "ask")]);
         t.wait_for("password: ");
         std::thread::sleep(Duration::from_millis(800));
-        assert!(t.text().ends_with("password: ") && !t.text().contains('\u{1b}'), "{:?}", t.text());
+        assert_eq!(unwiped(&t.text()), "pi@box's password: ", "{:?}", t.text());
         t.press(keys);
         let (code, said) = t.end();
         if keys == "\u{3}" {
@@ -243,7 +244,7 @@ fn the_picture_is_wiped_on_every_kind_of_terminal() {
             assert!(cols < 24 || now[0].contains(" rsync  site  ") || now[0].contains(" rsync  si"), "{what}: {now:#?}");
             let after = shown(&said, cols, wide);
             assert!(after[0].starts_with("cannot") && !after.iter().any(|l| l.contains('%') || l.contains("checked")), "{what}: {after:#?}");
-            assert!(cols < 80 || after[1..] == ["✓ rsync  site → box: (127 files, 9.5 MB)".to_string()], "{what}: {after:#?}");
+            assert!(cols < 80 || (after.len() == 2 && untimed(&after[1]) == "✓ rsync  site → box: (127 files, 9.5 MB)"), "{what}: {after:#?}");
         }
     }
 }

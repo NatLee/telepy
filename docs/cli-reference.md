@@ -25,7 +25,7 @@ In a terminal, a command that lacks only *which one* shows a list to pick from i
 | `telepy status [<tunnel>]` | One tunnel: health, public and LAN addresses, uptime, device facts and warnings; accounts that couldn't be read are `?` / `null` here too | `tunnels:read` |
 | `telepy ssh [<target>]` | SSH into the device; `-N`, `-L`, `-R`, `-D`, `-i`, `--ssh-opt`, `--via`, a command after `--` | `tunnels:read` + your SSH key |
 | `telepy scp [-r] <from>… <to>` | Copy files and folders, with one progress on a terminal; the remote side is `<tunnel>[@account]:<path>` | `tunnels:read` + your SSH key |
-| `telepy sftp [<target>]` | Open sftp to the device | `tunnels:read` + your SSH key |
+| `telepy sftp [<target>]` | Browse the device's files at a prompt: `ls`, `cd`, `get`, `put`, `rm` and sftp's other commands, with one progress per copy on a terminal | `tunnels:read` + your SSH key |
 | `telepy rsync [rsync options…] <from>… <to>` | Sync with rsync over the same ssh, with one progress on a terminal; `--identity`, `--ssh-opt`, `--via` go before rsync's options | `tunnels:read` + your SSH key |
 | `telepy forward <target> <host>[:port]` | Bring a port behind the device to this computer (`ssh -L`); `--open`, `--local`, `--https` | `tunnels:read` + your SSH key |
 | `telepy vpn-service [status\|install\|remove]` | The optional service that lets `telepy vpn` start without asking for admin rights; `status` (the default) says what is installed and in use | none |
@@ -84,6 +84,7 @@ In a terminal, a command that lacks only *which one* shows a list to pick from i
 - With several targets, `exec` exits 1 when any of them failed.
 - `ssh`, `scp` and `sftp` exit with OpenSSH's code, or 1 when the key check stopped them before OpenSSH started (the reason is printed).
 - When `telepy scp` does the copying itself (on a terminal), it exits 1 when something was not copied, 255 when the connection was lost, and 130 after Ctrl+C.
+- `telepy sftp` with its own prompt (on a terminal) exits 0 when you leave it, whatever became of the commands in it, and 255 when it couldn't sign in or the connection was lost.
 - `rsync` exits with rsync's own code, with or without telepy's progress (20 after Ctrl+C).
 - Telepy refusing the sign-in (HTTP 401: the token expired, was revoked or is wrong) exits 3, so CI can tell "replace the token" apart.
 - Telepy accepting it but not allowing the request (HTTP 403: a scope, a feature or a permission is missing) exits 4.

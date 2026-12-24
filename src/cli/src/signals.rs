@@ -142,7 +142,7 @@ pub fn finish_first() {
 /// Whoever started this wants the signal ignored (`nohup`: run on when the terminal closes; a script's background job:
 /// Ctrl+C is meant for the one in front). Taking it over would overrule that.
 #[cfg(unix)]
-fn ignored(sig: i32) -> bool {
+pub(crate) fn ignored(sig: i32) -> bool {
     now(sig) == Some(libc::SIG_IGN)
 }
 

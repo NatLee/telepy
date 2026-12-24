@@ -167,6 +167,30 @@ When everything was up to date already, that line says that nothing had to be co
 - **Ctrl+C goes to rsync**, which cleans up after itself as always. Run the same command again and it goes on from there. The exit code is rsync's, always.
 - **If you'd rather have rsync's own output, ask for it.** With `--progress`, `-P`, `--info`, `-n` or `-q`, into a pipe or a file, or with `--plain`, you see exactly what rsync prints. `-v` still lists the names, above the progress.
 
+### Browsing with telepy sftp
+
+On a terminal, `telepy sftp` gives you a prompt on the device. You sign in once, and everything you do there uses that connection:
+
+```
+$ telepy sftp box@pi
+… Connecting to box as pi
+Connected to box as pi. `help` lists the commands, `exit` leaves.
+box:~> ls
+app/   logs/   site/   backup.tar.gz   notes.md
+box:~> cd site
+box:~/site> get -r assets
+✓ sftp  assets → ./assets (128 files, 87.3 MB in 2.9 s)
+box:~/site> put new.css
+✓ sftp  new.css → box:~/site/new.css (4 KB)
+box:~/site> exit
+```
+
+- **The commands are sftp's own**: `ls`, `cd`, `get`, `put`, `rm`, `rename`, `mkdir`, `chmod` and so on, with wildcards and the usual options (`-r` for folders, `-p` to keep times and permissions). The ones that start with `l` (`lcd`, `lls`, `lpwd`, `lmkdir`) work on your computer, and `!` runs any command there. `help` lists them all, and `help ls` explains one. As in any sftp, `rm` doesn't ask twice. It doesn't ask once, either.
+- **Copies are `telepy scp`'s**: the same progress, and a file is replaced only once all of it has arrived. Ctrl+C stops that copy and brings the prompt back, so one mistyped `get` doesn't cost you the session. Links inside a folder are left out, as in any sftp, and the result says how many; `telepy scp -r` follows them.
+- **Tab completes** commands, and names on either side. ↑ ↓ bring back what you typed before; nothing of it is kept once you leave.
+
+Your system's `sftp` still runs, exactly as before, when the commands come from a pipe or a file, with `--plain`, and on a terminal that takes no cursor codes or isn't in UTF-8. It also has a few commands that this prompt leaves out (`reget`, `reput`, `copy`, `lumask`, `progress`, `version`): `telepy sftp --plain box@pi` gets you there.
+
 ### Your SSH key
 
 `ssh`, `scp`, `sftp` and `forward` need a personal SSH key that Telepy knows and that the device accepts for that account. Before OpenSSH starts, telepy asks Telepy what happens to the keys this computer offers (the default key files, `-i`, and your ssh-agent), one hop at a time. When something is in the way, it says which hop and how to fix it, instead of leaving you with OpenSSH's `Permission denied (publickey)` and a `Connection closed by UNKNOWN port 65535` for good measure. In a terminal it offers to fix it on the spot:

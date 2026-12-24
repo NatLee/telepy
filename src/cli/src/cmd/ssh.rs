@@ -456,7 +456,8 @@ pub(crate) fn scp(api: &Api, a: &ScpArgs) -> Result<i32> {
         let bare = |i: usize, typed: &String| remote.iter().find(|(j, _, _)| *j == i).map_or_else(|| typed.clone(), |(_, _, path)| path.clone());
         let mut froms: Vec<String> = a.paths.iter().enumerate().map(|(i, typed)| bare(i, typed)).collect();
         let to = froms.pop().unwrap_or_default();
-        let job = xfer::Job { way, recursive: a.recursive, device: tgt.clone(), froms, to };
+        let folders = if a.recursive { xfer::list::Folders::Followed } else { xfer::list::Folders::No };
+        let job = xfer::Job { tool: xfer::Tool::Scp, way, folders, keep: false, device: tgt.clone(), place: Default::default(), froms, to };
         match xfer::run(&job, sftp_over_ssh(&file, &alias, &extra))? {
             xfer::End::Code(code) => return Ok(code),
             xfer::End::NoSftp => {
@@ -534,10 +535,20 @@ pub(crate) fn rsync(api: &Api, a: &RsyncArgs) -> Result<i32> {
 }
 
 pub(crate) fn sftp(api: &Api, a: &SftpArgs) -> Result<i32> {
-    let _busy = begin(api, "sftp", a.target.as_deref(), &a.opts, ui::SPIN_AFTER)?;
-    let Prepared { file, alias, .. } = ready(api, "sftp", a.target.as_deref(), &a.opts)?;
+    let extra = extra_opts(&a.opts);
+    // 有人在終端機上打字：telepy 自己的提示。指令從管線或檔案來的照舊是系統的 `sftp`。/ Somebody types on a terminal: telepy's own prompt. Commands from a pipe or a file go to the system's `sftp` as before.
+    let prompt = std::io::stdin().is_terminal() && scp_shows_progress(&extra);
+    // 跟 `ssh` 開 shell 一樣：一按下去就說正在連到哪裡，登入的時候那句話也還在。/ As for a shell with `ssh`: where it is going is said at once, and the words stay during the sign-in.
+    let _busy = begin(api, "sftp", a.target.as_deref(), &a.opts, if prompt { Duration::ZERO } else { ui::SPIN_AFTER })?;
+    let Prepared { file, alias, tunnel, account, .. } = ready(api, "sftp", a.target.as_deref(), &a.opts)?;
+    if prompt {
+        ui::still(&tr!("Connecting to {tunnel} as {account}"));
+        // 從清單選的：連帳號一起寫，跟選完印的那行指令一樣。/ Picked from the list: with the account, as in the command that is printed after a pick.
+        let typed = choose::shell_word(&a.target.clone().unwrap_or_else(|| format!("{tunnel}@{account}")));
+        return crate::sftp::run(&crate::sftp::To { device: tunnel, account, typed }, sftp_over_ssh(&file, &alias, &extra));
+    }
     let mut cmd = Command::new("sftp");
-    cmd.arg("-F").arg(&file).args(extra_opts(&a.opts)).arg(&alias);
+    cmd.arg("-F").arg(&file).args(extra).arg(&alias);
     hand_over(cmd)
 }
 

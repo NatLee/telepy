@@ -1,14 +1,18 @@
 //! 裝置那一側：SFTP 的一個個動作，錯誤換成人看得懂的原因。
 //! The device's side: the single steps of SFTP, with their errors turned into reasons people understand.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
+use futures_util::FutureExt;
 use russh_sftp::client::error::Error;
 use russh_sftp::client::RawSftpSession;
-use russh_sftp::protocol::{FileAttributes, OpenFlags, Packet, StatusCode, Version};
+use russh_sftp::extensions::Statvfs;
+use russh_sftp::protocol::{File, FileAttributes, Handle, OpenFlags, Packet, StatusCode, Version};
 
 use super::link::Flow;
+use super::paths;
 use crate::clean;
 
 /// 一次讀寫多少。裝置說得出上限就照它（OpenSSH 是 255 KB），但不超過這個；沒說就用每個伺服器都收的 32 KB。
@@ -75,16 +79,49 @@ fn with_mode(mode: Option<u32>) -> FileAttributes {
     FileAttributes { permissions: mode, ..FileAttributes::empty() }
 }
 
+/// 裝置上打開著的一個檔案或資料夾。不管怎麼放掉的（傳到一半被停掉也是），都會請裝置關掉它，剛好一次：關掉的號碼裝置會再拿來用，
+/// 關第二次、或再往裡面寫，碰到的就是別的檔案。
+/// A file or folder open on the device. However it is let go (a copy stopped halfway as well) the device is asked to close it,
+/// exactly once: a number that was closed is used again, so closing it twice, or writing to it, would hit another file.
+pub struct Open {
+    raw: Arc<RawSftpSession>,
+    number: String,
+    shut: AtomicBool,
+}
+
+impl Open {
+    /// 關了就沒有號碼可用。/ Once closed there is no number to use.
+    fn number(&self) -> Result<&str, No> {
+        if self.shut.load(Ordering::SeqCst) { Err(No::Gone) } else { Ok(&self.number) }
+    }
+
+    /// 輪到我們去關嗎：只有第一次是。/ Whether closing it is up to us: only the first time.
+    fn shutting(&self) -> bool {
+        !self.shut.swap(true, Ordering::SeqCst)
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        if self.shutting() {
+            // 問一次就排進去了，回答不等。/ Polled once it is on its way; the answer is not waited for.
+            let _ = self.raw.close(self.number.as_str()).now_or_never();
+        }
+    }
+}
+
 pub struct Far {
-    raw: RawSftpSession,
+    raw: Arc<RawSftpSession>,
     /// 一次讀多少；給不了那麼多的話會變小。/ How much is read per request; it shrinks when the device gives less.
     read_size: AtomicU32,
     /// 一次寫多少。/ How much is written per request.
     pub write_size: usize,
     /// 改名可以直接取代舊檔。/ A rename may take an old file's place.
     pub replaces: bool,
-    tells_room: bool,
+    pub tells_room: bool,
     expands: bool,
+    /// 做得出第二個名稱（硬連結）。/ Can give a file a second name (a hard link).
+    pub links: bool,
     flow: Arc<Flow>,
 }
 
@@ -99,7 +136,8 @@ impl Far {
             replaces: has("posix-rename@openssh.com"),
             tells_room: has("statvfs@openssh.com"),
             expands: has("expand-path@openssh.com"),
-            raw,
+            links: has("hardlink@openssh.com"),
+            raw: Arc::new(raw),
             flow,
         }
     }
@@ -107,6 +145,13 @@ impl Far {
     /// 停下來了：排著還沒送的檔案內容不送了。/ Stopping: file data still waiting is not sent.
     pub fn cut_data(&self) {
         self.flow.cut_data();
+    }
+
+    /// 停掉的那一輪放掉之後：等排在前面的都走完，檔案內容才又照送。/ Once the stopped round is let go: file data is sent again when everything queued before has gone.
+    pub async fn mend(&self) {
+        // 裝置照順序回答：這個有了回答，前面的就都送出去（或丟掉）了。/ The device answers in order: with this answered, all before it was sent, or dropped.
+        let _ = self.flow.ask(self.raw.realpath(".")).await;
+        self.flow.send_data();
     }
 
     /// `None` = 那裡沒有東西。/ `None` = nothing is there.
@@ -119,9 +164,9 @@ impl Far {
         there(self.flow.ask(self.raw.lstat(path)).await.map(|a| a.attrs))
     }
 
-    /// 真正的位置，連結都解開。/ Where it really is, with every link followed.
+    /// 真正的位置，連結都解開。Windows 的 SFTP 會把打的 `/` 結尾也還回來：拿掉。/ Where it really is, with every link followed. Windows' SFTP server gives a typed `/` at the end back as well: it is taken off.
     pub async fn real(&self, path: &str) -> Result<String, No> {
-        first(self.flow.ask(self.raw.realpath(path)).await)
+        first(self.flow.ask(self.raw.realpath(path)).await).map(|real| paths::bare(&real).to_string())
     }
 
     /// `~user/…`；裝置不支援就是 `None`。/ `~user/…`; `None` when the device can't.
@@ -132,36 +177,45 @@ impl Far {
         first(self.flow.ask(self.raw.expand_path(path)).await).map(Some)
     }
 
-    pub async fn open_to_read(&self, path: &str) -> Result<String, No> {
+    pub async fn open_to_read(&self, path: &str) -> Result<Open, No> {
         self.open(path, OpenFlags::READ, None).await
     }
 
     /// 建立一個還不存在的檔案。/ Make a file that does not exist yet.
-    pub async fn make(&self, path: &str, mode: Option<u32>) -> Result<String, No> {
+    pub async fn make(&self, path: &str, mode: Option<u32>) -> Result<Open, No> {
         self.open(path, OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE, mode).await
     }
 
     /// 直接寫進去：有就清空，沒有就建立。/ Write straight in: emptied when it is there, made when it is not.
-    pub async fn write_over(&self, path: &str, mode: Option<u32>) -> Result<String, No> {
+    pub async fn write_over(&self, path: &str, mode: Option<u32>) -> Result<Open, No> {
         self.open(path, OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::TRUNCATE, mode).await
     }
 
     /// 這個檔案准不准寫；打開看看，什麼都不改。/ Whether the file may be written: opened to see, nothing is changed.
     pub async fn may_write(&self, path: &str) -> Result<(), No> {
-        let handle = self.open(path, OpenFlags::WRITE, None).await?;
-        self.close(&handle).await
+        let open = self.open(path, OpenFlags::WRITE, None).await?;
+        self.close(&open).await
     }
 
-    async fn open(&self, path: &str, flags: OpenFlags, mode: Option<u32>) -> Result<String, No> {
-        self.flow.ask(self.raw.open(path, flags, with_mode(mode))).await.map(|h| h.handle).map_err(No::of)
+    async fn open(&self, path: &str, flags: OpenFlags, mode: Option<u32>) -> Result<Open, No> {
+        let (raw, path) = (self.raw.clone(), path.to_string());
+        self.opening(async move { raw.open(path, flags, with_mode(mode)).await }).await
     }
 
-    pub async fn close(&self, handle: &str) -> Result<(), No> {
-        done(self.flow.ask(self.raw.close(handle)).await)
+    /// 在自己的 task 裡等回答：問的人不等了（那一輪停掉了），打開的還是有人收下、馬上又關掉。
+    /// The answer is awaited in a task of its own: when whoever asked has stopped waiting (its round was stopped), what was opened is still taken, and closed again.
+    async fn opening(&self, asks: impl Future<Output = Result<Handle, Error>> + Send + 'static) -> Result<Open, No> {
+        let (raw, flow) = (self.raw.clone(), self.flow.clone());
+        let opened = tokio::spawn(async move { flow.ask(asks).await.map_err(No::of).map(|h| Open { raw, number: h.handle, shut: AtomicBool::new(false) }) });
+        opened.await.unwrap_or(Err(No::Lost))
     }
 
-    pub async fn write(&self, handle: &str, at: u64, data: Vec<u8>) -> Result<(), No> {
-        done(self.flow.ask(self.raw.write(handle, at, data)).await)
+    pub async fn close(&self, open: &Open) -> Result<(), No> {
+        if open.shutting() { done(self.flow.ask(self.raw.close(open.number.as_str())).await) } else { Ok(()) }
+    }
+
+    pub async fn write(&self, open: &Open, at: u64, data: Vec<u8>) -> Result<(), No> {
+        done(self.flow.ask(self.raw.write(open.number()?, at, data)).await)
     }
 
     pub fn read_size(&self) -> u32 {
@@ -172,11 +226,11 @@ impl Far {
     /// 馬上補要，之後也照它給的大小要（OpenSSH 也這樣做）。
     /// Read `len` bytes from `at`; fewer = the file ends there. Windows' SFTP server says it reads 255 KB at a time and gives 100 KB: what is
     /// missing is asked for at once, and from then on no more than it gave (as OpenSSH does).
-    pub async fn read(&self, handle: &str, at: u64, len: u32) -> Result<Vec<u8>, No> {
+    pub async fn read(&self, open: &Open, at: u64, len: u32) -> Result<Vec<u8>, No> {
         let mut all = Vec::new();
         loop {
             let had = u32::try_from(all.len()).unwrap_or(u32::MAX);
-            let Some(mut more) = self.read_once(handle, at.saturating_add(u64::from(had)), len.saturating_sub(had)).await? else { return Ok(all) };
+            let Some(mut more) = self.read_once(open, at.saturating_add(u64::from(had)), len.saturating_sub(had)).await? else { return Ok(all) };
             if all.is_empty() {
                 all = more;
             } else {
@@ -191,29 +245,38 @@ impl Far {
     }
 
     /// `None` = 到底了。/ `None` = the end.
-    async fn read_once(&self, handle: &str, at: u64, len: u32) -> Result<Option<Vec<u8>>, No> {
-        match self.flow.ask(self.raw.read(handle, at, len)).await {
+    async fn read_once(&self, open: &Open, at: u64, len: u32) -> Result<Option<Vec<u8>>, No> {
+        match self.flow.ask(self.raw.read(open.number()?, at, len)).await {
             Ok(data) => Ok(Some(data.data).filter(|d| !d.is_empty())),
             Err(Error::Status(s)) if s.status_code == StatusCode::Eof => Ok(None),
             Err(e) => Err(No::of(e)),
         }
     }
 
-    pub async fn fstat(&self, handle: &str) -> Result<FileAttributes, No> {
-        self.flow.ask(self.raw.fstat(handle)).await.map(|a| a.attrs).map_err(No::of)
+    pub async fn fstat(&self, open: &Open) -> Result<FileAttributes, No> {
+        self.flow.ask(self.raw.fstat(open.number()?)).await.map(|a| a.attrs).map_err(No::of)
     }
 
     /// 開著的那個檔案的擁有者與群組。/ Owner and group of the open file.
-    pub async fn give_to(&self, handle: &str, uid: Option<u32>, gid: Option<u32>) -> Result<(), No> {
-        done(self.flow.ask(self.raw.fsetstat(handle, FileAttributes { uid, gid, ..FileAttributes::empty() })).await)
+    pub async fn give_to(&self, open: &Open, uid: Option<u32>, gid: Option<u32>) -> Result<(), No> {
+        self.set_open(open, FileAttributes { uid, gid, ..FileAttributes::empty() }).await
     }
 
-    pub async fn set_open_mode(&self, handle: &str, mode: u32) -> Result<(), No> {
-        done(self.flow.ask(self.raw.fsetstat(handle, with_mode(Some(mode)))).await)
+    pub async fn set_open_mode(&self, open: &Open, mode: u32) -> Result<(), No> {
+        self.set_open(open, with_mode(Some(mode))).await
+    }
+
+    /// 開著的那個檔案：有寫的都改（權限、時間…）。/ The open file: whatever is given is changed (permissions, times…).
+    pub async fn set_open(&self, open: &Open, attrs: FileAttributes) -> Result<(), No> {
+        done(self.flow.ask(self.raw.fsetstat(open.number()?, attrs)).await)
     }
 
     pub async fn set_mode(&self, path: &str, mode: u32) -> Result<(), No> {
-        done(self.flow.ask(self.raw.setstat(path, with_mode(Some(mode)))).await)
+        self.set(path, with_mode(Some(mode))).await
+    }
+
+    pub async fn set(&self, path: &str, attrs: FileAttributes) -> Result<(), No> {
+        done(self.flow.ask(self.raw.setstat(path, attrs)).await)
     }
 
     /// 改名；`over` = 那裡有舊檔，取代它（[`Far::replaces`] 才做得到）。/ Rename; `over` = an old file is there and is replaced (needs [`Far::replaces`]).
@@ -246,19 +309,43 @@ impl Far {
         done(self.flow.ask(self.raw.mkdir(path, with_mode(mode))).await)
     }
 
+    pub async fn rmdir(&self, path: &str) -> Result<(), No> {
+        done(self.flow.ask(self.raw.rmdir(path)).await)
+    }
+
+    /// `link` 指到 `to`。OpenSSH 的這個請求兩個路徑跟規格相反（先是指到哪裡），大家都跟著它。
+    /// `link` points at `to`. OpenSSH has this request's two paths the other way round from the specification (where it points comes first), and everybody follows it.
+    pub async fn symlink(&self, link: &str, to: &str) -> Result<(), No> {
+        done(self.flow.ask(self.raw.symlink(to, link)).await)
+    }
+
+    /// 同一個檔案的第二個名稱（要 [`Far::links`]）。/ A second name for the same file (needs [`Far::links`]).
+    pub async fn hardlink(&self, old: &str, new: &str) -> Result<(), No> {
+        done(self.flow.ask(self.raw.hardlink(old, new)).await)
+    }
+
     /// 資料夾裡的東西（沒有 `.` 與 `..`）。/ What is in the folder (without `.` and `..`).
     pub async fn list(&self, path: &str) -> Result<Vec<(String, FileAttributes)>, No> {
-        let handle = self.flow.ask(self.raw.opendir(path)).await.map_err(No::of)?.handle;
+        Ok(self.listed(path).await?.into_iter().filter(|f| !matches!(f.filename.as_str(), "." | "..")).map(|f| (f.filename, f.attrs)).collect())
+    }
+
+    /// 裝置列出來的每一筆，照原樣（有 `.` 與 `..`，也有它自己寫的那一行）。/ Every entry as the device lists it (`.` and `..` too, and the line it writes for each).
+    pub async fn listed(&self, path: &str) -> Result<Vec<File>, No> {
+        let (raw, of) = (self.raw.clone(), path.to_string());
+        let folder = self.opening(async move { raw.opendir(of).await }).await?;
         let mut out = Vec::new();
-        let read = loop {
-            match self.flow.ask(self.raw.readdir(&handle)).await {
-                Ok(names) => out.extend(names.files.into_iter().filter(|f| !matches!(f.filename.as_str(), "." | "..")).map(|f| (f.filename, f.attrs))),
-                Err(Error::Status(s)) if s.status_code == StatusCode::Eof => break Ok(()),
-                Err(e) => break Err(No::of(e)),
+        loop {
+            match self.flow.ask(self.raw.readdir(folder.number()?)).await {
+                Ok(names) => out.extend(names.files),
+                Err(Error::Status(s)) if s.status_code == StatusCode::Eof => return Ok(out),
+                Err(e) => return Err(No::of(e)),
             }
-        };
-        let _ = self.flow.ask(self.raw.close(handle)).await;
-        read.map(|()| out)
+        }
+    }
+
+    /// 那裡的磁碟（要 [`Far::tells_room`]）。/ The disk there (needs [`Far::tells_room`]).
+    pub async fn room(&self, path: &str) -> Result<Statvfs, No> {
+        self.flow.ask(self.raw.statvfs(path)).await.map_err(No::of)
     }
 
     /// 那個資料夾所在的磁碟真的滿了嗎：剩下的放不下還要寫的 `needs`（SFTP 寫不進去時只說「Failure」）。
@@ -267,7 +354,7 @@ impl Far {
         if !self.tells_room {
             return false;
         }
-        self.flow.ask(self.raw.statvfs(if folder.is_empty() { "." } else { folder })).await.is_ok_and(|v| v.blocks_avail.saturating_mul(v.fragment_size.max(1)) < needs.max(1) || (v.inodes > 0 && v.inodes_avail == 0))
+        self.room(if folder.is_empty() { "." } else { folder }).await.is_ok_and(|v| v.blocks_avail.saturating_mul(v.fragment_size.max(1)) < needs.max(1) || (v.inodes > 0 && v.inodes_avail == 0))
     }
 
     /// 傳完了：關掉 SFTP，ssh 就會自己結束。/ Done: with SFTP closed, ssh ends by itself.

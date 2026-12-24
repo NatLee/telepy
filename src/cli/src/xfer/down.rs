@@ -6,22 +6,21 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use futures_util::stream::FuturesOrdered;
-use futures_util::{FutureExt, StreamExt};
+use futures_util::StreamExt;
 
-use super::list::{here_why, Entry, Failed, Found};
+use super::far::Open;
+use super::list::{here_why, Entry, Failed, Found, Times};
 use super::one::{above, beside, file_in_the_way, folder_in_the_way, same_but_for_case, Halt, Made, One, To, Trouble};
 use crate::landing::{self, Where};
 
 pub async fn down(one: &One<'_>, from: &str, to: &To<PathBuf>) -> Result<(), Trouble> {
     one.tools.ledger.go_on().await;
-    let handle = one.tools.far.open_to_read(from).await.map_err(|no| Trouble::far(no, true))?;
-    let got = fetch(one, &handle, to).await;
-    // 不等回答：每個檔案省一次來回。/ The answer is not waited for: one round trip less per file.
-    let _ = one.tools.far.close(&handle).now_or_never();
-    got
+    // 放掉它就會請裝置關掉，不等回答：每個檔案省一次來回。/ Letting go of it has the device close it without waiting for the answer: one round trip less per file.
+    let open = one.tools.far.open_to_read(from).await.map_err(|no| Trouble::far(no, true))?;
+    fetch(one, &open, to).await
 }
 
-async fn fetch(one: &One<'_>, handle: &str, to: &To<PathBuf>) -> Result<(), Trouble> {
+async fn fetch(one: &One<'_>, open: &Open, to: &To<PathBuf>) -> Result<(), Trouble> {
     let ledger = one.tools.ledger;
     let fail = |e: std::io::Error| Trouble::here(&e, false);
     let (dest, checked) = (to.path.clone(), to.fresh && to.twin);
@@ -36,7 +35,7 @@ async fn fetch(one: &One<'_>, handle: &str, to: &To<PathBuf>) -> Result<(), Trou
     if taken {
         return Err(same_but_for_case());
     }
-    let Where::Beside { part, dest, old } = found else { return straight(one, handle, &to.path).await };
+    let Where::Beside { part, dest, old } = found else { return straight(one, open, &to.path).await };
     let key = ledger.half_here(part.clone()).await;
     let (at, was, mode) = (part.clone(), old.clone(), new_mode(one));
     let made = ledger
@@ -55,15 +54,15 @@ async fn fetch(one: &One<'_>, handle: &str, to: &To<PathBuf>) -> Result<(), Trou
         Ok(Some(file)) => file,
         Ok(None) => {
             ledger.undone(key);
-            return straight(one, handle, &dest).await;
+            return straight(one, open, &dest).await;
         }
         Err(e) => {
             ledger.undone(key);
             // 資料夾不能放新檔案，但舊檔寫得進去。/ The folder takes no new files, but the old one can be written.
-            return if e.kind() == std::io::ErrorKind::PermissionDenied && old.is_some() { straight(one, handle, &dest).await } else { Err(fail(e)) };
+            return if e.kind() == std::io::ErrorKind::PermissionDenied && old.is_some() { straight(one, open, &dest).await } else { Err(fail(e)) };
         }
     };
-    let got = match receive(one, handle, file).await {
+    let got = match receive(one, open, file).await {
         Ok(()) => {
             let (from, dest) = (part.clone(), dest.clone());
             ledger
@@ -94,7 +93,7 @@ fn new_mode(one: &One<'_>) -> Option<u32> {
     one.mode.map(|m| m & 0o777 | 0o200)
 }
 
-async fn straight(one: &One<'_>, handle: &str, dest: &Path) -> Result<(), Trouble> {
+async fn straight(one: &One<'_>, open: &Open, dest: &Path) -> Result<(), Trouble> {
     let ledger = one.tools.ledger;
     if dest.is_dir() {
         return Err(folder_in_the_way());
@@ -118,7 +117,7 @@ async fn straight(one: &One<'_>, handle: &str, dest: &Path) -> Result<(), Troubl
             return Err(Trouble::here(&e, false));
         }
     };
-    match receive(one, handle, file).await {
+    match receive(one, open, file).await {
         Ok(()) => {
             ledger.placed(key);
             Ok(())
@@ -132,7 +131,7 @@ async fn straight(one: &One<'_>, handle: &str, dest: &Path) -> Result<(), Troubl
 }
 
 /// 照順序收、照順序寫。數好之後變長或變短的檔案，以讀到的為準。/ Received and written in order. A file that grew or shrank since it was counted is taken as it is read.
-async fn receive(one: &One<'_>, handle: &str, mut file: File) -> Result<(), Trouble> {
+async fn receive(one: &One<'_>, open: &Open, mut file: File) -> Result<(), Trouble> {
     let tools = one.tools;
     let fail = |no| Trouble::far(no, true);
     let mut coming = FuturesOrdered::new();
@@ -156,7 +155,7 @@ async fn receive(one: &One<'_>, handle: &str, mut file: File) -> Result<(), Trou
             let len = if asked_the_end { most } else { most.min(u32::try_from(left).unwrap_or(u32::MAX)) };
             let at = next;
             next = next.saturating_add(u64::from(len));
-            coming.push_back(async move { (at, len, tools.far.read(handle, at, len).await, permit) });
+            coming.push_back(async move { (at, len, tools.far.read(open, at, len).await, permit) });
         }
         let Some((at, len, data, _permit)) = coming.next().await else { break };
         tools.ledger.go_on().await;
@@ -179,8 +178,31 @@ async fn receive(one: &One<'_>, handle: &str, mut file: File) -> Result<(), Trou
             (asked_the_end, next) = (false, at.saturating_add(got));
         }
     }
+    let kept = tools.keep.then_some((one.mode, one.times));
     // Windows 上開著的檔案不能改名。/ Windows can't rename an open file.
-    beside(move || file.flush()).await.map_err(|e| Trouble::here(&e, false))
+    beside(move || {
+        file.flush()?;
+        if let Some((mode, times)) = kept {
+            as_there(&file, mode.map(|m| m & 0o777), times);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| Trouble::here(&e, false))
+}
+
+/// 跟裝置上的一樣：權限與時間。改不成就算了，內容已經到了。/ As it is on the device: permissions and times. It is all right when they can't be set: the content is here.
+fn as_there(open: &File, mode: Option<u32>, times: Option<Times>) {
+    #[cfg(unix)]
+    if let Some(mode) = mode {
+        let _ = open.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(mode));
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    if let Some(times) = times {
+        let at = |secs: u32| std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(u64::from(secs))).unwrap_or(std::time::UNIX_EPOCH);
+        let _ = open.set_times(std::fs::FileTimes::new().set_accessed(at(times.read)).set_modified(at(times.changed)));
+    }
 }
 
 /// 建立資料夾，上面的先。/ Make the folders, parents first.
@@ -211,16 +233,34 @@ pub fn folders(found: &Found<String>, tops: &[PathBuf]) -> Result<Made, Halt> {
     Ok(made)
 }
 
-/// 傳的時候為了寫得進去而放寬的，改回來源的權限；最裡面的先。/ Those opened up so that we could write into them get their source's permissions back; the innermost first.
-pub fn finish(found: &Found<String>, tops: &[PathBuf], made: &Made) {
-    #[cfg(unix)]
+/// 傳的時候為了寫得進去而放寬的，改回來源的權限；最裡面的先。`-p`：每一個資料夾的時間照來源；權限跟系統的 `sftp` 一樣，不因為 `-p` 而不同
+/// （新的照來源再過 umask，本來就在的不動）。
+/// Those opened up so that we could write into them get their source's permissions back; the innermost first. With `-p` every folder gets the
+/// times of its source; its permissions, as with the system's `sftp`, are the same with and without it (a new one's are the source's less the umask, one that was there keeps its own).
+pub fn finish(found: &Found<String>, tops: &[PathBuf], made: &Made, keep: bool) {
     for entry in found.folders.iter().rev() {
-        if let Some(mode) = entry.mode.filter(|m| m & 0o700 != 0o700 && made.fresh.contains(&(entry.root, entry.rel.clone()))) {
-            let _ = std::fs::set_permissions(target(tops, entry), std::os::unix::fs::PermissionsExt::from_mode(mode & 0o777));
+        let mode = entry.mode.filter(|m| m & 0o700 != 0o700 && made.fresh.contains(&(entry.root, entry.rel.clone()))).map(|m| m & 0o777);
+        let times = entry.times.filter(|_| keep && !made.refuses(entry.root, &entry.rel));
+        if mode.is_some() || times.is_some() {
+            if let Ok(folder) = open_folder(&target(tops, entry)) {
+                as_there(&folder, mode, times);
+            }
         }
     }
-    #[cfg(not(unix))]
-    let _ = (found, tops, made);
+}
+
+/// 打開資料夾本身，好改它的時間。/ Open the folder itself, to change its times.
+fn open_folder(path: &Path) -> std::io::Result<File> {
+    let mut open = std::fs::OpenOptions::new();
+    #[cfg(not(windows))]
+    open.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES};
+        open.access_mode(FILE_WRITE_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+    }
+    open.open(path)
 }
 
 /// 這一個在這台電腦上的位置。/ Where this one is on this computer.

@@ -25,7 +25,7 @@
 | `telepy status [<tunnel>]` | 1 つのトンネル：ヘルス、グローバル IP と LAN のアドレス、稼働時間、デバイス情報と警告。読み取れなかったアカウントは、ここでも `?` / `null` | `tunnels:read` |
 | `telepy ssh [<target>]` | デバイスに SSH。`-N`、`-L`、`-R`、`-D`、`-i`、`--ssh-opt`、`--via`、`--` のあとにコマンド | `tunnels:read` + 自分の SSH 鍵 |
 | `telepy scp [-r] <from>… <to>` | ファイルとフォルダーをコピー（ターミナルでは全体の進み具合を表示）。リモート側は `<tunnel>[@account]:<path>` | `tunnels:read` + 自分の SSH 鍵 |
-| `telepy sftp [<target>]` | デバイスへの sftp を開く | `tunnels:read` + 自分の SSH 鍵 |
+| `telepy sftp [<target>]` | プロンプトでデバイスのファイルを見る：`ls`、`cd`、`get`、`put`、`rm` など sftp のコマンド。ターミナルではコピーごとに全体の進み具合を表示 | `tunnels:read` + 自分の SSH 鍵 |
 | `telepy rsync [rsync のオプション…] <from>… <to>` | 同じ ssh で rsync 同期。ターミナルでは全体の進み具合を 1 つにまとめて表示。`--identity`、`--ssh-opt`、`--via` は rsync のオプションより前に | `tunnels:read` + 自分の SSH 鍵 |
 | `telepy forward <target> <host>[:port]` | デバイスの向こうのポートをこのコンピューターに転送（`ssh -L`）。`--open`、`--local`、`--https` | `tunnels:read` + 自分の SSH 鍵 |
 | `telepy vpn-service [status\|install\|remove]` | 任意のサービス。入れておくと `telepy vpn` の開始時に毎回管理者権限を取る必要がありません。`status`（既定）は何が入っていて何を使っているかを表示します | なし |
@@ -84,6 +84,7 @@
 - ターゲットが複数あるときは、どれかが失敗すると `exec` は 1 で終了します。
 - `ssh`・`scp`・`sftp` は OpenSSH の終了コードで終了します。鍵の確認で OpenSSH の前に止まった場合は 1 です（理由が表示されます）。
 - `telepy scp` が自分でコピーするとき（ターミナル上）は、コピーできなかったものがあれば 1、接続が切れたら 255、Ctrl+C で止めたら 130 で終了します。
+- `telepy sftp` が自分のプロンプトを使うとき（ターミナル上）は、中のコマンドの成否にかかわらず、離れれば 0、ログインできなかったか接続が切れたら 255 で終了します。
 - `rsync` は、telepy の進み具合を表示してもしなくても、rsync 自身の終了コードで終了します（Ctrl+C で止めたら 20）。
 - Telepy がサインインを受け付けない場合（HTTP 401：トークンの期限切れ、取り消し、誤り）は 3 で終了します。CI で「トークンを替える」を区別できます。
 - 受け付けたが許可されない場合（HTTP 403：スコープ、機能、権限が足りない）は 4 で終了します。
