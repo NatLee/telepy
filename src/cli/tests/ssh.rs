@@ -606,3 +606,140 @@ fn sent_to_the_background_while_connecting_it_is_the_systems_sftp() {
         assert!(laptop.handed_over().starts_with(tool), "{then}: {output:?}");
     }
 }
+
+/// 網頁那邊的狀態：加了哪一把（指紋）、放上裝置了沒、加好之後金鑰清單與檢查各先漏答一次了沒。
+/// What the web side holds: which key was added (its fingerprint), whether it is on the device, and whether the key list
+/// and the check each went unanswered once after it was added.
+#[derive(Default)]
+struct Web {
+    added: Option<String>,
+    placed: bool,
+    failed_once: bool,
+    check_failed_once: bool,
+}
+
+/// 假的 Telepy 照網頁那邊的狀態回答金鑰的事：不認得送來的金鑰 → 認得但不在裝置上 → 都好了。加好之後頭一次看金鑰清單、
+/// 頭一次檢查都先答 502。
+/// The fake Telepy answers about keys from what the web side holds: none of the offered keys known → known but not on
+/// the device → all well. After the key was added, the first look at the key list and the first check each get a 502.
+fn with_keys(telepy: &Telepy) -> Arc<Mutex<Web>> {
+    let web = Arc::new(Mutex::new(Web::default()));
+    let (asked, now, mut well) = (telepy.asked.clone(), web.clone(), with_device(1, 3, "pi"));
+    telepy.now_says(move |path| {
+        let mut web = now.lock().unwrap();
+        match path {
+            "/api/reverse/user/keys" => {
+                if web.added.is_some() && !std::mem::replace(&mut web.failed_once, true) {
+                    return (502, json!({}));
+                }
+                (200, web.added.iter().map(|fp| json!({ "id": 5, "host_friendly_name": "laptop", "fingerprint": fp })).collect())
+            }
+            "/api/reverse/server/1/ssh-check" if web.added.is_some() && !std::mem::replace(&mut web.check_failed_once, true) => (502, json!({})),
+            "/api/reverse/server/1/ssh-check" => {
+                let body = asked.lock().unwrap().iter().rev().find_map(|a| a.strip_prefix("POST /api/reverse/server/1/ssh-check ").map(str::to_string)).unwrap();
+                let offered: Value = serde_json::from_str(&body).unwrap();
+                let known = web.added.clone().filter(|fp| offered["fingerprints"].as_array().unwrap().iter().any(|f| f == fp.as_str()));
+                match (known, web.placed) {
+                    (None, _) => (200, json!({ "ready": false, "problems": ["no_key"], "registered": web.added.iter().count() })),
+                    (Some(fp), false) => (200, json!({ "ready": false, "problems": ["not_on_device"], "tunnel": { "online": true }, "device": { "state": "missing", "place_accounts": ["pi"], "key": { "id": 5, "name": "laptop", "fingerprint": fp } } })),
+                    (Some(_), true) => (200, json!({ "ready": true, "problems": [], "device": { "state": "installed" } })),
+                }
+            }
+            "/api/reverse/server/1/device-keys" => {
+                web.placed = true;
+                (200, json!({}))
+            }
+            path => well(path),
+        }
+    });
+    web
+}
+
+/// 沒有金鑰的電腦上的 `telepy ssh …`：那一題答好，讓 ssh-keygen 做一把（它自己問兩次密碼），然後在網頁按下去。回那一題。
+/// `telepy ssh …` on a computer without a key: yes to the question, ssh-keygen makes one (asking for the passphrase
+/// itself, twice), then the click in the web. Returns the question.
+fn says_yes_and_adds_the_key(laptop: &Laptop, args: &[&str], web: &Mutex<Web>) -> (Terminal, String) {
+    let mut screen = Terminal::open(around(&laptop.telepy(args, &[("TERM", "xterm-256color"), ("TELEPY_NO_BROWSER", "1")])), window(100, 24));
+    screen.wait_for("[Y/n]");
+    let question = strip(&screen.text());
+    screen.press("\r");
+    for asks in ["passphrase", "same passphrase"] {
+        screen.wait_for(asks);
+        screen.press("\r");
+    }
+    screen.wait_for("Waiting for you to add it");
+    let public = std::fs::read_to_string(laptop.home.path().join(".ssh/id_ed25519.pub")).unwrap();
+    web.lock().unwrap().added = telepy_cli::keys::fingerprint(public.trim());
+    (screen, question)
+}
+
+/// 放上裝置的請求。/ The requests that put a key on the device.
+fn placed(telepy: &Telepy) -> Vec<Value> {
+    telepy.asked.lock().unwrap().iter().filter_map(|a| a.strip_prefix("POST /api/reverse/server/1/device-keys ").map(|body| serde_json::from_str(body).unwrap())).collect()
+}
+
+/// 這台電腦沒有金鑰：答一次好，telepy 就做一把、等網頁那邊加好，然後自己放上裝置、連進去（網頁加完時說的是「可以回終端機了，
+/// telepy 會自己接著做」）。再檢查時拿的要是剛做好的那一把：拿做之前的清單（空的）去問，Telepy 會再說一次「沒有金鑰」，
+/// telepy 就又問要不要做一把，答好還撞上「已經有了」而結束。等的時候有一次沒問到答案也不算數。
+/// A computer without a key: one yes, and telepy makes one, waits for the web to add it, then puts it on the device and
+/// gets in by itself (the web says "you can go back to your terminal; telepy carries on by itself" once it is added).
+/// The check after that has to offer the key just made: asked with the list from before (empty), Telepy says "no key"
+/// once more, telepy asks again whether to make one, and a yes ends it on "already exists". A look that got no answer
+/// while waiting counts for nothing.
+#[test]
+fn a_computer_without_a_key_gets_in_after_one_yes() {
+    let telepy = Telepy::new(with_device(1, 3, "pi"));
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    let home = laptop.home.path();
+    for file in ["key", "key.pub", "other", "other.pub"] {
+        std::fs::remove_file(home.join(file)).unwrap();
+    }
+    // 沒有別的設定時 ssh 送的是 ~/.ssh 裡的那幾把。/ With nothing else set, ssh offers the ones in ~/.ssh.
+    std::fs::write(home.join("bin/ssh"), TOOL.replace("$HOME/key", "$HOME/.ssh/id_ed25519")).unwrap();
+    let web = with_keys(&telepy);
+    let (screen, question) = says_yes_and_adds_the_key(&laptop, &["ssh", "box"], &web);
+    assert!(question.contains("add it to Telepy and put it on box for pi now?"), "the one question says all it will do: {question}");
+    let (code, output) = screen.end();
+    let said = strip(&output);
+    assert_eq!((code, said.matches("[Y/n]").count()), (0, 1), "one question, then in: {said}");
+    assert!(said.contains("Telepy isn't answering just now; still waiting") && said.contains("Added \"laptop\" to Telepy."), "{said}");
+    assert!(said.contains("\"laptop\" is installed on box for pi.") && said.contains("signed in"), "{said}");
+    assert!(!said.contains("won't let your key"), "what comes next is not a second refusal: {said}");
+    assert_eq!(placed(&telepy), [json!({ "user_key_ids": [5], "accounts": ["pi"] })]);
+    assert!(laptop.handed_over().starts_with("ssh "), "ssh took over");
+}
+
+/// 加好的那一把 ssh 這次還是不送（`-i` 指定了一把不存在的）：說清楚、給下一步，不再問一次同樣的事，也不交給 ssh。
+/// The key that was added is still not one ssh offers this time (`-i` names one that isn't there): that is said, with
+/// what to do; the same thing is not asked again, and ssh is not started.
+#[test]
+fn a_key_that_ssh_does_not_offer_is_said_not_asked_again() {
+    let telepy = Telepy::new(with_device(1, 3, "pi"));
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    let web = with_keys(&telepy);
+    let (screen, _) = says_yes_and_adds_the_key(&laptop, &["ssh", "-i", "gone", "box"], &web);
+    let (code, output) = screen.end();
+    let said = strip(&output);
+    assert_eq!((code, said.matches("[Y/n]").count()), (1, 1), "{said}");
+    assert!(said.contains("ssh still doesn't offer ~/.ssh/id_ed25519 for this connection") && said.contains("Run it again without that option"), "{said}");
+    assert_eq!((placed(&telepy), laptop.handed_over()), (vec![], String::new()), "nothing was put on the device, and ssh was not started for a refusal that is certain");
+}
+
+/// 有做不到的事擋著（這裡是裝置離線）：那一題只問加金鑰，不答應放上裝置。
+/// With something in the way that telepy can't put right (here the device is offline), the question is about adding
+/// the key only and promises nothing about the device.
+#[test]
+fn the_question_promises_only_what_can_be_done() {
+    let mut well = with_device(1, 3, "pi");
+    let telepy = Telepy::new(move |path| match path {
+        "/api/reverse/server/1/ssh-check" => (200, json!({ "ready": false, "problems": ["no_key", "offline"], "registered": 0, "tunnel": { "online": false } })),
+        path => well(path),
+    });
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    let mut screen = laptop.on_a_terminal(&["ssh", "box"]);
+    screen.wait_for("[Y/n]");
+    let question = strip(&screen.text());
+    assert!(question.contains("Add ~/key.pub to Telepy now?") && !question.contains("put it on"), "{question}");
+    screen.press("n\r");
+    assert_eq!(screen.end().0, 1);
+}

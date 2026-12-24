@@ -51,6 +51,10 @@
     "ja": "  キーのページで更新してください：{0}/tunnels/keys",
     "zh-TW": "  請到金鑰頁更新：{0}/tunnels/keys"
   },
+  "  Run it again without that option, or name {key} with it.": {
+    "ja": "  そのオプションを外すか、そのオプションで {key} を指定して、もう一度実行してください。",
+    "zh-TW": "  拿掉那個選項再執行一次，或用它指定 {key}。"
+  },
   "  Run with --no-check to try anyway.": {
     "ja": "  それでも試すには --no-check を付けて実行してください。",
     "zh-TW": "  要硬試的話，請加 --no-check 執行。"
@@ -99,6 +103,10 @@
     "ja": "「{a}」は {t} で使えるアカウントではありません。",
     "zh-TW": "「{a}」不是你在 {t} 上能用的帳號。"
   },
+  "Add {0}.pub to Telepy and put it on {1} for {2} now? It opens {3} in your browser.": {
+    "ja": "今 {0}.pub を Telepy に追加して、{1} の {2} 用キーリストにも追加しますか？ブラウザーで {3} を開きます。",
+    "zh-TW": "現在把 {0}.pub 新增到 Telepy，並放到 {1} 給 {2} 的金鑰清單上嗎？會在瀏覽器打開 {3}。"
+  },
   "Add {0}.pub to Telepy now? It opens {1} in your browser.": {
     "ja": "今 {0}.pub を Telepy に追加しますか？ブラウザーで {1} を開きます。",
     "zh-TW": "現在把 {0}.pub 新增到 Telepy 嗎？會在瀏覽器打開 {1}。"
@@ -118,6 +126,10 @@
   "Create a key with ssh-keygen and add it to Telepy now?": {
     "ja": "今 ssh-keygen でキーを作って Telepy に追加しますか？",
     "zh-TW": "現在用 ssh-keygen 建立一把金鑰並新增到 Telepy 嗎？"
+  },
+  "Create a key with ssh-keygen, add it to Telepy and put it on {0} for {1} now?": {
+    "ja": "今 ssh-keygen でキーを作って Telepy に追加し、{0} の {1} 用キーリストにも追加しますか？",
+    "zh-TW": "現在用 ssh-keygen 建立一把金鑰、新增到 Telepy，並放到 {0} 給 {1} 的金鑰清單上嗎？"
   },
   "Created {0} (keep the private half on this computer).": {
     "ja": "{0} を作りました（秘密鍵はこのコンピューターに置いたままにしてください）。",
@@ -182,6 +194,10 @@
   "Telepy hasn't put your key {0} on {t} for {a} (it isn't on the device's key list).": {
     "ja": "Telepy はキー {0} を {t} の {a} に入れていません（デバイスのキーリストにありません）。",
     "zh-TW": "Telepy 沒有把你的金鑰 {0} 放到 {t} 給 {a}（它不在裝置的金鑰清單上）。"
+  },
+  "Telepy isn't answering just now; still waiting…": {
+    "ja": "Telepy から今は応答がありません。引き続き待っています…",
+    "zh-TW": "Telepy 暫時沒有回應，繼續等…"
   },
   "This computer has no SSH key, and Telepy only lets ssh in with a key you registered.": {
     "ja": "このコンピューターには SSH キーがありません。Telepy は登録したキーでしか ssh を通しません。",
@@ -274,6 +290,10 @@
   "ssh agent": {
     "ja": "ssh agent",
     "zh-TW": "ssh agent"
+  },
+  "ssh still doesn't offer {key} for this connection, so Telepy's gateway would refuse it: the keys it sends were probably named on the command line (-i, --identity or --ssh-opt).": {
+    "ja": "この接続で ssh はまだ {key} を送らないため、Telepy のゲートウェイは拒否します。送るキーがコマンドラインで指定されている可能性があります（-i、--identity、--ssh-opt）。",
+    "zh-TW": "這次連線 ssh 還是不會送出 {key}，所以 Telepy 的閘道會拒絕它：要送哪些金鑰，多半是指令裡指定的（-i、--identity 或 --ssh-opt）。"
   },
   "ssh-keygen didn't create {0}": {
     "ja": "ssh-keygen は {0} を作りませんでした",
