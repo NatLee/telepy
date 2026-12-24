@@ -137,6 +137,9 @@ struct Terminal {
     seen: Arc<Mutex<Vec<u8>>>,
     /// 讀主控端的執行緒（它握著主控端的另一份），與叫它停的旗子。/ The thread reading the master (it holds another copy of it), and the flag that stops it.
     reading: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
+    /// 立起來時，選單的第一個畫面一開始出現就不再讀：緩衝區滿了，telepy 就停在寫到一半的地方。
+    /// While set, nothing more is read once the menu's first frame has begun: the buffer fills, and telepy stands still half way through writing it.
+    hold: Arc<AtomicBool>,
     home: Option<tempfile::TempDir>,
 }
 
@@ -154,6 +157,11 @@ impl Drop for Terminal {
             let _ = thread.join();
         }
     }
+}
+
+/// 選單畫了幾次：每個畫面都以藏起游標開頭。/ How many times the menu was drawn: every frame begins by hiding the cursor.
+fn frames(seen: &[u8]) -> usize {
+    seen.windows(6).filter(|w| w == b"\x1b[?25l").count()
 }
 
 fn window(cols: u16, rows: u16) -> libc::winsize {
@@ -205,6 +213,8 @@ impl Terminal {
         let (mut from, to) = (master.try_clone().unwrap(), seen.clone());
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
+        let hold = Arc::new(AtomicBool::new(false));
+        let held = hold.clone();
         // 有東西才讀，每隔一下看一次要不要停：卡在 read 裡的話，這份主控端就關不掉（`hang_up`）。
         // Reads only when there is something, and looks now and then whether to stop: stuck in `read`, this copy of the master could never be closed (`hang_up`).
         let thread = std::thread::spawn(move || {
@@ -214,13 +224,17 @@ impl Terminal {
                 if unsafe { libc::poll(&mut fd, 1, 20) } <= 0 {
                     continue;
                 }
+                if held.load(Ordering::Relaxed) && frames(&to.lock().unwrap()) > 0 {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
                 match from.read(&mut buf) {
                     Ok(n @ 1..) => to.lock().unwrap().extend_from_slice(&buf[..n]),
                     _ => break,
                 }
             }
         });
-        Self { master: Some(master), slave, child, seen, reading: Some((stop, thread)), home: Some(home) }
+        Self { master: Some(master), slave, child, seen, reading: Some((stop, thread)), hold, home: Some(home) }
     }
 
     fn text(&self) -> String {
@@ -1176,6 +1190,31 @@ fn a_resize_redraws_it_to_fit() {
     t.press("\r");
     let (_, all) = t.end();
     assert!(strip(all.rsplit(CLOSE).next().unwrap()).starts_with("→ telepy ssh box@pi\r\n"), "{all:?}");
+}
+
+/// 第一個畫面還沒寫完時改了視窗：也算數，畫完就照新的大小重畫，不用等按鍵。畫面大到塞不進 macOS 終端機的緩衝區，
+/// 所以 `hold` 讓 telepy 停在寫到一半的地方（Linux 的緩衝區大得多，那裡不一定停得住）。
+/// The window changed while the very first frame was still being written: it counts, and the menu is drawn again for the
+/// new size without waiting for a key. The frame is too big for a macOS terminal's buffer, so `hold` keeps telepy half
+/// way through writing it (Linux buffers far more, and may not hold it there).
+#[test]
+fn a_resize_during_the_first_frame_counts() {
+    let many = (1..=150).map(|id| tunnel(id, &format!("device-{id:03}-{}", "x".repeat(60)), "online")).collect();
+    let t = Terminal::open(&server(many, Duration::ZERO), &["ssh"], &[]);
+    t.hold.store(true, Ordering::Relaxed);
+    let resize = |cols, rows| assert_eq!(unsafe { libc::ioctl(t.master.as_ref().unwrap().as_raw_fd(), libc::TIOCSWINSZ as _, &window(cols, rows)) }, 0);
+    let drawn = |times| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while frames(&t.seen.lock().unwrap()) < times {
+            assert!(Instant::now() < end, "not drawn {times} time(s)");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    resize(200, 140);
+    drawn(1);
+    resize(30, 6);
+    t.hold.store(false, Ordering::Relaxed);
+    drawn(2);
 }
 
 #[test]

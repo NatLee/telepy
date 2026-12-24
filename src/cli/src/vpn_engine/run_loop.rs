@@ -19,6 +19,60 @@ const IDLE: Duration = Duration::from_secs(7 * 24 * 3600);
 /// on screen while stopping, kept until the runtime is closed too.
 pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (usize, vpn::Ceiling), closing: &mut Option<crate::ui::Spinner>) -> Result<Result<()>> {
     rt.block_on(async move {
+        // 動這台電腦的網路之前就開始聽：起來的途中按的 Ctrl-C 會留在 `sig_rx`，迴圈一開始就看到。以前到「VPN up」印完才聽，
+        // 在那之前按的不是白按，就是把引擎直接結束，留下收到一半的路由。
+        // Listened to before this computer's network is touched: a Ctrl-C pressed while coming up waits in `sig_rx` and the
+        // loop sees it first thing. This used to begin after "VPN up" was printed; a press before that was either lost or
+        // ended the engine at once, with its routes half in.
+        // 關掉終端機（SIGHUP）、SIGTERM；Windows：關掉視窗、Ctrl+Break（關視窗後系統只給幾秒，路由會跟著網卡一起消失）。
+        // 服務或藏起來的程序沒有主控台，沒有人會按 Ctrl-C：那裡靠 `stop`，註冊不到訊號也不算錯。
+        // A closed terminal (SIGHUP), SIGTERM; on Windows a closed window or Ctrl+Break (the system allows a few seconds
+        // after a closed window; the routes go with the adapter anyway). A service or a hidden process has no console
+        // and nobody to press Ctrl-C: `stop` ends it there, and a signal that can't be registered is not an error.
+        #[cfg(windows)]
+        let console = o.stop.is_none();
+        let (sig_tx, mut sig_rx) = mpsc::channel::<()>(1);
+        #[cfg(unix)]
+        // Ctrl-C（SIGINT）也在這裡註冊一次、一直聽著。不能放在下面的 select 裡每圈重新聽：流量大時 Ctrl-C 跟封包
+        // 同時到，select 先挑到封包那一支，聽 Ctrl-C 的那個就被丟掉，按了等於沒按。
+        // Ctrl-C (SIGINT) is registered here once and listened to for good. Never inside the select below, which would
+        // listen anew every round: under load a Ctrl-C arriving together with a packet was dropped whenever the select
+        // picked the packet's branch first, so the key press did nothing.
+        for kind in [tokio::signal::unix::SignalKind::interrupt(), tokio::signal::unix::SignalKind::terminate(), tokio::signal::unix::SignalKind::hangup()] {
+            let Ok(mut sig) = tokio::signal::unix::signal(kind) else { continue };
+            let tx = sig_tx.clone();
+            tokio::spawn(async move {
+                sig.recv().await;
+                let _ = tx.send(()).await;
+            });
+        }
+        #[cfg(windows)]
+        if console {
+            if let Ok(mut sig) = tokio::signal::windows::ctrl_c() {
+                let tx = sig_tx.clone();
+                tokio::spawn(async move {
+                    // 一直聽著：沒有人聽的時候再按一次，Windows 就直接把程式結束，路由收到一半。
+                    // Listened to for good: a press nobody listens for ends the program on Windows, half way through the clean-up.
+                    while sig.recv().await.is_some() {
+                        let _ = tx.send(()).await;
+                    }
+                });
+            }
+            if let Ok(mut sig) = tokio::signal::windows::ctrl_close() {
+                let tx = sig_tx.clone();
+                tokio::spawn(async move {
+                    sig.recv().await;
+                    let _ = tx.send(()).await;
+                });
+            }
+            if let Ok(mut sig) = tokio::signal::windows::ctrl_break() {
+                let tx = sig_tx.clone();
+                tokio::spawn(async move {
+                    sig.recv().await;
+                    let _ = tx.send(()).await;
+                });
+            }
+        }
         // Windows：不給對端位址——tun-rs 在那裡會把它當成「預設閘道」加一條 0.0.0.0/0，只導一個網段的 VPN 也會搶走全部流量。
         // 198.18.0.2 本來就在這張網卡的 /30 裡，直接到得了。
         // Windows: no peer address — there tun-rs turns it into a default gateway (a 0.0.0.0/0 route), so a VPN for one
@@ -241,55 +295,6 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
         cfg.with_tcp_config(tcp);
         let mut stack = IpStack::new(cfg, Packets { rx: from_dev, tx: to_dev });
 
-        // 關掉終端機（SIGHUP）、SIGTERM；Windows：關掉視窗、Ctrl+Break（關視窗後系統只給幾秒，路由會跟著網卡一起消失）。
-        // 服務或藏起來的程序沒有主控台，沒有人會按 Ctrl-C：那裡靠 `stop`，註冊不到訊號也不算錯。
-        // A closed terminal (SIGHUP), SIGTERM; on Windows a closed window or Ctrl+Break (the system allows a few seconds
-        // after a closed window; the routes go with the adapter anyway). A service or a hidden process has no console
-        // and nobody to press Ctrl-C: `stop` ends it there, and a signal that can't be registered is not an error.
-        #[cfg(windows)]
-        let console = o.stop.is_none();
-        let (sig_tx, mut sig_rx) = mpsc::channel::<()>(1);
-        #[cfg(unix)]
-        // Ctrl-C（SIGINT）也在這裡註冊一次、一直聽著。不能放在下面的 select 裡每圈重新聽：流量大時 Ctrl-C 跟封包
-        // 同時到，select 先挑到封包那一支，聽 Ctrl-C 的那個就被丟掉，按了等於沒按。
-        // Ctrl-C (SIGINT) is registered here once and listened to for good. Never inside the select below, which would
-        // listen anew every round: under load a Ctrl-C arriving together with a packet was dropped whenever the select
-        // picked the packet's branch first, so the key press did nothing.
-        for kind in [tokio::signal::unix::SignalKind::interrupt(), tokio::signal::unix::SignalKind::terminate(), tokio::signal::unix::SignalKind::hangup()] {
-            let Ok(mut sig) = tokio::signal::unix::signal(kind) else { continue };
-            let tx = sig_tx.clone();
-            tokio::spawn(async move {
-                sig.recv().await;
-                let _ = tx.send(()).await;
-            });
-        }
-        #[cfg(windows)]
-        if console {
-            if let Ok(mut sig) = tokio::signal::windows::ctrl_c() {
-                let tx = sig_tx.clone();
-                tokio::spawn(async move {
-                    // 一直聽著：沒有人聽的時候再按一次，Windows 就直接把程式結束，路由收到一半。
-                    // Listened to for good: a press nobody listens for ends the program on Windows, half way through the clean-up.
-                    while sig.recv().await.is_some() {
-                        let _ = tx.send(()).await;
-                    }
-                });
-            }
-            if let Ok(mut sig) = tokio::signal::windows::ctrl_close() {
-                let tx = sig_tx.clone();
-                tokio::spawn(async move {
-                    sig.recv().await;
-                    let _ = tx.send(()).await;
-                });
-            }
-            if let Ok(mut sig) = tokio::signal::windows::ctrl_break() {
-                let tx = sig_tx.clone();
-                tokio::spawn(async move {
-                    sig.recv().await;
-                    let _ = tx.send(()).await;
-                });
-            }
-        }
         // 另一個程序裡的 `telepy vpn` 說收工後，最多晚這麼久才發現。/ How late a stop said by the `telepy vpn` in another process is noticed, at most.
         let mut watch = tokio::time::interval(Duration::from_millis(200));
         // 例外路由的維護（另一條執行緒：查名稱、跑指令會卡住）：有人連進來就加、定期重查 Telepy 伺服器的位址、
@@ -364,7 +369,9 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
                 _ = watch.tick() => {
                     // `vpn_ended`：同一個程序裡顧 SSH 的那一邊說「這條連線在 Telepy 被結束了」（另一個程序時由 `stop` 或關掉的管子傳過來）。
                     // `vpn_ended`: the side keeping SSH up, in this same process, says the connection was ended in Telepy (from another process it arrives as `stop` or the closed pipe).
-                    if o.owner.is_some_and(|pid| !alive(pid)) || o.stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst)) || crate::vpn_ended() {
+                    // `vpn_stopping`：同一個程序裡（只有這時沒有 `stop`），引擎開始聽之前按的 Ctrl-C 由 `telepy vpn` 記著。服務是同一個程序跑很多次，那個記號是上一次的，不看。
+                    // `vpn_stopping`: in this same process (the only case without a `stop`), a Ctrl-C from before the engine listened is remembered by `telepy vpn`. A service runs many times in one process, where that mark is the last run's: not looked at.
+                    if o.owner.is_some_and(|pid| !alive(pid)) || o.stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst)) || crate::vpn_ended() || (o.stop.is_none() && crate::vpn_stopping()) {
                         break Ok(());
                     }
                 }
