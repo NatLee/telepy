@@ -291,6 +291,10 @@
     "ja": "待つのをやめました。追加コマンド {id} は取り消していません。{0}まで使えます。",
     "zh-TW": "已停止等待。加入指令 {id} 沒有取消；它在 {0}以前都能用。"
   },
+  "Stopped waiting. Telepy goes on by itself and deletes {who}, unless its look at the device breaks off.": {
+    "ja": "待つのをやめました。Telepy はこのまま続けて {who} を削除します（デバイスの確認が途中で切れた場合は削除しません）。",
+    "zh-TW": "不等了。Telepy 會自己繼續，把 {who} 刪掉；只有查看裝置時中斷了才不會刪。"
+  },
   "Stopped waiting. Telepy goes on running the rejoin on the device ({id}).": {
     "ja": "待つのをやめました。Telepy はデバイスでの再追加を続けます（{id}）。",
     "zh-TW": "已停止等待。Telepy 會繼續在裝置上執行重新加入（{id}）。"
@@ -411,9 +415,13 @@
     "ja": "これは追加コマンドの使い捨てトークンで、id ではありません。telepy join が表示した id（または Web ページにあるもの）を使ってください。トークンは人に見せないでください。共有してしまった場合はコマンドを取り消してください。",
     "zh-TW": "這是加入指令的一次性 token，不是它的 id：請用 telepy join 印出的 id（或網頁上的那個）。token 不要給別人；如果已經分享出去，就取消這個指令。"
   },
-  "The connection was cut ({0}); the delete goes on at Telepy. Waiting for {name} to leave the list…": {
-    "ja": "接続が切れました（{0}）。削除は Telepy 側で続いています。{name} が一覧から消えるのを待っています…",
-    "zh-TW": "連線被切斷了（{0}）；刪除在 Telepy 上繼續進行。等 {name} 從清單上消失…"
+  "The connection was cut ({why}); Telepy goes on by itself. Waiting for {name} to leave the list…": {
+    "ja": "接続が切れました（{why}）。Telepy 側はそのまま続きます。{name} が一覧から消えるのを待っています…",
+    "zh-TW": "連線被切斷了（{why}）；Telepy 會自己繼續。等 {name} 從清單上消失…"
+  },
+  "The connection was cut ({why}); the delete goes on at Telepy. Waiting for {name} to leave the list…": {
+    "ja": "接続が切れました（{why}）。削除は Telepy 側で続いています。{name} が一覧から消えるのを待っています…",
+    "zh-TW": "連線被切斷了（{why}）；刪除在 Telepy 上繼續進行。等 {name} 從清單上消失…"
   },
   "The device had registered already; see how it ends with: telepy join wait {id}": {
     "ja": "デバイスはすでに登録されていました。結果はこれで確認できます：telepy join wait {id}",
@@ -930,6 +938,10 @@
   "{name} (#{id}, port {port}), offline": {
     "ja": "{name}（#{id}、ポート {port}）、オフライン",
     "zh-TW": "{name}（#{id}，port {port}），離線"
+  },
+  "{name} is still listed after {0} s: Telepy deletes nothing when its look at the device breaks off, and may have stopped there. Look at it in the Telepy web app, or try again: telepy rm {raw}": {
+    "ja": "{0} 秒たっても {name} が一覧に残っています。デバイスの確認が途中で切れると Telepy は何も削除しないので、そこで止まったのかもしれません。Telepy の Web アプリで確認するか、もう一度試してください: telepy rm {raw}",
+    "zh-TW": "過了 {0} 秒，{name} 還在清單上：查看裝置時中斷了，Telepy 就不會刪，可能停在那裡了。請到 Telepy 網頁上看看，或再試一次：telepy rm {raw}"
   },
   "{name} is still listed after {0} s: look at it in the Telepy web app (a delete may still be running there).": {
     "ja": "{0} 秒たっても {name} が一覧に残っています。Telepy の Web アプリで確認してください（削除がまだ続いているかもしれません）。",

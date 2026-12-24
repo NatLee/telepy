@@ -107,6 +107,10 @@ async fn survey_rename_and_delete_follow_the_install_id() {
     let r = lab.app.get(&format!("/api/reverse/server/{id}/device-install"), Some(&bob.token)).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.text);
 
+    // 記得的平台是錯的（上次探到是 Windows，後來換了一台）：先試的 PowerShell 沒有回答，照舊問它是什麼。
+    // A platform remembered wrongly (it was Windows last time, and another machine is there now): the PowerShell tried first
+    // does not answer, and the device is asked what it is, as before.
+    telepy_server::db::device_keys::platform_remember(&lab.app.state.db, id, true).await.unwrap();
     // 盤點：看到舊迴圈、正在跑的 ssh；別台伺服器的腳本不在裡面。/ Survey: the old loop and the ssh, not the other server's script.
     let r = lab.app.post(&format!("/api/reverse/server/{id}/device-install/survey"), Some(&alice.token), serde_json::json!({})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);

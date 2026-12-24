@@ -237,12 +237,21 @@ fn doing(name: &str, active: &[String], quiet: bool) -> String {
 /// 刪除走到哪了：Ctrl+C 時說的話看它。/ How far the delete got: what Ctrl+C says depends on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reached {
-    /// 在伺服器上跑，停不下來。/ Running on the server; it cannot be called off.
+    /// 還在看裝置：看到一半斷了，伺服器就停下來不刪。/ Still looking at the device: should that break off, the server stops without deleting.
+    Looking,
+    /// 一定會刪，停不下來。/ Certain to be deleted; it cannot be called off.
     UnderWay,
     /// 伺服器停下來沒有刪，正在問要不要照刪。/ The server stopped without deleting, and the person is being asked.
     Kept,
     /// 從 Telepy 刪掉了。/ Deleted from Telepy.
     Gone,
+}
+
+/// 這一步說明刪除一定會做下去嗎：伺服器只在步驟 `service` 看不成裝置時停下來，別的步驟開始了、或那一步有別的結果，就不會停了。純函式。
+/// Does this step mean the delete is certain to go on? The server stops only when step `service` could not look at the
+/// device; once another step begins, or that one ends in any other way, it does not stop. Pure.
+fn goes_on(st: &Value) -> bool {
+    s(st, "step") != "service" || (s(st, "state") != "active" && s(st, "reason") != LOOK_FAILED)
 }
 
 /// 沒有刪，還在。/ Not deleted, still there.
@@ -270,7 +279,7 @@ impl Live {
     /// Start drawing, and take Ctrl+C over: the delete cannot be called off on the server, and leaving has to say so
     /// rather than let anyone think it was cancelled.
     fn start(name: &str, raw: &str, quiet: bool, asks: bool) -> Live {
-        let reached = std::sync::Arc::new(std::sync::Mutex::new(Reached::UnderWay));
+        let reached = std::sync::Arc::new(std::sync::Mutex::new(if asks { Reached::Looking } else { Reached::UnderWay }));
         let (now, who, raw) = (reached.clone(), name.to_string(), raw.to_string());
         crate::signals::watch(move |stop| {
             let reached = *now.locked();
@@ -288,6 +297,10 @@ impl Live {
                         // 游標還在問題那一行。/ The cursor is still on the question's line.
                         eprintln!();
                         still_there(&who, &raw);
+                    }
+                    Reached::Looking => {
+                        ui::say(ui::Mark::Off, &tr!("Stopped waiting. Telepy goes on by itself and deletes {who}, unless its look at the device breaks off."));
+                        ui::hint(ts!("See whether it is gone: telepy ls"));
                     }
                     Reached::UnderWay => {
                         ui::say(ui::Mark::Off, &tr!("Stopped waiting. A delete that has begun goes on at Telepy: {who} is still being deleted."));
@@ -323,6 +336,12 @@ impl Live {
     /// 伺服器說的一步：開始了就換那一行，結束了就印出來。/ A step as the server tells it: one that starts changes the
     /// line, one that ends is printed.
     fn step(&mut self, st: &Value) {
+        if goes_on(st) {
+            let mut reached = self.reached.locked();
+            if *reached == Reached::Looking {
+                *reached = Reached::UnderWay;
+            }
+        }
         let (id, state) = (s(st, "step").to_string(), s(st, "state"));
         self.active.retain(|a| *a != id);
         if state == "active" {
@@ -491,12 +510,15 @@ pub(crate) fn rm_cmd(mut api: Api, a: RmArgs) -> Result<i32> {
         // 被拒絕（403、404、409…）就是沒刪；根本沒送到（連不上、查不到名稱）也是。/ A refusal (403, 404, 409…) means
         // nothing was deleted, and so does a request that never arrived (nothing listening, no such name).
         Err(e) if !may_be_running(&e) => return Err(explained(e, &api)),
-        // 送出之後連線斷了，或前面的代理等不及：刪除在伺服器上照樣跑完，等通道從清單消失。/ The connection dropped after
-        // the request went out, or a proxy in front gave up: the delete still runs to its end on the server, so wait for
-        // the tunnel to leave the list.
+        // 送出之後連線斷了，或前面的代理等不及：伺服器照樣做下去，等通道從清單消失。還在看裝置的話，它也可能停下來不刪：
+        // 不說「一定會刪」。/ The connection dropped after the request went out, or a proxy in front gave up: the server
+        // goes on all the same, so wait for the tunnel to leave the list. While it was still looking at the device it may
+        // also stop without deleting, so nothing says that it certainly deletes.
         Err(e) => {
             live.line = None;
-            ui::say(ui::Mark::Warn, &tr!("The connection was cut ({}); the delete goes on at Telepy. Waiting for {name} to leave the list…", format!("{e:#}").lines().next().unwrap_or_default()));
+            let looking = *live.reached.locked() == Reached::Looking;
+            let why = format!("{e:#}").lines().next().unwrap_or_default().to_string();
+            ui::say(ui::Mark::Warn, &if looking { tr!("The connection was cut ({why}); Telepy goes on by itself. Waiting for {name} to leave the list…") } else { tr!("The connection was cut ({why}); the delete goes on at Telepy. Waiting for {name} to leave the list…") });
             match ui::wait(&tr!("Waiting for {name} to be gone"), || gone(&api, id)) {
                 Gone::Yes => {}
                 // `--revoke-apps` 撤掉的可能就是這次登入：走到那一步表示資料已經刪了。/ `--revoke-apps` may have
@@ -505,6 +527,7 @@ pub(crate) fn rm_cmd(mut api: Api, a: RmArgs) -> Result<i32> {
                     ui::say_out(ui::Mark::Ok, &tr!("This sign-in no longer works, which is what --revoke-apps does once {name} is deleted. Sign in again to see the list: telepy login {}", api.server));
                     return Ok(0);
                 }
+                Gone::No if looking => bail!(tr!("{name} is still listed after {} s: Telepy deletes nothing when its look at the device breaks off, and may have stopped there. Look at it in the Telepy web app, or try again: telepy rm {raw}", GONE_WAIT.as_secs())),
                 Gone::No => bail!(tr!("{name} is still listed after {} s: look at it in the Telepy web app (a delete may still be running there).", GONE_WAIT.as_secs())),
             }
             json!({ "deleted": true, "steps": [] })
@@ -607,6 +630,15 @@ mod tests {
             assert_eq!(unseen(&http(status, json!({ "code": code, "accounts": accounts }))), None, "{status} {code}");
         }
         assert_eq!(unseen(&anyhow!("no route")), None);
+    }
+
+    /// 還在看裝置時不說「一定會刪」：看不成的話伺服器會停下來。/ While the device is still being looked at nothing says that
+    /// the delete is certain: the server stops when the look breaks off.
+    #[test]
+    fn a_delete_is_certain_once_the_look_is_over() {
+        for (step, state, reason, certain) in [("service", "active", "", false), ("service", "failed", LOOK_FAILED, false), ("service", "warn", "not_found", true), ("service", "done", "", true), ("service", "skipped", "offline", true), ("keys", "active", "", true), ("telepy", "done", "", true)] {
+            assert_eq!(goes_on(&json!({ "step": step, "state": state, "reason": reason })), certain, "{step} {state} {reason}");
+        }
     }
 
     /// 刪除前給人看的：每一行只在有東西時出現；裝置那一行照「連著 / 離線 / 不動裝置」說不同的話。

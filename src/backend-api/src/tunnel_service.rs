@@ -510,11 +510,15 @@ impl Ran {
     }
 }
 
+/// Windows 只有換連線方式會 relabel（有新的安裝代號才行，改名不做）。沒有新代號就不動，免得變成刪除。
+/// On Windows only a switch relabels (it needs the new install id; renaming is not done). Without one nothing is run, or
+/// it would be a delete.
+fn not_on_windows(mode: Mode, ctx: &Context) -> bool {
+    mode == Mode::Relabel && (ctx.install_id.is_none() || ctx.old_install.is_none())
+}
+
 async fn run_on(conn: &DeviceConn, tunnel: &Tunnel, account: &str, platform: Platform, (mode, ctx): (Mode, &Context)) -> Ran {
-    // Windows 只有換連線方式會 relabel（有新的安裝代號才行，改名不做）。沒有新代號就不動，免得變成刪除。
-    // On Windows only a switch relabels (it needs the new install id; renaming is not done). Without one nothing is
-    // run, or it would be a delete.
-    if platform == Platform::Windows && mode == Mode::Relabel && (ctx.install_id.is_none() || ctx.old_install.is_none()) {
+    if platform == Platform::Windows && not_on_windows(mode, ctx) {
         return Ran { items: vec![Item { kind: "note".into(), what: "windows".into(), detail: "renaming is not done on Windows".into() }], error: None, interrupted: false, answered: true };
     }
     let script = render(platform, tunnel, mode, ctx);
@@ -565,7 +569,9 @@ async fn run_on(conn: &DeviceConn, tunnel: &Tunnel, account: &str, platform: Pla
 /// each, about a second for PowerShell): its script runs at once, and only when not one line comes back is the device
 /// asked what it is, as before.
 async fn run_on_any(conn: &DeviceConn, tunnel: &Tunnel, account: &str, windows: bool, what: (Mode, &Context)) -> (Option<(Platform, String)>, Ran) {
-    let first = if windows { Some(run_on(conn, tunnel, account, Platform::Windows, what).await) } else { None };
+    // 沒有東西要在 Windows 上跑的話，跑了也證明不了那裡是 Windows：照舊問。/ With nothing to run on Windows, running it would
+    // not prove that this is one: ask, as before.
+    let first = if windows && !not_on_windows(what.0, what.1) { Some(run_on(conn, tunnel, account, Platform::Windows, what).await) } else { None };
     let first = match first {
         Some(ran) if ran.answered => return (Some((Platform::Windows, "Windows".to_string())), ran),
         other => other,
@@ -575,9 +581,10 @@ async fn run_on_any(conn: &DeviceConn, tunnel: &Tunnel, account: &str, windows: 
             let ran = run_on(conn, tunnel, account, platform, what).await;
             (Some((platform, os)), ran)
         }
-        // 第一次有出錯的話，它說得更清楚（例如 PowerShell 被那台的規則擋下）。/ What went wrong the first time says more (say,
-        // PowerShell blocked by a rule of that machine).
-        Ok(None) => (None, first.unwrap_or_else(|| Ran::nothing("unsupported shell (neither POSIX sh nor PowerShell answered)".to_string(), false))),
+        // 第一次有出錯的話，它說得更清楚（例如 PowerShell 被那台的規則擋下）；裝置剛剛回答了，就不是「斷了」，再試也一樣。
+        // What went wrong the first time says more (say, PowerShell blocked by a rule of that machine); the device has just
+        // answered, so the look did not break off and another try would end the same.
+        Ok(None) => (None, first.map_or_else(|| Ran::nothing("unsupported shell (neither POSIX sh nor PowerShell answered)".to_string(), false), |ran| Ran { interrupted: false, ..ran })),
         Err(why) => (None, Ran::nothing(why.to_string(), true)),
     }
 }

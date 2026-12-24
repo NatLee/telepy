@@ -34,6 +34,10 @@ if sys.argv[1] == "--inside":
     before = console_mode()
     code = subprocess.call(sys.argv[2:])
     print(f"\nexit={code} mode={'kept' if console_mode() == before else f'{before} became {console_mode()}'}", flush=True)
+    # 印完先不走：pywinpty 一看到程式結束、管子剛好是空的就不再讀，ConPTY 還沒畫出來的最後一行就不見了（130 次裡 2 次）。
+    # Not gone at once: pywinpty stops reading when the program has ended and the pipe is empty at that moment, and the
+    # last line, not yet drawn by ConPTY, is lost (2 times in 130).
+    time.sleep(5)
     sys.exit(0)
 
 import pyte

@@ -105,6 +105,10 @@ fn asked(tunnels: Vec<Value>, slow: Duration) -> (String, Arc<Mutex<Vec<String>>
                     ("200 OK", json!({}))
                 } else if path == "/api/reverse/server/1/delete-check" {
                     ("200 OK", json!({ "tunnel": { "id": 1, "name": "box", "reverse_port": 7001 }, "online": true, "accounts": ["pi"] }))
+                } else if path == "/api/reverse/server/2/delete-check" {
+                    ("200 OK", json!({ "tunnel": { "id": 2, "name": "nas", "reverse_port": 7002 }, "online": true, "accounts": ["pi"] }))
+                } else if path.starts_with("/api/reverse/server/keys/2?") {
+                    return delete_cut(&mut stream);
                 } else if path.starts_with("/api/reverse/server/keys/1?") {
                     return delete_unseen(&mut stream, path.contains("stop_when_unseen=true"));
                 } else {
@@ -126,6 +130,13 @@ fn delete_unseen(stream: &mut std::net::TcpStream, asks: bool) {
     let end = if asks { json!({ "status": 409, "body": { "error": "not deleted", "code": "device_not_seen", "accounts": accounts } }) } else { json!({ "status": 200, "body": { "deleted": true, "steps": [] } }) };
     said.push_str(&format!("event: result\ndata: {end}\n\n"));
     let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{said}");
+}
+
+/// 刪 `nas`：還在看裝置的時候，連線過兩秒就斷了。/ Deleting `nas`: the connection goes after two seconds, the device still being looked at.
+fn delete_cut(stream: &mut std::net::TcpStream) {
+    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: step\ndata: {}\n\n", json!({ "step": "service", "state": "active" }));
+    let _ = stream.flush();
+    std::thread::sleep(Duration::from_secs(2));
 }
 
 fn devices() -> String {
@@ -973,6 +984,31 @@ fn a_delete_that_could_not_look_asks_before_it_goes_on() {
                 assert!(all.contains("so the tunnel is not deleted yet:") && all.contains("pi: the connection to the device dropped") && all.contains(says) && !all.contains("still being deleted"), "{key:?}: {all}");
                 // 問題裡說過了，那一步不先印；照刪的那一次才印。/ The question says it, so the step is not printed first; the delete that goes on prints it.
                 assert_eq!(all.matches("device service: failed (the look at the device broke off)").count(), deletes - 1, "{key:?}: {all}");
+            });
+        }
+    });
+}
+
+/// 還在看裝置的時候離開、或連線斷了：伺服器還可能停下來不刪，所以不說「還在刪除中」。
+/// Leaving, or a cut connection, while the device is still being looked at: the server may yet stop without deleting, so
+/// nothing says that it is being deleted.
+#[test]
+fn a_delete_left_during_the_look_is_not_called_certain() {
+    std::thread::scope(|scope| {
+        for (key, code, says) in [(Some("\x03"), 130, "Telepy goes on by itself and deletes nas, unless its look at the device breaks off."), (None, 0, "Telepy goes on by itself. Waiting for nas to leave the list")] {
+            scope.spawn(move || {
+                let (url, _) = asked(vec![tunnel(2, "nas", "online")], Duration::ZERO);
+                let mut t = Terminal::open(&url, &["rm", "nas"], &[]);
+                t.wait_for("Type the tunnel's name (nas)");
+                t.press("nas\r");
+                t.wait_for("Taking the service off nas");
+                if let Some(key) = key {
+                    t.press(key);
+                }
+                let (status, all) = t.end();
+                let all = strip(&all).split_whitespace().collect::<Vec<_>>().join(" ");
+                assert_eq!(status.code(), Some(code), "{key:?}: {all}");
+                assert!(all.contains(says) && !all.contains("still being deleted") && !all.contains("the delete goes on"), "{key:?}: {all}");
             });
         }
     });
