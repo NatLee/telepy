@@ -384,7 +384,7 @@ pub(crate) fn run_here(api: &Api, name: Option<&str>, via: &str, asked: Asked, r
     // of its own and only the script gets the Ctrl+C: its exit code tells.
     let interrupted = held.stopped() || matches!(ended, Ok(Ended { interrupted: true, .. }));
     match ended {
-        Ok(Ended { code: Some(0), .. }) if !interrupted => return wait_for(api, &id, Some(t)),
+        Ok(Ended { code: Some(0), .. }) if !interrupted => return wait_for(api, &id, Some(t), JoinedOn::ThisComputer),
         Ok(_) => {}
         // 腳本根本沒跑起來。/ The script never ran.
         Err(e) => {
@@ -408,7 +408,7 @@ pub(crate) fn run_here(api: &Api, name: Option<&str>, via: &str, asked: Asked, r
     match left {
         // 腳本等不下去了，但驗證要有人繼續查才會往前。/ The script gave up waiting, but the check only moves on while
         // someone keeps asking.
-        Left::Joined | Left::Checking => wait_for(api, &id, Some(t)),
+        Left::Joined | Left::Checking => wait_for(api, &id, Some(t), JoinedOn::ThisComputer),
         Left::Out(what) => Err(anyhow!(tr!("The join script stopped; its reason is above. {what}"))),
     }
 }

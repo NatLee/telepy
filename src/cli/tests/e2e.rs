@@ -7,6 +7,8 @@
 #[path = "../../backend-api/tests/common/mod.rs"]
 #[allow(unused_imports, clippy::all)]
 mod common;
+#[cfg(unix)]
+mod rig;
 
 use std::path::Path;
 
@@ -804,6 +806,61 @@ async fn ssh_explains_and_fixes_a_missing_key() {
     // --no-check：不問 Telepy（伺服器太舊時的樣子）。/ --no-check skips it (what an older server looks like).
     let o = telepy(h, &[&ssh[..2], &["--no-check"], &ssh[2..]].concat()).await;
     assert!(o.code == 0 && o.stdout.contains("in-pi"), "{}", o.stderr);
+}
+
+/// 沒有金鑰的電腦在終端機上 `telepy ssh`，對真的 Telepy 與真的裝置：答一次好，ssh-keygen 做一把，網頁那邊加好（這裡用 API
+/// 代替按下去），它就自己把金鑰放上裝置的那個帳號、等 Telepy 裝好、連進去。沒有第二個問題，也不必再跑一次。
+/// `telepy ssh` on a terminal from a computer without a key, against the real Telepy and a real device: one yes,
+/// ssh-keygen makes a key, the web adds it (the API here, in place of the click), and telepy puts it on the device for
+/// that account, waits for Telepy to install it and gets in. No second question, and nothing to run again.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_key_goes_all_the_way_in_after_one_yes() {
+    let Some(lab) = Lab::start().await else { return };
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    tokio::spawn(telepy_server::device_keys::run(lab.app.state.clone()));
+    let carol = lab.user("carol").await;
+    let m = lab.machine_with("box", &[("pi", &[&lab.service])], MachineOpts { shell: true, ..Default::default() }).await;
+    m.account_home("pi");
+    let dev = lab.device(&carol, "box", &m).await;
+    lab.username(&carol, &dev, "pi").await;
+    let expires = chrono_like((std::time::SystemTime::now() + std::time::Duration::from_secs(30 * 86_400)).duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
+    let r = lab.app.post("/api/auth/tokens", Some(&carol.token), json!({"name": "laptop cli", "scopes": ["tunnels:read", "ssh:exec"], "expires_at": expires})).await;
+    assert_eq!(r.status.as_u16(), 201, "{}", r.text);
+    let base = lab.ws_base().await.replace("ws://", "http://");
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    assert_eq!(telepy(h, &["login", &base, "--token", r.json["secret"].as_str().unwrap()]).await.code, 0);
+    // OpenSSH 展開 `~` 用的是帳號的家目錄、不是 $HOME，所以金鑰檔明寫：就是 ssh-keygen 等一下會做出來的那一個。
+    // OpenSSH expands `~` from the account's home, not $HOME, so the key file is named: the very one ssh-keygen is about to make.
+    let key_file = h.join(".ssh").join("id_ed25519");
+    let args = ["ssh", "box@pi", "-i", key_file.to_str().unwrap(), "--via", "ssh", "--ssh-opt", "-o BatchMode=yes", "--", "echo", "in-$USER"];
+    let command = telepy_command(h, &args, &[("TERM", "xterm-256color"), ("TELEPY_NO_BROWSER", "1")]);
+    let mut screen = rig::Terminal::open(rig::around(&command), rig::window(100, 24));
+    let question = tokio::task::block_in_place(|| {
+        screen.wait_for("[Y/n]");
+        let question = rig::strip(&screen.text());
+        screen.press("\r");
+        for asks in ["passphrase", "same passphrase"] {
+            screen.wait_for(asks);
+            screen.press("\r");
+        }
+        screen.wait_for("Waiting for you to add it");
+        question
+    });
+    assert!(question.contains("This computer has no SSH key") && question.contains("add it to Telepy and put it on box for pi now?"), "{question}");
+    let public = std::fs::read_to_string(key_file.with_extension("pub")).unwrap().trim().to_string();
+    let r = lab.app.post("/api/reverse/user/keys", Some(&carol.token), json!({"host_friendly_name": "carol-mac", "key": public})).await;
+    assert!(r.status.is_success(), "{}", r.text);
+    let (code, output) = tokio::task::block_in_place(|| screen.end());
+    let said = rig::strip(&output);
+    assert_eq!((code, said.matches("[Y/n]").count()), (0, 1), "one question, then in: {said}");
+    assert!(said.contains("Added \"carol-mac\" to Telepy.") && said.contains("\"carol-mac\" is installed on box for pi.") && said.contains("in-pi"), "{said}");
+    assert!(!said.contains("won't let your key") && !said.contains("Telepy hasn't put your key"), "what comes next is not a second refusal: {said}");
+    assert!(m.authorized_keys("pi").contains(public.split_whitespace().nth(1).unwrap()), "the key is in pi's authorized_keys");
 }
 
 /// 同時連兩台：ssh 讀它的設定與主機金鑰時，另一個 telepy 已經寫過自己的了，兩邊都還是連得上。

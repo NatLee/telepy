@@ -127,6 +127,10 @@
     "ja": "追跡する：telepy join wait {id}  ·  取り消す：telepy join cancel {id}",
     "zh-TW": "追蹤：telepy join wait {id}  ·  取消：telepy join cancel {id}"
   },
+  "From another computer: telepy ssh {name}": {
+    "ja": "別のコンピューターから接続：telepy ssh {name}",
+    "zh-TW": "從別台電腦連進來：telepy ssh {name}"
+  },
   "Getting the join script": {
     "ja": "追加スクリプトを取得しています",
     "zh-TW": "下載加入腳本"
