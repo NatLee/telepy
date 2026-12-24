@@ -15,10 +15,11 @@ import { Input } from "@/components/ui/input";
 import { Chip, Section } from "@/components/ui/section";
 import { Segmented } from "@/components/ui/segmented";
 import { SCOPE_META, ScopeCode } from "@/components/oauth/ConnectFlow";
+import { DANGER_TEXT } from "@/lib/apiTokens";
 import { scopeBeyond, whereNote } from "@/lib/scopeWhere";
 import type { ConsentInfo, ConsentScope, ConsentTunnel } from "@/hooks/useOAuthConsent";
 import { useI18n } from "@/lib/i18n";
-import { TUNNEL_SEARCH_FROM } from "@/lib/oauthFlow";
+import { TUNNEL_SEARCH_FROM, type StartingChoices } from "@/lib/oauthFlow";
 import { formatRelativeTime } from "@/lib/relativeTime";
 import type { TranslationKey } from "@/locales/en";
 import { cn } from "@/lib/utils";
@@ -110,6 +111,7 @@ export function ScopeChoices({
     warnBeyond,
     showWhere = true,
     copy,
+    had = [],
 }: {
     scopes: ConsentScope[];
     selected: string[];
@@ -131,17 +133,23 @@ export function ScopeChoices({
     /** 換掉某些 scope 的名稱與說明（通道 token 不屬於人，不能寫「你的通道」）。
      *  Other names and descriptions for some scopes (a tunnel token is nobody's, so "your tunnels" would be wrong). */
     copy?: Readonly<Record<string, { label: TranslationKey; description: TranslationKey }>>;
+    /** 現在就有、但每次都要自己勾的（重新登入時）：那一列說它現在有，不勾就沒了。
+     *  Held now but ticked by hand each time (signing in again): the row says so, and that it goes when left unticked. */
+    had?: readonly string[];
 }) {
     const { t } = useI18n();
     const foldable = scopes.length > SCOPE_DETAILS_UP_TO;
     const [details, setDetails] = React.useState(!foldable);
-    // 救不回來的權限：勾之前先問一次，答應了才勾上（取消不用問）。/ A permission that cannot be undone asks before it is
-    // ticked and is ticked only on a yes (unticking never asks).
-    const [asking, setAsking] = React.useState<string | null>(null);
+    // 後果特別重的權限：勾之前先問一次，各問各的，答應了才勾上（取消不用問）。/ A permission with heavy consequences asks
+    // before it is ticked, in its own words, and is ticked only on a yes (unticking never asks).
+    // `scope` 留到下一次問：視窗關掉的那一下字還在。/ `scope` stays until the next question, so the words don't vanish while the dialog closes.
+    const [asking, setAsking] = React.useState<{ scope: string; open: boolean }>({ scope: "", open: false });
     const toggle = (name: string, checked: boolean) => {
-        if (!checked && SCOPE_META[name]?.danger) setAsking(name);
+        if (!checked && DANGER_TEXT[name]) setAsking({ scope: name, open: true });
         else onToggle(name);
     };
+    const question = DANGER_TEXT[asking.scope];
+    const answered = () => setAsking((a) => ({ ...a, open: false }));
     const groups = [
         { changes: false, items: scopes.filter((s) => !SCOPE_META[s.name]?.changes) },
         { changes: true, items: scopes.filter((s) => SCOPE_META[s.name]?.changes) },
@@ -174,6 +182,7 @@ export function ScopeChoices({
                                         const description = text ? t(text.description) : s.description;
                                         const noteKey = showWhere ? whereNote(s.name) : null;
                                         const beyond = scopeBeyond(s.name) !== null;
+                                        const danger = DANGER_TEXT[s.name];
                                         const warn = warnBeyond !== undefined && beyond && checked;
                                         const note = noteKey ? { label: t(noteKey), detail: beyond && warnBeyond ? warnBeyond : undefined } : null;
                                         return (
@@ -190,7 +199,7 @@ export function ScopeChoices({
                                                     />
                                                     {Icon && (
                                                         <span className="shrink-0" title={note?.detail}>
-                                                            <Icon size={16} className={cn(details && description && "mt-0.5", meta?.danger && checked ? "text-destructive" : warn ? "text-warning" : checked ? "text-foreground" : "text-muted-foreground")} aria-hidden />
+                                                            <Icon size={16} className={cn(details && description && "mt-0.5", danger && checked ? "text-destructive" : warn ? "text-warning" : checked ? "text-foreground" : "text-muted-foreground")} aria-hidden />
                                                         </span>
                                                     )}
                                                     <span className="min-w-0 flex-1 text-sm">
@@ -198,11 +207,11 @@ export function ScopeChoices({
                                                         <span className="flex flex-wrap items-baseline gap-x-2">
                                                             <span className={cn(checked ? "text-foreground" : "text-muted-foreground line-through decoration-muted-foreground/50")}>{text ? t(text.label) : s.name}</span>
                                                             {fixed && <span className="text-xs text-muted-foreground">{t("oauth.scopeAlways")}</span>}
-                                                            {/* 救不回來的：勾不勾都標出來。/ What cannot be undone is marked, ticked or not. */}
-                                                            {meta?.danger && (
+                                                            {/* 後果特別重的：勾不勾都標出來。/ Heavy consequences are marked, ticked or not. */}
+                                                            {danger && (
                                                                 <span className={cn("inline-flex items-center gap-1 text-xs", checked ? "text-destructive" : "text-muted-foreground")} data-testid="scope-danger">
                                                                     <TriangleAlert size={12} className="shrink-0" aria-hidden />
-                                                                    {t("oauth.danger.note")}
+                                                                    {t(danger.note)}
                                                                 </span>
                                                             )}
                                                             {/* 在哪裡發生；往裝置以外的帶箭頭。/ Where it acts; past the device gets an arrow. */}
@@ -213,6 +222,13 @@ export function ScopeChoices({
                                                                 </span>
                                                             )}
                                                             {warn && note?.detail && <span className="sr-only">{note.detail}</span>}
+                                                            {/* 現在就有的：兩種說法疊在同一格，勾選時清單不會變高。/ Held now: both wordings share one cell, so ticking never changes the list's height. */}
+                                                            {had.includes(s.name) && (
+                                                                <span className="grid text-xs" data-testid="scope-held">
+                                                                    <span className={cn("col-start-1 row-start-1 text-warning", checked && "invisible")}>{t("oauth.scopeHeldGone")}</span>
+                                                                    <span className={cn("col-start-1 row-start-1 text-muted-foreground", !checked && "invisible")}>{t("oauth.scopeHeld")}</span>
+                                                                </span>
+                                                            )}
                                                             {/* 窄的時候代號接在附註後面。/ When narrow the code follows the note. */}
                                                             <ScopeCode scope={s.name} className="@sm:hidden" />
                                                         </span>
@@ -233,15 +249,15 @@ export function ScopeChoices({
             </Section>
             {/* 第二次確認：說清楚勾了會怎樣，答應了才勾上。/ The second check: what ticking it means, and it is ticked only on a yes. */}
             <ConfirmDialog
-                isOpen={asking !== null}
-                onClose={() => setAsking(null)}
+                isOpen={asking.open}
+                onClose={answered}
                 onConfirm={() => {
-                    if (asking) onToggle(asking);
-                    setAsking(null);
+                    onToggle(asking.scope);
+                    answered();
                 }}
-                title={t("oauth.danger.deleteTitle")}
-                message={t("oauth.danger.deleteBody")}
-                confirmText={t("oauth.danger.deleteConfirm")}
+                title={question ? t(question.title) : ""}
+                message={question ? t(question.body) : ""}
+                confirmText={question ? t(question.confirm) : undefined}
                 isDestructive
             />
         </>
@@ -264,10 +280,13 @@ export function TunnelChoice({
     onShown,
     hint,
     emptyText,
+    limited = null,
 }: {
     /** 換掉「app」的說法。/ Replace the app wording. */
     hint?: string;
     emptyText?: string;
+    /** 重新登入時：現在只限幾條通道（還在的、不在的）。/ Signing in again: how many tunnels it is limited to now (left, gone). */
+    limited?: StartingChoices["limited"];
     all: ConsentTunnel[];
     shown: ConsentTunnel[];
     mode: "all" | "some";
@@ -302,6 +321,11 @@ export function TunnelChoice({
             <p className="text-xs leading-relaxed text-muted-foreground">
                 {mode === "all" ? t("oauth.tunnelsAllHint", { count: all.length }) : t("oauth.tunnelsSomeHint", { count: selected.length, total: all.length })}
             </p>
+            {limited && (
+                <p className="text-xs leading-relaxed text-foreground" data-testid="tunnels-held">
+                    {limited.left === 0 ? t("oauth.tunnelsHeldGone") : limited.gone > 0 ? t("oauth.tunnelsHeldSomeGone", { count: limited.left, gone: limited.gone }) : t("oauth.tunnelsHeld", { count: limited.left })}
+                </p>
+            )}
             {mode === "some" && (
                 <div className="overflow-hidden rounded-lg border border-border">
                     {all.length >= TUNNEL_SEARCH_FROM && (

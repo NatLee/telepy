@@ -30,7 +30,7 @@ export interface ConsentInfo {
     /** 帳號有兩步驟驗證 → 核可前要再驗證。/ Accounts with 2FA confirm the approval. */
     reauth?: { required: boolean; methods: MfaMethod[] };
     /** 這個帳號先前連接過同一個 app（仍有效的連線）。/ Earlier, still active connections of this same app. */
-    existing?: { id: number; scopes: string[]; created_at: string; last_used_at: string | null }[];
+    existing?: { id: number; scopes: string[]; tunnel_ids?: number[] | null; created_at: string; last_used_at: string | null }[];
     /** `telepy` CLI 在要求：電腦名稱、目前幾個 CLI 登入、上限；其他 app = null（較舊的後端沒有）。
      *  The CLI asking: its computer, how many CLI sign-ins exist and the limit; null for apps (missing on older backends). */
     cli?: { host: string; signed_in: number; limit: number } | null;
@@ -120,7 +120,7 @@ export function useOAuthConsent() {
                     const key = `${query}#${data.user.id}`;
                     if (startedFor.current !== key) {
                         startedFor.current = key;
-                        start(data.scopes);
+                        start(data.scopes, data.existing, data.tunnels);
                     }
                     setEnrollMissing(null);
                     setError(null);

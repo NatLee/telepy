@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CHANGING_SCOPES, DANGER_SCOPES, OAUTH_SCOPES, TOKEN_SCOPES, confirmedScopes, scopeAbilities, scopeSummary, sortTokens, toggleTokenScope, tokenExamples, tokenExpiryPresets, tokenExpiryValue, tokenLanes, tokenLife, lifeKindFor, proxyReach, proxyUsable, tokenRefusal, tokenState, tokenWorks, unlistedScopes, type ApiToken } from "./apiTokens.ts";
+import { CHANGING_SCOPES, DANGER_SCOPES, DANGER_TEXT, OAUTH_SCOPES, TOKEN_SCOPES, confirmedScopes, scopeAbilities, scopeSummary, sortTokens, toggleTokenScope, tokenExamples, tokenExpiryPresets, tokenExpiryValue, tokenLanes, tokenLife, lifeKindFor, proxyReach, proxyUsable, tokenRefusal, tokenState, tokenWorks, unlistedScopes, type ApiToken } from "./apiTokens.ts";
+import { oauth } from "../locales/en/oauth.ts";
 
 const NOW = new Date(2026, 9, 27, 10, 0, 0); // local 2026-10-27 10:00
 
@@ -96,16 +97,18 @@ test("scope summary: everything, read only, n of total", () => {
     assert.deepEqual(scopeSummary([...TOKEN_SCOPES], TOKEN_SCOPES), { kind: "all" });
     assert.deepEqual(scopeSummary(["tunnels:read"], TOKEN_SCOPES), { kind: "readOnly" });
     assert.deepEqual(scopeSummary(["tunnels:read", "network:scan"], TOKEN_SCOPES), { kind: "readOnly" });
-    assert.deepEqual(scopeSummary(["tunnels:read", "ssh:exec"], TOKEN_SCOPES), { kind: "some", count: 2, total: 9 });
-    // CLI 登入沒有 tunnels:manage：八項都有就是全部；預設登入沒勾 tunnels:join 與 tunnels:delete（要明說才給，刪除還要再
-    // 確認一次），是八項中的六項。
-    // A CLI sign-in can't hold tunnels:manage: all eight = everything; the default one leaves tunnels:join and
-    // tunnels:delete unticked (given only when asked for by name, delete after a second confirmation), six of eight.
+    assert.deepEqual(scopeSummary(["tunnels:read", "ssh:exec"], TOKEN_SCOPES), { kind: "some", count: 2, total: 10 });
+    // 只有管理、沒有分享與刪除的 token 不是「全部」。/ A token that may manage but neither share nor delete is not "everything".
+    assert.deepEqual(scopeSummary(TOKEN_SCOPES.filter((s) => s !== "tunnels:share"), TOKEN_SCOPES), { kind: "some", count: 9, total: 10 });
+    // CLI 登入沒有 tunnels:manage：九項都有就是全部；預設登入沒勾 tunnels:join、tunnels:share 與 tunnels:delete（要明說才給，
+    // 後兩個還要再確認一次），是九項中的六項。
+    // A CLI sign-in can't hold tunnels:manage: all nine = everything; the default one leaves tunnels:join, tunnels:share
+    // and tunnels:delete unticked (given only when asked for by name, the last two after a second confirmation), six of nine.
     const sixDefaults = ["tunnels:read", "ssh:exec", "ssh:files", "network:scan", "browser:use", "proxy:use"];
-    assert.deepEqual(scopeSummary([...sixDefaults, "tunnels:join", "tunnels:delete"], OAUTH_SCOPES), { kind: "all" });
-    assert.deepEqual(scopeSummary([...sixDefaults, "tunnels:join"], OAUTH_SCOPES), { kind: "some", count: 7, total: 8 });
-    assert.deepEqual(scopeSummary(sixDefaults, OAUTH_SCOPES), { kind: "some", count: 6, total: 8 });
-    assert.deepEqual(scopeSummary(["mystery"], OAUTH_SCOPES), { kind: "some", count: 0, total: 8 });
+    assert.deepEqual(scopeSummary([...sixDefaults, "tunnels:join", "tunnels:share", "tunnels:delete"], OAUTH_SCOPES), { kind: "all" });
+    assert.deepEqual(scopeSummary([...sixDefaults, "tunnels:join"], OAUTH_SCOPES), { kind: "some", count: 7, total: 9 });
+    assert.deepEqual(scopeSummary(sixDefaults, OAUTH_SCOPES), { kind: "some", count: 6, total: 9 });
+    assert.deepEqual(scopeSummary(["mystery"], OAUTH_SCOPES), { kind: "some", count: 0, total: 9 });
 });
 
 test("where a token's proxy reaches: nothing to say without proxy:use, anywhere without a list, the list, or nothing", () => {
@@ -122,11 +125,20 @@ test("where a token's proxy reaches: nothing to say without proxy:use, anywhere 
     assert.deepEqual(unlistedScopes(["tunnels:read", "proxy:use", "ssh:exec"]), []);
 });
 
-test("deleting is never part of manage, and a danger scope is named again when a token is made", () => {
-    assert.ok(TOKEN_SCOPES.includes("tunnels:delete") && DANGER_SCOPES.includes("tunnels:delete") && CHANGING_SCOPES.includes("tunnels:delete"));
-    assert.deepEqual(toggleTokenScope(["tunnels:read"], "tunnels:manage"), ["tunnels:read", "tunnels:join", "tunnels:manage"], "manage brings join, not delete");
-    assert.deepEqual(toggleTokenScope(["tunnels:read", "tunnels:manage", "tunnels:join"], "tunnels:delete"), ["tunnels:read", "tunnels:join", "tunnels:delete", "tunnels:manage"], "the backend's order");
-    assert.deepEqual(confirmedScopes(["tunnels:read", "tunnels:delete", "tunnels:manage"]), ["tunnels:delete"]);
+test("sharing and deleting are never part of manage; each asks once more in words of its own and is named again when a token is made", () => {
+    assert.deepEqual(DANGER_SCOPES, ["tunnels:share", "tunnels:delete"]);
+    const said = new Set<string>();
+    for (const s of DANGER_SCOPES) {
+        assert.ok((TOKEN_SCOPES as readonly string[]).includes(s) && CHANGING_SCOPES.includes(s), s);
+        for (const key of Object.values(DANGER_TEXT[s])) {
+            assert.ok(oauth[key as keyof typeof oauth], `${s}: ${key}`);
+            said.add(oauth[key as keyof typeof oauth]);
+        }
+    }
+    assert.equal(said.size, DANGER_SCOPES.length * 4, "sharing is not explained in the words of deleting");
+    assert.deepEqual(toggleTokenScope(["tunnels:read"], "tunnels:manage"), ["tunnels:read", "tunnels:join", "tunnels:manage"], "manage brings join, nothing else");
+    assert.deepEqual(toggleTokenScope(toggleTokenScope(["tunnels:read", "tunnels:manage", "tunnels:join"], "tunnels:delete"), "tunnels:share"), ["tunnels:read", "tunnels:join", "tunnels:share", "tunnels:delete", "tunnels:manage"], "the backend's order");
+    assert.deepEqual(confirmedScopes(["tunnels:read", "tunnels:share", "tunnels:delete", "tunnels:manage"]), ["tunnels:share", "tunnels:delete"]);
     assert.deepEqual(confirmedScopes(["tunnels:read", "tunnels:manage"]), []);
 });
 

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { authorizeQuery, choicesReady, decisionChoices, isAuthorizePath, isSafePath, keptChoices, loginPathFor, matchesTunnel, parseCliDone, returnAfterSignIn, startingScopes, type ConsentChoiceState } from "./oauthFlow.ts";
+import { authorizeQuery, choicesReady, decisionChoices, isAuthorizePath, isSafePath, keptChoices, loginPathFor, matchesTunnel, parseCliDone, returnAfterSignIn, startingChoices, startingScopes, type ConsentChoiceState, type HeldAccess } from "./oauthFlow.ts";
 
 const consent = "/oauth/authorize?response_type=code&client_id=abc&state=x%26y";
 
@@ -60,6 +60,23 @@ test("the consent choices: opt-in scopes start unticked and are named again; eve
         assert.deepEqual(decisionChoices(offered, c), body, what);
         assert.equal(choicesReady(c), ready, what);
     }
+});
+
+test("signing in again starts from what is held now: its tunnels, never more, and what has to be ticked again is named", () => {
+    const offered = [{ name: "tunnels:read" }, { name: "ssh:exec" }, { name: "tunnels:share", opt_in: true }, { name: "tunnels:delete", opt_in: true }];
+    const usual = ["tunnels:read", "ssh:exec"];
+    const cases: [string, HeldAccess[], ReturnType<typeof startingChoices>][] = [
+        ["nothing before", [], { selectedScopes: usual, tunnelMode: "all", tunnelIds: [], had: [], limited: null }],
+        // 要明說的照舊不先勾，只說它現在有。/ An opt-in one still starts unticked; that it is held now is said.
+        ["every tunnel, may delete", [{ scopes: ["tunnels:read", "tunnels:delete"], tunnel_ids: null }], { selectedScopes: usual, tunnelMode: "all", tunnelIds: [], had: ["tunnels:delete"], limited: null }],
+        ["two tunnels", [{ scopes: ["tunnels:read"], tunnel_ids: [1, 3] }], { selectedScopes: usual, tunnelMode: "some", tunnelIds: [1, 3], had: [], limited: { left: 2, gone: 0 } }],
+        ["one of them is gone", [{ scopes: ["tunnels:read"], tunnel_ids: [1, 9] }], { selectedScopes: usual, tunnelMode: "some", tunnelIds: [1], had: [], limited: { left: 1, gone: 1 } }],
+        ["all of them are gone: pick again, not every tunnel", [{ scopes: ["tunnels:read"], tunnel_ids: [9] }], { selectedScopes: usual, tunnelMode: "some", tunnelIds: [], had: [], limited: { left: 0, gone: 1 } }],
+        ["several sign-ins: the newest counts", [{ scopes: ["tunnels:share"], tunnel_ids: [2] }, { scopes: ["tunnels:delete"], tunnel_ids: null }], { selectedScopes: usual, tunnelMode: "some", tunnelIds: [2], had: ["tunnels:share"], limited: { left: 1, gone: 0 } }],
+        ["an older server says nothing about tunnels", [{ scopes: ["tunnels:read"] }], { selectedScopes: usual, tunnelMode: "all", tunnelIds: [], had: [], limited: null }],
+        ["held but not asked for this time: nothing to tick", [{ scopes: ["tunnels:join"], tunnel_ids: null }], { selectedScopes: usual, tunnelMode: "all", tunnelIds: [], had: [], limited: null }],
+    ];
+    for (const [what, held, want] of cases) assert.deepEqual(startingChoices(offered, held, [1, 2, 3]), want, what);
 });
 
 test("matchesTunnel needs every word", () => {

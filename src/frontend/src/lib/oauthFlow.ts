@@ -104,6 +104,43 @@ export function startingScopes(offered: readonly OfferedScope[]): string[] {
     return offered.filter((s) => !s.opt_in).map((s) => s.name);
 }
 
+/** 這個 app（或這台電腦上的 telepy）現在有的存取。/ What this app (or telepy on this computer) holds now. */
+export interface HeldAccess {
+    scopes: readonly string[];
+    /** null = 全部通道；舊伺服器沒有這個欄位。/ null = every tunnel; older servers leave it out. */
+    tunnel_ids?: readonly number[] | null;
+}
+
+export interface StartingChoices {
+    selectedScopes: string[];
+    tunnelMode: "all" | "some";
+    tunnelIds: number[];
+    /** 現在就有、但要明說才給的：這次沒勾就沒有了，畫面要說。/ Held now but opt-in: gone unless ticked again, which the page says. */
+    had: string[];
+    /** 現在只限幾條通道：還在的、已經不在的；null = 沒有限制。/ Limited to some tunnels now: those left and those gone; null = no limit. */
+    limited: { left: number; gone: number } | null;
+}
+
+/**
+ * 重新登入時從哪裡開始：通道照現在的那一份（`held` 第一個 = 最新的），不擴大——限定的都不在了就要人重選，不是變成全部。
+ * 要明說的權限照舊不先勾，即使現在有：每次都由人親手給（只說它現在有）。
+ * Where signing in again starts: the tunnels of what is held now (the first of `held` is the newest), never widened —
+ * when every one of them is gone the person picks again, it does not become every tunnel. Opt-in permissions start
+ * unticked even when they are held: they are given by hand each time (that they are held is said).
+ */
+export function startingChoices(offered: readonly OfferedScope[], held: readonly HeldAccess[], tunnelIds: readonly number[]): StartingChoices {
+    const now = held[0];
+    const limit = now?.tunnel_ids ?? null;
+    const left = (limit ?? []).filter((id) => tunnelIds.includes(id));
+    return {
+        selectedScopes: startingScopes(offered),
+        tunnelMode: limit ? "some" : "all",
+        tunnelIds: left,
+        had: offered.filter((s) => s.opt_in && now?.scopes.includes(s.name)).map((s) => s.name),
+        limited: limit ? { left: left.length, gone: limit.length - left.length } : null,
+    };
+}
+
 /**
  * 同一個請求重新載入（例如選的通道不見了）：留下還有效的選擇，絕不擴大——取消勾的權限不會回來、只限某些通道仍然只限
  * （不見的那些拿掉，剩零條就得重選）。

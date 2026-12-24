@@ -12,7 +12,7 @@
  * ─HTTPS─ Telepy ─SSH─ devices, and the last step goes back to the terminal.
  */
 import React from "react";
-import { Bot, CornerDownLeft, Eye, FolderTree, Globe, LogIn, Radar, Server, Settings2, ShieldAlert, ShieldCheck, SquareTerminal, Trash2, Waypoints, type LucideIcon } from "lucide-react";
+import { Bot, CornerDownLeft, Eye, FolderTree, Globe, LogIn, Radar, Server, Settings2, Share2, ShieldAlert, ShieldCheck, SquareTerminal, Trash2, Waypoints, type LucideIcon } from "lucide-react";
 import { TelepyGlyph } from "@/components/brand/TelepyGlyph";
 import { DiagramLink, DiagramNode, FlowSteps } from "@/components/auth/AuthPanels";
 import { Button } from "@/components/ui/button";
@@ -40,7 +40,7 @@ const CLI_STEPS: { title: TranslationKey; body: TranslationKey }[] = [
 ];
 
 /** scope 的圖示、標籤與性質（唯讀 / 會改東西）；名稱固定（後端 SCOPES）。/ Scope icon, labels and impact. */
-export const SCOPE_META: Record<string, { Icon: LucideIcon; label: TranslationKey; description: TranslationKey; changes: boolean; danger?: boolean }> = {
+export const SCOPE_META: Record<string, { Icon: LucideIcon; label: TranslationKey; description: TranslationKey; changes: boolean }> = {
     "tunnels:read": { Icon: Eye, label: "oauth.scope.tunnelsRead", description: "oauth.scope.tunnelsReadDescription", changes: false },
     "ssh:exec": { Icon: SquareTerminal, label: "oauth.scope.sshExec", description: "oauth.scope.sshExecDescription", changes: true },
     "ssh:files": { Icon: FolderTree, label: "oauth.scope.sshFiles", description: "oauth.scope.sshFilesDescription", changes: true },
@@ -49,15 +49,11 @@ export const SCOPE_META: Record<string, { Icon: LucideIcon; label: TranslationKe
     "proxy:use": { Icon: Waypoints, label: "oauth.scope.proxyUse", description: "oauth.scope.proxyUseDescription", changes: true },
     // 只有個人 API token 有（REST 的寫入）。/ Personal API tokens only (REST writes).
     "tunnels:join": { Icon: LogIn, label: "oauth.scope.tunnelsJoin", description: "oauth.scope.tunnelsJoinDescription", changes: true },
-    // 救不回來的：勾的時候要再確認一次（後端 `oauth::DANGER_SCOPES`）。/ Cannot be undone: ticking it asks once more.
-    "tunnels:delete": { Icon: Trash2, label: "oauth.scope.tunnelsDelete", description: "oauth.scope.tunnelsDeleteDescription", changes: true, danger: true },
+    // 這兩個勾的時候要再確認一次（`DANGER_TEXT`）。/ Ticking either of these asks once more (`DANGER_TEXT`).
+    "tunnels:share": { Icon: Share2, label: "oauth.scope.tunnelsShare", description: "oauth.scope.tunnelsShareDescription", changes: true },
+    "tunnels:delete": { Icon: Trash2, label: "oauth.scope.tunnelsDelete", description: "oauth.scope.tunnelsDeleteDescription", changes: true },
     "tunnels:manage": { Icon: Settings2, label: "oauth.scope.tunnelsManage", description: "oauth.scope.tunnelsManageDescription", changes: true },
 };
-
-/** 勾的時候要再確認一次的 scope（跟後端 `oauth::DANGER_SCOPES` 一樣）。/ Scopes that ask once more when ticked. */
-export function isDangerScope(scope: string): boolean {
-    return SCOPE_META[scope]?.danger === true;
-}
 
 /**
  * 權限代號（`proxy:use`）：等寬、淡色、不換行、不翻譯。放在列的最右邊或籤的最後面，佔的空間只有字本身。
