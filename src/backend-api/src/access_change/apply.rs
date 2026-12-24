@@ -201,23 +201,26 @@ impl World {
     /// Whoever registered login accounts lost the tunnel, or may no longer change it: theirs go to the owner. Where the
     /// owner has one of the same name, that one is used instead and other people's lists follow, so nobody loses it.
     fn hand_accounts_back(&mut self, before: &World) {
-        let mut back: Vec<(i64, i64, Option<i64>)> = Vec::new();
+        let mut back: Vec<(i64, i64)> = Vec::new();
         for (id, t) in &self.tunnels {
             for (account, a) in t.accounts.iter().filter(|(_, a)| a.owner != t.owner) {
                 let level = |w: &World| w.rows.get(&(*id, a.owner)).map(Row::level_now);
                 let (was, is) = (level(before), level(self));
                 if (was.is_some() && is.is_none()) || (was >= Some(Permission::Edit) && is < Some(Permission::Edit)) {
-                    let twin = t.accounts.iter().find(|(_, b)| b.owner == t.owner && b.name == a.name).map(|(twin, _)| *twin);
-                    back.push((*id, *account, twin));
+                    back.push((*id, *account));
                 }
             }
         }
-        for (tunnel, account, twin) in back {
+        for (tunnel, account) in back {
+            // 一個一個來：前一個剛交還的，可能就是這一個的同名帳號。/ One by one: the one just handed back may be this one's namesake.
+            let Some(t) = self.tunnels.get_mut(&tunnel) else { continue };
+            let Some(name) = t.accounts.get(&account).map(|a| a.name.clone()) else { continue };
+            let owner = t.owner;
+            let twin = t.accounts.iter().find(|(_, a)| a.owner == owner && a.name == name).map(|(twin, _)| *twin);
             if twin.is_some() {
                 // 帳號是剛從這條通道上讀到的，一定在。/ The account was just read from this tunnel, so it is there.
                 let _ = self.drop_account(tunnel, account, twin);
-            } else if let Some(t) = self.tunnels.get_mut(&tunnel) {
-                let owner = t.owner;
+            } else {
                 t.accounts.entry(account).and_modify(|a| a.owner = owner);
             }
         }
@@ -412,6 +415,22 @@ mod tests {
             w.rows.get_mut(&(NAS, CAROL)).unwrap().level = level;
             assert_eq!(after(&w, change.clone()).tunnels != w.tunnels, back, "{level:?}: {change:?}");
         }
+    }
+
+    #[test]
+    fn two_accounts_of_one_name_coming_back_at_once_become_one() {
+        // carol（經由 ops）和 dave 各登記過一個 `backup`，擁有者沒有；ops 不再分享，兩個一起交還。
+        // carol (through ops) and dave each registered a `backup`, the owner has none; ops stops, and both come back at once.
+        let mut w = nas().with_ops(Edit, &[97, 98], &[CAROL, DAVE]).with_row(BOB, own(View, &[98]));
+        let t = w.tunnels.get_mut(&NAS).unwrap();
+        for (id, owner) in [(97, CAROL), (98, DAVE)] {
+            t.accounts.insert(id, super::super::world::Account { name: "backup".into(), owner });
+        }
+        let w = w.stored();
+        let done = after(&w, Change::EndGroupShare { share: OPS_SHARE });
+        let backups: Vec<(i64, i64)> = done.tunnels[&NAS].accounts.iter().filter(|(_, a)| a.name == "backup").map(|(id, a)| (*id, a.owner)).collect();
+        assert_eq!(backups, vec![(97, ROOT)], "one person can register a name only once on a tunnel");
+        assert_eq!(done.timeline(NAS, BOB), w.timeline(NAS, BOB), "bob, whose list named the other one, lost nothing");
     }
 
     #[test]
