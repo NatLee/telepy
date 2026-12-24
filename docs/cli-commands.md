@@ -125,6 +125,8 @@ Each run writes two files into `~/.ssh/telepy/` (move that folder with `TELEPY_S
 
 Then it starts OpenSSH with `-F`. Your own `~/.ssh/config` stays untouched.
 
+When this opens a shell on a terminal, the line `… Connecting to box as pi` stays on screen while ssh signs in: to Telepy first, then to the device. That is two whole SSH handshakes, so the further away the device, the longer it takes. Commands, `-N`, `--plain` and pipes don't print the line. The first time you go to a device takes a moment longer, because telepy has to find out which one you mean; after that it remembers where it went and asks everything in one go.
+
 ### Copying with telepy scp
 
 On a terminal, `telepy scp` shows one progress for the whole copy instead of a line per file:

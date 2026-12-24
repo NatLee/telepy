@@ -132,6 +132,22 @@ print "\nleft: ", join(" ", split /\n/, `stty -a`), "\n";
 exit $code;
 "#;
 
+/// 這個 telepy 指令，包在 [`AROUND`] 裡。/ This telepy command inside [`AROUND`].
+pub fn around(telepy: &Command) -> Command {
+    let mut c = Command::new("/usr/bin/perl");
+    c.args(["-e", AROUND]).arg(telepy.get_program()).args(telepy.get_args()).env("TO", "");
+    if let Some(at) = telepy.get_current_dir() {
+        c.current_dir(at);
+    }
+    for (k, v) in telepy.get_envs() {
+        match v {
+            Some(v) => c.env(k, v),
+            None => c.env_remove(k),
+        };
+    }
+    c
+}
+
 /// 假的 Telepy 對這個路徑的回答：一條通道 `box`、帳號 `pi`。/ The fake Telepy's answer for a path: one tunnel `box`, account `pi`.
 pub fn telepy_says(path: &str) -> String {
     if path.starts_with("/api/reverse/server/dashboard") {

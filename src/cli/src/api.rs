@@ -4,7 +4,7 @@
 //! shortly before it expires and saved back); errors become readable messages from the backend's body.
 
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Result};
 use reqwest::blocking::{Client, RequestBuilder, Response};
@@ -41,7 +41,22 @@ pub struct Api {
     auth: Mutex<Auth>,
     /// 從環境變數來的就不寫回（CI）。/ From the environment: never written back (CI).
     persist: bool,
+    early: Mutex<Vec<Early>>,
 }
+
+/// 先問起來、還沒用到的一件事（[`Api::ask_early`]）。/ Something asked early and not used yet ([`Api::ask_early`]).
+struct Early {
+    method: Method,
+    path: String,
+    since: Instant,
+    /// 送出去的內容，與得到的。/ The body that was sent, and what came of it.
+    asking: std::thread::JoinHandle<(Option<Value>, reqwest::Result<Response>)>,
+}
+
+/// 先問了這麼久才要用（人在選單前想了一會兒）的就不用了，重新問。比每一件事自己的時限都短（最短的是金鑰檢查的 15 秒）：讀回答的時候時限還在走。
+/// One asked this long before it is needed (somebody thought for a while at a menu) is not used but asked again. Shorter
+/// than any question's own time limit (the key check's 15 s is the shortest), which still runs while the answer is read.
+const EARLY: Duration = Duration::from_secs(10);
 
 /// 已經換成一句人話的 HTTP 錯誤（`telepy admin users` 的拒絕）：訊息是 CLI 自己寫的，狀態碼留著，結束碼才跟文件說的
 /// 一樣（401 → 3、403 → 4）。以前換成一般錯誤之後狀態碼就不見了，403 變成結束碼 1。
@@ -196,7 +211,7 @@ impl Api {
         if let Some(t) = token.filter(|t| !t.is_empty()) {
             let server = server.map(creds::normalize_server).or_else(|| creds::load_profile().map(|p| p.server)).ok_or_else(|| anyhow!(ts!("Which server? Pass --server <url> or set TELEPY_URL.")))?;
             let _ = SIGN_IN.set(SignIn::Given(TOKEN_FROM.get().copied().unwrap_or("--token")));
-            return Ok(Api { server, http, auth: Mutex::new(Auth::Token(t.to_string())), persist: false });
+            return Ok(Api { server, http, auth: Mutex::new(Auth::Token(t.to_string())), persist: false, early: Mutex::default() });
         }
         let profile = creds::load_profile().ok_or_else(|| match server.map(creds::normalize_server) {
             Some(server) => anyhow!(tr!("Not signed in. Run `telepy login {server}` first.")),
@@ -216,11 +231,11 @@ impl Api {
             Kind::Token => SignIn::StoredToken { server: profile.server.clone() },
             Kind::Oauth => SignIn::Browser { server: profile.server.clone() },
         });
-        Ok(Api { server: profile.server, http, auth: Mutex::new(auth), persist: true })
+        Ok(Api { server: profile.server, http, auth: Mutex::new(auth), persist: true, early: Mutex::default() })
     }
 
     pub fn with_token(server: &str, token: &str) -> Result<Api> {
-        Ok(Api { server: creds::normalize_server(server), http: http_client()?, auth: Mutex::new(Auth::Token(token.to_string())), persist: false })
+        Ok(Api { server: creds::normalize_server(server), http: http_client()?, auth: Mutex::new(Auth::Token(token.to_string())), persist: false, early: Mutex::default() })
     }
 
     pub fn url(&self, path: &str) -> String {
@@ -295,8 +310,58 @@ impl Api {
     }
 
     pub fn json_timeout(&self, method: Method, path: &str, body: Option<&Value>, timeout: Option<Duration>) -> Result<Value> {
-        let res = self.send(method, path, body, timeout)?;
+        let res = match self.told_early(&method, path, body) {
+            Some(res) => res.map_err(unreached(&self.server))?,
+            None => self.send(method, path, body, timeout)?,
+        };
         read_as(res, crate::clean::raw_path(path))
+    }
+
+    /// 現在就去問，不等回答；之後真的問到同一件事（[`Self::json_timeout`]、[`Self::get`]）就用這一次的。給知道待會要問好幾件事的
+    /// 指令：一件一件等，每件都是一趟來回。`body` 到那條執行緒裡才算；`timeout` 要跟真的問的時候一樣。登入要換新的話在這裡先換好
+    /// （換不成就是錯誤，跟真的問的時候一樣）：那些執行緒會跟著程式一起消失，換到一半登入就沒了。
+    /// Ask now without waiting; when the very same is really asked later ([`Self::json_timeout`], [`Self::get`]), this
+    /// one is used. For a command that knows it will ask several things: one after another, each costs a round trip.
+    /// `body` is only worked out on that thread; `timeout` is to be the one used when really asking. A sign-in due for
+    /// renewal is renewed here first (failing is an error, as it is when really asking): those threads vanish with the
+    /// program, and a renewal cut half-way loses the sign-in.
+    pub fn ask_early(&self, method: Method, path: &str, timeout: Option<Duration>, body: impl FnOnce() -> Option<Value> + Send + 'static) -> Result<()> {
+        let mut request = self.request(method.clone(), path)?;
+        if let Some(timeout) = timeout {
+            request = request.timeout(timeout);
+        }
+        let asking = std::thread::spawn(move || {
+            let body = body();
+            if let Some(b) = &body {
+                request = request.json(b);
+            }
+            (body, request.send())
+        });
+        self.early.locked().push(Early { method, path: path.to_string(), since: Instant::now(), asking });
+        Ok(())
+    }
+
+    /// 先問過同一件事的話，那一次得到的（只用一次）。沒問成的當作沒問過，搶快不該害人連不上；等了很久才知道沒成的除外：再問一次，
+    /// 只會再等一樣久（401 還是再問：換了登入就會成）。
+    /// What came of the very same question when it was asked early (used once). One that failed counts as never asked:
+    /// being early must not cost anybody the connection. Not so when that took long to learn: asked again, it would only
+    /// take as long once more (a 401 is asked again all the same: a renewed sign-in gets in).
+    fn told_early(&self, method: &Method, path: &str, body: Option<&Value>) -> Option<reqwest::Result<Response>> {
+        let asked = {
+            let mut early = self.early.locked();
+            let at = early.iter().position(|e| e.method == *method && e.path == path)?;
+            early.swap_remove(at)
+        };
+        if asked.since.elapsed() >= EARLY {
+            return None;
+        }
+        let (sent, res) = asked.asking.join().ok()?;
+        let long = asked.since.elapsed() >= EARLY;
+        let counts = match &res {
+            Ok(res) => res.status().as_u16() < 400 || (long && res.status() != 401),
+            Err(_) => long,
+        };
+        (counts && sent.as_ref() == body).then_some(res)
     }
 
     /// 要做一陣子的請求：伺服器每做一步就告訴 `step`，最後回傳原本的回答。舊的伺服器不認得這種問法，照樣只在做完時回答
@@ -538,6 +603,67 @@ mod tests {
             let said = e(status, body);
             assert!(said.ends_with(want) && said.len() < 260, "{said}");
         }
+    }
+
+    /// 先問的就是同一個問題，只是早一點送出：用一次；放太久的不用。沒問成就再問一次，除非等了很久才知道：再問只會再等一樣久（401 還是再問，換了登入就會成）。
+    /// A question asked early is the same one, only sent sooner: used once, and not when it is old. One that failed is asked again, unless that took long to learn: asking again would only take as long once more (a 401 is asked again all the same, a renewed sign-in gets in).
+    #[test]
+    fn a_question_asked_early_is_the_same_one_sent_sooner() {
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        let asked = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
+        let log = asked.clone();
+        std::thread::spawn(move || {
+            // `/<狀態碼>/<第一次問的什麼時候回答>`；回答的內容是這一條第幾次被問。/ `/<status>/<when the first time is answered>`; the answer is how many times this path has been asked.
+            for mut stream in listener.incoming().flatten() {
+                let log = log.clone();
+                std::thread::spawn(move || {
+                    let mut line = String::new();
+                    std::io::BufReader::new(&stream).read_line(&mut line).unwrap();
+                    let path = line.split(' ').nth(1).unwrap().to_string();
+                    let nth = {
+                        let mut log = log.lock().unwrap();
+                        log.push(path.clone());
+                        log.iter().filter(|p| **p == path).count()
+                    };
+                    let (status, when) = path[1..].split_once('/').unwrap();
+                    std::thread::sleep(Duration::from_secs(match when {
+                        "late" if nth == 1 => 2,
+                        "never" if nth == 1 => 60,
+                        _ => 0,
+                    }));
+                    let _ = write!(stream, "HTTP/1.1 {status} x\r\nContent-Type: application/json\r\nContent-Length: 1\r\nConnection: close\r\n\r\n{nth}");
+                });
+            }
+        });
+        // 要用的時候已經問了多久；`nearly` = 再一秒就太久，所以 `late` 的和 `never` 的逾時都來得太晚。
+        // How long ago it was asked when it is needed; `nearly` = one second short of too long, so the `late` ones and the time-out of `never` come too late.
+        let (now, nearly) = (Duration::ZERO, EARLY - Duration::from_secs(1));
+        std::thread::scope(|cases| {
+            for (path, ago, limit, times, said) in [
+                ("/200/now", now, None, 1, "1"),
+                ("/200/old", EARLY, None, 2, "2"),
+                ("/502/now", now, None, 2, "2 (HTTP 502)"),
+                ("/502/late", nearly, None, 1, "1 (HTTP 502)"),
+                ("/401/late", nearly, None, 2, "2 (HTTP 401)"),
+                ("/200/never", nearly, Some(Duration::from_secs(3)), 1, "no answer in time"),
+            ] {
+                let (server, asked) = (&server, &asked);
+                cases.spawn(move || {
+                    let count = || asked.lock().unwrap().iter().filter(|p| *p == path).count();
+                    let api = Api::with_token(server, "t").unwrap();
+                    api.ask_early(Method::GET, path, limit, || None).unwrap();
+                    while count() == 0 {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    api.early.locked()[0].since = Instant::now() - ago;
+                    let answer = api.get(path).map_or_else(|e| e.to_string(), |v| v.to_string());
+                    assert!(answer.contains(said) && count() == times, "{path}: asked {} times, {answer:?}", count());
+                    assert!(api.early.locked().is_empty(), "{path}: used once");
+                });
+            }
+        });
     }
 
     #[test]

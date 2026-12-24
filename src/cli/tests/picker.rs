@@ -317,14 +317,14 @@ impl Terminal {
             assert!(Instant::now() < end, "still running: {:?}", self.text());
             std::thread::sleep(Duration::from_millis(10));
         };
-        // 最後那些字可能還在路上：等到不再變多。/ The last bytes may be on their way: wait until no more come.
-        let mut len = usize::MAX;
-        while len != self.seen.lock().unwrap().len() {
-            len = self.seen.lock().unwrap().len();
-            std::thread::sleep(Duration::from_millis(60));
+        // 最後那些字可能還在路上：等到 sh 的最後一行整行都到了。（以前是 60 毫秒沒有新字就算：機器忙的時候，讀的那條執行緒還沒輪到。）
+        // The last bytes may be on their way: wait until sh's last line is there, whole. (It used to be 60 ms with nothing new, too short for the reading thread to get its turn on a busy machine.)
+        while !self.text().split_once("\r\nleft: ").is_some_and(|(_, mode)| mode.ends_with('\n')) {
+            assert!(Instant::now() < end, "no mode in {:?}", self.text());
+            std::thread::sleep(Duration::from_millis(5));
         }
         let all = self.text();
-        let (said, mode) = all.split_once("\r\nleft: ").unwrap_or_else(|| panic!("no mode in {all:?}"));
+        let (said, mode) = all.split_once("\r\nleft: ").unwrap();
         for flag in ["echo", "icanon", "isig"] {
             assert!(mode.split([' ', ';']).any(|w| w == flag), "the terminal was left without {flag}: {mode:?}");
         }
@@ -353,13 +353,24 @@ const GO: (&str, &str) = (PAGE, "\r");
 const OPEN: &str = "\x1b[?1049h";
 const CLOSE: &str = "\x1b[?1049l\x1b[?25h";
 
+/// 最後留在畫面上的字，沒有顏色碼：整行擦掉的就沒有了（轉圈那一行，要等一下子才會有）；沒擦掉的，和黏在它後面的，都還在。
+/// What stays on screen in the end, without the colour codes: a line that was wiped whole is gone (a turning one, there only when something took a moment); one that was not, and what got stuck behind it, are not.
+fn printed(s: &str) -> String {
+    let mut lines = s.split("\r\x1b[2K").map(|part| strip(part).replace('\r', ""));
+    let first = lines.next().unwrap();
+    lines.fold(first, |mut left, next| {
+        left.truncate(left.rfind('\n').map_or(0, |at| at + 1));
+        left + &next
+    })
+}
+
 /// 選單關掉之後印在原本畫面上的字；每次打開都要先關掉才能再開。/ What was printed on the screen that was there, after the menu closed; every menu closes before another opens.
 fn after_menu(all: &str) -> String {
     let mut parts = all.split(OPEN);
     assert!(!parts.next().unwrap().contains(CLOSE), "closed before it opened: {all:?}");
     let menus: Vec<_> = parts.collect();
     assert!(!menus.is_empty() && menus.iter().all(|m| m.matches(CLOSE).count() == 1), "each menu closes before the next opens: {all:?}");
-    strip(all.rsplit(CLOSE).next().unwrap()).replace('\r', "")
+    printed(all.rsplit(CLOSE).next().unwrap())
 }
 
 const DOWN: &str = "\x1b[B";
@@ -804,7 +815,7 @@ fn telepy_alone_lists_the_commands_to_pick_from() {
                     t.press(keys);
                 }
                 let (status, all) = t.end();
-                let said = strip(all.rsplit(CLOSE).next().unwrap()).replace('\r', "");
+                let said = printed(all.rsplit(CLOSE).next().unwrap());
                 let whole = strip(&format!("{before}{all}")).replace('\r', "");
                 // 完整的指令只印一次（在最後一張清單關掉之後，或它自己有清單時在那之前）；沒有可以照打的指令就一次都不印。
                 // The full command is printed once (after the last list closed, or before a list of the command's own); with no command that could be typed, not at all.
@@ -1204,7 +1215,7 @@ fn examples_are_looked_through_a_page_at_a_time() {
     let (status, all) = t.end();
     // 從頭到尾只換到另一個畫面一次（那一次在前面清掉的字裡），這時才回來。/ The other screen was gone to once for all of it (in what was cleared above), and only now is it left.
     assert!(!all.contains(OPEN) && all.matches(CLOSE).count() == 1, "{all:?}");
-    let said = strip(all.rsplit(CLOSE).next().unwrap()).replace('\r', "");
+    let said = printed(all.rsplit(CLOSE).next().unwrap());
     assert!(status.success() && said.contains("Lend the device a port of yours") && said.contains("$ telepy ssh <tunnel>@<account> -N -R 9000:localhost:3000") && !said.contains("starts here"), "{said:?}");
     // 那一頁的 Ctrl+C 是不做了；清單的 Esc 也是。/ Ctrl+C on a page leaves without one; so does Esc on the list.
     for keys in ["\r\x03", "\x1b"] {
@@ -1266,7 +1277,7 @@ fn a_resize_redraws_it_to_fit() {
     }
     t.press("\r");
     let (_, all) = t.end();
-    assert!(strip(all.rsplit(CLOSE).next().unwrap()).starts_with("→ telepy ssh box@pi\r\n"), "{all:?}");
+    assert!(printed(all.rsplit(CLOSE).next().unwrap()).starts_with("→ telepy ssh box@pi\n"), "{all:?}");
 }
 
 /// 第一個畫面還沒寫完時改了視窗：也算數，畫完就照新的大小重畫，不用等按鍵。畫面大到塞不進 macOS 終端機的緩衝區，

@@ -1,11 +1,13 @@
 """`telepy scp` 自己傳檔（src/cli/src/xfer/）在真的 Windows 主控台（ConPTY）裡：Windows 的 ssh.exe 登入這台電腦自己的
 OpenSSH Server（密碼在主控台打），上傳與下載一個資料夾、傳到一半按 Ctrl+C、在密碼提示按 Ctrl+C。
-用法：python scp.py <telepy.exe> <帳號> <密碼>（要 pywinpty、pyte）。Unix 的同一件事是 src/cli/tests/scp.rs。
+還有 `telepy ssh` 開 shell（src/cli/src/cmd/ssh.rs）：那一行「正在連到…」與第二次起一起問的事。
+用法：python scp.py <telepy.exe> <帳號> <密碼>（要 pywinpty、pyte）。Unix 的同一件事是 src/cli/tests/scp.rs、ssh.rs。
 
 `telepy scp` copying by itself (src/cli/src/xfer/) in a real Windows console (ConPTY): Windows' ssh.exe signs in to this
 computer's own OpenSSH Server (the password is typed at the console), a folder goes up and comes back, Ctrl+C halfway,
-Ctrl+C at the password prompt. Usage: python scp.py <telepy.exe> <account> <password> (needs pywinpty and pyte).
-src/cli/tests/scp.rs is the same on Unix."""
+Ctrl+C at the password prompt. Also a shell with `telepy ssh` (src/cli/src/cmd/ssh.rs): the line "Connecting to …" and
+the questions asked at once from the second time on. Usage: python scp.py <telepy.exe> <account> <password> (needs
+pywinpty and pyte). src/cli/tests/scp.rs and ssh.rs are the same on Unix."""
 
 import ctypes
 import hashlib
@@ -50,11 +52,27 @@ THERE = pathlib.Path(os.environ["SystemDrive"] + "\\Users") / ACCOUNT
 
 
 class Server(http.server.BaseHTTPRequestHandler):
+    # 到齊 `want` 個問題才回答；等不到就記下來。/ It answers once `want` questions are there; when they never are, that is noted.
+    asked, want, late, came = [], 0, False, threading.Condition()
+
     def log_message(self, *_):
         pass
 
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.do_GET()
+
     def do_GET(self):
-        if self.path.startswith("/api/reverse/server/dashboard"):
+        with Server.came:
+            Server.asked.append(self.path)
+            Server.came.notify_all()
+            if not Server.came.wait_for(lambda: len(Server.asked) >= Server.want, 10):
+                Server.late = True
+        if self.path == "/api/auth/user/profile":
+            body = {"id": 7, "username": "nat"}
+        elif self.path.endswith("/ssh-check"):
+            body = {"ready": True, "problems": []}
+        elif self.path.startswith("/api/reverse/server/dashboard"):
             body = {"tunnels": [{"id": 1, "host_friendly_name": "box", "health": "online", "reverse_port": 7001, "is_owner": True, "labels": []}], "latency": {}}
         elif self.path.endswith("/usernames"):
             body = {"usernames": [{"id": 3, "username": ACCOUNT}], "default_username_id": 3}
@@ -67,15 +85,20 @@ class Server(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
+def around(more):
+    env = {k: v for k, v in os.environ.items() if k not in ("CI", "NO_COLOR", "TELEPY_PLAIN", "TERM")}
+    return env | {"TELEPY_CONFIG_DIR": str(HOME), "TELEPY_SSH_DIR": str(HOME / "ssh"), "TELEPY_LANG": "en", "TELEPY_NO_KEYRING": "1", "TELEPY_NO_UPDATE_CHECK": "1", "PYTHONIOENCODING": "utf-8"} | more
+
+
 class Console:
-    def __init__(self, url, args, first=""):
-        env = {k: v for k, v in os.environ.items() if k not in ("CI", "NO_COLOR", "TELEPY_PLAIN", "TERM")}
-        env.update(TELEPY_CONFIG_DIR=str(HOME), TELEPY_SSH_DIR=str(HOME / "ssh"), TELEPY_LANG="en", TELEPY_NO_KEYRING="1", TELEPY_NO_UPDATE_CHECK="1", TELEPY_URL=url, TELEPY_TOKEN="tpt_test", PYTHONIOENCODING="utf-8", PATH=";".join(filter(None, [first, os.environ["PATH"]])))
+    def __init__(self, url, args, first="", command=("scp", "--no-check")):
+        """`url` = None：用存好的登入。/ `url` = None: with the stored sign-in."""
+        env = around({"PATH": ";".join(filter(None, [first, os.environ["PATH"]]))} | ({"TELEPY_URL": url, "TELEPY_TOKEN": "tpt_test"} if url else {}))
         self.screen = pyte.Screen(100, 30)
         self.stream = pyte.Stream(self.screen)
         self.raw = ""
         self.most = 0
-        self.pty = PtyProcess.spawn([sys.executable, __file__, "--inside", TELEPY, "scp", "--no-check", *args], env=env, cwd=str(HERE), dimensions=(30, 100))
+        self.pty = PtyProcess.spawn([sys.executable, __file__, "--inside", TELEPY, *command, *args], env=env, cwd=str(HERE), dimensions=(30, 100))
         threading.Thread(target=self.read, daemon=True).start()
 
     def read(self):
@@ -128,11 +151,35 @@ def nothing_left():
         time.sleep(0.3)
 
 
+def shells(url):
+    """登入一次，開兩次 shell：密碼提示上面只有一行「正在連到…」，不會動；第二次五件事一起到。
+    One sign-in, two shells: above the password prompt there is one line "Connecting to …", standing still; the second time all five questions come together."""
+    subprocess.run([TELEPY, "login", url, "--with-token", "tpt_test"], env=around({}), check=True)
+    for name, want in [("ssh, the first time", 0), ("ssh, the second time", 5)]:
+        with Server.came:
+            Server.asked, Server.want = [], want
+        shell = Console(None, ["box"], command=("ssh",))
+        shell.wait("password:")
+        time.sleep(0.5)
+        print(f"--- {name}, at the prompt\n{shell.text()}\n", flush=True)
+        # 主機金鑰每次都是新的（假的 Telepy 不給），所以 ssh 會多說一句。/ The host key is new every time (the fake Telepy gives none), so ssh says a sentence of its own.
+        above = [line for line in shell.text().split("password:")[0].splitlines()[:-1] if line and not line.startswith("Warning: Permanently added")]
+        assert above == [f"… Connecting to box as {ACCOUNT}"], above
+        assert len(Server.asked) == 5 and not Server.late, (Server.asked, Server.late)
+        shell.pty.write(PASSWORD + "\r")
+        shell.wait(f"\\{ACCOUNT}>")
+        shell.pty.write("exit\r")
+        shell.wait("mode=")
+        assert "exit=0" in shell.text(), shell.text()
+    Server.want = 0
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}"
+    shells(url)
     photos = HERE / "照片"
     (photos / "深").mkdir(parents=True)
     (photos / "big.bin").write_bytes(os.urandom(1 << 20) * 300)
@@ -215,7 +262,7 @@ def main():
     text = wrong.end("a wrong password first")
     assert "exit=0" in text and (THERE / "asked").read_text() == "a", text
     nothing_left()
-    print("telepy scp in a Windows console: all as expected")
+    print("telepy ssh and scp in a Windows console: all as expected")
 
 
 main()

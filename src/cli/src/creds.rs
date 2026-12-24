@@ -13,6 +13,7 @@
 //! older telepy stored directly (service `telepy`) is moved over the first time it is read.
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
@@ -121,15 +122,13 @@ pub(crate) fn write_private(path: &std::path::Path, data: &str) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).with_context(|| tr!("create {}", dir.display()))?;
     }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, data).with_context(|| tr!("write {}", tmp.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    // 暫存檔每次一個新名字：兩個 telepy 同時寫，才不會寫進同一個。/ A new name every time: two telepys writing at once must not write into the same temporary file.
+    let tmp = path.with_file_name(crate::landing::part_name());
+    let whole = crate::landing::make(&tmp, None, Some(0o600)).and_then(|mut file| file.write_all(data.as_bytes())).and_then(|()| std::fs::rename(&tmp, path));
+    if whole.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    whole.with_context(|| tr!("write {}", path.display()))
 }
 
 pub fn load_profile() -> Option<Profile> {
@@ -327,6 +326,29 @@ pub fn normalize_server(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// 好幾個 telepy 同時寫（一次開幾個視窗）：讀到的永遠是其中一個寫的整份，只有自己讀得到，暫存檔一個都不留。
+    /// Several telepys writing at once (a few windows opened together): what is read is always the whole of what one of them wrote, only we can read it, and no temporary file stays.
+    #[test]
+    fn a_private_file_is_always_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("completion.json");
+        let texts: Vec<String> = (1..=8).map(|n: usize| n.to_string().repeat(n * 3000)).collect();
+        std::thread::scope(|scope| {
+            for text in &texts {
+                scope.spawn(|| {
+                    for _ in 0..40 {
+                        super::write_private(&path, text).unwrap();
+                        let now = std::fs::read_to_string(&path).unwrap();
+                        assert!(texts.contains(&now), "{} characters of nobody's", now.len());
+                    }
+                });
+            }
+        });
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&path).unwrap().permissions()) & 0o777, 0o600);
+    }
+
     #[test]
     fn another_home_only_when_it_is_another_folder() {
         let s = |v: &str| Some(std::ffi::OsString::from(v));

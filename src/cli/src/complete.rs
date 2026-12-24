@@ -3,13 +3,15 @@
 //! （`<設定目錄>/completion.json`，0600；一般指令順手更新它），過期才花最多 2 秒問伺服器，問不到就用舊的——
 //! 按 Tab 不該卡住，也不該在伺服器連不上時什麼都沒有。補完的程序從不換 OAuth token（`Api::get_quick`）。
 //! `telepy completions <shell>` 印出要放進 shell 設定檔的那段；不給 shell 就說該加哪一行、加在哪。
+//! 同一個檔也記得上次打的字連到了哪裡（[`Way`]），`telepy ssh` 那幾個靠它一開始就知道要問什麼。
 //! Tab completion. On every Tab the shell runs `TELEPY_COMPLETE=<shell> telepy -- <words so far>` (clap_complete's
 //! dynamic completion), so besides commands and flags it completes tunnel names, `box@<account>`, labels, groups and
 //! toolbox snippets. Those names come from a small local cache (`<config dir>/completion.json`, 0600; ordinary commands
 //! refresh it on the way); only when it is stale does completion ask the server, for at most 2 seconds, falling back to
 //! the stale names — Tab should never hang, nor come up empty because the server is unreachable. Completion never
 //! renews an OAuth token (`Api::get_quick`). `telepy completions <shell>` prints what goes into the shell's startup
-//! file; without a shell it says which line to add where.
+//! file; without a shell it says which line to add where. The same file remembers where the words typed last time led
+//! to ([`Way`]), which tells `telepy ssh` and its kin what to ask from the start.
 
 use crate::json::JsonAt;
 use std::collections::BTreeMap;
@@ -226,6 +228,23 @@ struct Stamped {
     names: Vec<String>,
 }
 
+/// 用這些字連到了哪裡：下次就先拿這些編號去問（`cmd/ssh.rs` `ask_ahead`）。只用來搶先，用的一定是那次問到的。
+/// Where these words led to: next time these numbers are what is asked about first (`cmd/ssh.rs` `ask_ahead`). Only a
+/// head start: what is used is always what was asked for that time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Way {
+    /// `box`、`box@pi`：指令列上怎麼寫的。/ As written on the command line.
+    pub typed: String,
+    pub tunnel: i64,
+    pub account_id: i64,
+    pub account: String,
+    /// ssh 設定裡的別名，也是那個檔的名字。/ The alias in the ssh config, and that file's name.
+    pub alias: String,
+}
+
+/// 記得幾個，最久沒用的先忘。/ How many are kept; the one not used for the longest is forgotten first.
+const WAYS: usize = 200;
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Cache {
     server: String,
@@ -244,6 +263,9 @@ struct Cache {
     groups: Option<Stamped>,
     #[serde(default)]
     snippets: Option<Stamped>,
+    /// 最近用到的在前。/ The latest used first.
+    #[serde(default)]
+    ways: Vec<Way>,
 }
 
 fn path() -> PathBuf {
@@ -306,7 +328,28 @@ pub fn remember_tunnels(server: &str, list: &[Value]) {
     let ids: Vec<i64> = c.tunnels.iter().map(|t| t.id).collect();
     c.accounts.retain(|id, _| ids.contains(id));
     c.hosts.retain(|id, _| ids.contains(id));
+    c.ways.retain(|w| ids.contains(&w.tunnel));
     save(&c);
+}
+
+/// 最近一次連到的、`which` 說是的那個。/ The latest of those connected to that `which` says it is.
+pub fn way(server: &str, which: impl Fn(&Way) -> bool) -> Option<Way> {
+    load(server).ways.into_iter().find(which)
+}
+
+/// 記下這次連到哪裡；就是上一次那個的話不必寫檔。/ Note where this one led to; nothing is written when it is the same as the time before.
+pub fn remember_way(server: &str, way: Way) {
+    let mut c = load(server);
+    if c.ways.first() != Some(&way) {
+        latest_first(&mut c.ways, way);
+        save(&c);
+    }
+}
+
+fn latest_first(ways: &mut Vec<Way>, way: Way) {
+    ways.retain(|w| w.typed != way.typed);
+    ways.insert(0, way);
+    ways.truncate(WAYS);
 }
 
 /// `ls` / `status` 查到的帳號也記下。/ Accounts that `ls` / `status` looked up, noted too.
@@ -673,6 +716,21 @@ mod tests {
     fn hosts(id: i64) -> Vec<Host> {
         let host = |address: &str, label: &str, what: &str| Host { address: address.into(), label: label.into(), what: what.into() };
         if id == 1 { vec![host("10.0.0.5", "nas", ""), host("10.0.0.7", "", "printer.lan")] } else { vec![] }
+    }
+
+    #[test]
+    fn the_ways_used_lately_are_kept() {
+        let way = |typed: &str, tunnel| Way { typed: typed.into(), tunnel, account_id: 1, account: "pi".into(), alias: "box-pi".into() };
+        let mut ways = Vec::new();
+        for n in 0..WAYS as i64 {
+            latest_first(&mut ways, way(&format!("t{n}"), n));
+        }
+        // 同樣的字換了地方：只留新的；滿了就忘掉最久沒用的。/ The same words leading elsewhere: only the new one stays; when full, the one unused for the longest goes.
+        latest_first(&mut ways, way("t1", 900));
+        latest_first(&mut ways, way("new", 901));
+        assert_eq!((ways[0].typed.as_str(), ways[1].tunnel, ways.len()), ("new", 900, WAYS));
+        assert_eq!(ways.iter().filter(|w| w.typed == "t1").count(), 1);
+        assert_eq!(ways.last().unwrap().typed, "t2");
     }
 
     #[test]

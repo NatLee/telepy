@@ -910,7 +910,20 @@ fn moving_on(text: &str, few_glyphs: bool) -> String {
 }
 
 /// 多久之後才開始畫（快的事不閃一下）。/ How long before anything is drawn (quick things don't flicker).
-const SPIN_AFTER: Duration = Duration::from_millis(350);
+pub const SPIN_AFTER: Duration = Duration::from_millis(350);
+
+/// 畫的那條執行緒在兩格之間歇一下；[`end`] 會叫醒它。/ What a drawing thread does between two frames; [`end`] wakes it.
+fn rest() {
+    std::thread::park_timeout(Duration::from_millis(80));
+}
+
+/// 叫畫的那條執行緒停下來，等它擦乾淨。馬上叫醒它：等它歇完的話，每個等待都會多花快一格的時間。
+/// Stop the drawing thread and wait until it has wiped its line. It is woken at once: left to finish its rest, every wait would cost nearly a frame more.
+fn end(over: &AtomicBool, drawer: std::thread::JoinHandle<()>) {
+    over.store(true, Ordering::Relaxed);
+    drawer.thread().unpark();
+    let _ = drawer.join();
+}
 
 /// 現在輪到我們用這個終端機嗎。`Ctrl+Z` 再 `bg` 之後不是：那裡是 shell 的提示，畫進度會一直蓋掉它。問不出來就當作是。
 /// Whether the terminal is ours to draw on now. After `Ctrl+Z` and `bg` it is not: the shell's prompt is there, and a progress line would keep wiping it. Where it can't be told, it is.
@@ -951,9 +964,52 @@ pub fn over_spinner(print: impl FnOnce()) {
 /// 等 `work` 做完；超過一下子還沒好就在 stderr 畫「⠋ 說明…」，做完（或按了 Ctrl+C）把那一行擦掉。不是終端機時什麼都不畫。
 /// Wait for `work`; when it takes more than a moment, "⠋ label…" is drawn on stderr and wiped once it is done (and on
 /// Ctrl+C). Nothing is drawn when stderr is no terminal.
+/// 整個指令已經有一行了（[`busy`]）就不另外畫。/ While the whole command has its line ([`busy`]) this draws none of its own.
 pub fn wait<T>(label: &str, work: impl FnOnce() -> T) -> T {
-    let _spinner = spin(label, SPIN_AFTER, None);
+    let _spinner = if BUSY.locked().is_some() { None } else { spin(label, SPIN_AFTER, None) };
     work()
+}
+
+/// [`busy`] 的那一行。/ The line of [`busy`].
+static BUSY: std::sync::Mutex<Option<Spinner>> = std::sync::Mutex::new(None);
+
+/// 從現在到回傳的東西放掉為止，一行說整個指令在忙什麼；`after` = 多久之後才畫。已經有一行的話就是那一行，先放掉的那個擦掉它。
+/// 等的事散在好幾個函式裡時用，[`wait`] 包不住；中間要問人、要把畫面交給別的程式，就先 [`quiet`]。
+/// From now until what this returns is dropped, one line says what the whole command is busy with; `after` = how long
+/// before it is drawn. With a line already on, that one goes on, and the first of them to be dropped wipes it. For a wait
+/// spread over several functions, where [`wait`] can't be put around it; what asks people something in between, or gives
+/// the screen to another program, calls [`quiet`] first.
+pub fn busy(label: &str, after: Duration) -> Busy {
+    let mut line = BUSY.locked();
+    if line.is_none() {
+        *line = spin(label, after, Some(Duration::from_secs(3)));
+    }
+    Busy
+}
+
+#[must_use]
+pub struct Busy;
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        quiet();
+    }
+}
+
+/// 擦掉 [`busy`] 的那一行，到下一個 [`busy`] 為止不再畫。/ Wipe [`busy`]'s line; it is drawn no more until the next [`busy`].
+pub fn quiet() {
+    drop(BUSY.locked().take());
+}
+
+/// 同一句話，但不會動，之後也留著：接下來畫面是別的程式的（ssh 隨時會自己印東西），還在動的話會留下擦不掉的殘影。只給人看，
+/// 在背景時（[`in_front`]）也不印：那裡是 shell 的提示。
+/// The same words standing still, and there to stay: the screen is another program's next (ssh prints when it likes), where
+/// anything that moved would leave pieces behind. For people only, and not in the background ([`in_front`]), where the
+/// shell's prompt is.
+pub fn still(label: &str) {
+    if human_err() && in_front() {
+        eoutln!("{}", color::err(color::DIM, &format!("… {}", crate::clean::line(label))));
+    }
 }
 
 /// 畫面上正在轉的那一行；丟掉就擦掉。/ The line that turns on screen; dropping it wipes it.
@@ -983,9 +1039,10 @@ impl Spinner {
 /// drawn; `count` = after how long the seconds waited are written too. `None` when nothing may be drawn (no terminal,
 /// `--plain`, no control codes).
 pub fn spin(label: &str, after: Duration, count: Option<Duration>) -> Option<Spinner> {
-    if !can_spin() {
-        return None;
-    }
+    can_spin().then(|| turning(label, after, count))
+}
+
+fn turning(label: &str, after: Duration, count: Option<Duration>) -> Spinner {
     let wiped = crate::signals::wiping(&SPINNING);
     let done = Arc::new(AtomicBool::new(false));
     let said = Arc::new(std::sync::Mutex::new(Said { label: label.to_string(), until: None }));
@@ -1012,7 +1069,7 @@ pub fn spin(label: &str, after: Duration, count: Option<Duration>) -> Option<Spi
                 SPINNING.store(true, Ordering::SeqCst);
                 frame = frame.saturating_add(1);
             }
-            std::thread::sleep(Duration::from_millis(80));
+            rest();
         }
         let mut err = std::io::stderr().lock();
         if SPINNING.swap(false, Ordering::SeqCst) && in_front() {
@@ -1020,7 +1077,7 @@ pub fn spin(label: &str, after: Duration, count: Option<Duration>) -> Option<Spi
             let _ = err.flush();
         }
     });
-    Some(Spinner { done, said, drawer: Some(drawer), _wiped: wiped })
+    Spinner { done, said, drawer: Some(drawer), _wiped: wiped }
 }
 
 /// 轉圈那一行的秒數：有倒數就寫還剩多久，沒有就寫等了多久（等滿 `count` 之後）。純函式。
@@ -1037,16 +1094,15 @@ fn spin_tail(until: Option<std::time::Instant>, now: std::time::Instant, waited:
 /// 轉圈那一行的字，最多 `room` 格；秒數（`tail`）放得下才寫（說明被切掉的時候，先留說明）。
 /// The spinner line's words, at most `room` cells; the seconds (`tail`) only where they fit (a label that has to be cut comes first).
 fn spin_text(label: &str, tail: Option<&str>, room: usize) -> String {
-    let said = format!("{label}…");
+    let said = format!("{}…", crate::clean::line(label));
     let counted = tail.map(|t| format!("{said} {t}"));
     counted.filter(|text| visible_width(text) <= room).unwrap_or_else(|| clip(&said, room))
 }
 
 impl Drop for Spinner {
     fn drop(&mut self) {
-        self.done.store(true, Ordering::Relaxed);
         if let Some(drawer) = self.drawer.take() {
-            let _ = drawer.join();
+            end(&self.done, drawer);
         }
     }
 }
@@ -1333,7 +1389,7 @@ pub fn with_progress<T>(tool: &str, label: &str, work: impl FnOnce(&Progress) ->
                     LIVE.store(visible_width(&line), Ordering::SeqCst);
                     frame = frame.saturating_add(1);
                 }
-                std::thread::sleep(Duration::from_millis(80));
+                rest();
             }
             let mut err = std::io::stderr().lock();
             let last = LIVE.swap(0, Ordering::SeqCst);
@@ -1345,8 +1401,7 @@ pub fn with_progress<T>(tool: &str, label: &str, work: impl FnOnce(&Progress) ->
         })
     };
     let out = work(&report);
-    stop.store(true, Ordering::Relaxed);
-    let _ = drawer.join();
+    end(&stop, drawer);
     (out, since(state.first.load(Ordering::Relaxed)))
 }
 
@@ -1371,6 +1426,8 @@ mod tests {
         ] {
             assert_eq!(spin_text("Putting it back", seconds, room), want, "{seconds:?} {room}");
         }
+        // 打的字、別人取的名稱也會寫在上面：一行就是一行。/ Typed text and other people's names are written on it too: one line stays one line.
+        assert_eq!(spin_text("Connecting to a\nb\u{1b}[2J", None, 40), "Connecting to a b[2J…");
         // 倒數跟碼錶說法不同：一個是還剩多久。/ A countdown reads differently from a stopwatch: it is what is left.
         let (now, second) = (std::time::Instant::now(), Duration::from_secs(1));
         let tail = |until: Option<std::time::Instant>, count| spin_tail(until, now, 12 * second, count);
@@ -1381,6 +1438,20 @@ mod tests {
         let _said = lang::Speaking::now(lang::Lang::ZhTw);
         assert_eq!(spin_text("正在停止", tail(None, Some(second)).as_deref(), 40), "正在停止… 12 秒");
         assert_eq!(tail(Some(now + 3 * second), None).as_deref(), Some("剩 3 秒"));
+    }
+
+    /// 挑最快的一次，機器忙的時候才不會誤判。/ The quickest of several counts, so that a busy machine can't fail it.
+    #[test]
+    fn a_wait_is_over_the_moment_its_work_is() {
+        let quickest = (0..5).map(|_| {
+            let line = turning("Putting it back", Duration::from_secs(60), None);
+            std::thread::sleep(Duration::from_millis(5));
+            let over = std::time::Instant::now();
+            drop(line);
+            over.elapsed()
+        });
+        let quickest = quickest.min().unwrap();
+        assert!(quickest < Duration::from_millis(40), "it waited for the next frame: {quickest:?}");
     }
 
     #[test]

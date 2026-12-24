@@ -21,11 +21,14 @@ use crate::lang::noun;
 use crate::json::JsonAt;
 use std::io::{IsTerminal, Write};
 use std::path::Path;
+use std::sync::mpsc::Receiver;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Result};
 use reqwest::Method;
 use serde_json::{json, Value};
+use telepy_carrier::Locked;
 
 use crate::api::{Api, HttpError};
 use crate::keys::{self, Ctx, Explained, Offered, Tone};
@@ -92,8 +95,47 @@ fn waiting(line: &str) {
     eoutln!("{} {line}", color::err(color::DIM, "…"));
 }
 
+/// 問一次最多等多久。/ The longest one question may take.
+const LONGEST: Duration = Duration::from_secs(15);
+
 fn check(api: &Api, t: &Target, offered: &Offered) -> Result<Value> {
-    api.json_timeout(Method::POST, &format!("/api/reverse/server/{}/ssh-check", t.tunnel_id), Some(&json!({ "account": t.account, "fingerprints": offered.fingerprints() })), Some(Duration::from_secs(15)))
+    api.json_timeout(Method::POST, &check_of(t.tunnel_id), Some(&asks(t.account, offered)), Some(LONGEST))
+}
+
+fn check_of(tunnel: i64) -> String {
+    format!("/api/reverse/server/{tunnel}/ssh-check")
+}
+
+fn asks(account: &str, offered: &Offered) -> Value {
+    json!({ "account": account, "fingerprints": offered.fingerprints() })
+}
+
+/// 搶先在算的金鑰（[`ask_early`]）：照哪一份設定，與算好的結果。/ The keys being worked out early ([`ask_early`]): by which config, and what comes of it.
+static AHEAD: Mutex<Option<(String, Receiver<Offered>)>> = Mutex::new(None);
+
+/// 上次連過的：照那次留下的設定檔先算會送哪些金鑰，先問起來（[`Api::ask_early`]）。這次的設定還是那一份的話，[`before_ssh`] 用的就是它們。
+/// Connected to before: which keys are offered is worked out by the config that was left then, and asked about early
+/// ([`Api::ask_early`]). When this time's config is still that one, both are what [`before_ssh`] uses.
+pub fn ask_early(api: &Api, tunnel: i64, account: &str, config: &Path, alias: &str, extra: &[String]) -> Result<()> {
+    if std::env::var_os("TELEPY_NO_KEY_CHECK").is_some() {
+        return Ok(());
+    }
+    let Ok(text) = std::fs::read_to_string(config) else { return Ok(()) };
+    let (tell, told) = std::sync::mpsc::channel();
+    *AHEAD.locked() = Some((text, told));
+    let (account, config, alias, extra) = (account.to_string(), config.to_path_buf(), alias.to_string(), extra.to_vec());
+    api.ask_early(Method::POST, &check_of(tunnel), Some(LONGEST), move || {
+        let offered = keys::offered(&config, &alias, &extra, &creds::home_dir());
+        let body = asks(&account, &offered);
+        let _ = tell.send(offered);
+        Some(body)
+    })
+}
+
+/// 搶先算好的，如果設定還是那一份。/ What was worked out early, if the config is still the one it went by.
+fn offered_early(config: &Path) -> Option<Offered> {
+    let (text, told) = AHEAD.locked().take()?;
+    if std::fs::read_to_string(config).is_ok_and(|now| now == text) { told.recv().ok() } else { None }
 }
 
 fn problems(v: &Value) -> Vec<String> {
@@ -130,7 +172,7 @@ pub fn before_ssh(api: &Api, t: &Target, config: &Path, alias: &str, extra: &[St
         return Ok(());
     }
     let home = creds::home_dir();
-    let offered = keys::offered(config, alias, extra, &home);
+    let offered = offered_early(config).unwrap_or_else(|| keys::offered(config, alias, extra, &home));
     // 伺服器太舊、token 不能用這個端點、網路一時不通：照以前直接交給 OpenSSH。/ Older server etc.: hand over as before.
     let Ok(mut v) = check(api, t, &offered) else { return Ok(()) };
     let mut said: Vec<String> = Vec::new();
@@ -138,6 +180,7 @@ pub fn before_ssh(api: &Api, t: &Target, config: &Path, alias: &str, extra: &[St
         if v.at("ready") == true {
             return Ok(());
         }
+        ui::quiet();
         let probs = problems(&v);
         let ctx = Ctx { server: &api.server, tunnel: t.tunnel, tunnel_id: t.tunnel_id, account: t.account, home: &home };
         for p in &probs {

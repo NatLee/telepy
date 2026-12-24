@@ -108,7 +108,7 @@ jobs:
   # telepy scp 自己傳檔，在真的主控台、對這台自己的 OpenSSH Server（scripts/windows-lab/scp.py）。/ telepy scp copying by
   # itself, in a real console, against this machine's own OpenSSH Server.
   scp:
-    name: telepy scp in a console
+    name: telepy ssh and scp in a console
     needs: [cli]
     runs-on: windows-2025
     timeout-minutes: 15
@@ -118,7 +118,7 @@ jobs:
         with:
           name: telepy-windows
           path: lab-bin
-      - name: Up, down, stopped halfway, stopped at the password prompt
+      - name: A shell; up, down, stopped halfway, stopped at the password prompt
         shell: pwsh
         run: |
           python -m pip install --quiet pywinpty==2.0.15 pyte==0.8.2
