@@ -13,10 +13,12 @@
 //! older telepy stored directly (service `telepy`) is moved over the first time it is read.
 
 use std::collections::BTreeMap;
-use std::io::Write as _;
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io::{Read as _, Seek as _, Write as _};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 /// 舊版（keyring crate 直接存）的服務名；Windows 仍然用它。/ The service name older versions stored under directly (the keyring crate); Windows still uses it.
@@ -43,7 +45,7 @@ pub struct Profile {
     pub client_id: Option<String>,
     #[serde(default)]
     pub username: Option<String>,
-    /// 祕密存在哪裡（`keyring` / `file`）。/ Where the secret is stored.
+    /// 登入時祕密放在哪裡（`keyring` / `file`），換新的也留在那裡（[`Alone::save`]）。/ Where signing in put the secret; a renewed one stays there ([`Alone::save`]).
     #[serde(default)]
     pub store: Option<String>,
 }
@@ -131,6 +133,109 @@ pub(crate) fn write_private(path: &std::path::Path, data: &str) -> Result<()> {
     whole.with_context(|| tr!("write {}", path.display()))
 }
 
+/// 這台電腦的登入只有一份，同時在跑的 telepy 都用它：換新的、登入、登出一次只有一個在做，就是拿著這個的那一個（用
+/// [`alone`] 拿）。程式結束，不管怎麼結束的，系統就會放開。
+/// The sign-in on this computer is one, used by every telepy that runs: renewing it, signing in and signing out are for
+/// one at a time, the one holding this (from [`alone`]). The system lets go of it when a program ends, however it ends.
+#[derive(Default)]
+pub struct Alone(Option<File>);
+
+impl Alone {
+    /// 存祕密；回存在哪裡（`keyring` / `file`）。登入時放在哪裡，換新的就留在那裡（還沒放過 = 金鑰圈能用就放金鑰圈）：從 SSH 連進這台
+    /// 電腦時打不開金鑰圈，登入才放在檔案；別的 telepy 換新時搬進金鑰圈的話，那邊就再也讀不到了。
+    /// Store the secret; returns where it went. A renewed one stays where signing in put it (nowhere yet: in the keyring
+    /// when that works). Over SSH into this computer the keyring doesn't open, which is why signing in there uses the
+    /// file; moved into the keyring by whoever renews it next, the telepys over there could not read it any more.
+    pub fn save(&self, p: &Profile, s: &Secret) -> Result<&'static str> {
+        let went = save_to(&file_path(), p.store.as_deref(), &p.server, s, |data| use_keyring() && keyring_set(&p.server, data).is_ok())?;
+        let _ = self.note(&s.access);
+        Ok(went)
+    }
+
+    /// 在鎖的那個檔裡記下最後存的是哪一把：只有指紋，不是 token。/ Which one was stored last, noted in the file that is locked: a fingerprint, not the token.
+    fn note(&self, access: &str) -> std::io::Result<()> {
+        let Some(mut file) = self.0.as_ref() else { return Ok(()) };
+        file.rewind()?;
+        file.write_all(fingerprint(access).as_bytes())
+    }
+
+    /// 最後存的不是這一把（給存取權杖）。存著的這裡讀不到時（金鑰圈鎖著），從這裡還看得出別人換過沒有。沒有記的（舊版存的、這裡沒辦法鎖）
+    /// 不算。/ The one stored last is another than this (an access token). When the stored one can't be read here (a locked
+    /// keyring), this still tells whether somebody has renewed it. Nothing noted (stored by an older version, or nothing
+    /// can be locked here) counts as no.
+    pub fn stored_another_than(&self, access: &str) -> bool {
+        let last = self.0.as_ref().and_then(|mut file| {
+            let mut last = String::new();
+            file.rewind().and_then(|()| file.read_to_string(&mut last)).ok().map(|_| last)
+        });
+        last.is_some_and(|last| !last.is_empty() && last != fingerprint(access))
+    }
+}
+
+fn fingerprint(access: &str) -> String {
+    crate::update::sha256_hex(access.as_bytes())
+}
+
+impl Drop for Alone {
+    fn drop(&mut self) {
+        if let Some(file) = &self.0 {
+            let _ = file.unlock();
+        }
+    }
+}
+
+/// 比一個請求的時限（30 秒）再長一點：換得順利的話早就換好了。/ A little longer than the time limit of one request (30 seconds): a renewal that goes well is long over by then.
+const MY_TURN: Duration = Duration::from_secs(40);
+
+/// 等輪到自己；`within` = 最多肯等多久。這裡沒辦法鎖（唯讀的資料夾、某些網路磁碟）就當作輪到了，跟以前一樣；一直輪不到是錯誤：
+/// 前一個可能換到一半（網路卡住、被暫停、鑰匙圈在等人輸入密碼），這時拿存著的那一把再去換，伺服器會當作外流，整個登入就沒了。
+/// Wait for one's turn, `within` at most. Where nothing can be locked (a read-only folder, some network disks) it counts
+/// as come, as before. A turn that never comes is an error: the one before may be half-way through renewing (a stuck
+/// network, a suspended program, a keychain waiting for somebody's password), and renewing once more with what is
+/// stored then counts as leaked, which ends the whole sign-in.
+pub fn alone(within: Option<Duration>) -> Result<Alone> {
+    alone_in(&config_dir(), within.map_or(MY_TURN, |most| most.min(MY_TURN)))
+}
+
+fn alone_in(dir: &std::path::Path, limit: Duration) -> Result<Alone> {
+    let since = Instant::now();
+    let Ok(file) = lock_file(dir) else { return Ok(Alone(None)) };
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Alone(Some(file))),
+            Err(TryLockError::Error(_)) => return Ok(Alone(None)),
+            Err(TryLockError::WouldBlock) if since.elapsed() >= limit => bail!(ts!("another telepy has not finished with it")),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
+}
+
+/// 鎖的是另外一個檔：存登入的那兩個每次都換成新的檔案。設定資料夾不在（解除安裝了）就不建；別人的資料夾也不在裡面建，root 建的
+/// 那個人自己打不開。
+/// A file of its own is locked: the two that hold the sign-in are replaced by new files every time. A settings folder that
+/// is gone (uninstalled) isn't made again, and nothing is made in somebody else's: the person couldn't open root's.
+fn lock_file(dir: &std::path::Path) -> std::io::Result<File> {
+    let mut open = OpenOptions::new();
+    open.read(true).write(true).create(ours(dir)).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    open.open(dir.join("sign-in.lock"))
+}
+
+/// 這個資料夾是執行的這個人的。`sudo telepy …` 在 macOS 讀的是使用者的設定：那時在裡面建的檔會是 root 的，之後使用者自己就改不了。
+/// The folder belongs to whoever runs this. On macOS `sudo telepy …` reads the person's settings: a file made there then
+/// would be root's, and the person could not change it any more.
+pub fn ours(dir: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid 沒有參數、不會失敗。/ geteuid takes nothing and cannot fail.
+        std::fs::metadata(dir).is_ok_and(|dir| dir.uid() == unsafe { libc::geteuid() })
+    }
+    #[cfg(not(unix))]
+    dir.is_dir()
+}
+
 pub fn load_profile() -> Option<Profile> {
     let raw = std::fs::read_to_string(config_dir().join("config.json")).ok()?;
     serde_json::from_str(&raw).ok()
@@ -148,8 +253,8 @@ fn file_path() -> PathBuf {
     config_dir().join("credentials.json")
 }
 
-fn read_file() -> BTreeMap<String, Secret> {
-    std::fs::read_to_string(file_path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+fn read_file(file: &std::path::Path) -> BTreeMap<String, Secret> {
+    std::fs::read_to_string(file).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 
 #[cfg(target_os = "windows")]
@@ -276,37 +381,45 @@ mod mac {
     }
 }
 
-/// 存祕密；回存在哪裡（`keyring` / `file`）。/ Store the secret; returns where it went.
-pub fn save_secret(server: &str, s: &Secret) -> Result<&'static str> {
-    let data = serde_json::to_string(s)?;
-    if use_keyring() && keyring_set(server, &data).is_ok() {
+/// [`Alone::save`]，檔案與金鑰圈由呼叫的人給。/ [`Alone::save`], with the file and the keyring from the caller.
+fn save_to(file: &std::path::Path, kept: Option<&str>, server: &str, s: &Secret, keyring: impl FnOnce(&str) -> bool) -> Result<&'static str> {
+    let mut all = read_file(file);
+    if kept != Some("file") && keyring(&serde_json::to_string(s)?) {
         // 檔案裡的舊值清掉（之前可能退回過檔案）。/ Drop an older file copy.
-        let mut all = read_file();
         if all.remove(server).is_some() {
-            write_private(&file_path(), &serde_json::to_string_pretty(&all)?)?;
+            write_private(file, &serde_json::to_string_pretty(&all)?)?;
         }
         return Ok("keyring");
     }
-    let mut all = read_file();
     all.insert(server.to_string(), s.clone());
-    write_private(&file_path(), &serde_json::to_string_pretty(&all)?)?;
+    write_private(file, &serde_json::to_string_pretty(&all)?)?;
     Ok("file")
 }
 
-pub fn load_secret(server: &str) -> Option<Secret> {
-    if use_keyring() {
-        if let Some(raw) = keyring_get(server) {
-            if let Ok(s) = serde_json::from_str(&raw) {
-                return Some(s);
-            }
-        }
+pub fn load_secret(p: &Profile) -> Option<Secret> {
+    latest(read_file(&file_path()).remove(&p.server), p.store.as_deref(), || use_keyring().then(|| keyring_get(&p.server)).flatten())
+}
+
+/// 平常只有一邊有。金鑰圈不收（鎖著）就存到檔案，金鑰圈裡那把用過的還在；存進金鑰圈之後，檔案也可能清不掉（磁碟滿了）。兩邊都有時，
+/// 後來存的才算數，它比較晚到期；看不出來就用檔案的。放在檔案裡的不去問金鑰圈（鎖著的會跳出視窗要密碼）。
+/// Usually one of them holds it. Refused by the keyring (locked) it goes to the file, and the used one stays in the
+/// keyring; or it is in the keyring and the file could not be cleared (a full disk). Of two, the one stored later counts,
+/// which runs out later; the file's when that can't be told. For one that is kept in the file the keyring isn't asked (a
+/// locked one would pop up a window for the password).
+fn latest(file: Option<Secret>, kept: Option<&str>, keyring: impl FnOnce() -> Option<String>) -> Option<Secret> {
+    if kept == Some("file") && file.is_some() {
+        return file;
     }
-    read_file().remove(server)
+    let keyring = keyring().and_then(|s| serde_json::from_str::<Secret>(&s).ok());
+    match (file, keyring) {
+        (Some(file), Some(keyring)) if file.expires_at.is_none() || keyring.expires_at <= file.expires_at => Some(file),
+        (file, keyring) => keyring.or(file),
+    }
 }
 
 pub fn forget(server: &str) -> Result<()> {
     keyring_delete(server);
-    let mut all = read_file();
+    let mut all = read_file(&file_path());
     if all.remove(server).is_some() {
         write_private(&file_path(), &serde_json::to_string_pretty(&all)?)?;
     }
@@ -347,6 +460,94 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         #[cfg(unix)]
         assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&path).unwrap().permissions()) & 0o777, 0o600);
+    }
+
+    /// 一次一個：前一個放開才輪到下一個，一直不放是錯誤；沒辦法鎖的地方（這裡是一個檔案擋在那裡）不等。
+    /// One at a time: the next one's turn comes when the last lets go, and one that never does is an error; where nothing can be locked (a file is in the way here) there is no waiting.
+    #[test]
+    fn the_sign_in_is_for_one_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = alone_in(dir.path(), Duration::ZERO).unwrap();
+        assert!(first.0.is_some());
+        assert!(alone_in(dir.path(), Duration::from_millis(50)).is_err());
+        let (waits, waiting) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            let next = s.spawn(|| {
+                waits.send(()).unwrap();
+                alone_in(dir.path(), Duration::from_secs(20)).is_ok_and(|a| a.0.is_some())
+            });
+            waiting.recv().unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            drop(first);
+            assert!(next.join().unwrap());
+        });
+        let anywhere = alone_in(&dir.path().join("sign-in.lock"), Duration::ZERO).unwrap();
+        assert!(anywhere.0.is_none() && !anywhere.stored_another_than("a1"));
+        let gone = dir.path().join("gone");
+        assert!(alone_in(&gone, Duration::ZERO).unwrap().0.is_none() && !gone.exists(), "a folder that isn't there stays away");
+    }
+
+    /// 記下的是最後存的那一把，下一個輪到的看得到；沒記過的不算換過。/ What is noted is the one stored last, for the next one to see; nothing noted doesn't count as renewed.
+    #[test]
+    fn the_next_one_sees_which_was_stored_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let turn = || alone_in(dir.path(), Duration::ZERO).unwrap();
+        assert!(!turn().stored_another_than("a0"));
+        for (last, before) in [("a1", "a0"), ("a2", "a1")] {
+            turn().note(last).unwrap();
+            let next = turn();
+            assert_eq!((next.stored_another_than(last), next.stored_another_than(before)), (false, true));
+        }
+        assert!(!std::fs::read_to_string(dir.path().join("sign-in.lock")).unwrap().contains("a2"));
+    }
+
+    /// 登入時放在哪裡，換新的就留在哪裡；金鑰圈不收時放檔案，之後收了，檔案裡的就清掉。金鑰圈是假的，不碰跑測試的人自己的。
+    /// A renewed one stays where signing in put it; refused by the keyring it goes to the file, which is cleared once the keyring takes one again. The keyring is a stand-in, never the one of whoever runs the tests.
+    #[test]
+    fn a_renewed_one_stays_where_signing_in_put_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("credentials.json");
+        for (n, (kept, takes, went, asked)) in [(None, false, "file", true), (None, true, "keyring", true), (Some("keyring"), false, "file", true), (Some("keyring"), true, "keyring", true), (Some("file"), true, "file", false)].into_iter().enumerate() {
+            let mut given = None;
+            let secret = Secret { access: format!("a{n}"), ..Default::default() };
+            let keyring = |data: &str| {
+                given = Some(data.to_string());
+                takes
+            };
+            assert_eq!(save_to(&file, kept, "https://t.example", &secret, keyring).unwrap(), went, "{n}");
+            assert_eq!(given.is_some(), asked, "{n}");
+            assert_eq!(read_file(&file).remove("https://t.example").map(|s| s.access), (went == "file").then_some(secret.access), "{n}");
+        }
+    }
+
+    /// 兩邊都有：後來存的那一份算數，它比較晚到期（清檔案時磁碟滿了、金鑰圈鎖著時存到檔案）。看不出來就是檔案的。放在檔案裡的不問金鑰圈。
+    /// One in each: the one stored later counts, which runs out later (the disk was full when the file was to be cleared, or the keyring was locked and it went to the file). When that can't be told, the file's. For one that is kept in the file the keyring isn't asked.
+    #[test]
+    fn of_two_the_later_one_counts() {
+        let one = |access: &str, expires_at: Option<i64>| Secret { access: access.into(), expires_at, ..Default::default() };
+        let file = |expires_at| Some(one("file", expires_at));
+        let keyring = |expires_at| Some(serde_json::to_string(&one("keyring", expires_at)).unwrap());
+        for (n, (in_file, in_keyring, want)) in [
+            (file(Some(9)), keyring(Some(5)), Some("file")),
+            (file(Some(5)), keyring(Some(9)), Some("keyring")),
+            (file(Some(5)), keyring(Some(5)), Some("file")),
+            (file(None), keyring(Some(9)), Some("file")),
+            (file(Some(5)), keyring(None), Some("file")),
+            (file(Some(5)), None, Some("file")),
+            (file(Some(5)), Some("not ours".to_string()), Some("file")),
+            (None, keyring(None), Some("keyring")),
+            (None, Some("not ours".to_string()), None),
+            (None, None, None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for kept in [None, Some("keyring")] {
+                assert_eq!(latest(in_file.clone(), kept, || in_keyring.clone()).map(|s| s.access).as_deref(), want, "{n}");
+            }
+        }
+        assert_eq!(latest(file(Some(5)), Some("file"), || panic!("it isn't kept there")).unwrap().access, "file");
+        assert_eq!(latest(None, Some("file"), || keyring(None)).unwrap().access, "keyring", "an older telepy moved it");
     }
 
     #[test]

@@ -1,0 +1,25 @@
+---
+paths:
+  - "src/cli/src/api.rs"
+  - "src/cli/src/creds.rs"
+  - "src/cli/src/cmd/login.rs"
+  - "src/cli/tests/sign_in.rs"
+---
+
+# One sign-in for every telepy on the computer
+
+Covers: The browser sign-in stored on a computer and the telepys running there at the same time: who renews it, what one that has been open for hours goes by, signing in or out meanwhile.
+
+A part of `cli.md`, which loads with every file of its area and lists the other parts (where the sign-in is stored: **Targets, credentials, the mascot, building** there).
+
+- **What is stored is the sign-in; what a running telepy holds is a copy.** Whoever has to renew it (`Api::renew`) waits for its turn (`creds::alone`, a lock on `sign-in.lock` in the config folder) and then looks at what is stored: renewed by another meanwhile, that one is taken, and renewed again only if it is due as well. Signing in and signing out take the same turn (revoking a token that has just been used up revokes nothing).
+- **Why (2026-12-24):** the server takes each refresh token once. A used one is refused for 30 s, and after that it counts as leaked and ends the whole grant (`REFRESH_REUSE_GRACE`, `mcp-oauth.md`). Up to 2.50.0 every telepy renewed with the copy it had loaded at its start: a VPN or a proxy open for more than an hour signed the whole computer out the next time it needed its sign-in, and of several windows opened together after an hour only one got in. The server's rule stays; an older telepy left open goes on doing this until it is restarted.
+- **The same sign-in or another one:** every `telepy login` registers a client of its own, so `client_id` tells them apart. A telepy that is open while somebody signs in again, or out, keeps its own, renews that, and never writes it over what is stored. It doesn't take the new one up either: that may be another person's, or allow less.
+- **`Held::seen` is which one was stored when it last looked.** "Another one than I hold" would be the wrong test: when a renewed one could not be stored (a full disk), the used one still is.
+- **When the stored one can't be read here** (kept in the keyring, which has locked for this telepy since it started: opened over SSH on a Mac and left running, for one), the lock file tells whether somebody has renewed it: whoever stores one (`Alone::save`, the only way to) notes its fingerprint there. Renewed by another: nothing is done, the one at hand is the used one. Otherwise it goes on, and what it renews goes to the file. Stopping whenever it can't be read was tried first and is wrong: a proxy left open on its own would end after an hour. Nothing noted (stored by an older telepy) counts as not renewed.
+- **A renewed one stays where signing in put it (`Profile::store`).** Over SSH into a Mac the keyring doesn't open, so `telepy login` there uses `credentials.json`. Up to 2.50.0 the next telepy on the desktop moved it into the keyring when it renewed it, and over SSH the sign-in was gone. Only when the keyring refuses it (locked) does it go to the file for the time being.
+- **One in each (`creds::latest`): the one that runs out later was stored later.** Both happen: refused by the keyring, it is in the file and the used one still in the keyring; taken by the keyring, the file may not be cleared (a full disk). A counter in place of the time would pick the last sign-in's after signing in again.
+- **A turn that never comes (40 s, or as long as the caller has, such as the 5 s of a VPN that dropped) is an error, never "go on then":** whoever holds it may be half-way, and renewing with what is stored is just what counts as leaked. The caller's limit is for this wait only; a renewal under way is never cut short. `telepy login` does go on: the person has signed in. Where nothing can be locked (a read-only folder, some network disks) it goes on as before.
+- **`sign-in.lock` isn't made in a folder that is gone (uninstalled) or somebody else's** (`creds::ours`; `sudo telepy` on macOS reads the person's settings): the person could not open root's. When it is there, root takes turns like everybody else.
+- **Tests:** `cargo test --test sign_in` (a fake Telepy with the real one's rule, several telepys at once), `cargo test --lib creds::` (which place, which of two, the note in the lock file; the keyring is a stand-in, never the one of whoever runs them), e2e `a_telepy_open_all_along_keeps_the_sign_in` (the real server).
+- **Left as it is:** telepys still open under a sign-in that is no longer the stored one share nothing, so the second to renew it ends that old one. A renewal whose answer is lost on the way loses the sign-in, and so does one that can be stored nowhere, once another telepy renews with the used one that still is. The computer's clock set back between two renewals while the keyring is locked makes `latest` pick the used one. After an older telepy has renewed it, or a `telepy login` that went on without its turn, the lock file names one from before; that only matters to a telepy that can't read the stored one.

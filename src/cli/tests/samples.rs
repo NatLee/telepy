@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
-use common::lab::{sftp_server_bin, Lab, MachineOpts};
+use common::lab::{sftp_server_bin, Lab, LabUser, MachineOpts};
 use serde_json::{json, Value};
 
 /// 取樣時「終端機」有幾格寬：78。範例輸出在 `telepy examples --output` 與網頁上都縮兩格印在範例底下，78 + 2 剛好是
@@ -104,18 +104,15 @@ async fn run(out: &mut BTreeMap<String, Value>, id: &str, home: &Path, args: &[&
     text
 }
 
-/// 一直跑的指令（forward、proxy）：讓它跑一下，收下到那時為止印的，再停掉。
-/// A command that keeps running (forward, proxy): let it run a moment, keep what it printed by then, stop it.
-async fn run_for(out: &mut BTreeMap<String, Value>, id: &str, home: &Path, args: &[&str], secs: u64) {
-    run_for_with(out, id, home, args, &[], secs).await;
-}
-
-async fn run_for_with(out: &mut BTreeMap<String, Value>, id: &str, home: &Path, args: &[&str], envs: &[(&str, &str)], secs: u64) {
+/// 一直跑的指令（forward、proxy）：等它說完再停掉，也就是說過話、又安靜了兩秒。給固定的秒數，機器忙的時候會停得太早。
+/// A command that keeps running (forward, proxy): stopped once it has said its piece, which is two seconds of silence after
+/// it spoke. A fixed number of seconds is too short on a busy machine.
+async fn run_till_quiet(out: &mut BTreeMap<String, Value>, id: &str, home: &Path, args: &[&str], envs: &[(&str, &str)]) {
     use tokio::io::AsyncReadExt;
     let mut child = command(home, args, envs).spawn().expect("spawn telepy");
     let mut stdout = child.stdout.take().unwrap();
     let mut buf = Vec::new();
-    let _ = tokio::time::timeout(Duration::from_secs(secs), stdout.read_to_end(&mut buf)).await;
+    while let Ok(Ok(1..)) = tokio::time::timeout(Duration::from_secs(if buf.is_empty() { 60 } else { 2 }), stdout.read_buf(&mut buf)).await {}
     let _ = child.kill().await;
     out.insert(id.to_string(), json!({"args": args, "code": null, "output": String::from_utf8_lossy(&buf)}));
 }
@@ -409,7 +406,22 @@ fn shape(text: &str) -> Vec<String> {
         })
         .collect();
     words.dedup_by(|a, b| a == "%key" && b == "%key");
+    // `(22 KB in 1.7 s)` 就是 `(22 KB)`：花了多久滿一秒才寫，有沒有寫看機器忙不忙。
+    // `(22 KB in 1.7 s)` is `(22 KB)`: the time is only said from one second on, so whether it is there depends on how busy the machine is.
+    while let Some(size) = words.windows(3).position(|w| w[0].ends_with('B') && w[1] == "in" && w[2].starts_with('0')) {
+        let Some(end) = words[size + 1..].iter().position(|w| w.ends_with("s)")) else { break };
+        words.drain(size + 1..=size + 1 + end);
+        words[size].push(')');
+    }
     words
+}
+
+#[test]
+fn how_long_a_copy_took_is_not_compared() {
+    for busy in ["✓ scp  a → b (3 files, 22 KB in 1.7 s)", "✓ scp  a → b (3 files, 22\u{a0}KB in 12\u{a0}s)", "✓ scp  a → b (3 files, 22 KB in 2 min 5 s)"] {
+        assert_eq!(shape(busy), shape("✓ scp  a → b (3 files, 22 KB)"));
+    }
+    assert_ne!(shape("(3 files, 22 KB in 1.7 s)"), shape("(3 files, 22 MB)"));
 }
 
 /// 範例的形狀放得進這次執行嗎：單獨一個 `…` 可以代表任意多個詞（截掉的），帶 `…` 的詞代表一個被截短的詞。
@@ -441,16 +453,20 @@ fn sections(output: &[&str]) -> Vec<(Option<String>, Vec<String>)> {
     out
 }
 
-/// 掃描裡一下就過的階段：這一行有沒有印出來看機器忙不忙，不算在範例裡。
-/// Phases of a scan that pass in a moment: whether they get a line depends on how busy the machine is, so they are not
-/// part of a sample.
-const PASSING: &[&str] = &["Finding the device's", "Checking ports on", "Recognising web pages", "Looking up names", "Listing what the device", "/32 (1/1)"];
+/// 掃描裡一下就過的階段：這一行有沒有印出來看機器忙不忙，比的時候兩邊都不算。
+/// Phases of a scan that pass in a moment: whether they get a line depends on how busy the machine is, so neither side of a
+/// comparison counts them.
+const PASSING: &[&str] = &["Connecting to the device", "Finding the device's", "Checking ports on", "Recognising web pages", "Looking up names", "Listing what the device", "/32 (1/1)"];
+
+fn passing(line: &str) -> bool {
+    PASSING.iter().any(|p| line.contains(p))
+}
 
 /// 一次執行印的，名字換過、尾端空白與空行拿掉。/ What a run printed, names swapped, trailing spaces and blank lines dropped.
 fn run_lines(out: &BTreeMap<String, Value>, id: &str, names: &Names) -> Option<Vec<String>> {
     let text = out.get(id)?["output"].as_str()?;
     // 終端機上看得到的：`\r` 之後重畫的那一段（進度列），`script` 多送的 ^D 不算。/ What a terminal shows: what was redrawn after the last `\r` (progress bars), without the ^D `script` adds.
-    let mut lines: Vec<String> = names.apply(text).lines().map(|l| l.rsplit('\r').next().unwrap_or(l).trim_start_matches("^D").trim_start_matches('\u{8}').trim_end().to_string()).filter(|l| !PASSING.iter().any(|p| l.contains(p))).collect();
+    let mut lines: Vec<String> = names.apply(text).lines().map(|l| l.rsplit('\r').next().unwrap_or(l).trim_start_matches("^D").trim_start_matches('\u{8}').trim_end().to_string()).filter(|l| !passing(l)).collect();
     while lines.last().is_some_and(|l| l.is_empty()) {
         lines.pop();
     }
@@ -477,7 +493,7 @@ fn check(test: u8, out: &BTreeMap<String, Value>, names: &Names) {
                 let tail = HOST_TAIL.iter().find(|(i, _)| i == id).map(|(_, at)| *at);
                 let cut = |lines: &[String]| -> Vec<String> {
                     let end = tail.and_then(|at| lines.iter().position(|l| l.contains(at))).unwrap_or(lines.len());
-                    lines[..end].to_vec()
+                    lines[..end].iter().filter(|l| !passing(l)).cloned().collect()
                 };
                 let (w, g) = (&cut(w), &cut(g));
                 if ANY_ORDER.contains(id) {
@@ -593,7 +609,7 @@ async fn listen_on(ports: &[u16]) -> u16 {
 /// alice's two-step sign-in: the authenticator app (the real API, codes from the backend's own TOTP), two passkeys
 /// (written into the lab's database: real WebAuthn needs a software authenticator, not worth pulling into the CLI
 /// for a sample), two recovery codes spent; the times moved back so "how long ago" reads like the example.
-async fn mfa_set_up(lab: &Lab, user: &common::lab::LabUser) {
+async fn mfa_set_up(lab: &Lab, user: &LabUser) {
     use telepy_server::mfa;
     let r = lab.app.post("/api/auth/mfa/totp/setup", Some(&user.token), json!({})).await;
     let secret = mfa::base32_decode(r.json["secret"].as_str().unwrap()).unwrap();
@@ -783,7 +799,7 @@ async fn sample_outputs() {
     run(&mut out, "lanWatch", h, &["lan", "watch", "office-pi", "127.0.0.20"], &[]).await;
     run(&mut out, "browsePorts", h, &["browse", "ports", "office-pi"], &[]).await;
     let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
-    run_for(&mut out, "proxyCurl", h, &["proxy", "office-pi", "--port", &free], 4).await;
+    run_till_quiet(&mut out, "proxyCurl", h, &["proxy", "office-pi", "--port", &free], &[]).await;
     // 走 SSH 的指令一次問好幾件事，紀錄裡誰先誰後不一定：在它們之前錄。/ A command over SSH asks several things at once, logged in no fixed order: recorded before those.
     run(&mut out, "activity", h, &["api", "activity", "--since", "1h", "--limit", "4"], &[]).await;
     run(&mut out, "apiTokens", h, &["api", "tokens"], &[]).await;
@@ -791,19 +807,19 @@ async fn sample_outputs() {
     // Four forwards: the device's own web page, a LAN web page (--open; no browser in a test), an HTTPS port, a port that isn't a web page.
     let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
     let to = format!("localhost:{web_port}");
-    run_for(&mut out, "forward", h, &["forward", "office-pi@pi", &to, "--local", &free, "-i", &key], 6).await;
+    run_till_quiet(&mut out, "forward", h, &["forward", "office-pi@pi", &to, "--local", &free, "-i", &key], &[]).await;
     let no_browser = [("TELEPY_NO_BROWSER", "1")];
     let lan_web = format!("127.0.0.1:{web_port}");
     let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
-    run_for_with(&mut out, "lanWeb", h, &["forward", "office-pi@pi", &lan_web, "--open", "--local", &free, "-i", &key], &no_browser, 6).await;
+    run_till_quiet(&mut out, "lanWeb", h, &["forward", "office-pi@pi", &lan_web, "--open", "--local", &free, "-i", &key], &no_browser).await;
     let https = listen_on(&[9443, 10443, 8006, 8443]).await;
     let lan_https = format!("127.0.0.1:{https}");
     let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
-    run_for(&mut out, "forwardLan", h, &["forward", "office-pi@pi", &lan_https, "--local", &free, "-i", &key], 6).await;
+    run_till_quiet(&mut out, "forwardLan", h, &["forward", "office-pi@pi", &lan_https, "--local", &free, "-i", &key], &[]).await;
     let plain = listen_on(&[]).await;
     let rustdesk = format!("localhost:{plain}");
     let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
-    run_for(&mut out, "forwardRustdesk", h, &["forward", "office-pi@pi", &rustdesk, "--local", &free, "-i", &key], 6).await;
+    run_till_quiet(&mut out, "forwardRustdesk", h, &["forward", "office-pi@pi", &rustdesk, "--local", &free, "-i", &key], &[]).await;
     run(&mut out, "doctor", h, &["doctor"], &[]).await;
     // 一行指令加入：發一張、看一眼、取消；office-pi 的重新加入（沒有盤點過 = 不知道層級，給 sudo 的那條）。
     // The one-command join: mint one, look at it, cancel it; a rejoin of office-pi (never surveyed = level unknown, the sudo command).
@@ -847,9 +863,36 @@ fn spawn(home: &Path, args: &[&str], envs: &[(&str, &str)]) -> tokio::process::C
     command(home, args, envs).spawn().expect("spawn telepy")
 }
 
-async fn finish(out: &mut BTreeMap<String, Value>, id: &str, args: &[&str], child: tokio::process::Child) -> String {
-    let o = tokio::time::timeout(Duration::from_secs(60), child.wait_with_output()).await.expect("telepy finishes").expect("telepy output");
-    let text = String::from_utf8_lossy(&o.stdout).into_owned();
+/// 收它印的，直到說出 `what`；收到的交給 [`finish`]。猜它要幾秒的話，機器忙的時候會太早。
+/// Keep what it prints until it has said `what`; that goes to [`finish`]. A guess of so many seconds is too early on a busy machine.
+async fn until_it_says(child: &mut tokio::process::Child, what: &str) -> Vec<u8> {
+    use tokio::io::AsyncReadExt;
+    let stdout = child.stdout.as_mut().expect("what it prints");
+    let mut said = Vec::new();
+    while !String::from_utf8_lossy(&said).contains(what) {
+        let more = tokio::time::timeout(Duration::from_secs(120), stdout.read_buf(&mut said)).await;
+        assert!(matches!(more, Ok(Ok(1..))), "it never said {what:?}: {}", String::from_utf8_lossy(&said));
+    }
+    said
+}
+
+/// 一直問伺服器 `path`，直到回答裡有 `found` 要找的。/ Ask the server for `path` again and again until its answer has what `found` looks for.
+async fn until_there<T>(lab: &Lab, user: &LabUser, path: &str, found: impl Fn(&Value) -> Option<T>) -> T {
+    let mut last = Value::Null;
+    for _ in 0..480 {
+        last = lab.app.get(path, Some(&user.token)).await.json;
+        if let Some(t) = found(&last) {
+            return t;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    panic!("{path} never had it: {last}")
+}
+
+async fn finish(out: &mut BTreeMap<String, Value>, id: &str, args: &[&str], mut said: Vec<u8>, child: tokio::process::Child) -> String {
+    let o = tokio::time::timeout(Duration::from_secs(120), child.wait_with_output()).await.expect("telepy finishes").expect("telepy output");
+    said.extend(o.stdout);
+    let text = String::from_utf8_lossy(&said).into_owned();
     out.insert(id.to_string(), json!({"args": args, "code": o.status.code(), "output": text}));
     text
 }
@@ -1001,11 +1044,11 @@ async fn sample_outputs_of_the_rest() {
     // 這台電腦叫 laptop（金鑰預設用電腦的名字）；第二把因為名字用掉了，telepy 自己取成 laptop-2。
     // This computer is called laptop (a key is named after the computer); the second one becomes laptop-2, the name being taken.
     let no_browser = [("TELEPY_NO_BROWSER", "1"), ("COMPUTERNAME", "laptop")];
-    let child = spawn(h, &["keys", "add"], &no_browser);
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    let mut child = spawn(h, &["keys", "add"], &no_browser);
+    let said = until_it_says(&mut child, "Waiting for you to add it").await;
     let r = lab.app.post("/api/reverse/user/keys", Some(&alice.token), json!({"host_friendly_name": "laptop", "key": public("id_ed25519")})).await;
     assert!(r.status.is_success(), "{}", r.text);
-    finish(&mut out, "keysAdd", &["keys", "add"], child).await;
+    finish(&mut out, "keysAdd", &["keys", "add"], said, child).await;
     run(&mut out, "keysLs", h, &["keys", "ls"], &[]).await;
     run(&mut out, "keysCheck", h, &["keys", "check", "office-pi@pi", "--yes"], &[]).await;
     // `keys add <檔案> --device`：留著看（`z`），不是範例的輸出——它放上裝置的是 ssh 會送的那把（上面已經裝好的 laptop），
@@ -1013,11 +1056,11 @@ async fn sample_outputs_of_the_rest() {
     // the device is the key ssh offers (laptop, installed above), not the file just named.
     let work = dot.join("id_work.pub");
     let args = ["keys", "add", work.to_str().unwrap(), "--device", "office-pi@pi"];
-    let child = spawn(h, &args, &no_browser);
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    let mut child = spawn(h, &args, &no_browser);
+    let said = until_it_says(&mut child, "Waiting for you to add it").await;
     let r = lab.app.post("/api/reverse/user/keys", Some(&alice.token), json!({"host_friendly_name": "laptop-2", "key": public("id_work")})).await;
     assert!(r.status.is_success(), "{}", r.text);
-    finish(&mut out, "zKeysAddDevice", &args, child).await;
+    finish(&mut out, "zKeysAddDevice", &args, said, child).await;
 
     // ---- ssh：指令的輸出就是裝置印的。OpenSSH 展開 `~` 用帳號的家目錄、不是 $HOME，所以金鑰檔明寫。
     // ---- ssh: the output is what the device printed. OpenSSH expands `~` from the account's home, not $HOME, so the key file is named.
@@ -1047,25 +1090,14 @@ async fn sample_outputs_of_the_rest() {
     let r = lab.app.post(&format!("/api/reverse/server/{}/command-rules", d1.tunnel_id), Some(&alice.token), json!({"action": "approve", "pattern": "sudo", "note": "Ask in #ops first"})).await;
     out.insert("zRule".to_string(), json!({"status": r.status.as_u16(), "json": r.json}));
     let args = ["exec", "office-pi", "--wait-approval", "--", "sudo", "systemctl", "restart", "nginx"];
-    let child = spawn(h, &args, &[]);
-    let started = std::time::Instant::now();
-    let mut approved = false;
-    for _ in 0..40 {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let r = lab.app.get("/api/command-requests?status=pending", Some(&alice.token)).await;
-        if let Some(id) = r.json["requests"].as_array().and_then(|a| a.first()).and_then(|q| q["id"].as_i64()) {
-            // 伺服器先等 45 秒（`command_rules::AGENT_WAIT`）才回「還在等」，telepy 那時才印等待的那一行。
-            // The server holds the call for 45 s (`command_rules::AGENT_WAIT`) before it answers "still waiting"; telepy prints its waiting line then.
-            tokio::time::sleep(Duration::from_secs(48)).await;
-            let r = lab.app.post(&format!("/api/command-requests/{id}/approve"), Some(&alice.token), json!({})).await;
-            assert!(r.status.is_success(), "{}", r.text);
-            approved = true;
-            break;
-        }
-    }
-    out.insert("zApproved".to_string(), json!({"approved": approved}));
-    let o = tokio::time::timeout(Duration::from_secs(120), child.wait_with_output()).await.expect("exec finishes").expect("exec output");
-    out.insert("execApproval".to_string(), json!({"args": args, "code": o.status.code(), "output": String::from_utf8_lossy(&o.stdout), "secs": started.elapsed().as_secs()}));
+    let mut child = spawn(h, &args, &[]);
+    // 伺服器先等 45 秒（`command_rules::AGENT_WAIT`）才回「還在等」，telepy 那時才印等待的那一行；看到了才核准。
+    // The server holds the call for 45 s (`command_rules::AGENT_WAIT`) before it answers "still waiting"; telepy prints its waiting line then, and only then is it approved.
+    let said = until_it_says(&mut child, "waiting for approval").await;
+    let id = until_there(&lab, &alice, "/api/command-requests?status=pending", |r| r["requests"][0]["id"].as_i64()).await;
+    let r = lab.app.post(&format!("/api/command-requests/{id}/approve"), Some(&alice.token), json!({})).await;
+    assert!(r.status.is_success(), "{}", r.text);
+    finish(&mut out, "execApproval", &args, said, child).await;
     // 核准用過了；規則拿掉，後面的範例才不會被它擋。/ The approval is spent; the rule goes, so it doesn't hold the samples below.
     if let Some(id) = out["zRule"]["json"]["id"].as_i64() {
         let r = lab.app.request(axum::http::Method::DELETE, &format!("/api/command-rules/{id}"), Some(&alice.token), None).await;
@@ -1141,41 +1173,28 @@ async fn sample_outputs_of_the_rest() {
     // ---- 即時連線與錄影：開著一個網頁終端機。/ Live sessions and recordings: a web terminal held open.
     let r = lab.app.put(&format!("/api/reverse/server/{}/recording", d1.tunnel_id), Some(&alice.token), json!({"enabled": true})).await;
     out.insert("zRecordingOn".to_string(), json!({"status": r.status.as_u16()}));
-    match lab.terminal(&alice, &d1, "pi").await {
-        Ok(mut t) => {
-            t.idle(Duration::from_secs(1)).await;
-            t.input("echo hello from the office\r").await;
-            t.idle(Duration::from_secs(1)).await;
-            // 同時一個筆電的 ssh（`telepy ssh`）：VIA 與 CLIENT 那兩欄才有東西。/ A laptop's ssh (`telepy ssh`) at the same time, so VIA and CLIENT have something to show.
-            let mut laptop = spawn(h, &["ssh", "office-pi@pi", "-i", key, "--ssh-opt", "-o BatchMode=yes", "--", "sleep", "8"], &[]);
-            tokio::time::sleep(Duration::from_secs(3)).await;
-            run(&mut out, "sessions", h, &["sessions"], &[]).await;
-            let _ = laptop.kill().await;
-            let r = lab.app.get("/api/sessions", Some(&alice.token)).await;
-            out.insert("zSessionsApi".to_string(), r.json.clone());
-            t.close().await;
-        }
-        Err(code) => {
-            out.insert("zTerminal".to_string(), json!({"error": code}));
-        }
-    }
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    let mut t = lab.terminal(&alice, &d1, "pi").await.expect("a web terminal");
+    t.expect("login:pi").await;
+    t.input("echo hello from the office\r").await;
+    t.expect("hello from the office").await;
+    // 同時一個筆電的 ssh（`telepy ssh`）：VIA 與 CLIENT 那兩欄才有東西。/ A laptop's ssh (`telepy ssh`) at the same time, so VIA and CLIENT have something to show.
+    let mut laptop = spawn(h, &["ssh", "office-pi@pi", "-i", key, "--ssh-opt", "-o BatchMode=yes", "--", "sleep", "60"], &[]);
+    until_there(&lab, &alice, "/api/sessions", |r| r["sessions"].as_array()?.iter().find(|s| s["kind"] == "ssh").map(|_| ())).await;
+    run(&mut out, "sessions", h, &["sessions"], &[]).await;
+    let _ = laptop.kill().await;
+    t.close().await;
+    // 關掉之後才有長度。/ It has a length once it is closed.
+    let recording = until_there(&lab, &alice, "/api/recordings", |r| r["recordings"].as_array()?.iter().find(|x| !x["ended_at"].is_null())?["id"].as_i64()).await;
     run(&mut out, "recordings", h, &["recordings", "ls", "--tunnel", "office-pi"], &[]).await;
-    let r = lab.app.get("/api/recordings", Some(&alice.token)).await;
-    if let Some(id) = r.json["recordings"].as_array().and_then(|a| a.first()).and_then(|x| x["id"].as_i64()) {
-        run(&mut out, "play", h, &["recordings", "play", &id.to_string(), "--speed", "2"], &[]).await;
-    }
-    // 另開一個，用 `sessions end` 結束它。/ Another one, ended with `sessions end`.
-    if let Ok(mut t) = lab.terminal(&alice, &d1, "pi").await {
-        t.idle(Duration::from_secs(1)).await;
-        let r = lab.app.get("/api/sessions", Some(&alice.token)).await;
-        let id = r.json["sessions"].as_array().and_then(|a| a.first()).and_then(|x| x["id"].as_i64()).or(r.json.as_array().and_then(|a| a.first()).and_then(|x| x["id"].as_i64()));
-        out.insert("zSessionsApi2".to_string(), r.json.clone());
-        if let Some(id) = id {
-            run(&mut out, "sessionsEnd", h, &["sessions", "end", &id.to_string()], &[]).await;
-        }
-        let _ = tokio::time::timeout(Duration::from_secs(5), t.wait_closed()).await;
-    }
+    run(&mut out, "play", h, &["recordings", "play", &recording.to_string(), "--speed", "2"], &[]).await;
+    // 另開一個，用 `sessions end` 結束它。前面那兩個可能還在清單上，要結束的是多出來的那個。
+    // Another one, ended with `sessions end`. The two from before may still be listed: the one to end is the one that was not.
+    let ids = |r: &Value| -> Vec<i64> { r["sessions"].as_array().into_iter().flatten().filter_map(|s| s["id"].as_i64()).collect() };
+    let before = ids(&lab.app.get("/api/sessions", Some(&alice.token)).await.json);
+    let mut t = lab.terminal(&alice, &d1, "pi").await.expect("a web terminal");
+    let id = until_there(&lab, &alice, "/api/sessions", |r| ids(r).into_iter().find(|id| !before.contains(id))).await;
+    run(&mut out, "sessionsEnd", h, &["sessions", "end", &id.to_string()], &[]).await;
+    t.wait_closed().await;
 
     // ---- 其他：範例自己、登入網址。/ The rest: the examples themselves, the sign-in URL.
     // 還沒跑過 `ls` 的電腦：網頁上的範例留著 `<tunnel>`，不是 lab 的名字。/ A computer where `ls` never ran: the web's sample keeps `<tunnel>`, not the lab's names.

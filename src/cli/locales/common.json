@@ -79,6 +79,10 @@
     "ja": "もう一度サインインしてください：telepy login {server}",
     "zh-TW": "請重新登入：telepy login {server}"
   },
+  "Signing out": {
+    "ja": "サインアウト中",
+    "zh-TW": "正在登出"
+  },
   "TUNNEL": {
     "ja": "トンネル",
     "zh-TW": "通道"

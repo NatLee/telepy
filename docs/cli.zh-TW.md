@@ -78,7 +78,7 @@ telepy --version
 
 ### 自己建置
 
-需要 Rust 1.88 以上：
+需要 Rust 1.89 以上：
 
 ```sh
 cargo install --locked --git https://github.com/NatLee/telepy telepy-cli
