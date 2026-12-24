@@ -197,13 +197,13 @@ fn everything_else_is_still_rsync() {
     ] {
         let rig = scripted("as rsync says it\n");
         let (code, said) = rig.telepy(args, &[]).end();
-        assert_eq!((code, said.trim()), (0, "as rsync says it"), "{args:?}");
+        assert_eq!((code, unwiped(&said).trim()), (0, "as rsync says it"), "{args:?}");
         assert_eq!(rig.log().trim(), own(&rig, want), "{args:?}");
     }
     for (more, to) in [([("TERM", "dumb")], ""), ([("LC_ALL", "zh_TW.Big5")], ""), ([("TERM", "xterm")], "> out"), ([("TERM", "xterm")], "2> out")] {
         let rig = scripted("");
         let (code, said) = rig.telepy_on(&["-a", "a", "box:"], &more, to, window(100, 24)).end();
-        assert_eq!((code, said.trim(), rig.log().trim()), (0, "", own(&rig, "-a|a|box-pi:").as_str()), "{more:?} {to}");
+        assert_eq!((code, unwiped(&said).trim(), rig.log().trim()), (0, "", own(&rig, "-a|a|box-pi:").as_str()), "{more:?} {to}");
     }
     // 接到管線。/ Into a pipe.
     let rig = scripted("one\n");

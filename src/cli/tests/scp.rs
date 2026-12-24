@@ -479,7 +479,7 @@ fn a_terminal_that_cannot_show_it_gets_the_systems_scp() {
         mode(&scp, 0o755);
         std::fs::write(rig.at("here/a"), "a").unwrap();
         let (code, said) = rig.telepy_on(&["a", "box:"], &more, to, window(100, 24)).end();
-        assert_eq!((code, said.trim()), (0, ""), "{more:?} {to}");
+        assert_eq!((code, unwiped(&said).trim()), (0, ""), "{more:?} {to}");
         assert!(rig.log().starts_with("scp -F ") && !rig.log().contains("sftp"), "{more:?} {to}: {}", rig.log());
     }
 }

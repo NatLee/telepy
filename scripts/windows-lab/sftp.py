@@ -159,7 +159,7 @@ def main():
         nothing_left()
 
     def stopped_at_the_password():
-        asked = Console(url, ["box"], tool="sftp")
+        asked = Console(url, ["box"], command=("sftp", "--no-check"))
         asked.wait("password:")
         time.sleep(0.3)
         asked.pty.write("\x03")

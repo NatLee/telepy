@@ -917,7 +917,7 @@ fn everything_else_is_still_the_systems_sftp() {
         mode(&sftp, 0o755);
         let (code, said) = rig.telepy_on(&args, &[more], to, window(100, 24)).end();
         let conf = std::fs::read_dir(rig.at("home/ssh")).unwrap().flatten().find(|e| e.file_name().to_string_lossy().ends_with(".conf")).unwrap().path();
-        assert_eq!((code, rig.log().trim(), said.trim()), (7, format!("sftp -F {}{extra} box-pi", conf.display()).as_str(), ""), "{args:?} {more:?} {to}");
+        assert_eq!((code, rig.log().trim(), unwiped(&said).trim()), (7, format!("sftp -F {}{extra} box-pi", conf.display()).as_str(), ""), "{args:?} {more:?} {to}");
     }
     // 指令從管線來：系統的那一個照做。/ Commands from a pipe: the system's does them.
     let rig = set_up();
