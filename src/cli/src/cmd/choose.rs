@@ -391,14 +391,22 @@ struct Spellings {
     valued: Vec<String>,
     /// `--` 後面是給裝置的指令（`ssh`、`exec`），不是這個子指令自己的參數。/ What follows `--` is a command for the device (`ssh`, `exec`), not this subcommand's own arguments.
     command_after: bool,
+    /// 值不能印出來的選項：全域的 `--token`，與 `login` 的 `--with-token`（連同它的別名）。/ The options whose value
+    /// must not be printed: the global `--token`, and `login`'s `--with-token` (with its aliases).
+    secret: Vec<String>,
 }
 
 fn spellings(path: &[&str]) -> Spellings {
+    // 一個選項的每種長寫法，藏起來的別名也算（`--api-token`）：照樣會吃掉下一個字。/ Every long spelling of an option,
+    // hidden aliases included (`--api-token`): they take the next word all the same.
+    fn longs(a: &clap::Arg) -> Vec<String> {
+        a.get_long().into_iter().chain(a.get_all_aliases().unwrap_or_default()).map(|l| format!("--{l}")).collect()
+    }
     let root = Cli::command();
     let of = |c: &clap::Command| -> Vec<String> {
         c.get_arguments()
             .filter(|a| !a.is_positional() && a.get_action().takes_values())
-            .flat_map(|a| a.get_long_and_visible_aliases().unwrap_or_default().into_iter().map(|l| format!("--{l}")).chain(a.get_short().map(|s| format!("-{s}"))))
+            .flat_map(|a| longs(a).into_iter().chain(a.get_short().map(|s| format!("-{s}"))))
             .collect()
     };
     let (mut levels, mut valued) = (Vec::new(), of(&root));
@@ -410,13 +418,14 @@ fn spellings(path: &[&str]) -> Spellings {
         at = sub;
     }
     let command_after = at.get_positionals().any(clap::Arg::is_last_set);
-    Spellings { levels, valued, command_after }
+    let secret = std::iter::once("--token".to_string()).chain(at.get_arguments().filter(|a| a.get_id() == "with_token").flat_map(longs)).collect();
+    Spellings { levels, valued, command_after, secret }
 }
 
 /// 打的那一行加上選的東西（純函式）：換掉本來打的那個 `typed`，沒打就接在子指令後面。
-/// 不印可能是秘密的東西：`--token` 的值，與 `--` 後面給裝置的指令（shell 已經把 `"$TOKEN"` 展開了）。
+/// 不印可能是秘密的東西：`--token`（與 `login --with-token`）的值，與 `--` 後面給裝置的指令（shell 已經把 `"$TOKEN"` 展開了）。
 /// The line that was typed with what was picked in it (pure): in place of `typed`, or right after the subcommand when
-/// none was typed. What may be a secret is not printed: the value of `--token`, and the device's command after `--` (the
+/// none was typed. What may be a secret is not printed: the value of `--token` (and of `login --with-token`), and the device's command after `--` (the
 /// shell has already expanded a `"$TOKEN"` in it).
 fn reusable(args: &[String], how: &Spellings, typed: Option<&str>, picked: &[String]) -> String {
     let picked: Vec<(String, String)> = picked.iter().map(|w| (w.clone(), w.clone())).collect();
@@ -443,7 +452,8 @@ fn put_together(args: &[String], how: &Spellings, typed: Option<&str>, picked: &
     let mut args = args.iter();
     while let Some(a) = args.next() {
         if let Some(flag) = value_of.take() {
-            out.push((a.clone(), if flag == "--token" { "…".to_string() } else { shell_word(a) }));
+            // `-`（從標準輸入讀）不是祕密，而且少了它那一行照打就跑不起來。/ `-` (read it from standard input) is no secret, and without it the line would not run when typed.
+            out.push((a.clone(), if a != "-" && how.secret.iter().any(|s| s == flag) { "…".to_string() } else { shell_word(a) }));
         } else if plain_after.is_some() {
             if named.is_none() && typed == Some(a.as_str()) {
                 named = Some(out.len());
@@ -455,8 +465,8 @@ fn put_together(args: &[String], how: &Spellings, typed: Option<&str>, picked: &
         } else if a == "--" {
             out.push(("--".to_string(), "-- …".to_string()));
             out.extend(args.by_ref().map(|rest| (rest.clone(), String::new())));
-        } else if a.starts_with("--token=") {
-            out.push((a.clone(), "--token=…".to_string()));
+        } else if let Some(flag) = how.secret.iter().find(|s| a.strip_prefix(s.as_str()).is_some_and(|rest| rest.starts_with('=') && rest != "=-")) {
+            out.push((a.clone(), format!("{flag}=…")));
         } else {
             if how.valued.contains(a) {
                 value_of = Some(a);
@@ -591,6 +601,22 @@ mod tests {
         ] {
             let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
             let got = reusable(&args, &spellings(&[word]), typed, &["box@pi".to_string()]);
+            assert_eq!(if cfg!(windows) { got.replace('"', "'") } else { got.clone() }, want);
+            assert!(!got.contains("tpt_secret"));
+        }
+        // `login` 問來的網址接在後面；它自己的 token（`--with-token`，連同藏起來的別名）也不印。
+        // The address `login` asked for goes in; its own token (`--with-token`, the hidden alias too) isn't printed either.
+        for (args, want) in [
+            (&["login"][..], "telepy login https://t.example"),
+            (&["login", "--with-token", "tpt_secret"], "telepy login https://t.example --with-token …"),
+            (&["login", "--with-token=tpt_secret", "--no-browser"], "telepy login https://t.example --with-token=… --no-browser"),
+            (&["login", "--api-token", "tpt_secret"], "telepy login https://t.example --api-token …"),
+            (&["login", "--with-token", "-"], "telepy login https://t.example --with-token -"),
+            (&["login", "--with-token=-"], "telepy login https://t.example --with-token=-"),
+            (&["--token", "tpt_secret", "login", "--scope", "tunnels:read ssh:exec"], "telepy --token … login https://t.example --scope 'tunnels:read ssh:exec'"),
+        ] {
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            let got = reusable(&args, &spellings(&["login"]), None, &["https://t.example".to_string()]);
             assert_eq!(if cfg!(windows) { got.replace('"', "'") } else { got.clone() }, want);
             assert!(!got.contains("tpt_secret"));
         }

@@ -191,6 +191,7 @@ If your terminal shows boxes instead of characters, its font lacks them: type `t
 ## Sign in
 
 ```sh
+telepy login                                            # asks for the server's address; Enter takes the one you used last
 telepy login https://telepy.example.com                 # browser: OAuth + PKCE, loopback callback
 telepy login https://telepy.example.com --scope "tunnels:read"            # ask for less than everything
 telepy login https://telepy.example.com --no-browser    # print the sign-in URL instead of opening a browser (you still approve on this computer)
@@ -200,6 +201,8 @@ telepy login https://telepy.example.com --token tpt_…   # a personal API token
 telepy whoami                                           # who, and with which token / app, scopes, tunnels and expiry
 telepy logout
 ```
+
+Left out, the address is asked for in a terminal: type it as it stands in your browser's address bar (a whole page's address pasted in works too), and a mistyped one is asked for again. The server you last signed in to is offered, also after `telepy logout`. In a script nothing is asked: give the address on the line.
 
 The browser sign-in asks for everything the CLI can do (`tunnels:read ssh:exec ssh:files network:scan browser:use proxy:use tunnels:join`), and you choose what to allow on the approval page. `tunnels:join`, which lets `telepy join` put machines on your account, starts unticked there. Deleting a tunnel (`tunnels:delete`) is not asked for at all: `telepy rm` signs you in again for it when you first use it, and the approval page has you confirm before it can be ticked. Ones an older server doesn't know are left out. See [Scopes](cli-tokens.md#scopes) for what each one allows.
 

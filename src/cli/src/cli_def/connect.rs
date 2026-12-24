@@ -7,8 +7,9 @@ use super::*;
 
 #[derive(Args, Debug)]
 pub struct LoginArgs {
-    /// Telepy server URL, e.g. https://telepy.example.com
-    pub url: String,
+    /// Telepy server URL, e.g. https://telepy.example.com; leave it out in a terminal to be asked for it
+    #[arg(index = 1, required = true)]
+    pub url: Option<String>,
     /// Sign in with an API token (personal: the API page; machine: the tunnel's page) instead of the browser; - reads it from standard input
     #[arg(long = "with-token", alias = "api-token")]
     pub with_token: Option<String>,

@@ -48,6 +48,23 @@ pub fn device_flag_refusal(device_flag: bool, with_token: bool, global: Option<&
     })
 }
 
+/// `telepy login` 沒寫網址：`--server` / `TELEPY_URL` 就是它。只有在終端機上才會走到這裡還沒有網址（不然 clap 已經
+/// 印說明結束了），所以腳本的行為一個字都沒變。
+/// `telepy login` without an address: `--server` / `TELEPY_URL` is it. Only on a terminal does a line get here
+/// without one (elsewhere clap has printed the help and left), so nothing changes for a script.
+pub(crate) fn login_at(mut a: LoginArgs, server: Option<&str>, global_token: Option<&str>, token_from: Option<&str>) -> Result<()> {
+    if a.url.is_none() {
+        if let Some(server) = server.map(str::trim).filter(|s| !s.is_empty()).map(creds::normalize_server) {
+            // 從指令清單選進來的：照打就能跑的那一行還沒印過。/ Come here through the command list: the line that runs when typed has not been printed yet.
+            if pick::came_up() {
+                choose::say(&["login"], None, std::slice::from_ref(&server));
+            }
+            a.url = Some(server);
+        }
+    }
+    login(a, global_token, token_from)
+}
+
 pub(crate) fn login(a: LoginArgs, global_token: Option<&str>, token_from: Option<&str>) -> Result<()> {
     if let Some(refusal) = device_flag_refusal(a.device || a.no_device, a.with_token.is_some(), global_token.filter(|t| !t.is_empty()).and(token_from)) {
         bail!("{refusal}");
@@ -57,7 +74,17 @@ pub(crate) fn login(a: LoginArgs, global_token: Option<&str>, token_from: Option
     if a.with_token.is_none() && global_token.is_none_or(str::is_empty) {
         lang::at_login()?;
     }
-    let server = creds::normalize_server(&a.url);
+    // 沒寫網址、又有人可以問：問到一個真的是 Telepy 的為止，然後印出照打就能跑的那一行。
+    // No address and someone to ask: asked until it is a Telepy's, then the line that runs when typed is printed.
+    let (server, meta) = match a.url.as_deref() {
+        Some(url) => (creds::normalize_server(url), None),
+        None if pick::may_ask(false) => {
+            let (server, meta) = address::ask()?;
+            choose::say(&["login"], None, std::slice::from_ref(&server));
+            (server, Some(meta))
+        }
+        None => bail!(ts!("Which server? Give its address: telepy login <url>")),
+    };
     // `--with-token -`：從標準輸入讀（不會留在 shell 的歷史裡）。/ `--with-token -`: read from standard input (stays out of the shell history).
     let with_token = match a.with_token.as_deref() {
         Some("-") => {
@@ -83,7 +110,11 @@ pub(crate) fn login(a: LoginArgs, global_token: Option<&str>, token_from: Option
             // `--device` / `--no-device`；兩個都沒給 = oauth 自己判斷（SSH 連線裡、伺服器有開就用代碼）。
             // `--device` / `--no-device`; neither = oauth decides (a code in an SSH session when the server offers it).
             let device = if a.device { Some(true) } else if a.no_device { Some(false) } else { None };
-            let l = oauth::login(&server, &a.scope, optional, oauth::Ask { device, no_browser: a.no_browser })?;
+            let ask = oauth::Ask { device, no_browser: a.no_browser };
+            let l = match meta {
+                Some(meta) => oauth::login_with(&server, meta, &a.scope, optional, ask)?,
+                None => oauth::login(&server, &a.scope, optional, ask)?,
+            };
             (Kind::Oauth, l.secret, Some(l.client_id))
         }
     };
@@ -97,6 +128,9 @@ pub(crate) fn login(a: LoginArgs, global_token: Option<&str>, token_from: Option
         let store = alone.save(&profile, &secret)?;
         profile.store = Some(store.to_string());
         creds::save_profile(&profile)?;
+        // 登出之後還記得是哪一台，下次 `telepy login` 拿來當預設值；記不下來也不擋登入。
+        // Remembered past a sign-out, as the next `telepy login`'s default; failing to note it doesn't stop the sign-in.
+        let _ = prefs::set_last_server(&server);
         store
     };
     // 可能換了人：上一個人的名字不留給補完與範例。/ It may be someone else now: the last person's names don't stay for completion and the examples.

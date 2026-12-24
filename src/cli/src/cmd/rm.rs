@@ -465,7 +465,7 @@ pub(crate) fn rm_cmd(mut api: Api, a: RmArgs) -> Result<i32> {
         // 要的是這次登入本來就有的，再加上刪除：不順便把別的權限要回來。/ What this sign-in already holds, plus the
         // delete: nothing else is asked for along the way.
         let held: Vec<String> = api.get("/api/auth/user/profile").ok().and_then(|me| me.at("credential").at("scopes").as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect())).unwrap_or_default();
-        login(LoginArgs { url: server.clone(), with_token: None, scope: scope_with_delete(&held), no_browser: false, device: false, no_device: false }, None, None)?;
+        login(LoginArgs { url: Some(server.clone()), with_token: None, scope: scope_with_delete(&held), no_browser: false, device: false, no_device: false }, None, None)?;
         api = Api::open(Some(&server), None)?;
         check = api.get(&check_path);
     }

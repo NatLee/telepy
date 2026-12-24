@@ -91,6 +91,9 @@ fn asked(tunnels: Vec<Value>, slow: Duration) -> (String, Arc<Mutex<Vec<String>>
                         me["credential"] = json!({ "machine": { "tunnel_id": 1, "tunnel_name": "bot", "account": "pi" } });
                     }
                     ("200 OK", me)
+                } else if path == "/.well-known/oauth-authorization-server" {
+                    // 有這一份的就是一台 Telepy：`telepy login` 問來的網址先看它。/ A server that has this is a Telepy: `telepy login` looks at it before it takes an address it asked for.
+                    ("200 OK", json!({ "authorization_endpoint": "http://127.0.0.1:9/authorize", "token_endpoint": "http://127.0.0.1:9/token", "registration_endpoint": "http://127.0.0.1:9/register" }))
                 } else if path == "/api/auth/mfa" {
                     ("200 OK", json!({ "mfa_enabled": true, "totp_enabled": true }))
                 } else if path == "/api/user/registrations" {
@@ -812,7 +815,11 @@ fn telepy_alone_lists_the_commands_to_pick_from() {
         // 要的不只是「哪一個」的指令：照舊是它的說明，不印一行照打也跑不起來的指令。
         // A command that needs more than "which one": its help as before, with no line that would not run when typed either.
         (&[("Esc help", "exec"), ("Run a command on one or many", "\r")], "", 2),
-        (&[("Esc help", "login"), ("Sign in: in a browser", "\r")], "", 2),
+        // `login` 缺的是伺服器的網址：這個測試的環境裡有（`TELEPY_URL`），就用它，印出照打就能跑的那一行。沒有的話會問，見
+        // `login_asks_for_the_address_it_was_not_given`。
+        // What `login` lacks is the server's address: this test's environment has one (`TELEPY_URL`), so that is it, and the
+        // line that runs when typed is printed. Without one it asks: `login_asks_for_the_address_it_was_not_given`.
+        (&[("Esc help", "login"), ("Sign in: in a browser", "\r")], "→ telepy login http://127.0.0.1:", 0),
         // Ctrl+C 在哪一層都是離開，什麼都不印。/ Ctrl+C leaves at whatever level, with nothing printed.
         (&[("Esc help", "\x03")], "", 130),
         (&[("Esc help", "lan\r"), ("Esc back", "\x03")], "", 130),
@@ -864,6 +871,105 @@ fn telepy_alone_lists_the_commands_to_pick_from() {
         let (status, all) = Terminal::open(&url, &[], more).end();
         assert!(status.code() == piped.status.code() && all.contains("Usage:") && !all.contains(OPEN), "{more:?}: {all:?}");
     }
+}
+
+/// `telepy login` 沒寫網址：在終端機上問。不是網址的、連不上的都說為什麼再問一次；貼上某一頁的網址只留到主機與埠；
+/// 問完印出照打就能跑的那一行（token 不印）。登出之後還記得是哪一台，Enter 就用它。Ctrl+D、Ctrl+C 什麼都不做。從指令清單
+/// 選進來的也問，而且多按的那一下 Enter 不算回答。
+/// `telepy login` without an address asks for it on a terminal. What is no address, or can't be reached, is answered
+/// with why and asked for again; a page's address pasted in is cut down to host and port; the line that runs when
+/// typed follows (without the token). After signing out the server is still remembered, and Enter takes it. Ctrl+D
+/// and Ctrl+C do nothing. Coming through the command list it asks too, and a second Enter is no answer.
+#[test]
+fn login_asks_for_the_address_it_was_not_given() {
+    let url = devices();
+    let question = "Telepy server address";
+    // 問了第幾次才往下打。/ Type on only once it has asked that many times.
+    let asked = |t: &Terminal, times: usize| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while strip(&t.text()).matches(question).count() < times {
+            assert!(Instant::now() < end, "asked fewer than {times} times: {:?}", t.text());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let signed_in = |home: &tempfile::TempDir| std::fs::read_to_string(home.path().join("config/config.json")).unwrap_or_default();
+    let nobody = [("TELEPY_URL", ""), ("TELEPY_TOKEN", "")];
+    let with_token = ["login", "--with-token", "tpt_test"];
+
+    let mut t = Terminal::open(&url, &with_token, &nobody);
+    t.wait_for("Telepy server address (for example telepy.example.com): ");
+    t.press("two words\r");
+    asked(&t, 2);
+    t.press("\r");
+    asked(&t, 3);
+    t.press("127.0.0.1:1\r");
+    asked(&t, 4);
+    t.press(&format!("  {url}/tunnels/3?tab=keys \r"));
+    let (status, said, home) = t.end_at_home();
+    let said = strip(&said);
+    assert!(status.success(), "{said}");
+    assert!(said.contains("\"two words\" is not a server address") && said.contains("127.0.0.1:1"), "{said}");
+    assert!(said.contains(&format!("→ telepy login {url} --with-token …")) && said.matches("→ telepy").count() == 1, "{said}");
+    assert!(said.contains(&format!("Signed in to {url} as nat")), "{said}");
+    let prefs = std::fs::read_to_string(home.path().join("config/prefs.json")).unwrap();
+    assert!(prefs.contains(&format!("\"last_server\": \"{url}\"")), "{prefs}");
+
+    // 登入著：預設是那一台。打錯之後多按的那一下 Enter（跟網址一起送進來，問題再出現之前就在了）不算回答：算的話就直接用
+    // 預設的那一台登入、結束碼 0 了。Ctrl+D = 不做了，登入還在。
+    // Signed in: that server is the default. After a wrong address, one more Enter (sent along with it, so there before
+    // the question came back) is no answer: if it were, this would sign in to the default and end with 0. Ctrl+D = never
+    // mind, and the sign-in stays.
+    let before = signed_in(&home);
+    let mut t = Terminal::open_in(home, &url, &with_token, &nobody);
+    t.wait_for(&format!("Telepy server address [{url}]: "));
+    t.press("127.0.0.1:1\r\r");
+    asked(&t, 2);
+    t.press("\x04");
+    let (status, said, home) = t.end_at_home();
+    assert!(status.code() == Some(130) && !said.contains("Signed in") && signed_in(&home) == before && !before.is_empty(), "{said}");
+
+    // 登出之後還記得；Enter 就用它。/ Still remembered after signing out; Enter takes it.
+    let o = command(&url, &["logout"], home.path()).env_remove("TELEPY_URL").env_remove("TELEPY_TOKEN").stdin(Stdio::null()).output().unwrap();
+    assert!(o.status.success() && signed_in(&home).is_empty(), "{o:?}");
+    let mut t = Terminal::open_in(home, &url, &with_token, &nobody);
+    t.wait_for(&format!("Telepy server address [{url}]: "));
+    t.press("\r");
+    let (status, said, _home) = t.end_at_home();
+    assert!(status.success() && strip(&said).contains(&format!("Signed in to {url} as nat")), "{said}");
+
+    // Ctrl+C：跟任何提問一樣就是結束，什麼都沒存。/ Ctrl+C ends it as at any question, with nothing stored.
+    let mut t = Terminal::open(&url, &with_token, &nobody);
+    t.wait_for(question);
+    t.press("\x03");
+    let (status, said, home) = t.end_at_home();
+    assert!(status.code() == Some(130) && !said.contains("Signed in") && signed_in(&home).is_empty(), "{said}");
+
+    // 從指令清單選 `login`、Enter 連按兩下，這台電腦又記得上次的伺服器：第二下不算回答（算的話就直接登入、結束碼 0 了）。
+    // `login` picked from the command list with Enter pressed twice, on a computer that remembers the last server: the
+    // second is no answer (if it were, this would sign in at once and end with 0).
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("config")).unwrap();
+    std::fs::write(home.path().join("config/prefs.json"), json!({ "last_server": url }).to_string()).unwrap();
+    let mut t = Terminal::open_in(home, &url, &[], &[("TELEPY_URL", "")]);
+    t.wait_for("Esc help");
+    t.press("login");
+    t.wait_for("Sign in: in a browser");
+    t.press("\r\r");
+    t.wait_for(&format!("Telepy server address [{url}]: "));
+    t.press("\x04");
+    let (status, said, home) = t.end_at_home();
+    assert!(status.code() == Some(130) && !said.contains("Signed in") && signed_in(&home).is_empty(), "{said}");
+    // 這次回答了：印出照打就能跑的那一行，登入。/ Answered this time: the line that runs when typed, and the sign-in.
+    let mut t = Terminal::open_in(home, &url, &[], &[("TELEPY_URL", "")]);
+    t.wait_for("Esc help");
+    t.press("login");
+    t.wait_for("Sign in: in a browser");
+    t.press("\r");
+    t.wait_for(&format!("Telepy server address [{url}]: "));
+    t.press("\r");
+    let (status, said) = t.end();
+    let said = strip(&said);
+    assert!(status.success() && said.contains(&format!("→ telepy login {url}")) && said.matches("→ telepy").count() == 1 && said.contains("Signed in to"), "{said}");
 }
 
 /// 一個指令只讀一次通道清單：選完、問完帳號，或自己先查過通道（`forward`、`vpn`）之後，不再向伺服器要一次。帳號清單
@@ -1385,8 +1491,16 @@ fn scripts_never_see_the_menu() {
         let o = command(&url, &[name, "--help"], home.path()).stdin(Stdio::null()).output().unwrap();
         assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("[OPTIONS] <TARGET>"));
     }
+    // `login` 也一樣：沒有終端機就不問網址，`--server` / `TELEPY_URL` 在這裡照舊不算數。/ `login` likewise: without a terminal no address is asked for, and `--server` / `TELEPY_URL` count for nothing here, as before.
+    let o = command(&url, &["login"], home.path()).env_remove("TELEPY_URL").env_remove("TELEPY_TOKEN").stdin(Stdio::null()).output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.code() == Some(2) && err.contains("Usage: telepy login [OPTIONS] <URL>") && !err.contains("server address"), "{err}");
+    let o = command(&url, &["login", "--server", &url], home.path()).env_remove("TELEPY_URL").stdin(Stdio::null()).output().unwrap();
+    assert!(o.status.code() == Some(2) && !home.path().join("config/config.json").exists(), "{o:?}");
     for (args, code, want) in [
         (&["ssh"][..], 2, "required arguments were not provided"),
+        (&["login"], 2, "required arguments were not provided"),
+        (&["login", "--with-token", "tpt_test"], 2, "required arguments were not provided"),
         (&["sftp"], 2, "required arguments were not provided"),
         (&["ssh", "-N"], 2, "required arguments were not provided"),
         (&["status"], 1, "Name a tunnel. You can use: box, nas, old"),
