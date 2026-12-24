@@ -66,6 +66,11 @@ pub struct Timeline {
 }
 
 impl Timeline {
+    /// 從頭到尾什麼都沒有。/ Nothing, now or later.
+    pub fn nothing() -> Self {
+        Self { now: Access::none(), later: Vec::new() }
+    }
+
     /// `ends` = 可能改變的時刻（已經過去的略過）；時間是資料庫的文字格式，直接比大小。
     /// `ends` = the moments it may change (past ones are skipped); times are the database's text, compared as such.
     pub fn build(now: &str, ends: &BTreeSet<String>, at: impl Fn(&str) -> Access) -> Self {
