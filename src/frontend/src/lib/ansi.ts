@@ -25,6 +25,15 @@ export function stripAnsi(s: string): string {
     return s.replace(SGR, "");
 }
 
+/**
+ * 表格那樣的行（欄位之間兩個以上的空白）：折了欄位就對不齊。複製完那一行 `✓ scp  a → b` 的工具名稱後面也空兩格，那不是欄位。
+ * A table-like line (columns two or more spaces apart), which must not wrap. A finished copy's `✓ scp  a → b` has two spaces
+ * after the tool's name as well; those are not columns.
+ */
+export function isTabular(line: string): boolean {
+    return /\S {2,}\S/.test(stripAnsi(line).replace(/^✓ [a-z]+ {2}(?=\S)/, "✓ "));
+}
+
 /** 一行切成帶樣式的片段；相鄰同樣式的會併起來，空字串不留。/ A line as styled runs; equal neighbours merge, empty text is dropped. */
 export function ansiRuns(line: string): AnsiRun[] {
     const runs: AnsiRun[] = [];

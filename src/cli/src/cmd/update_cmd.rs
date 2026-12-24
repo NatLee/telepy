@@ -62,7 +62,7 @@ pub(crate) fn update_cmd(a: UpdateArgs) -> Result<i32> {
     if way == Way::Sudo {
         ui::say(ui::Mark::Warn, &tr!("{dir} is a folder only an admin can change: once the download is checked, sudo may ask for your password."));
     }
-    let (release, took) = ui::with_progress(ts!("Downloading"), |p| update::fetch_release_with(&tag, target, &|done, total| p.report(done, total)));
+    let (release, took) = ui::with_progress("", ts!("Downloading"), |p| update::fetch_release_with(&tag, target, &|done, total| p.report(done, total)));
     let release = release?;
     let (archive, name) = (&release.archive, &release.name);
     if human {

@@ -144,13 +144,13 @@ def main():
     up.wait("%")
     print(f"--- on the way up\n{up.text()}\n", flush=True)
     text = up.end("up")
-    assert "exit=0" in text and "✓ 照片 → box:~/照片 (61 files, 300.0 MB" in text, text
+    assert "exit=0" in text and "✓ scp  照片 → box:~/照片 (61 files, 300.0 MB" in text, text
     assert tree(THERE / "照片") == tree(photos)
 
     down = Console(url, ["-r", "box:照片", "back"])
     down.sign_in()
     text = down.end("down")
-    assert "exit=0" in text and "(61 files, 300.0 MB" in text, text
+    assert "exit=0" in text and "✓ scp  " in text and "(61 files, 300.0 MB" in text, text
     assert tree(HERE / "back") == tree(photos)
     nothing_left()
 

@@ -593,7 +593,7 @@ function CheatsheetInner() {
             </div>
             <div className="space-y-2">
                 <CommandExplainer key={`${recipe}:${mode}`} segments={segments} lit={litSegments} onActive={setActiveSeg} />
-                <TaskRun command={segmentsToString(segments)} output={taskOutput(recipe, resolved, target.tunnel, mode, options)} />
+                <TaskRun command={segmentsToString(segments)} output={taskOutput(recipe, resolved, target, mode, options)} />
                 {otherSegments ? (
                     <div className="grid gap-1.5 pt-1">
                         <span className="text-xs text-muted-foreground">{t(telepyWay ? "sheet.compare.ssh" : "sheet.compare.telepy")}</span>

@@ -84,6 +84,8 @@ pub struct Inner {
     pub join: JoinTickets,
     /// 檔案管理的一次性下載連結（瀏覽器自己下載）。/ One-time download links for the file manager.
     pub downloads: crate::sftp::links::DownloadLinks,
+    /// 進行中、有人跟著看做到哪的資料夾下載。/ Folder downloads under way whose progress is being followed.
+    pub follows: Arc<crate::sftp::follow::Follows>,
     /// 剛取消的上傳。/ Uploads cancelled just now.
     pub cancelled_uploads: crate::uploads::Cancelled,
     /// 敏感隧道的 step-up（跟 gateway 共用）。/ Step-up confirmations (shared with the gateway).
@@ -187,6 +189,7 @@ impl AppState {
             device_keys: DeviceKeys::default(),
             join: JoinTickets::default(),
             downloads: Default::default(),
+            follows: Default::default(),
             cancelled_uploads: Default::default(),
             step_up,
             commands: Default::default(),

@@ -25,7 +25,7 @@ use russh_sftp::protocol::Version;
 use telepy_carrier::Locked;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-use super::screen;
+use crate::picture;
 
 /// 還沒開始傳就結束了：為什麼。/ It ended before the copy began: why.
 #[derive(Debug)]
@@ -96,7 +96,7 @@ impl Stderr {
 
 /// 終端機的前景。/ Who is in front on the terminal.
 #[cfg(unix)]
-struct Front {
+pub struct Front {
     tty: std::fs::File,
     ours: libc::pid_t,
     /// 借給了哪一組（ssh）。/ The group it is lent to (ssh).
@@ -107,7 +107,7 @@ struct Front {
 #[cfg(unix)]
 impl Front {
     /// 這個程式的終端機，而且現在是我們在前面。/ This program's terminal, and we are the one in front now.
-    fn ours() -> Option<Front> {
+    pub fn ours() -> Option<Front> {
         use std::os::fd::AsRawFd;
         let tty = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty").ok()?;
         // SAFETY: plain calls on a descriptor we own; all-zero is a valid value for the C struct.
@@ -136,7 +136,7 @@ impl Front {
         let others = unsafe {
             let now = libc::tcgetpgrp(self.tty.as_raw_fd());
             let there = now > 0 && (libc::kill(now.saturating_neg(), 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM));
-            there && now != self.ours && self.lent.is_some_and(|lent| lent != now)
+            there && now != self.ours && self.lent != Some(now)
         };
         if !others {
             self.give(self.ours);
@@ -165,13 +165,13 @@ impl Drop for Front {
 /// Windows 的主控台沒有前景，只有模式：ssh 在問密碼時跟著我們一起結束的話，回顯是關著的，照原樣放回去。
 /// A Windows console has no foreground, only a mode: an ssh that ends with us at a password prompt leaves the echo off, so it is put back as it was.
 #[cfg(windows)]
-struct Front {
+pub struct Front {
     mode: u32,
 }
 
 #[cfg(windows)]
 impl Front {
-    fn ours() -> Option<Front> {
+    pub fn ours() -> Option<Front> {
         use windows_sys::Win32::System::Console::{GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE};
         let mut mode = 0;
         // SAFETY: plain calls; a handle that is no console is an error, nothing more.
@@ -530,7 +530,7 @@ fn relay(mut from: std::io::PipeReader, words: Arc<Mutex<Stderr>>, life: Arc<Lif
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             };
-            let out = words.locked().feed(buf.get(..n).unwrap_or_default(), screen::on());
+            let out = words.locked().feed(buf.get(..n).unwrap_or_default(), picture::on());
             say(&out, &life);
         }
         let out = words.locked().rest();
@@ -542,7 +542,7 @@ fn relay(mut from: std::io::PipeReader, words: Arc<Mutex<Stderr>>, life: Arc<Lif
 
 fn say(out: &[u8], life: &Life) {
     if !out.is_empty() && !life.ended.load(Ordering::SeqCst) {
-        screen::over(|err| {
+        picture::over(|err| {
             let _ = err.write_all(out);
         });
     }

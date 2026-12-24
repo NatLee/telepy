@@ -57,7 +57,7 @@ async fn list_zip_and_upload_against_local_sftp_server() {
 
     // zip a directory as a stream
     let session = std::sync::Arc::new(session);
-    let mut stream = Box::pin(sftp::zipstream::zip_stream(session.clone(), vec![format!("{home}/docs")], 0));
+    let mut stream = Box::pin(sftp::zipstream::zip_stream(session.clone(), vec![format!("{home}/docs")], 0, None));
     let mut bytes = Vec::new();
     while let Some(chunk) = futures::StreamExt::next(&mut stream).await {
         bytes.extend_from_slice(&chunk.unwrap());

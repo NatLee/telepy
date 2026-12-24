@@ -304,13 +304,7 @@ impl Api {
     /// server takes it, and the usual answer is returned at the end. An older server does not know the question and only
     /// answers once it is done (no step is told). `timeout`: the longest it may take from beginning to end.
     pub fn json_told(&self, method: Method, path: &str, timeout: Duration, step: impl FnMut(&Value)) -> Result<Value> {
-        let res = self.send_accepting(Some("text/event-stream, application/json"), method, path, None, Some(timeout))?;
-        let told = res.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with("text/event-stream"));
-        if !told {
-            return read(res);
-        }
-        note_expiry(&res);
-        told_result(std::io::BufReader::new(res), step)
+        told(self.send_accepting(Some(TAKES_STEPS), method, path, None, Some(timeout))?, step)
     }
 
     pub fn get(&self, path: &str) -> Result<Value> {
@@ -330,6 +324,18 @@ impl Api {
         };
         read(self.http.get(self.url(path)).bearer_auth(bearer).timeout(timeout).send().map_err(unreached(&self.server))?)
     }
+}
+
+/// 聽得懂事件串流的請求這樣說。/ How a request says that it takes an event stream.
+pub const TAKES_STEPS: &str = "text/event-stream, application/json";
+
+/// 事件串流：每一步告訴 `step`，回傳最後的回答；一般的回答：就是它。/ An event stream: `step` is told each step and the final answer is returned; an ordinary answer is just that.
+pub fn told(res: Response, step: impl FnMut(&Value)) -> Result<Value> {
+    if !res.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with("text/event-stream")) {
+        return read(res);
+    }
+    note_expiry(&res);
+    told_result(std::io::BufReader::new(res), step)
 }
 
 /// 正在換登入。refresh token 每次都換新的：伺服器換了、這裡還沒存好就結束，登入就沒了。

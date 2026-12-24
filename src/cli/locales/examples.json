@@ -403,9 +403,9 @@
     "zh-TW": "用 rsync 同步資料夾",
     "ja": "rsync でフォルダーを同期"
   },
-  "rsync's own options as usual; only what changed travels. rsync has to be installed on the device too.": {
-    "zh-TW": "rsync 的選項照常寫；只傳有變的部分。裝置上也要裝 rsync。",
-    "ja": "rsync のオプションはいつもどおり。変わった部分だけが送られます。デバイス側にも rsync が必要です。"
+  "rsync's own options as usual, with one progress for the whole sync; only what changed travels. rsync has to be installed on the device too.": {
+    "zh-TW": "rsync 的選項照常寫，整次同步顯示一個進度；只傳有變的部分。裝置上也要裝 rsync。",
+    "ja": "rsync のオプションはいつもどおりで、同期全体の進み具合を 1 つにまとめて表示します。変わった部分だけが送られます。デバイス側にも rsync が必要です。"
   },
   "An sftp prompt": {
     "zh-TW": "開 sftp",

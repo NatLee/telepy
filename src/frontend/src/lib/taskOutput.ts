@@ -3,20 +3,21 @@
  * - `taskOutput`：這個任務用現在填的值跑起來，終端機會印什麼。`telepy forward` 印的兩行照 CLI 的格式字串組
  *   （`src/cli/src/cmd/ssh.rs`；測試讀那個檔比對），網址還是 `localhost:<port>` 照同一張網頁 port 表（`lib/lanWeb.ts`）。
  *   單純的 `ssh -N`、`telepy ssh -N` 成功時什麼都不印——那就不放假的輸出，只給一句說明（`note`）。
- *   rsync 的那段是 CLI 範例真的跑出來的（`examples/catalogue.rs` 的 `output`），所以裡面是範例資料夾的檔名。
+ *   `telepy scp` / `rsync` 留下的那一行也是照填的值組的；檔案數與大小沒得填，用 CLI 範例真的跑出來的（`examples/catalogue.rs` 的 `output`）。
  * - `segmentFields` / `fieldSegments`：指令的某一段用到填空句的哪幾格、某一格出現在指令的哪幾段（滑到一邊，另一邊亮起來）。
  * What a task on the command sheet prints when run, and the link between a command's parts and the sentence's blanks
  * (pure). `taskOutput`: with the values filled in right now. The two lines `telepy forward` prints follow the CLI's
  * format string (`src/cli/src/cmd/ssh.rs`; the test reads that file), and URL versus `localhost:<port>` follows the same
  * web-port table (`lib/lanWeb.ts`). A plain `ssh -N` / `telepy ssh -N` prints nothing when it works, so there is no
- * made-up output for it, only a note. The rsync lines are the CLI example's real output (`output` in examples/catalogue.rs),
- * hence the sample folder's file names. `segmentFields` / `fieldSegments`: which blanks a part of the command uses and
- * which parts a blank appears in (hover one side, the other lights up).
+ * made-up output for it, only a note. The line `telepy scp` / `rsync` leaves is put together from the values as well; the
+ * number of files and the size are no blanks, so they are those of the CLI example's real run (`output` in
+ * examples/catalogue.rs). `segmentFields` / `fieldSegments`: which blanks a part of the command uses and which parts a
+ * blank appears in (hover one side, the other lights up).
  */
 import type { TranslationKey } from "../locales/en.ts";
 import { CLI_EXAMPLES } from "./cliExamples.gen.ts";
 import { webScheme } from "./lanWeb.ts";
-import { TELEPY_RSYNC_EXAMPLE, type ConnectMode, type FieldDef, type ForwardOptions, type RecipeId, type RecipeParams, type Segment } from "./forwardRecipes.ts";
+import { TELEPY_EXAMPLE, TELEPY_RSYNC_EXAMPLE, type ConnectMode, type ConnectTarget, type FieldDef, type ForwardOptions, type RecipeId, type RecipeParams, type Segment } from "./forwardRecipes.ts";
 
 export interface TaskOutput {
     /** 終端機印出來的（原文，不翻譯）。/ What the terminal prints, verbatim. */
@@ -41,7 +42,34 @@ function forwardLines(tunnel: string, host: string, remotePort: string, localPor
     return [shown, FORWARDING_LINE.replace("{shown}", shown).replace("{target_text}", target).replace("{}", tunnel)];
 }
 
-export function taskOutput(id: RecipeId, p: RecipeParams, tunnel: string, mode: ConnectMode, options: ForwardOptions): TaskOutput {
+/** 放進 `folder` 裡會是哪個路徑（`paths::own_name`、`under`）。/ The path it gets inside `folder` (`paths::own_name`, `under`). */
+function inside(folder: string, from: string): string {
+    const name = from.replace(/\/+$/, "").split("/").pop() ?? "";
+    const bare = folder.replace(/\/+$/, "");
+    return ["", ".", ".."].includes(name) ? bare || "/" : `${bare}/${name}`;
+}
+
+/**
+ * 複製完留下的那一行。rsync 兩頭照打的寫；scp 說的是落在哪裡（`xfer/mod.rs`）：目的地寫成資料夾就加上名稱，裝置上的相對路徑從家目錄算。
+ * The line a finished copy leaves. rsync's names both ends as typed; scp's says where it landed (`xfer/mod.rs`): the name is
+ * added when the target is written as a folder, and a relative path on the device starts at the home folder.
+ */
+function copiedLines(p: RecipeParams, device: string): string[] {
+    const rsync = p.tool === "rsync";
+    const upload = p.direction !== "download";
+    const [from, typed] = upload ? [p.localPath, p.remotePath] : [p.remotePath, p.localPath];
+    let to = typed;
+    if (!rsync) {
+        if (/\/$|^[.~]?$/.test(to)) to = inside(to === "" ? "." : to, from);
+        if (upload && !/^[/~]/.test(to)) to = to === "." ? "~" : `~/${to.replace(/^(\.\/)+/, "")}`;
+    }
+    const [shownFrom, shownTo] = upload ? [from, `${device}:${to}`] : [`${device}:${from}`, to];
+    const sample = CLI_EXAMPLES.find((e) => e.id === (rsync ? TELEPY_RSYNC_EXAMPLE : TELEPY_EXAMPLE.copy))?.output ?? [];
+    return sample.map((line) => line.replace(/( {2})\S+ → \S+( \(.*\))$/, (_, gap: string, size: string) => `${gap}${shownFrom} → ${shownTo}${size}`));
+}
+
+export function taskOutput(id: RecipeId, p: RecipeParams, target: Pick<ConnectTarget, "tunnel" | "username">, mode: ConnectMode, options: ForwardOptions): TaskOutput {
+    const { tunnel } = target;
     const telepy = mode === "telepy";
     const quiet: TaskOutput = { lines: [], note: !telepy && options.background ? "sheet.out.background" : "sheet.out.silent" };
     switch (id) {
@@ -57,8 +85,8 @@ export function taskOutput(id: RecipeId, p: RecipeParams, tunnel: string, mode: 
         case "jump":
             return { lines: [], note: "sheet.out.shell", vars: { host: p.lanHost } };
         case "copy":
-            if (p.tool === "rsync") return { lines: [...(CLI_EXAMPLES.find((e) => e.id === TELEPY_RSYNC_EXAMPLE)?.output ?? [])], note: "sheet.out.rsync" };
-            return { lines: [], note: "sheet.out.scp" };
+            if (telepy) return { lines: copiedLines(p, `${tunnel}@${target.username}`), note: "sheet.out.copy" };
+            return { lines: [], note: p.tool === "rsync" ? "sheet.out.rsync" : "sheet.out.scp" };
         case "vpn":
         case "vpnNet":
             return { lines: [], note: "sheet.out.vpn" };

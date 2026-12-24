@@ -111,7 +111,7 @@ telepy ssh box --ssh-opt "-o ServerAliveInterval=30"   # 其他任何 ssh 選項
 telepy scp ./build.tar.gz box@pi:/tmp/
 telepy scp -r box@pi:/var/log/app ./logs
 telepy sftp box@pi
-telepy rsync -avz --progress ./site box@pi:~/site   # rsync 的選項照常寫；telepy 自己的（--identity、--ssh-opt、--via）放前面
+telepy rsync -az ./site box@pi:~/   # rsync 的選項照常寫；telepy 自己的（--identity、--ssh-opt、--via）放前面
 ```
 
 這些指令執行的是你系統上的 OpenSSH，用**你的個人 SSH 金鑰**登入，經過 Telepy 的閘道和通道連到裝置。走的路就是網頁上 **SSH 設定**對話框幫你設好的那一條。
@@ -130,14 +130,14 @@ telepy rsync -avz --progress ./site box@pi:~/site   # rsync 的選項照常寫�
 在終端機上，`telepy scp` 會為整次複製顯示一個進度，不是一個檔案一行：
 
 ```
-⠙ project  ━━━━━━━━━━━━━─────────────   51%  44.6 MB / 87.3 MB · 34.3 MB/s · 剩 1.2 秒
+⠙ scp  project  ━━━━━━━━━━━━━─────────────   51%  44.6 MB / 87.3 MB · 34.3 MB/s · 剩 1.2 秒
   34 / 128 個檔案 · src/assets/note-042.md
 ```
 
 不管有幾個檔案，最後只留下一行：
 
 ```
-✓ project → box:~/project（128 個檔案，87.3 MB，花了 2.6 秒）
+✓ scp  project → box:~/project（128 個檔案，87.3 MB，花了 2.6 秒）
 ```
 
 - **登入的還是你系統上的 ssh**，所以密碼、金鑰密碼、主機指紋都照舊問你；登入之後的複製才由 telepy 來做。
@@ -145,6 +145,25 @@ telepy rsync -avz --progress ./site box@pi:~/site   # rsync 的選項照常寫�
 - **一個檔案有問題，不會拖累其他的。** 沒複製成功的會連同原因列出來，結束碼是 1。
 
 沒有人在看進度、或畫不出進度的時候，照舊由你系統上的 `scp` 複製：輸出接到管線或檔案、加了 `--plain`、終端機不吃游標控制碼或不是 UTF-8、用了只有 `scp` 才有的選項（`--ssh-opt -p`、`--ssh-opt "-l 800"`）。裝置沒有 SFTP 時改用 `scp` 的舊協定，telepy 會先說一聲。
+
+### 用 telepy rsync 同步
+
+`telepy rsync` 的複製還是由你系統上的 rsync 來做；在終端機上，telepy 把 rsync 回報的數字畫成跟 `telepy scp` 一樣的進度：
+
+```
+⠼ rsync  site  ━━━━━━━━━━━━━━━━━━━─────────────────   54%  46.5 MB · 29.0 MB/s · 剩 1.3 秒
+  已檢查 116 / 130 個，複製了 114 個 · site/assets/page-072.png
+```
+
+```
+✓ rsync  ./site → box:~/（128 個檔案，85.1 MB，花了 2.9 秒）
+```
+
+要是兩邊本來就一樣，這一行會說沒有東西需要複製。
+
+- **百分比算的是什麼。** 已經複製的大小，佔全部的多少。如果發現大部分檔案都沒變，就改算檢查過幾個檔案：只有三個檔案要傳的同步，寫「40 GB 的 0%」沒什麼幫助。macOS 內建的 rsync 和 3.1 之前的 rsync 只會回報一個個檔案，所以那時的百分比是用檔案數算的。
+- **Ctrl+C 直接交給 rsync**，它會照往常自己收拾。同一個指令再執行一次，就接著做。結束碼一律是 rsync 的。
+- **想看 rsync 自己的輸出，跟它要就好。** 加了 `--progress`、`-P`、`--info`、`-n` 或 `-q`，輸出接到管線或檔案，或用 `--plain`，看到的就是 rsync 原原本本印出來的。`-v` 照樣列出檔名，寫在進度上方。
 
 ### 你的 SSH 金鑰
 
@@ -286,6 +305,8 @@ telepy cp box/admin@nas:/srv/backup/db.tgz .   # 裝置後面的機器
 裝置那一邊寫的是資料夾，或是指向資料夾的連結（Mac 上的 `/tmp` 就是）時，檔案會用原本的檔名放進去。
 
 下載直接寫進磁碟（裝置上的資料夾會變成一個 zip），先寫進旁邊的暫存檔，全部到了才換成正式的檔名。網路斷了或你按了 Ctrl+C，原本的檔案都還在。（那個資料夾不讓你新增檔案，或檔案是別人的時，就直接寫進去。）上傳每 8 MiB 送一段，所以就算 Telepy 前面的代理限制了請求大小（Cloudflare 是 100 MB），大檔案也傳得過去，哪一段斷了就重送那一段。按 Ctrl+C 會把裝置上沒傳完的檔案刪掉。
+
+在終端機上，複製時會顯示進度，前面寫著 `cp`。資料夾是邊打包邊送過來的，誰也不知道最後的 zip 有多大；所以百分比看的是 Telepy 讀完了資料夾的多少，旁邊的大小則是已經收到多少。
 
 ### 連線、錄影與片段
 

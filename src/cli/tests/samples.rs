@@ -1185,7 +1185,7 @@ async fn sample_outputs_of_the_rest() {
     std::fs::write(h.join("project/app.js"), vec![b'x'; 18 * 1024]).unwrap();
     std::fs::write(h.join("project/css/site.css"), vec![b'y'; 4 * 1024]).unwrap();
     // rsync 在 scp 之前：scp 先放上去的話 rsync 就沒東西可傳了。/ rsync before scp: once scp has put the files there, rsync has nothing to send.
-    run_in(&mut out, "rsync", h, h, &["rsync", "--identity", key, "--ssh-opt", "-o BatchMode=yes", "-avz", "--progress", "./project", "office-pi@pi:~/"], &[]).await;
+    run_tty(&mut out, "rsync", h, h, &["rsync", "--identity", key, "--ssh-opt", "-o BatchMode=yes", "-az", "./project", "office-pi@pi:~/"]).await;
     let _ = std::fs::remove_dir_all(pi_home.join("project"));
     run_tty(&mut out, "scp", h, h, &["scp", "-i", key, "--ssh-opt", "-o BatchMode=yes", "-r", "./project", "office-pi@pi:~/"]).await;
     out.insert("zScpLanded".to_string(), json!({"index": pi_home.join("project/index.html").exists(), "css": pi_home.join("project/css/site.css").exists()}));

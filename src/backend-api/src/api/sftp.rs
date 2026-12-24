@@ -14,17 +14,19 @@ use axum::Json;
 use futures::StreamExt;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio_util::io::ReaderStream;
 
 use axum::body::Body as RawBody;
 use russh_sftp::client::error::Error as SftpError;
 
-use super::AppJson;
+use super::{detached, AppJson};
 use crate::auth::AuthUser;
 use crate::db::{self, tunnels::Tunnel};
 use crate::error::{ApiError, ApiResult};
 use crate::permissions::{self, Permission};
+use crate::sftp::follow::{self, Meter};
 use crate::sftp::links::{self, Link};
 use crate::db::upload_parts::{self, NewPart, PartRow};
 use crate::sftp::ops::{self, PartStep};
@@ -48,6 +50,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(shell))
         .routes(routes!(list))
         .routes(routes!(download))
+        .routes(routes!(download_progress))
         .routes(routes!(download_link))
         .routes(routes!(fetch))
         .merge(unlimited)
@@ -182,12 +185,13 @@ where
     Ok(download_response(Body::from_stream(guarded), "application/octet-stream", name, Some(len)))
 }
 
-/// 資料夾 / 好幾個東西：邊打包邊送，沒有 Content-Length。/ A folder or several paths, zipped as it streams.
-fn zip_response<S>(state: &AppState, sftp: S, paths: Vec<String>, name: &str) -> Response
+/// 資料夾 / 好幾個東西：邊打包邊送，沒有 Content-Length。`meter` = 有人跟著看。/ A folder or several paths, zipped as it
+/// streams. `meter` = somebody follows it.
+fn zip_response<S>(state: &AppState, sftp: S, paths: Vec<String>, name: &str, meter: Option<Meter>) -> Response
 where
     S: std::ops::Deref<Target = russh_sftp::client::SftpSession> + Send + Sync + 'static,
 {
-    let stream = sftp::zipstream::zip_stream(sftp, paths, state.config.tz_offset_minutes);
+    let stream = sftp::zipstream::zip_stream(sftp, paths, state.config.tz_offset_minutes, meter);
     download_response(Body::from_stream(stream), "application/zip", name, None)
 }
 
@@ -207,7 +211,7 @@ async fn transfer(state: &AppState, target: &Target) -> ApiResult<Bulk> {
     target.bulk(state).await.map_err(|e| unreached(&e).unwrap_or_else(|| ApiError::bad_request(format!("{e:#}"))))
 }
 
-#[utoipa::path(get, path = "/api/sftp/download/{id}/{username}", tag = "SFTP", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("username" = String, Path, description = "Target username"), ("path" = String, Query, description = "File or directory (directories are zipped as they stream)")), responses((status = 200, description = "Streamed file (application/octet-stream, with Content-Length) or zip (application/zip, streamed while it is built) with Content-Disposition", content_type = "application/octet-stream"), (status = 400, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
+#[utoipa::path(get, path = "/api/sftp/download/{id}/{username}", tag = "SFTP", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("username" = String, Path, description = "Target username"), ("path" = String, Query, description = "File or directory (directories are zipped as they stream)"), ("follow" = Option<String>, Query, description = "1 = a directory's response carries X-Telepy-Progress, the key for download-progress")), responses((status = 200, description = "Streamed file (application/octet-stream, with Content-Length) or zip (application/zip, streamed while it is built) with Content-Disposition", content_type = "application/octet-stream"), (status = 400, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
 async fn download(
     State(state): State<AppState>,
     AuthUser(user): AuthUser,
@@ -225,11 +229,38 @@ async fn download(
     let bulk = transfer(&state, &target).await?;
     if meta.is_dir() {
         let name = zip_name(std::slice::from_ref(&path));
-        Ok(zip_response(&state, bulk, vec![path], &name))
+        let (key, meter) = q.get("follow").is_some_and(|f| f == "1").then(|| state.follows.begin(user.id, id)).unzip();
+        let mut resp = zip_response(&state, bulk, vec![path], &name, meter);
+        if let Some(key) = key.and_then(|k| HeaderValue::from_str(&k).ok()) {
+            resp.headers_mut().insert(follow::HEADER, key);
+        }
+        Ok(resp)
     } else {
         let name = sftp::basename(&path);
         file_response(bulk, &path, &name).await.map_err(|_| ApiError::bad_request("Failed to download file or directory"))
     }
+}
+
+/// 跟著看的人最快多久聽到一次。/ Whoever follows hears of it this often at most.
+const TOLD_EVERY: Duration = Duration::from_millis(300);
+
+#[utoipa::path(get, path = "/api/sftp/download-progress/{id}/{key}", tag = "SFTP", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("key" = String, Path, description = "X-Telepy-Progress of a directory download begun with follow=1")), responses((status = 200, description = "Server-sent events while the download runs: `step` `{read, total}` in bytes of the files on the device (total is null until it is added up), then `result` `{status, body}`", content_type = "text/event-stream"), (status = 404, description = "The download has ended, or is not yours", body = super::schemas::ErrorBody)))]
+async fn download_progress(State(state): State<AppState>, AuthUser(user): AuthUser, Path((id, key)): Path<(i64, String)>) -> ApiResult<Response> {
+    let mut how = state.follows.of(&key, user.id, id).ok_or_else(|| ApiError::not_found("This download has ended"))?;
+    // 現在到哪馬上說一次。/ Where it is now is said at once.
+    how.mark_changed();
+    let told = futures::stream::unfold((Some(how), Duration::ZERO), |(how, wait)| async move {
+        let mut how = how?;
+        tokio::time::sleep(wait).await;
+        match how.changed().await {
+            Ok(()) => {
+                let now = *how.borrow_and_update();
+                Some((detached::step(&json!({ "read": now.read, "total": now.total })), (Some(how), TOLD_EVERY)))
+            }
+            Err(_) => Some((detached::last(200, &json!({})), (None, TOLD_EVERY))),
+        }
+    });
+    Ok(detached::event_stream(told.fuse()))
 }
 
 #[utoipa::path(post, path = "/api/sftp/download-link/{id}/{username}", tag = "SFTP", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("username" = String, Path, description = "Target username")), request_body = super::schemas::SftpPathsRequest, responses((status = 200, description = "A one-time link (60 s) the browser opens itself: one file = the file, a folder or several paths = one zip", body = super::schemas::SftpDownloadLink), (status = 400, description = "code = path_required", body = super::schemas::SftpError), (status = 403, body = super::schemas::SftpError), (status = 404, description = "code = not_found", body = super::schemas::SftpError)))]
@@ -294,7 +325,7 @@ async fn fetch_link(state: &AppState, token: &str) -> Result<Response, (StatusCo
         for p in &link.paths {
             sftp.metadata(p.as_str()).await.map_err(failed)?;
         }
-        Ok(zip_response(state, sftp, link.paths, &link.name))
+        Ok(zip_response(state, sftp, link.paths, &link.name, None))
     } else {
         file_response(sftp, link.paths.first().map_or("", String::as_str), &link.name).await.map_err(failed)
     }
@@ -1089,7 +1120,7 @@ async fn zip(State(state): State<AppState>, AuthUser(user): AuthUser, headers: H
     }
     let name = zip_name(&paths);
     let bulk = transfer(&state, &op.target).await?;
-    Ok(zip_response(&state, bulk, paths, &name))
+    Ok(zip_response(&state, bulk, paths, &name, None))
 }
 
 fn epoch_iso(t: Option<u32>) -> Value {

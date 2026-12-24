@@ -31,6 +31,7 @@
   "managed/include.rs": 1,
   "oauth.rs": 2,
   "proxy.rs": 11,
+  "rsync/says.rs": 9,
   "signed_in.rs": 7,
   "sshcfg.rs": 3,
   "tidy.rs": 2,

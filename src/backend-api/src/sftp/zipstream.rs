@@ -23,6 +23,7 @@ use std::cell::RefCell;
 use std::io::{self, Write};
 use std::ops::Deref;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::Stream;
@@ -32,6 +33,7 @@ use tokio::sync::mpsc;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, ZipWriter};
 
+use super::follow::Meter;
 use super::{basename, list_dir};
 
 /// 讀檔一次讀多少。/ Bytes read from the device per chunk.
@@ -51,6 +53,8 @@ enum Item {
     Dir { name: String, mode: u32, mtime: Option<u32> },
     File { name: String, mode: u32, mtime: Option<u32>, size: u64 },
     Data(Vec<u8>),
+    /// 開不了的檔案有多大：不在 zip 裡，但算過了。/ The size of a file that would not open: not in the zip, but dealt with.
+    Unread(u64),
     Link { name: String, target: String, mtime: Option<u32> },
     Note(String),
 }
@@ -168,8 +172,40 @@ impl Sink {
     }
 }
 
-/// 寫的那半（在 `spawn_blocking` 裡跑）。/ The writing half, run in `spawn_blocking`.
-fn write_zip(mut rx: mpsc::Receiver<Item>, out: mpsc::Sender<io::Result<Bytes>>, tz: i32) {
+/// 給跟著看的人的計數：每個檔案不管讀到多少（短了、長了、開不了），最後都算它列出來的大小，加起來才會等於整個資料夾。
+/// The count for whoever follows: however much of a file was read (short, longer, not opened), in the end it counts
+/// for the size it was listed with, so that it all adds up to the folder's.
+struct Counted {
+    meter: Option<Arc<Meter>>,
+    /// 現在這個檔案還有多少沒算。/ How much of the file at hand is not counted yet.
+    left: u64,
+}
+
+impl Counted {
+    /// 下一個東西開始了（上一個結束）。/ The next thing begins (and the one before is over).
+    fn next(&mut self, size: u64) {
+        let rest = std::mem::replace(&mut self.left, size);
+        self.read(rest);
+    }
+
+    fn data(&mut self, bytes: usize) {
+        let counts = self.left.min(bytes as u64);
+        self.left = self.left.saturating_sub(counts);
+        self.read(counts);
+    }
+
+    fn read(&self, bytes: u64) {
+        if let Some(meter) = &self.meter {
+            meter.read(bytes);
+        }
+    }
+}
+
+/// 寫的那半（在 `spawn_blocking` 裡跑）。計數在這裡：讀的那半跑在前面，讀了的還沒送出去。
+/// The writing half, run in `spawn_blocking`. It keeps the count: the reading half runs ahead, and what it read has not
+/// been sent yet.
+fn write_zip(mut rx: mpsc::Receiver<Item>, out: mpsc::Sender<io::Result<Bytes>>, tz: i32, meter: Option<Arc<Meter>>) {
+    let mut counted = Counted { meter, left: 0 };
     let sink = Sink::default();
     let mut zip = ZipWriter::new_stream(sink.clone());
     let fail = |e: zip::result::ZipError| {
@@ -177,7 +213,14 @@ fn write_zip(mut rx: mpsc::Receiver<Item>, out: mpsc::Sender<io::Result<Bytes>>,
         let _ = out.blocking_send(Err(io::Error::other(e.to_string())));
     };
     while let Some(item) = rx.blocking_recv() {
+        let mut data = 0;
+        match &item {
+            Item::Data(bytes) => data = bytes.len(),
+            Item::File { size, .. } | Item::Unread(size) => counted.next(*size),
+            Item::Dir { .. } | Item::Link { .. } | Item::Note(_) => counted.next(0),
+        }
         let done = match item {
+            Item::Unread(_) => Ok(()),
             Item::Dir { name, mode, mtime } => {
                 zip.add_directory(format!("{name}/"), SimpleFileOptions::default().unix_permissions(mode & 0o7777).last_modified_time(zip_time(mtime, tz)))
             }
@@ -195,7 +238,9 @@ fn write_zip(mut rx: mpsc::Receiver<Item>, out: mpsc::Sender<io::Result<Bytes>>,
         if sink.drain(&out, false).is_err() {
             return;
         }
+        counted.data(data);
     }
+    counted.next(0);
     if let Err(e) = zip.finish() {
         return fail(e);
     }
@@ -223,7 +268,7 @@ async fn send_file(sftp: &SftpSession, path: &str, entry: FileEntry, tx: &mpsc::
         Ok(f) => f,
         Err(e) => {
             skipped.push(Skipped { name, reason: e.to_string() });
-            return Ok(());
+            return send(tx, Item::Unread(size)).await;
         }
     };
     send(tx, Item::File { name: name.clone(), mode, mtime, size }).await?;
@@ -301,22 +346,61 @@ async fn walk(sftp: &SftpSession, roots: Vec<(String, String)>, tx: &mpsc::Sende
     Ok(())
 }
 
+/// 這些東西加起來多大，照列出來的大小：走的跟 [`walk`] 一樣（根跟著 symlink，裡面不跟；列不出來的跳過）。
+/// How large all of it is by the listed sizes, going where [`walk`] goes (a root is followed, nothing below it is; what
+/// cannot be listed is passed over).
+async fn sum(sftp: &SftpSession, roots: &[String]) -> u64 {
+    let mut total = 0u64;
+    let mut stack = Vec::new();
+    for path in roots {
+        match sftp.metadata(path.as_str()).await {
+            Ok(m) if m.is_dir() => stack.push(path.clone()),
+            Ok(m) => total = total.saturating_add(m.size.unwrap_or(0)),
+            Err(_) => {}
+        }
+    }
+    while let Some(dir) = stack.pop() {
+        for e in list_dir(sftp, &dir).await.unwrap_or_default() {
+            if e.is_dir {
+                stack.push(super::ops::join(&dir, &e.name));
+            } else if !e.is_symlink {
+                total = total.saturating_add(e.size);
+            }
+        }
+    }
+    total
+}
+
 /// 把 `paths`（已解析的 SFTP 路徑）打成一個 zip 串流。`sftp` 會一直借到串流結束。
 /// 呼叫端先確認路徑存在（開始串流之後就只能「跳過」，不能再回錯誤碼了）。
 /// Zip `paths` (resolved SFTP paths) as a stream. `sftp` is held until the stream ends. Callers check that the paths
 /// exist first: once streaming, problems can only be skipped, not answered with a status.
-pub fn zip_stream<S>(sftp: S, paths: Vec<String>, tz_offset_minutes: i32) -> impl Stream<Item = io::Result<Bytes>> + Send + 'static
+/// `meter` = 有人跟著看：邊打包邊在同一條 SFTP 上把總共多大加起來。/ `meter` = somebody follows it: the total is added
+/// up on the same SFTP while the zip is being written.
+pub fn zip_stream<S>(sftp: S, paths: Vec<String>, tz_offset_minutes: i32, meter: Option<Meter>) -> impl Stream<Item = io::Result<Bytes>> + Send + 'static
 where
     S: Deref<Target = SftpSession> + Send + Sync + 'static,
 {
     let (item_tx, item_rx) = mpsc::channel::<Item>(8);
     let (out_tx, out_rx) = mpsc::channel::<io::Result<Bytes>>(8);
     let roots: Vec<(String, String)> = paths.iter().cloned().zip(root_names(&paths)).collect();
+    let meter = meter.map(Arc::new);
+    let of_writer = meter.clone();
     tokio::spawn(async move {
-        let _ = walk(&sftp, roots, &item_tx).await;
+        let adding = async {
+            if let Some(meter) = meter {
+                meter.total(sum(&sftp, &paths).await);
+            }
+            std::future::pending::<()>().await;
+        };
+        // 打包完就不必再加了。/ Once the zip is written there is nothing left to add up for.
+        tokio::select! {
+            _ = walk(&sftp, roots, &item_tx) => {}
+            () = adding => {}
+        }
         // item_tx 在這裡 drop = 寫的那半收尾。/ Dropping item_tx tells the writer to finish.
     });
-    tokio::task::spawn_blocking(move || write_zip(item_rx, out_tx, tz_offset_minutes));
+    tokio::task::spawn_blocking(move || write_zip(item_rx, out_tx, tz_offset_minutes, of_writer));
     use futures::StreamExt;
     futures::stream::unfold(out_rx, |mut rx| async move { rx.recv().await.map(|b| (b, rx)) }).fuse()
 }

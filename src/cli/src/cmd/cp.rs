@@ -270,13 +270,18 @@ fn copy<'a>(api: &'a Api, undo: &Undo<'a>, standing: &Standing, a: &CpArgs) -> R
                 }
                 None => None,
             };
-            let url = format!("/api/sftp/download/{id}/{}?path={}", urlencoding::encode(&user), urlencoding::encode(&path));
+            // 有進度可畫才要跟著看；不是資料夾、或舊的伺服器，就沒有鑰匙回來。/ Followed only when there is a progress to draw; for a file, or from an older server, no key comes back.
+            let follow = if ui::can_spin() { "&follow=1" } else { "" };
+            let url = format!("/api/sftp/download/{id}/{}?path={}{follow}", urlencoding::encode(&user), urlencoding::encode(&path));
             let base = Path::new(&path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "download".into());
-            let (got, took) = ui::with_progress(&tr!("Downloading {}", clean::line(&base)), |progress| -> Result<_> {
+            let (got, took) = ui::with_progress("cp", &clean::line(&base), |progress| -> Result<_> {
                 // 沒有整體時限：大檔 / 大資料夾要多久就多久（資料一直在流）。/ No overall limit: big downloads take as long as they take.
                 let mut res = api.request(Method::GET, &url)?.timeout(Duration::from_secs(24 * 3600)).send().map_err(unreached(&api.server)).with_context(|| tr!("download {}", a.from))?;
                 if res.status().as_u16() >= 400 {
                     return Err(api::failure(res));
+                }
+                if let Some(key) = res.headers().get("x-telepy-progress").and_then(|v| v.to_str().ok()) {
+                    follow_along(api, &format!("/api/sftp/download-progress/{id}/{}", urlencoding::encode(key)), progress.clone());
                 }
                 let zip = res.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|c| c.contains("zip"));
                 let mut dest = PathBuf::from(&a.to);
@@ -293,7 +298,7 @@ fn copy<'a>(api: &'a Api, undo: &Undo<'a>, standing: &Standing, a: &CpArgs) -> R
                 } else {
                     format!("{} → {} ({})", a.from, dest.display(), size_and_time(written, took))
                 };
-                ui::say(ui::Mark::Ok, &said);
+                ui::say_by(ui::Mark::Ok, "cp", &said);
             } else {
                 eoutln!("{} → {} ({} bytes{})", a.from, dest.display(), written, if zip { ", zipped directory" } else { "" });
             }
@@ -319,12 +324,12 @@ fn copy<'a>(api: &'a Api, undo: &Undo<'a>, standing: &Standing, a: &CpArgs) -> R
             // 給人看：裝置那一邊寫成指令裡的樣子（`通道:路徑`）。/ For people the device side reads as it is written in the command (`tunnel:path`).
             let uploaded = |landed: &str, size: Option<String>| {
                 if ui::human_err() {
-                    ui::say(ui::Mark::Ok, &format!("{} → {}:{}{}", a.from, tgt, landed, size.map(|s| format!(" ({s})")).unwrap_or_default()));
+                    ui::say_by(ui::Mark::Ok, "cp", &format!("{} → {}:{}{}", a.from, tgt, landed, size.map(|s| format!(" ({s})")).unwrap_or_default()));
                 } else {
                     eoutln!("{} → {} {}", a.from, tgt, landed);
                 }
             };
-            let (sent, took) = ui::with_progress(&tr!("Uploading {}", clean::line(&name)), |progress| upload_in_parts(api, undo, id, &user, src, &path, &Told { progress: progress.clone(), standing: standing.clone() }));
+            let (sent, took) = ui::with_progress("cp", &clean::line(&name), |progress| upload_in_parts(api, undo, id, &user, src, &path, &Told { progress: progress.clone(), standing: standing.clone() }));
             if let Some((landed, size)) = sent? {
                 uploaded(&landed, Some(size_and_time(size, took)));
                 return Ok(());
@@ -343,6 +348,21 @@ fn copy<'a>(api: &'a Api, undo: &Undo<'a>, standing: &Standing, a: &CpArgs) -> R
         (None, None) => bail!(ts!("Write the device side as <tunnel>[@account]:<path>, or a LAN host behind it as <tunnel>[@account]/[login@]<host>:<path>.")),
     }
     Ok(())
+}
+
+/// 資料夾邊打包邊送來，看不出總共多少：在旁邊聽伺服器說它處理到哪，百分比才畫得出來。聽不到、或聽到一半斷了，就照舊只有收了多少。
+/// A folder is zipped while it is sent and its size cannot be seen from here: the server says on the side how far it is,
+/// and that makes the percent. Not heard, or cut off halfway: only how much was received, as before.
+fn follow_along(api: &Api, path: &str, progress: Progress) {
+    let Ok(ask) = api.request(Method::GET, path) else { return };
+    std::thread::spawn(move || {
+        let of = |st: &Value, key: &str| st.at(key).as_u64().unwrap_or_default();
+        let ask = ask.header(reqwest::header::ACCEPT, api::TAKES_STEPS).timeout(Duration::from_secs(24 * 3600));
+        let heard = ask.send().map_err(anyhow::Error::from).and_then(|res| api::told(res, |st| progress.share(of(st, "read"), of(st, "total"))));
+        if heard.is_err() {
+            progress.share(0, 0);
+        }
+    });
 }
 
 /// 上傳到資料夾時用的檔名。/ The name a file gets when it is uploaded into a folder.

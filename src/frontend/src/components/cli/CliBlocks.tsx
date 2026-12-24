@@ -13,7 +13,7 @@ import { Chip } from "@/components/ui/section";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { ShellText } from "@/components/ui/shell-text";
-import { ansiRuns, stripAnsi, type AnsiColour } from "@/lib/ansi";
+import { ansiRuns, isTabular, type AnsiColour } from "@/lib/ansi";
 import { CLI_SUBCOMMANDS, outputLines, type CliNeed, type OutputLine } from "@/lib/cliGuide";
 
 /**
@@ -138,8 +138,14 @@ function AnsiLine({ text }: { text: string }) {
         </>
     );
 }
-/** 表格那樣的行（欄位之間兩個以上的空白）不折，其他的照寬度折行。/ A table-like line (columns two or more spaces apart) never wraps; other lines wrap. */
-const TABULAR = /\S {2,}\S/;
+/** 終端機印的一行；表格那樣的不折，其他的照寬度折行。/ One line a terminal prints; a table-like one never wraps, others do. */
+export function TerminalLine({ text }: { text: string }) {
+    return (
+        <span className={cn("block", isTabular(text) ? "whitespace-pre" : "whitespace-pre-wrap [overflow-wrap:anywhere]")}>
+            <AnsiLine text={text || " "} />
+        </span>
+    );
+}
 
 /**
  * 範例輸出：指令底下「跑起來長這樣」的終端機畫面。超過 16 行先收起來、露出前 12 行（一顆按鈕展開），頁面才不會被長輸出撐開；
@@ -164,11 +170,13 @@ export function ExampleOutput({ output, className }: { output: readonly string[]
                 <span>{t("cli.ex.outputHint")}</span>
             </figcaption>
             <pre className="overflow-x-auto px-3 py-2 font-mono text-[0.8125rem] leading-relaxed text-white/85">
-                {shown.map((l, i) => (
-                    <span key={i} className={cn("block", TABULAR.test(stripAnsi(l.text)) ? "whitespace-pre" : "whitespace-pre-wrap [overflow-wrap:anywhere]", l.tone === "prompt" && "text-white")}>
-                        {l.tone === "prompt" ? `$ ${l.text}` : <AnsiLine text={l.text} />}
-                    </span>
-                ))}
+                {shown.map((l, i) =>
+                    l.tone === "prompt" ? (
+                        <span key={i} className="block whitespace-pre-wrap text-white [overflow-wrap:anywhere]">{`$ ${l.text}`}</span>
+                    ) : (
+                        <TerminalLine key={i} text={l.text} />
+                    )
+                )}
             </pre>
             {lines.length > OUTPUT_FOLD && (
                 <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="block w-full border-t border-white/10 px-3 py-1.5 text-left text-xs text-white/70 hover:bg-white/5 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/40">

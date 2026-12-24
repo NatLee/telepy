@@ -63,17 +63,17 @@ impl Report {
                 let stands = if self.all == 1 { ts!("The file was not copied.").to_string() } else { tr!("{} of {} files were copied.", self.copied, self.all) };
                 ui::say(Mark::Bad, &format!("{why} {stands}"));
             }
-            (None, []) if self.all == 1 => ui::say(Mark::Ok, &tr!("{from} → {to} ({size})")),
-            (None, []) => ui::say(Mark::Ok, &tr!("{from} → {to} ({files}, {size})", files = ui::count(self.copied, noun::FILE))),
+            (None, []) if self.all == 1 => ui::say_by(Mark::Ok, "scp", &tr!("{from} → {to} ({size})")),
+            (None, []) => ui::say_by(Mark::Ok, "scp", &tr!("{from} → {to} ({files}, {size})", files = ui::count(self.copied, noun::FILE))),
             // 只有一個，而且沒成：一句話說完。/ Only one, and it failed: one sentence says it all.
             (None, [one]) if self.all == 1 => {
                 ui::say(Mark::Bad, &tr!("{from} was not copied: {}", one.why));
                 listed = false;
             }
-            (None, _) if self.copied == 0 => ui::say(Mark::Bad, &tr!("{from} → {to}: nothing was copied.")),
+            (None, _) if self.copied == 0 => ui::say_by(Mark::Bad, "scp", &tr!("{from} → {to}: nothing was copied.")),
             (None, _) => {
                 let files = noun::FILE.after(&tr!("{} of {}", self.copied, self.all), false);
-                ui::say(Mark::Warn, &tr!("{from} → {to} ({files}, {size})"));
+                ui::say_by(Mark::Warn, "scp", &tr!("{from} → {to} ({files}, {size})"));
             }
         }
         list(&self.failed, listed);

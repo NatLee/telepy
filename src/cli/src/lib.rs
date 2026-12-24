@@ -68,6 +68,7 @@ pub mod oauth;
 #[path = "../../backend-api/src/password_rules.rs"]
 pub mod password_rules;
 pub mod pick;
+pub mod picture;
 pub mod prefs;
 pub mod proxy;
 /// HTTP 代理請求的讀法：跟後端的代理入口同一個檔。/ Reading HTTP proxy requests: the same file as the backend's proxy endpoint.
@@ -75,6 +76,7 @@ pub mod proxy;
 pub mod proxy_request;
 #[path = "../../backend-api/src/release_key.rs"]
 pub mod release_key;
+pub mod rsync;
 pub mod settings;
 pub mod signals;
 pub mod signed_in;

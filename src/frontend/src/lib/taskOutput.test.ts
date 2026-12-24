@@ -3,11 +3,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { en } from "../locales/en.ts";
 import { RECIPES, buildSegments, resolveParams, type ConnectMode, type ConnectTarget, type RecipeId } from "./forwardRecipes.ts";
+import { stripAnsi } from "./ansi.ts";
 import { FORWARDING_LINE, fieldSegments, forwardShown, segmentFields, taskOutput } from "./taskOutput.ts";
 
 const target = (mode: ConnectMode): ConnectTarget => ({ tunnel: "web-01", alias: "web-01", username: "deploy", serverHost: "telepy.example.com", serverPort: "24242", reversePort: 32101, mode });
 const opts = { background: false, keepAlive: false, exitOnFailure: false };
-const out = (id: RecipeId, mode: ConnectMode, params = {}, o = opts) => taskOutput(id, resolveParams(id, params), "web-01", mode, o);
+const out = (id: RecipeId, mode: ConnectMode, params = {}, o = opts) => taskOutput(id, resolveParams(id, params), { tunnel: "web-01", username: "deploy" }, mode, o);
 
 test("the Forwarding line is the CLI's own format string", () => {
     const rs = readFileSync(new URL("../../../cli/src/cmd/ssh.rs", import.meta.url), "utf8");
@@ -35,9 +36,23 @@ test("a command that prints nothing gets no invented output, only a note", () =>
     assert.equal(out("local", "telepy", {}, { ...opts, background: true }).note, "sheet.out.holds", "telepy has no -f");
     assert.deepEqual(out("jump", "telepy"), { lines: [], note: "sheet.out.shell", vars: { host: "192.168.1.20" } });
     assert.equal(out("vpn", "telepy").lines.length, 0);
-    assert.equal(out("copy", "alias").note, "sheet.out.scp");
-    const rsync = out("copy", "telepy", { tool: "rsync" });
-    assert.ok(rsync.lines.some((l) => l.startsWith("sent ")) && rsync.note === "sheet.out.rsync", "rsync shows the CLI example's real output");
+    for (const tool of ["scp", "rsync"] as const) assert.deepEqual(out("copy", "alias", { tool }), { lines: [], note: `sheet.out.${tool}` });
+});
+
+test("the line a copy leaves goes with the command above it", () => {
+    const cases: [Record<string, string>, string][] = [
+        [{ tool: "scp" }, "✓ scp  ./project → web-01@deploy:~/project (3 files, 22 KB)"],
+        [{ tool: "rsync" }, "✓ rsync  ./project → web-01@deploy:~/ (3 files, 22 KB)"],
+        [{ tool: "scp", localPath: "./my site/", remotePath: "www" }, "✓ scp  ./my site/ → web-01@deploy:~/www (3 files, 22 KB)"],
+        [{ tool: "scp", localPath: ".", remotePath: "/srv/$&/" }, "✓ scp  . → web-01@deploy:/srv/$& (3 files, 22 KB)"],
+        [{ tool: "scp", direction: "download", remotePath: "/var/log/app", localPath: "." }, "✓ scp  web-01@deploy:/var/log/app → ./app (3 files, 22 KB)"],
+        [{ tool: "scp", direction: "download", remotePath: "/var/log/app", localPath: "./logs" }, "✓ scp  web-01@deploy:/var/log/app → ./logs (3 files, 22 KB)"],
+        [{ tool: "rsync", direction: "download", remotePath: "/var/log/app", localPath: "./logs" }, "✓ rsync  web-01@deploy:/var/log/app → ./logs (3 files, 22 KB)"],
+    ];
+    for (const [params, line] of cases) {
+        const { lines, note } = out("copy", "telepy", params);
+        assert.deepEqual([lines.map(stripAnsi), note], [[line], "sheet.out.copy"]);
+    }
 });
 
 test("every task has a worded note in every way", () => {

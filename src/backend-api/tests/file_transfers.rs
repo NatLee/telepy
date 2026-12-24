@@ -569,3 +569,70 @@ async fn unfinished_uploads_resume_safely_and_are_cleaned() {
     let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telepy_upload_part WHERE upload = ?").bind(d["upload"].as_str().unwrap()).fetch_one(&lab.app.state.db.read).await.unwrap();
     assert_eq!(left, 0, "offline for a month: the entry is forgotten");
 }
+
+/// 資料夾下載要人跟著看時，另一條請求聽得到做到哪：總共多大會加起來，讀不到的檔案也算過，最後剛好是全部；只有自己、只在下載進行中。
+/// A folder download that is to be followed tells how far it is on another request: the total gets added up, a file that
+/// cannot be read is dealt with as well, and it ends at exactly all of it; only for its own person, only while it runs.
+#[tokio::test]
+async fn a_folder_download_can_be_followed() {
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let Some(lab) = Lab::start().await else { return };
+    let (alice, bob) = (lab.user("alice").await, lab.user("bob").await);
+    let pc = lab.machine("pc", &[("ubuntu", &[&lab.service])], false).await;
+    let home = pc.account_home("ubuntu");
+    std::fs::create_dir_all(home.join("docs/deep/er")).unwrap();
+    // `.zip` 不再壓縮：沒有人收，下載就停在半路。/ `.zip` is not compressed again: with nobody receiving, the download waits halfway.
+    const LARGE: usize = 48 << 20;
+    std::fs::write(home.join("docs/deep/large.zip"), vec![0u8; LARGE]).unwrap();
+    std::fs::write(home.join("docs/deep/er/a.txt"), "hello").unwrap();
+    std::fs::write(home.join("docs/secret.txt"), "cannot be read").unwrap();
+    std::fs::set_permissions(home.join("docs/secret.txt"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    std::os::unix::fs::symlink("deep/large.zip", home.join("docs/link")).unwrap();
+    let all = (LARGE + "hello".len() + "cannot be read".len()) as u64;
+    let dev = lab.device(&alice, "office-pc", &pc).await;
+    let ubuntu = lab.username(&alice, &dev, "ubuntu").await;
+    lab.share(&alice, &dev, &bob, "view", &[ubuntu]).await;
+    let id = dev.tunnel_id;
+    let http = lab.ws_base().await.replace("ws://", "http://");
+    let client = reqwest::Client::new();
+    let get = |path: String, token: &str| client.get(format!("{http}/api/sftp/{path}")).bearer_auth(token).send();
+    const KEY: &str = "x-telepy-progress";
+
+    // 沒說要、或是一個檔案：沒有鑰匙。/ Not asked for, or a single file: no key.
+    for path in [format!("download/{id}/ubuntu?path=~/docs/deep/er"), format!("download/{id}/ubuntu?path=~/docs/deep/er/a.txt&follow=1")] {
+        let resp = get(path.clone(), &alice.token).await.unwrap();
+        assert_eq!((resp.status().as_u16(), header(&resp, KEY)), (200, None), "{path}");
+        resp.bytes().await.unwrap();
+    }
+
+    let download = get(format!("download/{id}/ubuntu?path=~/docs&follow=1"), &alice.token).await.unwrap();
+    assert_eq!(download.status(), 200);
+    let progress = format!("download-progress/{id}/{}", header(&download, KEY).unwrap());
+    let others = get(progress.clone(), &bob.token).await.unwrap();
+    assert_eq!(others.status(), 404, "somebody else's, on a tunnel they can see");
+    let mut follows = get(progress.clone(), &alice.token).await.unwrap();
+    assert_eq!((follows.status().as_u16(), header(&follows, "content-type").as_deref(), header(&follows, "x-accel-buffering").as_deref()), (200, Some("text/event-stream"), Some("no")));
+    let mut said = String::new();
+    // 還沒有人收下載的內容：總共多大照樣算得出來。/ Nobody receives the download yet: the total is added up all the same.
+    while !said.contains(&format!("\"total\":{all}")) {
+        said.push_str(&String::from_utf8_lossy(&tokio::time::timeout(std::time::Duration::from_secs(20), follows.chunk()).await.expect("the total is never told").unwrap().unwrap()));
+    }
+    let halfway = said.clone();
+    let (bytes, rest) = tokio::join!(download.bytes(), follows.text());
+    said.push_str(&rest.unwrap());
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes.unwrap().to_vec())).unwrap();
+    assert_eq!(zip.by_name("docs/deep/large.zip").unwrap().size(), LARGE as u64);
+    let steps = |said: &str| -> Vec<Value> {
+        said.split("\n\n").filter_map(|e| e.strip_prefix("event: step\ndata: ")).map(|d| serde_json::from_str(d).unwrap()).collect()
+    };
+    let read = |step: &Value| step["read"].as_u64().unwrap();
+    assert!(read(steps(&halfway).last().unwrap()) < all, "{halfway}");
+    let told = steps(&said);
+    assert!(told.windows(2).all(|w| read(&w[0]) <= read(&w[1])), "{said}");
+    assert_eq!(told.last().unwrap(), &json!({ "read": all, "total": all }), "{said}");
+    assert!(said.trim_end().ends_with("event: result\ndata: {\"body\":{},\"status\":200}"), "{said}");
+    assert_eq!(get(progress, &alice.token).await.unwrap().status(), 404, "over");
+}

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ansiRuns, stripAnsi } from "./ansi.ts";
+import { ansiRuns, isTabular, stripAnsi } from "./ansi.ts";
 import { CLI_EXAMPLES } from "./cliExamples.gen.ts";
 
 const E = "\x1b[";
@@ -29,4 +29,10 @@ test("the sample outputs strip to their text, and every escape is one the page d
         }
     }
     assert.ok(coloured > 20, `${coloured} coloured lines: the samples are the terminal's look`);
+});
+
+test("columns are kept on one line, a finished copy's line wraps", () => {
+    for (const [line, tabular] of [["ID  TUNNEL", true], [`${E}2mID${E}0m  ${E}2mTUNNEL${E}0m`, true], [`${E}32m✓${E}0m rsync  ./project → box:~/ (3 files, 22 KB)`, false], ["✓ rsync  a → b  c", true], ["plain words", false]] as const) {
+        assert.equal(isTabular(line), tabular, line);
+    }
 });
