@@ -28,7 +28,7 @@ fn sftp_server() -> &'static str {
 /// `short` = 一次最多給 100000 個位元組的 SFTP（說的卻比較多，Windows 的就是這樣），每次被要多少記在 `asked`；
 /// `stall` = 收了 `AFTER` 個位元組之後停住，等 `go` 這個檔案出現才繼續（`gone` 出現就斷線）。
 /// The stand-in `ssh`. `MODE`: empty = as usual; `ask` = asks for a password on the terminal first; `nosftp` = the device has no SFTP (but takes commands);
-/// `refused` = no way in; `old` = an SFTP server without the newer extensions; `short` = one that gives at most 100000 bytes at a time (while claiming more, as Windows' does), with how much it was asked for in `asked`; `stall` = stops after `AFTER` bytes and goes on once the file `go` is there (or drops the connection when `gone` is).
+/// `refused` = no way in; `old` = an SFTP server without the newer extensions; `short` = one that gives at most 100000 bytes at a time (while claiming more, as Windows' does), with how much it was asked for in `asked`; `stall` = stops after `AFTER` bytes and goes on once the file `go` is there (or drops the connection when `gone` is); told to end, it complains as the real one does when its ProxyCommand went first.
 const SSH: &str = r#"#!/bin/sh
 echo "$*" >> "$RIG/log"
 cd "$RIG/dev" || exit 255
@@ -61,6 +61,7 @@ short)
     }' | SFTP
   exit ;;
 stall)
+  trap 'echo "client_loop: send disconnect: Broken pipe" >&2; exit 255' TERM
   perl -e '$n = $ENV{AFTER}; $at = $ENV{RIG};
     while (1) {
       if ($n <= 0 && !$gone_on) {
@@ -658,6 +659,7 @@ fn a_stop_leaves_everything_as_it_was() {
                 std::thread::sleep(Duration::from_millis(100));
                 File::create(rig.at("go")).unwrap();
                 let (got, said) = t.end();
+                assert!(!said.contains("client_loop"), "signal {stop}, up {up}, many {many}: {said:?}");
                 // sh 自己會再說一句「Hangup: 1」。/ sh adds a "Hangup: 1" of its own.
                 let said = left_on_screen(&said).lines().next().unwrap_or_default().to_string();
                 let what = format!("signal {stop}, up {up}, many {many}: {said}");
@@ -981,7 +983,8 @@ fn a_device_that_gives_less_than_it_says() {
     assert_eq!((code, rig.read("here/small").as_str()), (0, "small"), "{said}");
     assert!(rig.whole("here/big"));
     let asked: Vec<u32> = rig.read("asked").lines().map(|l| l.parse().unwrap()).collect();
-    assert!(asked[0] > 100_000 && asked[asked.len() - 100..].iter().all(|len| *len <= 100_000), "{asked:?}");
+    // 兩個檔案同時走，先問哪一個不一定。/ Both files go at once, and either may be asked for first.
+    assert!(asked.iter().any(|len| *len > 100_000) && asked[asked.len() - 100..].iter().all(|len| *len <= 100_000), "{asked:?}");
     rig.nothing_left();
 }
 
