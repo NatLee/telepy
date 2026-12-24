@@ -251,6 +251,9 @@ pub struct Life {
     /// 它的 process group（Windows：它的 id）。/ Its process group (Windows: its id).
     group: Mutex<Option<u32>>,
     front: Mutex<Option<Front>>,
+    /// 請它結束了：之後它抱怨的（ProxyCommand 先走，它道別時管子已經斷了）是我們造成的，不印。/ Asked to end: what it
+    /// complains about from then on (its ProxyCommand went first, so its goodbye finds a broken pipe) is our doing, and not printed.
+    ended: AtomicBool,
 }
 
 impl Life {
@@ -258,6 +261,7 @@ impl Life {
     pub fn end(&self) {
         #[cfg(unix)]
         if let Some(group) = self.group.locked().take().and_then(|g| i32::try_from(g).ok()) {
+            self.ended.store(true, Ordering::SeqCst);
             // 被 Ctrl+Z 停住的要先叫醒，不然收不到。/ One stopped by Ctrl+Z has to go on to take the signal.
             // SAFETY: the group is the one we made for this ssh.
             unsafe {
@@ -469,7 +473,7 @@ pub async fn connect(mut ssh: Command, life: &Arc<Life>, flow: &Arc<Flow>) -> Re
         return Err(Ended::CannotRun(std::io::ErrorKind::BrokenPipe.into()));
     };
     let words = Arc::new(Mutex::new(Stderr::default()));
-    let relayed = relay(words_from, words.clone());
+    let relayed = relay(words_from, words.clone(), life.clone());
     // 一個請求沒有時限：慢的上傳光排隊就要很久，斷線由 ssh 判斷。/ No time limit per request: on a slow upload the queue alone takes long, and ssh decides when a connection is dead.
     let raw = RawSftpSession::new_with_config(Pipe { from, to, left: 0, flow: flow.clone() }, Config { request_timeout_secs: u64::MAX, ..Config::default() });
     let answer = {
@@ -512,7 +516,7 @@ pub async fn connect(mut ssh: Command, life: &Arc<Life>, flow: &Arc<Flow>) -> Re
 }
 
 /// 一到就轉出去：自己的執行緒擋在 read 上，醒得最快。回傳的那個 = 轉完了。/ Passed on at once: a thread of its own, waiting in `read`, wakes the soonest. What it returns resolves when it is over.
-fn relay(mut from: std::io::PipeReader, words: Arc<Mutex<Stderr>>) -> tokio::sync::oneshot::Receiver<()> {
+fn relay(mut from: std::io::PipeReader, words: Arc<Mutex<Stderr>>, life: Arc<Life>) -> tokio::sync::oneshot::Receiver<()> {
     let (over, relayed) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
         // 登入時我們不在前景：終端機設了 tostop 的話，印字會讓整個 telepy 停住。/ While ssh signs in we are in the background: with the terminal's tostop on, printing would stop all of telepy.
@@ -527,17 +531,17 @@ fn relay(mut from: std::io::PipeReader, words: Arc<Mutex<Stderr>>) -> tokio::syn
                 Err(_) => break,
             };
             let out = words.locked().feed(buf.get(..n).unwrap_or_default(), screen::on());
-            say(&out);
+            say(&out, &life);
         }
         let out = words.locked().rest();
-        say(&out);
+        say(&out, &life);
         let _ = over.send(());
     });
     relayed
 }
 
-fn say(out: &[u8]) {
-    if !out.is_empty() {
+fn say(out: &[u8], life: &Life) {
+    if !out.is_empty() && !life.ended.load(Ordering::SeqCst) {
         screen::over(|err| {
             let _ = err.write_all(out);
         });
