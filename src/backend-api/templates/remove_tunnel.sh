@@ -131,7 +131,8 @@ key_matches() {
 # Key files a text (file contents or a command line) refers to (the identity facts: -i, IdentityFile, --identity,
 # KEY_FILE=, a mount at /id_rsa), one a line. -i only as ssh's option: a path like ~/.ssh/telepy-id4tzeb5.known_hosts
 # names no key, and taking it for one hid a command that uses the default keys.
-key_paths() { facts_of identity "$(ssh_facts "$1")" | globbed "$HOME"; }
+# Each once: a script may say `cp -i "$a"` ten thousand times.
+key_paths() { facts_of identity "$(ssh_facts "$1")" | sort -u | globbed "$HOME"; }
 # Paths on stdin, one a line, with a glob expanded as the shell that ran the command did (-i ~/.ssh/telepy_*; $1 = the
 # home of whoever ran it). A path that is there as it is written is itself.
 globbed() {
@@ -403,8 +404,13 @@ runs_tunnel() {
     facts_of forward "$rt_facts" | grep -Eq -e "$FWD_ANY_RE" -e '^\$[{]?[A-Za-z0-9_]+[}]?$' && return 0
     printf '%s\n' "$1" | grep -Eqi 'RemoteForward|SSH_(TUNNEL|REMOTE)_(PORT|HOST)'
 }
-# What a parent process was started with is a script, or a program of a hundred megabytes, which is not read.
-is_program() { [ -n "$(find -L "$1" -size +2048 2>/dev/null)" ]; }
+# No script or unit is this large: a program (what a parent process was started with), or an installer that carries its
+# files (a Miniconda .sh in a home folder is over a hundred megabytes, and reading it word by word took the whole 90
+# seconds the caller waits). Not read.
+is_program() {
+    [ -n "$(find -L "$1" -size +2048 2>/dev/null)" ] && return 0
+    [ ! -r "$1" ] && [ -n "$SUDO" ] && [ -n "$($SUDO find -L "$1" -size +2048 2>/dev/null)" ]
+}
 # What a text must have somewhere to be this tunnel's or to use its key: this port, one of the spellings of a key
 # (ssh_facts: identity), or a -R, for the account's default keys. Reading a text word by word takes a router's
 # processor a second for every two kilobytes: its 66 init scripts took over three minutes, the caller waits for 90
@@ -430,6 +436,7 @@ worth_reading() {
 # A file of this tunnel: it carries its number (older scripts) or refers to its key, and dials this server.
 has_port() {
     exists "$1" || return 1
+    is_program "$1" && return 1
     kept_new "$1" && return 1
     hp_text=$(text_of "$1")
     printf '%s\n' "$hp_text" | grep -Eq -e "$KEY_HINT" || return 1
@@ -820,7 +827,7 @@ while IFS= read -r line; do
             /*) ;;
             *) [ -d "/proc/$pp/cwd" ] && script="$(readlink "/proc/$pp/cwd" 2>/dev/null)/$script" ;;
         esac
-        if [ -n "$script" ] && ! is_program "$script" && has_port "$script"; then
+        if [ -n "$script" ] && has_port "$script"; then
             [ "$SURVEY" = 1 ] || check_owner "$pp"
             PIDS="$pp$PIDS"
             PIDS=" $PIDS"
@@ -970,13 +977,30 @@ done; exit 0')
 case "$?" in
     137|143) out note scripts "stopped looking for downloaded tunnel scripts in the home folder, Downloads and Desktop after 20 s (macOS asks before an SSH login reads Desktop / Downloads, or the files are in iCloud and not on the disk, or the folder is very large); a tunnel script there, if any, is left alone" ;;
 esac
+# Reading them has a limit too, looked at between two files: a slow device, or a folder full of scripts. So those with
+# the name Telepy gives them come first.
+step "the text of downloaded scripts"
+# (Seconds since the start where there are some: a router sets its clock right when it finds a time server.)
+now() {
+    n_s=""
+    if [ -r /proc/uptime ]; then IFS=' .' read -r n_s n_rest < /proc/uptime; else n_s=$(date +%s 2>/dev/null); fi
+    case "$n_s" in ""|*[!0-9]*) n_s=0 ;; esac
+}
+now
+DL_UNTIL=$((n_s + 20))
 while IFS= read -r f; do
     [ -n "$f" ] || continue
+    now
+    if [ "$n_s" -gt "$DL_UNTIL" ]; then
+        out note scripts "stopped reading the scripts in the home folder, Downloads and Desktop after 20 s (there are many, or this device is slow); a tunnel script there that was not read yet, if any, is left alone"
+        break
+    fi
     has_port "$f" || continue
     out found script "$f"
     [ "$SURVEY" = 1 ] || rmf "$f" file
 done <<EOF
-$DL
+$(printf '%s\n' "$DL" | grep telepy)
+$(printf '%s\n' "$DL" | grep -v telepy)
 EOF
 
 # --- Docker (docker run / docker compose templates: jnovack/autossh with SSH_TUNNEL_PORT) -----------
