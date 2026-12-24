@@ -977,7 +977,8 @@ done; exit 0')
 case "$?" in
     137|143) out note scripts "stopped looking for downloaded tunnel scripts in the home folder, Downloads and Desktop after 20 s (macOS asks before an SSH login reads Desktop / Downloads, or the files are in iCloud and not on the disk, or the folder is very large); a tunnel script there, if any, is left alone" ;;
 esac
-# Reading them has a limit too, looked at between two files: a slow device, or a folder full of scripts.
+# Reading them has a limit too, looked at between two files: a slow device, or a folder full of scripts. So those with
+# the name Telepy gives them come first.
 step "the text of downloaded scripts"
 # (Seconds since the start where there are some: a router sets its clock right when it finds a time server.)
 now() {
@@ -998,7 +999,8 @@ while IFS= read -r f; do
     out found script "$f"
     [ "$SURVEY" = 1 ] || rmf "$f" file
 done <<EOF
-$DL
+$(printf '%s\n' "$DL" | grep telepy)
+$(printf '%s\n' "$DL" | grep -v telepy)
 EOF
 
 # --- Docker (docker run / docker compose templates: jnovack/autossh with SSH_TUNNEL_PORT) -----------

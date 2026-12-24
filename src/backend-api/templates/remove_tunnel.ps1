@@ -469,9 +469,10 @@ Out-Step 'scripts'
 $NearFiles = @(foreach ($dir in $NearDirs) {
         if (Test-Path -LiteralPath $dir -PathType Container) { Get-ChildItem -Path (Join-Path $dir '*') -File -Include *.ps1, *.bat, *.cmd, *.sh, *.yml }
     })
-# Reading them has a limit, looked at between two files: a folder full of scripts, or a slow device.
+# Reading them has a limit, looked at between two files: a folder full of scripts, or a slow device. So those with the
+# name Telepy gives them come first.
 $NearWatch = [Diagnostics.Stopwatch]::StartNew()
-foreach ($f in $NearFiles) {
+foreach ($f in @($NearFiles -match 'telepy') + @($NearFiles -notmatch 'telepy')) {
     if ($NearWatch.Elapsed.TotalSeconds -gt 20) {
         Out-Telepy 'note' 'scripts' 'stopped reading the scripts in the home folder, Desktop, Downloads and Documents after 20 s (there are many, or this device is slow); a tunnel script there that was not read yet, if any, is left alone'
         break
