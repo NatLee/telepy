@@ -45,6 +45,18 @@ impl Stop {
         *self.asked.borrow()
     }
 
+    /// 設定途中的錯誤：先有人要它停，就不算錯（那正是沒做完就停下來的樣子）；錯誤先來的還是錯誤，收拾時才按的 Ctrl-C 蓋不掉它。
+    /// 所以要在收拾之前問。/ An error during the set-up is none when the wish to stop came first (that is what stopping
+    /// half way looks like). One that came first stays an error, whatever is pressed while it is being cleaned up after:
+    /// so this is asked before the clean-up.
+    pub(super) fn unless_first(&self, e: anyhow::Error) -> Result<Result<()>> {
+        if self.asked() {
+            Ok(Ok(()))
+        } else {
+            Err(e)
+        }
+    }
+
     pub(super) async fn wait(&self) {
         let _ = self.asked.subscribe().wait_for(|asked| *asked).await;
     }
@@ -142,7 +154,8 @@ mod tests {
             // 等的人先到、後到都等得到；說兩次只回應一次。/ Whoever waits gets it, coming before or after; said twice, it is answered once.
             for early in [true, false] {
                 let (stop, answered) = (Stop::new(), AtomicU32::new(0));
-                assert!(!stop.asked());
+                // 還沒有人要停時的錯誤是真的錯誤。/ An error while nobody wants to stop is a real one.
+                assert!(!stop.asked() && stop.unless_first(anyhow!("no route")).is_err());
                 let waiting = stop.clone();
                 let mut waiter = early.then(|| tokio::spawn(async move { waiting.wait().await }));
                 tokio::task::yield_now().await;
@@ -153,6 +166,7 @@ mod tests {
                     });
                 }
                 assert!(stop.asked() && answered.load(Ordering::SeqCst) == 1);
+                assert!(matches!(stop.unless_first(anyhow!("cut short")), Ok(Ok(()))));
                 let limit = Duration::from_secs(10);
                 tokio::time::timeout(limit, stop.wait()).await.unwrap();
                 if let Some(waiter) = waiter.take() {

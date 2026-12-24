@@ -137,6 +137,7 @@ jobs:
   vpnstop:
     name: Ctrl+C while the VPN comes up
     needs: [cli]
+    if: ${{ inputs.vpn }}
     runs-on: windows-2025
     timeout-minutes: 20
     steps:

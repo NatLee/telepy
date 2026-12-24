@@ -118,7 +118,11 @@ mod tests {
     #[test]
     fn a_ctrl_c_on_the_terminal_does_not_reach_our_commands() {
         // 終端機把 Ctrl-C 送給前景那一組；自成一組的收不到。/ The terminal sends Ctrl-C to the group in front; one of its own is out of reach.
-        let own = ["sh", "-c", r#"test "$(ps -o pgid= -p $$ | tr -d ' ')" = "$$""#].map(String::from);
-        run_cmd(&own).unwrap();
+        let mut child = command_of(&["sleep", "30"]).unwrap().spawn().unwrap();
+        let pid = libc::pid_t::try_from(child.id()).unwrap();
+        let group = unsafe { libc::getpgid(pid) };
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(group, pid);
     }
 }

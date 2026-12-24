@@ -161,11 +161,7 @@ pub fn run(o: Options) -> Result<()> {
     stop.done();
     // 真的都收好了（網卡也沒了）才說，這樣它是最後一行，後面沒有不出聲的等待。
     // Said once everything really is gone (the adapter too), so it is the last line and no silent wait follows it.
-    // 要它停了之後才出的錯不算錯：那正是沒做完就停下來的樣子。/ An error after being asked to stop is none: that is what stopping half way looks like.
-    let result = match ended {
-        Err(_) if stop.asked() => Ok(()),
-        ended => ended?,
-    };
+    let result = ended?;
     say!("{}", vpn::DOWN);
     result
 }

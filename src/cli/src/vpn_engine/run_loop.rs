@@ -22,7 +22,19 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
         // Listened to before this computer's network is touched. Looked at between the steps below: once asked to stop,
         // nothing more is set up and what was done is put back.
         stop.listen(&o);
+        let (socks, owner) = (o.socks, o.owner);
+        // Windows：只有啟動它的 `telepy vpn` 已經不在（被硬砍）才找它留下的 ssh，還在的話它自己會關。這一找要開 PowerShell，
+        // 平常的 Ctrl-C 幾乎所有的等待都是它（量過：測試機上 0.9 秒，其他步驟加起來 5 毫秒）。別的系統找起來很快，每次都找。
+        // Windows: only when the `telepy vpn` that started this is gone (killed) is its ssh looked for, a living one ends
+        // it itself. The look starts PowerShell there and was nearly all of the wait after an ordinary Ctrl-C (measured:
+        // 0.9 s on a test machine, every other step together 5 ms). Elsewhere the look is quick and always made.
+        let end_ssh = || {
+            if cfg!(not(windows)) || owner.is_some_and(|pid| !pid_alive(pid)) {
+                end_socks_ssh(socks);
+            }
+        };
         if stop.asked() {
+            end_ssh();
             return Ok(Ok(()));
         }
         // Windows：不給對端位址——tun-rs 在那裡會把它當成「預設閘道」加一條 0.0.0.0/0，只導一個網段的 VPN 也會搶走全部流量。
@@ -44,16 +56,27 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
             }
         }
         let how = if cfg!(windows) { wire_str!("open the terminal as administrator") } else { wire_str!("run as root / with sudo") };
-        let dev = builder.build_async().with_context(|| wire!("cannot create the network device ({how})"))?;
-        let shown = dev.name().context(wire_str!("the network device has no name"))?;
-        // 指令裡怎麼指這張網卡：Windows 用介面編號，其他用名字。/ How commands name the device: its interface index on Windows, its name elsewhere.
-        let name = if cfg!(windows) { dev.if_index().context(wire_str!("the network device has no interface index"))?.to_string() } else { shown.clone() };
+        let made = || -> Result<_> {
+            let dev = builder.build_async().with_context(|| wire!("cannot create the network device ({how})"))?;
+            let shown = dev.name().context(wire_str!("the network device has no name"))?;
+            // 指令裡怎麼指這張網卡：Windows 用介面編號，其他用名字。/ How commands name the device: its interface index on Windows, its name elsewhere.
+            let name = if cfg!(windows) { dev.if_index().context(wire_str!("the network device has no interface index"))?.to_string() } else { shown.clone() };
+            Ok((dev, shown, name))
+        };
+        let (dev, shown, name) = match made() {
+            Ok(made) => made,
+            Err(e) => return stop.unless_first(e),
+        };
         // 先收回上一次被硬砍時留下的，再開這一次的記錄。/ First undo what a killed earlier run left, then open this run's record.
         sweep_leftovers();
         let _ledger = Ledger::open();
         // 先讓 Telepy 伺服器留在原本的路上，再把網段導進來（順序反了會有一瞬間自己咬自己）。
         // The Telepy server's exceptions go in first, the networks after (the other order swallows the connection for a moment).
-        let bypass = Bypass::set_up(&o.bypass)?.map(|b| Arc::new(Mutex::new(b)));
+        // 已經要停了就不加：它要先查名稱，網路不好時會等很久。/ Not once asked to stop: it looks names up first, a long wait on a bad network.
+        let bypass = match if stop.asked() { Ok(None) } else { Bypass::set_up(&o.bypass) } {
+            Ok(b) => b.map(|b| Arc::new(Mutex::new(b))),
+            Err(e) => return stop.unless_first(e),
+        };
         let undo_bypass = |b: &Option<Arc<Mutex<Bypass>>>| {
             if let Some(b) = b {
                 if let Ok(mut b) = b.lock() {
@@ -61,19 +84,10 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
                 }
             }
         };
-        let socks = o.socks;
-        let owner = o.owner;
         let put_back = |dns: &Dns, bypass: &Option<Arc<Mutex<Bypass>>>| {
             dns.undo();
             undo_bypass(bypass);
-            // Windows：只有啟動它的 `telepy vpn` 已經不在（被硬砍）才找它留下的 ssh，還在的話它自己會關。這一找要開 PowerShell，
-            // 平常的 Ctrl-C 幾乎所有的等待都是它（量過：測試機上 0.9 秒，其他步驟加起來 5 毫秒）。別的系統找起來很快，每次都找。
-            // Windows: only when the `telepy vpn` that started this is gone (killed) is its ssh looked for, a living one ends
-            // it itself. The look starts PowerShell there and was nearly all of the wait after an ordinary Ctrl-C (measured:
-            // 0.9 s on a test machine, every other step together 5 ms). Elsewhere the look is quick and always made.
-            if cfg!(not(windows)) || owner.is_some_and(|pid| !pid_alive(pid)) {
-                end_socks_ssh(socks);
-            }
+            end_ssh();
         };
         let mut routed = vpn::routed_nets(&o.nets);
         if !o.dns_domains.is_empty() {
@@ -103,8 +117,9 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
                 break;
             }
             if let Err(e) = run_cmd_settled(&cmd, stop).with_context(|| wire!("adding the route ({})", cmd.join(" "))) {
+                let over = stop.unless_first(e);
                 undo_bypass(&bypass);
-                return Err(e);
+                return over;
             }
         }
         if o.block_v6 {
@@ -122,8 +137,9 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
         let dns = match Dns::set_up(&name, domains) {
             Ok(d) => d,
             Err(e) => {
+                let over = stop.unless_first(e);
                 undo_bypass(&bypass);
-                return Err(e);
+                return over;
             }
         };
         if stop.asked() {
