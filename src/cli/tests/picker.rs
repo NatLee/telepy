@@ -1192,11 +1192,11 @@ fn a_resize_redraws_it_to_fit() {
     assert!(strip(all.rsplit(CLOSE).next().unwrap()).starts_with("→ telepy ssh box@pi\r\n"), "{all:?}");
 }
 
-/// 第一個畫面還沒寫完時改了視窗：也算數，畫完就照新的大小重畫，不用等按鍵。畫面大到塞不進終端機的緩衝區，所以
-/// `hold` 讓 telepy 停在寫到一半的地方。
+/// 第一個畫面還沒寫完時改了視窗：也算數，畫完就照新的大小重畫，不用等按鍵。畫面大到塞不進 macOS 終端機的緩衝區，
+/// 所以 `hold` 讓 telepy 停在寫到一半的地方（Linux 的緩衝區大得多，那裡不一定停得住）。
 /// The window changed while the very first frame was still being written: it counts, and the menu is drawn again for the
-/// new size without waiting for a key. The frame is too big for the terminal's buffer, so `hold` keeps telepy half way
-/// through writing it.
+/// new size without waiting for a key. The frame is too big for a macOS terminal's buffer, so `hold` keeps telepy half
+/// way through writing it (Linux buffers far more, and may not hold it there).
 #[test]
 fn a_resize_during_the_first_frame_counts() {
     let many = (1..=150).map(|id| tunnel(id, &format!("device-{id:03}-{}", "x".repeat(60)), "online")).collect();
