@@ -1,0 +1,322 @@
+//! 改存取之前要過的規矩。/ The rules a change of access has to pass.
+//!
+//! 1. 動手的人現在管得了那條通道。/ Whoever does it manages the tunnel now.
+//! 2. 拿走不會讓人變多：自己離開不行，管理的人要明說「改照群組的」。/ Taking away never gives more: leaving is refused,
+//!    and a manager has to say "back to the group".
+//! 3. 「要先確認是你」的通道上有人會變多，就要先確認；CLI、token、app 沒辦法確認，所以不做。/ On a tunnel that asks
+//!    first, someone getting more needs a confirmation; a CLI, a token or an app can't give one, so it is refused.
+//!
+//! 公司帳號同步、時間到了、主控台不擋：沒有人可以問。啟用帳號也不擋：只是恢復以前給過的。
+//! Company directory sync, time and the console are never stopped: there is nobody to ask. Nor is switching an account
+//! on: it only brings back what was given before.
+
+use super::actor::{Actor, Via};
+use super::apply::Change;
+use super::lines::Line;
+use super::world::World;
+
+/// 為什麼不做。/ Why it is not done.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Refusal {
+    /// 先確認是你，再送一次。/ Confirm it's you, then send it again.
+    AskFirst { tunnel: i64 },
+    /// 這裡沒辦法確認，要到網頁。/ There is no confirming from here; the web can.
+    NotFromHere { tunnel: i64 },
+    /// 取消之後對方照群組的反而更多：要明說。/ Their group gives more than what is taken away: it has to be said.
+    SayBackToGroup(Line),
+    /// 自己離開之後照群組的反而更多。/ Leaving would give the person more, through their group.
+    LeavingGivesMore(Line),
+    NotAManager { tunnel: i64 },
+}
+
+/// 依序檢查上面三條；None = 可以做。/ Checks the three above in order; None = go ahead.
+pub fn judge(before: &World, after: &World, lines: &[Line], actor: &Actor, changes: &[Change], back_to_group: bool) -> Option<Refusal> {
+    let can_confirm = match actor.via {
+        Via::Web => true,
+        Via::Cli { .. } | Via::Token { .. } | Via::App { .. } => false,
+        Via::Directory { .. } | Via::Time | Via::Console => return None,
+    };
+    let me = actor.person.as_ref().map(|(id, _)| *id);
+    // 照鎖拿到之後讀的來看：等的時候被拿掉「管理」的人，到這裡就擋下來。
+    // Judged by what was read once it was their turn: someone who lost ADMIN while waiting is stopped here.
+    if let Some(tunnel) = changes.iter().filter_map(|c| managed(before, me, c)).find(|t| !me.is_some_and(|me| before.manages(*t, me))) {
+        return Some(Refusal::NotAManager { tunnel });
+    }
+    for change in changes {
+        let Change::End { tunnel, person } = change else { continue };
+        let Some(line) = lines.iter().find(|l| (l.tunnel, l.person) == (*tunnel, *person) && l.more()) else { continue };
+        if me == Some(*person) {
+            return Some(Refusal::LeavingGivesMore(line.clone()));
+        }
+        if !back_to_group {
+            return Some(Refusal::SayBackToGroup(line.clone()));
+        }
+    }
+    if actor.confirmed || changes.iter().all(|c| matches!(c, Change::Active { .. })) {
+        return None;
+    }
+    let tunnel = lines.iter().find(|l| l.more() && after.tunnels.get(&l.tunnel).is_some_and(|t| t.step_up))?.tunnel;
+    Some(if can_confirm { Refusal::AskFirst { tunnel } } else { Refusal::NotFromHere { tunnel } })
+}
+
+/// 要管得了哪條通道才能做；None = 不用（自己離開、停用帳號），或由路由自己看（群組的成員、登入帳號）。
+/// The tunnel they have to manage for it; None = none (leaving, switching an account off), or the route checks (a group's
+/// members, login accounts).
+fn managed(before: &World, me: Option<i64>, change: &Change) -> Option<i64> {
+    match change {
+        Change::Share { tunnel, .. } | Change::Edit { tunnel, .. } | Change::Grant { tunnel, .. } | Change::GroupShare { tunnel, .. } => Some(*tunnel),
+        Change::End { tunnel, person } => (me != Some(*person)).then_some(*tunnel),
+        Change::EditGroupShare { share, .. } | Change::EndGroupShare { share } => before.shares.get(share).map(|s| s.tunnel),
+        Change::Members { .. } | Change::DeleteGroup { .. } | Change::RenameAccount { .. } | Change::DeleteAccount { .. } | Change::Active { .. } => None,
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::collections::BTreeSet;
+
+    use super::super::actor::{Actor, Via};
+    use super::super::apply::{Change, MemberEdit};
+    use super::super::lines::lines;
+    use super::super::samples::*;
+    use super::super::world::World;
+    use super::*;
+    use crate::permissions::Permission::{Admin, Edit, View};
+
+    /// 一條要先確認的通道，每一種改動在這裡都有得給、有得拿。alice 和 carol 是「管理」；heidi 也是，但帳號停用了，所以她
+    /// 分享給 frank 的群組暫停中。grace 自己的設定比 ops 給的少。
+    /// A tunnel that asks first, where every kind of change has something to give and something to take. alice and carol
+    /// hold ADMIN; so does heidi, whose account is off, so the group she shared with frank is paused. grace's own share
+    /// gives less than ops does.
+    pub(crate) fn busy() -> World {
+        let mut w = nas()
+            .with_row(ALICE, own(Admin, &[]))
+            .with_row(BOB, own(View, &[PI]))
+            .with_row(CAROL, own(Admin, &[]))
+            .with_ops(View, &[PI], &[DAVE, GRACE])
+            .with_row(GRACE, own(View, &[]))
+            .with_night(View, &[PI], &[ERIN])
+            .with_row(HEIDI, own(Admin, &[]))
+            .with_group(DAY, Some(HEIDI), "day-shift", &[FRANK])
+            .with_share(DAY_SHARE, DAY, HEIDI, View, &[PI], None)
+            .with_group(LEADS, None, "leads", &[FRANK]);
+        w.people.get_mut(&HEIDI).unwrap().active = false;
+        w.tunnels.get_mut(&NAS).unwrap().step_up = true;
+        w.stored()
+    }
+
+    fn edit(person: i64, level: Option<crate::permissions::Permission>, accounts: Option<&[i64]>, end: Option<Option<&str>>) -> Change {
+        Change::Edit { tunnel: NAS, person, level, accounts: accounts.map(|a| a.iter().copied().collect()), expires_at: end.map(|e| e.map(Into::into)) }
+    }
+    fn group_edit(level: Option<crate::permissions::Permission>, accounts: Option<&[i64]>, end: Option<Option<&str>>) -> Change {
+        Change::EditGroupShare { share: OPS_SHARE, level, accounts: accounts.map(|a| a.iter().copied().collect()), expires_at: end.map(|e| e.map(Into::into)) }
+    }
+    fn members(add: &[i64], remove: &[i64]) -> Change {
+        Change::Members { group: OPS, edit: MemberEdit::Delta { add: add.iter().copied().collect(), remove: remove.iter().copied().collect() } }
+    }
+
+    /// 在 [`busy`] 上，讓人變多的改動。/ Changes that give someone more, on [`busy`].
+    pub(crate) fn changes_that_give() -> Vec<(&'static str, Change)> {
+        vec![
+            ("share", Change::Share { tunnel: NAS, person: FRANK, by: ALICE, level: View, accounts: BTreeSet::new(), expires_at: Some(NOON.into()) }),
+            ("a higher level", edit(BOB, Some(Edit), None, None)),
+            ("one more account", edit(BOB, None, Some(&[PI, SU]), None)),
+            ("another account instead", edit(BOB, None, Some(&[SU]), None)),
+            ("back to a group that gives more", Change::End { tunnel: NAS, person: GRACE }),
+            ("approve an account", Change::Grant { request: 7, tunnel: NAS, person: BOB, by: ALICE, level: None, accounts: [SU].into(), until: NOON.into() }),
+            ("approve a level", Change::Grant { request: 7, tunnel: NAS, person: DAVE, by: ALICE, level: Some(Edit), accounts: BTreeSet::new(), until: NOON.into() }),
+            ("share with a group", Change::GroupShare { tunnel: NAS, group: LEADS, by: ALICE, level: View, accounts: BTreeSet::new(), expires_at: None }),
+            ("a higher level for a group", group_edit(Some(Edit), None, None)),
+            ("one more account for a group", group_edit(None, Some(&[PI, SU]), None)),
+            ("add someone to a group", members(&[FRANK], &[])),
+            ("swap someone in a group", members(&[FRANK], &[DAVE])),
+            ("rename an account people may use", Change::RenameAccount { tunnel: NAS, account: PI, name: "admin".into() }),
+            ("switch an account on", Change::Active { person: HEIDI, on: true }),
+        ]
+    }
+
+    /// 在 [`busy`] 上，只會讓人變少的改動。/ Changes that only take, on [`busy`].
+    pub(crate) fn changes_that_take() -> Vec<(&'static str, Change)> {
+        vec![
+            ("a share of their own with less than the group's", Change::Share { tunnel: NAS, person: DAVE, by: ALICE, level: View, accounts: BTreeSet::new(), expires_at: None }),
+            ("a lower level", edit(CAROL, Some(Edit), None, None)),
+            ("no accounts", edit(BOB, None, Some(&[]), None)),
+            ("an end", edit(BOB, None, None, Some(Some(NOON)))),
+            ("unshare", Change::End { tunnel: NAS, person: BOB }),
+            ("unshare someone who made a group", Change::End { tunnel: NAS, person: CAROL }),
+            ("no accounts for a group", group_edit(None, Some(&[]), None)),
+            ("an end for a group", group_edit(None, None, Some(Some(NOON)))),
+            ("stop sharing with a group", Change::EndGroupShare { share: OPS_SHARE }),
+            ("take someone out of a group", members(&[], &[DAVE])),
+            ("delete a group", Change::DeleteGroup { group: OPS }),
+            ("delete an account", Change::DeleteAccount { tunnel: NAS, account: PI }),
+            ("switch an account off", Change::Active { person: CAROL, on: false }),
+        ]
+    }
+
+    /// 改動能從哪裡來。新增一種 [`Via`] 就要加在這裡，不然編譯不過。/ Every way in. A new [`Via`] has to be added here to compile.
+    pub(crate) fn every_way_in() -> Vec<(&'static str, Actor)> {
+        let alice = |via| Actor { person: Some((ALICE, "alice".into())), via, confirmed: false };
+        let all = vec![
+            ("the web, confirmed", alice(Via::Web).confirmed()),
+            ("the web", alice(Via::Web)),
+            ("the CLI", alice(Via::Cli { host: "natlee-mbp".into(), sign_in: 41, verified: true })),
+            ("an API token", alice(Via::Token { name: "ci".into() })),
+            ("an app", alice(Via::App { name: "notes".into() })),
+            ("the company directory", Actor::directory("Keycloak")),
+            ("time", Actor::time()),
+            ("the console", Actor { person: None, via: Via::Console, confirmed: false }),
+        ];
+        for (_, actor) in &all {
+            match actor.via {
+                Via::Web | Via::Cli { .. } | Via::Token { .. } | Via::App { .. } | Via::Directory { .. } | Via::Time | Via::Console => {}
+            }
+        }
+        all
+    }
+
+    /// 每一種改動；新增一種就要加在這裡，不然編譯不過。/ Every kind of change; a new one has to be added here to compile.
+    fn kind(c: &Change) -> usize {
+        match c {
+            Change::Share { .. } => 0,
+            Change::Edit { .. } => 1,
+            Change::End { .. } => 2,
+            Change::Grant { .. } => 3,
+            Change::GroupShare { .. } => 4,
+            Change::EditGroupShare { .. } => 5,
+            Change::EndGroupShare { .. } => 6,
+            Change::Members { .. } => 7,
+            Change::DeleteGroup { .. } => 8,
+            Change::RenameAccount { .. } => 9,
+            Change::DeleteAccount { .. } => 10,
+            Change::Active { .. } => 11,
+        }
+    }
+
+    fn name(r: Refusal) -> &'static str {
+        match r {
+            Refusal::AskFirst { .. } => "ask first",
+            Refusal::NotFromHere { .. } => "not from here",
+            Refusal::SayBackToGroup(_) => "say back to the group",
+            Refusal::LeavingGivesMore(_) => "leaving gives more",
+            Refusal::NotAManager { .. } => "not a manager",
+        }
+    }
+    fn judged(w: &World, actor: &Actor, change: &Change, back_to_group: bool) -> Option<&'static str> {
+        let changes = std::slice::from_ref(change);
+        let after = w.apply(changes).unwrap();
+        judge(w, &after, &lines(w, &after), actor, changes, back_to_group).map(name)
+    }
+
+    #[test]
+    fn the_lists_say_what_they_claim_and_leave_no_kind_out() {
+        let w = busy();
+        let more = |c: &Change| lines(&w, &w.apply(std::slice::from_ref(c)).unwrap()).iter().any(|l| l.more());
+        for (what, change) in changes_that_give() {
+            assert!(more(&change), "{what} gives");
+        }
+        for (what, change) in changes_that_take() {
+            assert!(!more(&change), "{what} only takes");
+            assert!(!lines(&w, &w.apply(&[change]).unwrap()).is_empty(), "{what} takes something");
+        }
+        let kinds: BTreeSet<usize> = changes_that_give().iter().chain(&changes_that_take()).map(|(_, c)| kind(c)).collect();
+        assert_eq!(kinds, (0..12).collect());
+    }
+
+    #[test]
+    fn on_a_tunnel_that_asks_first_nobody_gets_more_unasked() {
+        for (what, change) in changes_that_give() {
+            for (way, actor) in every_way_in() {
+                let want = match (&actor.via, actor.confirmed, &change) {
+                    (_, _, Change::Active { .. }) | (Via::Directory { .. } | Via::Time | Via::Console, _, _) | (_, true, _) => None,
+                    (Via::Web, false, _) => Some("ask first"),
+                    (Via::Cli { .. } | Via::Token { .. } | Via::App { .. }, false, _) => Some("not from here"),
+                };
+                assert_eq!(judged(&busy(), &actor, &change, true), want, "{what} from {way}");
+            }
+        }
+    }
+
+    #[test]
+    fn taking_away_is_never_refused() {
+        for (what, change) in changes_that_take() {
+            for (way, actor) in every_way_in() {
+                assert_eq!(judged(&busy(), &actor, &change, false), None, "{what} from {way}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_tunnel_that_does_not_ask_first_asks_nobody() {
+        let mut w = busy();
+        w.tunnels.get_mut(&NAS).unwrap().step_up = false;
+        for (what, change) in changes_that_give() {
+            for (way, actor) in every_way_in() {
+                assert_eq!(judged(&w, &actor, &change, true), None, "{what} from {way}");
+            }
+        }
+    }
+
+    #[test]
+    fn taking_away_never_gives_more_unless_a_manager_says_so() {
+        let as_ = |id: i64| Actor { person: Some((id, "someone".into())), via: Via::Web, confirmed: true };
+        let end = |person| Change::End { tunnel: NAS, person };
+        // (自己的, 群組給的, 自己離開, 管理的人取消) / (their own, the group's, leaving, taken away by a manager)
+        let more = (Some("leaving gives more"), Some("say back to the group"));
+        let cases = [
+            ("the group gives a higher level", own(View, &[PI]), (Edit, vec![PI]), more),
+            ("the group gives another account", own(Admin, &[]), (Admin, vec![]), (None, None)),
+            ("the group gives one more account", own(View, &[PI]), (View, vec![PI, SU]), more),
+            ("a lower level but another account", own(Edit, &[PI]), (View, vec![SU]), more),
+            ("the group gives the same", own(View, &[PI]), (View, vec![PI]), (None, None)),
+            ("the group gives less", own(Edit, &[PI, SU]), (View, vec![PI]), (None, None)),
+            ("more only after their own share would have been lower", raised(own(View, &[PI]), Admin, NOON), (Edit, vec![PI]), more),
+        ];
+        for (what, row, (level, accounts), (leaving, taken)) in cases {
+            let w = nas().with_ops(level, &accounts, &[BOB]).with_row(ALICE, own(Admin, &[])).with_row(BOB, row).stored();
+            for said in [false, true] {
+                assert_eq!(judged(&w, &as_(BOB), &end(BOB), said), leaving, "{what}: bob leaves, said {said}");
+                assert_eq!(judged(&w, &as_(ALICE), &end(BOB), said), taken.filter(|_| !said), "{what}: alice, said {said}");
+            }
+        }
+    }
+
+    #[test]
+    fn someone_who_no_longer_manages_the_tunnel_changes_nothing() {
+        let w = {
+            let mut w = busy();
+            w.rows.get_mut(&(NAS, ALICE)).unwrap().level = Edit;
+            w.stored()
+        };
+        let only_managers = [0, 1, 2, 3, 4, 5, 6];
+        for (what, change) in changes_that_give().into_iter().chain(changes_that_take()) {
+            for (way, actor) in every_way_in().into_iter().filter(|(_, a)| a.person.is_some()) {
+                let stopped = judged(&w, &actor, &change, true) == Some("not a manager");
+                assert_eq!(stopped, only_managers.contains(&kind(&change)), "{what} from {way}");
+                assert_ne!(judged(&busy(), &actor, &change, true), Some("not a manager"), "{what} from {way}, by a manager");
+            }
+        }
+        let web = |id: i64| Actor { person: Some((id, "someone".into())), via: Via::Web, confirmed: true };
+        let to = |person, level| edit(person, Some(level), None, None);
+        let cases = [
+            ("the owner", ROOT, Change::End { tunnel: NAS, person: BOB }, None),
+            ("leaving needs nobody's say", BOB, Change::End { tunnel: NAS, person: BOB }, None),
+            ("nobody makes themselves a manager", BOB, to(BOB, Admin), Some("not a manager")),
+            ("giving up your own ADMIN", CAROL, to(CAROL, View), None),
+        ];
+        for (what, who, change, want) in cases {
+            assert_eq!(judged(&w, &web(who), &change, false), want, "{what}");
+        }
+    }
+
+    #[test]
+    fn switching_an_account_on_does_not_wave_the_rest_through() {
+        let w = busy();
+        let changes = [Change::Active { person: HEIDI, on: true }, members(&[FRANK], &[])];
+        let after = w.apply(&changes).unwrap();
+        for (way, actor) in every_way_in().into_iter().filter(|(_, a)| a.person.is_some() && !a.confirmed) {
+            let refused = judge(&w, &after, &lines(&w, &after), &actor, &changes, false).map(name);
+            assert_eq!(refused, Some(if actor.via == Via::Web { "ask first" } else { "not from here" }), "{way}");
+        }
+    }
+}

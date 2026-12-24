@@ -78,6 +78,11 @@ pub fn machine_client_name(name: &str) -> String {
     format!("Tunnel token \"{name}\"")
 }
 
+/// 上面兩種名稱裡 token 自己的名字。/ The token's own name inside either of the two above.
+pub fn token_name(client_name: &str) -> &str {
+    client_name.split_once('"').and_then(|(_, rest)| rest.strip_suffix('"')).unwrap_or(client_name)
+}
+
 /// 一個已驗證的 MCP（或 REST 上的委派）呼叫者：哪個使用者、透過哪個 grant / token、允許哪些 scope 與隧道。
 /// An authenticated delegated caller: the user, the grant or token, its scopes and tunnels.
 #[derive(Debug, Clone)]
