@@ -1263,27 +1263,8 @@ async fn sample_outputs_of_the_rest() {
                 }
             }
         };
-        let query = url.split_once('?').unwrap().1;
-        let q: std::collections::HashMap<String, String> = query.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), pct(v))).collect();
-        let r = lab
-            .app
-            .post(
-                "/api/oauth/authorize",
-                Some(web.as_str()),
-                json!({"response_type": "code", "client_id": q["client_id"], "redirect_uri": q["redirect_uri"], "code_challenge": q["code_challenge"], "code_challenge_method": "S256", "scope": q["scope"], "state": q["state"], "resource": q.get("resource"), "approve": true}),
-            )
-            .await;
-        out.insert(format!("z{id}Authorize"), json!({"status": r.status.as_u16(), "text": r.text.chars().take(300).collect::<String>()}));
-        if let Some(to) = r.json["redirect_to"].as_str() {
-            // `http://127.0.0.1:<port>/callback?code=…&state=…`
-            let rest = to.strip_prefix("http://").unwrap_or(to);
-            let (hostport, path) = rest.split_once('/').unwrap_or((rest, ""));
-            if let Ok(mut s) = tokio::net::TcpStream::connect(hostport).await {
-                let _ = s.write_all(format!("GET /{path} HTTP/1.1\r\nHost: {hostport}\r\nConnection: close\r\n\r\n").as_bytes()).await;
-                let mut page = Vec::new();
-                let _ = tokio::time::timeout(Duration::from_secs(10), s.read_to_end(&mut page)).await;
-            }
-        }
+        let (status, text) = approve_in_browser(&lab, web, &url).await;
+        out.insert(format!("z{id}Authorize"), json!({"status": status, "text": text}));
         let mut rest = Vec::new();
         let _ = tokio::time::timeout(Duration::from_secs(20), stdout.read_to_end(&mut rest)).await;
         seen.push_str(&String::from_utf8_lossy(&rest));
@@ -1298,6 +1279,48 @@ async fn sample_outputs_of_the_rest() {
             run(&mut out, "adminUsers", fresh.path(), &["admin", "users", "ls"], &[]).await;
             run(&mut out, "adminUsersPending", fresh.path(), &["admin", "users", "ls", "--pending"], &[]).await;
         }
+    }
+
+    // 沒寫網址的 `telepy login`，在終端機上、對真的伺服器：問網址（貼的是某一頁的網址）、確認那是 Telepy、印出照打就能跑的
+    // 那一行，然後跟上面一樣用瀏覽器登入（問網址時拿到的登入設定直接拿去用）。存的是伺服器的網址，下一個指令用得上。
+    // `telepy login` without an address, on a terminal against the real server: the address is asked for (a page's
+    // address is pasted), checked to be a Telepy, the line that runs when typed is printed, and the browser sign-in
+    // goes on as above (with the sign-in settings the question already fetched). What is stored is the server's
+    // address, and the next command uses it.
+    {
+        let fresh = short_dir();
+        let mut c = std::process::Command::new(telepy_bin());
+        c.arg("login");
+        for (k, v) in command(fresh.path(), &[], &[("TELEPY_NO_BROWSER", "1"), ("COMPUTERNAME", "laptop")]).as_std().get_envs() {
+            match v {
+                Some(v) => c.env(k, v),
+                None => c.env_remove(k),
+            };
+        }
+        c.env("TERM", "xterm-256color").env("TELEPY_LANG", "en");
+        for k in ["NO_COLOR", "COLUMNS", "CI", "TELEPY_PLAIN", "TELEPY_UI"] {
+            c.env_remove(k);
+        }
+        let typed = format!("{base}/tunnels/1?tab=keys\r");
+        let (t, url) = tokio::task::spawn_blocking(move || {
+            let mut t = rig::Terminal::open(rig::around(&c), rig::window(200, 40));
+            t.wait_for("Telepy server address (for example telepy.example.com): ");
+            t.press(&typed);
+            let link = |text: &str| text.split_whitespace().find(|w| w.contains("/oauth/authorize?") && w.contains("scope=")).map(str::to_string);
+            t.wait_until("the sign-in URL", |text| link(text).is_some() && text.ends_with('\n'));
+            let url = link(&rig::strip(&t.text())).unwrap();
+            (t, url)
+        })
+        .await
+        .unwrap();
+        let (status, text) = approve_in_browser(&lab, &alice.token, &url).await;
+        assert_eq!(status, 200, "{text}");
+        let (code, said) = tokio::task::spawn_blocking(move || t.end()).await.unwrap();
+        let said = rig::strip(&said);
+        assert_eq!(code, 0, "{said}");
+        assert!(said.lines().any(|l| l.trim_end() == format!("→ telepy login {base}")) && said.contains(&format!("Signed in to {base} as alice")), "{said}");
+        run(&mut out, "zWhoamiAsked", fresh.path(), &["whoami"], &[]).await;
+        assert!(out["zWhoamiAsked"]["code"] == 0 && out["zWhoamiAsked"]["output"].as_str().is_some_and(|o| o.contains("alice")), "{}", out["zWhoamiAsked"]);
     }
 
     // 用代碼登入：打開站台設定，telepy 印出代碼後等著；這裡做另一台裝置上那一頁做的事（alice）：查代碼、核可。
@@ -1343,6 +1366,34 @@ async fn sample_outputs_of_the_rest() {
         eprintln!("wrote {} samples to {more}", out.len());
     }
     check(2, &out, &names);
+}
+
+/// 代替瀏覽器核可一次登入：照 telepy 印的網址核可，再把瀏覽器會被帶去的 loopback 網址打一次。回核可的狀態碼與回答的開頭。
+/// Approve a sign-in as the browser would: approve what the URL telepy printed asks for, then call the loopback
+/// address the browser would be sent to. Returns the approval's status and the beginning of its answer.
+async fn approve_in_browser(lab: &Lab, web: &str, url: &str) -> (u16, String) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let query = url.split_once('?').unwrap().1;
+    let q: std::collections::HashMap<String, String> = query.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), pct(v))).collect();
+    let r = lab
+        .app
+        .post(
+            "/api/oauth/authorize",
+            Some(web),
+            json!({"response_type": "code", "client_id": q["client_id"], "redirect_uri": q["redirect_uri"], "code_challenge": q["code_challenge"], "code_challenge_method": "S256", "scope": q["scope"], "state": q["state"], "resource": q.get("resource"), "approve": true}),
+        )
+        .await;
+    if let Some(to) = r.json["redirect_to"].as_str() {
+        // `http://127.0.0.1:<port>/callback?code=…&state=…`
+        let rest = to.strip_prefix("http://").unwrap_or(to);
+        let (hostport, path) = rest.split_once('/').unwrap_or((rest, ""));
+        if let Ok(mut s) = tokio::net::TcpStream::connect(hostport).await {
+            let _ = s.write_all(format!("GET /{path} HTTP/1.1\r\nHost: {hostport}\r\nConnection: close\r\n\r\n").as_bytes()).await;
+            let mut page = Vec::new();
+            let _ = tokio::time::timeout(Duration::from_secs(10), s.read_to_end(&mut page)).await;
+        }
+    }
+    (r.status.as_u16(), r.text.chars().take(300).collect())
 }
 
 /// `%XX` 與 `+` 解回來（登入網址的參數）。/ Decode `%XX` and `+` (the sign-in URL's parameters).

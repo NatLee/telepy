@@ -55,6 +55,15 @@ struct Prefs {
     /// `telepy language`: `en` / `zh-TW` / `ja`, `auto` = follow this computer; absent = never asked nor told. Not per server.
     #[serde(default, deserialize_with = "text", skip_serializing_if = "Option::is_none")]
     language: Option<String>,
+    /// 上次登入的伺服器：登出之後 `telepy login` 還拿它當預設值（網址不是祕密）。跟伺服器無關。
+    /// The server last signed in to: after signing out, `telepy login` still offers it (an address is no secret). Not per server.
+    #[serde(default, deserialize_with = "text", skip_serializing_if = "Option::is_none")]
+    last_server: Option<String>,
+    /// 這個版本不認得的設定（比較新的 telepy 寫的）：原樣留著。每次登入都會重寫這個檔，不留的話別的版本的設定就不見了。
+    /// Settings this version doesn't know (written by a newer telepy), kept as they are: every sign-in rewrites this
+    /// file, and without this another version's settings would go.
+    #[serde(flatten)]
+    other: serde_json::Map<String, serde_json::Value>,
 }
 
 /// 不是文字就當沒有設：手改壞的這一項不該讓整個檔讀不出來。/ Anything but a text counts as unset: this one entry, edited by hand, must not make the whole file unreadable.
@@ -72,6 +81,46 @@ pub fn set_language(code: &str) -> Result<()> {
     let mut p = load();
     p.language = Some(code.to_string());
     save(&p)
+}
+
+/// 上次登入的伺服器。/ The server last signed in to.
+pub fn last_server() -> Option<String> {
+    load().last_server.filter(|s| !s.is_empty())
+}
+
+/// 記下這次登入的伺服器。每次登入都會叫到，不是人自己要改設定，所以比別的設定小心：檔在那裡卻讀不懂（手改壞了，或別的
+/// telepy 正寫到一半）就不寫，免得把語言、VPN 那些設定洗掉；資料夾不是自己的（`sudo telepy …`）也不寫。
+/// Note the server just signed in to. Every sign-in comes here, unasked, so it is more careful than the other
+/// settings: a file that is there but can't be read (edited into nonsense, or half written by another telepy) is left
+/// alone, or the language and the VPN's settings would be wiped; and nothing is written into somebody else's folder
+/// (`sudo telepy …`).
+pub fn set_last_server(server: &str) -> Result<()> {
+    if !crate::creds::ours(&crate::creds::config_dir()) {
+        return Ok(());
+    }
+    let mut p: Prefs = match std::fs::read_to_string(path()) {
+        Ok(text) => match serde_json::from_str(&text) {
+            Ok(p) => p,
+            Err(_) => return Ok(()),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Prefs::default(),
+        Err(_) => return Ok(()),
+    };
+    if p.last_server.as_deref() == Some(server) {
+        return Ok(());
+    }
+    p.last_server = Some(server.to_string());
+    // 先寫到旁邊再換上去：寫到一半被結束，或別的 telepy 剛好在讀，都不會看到半份。（別的設定是直接寫的：`sudo telepy …`
+    // 寫進使用者的資料夾時，換上去的新檔會是 root 的；這裡已經確定資料夾是自己的。）
+    // Written beside it and moved into place: ended half-way, or read by another telepy meanwhile, nobody sees half a
+    // file. (The other settings are written in place: put into the person's folder by `sudo telepy …`, a new file moved
+    // in would be root's; here the folder is known to be the caller's.)
+    // 連結（放在 dotfiles 裡的設定）照舊寫進它指的那個檔：換上去的話連結就變成一個普通的檔了。
+    // A link (settings kept among one's dotfiles) is written through as before: a file moved into its place would end the link.
+    if std::fs::symlink_metadata(path()).is_ok_and(|m| m.file_type().is_symlink()) {
+        return save(&p);
+    }
+    crate::creds::write_private(&path(), &(serde_json::to_string_pretty(&p)? + "\n"))
 }
 
 /// `telepy vpn` 怎麼拿管理員權限。/ How `telepy vpn` gets admin rights.
@@ -123,12 +172,15 @@ struct ServerPrefs {
     /// `<隧道 id>:<帳號>:<指紋>`：說過不用放上清單的。/ Declined placements, as `<tunnel id>:<account>:<fingerprint>`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     key_offer_declined: Vec<String>,
+    /// 這個版本不認得的（見 [`Prefs::other`]）。/ What this version doesn't know (see [`Prefs::other`]).
+    #[serde(flatten)]
+    other: serde_json::Map<String, serde_json::Value>,
 }
 
 impl ServerPrefs {
     #[cfg(test)]
     fn is_empty(&self) -> bool {
-        self.ssh_fallback.is_none() && self.key_offer_declined.is_empty()
+        self.ssh_fallback.is_none() && self.key_offer_declined.is_empty() && self.other.is_empty()
     }
 }
 
@@ -235,6 +287,50 @@ mod tests {
         assert_eq!((language(), vpn_admin()), (None, Some(VpnAdmin::Service)));
         set_language("ja").unwrap();
         assert_eq!((language().as_deref(), vpn_admin()), (Some("ja"), Some(VpnAdmin::Service)));
+        // 上次登入的伺服器：記得住，別的設定還在；檔讀不懂的時候不寫，壞掉的檔原樣留著（每次登入都會來，不能把設定洗掉）。
+        // The server last signed in to: kept, with the other settings still there; a file that can't be read is not
+        // written, and stays as it is (every sign-in comes here: it must not wipe the settings).
+        decline("https://b.example", "5:pi:SHA256:y").unwrap();
+        let with_more = std::fs::read_to_string(dir.path().join("prefs.json")).unwrap().replacen('{', "{\n  \"of_a_newer_telepy\": {\"kept\": true},", 1).replacen("\"key_offer_declined\"", "\"newer_per_server\": 7, \"key_offer_declined\"", 1);
+        assert!(with_more.contains("newer_per_server"), "{with_more}");
+        std::fs::write(dir.path().join("prefs.json"), with_more).unwrap();
+        set_last_server("https://t.example").unwrap();
+        assert_eq!((last_server().as_deref(), language().as_deref(), vpn_admin()), (Some("https://t.example"), Some("ja"), Some(VpnAdmin::Service)));
+        // 比較新的 telepy 寫的、這一版不認得的設定還在；旁邊沒有留下暫存檔。/ A setting a newer telepy wrote, unknown to this one, is still there; no temporary file is left beside it.
+        let text = std::fs::read_to_string(dir.path().join("prefs.json")).unwrap();
+        assert!(text.contains("\"of_a_newer_telepy\"") && text.contains("\"newer_per_server\": 7") && declined("https://b.example", "5:pi:SHA256:y"), "{text}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        // 設定檔是個連結（放在 dotfiles 裡）：寫進它指的那個檔，連結還在。/ The settings file is a link (kept among one's dotfiles): written through, and still a link.
+        #[cfg(unix)]
+        {
+            let elsewhere = tempfile::tempdir().unwrap();
+            std::fs::rename(dir.path().join("prefs.json"), elsewhere.path().join("prefs.json")).unwrap();
+            std::os::unix::fs::symlink(elsewhere.path().join("prefs.json"), dir.path().join("prefs.json")).unwrap();
+            set_last_server("https://linked.example").unwrap();
+            assert!(std::fs::symlink_metadata(dir.path().join("prefs.json")).unwrap().file_type().is_symlink());
+            assert!(std::fs::read_to_string(elsewhere.path().join("prefs.json")).unwrap().contains("https://linked.example"));
+            std::fs::remove_file(dir.path().join("prefs.json")).unwrap();
+        }
+        let broken = r#"{"language": "ja", "vpn_admin": "service","#;
+        std::fs::write(dir.path().join("prefs.json"), broken).unwrap();
+        set_last_server("https://other.example").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.path().join("prefs.json")).unwrap(), broken);
+        std::fs::remove_file(dir.path().join("prefs.json")).unwrap();
+        set_last_server("https://other.example").unwrap();
+        assert_eq!(last_server().as_deref(), Some("https://other.example"));
         std::env::remove_var("TELEPY_CONFIG_DIR");
+    }
+
+    /// 上次登入的伺服器：沒有就不寫進檔裡；手改成不是文字的也只是當作沒有，別的設定照讀。
+    /// The server last signed in to: absent, it isn't written; edited by hand into something that is no text, it only
+    /// counts as absent, and the other settings are still read.
+    #[test]
+    fn the_last_server_is_kept_as_text_or_not_at_all() {
+        assert!(!serde_json::to_string(&Prefs::default()).unwrap().contains("last_server"));
+        let p: Prefs = serde_json::from_str(r#"{"language":"ja","last_server":"https://t.example"}"#).unwrap();
+        assert_eq!(p.last_server.as_deref(), Some("https://t.example"));
+        assert!(serde_json::to_string(&p).unwrap().contains(r#""last_server":"https://t.example""#));
+        let p: Prefs = serde_json::from_str(r#"{"language":"ja","last_server":5}"#).unwrap();
+        assert!(p.last_server.is_none() && p.language.as_deref() == Some("ja"));
     }
 }

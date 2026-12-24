@@ -260,7 +260,7 @@ fn run_command_inner(cli: Cli) -> Result<i32> {
         Cmd::Login(a) => {
             // 這個 token 是哪來的，`--device` / `--no-device` 跟它一起給時要說出來。/ Where the token came from, named when `--device` / `--no-device` comes with it.
             let from = token_source(cli.token.as_deref(), cli.token_file.is_some(), |k| std::env::var(k).ok());
-            login(a, token, from).map(|_| 0)
+            login_at(a, server, token, from).map(|_| 0)
         }
         Cmd::Logout => logout().map(|_| 0),
         // 只存在這台電腦，不用登入。/ Saved on this computer only: no sign-in needed.
