@@ -196,7 +196,16 @@ pub(crate) const ASKED: &[(&[&str], &str)] = &[
     (&["admin", "users", "decline"], "name"),
     (&["forward"], "target"),
     (&["forward"], "to"),
+    (&["rm"], "tunnel"),
+    (&["rejoin"], "tunnel"),
 ];
+
+/// 說了「不要問我」的旗標：帶著它，[`ASKED`] 的參數就不能空著（照原本的定義，印說明、結束碼 2），選單不出來。`rm --yes`
+/// 沒寫通道時出選單的話，選一下、按一次 Enter 就刪掉了，中間沒有任何確認；`rejoin --here -y` 同理。
+/// The flags that say "don't ask me": with one, an argument of [`ASKED`] may not be left out (the strict definition:
+/// the help, exit 2) and no menu comes up. A menu for `rm --yes` without a tunnel would delete on one pick and one
+/// Enter, with no check at all in between; `rejoin --here -y` likewise.
+pub(crate) const NEVER_WITH: &[(&[&str], &str)] = &[(&["rm"], "yes"), (&["rejoin"], "yes")];
 
 /// 參數本來就可以不填、沒填時自己會跳出選單的子指令（不在 [`ASKED`] 裡）。/ The subcommands whose argument was optional all along and that open a menu themselves when it is missing (not in [`ASKED`]).
 const ASKING_ANYWAY: &[&[&str]] = &[&["status"], &["vpn"], &["proxy"], &["config", "install"], &["config", "remove"]];
@@ -221,11 +230,12 @@ fn asking(cmd: clap::Command) -> clap::Command {
 /// Whether this line lacks one of the arguments of [`ASKED`]; when it does, whether that subcommand (or a level above it)
 /// was given `--json`, which means nobody is to be asked.
 fn lacking(matches: &clap::ArgMatches) -> Option<bool> {
-    let json = |m: &clap::ArgMatches| m.try_get_one::<bool>("json").ok().flatten().copied().unwrap_or(false);
+    let set = |m: &clap::ArgMatches, flag: &str| m.try_get_one::<bool>(flag).ok().flatten().copied().unwrap_or(false);
     ASKED.iter().find_map(|(path, arg)| {
-        let (leaf, asked) = path.iter().try_fold((matches, false), |(m, asked), name| m.subcommand().filter(|(n, _)| n == name).map(|(_, sub)| (sub, asked || json(sub))))?;
+        let (leaf, asked) = path.iter().try_fold((matches, false), |(m, asked), name| m.subcommand().filter(|(n, _)| n == name).map(|(_, sub)| (sub, asked || set(sub, "json"))))?;
         let given = leaf.try_contains_id(arg).unwrap_or(true);
-        (!given).then_some(asked)
+        let never = NEVER_WITH.iter().any(|(of, flag)| of == path && set(leaf, flag));
+        (!given).then_some(asked || never)
     })
 }
 
@@ -486,6 +496,13 @@ mod tests {
         assert_eq!(read(&["browse", "close", "--json"]), Some(true));
         assert_eq!(read(&["browse", "box"]), None);
         assert_eq!(read(&["run", "deploy"]), None, "the device of `run` was optional all along");
+        // 說了「不要問我」的旗標：少了通道也不出選單（照原本的定義，說明與結束碼 2）；不帶它就可以問。
+        // A flag that says "don't ask me": no menu for the tunnel left out (the strict definition: the help, exit 2); without it, asking is fine.
+        for (args, never) in [(&["rm"][..], false), (&["rm", "--yes"], true), (&["rm", "-y", "--keep-device"], true), (&["rm", "--keep-device"], false), (&["rejoin"], false), (&["rejoin", "--now"], false), (&["rejoin", "--here"], false), (&["rejoin", "--here", "-y"], true)] {
+            assert_eq!(read(args), Some(never), "{args:?}");
+        }
+        assert_eq!(read(&["rm", "box", "--yes"]), None);
+        assert_eq!(read(&["rejoin", "box", "--here", "-y"]), None);
         // 這一行寫明要給程式讀的格式：解析之前就知道不問。/ A line that asks for the format a program reads: known before parsing that nobody is asked.
         let line = |args: &[&str]| for_a_program(&[&["telepy"], args].concat().into_iter().map(std::ffi::OsString::from).collect::<Vec<_>>());
         for (args, plain) in [(&["--plain", "lan", "wake"][..], true), (&["lan", "ls", "--json"], true), (&["ssh", "box", "--", "ls", "--json"], false), (&["lan", "wake"], false), (&["ssh", "--", "--plain"], false)] {
