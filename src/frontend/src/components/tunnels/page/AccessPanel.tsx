@@ -42,7 +42,7 @@ interface Props {
     onShare: () => void;
     onUsers: (readOnly: boolean) => void;
     onRequestAccess: () => void;
-    /** 退出了經由的群組（別人做的；重新載入）。/ Left the group it came through (one someone made; reload). */
+    /** 退出了經由的群組（別人做的）。/ Left the group it came through (one someone made). */
     onLeftGroup: () => void;
 }
 
