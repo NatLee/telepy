@@ -33,7 +33,8 @@ $EnvRe = 'SSH_TUNNEL_PORT[=:][" ]*' + $TunnelPort + '([^0-9]|$)'
 $ScriptRe = '[A-Za-z]:\\[^"*?<>|]*?\.(ps1|bat|cmd|vbs)'
 # @@telepy_ssh_words@@
 # The key files a text names.
-function Get-KeyPaths([string]$Text) { Get-SshFact $Text 'identity' }
+# (Each once: a script may name one ten thousand times.)
+function Get-KeyPaths([string]$Text) { Get-SshFact $Text 'identity' | Select-Object -Unique }
 # Its -R forwards: one of this tunnel's number (older scripts; never a -L with the same number), or any at all (new
 # scripts ask for 0, so the key tells).
 function Test-OwnForward([string]$Text) { [bool](@(Get-SshFact $Text 'forward') -match ('^(\[[^\]]*\]:|[^:]*:)?' + $TunnelPort + ':(localhost|127\.0\.0\.1|\[::1\]|::1):[0-9]+')) }
@@ -183,6 +184,8 @@ $TemplateRe = '\$sshRemoteForward = "\*:0:'
 # key; the wizard's own script by the account's default key.
 function Test-Port([string]$Path) {
     if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+    # No script is this large: an installer that carries its files. Reading one word by word would take the caller's 90 s.
+    if ((Get-Item -LiteralPath $Path -Force).Length -gt 1MB) { return $false }
     $text = [string](Get-Content -LiteralPath $Path -Raw)
     if ((Test-Kept $Path) -or (Test-Kept $text)) { return $false }
     if ($text -match $EnvRe) { return -not (Test-Foreign $text $true $Path) }
@@ -463,11 +466,17 @@ if (Get-Command docker -ErrorAction SilentlyContinue) {
 
 # --- scripts: the ones the loop / tasks ran, and downloaded copies near the user ----------------------
 Out-Step 'scripts'
-foreach ($dir in $NearDirs) {
-    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
-    foreach ($f in @(Get-ChildItem -Path (Join-Path $dir '*') -File -Include *.ps1, *.bat, *.cmd, *.sh, *.yml)) {
-        if ((Test-Port $f.FullName) -and -not $Scripts.Contains($f.FullName)) { $Scripts.Add($f.FullName) }
+$NearFiles = @(foreach ($dir in $NearDirs) {
+        if (Test-Path -LiteralPath $dir -PathType Container) { Get-ChildItem -Path (Join-Path $dir '*') -File -Include *.ps1, *.bat, *.cmd, *.sh, *.yml }
+    })
+# Reading them has a limit, looked at between two files: a folder full of scripts, or a slow device.
+$NearWatch = [Diagnostics.Stopwatch]::StartNew()
+foreach ($f in $NearFiles) {
+    if ($NearWatch.Elapsed.TotalSeconds -gt 20) {
+        Out-Telepy 'note' 'scripts' 'stopped reading the scripts in the home folder, Desktop, Downloads and Documents after 20 s (there are many, or this device is slow); a tunnel script there that was not read yet, if any, is left alone'
+        break
     }
+    if ((Test-Port $f.FullName) -and -not $Scripts.Contains($f.FullName)) { $Scripts.Add($f.FullName) }
 }
 foreach ($s in $Scripts) {
     Out-Telepy 'found' 'script' $s

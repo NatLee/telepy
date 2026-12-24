@@ -507,6 +507,9 @@ mod tests {
     /// review round found another tab; this table holds those cases.
     #[test]
     fn ssh_facts_reads_what_ssh_reads() {
+        // 安裝檔把內容全擠在一行：那一行不是指令，前後的照讀。/ An installer carries its files on one line: that line is no
+        // command, those around it are read as ever.
+        let payload = format!("ssh -p 1 x@h\nssh -p 2 {} y@h\nssh -p 3 z@h", "A".repeat(66_000));
         let cases: &[(&str, &str, &[&str])] = &[
             ("blanks are spaces or tabs", "4242 ssh -i\t/k -NR\t0:localhost:22 -p\t24242 telepy@b.example", &["identity /k", "forward 0:localhost:22", "port 24242", "dest telepy@b.example"]),
             ("getopt: glued values and clusters", "ssh -i/k -p24242 -fNTR 0:localhost:22 -oPort=2222 x@h", &["identity /k", "port 24242", "forward 0:localhost:22", "port 2222", "dest x@h"]),
@@ -556,6 +559,7 @@ mod tests {
             ("a line that starts with a redirection is no tag", "</dev/null ssh -p 2222 x@h >>/tmp/o.log 2>&1 &\n<in ssh -p 2223 y@h", &["port 2222", "dest x@h", "port 2223", "dest y@h"]),
             ("a config file", "Host gw\n    Port 24242\n    IdentityFile ~/.ssh/k\n    UserKnownHostsFile ~/.ssh/kh", &["port 24242", "identity ~/.ssh/k", "known_hosts ~/.ssh/kh"]),
             ("dropbear's dbclient in a unit", "ExecStart=/usr/bin/dbclient -y -i /k -p 22 -R 0:localhost:22 telepy-k7m2q9xd@gw.example", &["dbclient yes", "identity /k", "port 22", "forward 0:localhost:22", "dest telepy-k7m2q9xd@gw.example"]),
+            ("a line longer than any command is skipped", &payload, &["port 1", "dest x@h", "port 3", "dest z@h"]),
             ("a plist: each string is one argument", "<array>\n<string>/usr/bin/ssh</string>\n<string>-i</string>\n<string>/Users/A B/k</string>\n<string>-p</string><string>24242</string>\n<string>-o</string><string>UserKnownHostsFile=/Users/A&amp;B/kh</string>\n</array>", &["identity /Users/A B/k", "port 24242", "known_hosts /Users/A&B/kh"]),
         ];
         // BusyBox 的 sh 找得到系統的 awk：指明用它自己的。/ BusyBox's sh would find the system's awk: name its own.

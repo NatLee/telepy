@@ -604,6 +604,39 @@ async fn a_survey_finishes_although_a_program_on_the_device_never_answers() {
     assert!(survey.contains("stopped looking for downloaded tunnel scripts"), "the stuck folder is reported: {survey}");
 }
 
+/// 家目錄裡的大安裝檔（自己帶著內容的 `.sh`，裡面也有 ssh 的字樣）不逐字讀：盤點很快做完，旁邊真正的那個腳本照樣找得到。
+/// 以前一個 60 MB 的檔要讀半分鐘以上，再大就用完整整 90 秒，那台裝置的盤點、換連線方式與刪除都等到逾時。
+/// A large installer in the home folder (a `.sh` that carries its files, with an ssh in it) is not read word by word:
+/// the survey is done quickly and still finds the real script next to it. A 60 MB one used to take over half a minute,
+/// and a larger one all of the 90 seconds: that device's survey, switch and delete each waited for the timeout.
+#[tokio::test]
+async fn a_large_installer_in_the_home_folder_does_not_hold_the_survey() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let opts = common::lab::MachineOpts { shell: true, ..Default::default() };
+    let boxm = lab.machine_with("box", &[("pi", &[&lab.service])], opts).await;
+    let home = boxm.account_home("pi");
+    let dev = lab.device_requesting(&alice, "box", &boxm, 0).await;
+    lab.username(&alice, &dev, "pi").await;
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    std::fs::write(home.join(".ssh/telepy_tunnel_ed25519"), "private\n").unwrap();
+    std::fs::write(home.join(".ssh/telepy_tunnel_ed25519.pub"), format!("{}\n", dev.key.public)).unwrap();
+    let tunnel = format!("ssh -i ~/.ssh/telepy_tunnel_ed25519 -p {} -NR '*:0:localhost:22' telepy@gw\n", lab.gw_port);
+    std::fs::write(home.join("telepy-ssh.sh"), &tunnel).unwrap();
+    // 一個有很多行、一個全擠在一行（不到 1 MB，所以會讀，但那一行跳過）。/ One of many lines, one with everything on a
+    // single line (under 1 MB, so it is read, without that line).
+    const LINE: &str = "cp -i \"$a\" /opt/x && echo 'done' ; ";
+    std::fs::write(home.join("Miniconda3-latest.sh"), format!("#!/bin/sh\n{tunnel}{}", (LINE.repeat(40) + "\n").repeat(12_000))).unwrap();
+    std::fs::write(home.join("one-line.sh"), format!("#!/bin/sh\nssh -i ~/.ssh/other x@h\n{}\n", "QUJD".repeat(230_000))).unwrap();
+    let started = tokio::time::Instant::now();
+    let r = lab.app.post(&format!("/api/reverse/server/{}/device-install/survey", dev.tunnel_id), Some(&alice.token), json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
+    assert!(r.json["survey_error"].is_null(), "{}", r.json);
+    let scripts: Vec<&str> = r.json["parts"].as_array().unwrap().iter().filter(|p| p["kind"] == "script").filter_map(|p| p["name"].as_str()).collect();
+    assert!(scripts.len() == 1 && scripts[0].ends_with("/telepy-ssh.sh"), "{scripts:?}: {}", r.json);
+}
+
 /// 看裝置看到一半斷了：會問人的 client（`stop_when_unseen`）得到 409，通道還在、那條通道也放開了；沒帶的（舊的 client）照刪，
 /// 但報告說這步沒看完，不說「找不到」。登入被拒的帳號再試也一樣，不拿來問人；別的帳號上找到服務了（會停掉它）也不問。
 /// The look at the device breaks off: a client that can ask (`stop_when_unseen`) gets a 409 with the tunnel still there and

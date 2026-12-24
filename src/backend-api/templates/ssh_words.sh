@@ -155,7 +155,8 @@ function facts(W, n,    k, x, nx, b, p, f, v, name, val, glued, hk, m, skip, c, 
         }
         # Options inside one word ("-i /k -p 24242", "exec docker run -v …") make it a command, whatever else it looks like.
         if (!known(x, dash_o) && (x ~ /[ \t]-[A-Za-z-]/ || x ~ /^-[A-Za-z0-9]+[ \t]/)) { line(x); known_hosts_open = 0; continue }
-        b = x; sub(/.*\//, "", b)
+        # (Asked first: a Mac awk takes the square of the length to find no / in a long word.)
+        b = x; if (index(b, "/")) sub(/.*\//, "", b)
         if (b == "dbclient") print "dbclient yes"
         # ssh itself, also as ${SSH_BIN:-ssh}; the ssh of an rsync -e is not what takes the -R.
         if (b ~ /(^|[^A-Za-z0-9_])(autossh|ssh|dbclient)[}]?$/ && ssh == "") ssh = 1
@@ -223,6 +224,9 @@ function said(W, n,    k) { if (!only_words) { facts(W, n); return } for (k = 1;
 {
     sub(/\r$/, "")
     s = buf $0; buf = ""
+    # No command is this long: the files an installer carries, all on one line. A word is put together letter by letter,
+    # which takes the square of its length (a megabyte: ten seconds on Linux, minutes on a Mac).
+    if (length(s) > 65536) next
     # A plist: each <string> is one argument, and the arguments of one <array> are one command.
     if (s ~ /<string>/) {
         while (match(s, /<string>[^<]*<\/string>/)) { P[++pn] = xml(substr(s, RSTART + 8, RLENGTH - 17)); P["q" pn] = 1; s = substr(s, RSTART + RLENGTH) }
