@@ -78,6 +78,7 @@ pub mod proxy_request;
 pub mod release_key;
 pub mod rsync;
 pub mod settings;
+pub mod sftp;
 pub mod signals;
 pub mod signed_in;
 pub mod snippets;

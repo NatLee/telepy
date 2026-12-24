@@ -1052,6 +1052,8 @@ fn turning(label: &str, after: Duration, count: Option<Duration>) -> Spinner {
         let mut frame = 0;
         while !flag.load(Ordering::Relaxed) {
             let waited = started.elapsed();
+            // 拿著鎖問、拿著鎖畫：`telepy sftp` 被 `Ctrl+Z` 停住時不會剛好在這兩步中間。/ Asked and drawn under one lock: `Ctrl+Z` in `telepy sftp` then never stops it between the two.
+            let mut err = std::io::stderr().lock();
             if !in_front() {
                 SPINNING.store(false, Ordering::SeqCst);
             } else if waited >= after {
@@ -1059,7 +1061,6 @@ fn turning(label: &str, after: Duration, count: Option<Duration>) -> Spinner {
                     let said = saying.locked();
                     (said.label.clone(), spin_tail(said.until, std::time::Instant::now(), waited, count))
                 };
-                let mut err = std::io::stderr().lock();
                 // 留最後一格、太長就切：這一行不能被終端機折成兩列（擦的時候只擦得到一列）。
                 // The last column stays free and a long label is cut: the terminal must not fold this line (only one row gets wiped).
                 let room = columns(Stream::Err).saturating_sub(3).max(1);
@@ -1069,6 +1070,7 @@ fn turning(label: &str, after: Duration, count: Option<Duration>) -> Spinner {
                 SPINNING.store(true, Ordering::SeqCst);
                 frame = frame.saturating_add(1);
             }
+            drop(err);
             rest();
         }
         let mut err = std::io::stderr().lock();

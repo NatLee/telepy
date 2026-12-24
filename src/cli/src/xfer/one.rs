@@ -7,7 +7,7 @@ use tokio::sync::Semaphore;
 
 use super::far::{Far, No};
 use super::ledger::Ledger;
-use super::list::{far_why, here_why, Failed};
+use super::list::{far_why, here_why, Failed, Times};
 use super::screen::Tally;
 
 /// 同時幾個資料的請求在路上，跟 OpenSSH 的 `scp` 一樣；全部的檔案合起來算。/ How many data requests are under way at once, as OpenSSH's `scp`; all files together.
@@ -21,6 +21,8 @@ pub struct Tools<'a> {
     pub far: &'a Far,
     pub ledger: &'a Ledger,
     pub requests: &'a Semaphore,
+    /// 時間與權限照來源的（`sftp` 的 `-p`）。/ Times and permissions as the source has them (`sftp`'s `-p`).
+    pub keep: bool,
 }
 
 /// 一個檔案要放到哪裡。/ Where one file goes.
@@ -40,6 +42,7 @@ pub struct One<'a> {
     pub name: String,
     pub size: u64,
     pub mode: Option<u32>,
+    pub times: Option<Times>,
     pub tally: Tally<'a>,
 }
 

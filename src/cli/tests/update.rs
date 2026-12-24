@@ -9,10 +9,8 @@
 #![cfg(unix)]
 
 use std::collections::HashMap;
-use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -22,6 +20,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use telepy_cli::update::{archive_name, sha256_hex, target};
+
+#[path = "rig/pty.rs"]
+mod pty;
 
 const TAG: &str = "v99.0.0";
 
@@ -350,17 +351,7 @@ impl AdminOnly {
     }
 
     fn update_in(&self, lang: &str, releases: &str, keys: &str) -> (Option<i32>, String) {
-        let (mut m, mut s) = (0, 0);
-        let mut size = libc::winsize { ws_row: 40, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 };
-        // 一次開一個（見 picker.rs）。/ One at a time (see picker.rs).
-        static OPENING: Mutex<()> = Mutex::new(());
-        let opening = OPENING.lock().unwrap_or_else(|e| e.into_inner());
-        assert_eq!(unsafe { libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) }, 0);
-        drop(opening);
-        let (mut master, slave) = unsafe { (File::from_raw_fd(m), OwnedFd::from_raw_fd(s)) };
-        for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
-            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
-        }
+        let (mut master, slave) = pty::open(libc::winsize { ws_row: 40, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 });
         let end = || Stdio::from(slave.try_clone().unwrap());
         let mut c = self.command(releases, &self.path());
         c.env("TELEPY_LANG", lang).stdin(end()).stdout(end()).stderr(end());

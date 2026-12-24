@@ -17,6 +17,7 @@
 #[path = "../../backend-api/tests/common/mod.rs"]
 #[allow(unused_imports, clippy::all)]
 mod common;
+mod rig;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -203,6 +204,7 @@ const SAMPLED: &[(&str, u8, &[&str])] = &[
     ("recordings", 2, &["recordings"]),
     ("examples", 2, &["examples"]),
     ("scp", 2, &["scp"]),
+    ("sftp", 2, &["sftp"]),
     ("login", 2, &["login"]),
     ("loginOptions", 2, &["loginOptions"]),
     ("loginDevice", 2, &["loginDevice"]),
@@ -936,6 +938,31 @@ async fn run_tty(out: &mut BTreeMap<String, Value>, id: &str, home: &Path, cwd: 
     out.insert(id.to_string(), json!({"args": args, "code": o.status.code(), "output": String::from_utf8_lossy(&o.stdout)}));
 }
 
+/// 在提示打字的那種（`telepy sftp`）：每一行都等提示回來才打，最後打 `exit`；輸出是留在終端機上的。
+/// Typed at (`telepy sftp`): each line once the prompt is back, and `exit` at the end; the output is what stays on the terminal.
+async fn run_typed(out: &mut BTreeMap<String, Value>, id: &str, home: &Path, cwd: &Path, args: &[&str], device: &'static str, lines: &'static [&'static str]) {
+    let mut c = std::process::Command::new("/usr/bin/perl");
+    c.args(["-e", rig::AROUND]).env("TO", "").arg(telepy_bin()).args(["--color", "always"]).args(args);
+    c.envs(command(home, &[], &[]).as_std().get_envs().filter_map(|(k, v)| Some((k, v?)))).env("TERM", "xterm-256color").current_dir(cwd);
+    for k in ["NO_COLOR", "TELEPY_SSH_VIA", "TELEPY_SSH_FALLBACK", "TELEPY_URL", "TELEPY_TOKEN", "SSH_AUTH_SOCK", "COLUMNS"] {
+        c.env_remove(k);
+    }
+    let cols = columns().parse().unwrap();
+    let typed = tokio::task::spawn_blocking(move || {
+        let mut talk = rig::Talk::with(rig::Terminal::open(c, rig::window(cols, 40)), device);
+        talk.answer("");
+        for line in lines {
+            talk.run(line);
+        }
+        talk.leave()
+    });
+    let (code, mut text) = typed.await.expect("telepy sftp to its end");
+    for not_a_colour in ["\u{1b}[J", "\u{1b}[?7l", "\u{1b}[?7h"] {
+        text = text.replace(not_a_colour, "");
+    }
+    out.insert(id.to_string(), json!({"args": args, "code": code, "output": text}));
+}
+
 /// 裝置上的假指令：`<home>/bin` 排在 PATH 最前面（lab 的規矩）。印的是一台真的 Linux 印過的（見下面每一段的來源）。
 /// A stub on the device: `<home>/bin` is first in PATH (the lab's rule). What it prints was printed by a real Linux box (see each one's source below).
 fn stub(home: &Path, name: &str, body: &str) {
@@ -1210,6 +1237,10 @@ async fn sample_outputs_of_the_rest() {
     run_tty(&mut out, "scp", h, h, &["scp", "-i", key, "--ssh-opt", "-o BatchMode=yes", "-r", "./project", "office-pi@pi:~/"]).await;
     out.insert("zScpLanded".to_string(), json!({"index": pi_home.join("project/index.html").exists(), "css": pi_home.join("project/css/site.css").exists()}));
     run_in(&mut out, "zScpPlain", h, h, &["scp", "-i", key, "--ssh-opt", "-o BatchMode=yes", "-r", "./project", "office-pi@pi:again"], &[]).await;
+    // 剛才那個資料夾裡走走：看、下載、上傳。/ Around that same folder: look, download, upload.
+    std::fs::write(h.join("new.css"), vec![b'z'; 3 * 1024]).unwrap();
+    run_typed(&mut out, "sftp", h, h, &["sftp", "--identity", key, "--ssh-opt", "-o BatchMode=yes", "office-pi@pi"], "office-pi", &["cd project", "ls", "get -r css", "put new.css css"]).await;
+    out.insert("zSftpLanded".to_string(), json!({"got": h.join("css/site.css").exists(), "put": pi_home.join("project/css/new.css").exists()}));
 
     // 瀏覽器登入：telepy 印出網址後等著；這裡代替瀏覽器核可（管理員），再把瀏覽器會打的 loopback 網址打一次。
     // The browser sign-in: telepy prints the URL and waits; the test approves it as the browser would (as the

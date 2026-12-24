@@ -5,7 +5,6 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -13,7 +12,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 mod rig;
-use rig::{around, shown, strip, window, Terminal};
+use rig::{around, script, shown, strip, window, Terminal};
 
 const TELEPY: &str = env!("CARGO_BIN_EXE_telepy");
 
@@ -152,6 +151,13 @@ impl Telepy {
         self.asked.lock().unwrap().clear();
     }
 
+    /// 等到上次 [`Self::hold`] 之後來了 `n` 個問題。/ Until `n` questions have come since the last [`Self::hold`].
+    fn until_asked(&self, n: usize) {
+        let now = self.held.0.lock().unwrap();
+        let (now, _) = self.held.1.wait_timeout_while(now, Duration::from_secs(20), |h| h.have < n).unwrap();
+        assert!(now.have >= n, "only {} questions came: {:?}", now.have, self.asked.lock().unwrap());
+    }
+
     /// 上次 [`Self::hold`] 之後被問了什麼；那麼多個真的一起到了。/ What was asked since the last [`Self::hold`]; that many did come together.
     fn asked(&self) -> Vec<String> {
         assert!(!self.held.0.lock().unwrap().late, "asked one after another: {:?}", self.asked.lock().unwrap());
@@ -179,9 +185,7 @@ impl Laptop {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir(home.path().join("bin")).unwrap();
         for tool in ["ssh", "scp", "sftp", "rsync"] {
-            let at = home.path().join("bin").join(tool);
-            std::fs::write(&at, TOOL).unwrap();
-            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+            script(&home.path().join("bin").join(tool), TOOL);
         }
         for (key, public) in [("key", KEY), ("other", OTHER_KEY)] {
             std::fs::write(home.path().join(key), "private\n").unwrap();
@@ -507,13 +511,13 @@ fn a_shell_says_at_once_where_it_is_going() {
     }
 }
 
-/// 其他的什麼都不留：指令的輸出是它自己的，`-N` 之後永遠不會有別的字，`--plain` 與管線一個字都不多。
-/// Anything else leaves nothing: a command's output is its own, after `-N` no other word would ever come, and with `--plain` or into a pipe not a word is added.
+/// 其他的什麼都不留（`telepy sftp` 的提示也算是進去打字的，在 `sftp.rs`）：指令的輸出是它自己的，`-N` 之後永遠不會有別的字，`--plain` 與管線一個字都不多。
+/// Anything else leaves nothing (the prompt of `telepy sftp` counts as a shell, see `sftp.rs`): a command's output is its own, after `-N` no other word would ever come, and with `--plain` or into a pipe not a word is added.
 #[test]
 fn only_a_shell_leaves_a_word_of_it() {
     let telepy = Telepy::new(with_device(1, 3, "pi"));
     let laptop = Laptop::signed_in(&telepy, BROWSER);
-    for args in [&["ssh", "box", "--", "uptime"][..], &["ssh", "-N", "box"], &["--plain", "ssh", "box"], &["sftp", "box"]] {
+    for args in [&["ssh", "box", "--", "uptime"][..], &["ssh", "-N", "box"], &["--plain", "ssh", "box"], &["--plain", "sftp", "box"]] {
         telepy.hold(usize::MAX);
         let screen = laptop.on_a_terminal(args);
         // 等久了它們也說正在連到哪裡，交給 ssh 之前擦掉。/ When it takes a while they too say where they are connecting, and wipe it before ssh takes over.
@@ -572,4 +576,33 @@ fn nothing_turns_while_a_question_is_open() {
     let (code, output) = screen.end();
     let said = left(&output, 100);
     assert!(code == 1 && said[0] == "→ telepy ssh box@pi" && !said.concat().contains("Connecting"), "{code} {said:?}");
+}
+
+/// 連線的時候按 Ctrl+Z、再 `bg` 的 `telepy sftp`：交給系統的那一個，它會等到 `fg`。telepy 自己的提示在背景沒辦法把終端機借給 ssh 問密碼，之後也沒有人會再問。
+/// `telepy sftp` stopped with Ctrl+Z while it was connecting, then `bg`: left to the system's, which waits for the `fg`. In the background telepy's own prompt could not lend ssh the terminal to ask for a password on, and nobody would ask again.
+#[test]
+fn sent_to_the_background_while_connecting_it_is_the_systems_sftp() {
+    let telepy = Telepy::new(with_device(1, 3, "pi"));
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    let rig = laptop.home.path().display().to_string();
+    for (then, tool, questions) in [("bg", "sftp -F ", 1), ("fg", "ssh -x ", 4)] {
+        telepy.hold(usize::MAX);
+        let shell = laptop.program("/usr/bin/perl", &["-e", rig::SHELL, TELEPY, "sftp", "box"], &[("TERM", "xterm-256color"), ("THEN", then), ("RIG", &rig)]);
+        let mut screen = Terminal::open(shell, window(100, 24));
+        screen.wait_for("Connecting to box…");
+        // 問題都到了才停它：查金鑰的 `ssh -G` 剛要啟動、還沒換成 ssh 的那一瞬間，Linux 停不住它（子程式先停了，`vfork` 的
+        // 這一邊還在等它）。
+        // Stopped once its questions are all there: in the instant the `ssh -G` that looks for the keys is started and has
+        // not become ssh yet, Linux cannot stop it (the child stopped first, and `vfork`'s side still waits for it).
+        telepy.until_asked(questions);
+        screen.press("\u{1a}");
+        screen.wait_for("prompt> ");
+        if then == "fg" {
+            std::fs::write(laptop.home.path().join("front"), "").unwrap();
+            screen.wait_until("the line again", |text| text.rsplit_once("prompt> ").is_some_and(|(_, since)| since.contains("Connecting to box…")));
+        }
+        telepy.hold(0);
+        let (_, output) = screen.end();
+        assert!(laptop.handed_over().starts_with(tool), "{then}: {output:?}");
+    }
 }

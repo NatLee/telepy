@@ -40,6 +40,7 @@ The larger parts of this area are in files of their own, each loaded with the fi
 | `cli-lang.md` | Three languages: which one, adding and translating a sentence, the checks |
 | `cli-scp.md` | `telepy scp`: copying by itself with one progress, stops, terminals that cannot show it |
 | `cli-rsync.md` | `telepy rsync`'s progress, `telepy cp`'s for a folder, the tool's name in front |
+| `cli-sftp.md` | `telepy sftp`'s own prompt: when it runs, one sign-in, the terminal and its signals, what differs from `sftp` |
 | `cli-ssh-start.md` | From Enter to the device's prompt: questions asked at once, the line that says where it is connecting |
 | `cli-sign-in.md` | One stored sign-in for every telepy running on the computer: who renews it, signing in or out meanwhile |
 | `cli-picker.md` | The menu: what a command picks from a list when it was left out (a device, a session, a recording, tunnels to tick) |

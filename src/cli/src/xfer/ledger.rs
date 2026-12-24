@@ -14,22 +14,24 @@ use telepy_carrier::Locked;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use super::far::Far;
-use super::paths;
+use super::far::{Far, Open};
+use super::paths::Place;
 
 /// 收拾最多花多久。/ How long putting things right may take.
 const HALT_MAX: Duration = Duration::from_secs(10);
 
 /// 寫到一半的暫存檔。/ A temporary file that is half written.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 enum Half {
-    There { part: String, handle: Option<String> },
+    There { part: String, open: Option<Arc<Open>> },
     Here(PathBuf),
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct State {
     stopping: bool,
+    /// 不等了：還在等結果的不等，能刪的先刪。/ In a hurry: what has no result yet is not waited for.
+    hurried: bool,
     next: u64,
     halves: BTreeMap<u64, Half>,
     /// 送出去了、要等結果的一步；有名字的 = 正在換成正式的檔名。/ A step sent whose result has to be known; one with a name = it is taking its final name.
@@ -40,8 +42,6 @@ struct State {
     spoiled: Vec<String>,
     /// 收不掉的暫存檔。/ Temporary files that could not be removed.
     left: Vec<String>,
-    /// 換了檔名沒有，不知道。/ Whether it took its final name is not known.
-    unsure: Vec<String>,
     files: usize,
     done: usize,
 }
@@ -52,6 +52,8 @@ pub struct Ledger {
     /// 要等結果的又少了一個。/ One less to wait for.
     settled: Notify,
     far: OnceLock<Arc<Far>>,
+    /// 裝置上的暫存檔在訊息裡怎麼寫。/ How messages write the device's temporary files.
+    place: Place,
 }
 
 /// 帳本裡的一筆。/ One entry.
@@ -67,6 +69,17 @@ impl State {
 }
 
 impl Ledger {
+    pub fn at(place: &Place) -> Ledger {
+        Ledger { place: place.clone(), ..Ledger::default() }
+    }
+
+    fn shown(&self, half: &Half) -> String {
+        match half {
+            Half::There { part, .. } => crate::clean::line(&self.place.shown(part)).into_owned(),
+            Half::Here(part) => part.display().to_string(),
+        }
+    }
+
     /// 接通了；停下來時要靠它刪裝置上的暫存檔。/ Connected: a stop removes the device's temporary files through it.
     pub fn connected(&self, far: Arc<Far>) {
         let _ = self.far.set(far);
@@ -95,7 +108,7 @@ impl Ledger {
 
     /// 要在裝置上建立這個暫存檔了：先登記再建立。/ About to make this temporary file on the device: listed first, made after.
     pub async fn half_there(&self, part: &str) -> Key {
-        self.half(Half::There { part: part.to_string(), handle: None }).await
+        self.half(Half::There { part: part.to_string(), open: None }).await
     }
 
     pub async fn half_here(&self, part: PathBuf) -> Key {
@@ -112,9 +125,9 @@ impl Ledger {
     }
 
     /// 打開了；Windows 上要先關掉才刪得掉。/ Open now; on Windows it has to be closed before it can be removed.
-    pub fn opened(&self, key: Key, opened: &str) {
-        if let Some(Half::There { handle, .. }) = self.state.locked().halves.get_mut(&key.0) {
-            *handle = Some(opened.to_string());
+    pub fn opened(&self, key: Key, opened: &Arc<Open>) {
+        if let Some(Half::There { open, .. }) = self.state.locked().halves.get_mut(&key.0) {
+            *open = Some(opened.clone());
         }
     }
 
@@ -162,7 +175,7 @@ impl Ledger {
     pub fn left(&self, key: Key) {
         let mut state = self.state.locked();
         if let Some(half) = state.halves.remove(&key.0) {
-            state.left.push(shown(&half));
+            state.left.push(self.shown(&half));
         }
     }
 
@@ -182,35 +195,44 @@ impl Ledger {
         (state.left.clone(), state.straight.values().cloned().collect())
     }
 
-    /// 停下來：不再開始新的，等正在換檔名的有結果，刪掉兩邊的暫存檔。/ Stop: nothing new begins, what is taking its final name is waited for, the temporary files on both sides go.
-    pub async fn halt(&self) {
-        let until = Instant::now().checked_add(HALT_MAX).unwrap_or_else(Instant::now);
+    /// 停下來：從這一刻起不再開始新的，排著的檔案內容不送了。之後要 [`Ledger::put_right`]。/ Stop: from this moment nothing new begins and file data still waiting is not sent. [`Ledger::put_right`] comes next.
+    pub fn stop(&self) {
         self.state.locked().stopping = true;
-        let far = self.far.get();
-        if let Some(far) = far {
+        if let Some(far) = self.far.get() {
             far.cut_data();
         }
-        while !self.state.locked().settling.is_empty() {
+    }
+
+    /// 等正在換檔名的有結果，刪掉兩邊的暫存檔。/ What is taking its final name is waited for, the temporary files on both sides go.
+    pub async fn put_right(&self) {
+        let until = Instant::now().checked_add(HALT_MAX).unwrap_or_else(Instant::now);
+        let waits = || {
+            let state = self.state.locked();
+            !state.settling.is_empty() && !state.hurried
+        };
+        while waits() {
             if tokio::time::timeout_at(until, self.settled.notified()).await.is_err() {
                 break;
             }
         }
-        let mut halves = {
-            let mut state = self.state.locked();
-            state.unsure = state.settling.values().flatten().cloned().collect();
-            std::mem::take(&mut state.halves)
-        };
+        let halves = self.state.locked().halves.clone();
+        let far = self.far.get();
         let mut removing = FuturesUnordered::new();
-        for (key, half) in &halves {
-            let (key, half) = (*key, half.clone());
+        for (key, half) in halves {
             removing.push(async move { (key, gone(far, half).await) });
         }
+        // 還沒有回答的留在帳上：可能還在，也可能等一下就刪掉了。/ What has no answer yet stays on the books: it may still be there, and may go in a moment.
         while let Ok(Some((key, gone))) = tokio::time::timeout_at(until, removing.next()).await {
-            if gone {
-                halves.remove(&key);
-            }
+            let mut state = self.state.locked();
+            let refused = state.halves.remove(&key).filter(|_| !gone).map(|half| self.shown(&half));
+            state.left.extend(refused);
         }
-        self.state.locked().left.extend(halves.values().map(shown));
+    }
+
+    /// 不等了：[`Ledger::put_right`] 自己在背景做完。/ No more waiting: [`Ledger::put_right`] finishes by itself in the background.
+    pub fn hurry(&self) {
+        self.state.locked().hurried = true;
+        self.settled.notify_one();
     }
 
     /// 停下來之後說的話；每一句都要是真的。/ What is said after a stop; every word of it has to be true.
@@ -218,21 +240,26 @@ impl Ledger {
         let state = self.state.locked();
         let rest = state.files.saturating_sub(state.done);
         let straight: Vec<String> = state.spoiled.iter().chain(state.straight.values()).cloned().collect();
+        // 停下來的時候還沒有結果的那幾個改名。/ The renames that had no result when it stopped.
+        let unsure: Vec<String> = state.settling.values().flatten().cloned().collect();
+        // 沒等它收完、或裝置還沒回答的話，暫存檔可能還在。/ When the putting right was not waited for, or the device has not answered yet, temporary files may still be there.
+        let halves: Vec<String> = state.halves.values().map(|half| self.shown(half)).collect();
         let mut said = if state.files == 0 || (state.done == 0 && state.files > 1) {
             ts!("Stopped. Nothing was copied.").to_string()
         } else if rest == 0 {
             ts!("Stopped. The copy had already finished.").to_string()
         } else if state.files == 1 {
             ts!("Stopped. The file was not copied.").to_string()
-        } else if !straight.is_empty() || !state.unsure.is_empty() {
+        } else if !straight.is_empty() || !unsure.is_empty() {
             tr!("Stopped. {} of {} files were copied.", state.done, state.files)
         } else {
             tr!("Stopped. {} of {} files were copied; the others were not changed.", state.done, state.files)
         };
         for (names, text) in [
             (&straight, ts!("Incomplete, because it had to be written in place:")),
-            (&state.unsure, ts!("May or may not have been replaced:")),
+            (&unsure, ts!("May or may not have been replaced:")),
             (&state.left, ts!("Could not be removed (a temporary file):")),
+            (&halves, ts!("A temporary file may still be there:")),
         ] {
             for name in names {
                 said.push_str(&format!("\n{text} {name}"));
@@ -242,25 +269,15 @@ impl Ledger {
     }
 }
 
-fn shown(half: &Half) -> String {
-    match half {
-        Half::There { part, .. } => crate::clean::line(&paths::shown_far(part)).into_owned(),
-        Half::Here(part) => part.display().to_string(),
-    }
-}
-
 async fn gone(far: Option<&Arc<Far>>, half: Half) -> bool {
     match half {
         Half::Here(part) => match std::fs::remove_file(&part) {
             Ok(()) => true,
             Err(e) => e.kind() == std::io::ErrorKind::NotFound,
         },
-        Half::There { part, handle } => {
+        Half::There { part, open } => {
             let Some(far) = far else { return true };
-            if let Some(handle) = handle {
-                let _ = far.close(&handle).await;
-            }
-            far.remove(&part).await.is_ok()
+            far.discard(open.as_deref(), &part).await.is_ok()
         }
     }
 }

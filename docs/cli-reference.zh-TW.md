@@ -25,7 +25,7 @@
 | `telepy status [<tunnel>]` | 單一通道：健康狀態、對外 IP 與內網位址、上線時間、裝置資訊與警告；帳號問不到時一樣是 `?`／`null` | `tunnels:read` |
 | `telepy ssh [<target>]` | SSH 進裝置；`-N`、`-L`、`-R`、`-D`、`-i`、`--ssh-opt`、`--via`，`--` 後面接指令 | `tunnels:read` + 你的 SSH 金鑰 |
 | `telepy scp [-r] <from>… <to>` | 複製檔案與資料夾，在終端機上顯示一個總進度；遠端寫成 `<tunnel>[@account]:<path>` | `tunnels:read` + 你的 SSH 金鑰 |
-| `telepy sftp [<target>]` | 對裝置開 sftp | `tunnels:read` + 你的 SSH 金鑰 |
+| `telepy sftp [<target>]` | 在提示字元瀏覽裝置上的檔案：`ls`、`cd`、`get`、`put`、`rm` 等 sftp 指令，在終端機上每次複製顯示一個總進度 | `tunnels:read` + 你的 SSH 金鑰 |
 | `telepy rsync [rsync 選項…] <from>… <to>` | 用同一個 ssh 跑 rsync 同步，在終端機上顯示一個總進度；`--identity`、`--ssh-opt`、`--via` 放在 rsync 的選項前面 | `tunnels:read` + 你的 SSH 金鑰 |
 | `telepy forward <target> <host>[:port]` | 把裝置後面的一個 port 開到這台電腦（`ssh -L`）；`--open`、`--local`、`--https` | `tunnels:read` + 你的 SSH 金鑰 |
 | `telepy vpn-service [status\|install\|remove]` | 選用的服務，裝了之後 `telepy vpn` 啟動時不必每次取得管理員權限；`status`（預設）顯示目前裝了什麼、用哪一種 | 不需要 |
@@ -84,6 +84,7 @@
 - 有多個目標時，只要其中一個失敗，`exec` 就以 1 結束。
 - `ssh`、`scp`、`sftp` 以 OpenSSH 的結束碼結束；金鑰檢查在 OpenSSH 之前就擋下時是 1（會印出原因）。
 - `telepy scp` 自己複製時（在終端機上），有東西沒複製成功是 1，連線中斷是 255，按 Ctrl+C 是 130。
+- `telepy sftp` 用自己的提示字元時（在終端機上），離開就是 0，不管裡面的指令成不成功；登不進去或連線中斷是 255。
 - `rsync` 不管有沒有顯示 telepy 的進度，一律以 rsync 自己的結束碼結束（按 Ctrl+C 是 20）。
 - Telepy 不接受這個登入（HTTP 401：token 過期、被撤銷或打錯）時以 3 結束，讓 CI 分得出「該換 token」。
 - Telepy 接受了但不准這個請求（HTTP 403：少了 scope、功能或權限）時以 4 結束。
