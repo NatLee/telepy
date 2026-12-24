@@ -52,11 +52,13 @@ interface Props {
     readOnly: boolean;
     /** 「分享通道」功能關著：只能收回。/ Sharing turned off: removing only. */
     locked: boolean;
+    /** 你自己的存取是哪一筆給的：只能看（`ownGroupShare`）。/ The share your own access comes from: only to look at (`ownGroupShare`). */
+    ownShare: number | null;
     /** 群組分享變了：人員分頁重新整理。/ A group share changed: the people tab refreshes. */
     onChanged: () => void;
 }
 
-export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, locked, onChanged }: Props) {
+export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, locked, ownShare, onChanged }: Props) {
     const { t } = useI18n();
     const user = useAuth().user;
     const { list, busy, share, update, remove, reload } = useGroupShares(tunnelId, isOpen, onChanged);
@@ -139,6 +141,8 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
                 <PageHold pager={pager} className="overflow-hidden rounded-xl ring-1 ring-inset ring-border/80">
                 <ul className="divide-y divide-border/70" data-refresh-list>
                     {pageSlice(list.shares, pager.page, pager.size).map((g) => {
+                        const own = g.id === ownShare;
+                        const canEdit = canAdd && !own;
                         return (
                             <li key={g.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-3">
                                 <div className="flex min-w-0 flex-1 basis-56 items-center gap-3">
@@ -166,14 +170,15 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
                                                 </React.Fragment>
                                             ))}
                                         </span>
-                                        <ShareExpiryControl expiresAt={g.expires_at} editable={canAdd} onChange={(v) => update(g.id, { expires_at: v })} />
+                                        <ShareExpiryControl expiresAt={g.expires_at} editable={canEdit} onChange={(v) => update(g.id, { expires_at: v })} />
+                                        {manage && own && <span className="text-xs text-muted-foreground">{t("share.group.ownManage")}</span>}
                                     </span>
                                 </div>
                                 <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
                                     {g.member_names && <MemberNamesPopover title={t("share.group.membersOf", { name: g.name })} names={g.member_names} disabled={g.member_disabled ?? []} />}
                                     <button
                                         type="button"
-                                        disabled={!canAdd || tunnelUsernames.length === 0}
+                                        disabled={!canEdit || tunnelUsernames.length === 0}
                                         onClick={() => setEditing({ id: g.id, name: g.name, allowedIds: g.allowed_target_usernames.map((a) => a.id) })}
                                         className="flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs text-muted-foreground ring-1 ring-inset ring-border transition-colors enabled:hover:bg-muted enabled:hover:text-foreground disabled:cursor-default"
                                         title={g.allowed_target_usernames.map((a) => a.username).join(", ") || t("share.group.noAccounts")}
@@ -181,12 +186,12 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
                                         <UserCog size={14} aria-hidden />
                                         <span>{t("share.thTargetUsers")}</span>
                                         <span className="tabular-nums text-foreground">{g.allowed_target_usernames.length}</span>
-                                        {canAdd && <Pencil size={12} aria-hidden />}
+                                        {canEdit && <Pencil size={12} aria-hidden />}
                                     </button>
                                     <SelectBox
                                         value={g.permission_type}
                                         onValueChange={(v) => void update(g.id, { permission_type: v as SharePermission })}
-                                        disabled={!canAdd || busy}
+                                        disabled={!canEdit || busy}
                                         aria-label={t("share.thPermission")}
                                         className="h-8 w-28 text-xs"
                                     >
@@ -194,7 +199,8 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
                                             <option key={p} value={p}>{t(PERM_KEY[p])}</option>
                                         ))}
                                     </SelectBox>
-                                    {manage && (
+                                    {manage && own && <span className="hidden size-8 sm:block" aria-hidden="true" />}
+                                    {manage && !own && (
                                         <Button
                                             variant="ghost"
                                             size="icon-sm"

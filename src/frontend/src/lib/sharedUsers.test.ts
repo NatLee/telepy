@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { sharedUserActions, sharedUsersView } from "./sharedUsers.ts";
+import { ownGroupShare, sharedUserActions, sharedUsersView, throughGroup } from "./sharedUsers.ts";
 
 const rows = [
     { username: "alice", permission_type: "admin", allowed_target_usernames: [{ username: "root" }] },
@@ -38,4 +38,18 @@ test("what can be done with a row: a group's is changed on the Groups tab, your 
         ["not known yet who you are", [direct, { me: undefined }], { edit: true, stop: true }],
     ];
     for (const [what, [row, by], may] of cases) assert.deepEqual(sharedUserActions(row, by), { ...nothing, ...may }, what);
+});
+
+test("the group share one's own ADMIN comes from is found, so that nobody takes their own away there", () => {
+    const rows = [{ id: 1 }, { id: 3, via_group: { group_share_id: 40 } }, { id: 4, via_group: { group_share_id: 41 } }, { id: 5, via_group: null }];
+    assert.deepEqual([3, 4, 5, 1, 9, undefined].map((me) => ownGroupShare(rows, me)), [40, 41, null, null, null, null]);
+});
+
+test("a tunnel held only through a group: which one, and whether one can leave it alone", () => {
+    const through = (share_group: string | null, share_group_owner: string | null, is_owner = false) => throughGroup({ is_owner, share_group, share_group_id: share_group ? 7 : null, share_group_owner });
+    assert.deepEqual(through("day-shift", "alice"), { name: "day-shift", leave: { groupId: 7, owner: "alice" } });
+    assert.deepEqual(through("ops", null), { name: "ops", leave: null }, "one admins keep");
+    assert.equal(through(null, null), null, "a share of their own");
+    assert.equal(through("day-shift", "alice", true), null, "the owner");
+    assert.equal(throughGroup({ is_owner: false }), null, "an older server without the fields");
 });

@@ -192,6 +192,7 @@ export const share = {
     "share.group.via": "via {name}",
     "share.group.viaHint": "This access comes from the group {name}. Change it on the Groups tab, or set this person on their own.",
     "share.group.viaHintMine": "You have this tunnel because you are in the group {name}.",
+    "share.group.ownManage": "Your own access comes from this group, so this one is only to look at. The tunnel's owner, or someone else who manages it, can change it.",
     "share.group.leave": "Leave the group",
     "share.group.leaveTitle": "Leave {owner}'s group {name}?",
     "share.group.leaveMessage": "Every tunnel you have only through this group goes, this one included. Shares of your own stay. {owner} can add you again later.",

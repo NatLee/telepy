@@ -23,6 +23,8 @@ import { TunnelModalProps } from "@/types/tunnel";
 import { keepsManaging } from "@/lib/fallback";
 import { useI18n } from "@/lib/i18n";
 import { useFeatures } from "@/hooks/useFeatures";
+import { useAuth } from "@/lib/auth";
+import { ownGroupShare } from "@/lib/sharedUsers";
 import { Callout } from "@/components/ui/callout";
 import { Button } from "@/components/ui/button";
 
@@ -36,6 +38,7 @@ export function ShareModal({ isOpen, onClose, tunnelId, readOnly = false }: Shar
     const { t } = useI18n();
     // 「分享隧道」被管理員關掉：只看得到、取消得了現有的分享。/ Sharing turned off: existing shares can be seen and removed only.
     const canShare = useFeatures().has("tunnels.share");
+    const me = useAuth().user?.id;
     const { state, actions } = useShareModal(tunnelId, isOpen, canShare && !readOnly);
     const {
         sharedUsers,
@@ -157,6 +160,7 @@ export function ShareModal({ isOpen, onClose, tunnelId, readOnly = false }: Shar
                             tunnelUsernames={tunnelUsernames}
                             readOnly={readOnly}
                             locked={!canShare}
+                            ownShare={ownGroupShare(sharedUsers as SharedUserRow[], me)}
                             onChanged={refresh}
                         />
                     </div>

@@ -1,4 +1,6 @@
 import React, { useState } from "react";
+import { UsersRound } from "lucide-react";
+import { LeaveGroupDialog } from "@/components/groups/LeaveGroupButton";
 import { ConfigModal } from "@/components/tunnels/ConfigModal";
 import { ServerScriptModal } from "@/components/tunnels/ServerScriptModal";
 import { ManageUsersModal } from "@/components/tunnels/ManageUsersModal";
@@ -6,10 +8,13 @@ import { ShareModal } from "@/components/tunnels/ShareModal";
 import { RequestAccessDialog } from "@/components/tunnels/AccessRequests";
 import { DeleteTunnelDialog } from "@/components/tunnels/DeleteTunnelDialog";
 import { LeaveRefusedDialog } from "@/components/tunnels/LeaveRefusedDialog";
+import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { Modal } from "@/components/ui/Modal";
 import { Tunnel } from "@/types/tunnel";
 import type { LeaveRefused, TunnelModalsState } from "@/hooks/useTunnelModals";
 import { useI18n } from "@/lib/i18n";
+import { throughGroup } from "@/lib/sharedUsers";
 
 interface TunnelModalsProps {
     modals: TunnelModalsState;
@@ -36,6 +41,11 @@ export function TunnelModals({ modals, tunnels, fetchData, onDeleted, handleLeav
     } = modals;
     const [refused, setRefused] = useState<LeaveRefused | null>(null);
     const leave = async (tunnelId: number, name: string) => setRefused(await handleLeaveTunnel(tunnelId, name));
+    // 要離開的通道是群組給的：沒有自己的分享可以結束，要離開的是那個群組。/ The tunnel to leave comes from a group: there is no
+    // share of their own to end, it is the group they would leave.
+    const leaving = tunnels.find((x) => x.id === leaveConfirm.tunnelId);
+    const through = leaving ? throughGroup(leaving) : null;
+    const closeLeave = () => setLeaveConfirm({ ...leaveConfirm, isOpen: false });
 
     return (
         <>
@@ -89,24 +99,41 @@ export function TunnelModals({ modals, tunnels, fetchData, onDeleted, handleLeav
                 onClose={() => setDeleteConfirm({ ...deleteConfirm, isOpen: false })}
                 onDeleted={onDeleted ?? fetchData}
             />
-            <ConfirmDialog
-                isOpen={leaveConfirm.isOpen}
-                onClose={() => setLeaveConfirm({ isOpen: false, tunnelId: null, name: "" })}
-                onConfirm={() => {
-                    if (leaveConfirm.tunnelId && leaveConfirm.name) {
-                        void leave(leaveConfirm.tunnelId, leaveConfirm.name);
+            {through?.leave ? (
+                <LeaveGroupDialog isOpen={leaveConfirm.isOpen} onClose={closeLeave} {...through.leave} name={through.name} onLeft={fetchData} />
+            ) : through ? (
+                <Modal
+                    isOpen={leaveConfirm.isOpen}
+                    onClose={closeLeave}
+                    title={t("tunnels.leaveTitle")}
+                    description={t("tunnels.leaveViaGroup", { name: through.name })}
+                    icon={<UsersRound />}
+                    size="md"
+                    footer={
+                        <Button type="button" variant="outline" onClick={closeLeave}>
+                            {t("common.close")}
+                        </Button>
                     }
-                    setLeaveConfirm({ isOpen: false, tunnelId: null, name: "" });
-                }}
-                title={t("tunnels.leaveTitle")}
-                message={
-                    <span>
-                        {tn("tunnels.leaveMessage", { name: <strong>{leaveConfirm.name}</strong> })}
-                    </span>
-                }
-                confirmText={t("tunnels.leave")}
-                isDestructive={true}
-            />
+                />
+            ) : (
+                <ConfirmDialog
+                    isOpen={leaveConfirm.isOpen}
+                    onClose={closeLeave}
+                    onConfirm={() => {
+                        if (leaveConfirm.tunnelId && leaveConfirm.name) {
+                            void leave(leaveConfirm.tunnelId, leaveConfirm.name);
+                        }
+                    }}
+                    title={t("tunnels.leaveTitle")}
+                    message={
+                        <span>
+                            {tn("tunnels.leaveMessage", { name: <strong>{leaveConfirm.name}</strong> })}
+                        </span>
+                    }
+                    confirmText={t("tunnels.leave")}
+                    isDestructive={true}
+                />
+            )}
             {refused && (
                 <LeaveRefusedDialog
                     refused={refused}

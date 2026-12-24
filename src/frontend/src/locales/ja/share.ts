@@ -193,6 +193,7 @@ export const share: Record<keyof typeof source, string> = {
     "share.group.via": "{name} 経由",
     "share.group.viaHint": "このアクセスはグループ {name} から来ています。グループタブで変更するか、この人を個別に設定してください。",
     "share.group.viaHintMine": "グループ {name} のメンバーなので、このトンネルを使えます。",
+    "share.group.ownManage": "あなた自身のアクセスはこのグループから来ているので、ここは見るだけです。変更はトンネルのオーナーか、ほかに管理できる人に頼んでください。",
     "share.group.leave": "グループを抜ける",
     "share.group.leaveTitle": "{owner} さんのグループ「{name}」を抜けますか？",
     "share.group.leaveMessage": "このグループ経由だけで使えているトンネル（このトンネルを含む）はすべて使えなくなります。自分の共有はそのままです。{owner} さんはあとでまた追加できます。",

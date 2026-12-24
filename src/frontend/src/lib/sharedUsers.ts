@@ -40,6 +40,30 @@ export function sharedUserActions(row: { id: number; via_group?: unknown }, by: 
     return { mine, edit: may && !by.locked && !viaGroup, makeOwn: may && !by.locked && viaGroup, stop: may && !viaGroup };
 }
 
+/**
+ * 你自己的存取是哪一筆群組分享給的（null = 不是群組給的）。那一筆跟自己那一列一樣只能看：把它改小或收回，自己就管不了這條
+ * 通道，也改不回來。
+ * The group share your own access comes from (null = not from a group). Like your own row it is only to look at: lower or stop
+ * it and you no longer manage the tunnel, nor can you change it back.
+ */
+export function ownGroupShare(rows: { id: number; via_group?: { group_share_id: number } | null }[], me?: number): number | null {
+    return rows.find((row) => row.id === me)?.via_group?.group_share_id ?? null;
+}
+
+/** 只經由群組拿到的通道：是哪個群組。/ A tunnel held only through a group: which one. */
+export interface ThroughGroup {
+    name: string;
+    /** 別人建立的群組可以自己退出；管理員維護的不行（null）。/ A group somebody made can be left by oneself; one admins keep can't (null). */
+    leave: { groupId: number; owner: string } | null;
+}
+
+/** null = 自己的分享、或自己就是擁有者。/ null = a share of your own, or you are the owner. */
+export function throughGroup(tunnel: { is_owner: boolean; share_group?: string | null; share_group_id?: number | null; share_group_owner?: string | null }): ThroughGroup | null {
+    const { share_group: name, share_group_id: groupId, share_group_owner: owner } = tunnel;
+    if (tunnel.is_owner || !name) return null;
+    return { name, leave: owner && groupId != null ? { groupId, owner } : null };
+}
+
 /** 這麼多人以上才有搜尋與分類。/ Search and buckets from this many people on. */
 export const SHARED_CONTROLS_FROM = 7;
 

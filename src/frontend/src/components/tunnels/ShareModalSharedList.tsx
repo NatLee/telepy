@@ -172,7 +172,7 @@ export function ShareModalSharedList({
                                             type="button"
                                             onClick={onGroups}
                                             className="inline-flex items-center gap-1 text-xs text-info hover:underline"
-                                            title={t("share.group.viaHint", { name: via.name })}
+                                            title={t(can.mine ? "share.group.viaHintMine" : "share.group.viaHint", { name: via.name })}
                                         >
                                             <Users size={12} aria-hidden /> {t("share.group.via", { name: via.name })}
                                         </button>

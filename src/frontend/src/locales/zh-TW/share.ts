@@ -193,6 +193,7 @@ export const share: Record<keyof typeof source, string> = {
     "share.group.via": "經由 {name}",
     "share.group.viaHint": "這個存取來自群組 {name}。到「群組」分頁修改，或單獨設定這個人。",
     "share.group.viaHintMine": "你在群組 {name} 裡，所以拿到這條通道。",
+    "share.group.ownManage": "你自己的存取就是這個群組給的，所以這一筆只能看。要改的話，請通道的擁有者，或其他能管理它的人。",
     "share.group.leave": "退出群組",
     "share.group.leaveTitle": "要退出 {owner} 的群組「{name}」嗎？",
     "share.group.leaveMessage": "只經由這個群組拿到的通道（包括這一條）都會收回，你自己的分享不受影響。{owner} 之後還是可以再把你加回去。",
