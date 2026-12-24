@@ -112,7 +112,12 @@ def press(url, after):
     pressed = time.time()
     came_up = pressed - console.began
     console.pty.write("\x03")
-    console.wait(ENDED)
+    answered = None
+    while ENDED not in console.text() and time.time() < pressed + 60:
+        if answered is None and ("Stopping" in console.text() or "VPN down." in console.text()):
+            answered = time.time() - pressed
+        time.sleep(0.01)
+    console.wait(ENDED, 0)
     took, text, still = time.time() - pressed, console.text(), left()
     *lines, code = [line.strip() for line in text.split(ENDED)[0].splitlines() if line.strip()]
     code = int(code) & 0xFFFFFFFF
@@ -121,12 +126,13 @@ def press(url, after):
     wrong = [f"left behind: {still}"] if still else []
     if kind != "early":
         wrong += [f"exit {code}"] if code else []
-        wrong += [] if lines[-1] == "VPN down." else ["the last line is not VPN down."]
-        wrong += [f"says {bad!r}" for bad in ("telepy:", "error", "adding the route", "did not take", "no default route", "could not") if bad in text]
-    print(f"{'after it is up' if after is None else f'{after * 1000:5.0f} ms'}  {kind:10}  exit {code}  ended in {took * 1000:5.0f} ms  {'; '.join(wrong) or 'ok'}", flush=True)
+        wrong += [] if lines[-1].endswith(" VPN down.") else ["the last line is not VPN down."]
+        wrong += [f"says {bad!r}" for bad in ("✗", "adding the route", "did not take", "no default route", "could not") if bad in text]
+    went_on = kind == "setting up" and "VPN up" in text
+    print(f"{'once up' if after is None else f'{after * 1000:4.0f} ms'}  {kind:10}  exit {code}  answered {'-' if answered is None else f'{answered * 1000:.0f} ms'}  ended {took * 1000:.0f} ms  {'came up all the same  ' if went_on else ''}{'; '.join(wrong) or 'ok'}", flush=True)
     if wrong:
         print(f"--- the screen at the press\n{seen}\n--- at the end\n{text}\n---", flush=True)
-    return kind, not wrong, came_up
+    return kind, not wrong, came_up, went_on
 
 
 def main():
@@ -139,9 +145,13 @@ def main():
     last = results[-1][2]
     print(f"up after {last * 1000:.0f} ms", flush=True)
     results += [press(url, i * STEP) for i in range(int((last + 0.6) / STEP) + 1)]
-    kinds = [kind for kind, _, _ in results]
-    print(f"{len(results)} rounds: {', '.join(f'{kinds.count(k)} {k}' for k in ('early', 'setting up', 'up'))}; {sum(not ok for _, ok, _ in results)} wrong", flush=True)
-    assert all(ok for _, ok, _ in results), "see the lines above"
+    kinds, wrong, went_on = [r[0] for r in results], sum(not r[1] for r in results), sum(r[3] for r in results)
+    print(f"{len(results)} rounds: {', '.join(f'{kinds.count(k)} {k}' for k in ('early', 'setting up', 'up'))}; {wrong} wrong, {went_on} came up all the same", flush=True)
+    assert not wrong, "see the lines above"
+    # 按下去那一刻剛好設定完、畫面還沒畫出來的，照樣會有「VPN up」：每輪差 120 毫秒，最多一兩輪。以前是全部。
+    # A press at the very moment the set-up ends, before the screen shows it, still gets its "VPN up": with 120 ms between
+    # the rounds that is one or two of them. It used to be all.
+    assert went_on <= 2, f"{went_on} presses during the set-up did not stop it"
     # 沒有幾輪真的按在設定途中，就什麼也沒證明。/ Without a few rounds pressed during the set-up, nothing is proved.
     assert kinds.count("setting up") >= 5, f"only {kinds.count('setting up')} presses met the set-up"
 
