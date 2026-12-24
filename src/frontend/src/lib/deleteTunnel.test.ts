@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { DELETE_STEPS, deletePlan, deleteQuery, deleteSteps, deleteVerdict, deviceStateChanged, flowStates, onlyWatching, planDiffers, stepLine, unseenDevice, waitingOnDevice, type DeleteStepEvent } from "./deleteTunnel.ts";
+import { DELETE_STEPS, deletePlan, deleteQuery, deleteSteps, deleteVerdict, deviceStateChanged, flowStates, onlyWatching, planDiffers, reportBeforeWatch, stepLine, unseenDevice, verdictSoFar, waitingOnDevice, type DeleteStepEvent } from "./deleteTunnel.ts";
 import { NOTIFICATION_ACTIONS } from "../types/notification.ts";
 import { activeNumber, countdown, stepViews } from "./progressSteps.ts";
 
@@ -99,6 +99,31 @@ test("the verdict follows the worst step", () => {
     // the keys Telepy installed for people: with some left the verdict is still a warning and says how many.
     assert.deepEqual(deleteVerdict(deleteSteps(false, true, [], "done"), { left: true, keys: 2 }), { tone: "warning", key: "deleteTunnel.verdict.leftKeys", vars: { count: 2 } });
     assert.equal(deleteVerdict(deleteSteps(false, true, [], "done"), { left: false, keys: 2 }).key, "deleteTunnel.verdict.offline");
+});
+
+test("what is left to do by hand is known before the device is watched, for whoever does not stay", () => {
+    // 伺服器在開始看的那一刻先說一次報告。/ The server tells the report the moment the watch begins.
+    const report = { deleted: true, keys_left: 1 };
+    assert.deepEqual(reportBeforeWatch({ step: "watch", state: "active", secs: 11, report }), report);
+    for (const msg of [{ step: "watch", state: "active", secs: 11 }, { step: "watch", state: "done", report }, { step: "keys", state: "active", report }, { step: "watch", state: "active", report: "x" }, { step: "watch", state: "active", report: null }]) {
+        assert.equal(reportBeforeWatch(msg), null, JSON.stringify(msg));
+    }
+    // 還在看的時候只說已經確定的事：警告不會變好，「全部清乾淨」還不能說。/ While it is watched only what is certain is
+    // said: a warning cannot get better, and "all cleaned up" cannot be said yet.
+    const ended = [ev("service", "done", { found: 2 }), ev("stop", "done"), ev("telepy", "done"), ev("disconnect", "done"), ev("watch", "active", { secs: 11 })];
+    const watching = (keys: DeleteStepEvent) => deleteSteps(true, true, [keys, ...ended], "running");
+    assert.equal(verdictSoFar(watching(ev("keys", "done"))), null);
+    assert.deepEqual(verdictSoFar(watching(ev("keys", "warn", { failed: 1, keys_left: 2 }))), { tone: "warning", key: "deleteTunnel.verdict.keysLeft" });
+    assert.deepEqual(verdictSoFar(watching(ev("keys", "skipped", { reason: "forced" }))), { tone: "warning", key: "deleteTunnel.verdict.forced" });
+    // 看到一半請求斷了：那一步被標成失敗，但沒有人看到裝置又來。/ The request was lost during the watch: the step is
+    // marked failed, yet nobody saw the device come back.
+    const lost = (keys: DeleteStepEvent) => deleteSteps(true, true, [keys, ...ended], "failed");
+    assert.equal(lost(ev("keys", "done")).find((v) => v.id === "watch")?.state, "failed");
+    assert.equal(verdictSoFar(lost(ev("keys", "done"))), null);
+    assert.deepEqual(verdictSoFar(lost(ev("keys", "warn", { failed: 1, keys_left: 2 }))), { tone: "warning", key: "deleteTunnel.verdict.keysLeft" });
+    // 做完之後就是原本的結論。/ Once finished it is the verdict itself.
+    const done = deleteSteps(true, true, [ev("keys", "done"), ...ended.slice(0, 4), ev("watch", "done")], "done");
+    assert.deepEqual(verdictSoFar(done), deleteVerdict(done));
 });
 
 test("the service and the keys run side by side; once deleted, only the device is watched and nobody has to stay", () => {

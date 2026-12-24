@@ -471,7 +471,7 @@ async fn a_delete_tells_its_steps_and_a_device_that_tries_again() {
     let header = |name: &str| res.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
     assert_eq!((header("content-type").as_str(), header("x-accel-buffering").as_str()), ("text/event-stream", "no"));
     let (mut body, mut text, mut steps, mut result) = (res.into_body(), String::new(), Vec::new(), Value::Null);
-    let mut again = None;
+    let (mut again, mut so_far) = (None, Value::Null);
     while let Some(frame) = tokio::time::timeout(Duration::from_secs(60), body.frame()).await.expect("something always comes") {
         text.push_str(std::str::from_utf8(&frame.unwrap().into_data().unwrap()).unwrap());
         while let Some((event, rest)) = text.split_once("\n\n").map(|(e, r)| (e.to_string(), r.to_string())) {
@@ -483,6 +483,7 @@ async fn a_delete_tells_its_steps_and_a_device_that_tries_again() {
                     if (step["step"].as_str(), step["state"].as_str()) == (Some("watch"), Some("active")) {
                         assert!(db::tunnels::by_id(&lab.app.state.db, id).await.unwrap().is_none(), "deleted before it is watched");
                         assert!((1..=13).contains(&step["secs"].as_u64().unwrap()), "{step}");
+                        so_far = step["report"].clone();
                         // 裝置上還有東西把它啟動起來。/ Something on the device starts it again.
                         let ssh = tokio::process::Command::new("ssh")
                             .args(["-NT", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"])
@@ -506,6 +507,13 @@ async fn a_delete_tells_its_steps_and_a_device_that_tries_again() {
     assert_eq!((result["status"].as_i64(), result["body"]["deleted"].as_bool(), result["body"]["service"]["came_back"].as_bool()), (Some(200), Some(true), Some(true)), "{result}");
     let ends: std::collections::BTreeSet<_> = of(&steps).into_iter().filter(|(_, state)| state != "active").collect();
     assert_eq!(ends, ended(&result["body"]).into_iter().collect(), "each end was told once it happened: {steps:?}");
+    // 開始看之前就說了報告，只差它有沒有又來：不等的人也看得到要自己動手的事。/ The report was told before the watch
+    // began, all but whether the device comes back: someone who does not wait still sees what is left to do by hand.
+    let mut all_but_the_watch = result["body"].clone();
+    all_but_the_watch["service"]["came_back"] = json!(false);
+    all_but_the_watch["steps"].as_array_mut().unwrap().retain(|s| s["step"] != "watch");
+    assert_eq!(so_far, all_but_the_watch);
+    assert!(steps.iter().all(|s| s["report"].is_null() || s["step"] == "watch"), "only the watch carries it: {steps:?}");
 }
 
 /// 裝置上有個程式一直不回（容器引擎還在啟動之類），前面的代理又先放棄了請求：刪除照樣在伺服器上做完並通知；

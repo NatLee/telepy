@@ -272,6 +272,10 @@ struct Live {
     /// is not printed first (the question says more).
     asks: bool,
     reached: std::sync::Arc<std::sync::Mutex<Reached>>,
+    /// 開始看裝置會不會又來之前，伺服器說的報告（只差那一件事）：不等的人靠它知道還有什麼要自己動手。舊的伺服器不說。
+    /// The report the server tells before it watches whether the device comes back (all but that): whoever does not
+    /// wait learns from it what is left to do by hand. An older server tells none.
+    so_far: std::sync::Arc<std::sync::Mutex<Option<Value>>>,
 }
 
 impl Live {
@@ -280,7 +284,8 @@ impl Live {
     /// rather than let anyone think it was cancelled.
     fn start(name: &str, raw: &str, quiet: bool, asks: bool) -> Live {
         let reached = std::sync::Arc::new(std::sync::Mutex::new(if asks { Reached::Looking } else { Reached::UnderWay }));
-        let (now, who, raw) = (reached.clone(), name.to_string(), raw.to_string());
+        let so_far = std::sync::Arc::new(std::sync::Mutex::new(None::<Value>));
+        let (now, known, who, raw) = (reached.clone(), so_far.clone(), name.to_string(), raw.to_string());
         crate::signals::watch(move |stop| {
             let reached = *now.locked();
             // 在同一把鎖裡說完就結束：轉圈那一行不會又畫回來。/ Said and ended under one lock: the turning line is not drawn again.
@@ -288,6 +293,9 @@ impl Live {
                 match reached {
                     Reached::Gone => {
                         ui::say(ui::Mark::Off, &tr!("Not waiting: {who} is deleted. Whether its device keeps trying to connect was not checked."));
+                        if let (Some(report), false) = (known.locked().as_ref(), quiet) {
+                            left_by_hand(report);
+                        }
                         // 要做的做完了，只是不等確認。/ What was asked for is done; only the check was not waited for.
                         if stop == crate::signals::Stop::CtrlC && !quiet {
                             std::process::exit(0);
@@ -310,7 +318,7 @@ impl Live {
                 crate::signals::leave(crate::signals::Why::Signal(stop));
             });
         });
-        Live { line: Self::turning(name, quiet), name: name.to_string(), quiet, active: Vec::new(), printed: Vec::new(), asks, reached }
+        Live { line: Self::turning(name, quiet), name: name.to_string(), quiet, active: Vec::new(), printed: Vec::new(), asks, reached, so_far }
     }
 
     /// 轉圈的那一行，還沒有哪一步在做。/ The turning line, before any step is being taken.
@@ -343,6 +351,9 @@ impl Live {
             }
         }
         let (id, state) = (s(st, "step").to_string(), s(st, "state"));
+        if st.at("report").is_object() {
+            *self.so_far.locked() = Some(st.at("report").clone());
+        }
         self.active.retain(|a| *a != id);
         if state == "active" {
             self.active.push(id.clone());
@@ -540,13 +551,19 @@ pub(crate) fn rm_cmd(mut api: Api, a: RmArgs) -> Result<i32> {
     if report.at("service").at("came_back").as_bool() == Some(true) {
         ui::hint(ts!("Something on the device still starts this tunnel. It can't get in any more; to end it, look there for a service, a crontab line or a container that runs it."));
     }
+    left_by_hand(&report);
+    Ok(0)
+}
+
+/// 報告裡要人自己動手的事。看裝置會不會又來之前就知道了，所以不等的人（Ctrl+C）也聽得到。/ What the report leaves to do by
+/// hand. It is known before the device is watched for coming back, so whoever does not wait (Ctrl+C) hears it too.
+fn left_by_hand(report: &Value) {
     let left = report.at("keys_left").as_i64().unwrap_or(0);
     if left > 0 {
         // `keys_left` = Telepy 裝過、還留在裝置上的金鑰（離線、失敗或選擇保留）。/ `keys_left`: keys Telepy
         // installed that are still on the device (offline, a failure, or kept on purpose).
         ui::say(ui::Mark::Off, &if left == 1 { tr!("{left} key Telepy installed is still on the device: remove it from authorized_keys there by hand.") } else { tr!("{left} keys Telepy installed are still on the device: remove them from authorized_keys there by hand.") });
     }
-    Ok(0)
 }
 
 /// Telepy 看裝置時斷了、停下來沒有刪：哪些帳號、斷在哪。別的錯誤 = None。純函式。/ Telepy stopped without deleting because
