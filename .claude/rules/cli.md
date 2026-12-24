@@ -42,7 +42,7 @@ The larger parts of this area are in files of their own, each loaded with the fi
 | `cli-rsync.md` | `telepy rsync`'s progress, `telepy cp`'s for a folder, the tool's name in front |
 | `cli-sftp.md` | `telepy sftp`'s own prompt: when it runs, one sign-in, the terminal and its signals, what differs from `sftp` |
 | `cli-ssh-start.md` | From Enter to the device's prompt: questions asked at once, the line that says where it is connecting |
-| `cli-sign-in.md` | One stored sign-in for every telepy running on the computer: who renews it, signing in or out meanwhile |
+| `cli-sign-in.md` | One stored sign-in for every telepy running on the computer: who renews it, signing in or out meanwhile; a command offering to sign in before it starts |
 | `cli-picker.md` | The menu: what a command picks from a list when it was left out (a device, a session, a recording, tunnels to tick) |
 
 Kept by every file here: a new sentence for people goes through `tr!` / `ts!` with its zh-TW and ja (`cli-lang.md`; `cargo test --lib lang::` says what is missing); when adding output, colour only status words / marks, never data a script might parse (`cli-pipes-colour.md`).

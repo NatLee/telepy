@@ -6,6 +6,7 @@
 //!
 //! - `login.rs`：登入、登出、`whoami`、通道 token 的身分 / sign-in, sign-out, `whoami`, tunnel-token identity
 //! - `address.rs`：沒寫伺服器網址時在終端機上問 / the server's address, asked for on the terminal when left out
+//! - `door.rs`：要登入的指令開 API 的地方；沒登入就當場問 / where a command that needs a sign-in opens the API; not signed in, it offers to
 //! - `tunnels.rs`：通道清單、名稱解析、`ls`、`status` / the tunnel list, name resolution, `ls`, `status`
 //! - `choose.rs`：沒填通道（或帳號）時的選單 / the menu when the tunnel (or account) was left out
 //! - `ssh.rs`：寫 `ssh -F` 檔、`ssh` / `scp` / `rsync` / `forward` / `sftp` / writing the `ssh -F` file and those commands
@@ -26,6 +27,7 @@ pub(crate) mod choose;
 mod config;
 mod cp;
 mod doctor;
+pub(crate) mod door;
 mod exec;
 mod join;
 mod join_here;

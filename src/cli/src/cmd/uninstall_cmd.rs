@@ -224,7 +224,7 @@ fn dir_writable(dir: &std::path::Path) -> bool {
 }
 
 /// 把終端機上已經按了、還沒人讀的鍵丟掉（stdin 是終端機時才叫）。/ Throw away the keys pressed on the terminal and not read yet (called only when stdin is one).
-fn forget_typed() {
+pub(crate) fn forget_typed() {
     #[cfg(unix)]
     // SAFETY: a plain call on this process's own stdin.
     unsafe {
