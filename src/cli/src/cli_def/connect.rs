@@ -91,6 +91,12 @@ pub struct SshArgs {
     /// Only forward ports, no shell (like ssh -N); Ctrl+C stops it
     #[arg(short = 'N')]
     pub no_shell: bool,
+    /// Sign in to the device again instead of using the connection kept from the last time
+    ///
+    /// After a shell is left, its signed-in connection stays for 5 minutes (TELEPY_SSH_KEEP: minutes, 0 = never), and the
+    /// next `telepy ssh` to that device uses it. Not on Windows.
+    #[arg(long)]
+    pub new: bool,
     /// Command to run instead of a shell (after --)
     #[arg(index = 2, last = true)]
     pub command: Vec<String>,

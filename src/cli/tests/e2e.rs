@@ -124,6 +124,8 @@ fn telepy_command(home: &Path, args: &[&str], envs: &[(&str, &str)]) -> std::pro
     c.args(args)
         .env_remove("TELEPY_URL")
         .env_remove("TELEPY_TOKEN")
+        // 連線留不留，只有說要留的測試才留：別的測試不該在背景留下 ssh。/ Connections are kept only by the test that says so: no other test should leave an ssh behind.
+        .env("TELEPY_SSH_KEEP", "0")
         .envs(envs.iter().copied())
         .env_remove("TELEPY_SSH_VIA")
         .env_remove("TELEPY_SSH_FALLBACK")
@@ -899,6 +901,97 @@ async fn two_devices_at_the_same_time() {
     let files = std::fs::read_dir(h.join("ssh")).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "conf"));
     let configs: Vec<_> = files.map(|e| std::fs::read_to_string(e.path()).unwrap()).collect();
     assert!(configs.len() == 2 && configs.iter().all(|c| !c.contains("accept-new")), "{configs:?}");
+}
+
+/// 留著的連線，用真的 ssh 經真的伺服器與閘道：第二次不再登入裝置；登出之後沒有留著的，而開著的視窗照常用；被取消分享的人，
+/// 留著的那條跟其他連線一樣被切斷。
+/// The kept connection with the real ssh through the real server and gateway: the second shell signs in to the device
+/// no more; after signing out none is kept while an open window goes on; and for someone whose share was taken away the
+/// kept one is cut like any other connection.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shell_is_back_in_without_signing_in_again() {
+    let Some(lab) = Lab::start().await else { return };
+    // 帳號用跑測試的這個人的名字：裝置上的 `id -G <帳號>` 才查得到，群組才比得出來。
+    // The account is named after whoever runs the test, so that `id -G <account>` on the device finds it and the groups can be compared.
+    let me = String::from_utf8_lossy(&std::process::Command::new("id").arg("-un").output().unwrap().stdout).trim().to_string();
+    let (alice, bob) = (lab.user("alice").await, lab.user("bob").await);
+    let m = lab.machine_with("box", &[(&me, &[&lab.service, &alice.key, &bob.key])], MachineOpts { shell: true, login_shell: Some("/bin/sh"), ..Default::default() }).await;
+    m.account_home(&me);
+    let dev = lab.device(&alice, "box", &m).await;
+    let account = lab.username(&alice, &dev, &me).await;
+    lab.share(&alice, &dev, &bob, "edit", &[account]).await;
+    let base = lab.ws_base().await.replace("ws://", "http://");
+    let expires = chrono_like((std::time::SystemTime::now() + std::time::Duration::from_secs(86_400)).duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
+    let mut homes = Vec::new();
+    for person in [&alice, &bob] {
+        let r = lab.app.post("/api/auth/tokens", Some(&person.token), json!({"name": "laptop", "scopes": ["tunnels:read", "ssh:exec"], "expires_at": expires})).await;
+        assert_eq!(r.status.as_u16(), 201, "{}", r.text);
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(telepy(home.path(), &["login", &base, "--token", r.json["secret"].as_str().unwrap()]).await.code, 0);
+        homes.push(home);
+    }
+    // Telepy 登入過，才有這台的主機金鑰可以釘。/ Once Telepy has logged in there is a host key to pin.
+    let o = telepy(homes[0].path(), &["exec", "box", "--", "true"]).await;
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    let shell = |home: &Path, key: &Path| {
+        let command = telepy_command(home, &["ssh", "box", "-i", key.to_str().unwrap()], &[("TERM", "xterm-256color"), ("TELEPY_SSH_KEEP", "5")]);
+        let mut screen = rig::Terminal::open(rig::around(&command), rig::window(100, 24));
+        // 金鑰是實驗室直接放上裝置的，Telepy 的清單上沒有：第一次會問要不要放上去，答「不用，照連」，之後不再問。
+        // The lab put the key on the device itself, and Telepy's list doesn't have it: the first run asks whether to put it there, "no, try anyway" is the answer, and it is not asked again.
+        screen.wait_until("a question or a prompt", |text| text.contains("[Y/n]") || text.contains("$ "));
+        if !screen.text().contains("$ ") {
+            screen.press("n\r");
+            screen.wait_for("$ ");
+        }
+        screen
+    };
+    let kept = |home: &Path| std::fs::read_dir(home.join("ssh")).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("k-") && e.path().extension().is_none()).count();
+    let leave = |mut screen: rig::Terminal, word: &str| {
+        screen.press(&format!("echo {word}-$((40+2))\n"));
+        screen.wait_for(&format!("{word}-42"));
+        screen.press("exit\n");
+        // 結束碼不看：實驗室的裝置對有終端機的 shell 不回結束狀態，不留連線時 ssh 也是回 255。
+        // The exit code is not looked at: the lab's device sends no exit status for a shell with a terminal, and ssh returns 255 without a kept connection too.
+        rig::strip(&screen.end().1)
+    };
+    let (h, key) = (homes[0].path(), alice.key.path.as_path());
+    tokio::task::block_in_place(|| {
+        let said = leave(shell(h, key), "one");
+        assert!(said.contains(&format!("Connecting to box as {me}\r\n")) && said.contains("Shared connection to box closed."), "{said:?}");
+        assert_eq!((m.login_count(&me, &alice.key), kept(h)), (1, 1), "one sign-in, and it is kept");
+        let said = leave(shell(h, key), "two");
+        assert!(said.contains(&format!("Connecting to box as {me} (signed in ")) && !said.contains("--new"), "{said:?}");
+        assert_eq!((m.login_count(&me, &alice.key), kept(h)), (1, 1), "the second shell did not sign in again");
+    });
+    // 開著一個視窗時登出：留著的沒有了，視窗照常。/ Signing out with a window open: none is kept any more, and the window goes on.
+    let open = tokio::task::block_in_place(|| shell(h, key));
+    assert_eq!(telepy(h, &["logout"]).await.code, 0);
+    assert_eq!(kept(h), 0, "signing out ends what was kept");
+    tokio::task::block_in_place(|| {
+        let said = leave(open, "three");
+        assert!(said.contains("three-42"), "{said:?}");
+    });
+    assert_eq!(m.login_count(&me, &alice.key), 1);
+    // 被分享的人留了一條；取消分享，那一條就被切斷，之後也連不進去。/ A sharee keeps one; the share is taken away, that one is cut, and there is no way in afterwards.
+    let (h, key) = (homes[1].path(), bob.key.path.as_path());
+    tokio::task::block_in_place(|| {
+        leave(shell(h, key), "four");
+    });
+    assert_eq!((m.login_count(&me, &bob.key), kept(h)), (1, 1));
+    let r = lab.app.delete(&format!("/tunnels/unshare/{}/{}", dev.tunnel_id, bob.id), Some(&alice.token)).await;
+    assert!(r.status.is_success(), "{}", r.text);
+    let mut gone = false;
+    for _ in 0..200 {
+        gone = kept(h) == 0;
+        if gone {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(gone, "the kept connection ends when the share does");
+    let o = telepy_env(h, &["ssh", "box", "-i", key.to_str().unwrap(), "--", "true"], &[("TELEPY_SSH_KEEP", "5"), ("TELEPY_NO_KEY_CHECK", "1")]).await;
+    assert!(o.code != 0 && m.login_count(&me, &bob.key) == 1, "{} {}", o.code, o.stderr);
 }
 
 /// rsync 經 Telepy：系統的 rsync 用 telepy 產生的 ssh（`-e`），裝置上跑真的 `rsync --server`（lab 的串流 exec）；

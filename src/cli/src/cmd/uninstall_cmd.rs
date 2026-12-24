@@ -398,7 +398,9 @@ pub(crate) fn uninstall_cmd(a: UninstallArgs) -> Result<i32> {
         std::fs::write(file, uninstall::without_completion_lines(&text, &known))?;
         ui::say(ui::Mark::Ok, &tr!("Removed the completion line from {file} (the old file is {file}.telepy.bak).", file = tilde(file)));
     }
-    // 5. 設定與工作檔。/ Settings and working files.
+    // 5. 設定與工作檔；留著的連線先收掉，不然它們會留到時間到。/ Settings and working files; kept connections are ended first, or they would stay until their time is up.
+    #[cfg(unix)]
+    super::ssh_keep::stop_all();
     for d in [&f.ssh_dir, &f.config_dir].into_iter().flatten() {
         std::fs::remove_dir_all(d).with_context(|| tr!("remove {}", d.display()))?;
     }

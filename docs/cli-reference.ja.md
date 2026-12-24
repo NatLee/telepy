@@ -23,7 +23,7 @@
 | `telepy admin users` | 管理者向け：アカウント一覧（`--pending`：承認待ちの申請、`--json`）、`create <名前>`（`--email`、`--admin`、`--role`、`--group`、`--google`、`--temporary-password`、`--expires`）、`reset-password <名前>`（`--temporary`、`--keep-sign-ins`）、`approve <名前>`、`decline <名前>`（`--reason`）。`telepy login` のみ、変更のたびにコードが必要 | — |
 | `telepy ls` | トンネルとヘルス、遅延、アカウント、ラベル、グループ（`?` は今回読み取れなかったもの。`--json` では `null`）。`--label`、`--group`、`--online`、`--json` | `tunnels:read` |
 | `telepy status [<tunnel>]` | 1 つのトンネル：ヘルス、グローバル IP と LAN のアドレス、稼働時間、デバイス情報と警告。読み取れなかったアカウントは、ここでも `?` / `null` | `tunnels:read` |
-| `telepy ssh [<target>]` | デバイスに SSH。`-N`、`-L`、`-R`、`-D`、`-i`、`--ssh-opt`、`--via`、`--` のあとにコマンド | `tunnels:read` + 自分の SSH 鍵 |
+| `telepy ssh [<target>]` | デバイスに SSH。`-N`、`-L`、`-R`、`-D`、`-i`、`--ssh-opt`、`--via`、`--new`（残っている接続を使わずログインし直す）、`--` のあとにコマンド | `tunnels:read` + 自分の SSH 鍵 |
 | `telepy scp [-r] <from>… <to>` | ファイルとフォルダーをコピー（ターミナルでは全体の進み具合を表示）。リモート側は `<tunnel>[@account]:<path>` | `tunnels:read` + 自分の SSH 鍵 |
 | `telepy sftp [<target>]` | プロンプトでデバイスのファイルを見る：`ls`、`cd`、`get`、`put`、`rm` など sftp のコマンド。ターミナルではコピーごとに全体の進み具合を表示 | `tunnels:read` + 自分の SSH 鍵 |
 | `telepy rsync [rsync のオプション…] <from>… <to>` | 同じ ssh で rsync 同期。ターミナルでは全体の進み具合を 1 つにまとめて表示。`--identity`、`--ssh-opt`、`--via` は rsync のオプションより前に | `tunnels:read` + 自分の SSH 鍵 |
@@ -105,6 +105,7 @@
 | `TELEPY_NO_KEYRING=1` | サインイン情報をシステムのキーリングではなく `credentials.json` に保存 |
 | `TELEPY_SSH_DIR` | `ssh` / `scp` / `sftp` が設定と known_hosts を書き込む場所（デフォルト `~/.ssh/telepy`） |
 | `TELEPY_SSH_VIA` | `auto`（標準：まず SSH ポート、だめなら Web ポート）、`ssh`、`web`。`--via` と同じ |
+| `TELEPY_SSH_KEEP` | シェルのログイン済み接続を次の `telepy ssh` のために残す分数（標準 5、`0` = 残さない） |
 | `TELEPY_NO_UPDATE_CHECK=1` | 1 日 1 回の新しいリリースの確認をしない |
 | `TELEPY_NO_KEY_CHECK=1` | `ssh` / `scp` / `sftp` / `forward` の前に鍵を確認しない。`--no-check` と同じ |
 | `TELEPY_RELEASES_URL` | リリースページのミラー。更新の確認と `telepy update` で使う |
