@@ -191,6 +191,7 @@ TELEPY_LANG=en telepy ls   # 只有這一次
 ## 登入
 
 ```sh
+telepy login                                            # 會問伺服器的網址；按 Enter 就用上次那一台
 telepy login https://telepy.example.com                 # 瀏覽器登入：OAuth + PKCE，回呼到本機
 telepy login https://telepy.example.com --scope "tunnels:read"            # 只要求比全部少的權限
 telepy login https://telepy.example.com --no-browser    # 只印出登入網址，不自動開瀏覽器（還是要在這台電腦上核准）
@@ -200,6 +201,8 @@ telepy login https://telepy.example.com --token tpt_…   # 用個人 API token�
 telepy whoami                                           # 你是誰、用哪個 token / app、scope、通道與到期日
 telepy logout
 ```
+
+沒寫網址的話，在終端機裡會問你：照瀏覽器網址列上的樣子打就好（貼上某一頁的完整網址也行），打錯了會再問一次。預設是你上次登入的那台伺服器，`telepy logout` 之後也還記得。在腳本裡不會問：請把網址寫在指令上。
 
 瀏覽器登入會要求 CLI 用得到的全部權限（`tunnels:read ssh:exec ssh:files network:scan browser:use proxy:use tunnels:join`），要給哪些由你在同意頁上決定。讓 `telepy join` 把機器加進你帳號的 `tunnels:join`，在那裡預設不勾。刪除通道的 `tunnels:delete` 則根本不會要求：第一次用 `telepy rm` 時它會帶你重新登入去補，同意頁要你先確認才勾得上。比較舊的伺服器還不認得的會自動省略。每個 scope 能做什麼，請看 [Scope](cli-tokens.zh-TW.md#scope)。
 

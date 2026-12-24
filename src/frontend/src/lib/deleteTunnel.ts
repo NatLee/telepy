@@ -205,6 +205,33 @@ export function deleteVerdict(views: readonly DeleteStepView[], device: { left: 
     return { tone: "warning", key: "deleteTunnel.verdict.serviceKept" };
 }
 
+/**
+ * 還沒看完裝置會不會又來時已經確定的結論：要注意的事（金鑰沒清完、服務可能還在、跳過了裝置）不會因為再等幾秒而變好，先說；
+ * 「全部清乾淨」要等看完才說得準（沒有 = null）。「沒看完」= 那一步開始了，它自己的結束還沒來：還在看，或看到一半請求斷了
+ * （那時步驟會被標成失敗，但沒有人看到裝置又來，不能說它來了）。看完之後就是 `deleteVerdict`。
+ * The verdict that is certain while the watch for the device coming back has not ended: what calls for attention (keys
+ * left, a service that may still be there, a skipped device) does not get better by waiting those seconds, so it is
+ * said at once; "all cleaned up" is only true once the watch is over (null until then). "Not ended" = the step began
+ * and its own end has not come: still watching, or the request was lost during it (the step is then marked failed, but
+ * nobody saw the device come back, so nothing may say it did). Afterwards it is `deleteVerdict`.
+ */
+export function verdictSoFar(views: readonly DeleteStepView[], device: { left: boolean; keys: number } = { left: false, keys: 0 }): ReturnType<typeof deleteVerdict> | null {
+    if (!views.some((v) => v.id === "watch" && v.event?.state === "active")) return deleteVerdict(views, device);
+    const verdict = deleteVerdict(views.map((v) => (v.id === "watch" ? { ...v, state: "active" } : v)), device);
+    return verdict.tone === "tip" ? null : verdict;
+}
+
+/**
+ * 「開始看裝置會不會又來」那則進度帶著的報告：到那一刻為止的整份報告，只差它有沒有又來。人可以在看的時候先走，而要自己動手的事
+ * （要 root 的指令、沒清成的帳號）只寫在報告裡。別的進度、舊的後端 = null。
+ * The report that the "now watching whether the device comes back" progress carries: the whole report up to that
+ * moment, all but whether it comes back. A person may leave during the watch, and what is left to do by hand (commands
+ * that need root, accounts that failed) is only in the report. Null for any other progress and from an older backend.
+ */
+export function reportBeforeWatch<R extends object>(msg: Record<string, unknown>): R | null {
+    return msg.step === "watch" && msg.state === "active" && typeof msg.report === "object" && msg.report !== null ? (msg.report as R) : null;
+}
+
 /** 正在等裝置的那步（可以叫它跳過裝置）。`watch` 不算：那時通道已經刪掉了，沒有東西可跳過。/ A device step is running now
  *  (the delete can be told to skip the device). Not `watch`: the tunnel is gone by then and nothing is left to skip. */
 export function waitingOnDevice(views: readonly DeleteStepView[]): boolean {

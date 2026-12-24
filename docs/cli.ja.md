@@ -191,6 +191,7 @@ TELEPY_LANG=en telepy ls   # この 1 回だけ
 ## サインイン
 
 ```sh
+telepy login                                            # サーバーのアドレスを尋ねる。Enter で前回のサーバー
 telepy login https://telepy.example.com                 # ブラウザー：OAuth + PKCE、ループバックへのコールバック
 telepy login https://telepy.example.com --scope "tunnels:read"            # すべてより少ない権限だけを求める
 telepy login https://telepy.example.com --no-browser    # ブラウザーを開かず、サインイン用の URL を表示する（承認はこのコンピューターで）
@@ -200,6 +201,8 @@ telepy login https://telepy.example.com --token tpt_…   # 個人用 API トー
 telepy whoami                                           # 誰として、どのトークン / アプリで、スコープ、トンネル、有効期限
 telepy logout
 ```
+
+アドレスを省略すると、ターミナルでは入力を求められます。ブラウザーのアドレスバーにあるとおりに入力してください（ページ全体のアドレスを貼り付けてもかまいません）。打ち間違えたら、もう一度尋ねます。前回サインインしたサーバーが既定値になり、`telepy logout` のあとも覚えています。スクリプトでは何も尋ねません。アドレスをコマンドに書いてください。
 
 ブラウザーでのサインインは、CLI が使うすべての権限（`tunnels:read ssh:exec ssh:files network:scan browser:use proxy:use tunnels:join`）を求めます。どれを許可するかは承認ページで選べます。`telepy join` でマシンをアカウントに加えられる `tunnels:join` は、最初はチェックが外れています。トンネルを削除する `tunnels:delete` はそもそも求めません。初めて `telepy rm` を使うときにサインインし直し、承認ページで確認してからチェックできます。古いサーバーがまだ知らないものは自動的に省かれます。各スコープでできることは[スコープ](cli-tokens.ja.md#スコープ)を見てください。
 

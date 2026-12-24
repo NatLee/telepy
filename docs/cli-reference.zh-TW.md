@@ -15,7 +15,7 @@
 
 | 指令 | 用途 | Scope |
 | --- | --- | --- |
-| `telepy login <url>` | 用瀏覽器登入，透過 SSH 時用代碼登入（[用代碼登入](cli.zh-TW.md#用代碼登入)：`--device` / `--no-device`）；`--token` / `--with-token` 改用 token 登入，`--scope` 與 `--no-browser` 見[登入](cli.zh-TW.md#登入) | — |
+| `telepy login [url]` | 用瀏覽器登入（沒寫 `url` 時，在終端機裡會問伺服器的網址），透過 SSH 時用代碼登入（[用代碼登入](cli.zh-TW.md#用代碼登入)：`--device` / `--no-device`）；`--token` / `--with-token` 改用 token 登入，`--scope` 與 `--no-browser` 見[登入](cli.zh-TW.md#登入) | — |
 | `telepy logout` | 忘掉登入資料；瀏覽器登入還會在伺服器上撤銷 | — |
 | `telepy whoami` | 你是誰、用哪個 token 或 app、scope、通道與到期日 | — |
 | `telepy password` | 改你的 Telepy 密碼；除非加 `--keep-sign-ins`，帳號在每個瀏覽器上的登入都會登出 | — |

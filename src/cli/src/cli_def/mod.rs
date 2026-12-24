@@ -164,6 +164,7 @@ pub(crate) fn for_a_program(args: &[std::ffi::OsString]) -> bool {
 /// argument's name. A menu fills in the one left out (`cmd/choose.rs`). `mut_arg` moves an argument to the end, so the
 /// positionals of these subcommands carry an explicit `index`; else `uptime` in `ssh -- uptime` would be read as the tunnel.
 pub(crate) const ASKED: &[(&[&str], &str)] = &[
+    (&["login"], "url"),
     (&["ssh"], "target"),
     (&["sftp"], "target"),
     (&["keys", "check"], "target"),

@@ -1075,9 +1075,9 @@
     "zh-TW": "Telepy 伺服器的網址（預設：你登入的那一台）",
     "ja": "Telepy サーバーの URL（既定：サインイン中のサーバー）"
   },
-  "Telepy server URL, e.g. https://telepy.example.com": {
-    "zh-TW": "Telepy 伺服器的網址，例如 https://telepy.example.com",
-    "ja": "Telepy サーバーの URL（例：https://telepy.example.com）"
+  "Telepy server URL, e.g. https://telepy.example.com; leave it out in a terminal to be asked for it": {
+    "zh-TW": "Telepy 伺服器的網址，例如 https://telepy.example.com；在終端機裡不填就會問你",
+    "ja": "Telepy サーバーの URL（例：https://telepy.example.com）。ターミナルで省略すると、入力を求められます"
   },
   "Terminal recordings: list or play one in this terminal": {
     "zh-TW": "終端機錄影：列出來，或在這個終端機裡播放",

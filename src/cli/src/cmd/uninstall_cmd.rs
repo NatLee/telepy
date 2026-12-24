@@ -240,11 +240,39 @@ fn forget_typed() {
 
 /// 在終端機上問一個問題，回答案（去掉空白、小寫）。沒有終端機 = None。/ Ask on the terminal; None without one.
 pub(crate) fn ask(question: &str) -> Option<String> {
+    ask_as_typed(question).map(|answer| answer.to_ascii_lowercase())
+}
+
+/// 同上，答案照打的大小寫（只去掉前後空白）：要拿來用的字，不是 y / n。/ The same, with the answer as it was typed
+/// (only trimmed): for text that is used, not a y / n.
+pub(crate) fn ask_as_typed(question: &str) -> Option<String> {
+    asked(question, false)
+}
+
+/// 同上，但問題出現之前按的鍵一律不算：再問一次的時候用（上一個回答不對），多按的那一下 Enter 不能替人選預設值。
+/// The same, but no key pressed before the question appeared counts: for asking again (the last answer was no good),
+/// where one more Enter must not pick the default for the person.
+pub(crate) fn ask_afresh(question: &str) -> Option<String> {
+    asked(question, true)
+}
+
+fn asked(question: &str, afresh: bool) -> Option<String> {
     use std::io::{BufRead, Write};
     // 只在真的有人看得到、也能回答的時候問：stdin 與 stderr 都是終端機。/ Ask only when someone can see and answer:
     // both stdin and stderr are terminals.
     if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
         return None;
+    }
+    // 前面出現過選單（從指令清單選進來的 `join`），或這是再問一次：問題出現之前按的鍵不算回答，連按兩下 Enter 的第二下
+    // 不能替人答「好」。先丟掉再印問題：反過來的話，一看到問題就回答的人（或腳本）的答案也會被丟掉，然後就一直等下去。
+    // 直接打的指令第一次問時照舊：先打好的答案（`script`、expect 寫的腳本）還是算數。
+    // After a menu (a `join` picked from the command list), or when asking again: keys pressed before the question was
+    // there are no answer to it, so the second Enter of a double one doesn't say "yes" for the person. Thrown away
+    // before the question is printed: the other way round, the answer of whoever (a person or a script) replies the
+    // moment the question shows would be thrown away too, and the wait would never end. A command that was typed is as
+    // before the first time it asks: an answer typed ahead (`script`, an expect script) still counts.
+    if afresh || crate::pick::came_up() {
+        forget_typed();
     }
     // 問題沒印出去（stderr 被關掉了）：沒人看到的問題，它的回答不算數。/ The question never got out (stderr was
     // closed): an answer to a question nobody saw doesn't count.
@@ -252,19 +280,11 @@ pub(crate) fn ask(question: &str) -> Option<String> {
     if err.write_all(question.as_bytes()).and_then(|_| err.flush()).is_err() {
         return None;
     }
-    // 前面出現過選單（從指令清單選進來的 `join`）：問題出現之前按的鍵不算回答，連按兩下 Enter 的第二下不能替人答「好」。
-    // 直接打的指令照舊：先打好的答案（`script`、expect 寫的腳本）還是算數。
-    // After a menu (a `join` picked from the command list): keys pressed before the question was there are no answer to
-    // it, so the second Enter of a double one doesn't say "yes" for the person. A command that was typed is as before: an
-    // answer typed ahead (`script`, an expect script) still counts.
-    if crate::pick::came_up() {
-        forget_typed();
-    }
     let mut line = String::new();
     // 輸入結束（Ctrl-D）不是「按了 Enter」：當成沒有回答。/ The end of input (Ctrl-D) is not "pressed Enter": no answer.
     match std::io::stdin().lock().read_line(&mut line) {
         Ok(0) | Err(_) => None,
-        Ok(_) => Some(line.trim().to_ascii_lowercase()),
+        Ok(_) => Some(line.trim().to_string()),
     }
 }
 

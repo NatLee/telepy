@@ -175,7 +175,7 @@ pub fn fit_scope(scope: &str, optional: &[&str], supported: Option<&[String]>) -
 }
 
 /// 伺服器的 OAuth 公告（RFC 8414）裡 CLI 用得到的部分。/ What the CLI uses of the server's OAuth metadata (RFC 8414).
-struct Meta {
+pub struct Meta {
     authorize: String,
     token: String,
     register: String,
@@ -186,7 +186,7 @@ struct Meta {
     supported: Option<Vec<String>>,
 }
 
-fn discover(http: &reqwest::blocking::Client, server: &str) -> Result<Meta> {
+fn discover_with(http: &reqwest::blocking::Client, server: &str) -> Result<Meta> {
     let meta = read(http.get(format!("{server}/.well-known/oauth-authorization-server")).send().map_err(unreached(server))?)
         .context(ts!("this server has no OAuth sign-in (is it a Telepy server?)"))?;
     let text = |k: &str| meta.get(k).and_then(Value::as_str).map(str::to_string);
@@ -306,8 +306,19 @@ pub fn choose(device: Option<bool>, no_browser: bool, offered: bool, remote: Opt
 }
 
 pub fn login(server: &str, scope: &str, optional: &[&str], ask: Ask) -> Result<Login> {
+    login_with(server, discover(server)?, scope, optional, ask)
+}
+
+/// 伺服器的登入設定：它有的話，這個網址就是一台 Telepy。問網址的地方先拿它來確認，再交給 [`login_with`]，不問兩次。
+/// The server's sign-in settings: a server that has them is a Telepy. Whoever asks for the address checks it with
+/// this first and hands it on to [`login_with`], so it is not asked for twice.
+pub fn discover(server: &str) -> Result<Meta> {
+    discover_with(&api::http_client()?, server)
+}
+
+/// 用已經拿到的登入設定登入。/ Sign in with the sign-in settings already at hand.
+pub fn login_with(server: &str, meta: Meta, scope: &str, optional: &[&str], ask: Ask) -> Result<Login> {
     let http = api::http_client()?;
-    let meta = discover(&http, server)?;
     let scope = fit_scope(scope, optional, meta.supported.as_deref());
     let remote = remote_session(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()), DESKTOP_MAY_BE_MISSING);
     match (choose(ask.device, ask.no_browser, meta.device.is_some(), remote), meta.device.as_deref()) {
