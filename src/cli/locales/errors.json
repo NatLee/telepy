@@ -103,17 +103,21 @@
     "ja": "使えるもの：{0}",
     "zh-TW": "可以用的有：{0}"
   },
-  "Your sign-in could not be renewed just now: {0}\n  You are still signed in; try again in a moment.": {
-    "ja": "今はサインインを更新できませんでした：{0}\n  サインインは続いています。少し待ってからもう一度試してください。",
-    "zh-TW": "現在沒辦法延長你的登入：{0}\n  你還是登入的狀態，請稍後再試。"
-  },
-  "Your sign-in could not be renewed just now: {e}\n  You are still signed in; try again in a moment.": {
-    "ja": "今はサインインを更新できませんでした：{e}\n  サインインは続いています。少し待ってからもう一度試してください。",
-    "zh-TW": "現在沒辦法延長你的登入：{e}\n  你還是登入的狀態，請稍後再試。"
+  "Your sign-in could not be renewed just now: {why}\n  You are still signed in; try again in a moment.": {
+    "ja": "今はサインインを更新できませんでした：{why}\n  サインインは続いています。少し待ってからもう一度試してください。",
+    "zh-TW": "現在沒辦法延長你的登入：{why}\n  你還是登入的狀態，請稍後再試。"
   },
   "Your sign-in expired ({0}). Run `telepy login {server}` again.": {
     "ja": "サインインの期限が切れました（{0}）。もう一度 `telepy login {server}` を実行してください。",
     "zh-TW": "你的登入已過期（{0}）。請再執行一次 `telepy login {server}`。"
+  },
+  "another telepy has not finished with it": {
+    "ja": "別の telepy がまだ更新中です",
+    "zh-TW": "另一個 telepy 還沒處理完"
+  },
+  "another telepy renewed it, and what it stored can't be read here (a locked keychain?)": {
+    "ja": "別の telepy が更新しましたが、保存先をここからは読めません（キーチェーンがロックされている？）",
+    "zh-TW": "另一個 telepy 已經換過了，但它存的這裡讀不到（鑰匙圈鎖著？）"
   },
   "cannot reach {server}: {what}.\n  {todo}": {
     "ja": "{server} に接続できません：{what}。\n  {todo}",

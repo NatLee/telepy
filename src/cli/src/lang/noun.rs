@@ -32,6 +32,7 @@ nouns! {
     HOUR = "hour", "hours";
     ITEM = "item", "items";
     KEY = "key", "keys";
+    LINK = "link", "links";
     MACHINE = "machine", "machines";
     MINUTE = "minute", "minutes";
     OLDER_HOST = "older Telepy host", "older Telepy hosts";

@@ -266,7 +266,9 @@ pub enum Cmd {
     ///
     /// Write a remote side as <tunnel>[@account]:<path>. On a terminal telepy shows one progress for the whole copy and replaces a file only once all of it has arrived; into a pipe or with --plain, your system's scp copies.
     Scp(ScpArgs),
-    /// Open sftp to a device
+    /// Browse a device's files and copy them, at an sftp prompt
+    ///
+    /// ls, cd, get, put, rm and the rest of sftp's commands, all over one sign-in. Copies show one progress, as with `telepy scp`; Ctrl+C stops a copy without leaving, and Tab completes names on both sides. When the commands come from a pipe, or with --plain, your system's sftp runs.
     Sftp(SftpArgs),
     /// Sync files with your system's rsync
     ///

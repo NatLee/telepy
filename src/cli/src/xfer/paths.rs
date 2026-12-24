@@ -31,6 +31,12 @@ pub fn own_name(path: &str, windows: bool) -> Option<&str> {
     (!matches!(name, "" | "." | "..")).then_some(name)
 }
 
+/// 結尾不留 `/`；只剩 `/` 或 `/C:/` 就留著。/ Without the `/` at the end; a lone `/` or `/C:/` keeps it.
+pub fn bare(path: &str) -> &str {
+    let short = path.trim_end_matches('/');
+    if matches!(short.as_bytes(), [] | [b'/', _, b':']) { path } else { short }
+}
+
 /// 接在資料夾後面。/ Under a folder.
 pub fn under(folder: &str, rel: &str) -> String {
     match (folder, rel) {
@@ -48,6 +54,72 @@ pub fn shown_far(path: &str) -> String {
         p if p.starts_with('/') || p.starts_with('~') => p.into(),
         p => format!("~/{}", p.trim_start_matches("./")),
     }
+}
+
+/// 在裝置上的哪裡：相對路徑從哪裡算、訊息裡怎麼寫。`telepy scp` 沒有「現在的資料夾」（兩個都是空的）：路徑照打的寫。
+/// Where we are on the device: what relative paths start from, and how messages write a path. `telepy scp` is in no folder (both empty): there a path is written as typed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Place {
+    /// 現在的資料夾，完整的路徑。/ The folder we are in, a full path.
+    pub folder: String,
+    /// 家目錄，完整的路徑。/ The home folder, a full path.
+    pub home: String,
+}
+
+impl Place {
+    /// 完整的路徑。只有 `~` 與 `~/…` 是家目錄；`~name` 就是叫這個名字的東西，跟 `sftp` 一樣。/ The full path. Only `~` and `~/…` are the home folder; `~name` is something of that very name, as in `sftp`.
+    pub fn full(&self, typed: &str) -> String {
+        starting_from(&self.folder, &self.home, typed)
+    }
+
+    /// 同 [`Place::full`]，給一個有萬用字元的樣式：前面接上去的資料夾裡的 `*` 只是它的名稱。/ As [`Place::full`], for a pattern with wildcards: a `*` in the folder put in front is only part of its name.
+    pub fn full_pattern(&self, pattern: &str) -> String {
+        starting_from(&escaped(&self.folder), &escaped(&self.home), pattern)
+    }
+
+    /// 從現在的資料夾看過去怎麼寫。/ How it is written as seen from the folder we are in.
+    pub fn short(&self, path: &str) -> String {
+        if self.folder.is_empty() {
+            return shown_far(path);
+        }
+        match inside(path, &self.folder) {
+            Some("") => ".".into(),
+            // 這裡真的有個東西叫 `~`。/ Something here really is called `~`.
+            Some(rel) if rel == "~" || rel.starts_with("~/") => format!("./{rel}"),
+            Some(rel) => rel.into(),
+            None => self.shown(path),
+        }
+    }
+
+    /// 家目錄裡的寫成 `~/…`，其他的寫完整的路徑。/ `~/…` inside the home folder, the full path elsewhere.
+    pub fn shown(&self, path: &str) -> String {
+        // 家目錄就是 `/` 的裝置（容器）：`~/etc` 只會讓人看不懂。/ Where home is `/` (a container) `~/etc` would only puzzle.
+        match inside(path, &self.home).filter(|_| !matches!(self.home.as_str(), "" | "/")) {
+            Some("") => "~".into(),
+            Some(rel) => format!("~/{rel}"),
+            None => shown_far(path),
+        }
+    }
+
+    /// 一個來源在訊息裡怎麼寫：`telepy scp` 照打的，`telepy sftp` 從現在的資料夾看過去（樣式裡的 `\` 是我們加的，拿掉）。
+    /// How messages write a source: as typed for `telepy scp`, as seen from the folder we are in for `telepy sftp` (without the `\` we put into the pattern).
+    pub fn typed(&self, typed: &str) -> String {
+        if self.folder.is_empty() { typed.to_string() } else { self.short(&literal(typed)) }
+    }
+}
+
+fn starting_from(folder: &str, home: &str, typed: &str) -> String {
+    match typed.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => under(home, rest.trim_start_matches('/')),
+        _ if typed.starts_with('/') => typed.to_string(),
+        _ => under(folder, typed),
+    }
+}
+
+/// `path` 在 `folder` 裡的位置；空的 = 就是它。/ Where `path` is inside `folder`; empty = it is that folder.
+fn inside<'a>(path: &'a str, folder: &str) -> Option<&'a str> {
+    let rest = path.strip_prefix(folder)?;
+    if rest.is_empty() || folder.ends_with('/') { Some(rest.trim_start_matches('/')) } else { rest.strip_prefix('/').map(|rel| rel.trim_start_matches('/')) }
 }
 
 /// 裝置列出來的名稱哪裡不能用。/ What is wrong with a name the device listed.
@@ -99,6 +171,18 @@ pub fn literal(part: &str) -> String {
     let mut chars = part.chars();
     while let Some(c) = chars.next() {
         out.push(if c == '\\' { chars.next().unwrap_or('\\') } else { c });
+    }
+    out
+}
+
+/// 這樣寫的樣式只合那個名稱本身。/ A pattern written this way fits that very name only.
+pub fn escaped(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        if matches!(c, '*' | '?' | '[' | ']' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
     }
     out
 }
@@ -197,8 +281,38 @@ mod tests {
         for (path, want) in [("C:\\a\\b.txt", Some("b.txt")), ("C:", None), ("C:\\", None), ("a/b\\", Some("b"))] {
             assert_eq!(own_name(path, true), want, "{path}");
         }
+        assert_eq!(["/tmp/a/", "/tmp/a", "a//", "/", "/C:/", "/C:/Users/", "", "a:/"].map(bare), ["/tmp/a", "/tmp/a", "a", "/", "/C:/", "/C:/Users", "", "a:"]);
         assert_eq!([under("/tmp", "a"), under("/tmp/", "a"), under("/", "a"), under("x", ""), under("", "a")], ["/tmp/a", "/tmp/a", "/a", "x", "a"]);
         assert_eq!(["", ".", "x/y", "./x", "/etc/x", "~root/x"].map(shown_far), ["~", "~", "~/x/y", "~/x", "/etc/x", "~root/x"]);
+    }
+
+    #[test]
+    fn a_path_is_written_from_the_folder_we_are_in() {
+        let at = |folder: &str, home: &str| Place { folder: folder.into(), home: home.into() };
+        let pi = at("/home/pi/si*te", "/home/pi");
+        for (typed, full, short, shown) in [
+            ("a.css", "/home/pi/si*te/a.css", "a.css", "~/si*te/a.css"),
+            ("", "/home/pi/si*te", ".", "~/si*te"),
+            ("../b", "/home/pi/si*te/../b", "../b", "~/si*te/../b"),
+            ("~", "/home/pi", "~", "~"),
+            ("~//x", "/home/pi/x", "~/x", "~/x"),
+            ("/etc/x", "/etc/x", "/etc/x", "/etc/x"),
+            ("/home/pie", "/home/pie", "/home/pie", "/home/pie"),
+            ("~root/x", "/home/pi/si*te/~root/x", "~root/x", "~/si*te/~root/x"),
+            ("./~/x", "/home/pi/si*te/./~/x", "./~/x", "~/si*te/./~/x"),
+        ] {
+            let path = pi.full(typed);
+            assert_eq!((path.as_str(), pi.short(&path).as_str(), pi.shown(&path).as_str()), (full, short, shown), "{typed}");
+        }
+        // 真的叫 `~` 的不會寫成家目錄。/ Something really called `~` is not written as the home folder.
+        assert_eq!(["/home/pi/si*te/~", "/home/pi/si*te/~/x", "/home/pi/si*te/~x"].map(|path| pi.short(path)), ["./~", "./~/x", "~x"]);
+        assert_eq!(pi.full_pattern("*.css"), "/home/pi/si\\*te/*.css");
+        assert_eq!(pi.typed(&pi.full_pattern("*.css")), "*.css");
+        let top = at("/", "/");
+        assert_eq!((top.full("etc"), top.short("/etc"), top.shown("/etc"), top.shown("/")), ("/etc".into(), "etc".into(), "/etc".into(), "/".into()));
+        // `telepy scp`：從家目錄算，照打的寫。/ `telepy scp`: from the home folder, as typed.
+        let scp = Place::default();
+        assert_eq!((scp.short("x/y"), scp.typed("a\\ b")), ("~/x/y".into(), "a\\ b".into()));
     }
 
     #[test]
@@ -245,5 +359,7 @@ mod tests {
         assert!(!fits(&"*a".repeat(40), &"a".repeat(39)), "many stars end quickly");
         assert_eq!([wild("a*"), wild("a\\*"), wild("[x]"), wild("a.b")], [true, false, true, false]);
         assert_eq!(literal("sp\\ ace\\[1\\]\\\\"), "sp ace[1]\\");
+        let odd = "a*b?[c]\\";
+        assert_eq!((literal(&escaped(odd)).as_str(), wild(&escaped(odd)), fits(&escaped(odd), odd)), (odd, false, true));
     }
 }

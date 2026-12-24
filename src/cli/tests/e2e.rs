@@ -282,11 +282,15 @@ async fn cli_against_the_server() {
     let o = telepy(h, &["ssh", "box@pi", "-i", alice.key.path.to_str().unwrap(), "--ssh-opt", "-o BatchMode=yes", "--", "echo", "via-ssh"]).await;
     assert_eq!(o.code, 0, "ssh: {}", o.stderr);
     assert!(o.stdout.contains("via-ssh"), "{}", o.stdout);
-    let conf = std::fs::read_to_string(h.join("ssh").join("box.conf")).unwrap();
-    assert!(conf.contains("StrictHostKeyChecking yes") && conf.contains("ProxyCommand ssh -F"), "{conf}");
+    // 每一種連法有自己的一份設定：到現在用過的裡面，剛好一份寫著 `these`、沒寫 `not`。
+    // Each way of connecting has a config of its own: of those used so far just one says all of `these` and not `not`.
+    let config_with = |these: &[&str], not: &str| {
+        let files = std::fs::read_dir(h.join("ssh")).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("box-"));
+        files.map(|e| std::fs::read_to_string(e.path()).unwrap()).filter(|conf| these.iter().all(|w| conf.contains(w)) && !conf.contains(not)).count() == 1
+    };
     // 預設 auto：伺服器那一跳是 telepy 自己當載具，先連 SSH 的 port（gateway 記的不是 websocket）。
     // The default, auto: telepy itself carries the server hop and tries the SSH port first (not a websocket at the gateway).
-    assert!(conf.contains(" _carrier --url ws://") && conf.contains(" --tcp ") && conf.contains(" --prefer ssh ") && conf.contains("ServerAliveInterval 30"), "{conf}");
+    assert!(config_with(&["StrictHostKeyChecking yes", "ProxyCommand ssh -F", " _carrier --url ws://", " --tcp ", " --prefer ssh ", "ServerAliveInterval 30"], "ControlMaster"));
     // 最後一筆 gateway 的 accepted。/ The last gateway "accepted" event.
     let last_accept = || async {
         sqlx::query_scalar::<_, String>("SELECT message FROM telepy_gateway_event WHERE event = 'accepted' ORDER BY id DESC LIMIT 1").fetch_one(&lab.app.state.db.read).await.unwrap()
@@ -296,14 +300,13 @@ async fn cli_against_the_server() {
     // --via ssh：直接連 SSH 的 port，沒有載具。/ --via ssh: the SSH port directly, no carrier.
     let o = telepy(h, &[&ssh_args[..], &["--via", "ssh", "--", "echo", "plain"]].concat()).await;
     assert!(o.code == 0 && o.stdout.contains("plain"), "{}", o.stderr);
-    assert!(!std::fs::read_to_string(h.join("ssh").join("box.conf")).unwrap().contains("_carrier"));
+    assert!(config_with(&["ProxyCommand ssh -F"], "_carrier"));
     assert!(!last_accept().await.contains("over websocket"), "{}", last_accept().await);
     // --via web：只走網頁 port（那一行沒有 --tcp），gateway 記成 websocket；網頁 port 壞了就失敗，不改走 SSH 的 port。
     // --via web: the web port only (no --tcp on the line), a websocket at the gateway; a dead web port fails, no SSH port.
     let o = telepy(h, &[&ssh_args[..], &["--via", "web", "--", "echo", "web-only"]].concat()).await;
     assert!(o.code == 0 && o.stdout.contains("web-only"), "{}", o.stderr);
-    let web_conf = std::fs::read_to_string(h.join("ssh").join("box.conf")).unwrap();
-    assert!(web_conf.contains(" _carrier --url ws://") && !web_conf.contains(" --tcp "), "{web_conf}");
+    assert!(config_with(&[" _carrier --url ws://"], " --tcp "));
     assert!(last_accept().await.contains("over websocket"), "{}", last_accept().await);
     // 開著的時候，即時 session 說它走網頁 port（lab 沒有 TLS = WS）；`telepy sessions` 的 VIA 欄也是。
     // While it is open the live session says it came through the web port (no TLS in the lab = WS); so does VIA in `telepy sessions`.
@@ -803,6 +806,44 @@ async fn ssh_explains_and_fixes_a_missing_key() {
     assert!(o.code == 0 && o.stdout.contains("in-pi"), "{}", o.stderr);
 }
 
+/// 同時連兩台：ssh 讀它的設定與主機金鑰時，另一個 telepy 已經寫過自己的了，兩邊都還是連得上。
+/// Two devices at the same time: by the time ssh reads its config and host keys another telepy has written its own, and both still get in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_devices_at_the_same_time() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let expires = chrono_like((std::time::SystemTime::now() + std::time::Duration::from_secs(86_400)).duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
+    let r = lab.app.post("/api/auth/tokens", Some(&alice.token), json!({"name": "laptop", "scopes": ["tunnels:read", "ssh:exec"], "expires_at": expires})).await;
+    assert_eq!(r.status.as_u16(), 201, "{}", r.text);
+    let base = lab.ws_base().await.replace("ws://", "http://");
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    assert_eq!(telepy(h, &["login", &base, "--token", r.json["secret"].as_str().unwrap()]).await.code, 0);
+    let mut machines = Vec::new();
+    for name in ["box", "nas"] {
+        let m = lab.machine_with(name, &[("pi", &[&lab.service, &alice.key])], MachineOpts { shell: true, ..Default::default() }).await;
+        let dev = lab.device(&alice, name, &m).await;
+        lab.username(&alice, &dev, "pi").await;
+        // Telepy 登入過，才有這台的主機金鑰可以釘；之後 ssh 只認那一把。/ Once Telepy has logged in there is a host key to pin, and from then on ssh takes no other.
+        let o = telepy(h, &["exec", name, "--", "true"]).await;
+        assert_eq!(o.code, 0, "{name}: {}", o.stderr);
+        machines.push(m);
+    }
+    let key = alice.key.path.to_str().unwrap();
+    let ssh = |name: &'static str| async move { telepy(h, &["ssh", name, "-i", key, "--ssh-opt", "-o BatchMode=yes", "--", "echo", name]).await };
+    for _ in 0..3 {
+        let (one, other) = tokio::join!(ssh("box"), ssh("nas"));
+        for (name, o) in [("box", one), ("nas", other)] {
+            assert!(o.code == 0 && o.stdout.contains(name), "{name}: {} {}", o.code, o.stderr);
+        }
+    }
+    // 兩台的金鑰真的都釘選了：不然 ssh 看到新的就收下，這個測試什麼都證明不了。
+    // Both devices' keys really were pinned: otherwise ssh takes any new one, and this test proves nothing.
+    let files = std::fs::read_dir(h.join("ssh")).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "conf"));
+    let configs: Vec<_> = files.map(|e| std::fs::read_to_string(e.path()).unwrap()).collect();
+    assert!(configs.len() == 2 && configs.iter().all(|c| !c.contains("accept-new")), "{configs:?}");
+}
+
 /// rsync 經 Telepy：系統的 rsync 用 telepy 產生的 ssh（`-e`），裝置上跑真的 `rsync --server`（lab 的串流 exec）；
 /// 上傳、改了再傳一次、下載回來，`-e` 被拒。/ rsync through Telepy: the system rsync with telepy's ssh (`-e`), a real
 /// `rsync --server` on the device (the lab's streaming exec); upload, sync a change, download back, `-e` refused.
@@ -1092,6 +1133,68 @@ async fn sign_in_with_a_code() {
     assert_eq!(seen.first().map(String::as_str), Some("Signing in with a code, because this looks like an SSH session."), "{seen:?}");
     assert!(seen.iter().any(|l| l.trim().starts_with("Code: ")), "{seen:?}");
     let _ = child.kill().await;
+}
+
+/// 一直開著的 telepy（這裡是 proxy）要換登入時，別的 telepy 早就換過了：接著用新的，登入還在。拿自己手上用過的那把去換，過了寬限就
+/// 是外流，伺服器會讓整個登入作廢。
+/// A telepy that has been open all along (the proxy here) is due to renew the sign-in long after another did: it goes on
+/// with the new one, and the sign-in is still there. Renewing with the used token it holds counts as leaked once past
+/// the grace, and the server ends the whole sign-in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_telepy_open_all_along_keeps_the_sign_in() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let m = lab.machine_with("box", &[("pi", &[&lab.service])], MachineOpts { allow_jump: true, ..Default::default() }).await;
+    let dev = lab.device(&alice, "box", &m).await;
+    lab.username(&alice, &dev, "pi").await;
+    let base = lab.ws_base().await.replace("ws://", "http://");
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let db = &lab.app.state.db.write;
+    sqlx::query("UPDATE site_settings_sitesettings SET signin_device_code = 1 WHERE id = 1").execute(db).await.unwrap();
+    let (mut child, mut lines) = login_child(h, &["login", &base, "--device"], &[]);
+    let seen = read_until(&mut lines, |l| l.starts_with("Waiting for approval")).await;
+    let code = seen.iter().find_map(|l| l.trim().strip_prefix("Code: ")).expect("a code");
+    let r = lab.app.post("/api/oauth/device/lookup", Some(&alice.token), json!({"user_code": code})).await;
+    let scopes: Vec<&str> = r.json["scopes"].as_array().unwrap().iter().filter_map(|s| s["name"].as_str()).collect();
+    let d = lab.app.post("/api/oauth/device/decide", Some(&alice.token), json!({"request_id": r.json["request_id"], "user_code": code, "approve": true, "scopes": scopes, "opt_in": [], "tunnel_ids": null})).await;
+    assert_eq!(d.status.as_u16(), 200, "{}", d.text);
+    assert!(child.wait().await.unwrap().success());
+
+    // 存著的登入再 `secs` 秒就該換了（到期前一分鐘換）。/ The stored sign-in is due for renewal in `secs` seconds (a minute before it expires).
+    let due_in = |secs: u64| {
+        let file = h.join("config").join("credentials.json");
+        let mut kept: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        kept[&base]["expires_at"] = json!(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 60 + secs);
+        std::fs::write(&file, kept.to_string()).unwrap();
+    };
+    // 代理要在到期之前開好，手上拿的才是之後會被別人換掉的那一份；機器太忙、來不及的話，多給一點時間重來。
+    // The proxy has to be up before it is due, so that the one it holds is the one another renews later; on a computer too busy for that, again with more time.
+    let mut secs = 3;
+    let (_proxy, _lines, port, due) = loop {
+        due_in(secs);
+        let due = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+        let (proxy, mut lines) = login_child(h, &["proxy", "box", "--port", "0"], &[]);
+        let said = read_until(&mut lines, |l| l.contains(" is on http://127.0.0.1:")).await.pop().unwrap();
+        let port: u16 = said.split("127.0.0.1:").nth(1).unwrap().split(|c: char| !c.is_ascii_digit()).next().unwrap().parse().unwrap();
+        if std::time::Instant::now() + std::time::Duration::from_secs(1) < due {
+            break (proxy, lines, port, due);
+        }
+        secs *= 4;
+    };
+    sqlx::query("DELETE FROM telepy_oauth_refresh_used").execute(db).await.unwrap();
+    due_in(0);
+    let o = telepy(h, &["ls"]).await;
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    let renewed = sqlx::query("UPDATE telepy_oauth_refresh_used SET rotated_at = '2026-01-01 00:00:00.000000'").execute(db).await.unwrap();
+    assert_eq!(renewed.rows_affected(), 1, "it was renewed, and that is long ago now");
+    tokio::time::sleep_until((due + std::time::Duration::from_secs(1)).into()).await;
+    let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    s.write_all(b"CONNECT 127.0.0.1:1 HTTP/1.1\r\nHost: 127.0.0.1:1\r\n\r\n").await.unwrap();
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(15), s.read(&mut [0u8; 64])).await.expect("the proxy answers");
+    let o = telepy(h, &["ls"]).await;
+    assert_eq!(o.code, 0, "the sign-in is gone: {}", o.stderr);
 }
 
 /// 最小的 HTTP GET（測試不想為了一個請求多拉 reqwest 的 async 版）。/ A minimal HTTP GET.

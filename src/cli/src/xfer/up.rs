@@ -5,14 +5,15 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
 use russh_sftp::protocol::FileAttributes;
 
-use super::far::{kind, Kind, No};
+use super::far::{kind, Kind, No, Open};
 use super::ledger::Key;
-use super::list::{far_why, Entry, Failed, Found};
+use super::list::{far_why, Entry, Failed, Found, Times};
 use super::one::{above, beside, file_in_the_way, folder_in_the_way, same_but_for_case, Halt, Made, One, To, Tools, Trouble, FOLDERS};
 use super::paths;
 use crate::landing;
@@ -93,15 +94,15 @@ async fn by_a_temporary_file(one: &One<'_>, file: File, dest: &str, old: Option<
     let mode = if old.is_some() { 0o600 } else { one.mode.unwrap_or(0o666) & 0o777 };
     let opened = ledger
         .settle(None, async {
-            let opened = far.make(&part, Some(mode)).await;
-            if let Ok(handle) = &opened {
-                ledger.opened(key, handle);
+            let opened = far.make(&part, Some(mode)).await.map(Arc::new);
+            if let Ok(open) = &opened {
+                ledger.opened(key, open);
             }
             opened
         })
         .await;
-    let handle = match opened {
-        Ok(handle) => handle,
+    let open = match opened {
+        Ok(open) => open,
         Err(No::Lost) => {
             ledger.left(key);
             return Err(Trouble::All(Halt::Lost));
@@ -113,14 +114,14 @@ async fn by_a_temporary_file(one: &One<'_>, file: File, dest: &str, old: Option<
         }
     };
     if let Some(old) = old {
-        if !like(one.tools, &handle, old).await {
-            put_away(one.tools, key, &handle, &part).await;
+        if !like(one.tools, &open, old).await {
+            put_away(one.tools, key, &open, &part).await;
             return Ok(Some(file));
         }
     }
     let sent = async {
-        send(one, file, &handle, folder).await?;
-        far.close(&handle).await.map_err(|no| Trouble::far(no, false))?;
+        send(one, file, &open, folder).await?;
+        far.close(&open).await.map_err(|no| Trouble::far(no, false))?;
         ledger
             .settle(Some(&one.name), async {
                 let placed = far.rename(&part, dest, old.is_some()).await;
@@ -134,28 +135,27 @@ async fn by_a_temporary_file(one: &One<'_>, file: File, dest: &str, old: Option<
     }
     .await;
     if sent.is_err() {
-        put_away(one.tools, key, &handle, &part).await;
+        put_away(one.tools, key, &open, &part).await;
     }
     sent.map(|()| None)
 }
 
 /// 暫存檔跟舊檔同一個擁有者、群組、權限；做不到就要直接寫進舊檔，不然它會變成別人的。
 /// The temporary file gets the old one's owner, group and permissions; when it can't, the old one has to be written into, or it would change hands.
-async fn like(tools: &Tools<'_>, handle: &str, old: &FileAttributes) -> bool {
+async fn like(tools: &Tools<'_>, open: &Open, old: &FileAttributes) -> bool {
     let far = tools.far;
-    let Ok(new) = far.fstat(handle).await else { return false };
-    if (new.uid, new.gid) != (old.uid, old.gid) && far.give_to(handle, old.uid, old.gid).await.is_err() {
+    let Ok(new) = far.fstat(open).await else { return false };
+    if (new.uid, new.gid) != (old.uid, old.gid) && far.give_to(open, old.uid, old.gid).await.is_err() {
         return false;
     }
     match old.permissions {
-        Some(mode) => far.set_open_mode(handle, mode & 0o777).await.is_ok(),
+        Some(mode) => far.set_open_mode(open, mode & 0o777).await.is_ok(),
         None => false,
     }
 }
 
-async fn put_away(tools: &Tools<'_>, key: Key, handle: &str, part: &str) {
-    let _ = tools.far.close(handle).await;
-    match tools.far.remove(part).await {
+async fn put_away(tools: &Tools<'_>, key: Key, open: &Open, part: &str) {
+    match tools.far.discard(Some(open), part).await {
         Ok(()) => tools.ledger.undone(key),
         Err(_) => tools.ledger.left(key),
     }
@@ -164,15 +164,15 @@ async fn put_away(tools: &Tools<'_>, key: Key, handle: &str, part: &str) {
 async fn straight(one: &One<'_>, file: File, dest: &str) -> Result<(), Trouble> {
     let (far, ledger) = (one.tools.far, one.tools.ledger);
     let key = ledger.straight(&one.name).await;
-    let handle = match far.write_over(dest, Some(one.mode.unwrap_or(0o666) & 0o777)).await {
-        Ok(handle) => handle,
+    let open = match far.write_over(dest, Some(one.mode.unwrap_or(0o666) & 0o777)).await {
+        Ok(open) => open,
         Err(no) => {
             ledger.undone(key);
             return Err(would_not_write(one, no, folder_of(dest)).await);
         }
     };
-    let sent = send(one, file, &handle, folder_of(dest)).await;
-    let closed = far.close(&handle).await.map_err(|no| Trouble::far(no, false));
+    let sent = send(one, file, &open, folder_of(dest)).await;
+    let closed = far.close(&open).await.map_err(|no| Trouble::far(no, false));
     match sent.and(closed) {
         Ok(()) => {
             ledger.placed(key);
@@ -188,7 +188,7 @@ async fn straight(one: &One<'_>, file: File, dest: &str) -> Result<(), Trouble> 
 }
 
 /// 送出內容；進度以裝置確認收到的為準。/ Send the content; the progress is what the device confirmed.
-async fn send(one: &One<'_>, mut file: File, handle: &str, folder: &str) -> Result<(), Trouble> {
+async fn send(one: &One<'_>, mut file: File, open: &Open, folder: &str) -> Result<(), Trouble> {
     let tools = one.tools;
     let size = tools.far.write_size;
     let mut waiting = FuturesUnordered::new();
@@ -218,7 +218,7 @@ async fn send(one: &One<'_>, mut file: File, handle: &str, folder: &str) -> Resu
         let (n, from) = (data.len() as u64, at);
         at = at.saturating_add(n);
         waiting.push(async move {
-            let written = tools.far.write(handle, from, data).await;
+            let written = tools.far.write(open, from, data).await;
             drop(permit);
             written.map(|()| n)
         });
@@ -229,7 +229,16 @@ async fn send(one: &One<'_>, mut file: File, handle: &str, folder: &str) -> Resu
             Err(no) => return Err(would_not_write(one, no, folder).await),
         }
     }
+    if tools.keep {
+        // 不肯就算了：內容已經到了，系統的 `sftp` 也不管。/ Refused is all right: the content is there, and the system's `sftp` doesn't mind either.
+        let _ = tools.far.set_open(open, as_here(one.mode, one.times, 0o777)).await;
+    }
     Ok(())
+}
+
+/// 跟這台電腦上的一樣：權限（只留 `bits`）與時間。/ As it is on this computer: permissions (`bits` of them) and times.
+fn as_here(mode: Option<u32>, times: Option<Times>, bits: u32) -> FileAttributes {
+    FileAttributes { permissions: mode.map(|m| m & bits), atime: times.map(|t| t.read), mtime: times.map(|t| t.changed), ..FileAttributes::empty() }
 }
 
 /// 寫不進去：磁碟真的滿了的話，後面的也不必試。/ It could not be written: when the disk really is full, the rest need not be tried.
@@ -294,14 +303,15 @@ async fn make(tools: &Tools<'_>, path: &str, mode: Option<u32>) -> Result<bool, 
     }
 }
 
-/// 我們建立的資料夾給回來源的權限，最裡面的先（外層關起來之後就進不去了）。跟 `scp` 一樣不經過 umask。
-/// The folders we made get their source's permissions, the innermost first (once an outer one is shut there is no way in). Without the umask, as `scp` does.
+/// 我們建立的資料夾給回來源的權限，最裡面的先（外層關起來之後就進不去了）。跟 `scp` 一樣不經過 umask。`-p`：本來就在的也是，時間也照來源。
+/// The folders we made get their source's permissions, the innermost first (once an outer one is shut there is no way in). Without the umask, as `scp` does. With `-p` those that were there as well, and the times too.
 pub async fn finish(tools: &Tools<'_>, found: &Found<PathBuf>, tops: &[String], made: &Made) {
     for level in levels(&found.folders).into_iter().rev() {
-        futures_util::stream::iter(level.into_iter().filter(|e| made.fresh.contains(&(e.root, e.rel.clone()))))
+        futures_util::stream::iter(level.into_iter().filter(|e| if tools.keep { !made.refuses(e.root, &e.rel) } else { made.fresh.contains(&(e.root, e.rel.clone())) }))
             .for_each_concurrent(FOLDERS, |entry| async move {
-                if let Some(mode) = entry.mode {
-                    let _ = tools.far.set_mode(&target(tops, entry), mode & 0o1777).await;
+                let times = entry.times.filter(|_| tools.keep);
+                if entry.mode.is_some() || times.is_some() {
+                    let _ = tools.far.set(&target(tops, entry), as_here(entry.mode, times, 0o1777)).await;
                 }
             })
             .await;

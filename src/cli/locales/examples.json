@@ -407,13 +407,13 @@
     "zh-TW": "rsync 的選項照常寫，整次同步顯示一個進度；只傳有變的部分。裝置上也要裝 rsync。",
     "ja": "rsync のオプションはいつもどおりで、同期全体の進み具合を 1 つにまとめて表示します。変わった部分だけが送られます。デバイス側にも rsync が必要です。"
   },
-  "An sftp prompt": {
-    "zh-TW": "開 sftp",
-    "ja": "sftp を開く"
+  "Browse files with sftp": {
+    "zh-TW": "用 sftp 瀏覽檔案",
+    "ja": "sftp でファイルを見る"
   },
-  "Browse and move files interactively.": {
-    "zh-TW": "互動式地瀏覽、搬移檔案。",
-    "ja": "対話的にファイルを閲覧・移動します。"
+  "One sign-in, then ls, cd, get, put, rm and the rest at a prompt. Copies show one progress, Ctrl+C stops a copy without leaving, and Tab completes names on both sides.": {
+    "zh-TW": "登入一次，就能在提示字元用 ls、cd、get、put、rm 等指令。複製時顯示一個進度，按 Ctrl+C 只停下那次複製，不會離開；Tab 會補完兩邊的名稱。",
+    "ja": "一度ログインすれば、プロンプトで ls、cd、get、put、rm などが使えます。コピー中は全体の進み具合が 1 つ表示され、Ctrl+C はコピーだけを止めて終了はしません。Tab は両側の名前を補完します。"
   },
   "Live sessions on your tunnels": {
     "zh-TW": "你的通道上的即時連線",

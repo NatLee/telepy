@@ -491,7 +491,7 @@ fn put_together(args: &[String], how: &Spellings, typed: Option<&str>, picked: &
 }
 
 /// 一個字怎麼打進 shell：沒有特別的字就照原樣。/ How a word is typed into a shell: as it is when nothing in it is special.
-fn shell_word(w: &str) -> String {
+pub(super) fn shell_word(w: &str) -> String {
     if !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || "@%+=:,./_-".contains(c) || (cfg!(windows) && c == '\\')) {
         return w.to_string();
     }

@@ -24,6 +24,7 @@ use russh_sftp::client::{Config, RawSftpSession};
 use russh_sftp::protocol::Version;
 use telepy_carrier::Locked;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::watch;
 
 use crate::picture;
 
@@ -193,11 +194,11 @@ impl Drop for Front {
 /// 不在前景時動終端機會收到 SIGTTOU（預設整個停住）：拿著它的期間先擋著。/ Touching the terminal from the background
 /// brings SIGTTOU (which stops the program by default): held off while this lives.
 #[cfg(unix)]
-struct Background(libc::sigset_t);
+pub struct Background(libc::sigset_t);
 
 #[cfg(unix)]
 impl Background {
-    fn calls() -> Background {
+    pub fn calls() -> Background {
         // SAFETY: the sets are filled in before they are read.
         unsafe {
             let (mut set, mut old): (libc::sigset_t, libc::sigset_t) = (std::mem::zeroed(), std::mem::zeroed());
@@ -254,11 +255,67 @@ pub struct Life {
     /// 請它結束了：之後它抱怨的（ProxyCommand 先走，它道別時管子已經斷了）是我們造成的，不印。/ Asked to end: what it
     /// complains about from then on (its ProxyCommand went first, so its goodbye finds a broken pipe) is our doing, and not printed.
     ended: AtomicBool,
+    /// 還沒啟動就要結束了：不必再啟動。/ The end came before the start: it is not to be started any more.
+    called_off: AtomicBool,
 }
 
 impl Life {
+    /// 啟動它：自己一組，有終端機的話借給它（`front`）。記好之前都鎖著：這一刻來的訊號（[`Life::end`]）會等到有東西可以結束，
+    /// 不然 ssh 會被丟在那裡繼續問密碼，終端機停在不顯示打字的樣子。已經請它結束的就不啟動了（`None`）。
+    /// Start it: in a group of its own, lent the terminal (`front`) if there is one. Locked until that is written down: a signal that comes
+    /// at this moment ([`Life::end`]) waits until there is something to end, or ssh would be left behind asking for its password, on
+    /// a terminal that no longer shows what is typed. Once asked to end it is not started at all (`None`).
+    fn start(&self, mut ssh: Command, front: Option<Front>) -> std::io::Result<Option<tokio::process::Child>> {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            use std::os::unix::process::CommandExt;
+            let tty = front.as_ref().map(|f| f.tty.as_raw_fd());
+            // SAFETY: only calls that are allowed between fork and exec.
+            unsafe {
+                ssh.pre_exec(move || {
+                    libc::setpgid(0, 0);
+                    if let Some(tty) = tty {
+                        put_in_front(tty, libc::getpid());
+                    }
+                    Ok(())
+                });
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // 自己一組：Ctrl+C 不會到它那裡。/ A group of its own: Ctrl+C does not reach it.
+            ssh.creation_flags(windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP);
+        }
+        let (mut group, mut lent) = (self.group.locked(), self.front.locked());
+        if self.called_off.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        *lent = front;
+        // `spawn` 之後那個 `Command` 就丟掉了，stderr 寫的那一頭只剩 ssh 拿著。/ The `Command` goes right after `spawn`, so only ssh holds the writing end of its stderr.
+        let child = match tokio::process::Command::from(ssh).kill_on_drop(true).spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                *lent = None;
+                return Err(e);
+            }
+        };
+        *group = child.id();
+        #[cfg(unix)]
+        if let Some(front) = lent.as_mut() {
+            front.lent = child.id().and_then(|id| i32::try_from(id).ok());
+        }
+        #[cfg(windows)]
+        if let Some(handle) = child.raw_handle() {
+            crate::cmd::tie_handle_to_us(handle);
+        }
+        Ok(Some(child))
+    }
+
     /// 請它結束：先好好說（在問密碼的話它會把回顯打開），終端機收回來。/ Ask it to end: politely (at a password prompt it turns the echo back on), and take the terminal back.
     pub fn end(&self) {
+        self.called_off.store(true, Ordering::SeqCst);
         #[cfg(unix)]
         if let Some(group) = self.group.locked().take().and_then(|g| i32::try_from(g).ok()) {
             self.ended.store(true, Ordering::SeqCst);
@@ -273,6 +330,12 @@ impl Life {
             }
         }
         self.back_in_front();
+    }
+
+    /// 是我們請它結束的，不是它自己斷的：收到訊號的那條執行緒正要照那個訊號結束程式，別的執行緒什麼都不說。
+    /// We asked it to end, it did not drop by itself: the thread that got the signal is about to end the program by it, and the others say nothing.
+    pub fn was_ended(&self) -> bool {
+        self.ended.load(Ordering::SeqCst)
     }
 
     /// 終端機收回來：登入的事做完了。/ Take the terminal back: the signing in is over.
@@ -312,13 +375,13 @@ pub struct Flow {
     since: Instant,
     /// 最後一次有資料進出（從 `since` 算的毫秒）。/ The last time data went either way (ms since `since`).
     moved: AtomicU64,
-    cut: AtomicBool,
-    over: tokio::sync::watch::Sender<bool>,
+    cut: watch::Sender<bool>,
+    over: watch::Sender<bool>,
 }
 
 impl Default for Flow {
     fn default() -> Flow {
-        Flow { since: Instant::now(), moved: AtomicU64::new(0), cut: AtomicBool::new(false), over: tokio::sync::watch::Sender::new(false) }
+        Flow { since: Instant::now(), moved: AtomicU64::new(0), cut: watch::Sender::new(false), over: watch::Sender::new(false) }
     }
 }
 
@@ -335,7 +398,23 @@ impl Flow {
     /// 從現在起不再送檔案內容：排在後面的「刪掉暫存檔」才不用等好幾 MB 先送完。/ No file data from now on: the
     /// "remove the temporary file" behind it need not wait for megabytes to go first.
     pub fn cut_data(&self) {
-        self.cut.store(true, Ordering::SeqCst);
+        self.cut.send_replace(true);
+    }
+
+    /// 檔案內容又照送。只有前面排著的都走完了才能叫（[`super::far::Far::mend`]）。/ File data is sent again. Only once all that was queued before has gone ([`super::far::Far::mend`]).
+    pub fn send_data(&self) {
+        self.cut.send_replace(false);
+    }
+
+    /// 等到檔案內容又送得出去：上一輪停掉的還在收拾時，新的一輪在這裡等。/ Until file data is sent again: a new round waits here while the one stopped before it is still being put away.
+    pub async fn takes_data(&self) {
+        let mut cut = self.cut.subscribe();
+        let _ = self.ask(async { cut.wait_for(|cut| !*cut).await.map(drop).map_err(|e| Error::IO(e.to_string())) }).await;
+    }
+
+    /// 斷了：不會再有回答。/ It is over: no answer comes any more.
+    pub fn is_over(&self) -> bool {
+        *self.over.borrow()
     }
 
     /// 送一個請求、等它的回答。每一個都要從這裡走：函式庫在斷線那一刻把還在等的都叫醒，但那之後才送的永遠等不到回答，也不會逾時。
@@ -387,7 +466,7 @@ impl<R: Unpin, W: AsyncWrite + Unpin> AsyncWrite for Pipe<R, W> {
     /// The library hands over one whole packet at a time (four bytes of length, one of kind, then the rest), and what was not taken comes again from there.
     fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
         if self.left == 0 {
-            if self.flow.cut.load(Ordering::SeqCst) && buf.get(4) == Some(&WRITE) {
+            if *self.flow.cut.borrow() && buf.get(4) == Some(&WRITE) {
                 return Poll::Ready(Ok(buf.len()));
             }
             self.left = buf.len();
@@ -423,48 +502,10 @@ pub async fn connect(mut ssh: Command, life: &Arc<Life>, flow: &Arc<Flow>) -> Re
     #[cfg(windows)]
     let ours = super::pipes::as_scp_does(&mut ssh).map_err(Ended::CannotRun)?;
     crate::cmd::dies_with_us(&mut ssh);
-    let front = Front::ours();
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsRawFd;
-        use std::os::unix::process::CommandExt;
-        let tty = front.as_ref().map(|f| f.tty.as_raw_fd());
-        // SAFETY: only calls that are allowed between fork and exec.
-        unsafe {
-            ssh.pre_exec(move || {
-                libc::setpgid(0, 0);
-                if let Some(tty) = tty {
-                    put_in_front(tty, libc::getpid());
-                }
-                Ok(())
-            });
-        }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // 自己一組：Ctrl+C 不會到它那裡。/ A group of its own: Ctrl+C does not reach it.
-        ssh.creation_flags(windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP);
-    }
-    *life.front.locked() = front;
-    // `spawn` 之後那個 `Command` 就丟掉了，stderr 寫的那一頭只剩 ssh 拿著。/ The `Command` goes right after `spawn`, so only ssh holds the writing end of its stderr.
-    let started = tokio::process::Command::from(ssh).kill_on_drop(true).spawn();
-    let mut child = match started {
-        Ok(child) => child,
-        Err(e) => {
-            life.back_in_front();
-            return Err(Ended::CannotRun(e));
-        }
+    let Some(mut child) = life.start(ssh, Front::ours()).map_err(Ended::CannotRun)? else {
+        // 程式就要結束了。/ The program is about to end.
+        return std::future::pending().await;
     };
-    *life.group.locked() = child.id();
-    #[cfg(unix)]
-    if let Some(front) = life.front.locked().as_mut() {
-        front.lent = child.id().and_then(|id| i32::try_from(id).ok());
-    }
-    #[cfg(windows)]
-    if let Some(handle) = child.raw_handle() {
-        crate::cmd::tie_handle_to_us(handle);
-    }
     #[cfg(windows)]
     let (to, from) = (tokio::fs::File::from_std(ours.to), tokio::fs::File::from_std(ours.from));
     #[cfg(not(windows))]
@@ -496,6 +537,10 @@ pub async fn connect(mut ssh: Command, life: &Arc<Life>, flow: &Arc<Flow>) -> Re
     }
     drop(raw);
     let status = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+    if life.was_ended() {
+        // 程式就要結束了。/ The program is about to end.
+        std::future::pending::<()>().await;
+    }
     life.back_in_front();
     let Ok(Ok(status)) = status else {
         life.end();
@@ -541,7 +586,7 @@ fn relay(mut from: std::io::PipeReader, words: Arc<Mutex<Stderr>>, life: Arc<Lif
 }
 
 fn say(out: &[u8], life: &Life) {
-    if !out.is_empty() && !life.ended.load(Ordering::SeqCst) {
+    if !out.is_empty() && !life.was_ended() {
         picture::over(|err| {
             let _ = err.write_all(out);
         });
@@ -569,8 +614,46 @@ impl Link {
 mod tests {
     use super::*;
 
-    /// 停下來之後：檔案內容不送了，其他的（刪暫存檔）照送；送到一半的封包還是要送完，不然後面的就讀錯位置。
-    /// Once stopping: no more file data, everything else (removing the temporary file) goes; a packet already begun is finished, or what follows would be read out of step.
+    /// 正在啟動的那一刻被要求結束：等它啟動好就結束它，不會丟下它。已經要求過的就不再啟動。
+    /// Asked to end while it is being started: it is ended as soon as it runs, not left behind. Asked already, it is not started.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn one_being_started_is_ended_as_well() {
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
+        let ((mut hears, tells), (waits, mut lets_go)) = (std::io::pipe().unwrap(), std::io::pipe().unwrap());
+        let mut slow = Command::new("sleep");
+        slow.arg("30");
+        // 跑起來之前說一聲，等另一條執行緒看過有沒有鎖著。/ Says so before it runs, and waits until the other thread has looked whether it is locked.
+        // SAFETY: only calls that are allowed between fork and exec.
+        unsafe {
+            slow.pre_exec(move || {
+                libc::write(tells.as_raw_fd(), b"!".as_ptr().cast(), 1);
+                libc::poll(&mut libc::pollfd { fd: waits.as_raw_fd(), events: libc::POLLIN, revents: 0 }, 1, 20_000);
+                Ok(())
+            });
+        }
+        let life = Arc::new(Life::default());
+        let asked = std::thread::spawn({
+            let life = life.clone();
+            move || {
+                hears.read_exact(&mut [0]).unwrap();
+                let locked = life.group.try_lock().is_err();
+                lets_go.write_all(b"!").unwrap();
+                life.end();
+                locked
+            }
+        });
+        let mut child = life.start(slow, None).unwrap().unwrap();
+        assert!(asked.join().unwrap(), "it is started without a lock");
+        let ended = tokio::time::timeout(Duration::from_secs(20), child.wait()).await.unwrap().unwrap();
+        assert_eq!(ended.signal(), Some(libc::SIGTERM));
+        assert!(life.start(Command::new("sleep"), None).unwrap().is_none());
+    }
+
+    /// 停下來之後：檔案內容不送了，其他的（刪暫存檔）照送；送到一半的封包還是要送完，不然後面的就讀錯位置。收拾好了，之後的又照送。
+    /// Once stopping: no more file data, everything else (removing the temporary file) goes; a packet already begun is finished, or what follows would be read out of step. Put away, what comes later is sent again.
     #[tokio::test]
     async fn once_cut_only_the_file_data_is_left_out() {
         use tokio::io::AsyncWriteExt;
@@ -582,11 +665,14 @@ mod tests {
         let (ours, mut theirs) = tokio::io::duplex(8);
         let flow = Arc::new(Flow::default());
         let mut pipe = Pipe { from: tokio::io::empty(), to: ours, left: 0, flow: flow.clone() };
+        let again = flow.clone();
         let sends = tokio::spawn(async move {
             // 8 個位元組的管子：這一個送到一半就停住。/ An eight-byte pipe: this one stops halfway.
             pipe.write_all(&packet(WRITE, 20)).await.unwrap();
             pipe.write_all(&packet(WRITE, 30)).await.unwrap();
             pipe.write_all(&packet(13, 10)).await.unwrap();
+            again.send_data();
+            pipe.write_all(&packet(WRITE, 5)).await.unwrap();
             pipe.shutdown().await.unwrap();
         });
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -594,8 +680,8 @@ mod tests {
         let mut got = Vec::new();
         tokio::io::AsyncReadExt::read_to_end(&mut theirs, &mut got).await.unwrap();
         sends.await.unwrap();
-        assert_eq!(got.iter().filter(|b| **b == WRITE).count(), 20);
-        assert_eq!((got.len(), got.get(24..28)), (24 + 14, Some(&[0, 0, 0, 10][..])));
+        assert_eq!(got.iter().filter(|b| **b == WRITE).count(), 20 + 5);
+        assert_eq!((got.len(), got.get(24..28), got.get(38..42)), (24 + 14 + 9, Some(&[0, 0, 0, 10][..]), Some(&[0, 0, 0, 5][..])));
     }
 
     /// 斷線之後才送的請求也有個結束。/ A request sent after the connection dropped ends as well.

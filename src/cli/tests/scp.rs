@@ -201,7 +201,8 @@ fn a_stop_leaves_everything_as_it_was() {
                 rig.wait_for("reached");
                 t.wait_for("%");
                 if stop == libc::SIGINT { t.press("\u{3}") } else { t.signal(stop) }
-                std::thread::sleep(Duration::from_millis(100));
+                // 「Stopping」或「Stopped」：它知道要停了，裝置才又動起來。/ "Stopping" or "Stopped": it knows it has to stop before the device moves again.
+                t.wait_for("Stopp");
                 File::create(rig.at("go")).unwrap();
                 let (got, said) = t.end();
                 assert!(!said.contains("client_loop"), "signal {stop}, up {up}, many {many}: {said:?}");
@@ -240,6 +241,7 @@ fn the_password_prompt_belongs_to_ssh() {
         let (got, said) = t.end();
         assert_eq!(got, code, "{said}");
         assert!(!rig.log().contains("said"), "an answer was sent: {}", rig.log());
+        assert!(!said.contains("ssh ended"), "it did not end by itself: {said}");
         assert!(!rig.at("dev/a").exists());
         rig.nothing_left();
     }
@@ -274,6 +276,8 @@ fn it_goes_on_after_ctrl_z_and_says_when_nothing_moves() {
     t.wait_for("no data for 3 s");
     t.stop_and_go_on();
     t.resize(30, 24);
+    // 變窄之前畫的可能還在路上。/ What was drawn before it got narrow may still be on its way.
+    std::thread::sleep(Duration::from_millis(300));
     let before = t.text().len();
     std::thread::sleep(Duration::from_millis(600));
     let drawn = strip(&t.text()[before..]);
@@ -414,15 +418,15 @@ fn sources_that_change_meanwhile() {
     rig.nothing_left();
 }
 
+/// 代替系統的 `scp`：記下參數，再做 `then`。/ In place of the system's `scp`: notes its arguments, then does `then`.
+fn stand_in(rig: &Rig, then: &str) {
+    script(&rig.at("bin/scp"), &format!("#!/bin/sh\necho \"scp $*\" >> \"$RIG/log\"\n{then}\n"));
+}
+
 /// 不是給人看的、或 telepy 自己做不來的，照舊交給系統的 `scp`，參數一字不差；裝置沒有 SFTP 時說一聲，再請它用舊協定傳。
 /// What nobody watches, or telepy can't do by itself, goes to the system's `scp` as before, its arguments to the letter; for a device without SFTP that is said, and `scp`'s older protocol copies.
 #[test]
 fn everything_else_is_still_the_systems_scp() {
-    let stand_in = |rig: &Rig, then: &str| {
-        let scp = rig.at("bin/scp");
-        std::fs::write(&scp, format!("#!/bin/sh\necho \"scp $*\" >> \"$RIG/log\"\n{then}\n")).unwrap();
-        mode(&scp, 0o755);
-    };
     for (args, want) in [
         (vec!["--plain", "a", "box:"], "scp -F CONF a box-pi:"),
         (vec!["--ssh-opt=-p", "a", "box:~/x y"], "scp -F CONF -p a box-pi:~/x y"),
@@ -470,12 +474,10 @@ fn a_terminal_that_cannot_show_it_gets_the_systems_scp() {
         ([("TERM", "xterm")], "< /dev/null > out 2>&1"),
     ] {
         let rig = set_up();
-        let scp = rig.at("bin/scp");
-        std::fs::write(&scp, "#!/bin/sh\necho \"scp $*\" >> \"$RIG/log\"\n").unwrap();
-        mode(&scp, 0o755);
+        stand_in(&rig, "");
         std::fs::write(rig.at("here/a"), "a").unwrap();
         let (code, said) = rig.telepy_on(&["a", "box:"], &more, to, window(100, 24)).end();
-        assert_eq!((code, said.trim()), (0, ""), "{more:?} {to}");
+        assert_eq!((code, unwiped(&said).trim()), (0, ""), "{more:?} {to}");
         assert!(rig.log().starts_with("scp -F ") && !rig.log().contains("sftp"), "{more:?} {to}: {}", rig.log());
     }
 }

@@ -89,8 +89,16 @@ pub(crate) fn login(a: LoginArgs, global_token: Option<&str>, token_from: Option
     };
     let probe = Api::with_token(&server, &secret.access)?;
     let me = ui::wait(ts!("Checking the sign-in"), || probe.get("/api/auth/user/profile")).context(ts!("check the sign-in"))?;
-    let store = creds::save_secret(&server, &secret)?;
-    creds::save_profile(&api::profile_of(kind, &server, client_id, Some(s(&me, "username").to_string()), store))?;
+    let mut profile = creds::Profile { server: server.clone(), kind, client_id, username: Some(s(&me, "username").to_string()), store: None };
+    let store = {
+        // 別的 telepy 正在換上一個登入的話，等它存好，才不會寫在這一個上面；一直等不到也照寫，人都登入好了。
+        // Another telepy may be renewing the last sign-in: once that is stored it can't land on top of this one. A turn that never comes doesn't stop it: the person has signed in.
+        let alone = ui::wait(ts!("Checking the sign-in"), || creds::alone(None)).unwrap_or_default();
+        let store = alone.save(&profile, &secret)?;
+        profile.store = Some(store.to_string());
+        creds::save_profile(&profile)?;
+        store
+    };
     // 可能換了人：上一個人的名字不留給補完與範例。/ It may be someone else now: the last person's names don't stay for completion and the examples.
     complete::forget();
     let msg = if store == "keyring" {
@@ -117,15 +125,16 @@ pub(crate) fn logout() -> Result<()> {
         ui::say(ui::Mark::Off, ts!("Not signed in."));
         return Ok(());
     };
-    if p.kind == Kind::Oauth {
-        if let (Some(sec), Some(cid)) = (creds::load_secret(&p.server), p.client_id.as_deref()) {
-            if let Some(r) = sec.refresh.as_deref() {
-                // 盡力撤銷（伺服器連不上也照樣忘掉本機的）。/ Best effort; local state is forgotten anyway.
-                let _ = api::http_client()?.post(format!("{}/api/oauth/revoke", p.server)).form(&[("token", r), ("client_id", cid)]).send();
-            }
+    ui::wait(ts!("Signing out"), || {
+        // 別的 telepy 正在換新的話，等它存好：要撤銷、要忘掉的是那一把。/ Another telepy may be renewing it: what it stores is the one to revoke and forget.
+        let _alone = creds::alone(None);
+        let of_the_browser = p.client_id.as_deref().and_then(|client| Some((creds::load_secret(&p)?.refresh?, client)));
+        if let Some((refresh, client)) = of_the_browser {
+            // 盡力撤銷（伺服器連不上也照樣忘掉本機的）。/ Best effort; local state is forgotten anyway.
+            let _ = api::http_client()?.post(format!("{}/api/oauth/revoke", p.server)).form(&[("token", refresh.as_str()), ("client_id", client)]).send();
         }
-    }
-    creds::forget(&p.server)?;
+        creds::forget(&p.server)
+    })?;
     complete::forget();
     ui::say(ui::Mark::Ok, &tr!("Signed out of {}.", p.server));
     if p.kind == Kind::Token {

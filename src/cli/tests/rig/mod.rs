@@ -1,14 +1,14 @@
 //! 終端機測試共用的：編好的 `telepy` 在真的虛擬終端機裡，對一個假的 Telepy 伺服器與一個替身 `ssh`（放在 PATH 最前面，「登入」之後
-//! 跑系統的 `sftp-server`，或那個指令）。用在 `scp.rs`、`rsync.rs` 與 `cp.rs`。
+//! 跑系統的 `sftp-server`，或那個指令）。用在 `scp.rs`、`rsync.rs`、`sftp.rs` 與 `cp.rs`。
 //! What the terminal tests share: the built `telepy` in a real pseudo-terminal, against a fake Telepy server and a stand-in
-//! `ssh` (first on PATH; once "signed in" it runs the system's `sftp-server`, or the command). Used by `scp.rs`, `rsync.rs` and `cp.rs`.
+//! `ssh` (first on PATH; once "signed in" it runs the system's `sftp-server`, or the command). Used by `scp.rs`, `rsync.rs`, `sftp.rs` and `cp.rs`.
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::TcpListener;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
+mod pty;
+
 /// 系統的 sftp-server；沒有就測不了。/ The system's sftp-server; without one there is nothing to test against.
 pub fn sftp_server() -> &'static str {
     ["/usr/libexec/sftp-server", "/usr/lib/openssh/sftp-server", "/usr/libexec/openssh/sftp-server", "/usr/lib/ssh/sftp-server"].into_iter().find(|p| Path::new(p).exists()).expect("no sftp-server on this computer")
@@ -25,9 +27,10 @@ pub fn sftp_server() -> &'static str {
 
 /// 替身 `ssh`。`MODE`：空的 = 照常；`ask` = 先在終端機問密碼；`nosftp` = 裝置沒有 SFTP（但收得到指令）；`refused` = 登不進去；`old` = 沒有新擴充功能的 SFTP；
 /// `short` = 一次最多給 100000 個位元組的 SFTP（說的卻比較多，Windows 的就是這樣），每次被要多少記在 `asked`；
-/// `stall` = 收了 `AFTER` 個位元組之後停住，等 `go` 這個檔案出現才繼續（`gone` 出現就斷線）。
+/// `stall` = 收了 `AFTER` 個位元組之後停住，等 `go` 這個檔案出現才繼續（`gone` 出現就斷線）；`drop` = 照常，`gone` 出現就斷線，ssh 說一句。
 /// The stand-in `ssh`. `MODE`: empty = as usual; `ask` = asks for a password on the terminal first; `nosftp` = the device has no SFTP (but takes commands);
-/// `refused` = no way in; `old` = an SFTP server without the newer extensions; `short` = one that gives at most 100000 bytes at a time (while claiming more, as Windows' does), with how much it was asked for in `asked`; `stall` = stops after `AFTER` bytes and goes on once the file `go` is there (or drops the connection when `gone` is); told to end, it complains as the real one does when its ProxyCommand went first.
+/// `refused` = no way in; `old` = an SFTP server without the newer extensions; `short` = one that gives at most 100000 bytes at a time (while claiming more, as Windows' does), with how much it was asked for in `asked`; `stall` = stops after `AFTER` bytes and goes on once the file `go` is there (or drops the connection when `gone` is); told to end, it complains as the real one does when its ProxyCommand went first;
+/// `drop` = as usual, until `gone` is there: the connection drops, and ssh says a word.
 pub const SSH: &str = r#"#!/bin/sh
 echo "$*" >> "$RIG/log"
 cd "$RIG/dev" || exit 255
@@ -41,15 +44,16 @@ device() {
   exec sh -c "$*"
 }
 case "$MODE" in
-old) exec SFTP -P posix-rename,statvfs,limits,expand-path ;;
+old) exec SFTP -P posix-rename,statvfs,limits,expand-path,hardlink ;;
 refused) echo "pi@box: Permission denied (publickey)." >&2; exit 255 ;;
 nosftp) if [ "$last" = sftp ]; then echo "subsystem request failed on channel 0" >&2; exit 255; fi; device "$@" ;;
 ask)
   stty -echo < /dev/tty
   trap 'stty echo < /dev/tty; trap - INT; kill -INT $$' INT
   trap 'stty echo < /dev/tty; exit 255' TERM
-  printf "pi@box's password: " > /dev/tty
-  read -r word < /dev/tty
+  # 印提示的就是在讀的那個程式，什麼時候按 Ctrl+C 它都會死。bash 3.2 自己的 `read` 會錯過剛好在它開始之前來的那一下，然後一直等。
+  # The program that prints the prompt is the one that reads, and a Ctrl+C ends it at any moment. bash 3.2's own `read` misses one that comes just before it begins, and waits for ever.
+  word=$(perl -e 'open T, "+<", "/dev/tty"; syswrite T, "pi\@box\x27s password: "; print scalar <T>')
   stty echo < /dev/tty
   trap - INT TERM
   echo > /dev/tty
@@ -66,6 +70,14 @@ short)
       syswrite STDOUT, $h . $b;
     }' | SFTP
   exit ;;
+drop)
+  # 有的 sh（dash）先把背景工作的 stdin 換成 /dev/null。/ Some sh (dash) first gives a background job /dev/null as its stdin.
+  exec 3<&0
+  device "$@" <&3 &
+  until [ -e "$RIG/gone" ]; do kill -0 $! 2> /dev/null || exit 0; sleep 0.05; done
+  echo "Connection to box closed by remote host." >&2
+  kill $!
+  exit 255 ;;
 stall)
   trap 'echo "client_loop: send disconnect: Broken pipe" >&2; exit 255' TERM
   perl -e '$n = $ENV{AFTER}; $at = $ENV{RIG};
@@ -87,8 +99,8 @@ esac
 device "$@"
 "#;
 
-/// 一個很小的 shell，用在 [`SSH`] 外面：telepy 被 Ctrl+Z 停住之後拿回終端機、印提示，再照 `THEN` 做：`bg`、`fg`（先 `bg`，等 `front` 出現）、`kill`。
-/// A tiny shell around telepy: once Ctrl+Z stopped it, the terminal is taken back, a prompt printed, and then what `THEN` says: `bg`, `fg` (`bg` first, until `front` is there) or `kill`.
+/// 一個很小的 shell，用在 [`SSH`] 外面：telepy 被 Ctrl+Z 停住之後拿回終端機、印提示，再照 `THEN` 做：`bg`、`fg`（先 `bg`，等 `front` 出現）、`fg later`（`bg` 之後先在 shell 打了一行；`fg` 時還送 SIGCONT，跟 dash 一樣，bash 與 zsh 只送給停住的）、`kill`。
+/// A tiny shell around telepy: once Ctrl+Z stopped it, the terminal is taken back, a prompt printed, and then what `THEN` says: `bg`, `fg` (`bg` first, until `front` is there), `fg later` (after `bg` a line is typed at the shell first; `fg` then sends SIGCONT too, as dash does, while bash and zsh send it only to what is stopped) or `kill`.
 pub const SHELL: &str = r#"
 use POSIX ":sys_wait_h";
 $SIG{TTOU} = "IGNORE";
@@ -96,26 +108,29 @@ $mode = `stty -g`;
 unless ($pid = fork) { POSIX::setpgid(0, 0); POSIX::tcsetpgrp(2, $$); $SIG{TTOU} = "DEFAULT"; exec @ARGV }
 waitpid $pid, WUNTRACED;
 POSIX::tcsetpgrp(2, getpgrp);
+$stopped = join " ", split /\n/, `stty -a`;
 system "stty $mode";
 syswrite STDERR, "\r\nprompt> ";
 kill "TERM", $pid if $ENV{THEN} eq "kill";
 kill "CONT", -$pid;
-if ($ENV{THEN} eq "fg") {
+if ($ENV{THEN} =~ /^fg/) {
+  if ($ENV{THEN} eq "fg later") { sysread STDIN, $_, 100; syswrite STDERR, "the shell got $_" }
   select undef, undef, undef, 0.02 until -e "$ENV{RIG}/front";
   syswrite STDERR, "\r\n";
   POSIX::tcsetpgrp(2, $pid);
+  kill "CONT", -$pid if $ENV{THEN} eq "fg later";
 }
 waitpid $pid, 0;
 $code = $? & 127 ? 128 + ($? & 127) : $? >> 8;
 $whose = POSIX::tcgetpgrp(2) == getpgrp ? "the shell's" : "not the shell's";
 POSIX::tcsetpgrp(2, getpgrp);
-print "\r\nin front: $whose\r\nleft: ", join(" ", split /\n/, `stty -a`), "\n";
+print "\r\nwhile stopped: $stopped\r\nin front: $whose\r\nleft: ", join(" ", split /\n/, `stty -a`), "\n";
 exit $code;
 "#;
 
 /// 包在 telepy 外面，終端機在它結束後還在，看得到它留下的模式。telepy 自己一組、在前景，Ctrl+Z 才停得住它；停住時照樣等它（有的 `sh` 不等）。
 /// Around telepy, so that the terminal outlives it and the mode it left can be seen. telepy is in a group of its own in the foreground, which Ctrl+Z can stop; while it is stopped it is still waited for (some `sh` don't).
-const AROUND: &str = r#"
+pub const AROUND: &str = r#"
 use POSIX;
 $SIG{TTOU} = "IGNORE";
 $SIG{$_} = sub {} for qw(INT TERM HUP);
@@ -199,9 +214,7 @@ impl Rig {
         for d in ["here", "dev", "bin", "home"] {
             std::fs::create_dir(dir.path().join(d)).unwrap();
         }
-        let ssh = dir.path().join("bin/ssh");
-        std::fs::write(&ssh, SSH.replace("SFTP", sftp_server())).unwrap();
-        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script(&dir.path().join("bin/ssh"), &SSH.replace("SFTP", sftp_server()));
         Rig { dir, tool }
     }
 
@@ -209,6 +222,7 @@ impl Rig {
     fn command(&self) -> &'static [&'static str] {
         match self.tool {
             "scp" => &["scp", "--no-check"],
+            "sftp" => &["sftp", "--no-check"],
             "rsync" => &["rsync", "--no-check"],
             _ => &["cp"],
         }
@@ -253,6 +267,16 @@ impl Rig {
         self.env(&mut c);
         c.args(["-c", "umask 022; exec scp -s -q -F /dev/null -S \"$RIG/bin/ssh\" \"$@\"", "sh"]).args(args);
         c.output().unwrap()
+    }
+
+    /// 系統的 `sftp`，同一個替身 `ssh`；`lines` = 要它做的，做不成也接著做下一個。/ The system's `sftp` over the same stand-in `ssh`; `lines` = what it is to do, going on after one that fails.
+    pub fn sftp(&self, lines: &str) -> std::process::Output {
+        let mut c = Command::new("/bin/sh");
+        self.env(&mut c);
+        c.args(["-c", "umask 022; exec sftp -q -F /dev/null -S \"$RIG/bin/ssh\" box-pi"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = c.spawn().unwrap();
+        child.stdin.take().unwrap().write_all(lines.as_bytes()).unwrap();
+        child.wait_with_output().unwrap()
     }
 
     pub fn telepy(&self, args: &[&str], more: &[(&str, &str)]) -> Terminal {
@@ -365,17 +389,8 @@ pub fn window(cols: u16, rows: u16) -> libc::winsize {
 }
 
 impl Terminal {
-    pub fn open(mut c: Command, mut size: libc::winsize) -> Terminal {
-        let (mut m, mut s) = (0, 0);
-        // 一次開一個：macOS 的 openpty 不能好幾個執行緒同時叫。/ One at a time: macOS's openpty is not safe from several threads at once.
-        static OPENING: Mutex<()> = Mutex::new(());
-        let opening = OPENING.lock().unwrap_or_else(|e| e.into_inner());
-        assert_eq!(unsafe { libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) }, 0, "{}", std::io::Error::last_os_error());
-        let (master, slave) = unsafe { (File::from_raw_fd(m), OwnedFd::from_raw_fd(s)) };
-        for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
-            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
-        }
-        drop(opening);
+    pub fn open(mut c: Command, size: libc::winsize) -> Terminal {
+        let (master, slave) = pty::open(size);
         let end = || Stdio::from(slave.try_clone().unwrap());
         c.stdin(end()).stdout(end()).stderr(end());
         unsafe {
@@ -402,8 +417,13 @@ impl Terminal {
     }
 
     pub fn wait_for(&self, what: &str) {
+        self.wait_until(what, |text| text.contains(what));
+    }
+
+    /// 等到印過的字是 `is` 要的樣子；`what` = 那是什麼。/ Until what was printed is the way `is` wants it; `what` = what that is.
+    pub fn wait_until(&self, what: &str, is: impl Fn(&str) -> bool) {
         let end = Instant::now() + Duration::from_secs(20);
-        while !strip(&self.text()).contains(what) {
+        while !is(&strip(&self.text())) {
             assert!(Instant::now() < end, "never saw {what:?} in {:?}", self.text());
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -437,6 +457,29 @@ impl Terminal {
         std::thread::sleep(Duration::from_millis(500));
     }
 
+    /// 等終端機不再顯示打的字：telepy 把它拿回去了。/ Until the terminal no longer shows what is typed: telepy has it again.
+    pub fn wait_until_silent(&self) {
+        self.wait_for_mode("the terminal still shows what is typed", |flags| flags & libc::ECHO == 0);
+    }
+
+    /// 等提示讓開、指令開始：從這裡起 Ctrl+C 是訊號，不是按鍵。/ Until the prompt has made way for the command: from here on Ctrl+C is a signal, not a key.
+    pub fn wait_until_under_way(&self) {
+        self.wait_for_mode("Ctrl+C is still a key", |flags| flags & libc::ISIG != 0);
+    }
+
+    fn wait_for_mode(&self, otherwise: &str, is: impl Fn(libc::tcflag_t) -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let mut mode = unsafe { std::mem::zeroed::<libc::termios>() };
+            assert_eq!(unsafe { libc::tcgetattr(self.slave.as_raw_fd(), &mut mode) }, 0);
+            if is(mode.c_lflag) {
+                return;
+            }
+            assert!(Instant::now() < end, "{otherwise}: {:?}", self.text());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     pub fn resize(&self, cols: u16, rows: u16) {
         let size = window(cols, rows);
         assert_eq!(unsafe { libc::ioctl(self.slave.as_raw_fd(), libc::TIOCSWINSZ, &size) }, 0);
@@ -459,9 +502,106 @@ impl Terminal {
         let all = self.text();
         let (said, mode) = all.split_once("\r\nleft: ").unwrap();
         for flag in ["echo", "icanon", "isig"] {
-            assert!(mode.split([' ', ';']).any(|w| w == flag), "the terminal was left without {flag}: {mode:?}");
+            assert!(mode.split([' ', ';']).any(|w| w == flag), "the terminal was left without {flag} ({status}): {all:?}");
         }
         (status.code().unwrap_or(-1), said.to_string())
+    }
+}
+
+/// 在提示打字（`telepy sftp`）：打一行、等提示回來。/ Typing at a prompt (`telepy sftp`): a line, then wait for the prompt to come back.
+pub struct Talk {
+    pub t: Terminal,
+    /// 提示的開頭。/ How the prompt begins.
+    prompt: String,
+    /// 看過的地方。/ What was looked at already.
+    pub from: usize,
+}
+
+impl Talk {
+    pub fn begin(rig: &Rig, more: &[(&str, &str)]) -> Talk {
+        Talk::on(rig, more, window(100, 24))
+    }
+
+    pub fn on(rig: &Rig, more: &[(&str, &str)], size: libc::winsize) -> Talk {
+        let mut talk = Talk::with(rig.telepy_on(&["box"], more, "", size), "box");
+        talk.answer("Connected to box as pi.");
+        talk
+    }
+
+    /// 還在登入的一次。/ One that is still signing in.
+    pub fn with(t: Terminal, device: &str) -> Talk {
+        Talk { t, prompt: format!("{device}:"), from: 0 }
+    }
+
+    /// 這之後新印的，沒有顏色與游標碼。/ What is new since then, without colour and cursor codes.
+    pub fn new(&self) -> String {
+        strip(&self.t.text()[self.from..])
+    }
+
+    /// 等到 `after` 之後又有提示；回中間印的。/ Wait for the prompt to come back after `after`; returns what is printed in between.
+    pub fn answer(&mut self, after: &str) -> String {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let new = unwiped(&self.t.text()[self.from..]);
+            if let Some((_, answer)) = new.split_once(after) {
+                let (said, prompt) = answer.rsplit_once('\n').unwrap_or(("", answer));
+                // 提示畫兩次：整行，再到游標。/ The prompt is drawn twice: the whole line, then up to the cursor.
+                if prompt.starts_with(&format!("\r{}", self.prompt)) && prompt.ends_with("> ") && prompt.matches('\r').count() == 2 {
+                    self.from = self.t.text().len();
+                    return untimed(said.replace('\r', "").trim_end());
+                }
+            }
+            assert!(Instant::now() < end, "no prompt after {after:?} in {new:?}: {:?}", &self.t.text()[self.from..]);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    pub fn run(&mut self, line: &str) -> String {
+        self.t.press(&format!("{line}\r"));
+        self.answer(&format!("> {line}\r\n"))
+    }
+
+    /// 打一行、等那個指令開始；它要有一陣子才會完。/ Type a line and wait for the command to begin; it has to be one that takes a while.
+    pub fn start(&mut self, line: &str) {
+        self.t.press(&format!("{line}\r"));
+        self.t.wait_until_under_way();
+    }
+
+    /// 打一行會問裝置的，等到畫面說在等回答：問題已經送出去了。/ Type a line that asks the device something, until the screen says that the answer is waited for: the question is out by then.
+    pub fn ask(&mut self, line: &str) {
+        self.t.press(&format!("{line}\r"));
+        let end = Instant::now() + Duration::from_secs(20);
+        while !self.new().contains("Waiting for the device") {
+            assert!(Instant::now() < end, "no answer was waited for: {:?}", self.new());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// 打字、不按 Enter，等那一行變成 `want`（不含提示）。/ Type without Enter and wait for the line to become `want` (without the prompt).
+    pub fn types(&mut self, keys: &str, want: &str) {
+        self.t.press(keys);
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let new = self.new();
+            let whole = new.rsplit('\r').nth(1).unwrap_or_default();
+            if whole.starts_with(&self.prompt) && whole.split_once("> ").is_some_and(|(_, line)| line == want) {
+                return;
+            }
+            assert!(Instant::now() < end, "the line never was {want:?}: {new:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    pub fn leave(mut self) -> (i32, String) {
+        self.t.press("exit\r");
+        self.t.end()
+    }
+
+    /// 傳到一半：打那一行，等替身停住、畫面上有進度。/ Halfway through a copy: type the line, wait until the stand-in has stopped and there is progress on screen.
+    pub fn halfway(&mut self, rig: &Rig, line: &str) {
+        self.t.press(&format!("{line}\r"));
+        rig.wait_for("reached");
+        self.t.wait_for("%");
     }
 }
 
@@ -504,6 +644,8 @@ pub fn shown(output: &str, cols: usize, wide: bool) -> Vec<String> {
                         rows[row].retain(|(_, at)| *at < col);
                     }
                     "2K" => rows[row].clear(),
+                    "H" => (row, col) = (0, 0),
+                    "2J" => rows.iter_mut().for_each(Vec::clear),
                     "?7l" => wraps = false,
                     "?7h" => wraps = true,
                     up if up.ends_with('A') => row = row.saturating_sub(up.trim_end_matches('A').parse().unwrap()),
@@ -520,7 +662,8 @@ pub fn shown(output: &str, cols: usize, wide: bool) -> Vec<String> {
                 while rows.len() <= row {
                     rows.push(Vec::new());
                 }
-                rows[row].retain(|(_, at)| *at != col);
+                // 寬的字被蓋掉一半，整個字就沒了。/ A wide character with one half written over is gone.
+                rows[row].retain(|(old, at)| at + cells(*old) <= col || *at >= col + cells(c));
                 rows[row].push((c, col));
                 col += cells(c);
             }
@@ -535,9 +678,70 @@ pub fn shown(output: &str, cols: usize, wide: bool) -> Vec<String> {
 
 /// 進度擦掉之後留在畫面上的。/ What stays on screen once the progress is wiped.
 pub fn left_on_screen(all: &str) -> String {
-    strip(all.rsplit("\x1b[J").next().unwrap()).replace('\r', "").trim().to_string()
+    untimed(unwiped(all.rsplit("\x1b[J").next().unwrap()).replace('\r', "").trim())
+}
+
+/// 整列擦掉的不算：電腦很忙時進度與轉圈會多畫幾格。沒有顏色與游標碼。
+/// Without the rows that were wiped: on a busy computer a progress or a spinner draws some frames more. Without colour and cursor codes.
+pub fn unwiped(output: &str) -> String {
+    let (mut out, mut it) = (String::new(), output.chars());
+    while let Some(c) = it.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+            continue;
+        }
+        // 還在輸出時，最後一個控制碼可能只來了一半。/ While output still comes, only half of the last code may be there.
+        let mut code = String::new();
+        while let Some(c) = it.next() {
+            code.extend(Some(c).filter(|c| *c != '['));
+            if c.is_ascii_alphabetic() {
+                break;
+            }
+        }
+        // 從行首擦的才是整列。/ Only from the start of a row does it take all of it.
+        let begins = out.rfind('\n').map_or(0, |at| at + 1);
+        match (code.as_str(), out.ends_with('\r')) {
+            ("J" | "2K", true) => out.truncate(begins),
+            (up, true) if up.ends_with('A') => {
+                for _ in 0..up.trim_end_matches('A').parse().unwrap() {
+                    out.truncate(out.rfind('\n').unwrap_or(0));
+                }
+                out.push('\r');
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// 結果裡不要「in 1.2 s」：電腦很忙時，再小的檔案也會超過一秒。/ A result without its "in 1.2 s": on a busy computer even the smallest file can take over a second.
+pub fn untimed(said: &str) -> String {
+    let (mut out, mut rest) = (String::new(), said);
+    while let Some((before, after)) = rest.split_once(" in ") {
+        let unit = after.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+        out.push_str(before);
+        match unit.strip_prefix([' ', '\u{a0}']).and_then(|s| s.strip_prefix("s)")) {
+            Some(end) if unit.len() < after.len() => {
+                out.push(')');
+                rest = end;
+            }
+            _ => {
+                out.push_str(" in ");
+                rest = after;
+            }
+        }
+    }
+    out + rest
 }
 
 pub fn mode(path: &Path, mode: u32) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// 寫一支可以執行的腳本。由別的程式寫：自己開著它寫的時候，別的執行緒剛好 fork 出去的也開著它，Linux 就不肯執行（「Text file busy」）。
+/// Write a script that can be run. Another program writes it: while we have it open ourselves, whatever another thread forks right then has it open too, and Linux refuses to run it ("Text file busy").
+pub fn script(path: &Path, text: &str) {
+    let mut writes = Command::new("/bin/sh").args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(path).stdin(Stdio::piped()).spawn().unwrap();
+    writes.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+    assert!(writes.wait().unwrap().success());
 }

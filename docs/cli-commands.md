@@ -118,12 +118,12 @@ These run your system's OpenSSH and log in with **your personal SSH key**, throu
 
 `telepy rsync` hands your system's rsync that same ssh as its `-e`, so rsync has to be installed on the device too. rsync keeps its own `-i` (`--itemize-changes`), so the key option is `--identity` there, and an `-e` of your own is refused because it would go around Telepy.
 
-Each run writes two files into `~/.ssh/telepy/` (move that folder with `TELEPY_SSH_DIR`):
+Two files go into `~/.ssh/telepy/` (move that folder with `TELEPY_SSH_DIR`):
 
-- `<alias>.conf`: the generated config, whose ProxyCommand points back at that file;
-- `known_hosts-<server>`: Telepy's gateway host key, pinned.
+- `<alias>-<tag>.conf`: the generated config, whose ProxyCommand points back at that file. The tag stands for how you connect: server, tunnel, account, key, `--via` and which telepy;
+- `known_hosts-<server>-<tunnel number>`: the pinned host keys of Telepy's gateway and of that device.
 
-Then it starts OpenSSH with `-F`. Your own `~/.ssh/config` stays untouched.
+So several connections at once, or a VPN that reconnects, never overwrite each other's files. Then telepy starts OpenSSH with `-F`. Your own `~/.ssh/config` stays untouched.
 
 When this opens a shell on a terminal, the line `… Connecting to box as pi` stays on screen while ssh signs in: to Telepy first, then to the device. That is two whole SSH handshakes, so the further away the device, the longer it takes. Commands, `-N`, `--plain` and pipes don't print the line. The first time you go to a device takes a moment longer, because telepy has to find out which one you mean; after that it remembers where it went and asks everything in one go.
 
@@ -166,6 +166,30 @@ When everything was up to date already, that line says that nothing had to be co
 - **What the percent counts.** The size copied, out of everything. When it turns out that most files haven't changed, it counts the files checked instead, because "0% of 40 GB" says little about a sync with three files to send. The rsync that comes with macOS, and any before 3.1, only report one file at a time; with those the percent goes by files.
 - **Ctrl+C goes to rsync**, which cleans up after itself as always. Run the same command again and it goes on from there. The exit code is rsync's, always.
 - **If you'd rather have rsync's own output, ask for it.** With `--progress`, `-P`, `--info`, `-n` or `-q`, into a pipe or a file, or with `--plain`, you see exactly what rsync prints. `-v` still lists the names, above the progress.
+
+### Browsing with telepy sftp
+
+On a terminal, `telepy sftp` gives you a prompt on the device. You sign in once, and everything you do there uses that connection:
+
+```
+$ telepy sftp box@pi
+… Connecting to box as pi
+Connected to box as pi. `help` lists the commands, `exit` leaves.
+box:~> ls
+app/   logs/   site/   backup.tar.gz   notes.md
+box:~> cd site
+box:~/site> get -r assets
+✓ sftp  assets → ./assets (128 files, 87.3 MB in 2.9 s)
+box:~/site> put new.css
+✓ sftp  new.css → box:~/site/new.css (4 KB)
+box:~/site> exit
+```
+
+- **The commands are sftp's own**: `ls`, `cd`, `get`, `put`, `rm`, `rename`, `mkdir`, `chmod` and so on, with wildcards and the usual options (`-r` for folders, `-p` to keep times and permissions). The ones that start with `l` (`lcd`, `lls`, `lpwd`, `lmkdir`) work on your computer, and `!` runs any command there. `help` lists them all, and `help ls` explains one. As in any sftp, `rm` doesn't ask twice. It doesn't ask once, either.
+- **Copies are `telepy scp`'s**: the same progress, and a file is replaced only once all of it has arrived. Ctrl+C stops that copy and brings the prompt back, so one mistyped `get` doesn't cost you the session. Links inside a folder are left out, as in any sftp, and the result says how many; `telepy scp -r` follows them.
+- **Tab completes** commands, and names on either side. ↑ ↓ bring back what you typed before; nothing of it is kept once you leave.
+
+Your system's `sftp` still runs, exactly as before, when the commands come from a pipe or a file, with `--plain`, and on a terminal that takes no cursor codes or isn't in UTF-8. It also has a few commands that this prompt leaves out (`reget`, `reput`, `copy`, `lumask`, `progress`, `version`): `telepy sftp --plain box@pi` gets you there.
 
 ### Your SSH key
 
