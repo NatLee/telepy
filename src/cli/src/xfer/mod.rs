@@ -104,6 +104,7 @@ pub enum End {
 
 /// 傳。`ssh` = 登入並打開裝置 SFTP 的那個指令，參數都給好了。/ Copy. `ssh` = the command that signs in and opens the device's SFTP, its arguments complete.
 pub fn run(job: &Job, ssh: Command) -> Result<End> {
+    ui::speak_apart();
     let _quiet = PipesOnlyFail::now();
     let (ledger, life) = (Arc::new(Ledger::default()), Arc::new(Life::default()));
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;

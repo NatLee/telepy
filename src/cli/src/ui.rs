@@ -11,7 +11,7 @@
 use std::io::{IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use telepy_carrier::Locked;
 
@@ -639,7 +639,7 @@ pub fn linked_out(text: &str) -> String {
 /// sentence, as it always was.
 pub fn say(mark: Mark, text: &str) {
     if human_err() {
-        eout!("{}", said(mark, text, prose_width(Stream::Err), color::enabled(Stream::Err)));
+        eout!("{}{}", apart(), said(mark, text, prose_width(Stream::Err), color::enabled(Stream::Err)));
     } else {
         eoutln!("{text}");
     }
@@ -649,7 +649,7 @@ pub fn say(mark: Mark, text: &str) {
 /// Like [`say`], naming the tool that copied: `✓ scp  a → box:~/a (…)`. Scripts get no name.
 pub fn say_by(mark: Mark, tool: &str, text: &str) {
     if human_err() {
-        eout!("{}", said(mark, &by(tool, text, color::enabled(Stream::Err)), prose_width(Stream::Err), color::enabled(Stream::Err)));
+        eout!("{}{}", apart(), said(mark, &by(tool, text, color::enabled(Stream::Err)), prose_width(Stream::Err), color::enabled(Stream::Err)));
     } else {
         eoutln!("{text}");
     }
@@ -673,7 +673,7 @@ pub fn say_out(mark: Mark, text: &str) {
 /// A hint after an outcome (stderr): indented, dim and wrapped for people; the plain line for scripts.
 pub fn hint(text: &str) {
     if human_err() {
-        eout!("{}", hinted(text, prose_width(Stream::Err), color::enabled(Stream::Err)));
+        eout!("{}{}", apart(), hinted(text, prose_width(Stream::Err), color::enabled(Stream::Err)));
     } else {
         eoutln!("{text}");
     }
@@ -936,6 +936,33 @@ pub fn in_front() -> bool {
     }
     #[cfg(not(unix))]
     true
+}
+
+/// 這個指令從背景說的話要自己佔一行（傳檔的指令）。/ What this command says from the background gets a line of its own (the commands that copy).
+static APART: AtomicBool = AtomicBool::new(false);
+/// 上一次從背景說話是什麼時候。/ When something was last said from the background.
+static SAID_BEHIND: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+/// 隔這麼久沒說話，下一句就算新的一段。/ After this long without a word, the next sentence begins anew.
+const APART_AFTER: Duration = Duration::from_secs(1);
+
+/// 從現在起，在背景裡說的話先換一行：那裡游標停在 shell 的那一行（提示、打到一半的指令），不換行就會接在它後面。
+/// 只給做完會說一段結果的指令用：隔一陣子說一句的，使用者沒動的話每句之間會多一行空白。
+/// From now on what is said in the background begins on a new line: the cursor is on the shell's line there (its prompt, a
+/// command half typed), and the words would land right behind it. Only for commands that say one outcome at their end:
+/// one that says a sentence now and then would get a blank line between them while the user does nothing.
+pub fn speak_apart() {
+    APART.store(true, Ordering::SeqCst);
+}
+
+/// 寫在一句話前面的：在背景裡、而且是一段話的第一句，就是換行；不然是空的。/ What goes in front of a sentence: a line
+/// break in the background for the first sentence of a passage, else nothing.
+pub fn apart() -> &'static str {
+    if !APART.load(Ordering::SeqCst) || !human_err() || in_front() {
+        return "";
+    }
+    let now = Instant::now();
+    let last = SAID_BEHIND.locked().replace(now);
+    if last.is_none_or(|at| now.duration_since(at) >= APART_AFTER) { "\n" } else { "" }
 }
 
 /// 能不能畫轉圈：stderr 是終端機、吃控制碼、不是 `--plain`。/ Whether a spinner may be drawn: stderr is a terminal, takes

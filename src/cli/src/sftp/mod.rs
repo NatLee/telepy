@@ -97,6 +97,7 @@ fn goodbye(life: &Life, stop: Stop) -> ! {
 /// 從登入到離開；回傳結束碼。`ssh` = 登入並打開裝置 SFTP 的那個指令，參數都給好了。
 /// From signing in to leaving; returns the exit code. `ssh` = the command that signs in and opens the device's SFTP, its arguments complete.
 pub fn run(to: &To, ssh: Command) -> Result<i32> {
+    ui::speak_apart();
     let _quiet = PipesOnlyFail::now();
     let _terminal = Terminal::remembered();
     let (life, halter) = (Arc::new(Life::default()), Arc::new(Halter::default()));

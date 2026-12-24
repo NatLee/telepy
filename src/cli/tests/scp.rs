@@ -322,8 +322,11 @@ fn in_the_background_the_screen_is_the_shells() {
         assert_eq!(code, 0, "{said}");
         let said = said.split_once("prompt> ").unwrap().1;
         assert!(then == "fg" || !said.contains("\u{1b}[J"), "{said:?}");
+        // 在背景裡，結果不接在 shell 那一行後面：先換一行。/ In the background the result does not land behind what is on the shell's line: a new line first.
+        assert_eq!(strip(said).starts_with("\r\n✓ scp"), then == "bg", "{then}: {said:?}");
         let stays = shown(said, 100, false);
-        assert!(stays[0].starts_with("✓ scp  2 items → box:~ (2 files, ") && !stays.iter().any(|l| l.contains('%')), "{then}: {stays:#?}");
+        let result = stays.iter().find(|l| !l.is_empty()).unwrap();
+        assert!(result.starts_with("✓ scp  2 items → box:~ (2 files, ") && !stays.iter().any(|l| l.contains('%')), "{then}: {stays:#?}");
         assert!(rig.whole("dev/big"));
         rig.nothing_left();
     }

@@ -78,6 +78,7 @@ impl Picture for Screen {
 
 /// 跑 rsync，畫進度，說結果；回它的結束碼。/ Run rsync, draw the progress, say how it went; returns its exit code.
 pub fn run(kind: Kind, asked: Asked, argv: &[String]) -> Result<i32> {
+    ui::speak_apart();
     let mut rsync = Command::new("rsync");
     rsync.args(says::options(kind, asked.wants)).args(argv).stdout(Stdio::piped()).stderr(Stdio::piped());
     // 它的 ssh 在問密碼時跟著大家一起結束的話，不一定來得及把回顯開回來。
@@ -132,7 +133,7 @@ pub fn run(kind: Kind, asked: Asked, argv: &[String]) -> Result<i32> {
         let print: Vec<u8> = partial.drain(..whole).collect();
         // 停下來之後它與 ssh 抱怨的，是我們要它停的。/ What it and ssh complain about after a stop is what was asked for.
         if !print.is_empty() && !hush.load(Ordering::SeqCst) {
-            picture::over(|err| drop(err.write_all(&print)));
+            picture::over(|err| drop(err.write_all(ui::apart().as_bytes()).and_then(|()| err.write_all(&print))));
         }
     });
     let ended = picture::during(&*screen, || {

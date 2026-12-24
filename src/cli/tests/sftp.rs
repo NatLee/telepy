@@ -791,6 +791,8 @@ fn ctrl_z_gives_the_terminal_back() {
             if then == "fg later" {
                 if halfway {
                     t.wait_for("✓ sftp  big → box:~/big (");
+                    // 結果不接在 shell 那一行後面：先換一行。/ The result does not land behind what is on the shell's line: a new line first.
+                    assert!(strip(t.text().split_once("prompt> ").unwrap().1).starts_with("\r\n✓ sftp"), "{what}: {:?}", t.text());
                 }
                 // 等它在背景裡走到提示。/ Until it has come to its prompt in the background.
                 std::thread::sleep(Duration::from_millis(500));
@@ -829,7 +831,7 @@ fn ctrl_z_gives_the_terminal_back() {
             let (code, said) = t.end();
             assert_eq!(code, 255, "{said:?}");
             let after = strip(said.split_once("prompt> ").unwrap().1).replace('\r', "");
-            assert!(after.starts_with("Connection to box closed by remote host.\n✗ The connection to the device was lost.\n\nwhile stopped: "), "{after:?}");
+            assert!(after.starts_with("\nConnection to box closed by remote host.\n✗ The connection to the device was lost.\n\nwhile stopped: "), "{after:?}");
             continue;
         }
         if then == "bg" {
