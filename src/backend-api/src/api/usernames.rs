@@ -11,8 +11,9 @@ use serde_json::{json, Value};
 use super::notify;
 use super::serialize::username_json;
 use super::AppJson;
+use crate::access_change::{self, Acting, Actor, Ask, Change, Stopped, Unfit};
 use crate::auth::AuthUser;
-use crate::db::{self, tunnels::Username};
+use crate::db::{self, tunnels::{Tunnel, Username}};
 use crate::error::{is_unique_violation, ApiError, ApiResult};
 use crate::permissions::{self, Permission};
 use crate::state::AppState;
@@ -105,51 +106,55 @@ fn duplicate(username: &str) -> ApiError {
 }
 
 #[utoipa::path(patch, path = "/api/reverse/server/usernames/{id}", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Username id")), request_body = super::schemas::UsernamePatch, responses((status = 200, body = super::schemas::Username), (status = 403, description = "Needs owner or ADMIN permission", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn update(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+async fn update(State(state): State<AppState>, Acting(user, actor): Acting, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let u = visible_username(&state, user.id, id).await?;
     let tunnel = db::tunnels::by_id(&state.db, u.reverse_server_id).await?.ok_or_else(ApiError::drf_not_found)?;
     if !permissions::check_access(&state.db, user.id, &tunnel, Permission::Admin).await? {
         return Err(ApiError::detail(StatusCode::FORBIDDEN, "You don't have permission to edit this username."));
     }
-    let username = json_str(&body, "username").map(|s| s.trim().to_string());
-    if let Some(name) = &username {
-        // 同新增：改名也不能改成會被寫壞 ssh config 的名稱。/ As on create: a rename can't introduce such a name either.
-        if let Some(p) = crate::account_name::problem(name) {
-            return Err(ApiError::field("username", p.message()));
-        }
-        if db::tunnels::username_taken(&state.db, tunnel.id, name, Some(id)).await? {
-            return Err(duplicate(name));
-        }
+    let Some(name) = json_str(&body, "username").map(|s| s.trim().to_string()) else {
+        return Ok(Json(username_json(&u, state.config.tz_offset_minutes)));
+    };
+    // 同新增：改名也不能改成會被寫壞 ssh config 的名稱。/ As on create: a rename can't introduce such a name either.
+    if let Some(p) = crate::account_name::problem(&name) {
+        return Err(ApiError::field("username", p.message()));
     }
-    let updated = db::tunnels::username_update(&state.db, id, username.as_deref())
-        .await
-        .map_err(|e| if is_unique_violation(&e) { duplicate(username.as_deref().unwrap_or_default()) } else { ApiError::from(e) })?;
-    state.device_keys.kick(tunnel.id);
-    crate::access_recheck::kick(&state, Some(tunnel.id), None);
-    // 改名也是帳號清單的變動（新增 / 刪除本來就會通知）：開著的畫面要重讀能用的帳號。/ A rename changes the account list too
-    // (adding and deleting already notify): open screens must read the usable accounts again.
-    notify::tunnel_users(&state, &tunnel, "TUNNEL-USERNAMES-UPDATED", &format!("Usernames updated for tunnel '{}'", tunnel.host_friendly_name)).await?;
+    let rename = Change::RenameAccount { tunnel: tunnel.id, account: id, name: name.clone() };
+    change(&state, actor, &tunnel, rename).await.map_err(|why| match why {
+        Stopped::Unfit(Unfit::NameTaken) => duplicate(&name),
+        why => why.into(),
+    })?;
+    let updated = db::tunnels::username_by_id(&state.db, id).await?.ok_or_else(ApiError::drf_not_found)?;
     Ok(Json(username_json(&updated, state.config.tz_offset_minutes)))
+}
+
+/// 登入帳號改名或刪掉：能用它的人跟著變。擁有者和「管理」用的是全部帳號，清單裡沒有他們的一行，所以連線和金鑰整條通道重看；
+/// 開著的畫面也都要重讀能用的帳號。
+/// A login account is renamed or deleted, and what those who may use it hold follows. The owner and ADMIN sharees use every
+/// account, so they have no entry of their own on the list: connections and keys are looked at again for the whole tunnel, and
+/// every open page reads the usable accounts again.
+async fn change(state: &AppState, actor: Actor, tunnel: &Tunnel, change: Change) -> Result<(), Stopped> {
+    let told = notify::tunnel_audience(state, tunnel).await?.into_iter().collect();
+    access_change::run(state, Ask { told, ..Ask::new(actor, vec![change]) }).await?;
+    state.device_keys.kick(tunnel.id);
+    crate::access_recheck::kick(state, Some(tunnel.id), None);
+    Ok(notify::tunnel_users(state, tunnel, "TUNNEL-USERNAMES-UPDATED", &format!("Usernames updated for tunnel '{}'", tunnel.host_friendly_name)).await?)
 }
 
 /// PUT 與 PATCH 語意相同（ModelSerializer 只有 username 可寫）。
 #[utoipa::path(put, path = "/api/reverse/server/usernames/{id}", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Username id")), request_body = super::schemas::UsernamePatch, responses((status = 200, body = super::schemas::Username), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn replace(state: State<AppState>, user: AuthUser, id: Path<i64>, body: AppJson<Value>) -> ApiResult<Json<Value>> {
-    update(state, user, id, body).await
+async fn replace(state: State<AppState>, acting: Acting, id: Path<i64>, body: AppJson<Value>) -> ApiResult<Json<Value>> {
+    update(state, acting, id, body).await
 }
 
 /// 刪除（連帶從所有允許清單移除）：只有 owner / ADMIN。
 #[utoipa::path(delete, path = "/api/reverse/server/usernames/{id}", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Username id")), responses((status = 204, description = "Deleted (also removed from every allow-list)"), (status = 403, description = "Needs owner or ADMIN permission", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn destroy(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+async fn destroy(State(state): State<AppState>, Acting(user, actor): Acting, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     let u = visible_username(&state, user.id, id).await?;
     let tunnel = db::tunnels::by_id(&state.db, u.reverse_server_id).await?.ok_or_else(ApiError::drf_not_found)?;
     if !permissions::check_access(&state.db, user.id, &tunnel, Permission::Admin).await? {
         return Err(ApiError::detail(StatusCode::FORBIDDEN, "You don't have permission to delete this username."));
     }
-    db::tunnels::username_delete(&state.db, id).await?;
-    let details = format!("Usernames updated for tunnel '{}'", tunnel.host_friendly_name);
-    notify::tunnel_users(&state, &tunnel, "TUNNEL-USERNAMES-UPDATED", &details).await?;
-    state.device_keys.kick(tunnel.id);
-    crate::access_recheck::kick(&state, Some(tunnel.id), None);
+    change(&state, actor, &tunnel, Change::DeleteAccount { tunnel: tunnel.id, account: id }).await?;
     Ok(StatusCode::NO_CONTENT)
 }

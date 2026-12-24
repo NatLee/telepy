@@ -155,8 +155,13 @@ pub struct NewUser<'a> {
 /// `User.objects.create_user(...)` + `make_first_user_as_superuser` signal：第一位使用者自動成為
 /// superuser/staff。/ Create a user; the first user becomes superuser+staff (Django signal parity).
 pub async fn create(db: &Db, new: NewUser<'_>) -> sqlx::Result<User> {
+    create_as(db, new, true).await
+}
+
+/// 同 [`create`]；`active` 見 [`insert`]。/ As [`create`]; `active` as in [`insert`].
+pub async fn create_as(db: &Db, new: NewUser<'_>, active: bool) -> sqlx::Result<User> {
     let mut tx = db.write.begin().await?;
-    let (id, _) = insert(&mut tx, &new, true).await?;
+    let (id, _) = insert(&mut tx, &new, active).await?;
     tx.commit().await?;
     by_id(db, id).await?.ok_or(sqlx::Error::RowNotFound)
 }
@@ -215,19 +220,12 @@ pub async fn inactive_ids(db: &Db) -> sqlx::Result<std::collections::HashSet<i64
     Ok(rows.into_iter().map(|(id,)| id).collect())
 }
 
-pub async fn set_flags(db: &Db, id: i64, is_active: Option<bool>, is_superuser: Option<bool>) -> sqlx::Result<()> {
-    if let Some(a) = is_active {
-        sqlx::query("UPDATE auth_user SET is_active = ? WHERE id = ?").bind(a).bind(id).execute(&db.write).await?;
-    }
-    if let Some(s) = is_superuser {
-        // 與 first-user signal 一致：superuser 同時給 is_staff。
-        sqlx::query("UPDATE auth_user SET is_superuser = ?, is_staff = ? WHERE id = ?")
-            .bind(s)
-            .bind(s)
-            .bind(id)
-            .execute(&db.write)
-            .await?;
-    }
+/// 是不是管理員；跟第一位使用者一樣，superuser 同時是 staff。啟用、停用帳號不在這裡：那會牽動他建的群組，走
+/// `access_recheck::{enable, disable}`。
+/// Administrator or not; like the first user, a superuser is staff too. Switching an account on or off is not here: the groups
+/// they made follow it, so that goes through `access_recheck::{enable, disable}`.
+pub async fn set_superuser(db: &Db, id: i64, on: bool) -> sqlx::Result<()> {
+    sqlx::query("UPDATE auth_user SET is_superuser = ?, is_staff = ? WHERE id = ?").bind(on).bind(on).bind(id).execute(&db.write).await?;
     Ok(())
 }
 

@@ -5,6 +5,7 @@
 /// Output that cannot panic; declared first so the modules after it see the macros.
 #[macro_use]
 pub mod out;
+pub mod access_change;
 pub mod access_recheck;
 pub mod account_name;
 pub mod ai;

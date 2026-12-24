@@ -736,7 +736,7 @@ async fn turning_a_rule_off_leaves_tunnels_i_no_longer_manage_alone() {
     let hers = db::tunnels::create(d, mk(carol.id, "hers", &k1)).await.unwrap();
     let shared = db::tunnels::create(d, mk(alice.id, "shared", &k2)).await.unwrap();
     let other = db::tunnels::create(d, mk(alice.id, "other", &k3)).await.unwrap();
-    let share = db::sharing::create(d, shared.id, alice.id, carol.id, "admin", None).await.unwrap();
+    common::share(&lab.app.state, shared.id, alice.id, carol.id, telepy_server::permissions::Permission::Admin, &[]).await;
     let sudo = add_rule(&lab, &lab.admin_token, None, json!({"scope": "site", "action": "approve", "pattern": "sudo"})).await;
     let off = format!("/api/command-rules/{}/off", sudo["id"]);
     let some = |ids: Value| json!({"all_tunnels": false, "tunnel_ids": ids});
@@ -750,7 +750,7 @@ async fn turning_a_rule_off_leaves_tunnels_i_no_longer_manage_alone() {
 
     let r = lab.app.put(&off, Some(&carol.token), some(json!([hers.id, shared.id]))).await;
     assert_eq!((r.status, stored(&r)), (StatusCode::OK, both.clone()), "{}", r.text);
-    db::sharing::set_permission(d, share.id, "view").await.unwrap();
+    common::only_view(&lab.app.state, shared.id, alice.id, carol.id).await;
     lab.app.state.commands.invalidate();
 
     // 只送還歸她管的那條：存得進去，另一條留著。/ Sending only the one she still manages saves, and the other stays.

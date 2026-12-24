@@ -2,11 +2,16 @@
 export const impact = {
     "impact.previewFailed": "Couldn't check what this change would do",
 
-    "impact.nothing": "Nobody gains or loses a tunnel through this change.",
-    "impact.summary": "{gain} gain and {lose} lose access, across {tunnels} tunnel(s).",
-    "impact.sharesEnd": "{count} group share(s) end.",
+    "impact.nothing": "Nobody's access changes.",
+    "impact.willGain": "Gain access: {count}",
+    "impact.willLose": "Lose access: {count}",
+    "impact.willChange": "Access changes: {count}",
+    "impact.across": "Tunnels: {count}",
+    "impact.sharesEnd": "Group shares that end: {count}",
     "impact.lose": "Lose access",
     "impact.gain": "Gain access",
+    "impact.changed": "Access changes",
+    "impact.from": "from {when}",
     "impact.more": "+{count}",
-    "impact.othersKeep": "People who keep a tunnel another way — their own share or another group — aren't listed. Open sessions of people who lose access end.",
+    "impact.othersKeep": "People whose access stays exactly as it is aren't listed. Open sessions of people who lose access end.",
 } as const;

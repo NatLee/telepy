@@ -22,7 +22,7 @@ The dialog asks for:
 - **Administrator**: for someone who should manage site settings, users and every tunnel.
 - **Roles and groups**: where they start. **Roles** are feature permissions: which tools they may use. **Groups** are tunnel sharing: every tunnel shared with a group is theirs from the first sign-in. Both are optional, and both can be changed later on the **Roles & groups** tab under **Manage**.
 
-If you have two-step sign-in, Telepy asks for your passkey or code before it creates the account.
+If you have two-step sign-in, Telepy asks for your passkey or code before it creates the account. A group that has a tunnel marked **Confirm first** makes that confirmation a must: without two-step sign-in, you set it up right there or leave that group out.
 
 ### How they sign in the first time
 

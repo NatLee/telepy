@@ -435,7 +435,7 @@ async fn people_here(state: &AppState, t: &Tunnel) -> ApiResult<Vec<Value>> {
     // 每個人經由的「每一條」群組分享（同一個人可能在好幾個分享到這裡的群組裡，權限、到期各不同；暫停的不算）。
     // Every group share each person holds the tunnel through (one person may be in several shared groups, each with its own
     // permission and end; paused ones don't count).
-    let active = crate::group_shares::active_shares(state).await?;
+    let active = crate::access_change::active_shares(state, &db::access_world::Scope::tunnel(t.id)).await?;
     let mut paths: HashMap<i64, Vec<Value>> = HashMap::new();
     for gs in db::group_shares::for_tunnel(&state.db, t.id).await? {
         if !active.contains(&gs.id) {
@@ -460,11 +460,11 @@ async fn people_here(state: &AppState, t: &Tunnel) -> ApiResult<Vec<Value>> {
     }
     let now = crate::util::now_db();
     for s in db::sharing::for_tunnel(&state.db, t.id).await? {
-        // 分享已經到期、只是還沒被收掉（清理每 30 秒跑一次）：他已經進不來，金鑰也正在被拿掉，不列——面板就會說
-        // 「已經沒有存取權」，而不是「分享到 <過去的時間>」。
-        // A share past its end that the 30 s cleanup has not taken yet: the person is already out and their keys are
-        // being removed, so it is not listed — the panel then says "no access any more" instead of "shared until
-        // <a time in the past>".
+        // 分享已經到期、只是還沒收掉（接著就收，最晚 30 秒）：這一列不算了，之後是照群組的還是沒有了，收掉時才寫。先不列，
+        // 面板才不會說「分享到 <過去的時間>」。
+        // A share past its end that is not settled yet (that follows at once, 30 s later at most): this row no longer
+        // counts, and what comes next, a group's or nothing, is written by settling it. Not listed until then, or the
+        // panel would say "shared until <a time in the past>".
         if s.expires_at.as_deref().is_some_and(|e| e <= now.as_str()) {
             continue;
         }

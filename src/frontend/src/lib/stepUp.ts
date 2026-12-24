@@ -47,6 +47,16 @@ export function saveStepUp(stored: StoredStepUp) {
     }
 }
 
+/** 這一張伺服器說不算數了：丟掉。別的請求已經換到新的，就不動。/ The server refused this one: drop it, unless another request already got a new one. */
+function forget(refused: string) {
+    if (read()?.token !== refused) return;
+    try {
+        sessionStorage.removeItem(KEY);
+    } catch {
+        // 讀不到也寫不了：本來就沒有存。/ Storage is out of reach: nothing was kept in it.
+    }
+}
+
 type Handler = () => Promise<boolean>;
 let handler: Handler | null = null;
 let pending: Promise<boolean> | null = null;
@@ -56,10 +66,22 @@ export function setStepUpHandler(h: Handler | null) {
     handler = h;
 }
 
-/** 要一次 step-up；成功回 true。同時多個呼叫共用同一次。/ Ask for a step-up; concurrent callers share one prompt. */
-export function requestStepUp(): Promise<boolean> {
+/**
+ * 要一次 step-up；成功回 true。同時多個呼叫共用同一次。`refused`：剛被擋下的那個請求帶的 token。伺服器重新啟動過、或這個
+ * 分頁換了人登入，存著的那一張就不算數了；不丟掉的話，會以為已經確認過，一直拿它重送。
+ * Ask for a step-up; concurrent callers share one prompt. `refused`: the token the refused request carried. After a
+ * restart of the server, or another sign-in in this tab, the stored one is worth nothing; kept, it would look confirmed
+ * and be sent again and again.
+ */
+export function requestStepUp(refused: string | null = null): Promise<boolean> {
+    if (refused) forget(refused);
     if (stepUpToken()) return Promise.resolve(true);
     if (!handler) return Promise.resolve(false);
     if (!pending) pending = handler().finally(() => (pending = null));
     return pending;
+}
+
+/** 這個回答只是在等人確認，而人沒有確認（按了取消）。/ The answer only waited for a confirmation, and none was given (cancelled). */
+export function notConfirmed(body: unknown): boolean {
+    return typeof body === "object" && body !== null && (body as { code?: unknown }).code === "step_up_required";
 }

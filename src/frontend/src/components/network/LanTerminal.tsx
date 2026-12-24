@@ -175,12 +175,14 @@ export function LanTerminal({ session, visible, onStatus, onShell }: Props) {
             const ws = new WebSocket(`${getWsOrigin()}/ws/terminal/`);
             ws.binaryType = "arraybuffer";
             wsRef.current = ws;
+            let stepUp: string | null = null;
             ws.onopen = () => {
+                stepUp = stepUpToken();
                 ws.send(JSON.stringify({
                     type: "auth",
                     token: localStorage.getItem("accessToken"),
                     ...auth,
-                    step_up: stepUpToken() ?? undefined,
+                    step_up: stepUp ?? undefined,
                     ...(shellId ? { resume: shellId, ...(offset !== null ? { offset } : {}) } : {}),
                 }));
                 if (!shellId) write(`\x1b[90m${translate("terminal.connectingToServer")}\x1b[0m\r\n`);
@@ -271,7 +273,7 @@ export function LanTerminal({ session, visible, onStatus, onShell }: Props) {
                 // 敏感隧道：確認是你之後重連。/ Sensitive tunnel: reconnect after the step-up.
                 if (ev.code === STEP_UP_CLOSE_CODE) {
                     write(`\r\n\x1b[33m${translate("stepUp.neededXterm")}\x1b[0m\r\n`);
-                    requestStepUp().then((ok) => {
+                    requestStepUp(stepUp).then((ok) => {
                         if (closedByUs) return;
                         if (ok) connect();
                         else onStatus(key, "closed");

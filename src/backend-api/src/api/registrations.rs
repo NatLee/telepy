@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::{admin_cli, body_object, AppJson};
+use crate::access_change::{self, Acting, Ask, Change};
 use crate::auth::extractor::Delegated;
 use crate::auth::AuthUser;
 use crate::db::{self, users::User};
@@ -82,7 +83,7 @@ async fn list(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: 
     (status = 404, body = super::schemas::ErrorBody),
     (status = 409, description = "code = not_pending: already approved or declined", body = Object),
 ))]
-async fn approve(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: Delegated, Path(id): Path<i64>, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+async fn approve(State(state): State<AppState>, Acting(me, actor): Acting, delegated: Delegated, Path(id): Path<i64>, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let caller = admin_cli::guard(&state, &delegated).await?;
     admin_only(&me)?;
     let body = body_object(&body);
@@ -103,14 +104,19 @@ async fn approve(State(state): State<AppState>, AuthUser(me): AuthUser, delegate
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err(ApiError::field("is_superuser", "Must be true or false.")),
     };
-    caller.confirm(&state, &headers, &me, &body, true).await?;
+    let actor = if caller.confirm(&state, &headers, &me, &body, true).await? { actor.confirmed() } else { actor };
+    let changes: Vec<Change> = [Change::Active { person: id, on: true }].into_iter().chain(joins.changes(id)).collect();
+    // 先看群組給不給得出去，才收下申請。/ First whether the groups may give what they give, then the request is accepted.
+    access_change::check(&state, &Ask::new(actor.clone(), changes.clone())).await?;
     // compare-and-set：兩位管理員同時按，只有一個算。/ Compare-and-set: of two admins at once only one counts.
     if !db::registrations::approve(&state.db, id).await? {
         return Err(not_waiting());
     }
-    db::users::set_flags(&state.db, id, Some(true), admin.then_some(true)).await?;
+    if admin {
+        db::users::set_superuser(&state.db, id, true).await?;
+    }
     let msg = format!("{} approved {}{}'s sign-up{}", me.username, if admin { "the administrator " } else { "" }, user.username, joins.describe());
-    joins.apply(&state, &me, id, "registration", msg).await?;
+    joins.apply(&state, &me, Ask::new(actor.confirmed(), changes), id, "registration", msg).await?;
     state.webhooks.emit(
         crate::webhooks::Event::new(crate::webhooks::Kind::UserCreated).data(json!({ "user": user.username, "via": "registration", "by": me.username })).link("/tunnels/admin/users"),
     );
@@ -137,7 +143,9 @@ async fn decline(State(state): State<AppState>, AuthUser(me): AuthUser, delegate
     let user = db::users::person_by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("No such sign-up."))?;
     // 還在等才問碼（已經決定過的不必白用一個）；網頁照舊不問。/ A code only while it still waits; the web asks nothing, as before.
     match db::registrations::get(&state.db, id).await? {
-        Some(r) if r.pending() => caller.confirm(&state, &headers, &me, &body, false).await?,
+        Some(r) if r.pending() => {
+            caller.confirm(&state, &headers, &me, &body, false).await?;
+        }
         Some(_) => return Err(not_waiting()),
         None => {}
     }

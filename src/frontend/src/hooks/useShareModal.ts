@@ -5,6 +5,7 @@ import { NOTIFICATION_ACTIONS } from "@/lib/notificationActions";
 import { useToast } from "@/components/ui/Toast";
 import { ReverseServerUsername } from "@/types/tunnel";
 import { useI18n } from "@/lib/i18n";
+import { parseFallback, unshareQuery, type Fallback, type Held } from "@/lib/fallback";
 import { shareExpiryValue, type ShareExpiryPreset } from "@/lib/shareExpiry";
 import type { MachineTokenRef } from "@/components/tunnels/KeepMachineTokens";
 
@@ -18,6 +19,13 @@ export interface TokenConfirm {
     permission?: string;
 }
 
+/** 要取消誰的分享：現在有什麼，和取消之後還照哪個群組（null = 就沒有了）。/ Whose share to stop: what they hold now, and the group they go by afterwards (null = nothing is left). */
+export interface UnshareConfirm extends TokenConfirm {
+    held: Held;
+    expiresAt: string | null;
+    fallback: Fallback | null;
+}
+
 /** canAdd：能新增分享（「分享隧道」功能開著）；關著就不抓可分享的人（API 會 403）。/ canAdd: may add shares; skips the available-users fetch otherwise. */
 export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd = true) {
     const { t } = useI18n();
@@ -27,7 +35,7 @@ export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd =
     const [availableUsers, setAvailableUsers] = useState<any[]>([]);
     const [selectedUser, setSelectedUser] = useState<string>("");
     const [loading, setLoading] = useState(false);
-    const [unshareConfirm, setUnshareConfirm] = useState<TokenConfirm | null>(null);
+    const [unshareConfirm, setUnshareConfirm] = useState<UnshareConfirm | null>(null);
     // 從 ADMIN 降級、而且他建過通道 token：先問要留哪些。/ A downgrade from ADMIN of someone with tunnel tokens asks first.
     const [downgradeConfirm, setDowngradeConfirm] = useState<TokenConfirm | null>(null);
     const [tunnelUsernames, setTunnelUsernames] = useState<ReverseServerUsername[]>([]);
@@ -159,23 +167,31 @@ export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd =
     };
 
     const handleUnshare = async () => {
-        if (!unshareConfirm || !tunnelId) return;
+        const asked = unshareConfirm;
+        if (!asked || !tunnelId) return;
         try {
-            const keep = unshareConfirm.keep.length > 0 ? `?keep_machine_tokens=${unshareConfirm.keep.join(",")}` : "";
-            const res = await apiFetch(`/tunnels/unshare/${tunnelId}/${unshareConfirm.userId}${keep}`, {
+            const res = await apiFetch(`/tunnels/unshare/${tunnelId}/${asked.userId}${unshareQuery(asked.keep, asked.fallback)}`, {
                 method: "DELETE",
             });
+            const data = (await readJson(res)) as { still_via_groups?: string[]; code?: string; now?: unknown } | null;
             if (res.ok) {
                 // Success toast is handled by WebSocket notification
                 setUnshareConfirm(null);
-                // 他還在某個分享給這條通道的群組裡：群組會再給他（說出來）。/ Still in a shared group: the group gives it back.
-                const data = (await readJson(res)) as { still_via_groups?: string[] } | null;
-                reportRevoked(data, unshareConfirm.username);
+                reportRevoked(data, asked.username);
+                // 確認窗沒說到、但還在某個被分享的群組裡（剛剛才加進去）：說出來。/ Still in a shared group, which the dialog did not know (added just now): say so.
                 const groups = data?.still_via_groups ?? [];
-                if (groups.length > 0) showToast(t("share.group.stillVia", { username: unshareConfirm.username, groups: groups.join(", ") }), "warning");
+                if (groups.length > 0 && !asked.fallback) showToast(t("share.group.stillVia", { username: asked.username, groups: groups.join(", ") }), "warning");
+                fetchUsers();
+                return;
+            }
+            // 名單打開之後才變成這樣：把新的內容拿出來再問一次，不自己重送。/ It became so after the list was read: ask again with what is true now, never resend on our own.
+            const fallback = data?.code === "back_to_group" ? parseFallback(data.now) : null;
+            if (fallback) {
+                showToast(t("share.backToGroup.stale"), "warning");
+                setUnshareConfirm({ ...asked, fallback });
                 fetchUsers();
             } else {
-                showError(responseError(res, await readJson(res), t("share.unshareFailed")));
+                showError(responseError(res, data, t("share.unshareFailed")));
             }
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
         } catch (e: any) {
@@ -245,7 +261,7 @@ export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd =
                 setEditTargetUsersModal(null);
                 fetchUsers();
             } else {
-                showError(t("share.updateAllowedFailed"));
+                showError(responseError(res, await readJson(res), t("share.updateAllowedFailed")));
             }
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
         } catch (e: any) {

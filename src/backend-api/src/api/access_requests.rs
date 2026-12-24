@@ -14,12 +14,13 @@ use serde_json::{json, Value};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::AppJson;
+use crate::access_change::{self, words, Acting, Ask, Change, Stopped, Unfit};
 use crate::auth::AuthUser;
 use crate::db::{self, access_requests::AccessRequest, tunnels::Tunnel};
 use crate::error::{ApiError, ApiResult};
 use crate::permissions::{self, Effective, Permission};
 use crate::state::AppState;
-use crate::util::{db_time, db_to_iso_utc_z, parse_db_datetime};
+use crate::util::{db_time, db_to_iso_utc_z, utc_minutes};
 use crate::webhooks::{Event, Kind};
 
 /// 最短 15 分鐘、最長 7 天。/ Between 15 minutes and 7 days.
@@ -89,21 +90,10 @@ pub fn human_duration(secs: i64) -> String {
     }
 }
 
-/// 「root, pi and Admin」。/ What a request asks for, in words.
-fn what(accounts: &[String], permission: Option<&str>) -> String {
-    let mut items: Vec<String> = accounts.to_vec();
-    if let Some(p) = permission.and_then(Permission::parse) {
-        items.push(format!("{} permission", p.display()));
-    }
-    match items.split_last() {
-        None => String::new(),
-        Some((only, [])) => only.clone(),
-        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
-    }
-}
-
-fn utc_minutes(db_time: &str) -> String {
-    parse_db_datetime(db_time).map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string()).unwrap_or_else(|| db_time.to_string())
+/// 一個申請要的。/ What a request asks for.
+fn asked_for(r: &AccessRequest, names: &HashMap<i64, String>) -> String {
+    let accounts: Vec<String> = r.usernames().iter().filter_map(|i| names.get(i).cloned()).collect();
+    words::asked(&accounts, r.permission.as_deref().and_then(Permission::parse))
 }
 
 /// 看得到這條隧道才行（否則 404）。/ 404 unless the caller can see the tunnel.
@@ -222,7 +212,7 @@ async fn create(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id):
     let (ids, permission) = validate(current, permission, &wanted, &tunnel_ids, &allowed, duration).map_err(|(c, m)| coded(StatusCode::BAD_REQUEST, c, m))?;
 
     let r = db::access_requests::create(&state.db, t.id, me.id, &ids, permission.map(Permission::as_str), duration, &reason).await?;
-    let asked = what(&ids.iter().filter_map(|i| names.get(i).cloned()).collect::<Vec<_>>(), r.permission.as_deref());
+    let asked = words::asked(&ids.iter().filter_map(|i| names.get(i).cloned()).collect::<Vec<_>>(), permission);
     let details = format!("{} asks for {asked} on \"{}\" for {}", me.username, t.host_friendly_name, human_duration(duration));
     let deciders = deciders(&state, &t).await?;
     state.hub.notify_users(
@@ -266,34 +256,27 @@ async fn decidable(state: &AppState, me: i64, rid: i64) -> ApiResult<(AccessRequ
 }
 
 /// 核准：帳號與權限暫時給到 now + 時長（可改時長）。/ Approve: accounts and permission until now + duration (which may be changed).
-#[utoipa::path(post, path = "/api/reverse/access-requests/{rid}/approve", tag = "Tunnel Sharing", security(("bearer" = [])), params(("rid" = i64, Path, description = "Request id")), request_body = super::schemas::AccessRequestDecision, responses((status = 200, body = super::schemas::AccessRequestItem), (status = 400, body = super::schemas::ErrorBody), (status = 403, description = "not_manager / own_request", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "already_decided / share_gone", body = super::schemas::ErrorBody)))]
-async fn approve(State(state): State<AppState>, AuthUser(me): AuthUser, Path(rid): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+#[utoipa::path(post, path = "/api/reverse/access-requests/{rid}/approve", tag = "Tunnel Sharing", security(("bearer" = [])), params(("rid" = i64, Path, description = "Request id")), request_body = super::schemas::AccessRequestDecision, responses((status = 200, body = super::schemas::AccessRequestItem), (status = 400, body = super::schemas::ErrorBody), (status = 403, description = "not_manager / own_request / step_up_required", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "already_decided / share_gone", body = super::schemas::ErrorBody)))]
+async fn approve(State(state): State<AppState>, Acting(me, actor): Acting, Path(rid): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let (r, t) = decidable(&state, me.id, rid).await?;
     let duration = match body.get("duration_secs") {
         None | Some(Value::Null) => r.duration_secs,
         Some(v) => v.as_i64().filter(|d| (MIN_SECS..=MAX_SECS).contains(d)).ok_or_else(|| coded(StatusCode::BAD_REQUEST, "bad_duration", "Grant between 15 minutes and 7 days."))?,
     };
-    let Some(sharing) = db::sharing::get(&state.db, t.id, r.requester_id).await? else {
-        db::access_requests::decide(&state.db, r.id, "cancelled", None, None).await?;
-        return Err(coded(StatusCode::CONFLICT, "share_gone", "The tunnel is no longer shared with this person."));
-    };
     let until = db_time(Utc::now().plus(crate::util::span::seconds(duration)));
-    if !db::access_requests::decide(&state.db, r.id, "approved", Some(me.id), Some(&until)).await? {
-        return Err(coded(StatusCode::CONFLICT, "already_decided", "Someone else decided this request first."));
-    }
-    db::access_requests::grant_usernames(&state.db, sharing.id, t.id, &r.usernames(), &until).await?;
-    if let Some(p) = r.permission.as_deref().and_then(Permission::parse) {
-        let now = Permission::parse(sharing.permission()).unwrap_or(Permission::View);
-        if p > now || (p == now && sharing.base_permission.is_some()) {
-            db::access_requests::raise_permission(&state.db, sharing.id, p.as_str(), &until).await?;
+    let level = r.permission.as_deref().and_then(Permission::parse);
+    let grant = Change::Grant { request: r.id, tunnel: t.id, person: r.requester_id, by: me.id, level, accounts: r.usernames().into_iter().collect(), until: until.clone() };
+    match access_change::run(&state, Ask { told: [r.requester_id].into(), ..Ask::new(actor, vec![grant]) }).await {
+        // 等的時候分享沒了。/ The share went away while the request waited.
+        Err(Stopped::Unfit(Unfit::NoShare)) => {
+            db::access_requests::decide(&state.db, r.id, "cancelled", None, None).await?;
+            return Err(coded(StatusCode::CONFLICT, "share_gone", "The tunnel is no longer shared with this person."));
         }
-    }
-    // 帳號變了：他的金鑰要裝進新帳號。/ Accounts changed: their keys go into the new ones.
-    state.device_keys.kick(t.id);
+        done => done?,
+    };
 
     let names = account_names(&state, t.id).await?;
-    let asked = what(&r.usernames().iter().filter_map(|i| names.get(i).cloned()).collect::<Vec<_>>(), r.permission.as_deref());
-    let requester = username_of(&state, Some(r.requester_id)).await?.unwrap_or_default();
+    let asked = asked_for(&r, &names);
     let ends = utc_minutes(&until);
     state.hub.notify_user(
         r.requester_id,
@@ -309,23 +292,19 @@ async fn approve(State(state): State<AppState>, AuthUser(me): AuthUser, Path(rid
     );
     // 決定的人自己也要刷新（卡片上的待審數）。/ Deciders, the one who decided included (the badge on their cards).
     state.hub.notify_users(deciders(&state, &t).await?, &json!({ "action": "ACCESS-REQUEST-UPDATED", "tunnel_id": t.id, "request_id": r.id }));
-    state
-        .gateway
-        .event("access_request", None, u16::try_from(t.reverse_port).ok(), Some(t.id), format!("access request #{}: {} approved {requester}'s request for {asked} until {ends}", r.id, me.username))
-        .await;
     let r = db::access_requests::get(&state.db, r.id).await?.unwrap_or(r);
     Ok(Json(request_json(&state, &r, &names).await?))
 }
 
 /// 拒絕。/ Deny.
 #[utoipa::path(post, path = "/api/reverse/access-requests/{rid}/deny", tag = "Tunnel Sharing", security(("bearer" = [])), params(("rid" = i64, Path, description = "Request id")), responses((status = 200, body = super::schemas::AccessRequestItem), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, body = super::schemas::ErrorBody)))]
-async fn deny(State(state): State<AppState>, AuthUser(me): AuthUser, Path(rid): Path<i64>) -> ApiResult<Json<Value>> {
+async fn deny(State(state): State<AppState>, Acting(me, actor): Acting, Path(rid): Path<i64>) -> ApiResult<Json<Value>> {
     let (r, t) = decidable(&state, me.id, rid).await?;
     if !db::access_requests::decide(&state.db, r.id, "denied", Some(me.id), None).await? {
         return Err(coded(StatusCode::CONFLICT, "already_decided", "Someone else decided this request first."));
     }
     let names = account_names(&state, t.id).await?;
-    let asked = what(&r.usernames().iter().filter_map(|i| names.get(i).cloned()).collect::<Vec<_>>(), r.permission.as_deref());
+    let asked = asked_for(&r, &names);
     let requester = username_of(&state, Some(r.requester_id)).await?.unwrap_or_default();
     state.hub.notify_user(
         r.requester_id,
@@ -343,7 +322,7 @@ async fn deny(State(state): State<AppState>, AuthUser(me): AuthUser, Path(rid): 
     state.hub.notify_users(deciders(&state, &t).await?, &json!({ "action": "ACCESS-REQUEST-UPDATED", "tunnel_id": t.id, "request_id": r.id }));
     state
         .gateway
-        .event("access_request", None, u16::try_from(t.reverse_port).ok(), Some(t.id), format!("access request #{}: {} declined {requester}'s request for {asked}", r.id, me.username))
+        .event("access_request", None, u16::try_from(t.reverse_port).ok(), Some(t.id), format!("access request #{}: {} declined {requester}'s request for {asked}", r.id, words::actor(&actor)))
         .await;
     let r = db::access_requests::get(&state.db, r.id).await?.unwrap_or(r);
     Ok(Json(request_json(&state, &r, &names).await?))
@@ -363,40 +342,17 @@ async fn cancel(State(state): State<AppState>, AuthUser(me): AuthUser, Path(rid)
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// 收回到期的暫時授權：暫時帳號移除、暫時權限回到原本的，通知本人並讓 owner 端刷新。回傳處理了幾筆。
-/// End temporary grants that ran out: drop temporary accounts, put raised permissions back, tell the sharee and
-/// refresh the owner's side. Returns how many grants ended.
-pub async fn revert_once(state: &AppState) -> ApiResult<usize> {
-    // (tunnel, sharee) → 結束的帳號名與權限。/ What ended, per (tunnel, sharee).
-    let mut ended: HashMap<(i64, i64), (Vec<String>, Option<String>)> = HashMap::new();
-    let mut n: usize = 0;
-    for (sharing_id, tunnel_id, user_id, username_id) in db::access_requests::expired_usernames(&state.db).await? {
-        db::access_requests::remove_username(&state.db, sharing_id, username_id).await?;
-        let name = db::tunnels::username_by_id(&state.db, username_id).await?.map(|u| u.username).unwrap_or_default();
-        ended.entry((tunnel_id, user_id)).or_default().0.push(name);
-        n = n.saturating_add(1);
-    }
-    for (sharing_id, tunnel_id, user_id, _base) in db::access_requests::expired_raises(&state.db).await? {
-        let raised = db::sharing::get(&state.db, tunnel_id, user_id).await?.map(|s| s.permission_type);
-        db::access_requests::revert_raise(&state.db, sharing_id).await?;
-        ended.entry((tunnel_id, user_id)).or_default().1 = raised;
-        n = n.saturating_add(1);
-    }
-    for ((tunnel_id, user_id), (accounts, permission)) in ended {
-        let Some(t) = db::tunnels::by_id(&state.db, tunnel_id).await? else { continue };
-        state.device_keys.kick(t.id);
-        crate::access_recheck::kick(state, Some(t.id), Some(user_id));
-        let asked = what(&accounts, permission.as_deref());
-        state.hub.notify_user(
-            user_id,
-            &json!({ "action": "TUNNEL-PERMISSION-UPDATED", "tunnel_id": t.id, "temporary_ended": true,
-                     "details": format!("Your temporary access on \"{}\" has ended: {asked}", t.host_friendly_name) }),
-        );
-        state.hub.notify_users(deciders(state, &t).await?, &json!({ "action": "TUNNEL-USERNAMES-UPDATED", "tunnel_id": t.id }));
-        let who = username_of(state, Some(user_id)).await?.unwrap_or_default();
-        state.gateway.event("access_request", None, u16::try_from(t.reverse_port).ok(), Some(t.id), format!("temporary access for {who} ended: {asked}")).await;
-    }
-    Ok(n)
+/// 暫時的授權結束了：記一筆，告訴本人，讓能決定申請的人的畫面重新整理。
+/// Temporary access ended: log it, tell the person, and have the pages of those who decide requests refresh.
+pub(crate) async fn tell_ended(state: &AppState, t: &Tunnel, user_id: i64, who: &str, asked: &str) -> ApiResult<()> {
+    state.gateway.event("access_request", None, u16::try_from(t.reverse_port).ok(), Some(t.id), format!("temporary access for {who} ended: {asked}")).await;
+    state.hub.notify_user(
+        user_id,
+        &json!({ "action": "TUNNEL-PERMISSION-UPDATED", "tunnel_id": t.id, "temporary_ended": true,
+                 "details": format!("Your temporary access on \"{}\" has ended: {asked}", t.host_friendly_name) }),
+    );
+    state.hub.notify_users(deciders(state, t).await?, &json!({ "action": "TUNNEL-USERNAMES-UPDATED", "tunnel_id": t.id }));
+    Ok(())
 }
 
 #[cfg(test)]
@@ -424,8 +380,5 @@ mod tests {
         assert_eq!(human_duration(86_400), "1 day");
         assert_eq!(human_duration(3 * 86_400), "3 days");
         assert_eq!(human_duration(45 * 60), "45 minutes");
-        assert_eq!(what(&["root".into()], None), "root");
-        assert_eq!(what(&["root".into(), "pi".into()], Some("admin")), "root, pi and Admin permission");
-        assert_eq!(what(&[], Some("edit")), "Edit permission");
     }
 }

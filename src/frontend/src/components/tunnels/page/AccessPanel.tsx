@@ -19,6 +19,7 @@ import { Chip, Property, PropertyList, Section } from "@/components/ui/section";
 import { ShareExpiryText } from "@/components/tunnels/ShareExpiry";
 import { MachineTokens } from "@/components/tokens/MachineTokens";
 import { useI18n } from "@/lib/i18n";
+import { throughGroup } from "@/lib/sharedUsers";
 import type { TranslationKey } from "@/locales/en";
 import type { Tunnel } from "@/types/tunnel";
 import { AccountDisabled } from "@/components/tunnels/AccountDisabled";
@@ -41,7 +42,7 @@ interface Props {
     onShare: () => void;
     onUsers: (readOnly: boolean) => void;
     onRequestAccess: () => void;
-    /** 退出了經由的群組（別人做的；重新載入）。/ Left the group it came through (one someone made; reload). */
+    /** 退出了經由的群組（別人做的）。/ Left the group it came through (one someone made). */
     onLeftGroup: () => void;
 }
 
@@ -49,6 +50,7 @@ export function AccessPanel({ tunnel, role, manager, onShare, onUsers, onRequest
     const { t } = useI18n();
     const sharees = tunnel.shared_with ?? [];
     const requests = tunnel.access_requests ?? 0;
+    const through = throughGroup(tunnel);
     return (
         <div className="space-y-6">
             <Section icon={<UserRound />} title={t("tunnelPage.access.yours")}>
@@ -63,14 +65,12 @@ export function AccessPanel({ tunnel, role, manager, onShare, onUsers, onRequest
                             <ShareExpiryText expiresAt={tunnel.share_expires_at} showNone />
                         </Property>
                     )}
-                    {!tunnel.is_owner && tunnel.share_group && (
+                    {through && (
                         <Property label={t("share.group.through")}>
                             <span className="flex flex-wrap items-center gap-2">
-                                <span title={t("share.group.viaHintMine", { name: tunnel.share_group })}>{tunnel.share_group}</span>
-                                <GroupKeeper group={tunnel.share_group_owner ? { kind: "personal", owner: tunnel.share_group_owner } : { kind: "org" }} />
-                                {tunnel.share_group_owner && tunnel.share_group_id != null && (
-                                    <LeaveGroupButton groupId={tunnel.share_group_id} name={tunnel.share_group} owner={tunnel.share_group_owner} onLeft={onLeftGroup} />
-                                )}
+                                <span title={t("share.group.viaHintMine", { name: through.name })}>{through.name}</span>
+                                <GroupKeeper group={through.leave ? { kind: "personal", owner: through.leave.owner } : { kind: "org" }} />
+                                {through.leave && <LeaveGroupButton {...through.leave} name={through.name} onLeft={onLeftGroup} />}
                             </span>
                         </Property>
                     )}

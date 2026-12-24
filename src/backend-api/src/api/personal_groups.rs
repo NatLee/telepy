@@ -20,7 +20,7 @@
 //! `crate::group_shares`). Someone else's group is a 404.
 
 use crate::util::JsonAt;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -29,8 +29,9 @@ use serde_json::{json, Value};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::AppJson;
+use crate::access_change::{self, Acting, Ask, Change, MemberEdit};
 use crate::auth::AuthUser;
-use crate::db::{self, users::User};
+use crate::db::{self, access_world::Scope, users::User};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
@@ -52,7 +53,7 @@ async fn list_json(state: &AppState, me: &User) -> ApiResult<Value> {
     let can_share = state.features.allowed(me, crate::features::Feature::TunnelsShare).await? && db::group_shares::manages_any(&state.db, me.id).await?;
     let groups = db::features::personal_groups(&state.db, me.id).await?;
     let ids: Vec<i64> = groups.iter().map(|g| g.id).collect();
-    let active = crate::group_shares::active_shares(state).await?;
+    let active = access_change::active_shares(state, &Scope { groups: ids.iter().copied().collect(), ..Scope::default() }).await?;
     let mut shares: HashMap<i64, Vec<Value>> = HashMap::new();
     let mut sees: HashMap<i64, bool> = HashMap::new();
     for (id, g, tunnel_id, tunnel_name, _owner, perm, _expires, _through) in db::group_shares::shares_of_groups(&state.db, &ids).await? {
@@ -204,24 +205,21 @@ async fn list(State(state): State<AppState>, AuthUser(me): AuthUser) -> ApiResul
 async fn create(State(state): State<AppState>, AuthUser(me): AuthUser, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
     let name = super::access::parse_name(&body)?.ok_or_else(|| ApiError::field("name", "This field is required."))?;
     let description = super::access::parse_description(&body)?.unwrap_or_default();
-    let members = parse_members(&state, &me, &body, &[]).await?;
+    let members = parse_members(&state, &me, &body, &[]).await?.unwrap_or_default();
     if db::features::personal_groups(&state.db, me.id).await?.len() >= MAX_GROUPS {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, json!({ "error": format!("At most {MAX_GROUPS} personal groups."), "code": "limit" })));
     }
     if db::features::personal_name_taken(&state.db, me.id, &name, None).await? {
         return Err(ApiError::field("name", "A group with this name already exists."));
     }
-    let id = db::features::create_personal(&state.db, me.id, &name, &description).await?;
-    if let Some(m) = &members {
-        db::features::set_members(&state.db, id, m).await?;
-    }
+    let id = db::features::create_personal(&state.db, me.id, &name, &description, &members).await?;
     let mut out = list_json(&state, &me).await?;
     out.put("created_id", json!(id));
     Ok((StatusCode::CREATED, Json(out)))
 }
 
 #[utoipa::path(patch, path = "/api/user/groups/{id}", tag = "Personal Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Group id")), request_body = super::schemas::PersonalGroupWrite, responses((status = 200, body = super::schemas::PersonalGroups), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn update(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+async fn update(State(state): State<AppState>, Acting(me, actor): Acting, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     mine(&state, &me, id).await?;
     let name = super::access::parse_name(&body)?;
     let description = super::access::parse_description(&body)?;
@@ -232,28 +230,19 @@ async fn update(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id):
             return Err(ApiError::field("name", "A group with this name already exists."));
         }
     }
-    db::features::update_personal(&state.db, id, name.as_deref(), description.as_deref()).await?;
-    if let Some(m) = &members {
-        db::features::set_members(&state.db, id, m).await?;
-        // 分享給這個群組的通道跟著成員走。/ Tunnels shared with it follow its members.
-        crate::group_shares::reconcile(&state, &HashMap::new()).await?;
+    // 先改成員：規矩不讓改的話，這個請求就什麼都沒動到。/ Members first: when the rules say no, nothing of the request was done.
+    if let Some(m) = members {
+        let edit = MemberEdit::Exactly(m.into_iter().collect());
+        access_change::run(&state, Ask::new(actor, vec![Change::Members { group: id, edit }])).await?;
     }
+    db::features::update_personal(&state.db, id, name.as_deref(), description.as_deref()).await?;
     Ok(Json(list_json(&state, &me).await?))
 }
 
 #[utoipa::path(delete, path = "/api/user/groups/{id}", tag = "Personal Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Group id")), responses((status = 200, body = super::schemas::PersonalGroups), (status = 404, body = super::schemas::ErrorBody)))]
-async fn remove(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
-    let group = mine(&state, &me, id).await?;
-    let shares = db::group_shares::shares_of_groups(&state.db, &[id]).await?;
-    let gone = crate::group_shares::gone_for_group(&state, id, group.label()).await?;
-    db::features::delete_group(&state.db, id).await?;
-    for (_, _, tunnel_id, tunnel_name, ..) in &shares {
-        state
-            .gateway
-            .event("group_share", None, None, Some(*tunnel_id), format!("The share of \"{tunnel_name}\" with the personal group \"{}\" ended: {} deleted the group", group.label(), me.username))
-            .await;
-    }
-    crate::group_shares::reconcile(&state, &gone).await?;
+async fn remove(State(state): State<AppState>, Acting(me, actor): Acting, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+    mine(&state, &me, id).await?;
+    access_change::run(&state, Ask::new(actor, vec![Change::DeleteGroup { group: id }])).await?;
     Ok(Json(list_json(&state, &me).await?))
 }
 
@@ -262,19 +251,15 @@ async fn remove(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id):
 async fn preview(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     mine(&state, &me, id).await?;
     let current = db::features::members_of(&state.db, id).await?;
-    let change = match parse_members(&state, &me, &body, &current).await? {
-        Some(m) => crate::group_shares::Change::Members(m),
-        None if body.get("delete") == Some(&Value::Bool(true)) => crate::group_shares::Change::Unshared,
-        None => return Err(ApiError::bad_request("Send one of: members, delete: true.")),
-    };
-    Ok(Json(crate::group_shares::preview(&state, id, &change).await?))
+    let change = super::access::previewed(id, parse_members(&state, &me, &body, &current).await?, &body)?;
+    Ok(Json(access_change::preview(&state, change).await?))
 }
 
 /// 增減成員（不會蓋掉同時的修改）。body `{add?, remove?}`：加人照個人群組的規則（還在用的帳號、不能是自己、
 /// 上限、要管得到通道），拿掉永遠可以。/ Add / remove members as a delta. Adding follows the personal rules (active
 /// accounts, not yourself, the limit, managing a tunnel); removing is always allowed.
 #[utoipa::path(post, path = "/api/user/groups/{id}/members", tag = "Personal Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Group id")), request_body = super::schemas::MembersDelta, responses((status = 200, body = super::schemas::PersonalGroups), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn members(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+async fn members(State(state): State<AppState>, Acting(me, actor): Acting, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     mine(&state, &me, id).await?;
     let (add, remove) = super::access::parse_delta(&state, &body, true).await?;
     if add.contains(&me.id) {
@@ -291,10 +276,8 @@ async fn members(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id)
     if current.len().saturating_add(growth) > MAX_MEMBERS {
         return Err(ApiError::field("add", format!("At most {MAX_MEMBERS} people in a group.")));
     }
-    let (added, removed) = db::features::apply_delta(&state.db, id, &add, &remove).await?;
-    if !added.is_empty() || !removed.is_empty() {
-        crate::group_shares::reconcile(&state, &HashMap::new()).await?;
-    }
+    let edit = MemberEdit::Delta { add: add.into_iter().collect(), remove: remove.into_iter().collect() };
+    access_change::run(&state, Ask::new(actor, vec![Change::Members { group: id, edit }])).await?;
     Ok(Json(list_json(&state, &me).await?))
 }
 
@@ -302,7 +285,7 @@ async fn members(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id)
 /// 身分提供者管（404），角色也是 404。/ Leave someone else's personal group: tunnels held through it go (shares of your own
 /// stay). Personal groups only: admin-kept groups are kept by admins / the identity provider (404), and so is a role.
 #[utoipa::path(delete, path = "/api/user/groups/{id}/membership", tag = "Personal Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Group id")), responses((status = 200, body = super::schemas::GroupLeft), (status = 404, body = super::schemas::ErrorBody)))]
-async fn leave(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+async fn leave(State(state): State<AppState>, Acting(me, actor): Acting, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     let group = db::features::sharing_group(&state.db, id)
         .await?
         .filter(|g| g.is_personal() && g.owner_id.is_some_and(|o| o != me.id))
@@ -310,21 +293,11 @@ async fn leave(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): 
     if !db::features::members_of(&state.db, id).await?.contains(&me.id) {
         return Err(ApiError::not_found("Group not found."));
     }
-    db::features::remove_member(&state.db, id, me.id).await?;
-    let owner = match group.owner_id {
-        Some(o) => db::users::by_id(&state.db, o).await?.map(|u| u.username).unwrap_or_default(),
-        None => String::new(),
-    };
-    let shares = db::group_shares::shares_of_groups(&state.db, &[id]).await?;
-    for (_, _, tunnel_id, ..) in &shares {
-        state
-            .gateway
-            .event("group_share", None, None, Some(*tunnel_id), format!("{} left {owner}'s personal group \"{}\"", me.username, group.label()))
-            .await;
-    }
-    crate::group_shares::reconcile(&state, &HashMap::new()).await?;
+    let edit = MemberEdit::Delta { add: BTreeSet::new(), remove: [me.id].into() };
+    let done = access_change::run(&state, Ask::new(actor, vec![Change::Members { group: id, edit }])).await?;
+    let shares = done.after.shares.values().filter(|s| s.group == id).count();
     if let Some(o) = group.owner_id {
         state.hub.notify_user(o, &json!({ "action": "PERSONAL-GROUP-LEFT", "group_id": id, "group": group.label(), "user": me.username }));
     }
-    Ok(Json(json!({ "left": true, "group": group.label(), "tunnels": shares.len() })))
+    Ok(Json(json!({ "left": true, "group": group.label(), "tunnels": shares })))
 }

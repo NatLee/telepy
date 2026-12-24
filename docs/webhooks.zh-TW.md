@@ -88,6 +88,7 @@ webhook 分兩種。每個人都能建立**個人 webhook**，收自己本來就
 
 - **區網**（`lan.new_hosts`、`lan.watched_host`）：掃描裝置的網路之後（手動、定時，或只檢查一台），Telepy 會跟原本知道的比。`lan.new_hosts` = 主機清單裡沒有的位址，只有整個網段的掃描才算，一個網路的第一次掃描不算；`data` 有 `count` 與 `hosts [{id, address, name}]`。`lan.watched_host` 送給注意那台機器（網路頁的鈴鐺、`telepy lan watch`）而且還看得到那條通道的人，時機是它這次沒看到、不見後又回來，或 port 開了、關了；`data` 有 `host_id`、`host`、`address`、`state`（`down` / `up` / `ports`）、`opened`、`closed`。兩種都連到網路頁。
 - **裝置警告**（`tunnel.device_warning`）：根磁碟剩不到 10 % 或 2 GB、可用記憶體不到 10 %、1 分鐘負載超過 CPU 數的兩倍，或是等著重開機。每條通道每一種一天最多一次。`data` 有 `warning`、`detail`、`avail`、`total`、`load1`、`cpus`。
+- **分享結束**（`share.ended`）：`data.reason` 是 `revoked`、`left`、`expired`，或 `group`，也就是群組給的結束了（這種只送給那個人）。自己的分享結束的人，可能還能透過群組使用通道：這時 `data.now_group` 是那個群組的名稱，否則是 `null`。
 - **核准申請**（`command.approval_requested`）：規則有指定核准人就送給那些人，否則送給 owner 與 ADMIN。自己在終端機打的指令不送，自己的 MCP agent 送出的指令會送。
 - **被看**（`session.watched`）：owner、ADMIN 或管理員開始看你的網頁終端機。`data` 有 `by`、`account`、`lan_host`。
 - **MCP 連線**（`mcp.session_*`）：`data.kind` 是 `ssh` 或 `browser`。

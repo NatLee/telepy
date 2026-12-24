@@ -92,6 +92,8 @@ pub struct Inner {
     pub step_up: Arc<crate::step_up::StepUps>,
     /// 指令規則快取與等待中的核准。/ Command rule cache and pending approvals.
     pub commands: crate::command_rules::CommandRules,
+    /// 改「誰能用哪條通道」一次只做一個。/ One change at a time to who may use which tunnel.
+    pub access: crate::access_change::Gate,
     /// webhook 發送（跟 gateway 共用）。/ Webhook delivery (shared with the gateway).
     pub webhooks: Arc<crate::webhooks::Webhooks>,
     /// 推播通知（webhook 擁有，跟它共用事件）。/ Push notifications (owned by webhooks, sharing its events).
@@ -193,6 +195,7 @@ impl AppState {
             cancelled_uploads: Default::default(),
             step_up,
             commands: Default::default(),
+            access: Default::default(),
             webhooks,
             push,
             shells: Default::default(),

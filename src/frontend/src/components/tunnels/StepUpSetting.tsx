@@ -44,7 +44,7 @@ export function StepUpSetting({ tunnelId, required, canManage, onChanged }: { tu
                 showSuccess(next ? t("stepUp.turnedOn") : t("stepUp.turnedOff"));
                 await onChanged?.();
             } else {
-                showError(data?.code === "step_up_enroll" ? t("stepUp.enrollFirst") : mfaErrorMessage(t, data, t("stepUp.changeFailed")));
+                showError(data?.code === "step_up_enroll" ? t(next ? "stepUp.enrollFirst" : "stepUp.enrollFirstOff") : mfaErrorMessage(t, data, t("stepUp.changeFailed")));
             }
         } finally {
             setWritten(null);

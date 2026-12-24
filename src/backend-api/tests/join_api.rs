@@ -534,7 +534,7 @@ async fn a_rejoin_command_accepts_its_own_tunnel_only() {
         assert_eq!((ticket.json["service"].as_str(), view.json["service"].as_str()), (kind, kind), "tunnel {tunnel}: {} {}", ticket.text, view.json["service"]);
         assert_eq!(app.delete(&format!("/api/reverse/join/{}", ticket.json["id"].as_str().unwrap()), Some(&alice.token)).await.status, StatusCode::NO_CONTENT);
     }
-    telepy_server::db::tunnels::delete(&app.state.db, pc).await.unwrap();
+    telepy_server::access_change::delete_tunnel(&app.state, pc, || ()).await.unwrap();
     let install = telepy_server::db::device_install::ensure(&app.state.db, a).await.unwrap();
     telepy_server::db::device_install::record_join_facts(&app.state.db, a, r#"{"os": "OpenWrt 23.05.5", "init": "procd"}"#).await.unwrap();
     let seen = json!([{"account": "ubuntu", "platform": "posix", "os": "Linux", "error": null, "items": [{"kind": "found", "what": "systemd", "detail": format!("telepy-{install}.service")}]}]).to_string();
@@ -656,7 +656,7 @@ async fn a_known_public_key_changes_an_existing_tunnel_only_once_verified() {
 
     // 通道被刪了（port 可能給了別人）：這張票不再驗證，設定也作廢。/ The tunnel deleted (its port may go to
     // someone else): the command is not checked any more and its settings are dropped.
-    telepy_server::db::tunnels::delete(&app.state.db, tunnel_id).await.unwrap();
+    telepy_server::access_change::delete_tunnel(&app.state, tunnel_id, || ()).await.unwrap();
     let st = app.get(&format!("/api/join/{second}/status"), None).await;
     let m = kv(&st.text);
     assert_eq!(one(&m, "PHASE"), "failed", "{}", st.text);

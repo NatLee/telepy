@@ -8,21 +8,26 @@
 //! owner still manages the tunnel.
 use crate::common;
 
-use std::collections::HashMap;
-
 use axum::http::StatusCode;
 use common::lab::Lab;
 use serde_json::{json, Value};
-use telepy_server::{db, group_shares};
+use telepy_server::db::{self, access_world::Scope, Db};
+use telepy_server::access_change;
 
 async fn item(lab: &Lab, token: &str, id: i64) -> Option<Value> {
     let r = lab.app.get("/api/reverse/server/dashboard", Some(token)).await;
     r.json["tunnels"].as_array().unwrap().iter().find(|t| t["id"] == id).cloned()
 }
 
-/// 等背景的比對跑完（拿同一把鎖）。/ Wait for the background reconcile (same lock).
+/// 收掉到期的、把群組給的對齊，跟伺服器自己做的那一輪一樣。/ Ends what has run out and brings what the groups give in line, as the server's own round does.
 async fn settle(lab: &Lab) {
-    group_shares::reconcile(&lab.app.state, &HashMap::new()).await.unwrap();
+    access_change::settle_due(&lab.app.state).await.unwrap();
+}
+
+/// 指向角色的分享：沒有路由做得出來，所以直接寫進去。/ A share that points at a role: no route makes one, so it is written straight in.
+async fn share_with_a_role(db: &Db, tunnel: i64, role: i64, by: i64) -> i64 {
+    let sql = "INSERT INTO telepy_group_share (tunnel_id, group_id, shared_by_id, permission_type, created_at, updated_at) VALUES (?, ?, ?, 'admin', '2026-01-01', '2026-01-01')";
+    sqlx::query(sql).bind(tunnel).bind(role).bind(by).execute(&db.write).await.unwrap().last_insert_rowid()
 }
 
 #[tokio::test]
@@ -125,10 +130,13 @@ async fn a_group_share_follows_the_group_and_a_direct_share_wins() {
     let d = db::sharing::get(&lab.app.state.db, dev.tunnel_id, dave.id).await.unwrap().unwrap();
     assert_eq!((d.permission_type.as_str(), d.group_share_id), ("view", None));
 
-    // 撤銷一個也在群組裡的直接分享：回應說群組還會給他。/ Revoking a direct share of a group member says the group still gives it.
-    let r = lab.app.delete(&format!("/tunnels/unshare/{}/{}", dev.tunnel_id, dave.id), Some(&alice.token)).await;
-    assert_eq!(r.json["still_via_groups"], json!(["ops"]), "{}", r.text);
-    settle(&lab).await;
+    // 撤銷一個也在群組裡的直接分享，群組給的反而更多：要明說。說了就馬上照群組的，回應也這樣寫。
+    // Revoking a direct share of a group member whose group gives more has to be said; then the group's applies at once, and the answer says so.
+    let unshare = format!("/tunnels/unshare/{}/{}", dev.tunnel_id, dave.id);
+    let r = lab.app.delete(&unshare, Some(&alice.token)).await;
+    assert_eq!((r.status, code(&r).as_str()), (StatusCode::CONFLICT, "back_to_group"), "{}", r.text);
+    let r = lab.app.delete(&format!("{unshare}?back_to_group=true"), Some(&alice.token)).await;
+    assert_eq!((&r.json["still_via_groups"], &r.json["now_through"]["permission_type"]), (&json!(["ops"]), &json!("edit")), "{}", r.text);
     let d = db::sharing::get(&lab.app.state.db, dev.tunnel_id, dave.id).await.unwrap().unwrap();
     assert_eq!((d.permission_type.as_str(), d.group_share_id), ("edit", Some(gs)), "back through the group");
 
@@ -145,8 +153,7 @@ async fn a_group_share_follows_the_group_and_a_direct_share_wins() {
     for table in ["telepy_group_share", "tunnels_tunnelsharing"] {
         sqlx::query(&format!("UPDATE {table} SET expires_at = '2000-01-01 00:00:00.000000' WHERE expires_at IS NOT NULL")).execute(&lab.app.state.db.write).await.unwrap();
     }
-    telepy_server::api::sharing::expire_once(&lab.app.state).await.unwrap();
-    group_shares::tick(&lab.app.state).await.unwrap();
+    settle(&lab).await;
     assert!(db::group_shares::get(&lab.app.state.db, gs).await.unwrap().is_none());
     assert!(item(&lab, &dave.token, dev.tunnel_id).await.is_none());
 
@@ -160,16 +167,19 @@ async fn a_group_share_follows_the_group_and_a_direct_share_wins() {
     assert!(db::group_shares::for_tunnel(&lab.app.state.db, dev.tunnel_id).await.unwrap().is_empty());
     assert!(item(&lab, &carol.token, dev.tunnel_id).await.is_some(), "carol's direct share is untouched");
 
-    // 稽核：通道的紀錄有群組分享的事件。/ The tunnel's log has the group share events.
+    // 稽核：分享給群組的每一次改動一行，因此多了或少了什麼的人各一行。
+    // The tunnel's log: a line for every change of what is shared with the group, and one for each person it gives or takes something.
     let r = lab.app.get(&format!("/api/log/ssh/events?tunnel_id={}&limit=500", dev.tunnel_id), Some(&alice.token)).await;
     let events: Vec<&str> = r.json.as_array().map(|a| a.iter().filter_map(|e| e["event"].as_str()).collect()).unwrap_or_default();
-    assert!(events.iter().filter(|e| **e == "group_share").count() >= 5, "{}", r.text);
+    for kind in ["group_share", "share"] {
+        assert!(events.iter().filter(|e| **e == kind).count() >= 5, "{kind}: {}", r.text);
+    }
 }
 
 /// 有 ADMIN 的人把通道分享給自己也在的群組：他自己不從那筆拿到東西，所以他的 ADMIN 被收回就真的沒了；
-/// 群組的寫入在寫的那一刻才看列的狀態（暫時提升中、已改成直接分享）。
+/// 改群組給的，不動到暫時提高的權限，也不動到已經改成直接分享的人。
 /// An ADMIN sharee sharing with a group they're in gets nothing from it, so losing their ADMIN really ends it;
-/// group writes look at the row when they write (a raise in progress, a row made direct meanwhile).
+/// changing what a group gives leaves a raise in force alone, and someone whose share was made direct too.
 #[tokio::test]
 async fn a_sharer_gets_nothing_from_their_own_group_share_and_writes_follow_the_row() {
     let Some(lab) = Lab::start().await else { return };
@@ -211,31 +221,36 @@ async fn a_sharer_gets_nothing_from_their_own_group_share_and_writes_follow_the_
     assert!(item(&lab, &bob.token, dev.tunnel_id).await.is_none());
     assert!(lab.terminal(&bob, &dev, "ubuntu").await.is_err());
 
-    // 暫時提升中的群組列：群組只改它結束後回去的權限，現在的權限不動。/ A raised group row: only the permission it returns to changes.
-    let d = db::sharing::get(&lab.app.state.db, dev.tunnel_id, dave.id).await.unwrap().unwrap();
-    let gs = d.group_share_id.unwrap();
-    sqlx::query("UPDATE tunnels_tunnelsharing SET base_permission = 'view', permission_type = 'admin', permission_until = '2099-01-01 00:00:00' WHERE id = ?")
-        .bind(d.id)
-        .execute(&lab.app.state.db.write)
-        .await
-        .unwrap();
-    assert!(db::group_shares::update_row(&lab.app.state.db, d.id, "edit", None, gs).await.unwrap());
-    let d2 = db::sharing::get(&lab.app.state.db, dev.tunnel_id, dave.id).await.unwrap().unwrap();
-    assert_eq!((d2.permission_type.as_str(), d2.base_permission.as_deref()), ("admin", Some("edit")));
-    // 提升結束後（基準清掉）才寫：改的是現在的權限。/ Written after the raise ended: the current permission changes.
-    sqlx::query("UPDATE tunnels_tunnelsharing SET base_permission = NULL, permission_until = NULL, permission_type = 'view' WHERE id = ?")
-        .bind(d.id)
-        .execute(&lab.app.state.db.write)
-        .await
-        .unwrap();
-    assert!(db::group_shares::update_row(&lab.app.state.db, d.id, "edit", None, gs).await.unwrap());
-    let d3 = db::sharing::get(&lab.app.state.db, dev.tunnel_id, dave.id).await.unwrap().unwrap();
-    assert_eq!((d3.permission_type.as_str(), d3.base_permission.as_deref()), ("edit", None));
-    // 已經改成直接分享的列：群組的寫入不碰它。/ A row made direct meanwhile: a group write leaves it alone.
-    db::group_shares::make_direct(&lab.app.state.db, d.id).await.unwrap();
-    assert!(!db::group_shares::update_row(&lab.app.state.db, d.id, "admin", None, gs).await.unwrap());
-    let d4 = db::sharing::get(&lab.app.state.db, dev.tunnel_id, dave.id).await.unwrap().unwrap();
-    assert_eq!((d4.permission_type.as_str(), d4.group_share_id), ("edit", None));
+    let gs = db::sharing::get(&lab.app.state.db, dev.tunnel_id, dave.id).await.unwrap().unwrap().group_share_id.unwrap();
+    let gives = |level: &'static str| {
+        let (lab, url, alice) = (&lab, format!("{url}/{gs}"), &alice);
+        async move {
+            let r = lab.app.patch(&url, Some(&alice.token), json!({"permission_type": level})).await;
+            assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+        }
+    };
+    // （現在的權限, 提高結束後回去的, 有沒有經由群組）/ (the level now, the one a raise returns to, whether through a group)
+    let daves = || async {
+        let d = db::sharing::get(&lab.app.state.db, dev.tunnel_id, dave.id).await.unwrap().unwrap();
+        (d.permission_type, d.base_permission, d.group_share_id.is_some())
+    };
+    // 暫時提高中：群組只改它結束後回去的那個，現在的不動；結束之後，改的就是現在的。
+    // With a raise in force the group changes only what it returns to, not the level now; once it is over, the level now.
+    gives("view").await;
+    let raise = "UPDATE tunnels_tunnelsharing SET base_permission = 'view', permission_type = 'admin', permission_until = '2099-01-01 00:00:00.000000' WHERE shared_with_id = ?";
+    sqlx::query(raise).bind(dave.id).execute(&lab.app.state.db.write).await.unwrap();
+    gives("edit").await;
+    assert_eq!(daves().await, ("admin".into(), Some("edit".into()), true));
+    sqlx::query("UPDATE tunnels_tunnelsharing SET permission_until = '2000-01-01 00:00:00.000000' WHERE shared_with_id = ?").bind(dave.id).execute(&lab.app.state.db.write).await.unwrap();
+    settle(&lab).await;
+    assert_eq!(daves().await, ("edit".into(), None, true));
+    gives("view").await;
+    assert_eq!(daves().await, ("view".into(), None, true));
+    // 改成直接分享之後，群組怎麼改都不碰他。/ Once his share is direct, whatever the group gives leaves him alone.
+    let r = lab.app.post(&format!("/tunnels/share/{}", dev.tunnel_id), Some(&alice.token), json!({"shared_with_user_id": dave.id, "permission_type": "edit"})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    gives("admin").await;
+    assert_eq!(daves().await, ("edit".into(), None, false));
 }
 
 /// 角色只決定功能、永遠不給通道；管理員維護的群組只給通道、永遠不決定功能。兩種各有各的名稱空間、各有各的路徑，
@@ -274,15 +289,15 @@ async fn roles_never_share_and_groups_never_decide_features() {
     let r = lab.app.get("/api/user/groups", Some(&bob.token)).await;
     assert!(r.json["member_of"].as_array().unwrap().is_empty(), "{}", r.text);
     // 保險：就算資料庫裡有一筆指向角色的分享，比對也不給任何人、清單也不列。/ Defence in depth: a share pointing at a role grants nothing.
-    let rogue = db::group_shares::create(db, dev.tunnel_id, role, alice.id, "admin", None).await.unwrap();
+    let rogue = share_with_a_role(db, dev.tunnel_id, role, alice.id).await;
     settle(&lab).await;
     assert!(item(&lab, &bob.token, dev.tunnel_id).await.is_none(), "a role never grants a tunnel");
-    assert!(!group_shares::active_shares(&lab.app.state).await.unwrap().contains(&rogue));
+    assert!(access_change::active_shares(&lab.app.state, &Scope::tunnel(dev.tunnel_id)).await.unwrap().is_empty());
     let r = lab.app.get(&url, Some(&alice.token)).await;
     assert!(r.json["shares"].as_array().unwrap().is_empty(), "{}", r.text);
     let r = lab.app.delete(&format!("/tunnels/unshare/{}/{}", dev.tunnel_id, bob.id), Some(&alice.token)).await;
     assert_ne!(r.json["code"], "via_group", "{}", r.text);
-    db::group_shares::delete(db, rogue).await.unwrap();
+    sqlx::query("DELETE FROM telepy_group_share WHERE id = ?").bind(rogue).execute(&db.write).await.unwrap();
 
     // 管理員維護的群組：名稱跟角色分開算（同名可以），跟其他管理員維護的群組不能撞（不分大小寫）。
     // Admin-kept groups: named apart from roles (the same name is fine), unique among themselves (case-insensitive).
@@ -371,7 +386,7 @@ async fn roles_never_share_and_groups_never_decide_features() {
     assert_eq!(lab.app.post(&pv, Some(&alice.token), json!({"delete": true})).await.status, StatusCode::FORBIDDEN, "admins only");
     assert!(item(&lab, &bob.token, dev.tunnel_id).await.is_some(), "a preview writes nothing");
 
-    // 改名：只動 display_name，換成員：存取立刻跟著（同步比對）。/ Rename keeps the placeholder; members apply at once (inline reconcile).
+    // 改名：只動 display_name，換成員：存取立刻跟著。/ Rename keeps the placeholder; members apply at once.
     let r = lab.app.patch(&format!("/api/access/share-groups/{kept}"), admin, json!({"name": "on-call", "members": []})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert!(item(&lab, &bob.token, dev.tunnel_id).await.is_none(), "bob left the group, no settle needed");
@@ -551,7 +566,7 @@ async fn personal_groups_share_only_while_their_owner_manages_the_tunnel() {
     assert_eq!(lab.app.delete(&format!("/api/user/groups/{leads}/membership"), Some(&frank.token)).await.status, StatusCode::NOT_FOUND, "admin-kept groups are kept by admins");
 
     // 連帶的暫停：frank 經由組織群組 leads 有 ADMIN，他的個人群組 = gus；管理員預告把 frank 移出 leads 時，gus 也列在會失去的人裡，
-    // 而且同一次比對就停。/ Knock-on pauses: frank's ADMIN comes from leads; previewing frank out of leads lists gus too, and one reconcile stops it.
+    // 而且同一次改動就停。/ Knock-on pauses: frank's ADMIN comes from leads; previewing frank out of leads lists gus too, and one change stops it.
     let r = lab.app.post(&url, Some(&alice.token), json!({"group_id": leads, "permission_type": "admin"})).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
     let r = lab.app.post("/api/user/groups", Some(&frank.token), json!({"name": "franks", "members": [gus.id]})).await;
@@ -561,9 +576,9 @@ async fn personal_groups_share_only_while_their_owner_manages_the_tunnel() {
     let r = lab.app.post(&format!("/api/access/share-groups/{leads}/preview"), Some(&lab.admin_token), json!({"members": []})).await;
     let lost: Vec<i64> = r.json["lose"].as_array().unwrap().iter().filter_map(|p| p["user_id"].as_i64()).collect();
     assert_eq!(lost, vec![frank.id, gus.id], "{}", r.text);
-    db::features::set_members(&lab.app.state.db, leads, &[]).await.unwrap();
-    settle(&lab).await;
-    assert!(item(&lab, &gus.token, dev.tunnel_id).await.is_none(), "paused in the same reconcile");
+    let r = lab.app.patch(&format!("/api/access/share-groups/{leads}"), Some(&lab.admin_token), json!({"members": []})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert!(item(&lab, &gus.token, dev.tunnel_id).await.is_none(), "paused by the same change");
 
     // 刪掉 pals：預告 carol、dave 會少；刪了就真的沒了。/ Deleting pals: previewed, then carol and dave lose it.
     let r = lab.app.post(&format!("/api/user/groups/{pals}/preview"), Some(&alice.token), json!({"delete": true})).await;
@@ -646,9 +661,9 @@ async fn the_upgrade_keeps_everyones_tunnels_and_features() {
     sqlx::query("INSERT INTO telepy_oidc_grant (provider_id, user_id, target, group_id, created_at) VALUES (1, ?, 'group', ?, '2026-11-01 00:00:00')").bind(carol.id).bind(leads).execute(&db.write).await.unwrap();
     sqlx::query("INSERT INTO telepy_oidc_group_rule (provider_id, idp_group, target, group_id) VALUES (1, 'ops', 'group', ?)").bind(ops).execute(&db.write).await.unwrap();
     let closed = db::features::create_group(db, "closed", "").await.unwrap();
-    db::features::set_members(db, closed, &[eve.id]).await.unwrap();
-    let never = db::group_shares::create(db, dev.tunnel_id, closed, alice.id, "admin", None).await.unwrap();
-    let leads_shares = db::group_shares::ids_of_group(db, leads).await.unwrap();
+    db::features::set_role_members(db, closed, &[eve.id]).await.unwrap();
+    let never = share_with_a_role(db, dev.tunnel_id, closed, alice.id).await;
+    let leads_shares: Vec<i64> = db::group_shares::for_tunnel(db, dev.tunnel_id).await.unwrap().iter().filter(|s| s.group_id == leads).map(|s| s.id).collect();
     lab.app.state.features.invalidate();
     let files_before = lab.app.get("/api/access", admin).await.json["users"].as_array().unwrap().iter().find(|u| u["id"] == carol.id).unwrap()["effective"]["files"]["allowed"].clone();
     assert_eq!(files_before, false);

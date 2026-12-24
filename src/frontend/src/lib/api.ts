@@ -4,7 +4,7 @@
 
 import { formatApiError } from "./formatApiError";
 import { accessTokenExpiring, canRetryAfterRefresh } from "./session";
-import { requestStepUp, STEP_UP_HEADER, stepUpToken } from "./stepUp";
+import { notConfirmed, requestStepUp, STEP_UP_HEADER, stepUpToken } from "./stepUp";
 import { tabId } from "./tabId";
 import { translate } from "./translate";
 
@@ -55,6 +55,8 @@ export function responseError(
     body: unknown,
     fallback: string = translate("api.requestFailed")
 ): string {
+    // 問過「確認是你」而沒有確認：說沒有進行，不用伺服器的句子。/ Asked to confirm and didn't: say nothing was done, in the reader's language.
+    if (notConfirmed(body)) return translate("stepUp.notConfirmed");
     const fromBody = formatApiError(body, "");
     if (fromBody) return fromBody;
 
@@ -276,7 +278,7 @@ export async function apiFetch(
         const body = (await response.clone().json().catch(() => null)) as { code?: string } | null;
         if (body?.code === "mfa_enrollment_required") window.dispatchEvent(new CustomEvent("api:mfa-enrollment-required"));
         if (body?.code === "feature_disabled") window.dispatchEvent(new CustomEvent("api:feature-disabled"));
-        if (body?.code === "step_up_required" && !stepUpRetried && (await requestStepUp())) {
+        if (notConfirmed(body) && !stepUpRetried && (await requestStepUp(stepUp))) {
             return apiFetch(endpoint, options, true, refreshRetried);
         }
     }

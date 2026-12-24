@@ -1,0 +1,161 @@
+//! 改存取的是誰、從哪裡來、確認過是本人沒有。/ Who changes access, by what way in, and whether they confirmed it's them.
+
+use axum::extract::FromRequestParts;
+use axum::http::{request::Parts, HeaderMap};
+
+use crate::auth::extractor::{AuthUser, Delegated};
+use crate::auth::mcp::{token_name, Credential, McpPrincipal};
+use crate::db::{self, oauth::Client, users::User};
+use crate::error::{ApiError, ApiResult};
+use crate::state::AppState;
+use crate::{api, step_up};
+
+/// 從哪裡來。/ The way in.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Via {
+    Web,
+    /// `telepy login` 的登入。`host` 是 CLI 自己說的電腦名稱；用代碼登入的（`verified` = false）沒有人對過。
+    /// A `telepy login` sign-in. `host` is the computer's name as the CLI says it; with a code (`verified` = false) nobody checked it.
+    Cli { host: String, sign_in: i64, verified: bool },
+    /// 個人 API token。/ A personal API token.
+    Token { name: String },
+    /// 其他連進來的 app。/ Another connected app.
+    App { name: String },
+    /// 公司帳號同步（SSO、SCIM）。/ The company directory (SSO, SCIM).
+    Directory { provider: String },
+    /// 期限到了。/ An end came.
+    Time,
+    /// 伺服器上的 `telepy-server` 指令。/ The `telepy-server` command on the server itself.
+    Console,
+}
+
+impl Via {
+    /// 看呼叫者拿的是什麼；是登入的話，再看它登記成哪個 app。/ From what the caller holds and, for a sign-in, the app it registered as.
+    fn of(caller: Option<&McpPrincipal>, app: Option<&Client>) -> Via {
+        let Some(p) = caller else { return Via::Web };
+        match p.credential {
+            Credential::Web(_) => Via::Web,
+            Credential::Token(_) => Via::Token { name: token_name(&p.client_name).to_string() },
+            Credential::Grant(sign_in) => match app.and_then(|c| Some((c.cli_host()?, c.device))) {
+                Some((host, by_code)) => Via::Cli { host, sign_in, verified: !by_code },
+                None => Via::App { name: p.client_name.clone() },
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Actor {
+    /// (編號, 名字)；同步、時間、主控台沒有人。/ (id, name); nobody for the directory, time and the console.
+    pub person: Option<(i64, String)>,
+    pub via: Via,
+    /// 這 15 分鐘內用第二因素確認過是本人。/ Confirmed with a second factor in the last 15 minutes.
+    pub confirmed: bool,
+}
+
+impl Actor {
+    /// 這個請求是誰、從哪裡來、確認過沒有（只有網頁確認得了）。
+    /// Who makes this request, by what way in, and whether they confirmed it's them (only the web can).
+    pub async fn of(state: &AppState, me: &User, caller: &Delegated, headers: &HeaderMap) -> ApiResult<Actor> {
+        let caller = caller.0.as_deref();
+        let app = match caller {
+            Some(p) if p.credential.grant_id().is_some() => db::oauth::client_by_id(&state.db, &p.client_id).await?,
+            _ => None,
+        };
+        let via = Via::of(caller, app.as_ref());
+        let confirmed = via == Via::Web && step_up::allows(true, &state.step_up, me.id, api::step_up::token(headers));
+        Ok(Actor { person: Some((me.id, me.username.clone())), via, confirmed })
+    }
+
+    pub fn directory(provider: &str) -> Actor {
+        Actor { person: None, via: Via::Directory { provider: provider.to_string() }, confirmed: false }
+    }
+
+    pub fn time() -> Actor {
+        Actor { person: None, via: Via::Time, confirmed: false }
+    }
+
+    /// 這個請求自己帶了第二因素（`telepy admin users`、管理網頁的再確認）。
+    /// The request itself carried a second factor (`telepy admin users`, a re-authentication on an admin page).
+    pub fn confirmed(self) -> Actor {
+        Actor { confirmed: true, ..self }
+    }
+}
+
+/// 會改到存取的路由用它，不用 `AuthUser`：誰在改，和他是從哪裡來的。
+/// What a route that changes access takes instead of `AuthUser`: who is making the change, and by what way in.
+pub struct Acting(pub User, pub Actor);
+
+impl FromRequestParts<AppState> for Acting {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> ApiResult<Self> {
+        // 順序不能換：`AuthUser` 認出 token 之後，`Delegated` 才讀得到。/ In this order: `Delegated` reads what `AuthUser` found out about the token.
+        let AuthUser(me) = AuthUser::from_request_parts(parts, state).await?;
+        let caller = Delegated::from_request_parts(parts, state).await?;
+        let actor = Actor::of(state, &me, &caller, &parts.headers).await?;
+        Ok(Acting(me, actor))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::mcp::{machine_client_name, token_client_name, Credential, McpPrincipal};
+    use crate::db::oauth::Client;
+    use crate::db::users::User;
+
+    fn principal(credential: Credential, client_name: &str) -> McpPrincipal {
+        let user = User {
+            id: 2,
+            password: String::new(),
+            last_login: None,
+            is_superuser: false,
+            username: "alice".into(),
+            last_name: String::new(),
+            email: String::new(),
+            is_staff: false,
+            is_active: true,
+            date_joined: String::new(),
+            first_name: String::new(),
+        };
+        McpPrincipal { credential, client_name: client_name.into(), ..McpPrincipal::web(user, None) }
+    }
+    fn client(name: &str, redirect_uris: &str, device: bool) -> Client {
+        Client {
+            client_id: "c1".into(),
+            client_secret_hash: None,
+            client_name: name.into(),
+            redirect_uris: redirect_uris.into(),
+            token_endpoint_auth_method: "none".into(),
+            client_uri: None,
+            logo_uri: None,
+            created_at: String::new(),
+            device,
+        }
+    }
+
+    #[test]
+    fn the_way_in_is_read_from_what_the_caller_holds() {
+        let loopback = r#"["http://127.0.0.1/callback"]"#;
+        let cli = |host: &str, verified| Via::Cli { host: host.into(), sign_in: 41, verified };
+        let grant = Credential::Grant(41);
+        let app = || Via::App { name: "telepy CLI (natlee-mbp)".into() };
+        let cases = [
+            ("a web sign-in", None, None, Via::Web),
+            ("a web sign-in on a route apps use", Some(principal(Credential::Web(2), "Telepy web sign-in")), None, Via::Web),
+            ("an API token", Some(principal(Credential::Token(5), &token_client_name("ci \"nightly\""))), None, Via::Token { name: "ci \"nightly\"".into() }),
+            ("a tunnel token", Some(principal(Credential::Token(5), &machine_client_name("box"))), None, Via::Token { name: "box".into() }),
+            ("telepy login in a browser", Some(principal(grant, "telepy CLI (natlee-mbp)")), Some(client("telepy CLI (natlee-mbp)", loopback, false)), cli("natlee-mbp", true)),
+            ("telepy login with a code", Some(principal(grant, "telepy CLI (natlee-mbp)")), Some(client("telepy CLI (natlee-mbp)", "[]", true)), cli("natlee-mbp", false)),
+            ("a CLI that does not say its computer", Some(principal(grant, "telepy CLI")), Some(client("telepy CLI", loopback, false)), cli("", true)),
+            ("another app", Some(principal(grant, "notes")), Some(client("notes", r#"["https://notes.example/cb"]"#, false)), Via::App { name: "notes".into() }),
+            // 自稱是 CLI、回呼卻到別人的網站：不是 CLI。/ Calls itself the CLI but returns to a website: not the CLI.
+            ("something that calls itself the CLI", Some(principal(grant, "telepy CLI (natlee-mbp)")), Some(client("telepy CLI (natlee-mbp)", r#"["https://evil.example/cb"]"#, false)), app()),
+            ("an app whose registration is gone", Some(principal(grant, "telepy CLI (natlee-mbp)")), None, app()),
+        ];
+        for (what, caller, registered, want) in cases {
+            assert_eq!(Via::of(caller.as_ref(), registered.as_ref()), want, "{what}");
+        }
+    }
+}

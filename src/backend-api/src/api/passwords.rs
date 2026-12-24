@@ -717,7 +717,7 @@ pub async fn create_command(state: &AppState, username: &str, email: Option<&str
     let hash = crate::auth::password::unusable_password();
     let user = db::users::create(&state.db, db::users::NewUser { username, password_hash: &hash, email: email.as_deref().unwrap_or(""), first_name: "", last_name: "" }).await?;
     if admin {
-        db::users::set_flags(&state.db, user.id, None, Some(true)).await?;
+        db::users::set_superuser(&state.db, user.id, true).await?;
     }
     let what = if admin { "the administrator " } else { "" };
     if google {

@@ -617,7 +617,8 @@ async fn shared_with_names_go_to_owner_and_admin_sharees_only() {
 /// share that ran out, a tunnel token's identity. Not asked for, the field is not there.
 #[tokio::test]
 async fn the_list_gives_the_accounts_each_tunnel_gives() {
-    use telepy_server::db::{machines, sharing, tunnels, users};
+    use telepy_server::db::{machines, tunnels, users};
+    use telepy_server::permissions::Permission::{Admin, Edit, View};
     use telepy_server::permissions::{accounts_by_tunnel, allowed_usernames};
     const PAST: &str = "2000-01-01 00:00:00.000000";
     let app = common::spawn().await;
@@ -638,18 +639,17 @@ async fn the_list_gives_the_accounts_each_tunnel_gives() {
     // (誰, box 的權限, box 的允許清單, nas 的權限, nas 的允許清單) / (who, on box, allowed there, on nas, allowed there)
     let mut people = vec![("owner", owner)];
     for (name, on_box, on_nas) in [
-        ("admin2", Some(("admin", vec![])), None),
-        ("editor", Some(("edit", vec![1])), Some(("view", vec![0, 2]))),
-        ("viewer", Some(("view", vec![])), Some(("view", vec![1]))),
-        ("late", Some(("view", vec![0, 1])), Some(("edit", vec![1]))),
-        ("raised", Some(("admin", vec![0])), None),
-        ("ended", Some(("view", vec![0])), Some(("admin", vec![]))),
+        ("admin2", Some((Admin, vec![])), None),
+        ("editor", Some((Edit, vec![1])), Some((View, vec![0, 2]))),
+        ("viewer", Some((View, vec![])), Some((View, vec![1]))),
+        ("late", Some((View, vec![0, 1])), Some((Edit, vec![1]))),
+        ("raised", Some((Admin, vec![0])), None),
+        ("ended", Some((View, vec![0])), Some((Admin, vec![]))),
     ] {
         let u = users::create(db, users::NewUser { username: name, password_hash: "!", email: "", first_name: "", last_name: "" }).await.unwrap();
         for ((t, ids), share) in [(boxes, on_box), (nas, on_nas)] {
             if let Some((level, allowed)) = share {
-                let s = sharing::create(db, t.id, owner, u.id, level, None).await.unwrap();
-                sharing::add_allowed_usernames(db, s.id, t.id, &allowed.iter().map(|i: &usize| ids[*i]).collect::<Vec<_>>()).await.unwrap();
+                common::share(&app.state, t.id, owner, u.id, level, &allowed.iter().map(|i: &usize| ids[*i]).collect::<Vec<_>>()).await;
             }
         }
         people.push((name, u.id));
@@ -694,7 +694,9 @@ async fn the_list_gives_the_accounts_each_tunnel_gives() {
 /// 一次性 data migration：非 ADMIN 被分享者以前自己建的 username 全部刪掉（連同允許清單、預設值），之後不再跑。
 #[tokio::test]
 async fn legacy_sharee_usernames_are_dropped_once() {
+    use telepy_server::access_change::Change;
     use telepy_server::db::{schema, sharing, tunnels, users};
+    use telepy_server::permissions::Permission::{Admin, Edit};
     let app = common::spawn().await;
     let db = &app.state.db;
     let mk = |name: &'static str| users::NewUser { username: name, password_hash: "!", email: "", first_name: "", last_name: "" };
@@ -703,14 +705,15 @@ async fn legacy_sharee_usernames_are_dropped_once() {
     let admin = users::create(db, mk("admin2")).await.unwrap();
     let gone = users::create(db, mk("gone")).await.unwrap();
     let t = tunnels::create(db, tunnels::NewTunnel { user_id: owner.id, host_friendly_name: "box", key: KEY_A, reverse_port: 40001, description: None }).await.unwrap();
-    let s_editor = sharing::create(db, t.id, owner.id, editor.id, "edit", None).await.unwrap();
-    sharing::create(db, t.id, owner.id, admin.id, "admin", None).await.unwrap();
+    common::share(&app.state, t.id, owner.id, editor.id, Edit, &[]).await;
+    common::share(&app.state, t.id, owner.id, admin.id, Admin, &[]).await;
 
     let ubuntu = tunnels::username_create(db, owner.id, t.id, "ubuntu").await.unwrap();
     let by_editor = tunnels::username_create(db, editor.id, t.id, "root").await.unwrap();
     tunnels::username_create(db, admin.id, t.id, "deploy").await.unwrap();
     tunnels::username_create(db, gone.id, t.id, "old").await.unwrap(); // creator no longer shared
-    sharing::add_allowed_usernames(db, s_editor.id, t.id, &[ubuntu.id, by_editor.id]).await.unwrap();
+    common::change(&app.state, owner.id, Change::Edit { tunnel: t.id, person: editor.id, level: None, accounts: Some([ubuntu.id, by_editor.id].into()), expires_at: None }).await;
+    let s_editor = sharing::get(db, t.id, editor.id).await.unwrap().unwrap();
     sqlx::query("UPDATE authorized_keys_reverseserverauthorizedkeys SET default_username_id = ? WHERE id = ?").bind(by_editor.id).bind(t.id).execute(&db.write).await.unwrap();
 
     // the fresh DB already recorded the migration; forget it to replay it on this data

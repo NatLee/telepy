@@ -299,7 +299,7 @@ pub fn sentence(kind: Kind, lang: Lang, tunnel: Option<&TunnelRef>, d: &Value) -
         }
         Kind::ShareEnded => {
             let user = s(d, "user");
-            match s(d, "reason") {
+            let ended = match s(d, "reason") {
                 "left" => tri(lang, format!("{user} left {t}"), format!("{user} 離開了 {t}"), format!("{user} が {t} の共有から抜けました")),
                 "expired" => tri(lang, format!("{user}'s access to {t} expired"), format!("{user} 對 {t} 的分享到期了"), format!("{user} の {t} への共有が期限切れになりました")),
                 "group" => {
@@ -312,6 +312,11 @@ pub fn sentence(kind: Kind, lang: Lang, tunnel: Option<&TunnelRef>, d: &Value) -
                     )
                 }
                 _ => tri(lang, format!("{by} revoked {user}'s access to {t}"), format!("{by} 撤銷了 {user} 對 {t} 的存取"), format!("{by} が {user} の {t} へのアクセスを取り消しました")),
+            };
+            // 沒有的是自己的那一筆，群組還給的。/ Only their own share is gone; a group still gives it.
+            match s(d, "now_group") {
+                "" => ended,
+                group => tri(lang, format!("{ended}; they now have what the group {group} gives"), format!("{ended}，現在照群組 {group} 的設定"), format!("{ended}。現在はグループ {group} の設定に従っています")),
             }
         }
         Kind::AccessRequested => {
@@ -544,6 +549,11 @@ mod tests {
         assert_eq!(s, "office-pi 離線了（port 1025）");
         let s = sentence(Kind::ShareEnded, Lang::En, Some(&tunnel()), &json!({"user": "carol", "reason": "expired"}));
         assert_eq!(s, "carol's access to office-pi expired");
+        // 自己的分享結束、群組還給的：不管怎麼結束的，都再說現在照哪個群組。/ Their own share ended and a group still gives it: whatever ended it, the group is named too.
+        let over = |reason: &str, lang| sentence(Kind::ShareEnded, lang, Some(&tunnel()), &json!({"user": "carol", "by": "bob", "reason": reason, "now_group": "ops"}));
+        assert_eq!(over("expired", Lang::En), "carol's access to office-pi expired; they now have what the group ops gives");
+        assert_eq!(over("left", Lang::ZhTw), "carol 離開了 office-pi，現在照群組 ops 的設定");
+        assert_eq!(over("revoked", Lang::Ja), "bob が carol の office-pi へのアクセスを取り消しました。現在はグループ ops の設定に従っています");
         let s = sentence(Kind::SessionStarted, Lang::Ja, Some(&tunnel()), &json!({"by": "bob", "kind": "files", "account": "pi"}));
         assert_eq!(s, "bob が office-pi でファイルマネージャー（アカウント pi）を開きました");
     }

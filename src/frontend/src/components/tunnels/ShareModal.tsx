@@ -9,6 +9,7 @@ import React, { useState } from "react";
 import { Share2, Table2, UserPlus, Users, UsersRound } from "lucide-react";
 import { NavTabLabel, NavTabs } from "@/components/ui/nav-tabs";
 import { Modal } from "@/components/ui/Modal";
+import { BackToGroup } from "@/components/tunnels/BackToGroup";
 import { KeepMachineTokens, toggleId } from "@/components/tunnels/KeepMachineTokens";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { useShareModal } from "@/hooks/useShareModal";
@@ -19,8 +20,11 @@ import { ShareModalEditTargetUsersModal } from "@/components/tunnels/ShareModalE
 import { ShareModalGroups } from "@/components/tunnels/ShareModalGroups";
 import { AccessRequestsPanel } from "@/components/tunnels/AccessRequests";
 import { TunnelModalProps } from "@/types/tunnel";
+import { keepsManaging } from "@/lib/fallback";
 import { useI18n } from "@/lib/i18n";
 import { useFeatures } from "@/hooks/useFeatures";
+import { useAuth } from "@/lib/auth";
+import { ownGroupShare } from "@/lib/sharedUsers";
 import { Callout } from "@/components/ui/callout";
 import { Button } from "@/components/ui/button";
 
@@ -34,6 +38,7 @@ export function ShareModal({ isOpen, onClose, tunnelId, readOnly = false }: Shar
     const { t } = useI18n();
     // 「分享隧道」被管理員關掉：只看得到、取消得了現有的分享。/ Sharing turned off: existing shares can be seen and removed only.
     const canShare = useFeatures().has("tunnels.share");
+    const me = useAuth().user?.id;
     const { state, actions } = useShareModal(tunnelId, isOpen, canShare && !readOnly);
     const {
         sharedUsers,
@@ -71,6 +76,9 @@ export function ShareModal({ isOpen, onClose, tunnelId, readOnly = false }: Shar
     }
     // 沒有「新增分享」那一頁的人不會停在它上面（空白）。/ Without the "share" tab it is never the current one (an empty panel).
     const tab: ShareTab = picked === "add" && !canAdd ? start : picked;
+    const fallback = unshareConfirm?.fallback ?? null;
+    // 對方建的通道 token 會結束，要問留哪些；改照群組後還是「管理」就不會。/ The tunnel tokens they made end, so ask which to keep; not when the group leaves them ADMIN.
+    const endsTokens = (unshareConfirm?.tokens.length ?? 0) > 0 && !keepsManaging(fallback);
     const tabs = [
         { value: "people" as const, icon: <Users />, label: <NavTabLabel label={t("share.tab.people", { count: sharedUsers.length })} mark={null} />, hint: t("share.tab.peopleHint") },
         ...(canAdd ? [{ value: "add" as const, icon: <UserPlus />, label: t("share.tab.add"), hint: t("share.tab.addHint") }] : []),
@@ -152,6 +160,7 @@ export function ShareModal({ isOpen, onClose, tunnelId, readOnly = false }: Shar
                             tunnelUsernames={tunnelUsernames}
                             readOnly={readOnly}
                             locked={!canShare}
+                            ownShare={ownGroupShare(sharedUsers as SharedUserRow[], me)}
                             onChanged={refresh}
                         />
                     </div>
@@ -163,22 +172,40 @@ export function ShareModal({ isOpen, onClose, tunnelId, readOnly = false }: Shar
                 </div>
             </Modal>
 
+            {/* 對方還在被分享的群組裡：取消之後不是進不來，是改照群組的，所以問的是這件事。/ Still in a group it is shared with: they
+                go by the group instead of losing it, so that is what is asked. */}
             <ConfirmDialog
                 isOpen={unshareConfirm !== null}
                 onClose={() => setUnshareConfirm(null)}
                 onConfirm={handleUnshare}
-                title={t("share.unshareTitle")}
-                message={t("share.unshareMessage", { username: unshareConfirm?.username ?? "" })}
-                confirmText={t("share.unshare")}
+                title={fallback ? t("share.backToGroup.title", { username: unshareConfirm?.username ?? "" }) : t("share.unshareTitle")}
+                message={fallback ? t("share.backToGroup.message", { username: unshareConfirm?.username ?? "", group: fallback.group }) : t("share.unshareMessage", { username: unshareConfirm?.username ?? "" })}
+                confirmText={t(fallback ? "share.backToGroup.confirm" : "share.unshare")}
                 isDestructive={true}
             >
-                {unshareConfirm && unshareConfirm.tokens.length > 0 ? (
-                    <KeepMachineTokens
-                        username={unshareConfirm.username}
-                        tokens={unshareConfirm.tokens}
-                        keep={unshareConfirm.keep}
-                        onToggle={(id) => setUnshareConfirm((c) => (c ? { ...c, keep: toggleId(c.keep, id) } : c))}
-                    />
+                {unshareConfirm && (fallback || endsTokens) ? (
+                    <div className="space-y-4">
+                        {fallback && (
+                            <BackToGroup
+                                username={unshareConfirm.username}
+                                held={unshareConfirm.held}
+                                expiresAt={unshareConfirm.expiresAt}
+                                fallback={fallback}
+                                onGroups={() => {
+                                    setUnshareConfirm(null);
+                                    setTab("groups");
+                                }}
+                            />
+                        )}
+                        {endsTokens && (
+                            <KeepMachineTokens
+                                username={unshareConfirm.username}
+                                tokens={unshareConfirm.tokens}
+                                keep={unshareConfirm.keep}
+                                onToggle={(id) => setUnshareConfirm((c) => (c ? { ...c, keep: toggleId(c.keep, id) } : c))}
+                            />
+                        )}
+                    </div>
                 ) : undefined}
             </ConfirmDialog>
 

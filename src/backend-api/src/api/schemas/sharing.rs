@@ -133,6 +133,43 @@ pub struct PermissionUpdated {
     pub machine_tokens_revoked: i64,
 }
 
+/// 取消分享（或自己離開）之後。/ After unsharing (or leaving).
+#[derive(ToSchema)]
+pub struct Unshared {
+    pub message: String,
+    /// 自己的分享沒有了，群組還給的；null = 現在什麼都沒有了。/ What a group still gives without a share of their own; null = nothing any more.
+    pub now_through: Option<NowThrough>,
+    /// 他還在哪些分享給這條通道的群組裡。/ The groups this tunnel is shared with that they are still in.
+    pub still_via_groups: Vec<String>,
+    /// 這次撤銷的、他建的通道 token 數。/ Tunnel tokens they made that were revoked by this change.
+    pub machine_tokens_revoked: i64,
+}
+
+/// 群組給一個人什麼。/ What a group gives someone.
+#[derive(ToSchema)]
+pub struct NowThrough {
+    #[schema(example = "ops")]
+    pub group: String,
+    pub group_id: i64,
+    /// 某個人建的群組（不是管理員維護的）。/ A group someone made, not one the admins keep.
+    pub personal: bool,
+    /// 建那個群組的人；null = 管理員維護的。/ Who made it; null = the admins keep it.
+    #[schema(example = json!(null))]
+    pub owner: Option<String>,
+    #[schema(example = "view")]
+    pub permission_type: String,
+    /// 「管理」：每一個帳號都能用（`accounts` 是空的）。/ ADMIN: every account, and `accounts` is empty.
+    pub every_account: bool,
+    #[schema(example = json!(["pi"]))]
+    pub accounts: Vec<String>,
+    /// 到什麼時候（UTC）；null = 一直有效。/ When it ends (UTC); null = never.
+    pub expires_at: Option<String>,
+    /// 比自己的分享給的多。/ It is more than their own share gave.
+    pub more: bool,
+    /// 從什麼時候開始（UTC）；null = 現在。/ From when (UTC); null = now.
+    pub from: Option<String>,
+}
+
 #[derive(ToSchema)]
 pub struct AllowedUsername {
     pub id: i64,
@@ -158,6 +195,12 @@ pub struct SharedUser {
     pub allowed_target_usernames: Vec<AllowedUsername>,
     /// 經由哪個群組（null = 直接分享給他）。/ The group it comes through (null = shared directly).
     pub via_group: Option<ViaGroup>,
+    /// 取消他自己的分享之後，群組會給什麼（只給 owner / ADMIN 看）；null = 就沒有了。
+    /// What a group would give once their own share is stopped (owner / ADMIN only); null = nothing.
+    pub without_own: Option<NowThrough>,
+    /// 他自己的分享到期的那一刻，群組會給什麼（只給 owner / ADMIN 看）；null = 沒有期限，或那時候就沒有了。
+    /// What a group gives the moment their own share ends (owner / ADMIN only); null = no end, or nothing by then.
+    pub after_end: Option<NowThrough>,
     /// 他在這條通道建的、還有效的通道 token（只給 owner / ADMIN 看；擁有者自己的不列）。
     /// Live tunnel tokens this person made on the tunnel (owner / ADMIN only; the owner's own aren't listed).
     pub machine_tokens: Vec<SharedUserMachineToken>,

@@ -1038,7 +1038,7 @@ async fn switching_moves_the_service_to_a_fresh_install_id_and_back() {
     // 裝置從 Telepy 的對外位址下載載體：把網站設定的公開位址指到 lab 真的在聽的 HTTP 位址。
     // The device downloads the carrier from Telepy's public address: point the site setting at the lab's real listener.
     let public = lab.ws_base().await.replacen("ws://", "http://", 1);
-    telepy_server::db::users::set_flags(&lab.app.state.db, alice.id, Some(true), Some(true)).await.unwrap();
+    telepy_server::db::users::set_superuser(&lab.app.state.db, alice.id, true).await.unwrap();
     let r = lab.app.post("/api/site/settings", Some(&alice.token), serde_json::json!({"server_public_url": public})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let r = lab.app.post(&format!("/api/reverse/server/{id}/device-install/switch"), Some(&alice.token), serde_json::json!({"transport": "auto"})).await;
@@ -1206,7 +1206,7 @@ async fn a_built_in_client_service_is_surveyed_renamed_switched_and_deleted() {
 
     // 換成自動：新代號，新服務同時帶 --server 與 --ws。/ Switch to automatic: a fresh id, both ways.
     let public = lab.ws_base().await.replacen("ws://", "http://", 1);
-    telepy_server::db::users::set_flags(&lab.app.state.db, alice.id, Some(true), Some(true)).await.unwrap();
+    telepy_server::db::users::set_superuser(&lab.app.state.db, alice.id, true).await.unwrap();
     let r = lab.app.post("/api/site/settings", Some(&alice.token), serde_json::json!({"server_public_url": public})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let r = lab.app.post(&format!("/api/reverse/server/{id}/device-install/switch"), Some(&alice.token), serde_json::json!({"transport": "auto"})).await;
@@ -1272,7 +1272,7 @@ async fn carriers_on_devices_are_kept_current() {
     let (old_runner, _old) = start_old_loop(&lab, &dev, &home).await;
     stub_crontab(&home, &format!("@reboot sh {} >/dev/null 2>&1\n", old_runner.display()));
     let public = lab.ws_base().await.replacen("ws://", "http://", 1);
-    telepy_server::db::users::set_flags(&lab.app.state.db, alice.id, Some(true), Some(true)).await.unwrap();
+    telepy_server::db::users::set_superuser(&lab.app.state.db, alice.id, true).await.unwrap();
     assert_eq!(lab.app.post("/api/site/settings", Some(&alice.token), serde_json::json!({"server_public_url": public})).await.status, StatusCode::OK);
     // 自動（python3 版的小程式：伺服器的快取裡沒有這台的 binary）。/ Automatic, with the python3 carrier.
     let r = lab.app.post(&format!("/api/reverse/server/{id}/device-install/switch"), Some(&alice.token), serde_json::json!({"transport": "auto"})).await;

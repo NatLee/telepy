@@ -681,20 +681,6 @@ pub async fn key_group_reach(db: &Db, key_group_id: i64) -> sqlx::Result<Vec<i64
     .await
 }
 
-/// 失去一條通道的存取（取消分享 / 離開 / 到期）：他的分組與他的金鑰群組對這條通道的授予都拿掉。
-/// Lost access to a tunnel: drop it from their tunnel group and drop their key groups' grants to it.
-pub async fn forget_tunnel_for_user(db: &Db, user_id: i64, tunnel_id: i64) -> sqlx::Result<()> {
-    let mut tx = db.write.begin().await?;
-    sqlx::query("DELETE FROM telepy_tunnel_group_member WHERE user_id = ? AND tunnel_id = ?").bind(user_id).bind(tunnel_id).execute(&mut *tx).await?;
-    sqlx::query("DELETE FROM telepy_key_group_grant WHERE tunnel_id = ? AND key_group_id IN (SELECT id FROM telepy_key_group WHERE user_id = ?)")
-        .bind(tunnel_id)
-        .bind(user_id)
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

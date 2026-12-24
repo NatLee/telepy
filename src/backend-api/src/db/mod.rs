@@ -2,6 +2,7 @@
 //! Data-access layer over the Django-named tables. Struct fields mirror column names.
 
 pub mod access_requests;
+pub mod access_world;
 pub mod api_calls;
 pub mod api_tokens;
 pub mod ai_audit;

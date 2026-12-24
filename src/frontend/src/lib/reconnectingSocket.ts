@@ -126,13 +126,15 @@ export class ReconnectingSocket {
 
             const ws = new WebSocket(`${getWsOrigin()}${this.opts.path}`);
             this.ws = ws;
+            let stepUp: string | null = null;
 
             ws.onopen = () => {
                 this.connecting = false;
                 // 第一則訊息即認證：{type:'auth', token, ...authFields}。
                 // First frame authenticates: {type:'auth', token, ...authFields}.
                 // step_up：敏感隧道要的（其他端點會忽略）。/ step_up: for sensitive tunnels (ignored elsewhere).
-                ws.send(JSON.stringify({ type: "auth", token: getAccessToken(), step_up: stepUpToken() ?? undefined, ...extra }));
+                stepUp = stepUpToken();
+                ws.send(JSON.stringify({ type: "auth", token: getAccessToken(), step_up: stepUp ?? undefined, ...extra }));
                 this.readyAt = null;
                 if (!this.opts.waitForReady) this.ready();
                 if (this.opts.heartbeat) this.startHeartbeat();
@@ -169,7 +171,7 @@ export class ReconnectingSocket {
                 // 4008：敏感隧道要先確認是你；確認了就重連，不確認就停。/ 4008: step-up needed; reconnect once confirmed.
                 if (event.code === STEP_UP_CLOSE_CODE) {
                     this.opts.onPhase?.({ state: "connecting" });
-                    void requestStepUp().then((ok) => {
+                    void requestStepUp(stepUp).then((ok) => {
                         if (this.closedByUser || this.ws) return;
                         if (ok) void this.connect();
                         else this.opts.onPhase?.({ state: "stopped" });

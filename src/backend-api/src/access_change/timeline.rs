@@ -1,0 +1,211 @@
+//! 一個人在一條通道上，從現在起的每一刻有什麼：權限，加上能用哪些登入帳號。
+//! 比「之後有沒有變多」一定要看每一刻：暫時的「管理」換成一直有的「編輯」，現在看是變少，期限一過就是變多。
+//!
+//! What someone holds on a tunnel at every moment from now on: a level, and the accounts they may log in as.
+//! "Do they end up with more" has to look at every moment: a temporary ADMIN replaced by a lasting EDIT is less now
+//! and more once the temporary one would have ended.
+
+use std::collections::BTreeSet;
+
+use crate::permissions::Permission;
+
+/// 能用哪些登入帳號。比的是名稱，不是編號：把 `pi` 改名成 `root`，拿著它的人就是多了 `root`。
+/// Which accounts someone may log in as. Names, not ids: renaming `pi` to `root` gives `root` to whoever holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Accounts {
+    /// 每一個，包含之後才登記的（「管理」）。/ Every one, those registered later included (ADMIN).
+    Every,
+    Named(BTreeSet<String>),
+}
+
+impl Accounts {
+    fn more_than(&self, before: &Self) -> bool {
+        match (self, before) {
+            (_, Accounts::Every) => false,
+            (Accounts::Every, Accounts::Named(_)) => true,
+            (Accounts::Named(now), Accounts::Named(was)) => !now.is_subset(was),
+        }
+    }
+}
+
+/// 某一刻的存取。/ What someone holds at one moment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Access {
+    /// None = 看不到這條通道。/ None = the tunnel is out of their sight.
+    pub level: Option<Permission>,
+    pub accounts: Accounts,
+}
+
+impl Access {
+    pub fn none() -> Self {
+        Self { level: None, accounts: Accounts::Named(BTreeSet::new()) }
+    }
+
+    /// 「管理」一律是每一個帳號，不管名單上寫什麼。/ ADMIN is every account, whatever the list says.
+    pub fn new(level: Permission, names: impl IntoIterator<Item = String>) -> Self {
+        let accounts = if level == Permission::Admin { Accounts::Every } else { Accounts::Named(names.into_iter().collect()) };
+        Self { level: Some(level), accounts }
+    }
+
+    pub fn is_none(&self) -> bool {
+        self.level.is_none()
+    }
+
+    /// 權限比 `before` 高，或多一個帳號。/ A higher level than `before`, or one more account.
+    pub fn more_than(&self, before: &Self) -> bool {
+        self.level > before.level || self.accounts.more_than(&before.accounts)
+    }
+}
+
+/// 從現在起的每一段：現在的，和之後每次改變的時刻與那時起的存取。相鄰兩段一定不同，依時間排好。
+/// From now on: what holds now, then each moment it changes and what holds from there. Neighbours differ; in time order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Timeline {
+    pub now: Access,
+    pub later: Vec<(String, Access)>,
+}
+
+impl Timeline {
+    /// 從頭到尾什麼都沒有。/ Nothing, now or later.
+    pub fn nothing() -> Self {
+        Self { now: Access::none(), later: Vec::new() }
+    }
+
+    /// `ends` = 可能改變的時刻（已經過去的略過）；時間是資料庫的文字格式，直接比大小。
+    /// `ends` = the moments it may change (past ones are skipped); times are the database's text, compared as such.
+    pub fn build(now: &str, ends: &BTreeSet<String>, at: impl Fn(&str) -> Access) -> Self {
+        let first = at(now);
+        let mut later: Vec<(String, Access)> = Vec::new();
+        for end in ends.iter().filter(|e| e.as_str() > now) {
+            let then = at(end);
+            if later.last().map_or(&first, |(_, a)| a) != &then {
+                later.push((end.clone(), then));
+            }
+        }
+        Self { now: first, later }
+    }
+
+    /// `moment` 那一刻的（比第一段早就當成現在）。/ What holds at `moment` (before the first change = now).
+    pub fn at(&self, moment: &str) -> &Access {
+        self.later.iter().rev().find(|(from, _)| from.as_str() <= moment).map_or(&self.now, |(_, a)| a)
+    }
+
+    /// `moment` 那一刻的樣子是從什麼時候起的；None = 現在就是這樣。/ Since when things are as they are at `moment`; None = they are so now.
+    pub fn since(&self, moment: &str) -> Option<&str> {
+        self.later.iter().rev().map(|(from, _)| from.as_str()).find(|from| *from <= moment)
+    }
+
+    /// 往後有任何一刻比 `before` 多。別的時候變少不能抵銷。
+    /// More than `before` at any moment from now on. Being less at another moment does not make up for it.
+    pub fn more_than(&self, before: &Self) -> bool {
+        self.more_from(before, "").is_some()
+    }
+
+    /// 第一個比 `before` 多的時刻（現在就是的話回 `now`）；None = 從來不會。
+    /// The first moment there is more than `before` (`now` when that is right away); None = never.
+    pub fn more_from<'a>(&'a self, before: &'a Self, now: &'a str) -> Option<&'a str> {
+        self.first(before, now, Access::more_than)
+    }
+
+    /// 第一個跟 `before` 不一樣的時刻；None = 從頭到尾都一樣。/ The first moment it is not what `before` is; None = never.
+    pub fn differs_from<'a>(&'a self, before: &'a Self, now: &'a str) -> Option<&'a str> {
+        self.first(before, now, Access::ne)
+    }
+
+    fn first<'a>(&'a self, before: &'a Self, now: &'a str, holds: impl Fn(&Access, &Access) -> bool) -> Option<&'a str> {
+        let moments: BTreeSet<&str> = self.later.iter().chain(&before.later).map(|(at, _)| at.as_str()).chain([now]).collect();
+        moments.into_iter().find(|m| holds(self.at(m), before.at(m)))
+    }
+
+    /// 第一個有東西的時刻；None = 從頭到尾什麼都沒有。/ The first moment there is anything at all; None = never.
+    pub fn held_from<'a>(&'a self, now: &'a str) -> Option<&'a str> {
+        [now].into_iter().chain(self.later.iter().map(|(at, _)| at.as_str())).find(|m| !self.at(m).is_none())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn some(level: Permission, names: &[&str]) -> Access {
+        Access::new(level, names.iter().map(|n| n.to_string()))
+    }
+    fn v(names: &[&str]) -> Access {
+        some(Permission::View, names)
+    }
+    fn e(names: &[&str]) -> Access {
+        some(Permission::Edit, names)
+    }
+    fn admin() -> Access {
+        some(Permission::Admin, &[])
+    }
+    fn tl(now: Access, later: &[(&str, Access)]) -> Timeline {
+        Timeline { now, later: later.iter().map(|(at, a)| (at.to_string(), a.clone())).collect() }
+    }
+
+    #[test]
+    fn more_is_a_higher_level_or_one_more_account_at_any_later_moment() {
+        let none = Access::none;
+        let cases = [
+            ("the same", tl(v(&["pi"]), &[]), tl(v(&["pi"]), &[]), false),
+            ("a higher level", tl(v(&["pi"]), &[]), tl(e(&["pi"]), &[]), true),
+            ("one more account", tl(v(&["pi"]), &[]), tl(v(&["pi", "root"]), &[]), true),
+            ("another account instead", tl(v(&["pi"]), &[]), tl(v(&["root"]), &[]), true),
+            ("fewer accounts", tl(v(&["pi", "root"]), &[]), tl(v(&["pi"]), &[]), false),
+            ("a lower level, the same accounts", tl(e(&["pi"]), &[]), tl(v(&["pi"]), &[]), false),
+            ("every account beats any list", tl(e(&["pi", "root"]), &[]), tl(admin(), &[]), true),
+            ("from every account to a list", tl(admin(), &[]), tl(e(&["pi"]), &[]), false),
+            ("nothing to something, without a single account", tl(none(), &[]), tl(v(&[]), &[]), true),
+            ("something to nothing", tl(v(&["pi"]), &[]), tl(none(), &[]), false),
+            // 暫時的「管理」到 18:40 再回「檢視」→ 一直有的「編輯」：18:40 之後變多了。
+            // A temporary ADMIN until 18:40, then VIEW → a lasting EDIT: more after 18:40.
+            ("less now, more later", tl(admin(), &[("18:40", v(&["pi"]))]), tl(e(&["pi"]), &[]), true),
+            ("a later end", tl(v(&["pi"]), &[("18:40", none())]), tl(v(&["pi"]), &[("20:00", none())]), true),
+            ("an earlier end", tl(v(&["pi"]), &[("20:00", none())]), tl(v(&["pi"]), &[("18:40", none())]), false),
+            ("no end any more", tl(v(&["pi"]), &[("18:40", none())]), tl(v(&["pi"]), &[]), true),
+            // 中間短暫多一個帳號也算。/ One more account for a while in between counts too.
+            ("more only in between", tl(v(&["pi"]), &[]), tl(v(&["pi"]), &[("18:40", v(&["pi", "root"])), ("19:00", v(&["pi"]))]), true),
+        ];
+        for (what, before, after, more) in cases {
+            assert_eq!(after.more_than(&before), more, "{what}");
+        }
+    }
+
+    #[test]
+    fn the_first_moments_there_is_more_something_else_and_anything() {
+        let none = Access::none;
+        let was = tl(v(&["pi"]), &[("19:00", none())]);
+        // 18:30 多了一個帳號，19:00 之後是什麼都沒有變成有東西：兩次都變多，要的是先到的那個。
+        // One more account at 18:30, and something instead of nothing from 19:00 on: more both times; the first is asked for.
+        let more = |now, later: &[(&str, Access)]| tl(now, later).more_from(&was, "18:00").map(str::to_string);
+        assert_eq!(more(v(&["pi"]), &[("18:30", v(&["pi", "root"]))]).as_deref(), Some("18:30"));
+        assert_eq!(more(e(&["pi"]), &[("18:30", v(&["pi", "root"]))]).as_deref(), Some("18:00"), "right away");
+        assert_eq!(more(v(&["pi"]), &[]).as_deref(), Some("19:00"), "where the other one ends");
+        assert_eq!(more(v(&["pi"]), &[("18:30", none())]), None);
+        let differs = |now, later: &[(&str, Access)]| tl(now, later).differs_from(&was, "18:00").map(str::to_string);
+        assert_eq!(differs(v(&["pi"]), &[("18:30", none())]).as_deref(), Some("18:30"), "less is different too");
+        assert_eq!(differs(e(&["pi"]), &[("19:00", none())]).as_deref(), Some("18:00"));
+        assert_eq!(differs(v(&["pi"]), &[]).as_deref(), Some("19:00"), "where the other one ends");
+        assert_eq!(differs(v(&["pi"]), &[("19:00", none())]), None);
+        let held = |now, later: &[(&str, Access)]| tl(now, later).held_from("18:00").map(str::to_string);
+        assert_eq!(held(v(&[]), &[("19:00", none())]).as_deref(), Some("18:00"));
+        assert_eq!(held(none(), &[("18:30", v(&[])), ("19:00", none()), ("20:00", admin())]).as_deref(), Some("18:30"));
+        assert_eq!(held(none(), &[]), None);
+    }
+
+    #[test]
+    fn admin_means_every_account_whatever_list_it_came_with() {
+        assert_eq!(some(Permission::Admin, &["pi"]).accounts, Accounts::Every);
+        assert_eq!(admin(), some(Permission::Admin, &["pi", "root"]));
+    }
+
+    #[test]
+    fn a_timeline_keeps_only_the_moments_something_changes() {
+        let ends = ["17:00", "18:00", "18:40", "19:00", "20:00"].map(String::from).into();
+        let t = Timeline::build("18:00", &ends, |m| if m < "19:00" { v(&["pi"]) } else { Access::none() });
+        assert_eq!(t, tl(v(&["pi"]), &[("19:00", Access::none())]));
+        for (moment, want, since) in [("18:00", v(&["pi"]), None), ("18:59", v(&["pi"]), None), ("19:00", Access::none(), Some("19:00")), ("23:00", Access::none(), Some("19:00"))] {
+            assert_eq!((t.at(moment), t.since(moment)), (&want, since), "{moment}");
+        }
+    }
+}

@@ -39,10 +39,12 @@ async fn sensitive_tunnels_ask_for_a_fresh_confirmation() {
     let Some(lab) = Lab::start().await else { return };
     let alice = lab.user("alice").await;
     let bob = lab.user("bob").await;
+    let carol = lab.user("carol").await;
     let boxm = lab.machine("box", &[("ubuntu", &[&lab.service, &alice.key, &bob.key])], false).await;
     let dev = lab.device(&alice, "box", &boxm).await;
     let ubuntu = lab.username(&alice, &dev, "ubuntu").await;
     lab.share(&alice, &dev, &bob, "view", &[ubuntu]).await;
+    lab.share(&alice, &dev, &carol, "admin", &[]).await;
     let setting = format!("/api/reverse/server/{}/step-up", dev.tunnel_id);
     let laptop = [(Hop::Tunnel(&dev), "ubuntu")];
 
@@ -103,6 +105,12 @@ async fn sensitive_tunnels_ask_for_a_fresh_confirmation() {
     let t = lab.terminal_with(&bob, &dev, "ubuntu", json!({"step_up": bob_token})).await.expect("bob after his own step-up");
     t.close().await;
     assert!(lab.laptop_exec(&bob, &laptop, "whereami").await.ok);
+
+    // 管得了這條通道、自己卻沒有第二因素的人：沒有東西可以確認，所以也關不掉。
+    // Someone who manages the tunnel but has no second factor has nothing to confirm with, so cannot turn it off.
+    let r = lab.app.put(&setting, Some(&carol.token), json!({"required": false})).await;
+    assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::BAD_REQUEST, Some("step_up_enroll")), "{}", r.text);
+    assert!(db::tunnels::by_id(&lab.app.state.db, dev.tunnel_id).await.unwrap().unwrap().require_step_up);
 
     // 關掉要再驗證；關掉後不用 token。/ Turning it off needs a re-authentication; afterwards no token is needed.
     let r = lab.app.put(&setting, Some(&alice.token), json!({"required": false})).await;

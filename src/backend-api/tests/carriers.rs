@@ -111,7 +111,7 @@ async fn carriers_are_kept_current_announced_and_managed_by_admins() {
     let (admin, user) = app.admin_and_user("admin", "bob").await;
     let other = app.login("carol", "pw").await;
     let carol = user_id(&app, "carol").await;
-    telepy_server::db::users::set_flags(&app.state.db, carol, None, Some(true)).await.unwrap();
+    telepy_server::db::users::set_superuser(&app.state.db, carol, true).await.unwrap();
     let _ = other;
 
     // 只有管理員。/ Admins only.

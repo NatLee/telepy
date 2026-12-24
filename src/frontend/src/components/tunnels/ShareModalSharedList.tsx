@@ -14,13 +14,16 @@ import { Segmented } from "@/components/ui/segmented";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { usePagination } from "@/hooks/usePagination";
 import { pageSlice } from "@/lib/pagination";
-import { SHARED_CONTROLS_FROM, sharedUsersView, type SharedBucket } from "@/lib/sharedUsers";
+import { SHARED_CONTROLS_FROM, sharedUserActions, sharedUsersView, type SharedBucket } from "@/lib/sharedUsers";
 import { ReverseServerUsername } from "@/types/tunnel";
+import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
 import { ShareExpiryControl } from "@/components/tunnels/ShareExpiry";
 import { TemporaryGrantText } from "@/components/tunnels/AccessRequests";
 import type { MachineTokenRef } from "@/components/tunnels/KeepMachineTokens";
 import { AccountDisabled } from "@/components/tunnels/AccountDisabled";
+import type { UnshareConfirm } from "@/hooks/useShareModal";
+import { afterEndText, heldByRow, parseFallback } from "@/lib/fallback";
 
 export interface SharedUserRow {
     id: number;
@@ -40,6 +43,10 @@ export interface SharedUserRow {
     via_group?: { group_share_id: number; group_id: number; name: string } | null;
     /** 他在這條通道建的通道 token（只有管理者看得到）。/ Tunnel tokens they made here (managers only). */
     machine_tokens?: MachineTokenRef[];
+    /** 沒有自己的分享的話，群組會給什麼（`parseFallback`；只有管理者看得到）。/ What a group would give without their own share (`parseFallback`; managers only). */
+    without_own?: unknown;
+    /** 自己的分享到期的那一刻，群組會給什麼（同上）。/ What a group gives the moment their own share ends (as above). */
+    after_end?: unknown;
 }
 
 export interface ShareModalSharedListProps {
@@ -52,7 +59,7 @@ export interface ShareModalSharedListProps {
     onEditTargetUsers: (payload: { userId: number; username: string; allowedIds: number[] }) => void;
     onUpdatePermission: (userId: number, value: string) => void;
     onUpdateExpiry: (userId: number, expiresAt: string | null) => Promise<boolean>;
-    onUnshare: (payload: { userId: number; username: string; tokens: MachineTokenRef[] }) => void;
+    onUnshare: (payload: Omit<UnshareConfirm, "keep">) => void;
     /** 把經由群組的分享改成他自己的（之後照這裡的設定）。/ Turn a share through a group into their own. */
     onOwnShare?: (row: SharedUserRow) => void;
     /** 到「群組」分頁。/ Go to the Groups tab. */
@@ -72,7 +79,8 @@ export function ShareModalSharedList({
     onOwnShare,
     onGroups,
 }: ShareModalSharedListProps) {
-    const { t } = useI18n();
+    const { t, locale } = useI18n();
+    const me = useAuth().user?.id;
     const disabledCount = sharedUsers.filter((u) => u.is_active === false).length;
     // 分享給群組後可能上百人：搜尋、直接 / 經由群組分類，再分頁。/ A group share can bring in hundreds: search, buckets, pages.
     const [query, setQuery] = useState("");
@@ -140,7 +148,11 @@ export function ShareModalSharedList({
                     const allowedCount = sharedUser.allowed_target_usernames?.length ?? 0;
                     // 經由群組的分享：在群組分頁改，或改成他自己的。/ Through a group: changed on the Groups tab, or made their own.
                     const via = sharedUser.via_group ?? null;
-                    const canEditTargets = !readOnly && !locked && tunnelUsernames.length > 0 && !via;
+                    const can = sharedUserActions(sharedUser, { me, readOnly, locked });
+                    // 今天取消會怎樣，和到期時會怎樣，是兩個不同的時刻。/ What stopping it today leaves and what its end leaves are two different moments.
+                    const fallback = parseFallback(sharedUser.without_own);
+                    const afterEnd = parseFallback(sharedUser.after_end);
+                    const canEditTargets = can.edit && tunnelUsernames.length > 0;
                     return (
                         <li key={sharedUser.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-3 transition-colors hover:bg-surface">
                             {/* 名字與期限至少 14rem：放不下時按鈕整組換到下一行，不會把它們擠成一字一行。
@@ -152,6 +164,7 @@ export function ShareModalSharedList({
                                 <span className="flex min-w-0 flex-col items-start">
                                     <span className="flex max-w-full flex-wrap items-center gap-x-2">
                                         <span className="min-w-0 truncate text-sm text-foreground">{sharedUser.username}</span>
+                                        {can.mine && <span className="text-xs text-muted-foreground">({t("settings.you")})</span>}
                                         {sharedUser.is_active === false && <AccountDisabled />}
                                     </span>
                                     {via && (
@@ -159,16 +172,18 @@ export function ShareModalSharedList({
                                             type="button"
                                             onClick={onGroups}
                                             className="inline-flex items-center gap-1 text-xs text-info hover:underline"
-                                            title={t("share.group.viaHint", { name: via.name })}
+                                            title={t(can.mine ? "share.group.viaHintMine" : "share.group.viaHint", { name: via.name })}
                                         >
                                             <Users size={12} aria-hidden /> {t("share.group.via", { name: via.name })}
                                         </button>
                                     )}
                                     <ShareExpiryControl
                                         expiresAt={sharedUser.expires_at}
-                                        editable={!readOnly && !locked && !via}
+                                        editable={can.edit}
                                         onChange={(value) => onUpdateExpiry(sharedUser.id, value)}
                                     />
+                                    {/* 到期不等於進不來：還在群組裡的話，之後照群組的。/ The end doesn't lock them out while a group still gives. */}
+                                    {afterEnd && <span className="text-xs text-muted-foreground">{afterEndText(afterEnd, t, locale)}</span>}
                                     <TemporaryGrantText
                                         accounts={(sharedUser.allowed_target_usernames ?? []).map((a) => ({ username: a.username ?? `#${a.id}`, until: a.until }))}
                                         permission={sharedUser.permission_type}
@@ -176,7 +191,8 @@ export function ShareModalSharedList({
                                     />
                                 </span>
                             </div>
-                            <div className="ml-auto flex shrink-0 items-center gap-2">
+                            {/* 手機上的日文、放大的字：三個放不成一排就換行，✕ 不會跑到畫面外。/ Japanese on a phone, or larger text: wrap, so × never ends up off the screen. */}
+                            <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
                                 <button
                                     type="button"
                                     disabled={!canEditTargets}
@@ -198,7 +214,7 @@ export function ShareModalSharedList({
                                 <Select
                                     value={sharedUser.permission_type || (sharedUser.can_admin_tunnel ? "admin" : sharedUser.can_edit_tunnel ? "edit" : "view")}
                                     onValueChange={(val) => onUpdatePermission(sharedUser.id, val)}
-                                    disabled={readOnly || locked || !!via}
+                                    disabled={!can.edit}
                                 >
                                     <SelectTrigger size="sm" className="w-[104px] text-xs" aria-label={t("share.thPermission")}>
                                         <SelectValue />
@@ -209,7 +225,7 @@ export function ShareModalSharedList({
                                         <SelectItem value="admin">{t("share.permAdmin")}</SelectItem>
                                     </SelectContent>
                                 </Select>
-                                {!readOnly && via && !locked && onOwnShare && (
+                                {can.makeOwn && onOwnShare && (
                                     <Button
                                         variant="ghost"
                                         size="icon-sm"
@@ -221,11 +237,20 @@ export function ShareModalSharedList({
                                         <UserRoundCog />
                                     </Button>
                                 )}
-                                {!readOnly && !via && (
+                                {can.stop && (
                                     <Button
                                         variant="ghost"
                                         size="icon-sm"
-                                        onClick={() => onUnshare({ userId: sharedUser.id, username: sharedUser.username, tokens: sharedUser.machine_tokens ?? [] })}
+                                        onClick={() =>
+                                            onUnshare({
+                                                userId: sharedUser.id,
+                                                username: sharedUser.username,
+                                                tokens: sharedUser.machine_tokens ?? [],
+                                                held: heldByRow(sharedUser),
+                                                expiresAt: sharedUser.expires_at ?? null,
+                                                fallback,
+                                            })
+                                        }
                                         className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                                         title={t("share.unshareTitle")}
                                         aria-label={t("share.unshareTitle")}
@@ -233,6 +258,9 @@ export function ShareModalSharedList({
                                         <X />
                                     </Button>
                                 )}
+                                {/* 沒有按鈕的列（自己那一列）留著一樣的位置，各列才對得齊；手機上控制項會換行，就不留。
+                                    A row without a button (your own) keeps its place, so the rows line up; not on a phone, where the controls wrap. */}
+                                {!readOnly && !can.makeOwn && !can.stop && <span className="hidden size-8 sm:block" aria-hidden="true" />}
                             </div>
                         </li>
                     );

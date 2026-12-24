@@ -344,14 +344,11 @@ pub async fn set_default_username(db: &Db, id: i64, username_id: Option<i64>) ->
     Ok(())
 }
 
-/// Django `on_delete=CASCADE` 是在 Python 端做的（SQLite 表沒有 ON DELETE）；這裡手動串聯：
-/// allowed usernames → sharing → usernames → tunnel。
-pub async fn delete(db: &Db, id: i64) -> sqlx::Result<()> {
-    delete_and(db, id, || ()).await
-}
-
-/// 同 [`delete`]，`published` 見 [`create_and`]。/ As [`delete`]; `published` as in [`create_and`].
-pub async fn delete_and<P>(db: &Db, id: i64, published: impl FnOnce() -> P) -> sqlx::Result<P> {
+/// 刪掉一條通道和屬於它的一切（SQLite 的表沒有 ON DELETE，這裡一張一張來）。只從 `access_change::delete_tunnel` 呼叫：要排在
+/// 正在做的存取改動後面。`published` 見 [`create_and`]。
+/// Deletes a tunnel and everything that belongs to it (the SQLite tables have no ON DELETE, so table by table). Called by
+/// `access_change::delete_tunnel` only: it has to wait for the change of access being made. `published` as in [`create_and`].
+pub(crate) async fn delete_and<P>(db: &Db, id: i64, published: impl FnOnce() -> P) -> sqlx::Result<P> {
     let mut writer = db.write.acquire().await?;
     let mut tx = writer.begin().await?;
     sqlx::query("DELETE FROM tunnels_tunnelsharingallowedusername WHERE tunnel_sharing_id IN (SELECT id FROM tunnels_tunnelsharing WHERE tunnel_id = ?)")
@@ -434,16 +431,6 @@ pub async fn usernames_visible_to(db: &Db, user_id: i64) -> sqlx::Result<Vec<Use
     .await
 }
 
-pub async fn username_exists(db: &Db, user_id: i64, tunnel_id: i64, username: &str) -> sqlx::Result<bool> {
-    let n: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {U} WHERE user_id = ? AND reverse_server_id = ? AND username = ?"))
-        .bind(user_id)
-        .bind(tunnel_id)
-        .bind(username)
-        .fetch_one(&db.read)
-        .await?;
-    Ok(n > 0)
-}
-
 /// 隧道上是否已有這個名字（不分建立者；`except` = 改名時排除自己）。
 pub async fn username_taken(db: &Db, tunnel_id: i64, username: &str, except: Option<i64>) -> sqlx::Result<bool> {
     let n: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {U} WHERE reverse_server_id = ? AND username = ? AND id <> ?"))
@@ -471,49 +458,6 @@ async fn insert_username(writer: impl sqlx::SqliteExecutor<'_>, user_id: i64, tu
         .execute(writer)
         .await?;
     Ok(r.last_insert_rowid())
-}
-
-pub async fn username_update(db: &Db, id: i64, username: Option<&str>) -> sqlx::Result<Username> {
-    if let Some(u) = username {
-        sqlx::query(&format!("UPDATE {U} SET username = ?, updated_at = ? WHERE id = ?"))
-            .bind(u)
-            .bind(now_db())
-            .bind(id)
-            .execute(&db.write)
-            .await?;
-    }
-    username_by_id(db, id).await?.ok_or(sqlx::Error::RowNotFound)
-}
-
-/// 刪除 username：連帶清掉 allowed-username 列，並把指向它的 default_username 設 NULL（SET_NULL）。
-pub async fn username_delete(db: &Db, id: i64) -> sqlx::Result<()> {
-    let mut tx = db.write.begin().await?;
-    sqlx::query("DELETE FROM tunnels_tunnelsharingallowedusername WHERE reverse_server_username_id = ?").bind(id).execute(&mut *tx).await?;
-    sqlx::query("DELETE FROM telepy_group_share_username WHERE username_id = ?").bind(id).execute(&mut *tx).await?;
-    sqlx::query(&format!("UPDATE {T} SET default_username_id = NULL WHERE default_username_id = ?")).bind(id).execute(&mut *tx).await?;
-    sqlx::query(&format!("DELETE FROM {U} WHERE id = ?")).bind(id).execute(&mut *tx).await?;
-    tx.commit().await?;
-    Ok(())
-}
-
-/// `_transfer_usernames_to_owner`：把 `user` 在該隧道建立的 usernames 轉給擁有者；擁有者已有同名者則刪除。
-pub async fn transfer_usernames_to_owner(db: &Db, tunnel_id: i64, owner_id: i64, user_id: i64) -> sqlx::Result<()> {
-    if owner_id == user_id {
-        return Ok(());
-    }
-    let mine: Vec<Username> = sqlx::query_as(&format!("SELECT {U_COLS} FROM {U} WHERE reverse_server_id = ? AND user_id = ?"))
-        .bind(tunnel_id)
-        .bind(user_id)
-        .fetch_all(&db.read)
-        .await?;
-    for u in mine {
-        if username_exists(db, owner_id, tunnel_id, &u.username).await? {
-            username_delete(db, u.id).await?;
-        } else {
-            sqlx::query(&format!("UPDATE {U} SET user_id = ? WHERE id = ?")).bind(owner_id).bind(u.id).execute(&db.write).await?;
-        }
-    }
-    Ok(())
 }
 
 /// 某隧道最近的 gateway 事件 (at, event, message)，新到舊。/ Latest gateway events of a tunnel, newest first.

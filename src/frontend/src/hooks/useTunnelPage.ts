@@ -83,11 +83,12 @@ export function useTunnelPage(id: number | null) {
         [id],
     );
 
-    const load = useCallback(async (): Promise<boolean> => {
-        if (!id) return false;
+    /** 重讀，並說讀到了什麼（`error` 時畫面照舊）。/ Read again and say what came back (on `error` the page stays as it was). */
+    const load = useCallback(async (): Promise<Fetched["kind"]> => {
+        if (!id) return "missing";
         const r = await fetchTunnel(id);
         apply(r);
-        return r.kind !== "error";
+        return r.kind;
     }, [id, apply]);
 
     useEffect(() => {

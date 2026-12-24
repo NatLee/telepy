@@ -179,6 +179,7 @@ export const logs: Record<keyof typeof source, string> = {
     "logs.event.scim_user": "SCIM 帳號",
     "logs.event.scim_group": "SCIM 群組",
 
+    "logs.event.share": "分享",
     "logs.event.group_share": "群組分享",
 
     "logs.event.user_created": "帳號建立",

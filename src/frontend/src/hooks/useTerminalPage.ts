@@ -317,6 +317,7 @@ export function useTerminalPage(serverId: string | null, accessToken: string | n
         detachWs(s);
 
         const ws = new WebSocket(`${getWsOrigin()}/ws/terminal/`);
+        let stepUp: string | null = null;
         // pong 走二進位 frame（與 PTY 文字輸出區分）。/ Binary pongs, distinct from PTY text.
         ws.binaryType = "arraybuffer";
         s.ws = ws;
@@ -330,6 +331,7 @@ export function useTerminalPage(serverId: string | null, accessToken: string | n
 
         ws.onopen = () => {
             if (s.disposed) return;
+            stepUp = stepUpToken();
             // 第一則訊息即認證：{type:'auth', token, server_id, username}。token 從 localStorage 取
             // 「最新」值（若剛因 4001 refresh 過，外層 accessToken prop 可能還是舊值）。
             ws.send(JSON.stringify({
@@ -338,7 +340,7 @@ export function useTerminalPage(serverId: string | null, accessToken: string | n
                 server_id: serverId,
                 username: s.username,
                 // 敏感隧道的 step-up（這個分頁有才帶）。/ This tab's step-up token for sensitive tunnels.
-                step_up: stepUpToken() ?? undefined,
+                step_up: stepUp ?? undefined,
                 // 區網主機：username 是裝置那一跳的帳號。/ LAN host: `username` is the device hop.
                 ...(lanHostId ? { lan_host_id: lanHostId, ...(lanUsername ? { lan_username: lanUsername } : {}), ...lanAuthFrame(lanAuth) } : {}),
                 // 接回保留的 shell：帶看過的位置，只補沒看到的。/ Resume the kept shell from what this xterm has seen.
@@ -477,7 +479,7 @@ export function useTerminalPage(serverId: string | null, accessToken: string | n
                 // 敏感隧道：先確認是你（同時好幾個分頁也只問一次），成功就重連這個分頁。
                 // Sensitive tunnel: confirm it's you (asked once for every tab), then reconnect this tab.
                 s.term.write(`\r\n\x1b[33m${t("stepUp.neededXterm")}\x1b[0m\r\n`);
-                requestStepUp().then((ok) => {
+                requestStepUp(stepUp).then((ok) => {
                     if (s.disposed) return;
                     if (ok) {
                         updateTab(s.id, { status: "connecting" });

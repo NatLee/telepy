@@ -226,6 +226,11 @@ pub fn parse_db_datetime(s: &str) -> Option<NaiveDateTime> {
     None
 }
 
+/// 寫給人看的時間，到分鐘：「2026-12-31 15:59 UTC」。/ A time for people to read, to the minute: "2026-12-31 15:59 UTC".
+pub fn utc_minutes(db_time: &str) -> String {
+    parse_db_datetime(db_time).map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string()).unwrap_or_else(|| db_time.to_string())
+}
+
 /// DRF `DateTimeField.to_representation`：轉成 TIME_ZONE（Asia/Taipei）後 `isoformat()`；
 /// 微秒為 0 時不帶小數。/ DRF representation: localtime isoformat, fractional part only when non-zero.
 pub fn db_to_iso(s: &str, tz_offset_minutes: i32) -> String {

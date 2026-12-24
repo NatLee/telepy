@@ -146,16 +146,14 @@ pub async fn adopt(state: &AppState, t: &Tunnel, creator: i64, keep: &[i64], kee
 }
 
 /// 通道 token 只在建立者還管得了這條隧道時有效：建立者不是擁有者、而且（帳號停用，或不再是 ADMIN——取消分享、
-/// 降級、分享到期、暫時提升結束、群組拿掉）就撤銷。還在某個分享這條隧道的群組裡的人：先把群組的分享列對齊
-/// （`group_shares::reconcile`），再看他實際拿到的等級——群組只給 VIEW / EDIT 的話一樣撤銷。`tunnel` = 只看那一條。
-/// 回撤銷了幾把。
+/// 降級、分享到期、暫時提升結束、群組拿掉）就撤銷。自己的分享結束、群組還給「管理」的人那一列是原地換過去的，所以看
+/// 他現在實際拿到的等級就好。`tunnel` = 只看那一條。回撤銷了幾把。
 /// A tunnel token lives only while its creator may still manage the tunnel: revoked once the creator, not the owner,
-/// is disabled or no longer ADMIN (unshared, downgraded, share expired, a raise ended, a group removed). For someone
-/// still in a group the tunnel is shared with, the group rows are lined up first (`group_shares::reconcile`) and the
-/// level they actually hold decides: a group that gives VIEW / EDIT does not keep the token alive. Returns the count.
+/// is disabled or no longer ADMIN (unshared, downgraded, share expired, a raise ended, a group removed). When their own
+/// share ends and a group still gives ADMIN, the row turns into the group's in place, so the level they hold now decides.
+/// `tunnel` = that one only. Returns the count.
 pub async fn sweep(state: &AppState, tunnel: Option<i64>) -> ApiResult<usize> {
     let mut n: usize = 0;
-    let mut reconciled = false;
     for k in db::api_tokens::live_machine_with_creator(&state.db, tunnel).await? {
         let (Some(tid), Some(creator)) = (k.machine_tunnel_id, k.created_by) else { continue };
         let Some(t) = db::tunnels::by_id(&state.db, tid).await? else { continue };
@@ -166,24 +164,8 @@ pub async fn sweep(state: &AppState, tunnel: Option<i64>) -> ApiResult<usize> {
         let why = match &user {
             None => " because the person who made it is gone",
             Some(u) if !u.is_active => " because the account that made it was disabled",
-            Some(_) => {
-                let is_admin = || async { Ok::<_, ApiError>(permissions::effective_for(&state.db, creator, &t).await?.is_some_and(|e| e.satisfies(permissions::Permission::Admin))) };
-                if is_admin().await? {
-                    continue;
-                }
-                // 直接的分享剛收掉、群組的那一列還沒補回來：先補（一輪只做一次），再看一次。
-                // The direct share just ended and the group's row is not back yet: bring it back (once per round), look again.
-                if !db::group_shares::covering(&state.db, t.id, creator).await?.is_empty() {
-                    if !reconciled {
-                        crate::group_shares::reconcile(state, &std::collections::HashMap::new()).await?;
-                        reconciled = true;
-                    }
-                    if is_admin().await? {
-                        continue;
-                    }
-                }
-                " because the person who made it no longer manages the tunnel"
-            }
+            Some(_) if permissions::effective_for(&state.db, creator, &t).await?.is_some_and(|e| e.satisfies(permissions::Permission::Admin)) => continue,
+            Some(_) => " because the person who made it no longer manages the tunnel",
         };
         if revoke_one(state, &k, t.id, "Telepy", why).await? {
             n = n.saturating_add(1);

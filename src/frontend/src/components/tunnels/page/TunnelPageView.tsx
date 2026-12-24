@@ -8,7 +8,7 @@
  * wide enough, a row on top otherwise. The header's "More" is the list's quick-access menu (its page items switch tabs
  * here). Sharing, login accounts, scripts, SSH config and delete stay the existing dialogs.
  */
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { goToDeviceKeys } from "@/hooks/useInspector";
@@ -79,7 +79,16 @@ export function TunnelPageView() {
     const reload = () => void page.reload();
     const form = useTunnelDetails(page.state === "ok" ? id : null, reload, page.tunnel);
     const modals = useTunnelModals();
-    const leave = useLeaveTunnel(() => router.push("/tunnels"));
+    const leave = useLeaveTunnel((still) => (still ? reload() : router.push("/tunnels")));
+    // 退出經由的群組之後，多半就沒有這條通道了：跟離開自己的分享一樣回清單；別的群組還給的話留在這頁。等答案的時候不說「找不到」。
+    // After leaving the group it came through, the tunnel is usually gone: back to the list, as after leaving a share of
+    // one's own; when another group still gives it the page stays. "Not found" is not said while that is looked up.
+    const [leftGroup, setLeftGroup] = useState(false);
+    const afterLeavingGroup = async () => {
+        setLeftGroup(true);
+        if ((await page.reload()) === "missing") router.push("/tunnels");
+        else setLeftGroup(false);
+    };
     const connections = useTunnelConnections(id, tab === "history");
     // 量外框（每個狀態都在），不是分頁格（載入後才出現，量不到）。/ Measure the shell, present in every state.
     const shellRef = useRef<HTMLDivElement>(null);
@@ -119,10 +128,11 @@ export function TunnelPageView() {
             onDeleted={() => {
                 deleted.current = true;
             }}
-            handleLeaveTunnel={(tid, name) => void leave(tid, name)}
+            onLeftGroup={() => void afterLeavingGroup()}
+            handleLeaveTunnel={leave}
         />
     );
-    if (!id || page.state === "missing" || (page.state === "error" && !tunnel)) {
+    if (!id || (page.state === "missing" && !leftGroup) || (page.state === "error" && !tunnel)) {
         return (
             <>
             <div ref={shellRef} className="space-y-6">
@@ -275,7 +285,7 @@ export function TunnelPageView() {
                             onShare={() => actions.onShare(tunnel.id)}
                             onUsers={(readOnly) => actions.onUsers(tunnel.id, readOnly)}
                             onRequestAccess={() => actions.onRequestAccess?.(tunnel.id)}
-                            onLeftGroup={() => void reload()}
+                            onLeftGroup={() => void afterLeavingGroup()}
                         />
                     )}
                     {active === "sessions" && (

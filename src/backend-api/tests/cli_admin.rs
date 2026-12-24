@@ -24,7 +24,7 @@ const VERIFIER: &str = "verifier-verifier-verifier-verifier-verifier-0123";
 /// `telepy CLI (<host>)` + loopback 的 redirect = `telepy login` 做的事。
 /// One OAuth sign-in (register a public client named `client_name`, approve on the web, PKCE exchange); returns the
 /// access token. `telepy CLI (<host>)` with a loopback redirect is what `telepy login` does.
-async fn oauth_sign_in(app: &TestApp, web: &str, client_name: &str, redirect: &str) -> String {
+pub(crate) async fn oauth_sign_in(app: &TestApp, web: &str, client_name: &str, redirect: &str) -> String {
     let r = app.post("/api/oauth/register", None, json!({"client_name": client_name, "redirect_uris": [redirect], "token_endpoint_auth_method": "none"})).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
     let client_id = r.json["client_id"].as_str().unwrap().to_string();
@@ -263,4 +263,40 @@ async fn sign_ups_are_approved_with_named_roles_or_declined_from_the_cli() {
     assert_eq!((row["status"].as_str(), row["reason"].as_str(), row["decided_by"].as_str()), (Some("declined"), Some("not on the team"), Some("root")), "{list}");
     let r = app.post(&decline, Some(&cli), json!({})).await;
     assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::CONFLICT, Some("not_pending")), "{}", r.text);
+}
+
+/// 建帳號、核准註冊時確認過是本人（驗證碼或復原碼）就算數：群組的通道要先確認也不再問一次，紀錄說得出是從哪裡做的。
+/// Confirming it's you while creating an account or approving a sign-up (a code) counts: a group whose tunnels ask people
+/// to confirm doesn't ask again, and the log says where it was done.
+#[tokio::test]
+async fn a_code_also_confirms_what_the_groups_give() {
+    let app = common::spawn().await;
+    let (web, _) = app.admin_and_user("root", "bob").await;
+    let cli = oauth_sign_in(&app, &web, "telepy CLI (mac-studio.local)", REDIRECT).await;
+    let (_, recovery) = enable_totp(&app, &web, "root").await;
+    let carol = sign_up(&app, "carol").await;
+    let db = &app.state.db;
+    let new = telepy_server::db::tunnels::NewTunnel { user_id: user_id(&app, "root").await, host_friendly_name: "nas", key: "ssh-ed25519 AAAA nas", reverse_port: 31079, description: None };
+    let nas = telepy_server::db::tunnels::create(db, new).await.unwrap().id;
+    let sre = app.post("/api/access/share-groups", Some(&web), json!({"name": "sre"})).await.json["created_id"].as_i64().unwrap();
+    let r = app.post(&format!("/api/reverse/server/{nas}/group-shares"), Some(&web), json!({"group_id": sre})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    telepy_server::db::tunnels::set_require_step_up(db, nas, true).await.unwrap();
+
+    let sign_in: i64 = sqlx::query_scalar("SELECT id FROM telepy_oauth_grant").fetch_one(&db.read).await.unwrap();
+    let from_cli = format!("root via telepy CLI (mac-studio.local, sign-in {sign_in})");
+    let approve = format!("/api/user/registrations/{carol}/approve");
+    for (n, (token, by, path, who, status)) in [
+        (&web, "root", "/api/user/users", "dave", StatusCode::CREATED),
+        (&cli, from_cli.as_str(), "/api/user/users", "erin", StatusCode::CREATED),
+        (&cli, from_cli.as_str(), approve.as_str(), "carol", StatusCode::OK),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let r = app.post(path, Some(token), json!({"username": who, "groups": ["sre"], "reauth": {"method": "recovery_code", "code": recovery[n]}})).await;
+        assert_eq!(r.status, status, "{who}: {}", r.text);
+        let line: String = sqlx::query_scalar("SELECT message FROM telepy_gateway_event WHERE event = 'share' ORDER BY id DESC").fetch_one(&db.read).await.unwrap();
+        assert_eq!(line, format!("{who} can use \"nas\" through the group \"sre\" (view, no accounts): {by} added them to the group"));
+    }
 }
