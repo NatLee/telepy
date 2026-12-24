@@ -541,7 +541,9 @@ pub(crate) fn sftp(api: &Api, a: &SftpArgs) -> Result<i32> {
     // 跟 `ssh` 開 shell 一樣：一按下去就說正在連到哪裡，登入的時候那句話也還在。/ As for a shell with `ssh`: where it is going is said at once, and the words stay during the sign-in.
     let _busy = begin(api, "sftp", a.target.as_deref(), &a.opts, if prompt { Duration::ZERO } else { ui::SPIN_AFTER })?;
     let Prepared { file, alias, tunnel, account, .. } = ready(api, "sftp", a.target.as_deref(), &a.opts)?;
-    if prompt {
+    // 連線的時候被 `Ctrl+Z` 停住、`bg` 放到背景的不算：那裡沒辦法把終端機借給 ssh 問密碼，`fg` 之後也沒有人會再問。系統的 `sftp` 自己會等到 `fg`。
+    // Not one that was stopped with `Ctrl+Z` while connecting and sent to the background: ssh could not be lent the terminal there to ask for a password on, and nobody would ask again after the `fg`. The system's `sftp` waits for that by itself.
+    if prompt && ui::in_front() {
         ui::still(&tr!("Connecting to {tunnel} as {account}"));
         // 從清單選的：連帳號一起寫，跟選完印的那行指令一樣。/ Picked from the list: with the account, as in the command that is printed after a pick.
         let typed = choose::shell_word(&a.target.clone().unwrap_or_else(|| format!("{tunnel}@{account}")));

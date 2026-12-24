@@ -487,3 +487,27 @@ fn nothing_turns_while_a_question_is_open() {
     let said = left(&output, 100);
     assert!(code == 1 && said[0] == "→ telepy ssh box@pi" && !said.concat().contains("Connecting"), "{code} {said:?}");
 }
+
+/// 連線的時候按 Ctrl+Z、再 `bg` 的 `telepy sftp`：交給系統的那一個，它會等到 `fg`。telepy 自己的提示在背景沒辦法把終端機借給 ssh 問密碼，之後也沒有人會再問。
+/// `telepy sftp` stopped with Ctrl+Z while it was connecting, then `bg`: left to the system's, which waits for the `fg`. In the background telepy's own prompt could not lend ssh the terminal to ask for a password on, and nobody would ask again.
+#[test]
+fn sent_to_the_background_while_connecting_it_is_the_systems_sftp() {
+    let telepy = Telepy::new(with_device(1, 3, "pi"));
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    let rig = laptop.home.path().display().to_string();
+    for (then, tool) in [("bg", "sftp -F "), ("fg", "ssh -x ")] {
+        telepy.hold(usize::MAX);
+        let shell = laptop.program("/usr/bin/perl", &["-e", rig::SHELL, env!("CARGO_BIN_EXE_telepy"), "sftp", "box"], &[("TERM", "xterm-256color"), ("THEN", then), ("RIG", &rig)]);
+        let mut screen = Terminal::open(shell, window(100, 24));
+        screen.wait_for("Connecting to box…");
+        screen.press("\u{1a}");
+        screen.wait_for("prompt> ");
+        if then == "fg" {
+            std::fs::write(laptop.home.path().join("front"), "").unwrap();
+            screen.wait_until("the line again", |text| text.rsplit_once("prompt> ").is_some_and(|(_, since)| since.contains("Connecting to box…")));
+        }
+        telepy.hold(0);
+        let (_, output) = screen.end();
+        assert!(laptop.handed_over().starts_with(tool), "{then}: {output:?}");
+    }
+}

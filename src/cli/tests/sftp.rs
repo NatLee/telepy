@@ -387,10 +387,10 @@ fn a_silent_device_does_not_keep_the_prompt() {
     assert!(pressed.elapsed() < Duration::from_secs(2), "{:?}", pressed.elapsed());
     assert!(said.contains("- Stopped. The file was not copied."), "{said}");
     // 不回答的裝置：問它也停得下來，沒有問到的不亂說。/ A device that does not answer: a question can be stopped as well, and nothing is made up.
-    t.start("mkdir new");
+    t.ask("mkdir new");
     t.t.press("\u{3}");
     assert!(t.answer("> mkdir new\r\n").ends_with("- Stopped waiting for the answer. The device may still have done it."));
-    t.start("ls");
+    t.ask("ls");
     t.t.press("\u{3}");
     assert!(t.answer("> ls\r\n").ends_with("- Stopped."));
     File::create(rig.at("go")).unwrap();

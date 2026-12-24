@@ -423,8 +423,13 @@ impl Terminal {
     }
 
     pub fn wait_for(&self, what: &str) {
+        self.wait_until(what, |text| text.contains(what));
+    }
+
+    /// 等到印過的字是 `is` 要的樣子；`what` = 那是什麼。/ Until what was printed is the way `is` wants it; `what` = what that is.
+    pub fn wait_until(&self, what: &str, is: impl Fn(&str) -> bool) {
         let end = Instant::now() + Duration::from_secs(20);
-        while !strip(&self.text()).contains(what) {
+        while !is(&strip(&self.text())) {
             assert!(Instant::now() < end, "never saw {what:?} in {:?}", self.text());
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -566,6 +571,16 @@ impl Talk {
     pub fn start(&mut self, line: &str) {
         self.t.press(&format!("{line}\r"));
         self.t.wait_until_under_way();
+    }
+
+    /// 打一行會問裝置的，等到畫面說在等回答：問題已經送出去了。/ Type a line that asks the device something, until the screen says that the answer is waited for: the question is out by then.
+    pub fn ask(&mut self, line: &str) {
+        self.t.press(&format!("{line}\r"));
+        let end = Instant::now() + Duration::from_secs(20);
+        while !self.new().contains("Waiting for the device") {
+            assert!(Instant::now() < end, "no answer was waited for: {:?}", self.new());
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// 打字、不按 Enter，等那一行變成 `want`（不含提示）。/ Type without Enter and wait for the line to become `want` (without the prompt).
