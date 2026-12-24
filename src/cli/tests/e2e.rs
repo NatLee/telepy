@@ -1135,6 +1135,68 @@ async fn sign_in_with_a_code() {
     let _ = child.kill().await;
 }
 
+/// 一直開著的 telepy（這裡是 proxy）要換登入時，別的 telepy 早就換過了：接著用新的，登入還在。拿自己手上用過的那把去換，過了寬限就
+/// 是外流，伺服器會讓整個登入作廢。
+/// A telepy that has been open all along (the proxy here) is due to renew the sign-in long after another did: it goes on
+/// with the new one, and the sign-in is still there. Renewing with the used token it holds counts as leaked once past
+/// the grace, and the server ends the whole sign-in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_telepy_open_all_along_keeps_the_sign_in() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let m = lab.machine_with("box", &[("pi", &[&lab.service])], MachineOpts { allow_jump: true, ..Default::default() }).await;
+    let dev = lab.device(&alice, "box", &m).await;
+    lab.username(&alice, &dev, "pi").await;
+    let base = lab.ws_base().await.replace("ws://", "http://");
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let db = &lab.app.state.db.write;
+    sqlx::query("UPDATE site_settings_sitesettings SET signin_device_code = 1 WHERE id = 1").execute(db).await.unwrap();
+    let (mut child, mut lines) = login_child(h, &["login", &base, "--device"], &[]);
+    let seen = read_until(&mut lines, |l| l.starts_with("Waiting for approval")).await;
+    let code = seen.iter().find_map(|l| l.trim().strip_prefix("Code: ")).expect("a code");
+    let r = lab.app.post("/api/oauth/device/lookup", Some(&alice.token), json!({"user_code": code})).await;
+    let scopes: Vec<&str> = r.json["scopes"].as_array().unwrap().iter().filter_map(|s| s["name"].as_str()).collect();
+    let d = lab.app.post("/api/oauth/device/decide", Some(&alice.token), json!({"request_id": r.json["request_id"], "user_code": code, "approve": true, "scopes": scopes, "opt_in": [], "tunnel_ids": null})).await;
+    assert_eq!(d.status.as_u16(), 200, "{}", d.text);
+    assert!(child.wait().await.unwrap().success());
+
+    // 存著的登入再 `secs` 秒就該換了（到期前一分鐘換）。/ The stored sign-in is due for renewal in `secs` seconds (a minute before it expires).
+    let due_in = |secs: u64| {
+        let file = h.join("config").join("credentials.json");
+        let mut kept: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        kept[&base]["expires_at"] = json!(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 60 + secs);
+        std::fs::write(&file, kept.to_string()).unwrap();
+    };
+    // 代理要在到期之前開好，手上拿的才是之後會被別人換掉的那一份；機器太忙、來不及的話，多給一點時間重來。
+    // The proxy has to be up before it is due, so that the one it holds is the one another renews later; on a computer too busy for that, again with more time.
+    let mut secs = 3;
+    let (_proxy, _lines, port, due) = loop {
+        due_in(secs);
+        let due = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+        let (proxy, mut lines) = login_child(h, &["proxy", "box", "--port", "0"], &[]);
+        let said = read_until(&mut lines, |l| l.contains(" is on http://127.0.0.1:")).await.pop().unwrap();
+        let port: u16 = said.split("127.0.0.1:").nth(1).unwrap().split(|c: char| !c.is_ascii_digit()).next().unwrap().parse().unwrap();
+        if std::time::Instant::now() + std::time::Duration::from_secs(1) < due {
+            break (proxy, lines, port, due);
+        }
+        secs *= 4;
+    };
+    sqlx::query("DELETE FROM telepy_oauth_refresh_used").execute(db).await.unwrap();
+    due_in(0);
+    let o = telepy(h, &["ls"]).await;
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    let renewed = sqlx::query("UPDATE telepy_oauth_refresh_used SET rotated_at = '2026-01-01 00:00:00.000000'").execute(db).await.unwrap();
+    assert_eq!(renewed.rows_affected(), 1, "it was renewed, and that is long ago now");
+    tokio::time::sleep_until((due + std::time::Duration::from_secs(1)).into()).await;
+    let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    s.write_all(b"CONNECT 127.0.0.1:1 HTTP/1.1\r\nHost: 127.0.0.1:1\r\n\r\n").await.unwrap();
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(15), s.read(&mut [0u8; 64])).await.expect("the proxy answers");
+    let o = telepy(h, &["ls"]).await;
+    assert_eq!(o.code, 0, "the sign-in is gone: {}", o.stderr);
+}
+
 /// 最小的 HTTP GET（測試不想為了一個請求多拉 reqwest 的 async 版）。/ A minimal HTTP GET.
 async fn reqwest_get(url: &str) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

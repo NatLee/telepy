@@ -11,7 +11,7 @@ use reqwest::blocking::{Client, RequestBuilder, Response};
 use reqwest::Method;
 use serde_json::Value;
 
-use crate::creds::{self, Kind, Profile, Secret};
+use crate::creds::{self, Kind, Secret};
 use crate::json::JsonAt;
 use crate::time_math::TimeMath;
 use crate::unreached::unreached;
@@ -24,7 +24,24 @@ pub fn user_agent() -> String {
 
 enum Auth {
     Token(String),
-    Oauth { secret: Secret, client_id: String },
+    Oauth(Held),
+}
+
+/// 瀏覽器登入的那一份，在這個程式手上的影本：存著的那一份才算數，別的 telepy 也在用、也會換（[`Api::renew`]）。
+/// The browser sign-in as this program holds it, a copy: the one that is stored is what counts, which other telepys use and renew as well ([`Api::renew`]).
+struct Held {
+    secret: Secret,
+    /// 每次 `telepy login` 都是新的，所以認得出是同一個登入換了新的，還是重新登入過。/ A new one with every `telepy login`, so it tells the same sign-in renewed from another one.
+    client_id: String,
+    /// 上次看到存著的是哪一把（存取權杖）。/ Which one was stored when last looked at (its access token).
+    seen: String,
+}
+
+impl Held {
+    /// 剩不到一分鐘。/ Under a minute left.
+    fn due(&self) -> bool {
+        self.secret.expires_at.is_some_and(|e| e.saturating_sub(60) <= now())
+    }
 }
 
 impl Api {
@@ -222,10 +239,10 @@ impl Api {
                 bail!(tr!("You are signed in to {}, not {s}. Run `telepy login {s}`.", profile.server));
             }
         }
-        let secret = creds::load_secret(&profile.server).ok_or_else(|| anyhow!(tr!("The stored sign-in for {server} is gone. Run `telepy login {server}` again.", server = profile.server)))?;
+        let secret = creds::load_secret(&profile).ok_or_else(|| anyhow!(tr!("The stored sign-in for {server} is gone. Run `telepy login {server}` again.", server = profile.server)))?;
         let auth = match profile.kind {
             Kind::Token => Auth::Token(secret.access),
-            Kind::Oauth => Auth::Oauth { secret, client_id: profile.client_id.clone().unwrap_or_default() },
+            Kind::Oauth => Auth::Oauth(Held { seen: secret.access.clone(), secret, client_id: profile.client_id.clone().unwrap_or_default() }),
         };
         let _ = SIGN_IN.set(match profile.kind {
             Kind::Token => SignIn::StoredToken { server: profile.server.clone() },
@@ -252,34 +269,62 @@ impl Api {
     }
 
     /// 現在的 Bearer；OAuth 剩不到一分鐘就先換。/ The bearer now; OAuth renews when under a minute is left.
-    /// 換到存好為止是一件事（[`RENEWING`]）。/ From asking to storing is one thing ([`RENEWING`]).
-    fn bearer(&self, force_refresh: bool) -> Result<String> {
+    /// `within`：最多肯等多久；只管等別的 telepy，換到一半不會因此停下來。/ `within`: how long it may wait, for other telepys that is; a renewal under way isn't cut short by it.
+    fn bearer(&self, force_refresh: bool, within: Option<Duration>) -> Result<String> {
         let mut auth = self.auth.locked();
         match &mut *auth {
             Auth::Token(t) => Ok(t.clone()),
-            Auth::Oauth { secret, client_id } => {
-                let due = secret.expires_at.map(|e| e.saturating_sub(60) <= now()).unwrap_or(false);
-                if (due || force_refresh) && secret.refresh.is_some() {
-                    let _whole = RENEWING.locked();
-                    let fresh = refresh(&self.http, &self.server, client_id, secret.refresh.as_deref().unwrap_or_default())?;
-                    *secret = fresh;
-                    if self.persist {
-                        creds::save_secret(&self.server, secret)?;
-                    }
+            Auth::Oauth(held) => {
+                if (held.due() || force_refresh) && held.secret.refresh.is_some() {
+                    self.renew(held, within)?;
                 }
-                Ok(secret.access.clone())
+                Ok(held.secret.access.clone())
             }
         }
+    }
+
+    /// 換新的登入。每一把 refresh token 只能用一次，隔一陣子又拿來用，伺服器就當作外流、整個登入作廢；這台電腦上的 telepy
+    /// 用的都是同一份，所以一次只有一個在換，換之前先看存著的：別人換過了就用那一把，還能用就不必再換；別人換過了、這裡卻讀不到
+    /// （金鑰圈鎖著），就不換。中途重新登入或登出過，存著的就是另一個登入（或沒有了）：各用各的，不去動它。
+    /// Renew the sign-in. A refresh token is good for one use; used again some time later, the server takes it for leaked
+    /// and ends the whole sign-in. Every telepy on this computer uses the same one, so only one at a time renews it, and
+    /// looks at what is stored first: renewed by another, that one is taken, and is enough unless it is due as well;
+    /// renewed by another and not to be read here (a locked keyring), nothing is done. After signing in again or out,
+    /// what is stored is another sign-in (or none): each goes by its own and leaves that alone.
+    fn renew(&self, held: &mut Held, within: Option<Duration>) -> Result<()> {
+        let alone = creds::alone(within).map_err(|e| not_just_now(&e.to_string()))?;
+        let same = || creds::load_profile().filter(|p| p.server == self.server && p.client_id.as_ref() == Some(&held.client_id));
+        if let Some(p) = same() {
+            match creds::load_secret(&p) {
+                Some(stored) if stored.access != held.seen => {
+                    held.seen = stored.access.clone();
+                    held.secret = stored;
+                    if !held.due() {
+                        return Ok(());
+                    }
+                }
+                None if alone.stored_another_than(&held.seen) => return Err(not_just_now(ts!("another telepy renewed it, and what it stored can't be read here (a locked keychain?)"))),
+                _ => {}
+            }
+        }
+        // 換到存好為止是一件事。/ From asking to storing is one thing.
+        let _whole = RENEWING.locked();
+        held.secret = refresh(&self.http, &self.server, &held.client_id, held.secret.refresh.as_deref().unwrap_or_default())?;
+        if let Some(p) = same() {
+            alone.save(&p, &held.secret)?;
+            held.seen = held.secret.access.clone();
+        }
+        Ok(())
     }
 
     /// 現在能用的 token（OAuth 的快到期就先換新）：給不經 REST 的連線用（`/ws/proxy/`）。
     /// A token usable right now (an OAuth one is renewed when about to expire), for connections outside REST (`/ws/proxy/`).
     pub fn bearer_now(&self) -> Result<String> {
-        self.bearer(false)
+        self.bearer(false, None)
     }
 
     pub fn request(&self, method: Method, path: &str) -> Result<RequestBuilder> {
-        Ok(self.http.request(method, self.url(path)).bearer_auth(self.bearer(false)?).timeout(Duration::from_secs(120)))
+        Ok(self.http.request(method, self.url(path)).bearer_auth(self.bearer(false, None)?).timeout(Duration::from_secs(120)))
     }
 
     /// 送出；OAuth 被 401 時換一次 token 再送。/ Send; on a 401 with OAuth, renew once and retry.
@@ -298,9 +343,9 @@ impl Api {
             }
             rb
         };
-        let res = build(self.bearer(false)?).send().map_err(unreached(&self.server))?;
+        let res = build(self.bearer(false, timeout)?).send().map_err(unreached(&self.server))?;
         if res.status() == 401 && !self.is_token() {
-            return build(self.bearer(true)?).send().map_err(unreached(&self.server));
+            return build(self.bearer(true, timeout)?).send().map_err(unreached(&self.server));
         }
         Ok(res)
     }
@@ -384,8 +429,8 @@ impl Api {
     pub fn get_quick(&self, path: &str, timeout: Duration) -> Result<Value> {
         let bearer = match &*self.auth.locked() {
             Auth::Token(t) => t.clone(),
-            Auth::Oauth { secret, .. } if secret.expires_at.is_some_and(|e| e.saturating_sub(60) <= now()) => bail!("the sign-in needs renewing"),
-            Auth::Oauth { secret, .. } => secret.access.clone(),
+            Auth::Oauth(held) if held.due() => bail!("the sign-in needs renewing"),
+            Auth::Oauth(held) => held.secret.access.clone(),
         };
         read(self.http.get(self.url(path)).bearer_auth(bearer).timeout(timeout).send().map_err(unreached(&self.server))?)
     }
@@ -556,6 +601,11 @@ fn said_plainly(e: &HttpError) -> String {
     e.to_string().lines().next().unwrap_or_default().to_string()
 }
 
+/// 這次沒換成，登入還在。/ Not renewed this time; the sign-in is still there.
+fn not_just_now(why: &str) -> anyhow::Error {
+    anyhow!(tr!("Your sign-in could not be renewed just now: {why}\n  You are still signed in; try again in a moment."))
+}
+
 /// OAuth refresh_token（每次都輪替）。/ The OAuth refresh grant (rotated on every use).
 pub fn refresh(http: &Client, server: &str, client_id: &str, refresh_token: &str) -> Result<Secret> {
     let res = http
@@ -567,8 +617,8 @@ pub fn refresh(http: &Client, server: &str, client_id: &str, refresh_token: &str
         // 4xx = 伺服器說這個登入不行了；其他（5xx、讀不懂的回應）可能只是一時的，登入還在。/ A 4xx is the server's no; the rest may pass, and the sign-in is still there.
         match e.downcast_ref::<HttpError>() {
             Some(h) if (400..500).contains(&h.status) => anyhow::Error::new(SignInGone(tr!("Your sign-in expired ({}). Run `telepy login {server}` again.", said_plainly(h)))),
-            Some(h) => anyhow!(tr!("Your sign-in could not be renewed just now: {}\n  You are still signed in; try again in a moment.", said_plainly(h))),
-            None => anyhow!(tr!("Your sign-in could not be renewed just now: {e}\n  You are still signed in; try again in a moment.")),
+            Some(h) => not_just_now(&said_plainly(h)),
+            None => not_just_now(&e.to_string()),
         }
     })?;
     secret_from_token_response(&v)
@@ -577,10 +627,6 @@ pub fn refresh(http: &Client, server: &str, client_id: &str, refresh_token: &str
 pub fn secret_from_token_response(v: &Value) -> Result<Secret> {
     let access = v.get("access_token").and_then(Value::as_str).ok_or_else(|| anyhow!("no access_token in the response"))?.to_string();
     Ok(Secret { access, refresh: v.get("refresh_token").and_then(Value::as_str).map(str::to_string), expires_at: v.get("expires_in").and_then(Value::as_i64).map(|s| now().saturating_add(s)) })
-}
-
-pub fn profile_of(kind: Kind, server: &str, client_id: Option<String>, username: Option<String>, store: &str) -> Profile {
-    Profile { server: server.to_string(), kind, client_id, username, store: Some(store.to_string()) }
 }
 
 #[cfg(test)]

@@ -161,25 +161,11 @@ pub fn at_login() -> Result<()> {
     Ok(())
 }
 
-/// 設定資料夾是執行的這個人的。`sudo telepy …` 在 macOS 讀的是使用者的設定：那時寫下的檔會是 root 的，之後使用者自己就改不了。
-/// The settings folder belongs to whoever runs this. On macOS `sudo telepy …` reads the person's settings: a file written
-/// then would be root's, and the person could not change it any more.
-fn own_settings() -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        // SAFETY: geteuid 沒有參數、不會失敗。/ geteuid takes nothing and cannot fail.
-        std::fs::metadata(creds::config_dir()).is_ok_and(|dir| dir.uid() == unsafe { libc::geteuid() })
-    }
-    #[cfg(not(unix))]
-    true
-}
-
 /// 更新之後第一次說這台電腦的語言：提一次怎麼改，之後不再說。給已經登入的人；新的人登入時會被問。
 /// The first time it speaks this computer's language after an update: how to change it, said once. For people already
 /// signed in; a new one is asked at the sign-in.
 pub fn noted_after_update() {
-    if own_settings() && super::current() != Lang::En && prefs::language().is_none() && std::env::var("TELEPY_LANG").map_or(true, |v| v.is_empty()) && creds::load_profile().is_some() && prefs::set_language("auto").is_ok() {
+    if creds::ours(&creds::config_dir()) && super::current() != Lang::En && prefs::language().is_none() && std::env::var("TELEPY_LANG").map_or(true, |v| v.is_empty()) && creds::load_profile().is_some() && prefs::set_language("auto").is_ok() {
         ui::hint(ts!("telepy now speaks your computer's language. To change it: telepy language"));
     }
 }

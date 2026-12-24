@@ -78,7 +78,7 @@ Two more checks prove that a release file really is Telepy's. Neither needs an a
 
 ### Build it yourself
 
-With Rust 1.88 or newer:
+With Rust 1.89 or newer:
 
 ```sh
 cargo install --locked --git https://github.com/NatLee/telepy telepy-cli

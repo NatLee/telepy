@@ -78,7 +78,7 @@ telepy --version
 
 ### 自分でビルドする
 
-Rust 1.88 以降が必要です。
+Rust 1.89 以降が必要です。
 
 ```sh
 cargo install --locked --git https://github.com/NatLee/telepy telepy-cli
