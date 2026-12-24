@@ -51,8 +51,9 @@ ask)
   stty -echo < /dev/tty
   trap 'stty echo < /dev/tty; trap - INT; kill -INT $$' INT
   trap 'stty echo < /dev/tty; exit 255' TERM
-  printf "pi@box's password: " > /dev/tty
-  read -r word < /dev/tty
+  # 印提示的就是在讀的那個程式，什麼時候按 Ctrl+C 它都會死。bash 3.2 自己的 `read` 會錯過剛好在它開始之前來的那一下，然後一直等。
+  # The program that prints the prompt is the one that reads, and a Ctrl+C ends it at any moment. bash 3.2's own `read` misses one that comes just before it begins, and waits for ever.
+  word=$(perl -e 'open T, "+<", "/dev/tty"; syswrite T, "pi\@box\x27s password: "; print scalar <T>')
   stty echo < /dev/tty
   trap - INT TERM
   echo > /dev/tty

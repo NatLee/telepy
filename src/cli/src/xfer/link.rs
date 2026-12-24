@@ -255,6 +255,8 @@ pub struct Life {
     /// 請它結束了：之後它抱怨的（ProxyCommand 先走，它道別時管子已經斷了）是我們造成的，不印。/ Asked to end: what it
     /// complains about from then on (its ProxyCommand went first, so its goodbye finds a broken pipe) is our doing, and not printed.
     ended: AtomicBool,
+    /// 還沒啟動就要結束了：不必再啟動。/ The end came before the start: it is not to be started any more.
+    called_off: AtomicBool,
 }
 
 impl Life {
@@ -287,7 +289,7 @@ impl Life {
             ssh.creation_flags(windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP);
         }
         let (mut group, mut lent) = (self.group.locked(), self.front.locked());
-        if self.was_ended() {
+        if self.called_off.load(Ordering::SeqCst) {
             return Ok(None);
         }
         *lent = front;
@@ -313,10 +315,10 @@ impl Life {
 
     /// 請它結束：先好好說（在問密碼的話它會把回顯打開），終端機收回來。/ Ask it to end: politely (at a password prompt it turns the echo back on), and take the terminal back.
     pub fn end(&self) {
-        // 先記下：還沒啟動的不會再啟動（[`Life::start`]）。/ Noted first: one that is not started yet will not be ([`Life::start`]).
-        self.ended.store(true, Ordering::SeqCst);
+        self.called_off.store(true, Ordering::SeqCst);
         #[cfg(unix)]
         if let Some(group) = self.group.locked().take().and_then(|g| i32::try_from(g).ok()) {
+            self.ended.store(true, Ordering::SeqCst);
             // 被 Ctrl+Z 停住的要先叫醒，不然收不到。/ One stopped by Ctrl+Z has to go on to take the signal.
             // SAFETY: the group is the one we made for this ssh.
             unsafe {
@@ -617,13 +619,18 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn one_being_started_is_ended_as_well() {
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
         use std::os::unix::process::{CommandExt, ExitStatusExt};
+        let ((mut hears, tells), (waits, mut lets_go)) = (std::io::pipe().unwrap(), std::io::pipe().unwrap());
         let mut slow = Command::new("sleep");
         slow.arg("30");
-        // SAFETY: only a sleep between fork and exec.
+        // 跑起來之前說一聲，等另一條執行緒看過有沒有鎖著。/ Says so before it runs, and waits until the other thread has looked whether it is locked.
+        // SAFETY: only calls that are allowed between fork and exec.
         unsafe {
-            slow.pre_exec(|| {
-                std::thread::sleep(Duration::from_millis(300));
+            slow.pre_exec(move || {
+                libc::write(tells.as_raw_fd(), b"!".as_ptr().cast(), 1);
+                libc::poll(&mut libc::pollfd { fd: waits.as_raw_fd(), events: libc::POLLIN, revents: 0 }, 1, 20_000);
                 Ok(())
             });
         }
@@ -631,16 +638,15 @@ mod tests {
         let asked = std::thread::spawn({
             let life = life.clone();
             move || {
-                let end = Instant::now() + Duration::from_secs(20);
-                while life.group.try_lock().is_ok() {
-                    assert!(Instant::now() < end, "it is started without a lock");
-                    std::thread::sleep(Duration::from_millis(1));
-                }
+                hears.read_exact(&mut [0]).unwrap();
+                let locked = life.group.try_lock().is_err();
+                lets_go.write_all(b"!").unwrap();
                 life.end();
+                locked
             }
         });
         let mut child = life.start(slow, None).unwrap().unwrap();
-        asked.join().unwrap();
+        assert!(asked.join().unwrap(), "it is started without a lock");
         let ended = tokio::time::timeout(Duration::from_secs(20), child.wait()).await.unwrap().unwrap();
         assert_eq!(ended.signal(), Some(libc::SIGTERM));
         assert!(life.start(Command::new("sleep"), None).unwrap().is_none());
