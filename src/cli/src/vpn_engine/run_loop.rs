@@ -98,7 +98,7 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
         // path too, before the routes go in, so they don't stall when the routes appear.
         let listening = Arc::new(RwLock::new(HashSet::<u16>::new()));
         let mut already = 0usize;
-        if let (Some(b), Some(sockets)) = (&bypass, read_sockets()) {
+        if let Some((b, sockets)) = bypass.as_ref().and_then(|b| Some((b, read_sockets()?))) {
             if let Ok(mut b) = b.lock() {
                 b.told = true;
                 // 這台電腦自己所在的網段本來就直接到，不必（也不該）改走預設閘道。/ This computer's own networks are reached directly; they need no exception (and must not get one through the gateway).
