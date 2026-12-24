@@ -195,7 +195,7 @@ Your system's `sftp` still runs, exactly as before, when the commands come from 
 
 `ssh`, `scp`, `sftp` and `forward` need a personal SSH key that Telepy knows and that the device accepts for that account. Before OpenSSH starts, telepy asks Telepy what happens to the keys this computer offers (the default key files, `-i`, and your ssh-agent), one hop at a time. When something is in the way, it says which hop and how to fix it, instead of leaving you with OpenSSH's `Permission denied (publickey)` and a `Connection closed by UNKNOWN port 65535` for good measure. In a terminal it offers to fix it on the spot:
 
-- **Telepy doesn't know your key**: the web's Keys page opens with the key filled in, you confirm it there, and telepy waits until it shows up. No key on this computer yet? It makes one with `ssh-keygen` first.
+- **Telepy doesn't know your key**: the web's Keys page opens with the key filled in, you confirm it there, and telepy waits until it shows up. No key on this computer yet? It makes one with `ssh-keygen` first. When nothing else is in the way it asks once, for the whole way in: after your click in the web it puts the key on the device for that account and connects, so there is no second question waiting when you come back to the terminal. (A tunnel that asks for step-up still wants its confirmation in the web; the page opens by itself.)
 - **The key isn't on the device**: telepy puts it on the device's key list for that account only, and waits until Telepy has installed it.
 - **The tunnel asks for step-up**: the tunnel page opens and asks you to confirm it's you; telepy waits for that.
 

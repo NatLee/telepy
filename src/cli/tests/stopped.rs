@@ -83,7 +83,9 @@ fn delete_told(stream: &mut TcpStream, path: &str, told: bool, log: &Mutex<Vec<S
         "4" => return,
         _ => {}
     }
-    for step in [&ends[3], &start("disconnect"), &ends[4], &json!({ "step": "watch", "state": "active", "secs": 11 })] {
+    // 開始看之前，伺服器先說一次報告（只差它有沒有又來）。/ Before the watch the server tells the report, all but whether it comes back.
+    let so_far = json!({ "deleted": true, "keys_left": 1, "service": { "came_back": false }, "steps": ends[..5] });
+    for step in [&ends[3], &start("disconnect"), &ends[4], &json!({ "step": "watch", "state": "active", "secs": 11, "report": so_far })] {
         say("step", step);
     }
     log.lock().unwrap().push(format!("GONE {id}"));
@@ -536,9 +538,11 @@ fn a_delete_is_told_step_by_step() {
     assert!(code == Some(4) && err.contains("not yours to delete") && !err.contains("Deleted"), "{code:?} {err}");
 }
 
-/// 停不下來的刪除：還沒刪掉時照訊號結束、說它還在做；刪掉之後是「不等了」，結束碼 0；斷線就說刪除還在做。
+/// 停不下來的刪除：還沒刪掉時照訊號結束、說它還在做；刪掉之後是「不等了」，結束碼 0，要自己動手的事（還留在裝置上的金鑰）
+/// 照樣說，只有「它有沒有又來」沒人知道；斷線就說刪除還在做。
 /// A delete cannot be called off: before the tunnel is gone the command ends by the signal and says it goes on; after, it
-/// is only "not waiting" with exit 0; a cut connection says the delete goes on.
+/// is only "not waiting" with exit 0, and what is left to do by hand (keys still on the device) is said all the same,
+/// only whether the device comes back stays unknown; a cut connection says the delete goes on.
 #[test]
 fn leaving_a_delete_says_how_far_it_is() {
     for (name, id, mark, code, says, not) in [("box", 1, "HALF", None, "box is still being deleted", "Deleted box"), ("nas", 2, "GONE", Some(0), "nas is deleted. Whether its device", "still being deleted")] {
@@ -551,6 +555,8 @@ fn leaving_a_delete_says_how_far_it_is() {
         let all = format!("{}{err}", String::from_utf8_lossy(&out.stdout));
         assert_eq!((out.status.code(), out.status.signal()), (code, code.is_none().then_some(libc::SIGINT)), "{name}: {all}");
         assert!(all.contains(says) && !all.contains(not) && all.contains("stopping it: done"), "{name}: {all}");
+        assert_eq!(all.contains("1 key Telepy installed is still on the device"), code == Some(0), "{name}: only once the report was told: {all}");
+        assert!(!all.contains("Something on the device still starts this tunnel."), "{name}: nobody watched to the end: {all}");
     }
     let server = fake(Duration::ZERO, 9);
     let home = tempfile::tempdir().unwrap();

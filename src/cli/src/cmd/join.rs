@@ -435,9 +435,30 @@ pub(crate) fn look_up(api: &Api, id: &str) -> Result<Look> {
     }
 }
 
+/// 加入的那台裝置，從跑這個指令的電腦看。/ The device that joined, as seen from the computer running this command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JoinedOn {
+    /// 別台，或不知道是哪一台（貼上去跑的指令、`--now`、`join wait`）。/ Another one, or one that can't be told (a
+    /// pasted command, `--now`, `join wait`).
+    Elsewhere,
+    /// 就是這台電腦（`telepy join`、`rejoin --here`）。/ This very computer (`telepy join`, `rejoin --here`).
+    ThisComputer,
+}
+
+/// 加入成功後的下一步。就是這台電腦的時候不說「試試看 telepy ssh」：那是從裝置連回它自己，還得先替它加一把本來用不到的
+/// 個人金鑰（2026-12-24 有人照著做了）。純函式。
+/// The next step once a device is in. For this very computer it is not "try telepy ssh": that connects the device to
+/// itself, and first needs a personal key it has no other use for (someone followed it on 2026-12-24). Pure.
+pub(crate) fn next_step(name: &str, on: JoinedOn) -> String {
+    match on {
+        JoinedOn::Elsewhere => tr!("Try it: telepy ssh {name}"),
+        JoinedOn::ThisComputer => tr!("From another computer: telepy ssh {name}"),
+    }
+}
+
 /// 等到裝置加入（或失敗、過期、不見）。`start` = 剛發出的票（有的話）。
 /// Wait until the device is in (or it failed, expired or is gone). `start` = the ticket just minted, if any.
-pub(crate) fn wait_for(api: &Api, id: &str, start: Option<Value>) -> Result<i32> {
+pub(crate) fn wait_for(api: &Api, id: &str, start: Option<Value>, on: JoinedOn) -> Result<i32> {
     // 最後看到的期限與階段（Ctrl+C 時說的話看它們）。/ The expiry and phase last seen (what Ctrl+C says depends on them).
     let field = |t: Option<&Value>, k: &str| t.and_then(|t| t.at(k).as_str().map(str::to_string));
     let is_run = |t: Option<&Value>| t.is_some_and(|t| !t.at("run").is_null());
@@ -469,7 +490,7 @@ pub(crate) fn wait_for(api: &Api, id: &str, start: Option<Value>) -> Result<i32>
             let (mark, text) = step(&t);
             ui::say(mark, &text);
             if let Some(name) = t.at("tunnel_name").as_str().filter(|n| !n.is_empty()) {
-                ui::hint(&tr!("Try it: telepy ssh {name}"));
+                ui::hint(&next_step(name, on));
             }
             Ok(0)
         }
@@ -538,7 +559,7 @@ fn hand_out(api: &Api, t: &Value, out: &JoinOutput) -> Result<i32> {
         ui::hint(&tr!("It works once and expires {}.", ui::moment(e, now())));
     }
     if out.wait {
-        return wait_for(api, &id, Some(t.clone()));
+        return wait_for(api, &id, Some(t.clone()), JoinedOn::Elsewhere);
     }
     ui::hint(&tr!("Follow it: telepy join wait {id}  ·  cancel it: telepy join cancel {id}"));
     Ok(0)
@@ -640,7 +661,7 @@ fn join_cancel(api: &Api, id: &str) -> Result<i32> {
 pub(crate) fn join_cmd(a: JoinArgs, open: impl Fn() -> Result<Api>) -> Result<i32> {
     match a.action {
         Some(JoinAction::Status { id, json }) => join_status(&open()?, ticket_id(&id)?, json),
-        Some(JoinAction::Wait { id }) => wait_for(&open()?, ticket_id(&id)?, None),
+        Some(JoinAction::Wait { id }) => wait_for(&open()?, ticket_id(&id)?, None, JoinedOn::Elsewhere),
         Some(JoinAction::Cancel { id }) => join_cancel(&open()?, ticket_id(&id)?),
         None if a.here() => {
             if let Some(flag) = print_only(&a.out) {
@@ -743,7 +764,7 @@ fn rejoin_now(api: &Api, id: i64, tunnel: &str, label: &str, as_json: bool) -> R
     let ticket = ticket_id(s(&t, "id"))?.to_string();
     // 「正在裝置上執行」由等待的第一眼說（這裡再說一次就重複了）。/ "Running on the device" is said by the wait's first
     // look (saying it here too printed it twice).
-    let result = wait_for(api, &ticket, Some(t.clone()));
+    let result = wait_for(api, &ticket, Some(t.clone()), JoinedOn::Elsewhere);
     // 驗證（或失敗）之後，Telepy 還要從裝置收回紀錄、清掉資料夾：等它收尾（最多兩分鐘），失敗時才印得出裝置上的紀錄。
     // After the check (or a failure) Telepy still collects the log from the device and removes the folder: wait for
     // that (two minutes at most), so a failure can show the device's log.
@@ -831,6 +852,12 @@ mod tests {
         assert!(now_succeeded(None, true) && !now_succeeded(None, false));
         let (what, todo) = stopped_text("abc", None, Some("waiting"), true, 0);
         assert!(what.contains("goes on running") && !todo.contains("cancel"), "a run can't be cancelled: {todo}");
+    }
+
+    #[test]
+    fn the_next_step_is_not_to_connect_a_computer_to_itself() {
+        assert_eq!(next_step("nas", JoinedOn::Elsewhere), "Try it: telepy ssh nas");
+        assert_eq!(next_step("nas", JoinedOn::ThisComputer), "From another computer: telepy ssh nas");
     }
 
     #[test]

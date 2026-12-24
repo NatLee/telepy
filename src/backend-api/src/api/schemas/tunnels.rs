@@ -502,6 +502,9 @@ pub struct TunnelDeleteStep {
     pub detached: Option<i64>,
     /// disconnect: the device was still connected
     pub was_connected: Option<bool>,
+    /// watch while active (only in the live notification): the report as it stands, all but whether the device comes back (`service.came_back` and the watch step are still to come), for a client that does not wait for the watch
+    #[schema(value_type = Option<Object>)]
+    pub report: Option<serde_json::Value>,
 }
 
 /// One result line of the device-side removal script

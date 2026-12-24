@@ -778,13 +778,33 @@ pub(crate) async fn destroy_now(state: &AppState, user: &User, id: i64, opts: De
             "tunnel_id": t.id,
         }),
     );
+    // 報告說兩次：開始看之前一次（只差「它有沒有又來」），做完再一次。看的那段時間人可以先走，要自己動手的事（要 root 的
+    // 指令、沒清成的帳號、還留著的金鑰）只寫在報告裡，通道刪掉之後也查不回來。/ The report is told twice: once before the
+    // watch (all but whether the device comes back) and once at the end. A person may leave during the watch, and what is
+    // left to do by hand (commands that need root, accounts that failed, keys still there) is only in the report, with
+    // no tunnel left to look it up from afterwards.
+    let report = |service: Option<&crate::tunnel_service::Removal>| {
+        json!({
+            "deleted": true,
+            "online": cleanup.online,
+            "accounts": cleanup.accounts,
+            "keys_left": cleanup.keys_left,
+            "grants_revoked": revoked,
+            "grants_detached": detached,
+            "ai_sessions_closed": ai_closed,
+            "device_disconnected": disconnected > 0,
+            "service": service,
+            "steps": steps.report(),
+        })
+    };
     if let Some(service) = service.as_mut().ok().filter(|_| watched) {
         let until = crate::tunnel_service::watch_until(stopped_at);
         let left = until.saturating_duration_since(tokio::time::Instant::now());
-        steps.start("watch", json!({ "secs": left.as_secs_f64().ceil() as u64 }));
-        // 停了之後還有連線可斷：停與刪之間它又連上了。/ A connection to cut although it had stopped: it got in again
-        // between the stop and the delete.
-        service.came_back = disconnected > 0 || crate::tunnel_service::comes_back(&t, &mut refused, until).await;
+        // 停了之後還有連線可斷：停與刪之間它又連上了（這時就知道了，先說的那份報告也照實寫）。/ A connection to cut although
+        // it had stopped: it got in again between the stop and the delete (known by now, so the report told first says so).
+        service.came_back = disconnected > 0;
+        steps.start("watch", json!({ "secs": left.as_secs_f64().ceil() as u64, "report": report(Some(service)) }));
+        service.came_back = service.came_back || crate::tunnel_service::comes_back(&t, &mut refused, until).await;
         tracing::info!(tunnel = t.id, came_back = service.came_back, "deleted tunnel watched");
         if service.came_back {
             steps.end("watch", "failed", json!({ "reason": "came_back" }));
@@ -804,18 +824,7 @@ pub(crate) async fn destroy_now(state: &AppState, user: &User, id: i64, opts: De
             None
         }
     };
-    Ok(Json(json!({
-        "deleted": true,
-        "online": cleanup.online,
-        "accounts": cleanup.accounts,
-        "keys_left": cleanup.keys_left,
-        "grants_revoked": revoked,
-        "grants_detached": detached,
-        "ai_sessions_closed": ai_closed,
-        "device_disconnected": disconnected > 0,
-        "service": service,
-        "steps": steps.report(),
-    })))
+    Ok(Json(report(service.as_ref())))
 }
 
 /// 為什麼沒有動裝置上的服務：`off`（沒要求）、`offline`、`forced`（被叫跳過）。/ Why the service on the device was left
