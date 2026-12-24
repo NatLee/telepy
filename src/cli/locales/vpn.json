@@ -495,10 +495,6 @@
     "ja": "キャリア中継の起動：{e}",
     "zh-TW": "啟動載體轉接：{e}"
   },
-  "stopped before the VPN came up": {
-    "ja": "VPN が起動する前に停止しました",
-    "zh-TW": "VPN 建立之前就停止了"
-  },
   "sudo (your password each time)": {
     "ja": "sudo（毎回パスワード）",
     "zh-TW": "sudo（每次輸入密碼）"

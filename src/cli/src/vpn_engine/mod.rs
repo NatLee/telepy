@@ -96,6 +96,7 @@ mod leftovers;
 mod process;
 mod relay;
 mod run_loop;
+mod stop;
 
 use bypass::*;
 use carrier::*;
@@ -105,6 +106,7 @@ use leftovers::*;
 use process::*;
 use relay::*;
 use run_loop::*;
+use stop::*;
 
 pub struct Options {
     pub socks: SocketAddr,
@@ -151,15 +153,19 @@ pub fn run(o: Options) -> Result<()> {
     let over_ssh = os() != Os::Windows || vpn::socks_is_ssh(socks_owner(o.socks).as_ref().map(|(_, name)| name.as_str()));
     let limit = vpn::max_connections(os(), raise_open_files(), over_ssh);
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
-    let mut closing = None;
-    let ended = run_on(&rt, o, limit, &mut closing);
+    let stop = Stop::new();
+    let ended = run_on(&rt, o, limit, &stop);
     // 設定都收回了：剩下的工作最多再等 2 秒，不讓哪一個卡住的把程序留著（直接丟掉 `rt` 會一直等）。
     // Everything is undone by now: leftover tasks get 2 s more, so a stuck one can't keep the process (dropping `rt` waits for good).
     rt.shutdown_timeout(Duration::from_secs(2));
-    drop(closing);
+    stop.done();
     // 真的都收好了（網卡也沒了）才說，這樣它是最後一行，後面沒有不出聲的等待。
     // Said once everything really is gone (the adapter too), so it is the last line and no silent wait follows it.
-    let result = ended?;
+    // 要它停了之後才出的錯不算錯：那正是沒做完就停下來的樣子。/ An error after being asked to stop is none: that is what stopping half way looks like.
+    let result = match ended {
+        Err(_) if stop.asked() => Ok(()),
+        ended => ended?,
+    };
     say!("{}", vpn::DOWN);
     result
 }

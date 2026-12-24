@@ -499,12 +499,13 @@ pub fn through_prompt(helper: &vpn::Helper) -> Result<i32> {
                     let mut got = [0u8; vpn_link::KEY_LEN];
                     if conn.read_exact(&mut got).is_ok() && got == token {
                         conn.set_read_timeout(None)?;
-                        return Ok(conn);
+                        return Ok(Some(conn));
                     }
                     continue;
                 }
+                // 還沒接上就按了 Ctrl-C：什麼都還沒動，照樣是收工，不是錯誤。/ Ctrl-C before the two halves met: nothing was touched, and it is a stop, not an error.
                 if vpn_stopping() {
-                    bail!(ts!("stopped before the VPN came up"));
+                    return Ok(None);
                 }
                 if begun.elapsed() > std::time::Duration::from_secs(60) {
                     bail!(ts!("the privileged half of telepy vpn did not come up within a minute"));
@@ -514,7 +515,11 @@ pub fn through_prompt(helper: &vpn::Helper) -> Result<i32> {
         })(),
     };
     let _ = std::fs::remove_file(&path);
-    Ok(vpn_link::drive(stream?, vpn_stopping))
+    let Some(stream) = stream? else {
+        eoutln!("{}", vpn_line(vpn::DOWN));
+        return Ok(0);
+    };
+    Ok(vpn_link::drive(stream, vpn_stopping))
 }
 
 /// 服務：把這次的參數交給它（carrier 的通行碼直接給，服務不替人讀檔）。
