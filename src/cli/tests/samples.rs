@@ -1281,46 +1281,53 @@ async fn sample_outputs_of_the_rest() {
         }
     }
 
-    // 沒寫網址的 `telepy login`，在終端機上、對真的伺服器：問網址（貼的是某一頁的網址）、確認那是 Telepy、印出照打就能跑的
-    // 那一行，然後跟上面一樣用瀏覽器登入（問網址時拿到的登入設定直接拿去用）。存的是伺服器的網址，下一個指令用得上。
-    // `telepy login` without an address, on a terminal against the real server: the address is asked for (a page's
-    // address is pasted), checked to be a Telepy, the line that runs when typed is printed, and the browser sign-in
-    // goes on as above (with the sign-in settings the question already fetched). What is stored is the server's
-    // address, and the next command uses it.
+    // 在終端機上、對真的伺服器，途中用瀏覽器登入的幾種：
+    // On a terminal against the real server, the ways a browser sign-in comes up on the way:
     {
+        let address = "Telepy server address (for example telepy.example.com): ".to_string();
+        let signed_in = format!("Signed in to {base} as alice");
+        // 登入之後才印的，照這個順序。/ Printed after the sign-in, in this order.
+        let then = |said: &str, what: &str| said.split_once(&signed_in).is_some_and(|(_, after)| after.contains(what));
+
+        // 沒寫網址的 `telepy login`：問網址（貼的是某一頁的網址）、確認那是 Telepy、印出照打就能跑的那一行，然後用瀏覽器
+        // 登入（問網址時拿到的登入設定直接拿去用）。存的是伺服器的網址，下一個指令用得上。
+        // `telepy login` without an address: it is asked for (a page's address is pasted), checked to be a Telepy, the
+        // line that runs when typed is printed, and the browser sign-in goes on (with the sign-in settings the question
+        // already fetched). What is stored is the server's address, and the next command uses it.
         let fresh = short_dir();
-        let mut c = std::process::Command::new(telepy_bin());
-        c.arg("login");
-        for (k, v) in command(fresh.path(), &[], &[("TELEPY_NO_BROWSER", "1"), ("COMPUTERNAME", "laptop")]).as_std().get_envs() {
-            match v {
-                Some(v) => c.env(k, v),
-                None => c.env_remove(k),
-            };
-        }
-        c.env("TERM", "xterm-256color").env("TELEPY_LANG", "en");
-        for k in ["NO_COLOR", "COLUMNS", "CI", "TELEPY_PLAIN", "TELEPY_UI"] {
-            c.env_remove(k);
-        }
-        let typed = format!("{base}/tunnels/1?tab=keys\r");
-        let (t, url) = tokio::task::spawn_blocking(move || {
-            let mut t = rig::Terminal::open(rig::around(&c), rig::window(200, 40));
-            t.wait_for("Telepy server address (for example telepy.example.com): ");
-            t.press(&typed);
-            let link = |text: &str| text.split_whitespace().find(|w| w.contains("/oauth/authorize?") && w.contains("scope=")).map(str::to_string);
-            t.wait_until("the sign-in URL", |text| link(text).is_some() && text.ends_with('\n'));
-            let url = link(&rig::strip(&t.text())).unwrap();
-            (t, url)
-        })
-        .await
-        .unwrap();
-        let (status, text) = approve_in_browser(&lab, &alice.token, &url).await;
-        assert_eq!(status, 200, "{text}");
-        let (code, said) = tokio::task::spawn_blocking(move || t.end()).await.unwrap();
-        let said = rig::strip(&said);
+        let (code, said) = signs_in_on_a_terminal(&lab, &alice.token, fresh.path(), &["login"], vec![(address.clone(), format!("{base}/tunnels/1?tab=keys\r"))]).await;
         assert_eq!(code, 0, "{said}");
-        assert!(said.lines().any(|l| l.trim_end() == format!("→ telepy login {base}")) && said.contains(&format!("Signed in to {base} as alice")), "{said}");
+        assert!(said.lines().any(|l| l.trim_end() == format!("→ telepy login {base}")) && said.contains(&signed_in), "{said}");
         run(&mut out, "zWhoamiAsked", fresh.path(), &["whoami"], &[]).await;
         assert!(out["zWhoamiAsked"]["code"] == 0 && out["zWhoamiAsked"]["output"].as_str().is_some_and(|o| o.contains("alice")), "{}", out["zWhoamiAsked"]);
+
+        // 那份登入過期了（存取權杖到期、伺服器不認得那把 refresh token）：下一個指令在開始之前問，Enter = 好，重新登入，
+        // 然後照跑。
+        // That sign-in has expired (the access token is due, and the server doesn't know the refresh token): the next
+        // command asks before it starts, Enter = yes, signs in again, and then runs.
+        let stored = fresh.path().join("config/credentials.json");
+        let mut secrets: Value = serde_json::from_str(&std::fs::read_to_string(&stored).unwrap()).unwrap();
+        secrets[base.as_str()]["refresh"] = json!("not-one-the-server-knows");
+        secrets[base.as_str()]["expires_at"] = json!(1);
+        std::fs::write(&stored, secrets.to_string()).unwrap();
+        let expired = format!("Your sign-in to {base} has expired. Sign in again now? [Y/n] ");
+        let (code, said) = signs_in_on_a_terminal(&lab, &alice.token, fresh.path(), &["ls"], vec![(expired, "\r".to_string())]).await;
+        assert_eq!(code, 0, "{said}");
+        assert!(then(&said, "office-pi") && !said.contains("→ telepy"), "{said}");
+
+        // 從沒登入過的電腦直接打 `telepy ls`：說沒登入、問網址、登入，然後印出清單。
+        // `telepy ls` on a computer that never signed in: it says so, asks for the address, signs in, and prints the list.
+        let fresh = short_dir();
+        let (code, said) = signs_in_on_a_terminal(&lab, &alice.token, fresh.path(), &["ls"], vec![(address, format!("{base}\r"))]).await;
+        assert_eq!(code, 0, "{said}");
+        assert!(said.contains("Not signed in.") && then(&said, "office-pi") && !said.contains("→ telepy"), "{said}");
+
+        // 說了是哪一台（`--server`）：不問網址，問要不要登入。/ The server was named (`--server`): no address is asked for, only whether to sign in.
+        let fresh = short_dir();
+        let not_signed_in = format!("Not signed in to {base}. Sign in now? [Y/n] ");
+        let (code, said) = signs_in_on_a_terminal(&lab, &alice.token, fresh.path(), &["--server", base.as_str(), "whoami"], vec![(not_signed_in, "y\r".to_string())]).await;
+        assert_eq!(code, 0, "{said}");
+        assert!(then(&said, "alice") && !said.contains("server address"), "{said}");
     }
 
     // 用代碼登入：打開站台設定，telepy 印出代碼後等著；這裡做另一台裝置上那一頁做的事（alice）：查代碼、核可。
@@ -1366,6 +1373,43 @@ async fn sample_outputs_of_the_rest() {
         eprintln!("wrote {} samples to {more}", out.len());
     }
     check(2, &out, &names);
+}
+
+/// 在終端機上跑一個途中會用瀏覽器登入的指令：照 `steps`（等到的字、按的鍵）回答，等它印出登入網址，代替瀏覽器核可，
+/// 等它結束。回結束碼與印過的字（去掉顏色碼）。
+/// Run, on a terminal, a command that signs in through the browser on its way: answer by `steps` (the text waited for,
+/// the keys), wait for the sign-in URL it prints, approve in the browser's place, wait for the end. Returns the exit
+/// code and what was printed (colour codes left out).
+async fn signs_in_on_a_terminal(lab: &Lab, web: &str, home: &Path, args: &[&str], steps: Vec<(String, String)>) -> (i32, String) {
+    let mut c = std::process::Command::new(telepy_bin());
+    c.args(args);
+    for (k, v) in command(home, &[], &[("TELEPY_NO_BROWSER", "1"), ("COMPUTERNAME", "laptop")]).as_std().get_envs() {
+        match v {
+            Some(v) => c.env(k, v),
+            None => c.env_remove(k),
+        };
+    }
+    c.env("TERM", "xterm-256color").env("TELEPY_LANG", "en");
+    for k in ["NO_COLOR", "COLUMNS", "CI", "TELEPY_PLAIN", "TELEPY_UI"] {
+        c.env_remove(k);
+    }
+    let (t, url) = tokio::task::spawn_blocking(move || {
+        let mut t = rig::Terminal::open(rig::around(&c), rig::window(200, 40));
+        for (seen, keys) in steps {
+            t.wait_for(&seen);
+            t.press(&keys);
+        }
+        let link = |text: &str| text.split_whitespace().find(|w| w.contains("/oauth/authorize?") && w.contains("scope=")).map(str::to_string);
+        t.wait_until("the sign-in URL", |text| link(text).is_some() && text.ends_with('\n'));
+        let url = link(&rig::strip(&t.text())).unwrap();
+        (t, url)
+    })
+    .await
+    .unwrap();
+    let (status, text) = approve_in_browser(lab, web, &url).await;
+    assert_eq!(status, 200, "{text}");
+    let (code, said) = tokio::task::spawn_blocking(move || t.end()).await.unwrap();
+    (code, rig::strip(&said))
 }
 
 /// 代替瀏覽器核可一次登入：照 telepy 印的網址核可，再把瀏覽器會被帶去的 loopback 網址打一次。回核可的狀態碼與回答的開頭。

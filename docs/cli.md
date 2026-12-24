@@ -204,6 +204,15 @@ telepy logout
 
 Left out, the address is asked for in a terminal: type it as it stands in your browser's address bar (a whole page's address pasted in works too), and a mistyped one is asked for again. The server you last signed in to is offered, also after `telepy logout`. In a script nothing is asked: give the address on the line.
 
+You don't have to run `telepy login` first. In a terminal, a command that needs a sign-in offers one on the spot when there is none, when the stored one is gone, or when it has expired, and then carries on with what you typed:
+
+```
+$ telepy ls
+Your sign-in to telepy.example.com has expired. Sign in again now? [Y/n]
+```
+
+It asks before the command does anything, and a no leaves you with the usual error. A script is never asked (no terminal, `--json`, `--plain`, CI, or a token in `--token` / `TELEPY_TOKEN`): it gets that error and its exit code as before. A sign-in that was revoked moments ago, while its access token is still good, is only noticed by the command's first request, which then fails as before.
+
 The browser sign-in asks for everything the CLI can do (`tunnels:read ssh:exec ssh:files network:scan browser:use proxy:use tunnels:join`), and you choose what to allow on the approval page. `tunnels:join`, which lets `telepy join` put machines on your account, starts unticked there. Deleting a tunnel (`tunnels:delete`) is not asked for at all: `telepy rm` signs you in again for it when you first use it, and the approval page has you confirm before it can be ticked. Ones an older server doesn't know are left out. See [Scopes](cli-tokens.md#scopes) for what each one allows.
 
 After you approve, the browser lands on Telepy's "signed in" page. It shows what the CLI may do now and a few commands to try, and it follows the approval page's look from **Site settings → Sign-in**. An older Telepy server without that page gets a small page drawn by the CLI itself.

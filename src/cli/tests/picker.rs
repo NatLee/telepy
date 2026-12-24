@@ -94,6 +94,9 @@ fn asked(tunnels: Vec<Value>, slow: Duration) -> (String, Arc<Mutex<Vec<String>>
                 } else if path == "/.well-known/oauth-authorization-server" {
                     // 有這一份的就是一台 Telepy：`telepy login` 問來的網址先看它。/ A server that has this is a Telepy: `telepy login` looks at it before it takes an address it asked for.
                     ("200 OK", json!({ "authorization_endpoint": "http://127.0.0.1:9/authorize", "token_endpoint": "http://127.0.0.1:9/token", "registration_endpoint": "http://127.0.0.1:9/register" }))
+                } else if path == "/api/oauth/token" {
+                    // 這台假伺服器不認得任何 refresh token：到期的登入就是過期了。/ This fake server knows no refresh token: a sign-in that is due has expired.
+                    ("400 Bad Request", json!({ "error": "invalid_grant" }))
                 } else if path == "/api/auth/mfa" {
                     ("200 OK", json!({ "mfa_enabled": true, "totp_enabled": true }))
                 } else if path == "/api/user/registrations" {
@@ -970,6 +973,130 @@ fn login_asks_for_the_address_it_was_not_given() {
     let (status, said) = t.end();
     let said = strip(&said);
     assert!(status.success() && said.contains(&format!("→ telepy login {url}")) && said.matches("→ telepy").count() == 1 && said.contains("Signed in to"), "{said}");
+}
+
+/// 要登入的指令，在終端機上：沒登入、存著的登入不見了、過期了，都在開始之前問要不要當場登入；說不要（或沒回答）就是
+/// 原本那個錯誤與結束碼。不在終端機上、要了給程式讀的格式、在 CI、給了 token：不問，跟以前一個字都不差。（說「好」之後
+/// 真的登入、指令照跑，在 `tests/samples.rs` 對真的伺服器跑。）
+/// A command that needs a sign-in, on a terminal: not signed in, the stored sign-in gone, or expired, it offers to sign
+/// in right there before it starts; a no (or no answer) is the error and the exit code it always was. Without a
+/// terminal, with a format for programs, in CI or with a token it asks nothing, to the letter as before. (A yes that
+/// signs in and lets the command go on runs against the real server in `tests/samples.rs`.)
+#[test]
+fn a_command_offers_to_sign_in_before_it_starts() {
+    let url = devices();
+    let nothing = || tempfile::tempdir().unwrap();
+    // 登入過、存著的那一份不見了。/ Signed in once, and what was stored is gone.
+    let gone = || {
+        let home = signed_in(&url);
+        std::fs::remove_file(home.path().join("config/credentials.json")).unwrap();
+        home
+    };
+    // 存取權杖早就到期，要先換新的（這台假伺服器會拒絕）。/ An access token long due, to be renewed first (which this fake server refuses).
+    let due = || {
+        let home = signed_in(&url);
+        std::fs::write(home.path().join("config/credentials.json"), json!({ &url: { "access": "at_old", "refresh": "rt_old", "expires_at": 1 } }).to_string()).unwrap();
+        home
+    };
+    let (nobody, no_token) = ([("TELEPY_URL", ""), ("TELEPY_TOKEN", "")], [("TELEPY_TOKEN", "")]);
+    let not_signed_in = format!("Not signed in to {url}. Sign in now? [Y/n] ");
+    let is_gone = format!("The stored sign-in for {url} is gone. Sign in again now? [Y/n] ");
+    let expired = format!("Your sign-in to {url} has expired. Sign in again now? [Y/n] ");
+    let run_first = format!("Not signed in. Run `telepy login {url}` first.");
+    let gone_error = format!("The stored sign-in for {url} is gone. Run `telepy login {url}` again.");
+    // 錯誤會照終端機的寬度折行：比的時候不看在哪裡折。/ An error is wrapped to the terminal's width: where it breaks is not compared.
+    let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    // (家目錄, 環境, 指令, 等到的問題, 按的鍵, 結束碼, 之後說的) / (the home, the environment, the command, the question waited for, the keys, the exit code, what it says then)
+    type Case<'a> = (&'a (dyn Fn() -> tempfile::TempDir + Sync), &'a [(&'a str, &'a str)], &'a [&'a str], &'a str, &'a str, i32, &'a str);
+    let asked: &[Case] = &[
+        (&nothing, &nobody, &["ls"], "Telepy server address (for example telepy.example.com): ", "\x04", 1, "Not signed in. Run `telepy login <url>` first."),
+        (&nothing, &no_token, &["ls"], &not_signed_in, "n\r", 1, &run_first),
+        (&nothing, &no_token, &["whoami"], &not_signed_in, "\x04", 1, &run_first),
+        (&nothing, &no_token, &["ssh"], &not_signed_in, "no\r", 1, &run_first),
+        (&gone, &nobody, &["status"], &is_gone, "n\r", 1, &gone_error),
+        (&due, &nobody, &["ls"], &expired, "n\r", 3, "Your sign-in expired"),
+        (&due, &no_token, &["sessions"], &expired, "\x04", 3, "Your sign-in expired"),
+    ];
+    std::thread::scope(|scope| {
+        for (home, more, args, question, keys, code, then) in asked {
+            let url = &url;
+            let flat = &flat;
+            scope.spawn(move || {
+                let mut t = Terminal::open_in(home(), url, args, more);
+                t.wait_for(question);
+                t.press(keys);
+                let (status, said) = t.end();
+                let said = strip(&said).replace('\r', "");
+                let after = said.split_once(question).map(|(_, after)| after.to_string()).unwrap_or_default();
+                assert_eq!(status.code(), Some(*code), "{args:?}: {said}");
+                assert!(flat(&after).contains(then) && !said.contains("Signed in") && !said.contains(OPEN), "{args:?}: {said}");
+            });
+        }
+    });
+    // 問題出現之前就按了的 Enter（在 shell 裡先打的，或等續期時按的）不算回答：算的話就是「好」，接著去登入（結束碼不會是 3）。
+    // An Enter pressed before the question appeared (typed ahead in the shell, or while the renewal was awaited) is no
+    // answer: if it were, it would be a yes and a sign-in would follow (and the exit code would not be 3).
+    let mut t = Terminal::open_in(due(), &url, &["ls"], &[("TELEPY_URL", ""), ("TELEPY_TOKEN", ""), ("TELEPY_NO_BROWSER", "1")]);
+    t.press("\r");
+    t.wait_for(&expired);
+    t.press("n\r");
+    let (status, said) = t.end();
+    assert!(status.code() == Some(3) && flat(&strip(&said)).contains("Your sign-in expired"), "{said}");
+    // 本來登入著、只是過期了的人：不先問語言（那是第一次登入才問的），直接問要不要重新登入。
+    // Somebody who was signed in and whose sign-in expired is not asked for the language first (that is the first
+    // sign-in's question): the question is whether to sign in again.
+    // （英文的電腦才看得出來：別的語言的電腦，更新後第一次執行就記下「跟著電腦」了，本來就不會再問。）
+    // (Only an English computer shows it: on any other, the first run after an update has noted "follow the computer"
+    // already, and nothing would be asked anyway.)
+    let mut t = Terminal::open_in(due(), &url, &["ls"], &[("TELEPY_URL", ""), ("TELEPY_TOKEN", ""), ("TELEPY_LANG", ""), ("LC_ALL", "en_US.UTF-8"), ("LANG", "en_US.UTF-8")]);
+    t.wait_for("[Y/n]");
+    t.press("n\r");
+    let (status, said) = t.end();
+    assert!(status.code() == Some(3) && said.contains(&expired) && !said.contains("[1-3"), "{said}");
+    // 從沒登入過的電腦（英文的）：先問語言，而且那張選單也不吃先按的 Enter（吃了就直接選了標著的那個、往下問網址）。
+    // A computer that never signed in (an English one): the language comes first, and that menu takes no Enter typed
+    // ahead either (taking it would pick the marked one and go on to the address).
+    let mut t = Terminal::open(&url, &["ls"], &[("TELEPY_URL", ""), ("TELEPY_TOKEN", ""), ("TELEPY_LANG", ""), ("LC_ALL", "en_US.UTF-8"), ("LANG", "en_US.UTF-8")]);
+    t.press("\r");
+    t.wait_for("[1-3, Enter = 1]");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!strip(&t.text()).contains("server address"), "{:?}", t.text());
+    t.press("1\r");
+    t.wait_for("Telepy server address (for example telepy.example.com): ");
+    t.press("\x04");
+    let (status, said) = t.end();
+    // 網址只問了一次：選單吃了那下 Enter 的話，「1」會被當成網址，然後再問一次。/ The address was asked for once: had the menu taken that Enter, the "1" would have been read as an address, and it would have asked again.
+    assert!(status.code() == Some(1) && flat(&strip(&said)).contains("Not signed in. Run `telepy login <url>` first.") && strip(&said).matches("Telepy server address").count() == 1, "{said}");
+    // 不問的：沒有終端機、要了 `--json` / `--plain`、在 CI、終端機吃不下控制碼、給了 token（這台電腦沒登入也照跑）。
+    // Not asked: no terminal, `--json` / `--plain`, CI, a terminal that takes no control codes, a token given (it runs with nobody signed in on this computer).
+    type Quiet<'a> = (&'a (dyn Fn() -> tempfile::TempDir + Sync), &'a [(&'a str, &'a str)], &'a [&'a str], i32, &'a str);
+    let never: &[Quiet] = &[
+        (&nothing, &no_token, &["ls", "--json"], 1, &run_first),
+        (&nothing, &no_token, &["--plain", "ls"], 1, &run_first),
+        (&nothing, &[("TELEPY_TOKEN", ""), ("CI", "true")], &["ls"], 1, &run_first),
+        (&nothing, &[("TELEPY_TOKEN", ""), ("TERM", "dumb")], &["ls"], 1, &run_first),
+        (&gone, &[("TELEPY_TOKEN", ""), ("CI", "1")], &["ls"], 1, &gone_error),
+        (&due, &no_token, &["ls", "--json"], 3, "Your sign-in expired"),
+        (&nothing, &[], &["ls"], 0, "box"),
+        // 說了要用 token 檔（旁邊的 `TELEPY_TOKEN` 是空的，檔就沒被讀）：那是腳本的登入方式，不問。
+        // A token file was named (beside an empty `TELEPY_TOKEN`, so the file went unread): that is how a script signs in, and nothing is asked.
+        (&nothing, &no_token, &["--token-file", "/nonexistent/token", "ls"], 1, &run_first),
+        // 給登入 shell 的啟動腳本用的報告：卡在問題上的話，每個新終端機都開不起來。/ The report a login shell's start-up script runs: stuck on a question, no new terminal would open.
+        (&nothing, &no_token, &["config", "update", "--check"], 2, &run_first),
+        (&due, &no_token, &["config", "update", "--check"], 3, "Your sign-in expired"),
+    ];
+    for (home, more, args, code, then) in never {
+        let (status, said) = Terminal::open_in(home(), &url, args, more).end();
+        let said = strip(&said);
+        assert_eq!(status.code(), Some(*code), "{args:?} {more:?}: {said}");
+        assert!(flat(&said).contains(then) && !said.contains("[Y/n]") && !said.contains("server address"), "{args:?} {more:?}: {said}");
+    }
+    for (home, code, then) in [(&nothing as &(dyn Fn() -> tempfile::TempDir + Sync), 1, run_first.as_str()), (&gone, 1, &gone_error), (&due, 3, "Your sign-in expired")] {
+        let home = home();
+        let o = command(&url, &["ls"], home.path()).env_remove("TELEPY_TOKEN").stdin(Stdio::null()).output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.code() == Some(code) && err.contains(then) && !err.contains("[Y/n]") && o.stdout.is_empty(), "{o:?}");
+    }
 }
 
 /// 一個指令只讀一次通道清單：選完、問完帳號，或自己先查過通道（`forward`、`vpn`）之後，不再向伺服器要一次。帳號清單

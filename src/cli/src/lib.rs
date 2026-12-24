@@ -255,7 +255,17 @@ fn run_command_inner(cli: Cli) -> Result<i32> {
     if token.is_some_and(|t| !t.is_empty()) {
         api::token_from(token_source(cli.token.as_deref(), cli.token_file.is_some(), |k| std::env::var(k).ok()));
     }
-    let open = || Api::open(server, token);
+    // 在終端機上，用不了的登入會當場問要不要補（`cmd/door.rs`）。兩種不問：說了要用 token 的（腳本的登入方式；token 檔說了
+    // 就算，就算 `TELEPY_TOKEN` 是空的），與本來就不該問任何事的指令（`config update --check` 是給登入 shell 的啟動腳本
+    // 用的報告，卡在問題上的話每個新終端機都開不起來；`config fallback` 只印一句話，不連伺服器）。
+    // On a terminal, a sign-in that can't be used is offered to be made good right there (`cmd/door.rs`). Two never
+    // ask: a run that named a token (how a script signs in; a token file named counts, even beside an empty
+    // `TELEPY_TOKEN`), and the commands that must never ask anything (`config update --check` is the report a login
+    // shell's start-up script runs, and stuck on a question no new terminal would open; `config fallback` only prints a
+    // sentence and asks nothing of the server).
+    let quiet = matches!(&cli.command, Cmd::Config(ConfigArgs { action: ConfigAction::Update { check: true, .. } | ConfigAction::Fallback { .. } }));
+    let named = token.is_some_and(|t| !t.is_empty()) || cli.token_file.is_some();
+    let open = || if quiet || named { Api::open(server, token) } else { door::open(server) };
     match cli.command {
         Cmd::Login(a) => {
             // 這個 token 是哪來的，`--device` / `--no-device` 跟它一起給時要說出來。/ Where the token came from, named when `--device` / `--no-device` comes with it.
