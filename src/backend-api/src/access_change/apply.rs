@@ -52,6 +52,8 @@ pub enum Unfit {
     NoGroupShare,
     GroupAlreadyShared,
     NoAccount,
+    /// 這條通道上已經有一個同名的登入帳號。/ The tunnel already has a login account of that name.
+    NameTaken,
     /// 申請已經有人決定了（寫的時候才看得到）。/ Somebody else decided the request (only seen when writing).
     NotWaiting,
 }
@@ -159,7 +161,12 @@ impl World {
             }
             Change::RenameAccount { tunnel, account, name } => {
                 let t = self.tunnels.get_mut(tunnel).ok_or(Unfit::NoTunnel)?;
-                t.accounts.get_mut(account).ok_or(Unfit::NoAccount)?.name.clone_from(name);
+                let taken = t.accounts.iter().any(|(id, a)| id != account && a.name == *name);
+                let account = t.accounts.get_mut(account).ok_or(Unfit::NoAccount)?;
+                if taken {
+                    return Err(Unfit::NameTaken);
+                }
+                account.name.clone_from(name);
             }
             Change::DeleteAccount { tunnel, account } => {
                 self.drop_account(*tunnel, *account, None)?;
@@ -554,6 +561,7 @@ mod tests {
             (Change::Members { group: 77, edit: MemberEdit::Exactly(BTreeSet::new()) }, Unfit::NoGroup),
             (Change::DeleteGroup { group: 77 }, Unfit::NoGroup),
             (Change::RenameAccount { tunnel: NAS, account: 77, name: "x".into() }, Unfit::NoAccount),
+            (Change::RenameAccount { tunnel: NAS, account: PI, name: "root".into() }, Unfit::NameTaken),
             (Change::DeleteAccount { tunnel: NAS, account: 77 }, Unfit::NoAccount),
             (Change::Active { person: 999, on: true }, Unfit::NoPerson),
         ];

@@ -78,13 +78,13 @@ pub struct Ask {
     pub back_to_group: bool,
     /// 對方建的通道 token 要留下哪幾把；從此由動手的人負責。/ Which of the person's tunnel tokens to keep; whoever makes the change answers for them from then on.
     pub keep_tokens: Vec<i64>,
-    /// 路由自己會通知這個人和擁有者；其他被影響的人在這裡通知。/ The route tells this person and the owner itself; everyone else affected is told here.
-    pub told: Option<i64>,
+    /// 路由自己會通知這些人和擁有者；其他被影響的人在這裡通知。/ The route tells these people and the owner itself; everyone else affected is told here.
+    pub told: BTreeSet<i64>,
 }
 
 impl Ask {
     pub fn new(actor: Actor, changes: Vec<Change>) -> Ask {
-        Ask { actor, changes, back_to_group: false, keep_tokens: Vec::new(), told: None }
+        Ask { actor, changes, back_to_group: false, keep_tokens: Vec::new(), told: BTreeSet::new() }
     }
 }
 
@@ -126,23 +126,35 @@ async fn make(state: &AppState, ask: Ask) -> Result<Done, Stopped> {
     keep_tokens(state, &ask, &after).await?;
     let after = write(state, &before, &after).await?;
     let lines = lines(&before, &after);
-    Round { before: &before, after: &after, lines: &lines, actor: &ask.actor, changes: &ask.changes, told: ask.told }.follow_up(state).await;
+    Round { before: &before, after: &after, lines: &lines, actor: &ask.actor, changes: &ask.changes, told: &ask.told }.follow_up(state).await;
     drop(turn);
     state.access.changed.notify_waiters();
     let tokens_revoked = revoke_tokens(state, &lines, &ask.changes).await;
     Ok(Done { before, after, lines, tokens_revoked })
 }
 
+/// 還沒建立的帳號用這個編號：建立之前就先 [`check`] 它要加入的群組，被擋下來才不會留下一個做到一半的帳號。
+/// The number an account has before it is made: the groups it is to join go through [`check`] first, so a refusal leaves no
+/// half-made account behind.
+pub const NEWCOMER: i64 = 0;
+
 /// 做到檢查為止，什麼都不寫：會改到誰。/ As far as the rules, writing nothing: who it would reach.
 pub async fn check(state: &AppState, ask: &Ask) -> Result<Vec<Line>, Stopped> {
-    let (before, after) = what_if(state, &Scope::of(&ask.changes), &ask.changes).await?;
+    let mut stored = access_world::load(&state.db, &Scope::of(&ask.changes)).await?;
+    stored.people.insert(NEWCOMER, Person { name: "the new account".to_string(), active: true });
+    let (before, after) = turned(&stored, &ask.changes)?;
     allowed(state, ask, &before, &after)
 }
 
 /// 改了會變成怎樣（現在, 改完），什麼都不寫，也不看誰能不能改。
 /// What the changes would make of it (now, after). Writes nothing, and does not ask whether anybody may.
 pub async fn what_if(state: &AppState, scope: &Scope, changes: &[Change]) -> Result<(World, World), Stopped> {
-    let now = access_world::load(&state.db, scope).await?.apply(&[])?;
+    Ok(turned(&access_world::load(&state.db, scope).await?, changes)?)
+}
+
+/// 到期的收掉之後，和改完的樣子。/ What it is once whatever has run out is gone, and what the changes make of that.
+fn turned(stored: &World, changes: &[Change]) -> Result<(World, World), Unfit> {
+    let now = stored.apply(&[])?;
     let after = now.apply(changes)?;
     Ok((now, after))
 }
@@ -157,6 +169,14 @@ pub async fn preview(state: &AppState, change: Change) -> ApiResult<Value> {
 /// 這個範圍裡現在算數的群組分享（暫停的不在裡面）。/ The group shares in this scope that count now (paused ones are not among them).
 pub async fn active_shares(state: &AppState, scope: &Scope) -> ApiResult<BTreeSet<i64>> {
     Ok(what_if(state, scope, &[]).await?.0.active_shares())
+}
+
+/// 刪掉一整條通道：排在正在做的改動後面，所以之後才輪到的改動會發現它不在了。分享跟著通道走，不一人記一行。
+/// Deletes a whole tunnel, after the change being made, so one whose turn comes later finds it gone. Its shares go with it, with
+/// no line for each person. `published`: see [`db::tunnels::delete_and`].
+pub async fn delete_tunnel<P>(state: &AppState, id: i64, published: impl FnOnce() -> P) -> sqlx::Result<P> {
+    let _turn = state.access.turn.lock().await;
+    db::tunnels::delete_and(&state.db, id, published).await
 }
 
 /// 時間到了的都收掉，把群組給的對齊。/ Ends everything whose time has come and brings what the groups give in line.
@@ -216,7 +236,7 @@ async fn current(state: &AppState, scope: &Scope) -> Result<(World, Ended), Stop
     }
     let settled = write(state, &stored, &settled).await?;
     let lines = overdue(&stored, &settled);
-    let round = Round { before: &stored, after: &settled, lines: &lines, actor: &Actor::time(), changes: &[], told: None };
+    let round = Round { before: &stored, after: &settled, lines: &lines, actor: &Actor::time(), changes: &[], told: &BTreeSet::new() };
     round.follow_up(state).await;
     (ended.shares, ended.temporary) = round.ended();
     Ok((settled, ended))

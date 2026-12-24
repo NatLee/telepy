@@ -748,7 +748,7 @@ pub(crate) async fn destroy_now(state: &AppState, user: &User, id: i64, opts: De
     // 錄影檔先刪（列跟著隧道刪）。/ Recording files first (their rows go with the tunnel).
     crate::recording::forget_tunnel(&state, id).await;
     // 斷了幾條，算進報告的「原本連著」。/ What it cut counts in the report's "was connected".
-    let withdrawn = db::tunnels::delete_and(&state.db, id, || state.publish_destination(Some(Device::of(&t)), None)).await?;
+    let withdrawn = crate::access_change::delete_tunnel(&state, id, || state.publish_destination(Some(Device::of(&t)), None)).await?;
     let disconnected = state.gateway.cut(withdrawn, "the tunnel was deleted").await;
     // webhook 的限定清單裡也拿掉。/ Out of every webhook's tunnel list too.
     db::webhooks::forget_tunnel(&state.db, id).await?;

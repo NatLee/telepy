@@ -180,7 +180,7 @@ async fn key_group_follows_its_groups() {
     assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
 
     // --- 刪掉通道：它的授予與分組一起清掉。/ Deleting a tunnel drops its grants and grouping.
-    db::tunnels::delete(&lab.app.state.db, d2.tunnel_id).await.unwrap();
+    telepy_server::access_change::delete_tunnel(&lab.app.state, d2.tunnel_id, || ()).await.unwrap();
     let r = lab.app.get("/api/reverse/user/key-groups", Some(&alice.token)).await;
     assert_eq!(r.json["groups"][0]["grants"], json!([]), "{}", r.text);
 }

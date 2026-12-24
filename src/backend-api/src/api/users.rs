@@ -1,5 +1,7 @@
 //! `/api/user/settings`、`/api/user/users[/{id}]`（user_management app）。
 
+use std::collections::BTreeSet;
+
 use crate::util::JsonAt;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -7,6 +9,7 @@ use axum::Json;
 use serde_json::{json, Value};
 
 use super::AppJson;
+use crate::access_change::{self, Acting, Ask, Change, MemberEdit, NEWCOMER};
 use crate::auth::extractor::Delegated;
 use crate::auth::AuthUser;
 use crate::db::{self, users::{SettingsPatch, User, UserSettings}};
@@ -421,18 +424,25 @@ impl Memberships {
         out
     }
 
-    /// 加入，寫一筆 `kind` 事件；角色變了要重算功能權限，群組變了要對一次分享。/ Join, write the event, follow up.
-    pub(crate) async fn apply(&self, state: &AppState, me: &User, user_id: i64, kind: &str, message: String) -> ApiResult<()> {
-        for id in self.roles.iter().chain(&self.groups) {
-            db::features::apply_delta(&state.db, *id, &[user_id], &[]).await?;
+    /// 加入這些群組對誰能用哪些通道的改動（角色不碰通道）。/ What joining the groups changes about who may use what (roles never touch tunnels).
+    pub(crate) fn changes(&self, person: i64) -> Vec<Change> {
+        self.groups.iter().map(|group| Change::Members { group: *group, edit: MemberEdit::Delta { add: [person].into(), remove: BTreeSet::new() } }).collect()
+    }
+
+    /// 放進角色、寫一筆 `kind` 事件，再做 `ask`（裡面有 [`Self::changes`]）；角色變了要重算功能權限。
+    /// Puts them in the roles, writes the `kind` event, then makes the change `ask` (which holds [`Self::changes`]); feature
+    /// permissions are worked out again when there are roles.
+    pub(crate) async fn apply(&self, state: &AppState, me: &User, ask: Ask, user_id: i64, kind: &str, message: String) -> ApiResult<()> {
+        for role in &self.roles {
+            db::features::apply_role_delta(&state.db, *role, &[user_id], &[]).await?;
         }
         if self.roles.is_empty() {
             state.gateway.event(kind, None, None, None, message).await;
         } else {
             super::access::after_write(state, me, kind, message).await;
         }
-        if !self.groups.is_empty() {
-            crate::group_shares::reconcile(state).await?;
+        if !ask.changes.is_empty() {
+            access_change::run(state, ask).await?;
         }
         Ok(())
     }
@@ -458,7 +468,7 @@ pub fn clean_email(raw: &str) -> Option<String> {
     (status = 400, description = "Field errors ({username|email|roles|groups|sign_in: [message]}; roles and groups are ids, or names matched whole and in any case); code = password_rule (temporary password), bad_expiry, google_not_configured", body = Object),
     (status = 403, description = "Not an administrator, or code = reauth_required; from the CLI also cli_sign_in_required (not a `telepy login` sign-in) or second_factor_required", body = super::schemas::MfaError),
 ))]
-async fn create_user(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: Delegated, headers: axum::http::HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
+async fn create_user(State(state): State<AppState>, Acting(me, actor): Acting, delegated: Delegated, headers: axum::http::HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
     let caller = super::admin_cli::guard(&state, &delegated).await?;
     if !me.is_superuser {
         return Err(ApiError::forbidden("Permission denied. Only administrators can create users."));
@@ -531,7 +541,10 @@ async fn create_user(State(state): State<AppState>, AuthUser(me): AuthUser, dele
             return Err(ApiError::field("email", "Another account is already waiting for this Google address."));
         }
     }
-    caller.confirm(&state, &headers, &me, &body, true).await?;
+    let actor = if caller.confirm(&state, &headers, &me, &body, true).await? { actor.confirmed() } else { actor };
+    // 先看群組給不給得出去（要先確認是本人的通道會擋下來），才不會留下一個做到一半的帳號。
+    // First whether the groups may give what they give (a tunnel that asks for a confirmation stops it), so no half-made account is left behind.
+    access_change::check(&state, &Ask::new(actor.clone(), joins.changes(NEWCOMER))).await?;
 
     let hash = match temporary.clone() {
         Some(pw) => tokio::task::spawn_blocking(move || crate::auth::password::make_password(&pw)).await.map_err(|e| ApiError::internal(e.to_string()))?,
@@ -546,7 +559,7 @@ async fn create_user(State(state): State<AppState>, AuthUser(me): AuthUser, dele
     let created = if matches!(first, FirstSignIn::Temporary) { db::passwords::create_account_with_temporary(&state.db, new, Some(me.id)).await } else { db::users::create(&state.db, new).await };
     let user = created.map_err(|e| if crate::error::is_unique_violation(&e) { ApiError::field("username", "An account with this name already exists.") } else { ApiError::from(e) })?;
     if is_superuser {
-        db::users::set_flags(&state.db, user.id, None, Some(true)).await?;
+        db::users::set_superuser(&state.db, user.id, true).await?;
     }
     let mut out = json!({});
     let how = match first {
@@ -572,7 +585,8 @@ async fn create_user(State(state): State<AppState>, AuthUser(me): AuthUser, dele
     };
     // 角色（功能權限）與群組（通道分享）。/ Roles (feature permissions) and groups (tunnel sharing).
     let msg = format!("{} created {}{} (signs in with {how}{})", me.username, if is_superuser { "the administrator " } else { "" }, user.username, joins.describe());
-    joins.apply(&state, &me, user.id, "user_created", msg).await?;
+    // 上面檢查過了。/ Checked above.
+    joins.apply(&state, &me, Ask::new(actor.confirmed(), joins.changes(user.id)), user.id, "user_created", msg).await?;
     state.webhooks.emit(
         crate::webhooks::Event::new(crate::webhooks::Kind::UserCreated).data(json!({ "user": user.username, "via": "admin", "by": me.username })).link("/tunnels/admin/users"),
     );
@@ -589,7 +603,7 @@ async fn create_user(State(state): State<AppState>, AuthUser(me): AuthUser, dele
 }
 
 #[utoipa::path(post, path = "/api/user/users/{id}", tag = "User Management", security(("bearer" = [])), params(("id" = i64, Path, description = "User id")), request_body = super::schemas::ManagedUserUpdate, responses((status = 200, body = super::schemas::ManagedUser), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn update_user(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+async fn update_user(State(state): State<AppState>, Acting(me, actor): Acting, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     if !me.is_superuser {
         return Err(ApiError::forbidden("Permission denied. Only administrators can manage users."));
     }
@@ -612,13 +626,14 @@ async fn update_user(State(state): State<AppState>, AuthUser(me): AuthUser, Path
         Some(_) => return Err(ApiError::bad_request("is_superuser must be a boolean.")),
         None => None,
     };
-    db::users::set_flags(&state.db, id, is_active, is_superuser).await?;
+    if let Some(on) = is_superuser {
+        db::users::set_superuser(&state.db, id, on).await?;
+    }
     // 停用帳號：登出所有瀏覽器、結束所有進行中的 session（含斷線保留中的終端機）與 MCP agent，token / app 暫停。
     // Disabling: sign out every browser, end every live session (detached terminals too) and agent; tokens / apps pause.
-    let disabled = if is_active == Some(false) && target.is_active { Some(crate::access_recheck::account_disabled(&state, id).await?) } else { None };
-    // 重新啟用：他的金鑰回到清單上的裝置（同步馬上跑）。/ Re-enabled: their keys go back onto the listed devices.
+    let disabled = if is_active == Some(false) && target.is_active { Some(crate::access_recheck::disable(&state, actor.clone(), id).await?) } else { None };
     if is_active == Some(true) && !target.is_active {
-        crate::access_recheck::kick_device_keys(&state, id).await?;
+        crate::access_recheck::enable(&state, actor, id).await?;
         // 這個帳號是自己註冊、還在等或被拒絕的：直接啟用就是收下這筆申請，申請列一起結束（否則清單還說它在等；被拒絕的
         // 用過再停用，7 天清理會把整個帳號刪掉）。
         // A sign-up that was still waiting, or declined: enabling it directly accepts it, so the request ends too
@@ -631,10 +646,6 @@ async fn update_user(State(state): State<AppState>, AuthUser(me): AuthUser, Path
                 crate::webhooks::Event::new(crate::webhooks::Kind::UserCreated).data(json!({ "user": target.username, "via": "registration", "by": me.username })).link("/tunnels/admin/users"),
             );
         }
-    }
-    // 他的個人群組分享跟著帳號暫停 / 恢復。/ Their personal groups' shares pause / resume with the account.
-    if is_active.is_some_and(|a| a != target.is_active) {
-        crate::group_shares::kick(&state);
     }
     if let Some(v) = body.get("language") {
         let lang = parse_language(v)?;

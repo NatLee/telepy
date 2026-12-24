@@ -12,8 +12,10 @@ use http_body_util::BodyExt;
 use serde_json::Value;
 use tower::ServiceExt;
 
+use telepy_server::access_change::{self, Actor, Ask, Change, Via};
 use telepy_server::config::Config;
 use telepy_server::db::{self, Db};
+use telepy_server::permissions::Permission;
 use telepy_server::state::AppState;
 
 pub struct TestApp {
@@ -29,6 +31,28 @@ pub fn device_key(comment: &str) -> String {
     use russh::keys::{Algorithm, PrivateKey};
     let k = PrivateKey::random(&mut rand10::rng(), Algorithm::Ed25519).unwrap();
     format!("{} {comment}", k.public_key().to_openssh().unwrap())
+}
+
+/// 不經過路由改存取，像這個人剛在網頁上確認過是本人。/ Changes access without a route, as this person would on the web having just confirmed it's them.
+pub async fn change(state: &AppState, by: i64, change: Change) {
+    let by = db::users::by_id(&state.db, by).await.unwrap().unwrap();
+    // 跟路由一樣，不為這個人自己的分享再通知一次。/ Like the routes, no second notice about someone's own share.
+    let told = match change {
+        Change::Share { person, .. } | Change::Edit { person, .. } | Change::End { person, .. } => [person].into(),
+        _ => Default::default(),
+    };
+    let actor = Actor { person: Some((by.id, by.username)), via: Via::Web, confirmed: true };
+    access_change::run(state, Ask { told, ..Ask::new(actor, vec![change]) }).await.unwrap();
+}
+
+/// 把通道分享給一個人，沒有期限。/ Shares a tunnel with someone, with no end.
+pub async fn share(state: &AppState, tunnel: i64, by: i64, person: i64, level: Permission, accounts: &[i64]) {
+    change(state, by, Change::Share { tunnel, person, by, level, accounts: accounts.iter().copied().collect(), expires_at: None }).await;
+}
+
+/// 改成「檢視」，帳號和期限不動。/ Down to VIEW, accounts and end as they are.
+pub async fn only_view(state: &AppState, tunnel: i64, by: i64, person: i64) {
+    change(state, by, Change::Edit { tunnel, person, level: Some(Permission::View), accounts: None, expires_at: None }).await;
 }
 
 pub async fn spawn() -> TestApp {

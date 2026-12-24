@@ -488,7 +488,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 db::users::NewUser { username: &username, password_hash: &hash, email: &email, first_name: "", last_name: "" },
             )
             .await?;
-            db::users::set_flags(&db, user.id, Some(true), Some(true)).await?;
+            db::users::set_superuser(&db, user.id, true).await?;
             outln!("superuser '{}' created (id={})", user.username, user.id);
             Ok(())
         }

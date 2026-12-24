@@ -19,7 +19,7 @@ async fn layered_notification_preferences() {
     let bob = lab.user("bob").await;
     let mallory = lab.user("mallory").await;
     let admin = lab.user("root").await;
-    db::users::set_flags(&lab.app.state.db, admin.id, None, Some(true)).await.unwrap();
+    db::users::set_superuser(&lab.app.state.db, admin.id, true).await.unwrap();
     let mine = "/api/notifications/preferences";
     let defaults = "/api/notifications/defaults";
 

@@ -184,7 +184,7 @@ async fn share(State(state): State<AppState>, Acting(me, actor): Acting, Path(id
     let expires = requested_expiry(&body)?.flatten();
     let accounts = account_ids(body.get("allowed_target_username_ids"));
     let change = Change::Share { tunnel: t.id, person: target.id, by: me.id, level: perm, accounts, expires_at: expires.clone() };
-    let done = access_change::run(&state, Ask { told: Some(target.id), ..Ask::new(actor, vec![change]) }).await?;
+    let done = access_change::run(&state, Ask { told: [target.id].into(), ..Ask::new(actor, vec![change]) }).await?;
     // 本來經由群組拿到的：從此照這裡的設定，群組不再碰。/ They had it through a group: from now on these settings apply and groups leave them alone.
     if done.before.rows.contains_key(&(t.id, target.id)) {
         state.hub.notify_users([me.id, target.id], &json!({ "action": "TUNNEL-PERMISSION-UPDATED", "tunnel_id": t.id }));
@@ -254,7 +254,7 @@ async fn unshare(State(state): State<AppState>, Acting(me, actor): Acting, Path(
     own_share(&state, &t, uid, "Sharing not found", is_self).await?;
     // 自己離開的，建的通道 token 全部跟著撤銷。/ Someone who leaves keeps none of the tunnel tokens they made.
     let keep_tokens = if is_self { vec![] } else { q.tokens() };
-    let ask = Ask { back_to_group: q.back_to_group, keep_tokens, told: Some(uid), ..Ask::new(actor, vec![Change::End { tunnel: t.id, person: uid }]) };
+    let ask = Ask { back_to_group: q.back_to_group, keep_tokens, told: [uid].into(), ..Ask::new(actor, vec![Change::End { tunnel: t.id, person: uid }]) };
     let done = access_change::run(&state, ask).await?;
     let reason = if is_self { EndReason::Left } else { EndReason::Revoked { by: &me.username } };
     tell_ended(&state, &t, (uid, &done.before.name(uid)), Some(me.id), &reason, Still::of(&done.after, t.id, uid));
@@ -277,7 +277,7 @@ async fn update_permission(State(state): State<AppState>, Acting(me, actor): Act
     // 降到 ADMIN 以下：對方建的通道 token 除了要留下的都撤銷。/ Below ADMIN, the tunnel tokens they made are revoked, except the ones to keep.
     let keep_tokens = body.get("keep_machine_tokens").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_i64).collect();
     let change = Change::Edit { tunnel: t.id, person: uid, level: Some(perm), accounts: None, expires_at: None };
-    let done = access_change::run(&state, Ask { keep_tokens, told: Some(uid), ..Ask::new(actor, vec![change]) }).await?;
+    let done = access_change::run(&state, Ask { keep_tokens, told: [uid].into(), ..Ask::new(actor, vec![change]) }).await?;
     let old = done.before.rows.get(&(t.id, uid)).map(|row| row.level_now().as_str());
     let target_name = done.before.name(uid);
     let display = perm.display();
@@ -375,7 +375,7 @@ async fn update_allowed_usernames(State(state): State<AppState>, Acting(me, acto
         Some(_) => return Err(ApiError::bad_request("allowed_target_username_ids must be a list")),
     };
     let change = Change::Edit { tunnel: t.id, person: uid, level: None, accounts: Some(accounts), expires_at: None };
-    access_change::run(&state, Ask { told: Some(uid), ..Ask::new(actor, vec![change]) }).await?;
+    access_change::run(&state, Ask { told: [uid].into(), ..Ask::new(actor, vec![change]) }).await?;
     state.hub.notify_users(
         [me.id, uid],
         &json!({ "action": "TUNNEL-USERNAMES-UPDATED", "details": "Allowed target usernames updated", "tunnel_id": t.id }),
@@ -395,7 +395,7 @@ async fn update_expiry(State(state): State<AppState>, Acting(me, actor): Acting,
         return Err(ApiError::field("expires_at", "expires_at is required (null = no end)."));
     };
     let change = Change::Edit { tunnel: t.id, person: uid, level: None, accounts: None, expires_at: Some(expires.clone()) };
-    access_change::run(&state, Ask { told: Some(uid), ..Ask::new(actor, vec![change]) }).await?;
+    access_change::run(&state, Ask { told: [uid].into(), ..Ask::new(actor, vec![change]) }).await?;
     let iso = expires.as_deref().map(crate::util::db_to_iso_utc_z);
     let name = &t.host_friendly_name;
     let details = match expires.as_deref().and_then(crate::util::parse_db_datetime) {

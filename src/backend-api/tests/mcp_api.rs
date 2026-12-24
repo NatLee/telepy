@@ -658,7 +658,7 @@ async fn scopes_limits_revocation_and_the_reaper() {
     telepy_server::ai::reap_once(&app.state).await;
     assert!(app.state.ai.get(&sid).is_some(), "nothing changed → still open");
     let uid = db::tunnels::usernames_for_tunnel(&app.state.db, s.tunnel_id).await.unwrap()[0].id;
-    db::tunnels::username_delete(&app.state.db, uid).await.unwrap();
+    common::change(&app.state, s.admin_id, telepy_server::access_change::Change::DeleteAccount { tunnel: s.tunnel_id, account: uid }).await;
     telepy_server::ai::reap_once(&app.state).await;
     assert!(app.state.ai.get(&sid).is_none());
     let r = app.get("/api/ai/activity", Some(&s.web)).await;
@@ -706,7 +706,7 @@ async fn sharees_agents_notify_the_owner_and_can_be_closed_by_them() {
         assert_eq!(r.json["code"], "admin_only");
     }
     let carol_id = app.get("/api/auth/user/profile", Some(&carol)).await.json["id"].as_i64().unwrap();
-    db::users::set_flags(&app.state.db, carol_id, None, Some(true)).await.unwrap();
+    db::users::set_superuser(&app.state.db, carol_id, true).await.unwrap();
     assert_eq!(app.get("/api/ai/sessions", Some(&carol)).await.json, json!([]), "an admin's own view has nothing of others");
     assert!(app.get("/api/ai/activity", Some(&carol)).await.json.as_array().unwrap().is_empty());
     assert_eq!(app.get("/api/ai/sessions?scope=all", Some(&carol)).await.json[0]["user"]["username"], "bob");

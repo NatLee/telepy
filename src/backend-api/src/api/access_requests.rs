@@ -266,7 +266,7 @@ async fn approve(State(state): State<AppState>, Acting(me, actor): Acting, Path(
     let until = db_time(Utc::now().plus(crate::util::span::seconds(duration)));
     let level = r.permission.as_deref().and_then(Permission::parse);
     let grant = Change::Grant { request: r.id, tunnel: t.id, person: r.requester_id, by: me.id, level, accounts: r.usernames().into_iter().collect(), until: until.clone() };
-    match access_change::run(&state, Ask { told: Some(r.requester_id), ..Ask::new(actor, vec![grant]) }).await {
+    match access_change::run(&state, Ask { told: [r.requester_id].into(), ..Ask::new(actor, vec![grant]) }).await {
         // 等的時候分享沒了。/ The share went away while the request waited.
         Err(Stopped::Unfit(Unfit::NoShare)) => {
             db::access_requests::decide(&state.db, r.id, "cancelled", None, None).await?;

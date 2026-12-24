@@ -59,15 +59,16 @@ pub fn judge(before: &World, after: &World, lines: &[Line], actor: &Actor, chang
     Some(if can_confirm { Refusal::AskFirst { tunnel } } else { Refusal::NotFromHere { tunnel } })
 }
 
-/// 要管得了哪條通道才能做；None = 不用（自己離開、停用帳號），或由路由自己看（群組的成員、登入帳號）。
+/// 要管得了哪條通道才能做；None = 不用（自己離開、停用帳號），或由路由自己看（群組的成員）。
 /// The tunnel they have to manage for it; None = none (leaving, switching an account off), or the route checks (a group's
-/// members, login accounts).
+/// members).
 fn managed(before: &World, me: Option<i64>, change: &Change) -> Option<i64> {
     match change {
         Change::Share { tunnel, .. } | Change::Edit { tunnel, .. } | Change::Grant { tunnel, .. } | Change::GroupShare { tunnel, .. } => Some(*tunnel),
+        Change::RenameAccount { tunnel, .. } | Change::DeleteAccount { tunnel, .. } => Some(*tunnel),
         Change::End { tunnel, person } => (me != Some(*person)).then_some(*tunnel),
         Change::EditGroupShare { share, .. } | Change::EndGroupShare { share } => before.shares.get(share).map(|s| s.tunnel),
-        Change::Members { .. } | Change::DeleteGroup { .. } | Change::RenameAccount { .. } | Change::DeleteAccount { .. } | Change::Active { .. } => None,
+        Change::Members { .. } | Change::DeleteGroup { .. } | Change::Active { .. } => None,
     }
 }
 
@@ -288,7 +289,7 @@ pub(crate) mod tests {
             w.rows.get_mut(&(NAS, ALICE)).unwrap().level = Edit;
             w.stored()
         };
-        let only_managers = [0, 1, 2, 3, 4, 5, 6];
+        let only_managers = [0, 1, 2, 3, 4, 5, 6, 9, 10];
         for (what, change) in changes_that_give().into_iter().chain(changes_that_take()) {
             for (way, actor) in every_way_in().into_iter().filter(|(_, a)| a.person.is_some()) {
                 let stopped = judged(&w, &actor, &change, true) == Some("not a manager");

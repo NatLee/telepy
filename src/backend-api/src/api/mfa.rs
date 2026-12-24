@@ -233,11 +233,13 @@ async fn verify_proof(state: &AppState, headers: &HeaderMap, user_id: i64, proof
 }
 
 /// 敏感操作前再驗證：帳號沒有任何第二因素時免；否則 `reauth` 必須是一個有效的證明。
-/// Re-authentication for sensitive actions; skipped when the account has no second factor yet.
-pub async fn require_reauth(state: &AppState, headers: &HeaderMap, user: &User, reauth: Option<&Value>) -> ApiResult<()> {
+/// 回傳是不是真的驗證了。
+/// Re-authentication for sensitive actions; skipped when the account has no second factor yet. Returns whether a proof
+/// was really checked.
+pub async fn require_reauth(state: &AppState, headers: &HeaderMap, user: &User, reauth: Option<&Value>) -> ApiResult<bool> {
     let f = factors(state, user.id).await?;
     if !f.any() {
-        return Ok(());
+        return Ok(false);
     }
     let Some(r) = reauth.filter(|v| v.is_object()) else {
         return Err(ApiError::new(
@@ -245,7 +247,7 @@ pub async fn require_reauth(state: &AppState, headers: &HeaderMap, user: &User, 
             json!({ "error": "Confirm it's you with your passkey, authenticator code or a recovery code.", "code": "reauth_required", "methods": f.methods() }),
         ));
     };
-    verify_proof(state, headers, user.id, parse_proof(r)?, Purpose::Reauth).await.map(|_| ())
+    verify_proof(state, headers, user.id, parse_proof(r)?, Purpose::Reauth).await.map(|_| true)
 }
 
 /// 只收碼的證明：驗證器的碼或復原碼（`api::admin_cli`：CLI 的管理員寫入；終端機做不了 passkey，也拿不到它的挑戰）。

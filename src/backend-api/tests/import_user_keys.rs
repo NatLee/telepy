@@ -32,7 +32,8 @@ async fn imports_keys_like_the_api() {
     let db = &app.state.db;
     let alice = db::users::by_username(db, "alice").await.unwrap().unwrap();
     let carol = db::users::by_username(db, "carol").await.unwrap().unwrap();
-    db::users::set_flags(db, carol.id, Some(false), None).await.unwrap();
+    let boss = db::users::by_username(db, "admin").await.unwrap().unwrap();
+    common::change(&app.state, boss.id, telepy_server::access_change::Change::Active { person: carol.id, on: false }).await;
     // 一個裝置（通道）金鑰。/ A device (tunnel) key.
     db::tunnels::create(db, db::tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "dev", key: TUNNEL_KEY, reverse_port: 40001, description: None })
         .await

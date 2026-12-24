@@ -867,7 +867,7 @@ pub(super) const TABLES: &[(&str, &str)] = &[
         )"#,
     ),
     // Rust 自有：某使用者對某條隧道的終端機外觀覆寫（字型 / 字級 / 配色）；NULL 欄位 = 跟隨
-    // user_management_usersettings 的個人預設。隧道刪除時一併刪（db::tunnels::delete）。
+    // user_management_usersettings 的個人預設。隧道刪除時一併刪（db::tunnels::delete_and）。
     // Per-user terminal appearance override for one tunnel (font / size / colour scheme); a NULL field
     // inherits the personal default in user_management_usersettings. Deleted with the tunnel.
     (
@@ -885,7 +885,7 @@ pub(super) const TABLES: &[(&str, &str)] = &[
         )"#,
     ),
     // Rust 自有：某使用者在某條隧道上「連線中打的指令不寫進 shell 歷史檔」的個人覆寫（mode = keep / skip）；
-    // 沒有列 = 跟隨 user_management_usersettings.shell_history。隧道刪除時一併刪（db::tunnels::delete）。
+    // 沒有列 = 跟隨 user_management_usersettings.shell_history。隧道刪除時一併刪（db::tunnels::delete_and）。
     // Per-user override of "keep this connection's commands out of the shell history" for one tunnel (keep / skip);
     // no row = the personal default in user_management_usersettings.shell_history. Deleted with the tunnel.
     (

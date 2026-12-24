@@ -78,6 +78,7 @@ impl From<Stopped> for ApiError {
             Unfit::NoGroupShare => ApiError::not_found("Group share not found"),
             Unfit::GroupAlreadyShared => ApiError::field("group_id", "This tunnel is already shared with that group."),
             Unfit::NoAccount => ApiError::drf_not_found(),
+            Unfit::NameTaken => ApiError::validation_list("This tunnel already has a login account of that name."),
             Unfit::NotWaiting => coded(StatusCode::CONFLICT, "already_decided", "Someone else decided this request first.", vec![]),
         }
     }
@@ -332,6 +333,7 @@ mod tests {
             (Unfit::NoGroupShare, 404, json!({ "error": "Group share not found" })),
             (Unfit::GroupAlreadyShared, 400, json!({ "group_id": ["This tunnel is already shared with that group."] })),
             (Unfit::NoAccount, 404, json!({ "detail": "Not found." })),
+            (Unfit::NameTaken, 400, json!(["This tunnel already has a login account of that name."])),
             (Unfit::NotWaiting, 409, json!({ "error": "Someone else decided this request first.", "code": "already_decided" })),
         ];
         for (why, status, body) in cases {

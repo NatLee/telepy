@@ -18,10 +18,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::access_change;
-use crate::error::ApiResult;
 use crate::permissions::Permission;
-use crate::state::AppState;
 
 /// 一筆群組分享與它的成員。/ One group share with its group's members.
 #[derive(Debug, Clone)]
@@ -137,21 +134,6 @@ pub fn counting(candidates: &[Candidate], held: &Held) -> Vec<Rule> {
         })
         .map(|c| c.rule.clone())
         .collect()
-}
-
-/// 成員在別的地方改了：把每個人的那一列對齊。/ Members changed somewhere else: bring everyone's row in line.
-pub async fn reconcile(state: &AppState) -> ApiResult<()> {
-    access_change::settle_due(state).await.map(|_| ())
-}
-
-/// 同上，在背景做。/ The same, in the background.
-pub fn kick(state: &AppState) {
-    let state = state.clone();
-    tokio::spawn(async move {
-        if let Err(e) = reconcile(&state).await {
-            tracing::warn!(error = ?e, "group share reconcile failed");
-        }
-    });
 }
 
 #[cfg(test)]

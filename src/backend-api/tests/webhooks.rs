@@ -15,6 +15,7 @@ use axum::{routing::post, Router};
 use common::lab::{free_port, Lab, LabKey};
 use common::wait::{self, LIMIT};
 use serde_json::{json, Value};
+use telepy_server::permissions::Permission;
 use telepy_server::webhooks::{sign, Event, Kind};
 use telepy_server::{db, monitor::runner};
 
@@ -229,7 +230,7 @@ async fn events_reach_only_their_audience() {
 
     // 限定的隧道刪掉後從清單拿掉。/ A deleted tunnel leaves the webhook's list.
     let id = lab.app.get("/api/webhooks", Some(&alice.token)).await.json["mine"][1]["id"].as_i64().unwrap();
-    db::tunnels::delete(db, own.id).await.unwrap();
+    telepy_server::access_change::delete_tunnel(&lab.app.state, own.id, || ()).await.unwrap();
     db::webhooks::forget_tunnel(db, own.id).await.unwrap();
     assert!(db::webhooks::tunnels_of(db, id).await.unwrap().is_empty());
 }
@@ -677,8 +678,8 @@ async fn tunnel_managers_can_opt_their_tunnels_out_of_default_site_webhooks() {
     let a = db::tunnels::create(&lab.app.state.db, new_tunnel(alice.id, "box", &k1)).await.unwrap();
     let b = db::tunnels::create(&lab.app.state.db, new_tunnel(alice.id, "lab", &k2)).await.unwrap();
     // bob = ADMIN on lab, carol = VIEW on box. / bob is an ADMIN sharee of lab, carol a VIEW sharee of box.
-    let bob_share = db::sharing::create(&lab.app.state.db, b.id, alice.id, bob.id, "admin", None).await.unwrap();
-    db::sharing::create(&lab.app.state.db, a.id, alice.id, carol.id, "view", None).await.unwrap();
+    common::share(&lab.app.state, b.id, alice.id, bob.id, Permission::Admin, &[]).await;
+    common::share(&lab.app.state, a.id, alice.id, carol.id, Permission::View, &[]).await;
 
     let ev = ["tunnel.ip_changed"];
     let (soft_id, _) = create(&lab, &lab.admin_token, json!({"scope": "site", "name": "Ops", "url": soft.url, "events": ev})).await;
@@ -733,7 +734,7 @@ async fn tunnel_managers_can_opt_their_tunnels_out_of_default_site_webhooks() {
     settled(&lab).await;
     assert_eq!(names(&hard), vec!["lab"], "the enforced Audit got it");
     assert!(names(&soft).is_empty(), "bob opted lab out");
-    db::sharing::set_permission(&lab.app.state.db, bob_share.id, "view").await.unwrap();
+    common::only_view(&lab.app.state, b.id, alice.id, bob.id).await;
     soft.got.lock().unwrap().clear();
     hooks.emit(ip(&b));
     settled(&lab).await;

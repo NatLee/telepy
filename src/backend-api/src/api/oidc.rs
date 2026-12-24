@@ -25,6 +25,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::sign_ins::{self, Attempt};
 use super::{body_object, AppJson};
+use crate::access_change::{self, Actor, Ask, Change, MemberEdit};
 use crate::auth::password::unusable_password;
 use crate::auth::AuthUser;
 use crate::client_ip::ClientMeta;
@@ -258,7 +259,7 @@ async fn sign_in(state: &AppState, p: &Provider, claims: &Claims, id_token: &str
         return Err("account_disabled");
     }
     // 群組 → 角色：每次用這個提供者登入都對一次。/ Groups → roles, on every sign-in through this provider.
-    apply_roles(state, p, &user, claims).await.map_err(|e| fail(e.into()))?;
+    apply_roles(state, p, &user, claims).await.map_err(fail)?;
     let result = super::mfa::complete_login(state, &user, "sso", meta).await.map_err(fail)?;
     if result.get("mfa_required").is_none() {
         tracing::info!(username = user.username, provider = p.slug, "[OIDC] Login success");
@@ -409,8 +410,7 @@ async fn group_names(state: &AppState) -> sqlx::Result<std::collections::HashMap
     Ok(db::features::sso_targets(&state.db).await?.into_iter().map(|g| (g.id, g.label().to_string())).collect())
 }
 
-/// 規則能指向的管理員維護群組的 id（動到它們就要比對群組分享）。/ The admin-kept group ids rules may point at
-/// (touching one means reconciling group shares).
+/// 規則能指向的管理員維護群組的 id；其他的是角色。/ The admin-kept group ids rules may point at; the others are roles.
 async fn share_group_ids(state: &AppState) -> sqlx::Result<std::collections::HashSet<i64>> {
     Ok(db::features::share_groups(&state.db).await?.into_iter().map(|g| g.id).collect())
 }
@@ -448,7 +448,7 @@ fn roles_json(sync: &SyncPlan, names: &std::collections::HashMap<i64, String>) -
 /// 照群組 claim 對一次角色：加規則說要的、拿掉這個提供者以前給但現在不該有的。沒有 claim 就什麼都不動。
 /// Sync roles from the groups claim: add what the rules call for, take away what this provider gave before and the
 /// groups no longer call for. Without the claim nothing changes.
-async fn apply_roles(state: &AppState, p: &Provider, user: &User, claims: &Claims) -> sqlx::Result<()> {
+async fn apply_roles(state: &AppState, p: &Provider, user: &User, claims: &Claims) -> ApiResult<()> {
     let now = current(state, p, user).await?;
     // 沒有群組 claim：這家給過他東西 = 他現在沒有群組（要收回）；沒給過 = 不動。/ No claim: see `roles::groups_or_none`.
     let Some(groups) = roles::groups_or_none(claim_groups(p, claims), !now.granted.is_empty()) else {
@@ -465,14 +465,22 @@ async fn apply_roles(state: &AppState, p: &Provider, user: &User, claims: &Claim
     if sync.is_empty() && !sync.kept_last_admin {
         return Ok(());
     }
-    for id in &sync.join {
-        db::features::add_member(&state.db, *id, user.id).await?;
+    let shared = share_group_ids(state).await?;
+    let mut changes = Vec::new();
+    for (group, joins) in sync.join.iter().map(|id| (*id, true)).chain(sync.leave.iter().map(|id| (*id, false))) {
+        let (add, remove) = if joins { (vec![user.id], vec![]) } else { (vec![], vec![user.id]) };
+        if shared.contains(&group) {
+            changes.push(Change::Members { group, edit: MemberEdit::Delta { add: add.into_iter().collect(), remove: remove.into_iter().collect() } });
+        } else {
+            db::features::apply_role_delta(&state.db, group, &add, &remove).await?;
+        }
     }
-    for id in &sync.leave {
-        db::features::remove_member(&state.db, *id, user.id).await?;
+    // 管理員維護的群組：分享給它的通道立刻跟著走。/ Admin-kept groups: the tunnels shared with them follow at once.
+    if !changes.is_empty() {
+        access_change::run(state, Ask::new(Actor::directory(&p.name), changes)).await?;
     }
     if sync.make_admin || sync.revoke_admin {
-        db::users::set_flags(&state.db, user.id, None, Some(sync.make_admin)).await?;
+        db::users::set_superuser(&state.db, user.id, sync.make_admin).await?;
     }
     for t in &sync.record {
         db::oidc::record(&state.db, p.id, user.id, *t).await?;
@@ -481,11 +489,6 @@ async fn apply_roles(state: &AppState, p: &Provider, user: &User, claims: &Claim
         db::oidc::forget(&state.db, p.id, user.id, *t).await?;
     }
     state.features.invalidate();
-    // 動到管理員維護的群組：分享給它的通道立刻跟著走。/ An admin-kept group touched: its tunnels follow at once.
-    let shared = share_group_ids(state).await?;
-    if sync.join.iter().chain(sync.leave.iter()).any(|id| shared.contains(id)) {
-        crate::group_shares::kick(state);
-    }
     let names = group_names(state).await?;
     let quoted = |ids: &[i64]| ids.iter().map(|id| format!("\"{}\"", names.get(id).cloned().unwrap_or_else(|| format!("#{id}")))).collect::<Vec<_>>().join(", ");
     let mut parts = Vec::new();

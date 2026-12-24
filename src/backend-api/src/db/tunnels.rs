@@ -344,14 +344,11 @@ pub async fn set_default_username(db: &Db, id: i64, username_id: Option<i64>) ->
     Ok(())
 }
 
-/// Django `on_delete=CASCADE` 是在 Python 端做的（SQLite 表沒有 ON DELETE）；這裡手動串聯：
-/// allowed usernames → sharing → usernames → tunnel。
-pub async fn delete(db: &Db, id: i64) -> sqlx::Result<()> {
-    delete_and(db, id, || ()).await
-}
-
-/// 同 [`delete`]，`published` 見 [`create_and`]。/ As [`delete`]; `published` as in [`create_and`].
-pub async fn delete_and<P>(db: &Db, id: i64, published: impl FnOnce() -> P) -> sqlx::Result<P> {
+/// 刪掉一條通道和屬於它的一切（SQLite 的表沒有 ON DELETE，這裡一張一張來）。只從 `access_change::delete_tunnel` 呼叫：要排在
+/// 正在做的存取改動後面。`published` 見 [`create_and`]。
+/// Deletes a tunnel and everything that belongs to it (the SQLite tables have no ON DELETE, so table by table). Called by
+/// `access_change::delete_tunnel` only: it has to wait for the change of access being made. `published` as in [`create_and`].
+pub(crate) async fn delete_and<P>(db: &Db, id: i64, published: impl FnOnce() -> P) -> sqlx::Result<P> {
     let mut writer = db.write.acquire().await?;
     let mut tx = writer.begin().await?;
     sqlx::query("DELETE FROM tunnels_tunnelsharingallowedusername WHERE tunnel_sharing_id IN (SELECT id FROM tunnels_tunnelsharing WHERE tunnel_id = ?)")
@@ -461,29 +458,6 @@ async fn insert_username(writer: impl sqlx::SqliteExecutor<'_>, user_id: i64, tu
         .execute(writer)
         .await?;
     Ok(r.last_insert_rowid())
-}
-
-pub async fn username_update(db: &Db, id: i64, username: Option<&str>) -> sqlx::Result<Username> {
-    if let Some(u) = username {
-        sqlx::query(&format!("UPDATE {U} SET username = ?, updated_at = ? WHERE id = ?"))
-            .bind(u)
-            .bind(now_db())
-            .bind(id)
-            .execute(&db.write)
-            .await?;
-    }
-    username_by_id(db, id).await?.ok_or(sqlx::Error::RowNotFound)
-}
-
-/// 刪除 username：連帶清掉 allowed-username 列，並把指向它的 default_username 設 NULL（SET_NULL）。
-pub async fn username_delete(db: &Db, id: i64) -> sqlx::Result<()> {
-    let mut tx = db.write.begin().await?;
-    sqlx::query("DELETE FROM tunnels_tunnelsharingallowedusername WHERE reverse_server_username_id = ?").bind(id).execute(&mut *tx).await?;
-    sqlx::query("DELETE FROM telepy_group_share_username WHERE username_id = ?").bind(id).execute(&mut *tx).await?;
-    sqlx::query(&format!("UPDATE {T} SET default_username_id = NULL WHERE default_username_id = ?")).bind(id).execute(&mut *tx).await?;
-    sqlx::query(&format!("DELETE FROM {U} WHERE id = ?")).bind(id).execute(&mut *tx).await?;
-    tx.commit().await?;
-    Ok(())
 }
 
 /// 某隧道最近的 gateway 事件 (at, event, message)，新到舊。/ Latest gateway events of a tunnel, newest first.

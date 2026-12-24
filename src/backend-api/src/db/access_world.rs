@@ -797,4 +797,70 @@ mod tests {
         assert_eq!(next_end(&db, &past).await.unwrap(), None, "one at that very moment is dealt with already");
         assert_eq!(next_end(&db, &at(2019)).await.unwrap(), Some(past), "one nobody dealt with yet is still to come");
     }
+
+    /// 「誰能用哪條通道」只有這個檔案在寫：走過整個 `src/`，找出每一句寫這些表的 SQL，剩下的正好是下面這些例外。
+    /// 多一個 = 有一條路繞過了規矩（沒問、沒記、沒通知）；少一個 = 那個例外不需要了，從清單拿掉。
+    /// Only this file writes who may use which tunnel: goes through all of `src/` for every SQL that writes these tables, and what
+    /// is left is exactly the exceptions below. One more = some path goes round the rules (nothing asked, logged or told); one
+    /// less = that exception is not needed any more, so take it off the list.
+    #[test]
+    fn only_this_file_writes_who_may_use_what() {
+        let exceptions = [
+            // 剛建好的群組，還沒有通道分享給它。/ A group just made: no tunnel is shared with it yet.
+            ("db/features.rs", "first_members"),
+            // 角色管的是功能，跟通道無關。/ Roles are about features, not tunnels.
+            ("db/features.rs", "set_role_members"),
+            ("db/features.rs", "apply_role_delta"),
+            ("db/features.rs", "join_role"),
+            ("db/features.rs", "delete_role"),
+            // 通道 token 的身分，不是人。/ Tunnel tokens' identities, not people.
+            ("db/machines.rs", "retire"),
+            ("db/machines.rs", "cleanup"),
+            // 被拒絕的註冊：從來沒有登入過。/ A declined sign-up: it never signed in.
+            ("db/registrations.rs", "purge_declined"),
+            // 多一個登入帳號：還沒有人能用它。/ One more login account: nobody may use it yet.
+            ("db/tunnels.rs", "insert_username"),
+            // 整條通道一起刪掉。/ The whole tunnel goes.
+            ("db/tunnels.rs", "delete_and"),
+            // `{table}` 是另外幾張表。/ `{table}` stands for other tables.
+            ("db/device_keys.rs", "delete_tunnel"),
+            ("secret_key.rs", "reseal_all"),
+        ];
+        let find = |re: &str| regex::Regex::new(re).unwrap();
+        let (tests, function) = (find(r"(?ms)^#\[cfg\(test\)\]\n(?:pub(?:\(crate\))? )?mod \w+ \{.*?^\}"), find(r"\bfn (\w+)"));
+        let named = find(r#"const (\w+): &str = "(\w+)""#);
+        let write = find(r"(?s)\b(INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s+(\{?\w+\}?)(?:\s+SET\s+(.*?)WHERE)?");
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let (mut left, mut folders) = (BTreeSet::new(), vec![src.clone()]);
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                let file = path.strip_prefix(&src).unwrap().to_str().unwrap().replace('\\', "/");
+                if !file.ends_with(".rs") || file == "db/access_world.rs" || file.starts_with("db/schema/") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                let code = tests.replace_all(&text, "");
+                let names: BTreeMap<&str, &str> = named.captures_iter(&code).map(|c| c.extract()).map(|(_, [name, table])| (name, table)).collect();
+                for m in write.captures_iter(&code) {
+                    let (deletes, sets) = (m[1].starts_with("DELETE"), m.get(3).map_or("", |set| set.as_str()));
+                    let ours = match names.get(m[2].trim_matches(['{', '}'])).copied().unwrap_or(&m[2]) {
+                        S | A | G | GU | MEMBER | U => true,
+                        GROUP => deletes,
+                        "auth_user" => deletes || sets.contains("is_active"),
+                        other => other.starts_with('{'),
+                    };
+                    if ours {
+                        let within = function.captures_iter(&code[..m.get(0).unwrap().start()]).last().unwrap();
+                        left.insert((file.clone(), within[1].to_string()));
+                    }
+                }
+            }
+        }
+        assert_eq!(left, exceptions.map(|(file, name)| (file.to_string(), name.to_string())).into());
+    }
 }

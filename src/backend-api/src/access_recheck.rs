@@ -19,7 +19,9 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::json;
 
+use crate::access_change::{self, Actor, Ask, Change};
 use crate::db;
+use crate::error::ApiResult;
 use crate::features::{Feature, Policy as FeaturePolicy};
 use crate::permissions::{self, Effective, Permission};
 use crate::presence::Kind;
@@ -248,8 +250,8 @@ async fn recheck_entries(state: &AppState, entries: Vec<crate::presence::Entry>,
     ended
 }
 
-/// 停用一個帳號會切掉什麼（[`disable_preview`] 的預估、[`account_disabled`] 的實際結果）。
-/// What disabling an account cuts: the preview's estimate and, after [`account_disabled`], what was done.
+/// 停用一個帳號會切掉什麼（[`disable_preview`] 的預估、[`disable`] 的實際結果）。
+/// What disabling an account cuts: the preview's estimate and, after [`disable`], what was done.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct DisableImpact {
     /// 撤銷的網頁登入（每個瀏覽器一個；開著的頁面以 4010 關掉）。/ Web sign-ins revoked (open pages close with 4010).
@@ -367,23 +369,30 @@ pub async fn disable_preview(state: &AppState, user_id: i64) -> sqlx::Result<Dis
     })
 }
 
-/// 帳號剛被停用（`is_active` 已經寫成 false）：撤銷所有網頁登入（原因 `disabled`：開著的頁面 4010、access token
-/// 立刻失效）、結束他所有進行中的 session（原因 `account_disabled`）與 MCP agent session。個人 API token 與已連接的
-/// app 不撤銷：解析時就因帳號停用而拒絕，重新啟用帳號就回來。網頁登入不會回來（要重新登入）。
-/// The account was just disabled (`is_active` is already false): revoke every web sign-in (reason `disabled`: open
-/// pages get 4010, access tokens stop at once), end every live session (reason `account_disabled`) and MCP agent
-/// session. API tokens and connected apps are not revoked: they are refused while the account is disabled and come
-/// back when it is enabled again. Web sign-ins do not come back.
-pub async fn account_disabled(state: &AppState, user_id: i64) -> crate::error::ApiResult<DisableImpact> {
+/// 停用一個帳號：他建的群組跟著暫停、在別人通道上建的通道 token 撤銷（`access_change::run`），撤銷所有網頁登入（原因
+/// `disabled`：開著的頁面 4010、access token 立刻失效），結束他所有進行中的 session（原因 `account_disabled`）與 MCP agent
+/// session。個人 API token 與已連接的 app 不撤銷：解析時就因帳號停用而拒絕，重新啟用帳號就回來。網頁登入不會回來（要重新登入）。
+/// Switches an account off: the groups they made pause with it and the tunnel tokens they made on others' tunnels are
+/// revoked (`access_change::run`), every web sign-in is revoked (reason `disabled`: open pages get 4010, access tokens stop
+/// at once), and every live session (reason `account_disabled`) and MCP agent session ends. API tokens and connected apps
+/// are not revoked: they are refused while the account is disabled and come back when it is enabled again. Web sign-ins do
+/// not come back.
+pub async fn disable(state: &AppState, by: Actor, user_id: i64) -> ApiResult<DisableImpact> {
+    // 先數：停用之後的金鑰同步會把這些紀錄清掉。/ Counted first: the key sync that follows clears these rows.
+    let device_keys = device_key_impact(state, user_id).await?;
+    let done = access_change::run(state, Ask::new(by, vec![Change::Active { person: user_id, on: false }])).await?;
     let web_sessions = crate::auth::sessions::revoke_all(state, user_id, None, "disabled").await?;
     let ended = recheck(state, None, Some(user_id), ENDED_BY).await;
     let (api_tokens, connected_apps) = suspended_counts(state, user_id).await?;
-    // 先數（同步會把紀錄清掉）再叫同步。/ Count first (the sync clears the rows), then kick it.
-    let device_keys = device_key_impact(state, user_id).await?;
     kick_device_keys(state, user_id).await?;
-    // 他在別人通道上建的通道 token：帳號停用了，sweep 會把它們撤銷。/ Their tunnel tokens on others' tunnels end.
-    let machine_tokens = crate::api::machine_tokens::sweep(state, None).await?;
-    Ok(DisableImpact { web_sessions, live_sessions: ended.sessions, agent_sessions: ended.agent_sessions, api_tokens, connected_apps, device_keys, machine_tokens })
+    Ok(DisableImpact { web_sessions, live_sessions: ended.sessions, agent_sessions: ended.agent_sessions, api_tokens, connected_apps, device_keys, machine_tokens: done.tokens_revoked })
+}
+
+/// 啟用一個帳號：他建的群組又算數了，他的金鑰回到清單上的裝置。
+/// Switches an account on: the groups they made count again and their keys go back onto the listed devices.
+pub async fn enable(state: &AppState, by: Actor, user_id: i64) -> ApiResult<()> {
+    access_change::run(state, Ask::new(by, vec![Change::Active { person: user_id, on: true }])).await?;
+    Ok(kick_device_keys(state, user_id).await?)
 }
 
 /// 存取剛變過：在背景馬上重新檢查（範圍內沒有任何 session 就什麼都不做）。

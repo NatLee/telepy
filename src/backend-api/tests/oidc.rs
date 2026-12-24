@@ -720,7 +720,6 @@ async fn scim_provisions_accounts_and_groups_that_sso_then_signs_in_to() {
     }
 }
 
-/// 等背景的群組分享比對讓這個人的分享列出現 / 消失（最多 5 秒）。/ Wait for the background reconcile to add / remove a row.
 /// SCIM 預建的帳號要用完整的名字對：同一個身分提供者裡另一個網域的同名帳號（`alice@other.example`）不是同一個人，
 /// 不能在她第一次登入前把帳號接走。/ A provisioned account is matched by the full name: the same local part at
 /// another domain of the same provider is someone else and must not take the account before its owner signs in.
@@ -753,14 +752,9 @@ async fn a_provisioned_account_is_matched_by_the_full_name_not_the_part_before_t
     assert_eq!(whoami(&app, &t).await, "bob");
 }
 
+/// 這個人現在有沒有這條通道：回答回來就成立，不必等。/ Whether this person has the tunnel now: it holds as soon as the answer comes back, nothing to wait for.
 async fn holds(app: &TestApp, tunnel: i64, user: i64, want: bool) -> bool {
-    for _ in 0..100 {
-        if telepy_server::db::sharing::get(&app.state.db, tunnel, user).await.unwrap().is_some() == want {
-            return true;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    false
+    telepy_server::db::sharing::get(&app.state.db, tunnel, user).await.unwrap().is_some() == want
 }
 
 async fn admin_tunnel(app: &TestApp) -> i64 {
@@ -906,4 +900,87 @@ async fn scim_pushes_groups_or_roles_as_the_provider_says() {
     assert!(telepy_server::db::features::share_group(db, gid).await.unwrap().is_none());
     assert!(holds(&app, tunnel, alice, false).await);
     assert!(telepy_server::db::group_shares::for_tunnel(db, tunnel).await.unwrap().is_empty());
+}
+
+/// 公司目錄（SCIM、單一登入）的改動也走 `access_change::run`：回答回來就生效，每一行都說是目錄做的；「先確認是你」的通道
+/// 不擋它，因為沒有人可以問。
+/// What the company directory (SCIM, single sign-on) changes goes through `access_change::run` too: it holds as soon as
+/// the answer comes back, and every line says the directory did it. A tunnel that asks people to confirm doesn't stop it:
+/// there is nobody to ask.
+#[tokio::test]
+async fn the_company_directory_is_logged_and_never_stopped() {
+    let app = common::spawn().await;
+    let idp = start_idp(Some("s3cret")).await;
+    let issuer = idp.lock().unwrap().issuer.clone();
+    let admin = app.login("admin", "pw").await;
+    let db = &app.state.db;
+    let tunnel = admin_tunnel(&app).await;
+    let oncall = app.post("/api/access/share-groups", Some(&admin), json!({"name": "Oncall"})).await.json["created_id"].as_i64().unwrap();
+    let corp = json!({"name": "Corp", "issuer": issuer, "client_id": "telepy", "client_secret": "s3cret", "scim_groups_as": "group", "group_rules": [{"idp_group": "oncall", "target": "group", "group_id": oncall}]});
+    let id = app.post("/api/site/oidc", Some(&admin), corp).await.json["created_id"].as_i64().unwrap();
+    let token = app.post(&format!("/api/site/oidc/{id}/scim-token"), Some(&admin), json!({})).await.json["token"].as_str().unwrap().to_string();
+    let made = async |path: &str, body: Value| -> i64 {
+        let r = scim(&app, Method::POST, path, &token, Some(body)).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+        r.json["id"].as_str().unwrap().parse().unwrap()
+    };
+    let person = |name: &str| json!({"userName": format!("{name}@corp.example"), "emails": [{"value": format!("{name}@corp.example")}], "active": true});
+    let (carol, dave, erin) = (made("/Users", person("carol")).await, made("/Users", person("dave")).await, made("/Users", person("erin")).await);
+    let ops = made("/Groups", json!({"displayName": "Ops"})).await;
+
+    // box 分享給 Ops 和 Oncall；carol 是「管理」，再用自己的群組分享給 dave。之後 box 要先確認是本人。
+    // box goes to Ops and Oncall; carol, an ADMIN, shares it on with dave through a group of their own. Then box asks people to confirm it's them.
+    let web = sign_in(&app, &idp, "corp", json!({"sub": "c-1", "email": "carol@corp.example", "email_verified": true})).await.unwrap()["access_token"].as_str().unwrap().to_string();
+    let r = app.post(&format!("/tunnels/share/{tunnel}"), Some(&admin), json!({"shared_with_user_id": carol, "permission_type": "admin"})).await;
+    assert!(r.status.is_success(), "{}", r.text);
+    let night = app.post("/api/user/groups", Some(&web), json!({"name": "night-shift", "members": [dave]})).await.json["created_id"].as_i64().unwrap();
+    for (who, group) in [(&admin, ops), (&admin, oncall), (&web, night)] {
+        let r = app.post(&format!("/api/reverse/server/{tunnel}/group-shares"), Some(who), json!({"group_id": group})).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    }
+    telepy_server::db::tunnels::set_require_step_up(db, tunnel, true).await.unwrap();
+    let messages = async |of: &str| sqlx::query_scalar::<_, String>(&format!("SELECT message FROM telepy_gateway_event WHERE {of} ORDER BY id")).fetch_all(&db.read).await.unwrap();
+    let on_box = "event IN ('share', 'group_share')";
+    let skip = messages(on_box).await.len();
+
+    let members = |op: &str| json!({"Operations": [{"op": op, "path": "members", "value": [{"value": erin.to_string()}]}]});
+    for (op, has) in [("add", true), ("remove", false)] {
+        let r = scim(&app, Method::PATCH, &format!("/Groups/{ops}"), &token, Some(members(op))).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+        assert!(holds(&app, tunnel, erin, has).await, "SCIM: {op}");
+    }
+    for groups in [json!(["oncall"]), json!([])] {
+        sign_in(&app, &idp, "corp", json!({"sub": "g-1", "email": "grace@corp.example", "email_verified": true, "groups": groups})).await.unwrap();
+        let grace = telepy_server::db::users::by_username(db, "grace").await.unwrap().unwrap().id;
+        assert!(holds(&app, tunnel, grace, groups != json!([])).await, "a sign-in with the groups {groups}");
+    }
+    for on in [false, true] {
+        let r = scim(&app, Method::PATCH, &format!("/Users/{carol}"), &token, Some(json!({"Operations": [{"op": "replace", "path": "active", "value": on}]}))).await;
+        assert_eq!((r.status, r.json["active"].as_bool()), (StatusCode::OK, Some(on)), "{}", r.text);
+        assert!(holds(&app, tunnel, dave, on).await, "carol, who made dave's group, is active: {on}");
+    }
+    assert_eq!(scim(&app, Method::DELETE, &format!("/Groups/{ops}"), &token, None).await.status, StatusCode::NO_CONTENT);
+
+    assert_eq!(
+        messages(on_box).await.split_off(skip),
+        [
+            "erin can use \"box\" through the group \"Ops\" (view, no accounts): company directory sync (Corp) added them to the group",
+            "erin can no longer use \"box\" through the group \"Ops\": company directory sync (Corp) took them out of the group",
+            "grace can use \"box\" through the group \"Oncall\" (view, no accounts): company directory sync (Corp) added them to the group",
+            "grace can no longer use \"box\" through the group \"Oncall\": company directory sync (Corp) took them out of the group",
+            "dave can no longer use \"box\" through the group \"night-shift\": company directory sync (Corp) disabled the account of carol, who made the group",
+            "dave can use \"box\" through the group \"night-shift\" (view, no accounts): company directory sync (Corp) enabled the account of carol, who made the group",
+            "The share of \"box\" with the group \"Ops\" ended: company directory sync (Corp) deleted the group",
+        ]
+    );
+    assert_eq!(
+        messages("event = 'share_group' AND message LIKE 'company directory sync%'").await,
+        [
+            "company directory sync (Corp) changed the group \"Ops\": added erin",
+            "company directory sync (Corp) changed the group \"Ops\": removed erin",
+            "company directory sync (Corp) changed the group \"Oncall\": added grace",
+            "company directory sync (Corp) changed the group \"Oncall\": removed grace",
+            "company directory sync (Corp) deleted the group \"Ops\" (1 tunnel shares ended)",
+        ]
+    );
 }

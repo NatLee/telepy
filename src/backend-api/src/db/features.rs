@@ -271,20 +271,6 @@ pub async fn update_personal(db: &Db, id: i64, name: Option<&str>, description: 
     Ok(())
 }
 
-/// 刪一列（任何一種）連同成員、允許 / 拒絕與分享給它的群組分享；呼叫的地方先確認種類。
-/// Deletes a row (any kind) with its members, grants and group shares; callers check the kind first.
-pub async fn delete_group(db: &Db, id: i64) -> sqlx::Result<bool> {
-    let mut tx = db.write.begin().await?;
-    sqlx::query(&format!("DELETE FROM {MEMBER} WHERE group_id = ?")).bind(id).execute(&mut *tx).await?;
-    sqlx::query(&format!("DELETE FROM {GRANT} WHERE subject_kind = 'group' AND subject_id = ?")).bind(id).execute(&mut *tx).await?;
-    // 分享給這個群組的通道也收回（成員那幾筆分享由 `group_shares::reconcile` 收掉）。/ Its tunnel shares go too.
-    sqlx::query("DELETE FROM telepy_group_share_username WHERE group_share_id IN (SELECT id FROM telepy_group_share WHERE group_id = ?)").bind(id).execute(&mut *tx).await?;
-    sqlx::query("DELETE FROM telepy_group_share WHERE group_id = ?").bind(id).execute(&mut *tx).await?;
-    let res = sqlx::query(&format!("DELETE FROM {GROUP} WHERE id = ?")).bind(id).execute(&mut *tx).await?;
-    tx.commit().await?;
-    Ok(res.rows_affected() > 0)
-}
-
 /// 群組的成員 id。/ A group's member ids.
 pub async fn members_of(db: &Db, group_id: i64) -> sqlx::Result<Vec<i64>> {
     sqlx::query_scalar(&format!("SELECT user_id FROM {MEMBER} WHERE group_id = ? ORDER BY user_id")).bind(group_id).fetch_all(&db.read).await
@@ -368,48 +354,6 @@ pub async fn delete_role(db: &Db, id: i64) -> sqlx::Result<bool> {
     }
     tx.commit().await?;
     Ok(gone)
-}
-
-/// 加進一個群組（已經在就不動）。/ Add to a group (no-op when already in).
-pub async fn add_member(db: &Db, group_id: i64, user_id: i64) -> sqlx::Result<()> {
-    sqlx::query(&format!("INSERT OR IGNORE INTO {MEMBER} (group_id, user_id) VALUES (?, ?)")).bind(group_id).bind(user_id).execute(&db.write).await?;
-    Ok(())
-}
-
-pub async fn remove_member(db: &Db, group_id: i64, user_id: i64) -> sqlx::Result<()> {
-    sqlx::query(&format!("DELETE FROM {MEMBER} WHERE group_id = ? AND user_id = ?")).bind(group_id).bind(user_id).execute(&db.write).await?;
-    Ok(())
-}
-
-/// 換掉群組的成員名單。/ Replaces a group's member list.
-pub async fn set_members(db: &Db, group_id: i64, users: &[i64]) -> sqlx::Result<()> {
-    let mut tx = db.write.begin().await?;
-    sqlx::query(&format!("DELETE FROM {MEMBER} WHERE group_id = ?")).bind(group_id).execute(&mut *tx).await?;
-    for uid in users {
-        sqlx::query(&format!("INSERT OR IGNORE INTO {MEMBER} (group_id, user_id) VALUES (?, ?)")).bind(group_id).bind(uid).execute(&mut *tx).await?;
-    }
-    tx.commit().await?;
-    Ok(())
-}
-
-/// 一個交易裡套用成員的增減（已在 / 不在的忽略），回傳 (真的加進的, 真的拿掉的)；兩個管理員同時改不會互相覆蓋。
-/// Applies a member delta in one transaction (already in / not in is ignored); returns (really added, really removed),
-/// so two concurrent edits never overwrite each other like a whole-list replace would.
-pub async fn apply_delta(db: &Db, group_id: i64, add: &[i64], remove: &[i64]) -> sqlx::Result<(Vec<i64>, Vec<i64>)> {
-    let mut tx = db.write.begin().await?;
-    let (mut added, mut removed) = (Vec::new(), Vec::new());
-    for uid in remove {
-        if sqlx::query(&format!("DELETE FROM {MEMBER} WHERE group_id = ? AND user_id = ?")).bind(group_id).bind(uid).execute(&mut *tx).await?.rows_affected() > 0 {
-            removed.push(*uid);
-        }
-    }
-    for uid in add {
-        if sqlx::query(&format!("INSERT OR IGNORE INTO {MEMBER} (group_id, user_id) VALUES (?, ?)")).bind(group_id).bind(uid).execute(&mut *tx).await?.rows_affected() > 0 {
-            added.push(*uid);
-        }
-    }
-    tx.commit().await?;
-    Ok((added, removed))
 }
 
 /// 所有允許 / 拒絕。`group` 那幾列只算指向角色的（保險：群組永遠不決定功能）。

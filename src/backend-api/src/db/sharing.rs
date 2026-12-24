@@ -183,33 +183,6 @@ pub async fn all_pairs(db: &Db) -> sqlx::Result<Vec<(i64, i64)>> {
     sqlx::query_as(&format!("SELECT tunnel_id, shared_with_id FROM {S}")).fetch_all(&db.read).await
 }
 
-pub async fn create(db: &Db, tunnel_id: i64, shared_by: i64, shared_with: i64, permission: &str, expires_at: Option<&str>) -> sqlx::Result<Sharing> {
-    let now = now_db();
-    let id = sqlx::query(&format!("INSERT INTO {S} (shared_at, updated_at, shared_by_id, shared_with_id, tunnel_id, permission_type, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)"))
-        .bind(&now)
-        .bind(&now)
-        .bind(shared_by)
-        .bind(shared_with)
-        .bind(tunnel_id)
-        .bind(permission)
-        .bind(expires_at)
-        .execute(&db.write)
-        .await?
-        .last_insert_rowid();
-    sqlx::query_as(&format!("SELECT {S_COLS} FROM {S} WHERE id = ?")).bind(id).fetch_one(&db.read).await
-}
-
-/// 手動設定權限；暫時提升（存取申請）就此結束。/ Set the permission by hand; any temporary raise ends here.
-pub async fn set_permission(db: &Db, id: i64, permission: &str) -> sqlx::Result<()> {
-    sqlx::query(&format!("UPDATE {S} SET permission_type = ?, base_permission = NULL, permission_until = NULL, updated_at = ? WHERE id = ?"))
-        .bind(permission)
-        .bind(now_db())
-        .bind(id)
-        .execute(&db.write)
-        .await?;
-    Ok(())
-}
-
 /// 我被分享的隧道各自到什麼時候（只列有期限的）。/ When each share I hold ends (timed ones only).
 pub async fn my_expiries(db: &Db, user_id: i64) -> sqlx::Result<HashMap<i64, String>> {
     let rows: Vec<(i64, String)> = sqlx::query_as(&format!("SELECT tunnel_id, expires_at FROM {S} WHERE shared_with_id = ? AND expires_at IS NOT NULL AND {A_PERSON}"))
@@ -299,19 +272,4 @@ pub async fn allowed_usernames(db: &Db, sharing_id: i64) -> sqlx::Result<Vec<(i6
     .bind(now_db())
     .fetch_all(&db.read)
     .await
-}
-
-pub async fn add_allowed_usernames(db: &Db, sharing_id: i64, tunnel_id: i64, ids: &[i64]) -> sqlx::Result<()> {
-    for id in ids {
-        sqlx::query(&format!(
-            "INSERT OR IGNORE INTO {A} (tunnel_sharing_id, reverse_server_username_id) \
-             SELECT ?, id FROM authorized_keys_reverseserverusernames WHERE id = ? AND reverse_server_id = ?"
-        ))
-        .bind(sharing_id)
-        .bind(id)
-        .bind(tunnel_id)
-        .execute(&db.write)
-        .await?;
-    }
-    Ok(())
 }

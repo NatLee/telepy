@@ -10,7 +10,7 @@ use axum::http::{header, Method, Request, StatusCode};
 use common::lab::{free_port, Lab, LabUser};
 use common::{wait, Resp};
 use serde_json::{json, Value};
-use telepy_server::access_change::{self, Actor, Ask, Change, Done, Stopped, Via};
+use telepy_server::access_change::{self, Actor, Ask, Change, Done, Stopped, Unfit, Via};
 use telepy_server::permissions::Permission::{self, Admin, Edit, View};
 use telepy_server::{db, step_up, util};
 
@@ -764,4 +764,130 @@ async fn the_log_says_whose_change_reached_the_people_in_a_group() {
             "admin deleted the group \"ops-2\" (1 tunnel shares ended)",
         ]
     );
+}
+
+#[tokio::test]
+async fn renaming_an_account_to_one_they_did_not_have_is_giving() {
+    let Some(s) = Scene::start().await else { return };
+    let spare = account(&s.lab, &s.alice, s.nas, "spare").await;
+    s.change(&s.alice, s.share(&s.alice, &s.bob, View, &[s.pi, s.root])).await.unwrap();
+    s.ask_first().await;
+    let ci = s.ci().await;
+    let at = |account: i64| format!("/api/reverse/server/usernames/{account}");
+    let to_admin = (Method::PATCH, at(s.pi), json!({ "username": "admin" }));
+
+    for (token, code) in [(&s.alice.token, "step_up_required"), (&ci, "step_up_refused")] {
+        let r = s.send(token, None, to_admin.clone()).await;
+        assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some(code)), "{}", r.text);
+        let r = s.lab.app.get(&at(s.pi), Some(&s.alice.token)).await;
+        assert_eq!(r.json["username"], "pi", "refused, so nothing changed: {}", r.text);
+    }
+    let r = s.send(&s.alice.token, Some(&s.alice), to_admin.clone()).await;
+    assert_eq!((r.status, r.json["username"].as_str()), (StatusCode::OK, Some("admin")), "{}", r.text);
+    // 沒有誰變多就不問：沒有人能用的帳號、同一個名字、什麼都沒寫，和刪掉。/ Nobody gains, so nothing is asked: an account nobody may use, the same name again, nothing given, and deleting.
+    for (token, call, status) in [
+        (&ci, (Method::PATCH, at(spare), json!({ "username": "old" })), StatusCode::OK),
+        (&ci, to_admin, StatusCode::OK),
+        (&ci, (Method::PATCH, at(s.pi), json!({})), StatusCode::OK),
+        (&ci, (Method::DELETE, at(s.root), Value::Null), StatusCode::NO_CONTENT),
+        (&s.alice.token, (Method::DELETE, at(s.pi), Value::Null), StatusCode::NO_CONTENT),
+    ] {
+        let r = s.send(token, None, call.clone()).await;
+        assert_eq!(r.status, status, "{call:?}: {}", r.text);
+    }
+    assert_eq!(
+        s.log(&["share"]).await.split_off(1),
+        [
+            "bob's access to \"nas\" is now view, accounts admin, root (it was view, accounts pi, root): alice renamed the account pi to admin",
+            "bob's access to \"nas\" is now view, accounts admin (it was view, accounts admin, root): alice via API token \"ci\" deleted the account root",
+            "bob's access to \"nas\" is now view, no accounts (it was view, accounts admin): alice deleted the account admin",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_new_account_is_not_made_when_its_groups_need_a_confirmation() {
+    let Some(s) = Scene::start().await else { return };
+    let (admin, db, ops) = (s.admin(), &s.lab.app.state.db, s.group("ops", &[]).await);
+    s.change(&s.alice, s.share_with_group(ops, View, &[s.pi])).await.unwrap();
+    s.ask_first().await;
+    let r = s.lab.app.post("/api/site/settings", Some(&admin.token), json!({ "allow_registration": true })).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = s.lab.app.post("/api/auth/register", None, json!({ "username": "erin", "password": "erin-password" })).await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.text);
+    let erin = db::users::by_username(db, "erin").await.unwrap().unwrap().id;
+    let everything = async || {
+        let of = async |sql: &str| sqlx::query_scalar::<_, String>(sql).fetch_one(&db.read).await.unwrap();
+        [
+            of("SELECT json_group_array(username || ' ' || is_active) FROM auth_user").await,
+            of("SELECT json_group_array(status) FROM telepy_registration").await,
+            of("SELECT json_group_array(user_id) FROM telepy_user_group_member").await,
+            of("SELECT json_group_array(message) FROM telepy_gateway_event WHERE event IN ('user_created', 'registration', 'share_group', 'share')").await,
+        ]
+    };
+
+    for (call, status) in [
+        ((Method::POST, "/api/user/users".to_string(), json!({ "username": "dave", "groups": [ops] })), StatusCode::CREATED),
+        ((Method::POST, format!("/api/user/registrations/{erin}/approve"), json!({ "groups": [ops] })), StatusCode::OK),
+    ] {
+        let before = everything().await;
+        let r = s.send(&admin.token, None, call.clone()).await;
+        assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("step_up_required")), "{call:?}: {}", r.text);
+        assert_eq!(everything().await, before, "{call:?}: refused, so nobody was let in and nothing was made");
+        let r = s.send(&admin.token, Some(&admin), call.clone()).await;
+        assert_eq!(r.status, status, "{call:?}: {}", r.text);
+    }
+    assert_eq!(
+        s.log(&["share"]).await,
+        ["dave can use \"nas\" through the group \"ops\" (view, accounts pi): admin added them to the group", "erin can use \"nas\" through the group \"ops\" (view, accounts pi): admin added them to the group"]
+    );
+}
+
+#[tokio::test]
+async fn switching_an_account_off_and_on_pauses_and_brings_back_its_groups() {
+    let Some(s) = Scene::start().await else { return };
+    let (admin, dave) = (s.admin(), s.lab.user("dave").await);
+    s.change(&s.alice, s.share(&s.alice, &s.carol, Admin, &[])).await.unwrap();
+    let night = s.own_group(&s.carol, "night-shift", &[&dave]).await;
+    let to_night = Change::GroupShare { tunnel: s.nas, group: night, by: s.carol.id, level: View, accounts: [s.pi].into(), expires_at: None };
+    s.change(&s.carol, to_night).await.unwrap();
+    s.ask_first().await;
+    let skip = s.log(&["share"]).await.len();
+
+    // 啟用只是恢復以前給過的，所以不問。/ Switching it on only brings back what was given before, so nothing is asked.
+    for on in [false, true] {
+        let r = s.send(&admin.token, None, (Method::POST, format!("/api/user/users/{}", s.carol.id), json!({ "is_active": on }))).await;
+        assert_eq!((r.status, r.json["is_active"].as_bool()), (StatusCode::OK, Some(on)), "{}", r.text);
+        assert_eq!(s.row(&dave).await.is_some(), on, "as soon as the answer comes back");
+    }
+    assert_eq!(
+        s.log(&["share"]).await.split_off(skip),
+        [
+            "dave can no longer use \"nas\" through the group \"night-shift\": admin disabled the account of carol, who made the group",
+            "dave can use \"nas\" through the group \"night-shift\" (view, accounts pi): admin enabled the account of carol, who made the group",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_tunnel_waits_for_the_change_being_made() {
+    let Some(s) = Scene::start().await else { return };
+    let state = &s.lab.app.state;
+    let held = state.access.hold().await;
+    // 刪除排在分享後面。/ The delete queues up behind a share.
+    let given = s.change(&s.alice, s.share(&s.alice, &s.bob, View, &[s.pi]));
+    let delete = s.send(&s.alice.token, None, (Method::DELETE, format!("/api/reverse/server/keys/{}", s.nas), Value::Null));
+    tokio::pin!(given, delete);
+    assert!(tokio::time::timeout(Duration::from_millis(100), &mut given).await.is_err(), "it is not its turn yet");
+    assert!(tokio::time::timeout(Duration::from_secs(2), &mut delete).await.is_err(), "nor is it the delete's");
+    assert!(db::tunnels::by_id(&state.db, s.nas).await.unwrap().is_some());
+    drop(held);
+    let (given, deleted) = wait::within("the share and the delete", wait::LIMIT, async { tokio::join!(given, delete) }).await;
+    given.unwrap();
+    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.text);
+    assert_eq!(s.shares().await, Vec::<String>::new(), "the share went with the tunnel");
+    // 通道已經不在：之後的改動套不上去，什麼都不留下。/ The tunnel is gone: a later change does not fit, and leaves nothing behind.
+    let late = s.change(&s.alice, s.share(&s.alice, &s.carol, View, &[])).await;
+    assert!(matches!(late, Err(Stopped::Unfit(Unfit::NoTunnel))), "{late:?}");
+    assert_eq!(s.shares().await, Vec::<String>::new());
 }

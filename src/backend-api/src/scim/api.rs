@@ -19,6 +19,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::{Filter, ScimError, ScimGroup, ScimUser, GROUP_SCHEMA, USER_SCHEMA};
+use crate::access_change::{self, Actor, Ask, Change, MemberEdit};
 use crate::db::oidc::Provider;
 use crate::db::scim::{ScimGroupRow, ScimUserRow};
 use crate::db::{self, users::NewUser};
@@ -51,6 +52,11 @@ fn scim_response(status: StatusCode, body: Value) -> Response {
 fn internal(e: impl std::fmt::Display) -> ScimError {
     tracing::error!(error = %e, "[SCIM] request failed");
     ScimError::new(500, None, "Telepy could not finish this request.")
+}
+
+/// 同 [`internal`]，給沒有句子可印的錯誤。/ As [`internal`], for errors with no sentence of their own.
+fn broken(e: impl std::fmt::Debug) -> ScimError {
+    internal(format!("{e:?}"))
 }
 
 /// 用 SCIM 權杖找出是哪個身分提供者。/ Which provider this SCIM token belongs to.
@@ -138,12 +144,10 @@ async fn store(state: &AppState, p: &Provider, user_id: i64, was_active: bool, u
             state.gateway.event("scim_user", None, None, None, format!("{} (SCIM) asked to deactivate {username}, the last administrator; left active", p.name)).await;
             return Ok(());
         }
-        db::users::set_flags(&state.db, user_id, Some(false), None).await.map_err(internal)?;
-        crate::access_recheck::account_disabled(state, user_id).await.map_err(|e| internal(format!("{e:?}")))?;
+        crate::access_recheck::disable(state, Actor::directory(&p.name), user_id).await.map_err(broken)?;
         state.gateway.event("scim_user", None, None, None, format!("{} (SCIM) deactivated {username}", p.name)).await;
     } else if !was_active && u.active {
-        db::users::set_flags(&state.db, user_id, Some(true), None).await.map_err(internal)?;
-        crate::access_recheck::kick_device_keys(state, user_id).await.map_err(internal)?;
+        crate::access_recheck::enable(state, Actor::directory(&p.name), user_id).await.map_err(broken)?;
         state.gateway.event("scim_user", None, None, None, format!("{} (SCIM) reactivated {username}", p.name)).await;
     }
     Ok(())
@@ -250,13 +254,10 @@ async fn create_user(State(state): State<AppState>, headers: HeaderMap, body: By
         None => {
             let hash = crate::auth::password::unusable_password();
             let email = u.email.clone().unwrap_or_default();
-            let created = db::users::create(&state.db, NewUser { username: &username, password_hash: &hash, email: &email, first_name: &u.given_name, last_name: &u.family_name })
+            let created = db::users::create_as(&state.db, NewUser { username: &username, password_hash: &hash, email: &email, first_name: &u.given_name, last_name: &u.family_name }, u.active)
                 .await
                 .map_err(|e| if crate::error::is_unique_violation(&e) { ScimError::new(409, Some("uniqueness"), "That username was just taken.") } else { internal(e) })?;
             db::scim::upsert_user(&state.db, p.id, created.id, &u.user_name, u.external_id.as_deref(), u.display_name.as_deref()).await.map_err(internal)?;
-            if !u.active {
-                db::users::set_flags(&state.db, created.id, Some(false), None).await.map_err(internal)?;
-            }
             state.gateway.event("scim_user", None, None, None, format!("{} (SCIM) created {username}", p.name)).await;
             state.webhooks.emit(
                 crate::webhooks::Event::new(crate::webhooks::Kind::UserCreated).data(json!({ "user": username, "via": "scim", "provider": p.name })).link("/tunnels/admin/users"),
@@ -333,28 +334,33 @@ async fn managed_members(state: &AppState, p: &Provider, group_id: i64) -> Resul
 async fn set_members(state: &AppState, p: &Provider, group_id: i64, role: bool, wanted: &BTreeSet<i64>) -> Result<(), ScimError> {
     let mine: BTreeSet<i64> = db::scim::users(&state.db, p.id).await.map_err(internal)?.iter().map(|r| r.user_id).collect();
     let current: BTreeSet<i64> = db::scim::members(&state.db, group_id).await.map_err(internal)?.into_iter().map(|(id, _)| id).collect();
-    let next: Vec<i64> = current.iter().filter(|id| !mine.contains(id)).copied().chain(wanted.iter().filter(|id| mine.contains(id)).copied()).collect::<BTreeSet<i64>>().into_iter().collect();
-    if next.iter().copied().collect::<BTreeSet<i64>>() == current {
+    let add: BTreeSet<i64> = wanted.iter().filter(|id| mine.contains(id) && !current.contains(id)).copied().collect();
+    let remove: BTreeSet<i64> = current.iter().filter(|id| mine.contains(id) && !wanted.contains(id)).copied().collect();
+    if add.is_empty() && remove.is_empty() {
         return Ok(());
     }
-    db::features::set_members(&state.db, group_id, &next).await.map_err(internal)?;
-    after_group_change(state, p, role);
+    if !role {
+        return change(state, p, Change::Members { group: group_id, edit: MemberEdit::Delta { add, remove } }).await;
+    }
+    db::features::apply_role_delta(&state.db, group_id, &Vec::from_iter(add), &Vec::from_iter(remove)).await.map_err(internal)?;
+    after_role_change(state, p);
     Ok(())
 }
 
-/// 改了之後：角色 → 功能權限跟著變（快取作廢、結束失去功能的 session）；群組 → 分享給它的通道跟著成員走（比對群組分享）。
-/// After a change: a role → feature access follows (invalidate, end sessions that lost a feature); a group → the
-/// tunnels shared with it follow its members (reconcile group shares).
-fn after_group_change(state: &AppState, p: &Provider, role: bool) {
-    if role {
-        state.features.invalidate();
-        let (state, by) = (state.clone(), format!("{} (SCIM)", p.name));
-        tokio::spawn(async move {
-            crate::features::end_denied_sessions(&state, &by).await;
-        });
-    } else {
-        crate::group_shares::kick(state);
-    }
+/// 群組的成員變了、或群組沒了：分享給它的通道跟著走。沒有人可以問，所以不會因為要確認是本人而停下來。
+/// A group's members change, or the group goes: the tunnels shared with it follow. There is nobody to ask, so it never stops for a
+/// confirmation.
+async fn change(state: &AppState, p: &Provider, change: Change) -> Result<(), ScimError> {
+    access_change::run(state, Ask::new(Actor::directory(&p.name), vec![change])).await.map(|_| ()).map_err(broken)
+}
+
+/// 角色變了：功能權限跟著變（快取作廢、結束失去功能的 session）。/ A role changed: feature access follows (invalidate, end sessions that lost a feature).
+fn after_role_change(state: &AppState, p: &Provider) {
+    state.features.invalidate();
+    let (state, by) = (state.clone(), format!("{} (SCIM)", p.name));
+    tokio::spawn(async move {
+        crate::features::end_denied_sessions(&state, &by).await;
+    });
 }
 
 /// 這個提供者推來的群組要變成角色還是群組。/ Whether this provider's pushed groups become roles or groups.
@@ -496,10 +502,14 @@ async fn patch_group(State(state): State<AppState>, headers: HeaderMap, Path(id)
 async fn delete_group(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> Res {
     let p = provider(&state, &headers).await?;
     let row = managed_group(&state, &p, id_of(&id)?).await?;
-    db::features::delete_group(&state.db, row.group_id).await.map_err(internal)?;
+    if row.is_role() {
+        db::features::delete_role(&state.db, row.group_id).await.map_err(internal)?;
+        after_role_change(&state, &p);
+    } else {
+        change(&state, &p, Change::DeleteGroup { group: row.group_id }).await?;
+    }
     db::oidc::forget_user_group(&state.db, row.group_id).await.map_err(internal)?;
     db::scim::forget_group(&state.db, row.group_id).await.map_err(internal)?;
-    after_group_change(&state, &p, row.is_role());
     let noun = if row.is_role() { "role" } else { "group" };
     state.gateway.event("scim_group", None, None, None, format!("{} (SCIM) deleted the {noun} \"{}\"", p.name, row.name)).await;
     Ok(StatusCode::NO_CONTENT.into_response())

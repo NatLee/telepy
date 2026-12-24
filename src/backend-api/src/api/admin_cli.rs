@@ -102,14 +102,16 @@ pub fn code_methods(f: super::mfa::Factors) -> Vec<&'static str> {
 impl Caller {
     /// 第二步，寫入真的改東西之前。CLI：每次都要一個新的證明（驗證器的碼或復原碼，伺服器記住用過的那一步、復原碼用一次就沒），
     /// 沒有任何第二因素 = 403 `second_factor_required`。網頁：`web_reauth` 時照舊 `require_reauth`（有因素才要），否則不問。
+    /// 回傳這次是不是真的確認過是本人：是的話，「要先確認是你」的通道就不必再問一次。
     /// Step two, right before the change. The CLI: a fresh proof every time (an authenticator code — the server keeps
     /// the step it last took — or a recovery code, which works once); no second factor at all = 403
     /// `second_factor_required`. The web: `require_reauth` as before when `web_reauth` (only once there is a factor),
-    /// else nothing.
-    pub async fn confirm(self, state: &AppState, headers: &HeaderMap, me: &User, body: &Value, web_reauth: bool) -> ApiResult<()> {
+    /// else nothing. Returns whether they really confirmed it's them just now: then a tunnel that asks for that need not ask
+    /// again.
+    pub async fn confirm(self, state: &AppState, headers: &HeaderMap, me: &User, body: &Value, web_reauth: bool) -> ApiResult<bool> {
         match self {
             Caller::Web if web_reauth => super::mfa::require_reauth(state, headers, me, body.get("reauth")).await,
-            Caller::Web => Ok(()),
+            Caller::Web => Ok(false),
             Caller::Cli => {
                 let f = super::mfa::factors(state, me.id).await?;
                 if !f.any() {
@@ -124,7 +126,8 @@ impl Caller {
                         json!({ "error": "Confirm it's you with a code from your authenticator app or a recovery code.", "code": "reauth_required", "methods": code_methods(f) }),
                     ));
                 };
-                super::mfa::verify_code(state, headers, me.id, r).await
+                super::mfa::verify_code(state, headers, me.id, r).await?;
+                Ok(true)
             }
         }
     }

@@ -28,8 +28,8 @@ pub(super) struct Round<'a> {
     pub lines: &'a [Line],
     pub actor: &'a Actor,
     pub changes: &'a [Change],
-    /// 路由自己會通知的人。/ The person the route tells itself.
-    pub told: Option<i64>,
+    /// 路由自己會通知的人。/ The people the route tells itself.
+    pub told: &'a BTreeSet<i64>,
 }
 
 fn own(row: &Option<Row>) -> bool {
@@ -65,7 +65,7 @@ impl Round<'_> {
             if !headlines.iter().any(|h| (h.tunnel, h.about) == (Some(line.tunnel), Some(line.person))) {
                 state.gateway.event("share", None, None, Some(line.tunnel), words::line(line, self.before, self.after, self.actor, self.changes)).await;
             }
-            if let Some(t) = t.filter(|_| self.told != Some(line.person)) {
+            if let Some(t) = t.filter(|_| !self.told.contains(&line.person)) {
                 owners.extend(self.tell(state, t, line).map(|action| (t.id, action)));
             }
         }
