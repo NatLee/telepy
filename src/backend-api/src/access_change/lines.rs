@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::timeline::Timeline;
+use super::timeline::{Access, Timeline};
 use super::world::{Raise, Row, Tunnel, World};
 use crate::permissions::Permission;
 
@@ -67,6 +67,28 @@ pub fn lines(before: &World, after: &World) -> Vec<Line> {
     out
 }
 
+/// 期限到了（或本來就沒對齊）造成的差別：`raw` = 資料庫裡寫的，`settled` = 現在該有的。時間線本來就把期限算進去，兩邊看起來
+/// 一樣，所以照寫著的列比；`was` 是那一筆到剛剛為止給的。
+/// What an end that came (or a row out of line) made different: `raw` = as stored, `settled` = as it should be now.
+/// Timelines already count the ends, so both look the same there; the rows are compared instead, and `was` is what the
+/// row gave until just now.
+pub fn overdue(raw: &World, settled: &World) -> Vec<Line> {
+    let keys: BTreeSet<(i64, i64)> = raw.rows.keys().chain(settled.rows.keys()).copied().collect();
+    let gave = |w: &World, key: &(i64, i64)| w.rows.get(key).and_then(|r| Some(r.access(w.tunnels.get(&key.0)?))).unwrap_or_else(Access::none);
+    let own = |w: &World, key: &(i64, i64)| w.rows.get(key).is_some_and(|r| r.group_share.is_none());
+    let differs = |key: &(i64, i64)| gave(raw, key) != gave(settled, key) || own(raw, key) != own(settled, key);
+    let changed = keys.into_iter().filter(differs);
+    let line = |key: (i64, i64)| Line {
+        tunnel: key.0,
+        person: key.1,
+        row_before: raw.rows.get(&key).cloned(),
+        row_after: settled.rows.get(&key).cloned(),
+        was: Timeline { now: gave(raw, &key), later: Vec::new() },
+        will: settled.timeline(key.0, key.1),
+    };
+    changed.map(line).collect()
+}
+
 /// 一個人自己的設定裡看得到的部分；經由群組的人沒有。/ What shows of someone's own settings; whoever has it through a group has none.
 #[derive(PartialEq)]
 struct Settings<'a> {
@@ -93,7 +115,6 @@ fn named<'a>(row: &'a Row, tunnel: &'a Tunnel) -> BTreeMap<&'a str, Option<&'a s
 mod tests {
     use super::super::apply::{Change, MemberEdit};
     use super::super::samples::*;
-    use super::super::timeline::Access;
     use super::super::world::World;
     use super::*;
     use crate::permissions::Permission::{Admin, Edit, View};
@@ -151,6 +172,35 @@ mod tests {
         assert_eq!(after(&admin, Change::DeleteAccount { tunnel, account: SU }), vec![]);
         let two = nas().with_ops(View, &[PI], &[BOB]).with_group(34, None, "leads", &[BOB]).with_share(44, 34, ROOT, View, &[PI], None).stored();
         assert_eq!(after(&two, Change::EndGroupShare { share: OPS_SHARE }), vec![]);
+    }
+
+    /// 時間線本來就把期限算進去了，所以「期限到了」在時間線上看不出差別，要照寫著的列比。
+    /// Timelines already count the ends, so an end that came makes no difference there; the rows as stored show it.
+    #[test]
+    fn what_ran_out_is_seen_in_the_rows_not_in_the_timelines() {
+        let past = "2026-12-24 09:59:59.000000";
+        let bob = |row| nas().with_ops(View, &[PI], &[BOB, DAVE]).stored().with_row(BOB, row);
+        let cases = [
+            ("nothing ended", bob(own(Edit, &[SU])), vec![]),
+            ("nor does an end still ahead", bob(until(own(Edit, &[SU]), NOON)), vec![]),
+            ("their own share, for less through the group", bob(until(own(Edit, &[SU]), past)), vec![(BOB, Shift::Changed)]),
+            ("their own share, for the same through the group", bob(until(own(View, &[PI]), past)), vec![(BOB, Shift::Later)]),
+            ("their own share, with nothing left", nas().with_row(BOB, until(own(Edit, &[SU]), past)), vec![(BOB, Shift::Lost)]),
+            ("a raise", bob(raised(own(View, &[PI]), Edit, past)), vec![(BOB, Shift::Changed)]),
+            ("an account they had for a while", bob(and_for_a_while(own(View, &[PI]), SU, past)), vec![(BOB, Shift::Changed)]),
+            // 「管理」本來就能用每一個帳號。/ ADMIN is every account anyway.
+            ("an account an admin had for a while", bob(and_for_a_while(own(Admin, &[]), SU, past)), vec![]),
+        ];
+        for (what, w, want) in cases {
+            let settled = w.apply(&[]).unwrap();
+            assert_eq!(w.timelines(NAS), settled.timelines(NAS), "{what}: the timelines agree");
+            assert_eq!(overdue(&w, &settled).iter().map(|l| (l.person, l.shift())).collect::<Vec<_>>(), want, "{what}");
+        }
+        // 只換了是哪一筆群組分享給的、或記的是誰分享的，給的一樣：不算。/ Which group share gives it, or who shared it, alone is no difference.
+        let mut w = nas().with_ops(View, &[PI], &[BOB]).stored();
+        w.rows.get_mut(&(NAS, BOB)).unwrap().shared_by = ALICE;
+        let settled = w.apply(&[]).unwrap();
+        assert!(settled != w && overdue(&w, &settled).is_empty(), "who shared it is put right without a word");
     }
 
     #[test]

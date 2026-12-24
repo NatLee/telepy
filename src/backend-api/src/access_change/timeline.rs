@@ -93,8 +93,19 @@ impl Timeline {
     /// 往後有任何一刻比 `before` 多。別的時候變少不能抵銷。
     /// More than `before` at any moment from now on. Being less at another moment does not make up for it.
     pub fn more_than(&self, before: &Self) -> bool {
-        let moments = self.later.iter().chain(&before.later).map(|(at, _)| at.as_str());
-        self.now.more_than(&before.now) || moments.into_iter().any(|m| self.at(m).more_than(before.at(m)))
+        self.more_from(before, "").is_some()
+    }
+
+    /// 第一個比 `before` 多的時刻（現在就是的話回 `now`）；None = 從來不會。
+    /// The first moment there is more than `before` (`now` when that is right away); None = never.
+    pub fn more_from<'a>(&'a self, before: &'a Self, now: &'a str) -> Option<&'a str> {
+        let moments: BTreeSet<&str> = self.later.iter().chain(&before.later).map(|(at, _)| at.as_str()).chain([now]).collect();
+        moments.into_iter().find(|m| self.at(m).more_than(before.at(m)))
+    }
+
+    /// 第一個有東西的時刻；None = 從頭到尾什麼都沒有。/ The first moment there is anything at all; None = never.
+    pub fn held_from<'a>(&'a self, now: &'a str) -> Option<&'a str> {
+        [now].into_iter().chain(self.later.iter().map(|(at, _)| at.as_str())).find(|m| !self.at(m).is_none())
     }
 }
 
@@ -144,6 +155,23 @@ mod tests {
         for (what, before, after, more) in cases {
             assert_eq!(after.more_than(&before), more, "{what}");
         }
+    }
+
+    #[test]
+    fn the_first_moment_there_is_more_and_the_first_there_is_anything() {
+        let none = Access::none;
+        let was = tl(v(&["pi"]), &[("19:00", none())]);
+        // 18:30 多了一個帳號，19:00 之後是什麼都沒有變成有東西：兩次都變多，要的是先到的那個。
+        // One more account at 18:30, and something instead of nothing from 19:00 on: more both times; the first is asked for.
+        let more = |now, later: &[(&str, Access)]| tl(now, later).more_from(&was, "18:00").map(str::to_string);
+        assert_eq!(more(v(&["pi"]), &[("18:30", v(&["pi", "root"]))]).as_deref(), Some("18:30"));
+        assert_eq!(more(e(&["pi"]), &[("18:30", v(&["pi", "root"]))]).as_deref(), Some("18:00"), "right away");
+        assert_eq!(more(v(&["pi"]), &[]).as_deref(), Some("19:00"), "where the other one ends");
+        assert_eq!(more(v(&["pi"]), &[("18:30", none())]), None);
+        let held = |now, later: &[(&str, Access)]| tl(now, later).held_from("18:00").map(str::to_string);
+        assert_eq!(held(v(&[]), &[("19:00", none())]).as_deref(), Some("18:00"));
+        assert_eq!(held(none(), &[("18:30", v(&[])), ("19:00", none()), ("20:00", admin())]).as_deref(), Some("18:30"));
+        assert_eq!(held(none(), &[]), None);
     }
 
     #[test]

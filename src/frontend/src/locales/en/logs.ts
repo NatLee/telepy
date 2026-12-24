@@ -178,6 +178,7 @@ export const logs = {
     "logs.event.scim_user": "SCIM account",
     "logs.event.scim_group": "SCIM group",
 
+    "logs.event.share": "Sharing",
     "logs.event.group_share": "Group share",
 
     "logs.event.user_created": "Account created",

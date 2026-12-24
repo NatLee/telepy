@@ -205,9 +205,12 @@ async fn load_rows(c: &mut SqliteConnection, tunnels: &str, w: &mut World) -> sq
     Ok(())
 }
 
+/// 一筆群組分享：編號、通道、群組、誰分享的、權限、期限。/ One group share: id, tunnel, group, who shared it, permission, end.
+type ShareRow = (i64, i64, i64, Option<i64>, String, Option<String>);
+
 /// 這幾條通道分享給的群組，加上改動點名的；角色永遠不算。/ The groups these tunnels are shared with, plus those a change names; never a role.
 async fn load_groups(c: &mut SqliteConnection, tunnels: &str, scope: &Scope, w: &mut World) -> sqlx::Result<()> {
-    let shares: Vec<(i64, i64, i64, Option<i64>, String, Option<String>)> = sqlx::query_as(&format!(
+    let shares: Vec<ShareRow> = sqlx::query_as(&format!(
         "SELECT gs.id, gs.tunnel_id, gs.group_id, gs.shared_by_id, gs.permission_type, gs.expires_at FROM {G} gs JOIN {GROUP} g ON g.id = gs.group_id AND {SHARING} WHERE gs.tunnel_id {IN}"
     ))
     .bind(tunnels)
@@ -243,14 +246,14 @@ async fn load_groups(c: &mut SqliteConnection, tunnels: &str, scope: &Scope, w: 
     Ok(())
 }
 
-/// 之後最早的一個期限：分享、群組分享、暫時的帳號與暫時提高的權限；已經過了的不算。
-/// The earliest end still ahead: of a share, a group share, a temporary account or a temporary raise. Past ones do not count.
-pub async fn next_end(db: &Db) -> sqlx::Result<Option<String>> {
+/// `since` 之後最早的一個期限：分享、群組分享、暫時的帳號與暫時提高的權限。
+/// The earliest end after `since`: of a share, a group share, a temporary account or a temporary raise.
+pub async fn next_end(db: &Db, since: &str) -> sqlx::Result<Option<String>> {
     sqlx::query_scalar(&format!(
         "SELECT MIN(at) FROM (SELECT MIN(expires_at) AS at FROM {S} WHERE expires_at > ?1 UNION ALL SELECT MIN(permission_until) FROM {S} WHERE permission_until > ?1 \
          UNION ALL SELECT MIN(expires_at) FROM {A} WHERE expires_at > ?1 UNION ALL SELECT MIN(expires_at) FROM {G} WHERE expires_at > ?1)"
     ))
-    .bind(now_db())
+    .bind(since)
     .fetch_one(&db.read)
     .await
 }
@@ -384,6 +387,9 @@ async fn write_rows(c: &mut SqliteConnection, before: &World, out: &mut World) -
                 sqlx::query(&sql).bind(was.id).execute(&mut *c).await?;
             }
         }
+        if !out.rows.contains_key(key) {
+            forget(c, *key, &out.now).await?;
+        }
     }
     for ((tunnel, person), row) in &mut out.rows {
         let was = before.rows.get(&(*tunnel, *person)).filter(|was| was.id == row.id);
@@ -431,6 +437,22 @@ async fn write_rows(c: &mut SqliteConnection, before: &World, out: &mut World) -
             .await?;
         }
     }
+    Ok(())
+}
+
+/// 再也看不到這條通道的人：他的釘選、放上這台裝置的金鑰、他的分組、他的金鑰群組對它的授予、等待中的申請一起走。
+/// Someone who no longer sees the tunnel: their pin, their keys listed for the device, their grouping of it, their key
+/// groups' grants to it and their waiting requests go with the share.
+async fn forget(c: &mut SqliteConnection, (tunnel, person): (i64, i64), now: &str) -> sqlx::Result<()> {
+    for sql in [
+        "DELETE FROM telepy_tunnel_pin WHERE tunnel_id = ? AND user_id = ?",
+        "DELETE FROM telepy_device_key WHERE tunnel_id = ? AND user_id = ?",
+        "DELETE FROM telepy_tunnel_group_member WHERE tunnel_id = ? AND user_id = ?",
+        "DELETE FROM telepy_key_group_grant WHERE tunnel_id = ? AND key_group_id IN (SELECT id FROM telepy_key_group WHERE user_id = ?)",
+    ] {
+        sqlx::query(sql).bind(tunnel).bind(person).execute(&mut *c).await?;
+    }
+    sqlx::query(&format!("UPDATE {R} SET status = 'cancelled', decided_at = ? WHERE tunnel_id = ? AND requester_id = ? AND status = 'pending'")).bind(now).bind(tunnel).bind(person).execute(&mut *c).await?;
     Ok(())
 }
 
@@ -651,6 +673,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_hung_on_a_share_goes_with_it() {
+        // (放一筆, 還剩幾筆)：釘選、放上裝置的金鑰、分組、金鑰群組的授予、等待中的申請。
+        // (put one in, how many are left): a pin, a key listed for the device, a grouping, a key group's grant, a waiting request.
+        let things = [
+            ("INSERT INTO telepy_tunnel_pin (user_id, tunnel_id, created_at) VALUES (@p, @t, '')", "telepy_tunnel_pin WHERE user_id = @p AND tunnel_id = @t"),
+            ("INSERT INTO telepy_device_key (tunnel_id, user_key_id, user_id, added_by_id, created_at) VALUES (@t, @p, @p, @p, '')", "telepy_device_key WHERE user_id = @p AND tunnel_id = @t"),
+            ("INSERT INTO telepy_tunnel_group_member (user_id, tunnel_id, group_id, created_at) VALUES (@p, @t, 1, '')", "telepy_tunnel_group_member WHERE user_id = @p AND tunnel_id = @t"),
+            ("INSERT INTO telepy_key_group_grant (key_group_id, tunnel_id, created_at) VALUES (@p, @t, '')", "telepy_key_group_grant WHERE key_group_id = @p AND tunnel_id = @t"),
+            (
+                "INSERT INTO telepy_access_request (tunnel_id, requester_id, username_ids, duration_secs, reason, status, created_at) VALUES (@t, @p, '[]', 60, '', 'pending', '')",
+                "telepy_access_request WHERE requester_id = @p AND tunnel_id = @t AND status = 'pending'",
+            ),
+        ];
+        let fill = |sql: &str, person: i64, tunnel: i64| sql.replace("@p", &person.to_string()).replace("@t", &tunnel.to_string());
+        // bob 沒有自己的設定還有 ops 給的；carol 就什麼都沒有了。/ Without a share of their own bob still has what ops gives; carol has nothing.
+        let w = nas().with_row(BOB, own(View, &[PI])).with_row(CAROL, own(View, &[PI])).with_ops(View, &[PI], &[BOB]).stored();
+        let db = db().await;
+        store(&db, &w).await;
+        exec(&db, &format!("DELETE FROM {R}")).await;
+        for person in [BOB, CAROL] {
+            exec(&db, &format!("INSERT INTO telepy_key_group (id, user_id, name, created_at) VALUES ({person}, {person}, 'keys', '')")).await;
+            for tunnel in [NAS, BOX] {
+                for (put, _) in things {
+                    exec(&db, &fill(put, person, tunnel)).await;
+                }
+            }
+        }
+        let before = read(&db, &all()).await;
+        let both = [BOB, CAROL].map(|person| Change::End { tunnel: NAS, person });
+        change(&db, &before, &before.apply(&both).unwrap()).await.unwrap();
+        for (person, tunnel, left) in [(BOB, NAS, 1), (BOB, BOX, 1), (CAROL, NAS, 0), (CAROL, BOX, 1)] {
+            for (_, still) in things {
+                let n: i64 = sqlx::query_scalar(&fill(&format!("SELECT COUNT(*) FROM {still}"), person, tunnel)).fetch_one(&db.read).await.unwrap();
+                assert_eq!(n, left, "person {person}, tunnel {tunnel}: {still}");
+            }
+        }
+        let how: (String, String) = sqlx::query_as(&format!("SELECT status, decided_at FROM {R} WHERE requester_id = {CAROL} AND tunnel_id = {NAS}")).fetch_one(&db.read).await.unwrap();
+        assert_eq!(how, ("cancelled".into(), NOW.into()));
+    }
+
+    #[tokio::test]
     async fn a_write_that_fails_halfway_leaves_everything_as_it_was() {
         let db = db().await;
         store(&db, &busy()).await;
@@ -717,7 +780,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_next_end_is_the_earliest_one_still_ahead() {
+    async fn the_next_end_is_the_earliest_one_after_a_moment() {
         let db = db().await;
         let at = |year: u32| format!("{year}-01-01 00:00:00.000000");
         let past = at(2020);
@@ -727,9 +790,11 @@ mod tests {
         let (a, b, c, d) = (at(2091), at(2092), at(2093), at(2094));
         for ends in [[&a, &b, &c, &d], [&b, &a, &c, &d], [&b, &c, &a, &d], [&b, &c, &d, &a], [&past, &past, &a, &past]] {
             store(&db, &w(ends[0], ends[1], ends[2], ends[3])).await;
-            assert_eq!(next_end(&db).await.unwrap(), Some(a.clone()), "{ends:?}");
+            assert_eq!(next_end(&db, &at(2021)).await.unwrap(), Some(a.clone()), "{ends:?}");
         }
         store(&db, &w(&past, &past, &past, &past)).await;
-        assert_eq!(next_end(&db).await.unwrap(), None);
+        assert_eq!(next_end(&db, &at(2021)).await.unwrap(), None);
+        assert_eq!(next_end(&db, &past).await.unwrap(), None, "one at that very moment is dealt with already");
+        assert_eq!(next_end(&db, &at(2019)).await.unwrap(), Some(past), "one nobody dealt with yet is still to come");
     }
 }

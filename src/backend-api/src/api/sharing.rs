@@ -59,9 +59,14 @@ pub async fn end_share(state: &AppState, t: &Tunnel, sharing: &db::sharing::Shar
     state.device_keys.kick(t.id);
     // 還在等的存取申請一併取消。/ Their pending access requests go too.
     db::access_requests::cancel_pending_of(&state.db, t.id, uid).await?;
+    tell_ended(state, t, (uid, &target_name), actor, &reason);
+    Ok(())
+}
 
+/// 告訴對方和擁有者分享結束了。/ Tells the person and the owner that the share ended.
+pub fn tell_ended(state: &AppState, t: &Tunnel, (uid, target_name): (i64, &str), actor: Option<i64>, reason: &EndReason<'_>) {
     let name = &t.host_friendly_name;
-    let (to_sharee, to_owner) = match &reason {
+    let (to_sharee, to_owner) = match reason {
         EndReason::Revoked { by } => (Some(format!("Access to tunnel \"{name}\" has been revoked by {by}")), format!("{by} revoked access from {target_name} for your tunnel \"{name}\"")),
         EndReason::Left => (None, format!("{target_name} left your tunnel \"{name}\"")),
         EndReason::Expired => (Some(format!("Your access to tunnel \"{name}\" has ended: the share expired")), format!("{target_name}'s access to your tunnel \"{name}\" expired")),
@@ -72,7 +77,7 @@ pub async fn end_share(state: &AppState, t: &Tunnel, sharing: &db::sharing::Shar
     };
     if let Some(details) = to_sharee {
         let mut msg = json!({ "action": "TUNNEL-UNSHARED", "details": details, "tunnel_id": t.id });
-        if let EndReason::Revoked { by } = &reason {
+        if let EndReason::Revoked { by } = reason {
             msg.put("revoked_by", json!(by));
         }
         if matches!(reason, EndReason::Expired) {
@@ -89,13 +94,13 @@ pub async fn end_share(state: &AppState, t: &Tunnel, sharing: &db::sharing::Shar
     if let Some(actor) = actor {
         state.hub.notify_user(actor, &json!({ "action": "TUNNEL-UNSHARED", "tunnel_id": t.id }));
     }
-    let (reason_name, by) = match &reason {
+    let (reason_name, by) = match reason {
         EndReason::Revoked { by } => ("revoked", Some(by.to_string())),
-        EndReason::Left => ("left", Some(target_name.clone())),
+        EndReason::Left => ("left", Some(target_name.to_string())),
         EndReason::Expired => ("expired", None),
         EndReason::Group { .. } => ("group", None),
     };
-    let group = match &reason {
+    let group = match reason {
         EndReason::Group { group } => Some(group.to_string()),
         _ => None,
     };
@@ -108,7 +113,6 @@ pub async fn end_share(state: &AppState, t: &Tunnel, sharing: &db::sharing::Shar
             .data(json!({ "user": target_name, "reason": reason_name, "by": by, "group": group }))
             .link("/tunnels"),
     );
-    Ok(())
 }
 
 /// 收掉所有已到期的分享，回傳收了幾筆。/ End every share past its expiry; returns how many.

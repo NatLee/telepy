@@ -19,7 +19,7 @@ use crate::db::{self, access_requests::AccessRequest, tunnels::Tunnel};
 use crate::error::{ApiError, ApiResult};
 use crate::permissions::{self, Effective, Permission};
 use crate::state::AppState;
-use crate::util::{db_time, db_to_iso_utc_z, parse_db_datetime};
+use crate::util::{db_time, db_to_iso_utc_z, utc_minutes};
 use crate::webhooks::{Event, Kind};
 
 /// 最短 15 分鐘、最長 7 天。/ Between 15 minutes and 7 days.
@@ -90,7 +90,7 @@ pub fn human_duration(secs: i64) -> String {
 }
 
 /// 「root, pi and Admin」。/ What a request asks for, in words.
-fn what(accounts: &[String], permission: Option<&str>) -> String {
+pub(crate) fn what(accounts: &[String], permission: Option<&str>) -> String {
     let mut items: Vec<String> = accounts.to_vec();
     if let Some(p) = permission.and_then(Permission::parse) {
         items.push(format!("{} permission", p.display()));
@@ -100,10 +100,6 @@ fn what(accounts: &[String], permission: Option<&str>) -> String {
         Some((only, [])) => only.clone(),
         Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
     }
-}
-
-fn utc_minutes(db_time: &str) -> String {
-    parse_db_datetime(db_time).map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string()).unwrap_or_else(|| db_time.to_string())
 }
 
 /// 看得到這條隧道才行（否則 404）。/ 404 unless the caller can see the tunnel.
@@ -386,17 +382,23 @@ pub async fn revert_once(state: &AppState) -> ApiResult<usize> {
         let Some(t) = db::tunnels::by_id(&state.db, tunnel_id).await? else { continue };
         state.device_keys.kick(t.id);
         crate::access_recheck::kick(state, Some(t.id), Some(user_id));
-        let asked = what(&accounts, permission.as_deref());
-        state.hub.notify_user(
-            user_id,
-            &json!({ "action": "TUNNEL-PERMISSION-UPDATED", "tunnel_id": t.id, "temporary_ended": true,
-                     "details": format!("Your temporary access on \"{}\" has ended: {asked}", t.host_friendly_name) }),
-        );
-        state.hub.notify_users(deciders(state, &t).await?, &json!({ "action": "TUNNEL-USERNAMES-UPDATED", "tunnel_id": t.id }));
         let who = username_of(state, Some(user_id)).await?.unwrap_or_default();
-        state.gateway.event("access_request", None, u16::try_from(t.reverse_port).ok(), Some(t.id), format!("temporary access for {who} ended: {asked}")).await;
+        tell_ended(state, &t, user_id, &who, &what(&accounts, permission.as_deref())).await?;
     }
     Ok(n)
+}
+
+/// 暫時的授權結束了：記一筆，告訴本人，讓能決定申請的人的畫面重新整理。
+/// Temporary access ended: log it, tell the person, and have the pages of those who decide requests refresh.
+pub(crate) async fn tell_ended(state: &AppState, t: &Tunnel, user_id: i64, who: &str, asked: &str) -> ApiResult<()> {
+    state.gateway.event("access_request", None, u16::try_from(t.reverse_port).ok(), Some(t.id), format!("temporary access for {who} ended: {asked}")).await;
+    state.hub.notify_user(
+        user_id,
+        &json!({ "action": "TUNNEL-PERMISSION-UPDATED", "tunnel_id": t.id, "temporary_ended": true,
+                 "details": format!("Your temporary access on \"{}\" has ended: {asked}", t.host_friendly_name) }),
+    );
+    state.hub.notify_users(deciders(state, t).await?, &json!({ "action": "TUNNEL-USERNAMES-UPDATED", "tunnel_id": t.id }));
+    Ok(())
 }
 
 #[cfg(test)]

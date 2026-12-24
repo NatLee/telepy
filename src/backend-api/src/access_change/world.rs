@@ -157,6 +157,11 @@ impl World {
         people.into_iter().map(|p| (p, Timeline::build(&self.now, &ends, |at| held(p, at)))).collect()
     }
 
+    /// 這個人的名字；不認得的寫編號。/ This person's name; the id for someone unknown.
+    pub fn name(&self, person: i64) -> String {
+        self.people.get(&person).map_or_else(|| format!("#{person}"), |p| p.name.clone())
+    }
+
     /// 能不能管這條通道的分享：擁有者，或現在是「管理」。/ Whether they manage a tunnel's sharing: its owner, or ADMIN now.
     pub fn manages(&self, tunnel: i64, person: i64) -> bool {
         self.tunnels.get(&tunnel).is_some_and(|t| t.owner == person) || self.timeline(tunnel, person).now.level == Some(Permission::Admin)
@@ -167,9 +172,14 @@ impl World {
         let mut active = BTreeSet::new();
         for mut t in self.tunnels.keys().filter_map(|id| self.on(*id)) {
             t.settle_until(&self.now);
-            active.extend(t.from_groups().0);
+            active.extend(t.given_by_groups().0);
         }
         active
+    }
+
+    /// 沒有人再改的話，到了 `moment` 會是怎樣。/ How things stand at `moment` if nobody changes anything until then.
+    pub fn at(&self, moment: &str) -> World {
+        World { now: moment.to_string(), ..self.clone() }.settled()
     }
 
     /// 收掉到期的，把群組給的那幾筆對齊。做兩次跟做一次一樣。
@@ -236,7 +246,7 @@ impl OnTunnel<'_> {
             }
             stays
         });
-        let (_, mut wants) = self.from_groups();
+        let (_, mut wants) = self.given_by_groups();
         self.rows.retain(|person, row| {
             let want = wants.remove(person);
             match (row.group_share, want) {
@@ -258,7 +268,7 @@ impl OnTunnel<'_> {
     /// maker manages the tunnel; a raise to ADMIN makes them manage it too, but only while the row it sits on stands.
     /// So it starts with no raise counting and adds them round by round until nothing changes: two people can't keep each
     /// other in through each other's groups.
-    fn from_groups(&self) -> (BTreeSet<i64>, BTreeMap<i64, Want>) {
+    fn given_by_groups(&self) -> (BTreeSet<i64>, BTreeMap<i64, Want>) {
         let candidates: Vec<Candidate> = self.shares.iter().filter_map(|(id, s)| self.candidate(*id, s)).collect();
         let direct = self.rows.iter().filter(|(_, r)| r.group_share.is_none()).map(|(p, r)| ((self.id, *p), r.level_now())).collect();
         let mut held = Held { direct, raised: HashMap::new() };
