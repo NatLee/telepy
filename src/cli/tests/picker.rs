@@ -201,13 +201,14 @@ impl Terminal {
     fn open_in(home: tempfile::TempDir, url: &str, args: &[&str], more: &[(&str, &str)]) -> Self {
         let (mut m, mut s) = (0, 0);
         let mut size = window(80, 24);
-        // 一次開一個：macOS 的 openpty 用 ptsname 的共用緩衝區找自己的另一端，幾個執行緒同時開會拿錯或開不成。
+        // 一次開一個：macOS 的 openpty 用 ptsname 的共用緩衝區找自己的另一端，幾個執行緒同時開會拿錯或開不成。到程式啟動為止：
+        // 設成不繼承之前，別的測試啟動的程式也會拿著這一個，之後就等不到掛斷。
         // One at a time: macOS's openpty finds its other end through ptsname's shared buffer, so threads opening at
-        // once get the wrong one or none.
+        // once get the wrong one or none. Until the program has started: what another test starts before this one is
+        // marked as not inherited would hold it open too, and its hangup never comes.
         static OPENING: Mutex<()> = Mutex::new(());
         let opening = OPENING.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(unsafe { libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) }, 0, "{}", std::io::Error::last_os_error());
-        drop(opening);
         let (master, slave) = unsafe { (File::from_raw_fd(m), OwnedFd::from_raw_fd(s)) };
         // 主控端不能留給子程序：不然它自己握著，永遠等不到掛斷。/ The child must not inherit the master, or it would hold its own terminal open.
         unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
@@ -233,6 +234,7 @@ impl Terminal {
             });
         }
         let child = c.spawn().unwrap();
+        drop(opening);
         let seen = Arc::new(Mutex::new(Vec::new()));
         let (mut from, to) = (master.try_clone().unwrap(), seen.clone());
         let stop = Arc::new(AtomicBool::new(false));

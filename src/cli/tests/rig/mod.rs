@@ -388,7 +388,8 @@ pub fn window(cols: u16, rows: u16) -> libc::winsize {
 impl Terminal {
     pub fn open(mut c: Command, mut size: libc::winsize) -> Terminal {
         let (mut m, mut s) = (0, 0);
-        // 一次開一個：macOS 的 openpty 不能好幾個執行緒同時叫。/ One at a time: macOS's openpty is not safe from several threads at once.
+        // 一次開一個：macOS 的 openpty 不能好幾個執行緒同時叫。到程式啟動為止：設成不繼承之前，別的測試啟動的程式也會拿著這一個，之後就等不到掛斷。
+        // One at a time: macOS's openpty is not safe from several threads at once. Until the program has started: what another test starts before this one is marked as not inherited would hold it open too, and its hangup never comes.
         static OPENING: Mutex<()> = Mutex::new(());
         let opening = OPENING.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(unsafe { libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) }, 0, "{}", std::io::Error::last_os_error());
@@ -396,7 +397,6 @@ impl Terminal {
         for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
             unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
         }
-        drop(opening);
         let end = || Stdio::from(slave.try_clone().unwrap());
         c.stdin(end()).stdout(end()).stderr(end());
         unsafe {
@@ -407,6 +407,7 @@ impl Terminal {
             });
         }
         let child = c.spawn().unwrap();
+        drop(opening);
         let seen = Arc::new(Mutex::new(Vec::new()));
         let (mut from, to) = (master.try_clone().unwrap(), seen.clone());
         std::thread::spawn(move || {
