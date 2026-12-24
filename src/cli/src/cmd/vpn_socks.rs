@@ -454,16 +454,23 @@ static PROBING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// When it can't be told it counts as limited: then everything goes as before, every connection under sshd's rules.
 /// TCP connections the carrier opens do not go through sshd's forwarding and those rules can't reach them; when there
 /// are limits, TCP stays on sshd's forwarding, which honours them.
-pub(super) fn forwarding_limited(socks_port: u16) -> bool {
+/// 要收工了（`stopping`）就不等：Ctrl-C 同時也停掉了 ssh，問不到答案不代表有限制，所以是 `None`。
+/// No waiting once asked to stop (`stopping`): Ctrl-C ended ssh as well, and no answer then says nothing about limits, hence `None`.
+pub(super) fn forwarding_limited(socks_port: u16, stopping: impl Fn() -> bool) -> Option<bool> {
     PROBING.store(true, std::sync::atomic::Ordering::SeqCst);
-    let limited = probe_forwarding(socks_port);
+    let limited = probe_forwarding(socks_port, &stopping);
     // ssh 印那一行比探測結束晚一點：等一下再把開關放掉。/ ssh prints its line a little after the probe ends: wait before letting the switch go.
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    for _ in 0..6 {
+        if stopping() {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     PROBING.store(false, std::sync::atomic::Ordering::SeqCst);
-    limited
+    Some(limited)
 }
 
-fn probe_forwarding(socks_port: u16) -> bool {
+fn probe_forwarding(socks_port: u16, stopping: impl Fn() -> bool) -> bool {
     use std::io::{Read, Write};
     use std::sync::atomic::Ordering;
     let answered = (|| -> Option<bool> {
@@ -481,7 +488,7 @@ fn probe_forwarding(socks_port: u16) -> bool {
         return false;
     }
     let started = std::time::Instant::now();
-    while started.elapsed() < std::time::Duration::from_secs(3) {
+    while started.elapsed() < std::time::Duration::from_secs(3) && !stopping() {
         match FORWARDING.load(Ordering::SeqCst) {
             FORWARDING_OPEN => return false,
             FORWARDING_LIMITED => return true,
@@ -515,6 +522,8 @@ pub(super) fn start_socks(mut cmd: Command, port: u16) -> std::result::Result<st
                     let _ = FORWARDING.compare_exchange(FORWARDING_UNKNOWN, FORWARDING_OPEN, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst);
                 }
                 match vpn::ssh_stderr_line(&line) {
+                    // 收工時 ssh 臨終的話（`Broken pipe`…）不說：是我們要它停的。/ An ssh's last words (`Broken pipe`…) while stopping are not said: it was asked to end.
+                    vpn::SshLine::Keep if vpn_stopping() => {}
                     vpn::SshLine::Keep => ui::over_spinner(|| eoutln!("{}", ui::stamped(&line))),
                     vpn::SshLine::Drop => {}
                     vpn::SshLine::NoForwarding => {
@@ -734,5 +743,21 @@ pub(super) fn wait_engine(helper: &mut std::process::Child) -> Result<i32> {
             return Ok(1);
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stop_ends_the_forwarding_probe_without_a_verdict() {
+        // ssh 被 Ctrl-C 一起停掉的樣子：連得上，馬上斷。/ What an ssh ended by the same Ctrl-C looks like: it connects and drops at once.
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || drop(listener.accept()));
+        let started = std::time::Instant::now();
+        assert_eq!(forwarding_limited(port, || true), None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
     }
 }
