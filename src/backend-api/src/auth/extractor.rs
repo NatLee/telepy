@@ -57,9 +57,14 @@ pub async fn session_from_access_token(state: &AppState, token: &str) -> Result<
         .await?
         .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, json!({"detail": "User not found", "code": "user_not_found"})))?;
     if !user.is_active {
-        return Err(ApiError::new(StatusCode::UNAUTHORIZED, json!({"detail": "User is inactive", "code": "user_inactive"})));
+        return Err(inactive());
     }
     Ok((user, claims.sid))
+}
+
+/// 帳號停用了：這個人的任何請求都是這個回答。/ The account is switched off: what any request of theirs hears.
+pub(crate) fn inactive() -> ApiError {
+    ApiError::new(StatusCode::UNAUTHORIZED, json!({"detail": "User is inactive", "code": "user_inactive"}))
 }
 
 /// 這個請求的 access token 屬於哪個登入 session（「這個瀏覽器」）。只讀 token，不驗證使用者 —— 跟 `AuthUser` 一起用。

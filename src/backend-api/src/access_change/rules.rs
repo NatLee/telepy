@@ -1,6 +1,6 @@
 //! 改存取之前要過的規矩。/ The rules a change of access has to pass.
 //!
-//! 1. 動手的人現在管得了那條通道。/ Whoever does it manages the tunnel now.
+//! 1. 動手的人帳號還在用，而且現在管得了那條通道。/ The account of whoever does it works, and they manage the tunnel now.
 //! 2. 拿走不會讓人變多：自己離開不行，管理的人要明說「改照群組的」。/ Taking away never gives more: leaving is refused,
 //!    and a manager has to say "back to the group".
 //! 3. 「要先確認是你」的通道上有人會變多，就要先確認；CLI、token、app 沒辦法確認，所以不做。群組也算：答應給它的變多了，之後
@@ -29,6 +29,8 @@ pub enum Refusal {
     /// 自己離開之後照群組的反而更多。/ Leaving would give the person more, through their group.
     LeavingGivesMore(Line),
     NotAManager { tunnel: i64 },
+    /// 輪到的時候，動手的人帳號已經停用。/ By their turn, the account of whoever makes the change was off.
+    SwitchedOff,
 }
 
 /// 依序檢查上面三條；None = 可以做。/ Checks the three above in order; None = go ahead.
@@ -39,11 +41,13 @@ pub fn judge(before: &World, after: &World, lines: &[Line], actor: &Actor, chang
         Via::Directory { .. } | Via::Time | Via::Console => return None,
     };
     let me = actor.person.as_ref().map(|(id, _)| *id);
-    // 照鎖拿到之後讀的來看：等的時候被拿掉「管理」、或帳號被停用的人，到這裡就擋下來。
-    // Judged by what was read once it was their turn: someone who lost ADMIN, or whose account was switched off, while
-    // waiting is stopped here.
-    let works = |person: i64| before.people.get(&person).is_some_and(|p| p.active);
-    if let Some(tunnel) = changes.iter().filter_map(|c| managed(before, me, c)).find(|t| !me.is_some_and(|me| works(me) && before.manages(*t, me))) {
+    // 照輪到的時候讀的來看：排隊的時候帳號被停用的人，什麼都不能再改；被拿掉「管理」的人，改不了那條通道。
+    // Judged by what was read once it was their turn: someone whose account was switched off while they waited changes
+    // nothing any more, and someone who lost ADMIN nothing on that tunnel.
+    if !me.is_some_and(|me| before.people.get(&me).is_some_and(|p| p.active)) {
+        return Some(Refusal::SwitchedOff);
+    }
+    if let Some(tunnel) = changes.iter().filter_map(|c| managed(before, me, c)).find(|t| !me.is_some_and(|me| before.manages(*t, me))) {
         return Some(Refusal::NotAManager { tunnel });
     }
     for change in changes {
@@ -207,6 +211,7 @@ pub(crate) mod tests {
             Refusal::SayBackToGroup(_) => "say back to the group",
             Refusal::LeavingGivesMore(_) => "leaving gives more",
             Refusal::NotAManager { .. } => "not a manager",
+            Refusal::SwitchedOff => "switched off",
         }
     }
     fn judged(w: &World, actor: &Actor, change: &Change, back_to_group: bool) -> Option<&'static str> {
@@ -347,12 +352,21 @@ pub(crate) mod tests {
         for (what, who, change, want) in cases {
             assert_eq!(judged(&w, &web(who), &change, false), want, "{what}");
         }
-        // 排隊的時候帳號被停用了。/ Their account was switched off while they waited.
-        for who in [ROOT, CAROL] {
-            let mut w = busy();
-            assert_eq!(judged(&w, &web(who), &to(BOB, Edit), false), None, "{who}");
-            w.people.get_mut(&who).unwrap().active = false;
-            assert_eq!(judged(&w, &web(who), &to(BOB, Edit), false), Some("not a manager"), "{who}, switched off");
+    }
+
+    #[test]
+    fn someone_switched_off_while_they_waited_changes_nothing_at_all() {
+        // 不分改的是通道、群組還是帳號；讀到的時候已經沒有這個人也一樣。沒有人動手的照做。
+        // Whether it is about a tunnel, a group or an account; the same when the person is not there any more by then.
+        // What nobody's hand is behind goes ahead.
+        let (mut off, mut gone) = (busy(), busy());
+        off.people.get_mut(&ALICE).unwrap().active = false;
+        gone.people.remove(&ALICE);
+        for (what, change) in changes_that_give().into_iter().chain(changes_that_take()) {
+            for (way, actor) in every_way_in() {
+                let want = actor.person.is_some().then_some("switched off");
+                assert_eq!([&off, &gone].map(|w| judged(w, &actor, &change, true)), [want; 2], "{what} from {way}");
+            }
         }
     }
 

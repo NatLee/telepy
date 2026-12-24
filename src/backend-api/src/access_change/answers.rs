@@ -215,6 +215,7 @@ pub(super) fn refusal(no: &Refusal, before: &World, after: &World, link: &dyn Fn
             coded(StatusCode::FORBIDDEN, "step_up_refused", msg, vec![("link", json!(link))])
         }
         Refusal::NotAManager { .. } => ApiError::forbidden("You do not have permission to manage sharing for this tunnel"),
+        Refusal::SwitchedOff => crate::auth::extractor::inactive(),
         Refusal::SayBackToGroup(line) | Refusal::LeavingGivesMore(line) => {
             let look = moment(before, after, line.tunnel, line.person);
             let g = look.as_ref().and_then(|look| given(&look.then, line.tunnel, line.person));

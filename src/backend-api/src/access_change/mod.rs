@@ -86,6 +86,14 @@ impl Ask {
     pub fn new(actor: Actor, changes: Vec<Change>) -> Ask {
         Ask { actor, changes, back_to_group: false, keep_tokens: Vec::new(), told: BTreeSet::new() }
     }
+
+    /// 要讀的：改動碰得到的，加上動手的人（輪到的時候帳號還在不在用）。
+    /// What to read: what the changes can reach, and whoever makes them (whether their account still works by their turn).
+    fn scope(&self) -> Scope {
+        let mut scope = Scope::of(&self.changes);
+        scope.people.extend(self.actor.person.iter().map(|(id, _)| *id));
+        scope
+    }
 }
 
 /// 改好了：前後的樣子，和誰從什麼變成什麼。/ It is done: how things stood and stand, and who went from what to what.
@@ -119,7 +127,7 @@ pub async fn run(state: &AppState, ask: Ask) -> Result<Done, Stopped> {
 
 async fn make(state: &AppState, ask: Ask) -> Result<Done, Stopped> {
     let turn = state.access.turn.lock().await;
-    let (before, _) = current(state, &Scope::of(&ask.changes)).await?;
+    let (before, _) = current(state, &ask.scope()).await?;
     let after = before.apply(&ask.changes)?;
     allowed(state, &ask, &before, &after)?;
     // 要在寫之前：寫完到留下之間，別處的清理可能就把它們撤銷了。/ Before the write: between it and this, a clean-up elsewhere could revoke them.
@@ -140,7 +148,7 @@ pub const NEWCOMER: i64 = 0;
 
 /// 做到檢查為止，什麼都不寫：會改到誰。/ As far as the rules, writing nothing: who it would reach.
 pub async fn check(state: &AppState, ask: &Ask) -> Result<Vec<Line>, Stopped> {
-    let mut stored = access_world::load(&state.db, &Scope::of(&ask.changes)).await?;
+    let mut stored = access_world::load(&state.db, &ask.scope()).await?;
     stored.people.insert(NEWCOMER, Person { name: "the new account".to_string(), active: true });
     let (before, after) = turned(&stored, &ask.changes)?;
     allowed(state, ask, &before, &after)

@@ -92,7 +92,9 @@ pub fn live(alias: &str) -> String {
     format!("({alias}expires_at IS NULL OR {alias}expires_at > strftime('%Y-%m-%d %H:%M:%f', 'now'))")
 }
 
-/// 現在還算數的分享（到期的不算）：所有權限判斷用這個。/ The share while it counts (not run out): what access checks read.
+/// 還沒到期的那一列。清單和開新連線的那道門讀它；要問一個人在一條通道上現在有什麼，用 `permissions`（見 [`live`]）。
+/// The row while it has not run out: what lists and the door of a new connection read. For what one person holds on one
+/// tunnel now, ask `permissions` (see [`live`]).
 pub async fn get_live(db: &Db, tunnel_id: i64, user_id: i64) -> sqlx::Result<Option<Sharing>> {
     sqlx::query_as(&format!("SELECT {S_COLS} FROM {S} WHERE tunnel_id = ? AND shared_with_id = ? AND {A_PERSON} AND {}", live("")))
         .bind(tunnel_id)
@@ -101,8 +103,9 @@ pub async fn get_live(db: &Db, tunnel_id: i64, user_id: i64) -> sqlx::Result<Opt
         .await
 }
 
-/// 分享那一列，到期了但還沒被收掉的也算（管理用；權限判斷請用 [`get_live`]）。
-/// The share row, including one that has run out and is not reaped yet (for managing it; access checks use [`get_live`]).
+/// 分享那一列，到期了但還沒收掉的也算：管理它的地方用，還有 `permissions`（到期了就改問模型）。
+/// The share row, including one that has run out and is not settled yet: for managing it, and for `permissions`, which asks
+/// the model once it has run out.
 pub async fn get(db: &Db, tunnel_id: i64, user_id: i64) -> sqlx::Result<Option<Sharing>> {
     sqlx::query_as(&format!("SELECT {S_COLS} FROM {S} WHERE tunnel_id = ? AND shared_with_id = ? AND {A_PERSON}"))
         .bind(tunnel_id)

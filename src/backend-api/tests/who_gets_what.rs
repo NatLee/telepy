@@ -248,6 +248,30 @@ async fn a_manager_who_lost_the_tunnel_while_waiting_changes_nothing() {
 }
 
 #[tokio::test]
+async fn an_administrator_switched_off_while_waiting_changes_nothing() {
+    let Some(s) = Scene::start().await else { return };
+    let (admin, ops) = (s.admin(), s.group("ops", &[&s.bob]).await);
+    let members = async || sqlx::query_scalar::<_, i64>("SELECT user_id FROM telepy_user_group_member WHERE group_id = ? ORDER BY user_id").bind(ops).fetch_all(&s.lab.app.state.db.read).await.unwrap();
+    let add = |who: &LabUser| (Method::POST, format!("/api/access/share-groups/{ops}/members"), json!({ "add": [who.id] }));
+
+    // 不在群組裡的管理員照樣改得了它。/ An administrator who is not in a group can still change it.
+    let r = s.send(&admin.token, None, add(&s.carol)).await;
+    assert!(r.status.is_success(), "{}", r.text);
+    assert_eq!(members().await, [s.bob.id, s.carol.id]);
+
+    // 排在別人後面，輪到的時候帳號已經停用。/ Queued behind someone else; by their turn the account is off.
+    let held = s.lab.app.state.access.hold().await;
+    let waiting = s.send(&admin.token, None, add(&s.alice));
+    tokio::pin!(waiting);
+    assert!(tokio::time::timeout(Duration::from_millis(500), &mut waiting).await.is_err(), "it is not its turn yet");
+    sqlx::query("UPDATE auth_user SET is_active = 0 WHERE id = ?").bind(admin.id).execute(&s.lab.app.state.db.write).await.unwrap();
+    drop(held);
+    let r = wait::within("the administrator's turn", wait::LIMIT, waiting).await;
+    assert_eq!((r.status, &r.json), (StatusCode::UNAUTHORIZED, &json!({ "detail": "User is inactive", "code": "user_inactive" })), "as any request of theirs hears by now");
+    assert_eq!(members().await, [s.bob.id, s.carol.id]);
+}
+
+#[tokio::test]
 async fn two_managers_at_once_leave_one_answer() {
     let Some(s) = Scene::start().await else { return };
     s.change(&s.alice, s.share(&s.alice, &s.bob, Admin, &[])).await.unwrap();
