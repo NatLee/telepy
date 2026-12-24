@@ -150,38 +150,6 @@ fn status_lists_the_public_and_lan_addresses_and_since_when() {
 }
 
 #[test]
-fn rsync_keeps_its_options_and_points_the_remote_side_at_the_generated_alias() {
-    let words = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
-    let args = words("-avz --progress --exclude node_modules:x -f - *.log ./site box@pi:~/site");
-    let (tgt, remotes) = rsync_remotes(&args).unwrap();
-    assert_eq!(tgt, "box@pi");
-    assert_eq!(remotes, [(8, "~/site".to_string())], "values of --exclude and -f are not paths");
-    let argv = rsync_argv(&args, &remotes, std::path::Path::new("/h/.ssh/telepy/box.conf"), "box", &words("-o BatchMode=yes"));
-    assert_eq!(argv[..2], ["-e".to_string(), "ssh -F /h/.ssh/telepy/box.conf -o BatchMode=yes".to_string()]);
-    assert_eq!(argv[2..], words("-avz --progress --exclude node_modules:x -f - *.log ./site box:~/site")[..]);
-    // 下載、好幾個來源、`--` 之後的路徑。/ A download, several sources, paths after `--`.
-    let (_, r) = rsync_remotes(&words("-a box:/var/log/a box:/var/log/b ./logs")).unwrap();
-    assert_eq!(r.len(), 2);
-    let (_, r) = rsync_remotes(&words("-a -- -odd-name box:dst/")).unwrap();
-    assert_eq!(r, [(3, "dst/".to_string())]);
-    // 空白的路徑照 rsync 的 -e 規則加單引號。/ A path with a space, quoted the way rsync's -e reads it.
-    let argv = rsync_argv(&words("a box:b"), &[(1, "b".into())], std::path::Path::new("/Users/J Doe/c'f.conf"), "box", &[]);
-    assert_eq!(argv[1], "ssh -F '/Users/J Doe/c''f.conf'");
-}
-
-#[test]
-fn rsync_refuses_what_would_bypass_telepy() {
-    let refused = |s: &str| rsync_remotes(&s.split(' ').map(String::from).collect::<Vec<_>>()).unwrap_err().to_string();
-    assert!(refused("-a -e ssh ./x box:y").contains("sets rsync's -e itself"));
-    assert!(refused("-ave ssh ./x box:y").contains("sets rsync's -e itself"));
-    assert!(refused("--rsh=ssh ./x box:y").contains("sets rsync's -e itself"));
-    assert!(refused("./x box::module").contains("daemon module"));
-    assert!(refused("./x rsync://box/m").contains("daemon address"));
-    assert!(refused("-a ./x ./y").contains("remote side"));
-    assert!(refused("box:a nas:b").contains("same tunnel"));
-}
-
-#[test]
 fn ssh_passes_every_kind_of_forward_on() {
     let c = Cli::try_parse_from(["telepy", "ssh", "box@pi", "-N", "-L", "8080:localhost:80", "-L", "15432:localhost:5432", "-R", "9000:localhost:3000", "-D", "1080"]).unwrap();
     let Cmd::Ssh(a) = c.command else { panic!("not ssh") };

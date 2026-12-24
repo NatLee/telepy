@@ -2481,21 +2481,12 @@
           "command": true
         },
         {
-          "text": "-avz",
+          "text": "-az",
           "space": true,
           "label": {
             "en": "keep attributes, compress",
             "zh-TW": "保留屬性、壓縮傳輸",
             "ja": "属性を保ち、圧縮して送る"
-          }
-        },
-        {
-          "text": "--progress",
-          "space": true,
-          "label": {
-            "en": "show each file",
-            "zh-TW": "顯示每個檔的進度",
-            "ja": "ファイルごとの進み具合を表示"
           }
         },
         {

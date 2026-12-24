@@ -111,7 +111,7 @@ telepy ssh box --ssh-opt "-o ServerAliveInterval=30"   # any other ssh option (r
 telepy scp ./build.tar.gz box@pi:/tmp/
 telepy scp -r box@pi:/var/log/app ./logs
 telepy sftp box@pi
-telepy rsync -avz --progress ./site box@pi:~/site   # rsync's own options; telepy's (--identity, --ssh-opt, --via) go first
+telepy rsync -az ./site box@pi:~/   # rsync's own options; telepy's (--identity, --ssh-opt, --via) go first
 ```
 
 These run your system's OpenSSH and log in with **your personal SSH key**, through Telepy's gateway and the tunnel. It is the same path the web's **SSH config** dialog sets up.
@@ -130,14 +130,14 @@ Then it starts OpenSSH with `-F`. Your own `~/.ssh/config` stays untouched.
 On a terminal, `telepy scp` shows one progress for the whole copy instead of a line per file:
 
 ```
-⠹ project  ━━━━━━━━━━━━━─────────────   51%  44.6 MB / 87.3 MB · 30.7 MB/s · 1.4 s left
+⠹ scp  project  ━━━━━━━━━━━━━─────────────   51%  44.6 MB / 87.3 MB · 30.7 MB/s · 1.4 s left
   32 / 128 files · src/assets/note-019.md
 ```
 
 and leaves one line behind, however many files there were:
 
 ```
-✓ project → box:~/project (128 files, 87.3 MB in 2.9 s)
+✓ scp  project → box:~/project (128 files, 87.3 MB in 2.9 s)
 ```
 
 - **Signing in is still your system's ssh**, so passwords, passphrases and host keys are asked for as always. telepy does the copying after that.
@@ -145,6 +145,25 @@ and leaves one line behind, however many files there were:
 - **One bad file doesn't stop the rest.** What could not be copied is listed with the reason, and the exit code is 1.
 
 Your system's `scp` still does the copying, exactly as before, when nobody would see the progress or it could not be drawn: into a pipe or a file, with `--plain`, on a terminal that takes no cursor codes or isn't in UTF-8, or with an option only `scp` has (`--ssh-opt -p`, `--ssh-opt "-l 800"`). A device without SFTP gets `scp`'s older protocol; telepy tells you when that happens.
+
+### Syncing with telepy rsync
+
+`telepy rsync` leaves the copying to your system's rsync and, on a terminal, draws what rsync reports the way `telepy scp` does:
+
+```
+⠼ rsync  site  ━━━━━━━━━━━━━━━━━━━─────────────────   54%  46.5 MB · 30.2 MB/s · 1.3 s left
+  116 / 130 checked, 114 copied · site/assets/page-072.png
+```
+
+```
+✓ rsync  ./site → box:~/ (128 files, 85.1 MB in 2.9 s)
+```
+
+When everything was up to date already, that line says that nothing had to be copied.
+
+- **What the percent counts.** The size copied, out of everything. When it turns out that most files haven't changed, it counts the files checked instead, because "0% of 40 GB" says little about a sync with three files to send. The rsync that comes with macOS, and any before 3.1, only report one file at a time; with those the percent goes by files.
+- **Ctrl+C goes to rsync**, which cleans up after itself as always. Run the same command again and it goes on from there. The exit code is rsync's, always.
+- **If you'd rather have rsync's own output, ask for it.** With `--progress`, `-P`, `--info`, `-n` or `-q`, into a pipe or a file, or with `--plain`, you see exactly what rsync prints. `-v` still lists the names, above the progress.
 
 ### Your SSH key
 
@@ -286,6 +305,8 @@ telepy cp box/admin@nas:/srv/backup/db.tgz .   # a machine behind the device
 When the device side is a folder, or a link to one (`/tmp` on a Mac), the file goes into it under its own name.
 
 A download is written straight to disk (a device folder arrives as one zip), into a temporary file next to the target that takes its name once everything has arrived. If the network drops or you press Ctrl+C, the file you already had is still there. (If that folder doesn't let you add files, or the file belongs to someone else, it is written into directly.) An upload goes in 8 MiB parts, so a proxy in front of Telepy with a request size limit (Cloudflare allows 100 MB) doesn't stop a big file, and a part that drops is sent again. Ctrl+C removes the unfinished upload from the device.
+
+On a terminal a copy shows its progress, and says `cp` in front of it. A folder is zipped while it is on its way, so nobody knows how large the zip will be; the percent goes by how much of the folder Telepy has read, and the size next to it is what has arrived.
 
 ### Sessions, recordings and snippets
 

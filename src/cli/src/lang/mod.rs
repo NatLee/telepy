@@ -195,6 +195,7 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("menus", include_str!("../../locales/menus.json")),
     ("nouns", include_str!("../../locales/nouns.json")),
     ("scp", include_str!("../../locales/scp.json")),
+    ("rsync", include_str!("../../locales/rsync.json")),
 ];
 
 #[derive(serde::Deserialize)]

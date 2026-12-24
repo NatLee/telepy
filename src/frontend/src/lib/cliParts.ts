@@ -159,7 +159,7 @@ export const CLI_PARTS: Readonly<Record<string, CommandSpec>> = {
     cp: { is: "cli.part.cp", args: ["cli.part.from", "cli.part.to"] },
     scp: { is: "cli.part.scp", args: ["cli.part.from", "cli.part.to"], flags: { "-r": { label: "cli.part.recursive" } } },
     sftp: { is: "cli.part.sftp", args: [target] },
-    rsync: { is: "cli.part.rsync", args: ["cli.part.from", "cli.part.to"], flags: { "-avz": { label: "cli.part.rsyncAvz" }, "--progress": { label: "cli.part.rsyncProgress" } } },
+    rsync: { is: "cli.part.rsync", args: ["cli.part.from", "cli.part.to"], flags: { "-az": { label: "cli.part.rsyncAz" } } },
     forward: {
         is: "sheet.part.telepyForward",
         args: [target, "sheet.part.telepyTo"],

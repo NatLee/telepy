@@ -527,6 +527,7 @@ mod tests {
             ("POST", "/api/ai/sessions/ais_x/exec", rule("ssh:exec", Handler)),
             ("GET", "/api/recordings/3/cast", rule("ssh:exec", Handler)),
             ("GET", "/api/sftp/download/4/root", rule("ssh:files", Path(4))),
+            ("GET", "/api/sftp/download-progress/4/k3y", rule("ssh:files", Path(4))),
             ("POST", "/api/reverse/server/4/lan/hosts/9/files", rule("ssh:files", Path(4))),
             ("DELETE", "/api/reverse/server/4/lan/files/~abc", rule("ssh:files", Path(4))),
             ("GET", "/api/sftp/list/4/~abc", rule("ssh:files", Path(4))),

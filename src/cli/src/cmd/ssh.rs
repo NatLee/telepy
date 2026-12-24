@@ -400,11 +400,14 @@ pub(crate) fn scp(api: &Api, a: &ScpArgs) -> Result<i32> {
     hand_over(cmd)
 }
 
-/// 有人在看，那個終端機畫得出來（兩條輸出都接著它、吃控制碼、是 UTF-8），`--ssh-opt` 的意思 `ssh` 跟 `scp` 一樣，`ssh` 也問得到密碼。
-/// Somebody is watching, on a terminal that can show it (both outputs go to it, it takes control codes, it is UTF-8), `--ssh-opt` means the same to `ssh` and `scp`, and `ssh` can ask for a password.
+/// 有人在看，那個終端機也畫得出來：兩條輸出都接著它、吃控制碼、是 UTF-8。/ Somebody is watching, on a terminal that can show it: both outputs go to it, it takes control codes, it is UTF-8.
+fn shows_progress() -> bool {
+    ui::human_err() && std::io::stdout().is_terminal() && std::io::stderr().is_terminal() && color::escapes(color::Stream::Err) && !crate::lang::Terminal::here().other_charset()
+}
+
+/// 再加上：`--ssh-opt` 的意思 `ssh` 跟 `scp` 一樣，`ssh` 也問得到密碼。/ And besides: `--ssh-opt` means the same to `ssh` and `scp`, and `ssh` can ask for a password.
 fn scp_shows_progress(extra: &[String]) -> bool {
-    let shows = std::io::stdout().is_terminal() && std::io::stderr().is_terminal() && color::escapes(color::Stream::Err) && !crate::lang::Terminal::here().other_charset();
-    ui::human_err() && shows && route::same_for_both(extra) && xfer::link::may_ask()
+    shows_progress() && route::same_for_both(extra) && xfer::link::may_ask()
 }
 
 /// 系統的 ssh，登入後打開裝置的 SFTP。前面那幾個是系統的 `scp` 自己也會加的：不轉發 agent、不開轉發、不要 tty；再加上不當
@@ -434,100 +437,20 @@ fn without_sftp<'a>(mut paths: impl Iterator<Item = &'a str>) -> Result<()> {
     Ok(())
 }
 
-/// rsync 的選項裡另外吃一個值的（`--exclude node_modules`、`-f '- *.log'`）：那個值不是路徑，不能當成遠端那一側。
-/// 寫成 `--exclude=x` 的本來就是一個字。/ rsync options taking their value as the next word; that word is no path.
-const RSYNC_VALUE_OPTS: &[&str] = &[
-    "--exclude", "--include", "--filter", "--exclude-from", "--include-from", "--files-from", "--rsync-path", "--chmod", "--chown",
-    "--log-file", "--log-file-format", "--temp-dir", "--compare-dest", "--copy-dest", "--link-dest", "--partial-dir", "--backup-dir",
-    "--suffix", "--max-size", "--min-size", "--max-delete", "--timeout", "--contimeout", "--block-size", "--port", "--remote-option",
-    "--usermap", "--groupmap", "--out-format", "--bwlimit", "--modify-window", "--info", "--debug", "--skip-compress",
-    "--compress-choice", "--zc", "--compress-level", "--checksum-choice", "--cc", "--sockopts", "--outbuf", "--iconv",
-    "--password-file", "--write-batch", "--only-write-batch", "--read-batch", "--protocol", "--address", "--max-alloc", "--copy-as",
-];
-/// 短選項裡吃值的（放在一串短選項最後時，下一個字是它的值）。/ Short options taking a value (the next word, when last in a cluster).
-const RSYNC_VALUE_SHORTS: &[char] = &['f', 'T', 'B', 'M'];
-
-/// rsync 的 `-e` 解析：空白分開，單引號保留空白，裡面的單引號寫兩次。/ rsync's `-e` parsing: spaces split, single quotes keep them.
-fn rsync_quote(word: &str) -> String {
-    if !word.is_empty() && !word.contains(|c: char| c.is_whitespace() || c == '\'' || c == '"') {
-        return word.to_string();
-    }
-    format!("'{}'", word.replace('\'', "''"))
-}
-
-/// `telepy rsync` 的參數：檢查並找出遠端那一側（全部要在同一條隧道與帳號），回傳 (目標, 每個遠端參數的位置與路徑)。
-/// `-e` 由 Telepy 給（使用者給的要拒絕），`host::module` 與 `rsync://` 是 rsync daemon 不是 ssh，也拒絕。
-/// telepy rsync's arguments: checked, with the remote side found (all on one tunnel and account) → (target, the
-/// position and path of each remote argument). Telepy supplies `-e` (a user's is refused); `host::module` and
-/// `rsync://` are the rsync daemon, not ssh, and are refused too.
-pub fn rsync_remotes(args: &[String]) -> Result<(String, Vec<(usize, String)>)> {
-    let mut remotes: Vec<(usize, String, String)> = Vec::new();
-    let mut value_next = false;
-    let mut after_dashes = false;
-    for (i, a) in args.iter().enumerate() {
-        if value_next {
-            value_next = false;
-            continue;
-        }
-        if !after_dashes && a == "--" {
-            after_dashes = true;
-            continue;
-        }
-        if !after_dashes && a.starts_with("--") {
-            let name = a.split('=').next().unwrap_or(a);
-            if name == "--rsh" {
-                bail!(ts!("telepy rsync sets rsync's -e itself (its ssh through Telepy); put extra ssh options in --ssh-opt before rsync's options."));
-            }
-            value_next = !a.contains('=') && RSYNC_VALUE_OPTS.contains(&name);
-            continue;
-        }
-        if let Some(shorts) = a.strip_prefix('-').filter(|s| !after_dashes && !s.is_empty()) {
-            if shorts.contains('e') {
-                bail!(ts!("telepy rsync sets rsync's -e itself (its ssh through Telepy); put extra ssh options in --ssh-opt before rsync's options."));
-            }
-            value_next = shorts.ends_with(RSYNC_VALUE_SHORTS);
-            continue;
-        }
-        if a.starts_with("rsync://") {
-            bail!(tr!("{a} is an rsync daemon address; telepy rsync goes over ssh: write <tunnel>[@account]:<path>."));
-        }
-        if let Some((t, path)) = target::parse_remote(a) {
-            if path.starts_with(':') {
-                bail!(tr!("{a} is an rsync daemon module; telepy rsync goes over ssh: write <tunnel>[@account]:<path>."));
-            }
-            remotes.push((i, t, path));
-        }
-    }
-    let Some((_, tgt, _)) = remotes.first() else { bail!(ts!("Write the remote side as <tunnel>[@account]:<path>.")) };
-    let tgt = tgt.clone();
-    if remotes.iter().any(|(_, t, _)| *t != tgt) {
-        bail!(ts!("All remote paths must be on the same tunnel and account."));
-    }
-    Ok((tgt, remotes.into_iter().map(|(i, _, p)| (i, p)).collect()))
-}
-
-/// rsync 的完整參數：先 `-e '<ssh 與產生的 config>'`，再照原樣，遠端那一側換成產生的別名。
-/// rsync's whole argument list: `-e '<ssh with the generated config>'` first, then as given, the remote side
-/// rewritten to the generated alias.
-pub fn rsync_argv(args: &[String], remotes: &[(usize, String)], file: &std::path::Path, alias: &str, extra_ssh: &[String]) -> Vec<String> {
-    let mut rsh = vec!["ssh".to_string(), "-F".to_string(), rsync_quote(&file.to_string_lossy())];
-    rsh.extend(extra_ssh.iter().map(|w| rsync_quote(w)));
-    let mut out = vec!["-e".to_string(), rsh.join(" ")];
-    for (i, a) in args.iter().enumerate() {
-        match remotes.iter().find(|(j, _)| *j == i) {
-            Some((_, path)) => out.push(format!("{alias}:{path}")),
-            None => out.push(a.clone()),
-        }
-    }
-    out
-}
-
 pub(crate) fn rsync(api: &Api, a: &RsyncArgs) -> Result<i32> {
-    let (tgt, remotes) = rsync_remotes(&a.args)?;
+    let (tgt, remotes) = rsync::remotes(&a.args)?;
     let opts = SshOpts { identity: a.identity.clone(), ssh_opt: a.ssh_opt.clone(), via: a.via.clone(), fallback: a.fallback.clone(), no_check: a.no_check };
     let (file, alias) = prepare_ssh(api, &Device::typed(&dashboard(api)?.tunnels, &tgt)?, &opts)?;
+    let argv = rsync::argv(&a.args, &remotes, &file, &alias, &extra_opts(&opts));
+    // 在終端機上、沒有要自己看 rsync 的進度：讀它說的數字，畫一個總進度。其他的照舊直接變成 rsync。
+    // On a terminal, without rsync's own progress asked for: its numbers are read and one overall progress is drawn. Everything else becomes rsync as before.
+    if let Some(asked) = rsync::asked(&a.args).filter(|_| cfg!(unix) && shows_progress() && ui::in_front()) {
+        if let Some(kind) = rsync::installed() {
+            return rsync::run(kind, asked, &argv);
+        }
+    }
     let mut cmd = Command::new("rsync");
-    cmd.args(rsync_argv(&a.args, &remotes, &file, &alias, &extra_opts(&opts)));
+    cmd.args(argv);
     hand_over_to(cmd, Tool::Rsync)
 }
 

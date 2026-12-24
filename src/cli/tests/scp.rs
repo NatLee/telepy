@@ -5,482 +5,18 @@
 //! does the same thing again, and both must leave the same files.
 #![cfg(unix)]
 
-use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::net::TcpListener;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
-use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::os::unix::fs::symlink;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use serde_json::json;
+mod rig;
+use rig::*;
 
-/// 系統的 sftp-server；沒有就測不了。/ The system's sftp-server; without one there is nothing to test against.
-fn sftp_server() -> &'static str {
-    ["/usr/libexec/sftp-server", "/usr/lib/openssh/sftp-server", "/usr/libexec/openssh/sftp-server", "/usr/lib/ssh/sftp-server"].into_iter().find(|p| Path::new(p).exists()).expect("no sftp-server on this computer")
-}
-
-/// 替身 `ssh`。`MODE`：空的 = 照常；`ask` = 先在終端機問密碼；`nosftp` = 裝置沒有 SFTP（但收得到指令）；`refused` = 登不進去；`old` = 沒有新擴充功能的 SFTP；
-/// `short` = 一次最多給 100000 個位元組的 SFTP（說的卻比較多，Windows 的就是這樣），每次被要多少記在 `asked`；
-/// `stall` = 收了 `AFTER` 個位元組之後停住，等 `go` 這個檔案出現才繼續（`gone` 出現就斷線）。
-/// The stand-in `ssh`. `MODE`: empty = as usual; `ask` = asks for a password on the terminal first; `nosftp` = the device has no SFTP (but takes commands);
-/// `refused` = no way in; `old` = an SFTP server without the newer extensions; `short` = one that gives at most 100000 bytes at a time (while claiming more, as Windows' does), with how much it was asked for in `asked`; `stall` = stops after `AFTER` bytes and goes on once the file `go` is there (or drops the connection when `gone` is); told to end, it complains as the real one does when its ProxyCommand went first.
-const SSH: &str = r#"#!/bin/sh
-echo "$*" >> "$RIG/log"
-cd "$RIG/dev" || exit 255
-umask 022
-for last; do :; done
-case "$MODE" in
-old) exec SFTP -P posix-rename,statvfs,limits,expand-path ;;
-refused) echo "pi@box: Permission denied (publickey)." >&2; exit 255 ;;
-nosftp) if [ "$last" = sftp ]; then echo "subsystem request failed on channel 0" >&2; exit 255; fi; exec sh -c "$last" ;;
-ask)
-  stty -echo < /dev/tty
-  trap 'stty echo < /dev/tty; trap - INT; kill -INT $$' INT
-  trap 'stty echo < /dev/tty; exit 255' TERM
-  printf "pi@box's password: " > /dev/tty
-  read -r word < /dev/tty
-  stty echo < /dev/tty
-  trap - INT TERM
-  echo > /dev/tty
-  echo "said $word" >> "$RIG/log"
-  [ "$word" = wrong ] && { echo "Permission denied, please try again." >&2; exit 255; } ;;
-short)
-  perl -e 'while (read(STDIN, $h, 4) == 4) {
-      $n = unpack "N", $h; read(STDIN, $b, $n) == $n or exit;
-      if (ord($b) == 5) {
-        $len = unpack "N", substr($b, -4);
-        open F, ">>$ENV{RIG}/asked"; print F "$len\n"; close F;
-        substr($b, -4) = pack "N", 100000 if $len > 100000;
-      }
-      syswrite STDOUT, $h . $b;
-    }' | SFTP
-  exit ;;
-stall)
-  trap 'echo "client_loop: send disconnect: Broken pipe" >&2; exit 255' TERM
-  perl -e '$n = $ENV{AFTER}; $at = $ENV{RIG};
-    while (1) {
-      if ($n <= 0 && !$gone_on) {
-        open F, ">$at/reached";
-        until (-e "$at/go") { kill(9, getppid), exit if -e "$at/gone"; select undef, undef, undef, 0.02 }
-        $gone_on = 1;
-      }
-      $r = sysread STDIN, $b, ($gone_on || $n > 65536 ? 65536 : $n) or exit;
-      $n -= $r; $o = 0;
-      $o += (syswrite(STDOUT, $b, $r - $o, $o) || exit) while $o < $r;
-    }' | SFTP
-  exit ;;
-esac
-exec SFTP
-"#;
-
-/// 一個很小的 shell，用在 [`SSH`] 外面：telepy 被 Ctrl+Z 停住之後拿回終端機、印提示，再照 `THEN` 做：`bg`、`fg`（先 `bg`，等 `front` 出現）、`kill`。
-/// A tiny shell around telepy: once Ctrl+Z stopped it, the terminal is taken back, a prompt printed, and then what `THEN` says: `bg`, `fg` (`bg` first, until `front` is there) or `kill`.
-const SHELL: &str = r#"
-use POSIX ":sys_wait_h";
-$SIG{TTOU} = "IGNORE";
-$mode = `stty -g`;
-unless ($pid = fork) { POSIX::setpgid(0, 0); POSIX::tcsetpgrp(2, $$); $SIG{TTOU} = "DEFAULT"; exec @ARGV }
-waitpid $pid, WUNTRACED;
-POSIX::tcsetpgrp(2, getpgrp);
-system "stty $mode";
-syswrite STDERR, "\r\nprompt> ";
-kill "TERM", $pid if $ENV{THEN} eq "kill";
-kill "CONT", -$pid;
-if ($ENV{THEN} eq "fg") {
-  select undef, undef, undef, 0.02 until -e "$ENV{RIG}/front";
-  syswrite STDERR, "\r\n";
-  POSIX::tcsetpgrp(2, $pid);
-}
-waitpid $pid, 0;
-$code = $? & 127 ? 128 + ($? & 127) : $? >> 8;
-$whose = POSIX::tcgetpgrp(2) == getpgrp ? "the shell's" : "not the shell's";
-POSIX::tcsetpgrp(2, getpgrp);
-print "\r\nin front: $whose\r\nleft: ", join(" ", split /\n/, `stty -a`), "\n";
-exit $code;
-"#;
-
-/// 一個假的 Telepy：一條通道 `box`、帳號 `pi`。/ A fake Telepy: one tunnel `box`, account `pi`.
-fn telepy_server() -> &'static str {
-    static URL: OnceLock<String> = OnceLock::new();
-    URL.get_or_init(|| {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                std::thread::spawn(move || {
-                    let (mut stream, mut seen, mut buf) = (stream, Vec::new(), [0u8; 2048]);
-                    while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
-                        match stream.read(&mut buf) {
-                            Ok(n @ 1..) => seen.extend_from_slice(&buf[..n]),
-                            _ => return,
-                        }
-                    }
-                    let path = String::from_utf8_lossy(&seen).split_whitespace().nth(1).unwrap_or("").to_string();
-                    let body = if path.starts_with("/api/reverse/server/dashboard") {
-                        json!({ "tunnels": [{ "id": 1, "host_friendly_name": "box", "health": "online", "reverse_port": 7001, "is_owner": true, "labels": [] }], "latency": {} })
-                    } else if path.ends_with("/usernames") {
-                        json!({ "usernames": [{ "id": 3, "username": "pi" }], "default_username_id": 3 })
-                    } else {
-                        json!({ "known_hosts": "", "server": { "alias": "telepy-ssh" }, "hosts": [{ "alias": "box-pi" }],
-                            "config": "Host telepy-ssh\n    HostName 127.0.0.1\n    User telepy\nHost box-pi\n    HostName box\n    User pi\n    ProxyCommand ssh -W %h:%p telepy-ssh\n" })
-                    }
-                    .to_string();
-                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-                });
-            }
-        });
-        url
-    })
-}
-
-/// `here` = 這台電腦、`dev` = 裝置的家目錄。/ `here` = this computer, `dev` = the device's home.
-struct Rig {
-    dir: tempfile::TempDir,
-}
-
-impl Rig {
-    fn new() -> Rig {
-        let dir = tempfile::tempdir().unwrap();
-        for d in ["here", "dev", "bin", "home"] {
-            std::fs::create_dir(dir.path().join(d)).unwrap();
-        }
-        let ssh = dir.path().join("bin/ssh");
-        std::fs::write(&ssh, SSH.replace("SFTP", sftp_server())).unwrap();
-        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
-        Rig { dir }
-    }
-
-    fn at(&self, path: &str) -> PathBuf {
-        self.dir.path().join(path)
-    }
-
-    fn read(&self, path: &str) -> String {
-        std::fs::read_to_string(self.at(path)).unwrap_or_else(|e| format!("({e})"))
-    }
-
-    fn log(&self) -> String {
-        self.read("log")
-    }
-
-    /// 等某個檔案出現。/ Wait for a file to appear.
-    fn wait_for(&self, path: &str) {
-        let end = Instant::now() + Duration::from_secs(20);
-        while !self.at(path).exists() {
-            assert!(Instant::now() < end, "{path} never appeared");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    fn env(&self, c: &mut Command) {
-        let path = format!("{}:{}", self.at("bin").display(), std::env::var("PATH").unwrap());
-        c.current_dir(self.at("here")).env("PATH", path).env("RIG", self.dir.path()).env("HOME", self.at("home"));
-        c.env("TELEPY_CONFIG_DIR", self.at("home/config")).env("TELEPY_SSH_DIR", self.at("home/ssh")).env("TELEPY_NO_KEYRING", "1").env("TELEPY_NO_UPDATE_CHECK", "1");
-        c.env("TELEPY_URL", telepy_server()).env("TELEPY_TOKEN", "tpt_test").env("TERM", "xterm-256color").env("TELEPY_LANG", "en");
-        for k in ["CI", "NO_COLOR", "TELEPY_PLAIN", "TELEPY_UI", "COLORTERM", "TELEPY_TOKEN_FILE", "MODE", "AFTER", "SSH_ASKPASS"] {
-            c.env_remove(k);
-        }
-    }
-
-    /// 系統的 `scp`，同一個替身 `ssh`。/ The system's `scp` over the same stand-in `ssh`.
-    fn scp(&self, args: &[&str]) -> std::process::Output {
-        let mut c = Command::new("/bin/sh");
-        self.env(&mut c);
-        c.args(["-c", "umask 022; exec scp -s -q -F /dev/null -S \"$RIG/bin/ssh\" \"$@\"", "sh"]).args(args);
-        c.output().unwrap()
-    }
-
-    fn telepy(&self, args: &[&str], more: &[(&str, &str)]) -> Terminal {
-        self.telepy_on(args, more, "", window(100, 24))
-    }
-
-    /// `to` = 輸出要導到哪裡（給 sh 的字）。/ `to` = where its output is redirected (words for sh).
-    fn telepy_on(&self, args: &[&str], more: &[(&str, &str)], to: &str, size: libc::winsize) -> Terminal {
-        let mut c = Command::new("/bin/sh");
-        self.env(&mut c);
-        // 外面包一層有工作管理的 sh：telepy 結束後終端機還在，看得到它留下的模式；它自己一組，Ctrl+Z 才停得住它。
-        // A sh with job control around it: the terminal outlives telepy, so the mode it left can be seen; and telepy is in a group of its own, which Ctrl+Z can stop.
-        c.args(["-c", &format!("umask 022; set -m; trap : INT TERM HUP; \"$@\" {to}; s=$?; echo; echo \"left: $(stty -a | tr '\\n' ' ')\"; exit $s"), "sh"]);
-        c.arg(env!("CARGO_BIN_EXE_telepy")).args(["scp", "--no-check"]).args(args).envs(more.iter().copied());
-        Terminal::open(c, size)
-    }
-
-    /// 在 [`SHELL`] 裡面。/ Inside [`SHELL`].
-    fn telepy_in_shell(&self, args: &[&str], more: &[(&str, &str)]) -> Terminal {
-        let mut c = Command::new("perl");
-        self.env(&mut c);
-        c.args(["-e", SHELL, env!("CARGO_BIN_EXE_telepy"), "scp", "--no-check"]).args(args).envs(more.iter().copied());
-        Terminal::open(c, window(100, 24))
-    }
-
-    /// 稀疏的大檔案，開頭與結尾有字。/ A large sparse file with words at its start and end.
-    fn big(&self, path: &str) {
-        let mut f = File::create(self.at(path)).unwrap();
-        f.write_all(b"begins").unwrap();
-        f.set_len(BIG - 4).unwrap();
-        f.seek(SeekFrom::End(0)).unwrap();
-        f.write_all(b"ends").unwrap();
-    }
-
-    fn whole(&self, path: &str) -> bool {
-        std::fs::read(self.at(path)).is_ok_and(|b| b.len() as u64 == BIG && b.starts_with(b"begins") && b.ends_with(b"ends"))
-    }
-
-    /// 兩邊都沒有留下暫存檔，也沒有還在跑的 ssh。/ No temporary file on either side, and no ssh still running.
-    fn nothing_left(&self) {
-        for side in ["here", "dev"] {
-            let left: Vec<String> = tree(&self.at(side)).into_keys().filter(|n| n.contains(".part")).collect();
-            assert!(left.is_empty(), "{side}: {left:?}");
-        }
-        let end = Instant::now() + Duration::from_secs(5);
-        let dir = self.dir.path().to_string_lossy().into_owned();
-        loop {
-            let ps = Command::new("ps").args(["-axo", "pid,command"]).output().unwrap();
-            let left: Vec<String> = String::from_utf8_lossy(&ps.stdout).lines().filter(|l| l.contains(&dir)).map(str::to_string).collect();
-            if left.is_empty() {
-                return;
-            }
-            assert!(Instant::now() < end, "still running: {left:?}");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-}
-
-/// 比同時在路上的（64 個請求、一個最多 255 KB）還大。/ More than can be under way at once (64 requests of at most 255 KB).
-const BIG: u64 = 40 << 20;
-/// 停在 [`BIG`] 上傳到一半、下載到一半的地方（下載時裝置收到的只有一個個請求）。/ Halfway through uploading and downloading [`BIG`] (for a download all the device gets are requests).
-const HALF_UP: (&str, &str) = ("AFTER", "20000000");
-const HALF_DOWN: (&str, &str) = ("AFTER", "2400");
-
-/// 一棵樹：每個東西的種類、權限、內容。/ A tree: each thing's kind, permissions and content.
-fn tree(top: &Path) -> BTreeMap<String, String> {
-    fn walk(top: &Path, at: &Path, out: &mut BTreeMap<String, String>) {
-        for e in std::fs::read_dir(at).unwrap().flatten() {
-            let (path, meta) = (e.path(), e.path().symlink_metadata().unwrap());
-            let mode = meta.mode() & 0o7777;
-            let said = if meta.is_symlink() {
-                format!("link to {}", std::fs::read_link(&path).unwrap().display())
-            } else if meta.is_dir() {
-                // 讀得進去才看得到裡面。/ Only a folder that may be read shows what is in it.
-                walk(top, &path, out);
-                format!("folder {mode:o}")
-            } else if meta.is_file() {
-                format!("file {mode:o} {:?}", std::fs::read(&path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_else(|_| "?".into()))
-            } else {
-                "other".into()
-            };
-            out.insert(path.strip_prefix(top).unwrap().to_string_lossy().into_owned(), said);
-        }
-    }
-    let mut out = BTreeMap::new();
-    walk(top, top, &mut out);
-    out
-}
-
-struct Terminal {
-    master: Option<File>,
-    slave: OwnedFd,
-    child: Child,
-    seen: Arc<Mutex<Vec<u8>>>,
-}
-
-/// 測試沒走到結尾時，整個工作階段收掉。/ When a test never reached its end, its whole session is ended.
-impl Drop for Terminal {
-    fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            // telepy 自己一組。/ telepy is in a group of its own.
-            let _ = Command::new("pkill").args(["-KILL", "-P", &self.child.id().to_string()]).status();
-            // SAFETY: the child leads its own group (`setsid`) and is not waited for yet.
-            unsafe { libc::kill(-(self.child.id() as i32), libc::SIGKILL) };
-            let _ = self.child.wait();
-        }
-    }
-}
-
-fn window(cols: u16, rows: u16) -> libc::winsize {
-    libc::winsize { ws_col: cols, ws_row: rows, ws_xpixel: 0, ws_ypixel: 0 }
-}
-
-impl Terminal {
-    fn open(mut c: Command, mut size: libc::winsize) -> Terminal {
-        let (mut m, mut s) = (0, 0);
-        // 一次開一個：macOS 的 openpty 不能好幾個執行緒同時叫。/ One at a time: macOS's openpty is not safe from several threads at once.
-        static OPENING: Mutex<()> = Mutex::new(());
-        let opening = OPENING.lock().unwrap_or_else(|e| e.into_inner());
-        assert_eq!(unsafe { libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) }, 0, "{}", std::io::Error::last_os_error());
-        let (master, slave) = unsafe { (File::from_raw_fd(m), OwnedFd::from_raw_fd(s)) };
-        for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
-            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
-        }
-        drop(opening);
-        let end = || Stdio::from(slave.try_clone().unwrap());
-        c.stdin(end()).stdout(end()).stderr(end());
-        unsafe {
-            c.pre_exec(|| {
-                libc::setsid();
-                libc::ioctl(0, libc::TIOCSCTTY as _, 0);
-                Ok(())
-            });
-        }
-        let child = c.spawn().unwrap();
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let (mut from, to) = (master.try_clone().unwrap(), seen.clone());
-        std::thread::spawn(move || {
-            let mut buf = [0u8; 4096];
-            while let Ok(n @ 1..) = from.read(&mut buf) {
-                to.lock().unwrap().extend_from_slice(&buf[..n]);
-            }
-        });
-        Terminal { master: Some(master), slave, child, seen }
-    }
-
-    fn text(&self) -> String {
-        String::from_utf8_lossy(&self.seen.lock().unwrap()).into_owned()
-    }
-
-    fn wait_for(&self, what: &str) {
-        let end = Instant::now() + Duration::from_secs(20);
-        while !strip(&self.text()).contains(what) {
-            assert!(Instant::now() < end, "never saw {what:?} in {:?}", self.text());
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    fn press(&mut self, keys: &str) {
-        self.master.as_mut().unwrap().write_all(keys.as_bytes()).unwrap();
-    }
-
-    fn telepy(&self) -> i32 {
-        let found = Command::new("pgrep").args(["-P", &self.child.id().to_string()]).output().unwrap();
-        String::from_utf8_lossy(&found.stdout).trim().parse().unwrap()
-    }
-
-    /// 只送給 telepy 自己。/ To telepy alone.
-    fn signal(&self, sig: i32) {
-        assert_eq!(unsafe { libc::kill(self.telepy(), sig) }, 0);
-    }
-
-    /// 按 Ctrl+Z，等它真的停住，再像 shell 的 `fg` 那樣叫整組繼續。/ Press Ctrl+Z, wait until it has really stopped, then let its group go on as a shell's `fg` does.
-    fn stop_and_go_on(&mut self) {
-        let pid = self.telepy();
-        self.press("\u{1a}");
-        let end = Instant::now() + Duration::from_secs(10);
-        while !String::from_utf8_lossy(&Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap().stdout).starts_with('T') {
-            assert!(Instant::now() < end, "Ctrl+Z did not stop it");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        std::thread::sleep(Duration::from_millis(500));
-        assert_eq!(unsafe { libc::kill(-pid, libc::SIGCONT) }, 0);
-        std::thread::sleep(Duration::from_millis(500));
-    }
-
-    fn resize(&self, cols: u16, rows: u16) {
-        let size = window(cols, rows);
-        assert_eq!(unsafe { libc::ioctl(self.slave.as_raw_fd(), libc::TIOCSWINSZ, &size) }, 0);
-    }
-
-    /// 等它結束；回結束碼與印過的字。終端機模式一定要還原。/ Wait for the end; the exit code and what was printed. The terminal's mode must be back.
-    fn end(mut self) -> (i32, String) {
-        let end = Instant::now() + Duration::from_secs(30);
-        let status = loop {
-            if let Some(s) = self.child.try_wait().unwrap() {
-                break s;
-            }
-            assert!(Instant::now() < end, "still running: {:?}", self.text());
-            std::thread::sleep(Duration::from_millis(5));
-        };
-        while !self.text().contains("\r\nleft: ") {
-            assert!(Instant::now() < end, "no mode in {:?}", self.text());
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let all = self.text();
-        let (said, mode) = all.split_once("\r\nleft: ").unwrap();
-        for flag in ["echo", "icanon", "isig"] {
-            assert!(mode.split([' ', ';']).any(|w| w == flag), "the terminal was left without {flag}: {mode:?}");
-        }
-        (status.code().unwrap_or(-1), said.to_string())
-    }
-}
-
-fn strip(s: &str) -> String {
-    let mut out = String::new();
-    let mut it = s.chars();
-    while let Some(c) = it.next() {
-        if c == '\u{1b}' {
-            it.by_ref().find(|c| c.is_ascii_alphabetic());
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-/// 這些輸出在 `cols` 格寬的終端機上最後的樣子。`wide` = 把「━」「…」這類字畫成兩格寬的終端機（中日文環境的選項）。
-/// What a terminal of `cols` cells shows in the end. `wide` = one that draws characters like "━" and "…" two cells wide (an option of Chinese and Japanese set-ups).
-fn shown(output: &str, cols: usize, wide: bool) -> Vec<String> {
-    let cells = |c: char| match c {
-        '━' | '╸' | '─' | '…' | '·' | '→' | '✓' if wide => 2,
-        '\u{2e80}'..='\u{ffdc}' => 2,
-        _ => 1,
-    };
-    let (mut rows, mut row, mut col, mut wraps) = (vec![Vec::<(char, usize)>::new()], 0usize, 0usize, true);
-    let mut it = output.chars();
-    while let Some(c) = it.next() {
-        match c {
-            '\r' => col = 0,
-            '\n' => row += 1,
-            '\u{1b}' => {
-                it.next();
-                let mut code = String::new();
-                while !code.ends_with(|c: char| c.is_ascii_alphabetic()) {
-                    code.push(it.next().expect("an escape cut short"));
-                }
-                match code.as_str() {
-                    "J" => {
-                        rows.truncate(row + 1);
-                        rows[row].retain(|(_, at)| *at < col);
-                    }
-                    "2K" => rows[row].clear(),
-                    "?7l" => wraps = false,
-                    "?7h" => wraps = true,
-                    up if up.ends_with('A') => row = row.saturating_sub(up.trim_end_matches('A').parse().unwrap()),
-                    colour => assert!(colour.ends_with('m'), "an escape this terminal doesn't know: {colour:?}"),
-                }
-            }
-            c => {
-                if col + cells(c) > cols {
-                    if !wraps {
-                        continue;
-                    }
-                    (row, col) = (row + 1, 0);
-                }
-                while rows.len() <= row {
-                    rows.push(Vec::new());
-                }
-                rows[row].retain(|(_, at)| *at != col);
-                rows[row].push((c, col));
-                col += cells(c);
-            }
-        }
-        while rows.len() <= row {
-            rows.push(Vec::new());
-        }
-    }
-    rows.iter_mut().for_each(|r| r.sort_by_key(|(_, at)| *at));
-    rows.into_iter().map(|r| r.into_iter().map(|(c, _)| c).collect::<String>().trim_end().to_string()).filter(|l| !l.is_empty()).collect()
-}
-
-/// 進度擦掉之後留在畫面上的。/ What stays on screen once the progress is wiped.
-fn left_on_screen(all: &str) -> String {
-    strip(all.rsplit("\x1b[J").next().unwrap()).replace('\r', "").trim().to_string()
-}
-
-fn mode(path: &Path, mode: u32) {
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+fn set_up() -> Rig {
+    Rig::of("scp")
 }
 
 /// 兩邊都有的一套東西：各種權限、連結、死掉的連結、管線、有空白與括號的名稱。/ The same set of things on both sides: permissions of all kinds, links, a dead one, a pipe, a name with a blank and brackets.
@@ -597,13 +133,14 @@ fn it_leaves_what_scp_leaves() {
         for _ in 0..6 {
             scope.spawn(|| {
                 while let Some(args) = cases.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-                    let (theirs, ours) = (Rig::new(), Rig::new());
+                    let (theirs, ours) = (set_up(), set_up());
                     for rig in [&theirs, &ours] {
                         furnish(&rig.at("here"));
                         furnish(&rig.at("dev"));
                     }
                     let scp = theirs.scp(args);
                     let (code, said) = ours.telepy(args, &[]).end();
+                    let no_links = String::from_utf8_lossy(&scp.stderr).lines().any(|l| l.contains("linkdir") && l.contains("not a regular file"));
                     let mut bad = Vec::new();
                     // 連線之前就停的，`scp` 是 255；我們的 255 只留給連線。/ Where it stops before connecting `scp` says 255; ours is kept for the connection.
                     if code != scp.status.code().map_or(-1, |c| if c == 255 { 1 } else { c }) {
@@ -615,6 +152,14 @@ fn it_leaves_what_scp_leaves() {
                     for side in ["here", "dev"] {
                         let (want, got) = (tree(&theirs.at(side)), tree(&ours.at(side)));
                         for name in want.keys().chain(got.keys()).collect::<std::collections::BTreeSet<_>>() {
+                            // 有的 scp（OpenSSH 9.6）連本來就在的資料夾的權限也改掉；我們不動它。/ Some scp (OpenSSH 9.6) changes the permissions of a folder that was there already; we leave them.
+                            if name == "dir/tree" && got.get(name).is_some_and(|mode| mode == "folder 700") && want.contains_key(name) {
+                                continue;
+                            }
+                            // 舊一點的（9.2）不跟著連到資料夾的連結走，它自己會說。/ An older one (9.2) does not follow a link to a folder, and says so.
+                            if no_links && name.contains("linkdir") && !want.contains_key(name) {
+                                continue;
+                            }
                             if want.get(name) != got.get(name) {
                                 bad.push(format!("{side}/{name}: {:?}, scp {:?}", got.get(name), want.get(name)));
                             }
@@ -640,7 +185,7 @@ fn a_stop_leaves_everything_as_it_was() {
     for (stop, code) in [(libc::SIGINT, 130), (libc::SIGHUP, 129), (libc::SIGTERM, 143)] {
         for up in [true, false] {
             for many in [false, true] {
-                let rig = Rig::new();
+                let rig = set_up();
                 let (from, to, target) = if up { ("here", "dev", "box:") } else { ("dev", "here", ".") };
                 rig.big(&format!("{from}/big"));
                 std::fs::write(rig.at(&format!("{to}/big")), "the old one").unwrap();
@@ -683,7 +228,7 @@ fn a_stop_leaves_everything_as_it_was() {
 #[test]
 fn the_password_prompt_belongs_to_ssh() {
     let ask = || {
-        let rig = Rig::new();
+        let rig = set_up();
         std::fs::write(rig.at("here/a"), "a").unwrap();
         let t = rig.telepy(&["a", "box:"], &[("MODE", "ask")]);
         t.wait_for("password: ");
@@ -722,7 +267,7 @@ fn the_password_prompt_belongs_to_ssh() {
 /// Halfway: Ctrl+Z and `fg`, a window that gets narrow, no data coming; it still finishes and only the line with the result stays.
 #[test]
 fn it_goes_on_after_ctrl_z_and_says_when_nothing_moves() {
-    let rig = Rig::new();
+    let rig = set_up();
     rig.big("here/big");
     let mut t = rig.telepy(&["big", "box:"], &[("MODE", "stall"), HALF_UP]);
     rig.wait_for("reached");
@@ -737,8 +282,9 @@ fn it_goes_on_after_ctrl_z_and_says_when_nothing_moves() {
     File::create(rig.at("go")).unwrap();
     let (code, said) = t.end();
     assert_eq!(code, 0, "{said}");
-    let said = left_on_screen(&said);
-    assert!(said.starts_with("✓ big → box:~/big (") && !said.contains('%'), "{said}");
+    // 視窗窄了，那一行折成兩行。/ In the narrow window that line takes two.
+    let said = left_on_screen(&said).split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(said.starts_with("✓ scp big → box:~/big (") && !said.contains('%'), "{said}");
     assert!(rig.whole("dev/big"));
     rig.nothing_left();
 }
@@ -748,7 +294,7 @@ fn it_goes_on_after_ctrl_z_and_says_when_nothing_moves() {
 #[test]
 fn in_the_background_the_screen_is_the_shells() {
     for then in ["bg", "fg"] {
-        let rig = Rig::new();
+        let rig = set_up();
         rig.big("here/big");
         std::fs::write(rig.at("here/small"), "small").unwrap();
         let mut t = rig.telepy_in_shell(&["big", "small", "box:"], &[("MODE", "stall"), HALF_UP, ("THEN", then)]);
@@ -773,11 +319,11 @@ fn in_the_background_the_screen_is_the_shells() {
         let said = said.split_once("prompt> ").unwrap().1;
         assert!(then == "fg" || !said.contains("\u{1b}[J"), "{said:?}");
         let stays = shown(said, 100, false);
-        assert!(stays[0].starts_with("✓ 2 items → box:~ (2 files, ") && !stays.iter().any(|l| l.contains('%')), "{then}: {stays:#?}");
+        assert!(stays[0].starts_with("✓ scp  2 items → box:~ (2 files, ") && !stays.iter().any(|l| l.contains('%')), "{then}: {stays:#?}");
         assert!(rig.whole("dev/big"));
         rig.nothing_left();
     }
-    let rig = Rig::new();
+    let rig = set_up();
     std::fs::write(rig.at("here/a"), "a").unwrap();
     let mut t = rig.telepy_in_shell(&["a", "box:"], &[("MODE", "ask"), ("THEN", "kill")]);
     t.wait_for("password: ");
@@ -801,7 +347,7 @@ fn a_connection_dropped_at_any_moment_ends_it() {
                     return;
                 }
                 let up = i % 2 == 0;
-                let rig = Rig::new();
+                let rig = set_up();
                 let from = rig.at(if up { "here/many" } else { "dev/many" });
                 std::fs::create_dir(&from).unwrap();
                 for n in 0..200 {
@@ -823,7 +369,7 @@ fn a_connection_dropped_at_any_moment_ends_it() {
 #[test]
 fn a_dropped_connection_is_said() {
     for up in [true, false] {
-        let rig = Rig::new();
+        let rig = set_up();
         let (from, to) = if up { ("here", "dev") } else { ("dev", "here") };
         rig.big(&format!("{from}/big"));
         std::fs::write(rig.at(&format!("{to}/big")), "the old one").unwrap();
@@ -849,7 +395,7 @@ fn a_dropped_connection_is_said() {
 /// 數好之後才變的來源：不見的那個算失敗、其餘照傳；變長的以讀到的為準。/ Sources that change after they were counted: one that is gone fails and the rest go on; one that grew is copied as it is read.
 #[test]
 fn sources_that_change_meanwhile() {
-    let rig = Rig::new();
+    let rig = set_up();
     let names: Vec<String> = (0..20).map(|i| format!("f{i:02}")).collect();
     std::fs::create_dir(rig.at("here/many")).unwrap();
     for n in &names {
@@ -863,7 +409,7 @@ fn sources_that_change_meanwhile() {
     let (code, said) = t.end();
     let said = left_on_screen(&said);
     assert_eq!(code, 1, "{said}");
-    assert!(said.starts_with("! many → box:~/many (19 of 20 files, ") && said.contains("f19  it is not there"), "{said}");
+    assert!(said.starts_with("! scp  many → box:~/many (19 of 20 files, ") && said.contains("f19  it is not there"), "{said}");
     assert_eq!((rig.read("dev/many/f18").as_str(), rig.at("dev/many/f19").exists()), ("longer than it was", false));
     rig.nothing_left();
 }
@@ -882,14 +428,14 @@ fn everything_else_is_still_the_systems_scp() {
         (vec!["--ssh-opt=-p", "a", "box:~/x y"], "scp -F CONF -p a box-pi:~/x y"),
         (vec!["-r", "--ssh-opt=-l100", "box:tree", "."], "scp -F CONF -l100 -r box-pi:tree ."),
     ] {
-        let rig = Rig::new();
+        let rig = set_up();
         stand_in(&rig, "");
         let (code, said) = rig.telepy(&args, &[]).end();
         let conf = std::fs::read_dir(rig.at("home/ssh")).unwrap().flatten().find(|e| e.file_name().to_string_lossy().ends_with(".conf")).unwrap().path();
         assert_eq!((code, rig.log().trim()), (0, want.replace("CONF", &conf.display().to_string()).as_str()), "{said}");
     }
     // 接到管線。/ Into a pipe.
-    let rig = Rig::new();
+    let rig = set_up();
     stand_in(&rig, "");
     let mut c = Command::new(env!("CARGO_BIN_EXE_telepy"));
     rig.env(&mut c);
@@ -897,7 +443,7 @@ fn everything_else_is_still_the_systems_scp() {
     assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
     assert!(rig.log().starts_with("scp -F ") && !rig.log().contains("sftp"), "{}", rig.log());
 
-    let rig = Rig::new();
+    let rig = set_up();
     stand_in(&rig, "exec /usr/bin/scp -S \"$RIG/bin/ssh\" \"$@\"");
     std::fs::write(rig.at("here/a"), "by the older protocol").unwrap();
     let (code, said) = rig.telepy(&["a", "box:b"], &[("MODE", "nosftp")]).end();
@@ -923,7 +469,7 @@ fn a_terminal_that_cannot_show_it_gets_the_systems_scp() {
         ([("TERM", "xterm")], "2> out"),
         ([("TERM", "xterm")], "< /dev/null > out 2>&1"),
     ] {
-        let rig = Rig::new();
+        let rig = set_up();
         let scp = rig.at("bin/scp");
         std::fs::write(&scp, "#!/bin/sh\necho \"scp $*\" >> \"$RIG/log\"\n").unwrap();
         mode(&scp, 0o755);
@@ -947,7 +493,7 @@ fn the_picture_is_wiped_on_every_kind_of_terminal() {
         ("xterm-256color", window(0, 0), false, false),
         ("linux", window(80, 25), true, true),
     ] {
-        let rig = Rig::new();
+        let rig = set_up();
         std::fs::create_dir(rig.at("here/照片")).unwrap();
         rig.big("here/照片/去年夏天在北海道拍的照片.jpg");
         std::fs::write(rig.at("here/照片/a"), "a").unwrap();
@@ -964,7 +510,7 @@ fn the_picture_is_wiped_on_every_kind_of_terminal() {
             let now = shown(&halfway, cols, wide);
             assert_eq!(now.len(), if two_lines { 2 } else { 1 }, "{what}: {now:#?}");
             let after = shown(&said, cols, wide);
-            assert!(after[0].starts_with("✓ 照片") && !after.iter().any(|l| l.contains('%') || l.contains("/ 2")), "{what}: {after:#?}");
+            assert!(after[0].starts_with(if cols < 23 { "✓ scp" } else { "✓ scp  照片" }) && !after.iter().any(|l| l.contains('%') || l.contains("/ 2")), "{what}: {after:#?}");
         }
         let drawn = strip(&halfway);
         assert_eq!(drawn.contains('━') || drawn.contains('⠋'), !ascii, "{term}: {drawn}");
@@ -976,7 +522,7 @@ fn the_picture_is_wiped_on_every_kind_of_terminal() {
 /// A device that gives less at a time than it says: the content is whole all the same, and from then on it is asked for what it gives, without extra round trips for every piece.
 #[test]
 fn a_device_that_gives_less_than_it_says() {
-    let rig = Rig::new();
+    let rig = set_up();
     rig.big("dev/big");
     std::fs::write(rig.at("dev/small"), "small").unwrap();
     let (code, said) = rig.telepy(&["box:big", "box:small", "."], &[("MODE", "short")]).end();
@@ -992,7 +538,7 @@ fn a_device_that_gives_less_than_it_says() {
 /// A device with an old SFTP still gets everything; where a file that is there can't be replaced it is written into, and a stop then says it is incomplete.
 #[test]
 fn a_device_with_an_old_sftp() {
-    let rig = Rig::new();
+    let rig = set_up();
     furnish(&rig.at("here"));
     for (args, there, want) in [
         (vec!["a.txt", "box:"], "dev/a.txt", "a"),

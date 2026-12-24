@@ -21,6 +21,7 @@ use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use futures::{Stream, StreamExt};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use tokio::task::{JoinError, JoinHandle};
@@ -130,20 +131,35 @@ where
             None => steps.recv().await,
         };
         let event = match next {
-            Some(step) => Event::default().event("step").data(step.to_string()),
+            Some(told) => step(&told),
             None => {
                 let result = ended(what, task.take()?.await);
                 let (status, body) = status_and_body(&result);
-                let status = if result.is_ok() { ok.as_u16() } else { status };
-                Event::default().event("result").data(json!({ "status": status, "body": body }).to_string())
+                last(if result.is_ok() { ok.as_u16() } else { status }, &body)
             }
         };
-        Some((Ok::<_, Infallible>(event), (None, steps, task)))
+        Some((event, (None, steps, task)))
     });
+    event_stream(told)
+}
+
+/// 做到哪的一則。/ One event saying how far it is.
+pub fn step(told: &Value) -> Event {
+    Event::default().event("step").data(told.to_string())
+}
+
+/// 最後一則：原本的回應。/ The last event: the response it would have had.
+pub fn last(status: u16, body: &Value) -> Event {
+    Event::default().event("result").data(json!({ "status": status, "body": body }).to_string())
+}
+
+/// 事件串流的回應（`telepy` 用 `Api::json_told` 讀）：[`step`]…，最後一則 [`last`]。
+/// An event stream as a response (`telepy` reads it with `Api::json_told`): [`step`]s, then one [`last`].
+pub fn event_stream(events: impl Stream<Item = Event> + Send + 'static) -> Response {
     // `X-Accel-Buffering`：Nginx（和 Nginx Proxy Manager）預設先攢再送。/ Nginx (and Nginx Proxy Manager) collects an
     // answer before passing it on unless told not to.
     let unbuffered = [(HeaderName::from_static("x-accel-buffering"), HeaderValue::from_static("no"))];
-    (unbuffered, Sse::new(told).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))).into_response()
+    (unbuffered, Sse::new(events.map(Ok::<_, Infallible>)).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))).into_response()
 }
 
 /// 在自己的 task 裡跑到完，呼叫的人（請求）走了也一樣；錯誤只有 task 本身停了（panic、runtime 關了）。[`run`] 與通道身分

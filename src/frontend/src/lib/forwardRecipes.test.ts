@@ -32,7 +32,7 @@ test("the telepy way for the rest: a LAN shell through the device, scp / rsync, 
     assert.equal(cmd("jump", "telepy", { lanUser: "root", lanHost: "10.0.0.5", lanPort: "2200" }), "telepy ssh box@pi --ssh-opt -t -- ssh -p 2200 root@10.0.0.5");
     assert.equal(cmd("copy", "telepy"), "telepy scp -r ./project box@pi:~/");
     assert.equal(cmd("copy", "telepy", { direction: "download", tool: "scp", localPath: "./logs", remotePath: "/var/log/my app" }), "telepy scp -r box@pi:'/var/log/my app' ./logs");
-    assert.equal(cmd("copy", "telepy", { direction: "download", tool: "rsync", localPath: "./logs", remotePath: "/var/log/my app" }), "telepy rsync -avz --progress box@pi:'/var/log/my app' ./logs");
+    assert.equal(cmd("copy", "telepy", { direction: "download", tool: "rsync", localPath: "./logs", remotePath: "/var/log/my app" }), "telepy rsync -az box@pi:'/var/log/my app' ./logs");
     assert.equal(segmentsToString(shellSegments(target("telepy"))), "telepy ssh box@pi");
     assert.equal(segmentsToString(shellSegments(target("telepy"), "uptime")), "telepy ssh box@pi -- uptime");
     // 名字要引號就整個 <通道>@<帳號> 一起包。/ A name that needs quoting quotes the whole target.

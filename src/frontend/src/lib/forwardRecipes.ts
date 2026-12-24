@@ -459,7 +459,7 @@ function telepySegments(id: RecipeId, params: RecipeParams, target: ConnectTarge
             const remote: Segment = { tokens: [tok(`${cliTarget(target)}:${shq(remotePath)}`, "target")], explain: { key: upload ? "sheet.explain.copyToDevice" : "sheet.explain.copyFromDevice", vars: { path: remotePath } } };
             const [src, dst] = upload ? [local, remote] : [remote, local];
             if ((params.tool ?? def.defaults.tool) === "rsync") {
-                return [TELEPY, { tokens: [tok("rsync", "sub"), tok("-avz", "flag"), tok("--progress", "flag")], explain: { key: "sheet.explain.telepyRsync" } }, src, dst];
+                return [TELEPY, { tokens: [tok("rsync", "sub"), tok("-az", "flag")], explain: { key: "sheet.explain.telepyRsync" } }, src, dst];
             }
             return [TELEPY, { tokens: [tok("scp", "sub"), tok("-r", "flag")], explain: { key: "sheet.explain.telepyScp" } }, src, dst];
         }

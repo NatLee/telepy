@@ -39,6 +39,7 @@ The larger parts of this area are in files of their own, each loaded with the fi
 | `cli-completion.md` | Tab completion |
 | `cli-lang.md` | Three languages: which one, adding and translating a sentence, the checks |
 | `cli-scp.md` | `telepy scp`: copying by itself with one progress, stops, terminals that cannot show it |
+| `cli-rsync.md` | `telepy rsync`'s progress, `telepy cp`'s for a folder, the tool's name in front |
 | `cli-picker.md` | The menu: what a command picks from a list when it was left out (a device, a session, a recording, tunnels to tick) |
 
 Kept by every file here: a new sentence for people goes through `tr!` / `ts!` with its zh-TW and ja (`cli-lang.md`; `cargo test --lib lang::` says what is missing); when adding output, colour only status words / marks, never data a script might parse (`cli-pipes-colour.md`).

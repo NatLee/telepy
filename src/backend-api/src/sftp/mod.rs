@@ -12,6 +12,7 @@ use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::FileType;
 use serde_json::{json, Value};
 
+pub mod follow;
 pub mod links;
 pub mod ops;
 pub mod target;

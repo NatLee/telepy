@@ -22,6 +22,7 @@
 import React, { useMemo, useState } from "react";
 import { MousePointerClick } from "lucide-react";
 import { Breakable, CopyButton, PART_COLORS } from "@/components/cheatsheet/CommandView";
+import { TerminalLine } from "@/components/cli/CliBlocks";
 import { linePieces } from "@/lib/cliParts";
 import { useI18n } from "@/lib/i18n";
 import { SHORT_LABEL, segmentsToString, type Segment } from "@/lib/forwardRecipes";
@@ -207,7 +208,7 @@ export function TaskRun({ command, output }: { command: string; output: TaskOutp
             <pre className="overflow-x-auto px-3 pt-2 font-mono text-[0.8125rem] leading-relaxed text-white/85">
                 <span className="block whitespace-pre-wrap text-white [overflow-wrap:anywhere]">$ {command}</span>
                 {output.lines.map((l, i) => (
-                    <span key={i} className={cn("block", /\S {2,}\S/.test(l) ? "whitespace-pre" : "whitespace-pre-wrap [overflow-wrap:anywhere]")}>{l || " "}</span>
+                    <TerminalLine key={i} text={l} />
                 ))}
             </pre>
             {/* 這句不是終端機印的：換一種字、前面一條線。/ Not printed by the terminal, so another face and a rule in front. */}
