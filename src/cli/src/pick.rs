@@ -997,17 +997,25 @@ fn leading_text(bytes: &[u8]) -> &str {
 #[cfg(unix)]
 const AHEAD_MAX: usize = 1024;
 
-/// 有人先打了東西時，讀完再等這麼久沒有新的才算完，最多等 [`SETTLE_MAX`]：接著打的字（還在打名稱）一起收進來；
-/// 貼上一大段時，核心的佇列放不下的部分（macOS 是 1024 個位元組）要等前面的被讀走才進得來，那些也要在選單出來
-/// 之前丟掉。沒人先打東西就不等，平常開選單不多花時間。
-/// When something was typed ahead, reading ends once nothing new came for this long, [`SETTLE_MAX`] at most: what is
-/// typed right after (a name still being typed) is taken along; and with a large paste, what does not fit the
-/// kernel's queue (1024 bytes on macOS) only gets in once what was there is read, and has to be thrown away before the
-/// menu is up as well. With nothing typed ahead there is no wait, so a menu opens no later than before.
+/// 這麼多就是貼上的，沒有人打字這麼快。/ This much was pasted: nobody types that fast.
 #[cfg(unix)]
-const SETTLE: std::time::Duration = std::time::Duration::from_millis(30);
+const PASTED: usize = 512;
+
+/// 有人先打了東西時，讀完再等（沒有新的之後多久, 全部最多多久）才算完；`came` = 到目前為止來了幾個位元組。接著打的字
+/// （還在打名稱）一起收進來。貼上的（[`PASTED`]）等久一點：核心的佇列放不下的部分（macOS 是 1024 個位元組）要等前面的被
+/// 讀走、貼的那個程式又輪到時才進得來，電腦忙的時候不只 30 毫秒；那些也要在選單出來之前丟掉，不然裡面的 Enter 會選到
+/// 沒人看過的一列。沒人先打東西就不等，平常開選單不多花時間。
+/// When something was typed ahead, how long to wait before it counts as all of it: (since the last of it, altogether);
+/// `came` = how many bytes came so far. What is typed right after (a name still being typed) is taken along. A paste
+/// ([`PASTED`]) gets longer: what does not fit the kernel's queue (1024 bytes on macOS) only gets in once what was there
+/// is read and the program that pastes has its turn again, more than 30 ms later on a busy computer. That has to be
+/// thrown away before the menu is up as well, or an Enter in it picks a row nobody has seen. With nothing typed ahead
+/// there is no wait, so a menu opens no later than before.
 #[cfg(unix)]
-const SETTLE_MAX: std::time::Duration = std::time::Duration::from_millis(300);
+fn settle(came: usize) -> (std::time::Duration, std::time::Duration) {
+    let ms = std::time::Duration::from_millis;
+    if came < PASTED { (ms(30), ms(300)) } else { (ms(250), ms(1500)) }
+}
 
 /// 核心的佇列裡等著幾個位元組；問不到就是 0。/ How many bytes wait in the kernel's queue; 0 when it cannot be asked.
 #[cfg(unix)]
@@ -1033,20 +1041,20 @@ fn still_text(bytes: &[u8]) -> bool {
 /// 清單還在讀的時候打的東西：回 (最前面那段看得見的字, 有沒有打任何東西)。終端機的佇列在這之後是空的。
 /// 直接問核心佇列裡有多少、讀那麼多（總共最多 [`AHEAD_MAX`]），不經 crossterm：它一次只讀 1024 個位元組，遇到某些
 /// 回報就說沒有了，留在後面的 Enter 會在選單出來後才生效，選到沒人看過的清單裡的一列。讀到的還都是字時，接著來的
-/// 繼續收（[`SETTLE`]）；一旦出現不算數的（Enter、方向鍵…）或滿了，之後來的全部丟掉。
+/// 繼續收（[`settle`]）；一旦出現不算數的（Enter、方向鍵…）或滿了，之後來的全部丟掉。
 /// Windows 一個都不留：主控台的輸入是一筆筆紀錄，不是位元組，那裡照舊整個清掉。
 /// What was typed while the list was loading: (the visible text in front of it, whether anything was typed at all).
 /// The terminal's queue is empty afterwards. The kernel's queue is asked how much it holds and that much is read
 /// ([`AHEAD_MAX`] in all), without crossterm: it reads 1024 bytes at a time and says "nothing" at some reports, and an
 /// Enter left behind would take effect once the menu was up, picking a row of a list nobody had seen. While all that
-/// was read is text, what comes next is taken too ([`SETTLE`]); once something that does not count turned up (Enter,
+/// was read is text, what comes next is taken too ([`settle`]); once something that does not count turned up (Enter,
 /// an arrow…) or the room is used up, everything after it is thrown away. Windows keeps none: a console's input is
 /// records, not bytes, so there the whole input is thrown away as before.
 fn typed_before() -> Result<(String, bool)> {
     #[cfg(unix)]
     {
         let mut buf = [0u8; AHEAD_MAX];
-        let (mut got, mut typed) = (0usize, false);
+        let (mut got, mut came, mut typed) = (0usize, 0usize, false);
         // 只有 stdin 真的是終端機才讀：不是的話這裡會吃掉別人的資料（`may_ask` 已經看過，這是第二道）。
         // Only when stdin really is a terminal: otherwise this would eat somebody's data (`may_ask` looked already; this is the second look).
         if std::io::stdin().is_terminal() && waiting() > 0 {
@@ -1054,13 +1062,14 @@ fn typed_before() -> Result<(String, bool)> {
             // 還收得下嗎：到目前為止都是字，而且還有位置。/ Whether more may be added: text so far, and room left.
             let more_fits = |buf: &[u8], got: usize| got < buf.len() && still_text(buf.get(..got).unwrap_or_default());
             let (start, mut quiet) = (std::time::Instant::now(), std::time::Instant::now());
-            while quiet.elapsed() < SETTLE && start.elapsed() < SETTLE_MAX {
+            while quiet.elapsed() < settle(came).0 && start.elapsed() < settle(came).1 {
                 let n = waiting();
                 if n == 0 {
                     std::thread::sleep(std::time::Duration::from_millis(5));
                     continue;
                 }
                 quiet = std::time::Instant::now();
+                came = came.saturating_add(n);
                 if !more_fits(&buf, got) {
                     forget_queued();
                     continue;
