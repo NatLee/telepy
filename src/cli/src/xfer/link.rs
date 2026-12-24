@@ -588,7 +588,7 @@ fn relay(mut from: std::io::PipeReader, words: Arc<Mutex<Stderr>>, life: Arc<Lif
 fn say(out: &[u8], life: &Life) {
     if !out.is_empty() && !life.was_ended() {
         picture::over(|err| {
-            let _ = err.write_all(out);
+            let _ = err.write_all(crate::ui::apart().as_bytes()).and_then(|()| err.write_all(out));
         });
     }
 }
