@@ -71,12 +71,14 @@ pub(crate) fn default_server() -> Option<String> {
 /// Ask until the address is a Telepy server's: mistyped, unreachable or not Telepy, it says why and asks again.
 /// Returns the address with the server's sign-in settings (signing in asks for those first anyway, so they are not
 /// asked for twice). No answer (Ctrl+D, the terminal gone) = cancelled.
-pub(crate) fn ask() -> Result<(String, oauth::Meta)> {
+pub(crate) fn ask(afresh: bool) -> Result<(String, oauth::Meta)> {
     // 第一次問：先打好的答案照算（`script`、expect）。再問的時候不算：上一個回答不對，那之後按的鍵（等得不耐煩多按的
     // Enter）不能替人選預設的那一台。
     // The first time, an answer typed ahead counts (`script`, expect). Asked again it does not: the last answer was no
     // good, and a key pressed since (an impatient Enter) must not pick the default server for the person.
-    let mut again = false;
+    // `afresh`：第一次問也不算（別的指令在門口替人問的，人沒料到會有這個問題）。/ `afresh`: not the first time either
+    // (asked at another command's door, where nobody expects the question).
+    let mut again = afresh;
     loop {
         let default = default_server();
         let question = question(default.as_deref());

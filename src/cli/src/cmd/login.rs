@@ -79,12 +79,21 @@ pub(crate) fn login(a: LoginArgs, global_token: Option<&str>, token_from: Option
     let (server, meta) = match a.url.as_deref() {
         Some(url) => (creds::normalize_server(url), None),
         None if pick::may_ask(false) => {
-            let (server, meta) = address::ask()?;
+            let (server, meta) = address::ask(false)?;
             choose::say(&["login"], None, std::slice::from_ref(&server));
             (server, Some(meta))
         }
         None => bail!(ts!("Which server? Give its address: telepy login <url>")),
     };
+    sign_in_to(server, meta, a, global_token)
+}
+
+/// 登入這一台：`meta` = 已經拿到的登入設定（問網址時問來的），沒有就自己去要。別的指令在門口替人登入時也走這裡
+/// （`cmd/door.rs`）。
+/// Sign in to this server: `meta` = its sign-in settings when they are at hand already (fetched while asking for the
+/// address), else they are fetched here. A command signing the person in at its door comes this way too
+/// (`cmd/door.rs`).
+pub(crate) fn sign_in_to(server: String, meta: Option<oauth::Meta>, a: LoginArgs, global_token: Option<&str>) -> Result<()> {
     // `--with-token -`：從標準輸入讀（不會留在 shell 的歷史裡）。/ `--with-token -`: read from standard input (stays out of the shell history).
     let with_token = match a.with_token.as_deref() {
         Some("-") => {
