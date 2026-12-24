@@ -40,6 +40,10 @@ export const tunnels: Record<keyof typeof source, string> = {
     "tunnels.leaveFailed": "離開通道失敗",
     "tunnels.leaveViaGroup": "你是經由群組 {name} 拿到這條通道的，這個群組由管理員維護。管理員可以把你移出群組，或請通道擁有者停止分享給這個群組。",
     "tunnels.leaveViaPersonal": "你是經由群組 {name} 拿到這條通道的。到通道頁的「存取」分頁退出這個群組就可以了。",
+    "tunnels.leftToGroup": "你自己的「{name}」分享結束了。你還在群組 {group} 裡，現在照群組的：{access}。",
+    "tunnels.leaveMoreTitle": "離開之後反而會拿到更多",
+    "tunnels.leaveMorePersonal": "你也在 {owner} 的群組 {group} 裡，而 {name} 有分享給這個群組。沒有自己的分享之後，你會照群組的，所以不能直接離開。先退出這個群組，Telepy 會接著讓你離開 {name}。",
+    "tunnels.leaveMoreAdmins": "你也在群組 {group} 裡（成員由管理員維護），而 {name} 有分享給這個群組。沒有自己的分享之後，你會照群組的，所以不能直接離開。請管理員把你移出群組，或請管理這條通道的人不再分享給這個群組。",
     "tunnels.deleteTitle": "刪除通道",
 
     "tunnels.leaveTitle": "離開通道",

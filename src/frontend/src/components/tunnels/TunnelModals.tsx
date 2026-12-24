@@ -1,13 +1,14 @@
-import React from "react";
+import React, { useState } from "react";
 import { ConfigModal } from "@/components/tunnels/ConfigModal";
 import { ServerScriptModal } from "@/components/tunnels/ServerScriptModal";
 import { ManageUsersModal } from "@/components/tunnels/ManageUsersModal";
 import { ShareModal } from "@/components/tunnels/ShareModal";
 import { RequestAccessDialog } from "@/components/tunnels/AccessRequests";
 import { DeleteTunnelDialog } from "@/components/tunnels/DeleteTunnelDialog";
+import { LeaveRefusedDialog } from "@/components/tunnels/LeaveRefusedDialog";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Tunnel } from "@/types/tunnel";
-import type { TunnelModalsState } from "@/hooks/useTunnelModals";
+import type { LeaveRefused, TunnelModalsState } from "@/hooks/useTunnelModals";
 import { useI18n } from "@/lib/i18n";
 
 interface TunnelModalsProps {
@@ -16,7 +17,8 @@ interface TunnelModalsProps {
     fetchData: () => void;
     /** 刪掉之後（預設 = 重抓列表；通道頁面回列表）。/ After a delete (default: refetch; the tunnel page goes back to the list). */
     onDeleted?: () => void;
-    handleLeaveTunnel: (tunnelId: number, name: string) => void;
+    /** 離開會讓人拿到更多時沒有離開，回傳原因。/ Not done when leaving would give more; the reason is returned. */
+    handleLeaveTunnel: (tunnelId: number, name: string) => Promise<LeaveRefused | null>;
     /** 從單台的 SSH config 跳到多台的。/ Switch from one device's SSH config to the bulk one. */
     onBulkConfig?: () => void;
 }
@@ -32,6 +34,8 @@ export function TunnelModals({ modals, tunnels, fetchData, onDeleted, handleLeav
         deleteConfirm, setDeleteConfirm,
         leaveConfirm, setLeaveConfirm
     } = modals;
+    const [refused, setRefused] = useState<LeaveRefused | null>(null);
+    const leave = async (tunnelId: number, name: string) => setRefused(await handleLeaveTunnel(tunnelId, name));
 
     return (
         <>
@@ -89,7 +93,7 @@ export function TunnelModals({ modals, tunnels, fetchData, onDeleted, handleLeav
                 onClose={() => setLeaveConfirm({ isOpen: false, tunnelId: null, name: "" })}
                 onConfirm={() => {
                     if (leaveConfirm.tunnelId && leaveConfirm.name) {
-                        handleLeaveTunnel(leaveConfirm.tunnelId, leaveConfirm.name);
+                        void leave(leaveConfirm.tunnelId, leaveConfirm.name);
                     }
                     setLeaveConfirm({ isOpen: false, tunnelId: null, name: "" });
                 }}
@@ -102,6 +106,17 @@ export function TunnelModals({ modals, tunnels, fetchData, onDeleted, handleLeav
                 confirmText={t("tunnels.leave")}
                 isDestructive={true}
             />
+            {refused && (
+                <LeaveRefusedDialog
+                    refused={refused}
+                    onClose={() => setRefused(null)}
+                    onLeftGroup={() => {
+                        // 本來就是要離開這條通道：退出群組之後接著做。/ Leaving this tunnel is what they came for: go on with it once the group is left.
+                        setRefused(null);
+                        void leave(refused.tunnelId, refused.name);
+                    }}
+                />
+            )}
         </>
     );
 }

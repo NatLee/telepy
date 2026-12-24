@@ -39,6 +39,10 @@ export const tunnels = {
     "tunnels.leaveFailed": "Failed to leave tunnel",
     "tunnels.leaveViaGroup": "You have this tunnel through the group {name}, which admins keep. An admin can take you out of the group, or the tunnel's owner can stop sharing it with the group.",
     "tunnels.leaveViaPersonal": "You have this tunnel through the group {name}. Leave the group on the tunnel page's Access tab.",
+    "tunnels.leftToGroup": "Your own share of {name} ended. You still have it through the group {group}: {access}.",
+    "tunnels.leaveMoreTitle": "Leaving would give you more",
+    "tunnels.leaveMorePersonal": "You are also in {owner}'s group {group}, which {name} is shared with. Without a share of your own you would have what that group gives, so you can't leave just like that. Leave the group first; Telepy then goes on and takes you off {name}.",
+    "tunnels.leaveMoreAdmins": "You are also in the group {group}, which admins keep and {name} is shared with. Without a share of your own you would have what that group gives, so you can't leave just like that. Ask an admin to take you out of the group, or whoever manages the tunnel to stop sharing it with the group.",
     "tunnels.deleteTitle": "Delete Tunnel",
 
     "tunnels.leaveTitle": "Leave Tunnel",

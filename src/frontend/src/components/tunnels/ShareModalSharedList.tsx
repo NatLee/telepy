@@ -21,6 +21,8 @@ import { ShareExpiryControl } from "@/components/tunnels/ShareExpiry";
 import { TemporaryGrantText } from "@/components/tunnels/AccessRequests";
 import type { MachineTokenRef } from "@/components/tunnels/KeepMachineTokens";
 import { AccountDisabled } from "@/components/tunnels/AccountDisabled";
+import type { UnshareConfirm } from "@/hooks/useShareModal";
+import { accessText, heldByRow, parseFallback } from "@/lib/fallback";
 
 export interface SharedUserRow {
     id: number;
@@ -40,6 +42,8 @@ export interface SharedUserRow {
     via_group?: { group_share_id: number; group_id: number; name: string } | null;
     /** 他在這條通道建的通道 token（只有管理者看得到）。/ Tunnel tokens they made here (managers only). */
     machine_tokens?: MachineTokenRef[];
+    /** 沒有自己的分享的話，群組會給什麼（`parseFallback`；只有管理者看得到）。/ What a group would give without their own share (`parseFallback`; managers only). */
+    without_own?: unknown;
 }
 
 export interface ShareModalSharedListProps {
@@ -52,7 +56,7 @@ export interface ShareModalSharedListProps {
     onEditTargetUsers: (payload: { userId: number; username: string; allowedIds: number[] }) => void;
     onUpdatePermission: (userId: number, value: string) => void;
     onUpdateExpiry: (userId: number, expiresAt: string | null) => Promise<boolean>;
-    onUnshare: (payload: { userId: number; username: string; tokens: MachineTokenRef[] }) => void;
+    onUnshare: (payload: Omit<UnshareConfirm, "keep">) => void;
     /** 把經由群組的分享改成他自己的（之後照這裡的設定）。/ Turn a share through a group into their own. */
     onOwnShare?: (row: SharedUserRow) => void;
     /** 到「群組」分頁。/ Go to the Groups tab. */
@@ -140,6 +144,7 @@ export function ShareModalSharedList({
                     const allowedCount = sharedUser.allowed_target_usernames?.length ?? 0;
                     // 經由群組的分享：在群組分頁改，或改成他自己的。/ Through a group: changed on the Groups tab, or made their own.
                     const via = sharedUser.via_group ?? null;
+                    const fallback = parseFallback(sharedUser.without_own);
                     const canEditTargets = !readOnly && !locked && tunnelUsernames.length > 0 && !via;
                     return (
                         <li key={sharedUser.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-3 transition-colors hover:bg-surface">
@@ -169,6 +174,10 @@ export function ShareModalSharedList({
                                         editable={!readOnly && !locked && !via}
                                         onChange={(value) => onUpdateExpiry(sharedUser.id, value)}
                                     />
+                                    {/* 到期不等於進不來：還在群組裡的話，之後照群組的。/ The end doesn't lock them out while a group still gives. */}
+                                    {sharedUser.expires_at && fallback && (
+                                        <span className="text-xs text-muted-foreground">{t("share.backToGroup.afterEnd", { group: fallback.group, access: accessText(fallback, t) })}</span>
+                                    )}
                                     <TemporaryGrantText
                                         accounts={(sharedUser.allowed_target_usernames ?? []).map((a) => ({ username: a.username ?? `#${a.id}`, until: a.until }))}
                                         permission={sharedUser.permission_type}
@@ -176,7 +185,8 @@ export function ShareModalSharedList({
                                     />
                                 </span>
                             </div>
-                            <div className="ml-auto flex shrink-0 items-center gap-2">
+                            {/* 手機上的日文、放大的字：三個放不成一排就換行，✕ 不會跑到畫面外。/ Japanese on a phone, or larger text: wrap, so × never ends up off the screen. */}
+                            <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
                                 <button
                                     type="button"
                                     disabled={!canEditTargets}
@@ -225,7 +235,16 @@ export function ShareModalSharedList({
                                     <Button
                                         variant="ghost"
                                         size="icon-sm"
-                                        onClick={() => onUnshare({ userId: sharedUser.id, username: sharedUser.username, tokens: sharedUser.machine_tokens ?? [] })}
+                                        onClick={() =>
+                                            onUnshare({
+                                                userId: sharedUser.id,
+                                                username: sharedUser.username,
+                                                tokens: sharedUser.machine_tokens ?? [],
+                                                held: heldByRow(sharedUser),
+                                                expiresAt: sharedUser.expires_at ?? null,
+                                                fallback,
+                                            })
+                                        }
                                         className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                                         title={t("share.unshareTitle")}
                                         aria-label={t("share.unshareTitle")}

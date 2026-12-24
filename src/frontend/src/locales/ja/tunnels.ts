@@ -40,6 +40,10 @@ export const tunnels: Record<keyof typeof source, string> = {
     "tunnels.leaveFailed": "トンネルからの退出に失敗しました",
     "tunnels.leaveViaGroup": "グループ {name} 経由でこのトンネルを使っています。このグループは管理者が管理しています。管理者がグループから外すか、トンネルの所有者がこのグループとの共有をやめる必要があります。",
     "tunnels.leaveViaPersonal": "グループ {name} 経由でこのトンネルを使っています。トンネルページの「アクセス」タブでグループを抜けてください。",
+    "tunnels.leftToGroup": "「{name}」の個別の共有は終わりました。グループ {group} に入っているため、これからはグループの設定になります：{access}。",
+    "tunnels.leaveMoreTitle": "離れると、かえって使えるものが増えます",
+    "tunnels.leaveMorePersonal": "あなたは {owner} のグループ {group} にも入っていて、{name} はそのグループと共有されています。個別の共有がなくなるとグループの設定になるため、このままでは離れられません。まずグループを抜けてください。続けて Telepy が {name} からも外します。",
+    "tunnels.leaveMoreAdmins": "あなたは管理者が管理するグループ {group} にも入っていて、{name} はそのグループと共有されています。個別の共有がなくなるとグループの設定になるため、このままでは離れられません。管理者にグループから外してもらうか、トンネルを管理する人にグループとの共有をやめてもらってください。",
     "tunnels.deleteTitle": "トンネルを削除",
 
     "tunnels.leaveTitle": "トンネルから退出",

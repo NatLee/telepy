@@ -1,0 +1,91 @@
+/**
+ * 一個人在一條通道上能用什麼（權限 + 哪些帳號），寫成一句話；以及伺服器說的「沒有自己的分享的話，群組會給什麼」。
+ * 純函式，`fallback.test.ts` 有測試。
+ * What someone holds on a tunnel (permission + which accounts) as one phrase, and what the server says a group would
+ * give once their own share is gone. Pure, tested.
+ */
+import type { TranslationKey } from "@/locales/en";
+import type { SharePermission } from "./groupShares.ts";
+
+type Translate = (key: TranslationKey, vars?: Record<string, string | number>) => string;
+
+export interface Held {
+    /** null = 看不到這條通道。/ null = the tunnel is out of their sight. */
+    permission: SharePermission | null;
+    /** 「管理」：每一個帳號，之後登記的也算（`accounts` 是空的）。/ ADMIN: every account, later ones too (`accounts` is empty). */
+    everyAccount: boolean;
+    accounts: string[];
+}
+
+/** 自己的分享結束之後，改照哪個群組、有什麼。/ Which group they go by once their own share ends, and what it gives. */
+export interface Fallback extends Held {
+    permission: SharePermission;
+    group: string;
+    groupId: number | null;
+    /** 建立這個群組的人；null = 管理員維護的。/ Who made the group; null = admins keep it. */
+    owner: string | null;
+    expiresAt: string | null;
+    /** 反而比現在多。/ More than they have now. */
+    more: boolean;
+    /** 不是馬上，是從那時候起。/ Not at once, but from then on. */
+    from: string | null;
+}
+
+const LABEL: Record<SharePermission, TranslationKey> = { view: "share.permView", edit: "share.permEdit", admin: "share.permAdmin" };
+
+const permissionOf = (v: unknown): SharePermission | null => (typeof v === "string" && Object.hasOwn(LABEL, v) ? (v as SharePermission) : null);
+const textOf = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
+
+/** 伺服器的 `{permission_type, every_account, accounts}`。/ The server's `{permission_type, every_account, accounts}`. */
+export function parseHeld(raw: unknown): Held {
+    const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+    const accounts = Array.isArray(o.accounts) ? o.accounts.filter((a): a is string => typeof a === "string") : [];
+    return { permission: permissionOf(o.permission_type), everyAccount: o.every_account === true, accounts };
+}
+
+/** `without_own` / `now` → 型別；沒有群組給東西（或看不懂）= null。/ → typed; null when no group gives anything (or it is unreadable). */
+export function parseFallback(raw: unknown): Fallback | null {
+    const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+    const held = parseHeld(raw);
+    const group = textOf(o.group);
+    if (group === null || held.permission === null) return null;
+    return {
+        ...held,
+        permission: held.permission,
+        group,
+        groupId: typeof o.group_id === "number" ? o.group_id : null,
+        owner: textOf(o.owner),
+        expiresAt: textOf(o.expires_at),
+        more: o.more === true,
+        from: textOf(o.from),
+    };
+}
+
+/** 改照群組之後馬上還是「管理」：對方建的通道 token 不會失效。/ Still ADMIN the moment the group takes over: the tunnel tokens they made keep working. */
+export function keepsManaging(fallback: Fallback | null): boolean {
+    return fallback !== null && fallback.permission === "admin" && fallback.from === null;
+}
+
+/** 分享名單上的一列現在有什麼。/ What a row of the shared list holds now. */
+export function heldByRow(row: { permission_type?: string; allowed_target_usernames?: { id: number; username?: string }[] }): Held {
+    const permission = permissionOf(row.permission_type) ?? "view";
+    const everyAccount = permission === "admin";
+    const names = (row.allowed_target_usernames ?? []).map((a) => a.username ?? `#${a.id}`).sort();
+    return { permission, everyAccount, accounts: everyAccount ? [] : names };
+}
+
+/** 「檢視，不能登入」「編輯，帳號 pi, root」「管理，每一個帳號」。/ "View, no accounts", "Edit, accounts pi, root", "Admin, every account". */
+export function accessText(held: Held, t: Translate): string {
+    if (held.permission === null) return t("share.access.none");
+    const permission = t(LABEL[held.permission]);
+    if (held.everyAccount) return t("share.access.every", { permission });
+    return held.accounts.length === 0 ? t("share.access.noLogin", { permission }) : t("share.access.accounts", { permission, accounts: held.accounts.join(", ") });
+}
+
+/** 之後的某一刻：「12月31日 18:30」，不是今年才寫年份。/ A moment to come: "Dec 31, 6:30 PM", with the year only when it is not this one. */
+export function momentText(iso: string, locale: string, now: number = Date.now()): string {
+    const at = new Date(iso);
+    if (Number.isNaN(at.getTime())) return iso;
+    const year = at.getFullYear() === new Date(now).getFullYear() ? undefined : "numeric";
+    return at.toLocaleString(locale, { year, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}

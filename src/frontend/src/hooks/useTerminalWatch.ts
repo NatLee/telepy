@@ -51,6 +51,7 @@ export function useTerminalWatch(shellId: string | null) {
         const ws = new WebSocket(`${getWsOrigin()}/ws/terminal-watch/${encodeURIComponent(shellId)}/`);
         ws.binaryType = "arraybuffer";
         wsRef.current = ws;
+        let stepUp: string | null = null;
 
         const write = (text: string) => {
             if (termRef.current) termRef.current.write(text);
@@ -80,7 +81,8 @@ export function useTerminalWatch(shellId: string | null) {
         };
 
         ws.onopen = () => {
-            ws.send(JSON.stringify({ type: "auth", token: localStorage.getItem("accessToken"), step_up: stepUpToken() ?? undefined }));
+            stepUp = stepUpToken();
+            ws.send(JSON.stringify({ type: "auth", token: localStorage.getItem("accessToken"), step_up: stepUp ?? undefined }));
         };
         ws.onmessage = (event) => {
             if (disposed) return;
@@ -119,7 +121,7 @@ export function useTerminalWatch(shellId: string | null) {
             if (disposed) return;
             setOpen(false);
             if (event.code === STEP_UP_CLOSE_CODE) {
-                requestStepUp().then((ok) => {
+                requestStepUp(stepUp).then((ok) => {
                     if (!disposed && ok) setAttempt((n) => n + 1);
                     else if (!disposed) setClosed({ code: event.code, reason: event.reason });
                 });

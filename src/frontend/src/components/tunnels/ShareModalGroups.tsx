@@ -345,6 +345,7 @@ const RULES: TranslationKey[] = [
     "share.group.flow.rule1",
     "share.group.flow.rule2",
     "share.group.flow.rule3",
+    "share.group.flow.rule7",
     "share.group.flow.rule4",
     "share.group.flow.rule5",
     "share.group.flow.rule6",

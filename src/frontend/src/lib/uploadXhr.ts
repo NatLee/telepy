@@ -10,7 +10,7 @@
  * dropped connections and proxies giving up resend the same part after a wait; a shorter part file resumes there.
  */
 import { apiFetch, readJson, refreshSession } from "@/lib/api";
-import { requestStepUp, STEP_UP_HEADER, stepUpToken } from "@/lib/stepUp";
+import { notConfirmed, requestStepUp, STEP_UP_HEADER, stepUpToken } from "@/lib/stepUp";
 import { localIdentity, partOutcome, partQuery, partRange, resumable, retryDelay } from "@/lib/uploadParts";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "";
@@ -18,6 +18,8 @@ const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "";
 interface XhrResult {
     status: number;
     body: unknown;
+    /** 這次帶的 step-up token。/ The step-up token it carried. */
+    stepUp: string | null;
 }
 
 function put(url: string, body: ArrayBuffer, onProgress: (sent: number) => void, signal?: AbortSignal): Promise<XhrResult> {
@@ -38,11 +40,11 @@ function put(url: string, body: ArrayBuffer, onProgress: (sent: number) => void,
             } catch {
                 parsed = null;
             }
-            resolve({ status: xhr.status, body: parsed });
+            resolve({ status: xhr.status, body: parsed, stepUp });
         };
         // 連線斷了：當成 status 0，讓重送規則決定。/ A dropped connection is status 0 for the retry rule.
-        xhr.onerror = () => resolve({ status: 0, body: null });
-        xhr.ontimeout = () => resolve({ status: 0, body: null });
+        xhr.onerror = () => resolve({ status: 0, body: null, stepUp });
+        xhr.ontimeout = () => resolve({ status: 0, body: null, stepUp });
         xhr.onabort = () => reject(new DOMException("aborted", "AbortError"));
         signal?.addEventListener("abort", () => xhr.abort(), { once: true });
         xhr.send(body);
@@ -202,7 +204,7 @@ export async function uploadInParts(urls: UploadUrls, file: File, opts: PartUplo
             renewed = true;
             continue;
         }
-        if (res.status === 403 && !steppedUp && (res.body as { code?: string } | null)?.code === "step_up_required" && (await requestStepUp())) {
+        if (res.status === 403 && !steppedUp && notConfirmed(res.body) && (await requestStepUp(res.stepUp))) {
             steppedUp = true;
             continue;
         }

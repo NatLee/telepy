@@ -6,6 +6,7 @@
  * personal groups (anyone makes them, only they see them). Roles (which decide features) are something else and never
  * show up in this sharing data. Parsing, search and the "who gains / loses which tunnels" summary. Pure, tested.
  */
+import { parseHeld, type Held } from "./fallback.ts";
 
 export type GroupPermission = "view" | "edit" | "admin";
 
@@ -327,14 +328,31 @@ export interface ImpactPerson {
     tunnels: { id: number; name: string }[];
 }
 
+/** 通道還在，但權限或帳號會變。/ They keep the tunnel, with another permission or other accounts. */
+export interface ChangedTunnel {
+    id: number;
+    name: string;
+    /** 某一刻起會比原本多。/ More than before from some moment on. */
+    more: boolean;
+    before: Held;
+    after: Held;
+    /** 從什麼時候開始不同；null = 馬上。/ From when it differs; null = at once. */
+    from: string | null;
+}
+
+export interface ChangedPerson extends ImpactPerson {
+    tunnels: ChangedTunnel[];
+}
+
 export interface Impact {
     gain: ImpactPerson[];
     lose: ImpactPerson[];
+    changed: ChangedPerson[];
     /** 會結束的群組分享。/ Group shares that would end. */
     shares: number;
 }
 
-function people(v: unknown): ImpactPerson[] {
+function people<T extends ImpactPerson["tunnels"][number]>(v: unknown, tunnel: (t: Record<string, unknown>, named: { id: number; name: string }) => T): (ImpactPerson & { tunnels: T[] })[] {
     return (Array.isArray(v) ? v : [])
         .map(obj)
         .filter((p) => typeof p.user_id === "number")
@@ -345,7 +363,7 @@ function people(v: unknown): ImpactPerson[] {
             tunnels: (Array.isArray(p.tunnels) ? p.tunnels : [])
                 .map(obj)
                 .filter((t) => typeof t.id === "number")
-                .map((t) => ({ id: num(t.id), name: str(t.name) || `#${num(t.id)}` })),
+                .map((t) => tunnel(t, { id: num(t.id), name: str(t.name) || `#${num(t.id)}` })),
         }))
         .filter((p) => p.tunnels.length > 0)
         .sort((a, b) => a.username.localeCompare(b.username));
@@ -354,19 +372,20 @@ function people(v: unknown): ImpactPerson[] {
 /** `…/preview` 的回答 → 型別。/ The preview answer → typed. */
 export function parseImpact(v: unknown): Impact {
     const o = obj(v);
-    return { gain: people(o.gain), lose: people(o.lose), shares: num(o.shares) };
+    const changed = people(o.changed, (t, named) => ({ ...named, more: t.more === true, before: parseHeld(t.before), after: parseHeld(t.after), from: str(t.from) || null }));
+    return { gain: people(o.gain, (_, named) => named), lose: people(o.lose, (_, named) => named), changed, shares: num(o.shares) };
 }
 
-/** 沒有人多或少任何東西、也沒有分享會結束 = 不用問，直接存。/ Nobody gains or loses and no share ends = save without asking. */
+/** 沒有人的存取會變、也沒有分享會結束 = 不用問，直接存。/ Nobody's access changes and no share ends = save without asking. */
 export function impactEmpty(i: Impact): boolean {
-    return i.gain.length === 0 && i.lose.length === 0 && i.shares === 0;
+    return i.gain.length === 0 && i.lose.length === 0 && i.changed.length === 0 && i.shares === 0;
 }
 
-/** 摘要：幾個人多、幾個人少、牽涉幾條通道。/ The summary: people gaining, people losing, tunnels involved. */
-export function impactSummary(i: Impact): { gainPeople: number; losePeople: number; tunnels: number; shares: number } {
+/** 摘要：幾個人多、幾個人少、幾個人會變、牽涉幾條通道。/ The summary: people gaining, losing, changing, and the tunnels involved. */
+export function impactSummary(i: Impact): { gainPeople: number; losePeople: number; changedPeople: number; tunnels: number; shares: number } {
     const tunnels = new Set<number>();
-    for (const p of [...i.gain, ...i.lose]) p.tunnels.forEach((t) => tunnels.add(t.id));
-    return { gainPeople: i.gain.length, losePeople: i.lose.length, tunnels: tunnels.size, shares: i.shares };
+    for (const p of [...i.gain, ...i.lose, ...i.changed]) p.tunnels.forEach((t) => tunnels.add(t.id));
+    return { gainPeople: i.gain.length, losePeople: i.lose.length, changedPeople: i.changed.length, tunnels: tunnels.size, shares: i.shares };
 }
 
 /** 一個人的通道名稱，太多時只列前幾個加「+N」。/ A person's tunnel names; past `max` the rest fold into "+N". */

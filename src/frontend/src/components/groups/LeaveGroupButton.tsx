@@ -12,7 +12,7 @@ import { useI18n } from "@/lib/i18n";
  * 退出別人的個人群組：任何人都能把你加進去，所以你一定能自己退出。經由它拿到的通道（不只這條）都會收回。
  * Leave someone's personal group: anyone can add you, so you can always leave. Every tunnel held through it goes.
  */
-export function LeaveGroupButton({ groupId, name, owner, onLeft }: { groupId: number; name: string; owner: string; onLeft: () => void }) {
+export function LeaveGroupButton({ groupId, name, owner, onLeft, size = "sm" }: { groupId: number; name: string; owner: string; onLeft: () => void; size?: "sm" | "default" }) {
     const { t } = useI18n();
     const { showSuccess, showError } = useToast();
     const [asking, setAsking] = useState(false);
@@ -36,7 +36,7 @@ export function LeaveGroupButton({ groupId, name, owner, onLeft }: { groupId: nu
     };
     return (
         <>
-            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => setAsking(true)}>
+            <Button type="button" size={size} variant="outline" disabled={busy} onClick={() => setAsking(true)}>
                 <LogOut size={14} /> {t("share.group.leave")}
             </Button>
             <ConfirmDialog

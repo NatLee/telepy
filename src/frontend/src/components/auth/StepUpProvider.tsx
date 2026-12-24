@@ -18,7 +18,7 @@ import { useReauth } from "@/hooks/useReauth";
 import { apiFetch, readJson } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { mfaErrorMessage, type MfaMethod } from "@/lib/mfa";
-import { requestStepUp, saveStepUp, setStepUpHandler } from "@/lib/stepUp";
+import { requestStepUp, saveStepUp, setStepUpHandler, stepUpToken } from "@/lib/stepUp";
 import { useNotificationHandlers } from "@/lib/websocket";
 import { NOTIFICATION_ACTIONS } from "@/lib/notificationActions";
 
@@ -71,18 +71,20 @@ export function StepUpProvider() {
         if (url.searchParams.get("stepUp") === "1") {
             url.searchParams.delete("stepUp");
             window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
-            void requestStepUp();
+            void requestStepUp(stepUpToken());
         }
         return () => setStepUpHandler(null);
     }, []);
 
-    // 筆電的 SSH 被擋（像 Tailscale 的 check mode）：看得到的分頁直接請你確認，確認後再跑一次 ssh 就好。
-    // Laptop SSH was refused (like Tailscale's check mode): the visible tab asks right away; then run ssh again.
+    // 筆電的 SSH 被擋（像 Tailscale 的 check mode）：看得到的分頁直接請你確認，確認後再跑一次 ssh 就好。伺服器會擋，就是
+    // 它手上沒有你的確認，所以這個分頁存著的也不算數。`?stepUp=1` 同理。
+    // Laptop SSH was refused (like Tailscale's check mode): the visible tab asks right away; then run ssh again. A
+    // refusal means the server holds no confirmation of yours, so one kept in this tab is worth nothing. Same for `?stepUp=1`.
     useNotificationHandlers({
         [NOTIFICATION_ACTIONS.STEP_UP_REQUIRED]: (msg) => {
             const { t, showToast } = latest.current;
             showToast(t("stepUp.sshBlocked", { name: String(msg.tunnel_name ?? "") }), "warning");
-            if (document.visibilityState === "visible") void requestStepUp();
+            if (document.visibilityState === "visible") void requestStepUp(stepUpToken());
         },
     });
 

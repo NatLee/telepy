@@ -79,7 +79,7 @@ export function TunnelPageView() {
     const reload = () => void page.reload();
     const form = useTunnelDetails(page.state === "ok" ? id : null, reload, page.tunnel);
     const modals = useTunnelModals();
-    const leave = useLeaveTunnel(() => router.push("/tunnels"));
+    const leave = useLeaveTunnel((still) => (still ? reload() : router.push("/tunnels")));
     const connections = useTunnelConnections(id, tab === "history");
     // 量外框（每個狀態都在），不是分頁格（載入後才出現，量不到）。/ Measure the shell, present in every state.
     const shellRef = useRef<HTMLDivElement>(null);
@@ -119,7 +119,7 @@ export function TunnelPageView() {
             onDeleted={() => {
                 deleted.current = true;
             }}
-            handleLeaveTunnel={(tid, name) => void leave(tid, name)}
+            handleLeaveTunnel={leave}
         />
     );
     if (!id || page.state === "missing" || (page.state === "error" && !tunnel)) {

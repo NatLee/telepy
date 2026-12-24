@@ -131,10 +131,34 @@ test("the impact preview: empty means save straight away, the summary counts tun
     assert.equal(impactEmpty(i), false);
     assert.deepEqual(i.lose.map((p) => p.username), ["carol", "dave"], "sorted by name");
     assert.deepEqual(i.lose.map((p) => p.is_active), [false, true], "a disabled account is kept as such");
-    assert.deepEqual(impactSummary(i), { gainPeople: 1, losePeople: 2, tunnels: 4, shares: 2 });
+    assert.deepEqual(impactSummary(i), { gainPeople: 1, losePeople: 2, changedPeople: 0, tunnels: 4, shares: 2 });
     assert.deepEqual(tunnelList(i.lose[1]), { names: ["web-1", "db", "a"], more: 1 });
     assert.equal(impactEmpty(parseImpact({ shares: 1 })), false, "a share ending is worth asking about");
-    assert.deepEqual(parseImpact(null), { gain: [], lose: [], shares: 0 });
+    assert.deepEqual(parseImpact(null), { gain: [], lose: [], changed: [], shares: 0 });
+});
+
+test("the impact preview: someone who keeps a tunnel with another permission is worth asking about", () => {
+    const pi = { permission_type: "view", every_account: false, accounts: ["pi"] };
+    const all = { permission_type: "admin", every_account: true, accounts: [] };
+    const nothing = { permission_type: null, every_account: false, accounts: [] };
+    const i = parseImpact({
+        gain: [{ user_id: 5, username: "erin", tunnels: [{ id: 3, name: "nas" }] }],
+        lose: [],
+        changed: [
+            { user_id: 4, username: "dave", is_active: false, tunnels: [{ id: 3, name: "nas", more: true, before: pi, after: all, from: null }] },
+            { user_id: 2, username: "bob", tunnels: [{ id: 7, name: "web", more: false, before: pi, after: nothing, from: "2099-01-01T00:00:00Z" }, { name: "no id" }] },
+            { user_id: 9, username: "nobody", tunnels: [] },
+        ],
+        shares: 0,
+    });
+    const held = (permission: string | null, everyAccount: boolean, accounts: string[]) => ({ permission, everyAccount, accounts });
+    assert.deepEqual(i.changed, [
+        { user_id: 2, username: "bob", is_active: true, tunnels: [{ id: 7, name: "web", more: false, before: held("view", false, ["pi"]), after: held(null, false, []), from: "2099-01-01T00:00:00Z" }] },
+        { user_id: 4, username: "dave", is_active: false, tunnels: [{ id: 3, name: "nas", more: true, before: held("view", false, ["pi"]), after: held("admin", true, []), from: null }] },
+    ]);
+    assert.deepEqual(impactSummary(i), { gainPeople: 1, losePeople: 0, changedPeople: 2, tunnels: 2, shares: 0 });
+    assert.equal(impactEmpty({ ...i, gain: [] }), false, "only a change of permission");
+    assert.equal(impactEmpty({ gain: [], lose: [], changed: [], shares: 0 }), true);
 });
 
 test("who keeps a group's members, and the synced flag reads defensively", () => {
