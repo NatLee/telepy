@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::TcpListener;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -17,6 +17,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
+
+mod pty;
 
 /// 系統的 sftp-server；沒有就測不了。/ The system's sftp-server; without one there is nothing to test against.
 pub fn sftp_server() -> &'static str {
@@ -386,17 +388,8 @@ pub fn window(cols: u16, rows: u16) -> libc::winsize {
 }
 
 impl Terminal {
-    pub fn open(mut c: Command, mut size: libc::winsize) -> Terminal {
-        let (mut m, mut s) = (0, 0);
-        // 一次開一個：macOS 的 openpty 不能好幾個執行緒同時叫。到程式啟動為止：設成不繼承之前，別的測試啟動的程式也會拿著這一個，之後就等不到掛斷。
-        // One at a time: macOS's openpty is not safe from several threads at once. Until the program has started: what another test starts before this one is marked as not inherited would hold it open too, and its hangup never comes.
-        static OPENING: Mutex<()> = Mutex::new(());
-        let opening = OPENING.lock().unwrap_or_else(|e| e.into_inner());
-        assert_eq!(unsafe { libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) }, 0, "{}", std::io::Error::last_os_error());
-        let (master, slave) = unsafe { (File::from_raw_fd(m), OwnedFd::from_raw_fd(s)) };
-        for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
-            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
-        }
+    pub fn open(mut c: Command, size: libc::winsize) -> Terminal {
+        let (master, slave) = pty::open(size);
         let end = || Stdio::from(slave.try_clone().unwrap());
         c.stdin(end()).stdout(end()).stderr(end());
         unsafe {
@@ -407,7 +400,6 @@ impl Terminal {
             });
         }
         let child = c.spawn().unwrap();
-        drop(opening);
         let seen = Arc::new(Mutex::new(Vec::new()));
         let (mut from, to) = (master.try_clone().unwrap(), seen.clone());
         std::thread::spawn(move || {

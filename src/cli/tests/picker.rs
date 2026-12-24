@@ -8,7 +8,7 @@
 use std::fs::File;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,6 +16,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+
+#[path = "rig/pty.rs"]
+mod pty;
 
 fn tunnel(id: i64, name: &str, health: &str) -> Value {
     json!({ "id": id, "host_friendly_name": name, "health": health, "reverse_port": 7000 + id, "is_owner": true, "labels": [], "last_seen_at": "2026-12-01T00:00:00Z" })
@@ -123,6 +126,17 @@ fn asked(tunnels: Vec<Value>, slow: Duration) -> (String, Arc<Mutex<Vec<String>>
     (url, paths)
 }
 
+/// 等到它來要清單：從這時到清單回去（伺服器的 `slow`）打的，就是清單還在讀的時候打的，不管電腦多忙、它啟動得多慢。
+/// Until it has asked for the list: what is typed from now until the list goes back (the server's `slow`) is typed while the
+/// list loads, however busy the computer and however slowly it started.
+fn wait_asked(paths: &Mutex<Vec<String>>) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !paths.lock().unwrap().iter().any(|p| p.starts_with("/api/reverse/server/dashboard")) {
+        assert!(Instant::now() < end, "never asked for the list");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// 刪 `box`：看裝置時斷了。`asks` = 停下來（409），不然照刪。/ Deleting `box`: the look at its device breaks off. `asks`: it stops there (409); otherwise it deletes.
 fn delete_unseen(stream: &mut std::net::TcpStream, asks: bool) {
     let accounts = json!([{ "account": "pi", "error": "the connection to the device dropped" }]);
@@ -199,19 +213,7 @@ impl Terminal {
 
     /// 同 [`Self::open`]，家目錄是準備好的那一個。/ Like [`Self::open`], in a home that was prepared.
     fn open_in(home: tempfile::TempDir, url: &str, args: &[&str], more: &[(&str, &str)]) -> Self {
-        let (mut m, mut s) = (0, 0);
-        let mut size = window(80, 24);
-        // 一次開一個：macOS 的 openpty 用 ptsname 的共用緩衝區找自己的另一端，幾個執行緒同時開會拿錯或開不成。到程式啟動為止：
-        // 設成不繼承之前，別的測試啟動的程式也會拿著這一個，之後就等不到掛斷。
-        // One at a time: macOS's openpty finds its other end through ptsname's shared buffer, so threads opening at
-        // once get the wrong one or none. Until the program has started: what another test starts before this one is
-        // marked as not inherited would hold it open too, and its hangup never comes.
-        static OPENING: Mutex<()> = Mutex::new(());
-        let opening = OPENING.lock().unwrap_or_else(|e| e.into_inner());
-        assert_eq!(unsafe { libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) }, 0, "{}", std::io::Error::last_os_error());
-        let (master, slave) = unsafe { (File::from_raw_fd(m), OwnedFd::from_raw_fd(s)) };
-        // 主控端不能留給子程序：不然它自己握著，永遠等不到掛斷。/ The child must not inherit the master, or it would hold its own terminal open.
-        unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
+        let (master, slave) = pty::open(window(80, 24));
         // 外面包一層 sh：telepy 結束後終端機還在（macOS 會收走結束了的那個程序的終端機），看得到它留下的模式。
         // sh around it: the terminal outlives telepy (macOS takes it away with the process that owned it), so the mode it left can be seen.
         let telepy = command(url, args, home.path());
@@ -234,7 +236,6 @@ impl Terminal {
             });
         }
         let child = c.spawn().unwrap();
-        drop(opening);
         let seen = Arc::new(Mutex::new(Vec::new()));
         let (mut from, to) = (master.try_clone().unwrap(), seen.clone());
         let stop = Arc::new(AtomicBool::new(false));
@@ -269,8 +270,13 @@ impl Terminal {
 
     /// 等到畫面上出現這段字（去掉顏色碼之後）。/ Wait until this text was printed (colour codes left out).
     fn wait_for(&self, what: &str) {
+        self.wait_for_after(0, what);
+    }
+
+    /// 同上，只看第 `from` 個位元組之後印的。/ The same, looking only at what was printed after the first `from` bytes.
+    fn wait_for_after(&self, from: usize, what: &str) {
         let end = Instant::now() + Duration::from_secs(20);
-        while !strip(&self.text()).contains(what) {
+        while !strip(&String::from_utf8_lossy(&self.seen.lock().unwrap()[from..])).contains(what) {
             assert!(Instant::now() < end, "never saw {what:?} in {:?}", self.text());
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -278,6 +284,17 @@ impl Terminal {
 
     fn press(&mut self, keys: &str) {
         self.master.as_mut().unwrap().write_all(keys.as_bytes()).unwrap();
+    }
+
+    /// 等到打進去、還沒人讀的位元組數是 `is` 要的樣子。/ Until the number of bytes typed and not read yet is what `is` wants.
+    fn wait_unread(&self, is: impl Fn(i32) -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        let mut n = -1;
+        while !is(n) {
+            assert!(Instant::now() < end, "{n} bytes unread: {:?}", self.text());
+            std::thread::sleep(Duration::from_millis(1));
+            assert_eq!(unsafe { libc::ioctl(self.slave.as_raw_fd(), libc::FIONREAD as _, &mut n) }, 0);
+        }
     }
 
     /// 終端機沒了：主控端的每一份都關掉。sh 是這個終端機的工作階段的頭，核心只告訴它（HUP），而它接住不理、也不轉給
@@ -713,9 +730,9 @@ fn a_pick_shows_how_it_will_start() {
         assert!(seen.contains(want), "{want:?} in {seen:?}");
     }
     // Esc：回清單，選另一台。/ Esc: back to the list, and another one.
+    let page = t.seen.lock().unwrap().len();
     t.press("\x1b");
-    t.wait_for("telepy vpn › box");
-    std::thread::sleep(Duration::from_millis(300));
+    t.wait_for_after(page, "Choose a device for the VPN");
     t.press("nas\r");
     t.wait_for("Choose an account on nas");
     t.press("\r");
@@ -1101,9 +1118,9 @@ fn what_is_typed_before_the_list_is_there_only_filters() {
         (&paste, "1 of 3 devices", true),
     ];
     for (keys, count, wiped) in cases {
-        let url = server(three(), Duration::from_millis(700));
+        let (url, paths) = asked(three(), Duration::from_millis(700));
         let mut t = Terminal::open(&url, &["ssh"], &[]);
-        std::thread::sleep(Duration::from_millis(300));
+        wait_asked(&paths);
         t.press(keys);
         t.wait_for("Esc cancel");
         let all = t.text();
@@ -1123,9 +1140,9 @@ fn what_is_typed_before_the_list_is_there_only_filters() {
     // 清單到的前後一直在打同一個名稱（一個字一個字，跨過它到的那一刻）：一個字都不少。
     // A name being typed from before the list arrives until after it (a character at a time, across that moment): no letter is lost.
     let long = "abcdefghijklmnopqrstuvwxyz0123456789".repeat(2);
-    let url = server(vec![tunnel(1, "box", "online"), tunnel(2, &long, "online")], Duration::from_millis(700));
+    let (url, paths) = asked(vec![tunnel(1, "box", "online"), tunnel(2, &long, "online")], Duration::from_millis(700));
     let mut t = Terminal::open(&url, &["ssh"], &[]);
-    std::thread::sleep(Duration::from_millis(300));
+    wait_asked(&paths);
     let mut before = 0;
     for c in long.chars() {
         t.press(&c.to_string());
@@ -1146,17 +1163,48 @@ fn what_is_typed_before_the_list_is_there_only_filters() {
     t.press("\x1b");
     assert_eq!(t.end().0.code(), Some(130));
     // 同一次執行的第二張清單也一樣（那時終端機函式庫已經在讀這個終端機了）。/ The second list of one run is no different (by then the terminal library already reads this terminal).
-    let url = server(three(), Duration::from_millis(700));
+    let (url, paths) = asked(three(), Duration::from_millis(700));
     let mut t = Terminal::open(&url, &[], &[]);
     t.wait_for("Esc help");
     t.press("ssh\r");
-    std::thread::sleep(Duration::from_millis(300));
+    wait_asked(&paths);
     t.press("na");
     t.wait_for("Choose a device for ssh");
     t.wait_for("Esc cancel");
     assert!(counted(&strip(&t.text()), "1 of 3 devices"), "{:?}", t.text());
     t.press("\x1b");
     assert_eq!(t.end().0.code(), Some(130));
+}
+
+/// 一次貼上的比終端機的佇列放得下的多：剩下的要等前面的被讀走、貼的那個程式又輪到時才進得來，電腦忙的時候要好一會兒。
+/// 裡面的 Enter 一樣不會替人選一台他還沒看到的裝置。
+/// More is pasted than the terminal's queue holds: the rest gets in only once the first part was read and the program that
+/// pastes has its turn again, which takes a while on a busy computer. An Enter in it still picks no device that the person
+/// has not seen.
+#[test]
+fn the_rest_of_a_long_paste_picks_nothing() {
+    for _ in 0..5 {
+        let (url, paths) = asked(vec![tunnel(1, "box", "online"), tunnel(2, "net", "online")], Duration::from_millis(700));
+        let mut t = Terminal::open(&url, &["ssh"], &[]);
+        wait_asked(&paths);
+        t.press(&format!("box\r{}", "y".repeat(600)));
+        t.wait_unread(|n| n > 0);
+        t.wait_unread(|n| n == 0);
+        let read = Instant::now();
+        std::thread::sleep(Duration::from_millis(60));
+        t.press("\r");
+        // 忙碌的電腦讓這個測試自己慢了太多：再來一次。/ A busy computer made this test itself much too late: once more.
+        if read.elapsed() > Duration::from_millis(150) {
+            continue;
+        }
+        t.wait_for("Esc cancel");
+        t.press("\x1b");
+        let (status, all) = t.end();
+        assert_eq!(status.code(), Some(130), "{all:?}");
+        assert!(strip(&all).contains("1 of 2 devices"), "{all:?}");
+        return;
+    }
+    panic!("this computer is too busy to say");
 }
 
 /// `telepy examples`：照主題分組的清單；選一個翻到它那一頁（這類指令走哪條路、指令每一段是什麼、執行起來的樣子），
