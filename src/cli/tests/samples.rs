@@ -1328,6 +1328,32 @@ async fn sample_outputs_of_the_rest() {
         let (code, said) = signs_in_on_a_terminal(&lab, &alice.token, fresh.path(), &["--server", base.as_str(), "whoami"], vec![(not_signed_in, "y\r".to_string())]).await;
         assert_eq!(code, 0, "{said}");
         assert!(then(&said, "alice") && !said.contains("server address"), "{said}");
+
+        // `telepy rejoin` 通道與做法都沒說：選通道、Enter 選到的做法是 `--print`，印出完整的指令與真的重新加入指令。
+        // `telepy rejoin` with neither the tunnel nor the way: the tunnel is picked, Enter lands on `--print`, and the
+        // full command is printed with a real rejoin command.
+        let (code, said) = on_a_terminal(h, &["rejoin"], vec![("Choose a tunnel to set up again on its device".into(), "office-pi\r".into()), ("How to set office-pi up again".into(), "\r".into())]).await;
+        assert_eq!(code, 0, "{said}");
+        // （那一行接在選單收起來的控制碼後面，前面沒有換行。）/ (That line follows the codes that put the menu away, with no line break before it.)
+        assert!(said.lines().any(|l| l.trim_end().ends_with("→ telepy rejoin office-pi --print")) && said.contains("tpj_") && said.contains("telepy rejoin --help"), "{said}");
+
+        // `telepy rm` 沒說是哪一條：從清單選（選了不算確認）。名稱打錯，通道還在；打對了才真的刪掉。
+        // `telepy rm` without a tunnel: picked from the list (which confirms nothing). With a wrong name typed the
+        // tunnel is still there; only the right one deletes it.
+        let r = lab.app.post("/api/reverse/server/keys", Some(&alice.token), json!({"host_friendly_name": "spare", "key": common::device_key("spare"), "reverse_port": common::lab::free_port()})).await;
+        assert_eq!(r.status.as_u16(), 201, "{}", r.text);
+        let spare = r.json["id"].as_i64().unwrap();
+        let r = lab.app.post("/api/auth/tokens", Some(&alice.token), json!({"name": "deleter", "scopes": ["tunnels:read", "tunnels:delete"], "confirm": ["tunnels:delete"], "expires_at": day(86_400)})).await;
+        assert_eq!(r.status.as_u16(), 201, "{}", r.text);
+        let deleter = r.json["secret"].as_str().unwrap().to_string();
+        let rm = ["--server", base.as_str(), "--token", deleter.as_str(), "rm"];
+        let pick = ("Choose a tunnel to delete".to_string(), "spare\r".to_string());
+        let (code, said) = on_a_terminal(short_dir().path(), &rm, vec![pick.clone(), ("Type the tunnel's name (spare)".into(), "office-pi\r".into())]).await;
+        assert!(code == 1 && said.contains("rm spare") && said.contains("nothing was deleted") && !said.contains(&deleter), "{code}: {said}");
+        assert!(telepy_server::db::tunnels::by_id(&lab.app.state.db, spare).await.unwrap().is_some(), "another name was typed, so it is still there");
+        let (code, said) = on_a_terminal(short_dir().path(), &rm, vec![pick, ("Type the tunnel's name (spare)".into(), "spare\r".into())]).await;
+        assert!(code == 0 && said.contains("Deleted spare.") && !said.contains(&deleter), "{code}: {said}");
+        assert!(telepy_server::db::tunnels::by_id(&lab.app.state.db, spare).await.unwrap().is_none(), "picked and named: deleted");
     }
 
     // 用代碼登入：打開站台設定，telepy 印出代碼後等著；這裡做另一台裝置上那一頁做的事（alice）：查代碼、核可。
@@ -1375,12 +1401,10 @@ async fn sample_outputs_of_the_rest() {
     check(2, &out, &names);
 }
 
-/// 在終端機上跑一個途中會用瀏覽器登入的指令：照 `steps`（等到的字、按的鍵）回答，等它印出登入網址，代替瀏覽器核可，
-/// 等它結束。回結束碼與印過的字（去掉顏色碼）。
-/// Run, on a terminal, a command that signs in through the browser on its way: answer by `steps` (the text waited for,
-/// the keys), wait for the sign-in URL it prints, approve in the browser's place, wait for the end. Returns the exit
-/// code and what was printed (colour codes left out).
-async fn signs_in_on_a_terminal(lab: &Lab, web: &str, home: &Path, args: &[&str], steps: Vec<(String, String)>) -> (i32, String) {
+/// 給真的終端機跑的 telepy：跟 [`command`] 同樣的環境，但不裝成終端機（`TELEPY_UI`、`COLUMNS`），說英文，不開瀏覽器。
+/// telepy for a real terminal: the environment of [`command`], without what makes a pipe pass for one (`TELEPY_UI`,
+/// `COLUMNS`), in English, and never opening a browser.
+fn for_a_terminal(home: &Path, args: &[&str]) -> std::process::Command {
     let mut c = std::process::Command::new(telepy_bin());
     c.args(args);
     for (k, v) in command(home, &[], &[("TELEPY_NO_BROWSER", "1"), ("COMPUTERNAME", "laptop")]).as_std().get_envs() {
@@ -1393,6 +1417,34 @@ async fn signs_in_on_a_terminal(lab: &Lab, web: &str, home: &Path, args: &[&str]
     for k in ["NO_COLOR", "COLUMNS", "CI", "TELEPY_PLAIN", "TELEPY_UI"] {
         c.env_remove(k);
     }
+    c
+}
+
+/// 在終端機上跑一個指令，照 `steps`（等到的字、按的鍵）回答，等它結束。回結束碼與印過的字（去掉顏色碼）。
+/// Run a command on a terminal, answered by `steps` (the text waited for, the keys), to its end. Returns the exit code
+/// and what was printed (colour codes left out).
+async fn on_a_terminal(home: &Path, args: &[&str], steps: Vec<(String, String)>) -> (i32, String) {
+    let c = for_a_terminal(home, args);
+    tokio::task::spawn_blocking(move || {
+        let mut t = rig::Terminal::open(rig::around(&c), rig::window(200, 40));
+        for (seen, keys) in steps {
+            t.wait_for(&seen);
+            t.press(&keys);
+        }
+        let (code, said) = t.end();
+        (code, rig::strip(&said))
+    })
+    .await
+    .unwrap()
+}
+
+/// 在終端機上跑一個途中會用瀏覽器登入的指令：照 `steps`（等到的字、按的鍵）回答，等它印出登入網址，代替瀏覽器核可，
+/// 等它結束。回結束碼與印過的字（去掉顏色碼）。
+/// Run, on a terminal, a command that signs in through the browser on its way: answer by `steps` (the text waited for,
+/// the keys), wait for the sign-in URL it prints, approve in the browser's place, wait for the end. Returns the exit
+/// code and what was printed (colour codes left out).
+async fn signs_in_on_a_terminal(lab: &Lab, web: &str, home: &Path, args: &[&str], steps: Vec<(String, String)>) -> (i32, String) {
+    let c = for_a_terminal(home, args);
     let (t, url) = tokio::task::spawn_blocking(move || {
         let mut t = rig::Terminal::open(rig::around(&c), rig::window(200, 40));
         for (seen, keys) in steps {

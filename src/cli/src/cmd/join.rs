@@ -669,7 +669,7 @@ pub(crate) fn join_cmd(a: JoinArgs, open: impl Fn() -> Result<Api>) -> Result<i3
                 return Ok(2);
             }
             let name = a.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
-            join_here::run_here(&join_here::signed_in(open())?, name, &a.via, join_here::Asked { no_sudo: a.out.no_sudo, yes: a.yes }, None)
+            join_here::run_here(&join_here::signed_in(open())?, name, &a.via, join_here::Asked { no_sudo: a.out.no_sudo, yes: a.yes, careful: false }, None)
         }
         None => {
             let api = open()?;
@@ -683,46 +683,135 @@ pub(crate) fn join_cmd(a: JoinArgs, open: impl Fn() -> Result<Api>) -> Result<i3
     }
 }
 
-/// `telepy rejoin <tunnel>`。
-pub(crate) fn rejoin_cmd(a: RejoinArgs, open: impl Fn() -> Result<Api>) -> Result<i32> {
-    if !a.out.print && !a.now && !a.here {
+/// 已經打了的旗標裡，跟這種做法不能並用的那一個（clap 的 `conflicts_with` 是同一份名單）。/ Among the flags typed, the
+/// one this way can't go with (the same lists as clap's `conflicts_with`).
+fn not_with(a: &RejoinArgs, way: &str) -> Option<&'static str> {
+    let o = &a.out;
+    let platform = [(o.windows, "--windows"), (o.openwrt, "--openwrt"), (o.docker, "--docker"), (o.compose, "--compose")];
+    let typed = |flags: &[(bool, &'static str)]| flags.iter().find(|(set, _)| *set).map(|(_, flag)| *flag);
+    match way {
+        "--now" => typed(&[(o.no_sudo, "--no-sudo")]).or_else(|| typed(&platform)),
+        "--here" => typed(&platform).or_else(|| typed(&[(o.wait, "--wait")])),
+        _ => None,
+    }
+}
+
+/// `telepy rejoin <tunnel>`。在終端機上，沒寫通道就從清單選，沒說怎麼做（`--print` / `--now` / `--here`）就再選一次；
+/// 兩樣都選完才印一次完整的指令。
+/// `telepy rejoin <tunnel>`. On a terminal, a tunnel left out is picked from the list, and a way left out (`--print` /
+/// `--now` / `--here`) is picked after it; the full command is printed once, when both are settled.
+pub(crate) fn rejoin_cmd(mut a: RejoinArgs, open: impl Fn() -> Result<Api>) -> Result<i32> {
+    let no_way = !a.out.print && !a.now && !a.here;
+    if no_way && !pick::may_ask(a.out.json) {
         print_error(&anyhow!(ts!("add --now to have Telepy run it on the device through the tunnel, --here when this computer is the device, or --print for the command to run there yourself.")));
         return Ok(2);
     }
-    if a.tunnel.contains('@') {
-        print_error(&anyhow!(tr!("telepy rejoin takes a tunnel, not an account: the device decides which account runs the tunnel. Use telepy rejoin {} --print", a.tunnel.split('@').find(|p| !p.is_empty()).unwrap_or("<tunnel>"))));
+    // 打的字原樣拿去讀（前後的空白也是）：跟一直以來的一樣。/ What was typed is read as it is (surrounding blanks too), as it always was.
+    let typed = a.tunnel.clone();
+    if let Some(with_account) = typed.as_deref().filter(|t| t.contains('@')) {
+        print_error(&anyhow!(tr!("telepy rejoin takes a tunnel, not an account: the device decides which account runs the tunnel. Use telepy rejoin {} --print", with_account.split('@').find(|p| !p.is_empty()).unwrap_or("<tunnel>"))));
         return Ok(2);
     }
     let api = open()?;
     // 名稱要用清單（`tunnels:read`）換成 id；只有 `tunnels:join` 的登入看不到清單，那就讓它直接給通道的數字 id。
     // A name is turned into an id through the list (`tunnels:read`); a sign-in with `tunnels:join` alone can't read the
     // list, so it may give the tunnel's numeric id instead.
-    let mut label = tr!("tunnel #{}", a.tunnel.trim());
-    let id = match dashboard(&api) {
-        Ok(d) => {
-            if a.now || a.here {
-                if let Some(why) = ambiguous_number(&d.tunnels, &a.tunnel) {
-                    print_error(&anyhow!("{why}"));
-                    return Ok(2);
-                }
-            }
-            let (t, _) = resolve(&d.tunnels, &a.tunnel)?;
-            let id = t.at("id").as_i64().ok_or_else(|| anyhow!(tr!("Telepy's answer has no id for '{}'; try again.", a.tunnel)))?;
-            label = format!("'{}' (#{id})", name_of(&t));
-            id
-        }
-        Err(e) if e.downcast_ref::<api::HttpError>().is_some_and(|h| h.status == 403 && s(&h.body, "code") == "token_scope") => match a.tunnel.parse::<i64>() {
-            Ok(n) => n,
-            // 一樣是被拒（結束碼 4），只是多說怎麼繞過。/ Still a refusal (exit 4), with the way around it.
-            Err(_) => return Err(api::Explained { status: 403, message: ts!("This sign-in can't read your tunnel list (it has no tunnels:read), so name the tunnel by its number: telepy rejoin <id> --print (the number is in the tunnel page's address).").to_string() }.into()),
-        },
+    let d = match dashboard(&api) {
+        Ok(d) => Some(d),
+        Err(e) if e.downcast_ref::<api::HttpError>().is_some_and(|h| h.status == 403 && s(&h.body, "code") == "token_scope") => None,
         Err(e) => return Err(e),
     };
+    let tunnels: &[Value] = d.as_ref().map_or(&[], |d| d.tunnels.as_slice());
+    // 一樣是被拒（結束碼 4），只是多說怎麼繞過。/ Still a refusal (exit 4), with the way around it.
+    let no_list = || api::Explained { status: 403, message: ts!("This sign-in can't read your tunnel list (it has no tunnels:read), so name the tunnel by its number: telepy rejoin <id> --print (the number is in the tunnel page's address).").to_string() };
+    let (id, device, way) = loop {
+        // 哪一條：打的照舊讀；沒打就選（只有擁有者能重設）。/ Which tunnel: one that was typed is read as ever; none typed, it is picked (only its owner can set it up again).
+        let (id, device) = match (typed.as_deref(), d.as_ref()) {
+            (Some(raw), Some(d)) => {
+                // 打的名稱也是另一條通道的 id 的話，會重啟通道的做法不收：在讀名稱之前就看，跟一直以來的順序一樣。
+                // A typed name that is also another tunnel's id is refused for the ways that restart a tunnel: looked at
+                // before the name is read, in the order it always was.
+                if a.now || a.here {
+                    if let Some(why) = ambiguous_number(&d.tunnels, raw) {
+                        print_error(&anyhow!("{why}"));
+                        return Ok(2);
+                    }
+                }
+                let device = Device::typed(&d.tunnels, raw)?;
+                let id = device.tunnel.at("id").as_i64().ok_or_else(|| anyhow!(tr!("Telepy's answer has no id for '{raw}'; try again.")))?;
+                (id, Some(device))
+            }
+            (Some(raw), None) => (raw.parse::<i64>().map_err(|_| no_list())?, None),
+            (None, Some(d)) => {
+                let none = ts!("None of your tunnels is yours to set up again: only a tunnel's owner can rejoin it.");
+                let device = choose::tunnel_itself(d, ts!("Choose a tunnel to set up again on its device"), ts!("choose"), none, |t| (t.at("is_owner").as_bool() != Some(true)).then(|| ts!("only its owner can rejoin it").to_string()))?;
+                let id = device.tunnel.at("id").as_i64().ok_or_else(|| anyhow!(tr!("Telepy's answer has no id for '{}'; try again.", name_of(&device.tunnel))))?;
+                (id, Some(device))
+            }
+            (None, None) => return Err(no_list().into()),
+        };
+        if !no_way {
+            break (id, device, None);
+        }
+        // 怎麼做：三種選一種。通道離線、或已經打了不能並用的旗標的，是暗的。Esc 回到上一張（有的話）。
+        // The way: one of three. Those the tunnel being offline, or a flag already typed, rules out are dimmed. Esc
+        // leads back to the menu before, when there was one.
+        let name = device.as_ref().map_or_else(|| format!("#{id}"), |device| name_of(&device.tunnel).to_string());
+        let with = |way: &str| not_with(&a, way).map(|flag| tr!("not with {flag}"));
+        let offline = device.as_ref().is_some_and(|device| !choose::online(&device.tunnel));
+        let now = if offline { Some(ts!("the device is offline").to_string()) } else { with("--now") };
+        match choose::way_to_rejoin(&name, [None, now, with("--here")], typed.is_none()) {
+            Ok(way) => break (id, device, Some(way)),
+            Err(e) if e.is::<pick::Back>() && typed.is_none() => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    match way {
+        Some("--now") => a.now = true,
+        Some("--here") => a.here = true,
+        Some(_) => a.out.print = true,
+        None => {}
+    }
+    // 做法是選的（上面那次檢查時還不知道）：同一個檢查。/ The way was picked (not known yet at the check above): the same check.
+    if let Some(why) = typed.as_deref().filter(|_| a.now || a.here).and_then(|raw| ambiguous_number(tunnels, raw)) {
+        print_error(&anyhow!("{why}"));
+        return Ok(2);
+    }
+    // 選過東西：印一次照打就能跑的那一行。/ Something was picked: the line that runs when typed, once.
+    if typed.is_none() || way.is_some() {
+        let mut words: Vec<choose::Said> = Vec::new();
+        match (device.as_ref(), typed.as_deref()) {
+            (Some(device), typed) => words.push(choose::Said::Device(device, typed)),
+            (None, Some(raw)) => words.push(choose::Said::Word(raw.to_string())),
+            (None, None) => {}
+        }
+        words.extend(way.map(|way| choose::Said::Word(way.to_string())));
+        choose::say_line(tunnels, &["rejoin"], typed.as_deref(), &words);
+        // 選單只問了三種做法：其餘的選項（平台、要不要等）說一聲在哪裡。/ The menu asked for one of three ways only: where the other options (the platform, whether to wait) are is said.
+        if way.is_some() {
+            ui::hint(ts!("More options (--no-sudo, --windows, --wait …): telepy rejoin --help"));
+        }
+    }
+    // 之後的訊息裡怎麼寫這一條。/ How later messages write this tunnel.
+    let said = match (typed.as_deref(), device.as_ref()) {
+        (Some(raw), _) => raw.to_string(),
+        (None, Some(device)) => choose::written(tunnels, device, None),
+        (None, None) => id.to_string(),
+    };
+    let label = match device.as_ref() {
+        Some(device) => format!("'{}' (#{id})", name_of(&device.tunnel)),
+        None => tr!("tunnel #{}", said.trim()),
+    };
+    // 這次執行出現過選單（通道或做法是選的）：會重啟通道的做法，做之前要明確答「好」。整行都自己打的跟以前一樣：
+    // `--now` 不問，`--here` 問、Enter 就是好。
+    // A menu came up in this run (the tunnel or the way was picked): a way that restarts the tunnel needs a plain yes
+    // first. A line typed in full is as before: `--now` asks nothing, `--here` asks and takes Enter for a yes.
+    let picked = pick::came_up();
     if a.here {
-        return join_here::run_here(&api, None, "auto", join_here::Asked { no_sudo: a.out.no_sudo, yes: a.yes }, Some((id, a.tunnel.trim())));
+        return join_here::run_here(&api, None, "auto", join_here::Asked { no_sudo: a.out.no_sudo, yes: a.yes, careful: picked }, Some((id, said.trim())));
     }
     if a.now {
-        return rejoin_now(&api, id, &a.tunnel, &label, a.out.json);
+        return rejoin_now(&api, id, &said, &label, a.out.json, picked);
     }
     let r = ui::wait(ts!("Making the rejoin command"), || api.json(Method::POST, &format!("/api/reverse/server/{id}/rejoin"), None)).map_err(|e| explained(e, &api))?;
     hand_out(&api, &r, &a.out)
@@ -735,8 +824,12 @@ const START_TIMEOUT: Duration = Duration::from_secs(300);
 /// `telepy rejoin <tunnel> --now`：先警告，請 Telepy 在裝置上跑一次（不重試），等它結束；失敗就印裝置上的紀錄尾巴與
 /// 回頭路。/ `telepy rejoin <tunnel> --now`: warn, have Telepy run it once on the device (never retried), wait for
 /// the end; on failure print the tail of the device's log and the way back.
-fn rejoin_now(api: &Api, id: i64, tunnel: &str, label: &str, as_json: bool) -> Result<i32> {
+fn rejoin_now(api: &Api, id: i64, tunnel: &str, label: &str, as_json: bool, confirm: bool) -> Result<i32> {
     ui::say(ui::Mark::Off, &now_warning(label));
+    if confirm && !join_here::go_ahead(true) {
+        ui::say(ui::Mark::Off, ts!("Nothing was changed."));
+        return Ok(1);
+    }
     let line = ui::spin(ts!("Starting the rejoin on the device"), Duration::from_millis(350), None);
     // 舊的伺服器什麼都不說，那一行就一直是上面那句。/ An older server says nothing, and the line stays as it is above.
     let started = api.json_told(Method::POST, &format!("/api/reverse/server/{id}/rejoin/run"), START_TIMEOUT, |st| {
@@ -816,6 +909,28 @@ fn rejoin_now(api: &Api, id: i64, tunnel: &str, label: &str, as_json: bool) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `rejoin` 的選單裡，已經打了的旗標讓哪一種做法不能選：跟 clap 自己會拒絕的組合是同一份（這裡拿 clap 來對）。
+    /// In `rejoin`'s menu, which way a flag already typed rules out: the very combinations clap itself refuses (checked
+    /// against clap here).
+    #[test]
+    fn a_typed_flag_rules_out_the_ways_it_cannot_go_with() {
+        use clap::Parser;
+        let parsed = |args: &[&str]| match crate::cli_def::Cli::try_parse_from([&["telepy", "rejoin", "box"], args].concat()).map(|cli| cli.command) {
+            Ok(crate::cli_def::Cmd::Rejoin(a)) => Some(a),
+            _ => None,
+        };
+        for flag in ["--no-sudo", "--windows", "--openwrt", "--docker", "--compose", "--wait"] {
+            let typed = parsed(&[flag]).unwrap_or_else(|| panic!("{flag} alone parses"));
+            for way in ["--print", "--now", "--here"] {
+                let clap_takes_both = parsed(&[flag, way]).is_some();
+                assert_eq!(not_with(&typed, way).is_none(), clap_takes_both, "{flag} with {way}");
+                assert!(not_with(&typed, way).is_none_or(|named| named == flag), "{flag} with {way}");
+            }
+        }
+        let plain = parsed(&[]).unwrap();
+        assert!(["--print", "--now", "--here"].iter().all(|way| not_with(&plain, way).is_none()));
+    }
 
     #[test]
     fn a_run_by_telepy_is_described_and_stops_the_wait_when_it_failed() {

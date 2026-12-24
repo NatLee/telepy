@@ -95,6 +95,10 @@
     "ja": "続けますか？[Y/n] ",
     "zh-TW": "要繼續嗎？[Y/n] "
   },
+  "Continue? [y/N] ": {
+    "ja": "続けますか？[y/N] ",
+    "zh-TW": "要繼續嗎？[y/N] "
+  },
   "Delete {name} anyway? What runs the tunnel may stay on the device. [y/N] ": {
     "ja": "それでも {name} を削除しますか？トンネルを動かしているものがデバイスに残るかもしれません。[y/N] ",
     "zh-TW": "還是要刪除 {name} 嗎？裝置上跑這條通道的東西可能會留著。[y/N] "
@@ -139,6 +143,10 @@
     "ja": "sudo で続けますか？[Y/n] ",
     "zh-TW": "要用 sudo 繼續嗎？[Y/n] "
   },
+  "How to set {tunnel} up again": {
+    "ja": "{tunnel} の設定し直し方",
+    "zh-TW": "要怎麼重新設定 {tunnel}"
+  },
   "It works once and expires {0}.": {
     "ja": "使えるのは 1 回だけで、{0}に期限切れになります。",
     "zh-TW": "只能用一次，{0}過期。"
@@ -182,6 +190,10 @@
   "Making the rejoin command": {
     "ja": "再追加コマンドを作っています",
     "zh-TW": "產生重新加入指令"
+  },
+  "More options (--no-sudo, --windows, --wait …): telepy rejoin --help": {
+    "ja": "ほかのオプション（--no-sudo、--windows、--wait …）：telepy rejoin --help",
+    "zh-TW": "其他選項（--no-sudo、--windows、--wait …）：telepy rejoin --help"
   },
   "No terminal to ask in: run telepy rm {raw} --yes to delete without being asked.": {
     "ja": "確認できる端末がありません。確認なしで削除するには telepy rm {raw} --yes を実行してください。",
@@ -374,6 +386,10 @@
   "Telepy no longer knows join command '{id}' (it was cancelled, or an older Telepy server restarted: those kept join commands in memory only), so whether the device rejoined can't be told from here.": {
     "ja": "Telepy は追加コマンド「{id}」をもう把握していません（取り消されたか、古い Telepy サーバーが再起動しました。古い版は追加コマンドをメモリーにしか保持しません）。そのため、デバイスが再追加されたかどうかはここからは分かりません。",
     "zh-TW": "Telepy 已經不認得加入指令「{id}」了（它被取消了，或是比較舊的 Telepy 伺服器重開過：那些版本只把加入指令放在記憶體裡），所以從這裡看不出裝置是否已重新加入。"
+  },
+  "Telepy runs it there now; the tunnel restarts": {
+    "ja": "Telepy が今すぐ実行（トンネル再起動）",
+    "zh-TW": "由 Telepy 現在就在裝置上執行；通道會重啟"
   },
   "Telepy runs the rejoin itself on Linux, OpenWrt and Windows devices only.": {
     "ja": "Telepy が自分で再追加を実行できるのは、Linux・OpenWrt・Windows のデバイスだけです。",
@@ -763,6 +779,10 @@
     "ja": "指定なし",
     "zh-TW": "沒有要求"
   },
+  "not with {flag}": {
+    "ja": "{flag} とは併用できません",
+    "zh-TW": "不能跟 {flag} 一起用"
+  },
   "nothing to stop was found": {
     "ja": "止めるものが見つからない",
     "zh-TW": "沒有找到要停的東西"
@@ -771,6 +791,10 @@
     "ja": "オフラインのため、そこでは何も片付けられません。あとでデバイスで実行：{0}",
     "zh-TW": "離線中，所以那裡什麼都清不了；之後在裝置上執行：{0}"
   },
+  "print the command; you run it on the device": {
+    "ja": "コマンドを表示（デバイスで自分で実行）",
+    "zh-TW": "印出指令，由你到裝置上執行"
+  },
   "reading the join script": {
     "ja": "追加スクリプトの読み込み",
     "zh-TW": "讀取加入腳本"
@@ -778,6 +802,10 @@
   "rejoin of a tunnel": {
     "ja": "トンネルの再追加",
     "zh-TW": "通道的重新加入"
+  },
+  "run it here: this computer is the device": {
+    "ja": "ここで実行（これがそのデバイス）",
+    "zh-TW": "在這裡執行：這台電腦就是那台裝置"
   },
   "shared with": {
     "ja": "共有相手",
@@ -824,7 +852,7 @@
     "zh-TW": "裝置連上了，Telepy 正在試登入"
   },
   "the device is offline": {
-    "ja": "デバイスがオフライン",
+    "ja": "デバイスがオフラインです",
     "zh-TW": "裝置離線"
   },
   "the device is still connected": {

@@ -1099,6 +1099,110 @@ fn a_command_offers_to_sign_in_before_it_starts() {
     }
 }
 
+/// `telepy rm` / `telepy rejoin` 沒寫通道：從清單選（不是自己能動的那幾條是暗的、寫著原因；離線的照樣能選）。選了不算
+/// 確認：`rm` 照樣要把名稱打一次。`rejoin` 沒說怎麼做就再選一次（`--print` 排第一；通道離線、或已經打了不能並用的旗標的
+/// 那一種是暗的；Esc 回上一張），兩樣都定了才印一次完整的指令；這次執行出現過選單，`--now` 做之前就再問一次。說了
+/// 「不要問我」（`--yes`）就不出選單。
+/// `telepy rm` / `telepy rejoin` without a tunnel pick it from the list (those that are not one's to touch are dimmed
+/// with the reason; an offline one can be picked all the same). A pick is no confirmation: `rm` still has the name
+/// typed. `rejoin` without a way picks that next (`--print` first; a way the tunnel being offline or a flag already
+/// typed rules out is dimmed; Esc goes back one menu), and the full command is printed once, when both are settled;
+/// after any menu in the run, `--now` asks once more before it goes ahead. With "don't ask me" (`--yes`) no menu comes up.
+#[test]
+fn rm_and_rejoin_pick_what_they_were_not_given() {
+    let mut theirs = tunnel(4, "theirs", "online");
+    theirs["is_owner"] = json!(false);
+    theirs["user_permission"] = json!("view");
+    let (url, paths) = asked(vec![tunnel(1, "box", "online"), tunnel(2, "nas", "offline"), theirs], Duration::ZERO);
+    // 跑一次：照 `steps`（等到的字、按的鍵）回答；回結束碼、印過的字（去掉顏色碼）、這一次問過伺服器的路徑。
+    // One run: answered by `steps` (the text waited for, the keys); the exit code, what was printed (colour codes
+    // left out) and the paths the server was asked for in this run.
+    let run = |args: &[&str], steps: &[(&str, &str)]| {
+        paths.lock().unwrap().clear();
+        let mut t = Terminal::open(&url, args, &[]);
+        let mut before = String::new();
+        for (seen, keys) in steps {
+            t.wait_for(seen);
+            before.push_str(&String::from_utf8_lossy(&std::mem::take(&mut *t.seen.lock().unwrap())));
+            t.press(keys);
+        }
+        let (status, all) = t.end();
+        (status.code(), strip(&format!("{before}{all}")).replace('\r', ""), paths.lock().unwrap().clone())
+    };
+    let lines = |said: &str| said.matches("→ telepy").count();
+    let deleted = |asked: &[String]| asked.iter().any(|p| p.starts_with("/api/reverse/server/keys/"));
+    let ran = |asked: &[String]| asked.iter().any(|p| p.ends_with("/rejoin/run"));
+
+    // rm：選了 box，印出指令，然後照樣要打名稱；打錯就什麼都沒刪。/ rm: box is picked, the command printed, and the name is still to be typed; a wrong one deletes nothing.
+    let (code, said, asked) = run(&["rm"], &[("Choose a tunnel to delete", "\r"), ("Type the tunnel's name (box)", "nope\r")]);
+    assert!(code == Some(1) && said.contains("not yours to delete") && said.contains("→ telepy rm box\n") && lines(&said) == 1 && said.contains("nothing was deleted") && !deleted(&asked), "{said} {asked:?}");
+    // 離線的照樣能選（刪除不需要它在線上）。/ An offline one can be picked all the same (a delete doesn't need it online).
+    let (code, said, asked) = run(&["rm", "--keep-device"], &[("Choose a tunnel to delete", "nas\r"), ("Type the tunnel's name (nas)", "x\r")]);
+    assert!(code == Some(1) && said.contains("→ telepy rm nas --keep-device\n") && !deleted(&asked), "{said} {asked:?}");
+    // 不是自己的那一條選不到：名稱打完整了，Enter 也沒有用。/ One that is not theirs can't be picked: its whole name typed, Enter still does nothing.
+    let (code, said, asked) = run(&["rm"], &[("Choose a tunnel to delete", "theirs\r"), ("None of the tunnels that match can be picked", "\x03")]);
+    assert!(code == Some(130) && lines(&said) == 0 && !deleted(&asked), "{said} {asked:?}");
+    // 說了不要問：不出選單，照原本的說明與結束碼。/ Told not to ask: no menu, the help and the exit code there always were.
+    for args in [&["rm", "--yes"][..], &["rm", "-y", "--keep-device"], &["rejoin", "--here", "-y"]] {
+        let (code, said, asked) = run(args, &[]);
+        assert!(code == Some(2) && said.contains("Usage: telepy") && !said.contains("Choose") && asked.is_empty(), "{args:?}: {said} {asked:?}");
+    }
+
+    // rejoin：通道、做法都沒說：選兩次，Enter 選到的做法是 `--print`，指令只印一次。/ rejoin with neither: two picks, Enter lands on `--print`, one printed command.
+    let (code, said, asked) = run(&["rejoin"], &[("Choose a tunnel to set up again on its device", "\r"), ("How to set box up again", "\r")]);
+    assert!(code == Some(1) && said.contains("only its owner can rejoin it") && said.contains("→ telepy rejoin box --print\n") && lines(&said) == 1, "{said}");
+    assert!(asked.iter().any(|p| p == "/api/reverse/server/1/rejoin") && !ran(&asked), "{asked:?}");
+    // 只沒說做法：選 `--now`，警告之後再問一次，而且要明確答 y：Enter 是「不」。選的時候連按兩下 Enter，第二下不管落在
+    // 問題出現之前（被丟掉）還是之後（當成回答），都不會重啟通道。
+    // Only the way missing: `--now` is picked, and after the warning it asks once more, and wants a plain y: Enter is a
+    // no. Enter pressed twice at the pick restarts nothing, whether the second lands before the question (thrown away)
+    // or after it (taken for the answer).
+    let (code, said, asked) = run(&["rejoin", "box"], &[("How to set box up again", "now\r\r"), ("Continue? [y/N]", "\r")]);
+    assert!(code == Some(1) && said.contains("→ telepy rejoin box --now\n") && lines(&said) == 1 && said.contains("Nothing was changed.") && !ran(&asked), "{said} {asked:?}");
+    let (code, said, asked) = run(&["rejoin", "box"], &[("How to set box up again", "now\r"), ("Continue? [y/N]", "n\r")]);
+    assert!(code == Some(1) && said.contains("Nothing was changed.") && !ran(&asked), "{said} {asked:?}");
+    // 答了 y 才做。/ Only a y goes ahead.
+    let (code, said, asked) = run(&["rejoin", "box"], &[("How to set box up again", "now\r"), ("Continue? [y/N]", "y\r")]);
+    assert!(code == Some(1) && !said.contains("Nothing was changed.") && ran(&asked), "{said} {asked:?}");
+    // `--now` 是打的、通道是選的：一樣再問一次（沒回答 = 不做）。/ `--now` typed and the tunnel picked: asked once more all the same (no answer = no).
+    let (code, said, asked) = run(&["rejoin", "--now"], &[("Choose a tunnel to set up again on its device", "\r"), ("Continue? [y/N]", "\x04")]);
+    assert!(code == Some(1) && said.contains("→ telepy rejoin box --now\n") && !ran(&asked), "{said} {asked:?}");
+    // 整行都自己打的：不問，直接做（跟以前一樣）。/ A line typed in full: not asked, it goes ahead (as before).
+    let (code, said, asked) = run(&["rejoin", "box", "--now"], &[]);
+    assert!(code == Some(1) && !said.contains("Continue?") && lines(&said) == 0 && ran(&asked), "{said} {asked:?}");
+    // 離線的通道：`--now` 那一列說為什麼不行、選不到。/ An offline tunnel: the `--now` row says why not, and can't be picked.
+    let (code, said, asked) = run(&["rejoin", "nas"], &[("How to set nas up again", "now\r"), ("the device is offline", "\x03")]);
+    assert!(code == Some(130) && lines(&said) == 0 && !ran(&asked), "{said} {asked:?}");
+    // 已經打了 `--windows`：`--now`、`--here` 都不能並用，剩下 `--print`。/ `--windows` was typed: neither `--now` nor `--here` goes with it, which leaves `--print`.
+    let (code, said, asked) = run(&["rejoin", "box", "--windows"], &[("not with --windows", "\r")]);
+    assert!(code == Some(1) && said.contains("→ telepy rejoin box --print --windows\n") && said.matches("not with --windows").count() >= 2 && !ran(&asked), "{said} {asked:?}");
+    // 在做法那張按 Esc：回到通道那張，不是離開。/ Esc at the ways: back to the tunnels, not out.
+    let mut t = Terminal::open(&url, &["rejoin"], &[]);
+    t.wait_for("Choose a tunnel to set up again on its device");
+    t.press("\r");
+    t.wait_for("How to set box up again");
+    let seen = t.seen.lock().unwrap().len();
+    t.press("\x1b");
+    t.wait_for_after(seen, "Choose a tunnel to set up again on its device");
+    t.press("\x03");
+    let (status, all) = t.end();
+    assert!(status.code() == Some(130) && !strip(&all).contains("→ telepy"), "{all:?}");
+
+    // 選的那一列就是動的那一條：一條通道的名稱剛好是另一條的 id（`1` 是 5 號通道的名稱，1 號通道叫 box），選了 `1` 問的是 5 號。
+    // The row picked is the tunnel acted on: one tunnel's name happens to be another's id (`1` names tunnel 5, and
+    // tunnel 1 is called box); picking `1` asks about tunnel 5.
+    let (url, paths) = self::asked(vec![tunnel(1, "box", "online"), tunnel(5, "1", "online")], Duration::ZERO);
+    for (args, title, to) in [(&["rm"][..], "Choose a tunnel to delete", "/api/reverse/server/5/delete-check"), (&["rejoin", "--print"], "Choose a tunnel to set up again on its device", "/api/reverse/server/5/rejoin")] {
+        paths.lock().unwrap().clear();
+        let mut t = Terminal::open(&url, args, &[]);
+        t.wait_for(title);
+        t.press("\x1b[B\r");
+        let (status, all) = t.end();
+        let asked = paths.lock().unwrap().clone();
+        assert!(status.code() == Some(1) && asked.iter().any(|p| p == to) && !asked.iter().any(|p| p.starts_with("/api/reverse/server/1/")), "{args:?}: {asked:?} {all:?}");
+    }
+}
+
 /// 一個指令只讀一次通道清單：選完、問完帳號，或自己先查過通道（`forward`、`vpn`）之後，不再向伺服器要一次。帳號清單
 /// 也只讀一次：選的時候讀過，之後寫設定用的就是那次的答案。
 /// A command reads the tunnel list once: after a pick, after the account was asked, or after it looked the tunnel up
@@ -1626,6 +1730,11 @@ fn scripts_never_see_the_menu() {
     assert!(o.status.code() == Some(2) && !home.path().join("config/config.json").exists(), "{o:?}");
     for (args, code, want) in [
         (&["ssh"][..], 2, "required arguments were not provided"),
+        (&["rm"], 2, "required arguments were not provided"),
+        (&["rm", "--keep-device"], 2, "required arguments were not provided"),
+        (&["rejoin"], 2, "required arguments were not provided"),
+        (&["rejoin", "--now"], 2, "required arguments were not provided"),
+        (&["rejoin", "box"], 2, "add --now to have Telepy run it on the device through the tunnel"),
         (&["login"], 2, "required arguments were not provided"),
         (&["login", "--with-token", "tpt_test"], 2, "required arguments were not provided"),
         (&["sftp"], 2, "required arguments were not provided"),

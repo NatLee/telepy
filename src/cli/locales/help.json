@@ -1259,13 +1259,13 @@
     "zh-TW": "通道的名稱或編號",
     "ja": "トンネルの名前か ID"
   },
-  "Tunnel name or id (yours, or one you are an ADMIN on)": {
-    "zh-TW": "通道名稱或 id（你的，或你是它的 ADMIN）",
-    "ja": "トンネルの名前か id（自分のもの、または ADMIN になっているもの）"
+  "Tunnel name or id (yours, or one you are an ADMIN on); leave it out in a terminal to pick it from a list": {
+    "zh-TW": "通道名稱或 id（你的，或你是它的 ADMIN）；在終端機裡不填就從清單裡選",
+    "ja": "トンネルの名前か id（自分のもの、または ADMIN になっているもの）。ターミナルで省略すると、一覧から選べます"
   },
-  "Tunnel name or id (yours: only its owner can rejoin it)": {
-    "zh-TW": "通道名稱或 id（要是你的：只有擁有者能重新設定）",
-    "ja": "トンネルの名前か id（自分のもの：設定し直せるのは所有者だけ）"
+  "Tunnel name or id (yours: only its owner can rejoin it); leave it out in a terminal to pick it from a list": {
+    "zh-TW": "通道名稱或 id（要是你的：只有擁有者能重新設定）；在終端機裡不填就從清單裡選",
+    "ja": "トンネルの名前か id（自分のもの：設定し直せるのは所有者だけ）。ターミナルで省略すると、一覧から選べます"
   },
   "Tunnel name or id; leave it out in a terminal to pick a device from a list": {
     "zh-TW": "通道名稱或 id；在終端機裡不填就從清單裡選裝置",

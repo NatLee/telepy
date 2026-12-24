@@ -71,6 +71,24 @@ pub(crate) fn signed_in(opened: Result<Api>) -> Result<Api> {
 pub(crate) struct Asked {
     pub no_sudo: bool,
     pub yes: bool,
+    /// 這次執行是從選單走到這裡的：「要繼續嗎？」要明確答「好」（見 [`go_ahead`]）。/ This run came here through a menu: "Continue?" needs a plain yes (see [`go_ahead`]).
+    pub careful: bool,
+}
+
+/// 「要繼續嗎？」。平常 Enter 就是好（`[Y/n]`）。`careful` = 這次執行是從選單走到這裡的（通道或做法是選的，不是打的）：
+/// 預設是不（`[y/N]`），要打 y 才做。選單一收起來問題就出現，連按兩下 Enter 的第二下會落在問題出現之後，丟掉先按的鍵
+/// 也擋不住它；預設是「好」的話，一個手勢就重啟了通道，等於沒有確認。沒有回答（Ctrl+D）= 不做。
+/// "Continue?". Normally Enter is a yes (`[Y/n]`). `careful` = this run came here through a menu (the tunnel or the way
+/// was picked, not typed): the default is no (`[y/N]`), and only a y goes ahead. The question follows the menu at
+/// once, so the second Enter of a double one lands after it appeared, where throwing away what was typed ahead no
+/// longer catches it; with yes as the default one gesture would restart the tunnel, which is no confirmation at all.
+/// No answer (Ctrl+D) = no.
+pub(crate) fn go_ahead(careful: bool) -> bool {
+    if careful {
+        matches!(uninstall_cmd::ask(ts!("Continue? [y/N] ")).as_deref(), Some("y" | "yes"))
+    } else {
+        matches!(uninstall_cmd::ask(ts!("Continue? [Y/n] ")).as_deref(), Some("" | "y" | "yes"))
+    }
 }
 
 /// 開始之前就知道不行的（什麼都還沒做）。純函式。/ What is known to be wrong before anything is done. Pure.
@@ -337,7 +355,7 @@ fn tidy(api: &Api, id: &str) -> Left {
 
 /// 在這台電腦上加入。`rejoin` = 重新加入的通道 (id, 名稱)。/ Join on this computer; `rejoin` = the tunnel to set up again.
 pub(crate) fn run_here(api: &Api, name: Option<&str>, via: &str, asked: Asked, rejoin: Option<(i64, &str)>) -> Result<i32> {
-    let Asked { no_sudo, yes } = asked;
+    let Asked { no_sudo, yes, .. } = asked;
     let place = this_place();
     let tunnel = rejoin.map(|(_, n)| n);
     if let Some(why) = refused_here(&place, no_sudo, tunnel) {
@@ -354,8 +372,7 @@ pub(crate) fn run_here(api: &Api, name: Option<&str>, via: &str, asked: Asked, r
             print_error(&anyhow!(ts!("There is no terminal to ask on. Add --yes to go ahead, or --print for the command to run yourself.")));
             return Ok(2);
         }
-        // Enter = 好；Ctrl+D（輸入結束）= 沒有回答，不做。/ Enter = yes; Ctrl+D (end of input) is no answer, so no.
-        if !matches!(uninstall_cmd::ask(ts!("Continue? [Y/n] ")).as_deref(), Some("" | "y" | "yes")) {
+        if !go_ahead(asked.careful) {
             ui::say(ui::Mark::Off, ts!("Nothing was changed."));
             return Ok(1);
         }
@@ -434,7 +451,7 @@ fn says_stopped(code: Option<i32>) -> bool {
 
 /// 發好的票 → 跑腳本。/ A minted ticket → run the script.
 fn start(api: &Api, place: &Place, t: &Value, asked: Asked, rejoin: bool, staging: &Staging, held: &Held) -> Result<Ended> {
-    let Asked { no_sudo, yes } = asked;
+    let Asked { no_sudo, yes, .. } = asked;
     // 票上沒有 `new_only` = 舊伺服器：它擋不住換掉既有的通道，它的腳本也可能把 token 放上 wget 的指令列。
     // No `new_only` on the ticket = an older server: it can't keep an existing tunnel from being replaced, and its script
     // may still put the token on wget's command line.
