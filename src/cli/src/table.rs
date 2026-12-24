@@ -7,9 +7,19 @@ use anstyle::Style;
 
 use crate::color;
 
+/// 疊在前一個字上、自己不佔位置的（重音、濁點、變體選擇符…）：macOS 的檔名常把「が」存成「か」加濁點。
+/// What sits on the character before it and takes no room of its own (accents, voicing marks, variation selectors…): macOS often stores "が" in a file name as "か" and its mark.
+fn takes_no_cell(u: u32) -> bool {
+    matches!(u, 0x0300..=0x036F | 0x0483..=0x0489 | 0x0591..=0x05BD | 0x0610..=0x061A | 0x064B..=0x065F | 0x0E31 | 0x0E34..=0x0E3A | 0x0E47..=0x0E4E
+        | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x200C | 0x200D | 0x20D0..=0x20FF | 0x302A..=0x302D | 0x3099 | 0x309A | 0xFE00..=0xFE0F | 0xFE20..=0xFE2F | 0xE0100..=0xE01EF)
+}
+
 /// 一個字元在終端機佔幾格（夠用的近似：東亞寬字元 = 2）。/ Terminal cells of one char (East Asian wide = 2).
 fn cell_width(c: char) -> usize {
     let u = c as u32;
+    if takes_no_cell(u) {
+        return 0;
+    }
     let wide = (0x1100..=0x115F).contains(&u)
         || (0x2E80..=0xA4CF).contains(&u)
         || (0xAC00..=0xD7A3).contains(&u)
@@ -274,6 +284,14 @@ pub fn parse_iso(s: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 疊在前一個字上的不佔位置，拆開存的名稱跟合起來的一樣寬。/ What sits on the character before it takes no room: a name stored in pieces is as wide as the same name in one.
+    #[test]
+    fn marks_take_no_room() {
+        for (text, cells) in [("が", 2), ("か\u{3099}", 2), ("é", 1), ("e\u{301}", 1), ("กี่", 1), ("日本語", 6), ("a.txt", 5), ("", 0)] {
+            assert_eq!(width(text), cells, "{text}");
+        }
+    }
 
     #[test]
     fn a_cell_cannot_draw_or_start_a_new_row() {

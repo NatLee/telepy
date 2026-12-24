@@ -1128,7 +1128,7 @@
     "zh-TW": "{0} 上沒有能列出 port 的工具（ss、netstat、lsof 或 PowerShell）。"
   },
   "{0} in {1}": {
-    "ja": "{0}（{1}）",
+    "ja": "{0}、{1}",
     "zh-TW": "{0}，花了 {1}"
   },
   "{0} is a directory; telepy cp copies files (use `telepy scp -r` for directories).": {

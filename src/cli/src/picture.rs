@@ -14,7 +14,7 @@
 
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use telepy_carrier::Locked;
@@ -46,15 +46,27 @@ struct Drawn {
 }
 
 static DRAWN: Mutex<Option<Drawn>> = Mutex::new(None);
+/// 等人打字的那一行（`telepy sftp`）：別的字印完之後照這樣畫回來。/ The line somebody is typing on (`telepy sftp`): drawn again like this once other text is printed.
+static PROMPT: Mutex<Option<String>> = Mutex::new(None);
 static ON: AtomicBool = AtomicBool::new(false);
 /// 收工了：之後不再畫。/ Over: nothing is drawn after this.
 static HALT: AtomicBool = AtomicBool::new(false);
-/// 被 Ctrl+Z 停住過：游標已經不在我們畫的地方了。/ Stopped by Ctrl+Z meanwhile: the cursor is no longer where we drew.
-static AWAY: AtomicBool = AtomicBool::new(false);
+/// 停住過又繼續：shell 在這中間印了東西，游標已經不在我們畫的地方，不能再往上擦。/ Stopped and gone on meanwhile: the shell printed in between, the cursor is no longer where we drew, and nothing above may be wiped any more.
+static AWAY: OnceLock<Arc<AtomicBool>> = OnceLock::new();
 
-/// 正在畫進度嗎。/ Whether the progress is being drawn.
+/// 畫面上有會重畫的東西嗎（進度、等人打字的那一行）：插進去的字要一整行一整行來。/ Whether something that is drawn again is on screen (the progress, the line being typed on): what goes in between has to come in whole lines.
 pub fn on() -> bool {
-    ON.load(Ordering::SeqCst)
+    ON.load(Ordering::SeqCst) || PROMPT.locked().is_some()
+}
+
+/// 畫等人打字的那一行；`None` = 打完了，之後的字照常印。`first` 印在它前面（整行整行的）。
+/// Draw the line somebody types on; `None` = it is over, and what follows is printed as usual. `first` is printed before it (whole lines).
+pub fn prompt(first: &str, line: Option<String>) {
+    let mut err = std::io::stderr().lock();
+    let _ = err.write_all(first.as_bytes());
+    let _ = err.write_all(line.as_deref().unwrap_or_default().as_bytes());
+    let _ = err.flush();
+    *PROMPT.locked() = line;
 }
 
 /// 擦掉畫好的，回到它的開頭；折過（或不確定）就只擦游標那一行以下。/ Wipe what is drawn and return to its start; folded (or not sure) means only from the cursor's line down.
@@ -67,18 +79,23 @@ fn wipe(drawn: Drawn, cols: usize, away: bool) -> String {
 
 fn wipe_now(err: &mut impl Write) {
     let drawn = DRAWN.locked().take();
-    let away = AWAY.swap(false, Ordering::SeqCst);
+    let away = AWAY.get().is_some_and(|away| away.swap(false, Ordering::SeqCst));
     if let Some(drawn) = drawn.filter(|_| ui::in_front()) {
         let _ = err.write_all(wipe(drawn, size().0, away).as_bytes());
     }
 }
 
-/// 往 stderr 印東西：先擦掉進度，印完它會在下面畫回來。/ Print on stderr: the progress is wiped first and drawn again below.
+/// 往 stderr 印東西：先擦掉進度（或等人打字的那一行），印完它會在下面畫回來。/ Print on stderr: the progress (or the line being typed on) is wiped first and drawn again below.
 pub fn over(print: impl FnOnce(&mut dyn Write)) {
     ui::over_spinner(|| {
         let mut err = std::io::stderr().lock();
         wipe_now(&mut err);
+        let prompt = PROMPT.locked().clone().filter(|_| ui::in_front());
+        if prompt.is_some() {
+            let _ = err.write_all(b"\r\x1b[J");
+        }
         print(&mut err);
+        let _ = err.write_all(prompt.unwrap_or_default().as_bytes());
         let _ = err.flush();
     });
 }
@@ -102,7 +119,7 @@ pub fn during<T>(picture: &dyn Picture, work: impl FnOnce() -> T) -> T {
     if !ui::human_err() || !color::escapes(Stream::Err) {
         return work();
     }
-    let _continued = Continued::watched();
+    AWAY.get_or_init(told_when_it_goes_on).store(false, Ordering::SeqCst);
     let over = AtomicBool::new(false);
     ON.store(true, Ordering::SeqCst);
     std::thread::scope(|scope| {
@@ -154,43 +171,35 @@ fn draw(picture: &dyn Picture, over: &AtomicBool) {
     let _ = err.flush();
 }
 
-/// 被 Ctrl+Z 停住又繼續（SIGCONT）時記一筆：shell 在這中間印了東西，不能再往上擦。放掉就還原。
-/// Notes when Ctrl+Z stopped us and we went on (SIGCONT): the shell printed in between, so nothing above may be wiped any more. Put back when dropped.
-struct Continued {
+/// 從現在起，每次停住又繼續（SIGCONT）都記一筆。跟別人一起聽（`telepy sftp` 的提示也在聽），不換掉誰的處理方式。
+/// From now on every time it is stopped and goes on (SIGCONT) is noted. Heard beside others (the prompt of `telepy sftp` listens as well), replacing nobody's handler.
+fn told_when_it_goes_on() -> Arc<AtomicBool> {
+    let told = Arc::new(AtomicBool::new(false));
     #[cfg(unix)]
-    before: libc::sighandler_t,
-}
-
-#[cfg(unix)]
-extern "C" fn went_on(_: libc::c_int) {
-    AWAY.store(true, Ordering::SeqCst);
-}
-
-impl Continued {
-    fn watched() -> Continued {
-        Continued {
-            #[cfg(unix)]
-            // SAFETY: the handler only stores an atomic.
-            before: unsafe { libc::signal(libc::SIGCONT, went_on as extern "C" fn(libc::c_int) as libc::sighandler_t) },
-        }
-    }
-}
-
-#[cfg(unix)]
-impl Drop for Continued {
-    fn drop(&mut self) {
-        if self.before != libc::SIG_ERR {
-            // SAFETY: puts back what `signal` returned.
-            unsafe {
-                libc::signal(libc::SIGCONT, self.before);
-            }
-        }
-    }
+    let _ = signal_hook::flag::register(libc::SIGCONT, told.clone());
+    told
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 停住又繼續，兩邊都知道：這裡不再往上擦，提示那邊把終端機的模式放回去。/ Both hear that it goes on: here nothing above is wiped any more, and the prompt sets the terminal's mode again.
+    #[cfg(unix)]
+    #[test]
+    fn everybody_hears_that_it_goes_on() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let listen = || tokio::signal::unix::signal(tokio::signal::unix::SignalKind::from_raw(libc::SIGCONT)).unwrap();
+            let (mut before, told, mut after) = (listen(), told_when_it_goes_on(), listen());
+            // SAFETY: SIGCONT to a program that is running does nothing but call its handlers.
+            unsafe { libc::raise(libc::SIGCONT) };
+            assert!(told.load(Ordering::SeqCst));
+            for theirs in [&mut before, &mut after] {
+                assert_eq!(tokio::time::timeout(Duration::from_secs(10), theirs.recv()).await, Ok(Some(())));
+            }
+        });
+    }
 
     #[test]
     fn it_goes_up_only_when_nothing_can_have_been_folded() {

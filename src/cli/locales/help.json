@@ -763,9 +763,13 @@
     "zh-TW": "經過裝置開一個瀏覽器，印出它的 id",
     "ja": "デバイス経由でブラウザーを開き、id を表示"
   },
-  "Open sftp to a device": {
-    "zh-TW": "對裝置開 sftp",
-    "ja": "デバイスへ sftp を開く"
+  "Browse a device's files and copy them, at an sftp prompt": {
+    "zh-TW": "在 sftp 提示字元瀏覽、複製裝置上的檔案",
+    "ja": "sftp のプロンプトでデバイスのファイルを見てコピーする"
+  },
+  "ls, cd, get, put, rm and the rest of sftp's commands, all over one sign-in. Copies show one progress, as with `telepy scp`; Ctrl+C stops a copy without leaving, and Tab completes names on both sides. When the commands come from a pipe, or with --plain, your system's sftp runs.": {
+    "zh-TW": "ls、cd、get、put、rm 等 sftp 的指令，只登入一次。複製時跟 `telepy scp` 一樣顯示一個進度；按 Ctrl+C 只停下那次複製，不會離開；Tab 會補完兩邊的名稱。指令從管線進來、或加上 --plain 時，執行的是你系統的 sftp。",
+    "ja": "ls、cd、get、put、rm などの sftp のコマンドを、一度のログインで使えます。コピー中は `telepy scp` と同じ進み具合が 1 つ表示され、Ctrl+C はコピーだけを止めて終了はせず、Tab は両側の名前を補完します。コマンドをパイプで渡したとき、または --plain を付けたときは、システムの sftp が動きます。"
   },
   "Open the page in your browser once the forward is up": {
     "zh-TW": "轉送接通後，在瀏覽器打開那個網頁",

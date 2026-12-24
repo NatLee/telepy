@@ -19,10 +19,6 @@
     "ja": "置き換わったかどうか不明：",
     "zh-TW": "不確定有沒有被換掉："
   },
-  "Names that are not UTF-8 can be copied with --plain: the system's scp does it then.": {
-    "ja": "UTF-8 ではない名前は --plain を付けるとコピーできます（システムの scp が処理します）。",
-    "zh-TW": "名稱不是 UTF-8 的可以加上 --plain 來複製：那時由系統的 scp 處理。"
-  },
   "Nothing was copied.": {
     "ja": "何もコピーしていません。",
     "zh-TW": "什麼都沒有複製。"
@@ -90,6 +86,10 @@
   "This device has no SFTP, which telepy scp copies with.\n  scp's older protocol would let the device's shell read the path, and this one has characters a shell takes differently. Rename it, or copy it with telepy ssh and tar.": {
     "ja": "このデバイスには telepy scp がコピーに使う SFTP がありません。\n  scp の古いプロトコルではデバイスのシェルがパスを読みますが、このパスにはシェルが別の意味に取る文字があります。名前を変えるか、telepy ssh と tar でコピーしてください。",
     "zh-TW": "這台裝置沒有 SFTP，而 telepy scp 要靠它複製。\n  scp 的舊協定會讓裝置的 shell 讀路徑，但這個路徑裡有 shell 會另外解讀的字元。請改個名稱，或用 telepy ssh 搭配 tar 複製。"
+  },
+  "With --plain the system's {0} is used: it can handle names that are not UTF-8.": {
+    "ja": "--plain を付けるとシステムの {0} を使います。UTF-8 ではない名前も扱えます。",
+    "zh-TW": "加上 --plain 就改用系統的 {0}：不是 UTF-8 的名稱它也處理得了。"
   },
   "a file with that name is already there": {
     "ja": "同じ名前のファイルがすでにあります",
@@ -166,6 +166,14 @@
   "this device can't look up ~user; write the whole path": {
     "ja": "このデバイスは ~user を調べられません。絶対パスで書いてください",
     "zh-TW": "這台裝置查不了 ~user，請寫完整路徑"
+  },
+  "{0} inside left out, as sftp does; `telepy scp -r` follows links.": {
+    "ja": "中の{0}はコピーしていません（sftp と同じ）。`telepy scp -r` ならリンクをたどります。",
+    "zh-TW": "裡面的 {0}沒有複製（跟系統的 sftp 一樣）；`telepy scp -r` 會跟著連結走。"
+  },
+  "{0} is a folder. To copy it: {1}": {
+    "ja": "{0} はフォルダーです。コピーするには：{1}",
+    "zh-TW": "{0} 是資料夾。要複製它：{1}"
   },
   "{0} of {1}": {
     "ja": "{0} / {1}",

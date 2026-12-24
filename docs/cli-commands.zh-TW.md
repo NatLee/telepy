@@ -167,6 +167,30 @@ telepy rsync -az ./site box@pi:~/   # rsync 的選項照常寫；telepy 自己�
 - **Ctrl+C 直接交給 rsync**，它會照往常自己收拾。同一個指令再執行一次，就接著做。結束碼一律是 rsync 的。
 - **想看 rsync 自己的輸出，跟它要就好。** 加了 `--progress`、`-P`、`--info`、`-n` 或 `-q`，輸出接到管線或檔案，或用 `--plain`，看到的就是 rsync 原原本本印出來的。`-v` 照樣列出檔名，寫在進度上方。
 
+### 用 telepy sftp 瀏覽檔案
+
+在終端機上，`telepy sftp` 會打開裝置上的提示字元。登入一次，接下來做的事都走同一條連線：
+
+```
+$ telepy sftp box@pi
+… 正在以 pi 連到 box
+已連到 box，帳號 pi。`help` 列出指令，`exit` 離開。
+box:~> ls
+app/   logs/   site/   backup.tar.gz   notes.md
+box:~> cd site
+box:~/site> get -r assets
+✓ sftp  assets → ./assets（128 個檔案，87.3 MB，花了 2.8 秒）
+box:~/site> put new.css
+✓ sftp  new.css → box:~/site/new.css（4 KB）
+box:~/site> exit
+```
+
+- **指令就是 sftp 的那些**：`ls`、`cd`、`get`、`put`、`rm`、`rename`、`mkdir`、`chmod` 等等，萬用字元與平常的選項都能用（`-r` 複製資料夾，`-p` 保留時間與權限）。`l` 開頭的（`lcd`、`lls`、`lpwd`、`lmkdir`）管的是你的電腦，`!` 則在你的電腦上執行任何指令。`help` 列出全部，`help ls` 細說一個。跟所有的 sftp 一樣，`rm` 不會再跟你確認一次；它連第一次都不問。
+- **複製用的是 `telepy scp` 那一套**：同樣的進度，檔案全部到了才換掉原本的。按 Ctrl+C 只停下那次複製，接著就回到提示字元，打錯一個 `get` 不必重新登入。資料夾裡的連結跟所有的 sftp 一樣不會複製，結果裡會說有幾個；`telepy scp -r` 則會跟著連結走。
+- **Tab 會補完**指令，以及兩邊的檔案名稱。↑ ↓ 叫回之前打過的指令；離開之後什麼都不留。
+
+指令是從管線或檔案來的、加了 `--plain`、終端機不吃游標控制碼或不是 UTF-8 時，照舊執行你系統上的 `sftp`。它還有幾個這裡沒有的指令（`reget`、`reput`、`copy`、`lumask`、`progress`、`version`），要用就打 `telepy sftp --plain box@pi`。
+
 ### 你的 SSH 金鑰
 
 `ssh`、`scp`、`sftp`、`forward` 需要一把 Telepy 認得、而且裝置那個帳號也收的個人 SSH 金鑰。啟動 OpenSSH 之前，telepy 會先問 Telepy：這台電腦送出的金鑰（預設的金鑰檔、`-i`、ssh-agent 裡的）在每一關會怎樣。被擋的話，它會說是哪一關、怎麼修，不會只丟給你一句 OpenSSH 的 `Permission denied (publickey)`，再附贈一句 `Connection closed by UNKNOWN port 65535`。在終端機裡，它還會問你要不要當場修好：
