@@ -5,6 +5,7 @@
 //! the small helpers they share (tables, JSON, the time).
 //!
 //! - `login.rs`：登入、登出、`whoami`、通道 token 的身分 / sign-in, sign-out, `whoami`, tunnel-token identity
+//! - `address.rs`：沒寫伺服器網址時在終端機上問 / the server's address, asked for on the terminal when left out
 //! - `tunnels.rs`：通道清單、名稱解析、`ls`、`status` / the tunnel list, name resolution, `ls`, `status`
 //! - `choose.rs`：沒填通道（或帳號）時的選單 / the menu when the tunnel (or account) was left out
 //! - `ssh.rs`：寫 `ssh -F` 檔、`ssh` / `scp` / `rsync` / `forward` / `sftp` / writing the `ssh -F` file and those commands
@@ -19,6 +20,7 @@
 
 use super::*;
 
+pub(crate) mod address;
 mod browse;
 pub(crate) mod choose;
 mod config;

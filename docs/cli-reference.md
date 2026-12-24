@@ -15,7 +15,7 @@ In a terminal, a command that lacks only *which one* shows a list to pick from i
 
 | Command | What it does | Scope |
 | --- | --- | --- |
-| `telepy login <url>` | Sign in through the browser, or with a code over SSH ([Sign in with a code](cli.md#sign-in-with-a-code): `--device` / `--no-device`); `--token` / `--with-token` signs in with a token, `--scope` and `--no-browser` as in [Sign in](cli.md#sign-in) | — |
+| `telepy login [url]` | Sign in through the browser (without `url`, a terminal asks for the server's address), or with a code over SSH ([Sign in with a code](cli.md#sign-in-with-a-code): `--device` / `--no-device`); `--token` / `--with-token` signs in with a token, `--scope` and `--no-browser` as in [Sign in](cli.md#sign-in) | — |
 | `telepy logout` | Forget the sign-in; a browser sign-in is also revoked on the server | — |
 | `telepy whoami` | Who you are, with which token or app, scopes, tunnels and expiry | — |
 | `telepy password` | Change your Telepy password; every browser signed in to your account is signed out unless `--keep-sign-ins` | — |
