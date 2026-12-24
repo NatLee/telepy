@@ -580,7 +580,7 @@ fn sent_to_the_background_while_connecting_it_is_the_systems_sftp() {
     let rig = laptop.home.path().display().to_string();
     for (then, tool) in [("bg", "sftp -F "), ("fg", "ssh -x ")] {
         telepy.hold(usize::MAX);
-        let shell = laptop.program("/usr/bin/perl", &["-e", rig::SHELL, env!("CARGO_BIN_EXE_telepy"), "sftp", "box"], &[("TERM", "xterm-256color"), ("THEN", then), ("RIG", &rig)]);
+        let shell = laptop.program("/usr/bin/perl", &["-e", rig::SHELL, TELEPY, "sftp", "box"], &[("TERM", "xterm-256color"), ("THEN", then), ("RIG", &rig)]);
         let mut screen = Terminal::open(shell, window(100, 24));
         screen.wait_for("Connecting to box…");
         screen.press("\u{1a}");
