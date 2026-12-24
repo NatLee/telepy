@@ -295,7 +295,7 @@ impl Live {
                     }
                     Reached::Kept => {
                         // 游標還在問題那一行。/ The cursor is still on the question's line.
-                        eprintln!();
+                        eoutln!();
                         still_there(&who, &raw);
                     }
                     Reached::Looking => {

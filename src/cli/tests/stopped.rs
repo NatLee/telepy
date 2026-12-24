@@ -408,6 +408,41 @@ fn a_second_hangup_does_not_stop_the_clean_up() {
     assert_eq!(server.asked("DONE DELETE"), 1, "it waited for the session to close");
 }
 
+/// 一條可以確認「真的沒有人在讀」的管子（FIFO）。
+/// A pipe that can tell when really nobody reads it any more (a FIFO).
+struct Fifo(std::path::PathBuf);
+
+impl Fifo {
+    /// 在 `dir` 裡開一條：讀的那端，寫的那端。/ One in `dir`: its reading end, its writing end.
+    fn open(dir: &Path) -> (Fifo, std::fs::File, std::fs::File) {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
+        let path = dir.join("out.fifo");
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        // 不等另一端：先開讀的，再開寫的，然後讀的改回會等。/ Without waiting for the other end: the reader first, then the writer, then the reader waits again.
+        let reader = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&path).unwrap();
+        let writer = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        assert_eq!(unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, 0) }, 0);
+        (Fifo(path), reader, writer)
+    }
+
+    /// 等到沒有人在讀。關掉自己那一端還不夠：別的測試正在啟動程式的話，它 fork 出來、還沒 exec 的那個行程也握著一份，這時寫進去的
+    /// 還是寫得成，SIGPIPE 就不會來了（幾項測試一起跑、機器又忙時，四次錯三次）。沒有人在讀的 FIFO，不等的寫端打不開（ENXIO）。
+    /// Wait until nobody reads. Closing one's own end is not enough: while another test is starting a program, the process
+    /// it forked holds a copy until it execs, a write in that moment still succeeds, and the SIGPIPE never comes (three runs
+    /// out of four, with the tests side by side on a busy machine). A FIFO nobody reads refuses a writer that does not
+    /// wait (ENXIO).
+    fn wait_unread(&self) {
+        use std::os::unix::fs::OpenOptionsExt;
+        let end = Instant::now() + Duration::from_secs(30);
+        while !std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&self.0).is_err_and(|e| e.raw_os_error() == Some(libc::ENXIO)) {
+            assert!(Instant::now() < end, "something still reads the pipe");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
 /// 讀輸出的那一方走了（`| head -1`、`2>&1 | grep -q .`）也是被停下來：開著的照樣關掉、什麼都不說（沒人在讀），照 SIGPIPE
 /// 結束（shell 裡是 141）。沒接管訊號的指令照舊一寫就被 SIGPIPE 結束：`broken_pipe.rs` 的 `a_closed_pipe_ends_telepy_quietly`。
 /// The reader of the output leaving (`| head -1`, `2>&1 | grep -q .`) is a stop too: what is open is closed all the same,
@@ -436,8 +471,11 @@ fn the_reader_leaving_is_a_stop_too() {
     for (args, both, lines, closed) in cases {
         let server = fake(Duration::ZERO, 9);
         let home = tempfile::tempdir().unwrap();
-        let (reader, writer) = std::io::pipe().unwrap();
+        let (pipe, reader, writer) = Fifo::open(home.path());
         let reader = (lines > 0).then_some(reader);
+        if reader.is_none() {
+            pipe.wait_unread();
+        }
         let mut command = server.command(args, home.path());
         if both {
             command.stderr(writer.try_clone().unwrap());
@@ -451,6 +489,7 @@ fn the_reader_leaving_is_a_stop_too() {
                 assert!(reader.read_line(&mut line).unwrap() > 0, "{args:?}: a line");
             }
         }
+        pipe.wait_unread();
         server.released.store(true, Ordering::SeqCst);
         let since = Instant::now();
         let out = child.wait_with_output().unwrap();
