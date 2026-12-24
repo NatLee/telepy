@@ -3,6 +3,7 @@
 mod actor;
 mod apply;
 mod lines;
+mod permit;
 mod rules;
 #[cfg(test)]
 pub(crate) mod samples;
@@ -12,6 +13,9 @@ mod world;
 pub use actor::{Actor, Via};
 pub use apply::{Change, MemberEdit, Unfit, NEW_SHARE};
 pub use lines::{lines, Line, Shift};
+pub use permit::AccessTx;
 pub use rules::{judge, Refusal};
 pub use timeline::{Access, Accounts, Timeline};
 pub use world::{Account, Decision, Group, Person, Raise, Row, Share, Tunnel, World};
+#[cfg(test)]
+pub(crate) use rules::tests as rule_tests;
