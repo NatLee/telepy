@@ -55,7 +55,8 @@ fn ask_ahead(api: &Api, way: &complete::Way, opts: &SshOpts) -> Result<()> {
     if opts.no_check {
         return Ok(());
     }
-    keycheck::ask_early(api, way.tunnel, &way.account, &ssh_dir().join(format!("{}.conf", way.alias)), &way.alias, &extra_opts(opts))
+    let (config, _) = files_for(&api.server, way.tunnel, &way.alias, &way.account, opts);
+    keycheck::ask_early(api, way.tunnel, &way.account, &config, &way.alias, &extra_opts(opts))
 }
 
 /// 問這條通道、這個帳號的 ssh 設定的路徑。/ The path of the ssh config for this tunnel and account.
@@ -63,10 +64,25 @@ fn config_of(tunnel: i64, account: i64) -> String {
     format!("/tunnels/server/config/{tunnel}?username_id={account}")
 }
 
-/// 內容不一樣才寫：這個檔可能正有人在讀（同時開的另一個 `telepy ssh`，搶先算金鑰的那條執行緒）。
-/// Written only when it says something else: somebody may be reading it (another `telepy ssh` at the same time, the thread that works out the keys early).
-fn write_if_changed(path: &Path, text: &str) -> std::io::Result<()> {
-    if std::fs::read(path).is_ok_and(|now| now == text.as_bytes()) { Ok(()) } else { std::fs::write(path, text) }
+/// 這次交給 ssh 的兩個檔：設定、主機金鑰。好幾個 `telepy` 會同時開著，ssh 又晚一點才讀（問完金鑰才開始，連裝置那一段更晚；VPN
+/// 重新連線時再讀一次），所以決定裡面寫什麼的，檔名都算進去，誰都不會蓋掉別人的。設定：哪台 Telepy、哪條通道、哪個帳號、哪把金鑰、
+/// 走哪個 port，還有載具那一行寫的（是哪一個 telepy、[`url_given`]）；主機金鑰：哪台 Telepy、哪條通道。
+/// The two files ssh is handed: the config and the host keys. Several `telepy`s are open at once, and ssh reads them
+/// late (after the question about the keys, for the hop to the device later still, and again when a VPN reconnects), so
+/// all that decides what is in a file goes into its name, and none overwrites another's. The config: which Telepy,
+/// tunnel, account, key and port, and what the carrier's line says (which telepy, [`url_given`]). The host keys: which
+/// Telepy and tunnel.
+fn files_for(server: &str, tunnel: i64, alias: &str, account: &str, opts: &SshOpts) -> (PathBuf, PathBuf) {
+    let path = |p: Option<&Path>| p.map(sshcfg::config_path).unwrap_or_default();
+    let all = [server, &tunnel.to_string(), account, &path(opts.identity.as_deref()), &opts.via, &path(std::env::current_exe().ok().as_deref()), &url_given().unwrap_or_default()].join("\n");
+    let tag: String = update::sha256_hex(all.as_bytes()).chars().take(8).collect();
+    (ssh_dir().join(format!("{alias}-{tag}.conf")), ssh_dir().join(format!("known_hosts-{}-{tunnel}", server_slug(server))))
+}
+
+/// 內容不一樣才寫，寫好才換上：可能正有人在讀（同一種連法的另一個 `telepy`，搶先算金鑰的那條執行緒）。
+/// Written only when it says something else, and put in place whole: somebody may be reading it (another `telepy` going the same way, the thread that works out the keys early).
+fn write_if_changed(path: &Path, text: &str) -> Result<()> {
+    if std::fs::read(path).is_ok_and(|now| now == text.as_bytes()) { Ok(()) } else { creds::write_private(path, text) }
 }
 
 /// 寫好的 `ssh -F` 檔與它是給哪條隧道、哪個帳號的。/ A written `ssh -F` file and the tunnel + account it is for.
@@ -108,9 +124,8 @@ pub(super) fn write_ssh_config(api: &Api, device: &Device, opts: &SshOpts) -> Re
     let alias = sshcfg::device_alias(&stanzas, sshcfg::server_alias(&cfg)).ok_or_else(|| anyhow!("the server sent no device stanza"))?.to_string();
     let dir = ssh_dir();
     std::fs::create_dir_all(&dir).with_context(|| tr!("create {}", dir.display()))?;
-    let kh = dir.join(format!("known_hosts-{}", server_slug(&api.server)));
+    let (file, kh) = files_for(&api.server, id, &alias, &account_name, opts);
     write_if_changed(&kh, s(&cfg, "known_hosts"))?;
-    let file = dir.join(format!("{}.conf", alias));
     let identity = opts.identity.as_ref().map(|p| sshcfg::config_path(p));
     let proxy = if opts.via == "ssh" { None } else { carrier_command(api, &cfg, opts)? };
     let server_alias = sshcfg::server_alias(&cfg).to_string();
@@ -120,7 +135,6 @@ pub(super) fn write_ssh_config(api: &Api, device: &Device, opts: &SshOpts) -> Re
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-        let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600));
     }
     if api.is_stored() {
         let typed = device.typed.clone().unwrap_or_else(|| format!("{}@{account_name}", name_of(t)));
@@ -157,11 +171,16 @@ pub(super) fn fallback_gone(value: Option<&str>) {
     }
 }
 
+/// `TELEPY_WS_URL`：換掉網頁 port 的網址（鏡像 / 測試）。/ `TELEPY_WS_URL` replaces the web port's URL (mirrors / tests).
+fn url_given() -> Option<String> {
+    std::env::var("TELEPY_WS_URL").ok().filter(|u| !u.is_empty())
+}
+
 /// carrier 要連的地方：(網頁 port 的 WebSocket 網址, SSH 的 port `主機:port`)。伺服器太舊、沒給 `ws_url` 就是 None。
-/// `TELEPY_WS_URL` 可以換掉網址（鏡像 / 測試）。/ Where the carrier goes: (the web port's WebSocket URL, the SSH port
-/// as `host:port`); None when the server sends no `ws_url` (too old). `TELEPY_WS_URL` replaces the URL (mirrors / tests).
+/// Where the carrier goes: (the web port's WebSocket URL, the SSH port as `host:port`); None when the server sends no
+/// `ws_url` (too old).
 pub(crate) fn carrier_target(cfg: &Value) -> Option<(String, Option<String>)> {
-    let url = std::env::var("TELEPY_WS_URL").ok().filter(|u| !u.is_empty()).or_else(|| cfg["ws_url"].as_str().filter(|u| !u.is_empty()).map(str::to_string))?;
+    let url = url_given().or_else(|| cfg["ws_url"].as_str().filter(|u| !u.is_empty()).map(str::to_string))?;
     let host = cfg.at("server").at("host").as_str().unwrap_or("");
     let port = cfg.at("server").at("port").as_str().map(str::to_string).or_else(|| cfg.at("server").at("port").as_i64().map(|p| p.to_string())).unwrap_or_default();
     let tcp = (!host.is_empty() && !port.is_empty()).then(|| format!("{host}:{port}"));

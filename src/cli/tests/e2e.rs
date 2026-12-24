@@ -282,11 +282,15 @@ async fn cli_against_the_server() {
     let o = telepy(h, &["ssh", "box@pi", "-i", alice.key.path.to_str().unwrap(), "--ssh-opt", "-o BatchMode=yes", "--", "echo", "via-ssh"]).await;
     assert_eq!(o.code, 0, "ssh: {}", o.stderr);
     assert!(o.stdout.contains("via-ssh"), "{}", o.stdout);
-    let conf = std::fs::read_to_string(h.join("ssh").join("box.conf")).unwrap();
-    assert!(conf.contains("StrictHostKeyChecking yes") && conf.contains("ProxyCommand ssh -F"), "{conf}");
+    // 每一種連法有自己的一份設定：到現在用過的裡面，剛好一份寫著 `these`、沒寫 `not`。
+    // Each way of connecting has a config of its own: of those used so far just one says all of `these` and not `not`.
+    let config_with = |these: &[&str], not: &str| {
+        let files = std::fs::read_dir(h.join("ssh")).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("box-"));
+        files.map(|e| std::fs::read_to_string(e.path()).unwrap()).filter(|conf| these.iter().all(|w| conf.contains(w)) && !conf.contains(not)).count() == 1
+    };
     // 預設 auto：伺服器那一跳是 telepy 自己當載具，先連 SSH 的 port（gateway 記的不是 websocket）。
     // The default, auto: telepy itself carries the server hop and tries the SSH port first (not a websocket at the gateway).
-    assert!(conf.contains(" _carrier --url ws://") && conf.contains(" --tcp ") && conf.contains(" --prefer ssh ") && conf.contains("ServerAliveInterval 30"), "{conf}");
+    assert!(config_with(&["StrictHostKeyChecking yes", "ProxyCommand ssh -F", " _carrier --url ws://", " --tcp ", " --prefer ssh ", "ServerAliveInterval 30"], "ControlMaster"));
     // 最後一筆 gateway 的 accepted。/ The last gateway "accepted" event.
     let last_accept = || async {
         sqlx::query_scalar::<_, String>("SELECT message FROM telepy_gateway_event WHERE event = 'accepted' ORDER BY id DESC LIMIT 1").fetch_one(&lab.app.state.db.read).await.unwrap()
@@ -296,14 +300,13 @@ async fn cli_against_the_server() {
     // --via ssh：直接連 SSH 的 port，沒有載具。/ --via ssh: the SSH port directly, no carrier.
     let o = telepy(h, &[&ssh_args[..], &["--via", "ssh", "--", "echo", "plain"]].concat()).await;
     assert!(o.code == 0 && o.stdout.contains("plain"), "{}", o.stderr);
-    assert!(!std::fs::read_to_string(h.join("ssh").join("box.conf")).unwrap().contains("_carrier"));
+    assert!(config_with(&["ProxyCommand ssh -F"], "_carrier"));
     assert!(!last_accept().await.contains("over websocket"), "{}", last_accept().await);
     // --via web：只走網頁 port（那一行沒有 --tcp），gateway 記成 websocket；網頁 port 壞了就失敗，不改走 SSH 的 port。
     // --via web: the web port only (no --tcp on the line), a websocket at the gateway; a dead web port fails, no SSH port.
     let o = telepy(h, &[&ssh_args[..], &["--via", "web", "--", "echo", "web-only"]].concat()).await;
     assert!(o.code == 0 && o.stdout.contains("web-only"), "{}", o.stderr);
-    let web_conf = std::fs::read_to_string(h.join("ssh").join("box.conf")).unwrap();
-    assert!(web_conf.contains(" _carrier --url ws://") && !web_conf.contains(" --tcp "), "{web_conf}");
+    assert!(config_with(&[" _carrier --url ws://"], " --tcp "));
     assert!(last_accept().await.contains("over websocket"), "{}", last_accept().await);
     // 開著的時候，即時 session 說它走網頁 port（lab 沒有 TLS = WS）；`telepy sessions` 的 VIA 欄也是。
     // While it is open the live session says it came through the web port (no TLS in the lab = WS); so does VIA in `telepy sessions`.
@@ -801,6 +804,44 @@ async fn ssh_explains_and_fixes_a_missing_key() {
     // --no-check：不問 Telepy（伺服器太舊時的樣子）。/ --no-check skips it (what an older server looks like).
     let o = telepy(h, &[&ssh[..2], &["--no-check"], &ssh[2..]].concat()).await;
     assert!(o.code == 0 && o.stdout.contains("in-pi"), "{}", o.stderr);
+}
+
+/// 同時連兩台：ssh 讀它的設定與主機金鑰時，另一個 telepy 已經寫過自己的了，兩邊都還是連得上。
+/// Two devices at the same time: by the time ssh reads its config and host keys another telepy has written its own, and both still get in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_devices_at_the_same_time() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let expires = chrono_like((std::time::SystemTime::now() + std::time::Duration::from_secs(86_400)).duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
+    let r = lab.app.post("/api/auth/tokens", Some(&alice.token), json!({"name": "laptop", "scopes": ["tunnels:read", "ssh:exec"], "expires_at": expires})).await;
+    assert_eq!(r.status.as_u16(), 201, "{}", r.text);
+    let base = lab.ws_base().await.replace("ws://", "http://");
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    assert_eq!(telepy(h, &["login", &base, "--token", r.json["secret"].as_str().unwrap()]).await.code, 0);
+    let mut machines = Vec::new();
+    for name in ["box", "nas"] {
+        let m = lab.machine_with(name, &[("pi", &[&lab.service, &alice.key])], MachineOpts { shell: true, ..Default::default() }).await;
+        let dev = lab.device(&alice, name, &m).await;
+        lab.username(&alice, &dev, "pi").await;
+        // Telepy 登入過，才有這台的主機金鑰可以釘；之後 ssh 只認那一把。/ Once Telepy has logged in there is a host key to pin, and from then on ssh takes no other.
+        let o = telepy(h, &["exec", name, "--", "true"]).await;
+        assert_eq!(o.code, 0, "{name}: {}", o.stderr);
+        machines.push(m);
+    }
+    let key = alice.key.path.to_str().unwrap();
+    let ssh = |name: &'static str| async move { telepy(h, &["ssh", name, "-i", key, "--ssh-opt", "-o BatchMode=yes", "--", "echo", name]).await };
+    for _ in 0..3 {
+        let (one, other) = tokio::join!(ssh("box"), ssh("nas"));
+        for (name, o) in [("box", one), ("nas", other)] {
+            assert!(o.code == 0 && o.stdout.contains(name), "{name}: {} {}", o.code, o.stderr);
+        }
+    }
+    // 兩台的金鑰真的都釘選了：不然 ssh 看到新的就收下，這個測試什麼都證明不了。
+    // Both devices' keys really were pinned: otherwise ssh takes any new one, and this test proves nothing.
+    let files = std::fs::read_dir(h.join("ssh")).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "conf"));
+    let configs: Vec<_> = files.map(|e| std::fs::read_to_string(e.path()).unwrap()).collect();
+    assert!(configs.len() == 2 && configs.iter().all(|c| !c.contains("accept-new")), "{configs:?}");
 }
 
 /// rsync 經 Telepy：系統的 rsync 用 telepy 產生的 ssh（`-e`），裝置上跑真的 `rsync --server`（lab 的串流 exec）；

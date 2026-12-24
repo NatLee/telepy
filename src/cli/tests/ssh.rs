@@ -14,6 +14,8 @@ use serde_json::{json, Value};
 mod rig;
 use rig::{around, script, shown, strip, window, Terminal};
 
+const TELEPY: &str = env!("CARGO_BIN_EXE_telepy");
+
 /// 一把真的公鑰（`ssh-keygen -lf` 說的指紋是 [`FINGERPRINT`]）。/ A real public key ([`FINGERPRINT`] is what `ssh-keygen -lf` says of it).
 const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIP9okCJLGxc8/j1w3aE8G8wpr4HPc58yJqSSkyHATPgP alice@laptop\n";
 const FINGERPRINT: &str = "SHA256:XrAviYRuym9sxS6l8fdPR+9txtD69RctrPT1vHi+5YY";
@@ -202,7 +204,7 @@ impl Laptop {
     }
 
     fn telepy(&self, args: &[&str], more: &[(&str, &str)]) -> Command {
-        self.program(env!("CARGO_BIN_EXE_telepy"), args, more)
+        self.program(TELEPY, args, more)
     }
 
     fn program(&self, name: &str, args: &[&str], more: &[(&str, &str)]) -> Command {
@@ -219,7 +221,12 @@ impl Laptop {
     }
 
     fn run(&self, args: &[&str], more: &[(&str, &str)]) {
-        let out = self.telepy(args, more).output().unwrap();
+        self.run_with(TELEPY, args, more);
+    }
+
+    /// 用電腦上的哪一個 telepy。/ With which telepy of those on the computer.
+    fn run_with(&self, telepy: &str, args: &[&str], more: &[(&str, &str)]) {
+        let out = self.program(telepy, args, more).output().unwrap();
         // 替身不會真的轉發，所以 `forward` 說它沒開成。/ The stand-in forwards nothing, so `forward` says it did not come up.
         assert!(out.status.success() || args[0] == "forward", "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
     }
@@ -246,6 +253,79 @@ impl Laptop {
         let _ = std::fs::remove_file(log);
         said
     }
+}
+
+/// 三條通道，上面都有 `pi` 與 `root`。跟真的 Telepy 一樣：別名由名稱來（`box!` 的也是 `box`），主機金鑰只有它自己的（`gateway`），和問的那台裝置的。
+/// Three tunnels, `pi` and `root` on each. As the real Telepy has it: the alias comes from the name (that of `box!` is `box` too), and the host keys are its own (`gateway`) and those of the device asked about.
+fn three_devices(gateway: &'static str) -> impl FnMut(&str) -> (u16, Value) + Send {
+    let names = ["box", "nas", "box!"];
+    move |path| {
+        let asked_about = path.strip_prefix("/tunnels/server/config/").and_then(|rest| rest.split_once("?username_id=")).map(|(id, account)| (id, if account == "3" { "pi" } else { "root" }));
+        if path == "/api/reverse/server/dashboard" {
+            let tunnels = names.iter().enumerate().map(|(i, name)| json!({ "id": i + 1, "host_friendly_name": name, "health": "online", "reverse_port": 7001 + i, "is_owner": true, "labels": [] }));
+            (200, json!({ "tunnels": tunnels.collect::<Vec<_>>(), "latency": {} }))
+        } else if path.ends_with("/usernames") {
+            (200, json!({ "usernames": [{ "id": 3, "username": "pi" }, { "id": 4, "username": "root" }], "default_username_id": 3 }))
+        } else if let Some((id, account)) = asked_about {
+            let name = names[id.parse::<usize>().unwrap() - 1].trim_end_matches('!');
+            let keys = |alias: &str| format!("StrictHostKeyChecking yes\n    UserKnownHostsFile ~/.ssh/telepy_known_hosts\n    HostKeyAlias {alias}");
+            let config = format!("Host telepy-ssh\n    HostName 127.0.0.1\n    User telepy\n    {}\nHost {name}\n    HostName {name}\n    User {account}\n    {}\n    ProxyCommand ssh -W %h:%p telepy-ssh\n", keys("telepy-ssh"), keys(&format!("telepy-ssh-device-{id}")));
+            let known_hosts = format!("telepy-ssh ssh-ed25519 {gateway}\ntelepy-ssh-device-{id} ssh-ed25519 AAAA{id}\n");
+            (200, json!({ "known_hosts": known_hosts, "server": { "alias": "telepy-ssh", "host": "127.0.0.1", "port": 2222 }, "ws_url": "ws://127.0.0.1/ws/ssh/", "hosts": [{ "alias": name }], "config": config }))
+        } else {
+            with_device(1, 3, "pi")(path)
+        }
+    }
+}
+
+/// 交給 ssh 的設定，和它說的主機金鑰檔：每個檔的路徑與內容。/ The config ssh was handed and the host keys it names: each file's path and what is in it.
+fn given(laptop: &Laptop) -> Vec<(String, String)> {
+    let said = laptop.handed_over();
+    let config = said.split_whitespace().skip_while(|w| *w != "-F").nth(1).unwrap().to_string();
+    let text = std::fs::read_to_string(&config).unwrap();
+    let hosts = text.lines().find_map(|l| l.trim().strip_prefix("UserKnownHostsFile ")).unwrap().to_string();
+    let known = std::fs::read_to_string(&hosts).unwrap();
+    vec![(config, text), (hosts, known)]
+}
+
+/// 一次執行交給 ssh 的檔，別次的不會去動：ssh 稍後才讀它們（問完金鑰之後；連到裝置那一段更晚），VPN 重新連線時又讀一次。
+/// The files one run gave ssh are touched by no other run: ssh reads them a moment later (after the question about the keys; for the hop to the device later still), and a VPN that reconnects reads them again.
+#[test]
+fn what_one_run_gave_ssh_is_nobody_elses() {
+    let (telepy, another) = (Telepy::new(three_devices("AAAA")), Telepy::new(three_devices("BBBB")));
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    // 電腦上的另一個 telepy（自己編譯的，或另一處裝的）。/ Another telepy on the computer (one built by hand, or installed elsewhere).
+    let copy = laptop.home.path().join("another-telepy");
+    std::fs::copy(TELEPY, &copy).unwrap();
+    let copy = copy.to_str().unwrap();
+    let runs: [(&str, &[&str], &[(&str, &str)], &str, i32); 10] = [
+        (TELEPY, &["ssh", "box"], &[], "User pi", 1),
+        (TELEPY, &["ssh", "nas"], &[], "User pi", 2),
+        (TELEPY, &["ssh", "box!"], &[], "User pi", 3),
+        (TELEPY, &["ssh", "box@root"], &[], "User root", 1),
+        (TELEPY, &["ssh", "-i", "other", "box"], &[], "IdentityFile other", 1),
+        (TELEPY, &["ssh", "--via", "web", "box"], &[], " _carrier --url ws://", 1),
+        (TELEPY, &["ssh", "--via", "ssh", "box"], &[], "User pi", 1),
+        (TELEPY, &["--server", &another.url, "--token", "tpt_test", "ssh", "box"], &[], "User pi", 1),
+        (TELEPY, &["ssh", "box"], &[("TELEPY_WS_URL", "ws://mirror/")], " --url ws://mirror/ ", 1),
+        (copy, &["ssh", "box"], &[], copy, 1),
+    ];
+    let all: Vec<_> = runs.iter().map(|(program, args, more, says, device)| {
+        laptop.run_with(program, args, more);
+        let files = given(&laptop);
+        assert!(files[0].1.contains(says) && files[1].1.contains(&format!("telepy-ssh-device-{device} ")), "{args:?} {more:?}: {files:?}");
+        (args, files)
+    }).collect();
+    for (args, files) in &all {
+        for (path, was) in files {
+            assert_eq!(&std::fs::read_to_string(path).unwrap(), was, "what {args:?} was given: {path}");
+        }
+    }
+    // 同樣的連法還是同樣的檔，不會越來越多。/ The same way of connecting has the same files still; they don't pile up.
+    let count = || std::fs::read_dir(laptop.home.path().join("ssh")).unwrap().count();
+    let before = count();
+    laptop.run(&["ssh", "box"], &[]);
+    assert_eq!((given(&laptop), count()), (all[0].1.clone(), before));
 }
 
 /// 同一台第二次起，要問的一起問：Telepy 等到問題都到了才回答，一件一件問的話它就等不到。第一次還不知道編號，一件一件來。
@@ -299,16 +379,19 @@ fn a_device_picked_in_the_menu_is_asked_about_at_once() {
     assert_eq!(laptop.handed_over(), said);
 }
 
-/// 這次用別把金鑰：問的是那一把，不是照上次的設定算的。/ Another key this time: that one is asked about, not the one last time's config names.
+/// 用別把金鑰：問的就是那一把，一次都不拿另一把去問。第一次還沒有照它寫的設定，寫好才問；之後一樣一起問，兩把各問各的。
+/// Another key: that one is asked about, and never the other instead. The first time there is no config written for it
+/// yet, so the question waits for that; from then on it goes out with the rest, for each key its own.
 #[test]
 fn the_keys_asked_about_are_this_times() {
     let telepy = Telepy::new(with_device(1, 3, "pi"));
     let laptop = Laptop::signed_in(&telepy, BROWSER);
     laptop.run(&["ssh", "box"], &[]);
-    telepy.hold(4);
-    laptop.run(&["ssh", "-i", "other", "box"], &[]);
-    let (asked, about_the_other) = (telepy.asked(), questions(1, 3, "pi")[3].replace(FINGERPRINT, OTHER_FINGERPRINT));
-    assert_eq!((asked.len(), asked.last()), (5, Some(&about_the_other)), "{asked:?}");
+    for (args, together, key) in [(&["ssh", "-i", "other", "box"][..], 3, OTHER_FINGERPRINT), (&["ssh", "-i", "other", "box"], 4, OTHER_FINGERPRINT), (&["ssh", "box"], 4, FINGERPRINT)] {
+        telepy.hold(together);
+        laptop.run(args, &[]);
+        assert_eq!(sorted(telepy.asked()), sorted(questions(1, 3, "pi").map(|q| q.replace(FINGERPRINT, key)).to_vec()));
+    }
 }
 
 /// 登入過期了：先換一次新的，再一起問，每個問題都帶著新的。/ The sign-in has expired: it is renewed once, and then all is asked at once with the new one.
@@ -344,13 +427,13 @@ fn a_device_that_changed_is_asked_for_again() {
     let telepy = Telepy::new(with_device(1, 3, "pi"));
     let laptop = Laptop::signed_in(&telepy, BROWSER);
     laptop.run(&["ssh", "box"], &[]);
-    assert!(laptop.handed_over().ends_with("/box-pi.conf box-pi\n"));
+    assert!(laptop.handed_over().ends_with(" box-pi\n"));
     // 最後一種：編號都一樣，只有帳號改了名。/ The last one: the same numbers, only the account has another name.
     for (account, together) in [("root", 0), ("root", 4), ("admin", 4)] {
         telepy.now_says(with_device(7, 9, account));
         telepy.hold(together);
         laptop.run(&["ssh", "box"], &[]);
-        assert!(laptop.handed_over().ends_with(&format!("/box-{account}.conf box-{account}\n")));
+        assert!(laptop.handed_over().ends_with(&format!(" box-{account}\n")));
         let asked = telepy.asked();
         assert!(questions(7, 9, account).iter().all(|q| asked.iter().filter(|a| *a == q).count() == 1), "{account}: {asked:?}");
     }
@@ -369,7 +452,7 @@ fn an_early_question_that_failed_is_asked_again() {
     telepy.now_says(move |path| if path != "/api/reverse/server/dashboard" && failed.insert(path.to_string()) { (502, json!({})) } else { well(path) });
     telepy.hold(4);
     laptop.run(&["ssh", "box"], &[]);
-    assert!(laptop.handed_over().ends_with("/box-pi.conf box-pi\n"));
+    assert!(laptop.handed_over().ends_with(" box-pi\n"));
     assert_eq!(telepy.asked().len(), 7);
 }
 
@@ -438,7 +521,7 @@ fn only_a_shell_leaves_a_word_of_it() {
         assert_eq!((code, left(&output, 100)), (0, vec!["signed in".to_string()]), "{args:?}: {output:?}");
     }
     // 在背景開的：畫面是 shell 的（有的 shell 會自己多說一句做完了）。/ Started in the background: the screen is the shell's (some shells add that it is done).
-    let behind = laptop.program("/bin/sh", &["-c", "set -m; \"$0\" ssh box & wait", env!("CARGO_BIN_EXE_telepy")], &[("TERM", "xterm-256color")]);
+    let behind = laptop.program("/bin/sh", &["-c", "set -m; \"$0\" ssh box & wait", TELEPY], &[("TERM", "xterm-256color")]);
     let (_, output) = Terminal::open(around(&behind), window(100, 24)).end();
     assert!(left(&output, 100)[0] == "signed in" && !output.contains("Connecting"), "{output:?}");
     // 中間要說別的，也不會接在那一行後面。/ Something else said meanwhile does not end up behind it on its line.

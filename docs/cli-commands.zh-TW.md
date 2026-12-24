@@ -118,12 +118,12 @@ telepy rsync -az ./site box@pi:~/   # rsync 的選項照常寫；telepy 自己�
 
 `telepy rsync` 把同一個 ssh 當成 `-e` 交給你系統上的 rsync，所以裝置上也要裝 rsync。rsync 自己的 `-i`（`--itemize-changes`）照舊，所以這裡的金鑰選項寫成 `--identity`；你自己給的 `-e` 會被拒絕，因為那樣就繞過 Telepy 了。
 
-每次執行都會在 `~/.ssh/telepy/` 寫入兩個檔案（可以用 `TELEPY_SSH_DIR` 換資料夾）：
+`~/.ssh/telepy/` 裡會寫入兩個檔案（可以用 `TELEPY_SSH_DIR` 換資料夾）：
 
-- `<alias>.conf`：產生出來的設定檔，裡面的 ProxyCommand 指回這個檔案本身；
-- `known_hosts-<server>`：釘選好的 Telepy 閘道主機金鑰。
+- `<alias>-<代號>.conf`：產生出來的設定檔，裡面的 ProxyCommand 指回這個檔案本身。代號代表這一種連法：伺服器、通道、帳號、金鑰、`--via`，還有是哪一個 telepy；
+- `known_hosts-<server>-<通道編號>`：釘選好的主機金鑰：Telepy 閘道的，和那台裝置的。
 
-接著用 `-F` 啟動 OpenSSH。你自己的 `~/.ssh/config` 完全不會被碰到。
+所以同時連好幾台、或 VPN 斷線重連，都不會蓋掉彼此的檔案。接著用 `-F` 啟動 OpenSSH。你自己的 `~/.ssh/config` 完全不會被碰到。
 
 在終端機裡開 shell 時，畫面上會先留一行 `… 正在以 pi 連到 box`，那是 ssh 在登入：先登入 Telepy，再登入裝置，兩次完整的 SSH 握手，所以裝置離得越遠，等得越久。跑指令、`-N`、`--plain` 或接到管線時不印這一行。第一次連一台裝置會多等一下，因為 telepy 要先問出你說的是哪一條；之後它記得上次連到哪裡，要問的事一次問完。
 
