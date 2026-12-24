@@ -369,9 +369,9 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
                 _ = watch.tick() => {
                     // `vpn_ended`：同一個程序裡顧 SSH 的那一邊說「這條連線在 Telepy 被結束了」（另一個程序時由 `stop` 或關掉的管子傳過來）。
                     // `vpn_ended`: the side keeping SSH up, in this same process, says the connection was ended in Telepy (from another process it arrives as `stop` or the closed pipe).
-                    // `vpn_stopping`：同一個程序裡，引擎開始聽之前按的 Ctrl-C 由 `telepy vpn` 記著。服務是同一個程序跑很多次，那個記號是上一次的，不看。
-                    // `vpn_stopping`: in this same process, a Ctrl-C from before the engine listened is remembered by `telepy vpn`. A service runs many times in one process, where that mark is the last run's: not looked at.
-                    if o.owner.is_some_and(|pid| !alive(pid)) || o.stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst)) || crate::vpn_ended() || (!told_elsewhere() && crate::vpn_stopping()) {
+                    // `vpn_stopping`：同一個程序裡（只有這時沒有 `stop`），引擎開始聽之前按的 Ctrl-C 由 `telepy vpn` 記著。服務是同一個程序跑很多次，那個記號是上一次的，不看。
+                    // `vpn_stopping`: in this same process (the only case without a `stop`), a Ctrl-C from before the engine listened is remembered by `telepy vpn`. A service runs many times in one process, where that mark is the last run's: not looked at.
+                    if o.owner.is_some_and(|pid| !alive(pid)) || o.stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst)) || crate::vpn_ended() || (o.stop.is_none() && crate::vpn_stopping()) {
                         break Ok(());
                     }
                 }
