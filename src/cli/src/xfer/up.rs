@@ -155,8 +155,7 @@ async fn like(tools: &Tools<'_>, open: &Open, old: &FileAttributes) -> bool {
 }
 
 async fn put_away(tools: &Tools<'_>, key: Key, open: &Open, part: &str) {
-    let _ = tools.far.close(open).await;
-    match tools.far.remove(part).await {
+    match tools.far.discard(Some(open), part).await {
         Ok(()) => tools.ledger.undone(key),
         Err(_) => tools.ledger.left(key),
     }

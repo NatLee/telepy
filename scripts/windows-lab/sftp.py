@@ -12,7 +12,7 @@ import re
 import subprocess
 import time
 
-from scp import ACCOUNT, HERE, THERE, Console, nothing_left, serve, tree
+from scp import ACCOUNT, HERE, THERE, Console, huge, nothing_left, serve, tree
 
 WRONG = []
 
@@ -69,16 +69,17 @@ class Prompt(Console):
 
     def stops(self, line, folder, source, target):
         """傳到一半按 Ctrl+C。/ Ctrl+C halfway through a copy."""
-        with open(source, "wb") as f:
-            f.truncate(6 << 30)
+        huge(source)
         target.write_text("the old one")
         self.types(line, line)
         self.pty.write("\r")
         self.wait("%")
         time.sleep(0.5)
+        pressed = time.time()
         self.pty.write("\x03")
         self.prompt(folder)
         said = self.text().rsplit(f"> {line}\n", 1)[-1]
+        print(f"     after {time.time() - pressed:.1f} s: {said}", flush=True)
         assert "Stopped. The file was not copied." in said, self.text()
         same(target.read_text(), "the old one")
         source.unlink()

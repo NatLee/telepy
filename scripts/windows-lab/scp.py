@@ -141,6 +141,16 @@ def tree(top):
     return {str(p.relative_to(top)): hashlib.sha256(p.read_bytes()).hexdigest() for p in top.rglob("*") if p.is_file()}
 
 
+def huge(path):
+    """6 GB 的稀疏檔。真的寫滿要半分鐘，之後磁碟還會忙很久，裝置跟著卡住。
+    A sparse file of 6 GB. Really written it takes half a minute, and the disk stays busy long after, with the device stuck behind it."""
+    path.write_bytes(b"")
+    subprocess.run(["fsutil", "sparse", "setflag", str(path)], check=True)
+    with open(path, "r+b") as f:
+        f.seek((6 << 30) - 1)
+        f.write(b"\0")
+
+
 def nothing_left():
     end = time.time() + 15
     while True:
@@ -235,8 +245,7 @@ def main():
 
     # 傳到一半按 Ctrl+C：舊檔一字不差、沒有暫存檔、沒有留下 ssh。/ Ctrl+C halfway: the old file is as it was, no temporary file, no ssh.
     for name, source, target, args in [("stop up", HERE / "huge", THERE / "huge", ["huge", "box:"]), ("stop down", THERE / "huge2", HERE / "huge2", ["box:huge2", "."])]:
-        with open(source, "wb") as f:
-            f.truncate(6 << 30)
+        huge(source)
         target.write_text("the old one")
         stop = Console(url, args)
         stop.sign_in()

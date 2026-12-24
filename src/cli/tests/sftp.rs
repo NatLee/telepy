@@ -402,6 +402,25 @@ fn a_silent_device_does_not_keep_the_prompt() {
     rig.nothing_left();
 }
 
+/// 停下來的時候裝置卡住很久（磁碟忙不過來）：提示照樣回來，說的也是真的；它回神之後暫存檔就不見了。
+/// A device that is stuck for long at the stop (its disk can't keep up): the prompt comes back all the same and what is said is true, and once the device is itself again the temporary file goes.
+#[test]
+fn a_stuck_device_removes_it_later() {
+    let rig = set_up();
+    rig.big("here/big");
+    let mut t = Talk::begin(&rig, &[("MODE", "stall"), HALF_UP]);
+    t.halfway(&rig, "put big");
+    t.t.press("\u{3}");
+    let said = t.answer("> put big\r\n");
+    let part = said.rsplit_once("- Stopped. The file was not copied.\n  A temporary file may still be there: ~/").unwrap_or_else(|| panic!("{said}")).1;
+    assert!(rig.at("dev").join(part).exists(), "{said}");
+    File::create(rig.at("go")).unwrap();
+    // 裝置照順序做：這個有了回答，前面的都做完了。/ The device goes in order: with this answered, all before it is done.
+    assert_eq!(t.run("ls -1"), "");
+    no_temporary_file(&rig);
+    assert_eq!(t.leave().0, 0);
+}
+
 /// 傳的時候先打好的下一行：不印在進度中間，傳完就照著做。/ The next line typed during a copy: it is not printed amid the progress, and is done once the copy is over.
 #[test]
 fn what_is_typed_ahead_is_done_next() {

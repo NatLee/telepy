@@ -305,6 +305,23 @@ impl Far {
         }
     }
 
+    /// 不要了的暫存檔：關掉、刪掉。兩個請求一起送，不等第一個的回答：裝置卡住、我們先走一步的時候，它回神之後照樣會做完。
+    /// 裝置照順序做；真的沒照順序的，Windows 上開著的刪不掉，等關好了再刪一次。
+    /// A temporary file that is not wanted any more: closed and removed. Both requests go out at once, without waiting for the first answer: when the device is stuck and we go on without it, it still does both once it is itself again.
+    /// Devices go in order; for one that did not, an open file can't be removed on Windows, and it is removed once more now that it is closed.
+    pub async fn discard(&self, open: Option<&Open>, part: &str) -> Result<(), No> {
+        let closed = async {
+            match open {
+                Some(open) => self.close(open).await,
+                None => Ok(()),
+            }
+        };
+        match futures_util::future::join(closed, self.remove(part)).await.1 {
+            Err(No::Denied | No::Said(_)) if open.is_some() => self.remove(part).await,
+            removed => removed,
+        }
+    }
+
     pub async fn mkdir(&self, path: &str, mode: Option<u32>) -> Result<(), No> {
         done(self.flow.ask(self.raw.mkdir(path, with_mode(mode))).await)
     }

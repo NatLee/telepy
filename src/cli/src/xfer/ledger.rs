@@ -221,14 +221,12 @@ impl Ledger {
         for (key, half) in halves {
             removing.push(async move { (key, gone(far, half).await) });
         }
+        // 還沒有回答的留在帳上：可能還在，也可能等一下就刪掉了。/ What has no answer yet stays on the books: it may still be there, and may go in a moment.
         while let Ok(Some((key, gone))) = tokio::time::timeout_at(until, removing.next()).await {
-            if gone {
-                self.state.locked().halves.remove(&key);
-            }
+            let mut state = self.state.locked();
+            let refused = state.halves.remove(&key).filter(|_| !gone).map(|half| self.shown(&half));
+            state.left.extend(refused);
         }
-        let mut state = self.state.locked();
-        let halves = std::mem::take(&mut state.halves);
-        state.left.extend(halves.values().map(|half| self.shown(half)));
     }
 
     /// 不等了：[`Ledger::put_right`] 自己在背景做完。/ No more waiting: [`Ledger::put_right`] finishes by itself in the background.
@@ -244,7 +242,7 @@ impl Ledger {
         let straight: Vec<String> = state.spoiled.iter().chain(state.straight.values()).cloned().collect();
         // 停下來的時候還沒有結果的那幾個改名。/ The renames that had no result when it stopped.
         let unsure: Vec<String> = state.settling.values().flatten().cloned().collect();
-        // 不等它收完的話，裝置上的暫存檔可能還在。/ When its putting right was not waited for, temporary files may still be there.
+        // 沒等它收完、或裝置還沒回答的話，暫存檔可能還在。/ When the putting right was not waited for, or the device has not answered yet, temporary files may still be there.
         let halves: Vec<String> = state.halves.values().map(|half| self.shown(half)).collect();
         let mut said = if state.files == 0 || (state.done == 0 && state.files > 1) {
             ts!("Stopped. Nothing was copied.").to_string()
@@ -279,10 +277,7 @@ async fn gone(far: Option<&Arc<Far>>, half: Half) -> bool {
         },
         Half::There { part, open } => {
             let Some(far) = far else { return true };
-            if let Some(open) = open {
-                let _ = far.close(&open).await;
-            }
-            far.remove(&part).await.is_ok()
+            far.discard(open.as_deref(), &part).await.is_ok()
         }
     }
 }
