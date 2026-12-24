@@ -89,14 +89,16 @@ async fn events_are_scoped_to_visible_tunnels() {
     assert_eq!(app.get("/api/log/ssh/events?scope=all", Some(&bob)).await.json["code"], "admin_only");
     assert_eq!(app.get("/api/log/ssh/events?scope=bogus", Some(&bob)).await.status, StatusCode::BAD_REQUEST);
 
-    // sharing a with bob makes its events visible
+    // sharing a with bob makes its events visible, the line that says so included
     let r = app.post(&format!("/tunnels/share/{a}"), Some(&admin), json!({"shared_with_user_id": bob_id, "permission_type": "view"})).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    let seen = |r: &common::Resp| -> Vec<(i64, String)> { r.json.as_array().unwrap().iter().map(|e| (e["tunnel_id"].as_i64().unwrap(), e["event"].as_str().unwrap().to_string())).collect() };
+    let of = |t: i64, event: &str| (t, event.to_string());
     let r = app.get("/api/log/ssh/events", Some(&bob)).await;
-    assert_eq!(r.json.as_array().unwrap().len(), 3, "{}", r.text);
+    assert_eq!(seen(&r), [of(a, "accepted"), of(a, "forward"), of(b, "accepted"), of(a, "share")], "{}", r.text);
     let r = app.get(&format!("/api/log/ssh/events?tunnel_id={a}"), Some(&bob)).await;
     assert_eq!(r.status, StatusCode::OK);
-    assert_eq!(r.json.as_array().unwrap().len(), 2);
+    assert_eq!(seen(&r), [of(a, "accepted"), of(a, "forward"), of(a, "share")], "{}", r.text);
 
     // a user without any tunnel sees nothing (200, empty)
     let carol = app.login("carol", "pw").await;
