@@ -1396,6 +1396,12 @@ pub fn run<S: Screen>(screen: &mut S) -> Result<S::Out> {
 }
 
 fn ask<S: Screen>(screen: &mut S, look: Look) -> Result<S::Out> {
+    // crossterm 第一次問事件時才開始聽 SIGWINCH：先問一次再量大小，不然第一個畫面還在畫的時候改了視窗，要等到按了鍵才會重畫。
+    // 這時已經按了的鍵留在它的佇列裡，下面照樣讀得到。
+    // crossterm only listens for SIGWINCH from the first time it is asked for an event: ask before the size is read, or a
+    // window changed while the first frame is being drawn would stay wrong until a key is pressed. A key that is already
+    // there stays in its queue and is read below all the same.
+    let _ = event::poll(std::time::Duration::ZERO)?;
     loop {
         let (cols, lines) = size();
         put(&drawn(&screen.draw(cols, lines, look)))?;
