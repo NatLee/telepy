@@ -5,13 +5,17 @@ use crate::common;
 
 use std::time::Duration;
 
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
 use common::lab::{free_port, Lab, LabUser};
-use common::wait;
+use common::{wait, Resp};
 use serde_json::{json, Value};
 use telepy_server::access_change::{self, Actor, Ask, Change, Done, Stopped, Via};
 use telepy_server::permissions::Permission::{self, Admin, Edit, View};
-use telepy_server::{db, util};
+use telepy_server::{db, step_up, util};
+
+/// 一個請求：方法、路徑、內容。/ One request: method, path, body.
+type Call = (Method, String, Value);
 
 /// alice 的通道 nas（沒有真的裝置）、它的登入帳號，和幾個人。/ alice's tunnel nas (no device behind it), its login accounts, and some people.
 struct Scene {
@@ -44,6 +48,64 @@ impl Scene {
 
     fn end(&self, person: &LabUser) -> Change {
         Change::End { tunnel: self.nas, person: person.id }
+    }
+
+    fn share_with_group(&self, group: i64, level: Permission, accounts: &[i64]) -> Change {
+        Change::GroupShare { tunnel: self.nas, group, by: self.alice.id, level, accounts: accounts.iter().copied().collect(), expires_at: None }
+    }
+
+    /// 之後在 nas 上要先確認是你。/ From now on nas asks people to confirm it's them.
+    async fn ask_first(&self) {
+        db::tunnels::set_require_step_up(&self.lab.app.state.db, self.nas, true).await.unwrap();
+    }
+
+    /// alice 的個人 API token，叫 ci。/ alice's personal API token, called ci.
+    async fn ci(&self) -> String {
+        let r = self.lab.app.post("/api/auth/tokens", Some(&self.alice.token), json!({ "name": "ci", "scopes": ["tunnels:manage"], "expires_at": "never" })).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+        r.json["secret"].as_str().unwrap().to_string()
+    }
+
+    /// 從路由送一個請求；`confirmed` = 這個人剛用兩步驟驗證確認過。/ Sends a request to a route; `confirmed` = this person has just confirmed it's them.
+    async fn send(&self, token: &str, confirmed: Option<&LabUser>, (method, path, body): Call) -> Resp {
+        let mut req = Request::builder().method(method).uri(path).header(header::AUTHORIZATION, format!("Bearer {token}")).header(header::CONTENT_TYPE, "application/json");
+        if let Some(who) = confirmed {
+            req = req.header(step_up::HEADER, self.lab.app.state.step_up.grant(who.id).0);
+        }
+        self.lab.app.send(req.body(Body::from(body.to_string())).unwrap()).await
+    }
+
+    /// 分享給一個人的四條路由，每一條都讓對方變多。/ The four routes about one person, each giving them more.
+    fn gives(&self, to: &LabUser) -> [Call; 4] {
+        let (nas, who) = (self.nas, to.id);
+        [
+            (Method::POST, format!("/tunnels/share/{nas}"), json!({ "shared_with_user_id": who, "permission_type": "view", "allowed_target_username_ids": [self.pi], "expires_at": "2099-01-01" })),
+            (Method::PATCH, format!("/tunnels/update-permission/{nas}/{who}"), json!({ "permission_type": "edit" })),
+            (Method::PATCH, format!("/tunnels/share/{nas}/{who}/allowed-usernames"), json!({ "allowed_target_username_ids": [self.pi, self.root] })),
+            (Method::PATCH, format!("/tunnels/share/{nas}/{who}/expiry"), json!({ "expires_at": null })),
+        ]
+    }
+
+    /// 把 [`Scene::gives`] 給的一樣一樣收回，最後是整筆。/ Takes back what [`Scene::gives`] gave, one by one, the share itself last.
+    fn takes(&self, from: &LabUser) -> [Call; 4] {
+        let (nas, who) = (self.nas, from.id);
+        [
+            (Method::PATCH, format!("/tunnels/share/{nas}/{who}/expiry"), json!({ "expires_at": "2099-01-01" })),
+            (Method::PATCH, format!("/tunnels/share/{nas}/{who}/allowed-usernames"), json!({ "allowed_target_username_ids": [self.pi] })),
+            (Method::PATCH, format!("/tunnels/update-permission/{nas}/{who}"), json!({ "permission_type": "view" })),
+            self.unshare(from, ""),
+        ]
+    }
+
+    fn unshare(&self, who: &LabUser, query: &str) -> Call {
+        (Method::DELETE, format!("/tunnels/unshare/{}/{}{query}", self.nas, who.id), Value::Null)
+    }
+
+    /// nas 上的每一筆分享：誰、權限、期限、帳號。/ Every share of nas: who, permission, end, accounts.
+    async fn shares(&self) -> Vec<String> {
+        let accounts = "SELECT json_group_array(a.reverse_server_username_id) FROM tunnels_tunnelsharingallowedusername a WHERE a.tunnel_sharing_id = s.id";
+        let sql = format!("SELECT json_array(s.shared_with_id, s.permission_type, s.expires_at, ({accounts})) FROM tunnels_tunnelsharing s WHERE s.tunnel_id = ? ORDER BY s.shared_with_id");
+        sqlx::query_scalar(&sql).bind(self.nas).fetch_all(&self.lab.app.state.db.read).await.unwrap()
     }
 
     /// 管理員維護的群組。/ A group the admins keep.
@@ -181,8 +243,7 @@ async fn people_reached_through_a_group_are_told_and_logged() {
     let (mut to_alice, mut to_bob, mut to_carol) = (s.inbox(&s.alice), s.inbox(&s.bob), s.inbox(&s.carol));
     let only = |action: &str| vec![json!({ "action": action, "tunnel_id": s.nas })];
 
-    let give = Change::GroupShare { tunnel: s.nas, group: ops, by: s.alice.id, level: View, accounts: [s.pi].into(), expires_at: None };
-    let done = s.change(&s.alice, give).await.unwrap();
+    let done = s.change(&s.alice, s.share_with_group(ops, View, &[s.pi])).await.unwrap();
     let share = *done.after.shares.keys().next().unwrap();
     assert_eq!(
         to_bob.all(),
@@ -269,11 +330,14 @@ async fn what_time_ends_is_told_as_time_and_counted() {
     assert_eq!(s.row(&dave).await.map(|(_, level, _)| level), Some("view".into()));
     let [to_bob, to_carol, to_dave, to_erin, to_alice] = to.each_mut().map(|inbox| inbox.all().into_iter().map(|m| (m["action"].as_str().unwrap().to_string(), m["details"].as_str().map(str::to_string))).collect::<Vec<_>>());
     let told = |action: &str, details: &str| (action.to_string(), Some(details.to_string()));
-    assert_eq!(to_bob.first().map(|(action, _)| action.as_str()), Some("TUNNEL-UNSHARED"), "their own share did end");
+    let still = "have what the group \"ops\" gives: view, accounts pi";
+    assert_eq!(to_bob, [told("TUNNEL-UNSHARED", &format!("Your own share of \"nas\" expired. You now {still}"))]);
     assert_eq!(to_carol, [told("TUNNEL-UNSHARED", "Your access to tunnel \"nas\" has ended: the share expired")]);
     assert_eq!(to_dave, [told("TUNNEL-PERMISSION-UPDATED", "Your temporary access on \"nas\" has ended: root and Admin permission")]);
     assert_eq!(to_erin, [told("TUNNEL-UNSHARED", "Your access to tunnel \"nas\" through the group \"day-shift\" has ended")]);
-    assert!(to_alice.contains(&told("TUNNEL-UNSHARED", "carol's access to your tunnel \"nas\" expired")), "{to_alice:?}");
+    for expired in [format!("bob's own share of your tunnel \"nas\" expired. They now {still}"), "carol's access to your tunnel \"nas\" expired".to_string()] {
+        assert!(to_alice.contains(&told("TUNNEL-UNSHARED", &expired)), "{expired}: {to_alice:?}");
+    }
 
     let again = access_change::settle_due(&s.lab.app.state).await.unwrap();
     assert_eq!((again.shares, again.temporary, s.log(&kinds).await.len()), (0, 0, skip + 5), "each only once");
@@ -303,4 +367,114 @@ async fn waiting_stops_at_the_next_end_even_one_set_meanwhile() {
     let started = tokio::time::Instant::now();
     access_change::wait_until_due(state, &ended.at, Duration::from_millis(300)).await;
     assert!(started.elapsed() >= Duration::from_millis(300));
+}
+
+#[tokio::test]
+async fn a_tunnel_that_asks_first_asks_before_giving_and_never_before_taking() {
+    let Some(s) = Scene::start().await else { return };
+    s.ask_first().await;
+    let ci = s.ci().await;
+    let page = format!("https://127.0.0.1/tunnels/{}?tab=access", s.nas);
+    for give in s.gives(&s.bob) {
+        let before = s.shares().await;
+        // 網頁跳出兩步驟驗證；API token 沒辦法確認，附上能做這件事的網頁。/ The web prompts for a second step; an API token can't confirm, and is told the page that can.
+        for (token, code, link) in [(&s.alice.token, "step_up_required", None), (&ci, "step_up_refused", Some(page.as_str()))] {
+            let r = s.send(token, None, give.clone()).await;
+            assert_eq!((r.status, r.json["code"].as_str(), r.json["link"].as_str()), (StatusCode::FORBIDDEN, Some(code), link), "{give:?}: {}", r.text);
+        }
+        assert_eq!(s.shares().await, before, "{give:?}: refused, so nothing changed");
+        let r = s.send(&s.alice.token, Some(&s.alice), give.clone()).await;
+        assert!(r.status.is_success(), "{give:?}: {}", r.text);
+        assert_ne!(s.shares().await, before, "{give:?}");
+    }
+    for token in [&s.alice.token, &ci] {
+        for take in s.takes(&s.bob) {
+            let before = s.shares().await;
+            let r = s.send(token, None, take.clone()).await;
+            assert!(r.status.is_success(), "{take:?}: {}", r.text);
+            assert_ne!(s.shares().await, before, "{take:?}");
+        }
+        for give in s.gives(&s.bob) {
+            assert!(s.send(&s.alice.token, Some(&s.alice), give).await.status.is_success(), "given again, to take with the token");
+        }
+    }
+}
+
+#[tokio::test]
+async fn someone_without_a_second_factor_is_sent_to_set_one_up_but_can_still_take_away() {
+    let Some(s) = Scene::start().await else { return };
+    s.change(&s.alice, s.share(&s.alice, &s.carol, View, &[s.pi])).await.unwrap();
+    s.ask_first().await;
+    let [share, ..] = s.gives(&s.bob);
+    let r = s.send(&s.alice.token, None, share).await;
+    assert_eq!(r.json["code"], "step_up_required", "{}", r.text);
+    // 網頁接著請 alice 確認；沒有第二因素，所以請去設定。/ The web asks alice to confirm next; with no second factor, it says to set one up.
+    let r = s.lab.app.post("/api/auth/step-up", Some(&s.alice.token), json!({})).await;
+    assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("step_up_enroll")), "{}", r.text);
+    let r = s.send(&s.alice.token, None, s.unshare(&s.carol, "")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+}
+
+#[tokio::test]
+async fn leaving_or_unsharing_never_gives_more() {
+    let Some(s) = Scene::start().await else { return };
+    let dave = s.lab.user("dave").await;
+    let (ops, day) = (s.group("ops", &[&s.bob]).await, s.group("day-shift", &[&s.carol, &dave]).await);
+    // bob 自己的比 ops 給的少；carol 和 dave 自己的比 day-shift 給的多。/ bob's own share gives less than ops does; carol's and dave's give more than day-shift.
+    let both = [s.pi, s.root];
+    for change in [s.share(&s.alice, &s.bob, View, &[]), s.share(&s.alice, &s.carol, Edit, &both), s.share(&s.alice, &dave, Edit, &both), s.share_with_group(ops, Admin, &[]), s.share_with_group(day, View, &[s.pi])] {
+        s.change(&s.alice, change).await.unwrap();
+    }
+    let (before, bobs) = (s.shares().await, s.row(&s.bob).await.unwrap().0);
+    // 自己離開不能變多，說了也一樣：那是給管理的人說的。/ Leaving can't give more, whatever it says: only a manager can say so.
+    for (by, query, code) in [(&s.bob, "", "leave_gives_more"), (&s.bob, "?back_to_group=true", "leave_gives_more"), (&s.alice, "", "back_to_group")] {
+        let r = s.send(&by.token, None, s.unshare(&s.bob, query)).await;
+        assert_eq!((r.status, r.json["code"].as_str(), r.json["group"].as_str()), (StatusCode::CONFLICT, Some(code), Some("ops")), "{}", r.text);
+        assert!(by.id == s.bob.id || r.json["now"]["permission_type"] == "admin", "{}", r.text);
+    }
+    assert_eq!(s.shares().await, before, "refused, so nothing changed");
+
+    let mut to = [&s.bob, &s.carol, &dave, &s.alice].map(|who| s.inbox(who));
+    let mut still = Vec::new();
+    for (by, who, query) in [(&s.alice, &s.bob, "?back_to_group=true"), (&s.alice, &s.carol, ""), (&dave, &dave, "")] {
+        let r = s.send(&by.token, None, s.unshare(who, query)).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+        still.push((r.json["now_through"]["group"].clone(), r.json["now_through"]["permission_type"].clone(), r.json["now_through"]["accounts"].clone(), r.json["still_via_groups"].clone()));
+    }
+    let gives = |group: &str, level: &str, accounts: &[&str]| (json!(group), json!(level), json!(accounts), json!([group]));
+    assert_eq!(still, [gives("ops", "admin", &[]), gives("day-shift", "view", &["pi"]), gives("day-shift", "view", &["pi"])]);
+    assert_eq!(s.row(&s.bob).await, Some((bobs, "admin".into(), true)), "the same row, now the group's");
+    let [to_bob, to_carol, to_dave, to_alice] = to.each_mut().map(|inbox| inbox.all().iter().filter_map(|m| m["details"].as_str().map(str::to_string)).collect::<Vec<_>>());
+    assert_eq!(to_bob, ["alice ended your own share of \"nas\". You now have what the group \"ops\" gives: admin"]);
+    assert_eq!(to_carol, ["alice ended your own share of \"nas\". You now have what the group \"day-shift\" gives: view, accounts pi"]);
+    assert_eq!(to_dave, Vec::<String>::new(), "dave did it, and the answer says it");
+    assert_eq!(to_alice, ["dave ended their own share of your tunnel \"nas\". They now have what the group \"day-shift\" gives: view, accounts pi"]);
+
+    // 沒有群組給的人：真的沒有了。/ Someone no group gives it to: really gone.
+    let erin = s.lab.user("erin").await;
+    s.change(&s.alice, s.share(&s.alice, &erin, View, &[])).await.unwrap();
+    let r = s.send(&s.alice.token, None, s.unshare(&erin, "")).await;
+    assert_eq!((&r.json["now_through"], &r.json["still_via_groups"], s.row(&erin).await), (&Value::Null, &json!([]), None), "{}", r.text);
+}
+
+#[tokio::test]
+async fn a_change_leaves_one_line_that_says_who_and_with_what() {
+    let Some(s) = Scene::start().await else { return };
+    let ci = s.ci().await;
+    let [share, edit, accounts, forever] = s.gives(&s.bob);
+    for (token, call) in [(&s.alice.token, share), (&ci, edit), (&s.alice.token, accounts), (&ci, forever), (&s.bob.token, s.unshare(&s.bob, ""))] {
+        let r = s.send(token, None, call.clone()).await;
+        assert!(r.status.is_success(), "{call:?}: {}", r.text);
+    }
+    let want = [
+        "alice shared \"nas\" with bob: view, accounts pi, until 2099-01-01 23:59 UTC",
+        "alice via API token \"ci\" changed bob's share of \"nas\": permission view → edit",
+        "alice changed bob's share of \"nas\": accounts pi → pi, root",
+        "alice via API token \"ci\" changed bob's share of \"nas\": end 2099-01-01 23:59 UTC → none",
+        "bob left \"nas\"",
+    ];
+    // 紀錄頁看到的，舊的在前。/ As the Logs page shows it, oldest first.
+    let r = s.lab.app.get(&format!("/api/log/ssh/events?tunnel_id={}&limit=500", s.nas), Some(&s.alice.token)).await;
+    let shown: Vec<&str> = r.json.as_array().unwrap().iter().filter(|e| e["event"] == "share").filter_map(|e| e["message"].as_str()).collect();
+    assert_eq!(shown, want, "{}", r.text);
 }

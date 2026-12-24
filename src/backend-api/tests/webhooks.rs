@@ -234,6 +234,31 @@ async fn events_reach_only_their_audience() {
     assert!(db::webhooks::tunnels_of(db, id).await.unwrap().is_empty());
 }
 
+/// 自己的分享沒了、群組還給的：照樣送「分享結束」，多一欄寫是哪個群組。/ Someone's own share is gone and a group still gives the
+/// tunnel: "share ended" is sent as before, with one more field that names the group.
+#[tokio::test]
+async fn a_share_that_ends_names_the_group_that_still_gives_the_tunnel() {
+    let Some(lab) = Lab::start().await else { return };
+    settings(&lab, json!({"notify_private_targets": true})).await;
+    let (alice, bob, carol) = (lab.user("alice").await, lab.user("bob").await, lab.user("carol").await);
+    let key = lab.keygen("alice-nas-tunnel");
+    let nas = db::tunnels::create(&lab.app.state.db, new_tunnel(alice.id, "nas", &key)).await.unwrap().id;
+    let r = lab.app.post("/api/access/share-groups", Some(&lab.admin_token), json!({"name": "ops", "members": [bob.id]})).await;
+    let ops = r.json["created_id"].as_i64().unwrap();
+    let r = lab.app.post(&format!("/api/reverse/server/{nas}/group-shares"), Some(&alice.token), json!({"group_id": ops})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    for (who, group) in [(&bob, json!("ops")), (&carol, Value::Null)] {
+        let hook = Receiver::start().await;
+        create(&lab, &who.token, json!({"url": hook.url, "events": ["share.ended"]})).await;
+        let r = lab.app.post(&format!("/tunnels/share/{nas}"), Some(&alice.token), json!({"shared_with_user_id": who.id})).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+        let r = lab.app.delete(&format!("/tunnels/unshare/{nas}/{}", who.id), Some(&alice.token)).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+        let got = hook.wait("share.ended").await.json();
+        assert_eq!((&got["data"]["reason"], got["data"].get("now_group")), (&json!("revoked"), Some(&group)), "{got}");
+    }
+}
+
 #[tokio::test]
 async fn site_webhooks_get_the_curated_events() {
     let Some(lab) = Lab::start().await else { return };

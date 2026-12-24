@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use axum::http::StatusCode;
 use common::lab::Lab;
 use serde_json::{json, Value};
-use telepy_server::{db, group_shares};
+use telepy_server::{access_change, db, group_shares};
 
 async fn item(lab: &Lab, token: &str, id: i64) -> Option<Value> {
     let r = lab.app.get("/api/reverse/server/dashboard", Some(token)).await;
@@ -125,10 +125,13 @@ async fn a_group_share_follows_the_group_and_a_direct_share_wins() {
     let d = db::sharing::get(&lab.app.state.db, dev.tunnel_id, dave.id).await.unwrap().unwrap();
     assert_eq!((d.permission_type.as_str(), d.group_share_id), ("view", None));
 
-    // 撤銷一個也在群組裡的直接分享：回應說群組還會給他。/ Revoking a direct share of a group member says the group still gives it.
-    let r = lab.app.delete(&format!("/tunnels/unshare/{}/{}", dev.tunnel_id, dave.id), Some(&alice.token)).await;
-    assert_eq!(r.json["still_via_groups"], json!(["ops"]), "{}", r.text);
-    settle(&lab).await;
+    // 撤銷一個也在群組裡的直接分享，群組給的反而更多：要明說。說了就馬上照群組的，回應也這樣寫。
+    // Revoking a direct share of a group member whose group gives more has to be said; then the group's applies at once, and the answer says so.
+    let unshare = format!("/tunnels/unshare/{}/{}", dev.tunnel_id, dave.id);
+    let r = lab.app.delete(&unshare, Some(&alice.token)).await;
+    assert_eq!((r.status, code(&r).as_str()), (StatusCode::CONFLICT, "back_to_group"), "{}", r.text);
+    let r = lab.app.delete(&format!("{unshare}?back_to_group=true"), Some(&alice.token)).await;
+    assert_eq!((&r.json["still_via_groups"], &r.json["now_through"]["permission_type"]), (&json!(["ops"]), &json!("edit")), "{}", r.text);
     let d = db::sharing::get(&lab.app.state.db, dev.tunnel_id, dave.id).await.unwrap().unwrap();
     assert_eq!((d.permission_type.as_str(), d.group_share_id), ("edit", Some(gs)), "back through the group");
 
@@ -145,7 +148,7 @@ async fn a_group_share_follows_the_group_and_a_direct_share_wins() {
     for table in ["telepy_group_share", "tunnels_tunnelsharing"] {
         sqlx::query(&format!("UPDATE {table} SET expires_at = '2000-01-01 00:00:00.000000' WHERE expires_at IS NOT NULL")).execute(&lab.app.state.db.write).await.unwrap();
     }
-    telepy_server::api::sharing::expire_once(&lab.app.state).await.unwrap();
+    access_change::settle_due(&lab.app.state).await.unwrap();
     group_shares::tick(&lab.app.state).await.unwrap();
     assert!(db::group_shares::get(&lab.app.state.db, gs).await.unwrap().is_none());
     assert!(item(&lab, &dave.token, dev.tunnel_id).await.is_none());

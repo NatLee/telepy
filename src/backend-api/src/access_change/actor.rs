@@ -1,11 +1,12 @@
 //! 改存取的是誰、從哪裡來、確認過是本人沒有。/ Who changes access, by what way in, and whether they confirmed it's them.
 
-use axum::http::HeaderMap;
+use axum::extract::FromRequestParts;
+use axum::http::{request::Parts, HeaderMap};
 
-use crate::auth::extractor::Delegated;
+use crate::auth::extractor::{AuthUser, Delegated};
 use crate::auth::mcp::{token_name, Credential, McpPrincipal};
 use crate::db::{self, oauth::Client, users::User};
-use crate::error::ApiResult;
+use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::{api, step_up};
 
@@ -78,6 +79,22 @@ impl Actor {
     /// The request itself carried a second factor (`telepy admin users`, a re-authentication on an admin page).
     pub fn confirmed(self) -> Actor {
         Actor { confirmed: true, ..self }
+    }
+}
+
+/// 會改到存取的路由用它，不用 `AuthUser`：誰在改，和他是從哪裡來的。
+/// What a route that changes access takes instead of `AuthUser`: who is making the change, and by what way in.
+pub struct Acting(pub User, pub Actor);
+
+impl FromRequestParts<AppState> for Acting {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> ApiResult<Self> {
+        // 順序不能換：`AuthUser` 認出 token 之後，`Delegated` 才讀得到。/ In this order: `Delegated` reads what `AuthUser` found out about the token.
+        let AuthUser(me) = AuthUser::from_request_parts(parts, state).await?;
+        let caller = Delegated::from_request_parts(parts, state).await?;
+        let actor = Actor::of(state, &me, &caller, &parts.headers).await?;
+        Ok(Acting(me, actor))
     }
 }
 

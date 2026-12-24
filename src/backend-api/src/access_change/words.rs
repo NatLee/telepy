@@ -2,6 +2,8 @@
 //! The log's sentences: who, with which sign-in, made what of whose access to which tunnel. For someone the change did
 //! not name, whose action caused it.
 
+use std::fmt;
+
 use super::actor::{Actor, Via};
 use super::apply::Change;
 use super::lines::{Line, Shift};
@@ -90,6 +92,29 @@ fn names(row: &Row, tunnel: &Tunnel) -> String {
 pub(super) fn giver<'w>(w: &'w World, row: Option<&Row>) -> Option<(i64, &'w Group)> {
     let id = w.shares.get(&row?.group_share?)?.group;
     Some((id, w.groups.get(&id)?))
+}
+
+/// 自己的分享沒有了，現在靠哪個群組、有什麼。/ What someone has through a group now that their own share is gone.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Still {
+    pub group: String,
+    gives: String,
+}
+
+impl Still {
+    /// 現在沒有群組給的就是 None。/ None when no group gives it now.
+    pub fn of(w: &World, tunnel: i64, person: i64) -> Option<Still> {
+        let row = w.rows.get(&(tunnel, person));
+        let (_, group) = giver(w, row)?;
+        Some(Still { group: group.label.clone(), gives: what(row?, w.tunnels.get(&tunnel)?) })
+    }
+}
+
+impl fmt::Display for Still {
+    /// 接在「You now have」後面。/ Goes after "You now have".
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "what the group \"{}\" gives: {}", self.group, self.gives)
+    }
 }
 
 fn through(giver: Option<(i64, &Group)>) -> String {
@@ -596,6 +621,23 @@ mod tests {
         ];
         for (by, want) in cases {
             assert_eq!(actor(&by), want);
+        }
+    }
+
+    /// 群組還給的，通知裡接在「You now have」後面；自己的設定、什麼都沒有，都沒有這一句。
+    /// What a group still gives goes after "You now have" in a notice; settings of one's own, or nothing at all, have no such sentence.
+    #[test]
+    fn a_notice_says_what_a_group_still_gives() {
+        let ops = |level, accounts: &[i64], end| nas().with_group(OPS, None, "ops", &[BOB]).with_share(OPS_SHARE, OPS, ALICE, level, accounts, end).stored();
+        let cases = [
+            (ops(View, &[PI], None), Some("what the group \"ops\" gives: view, accounts pi")),
+            (ops(Edit, &[], Some(NEXT_WEEK)), Some("what the group \"ops\" gives: edit, no accounts, until 2026-12-31 15:59 UTC")),
+            (ops(Admin, &[PI], None), Some("what the group \"ops\" gives: admin")),
+            (ops(View, &[PI], None).with_row(BOB, own(View, &[PI])).stored(), None),
+            (nas(), None),
+        ];
+        for (w, want) in cases {
+            assert_eq!(Still::of(&w, NAS, BOB).map(|s| s.to_string()).as_deref(), want);
         }
     }
 

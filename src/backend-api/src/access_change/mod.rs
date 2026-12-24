@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use tokio::sync::{Mutex, MutexGuard, Notify};
 
-pub use actor::{Actor, Via};
+pub use actor::{Acting, Actor, Via};
 pub use answers::{fallback, Stopped};
 pub use apply::{Change, MemberEdit, Unfit, NEW_SHARE};
 pub use lines::{lines, overdue, Line, Shift};

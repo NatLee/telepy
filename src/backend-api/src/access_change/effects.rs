@@ -102,7 +102,7 @@ impl Round<'_> {
     fn tell(&self, state: &AppState, t: &db::tunnels::Tunnel, line: &Line) -> Option<&'static str> {
         let (person, tunnel) = (line.person, &t.host_friendly_name);
         if self.actor.via == Via::Time && own(&line.row_before) && !own(&line.row_after) {
-            sharing::tell_ended(state, t, (person, &self.after.name(person)), None, &sharing::EndReason::Expired);
+            sharing::tell_ended(state, t, (person, &self.after.name(person)), None, &sharing::EndReason::Expired, words::Still::of(self.after, t.id, person));
             return None;
         }
         let label = |w: &World, row: &Option<Row>| words::giver(w, row.as_ref()).map(|(_, g)| g.label.clone()).unwrap_or_default();
