@@ -557,6 +557,8 @@ fn signing_in_is_left_to_ssh() {
         let (code, said) = t.end();
         assert_eq!(code, want, "{keys:?} {said}");
         assert!(!said.contains("Connected") && !said.contains("ssh ended") && (want == 255) == rig.log().contains("said"), "{said}");
+        // ssh 說的話前面不多一行空白：登入時終端機借給它，那不是「在背景」。/ No blank line before what ssh says: while it signs in it is lent the terminal, which is not "the background".
+        assert!(!strip(&said).replace('\r', "").contains("\n\n"), "{keys:?} {said:?}");
         rig.nothing_left();
     }
     for (mode, want) in [

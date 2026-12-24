@@ -255,7 +255,8 @@ fn the_password_prompt_belongs_to_ssh() {
     t.press("wrong\n");
     let (code, said) = t.end();
     assert_eq!(code, 255);
-    assert!(strip(&said).trim_end().ends_with("Permission denied, please try again."), "ssh said why, nothing is added: {said:?}");
+    // 連空行都不多：登入時終端機借給 ssh，那不是「在背景」。/ Not even a blank line: while it signs in ssh is lent the terminal, which is not "the background".
+    assert!(strip(&said).replace('\r', "").trim_end().ends_with("password: \nPermission denied, please try again."), "ssh said why, nothing is added: {said:?}");
     rig.nothing_left();
 
     let (rig, mut t) = ask();

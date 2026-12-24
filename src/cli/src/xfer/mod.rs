@@ -104,7 +104,6 @@ pub enum End {
 
 /// 傳。`ssh` = 登入並打開裝置 SFTP 的那個指令，參數都給好了。/ Copy. `ssh` = the command that signs in and opens the device's SFTP, its arguments complete.
 pub fn run(job: &Job, ssh: Command) -> Result<End> {
-    ui::speak_apart();
     let _quiet = PipesOnlyFail::now();
     let (ledger, life) = (Arc::new(Ledger::default()), Arc::new(Life::default()));
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
@@ -170,6 +169,8 @@ fn copy(rt: &Runtime, job: &Job, ssh: Command, ledger: &Arc<Ledger>, life: &Arc<
         Ok(connected) => connected,
         Err(ended) => return not_connected(ended, |code| tr!("ssh ended before the copy began (exit code {code}).")),
     };
+    // 登入之後才開：登入時終端機借給 ssh，我們也「不在前景」，它說的話不該多一行空白。/ Only once signed in: while it signs in ssh is lent the terminal, we are "not in front" then either, and its words must not get a blank line.
+    ui::speak_apart();
     let far = Arc::new(rt.block_on(Far::new(raw, &version, flow.clone())));
     ledger.connected(far.clone());
     let round = Round { rt, far: &far, flow: &flow, ledger, stop: None };

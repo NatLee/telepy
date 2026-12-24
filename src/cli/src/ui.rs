@@ -946,10 +946,13 @@ static SAID_BEHIND: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(No
 const APART_AFTER: Duration = Duration::from_secs(1);
 
 /// 從現在起，在背景裡說的話先換一行：那裡游標停在 shell 的那一行（提示、打到一半的指令），不換行就會接在它後面。
-/// 只給做完會說一段結果的指令用：隔一陣子說一句的，使用者沒動的話每句之間會多一行空白。
+/// 只給做完會說一段結果的指令用：隔一陣子說一句的，使用者沒動的話每句之間會多一行空白。把終端機借給別的程式的（ssh 問密碼），
+/// 借出去的期間也「不在前景」，要等拿回來才開。
 /// From now on what is said in the background begins on a new line: the cursor is on the shell's line there (its prompt, a
 /// command half typed), and the words would land right behind it. Only for commands that say one outcome at their end:
-/// one that says a sentence now and then would get a blank line between them while the user does nothing.
+/// one that says a sentence now and then would get a blank line between them while the user does nothing. One that lends
+/// the terminal to another program (ssh asking for a password) is "not in front" meanwhile either, and turns this on
+/// only once it has the terminal back.
 pub fn speak_apart() {
     APART.store(true, Ordering::SeqCst);
 }
