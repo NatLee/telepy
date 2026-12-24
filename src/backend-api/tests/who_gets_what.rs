@@ -116,6 +116,20 @@ impl Scene {
         r.json["created_id"].as_i64().unwrap()
     }
 
+    /// 某個人自己建的群組。/ A group someone made for themselves.
+    async fn own_group(&self, maker: &LabUser, name: &str, members: &[&LabUser]) -> i64 {
+        let r = self.lab.app.post("/api/user/groups", Some(&maker.token), json!({ "name": name, "members": members.iter().map(|m| m.id).collect::<Vec<_>>() })).await;
+        assert!(r.status.is_success(), "{}", r.text);
+        r.json["created_id"].as_i64().unwrap()
+    }
+
+    /// 在 nas 上申請更多；回申請的編號。/ Asks for more on nas; the request's id.
+    async fn asks(&self, who: &LabUser, wants: Value) -> i64 {
+        let r = self.lab.app.post(&format!("/api/reverse/server/{}/access-requests", self.nas), Some(&who.token), wants).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+        r.json["id"].as_i64().unwrap()
+    }
+
     /// 這個人在 nas 上那一筆的（編號、權限、是不是群組給的）。/ This person's row on nas: (id, permission, whether a group gives it).
     async fn row(&self, person: &LabUser) -> Option<(i64, String, bool)> {
         let row = db::sharing::get(&self.lab.app.state.db, self.nas, person.id).await.unwrap()?;
@@ -149,6 +163,11 @@ impl Inbox {
     fn all(&mut self) -> Vec<Value> {
         std::iter::from_fn(|| self.0.try_recv().ok()).map(|m| serde_json::from_str::<Value>(&m).unwrap()["message"].clone()).collect()
     }
+}
+
+/// 核可（approve）或拒絕（deny）一個申請。/ Approves or denies a request.
+fn decide(request: i64, answer: &str) -> Call {
+    (Method::POST, format!("/api/reverse/access-requests/{request}/{answer}"), json!({}))
 }
 
 fn web(who: &LabUser) -> Actor {
@@ -477,4 +496,99 @@ async fn a_change_leaves_one_line_that_says_who_and_with_what() {
     let r = s.lab.app.get(&format!("/api/log/ssh/events?tunnel_id={}&limit=500", s.nas), Some(&s.alice.token)).await;
     let shown: Vec<&str> = r.json.as_array().unwrap().iter().filter(|e| e["event"] == "share").filter_map(|e| e["message"].as_str()).collect();
     assert_eq!(shown, want, "{}", r.text);
+}
+
+#[tokio::test]
+async fn approving_on_a_tunnel_that_asks_first_asks() {
+    let Some(s) = Scene::start().await else { return };
+    for who in [&s.bob, &s.carol] {
+        s.change(&s.alice, s.share(&s.alice, who, View, &[s.pi])).await.unwrap();
+    }
+    s.ask_first().await;
+    let (bobs, carols) = (s.asks(&s.bob, json!({ "account_ids": [s.root], "permission": "edit", "duration_secs": 3600 })).await, s.asks(&s.carol, json!({ "account_ids": [s.root], "duration_secs": 3600 })).await);
+    let skip = s.log(&["share", "access_request"]).await.len();
+
+    let before = s.shares().await;
+    let r = s.send(&s.alice.token, None, decide(bobs, "approve")).await;
+    assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("step_up_required")), "{}", r.text);
+    let waiting = db::access_requests::get(&s.lab.app.state.db, bobs).await.unwrap().unwrap();
+    assert_eq!((waiting.status.as_str(), s.shares().await), ("pending", before), "refused: the request still waits, and nobody has more");
+    // 確認過就核可；拒絕沒有給誰什麼，不必確認。/ Once confirmed it is approved; declining gives nobody anything, so it asks nothing.
+    let approved = s.send(&s.alice.token, Some(&s.alice), decide(bobs, "approve")).await;
+    assert_eq!((approved.status, approved.json["status"].as_str()), (StatusCode::OK, Some("approved")), "{}", approved.text);
+    let r = s.send(&s.alice.token, None, decide(carols, "deny")).await;
+    assert_eq!((r.status, r.json["status"].as_str()), (StatusCode::OK, Some("denied")), "{}", r.text);
+
+    let ends: chrono::DateTime<chrono::Utc> = approved.json["ends_at"].as_str().unwrap().parse().unwrap();
+    assert_eq!(
+        s.log(&["share", "access_request"]).await.split_off(skip),
+        [
+            format!("access request #{bobs}: alice approved bob's request for root and Edit permission until {} UTC", ends.format("%Y-%m-%d %H:%M")),
+            format!("access request #{carols}: alice declined carol's request for root"),
+        ],
+        "one line each"
+    );
+}
+
+#[tokio::test]
+async fn an_approval_that_makes_someone_admin_brings_their_group_back() {
+    let Some(s) = Scene::start().await else { return };
+    let dave = s.lab.user("dave").await;
+    // carol 當「管理」時把 nas 分享給自己的群組，後來降成檢視：dave 跟著沒有了。/ As ADMIN carol shared nas with a group of their own; back at VIEW, dave lost it with them.
+    s.change(&s.alice, s.share(&s.alice, &s.carol, Admin, &[])).await.unwrap();
+    let night = s.own_group(&s.carol, "night-shift", &[&dave]).await;
+    let to_night = Change::GroupShare { tunnel: s.nas, group: night, by: s.carol.id, level: View, accounts: [s.pi].into(), expires_at: None };
+    s.change(&s.carol, to_night).await.unwrap();
+    s.change(&s.alice, Change::Edit { tunnel: s.nas, person: s.carol.id, level: Some(View), accounts: None, expires_at: None }).await.unwrap();
+    assert_eq!(s.row(&dave).await, None);
+    let kinds = ["share", "access_request"];
+    let skip = s.log(&kinds).await.len();
+
+    let request = s.asks(&s.carol, json!({ "permission": "admin", "duration_secs": 3600 })).await;
+    let r = s.send(&s.alice.token, None, decide(request, "approve")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(s.row(&dave).await.map(|(_, level, group)| (level, group)), Some(("view".into(), true)), "as soon as the answer comes back");
+    s.ran_out("tunnels_tunnelsharing", "permission_until", s.carol.id).await;
+    assert_eq!(access_change::settle_due(&s.lab.app.state).await.unwrap().temporary, 1);
+    assert_eq!(s.row(&dave).await, None);
+
+    let mut said = s.log(&kinds).await.split_off(skip);
+    assert!(said.remove(1).starts_with(&format!("access request #{request}: alice approved carol's request for Admin permission until ")));
+    assert_eq!(
+        said,
+        [
+            format!("access request #{request}: carol asks for Admin permission on \"nas\" for 1 hour").as_str(),
+            "dave can use \"nas\" through the group \"night-shift\" (view, accounts pi): alice approved the request of carol, who made the group",
+            "temporary access for carol ended: Admin permission",
+            "dave can no longer use \"nas\" through the group \"night-shift\": the temporary access of carol, who made the group, ended",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_request_is_decided_once_and_only_while_the_tunnel_is_shared() {
+    let Some(s) = Scene::start().await else { return };
+    s.change(&s.alice, s.share(&s.alice, &s.carol, Admin, &[])).await.unwrap();
+    let wants = json!({ "account_ids": [s.root], "permission": "edit", "duration_secs": 3600 });
+    for round in 0..10 {
+        s.change(&s.alice, s.share(&s.alice, &s.bob, View, &[])).await.unwrap();
+        // 兩個人同時決定：只有一個算數，另一個知道已經有人決定了。/ Two people decide at once: one counts, the other learns somebody already did.
+        let request = s.asks(&s.bob, wants.clone()).await;
+        let (a, b) = tokio::join!(s.send(&s.alice.token, None, decide(request, "approve")), s.send(&s.carol.token, None, decide(request, if round % 2 == 0 { "approve" } else { "deny" })));
+        let mut codes = [(a.status, a.json["code"].clone()), (b.status, b.json["code"].clone())];
+        codes.sort_by_key(|(status, _)| status.as_u16());
+        assert_eq!(codes, [(StatusCode::OK, Value::Null), (StatusCode::CONFLICT, json!("already_decided"))], "round {round}: {} {}", a.text, b.text);
+        // 核可的同時分享被收回：不是先核可再收回，就是已經沒有分享了；最後都沒有。/ Taken away while being approved: approved then taken away, or no share any more. Gone either way.
+        s.change(&s.alice, s.end(&s.bob)).await.unwrap();
+        s.change(&s.alice, s.share(&s.alice, &s.bob, View, &[])).await.unwrap();
+        let request = s.asks(&s.bob, wants.clone()).await;
+        let (approve, taken) = tokio::join!(s.send(&s.alice.token, None, decide(request, "approve")), s.send(&s.carol.token, None, s.unshare(&s.bob, "")));
+        assert_eq!(taken.status, StatusCode::OK, "round {round}: {}", taken.text);
+        let now = db::access_requests::get(&s.lab.app.state.db, request).await.unwrap().unwrap().status;
+        match approve.status {
+            StatusCode::OK => assert_eq!(now, "approved", "round {round}"),
+            _ => assert_eq!((approve.status, now.as_str()), (StatusCode::CONFLICT, "cancelled"), "round {round}: {}", approve.text),
+        }
+        assert_eq!(s.row(&s.bob).await, None, "round {round}");
+    }
 }

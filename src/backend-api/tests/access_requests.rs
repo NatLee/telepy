@@ -8,7 +8,7 @@ use crate::common;
 use axum::http::StatusCode;
 use common::lab::Lab;
 use serde_json::{json, Value};
-use telepy_server::{api::access_requests, db};
+use telepy_server::{access_change, db};
 
 async fn item(lab: &Lab, token: &str, id: i64) -> Option<Value> {
     let r = lab.app.get("/api/reverse/server/dashboard", Some(token)).await;
@@ -104,8 +104,8 @@ async fn sharees_ask_and_owners_grant_for_a_while() {
     sqlx::query("UPDATE tunnels_tunnelsharing SET permission_until = '2000-01-01 00:00:00.000000' WHERE permission_until IS NOT NULL").execute(&db.write).await.unwrap();
     assert_eq!(lab.terminal(&bob, &dev, "root").await.err(), Some(4003), "root ends at its time, not when the reaper runs");
     assert_eq!(item(&lab, &bob.token, dev.tunnel_id).await.unwrap()["can_edit"], false);
-    assert_eq!(access_requests::revert_once(&lab.app.state).await.unwrap(), 2);
-    assert_eq!(access_requests::revert_once(&lab.app.state).await.unwrap(), 0, "only once");
+    assert_eq!(access_change::settle_due(&lab.app.state).await.unwrap().temporary, 2);
+    assert_eq!(access_change::settle_due(&lab.app.state).await.unwrap().temporary, 0, "only once");
     let shared = lab.app.get(&format!("/tunnels/shared-users/{}", dev.tunnel_id), Some(&alice.token)).await;
     let row = shared.json["users"].as_array().unwrap().iter().find(|u| u["username"] == "bob").unwrap().clone();
     assert_eq!(row["permission_type"], "view", "{row}");

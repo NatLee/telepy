@@ -38,6 +38,17 @@ pub fn actor(a: &Actor) -> String {
     }
 }
 
+/// 存取申請要的，或暫時給過的：「root, pi and Edit permission」。/ What an access request asks for, or gave for a while: "root, pi and Edit permission".
+pub fn asked(accounts: &[String], level: Option<Permission>) -> String {
+    let mut items: Vec<String> = accounts.to_vec();
+    items.extend(level.map(|l| format!("{} permission", l.display())));
+    match items.split_last() {
+        None => String::new(),
+        Some((only, [])) => only.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 /// 一筆分享給了什麼：「view, accounts pi, no end」。/ What a share gives: "view, accounts pi, no end".
 pub fn holds(row: &Row, tunnel: &Tunnel) -> String {
     format!("{}, {}", gives(row, tunnel), ends(row).unwrap_or_else(|| "no end".to_string()))
@@ -621,6 +632,14 @@ mod tests {
         ];
         for (by, want) in cases {
             assert_eq!(actor(&by), want);
+        }
+    }
+
+    #[test]
+    fn what_was_asked_for_reads_as_a_list() {
+        let cases: [(&[&str], Option<Permission>, &str); 4] = [(&["root"], None, "root"), (&["root", "pi"], Some(Admin), "root, pi and Admin permission"), (&[], Some(Edit), "Edit permission"), (&[], None, "")];
+        for (accounts, level, want) in cases {
+            assert_eq!(asked(&accounts.iter().map(|a| a.to_string()).collect::<Vec<_>>(), level), want);
         }
     }
 
