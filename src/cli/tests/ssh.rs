@@ -151,6 +151,13 @@ impl Telepy {
         self.asked.lock().unwrap().clear();
     }
 
+    /// 等到上次 [`Self::hold`] 之後來了 `n` 個問題。/ Until `n` questions have come since the last [`Self::hold`].
+    fn until_asked(&self, n: usize) {
+        let now = self.held.0.lock().unwrap();
+        let (now, _) = self.held.1.wait_timeout_while(now, Duration::from_secs(20), |h| h.have < n).unwrap();
+        assert!(now.have >= n, "only {} questions came: {:?}", now.have, self.asked.lock().unwrap());
+    }
+
     /// 上次 [`Self::hold`] 之後被問了什麼；那麼多個真的一起到了。/ What was asked since the last [`Self::hold`]; that many did come together.
     fn asked(&self) -> Vec<String> {
         assert!(!self.held.0.lock().unwrap().late, "asked one after another: {:?}", self.asked.lock().unwrap());
@@ -578,11 +585,16 @@ fn sent_to_the_background_while_connecting_it_is_the_systems_sftp() {
     let telepy = Telepy::new(with_device(1, 3, "pi"));
     let laptop = Laptop::signed_in(&telepy, BROWSER);
     let rig = laptop.home.path().display().to_string();
-    for (then, tool) in [("bg", "sftp -F "), ("fg", "ssh -x ")] {
+    for (then, tool, questions) in [("bg", "sftp -F ", 1), ("fg", "ssh -x ", 4)] {
         telepy.hold(usize::MAX);
         let shell = laptop.program("/usr/bin/perl", &["-e", rig::SHELL, TELEPY, "sftp", "box"], &[("TERM", "xterm-256color"), ("THEN", then), ("RIG", &rig)]);
         let mut screen = Terminal::open(shell, window(100, 24));
         screen.wait_for("Connecting to box…");
+        // 問題都到了才停它：查金鑰的 `ssh -G` 剛要啟動、還沒換成 ssh 的那一瞬間，Linux 停不住它（子程式先停了，`vfork` 的
+        // 這一邊還在等它）。
+        // Stopped once its questions are all there: in the instant the `ssh -G` that looks for the keys is started and has
+        // not become ssh yet, Linux cannot stop it (the child stopped first, and `vfork`'s side still waits for it).
+        telepy.until_asked(questions);
         screen.press("\u{1a}");
         screen.wait_for("prompt> ");
         if then == "fg" {
