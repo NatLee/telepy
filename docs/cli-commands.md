@@ -118,12 +118,12 @@ These run your system's OpenSSH and log in with **your personal SSH key**, throu
 
 `telepy rsync` hands your system's rsync that same ssh as its `-e`, so rsync has to be installed on the device too. rsync keeps its own `-i` (`--itemize-changes`), so the key option is `--identity` there, and an `-e` of your own is refused because it would go around Telepy.
 
-Each run writes two files into `~/.ssh/telepy/` (move that folder with `TELEPY_SSH_DIR`):
+Two files go into `~/.ssh/telepy/` (move that folder with `TELEPY_SSH_DIR`):
 
-- `<alias>.conf`: the generated config, whose ProxyCommand points back at that file;
-- `known_hosts-<server>`: Telepy's gateway host key, pinned.
+- `<alias>-<tag>.conf`: the generated config, whose ProxyCommand points back at that file. The tag stands for how you connect: server, tunnel, account, key, `--via` and which telepy;
+- `known_hosts-<server>-<tunnel number>`: the pinned host keys of Telepy's gateway and of that device.
 
-Then it starts OpenSSH with `-F`. Your own `~/.ssh/config` stays untouched.
+So several connections at once, or a VPN that reconnects, never overwrite each other's files. Then telepy starts OpenSSH with `-F`. Your own `~/.ssh/config` stays untouched.
 
 When this opens a shell on a terminal, the line `… Connecting to box as pi` stays on screen while ssh signs in: to Telepy first, then to the device. That is two whole SSH handshakes, so the further away the device, the longer it takes. Commands, `-N`, `--plain` and pipes don't print the line. The first time you go to a device takes a moment longer, because telepy has to find out which one you mean; after that it remembers where it went and asks everything in one go.
 

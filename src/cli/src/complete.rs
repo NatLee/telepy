@@ -238,7 +238,7 @@ pub struct Way {
     pub tunnel: i64,
     pub account_id: i64,
     pub account: String,
-    /// ssh 設定裡的別名，也是那個檔的名字。/ The alias in the ssh config, and that file's name.
+    /// ssh 設定裡的別名，那個檔也用它開頭。/ The alias in the ssh config; that file's name begins with it.
     pub alias: String,
 }
 

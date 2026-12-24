@@ -1,6 +1,6 @@
 //! 產生的 ssh config（`GET /tunnels/server/config/{id}`，跟網頁「SSH config」對話框同一份）的處理：
-//! - `telepy ssh / scp / sftp`：改寫成一個獨立的檔（`~/.ssh/telepy/<alias>.conf`，用 `ssh -F` 讀），ProxyCommand 也指回
-//!   這個檔，known_hosts 指到 `~/.ssh/telepy/known_hosts`——不碰使用者自己的 `~/.ssh/config`。
+//! - `telepy ssh / scp / sftp`：改寫成一個獨立的檔（在 `~/.ssh/telepy/` 裡，用 `ssh -F` 讀），ProxyCommand 也指回這個檔，
+//!   主機金鑰指到旁邊那一個（檔名見 `cmd::ssh::files_for`）——不碰使用者自己的 `~/.ssh/config`。
 //! - `telepy config install`：跟對話框的安裝指令一樣，把區塊包在 `# >>> telepy <alias> >>>` / `# <<< telepy <alias> <<<`
 //!   之間寫進 `~/.ssh/config`；再跑一次會換掉同名的完整區塊（沒有結尾標記的區塊原樣保留，絕不吞掉）。
 //!
@@ -536,7 +536,7 @@ pub fn with_server_proxy(stanzas: &[Stanza], alias: &str, cmd: &str) -> Vec<Stan
 /// `server_proxy` = (伺服器區塊的別名, 它的 ProxyCommand)：經網頁 port 連 Telepy 時，那一跳交給 `telepy _carrier`。
 /// `server_proxy` = (the server stanza's alias, its ProxyCommand): through the web port the hop goes to `telepy _carrier`.
 pub fn standalone(stanzas: &[Stanza], self_path: &str, known_hosts: &str, identity: Option<&str>, server_proxy: Option<(&str, &str)>) -> String {
-    let mut out = String::from("# Written by the telepy CLI; rewritten on every `telepy ssh`.\n");
+    let mut out = String::from("# Written by the telepy CLI, which keeps it current.\n");
     let stanzas = match server_proxy {
         Some((alias, cmd)) => with_server_proxy(stanzas, alias, cmd),
         None => stanzas.to_vec(),
