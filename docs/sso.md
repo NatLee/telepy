@@ -103,15 +103,17 @@ Roles never come into it. A role decides which tools people may use and is never
 
 There are two kinds of group:
 
-- **Groups admins keep** are made on Users & access → Groups, and their members are kept there by admins, or filled by single sign-on rules or SCIM. Every tunnel owner can share with them, and such a share always counts. Before a member change or a delete, the page lists who would gain or lose which tunnels; deleting one ends every tunnel share with it.
+- **Groups admins keep** are made on Users & access → Groups, and their members are kept there by admins, or filled by single sign-on rules or SCIM. Every tunnel owner can share with them, and such a share always counts. Before a member change or a delete, the page lists who would gain a tunnel, who would lose one, and whose permission or accounts on one would change; deleting a group ends every tunnel share with it.
 - **Personal groups** are made by anyone who may share tunnels, on the sidebar's **Groups** page or right in the share dialog's **Groups** tab. Only their maker sees them, and they never change what anyone may use. A share with one counts only while its maker still owns the tunnel or holds Admin on it through their own share or a group. Otherwise the share is paused and its members get nothing through it until that changes, so losing Admin really ends what you shared. Anyone can add you to their personal group, so you can always leave one: the **Groups** page lists the groups you are in with **Leave the group**, and so does the tunnel page's **Access** tab. Adding people needs a tunnel you own or administer.
 
 Outside the admin area people never see this split: every group just says who keeps its members — you, someone else, admins, or your company accounts (single sign-on or SCIM).
 
 - **Someone shared with directly keeps their own share.** The group never changes it. **Set this person on their own** turns a share that came through a group into their own.
+- **When that share ends, the group applies.** Stopping it, or its end date, takes away their own share, not what the group gives. The share dialog says what will be left, where you set the end date and again before you stop the share. When the group gives more than they had, leaving their own share is not a way to get it: whoever manages the tunnel has to end it.
 - **Several groups add up.** Someone in two groups the tunnel is shared with gets the higher permission, every account of both, and the later end date.
 - **Changes go through the group.** A share that came through a group can't be revoked, changed or left one person at a time: take the person out of the group, or change or stop the group's share. Access requests still work on top of it.
-- Only the tunnel's owner and its Admins share with groups, as with people. Every change appears in the tunnel's **Logs**.
+- **Tunnels marked Confirm first ask before anyone gets more.** Sharing one, raising a permission, adding an account, approving a request, or putting people in a group that has the tunnel takes your passkey or code. Taking access away never does. Single sign-on rules and SCIM have nobody to ask, so they go ahead.
+- Only the tunnel's owner and its Admins share with groups, as with people. The tunnel's **Logs** have one line for every person a change reached, with who made it and how they were signed in.
 
 ## Linking your existing account
 

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
-use common::lab::{free_port, Lab, LabUser};
+use common::lab::{free_port, sftp_server_bin, Hop, Lab, LabUser};
 use common::{wait, Resp};
 use serde_json::{json, Value};
 use telepy_server::access_change::{self, Actor, Ask, Change, Done, Stopped, Unfit, Via};
@@ -943,4 +943,136 @@ async fn a_group_preview_says_who_ends_up_with_more() {
         now.push(s.row(person).await.map(|(_, level, _)| level));
     }
     assert_eq!(now, [Some("view".into()), None, Some("admin".into()), Some("admin".into())]);
+}
+
+/// 這些資料表現在的每一格。/ Every cell of these tables as they are now.
+async fn cells(db: &db::Db, tables: &[&str]) -> Vec<String> {
+    let mut all = Vec::new();
+    for table in tables {
+        let columns: String = sqlx::query_scalar("SELECT group_concat(quote(name)) FROM pragma_table_info(?)").bind(table).fetch_one(&db.read).await.unwrap();
+        let rows = format!("SELECT json_group_array(json_array({})) FROM {table}", columns.replace('\'', "\""));
+        all.push(sqlx::query_scalar(&rows).fetch_one(&db.read).await.unwrap());
+    }
+    all
+}
+
+/// 每一條會讓人拿到更多的路由，從每一種登入各試一次：只有剛在網頁上確認過的做得到，其他的都被擋，而且一格資料都沒變。
+/// Every route that can give someone more, tried from each kind of sign-in: only the web with a fresh confirmation gets
+/// through; the others are refused and not one cell changes.
+#[tokio::test]
+async fn every_route_that_gives_access_is_covered() {
+    let Some(s) = Scene::start().await else { return };
+    let (admin, state) = (s.admin(), &s.lab.app.state);
+    let r = s.lab.app.post("/api/site/settings", Some(&admin.token), json!({ "allow_registration": true })).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = s.lab.app.post("/api/auth/register", None, json!({ "username": "frank", "password": "frank-password" })).await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.text);
+    let frank = db::users::by_username(&state.db, "frank").await.unwrap().unwrap().id;
+    // carol 已經有一筆，申請了更多；night（alice 的）和 ops（管理員的）都分享了 nas。每一條路由各讓一個還沒有的人拿到。
+    // carol has a share and asked for more; night (alice's) and ops (the admins') both have nas. Each route gives it to
+    // someone who had nothing yet.
+    let (dave, erin, heidi, ivan, judy) = (s.lab.user("dave").await, s.lab.user("erin").await.id, s.lab.user("heidi").await.id, s.lab.user("ivan").await.id, s.lab.user("judy").await.id);
+    let (ops, night, late) = (s.group("ops", &[]).await, s.own_group(&s.alice, "night", &[]).await, s.group("late", &[&dave]).await);
+    for change in [s.share(&s.alice, &s.carol, View, &[]), s.share_with_group(ops, View, &[s.pi]), s.share_with_group(night, View, &[s.pi])] {
+        s.change(&s.alice, change).await.unwrap();
+    }
+    let (asked, ops_share) = (s.asks(&s.carol, json!({ "permission": "edit", "duration_secs": 3600 })).await, s.share_of(ops).await);
+    s.ask_first().await;
+
+    let sign_in = async |who: &LabUser| {
+        let r = s.lab.app.post("/api/auth/tokens", Some(&who.token), json!({ "name": "ci", "scopes": ["tunnels:manage"], "expires_at": "never" })).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+        let cli = crate::cli_admin::oauth_sign_in(&s.lab.app, &who.token, "telepy CLI (natlee-mbp)", "http://127.0.0.1:33418/callback").await;
+        (r.json["secret"].as_str().unwrap().to_string(), cli)
+    };
+    let (alices, admins) = (sign_in(&s.alice).await, sign_in(&admin).await);
+    // API token 和 `telepy login` 各自聽到什麼。開給它們的路由會走到規矩；其他的走不到（PR 2 才開）。
+    // What an API token and a `telepy login` sign-in hear. Routes open to them reach the rules; the others stay closed.
+    let (person, closed, accounts) = (("step_up_refused", "token_scope"), ("token_route", "token_route"), ("cli_sign_in_required", "second_factor_required"));
+    let (kept, own) = (format!("/api/access/share-groups/{ops}"), format!("/api/user/groups/{night}"));
+    let to_group = |group: i64| json!({ "group_id": group, "permission_type": "view", "allowed_target_username_ids": [s.pi] });
+    let mut routes: Vec<(&LabUser, Call, (&str, &str))> = s.gives(&s.bob).into_iter().map(|call| (&s.alice, call, person)).collect();
+    routes.extend([
+        (&s.alice, (Method::PATCH, format!("/api/reverse/server/usernames/{}", s.pi), json!({ "username": "admin" })), person),
+        (&s.alice, decide(asked, "approve"), closed),
+        (&s.alice, (Method::POST, s.group_shares(), to_group(late)), closed),
+        (&s.alice, (Method::POST, format!("{own}/members"), json!({ "add": [erin] })), closed),
+        (&s.alice, (Method::PATCH, own, json!({ "members": [erin, heidi] })), closed),
+        (&admin, (Method::POST, format!("{kept}/members"), json!({ "add": [ivan] })), closed),
+        (&admin, (Method::PATCH, kept, json!({ "members": [ivan, judy] })), closed),
+        (&s.alice, (Method::PATCH, format!("{}/{ops_share}", s.group_shares()), json!({ "permission_type": "edit" })), closed),
+        (&admin, (Method::POST, "/api/user/users".into(), json!({ "username": "grace", "groups": [ops] })), accounts),
+        (&admin, (Method::POST, format!("/api/user/registrations/{frank}/approve"), json!({ "groups": [ops] })), accounts),
+    ]);
+
+    let tables = [
+        "auth_user", "telepy_registration", "telepy_user_group", "telepy_user_group_member", "telepy_group_share", "telepy_group_share_username", "tunnels_tunnelsharing",
+        "tunnels_tunnelsharingallowedusername", "authorized_keys_reverseserverusernames", "telepy_access_request",
+    ];
+    // 紀錄頁只多了「這個 token 呼叫了什麼」，其他一行都沒有。/ The log says what the token called, and nothing else.
+    let told = async || sqlx::query_scalar::<_, String>("SELECT message FROM telepy_gateway_event WHERE event <> 'token_call' ORDER BY id").fetch_all(&state.db.read).await.unwrap();
+    for (who, call, (api, cli)) in routes {
+        let (secret, sign_in) = if who.id == admin.id { &admins } else { &alices };
+        let before = (cells(&state.db, &tables).await, told().await);
+        for (token, code) in [(&who.token, "step_up_required"), (secret, api), (sign_in, cli)] {
+            // 就算帶著網頁剛確認過的憑證，token 也不算。/ A confirmation made on the web counts for nothing on a token.
+            let r = s.send(token, (code != "step_up_required").then_some(who), call.clone()).await;
+            assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some(code)), "{call:?}: {}", r.text);
+        }
+        assert_eq!((cells(&state.db, &tables).await, told().await), before, "{call:?}: refused three times, so nothing changed");
+        let lines = async || s.log(&["share", "access_request"]).await.len();
+        let logged = lines().await;
+        let r = s.send(&who.token, Some(who), call.clone()).await;
+        assert!(r.status.is_success(), "{call:?}: {}", r.text);
+        assert!(lines().await > logged, "{call:?}: someone got more, so the log says who");
+    }
+}
+
+/// 真的裝置、真的 ssh：取消自己的分享、改照群組之後，群組也給的帳號照用（開著的終端機沒斷、金鑰還在裝置上），群組不給的
+/// 帳號馬上斷、金鑰也離開裝置。
+/// A real device and real ssh: after someone's own share ends and the group takes over, an account the group gives too goes
+/// on working (the open terminal stays, their key stays on the device); one it doesn't give is cut and the key comes off.
+#[tokio::test]
+async fn back_to_the_group_keeps_what_is_still_allowed_and_cuts_the_rest() {
+    let Some(lab) = Lab::start().await else { return };
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    // 背景同步裝置上的金鑰：正式環境 main.rs 起的那個。/ The background key sync main.rs starts in production.
+    tokio::spawn(telepy_server::device_keys::run(lab.app.state.clone()));
+    let (alice, bob) = (lab.user("alice").await, lab.user("bob").await);
+    let boxm = lab.machine("box", &[("pi", &[&lab.service]), ("root", &[&lab.service])], false).await;
+    for account in ["pi", "root"] {
+        boxm.account_home(account);
+    }
+    let dev = lab.device(&alice, "box", &boxm).await;
+    let (id, pi, root) = (dev.tunnel_id, lab.username(&alice, &dev, "pi").await, lab.username(&alice, &dev, "root").await);
+    let r = lab.app.post("/api/access/share-groups", Some(&lab.admin_token), json!({ "name": "ops", "members": [bob.id] })).await;
+    let to_ops = json!({ "group_id": r.json["created_id"], "permission_type": "view", "allowed_target_username_ids": [pi] });
+    lab.share(&alice, &dev, &bob, "edit", &[pi, root]).await;
+    let r = lab.app.post(&format!("/api/reverse/server/{id}/group-shares"), Some(&alice.token), to_ops).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+
+    let mine = lab.app.get("/api/reverse/user/keys", Some(&bob.token)).await.json[0]["id"].clone();
+    let r = lab.app.post(&format!("/api/reverse/server/{id}/device-keys"), Some(&bob.token), json!({ "user_key_ids": [mine] })).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let has_key = |account: &str| boxm.authorized_keys(account).contains(&bob.key.bare());
+    wait::until("bob's key on both accounts", wait::LIMIT, || has_key("pi") && has_key("root")).await;
+    let ssh = async |account: &str| lab.laptop_exec(&bob, &[(Hop::Tunnel(&dev), account)], "whereami").await;
+    assert_eq!((ssh("pi").await.stdout, ssh("root").await.stdout), ("pi@box".into(), "root@box".into()));
+    let (mut as_pi, mut as_root) = (lab.terminal(&bob, &dev, "pi").await.unwrap(), lab.terminal(&bob, &dev, "root").await.unwrap());
+    as_pi.expect("login:pi@box").await;
+    as_root.expect("login:root@box").await;
+
+    let r = lab.app.delete(&format!("/tunnels/unshare/{id}/{}", bob.id), Some(&alice.token)).await;
+    assert_eq!((r.status, &r.json["now_through"]["group"]), (StatusCode::OK, &json!("ops")), "{}", r.text);
+
+    assert_eq!(as_root.wait_closed_reason().await, Some((4009, telepy_server::access_recheck::ENDED_BY.to_string())));
+    wait::until("root's key file without bob's key", wait::LIMIT, || !has_key("root")).await;
+    assert!(!ssh("root").await.ok, "root is closed to bob");
+    as_pi.input("echo still-here\r").await;
+    as_pi.expect("still-here").await;
+    assert!(has_key("pi"));
+    assert_eq!(ssh("pi").await.stdout, "pi@box");
 }

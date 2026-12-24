@@ -24,7 +24,7 @@ const VERIFIER: &str = "verifier-verifier-verifier-verifier-verifier-0123";
 /// `telepy CLI (<host>)` + loopback 的 redirect = `telepy login` 做的事。
 /// One OAuth sign-in (register a public client named `client_name`, approve on the web, PKCE exchange); returns the
 /// access token. `telepy CLI (<host>)` with a loopback redirect is what `telepy login` does.
-async fn oauth_sign_in(app: &TestApp, web: &str, client_name: &str, redirect: &str) -> String {
+pub(crate) async fn oauth_sign_in(app: &TestApp, web: &str, client_name: &str, redirect: &str) -> String {
     let r = app.post("/api/oauth/register", None, json!({"client_name": client_name, "redirect_uris": [redirect], "token_endpoint_auth_method": "none"})).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
     let client_id = r.json["client_id"].as_str().unwrap().to_string();

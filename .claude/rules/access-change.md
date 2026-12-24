@@ -1,0 +1,75 @@
+---
+paths:
+  - "src/backend-api/src/access_change/**"
+  - "src/backend-api/src/db/access_world.rs"
+  - "src/backend-api/src/group_shares.rs"
+  - "src/backend-api/src/api/sharing.rs"
+  - "src/backend-api/src/api/access_requests.rs"
+  - "src/backend-api/src/api/personal_groups.rs"
+  - "src/backend-api/src/api/usernames.rs"
+  - "src/backend-api/tests/who_gets_what.rs"
+  - "src/frontend/src/lib/fallback*.ts"
+  - "src/frontend/src/components/tunnels/BackToGroup.tsx"
+  - "src/frontend/src/components/tunnels/LeaveRefusedDialog.tsx"
+  - "src/frontend/src/components/groups/ImpactConfirm.tsx"
+---
+
+# Changing who may use a tunnel
+
+A part of `access.md`, which loads with every file of its area and lists the other parts.
+
+**Until 2026-12-25 every route wrote shares itself and a pass over the groups put things right afterwards.** Each path had to remember the rules, and some did not: an API token could hand out a tunnel that asks people to confirm it's them, stopping someone's share could leave them with more through a group and nobody was told, and what a group gave or took was logged without who did it. So the rules moved from the paths to one place, and the paths cannot go round it.
+
+## Where the code is (`src/backend-api/src/`)
+
+- `access_change/mod.rs` — `run` makes one change; `check` goes as far as the rules and writes nothing; `what_if` and `preview` say how it would be.
+- `access_change/world.rs` — `World`, everything that decides who may use the tunnels in question, in memory. `access_change/apply.rs` — `Change`, every kind of change there is, and what each makes of a `World`.
+- `access_change/timeline.rs` — what someone holds at every moment from now on. `access_change/lines.rs` — who goes from what to what: one list for the rules, the log, the notices and the preview.
+- `access_change/rules.rs` — `judge`. `access_change/actor.rs` — who does it and with which sign-in (`Acting`, the extractor every changing route takes).
+- `access_change/words.rs`, `access_change/headlines.rs` — the log's sentences. `access_change/answers.rs` — what a refusal, a preview and "what the group would give" look like as JSON. `access_change/effects.rs` — what follows the write.
+- `db/access_world.rs` — reads a `World` and writes back what differs. `group_shares.rs` — which group shares count and what they add up to (pure).
+
+## One way in
+
+`run(state, Ask)`: read the tunnels in question → end whatever has run out there → `World::apply` → `lines` → `judge` → write in one transaction → check open connections, log, tell people.
+
+- **Only `db/access_world.rs` writes the tables.** Its `write` takes an `AccessTx`, and only `access_change` can open one; `only_this_file_writes_who_may_use_what` fails on a statement anywhere else. The few exceptions are listed at the top of that file, each with its reason.
+- **One change at a time, server-wide** (`Gate`). A change is judged by what is read once it is its turn, so a manager who lost the tunnel while waiting is refused, and the order in the log is the order things happened in. Deleting a tunnel waits its turn as well (`delete_tunnel`).
+- **`db.write` has one connection.** While an `AccessTx` is open nothing may use `db.write` (`gateway.event` does), or both wait for ever. That is why everything told or logged comes after the commit.
+- **A change is made to the end.** `run` works in a task of its own: a caller who hangs up cannot leave it made and not logged.
+- **What had run out before is not put down to the person making the change**: it is ended, written and told first, as time's doing.
+
+## The rules
+
+1. Whoever does it manages the tunnel now: its owner, or ADMIN.
+2. **Taking away never gives more.** Someone with a share of their own goes by it alone; once it ends they go by their groups, which can be more. Leaving by oneself is then refused (409 `leave_gives_more`), and a manager has to say so (409 `back_to_group` until `?back_to_group=true`). Both answers say which group and what it gives (`now`).
+3. **On a tunnel with `require_step_up`, someone getting more needs a confirmation**: in the web the usual prompt (403 `step_up_required`, `apiFetch` asks and sends it once more); a CLI, an API token or an app cannot give one, so it is refused with a link to the tunnel (403 `step_up_refused`). Taking away is always possible. What comes from `telepy admin users`, which confirms by itself, counts as confirmed.
+
+Nobody is there to ask when the company directory, time or the server's console does it, and switching an account on only brings back what was given before: those are not stopped, and are logged like the rest. An administrator without a second factor sets one up in the web's prompt; from elsewhere the account has to be made without the groups that reach such a tunnel.
+
+**"More" is a higher level or one more login account at any moment from now on** (`Timeline::more_than`). ADMIN is every account, those registered later included. Accounts are compared by name: renaming `pi` to `root` gives `root` to whoever holds it. Being less at another moment does not make up for it: a lasting EDIT in place of a temporary ADMIN is less today and more once the temporary one would have ended.
+
+**When a share of someone's own ends and a group still gives, the row turns into the group's in place** (same row id), so terminals, keys and tunnel tokens the group still allows go on and only the rest is cut. This is the same whether it was stopped or its date passed.
+
+## Ends that come by themselves
+
+`sharing::run_expiry` calls `settle_due` and then sleeps until the next end (`wait_until_due`), 30 seconds at the most: it also catches what an older build or a hand-made edit of the database left out of line. `lines` cannot show these (a timeline already counts the ends), so `overdue` compares the rows instead.
+
+## The log
+
+Everyone a change reaches gets a line, people it did not name included, and a knock-on line says whose action caused it (`dave can use "nas" through the group "ops" (admin): alice added them to the group`). Event kinds: `share` (one person), `group_share` (a tunnel and a group), `share_group` (an admin-kept group itself, for the admins), `access_request`. The actor is the person and, unless it was the web, the sign-in: `alice via telepy CLI (natlee-mbp, sign-in 41)`; a name nobody checked, because the CLI signed in with a code, is marked `name not verified`. Deleting a tunnel writes no line per person. **An accepted change that alters nobody's access writes nothing**, except an approved request, which somebody decided.
+
+## Adding to it
+
+- **A new kind of change**: a variant of `Change`. The compiler then names every place that has to know it: `World::make`, `Scope::of` (which tunnels to read), `rules::managed`, `headlines`. Put a case into the tables of `rules.rs` and `words.rs`, and make sure `samples.rs` has a world where it matters.
+- **A new route**: take `Acting(me, actor)`, build the `Change`, `access_change::run(&state, Ask::new(actor, vec![change])).await?`. `Stopped` turns into the right answer by itself. A route that tells the person in words of its own names them in `ask.told`, or they hear it twice.
+- **A new reason people differ** (something else that decides who may use a tunnel) belongs in `World`, or none of the above sees it.
+
+**Tests.** First the unit tests of `access_change::` and `access_world::` (about 15 seconds; the worlds they share are in `access_change/samples.rs`, and the tables in `rules.rs` and `apply.rs` go over every kind of change in every one of them), then `who_gets_what::`, `group_shares::`, `access_requests::`, `timed_sharing::` and `access_loss::` of the integration tests. Two of `who_gets_what::` are meant to be added to: `every_route_that_gives_access_is_covered` is a list of the routes, each tried from the web, an API token and a CLI sign-in (a new route that can give somebody more is a line there); `the_log_says_whose_change_reached_the_people_in_a_group` has the sentences.
+
+## What the web says beforehand
+
+- `GET /tunnels/shared-users/{id}` gives a manager `without_own` for each person with a share of their own: what their groups would give without it (null = nothing). The share dialog says it under an end date and, on "stop sharing", shows now → afterwards (`components/tunnels/BackToGroup.tsx`) and sends `back_to_group=true`: only the dialog that said it may send it. If things changed since the list was read, the 409's `now` goes into the same dialog and the person decides again.
+- Leaving that would give more opens `components/tunnels/LeaveRefusedDialog.tsx`: a group someone made can be left right there, and the tunnel is left after it.
+- Before a group's members change, `components/groups/ImpactConfirm.tsx` lists who gains and who loses a tunnel and, under "Access changes" (`changed`), whose level or accounts differ on one they keep.
+- `lib/fallback.ts` reads these answers and writes "View, accounts pi" the same way in all three (tested).
