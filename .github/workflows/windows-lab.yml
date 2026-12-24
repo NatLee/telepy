@@ -132,6 +132,27 @@ jobs:
           Add-LocalGroupMember -Group Users -Member tpscp
           python scripts/windows-lab/scp.py lab-bin/telepy.exe tpscp $password
 
+  # telepy vpn 還在設定網路時按 Ctrl+C，在真的主控台、每個時刻按一次（scripts/windows-lab/vpnstop.py）。/ Ctrl+C while telepy
+  # vpn is still setting the network up, in a real console, once at every moment.
+  vpnstop:
+    name: Ctrl+C while the VPN comes up
+    needs: [cli]
+    if: ${{ inputs.vpn }}
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: telepy-windows
+          path: lab-bin
+      - name: One press at every moment of the set-up
+        shell: pwsh
+        run: |
+          python -m pip install --quiet pywinpty==2.0.15 pyte==0.8.2
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/windows-lab/vpnstop.py lab-bin/telepy.exe
+
   # The launcher's own -Uninstall by itself (scripts/windows-lab/launcher.ps1): no server and nothing to build, so its
   # answer comes in a few minutes. Windows 11 is the ARM64 runner; Python is x64 on both, so both install the same
   # pywinpty wheel.

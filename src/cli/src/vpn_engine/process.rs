@@ -68,11 +68,20 @@ pub(super) fn pid_alive(pid: u32) -> bool {
     }
 }
 
-/// argv → 可以跑的指令；空的 argv = None。/ An argv as a command that can be run; None for an empty one.
+/// argv → 可以跑的指令；空的 argv = None。它自成一組，終端機上按的 Ctrl-C 打不到它：設定或收回網路的指令要做完，要不要停
+/// 由引擎決定（[`Stop`]）。以前那一下會把它打死，當成「加路由失敗」，路由其實可能已經加上了，卻沒有人記得要收。
+/// An argv as a command that can be run; None for an empty one. It is a group of its own, out of reach of a Ctrl-C on the
+/// terminal: a command that sets the network up or puts it back has to finish, and stopping is the engine's decision
+/// ([`Stop`]). That key used to kill it, which read as "the route could not be added" while the route could well be
+/// there, with nobody left to take it back.
 pub(super) fn command_of<S: AsRef<std::ffi::OsStr>>(argv: &[S]) -> Option<std::process::Command> {
     let (program, args) = argv.split_first()?;
     let mut command = std::process::Command::new(program);
     command.args(args);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP);
     Some(command)
 }
 
@@ -87,17 +96,33 @@ pub(super) fn run_cmd(cmd: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// 加路由。Windows 上網卡剛建好的頭一兩秒系統可能還沒認得它，所以失敗就再試幾次。
-/// Add a route. On Windows the system may not know a brand-new adapter for a second or two, so a failure is retried a few times.
-pub(super) fn run_cmd_settled(cmd: &[String]) -> Result<()> {
+/// 加路由。Windows 上網卡剛建好的頭一兩秒系統可能還沒認得它，所以失敗就再試幾次（要收工了就不試）。
+/// Add a route. On Windows the system may not know a brand-new adapter for a second or two, so a failure is retried a few times (not once asked to stop).
+pub(super) fn run_cmd_settled(cmd: &[String], stop: &Stop) -> Result<()> {
     let tries = if cfg!(windows) { 10 } else { 1 };
     let mut last = run_cmd(cmd);
     for _ in 1..tries {
-        if last.is_ok() {
+        if last.is_ok() || stop.asked() {
             break;
         }
         std::thread::sleep(Duration::from_millis(300));
         last = run_cmd(cmd);
     }
     last
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_ctrl_c_on_the_terminal_does_not_reach_our_commands() {
+        // 終端機把 Ctrl-C 送給前景那一組；自成一組的收不到。/ The terminal sends Ctrl-C to the group in front; one of its own is out of reach.
+        let mut child = command_of(&["sleep", "30"]).unwrap().spawn().unwrap();
+        let pid = libc::pid_t::try_from(child.id()).unwrap();
+        let group = unsafe { libc::getpgid(pid) };
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(group, pid);
+    }
 }

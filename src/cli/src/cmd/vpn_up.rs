@@ -215,14 +215,14 @@ pub(super) fn vpn_run(path: VpnPath, plan: &VpnPlan, tunnel: &str) -> Result<i32
     // `--carrier`：另一條 SSH 在裝置上啟動 carrier 的 agent（只讀、不寫、SSH 一斷就結束）。只有 SSH 那條路有（vpn_cmd 已擋）。
     // `--carrier`: another SSH session starts the carrier's agent on the device (reads only, writes nothing, ends with
     // SSH). Only on the SSH path (vpn_cmd refuses it otherwise).
-    let bridge = if let (true, Some((file, alias, extra))) = (plan.carrier, ssh_parts.as_ref()) {
+    let limited = if plan.carrier && ssh_parts.is_some() { forwarding_limited(port, vpn_stopping) } else { None };
+    let bridge = if let (Some(limited), Some((file, alias, extra))) = (limited, ssh_parts.as_ref()) {
         let (file, alias, extra, control) = (file.clone(), alias.clone(), extra.clone(), control.clone());
         // 裝置資訊沒說是什麼系統：第一次找 carrier 前用同一個設定檔問裝置一次（`uname`），答得出來就記住。
         // The facts name no system: before the first look for the carrier the device is asked once with the same config
         // (`uname`), and a clear answer is kept.
         let windows = std::sync::Arc::new(std::sync::Mutex::new(plan.windows_device));
         let ask = (file.clone(), alias.clone(), extra.clone(), control.clone());
-        let limited = forwarding_limited(port);
         if limited {
             ui::tell(color::DIM, ts!("The device's sshd limits TCP forwarding (AllowTcpForwarding / PermitOpen), so TCP stays on its forwarding; the carrier helps with ping, UDP and names only."));
         }
@@ -275,6 +275,11 @@ pub(super) fn vpn_run(path: VpnPath, plan: &VpnPlan, tunnel: &str) -> Result<i32
     // 已經是 root / 管理員就自己做；不然特權那一半在另一個程序（sudo、Windows 的提示或服務）。
     // As root / an administrator do it here; otherwise the privileged half is another process (sudo, Windows' prompt or the service).
     let code = match far {
+        // 還沒叫引擎就按了 Ctrl-C：什麼都還沒動，也不必再要一次密碼。/ Ctrl-C before the engine was started: nothing was touched, and nobody has to be asked for a password any more.
+        _ if vpn_stopping() => {
+            eoutln!("{}", vpn_line(vpn::DOWN));
+            Ok(0)
+        }
         None => {
             let agent = bridge.as_ref().map(|(p, _, token)| (std::net::SocketAddr::from(([127, 0, 0, 1], *p)), token.clone()));
             vpn_engine::run(vpn_engine::Options {

@@ -14,64 +14,28 @@ const ADAPTER_GUID: u128 = 0x7e1e_9a00_5c1d_4b7e_9f3a_7465_6c65_7079;
 /// an idle SSH session after a minute).
 const IDLE: Duration = Duration::from_secs(7 * 24 * 3600);
 
-/// 外層的錯誤 = 沒有起來；裡層 = 起來過，怎麼結束的。`closing` = 收工時畫面上轉著的那一行，留到執行環境也關了才擦掉。
-/// The outer error = it never came up; the inner result = how it ended after being up. `closing` = the line that turns
-/// on screen while stopping, kept until the runtime is closed too.
-pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (usize, vpn::Ceiling), closing: &mut Option<crate::ui::Spinner>) -> Result<Result<()>> {
+/// 外層的錯誤 = 沒有起來；裡層 = 怎麼結束的（起來過，或還在設定時就要它停）。
+/// The outer error = it never came up; the inner result = how it ended, after being up or asked to stop on the way there.
+pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (usize, vpn::Ceiling), stop: &Arc<Stop>) -> Result<Result<()>> {
     rt.block_on(async move {
-        // 動這台電腦的網路之前就開始聽：起來的途中按的 Ctrl-C 會留在 `sig_rx`，迴圈一開始就看到。以前到「VPN up」印完才聽，
-        // 在那之前按的不是白按，就是把引擎直接結束，留下收到一半的路由。
-        // Listened to before this computer's network is touched: a Ctrl-C pressed while coming up waits in `sig_rx` and the
-        // loop sees it first thing. This used to begin after "VPN up" was printed; a press before that was either lost or
-        // ended the engine at once, with its routes half in.
-        // 關掉終端機（SIGHUP）、SIGTERM；Windows：關掉視窗、Ctrl+Break（關視窗後系統只給幾秒，路由會跟著網卡一起消失）。
-        // 服務或藏起來的程序沒有主控台，沒有人會按 Ctrl-C：那裡靠 `stop`，註冊不到訊號也不算錯。
-        // A closed terminal (SIGHUP), SIGTERM; on Windows a closed window or Ctrl+Break (the system allows a few seconds
-        // after a closed window; the routes go with the adapter anyway). A service or a hidden process has no console
-        // and nobody to press Ctrl-C: `stop` ends it there, and a signal that can't be registered is not an error.
-        #[cfg(windows)]
-        let console = o.stop.is_none();
-        let (sig_tx, mut sig_rx) = mpsc::channel::<()>(1);
-        #[cfg(unix)]
-        // Ctrl-C（SIGINT）也在這裡註冊一次、一直聽著。不能放在下面的 select 裡每圈重新聽：流量大時 Ctrl-C 跟封包
-        // 同時到，select 先挑到封包那一支，聽 Ctrl-C 的那個就被丟掉，按了等於沒按。
-        // Ctrl-C (SIGINT) is registered here once and listened to for good. Never inside the select below, which would
-        // listen anew every round: under load a Ctrl-C arriving together with a packet was dropped whenever the select
-        // picked the packet's branch first, so the key press did nothing.
-        for kind in [tokio::signal::unix::SignalKind::interrupt(), tokio::signal::unix::SignalKind::terminate(), tokio::signal::unix::SignalKind::hangup()] {
-            let Ok(mut sig) = tokio::signal::unix::signal(kind) else { continue };
-            let tx = sig_tx.clone();
-            tokio::spawn(async move {
-                sig.recv().await;
-                let _ = tx.send(()).await;
-            });
-        }
-        #[cfg(windows)]
-        if console {
-            if let Ok(mut sig) = tokio::signal::windows::ctrl_c() {
-                let tx = sig_tx.clone();
-                tokio::spawn(async move {
-                    // 一直聽著：沒有人聽的時候再按一次，Windows 就直接把程式結束，路由收到一半。
-                    // Listened to for good: a press nobody listens for ends the program on Windows, half way through the clean-up.
-                    while sig.recv().await.is_some() {
-                        let _ = tx.send(()).await;
-                    }
-                });
+        // 動這台電腦的網路之前就開始聽。下面每一步之間都看一次：要停就不再往下做，把做了的收回。
+        // Listened to before this computer's network is touched. Looked at between the steps below: once asked to stop,
+        // nothing more is set up and what was done is put back.
+        stop.listen(&o);
+        let (socks, owner) = (o.socks, o.owner);
+        // Windows：只有啟動它的 `telepy vpn` 已經不在（被硬砍）才找它留下的 ssh，還在的話它自己會關。這一找要開 PowerShell，
+        // 平常的 Ctrl-C 幾乎所有的等待都是它（量過：測試機上 0.9 秒，其他步驟加起來 5 毫秒）。別的系統找起來很快，每次都找。
+        // Windows: only when the `telepy vpn` that started this is gone (killed) is its ssh looked for, a living one ends
+        // it itself. The look starts PowerShell there and was nearly all of the wait after an ordinary Ctrl-C (measured:
+        // 0.9 s on a test machine, every other step together 5 ms). Elsewhere the look is quick and always made.
+        let end_ssh = || {
+            if cfg!(not(windows)) || owner.is_some_and(|pid| !pid_alive(pid)) {
+                end_socks_ssh(socks);
             }
-            if let Ok(mut sig) = tokio::signal::windows::ctrl_close() {
-                let tx = sig_tx.clone();
-                tokio::spawn(async move {
-                    sig.recv().await;
-                    let _ = tx.send(()).await;
-                });
-            }
-            if let Ok(mut sig) = tokio::signal::windows::ctrl_break() {
-                let tx = sig_tx.clone();
-                tokio::spawn(async move {
-                    sig.recv().await;
-                    let _ = tx.send(()).await;
-                });
-            }
+        };
+        if stop.asked() {
+            end_ssh();
+            return Ok(Ok(()));
         }
         // Windows：不給對端位址——tun-rs 在那裡會把它當成「預設閘道」加一條 0.0.0.0/0，只導一個網段的 VPN 也會搶走全部流量。
         // 198.18.0.2 本來就在這張網卡的 /30 裡，直接到得了。
@@ -92,22 +56,38 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
             }
         }
         let how = if cfg!(windows) { wire_str!("open the terminal as administrator") } else { wire_str!("run as root / with sudo") };
-        let dev = builder.build_async().with_context(|| wire!("cannot create the network device ({how})"))?;
-        let shown = dev.name().context(wire_str!("the network device has no name"))?;
-        // 指令裡怎麼指這張網卡：Windows 用介面編號，其他用名字。/ How commands name the device: its interface index on Windows, its name elsewhere.
-        let name = if cfg!(windows) { dev.if_index().context(wire_str!("the network device has no interface index"))?.to_string() } else { shown.clone() };
+        let made = || -> Result<_> {
+            let dev = builder.build_async().with_context(|| wire!("cannot create the network device ({how})"))?;
+            let shown = dev.name().context(wire_str!("the network device has no name"))?;
+            // 指令裡怎麼指這張網卡：Windows 用介面編號，其他用名字。/ How commands name the device: its interface index on Windows, its name elsewhere.
+            let name = if cfg!(windows) { dev.if_index().context(wire_str!("the network device has no interface index"))?.to_string() } else { shown.clone() };
+            Ok((dev, shown, name))
+        };
+        let (dev, shown, name) = match made() {
+            Ok(made) => made,
+            Err(e) => return stop.unless_first(e),
+        };
         // 先收回上一次被硬砍時留下的，再開這一次的記錄。/ First undo what a killed earlier run left, then open this run's record.
         sweep_leftovers();
         let _ledger = Ledger::open();
         // 先讓 Telepy 伺服器留在原本的路上，再把網段導進來（順序反了會有一瞬間自己咬自己）。
         // The Telepy server's exceptions go in first, the networks after (the other order swallows the connection for a moment).
-        let bypass = Bypass::set_up(&o.bypass)?.map(|b| Arc::new(Mutex::new(b)));
+        // 已經要停了就不加：它要先查名稱，網路不好時會等很久。/ Not once asked to stop: it looks names up first, a long wait on a bad network.
+        let bypass = match if stop.asked() { Ok(None) } else { Bypass::set_up(&o.bypass) } {
+            Ok(b) => b.map(|b| Arc::new(Mutex::new(b))),
+            Err(e) => return stop.unless_first(e),
+        };
         let undo_bypass = |b: &Option<Arc<Mutex<Bypass>>>| {
             if let Some(b) = b {
                 if let Ok(mut b) = b.lock() {
                     b.undo();
                 }
             }
+        };
+        let put_back = |dns: &Dns, bypass: &Option<Arc<Mutex<Bypass>>>| {
+            dns.undo();
+            undo_bypass(bypass);
+            end_ssh();
         };
         let mut routed = vpn::routed_nets(&o.nets);
         if !o.dns_domains.is_empty() {
@@ -118,12 +98,12 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
         // path too, before the routes go in, so they don't stall when the routes appear.
         let listening = Arc::new(RwLock::new(HashSet::<u16>::new()));
         let mut already = 0usize;
-        if let (Some(b), Some(sockets)) = (&bypass, read_sockets()) {
+        if let Some((b, sockets)) = bypass.as_ref().and_then(|b| Some((b, read_sockets()?))) {
             if let Ok(mut b) = b.lock() {
                 b.told = true;
                 // 這台電腦自己所在的網段本來就直接到，不必（也不該）改走預設閘道。/ This computer's own networks are reached directly; they need no exception (and must not get one through the gateway).
                 let own: Vec<Net> = crate::local_addrs().into_iter().map(|(ip, prefix)| Net::new(ip, prefix)).collect();
-                for ip in sockets.callers().into_iter().filter(|ip| routed.iter().any(|n| n.contains(*ip)) && !own.iter().any(|n| n.contains(*ip))).take(CALLERS_MAX) {
+                for ip in sockets.callers().into_iter().filter(|ip| routed.iter().any(|n| n.contains(*ip)) && !own.iter().any(|n| n.contains(*ip))).take(CALLERS_MAX).take_while(|_| !stop.asked()) {
                     already = already.saturating_add(usize::from(b.caller(ip, None)));
                 }
                 b.told = already > 0;
@@ -133,14 +113,18 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
             }
         }
         for cmd in vpn::route_commands(os(), &name, &routed) {
-            if let Err(e) = run_cmd_settled(&cmd).with_context(|| wire!("adding the route ({})", cmd.join(" "))) {
+            if stop.asked() {
+                break;
+            }
+            if let Err(e) = run_cmd_settled(&cmd, stop).with_context(|| wire!("adding the route ({})", cmd.join(" "))) {
+                let over = stop.unless_first(e);
                 undo_bypass(&bypass);
-                return Err(e);
+                return over;
             }
         }
         if o.block_v6 {
             let mut said = false;
-            for cmd in vpn::v6_routes(os(), &name) {
+            for cmd in vpn::v6_routes(os(), &name).into_iter().take_while(|_| !stop.asked()) {
                 if let Err(e) = run_cmd(&cmd) {
                     if !said {
                         say!("  IPv6 could not be taken into the VPN ({e:#}). If this computer has IPv6, sites that support it may still see its own address.");
@@ -149,13 +133,19 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
                 }
             }
         }
-        let dns = match Dns::set_up(&name, &o.dns_domains) {
+        let domains = if stop.asked() { &[][..] } else { o.dns_domains.as_slice() };
+        let dns = match Dns::set_up(&name, domains) {
             Ok(d) => d,
             Err(e) => {
+                let over = stop.unless_first(e);
                 undo_bypass(&bypass);
-                return Err(e);
+                return over;
             }
         };
+        if stop.asked() {
+            put_back(&dns, &bypass);
+            return Ok(Ok(()));
+        }
         let nets = o.nets.iter().map(Net::to_string).collect::<Vec<_>>().join(", ");
         let everything = o.nets.iter().any(|n| n.prefix == 0);
         let nets = if everything { wire_str!("everything").to_string() } else { nets };
@@ -295,8 +285,6 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
         cfg.with_tcp_config(tcp);
         let mut stack = IpStack::new(cfg, Packets { rx: from_dev, tx: to_dev });
 
-        // 另一個程序裡的 `telepy vpn` 說收工後，最多晚這麼久才發現。/ How late a stop said by the `telepy vpn` in another process is noticed, at most.
-        let mut watch = tokio::time::interval(Duration::from_millis(200));
         // 例外路由的維護（另一條執行緒：查名稱、跑指令會卡住）：有人連進來就加、定期重查 Telepy 伺服器的位址、
         // 定期看連線表（在聽的埠、誰已經走了）。
         // Keeping the exceptions (its own thread: lookups and commands block): add a caller when one shows up, look the
@@ -343,6 +331,8 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
         // Every TCP connection's task is kept here: at the end they must be finished while the runtime is still alive
         // (why: after the loop).
         let mut relays = tokio::task::JoinSet::new();
+        let asked = stop.wait();
+        tokio::pin!(asked);
         let result: Result<()> = loop {
             tokio::select! {
                 // 結束了的收掉，不然這個集合只會長大。/ Reap the finished ones, or the set only grows.
@@ -364,27 +354,11 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
                     Ok(_) => {}
                     Err(e) => break Err(anyhow!(wire!("the network stack stopped: {e:?}"))),
                 },
-                // `sig_tx` 還在這個範圍裡，所以 None 不會出現。/ `sig_tx` is still in scope, so this never yields None.
-                Some(()) = sig_rx.recv() => break Ok(()),
-                _ = watch.tick() => {
-                    // `vpn_ended`：同一個程序裡顧 SSH 的那一邊說「這條連線在 Telepy 被結束了」（另一個程序時由 `stop` 或關掉的管子傳過來）。
-                    // `vpn_ended`: the side keeping SSH up, in this same process, says the connection was ended in Telepy (from another process it arrives as `stop` or the closed pipe).
-                    // `vpn_stopping`：同一個程序裡（只有這時沒有 `stop`），引擎開始聽之前按的 Ctrl-C 由 `telepy vpn` 記著。服務是同一個程序跑很多次，那個記號是上一次的，不看。
-                    // `vpn_stopping`: in this same process (the only case without a `stop`), a Ctrl-C from before the engine listened is remembered by `telepy vpn`. A service runs many times in one process, where that mark is the last run's: not looked at.
-                    if o.owner.is_some_and(|pid| !alive(pid)) || o.stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst)) || crate::vpn_ended() || (o.stop.is_none() && crate::vpn_stopping()) {
-                        break Ok(());
-                    }
-                }
+                () = &mut asked => break Ok(()),
             }
         };
-        // 先讓顧 SSH 的那一邊知道是收工，不是斷線（Windows 上 Ctrl-C 同時也停掉了 ssh）。
-        // Tell the side keeping SSH up that this is the end, not a drop (on Windows Ctrl-C stopped ssh too).
-        crate::vpn_stop_now();
-        // 馬上回應那一下 Ctrl-C：收拾要幾秒，沒有字會像當掉。/ Answer the Ctrl-C at once: the clean-up takes seconds, and silence looks like a hang.
-        if !told_elsewhere() {
-            *closing = crate::vpn_closing();
-        }
-        drop(sig_tx);
+        // 網路堆疊自己停下來的也一樣收。/ The same when the network stack stopped by itself.
+        stop.ask();
         // 還開著的 TCP 連線先在這裡結束。ipstack 的連線被丟掉時會**同步等**它自己的背景工作結束；留到執行環境關閉時
         // 才丟，那個工作永遠不會結束，程序就卡在「VPN down.」之後不退出——Ctrl-C 當下只要有一條連線開著就會這樣
         // （`--all` 的電腦上一定有）。等不到 3 秒就不等了，後面 `run` 關執行環境時也有期限。
@@ -396,17 +370,8 @@ pub(super) fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (
         let _ = tokio::time::timeout(Duration::from_secs(3), async { while relays.join_next().await.is_some() {} }).await;
         reader.abort();
         writer.abort();
-        dns.undo();
         stop_refresh.store(true, Ordering::Relaxed);
-        undo_bypass(&bypass);
-        // Windows：只有啟動它的 `telepy vpn` 已經不在（被硬砍）才找它留下的 ssh，還在的話它自己會關。這一找要開 PowerShell，
-        // 平常的 Ctrl-C 幾乎所有的等待都是它（量過：測試機上 0.9 秒，其他步驟加起來 5 毫秒）。別的系統找起來很快，每次都找。
-        // Windows: only when the `telepy vpn` that started this is gone (killed) is its ssh looked for, a living one ends
-        // it itself. The look starts PowerShell there and was nearly all of the wait after an ordinary Ctrl-C (measured:
-        // 0.9 s on a test machine, every other step together 5 ms). Elsewhere the look is quick and always made.
-        if cfg!(not(windows)) || o.owner.is_some_and(|pid| !pid_alive(pid)) {
-            end_socks_ssh(o.socks);
-        }
+        put_back(&dns, &bypass);
         Ok(result)
     })
 }
