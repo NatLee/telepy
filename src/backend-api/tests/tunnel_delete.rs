@@ -173,12 +173,12 @@ async fn delete_check_and_cleanup_on_a_live_device() {
     assert_eq!(rep["device_disconnected"], true);
     // 沒要移除服務：那三步略過（off），金鑰與 Telepy 端照做；每步先 active 再結束，只送給按刪除的人。
     // No service removal: those steps are skipped (off); every step goes active first, and only to the person deleting.
-    let want = [("service", "skipped"), ("keys", "done"), ("stop", "skipped"), ("watch", "skipped"), ("telepy", "done"), ("disconnect", "done")];
+    let want = [("service", "skipped"), ("keys", "done"), ("stop", "skipped"), ("telepy", "done"), ("disconnect", "done"), ("watch", "skipped")];
     assert_eq!(ended(&rep), pairs(&want), "{rep}");
     assert_eq!(rep["steps"][0]["reason"], "off");
     assert_eq!((rep["steps"][1]["removed"].as_i64(), rep["steps"][1]["service_key"].as_bool()), (Some(2), Some(true)), "{rep}");
-    assert_eq!((rep["steps"][4]["revoked"].as_i64(), rep["steps"][4]["detached"].as_i64()), (Some(2), Some(1)));
-    assert_eq!(rep["steps"][5]["was_connected"], true);
+    assert_eq!((rep["steps"][3]["revoked"].as_i64(), rep["steps"][3]["detached"].as_i64()), (Some(2), Some(1)));
+    assert_eq!(rep["steps"][4]["was_connected"], true);
     let live = progress(&mut alice_rx, dev.tunnel_id);
     let mut expect = Vec::new();
     for (step, state) in want {
@@ -265,9 +265,9 @@ async fn offline_delete_keeps_grants_by_default_and_app_details() {
     assert_eq!((r.json["grants_revoked"].as_i64(), r.json["grants_detached"].as_i64()), (Some(0), Some(1)));
     assert_eq!(r.json["device_disconnected"], false);
     // 離線：裝置那幾步略過，Telepy 端照做。/ Offline: the device steps are skipped, Telepy's own are done.
-    assert_eq!(ended(&r.json), pairs(&[("service", "skipped"), ("keys", "skipped"), ("stop", "skipped"), ("watch", "skipped"), ("telepy", "done"), ("disconnect", "done")]), "{}", r.text);
+    assert_eq!(ended(&r.json), pairs(&[("service", "skipped"), ("keys", "skipped"), ("stop", "skipped"), ("telepy", "done"), ("disconnect", "done"), ("watch", "skipped")]), "{}", r.text);
     assert_eq!((r.json["steps"][1]["reason"].as_str(), r.json["steps"][1]["keys_left"].as_i64()), (Some("offline"), Some(1)));
-    assert_eq!(r.json["steps"][5]["was_connected"], false);
+    assert_eq!(r.json["steps"][4]["was_connected"], false);
     let grants = lab.app.get("/api/oauth/grants", Some(&alice.token)).await.json;
     assert_eq!(grants[0]["tunnels"], json!([]), "{grants}");
     assert!(db::device_keys::installed_for_tunnel(&lab.app.state.db, t.id).await.unwrap().is_empty());
@@ -310,14 +310,17 @@ async fn delete_removes_the_tunnel_service_from_the_device() {
     let mut rx = lab.app.state.hub.subscribe_user(alice.id);
     let r = lab.app.delete(&format!("/api/reverse/server/keys/{id}?remove_device_keys=true&remove_service=true"), Some(&alice.token)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
-    // 每一步都做了：停止那步帶著最長等待秒數開始，裝置自己斷線、也沒回來。
-    // Every step ran: stop and watch start with their longest wait, the device dropped by itself and stayed down.
-    let want = ["service", "keys", "stop", "watch", "telepy", "disconnect"];
+    // 每一步都做了：清服務與清金鑰同時開始，停了就刪，最後才看它有沒有回來（沒有）。
+    // Every step ran: the service and the keys start together, the delete follows the stop, and only then is it watched
+    // for coming back (it does not).
+    let want = ["service", "keys", "stop", "telepy", "disconnect", "watch"];
     assert_eq!(ended(&r.json), want.iter().map(|s| (s.to_string(), "done".to_string())).collect::<Vec<_>>(), "{}", r.json["steps"]);
     assert!(r.json["steps"][0]["found"].as_i64().unwrap() >= 2, "{}", r.json["steps"]);
-    assert_eq!(r.json["steps"][5]["was_connected"], false, "it had already dropped by itself");
+    assert_eq!(r.json["steps"][4]["was_connected"], false, "it had already dropped by itself");
     let live = progress(&mut rx, id);
-    assert_eq!(live, want.iter().flat_map(|s| [(s.to_string(), "active".to_string()), (s.to_string(), "done".to_string())]).collect::<Vec<_>>());
+    assert_eq!(live[..2], pairs(&[("service", "active"), ("keys", "active")]));
+    assert!(live[2..4].contains(&("service".into(), "done".into())) && live[2..4].contains(&("keys".into(), "done".into())), "{live:?}");
+    assert_eq!(live[4..], want[2..].iter().flat_map(|s| [(s.to_string(), "active".to_string()), (s.to_string(), "done".to_string())]).collect::<Vec<_>>());
     let svc = &r.json["service"];
     let items: Vec<(String, String, String)> = svc["accounts"][0]["items"]
         .as_array()
@@ -437,6 +440,74 @@ async fn wait_for(rx: &mut tokio::sync::broadcast::Receiver<std::sync::Arc<str>>
     }
 }
 
+/// 要聽的請求（`Accept: text/event-stream`，`telepy rm`）在自己的回應裡一步一步聽到，最後是原本的回應；被拒絕的照一般的
+/// 錯誤回。刪掉不等「有沒有又連回來」：走到那一步時通道已經不在了，而裝置拿著同一把金鑰再來，報告說得出來。
+/// A request that asks to hear (`Accept: text/event-stream`, `telepy rm`) gets the steps in its own answer and the usual
+/// response last; a refusal stays an ordinary error. The delete does not wait for "does it come back": by that step the
+/// tunnel is gone, and a device trying again with the same key is still reported.
+#[tokio::test]
+async fn a_delete_tells_its_steps_and_a_device_that_tries_again() {
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let opts = common::lab::MachineOpts { shell: true, ..Default::default() };
+    let boxm = lab.machine_with("box", &[("pi", &[&lab.service])], opts).await;
+    let dev = lab.device_requesting(&alice, "box", &boxm, 0).await;
+    lab.username(&alice, &dev, "pi").await;
+    let id = dev.tunnel_id;
+    // 裝置上那把會被刪掉：先留一份。/ The one on the device is deleted: keep a copy.
+    let key = dev.key.path.with_file_name("kept-by-something-else");
+    std::fs::copy(&dev.key.path, &key).unwrap();
+    let ask = |id: i64| {
+        let req = axum::http::Request::builder().method("DELETE").uri(format!("/api/reverse/server/keys/{id}?remove_service=true"));
+        req.header("authorization", format!("Bearer {}", alice.token)).header("accept", "text/event-stream").body(axum::body::Body::empty()).unwrap()
+    };
+    let refused = lab.app.send(ask(id + 1000)).await;
+    assert_eq!((refused.status, refused.json.is_object()), (StatusCode::NOT_FOUND, true), "{}", refused.text);
+
+    let res = lab.app.router.clone().oneshot(ask(id)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let header = |name: &str| res.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+    assert_eq!((header("content-type").as_str(), header("x-accel-buffering").as_str()), ("text/event-stream", "no"));
+    let (mut body, mut text, mut steps, mut result) = (res.into_body(), String::new(), Vec::new(), Value::Null);
+    let mut again = None;
+    while let Some(frame) = tokio::time::timeout(Duration::from_secs(60), body.frame()).await.expect("something always comes") {
+        text.push_str(std::str::from_utf8(&frame.unwrap().into_data().unwrap()).unwrap());
+        while let Some((event, rest)) = text.split_once("\n\n").map(|(e, r)| (e.to_string(), r.to_string())) {
+            text = rest;
+            let field = |name: &str| event.lines().find_map(|l| l.strip_prefix(name)).unwrap_or_default().trim().to_string();
+            match field("event:").as_str() {
+                "step" => {
+                    let step: Value = serde_json::from_str(&field("data:")).unwrap();
+                    if (step["step"].as_str(), step["state"].as_str()) == (Some("watch"), Some("active")) {
+                        assert!(db::tunnels::by_id(&lab.app.state.db, id).await.unwrap().is_none(), "deleted before it is watched");
+                        assert!((1..=13).contains(&step["secs"].as_u64().unwrap()), "{step}");
+                        // 裝置上還有東西把它啟動起來。/ Something on the device starts it again.
+                        let ssh = tokio::process::Command::new("ssh")
+                            .args(["-NT", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"])
+                            .args(["-p", &lab.gw_port.to_string(), "-i", &key.display().to_string(), "-R", "0:127.0.0.1:22", "telepy@127.0.0.1"])
+                            .stdin(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .kill_on_drop(true)
+                            .spawn();
+                        again = Some(ssh.unwrap());
+                    }
+                    steps.push(step);
+                }
+                "result" => result = serde_json::from_str(&field("data:")).unwrap(),
+                _ => assert!(event.starts_with(':'), "only a keep-alive has no name: {event}"),
+            }
+        }
+    }
+    assert!(again.is_some() && !again.unwrap().wait().await.unwrap().success(), "the gateway refused it");
+    let of = |v: &[Value]| v.iter().map(|s| (s["step"].as_str().unwrap().to_string(), s["state"].as_str().unwrap().to_string())).collect::<Vec<_>>();
+    assert_eq!(of(&steps).last(), Some(&("watch".into(), "failed".into())), "{steps:?}");
+    assert_eq!((result["status"].as_i64(), result["body"]["deleted"].as_bool(), result["body"]["service"]["came_back"].as_bool()), (Some(200), Some(true), Some(true)), "{result}");
+    let ends: std::collections::BTreeSet<_> = of(&steps).into_iter().filter(|(_, state)| state != "active").collect();
+    assert_eq!(ends, ended(&result["body"]).into_iter().collect(), "each end was told once it happened: {steps:?}");
+}
+
 /// 裝置上有個程式一直不回（容器引擎還在啟動之類），前面的代理又先放棄了請求：刪除照樣在伺服器上做完並通知；
 /// 再刪一次是 409；叫它「跳過裝置」後不再等裝置，Telepy 自己的部分做完。
 /// A program on the device never answers (a container engine still starting) and a proxy gave up on the request first:
@@ -475,6 +546,8 @@ async fn a_cut_delete_finishes_on_the_server_and_can_skip_a_stuck_device() {
     let rename = lab.app.post(&format!("/api/reverse/server/{id}/device-install/rename"), Some(&alice.token), json!({})).await;
     assert_eq!(rename.status, StatusCode::CONFLICT, "no rename while it is being deleted: {}", rename.text);
 
+    // 金鑰不等那個程式：服務還卡著，它已經清好了。/ The keys do not wait for that program: cleaned while the service step hangs.
+    wait_for(&mut rx, 30, |m| m["action"] == "TUNNEL-DELETE-PROGRESS" && m["step"] == "keys" && m["state"] == "done").await;
     let skipped_at = tokio::time::Instant::now();
     let skip = lab.app.post(&format!("/api/reverse/server/{id}/delete/skip-device"), Some(&alice.token), json!({})).await;
     assert_eq!(skip.status, StatusCode::OK, "{}", skip.text);
@@ -486,11 +559,11 @@ async fn a_cut_delete_finishes_on_the_server_and_can_skip_a_stuck_device() {
     let steps = ended(body);
     assert_eq!(
         steps,
-        pairs(&[("service", "skipped"), ("keys", "skipped"), ("stop", "skipped"), ("watch", "skipped"), ("telepy", "done"), ("disconnect", "done")]),
+        pairs(&[("service", "skipped"), ("keys", "done"), ("stop", "skipped"), ("telepy", "done"), ("disconnect", "done"), ("watch", "skipped")]),
         "{}",
         body["steps"]
     );
-    assert!(body["steps"].as_array().unwrap()[..4].iter().all(|s| s["reason"] == "forced"), "{}", body["steps"]);
+    assert!(body["steps"].as_array().unwrap().iter().filter(|s| s["state"] == "skipped").all(|s| s["reason"] == "forced"), "{}", body["steps"]);
     assert!(db::tunnels::by_id(&lab.app.state.db, id).await.unwrap().is_none(), "Telepy's part ran: the tunnel is gone");
     let late = lab.app.post(&format!("/api/reverse/server/{id}/delete/skip-device"), Some(&alice.token), json!({})).await;
     assert_eq!(late.status, StatusCode::NOT_FOUND, "{}", late.text);

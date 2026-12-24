@@ -11,11 +11,12 @@
 //! 2. 金鑰清理做完後才在背景啟動每個停止腳本（systemd-run / setsid / start-stop-daemon / nohup / 背景子 shell；Windows 用 WMI 建立行程，
 //!    不受 session 結束影響），它停掉服務 / 容器 / 程序、最後刪 log 和自己。
 //!
-//! 驗證：等隧道的 forward **自己**消失（裝置真的停了），再觀察一下會不會又連回來（還有東西在重啟它）。
+//! 驗證：等隧道的 forward **自己**消失（裝置真的停了）；從 Telepy 刪掉之後，再看它的金鑰還會不會來敲門（還有東西在重啟它）。
 //!
 //! Removing a deleted tunnel's service from the device: every install method is tried, only things that
 //! belong to this tunnel are touched, files go in phase 1, stopping is a detached one-shot script started
-//! last, and the gateway confirms it (the forward drops by itself and does not come back).
+//! last, and the gateway confirms it: the forward drops by itself, and once the tunnel is deleted its key is not
+//! offered again (`comes_back`).
 
 use crate::util::TimeMath;
 use std::time::Duration;
@@ -23,7 +24,7 @@ use std::time::Duration;
 use base64::Engine;
 use serde::Serialize;
 
-use crate::db::tunnels::Tunnel;
+use crate::db::{self, tunnels::Tunnel};
 use crate::scripts::safe_substitute;
 use crate::ssh::device::{self, DeviceConn};
 use crate::ssh::exec;
@@ -106,6 +107,20 @@ pub fn last_step(stdout: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// 腳本每一部分花了幾秒，久的在前：步驟那行的第三欄是裝置自己的時鐘（讀不到就沒有，例如 macOS）。
+/// How many seconds each part of the script took, longest first: the third field of a step line is the device's own
+/// clock (missing where there is none to read, as on macOS).
+pub fn step_times(stdout: &str) -> Vec<(String, f64)> {
+    let at: Vec<(&str, f64)> = stdout
+        .lines()
+        .filter_map(|l| l.trim_end_matches('\r').strip_prefix("TELEPY|step|")?.split_once('|'))
+        .filter_map(|(step, clock)| Some((step, clock.trim().parse().ok()?)))
+        .collect();
+    let mut took: Vec<(String, f64)> = at.iter().zip(at.iter().skip(1)).map(|((step, from), (_, to))| (step.to_string(), to - from)).filter(|(_, s)| *s >= 0.0).collect();
+    took.sort_by(|a, b| b.1.total_cmp(&a.1));
+    took
+}
+
 /// 逾時的說明：多久、停在哪一部分（裝置上卡住的通常是那部分問的外部程式：docker、sudo、crontab…）。
 /// The timeout message: how long, and the part it stopped in (what hangs is usually an outside program that part asks).
 pub fn timeout_message(secs: u64, step: Option<&str>) -> String {
@@ -171,6 +186,9 @@ pub struct Removal {
 pub struct Prepared {
     accounts: Vec<AccountResult>,
     pending: Vec<(usize, DeviceConn, Platform, String)>,
+    /// 盤點的登入（帳號、連線），給接著要在裝置上做事的人（[`survey_keeping`]）。/ A survey's logins (account, connection), for
+    /// whoever goes on working on the device ([`survey_keeping`]).
+    logins: Vec<(String, DeviceConn)>,
 }
 
 impl Prepared {
@@ -434,26 +452,159 @@ async fn dropped(conn: &DeviceConn, unfinished: bool) -> bool {
     conn.device.is_closed()
 }
 
-/// 第一段：每個帳號找出並刪掉檔案、寫好停止腳本。/ Phase 1 on every account.
-pub async fn prepare(state: &AppState, tunnel: &Tunnel, accounts: &[String]) -> Prepared {
+/// 登入每個帳號（root 在前）的結果。/ The logins of every account (root first).
+pub type Logins = Vec<(String, anyhow::Result<DeviceConn>)>;
+
+/// 同時登入幾個帳號。sshd 對還沒認證完的連線有上限（OpenSSH 的 `MaxStartups` 從 10 條起隨機丟掉，裝置可能設得更低）。
+/// How many accounts log in at once. An sshd limits connections still signing in (OpenSSH's `MaxStartups` drops some at
+/// random from 10 on, and a device may set it lower).
+const LOGINS_AT_ONCE: usize = 4;
+
+/// 登入每個帳號，幾個一起，順序照 [`order_accounts`]。刪除要先全部登入好：清金鑰跟清服務同時做，服務金鑰一拿掉就再也登不進去。
+/// `through` 見 [`prepare_with`]。/ Log in to every account, a few at a time, in the order of [`order_accounts`]. A delete
+/// has them all before anything else: keys and service are cleaned side by side, and once the service key is gone
+/// nobody gets in. `through`: see [`prepare_with`].
+pub async fn log_in(state: &AppState, tunnel: &Tunnel, accounts: &[String], through: Option<u64>) -> Logins {
+    let accounts = order_accounts(accounts);
+    let mut conns = Vec::with_capacity(accounts.len());
+    for some in accounts.chunks(LOGINS_AT_ONCE) {
+        conns.extend(futures::future::join_all(some.iter().map(|a| device::connect_through(state, a, crate::ports::Device::of(tunnel), through))).await);
+    }
+    accounts.into_iter().zip(conns).collect()
+}
+
+/// 第一段：在登入好的每個帳號上找出並刪掉檔案、寫好停止腳本。/ Phase 1 on every account logged in to.
+/// `found` 見 [`run_scripts`]。/ `found`: see [`run_scripts`].
+pub async fn prepare(state: &AppState, tunnel: &Tunnel, logins: Logins, found: impl Fn()) -> Prepared {
     let ctx = Context::load(state, tunnel).await;
-    prepare_with(state, tunnel, accounts, Mode::Delete, &ctx, None).await
+    run_scripts(state, tunnel, logins, Mode::Delete, &ctx, found).await
 }
 
 /// 盤點：每個帳號跑一次「只回報」的腳本（Windows 還沒有，只回平台）。/ Survey every account (report only; not on Windows yet).
 pub async fn survey(state: &AppState, tunnel: &Tunnel, accounts: &[String]) -> Vec<AccountResult> {
+    survey_keeping(state, tunnel, accounts).await.0
+}
+
+/// [`survey`]，連同它登入好的連線：接著要在同一台上做事的人不必再登入一次。/ [`survey`] with the connections it made, so
+/// whoever goes on working on the same device need not log in again.
+pub async fn survey_keeping(state: &AppState, tunnel: &Tunnel, accounts: &[String]) -> (Vec<AccountResult>, Vec<(String, DeviceConn)>) {
     let ctx = Context::load(state, tunnel).await;
-    prepare_with(state, tunnel, accounts, Mode::Survey, &ctx, None).await.accounts
+    let done = prepare_with(state, tunnel, accounts, Mode::Survey, &ctx, None).await;
+    (done.accounts, done.logins)
+}
+
+/// 一個帳號上跑完腳本的樣子。/ What running the script on one account came to.
+struct Ran {
+    items: Vec<Item>,
+    error: Option<String>,
+    /// 看到一半斷了（[`AccountResult::interrupted`]）。/ The look broke off ([`AccountResult::interrupted`]).
+    interrupted: bool,
+    /// 腳本有沒有回答過一行（沒有 = 那裡不是這種 shell）。/ Whether the script answered with a line at all (none: that is not its kind of shell).
+    answered: bool,
+}
+
+impl Ran {
+    /// 什麼都沒看到，只說得出為什麼。/ Nothing was seen; only why.
+    fn nothing(why: String, interrupted: bool) -> Self {
+        Self { items: Vec::new(), error: Some(why), interrupted, answered: false }
+    }
+}
+
+/// Windows 只有換連線方式會 relabel（有新的安裝代號才行，改名不做）。沒有新代號就不動，免得變成刪除。
+/// On Windows only a switch relabels (it needs the new install id; renaming is not done). Without one nothing is run, or
+/// it would be a delete.
+fn not_on_windows(mode: Mode, ctx: &Context) -> bool {
+    mode == Mode::Relabel && (ctx.install_id.is_none() || ctx.old_install.is_none())
+}
+
+async fn run_on(conn: &DeviceConn, tunnel: &Tunnel, account: &str, platform: Platform, (mode, ctx): (Mode, &Context)) -> Ran {
+    if platform == Platform::Windows && not_on_windows(mode, ctx) {
+        return Ran { items: vec![Item { kind: "note".into(), what: "windows".into(), detail: "renaming is not done on Windows".into() }], error: None, interrupted: false, answered: true };
+    }
+    let script = render(platform, tunnel, mode, ctx);
+    let ran = match platform {
+        Platform::Posix => exec::run_script(&conn.device, &script, SCRIPT_TIMEOUT, MAX_OUTPUT).await,
+        Platform::Windows => run_powershell(&conn.device, &script, SCRIPT_TIMEOUT, MAX_OUTPUT).await,
+    };
+    let r = match ran {
+        Ok(r) => r,
+        // 沒送成也算沒回答：另一種 shell 很快就結束，不會把腳本收完。連線斷了、裝置沒回應算沒看完，裝置明白拒絕不算；斷了就說
+        // 斷了（錯誤本身會說成「寫不進裝置的暫存資料夾」）。/ Not sent counts as no answer too: another kind of shell ends at
+        // once and does not take the script to its end. A drop or no response is a look that broke off, a plain refusal by
+        // the device is not; and a drop is called a drop (the error itself would read as "could not write to the device's
+        // temp folder").
+        Err(e) => {
+            let gone = dropped(conn, true).await;
+            return Ran::nothing(if gone { dropped_message(None) } else { format!("{e:#}") }, gone || exec::no_response(&e));
+        }
+    };
+    // 哪一部分慢，從外面看不出來：記下最久的幾個。/ Which part is slow cannot be told from outside: the longest few are logged.
+    let slowest: Vec<String> = step_times(&r.stdout.text).iter().filter(|(_, s)| *s >= 0.1).take(4).map(|(step, s)| format!("{step} {s:.1} s")).collect();
+    tracing::info!(tunnel = tunnel.id, account, mode = mode.as_str(), ?platform, took_ms = r.duration.as_millis() as u64, slowest = slowest.join(", "), "device script ran");
+    let items = parse_items(&r.stdout.text);
+    let step = last_step(&r.stdout.text);
+    let (error, interrupted) = if r.timed_out {
+        (Some(timeout_message(SCRIPT_TIMEOUT.as_secs(), step.as_deref())), true)
+    } else if items.iter().any(|i| i.kind == "done") {
+        (None, false)
+    } else if r.exit_code.is_none() && (r.signal.is_none() || dropped(conn, true).await) {
+        // 沒有結束狀態 = 腳本還在跑，連線就沒了。裝置說它是被訊號結束的、連線也還在，就是腳本自己的事。
+        // No exit status: the connection went while the script still ran. When the device says a signal ended it and the
+        // connection is still there, it is the script's own failure.
+        (Some(dropped_message(step.as_deref())), true)
+    } else {
+        let said = r.stderr.text.trim();
+        let how = r.signal.as_deref().map_or_else(|| format!("exit {:?}", r.exit_code), |s| format!("signal {s}"));
+        (Some(if said.is_empty() { format!("the script stopped early ({how})") } else { said.chars().take(500).collect() }), false)
+    };
+    Ran { items, error, interrupted, answered: r.timed_out || r.stdout.text.contains("TELEPY|") }
+}
+
+/// 在一個帳號上跑腳本，連同那裡是哪種系統（None = 說不出來，為什麼寫在 `Ran` 裡）。
+///
+/// 上次探到是 Windows 的（`windows`）不先試 `uname`、再開一個 PowerShell 問一次（各是一個程式的啟動，PowerShell 要一秒上下）：直接
+/// 跑它的腳本，一行都沒回答才當作不是、照舊問。
+/// Run the script on one account, with the system found there (None: it could not be told, and `Ran` says why). A device
+/// last found to be Windows (`windows`) is not asked with `uname` and then a PowerShell of its own first (a program start
+/// each, about a second for PowerShell): its script runs at once, and only when not one line comes back is the device
+/// asked what it is, as before.
+async fn run_on_any(conn: &DeviceConn, tunnel: &Tunnel, account: &str, windows: bool, what: (Mode, &Context)) -> (Option<(Platform, String)>, Ran) {
+    // 沒有東西要在 Windows 上跑的話，跑了也證明不了那裡是 Windows：照舊問。/ With nothing to run on Windows, running it would
+    // not prove that this is one: ask, as before.
+    let first = if windows && !not_on_windows(what.0, what.1) { Some(run_on(conn, tunnel, account, Platform::Windows, what).await) } else { None };
+    let first = match first {
+        Some(ran) if ran.answered => return (Some((Platform::Windows, "Windows".to_string())), ran),
+        other => other,
+    };
+    match detect(conn).await {
+        Ok(Some((platform, os))) => {
+            let ran = run_on(conn, tunnel, account, platform, what).await;
+            (Some((platform, os)), ran)
+        }
+        // 第一次有出錯的話，它說得更清楚（例如 PowerShell 被那台的規則擋下）；裝置剛剛回答了，就不是「斷了」，再試也一樣。
+        // What went wrong the first time says more (say, PowerShell blocked by a rule of that machine); the device has just
+        // answered, so the look did not break off and another try would end the same.
+        Ok(None) => (None, first.map_or_else(|| Ran::nothing("unsupported shell (neither POSIX sh nor PowerShell answered)".to_string(), false), |ran| Ran { interrupted: false, ..ran })),
+        Err(why) => (None, Ran::nothing(why.to_string(), true)),
+    }
 }
 
 /// `through` = 只經名單上的這條連線登入（換服務時是檢查過的新服務：它斷了就登不進去、什麼都不會拆）；None = 帶著 port 的那條。
 /// `through`: log in by this connection in the port's line only (replacing a service, the new one that was checked: should
 /// it drop, there is no login and nothing is removed); None: whichever carries the port.
 pub async fn prepare_with(state: &AppState, tunnel: &Tunnel, accounts: &[String], mode: Mode, ctx: &Context, through: Option<u64>) -> Prepared {
-    let mut prepared = Prepared { accounts: Vec::new(), pending: Vec::new() };
-    for account in order_accounts(accounts) {
+    run_scripts(state, tunnel, log_in(state, tunnel, accounts, through).await, mode, ctx, || ()).await
+}
+
+/// 帳號一個一個跑（root 先清掉系統層的，後面的帳號就不會再看到）。`found`：第一個停止腳本寫好了（一定有東西可以停）。
+/// One account after the other (root takes the system-level parts first, and the next account no longer sees them).
+/// `found`: the first stop script is ready (there is something to stop, whatever the other accounts say).
+async fn run_scripts(state: &AppState, tunnel: &Tunnel, logins: Logins, mode: Mode, ctx: &Context, found: impl Fn()) -> Prepared {
+    let mut prepared = Prepared { accounts: Vec::new(), pending: Vec::new(), logins: Vec::new() };
+    let windows = matches!(db::device_keys::platform_known(&state.db, tunnel.id).await, Ok(Some(true)));
+    for (account, conn) in logins {
         let mut result = AccountResult { account: account.clone(), platform: None, os: None, items: Vec::new(), error: None, interrupted: false };
-        let conn = match device::connect_through(state, &account, crate::ports::Device::of(tunnel), through).await {
+        let conn = match conn {
             Ok(c) => c,
             Err(e) => {
                 result.error = Some(format!("cannot log in: {e:#}"));
@@ -462,69 +613,21 @@ pub async fn prepare_with(state: &AppState, tunnel: &Tunnel, accounts: &[String]
                 continue;
             }
         };
-        let (platform, os) = match detect(&conn).await {
-            Ok(Some(known)) => known,
-            Ok(None) => {
-                result.error = Some("unsupported shell (neither POSIX sh nor PowerShell answered)".to_string());
-                prepared.accounts.push(result);
-                continue;
-            }
-            Err(why) => {
-                result.error = Some(why.to_string());
-                result.interrupted = true;
-                prepared.accounts.push(result);
-                continue;
-            }
-        };
-        result.platform = Some(platform);
-        result.os = Some(os);
-        // Windows 只有換連線方式會 relabel（有新的安裝代號才行，改名不做）。沒有新代號就不動，免得變成刪除。
-        // On Windows only a switch relabels (it needs the new install id; renaming is not done). Without one nothing is
-        // run, or it would be a delete.
-        if platform == Platform::Windows && mode == Mode::Relabel && (ctx.install_id.is_none() || ctx.old_install.is_none()) {
-            result.items.push(Item { kind: "note".into(), what: "windows".into(), detail: "renaming is not done on Windows".into() });
+        let (system, ran) = run_on_any(&conn, tunnel, &account, windows, (mode, ctx)).await;
+        (result.items, result.error, result.interrupted) = (ran.items, ran.error, ran.interrupted);
+        let Some((platform, os)) = system else {
             prepared.accounts.push(result);
             continue;
-        }
-        let script = render(platform, tunnel, mode, ctx);
-        // POSIX：長腳本分段送（dropbear 不收超過 9000 字的指令）。/ POSIX: long scripts go in pieces (dropbear's limit).
-        let ran = match platform {
-            Platform::Posix => exec::run_script(&conn.device, &script, SCRIPT_TIMEOUT, MAX_OUTPUT).await,
-            Platform::Windows => run_powershell(&conn.device, &script, SCRIPT_TIMEOUT, MAX_OUTPUT).await,
         };
-        match ran {
-            Ok(r) => {
-                result.items = parse_items(&r.stdout.text);
-                let done = result.items.iter().any(|i| i.kind == "done");
-                if r.timed_out {
-                    result.error = Some(timeout_message(SCRIPT_TIMEOUT.as_secs(), last_step(&r.stdout.text).as_deref()));
-                    result.interrupted = true;
-                } else if !done && r.exit_code.is_none() && (r.signal.is_none() || dropped(&conn, true).await) {
-                    // 沒有結束狀態 = 腳本還在跑，連線就沒了。裝置說它是被訊號結束的、連線也還在，就是腳本自己的事。
-                    // No exit status: the connection went while the script still ran. When the device says a signal ended
-                    // it and the connection is still there, it is the script's own failure.
-                    result.error = Some(dropped_message(last_step(&r.stdout.text).as_deref()));
-                    result.interrupted = true;
-                } else if !done {
-                    let err = r.stderr.text.trim();
-                    result.error = Some(if err.is_empty() { r.signal.as_deref().map_or_else(|| format!("the script stopped early (exit {:?})", r.exit_code), |s| format!("the script stopped early (signal {s})")) } else { err.chars().take(500).collect() });
-                }
-            }
-            // 腳本送不進去或開不了 channel：連線斷了、裝置沒回答算沒看完，裝置明白拒絕不算。/ The script could not be sent or
-            // no channel opened: a drop or no answer is a look that broke off; a plain refusal by the device is not.
-            Err(e) => {
-                let gone = dropped(&conn, true).await;
-                result.interrupted = gone || exec::no_response(&e);
-                // 斷了就說斷了：錯誤本身會說成「寫不進裝置的暫存資料夾」。/ A drop is called a drop: the error itself would
-                // read as "could not write to the device's temp folder".
-                result.error = Some(if gone { dropped_message(None) } else { format!("{e:#}") });
-            }
-        }
+        (result.platform, result.os) = (Some(platform), Some(os));
         let stop = result.items.iter().find(|i| i.kind == "stopscript").map(|i| i.detail.clone());
         let idx = prepared.accounts.len();
         prepared.accounts.push(result);
         if let Some(path) = stop {
             prepared.pending.push((idx, conn, platform, path));
+            found();
+        } else if mode == Mode::Survey {
+            prepared.logins.push((account, conn));
         }
     }
     prepared
@@ -534,38 +637,22 @@ fn listening(state: &AppState, port: i64) -> bool {
     crate::device_keys::online(state, port)
 }
 
-async fn wait_for(state: &AppState, port: i64, want_listening: bool, limit: Duration) -> bool {
+/// 等這個 port 上沒有裝置連著，最多 `limit`。/ Wait until no device is on this port, `limit` at most.
+async fn port_left(state: &AppState, port: i64, limit: Duration) -> bool {
     let deadline = tokio::time::Instant::now().plus(limit);
-    loop {
-        if listening(state, port) == want_listening {
-            return true;
-        }
+    while listening(state, port) {
         if tokio::time::Instant::now() >= deadline {
             return false;
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
+    true
 }
 
-/// 第二段的兩個等待（刪除對話框即時顯示）。/ The two waits of phase 2, shown live by the delete dialog.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FinishPhase {
-    /// 停止腳本啟動了，等裝置自己斷線（最多這麼多秒）。/ Stop scripts started; waiting for the drop (at most `secs`).
-    Stopping { secs: u64 },
-    /// 等完了：斷了沒、有沒有啟動任何停止腳本。/ Done waiting: whether it dropped and whether anything was launched.
-    Stopped { stopped: bool, launched: bool },
-    /// 看它會不會又連回來（這麼多秒）。/ Watching for a comeback for `secs`.
-    Watching { secs: u64 },
-    Watched { came_back: bool },
-}
-
-/// 第二段：啟動停止腳本，確認裝置自己斷線、而且沒有再連回來。/ Phase 2: start the stop scripts and confirm.
-pub async fn finish(state: &AppState, tunnel: &Tunnel, prepared: Prepared) -> Removal {
-    finish_observed(state, tunnel, prepared, |_| {}).await
-}
-
-/// [`finish`]，每個等待開始 / 結束時呼叫 `on`。/ [`finish`], calling `on` as each wait starts and ends.
-pub async fn finish_observed(state: &AppState, tunnel: &Tunnel, mut prepared: Prepared, mut on: impl FnMut(FinishPhase)) -> Removal {
+/// 第二段：啟動停止腳本，等裝置自己斷線。`waiting`：開始等了（最多這麼多秒）。之後還會不會再來，由 [`comes_back`] 看。
+/// Phase 2: start the stop scripts and wait for the device to drop by itself. `waiting`: the wait began (at most this
+/// many seconds). Whether it comes again afterwards is for [`comes_back`] to see.
+pub async fn stop(state: &AppState, tunnel: &Tunnel, mut prepared: Prepared, waiting: impl FnOnce(u64)) -> Removal {
     let mut launched = false;
     for (idx, conn, platform, path) in std::mem::take(&mut prepared.pending) {
         let items = match exec::run(&conn.device, &launch_command(platform, &path), LAUNCH_TIMEOUT, 4096).await {
@@ -580,19 +667,36 @@ pub async fn finish_observed(state: &AppState, tunnel: &Tunnel, mut prepared: Pr
         drop(conn);
     }
     let found = prepared.accounts.iter().any(|a| a.items.iter().any(|i| i.kind == "found"));
-    let (mut stopped, mut came_back) = (false, false);
+    let mut stopped = false;
     if launched {
-        on(FinishPhase::Stopping { secs: DROP_WAIT.as_secs() });
-        stopped = wait_for(state, tunnel.reverse_port, false, DROP_WAIT).await;
+        waiting(DROP_WAIT.as_secs());
+        stopped = port_left(state, tunnel.reverse_port, DROP_WAIT).await;
     }
-    on(FinishPhase::Stopped { stopped, launched });
-    if stopped {
-        on(FinishPhase::Watching { secs: COMEBACK_WATCH.as_secs() });
-        came_back = wait_for(state, tunnel.reverse_port, true, COMEBACK_WATCH).await;
-        on(FinishPhase::Watched { came_back });
-    }
-    tracing::info!(tunnel = tunnel.id, found, launched, stopped, came_back, "device tunnel service removal");
-    Removal { accounts: prepared.accounts, found, launched, stopped, came_back, handed_over: None, kept: None }
+    tracing::info!(tunnel = tunnel.id, found, launched, stopped, "device tunnel service removal");
+    Removal { accounts: prepared.accounts, found, launched, stopped, came_back: false, handed_over: None, kept: None }
+}
+
+/// 停掉之後要看多久（[`comes_back`]）。/ How long a stopped tunnel is watched ([`comes_back`]).
+pub fn watch_until(stopped_at: tokio::time::Instant) -> tokio::time::Instant {
+    stopped_at.plus(COMEBACK_WATCH)
+}
+
+/// 刪掉的通道，它的裝置在 `until` 之前又來了嗎：資料列已經不在，它的金鑰會被拒，`refused` 收得到（刪除之前就開始聽）。
+/// Whether the device of a deleted tunnel tries again before `until`: its row is gone, so its key is refused and turns
+/// up in `refused` (listened to from before the delete).
+pub async fn comes_back(tunnel: &Tunnel, refused: &mut tokio::sync::broadcast::Receiver<std::sync::Arc<str>>, until: tokio::time::Instant) -> bool {
+    use tokio::sync::broadcast::error::RecvError;
+    let key = crate::ssh::tunnel_keys::bare(&tunnel.key);
+    let tried = async {
+        loop {
+            match refused.recv().await {
+                Ok(k) if *k == *key => return true,
+                Ok(_) | Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => return false,
+            }
+        }
+    };
+    tokio::time::timeout_at(until, tried).await.unwrap_or(false)
 }
 
 /// 改名的第二段：舊服務的停止腳本跑在**新**連線上（舊的會斷，我們不在它上面）。確認這條通道只剩新服務的連線、它帶著 port，
@@ -703,7 +807,11 @@ mod tests {
 
     #[test]
     fn step_lines_say_where_a_timed_out_script_stopped() {
+        let clocked = "TELEPY|step|sudo|100.50\nTELEPY|step|crontab|100.75\r\nTELEPY|found|cron|x\nTELEPY|step|Docker|103.75\nTELEPY|step|end|104.00\n";
+        assert_eq!(step_times(clocked), vec![("crontab".to_string(), 3.0), ("sudo".to_string(), 0.25), ("Docker".to_string(), 0.25)]);
+        assert_eq!((parse_items(clocked).len(), last_step(clocked).as_deref()), (1, Some("end")), "the clock is for the log only");
         let out = "TELEPY|platform|Darwin|gil root=0\nTELEPY|step|launchd|\nTELEPY|found|launchd|/x.plist\nTELEPY|step|docker|\r\n";
+        assert_eq!(step_times(out), Vec::new());
         assert_eq!(last_step(out).as_deref(), Some("docker"));
         assert!(parse_items(out).iter().all(|i| i.kind != "step"));
         assert_eq!(parse_items(out).len(), 2);
@@ -722,7 +830,7 @@ mod tests {
         let cut = account("pi", Some("the connection dropped"), true);
         assert_eq!(broke_off(&[seen.clone(), refused.clone()]), None);
         assert_eq!(broke_off(&[seen.clone(), cut.clone(), refused, account("amy", None, true)]).as_deref(), Some("pi: the connection dropped; amy: the look broke off"));
-        let p = Prepared { accounts: vec![seen, cut], pending: Vec::new() };
+        let p = Prepared { accounts: vec![seen, cut], pending: Vec::new(), logins: Vec::new() };
         assert_eq!(p.unseen().as_deref(), Some("pi: the connection dropped"));
         assert_eq!(p.interrupted().iter().map(|a| a.account.as_str()).collect::<Vec<_>>(), ["pi"]);
         // 舊的紀錄沒有這一欄；看完的不寫出來。/ An older record has no such field; one seen through does not write it.
@@ -804,6 +912,94 @@ mod tests {
         assert_eq!(lines[5..7], ["kh:/root/.ssh/telepy-k7m2q9xd.known_hosts", "kh:/srv/production telepy.kh"], "{text}");
         assert_eq!((lines[7], lines[8]), ("quoted-mine", "24242"), "{text}");
         assert!(lines[9..].contains(&key.display().to_string().as_str()), "{text}");
+    }
+
+    /// 不逐字讀就能說「不是這條的」的（crontab 行、一整個資料夾的檔案），跟逐字讀完的答案一樣：快篩只能少做事，不能改變結論。
+    /// `plain_line` / `worth_reading` 換成「每一個都要讀」再跑一次來比；也確認它們真的有省到（平常的行與檔案不必讀）。
+    /// What is told without reading it word by word (crontab lines, a folder of files) gets the answer a full reading
+    /// gives: a quick look may only save work, never change the outcome. Compared with `plain_line` / `worth_reading`
+    /// replaced by "read them all"; and they do save something (ordinary lines and files are not read).
+    #[test]
+    fn a_quick_look_never_changes_the_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().display().to_string();
+        let write = |name: &str, text: &str| {
+            let p = dir.path().join(name);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        write("key", "private");
+        write("key.pub", "ssh-ed25519 AAAAC3Nza+/= pi@box\n");
+        let run_it = format!("ssh -N -p 24242 -i {d}/key -R 0:localhost:22 telepy@here");
+        // (行, 留下來嗎, 要逐字讀嗎) / (the line, does it stay, does it have to be read word by word)
+        let table = [
+            ("# m h dom mon dow command".to_string(), true, false),
+            ("# don't touch the \"nightly\" job".to_string(), true, false),
+            ("*/5 * * * * /usr/bin/check-wan.sh >/dev/null 2>&1".to_string(), true, false),
+            ("0 3 * * 1 echo 'a b' \\; reboot".to_string(), true, false),
+            ("PATH=/usr/bin:/bin".to_string(), true, false),
+            ("0 4 * * * /usr/bin/backup --recursive /srv".to_string(), true, false),
+            ("0 4 * * * rsync -aR /srv nas:/srv".to_string(), true, true),
+            ("0 4 * * * $HOME/bin/tidy".to_string(), true, true),
+            (format!("@reboot {d}/run ours.sh"), true, true),
+            (format!("@reboot \"{d}/run ours.sh\""), false, true),
+            (format!("@reboot {d}/run\\ ours.sh &"), false, true),
+            // 引號開在字中間、裡面又有空白：完整讀取也接不起來，所以留著。/ Quotes that open inside a word around a space: a
+            // full reading does not put it together either, so the line stays.
+            (format!("@reboot {d}/r'un ours'.sh"), true, true),
+            (format!("@reboot sh -c 'sleep 5; exec {d}/loop.sh'"), false, true),
+            (format!("@reboot {d}/lo\\op.sh"), false, true),
+            (format!("@reboot {d}/loop.sh.bak"), true, true),
+            ("@reboot ~/loop.sh".to_string(), false, true),
+            ("@reboot ${HOME}/loop.sh".to_string(), false, true),
+            (format!("@reboot {run_it}"), false, true),
+            (format!("@reboot {}", run_it.replace("-R", "-\"R\"")), false, true),
+            (format!("@reboot {}", run_it.replace("-R", "-'NR'")), false, true),
+            (format!("@reboot {}", run_it.replace("24242", "2222")), true, true),
+            (format!("@reboot telepy-carrier tunnel --server here:24242 --identity {d}/key --forward 0:localhost:22"), false, true),
+        ];
+        let files = [
+            ("init/dnsmasq", "#!/bin/sh /etc/rc.common\nUSE_PROCD=1\nstart_service() { procd_set_param command /usr/sbin/dnsmasq -k; }\n".to_string(), false, false),
+            ("init/ours here", format!("#!/bin/sh\n{run_it}\n"), true, true),
+            ("init/through the launcher", format!("#!/bin/sh\nprocd_set_param command {d}/telepy-k7m2q9xd.sh\n"), true, true),
+            ("init/backup", format!("#!/bin/sh\nscp -i {d}/key x nas:\n"), false, true),
+        ];
+        write("telepy-k7m2q9xd.sh", "#!/bin/sh\nexec telepy-launch\n");
+        write("telepy-k7m2q9xd.install", &format!("FORMAT=2\nINSTALL_ID=k7m2q9xd\nKEY={d}/key\nGATEWAY_PORT=24242\nGATEWAY_HOST=here\nGATEWAY_USER=telepy\nFORWARD=localhost:22\n"));
+        for (name, text, ..) in &files {
+            write(name, text);
+        }
+        std::fs::create_dir_all(dir.path().join("init/a folder")).unwrap();
+        write("table", &table.iter().map(|(line, ..)| format!("{line}\n")).collect::<String>());
+
+        let ctx = Context { install_id: None, gateway_port: "24242".into(), gateway_keys: Vec::new(), old_install: None };
+        let sh = render(Platform::Posix, &tunnel(), Mode::Survey, &ctx);
+        let helpers = &sh[..sh.find("\nOS=$(uname").expect("helpers end before the first command")];
+        let run = |shell: &str, change: &str| -> Vec<String> {
+            let test = format!(
+                "{helpers}\nSUDO=\nHOME={h}\nowner_home() {{ printf '%s' \"$HOME\"; }}\nRUNNERS=\"$NL{d}/run ours.sh$NL{d}/loop.sh$NL\"\n{change}\n\
+                 keep_lines \"$(cat {h}/table)\" {h} | sed 's/^/kept:/'\n\
+                 found=$(worth_reading {h}/init/* {h}/nothing-*)\nlines_on\nfor f in $found; do lines_off; echo \"read:${{f##*/}}\"; has_port \"$f\" && echo \"ours:${{f##*/}}\"; done\nlines_off\n\
+                 while IFS= read -r l; do plain_line \"$l\" || printf 'full:%s\\n' \"$l\"; done < {h}/table\n",
+                h = sh_quote(&d),
+            );
+            let out = std::process::Command::new(shell).arg("-c").arg(&test).output().unwrap();
+            assert!(out.stderr.is_empty(), "{shell}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect()
+        };
+        let of = |lines: &[String], kind: &str| lines.iter().filter_map(|l| l.strip_prefix(kind)).map(str::to_string).collect::<Vec<_>>();
+        for shell in ["/bin/sh", "/bin/bash", "/bin/dash"].into_iter().filter(|s| std::path::Path::new(s).exists()) {
+            let quick = run(shell, "");
+            let full = run(shell, "plain_line() { return 1; }\nworth_reading() { printf '%s\\n' \"$@\"; }");
+            for kind in ["kept:", "ours:"] {
+                assert_eq!(of(&quick, kind), of(&full, kind), "{shell}: {kind}");
+            }
+            assert_eq!(of(&quick, "kept:"), table.iter().filter(|(_, stays, _)| *stays).map(|(l, ..)| l.clone()).collect::<Vec<_>>(), "{shell}");
+            assert_eq!(of(&quick, "full:"), table.iter().filter(|(.., read)| *read).map(|(l, ..)| l.clone()).collect::<Vec<_>>(), "{shell}: the lines read word by word");
+            let named = |want: fn(&(&str, String, bool, bool)) -> bool| files.iter().filter(|f| want(f)).map(|f| f.0.trim_start_matches("init/").to_string()).collect::<std::collections::BTreeSet<_>>();
+            let set = |kind: &str| of(&quick, kind).into_iter().collect::<std::collections::BTreeSet<_>>();
+            assert_eq!((set("ours:"), set("read:")), (named(|f| f.2), named(|f| f.3)), "{shell}");
+        }
     }
 
     /// 路徑裡的空白、glob、引號裡的指令、設定檔、crontab 行裡啟動的腳本：從讀出來到判斷完，都還是同一個路徑、同一台伺服器。

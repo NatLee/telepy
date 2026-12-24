@@ -74,9 +74,9 @@ pub struct ExecResult {
 }
 
 /// 把 `content` 分段寫到裝置的 `path`（POSIX sh；`printf '%s'`，第一段 `>` 其餘 `>>`，`umask 077`），回傳要依序執行的指令，
-/// 每道都在 [`MAX_COMMAND`] 以內。給不是「腳本」的檔案用（authorized_keys）；腳本用 [`script_commands`]。
+/// 每道都在 [`MAX_COMMAND`] 以內。給不是「腳本」的檔案用（authorized_keys）；腳本用 [`script_invocation`]。
 /// The commands that write `content` to `path` in pieces (first `>`, then `>>`, under `umask 077`), each within
-/// [`MAX_COMMAND`]. For files that are not scripts (authorized_keys); scripts use [`script_commands`].
+/// [`MAX_COMMAND`]. For files that are not scripts (authorized_keys); scripts use [`script_invocation`].
 pub fn upload_commands(path: &str, content: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut piece = String::new();
@@ -129,49 +129,44 @@ fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// 把 POSIX 腳本拆成幾個夠短的 exec：先分段寫進暫存檔，最後一個跑它並刪掉（短的照舊一個 `sh -c`）。純函式，好測。
-/// Split a POSIX script into exec commands short enough for any sshd: append it in pieces to a temp file, then run
-/// and delete it with the last one (a short script stays one `sh -c`). Pure, for tests.
-pub fn script_commands(script: &str, tag: &str) -> Vec<String> {
+/// 送一個 POSIX 腳本要用的指令與 stdin（純函式，好測）。短的整段放進一個 `sh -c`；放不下的（見 [`MAX_COMMAND`]）從 stdin 送：
+/// 一道指令寫進暫存檔、**對過長度**才跑、跑完刪掉。以前分段用 `printf` 寫，一個 80 KB 的腳本要 15 道指令，在路由器上每一道都是
+/// 一個新的 channel、一個新的 shell。長度一定要對：連線在半路斷掉時 `cat` 收到的一樣是 EOF，沒有這一步就會跑一個被切掉一截的
+/// 腳本（刪通道的那個會刪檔案）。
+/// The command and stdin that run a POSIX script (pure, for tests). A short one goes in one `sh -c`; one that does not
+/// fit ([`MAX_COMMAND`]) goes over stdin: a single command writes it to a temp file, **checks its length**, runs it and
+/// deletes it. It used to be written in `printf` pieces: fifteen commands for an 80 KB script, each a new channel and a
+/// new shell on a router. The length has to be checked: a connection that drops halfway gives `cat` the same
+/// end-of-file, and without the check a script with its end cut off would run (the tunnel removal deletes files).
+pub fn script_invocation(script: &str, tag: &str) -> (String, Option<Vec<u8>>) {
     let whole = format!("sh -c {}", sh_quote(script));
     if whole.len() <= MAX_COMMAND {
-        return vec![whole];
+        return (whole, None);
     }
-    let path = format!("\"${{TMPDIR:-/tmp}}/telepy-script-{tag}.sh\"");
-    let mut out = vec![format!("umask 077 && : > {path}")];
-    let mut piece = String::new();
-    for ch in script.chars() {
-        piece.push(ch);
-        // 引號會讓 ' 變四個字：估長時算進去。/ Quoting turns ' into four characters: count it.
-        if piece.len().saturating_add(piece.matches('\'').count().saturating_mul(3)) >= MAX_COMMAND - 200 {
-            out.push(format!("printf '%s' {} >> {path}", sh_quote(&piece)));
-            piece.clear();
-        }
-    }
-    if !piece.is_empty() {
-        out.push(format!("printf '%s' {} >> {path}", sh_quote(&piece)));
-    }
-    out.push(format!("sh {path}; s=$?; rm -f {path}; exit $s"));
-    out
+    let run = format!(
+        "umask 077; f=\"${{TMPDIR:-/tmp}}/telepy-script-{tag}.sh\"; cat > \"$f\" || {{ rm -f \"$f\"; exit {NOT_WHOLE}; }}; \
+         [ \"$(($(wc -c < \"$f\")))\" = {len} ] || {{ rm -f \"$f\"; echo 'the script did not arrive whole' >&2; exit {NOT_WHOLE}; }}; \
+         sh \"$f\" </dev/null; s=$?; rm -f \"$f\"; exit $s",
+        len = script.len()
+    );
+    (format!("sh -c {}", sh_quote(&run)), Some(script.as_bytes().to_vec()))
 }
 
-/// 跑一個 POSIX 腳本（長的分段送，見 [`script_commands`]）。前面寫檔的那幾段失敗就直接回報。
-/// Run a POSIX script, in pieces when long (see [`script_commands`]); a failed write step is reported as such.
+/// [`script_invocation`] 的腳本沒有完整到裝置上（寫不進去、或中途斷了）：什麼都沒跑。/ The script of [`script_invocation`]
+/// did not reach the device whole (no room for it, or cut off on the way): nothing of it ran.
+const NOT_WHOLE: u8 = 117;
+
+/// 跑一個 POSIX 腳本（怎麼送見 [`script_invocation`]）。沒有完整送到就直接回報。
+/// Run a POSIX script (how it is sent: [`script_invocation`]); one that did not arrive whole is reported as such.
 pub async fn run_script(handle: &Handle<ClientHandler>, script: &str, timeout: Duration, max_output: usize) -> anyhow::Result<ExecResult> {
     let tag = crate::util::random_alnum(12).to_ascii_lowercase();
-    let commands = script_commands(script, &tag);
-    // 最後一段是執行，前面都是寫檔。/ The last command runs the script; the ones before it write the file.
-    let Some((run_step, writes)) = commands.split_last() else { bail!("there is no script to run") };
-    for (i, cmd) in writes.iter().enumerate() {
-        let r = run(handle, cmd, Duration::from_secs(20), max_output).await?;
-        if r.timed_out {
-            bail!(SendTimedOut("the script"));
-        }
-        if r.exit_code != Some(0) {
-            bail!("could not write the script to the device's temp folder (step {} of {}): {}", i.saturating_add(1), writes.len(), r.stderr.text.trim());
-        }
+    let (cmd, input) = script_invocation(script, &tag);
+    let Some(input) = input else { return run(handle, &cmd, timeout, max_output).await };
+    let r = run_with_input(handle, &cmd, &input, timeout, max_output).await?;
+    if r.exit_code == Some(u32::from(NOT_WHOLE)) {
+        bail!("could not write the script to the device's temp folder: {}", r.stderr.text.trim());
     }
-    run(handle, run_step, timeout, max_output).await
+    Ok(r)
 }
 
 /// 跑指令，`input` 當它的 stdin（送完才送 EOF）：把檔案經目前的連線送到裝置上，不需要 SFTP（OpenWrt 的 dropbear
@@ -288,24 +283,37 @@ mod tests {
         assert_eq!(upload_commands("/tmp/x", "").len(), 1, "an empty file is still created");
     }
 
+    /// 長腳本：一道指令、內容從 stdin 送；完整才跑（結束碼、輸出是腳本自己的），少一截就什麼都不跑，兩種都不留暫存檔。
+    /// A long script: one command, its text over stdin. It runs only when whole (the exit code and output are its own);
+    /// with its end missing nothing runs. Neither leaves the temp file behind.
     #[test]
-    fn long_scripts_are_sent_in_pieces_short_enough_for_dropbear() {
-        assert_eq!(script_commands("echo hi", "t"), vec!["sh -c 'echo hi'".to_string()]);
-        let script: String = (0..3000).map(|i| format!("echo 'line {i}'\n")).collect();
-        let cmds = script_commands(&script, "abc");
-        assert!(cmds.len() > 3, "{}", cmds.len());
-        assert!(cmds.iter().all(|c| c.len() <= MAX_COMMAND), "{:?}", cmds.iter().map(|c| c.len()).max());
-        assert_eq!(cmds[0], "umask 077 && : > \"${TMPDIR:-/tmp}/telepy-script-abc.sh\"");
-        assert_eq!(cmds.last().unwrap(), "sh \"${TMPDIR:-/tmp}/telepy-script-abc.sh\"; s=$?; rm -f \"${TMPDIR:-/tmp}/telepy-script-abc.sh\"; exit $s");
-        // 每段解開引號後接起來 = 原腳本。/ The pieces, unquoted and joined, are the script.
-        let joined: String = cmds[1..cmds.len() - 1]
-            .iter()
-            .map(|c| {
-                let q = c.strip_prefix("printf '%s' ").unwrap().rsplit_once(" >> ").unwrap().0;
-                q[1..q.len() - 1].replace("'\\''", "'")
-            })
-            .collect();
-        assert_eq!(joined, script);
+    fn a_long_script_goes_over_stdin_and_runs_only_when_whole() {
+        assert_eq!(script_invocation("echo hi", "t"), ("sh -c 'echo hi'".to_string(), None));
+        let dir = tempfile::tempdir().unwrap();
+        let script = format!("read x && echo \"read $x\"\necho 'it'\\''s é'\n{}exit 7\n", "# padding\n".repeat(MAX_COMMAND / 5));
+        let (cmd, input) = script_invocation(&script, "abc");
+        let input = input.expect("over stdin");
+        assert!(cmd.len() < 1000 && input == script.as_bytes(), "{}", cmd.len());
+        let run = |sent: &[u8]| {
+            use std::io::Write;
+            // 遠端 sshd 用登入 shell 跑指令；這裡用 sh。/ sshd runs the command with the login shell; sh here.
+            let mut child = std::process::Command::new("sh")
+                .args(["-c", &cmd])
+                .env("TMPDIR", dir.path())
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(sent).unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "no temp file left");
+            (out.status.code(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+        };
+        assert_eq!(run(&input), (Some(7), "it's é\n".to_string(), String::new()), "its own exit code, and nothing to read on stdin");
+        for cut in [0, input.len() / 2, input.len() - 1] {
+            assert_eq!(run(&input[..cut]), (Some(i32::from(NOT_WHOLE)), String::new(), "the script did not arrive whole\n".to_string()), "cut at {cut}");
+        }
     }
 
     #[test]

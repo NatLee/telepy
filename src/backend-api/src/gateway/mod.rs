@@ -294,6 +294,9 @@ pub struct Gateway {
     /// 每條通道上次通知「在裝置上被移除了」是什麼時候（`leave`）。/ When each tunnel's "removed on its device" notice
     /// last went out (`leave`).
     left_notices: DashMap<i64, Instant>,
+    /// 每一把被拒的公鑰（[`Gateway::refused_keys`]）；沒有人在聽時什麼都不留。/ Every public key turned away
+    /// ([`Gateway::refused_keys`]); nothing is kept while nobody listens.
+    refused: tokio::sync::broadcast::Sender<Arc<str>>,
     /// 每條通道上次記下「沒被採信的離開」是什麼時候。/ When each tunnel's last "leave not taken" was logged.
     leave_refusals: DashMap<i64, Instant>,
     /// 所有活著的連線（含握手中、未認證的）；連線上限看這個，不然沒認證的連線不受限。
@@ -403,6 +406,8 @@ impl Gateway {
             conns: DashMap::new(),
             left_notices: DashMap::new(),
             leave_refusals: DashMap::new(),
+            // 只有刪通道的那十幾秒有人聽；慢到漏掉的不補。/ Heard only during a delete's last seconds; what a slow listener misses is not repeated.
+            refused: tokio::sync::broadcast::channel(256).0,
             live: AtomicUsize::new(0),
             next_id: AtomicU64::new(1),
             event_counter: AtomicU64::new(0),
@@ -531,6 +536,12 @@ impl Gateway {
     /// 帶著這個 port 的轉發。/ The forward that carries this port.
     fn carrier(&self, port: u16) -> Option<Arc<Forward>> {
         self.ports_held.locked().get(&port)?.line.carrier().cloned()
+    }
+
+    /// 從現在起被拒的公鑰（`<演算法> <base64>`）：通道刪掉之後，它的裝置還會不會再來，只看得到這個。/ The public keys turned
+    /// away from now on (`<algorithm> <base64>`): once a tunnel is deleted, this is all that shows its device trying again.
+    pub fn refused_keys(&self) -> tokio::sync::broadcast::Receiver<Arc<str>> {
+        self.refused.subscribe()
     }
 
     fn carriers(&self) -> Vec<Arc<Forward>> {
@@ -1203,6 +1214,7 @@ impl Handler for GatewayHandler {
                 Ok(Auth::Accept)
             }
             None => {
+                let _ = self.gw.refused.send(bare.as_str().into());
                 // 到期的個人金鑰：講清楚是到期，不是不認得。/ An expired personal key says so, not just "failed".
                 if let Ok(Some((name, at))) = db::keys::expired_user_key_by_prefix(&self.gw.db, &key_pattern(&bare)).await {
                     self.gw.event("expired_key", Some(self.peer), None, None, format!("Expired key \"{name}\" (expired {at} UTC) for {user} from {} port {} ssh2: {} {}", self.peer.ip(), self.peer.port(), alg_label(key), key.fingerprint(HashAlg::Sha256))).await;
@@ -1266,6 +1278,9 @@ impl Handler for GatewayHandler {
         let requested = *port;
         let found = self.gw.forward_for(&id, requested).await?;
         let Some((dev, p)) = found.and_then(|dev| Some((dev, u16::try_from(dev.port).ok()?))) else {
+            if let Some(key) = &self.offered {
+                let _ = self.gw.refused.send(key.as_str().into());
+            }
             self.gw.event("refused_forward", Some(self.peer), u16::try_from(requested).ok(), None, format!("Refused remote forward for port {requested} from {} port {} (not authorized)", self.peer.ip(), self.peer.port())).await;
             return Ok(false);
         };

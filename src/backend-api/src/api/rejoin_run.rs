@@ -19,10 +19,12 @@ use std::time::{Duration, Instant};
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
 use axum::Json;
 use serde_json::{json, Value};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
+use super::detached::Told;
 use super::join::{advance, install_script_text, install_script_windows_text, join_error, may_rejoin, notify_owner};
 use crate::auth::extractor::Delegated;
 use crate::auth::AuthUser;
@@ -83,7 +85,7 @@ fn coded(status: StatusCode, code: &str, msg: impl Into<String>) -> ApiError {
     security(("bearer" = [])),
     params(("id" = i64, Path, description = "Tunnel id")),
     responses(
-        (status = 202, description = "Started on the device (or `run.state` = unknown when its start could not be seen; it is never started twice). Follow it with GET /api/reverse/join/{id}", body = super::schemas::RejoinRunStarted),
+        (status = 202, description = "Started on the device (or `run.state` = unknown when its start could not be seen; it is never started twice). Follow it with GET /api/reverse/join/{id}. With `Accept: text/event-stream` it says how far it is while it runs: `event: step` with `step` = look (at the device's service), send (the script), start; then one `event: result` with `{status, body}`", body = super::schemas::RejoinRunStarted),
         (status = 403, description = "Not the owner; code = token_scope (a token needs `ssh:exec` too) | step_up_required | feature_disabled", body = super::schemas::ErrorBody),
         (status = 404, body = super::schemas::ErrorBody),
         (status = 409, description = "code = no_public_url | deleting | busy | device_offline | device_changed | platform | needs_root | unknown_owner | unknown_level | container | detach_unsupported | windows_sign_in | needs_admin", body = super::schemas::ErrorBody),
@@ -91,7 +93,7 @@ fn coded(status: StatusCode, code: &str, msg: impl Into<String>) -> ApiError {
         (status = 502, description = "code = survey_failed | launch_failed", body = super::schemas::ErrorBody)
     )
 )]
-async fn run_rejoin(State(state): State<AppState>, AuthUser(user): AuthUser, d: Delegated, headers: HeaderMap, Path(id): Path<i64>) -> ApiResult<(StatusCode, Json<Value>)> {
+async fn run_rejoin(State(state): State<AppState>, AuthUser(user): AuthUser, d: Delegated, headers: HeaderMap, Path(id): Path<i64>) -> ApiResult<Response> {
     let tunnel = db::tunnels::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("Tunnel not found"))?;
     crate::permissions::effective_for(&state.db, user.id, &tunnel).await?.ok_or_else(|| ApiError::not_found("Tunnel not found"))?;
     if !may_rejoin(user.id, &tunnel) {
@@ -111,15 +113,15 @@ async fn run_rejoin(State(state): State<AppState>, AuthUser(user): AuthUser, d: 
         return Err(coded(StatusCode::CONFLICT, "no_public_url", "Telepy's public URL is not set (PUBLIC_URL, or Site settings → Server), so it cannot hand the device a script to run. Set it, or paste the command yourself (`telepy rejoin <tunnel> --print`)."));
     };
     let st = state.clone();
-    super::detached::run(&state, user.id, &headers, "join.rejoin_run", Some(id), async move { start(&st, tunnel, user.username, base).await }).await.map(|j| (StatusCode::ACCEPTED, j))
+    Ok(super::detached::run_with_steps(&state, user.id, &headers, ("join.rejoin_run", StatusCode::ACCEPTED), Some(id), |told| async move { start(&st, tunnel, user.username, base, told).await }).await)
 }
 
 /// 檢查、盤點、登入、放檔案、啟動、確認開始了，然後把跟進交給背景。/ Check, survey, log in, place the files, start,
 /// see it start, then hand the following to the background.
-async fn start(state: &AppState, tunnel: Tunnel, by: String, base: String) -> ApiResult<Json<Value>> {
+async fn start(state: &AppState, tunnel: Tunnel, by: String, base: String, told: Told) -> ApiResult<Json<Value>> {
     let operation = operation::take(&state.db, &tunnel, Kind::Service).await?;
     let state = state.clone();
-    match launch(&state, operation.tunnel.clone(), by, base).await {
+    match launch(&state, operation.tunnel.clone(), by, base, &told).await {
         Ok((answer, follow, started)) => {
             // 擁有這條通道直到腳本跑完。/ The tunnel is owned until the script has ended.
             tokio::spawn(async move {
@@ -135,14 +137,18 @@ async fn start(state: &AppState, tunnel: Tunnel, by: String, base: String) -> Ap
     }
 }
 
-async fn launch(state: &AppState, tunnel: Tunnel, by: String, base: String) -> ApiResult<(Json<Value>, Follow, bool)> {
+async fn launch(state: &AppState, tunnel: Tunnel, by: String, base: String, told: &Told) -> ApiResult<(Json<Value>, Follow, bool)> {
+    // 現在在做哪一步：等的人看得到（盤點在小機器上要十幾秒）。/ The step being taken, for whoever waits (looking at a small
+    // device takes ten seconds and more).
+    let doing = |step: &str| told.say(&json!({ "step": step, "state": "active" }));
     let name = tunnel.host_friendly_name.clone();
     if !crate::device_keys::online(state, tunnel.reverse_port) {
         return Err(coded(StatusCode::CONFLICT, "device_offline", format!("The device '{name}' is offline; Telepy reaches it through its tunnel. Paste the command on the device instead (`telepy rejoin {name} --print`).")));
     }
     let logins: Vec<String> = db::tunnels::usernames_for_tunnel(&state.db, tunnel.id).await?.into_iter().map(|u| u.username).collect();
+    doing("look");
     let not_looked = |e: String| coded(StatusCode::BAD_GATEWAY, "survey_failed", format!("Telepy could not look at the device's service: {e}"));
-    let survey = device_install::survey_and_record(state, &tunnel).await.map_err(not_looked)?;
+    let (survey, logged_in) = device_install::survey_and_record_keeping(state, &tunnel).await.map_err(not_looked)?;
     let install_id = db::device_install::ensure(&state.db, tunnel.id).await?;
     let target = plan::rejoin_target(&survey, &Names::new(&install_id), &logins).map_err(|b| match (b, crate::tunnel_service::broke_off(&survey)) {
         (plan::RejoinBlock::LookFailed, Some(why)) => not_looked(format!("{why}; try again")),
@@ -152,11 +158,23 @@ async fn launch(state: &AppState, tunnel: Tunnel, by: String, base: String) -> A
 
     let launch_failed = |what: String| coded(StatusCode::BAD_GATEWAY, "launch_failed", format!("Nothing was started on the device: {what}. Paste the command yourself (`telepy rejoin {name} --print`)."));
     let changed = || coded(StatusCode::CONFLICT, "device_changed", format!("The tunnel '{name}' changed its port, or another device holds it now, so nothing was sent; try again, or paste the command yourself (`telepy rejoin {name} --print`)."));
+    doing("send");
+    // 盤點時登入的那條接著用；問一句就知道還通不通，不通（通道剛換了一條連線）才重新登入。/ The survey's login is used on; one
+    // question tells whether it still works, and only when it does not (the tunnel just changed its connection) is there a
+    // new one.
+    let kept = logged_in.into_iter().find(|(account, _)| *account == target.account).map(|(_, conn)| conn);
+    let kept = match kept {
+        Some(c) if exec::run(&c.device, "exit 0", SHORT, 64).await.is_ok_and(|r| !r.timed_out) => Some(c),
+        _ => None,
+    };
     // 通道已經不擁有這個 port（登入前就換了）：跟下面的檢查同一個答案。/ The tunnel no longer owns the port (it changed
     // before the login): the same answer as the check below.
-    let conn = device::connect(state, &target.account, crate::ports::Device::of(&tunnel))
-        .await
-        .map_err(|e| if crate::ports::superseded(&e) { changed() } else { launch_failed(format!("Telepy could not log in as {}: {e:#}", target.account)) })?;
+    let conn = match kept {
+        Some(c) => c,
+        None => device::connect(state, &target.account, crate::ports::Device::of(&tunnel))
+            .await
+            .map_err(|e| if crate::ports::superseded(&e) { changed() } else { launch_failed(format!("Telepy could not log in as {}: {e:#}", target.account)) })?,
+    };
     // 登入是照 port 走的：確認那個 port 還是這條通道的、上面的連線也是它的。/ The login went by port: check the port is
     // still this tunnel's and the connection on it is this tunnel's too.
     if !carried_by_its_key(state, &tunnel) {
@@ -238,19 +256,32 @@ async fn launch(state: &AppState, tunnel: Tunnel, by: String, base: String) -> A
         }
     };
     drop(token);
-    for (file, bytes) in &files {
-        // token 送出前再確認一次裝置。/ The device is checked once more before the token goes.
-        if *file == "token" && !carried_by_its_key(state, &tunnel) {
-            not_started("device_changed", "the tunnel's port changed hands".into()).await;
-            return Err(changed());
-        }
+    let put = async |(file, bytes): &(&str, Vec<u8>)| {
         let (cmd, input) = kit.upload(&dir, file, bytes);
-        let problem = match exec::run_with_input(&conn.device, &cmd, &input, UPLOAD, 4096).await {
+        match exec::run_with_input(&conn.device, &cmd, &input, UPLOAD, 4096).await {
             Ok(r) if r.exit_code == Some(0) => None,
             Ok(r) => Some(format!("could not write {file} ({})", r.stderr.text.trim())),
             Err(e) => Some(format!("could not write {file}: {e:#}")),
-        };
-        if let Some(p) = problem {
+        }
+    };
+    let [install, runner, token] = &files;
+    // 兩個腳本同時送（Windows 上每一個都要開一個 PowerShell）；沒送成的單獨再送一次——有的 sshd 一條連線只給一個 session。
+    // token 最後才送。/ The two scripts go side by side (each takes a PowerShell of its own on Windows); one that failed is
+    // sent again by itself, since some sshd give a connection a single session. The token goes last.
+    let (first, second) = tokio::join!(put(install), put(runner));
+    for (file, tried) in [(install, Some(first)), (runner, Some(second)), (token, None)] {
+        if tried == Some(None) {
+            continue;
+        }
+        // token 送出前再確認一次裝置。/ The device is checked once more before the token goes.
+        if file.0 == "token" && !carried_by_its_key(state, &tunnel) {
+            not_started("device_changed", "the tunnel's port changed hands".into()).await;
+            return Err(changed());
+        }
+        if let Some(p) = put(file).await {
+            // 說第一次的原因：再送一次時檔案可能已經建了一半，Windows 會改說「已經存在」。/ The first reason is the one to
+            // tell: the file may be there half made by the second time, and Windows then only says that it exists.
+            let p = tried.flatten().unwrap_or(p);
             not_started("launch_failed", p.clone()).await;
             return Err(launch_failed(p));
         }
@@ -259,6 +290,7 @@ async fn launch(state: &AppState, tunnel: Tunnel, by: String, base: String) -> A
     // 照樣跟下去，絕不再啟動一次。/ Once the launch command is sent, a lost answer does not mean it did not start. Only a
     // clear refusal (systemd-run saying it did not start it) counts as not started; anything else is unknown, followed
     // all the same, and never launched again.
+    doing("start");
     let launched = exec::run(&conn.device, &kit.launch(&dir), SHORT, 4096).await;
     if let Ok(r) = &launched {
         if r.exit_code.is_some_and(|c| c != 0) {

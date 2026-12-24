@@ -427,14 +427,12 @@ pub struct MachineOpts {
     pub port_alias: Option<(u16, u16)>,
     /// 每條連線同時最多幾個 session channel（= sshd 的 MaxSessions）；None = 不限。
     pub max_sessions: Option<usize>,
-    /// exec 用真的 `/bin/sh -c` 跑（HOME / TMPDIR / 工作目錄 = 帳號的 `<home>/<user>`，不會碰到開發者的家目錄）。
-    /// Run exec requests with a real `/bin/sh -c`, HOME / TMPDIR / cwd pointed at the account's scratch home.
+    /// exec 用真的 `/bin/sh -c` 跑（HOME / TMPDIR / 工作目錄 = 帳號的 `<home>/<user>`，不會碰到開發者的家目錄），雙向串流
+    /// （channel ⇄ stdin / stdout，stderr 當 extended data，結束時送 exit status），像真的 sshd：Telepy 的腳本從 stdin 送，
+    /// `rsync --server` 一邊讀一邊寫。/ Run exec requests with a real `/bin/sh -c`, HOME / TMPDIR / cwd pointed at the
+    /// account's scratch home, streaming both ways (channel ⇄ stdin / stdout, stderr as extended data, the exit status at
+    /// the end) like a real sshd: Telepy sends its scripts over stdin, and `rsync --server` reads and writes at once.
     pub shell: bool,
-    /// 跟 `shell` 一起用：exec 雙向串流（channel ⇄ stdin / stdout，stderr 當 extended data，結束時送 exit status），
-    /// 像真的 sshd；`rsync --server` 這種一邊讀一邊寫的程式才跑得動。/ With `shell`: exec streams both ways (channel ⇄
-    /// stdin / stdout, stderr as extended data, the exit status at the end), like a real sshd — needed by programs
-    /// that read and write at once, such as `rsync --server`.
-    pub stream_exec: bool,
     /// 沒有 `sftp` 子系統（像沒裝 sftp-server 的裝置）；exec 認不得的指令交給本機 `sh -c`，在機器的 home 跑。
     /// No sftp subsystem; unknown exec commands run under the local `sh -c` in the machine's home.
     pub shell_without_sftp: bool,
@@ -825,7 +823,6 @@ impl server::Handler for SshdHandler {
             let tmp = home.join("tmp");
             std::fs::create_dir_all(&tmp)?;
             let Some(ch) = self.channels.remove(&channel) else { return Ok(()) };
-            let stream = self.m.opts.stream_exec;
             tokio::spawn(async move {
                 let mut sh = Command::new("/bin/sh");
                 if let Some(login) = login_shell {
@@ -843,27 +840,7 @@ impl server::Handler for SshdHandler {
                     .env("TMPDIR", &tmp)
                     .env("USER", &user)
                     .env("LOGNAME", &user);
-                if stream {
-                    stream_exec(sh, ch).await;
-                    return;
-                }
-                let out = sh
-                    .stdin(Stdio::null())
-                    .output()
-                    .await;
-                let (stdout, stderr, code) = match out {
-                    Ok(o) => (o.stdout, o.stderr, o.status.code().unwrap_or(1) as u32),
-                    Err(e) => (Vec::new(), e.to_string().into_bytes(), 127),
-                };
-                if !stdout.is_empty() {
-                    let _ = ch.data_bytes(stdout).await;
-                }
-                if !stderr.is_empty() {
-                    let _ = ch.extended_data_bytes(1, stderr).await;
-                }
-                let _ = ch.exit_status(code).await;
-                let _ = ch.eof().await;
-                let _ = ch.close().await;
+                stream_exec(sh, ch).await;
             });
             return Ok(());
         }

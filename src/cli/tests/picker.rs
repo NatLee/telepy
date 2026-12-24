@@ -103,6 +103,14 @@ fn asked(tunnels: Vec<Value>, slow: Duration) -> (String, Arc<Mutex<Vec<String>>
                     ("200 OK", json!({ "usernames": [{ "id": 3, "username": "pi" }], "default_username_id": 3 }))
                 } else if path.ends_with("/connections") {
                     ("200 OK", json!({}))
+                } else if path == "/api/reverse/server/1/delete-check" {
+                    ("200 OK", json!({ "tunnel": { "id": 1, "name": "box", "reverse_port": 7001 }, "online": true, "accounts": ["pi"] }))
+                } else if path == "/api/reverse/server/2/delete-check" {
+                    ("200 OK", json!({ "tunnel": { "id": 2, "name": "nas", "reverse_port": 7002 }, "online": true, "accounts": ["pi"] }))
+                } else if path.starts_with("/api/reverse/server/keys/2?") {
+                    return delete_cut(&mut stream);
+                } else if path.starts_with("/api/reverse/server/keys/1?") {
+                    return delete_unseen(&mut stream, path.contains("stop_when_unseen=true"));
                 } else {
                     // ssh 要的設定：到這裡就知道選了哪一條，不必真的連。/ The config ssh needs: by now the choice is known, no need to connect.
                     ("404 Not Found", json!({ "detail": format!("stop {path}") }))
@@ -113,6 +121,22 @@ fn asked(tunnels: Vec<Value>, slow: Duration) -> (String, Arc<Mutex<Vec<String>>
         }
     });
     (url, paths)
+}
+
+/// 刪 `box`：看裝置時斷了。`asks` = 停下來（409），不然照刪。/ Deleting `box`: the look at its device breaks off. `asks`: it stops there (409); otherwise it deletes.
+fn delete_unseen(stream: &mut std::net::TcpStream, asks: bool) {
+    let accounts = json!([{ "account": "pi", "error": "the connection to the device dropped" }]);
+    let mut said = format!("event: step\ndata: {}\n\nevent: step\ndata: {}\n\n", json!({ "step": "service", "state": "active" }), json!({ "step": "service", "state": "failed", "reason": "look_failed" }));
+    let end = if asks { json!({ "status": 409, "body": { "error": "not deleted", "code": "device_not_seen", "accounts": accounts } }) } else { json!({ "status": 200, "body": { "deleted": true, "steps": [] } }) };
+    said.push_str(&format!("event: result\ndata: {end}\n\n"));
+    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{said}");
+}
+
+/// 刪 `nas`：還在看裝置的時候，連線過兩秒就斷了。/ Deleting `nas`: the connection goes after two seconds, the device still being looked at.
+fn delete_cut(stream: &mut std::net::TcpStream) {
+    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: step\ndata: {}\n\n", json!({ "step": "service", "state": "active" }));
+    let _ = stream.flush();
+    std::thread::sleep(Duration::from_secs(2));
 }
 
 fn devices() -> String {
@@ -191,7 +215,7 @@ impl Terminal {
         // sh around it: the terminal outlives telepy (macOS takes it away with the process that owned it), so the mode it left can be seen.
         let telepy = command(url, args, home.path());
         let mut c = Command::new("/bin/sh");
-        c.args(["-c", "trap : TERM HUP; \"$@\"; s=$?; echo; echo \"left: $(stty -a | tr '\\n' ' ')\"; exit $s", "sh"]).arg(telepy.get_program()).args(telepy.get_args());
+        c.args(["-c", "trap : TERM HUP INT; \"$@\"; s=$?; echo; echo \"left: $(stty -a | tr '\\n' ' ')\"; exit $s", "sh"]).arg(telepy.get_program()).args(telepy.get_args());
         for (k, v) in telepy.get_envs() {
             match v {
                 Some(v) => c.env(k, v),
@@ -946,6 +970,59 @@ fn a_picked_device_is_the_one_connected_to_whatever_its_name() {
                 let paths = paths.lock().unwrap().clone();
                 assert!(status.code() == Some(*code) && wanted.iter().all(|w| paths.iter().any(|p| p == w)) && paths.last().map(String::as_str) == wanted.last().copied(), "{args:?}: {all:?} {paths:?}");
                 assert!(after_menu(&all).contains(said), "{args:?}: {all:?}");
+            });
+        }
+    });
+}
+
+/// 刪除時看裝置斷了：問要不要照刪。說好就再刪一次、不再問；不要、或在問題上按 Ctrl+C：通道還在，而且不說「還在刪除中」。
+/// The look at the device broke off during a delete: it asks whether to delete anyway. Yes deletes again without asking;
+/// no, or Ctrl+C at the question: the tunnel is still there, and nothing says it is still being deleted.
+#[test]
+fn a_delete_that_could_not_look_asks_before_it_goes_on() {
+    let still = "box is still there. To try again: telepy rm box";
+    std::thread::scope(|scope| {
+        for (key, code, deletes, says) in [("y\r", 0, 2, "Deleted box."), ("\r", 1, 1, still), ("\x03", 130, 1, still)] {
+            scope.spawn(move || {
+                let (url, paths) = asked(vec![tunnel(1, "box", "online")], Duration::ZERO);
+                let mut t = Terminal::open(&url, &["rm", "box"], &[]);
+                t.wait_for("Type the tunnel's name (box)");
+                t.press("box\r");
+                t.wait_for("may stay on the device. [y/N]");
+                t.press(key);
+                let (status, all) = t.end();
+                // 折行的地方不算。/ Where lines wrap does not matter.
+                let all = strip(&all).split_whitespace().collect::<Vec<_>>().join(" ");
+                let asked = paths.lock().unwrap().iter().filter(|p| p.starts_with("/api/reverse/server/keys/1?")).count();
+                assert_eq!((status.code(), asked), (Some(code), deletes), "{key:?}: {all}");
+                assert!(all.contains("so the tunnel is not deleted yet:") && all.contains("pi: the connection to the device dropped") && all.contains(says) && !all.contains("still being deleted"), "{key:?}: {all}");
+                // 問題裡說過了，那一步不先印；照刪的那一次才印。/ The question says it, so the step is not printed first; the delete that goes on prints it.
+                assert_eq!(all.matches("device service: failed (the look at the device broke off)").count(), deletes - 1, "{key:?}: {all}");
+            });
+        }
+    });
+}
+
+/// 還在看裝置的時候離開、或連線斷了：伺服器還可能停下來不刪，所以不說「還在刪除中」。
+/// Leaving, or a cut connection, while the device is still being looked at: the server may yet stop without deleting, so
+/// nothing says that it is being deleted.
+#[test]
+fn a_delete_left_during_the_look_is_not_called_certain() {
+    std::thread::scope(|scope| {
+        for (key, code, says) in [(Some("\x03"), 130, "Telepy goes on by itself and deletes nas, unless its look at the device breaks off."), (None, 0, "Telepy goes on by itself. Waiting for nas to leave the list")] {
+            scope.spawn(move || {
+                let (url, _) = asked(vec![tunnel(2, "nas", "online")], Duration::ZERO);
+                let mut t = Terminal::open(&url, &["rm", "nas"], &[]);
+                t.wait_for("Type the tunnel's name (nas)");
+                t.press("nas\r");
+                t.wait_for("Taking the service off nas");
+                if let Some(key) = key {
+                    t.press(key);
+                }
+                let (status, all) = t.end();
+                let all = strip(&all).split_whitespace().collect::<Vec<_>>().join(" ");
+                assert_eq!(status.code(), Some(code), "{key:?}: {all}");
+                assert!(all.contains(says) && !all.contains("still being deleted") && !all.contains("the delete goes on"), "{key:?}: {all}");
             });
         }
     });

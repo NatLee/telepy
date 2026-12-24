@@ -27,7 +27,7 @@ async fn a_laptop_that_vanishes_in_the_middle_of_a_download_leaves_no_session_be
     // 只縮短這個 lab 的期限：其他測試同時在同一個行程裡跑。/ Shortened for this lab only: other tests run in the same process.
     let Some(lab) = Lab::start_with(|c| c.relay_half_closed = Duration::from_secs(2)).await else { return };
     let alice = lab.user("alice").await;
-    let boxm = lab.machine_with("box", &[("ubuntu", &[&alice.key])], MachineOpts { shell: true, stream_exec: true, ..Default::default() }).await;
+    let boxm = lab.machine_with("box", &[("ubuntu", &[&alice.key])], MachineOpts { shell: true, ..Default::default() }).await;
     let dev = lab.device(&alice, "box", &boxm).await;
     lab.username(&alice, &dev, "ubuntu").await;
 

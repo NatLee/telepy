@@ -107,6 +107,10 @@ async fn survey_rename_and_delete_follow_the_install_id() {
     let r = lab.app.get(&format!("/api/reverse/server/{id}/device-install"), Some(&bob.token)).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.text);
 
+    // 記得的平台是錯的（上次探到是 Windows，後來換了一台）：先試的 PowerShell 沒有回答，照舊問它是什麼。
+    // A platform remembered wrongly (it was Windows last time, and another machine is there now): the PowerShell tried first
+    // does not answer, and the device is asked what it is, as before.
+    telepy_server::db::device_keys::platform_remember(&lab.app.state.db, id, true).await.unwrap();
     // 盤點：看到舊迴圈、正在跑的 ssh；別台伺服器的腳本不在裡面。/ Survey: the old loop and the ssh, not the other server's script.
     let r = lab.app.post(&format!("/api/reverse/server/{id}/device-install/survey"), Some(&alice.token), serde_json::json!({})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
@@ -1256,8 +1260,7 @@ async fn carriers_on_devices_are_kept_current() {
         return;
     };
     let alice = lab.user("alice").await;
-    // stream_exec：像真的 sshd 一樣把 stdin 交給指令（新的載體從那裡進去）。/ Like a real sshd, stdin reaches the command.
-    let opts = MachineOpts { shell: true, stream_exec: true, ..Default::default() };
+    let opts = MachineOpts { shell: true, ..Default::default() };
     let boxm = lab.machine_with("carrier-box", &[("pi", &[&lab.service])], opts).await;
     let home = boxm.account_home("pi");
     let _cleanup = Cleanup(home.clone());

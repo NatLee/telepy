@@ -814,7 +814,7 @@ async fn rsync_syncs_a_folder_through_telepy() {
     }
     let Some(lab) = Lab::start().await else { return };
     let alice = lab.user("alice").await;
-    let m = lab.machine_with("box", &[("pi", &[&lab.service, &alice.key])], MachineOpts { shell: true, stream_exec: true, ..Default::default() }).await;
+    let m = lab.machine_with("box", &[("pi", &[&lab.service, &alice.key])], MachineOpts { shell: true, ..Default::default() }).await;
     let dev = lab.device(&alice, "box", &m).await;
     lab.username(&alice, &dev, "pi").await;
     let expires = chrono_like((std::time::SystemTime::now() + std::time::Duration::from_secs(30 * 86_400)).duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());

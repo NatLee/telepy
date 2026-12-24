@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { DELETE_STEPS, deletePlan, deleteQuery, deleteSteps, deleteVerdict, deviceStateChanged, flowStates, planDiffers, stepLine, unseenDevice, waitingOnDevice, type DeleteStepEvent } from "./deleteTunnel.ts";
+import { DELETE_STEPS, deletePlan, deleteQuery, deleteSteps, deleteVerdict, deviceStateChanged, flowStates, onlyWatching, planDiffers, stepLine, unseenDevice, waitingOnDevice, type DeleteStepEvent } from "./deleteTunnel.ts";
 import { NOTIFICATION_ACTIONS } from "../types/notification.ts";
 import { activeNumber, countdown, stepViews } from "./progressSteps.ts";
 
@@ -11,17 +11,17 @@ const ev = (step: DeleteStepEvent["step"], state: DeleteStepEvent["state"], extr
 
 test("the step order matches the backend's DeleteSteps", () => {
     const rust = readFileSync(new URL("../../../backend-api/src/api/tunnels.rs", import.meta.url), "utf8");
-    const doc = rust.slice(rust.indexOf("struct DeleteSteps") - 1200, rust.indexOf("struct DeleteSteps"));
-    assert.match(doc, new RegExp(DELETE_STEPS.join(" → ")));
+    const order = /const DELETE_STEPS: \[&str; \d+\] = (\[[^\]]*\]);/.exec(rust)?.[1] ?? "[]";
+    assert.deepEqual(JSON.parse(order), [...DELETE_STEPS]);
     // 每一步的名字都在 destroy 裡送出。/ Every step id is sent by destroy.
     for (const id of DELETE_STEPS) assert.ok(rust.includes(`"${id}"`), id);
 });
 
 test("the plan skips the device steps when offline or not chosen", () => {
     assert.deepEqual(deletePlan(true, true).map((p) => p.run), [true, true, true, true, true, true]);
-    assert.deepEqual(deletePlan(true, false).map((p) => [p.run, p.reason]), [[false, "off"], [true, undefined], [false, "off"], [false, "off"], [true, undefined], [true, undefined]]);
-    assert.deepEqual(deletePlan(false, true).map((p) => p.reason), ["offline", "offline", "offline", "offline", undefined, undefined]);
-    assert.deepEqual(states(deleteSteps(true, false, [], "idle")), ["skipped", "waiting", "skipped", "skipped", "waiting", "waiting"]);
+    assert.deepEqual(deletePlan(true, false).map((p) => [p.run, p.reason]), [[false, "off"], [true, undefined], [false, "off"], [true, undefined], [true, undefined], [false, "off"]]);
+    assert.deepEqual(deletePlan(false, true).map((p) => p.reason), ["offline", "offline", "offline", undefined, undefined, "offline"]);
+    assert.deepEqual(states(deleteSteps(true, false, [], "idle")), ["skipped", "waiting", "skipped", "waiting", "waiting", "skipped"]);
 });
 
 test("live events drive the list; a lost start still shows the next step in progress", () => {
@@ -36,17 +36,17 @@ test("live events drive the list; a lost start still shows the next step in prog
 });
 
 test("a failed request marks the step in progress, a finished report fills the rest", () => {
-    const events = [ev("service", "skipped", { reason: "off" }), ev("keys", "done"), ev("stop", "skipped"), ev("watch", "skipped"), ev("telepy", "active")];
-    assert.deepEqual(states(deleteSteps(true, false, events, "failed")), ["skipped", "done", "skipped", "skipped", "failed", "waiting"]);
+    const events = [ev("service", "skipped", { reason: "off" }), ev("keys", "done"), ev("stop", "skipped"), ev("telepy", "active")];
+    assert.deepEqual(states(deleteSteps(true, false, events, "failed")), ["skipped", "done", "skipped", "failed", "waiting", "skipped"]);
     // 一步自己報了失敗，請求也失敗：只標那一步。/ A step reported its failure and the request failed: only that step.
     assert.deepEqual(states(deleteSteps(true, true, [ev("service", "failed")], "failed")), ["failed", "waiting", "waiting", "waiting", "waiting", "waiting"]);
     // 舊後端沒回報 steps：計畫要做的算做完。/ An older backend without steps: planned ones count as done.
-    assert.deepEqual(states(deleteSteps(false, false, [], "done")), ["skipped", "skipped", "skipped", "skipped", "done", "done"]);
+    assert.deepEqual(states(deleteSteps(false, false, [], "done")), ["skipped", "skipped", "skipped", "done", "done", "skipped"]);
 });
 
 test("each step's line: plan before, reason when skipped, result after", () => {
     const ctx = { keys: 2, lanHosts: 0 };
-    const [service, keys, stop, watch, telepy] = deleteSteps(false, true, [], "idle");
+    const [service, keys, stop, telepy, , watch] = deleteSteps(false, true, [], "idle");
     assert.equal(stepLine(service, ctx).key, "deleteTunnel.line.serviceOffline");
     assert.deepEqual(stepLine(keys, ctx), { key: "deleteTunnel.line.keysOffline", vars: { count: 2 } });
     assert.deepEqual(stepLine(keys, { keys: 0, lanHosts: 0 }), { key: "deleteTunnel.line.keysOfflineNone" }, "no \"0 keys stay\"");
@@ -66,7 +66,7 @@ test("each step's line: plan before, reason when skipped, result after", () => {
     // After a delete of an offline device the server reports "the option is off" (it was not asked to remove the
     // service): every line still says offline, as before the delete.
     const after = deleteSteps(false, true, [ev("service", "skipped", { reason: "off" }), ev("keys", "skipped", { reason: "offline" }), ev("stop", "skipped", { reason: "off" }), ev("watch", "skipped", { reason: "off" })], "done");
-    assert.deepEqual(after.slice(0, 4).map((v) => stepLine(v, ctx).key), ["deleteTunnel.line.serviceOffline", "deleteTunnel.line.keysOffline", "deleteTunnel.line.stopOffline", "deleteTunnel.line.watchOffline"]);
+    assert.deepEqual(after.filter((v) => v.state === "skipped").map((v) => stepLine(v, ctx).key), ["deleteTunnel.line.serviceOffline", "deleteTunnel.line.keysOffline", "deleteTunnel.line.stopOffline", "deleteTunnel.line.watchOffline"]);
     assert.equal(stepLine(after[0], gone).key, "deleteTunnel.line.serviceLeft");
     // 連著、自己把選項關掉的，照樣是「關閉」。/ Connected with the option turned off by hand stays "off".
     assert.equal(stepLine(deleteSteps(true, false, [ev("service", "skipped", { reason: "off" })], "done")[0], ctx).key, "deleteTunnel.line.serviceOff");
@@ -75,9 +75,9 @@ test("each step's line: plan before, reason when skipped, result after", () => {
         "deleteTunnel.line.serviceNone",
         "deleteTunnel.line.keysDoneShared",
         "deleteTunnel.line.stopNothing",
-        "deleteTunnel.line.watchNotStopped",
         "deleteTunnel.line.telepyMore",
         "deleteTunnel.line.disconnectDone",
+        "deleteTunnel.line.watchNotStopped",
     ]);
     // 請求失敗、這一步沒回報結果：還是說它要做什麼。/ The request failed with no result for the step: its plan.
     assert.equal(stepLine(deleteSteps(true, true, [ev("service", "active")], "failed")[0], ctx).key, "deleteTunnel.plan.service");
@@ -99,6 +99,20 @@ test("the verdict follows the worst step", () => {
     // the keys Telepy installed for people: with some left the verdict is still a warning and says how many.
     assert.deepEqual(deleteVerdict(deleteSteps(false, true, [], "done"), { left: true, keys: 2 }), { tone: "warning", key: "deleteTunnel.verdict.leftKeys", vars: { count: 2 } });
     assert.equal(deleteVerdict(deleteSteps(false, true, [], "done"), { left: false, keys: 2 }).key, "deleteTunnel.verdict.offline");
+});
+
+test("the service and the keys run side by side; once deleted, only the device is watched and nobody has to stay", () => {
+    const both = deleteSteps(true, true, [ev("service", "active"), ev("keys", "active")], "running");
+    assert.deepEqual(states(both), ["active", "active", "waiting", "waiting", "waiting", "waiting"]);
+    assert.equal(onlyWatching(both), false);
+    const ended = [ev("service", "done", { found: 2 }), ev("keys", "done"), ev("stop", "done"), ev("telepy", "done")];
+    assert.equal(onlyWatching(deleteSteps(true, true, [...ended, ev("disconnect", "active")], "running")), false);
+    const last = deleteSteps(true, true, [...ended, ev("disconnect", "done"), ev("watch", "active", { secs: 11 })], "running");
+    assert.equal(onlyWatching(last), true);
+    assert.equal(waitingOnDevice(last), false, "nothing is left to skip");
+    // 還在看的時候，服務那一格還沒有定論；Telepy 與連線已經是最後的樣子。/ While it is watched, the service has no verdict
+    // yet; Telepy and the link are already what they will be.
+    assert.deepEqual(flowStates(last), { service: "active", keys: "done", telepy: "done", link: "done" });
 });
 
 test("the diagram merges the three service steps", () => {
@@ -125,7 +139,7 @@ test("skipping the device: the lines and the verdict say so, and only device ste
     assert.equal(waitingOnDevice(running), true);
     assert.equal(waitingOnDevice(deleteSteps(true, true, [forced("service"), forced("keys"), forced("stop"), forced("watch"), ev("telepy", "active")], "running")), false);
     const done = deleteSteps(true, true, [forced("service"), ev("keys", "skipped", { reason: "forced", keys_left: 3 }), forced("stop"), forced("watch"), ev("telepy", "done"), ev("disconnect", "done")], "done");
-    assert.deepEqual(done.slice(0, 4).map((v) => stepLine(v, ctx).key), ["deleteTunnel.line.serviceForced", "deleteTunnel.line.keysForced", "deleteTunnel.line.stopForced", "deleteTunnel.line.watchForced"]);
+    assert.deepEqual(done.filter((v) => v.state === "skipped").map((v) => stepLine(v, ctx).key), ["deleteTunnel.line.serviceForced", "deleteTunnel.line.keysForced", "deleteTunnel.line.stopForced", "deleteTunnel.line.watchForced"]);
     assert.deepEqual(stepLine(done[1], ctx).vars, { count: 3 });
     assert.deepEqual(deleteVerdict(done), { tone: "warning", key: "deleteTunnel.verdict.forced" });
 });

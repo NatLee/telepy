@@ -184,9 +184,9 @@ pub(crate) fn impact_lines(check: &Value, keep_device: bool, now: i64) -> Vec<(&
     out
 }
 
-/// 刪完的報告 → 每一步一行（步驟、結果、原因）。純函式。/ The report of a delete → one line a step (step, outcome,
+/// 做完的一步 → 給人看的一行：（步驟、結果、原因）。純函式。/ A finished step → its line for people: (step, outcome,
 /// reason). Pure.
-pub(crate) fn step_lines(report: &Value) -> Vec<(String, String, String)> {
+pub(crate) fn step_line(st: &Value) -> (String, String, String) {
     let label = |step: &str| match step {
         "service" => ts!("device service"),
         "keys" => ts!("device keys"),
@@ -197,7 +197,200 @@ pub(crate) fn step_lines(report: &Value) -> Vec<(String, String, String)> {
         other => return other.to_string(),
     }
     .to_string();
-    report.at("steps").as_array().map(|steps| steps.iter().map(|st| (label(s(st, "step")), s(st, "state").to_string(), s(st, "reason").to_string())).collect()).unwrap_or_default()
+    (label(s(st, "step")), s(st, "state").to_string(), reason_words(s(st, "reason")).to_string())
+}
+
+/// 看裝置看到一半斷了，也沒有找到可以停的服務。/ The look at the device broke off with nothing found to stop.
+const LOOK_FAILED: &str = "look_failed";
+
+/// 一步為什麼是這個結果：伺服器給的代號，用人話說（認不得的照原樣）。/ Why a step ended as it did: the server's code in
+/// words for people (an unknown one as it is).
+fn reason_words(reason: &str) -> &str {
+    match reason {
+        "off" => ts!("not asked for"),
+        "offline" => ts!("the device is offline"),
+        "forced" => ts!("the device was skipped"),
+        "not_found" => ts!("nothing to stop was found"),
+        "still_connected" => ts!("the device is still connected"),
+        "not_stopped" => ts!("it never stopped"),
+        "came_back" => ts!("the device tried to connect again"),
+        LOOK_FAILED => ts!("the look at the device broke off"),
+        other => other,
+    }
+}
+
+/// 正在做的那幾步（可能同時兩步）→ 轉圈那一行說什麼。`quiet`（`--json`）：Ctrl+C 離開就沒有報告，不叫人按。純函式。/ The steps being taken (there may be two at once) → what
+/// the turning line says. `quiet` (`--json`): Ctrl+C leaves without the report, so it is not offered. Pure.
+fn doing(name: &str, active: &[String], quiet: bool) -> String {
+    let on = |step: &str| active.iter().any(|a| a == step);
+    match (on("service"), on("keys")) {
+        (true, true) => tr!("Taking the service and the keys off {name}"),
+        (true, false) => tr!("Taking the service off {name}"),
+        (false, true) => tr!("Taking the keys off {name}"),
+        _ if on("stop") => tr!("Waiting for {name} to disconnect"),
+        _ if on("watch") && !quiet => tr!("Checking {name} stays away (Ctrl+C: don't wait)"),
+        _ if on("watch") => tr!("Checking {name} stays away"),
+        _ => tr!("Deleting {name}"),
+    }
+}
+
+/// 刪除走到哪了：Ctrl+C 時說的話看它。/ How far the delete got: what Ctrl+C says depends on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reached {
+    /// 還在看裝置：看到一半斷了，伺服器就停下來不刪。/ Still looking at the device: should that break off, the server stops without deleting.
+    Looking,
+    /// 一定會刪，停不下來。/ Certain to be deleted; it cannot be called off.
+    UnderWay,
+    /// 伺服器停下來沒有刪，正在問要不要照刪。/ The server stopped without deleting, and the person is being asked.
+    Kept,
+    /// 從 Telepy 刪掉了。/ Deleted from Telepy.
+    Gone,
+}
+
+/// 這一步說明刪除一定會做下去嗎：伺服器只在步驟 `service` 看不成裝置時停下來，別的步驟開始了、或那一步有別的結果，就不會停了。純函式。
+/// Does this step mean the delete is certain to go on? The server stops only when step `service` could not look at the
+/// device; once another step begins, or that one ends in any other way, it does not stop. Pure.
+fn goes_on(st: &Value) -> bool {
+    s(st, "step") != "service" || (s(st, "state") != "active" && s(st, "reason") != LOOK_FAILED)
+}
+
+/// 沒有刪，還在。/ Not deleted, still there.
+fn still_there(name: &str, raw: &str) {
+    ui::say(ui::Mark::Off, &tr!("{name} is still there. To try again: telepy rm {raw}"));
+}
+
+/// 一步一步印出來的刪除。/ A delete shown step by step.
+struct Live {
+    name: String,
+    /// `--json`：只換轉圈那一行，不印每一步。/ `--json`: only the turning line changes, no step is printed.
+    quiet: bool,
+    line: Option<ui::Spinner>,
+    active: Vec<String>,
+    /// 印過的步驟。/ The steps already printed.
+    printed: Vec<String>,
+    /// 看裝置時斷了就會停下來問人：那一步不必先印（問題裡說得更清楚）。/ A look that breaks off stops and asks: that step
+    /// is not printed first (the question says more).
+    asks: bool,
+    reached: std::sync::Arc<std::sync::Mutex<Reached>>,
+}
+
+impl Live {
+    /// 開始畫，並接管 Ctrl+C：刪除在伺服器上停不下來，離開時要說清楚，不能讓人以為取消了。
+    /// Start drawing, and take Ctrl+C over: the delete cannot be called off on the server, and leaving has to say so
+    /// rather than let anyone think it was cancelled.
+    fn start(name: &str, raw: &str, quiet: bool, asks: bool) -> Live {
+        let reached = std::sync::Arc::new(std::sync::Mutex::new(if asks { Reached::Looking } else { Reached::UnderWay }));
+        let (now, who, raw) = (reached.clone(), name.to_string(), raw.to_string());
+        crate::signals::watch(move |stop| {
+            let reached = *now.locked();
+            // 在同一把鎖裡說完就結束：轉圈那一行不會又畫回來。/ Said and ended under one lock: the turning line is not drawn again.
+            ui::over_spinner(|| {
+                match reached {
+                    Reached::Gone => {
+                        ui::say(ui::Mark::Off, &tr!("Not waiting: {who} is deleted. Whether its device keeps trying to connect was not checked."));
+                        // 要做的做完了，只是不等確認。/ What was asked for is done; only the check was not waited for.
+                        if stop == crate::signals::Stop::CtrlC && !quiet {
+                            std::process::exit(0);
+                        }
+                    }
+                    Reached::Kept => {
+                        // 游標還在問題那一行。/ The cursor is still on the question's line.
+                        eoutln!();
+                        still_there(&who, &raw);
+                    }
+                    Reached::Looking => {
+                        ui::say(ui::Mark::Off, &tr!("Stopped waiting. Telepy goes on by itself and deletes {who}, unless its look at the device breaks off."));
+                        ui::hint(ts!("See whether it is gone: telepy ls"));
+                    }
+                    Reached::UnderWay => {
+                        ui::say(ui::Mark::Off, &tr!("Stopped waiting. A delete that has begun goes on at Telepy: {who} is still being deleted."));
+                        ui::hint(ts!("See whether it is gone: telepy ls"));
+                    }
+                }
+                crate::signals::leave(crate::signals::Why::Signal(stop));
+            });
+        });
+        Live { line: Self::turning(name, quiet), name: name.to_string(), quiet, active: Vec::new(), printed: Vec::new(), asks, reached }
+    }
+
+    /// 轉圈的那一行，還沒有哪一步在做。/ The turning line, before any step is being taken.
+    fn turning(name: &str, quiet: bool) -> Option<ui::Spinner> {
+        ui::spin(&doing(name, &[], quiet), Duration::from_millis(350), None)
+    }
+
+    /// 伺服器停下來沒有刪：擦掉那一行，接下來要問人。/ The server stopped without deleting: the line goes, a question comes.
+    fn kept(&mut self) {
+        self.line = None;
+        *self.reached.locked() = Reached::Kept;
+    }
+
+    /// 說了照刪：從頭再來一次，這次不會再問。/ Told to delete anyway: from the beginning, with no more questions.
+    fn again(&mut self) {
+        *self.reached.locked() = Reached::UnderWay;
+        self.asks = false;
+        self.active.clear();
+        self.printed.clear();
+        self.line = Self::turning(&self.name, self.quiet);
+    }
+
+    /// 伺服器說的一步：開始了就換那一行，結束了就印出來。/ A step as the server tells it: one that starts changes the
+    /// line, one that ends is printed.
+    fn step(&mut self, st: &Value) {
+        if goes_on(st) {
+            let mut reached = self.reached.locked();
+            if *reached == Reached::Looking {
+                *reached = Reached::UnderWay;
+            }
+        }
+        let (id, state) = (s(st, "step").to_string(), s(st, "state"));
+        self.active.retain(|a| *a != id);
+        if state == "active" {
+            self.active.push(id.clone());
+        } else if !(self.asks && s(st, "reason") == LOOK_FAILED) {
+            self.ended(st);
+        }
+        if let Some(line) = &self.line {
+            // 只有「看它回不回來」是固定那麼久；其他的秒數是最多等多久。/ Only "does it come back" takes exactly that long; elsewhere the seconds are the longest wait.
+            let left = (id == "watch" && state == "active").then(|| st.at("secs").as_u64()).flatten().map(Duration::from_secs);
+            line.say(&doing(&self.name, &self.active, self.quiet), left);
+        }
+    }
+
+    fn ended(&mut self, st: &Value) {
+        let id = s(st, "step").to_string();
+        if self.printed.contains(&id) {
+            return;
+        }
+        if !self.quiet {
+            let (step, state, reason) = step_line(st);
+            let said = state_words(&state);
+            let text = if reason.is_empty() { tr!("{step}: {said}") } else { tr!("{step}: {said} ({reason})") };
+            ui::over_spinner(|| ui::say(step_mark(&state), &text));
+        }
+        let gone = id == "disconnect";
+        self.printed.push(id);
+        if gone {
+            self.said_deleted();
+        }
+    }
+
+    /// 說「刪好了」（只說一次）。/ Say it is deleted (once).
+    fn said_deleted(&self) {
+        if std::mem::replace(&mut *self.reached.locked(), Reached::Gone) != Reached::Gone && !self.quiet {
+            let name = &self.name;
+            ui::over_spinner(|| ui::say_out(ui::Mark::Ok, &tr!("Deleted {name}.")));
+        }
+    }
+
+    /// 做完了：補上伺服器沒有邊做邊說的（舊的伺服器、連線斷過）。/ It is over: whatever the server did not tell on the way
+    /// (an older server, a connection that was cut).
+    fn finish(mut self, report: &Value) {
+        self.line = None;
+        for st in report.at("steps").as_array().into_iter().flatten() {
+            self.ended(st);
+        }
+        self.said_deleted();
+    }
 }
 
 /// 一步的結果，給人看的字（認不得的照原樣）。/ A step's outcome in words for people (an unknown one as it is).
@@ -286,23 +479,28 @@ pub(crate) fn rm_cmd(mut api: Api, a: RmArgs) -> Result<i32> {
         }
     }
     let on_device = !a.keep_device;
-    let send = |stop_when_unseen: bool| {
+    let mut live = Live::start(&name, raw, a.json, !a.yes);
+    let send = |live: &mut Live, stop_when_unseen: bool| {
         let path = format!("/api/reverse/server/keys/{id}?remove_device_keys={on_device}&remove_service={on_device}&revoke_grants={}&stop_when_unseen={stop_when_unseen}", a.revoke_apps);
-        ui::wait(&tr!("Deleting {name}"), || api.json_timeout(Method::DELETE, &path, None, Some(DELETE_TIMEOUT)))
+        api.json_told(Method::DELETE, &path, DELETE_TIMEOUT, |st| live.step(st))
     };
     // 看裝置時斷了，不知道服務還在不在：先問要不要照刪。`--yes` 說了不要問，就照刪（報告會說沒看成）。
     // The look at the device broke off, so nobody knows whether the service is there: ask before deleting anyway.
     // `--yes` said not to ask, so it goes on (the report says that the device was not seen).
-    let mut sent = send(!a.yes);
+    let mut sent = send(&mut live, !a.yes);
     if let Some(accounts) = sent.as_ref().err().and_then(unseen) {
+        live.kept();
         ui::say(ui::Mark::Warn, ts!("Telepy could not finish looking at the device, so the tunnel is not deleted yet:"));
         for (account, why) in &accounts {
             ui::say(ui::Mark::Off, &format!("{account}: {why}"));
         }
         match uninstall_cmd::ask(&tr!("Delete {name} anyway? What runs the tunnel may stay on the device. [y/N] ")).as_deref() {
-            Some("y" | "yes") => sent = send(false),
+            Some("y" | "yes") => {
+                live.again();
+                sent = send(&mut live, false);
+            }
             _ => {
-                ui::say(ui::Mark::Off, &tr!("{name} is still there. To try again: telepy rm {raw}"));
+                still_there(&name, raw);
                 return Ok(1);
             }
         }
@@ -312,11 +510,15 @@ pub(crate) fn rm_cmd(mut api: Api, a: RmArgs) -> Result<i32> {
         // 被拒絕（403、404、409…）就是沒刪；根本沒送到（連不上、查不到名稱）也是。/ A refusal (403, 404, 409…) means
         // nothing was deleted, and so does a request that never arrived (nothing listening, no such name).
         Err(e) if !may_be_running(&e) => return Err(explained(e, &api)),
-        // 送出之後連線斷了，或前面的代理等不及：刪除在伺服器上照樣跑完，等通道從清單消失。/ The connection dropped after
-        // the request went out, or a proxy in front gave up: the delete still runs to its end on the server, so wait for
-        // the tunnel to leave the list.
+        // 送出之後連線斷了，或前面的代理等不及：伺服器照樣做下去，等通道從清單消失。還在看裝置的話，它也可能停下來不刪：
+        // 不說「一定會刪」。/ The connection dropped after the request went out, or a proxy in front gave up: the server
+        // goes on all the same, so wait for the tunnel to leave the list. While it was still looking at the device it may
+        // also stop without deleting, so nothing says that it certainly deletes.
         Err(e) => {
-            ui::say(ui::Mark::Warn, &tr!("The connection was cut ({}); the delete goes on at Telepy. Waiting for {name} to leave the list…", format!("{e:#}").lines().next().unwrap_or_default()));
+            live.line = None;
+            let looking = *live.reached.locked() == Reached::Looking;
+            let why = format!("{e:#}").lines().next().unwrap_or_default().to_string();
+            ui::say(ui::Mark::Warn, &if looking { tr!("The connection was cut ({why}); Telepy goes on by itself. Waiting for {name} to leave the list…") } else { tr!("The connection was cut ({why}); the delete goes on at Telepy. Waiting for {name} to leave the list…") });
             match ui::wait(&tr!("Waiting for {name} to be gone"), || gone(&api, id)) {
                 Gone::Yes => {}
                 // `--revoke-apps` 撤掉的可能就是這次登入：走到那一步表示資料已經刪了。/ `--revoke-apps` may have
@@ -325,19 +527,18 @@ pub(crate) fn rm_cmd(mut api: Api, a: RmArgs) -> Result<i32> {
                     ui::say_out(ui::Mark::Ok, &tr!("This sign-in no longer works, which is what --revoke-apps does once {name} is deleted. Sign in again to see the list: telepy login {}", api.server));
                     return Ok(0);
                 }
+                Gone::No if looking => bail!(tr!("{name} is still listed after {} s: Telepy deletes nothing when its look at the device breaks off, and may have stopped there. Look at it in the Telepy web app, or try again: telepy rm {raw}", GONE_WAIT.as_secs())),
                 Gone::No => bail!(tr!("{name} is still listed after {} s: look at it in the Telepy web app (a delete may still be running there).", GONE_WAIT.as_secs())),
             }
             json!({ "deleted": true, "steps": [] })
         }
     };
+    live.finish(&report);
     if a.json {
         return print_json(&report).map(|_| 0);
     }
-    ui::say_out(ui::Mark::Ok, &tr!("Deleted {name}."));
-    for (step, state, reason) in step_lines(&report) {
-        let said = state_words(&state);
-        // 原因是伺服器的話。/ The reason is the server's words.
-        ui::say(step_mark(&state), &if reason.is_empty() { tr!("{step}: {said}") } else { tr!("{step}: {said} ({reason})") });
+    if report.at("service").at("came_back").as_bool() == Some(true) {
+        ui::hint(ts!("Something on the device still starts this tunnel. It can't get in any more; to end it, look there for a service, a crontab line or a container that runs it."));
     }
     let left = report.at("keys_left").as_i64().unwrap_or(0);
     if left > 0 {
@@ -431,6 +632,15 @@ mod tests {
         assert_eq!(unseen(&anyhow!("no route")), None);
     }
 
+    /// 還在看裝置時不說「一定會刪」：看不成的話伺服器會停下來。/ While the device is still being looked at nothing says that
+    /// the delete is certain: the server stops when the look breaks off.
+    #[test]
+    fn a_delete_is_certain_once_the_look_is_over() {
+        for (step, state, reason, certain) in [("service", "active", "", false), ("service", "failed", LOOK_FAILED, false), ("service", "warn", "not_found", true), ("service", "done", "", true), ("service", "skipped", "offline", true), ("keys", "active", "", true), ("telepy", "done", "", true)] {
+            assert_eq!(goes_on(&json!({ "step": step, "state": state, "reason": reason })), certain, "{step} {state} {reason}");
+        }
+    }
+
     /// 刪除前給人看的：每一行只在有東西時出現；裝置那一行照「連著 / 離線 / 不動裝置」說不同的話。
     /// What a person sees before a delete: a line only when it has something to say, and the device's line by whether
     /// it is connected, offline or left alone.
@@ -515,11 +725,18 @@ mod tests {
         let tunnels = [json!({ "id": 42, "host_friendly_name": "lab" }), json!({ "id": 7, "host_friendly_name": "42" })];
         assert!(two_readings(&tunnels, "42").is_some_and(|w| w.contains("which one is deleted")));
         assert!(two_readings(&tunnels, "lab").is_none() && two_readings(&tunnels, "7").is_none());
-        let report = json!({ "steps": [{ "step": "service", "state": "done" }, { "step": "keys", "state": "skipped", "reason": "offline" }, { "step": "watch", "state": "warn", "reason": "came back" }, { "step": "new-step", "state": "failed" }] });
+        let lines = |report: &Value| report.at("steps").as_array().into_iter().flatten().map(step_line).collect::<Vec<_>>();
+        let report = json!({ "steps": [{ "step": "service", "state": "done" }, { "step": "keys", "state": "skipped", "reason": "offline" }, { "step": "watch", "state": "failed", "reason": "came_back" }, { "step": "new-step", "state": "failed", "reason": "a later reason" }] });
         assert_eq!(
-            step_lines(&report),
-            [("device service", "done", ""), ("device keys", "skipped", "offline"), ("staying away", "warn", "came back"), ("new-step", "failed", "")].map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string()))
+            lines(&report),
+            [("device service", "done", ""), ("device keys", "skipped", "the device is offline"), ("staying away", "failed", "the device tried to connect again"), ("new-step", "failed", "a later reason")].map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string()))
         );
-        assert!(step_lines(&json!({})).is_empty());
+        // 同時做的兩步說在一起；倒數那一步說得出可以不等。/ Two steps taken at once are said together; the one that counts down says it can be left.
+        let say = |steps: &[&str], quiet: bool| doing("lab", &steps.iter().map(|s| s.to_string()).collect::<Vec<_>>(), quiet);
+        let on = |steps: &[&str]| say(steps, false);
+        assert_eq!(on(&["service", "keys"]), "Taking the service and the keys off lab");
+        assert_eq!(on(&["keys"]), "Taking the keys off lab");
+        assert_eq!(on(&["telepy"]), "Deleting lab");
+        assert!(on(&["watch"]).contains("Ctrl+C") && !say(&["watch"], true).contains("Ctrl+C"), "with --json leaving it means no report");
     }
 }

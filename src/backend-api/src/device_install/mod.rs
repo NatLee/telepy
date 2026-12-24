@@ -86,6 +86,12 @@ const TRY_AGAIN: &str = "; try again";
 
 /// 盤點並記下。全部帳號都失敗時只記錯誤（保留上次看到的）。/ Survey and record; when every account fails only the error is kept.
 pub async fn survey_and_record(state: &AppState, tunnel: &Tunnel) -> Result<Vec<AccountResult>, String> {
+    Ok(survey_and_record_keeping(state, tunnel).await?.0)
+}
+
+/// [`survey_and_record`]，連同它的登入（[`tunnel_service::survey_keeping`]）。/ [`survey_and_record`] with its logins
+/// ([`tunnel_service::survey_keeping`]).
+pub async fn survey_and_record_keeping(state: &AppState, tunnel: &Tunnel) -> Result<(Vec<AccountResult>, Vec<(String, crate::ssh::device::DeviceConn)>), String> {
     db::device_install::ensure(&state.db, tunnel.id).await.map_err(|e| format!("{e:#}"))?;
     let accounts = login_accounts(state, tunnel).await.map_err(|e| format!("{e:#}"))?;
     if accounts.is_empty() {
@@ -94,7 +100,7 @@ pub async fn survey_and_record(state: &AppState, tunnel: &Tunnel) -> Result<Vec<
     if !online(state, tunnel) {
         return Err("the device is offline".into());
     }
-    let results = tunnel_service::survey(state, tunnel, &accounts).await;
+    let (results, logins) = tunnel_service::survey_keeping(state, tunnel, &accounts).await;
     let ok = results.iter().any(|a| a.error.is_none() && a.platform.is_some());
     // 看到一半斷了的先說（再試一次可能就好），其他的錯誤再試也一樣。/ A look that broke off is said first (another try may
     // do); the other errors stay as they are however often it is tried.
@@ -103,7 +109,7 @@ pub async fn survey_and_record(state: &AppState, tunnel: &Tunnel) -> Result<Vec<
     let _ = db::device_install::record_survey(&state.db, tunnel.id, ok.then_some(json.as_str()), error.as_deref()).await;
     notify(state, tunnel, json!({})).await;
     match error {
-        None => Ok(results),
+        None => Ok((results, logins)),
         Some(e) => Err(e),
     }
 }

@@ -661,7 +661,7 @@ async fn sample_outputs() {
     // The production sync loop: a listed key gets installed on the device (so the key check before `forward` has nothing to warn about).
     tokio::spawn(telepy_server::device_keys::run(lab.app.state.clone()));
     let alice = lab.user("alice").await;
-    let opts = || MachineOpts { shell: true, stream_exec: true, allow_jump: true, ..Default::default() };
+    let opts = || MachineOpts { shell: true, allow_jump: true, ..Default::default() };
     let web_port = serve_web("NAS", true).await;
     // office-pi 的 80 上是 nginx（`ss` 的樣本這麼說）：`browse ports` 從裝置確認時由這台回應，不看這台電腦的 80 有沒有東西。
     // office-pi runs nginx on 80 (as its `ss` sample says): `browse ports` checks it from the device and this answers,
@@ -926,7 +926,7 @@ async fn sample_outputs_of_the_rest() {
     // 正式環境的同步迴圈（lab 沒有起）：金鑰放上清單之後才會裝到裝置上。/ The production sync loop (the lab doesn't run it): it installs a listed key on the device.
     tokio::spawn(telepy_server::device_keys::run(lab.app.state.clone()));
     let alice = lab.user("alice").await;
-    let opts = || MachineOpts { shell: true, stream_exec: true, allow_jump: true, ..Default::default() };
+    let opts = || MachineOpts { shell: true, allow_jump: true, ..Default::default() };
     // `ss` 的樣本說 80 上有 nginx，但這個測試的範例是「80 沒人回應」：連 80 一律連不上（port 0），不看這台電腦的 80。
     // The `ss` sample lists nginx on 80, but this test's examples show nothing answering there: 80 always goes to
     // port 0, which nothing can listen on, whatever this computer has on its own port 80.

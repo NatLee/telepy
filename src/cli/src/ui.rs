@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use telepy_carrier::Locked;
+
 use crate::color::{self, Stream};
 use crate::lang::noun::{self, Noun};
 use crate::{lang, table};
@@ -942,8 +944,22 @@ pub fn wait<T>(label: &str, work: impl FnOnce() -> T) -> T {
 /// 畫面上正在轉的那一行；丟掉就擦掉。/ The line that turns on screen; dropping it wipes it.
 pub struct Spinner {
     done: Arc<AtomicBool>,
+    said: Arc<std::sync::Mutex<Said>>,
     drawer: Option<std::thread::JoinHandle<()>>,
     _wiped: crate::signals::Wiping,
+}
+
+/// 那一行現在說什麼、倒數到什麼時候（有的話）。/ What the line says now, and what it counts down to, if anything.
+struct Said {
+    label: String,
+    until: Option<std::time::Instant>,
+}
+
+impl Spinner {
+    /// 換成說這個；`left` = 還有多久，會倒數。/ Say this instead; `left` = how long is left, counted down.
+    pub fn say(&self, label: &str, left: Option<Duration>) {
+        *self.said.locked() = Said { label: label.to_string(), until: left.and_then(|l| std::time::Instant::now().checked_add(l)) };
+    }
 }
 
 /// [`wait`] 那一行本身，給頭尾不在同一個函式裡的等待用。`after` = 多久之後才畫；`count` = 多久之後把等了幾秒也寫出來。
@@ -957,7 +973,8 @@ pub fn spin(label: &str, after: Duration, count: Option<Duration>) -> Option<Spi
     }
     let wiped = crate::signals::wiping(&SPINNING);
     let done = Arc::new(AtomicBool::new(false));
-    let (flag, label, colour) = (done.clone(), label.to_string(), color::enabled(Stream::Err));
+    let said = Arc::new(std::sync::Mutex::new(Said { label: label.to_string(), until: None }));
+    let (flag, saying, colour) = (done.clone(), said.clone(), color::enabled(Stream::Err));
     let drawer = std::thread::spawn(move || {
         let started = std::time::Instant::now();
         let mut frame = 0;
@@ -966,11 +983,15 @@ pub fn spin(label: &str, after: Duration, count: Option<Duration>) -> Option<Spi
             if !in_front() {
                 SPINNING.store(false, Ordering::SeqCst);
             } else if waited >= after {
+                let (label, tail) = {
+                    let said = saying.locked();
+                    (said.label.clone(), spin_tail(said.until, std::time::Instant::now(), waited, count))
+                };
                 let mut err = std::io::stderr().lock();
                 // 留最後一格、太長就切：這一行不能被終端機折成兩列（擦的時候只擦得到一列）。
                 // The last column stays free and a long label is cut: the terminal must not fold this line (only one row gets wiped).
                 let room = columns(Stream::Err).saturating_sub(3).max(1);
-                let line = format!("{} {}", color::paint(colour, color::CODE, frame_glyph(frame)), color::paint(colour, color::DIM, &spin_text(&label, count.filter(|&from| waited >= from).map(|_| waited.as_secs()), room)));
+                let line = format!("{} {}", color::paint(colour, color::CODE, frame_glyph(frame)), color::paint(colour, color::DIM, &spin_text(&label, tail.as_deref(), room)));
                 let _ = err.write_all(format!("\r\x1b[2K{}", moving(&line)).as_bytes());
                 let _ = err.flush();
                 SPINNING.store(true, Ordering::SeqCst);
@@ -984,14 +1005,25 @@ pub fn spin(label: &str, after: Duration, count: Option<Duration>) -> Option<Spi
             let _ = err.flush();
         }
     });
-    Some(Spinner { done, drawer: Some(drawer), _wiped: wiped })
+    Some(Spinner { done, said, drawer: Some(drawer), _wiped: wiped })
 }
 
-/// 轉圈那一行的字，最多 `room` 格；秒數放得下才寫（說明被切掉的時候，先留說明）。
-/// The spinner line's words, at most `room` cells; the seconds only where they fit (a label that has to be cut comes first).
-fn spin_text(label: &str, seconds: Option<u64>, room: usize) -> String {
+/// 轉圈那一行的秒數：有倒數就寫還剩多久，沒有就寫等了多久（等滿 `count` 之後）。純函式。
+/// The seconds on the spinner's line: what is left where it counts down, else how long the wait has been (once it is
+/// `count` old). Pure.
+fn spin_tail(until: Option<std::time::Instant>, now: std::time::Instant, waited: Duration, count: Option<Duration>) -> Option<String> {
+    let left = until.map(|u| u.saturating_duration_since(now).as_millis().div_ceil(1000)).filter(|s| *s > 0);
+    match left {
+        Some(s) => Some(tr!("{} left", tr!("{s} s"))),
+        None => count.filter(|&from| waited >= from).map(|_| tr!("{s} s", s = waited.as_secs())),
+    }
+}
+
+/// 轉圈那一行的字，最多 `room` 格；秒數（`tail`）放得下才寫（說明被切掉的時候，先留說明）。
+/// The spinner line's words, at most `room` cells; the seconds (`tail`) only where they fit (a label that has to be cut comes first).
+fn spin_text(label: &str, tail: Option<&str>, room: usize) -> String {
     let said = format!("{label}…");
-    let counted = seconds.map(|s| format!("{said} {}", tr!("{s} s")));
+    let counted = tail.map(|t| format!("{said} {t}"));
     counted.filter(|text| visible_width(text) <= room).unwrap_or_else(|| clip(&said, room))
 }
 
@@ -1245,16 +1277,24 @@ mod tests {
     fn the_seconds_of_a_wait_are_shown_where_they_fit() {
         for (seconds, room, want) in [
             (None, 40, "Putting it back…"),
-            (Some(4), 40, "Putting it back… 4 s"),
-            (Some(12), 21, "Putting it back… 12 s"),
+            (Some("4 s"), 40, "Putting it back… 4 s"),
+            (Some("12 s"), 21, "Putting it back… 12 s"),
             // 放不下就先不寫秒數；再窄才切說明。/ No room: the seconds go first, the label is cut only when it has to be.
-            (Some(12), 20, "Putting it back…"),
-            (Some(12), 8, "Putting…"),
+            (Some("12 s"), 20, "Putting it back…"),
+            (Some("12 s"), 8, "Putting…"),
         ] {
             assert_eq!(spin_text("Putting it back", seconds, room), want, "{seconds:?} {room}");
         }
+        // 倒數跟碼錶說法不同：一個是還剩多久。/ A countdown reads differently from a stopwatch: it is what is left.
+        let (now, second) = (std::time::Instant::now(), Duration::from_secs(1));
+        let tail = |until: Option<std::time::Instant>, count| spin_tail(until, now, 12 * second, count);
+        assert_eq!(tail(Some(now + 8 * second + second / 2), Some(second)).as_deref(), Some("9 s left"));
+        assert_eq!(tail(Some(now), None), None, "counted down to the end");
+        assert_eq!(tail(None, Some(10 * second)).as_deref(), Some("12 s"));
+        assert_eq!(tail(None, Some(15 * second)), None);
         let _said = lang::Speaking::now(lang::Lang::ZhTw);
-        assert_eq!(spin_text("正在停止", Some(4), 40), "正在停止… 4 秒");
+        assert_eq!(spin_text("正在停止", tail(None, Some(second)).as_deref(), 40), "正在停止… 12 秒");
+        assert_eq!(tail(Some(now + 3 * second), None).as_deref(), Some("剩 3 秒"));
     }
 
     #[test]
