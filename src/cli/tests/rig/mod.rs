@@ -501,7 +501,7 @@ impl Terminal {
         let all = self.text();
         let (said, mode) = all.split_once("\r\nleft: ").unwrap();
         for flag in ["echo", "icanon", "isig"] {
-            assert!(mode.split([' ', ';']).any(|w| w == flag), "the terminal was left without {flag}: {mode:?}");
+            assert!(mode.split([' ', ';']).any(|w| w == flag), "the terminal was left without {flag} ({status}): {all:?}");
         }
         (status.code().unwrap_or(-1), said.to_string())
     }

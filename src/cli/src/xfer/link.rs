@@ -258,11 +258,65 @@ pub struct Life {
 }
 
 impl Life {
+    /// 啟動它：自己一組，有終端機的話借給它（`front`）。記好之前都鎖著：這一刻來的訊號（[`Life::end`]）會等到有東西可以結束，
+    /// 不然 ssh 會被丟在那裡繼續問密碼，終端機停在不顯示打字的樣子。已經請它結束的就不啟動了（`None`）。
+    /// Start it: in a group of its own, lent the terminal (`front`) if there is one. Locked until that is written down: a signal that comes
+    /// at this moment ([`Life::end`]) waits until there is something to end, or ssh would be left behind asking for its password, on
+    /// a terminal that no longer shows what is typed. Once asked to end it is not started at all (`None`).
+    fn start(&self, mut ssh: Command, front: Option<Front>) -> std::io::Result<Option<tokio::process::Child>> {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            use std::os::unix::process::CommandExt;
+            let tty = front.as_ref().map(|f| f.tty.as_raw_fd());
+            // SAFETY: only calls that are allowed between fork and exec.
+            unsafe {
+                ssh.pre_exec(move || {
+                    libc::setpgid(0, 0);
+                    if let Some(tty) = tty {
+                        put_in_front(tty, libc::getpid());
+                    }
+                    Ok(())
+                });
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // 自己一組：Ctrl+C 不會到它那裡。/ A group of its own: Ctrl+C does not reach it.
+            ssh.creation_flags(windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP);
+        }
+        let (mut group, mut lent) = (self.group.locked(), self.front.locked());
+        if self.was_ended() {
+            return Ok(None);
+        }
+        *lent = front;
+        // `spawn` 之後那個 `Command` 就丟掉了，stderr 寫的那一頭只剩 ssh 拿著。/ The `Command` goes right after `spawn`, so only ssh holds the writing end of its stderr.
+        let child = match tokio::process::Command::from(ssh).kill_on_drop(true).spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                *lent = None;
+                return Err(e);
+            }
+        };
+        *group = child.id();
+        #[cfg(unix)]
+        if let Some(front) = lent.as_mut() {
+            front.lent = child.id().and_then(|id| i32::try_from(id).ok());
+        }
+        #[cfg(windows)]
+        if let Some(handle) = child.raw_handle() {
+            crate::cmd::tie_handle_to_us(handle);
+        }
+        Ok(Some(child))
+    }
+
     /// 請它結束：先好好說（在問密碼的話它會把回顯打開），終端機收回來。/ Ask it to end: politely (at a password prompt it turns the echo back on), and take the terminal back.
     pub fn end(&self) {
+        // 先記下：還沒啟動的不會再啟動（[`Life::start`]）。/ Noted first: one that is not started yet will not be ([`Life::start`]).
+        self.ended.store(true, Ordering::SeqCst);
         #[cfg(unix)]
         if let Some(group) = self.group.locked().take().and_then(|g| i32::try_from(g).ok()) {
-            self.ended.store(true, Ordering::SeqCst);
             // 被 Ctrl+Z 停住的要先叫醒，不然收不到。/ One stopped by Ctrl+Z has to go on to take the signal.
             // SAFETY: the group is the one we made for this ssh.
             unsafe {
@@ -446,48 +500,10 @@ pub async fn connect(mut ssh: Command, life: &Arc<Life>, flow: &Arc<Flow>) -> Re
     #[cfg(windows)]
     let ours = super::pipes::as_scp_does(&mut ssh).map_err(Ended::CannotRun)?;
     crate::cmd::dies_with_us(&mut ssh);
-    let front = Front::ours();
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsRawFd;
-        use std::os::unix::process::CommandExt;
-        let tty = front.as_ref().map(|f| f.tty.as_raw_fd());
-        // SAFETY: only calls that are allowed between fork and exec.
-        unsafe {
-            ssh.pre_exec(move || {
-                libc::setpgid(0, 0);
-                if let Some(tty) = tty {
-                    put_in_front(tty, libc::getpid());
-                }
-                Ok(())
-            });
-        }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // 自己一組：Ctrl+C 不會到它那裡。/ A group of its own: Ctrl+C does not reach it.
-        ssh.creation_flags(windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP);
-    }
-    *life.front.locked() = front;
-    // `spawn` 之後那個 `Command` 就丟掉了，stderr 寫的那一頭只剩 ssh 拿著。/ The `Command` goes right after `spawn`, so only ssh holds the writing end of its stderr.
-    let started = tokio::process::Command::from(ssh).kill_on_drop(true).spawn();
-    let mut child = match started {
-        Ok(child) => child,
-        Err(e) => {
-            life.back_in_front();
-            return Err(Ended::CannotRun(e));
-        }
+    let Some(mut child) = life.start(ssh, Front::ours()).map_err(Ended::CannotRun)? else {
+        // 程式就要結束了。/ The program is about to end.
+        return std::future::pending().await;
     };
-    *life.group.locked() = child.id();
-    #[cfg(unix)]
-    if let Some(front) = life.front.locked().as_mut() {
-        front.lent = child.id().and_then(|id| i32::try_from(id).ok());
-    }
-    #[cfg(windows)]
-    if let Some(handle) = child.raw_handle() {
-        crate::cmd::tie_handle_to_us(handle);
-    }
     #[cfg(windows)]
     let (to, from) = (tokio::fs::File::from_std(ours.to), tokio::fs::File::from_std(ours.from));
     #[cfg(not(windows))]
@@ -595,6 +611,40 @@ impl Link {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 正在啟動的那一刻被要求結束：等它啟動好就結束它，不會丟下它。已經要求過的就不再啟動。
+    /// Asked to end while it is being started: it is ended as soon as it runs, not left behind. Asked already, it is not started.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn one_being_started_is_ended_as_well() {
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
+        let mut slow = Command::new("sleep");
+        slow.arg("30");
+        // SAFETY: only a sleep between fork and exec.
+        unsafe {
+            slow.pre_exec(|| {
+                std::thread::sleep(Duration::from_millis(300));
+                Ok(())
+            });
+        }
+        let life = Arc::new(Life::default());
+        let asked = std::thread::spawn({
+            let life = life.clone();
+            move || {
+                let end = Instant::now() + Duration::from_secs(20);
+                while life.group.try_lock().is_ok() {
+                    assert!(Instant::now() < end, "it is started without a lock");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                life.end();
+            }
+        });
+        let mut child = life.start(slow, None).unwrap().unwrap();
+        asked.join().unwrap();
+        let ended = tokio::time::timeout(Duration::from_secs(20), child.wait()).await.unwrap().unwrap();
+        assert_eq!(ended.signal(), Some(libc::SIGTERM));
+        assert!(life.start(Command::new("sleep"), None).unwrap().is_none());
+    }
 
     /// 停下來之後：檔案內容不送了，其他的（刪暫存檔）照送；送到一半的封包還是要送完，不然後面的就讀錯位置。收拾好了，之後的又照送。
     /// Once stopping: no more file data, everything else (removing the temporary file) goes; a packet already begun is finished, or what follows would be read out of step. Put away, what comes later is sent again.
