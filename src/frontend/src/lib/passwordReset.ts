@@ -129,6 +129,9 @@ const CODE_KEYS: Record<string, TranslationKey> = {
     link_used: "password.setup.usedBody",
     self: "password.err.self",
     bad_expiry: "password.err.badExpiry",
+    // 被問「確認是你」、而人取消了：建帳號時順便加進群組，群組又分到要先確認的通道。
+    // Asked to confirm it's you, and cancelled: the new account joins a group a tunnel that asks first is shared with.
+    step_up_required: "stepUp.notConfirmed",
 };
 
 /** `password_managed_elsewhere` 的說明（單一登入 / SCIM，帶身分提供者名稱）。/ The managed-elsewhere note, naming the provider. */

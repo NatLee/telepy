@@ -20,6 +20,7 @@ export const stepUp: Record<keyof typeof source, string> = {
     "stepUp.turnedOn": "這條通道的 session 現在要先確認是你",
     "stepUp.turnedOff": "這條通道不再要求確認",
     "stepUp.enrollFirst": "請先在自己的帳號設定兩步驟登入（偏好設定 → 安全性），不然你自己也進不去這條通道。",
+    "stepUp.enrollFirstOff": "關掉也要先確認是你。請先在自己的帳號設定兩步驟登入（偏好設定 → 安全性）。",
     "stepUp.changeFailed": "無法變更設定",
     "stepUp.chip": "需先確認",
     "stepUp.chipHint": "開連線、或把存取權給別人之前，要先確認是你",

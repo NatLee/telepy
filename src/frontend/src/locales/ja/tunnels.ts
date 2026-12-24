@@ -47,7 +47,7 @@ export const tunnels: Record<keyof typeof source, string> = {
     "tunnels.deleteTitle": "トンネルを削除",
 
     "tunnels.leaveTitle": "トンネルから退出",
-    "tunnels.leaveMessage": "トンネル {name} から退出してもよろしいですか？オーナーが再度共有するまでアクセスできなくなります。",
+    "tunnels.leaveMessage": "トンネル {name} から退出しますか？あなた個別の共有は終わります。入っているグループがこのトンネルを使えるようにしている場合は、以後グループの設定になります。そうでなければ、もう一度共有されるまで使えません。",
     "tunnels.leave": "退出",
     "tunnels.portTitle": "Telepy サーバー上のこのトンネルのポート",
     "tunnels.endpointLive": "デバイスのパブリック IP {ip} · {time}に接続",

@@ -47,7 +47,7 @@ export const tunnels: Record<keyof typeof source, string> = {
     "tunnels.deleteTitle": "刪除通道",
 
     "tunnels.leaveTitle": "離開通道",
-    "tunnels.leaveMessage": "確定要離開通道 {name} 嗎？離開後將失去存取權，直到擁有者再次與你分享。",
+    "tunnels.leaveMessage": "要離開通道 {name} 嗎？你自己的分享會結束。如果你在的群組還給你這條通道，之後就照群組的；沒有的話就不能再用，直到有人再分享給你。",
     "tunnels.leave": "離開",
     "tunnels.portTitle": "這條通道在 Telepy 伺服器上的埠",
     "tunnels.endpointLive": "裝置外網 IP {ip} · {time}連上",

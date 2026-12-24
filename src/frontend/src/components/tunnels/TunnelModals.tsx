@@ -68,7 +68,8 @@ export function TunnelModals({ modals, tunnels, fetchData, onDeleted, handleLeav
                 isOpen={shareModal.isOpen}
                 onClose={() => setShareModal({ isOpen: false, tunnelId: null })}
                 tunnelId={shareModal.tunnelId}
-                readOnly={shareModal.tunnelId ? !tunnels.find(t => t.id === shareModal.tunnelId)?.is_owner : false}
+                // 擁有者和「管理」都能改；其他人只能看。/ The owner and ADMIN change it; anyone else only looks.
+                readOnly={shareModal.tunnelId ? !tunnels.find((x) => x.id === shareModal.tunnelId)?.can_share : false}
             />
 
             <RequestAccessDialog

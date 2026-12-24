@@ -20,6 +20,7 @@ export const stepUp: Record<keyof typeof source, string> = {
     "stepUp.turnedOn": "このトンネルのセッションは本人確認が必要になりました",
     "stepUp.turnedOff": "このトンネルは本人確認を求めなくなりました",
     "stepUp.enrollFirst": "まず自分のアカウントで 2 段階認証を設定してください（設定 → セキュリティ）。そうしないとあなた自身も開けなくなります。",
+    "stepUp.enrollFirstOff": "オフにするときも本人確認が必要です。まず自分のアカウントで 2 段階認証を設定してください（設定 → セキュリティ）。",
     "stepUp.changeFailed": "設定を変更できませんでした",
     "stepUp.chip": "要確認",
     "stepUp.chipHint": "セッションを開く前と、誰かのアクセスを増やす前に本人確認があります",

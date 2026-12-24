@@ -196,6 +196,7 @@ export const share: Record<keyof typeof source, string> = {
     "share.group.leave": "グループを抜ける",
     "share.group.leaveTitle": "{owner} さんのグループ「{name}」を抜けますか？",
     "share.group.leaveMessage": "このグループ経由だけで使えているトンネル（このトンネルを含む）はすべて使えなくなります。自分の共有はそのままです。{owner} さんはあとでまた追加できます。",
+    "share.group.leaveBothMessage": "まず、このグループ経由だけで使えているトンネルがすべて使えなくなり、続けて {tunnel} のあなた個別の共有が終わります。{owner} さんはあとでまたグループに追加できます。",
     "share.group.leftGroup": "「{name}」を抜けました",
     "share.group.leaveGroupFailed": "グループを抜けられませんでした",
     "share.group.through": "経由するグループ",

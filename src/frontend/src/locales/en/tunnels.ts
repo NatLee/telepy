@@ -46,7 +46,7 @@ export const tunnels = {
     "tunnels.deleteTitle": "Delete Tunnel",
 
     "tunnels.leaveTitle": "Leave Tunnel",
-    "tunnels.leaveMessage": "Are you sure you want to leave tunnel {name}? You will lose access to this tunnel until the owner shares it with you again.",
+    "tunnels.leaveMessage": "Leave tunnel {name}? Your own share of it ends. If a group you are in still gives you this tunnel, you go by the group from then on; otherwise you can't use it until someone shares it with you again.",
     "tunnels.leave": "Leave",
     "tunnels.portTitle": "This tunnel's port on the Telepy server",
     "tunnels.endpointLive": "Device public IP {ip} · connected {time}",

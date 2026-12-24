@@ -50,6 +50,7 @@ test("error codes map to the dictionary", () => {
     assert.equal(passwordErrorMessage(t, 400, { new_password: ["This field is required."] }, "f"), "This field is required.");
     assert.equal(passwordErrorMessage(t, 400, { code: "new_thing", error: "Server says" }, "f"), "Server says");
     assert.equal(passwordErrorMessage(t, 500, null, "fallback"), "fallback");
+    assert.equal(passwordErrorMessage(t, 403, { code: "step_up_required", error: "\"nas\" asks you to confirm" }, "f"), en["stepUp.notConfirmed"], "asked, and not confirmed");
     for (const code of ["link_invalid", "link_expired", "link_used", "self", "bad_expiry", "recent_sign_in_required"]) {
         assert.notEqual(passwordErrorMessage(t, 400, { code, error: "server" }, "f"), "server", code);
     }

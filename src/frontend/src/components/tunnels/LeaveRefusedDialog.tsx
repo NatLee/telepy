@@ -30,7 +30,7 @@ export function LeaveRefusedDialog({ refused, onClose, onLeftGroup }: { refused:
                     <Button type="button" variant="outline" onClick={onClose}>
                         {t("common.close")}
                     </Button>
-                    {owner !== null && groupId !== null && <LeaveGroupButton size="default" groupId={groupId} name={group} owner={owner} onLeft={onLeftGroup} />}
+                    {owner !== null && groupId !== null && <LeaveGroupButton size="default" groupId={groupId} name={group} owner={owner} thenLeave={name} onLeft={onLeftGroup} />}
                 </>
             }
         >

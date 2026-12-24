@@ -61,6 +61,17 @@ export function parseFallback(raw: unknown): Fallback | null {
     };
 }
 
+/**
+ * 取消一個人的分享時送的參數：留下哪些通道 token，和「知道照群組的會更多」。後者只有確認窗真的那樣說過才送；打開之後才變成
+ * 那樣的話，伺服器會再問一次。
+ * What goes with stopping someone's share: which tunnel tokens stay, and "I know the group gives more". The latter only when
+ * the dialog said so; had it become so while the dialog was open, the server asks again.
+ */
+export function unshareQuery(keep: number[], fallback: Fallback | null): string {
+    const said = [keep.length > 0 && `keep_machine_tokens=${keep.join(",")}`, fallback?.more && "back_to_group=true"].filter(Boolean);
+    return said.length > 0 ? `?${said.join("&")}` : "";
+}
+
 /** 改照群組之後馬上還是「管理」：對方建的通道 token 不會失效。/ Still ADMIN the moment the group takes over: the tunnel tokens they made keep working. */
 export function keepsManaging(fallback: Fallback | null): boolean {
     return fallback !== null && fallback.permission === "admin" && fallback.from === null;
@@ -80,6 +91,12 @@ export function accessText(held: Held, t: Translate): string {
     const permission = t(LABEL[held.permission]);
     if (held.everyAccount) return t("share.access.every", { permission });
     return held.accounts.length === 0 ? t("share.access.noLogin", { permission }) : t("share.access.accounts", { permission, accounts: held.accounts.join(", ") });
+}
+
+/** 自己的分享到期之後照哪個群組、有什麼，寫在期限下面的那一行。/ The line under an end: which group they go by after it, and what they have. */
+export function afterEndText(after: Fallback, t: Translate, locale: string): string {
+    const text = t("share.backToGroup.afterEnd", { group: after.group, access: accessText(after, t) });
+    return after.from === null ? text : `${text} · ${t("share.backToGroup.from", { when: momentText(after.from, locale) })}`;
 }
 
 /** 之後的某一刻：「12月31日 18:30」，不是今年才寫年份。/ A moment to come: "Dec 31, 6:30 PM", with the year only when it is not this one. */

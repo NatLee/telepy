@@ -19,6 +19,7 @@ export const stepUp = {
     "stepUp.turnedOn": "Sessions on this tunnel now ask to confirm it's you",
     "stepUp.turnedOff": "This tunnel no longer asks for a confirmation",
     "stepUp.enrollFirst": "Set up two-step sign-in on your own account first (Preferences → Security), or you couldn't open this tunnel either.",
+    "stepUp.enrollFirstOff": "Turning this off asks you to confirm it's you as well. Set up two-step sign-in on your own account first (Preferences → Security).",
     "stepUp.changeFailed": "Couldn't change the setting",
     "stepUp.chip": "Confirm first",
     "stepUp.chipHint": "Opening a session, or giving someone more access, asks you to confirm it's you",

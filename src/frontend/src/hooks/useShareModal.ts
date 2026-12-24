@@ -5,7 +5,7 @@ import { NOTIFICATION_ACTIONS } from "@/lib/notificationActions";
 import { useToast } from "@/components/ui/Toast";
 import { ReverseServerUsername } from "@/types/tunnel";
 import { useI18n } from "@/lib/i18n";
-import { parseFallback, type Fallback, type Held } from "@/lib/fallback";
+import { parseFallback, unshareQuery, type Fallback, type Held } from "@/lib/fallback";
 import { shareExpiryValue, type ShareExpiryPreset } from "@/lib/shareExpiry";
 import type { MachineTokenRef } from "@/components/tunnels/KeepMachineTokens";
 
@@ -170,9 +170,7 @@ export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd =
         const asked = unshareConfirm;
         if (!asked || !tunnelId) return;
         try {
-            // 確認窗說過會改照群組的，才跟伺服器說「知道」。/ The server is told "I know" only when the dialog said a group takes over.
-            const query = [asked.keep.length > 0 && `keep_machine_tokens=${asked.keep.join(",")}`, asked.fallback && "back_to_group=true"].filter(Boolean).join("&");
-            const res = await apiFetch(`/tunnels/unshare/${tunnelId}/${asked.userId}${query && `?${query}`}`, {
+            const res = await apiFetch(`/tunnels/unshare/${tunnelId}/${asked.userId}${unshareQuery(asked.keep, asked.fallback)}`, {
                 method: "DELETE",
             });
             const data = (await readJson(res)) as { still_via_groups?: string[]; code?: string; now?: unknown } | null;

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { accessText, heldByRow, keepsManaging, momentText, parseFallback, type Held } from "./fallback.ts";
+import { accessText, afterEndText, heldByRow, keepsManaging, momentText, parseFallback, unshareQuery, type Held } from "./fallback.ts";
 import { en, type TranslationKey } from "../locales/en.ts";
 import { ja } from "../locales/ja.ts";
 import { zhTW } from "../locales/zh-TW.ts";
@@ -31,6 +31,30 @@ test("what a group would give is read from the server's answer; anything unreada
 test("someone keeps managing the tunnel only when the group gives ADMIN right away", () => {
     const gives = (permission_type: string, from: string | null) => parseFallback({ group: "ops", permission_type, from });
     assert.deepEqual([gives("admin", null), gives("admin", "2026-12-31T15:59:00Z"), gives("edit", null), null].map(keepsManaging), [true, false, false, false]);
+});
+
+test("the server hears \"back to the group\" only when the dialog said the group gives more", () => {
+    const gives = (more: boolean) => parseFallback({ group: "ops", permission_type: "view", more });
+    const cases: [number[], ReturnType<typeof gives>, string][] = [
+        [[], null, ""],
+        [[3, 5], null, "?keep_machine_tokens=3,5"],
+        [[], gives(false), ""],
+        [[], gives(true), "?back_to_group=true"],
+        [[3], gives(false), "?keep_machine_tokens=3"],
+        [[3], gives(true), "?keep_machine_tokens=3&back_to_group=true"],
+    ];
+    for (const [keep, fallback, query] of cases) assert.equal(unshareQuery(keep, fallback), query);
+});
+
+test("what comes after an end: which group, what it gives, and from when if not at once", () => {
+    const gives = (from: string | null) => parseFallback({ group: "ops", permission_type: "view", accounts: ["pi"], from })!;
+    const later = new Date(2099, 11, 31, 18, 30).toISOString();
+    assert.deepEqual(
+        [en, zhTW, ja].map((all) => afterEndText(gives(null), words(all), "en")),
+        ["Then through ops: View, accounts pi", "之後照群組 ops：檢視，帳號 pi", "その後はグループ ops：閲覧、アカウント pi"],
+    );
+    const text = afterEndText(gives(later), words(en), "en");
+    assert.ok(text.startsWith("Then through ops: View, accounts pi") && text.includes(`From ${momentText(later, "en")}`), text);
 });
 
 test("a row of the shared list holds its permission and accounts, and ADMIN holds every account", () => {
