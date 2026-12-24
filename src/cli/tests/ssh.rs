@@ -5,7 +5,6 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -13,7 +12,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 mod rig;
-use rig::{around, shown, strip, window, Terminal};
+use rig::{around, script, shown, strip, window, Terminal};
 
 /// 一把真的公鑰（`ssh-keygen -lf` 說的指紋是 [`FINGERPRINT`]）。/ A real public key ([`FINGERPRINT`] is what `ssh-keygen -lf` says of it).
 const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIP9okCJLGxc8/j1w3aE8G8wpr4HPc58yJqSSkyHATPgP alice@laptop\n";
@@ -177,9 +176,7 @@ impl Laptop {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir(home.path().join("bin")).unwrap();
         for tool in ["ssh", "scp", "sftp", "rsync"] {
-            let at = home.path().join("bin").join(tool);
-            std::fs::write(&at, TOOL).unwrap();
-            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+            script(&home.path().join("bin").join(tool), TOOL);
         }
         for (key, public) in [("key", KEY), ("other", OTHER_KEY)] {
             std::fs::write(home.path().join(key), "private\n").unwrap();

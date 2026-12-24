@@ -418,15 +418,15 @@ fn sources_that_change_meanwhile() {
     rig.nothing_left();
 }
 
+/// 代替系統的 `scp`：記下參數，再做 `then`。/ In place of the system's `scp`: notes its arguments, then does `then`.
+fn stand_in(rig: &Rig, then: &str) {
+    script(&rig.at("bin/scp"), &format!("#!/bin/sh\necho \"scp $*\" >> \"$RIG/log\"\n{then}\n"));
+}
+
 /// 不是給人看的、或 telepy 自己做不來的，照舊交給系統的 `scp`，參數一字不差；裝置沒有 SFTP 時說一聲，再請它用舊協定傳。
 /// What nobody watches, or telepy can't do by itself, goes to the system's `scp` as before, its arguments to the letter; for a device without SFTP that is said, and `scp`'s older protocol copies.
 #[test]
 fn everything_else_is_still_the_systems_scp() {
-    let stand_in = |rig: &Rig, then: &str| {
-        let scp = rig.at("bin/scp");
-        std::fs::write(&scp, format!("#!/bin/sh\necho \"scp $*\" >> \"$RIG/log\"\n{then}\n")).unwrap();
-        mode(&scp, 0o755);
-    };
     for (args, want) in [
         (vec!["--plain", "a", "box:"], "scp -F CONF a box-pi:"),
         (vec!["--ssh-opt=-p", "a", "box:~/x y"], "scp -F CONF -p a box-pi:~/x y"),
@@ -474,9 +474,7 @@ fn a_terminal_that_cannot_show_it_gets_the_systems_scp() {
         ([("TERM", "xterm")], "< /dev/null > out 2>&1"),
     ] {
         let rig = set_up();
-        let scp = rig.at("bin/scp");
-        std::fs::write(&scp, "#!/bin/sh\necho \"scp $*\" >> \"$RIG/log\"\n").unwrap();
-        mode(&scp, 0o755);
+        stand_in(&rig, "");
         std::fs::write(rig.at("here/a"), "a").unwrap();
         let (code, said) = rig.telepy_on(&["a", "box:"], &more, to, window(100, 24)).end();
         assert_eq!((code, unwiped(&said).trim()), (0, ""), "{more:?} {to}");

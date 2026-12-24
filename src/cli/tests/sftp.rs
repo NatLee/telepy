@@ -912,9 +912,7 @@ fn everything_else_is_still_the_systems_sftp() {
         (vec!["box"], ("TERM", "xterm"), "2> out", ""),
     ] {
         let rig = set_up();
-        let sftp = rig.at("bin/sftp");
-        std::fs::write(&sftp, "#!/bin/sh\necho \"sftp $*\" >> \"$RIG/log\"\nexit 7\n").unwrap();
-        mode(&sftp, 0o755);
+        script(&rig.at("bin/sftp"), "#!/bin/sh\necho \"sftp $*\" >> \"$RIG/log\"\nexit 7\n");
         let (code, said) = rig.telepy_on(&args, &[more], to, window(100, 24)).end();
         let conf = std::fs::read_dir(rig.at("home/ssh")).unwrap().flatten().find(|e| e.file_name().to_string_lossy().ends_with(".conf")).unwrap().path();
         assert_eq!((code, rig.log().trim(), unwiped(&said).trim()), (7, format!("sftp -F {}{extra} box-pi", conf.display()).as_str(), ""), "{args:?} {more:?} {to}");
@@ -925,8 +923,7 @@ fn everything_else_is_still_the_systems_sftp() {
     let mut c = Command::new("/bin/sh");
     rig.env(&mut c);
     let sftp = Command::new("/bin/sh").args(["-c", "command -v sftp"]).output().unwrap();
-    std::fs::write(rig.at("bin/sftp"), format!("#!/bin/sh\nshift 2\nexec {} -F /dev/null -S \"$RIG/bin/ssh\" \"$@\"\n", String::from_utf8_lossy(&sftp.stdout).trim())).unwrap();
-    mode(&rig.at("bin/sftp"), 0o755);
+    script(&rig.at("bin/sftp"), &format!("#!/bin/sh\nshift 2\nexec {} -F /dev/null -S \"$RIG/bin/ssh\" \"$@\"\n", String::from_utf8_lossy(&sftp.stdout).trim()));
     c.args(["-c", "printf 'get a b\\n' | exec \"$@\"", "sh", env!("CARGO_BIN_EXE_telepy"), "sftp", "--no-check", "box"]).stdin(Stdio::null());
     let out = c.output().unwrap();
     assert!(out.status.success() && rig.read("here/b") == "a", "{out:?}");

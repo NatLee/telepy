@@ -42,8 +42,7 @@ exit($ENV{CODE} || 0);
 
 fn scripted(says: &str) -> Rig {
     let rig = Rig::of("rsync");
-    std::fs::write(rig.at("bin/rsync"), SCRIPTED).unwrap();
-    mode(&rig.at("bin/rsync"), 0o755);
+    script(&rig.at("bin/rsync"), SCRIPTED);
     std::fs::write(rig.at("says"), says).unwrap();
     rig
 }

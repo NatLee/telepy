@@ -211,9 +211,7 @@ impl Rig {
         for d in ["here", "dev", "bin", "home"] {
             std::fs::create_dir(dir.path().join(d)).unwrap();
         }
-        let ssh = dir.path().join("bin/ssh");
-        std::fs::write(&ssh, SSH.replace("SFTP", sftp_server())).unwrap();
-        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script(&dir.path().join("bin/ssh"), &SSH.replace("SFTP", sftp_server()));
         Rig { dir, tool }
     }
 
@@ -729,4 +727,12 @@ pub fn untimed(said: &str) -> String {
 
 pub fn mode(path: &Path, mode: u32) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// 寫一支可以執行的腳本。由別的程式寫：自己開著它寫的時候，別的執行緒剛好 fork 出去的也開著它，Linux 就不肯執行（「Text file busy」）。
+/// Write a script that can be run. Another program writes it: while we have it open ourselves, whatever another thread forks right then has it open too, and Linux refuses to run it ("Text file busy").
+pub fn script(path: &Path, text: &str) {
+    let mut writes = Command::new("/bin/sh").args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(path).stdin(Stdio::piped()).spawn().unwrap();
+    writes.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+    assert!(writes.wait().unwrap().success());
 }
