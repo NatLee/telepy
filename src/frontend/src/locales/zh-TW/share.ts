@@ -196,7 +196,7 @@ export const share: Record<keyof typeof source, string> = {
     "share.group.leave": "退出群組",
     "share.group.leaveTitle": "要退出 {owner} 的群組「{name}」嗎？",
     "share.group.leaveMessage": "只經由這個群組拿到的通道（包括這一條）都會收回，你自己的分享不受影響。{owner} 之後還是可以再把你加回去。",
-    "share.group.leaveBothMessage": "先收回只經由這個群組拿到的通道，接著結束你自己在 {tunnel} 的分享。{owner} 之後還是可以再把你加回群組。",
+    "share.group.leaveBothMessage": "只經由這個群組拿到的通道會先收回，接著你自己在 {tunnel} 的分享也會結束。{owner} 之後還是可以再把你加回群組。",
     "share.group.leftGroup": "已退出「{name}」",
     "share.group.leaveGroupFailed": "無法退出群組",
     "share.group.through": "經由群組",

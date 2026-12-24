@@ -195,7 +195,7 @@ export const share = {
     "share.group.leave": "Leave the group",
     "share.group.leaveTitle": "Leave {owner}'s group {name}?",
     "share.group.leaveMessage": "Every tunnel you have only through this group goes, this one included. Shares of your own stay. {owner} can add you again later.",
-    "share.group.leaveBothMessage": "First every tunnel you have only through this group goes, then your own share of {tunnel} ends. {owner} can add you to the group again later.",
+    "share.group.leaveBothMessage": "You first lose every tunnel you have only through this group, then your own share of {tunnel} ends. {owner} can add you to the group again later.",
     "share.group.leftGroup": "Left {name}",
     "share.group.leaveGroupFailed": "Couldn't leave the group",
     "share.group.through": "Through the group",

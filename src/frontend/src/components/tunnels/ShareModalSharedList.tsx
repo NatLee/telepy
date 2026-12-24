@@ -258,6 +258,9 @@ export function ShareModalSharedList({
                                         <X />
                                     </Button>
                                 )}
+                                {/* 沒有按鈕的列（自己那一列）留著一樣的位置，各列才對得齊；手機上控制項會換行，就不留。
+                                    A row without a button (your own) keeps its place, so the rows line up; not on a phone, where the controls wrap. */}
+                                {!readOnly && !can.makeOwn && !can.stop && <span className="hidden size-8 sm:block" aria-hidden="true" />}
                             </div>
                         </li>
                     );
