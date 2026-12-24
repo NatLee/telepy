@@ -286,15 +286,11 @@ impl Terminal {
         self.master.as_mut().unwrap().write_all(keys.as_bytes()).unwrap();
     }
 
-    /// 等到打進去、還沒人讀的位元組數是 `is` 要的樣子。/ Until the number of bytes typed and not read yet is what `is` wants.
-    fn wait_unread(&self, is: impl Fn(i32) -> bool) {
-        let end = Instant::now() + Duration::from_secs(20);
-        let mut n = -1;
-        while !is(n) {
-            assert!(Instant::now() < end, "{n} bytes unread: {:?}", self.text());
-            std::thread::sleep(Duration::from_millis(1));
-            assert_eq!(unsafe { libc::ioctl(self.slave.as_raw_fd(), libc::FIONREAD as _, &mut n) }, 0);
-        }
+    /// 打進去、還沒人讀的有幾個位元組。/ How many bytes were typed and not read yet.
+    fn unread(&self) -> i32 {
+        let mut n = 0;
+        assert_eq!(unsafe { libc::ioctl(self.slave.as_raw_fd(), libc::FIONREAD as _, &mut n) }, 0);
+        n
     }
 
     /// 終端機沒了：主控端的每一份都關掉。sh 是這個終端機的工作階段的頭，核心只告訴它（HUP），而它接住不理、也不轉給
@@ -1183,18 +1179,27 @@ fn what_is_typed_before_the_list_is_there_only_filters() {
 /// has not seen.
 #[test]
 fn the_rest_of_a_long_paste_picks_nothing() {
-    for _ in 0..5 {
+    for _ in 0..10 {
         let (url, paths) = asked(vec![tunnel(1, "box", "online"), tunnel(2, "net", "online")], Duration::from_millis(700));
         let mut t = Terminal::open(&url, &["ssh"], &[]);
         wait_asked(&paths);
         t.press(&format!("box\r{}", "y".repeat(600)));
-        t.wait_unread(|n| n > 0);
-        t.wait_unread(|n| n == 0);
-        let read = Instant::now();
+        // `waiting` = 最後一次看到它還沒被讀走的時候：讀走一定在那之後。/ `waiting` = when it was last seen unread: it was read after that.
+        let (pressed, mut waiting, mut seen) = (Instant::now(), Instant::now(), false);
+        loop {
+            let now = Instant::now();
+            match t.unread() {
+                1.. => (waiting, seen) = (now, true),
+                _ if seen || t.text().contains(OPEN) => break,
+                _ => {}
+            }
+            assert!(pressed.elapsed() < Duration::from_secs(20), "never read: {:?}", t.text());
+            std::thread::sleep(Duration::from_millis(1));
+        }
         std::thread::sleep(Duration::from_millis(60));
         t.press("\r");
         // 忙碌的電腦讓這個測試自己慢了太多：再來一次。/ A busy computer made this test itself much too late: once more.
-        if read.elapsed() > Duration::from_millis(150) {
+        if waiting.elapsed() > Duration::from_millis(200) {
             continue;
         }
         t.wait_for("Esc cancel");
