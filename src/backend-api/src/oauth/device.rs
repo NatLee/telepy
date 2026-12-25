@@ -34,6 +34,13 @@ use crate::util::TimeMath;
 pub const GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";
 /// 人輸入代碼的網頁（前端）。/ The web page where the person types the code (frontend).
 pub const PAGE: &str = "/oauth/device";
+/// 用代碼登入拿不到的 scope（擁有者 2026-12-25）：代碼可能是別人傳來騙你核准的，核准頁也不知道那是哪一台電腦；分享出去的，
+/// 撤銷這個登入之後還在別人手上。瀏覽器登入與 API token 照舊可以。
+/// The scope a sign-in with a code can't get (owner, 2026-12-25): the code may be one somebody sent you to approve, the
+/// page can't tell which computer it is for, and what was shared stays shared after the sign-in is revoked. The browser
+/// sign-in and API tokens still can.
+pub const WITHHELD_SCOPE: &str = crate::auth::api_tokens::SHARE;
+
 /// 一個請求活多久（從開始算，絕對期限）。/ How long a request lives, from its start (absolute).
 pub const LIFETIME: Duration = Duration::from_secs(600);
 /// CLI 至少隔多久輪詢一次。/ The least time between two polls.

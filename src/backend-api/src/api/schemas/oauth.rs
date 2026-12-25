@@ -12,6 +12,8 @@ pub struct OAuthErrorBody {
     pub error: String,
     pub error_description: Option<String>,
     pub redirect_to: Option<String>,
+    /// The scope a sign-in with a code can't get (`invalid_scope` from `/api/oauth/device_authorization`)
+    pub scope: Option<String>,
 }
 
 #[derive(ToSchema)]

@@ -82,14 +82,18 @@ async fn who_may_share_over_rest() {
     let r = s.lab.app.post(&format!("/api/reverse/server/{}/machine-tokens", s.nas), Some(&s.alice.token), json!({ "name": "box", "scopes": ["tunnels:read"], "account": "pi", "expires_at": "never" })).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
     let machine = r.json["secret"].as_str().unwrap().to_string();
+    // 用代碼登入的現在要不到分享；之前核准過、還帶著它的，也不能用。/ A sign-in with a code can't ask for sharing now; one approved earlier that still carries it can't use it.
+    let with_a_code = s.signed_in("telepy CLI (server-7)", LOOPBACK).await;
+    let marked = sqlx::query("UPDATE telepy_oauth_client SET device = 1, redirect_uris = '[]' WHERE client_name = 'telepy CLI (server-7)'").execute(&s.lab.app.state.db.write).await.unwrap();
+    assert_eq!(marked.rows_affected(), 1);
     let cases = [
         ("a token that manages tunnels", s.token(&["tunnels:read", "tunnels:manage"], None).await, Err("token_scope")),
         ("a tunnel token", machine, Err("token_scope")),
         ("another app", s.signed_in("notes", "https://notes.example/cb").await, Err("token_route")),
         ("an app that calls itself the CLI", s.signed_in("telepy command line", LOOPBACK).await, Err("token_route")),
         ("a token that shares", s.token(&["tunnels:share"], None).await, Ok("alice via API token \"ci\" shared \"nas\" with bob: view, no accounts, no end")),
-        ("telepy login", s.signed_in("telepy CLI (natlee-mbp)", LOOPBACK).await, Ok("alice via telepy CLI (natlee-mbp, sign-in 3) shared \"nas\" with bob: view, no accounts, no end")),
-        ("telepy login with a code", crate::oauth_api::code_sign_in(&s.lab.app, &s.alice.token, "server-7", &["tunnels:share"]).await, Ok("alice via telepy CLI (server-7, name not verified, sign-in 4) shared \"nas\" with bob: view, no accounts, no end")),
+        ("telepy login", s.signed_in("telepy CLI (natlee-mbp)", LOOPBACK).await, Ok("alice via telepy CLI (natlee-mbp, sign-in 4) shared \"nas\" with bob: view, no accounts, no end")),
+        ("telepy login with a code", with_a_code, Err("token_scope")),
     ];
     for (what, secret, want) in cases {
         let r = s.send(&secret, None, s.view(s.nas, &s.bob)).await;
