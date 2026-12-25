@@ -120,13 +120,122 @@ pub fn old_home_files(old: &std::path::Path) -> Vec<String> {
     out
 }
 
+/// `sudo telepy …` 讀寫的是用 sudo 的那個人的設定資料夾時（macOS 的 sudo 不換 HOME；Linux 上是 `sudo -E`、
+/// `TELEPY_CONFIG_DIR`），在裡面建的檔案與資料夾要交還給他（[`hand_back`]）：不然留下的是 root 的，那個人自己之後讀不到、
+/// 也改不了，換新過的登入就這樣不見（「存著的登入不見了」）。回那個人（uid、gid）：這個位置上面最近存在的那一層資料夾
+/// 是他的、而執行的不是他，才有。**只交還給用 sudo 的那個人**（`SUDO_UID`）：root 用到別人的資料夾時（服務的設定指到
+/// 別的帳號底下、資料夾是別人先建好的）照舊是 root 的，不然資料夾的主人就能讓 root 把檔案（連 root 的登入）交給他。
+/// When `sudo telepy …` reads and writes the settings folder of the person who ran sudo (macOS's sudo keeps HOME; on
+/// Linux it is `sudo -E` or `TELEPY_CONFIG_DIR`), the files and folders made in it are handed back to them
+/// ([`hand_back`]): otherwise root's files stay behind, which the person can neither read nor change afterwards, and a
+/// renewed sign-in is gone that way ("the stored sign-in is gone"). Returns that person (uid, gid): only when the
+/// nearest folder above this place that exists is theirs and they are not who runs this. **Handed back to the person
+/// who ran sudo only** (`SUDO_UID`): where root uses anybody else's folder (a service's settings under another
+/// account, a folder somebody made beforehand) what it makes stays root's, or the folder's owner could have root hand
+/// files, root's sign-in among them, over to them.
+pub(crate) fn sudoer_owning(place: &std::path::Path) -> Option<(u32, u32)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // 相對路徑走到最上面是空的那一層：就是現在這個資料夾。/ A relative path ends in an empty one at the top: that is the current folder.
+        let mut above = place.ancestors().skip(1).map(|dir| if dir.as_os_str().is_empty() { std::path::Path::new(".") } else { dir });
+        let there = above.find_map(|dir| std::fs::metadata(dir).ok())?;
+        let sudoer = std::env::var("SUDO_UID").ok().and_then(|uid| uid.parse().ok());
+        // SAFETY: geteuid 沒有參數、不會失敗。/ geteuid takes nothing and cannot fail.
+        the_sudoer(there.uid(), there.gid(), unsafe { libc::geteuid() }, sudoer)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = place;
+        None
+    }
+}
+
+/// 資料夾的主人（`uid`、`gid`）是不是用 sudo 的那個人，而執行的（`me`）是 root。純函式。/ Whether the folder's owner
+/// (`uid`, `gid`) is the person who ran sudo, and whoever runs this (`me`) is root. Pure.
+#[cfg(unix)]
+fn the_sudoer(uid: u32, gid: u32, me: u32, sudoer: Option<u32>) -> Option<(u32, u32)> {
+    (me == 0 && uid != me && sudoer == Some(uid)).then_some((uid, gid))
+}
+
+/// 把剛建的檔案交還（[`sudoer_owning`] 的答案；None = 什麼都不做）。交的是這個開著的檔本身，不再經過它的名字：名字在
+/// 建好之後被換成別的東西（一個連結、另一個檔的硬連結），動到的也不會是那個東西。做不到就跟以前一樣。
+/// Hand back a file that was just made (the answer of [`sudoer_owning`]; None = nothing to do). It is this open file
+/// that changes hands, not whatever its name leads to: a name swapped after the file was made, for a link or for a
+/// hard link to another file, never has that other thing handed over. Where it can't be done things are as before.
+pub(crate) fn hand_back(made: &File, owner: Option<(u32, u32)>) {
+    #[cfg(unix)]
+    if let Some((uid, gid)) = owner {
+        let _ = std::os::unix::fs::fchown(made, Some(uid), Some(gid));
+    }
+    #[cfg(not(unix))]
+    let _ = (made, owner);
+}
+
+/// 建資料夾（連上面還不在的幾層）；建在用 sudo 的那個人的資料夾底下的，交還給他：打開它（不是資料夾、或是個連結就
+/// 打不開），是執行的這個人的（剛建的；別人搶先建在那裡的不是）才交，交的是打開的那一個。建到一半失敗，建好的那幾層
+/// 照樣交還。
+/// Make a folder (and those above it that are not there yet); what is made under a folder of the person who ran sudo
+/// is handed back to them: it is opened (which fails for anything that is no folder, and for a link), handed over only
+/// when it is whoever's runs this (just made; one that somebody else put there first is not), and what was opened is
+/// what changes hands. When the making fails half-way, the levels that were made are handed back all the same.
+pub(crate) fn make_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    let new: Vec<&std::path::Path> = dir.ancestors().take_while(|d| !d.as_os_str().is_empty() && !d.exists()).collect();
+    let owner = new.last().and_then(|top| sudoer_owning(top));
+    let made = std::fs::create_dir_all(dir);
+    #[cfg(unix)]
+    if owner.is_some() {
+        for level in &new {
+            let mut open = OpenOptions::new();
+            std::os::unix::fs::OpenOptionsExt::custom_flags(open.read(true), libc::O_DIRECTORY | libc::O_NOFOLLOW);
+            if let Ok(level) = open.open(level) {
+                // SAFETY: geteuid 沒有參數、不會失敗。/ geteuid takes nothing and cannot fail.
+                if level.metadata().is_ok_and(|made| std::os::unix::fs::MetadataExt::uid(&made) == unsafe { libc::geteuid() }) {
+                    hand_back(&level, owner);
+                }
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (&new, owner);
+    made
+}
+
+/// 直接寫進這個檔，不換成新的：連結照舊寫進它指的檔，原本在的檔還是原本主人的、權限也照舊。這個名字底下本來什麼都
+/// 沒有時才是新建的，那一個在 `sudo telepy …` 時交還給用 sudo 的人（[`hand_back`]）。給不必一次換上整份的檔（偏好設定、
+/// 更新檢查的紀錄）；登入用 [`write_private`]。
+/// Write into this file in place, not a new one moved in: a link is written through as before, and a file that was
+/// there keeps its owner and its permissions. Only when nothing was there under this name is a new one made, and that
+/// one is handed back to the person who ran sudo under `sudo telepy …` ([`hand_back`]). For files that need not be
+/// replaced as a whole (the settings, the update check's note); the sign-in uses [`write_private`].
+pub(crate) fn write_in_place(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        make_dir(dir)?;
+    }
+    match OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(mut file) => {
+            hand_back(&file, sudoer_owning(path));
+            file.write_all(data)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => std::fs::write(path, data),
+        Err(e) => Err(e),
+    }
+}
+
 pub(crate) fn write_private(path: &std::path::Path, data: &str) -> Result<()> {
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).with_context(|| tr!("create {}", dir.display()))?;
+        make_dir(dir).with_context(|| tr!("create {}", dir.display()))?;
     }
+    let owner = sudoer_owning(path);
     // 暫存檔每次一個新名字：兩個 telepy 同時寫，才不會寫進同一個。/ A new name every time: two telepys writing at once must not write into the same temporary file.
     let tmp = path.with_file_name(crate::landing::part_name());
-    let whole = crate::landing::make(&tmp, None, Some(0o600)).and_then(|mut file| file.write_all(data.as_bytes())).and_then(|()| std::fs::rename(&tmp, path));
+    // 交還在改名之前：換上去的那一刻就已經是主人的檔。/ Handed back before the rename: the file is its owner's from the moment it is in place.
+    let whole = crate::landing::make(&tmp, None, Some(0o600))
+        .and_then(|mut file| {
+            hand_back(&file, owner);
+            file.write_all(data.as_bytes())
+        })
+        .and_then(|()| std::fs::rename(&tmp, path));
     if whole.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -439,6 +548,50 @@ pub fn normalize_server(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// 在自己的資料夾裡建的檔案與資料夾照舊是自己的。只有 `sudo telepy …` 在用 sudo 的那個人的資料夾裡建的才交還給他；那要
+    /// 真的 sudo 才看得到，這裡看的是判斷本身。
+    /// What is made in one's own folder stays one's own. Only what `sudo telepy …` makes in a folder of the person who
+    /// ran sudo is handed back to them; seeing that takes a real sudo, and what is looked at here is the decision.
+    #[test]
+    fn only_what_is_made_in_the_sudoers_folder_is_handed_back() {
+        #[cfg(unix)]
+        // (資料夾的主人、群組、執行的人、用 sudo 的人) / (the folder's owner, its group, who runs this, who ran sudo)
+        for (uid, gid, me, sudoer, want) in [
+            (501, 20, 0, Some(501), Some((501, 20))),
+            // 自己的資料夾（不管有沒有 sudo）。/ One's own folder (sudo or not).
+            (501, 20, 501, None, None),
+            (501, 20, 501, Some(501), None),
+            (0, 0, 0, Some(501), None),
+            // root 用到別人的資料夾：不是用 sudo 的那個人的就不交還。/ Root in somebody's folder: not handed back unless they ran sudo.
+            (502, 20, 0, Some(501), None),
+            (502, 20, 0, None, None),
+            // 不是 root：交還不了，所以也不試（主人是 root 的 /tmp；`sudo -u alice` 是 bob 下的，在 bob 的資料夾裡）。
+            // Not root: nothing can be handed back, and nothing is tried (a /tmp that is root's; `sudo -u alice` run by bob, in bob's folder).
+            (0, 0, 501, None, None),
+            (501, 20, 502, Some(501), None),
+        ] {
+            assert_eq!(super::the_sudoer(uid, gid, me, sudoer), want, "owner {uid}, run by {me}, sudo by {sudoer:?}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("not/there/yet/config.json");
+        assert_eq!(super::sudoer_owning(&file), None);
+        super::write_private(&file, "{}").unwrap();
+        assert_eq!((std::fs::read_to_string(&file).unwrap().as_str(), super::sudoer_owning(&file)), ("{}", None));
+        // 直接寫進去的那一種：新的建出來，再寫一次是寫進同一個檔；連結寫進它指的檔，連結還在。
+        // The kind written in place: a new one is made, a second write goes into the same file; a link is written through and stays a link.
+        let plain = dir.path().join("deeper/prefs.json");
+        super::write_in_place(&plain, b"one").unwrap();
+        super::write_in_place(&plain, b"2").unwrap();
+        assert_eq!(std::fs::read_to_string(&plain).unwrap(), "2");
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.json");
+            std::os::unix::fs::symlink(&plain, &link).unwrap();
+            super::write_in_place(&link, b"three").unwrap();
+            assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink() && std::fs::read_to_string(&plain).unwrap() == "three");
+        }
+    }
+
     /// 好幾個 telepy 同時寫（一次開幾個視窗）：讀到的永遠是其中一個寫的整份，只有自己讀得到，暫存檔一個都不留。
     /// Several telepys writing at once (a few windows opened together): what is read is always the whole of what one of them wrote, only we can read it, and no temporary file stays.
     #[test]
