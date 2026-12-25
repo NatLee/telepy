@@ -1,15 +1,16 @@
 //! `telepy rsync` 在終端機上：傳檔的還是系統的 rsync，telepy 讀它說的數字，畫一個跟 `telepy scp` 一樣的總進度。什麼時候畫、什麼時候
 //! 照舊直接變成 rsync，在 `args.rs`（[`asked`]）與 `cmd/ssh.rs`。
 //!
-//! rsync 跟 telepy 在同一個前景群組：它的 ssh 自己在終端機上問密碼，Ctrl+C 也直接送到它那裡，由它收拾（沒傳完的暫存檔），telepy 等它
-//! 走了才說話。它第一次說話之前什麼都不畫：那之前 ssh 可能正在問密碼。結束碼一直是 rsync 的。
+//! rsync 跟 telepy 在同一個前景群組：它的 ssh 自己在終端機上問密碼。收拾的是 rsync（沒傳完的暫存檔、它的 ssh）：telepy 被叫停就轉告它，
+//! 等它走了才說話。它講到傳檔之前什麼都不畫：那之前 ssh 可能正在問密碼。它與它的 ssh 說的話過了 [`says::tame`] 才到終端機（stderr 的走 [`says::complaints`]）。結束碼一直是 rsync 的。
 //!
 //! `telepy rsync` on a terminal: the system's rsync still does the copying, telepy reads its numbers and draws one overall
 //! progress as `telepy scp` does. When it does, and when it becomes rsync as before: `args.rs` ([`asked`]) and `cmd/ssh.rs`.
 //!
-//! rsync is in the same foreground group as telepy: its ssh asks for passwords on the terminal by itself, and Ctrl+C goes
-//! straight to it, so it cleans up (the unfinished temporary file) and telepy speaks once it is gone. Nothing is drawn
-//! before it first says something: until then its ssh may be asking for a password. The exit code is always rsync's.
+//! rsync is in the same foreground group as telepy: its ssh asks for passwords on the terminal by itself. rsync is the one
+//! that cleans up (the unfinished temporary file, its ssh): telepy passes on that it was told to stop, and speaks once rsync
+//! is gone. Nothing is drawn before it speaks of the copy: until then its ssh may be asking for a password. What it and its
+//! ssh say reaches the terminal through [`says::tame`] ([`says::complaints`] for stderr). The exit code is always rsync's.
 //!
 //! - `args.rs`：參數 / the arguments
 //! - `says.rs`：讀 rsync 說的話 / reading what rsync says
@@ -32,7 +33,7 @@ use self::says::Far;
 use crate::cmd::size_and_time;
 use crate::lang::noun;
 use crate::picture::{self, Picture, DRAW_AFTER, TWO_LINES_MIN};
-use crate::signals::{self, Stop};
+use crate::signals;
 use crate::ui::{self, Mark};
 use crate::xfer::link::Front;
 use crate::xfer::screen::details;
@@ -41,6 +42,8 @@ use crate::color;
 /// rsync 走了之後，最多再等它的輸出這麼久：它的 ssh 開了共用連線的話，那個還握著管子。
 /// How long its output is waited for once rsync is gone: an ssh of its that became the master of a shared connection still holds the pipe.
 const AFTER_IT: Duration = Duration::from_secs(1);
+/// rsync 是被訊號叫停的（它的 `RERR_SIGNAL`；openrsync 也用這個數字）。/ rsync was stopped by a signal (its `RERR_SIGNAL`; openrsync uses the same number).
+const BY_A_SIGNAL: i32 = 20;
 
 /// 這台電腦的 rsync 是哪一種；沒有、或認不得 = `None`。/ Which rsync this computer has; `None` for none, or one not known.
 pub fn installed() -> Option<Kind> {
@@ -84,23 +87,39 @@ pub fn run(kind: Kind, asked: Asked, argv: &[String]) -> Result<i32> {
     // 它的 ssh 在問密碼時跟著大家一起結束的話，不一定來得及把回顯開回來。
     // An ssh of its that ends with everybody else at a password prompt may not get to turn the echo on again.
     let _front = Front::ours();
-    let mut child = rsync.spawn().map_err(|_| anyhow!(ts!("cannot run rsync: is it installed on this computer?")))?;
-    let (out, err) = (child.stdout.take(), child.stderr.take());
     let screen = Arc::new(Screen { label: asked.label, far: Mutex::new(Far::new(kind, asked.wants, asked.only)) });
     let stopped = Arc::new(AtomicBool::new(false));
-    // `None` = 已經走了，它的號碼不能再用。/ `None` = it is gone, and its number must not be used any more.
-    let child = Arc::new(Mutex::new(Some(child)));
+    // `None` = 還沒起來，或已經走了（它的號碼不能再用）。/ `None` = not started yet, or gone (and its number must not be used any more).
+    let child = Arc::new(Mutex::new(None::<std::process::Child>));
     {
         let (child, stopped) = (child.clone(), stopped.clone());
-        signals::watch(move |stop| {
+        signals::watch(move |_| {
             stopped.store(true, Ordering::SeqCst);
             picture::abandon();
-            // Ctrl+C 它自己也收到了；其他的只送給了 telepy。/ Ctrl+C reached it as well; the others were sent to telepy alone.
-            if stop != Stop::CtrlC {
-                ask_to_end(child.locked().as_ref().map(std::process::Child::id));
-            }
+            // 被叫停的是 telepy；rsync 收到了沒有，從訊號看不出來：終端機的 Ctrl+C 整個前景群組都收到，`kill -INT` 只有 telepy。
+            // 所以一律轉告。它已經收到的話就是再聽一次，收拾還是一次（量過：2.6.9 到 3.5.0 與 openrsync 都以 20 結束）。
+            // It is telepy that was told to stop; whether rsync heard it too, the signal doesn't say: the terminal's Ctrl+C
+            // reaches the whole foreground group, a `kill -INT` telepy alone. So it is always passed on. Where rsync heard it
+            // already it hears it once more, and still cleans up once (measured: 2.6.9 to 3.5.0 and openrsync all end with 20).
+            ask_to_end(child.locked().as_ref().map(std::process::Child::id));
         });
     }
+    // 先聽訊號，再讓 rsync 起來，而且起來與記下它在同一把鎖裡：先起來的話，中間那一下來的訊號照預設讓 telepy 當場死掉，rsync 沒人管，繼續傳。
+    // 鎖著的時候來的，等到記好了才轉告；在那之前就來了的，不必起來了。
+    // Listening comes first, then rsync, started and recorded under one lock: started first, a signal in the moment between
+    // took telepy by its default, at once, and rsync, with nobody to tell it, went on copying. One that comes while the lock
+    // is held is passed on once the child is recorded; after one that came before, there is nothing to start.
+    let (out, err) = {
+        let mut held = child.locked();
+        if stopped.load(Ordering::SeqCst) {
+            ui::say(Mark::Off, &tr!("Stopped. Copied so far: {}. Run it again to go on from there.", ui::count(0, noun::FILE)));
+            return Ok(BY_A_SIGNAL);
+        }
+        let mut started = rsync.spawn().map_err(|_| anyhow!(ts!("cannot run rsync: is it installed on this computer?")))?;
+        let pipes = (started.stdout.take(), started.stderr.take());
+        *held = Some(started);
+        pipes
+    };
     let (tell, told) = mpsc::channel::<()>();
     let hush = stopped.clone();
     let of_screen = screen.clone();
@@ -120,6 +139,7 @@ pub fn run(kind: Kind, asked: Asked, argv: &[String]) -> Result<i32> {
         }
     });
     let hush = stopped.clone();
+    let of_screen = screen.clone();
     let mut partial = Vec::new();
     read_all(err, tell, move |bytes| {
         // 整行才印：半行會跟進度疊在一起。/ Whole lines only: half a one would mix with the progress.
@@ -130,7 +150,8 @@ pub fn run(kind: Kind, asked: Asked, argv: &[String]) -> Result<i32> {
             }
             None => partial.len(),
         };
-        let print: Vec<u8> = partial.drain(..whole).collect();
+        let whole: Vec<u8> = partial.drain(..whole).collect();
+        let print = says::complaints(&whole, of_screen.far.locked().copying());
         // 停下來之後它與 ssh 抱怨的，是我們要它停的。/ What it and ssh complain about after a stop is what was asked for.
         if !print.is_empty() && !hush.load(Ordering::SeqCst) {
             picture::over(|err| drop(err.write_all(ui::apart().as_bytes()).and_then(|()| err.write_all(&print))));
@@ -145,7 +166,12 @@ pub fn run(kind: Kind, asked: Asked, argv: &[String]) -> Result<i32> {
     let code = code_of(ended?);
     let took = screen.far.locked().since(Instant::now()).unwrap_or_default();
     let far = screen.far.locked();
-    if stopped.load(Ordering::SeqCst) {
+    // 說的跟著 rsync 的結果走，不跟著我們被要求了什麼。它說是被訊號叫停的（20）就是停了，我們自己那一聲還沒聽到也一樣：終端機的 Ctrl+C
+    // 它直接收到，openrsync 馬上就走。它以 0 結束就是做完了，叫停的那一聲來得太晚也一樣。
+    // What is said follows what rsync did, not what was asked of us. Its 20 means a signal stopped it, also when our own notice
+    // has not come yet: the terminal's Ctrl+C reaches it directly, and openrsync leaves at once. Its 0 means it is done, also
+    // when the stop came too late for it.
+    if code == BY_A_SIGNAL || (code != 0 && stopped.load(Ordering::SeqCst)) {
         ui::say(Mark::Off, &tr!("Stopped. Copied so far: {}. Run it again to go on from there.", ui::count(usize::try_from(far.copied).unwrap_or(usize::MAX), noun::FILE)));
     } else if code == 0 {
         ui::say_by(Mark::Ok, "rsync", &result(&asked.from, &asked.to, &far, took));
