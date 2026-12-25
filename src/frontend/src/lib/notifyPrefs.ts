@@ -127,9 +127,22 @@ export function notificationKind(msg: Msg): string | null {
             return msg.watching === false ? null : "session.watched";
         case "SIGN-IN-NEW-DEVICE":
             return "account.sign_in_new_device";
+        case "SHARE-BY-CREDENTIAL":
+            return "share.by_credential";
         default:
             return null;
     }
+}
+
+/**
+ * 伺服器把整句寫好、每種語言一份（`texts`，跟 webhook 和推播同一句）的通知：看的人的語言那一份，沒有就用英文的 `details`。
+ * A notice whose sentence the server wrote once per language (`texts`, the very sentence webhooks and pushes send): the
+ * one in the reader's language, or else the English `details`.
+ */
+export function noticeText(msg: Msg, locale: string): string {
+    const texts = msg.texts && typeof msg.texts === "object" ? (msg.texts as Record<string, unknown>) : {};
+    const own = texts[locale];
+    return typeof own === "string" ? own : typeof msg.details === "string" ? msg.details : "";
 }
 
 /** 通知裡的隧道 id（有的話）。/ The notification's tunnel id, if any. */

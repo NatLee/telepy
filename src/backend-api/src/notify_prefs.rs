@@ -81,6 +81,7 @@ pub fn channels(kind: Kind) -> &'static [Channel] {
         | Kind::LanWatchedHost
         | Kind::ShareReceived
         | Kind::ShareEnded
+        | Kind::ShareByCredential
         | Kind::AccessRequested
         | Kind::AccessDecided
         | Kind::SessionWatched
@@ -234,7 +235,15 @@ mod tests {
         assert!(Mute::Status.covers(Kind::TunnelOffline));
         // 帳號事件不看隧道。/ Account events ignore tunnel mutes.
         assert!(!Mute::All.covers(Kind::AccountSignInNewDevice));
-        assert_eq!(resolve(Kind::AccountSignInNewDevice, Layers { mute: Some(Mute::All), ..Default::default() }), (true, Source::Builtin));
+        // 用你的帳號改了分享也是：通道靜音蓋不到，自己可以關，管理員鎖了就關不掉。
+        // Nor does sharing changed with your account: a tunnel's mute doesn't cover it, you can turn it off, and an admin's lock keeps it on.
+        for kind in [Kind::AccountSignInNewDevice, Kind::parse("share.by_credential").expect("the event")] {
+            let muted = Layers { mute: Some(Mute::All), ..Default::default() };
+            assert_eq!(channels(kind), &CHANNELS, "{kind:?}");
+            assert_eq!(resolve(kind, muted), (true, Source::Builtin), "{kind:?}");
+            assert_eq!(resolve(kind, Layers { mine: Some(false), ..muted }), (false, Source::Mine), "{kind:?}");
+            assert_eq!(resolve(kind, Layers { mine: Some(false), locked: true, ..muted }), (true, Source::Locked), "{kind:?}");
+        }
     }
 
     #[test]

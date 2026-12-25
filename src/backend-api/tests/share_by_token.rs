@@ -1,7 +1,8 @@
 //! 從網頁以外分享：個人 API token 或 `telepy login`，手上要有 `tunnels:share`。
 //! Sharing from outside the web: a personal API token or a `telepy login` sign-in that holds `tunnels:share`.
 use crate::common;
-use crate::who_gets_what::{account, asking, cells, decide, tunnel, with, Call, Scene, WHO_HAS_WHAT};
+use crate::webhooks::{create, settings, settled, Receiver};
+use crate::who_gets_what::{account, asking, cells, decide, tunnel, with, Call, Inbox, Scene, WHO_HAS_WHAT};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -312,4 +313,51 @@ async fn the_tunnel_list_says_through_which_group_somebody_has_it() {
         { "id": s.carol.id, "username": "carol", "permission": "edit", "is_active": true, "via_group": null },
     ]);
     assert_eq!(nas["shared_with"], want, "{}", r.text);
+}
+
+/// 用你的帳號、但不是在網頁上改的分享，一次改動告訴你一則。只是問問、或拒絕申請，沒有改到什麼，所以不說。
+/// Whatever your account changes about sharing outside the web is told to you, one notice for each change. Only asking, or declining a request, changes nothing, so nothing is told.
+#[tokio::test]
+async fn what_ones_account_did_outside_the_web_is_told() {
+    let Some(s) = Scene::start().await else { return };
+    settings(&s.lab, json!({"notify_private_targets": true})).await;
+    let hook = Receiver::start().await;
+    create(&s.lab, &s.alice.token, json!({"url": hook.url, "events": ["share.by_credential"]})).await;
+    let (cli, ci) = (s.signed_in("telepy CLI (natlee-mbp)", LOOPBACK).await, s.token(&["tunnels:share"], None).await);
+    let (mut to_alice, mut to_bob) = (s.inbox(&s.alice), s.inbox(&s.bob));
+    let told = |inbox: &mut Inbox| inbox.all().into_iter().filter(|m| m["action"] == "SHARE-BY-CREDENTIAL").collect::<Vec<_>>();
+    let view = s.view(s.nas, &s.bob);
+
+    let r = s.send(&s.alice.token, None, view.clone()).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    let asked = s.asks(&s.bob, json!({ "permission": "edit", "duration_secs": 3600 })).await;
+    for call in [asking(&s.unshare(&s.bob, "")), decide(asked, "deny")] {
+        let r = s.send(&cli, None, call.clone()).await;
+        assert_eq!(r.status, StatusCode::OK, "{call:?}: {}", r.text);
+    }
+    assert_eq!(told(&mut to_alice), Vec::<Value>::new(), "on the web, only asked, or declined");
+
+    let end = "Not you? Revoke it on the API page.";
+    for (token, call, en, zh) in [
+        (
+            &cli,
+            s.unshare(&s.bob, ""),
+            format!("telepy CLI (natlee-mbp, sign-in 1) changed sharing with your account: bob on nas (no access any more). {end}"),
+            "telepy CLI（natlee-mbp，登入 1）用你的帳號改了分享：nas 的 bob（不能用了）。不是你的話，請到 API 頁撤銷。",
+        ),
+        (&ci, view, format!("API token \"ci\" changed sharing with your account: bob on nas (VIEW, no account). {end}"), "API token「ci」用你的帳號改了分享：nas 的 bob（VIEW，沒有登入帳號）。不是你的話，請到 API 頁撤銷。"),
+    ] {
+        let r = s.send(token, None, call.clone()).await;
+        assert!(r.status.is_success(), "{call:?}: {}", r.text);
+        let notices = told(&mut to_alice);
+        let [notice] = &notices[..] else { panic!("one notice for {call:?}, not {notices:?}") };
+        assert_eq!((&notice["details"], &notice["texts"]["en"], &notice["texts"]["zh-TW"], &notice["tunnel_id"]), (&json!(en), &json!(en), &json!(zh), &json!(s.nas)));
+        assert!(notice["texts"]["ja"].as_str().is_some_and(|ja| ja.contains("bob")), "{notice}");
+    }
+    assert_eq!(told(&mut to_bob), Vec::<Value>::new(), "whose account it was is told, not whom it reached");
+    // 連瀏覽器都沒開也收得到：webhook 送的是同一件事。/ Not even a browser has to be open: the webhook tells the same thing.
+    settled(&s.lab).await;
+    let mut kinds: Vec<String> = hook.of("share.by_credential").iter().map(|got| got.json()["data"]["via"]["kind"].as_str().unwrap().to_string()).collect();
+    kinds.sort();
+    assert_eq!(kinds, ["cli", "token"]);
 }

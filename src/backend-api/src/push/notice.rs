@@ -105,6 +105,7 @@ pub fn notice(kind: Kind, lang: Lang, tunnel: Option<&TunnelRef>, data: &Value, 
         Kind::LanNewHosts => format!("lan-{tid}"),
         Kind::LanWatchedHost => format!("lanhost-{}", data.get("host_id").and_then(Value::as_i64).unwrap_or(0)),
         Kind::ShareReceived | Kind::ShareEnded => format!("share-{tid}"),
+        Kind::ShareByCredential => format!("credential-{tid}"),
         Kind::AccessRequested | Kind::AccessDecided => format!("access-{tid}"),
         Kind::McpSessionOpened | Kind::McpSessionClosed => format!("ai-{tid}"),
         Kind::SessionWatched => format!("watch-{tid}"),
@@ -232,6 +233,7 @@ mod tests {
         assert_eq!(tag(Kind::ShareEnded), "share-7");
         assert_eq!(tag(Kind::McpSessionOpened), "ai-7");
         assert_eq!(tag(Kind::SessionWatched), "watch-7");
+        assert_eq!(tag(Kind::parse("share.by_credential").expect("the event")), "credential-7");
         assert_eq!(notice(Kind::AccountSignInNewDevice, Lang::En, None, &json!({}), None, true, "Telepy").unwrap().tag, "sign-in");
         assert!(notice(Kind::UserCreated, Lang::En, None, &json!({}), None, true, "Telepy").is_none());
     }

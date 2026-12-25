@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { applyMine, applyMute, cellChip, groupEvents, hasOverride, muteCovers, notificationKind, notificationTunnel, notifyFlow, parsePrefs, resolveNotify, shouldShow, type NotifyEvent, type NotifyPrefs } from "./notifyPrefs.ts";
+import { applyMine, applyMute, cellChip, groupEvents, hasOverride, muteCovers, notificationKind, notificationTunnel, noticeText, notifyFlow, parsePrefs, resolveNotify, shouldShow, type NotifyEvent, type NotifyPrefs } from "./notifyPrefs.ts";
 
 const ev = (event: string, over: Partial<NotifyEvent> = {}): NotifyEvent => ({
     event,
@@ -50,6 +50,7 @@ test("notification actions map to catalogue events", () => {
     assert.equal(notificationKind({ action: "HOST-KEY-CHANGED" }), "tunnel.host_key_changed");
     assert.equal(notificationKind({ action: "TUNNEL-SHARED" }), "share.received");
     assert.equal(notificationKind({ action: "SIGN-IN-NEW-DEVICE" }), "account.sign_in_new_device");
+    assert.equal(notificationKind({ action: "SHARE-BY-CREDENTIAL" }), "share.by_credential");
     assert.equal(notificationKind({ action: "TERMINAL-WATCHED", watching: false }), null);
     assert.equal(notificationKind({ action: "TERMINAL-WATCHED", watching: true }), "session.watched");
     // 只是刷新用的不擋。/ Refresh-only notifications are never gated.
@@ -58,6 +59,16 @@ test("notification actions map to catalogue events", () => {
     }
     assert.equal(notificationTunnel({ tunnel_id: 3 }), 3);
     assert.equal(notificationTunnel({ tunnel_id: "3" }), null);
+});
+
+test("a sentence the server wrote in every language is shown in the reader's", () => {
+    const msg = { details: "changed sharing", texts: { en: "changed sharing", "zh-TW": "改了分享", ja: "共有を変更" } };
+    assert.equal(noticeText(msg, "zh-TW"), "改了分享");
+    assert.equal(noticeText(msg, "ja"), "共有を変更");
+    // 沒有那種語言、或整份都沒有：英文的那一句。/ That language, or all of them, missing: the English sentence.
+    assert.equal(noticeText({ ...msg, texts: { en: "changed sharing" } }, "ja"), "changed sharing");
+    assert.equal(noticeText({ details: "changed sharing" }, "ja"), "changed sharing");
+    assert.equal(noticeText({}, "en"), "");
 });
 
 test("cell chips, overrides and grouping", () => {

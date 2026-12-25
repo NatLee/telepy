@@ -21,13 +21,13 @@ use telepy_server::{db, monitor::runner};
 
 /// 收到的一則：headers + 原始內容。/ One received request.
 #[derive(Clone, Debug)]
-struct Got {
+pub(crate) struct Got {
     headers: HeaderMap,
     body: Bytes,
 }
 
 impl Got {
-    fn json(&self) -> Value {
+    pub(crate) fn json(&self) -> Value {
         serde_json::from_slice(&self.body).unwrap_or(Value::Null)
     }
     fn event(&self) -> String {
@@ -35,8 +35,8 @@ impl Got {
     }
 }
 
-struct Receiver {
-    url: String,
+pub(crate) struct Receiver {
+    pub(crate) url: String,
     got: Arc<Mutex<Vec<Got>>>,
     /// 回什麼狀態碼（預設 204）。/ The status to answer with.
     status: Arc<AtomicU16>,
@@ -47,7 +47,7 @@ struct Receiver {
 }
 
 impl Receiver {
-    async fn start() -> Self {
+    pub(crate) async fn start() -> Self {
         let got: Arc<Mutex<Vec<Got>>> = Arc::default();
         let status = Arc::new(AtomicU16::new(204));
         let (arrived, gate) = (Arc::new(AtomicUsize::new(0)), Arc::new(tokio::sync::RwLock::new(())));
@@ -70,7 +70,7 @@ impl Receiver {
         Self { url, got, status, arrived, gate }
     }
 
-    fn of(&self, event: &str) -> Vec<Got> {
+    pub(crate) fn of(&self, event: &str) -> Vec<Got> {
         self.got.lock().unwrap().iter().filter(|g| g.event() == event).cloned().collect()
     }
 
@@ -88,16 +88,16 @@ impl Receiver {
 /// 等背景派送（webhook 與推播，含重試）全部跑完：之後收件端的內容就是最後結果，「沒送」與「重複」都能直接斷言。
 /// Wait until every background dispatch (webhooks and push, retries included) has finished: what the receivers hold
 /// then is final, so a "not sent" or a duplicate can be asserted directly.
-async fn settled(lab: &Lab) {
+pub(crate) async fn settled(lab: &Lab) {
     wait::within("the background notification dispatch to finish", LIMIT, lab.app.state.webhooks.idle()).await;
 }
 
-async fn settings(lab: &Lab, body: Value) {
+pub(crate) async fn settings(lab: &Lab, body: Value) {
     let r = lab.app.post("/api/site/settings", Some(&lab.admin_token), body).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
 }
 
-async fn create(lab: &Lab, token: &str, body: Value) -> (i64, String) {
+pub(crate) async fn create(lab: &Lab, token: &str, body: Value) -> (i64, String) {
     let r = lab.app.post("/api/webhooks", Some(token), body).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
     (r.json["webhook"]["id"].as_i64().unwrap(), r.json["secret"].as_str().unwrap().to_string())

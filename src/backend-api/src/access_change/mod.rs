@@ -24,6 +24,7 @@ mod rules;
 #[cfg(test)]
 pub(crate) mod samples;
 mod timeline;
+mod told;
 pub mod words;
 mod world;
 

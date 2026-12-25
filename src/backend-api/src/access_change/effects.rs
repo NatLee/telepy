@@ -12,12 +12,14 @@ use super::actor::{Actor, Via};
 use super::apply::Change;
 use super::headlines::headlines;
 use super::lines::{Line, Shift};
+use super::told::told;
 use super::words;
 use super::world::{Row, World};
 use crate::api::{access_requests, sharing};
 use crate::permissions::Permission;
 use crate::state::AppState;
 use crate::util::db_to_iso_utc_z;
+use crate::webhooks::text::{sentence, Lang};
 use crate::webhooks::{Event, Kind};
 use crate::{access_recheck, db};
 
@@ -45,7 +47,9 @@ impl Round<'_> {
         state.device_keys.kick_many(on(&|l| l.shift() != Shift::Later));
 
         let headlines = headlines(self.before, self.after, self.actor, self.changes);
-        let tunnels = tunnels(state, on(&|_| true).into_iter().chain(headlines.iter().filter_map(|h| h.tunnel)).collect()).await;
+        let notice = told(self.before, self.after, self.lines, self.changes, self.actor);
+        let about = headlines.iter().filter_map(|h| h.tunnel).chain(notice.iter().filter_map(|n| n.tunnel));
+        let tunnels = tunnels(state, on(&|_| true).into_iter().chain(about).collect()).await;
         for h in &headlines {
             // 申請的每一行都有通道的埠號，跟提出時那一行一樣。/ Every line about a request carries the tunnel's port, like the one from when it was made.
             let port = h.tunnel.and_then(|t| tunnels.get(&t)).filter(|_| h.kind == "access_request").and_then(|t| u16::try_from(t.reverse_port).ok());
@@ -73,6 +77,17 @@ impl Round<'_> {
             if let Some(t) = tunnels.get(&tunnel) {
                 state.hub.notify_user(t.user_id, &json!({ "action": action, "tunnel_id": t.id }));
             }
+        }
+        if let Some(n) = notice {
+            // 句子跟 webhook、推播同一份，網頁照自己的語言挑一句。/ The sentence is the webhooks' and the pushes' own; the web picks the one in its language.
+            let text = |lang: Lang| sentence(Kind::ShareByCredential, lang, None, &n.data);
+            let texts: BTreeMap<&str, String> = Lang::ALL.iter().map(|lang| (lang.as_str(), text(*lang))).collect();
+            state.hub.notify_user(n.person, &json!({ "action": "SHARE-BY-CREDENTIAL", "details": text(Lang::En), "texts": texts, "tunnel_id": n.tunnel }));
+            let event = Event::new(Kind::ShareByCredential).to([n.person], None).link(n.page).data(n.data);
+            state.webhooks.emit(match n.tunnel.and_then(|t| tunnels.get(&t)) {
+                Some(t) => event.tunnel(t),
+                None => event,
+            });
         }
     }
 

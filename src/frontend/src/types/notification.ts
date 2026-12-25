@@ -72,6 +72,9 @@ export const NOTIFICATION_ACTIONS = {
     // 從 90 天內沒見過的國家 / 瀏覽器登入你的帳號：{ip, geo, device, user_agent, method, second_factor, at}。
     // A sign-in from a country or browser not seen in 90 days.
     SIGN_IN_NEW_DEVICE: "SIGN-IN-NEW-DEVICE",
+    // 用你的帳號、但不是在網頁上改的分享（CLI 登入、API token、連接的 app）：{details, texts: {en, zh-TW, ja}, tunnel_id: 只有一條時}。
+    // Sharing changed with your account but not on the web (a CLI sign-in, an API token, a connected app): {details, texts, tunnel_id when it is one}.
+    SHARE_BY_CREDENTIAL: "SHARE-BY-CREDENTIAL",
     // 筆電經 gateway 連敏感隧道被擋：{tunnel_id, tunnel_name}（送給那個人）。/ Laptop SSH to a step-up tunnel was refused.
     STEP_UP_REQUIRED: "STEP-UP-REQUIRED",
     // 存取申請：新申請送給 owner / ADMIN；決定送給申請人；其他變動讓 owner / ADMIN 端刷新。
