@@ -201,8 +201,8 @@ async fn list(State(state): State<AppState>, AuthUser(me): AuthUser) -> ApiResul
     Ok(Json(list_json(&state, &me).await?))
 }
 
-#[utoipa::path(post, path = "/api/user/groups", tag = "Personal Groups", security(("bearer" = [])), request_body = super::schemas::PersonalGroupWrite, responses((status = 201, description = "The list, plus `created_id`", body = super::schemas::PersonalGroups), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody)))]
-async fn create(State(state): State<AppState>, AuthUser(me): AuthUser, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
+#[utoipa::path(post, path = "/api/user/groups", tag = "Personal Groups", security(("bearer" = [])), params(Asked), request_body = super::schemas::PersonalGroupWrite, responses((status = 201, description = "The list, plus `created_id`", body = super::schemas::PersonalGroups), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 409, description = "share_changed: `seen` is not the mark of an empty list, and a new group changes nobody's access; nothing was done", body = super::schemas::AccessChanges)))]
+async fn create(State(state): State<AppState>, Acting(me, _, asked): Acting, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
     let name = super::access::parse_name(&body)?.ok_or_else(|| ApiError::field("name", "This field is required."))?;
     let description = super::access::parse_description(&body)?.unwrap_or_default();
     let members = parse_members(&state, &me, &body, &[]).await?.unwrap_or_default();
@@ -212,6 +212,8 @@ async fn create(State(state): State<AppState>, AuthUser(me): AuthUser, AppJson(b
     if db::features::personal_name_taken(&state.db, me.id, &name, None).await? {
         return Err(ApiError::field("name", "A group with this name already exists."));
     }
+    // 還沒分享到哪裡，所以沒有人會變。/ It is shared nowhere yet, so nobody's access changes.
+    asked.nothing()?;
     let id = db::features::create_personal(&state.db, me.id, &name, &description, &members).await?;
     let mut out = list_json(&state, &me).await?;
     out.put("created_id", json!(id));

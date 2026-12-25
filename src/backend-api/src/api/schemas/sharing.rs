@@ -231,6 +231,9 @@ pub struct AccessChange {
     pub after: Option<AccessHeld>,
     /// 變多（或不同）是之後才有的事；null = 馬上，或只差在設定。/ When it becomes more (or different) only later; null = at once, or only in whose settings apply.
     pub later: Option<AccessLater>,
+    /// 多出來的到什麼時候為止（UTC）；null = 一直都有，或沒有變多。核可申請是從動手那一刻算起，所以這一項不影響 `seen`。
+    /// Until when there is more (UTC); null = for good, or there is no more. Approving a request counts from the moment it is made, so this is no part of `seen`.
+    pub until: Option<String>,
 }
 
 #[derive(ToSchema)]

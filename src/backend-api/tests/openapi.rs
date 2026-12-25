@@ -155,6 +155,36 @@ async fn spec_is_served_and_covers_the_rest_api() {
     assert_eq!(inproc["paths"], spec["paths"]);
 }
 
+/// 拿著 `tunnels:share` 能打的寫入路由，每一條都可以先問：聽不懂 `dry_run` 的會當作沒看到，真的做下去。
+/// Every write open to `tunnels:share` can be asked first: one that does not know `dry_run` would overlook it and go ahead.
+#[tokio::test]
+async fn every_write_open_to_sharing_can_be_asked_first() {
+    use telepy_server::auth::api_tokens::{rest_route, sample_path, SHARE};
+    let app = common::spawn().await;
+    let token = app.login("admin", "pw").await;
+    let spec = app.get("/api/openapi.json", Some(&token)).await.json;
+    let mut cannot = Vec::new();
+    let mut can = 0;
+    for (path, item) in spec["paths"].as_object().unwrap() {
+        for method in ["post", "put", "patch", "delete"] {
+            let Some(op) = item.get(method) else { continue };
+            if rest_route(&method.to_uppercase(), &sample_path(path)).and_then(|r| r.scope) != Some(SHARE) {
+                continue;
+            }
+            let says = |name: &str| op["parameters"].as_array().is_some_and(|all| all.iter().any(|p| p["name"] == name));
+            if says("dry_run") && says("seen") {
+                can += 1;
+            } else {
+                cannot.push(format!("{method} {path}"));
+            }
+        }
+    }
+    cannot.sort();
+    // 回絕不改誰的存取，問了會說不行；預告本來就什麼都不寫。/ Declining changes nobody's access and says it can't be asked; a preview writes nothing anyway.
+    assert_eq!(cannot, ["post /api/reverse/access-requests/{rid}/deny", "post /api/user/groups/{id}/preview"]);
+    assert!(can > 10, "the routes were looked at: {can}");
+}
+
 #[tokio::test]
 async fn swagger_ui_page_is_served_behind_the_web_login() {
     let app = common::spawn().await;

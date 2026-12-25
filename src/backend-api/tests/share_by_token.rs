@@ -179,9 +179,13 @@ async fn asking_first_writes_nothing_and_says_what_doing_it_does() {
     let more = (Method::PATCH, format!("{}/{}", s.group_shares(), s.share_of(ops).await), json!({ "permission_type": "edit" }));
     assert_eq!(reached(&s.ask_then_do(&cli, more).await), named(&[("bob", true), ("dave", true), ("group:ops", true)]));
     let asked = s.asks(&dave, json!({ "account_ids": [s.root], "duration_secs": 3600 })).await;
-    assert_eq!(reached(&s.ask_then_do(&cli, decide(asked, "approve")).await), named(&[("dave", true)]));
+    let told = s.ask_then_do(&cli, decide(asked, "approve")).await;
+    assert_eq!((reached(&told), told["changes"][0]["until"].is_string()), (named(&[("dave", true)]), true), "for an hour: {told}");
 
-    // 自己的群組：還沒有人的時候，也說得出群組拿到什麼；只改名字的話，沒有人會變。/ One's own group: what it gets is said even with nobody in it; a new name changes nobody.
+    // 自己的群組：剛建的還沒分享到哪裡，沒有人會變；分享給它的時候，沒有人在裡面也說得出它拿到什麼；只改名字，沒有人會變。
+    // One's own group: a new one is shared nowhere yet, so nobody changes; sharing with it says what it gets even with nobody in it; a new name changes nobody.
+    let new = (Method::POST, "/api/user/groups".to_string(), json!({ "name": "late", "members": [frank.id] }));
+    assert_eq!(reached(&s.ask_then_do(&cli, new).await), vec![]);
     let day = s.own_group(&s.alice, "day", &[]).await;
     assert_eq!(reached(&s.ask_then_do(&cli, to_group(day)).await), named(&[("group:day", true)]));
     let own = format!("/api/user/groups/{day}");
@@ -229,6 +233,26 @@ async fn asking_first_writes_nothing_and_says_what_doing_it_does() {
     let mut want: Vec<String> = [one.to_string()].into_iter().chain(parts).flat_map(|route| [route.clone(), format!("{route}?dry_run=true")]).collect();
     want.sort();
     assert_eq!(routes, want);
+}
+
+/// 問了卻連問都被拒絕的，也只是問：通道的紀錄裡沒有它，呼叫紀錄看得出來。
+/// An ask that is refused outright is still only an ask: the tunnel's log has nothing of it, and the call log tells it apart.
+#[tokio::test]
+async fn an_ask_that_is_refused_is_still_only_an_ask() {
+    let Some(s) = Scene::start().await else { return };
+    let cli = s.signed_in("telepy CLI (natlee-mbp)", LOOPBACK).await;
+    // bob 沒有分享可以改。/ There is no share of bob's to change.
+    let change = (Method::PATCH, format!("/tunnels/share/{}/{}", s.nas, s.bob.id), json!({ "permission_type": "edit" }));
+    let mut logged = Vec::new();
+    for call in [asking(&change), change] {
+        let r = s.send(&cli, None, call.clone()).await;
+        assert!(r.status.is_client_error(), "{call:?}: {}", r.text);
+        logged.push(s.log(&["token_call"]).await.len());
+    }
+    assert_eq!(logged, [0, 1]);
+    s.lab.app.state.api_calls.flush().await;
+    let routes: Vec<String> = sqlx::query_scalar("SELECT route FROM telepy_api_call WHERE method = 'PATCH' ORDER BY id").fetch_all(&s.lab.app.state.db.read).await.unwrap();
+    assert_eq!(routes, ["/tunnels/share/{id}/{uid}?dry_run=true", "/tunnels/share/{id}/{uid}"]);
 }
 
 #[tokio::test]

@@ -72,18 +72,9 @@ impl ApiError {
     }
 }
 
-/// 掛在回應上：這個請求只是問問，什麼都沒做。/ Hung on a response: the request only asked, and nothing was done.
-#[derive(Clone, Copy)]
-pub struct OnlyAsked;
-
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let only_asked = self.status.is_success();
-        let mut response = (self.status, axum::Json(self.body)).into_response();
-        if only_asked {
-            response.extensions_mut().insert(OnlyAsked);
-        }
-        response
+        (self.status, axum::Json(self.body)).into_response()
     }
 }
 

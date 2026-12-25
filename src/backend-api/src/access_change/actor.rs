@@ -5,7 +5,7 @@ use axum::http::{request::Parts, HeaderMap};
 
 use super::asked::Asked;
 use crate::auth::api_tokens::SHARE;
-use crate::auth::extractor::{AuthUser, Delegated};
+use crate::auth::extractor::{only_asks, AuthUser, Delegated};
 use crate::auth::mcp::{token_name, Credential, McpPrincipal};
 use crate::db::{oauth::Client, users::User};
 use crate::error::{ApiError, ApiResult};
@@ -108,7 +108,13 @@ impl FromRequestParts<AppState> for Acting {
         let AuthUser(me) = AuthUser::from_request_parts(parts, state).await?;
         let caller = Delegated::from_request_parts(parts, state).await?;
         let actor = Actor::of(state, &me, &caller, &parts.headers).await?;
-        Ok(Acting(me, actor, Asked::of(&parts.uri)?))
+        let asked = Asked::of(&parts.uri)?;
+        if asked.only() {
+            // 只有走到這裡的路由聽得懂 `dry_run`，所以由這裡記：回答是什麼都一樣，什麼都沒有做。
+            // Only a route that gets here knows `dry_run`, so it is noted here: whatever the answer is, nothing is done.
+            only_asks(parts);
+        }
+        Ok(Acting(me, actor, asked))
     }
 }
 

@@ -107,14 +107,30 @@ impl Timeline {
         self.first(before, now, Access::more_than)
     }
 
+    /// 比 `before` 多出來的到什麼時候為止；None = 沒有多，或一直都多。/ Until when there is more than `before`; None = never more, or for good.
+    pub fn more_until<'a>(&'a self, before: &'a Self) -> Option<&'a str> {
+        let mut end = None;
+        for moment in self.moments(before, "").into_iter().rev() {
+            if self.at(moment).more_than(before.at(moment)) {
+                return end;
+            }
+            end = Some(moment);
+        }
+        None
+    }
+
     /// 第一個跟 `before` 不一樣的時刻；None = 從頭到尾都一樣。/ The first moment it is not what `before` is; None = never.
     pub fn differs_from<'a>(&'a self, before: &'a Self, now: &'a str) -> Option<&'a str> {
         self.first(before, now, Access::ne)
     }
 
     fn first<'a>(&'a self, before: &'a Self, now: &'a str, holds: impl Fn(&Access, &Access) -> bool) -> Option<&'a str> {
-        let moments: BTreeSet<&str> = self.later.iter().chain(&before.later).map(|(at, _)| at.as_str()).chain([now]).collect();
-        moments.into_iter().find(|m| holds(self.at(m), before.at(m)))
+        self.moments(before, now).into_iter().find(|m| holds(self.at(m), before.at(m)))
+    }
+
+    /// 現在，和兩邊之後會改變的每一刻。/ Now, and every later moment either of the two changes.
+    fn moments<'a>(&'a self, before: &'a Self, now: &'a str) -> BTreeSet<&'a str> {
+        self.later.iter().chain(&before.later).map(|(at, _)| at.as_str()).chain([now]).collect()
     }
 
     /// 第一個有東西的時刻；None = 從頭到尾什麼都沒有。/ The first moment there is anything at all; None = never.
@@ -191,6 +207,26 @@ mod tests {
         assert_eq!(held(v(&[]), &[("19:00", none())]).as_deref(), Some("18:00"));
         assert_eq!(held(none(), &[("18:30", v(&[])), ("19:00", none()), ("20:00", admin())]).as_deref(), Some("18:30"));
         assert_eq!(held(none(), &[]), None);
+    }
+
+    #[test]
+    fn what_is_more_ends_when_there_is_no_more_of_it_for_good() {
+        let none = Access::none;
+        let cases = [
+            ("never more", tl(v(&["pi"]), &[]), tl(v(&[]), &[]), None),
+            ("for good", tl(none(), &[]), tl(v(&["pi"]), &[]), None),
+            ("until it ends", tl(none(), &[]), tl(v(&["pi"]), &[("20:00", none())]), Some("20:00")),
+            ("raised for a while, then as before", tl(v(&["pi"]), &[]), tl(admin(), &[("18:40", v(&["pi"]))]), Some("18:40")),
+            ("raised for a while on a share that ends later", tl(v(&["pi"]), &[("20:00", none())]), tl(admin(), &[("18:40", v(&["pi"])), ("20:00", none())]), Some("18:40")),
+            ("bit by bit: until the last of it", tl(v(&["pi"]), &[]), tl(e(&["pi", "root"]), &[("18:40", v(&["pi", "root"])), ("20:00", v(&["pi"]))]), Some("20:00")),
+            ("a later end", tl(v(&["pi"]), &[("18:40", none())]), tl(v(&["pi"]), &[("20:00", none())]), Some("20:00")),
+            ("no end any more", tl(v(&["pi"]), &[("18:40", none())]), tl(v(&["pi"]), &[]), None),
+            // 換成少一點、但久一點的：多出來的那一段到新的期限為止。/ Less, but for longer: what is more ends with the new end.
+            ("less but longer", tl(e(&["pi"]), &[("18:40", none())]), tl(v(&["pi"]), &[("20:00", none())]), Some("20:00")),
+        ];
+        for (what, was, will, want) in cases {
+            assert_eq!(will.more_until(&was), want, "{what}");
+        }
     }
 
     #[test]

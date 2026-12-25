@@ -183,9 +183,8 @@ async fn token_calls(axum::extract::State(state): axum::extract::State<AppState>
             resp.headers_mut().insert(axum::http::HeaderName::from_static("telepy-token-expires"), at);
         }
         let status = resp.status().as_u16();
-        // 只是問問的那一次什麼都沒做：不寫事件，呼叫紀錄看得出來。/ A request that only asked did nothing: no event, and the call log tells it apart.
-        let only_asked = resp.extensions().get::<crate::error::OnlyAsked>().is_some();
-        let route = format!("{}{}", template.unwrap_or_else(|| path.clone()), if only_asked { "?dry_run=true" } else { "" });
+        // 只是問問的那一次什麼都沒做，被拒絕的也一樣：不寫事件，呼叫紀錄看得出來。/ A request that only asked did nothing, refused or not: no event, and the call log tells it apart.
+        let route = format!("{}{}", template.unwrap_or_else(|| path.clone()), if call.only_asks { "?dry_run=true" } else { "" });
         state.api_calls.record(crate::api_calls::NewCall {
             at: crate::util::now_db(),
             user_id: call.user_id,
@@ -201,7 +200,7 @@ async fn token_calls(axum::extract::State(state): axum::extract::State<AppState>
             ip: call.ip.clone(),
             error: None,
         });
-        if call.passed && !only_asked && !matches!(method, axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS) && !path.starts_with("/api/ai/") {
+        if call.passed && !call.only_asks && !matches!(method, axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS) && !path.starts_with("/api/ai/") {
             let msg = format!("{} via {}: {method} {} → {status}", call.username, call.client_name, crate::join::redact_tokens(&path));
             state.gateway.event("token_call", None, None, call.tunnel_id, msg).await;
         }

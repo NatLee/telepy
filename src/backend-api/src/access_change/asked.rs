@@ -110,11 +110,17 @@ impl Shown {
         Ok(Shown { changes: entries(before, after, lines, &ask.changes, &ask.actor, &emails), tokens })
     }
 
-    /// 這一份的識別碼。要留下哪幾把 token 是請求自己說的，所以不算在內。
-    /// This list's mark. Which tokens to keep is the request's own say, so that is no part of it.
+    /// 這一份的識別碼。請求自己說的不算在內：要留下哪幾把 token，和給到什麼時候（核可的時間從動手那一刻算起，再問一次就不同了；
+    /// 固定的期限在 `after` 裡，算在內）。
+    /// This list's mark. What the request itself says is no part of it: which tokens to keep, and until when it gives (an approval
+    /// counts from the moment it is made, so it is another one each time; an end that is fixed stands in `after`, which is part of it).
     fn mark(&self) -> String {
+        let mut changes = self.changes.clone();
+        for change in changes.iter_mut().filter_map(Value::as_object_mut) {
+            change.remove("until");
+        }
         let tokens: Vec<&Value> = self.tokens.iter().map(|(token, _)| token).collect();
-        crate::carriers::sha256_hex(json!([self.changes, tokens]).to_string().as_bytes()).chars().take(16).collect()
+        crate::carriers::sha256_hex(json!([changes, tokens]).to_string().as_bytes()).chars().take(16).collect()
     }
 
     fn answer(&self, refused: Option<&ApiError>) -> Value {
@@ -154,6 +160,8 @@ pub(super) struct Entry {
     pub after: Option<Held>,
     /// 變多（或不同）是之後才有的事。/ It becomes more (or different) only later.
     pub later: Option<Later>,
+    /// 多出來的到什麼時候為止；None = 一直都有，或沒有變多。/ Until when there is more; None = for good, or there is no more.
+    pub until: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -193,7 +201,8 @@ pub(super) fn list(before: &World, after: &World, lines: &[Line], changes: &[Cha
             let (was, will) = then.entry(from.to_string()).or_insert_with(|| (before.at(from), after.at(from)));
             Later { from: from.to_string(), before: held(was), after: held(will) }
         });
-        Entry { tunnel, who, named: named(before, after, changes, who), more: will.more_than(was), before: held(before), after: held(after), later }
+        let until = will.more_until(was).map(str::to_string);
+        Entry { tunnel, who, named: named(before, after, changes, who), more: will.more_than(was), before: held(before), after: held(after), later, until }
     };
     people.chain(groups).map(entry).collect()
 }
@@ -232,7 +241,8 @@ pub(super) fn entries(before: &World, after: &World, lines: &[Line], changes: &[
             Who::Group { group: id, .. } => (None, group(id)),
         };
         let later = e.later.map(|l| json!({ "from": db_to_iso_utc_z(&l.from), "before": l.before, "after": l.after }));
-        json!({ "tunnel": tunnel(e.tunnel), "person": person, "group": group, "named": e.named, "more": e.more, "before": e.before, "after": e.after, "later": later })
+        let until = e.until.as_deref().map(db_to_iso_utc_z);
+        json!({ "tunnel": tunnel(e.tunnel), "person": person, "group": group, "named": e.named, "more": e.more, "before": e.before, "after": e.after, "later": later, "until": until })
     };
     list(before, after, lines, changes, by).into_iter().map(said).collect()
 }
@@ -333,6 +343,26 @@ mod tests {
     }
 
     #[test]
+    fn what_is_given_for_a_while_says_until_when() {
+        // carol 暫時是「管理」：carol 的群組也只算到那時候。/ carol manages the tunnel for a while: carol's group counts only that long too.
+        let w = nas().with_row(CAROL, own(View, &[PI])).with_night(View, &[PI], &[ERIN]).stored();
+        let approve = |until: &str| Change::Grant { request: 12, tunnel: NAS, person: CAROL, by: ALICE, level: Some(Admin), accounts: [].into(), until: until.into() };
+        let until = |change: &Change| said(&w, change).iter().map(|e| (e["person"]["username"].as_str().unwrap_or("a group").to_string(), e["until"].clone())).collect::<Vec<_>>();
+        let evening = json!("2026-12-24T18:40:00Z");
+        assert_eq!(until(&approve(EVENING)), [("carol".to_string(), evening.clone()), ("erin".to_string(), evening)]);
+        let share = |expires_at: Option<&str>| Change::Share { tunnel: NAS, person: FRANK, by: ALICE, level: View, accounts: [PI].into(), expires_at: expires_at.map(Into::into) };
+        assert_eq!(until(&share(Some(NEXT_WEEK))), [("frank".to_string(), json!("2026-12-31T15:59:00Z"))]);
+        assert_eq!(until(&share(None)), [("frank".to_string(), Value::Null)]);
+        assert_eq!(until(&end(CAROL)), [("carol".to_string(), Value::Null)], "taken away");
+
+        // 核可的時間從動手那一刻算起：晚一分鐘做，還是看過的那一份。別的期限變了，就是另一份。
+        // An approval lasts from the moment it is made: a minute later it is still the list that was seen. Any other end that is different makes another list.
+        let mark = |change: &Change| Shown { changes: said(&w, change), tokens: Vec::new() }.mark();
+        assert_eq!(mark(&approve(EVENING)), mark(&approve("2026-12-24 18:41:00.000000")));
+        assert_ne!(mark(&share(Some(NEXT_WEEK))), mark(&share(Some(EVENING))));
+    }
+
+    #[test]
     fn what_is_on_a_tunnel_out_of_reach_is_not_said() {
         // heidi 的群組還分享在 nas 上（暫停中），但 heidi 自己已經進不去了：那裡現在有哪些帳號，不再是 heidi 該知道的。
         // heidi's group is still shared on nas (paused), but heidi can no longer reach it: which accounts it has now is no longer theirs to know.
@@ -352,14 +382,14 @@ mod tests {
         let by_night = json!({ "permission_type": "view", "every_account": false, "accounts": ["pi"], "expires_at": null, "group": "night-shift", "group_id": NIGHT, "personal": true, "owner": "carol" });
         assert_eq!(
             said(&w, &end(CAROL))[1],
-            json!({ "tunnel": nas, "person": { "id": ERIN, "username": "erin", "email": "erin@example.com" }, "group": null, "named": false, "more": false, "before": by_night, "after": null, "later": null })
+            json!({ "tunnel": nas, "person": { "id": ERIN, "username": "erin", "email": "erin@example.com" }, "group": null, "named": false, "more": false, "before": by_night, "after": null, "later": null, "until": null })
         );
         let its_own = |level: &str| json!({ "permission_type": level, "every_account": false, "accounts": ["pi"], "expires_at": null, "group": null, "group_id": null, "personal": false, "owner": null });
         assert_eq!(
             said(&w, &edit_group(DAY_SHARE, Edit))[0],
             json!({
                 "tunnel": nas, "person": null, "group": { "id": DAY, "name": "day-shift", "members": 1, "personal": true, "owner": "heidi" },
-                "named": true, "more": true, "before": its_own("view"), "after": its_own("edit"), "later": null,
+                "named": true, "more": true, "before": its_own("view"), "after": its_own("edit"), "later": null, "until": null,
             })
         );
     }

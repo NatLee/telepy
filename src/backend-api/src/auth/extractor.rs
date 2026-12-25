@@ -120,12 +120,19 @@ impl TokenCallSlot {
             *g = Some(call);
         }
     }
-    fn mark_passed(&self) {
+    fn note(&self, what: impl FnOnce(&mut TokenCall)) {
         if let Ok(mut g) = self.0.lock() {
             if let Some(c) = g.as_mut() {
-                c.passed = true;
+                what(c);
             }
         }
+    }
+}
+
+/// 這個請求只是問問（`dry_run`）：回答是什麼都一樣，什麼都沒有做。/ This request only asks (`dry_run`): whatever the answer is, nothing is done.
+pub(crate) fn only_asks(parts: &Parts) {
+    if let Some(slot) = parts.extensions.get::<TokenCallSlot>() {
+        slot.note(|call| call.only_asks = true);
     }
 }
 
@@ -139,6 +146,8 @@ pub struct TokenCall {
     pub ip: Option<String>,
     /// 路由、scope、隧道、功能都檢查過了（handler 會跑）。/ Route, scope, tunnel and feature checks passed.
     pub passed: bool,
+    /// 只是問問，沒有做（[`only_asks`]）。/ It only asked and did nothing ([`only_asks`]).
+    pub only_asks: bool,
     /// API token 的到期時間（不會到期 = None）。/ The API token's expiry (None = never).
     pub token_expires: Option<String>,
 }
@@ -165,7 +174,7 @@ async fn delegated(parts: &mut Parts, state: &AppState, token: &str) -> Result<U
             Some(api_tokens::TunnelRef::Path(id)) if p.tunnel_allowed(id) => Some(id),
             _ => None,
         };
-        slot.set(TokenCall { user_id: p.user.id, username: p.user.username.clone(), credential: p.credential, client_name: p.client_name.clone(), tunnel_id, ip: p.ip.clone(), passed: false, token_expires: p.token_expires.clone() });
+        slot.set(TokenCall { user_id: p.user.id, username: p.user.username.clone(), credential: p.credential, client_name: p.client_name.clone(), tunnel_id, ip: p.ip.clone(), passed: false, only_asks: false, token_expires: p.token_expires.clone() });
     }
     let Some(route) = route else {
         return Err(token_error(StatusCode::FORBIDDEN, "token_route", format!("{method} {path} is not available to API tokens or connected apps. Use the Telepy web app for it.")));
@@ -196,7 +205,7 @@ async fn delegated(parts: &mut Parts, state: &AppState, token: &str) -> Result<U
         crate::features::check(state, &p.user, f).await?;
     }
     if let Some(slot) = &slot {
-        slot.mark_passed();
+        slot.note(|call| call.passed = true);
     }
     // step-up 只屬於網頁上確認過的那個瀏覽器：token 帶來的一律不算（跟 MCP 一樣，敏感隧道拒絕 token）。
     // A step-up belongs to the browser that confirmed it: never honoured with a token (step-up tunnels refuse tokens, as MCP does).

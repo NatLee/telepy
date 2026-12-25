@@ -49,14 +49,17 @@ pub(super) fn told(before: &World, after: &World, lines: &[Line], changes: &[Cha
     Some(Told { person: *person, tunnel, data, page })
 }
 
-/// 誰、在哪條通道、有什麼。現在一樣、之後才不同的，說從什麼時候起。
-/// Who, on which tunnel, and what they have. What stays the same for now and differs later says from when.
+/// 誰、在哪條通道、有什麼。現在一樣、之後才不同的，說從什麼時候起；只給一段時間的，說到什麼時候為止。
+/// Who, on which tunnel, and what they have. What stays the same for now and differs later says from when; what is given for a
+/// while only says until when.
 fn entry(e: &Entry, before: &World, after: &World) -> Value {
     let label = |id: i64| after.groups.get(&id).or(before.groups.get(&id)).map(|g| g.label.clone());
     let (from, held): (Option<&str>, Option<&Held>) = match &e.later {
         Some(later) if e.before == e.after => (Some(&later.from), later.after.as_ref()),
         _ => (None, e.after.as_ref()),
     };
+    // 現在變少、之後才變多的，期限說的是之後那一段，不是這裡說的這一段。/ With less now and more only later, the end is that later part's, not of what is said here.
+    let until = e.until.as_deref().filter(|_| e.later.is_none() || from.is_some()).map(db_to_iso_utc_z);
     let (user, group) = match e.who {
         Who::Person(id) => (Some(after.name(id)), held.and_then(|h| h.group.clone())),
         Who::Group { group, .. } => (None, label(group)),
@@ -68,7 +71,7 @@ fn entry(e: &Entry, before: &World, after: &World) -> Value {
         "permission": held.map(|h| h.permission_type),
         "every_account": held.is_some_and(|h| h.every_account),
         "accounts": held.map(|h| h.accounts.as_slice()).unwrap_or_default(),
-        "expires_at": held.and_then(|h| h.expires_at.as_ref()),
+        "expires_at": until.or_else(|| held.and_then(|h| h.expires_at.clone())),
         "from": from.map(db_to_iso_utc_z),
     })
 }
@@ -83,7 +86,7 @@ mod tests {
     use super::super::samples::*;
     use super::super::world::{Account, Person, Share, Tunnel};
     use super::*;
-    use crate::permissions::Permission::{Admin, View};
+    use crate::permissions::Permission::{Admin, Edit, View};
     use crate::webhooks::text::{sentence, Lang};
     use crate::webhooks::Kind;
 
@@ -135,6 +138,13 @@ mod tests {
                     .into(),
             ),
             (nobody, notes, to_group(LEADS, Admin, &[]), "The app \"notes\" changed sharing with your account: the group leads on nas (ADMIN). Not you? Revoke it on the MCP page.".into()),
+            // 核可一個申請：給的只到傍晚。/ A request approved: what it gives lasts until the evening.
+            (
+                had.clone(),
+                cli("natlee-mbp", true),
+                Change::Grant { request: 12, tunnel: NAS, person: BOB, by: ALICE, level: Some(Edit), accounts: [SU].into(), until: EVENING.into() },
+                format!("{natlee} changed sharing with your account: bob on nas (EDIT: pi, root, until 2026-12-24 18:40 UTC). Not you? Revoke it on the API page."),
+            ),
             (timed, cli("natlee-mbp", true), join, format!("{natlee} changed sharing with your account: dave on nas (from 2026-12-24 12:00 UTC: ADMIN, through the group ops). Not you? Revoke it on the API page.")),
         ];
         for (w, by, change, want) in cases {
