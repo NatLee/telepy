@@ -313,6 +313,7 @@ pub(super) fn shell(api: &Api, a: &SshArgs, p: &Prepared, ahead: Option<Ahead>) 
     // `--new` 不看有沒有人在用：那條不再接新的，開著的視窗照用，我們另外登入一條。
     // `--new` does not mind it being in use: that one takes no new ones, its window goes on, and we sign in another.
     let taken = || !a.new && in_use(&sock);
+    // 搶先問的那一問還沒答完也不等：接下來不會用到那條連線，它自己會結束。/ A question asked ahead is not waited for either: that connection is not used next, and the question ends by itself.
     let mine = turn_unless(&sock, keep::START.saturating_add(Duration::from_secs(5)), taken)?;
     // 等的時候，前一個可能剛試過、沒成。/ While we waited, the one before us may just have tried and failed.
     if not_again() || (std::fs::symlink_metadata(&sock).is_ok() && taken()) || !take(&sock) {

@@ -1002,9 +1002,12 @@ fn two_windows_at_once_each_have_their_own() {
     for window in windows {
         assert_eq!(window.end().0, 0);
     }
-    // 照順序：以前的方式那個在背景登入好之前就進去了。/ In this order: the one that goes the old way is in before the background sign-in is done.
+    // 以前的方式那個在背景登入好之前就進去了（跟「開始登入」誰先寫下來不一定）。/ The one that goes the old way is in before the background sign-in is done (whether before or after that began is open).
     let log = laptop.handed_over();
-    assert_eq!((steps(&log), laptop.kept().len()), (vec!["start", "plain", "onto"], 1), "{log}");
+    let mut did = steps(&log);
+    assert_eq!((did.pop(), laptop.kept().len()), (Some("onto"), 1), "{log}");
+    did.sort_unstable();
+    assert_eq!(did, ["plain", "start"], "{log}");
 }
 
 /// 搶先問到的回答說的是舊的那一條：問了之後，別的 telepy 把它收掉、另外登入了一條。要再問一次，接上新的那條，不是把它也收掉。
@@ -1031,20 +1034,21 @@ fn an_answer_about_a_replaced_one_is_asked_again() {
     assert_eq!(steps(&laptop.handed_over()), ["ask", "ask", "onto"]);
 }
 
-/// 兩個視窗同時開，背景登入不成：只試一次，第二個不再試。/ Two windows opened together, and the background sign-in fails: it is tried once, and the second window does not try again.
+/// 背景登入不成，而有人在等它（`--new` 會等輪到自己）：只試一次，等的那個不再試。/ A background sign-in that fails while somebody waits for it (`--new` waits for its turn): it is tried once, and the one that waited does not try again.
 #[test]
-fn two_windows_at_once_try_a_start_that_fails_once() {
+fn a_start_that_fails_is_not_tried_by_the_one_that_waited() {
     let telepy = Telepy::new(with_device(1, 3, "pi"));
     let laptop = Laptop::signed_in(&telepy, BROWSER);
-    laptop.put("slow", "1");
+    laptop.put("slow", "3");
     laptop.put("no-start", "");
-    let windows = [laptop.keeping(&["ssh", "box"], &[]), laptop.keeping(&["ssh", "box"], &[])];
-    for window in windows {
-        assert_eq!(window.end().0, 0);
-    }
-    let mut did = steps(&laptop.handed_over());
-    did.sort_unstable();
-    assert_eq!(did, ["plain", "plain", "start"]);
+    let first = laptop.keeping(&["ssh", "box"], &[]);
+    let started = (0..500).any(|_| {
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::read_to_string(laptop.home.path().join("log")).is_ok_and(|log| steps(&log) == ["start"])
+    });
+    let second = laptop.keeping(&["ssh", "--new", "box"], &[]);
+    assert!(started && first.end().0 == 0 && second.end().0 == 0);
+    assert_eq!(steps(&laptop.handed_over()), ["start", "plain", "plain"]);
 }
 
 /// 只有要進去打字的、用這台電腦上的登入的才留。其他的交給 ssh 的跟不留的時候一字不差，也不去問、不去開；已經有一條留著也一樣。
