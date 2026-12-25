@@ -966,6 +966,21 @@ async fn a_shell_is_back_in_without_signing_in_again() {
         assert!(said.contains(&format!("Connecting to box as {me} (signed in ")) && !said.contains("--new"), "{said:?}");
         assert_eq!((m.login_count(&me, &alice.key), kept(h)), (1, 1), "the second shell did not sign in again");
     });
+    // 兩個視窗同時開著：各有各的連線，留著的那條斷了，另一個視窗照常。
+    // Two windows open at once: each has its own connection, and when the kept one is cut the other window goes on.
+    tokio::task::block_in_place(|| {
+        let (first, second) = (shell(h, key), shell(h, key));
+        assert_eq!((m.login_count(&me, &alice.key), kept(h)), (2, 1), "the first is on the kept one, the second signed in on its own");
+        let sock = std::fs::read_dir(h.join("ssh")).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_none() && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("k-"))).unwrap();
+        let cut = std::process::Command::new("ssh").args(["-F", "/dev/null", "-S"]).arg(&sock).args(["-O", "exit", "telepy"]).output().unwrap();
+        assert!(cut.status.success(), "{cut:?}");
+        first.end();
+        let said = leave(second, "apart");
+        assert!(said.contains("apart-42") && !said.contains("(signed in "), "{said:?}");
+        // 留著的那條沒了，下一個再登入一條。/ The kept one is gone, and the next signs in another.
+        leave(shell(h, key), "next");
+        assert_eq!((m.login_count(&me, &alice.key), kept(h)), (3, 1));
+    });
     // 開著一個視窗時登出：留著的沒有了，視窗照常。/ Signing out with a window open: none is kept any more, and the window goes on.
     let open = tokio::task::block_in_place(|| shell(h, key));
     assert_eq!(telepy(h, &["logout"]).await.code, 0);
@@ -974,7 +989,7 @@ async fn a_shell_is_back_in_without_signing_in_again() {
         let said = leave(open, "three");
         assert!(said.contains("three-42"), "{said:?}");
     });
-    assert_eq!(m.login_count(&me, &alice.key), 1);
+    assert_eq!(m.login_count(&me, &alice.key), 3);
     // 被分享的人留了一條；取消分享，那一條就被切斷，之後也連不進去。/ A sharee keeps one; the share is taken away, that one is cut, and there is no way in afterwards.
     let (h, key) = (homes[1].path(), bob.key.path.as_path());
     tokio::task::block_in_place(|| {

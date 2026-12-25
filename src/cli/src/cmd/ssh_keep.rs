@@ -147,16 +147,42 @@ fn start(config: &Path, sock: &Path, alias: &str, keep: Duration) -> Option<Stri
     None
 }
 
-/// 開、問、收，一次只有一個 telepy 在做：兩個視窗同時開，才不會各開一條。拿不到（等太久、這裡不能鎖）就是 None。
-/// Starting, asking and ending are for one telepy at a time, so that two windows opened together don't start one each.
-/// None when the turn can't be had (too long a wait, nothing can be locked here).
+/// 留著的那條（或正在背景登入的那條）有開著的視窗在用嗎。一條連線同時只給一個視窗：斷了、在 Telepy 按「結束」的時候，別的視窗不會
+/// 跟著斷。用它的 telepy 記下自己的編號，之後它換成 ssh，編號不變；視窗關掉，那個編號就不在了。編號後來是別的程式的也不要緊：這一次
+/// 自己登入而已，而那條沒有人用，幾分鐘就沒了。
+/// Whether a window is open on the kept one (or on the one being signed in in the background). A connection is for one
+/// window at a time, so that when it drops, or **End** is pressed in Telepy, no other window goes with it. The telepy
+/// that uses it notes its process id, which stays the same when it becomes ssh; once the window is closed there is no
+/// such process. Should the id be another program's by then, this run merely signs in on its own, and the kept one,
+/// used by nobody, is gone in minutes.
+fn in_use(sock: &Path) -> bool {
+    let noted = std::fs::read_to_string(beside(sock, "user")).ok().and_then(|id| id.trim().parse::<i32>().ok());
+    let other = noted.filter(|id| *id > 0 && u32::try_from(*id).ok() != Some(std::process::id()));
+    // SAFETY: 訊號 0 什麼都不送，只問這個編號在不在。/ SAFETY: signal 0 sends nothing, it only asks whether the id is there.
+    other.is_some_and(|id| unsafe { libc::kill(id, 0) } == 0)
+}
+
+/// 記下是我們在用。輪到我們的時候才能叫。/ Note that we are the one using it. Only to be called in our turn.
+fn take(sock: &Path) -> bool {
+    let file = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(beside(sock, "user"));
+    file.is_ok_and(|mut file| std::io::Write::write_all(&mut file, std::process::id().to_string().as_bytes()).is_ok())
+}
+
+/// 開、問、收，一次只有一個 telepy 在做。拿不到（等太久、這裡不能鎖）就是 None。
+/// Starting, asking and ending are for one telepy at a time. None when the turn can't be had (too long a wait, nothing
+/// can be locked here).
 fn turn(sock: &Path, within: Duration) -> Option<File> {
+    turn_unless(sock, within, || false)
+}
+
+/// 同 [`turn`]，還沒輪到的時候 `never_mind` 成立就不等了。/ Like [`turn`], and no longer waited for once `never_mind` holds.
+fn turn_unless(sock: &Path, within: Duration, never_mind: impl Fn() -> bool) -> Option<File> {
     let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(beside(sock, "lock")).ok()?;
     let since = Instant::now();
     loop {
         match file.try_lock() {
             Ok(()) => return Some(file),
-            Err(TryLockError::WouldBlock) if since.elapsed() < within => std::thread::sleep(Duration::from_millis(20)),
+            Err(TryLockError::WouldBlock) if since.elapsed() < within && !never_mind() => std::thread::sleep(Duration::from_millis(20)),
             Err(_) => return None,
         }
     }
@@ -201,7 +227,7 @@ pub(crate) fn stop_all() {
     });
     // 鎖檔留著：拿掉正被別的 telepy 鎖著的檔，下一個就會鎖到另一個新檔，兩個同時進來。
     // The lock files stay: with one removed while another telepy holds it, the next would lock a new file, and both would be in at once.
-    for beside in names().filter(|p| named(p) && p.extension().is_some_and(|x| x == "log" || x == "no" || x == "slow")) {
+    for beside in names().filter(|p| named(p) && p.extension().is_some_and(|x| x == "log" || x == "no" || x == "slow" || x == "user")) {
         let _ = std::fs::remove_file(beside);
     }
 }
@@ -242,16 +268,19 @@ pub(super) fn ahead(api: &Api, a: &SshArgs) -> Option<Ahead> {
     let (config, hosts) = files_for(&api.server, way.tunnel, &way.alias, &way.account, &a.opts);
     let sock = place(&config, &hosts)?;
     let asked = which(&sock)?;
+    if in_use(&sock) {
+        return None;
+    }
     let at = sock.clone();
     let answer = std::thread::spawn(move || ask(&config, &at, &way.alias, &way.account));
     Some(Ahead { sock, asked, at: Instant::now(), answer })
 }
 
-/// 要進去打字的 `telepy ssh`，設定都寫好了：用留著的那條，或在背景登入一條留著，回接上去的那個 ssh；不留的、留不成的回 None，
-/// 照以前的方式連。那一行（正在連到哪裡）由這裡說。
+/// 要進去打字的 `telepy ssh`，設定都寫好了：用留著的那條，或在背景登入一條留著，回接上去的那個 ssh；不留的、留不成的、那條有別的
+/// 視窗在用的回 None，照以前的方式連。那一行（正在連到哪裡）由這裡說。
 /// A `telepy ssh` for a shell, its config written: the kept connection is used, or one is signed in in the background
-/// and kept; returns the ssh that goes onto it. None when none is to be kept or can be: connect as before. The line
-/// that says where it is connecting is said here.
+/// and kept; returns the ssh that goes onto it. None when none is to be kept or can be, or another window is on it:
+/// connect as before. The line that says where it is connecting is said here.
 pub(super) fn shell(api: &Api, a: &SshArgs, p: &Prepared, ahead: Option<Ahead>) -> Option<Command> {
     let keep = keep_time()?;
     let asked = asked(api, a);
@@ -281,11 +310,19 @@ pub(super) fn shell(api: &Api, a: &SshArgs, p: &Prepared, ahead: Option<Ahead>) 
     };
     // 等輪到自己、等留著的那條回答的時候，那一行繼續轉；要說話之前擦掉。/ While waiting for our turn and for the kept one's answer the line goes on turning, and is wiped before anything is said.
     let busy = ui::busy(&tr!("Connecting to {to}", to = p.tunnel), ui::SPIN_AFTER);
-    let mine = turn(&sock, keep::START.saturating_add(Duration::from_secs(5)))?;
+    // `--new` 不看有沒有人在用：那條不再接新的，開著的視窗照用，我們另外登入一條。
+    // `--new` does not mind it being in use: that one takes no new ones, its window goes on, and we sign in another.
+    let taken = || !a.new && in_use(&sock);
+    let mine = turn_unless(&sock, keep::START.saturating_add(Duration::from_secs(5)), taken)?;
     // 等的時候，前一個可能剛試過、沒成。/ While we waited, the one before us may just have tried and failed.
-    if not_again() {
+    if not_again() || (std::fs::symlink_metadata(&sock).is_ok() && taken()) || !take(&sock) {
         return None;
     }
+    // 結果沒有用到留著的：不算在用。/ It came to not using a kept one: not in use then.
+    let on_our_own = || {
+        let _ = std::fs::remove_file(beside(&sock, "user"));
+        plain(a, p)
+    };
     let answer = match ahead {
         _ if a.new => Answer::Gone,
         // 搶先問的要等它問完才往下走，不然它會跟接下來的事同時用那條連線。它的回答只在問的還是現在這一條、而且還新的時候算數：
@@ -325,7 +362,7 @@ pub(super) fn shell(api: &Api, a: &SshArgs, p: &Prepared, ahead: Option<Ahead>) 
                 let _ = std::fs::write(beside(&sock, "no"), "");
                 let _ = std::fs::remove_file(&silent);
                 ui::still(&keep::line(&p.tunnel, &p.account, None));
-                return Some(plain(a, p));
+                return Some(on_our_own());
             }
             let _ = std::fs::write(&silent, "");
         }
@@ -335,17 +372,18 @@ pub(super) fn shell(api: &Api, a: &SshArgs, p: &Prepared, ahead: Option<Ahead>) 
     // 要碰一下的金鑰：背景那條沒有人看得到它在等。/ A key that has to be touched: nobody would see the background one wait for it.
     let touch = keys::offered(&p.file, &p.alias, &[], &creds::home_dir()).keys.iter().any(|k| keep::touch(&k.line));
     let said = if touch { None } else { start(&p.file, &sock, &p.alias, keep) };
-    drop(mine);
-    match said {
+    let cmd = match said {
         Some(said) => {
             if !said.is_empty() {
                 eout!("{said}");
             }
-            Some(onto())
+            onto()
         }
         // 那一行已經說了；照以前的方式連。/ The line is said already; connect as before.
-        None => Some(plain(a, p)),
-    }
+        None => on_our_own(),
+    };
+    drop(mine);
+    Some(cmd)
 }
 
 /// 以前的方式：`ssh -F <設定> <別名>`。/ As before: `ssh -F <config> <alias>`.

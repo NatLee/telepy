@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use crate::ui;
 
-/// 最後一個視窗關掉之後留多久。/ How long after the last window closed.
+/// 用它的視窗關掉之後留多久。/ How long after the window on it closed.
 pub const DEFAULT: Duration = Duration::from_secs(300);
 /// 最多留多久（`TELEPY_SSH_KEEP` 再大也是這麼多）。/ The most (`TELEPY_SSH_KEEP` may ask for more and gets this).
 const MOST_MINUTES: u64 = 1440;
