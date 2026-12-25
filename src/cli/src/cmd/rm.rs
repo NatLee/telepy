@@ -31,10 +31,22 @@ pub(crate) const DELETE_SCOPE: &str = "tunnels:delete";
 /// A name can't read two ways: refused when one tunnel is called `42` and another's id is 42 (a wrong delete cannot
 /// be undone). Pure.
 pub(crate) fn two_readings(tunnels: &[Value], raw: &str) -> Option<String> {
-    let id = raw.trim().parse::<i64>().ok()?;
-    let by_name = tunnels.iter().find(|t| name_of(t) == raw.trim())?;
-    let by_id = tunnels.iter().find(|t| t.at("id").as_i64() == Some(id))?;
-    (by_name.at("id") != by_id.at("id")).then(|| tr!("'{raw}' is the name of tunnel #{} and the id of '{}': name the tunnel the other way to be sure which one is deleted.", by_name.at("id"), name_of(by_id)))
+    reads_two_ways(tunnels, raw).map(|(by_name, by_id)| tr!("'{raw}' is the name of tunnel #{} and the id of '{}': name the tunnel the other way to be sure which one is deleted.", by_name.at("id"), name_of(by_id)))
+}
+
+/// 打的字不是一條通道：空的，或帶著帳號（`@`）。讀清單之前就知道。純函式。/ Typed text that is not one tunnel: empty,
+/// or with an account in it (`@`). Known before the list is read. Pure.
+fn not_one_tunnel(raw: &str) -> bool {
+    raw.is_empty() || raw.contains('@')
+}
+
+/// `telepy rm <text>` 照打會收、而且讀的就是這段字：`rm_cmd` 先去掉前後空白（所以前後有空白的字讀的是別的），不是一條
+/// 通道的與有兩種讀法的不收。選完印出來的那一行只寫這種字（`choose::Said::Taken`）。純函式。
+/// Text that `telepy rm <text>` takes when typed, and reads as it is: `rm_cmd` drops surrounding blanks first (so text
+/// with them reads as something else), and refuses what is not one tunnel and what reads two ways. The line printed
+/// after a pick writes only such text (`choose::Said::Taken`). Pure.
+pub(crate) fn rm_takes(tunnels: &[Value], text: &str) -> bool {
+    text == text.trim() && !not_one_tunnel(text) && two_readings(tunnels, text).is_none()
 }
 
 /// 被拒的原因換成一句人話與該跑的指令。不是這幾種就 None（照一般的錯誤印）。純函式。
@@ -446,7 +458,7 @@ fn may_delete(t: &Value) -> bool {
 
 pub(crate) fn rm_cmd(mut api: Api, a: RmArgs) -> Result<i32> {
     let typed = a.tunnel.as_deref().map(str::trim);
-    if typed.is_some_and(|raw| raw.is_empty() || raw.contains('@')) {
+    if typed.is_some_and(not_one_tunnel) {
         print_error(&anyhow!(ts!("telepy rm takes one tunnel, by its name or id (not an account on it): telepy rm <tunnel>")));
         return Ok(2);
     }
@@ -465,8 +477,12 @@ pub(crate) fn rm_cmd(mut api: Api, a: RmArgs) -> Result<i32> {
         None => {
             let none = ts!("None of your tunnels is yours to delete: only a tunnel's owner, or someone who may manage it, can delete it.");
             let device = choose::tunnel_itself(&d, ts!("Choose a tunnel to delete"), ts!("choose"), none, |t| (!may_delete(t)).then(|| ts!("not yours to delete").to_string()))?;
-            choose::say_line(&d.tunnels, &["rm"], None, &[choose::Said::Device(&device, None)]);
-            let raw = choose::written(&d.tunnels, &device, None);
+            // 印出來的那一行照打要能跑、讀到的是選的這一條：只寫上面收的字（`rm_takes`），過不了的名稱寫成 id。
+            // The printed line has to run when typed and read as the tunnel picked: only text that is taken above is
+            // written (`rm_takes`), and a name that is not is written as the id.
+            let takes = |text: &str| rm_takes(&d.tunnels, text);
+            choose::say_line(&d.tunnels, &["rm"], None, &[choose::Said::Taken(&device, &takes)]);
+            let raw = choose::written_taken(&d.tunnels, &device, &takes);
             (device.tunnel, raw)
         }
     };
