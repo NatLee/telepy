@@ -35,7 +35,8 @@ import { groupOf, groupSections, TUNNEL_GROUPING_KEY, TUNNEL_GROUPINGS, type Sec
 
 import { useTunnelsPage } from "@/hooks/useTunnelsPage";
 import { useViewMode } from "@/hooks/useViewMode";
-import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { useWiderThan } from "@/hooks/useWiderThan";
+import { useNow } from "@/hooks/useNow";
 import { useStoredChoice } from "@/hooks/useStoredChoice";
 import { liveHealth } from "@/lib/tunnelHealth";
 import { compareTunnels, matchTunnel, parseQuery, pinnedFirst, TUNNEL_SORTS, type MatchContext } from "@/lib/tunnelQuery";
@@ -49,6 +50,9 @@ import { usePagination, useSectionPages } from "@/hooks/usePagination";
 import { CARD_PAGE_SIZES, pageSlice } from "@/lib/pagination";
 
 const TH = "px-3 py-2.5 text-left text-xs text-muted-foreground whitespace-nowrap";
+/** 清單檢視要的頁面寬度（rem）：三種語言的表格在這個寬度都放得下，不必橫向捲動（量過，最寬的日文要 51.4rem）。
+ *  The page width the list view needs, in rem: the table fits in all three languages without scrolling sideways (measured; Japanese, the widest, takes 51.4rem). */
+const LIST_MIN_REM = 55;
 /** 依群組分段或一個列表（有群組時才有這個選擇）。/ Sections by group or one list (offered once groups exist). */
 
 export default function TunnelsPage() {
@@ -59,7 +63,6 @@ export default function TunnelsPage() {
     const {
         tunnels,
         portsMap,
-        latencyMap,
         loading,
         fetchData,
         togglePin,
@@ -68,10 +71,15 @@ export default function TunnelsPage() {
     } = useTunnelsPage();
     const { setConfigModal, setScriptModal, setUsersModal, setShareModal, setRequestModal, setDeleteConfirm } = modals;
 
-    // 卡片 / 清單跟著帳號（偏好設定也能改）；1200px 以下表格放不下，一律卡片（不改掉選擇）。
-    // Card / list follows the account (also in Preferences); below 1200px the table doesn't fit, so cards (the choice stays).
+    // 卡片 / 清單跟著帳號（偏好設定也能改）；頁面不到 LIST_MIN_REM 寬時表格放不下，一律卡片（不改掉選擇）。量的是頁面自己的
+    // 寬度、單位是 rem：以前是視窗 ≥ 1200px，但表格的內容跟著顯示大小變大，115% / 130% 時到 1440px 都還會橫向捲動；側欄收起來
+    // 的窄視窗反而放得下卻不給用。/ Card / list follows the account (also in Preferences); a page narrower than
+    // LIST_MIN_REM has no room for the table, so cards (the choice stays). It is the page's own width, in rem: the old
+    // rule was a 1200px viewport, but the table's content grows with the display size, so at 115% / 130% it scrolled
+    // sideways up to 1440px, while a narrow window with the sidebar folded had room and was refused.
     const [preferredView, setViewMode] = useViewMode("tunnels");
-    const wide = useMediaQuery("(min-width: 1200px)");
+    const pageRef = useRef<HTMLDivElement>(null);
+    const wide = useWiderThan(pageRef, LIST_MIN_REM);
     const viewMode = wide ? preferredView : "card";
     const [filter, setFilter] = useState<TunnelFilter>("all");
     const [query, setQuery] = useState("");
@@ -106,6 +114,17 @@ export default function TunnelsPage() {
     const [sort, setSort] = useStoredChoice("telepy.tunnelSort", TUNNEL_SORTS, "name");
     const parsed = useMemo(() => parseQuery(query), [query]);
 
+    // 每分鐘重畫一次：列上的「最後上線 3 分鐘前」、限時分享還剩多久、`lastseen:` 篩選都是相對時間，自己不會走。以前是每 5 秒
+    // 一則的延遲通知順便讓整頁重畫（這一頁已經不聽它了，見 useTunnelsPage），少了它這些字就停在載入那一刻。
+    // Re-render once a minute: "last seen 3 minutes ago", a timed share's time left and the `lastseen:` filter are
+    // relative times and do not move by themselves. The 5-second latency messages used to re-render the page as a
+    // side effect (this page no longer listens to them, see useTunnelsPage); without that these words froze at load.
+    // 這個值只用來「到時間了，重算一次」；比較用的現在在下面每次重算時現讀：拿它當現在，剛離線的通道（最後上線比它新）在
+    // 「最後上線」排序裡會先排到線上的通道前面，一分鐘後才掉下去。/ This value only says "time passed, work it out again";
+    // the "now" that is compared is read below at each recomputation: used as now itself, a tunnel that had just gone
+    // offline (last seen later than it) sorted above the online ones under "Last seen", then dropped a minute later.
+    const minute = useNow(60_000);
+
     // 方塊篩選 AND 搜尋語法（lib/tunnelQuery），再依選的方式排序。/ Tile filter AND the query, then sorted.
     const visible = useMemo(() => {
         const now = Date.now();
@@ -123,7 +142,7 @@ export default function TunnelsPage() {
             })
             .sort((a, b) => pinnedFirst(a, b) || compareTunnels(a, b, sort, ctx));
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [tunnels, portsMap, filter, parsed, sort, groupNames]);
+    }, [tunnels, portsMap, filter, parsed, sort, groupNames, minute]);
 
     // 有群組時依群組分段（搜尋 / 篩選中只留有符合的段）。/ Sections by group once groups exist.
     // 彩蛋的回答（make me a sandwich）不算在篩選。/ The sandwich easter egg filters nothing.
@@ -194,7 +213,6 @@ export default function TunnelsPage() {
             key={tunnel.id}
             tunnel={tunnel}
             isActive={isOnline(tunnel)}
-            latencyMs={latencyMap[String(tunnel.reverse_port)] ?? null}
             sharedCount={tunnel.shared_with_count ?? 0}
             {...actions}
         />
@@ -204,12 +222,15 @@ export default function TunnelsPage() {
             key={tunnel.id}
             tunnel={tunnel}
             isActive={isOnline(tunnel)}
-            latencyMs={latencyMap[String(tunnel.reverse_port)] ?? null}
             sharedCount={tunnel.shared_with_count ?? 0}
             {...actions}
         />
     );
-    const CARD_GRID = "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-5";
+    // 欄數看列表區自己的寬度（`listArea` 是 @container），一張卡至少約 19rem：以前看視窗寬度，沒扣掉側欄，820px 時一張卡只剩
+    // 246px（130% 時 190px，連一個 IP 都放不下）。/ Columns follow the list area's own width (`listArea` is the @container),
+    // about 19rem a card at least: the viewport breakpoints ignored the sidebar, leaving 246px cards at 820px (190px at
+    // 130%, too narrow for one IP).
+    const CARD_GRID = "grid grid-cols-1 @[40rem]:grid-cols-2 @[60rem]:grid-cols-3 @[80rem]:grid-cols-4 gap-5";
 
     // 點「重新整理」：拿到新列表後，畫面上的卡片 / 列一張接一張浮回來。/ After Refresh, the cards / rows on screen fade back in.
     const listArea = useRef<HTMLDivElement>(null);
@@ -220,7 +241,7 @@ export default function TunnelsPage() {
     };
 
     return (
-        <div className="space-y-6 animate-fade-in-up">
+        <div ref={pageRef} className="space-y-6 animate-fade-in-up">
             {/* 標題列 / Page header */}
             <PageHeader
                 icon={<Network />}
@@ -342,13 +363,15 @@ export default function TunnelsPage() {
                             </>
                         }
                         viewToggle={
-                            <div className="hidden min-[1200px]:flex items-center">
-                                <ViewToggle value={viewMode} onChange={setViewMode} />
-                            </div>
+                            wide ? (
+                                <div className="flex items-center">
+                                    <ViewToggle value={viewMode} onChange={setViewMode} />
+                                </div>
+                            ) : null
                         }
                     />
 
-                    <div ref={listArea}>
+                    <div ref={listArea} className="@container">
                         {visible.length === 0 ? (
                             <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-input bg-card p-12 text-center">
                                 <SearchX size={32} className="text-muted-foreground/60" aria-hidden />
@@ -390,7 +413,7 @@ export default function TunnelsPage() {
                                             <tr>
                                                 <th scope="col" className={TH}>{t("tunnels.thName")}</th>
                                                 <th scope="col" className={TH}>{t("tunnels.thStatus")}</th>
-                                                <th scope="col" className={TH}>{t("tunnels.thDevice")}</th>
+                                                <th scope="col" className={TH}>{t("tunnels.thAddress")}</th>
                                                 <th scope="col" className={TH}>{t("tunnels.thAccess")}</th>
                                                 <th scope="col" className={`${TH} text-right`}>{t("tunnels.thActions")}</th>
                                             </tr>

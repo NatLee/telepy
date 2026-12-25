@@ -40,7 +40,7 @@ The addresses come from the ranges reserved for documentation: `203.0.113.x` for
 ## Taking them
 
 - Headless Chromium (Playwright), light theme, time zone Asia/Taipei.
-- 1680 × 1050 at 2× scale (the tunnels page 1680 × 1260), then resized to 1920 px wide and saved as palette PNGs.
+- 1680 × 1050 at 2× scale, then resized to 1920 px wide and saved as palette PNGs.
 - When a screen changes enough to be misleading, retake it in all three languages so the READMEs stay in step.
 
 ## Diagrams and recordings in the docs

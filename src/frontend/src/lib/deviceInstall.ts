@@ -219,12 +219,6 @@ export interface DeviceInstallSummary {
     extra?: string[];
 }
 
-/** 列表上要不要標：有要改名的，或有多出來的。/ Should the list flag it: older names or extra copies. */
-export function needsAttention(summary: DeviceInstallSummary | null | undefined): string[] {
-    if (!summary) return [];
-    return [...(summary.extra ?? []), ...summary.older];
-}
-
 /** 盤點到的東西分組（服務在最前）。/ Group the parts, services first. */
 export function groupParts(parts: InstallPart[]): { kind: InstallPart["kind"]; parts: InstallPart[] }[] {
     const order: InstallPart["kind"][] = ["service", "container", "process", "cron", "script", "file"];

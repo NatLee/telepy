@@ -39,8 +39,6 @@ export const deviceFacts = {
     "deviceFacts.chip.memory": "Low memory",
     "deviceFacts.chip.load": "Heavy load",
     "deviceFacts.chip.reboot": "Reboot pending",
-    "deviceFacts.chip.many": "{count} device warnings",
-    "deviceFacts.chipHint": "Open the details to see the device.",
     "deviceFacts.warn.disk": "{avail} free of {total} ({pct}%). Free some space before updates or logs fill it up.",
     "deviceFacts.warn.memory": "{avail} available of {total} ({pct}%).",
     "deviceFacts.warn.load": "1-minute load average {load} on {cpus} CPUs: more than twice the CPU count.",

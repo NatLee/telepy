@@ -1,7 +1,7 @@
 // node --test（Node 23 會直接拿掉型別）。/ Run with `npm test` (Node strips the types).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { TIDY_STEPS, failureKey, groupParts, canSwitch, lanes, mapRows, needsAttention, noteOf, rootCommands, stepStates, untouched, type InstallPart, type RenameReport, type ReportedStep } from "./deviceInstall.ts";
+import { TIDY_STEPS, failureKey, groupParts, canSwitch, lanes, mapRows, noteOf, rootCommands, stepStates, untouched, type InstallPart, type RenameReport, type ReportedStep } from "./deviceInstall.ts";
 
 const part = (kind: InstallPart["kind"], name: string, priv = false): InstallPart => ({ kind, what: "x", name, account: "pi", private: priv, earlier: false });
 
@@ -75,8 +75,6 @@ test("an extra copy is told apart from a name to change, whatever it is called",
     assert.equal(noteOf(part("service", "telepy-47xzwr2e", true)), "private");
     const rows = mapRows({ parts: [part("service", "telepy-47xzwr2e", true), extra], others: [], server_port: "56767" });
     assert.deepEqual(rows[0].services.map((s) => s.note), ["private", "extra"]);
-    assert.deepEqual(needsAttention({ id: "x", older: ["a"], extra: ["b"] }), ["b", "a"]);
-    assert.deepEqual(needsAttention({ id: "x", older: [] }), [], "an older backend sends no extra");
     assert.equal(failureKey("extra"), "deviceInstall.block.extra");
     assert.equal(failureKey("connection_lost"), "deviceInstall.fail.connection_lost");
 });

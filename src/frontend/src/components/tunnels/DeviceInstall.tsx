@@ -10,7 +10,7 @@
  * Also the list's "older name" chip.
  */
 import React, { useState } from "react";
-import { ArrowRightLeft, Box, Copy, FileText, Info, KeyRound, Loader2, Package, RefreshCw, Route, Server, Trash2, TriangleAlert } from "lucide-react";
+import { ArrowRightLeft, Box, Copy, FileText, Info, KeyRound, Loader2, Package, RefreshCw, Route, Server, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { CopyButton } from "@/components/ui/CopyButton";
@@ -19,35 +19,16 @@ import { Chip, Property, PropertyList, Section } from "@/components/ui/section";
 import { FlowLink, FlowNode, FlowPath, StateLine } from "@/components/flow/PathFlow";
 import type { DeviceInstallState } from "@/hooks/useDeviceInstall";
 import { useNow } from "@/hooks/useNow";
-import { BLOCKER_KEY, METHOD_KEY, RENAME_STEPS, TIDY_STEPS, WAY_IN_KEY, canUpdateFiles, failureKey, groupParts, lanes, mapRows, needsAttention, noteOf, rootCommands, stepStates, untouched, type DeviceInstallSummary, type DeviceInstallView, type InstallPart, type MapRow, type RenameReport, type RenameStep, type ReportedStep } from "@/lib/deviceInstall";
+import { BLOCKER_KEY, METHOD_KEY, RENAME_STEPS, TIDY_STEPS, WAY_IN_KEY, canUpdateFiles, failureKey, groupParts, lanes, mapRows, noteOf, rootCommands, stepStates, untouched, type DeviceInstallView, type InstallPart, type MapRow, type RenameReport, type RenameStep, type ReportedStep } from "@/lib/deviceInstall";
 import { doneKeys } from "@/lib/wayIn";
 import { WayInLanes } from "@/components/tunnels/WayIn";
 import { formatRelativeTime } from "@/lib/relativeTime";
 import { compatNoServerAlive, factChips } from "@/lib/joinScript";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/locales/en";
-import { quiet, type RowVariant } from "@/components/tunnels/quiet";
 
 /** 現在連著的話走哪種（gateway 看到的）；離線 = null。/ The live carrier as the gateway sees it; offline = null. */
 export type LiveTransport = "tcp" | "websocket" | null;
-
-/** 列表上的標記：上次盤點看到舊名稱的服務（點了開詳細資訊的裝置頁）。/ The list chip for older-named services. */
-export function DeviceNameChip({ summary, onOpen, variant = "chip" }: { summary?: DeviceInstallSummary | null; onOpen: () => void; variant?: RowVariant }) {
-    const { t } = useI18n();
-    const flagged = needsAttention(summary);
-    if (flagged.length === 0) return null;
-    const extra = (summary?.extra?.length ?? 0) > 0;
-    return (
-        <button
-            type="button"
-            onClick={onOpen}
-            className={variant === "text" ? quiet("warning") : "inline-flex items-center gap-1 rounded-sm bg-warning/12 px-1.5 py-px text-xs text-warning hover:bg-warning/20"}
-            title={`${flagged.join(", ")}\n${t(extra ? "deviceInstall.chipExtraHint" : "deviceInstall.chipHint")}`}
-        >
-            <TriangleAlert size={13} aria-hidden /> {t(extra ? "deviceInstall.chipExtra" : "deviceInstall.chip")}
-        </button>
-    );
-}
 
 const KIND_KEY: Record<InstallPart["kind"], TranslationKey> = {
     service: "deviceInstall.kind.service",

@@ -28,6 +28,8 @@ import {
     LogOut,
     MoreHorizontal,
     Laptop,
+    Pin,
+    PinOff,
     Route,
     ScrollText,
     Settings,
@@ -104,6 +106,7 @@ export function TunnelActions({
     onRequestAccess,
     onToolbox,
     onMoveToGroup,
+    onTogglePin,
     variant = "button",
 }: TunnelActionsProps) {
     const { t } = useI18n();
@@ -171,12 +174,12 @@ export function TunnelActions({
                 </DropdownMenuGroup>
 
                 {/* 我自己的整理（不影響別人）；這條的通知在通道頁面的「設定」。/ My own organising; this tunnel's notifications are in the page's Settings. */}
-                {onMoveToGroup && (
-                    <>
-                        <DropdownMenuSeparator />
-                        <ActionItem icon={FolderInput} label={t("tunnelActions.moveToGroup")} hint={t("tunnelActions.moveToGroupHint")} onSelect={() => onMoveToGroup(tunnel.id)} />
-                    </>
+                {(onTogglePin || onMoveToGroup) && <DropdownMenuSeparator />}
+                {/* 釘選在這裡：列表的列與卡片只有已釘選的才顯示圖釘。/ Pinning lives here: a row / card shows a pin only once pinned. */}
+                {onTogglePin && (
+                    <ActionItem icon={tunnel.pinned ? PinOff : Pin} label={t(tunnel.pinned ? "tunnels.unpin" : "tunnels.pin")} onSelect={() => onTogglePin(tunnel.id, !tunnel.pinned)} />
                 )}
+                {onMoveToGroup && <ActionItem icon={FolderInput} label={t("tunnelActions.moveToGroup")} hint={t("tunnelActions.moveToGroupHint")} onSelect={() => onMoveToGroup(tunnel.id)} />}
 
                 {(tunnel.can_delete || !tunnel.is_owner) && <DropdownMenuSeparator />}
                 {!tunnel.is_owner && (
