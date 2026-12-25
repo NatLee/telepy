@@ -689,7 +689,9 @@ fn with_keys(telepy: &Telepy) -> Arc<Mutex<Web>> {
 /// `telepy ssh …` on a computer without a key: yes to the question, ssh-keygen makes one (asking for the passphrase
 /// itself, twice), then the click in the web. Returns the question.
 fn says_yes_and_adds_the_key(laptop: &Laptop, args: &[&str], web: &Mutex<Web>) -> (Terminal, String) {
-    let mut screen = Terminal::open(around(&laptop.telepy(args, &[("TERM", "xterm-256color"), ("TELEPY_NO_BROWSER", "1")])), window(100, 24));
+    // `FORCE_HYPERLINK=0`：從認得超連結的終端機（VS Code、iTerm2…）跑測試時，網址外面不包連結，下面才讀得到它。
+    // `FORCE_HYPERLINK=0`: run from a terminal that takes hyperlinks (VS Code, iTerm2…), the address is not wrapped in one, so it can be read below.
+    let mut screen = Terminal::open(around(&laptop.telepy(args, &[("TERM", "xterm-256color"), ("TELEPY_NO_BROWSER", "1"), ("FORCE_HYPERLINK", "0")])), window(100, 24));
     screen.wait_for("[Y/n]");
     let question = strip(&screen.text());
     screen.press("\r");
@@ -698,6 +700,13 @@ fn says_yes_and_adds_the_key(laptop: &Laptop, args: &[&str], web: &Mutex<Web>) -
         screen.press("\r");
     }
     screen.wait_for("Waiting for you to add it");
+    // 要人打開的網址是完整的一行（比這個 100 格的視窗寬）：telepy 自己切成兩行的話，不認得超連結的終端機點下去只開得到前半段，
+    // 那一頁的視窗沒有名稱、按鈕也按不下去。
+    // The address to open is one whole line (wider than this 100-column window): cut in two by telepy, a click in a
+    // terminal without hyperlinks opens the first half, a page whose dialog has no name and a dead button.
+    let said = strip(&screen.text());
+    let address = said.lines().map(str::trim).find(|l| l.starts_with("http")).unwrap_or_default();
+    assert!(address.len() > 100 && address.contains("/tunnels/keys?add=ssh-ed25519%20") && address.ends_with("&from=cli"), "{said}");
     let public = std::fs::read_to_string(laptop.home.path().join(".ssh/id_ed25519.pub")).unwrap();
     web.lock().unwrap().added = telepy_cli::keys::fingerprint(public.trim());
     (screen, question)

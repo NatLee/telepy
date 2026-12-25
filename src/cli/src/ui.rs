@@ -214,7 +214,7 @@ pub fn render_to(groups: &[Group], colour: bool, width: usize) -> String {
                 body.extend(wrap(&linkify(&crate::clean::text(&r.value), links), room).iter().map(|l| color::paint(colour, r.style.unwrap_or(color::PLAIN), l)));
             }
             body.extend(r.code.iter().map(|c| color::paint(colour, color::CODE, c)));
-            body.extend(r.hints.iter().flat_map(|h| wrap(&linkify(&crate::clean::text(h), links), room)).map(|l| color::paint(colour, color::DIM, &l)));
+            body.extend(r.hints.iter().flat_map(|h| prose(&linkify(&crate::clean::text(h), links), room, room)).map(|l| color::paint(colour, color::DIM, &l)));
             let mut body = body.into_iter();
             if stacked {
                 // 重複的標籤（第二張網卡）不再印一次標籤那一行。/ A repeated label (a second interface) gets no label line of its own.
@@ -500,6 +500,30 @@ fn cut(word: &str, max: usize) -> (String, String) {
 ///
 /// 這次說中文或日文時，字與字之間也能折（那兩種文字沒有空白）。/ While telepy speaks Chinese or Japanese, lines also break between characters (they have no blanks).
 pub fn wrap_hanging(text: &str, first: usize, rest: usize) -> Vec<String> {
+    lay(text, first, rest, false)
+}
+
+/// 印完就留在畫面上的話：同 [`wrap_hanging`]，但比一整行還寬的網址不切，自己一行，交給終端機折。終端機折的仍是同一行：
+/// 點得到、複製得到整個網址；telepy 切成兩行的，不認得超連結的終端機（Apple Terminal、tmux、SSH 進去的機器）只打開前半段，
+/// 複製下來中間還多了換行與縮排。會重畫的畫面不能用：那裡一行都不能超過寬度。
+/// Prose that stays on the screen once it is printed: [`wrap_hanging`], except that a web address wider than a line is
+/// not cut but gets a line of its own, for the terminal to fold. A line the terminal folds is still one line: a click
+/// or a copy gets the whole address. Cut in two by telepy, a terminal without hyperlinks (Apple Terminal, tmux, a
+/// machine reached over SSH) opens the first half only, and a copy has a line break and an indent in its middle. Not
+/// for pages that are drawn again: there no line may be too wide.
+fn prose(text: &str, first: usize, rest: usize) -> Vec<String> {
+    lay(text, first, rest, true)
+}
+
+/// 這個字裡有沒有網址（`http://`、`https://`；顏色碼與超連結不算）。純函式。
+/// Whether a word holds a web address (`http://`, `https://`; colour codes and hyperlinks aside). Pure.
+fn is_address(word: &str) -> bool {
+    let seen = crate::tapi::strip_ansi(word);
+    seen.contains("https://") || seen.contains("http://")
+}
+
+/// `whole`：比一整行還寬的網址不切（[`prose`]）。/ `whole`: a web address wider than a line is not cut ([`prose`]).
+fn lay(text: &str, first: usize, rest: usize, whole: bool) -> Vec<String> {
     let width = |s: &str| table::width(&crate::tapi::strip_ansi(s));
     let mut out = Vec::new();
     let mut limit = first.max(1);
@@ -538,6 +562,9 @@ pub fn wrap_hanging(text: &str, first: usize, rest: usize) -> Vec<String> {
             let room = limit.saturating_sub(indent).max(1);
             if w <= room {
                 (cur, used) = (word, w);
+            } else if whole && is_address(&word) {
+                out.push(format!("{pad}{word}").replace(GLUE, " "));
+                (any, limit) = (true, rest.max(1));
             } else {
                 let (head, tail) = cut(&word, room);
                 out.push(format!("{pad}{head}"));
@@ -585,7 +612,8 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
 /// An outcome laid out (pure): the mark first, the lines it wraps into indented two cells, under the sentence's start.
 pub fn said(mark: Mark, text: &str, width: usize, colour: bool) -> String {
     let mut out = String::new();
-    for (i, line) in wrap(&linkify(text, colour && color::links()), width.saturating_sub(2)).iter().enumerate() {
+    let room = width.saturating_sub(2);
+    for (i, line) in prose(&linkify(text, colour && color::links()), room, room).iter().enumerate() {
         if i == 0 {
             out.push_str(format!("{} {line}", mark.paint(colour)).trim_end());
         } else {
@@ -598,7 +626,8 @@ pub fn said(mark: Mark, text: &str, width: usize, colour: bool) -> String {
 
 /// 提示排成幾行（純函式）：縮兩格、淡色。/ A hint laid out (pure): indented two cells, dim.
 pub fn hinted(text: &str, width: usize, colour: bool) -> String {
-    wrap(&linkify(text, colour && color::links()), width.saturating_sub(2)).iter().map(|l| format!("  {}\n", color::paint(colour, color::DIM, l))).collect()
+    let room = width.saturating_sub(2);
+    prose(&linkify(text, colour && color::links()), room, room).iter().map(|l| format!("  {}\n", color::paint(colour, color::DIM, l))).collect()
 }
 
 /// 錯誤排成幾行（純函式）：`✗ telepy: 那句話`，折下去的行縮兩格；訊息裡換行之後的那幾行（建議）淡色，各自照自己的縮排折。
@@ -608,7 +637,7 @@ pub fn failed(text: &str, width: usize, colour: bool) -> String {
     let text = linkify(text, colour && color::links());
     let (head, advice) = text.split_once('\n').unwrap_or((&text, ""));
     let mut out = String::new();
-    for (i, line) in wrap_hanging(head, width.saturating_sub(10), width.saturating_sub(2)).iter().enumerate() {
+    for (i, line) in prose(head, width.saturating_sub(10), width.saturating_sub(2)).iter().enumerate() {
         if i == 0 {
             out.push_str(&format!("{} {} {line}\n", color::paint(colour, color::BAD, Mark::Bad.glyph()), color::paint(colour, color::ERROR, "telepy:")));
         } else {
@@ -616,7 +645,7 @@ pub fn failed(text: &str, width: usize, colour: bool) -> String {
         }
     }
     if !advice.is_empty() {
-        for line in wrap(advice, width) {
+        for line in prose(advice, width, width) {
             out.push_str(&format!("{}\n", color::paint(colour, color::DIM, &line)));
         }
     }
@@ -704,7 +733,7 @@ pub fn flag(mark: Mark, text: &str) {
 /// A passage laid out (pure): wrapped to the width, each line keeping its own indent (and so do the lines it wraps
 /// into), all of it in `style`.
 pub fn told(text: &str, style: anstyle::Style, width: usize, colour: bool) -> String {
-    wrap(&linkify(text, colour && color::links()), width).iter().map(|l| format!("{}\n", color::paint(colour, style, l))).collect()
+    prose(&linkify(text, colour && color::links()), width, width).iter().map(|l| format!("{}\n", color::paint(colour, style, l))).collect()
 }
 
 /// 開著時，印到 stderr 的每一句前面都有本機時間（`telepy vpn` 跑起來以後：跑久了才看得出事情是什麼時候發生的）。
@@ -1741,6 +1770,44 @@ mod tests {
             }
         }
         assert!(plain.iter().all(|l| table::width(l) <= 40));
+    }
+
+    /// 印完就留著的話裡，網址不切：再長也是完整的一行（終端機自己折），前後的字照常折；有沒有超連結都一樣。會重畫的
+    /// 畫面（[`wrap`]）照舊切，那裡一行都不能超過寬度。
+    /// In prose that is printed and left, an address is never cut: however long, one whole line (the terminal folds
+    /// it), the words around it wrapped as usual; the same with and without hyperlinks. A page that is drawn again
+    /// ([`wrap`]) cuts as before: no line of it may be too wide.
+    #[test]
+    fn an_address_in_prose_is_never_cut() {
+        let end = "\x1b]8;;\x1b\\";
+        let u = "https://telepy.example.com/tunnels/keys?add=ssh-ed25519%20AAAAC3NzaC1lZDI1NTE5AAAAIACFRsjgvKF3KnuJxEpT7cJfd%2FYYqJR&name=laptop&from=cli";
+        // (the passage, the first line's width, the later lines' width, the lines)
+        let cases: [(String, usize, usize, Vec<String>); 6] = [
+            (format!("  Open this in your browser: {u}"), 80, 80, vec!["  Open this in your browser:".into(), format!("  {u}")]),
+            (format!("Open {u} now, then come back here."), 40, 40, vec!["Open".into(), u.into(), "now, then come back here.".into()]),
+            (format!("See the page ({u})."), 40, 40, vec!["See the page".into(), format!("({u}).")]),
+            (u.to_string(), 24, 24, vec![u.into()]),
+            // 第一行比較窄（前面有 `✗ telepy:`）、後面的行放得下也一樣不切。/ A narrower first line (`✗ telepy:` in front) that the later lines would hold: not cut either.
+            ("https://telepy.example.com/tunnels/keys and more".to_string(), 30, 60, vec!["https://telepy.example.com/tunnels/keys".into(), "and more".into()]),
+            (format!("export HTTPS_PROXY=http://127.0.0.1:8118/{} first", "a".repeat(40)), 30, 30, vec!["export".into(), format!("HTTPS_PROXY=http://127.0.0.1:8118/{}", "a".repeat(40)), "first".into()]),
+        ];
+        for (text, first, rest, lines) in cases {
+            assert_eq!(prose(&text, first, rest), lines, "{text:?} at {first}/{rest}");
+            // 有超連結時看得到的字一樣，網址那一行只開一次、關一次。/ With hyperlinks the visible text is the same, and the address's line opens one link and closes it.
+            let linked = prose(&linkify(&text, true), first, rest);
+            assert_eq!(linked.iter().map(|l| crate::tapi::strip_ansi(l)).collect::<Vec<_>>(), lines, "{text:?} at {first}/{rest}, linked");
+            for l in linked.iter().filter(|l| l.contains("\x1b]8;;h")) {
+                assert_eq!((l.matches("\x1b]8;;h").count(), l.matches(end).count()), (1, 1), "{l:?}");
+            }
+        }
+        // 每一種印完就留著的排版都一樣。/ The same in every layout that is printed and left.
+        let whole = |out: String| out.lines().any(|l| l.trim_end().ends_with(u));
+        assert!(whole(said(Mark::Ok, &format!("Open {u}"), 60, false)) && whole(hinted(&format!("Open {u}"), 60, false)) && whole(told(&format!("  Open this in your browser: {u}"), color::PLAIN, 60, false)));
+        assert!(whole(failed(&format!("no key yet\n  Open {u}"), 60, false)) && whole(failed(u, 60, false)));
+        // 會重畫的畫面照舊：一行都不超過寬度。很長的路徑哪裡都照舊切在分隔字元後面。
+        // A page that is drawn again, as before: no line wider than asked. A long path is cut after a separator everywhere.
+        assert!(wrap(&format!("Open {u} now."), 40).iter().all(|l| table::width(l) <= 40));
+        assert_eq!(prose("see /a/very/long/path/that/never/ends/anywhere/at/all for it", 20, 20), wrap("see /a/very/long/path/that/never/ends/anywhere/at/all for it", 20));
     }
 
     #[test]
