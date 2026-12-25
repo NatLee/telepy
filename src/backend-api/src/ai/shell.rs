@@ -185,7 +185,7 @@ impl AiShell {
             history: applied,
             tx,
             state: Mutex::new(State {
-                guard: TerminalGuard::new(rows.min(u32::from(u16::MAX)) as u16, cols.min(u32::from(u16::MAX)) as u16),
+                guard: TerminalGuard::for_agents(rows.min(u32::from(u16::MAX)) as u16, cols.min(u32::from(u16::MAX)) as u16),
                 buffer: Vec::new(),
                 dropped: 0,
                 exited: None,
@@ -255,16 +255,21 @@ impl AiShell {
                 input = rest;
                 continue;
             }
-            // 等回顯到齊再讀畫面上那一行（跟網頁終端機一樣）。/ Wait for the echo, then read the line (as the web terminal does).
+            // 等回顯到齊再讀畫面上那一行（跟網頁終端機一樣）：一有輸出就再看一次，不睡滿最長的時間。
+            // Wait for the echo, then read the line (as the web terminal does): every output is looked at, the longest wait is not slept through.
             let enter_at = Instant::now();
             loop {
+                // 先登記再看，免得漏掉中間到的輸出。/ Register before looking, so that output in between is not missed.
+                let output = self.changed.notified();
+                tokio::pin!(output);
+                output.as_mut().enable();
                 let at = self.state.locked().guard.read_at(enter_at);
                 if at <= Instant::now() {
                     break;
                 }
-                tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await;
+                let _ = tokio::time::timeout_at(tokio::time::Instant::from_std(at), output).await;
             }
-            let lines = self.state.locked().guard.tracker.candidates();
+            let lines = self.state.locked().guard.lines();
             let command = lines.first().cloned().unwrap_or_default();
             let Some(rule) = command_rules::check(state, requester, &lines).await else {
                 self.write(b"\r").await?;
