@@ -143,7 +143,7 @@ mod tests {
     use crate::permissions::Permission::{Admin, Edit, View};
 
     fn as_(id: i64, name: &str) -> Actor {
-        Actor { person: Some((id, name.into())), via: Via::Web, confirmed: false }
+        Actor::web(id, name)
     }
 
     /// 這個改動寫的行：（種類, 通道, 內容）。/ The lines a change writes: (kind, tunnel, text).

@@ -24,7 +24,12 @@ const VERIFIER: &str = "verifier-verifier-verifier-verifier-verifier-0123";
 /// `telepy CLI (<host>)` + loopback 的 redirect = `telepy login` 做的事。
 /// One OAuth sign-in (register a public client named `client_name`, approve on the web, PKCE exchange); returns the
 /// access token. `telepy CLI (<host>)` with a loopback redirect is what `telepy login` does.
-pub(crate) async fn oauth_sign_in(app: &TestApp, web: &str, client_name: &str, redirect: &str) -> String {
+async fn oauth_sign_in(app: &TestApp, web: &str, client_name: &str, redirect: &str) -> String {
+    oauth_sign_in_with(app, web, client_name, redirect, &["tunnels:read"]).await
+}
+
+/// 同上，但拿到的是這些 scope（要明說才給的也點名了）。/ The same, holding these scopes (the opt-in ones named as well).
+pub(crate) async fn oauth_sign_in_with(app: &TestApp, web: &str, client_name: &str, redirect: &str, scopes: &[&str]) -> String {
     let r = app.post("/api/oauth/register", None, json!({"client_name": client_name, "redirect_uris": [redirect], "token_endpoint_auth_method": "none"})).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
     let client_id = r.json["client_id"].as_str().unwrap().to_string();
@@ -33,7 +38,7 @@ pub(crate) async fn oauth_sign_in(app: &TestApp, web: &str, client_name: &str, r
         .post(
             "/api/oauth/authorize",
             Some(web),
-            json!({"response_type": "code", "client_id": client_id, "redirect_uri": redirect, "code_challenge": challenge, "code_challenge_method": "S256", "scope": "tunnels:read", "approve": true}),
+            json!({"response_type": "code", "client_id": client_id, "redirect_uri": redirect, "code_challenge": challenge, "code_challenge_method": "S256", "scope": scopes.join(" "), "scopes": scopes, "opt_in": scopes, "approve": true}),
         )
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);

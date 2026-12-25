@@ -753,6 +753,18 @@ async fn poll_device(app: &TestApp, client_id: &str, device_code: &str) -> Resp 
     form(app, "/api/oauth/token", &[("grant_type", DEVICE_GRANT), ("device_code", device_code), ("client_id", client_id)], None).await
 }
 
+/// 用代碼登入的 `telepy login`，拿到這些 scope。/ A `telepy login` with a code, holding these scopes.
+pub(crate) async fn code_sign_in(app: &TestApp, web: &str, host: &str, scopes: &[&str]) -> String {
+    set_code_sign_in(app, true).await;
+    let client_id = register_device(app, host).await;
+    let (device_code, user_code) = start_device(app, &client_id, &scopes.join(" ")).await;
+    let found = app.post("/api/oauth/device/lookup", Some(web), json!({"user_code": user_code})).await;
+    let r = app.post("/api/oauth/device/decide", Some(web), json!({"request_id": found.json["request_id"], "user_code": user_code, "approve": true, "scopes": scopes, "opt_in": scopes})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = poll_device(app, &client_id, &device_code).await;
+    r.json["access_token"].as_str().unwrap_or_else(|| panic!("{}", r.text)).to_string()
+}
+
 #[tokio::test]
 async fn signing_in_with_a_code_is_off_by_default_and_only_for_the_cli() {
     let app = common::spawn().await;

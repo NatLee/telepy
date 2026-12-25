@@ -13,6 +13,7 @@ use super::rules::Refusal;
 use super::timeline::{Access, Accounts};
 use super::words::{giver, what};
 use super::world::{Group, Row, Tunnel, World};
+use crate::auth::api_tokens::SHARE;
 use crate::db::access_world::WriteError;
 use crate::error::ApiError;
 use crate::permissions::Permission;
@@ -215,6 +216,10 @@ pub(super) fn refusal(no: &Refusal, before: &World, after: &World, link: &dyn Fn
             coded(StatusCode::FORBIDDEN, "step_up_refused", msg, vec![("link", json!(link))])
         }
         Refusal::NotAManager { .. } => ApiError::forbidden("You do not have permission to manage sharing for this tunnel"),
+        Refusal::MayNotShare { tunnel } => {
+            let msg = format!("Someone would get more access to \"{}\" by this, and this token was not given the `{SHARE}` scope.", nas(tunnel));
+            coded(StatusCode::FORBIDDEN, "token_scope", msg, vec![("scope", json!(SHARE))])
+        }
         Refusal::SwitchedOff => crate::auth::extractor::inactive(),
         Refusal::SayBackToGroup(line) | Refusal::LeavingGivesMore(line) => {
             let look = moment(before, after, line.tunnel, line.person);
@@ -324,7 +329,7 @@ mod tests {
     #[test]
     fn a_refusal_says_why_and_what_to_do_instead() {
         let w = busy();
-        let alice = |via: Via| Actor { person: Some((ALICE, "alice".into())), via, confirmed: false };
+        let alice = |via: Via| Actor { via, ..Actor::web(ALICE, "alice") };
         let grace = Actor { person: Some((GRACE, "grace".into())), ..alice(Via::Web) };
         let dave = Actor { person: Some((DAVE, "dave".into())), ..alice(Via::Web) };
         let more = Change::Edit { tunnel: NAS, person: BOB, level: Some(Edit), accounts: None, expires_at: None };
@@ -336,6 +341,7 @@ mod tests {
             (e.status, e.body)
         };
         let token = alice(Via::Token { name: "ci".into() });
+        let labels = Actor { may_share: false, ..token.clone() };
         let cases = [
             (answer(&alice(Via::Web), &more, &site), StatusCode::FORBIDDEN, json!({ "code": "step_up_required", "error": "\"nas\" asks you to confirm it's you before anyone gets more access to it." })),
             (
@@ -363,6 +369,11 @@ mod tests {
                         "error": "Leaving would give you more: the group \"ops\" gives view, accounts pi. An admin can take you out of the group, or whoever manages \"nas\" can stop sharing it with the group." }),
             ),
             (answer(&dave, &more, &site), StatusCode::FORBIDDEN, json!({ "error": "You do not have permission to manage sharing for this tunnel" })),
+            (
+                answer(&labels, &more, &site),
+                StatusCode::FORBIDDEN,
+                json!({ "code": "token_scope", "scope": "tunnels:share", "error": "Someone would get more access to \"nas\" by this, and this token was not given the `tunnels:share` scope." }),
+            ),
         ];
         for ((status, body), want, json) in cases {
             assert_eq!((status, body), (want, json));
@@ -373,7 +384,7 @@ mod tests {
     fn someone_in_a_personal_group_is_told_they_can_leave_it() {
         let w = nas().with_row(ALICE, own(Admin, &[])).with_row(BOB, own(View, &[])).with_group(DAY, Some(ALICE), "day-shift", &[BOB]).with_share(DAY_SHARE, DAY, ALICE, View, &[PI], None).stored();
         let after = w.apply(&[end(BOB)]).unwrap();
-        let bob = Actor { person: Some((BOB, "bob".into())), via: Via::Web, confirmed: false };
+        let bob = Actor::web(BOB, "bob");
         let no = judge(&w, &after, &lines(&w, &after), &bob, &[end(BOB)], false).unwrap();
         let e = refusal(&no, &w, &after, &|_| None);
         assert_eq!((&e.body["personal"], &e.body["now"]["owner"]), (&json!(true), &json!("alice")));
@@ -388,7 +399,7 @@ mod tests {
         let erin = without(&w, ERIN).unwrap();
         let noon = json!(db_to_iso_utc_z(NOON));
         assert_eq!((&erin["group"], &erin["accounts"], &erin["more"], &erin["from"]), (&json!("night-shift"), &json!(["pi"]), &json!(true), &noon));
-        let alice = Actor { person: Some((ROOT, "root".into())), via: Via::Web, confirmed: false };
+        let alice = Actor::web(ROOT, "root");
         let after = w.apply(&[end(ERIN)]).unwrap();
         let no = judge(&w, &after, &lines(&w, &after), &alice, &[end(ERIN)], false).unwrap();
         let e = refusal(&no, &w, &after, &|_| None);

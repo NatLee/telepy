@@ -15,6 +15,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::AppJson;
 use crate::access_change::{self, words, Acting, Ask, Change, Stopped, Unfit};
+use crate::auth::extractor::Delegated;
 use crate::auth::AuthUser;
 use crate::db::{self, access_requests::AccessRequest, tunnels::Tunnel};
 use crate::error::{ApiError, ApiResult};
@@ -239,9 +240,10 @@ async fn create(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id):
 
 /// 決定前的共同檢查：申請存在、看得到隧道、我是 owner / ADMIN、不是自己的申請、還在等。
 /// Shared checks before a decision.
-async fn decidable(state: &AppState, me: i64, rid: i64) -> ApiResult<(AccessRequest, Tunnel)> {
+async fn decidable(state: &AppState, me: i64, caller: &Delegated, rid: i64) -> ApiResult<(AccessRequest, Tunnel)> {
     let not_found = || ApiError::not_found("Request not found");
-    let r = db::access_requests::get(&state.db, rid).await?.ok_or_else(not_found)?;
+    // token 只限某些通道的話，別條通道上的申請對它來說不存在。/ For a token limited to some tunnels, a request on another one does not exist.
+    let r = db::access_requests::get(&state.db, rid).await?.filter(|r| caller.allows(r.tunnel_id)).ok_or_else(not_found)?;
     let (t, eff) = access(state, me, r.tunnel_id).await.map_err(|_| not_found())?;
     if !eff.satisfies(Permission::Admin) {
         return Err(coded(StatusCode::FORBIDDEN, "not_manager", "Only the tunnel owner or an ADMIN sharee can decide access requests."));
@@ -257,8 +259,8 @@ async fn decidable(state: &AppState, me: i64, rid: i64) -> ApiResult<(AccessRequ
 
 /// 核准：帳號與權限暫時給到 now + 時長（可改時長）。/ Approve: accounts and permission until now + duration (which may be changed).
 #[utoipa::path(post, path = "/api/reverse/access-requests/{rid}/approve", tag = "Tunnel Sharing", security(("bearer" = [])), params(("rid" = i64, Path, description = "Request id")), request_body = super::schemas::AccessRequestDecision, responses((status = 200, body = super::schemas::AccessRequestItem), (status = 400, body = super::schemas::ErrorBody), (status = 403, description = "not_manager / own_request / step_up_required", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "already_decided / share_gone", body = super::schemas::ErrorBody)))]
-async fn approve(State(state): State<AppState>, Acting(me, actor): Acting, Path(rid): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
-    let (r, t) = decidable(&state, me.id, rid).await?;
+async fn approve(State(state): State<AppState>, Acting(me, actor): Acting, caller: Delegated, Path(rid): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+    let (r, t) = decidable(&state, me.id, &caller, rid).await?;
     let duration = match body.get("duration_secs") {
         None | Some(Value::Null) => r.duration_secs,
         Some(v) => v.as_i64().filter(|d| (MIN_SECS..=MAX_SECS).contains(d)).ok_or_else(|| coded(StatusCode::BAD_REQUEST, "bad_duration", "Grant between 15 minutes and 7 days."))?,
@@ -298,8 +300,8 @@ async fn approve(State(state): State<AppState>, Acting(me, actor): Acting, Path(
 
 /// 拒絕。/ Deny.
 #[utoipa::path(post, path = "/api/reverse/access-requests/{rid}/deny", tag = "Tunnel Sharing", security(("bearer" = [])), params(("rid" = i64, Path, description = "Request id")), responses((status = 200, body = super::schemas::AccessRequestItem), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, body = super::schemas::ErrorBody)))]
-async fn deny(State(state): State<AppState>, Acting(me, actor): Acting, Path(rid): Path<i64>) -> ApiResult<Json<Value>> {
-    let (r, t) = decidable(&state, me.id, rid).await?;
+async fn deny(State(state): State<AppState>, Acting(me, actor): Acting, caller: Delegated, Path(rid): Path<i64>) -> ApiResult<Json<Value>> {
+    let (r, t) = decidable(&state, me.id, &caller, rid).await?;
     if !db::access_requests::decide(&state.db, r.id, "denied", Some(me.id), None).await? {
         return Err(coded(StatusCode::CONFLICT, "already_decided", "Someone else decided this request first."));
     }

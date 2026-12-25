@@ -452,7 +452,7 @@ mod tests {
     const SCIM: &str = "company directory sync (SCIM)";
 
     fn as_(id: i64, name: &str, via: Via) -> Actor {
-        Actor { person: Some((id, name.into())), via, confirmed: false }
+        Actor { via, ..Actor::web(id, name) }
     }
     fn alice() -> Actor {
         as_(ALICE, "alice", Via::Web)
@@ -634,7 +634,7 @@ mod tests {
             (Actor::directory("SCIM"), SCIM),
             (Actor::directory(""), "company directory sync"),
             (Actor::time(), "Telepy"),
-            (Actor { person: None, via: Via::Console, confirmed: false }, "the server's console"),
+            (Actor { via: Via::Console, ..Actor::time() }, "the server's console"),
         ];
         for (by, want) in cases {
             assert_eq!(actor(&by), want);

@@ -171,6 +171,10 @@ async fn delegated(parts: &mut Parts, state: &AppState, token: &str) -> Result<U
         return Err(token_error(StatusCode::FORBIDDEN, "token_route", format!("{method} {path} is not available to API tokens or connected apps. Use the Telepy web app for it.")));
     };
     if let Some(scope) = route.scope {
+        let another_app = api_tokens::for_people_only(scope) && p.app(&state.db).await?.is_some_and(|app| app.cli_host().is_none());
+        if another_app {
+            return Err(token_error(StatusCode::FORBIDDEN, "token_route", format!("{method} {path} is not available to connected apps. Use telepy login, a personal API token or the Telepy web app for it.")));
+        }
         if !p.has_scope(scope) {
             let mut e = token_error(StatusCode::FORBIDDEN, "token_scope", format!("This token was not given the `{scope}` scope."));
             e.body.put("scope", json!(scope));
