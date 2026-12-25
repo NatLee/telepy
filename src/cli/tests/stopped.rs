@@ -18,6 +18,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+#[path = "rig/signals.rs"]
+mod signals;
+
 const HANG: Duration = Duration::from_secs(60);
 
 struct Fake {
@@ -206,20 +209,7 @@ impl Fake {
         c.args(args).current_dir(home).env("HOME", home).env("TELEPY_CONFIG_DIR", home.join("config"));
         c.env("TELEPY_LANG", "en").env("TELEPY_NO_KEYRING", "1").env("TELEPY_NO_UPDATE_CHECK", "1").env("TELEPY_URL", &self.url).env("TELEPY_TOKEN", "tpt_test");
         c.env_remove("TELEPY_UI").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        // 停下來的訊號一律從預設開始：測試是在 `nohup` 或背景工作（`( … ) &` 把 SIGINT 設成不理會）裡跑的也一樣，telepy
-        // 才不會因為「一開始就不理會的不接管」而不理測試送的訊號。要不理會的測試在這之後自己設。
-        // Every stop signal starts at its default, also when the tests run under `nohup` or as a background job (`( … ) &`
-        // ignores SIGINT), so telepy, which leaves alone what was ignored from the start, still hears the test's signal. A
-        // test that wants one ignored sets it after this.
-        // SAFETY: between fork and exec only `signal`, which is async-signal-safe.
-        unsafe {
-            std::os::unix::process::CommandExt::pre_exec(&mut c, || {
-                for sig in [libc::SIGINT, libc::SIGHUP, libc::SIGTERM, libc::SIGPIPE] {
-                    libc::signal(sig, libc::SIG_DFL);
-                }
-                Ok(())
-            });
-        }
+        signals::from_default(&mut c);
         c
     }
 
@@ -492,6 +482,12 @@ fn the_reader_leaving_is_a_stop_too() {
             }
         }
         pipe.wait_unread();
+        // 每一台的指令都送到了才放行：機器忙時，第二台那行可能先撞上，第三台還沒去開 session，就沒有它的可關。
+        // Let go once every device has its command: on a busy machine the second one's line can meet the closed pipe while
+        // the third has not even asked for its session, and then there is none of it to close.
+        for session in closed.iter().filter(|c| c.starts_with("/api/ai/sessions/")) {
+            server.wait_for(&format!("POST {session}/exec"), 1);
+        }
         server.released.store(true, Ordering::SeqCst);
         let since = Instant::now();
         let out = child.wait_with_output().unwrap();

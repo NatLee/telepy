@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 mod pty;
+pub mod signals;
 
 /// 系統的 sftp-server；沒有就測不了。/ The system's sftp-server; without one there is nothing to test against.
 pub fn sftp_server() -> &'static str {
@@ -392,7 +393,7 @@ impl Terminal {
     pub fn open(mut c: Command, size: libc::winsize) -> Terminal {
         let (master, slave) = pty::open(size);
         let end = || Stdio::from(slave.try_clone().unwrap());
-        c.stdin(end()).stdout(end()).stderr(end());
+        signals::from_default(&mut c).stdin(end()).stdout(end()).stderr(end());
         unsafe {
             c.pre_exec(|| {
                 libc::setsid();

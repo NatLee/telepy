@@ -142,6 +142,8 @@ fn telepy_command(home: &Path, args: &[&str], envs: &[(&str, &str)]) -> std::pro
         // 開發者的 ssh-agent 不算這台「電腦」的金鑰。/ The developer's ssh-agent is not this test computer's.
         .env_remove("SSH_AUTH_SOCK")
         .stdin(std::process::Stdio::null());
+    #[cfg(unix)]
+    rig::signals::from_default(&mut c);
     c
 }
 

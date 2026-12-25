@@ -23,6 +23,8 @@ use telepy_cli::update::{archive_name, sha256_hex, target};
 
 #[path = "rig/pty.rs"]
 mod pty;
+#[path = "rig/signals.rs"]
+mod signals;
 
 const TAG: &str = "v99.0.0";
 
@@ -354,13 +356,9 @@ impl AdminOnly {
         let (mut master, slave) = pty::open(libc::winsize { ws_row: 40, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 });
         let end = || Stdio::from(slave.try_clone().unwrap());
         let mut c = self.command(releases, &self.path());
-        c.env("TELEPY_LANG", lang).stdin(end()).stdout(end()).stderr(end());
+        signals::from_default(&mut c).env("TELEPY_LANG", lang).stdin(end()).stdout(end()).stderr(end());
         unsafe {
             c.pre_exec(|| {
-                // 測試被放到 shell 的背景跑時，Ctrl+C 一開始就是不理會的，telepy 會照辦；這裡的是坐在終端機前的人。
-                // Run as a shell's background job, the tests start with Ctrl+C ignored and telepy keeps to that; here
-                // somebody sits at the terminal.
-                libc::signal(libc::SIGINT, libc::SIG_DFL);
                 libc::setsid();
                 libc::ioctl(0, libc::TIOCSCTTY as _, 0);
                 Ok(())
