@@ -19,6 +19,8 @@ use serde_json::{json, Value};
 
 #[path = "rig/pty.rs"]
 mod pty;
+#[path = "rig/signals.rs"]
+mod signals;
 
 fn tunnel(id: i64, name: &str, health: &str) -> Value {
     json!({ "id": id, "host_friendly_name": name, "health": health, "reverse_port": 7000 + id, "is_owner": true, "labels": [], "last_seen_at": "2026-12-01T00:00:00Z" })
@@ -233,7 +235,7 @@ impl Terminal {
         }
         c.envs(more.iter().copied());
         let end = || Stdio::from(slave.try_clone().unwrap());
-        c.stdin(end()).stdout(end()).stderr(end());
+        signals::from_default(&mut c).stdin(end()).stdout(end()).stderr(end());
         unsafe {
             c.pre_exec(|| {
                 libc::setsid();
