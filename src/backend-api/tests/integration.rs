@@ -56,6 +56,7 @@ mod lan_api;
 mod lan_files;
 mod lan_paths;
 mod laptop_device_host_key;
+mod leftovers;
 mod live_sessions;
 mod logs_api;
 mod machine_identity;

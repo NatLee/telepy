@@ -1284,7 +1284,7 @@ impl Lab {
             eprintln!("skipping: ssh / ssh-keygen not available");
             return None;
         }
-        let dir = tempfile::tempdir_in(short_tmp()).unwrap();
+        let dir = super::leftovers::tempdir_in(&short_tmp());
         keygen(dir.path(), "ssh_host_ed25519_key");
         let service = keygen(dir.path(), SERVICE);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
