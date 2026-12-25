@@ -13,7 +13,9 @@ import { NOTIFICATION_ACTIONS } from "@/lib/notificationActions";
 import { useToast } from "@/components/ui/Toast";
 import { useI18n } from "@/lib/i18n";
 import { parseGroupShares, type GroupShare, type GroupShareList, type SharePermission } from "@/lib/groupShares";
-import { useShareChange, type ShareChange } from "@/components/tunnels/ShareChange";
+import { whoLoses } from "@/lib/alsoReached";
+import type { ShareChange } from "@/lib/shareChange";
+import { useShareChange } from "@/components/tunnels/ShareChange";
 
 export interface GroupSharePatch {
     permission_type?: SharePermission;
@@ -95,18 +97,22 @@ export function useGroupShares(tunnelId: number | null, isOpen: boolean, onChang
     const update = async (id: number, patch: GroupSharePatch) =>
         base !== null && change({ method: "PATCH", request: () => ({ path: `${base}/${id}`, body: patch }) }, t("share.group.updated"), t("share.group.updateFailed"));
 
+    /** 幾個人會進不來，看剛問到的清單。/ How many are locked out, from the list just asked for. */
     const leaving = (people: number) =>
         people === 0 ? t("share.group.removeMessage.none") : people === 1 ? t("share.group.removeMessage.one") : t("share.group.removeMessage.other", { count: people });
 
     /** 不再分享給這個群組：一定先問。/ Stop sharing with this group: always asked first. */
-    const remove = async ({ id, name, through }: GroupShare) =>
+    const remove = async ({ id, name }: GroupShare) =>
         base !== null &&
         change(
             {
                 method: "DELETE",
                 always: true,
                 request: () => ({ path: `${base}/${id}` }),
-                question: () => ({ title: t("share.group.removeTitle", { name }), message: leaving(through), confirmText: t("share.group.remove"), body: null }),
+                question: (look) => {
+                    const { gone, rest } = whoLoses(look);
+                    return { title: t("share.group.removeTitle", { name }), message: leaving(gone), confirmText: t("share.group.remove"), named: rest };
+                },
             },
             t("share.group.removed"),
             t("share.group.removeFailed"),

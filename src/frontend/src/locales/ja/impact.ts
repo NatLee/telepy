@@ -13,6 +13,7 @@ export const impact: Record<keyof typeof source, string> = {
     "impact.gain": "アクセスを得る",
     "impact.changed": "権限が変わる",
     "impact.from": "{when} から",
+    "impact.until": "{when} まで",
     "impact.more": "+{count}",
     "impact.othersKeep": "アクセスがまったく変わらない人は表示されません。アクセスを失う人の開いているセッションは終了します。",
 };

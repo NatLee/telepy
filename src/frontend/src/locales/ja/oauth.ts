@@ -144,7 +144,7 @@ export const oauth: Record<keyof typeof source, string> = {
     "oauth.tunnelsHint": "アプリが使えるトンネル。",
     "oauth.tunnelsHeld": "今は {count} 本のトンネルに限られています。チェック済みです。",
     "oauth.tunnelsHeldSomeGone": "今は一部のトンネルに限られています。残っている {count} 本はチェック済みで、{gone} 本はもうありません。",
-    "oauth.tunnelsHeldGone": "今使えるトンネルはもうどれもありません。選び直してください。",
+    "oauth.tunnelsHeldGone": "今限られているトンネルは、もうどれも残っていません。選び直してください。",
     "oauth.tunnelsAll": "すべてのトンネル",
     "oauth.tunnelsSome": "選択したもののみ",
     "oauth.tunnelSearch": "トンネルを検索",

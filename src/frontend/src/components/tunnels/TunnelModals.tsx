@@ -121,9 +121,9 @@ export function TunnelModals({ modals, tunnels, fetchData, onDeleted, onLeftGrou
                     refused={refused}
                     onClose={leaving.forget}
                     onLeftGroup={() => {
-                        // 本來就是要離開這條通道：退出群組之後接著做。/ Leaving this tunnel is what they came for: go on with it once the group is left.
+                        // 本來就是要離開這條通道：退出群組之後接著做，不用再問一次。/ Leaving this tunnel is what they came for: go on with it once the group is left, without asking again.
                         leaving.forget();
-                        void leaving.leave(refused.tunnelId, refused.name);
+                        void leaving.leave(refused.tunnelId, refused.name, true);
                     }}
                 />
             )}

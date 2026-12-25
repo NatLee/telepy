@@ -12,7 +12,7 @@ import { requestErrorKey } from "@/lib/accessRequests";
 import { useI18n } from "@/lib/i18n";
 import { useToast } from "@/components/ui/Toast";
 import type { AccessRequestList, SharePermission } from "@/types/accessRequest";
-import type { MakeShareChange, ShareAnswer } from "@/components/tunnels/ShareChange";
+import type { MakeShareChange, ShareAnswer } from "@/lib/shareChange";
 
 export interface NewAccessRequest {
     account_ids: number[];

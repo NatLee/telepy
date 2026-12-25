@@ -25,6 +25,8 @@ export interface Move {
     more: boolean;
     /** 從什麼時候開始不同；null = 馬上。/ From when it differs; null = at once. */
     from: string | null;
+    /** 多出來的到什麼時候為止；沒有 = 一直都有，或不是多（群組的預告不說這個）。/ Until when there is more; none = for good, or it is not more (a group's preview does not tell). */
+    until?: string | null;
 }
 
 /** 自己的分享結束之後，改照哪個群組、有什麼。/ Which group they go by once their own share ends, and what it gives. */

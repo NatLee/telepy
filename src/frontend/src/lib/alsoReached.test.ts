@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { alsoReached, goesBackTo, parseLook, whoText, withQuery, worthAsking, type Look, type ReachedLine } from "./alsoReached.ts";
+import { alsoReached, goesBackTo, parseLook, whoLoses, whoText, withQuery, worthAsking, type Look, type ReachedLine } from "./alsoReached.ts";
 import { accessText, momentText, type Move } from "./fallback.ts";
 import { en, type TranslationKey } from "../locales/en.ts";
 import { ja } from "../locales/ja.ts";
@@ -82,6 +82,26 @@ test("what is the same for now says from when; what differs both now and later s
     assert.match(brief(others[0]), /^erin, through night: View, accounts pi → no access from Dec 31, 2099/);
 });
 
+test("what is given for a while only says until when", () => {
+    const [later, until] = ["2099-12-31T10:30:00Z", "2099-12-31T18:40:00Z"];
+    const now = held("view", ["pi"], "night");
+    const { others } = looked([
+        entry(6, "erin", null, now, { more: true, until }),
+        entry(9, "heidi", held("edit", [], "night"), null, { more: true, until, later: { from: later, before: null, after: now } }),
+        entry(10, "ivan", null, now, { more: true, until: null }),
+    ]);
+    assert.deepEqual(
+        others.map((l) => [l.people[0], l.from, l.until]),
+        [
+            ["erin", null, until],
+            ["heidi", null, null],
+            ["heidi", later, until],
+            ["ivan", null, null],
+        ],
+        "of a change that takes away now and gives later, the end belongs to what is given",
+    );
+});
+
 test("a group nobody is in is a line of its own", () => {
     const empty = { ...entry(0, "", held("view", ["pi"]), held("view", ["admin"])), person: null, group: { id: 7, name: "night", members: 0, personal: true, owner: "dave" } };
     assert.deepEqual(looked([empty]).others.map(brief), ["the group night: View, accounts pi → View, accounts admin"]);
@@ -99,21 +119,43 @@ test("who a line is about, in every language", () => {
     for (const [l, ...want] of cases) assert.deepEqual([en, zhTW, ja].map((all) => whoText(l, words(all))), want);
 });
 
-test("it is worth asking when somebody else, the caller or a tunnel token is hit, unless it would be refused anyway", () => {
+test("it is worth asking when somebody else, the caller or a tunnel token is hit, or it is asked about anyway; never when it would be refused all the same", () => {
     const token = { id: 3, name: "deploy", made_by: "frank", tunnel_id: 1, keep: false };
     const others = [dave(), inNight(6, "erin")];
-    const cases: [string, Look, boolean][] = [
+    const cases: [string, Look, boolean, boolean?][] = [
         ["only the one it names", looked([dave()]), false],
         ["nobody at all", looked([]), false],
         ["somebody else", looked(others), true],
         ["the caller", looked([entry(ME, "me", held("admin"), null)]), true],
         ["a tunnel token ends", looked([dave()], { tokens: [token] }), true],
+        ["it is asked about anyway", looked([dave()]), true, true],
+        // 這兩種拒絕，問完就不是拒絕了：確認是本人、知道會照群組的。/ These two are no refusals once asked: confirming it is you, knowing that the group's applies.
         ["it has to be confirmed first", looked(others, { refused: { code: "step_up_required", error: "…" } }), true],
+        ["the group gives more", looked([dave()], { refused: { code: "back_to_group", error: "…" } }), true, true],
         ["it would be refused", looked(others, { refused: { code: "leave_gives_more", error: "…" } }), false],
         ["it would be refused, without a code", looked(others, { refused: { error: "…" } }), false],
+        ["asked about anyway, but it would be refused", looked([dave()], { refused: { code: "leave_gives_more", error: "…" } }), false, true],
     ];
-    for (const [what, look, want] of cases) assert.equal(worthAsking(look), want, what);
+    for (const [what, look, want, anyway] of cases) assert.equal(worthAsking(look, anyway ?? false), want, what);
     assert.deepEqual(cases[4][1].tokens, [{ id: 3, name: "deploy", madeBy: "frank" }]);
+});
+
+test("no longer shared with a group: who is locked out, and what the rest of its people have then", () => {
+    const night = held("view", ["pi"], "night");
+    const inIt = (id: number, username: string, before: Raw | null, after: Raw | null, more: Raw = {}) => entry(id, username, before, after, { named: true, ...more });
+    const itself = { ...entry(0, "", held("view", ["pi"]), null, { named: true }), person: null, group: { id: 7, name: "night", members: 3, personal: true, owner: "dave" } };
+    const cases: [string, Raw[], number, string[]][] = [
+        ["everyone in it", [inIt(6, "erin", night, null), inIt(9, "heidi", night, null), itself], 2, []],
+        ["the caller is one of them", [inIt(6, "erin", night, null), inIt(ME, "me", night, null), itself], 2, []],
+        ["one goes by another group", [inIt(6, "erin", night, null), inIt(9, "heidi", held("edit", ["pi"], "night"), held("view", ["pi"], "day")), itself], 1, ["heidi, through night: Edit, accounts pi → View, accounts pi"]],
+        ["the group's was to follow their own", [inIt(6, "erin", held("edit"), held("edit"), { later: { from: "2099-12-31T10:30:00Z", before: night, after: null } }), itself], 0, ["erin, through night: View, accounts pi → no access"]],
+        ["nobody has it only through the group", [itself], 0, []],
+        ["somebody whose own group is on it", [inIt(5, "dave", held("admin", [], "night"), null), inNight(6, "erin")], 1, []],
+    ];
+    for (const [what, changes, gone, rest] of cases) {
+        const got = whoLoses(looked(changes));
+        assert.deepEqual([got.gone, got.rest.map((l) => brief(l).replace(/ from .*/, ""))], [gone, rest], what);
+    }
 });
 
 test("whose share ends goes by a group at once, or from some moment on, or by none", () => {

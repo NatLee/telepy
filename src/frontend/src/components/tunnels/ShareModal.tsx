@@ -10,7 +10,6 @@ import { Share2, Table2, UserPlus, Users, UsersRound } from "lucide-react";
 import { NavTabLabel, NavTabs } from "@/components/ui/nav-tabs";
 import { Modal } from "@/components/ui/Modal";
 import { BackToGroup } from "@/components/tunnels/BackToGroup";
-import type { ShareQuestion } from "@/components/tunnels/ShareChange";
 import { useShareModal, type UnshareRow } from "@/hooks/useShareModal";
 import { ShareModalPermissionMatrix } from "@/components/tunnels/ShareModalPermissionMatrix";
 import { ShareModalShareForm } from "@/components/tunnels/ShareModalShareForm";
@@ -20,6 +19,7 @@ import { ShareModalGroups } from "@/components/tunnels/ShareModalGroups";
 import { AccessRequestsPanel } from "@/components/tunnels/AccessRequests";
 import { TunnelModalProps } from "@/types/tunnel";
 import type { Fallback } from "@/lib/fallback";
+import type { ShareQuestion } from "@/lib/shareChange";
 import { useI18n } from "@/lib/i18n";
 import { useFeatures } from "@/hooks/useFeatures";
 import { useAuth } from "@/lib/auth";
@@ -38,7 +38,7 @@ export function ShareModal({ isOpen, onClose, tunnelId, readOnly = false }: Shar
     // 「分享隧道」被管理員關掉：只看得到、取消得了現有的分享。/ Sharing turned off: existing shares can be seen and removed only.
     const canShare = useFeatures().has("tunnels.share");
     const me = useAuth().user?.id;
-    const { state, actions, dialog, cancel } = useShareModal(tunnelId, isOpen, canShare && !readOnly);
+    const { state, actions, waiting, dialog, cancel } = useShareModal(tunnelId, isOpen, canShare && !readOnly);
     const {
         sharedUsers,
         availableUsers,
@@ -75,7 +75,7 @@ export function ShareModal({ isOpen, onClose, tunnelId, readOnly = false }: Shar
     // the group instead of losing it, so that is what is asked.
     const askToStop = (row: UnshareRow) => (fallback: Fallback | null): ShareQuestion => {
         const { username } = row;
-        if (!fallback) return { title: t("share.unshareTitle"), message: t("share.unshareMessage", { username }), confirmText: t("share.unshare"), body: null };
+        if (!fallback) return { title: t("share.unshareTitle"), message: t("share.unshareMessage", { username }), confirmText: t("share.unshare"), named: [] };
         const toGroups = () => {
             cancel();
             setTab("groups");
@@ -104,7 +104,7 @@ export function ShareModal({ isOpen, onClose, tunnelId, readOnly = false }: Shar
                 size="4xl"
                 fixedHeight
                 nav={<NavTabs aria-label={t("share.tab.aria")} tabs={tabs} value={tab} onChange={setTab} />}
-                isLoading={loading}
+                isLoading={loading || waiting}
             >
                 <div className="space-y-5">
                     {/* 等待決定的存取申請（owner / ADMIN；沒有就不顯示），放在每一頁最上面。/ Pending access requests, on top of every tab. */}

@@ -12,6 +12,7 @@ export const impact = {
     "impact.gain": "Gain access",
     "impact.changed": "Access changes",
     "impact.from": "from {when}",
+    "impact.until": "until {when}",
     "impact.more": "+{count}",
     "impact.othersKeep": "People whose access stays exactly as it is aren't listed. Open sessions of people who lose access end.",
 } as const;

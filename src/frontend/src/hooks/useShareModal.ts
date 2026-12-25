@@ -15,7 +15,8 @@ import { goesBackTo, type Look } from "@/lib/alsoReached";
 import { unshareQuery, type Fallback, type Held } from "@/lib/fallback";
 import { shareExpiryValue, type ShareExpiryPreset } from "@/lib/shareExpiry";
 import type { MachineTokenRef } from "@/components/tunnels/KeepMachineTokens";
-import { useShareChange, type ShareChange, type ShareQuestion } from "@/components/tunnels/ShareChange";
+import { useShareChange } from "@/components/tunnels/ShareChange";
+import type { ShareChange, ShareQuestion } from "@/lib/shareChange";
 
 /** 要取消誰的分享。/ Whose share to stop. */
 export interface UnshareRow {
@@ -46,7 +47,7 @@ export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd =
     const [expiryPreset, setExpiryPreset] = useState<ShareExpiryPreset>("never");
     const [expiryDate, setExpiryDate] = useState("");
     const { showSuccess, showError, showToast } = useToast();
-    const { make, dialog, cancel } = useShareChange();
+    const { make, waiting, dialog, cancel } = useShareChange();
 
     const fetchUsers = useCallback(async () => {
         if (!tunnelId) return;
@@ -247,6 +248,8 @@ export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd =
             handleOwnShare,
             refresh: fetchUsers,
         },
+        /** 在等伺服器說會改到誰、或在做。/ Waiting for the server to say whom it reaches, or to make it. */
+        waiting,
         /** 問要不要做的那一個視窗，和把它收起來。/ The dialog that asks whether to go ahead, and putting it away. */
         dialog,
         cancel,

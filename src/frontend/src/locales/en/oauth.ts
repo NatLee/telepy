@@ -142,7 +142,7 @@ export const oauth = {
     "oauth.scopeAlways": "always included",
     "oauth.tunnelsHint": "Which tunnels the app may use.",
     "oauth.tunnelsHeld": "It is limited to some tunnels now ({count}). They are ticked already.",
-    "oauth.tunnelsHeldSomeGone": "It is limited to some tunnels now: the {count} that still exist are ticked already, {gone} are gone.",
+    "oauth.tunnelsHeldSomeGone": "It is limited to some tunnels now. Ticked already: {count}. No longer there: {gone}.",
     "oauth.tunnelsHeldGone": "The tunnels it is limited to now no longer exist. Choose again.",
     "oauth.tunnelsAll": "All tunnels",
     "oauth.tunnelsSome": "Only selected",

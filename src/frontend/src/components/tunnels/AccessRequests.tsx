@@ -312,20 +312,24 @@ export function AccessRequestsPanel({ tunnelId, enabled, onDecided }: { tunnelId
         if (await run) onDecided?.();
     };
     const pending = data?.can_decide ? data.requests.filter((r) => r.status === "pending") : [];
-    if (pending.length === 0) return null;
     return (
-        <section>
-            <h3 className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
-                {t("share.request.panelTitle")}
-                <span className="rounded-full bg-warning/12 px-1.5 py-px tabular-nums text-warning">{pending.length}</span>
-            </h3>
-            <ul className="divide-y divide-border/70 overflow-hidden rounded-xl ring-1 ring-inset ring-warning/40">
-                {pending.map((r) => (
-                    <PendingRequest key={r.id} request={r} busy={busy} onApprove={(secs) => decide(approve(r.id, make, secs))} onDeny={() => decide(deny(r.id))} />
-                ))}
-            </ul>
+        <>
+            {pending.length > 0 && (
+                <section>
+                    <h3 className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
+                        {t("share.request.panelTitle")}
+                        <span className="rounded-full bg-warning/12 px-1.5 py-px tabular-nums text-warning">{pending.length}</span>
+                    </h3>
+                    <ul className="divide-y divide-border/70 overflow-hidden rounded-xl ring-1 ring-inset ring-warning/40">
+                        {pending.map((r) => (
+                            <PendingRequest key={r.id} request={r} busy={busy} onApprove={(secs) => decide(approve(r.id, make, secs))} onDeny={() => decide(deny(r.id))} />
+                        ))}
+                    </ul>
+                </section>
+            )}
+            {/* 問到一半，那筆申請可能被別人決定或收回了：名單空了，問句還在。/ While it is being asked, the request may be decided or withdrawn elsewhere: the list empties, the question stays. */}
             {dialog}
-        </section>
+        </>
     );
 }
 
