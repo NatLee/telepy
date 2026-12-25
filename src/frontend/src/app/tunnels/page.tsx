@@ -63,10 +63,10 @@ export default function TunnelsPage() {
         loading,
         fetchData,
         togglePin,
-        handleLeaveTunnel,
+        leaving,
         modals,
     } = useTunnelsPage();
-    const { setConfigModal, setScriptModal, setUsersModal, setShareModal, setRequestModal, setDeleteConfirm, setLeaveConfirm } = modals;
+    const { setConfigModal, setScriptModal, setUsersModal, setShareModal, setRequestModal, setDeleteConfirm } = modals;
 
     // 卡片 / 清單跟著帳號（偏好設定也能改）；1200px 以下表格放不下，一律卡片（不改掉選擇）。
     // Card / list follows the account (also in Preferences); below 1200px the table doesn't fit, so cards (the choice stays).
@@ -182,7 +182,7 @@ export default function TunnelsPage() {
             const tn = tunnels.find((x) => x.id === tunnelId);
             router.push(`${tn ? getTerminalPageUrl(tn) : `/tunnels/terminal?serverId=${tunnelId}`}&toolbox=1`);
         },
-        onLeave: (tunnelId, name) => setLeaveConfirm({ isOpen: true, tunnelId, name }),
+        onLeave: (tunnelId) => leaving.start(tunnels.find((x) => x.id === tunnelId)),
         onDelete: (tunnelId, name) => setDeleteConfirm({ isOpen: true, tunnelId, name }),
         onTogglePin: (tunnelId, pinned) => void togglePin(tunnelId, pinned),
         onLabel: addLabel,
@@ -438,7 +438,7 @@ export default function TunnelsPage() {
                 modals={modals}
                 tunnels={tunnels}
                 fetchData={fetchData}
-                handleLeaveTunnel={handleLeaveTunnel}
+                leaving={leaving}
                 onBulkConfig={() => setBulkConfigOpen(true)}
             />
             <TunnelGroupDialogs ui={groupsUi} tunnels={tunnels} health={(tn) => liveHealth(tn, isOnline(tn))} />

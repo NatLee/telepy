@@ -10,10 +10,10 @@ import { LeaveGroupButton } from "@/components/groups/LeaveGroupButton";
 import { GroupGives } from "@/components/tunnels/BackToGroup";
 import { Button } from "@/components/ui/button";
 import { Modal } from "@/components/ui/Modal";
-import type { LeaveRefused } from "@/hooks/useTunnelModals";
+import type { LeavingTunnel } from "@/hooks/useTunnelModals";
 import { useI18n } from "@/lib/i18n";
 
-export function LeaveRefusedDialog({ refused, onClose, onLeftGroup }: { refused: LeaveRefused; onClose: () => void; onLeftGroup: () => void }) {
+export function LeaveRefusedDialog({ refused, onClose, onLeftGroup }: { refused: NonNullable<LeavingTunnel["refused"]>; onClose: () => void; onLeftGroup: () => void }) {
     const { t } = useI18n();
     const { name, fallback } = refused;
     const { group, groupId, owner } = fallback;

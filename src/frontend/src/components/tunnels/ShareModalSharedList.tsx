@@ -22,7 +22,7 @@ import { ShareExpiryControl } from "@/components/tunnels/ShareExpiry";
 import { TemporaryGrantText } from "@/components/tunnels/AccessRequests";
 import type { MachineTokenRef } from "@/components/tunnels/KeepMachineTokens";
 import { AccountDisabled } from "@/components/tunnels/AccountDisabled";
-import type { UnshareConfirm } from "@/hooks/useShareModal";
+import type { UnshareRow } from "@/hooks/useShareModal";
 import { afterEndText, heldByRow, parseFallback } from "@/lib/fallback";
 
 export interface SharedUserRow {
@@ -59,7 +59,7 @@ export interface ShareModalSharedListProps {
     onEditTargetUsers: (payload: { userId: number; username: string; allowedIds: number[] }) => void;
     onUpdatePermission: (userId: number, value: string) => void;
     onUpdateExpiry: (userId: number, expiresAt: string | null) => Promise<boolean>;
-    onUnshare: (payload: Omit<UnshareConfirm, "keep">) => void;
+    onUnshare: (row: UnshareRow) => void;
     /** 把經由群組的分享改成他自己的（之後照這裡的設定）。/ Turn a share through a group into their own. */
     onOwnShare?: (row: SharedUserRow) => void;
     /** 到「群組」分頁。/ Go to the Groups tab. */

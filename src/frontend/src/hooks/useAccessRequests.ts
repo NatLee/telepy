@@ -12,6 +12,7 @@ import { requestErrorKey } from "@/lib/accessRequests";
 import { useI18n } from "@/lib/i18n";
 import { useToast } from "@/components/ui/Toast";
 import type { AccessRequestList, SharePermission } from "@/types/accessRequest";
+import type { MakeShareChange, ShareAnswer } from "@/components/tunnels/ShareChange";
 
 export interface NewAccessRequest {
     account_ids: number[];
@@ -52,16 +53,18 @@ export function useAccessRequests(tunnelId: number | null, enabled: boolean) {
     });
 
     /** 送出請求；成功回 true。錯誤碼有對應的就翻譯。/ Send a request; true on success. Known error codes are translated. */
-    const send = async (path: string, init: RequestInit, ok: string, fallback: string): Promise<boolean> => {
+    const send = async (go: () => Promise<ShareAnswer | null>, ok: string, fallback: string): Promise<boolean> => {
         setBusy(true);
         try {
-            const res = await apiFetch(path, init);
+            const answer = await go();
+            // 看過會改到誰之後決定不要。/ Decided against it after seeing whom it would reach.
+            if (!answer) return false;
+            const { res, data: body } = answer;
             if (res.ok) {
                 showSuccess(ok);
                 await reload();
                 return true;
             }
-            const body = await readJson(res);
             const key = requestErrorKey((body as { code?: unknown } | null)?.code);
             showError(key ? t(key) : responseError(res, body, fallback));
             if (res.status === 409) await reload();
@@ -73,14 +76,22 @@ export function useAccessRequests(tunnelId: number | null, enabled: boolean) {
         return false;
     };
 
+    const plain = (path: string, init: RequestInit) => async (): Promise<ShareAnswer> => {
+        const res = await apiFetch(path, init);
+        return { res, data: await readJson(res) };
+    };
+
     const create = (req: NewAccessRequest) =>
-        send(`/api/reverse/server/${tunnelId}/access-requests`, { method: "POST", body: JSON.stringify(req) }, t("share.request.sent"), t("share.request.sendFailed"));
-    const approve = (id: number, durationSecs?: number) =>
-        send(`/api/reverse/access-requests/${id}/approve`, { method: "POST", body: JSON.stringify(durationSecs ? { duration_secs: durationSecs } : {}) }, t("share.request.approved"), t("share.request.decideFailed"));
+        send(plain(`/api/reverse/server/${tunnelId}/access-requests`, { method: "POST", body: JSON.stringify(req) }), t("share.request.sent"), t("share.request.sendFailed"));
+    /** 核准會給人存取，所以跟分享的其他改動一樣先問會改到誰（`make`）。/ Approving gives access, so like any change of a share it first asks whom it would reach (`make`). */
+    const approve = (id: number, make: MakeShareChange, durationSecs?: number) => {
+        const request = () => ({ path: `/api/reverse/access-requests/${id}/approve`, body: durationSecs ? { duration_secs: durationSecs } : {} });
+        return send(() => make({ method: "POST", request }), t("share.request.approved"), t("share.request.decideFailed"));
+    };
     const deny = (id: number) =>
-        send(`/api/reverse/access-requests/${id}/deny`, { method: "POST", body: "{}" }, t("share.request.denied"), t("share.request.decideFailed"));
+        send(plain(`/api/reverse/access-requests/${id}/deny`, { method: "POST", body: "{}" }), t("share.request.denied"), t("share.request.decideFailed"));
     const cancel = (id: number) =>
-        send(`/api/reverse/access-requests/${id}`, { method: "DELETE" }, t("share.request.withdrawn"), t("share.request.decideFailed"));
+        send(plain(`/api/reverse/access-requests/${id}`, { method: "DELETE" }), t("share.request.withdrawn"), t("share.request.decideFailed"));
 
     return { data, busy, reload, create, approve, deny, cancel };
 }

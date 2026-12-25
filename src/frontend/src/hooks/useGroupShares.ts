@@ -1,17 +1,19 @@
 /**
  * 分享彈窗的「群組」分頁：通道分享給哪些使用者群組，新增、改、收回（`/api/reverse/server/{id}/group-shares`）。
- * 清單照答案的順序（`useOrderedList`）：寫入帶回的整份清單也是一個答案。
- * The share dialog's Groups tab: the user groups a tunnel is shared with; add, change, remove. The list applies
- * answers in order (`useOrderedList`): the whole list a write brings back is one more answer.
+ * 每一個改動都先問會改到誰（`useShareChange`）。清單照答案的順序（`useOrderedList`）：寫入帶回的整份清單也是一個答案。
+ * The share dialog's Groups tab: the user groups a tunnel is shared with; add, change, remove. Every change first asks whom
+ * it would reach (`useShareChange`). The list applies answers in order (`useOrderedList`): the whole list a write brings
+ * back is one more answer.
  */
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { useOrderedList } from "@/hooks/useOrderedList";
 import { apiFetch, readJson, responseError } from "@/lib/api";
 import { useNotificationHandlers } from "@/lib/websocket";
 import { NOTIFICATION_ACTIONS } from "@/lib/notificationActions";
 import { useToast } from "@/components/ui/Toast";
 import { useI18n } from "@/lib/i18n";
-import { parseGroupShares, type GroupShareList, type SharePermission } from "@/lib/groupShares";
+import { parseGroupShares, type GroupShare, type GroupShareList, type SharePermission } from "@/lib/groupShares";
+import { useShareChange, type ShareChange } from "@/components/tunnels/ShareChange";
 
 export interface GroupSharePatch {
     permission_type?: SharePermission;
@@ -23,7 +25,7 @@ export interface GroupSharePatch {
 export function useGroupShares(tunnelId: number | null, isOpen: boolean, onChanged?: () => void) {
     const { t } = useI18n();
     const { showSuccess, showError } = useToast();
-    const [busy, setBusy] = useState(false);
+    const { make, busy, dialog } = useShareChange();
     const base = tunnelId ? `/api/reverse/server/${tunnelId}/group-shares` : null;
 
     // 讀不到就留著現有的，下次通知再抓。/ A failed read keeps what is shown; fetched again on the next notification.
@@ -58,42 +60,57 @@ export function useGroupShares(tunnelId: number | null, isOpen: boolean, onChang
         [NOTIFICATION_ACTIONS.TUNNEL_USERNAMES_UPDATED]: refreshOn,
     });
 
-    /** 寫入：成功時回答（整份清單）照順序放上去，回 true。/ A write: on success its answer (the whole list) is applied in order; returns true. */
-    const write = async (url: string, method: string, body: unknown, ok: string, failed: string): Promise<boolean> => {
-        setBusy(true);
-        try {
-            return await ordered<boolean>(async () => {
-                try {
-                    const res = await apiFetch(url, { method, body: body === undefined ? undefined : JSON.stringify(body) });
-                    const data = await readJson(res);
-                    if (!res.ok) {
-                        showError(responseError(res, data, failed));
-                        return { ok: false, value: false };
-                    }
-                    showSuccess(ok);
-                    onChanged?.();
-                    // 回答看不懂就不放，照規則重讀。/ An unreadable answer is not applied; the rule reads again.
-                    const valid = data && typeof data === "object" && Array.isArray((data as { shares?: unknown }).shares);
-                    return { ok: true, list: valid ? parseGroupShares(data) : null, value: true };
-                } catch (e: unknown) {
-                    showError(e instanceof Error ? e.message : failed);
-                    return { ok: false, value: false };
-                }
+    /** 做一個改動：成功時的回答（整份清單）照順序放上去；回答有沒有做成。/ Make a change: on success its answer (the whole list) is applied in order; tells whether it was made. */
+    const change = async (what: ShareChange, ok: string, failed: string): Promise<boolean> => {
+        // 只有真正送出的那一次算一次寫入：讓人看清單的時候，別的答案照常放上去。/ Only the request that is really made counts as a write: while the list is being looked at, other answers are applied as usual.
+        const sending: ShareChange["sending"] = (go) =>
+            ordered(async () => {
+                const done = await go();
+                // 回答看不懂就不放，照規則重讀。/ An unreadable answer is not applied; the rule reads again.
+                const valid = Array.isArray((done.data as { shares?: unknown } | null)?.shares);
+                return { ok: done.res.ok, list: done.res.ok && valid ? parseGroupShares(done.data) : null, value: done };
             });
-        } finally {
-            setBusy(false);
+        try {
+            const answer = await make({ ...what, sending });
+            if (!answer) return false;
+            if (!answer.res.ok) {
+                showError(responseError(answer.res, answer.data, failed));
+                return false;
+            }
+            showSuccess(ok);
+            onChanged?.();
+            return true;
+        } catch (e: unknown) {
+            showError(e instanceof Error && e.message ? e.message : failed);
+            return false;
         }
     };
 
-    const share = (groupId: number, permission: SharePermission, accounts: number[], expiresAt: string | null) =>
-        base
-            ? write(base, "POST", { group_id: groupId, permission_type: permission, allowed_target_username_ids: accounts, expires_at: expiresAt ?? undefined }, t("share.group.shared"), t("share.group.shareFailed"))
-            : Promise.resolve(false);
+    const share = async (groupId: number, permission: SharePermission, accounts: number[], expiresAt: string | null) => {
+        if (!base) return false;
+        const body = { group_id: groupId, permission_type: permission, allowed_target_username_ids: accounts, expires_at: expiresAt ?? undefined };
+        return change({ method: "POST", request: () => ({ path: base, body }) }, t("share.group.shared"), t("share.group.shareFailed"));
+    };
 
-    const update = (id: number, patch: GroupSharePatch) =>
-        base ? write(`${base}/${id}`, "PATCH", patch, t("share.group.updated"), t("share.group.updateFailed")) : Promise.resolve(false);
+    const update = async (id: number, patch: GroupSharePatch) =>
+        base !== null && change({ method: "PATCH", request: () => ({ path: `${base}/${id}`, body: patch }) }, t("share.group.updated"), t("share.group.updateFailed"));
 
-    const remove = (id: number) => (base ? write(`${base}/${id}`, "DELETE", undefined, t("share.group.removed"), t("share.group.removeFailed")) : Promise.resolve(false));
+    const leaving = (people: number) =>
+        people === 0 ? t("share.group.removeMessage.none") : people === 1 ? t("share.group.removeMessage.one") : t("share.group.removeMessage.other", { count: people });
 
-    return { list: shares.data, busy, share, update, remove, reload: load };
+    /** 不再分享給這個群組：一定先問。/ Stop sharing with this group: always asked first. */
+    const remove = async ({ id, name, through }: GroupShare) =>
+        base !== null &&
+        change(
+            {
+                method: "DELETE",
+                always: true,
+                request: () => ({ path: `${base}/${id}` }),
+                question: () => ({ title: t("share.group.removeTitle", { name }), message: leaving(through), confirmText: t("share.group.remove"), body: null }),
+            },
+            t("share.group.removed"),
+            t("share.group.removeFailed"),
+        );
+
+    return { list: shares.data, busy, share, update, remove, reload: load, dialog };
 }

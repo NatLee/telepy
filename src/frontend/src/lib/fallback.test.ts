@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { accessText, afterEndText, heldByRow, keepsManaging, momentText, parseFallback, unshareQuery, type Held } from "./fallback.ts";
+import { accessText, afterEndText, heldByRow, momentText, parseFallback, unshareQuery, type Held } from "./fallback.ts";
 import { en, type TranslationKey } from "../locales/en.ts";
 import { ja } from "../locales/ja.ts";
 import { zhTW } from "../locales/zh-TW.ts";
@@ -26,11 +26,6 @@ test("what a group would give is read from the server's answer; anything unreada
     for (const nothing of [null, undefined, "ops", [], {}, { group: "ops" }, { group: "ops", permission_type: "root" }, { permission_type: "view" }]) {
         assert.equal(parseFallback(nothing), null, JSON.stringify(nothing));
     }
-});
-
-test("someone keeps managing the tunnel only when the group gives ADMIN right away", () => {
-    const gives = (permission_type: string, from: string | null) => parseFallback({ group: "ops", permission_type, from });
-    assert.deepEqual([gives("admin", null), gives("admin", "2026-12-31T15:59:00Z"), gives("edit", null), null].map(keepsManaging), [true, false, false, false]);
 });
 
 test("the server hears \"back to the group\" only when the dialog said the group gives more", () => {

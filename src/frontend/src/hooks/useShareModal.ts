@@ -1,28 +1,32 @@
+/**
+ * 分享視窗「人員」與「新增分享」兩頁的資料和動作。每一個改動都交給 `useShareChange`：先問伺服器會改到誰，要不要讓人看過
+ * 清單再做由它決定。
+ * The data and actions of the share dialog's people and add tabs. Every change goes through `useShareChange`: it asks the
+ * server whom it would reach first, and decides whether the list has to be looked at before it is made.
+ */
 import { useState, useEffect, useCallback } from "react";
-import { apiFetch, readJson, responseError } from "@/lib/api";
+import { apiFetch, responseError } from "@/lib/api";
 import { useNotificationHandlers } from "@/lib/websocket";
 import { NOTIFICATION_ACTIONS } from "@/lib/notificationActions";
 import { useToast } from "@/components/ui/Toast";
 import { ReverseServerUsername } from "@/types/tunnel";
 import { useI18n } from "@/lib/i18n";
-import { parseFallback, unshareQuery, type Fallback, type Held } from "@/lib/fallback";
+import { goesBackTo, type Look } from "@/lib/alsoReached";
+import { unshareQuery, type Fallback, type Held } from "@/lib/fallback";
 import { shareExpiryValue, type ShareExpiryPreset } from "@/lib/shareExpiry";
 import type { MachineTokenRef } from "@/components/tunnels/KeepMachineTokens";
+import { useShareChange, type ShareChange, type ShareQuestion } from "@/components/tunnels/ShareChange";
 
-/** 取消分享 / 降級前要確認的人：他建的通道 token 與勾了要留的。/ Whom an unshare / downgrade asks about. */
-export interface TokenConfirm {
+/** 要取消誰的分享。/ Whose share to stop. */
+export interface UnshareRow {
     userId: number;
     username: string;
+    /** 對方在這條通道建的通道 token。/ The tunnel tokens they made on this tunnel. */
     tokens: MachineTokenRef[];
-    keep: number[];
-    /** 降級時的新權限（取消分享沒有）。/ The new permission for a downgrade (none for an unshare). */
-    permission?: string;
-}
-
-/** 要取消誰的分享：現在有什麼，和取消之後還照哪個群組（null = 就沒有了）。/ Whose share to stop: what they hold now, and the group they go by afterwards (null = nothing is left). */
-export interface UnshareConfirm extends TokenConfirm {
+    /** 現在有什麼、到什麼時候。/ What they hold now, and until when. */
     held: Held;
     expiresAt: string | null;
+    /** 名單上寫的：沒有自己的分享的話照哪個群組。/ What the list says: the group they would go by without their own share. */
     fallback: Fallback | null;
 }
 
@@ -35,9 +39,6 @@ export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd =
     const [availableUsers, setAvailableUsers] = useState<any[]>([]);
     const [selectedUser, setSelectedUser] = useState<string>("");
     const [loading, setLoading] = useState(false);
-    const [unshareConfirm, setUnshareConfirm] = useState<UnshareConfirm | null>(null);
-    // 從 ADMIN 降級、而且他建過通道 token：先問要留哪些。/ A downgrade from ADMIN of someone with tunnel tokens asks first.
-    const [downgradeConfirm, setDowngradeConfirm] = useState<TokenConfirm | null>(null);
     const [tunnelUsernames, setTunnelUsernames] = useState<ReverseServerUsername[]>([]);
     const [selectedAllowedIds, setSelectedAllowedIds] = useState<number[]>([]);
     const [editTargetUsersModal, setEditTargetUsersModal] = useState<{ userId: number, username: string, allowedIds: number[] } | null>(null);
@@ -45,6 +46,7 @@ export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd =
     const [expiryPreset, setExpiryPreset] = useState<ShareExpiryPreset>("never");
     const [expiryDate, setExpiryDate] = useState("");
     const { showSuccess, showError, showToast } = useToast();
+    const { make, dialog, cancel } = useShareChange();
 
     const fetchUsers = useCallback(async () => {
         if (!tunnelId) return;
@@ -101,36 +103,41 @@ export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd =
         }
     });
 
+    /** 做一個改動：成功才 `done` 並重讀名單，失敗說出原因。/ Make a change: on success `done` and a fresh list, otherwise the reason. */
+    const change = async (what: ShareChange, failed: string, done?: (data: unknown) => void): Promise<boolean> => {
+        try {
+            const answer = await make(what);
+            if (!answer) return false;
+            if (!answer.res.ok) {
+                showError(responseError(answer.res, answer.data, failed));
+                return false;
+            }
+            done?.(answer.data);
+            fetchUsers();
+            return true;
+        } catch (e) {
+            showError(e instanceof Error && e.message ? e.message : failed);
+            return false;
+        }
+    };
+
     const handleShare = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!selectedUser || !tunnelId) return;
         const expiresAt = shareExpiryValue(expiryPreset, expiryDate);
         if (expiresAt === undefined) return;
-
-        try {
-            const res = await apiFetch(`/tunnels/share/${tunnelId}`, {
-                method: "POST",
-                body: JSON.stringify({
-                    shared_with_user_id: selectedUser,
-                    allowed_target_username_ids: selectedAllowedIds.length > 0 ? selectedAllowedIds : undefined,
-                    expires_at: expiresAt ?? undefined,
-                }),
-            });
-            if (res.ok) {
-                showSuccess(t("share.shared"));
-                setSelectedUser("");
-                setSelectedAllowedIds([]);
-                setExpiryPreset("never");
-                setExpiryDate("");
-                fetchUsers();
-            } else {
-                const data = await readJson(res);
-                showError(responseError(res, data, t("share.shareFailed")));
-            }
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        } catch (e: any) {
-            showError(e.message || t("share.shareFailed"));
-        }
+        const body = {
+            shared_with_user_id: selectedUser,
+            allowed_target_username_ids: selectedAllowedIds.length > 0 ? selectedAllowedIds : undefined,
+            expires_at: expiresAt ?? undefined,
+        };
+        await change({ method: "POST", request: () => ({ path: `/tunnels/share/${tunnelId}`, body }) }, t("share.shareFailed"), () => {
+            showSuccess(t("share.shared"));
+            setSelectedUser("");
+            setSelectedAllowedIds([]);
+            setExpiryPreset("never");
+            setExpiryDate("");
+        });
     };
 
     /** 他建的通道 token 這次結束了幾把：說出來。/ Say how many of their tunnel tokens ended. */
@@ -139,86 +146,58 @@ export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd =
         if (n > 0) showToast(t("share.machineTokens.revoked", { username, count: n }), "warning");
     };
 
-    const handleUpdatePermission = async (userId: number, newPermission: string, keep?: number[]) => {
+    const handleUpdatePermission = async (userId: number, newPermission: string) => {
         if (!tunnelId) return;
-        const row = sharedUsers.find((u) => u.id === userId) as { username?: string; permission_type?: string; machine_tokens?: MachineTokenRef[] } | undefined;
-        const tokens = row?.machine_tokens ?? [];
-        if (keep === undefined && newPermission !== "admin" && row?.permission_type === "admin" && tokens.length > 0) {
-            setDowngradeConfirm({ userId, username: row.username ?? "", tokens, keep: [], permission: newPermission });
-            return;
-        }
-        try {
-            const res = await apiFetch(`/tunnels/update-permission/${tunnelId}/${userId}`, {
-                method: "PATCH",
-                body: JSON.stringify({ permission_type: newPermission, ...(keep ? { keep_machine_tokens: keep } : {}) }),
-            });
-            if (res.ok) {
-                // Success toast is handled by WebSocket notification
-                reportRevoked(await readJson(res), row?.username ?? "");
-                fetchUsers();
-            } else {
-                const data = await readJson(res);
-                showError(responseError(res, data, t("share.updatePermissionFailed")));
-            }
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        } catch (e: any) {
-            showError(e.message || t("share.updatePermissionFailed"));
-        }
+        const row = sharedUsers.find((u) => u.id === userId) as { username?: string; machine_tokens?: MachineTokenRef[] } | undefined;
+        const [username, tokens] = [row?.username ?? "", row?.machine_tokens ?? []];
+        const what: ShareChange = {
+            method: "PATCH",
+            request: (keep) => ({
+                path: `/tunnels/update-permission/${tunnelId}/${userId}`,
+                body: { permission_type: newPermission, ...(keep.length > 0 ? { keep_machine_tokens: keep } : {}) },
+            }),
+            theirTokens: { username, tokens },
+            // 對方建的通道 token 會失效：問的是這件事。/ The tunnel tokens they made would end: that is what is asked about.
+            question: (look) =>
+                look.tokens.some((k) => tokens.some((own) => own.id === k.id))
+                    ? { title: t("share.machineTokens.downgradeTitle", { username }), message: t("share.machineTokens.downgradeMessage"), confirmText: t("share.machineTokens.downgradeConfirm") }
+                    : null,
+        };
+        // 成功的提示由 WebSocket 通知帶來。/ The success toast comes with the WebSocket notification.
+        await change(what, t("share.updatePermissionFailed"), (data) => reportRevoked(data, username));
     };
 
-    const handleUnshare = async () => {
-        const asked = unshareConfirm;
-        if (!asked || !tunnelId) return;
-        try {
-            const res = await apiFetch(`/tunnels/unshare/${tunnelId}/${asked.userId}${unshareQuery(asked.keep, asked.fallback)}`, {
-                method: "DELETE",
-            });
-            const data = (await readJson(res)) as { still_via_groups?: string[]; code?: string; now?: unknown } | null;
-            if (res.ok) {
-                // Success toast is handled by WebSocket notification
-                setUnshareConfirm(null);
-                reportRevoked(data, asked.username);
-                // 確認窗沒說到、但還在某個被分享的群組裡（剛剛才加進去）：說出來。/ Still in a shared group, which the dialog did not know (added just now): say so.
-                const groups = data?.still_via_groups ?? [];
-                if (groups.length > 0 && !asked.fallback) showToast(t("share.group.stillVia", { username: asked.username, groups: groups.join(", ") }), "warning");
-                fetchUsers();
-                return;
-            }
-            // 名單打開之後才變成這樣：把新的內容拿出來再問一次，不自己重送。/ It became so after the list was read: ask again with what is true now, never resend on our own.
-            const fallback = data?.code === "back_to_group" ? parseFallback(data.now) : null;
-            if (fallback) {
-                showToast(t("share.backToGroup.stale"), "warning");
-                setUnshareConfirm({ ...asked, fallback });
-                fetchUsers();
-            } else {
-                showError(responseError(res, data, t("share.unshareFailed")));
-            }
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        } catch (e: any) {
-            showError(e.message || t("share.unshareFailed"));
-        }
+    /** 取消一個人的分享：一定先問；`ask` 寫出問句，`fallback` = 之後照哪個群組。/ Stop sharing with someone: always asked first; `ask` words the question, `fallback` = the group they go by afterwards. */
+    const handleUnshare = async (row: UnshareRow, ask: (fallback: Fallback | null) => ShareQuestion) => {
+        if (!tunnelId) return;
+        const { userId, username } = row;
+        // 馬上照哪個群組的，看剛問到的清單。之後才照群組、給的又跟原本一樣，清單上不會有（那時候沒有改變），名單上才有。
+        // A group they go by at once is in the list just asked for. One that takes over only later, with as much as before, is not (nothing changes then): the shared list has it.
+        const after = (look: Look) => goesBackTo(look, userId) ?? (row.fallback?.from ? row.fallback : null);
+        let said: Fallback | null = null;
+        const what: ShareChange = {
+            method: "DELETE",
+            always: true,
+            request: (keep, look) => {
+                said = look && after(look);
+                return { path: `/tunnels/unshare/${tunnelId}/${userId}${unshareQuery(keep, said)}` };
+            },
+            theirTokens: { username, tokens: row.tokens },
+            question: (look) => ask(after(look)),
+        };
+        await change(what, t("share.unshareFailed"), (data) => {
+            reportRevoked(data, username);
+            // 問的時候沒說到、但還在某個被分享的群組裡：說出來。/ Still in a shared group that the question did not mention: say so.
+            const groups = (data as { still_via_groups?: string[] } | null)?.still_via_groups ?? [];
+            if (groups.length > 0 && !said) showToast(t("share.group.stillVia", { username, groups: groups.join(", ") }), "warning");
+        });
     };
 
     /** 改某人的期限；成功回 true（浮層才關）。/ Change when someone's access ends; true on success. */
     const handleUpdateExpiry = async (userId: number, expiresAt: string | null): Promise<boolean> => {
         if (!tunnelId) return false;
-        try {
-            const res = await apiFetch(`/tunnels/share/${tunnelId}/${userId}/expiry`, {
-                method: "PATCH",
-                body: JSON.stringify({ expires_at: expiresAt }),
-            });
-            if (res.ok) {
-                showSuccess(t("share.expiry.updated"));
-                fetchUsers();
-                return true;
-            }
-            const data = await readJson(res);
-            showError(responseError(res, data, t("share.expiry.updateFailed")));
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        } catch (e: any) {
-            showError(e.message || t("share.expiry.updateFailed"));
-        }
-        return false;
+        const what: ShareChange = { method: "PATCH", request: () => ({ path: `/tunnels/share/${tunnelId}/${userId}/expiry`, body: { expires_at: expiresAt } }) };
+        return change(what, t("share.expiry.updateFailed"), () => showSuccess(t("share.expiry.updated")));
     };
 
     /** 經由群組的分享改成他自己的：照現在的權限、帳號、期限，之後群組不再改它。
@@ -226,47 +205,25 @@ export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd =
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const handleOwnShare = async (row: any) => {
         if (!tunnelId) return;
-        try {
-            const res = await apiFetch(`/tunnels/share/${tunnelId}`, {
-                method: "POST",
-                body: JSON.stringify({
-                    shared_with_user_id: row.id,
-                    permission_type: row.base_permission || row.permission_type || "view",
-                    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                    allowed_target_username_ids: (row.allowed_target_usernames ?? []).filter((a: any) => !a.until).map((a: any) => a.id),
-                    expires_at: row.expires_at ?? undefined,
-                }),
-            });
-            if (res.ok) {
-                showSuccess(t("share.group.ownDone", { username: row.username }));
-                fetchUsers();
-            } else {
-                showError(responseError(res, await readJson(res), t("share.shareFailed")));
-            }
+        const body = {
+            shared_with_user_id: row.id,
+            permission_type: row.base_permission || row.permission_type || "view",
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        } catch (e: any) {
-            showError(e.message || t("share.shareFailed"));
-        }
+            allowed_target_username_ids: (row.allowed_target_usernames ?? []).filter((a: any) => !a.until).map((a: any) => a.id),
+            expires_at: row.expires_at ?? undefined,
+        };
+        await change({ method: "POST", request: () => ({ path: `/tunnels/share/${tunnelId}`, body }) }, t("share.shareFailed"), () => showSuccess(t("share.group.ownDone", { username: row.username })));
     };
 
     const handleSaveAllowed = async () => {
-        if (!tunnelId || !editTargetUsersModal) return;
-        try {
-            const res = await apiFetch(`/tunnels/share/${tunnelId}/${editTargetUsersModal.userId}/allowed-usernames`, {
-                method: "PATCH",
-                body: JSON.stringify({ allowed_target_username_ids: editTargetUsersModal.allowedIds }),
-            });
-            if (res.ok) {
-                // Success toast is handled by WebSocket notification
-                setEditTargetUsersModal(null);
-                fetchUsers();
-            } else {
-                showError(responseError(res, await readJson(res), t("share.updateAllowedFailed")));
-            }
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        } catch (e: any) {
-            showError(e.message || t("share.updateAllowedFailed"));
-        }
+        const editing = editTargetUsersModal;
+        if (!tunnelId || !editing) return;
+        const what: ShareChange = {
+            method: "PATCH",
+            request: () => ({ path: `/tunnels/share/${tunnelId}/${editing.userId}/allowed-usernames`, body: { allowed_target_username_ids: editing.allowedIds } }),
+        };
+        // 成功的提示由 WebSocket 通知帶來。/ The success toast comes with the WebSocket notification.
+        await change(what, t("share.updateAllowedFailed"), () => setEditTargetUsersModal(null));
     };
 
     return {
@@ -275,8 +232,6 @@ export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd =
             availableUsers, setAvailableUsers,
             selectedUser, setSelectedUser,
             loading, setLoading,
-            unshareConfirm, setUnshareConfirm,
-            downgradeConfirm, setDowngradeConfirm,
             tunnelUsernames, setTunnelUsernames,
             selectedAllowedIds, setSelectedAllowedIds,
             editTargetUsersModal, setEditTargetUsersModal,
@@ -291,6 +246,9 @@ export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd =
             handleUpdateExpiry,
             handleOwnShare,
             refresh: fetchUsers,
-        }
+        },
+        /** 問要不要做的那一個視窗，和把它收起來。/ The dialog that asks whether to go ahead, and putting it away. */
+        dialog,
+        cancel,
     };
 }

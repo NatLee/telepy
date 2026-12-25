@@ -79,7 +79,7 @@ export function TunnelPageView() {
     const reload = () => void page.reload();
     const form = useTunnelDetails(page.state === "ok" ? id : null, reload, page.tunnel);
     const modals = useTunnelModals();
-    const leave = useLeaveTunnel((still) => (still ? reload() : router.push("/tunnels")));
+    const leaving = useLeaveTunnel(modals, (still) => (still ? reload() : router.push("/tunnels")));
     const connections = useTunnelConnections(id, tab === "history");
     // 量外框（每個狀態都在），不是分頁格（載入後才出現，量不到）。/ Measure the shell, present in every state.
     const shellRef = useRef<HTMLDivElement>(null);
@@ -119,7 +119,7 @@ export function TunnelPageView() {
             onDeleted={() => {
                 deleted.current = true;
             }}
-            handleLeaveTunnel={leave}
+            leaving={tunnel ? leaving : { ...leaving, dialog: null, refused: null }}
         />
     );
     if (!id || page.state === "missing" || (page.state === "error" && !tunnel)) {
@@ -192,7 +192,7 @@ export function TunnelPageView() {
         onShare: () => modals.setShareModal({ isOpen: true, tunnelId: tunnel.id }),
         onRequestAccess: () => modals.setRequestModal({ isOpen: true, tunnelId: tunnel.id }),
         onToolbox: () => router.push(`${getTerminalPageUrl(tunnel)}&toolbox=1`),
-        onLeave: () => modals.setLeaveConfirm({ isOpen: true, tunnelId: tunnel.id, name: tunnel.host_friendly_name }),
+        onLeave: () => leaving.start(tunnel),
         onDelete: () => modals.setDeleteConfirm({ isOpen: true, tunnelId: tunnel.id, name: tunnel.host_friendly_name }),
     };
 

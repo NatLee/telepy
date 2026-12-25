@@ -27,6 +27,7 @@ import { cn } from "@/lib/utils";
 import type { TranslationKey } from "@/locales/en";
 import type { AccessRequest, SharePermission } from "@/types/accessRequest";
 import { AccountDisabled } from "@/components/tunnels/AccountDisabled";
+import { useShareChange } from "@/components/tunnels/ShareChange";
 
 const PERM_LABEL: Record<string, TranslationKey> = { view: "share.permView", edit: "share.permEdit", admin: "share.permAdmin" };
 const REASON_MAX = 500;
@@ -305,6 +306,7 @@ function PendingRequest({ request, busy, onApprove, onDeny }: { request: AccessR
 export function AccessRequestsPanel({ tunnelId, enabled, onDecided }: { tunnelId: number | null; enabled: boolean; onDecided?: () => void }) {
     const { t } = useI18n();
     const { data, busy, approve, deny } = useAccessRequests(tunnelId, enabled);
+    const { make, dialog } = useShareChange();
     // 自己做的決定不會收到通知：成功後讓分享名單重抓。/ Our own decision sends us no notification: refresh the list.
     const decide = async (run: Promise<boolean>) => {
         if (await run) onDecided?.();
@@ -319,9 +321,10 @@ export function AccessRequestsPanel({ tunnelId, enabled, onDecided }: { tunnelId
             </h3>
             <ul className="divide-y divide-border/70 overflow-hidden rounded-xl ring-1 ring-inset ring-warning/40">
                 {pending.map((r) => (
-                    <PendingRequest key={r.id} request={r} busy={busy} onApprove={(secs) => decide(approve(r.id, secs))} onDeny={() => decide(deny(r.id))} />
+                    <PendingRequest key={r.id} request={r} busy={busy} onApprove={(secs) => decide(approve(r.id, make, secs))} onDeny={() => decide(deny(r.id))} />
                 ))}
             </ul>
+            {dialog}
         </section>
     );
 }

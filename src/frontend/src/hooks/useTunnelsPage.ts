@@ -211,7 +211,7 @@ export function useTunnelsPage() {
         },
     });
 
-    const handleLeaveTunnel = useLeaveTunnel(fetchData);
+    const leaving = useLeaveTunnel(modals, fetchData);
 
     // 釘選：先改畫面再送出，失敗就改回來。/ Pin: update the list first, roll back on failure.
     const togglePin = async (tunnelId: number, pinned: boolean) => {
@@ -232,7 +232,7 @@ export function useTunnelsPage() {
         loading,
         fetchData,
         togglePin,
-        handleLeaveTunnel,
+        leaving,
         modals,
     };
 }

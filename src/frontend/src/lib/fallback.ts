@@ -17,6 +17,16 @@ export interface Held {
     accounts: string[];
 }
 
+/** 從什麼變成什麼。/ From what to what. */
+export interface Move {
+    before: Held;
+    after: Held;
+    /** 某一刻起會比原本多。/ More than before from some moment on. */
+    more: boolean;
+    /** 從什麼時候開始不同；null = 馬上。/ From when it differs; null = at once. */
+    from: string | null;
+}
+
 /** 自己的分享結束之後，改照哪個群組、有什麼。/ Which group they go by once their own share ends, and what it gives. */
 export interface Fallback extends Held {
     permission: SharePermission;
@@ -70,11 +80,6 @@ export function parseFallback(raw: unknown): Fallback | null {
 export function unshareQuery(keep: number[], fallback: Fallback | null): string {
     const said = [keep.length > 0 && `keep_machine_tokens=${keep.join(",")}`, fallback?.more && "back_to_group=true"].filter(Boolean);
     return said.length > 0 ? `?${said.join("&")}` : "";
-}
-
-/** 改照群組之後馬上還是「管理」：對方建的通道 token 不會失效。/ Still ADMIN the moment the group takes over: the tunnel tokens they made keep working. */
-export function keepsManaging(fallback: Fallback | null): boolean {
-    return fallback !== null && fallback.permission === "admin" && fallback.from === null;
 }
 
 /** 分享名單上的一列現在有什麼。/ What a row of the shared list holds now. */
