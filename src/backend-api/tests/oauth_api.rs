@@ -339,6 +339,12 @@ async fn preview_before_login() {
     assert!(r.json["redirect_to"].as_str().unwrap().contains("error=unsupported_response_type"));
 }
 
+/// 登入的人名下的一條通道。/ A tunnel of whoever is signed in.
+async fn add_box_a(app: &common::TestApp, web: &str) -> db::tunnels::Tunnel {
+    let me = app.get("/api/auth/user/profile", Some(web)).await.json["id"].as_i64().unwrap();
+    db::tunnels::create(&app.state.db, db::tunnels::NewTunnel { user_id: me, host_friendly_name: "box-a", key: "ssh-ed25519 AAAA a", reverse_port: 31001, description: None }).await.unwrap()
+}
+
 #[tokio::test]
 async fn reconnecting_an_app_can_replace_the_old_connection() {
     let app = common::spawn().await;
@@ -356,9 +362,15 @@ async fn reconnecting_an_app_can_replace_the_old_connection() {
     assert!(info["existing"][0]["created_at"].as_str().unwrap().ends_with("+08:00"));
 
     // 不取代：兩個連線並存。/ Without replace both connections stay.
-    let code = approve(&app, &web, &client_id, "", json!({})).await;
+    let box_a = add_box_a(&app, &web).await.id;
+    let code = approve(&app, &web, &client_id, "", json!({"tunnel_ids": [box_a]})).await;
     let second = exchange(&app, &client_id, &code).await.json["access_token"].as_str().unwrap().to_string();
     assert_eq!(app.get("/api/oauth/grants", Some(&web)).await.json.as_array().unwrap().len(), 2);
+    // 新的排前面；各自限定的通道也說，重新連接才能從那裡開始（null = 全部）。
+    // Newest first, each with the tunnels it is limited to, so connecting again can start from there (null = every tunnel).
+    let info = app.get(&info_path, Some(&web)).await.json;
+    let limits: Vec<&Value> = info["existing"].as_array().unwrap().iter().map(|g| &g["tunnel_ids"]).collect();
+    assert_eq!(limits, [&json!([box_a]), &Value::Null], "{info}");
 
     // 取代：核可時還不動舊的，客戶端兌換成功才撤銷。/ Replace: the old ones go only once the code is redeemed.
     let code = approve(&app, &web, &client_id, "", json!({"replace": true})).await;
@@ -483,8 +495,8 @@ async fn cli_sign_ins_are_told_apart_replace_per_computer_and_are_capped() {
 async fn code_exchange_refresh_rotation_and_revocation() {
     let app = common::spawn().await;
     let web = app.login("admin", "pw").await;
-    let me = app.get("/api/auth/user/profile", Some(&web)).await.json["id"].as_i64().unwrap();
-    let tunnel = db::tunnels::create(&app.state.db, db::tunnels::NewTunnel { user_id: me, host_friendly_name: "box-a", key: "ssh-ed25519 AAAA a", reverse_port: 31001, description: None }).await.unwrap();
+    let tunnel = add_box_a(&app, &web).await;
+    let me = tunnel.user_id;
     let client_id = register_public(&app).await;
 
     // PKCE 錯 → invalid_grant，而且 code 已被消耗。/ Wrong verifier → invalid_grant, and the code is spent.

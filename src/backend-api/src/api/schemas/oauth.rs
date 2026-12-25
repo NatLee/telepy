@@ -131,6 +131,8 @@ pub struct AuthorizeInfo {
 pub struct OAuthExistingGrant {
     pub id: i64,
     pub scopes: Vec<String>,
+    /// The tunnels it is limited to; null = every tunnel
+    pub tunnel_ids: Option<Vec<i64>>,
     #[schema(example = "2026-10-20T09:15:00.000000+08:00")]
     pub created_at: String,
     pub last_used_at: Option<String>,

@@ -416,7 +416,7 @@ async fn authorize_info(State(state): State<AppState>, AuthUser(user): AuthUser,
     let existing: Vec<Value> = earlier_grants(&state, user.id, &v.client)
         .await?
         .iter()
-        .map(|g| json!({ "id": g.id, "scopes": oauth::scope_list(&g.scope), "created_at": db_to_iso(&g.created_at, tz), "last_used_at": opt_db_to_iso(&g.last_used_at, tz) }))
+        .map(|g| json!({ "id": g.id, "scopes": oauth::scope_list(&g.scope), "tunnel_ids": g.tunnel_id_list(), "created_at": db_to_iso(&g.created_at, tz), "last_used_at": opt_db_to_iso(&g.last_used_at, tz) }))
         .collect();
     Ok(Json(json!({
         "client": client_json(&v.client),
@@ -1058,10 +1058,9 @@ async fn revoke(State(state): State<AppState>, headers: HeaderMap, body: Bytes) 
 /// 一個 grant 的列表欄位（Connected apps）。/ The list fields of one grant.
 async fn grant_json(state: &AppState, g: &db::oauth::GrantWithClient) -> sqlx::Result<Value> {
     let tz = state.config.tz_offset_minutes;
-    let tunnels = match g.tunnel_ids.as_deref() {
+    let tunnels = match g.tunnel_id_list() {
         None => Value::Null,
-        Some(raw) => {
-            let ids: Vec<i64> = serde_json::from_str(raw).unwrap_or_default();
+        Some(ids) => {
             let mut list = Vec::new();
             for id in ids {
                 if let Some(t) = db::tunnels::by_id(&state.db, id).await? {

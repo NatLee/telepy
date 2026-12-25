@@ -83,6 +83,12 @@ pub struct GrantWithClient {
     pub device: bool,
 }
 
+impl GrantWithClient {
+    pub fn tunnel_id_list(&self) -> Option<Vec<i64>> {
+        self.tunnel_ids.as_deref().map(|s| serde_json::from_str(s).unwrap_or_default())
+    }
+}
+
 const C: &str = "telepy_oauth_client";
 const C_COLS: &str = "client_id, client_secret_hash, client_name, redirect_uris, token_endpoint_auth_method, client_uri, logo_uri, created_at, device";
 const G: &str = "telepy_oauth_grant";
