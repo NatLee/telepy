@@ -63,7 +63,7 @@ Everything except `tunnels:read`, `tunnels:join`, `tunnels:share` and `tunnels:m
 `tunnels:share` lets a token decide who else gets in, so it is given on its own: you tick it and confirm. No other scope contains it, `tunnels:manage` included. Tokens that already had `tunnels:manage` when your server learned this scope were given it then, because they could share before; new ones are not.
 
 - **What it opens**: everything about who can use the tunnels you own or administer. Share with people and groups, change or stop a share, answer access requests, edit the groups you made. A token limited to some tunnels can't touch your groups, because a group can reach other tunnels too. Renaming an account that somebody you shared with uses needs it as well.
-- **What may use it**: `telepy login` and your personal tokens. MCP apps can't call these routes, even with the scope.
+- **What may use it**: `telepy login` through the browser and your personal tokens. A [sign-in with a code](cli.md#sign-in-with-a-code) can't get it. MCP apps can't call these routes, even with the scope.
 - **Revoking the token doesn't undo what it shared.** The people it let in stay in until you stop those shares, one by one.
 - **You are told.** Every change of sharing made with your account outside the web sends you a notice: which token or sign-in it was, and who got what. If a script does this every night, turn off **Sharing changed outside the web** under **Preferences → Notifications**.
 

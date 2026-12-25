@@ -765,18 +765,6 @@ async fn poll_device(app: &TestApp, client_id: &str, device_code: &str) -> Resp 
     form(app, "/api/oauth/token", &[("grant_type", DEVICE_GRANT), ("device_code", device_code), ("client_id", client_id)], None).await
 }
 
-/// 用代碼登入的 `telepy login`，拿到這些 scope。/ A `telepy login` with a code, holding these scopes.
-pub(crate) async fn code_sign_in(app: &TestApp, web: &str, host: &str, scopes: &[&str]) -> String {
-    set_code_sign_in(app, true).await;
-    let client_id = register_device(app, host).await;
-    let (device_code, user_code) = start_device(app, &client_id, &scopes.join(" ")).await;
-    let found = app.post("/api/oauth/device/lookup", Some(web), json!({"user_code": user_code})).await;
-    let r = app.post("/api/oauth/device/decide", Some(web), json!({"request_id": found.json["request_id"], "user_code": user_code, "approve": true, "scopes": scopes, "opt_in": scopes})).await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
-    let r = poll_device(app, &client_id, &device_code).await;
-    r.json["access_token"].as_str().unwrap_or_else(|| panic!("{}", r.text)).to_string()
-}
-
 #[tokio::test]
 async fn signing_in_with_a_code_is_off_by_default_and_only_for_the_cli() {
     let app = common::spawn().await;
@@ -813,6 +801,21 @@ async fn signing_in_with_a_code_is_off_by_default_and_only_for_the_cli() {
     assert_eq!((r.status, r.json["error"].as_str()), (StatusCode::UNAUTHORIZED, Some("invalid_client")), "{}", r.text);
     let r = form(&app, "/api/oauth/device_authorization", &[("client_id", &device), ("scope", "root:all")], None).await;
     assert_eq!(r.json["error"], "invalid_scope", "{}", r.text);
+
+    // 分享不給用代碼的登入：要求時就說要怎麼辦；核准的人自己加也加不進去。瀏覽器登入照舊可以要。
+    // Sharing is not for a sign-in with a code: asking for it says what to do instead, and the person approving can't add
+    // it either. The browser sign-in may still ask.
+    let r = form(&app, "/api/oauth/device_authorization", &[("client_id", &device), ("scope", "tunnels:read tunnels:share")], None).await;
+    assert_eq!((r.status, r.json["error"].as_str(), r.json["scope"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid_scope"), Some("tunnels:share")), "{}", r.text);
+    assert!(r.json["error_description"].as_str().unwrap().contains("telepy login --no-device"), "{}", r.text);
+    assert!(meta["scopes_supported"].as_array().unwrap().iter().any(|s| s == "tunnels:share"), "{meta}");
+    let web = app.login("admin", "pw").await;
+    let (device_code, user_code) = start_device(&app, &device, "tunnels:read").await;
+    let found = app.post("/api/oauth/device/lookup", Some(&web), json!({"user_code": user_code})).await;
+    let more = ["tunnels:read", "tunnels:share"];
+    let r = app.post("/api/oauth/device/decide", Some(&web), json!({"request_id": found.json["request_id"], "user_code": user_code, "approve": true, "scopes": more, "opt_in": more})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(poll_device(&app, &device, &device_code).await.json["scope"], "tunnels:read");
 
     // 開始：給人打的代碼、輪詢的間隔；沒有帶代碼的連結。/ Starting: the code to type, the interval; no link carrying the code.
     let r = form(&app, "/api/oauth/device_authorization", &[("client_id", &device), ("scope", "tunnels:read")], None).await;

@@ -19,7 +19,6 @@ export const tunnelName = {
     "tunnelName.use": "Use “{name}”",
     "tunnelName.taken": "Another tunnel already has this name (upper and lower case count as the same).",
     "tunnelName.old.chip": "Rename for SSH",
-    "tunnelName.old.chipHint": "This name has characters SSH can't use. The tunnel still works, but rename it so SSH can use the name too.",
     "tunnelName.old.title": "This name can't be an SSH host name",
     "tunnelName.old.body": "It was allowed before the SSH rules. Connections still work, because the generated SSH config uses the tunnel's number instead, but renaming lets you write the name in SSH commands too.",
 } as const;

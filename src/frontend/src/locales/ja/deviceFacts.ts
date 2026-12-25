@@ -40,8 +40,6 @@ export const deviceFacts: Record<keyof typeof source, string> = {
     "deviceFacts.chip.memory": "メモリ不足",
     "deviceFacts.chip.load": "高負荷",
     "deviceFacts.chip.reboot": "再起動待ち",
-    "deviceFacts.chip.many": "デバイスの警告 {count} 件",
-    "deviceFacts.chipHint": "詳細を開いてデバイスの状態を確認します。",
     "deviceFacts.warn.disk": "空き {avail} / {total}（{pct}%）。更新やログで埋まる前に空きを作ってください。",
     "deviceFacts.warn.memory": "利用可能 {avail} / {total}（{pct}%）。",
     "deviceFacts.warn.load": "1 分間のロードアベレージ {load}（CPU {cpus} 個）：CPU 数の 2 倍を超えています。",

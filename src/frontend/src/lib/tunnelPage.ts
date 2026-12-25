@@ -5,6 +5,9 @@
  * tab names land, and what the overview should flag (each with the tab that deals with it). No React.
  */
 import type { TranslationKey } from "../locales/en.ts";
+import type { Tunnel, TunnelHealth } from "../types/tunnel";
+import { warningKinds } from "./deviceFacts.ts";
+import { sshSafeName } from "./tunnelName.ts";
 
 /**
  * 分頁，左側欄的順序。`connect` = 你從自己的電腦連到這台裝置；`connection` = 裝置連到 Telepy（相反方向的另一段路）。
@@ -89,4 +92,74 @@ export function attentionItems(a: AttentionInput): AttentionItem[] {
     if (a.nameOk === false) out.push({ kind: "old_name", tab: "settings", key: "tunnelPage.attn.oldName", tone: "info" });
     if (a.accessRequests) out.push({ kind: "access_requests", tab: "access", key: "tunnelPage.attn.accessRequests", tone: "info", count: a.accessRequests });
     return out;
+}
+
+/** 「需要處理」要看的通道欄位。/ The tunnel fields "needs attention" reads. */
+export type AttentionTunnel = Pick<Tunnel, "host_friendly_name"> & Partial<Pick<Tunnel, "host_key_changed" | "device_claimed" | "left_at" | "endpoint" | "device_install" | "access_requests">>;
+
+/**
+ * 一條通道的「需要處理」：通道頁面的總覽與列表的記號都從這裡來，兩邊不會說出不同的事。
+ * A tunnel's "needs attention": the tunnel page's overview and the list's marker both start here, so the two never disagree.
+ */
+export function tunnelAttention(tunnel: AttentionTunnel, health: TunnelHealth): AttentionItem[] {
+    const extra = tunnel.device_install?.extra?.length ?? 0;
+    return attentionItems({
+        hostKeyChanged: tunnel.host_key_changed,
+        deviceClaimed: tunnel.device_claimed,
+        degraded: health === "degraded",
+        left: health === "offline" && !!tunnel.left_at,
+        deviceWarnings: tunnel.endpoint?.facts?.warnings?.length ?? 0,
+        extraInstall: extra,
+        olderInstall: tunnel.device_install?.older?.length ?? 0,
+        nameOk: sshSafeName(tunnel.host_friendly_name),
+        accessRequests: tunnel.access_requests ?? 0,
+    });
+}
+
+/**
+ * 列表的一列（或卡片）上那個「幾項待處理」記號裡的一行。機器是別人的 / 主機金鑰變了是紅框，被移除 / 降級是狀態本身，
+ * 存取申請在存取那一欄：列上已經說了，這裡不再算一次。
+ * One line of the list row's (or card's) "N to check" marker. A claimed machine / changed host key is the red chip,
+ * removed / degraded is the status itself, access requests sit in the access column: the row already says those.
+ */
+export interface RowNote {
+    kind: AttentionKind;
+    /** 短的說法（記號的提示裡一行一件）。/ The short wording (one per line in the marker's hint). */
+    key: TranslationKey;
+    tab: TunnelTab;
+    tone: "warning" | "info";
+}
+
+/** 每一種都要在這裡決定：`null` = 列上已經用別的方式說了（裝置警告是每一種一行，見下）。/ Every kind is decided here: `null` = the row says it another way (device warnings get a line per kind, below). */
+const ROW_NOTE_KEY: Record<AttentionKind, TranslationKey | null> = {
+    claimed: null,
+    host_key: null,
+    left: null,
+    degraded: null,
+    device_warning: null,
+    extra_install: "deviceInstall.chipExtra",
+    older_install: "deviceInstall.chip",
+    old_name: "tunnelName.old.chip",
+    access_requests: null,
+};
+
+export function rowNotes(tunnel: AttentionTunnel, health: TunnelHealth): RowNote[] {
+    const out: RowNote[] = [];
+    for (const item of tunnelAttention(tunnel, health)) {
+        const tone = item.tone === "info" ? "info" : "warning";
+        if (item.kind === "device_warning") {
+            // 每一種警告一行（磁碟快滿、等著重開機…）。/ One line per warning kind (disk almost full, reboot pending…).
+            for (const kind of warningKinds(tunnel.endpoint)) out.push({ kind: item.kind, key: `deviceFacts.chip.${kind}`, tab: item.tab, tone });
+            continue;
+        }
+        const key = ROW_NOTE_KEY[item.kind];
+        if (key) out.push({ kind: item.kind, key, tab: item.tab, tone });
+    }
+    return out;
+}
+
+/** 點記號去哪：都在同一個分頁就去那裡，不然去總覽（每件事在那裡有自己的按鈕）。/ Where the marker leads: the one tab they share, else the overview. */
+export function rowNotesTarget(notes: RowNote[]): TunnelTab {
+    const tabs = new Set(notes.map((n) => n.tab));
+    return tabs.size === 1 ? notes[0].tab : "overview";
 }

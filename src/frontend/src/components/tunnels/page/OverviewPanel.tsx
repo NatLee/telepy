@@ -21,9 +21,7 @@ import { DeviceOsChip, TransportBadge } from "@/components/tunnels/DevicePlatfor
 import { TunnelPresenceButton } from "@/components/tunnels/TunnelPresence";
 import { TunnelLabels } from "@/components/tunnels/TunnelTags";
 import { useFeatures } from "@/hooks/useFeatures";
-import { attentionItems, type TunnelTab } from "@/lib/tunnelPage";
-import { needsAttention } from "@/lib/deviceInstall";
-import { sshSafeName } from "@/lib/tunnelName";
+import { tunnelAttention, type TunnelTab } from "@/lib/tunnelPage";
 import { getTerminalPageUrl } from "@/lib/tunnelUrls";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/locales/en";
@@ -41,18 +39,7 @@ interface Props {
 export function OverviewPanel({ tunnel, health, online, latency, onTab, onShare }: Props) {
     const { t } = useI18n();
     const { has } = useFeatures();
-    const install = needsAttention(tunnel.device_install);
-    const items = attentionItems({
-        hostKeyChanged: tunnel.host_key_changed,
-        deviceClaimed: tunnel.device_claimed,
-        degraded: health === "degraded",
-        left: health === "offline" && !!tunnel.left_at,
-        deviceWarnings: tunnel.endpoint?.facts?.warnings?.length ?? 0,
-        extraInstall: tunnel.device_install?.extra?.length ?? 0,
-        olderInstall: install.length - (tunnel.device_install?.extra?.length ?? 0),
-        nameOk: sshSafeName(tunnel.host_friendly_name),
-        accessRequests: tunnel.access_requests ?? 0,
-    });
+    const items = tunnelAttention(tunnel, health);
 
     const quick: QuickLink[] = [
         // 從自己的電腦連上來：telepy CLI 或 ~/.ssh/config 的步驟都在那一頁。/ From your own computer: both ways' steps live on that tab.

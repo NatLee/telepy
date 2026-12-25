@@ -18,8 +18,6 @@ export function useTunnelsPage() {
     const tunnelsRef = useRef<Tunnel[]>([]);
     tunnelsRef.current = tunnels;
     const [portsMap, setPortsMap] = useState<Record<string, boolean>>({});
-    // 每個 reverse_port 的「裝置↔伺服器」延遲（毫秒）；量不到的 port 缺席，前端一律視為 null。
-    const [latencyMap, setLatencyMap] = useState<Record<string, number>>({});
     const [loading, setLoading] = useState(true);
 
     // 分享、登入帳號、腳本、SSH 設定、刪除、離開：跟通道頁面共用。/ The dialogs, shared with the tunnel page.
@@ -33,21 +31,20 @@ export function useTunnelsPage() {
     const load = useCallback(async (silent: boolean): Promise<boolean> => {
         try {
             if (!silent) setLoading(true);
-            // 單一「一次到位」端點：一個請求就拿到 tunnels + ports + latency（取代先前 keys/ports/latency
-            // 三個平行請求 = 三次往返、三次重複的 JWT 使用者查詢）。latency 由後端一併帶回，後續仍由
-            // WebSocket UPDATE-TUNNEL-LATENCY 持續更新。/ Single dashboard endpoint replaces the old 3-request fan-out.
+            // 單一「一次到位」端點：一個請求就拿到 tunnels + ports（取代先前幾個平行請求 = 幾次往返、幾次重複的 JWT 使用者查詢）。
+            // 回應裡的 latency 這一頁不用：列表不顯示延遲（在通道頁面），所以也不聽每 5 秒一次的 UPDATE-TUNNEL-LATENCY——
+            // 以前每一則都讓整個列表重畫一次。/ Single dashboard endpoint replaces the old request fan-out. Its `latency`
+            // is not used here: the list shows no latency (the tunnel's page does), so the 5-second UPDATE-TUNNEL-LATENCY
+            // messages are not listened to either — each one used to re-render the whole list.
             const res = await apiFetch("/api/reverse/server/dashboard");
 
             if (res.ok) {
                 const data = await readJson<{
                     tunnels?: Tunnel[];
                     ports?: Record<string, boolean>;
-                    latency?: Record<string, number>;
                 }>(res);
                 setTunnels(Array.isArray(data?.tunnels) ? data!.tunnels : []);
                 setPortsMap(data?.ports && typeof data.ports === "object" ? data.ports : {});
-                // 首屏延遲：有值才套用（後續由 WebSocket 持續更新）。
-                if (data?.latency && typeof data.latency === "object") setLatencyMap(data.latency);
                 return true;
             }
             // 帳號還在「先設定好」的閘門後面（臨時密碼、管理員要求的兩步驟）：閘門會蓋住這一頁，不另外報錯。
@@ -97,13 +94,6 @@ export function useTunnelsPage() {
             if (msg.port !== undefined) {
                 setPortsMap(prev => ({ ...prev, [String(msg.port)]: msg.status === "connected" }));
                 reloadSoon();
-            }
-        },
-        [NOTIFICATION_ACTIONS.UPDATE_TUNNEL_LATENCY]: (msg) => {
-            // payload: { latency: { [port]: rtt_ms } } —— 每 ~5s 一次，含使用者可存取且量得到的 port。
-            const latency = (msg as { latency?: Record<string, number> }).latency;
-            if (latency && typeof latency === "object") {
-                setLatencyMap(prev => ({ ...prev, ...latency }));
             }
         },
         [NOTIFICATION_ACTIONS.UPDATE_TUNNEL_HEALTH]: (msg) => {
@@ -228,7 +218,6 @@ export function useTunnelsPage() {
     return {
         tunnels,
         portsMap,
-        latencyMap,
         loading,
         fetchData,
         togglePin,

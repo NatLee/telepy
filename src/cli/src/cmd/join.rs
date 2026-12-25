@@ -806,7 +806,10 @@ pub(crate) fn rejoin_cmd(mut a: RejoinArgs, open: impl Fn() -> Result<Api>) -> R
     }
     // 之後的訊息裡怎麼寫這一條。/ How later messages write this tunnel.
     let said = match (typed.as_deref(), device.as_ref()) {
-        (Some(raw), _) => raw.to_string(),
+        // 打的字：訊息裡的指令是照著打進 shell 的，要引號才打得進去的（舊名稱裡的空白）就加上引號。/ What was typed: a
+        // command in a message is typed into a shell as shown, so text that needs quotes there (a blank in an older
+        // name) gets them.
+        (Some(raw), _) => choose::shell_word(raw),
         (None, Some(device)) => choose::written_taken(tunnels, device, &takes),
         (None, None) => id.to_string(),
     };
@@ -815,7 +818,8 @@ pub(crate) fn rejoin_cmd(mut a: RejoinArgs, open: impl Fn() -> Result<Api>) -> R
     // typed one as before, what was typed without its surrounding blanks.
     let called = match (typed.as_deref(), device.as_ref()) {
         (None, Some(device)) => name_of(&device.tunnel).to_string(),
-        _ => said.trim().to_string(),
+        (Some(raw), _) => raw.trim().to_string(),
+        (None, None) => said.clone(),
     };
     let label = match device.as_ref() {
         Some(device) => format!("'{}' (#{id})", name_of(&device.tunnel)),
@@ -827,7 +831,7 @@ pub(crate) fn rejoin_cmd(mut a: RejoinArgs, open: impl Fn() -> Result<Api>) -> R
     // first. A line typed in full is as before: `--now` asks nothing, `--here` asks and takes Enter for a yes.
     let picked = pick::came_up();
     if a.here {
-        return join_here::run_here(&api, None, "auto", join_here::Asked { no_sudo: a.out.no_sudo, yes: a.yes, careful: picked }, Some((id, &called, said.trim())));
+        return join_here::run_here(&api, None, "auto", join_here::Asked { no_sudo: a.out.no_sudo, yes: a.yes, careful: picked }, Some((id, &called, &said)));
     }
     if a.now {
         return rejoin_now(&api, id, &said, &label, a.out.json, picked);

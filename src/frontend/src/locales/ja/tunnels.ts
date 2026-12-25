@@ -89,7 +89,6 @@ export const tunnels: Record<keyof typeof source, string> = {
     "tunnels.presenceKind.rustdesk": "ブラウザー内の RustDesk",
     "tunnels.presenceKind.watch": "ターミナル観覧",
 
-    "tunnels.noDescription": "説明なし",
     "tunnels.filterAria": "状態でトンネルを絞り込む",
     "tunnels.filterAll": "すべてのトンネル",
     "tunnels.filterOnline": "オンライン",
@@ -129,7 +128,9 @@ export const tunnels: Record<keyof typeof source, string> = {
     "tunnels.noMatch": "条件に一致するトンネルはありません。",
     "tunnels.clearFilters": "絞り込みを解除",
     "tunnels.thStatus": "状態",
-    "tunnels.thDevice": "デバイス",
+    "tunnels.thAddress": "IP アドレス",
+    "tunnels.notes": "確認が必要 {count} 件",
+    "tunnels.notesHint": "クリックするとトンネルのページで対応できます。",
     "tunnels.thAccess": "アクセス",
 
     "tunnels.q.group": "自分のグループ「prod」内（group:none = グループなし）",

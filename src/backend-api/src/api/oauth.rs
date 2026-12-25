@@ -762,7 +762,7 @@ fn origin_json(state: &AppState, ip: Option<&str>) -> Value {
 /// The CLI starts a code sign-in: `device_code` to poll with and `user_code` for the person. Only device-only clients
 /// (the CLI), and only while the site setting is on. No `verification_uri_complete`: the person types the code (a link
 /// carrying it is too easy to phish with).
-#[utoipa::path(post, path = "/api/oauth/device_authorization", tag = "OAuth", request_body(content = super::schemas::DeviceAuthorizationRequest, content_type = "application/x-www-form-urlencoded", description = "Form-encoded per RFC 8628; a JSON object with the same fields is accepted too"), responses((status = 200, body = super::schemas::DeviceAuthorizationResponse), (status = 400, description = "unauthorized_client (turned off / not a device client) / invalid_scope / invalid_target", body = super::schemas::OAuthErrorBody), (status = 401, description = "invalid_client", body = super::schemas::OAuthErrorBody), (status = 429, description = "slow_down: too many from this address", body = super::schemas::OAuthErrorBody), (status = 503, description = "temporarily_unavailable: settings could not be read; retry", body = super::schemas::OAuthErrorBody)))]
+#[utoipa::path(post, path = "/api/oauth/device_authorization", tag = "OAuth", request_body(content = super::schemas::DeviceAuthorizationRequest, content_type = "application/x-www-form-urlencoded", description = "Form-encoded per RFC 8628; a JSON object with the same fields is accepted too"), responses((status = 200, body = super::schemas::DeviceAuthorizationResponse), (status = 400, description = "unauthorized_client (turned off / not a device client) / invalid_scope (with `scope` when a sign-in with a code can't get that one) / invalid_target", body = super::schemas::OAuthErrorBody), (status = 401, description = "invalid_client", body = super::schemas::OAuthErrorBody), (status = 429, description = "slow_down: too many from this address", body = super::schemas::OAuthErrorBody), (status = 503, description = "temporarily_unavailable: settings could not be read; retry", body = super::schemas::OAuthErrorBody)))]
 async fn device_authorization(State(state): State<AppState>, headers: HeaderMap, meta: crate::client_ip::ClientMeta, body: Bytes) -> Response {
     let params = parse_params(&headers, &body);
     let client_id = params.get("client_id").map(String::as_str).unwrap_or("");
@@ -781,6 +781,15 @@ async fn device_authorization(State(state): State<AppState>, headers: HeaderMap,
         Ok(s) => s,
         Err(bad) => return token_error(StatusCode::BAD_REQUEST, "invalid_scope", &format!("unsupported scope: {bad}")),
     };
+    // 核准時不用再擋：那裡只能從要求的裡面拿掉，不能加。`scope` 是給程式認的。
+    // No second check at approval: it can only take away from what was asked, never add. `scope` is for programs to read.
+    let withheld = oauth::device::WITHHELD_SCOPE;
+    if scopes.iter().any(|s| s == withheld) {
+        let description = format!("A sign-in with a code can't get {withheld}. Sign in with a browser on this computer (telepy login --no-device), or make an API token with {withheld} on the web.");
+        let mut resp = (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid_scope", "error_description": description, "scope": withheld }))).into_response();
+        no_store(&mut resp);
+        return resp;
+    }
     let iss = issuer(&state, &headers);
     let resource = match params.get("resource").map(String::as_str).filter(|r| !r.is_empty()) {
         Some(r) if oauth::resource_is_ours(r) => r.to_string(),

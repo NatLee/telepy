@@ -20,7 +20,6 @@ export const tunnelName: Record<keyof typeof source, string> = {
     "tunnelName.use": "「{name}」にする",
     "tunnelName.taken": "この名前はすでに別のトンネルで使われています（大文字と小文字の違いは同じとみなされます）。",
     "tunnelName.old.chip": "名前の変更が必要",
-    "tunnelName.old.chipHint": "この名前には SSH で使えない文字が含まれています。トンネルは使えますが、名前を変えると SSH でもこの名前を使えます。",
     "tunnelName.old.title": "この名前は SSH のホスト名にできません",
     "tunnelName.old.body": "ルール導入前に作られた名前です。生成される SSH 設定がトンネルの番号を使うので接続はできますが、名前を変えると SSH のコマンドでもこの名前を使えます。",
 };
