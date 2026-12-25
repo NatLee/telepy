@@ -44,6 +44,11 @@ impl ApiError {
     pub fn internal(msg: impl Into<String>) -> Self {
         Self::error(StatusCode::INTERNAL_SERVER_ERROR, msg)
     }
+    /// 只是問問的回答（200）：不是錯誤，但跟錯誤走同一條路出去，路由才會停在那裡、什麼都不做。
+    /// The answer to a request that only asked (200): no error, but it takes the way out an error takes, so the route stops there and does nothing.
+    pub fn told(answer: Value) -> Self {
+        Self::new(StatusCode::OK, answer)
+    }
     /// DRF `NotFound` 預設訊息。
     pub fn drf_not_found() -> Self {
         Self::detail(StatusCode::NOT_FOUND, "Not found.")
@@ -67,9 +72,18 @@ impl ApiError {
     }
 }
 
+/// 掛在回應上：這個請求只是問問，什麼都沒做。/ Hung on a response: the request only asked, and nothing was done.
+#[derive(Clone, Copy)]
+pub struct OnlyAsked;
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.status, axum::Json(self.body)).into_response()
+        let only_asked = self.status.is_success();
+        let mut response = (self.status, axum::Json(self.body)).into_response();
+        if only_asked {
+            response.extensions_mut().insert(OnlyAsked);
+        }
+        response
     }
 }
 

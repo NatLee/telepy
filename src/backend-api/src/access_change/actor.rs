@@ -3,6 +3,7 @@
 use axum::extract::FromRequestParts;
 use axum::http::{request::Parts, HeaderMap};
 
+use super::asked::Asked;
 use crate::auth::api_tokens::SHARE;
 use crate::auth::extractor::{AuthUser, Delegated};
 use crate::auth::mcp::{token_name, Credential, McpPrincipal};
@@ -92,9 +93,12 @@ impl Actor {
     }
 }
 
-/// 會改到存取的路由用它，不用 `AuthUser`：誰在改，和他是從哪裡來的。
-/// What a route that changes access takes instead of `AuthUser`: who is making the change, and by what way in.
-pub struct Acting(pub User, pub Actor);
+/// 會改到存取的路由用它，不用 `AuthUser`：誰在改、他是從哪裡來的，和是不是只問會怎樣。路由沒有用到最後一樣的話編譯器會說，
+/// 所以不會有哪一條把「只是問問」當成真的做了。
+/// What a route that changes access takes instead of `AuthUser`: who is making the change, by what way in, and whether they
+/// only ask what it would do. The compiler tells when a route leaves the last one unused, so none takes a question for the
+/// real thing.
+pub struct Acting(pub User, pub Actor, pub Asked);
 
 impl FromRequestParts<AppState> for Acting {
     type Rejection = ApiError;
@@ -104,7 +108,7 @@ impl FromRequestParts<AppState> for Acting {
         let AuthUser(me) = AuthUser::from_request_parts(parts, state).await?;
         let caller = Delegated::from_request_parts(parts, state).await?;
         let actor = Actor::of(state, &me, &caller, &parts.headers).await?;
-        Ok(Acting(me, actor))
+        Ok(Acting(me, actor, Asked::of(&parts.uri)?))
     }
 }
 

@@ -36,6 +36,13 @@ impl Line {
         self.will.more_than(&self.was)
     }
 
+    /// 從現在起不再是「管理」：他在這條通道建的通道 token 跟著失效。
+    /// No longer ADMIN as of now: the tunnel tokens they made on this tunnel end with it.
+    pub(super) fn loses_admin(&self) -> bool {
+        let admin = Some(Permission::Admin);
+        self.was.now.level == admin && self.will.now.level != admin
+    }
+
     pub fn shift(&self) -> Shift {
         match (self.was.now.is_none(), self.will.now.is_none()) {
             (true, false) => Shift::Gained,

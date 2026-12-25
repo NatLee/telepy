@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use super::notify;
 use super::serialize::username_json;
 use super::AppJson;
-use crate::access_change::{self, Acting, Actor, Ask, Change, Stopped, Unfit};
+use crate::access_change::{self, Acting, Actor, Ask, Asked, Change, Stopped, Unfit};
 use crate::auth::AuthUser;
 use crate::db::{self, tunnels::{Tunnel, Username}};
 use crate::error::{is_unique_violation, ApiError, ApiResult};
@@ -105,14 +105,15 @@ fn duplicate(username: &str) -> ApiError {
     ApiError::validation_list(format!("This tunnel already has a target user named '{username}'."))
 }
 
-#[utoipa::path(patch, path = "/api/reverse/server/usernames/{id}", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Username id")), request_body = super::schemas::UsernamePatch, responses((status = 200, body = super::schemas::Username), (status = 403, description = "Needs owner or ADMIN permission", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn update(State(state): State<AppState>, Acting(user, actor): Acting, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+#[utoipa::path(patch, path = "/api/reverse/server/usernames/{id}", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Username id"), Asked), request_body = super::schemas::UsernamePatch, responses((status = 200, body = super::schemas::Username), (status = 403, description = "Needs owner or ADMIN permission", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "share_changed: what it would change is no longer the list that `seen` stands for; nothing was done", body = super::schemas::AccessChanges)))]
+async fn update(State(state): State<AppState>, Acting(user, actor, asked): Acting, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let u = visible_username(&state, user.id, id).await?;
     let tunnel = db::tunnels::by_id(&state.db, u.reverse_server_id).await?.ok_or_else(ApiError::drf_not_found)?;
     if !permissions::check_access(&state.db, user.id, &tunnel, Permission::Admin).await? {
         return Err(ApiError::detail(StatusCode::FORBIDDEN, "You don't have permission to edit this username."));
     }
     let Some(name) = json_str(&body, "username").map(|s| s.trim().to_string()) else {
+        asked.nothing()?;
         return Ok(Json(username_json(&u, state.config.tz_offset_minutes)));
     };
     // 同新增：改名也不能改成會被寫壞 ssh config 的名稱。/ As on create: a rename can't introduce such a name either.
@@ -120,7 +121,7 @@ async fn update(State(state): State<AppState>, Acting(user, actor): Acting, Path
         return Err(ApiError::field("username", p.message()));
     }
     let rename = Change::RenameAccount { tunnel: tunnel.id, account: id, name: name.clone() };
-    change(&state, actor, &tunnel, rename).await.map_err(|why| match why {
+    change(&state, (actor, asked), &tunnel, rename).await.map_err(|why| match why {
         Stopped::Unfit(Unfit::NameTaken) => duplicate(&name),
         why => why.into(),
     })?;
@@ -133,28 +134,28 @@ async fn update(State(state): State<AppState>, Acting(user, actor): Acting, Path
 /// A login account is renamed or deleted, and what those who may use it hold follows. The owner and ADMIN sharees use every
 /// account, so they have no entry of their own on the list: connections and keys are looked at again for the whole tunnel, and
 /// every open page reads the usable accounts again.
-async fn change(state: &AppState, actor: Actor, tunnel: &Tunnel, change: Change) -> Result<(), Stopped> {
+async fn change(state: &AppState, (actor, asked): (Actor, Asked), tunnel: &Tunnel, change: Change) -> Result<(), Stopped> {
     let told = notify::tunnel_audience(state, tunnel).await?.into_iter().collect();
-    access_change::run(state, Ask { told, ..Ask::new(actor, vec![change]) }).await?;
+    access_change::run(state, Ask { asked, told, ..Ask::new(actor, vec![change]) }).await?;
     state.device_keys.kick(tunnel.id);
     crate::access_recheck::kick(state, Some(tunnel.id), None);
     Ok(notify::tunnel_users(state, tunnel, "TUNNEL-USERNAMES-UPDATED", &format!("Usernames updated for tunnel '{}'", tunnel.host_friendly_name)).await?)
 }
 
 /// PUT 與 PATCH 語意相同（ModelSerializer 只有 username 可寫）。
-#[utoipa::path(put, path = "/api/reverse/server/usernames/{id}", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Username id")), request_body = super::schemas::UsernamePatch, responses((status = 200, body = super::schemas::Username), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
+#[utoipa::path(put, path = "/api/reverse/server/usernames/{id}", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Username id"), Asked), request_body = super::schemas::UsernamePatch, responses((status = 200, body = super::schemas::Username), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "share_changed: what it would change is no longer the list that `seen` stands for; nothing was done", body = super::schemas::AccessChanges)))]
 async fn replace(state: State<AppState>, acting: Acting, id: Path<i64>, body: AppJson<Value>) -> ApiResult<Json<Value>> {
     update(state, acting, id, body).await
 }
 
 /// 刪除（連帶從所有允許清單移除）：只有 owner / ADMIN。
-#[utoipa::path(delete, path = "/api/reverse/server/usernames/{id}", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Username id")), responses((status = 204, description = "Deleted (also removed from every allow-list)"), (status = 403, description = "Needs owner or ADMIN permission", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn destroy(State(state): State<AppState>, Acting(user, actor): Acting, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+#[utoipa::path(delete, path = "/api/reverse/server/usernames/{id}", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Username id"), Asked), responses((status = 204, description = "Deleted (also removed from every allow-list)"), (status = 403, description = "Needs owner or ADMIN permission", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "share_changed: what it would change is no longer the list that `seen` stands for; nothing was done", body = super::schemas::AccessChanges)))]
+async fn destroy(State(state): State<AppState>, Acting(user, actor, asked): Acting, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     let u = visible_username(&state, user.id, id).await?;
     let tunnel = db::tunnels::by_id(&state.db, u.reverse_server_id).await?.ok_or_else(ApiError::drf_not_found)?;
     if !permissions::check_access(&state.db, user.id, &tunnel, Permission::Admin).await? {
         return Err(ApiError::detail(StatusCode::FORBIDDEN, "You don't have permission to delete this username."));
     }
-    change(&state, actor, &tunnel, Change::DeleteAccount { tunnel: tunnel.id, account: id }).await?;
+    change(&state, (actor, asked), &tunnel, Change::DeleteAccount { tunnel: tunnel.id, account: id }).await?;
     Ok(StatusCode::NO_CONTENT)
 }

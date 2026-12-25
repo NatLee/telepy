@@ -307,12 +307,13 @@ struct Why<'a> {
 impl Why<'_> {
     /// 一次好幾個改動時，挑跟這個人最有關的那一個。/ With several changes at once, the one closest to this person.
     fn done(&self, changes: &[Change]) -> Option<String> {
-        let whole_group = |c: &Change| !matches!(c, Change::Members { .. }) && self.group.is_some() && self.group_of(c) == self.group;
-        let close = |c: &&Change| match self.about(c, self.say.l.person) {
-            true if self.group_of(c) == self.group => 4,
+        let (before, after) = (self.say.before, self.say.after);
+        let whole_group = |c: &Change| !matches!(c, Change::Members { .. }) && self.group.is_some() && c.group(before) == self.group;
+        let close = |c: &&Change| match c.about(before, after, self.say.l.person) {
+            true if c.group(before) == self.group => 4,
             _ if whole_group(c) => 3,
             true => 2,
-            false => u8::from(self.makers.iter().any(|(m, _)| self.about(c, *m))),
+            false => u8::from(self.makers.iter().any(|(m, _)| c.about(before, after, *m))),
         };
         let change = changes.iter().rev().max_by_key(close)?;
         let did = self.did(change);
@@ -322,17 +323,9 @@ impl Why<'_> {
         Some(then.map_or(did.what.clone(), |then| format!("{}; {then}", did.what)))
     }
 
-    /// 這個改動動到的就是這個人。/ Whether the change is about this very person.
-    fn about(&self, change: &Change, person: i64) -> bool {
-        match change {
-            Change::Share { person: p, .. } | Change::Edit { person: p, .. } | Change::End { person: p, .. } | Change::Grant { person: p, .. } | Change::Active { person: p, .. } => *p == person,
-            _ => self.moved(change, person).is_some(),
-        }
-    }
-
     fn did(&self, change: &Change) -> Did {
         let by = actor(self.say.by);
-        let group = || self.group_of(change).map(|g| self.the_group(g)).unwrap_or_default();
+        let group = || change.group(self.say.before).map(|g| self.the_group(g)).unwrap_or_default();
         let account = |tunnel: &i64, id: &i64| self.say.before.tunnels.get(tunnel).and_then(|t| t.accounts.get(id)).map(|a| a.name.clone()).unwrap_or_default();
         let whole = |what: String| Did { what, whole: true };
         let part = |what: String| Did { what, whole: false };
@@ -364,7 +357,7 @@ impl Why<'_> {
     /// 進出群組的是這個人，或建群組的人。/ Who joined or left the group: this person, or whoever made the group.
     fn members(&self, change: &Change, by: &str, group: &str) -> Did {
         let me = self.say.l.person;
-        let moved = [me].into_iter().chain(self.makers.iter().map(|(m, _)| *m)).find_map(|p| Some((p, self.moved(change, p)?)));
+        let moved = [me].into_iter().chain(self.makers.iter().map(|(m, _)| *m)).find_map(|p| Some((p, change.moved(self.say.before, self.say.after, p)?)));
         let Some((person, joined)) = moved else { return Did { what: format!("{by} changed who is in {group}"), whole: false } };
         let who = |they: &str| if person == me { they.to_string() } else { format!("{},", self.who(person)) };
         let what = match joined {
@@ -398,22 +391,6 @@ impl Why<'_> {
         match (managed, self.say.after.manages(self.say.l.tunnel, maker)) {
             (false, true) => Some(format!("{}, manages it now", self.who(maker))),
             (true, false) => Some(format!("{}, no longer manages it", self.who(maker))),
-            _ => None,
-        }
-    }
-
-    /// 這個改動把人放進群組（true）或拿出來（false）；沒動到就是 None。/ Whether the change put them in the group (true) or took them out (false); None = neither.
-    fn moved(&self, change: &Change, person: i64) -> Option<bool> {
-        let Change::Members { group, .. } = change else { return None };
-        let has = |w: &World| w.groups.get(group).is_some_and(|g| g.members.contains(&person));
-        let (was, is) = (has(self.say.before), has(self.say.after));
-        (was != is).then_some(is)
-    }
-
-    fn group_of(&self, change: &Change) -> Option<i64> {
-        match change {
-            Change::GroupShare { group, .. } | Change::Members { group, .. } | Change::DeleteGroup { group } => Some(*group),
-            Change::EditGroupShare { share, .. } | Change::EndGroupShare { share } => self.say.before.shares.get(share).map(|s| s.group),
             _ => None,
         }
     }

@@ -24,7 +24,7 @@ use serde_json::{json, Map, Value};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::AppJson;
-use crate::access_change::{self, words, Acting, Ask, Change, MemberEdit};
+use crate::access_change::{self, words, Acting, Ask, Asked, Change, MemberEdit};
 use crate::auth::AuthUser;
 use crate::db::{self, users::User};
 use crate::error::{ApiError, ApiResult};
@@ -355,8 +355,9 @@ async fn note(state: &AppState, text: String) {
 }
 
 #[utoipa::path(post, path = "/api/access/share-groups", tag = "Access", security(("bearer" = [])), request_body = super::schemas::ShareGroupWrite, responses((status = 201, description = "The whole policy, plus `created_id`", body = super::schemas::AccessPolicy), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody)))]
-async fn create_share_group(State(state): State<AppState>, Acting(me, actor): Acting, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
+async fn create_share_group(State(state): State<AppState>, Acting(me, actor, asked): Acting, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
     admin(&me)?;
+    asked.not_here()?;
     let name = parse_name(&body)?.ok_or_else(|| ApiError::field("name", "This field is required."))?;
     let description = parse_description(&body)?.unwrap_or_default();
     let members = parse_members(&state, &body).await?.unwrap_or_default();
@@ -374,8 +375,8 @@ async fn create_share_group(State(state): State<AppState>, Acting(me, actor): Ac
     Ok((StatusCode::CREATED, Json(out)))
 }
 
-#[utoipa::path(patch, path = "/api/access/share-groups/{id}", tag = "Access", security(("bearer" = [])), params(("id" = i64, Path, description = "Group id")), request_body = super::schemas::ShareGroupWrite, responses((status = 200, body = super::schemas::AccessPolicy), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn update_share_group(State(state): State<AppState>, Acting(me, actor): Acting, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+#[utoipa::path(patch, path = "/api/access/share-groups/{id}", tag = "Access", security(("bearer" = [])), params(("id" = i64, Path, description = "Group id"), Asked), request_body = super::schemas::ShareGroupWrite, responses((status = 200, body = super::schemas::AccessPolicy), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "share_changed: what it would change is no longer the list that `seen` stands for; nothing was done", body = super::schemas::AccessChanges)))]
+async fn update_share_group(State(state): State<AppState>, Acting(me, actor, asked): Acting, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     admin(&me)?;
     let group = share_group_or_404(&state, id).await?;
     let name = parse_name(&body)?;
@@ -389,7 +390,9 @@ async fn update_share_group(State(state): State<AppState>, Acting(me, actor): Ac
     // 先改成員：規矩不讓改的話，這個請求就什麼都沒動到。/ Members first: when the rules say no, nothing of the request was done.
     if let Some(m) = members {
         let edit = MemberEdit::Exactly(m.into_iter().collect());
-        access_change::run(&state, Ask::new(actor.clone(), vec![Change::Members { group: id, edit }])).await?;
+        access_change::run(&state, Ask { asked, ..Ask::new(actor.clone(), vec![Change::Members { group: id, edit }]) }).await?;
+    } else {
+        asked.nothing()?;
     }
     db::features::update_share_group(&state.db, id, name.as_deref(), description.as_deref()).await?;
     let mut changes: Vec<String> = Vec::new();
@@ -425,11 +428,11 @@ pub fn previewed(group: i64, members: Option<Vec<i64>>, body: &Value) -> ApiResu
     }
 }
 
-#[utoipa::path(delete, path = "/api/access/share-groups/{id}", tag = "Access", security(("bearer" = [])), params(("id" = i64, Path, description = "Group id")), responses((status = 200, body = super::schemas::AccessPolicy), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn delete_share_group(State(state): State<AppState>, Acting(me, actor): Acting, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+#[utoipa::path(delete, path = "/api/access/share-groups/{id}", tag = "Access", security(("bearer" = [])), params(("id" = i64, Path, description = "Group id"), Asked), responses((status = 200, body = super::schemas::AccessPolicy), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "share_changed: what it would change is no longer the list that `seen` stands for; nothing was done", body = super::schemas::AccessChanges)))]
+async fn delete_share_group(State(state): State<AppState>, Acting(me, actor, asked): Acting, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     admin(&me)?;
     share_group_or_404(&state, id).await?;
-    access_change::run(&state, Ask::new(actor, vec![Change::DeleteGroup { group: id }])).await?;
+    access_change::run(&state, Ask { asked, ..Ask::new(actor, vec![Change::DeleteGroup { group: id }]) }).await?;
     // 單一登入規則、紀錄與 SCIM 對應指向它的一起走。/ Sign-in rules, grant records and the SCIM mapping pointing at it go too.
     db::oidc::forget_user_group(&state.db, id).await?;
     db::scim::forget_group(&state.db, id).await?;
@@ -458,13 +461,13 @@ async fn role_members(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
 }
 
 /// 管理員維護群組成員的增減；通道分享立刻跟著走。/ Add / remove admin-kept group members as a delta; group shares follow at once.
-#[utoipa::path(post, path = "/api/access/share-groups/{id}/members", tag = "Access", security(("bearer" = [])), params(("id" = i64, Path, description = "Group id")), request_body = super::schemas::MembersDelta, responses((status = 200, body = super::schemas::AccessPolicy), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn share_group_members(State(state): State<AppState>, Acting(me, actor): Acting, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+#[utoipa::path(post, path = "/api/access/share-groups/{id}/members", tag = "Access", security(("bearer" = [])), params(("id" = i64, Path, description = "Group id"), Asked), request_body = super::schemas::MembersDelta, responses((status = 200, body = super::schemas::AccessPolicy), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "share_changed: what it would change is no longer the list that `seen` stands for; nothing was done", body = super::schemas::AccessChanges)))]
+async fn share_group_members(State(state): State<AppState>, Acting(me, actor, asked): Acting, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     admin(&me)?;
     share_group_or_404(&state, id).await?;
     let (add, remove) = parse_delta(&state, &body, false).await?;
     let edit = MemberEdit::Delta { add: add.into_iter().collect(), remove: remove.into_iter().collect() };
-    access_change::run(&state, Ask::new(actor, vec![Change::Members { group: id, edit }])).await?;
+    access_change::run(&state, Ask { asked, ..Ask::new(actor, vec![Change::Members { group: id, edit }]) }).await?;
     Ok(Json(policy_json(&state).await?))
 }
 

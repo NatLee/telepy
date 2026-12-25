@@ -195,6 +195,16 @@ impl Inbox {
     }
 }
 
+/// 同一個請求，但只問會怎樣。/ The same request, only asking what it would do.
+pub(crate) fn asking(call: &Call) -> Call {
+    with(call, "dry_run=true")
+}
+
+/// 同一個請求，網址後面多加一樣。/ The same request with one more thing after its address.
+pub(crate) fn with((method, path, body): &Call, query: &str) -> Call {
+    (method.clone(), format!("{path}{}{query}", if path.contains('?') { "&" } else { "?" }), body.clone())
+}
+
 /// 核可（approve）或拒絕（deny）一個申請。/ Approves or denies a request.
 pub(crate) fn decide(request: i64, answer: &str) -> Call {
     (Method::POST, format!("/api/reverse/access-requests/{request}/{answer}"), json!({}))
@@ -1071,8 +1081,14 @@ async fn a_group_preview_says_who_ends_up_with_more() {
     assert_eq!(now, [Some("view".into()), None, Some("admin".into()), Some("admin".into())]);
 }
 
+/// 「誰能用哪條通道」和「誰在哪個群組」都寫在這些資料表裡。/ Who may use which tunnel, and who is in which group, is written in these tables.
+pub(crate) const WHO_HAS_WHAT: [&str; 10] = [
+    "auth_user", "telepy_registration", "telepy_user_group", "telepy_user_group_member", "telepy_group_share", "telepy_group_share_username", "tunnels_tunnelsharing",
+    "tunnels_tunnelsharingallowedusername", "authorized_keys_reverseserverusernames", "telepy_access_request",
+];
+
 /// 這些資料表現在的每一格。/ Every cell of these tables as they are now.
-async fn cells(db: &db::Db, tables: &[&str]) -> Vec<String> {
+pub(crate) async fn cells(db: &db::Db, tables: &[&str]) -> Vec<String> {
     let mut all = Vec::new();
     for table in tables {
         let columns: String = sqlx::query_scalar("SELECT group_concat(quote(name)) FROM pragma_table_info(?)").bind(table).fetch_one(&db.read).await.unwrap();
@@ -1133,21 +1149,23 @@ async fn every_route_that_gives_access_is_covered() {
         (&admin, (Method::POST, format!("/api/user/registrations/{frank}/approve"), json!({ "groups": [ops] })), accounts),
     ]);
 
-    let tables = [
-        "auth_user", "telepy_registration", "telepy_user_group", "telepy_user_group_member", "telepy_group_share", "telepy_group_share_username", "tunnels_tunnelsharing",
-        "tunnels_tunnelsharingallowedusername", "authorized_keys_reverseserverusernames", "telepy_access_request",
-    ];
     // 紀錄頁只多了「這個 token 呼叫了什麼」，其他一行都沒有。/ The log says what the token called, and nothing else.
     let told = async || sqlx::query_scalar::<_, String>("SELECT message FROM telepy_gateway_event WHERE event <> 'token_call' ORDER BY id").fetch_all(&state.db.read).await.unwrap();
     for (who, call, (api, cli)) in routes {
         let (secret, sign_in) = if who.id == admin.id { &admins } else { &alices };
-        let before = (cells(&state.db, &tables).await, told().await);
+        let before = (cells(&state.db, &WHO_HAS_WHAT).await, told().await);
         for (token, code) in [(&who.token, "step_up_required"), (secret, api), (sign_in, cli)] {
             // 就算帶著網頁剛確認過的憑證，token 也不算。/ A confirmation made on the web counts for nothing on a token.
             let r = s.send(token, (code != "step_up_required").then_some(who), call.clone()).await;
             assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some(code)), "{call:?}: {}", r.text);
         }
-        assert_eq!((cells(&state.db, &tables).await, told().await), before, "{call:?}: refused three times, so nothing changed");
+        // 先問的話說得出會怎樣、還差什麼，也沒有動到東西。會順便做別的事的那兩條不能只問。
+        // Asked first, it says what would happen and what is missing, and touches nothing. The two that do other things as well can't only be asked.
+        let r = s.send(&who.token, None, asking(&call)).await;
+        let reached = r.json["changes"].as_array().is_some_and(|c| !c.is_empty());
+        let want = if api == "cli_sign_in_required" { (StatusCode::BAD_REQUEST, Some("no_dry_run"), None, false) } else { (StatusCode::OK, None, Some("step_up_required"), true) };
+        assert_eq!((r.status, r.json["code"].as_str(), r.json["refused"]["code"].as_str(), reached), want, "{call:?}: {}", r.text);
+        assert_eq!((cells(&state.db, &WHO_HAS_WHAT).await, told().await), before, "{call:?}: refused three times and asked once, so nothing changed");
         let lines = async || s.log(&["share", "access_request"]).await.len();
         let logged = lines().await;
         let r = s.send(&who.token, Some(who), call.clone()).await;

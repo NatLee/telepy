@@ -83,9 +83,10 @@ async fn list(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: 
     (status = 404, body = super::schemas::ErrorBody),
     (status = 409, description = "code = not_pending: already approved or declined", body = Object),
 ))]
-async fn approve(State(state): State<AppState>, Acting(me, actor): Acting, delegated: Delegated, Path(id): Path<i64>, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+async fn approve(State(state): State<AppState>, Acting(me, actor, asked): Acting, delegated: Delegated, Path(id): Path<i64>, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let caller = admin_cli::guard(&state, &delegated).await?;
     admin_only(&me)?;
+    asked.not_here()?;
     let body = body_object(&body);
     // 已經核准過（申請列沒了，帳號還在）也是「不在等了」。/ Already approved (the row is gone, the account isn't): not waiting.
     let Some(r) = db::registrations::get(&state.db, id).await? else {

@@ -1,5 +1,6 @@
 //! 委派 token 的呼叫紀錄（`telepy_api_call`）：個人 API token / 通道 token / OAuth app 的 token 在 REST 上的每一個請求（讀取也算），
-//! 以及 API token 的每一個 MCP tool call（OAuth app 的 MCP 已經在 AI 稽核裡，不重複記）。存路由樣板，不存 query string。
+//! 以及 API token 的每一個 MCP tool call（OAuth app 的 MCP 已經在 AI 稽核裡，不重複記）。存路由樣板，不存 query string；只有
+//! 「只是問問」的會在後面多寫 `?dry_run=true`，跟真的做了的分得開。
 //! 不接雜湊鏈：寫入量大（每個讀取一列，批次寫）、而且使用者刪除時要刪掉他的列，鏈只能從頭剪。寫入動作另外有
 //! `token_call` gateway 事件（在鏈上）。
 //! **每一個請求一列、各有自己的時間，從不合併**（稽核要逐筆）。量大的時候靠三件事：
@@ -11,7 +12,8 @@
 //!   次數、錯誤數、總耗時與最長耗時。摘要（24 小時 / 7 天）與圖表讀它，所以明細被修剪後數字仍然是對的。
 //!
 //! The call log of delegated tokens: every REST request made with a personal API token, a tunnel token or an OAuth app
-//! token (reads included) and every MCP tool call made with an API token. Route templates only, never query strings.
+//! token (reads included) and every MCP tool call made with an API token. Route templates only, never query strings,
+//! except that one that only asked gets `?dry_run=true` after it, to tell it from the real thing.
 //! Not hash-chained: it is high-volume and a deleted user's rows must go; writes also get a chained `token_call`
 //! gateway event. **One row per request with its own time, never merged** (the audit needs each one). Volume is handled
 //! by: a row cap **per credential** (`Caps::per_credential`, `trim_credential`), so a tunnel token polling every second

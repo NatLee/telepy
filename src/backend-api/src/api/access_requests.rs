@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::AppJson;
-use crate::access_change::{self, words, Acting, Ask, Change, Stopped, Unfit};
+use crate::access_change::{self, words, Acting, Ask, Asked, Change, Stopped, Unfit};
 use crate::auth::extractor::Delegated;
 use crate::auth::AuthUser;
 use crate::db::{self, access_requests::AccessRequest, tunnels::Tunnel};
@@ -42,7 +42,7 @@ fn coded(status: StatusCode, code: &str, msg: impl Into<String>) -> ApiError {
 }
 
 /// [`validate`] 通過時真的要給的：(帳號 id, 權限)。/ What [`validate`] lets through: (account ids, permission).
-pub type Asked = (Vec<i64>, Option<Permission>);
+pub type ToGive = (Vec<i64>, Option<Permission>);
 /// [`validate`] 拒絕的原因：(code, 訊息)。/ Why [`validate`] refused: (code, message).
 pub type Refused = (&'static str, String);
 
@@ -57,7 +57,7 @@ pub fn validate(
     tunnel_account_ids: &[i64],
     allowed_ids: &[i64],
     duration_secs: i64,
-) -> Result<Asked, Refused> {
+) -> Result<ToGive, Refused> {
     if !(MIN_SECS..=MAX_SECS).contains(&duration_secs) {
         return Err(("bad_duration", "Ask for between 15 minutes and 7 days.".into()));
     }
@@ -258,8 +258,8 @@ async fn decidable(state: &AppState, me: i64, caller: &Delegated, rid: i64) -> A
 }
 
 /// 核准：帳號與權限暫時給到 now + 時長（可改時長）。/ Approve: accounts and permission until now + duration (which may be changed).
-#[utoipa::path(post, path = "/api/reverse/access-requests/{rid}/approve", tag = "Tunnel Sharing", security(("bearer" = [])), params(("rid" = i64, Path, description = "Request id")), request_body = super::schemas::AccessRequestDecision, responses((status = 200, body = super::schemas::AccessRequestItem), (status = 400, body = super::schemas::ErrorBody), (status = 403, description = "not_manager / own_request / step_up_required", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "already_decided / share_gone", body = super::schemas::ErrorBody)))]
-async fn approve(State(state): State<AppState>, Acting(me, actor): Acting, caller: Delegated, Path(rid): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+#[utoipa::path(post, path = "/api/reverse/access-requests/{rid}/approve", tag = "Tunnel Sharing", security(("bearer" = [])), params(("rid" = i64, Path, description = "Request id"), Asked), request_body = super::schemas::AccessRequestDecision, responses((status = 200, body = super::schemas::AccessRequestItem), (status = 400, body = super::schemas::ErrorBody), (status = 403, description = "not_manager / own_request / step_up_required", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "share_changed (with `seen`: the list is no longer that one, and nothing was done; the body is `AccessChanges`), or: already_decided / share_gone", body = super::schemas::ErrorBody)))]
+async fn approve(State(state): State<AppState>, Acting(me, actor, asked): Acting, caller: Delegated, Path(rid): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let (r, t) = decidable(&state, me.id, &caller, rid).await?;
     let duration = match body.get("duration_secs") {
         None | Some(Value::Null) => r.duration_secs,
@@ -268,10 +268,13 @@ async fn approve(State(state): State<AppState>, Acting(me, actor): Acting, calle
     let until = db_time(Utc::now().plus(crate::util::span::seconds(duration)));
     let level = r.permission.as_deref().and_then(Permission::parse);
     let grant = Change::Grant { request: r.id, tunnel: t.id, person: r.requester_id, by: me.id, level, accounts: r.usernames().into_iter().collect(), until: until.clone() };
-    match access_change::run(&state, Ask { told: [r.requester_id].into(), ..Ask::new(actor, vec![grant]) }).await {
+    let only_asked = asked.only();
+    match access_change::run(&state, Ask { asked, told: [r.requester_id].into(), ..Ask::new(actor, vec![grant]) }).await {
         // 等的時候分享沒了。/ The share went away while the request waited.
         Err(Stopped::Unfit(Unfit::NoShare)) => {
-            db::access_requests::decide(&state.db, r.id, "cancelled", None, None).await?;
+            if !only_asked {
+                db::access_requests::decide(&state.db, r.id, "cancelled", None, None).await?;
+            }
             return Err(coded(StatusCode::CONFLICT, "share_gone", "The tunnel is no longer shared with this person."));
         }
         done => done?,
@@ -300,7 +303,8 @@ async fn approve(State(state): State<AppState>, Acting(me, actor): Acting, calle
 
 /// 拒絕。/ Deny.
 #[utoipa::path(post, path = "/api/reverse/access-requests/{rid}/deny", tag = "Tunnel Sharing", security(("bearer" = [])), params(("rid" = i64, Path, description = "Request id")), responses((status = 200, body = super::schemas::AccessRequestItem), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, body = super::schemas::ErrorBody)))]
-async fn deny(State(state): State<AppState>, Acting(me, actor): Acting, caller: Delegated, Path(rid): Path<i64>) -> ApiResult<Json<Value>> {
+async fn deny(State(state): State<AppState>, Acting(me, actor, asked): Acting, caller: Delegated, Path(rid): Path<i64>) -> ApiResult<Json<Value>> {
+    asked.not_here()?;
     let (r, t) = decidable(&state, me.id, &caller, rid).await?;
     if !db::access_requests::decide(&state.db, r.id, "denied", Some(me.id), None).await? {
         return Err(coded(StatusCode::CONFLICT, "already_decided", "Someone else decided this request first."));

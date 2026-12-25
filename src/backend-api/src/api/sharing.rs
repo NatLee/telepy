@@ -11,7 +11,7 @@ use axum::Json;
 use serde_json::{json, Value};
 
 use super::AppJson;
-use crate::access_change::{self, words::Still, Acting, Actor, Ask, Change, Done};
+use crate::access_change::{self, words::Still, Acting, Actor, Ask, Asked, Change, Done};
 use crate::auth::AuthUser;
 use crate::db::{self, access_world::Scope, tunnels::Tunnel};
 use crate::error::{ApiError, ApiResult};
@@ -171,9 +171,9 @@ struct Edits {
     keep_tokens: Vec<i64>,
 }
 
-async fn edit_share(state: &AppState, actor: Actor, (tunnel, person): (i64, i64), edits: Edits) -> ApiResult<Done> {
+async fn edit_share(state: &AppState, (actor, asked): (Actor, Asked), (tunnel, person): (i64, i64), edits: Edits) -> ApiResult<Done> {
     let change = Change::Edit { tunnel, person, level: edits.level, accounts: edits.accounts, expires_at: edits.expires_at };
-    Ok(access_change::run(state, Ask { keep_tokens: edits.keep_tokens, told: [person].into(), ..Ask::new(actor, vec![change]) }).await?)
+    Ok(access_change::run(state, Ask { asked, keep_tokens: edits.keep_tokens, told: [person].into(), ..Ask::new(actor, vec![change]) }).await?)
 }
 
 /// 請求裡說要留下的通道 token。/ The tunnel tokens a request says to keep.
@@ -186,8 +186,8 @@ async fn tunnel_or_404(state: &AppState, id: i64) -> ApiResult<Tunnel> {
 }
 
 /// `ShareTunnelView` + `TunnelPermissionService.share_tunnel`
-#[utoipa::path(post, path = "/tunnels/share/{id}", tag = "Tunnel Sharing", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), request_body = super::schemas::ShareRequest, responses((status = 201, body = super::schemas::Message), (status = 400, body = super::schemas::ErrorBody), (status = 403, description = "Needs ADMIN / owner, or a confirmation (step_up_required / step_up_refused)", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn share(State(state): State<AppState>, Acting(me, actor): Acting, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
+#[utoipa::path(post, path = "/tunnels/share/{id}", tag = "Tunnel Sharing", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), Asked), request_body = super::schemas::ShareRequest, responses((status = 201, body = super::schemas::Message), (status = 400, body = super::schemas::ErrorBody), (status = 403, description = "Needs ADMIN / owner, or a confirmation (step_up_required / step_up_refused)", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "share_changed: what it would change is no longer the list that `seen` stands for; nothing was done", body = super::schemas::AccessChanges)))]
+async fn share(State(state): State<AppState>, Acting(me, actor, asked): Acting, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
     let t = tunnel_or_404(&state, id).await?;
     if !permissions::check_share_access(&state.db, me.id, &t).await? {
         return Err(ApiError::forbidden("You do not have permission to share this tunnel"));
@@ -210,7 +210,7 @@ async fn share(State(state): State<AppState>, Acting(me, actor): Acting, Path(id
     let expires = requested_expiry(&body)?.flatten();
     let accounts = account_ids(body.get("allowed_target_username_ids"));
     let change = Change::Share { tunnel: t.id, person: target.id, by: me.id, level: perm, accounts, expires_at: expires.clone() };
-    let done = access_change::run(&state, Ask { told: [target.id].into(), ..Ask::new(actor, vec![change]) }).await?;
+    let done = access_change::run(&state, Ask { asked, told: [target.id].into(), ..Ask::new(actor, vec![change]) }).await?;
     // 本來經由群組拿到的：從此照這裡的設定，群組不再碰。/ They had it through a group: from now on these settings apply and groups leave them alone.
     if done.before.rows.contains_key(&(t.id, target.id)) {
         state.hub.notify_users([me.id, target.id], &json!({ "action": "TUNNEL-PERMISSION-UPDATED", "tunnel_id": t.id }));
@@ -270,8 +270,8 @@ impl EndShare {
 }
 
 /// `UnshareTunnelView` + `unshare_tunnel`：被分享者可自行「離開」。
-#[utoipa::path(delete, path = "/tunnels/unshare/{id}/{uid}", tag = "Tunnel Sharing", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("uid" = i64, Path, description = "User id; your own id leaves the share"), EndShare), responses((status = 200, body = super::schemas::Unshared), (status = 400, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "Without the share a group would give them more: back_to_group (say `back_to_group=true` to do it anyway) or, when it is your own, leave_gives_more", body = super::schemas::ErrorBody)))]
-async fn unshare(State(state): State<AppState>, Acting(me, actor): Acting, Path((id, uid)): Path<(i64, i64)>, Query(q): Query<EndShare>) -> ApiResult<Json<Value>> {
+#[utoipa::path(delete, path = "/tunnels/unshare/{id}/{uid}", tag = "Tunnel Sharing", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("uid" = i64, Path, description = "User id; your own id leaves the share"), EndShare, Asked), responses((status = 200, body = super::schemas::Unshared), (status = 400, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "share_changed (with `seen`: the list is no longer that one, and nothing was done; the body is `AccessChanges`), or: Without the share a group would give them more: back_to_group (say `back_to_group=true` to do it anyway) or, when it is your own, leave_gives_more", body = super::schemas::ErrorBody)))]
+async fn unshare(State(state): State<AppState>, Acting(me, actor, asked): Acting, Path((id, uid)): Path<(i64, i64)>, Query(q): Query<EndShare>) -> ApiResult<Json<Value>> {
     let t = db::tunnels::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("Tunnel not found or access denied"))?;
     let is_self = me.id == uid;
     if !is_self && !permissions::check_share_access(&state.db, me.id, &t).await? {
@@ -280,7 +280,7 @@ async fn unshare(State(state): State<AppState>, Acting(me, actor): Acting, Path(
     own_share(&state, &t, uid, "Sharing not found", is_self).await?;
     // 自己離開的，建的通道 token 全部跟著撤銷。/ Someone who leaves keeps none of the tunnel tokens they made.
     let keep_tokens = if is_self { vec![] } else { q.tokens() };
-    let ask = Ask { back_to_group: q.back_to_group, keep_tokens, told: [uid].into(), ..Ask::new(actor, vec![Change::End { tunnel: t.id, person: uid }]) };
+    let ask = Ask { asked, back_to_group: q.back_to_group, keep_tokens, told: [uid].into(), ..Ask::new(actor, vec![Change::End { tunnel: t.id, person: uid }]) };
     let done = access_change::run(&state, ask).await?;
     let reason = if is_self { EndReason::Left } else { EndReason::Revoked { by: &me.username } };
     tell_ended(&state, &t, (uid, &done.before.name(uid)), Some(me.id), &reason, Still::of(&done.after, t.id, uid));
@@ -291,8 +291,8 @@ async fn unshare(State(state): State<AppState>, Acting(me, actor): Acting, Path(
 }
 
 /// `UpdateSharingPermissionView` + `update_sharing_permission`
-#[utoipa::path(patch, path = "/tunnels/update-permission/{id}/{uid}", tag = "Tunnel Sharing", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("uid" = i64, Path, description = "User id")), request_body = super::schemas::PermissionUpdateRequest, responses((status = 200, body = super::schemas::PermissionUpdated), (status = 400, body = super::schemas::ErrorBody), (status = 403, description = "step_up_required / step_up_refused: a higher level needs a confirmation", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn update_permission(State(state): State<AppState>, Acting(me, actor): Acting, Path((id, uid)): Path<(i64, i64)>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+#[utoipa::path(patch, path = "/tunnels/update-permission/{id}/{uid}", tag = "Tunnel Sharing", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("uid" = i64, Path, description = "User id"), Asked), request_body = super::schemas::PermissionUpdateRequest, responses((status = 200, body = super::schemas::PermissionUpdated), (status = 400, body = super::schemas::ErrorBody), (status = 403, description = "step_up_required / step_up_refused: a higher level needs a confirmation", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "share_changed: what it would change is no longer the list that `seen` stands for; nothing was done", body = super::schemas::AccessChanges)))]
+async fn update_permission(State(state): State<AppState>, Acting(me, actor, asked): Acting, Path((id, uid)): Path<(i64, i64)>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let raw = json_str(&body, "permission_type").filter(|s| !s.is_empty()).ok_or_else(|| ApiError::bad_request("permission_type is required"))?;
     let perm = Permission::parse(&raw).ok_or_else(|| invalid_permission(&raw))?;
     let t = db::tunnels::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("Tunnel not found or access denied"))?;
@@ -300,7 +300,7 @@ async fn update_permission(State(state): State<AppState>, Acting(me, actor): Act
         return Err(ApiError::bad_request("You do not have permission to manage sharing for this tunnel"));
     }
     own_share(&state, &t, uid, "Sharing not found", false).await?;
-    let done = edit_share(&state, actor, (t.id, uid), Edits { level: Some(perm), keep_tokens: kept_tokens(&body), ..Edits::default() }).await?;
+    let done = edit_share(&state, (actor, asked), (t.id, uid), Edits { level: Some(perm), keep_tokens: kept_tokens(&body), ..Edits::default() }).await?;
     let old = done.before.rows.get(&(t.id, uid)).map(|row| row.level_now().as_str());
     let target_name = done.before.name(uid);
     let display = perm.display();
@@ -333,8 +333,8 @@ async fn update_permission(State(state): State<AppState>, Acting(me, actor): Act
 }
 
 /// 一次改完一個人的分享：權限、帳號、期限，只改有給的。/ Change someone's share in one go: level, accounts and end; what is left out stays.
-#[utoipa::path(patch, path = "/tunnels/share/{id}/{uid}", tag = "Tunnel Sharing", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("uid" = i64, Path, description = "User id")), request_body = super::schemas::ShareEdit, responses((status = 200, body = super::schemas::ShareEdited), (status = 400, description = "Nothing to change, a wrong value, or via_group: a group gives them this access", body = super::schemas::ErrorBody), (status = 403, description = "Needs ADMIN / owner, or a confirmation (step_up_required / step_up_refused)", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn update_share(State(state): State<AppState>, Acting(me, actor): Acting, Path((id, uid)): Path<(i64, i64)>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+#[utoipa::path(patch, path = "/tunnels/share/{id}/{uid}", tag = "Tunnel Sharing", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("uid" = i64, Path, description = "User id"), Asked), request_body = super::schemas::ShareEdit, responses((status = 200, body = super::schemas::ShareEdited), (status = 400, description = "Nothing to change, a wrong value, or via_group: a group gives them this access", body = super::schemas::ErrorBody), (status = 403, description = "Needs ADMIN / owner, or a confirmation (step_up_required / step_up_refused)", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "share_changed: what it would change is no longer the list that `seen` stands for; nothing was done", body = super::schemas::AccessChanges)))]
+async fn update_share(State(state): State<AppState>, Acting(me, actor, asked): Acting, Path((id, uid)): Path<(i64, i64)>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let t = tunnel_or_404(&state, id).await?;
     if !permissions::check_share_access(&state.db, me.id, &t).await? {
         return Err(ApiError::forbidden("You do not have permission to manage sharing for this tunnel"));
@@ -344,7 +344,7 @@ async fn update_share(State(state): State<AppState>, Acting(me, actor): Acting, 
     if edits.level.is_none() && edits.accounts.is_none() && edits.expires_at.is_none() {
         return Err(ApiError::bad_request("Nothing to change."));
     }
-    let done = edit_share(&state, actor, (t.id, uid), edits).await?;
+    let done = edit_share(&state, (actor, asked), (t.id, uid), edits).await?;
     let (what, name) = (done.settings(t.id, uid), &t.host_friendly_name);
     let changed = |details: String| json!({ "action": "TUNNEL-PERMISSION-UPDATED", "details": details, "tunnel_id": t.id, "updated_by": me.username });
     if !what.is_empty() && uid != me.id {
@@ -427,8 +427,8 @@ async fn available_users(State(state): State<AppState>, AuthUser(me): AuthUser, 
 }
 
 /// `UpdateAllowedUsernamesView`：整組取代。
-#[utoipa::path(patch, path = "/tunnels/share/{id}/{uid}/allowed-usernames", tag = "Tunnel Sharing", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("uid" = i64, Path, description = "User id")), request_body = super::schemas::AllowedUsernamesRequest, responses((status = 200, body = super::schemas::Message), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn update_allowed_usernames(State(state): State<AppState>, Acting(me, actor): Acting, Path((id, uid)): Path<(i64, i64)>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+#[utoipa::path(patch, path = "/tunnels/share/{id}/{uid}/allowed-usernames", tag = "Tunnel Sharing", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("uid" = i64, Path, description = "User id"), Asked), request_body = super::schemas::AllowedUsernamesRequest, responses((status = 200, body = super::schemas::Message), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "share_changed: what it would change is no longer the list that `seen` stands for; nothing was done", body = super::schemas::AccessChanges)))]
+async fn update_allowed_usernames(State(state): State<AppState>, Acting(me, actor, asked): Acting, Path((id, uid)): Path<(i64, i64)>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let t = tunnel_or_404(&state, id).await?;
     if !permissions::check_share_access(&state.db, me.id, &t).await? {
         return Err(ApiError::forbidden("You do not have permission to manage this tunnel"));
@@ -438,7 +438,7 @@ async fn update_allowed_usernames(State(state): State<AppState>, Acting(me, acto
         list @ (None | Some(Value::Array(_))) => account_ids(list),
         Some(_) => return Err(ApiError::bad_request("allowed_target_username_ids must be a list")),
     };
-    edit_share(&state, actor, (t.id, uid), Edits { accounts: Some(accounts), ..Edits::default() }).await?;
+    edit_share(&state, (actor, asked), (t.id, uid), Edits { accounts: Some(accounts), ..Edits::default() }).await?;
     state.hub.notify_users(
         [me.id, uid],
         &json!({ "action": "TUNNEL-USERNAMES-UPDATED", "details": "Allowed target usernames updated", "tunnel_id": t.id }),
@@ -447,8 +447,8 @@ async fn update_allowed_usernames(State(state): State<AppState>, Acting(me, acto
 }
 
 /// 改分享的期限（延長、改日期或改成一直有效）：ADMIN / owner。/ Change when a share ends (ADMIN / owner).
-#[utoipa::path(patch, path = "/tunnels/share/{id}/{uid}/expiry", tag = "Tunnel Sharing", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("uid" = i64, Path, description = "User id")), request_body = super::schemas::ShareExpiryRequest, responses((status = 200, body = super::schemas::ShareExpiryRequest), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn update_expiry(State(state): State<AppState>, Acting(me, actor): Acting, Path((id, uid)): Path<(i64, i64)>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+#[utoipa::path(patch, path = "/tunnels/share/{id}/{uid}/expiry", tag = "Tunnel Sharing", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("uid" = i64, Path, description = "User id"), Asked), request_body = super::schemas::ShareExpiryRequest, responses((status = 200, body = super::schemas::ShareExpiryRequest), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "share_changed: what it would change is no longer the list that `seen` stands for; nothing was done", body = super::schemas::AccessChanges)))]
+async fn update_expiry(State(state): State<AppState>, Acting(me, actor, asked): Acting, Path((id, uid)): Path<(i64, i64)>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let t = tunnel_or_404(&state, id).await?;
     if !permissions::check_share_access(&state.db, me.id, &t).await? {
         return Err(ApiError::forbidden("You do not have permission to manage sharing for this tunnel"));
@@ -457,7 +457,7 @@ async fn update_expiry(State(state): State<AppState>, Acting(me, actor): Acting,
     let Some(expires) = requested_expiry(&body)? else {
         return Err(ApiError::field("expires_at", "expires_at is required (null = no end)."));
     };
-    edit_share(&state, actor, (t.id, uid), Edits { expires_at: Some(expires.clone()), ..Edits::default() }).await?;
+    edit_share(&state, (actor, asked), (t.id, uid), Edits { expires_at: Some(expires.clone()), ..Edits::default() }).await?;
     let iso = expires.as_deref().map(crate::util::db_to_iso_utc_z);
     let name = &t.host_friendly_name;
     let details = match expires.as_deref().and_then(crate::util::parse_db_datetime) {
@@ -560,8 +560,8 @@ async fn list_group_shares(State(state): State<AppState>, AuthUser(me): AuthUser
 
 /// 分享給一個使用者群組：成員各自拿到一筆分享，之後跟著群組成員增減（owner / ADMIN）。
 /// Share with a user group: each member gets a share, which follows the group's members from then on (owner / ADMIN).
-#[utoipa::path(post, path = "/api/reverse/server/{id}/group-shares", tag = "Tunnel Sharing", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), request_body = super::schemas::GroupShareRequest, responses((status = 201, body = super::schemas::GroupShares), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn create_group_share(State(state): State<AppState>, Acting(me, actor): Acting, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
+#[utoipa::path(post, path = "/api/reverse/server/{id}/group-shares", tag = "Tunnel Sharing", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), Asked), request_body = super::schemas::GroupShareRequest, responses((status = 201, body = super::schemas::GroupShares), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "share_changed: what it would change is no longer the list that `seen` stands for; nothing was done", body = super::schemas::AccessChanges)))]
+async fn create_group_share(State(state): State<AppState>, Acting(me, actor, asked): Acting, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
     let t = tunnel_or_404(&state, id).await?;
     if !permissions::check_share_access(&state.db, me.id, &t).await? {
         return Err(ApiError::forbidden("You do not have permission to share this tunnel"));
@@ -578,7 +578,7 @@ async fn create_group_share(State(state): State<AppState>, Acting(me, actor): Ac
     let expires_at = requested_expiry(&body)?.flatten();
     let accounts = id_list(&body)?.unwrap_or_default();
     let share = Change::GroupShare { tunnel: t.id, group: group.id, by: me.id, level: perm, accounts, expires_at };
-    access_change::run(&state, Ask::new(actor, vec![share])).await?;
+    access_change::run(&state, Ask { asked, ..Ask::new(actor, vec![share]) }).await?;
     if t.user_id != me.id {
         state.hub.notify_user(
             t.user_id,
@@ -590,15 +590,15 @@ async fn create_group_share(State(state): State<AppState>, Acting(me, actor): Ac
 }
 
 /// 改群組分享的權限、帳號或期限；成員的分享跟著改（owner / ADMIN）。/ Change a group share; members' shares follow.
-#[utoipa::path(patch, path = "/api/reverse/server/{id}/group-shares/{gsid}", tag = "Tunnel Sharing", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("gsid" = i64, Path, description = "Group share id")), request_body = super::schemas::GroupShareRequest, responses((status = 200, body = super::schemas::GroupShares), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn update_group_share(State(state): State<AppState>, Acting(me, actor): Acting, Path((id, gsid)): Path<(i64, i64)>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+#[utoipa::path(patch, path = "/api/reverse/server/{id}/group-shares/{gsid}", tag = "Tunnel Sharing", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("gsid" = i64, Path, description = "Group share id"), Asked), request_body = super::schemas::GroupShareRequest, responses((status = 200, body = super::schemas::GroupShares), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "share_changed: what it would change is no longer the list that `seen` stands for; nothing was done", body = super::schemas::AccessChanges)))]
+async fn update_group_share(State(state): State<AppState>, Acting(me, actor, asked): Acting, Path((id, gsid)): Path<(i64, i64)>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let t = tunnel_or_404(&state, id).await?;
     if !permissions::check_share_access(&state.db, me.id, &t).await? {
         return Err(ApiError::forbidden("You do not have permission to manage sharing for this tunnel"));
     }
     let g = group_share_of(&state, &t, gsid).await?;
     let edit = Change::EditGroupShare { share: g.id, level: requested_level(&body)?, accounts: id_list(&body)?, expires_at: requested_expiry(&body)? };
-    access_change::run(&state, Ask::new(actor, vec![edit])).await?;
+    access_change::run(&state, Ask { asked, ..Ask::new(actor, vec![edit]) }).await?;
     state.hub.notify_user(me.id, &json!({ "action": "TUNNEL-PERMISSION-UPDATED", "tunnel_id": t.id }));
     // 改完之後重新看一次：經由這個群組拿到 ADMIN 的人可能剛把自己降下來（成員名單只給還能管分享的人）。
     // Look again after the change: someone holding ADMIN through this group may just have lowered it (member names are for managers only).
@@ -608,14 +608,14 @@ async fn update_group_share(State(state): State<AppState>, Acting(me, actor): Ac
 
 /// 不再分享給這個群組：經由它拿到的人都結束（直接分享的人不受影響；owner / ADMIN）。
 /// Stop sharing with the group: everyone holding access through it loses it (direct shares stay; owner / ADMIN).
-#[utoipa::path(delete, path = "/api/reverse/server/{id}/group-shares/{gsid}", tag = "Tunnel Sharing", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("gsid" = i64, Path, description = "Group share id")), responses((status = 200, body = super::schemas::GroupShares), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn delete_group_share(State(state): State<AppState>, Acting(me, actor): Acting, Path((id, gsid)): Path<(i64, i64)>) -> ApiResult<Json<Value>> {
+#[utoipa::path(delete, path = "/api/reverse/server/{id}/group-shares/{gsid}", tag = "Tunnel Sharing", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("gsid" = i64, Path, description = "Group share id"), Asked), responses((status = 200, body = super::schemas::GroupShares), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "share_changed: what it would change is no longer the list that `seen` stands for; nothing was done", body = super::schemas::AccessChanges)))]
+async fn delete_group_share(State(state): State<AppState>, Acting(me, actor, asked): Acting, Path((id, gsid)): Path<(i64, i64)>) -> ApiResult<Json<Value>> {
     let t = tunnel_or_404(&state, id).await?;
     if !permissions::check_share_access(&state.db, me.id, &t).await? {
         return Err(ApiError::forbidden("You do not have permission to manage sharing for this tunnel"));
     }
     let g = group_share_of(&state, &t, gsid).await?;
-    access_change::run(&state, Ask::new(actor, vec![Change::EndGroupShare { share: g.id }])).await?;
+    access_change::run(&state, Ask { asked, ..Ask::new(actor, vec![Change::EndGroupShare { share: g.id }]) }).await?;
     state.hub.notify_user(me.id, &json!({ "action": "TUNNEL-UNSHARED", "tunnel_id": t.id }));
     // 刪的人自己可能也是經由這個群組拿到的（ADMIN）：那就看不到了。/ The deleter may have held it through this group.
     let can_manage = permissions::check_share_access(&state.db, me.id, &t).await?;

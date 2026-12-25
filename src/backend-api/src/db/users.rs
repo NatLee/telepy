@@ -384,11 +384,20 @@ pub async fn settings_update(db: &Db, user_id: i64, patch: SettingsPatch) -> sql
 
 /// 這些 id 的帳號名稱（不存在的略過）。/ The usernames of these ids (missing ones are skipped).
 pub async fn usernames_for(db: &Db, ids: &[i64]) -> sqlx::Result<std::collections::HashMap<i64, String>> {
+    text_for(db, "username", ids).await
+}
+
+/// 這些帳號的 email。/ The email addresses of these accounts.
+pub async fn emails_for(db: &Db, ids: &[i64]) -> sqlx::Result<std::collections::HashMap<i64, String>> {
+    text_for(db, "email", ids).await
+}
+
+async fn text_for(db: &Db, column: &str, ids: &[i64]) -> sqlx::Result<std::collections::HashMap<i64, String>> {
     if ids.is_empty() {
         return Ok(Default::default());
     }
     let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
-    let rows: Vec<(i64, String)> = sqlx::query_as(&format!("SELECT id, username FROM auth_user WHERE id IN ({list})")).fetch_all(&db.read).await?;
+    let rows: Vec<(i64, String)> = sqlx::query_as(&format!("SELECT id, {column} FROM auth_user WHERE id IN ({list})")).fetch_all(&db.read).await?;
     Ok(rows.into_iter().collect())
 }
 

@@ -8,6 +8,7 @@ use axum::http::StatusCode;
 use serde_json::{json, Value};
 
 use super::apply::{Change, Unfit};
+use super::held::Held;
 use super::lines::{lines, Line, Shift};
 use super::rules::Refusal;
 use super::timeline::{Access, Accounts};
@@ -17,15 +18,17 @@ use crate::auth::api_tokens::SHARE;
 use crate::db::access_world::WriteError;
 use crate::error::ApiError;
 use crate::permissions::Permission;
-use crate::util::{db_to_iso_utc_z, utc_minutes};
+use crate::util::{db_to_iso_utc_z, utc_minutes, JsonAt};
 
 /// 為什麼沒做成。/ Why a change was not made.
 #[derive(Debug)]
 pub enum Stopped {
     /// 套不上去；路由大多有自己的說法。/ It does not fit; most routes have their own words for that.
     Unfit(Unfit),
-    /// 規矩不讓做。/ The rules say no.
+    /// 規矩不讓做，或清單已經不是看過的那一份。/ The rules say no, or the list is no longer the one that was seen.
     Refused(ApiError),
+    /// 只是問問：這就是回答，什麼都沒做。/ It was only asked: this is the answer, and nothing was done.
+    Told(Value),
     /// 壞了，什麼都沒改。/ Something broke and nothing changed.
     Failed(ApiError),
 }
@@ -61,6 +64,7 @@ impl From<WriteError> for Stopped {
 impl From<Stopped> for ApiError {
     fn from(why: Stopped) -> Self {
         let why = match why {
+            Stopped::Told(answer) => return ApiError::told(answer),
             Stopped::Refused(e) | Stopped::Failed(e) => return e,
             Stopped::Unfit(why) => why,
         };
@@ -147,21 +151,10 @@ pub fn after_end(now: &World, tunnel: i64, person: i64) -> Option<Value> {
 /// `before` = now, `after` = once those are gone. `more` = more than now; `from` = not at once but from then on.
 pub fn fallback(before: &World, after: &World, tunnel: i64, person: i64) -> Option<Value> {
     let look = moment(before, after, tunnel, person)?;
-    let g = given(&look.then, tunnel, person)?;
-    let every = g.row.level_now() == Permission::Admin;
-    let accounts: Vec<&str> = g.row.accounts.keys().filter(|_| !every).filter_map(|a| Some(g.tunnel.accounts.get(a)?.name.as_str())).collect();
-    Some(json!({
-        "group": g.group.label,
-        "group_id": g.group_id,
-        "personal": g.group.maker.is_some(),
-        "owner": g.group.maker.map(|by| after.name(by)),
-        "permission_type": g.row.level_now().as_str(),
-        "every_account": every,
-        "accounts": accounts,
-        "expires_at": g.row.expires_at.as_deref().map(db_to_iso_utc_z),
-        "more": look.more,
-        "from": look.from.as_deref().map(db_to_iso_utc_z),
-    }))
+    let mut gives = json!(Held::by(&look.then, tunnel, person).filter(|held| held.group.is_some())?);
+    gives.put("more", json!(look.more));
+    gives.put("from", json!(look.from.as_deref().map(db_to_iso_utc_z)));
+    Some(gives)
 }
 
 /// 從 `now` 改成 `then` 的話，誰會多了、少了哪些通道，誰在同一條通道上的權限或帳號會變，和幾筆群組分享會結束。

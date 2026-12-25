@@ -30,6 +30,41 @@ pub enum Change {
     Active { person: i64, on: bool },
 }
 
+impl Change {
+    /// 動到的群組。/ The group it is about.
+    pub(super) fn group(&self, before: &World) -> Option<i64> {
+        match self {
+            Change::GroupShare { group, .. } | Change::Members { group, .. } | Change::DeleteGroup { group } => Some(*group),
+            Change::EditGroupShare { share, .. } | Change::EndGroupShare { share } => before.shares.get(share).map(|s| s.group),
+            _ => None,
+        }
+    }
+
+    /// 把這個人放進群組（true）或拿出來（false）；沒動到就是 None。/ Whether it put them in the group (true) or took them out (false); None = neither.
+    pub(super) fn moved(&self, before: &World, after: &World, person: i64) -> Option<bool> {
+        let Change::Members { group, .. } = self else { return None };
+        let has = |w: &World| w.groups.get(group).is_some_and(|g| g.members.contains(&person));
+        let (was, is) = (has(before), has(after));
+        (was != is).then_some(is)
+    }
+
+    /// 動到的就是這個人。/ Whether it is about this very person.
+    pub(super) fn about(&self, before: &World, after: &World, person: i64) -> bool {
+        match self {
+            Change::Share { person: p, .. } | Change::Edit { person: p, .. } | Change::End { person: p, .. } | Change::Grant { person: p, .. } | Change::Active { person: p, .. } => *p == person,
+            _ => self.moved(before, after, person).is_some(),
+        }
+    }
+
+    /// 改掉或結束的是誰自己的分享：（通道, 人）。/ Whose own share it changes or ends: (tunnel, person).
+    pub(super) fn own_share(&self) -> Option<(i64, i64)> {
+        match self {
+            Change::Edit { tunnel, person, .. } | Change::End { tunnel, person } => Some((*tunnel, *person)),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum MemberEdit {
     Exactly(BTreeSet<i64>),

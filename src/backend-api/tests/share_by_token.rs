@@ -1,13 +1,15 @@
 //! 從網頁以外分享：個人 API token 或 `telepy login`，手上要有 `tunnels:share`。
 //! Sharing from outside the web: a personal API token or a `telepy login` sign-in that holds `tunnels:share`.
 use crate::common;
-use crate::who_gets_what::{account, decide, tunnel, Call, Scene};
+use crate::who_gets_what::{account, asking, cells, decide, tunnel, with, Call, Scene, WHO_HAS_WHAT};
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use axum::http::{Method, StatusCode};
 use common::lab::LabUser;
 use serde_json::{json, Value};
 use telepy_server::db;
-use telepy_server::permissions::Permission::View;
+use telepy_server::permissions::Permission::{Admin, View};
 
 const LOOPBACK: &str = "http://127.0.0.1:33418/callback";
 
@@ -27,6 +29,50 @@ impl Scene {
     fn view(&self, tunnel: i64, with: &LabUser) -> Call {
         (Method::POST, format!("/tunnels/share/{tunnel}"), json!({ "shared_with_user_id": with.id, "permission_type": "view" }))
     }
+
+    /// nas 上每個人有什麼，照名單（`shared-users`）說的。/ What everyone has on nas, as the list (`shared-users`) says it.
+    async fn list(&self) -> BTreeMap<String, Value> {
+        let r = self.lab.app.get(&format!("/tunnels/shared-users/{}", self.nas), Some(&self.alice.token)).await;
+        let has = |u: &Value| {
+            let every = u["permission_type"] == "admin";
+            let accounts: Vec<&Value> = u["allowed_target_usernames"].as_array().unwrap().iter().filter(|_| !every).map(|a| &a["username"]).collect();
+            json!({ "permission_type": u["permission_type"], "every_account": every, "accounts": accounts, "expires_at": u["expires_at"], "group": u["via_group"]["name"], "group_id": u["via_group"]["group_id"] })
+        };
+        r.json["users"].as_array().unwrap_or_else(|| panic!("{}", r.text)).iter().map(|u| (u["username"].as_str().unwrap().to_string(), has(u))).collect()
+    }
+
+    /// 先問，再照看到的做：問的時候一格都沒寫，做完之後名單上的差別就是剛才說的那些。回剛才說的。
+    /// Asks first, then does what was shown: asking writes not one cell, and afterwards the list differs by exactly what was said.
+    /// Returns what was said.
+    async fn ask_then_do(&self, token: &str, call: Call) -> Value {
+        let tables = [&WHO_HAS_WHAT[..], &["telepy_gateway_event"]].concat();
+        let (written, before) = (cells(&self.lab.app.state.db, &tables).await, self.list().await);
+        let r = self.send(token, None, asking(&call)).await;
+        assert_eq!((r.status, &r.json["dry_run"], &r.json["refused"]), (StatusCode::OK, &json!(true), &Value::Null), "{call:?}: {}", r.text);
+        assert_eq!(cells(&self.lab.app.state.db, &tables).await, written, "{call:?}: asking writes nothing");
+        let told = r.json;
+
+        let r = self.send(token, None, with(&call, &format!("seen={}", told["seen"].as_str().unwrap()))).await;
+        assert!(r.status.is_success(), "{call:?}: {}", r.text);
+        let after = self.list().await;
+        let has = |list: &BTreeMap<String, Value>, who: &String| list.get(who).cloned().unwrap_or_default();
+        let people: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+        // 群組換了名字，誰能用什麼並沒有變。/ A group with a new name changes nothing for anybody.
+        let nameless = |v: &Value| v.as_object().map(|v| v.iter().filter(|(key, _)| *key != "group").map(|(key, v)| (key.clone(), v.clone())).collect::<serde_json::Map<_, _>>());
+        let differs = |(_, (was, is)): &(String, (Value, Value))| nameless(was) != nameless(is);
+        let changed: BTreeMap<String, (Value, Value)> = people.into_iter().map(|who| (who.clone(), (has(&before, who), has(&after, who)))).filter(differs).collect();
+        // 名單上沒有的兩樣（群組是誰的）不比。/ The two the list does not have (whose group it is) are left out.
+        let side = |v: &Value| v.as_object().map_or(Value::Null, |v| v.iter().filter(|(key, _)| !["personal", "owner"].contains(&key.as_str())).map(|(key, v)| (key.clone(), v.clone())).collect());
+        let people = told["changes"].as_array().unwrap().iter().filter_map(|c| Some((c["person"]["username"].as_str()?.to_string(), (side(&c["before"]), side(&c["after"])))));
+        assert_eq!(people.filter(differs).collect::<BTreeMap<_, _>>(), changed, "{call:?}: {told}");
+        told
+    }
+}
+
+/// 清單上有誰：名字（群組寫成 group:…），和改動說的是不是他們。/ Who is on a list: the name (a group as group:…) and whether the change named them.
+fn reached(told: &Value) -> Vec<(String, bool)> {
+    let who = |c: &Value| c["person"]["username"].as_str().map_or_else(|| format!("group:{}", c["group"]["name"].as_str().unwrap()), str::to_string);
+    told["changes"].as_array().unwrap_or_else(|| panic!("{told}")).iter().map(|c| (who(c), c["named"] == true)).collect()
 }
 
 #[tokio::test]
@@ -104,4 +150,147 @@ async fn renaming_an_account_somebody_has_takes_sharing() {
         let r = s.send(secret, None, rename(id, to)).await;
         assert_eq!((r.status, r.json["username"].as_str()), (StatusCode::OK, Some(to)), "{}", r.text);
     }
+}
+
+/// 每一條改分享、申請和自己群組的路由，都可以先問：回答的就是真的做了之後的樣子，而且問的時候什麼都沒寫。
+/// Every route for sharing, requests and one's own groups can be asked first: the answer is what doing it comes to, and asking writes nothing.
+#[tokio::test]
+async fn asking_first_writes_nothing_and_says_what_doing_it_does() {
+    let Some(s) = Scene::start().await else { return };
+    let (admin, dave, erin, frank) = (s.admin(), s.lab.user("dave").await, s.lab.user("erin").await, s.lab.user("frank").await);
+    let cli = s.signed_in("telepy CLI (natlee-mbp)", LOOPBACK).await;
+    let named = |who: &[(&str, bool)]| who.iter().map(|(who, named)| (who.to_string(), *named)).collect::<Vec<_>>();
+    let to_group = |group: i64| (Method::POST, s.group_shares(), json!({ "group_id": group, "permission_type": "view", "allowed_target_username_ids": [s.pi] }));
+
+    // 一個人的分享：給、一樣一樣改、一次改完、收回。/ One person's share: given, changed bit by bit and in one go, taken back.
+    let at_once = (Method::PATCH, format!("/tunnels/share/{}/{}", s.nas, s.bob.id), json!({ "permission_type": "admin", "expires_at": "2099-01-01" }));
+    for call in s.gives(&s.bob).into_iter().chain([at_once]).chain(s.takes(&s.bob)) {
+        let told = s.ask_then_do(&cli, call.clone()).await;
+        assert!(reached(&told).iter().all(|who| *who == ("bob".into(), true)), "{call:?}: {told}");
+    }
+
+    // carol 是「管理」，erin 在 carol 的群組 night 裡；bob 和 dave 在管理員維護的 ops 裡。
+    // carol holds ADMIN and erin is in carol's group night; bob and dave are in ops, which the admins keep.
+    s.change(&s.alice, s.share(&s.alice, &s.carol, Admin, &[])).await.unwrap();
+    let (night, ops) = (s.own_group(&s.carol, "night", &[&erin]).await, s.group("ops", &[&s.bob, &dave]).await);
+    assert_eq!(reached(&s.ask_then_do(&s.carol.token, to_group(night)).await), named(&[("erin", true), ("group:night", true)]));
+    s.ask_then_do(&cli, to_group(ops)).await;
+    let more = (Method::PATCH, format!("{}/{}", s.group_shares(), s.share_of(ops).await), json!({ "permission_type": "edit" }));
+    assert_eq!(reached(&s.ask_then_do(&cli, more).await), named(&[("bob", true), ("dave", true), ("group:ops", true)]));
+    let asked = s.asks(&dave, json!({ "account_ids": [s.root], "duration_secs": 3600 })).await;
+    assert_eq!(reached(&s.ask_then_do(&cli, decide(asked, "approve")).await), named(&[("dave", true)]));
+
+    // 自己的群組：還沒有人的時候，也說得出群組拿到什麼；只改名字的話，沒有人會變。/ One's own group: what it gets is said even with nobody in it; a new name changes nobody.
+    let day = s.own_group(&s.alice, "day", &[]).await;
+    assert_eq!(reached(&s.ask_then_do(&cli, to_group(day)).await), named(&[("group:day", true)]));
+    let own = format!("/api/user/groups/{day}");
+    for (token, call, who) in [
+        (&cli, (Method::POST, format!("{own}/members"), json!({ "add": [frank.id] })), named(&[("frank", true)])),
+        (&frank.token, (Method::DELETE, format!("{own}/membership"), Value::Null), named(&[("frank", true)])),
+        (&cli, (Method::PATCH, own.clone(), json!({ "description": "by day", "members": [frank.id] })), named(&[("frank", true)])),
+        (&cli, (Method::PATCH, own.clone(), json!({ "name": "daytime" })), vec![]),
+        (&cli, (Method::DELETE, own, Value::Null), named(&[("frank", true), ("group:daytime", true)])),
+    ] {
+        assert_eq!(reached(&s.ask_then_do(token, call.clone()).await), who, "{call:?}");
+    }
+
+    // 收回 carol 的：erin 跟著沒有了，carol 建的通道 token 也會失效；留下的不算另一份清單。
+    // Taking carol's away: erin loses it too, and the tunnel token carol made ends. Keeping it does not make it another list.
+    let r = s.lab.app.post(&format!("/api/reverse/server/{}/machine-tokens", s.nas), Some(&s.carol.token), json!({ "name": "box", "scopes": ["tunnels:read"], "account": "pi", "expires_at": "never" })).await;
+    let (id, secret) = (r.json["token"]["id"].as_i64().unwrap_or_else(|| panic!("{}", r.text)), r.json["secret"].as_str().unwrap().to_string());
+    let ends = |keep: bool| json!([{ "id": id, "name": "box", "made_by": "carol", "tunnel_id": s.nas, "keep": keep }]);
+    let first = s.send(&cli, None, asking(&s.unshare(&s.carol, ""))).await;
+    assert_eq!((reached(&first.json), &first.json["tokens"]), (named(&[("carol", true), ("erin", false)]), &ends(false)), "{}", first.text);
+    let kept = s.ask_then_do(&cli, s.unshare(&s.carol, &format!("?keep_machine_tokens={id}"))).await;
+    assert_eq!((&kept["tokens"], &kept["seen"]), (&ends(true), &first.json["seen"]));
+    assert_eq!(s.lab.app.get("/api/reverse/server/dashboard", Some(&secret)).await.status, StatusCode::OK, "kept, so it still works");
+
+    // 帳號改名、刪除：拿著它的人都會變，但沒有人被點名。管理員維護的群組也一樣可以先問。
+    // An account renamed or deleted: everyone who has it changes, and nobody was named. Groups the admins keep can be asked about as well.
+    let (account, kept) = (|id: i64| format!("/api/reverse/server/usernames/{id}"), format!("/api/access/share-groups/{ops}"));
+    for (token, call, who) in [
+        (&s.alice.token, (Method::PATCH, account(s.pi), json!({ "username": "ubuntu" })), named(&[("bob", false), ("dave", false), ("group:night", false), ("group:ops", false)])),
+        (&s.alice.token, (Method::PATCH, account(s.pi), json!({})), vec![]),
+        (&s.alice.token, (Method::DELETE, account(s.root), Value::Null), named(&[("dave", false)])),
+        (&admin.token, (Method::POST, format!("{kept}/members"), json!({ "add": [frank.id], "remove": [dave.id] })), named(&[("dave", true), ("frank", true)])),
+        (&admin.token, (Method::PATCH, kept.clone(), json!({ "members": [s.bob.id] })), named(&[("frank", true)])),
+        (&admin.token, (Method::PATCH, kept.clone(), json!({ "description": "nights" })), vec![]),
+        (&admin.token, (Method::DELETE, kept, Value::Null), named(&[("bob", true), ("group:ops", true)])),
+    ] {
+        assert_eq!(reached(&s.ask_then_do(token, call.clone()).await), who, "{call:?}");
+    }
+
+    // token 的呼叫紀錄看得出那一次只是問。/ The record of what a token called tells an ask from the real thing.
+    s.lab.app.state.api_calls.flush().await;
+    let routes: Vec<String> = sqlx::query_scalar("SELECT DISTINCT route FROM telepy_api_call WHERE route LIKE '/tunnels/share/{id}%' ORDER BY route").fetch_all(&s.lab.app.state.db.read).await.unwrap();
+    let (one, person) = ("/tunnels/share/{id}", "/tunnels/share/{id}/{uid}");
+    let parts = ["", "/allowed-usernames", "/expiry"].map(|part| format!("{person}{part}"));
+    let mut want: Vec<String> = [one.to_string()].into_iter().chain(parts).flat_map(|route| [route.clone(), format!("{route}?dry_run=true")]).collect();
+    want.sort();
+    assert_eq!(routes, want);
+}
+
+#[tokio::test]
+async fn what_was_shown_is_what_is_done() {
+    let Some(s) = Scene::start().await else { return };
+    let (erin, frank) = (s.lab.user("erin").await, s.lab.user("frank").await);
+    s.change(&s.alice, s.share(&s.alice, &s.carol, Admin, &[])).await.unwrap();
+    let night = s.own_group(&s.carol, "night", &[&erin]).await;
+    let r = s.lab.app.post(&s.group_shares(), Some(&s.carol.token), json!({ "group_id": night, "permission_type": "view", "allowed_target_username_ids": [s.pi] })).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+
+    let (cli, rm) = (s.signed_in("telepy CLI (natlee-mbp)", LOOPBACK).await, s.unshare(&s.carol, ""));
+    let shown = s.send(&cli, None, asking(&rm)).await.json;
+    // 看完之後，carol 又讓 frank 進了 night。/ After it was shown, carol let frank into night.
+    let r = s.lab.app.post(&format!("/api/user/groups/{night}/members"), Some(&s.carol.token), json!({ "add": [frank.id] })).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let before = (s.shares().await, s.log(&["share"]).await);
+    let seen = |told: &Value| with(&rm, &format!("seen={}", told["seen"].as_str().unwrap()));
+    let r = s.send(&cli, None, seen(&shown)).await;
+    let who = |told: &Value| reached(told).into_iter().map(|(who, _)| who).collect::<Vec<_>>();
+    assert_eq!((r.status, r.json["code"].as_str(), who(&shown), who(&r.json)), (StatusCode::CONFLICT, Some("share_changed"), vec!["carol".into(), "erin".into()], vec!["carol".into(), "erin".into(), "frank".into()]), "{}", r.text);
+    assert_eq!((s.shares().await, s.log(&["share"]).await), before, "nothing was done");
+
+    let r = s.send(&cli, None, seen(&r.json)).await;
+    assert_eq!((r.status, s.shares().await), (StatusCode::OK, vec![]), "the new list was seen: {}", r.text);
+}
+
+/// 會被擋的也先說得出來，而且跟真的做的時候聽到的一樣。/ What would be refused is said first too, in the very words the real request hears.
+#[tokio::test]
+async fn a_refusal_is_part_of_the_answer() {
+    let Some(s) = Scene::start().await else { return };
+    let ops = s.group("ops", &[&s.bob]).await;
+    for change in [s.share(&s.alice, &s.bob, View, &[]), s.share_with_group(ops, Admin, &[])] {
+        s.change(&s.alice, change).await.unwrap();
+    }
+    s.change(&s.alice, s.share(&s.alice, &s.carol, View, &[s.pi])).await.unwrap();
+    let dave = s.lab.user("dave").await;
+    let asked = s.asks(&s.carol, json!({ "permission": "edit", "duration_secs": 3600 })).await;
+    s.ask_first().await;
+    let (cli, manages) = (s.signed_in("telepy CLI (natlee-mbp)", LOOPBACK).await, s.token(&["tunnels:manage"], None).await);
+    let before = (s.shares().await, s.log(&["share", "access_request"]).await);
+    let rename = (Method::PATCH, format!("/api/reverse/server/usernames/{}", s.pi), json!({ "username": "ubuntu" }));
+    for (what, token, call, code) in [
+        ("the web asks for a confirmation", &s.alice.token, s.view(s.nas, &dave), "step_up_required"),
+        ("only the web can", &cli, s.view(s.nas, &dave), "step_up_refused"),
+        ("their group gives more", &s.alice.token, s.unshare(&s.bob, ""), "back_to_group"),
+        ("leaving gives more", &s.bob.token, s.unshare(&s.bob, ""), "leave_gives_more"),
+        ("a token that may not share", &manages, rename, "token_scope"),
+    ] {
+        let (told, real) = (s.send(token, None, asking(&call)).await, s.send(token, None, call.clone()).await);
+        assert_eq!((told.status, told.json["refused"]["code"].as_str()), (StatusCode::OK, Some(code)), "{what}: {}", told.text);
+        assert_eq!(told.json["refused"], real.json, "{what}");
+        assert!(!reached(&told.json).is_empty(), "{what}: {}", told.text);
+    }
+    // 管不了這條通道的人，連會怎樣都看不到。/ Whoever does not manage the tunnel does not even see what would happen.
+    let not_theirs = (Method::PATCH, format!("/tunnels/update-permission/{}/{}", s.nas, s.bob.id), json!({ "permission_type": "edit" }));
+    let (told, real) = (s.send(&s.carol.token, None, asking(&not_theirs)).await, s.send(&s.carol.token, None, not_theirs).await);
+    assert_eq!((told.status, &told.json), (StatusCode::BAD_REQUEST, &real.json));
+    // 不能只問的、寫錯的：說出來，不能當作沒寫就真的做了。/ What can't only be asked, and a value written wrong: said, not taken for nothing and done.
+    let deny = decide(asked, "deny");
+    for (call, code) in [(asking(&deny), Some("no_dry_run")), (with(&deny, "seen=1234"), Some("no_dry_run")), (with(&s.unshare(&s.carol, ""), "dry_run=1"), None)] {
+        let r = s.send(&s.alice.token, None, call.clone()).await;
+        assert_eq!((r.status, r.json["code"].as_str(), r.json["error"].is_string()), (StatusCode::BAD_REQUEST, code, true), "{call:?}: {}", r.text);
+    }
+    assert_eq!((s.shares().await, s.log(&["share", "access_request"]).await), before, "nothing was done");
 }
