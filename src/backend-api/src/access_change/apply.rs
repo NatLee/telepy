@@ -56,6 +56,14 @@ impl Change {
         }
     }
 
+    /// 從動手那一刻算起的期限（核可申請）；別的期限都是請求寫好的。/ An end counted from the moment it is made (approving a request); any other end is written in the request.
+    pub(super) fn ends_from_now(&self) -> Option<&str> {
+        match self {
+            Change::Grant { until, .. } => Some(until),
+            _ => None,
+        }
+    }
+
     /// 改掉或結束的是誰自己的分享：（通道, 人）。/ Whose own share it changes or ends: (tunnel, person).
     pub(super) fn own_share(&self) -> Option<(i64, i64)> {
         match self {

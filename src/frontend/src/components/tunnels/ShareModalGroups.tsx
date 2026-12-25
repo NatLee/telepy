@@ -88,7 +88,8 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
     const options = useMemo(() => (list && !busy ? sortedChoices(list).map((g) => ({ id: g.id, name: g.name })) : null), [list, busy]);
     const { gone, forget } = useShownSelection(picks, (shown) => setPick(shown[0] ?? null), options);
 
-    if (!list) return null;
+    // 清單重讀的時候，開著的問句還是要在。/ An open question stays while the list is read again.
+    if (!list) return dialog;
     const manage = list.can_manage && !readOnly;
     const canAdd = manage && !locked;
     const choiceCount = choices.length;

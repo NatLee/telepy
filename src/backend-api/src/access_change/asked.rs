@@ -92,6 +92,13 @@ impl Asked {
 pub(super) struct Shown {
     changes: Vec<Value>,
     tokens: Vec<(Value, bool)>,
+    /// 從動手那一刻算起的期限：每問一次都不一樣。/ Ends counted from the moment it is made: another one each time it is asked.
+    from_now: Vec<String>,
+}
+
+/// 這次的改動裡，從動手那一刻算起的期限，寫法跟清單上的一樣。/ The ends of these changes that count from the moment they are made, written as on the list.
+fn from_now(changes: &[Change]) -> Vec<String> {
+    changes.iter().filter_map(Change::ends_from_now).map(db_to_iso_utc_z).collect()
 }
 
 impl Shown {
@@ -107,17 +114,20 @@ impl Shown {
                 tokens.push((token, theirs && ask.keep_tokens.contains(&k.id)));
             }
         }
-        Ok(Shown { changes: entries(before, after, lines, &ask.changes, &ask.actor, &emails), tokens })
+        Ok(Shown { changes: entries(before, after, lines, &ask.changes, &ask.actor, &emails), tokens, from_now: from_now(&ask.changes) })
     }
 
-    /// 這一份的識別碼。請求自己說的不算在內：要留下哪幾把 token，和給到什麼時候（核可的時間從動手那一刻算起，再問一次就不同了；
-    /// 固定的期限在 `after` 裡，算在內）。
-    /// This list's mark. What the request itself says is no part of it: which tokens to keep, and until when it gives (an approval
-    /// counts from the moment it is made, so it is another one each time; an end that is fixed stands in `after`, which is part of it).
+    /// 這一份的識別碼。請求自己說的不算在內：要留下哪幾把 token，和核可到什麼時候（從動手那一刻算起，再問一次就不同了）。
+    /// 別的「到什麼時候」都算：看到的是「到 18:40」，變了就是另一份。
+    /// This list's mark. What the request itself says is no part of it: which tokens to keep, and until when an approval lasts (it
+    /// counts from the moment it is made, so it is another one each time). Any other "until" is: someone was shown "until 18:40",
+    /// and with another time it is another list.
     fn mark(&self) -> String {
         let mut changes = self.changes.clone();
         for change in changes.iter_mut().filter_map(Value::as_object_mut) {
-            change.remove("until");
+            if change.get("until").and_then(Value::as_str).is_some_and(|until| self.from_now.iter().any(|end| end == until)) {
+                change.remove("until");
+            }
         }
         let tokens: Vec<&Value> = self.tokens.iter().map(|(token, _)| token).collect();
         crate::carriers::sha256_hex(json!([changes, tokens]).to_string().as_bytes()).chars().take(16).collect()
@@ -355,11 +365,14 @@ mod tests {
         assert_eq!(until(&share(None)), [("frank".to_string(), Value::Null)]);
         assert_eq!(until(&end(CAROL)), [("carol".to_string(), Value::Null)], "taken away");
 
-        // 核可的時間從動手那一刻算起：晚一分鐘做，還是看過的那一份。別的期限變了，就是另一份。
-        // An approval lasts from the moment it is made: a minute later it is still the list that was seen. Any other end that is different makes another list.
-        let mark = |change: &Change| Shown { changes: said(&w, change), tokens: Vec::new() }.mark();
-        assert_eq!(mark(&approve(EVENING)), mark(&approve("2026-12-24 18:41:00.000000")));
-        assert_ne!(mark(&share(Some(NEXT_WEEK))), mark(&share(Some(EVENING))));
+        // 核可的時間從動手那一刻算起：晚一分鐘做，還是看過的那一份。別的期限變了，就是另一份，不管是請求寫的還是別人的。
+        // An approval lasts from the moment it is made: a minute later it is still the list that was seen. Any other end that is
+        // different makes another list, whether the request wrote it or it is somebody else's.
+        let mark = |w: &World, change: &Change| Shown { changes: said(w, change), tokens: Vec::new(), from_now: from_now(std::slice::from_ref(change)) }.mark();
+        assert_eq!(mark(&w, &approve(EVENING)), mark(&w, &approve("2026-12-24 18:41:00.000000")));
+        assert_ne!(mark(&w, &share(Some(NEXT_WEEK))), mark(&w, &share(Some(EVENING))));
+        let carol_manages = |until: &str| nas().with_row(CAROL, raised(own(View, &[PI]), Admin, until)).with_night(View, &[PI], &[ERIN]).stored();
+        assert_ne!(mark(&carol_manages(EVENING), &edit_group(NIGHT_SHARE, Edit)), mark(&carol_manages(NEXT_WEEK), &edit_group(NIGHT_SHARE, Edit)), "erin has it as long as carol manages the tunnel");
     }
 
     #[test]
