@@ -163,7 +163,7 @@ eval "$(telepy completions zsh)"     # 加在 ~/.zshrc
 
 `--color always`（或 `CLICOLOR_FORCE=1`）連管線也上色，例如搭配 `less -R`；`--color never` 只關掉這一次。指令上的選項優先於環境變數。
 
-**網址可以直接點。** 在已知認得終端機超連結的終端機裡（VS Code、iTerm2、WezTerm、Ghostty、kitty、Alacritty、foot、Windows Terminal、Konsole、GNOME Terminal 等 VTE 終端機），telepy 印出來的網址都是連結：按住 Cmd 或 Ctrl 點一下就會打開；很長的網址被折成兩行時，兩段點下去都是完整的網址，網址在括號裡時，括號和後面的句點也不會被算進去。看到的文字跟以前一模一樣。其他終端機、以及在 tmux 或 screen 裡面，網址維持純文字，終端機自己認得出網址的話照樣能點。終端機 telepy 不認得但其實支援的話，設 `FORCE_HYPERLINK=1` 打開；`FORCE_HYPERLINK=0` 則關掉。跟顏色一樣，連結不會進到管線或檔案裡，`--color never` 時也沒有。
+**網址可以直接點。** 在已知認得終端機超連結的終端機裡（VS Code、iTerm2、WezTerm、Ghostty、kitty、Alacritty、foot、Windows Terminal、Konsole、GNOME Terminal 等 VTE 終端機），telepy 印出來的網址都是連結：按住 Cmd 或 Ctrl 點一下就會打開；網址在括號裡時，括號和後面的句點也不會被算進去。有沒有連結，看到的文字都一樣。telepy 印出來的句子裡，很長的網址不會被切成兩行：整個留在自己那一行，交給終端機去折，所以在任何終端機都點得到、複製得到完整的網址。排在標籤旁邊的值（`telepy status`、`telepy doctor` 列出來的那種），或 telepy 會重畫的畫面（選單、`telepy examples`）上，很長的網址仍可能排成兩行；網址是連結的終端機裡，兩段點下去都是完整的網址。其他終端機、以及在 tmux 或 screen 裡面，網址維持純文字，終端機自己認得出網址的話照樣能點。終端機 telepy 不認得但其實支援的話，設 `FORCE_HYPERLINK=1` 打開；`FORCE_HYPERLINK=0` 則關掉。跟顏色一樣，連結不會進到管線或檔案裡，`--color never` 時也沒有。
 
 **兩種格式：一種給你看，一種給腳本讀。** 在終端機上，telepy 會把內容排成好讀的樣子：`doctor`、`status`、`whoami` 分成幾小組、標籤對齊成一欄，時間換成你這台電腦的時區並附上「多久以前」，指令做了什麼前面有 ✓ / ! / ✗，等伺服器回應時有轉圈。句子照視窗的寬度折行（最寬 100 格），句子裡的指令整條留在同一行，複製下來不會斷。表格太寬時用 `…` 縮到視窗放得下。還是放不下的話，`api activity` 這種很長的清單會先不印比較次要的幾欄，並在表格底下說少了哪些；欄位還是太多的表格（80 格寬的視窗裡的 `api tokens`）就改成一筆一段，不讓終端機把一列折成兩行。`--help` 也跟著視窗的寬度，`telepy --help` 的指令清單照用途分組。輸出導到管線或檔案時，每個指令印的是穩定的格式：不分組、不折行、不切字、時間照伺服器給的、沒有轉圈。那就是腳本一直以來讀的格式，沒有改過。加 `--plain`（或設 `TELEPY_PLAIN=1`）在終端機上也用那種格式；指令有 `--json` 的話，要解析還是用它最好。
 

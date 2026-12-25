@@ -141,7 +141,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "Opens the Keys page with the key filled in; you confirm it there (a sign-in from the terminal can't add keys on its own). No key yet? It makes one with ssh-keygen first.",
         lines: &["telepy keys add"],
         needs: &[],
-        output: &["Adding ~/.ssh/id_ed25519.pub to Telepy as \"laptop\". Confirm it in the browser;", "the fingerprint there should read \u{1b}[1mSHA256:sigzmRBuFLjHZDhgRnm4y4FqNz0WSpPG5RdLZDjlMrs\u{1b}[0m.", "  Open this in your browser:", "  https://telepy.example.com/tunnels/keys?add=", "  ssh-ed25519%20AAAAC3NzaC1lZDI1NTE5AAAAIACFRsjgvKF3KnuJxEpT7cJfd%2FYYqJR%2FY", "  5Eok%2BUHlZLu%20alice%40laptop&name=laptop&from=cli", "\u{1b}[2m…\u{1b}[0m Waiting for you to add it (Ctrl+C to stop)…", "\u{1b}[32m✓\u{1b}[0m Added \"laptop\" to Telepy."],
+        output: &["Adding ~/.ssh/id_ed25519.pub to Telepy as \"laptop\". Confirm it in the browser;", "the fingerprint there should read \u{1b}[1mSHA256:sigzmRBuFLjHZDhgRnm4y4FqNz0WSpPG5RdLZDjlMrs\u{1b}[0m.", "  Open this in your browser:", "  https://telepy.example.com/tunnels/keys?add=ssh-ed25519%20AAAAC3Nza…&name=laptop&from=cli", "\u{1b}[2m…\u{1b}[0m Waiting for you to add it (Ctrl+C to stop)…", "\u{1b}[32m✓\u{1b}[0m Added \"laptop\" to Telepy."],
         quiet: "",
     },
     Example {
