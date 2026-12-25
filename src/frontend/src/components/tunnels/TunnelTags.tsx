@@ -1,7 +1,9 @@
 /**
- * 釘選按鈕（每個人自己的）與標籤小方塊（大家共用；點一下就用 `label:x` 篩選列表）。卡片與表格共用。
- * The pin toggle (per user) and label chips (shared; clicking one filters the list by `label:x`).
- * Shared by the card and the table row.
+ * 釘選按鈕（每個人自己的）與標籤小方塊（大家共用；點一下就用 `label:x` 篩選列表）。列表的列與卡片只在已釘選時放這顆
+ * （點了取消）；還沒釘選的在「更多」選單裡釘——正式環境上沒有人釘選過，每一列卻都留著一個圖釘的位置。
+ * The pin toggle (per user) and label chips (shared; clicking one filters the list by `label:x`). A list row and a
+ * card show the pin only when the tunnel is pinned (a click unpins); an unpinned one is pinned from the "More" menu —
+ * nobody had pinned anything in production, yet every row kept room for a pin.
  */
 import React from "react";
 import { Pin, Tag } from "lucide-react";

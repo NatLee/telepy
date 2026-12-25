@@ -88,7 +88,6 @@ export const tunnels = {
     "tunnels.presenceKind.rustdesk": "RustDesk in the browser",
     "tunnels.presenceKind.watch": "Watching a terminal",
 
-    "tunnels.noDescription": "No description",
     "tunnels.filterAria": "Filter tunnels by status",
     "tunnels.filterAll": "All tunnels",
     "tunnels.filterOnline": "Online",
@@ -128,7 +127,9 @@ export const tunnels = {
     "tunnels.noMatch": "No tunnels match your filters.",
     "tunnels.clearFilters": "Clear filters",
     "tunnels.thStatus": "Status",
-    "tunnels.thDevice": "Device",
+    "tunnels.thAddress": "IP address",
+    "tunnels.notes": "{count} to check",
+    "tunnels.notesHint": "Open the tunnel's page to deal with it.",
     "tunnels.thAccess": "Access",
 
     "tunnels.q.group": "Tunnels in your group “prod” (group:none = not in a group)",

@@ -40,8 +40,6 @@ export const deviceFacts: Record<keyof typeof source, string> = {
     "deviceFacts.chip.memory": "記憶體不足",
     "deviceFacts.chip.load": "負載很高",
     "deviceFacts.chip.reboot": "等著重開機",
-    "deviceFacts.chip.many": "{count} 個裝置警示",
-    "deviceFacts.chipHint": "打開詳細資訊看裝置狀況。",
     "deviceFacts.warn.disk": "剩 {avail}，共 {total}（{pct}%）。在更新或日誌塞滿之前清出一些空間。",
     "deviceFacts.warn.memory": "可用 {avail}，共 {total}（{pct}%）。",
     "deviceFacts.warn.load": "1 分鐘平均負載 {load}，{cpus} 顆 CPU：超過 CPU 數的兩倍。",

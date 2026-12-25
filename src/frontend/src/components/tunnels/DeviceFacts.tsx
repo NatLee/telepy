@@ -9,38 +9,18 @@
  * `endpoint.facts`, which only people who can log in to the device receive.
  */
 import React, { useState } from "react";
-import { Cpu, Info, Loader2, RefreshCw, TriangleAlert } from "lucide-react";
+import { Cpu, Info, Loader2, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Property, PropertyList, Section } from "@/components/ui/section";
 import { useDeviceFacts } from "@/hooks/useDeviceFacts";
 import { useNow } from "@/hooks/useNow";
-import { bootAt, fmtKb, fmtUptime, nextProbe, usage, warningKinds, type Usage } from "@/lib/deviceFacts";
+import { bootAt, fmtKb, fmtUptime, nextProbe, usage, type Usage } from "@/lib/deviceFacts";
 import { formatRelativeTime } from "@/lib/relativeTime";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { DeviceFacts, DeviceWarningKind, TunnelEndpoint } from "@/types/tunnel";
 import { DeviceFactsInfoDialog } from "./DeviceFactsInfoDialog";
-import { quiet, type RowVariant } from "@/components/tunnels/quiet";
-
-/** 列表上的警示標記（點了開詳細資訊）。/ The list's warning chip; opens the details. */
-export function DeviceWarningChip({ endpoint, onOpen, variant = "chip" }: { endpoint?: TunnelEndpoint | null; onOpen: () => void; variant?: RowVariant }) {
-    const { t } = useI18n();
-    const kinds = warningKinds(endpoint);
-    if (kinds.length === 0) return null;
-    const label = kinds.length === 1 ? t(`deviceFacts.chip.${kinds[0]}`) : t("deviceFacts.chip.many", { count: kinds.length });
-    const title = `${kinds.map((k) => t(`deviceFacts.chip.${k}`)).join(" · ")}\n${t("deviceFacts.chipHint")}`;
-    return (
-        <button
-            type="button"
-            onClick={onOpen}
-            className={variant === "text" ? quiet("warning") : "inline-flex items-center gap-1 rounded-sm bg-warning/12 px-1.5 py-px text-xs text-warning hover:bg-warning/20"}
-            title={title}
-        >
-            <TriangleAlert size={13} aria-hidden /> {label}
-        </button>
-    );
-}
 
 /** 用量條（警示時換成警示色）。/ A usage bar, warning-coloured when warned. */
 function UsageBar({ u, warn, text }: { u: Usage; warn: boolean; text: string }) {

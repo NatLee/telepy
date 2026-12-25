@@ -20,7 +20,6 @@ export const tunnelName: Record<keyof typeof source, string> = {
     "tunnelName.use": "改成「{name}」",
     "tunnelName.taken": "已經有通道用了這個名稱（大小寫不同也算同一個）。",
     "tunnelName.old.chip": "名稱需修改",
-    "tunnelName.old.chipHint": "這個名稱含有 SSH 不能用的字。通道照樣能用，但改名後 SSH 才能直接用這個名稱。",
     "tunnelName.old.title": "這個名稱不能當 SSH 主機名稱",
     "tunnelName.old.body": "這是規則之前就能用的名稱。連線照樣能用（產生的 SSH 設定改用通道的號碼），但改名之後，SSH 指令裡也能直接寫這個名稱。",
 };

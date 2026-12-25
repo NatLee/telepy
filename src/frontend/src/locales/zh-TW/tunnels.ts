@@ -89,7 +89,6 @@ export const tunnels: Record<keyof typeof source, string> = {
     "tunnels.presenceKind.rustdesk": "瀏覽器裡的 RustDesk",
     "tunnels.presenceKind.watch": "看終端機",
 
-    "tunnels.noDescription": "沒有說明",
     "tunnels.filterAria": "依狀態篩選通道",
     "tunnels.filterAll": "全部通道",
     "tunnels.filterOnline": "線上",
@@ -129,7 +128,9 @@ export const tunnels: Record<keyof typeof source, string> = {
     "tunnels.noMatch": "沒有符合篩選條件的通道。",
     "tunnels.clearFilters": "清除篩選",
     "tunnels.thStatus": "狀態",
-    "tunnels.thDevice": "裝置",
+    "tunnels.thAddress": "IP 位址",
+    "tunnels.notes": "{count} 項待處理",
+    "tunnels.notesHint": "點一下到通道頁面處理。",
     "tunnels.thAccess": "存取",
 
     "tunnels.q.group": "在你的群組「prod」裡（group:none = 未分組）",

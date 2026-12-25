@@ -8,7 +8,7 @@ Each device dials out one reverse SSH tunnel to your Telepy server. From then on
 
 No port forwarding, no VPN, no public IP. The device only needs to reach the internet, which it can clearly already do, judging by how often it downloads updates.
 
-![The tunnels page: health, latency, how each device connects, its addresses and OS, and who is using it](./docs/screenshots/en/tunnels.png)
+![The tunnels page: one line per tunnel with its health, its addresses, who may use it and who is using it](./docs/screenshots/en/tunnels.png)
 
 ## What you can do
 
