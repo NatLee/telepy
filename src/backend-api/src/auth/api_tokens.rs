@@ -39,7 +39,7 @@ pub const MAX_PER_TUNNEL: i64 = 20;
 /// `network:scan` (scans need owner or ADMIN and a tunnel token only has VIEW, so it could never be used; with
 /// `ssh:exec` it can run a scanner on the device itself).
 pub fn machine_scopes() -> Vec<&'static str> {
-    all_scopes().into_iter().filter(|s| *s != MANAGE && *s != SCAN && *s != JOIN && *s != DELETE).collect()
+    all_scopes().into_iter().filter(|s| machine_scope_refusal(s).is_none()).collect()
 }
 
 /// 通道 token 不能拿的 scope 為什麼不行（建立時的欄位錯誤）。/ Why a tunnel token may not carry a scope (the create field error).
@@ -47,6 +47,7 @@ pub fn machine_scope_refusal(scope: &str) -> Option<&'static str> {
     match scope {
         MANAGE => Some("A tunnel token can't manage the tunnel (tunnels:manage)."),
         JOIN => Some("A tunnel token can't make join commands (tunnels:join): a join puts a machine on a person's account."),
+        SHARE => Some("A tunnel token can't share its tunnel (tunnels:share): that is for the tunnel's owner or an ADMIN."),
         DELETE => Some("A tunnel token can't delete its tunnel (tunnels:delete): that is for the tunnel's owner or an ADMIN."),
         SCAN => Some("A tunnel token can't scan networks (network:scan): scans need the tunnel's owner or an ADMIN. With ssh:exec it can run a scanner on the device."),
         _ => None,
@@ -58,8 +59,8 @@ pub const CACHE_TTL: Duration = Duration::from_secs(5);
 /// 「最後使用」最多多久寫一次。/ How often last-use may be written.
 pub const TOUCH_EVERY: Duration = Duration::from_secs(60);
 
-/// token 能拿的 scope：MCP 的全部 + `tunnels:manage`（REST 的寫入：建立 / 修改 / 分享 / 標籤 / 結束 session；刪除通道是 [`DELETE`]）。
-/// Scopes a token may carry: every MCP scope plus `tunnels:manage` (REST writes).
+/// token 能拿的 scope：MCP 的全部 + `tunnels:manage`（REST 的寫入：建立 / 修改 / 標籤 / 結束 session；分享是 [`SHARE`]，刪除是 [`DELETE`]）。
+/// Scopes a token may carry: every MCP scope plus `tunnels:manage` (REST writes; not sharing, [`SHARE`], nor deleting, [`DELETE`]).
 pub const MANAGE: &str = "tunnels:manage";
 /// 發 / 查 / 取消加入指令（新加入與重新加入）。`tunnels:manage` 包含它，所以舊的 token 照樣能用；OAuth 登入也能拿，
 /// 但要明說（`oauth::OPT_IN_SCOPES`）。
@@ -67,13 +68,16 @@ pub const MANAGE: &str = "tunnels:manage";
 /// working; an OAuth sign-in may hold it too, when asked for by name (`oauth::OPT_IN_SCOPES`).
 pub const JOIN: &str = "tunnels:join";
 
-/// 刪除通道（以及刪除前的檢查、刪到一半跳過裝置）。**不包含在 `tunnels:manage` 裡**：刪了救不回來，所以要另外給、
-/// 給的時候要再確認一次（`oauth::DANGER_SCOPES`）。分出來之前就有 `tunnels:manage` 的 token，升級時補上它
-/// （`db::schema::migrations` 的 `manage_tokens_keep_delete`），原本能做的事不會少。
-/// Deleting a tunnel (with the check before it and skipping the device half way). **Not part of `tunnels:manage`**: a
-/// delete cannot be undone, so it is given apart and confirmed once more (`oauth::DANGER_SCOPES`). Tokens that held
-/// `tunnels:manage` before the split got it at the upgrade (`manage_tokens_keep_delete` in `db::schema::migrations`),
-/// so nothing they could do is lost.
+/// 決定誰能用通道：分享、改權限、停止，自己的群組，和回覆存取申請。[`DELETE`] 是刪除通道（以及刪除前的檢查、刪到一半跳過裝置）。
+/// **兩個都不包含在 `tunnels:manage` 裡**：做了之後撤銷 token 也收不回來，所以要另外給、給的時候要再確認一次
+/// （`oauth::DANGER_SCOPES`）。分出來之前就有 `tunnels:manage` 的 token，升級時補上（`db::schema::migrations` 的
+/// `manage_tokens_keep`），原本能做的事不會少。
+/// Deciding who may use a tunnel: sharing, changing a level, stopping, one's own groups, and answering access requests. [`DELETE`]
+/// is deleting a tunnel (with the check before it and skipping the device half way). **Neither is part of
+/// `tunnels:manage`**: revoking the token takes back nothing it did, so each is given apart and confirmed once more
+/// (`oauth::DANGER_SCOPES`). Tokens that held `tunnels:manage` before the split got them at the upgrade
+/// (`manage_tokens_keep` in `db::schema::migrations`), so nothing they could do is lost.
+pub const SHARE: &str = "tunnels:share";
 pub const DELETE: &str = "tunnels:delete";
 
 /// 一組 scope 有沒有給 `needed`：`tunnels:manage` 也算有 `tunnels:join`。/ Whether scopes grant `needed`:
@@ -84,6 +88,16 @@ pub fn grants(scopes: &[String], needed: &str) -> bool {
 
 pub fn all_scopes() -> Vec<&'static str> {
     crate::oauth::SCOPES.iter().map(|(n, _)| *n).chain(std::iter::once(MANAGE)).collect()
+}
+
+/// 把 `scope` 補進照標準順序排好的一組裡（已經有就不動）。/ Puts `scope` where it belongs in a list in canonical order (left alone when it is there).
+pub fn with_scope(mut held: Vec<String>, scope: &str) -> Vec<String> {
+    if !held.iter().any(|s| s == scope) {
+        let after: Vec<&str> = all_scopes().into_iter().skip_while(|s| *s != scope).collect();
+        let at = held.iter().position(|s| after.contains(&s.as_str())).unwrap_or(held.len());
+        held.insert(at, scope.to_string());
+    }
+    held
 }
 
 /// 檢查並依標準順序排好；至少一個。/ Validate and put in canonical order; at least one.
@@ -481,12 +495,15 @@ mod tests {
     fn scopes_are_checked_and_ordered() {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         assert_eq!(parse_scopes(&s(&["tunnels:manage", "tunnels:read"])).unwrap(), s(&["tunnels:read", "tunnels:join", "tunnels:manage"]), "manage brings the join it includes");
-        // 刪除不在「管理」裡：要自己點名，管理的 token 沒有它。/ Deleting is not part of "manage": it is named by itself,
-        // and a manage token does not hold it.
-        assert_eq!(parse_scopes(&s(&["tunnels:manage", "tunnels:delete"])).unwrap(), s(&["tunnels:join", "tunnels:delete", "tunnels:manage"]));
-        assert!(!grants(&s(&["tunnels:read", "tunnels:join", "tunnels:manage"]), DELETE) && grants(&s(&["tunnels:delete"]), DELETE));
-        assert!(!machine_scopes().contains(&DELETE) && machine_scope_refusal(DELETE).is_some(), "a tunnel token never deletes its tunnel");
-        assert!(crate::oauth::DANGER_SCOPES.iter().all(|d| crate::oauth::is_opt_in_scope(d)), "what needs a second confirmation is never given unasked");
+        // 分享和刪除都不在「管理」裡：要自己點名、再確認一次，通道 token 永遠拿不到。/ Neither sharing nor deleting is part of
+        // "manage": each is named by itself and confirmed once more, and a tunnel token never holds it.
+        assert_eq!(parse_scopes(&s(&["tunnels:manage", "tunnels:delete", "tunnels:share"])).unwrap(), s(&["tunnels:join", "tunnels:share", "tunnels:delete", "tunnels:manage"]));
+        for apart in ["tunnels:share", "tunnels:delete"] {
+            assert!(!grants(&s(&["tunnels:read", "tunnels:join", "tunnels:manage"]), apart) && grants(&s(&[apart]), apart), "{apart}");
+            assert!(!machine_scopes().contains(&apart) && machine_scope_refusal(apart).is_some(), "{apart}");
+            assert!(crate::oauth::is_danger_scope(apart) && crate::oauth::is_opt_in_scope(apart), "{apart}");
+        }
+        assert!(crate::oauth::DANGER_SCOPES.iter().all(|(d, _)| crate::oauth::is_opt_in_scope(d)), "what needs a second confirmation is never given unasked");
         assert_eq!(parse_scopes(&s(&["ssh:exec", "ssh:exec"])).unwrap(), s(&["ssh:exec"]));
         assert!(parse_scopes(&[]).is_err());
         assert!(parse_scopes(&s(&["admin"])).is_err());

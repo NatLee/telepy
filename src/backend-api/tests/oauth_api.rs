@@ -681,19 +681,23 @@ async fn the_join_scope_is_asked_for_by_name_and_only_makes_join_commands() {
     let code = approve(&app, &web, &client_id, "tunnels:read tunnels:join", json!({"scopes": ["tunnels:read", "tunnels:join"]})).await;
     assert_eq!(exchange(&app, &client_id, &code).await.json["scope"], "tunnels:read");
 
-    // 刪除通道也是要明說才給的，而且同意頁會把它標成危險（`danger`）：沒點名一樣不給；給了加入也不等於給了刪除。
-    // Deleting a tunnel is given by name only as well, and the consent page is told it is a danger scope: not named
-    // again, not given; and being given join is not being given delete.
-    let r = app.get(&format!("/api/oauth/authorize?{}", query(&authorize_params(&client_id, &ch, "tunnels:read tunnels:join tunnels:delete"))), Some(&web)).await;
+    // 分享和刪除也是要明說才給的，而且同意頁會把它們標成危險（`danger`）：沒點名一樣不給；給了一個也不等於給了另一個。
+    // Sharing and deleting are given by name only as well, and the consent page is told they are danger scopes: not named
+    // again, not given; and being given one is not being given another.
+    let everything = "tunnels:read tunnels:join tunnels:share tunnels:delete";
+    let r = app.get(&format!("/api/oauth/authorize?{}", query(&authorize_params(&client_id, &ch, everything))), Some(&web)).await;
     let flags: Vec<(String, bool, bool)> = r.json["scopes"].as_array().unwrap().iter().map(|s| (s["name"].as_str().unwrap().to_string(), s["opt_in"].as_bool().unwrap(), s["danger"].as_bool().unwrap())).collect();
-    assert_eq!(flags, vec![("tunnels:read".to_string(), false, false), ("tunnels:join".to_string(), true, false), ("tunnels:delete".to_string(), true, true)], "{}", r.text);
+    let flag = |name: &str, opt_in, danger| (name.to_string(), opt_in, danger);
+    assert_eq!(flags, [flag("tunnels:read", false, false), flag("tunnels:join", true, false), flag("tunnels:share", true, true), flag("tunnels:delete", true, true)], "{}", r.text);
     for (extra, given) in [
         (json!({}), "tunnels:read"),
         (json!({"scopes": ["tunnels:read", "tunnels:delete"]}), "tunnels:read"),
         (json!({"scopes": ["tunnels:read", "tunnels:join", "tunnels:delete"], "opt_in": ["tunnels:join"]}), "tunnels:read tunnels:join"),
         (json!({"scopes": ["tunnels:read", "tunnels:delete"], "opt_in": ["tunnels:delete"]}), "tunnels:read tunnels:delete"),
+        (json!({"scopes": ["tunnels:read", "tunnels:share"]}), "tunnels:read"),
+        (json!({"scopes": ["tunnels:read", "tunnels:share", "tunnels:delete"], "opt_in": ["tunnels:share"]}), "tunnels:read tunnels:share"),
     ] {
-        let code = approve(&app, &web, &client_id, "tunnels:read tunnels:join tunnels:delete", extra.clone()).await;
+        let code = approve(&app, &web, &client_id, everything, extra.clone()).await;
         assert_eq!(exchange(&app, &client_id, &code).await.json["scope"], given, "{extra}");
     }
 
