@@ -83,8 +83,17 @@ fn rows(d: &Dashboard, what: For, now: i64) -> (Vec<usize>, Vec<Row>) {
 /// written the picked one is still the one used ([`say_line`]). `config install` is the exception, it acts on this text
 /// (see there).
 fn target_text(tunnels: &[Value], t: &Value, account: Option<&str>, typed: Option<&str>) -> Result<String> {
+    text_for(tunnels, t, account, typed, &|_| true)
+}
+
+/// 同 [`target_text`]，而且寫出來的字要是這一行的指令照打會收的（`takes`）：`rm` 與 `rejoin` 對打的字有自己的檢查（帶
+/// `@` 的、有兩種讀法的、`rm` 還會去掉前後空白），過不了那個檢查的名稱就寫成 id。純函式。
+/// As [`target_text`], and what is written has to be text the command of this line takes when typed (`takes`): `rm`
+/// and `rejoin` check typed text in their own ways (an `@` in it, text that reads two ways, and `rm` drops
+/// surrounding blanks), so a name that does not pass is written as the id. Pure.
+fn text_for(tunnels: &[Value], t: &Value, account: Option<&str>, typed: Option<&str>, takes: &dyn Fn(&str) -> bool) -> Result<String> {
     // `-` 開頭的會被當成選項（打的人用了 `--`），寫編號。/ One with a leading `-` would read as an option (typed after a `--`): the id then.
-    let same = |text: &String| !text.starts_with('-') && resolve(tunnels, text).is_ok_and(|(found, acc)| found.at("id") == t.at("id") && acc.as_deref() == account);
+    let same = |text: &String| !text.starts_with('-') && takes(text) && resolve(tunnels, text).is_ok_and(|(found, acc)| found.at("id") == t.at("id") && acc.as_deref() == account);
     // 先看打的字原樣：帳號已經在裡面的，再接一次就成了 `pi@box@pi`。/ What was typed, as it is, first: with the
     // account already in it, adding it again would make `pi@box@pi`.
     if let Some(as_typed) = typed.map(str::to_string).filter(same) {
@@ -96,13 +105,16 @@ fn target_text(tunnels: &[Value], t: &Value, account: Option<&str>, typed: Optio
     found.ok_or_else(|| anyhow!(tr!("'{}' (id {id}) can't be written on a command line without reading as another tunnel: one of your tunnels is named like this one's id. Rename one of them.", name_of(t))))
 }
 
-/// 印出來那一行裡的一個字：一台裝置（[`target_text`] 寫；第二個 = 指令列上為它打的字，沒打是 None），或已經是字的
-/// （打的通道、選的主機、port、snippet），或寫不成一個字的（裡面是為什麼）。/ One word of the printed line: a device
-/// (written by [`target_text`]; the second = the text typed for it on the command line, None when none was), one that is
-/// text already (a typed tunnel, a picked host, port or snippet), or one that can't be written (why not).
+/// 印出來那一行裡的一個字：一台裝置（[`target_text`] 寫；第二個 = 指令列上為它打的字，沒打是 None），選出來的一條通道、
+/// 而指令對打的字有自己的檢查（[`text_for`]；第二個 = 那個檢查收不收這段字），或已經是字的（打的通道、選的主機、port、
+/// snippet），或寫不成一個字的（裡面是為什麼）。/ One word of the printed line: a device (written by [`target_text`];
+/// the second = the text typed for it on the command line, None when none was), a picked tunnel for a command that
+/// checks typed text in its own way ([`text_for`]; the second = whether that check takes a text), one that is text
+/// already (a typed tunnel, a picked host, port or snippet), or one that can't be written (why not).
 #[derive(Clone)]
 pub(crate) enum Said<'a> {
     Device(&'a Device, Option<&'a str>),
+    Taken(&'a Device, &'a dyn Fn(&str) -> bool),
     Word(String),
     Unwritable(String),
 }
@@ -153,6 +165,7 @@ pub(super) fn line_in(args: &[String], tunnels: &[Value], path: &[&str], typed: 
                 continue;
             }
             Said::Device(device, as_typed) => target_text(tunnels, &device.tunnel, device.account.as_deref(), *as_typed).map_err(|e| e.to_string()),
+            Said::Taken(device, takes) => text_for(tunnels, &device.tunnel, device.account.as_deref(), None, *takes).map_err(|e| e.to_string()),
             Said::Unwritable(reason) => Err(reason.clone()),
         };
         spelled.push(("device".to_string(), text.unwrap_or_else(|e| {
@@ -169,6 +182,16 @@ pub(super) fn line_in(args: &[String], tunnels: &[Value], path: &[&str], typed: 
 /// written was said after the pick).
 pub(super) fn written(tunnels: &[Value], device: &Device, typed: Option<&str>) -> String {
     target_text(tunnels, &device.tunnel, device.account.as_deref(), typed).unwrap_or_else(|_| name_of(&device.tunnel).to_string())
+}
+
+/// 同 [`written`]，給對打的字有自己檢查的指令（[`Said::Taken`]）選出來的那一條。訊息裡的指令沒有替 shell 加引號，所以
+/// 這裡還要是不必加引號的一個字：有空白的名稱照著訊息打會讀成別的，寫成 id。
+/// As [`written`], for the tunnel picked for a command that checks typed text in its own way ([`Said::Taken`]). A
+/// command inside a message is not quoted for the shell, so here the text also has to be a word that needs no
+/// quotes: a name with blanks, typed as the message shows it, would read as something else, so the id is written.
+pub(super) fn written_taken(tunnels: &[Value], device: &Device, takes: &dyn Fn(&str) -> bool) -> String {
+    let plain = |text: &str| takes(text) && shell_word(text) == text;
+    text_for(tunnels, &device.tunnel, device.account.as_deref(), None, &plain).unwrap_or_else(|_| name_of(&device.tunnel).to_string())
 }
 
 /// 從這條通道的幾個帳號裡選一個。/ Pick one of this tunnel's accounts.
@@ -616,6 +639,59 @@ mod tests {
         assert_eq!(target_text(&clash, &clash[1], Some("pi"), Some("02")).unwrap(), "02@pi", "what was typed did name it");
         assert_eq!(target_text(&clash, &clash[1], Some("pi"), Some("02@pi")).unwrap(), "02@pi", "what was typed, account and all, did name it");
         assert_eq!(target_text(&clash, &clash[2], None, None).unwrap(), "2", "the tunnel that is named 2");
+    }
+
+    /// `rm` 與 `rejoin` 對打的字有自己的檢查，所以替它們寫的那一行只寫過得了檢查的字：照打不會被拒絕，讀回來是同一條
+    /// （`rm` 會先去掉前後空白再讀）。過不了的名稱寫成 id；別的指令照舊寫名稱。
+    /// `rm` and `rejoin` check typed text in their own ways, so the line written for them holds only text that
+    /// passes: typed, it is not refused and reads back as the same tunnel (`rm` drops surrounding blanks before it
+    /// reads). A name that does not pass is written as the id; other commands write the name as before.
+    #[test]
+    fn a_line_holds_only_text_its_command_takes() {
+        let tunnels = [tunnel(7, "42", "online"), tunnel(42, "router", "online"), tunnel(3, "3", "online"), tunnel(8, "-9", "online"), tunnel(9, "box", "online"), tunnel(10, "me@home", "online"), tunnel(11, " box", "online"), tunnel(12, "007", "online")];
+        let rm = |text: &str| rm_takes(&tunnels, text);
+        let restart = |text: &str| rejoin_takes(&tunnels, text, true);
+        let print = |text: &str| rejoin_takes(&tunnels, text, false);
+        let any = |_: &str| true;
+        // (第幾條, 別的指令, rm, 會重啟的 rejoin, rejoin --print) / (which tunnel, another command, rm, a rejoin that restarts, rejoin --print)
+        for (i, plain, for_rm, for_restart, for_print) in [
+            (0, "42", "7", "7", "42"),
+            (1, "router", "router", "router", "router"),
+            (2, "3", "3", "3", "3"),
+            (3, "8", "8", "8", "8"),
+            (4, "box", "box", "box", "box"),
+            (5, "me@home", "10", "10", "10"),
+            (6, " box", "11", " box", " box"),
+            (7, "007", "12", "12", "007"),
+        ] {
+            let cases: [(&dyn Fn(&str) -> bool, &str, &str); 4] = [(&any, plain, "plain"), (&rm, for_rm, "rm"), (&restart, for_restart, "restart"), (&print, for_print, "print")];
+            for (takes, want, what) in cases {
+                let text = text_for(&tunnels, &tunnels[i], None, None, takes).unwrap();
+                assert_eq!(text, want, "tunnel {i} for {what}");
+                // 訊息裡的指令沒有引號：要加引號才打得進 shell 的名稱（` box`），訊息裡寫 id。/ A command in a message has
+                // no quotes: a name that needs them to be typed into a shell (` box`) is written there as the id.
+                let in_a_message = if shell_word(want) == want { want.to_string() } else { tunnels[i]["id"].to_string() };
+                assert_eq!(written_taken(&tunnels, &Device::of(&tunnels[i]), takes), in_a_message, "tunnel {i} for {what}, in a message");
+                // 照打：rm 先去掉前後空白；之後讀到的是同一條，而且沒有被拒絕。/ Typed: rm drops surrounding blanks first; what is read then is the same tunnel, and nothing refuses it.
+                let typed = if what == "rm" { text.trim() } else { text.as_str() };
+                assert_eq!(resolve(&tunnels, typed).unwrap().0["id"], tunnels[i]["id"], "{want} for {what}");
+                match what {
+                    "rm" => assert!(!typed.contains('@') && two_readings(&tunnels, typed).is_none(), "rm refuses {want}"),
+                    "restart" => assert!(!typed.contains('@') && ambiguous_number(&tunnels, typed).is_none(), "rejoin --now refuses {want}"),
+                    "print" => assert!(!typed.contains('@'), "rejoin --print refuses {want}"),
+                    _ => {}
+                }
+            }
+        }
+        // 名稱有兩種讀法、id 又是第三條的名稱：沒有寫法，就說出來；之後的訊息寫名稱。
+        // A name that reads two ways and an id that is a third tunnel's name: no spelling, and that is said; later messages write the name.
+        let none = [tunnel(7, "42", "online"), tunnel(42, "router", "online"), tunnel(9, "7", "online")];
+        let rm = |text: &str| rm_takes(&none, text);
+        let said = text_for(&none, &none[0], None, None, &rm).unwrap_err().to_string();
+        assert!(said.contains("'42' (id 7)") && said.contains("Rename"), "{said}");
+        assert_eq!(target_text(&none, &none[0], None, None).unwrap(), "42");
+        assert_eq!(written_taken(&none, &Device::of(&none[0]), &rm), "42");
+        assert_eq!(written_taken(&tunnels, &Device::of(&tunnels[6]), &restart), "11", "a name with a blank, in a message");
     }
 
     #[test]
