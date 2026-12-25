@@ -120,6 +120,9 @@ fn asked(tunnels: Vec<Value>, slow: Duration) -> (String, Arc<Mutex<Vec<String>>
                     ("200 OK", json!({ "tunnel": { "id": 2, "name": "nas", "reverse_port": 7002 }, "online": true, "accounts": ["pi"] }))
                 } else if let Some(id) = path.strip_prefix("/api/reverse/server/").and_then(|rest| rest.strip_suffix("/delete-check")).and_then(|id| id.parse::<i64>().ok()) {
                     ("200 OK", json!({ "tunnel": { "id": id, "reverse_port": 7000 + id }, "online": true, "accounts": ["pi"] }))
+                } else if path == "/api/reverse/server/9/rejoin/run" {
+                    // 9 號通道的裝置離線：代跑被拒，回頭路是自己在裝置上跑的那一行。/ Tunnel 9's device is offline: the run is refused, and the way back is the line to run on the device yourself.
+                    ("409 Conflict", json!({ "code": "device_offline", "error": "The device is offline." }))
                 } else if path.starts_with("/api/reverse/server/keys/2?") {
                     return delete_cut(&mut stream);
                 } else if path.starts_with("/api/reverse/server/keys/1?") {
@@ -1406,6 +1409,41 @@ fn a_delete_that_could_not_look_asks_before_it_goes_on() {
             });
         }
     });
+}
+
+/// 訊息裡的指令是給人照著打的：名稱要引號才打得進 shell（規則上線前取的名稱可以有空白）時，訊息裡就帶著引號；選出來的
+/// 那一條在訊息裡寫 id。
+/// A command inside a message is there to be typed: when a name needs quotes to get into a shell (a name from before
+/// the rule may hold a blank) the message has them; a tunnel that was picked is written as its id there.
+#[test]
+fn a_command_in_a_message_can_be_typed_as_it_is() {
+    let (url, paths) = asked(vec![tunnel(1, "my box", "online"), tunnel(9, "my nas", "online")], Duration::ZERO);
+    let run = |args: &[&str], steps: &[(&str, &str)]| {
+        paths.lock().unwrap().clear();
+        let mut t = Terminal::open(&url, args, &[]);
+        for (seen, keys) in steps {
+            t.wait_for(seen);
+            t.press(keys);
+        }
+        let (status, all) = t.end();
+        // 折行的地方不算。/ Where lines wrap does not matter.
+        (status.code(), strip(&all).split_whitespace().collect::<Vec<_>>().join(" "), paths.lock().unwrap().clone())
+    };
+    let unseen = ("may stay on the device. [y/N]", "\r");
+    // (打的、回答、結束碼、訊息裡的那一行、問了伺服器的路徑) / (what is typed, the answers, the exit code, the line in the message, a path the server was asked for)
+    let cases: &[(&[&str], &[(&str, &str)], i32, &str, &str)] = &[
+        (&["rm", "my box"], &[("Type the tunnel's name (my box)", "my box\r"), unseen], 1, "my box is still there. To try again: telepy rm 'my box'", "/api/reverse/server/keys/1?"),
+        (&["rm"], &[("Choose a tunnel to delete", "\r"), ("Type the tunnel's name (my box)", "my box\r"), unseen], 1, "my box is still there. To try again: telepy rm 1", "/api/reverse/server/keys/1?"),
+        (&["rejoin", "my nas", "--now"], &[], 1, "Run it on the device yourself instead: telepy rejoin 'my nas' --print", "/api/reverse/server/9/rejoin/run"),
+        (&["rejoin", "--now"], &[("Choose a tunnel to set up again on its device", "\x1b[B\r"), ("Continue? [y/N]", "y\r")], 1, "Run it on the device yourself instead: telepy rejoin 9 --print", "/api/reverse/server/9/rejoin/run"),
+    ];
+    for (args, steps, code, line, path) in cases {
+        let (got, said, asked) = run(args, steps);
+        assert!(got == Some(*code) && said.contains(line) && asked.iter().any(|p| p.starts_with(path)), "{args:?}: exit {got:?}: {said} {asked:?}");
+    }
+    // 選的時候印出來的那一行本來就有引號。/ The line printed after the pick has had its quotes all along.
+    let (_, said, _) = run(&["rejoin", "--print"], &[("Choose a tunnel to set up again on its device", "\x1b[B\r")]);
+    assert!(said.contains("→ telepy rejoin 'my nas' --print"), "{said}");
 }
 
 /// 還在看裝置的時候離開、或連線斷了：伺服器還可能停下來不刪，所以不說「還在刪除中」。
