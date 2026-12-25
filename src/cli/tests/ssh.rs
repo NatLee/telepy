@@ -27,10 +27,12 @@ const OTHER_FINGERPRINT: &str = "SHA256:5STu0AihlhTQyhSXzHpJCGIWGT2KBM5+xu8Cz7Pi
 /// The stand-in for `ssh`, `scp` and so on: `ssh -G` names the key it would offer (the one in the config, else `key`), anything else writes down the words it got.
 /// 留著的連線（`-S <位置>`）照 `$HOME` 裡的檔案演：`-M` 開一條（`slow` = 先等幾秒、`no-start` = 開不成、`banner` = 登入時說的話），
 /// `id -G…` 是問它（`dead` = 連不上，內容是 `hang` 就不回答；每個 `dead-…` 檔讓一次連不上，刪得掉的那個算用掉；`ids` = 它答的），`-O stop` 收掉。
+/// 進去之後馬上離開；有 `stay` 就等按下 Enter。
 /// A kept connection (`-S <place>`) is played by the files in `$HOME`: `-M` starts one (`slow` = wait that many seconds
 /// first, `no-start` = it can't, `banner` = what it says while signing in), `id -G…` asks it (`dead` = unreachable, and
 /// with `hang` in it no answer at all; each `dead-…` file is one time without an answer, used up by whoever manages to
-/// delete it; `ids` = what it answers), `-O stop` ends it.
+/// delete it; `ids` = what it answers), `-O stop` ends it. A shell is left at once, or with `stay` when Enter is
+/// pressed.
 const TOOL: &str = r#"#!/bin/sh
 if [ "$1" = -G ]; then
   echo identitiesonly yes
@@ -58,6 +60,8 @@ case " $* " in
   exit 0;;
 esac
 echo signed in
+[ -f "$HOME/stay" ] && read -r _
+exit 0
 "#;
 
 /// 先不回答，等到 `want` 個問題都在手上。/ No answer yet, until `want` questions are in hand.
@@ -932,25 +936,82 @@ fn new_signs_in_again() {
     assert_eq!((code, left(&output, 100)), (0, vec!["… Connecting to box as pi".to_string(), "signed in".into()]), "{output:?}");
 }
 
-/// 兩個視窗同時開，還沒有留著的：只登入一條，兩個都接上去。/ Two windows opened together with none kept: one is signed in, and both go onto it.
+/// 開著的視窗有自己的連線，不跟別的共用：第二個自己登入，跟不留的時候一字不差，也不去碰第一個的。第一個關掉之後，它留下的那條
+/// 給第三個用，那時第二個還開著也一樣。
+/// An open window has its connection to itself: a second one signs in on its own, to the letter as with keeping turned
+/// off, and leaves the first one's alone. Once the first is closed, what it left is for the third, also while the second
+/// is still open.
 #[test]
-fn two_windows_at_once_start_one() {
+fn an_open_window_has_its_connection_to_itself() {
     let telepy = Telepy::new(with_device(1, 3, "pi"));
     let laptop = Laptop::signed_in(&telepy, BROWSER);
-    laptop.put("slow", "1");
+    laptop.run(&["ssh", "box"], &[]);
+    let alone = laptop.handed_over();
+    laptop.put("stay", "");
+    let open = || {
+        let window = laptop.keeping(&["ssh", "box"], &[]);
+        window.wait_for("signed in\r\n");
+        (window, laptop.handed_over())
+    };
+    let leave = |mut window: Terminal| {
+        window.press("\r");
+        let (code, output) = window.end();
+        assert_eq!(code, 0, "{output:?}");
+        output
+    };
+    let (first, log) = open();
+    assert_eq!(steps(&log), ["start", "onto"], "{log}");
+    let (second, log) = open();
+    assert_eq!((log, laptop.kept().len()), (alone, 1));
+    leave(first);
+    let (third, log) = open();
+    assert_eq!(steps(&log), ["ask", "onto"], "{log}");
+    let output = leave(second);
+    assert!(!output.contains("just now"), "{output:?}");
+    let output = leave(third);
+    assert!(output.contains("(signed in just now)"), "{output:?}");
+}
+
+/// `--new` 的時候還有視窗開著：那個視窗的連線不再接新的，這一個在背景另外登入一條，兩個視窗還是各用各的。
+/// `--new` with a window open: that window's connection takes no new ones, this one signs in another in the background, and each window still has its own.
+#[test]
+fn new_beside_an_open_window_leaves_it_its_connection() {
+    let telepy = Telepy::new(with_device(1, 3, "pi"));
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    laptop.put("stay", "");
+    let mut windows = Vec::new();
+    for (args, did) in [(vec!["ssh", "box"], vec!["start", "onto"]), (vec!["ssh", "--new", "box"], vec!["stop", "start", "onto"]), (vec!["ssh", "box"], vec!["plain"])] {
+        let window = laptop.keeping(&args, &[]);
+        window.wait_for("signed in\r\n");
+        assert_eq!(steps(&laptop.handed_over()), did, "{args:?}");
+        windows.push(window);
+    }
+    for mut window in windows {
+        window.press("\r");
+        assert_eq!(window.end().0, 0);
+    }
+}
+
+/// 兩個視窗同時開，還沒有留著的：一個在背景登入一條留著，另一個不等它，自己登入。/ Two windows opened together with none kept: one signs one in in the background to keep, the other does not wait for it and signs in on its own.
+#[test]
+fn two_windows_at_once_each_have_their_own() {
+    let telepy = Telepy::new(with_device(1, 3, "pi"));
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    laptop.put("slow", "3");
     let windows = [laptop.keeping(&["ssh", "box"], &[]), laptop.keeping(&["ssh", "box"], &[])];
     for window in windows {
         assert_eq!(window.end().0, 0);
     }
-    let mut did = steps(&laptop.handed_over());
+    // 以前的方式那個在背景登入好之前就進去了（跟「開始登入」誰先寫下來不一定）。/ The one that goes the old way is in before the background sign-in is done (whether before or after that began is open).
+    let log = laptop.handed_over();
+    let mut did = steps(&log);
+    assert_eq!((did.pop(), laptop.kept().len()), (Some("onto"), 1), "{log}");
     did.sort_unstable();
-    assert_eq!(did, ["ask", "onto", "onto", "start"]);
+    assert_eq!(did, ["plain", "start"], "{log}");
 }
 
-/// 兩個視窗同時開，留著的那條都說不能用：第一個收掉它、重新登入一條；第二個那時問到的已經是舊的，要再問一次，接上新的那條，
-/// 不是把它也收掉再開一條。
-/// Two windows opened together, and the kept one is no good to either: the first ends it and signs a new one in; what the
-/// second was told is about the old one by then, so it asks again and goes onto the new one instead of ending that too.
+/// 搶先問到的回答說的是舊的那一條：問了之後，別的 telepy 把它收掉、另外登入了一條。要再問一次，接上新的那條，不是把它也收掉。
+/// The answer had ahead is about the old one: after it was asked, another telepy ended it and signed another one in. It is asked again and gone onto, not ended too.
 #[test]
 fn an_answer_about_a_replaced_one_is_asked_again() {
     let telepy = Telepy::new(with_device(1, 3, "pi"));
@@ -958,38 +1019,36 @@ fn an_answer_about_a_replaced_one_is_asked_again() {
     laptop.keeping(&["ssh", "box"], &[]).end();
     laptop.handed_over();
     laptop.put("dead-1", "");
-    laptop.put("dead-2", "");
-    // Telepy 先不回答，等兩個視窗都問過留著的那條。/ Telepy holds its answers until both windows have asked the kept one.
+    // Telepy 先不回答，等它問過留著的那條。/ Telepy holds its answers until the kept one has been asked.
     telepy.hold(usize::MAX);
-    let windows = [laptop.keeping(&["ssh", "box"], &[]), laptop.keeping(&["ssh", "box"], &[])];
-    let both = (0..500).any(|_| {
+    let window = laptop.keeping(&["ssh", "box"], &[]);
+    let asked = (0..500).any(|_| {
         std::thread::sleep(Duration::from_millis(20));
-        std::fs::read_to_string(laptop.home.path().join("log")).is_ok_and(|log| steps(&log) == ["ask", "ask"])
+        !laptop.home.path().join("dead-1").exists()
     });
+    let sock = laptop.home.path().join("ssh").join(&laptop.kept()[0]);
+    std::fs::remove_file(&sock).unwrap();
+    std::fs::write(&sock, "").unwrap();
     telepy.hold(0);
-    for window in windows {
-        assert_eq!(window.end().0, 0);
-    }
-    let mut did = steps(&laptop.handed_over());
-    did.sort_unstable();
-    assert!(both, "{did:?}");
-    assert_eq!(did, ["ask", "ask", "ask", "onto", "onto", "start", "stop"]);
+    assert!(asked && window.end().0 == 0);
+    assert_eq!(steps(&laptop.handed_over()), ["ask", "ask", "onto"]);
 }
 
-/// 兩個視窗同時開，背景登入不成：只試一次，第二個不再試。/ Two windows opened together, and the background sign-in fails: it is tried once, and the second window does not try again.
+/// 背景登入不成，而有人在等它（`--new` 會等輪到自己）：只試一次，等的那個不再試。/ A background sign-in that fails while somebody waits for it (`--new` waits for its turn): it is tried once, and the one that waited does not try again.
 #[test]
-fn two_windows_at_once_try_a_start_that_fails_once() {
+fn a_start_that_fails_is_not_tried_by_the_one_that_waited() {
     let telepy = Telepy::new(with_device(1, 3, "pi"));
     let laptop = Laptop::signed_in(&telepy, BROWSER);
-    laptop.put("slow", "1");
+    laptop.put("slow", "3");
     laptop.put("no-start", "");
-    let windows = [laptop.keeping(&["ssh", "box"], &[]), laptop.keeping(&["ssh", "box"], &[])];
-    for window in windows {
-        assert_eq!(window.end().0, 0);
-    }
-    let mut did = steps(&laptop.handed_over());
-    did.sort_unstable();
-    assert_eq!(did, ["plain", "plain", "start"]);
+    let first = laptop.keeping(&["ssh", "box"], &[]);
+    let started = (0..500).any(|_| {
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::read_to_string(laptop.home.path().join("log")).is_ok_and(|log| steps(&log) == ["start"])
+    });
+    let second = laptop.keeping(&["ssh", "--new", "box"], &[]);
+    assert!(started && first.end().0 == 0 && second.end().0 == 0);
+    assert_eq!(steps(&laptop.handed_over()), ["start", "plain", "plain"]);
 }
 
 /// 只有要進去打字的、用這台電腦上的登入的才留。其他的交給 ssh 的跟不留的時候一字不差，也不去問、不去開；已經有一條留著也一樣。

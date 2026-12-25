@@ -118,6 +118,8 @@ fn asked(tunnels: Vec<Value>, slow: Duration) -> (String, Arc<Mutex<Vec<String>>
                     ("200 OK", json!({ "tunnel": { "id": 1, "name": "box", "reverse_port": 7001 }, "online": true, "accounts": ["pi"] }))
                 } else if path == "/api/reverse/server/2/delete-check" {
                     ("200 OK", json!({ "tunnel": { "id": 2, "name": "nas", "reverse_port": 7002 }, "online": true, "accounts": ["pi"] }))
+                } else if let Some(id) = path.strip_prefix("/api/reverse/server/").and_then(|rest| rest.strip_suffix("/delete-check")).and_then(|id| id.parse::<i64>().ok()) {
+                    ("200 OK", json!({ "tunnel": { "id": id, "reverse_port": 7000 + id }, "online": true, "accounts": ["pi"] }))
                 } else if path.starts_with("/api/reverse/server/keys/2?") {
                     return delete_cut(&mut stream);
                 } else if path.starts_with("/api/reverse/server/keys/1?") {
@@ -1119,9 +1121,9 @@ fn rm_and_rejoin_pick_what_they_were_not_given() {
     // 跑一次：照 `steps`（等到的字、按的鍵）回答；回結束碼、印過的字（去掉顏色碼）、這一次問過伺服器的路徑。
     // One run: answered by `steps` (the text waited for, the keys); the exit code, what was printed (colour codes
     // left out) and the paths the server was asked for in this run.
-    let run = |args: &[&str], steps: &[(&str, &str)]| {
+    fn answered(url: &str, paths: &Mutex<Vec<String>>, args: &[&str], steps: &[(&str, &str)]) -> (Option<i32>, String, Vec<String>) {
         paths.lock().unwrap().clear();
-        let mut t = Terminal::open(&url, args, &[]);
+        let mut t = Terminal::open(url, args, &[]);
         let mut before = String::new();
         for (seen, keys) in steps {
             t.wait_for(seen);
@@ -1130,7 +1132,8 @@ fn rm_and_rejoin_pick_what_they_were_not_given() {
         }
         let (status, all) = t.end();
         (status.code(), strip(&format!("{before}{all}")).replace('\r', ""), paths.lock().unwrap().clone())
-    };
+    }
+    let run = |args: &[&str], steps: &[(&str, &str)]| answered(&url, &paths, args, steps);
     let lines = |said: &str| said.matches("→ telepy").count();
     let deleted = |asked: &[String]| asked.iter().any(|p| p.starts_with("/api/reverse/server/keys/"));
     let ran = |asked: &[String]| asked.iter().any(|p| p.ends_with("/rejoin/run"));
@@ -1193,15 +1196,52 @@ fn rm_and_rejoin_pick_what_they_were_not_given() {
     // 選的那一列就是動的那一條：一條通道的名稱剛好是另一條的 id（`1` 是 5 號通道的名稱，1 號通道叫 box），選了 `1` 問的是 5 號。
     // The row picked is the tunnel acted on: one tunnel's name happens to be another's id (`1` names tunnel 5, and
     // tunnel 1 is called box); picking `1` asks about tunnel 5.
-    let (url, paths) = self::asked(vec![tunnel(1, "box", "online"), tunnel(5, "1", "online")], Duration::ZERO);
-    for (args, title, to) in [(&["rm"][..], "Choose a tunnel to delete", "/api/reverse/server/5/delete-check"), (&["rejoin", "--print"], "Choose a tunnel to set up again on its device", "/api/reverse/server/5/rejoin")] {
-        paths.lock().unwrap().clear();
-        let mut t = Terminal::open(&url, args, &[]);
-        t.wait_for(title);
-        t.press("\x1b[B\r");
-        let (status, all) = t.end();
-        let asked = paths.lock().unwrap().clone();
-        assert!(status.code() == Some(1) && asked.iter().any(|p| p == to) && !asked.iter().any(|p| p.starts_with("/api/reverse/server/1/")), "{args:?}: {asked:?} {all:?}");
+    //
+    // 印出來的那一行照打也要能跑、動的是同一條。這兩個指令對打的字有自己的檢查，過不了的名稱印的是 id：`1` 是 5 號的名稱也是
+    // 1 號的 id（`rm`、`rejoin --now` 不收；`rejoin --print` 收，讀名稱優先），`me@home` 帶 `@`（都不收），` box` 前面有空白
+    // （`rm` 去掉空白後讀到的是 1 號）。每一行都真的照打一次，動到的要是選的那一條。
+    // The printed line has to run when typed, on the same tunnel. Both commands check typed text in their own ways, and a
+    // name that does not pass is printed as the id: `1` names tunnel 5 and is tunnel 1's id (refused by `rm` and by
+    // `rejoin --now`; taken by `rejoin --print`, which reads a name first), `me@home` has an `@` (refused by all), and
+    // ` box` starts with a blank (`rm` drops it and then reads tunnel 1). Every line is then typed for real, and has to
+    // reach the tunnel that was picked.
+    let (url, paths) = self::asked(vec![tunnel(1, "box", "online"), tunnel(5, "1", "online"), tunnel(6, "me@home", "online"), tunnel(8, " box", "online")], Duration::ZERO);
+    let run = |args: &[&str], steps: &[(&str, &str)]| answered(&url, &paths, args, steps);
+    // 這一次只問了這一條（清單以外）。/ Only this tunnel was asked about in the run (the list aside).
+    let only = |asked: &[String], id: i64| {
+        let about: Vec<&String> = asked.iter().filter(|p| p.starts_with("/api/reverse/server/") && !p.starts_with("/api/reverse/server/dashboard")).collect();
+        !about.is_empty() && about.iter().all(|p| p.starts_with(&format!("/api/reverse/server/{id}/")))
+    };
+    const DELETE: &str = "Choose a tunnel to delete";
+    const AGAIN: &str = "Choose a tunnel to set up again on its device";
+    const WRONG: &str = "nope\r";
+    const YES: (&str, &str) = ("Continue? [y/N]", "y\r");
+    // (打的、選的時候的回答、動的是幾號、印出來的那一行、那一行照打時的回答)
+    // (what is typed, the answers while picking, the tunnel acted on, the line printed, the answers when that line is typed)
+    let cases: &[(&[&str], &[(&str, &str)], i64, &str, &[(&str, &str)])] = &[
+        (&["rm"], &[(DELETE, "\x1b[B\r"), ("Type the tunnel's name (1)", WRONG)], 5, "telepy rm 5", &[("Type the tunnel's name (1)", WRONG)]),
+        (&["rm"], &[(DELETE, "\x1b[B\x1b[B\r"), ("Type the tunnel's name (me@home)", WRONG)], 6, "telepy rm 6", &[("Type the tunnel's name (me@home)", WRONG)]),
+        (&["rm"], &[(DELETE, "\x1b[B\x1b[B\x1b[B\r"), ("Type the tunnel's name ( box)", WRONG)], 8, "telepy rm 8", &[("Type the tunnel's name ( box)", WRONG)]),
+        (&["rejoin", "--print"], &[(AGAIN, "\x1b[B\r")], 5, "telepy rejoin 1 --print", &[]),
+        (&["rejoin", "--print"], &[(AGAIN, "\x1b[B\x1b[B\r")], 6, "telepy rejoin 6 --print", &[]),
+        (&["rejoin", "--now"], &[(AGAIN, "\x1b[B\r"), YES], 5, "telepy rejoin 5 --now", &[]),
+        (&["rejoin", "--now"], &[(AGAIN, "\x1b[B\x1b[B\r"), YES], 6, "telepy rejoin 6 --now", &[]),
+        (&["rejoin"], &[(AGAIN, "\x1b[B\r"), ("How to set 1 up again", "now\r"), YES], 5, "telepy rejoin 5 --now", &[]),
+        (&["rejoin"], &[(AGAIN, "\x1b[B\r"), ("How to set 1 up again", "\r")], 5, "telepy rejoin 1 --print", &[]),
+    ];
+    for (args, steps, id, line, typed_steps) in cases {
+        let (code, said, asked) = run(args, steps);
+        assert!(code == Some(1) && said.contains(&format!("→ {line}\n")) && lines(&said) == 1 && only(&asked, *id), "{args:?}: {said} {asked:?}");
+        let typed: Vec<&str> = line.split(' ').skip(1).collect();
+        let (code, said, asked) = run(&typed, typed_steps);
+        assert!(code == Some(1) && lines(&said) == 0 && only(&asked, *id), "{line}: {said} {asked:?}");
+    }
+    // 自己打那些名稱，照舊被拒絕，伺服器上什麼都沒動。/ Those names typed by hand are refused as ever, and nothing on the server is touched.
+    for (args, why) in [(&["rm", "1"][..], "which one is deleted"), (&["rejoin", "1", "--now"], "which one restarts"), (&["rm", "me@home"], "not an account on it"), (&["rejoin", "me@home", "--print"], "not an account")] {
+        let (code, said, asked) = run(args, &[]);
+        // 錯誤訊息照視窗寬度折行：比的時候把空白都當成一個。/ An error wraps at the window's width: every run of blanks counts as one here.
+        let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(code == Some(2) && said.contains(why) && !asked.iter().any(|p| p.contains("/delete-check") || p.contains("/rejoin")), "{args:?}: {said} {asked:?}");
     }
 }
 

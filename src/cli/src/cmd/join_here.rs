@@ -92,9 +92,11 @@ pub(crate) fn go_ahead(careful: bool) -> bool {
 }
 
 /// 開始之前就知道不行的（什麼都還沒做）。純函式。/ What is known to be wrong before anything is done. Pure.
-pub(crate) fn refused_here(p: &Place, no_sudo: bool, rejoin: Option<&str>) -> Option<String> {
-    if let Some(tunnel) = rejoin.filter(|_| p.ssh) {
-        return Some(tr!("This shell came in over SSH, maybe through '{tunnel}' itself: setting it up again from here could cut you off half way.\nHave Telepy do it instead: telepy rejoin {tunnel} --now. Or run this at the computer itself."));
+pub(crate) fn refused_here(p: &Place, no_sudo: bool, rejoin: Option<(&str, &str)>) -> Option<String> {
+    // 重新設定的那一條：叫什麼、指令裡怎麼寫（名稱指令不收時是 id）。/ The tunnel set up again: what it is called, and
+    // how a command writes it (its id where the command does not take the name).
+    if let Some((called, written)) = rejoin.filter(|_| p.ssh) {
+        return Some(tr!("This shell came in over SSH, maybe through '{called}' itself: setting it up again from here could cut you off half way.\nHave Telepy do it instead: telepy rejoin {written} --now. Or run this at the computer itself."));
     }
     if p.windows && no_sudo {
         return Some(ts!("Windows has no sudo: the window decides. In PowerShell opened with \"Run as administrator\" the tunnel starts with the computer, in a normal one when you sign in.").to_string());
@@ -354,11 +356,13 @@ fn tidy(api: &Api, id: &str) -> Left {
 }
 
 /// 在這台電腦上加入。`rejoin` = 重新加入的通道 (id, 名稱)。/ Join on this computer; `rejoin` = the tunnel to set up again.
-pub(crate) fn run_here(api: &Api, name: Option<&str>, via: &str, asked: Asked, rejoin: Option<(i64, &str)>) -> Result<i32> {
+pub(crate) fn run_here(api: &Api, name: Option<&str>, via: &str, asked: Asked, rejoin: Option<(i64, &str, &str)>) -> Result<i32> {
     let Asked { no_sudo, yes, .. } = asked;
     let place = this_place();
-    let tunnel = rejoin.map(|(_, n)| n);
-    if let Some(why) = refused_here(&place, no_sudo, tunnel) {
+    // 重新設定的那一條：id、訊息裡叫它什麼、指令裡怎麼寫它。/ The tunnel set up again: its id, what messages call it, how
+    // a command writes it.
+    let tunnel = rejoin.map(|(_, called, _)| called);
+    if let Some(why) = refused_here(&place, no_sudo, rejoin.map(|(_, called, written)| (called, written))) {
         print_error(&anyhow!("{why}"));
         return Ok(2);
     }
@@ -383,7 +387,7 @@ pub(crate) fn run_here(api: &Api, name: Option<&str>, via: &str, asked: Asked, r
 
     let held = Held::watch();
     let t = match rejoin {
-        Some((id, _)) => ui::wait(ts!("Making the rejoin command"), || api.json(Method::POST, &format!("/api/reverse/server/{id}/rejoin"), None)),
+        Some((id, ..)) => ui::wait(ts!("Making the rejoin command"), || api.json(Method::POST, &format!("/api/reverse/server/{id}/rejoin"), None)),
         None => {
             let mut body = json!({ "transport": api_transport(via), "new_only": true });
             if let Some(n) = name {
@@ -518,13 +522,15 @@ mod tests {
 
     #[test]
     fn what_cannot_work_is_said_before_anything_is_done() {
-        let cases: Vec<(&str, Place, bool, Option<&str>, Option<&str>)> = vec![
+        let cases: Vec<(&str, Place, bool, Option<(&str, &str)>, Option<&str>)> = vec![
             ("a plain account with sudo", place(), false, None, None),
             ("a new device over SSH: the server guards it", Place { ssh: true, ..place() }, false, None, None),
-            ("a rejoin over SSH", Place { ssh: true, ..place() }, false, Some("nas"), Some("telepy rejoin nas --now")),
-            ("a rejoin at the computer", place(), false, Some("nas"), None),
+            ("a rejoin over SSH", Place { ssh: true, ..place() }, false, Some(("nas", "nas")), Some("telepy rejoin nas --now")),
+            ("a rejoin over SSH is called by its name", Place { ssh: true, ..place() }, false, Some(("42", "7")), Some("through '42' itself")),
+            ("a rejoin over SSH is written as its command takes it", Place { ssh: true, ..place() }, false, Some(("42", "7")), Some("telepy rejoin 7 --now")),
+            ("a rejoin at the computer", place(), false, Some(("nas", "nas")), None),
             ("no sudo here", Place { has_sudo: false, ..place() }, false, None, Some("--no-sudo")),
-            ("no sudo here, a rejoin may not need it", Place { has_sudo: false, ..place() }, false, Some("nas"), None),
+            ("no sudo here, a rejoin may not need it", Place { has_sudo: false, ..place() }, false, Some(("nas", "nas")), None),
             ("no sudo here, none asked for", Place { has_sudo: false, ..place() }, true, None, None),
             ("root needs none", Place { has_sudo: false, root: true, ..place() }, false, None, None),
             ("Windows without sudo", Place { windows: true, has_sudo: false, ..place() }, false, None, None),
