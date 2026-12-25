@@ -42,6 +42,20 @@ pub(super) fn find_tunnel<'a>(tunnels: &'a [Value], name: &str) -> Option<&'a Va
     tunnels.iter().find(|t| name_of(t) == name).or_else(|| name.parse::<i64>().ok().and_then(|id| tunnels.iter().find(|t| t["id"].as_i64() == Some(id))))
 }
 
+/// 這段字有兩種讀法：是一條通道的名稱，也是另一條的 id（叫 `42` 的那條、id 是 42 的那條）。會刪通道、重啟通道的指令
+/// 不收這種字（`two_readings`、`ambiguous_number`），而選完印給人照打的那一行只寫指令收的字（`rm_takes`、
+/// `rejoin_takes`）：問的都是這同一條規則。純函式。
+/// Text that reads two ways: the name of one tunnel and the id of another (the one called `42`, the one whose id is
+/// 42). The commands that delete or restart a tunnel refuse such text (`two_readings`, `ambiguous_number`), and the
+/// line printed after a pick for the person to type writes only text its command takes (`rm_takes`,
+/// `rejoin_takes`): they all ask this one rule. Pure.
+pub(crate) fn reads_two_ways<'a>(tunnels: &'a [Value], raw: &str) -> Option<(&'a Value, &'a Value)> {
+    let id = raw.trim().parse::<i64>().ok()?;
+    let by_name = tunnels.iter().find(|t| name_of(t) == raw.trim())?;
+    let by_id = tunnels.iter().find(|t| t.at("id").as_i64() == Some(id))?;
+    (by_name.at("id") != by_id.at("id")).then_some((by_name, by_id))
+}
+
 /// `<tunnel>[@account]`（或 `account@tunnel`）→ 隧道 + 帳號。/ A target → the tunnel and the account.
 pub(crate) fn resolve(tunnels: &[Value], raw: &str) -> Result<(Value, Option<String>)> {
     // 沒給通道名稱（`""`、`@帳號`）：看得到的只有一條時就是它（通道 token 永遠如此）。
