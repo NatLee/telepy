@@ -488,6 +488,11 @@ pub(crate) fn rm_cmd(mut api: Api, a: RmArgs) -> Result<i32> {
     };
     let raw = raw.as_str();
     let id = t.at("id").as_i64().ok_or_else(|| anyhow!(tr!("Telepy's answer has no id for '{raw}'; try again.")))?;
+    // 之後的訊息把這一條寫進指令裡（「再試一次：telepy rm …」），人會照著打進 shell：要引號才打得進去的（舊名稱裡的
+    // 空白）就加上引號。/ Later messages write this tunnel into a command («To try again: telepy rm …») that is typed
+    // into a shell as shown: text that needs quotes there (a blank in an older name) gets them.
+    let quoted = choose::shell_word(raw);
+    let raw = quoted.as_str();
     let name = name_of(&t).to_string();
     let check_path = format!("/api/reverse/server/{id}/delete-check");
     let mut check = api.get(&check_path);
