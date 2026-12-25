@@ -79,7 +79,7 @@ export function TunnelPageView() {
     const reload = () => void page.reload();
     const form = useTunnelDetails(page.state === "ok" ? id : null, reload, page.tunnel);
     const modals = useTunnelModals();
-    const leave = useLeaveTunnel((still) => (still ? reload() : router.push("/tunnels")));
+    const leaving = useLeaveTunnel(modals, (still) => (still ? reload() : router.push("/tunnels")));
     // 退出經由的群組之後，多半就沒有這條通道了：跟離開自己的分享一樣回清單；別的群組還給的話留在這頁。等答案的時候不說「找不到」。
     // After leaving the group it came through, the tunnel is usually gone: back to the list, as after leaving a share of
     // one's own; when another group still gives it the page stays. "Not found" is not said while that is looked up.
@@ -129,7 +129,7 @@ export function TunnelPageView() {
                 deleted.current = true;
             }}
             onLeftGroup={() => void afterLeavingGroup()}
-            handleLeaveTunnel={leave}
+            leaving={tunnel ? leaving : { ...leaving, dialog: null, refused: null }}
         />
     );
     if (!id || (page.state === "missing" && !leftGroup) || (page.state === "error" && !tunnel)) {
@@ -202,7 +202,7 @@ export function TunnelPageView() {
         onShare: () => modals.setShareModal({ isOpen: true, tunnelId: tunnel.id }),
         onRequestAccess: () => modals.setRequestModal({ isOpen: true, tunnelId: tunnel.id }),
         onToolbox: () => router.push(`${getTerminalPageUrl(tunnel)}&toolbox=1`),
-        onLeave: () => modals.setLeaveConfirm({ isOpen: true, tunnelId: tunnel.id, name: tunnel.host_friendly_name }),
+        onLeave: () => leaving.start(tunnel),
         onDelete: () => modals.setDeleteConfirm({ isOpen: true, tunnelId: tunnel.id, name: tunnel.host_friendly_name }),
     };
 

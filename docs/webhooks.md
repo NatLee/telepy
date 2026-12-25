@@ -11,7 +11,7 @@ There are two kinds. Everyone can set up **personal webhooks** for the notificat
 1. Open **Webhooks** in the sidebar and press **Add webhook**.
 2. **Where to send**: paste the incoming-webhook URL from your chat app, or any endpoint of your own. Telepy recognises the service from the URL and formats messages for it. Pick the **Message language** the people in that channel read. A name is optional.
 3. **What to send**: tick events, or start from a preset (Tunnel status, Security, Approvals, Everything). Each event says who receives it. If you picked status events, set **Wait before a status alert** too.
-4. **Which tunnels**: **All my tunnels** (later ones included) or **Only some**. Sign-in and SSH key events are sent either way.
+4. **Which tunnels**: **All my tunnels** (later ones included) or **Only some**. Events about your account (sign-ins, SSH keys, sharing changed outside the web) are sent either way.
 5. **Custom headers** are optional, for example an `Authorization` header for your own service.
 6. Save, then press **Send test** on the webhook's card to check that it arrives.
 
@@ -65,6 +65,7 @@ The last column marks the curated set that site-wide webhooks can subscribe to.
 | `lan.watched_host` | Network | Whoever watches that machine | — |
 | `share.received` | Sharing and access | The person it was shared with | |
 | `share.ended` | Sharing and access | Both sides of the share, except whoever ended it | |
+| `share.by_credential` | Sharing and access | Whoever the API token, CLI sign-in or connected app that changed the sharing belongs to | |
 | `access.requested` | Sharing and access | The owner and ADMINs, except the requester | |
 | `access.decided` | Sharing and access | The requester | |
 | `command.approval_requested` | Command rules | The rule's approvers (see below) | |
@@ -89,6 +90,7 @@ A few events need a word more:
 - **LAN** (`lan.new_hosts`, `lan.watched_host`): after a scan of a device's network (by hand, scheduled, or a check of one machine) Telepy compares it with what it knew. `lan.new_hosts` = addresses the host list didn't have, from scans of the whole network only and never on a network's first scan; `data` has `count` and `hosts [{id, address, name}]`. `lan.watched_host` goes to people who watch that machine (the Network page's bell, `telepy lan watch`) and can still see the tunnel, when it wasn't seen, came back, or opened or closed ports; `data` has `host_id`, `host`, `address`, `state` (`down` / `up` / `ports`), `opened`, `closed`. Both link to the Network page.
 - **Device warnings** (`tunnel.device_warning`): the root disk has under 10 % or 2 GB free, available memory is under 10 %, the 1-minute load is above twice the CPU count, or a reboot is pending. At most once a day per tunnel and kind. `data` has `warning`, `detail`, `avail`, `total`, `load1` and `cpus`.
 - **Ended shares** (`share.ended`): `data.reason` is `revoked`, `left`, `expired`, or `group` when what a group gave them ended (then only that person hears about it). Someone whose own share ended may still have the tunnel through a group: `data.now_group` is that group's name, or `null`.
+- **Sharing changed outside the web** (`share.by_credential`): one of your API tokens, CLI sign-ins or connected apps changed who can use a tunnel, one message per change. A `telepy` command you typed yourself counts too: someone using your sign-in would look exactly the same, and only you can tell. It is sent whichever tunnels the webhook is limited to. `data.via` says what did it (`kind` = `cli`, `token` or `app`, and `name`; for the CLI also `sign_in` and `verified`, which is false when nobody checked the computer's name). `data.changes` has the first three entries and `data.others` how many more there are. Each entry has `tunnel`, `user`, `group` (the group it comes through, or the group itself when `user` is `null`), `permission` (`null` = no access any more), `every_account`, `accounts`, `expires_at`, and `from` when it only starts later. The payload's `tunnel` is there only when all of it is about one tunnel.
 - **Approval requests** (`command.approval_requested`): go to the people the rule names, otherwise to the owner and ADMINs. Not sent for commands you type in your own terminal, but sent for commands from your own MCP agent.
 - **Watching** (`session.watched`): the owner, an ADMIN or an admin started watching your web terminal. `data` has `by`, `account` and `lan_host`.
 - **MCP sessions** (`mcp.session_*`): `data.kind` is `ssh` or `browser`.

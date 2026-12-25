@@ -112,6 +112,13 @@ pub struct McpPrincipal {
 }
 
 impl McpPrincipal {
+    /// 登入的話，它登記成哪個 app；token 和網頁沒有。/ For a sign-in, the app it registered as; tokens and the web have none.
+    pub async fn app(&self, db: &db::Db) -> sqlx::Result<Option<db::oauth::Client>> {
+        match self.credential {
+            Credential::Grant(_) => db::oauth::client_by_id(db, &self.client_id).await,
+            Credential::Token(_) | Credential::Web(_) => Ok(None),
+        }
+    }
     /// `tunnels:manage` 也算有 `tunnels:join`（`api_tokens::grants`）。/ `tunnels:manage` counts as `tunnels:join`.
     pub fn has_scope(&self, scope: &str) -> bool {
         crate::auth::api_tokens::grants(&self.scopes, scope)

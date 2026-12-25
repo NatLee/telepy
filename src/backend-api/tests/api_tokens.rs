@@ -105,9 +105,10 @@ async fn tokens_scopes_restriction_expiry_and_revocation() {
         assert_eq!((r.status, r.json["code"].as_str(), r.json["scope"].as_str()), (StatusCode::FORBIDDEN, Some("token_scope"), Some("tunnels:delete")), "{m} {p}: {}", r.text);
     }
     assert_eq!(app.request(Method::PATCH, &format!("/api/reverse/server/keys/{a}"), Some(&manage), Some(json!({"description": "still mine to change"}))).await.status, StatusCode::OK, "manage still changes a tunnel");
-    for confirm in [json!(null), json!([]), json!(["tunnels:manage"])] {
-        let r = app.post("/api/auth/tokens", Some(&web), json!({"name": "unsure", "scopes": ["tunnels:read", "tunnels:delete"], "confirm": confirm, "expires_at": in_days(10)})).await;
-        assert!(r.status == StatusCode::BAD_REQUEST && r.json["scopes"][0].as_str().is_some_and(|m| m.contains("confirm")), "{confirm}: {}", r.text);
+    let outlives = [("tunnels:delete", "delete tunnels for good"), ("tunnels:share", "give other people access to your tunnels, and they keep it when the token is revoked")];
+    for ((scope, does), confirm) in outlives.iter().flat_map(|s| [json!(null), json!([]), json!(["tunnels:manage"])].map(|c| (s, c))) {
+        let r = app.post("/api/auth/tokens", Some(&web), json!({"name": "unsure", "scopes": ["tunnels:read", scope], "confirm": confirm, "expires_at": in_days(10)})).await;
+        assert_eq!((r.status, &r.json["scopes"][0]), (StatusCode::BAD_REQUEST, &json!(format!("{scope} lets this token {does}. Name it in `confirm` as well to say you mean it."))), "{confirm}");
     }
     let r = app.post("/api/reverse/server/keys", Some(&web), json!({"host_friendly_name": "box-gone", "key": common::device_key("box-gone"), "reverse_port": 41009})).await;
     let gone = r.json["id"].as_i64().unwrap();

@@ -1,16 +1,16 @@
 /**
  * 同意畫面上「給哪些權限、哪些通道」的選擇：MCP / CLI 的同意頁（`useOAuthConsent`）與用代碼登入 CLI 的核可頁
- * （`useDeviceConsent`）共用，規則在 `lib/oauthFlow.ts`（`startingScopes` / `decisionChoices` / `choicesReady`，有測試）。
+ * （`useDeviceConsent`）共用，規則在 `lib/oauthFlow.ts`（`startingChoices` / `decisionChoices` / `choicesReady`，有測試）。
  * 另外 `sendDecision` = 送出決定，帳號有兩步驟驗證時先再驗證、伺服器中途要求再驗證就問一次。
  * The "which permissions, which tunnels" choices of a consent screen, shared by the MCP / CLI consent page
  * (`useOAuthConsent`) and the page that approves a CLI sign-in with a code (`useDeviceConsent`); the rules are in
- * `lib/oauthFlow.ts` (`startingScopes` / `decisionChoices` / `choicesReady`, tested). `sendDecision` posts a decision,
+ * `lib/oauthFlow.ts` (`startingChoices` / `decisionChoices` / `choicesReady`, tested). `sendDecision` posts a decision,
  * stepping up first for two-step accounts and once more when the server asks for it.
  */
 import { useCallback, useMemo, useState } from "react";
 import { apiFetch, readJson } from "@/lib/api";
 import { needsReauth, type MfaMethod, type MfaProof } from "@/lib/mfa";
-import { choicesReady, decisionChoices, keptChoices, matchesTunnel, startingScopes } from "@/lib/oauthFlow";
+import { choicesReady, decisionChoices, keptChoices, matchesTunnel, startingChoices, type HeldAccess, type StartingChoices } from "@/lib/oauthFlow";
 
 export interface ConsentScope {
     name: string;
@@ -26,8 +26,9 @@ export interface ConsentTunnel {
 }
 
 /**
- * `scopes` / `tunnels` = 伺服器這次提出的（還沒載入 = 空陣列）。載入後呼叫 `start(scopes)` 從預設的勾選開始。
- * `scopes` / `tunnels` = what the server offers this time (empty until loaded). Call `start(scopes)` once loaded.
+ * `scopes` / `tunnels` = 伺服器這次提出的（還沒載入 = 空陣列）。載入後呼叫 `start(…)`，從預設的勾選、現在的通道範圍開始。
+ * `scopes` / `tunnels` = what the server offers this time (empty until loaded). Call `start(…)` once loaded: the default
+ * ticks and the tunnels held now.
  */
 export function useConsentChoices(scopes: readonly ConsentScope[], tunnels: readonly ConsentTunnel[]) {
     const [selectedScopes, setSelectedScopes] = useState<string[]>([]);
@@ -35,13 +36,18 @@ export function useConsentChoices(scopes: readonly ConsentScope[], tunnels: read
     const [tunnelMode, setTunnelMode] = useState<"all" | "some">("all");
     const [tunnelIds, setTunnelIds] = useState<number[]>([]);
     const [tunnelQuery, setTunnelQuery] = useState("");
+    /** 現在有的（重新登入時）：哪些要自己再勾、限了幾條通道。/ What is held now (signing in again). */
+    const [held, setHeld] = useState<Pick<StartingChoices, "had" | "limited"> | null>(null);
 
-    /** 新的請求：從預設開始（要明說的不勾、全部通道）。/ A new request: start from the defaults. */
-    const start = useCallback((offered: readonly ConsentScope[]) => {
-        setSelectedScopes(startingScopes(offered));
-        setTunnelMode("all");
-        setTunnelIds([]);
+    /** 新的請求：從預設開始（要明說的不勾），通道照現在的登入 `earlier`，沒有就是全部。
+     *  A new request: start from the defaults, with the tunnels of the sign-in held now (`earlier`), else every tunnel. */
+    const start = useCallback((offered: readonly ConsentScope[], earlier: readonly HeldAccess[] = [], available: readonly ConsentTunnel[] = []) => {
+        const first = startingChoices(offered, earlier, available.map((x) => x.id));
+        setSelectedScopes(first.selectedScopes);
+        setTunnelMode(first.tunnelMode);
+        setTunnelIds(first.tunnelIds);
         setTunnelQuery("");
+        setHeld({ had: first.had, limited: first.limited });
     }, []);
 
     /** 同一個請求重新載入：留下還有效的選擇，不擴大（`keptChoices`）。/ The same request reloaded: keep what is still valid. */
@@ -77,7 +83,7 @@ export function useConsentChoices(scopes: readonly ConsentScope[], tunnels: read
 
     const picked = { selectedScopes, tunnelMode, tunnelIds };
     return {
-        state: { selectedScopes, tunnelMode, tunnelIds, tunnelQuery, allTunnels, shownTunnels },
+        state: { selectedScopes, tunnelMode, tunnelIds, tunnelQuery, allTunnels, shownTunnels, held },
         actions: { toggleScope, toggleTunnel, setTunnelMode, setTunnelQuery, setShownTunnels },
         start,
         keep,

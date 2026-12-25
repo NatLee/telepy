@@ -3,10 +3,16 @@
 //! 1. 動手的人帳號還在用，而且現在管得了那條通道。/ The account of whoever does it works, and they manage the tunnel now.
 //! 2. 拿走不會讓人變多：自己離開不行，管理的人要明說「改照群組的」。/ Taking away never gives more: leaving is refused,
 //!    and a manager has to say "back to the group".
-//! 3. 「要先確認是你」的通道上有人會變多，就要先確認；CLI、token、app 沒辦法確認，所以不做。群組也算：答應給它的變多了，之後
-//!    加入的人就會拿到，所以就算現在裡面沒有人、或暫停中，也要先確認。/ On a tunnel that asks first, someone getting more
-//!    needs a confirmation; a CLI, a token or an app can't give one, so it is refused. A group counts too: what it is
-//!    promised goes to whoever joins later, so it asks even while nobody is in the group, or its share is paused.
+//! 3. 有人會變多，token 和登入就要有 `tunnels:share`，不管走的是哪一條路由（改帳號的名字也會讓人變多）。
+//!    / Someone getting more takes `tunnels:share` from a token or a sign-in, whatever the route (renaming an account can give
+//!    more, too).
+//! 4. 「要先確認是你」的通道上有人會變多，就要先確認；CLI、token、app 沒辦法確認，所以不做。
+//!    / On a tunnel that asks first, someone getting more needs a confirmation; a CLI, a token or an app can't give one, so it
+//!    is refused.
+//!
+//! 群組也算「有人」：答應給它的變多了，之後加入的人就會拿到，所以就算現在裡面沒有人、或暫停中，3 和 4 也算。
+//! A group counts as someone: what it is promised goes to whoever joins later, so 3 and 4 hold even while nobody is in the group,
+//! or its share is paused.
 //!
 //! 公司帳號同步、時間到了、主控台不擋：沒有人可以問。啟用帳號也不擋：只是恢復以前給過的。
 //! Company directory sync, time and the console are never stopped: there is nobody to ask. Nor is switching an account
@@ -29,11 +35,13 @@ pub enum Refusal {
     /// 自己離開之後照群組的反而更多。/ Leaving would give the person more, through their group.
     LeavingGivesMore(Line),
     NotAManager { tunnel: i64 },
+    /// 這個 token 或登入沒有拿到分享的權限。/ This token or sign-in was not given the permission to share.
+    MayNotShare { tunnel: i64 },
     /// 輪到的時候，動手的人帳號已經停用。/ By their turn, the account of whoever makes the change was off.
     SwitchedOff,
 }
 
-/// 依序檢查上面三條；None = 可以做。/ Checks the three above in order; None = go ahead.
+/// 依序檢查上面四條；None = 可以做。/ Checks the four above in order; None = go ahead.
 pub fn judge(before: &World, after: &World, lines: &[Line], actor: &Actor, changes: &[Change], back_to_group: bool) -> Option<Refusal> {
     let can_confirm = match actor.via {
         Via::Web => true,
@@ -65,7 +73,11 @@ pub fn judge(before: &World, after: &World, lines: &[Line], actor: &Actor, chang
     }
     let people = lines.iter().filter(|l| l.more()).map(|l| l.tunnel);
     let groups = after.shares.iter().filter(|(id, _)| after.promised(**id).more_than(&before.promised(**id))).map(|(_, s)| s.tunnel);
-    let tunnel = people.chain(groups).find(|t| after.tunnels.get(t).is_some_and(|t| t.step_up))?;
+    let given: Vec<i64> = people.chain(groups).collect();
+    if let Some(tunnel) = given.first().copied().filter(|_| !actor.may_share) {
+        return Some(Refusal::MayNotShare { tunnel });
+    }
+    let tunnel = given.into_iter().find(|t| after.tunnels.get(t).is_some_and(|t| t.step_up))?;
     Some(if can_confirm { Refusal::AskFirst { tunnel } } else { Refusal::NotFromHere { tunnel } })
 }
 
@@ -167,16 +179,17 @@ pub(crate) mod tests {
 
     /// 改動能從哪裡來。新增一種 [`Via`] 就要加在這裡，不然編譯不過。/ Every way in. A new [`Via`] has to be added here to compile.
     pub(crate) fn every_way_in() -> Vec<(&'static str, Actor)> {
-        let alice = |via| Actor { person: Some((ALICE, "alice".into())), via, confirmed: false };
+        let alice = |via| Actor { via, ..Actor::web(ALICE, "alice") };
         let all = vec![
             ("the web, confirmed", alice(Via::Web).confirmed()),
             ("the web", alice(Via::Web)),
             ("the CLI", alice(Via::Cli { host: "natlee-mbp".into(), sign_in: 41, verified: true })),
             ("an API token", alice(Via::Token { name: "ci".into() })),
+            ("an API token that may not share", Actor { may_share: false, ..alice(Via::Token { name: "labels".into() }) }),
             ("an app", alice(Via::App { name: "notes".into() })),
             ("the company directory", Actor::directory("Keycloak")),
             ("time", Actor::time()),
-            ("the console", Actor { person: None, via: Via::Console, confirmed: false }),
+            ("the console", Actor { via: Via::Console, ..Actor::time() }),
         ];
         for (_, actor) in &all {
             match actor.via {
@@ -211,6 +224,7 @@ pub(crate) mod tests {
             Refusal::SayBackToGroup(_) => "say back to the group",
             Refusal::LeavingGivesMore(_) => "leaving gives more",
             Refusal::NotAManager { .. } => "not a manager",
+            Refusal::MayNotShare { .. } => "may not share",
             Refusal::SwitchedOff => "switched off",
         }
     }
@@ -235,8 +249,12 @@ pub(crate) mod tests {
         assert_eq!(kinds, (0..12).collect());
     }
 
-    /// 要先確認的話，從這裡來的會得到什麼。/ What someone coming this way gets when a confirmation is due.
+    /// 要先確認的話，從這裡來的會得到什麼。沒有分享權限的，不管要不要確認都一樣。
+    /// What someone coming this way gets when a confirmation is due. Without the permission to share it is the same either way.
     fn unconfirmed(actor: &Actor) -> Option<&'static str> {
+        if !actor.may_share {
+            return Some("may not share");
+        }
         match (&actor.via, actor.confirmed) {
             (Via::Directory { .. } | Via::Time | Via::Console, _) | (_, true) => None,
             (Via::Web, false) => Some("ask first"),
@@ -297,14 +315,15 @@ pub(crate) mod tests {
         w.tunnels.get_mut(&NAS).unwrap().step_up = false;
         for (what, change) in changes_that_give() {
             for (way, actor) in every_way_in() {
-                assert_eq!(judged(&w, &actor, &change, true), None, "{what} from {way}");
+                let want = (!actor.may_share && !matches!(change, Change::Active { .. })).then_some("may not share");
+                assert_eq!(judged(&w, &actor, &change, true), want, "{what} from {way}");
             }
         }
     }
 
     #[test]
     fn taking_away_never_gives_more_unless_a_manager_says_so() {
-        let as_ = |id: i64| Actor { person: Some((id, "someone".into())), via: Via::Web, confirmed: true };
+        let as_ = |id: i64| Actor::web(id, "someone").confirmed();
         let end = |person| Change::End { tunnel: NAS, person };
         // (自己的, 群組給的, 自己離開, 管理的人取消) / (their own, the group's, leaving, taken away by a manager)
         let more = (Some("leaving gives more"), Some("say back to the group"));
@@ -341,7 +360,7 @@ pub(crate) mod tests {
                 assert_ne!(judged(&busy(), &actor, &change, true), Some("not a manager"), "{what} from {way}, by a manager");
             }
         }
-        let web = |id: i64| Actor { person: Some((id, "someone".into())), via: Via::Web, confirmed: true };
+        let web = |id: i64| Actor::web(id, "someone").confirmed();
         let to = |person, level| edit(person, Some(level), None, None);
         let cases = [
             ("the owner", ROOT, Change::End { tunnel: NAS, person: BOB }, None),
@@ -377,7 +396,7 @@ pub(crate) mod tests {
         let after = w.apply(&changes).unwrap();
         for (way, actor) in every_way_in().into_iter().filter(|(_, a)| a.person.is_some() && !a.confirmed) {
             let refused = judge(&w, &after, &lines(&w, &after), &actor, &changes, false).map(name);
-            assert_eq!(refused, Some(if actor.via == Via::Web { "ask first" } else { "not from here" }), "{way}");
+            assert_eq!(refused, unconfirmed(&actor), "{way}");
         }
     }
 }

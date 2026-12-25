@@ -106,6 +106,10 @@ pub const REGISTRATION_KEEPS_OPEN: &str = "2026-12-08-registration-keeps-open";
 /// Tokens made afterwards tick it themselves (and confirm it once more).
 pub const MANAGE_TOKENS_KEEP_DELETE: &str = "2026-12-23-manage-tokens-keep-delete";
 
+/// 分享也從 `tunnels:manage` 分出來了（`tunnels:share`），一樣補給之前發的。
+/// Sharing left `tunnels:manage` as well (`tunnels:share`), and tokens from before it get it the same way.
+pub const MANAGE_TOKENS_KEEP_SHARE: &str = "2026-12-26-manage-tokens-keep-share";
+
 async fn applied(pool: &SqlitePool, name: &str) -> sqlx::Result<bool> {
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telepy_data_migration WHERE name = ?").bind(name).fetch_one(pool).await?;
     Ok(n > 0)
@@ -129,7 +133,8 @@ pub async fn run_data_migrations(pool: &SqlitePool) -> anyhow::Result<()> {
     registration_keeps_open(pool).await?;
     key_groups_many(pool).await?;
     key_group_member_mirror(pool).await?;
-    manage_tokens_keep_delete(pool).await
+    manage_tokens_keep(pool, MANAGE_TOKENS_KEEP_DELETE, crate::auth::api_tokens::DELETE).await?;
+    manage_tokens_keep(pool, MANAGE_TOKENS_KEEP_SHARE, crate::auth::api_tokens::SHARE).await
 }
 
 /// 舊的一把一組表重建一次，跟上多對多之後的變動（之後每次成員變動都由 `db::groups` 同步）。
@@ -219,27 +224,29 @@ async fn tunnel_token_no_scan(pool: &SqlitePool) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn manage_tokens_keep_delete(pool: &SqlitePool) -> anyhow::Result<()> {
-    use crate::auth::api_tokens::{DELETE, MANAGE};
-    if applied(pool, MANAGE_TOKENS_KEEP_DELETE).await? {
+/// `left` 從 `tunnels:manage` 分出來了：之前發的管理 token 補上它，只補這一次。通道 token 從來沒有 `tunnels:manage`。
+/// `left` is no longer part of `tunnels:manage`: manage tokens from before get it, this once. Tunnel tokens never held
+/// `tunnels:manage`.
+async fn manage_tokens_keep(pool: &SqlitePool, upgrade: &str, left: &str) -> anyhow::Result<()> {
+    use crate::auth::api_tokens::{with_scope, MANAGE};
+    if applied(pool, upgrade).await? {
         return Ok(());
     }
     let mut tx = pool.begin().await?;
     let rows: Vec<(i64, String)> = sqlx::query_as("SELECT id, scope FROM telepy_api_token WHERE machine_tunnel_id IS NULL").fetch_all(&mut *tx).await?;
     let mut changed = 0u64;
     for (id, scope) in rows {
-        let held: Vec<&str> = scope.split_whitespace().collect();
-        if !held.contains(&MANAGE) || held.contains(&DELETE) {
+        let held: Vec<String> = scope.split_whitespace().map(str::to_string).collect();
+        if !held.iter().any(|s| s == MANAGE) || held.iter().any(|s| s == left) {
             continue;
         }
-        // 標準順序：`tunnels:manage` 之前。/ In canonical order: before `tunnels:manage`.
-        let with: Vec<&str> = held.iter().flat_map(|s| if *s == MANAGE { vec![DELETE, MANAGE] } else { vec![*s] }).collect();
+        let with = with_scope(held, left);
         changed = changed.saturating_add(sqlx::query("UPDATE telepy_api_token SET scope = ? WHERE id = ?").bind(with.join(" ")).bind(id).execute(&mut *tx).await?.rows_affected());
     }
-    sqlx::query("INSERT INTO telepy_data_migration (name, applied_at) VALUES (?, ?)").bind(MANAGE_TOKENS_KEEP_DELETE).bind(crate::util::now_db()).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO telepy_data_migration (name, applied_at) VALUES (?, ?)").bind(upgrade).bind(crate::util::now_db()).execute(&mut *tx).await?;
     tx.commit().await?;
     if changed > 0 {
-        tracing::info!(changed, "data migration: tokens with tunnels:manage keep deleting tunnels (tunnels:delete added)");
+        tracing::info!(changed, added = left, "data migration: tokens with tunnels:manage keep what left it");
     }
     Ok(())
 }

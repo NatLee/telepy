@@ -29,7 +29,7 @@ use serde_json::{json, Value};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::AppJson;
-use crate::access_change::{self, Acting, Ask, Change, MemberEdit};
+use crate::access_change::{self, Acting, Ask, Asked, Change, MemberEdit};
 use crate::auth::AuthUser;
 use crate::db::{self, access_world::Scope, users::User};
 use crate::error::{ApiError, ApiResult};
@@ -201,8 +201,8 @@ async fn list(State(state): State<AppState>, AuthUser(me): AuthUser) -> ApiResul
     Ok(Json(list_json(&state, &me).await?))
 }
 
-#[utoipa::path(post, path = "/api/user/groups", tag = "Personal Groups", security(("bearer" = [])), request_body = super::schemas::PersonalGroupWrite, responses((status = 201, description = "The list, plus `created_id`", body = super::schemas::PersonalGroups), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody)))]
-async fn create(State(state): State<AppState>, AuthUser(me): AuthUser, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
+#[utoipa::path(post, path = "/api/user/groups", tag = "Personal Groups", security(("bearer" = [])), params(Asked), request_body = super::schemas::PersonalGroupWrite, responses((status = 201, description = "The list, plus `created_id`", body = super::schemas::PersonalGroups), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 409, description = "share_changed: `seen` is not the mark of an empty list, and a new group changes nobody's access; nothing was done", body = super::schemas::AccessChanges)))]
+async fn create(State(state): State<AppState>, Acting(me, _, asked): Acting, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
     let name = super::access::parse_name(&body)?.ok_or_else(|| ApiError::field("name", "This field is required."))?;
     let description = super::access::parse_description(&body)?.unwrap_or_default();
     let members = parse_members(&state, &me, &body, &[]).await?.unwrap_or_default();
@@ -212,14 +212,16 @@ async fn create(State(state): State<AppState>, AuthUser(me): AuthUser, AppJson(b
     if db::features::personal_name_taken(&state.db, me.id, &name, None).await? {
         return Err(ApiError::field("name", "A group with this name already exists."));
     }
+    // 還沒分享到哪裡，所以沒有人會變。/ It is shared nowhere yet, so nobody's access changes.
+    asked.nothing()?;
     let id = db::features::create_personal(&state.db, me.id, &name, &description, &members).await?;
     let mut out = list_json(&state, &me).await?;
     out.put("created_id", json!(id));
     Ok((StatusCode::CREATED, Json(out)))
 }
 
-#[utoipa::path(patch, path = "/api/user/groups/{id}", tag = "Personal Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Group id")), request_body = super::schemas::PersonalGroupWrite, responses((status = 200, body = super::schemas::PersonalGroups), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn update(State(state): State<AppState>, Acting(me, actor): Acting, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+#[utoipa::path(patch, path = "/api/user/groups/{id}", tag = "Personal Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Group id"), Asked), request_body = super::schemas::PersonalGroupWrite, responses((status = 200, body = super::schemas::PersonalGroups), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "share_changed: what it would change is no longer the list that `seen` stands for; nothing was done", body = super::schemas::AccessChanges)))]
+async fn update(State(state): State<AppState>, Acting(me, actor, asked): Acting, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     mine(&state, &me, id).await?;
     let name = super::access::parse_name(&body)?;
     let description = super::access::parse_description(&body)?;
@@ -233,16 +235,18 @@ async fn update(State(state): State<AppState>, Acting(me, actor): Acting, Path(i
     // 先改成員：規矩不讓改的話，這個請求就什麼都沒動到。/ Members first: when the rules say no, nothing of the request was done.
     if let Some(m) = members {
         let edit = MemberEdit::Exactly(m.into_iter().collect());
-        access_change::run(&state, Ask::new(actor, vec![Change::Members { group: id, edit }])).await?;
+        access_change::run(&state, Ask { asked, ..Ask::new(actor, vec![Change::Members { group: id, edit }]) }).await?;
+    } else {
+        asked.nothing()?;
     }
     db::features::update_personal(&state.db, id, name.as_deref(), description.as_deref()).await?;
     Ok(Json(list_json(&state, &me).await?))
 }
 
-#[utoipa::path(delete, path = "/api/user/groups/{id}", tag = "Personal Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Group id")), responses((status = 200, body = super::schemas::PersonalGroups), (status = 404, body = super::schemas::ErrorBody)))]
-async fn remove(State(state): State<AppState>, Acting(me, actor): Acting, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+#[utoipa::path(delete, path = "/api/user/groups/{id}", tag = "Personal Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Group id"), Asked), responses((status = 200, body = super::schemas::PersonalGroups), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "share_changed: what it would change is no longer the list that `seen` stands for; nothing was done", body = super::schemas::AccessChanges)))]
+async fn remove(State(state): State<AppState>, Acting(me, actor, asked): Acting, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     mine(&state, &me, id).await?;
-    access_change::run(&state, Ask::new(actor, vec![Change::DeleteGroup { group: id }])).await?;
+    access_change::run(&state, Ask { asked, ..Ask::new(actor, vec![Change::DeleteGroup { group: id }]) }).await?;
     Ok(Json(list_json(&state, &me).await?))
 }
 
@@ -258,8 +262,8 @@ async fn preview(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id)
 /// 增減成員（不會蓋掉同時的修改）。body `{add?, remove?}`：加人照個人群組的規則（還在用的帳號、不能是自己、
 /// 上限、要管得到通道），拿掉永遠可以。/ Add / remove members as a delta. Adding follows the personal rules (active
 /// accounts, not yourself, the limit, managing a tunnel); removing is always allowed.
-#[utoipa::path(post, path = "/api/user/groups/{id}/members", tag = "Personal Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Group id")), request_body = super::schemas::MembersDelta, responses((status = 200, body = super::schemas::PersonalGroups), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn members(State(state): State<AppState>, Acting(me, actor): Acting, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+#[utoipa::path(post, path = "/api/user/groups/{id}/members", tag = "Personal Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Group id"), Asked), request_body = super::schemas::MembersDelta, responses((status = 200, body = super::schemas::PersonalGroups), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "share_changed: what it would change is no longer the list that `seen` stands for; nothing was done", body = super::schemas::AccessChanges)))]
+async fn members(State(state): State<AppState>, Acting(me, actor, asked): Acting, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     mine(&state, &me, id).await?;
     let (add, remove) = super::access::parse_delta(&state, &body, true).await?;
     if add.contains(&me.id) {
@@ -277,15 +281,15 @@ async fn members(State(state): State<AppState>, Acting(me, actor): Acting, Path(
         return Err(ApiError::field("add", format!("At most {MAX_MEMBERS} people in a group.")));
     }
     let edit = MemberEdit::Delta { add: add.into_iter().collect(), remove: remove.into_iter().collect() };
-    access_change::run(&state, Ask::new(actor, vec![Change::Members { group: id, edit }])).await?;
+    access_change::run(&state, Ask { asked, ..Ask::new(actor, vec![Change::Members { group: id, edit }]) }).await?;
     Ok(Json(list_json(&state, &me).await?))
 }
 
 /// 退出別人的個人群組：經由它拿到的通道收回（自己另有的分享不受影響）。只限個人群組：管理員維護的群組由管理員 /
 /// 身分提供者管（404），角色也是 404。/ Leave someone else's personal group: tunnels held through it go (shares of your own
 /// stay). Personal groups only: admin-kept groups are kept by admins / the identity provider (404), and so is a role.
-#[utoipa::path(delete, path = "/api/user/groups/{id}/membership", tag = "Personal Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Group id")), responses((status = 200, body = super::schemas::GroupLeft), (status = 404, body = super::schemas::ErrorBody)))]
-async fn leave(State(state): State<AppState>, Acting(me, actor): Acting, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+#[utoipa::path(delete, path = "/api/user/groups/{id}/membership", tag = "Personal Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Group id"), Asked), responses((status = 200, body = super::schemas::GroupLeft), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "share_changed: what it would change is no longer the list that `seen` stands for; nothing was done", body = super::schemas::AccessChanges)))]
+async fn leave(State(state): State<AppState>, Acting(me, actor, asked): Acting, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     let group = db::features::sharing_group(&state.db, id)
         .await?
         .filter(|g| g.is_personal() && g.owner_id.is_some_and(|o| o != me.id))
@@ -294,7 +298,7 @@ async fn leave(State(state): State<AppState>, Acting(me, actor): Acting, Path(id
         return Err(ApiError::not_found("Group not found."));
     }
     let edit = MemberEdit::Delta { add: BTreeSet::new(), remove: [me.id].into() };
-    let done = access_change::run(&state, Ask::new(actor, vec![Change::Members { group: id, edit }])).await?;
+    let done = access_change::run(&state, Ask { asked, ..Ask::new(actor, vec![Change::Members { group: id, edit }]) }).await?;
     let shares = done.after.shares.values().filter(|s| s.group == id).count();
     if let Some(o) = group.owner_id {
         state.hub.notify_user(o, &json!({ "action": "PERSONAL-GROUP-LEFT", "group_id": id, "group": group.label(), "user": me.username }));

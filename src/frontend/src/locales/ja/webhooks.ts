@@ -223,6 +223,8 @@ export const webhooks: Record<keyof typeof source, string> = {
     "webhooks.ev.shareReceivedHint": "誰かがあなたとトンネルを共有しました。",
     "webhooks.ev.shareEnded": "共有の終了",
     "webhooks.ev.shareEndedHint": "共有が取り消された、抜けた、または期限切れになりました。",
+    "webhooks.ev.shareByCredential": "Web 以外での共有の変更",
+    "webhooks.ev.shareByCredentialHint": "あなたの API トークン、CLI のサインイン、または接続したアプリが、トンネルを使える人を変更しました。",
     "webhooks.ev.accessRequested": "アクセス申請",
     "webhooks.ev.accessRequestedHint": "共有先が、あなたの管理するトンネルでアカウントの追加や権限の引き上げを申請しました。",
     "webhooks.ev.accessDecided": "アクセス申請の結果",

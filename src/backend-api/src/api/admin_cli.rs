@@ -80,11 +80,7 @@ pub async fn guard(state: &AppState, delegated: &Delegated) -> ApiResult<Caller>
 }
 
 async fn admits(state: &AppState, p: &McpPrincipal) -> ApiResult<bool> {
-    if !matches!(p.credential, Credential::Grant(_)) || p.machine {
-        return Ok(false);
-    }
-    let client = db::oauth::client_by_id(&state.db, &p.client_id).await?;
-    Ok(is_cli_sign_in(p.credential, p.machine, client.as_ref()))
+    Ok(is_cli_sign_in(p.credential, p.machine, p.app(&state.db).await?.as_ref()))
 }
 
 /// CLI 能用的證明方法（終端機做不了 passkey）。純函式。/ The proofs the CLI can give (no passkey in a terminal). Pure.

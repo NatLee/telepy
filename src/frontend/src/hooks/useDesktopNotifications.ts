@@ -21,6 +21,7 @@ import { allowNotification, useNotifyPrefsLoader } from "./useNotifyPrefs";
 import { useAppName } from "./useAppName";
 import { pushActiveHere, usePushSync } from "./usePush";
 import { lanNewHostsText, lanWatchText } from "@/lib/lanAlerts";
+import { noticeText } from "@/lib/notifyPrefs";
 import { showViaServiceWorker } from "@/lib/serviceWorker";
 
 const KEY = "telepy.desktopNotify";
@@ -180,6 +181,9 @@ export function useDesktopNotifications() {
             const place = [ip, placeLabel(geo, locale)].filter(Boolean).join(", ") || "?";
             const device = typeof msg.device === "string" && msg.device ? msg.device : t("security.unknownDevice");
             showPushed("sign-in", t("security.newDeviceToast", { device, place }), msg);
+        },
+        [NOTIFICATION_ACTIONS.SHARE_BY_CREDENTIAL]: (msg: NotificationPayload) => {
+            showPushed(`credential-${msg.tunnel_id ?? 0}`, noticeText(msg, locale), msg);
         },
     });
 }

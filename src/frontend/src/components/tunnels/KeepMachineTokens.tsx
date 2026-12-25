@@ -29,9 +29,11 @@ export function KeepMachineTokens({ username, tokens, keep, onToggle }: { userna
                         <label className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-muted">
                             <input type="checkbox" className="accent-primary" checked={keep.includes(k.id)} onChange={() => onToggle(k.id)} />
                             <KeyRound size={14} className="shrink-0 text-muted-foreground" aria-hidden />
-                            <span className="min-w-0 truncate">{k.name}</span>
-                            <code className="shrink-0 text-xs text-muted-foreground">{k.prefix}…</code>
-                            <span className="ml-auto shrink-0 text-xs text-muted-foreground">{keep.includes(k.id) ? t("share.machineTokens.keep") : t("share.machineTokens.ends")}</span>
+                            {/* 名字要完整：放不下時開頭那段換到下一行。/ The name stays whole: without room, the token's start goes to the next line. */}
+                            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                                {k.name} <code className="whitespace-nowrap text-xs text-muted-foreground">{k.prefix}…</code>
+                            </span>
+                            <span className="shrink-0 text-xs text-muted-foreground">{keep.includes(k.id) ? t("share.machineTokens.keep") : t("share.machineTokens.ends")}</span>
                         </label>
                     </li>
                 ))}

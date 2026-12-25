@@ -222,6 +222,8 @@ export const webhooks = {
     "webhooks.ev.shareReceivedHint": "Someone shared a tunnel with you.",
     "webhooks.ev.shareEnded": "Share ended",
     "webhooks.ev.shareEndedHint": "A share was revoked, left or expired.",
+    "webhooks.ev.shareByCredential": "Sharing changed outside the web",
+    "webhooks.ev.shareByCredentialHint": "One of your API tokens, CLI sign-ins or connected apps changed who can use a tunnel.",
     "webhooks.ev.accessRequested": "Access requested",
     "webhooks.ev.accessRequestedHint": "A sharee asks for more accounts or a higher permission on a tunnel you manage.",
     "webhooks.ev.accessDecided": "Access request decided",

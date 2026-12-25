@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use super::catalog::Kind;
 use super::TunnelRef;
+use crate::util::utc_minutes;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
@@ -115,6 +116,7 @@ pub fn title(kind: Kind, lang: Lang) -> String {
         Kind::LanWatchedHost => ("注意的機器有變化", "注目しているマシンに変化"),
         Kind::ShareReceived => ("有通道分享給你", "トンネルが共有されました"),
         Kind::ShareEnded => ("分享結束", "共有の終了"),
+        Kind::ShareByCredential => ("用你的帳號改了分享", "あなたのアカウントで共有が変更されました"),
         Kind::AccessRequested => ("存取申請", "アクセス申請"),
         Kind::AccessDecided => ("存取申請有結果了", "アクセス申請の結果"),
         Kind::CommandApprovalRequested => ("指令等待核准", "コマンドの承認待ち"),
@@ -156,6 +158,65 @@ fn session_what(lang: Lang, kind: &str, account: &str) -> String {
         "rustdesk" => acc("a RustDesk session", "RustDesk 連線", "RustDesk セッション"),
         other => acc(other, other, other),
     }
+}
+
+/// 改了分享的是哪個登入或 token，照它自己說的名字。/ The sign-in or token that changed sharing, by the name it goes by.
+fn credential(lang: Lang, via: &Value) -> String {
+    let name = s(via, "name");
+    match s(via, "kind") {
+        "cli" => {
+            let sign_in = via.get("sign_in").and_then(Value::as_i64).unwrap_or(0);
+            let unverified = !name.is_empty() && via.get("verified").and_then(Value::as_bool) == Some(false);
+            let about = [
+                (!name.is_empty()).then(|| name.to_string()),
+                unverified.then(|| tri(lang, "name not verified".into(), "名稱未查證".into(), "名前は未確認".into())),
+                Some(tri(lang, format!("sign-in {sign_in}"), format!("登入 {sign_in}"), format!("サインイン {sign_in}"))),
+            ];
+            let about: Vec<String> = about.into_iter().flatten().collect();
+            tri(lang, format!("telepy CLI ({})", about.join(", ")), format!("telepy CLI（{}）", about.join("，")), format!("telepy CLI（{}）", about.join("、")))
+        }
+        "token" => tri(lang, format!("API token \"{name}\""), format!("API token「{name}」"), format!("API トークン「{name}」")),
+        _ => tri(lang, format!("The app \"{name}\""), format!("app「{name}」"), format!("アプリ「{name}」")),
+    }
+}
+
+/// 誰（或哪個群組）在哪條通道，現在有什麼：「bob on nas (VIEW: pi, through the group ops)」。
+/// Who (or which group) on which tunnel, and what they have now: "bob on nas (VIEW: pi, through the group ops)".
+fn has_now(lang: Lang, c: &Value) -> String {
+    let (tunnel, user, group) = (s(c, "tunnel"), s(c, "user"), s(c, "group"));
+    let who = if user.is_empty() {
+        tri(lang, format!("the group {group} on {tunnel}"), format!("{tunnel} 的群組 {group}"), format!("{tunnel} のグループ {group}"))
+    } else {
+        tri(lang, format!("{user} on {tunnel}"), format!("{tunnel} 的 {user}"), format!("{tunnel} の {user}"))
+    };
+    let from = match s(c, "from") {
+        "" => String::new(),
+        at => {
+            let at = utc_minutes(at);
+            tri(lang, format!("from {at}: "), format!("從 {at} 起："), format!("{at} から："))
+        }
+    };
+    let what = match s(c, "permission") {
+        "" => tri(lang, "no access any more".into(), "不能用了".into(), "アクセスなし".into()),
+        level => {
+            let level = level.to_uppercase();
+            let accounts = c.get("accounts").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+            let level = match accounts.as_str() {
+                _ if c.get("every_account").and_then(Value::as_bool) == Some(true) => level,
+                "" => tri(lang, format!("{level}, no account"), format!("{level}，沒有登入帳號"), format!("{level}、アカウントなし")),
+                some => tri(lang, format!("{level}: {some}"), format!("{level}：{some}"), format!("{level}：{some}")),
+            };
+            let through = (!user.is_empty() && !group.is_empty()).then(|| tri(lang, format!("through the group {group}"), format!("經由群組 {group}"), format!("グループ {group} 経由")));
+            let until = Some(s(c, "expires_at")).filter(|at| !at.is_empty()).map(utc_minutes).map(|at| tri(lang, format!("until {at}"), format!("到 {at}"), format!("{at} まで")));
+            let parts: Vec<String> = [Some(level), until, through].into_iter().flatten().collect();
+            parts.join(match lang {
+                Lang::En => ", ",
+                Lang::ZhTw => "，",
+                Lang::Ja => "、",
+            })
+        }
+    };
+    tri(lang, format!("{who} ({from}{what})"), format!("{who}（{from}{what}）"), format!("{who}（{from}{what}）"))
 }
 
 /// 事件的完整句子。/ The event's sentence.
@@ -318,6 +379,19 @@ pub fn sentence(kind: Kind, lang: Lang, tunnel: Option<&TunnelRef>, d: &Value) -
                 "" => ended,
                 group => tri(lang, format!("{ended}; they now have what the group {group} gives"), format!("{ended}，現在照群組 {group} 的設定"), format!("{ended}。現在はグループ {group} の設定に従っています")),
             }
+        }
+        Kind::ShareByCredential => {
+            let via = d.get("via").unwrap_or(&Value::Null);
+            let list: Vec<String> = d.get("changes").and_then(Value::as_array).into_iter().flatten().map(|c| has_now(lang, c)).collect();
+            let more = d.get("others").and_then(Value::as_u64).filter(|n| *n > 0);
+            let more = more.map(|n| tri(lang, format!(" and {n} more"), format!("，還有 {n} 筆"), format!("、ほか {n} 件"))).unwrap_or_default();
+            let (who, page) = (credential(lang, via), if s(via, "kind") == "app" { "MCP" } else { "API" });
+            tri(
+                lang,
+                format!("{who} changed sharing with your account: {}{more}. Not you? Revoke it on the {page} page.", list.join(", ")),
+                format!("{who}用你的帳號改了分享：{}{more}。不是你的話，請到 {page} 頁撤銷。", list.join("、")),
+                format!("{who}があなたのアカウントで共有を変更しました：{}{more}。心当たりがなければ、{page} ページで取り消してください。", list.join("、")),
+            )
         }
         Kind::AccessRequested => {
             let reason = s(d, "reason");
@@ -571,6 +645,42 @@ mod tests {
         assert!(sentence(Kind::AccountSignInNewDevice, Lang::En, None, &d).starts_with("alice signed in from a new device: Firefox · Windows at 203.0.113.9, JP."));
         assert!(sentence(Kind::AccountSignInNewDevice, Lang::ZhTw, None, &d).starts_with("alice 從新的裝置登入：Firefox · Windows"));
         assert!(sentence(Kind::AccountSignInNewDevice, Lang::Ja, None, &json!({"user": "alice"})).contains("不明なブラウザー"));
+    }
+
+    #[test]
+    fn sharing_changed_with_your_account_reads_well_in_every_language() {
+        let kind = Kind::parse("share.by_credential").expect("the event");
+        let has = |user: Option<&str>, group: Option<&str>, permission: Option<&str>, accounts: &[&str], from: Option<&str>| {
+            json!({"tunnel": "nas", "user": user, "group": group, "permission": permission, "every_account": permission == Some("admin"), "accounts": accounts, "expires_at": null, "from": from})
+        };
+        let changes = [
+            has(Some("bob"), Some("ops"), Some("view"), &["pi", "root"], None),
+            has(Some("carol"), None, None, &[], None),
+            has(None, Some("leads"), Some("edit"), &[], Some("2026-12-24T12:00:00Z")),
+        ];
+        let d = json!({"via": {"kind": "cli", "name": "server-7", "sign_in": 41, "verified": false}, "changes": changes, "others": 27});
+        let want = [
+            "telepy CLI (server-7, name not verified, sign-in 41) changed sharing with your account: bob on nas (VIEW: pi, root, through the group ops), carol on nas (no access any more), \
+             the group leads on nas (from 2026-12-24 12:00 UTC: EDIT, no account) and 27 more. Not you? Revoke it on the API page.",
+            "telepy CLI（server-7，名稱未查證，登入 41）用你的帳號改了分享：nas 的 bob（VIEW：pi, root，經由群組 ops）、nas 的 carol（不能用了）、\
+             nas 的群組 leads（從 2026-12-24 12:00 UTC 起：EDIT，沒有登入帳號），還有 27 筆。不是你的話，請到 API 頁撤銷。",
+            "telepy CLI（server-7、名前は未確認、サインイン 41）があなたのアカウントで共有を変更しました：nas の bob（VIEW：pi, root、グループ ops 経由）、nas の carol（アクセスなし）、\
+             nas のグループ leads（2026-12-24 12:00 UTC から：EDIT、アカウントなし）、ほか 27 件。心当たりがなければ、API ページで取り消してください。",
+        ];
+        for (lang, want) in Lang::ALL.iter().zip(want) {
+            assert_eq!(sentence(kind, *lang, None, &d), want);
+        }
+        let by = |via: Value| Lang::ALL.iter().map(|l| sentence(kind, *l, None, &json!({"via": via, "changes": [], "others": 0}))).collect::<Vec<_>>();
+        for (via, starts, page) in [
+            (json!({"kind": "cli", "name": "", "sign_in": 41, "verified": true}), ["telepy CLI (sign-in 41) ", "telepy CLI（登入 41）", "telepy CLI（サインイン 41）"], "API"),
+            (json!({"kind": "token", "name": "ci"}), ["API token \"ci\" ", "API token「ci」", "API トークン「ci」"], "API"),
+            (json!({"kind": "app", "name": "notes"}), ["The app \"notes\" ", "app「notes」", "アプリ「notes」"], "MCP"),
+        ] {
+            let ends = [format!("on the {page} page."), format!("請到 {page} 頁撤銷。"), format!("{page} ページで取り消してください。")];
+            for ((s, start), end) in by(via).iter().zip(starts).zip(ends) {
+                assert!(s.starts_with(start) && s.ends_with(&end), "{s}");
+            }
+        }
     }
 
     #[test]

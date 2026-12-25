@@ -28,7 +28,7 @@ import { useI18n } from "@/lib/i18n";
 import { scopeMap } from "@/lib/scopeMap";
 import { cn } from "@/lib/utils";
 
-const ALL_PERSONAL = ["tunnels:read", "tunnels:join", "tunnels:delete", "tunnels:manage", "ssh:exec", "ssh:files", "network:scan", "browser:use", "proxy:use"];
+const ALL_PERSONAL = ["tunnels:read", "tunnels:join", "tunnels:share", "tunnels:delete", "tunnels:manage", "ssh:exec", "ssh:files", "network:scan", "browser:use", "proxy:use"];
 // 通道 token 沒有 network:scan（掃描要 owner / ADMIN）。/ No network:scan for a tunnel token (scans need owner or ADMIN).
 const ALL_MACHINE = ["tunnels:read", "ssh:exec", "ssh:files", "browser:use", "proxy:use"];
 

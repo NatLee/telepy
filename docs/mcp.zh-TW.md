@@ -96,9 +96,10 @@ MCP client ── POST /mcp ─────────────────�
 | `network:scan` | 探索裝置所在區網的機器 | `lan_scan`、`lan_check`、`lan_os`（只限你擁有或身為 ADMIN 的通道） |
 | `browser:use` | 以你的裝置的身分瀏覽網頁 | `browser_ports` / `browser_open` / `browser_navigate` / `browser_read` / `browser_screenshot` / `browser_click` / `browser_type` / `browser_close` |
 | `proxy:use` | 把你的裝置當成網路代理 | MCP 沒有對應的工具：連線走 `/ws/proxy/`，見[裝置代理](./proxy.zh-TW.md) |
+| `tunnels:share` | 分享通道 | MCP 沒有對應的工具：這是給 `telepy login` 和個人 token 用的，見[用 token 分享通道](cli-tokens.zh-TW.md#用-token-分享通道) |
 | `tunnels:delete` | 刪除通道 | `delete_tunnel`（只限你擁有或擔任 ADMIN 的通道；要自己勾才有，畫面會先請你確認） |
 
-`ssh:exec`、`ssh:files` 與 `browser:use` 在核准頁上會標「可以變更內容」，另外兩個標「唯讀」。
+核准頁把 `tunnels:read` 和 `network:scan` 列在「唯讀」，其他都列在「可以變更內容」。
 
 ### `telepy login` 不算 MCP 應用程式
 

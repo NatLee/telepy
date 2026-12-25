@@ -96,9 +96,10 @@ MCP client ── POST /mcp ─────────────────�
 | `network:scan` | Discover machines on your devices' networks | `lan_scan`, `lan_check`, `lan_os` (only on tunnels you own or are ADMIN on) |
 | `browser:use` | Browse the web as your devices | `browser_ports` / `browser_open` / `browser_navigate` / `browser_read` / `browser_screenshot` / `browser_click` / `browser_type` / `browser_close` |
 | `proxy:use` | Use your devices as a network proxy | none over MCP: connections go through `/ws/proxy/`, see [Device proxy](./proxy.md) |
+| `tunnels:share` | Share tunnels | none over MCP: it is for `telepy login` and personal tokens, see [Sharing with a token](cli-tokens.md#sharing-with-a-token) |
 | `tunnels:delete` | Delete tunnels | `delete_tunnel` (only on tunnels you own or are ADMIN on; never given unless you tick it, and the page asks you to confirm) |
 
-`ssh:exec`, `ssh:files` and `browser:use` carry a **Can make changes** tag on the approval page. The other two are marked **Read only**.
+The approval page lists `tunnels:read` and `network:scan` under **Read only**, and everything else under **Can make changes**.
 
 ### `telepy login` is not an MCP app
 

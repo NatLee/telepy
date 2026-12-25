@@ -85,6 +85,7 @@ mod session_events;
 mod settings_env;
 mod sftp_local;
 mod sftp_ops;
+mod share_by_token;
 mod shell_history;
 mod sign_in_page;
 mod sign_ins;

@@ -25,7 +25,7 @@ paths:
   - "src/frontend/src/hooks/useServerStats.ts"
   - "src/frontend/src/components/health/**"
   - "src/frontend/src/components/layout/SignInHistory.tsx"
-  - "src/frontend/src/components/layout/NewSignInNotice.tsx"
+  - "src/frontend/src/components/layout/AccountNotices.tsx"
   - "src/frontend/src/components/settings/AddressOptions.tsx"
 ---
 

@@ -51,40 +51,45 @@ async fn tunnel_tokens_lose_network_scan_once_and_personal_tokens_keep_it() {
     assert_eq!(first, "tunnels:read network:scan");
 }
 
-/// 分出 `tunnels:delete` 之前的 `tunnels:manage` token 補上它（本來就刪得了）；沒有 `tunnels:manage` 的、通道 token、已經有的
-/// 都不動；只跑一次，所以之後刻意不給刪除的 token 不會被補上。
-/// Tokens that held `tunnels:manage` before `tunnels:delete` was split off get it (they could delete already); ones
-/// without `tunnels:manage`, tunnel tokens and ones that have it are left alone; and it runs once, so a token made
-/// afterwards without delete on purpose is never given it.
+/// 從 `tunnels:manage` 分出去的（刪除、分享）：分出去之前發的管理 token 補上它，因為本來就做得到；其他的一把都不多：沒有
+/// `tunnels:manage` 的、通道 token、已經有的。各只跑一次，所以之後刻意不給的不會被補上。
+/// What left `tunnels:manage` (deleting, sharing): manage tokens from before get it, since they could do it already; no
+/// other token gains anything: ones without `tunnels:manage`, tunnel tokens, ones that have it. Each runs once, so a
+/// token made afterwards without it on purpose is never given it.
 #[tokio::test]
-async fn manage_tokens_keep_deleting_once_and_no_other_token_gains_it() {
-    let db = Db::open_memory().await.unwrap();
-    ensure_schema(&db.write).await.unwrap();
-    sqlx::query("DELETE FROM telepy_data_migration WHERE name = ?").bind(MANAGE_TOKENS_KEEP_DELETE).execute(&db.write).await.unwrap();
-    let now = crate::util::now_db();
-    for (id, scope, machine) in [
-        (1, "tunnels:read tunnels:manage", None),
-        (2, "tunnels:read ssh:exec tunnels:join tunnels:manage", None),
-        (3, "tunnels:read ssh:exec", None),
-        (4, "tunnels:read tunnels:join tunnels:delete tunnels:manage", None),
-        (5, "tunnels:read ssh:exec", Some(5)),
-    ] {
-        sqlx::query("INSERT INTO telepy_api_token (id, user_id, name, prefix, token_hash, scope, expires_at, created_at, machine_tunnel_id) VALUES (?, 1, 't', 'tpt_x', ?, ?, '2099-01-01 00:00:00.000000', ?, ?)")
-            .bind(id).bind(format!("hash{id}")).bind(scope).bind(&now).bind(machine).execute(&db.write).await.unwrap();
+async fn what_left_manage_stays_with_the_tokens_that_could_do_it() {
+    for (upgrade, left) in [("2026-12-23-manage-tokens-keep-delete", "tunnels:delete"), ("2026-12-26-manage-tokens-keep-share", "tunnels:share")] {
+        let db = Db::open_memory().await.unwrap();
+        ensure_schema(&db.write).await.unwrap();
+        let ran = sqlx::query("DELETE FROM telepy_data_migration WHERE name = ?").bind(upgrade).execute(&db.write).await.unwrap();
+        assert_eq!(ran.rows_affected(), 1, "{upgrade} runs, and says so");
+        // 沒有它的管理 token 該補在哪裡：標準順序。/ Where a manage token without it gets it: in the canonical order.
+        let everything = "tunnels:read ssh:exec tunnels:join tunnels:share tunnels:delete tunnels:manage";
+        let without = everything.replace(&format!("{left} "), "");
+        let tokens = [
+            ("tunnels:read tunnels:manage", None, format!("tunnels:read {left} tunnels:manage")),
+            (&without, None, everything.to_string()),
+            (everything, None, everything.to_string()),
+            ("tunnels:read ssh:exec", None, "tunnels:read ssh:exec".to_string()),
+            ("tunnels:read ssh:exec", Some(5), "tunnels:read ssh:exec".to_string()),
+        ];
+        for (id, (scope, machine, _)) in (1i64..).zip(&tokens) {
+            sqlx::query("INSERT INTO telepy_api_token (id, user_id, name, prefix, token_hash, scope, expires_at, created_at, machine_tunnel_id) VALUES (?, 1, 't', 'tpt_x', ?, ?, '2099-01-01 00:00:00.000000', ?, ?)")
+                .bind(id).bind(format!("hash{id}")).bind(scope).bind(crate::util::now_db()).bind(machine).execute(&db.write).await.unwrap();
+        }
+        ensure_schema(&db.write).await.unwrap();
+        let scopes: Vec<String> = sqlx::query_scalar("SELECT scope FROM telepy_api_token ORDER BY id").fetch_all(&db.read).await.unwrap();
+        assert_eq!(scopes, tokens.map(|(_, _, want)| want), "{upgrade}");
+        for s in &scopes {
+            let held: Vec<String> = s.split_whitespace().map(str::to_string).collect();
+            let canonical = crate::auth::api_tokens::parse_scopes(&held).unwrap();
+            assert!(canonical.iter().filter(|c| held.contains(c)).eq(held.iter()), "stored in the canonical order: {s}");
+        }
+        sqlx::query("UPDATE telepy_api_token SET scope = 'tunnels:read tunnels:manage' WHERE id = 1").execute(&db.write).await.unwrap();
+        ensure_schema(&db.write).await.unwrap();
+        let first: String = sqlx::query_scalar("SELECT scope FROM telepy_api_token WHERE id = 1").fetch_one(&db.read).await.unwrap();
+        assert_eq!(first, "tunnels:read tunnels:manage", "{upgrade} runs once");
     }
-    ensure_schema(&db.write).await.unwrap();
-    let scopes: Vec<String> = sqlx::query_scalar("SELECT scope FROM telepy_api_token ORDER BY id").fetch_all(&db.read).await.unwrap();
-    assert_eq!(scopes, ["tunnels:read tunnels:delete tunnels:manage", "tunnels:read ssh:exec tunnels:join tunnels:delete tunnels:manage", "tunnels:read ssh:exec", "tunnels:read tunnels:join tunnels:delete tunnels:manage", "tunnels:read ssh:exec"]);
-    for s in &scopes {
-        let held: Vec<String> = s.split_whitespace().map(str::to_string).collect();
-        let canonical = crate::auth::api_tokens::parse_scopes(&held).unwrap();
-        assert!(canonical.iter().filter(|c| held.contains(c)).eq(held.iter()), "stored in the canonical order: {s}");
-    }
-    // 只跑一次：之後發的、刻意沒有刪除的管理 token 不會被補上。/ Once only: a manage token made afterwards without delete stays without it.
-    sqlx::query("UPDATE telepy_api_token SET scope = 'tunnels:read tunnels:manage' WHERE id = 1").execute(&db.write).await.unwrap();
-    ensure_schema(&db.write).await.unwrap();
-    let first: String = sqlx::query_scalar("SELECT scope FROM telepy_api_token WHERE id = 1").fetch_one(&db.read).await.unwrap();
-    assert_eq!(first, "tunnels:read tunnels:manage");
 }
 
 #[tokio::test]

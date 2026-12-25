@@ -32,7 +32,7 @@ The live version of this picture is behind the **Four ways in** button on the AP
 - **It can't manage your account behind your back.** It can't sign in to the web, create more tokens or add passkeys. It can change your password and two-step sign-in (`telepy password`, `telepy mfa`), but every such change carries, in the same request, the proof the web app would ask for: the current password, a code, or for the first second factor the account password. Only the REST routes on an allow-list are open to it, each needing one scope. The **What a token can call** tab is built from that same list (`GET /api/auth/tokens/routes`), so it can't disagree with the server.
 - **It can't manage other people's accounts.** The administrators' account commands (`telepy admin users`) refuse every token, an administrator's included: they take the browser sign-in of `telepy login` only, with a code for every change ([Administrators: accounts from the terminal](cli.md#administrators-accounts-from-the-terminal)).
 - **It can't add SSH keys.** It can read your key list and put a key you already added on a device's list (with `ssh:exec`), but adding a key happens in the web: `telepy keys add` opens it for you.
-- **Step-up tunnels refuse it.** Tunnels that ask you to confirm it's you refuse tokens, exactly like MCP agents. With `tunnels:manage`, a token can still take someone's access to such a tunnel away. Giving anyone more answers 403 `step_up_refused`, with a link to the page where you can do it.
+- **Step-up tunnels refuse it.** Tunnels that ask you to confirm it's you refuse tokens, exactly like MCP agents. With `tunnels:share`, a token can still take someone's access to such a tunnel away. Giving anyone more answers 403 `step_up_refused`, with a link to the page where you can do it.
 - **You choose when it expires.** Pick a number of days, a date, or **Never**. A token that never expires works until someone revokes it, so the dialog asks you to confirm that, the list keeps it marked, and Telepy tells you once when it has gone unused for 90 days (it does not revoke it for you). Admins have two site settings for this: **Personal API tokens may never expire** (on by default; off = every new personal token needs a date) and **API token lifetime (days)** (new tokens must then expire within that many days, and **Never** is gone whatever the switch says). Tokens that already exist are not changed. Revoking takes effect at once.
 - **Admins can switch it off.** Admins can turn the **API tokens** feature off for everyone, a role or one person (**Admin → Users & access → Feature permissions**), and that person's tokens stop working. Other features turned off for you (web terminal, file manager, …) are refused to your tokens too, with 403 `feature_disabled`.
 - **A disabled account suspends it.** If an admin disables your account, your tokens and CLI sign-ins are suspended, not revoked. They are refused while the account is off and work again once it is enabled.
@@ -48,14 +48,37 @@ The live version of this picture is behind the **Four ways in** button on the AP
 | `browser:use` | a browser in Telepy, online through the device | scripted browsers through a device: the MCP browser tools and `/api/browser/sessions*` | `browse` |
 | `proxy:use` | from the device onwards, no shell | connections that leave from the device to any `host:port` it can reach (`/ws/proxy/`, the proxy address) | `proxy`, `vpn` |
 | `tunnels:join` | in Telepy only | make, check and cancel one-time join and rejoin commands (a machine that runs one joins your account). A browser sign-in gets it only when you tick it on the approval page | `join`, `rejoin` |
+| `tunnels:share` | in Telepy only | see and change who can use the tunnels you own or administer: share with people and groups, answer access requests, edit your own groups. Never part of another scope: a sign-in or a token gets it only when you tick it, and the page asks you to confirm first | — |
 | `tunnels:delete` | in Telepy, and on the device while it is cleaned | delete tunnels you own or administer, for good, with the check before it. Never part of another scope: a sign-in or a token gets it only when you tick it, and the page asks you to confirm first | `rm` |
-| `tunnels:manage` | in Telepy only | create / change / share tunnels, labels, LAN hosts, end sessions, and everything `tunnels:join` does, but not deleting a tunnel (tokens only) | `sessions end`, `lan add` / `rm` |
+| `tunnels:manage` | in Telepy only | create / change tunnels, labels, LAN hosts, end sessions, and everything `tunnels:join` does, but neither sharing nor deleting a tunnel (tokens only) | `sessions end`, `lan add` / `rm` |
 
-Everything except `tunnels:read`, `tunnels:join` and `tunnels:manage` logs in to the device as one of the tunnel's accounts, and only `ssh:exec` opens a shell there. The web shows each scope's code next to its name wherever you grant one.
+Everything except `tunnels:read`, `tunnels:join`, `tunnels:share` and `tunnels:manage` logs in to the device as one of the tunnel's accounts, and only `ssh:exec` opens a shell there. The web shows each scope's code next to its name wherever you grant one.
 
 `tunnels:read` covers the LAN hosts behind a device too (`telepy lan ls`, `GET /api/reverse/lan/topology`).
 
 `ssh`, `scp` and `sftp` only need `tunnels:read`. Telepy hands over the ssh config, and from there your system's OpenSSH logs in with your personal SSH key through the gateway.
+
+### Sharing with a token
+
+`tunnels:share` lets a token decide who else gets in, so it is given on its own: you tick it and confirm. No other scope contains it, `tunnels:manage` included. Tokens that already had `tunnels:manage` when your server learned this scope were given it then, because they could share before; new ones are not.
+
+- **What it opens**: everything about who can use the tunnels you own or administer. Share with people and groups, change or stop a share, answer access requests, edit the groups you made. A token limited to some tunnels can't touch your groups, because a group can reach other tunnels too. Renaming an account that somebody you shared with uses needs it as well.
+- **What may use it**: `telepy login` and your personal tokens. MCP apps can't call these routes, even with the scope.
+- **Revoking the token doesn't undo what it shared.** The people it let in stay in until you stop those shares, one by one.
+- **You are told.** Every change of sharing made with your account outside the web sends you a notice: which token or sign-in it was, and who got what. If a script does this every night, turn off **Sharing changed outside the web** under **Preferences → Notifications**.
+
+To see what a change would do before making it, add `dry_run=true`. Nothing is written, and the answer lists everyone it reaches, including people you didn't name:
+
+```sh
+url="https://telepy.example.com/tunnels/unshare/$TUNNEL_ID/$USER_ID"
+curl -X DELETE -H "Authorization: Bearer $TELEPY_TOKEN" "$url?dry_run=true"
+# {"dry_run": true, "seen": "9f2c41d07a5be836", "changes": [{"person": …, "before": …, "after": …}], "tokens": [], "refused": null}
+curl -X DELETE -H "Authorization: Bearer $TELEPY_TOKEN" "$url?seen=9f2c41d07a5be836"
+```
+
+Sending `seen` back means "do exactly what you showed me". If something changed in between, the answer is 409 `share_changed` with the new list, and nothing is done. Without `seen` the change is simply made. `refused` holds the reason when the change would not go through.
+
+`PATCH /tunnels/share/$TUNNEL_ID/$USER_ID` changes a share in one go: `permission_type`, `allowed_target_username_ids`, `expires_at`. What you leave out stays as it is.
 
 ### Tunnel tokens
 
@@ -66,7 +89,7 @@ Create one on the tunnel's page: **Access → Tunnel tokens → New tunnel token
 - **One tunnel.** It sees and reaches that tunnel only. Sharing, groups and roles don't apply to it.
 - **One account.** You pick the account on the device when you create it; it can't log in as any other. If that account is later removed from the tunnel, the token can't log in at all.
 - **It always sees its tunnel.** `tunnels:read` is part of every tunnel token: without it nothing else works.
-- **No managing.** It can't carry `tunnels:manage`, `tunnels:join` or `tunnels:delete`: no key changes, sharing, deleting, new tokens, or join commands. `browser:use` and `proxy:use` are available but reach past the device, so the dialog says so when you tick them. With `proxy:use` you can also hold it to a list of destinations: see [Keeping a device to one destination](proxy.md#keeping-a-device-to-one-destination).
+- **No managing.** It can't carry `tunnels:manage`, `tunnels:join`, `tunnels:share` or `tunnels:delete`: no key changes, sharing, deleting, new tokens, or join commands. `browser:use` and `proxy:use` are available but reach past the device, so the dialog says so when you tick them. With `proxy:use` you can also hold it to a list of destinations: see [Keeping a device to one destination](proxy.md#keeping-a-device-to-one-destination).
 - **No network scans.** Scans need the tunnel's owner or an Admin, which a token never is, so it can't carry `network:scan`. With `ssh:exec` it can still run a scanner on the device itself, and the command rules apply as usual.
 - **No MCP.** `/mcp` refuses tunnel tokens. An MCP app is approved by a person who signs in, through OAuth (see [mcp.md](mcp.md)); unattended systems use `telepy` or the REST API.
 - **Nobody's account.** It keeps working when the person who made it leaves or is disabled. It's revoked when the tunnel is deleted, and whoever manages the tunnel can revoke it at any time.
@@ -132,7 +155,7 @@ Every REST request made with a personal API token or with the CLI's browser sign
 
 Refused requests are logged as well: `token_route`, `token_scope`, and `404` for tunnels outside the token's list.
 
-Each row holds the time, the person, the token or app, the method and **route template** (never the query string), the tunnel, status, duration and IP. MCP rows read `MCP <tool>`, with status 200, or 400 plus the start of the error when the tool returned one.
+Each row holds the time, the person, the token or app, the method and **route template** (never the query string; a request that only asked is marked `?dry_run=true`), the tunnel, status, duration and IP. MCP rows read `MCP <tool>`, with status 200, or 400 plus the start of the error when the tool returned one.
 
 ### In the web
 
@@ -166,7 +189,7 @@ telepy api activity --all --user bob       # admins: everyone's, or one person's
 
 ### What else is recorded, and for how long
 
-- Writes made with a token (sharing, labels, LAN hosts, ending sessions…) also leave a `token_call` entry in the tunnel's **Logs**.
+- Writes made with a token (sharing, labels, LAN hosts, ending sessions…) also leave a `token_call` entry in the tunnel's **Logs**. A `dry_run` writes nothing, so it leaves none.
 - Log rows are written in batches in the background. If the queue is full, calls are dropped and counted; requests never wait.
 - Every call keeps its own row and time; calls are never merged. Rows are kept for 90 days and go with a deleted user.
 - Each token or sign-in keeps its latest 20,000 rows (a site setting), so a busy one (a tunnel token polling every second) only pushes out its own old rows, never anyone else's. Its oldest successful reads go first; failures and changes stay longest.

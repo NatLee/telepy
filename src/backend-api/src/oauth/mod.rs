@@ -29,6 +29,7 @@ pub const SCOPES: &[(&str, &str)] = &[
     ("browser:use", "Browse the web through your devices with a remote browser (navigate, read pages, click, type, screenshots)"),
     ("proxy:use", "Use your devices as a network proxy: connections leave from the device, so they reach its network and sites see its address"),
     ("tunnels:join", "Make join and rejoin commands for your devices (a one-time install command, valid 30 minutes)"),
+    ("tunnels:share", "Share tunnels you own or administer, change who can use them, and decide access requests"),
     ("tunnels:delete", "Delete tunnels you own or administer, for good: their shares, recordings and tokens go with them"),
 ];
 
@@ -37,23 +38,31 @@ pub const SCOPES: &[(&str, &str)] = &[
 /// Scopes given only when asked for by name: not part of "no scope = every scope", and not pre-ticked on the consent
 /// page. A join command puts a machine on your account, so an MCP app that names no scope does not get it, and when
 /// `telepy login` asks for it the person still ticks it themselves.
-pub const OPT_IN_SCOPES: &[&str] = &["tunnels:join", "tunnels:delete"];
+pub const OPT_IN_SCOPES: &[&str] = &["tunnels:join", "tunnels:share", "tunnels:delete"];
 
 pub fn is_opt_in_scope(s: &str) -> bool {
     OPT_IN_SCOPES.contains(&s)
 }
 
-/// 會造成救不回來的事的 scope：除了要明說，還要人再確認一次（同意頁與 token 視窗跳出警告；建立 token 的 API 要在
-/// `confirm` 裡再點名一次）。刪掉的通道連同分享、錄影、授權都回不來，所以刪除不跟「管理」綁在一起（擁有者 2026-12-22：
-/// 「刪除應該是另外的 scope…要讓使用者 double check」）。一定也在 [`OPT_IN_SCOPES`] 裡。
-/// Scopes that can do what cannot be undone: besides being asked for by name, a person confirms them once more (a
-/// warning on the consent page and in the token dialog; the token API wants them named again in `confirm`). A
-/// deleted tunnel takes its shares, recordings and grants with it, so deleting is not part of "manage" (owner,
-/// 2026-12-22). Always opt-in scopes too.
-pub const DANGER_SCOPES: &[&str] = &["tunnels:delete"];
+/// 撤銷也收不回來的 scope：除了要明說，還要人再確認一次（同意頁與 token 視窗跳出警告；建立 token 的 API 要在 `confirm`
+/// 裡再點名一次）。刪掉的通道連同分享、錄影、授權都回不來，所以刪除不跟「管理」綁在一起（擁有者 2026-12-22：「刪除應該是另外的
+/// scope…要讓使用者 double check」）；分享出去的，撤銷這個登入之後還在別人手上，所以也一樣。一定也在 [`OPT_IN_SCOPES`] 裡。
+/// Scopes whose doing outlives the revoking: besides being asked for by name, a person confirms them once more (a warning on
+/// the consent page and in the token dialog; the token API wants them named again in `confirm`). A deleted tunnel takes
+/// its shares, recordings and grants with it, so deleting is not part of "manage" (owner, 2026-12-22); and what was
+/// shared stays with those people after the sign-in is revoked, so neither is sharing. Always opt-in scopes too.
+pub const DANGER_SCOPES: &[(&str, &str)] = &[
+    ("tunnels:share", "give other people access to your tunnels, and they keep it when the token is revoked"),
+    ("tunnels:delete", "delete tunnels for good"),
+];
+
+/// 這個 scope 讓人做到什麼收不回來的事；其他的 scope = None。/ What a danger scope lets its holder do; None for every other scope.
+pub fn danger(s: &str) -> Option<&'static str> {
+    DANGER_SCOPES.iter().find(|(name, _)| *name == s).map(|(_, does)| *does)
+}
 
 pub fn is_danger_scope(s: &str) -> bool {
-    DANGER_SCOPES.contains(&s)
+    danger(s).is_some()
 }
 
 /// MCP 端點路徑（protected resource = `<issuer>/mcp`）。/ Path of the MCP endpoint.

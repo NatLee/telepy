@@ -339,6 +339,12 @@ async fn preview_before_login() {
     assert!(r.json["redirect_to"].as_str().unwrap().contains("error=unsupported_response_type"));
 }
 
+/// 登入的人名下的一條通道。/ A tunnel of whoever is signed in.
+async fn add_box_a(app: &common::TestApp, web: &str) -> db::tunnels::Tunnel {
+    let me = app.get("/api/auth/user/profile", Some(web)).await.json["id"].as_i64().unwrap();
+    db::tunnels::create(&app.state.db, db::tunnels::NewTunnel { user_id: me, host_friendly_name: "box-a", key: "ssh-ed25519 AAAA a", reverse_port: 31001, description: None }).await.unwrap()
+}
+
 #[tokio::test]
 async fn reconnecting_an_app_can_replace_the_old_connection() {
     let app = common::spawn().await;
@@ -356,9 +362,15 @@ async fn reconnecting_an_app_can_replace_the_old_connection() {
     assert!(info["existing"][0]["created_at"].as_str().unwrap().ends_with("+08:00"));
 
     // 不取代：兩個連線並存。/ Without replace both connections stay.
-    let code = approve(&app, &web, &client_id, "", json!({})).await;
+    let box_a = add_box_a(&app, &web).await.id;
+    let code = approve(&app, &web, &client_id, "", json!({"tunnel_ids": [box_a]})).await;
     let second = exchange(&app, &client_id, &code).await.json["access_token"].as_str().unwrap().to_string();
     assert_eq!(app.get("/api/oauth/grants", Some(&web)).await.json.as_array().unwrap().len(), 2);
+    // 新的排前面；各自限定的通道也說，重新連接才能從那裡開始（null = 全部）。
+    // Newest first, each with the tunnels it is limited to, so connecting again can start from there (null = every tunnel).
+    let info = app.get(&info_path, Some(&web)).await.json;
+    let limits: Vec<&Value> = info["existing"].as_array().unwrap().iter().map(|g| &g["tunnel_ids"]).collect();
+    assert_eq!(limits, [&json!([box_a]), &Value::Null], "{info}");
 
     // 取代：核可時還不動舊的，客戶端兌換成功才撤銷。/ Replace: the old ones go only once the code is redeemed.
     let code = approve(&app, &web, &client_id, "", json!({"replace": true})).await;
@@ -483,8 +495,8 @@ async fn cli_sign_ins_are_told_apart_replace_per_computer_and_are_capped() {
 async fn code_exchange_refresh_rotation_and_revocation() {
     let app = common::spawn().await;
     let web = app.login("admin", "pw").await;
-    let me = app.get("/api/auth/user/profile", Some(&web)).await.json["id"].as_i64().unwrap();
-    let tunnel = db::tunnels::create(&app.state.db, db::tunnels::NewTunnel { user_id: me, host_friendly_name: "box-a", key: "ssh-ed25519 AAAA a", reverse_port: 31001, description: None }).await.unwrap();
+    let tunnel = add_box_a(&app, &web).await;
+    let me = tunnel.user_id;
     let client_id = register_public(&app).await;
 
     // PKCE 錯 → invalid_grant，而且 code 已被消耗。/ Wrong verifier → invalid_grant, and the code is spent.
@@ -681,19 +693,23 @@ async fn the_join_scope_is_asked_for_by_name_and_only_makes_join_commands() {
     let code = approve(&app, &web, &client_id, "tunnels:read tunnels:join", json!({"scopes": ["tunnels:read", "tunnels:join"]})).await;
     assert_eq!(exchange(&app, &client_id, &code).await.json["scope"], "tunnels:read");
 
-    // 刪除通道也是要明說才給的，而且同意頁會把它標成危險（`danger`）：沒點名一樣不給；給了加入也不等於給了刪除。
-    // Deleting a tunnel is given by name only as well, and the consent page is told it is a danger scope: not named
-    // again, not given; and being given join is not being given delete.
-    let r = app.get(&format!("/api/oauth/authorize?{}", query(&authorize_params(&client_id, &ch, "tunnels:read tunnels:join tunnels:delete"))), Some(&web)).await;
+    // 分享和刪除也是要明說才給的，而且同意頁會把它們標成危險（`danger`）：沒點名一樣不給；給了一個也不等於給了另一個。
+    // Sharing and deleting are given by name only as well, and the consent page is told they are danger scopes: not named
+    // again, not given; and being given one is not being given another.
+    let everything = "tunnels:read tunnels:join tunnels:share tunnels:delete";
+    let r = app.get(&format!("/api/oauth/authorize?{}", query(&authorize_params(&client_id, &ch, everything))), Some(&web)).await;
     let flags: Vec<(String, bool, bool)> = r.json["scopes"].as_array().unwrap().iter().map(|s| (s["name"].as_str().unwrap().to_string(), s["opt_in"].as_bool().unwrap(), s["danger"].as_bool().unwrap())).collect();
-    assert_eq!(flags, vec![("tunnels:read".to_string(), false, false), ("tunnels:join".to_string(), true, false), ("tunnels:delete".to_string(), true, true)], "{}", r.text);
+    let flag = |name: &str, opt_in, danger| (name.to_string(), opt_in, danger);
+    assert_eq!(flags, [flag("tunnels:read", false, false), flag("tunnels:join", true, false), flag("tunnels:share", true, true), flag("tunnels:delete", true, true)], "{}", r.text);
     for (extra, given) in [
         (json!({}), "tunnels:read"),
         (json!({"scopes": ["tunnels:read", "tunnels:delete"]}), "tunnels:read"),
         (json!({"scopes": ["tunnels:read", "tunnels:join", "tunnels:delete"], "opt_in": ["tunnels:join"]}), "tunnels:read tunnels:join"),
         (json!({"scopes": ["tunnels:read", "tunnels:delete"], "opt_in": ["tunnels:delete"]}), "tunnels:read tunnels:delete"),
+        (json!({"scopes": ["tunnels:read", "tunnels:share"]}), "tunnels:read"),
+        (json!({"scopes": ["tunnels:read", "tunnels:share", "tunnels:delete"], "opt_in": ["tunnels:share"]}), "tunnels:read tunnels:share"),
     ] {
-        let code = approve(&app, &web, &client_id, "tunnels:read tunnels:join tunnels:delete", extra.clone()).await;
+        let code = approve(&app, &web, &client_id, everything, extra.clone()).await;
         assert_eq!(exchange(&app, &client_id, &code).await.json["scope"], given, "{extra}");
     }
 
@@ -747,6 +763,18 @@ async fn poll_device(app: &TestApp, client_id: &str, device_code: &str) -> Resp 
     // `slow_down`'s longer one included (by moving the clock, not sleeping).
     app.state.tokens.device.skip(std::time::Duration::from_secs(30));
     form(app, "/api/oauth/token", &[("grant_type", DEVICE_GRANT), ("device_code", device_code), ("client_id", client_id)], None).await
+}
+
+/// 用代碼登入的 `telepy login`，拿到這些 scope。/ A `telepy login` with a code, holding these scopes.
+pub(crate) async fn code_sign_in(app: &TestApp, web: &str, host: &str, scopes: &[&str]) -> String {
+    set_code_sign_in(app, true).await;
+    let client_id = register_device(app, host).await;
+    let (device_code, user_code) = start_device(app, &client_id, &scopes.join(" ")).await;
+    let found = app.post("/api/oauth/device/lookup", Some(web), json!({"user_code": user_code})).await;
+    let r = app.post("/api/oauth/device/decide", Some(web), json!({"request_id": found.json["request_id"], "user_code": user_code, "approve": true, "scopes": scopes, "opt_in": scopes})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = poll_device(app, &client_id, &device_code).await;
+    r.json["access_token"].as_str().unwrap_or_else(|| panic!("{}", r.text)).to_string()
 }
 
 #[tokio::test]

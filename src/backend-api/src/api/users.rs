@@ -468,11 +468,12 @@ pub fn clean_email(raw: &str) -> Option<String> {
     (status = 400, description = "Field errors ({username|email|roles|groups|sign_in: [message]}; roles and groups are ids, or names matched whole and in any case); code = password_rule (temporary password), bad_expiry, google_not_configured", body = Object),
     (status = 403, description = "Not an administrator, or code = reauth_required; from the CLI also cli_sign_in_required (not a `telepy login` sign-in) or second_factor_required", body = super::schemas::MfaError),
 ))]
-async fn create_user(State(state): State<AppState>, Acting(me, actor): Acting, delegated: Delegated, headers: axum::http::HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
+async fn create_user(State(state): State<AppState>, Acting(me, actor, asked): Acting, delegated: Delegated, headers: axum::http::HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
     let caller = super::admin_cli::guard(&state, &delegated).await?;
     if !me.is_superuser {
         return Err(ApiError::forbidden("Permission denied. Only administrators can create users."));
     }
+    asked.not_here()?;
     let body = super::body_object(&body);
     let raw = crate::util::json_str(&body, "username").unwrap_or_default();
     let username = raw.trim().to_string();
@@ -603,10 +604,11 @@ async fn create_user(State(state): State<AppState>, Acting(me, actor): Acting, d
 }
 
 #[utoipa::path(post, path = "/api/user/users/{id}", tag = "User Management", security(("bearer" = [])), params(("id" = i64, Path, description = "User id")), request_body = super::schemas::ManagedUserUpdate, responses((status = 200, body = super::schemas::ManagedUser), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn update_user(State(state): State<AppState>, Acting(me, actor): Acting, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+async fn update_user(State(state): State<AppState>, Acting(me, actor, asked): Acting, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     if !me.is_superuser {
         return Err(ApiError::forbidden("Permission denied. Only administrators can manage users."));
     }
+    asked.not_here()?;
     let target = db::users::person_by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("User not found."))?;
     if target.id == me.id {
         if body.get("is_active") == Some(&Value::Bool(false)) {

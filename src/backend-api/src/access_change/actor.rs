@@ -3,9 +3,11 @@
 use axum::extract::FromRequestParts;
 use axum::http::{request::Parts, HeaderMap};
 
-use crate::auth::extractor::{AuthUser, Delegated};
+use super::asked::Asked;
+use crate::auth::api_tokens::SHARE;
+use crate::auth::extractor::{only_asks, AuthUser, Delegated};
 use crate::auth::mcp::{token_name, Credential, McpPrincipal};
-use crate::db::{self, oauth::Client, users::User};
+use crate::db::{oauth::Client, users::User};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::{api, step_up};
@@ -51,28 +53,37 @@ pub struct Actor {
     pub via: Via,
     /// 這 15 分鐘內用第二因素確認過是本人。/ Confirmed with a second factor in the last 15 minutes.
     pub confirmed: bool,
+    /// 手上的 token 或登入拿到了 `tunnels:share`；網頁和自己會發生的一直都可以。
+    /// The token or sign-in in hand holds `tunnels:share`; the web, and what happens by itself, always may.
+    pub may_share: bool,
 }
 
 impl Actor {
-    /// 這個請求是誰、從哪裡來、確認過沒有（只有網頁確認得了）。
-    /// Who makes this request, by what way in, and whether they confirmed it's them (only the web can).
+    /// 在網頁上的這個人，還沒確認過是本人。/ This person, on the web, nothing confirmed yet.
+    pub fn web(id: i64, name: &str) -> Actor {
+        Actor { person: Some((id, name.to_string())), via: Via::Web, confirmed: false, may_share: true }
+    }
+
+    /// 這個請求是誰、從哪裡來、確認過沒有（只有網頁確認得了）、能不能分享。
+    /// Who makes this request, by what way in, whether they confirmed it's them (only the web can), and whether they may share.
     pub async fn of(state: &AppState, me: &User, caller: &Delegated, headers: &HeaderMap) -> ApiResult<Actor> {
         let caller = caller.0.as_deref();
         let app = match caller {
-            Some(p) if p.credential.grant_id().is_some() => db::oauth::client_by_id(&state.db, &p.client_id).await?,
-            _ => None,
+            Some(p) => p.app(&state.db).await?,
+            None => None,
         };
         let via = Via::of(caller, app.as_ref());
         let confirmed = via == Via::Web && step_up::allows(true, &state.step_up, me.id, api::step_up::token(headers));
-        Ok(Actor { person: Some((me.id, me.username.clone())), via, confirmed })
+        let may_share = via == Via::Web || caller.is_some_and(|p| p.has_scope(SHARE));
+        Ok(Actor { via, confirmed, may_share, ..Actor::web(me.id, &me.username) })
     }
 
     pub fn directory(provider: &str) -> Actor {
-        Actor { person: None, via: Via::Directory { provider: provider.to_string() }, confirmed: false }
+        Actor { via: Via::Directory { provider: provider.to_string() }, ..Actor::time() }
     }
 
     pub fn time() -> Actor {
-        Actor { person: None, via: Via::Time, confirmed: false }
+        Actor { person: None, via: Via::Time, confirmed: false, may_share: true }
     }
 
     /// 這個請求自己帶了第二因素（`telepy admin users`、管理網頁的再確認）。
@@ -82,9 +93,12 @@ impl Actor {
     }
 }
 
-/// 會改到存取的路由用它，不用 `AuthUser`：誰在改，和他是從哪裡來的。
-/// What a route that changes access takes instead of `AuthUser`: who is making the change, and by what way in.
-pub struct Acting(pub User, pub Actor);
+/// 會改到存取的路由用它，不用 `AuthUser`：誰在改、他是從哪裡來的，和是不是只問會怎樣。路由沒有用到最後一樣的話編譯器會說，
+/// 所以不會有哪一條把「只是問問」當成真的做了。
+/// What a route that changes access takes instead of `AuthUser`: who is making the change, by what way in, and whether they
+/// only ask what it would do. The compiler tells when a route leaves the last one unused, so none takes a question for the
+/// real thing.
+pub struct Acting(pub User, pub Actor, pub Asked);
 
 impl FromRequestParts<AppState> for Acting {
     type Rejection = ApiError;
@@ -94,7 +108,13 @@ impl FromRequestParts<AppState> for Acting {
         let AuthUser(me) = AuthUser::from_request_parts(parts, state).await?;
         let caller = Delegated::from_request_parts(parts, state).await?;
         let actor = Actor::of(state, &me, &caller, &parts.headers).await?;
-        Ok(Acting(me, actor))
+        let asked = Asked::of(&parts.uri)?;
+        if asked.only() {
+            // 只有走到這裡的路由聽得懂 `dry_run`，所以由這裡記：回答是什麼都一樣，什麼都沒有做。
+            // Only a route that gets here knows `dry_run`, so it is noted here: whatever the answer is, nothing is done.
+            only_asks(parts);
+        }
+        Ok(Acting(me, actor, asked))
     }
 }
 

@@ -23,6 +23,7 @@ import { Callout } from "@/components/ui/callout";
 import { cliHost } from "@/lib/cliClient";
 import type { ConsentInfo, ConsentScope, ConsentTunnel } from "@/hooks/useOAuthConsent";
 import { useI18n } from "@/lib/i18n";
+import type { StartingChoices } from "@/lib/oauthFlow";
 import type { SignInStyle } from "@/lib/signinLook";
 import { cn } from "@/lib/utils";
 
@@ -76,6 +77,8 @@ export interface ChoicesState {
     tunnelQuery: string;
     allTunnels: ConsentTunnel[];
     shownTunnels: ConsentTunnel[];
+    /** 重新登入時，現在有的（`startingChoices`）。/ When signing in again, what is held now (`startingChoices`). */
+    held?: Pick<StartingChoices, "had" | "limited"> | null;
 }
 
 export interface ChoicesActions {
@@ -109,10 +112,11 @@ export function ConsentChoices({ scopes, state, actions, cli }: { scopes: Consen
     const { t } = useI18n();
     return (
         <div className="space-y-8">
-            <ScopeChoices scopes={scopes} selected={state.selectedScopes} onToggle={actions.toggleScope} hint={cli ? t("oauth.cli.permissionsHint") : undefined} />
+            <ScopeChoices scopes={scopes} selected={state.selectedScopes} onToggle={actions.toggleScope} hint={cli ? t("oauth.cli.permissionsHint") : undefined} had={state.held?.had} />
             <TunnelChoice
                 hint={cli ? t("oauth.cli.tunnelsHint") : undefined}
                 emptyText={cli ? t("oauth.cli.noTunnels") : undefined}
+                limited={state.held?.limited}
                 all={state.allTunnels}
                 shown={state.shownTunnels}
                 mode={state.tunnelMode}

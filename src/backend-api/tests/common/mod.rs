@@ -12,7 +12,7 @@ use http_body_util::BodyExt;
 use serde_json::Value;
 use tower::ServiceExt;
 
-use telepy_server::access_change::{self, Actor, Ask, Change, Via};
+use telepy_server::access_change::{self, Actor, Ask, Change};
 use telepy_server::config::Config;
 use telepy_server::db::{self, Db};
 use telepy_server::permissions::Permission;
@@ -41,7 +41,7 @@ pub async fn change(state: &AppState, by: i64, change: Change) {
         Change::Share { person, .. } | Change::Edit { person, .. } | Change::End { person, .. } => [person].into(),
         _ => Default::default(),
     };
-    let actor = Actor { person: Some((by.id, by.username)), via: Via::Web, confirmed: true };
+    let actor = Actor::web(by.id, &by.username).confirmed();
     access_change::run(state, Ask { told, ..Ask::new(actor, vec![change]) }).await.unwrap();
 }
 

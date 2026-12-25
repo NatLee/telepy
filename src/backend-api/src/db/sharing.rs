@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use sqlx::FromRow;
 
+use super::features::LABEL;
 use super::Db;
 use crate::util::now_db;
 
@@ -163,6 +164,8 @@ pub struct Sharee {
     pub permission: String,
     /// 帳號還能用嗎。/ Whether the account still works.
     pub is_active: bool,
+    /// 經由哪個群組拿到的；自己的分享就沒有。/ The group it comes through; none for a share of their own.
+    pub via_group: Option<String>,
 }
 
 /// 我看得到的隧道（owned ∪ shared）各自分享給誰，一次查完；順序同分享視窗（分享的先後）。
@@ -171,8 +174,9 @@ pub struct Sharee {
 pub async fn sharees_of_visible(db: &Db, user_id: i64) -> sqlx::Result<HashMap<i64, Vec<Sharee>>> {
     let rows: Vec<Sharee> = sqlx::query_as(&format!(
         "SELECT s.tunnel_id, s.shared_with_id AS id, a.username, \
-         CASE WHEN s.base_permission IS NOT NULL AND s.permission_until <= ? THEN s.base_permission ELSE s.permission_type END AS permission, a.is_active \
+         CASE WHEN s.base_permission IS NOT NULL AND s.permission_until <= ? THEN s.base_permission ELSE s.permission_type END AS permission, a.is_active, {LABEL} AS via_group \
          FROM {S} s JOIN auth_user a ON a.id = s.shared_with_id \
+         LEFT JOIN telepy_group_share gs ON gs.id = s.group_share_id LEFT JOIN telepy_user_group g ON g.id = gs.group_id \
          WHERE s.tunnel_id IN (SELECT id FROM authorized_keys_reverseserverauthorizedkeys WHERE user_id = ? UNION SELECT tunnel_id FROM {S} WHERE shared_with_id = ?) \
          ORDER BY s.tunnel_id, s.id"
     ))

@@ -6,7 +6,7 @@
  * personal groups (anyone makes them, only they see them). Roles (which decide features) are something else and never
  * show up in this sharing data. Parsing, search and the "who gains / loses which tunnels" summary. Pure, tested.
  */
-import { parseHeld, type Held } from "./fallback.ts";
+import { parseHeld, type Move } from "./fallback.ts";
 
 export type GroupPermission = "view" | "edit" | "admin";
 
@@ -329,15 +329,9 @@ export interface ImpactPerson {
 }
 
 /** 通道還在，但權限或帳號會變。/ They keep the tunnel, with another permission or other accounts. */
-export interface ChangedTunnel {
+export interface ChangedTunnel extends Move {
     id: number;
     name: string;
-    /** 某一刻起會比原本多。/ More than before from some moment on. */
-    more: boolean;
-    before: Held;
-    after: Held;
-    /** 從什麼時候開始不同；null = 馬上。/ From when it differs; null = at once. */
-    from: string | null;
 }
 
 export interface ChangedPerson extends ImpactPerson {

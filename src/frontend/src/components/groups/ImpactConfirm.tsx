@@ -18,8 +18,8 @@ import { PageHold } from "@/components/ui/page-hold";
 import { usePagination } from "@/hooks/usePagination";
 import { pageSlice } from "@/lib/pagination";
 import { useI18n } from "@/lib/i18n";
-import { accessText, momentText } from "@/lib/fallback";
 import { foldList, impactEmpty, impactSummary, tunnelList, type ChangedPerson, type ChangedTunnel, type Impact, type ImpactPerson } from "@/lib/peopleGroups";
+import { AccessMove } from "@/components/tunnels/AccessMove";
 import { AccountDisabled } from "@/components/tunnels/AccountDisabled";
 
 export interface ImpactRequest {
@@ -160,24 +160,17 @@ function ChangedList({ people }: { people: ChangedPerson[] }) {
 }
 
 function ChangedTunnels({ tunnels }: { tunnels: ChangedTunnel[] }) {
-    const { t, locale } = useI18n();
+    const { t } = useI18n();
     const [open, setOpen] = useState(false);
     const { shown, more } = foldList(tunnels, 5);
     return (
         <>
             <ul className="space-y-1 text-xs leading-relaxed">
-                {(open ? tunnels : shown).map((c) => {
-                    const Icon = c.more ? ArrowUpRight : ArrowDownRight;
-                    return (
-                        <li key={c.id} className="flex items-start gap-1.5">
-                            <Icon size={14} className={c.more ? "mt-0.5 shrink-0 text-success" : "mt-0.5 shrink-0 text-warning"} aria-hidden />
-                            <span className="min-w-0 text-muted-foreground [overflow-wrap:anywhere]">
-                                <span className="text-foreground">{c.name}</span> {accessText(c.before, t)} → <span className="text-foreground">{accessText(c.after, t)}</span>
-                                {c.from && <> · <span className="inline-block">{t("impact.from", { when: momentText(c.from, locale) })}</span></>}
-                            </span>
-                        </li>
-                    );
-                })}
+                {(open ? tunnels : shown).map((c) => (
+                    <li key={c.id}>
+                        <AccessMove move={c}>{c.name}</AccessMove>
+                    </li>
+                ))}
             </ul>
             {more > 0 && (
                 <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">

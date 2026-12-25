@@ -14,14 +14,17 @@
 mod actor;
 mod answers;
 mod apply;
+mod asked;
 mod effects;
 mod headlines;
+mod held;
 mod lines;
 mod permit;
 mod rules;
 #[cfg(test)]
 pub(crate) mod samples;
 mod timeline;
+mod told;
 pub mod words;
 mod world;
 
@@ -34,6 +37,7 @@ use tokio::sync::{Mutex, MutexGuard, Notify};
 pub use actor::{Acting, Actor, Via};
 pub use answers::{after_end, fallback, without_own, Stopped};
 pub use apply::{Change, MemberEdit, Unfit, NEW_SHARE};
+pub use asked::Asked;
 pub use lines::{lines, overdue, Line, Shift};
 pub use permit::AccessTx;
 pub use rules::{judge, Refusal};
@@ -49,6 +53,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::permissions::Permission;
 use crate::state::AppState;
 use crate::util::parse_db_datetime;
+use asked::Shown;
 use effects::Round;
 
 /// 一次一個改動：後到的等前一個寫完、記完才讀，所以是照那時候的樣子判斷，紀錄的順序也就是發生的順序。
@@ -80,11 +85,13 @@ pub struct Ask {
     pub keep_tokens: Vec<i64>,
     /// 路由自己會通知這些人和擁有者；其他被影響的人在這裡通知。/ The route tells these people and the owner itself; everyone else affected is told here.
     pub told: BTreeSet<i64>,
+    /// 只問會怎樣，或看過清單才來做的。/ Only asking what it would do, or doing what a list has shown.
+    pub asked: Asked,
 }
 
 impl Ask {
     pub fn new(actor: Actor, changes: Vec<Change>) -> Ask {
-        Ask { actor, changes, back_to_group: false, keep_tokens: Vec::new(), told: BTreeSet::new() }
+        Ask { actor, changes, back_to_group: false, keep_tokens: Vec::new(), told: BTreeSet::new(), asked: Asked::default() }
     }
 
     /// 要讀的：改動碰得到的，加上動手的人（輪到的時候帳號還在不在用）。
@@ -106,6 +113,18 @@ pub struct Done {
     pub tokens_revoked: usize,
 }
 
+impl Done {
+    /// 這個人在這條通道上的設定改了哪幾樣，照紀錄的說法；沒變就是空的。
+    /// What changed of this person's settings on this tunnel, in the log's words; empty when nothing did.
+    pub fn settings(&self, tunnel: i64, person: i64) -> String {
+        fn side(w: &World, tunnel: i64, person: i64) -> Option<(&Row, &Tunnel)> {
+            w.rows.get(&(tunnel, person)).zip(w.tunnels.get(&tunnel))
+        }
+        let sides = side(&self.before, tunnel, person).zip(side(&self.after, tunnel, person));
+        sides.map(|(was, is)| words::settings(was, is)).unwrap_or_default()
+    }
+}
+
 /// 時間到了，收掉了什麼。/ What was ended because its time came.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Ended {
@@ -117,8 +136,9 @@ pub struct Ended {
     pub temporary: usize,
 }
 
-/// 做一個改動，一定做到底：呼叫的人中途斷線，也不會改了卻沒寫紀錄。
-/// Makes one change, always to the end: a caller who hangs up cannot leave it made and not logged.
+/// 做一個改動，一定做到底：呼叫的人中途斷線，也不會改了卻沒寫紀錄。只是問問的話什麼都不做，回 [`Stopped::Told`]，路由就停在這裡。
+/// Makes one change, always to the end: a caller who hangs up cannot leave it made and not logged. Only asked, it does
+/// nothing and answers [`Stopped::Told`], so the route stops there.
 pub async fn run(state: &AppState, ask: Ask) -> Result<Done, Stopped> {
     let state = state.clone();
     let done = tokio::spawn(async move { make(&state, ask).await }).await;
@@ -126,10 +146,18 @@ pub async fn run(state: &AppState, ask: Ask) -> Result<Done, Stopped> {
 }
 
 async fn make(state: &AppState, ask: Ask) -> Result<Done, Stopped> {
+    if ask.asked.only() {
+        return Err(Stopped::Told(what_it_would_do(state, &ask).await?));
+    }
     let turn = state.access.turn.lock().await;
     let (before, _) = current(state, &ask.scope()).await?;
     let after = before.apply(&ask.changes)?;
-    allowed(state, &ask, &before, &after)?;
+    let verdict = verdict(state, &ask, &before, &after)?;
+    if ask.asked.after_a_look() {
+        let now = Shown::of(state, &ask, &before, &after, &verdict.lines).await?;
+        ask.asked.still(&now, verdict.refused.as_ref()).map_err(Stopped::Refused)?;
+    }
+    verdict.go_ahead()?;
     // 要在寫之前：寫完到留下之間，別處的清理可能就把它們撤銷了。/ Before the write: between it and this, a clean-up elsewhere could revoke them.
     keep_tokens(state, &ask, &after).await?;
     let after = write(state, &before, &after).await?;
@@ -151,7 +179,14 @@ pub async fn check(state: &AppState, ask: &Ask) -> Result<Vec<Line>, Stopped> {
     let mut stored = access_world::load(&state.db, &ask.scope()).await?;
     stored.people.insert(NEWCOMER, Person { name: "the new account".to_string(), active: true });
     let (before, after) = turned(&stored, &ask.changes)?;
-    allowed(state, ask, &before, &after)
+    verdict(state, ask, &before, &after)?.go_ahead()
+}
+
+/// 只是問問：不排隊，什麼都不寫，做到檢查為止。/ Only asked: it takes no turn, writes nothing, and goes as far as the rules.
+async fn what_it_would_do(state: &AppState, ask: &Ask) -> Result<Value, Stopped> {
+    let (before, after) = turned(&access_world::load(&state.db, &ask.scope()).await?, &ask.changes)?;
+    let verdict = verdict(state, ask, &before, &after)?;
+    Ok(Shown::of(state, ask, &before, &after, &verdict.lines).await?.told(verdict.refused.as_ref()))
 }
 
 /// 改了會變成怎樣（現在, 改完），什麼都不寫，也不看誰能不能改。
@@ -223,12 +258,28 @@ pub async fn wait_until_due(state: &AppState, since: &str, at_most: Duration) {
     }
 }
 
-/// 過規矩；可以做的話回清單。/ Checks the rules; the list, when it may go ahead.
-fn allowed(state: &AppState, ask: &Ask, before: &World, after: &World) -> Result<Vec<Line>, Stopped> {
+/// 會改到誰，和規矩怎麼說。/ Who it reaches, and what the rules say.
+struct Verdict {
+    lines: Vec<Line>,
+    refused: Option<ApiError>,
+}
+
+impl Verdict {
+    /// 規矩不擋的話回清單。/ The list, unless the rules say no.
+    fn go_ahead(self) -> Result<Vec<Line>, Stopped> {
+        self.refused.map_or(Ok(self.lines), |no| Err(Stopped::Refused(no)))
+    }
+}
+
+/// 管不了這條通道、或帳號已經停用的人，馬上擋掉：連會改到誰都不說。
+/// Someone who does not manage the tunnel, or whose account is off, is turned away at once: they are not even told who it would reach.
+fn verdict(state: &AppState, ask: &Ask, before: &World, after: &World) -> Result<Verdict, Stopped> {
     let lines = lines(before, after);
-    match judge(before, after, &lines, &ask.actor, &ask.changes, ask.back_to_group) {
-        None => Ok(lines),
-        Some(no) => Err(Stopped::Refused(answers::refusal(&no, before, after, &|path| state.webhooks.link(path)))),
+    let Some(no) = judge(before, after, &lines, &ask.actor, &ask.changes, ask.back_to_group) else { return Ok(Verdict { lines, refused: None }) };
+    let answer = answers::refusal(&no, before, after, &|path| state.webhooks.link(path));
+    match no {
+        Refusal::NotAManager { .. } | Refusal::SwitchedOff => Err(Stopped::Refused(answer)),
+        _ => Ok(Verdict { lines, refused: Some(answer) }),
     }
 }
 
@@ -263,10 +314,10 @@ async fn keep_tokens(state: &AppState, ask: &Ask, after: &World) -> ApiResult<()
     let Some((keeper, _)) = ask.actor.person.as_ref().filter(|_| !ask.keep_tokens.is_empty()) else { return Ok(()) };
     let Some(keeper) = db::users::by_id(&state.db, *keeper).await? else { return Ok(()) };
     for change in &ask.changes {
-        let (Change::End { tunnel, person } | Change::Edit { tunnel, person, .. }) = change else { continue };
-        let still = after.rows.get(&(*tunnel, *person)).is_some_and(|r| r.group_share.is_none() && r.level_now() == Permission::Admin);
-        let Some(t) = db::tunnels::by_id(&state.db, *tunnel).await?.filter(|_| !still) else { continue };
-        machine_tokens::adopt(state, &t, *person, &ask.keep_tokens, &keeper).await?;
+        let Some((tunnel, person)) = change.own_share() else { continue };
+        let still = after.rows.get(&(tunnel, person)).is_some_and(|r| r.group_share.is_none() && r.level_now() == Permission::Admin);
+        let Some(t) = db::tunnels::by_id(&state.db, tunnel).await?.filter(|_| !still) else { continue };
+        machine_tokens::adopt(state, &t, person, &ask.keep_tokens, &keeper).await?;
     }
     Ok(())
 }
@@ -275,8 +326,7 @@ async fn keep_tokens(state: &AppState, ask: &Ask, after: &World) -> ApiResult<()
 /// A tunnel token goes with whoever made it: once they no longer manage the tunnel, or their account is off, it is
 /// revoked. What fails here is caught by the next round of ends.
 async fn revoke_tokens(state: &AppState, lines: &[Line], changes: &[Change]) -> usize {
-    let admin = Some(Permission::Admin);
-    let mut on: BTreeSet<Option<i64>> = lines.iter().filter(|l| l.was.now.level == admin && l.will.now.level != admin).map(|l| Some(l.tunnel)).collect();
+    let mut on: BTreeSet<Option<i64>> = lines.iter().filter(|l| l.loses_admin()).map(|l| Some(l.tunnel)).collect();
     if changes.iter().any(|c| matches!(c, Change::Active { on: false, .. })) {
         on = [None].into();
     }

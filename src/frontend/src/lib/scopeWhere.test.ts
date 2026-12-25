@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { TOKEN_SCOPES } from "./apiTokens.ts";
 import { SCOPE_WHERE, deviceUses, scopeBeyond, whereNote } from "./scopeWhere.ts";
 
 test("every scope says where it acts", () => {
-    for (const s of ["tunnels:read", "tunnels:manage", "ssh:exec", "ssh:files", "network:scan", "browser:use", "proxy:use"]) {
+    for (const s of TOKEN_SCOPES) {
         assert.ok(SCOPE_WHERE[s], s);
         assert.ok(whereNote(s), s);
     }

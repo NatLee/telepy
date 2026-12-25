@@ -20,6 +20,7 @@ const personal: CatalogEvent[] = [
     ev("tunnel.recovered", "status"),
     ev("tunnel.ip_changed", "device"),
     ev("share.received", "sharing"),
+    ev("share.by_credential", "sharing", { tunnel: false }),
     ev("access.requested", "sharing"),
     ev("command.approval_requested", "commands"),
     ev("account.sign_in", "account"),
@@ -47,7 +48,7 @@ test("catalogue groups and presets", () => {
     assert.deepEqual(groupCatalog(personal).map((g) => g.group), ["status", "device", "sharing", "commands", "account"]);
     assert.deepEqual(presetsFor(personal), ["status", "security", "approvals", "all"]);
     assert.deepEqual(presetsFor(site), ["status", "security", "all"], "no approvals on the site catalogue");
-    assert.deepEqual(presetEvents("security", personal), ["tunnel.ip_changed", "account.sign_in"]);
+    assert.deepEqual(presetEvents("security", personal), ["tunnel.ip_changed", "share.by_credential", "account.sign_in"]);
     assert.deepEqual(presetEvents("security", site), ["tunnel.ip_changed", "user.created", "user.registration_requested"]);
     assert.equal(presetEvents("all", personal).length, personal.length);
     assert.ok(sameEvents(["a", "b"], ["b", "a"]));

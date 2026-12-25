@@ -27,6 +27,9 @@ pub enum Kind {
     LanWatchedHost,
     ShareReceived,
     ShareEnded,
+    /// 用你的帳號、但不是在網頁上改的分享（CLI 登入、API token、連接的 app）。
+    /// Sharing changed with your account, but not on the web (a CLI sign-in, an API token, a connected app).
+    ShareByCredential,
     AccessRequested,
     AccessDecided,
     CommandApprovalRequested,
@@ -71,6 +74,7 @@ pub const ALL: &[Kind] = &[
     Kind::LanWatchedHost,
     Kind::ShareReceived,
     Kind::ShareEnded,
+    Kind::ShareByCredential,
     Kind::AccessRequested,
     Kind::AccessDecided,
     Kind::CommandApprovalRequested,
@@ -185,6 +189,7 @@ impl Kind {
             Kind::LanWatchedHost => "lan.watched_host",
             Kind::ShareReceived => "share.received",
             Kind::ShareEnded => "share.ended",
+            Kind::ShareByCredential => "share.by_credential",
             Kind::AccessRequested => "access.requested",
             Kind::AccessDecided => "access.decided",
             Kind::CommandApprovalRequested => "command.approval_requested",
@@ -218,7 +223,7 @@ impl Kind {
             Kind::TunnelOffline | Kind::TunnelOnline | Kind::TunnelDegraded | Kind::TunnelRecovered => Group::Status,
             Kind::TunnelIpChanged | Kind::TunnelLeft | Kind::TunnelHostKeyChanged | Kind::DeviceClaimAttempt | Kind::DeviceWarning => Group::Device,
             Kind::LanNewHosts | Kind::LanWatchedHost => Group::Network,
-            Kind::ShareReceived | Kind::ShareEnded | Kind::AccessRequested | Kind::AccessDecided => Group::Sharing,
+            Kind::ShareReceived | Kind::ShareEnded | Kind::ShareByCredential | Kind::AccessRequested | Kind::AccessDecided => Group::Sharing,
             Kind::CommandApprovalRequested | Kind::CommandApprovalDecided | Kind::CommandBlocked => Group::Commands,
             Kind::SessionStarted | Kind::SessionWatched | Kind::McpSessionOpened | Kind::McpSessionClosed => Group::Sessions,
             Kind::AccountSignIn | Kind::AccountSignInNewDevice | Kind::AccountSignInFailed | Kind::TokenUnused => Group::Account,
@@ -234,7 +239,7 @@ impl Kind {
             Kind::LanWatchedHost => Audience::Watchers,
             Kind::AccessRequested | Kind::CommandBlocked | Kind::SessionStarted => Audience::ManagersOthers,
             Kind::ShareEnded => Audience::ShareParties,
-            Kind::ShareReceived | Kind::SessionWatched | Kind::AccessDecided | Kind::CommandApprovalDecided | Kind::AccountSignIn | Kind::AccountSignInNewDevice | Kind::AccountSignInFailed | Kind::KeyExpiring | Kind::KeyExpired | Kind::TokenUnused => Audience::You,
+            Kind::ShareReceived | Kind::ShareByCredential | Kind::SessionWatched | Kind::AccessDecided | Kind::CommandApprovalDecided | Kind::AccountSignIn | Kind::AccountSignInNewDevice | Kind::AccountSignInFailed | Kind::KeyExpiring | Kind::KeyExpired | Kind::TokenUnused => Audience::You,
             Kind::McpSessionOpened | Kind::McpSessionClosed => Audience::AgentAndOwner,
             Kind::UserCreated | Kind::UserRegistrationRequested | Kind::CarriersUpdated | Kind::CarriersUpdateFailed | Kind::Test => Audience::SiteOnly,
         }
@@ -271,9 +276,11 @@ impl Kind {
         STATUS.contains(&self)
     }
 
-    /// 跟某條隧道有關的事件才看隧道篩選。/ Only tunnel events go through the tunnel filter.
+    /// 跟某條隧道有關的事件才看隧道篩選（和通道的靜音）。用你的帳號改了分享，說的是你的帳號，哪條通道都一樣要知道。
+    /// Only tunnel events go through the tunnel filter (and a tunnel's mute). Sharing changed with your account is about the
+    /// account: you should know whichever tunnel it was.
     pub fn about_tunnel(self) -> bool {
-        !matches!(self.group(), Group::Account | Group::Keys | Group::Admin)
+        !matches!(self.group(), Group::Account | Group::Keys | Group::Admin) && self != Kind::ShareByCredential
     }
 
     pub fn severity(self) -> Severity {
@@ -285,6 +292,7 @@ impl Kind {
             | Kind::DeviceClaimAttempt
             | Kind::DeviceWarning
             | Kind::LanWatchedHost
+            | Kind::ShareByCredential
             | Kind::CommandBlocked
             | Kind::AccountSignInFailed
             | Kind::AccountSignInNewDevice
@@ -313,6 +321,7 @@ impl Kind {
             Kind::LanWatchedHost => "Watched machine changed",
             Kind::ShareReceived => "Tunnel shared with you",
             Kind::ShareEnded => "Share ended",
+            Kind::ShareByCredential => "Sharing changed with your account",
             Kind::AccessRequested => "Access requested",
             Kind::AccessDecided => "Access request decided",
             Kind::CommandApprovalRequested => "Command waiting for approval",
@@ -389,6 +398,9 @@ mod tests {
             assert!(!k.site(), "{}", k.name());
         }
         assert!(!Kind::UserCreated.personal());
+        // 用你的帳號改了分享，是你一個人的事，跟分享的事件排在一起。/ Sharing changed with your account is yours alone, listed with the sharing events.
+        let by_credential = Kind::parse("share.by_credential").expect("the event");
+        assert_eq!((by_credential.site(), by_credential.audience(), by_credential.group(), by_credential.severity()), (false, Audience::You, Group::Sharing, Severity::Warning));
         // 裝置載體的更新只有全站 webhook 收得到。/ Carrier updates are site-wide only.
         for k in [Kind::CarriersUpdated, Kind::CarriersUpdateFailed] {
             assert!(k.site() && !k.personal() && !k.about_tunnel(), "{}", k.name());
@@ -406,6 +418,7 @@ mod tests {
     fn account_events_ignore_the_tunnel_filter() {
         assert!(!Kind::AccountSignIn.about_tunnel());
         assert!(!Kind::UserCreated.about_tunnel());
+        assert!(!Kind::parse("share.by_credential").expect("the event").about_tunnel(), "whichever tunnel it was, the account is yours");
         assert!(Kind::SessionStarted.about_tunnel());
     }
 

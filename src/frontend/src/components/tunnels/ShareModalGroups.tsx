@@ -15,7 +15,6 @@ import { GroupKeeper } from "@/components/groups/GroupKeeper";
 import { MemberNamesPopover } from "@/components/groups/MemberNames";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
-import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Field } from "@/components/ui/field";
 import { SelectBox } from "@/components/ui/select-box";
 import { SelectionGone } from "@/components/ui/selection-gone";
@@ -61,7 +60,7 @@ interface Props {
 export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, locked, ownShare, onChanged }: Props) {
     const { t } = useI18n();
     const user = useAuth().user;
-    const { list, busy, share, update, remove, reload } = useGroupShares(tunnelId, isOpen, onChanged);
+    const { list, busy, share, update, remove, reload, dialog } = useGroupShares(tunnelId, isOpen, onChanged);
     // 個人群組要有「分享通道」功能（後端沒有就 403）。/ Personal groups need the share feature (the backend answers 403 otherwise).
     const personalOn = hasFeature(user, "tunnels.share");
     const personal = usePersonalGroups(isOpen && personalOn, () => {
@@ -75,7 +74,6 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
     const [preset, setPreset] = useState<ShareExpiryPreset>("never");
     const [date, setDate] = useState("");
     const [editing, setEditing] = useState<{ id: number; name: string; allowedIds: number[] } | null>(null);
-    const [removing, setRemoving] = useState<GroupShare | null>(null);
     const [info, setInfo] = useState(false);
     const pager = usePagination(list?.shares.length ?? 0, { storageKey: "telepy.groupSharesPageSize" });
     // 一張清單：自己做的在前；7 個起有搜尋，分頁，選中的那個一定看得到。/ One list, yours first; search from 7, pages, the pick stays visible.
@@ -90,7 +88,8 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
     const options = useMemo(() => (list && !busy ? sortedChoices(list).map((g) => ({ id: g.id, name: g.name })) : null), [list, busy]);
     const { gone, forget } = useShownSelection(picks, (shown) => setPick(shown[0] ?? null), options);
 
-    if (!list) return null;
+    // 清單重讀的時候，開著的問句還是要在。/ An open question stays while the list is read again.
+    if (!list) return dialog;
     const manage = list.can_manage && !readOnly;
     const canAdd = manage && !locked;
     const choiceCount = choices.length;
@@ -204,7 +203,7 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
                                         <Button
                                             variant="ghost"
                                             size="icon-sm"
-                                            onClick={() => setRemoving(g)}
+                                            onClick={() => void remove(g)}
                                             className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                                             title={t("share.group.remove")}
                                             aria-label={t("share.group.remove")}
@@ -329,20 +328,9 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
                 }}
                 onAllowedIdsChange={(allowedIds) => setEditing((prev) => (prev ? { ...prev, allowedIds } : null))}
             />
-            <ConfirmDialog
-                isOpen={removing !== null}
-                onClose={() => setRemoving(null)}
-                onConfirm={() => {
-                    const g = removing;
-                    setRemoving(null);
-                    if (g) void remove(g.id);
-                }}
-                title={t("share.group.removeTitle", { name: removing?.name ?? "" })}
-                message={t("share.group.removeMessage", { count: removing?.through ?? 0 })}
-                confirmText={t("share.group.remove")}
-                isDestructive
-            />
             <GroupShareInfoDialog isOpen={info} onClose={() => setInfo(false)} share={list.shares[0] ?? null} />
+            {/* 放在最後：從上面的視窗送出時蓋在它上面。/ Last, so it covers the dialog above when asked from there. */}
+            {dialog}
         </div>
     );
 }

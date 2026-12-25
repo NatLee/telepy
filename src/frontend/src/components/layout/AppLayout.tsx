@@ -10,7 +10,7 @@ import { useNotificationWebSocket, type SocketPhase } from "@/lib/websocket";
 import { useDesktopNotifications } from "@/hooks/useDesktopNotifications";
 import { EnrollmentGate } from "@/components/auth/EnrollmentGate";
 import { SessionEndedNotice } from "@/components/layout/SessionEndedNotice";
-import { NewSignInNotice } from "@/components/layout/NewSignInNotice";
+import { AccountNotices } from "@/components/layout/AccountNotices";
 import { LanAlertNotice } from "@/components/network/LanAlertNotice";
 import { WebhookPausedNotice } from "@/components/webhooks/WebhookPausedNotice";
 import { TapiVisits } from "@/components/brand/TapiVisits";
@@ -108,7 +108,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                 {/* 有人結束了你的 session 時提醒。/ A heads-up when someone ends one of your sessions. */}
                 <SessionEndedNotice />
                 {/* 新裝置登入你的帳號時提醒。/ A heads-up when your account signs in from a new device. */}
-                <NewSignInNotice />
+                <AccountNotices />
                 <LanAlertNotice />
                 <WebhookPausedNotice />
                 {/* 裝置載體更新了或更新失敗（只有管理員收得到）。/ Device carriers updated or failed (admins only). */}

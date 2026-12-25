@@ -22,6 +22,7 @@ export const EVENT_KEYS: Record<string, { label: TranslationKey; hint: Translati
     "lan.watched_host": { label: "webhooks.ev.lanWatchedHost", hint: "webhooks.ev.lanWatchedHostHint" },
     "share.received": { label: "webhooks.ev.shareReceived", hint: "webhooks.ev.shareReceivedHint" },
     "share.ended": { label: "webhooks.ev.shareEnded", hint: "webhooks.ev.shareEndedHint" },
+    "share.by_credential": { label: "webhooks.ev.shareByCredential", hint: "webhooks.ev.shareByCredentialHint" },
     "access.requested": { label: "webhooks.ev.accessRequested", hint: "webhooks.ev.accessRequestedHint" },
     "access.decided": { label: "webhooks.ev.accessDecided", hint: "webhooks.ev.accessDecidedHint" },
     "command.approval_requested": { label: "webhooks.ev.commandApprovalRequested", hint: "webhooks.ev.commandApprovalRequestedHint" },
@@ -138,7 +139,7 @@ export const PRESET_KEY: Record<PresetId, TranslationKey> = {
 };
 const PRESET_EVENTS: Record<Exclude<PresetId, "all">, string[]> = {
     status: ["tunnel.offline", "tunnel.online", "tunnel.degraded", "tunnel.recovered", "tunnel.left", "tunnel.device_warning"],
-    security: ["tunnel.ip_changed", "tunnel.host_key_changed", "device.claim_attempt", "lan.new_hosts", "account.sign_in", "account.sign_in_new_device", "account.sign_in_failed", "key.expiring", "key.expired", "token.unused", "user.created", "user.registration_requested"],
+    security: ["tunnel.ip_changed", "tunnel.host_key_changed", "device.claim_attempt", "lan.new_hosts", "share.by_credential", "account.sign_in", "account.sign_in_new_device", "account.sign_in_failed", "key.expiring", "key.expired", "token.unused", "user.created", "user.registration_requested"],
     approvals: ["access.requested", "command.approval_requested"],
 };
 

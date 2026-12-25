@@ -223,6 +223,8 @@ export const webhooks: Record<keyof typeof source, string> = {
     "webhooks.ev.shareReceivedHint": "有人把通道分享給你。",
     "webhooks.ev.shareEnded": "分享結束",
     "webhooks.ev.shareEndedHint": "分享被撤銷、對方離開或到期。",
+    "webhooks.ev.shareByCredential": "在網頁以外改了分享",
+    "webhooks.ev.shareByCredentialHint": "你的 API token、CLI 登入或連接的 app 改了誰能使用通道。",
     "webhooks.ev.accessRequested": "存取申請",
     "webhooks.ev.accessRequestedHint": "被分享者在你管理的通道上申請更多帳號或更高權限。",
     "webhooks.ev.accessDecided": "存取申請有結果了",

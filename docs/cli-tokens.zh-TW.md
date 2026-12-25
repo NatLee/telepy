@@ -32,7 +32,7 @@
 - **它不能背著你管理帳號**：它不能登入網頁、不能再建立 token，也不能新增 passkey。它可以改你的密碼和兩步驟登入（`telepy password`、`telepy mfa`），但每一次都要在同一個請求裡附上網頁也會要的證明：目前的密碼、一組代碼，或設定第一個第二因素時的帳號密碼。它只能呼叫白名單上的 REST 路由，每條各需要一個 scope。**token 能呼叫什麼**分頁就是用同一份清單產生的（`GET /api/auth/tokens/routes`），所以不可能和伺服器說的不一樣。
 - **它不能管理別人的帳號**：管理員的帳號指令（`telepy admin users`）拒絕所有 token，管理員自己的也一樣：只收 `telepy login` 的瀏覽器登入，而且每個變更都要代碼（[管理員：在終端機裡管理帳號](cli.zh-TW.md#管理員在終端機裡管理帳號)）。
 - **它不能新增 SSH 金鑰**：它可以讀你的金鑰清單，也能把你已經加過的金鑰放上裝置（要 `ssh:exec`），但新增金鑰要在網頁上做：`telepy keys add` 會幫你打開。
-- **需要 step-up 的通道會拒絕它**：要求你先確認身分的通道一律拒絕 token，和 MCP agent 一樣。有 `tunnels:manage` 的 token 還是可以拿掉別人在這種通道上的存取；要給任何人更多則會回 403 `step_up_refused`，並附上可以自己去做的那一頁的連結。
+- **需要 step-up 的通道會拒絕它**：要求你先確認身分的通道一律拒絕 token，和 MCP agent 一樣。有 `tunnels:share` 的 token 還是可以拿掉別人在這種通道上的存取；要給任何人更多則會回 403 `step_up_refused`，並附上可以自己去做的那一頁的連結。
 - **什麼時候到期由你選**：可以選天數、日期，或**不會到期**。不會到期的 token 會一直有效到有人撤銷為止，所以建立時要先確認這件事，清單上會一直標著，連續 90 天沒用過時 Telepy 會提醒你一次（不會替你撤銷）。管理員在站台設定裡有兩個相關設定：「個人 API token 可以不到期」（預設開啟；關掉後新的個人 token 一定要有到期日），以及「API token 效期（天）」（設了之後新的 token 都必須在這個天數內到期，不論前一個開關，都不能再選**不會到期**）。已經建立的 token 不受影響。撤銷則是立即生效。
 - **管理員可以關掉它**：管理員可以對所有人、某個角色或單一個人關閉 **API token** 功能（**管理 → 使用者與權限 → 功能權限**），那個人的 token 就會失效。管理員替你關掉的其他功能（網頁終端機、檔案管理員……）一樣會拒絕你的 token，回應 403 `feature_disabled`。
 - **帳號被停用時它會暫停**：管理員停用你的帳號時，你的 token 和 CLI 登入是暫停，不是撤銷。帳號停用期間一律被拒，重新啟用後就恢復可用。
@@ -48,14 +48,37 @@
 | `browser:use` | 瀏覽器在 Telepy，經裝置上網 | 經由裝置使用腳本化瀏覽器：MCP 的瀏覽器工具與 `/api/browser/sessions*` | `browse` |
 | `proxy:use` | 從裝置往外連，不開 shell | 從裝置開出去的連線，到它到得了的任何 `host:port`（`/ws/proxy/`、代理位址） | `proxy`、`vpn` |
 | `tunnels:join` | 只在 Telepy | 產生、查詢、取消一次性的加入與重新加入指令（在機器上執行它，那台機器就加入你的帳號）。瀏覽器登入只有在同意頁上自己勾了才有 | `join`、`rejoin` |
+| `tunnels:share` | 只在 Telepy | 看和改誰能使用你擁有或管理的通道：分享給人和群組、回覆存取申請、改你自己的群組。不包含在其他任何 scope 裡：登入或 token 都要自己勾才有，畫面會先請你確認 | — |
 | `tunnels:delete` | 在 Telepy，清理時也在裝置上 | 永久刪除你擁有或管理的通道，以及刪除前的檢查。不包含在其他任何 scope 裡：登入或 token 都要自己勾才有，畫面會先請你確認 | `rm` |
-| `tunnels:manage` | 只在 Telepy | 建立 / 修改 / 分享通道、標籤、區網主機、結束連線，也包含 `tunnels:join` 能做的事，但不包含刪除通道（僅限 token） | `sessions end`、`lan add` / `rm` |
+| `tunnels:manage` | 只在 Telepy | 建立 / 修改通道、標籤、區網主機、結束連線，也包含 `tunnels:join` 能做的事，但不包含分享和刪除通道（僅限 token） | `sessions end`、`lan add` / `rm` |
 
-除了 `tunnels:read`、`tunnels:join` 和 `tunnels:manage`，其他都會用通道的某個帳號登入裝置，而會在裝置上開 shell 的只有 `ssh:exec`。網頁上每個授權的地方，名稱旁邊都標著它的代號。
+除了 `tunnels:read`、`tunnels:join`、`tunnels:share` 和 `tunnels:manage`，其他都會用通道的某個帳號登入裝置，而會在裝置上開 shell 的只有 `ssh:exec`。網頁上每個授權的地方，名稱旁邊都標著它的代號。
 
 `tunnels:read` 也涵蓋裝置背後的區網主機（`telepy lan ls`、`GET /api/reverse/lan/topology`）。
 
 `ssh`、`scp`、`sftp` 只需要 `tunnels:read`。Telepy 把 ssh 設定檔交給你，接下來由你系統上的 OpenSSH 用你的個人 SSH 金鑰經過閘道登入。
+
+### 用 token 分享通道
+
+`tunnels:share` 讓 token 決定還有誰進得來，所以要單獨給：自己勾，再確認一次。其他 scope 都不包含它，`tunnels:manage` 也一樣。伺服器剛有這個 scope 的時候，已經有 `tunnels:manage` 的 token 自動補上了，因為它們本來就能分享；之後新建的不會有。
+
+- **它能做什麼**：你擁有或管理的通道，跟「誰能用」有關的都行：分享給人和群組、修改或取消分享、回覆存取申請、改你自己建立的群組。只限某幾條通道的 token 不能動你的群組，因為群組可能連到別的通道。你分享的對象正在用的帳號，要改名也需要它。
+- **誰能用它**：`telepy login` 和你的個人 token。MCP app 就算有這個 scope，也打不到這些路由。
+- **撤銷 token 不會收回它分享出去的**：它放進來的人會一直在，要一個一個取消分享。
+- **會通知你**：用你的帳號、但不是在網頁上改的分享，每改一次都會通知你是哪個 token 或登入、給了誰什麼。如果你有排程每晚都在改，到**偏好設定 → 通知**關掉「在網頁以外改了分享」就好。
+
+想在動手之前先知道會怎樣，加上 `dry_run=true`。什麼都不會寫入，只回答會影響到誰，你沒點名的人也列在內：
+
+```sh
+url="https://telepy.example.com/tunnels/unshare/$TUNNEL_ID/$USER_ID"
+curl -X DELETE -H "Authorization: Bearer $TELEPY_TOKEN" "$url?dry_run=true"
+# {"dry_run": true, "seen": "9f2c41d07a5be836", "changes": [{"person": …, "before": …, "after": …}], "tokens": [], "refused": null}
+curl -X DELETE -H "Authorization: Bearer $TELEPY_TOKEN" "$url?seen=9f2c41d07a5be836"
+```
+
+把 `seen` 帶回去的意思是「就照你剛才給我看的做」。這中間要是有人改過，會回 409 `share_changed` 和新的清單，而且什麼都不做。不帶 `seen` 就直接改。這個改動本來就做不了的話，`refused` 會寫原因。
+
+`PATCH /tunnels/share/$TUNNEL_ID/$USER_ID` 可以一次改完一份分享：`permission_type`、`allowed_target_username_ids`、`expires_at`。沒給的欄位維持原樣。
 
 ### 通道 token
 
@@ -66,7 +89,7 @@
 - **一條通道**：它只看得到、也只連得到那一條。分享、群組、角色都跟它無關。
 - **一個帳號**：建立時選定裝置上的帳號，之後不能用別的帳號登入。那個帳號如果後來從通道移除，這把 token 就完全登不進去。
 - **一定看得到自己的通道**：每把通道 token 都有 `tunnels:read`，沒有它其他事都做不了。
-- **不能管理**：它拿不到 `tunnels:manage`、`tunnels:join` 和 `tunnels:delete`，不能換金鑰、分享、刪除、再發 token，也不能產生加入指令。`browser:use`、`proxy:use` 可以勾，但它們會走出這台裝置，勾的時候對話框會提醒。勾了 `proxy:use` 還可以只准它連到一份目的地清單，見[讓裝置只通往一個服務](proxy.zh-TW.md#讓裝置只通往一個服務)。
+- **不能管理**：它拿不到 `tunnels:manage`、`tunnels:join`、`tunnels:share` 和 `tunnels:delete`，不能換金鑰、分享、刪除、再發 token，也不能產生加入指令。`browser:use`、`proxy:use` 可以勾，但它們會走出這台裝置，勾的時候對話框會提醒。勾了 `proxy:use` 還可以只准它連到一份目的地清單，見[讓裝置只通往一個服務](proxy.zh-TW.md#讓裝置只通往一個服務)。
 - **不能掃網路**：掃描要通道的擁有者或 Admin，token 永遠不是，所以它拿不到 `network:scan`。有 `ssh:exec` 的話，它還是能在裝置上自己跑掃描工具，指令規則照樣適用。
 - **不能接 MCP**：`/mcp` 不收通道 token。MCP app 要由一個人登入、透過 OAuth 核准（見 [mcp.zh-TW.md](mcp.zh-TW.md)）；無人值守的系統用 `telepy` 或 REST API。
 - **不是誰的帳號**：建立它的人離職或被停用，它照樣能用。通道刪除時它會被撤銷；管得了通道的人隨時可以撤銷它。
@@ -132,7 +155,7 @@ curl -H "Authorization: Bearer $TELEPY_TOKEN" https://telepy.example.com/api/rev
 
 被拒絕的請求一樣會記下：`token_route`、`token_scope`，以及碰到 token 清單之外的通道時回應的 `404`。
 
-每一筆包含時間、誰、哪個 token 或 app、方法與**路由範本**（絕不含查詢字串）、通道、狀態、耗時和 IP。MCP 的筆數寫成 `MCP <tool>`，狀態是 200；工具回傳錯誤時是 400，並附上錯誤訊息的開頭。
+每一筆包含時間、誰、哪個 token 或 app、方法與**路由範本**（絕不含查詢字串；只是先問的請求會標上 `?dry_run=true`）、通道、狀態、耗時和 IP。MCP 的筆數寫成 `MCP <tool>`，狀態是 200；工具回傳錯誤時是 400，並附上錯誤訊息的開頭。
 
 ### 在網頁上
 
@@ -166,7 +189,7 @@ telepy api activity --all --user bob       # 管理員：所有人的，或某�
 
 ### 還會記下什麼、保留多久
 
-- 用 token 做的寫入操作（分享、標籤、區網主機、結束連線……）也會在該通道的**日誌**留下一筆 `token_call`。
+- 用 token 做的寫入操作（分享、標籤、區網主機、結束連線……）也會在該通道的**日誌**留下一筆 `token_call`。`dry_run` 沒有寫入，所以不會留。
 - 紀錄是在背景批次寫入的。佇列滿了就丟棄並計數，請求絕不會因此卡住。
 - 每個呼叫各有自己的一列與時間，不會合併。紀錄保留 90 天，使用者被刪除時一併移除。
 - 每把 token 或每個登入保留最近 20,000 筆（站台設定），所以很忙的那一把（例如每秒輪詢的通道 token）只會擠掉自己的舊紀錄，擠不掉別人的。先清掉它最舊的成功讀取，失敗與變更留得最久。

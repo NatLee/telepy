@@ -133,6 +133,30 @@ pub struct PermissionUpdated {
     pub machine_tokens_revoked: i64,
 }
 
+/// 改一個人的分享；沒給的不動。/ Change someone's share; what is left out stays.
+#[derive(ToSchema)]
+pub struct ShareEdit {
+    #[schema(example = "edit")]
+    pub permission_type: Option<String>,
+    pub allowed_target_username_ids: Option<Vec<i64>>,
+    /// 到什麼時候（RFC 3339 / `YYYY-MM-DD`）；null = 一直有效。/ When it ends; null = never.
+    pub expires_at: Option<String>,
+    /// 降到 ADMIN 以下時，他建的通道 token 裡要留下的 id；其他的撤銷。/ Below ADMIN: ids of the tunnel tokens they made to keep; the rest are revoked.
+    pub keep_machine_tokens: Option<Vec<i64>>,
+}
+
+/// 改完之後的樣子。/ What the share is now.
+#[derive(ToSchema)]
+pub struct ShareEdited {
+    pub message: String,
+    pub permission_type: String,
+    pub allowed_target_usernames: Vec<AllowedUsername>,
+    /// 到什麼時候（UTC）；null = 一直有效。/ When it ends (UTC); null = never.
+    pub expires_at: Option<String>,
+    /// 這次撤銷的、他建的通道 token 數。/ Tunnel tokens they made that were revoked by this change.
+    pub machine_tokens_revoked: i64,
+}
+
 /// 取消分享（或自己離開）之後。/ After unsharing (or leaving).
 #[derive(ToSchema)]
 pub struct Unshared {
@@ -168,6 +192,109 @@ pub struct NowThrough {
     pub more: bool,
     /// 從什麼時候開始（UTC）；null = 現在。/ From when (UTC); null = now.
     pub from: Option<String>,
+}
+
+/// 做了的話會改到誰、從什麼變成什麼（`dry_run=true`）；409 `share_changed` 帶的是新的這一份。
+/// Who a request would reach, and from what to what (`dry_run=true`); with 409 `share_changed` it is the new list.
+#[derive(ToSchema)]
+pub struct AccessChanges {
+    /// 只是問問的時候才有。/ Only when it was only asked.
+    pub dry_run: Option<bool>,
+    /// 這一份的識別碼：真的做的時候放在網址的 `seen`。/ This list's mark: goes into `seen` on the address when doing it.
+    #[schema(example = "9f2c41d07ab35e18")]
+    pub seen: String,
+    pub changes: Vec<AccessChange>,
+    /// 跟著失效的通道 token：建立的人管不了那條通道了。/ Tunnel tokens that end with it: whoever made them no longer manages the tunnel.
+    pub tokens: Vec<EndingToken>,
+    /// 做的話會收到的拒絕，一字不差；null = 不會被擋。/ The refusal doing it would get, word for word; null = none.
+    #[schema(value_type = Option<Object>)]
+    pub refused: Option<serde_json::Value>,
+    /// 只有 409。/ Only with 409.
+    pub error: Option<String>,
+    #[schema(example = "share_changed")]
+    pub code: Option<String>,
+}
+
+/// 一個人，或一筆群組分享（之後加入的人照這個拿到）：兩個之中有一個。
+/// One person, or one group share (whoever joins later gets what it says): one of the two.
+#[derive(ToSchema)]
+pub struct AccessChange {
+    pub tunnel: AccessChangeTunnel,
+    pub person: Option<AccessChangePerson>,
+    pub group: Option<AccessChangeGroup>,
+    /// 請求說的就是他們；false = 跟著變的。/ The request is about them; false = reached along with it.
+    pub named: bool,
+    /// 往後有任何一刻變多。/ More at any moment from now on.
+    pub more: bool,
+    /// 現在有的；null = 什麼都沒有。/ What they hold now; null = nothing.
+    pub before: Option<AccessHeld>,
+    pub after: Option<AccessHeld>,
+    /// 變多（或不同）是之後才有的事；null = 馬上，或只差在設定。/ When it becomes more (or different) only later; null = at once, or only in whose settings apply.
+    pub later: Option<AccessLater>,
+    /// 多出來的到什麼時候為止（UTC）；null = 一直都有，或沒有變多。核可申請是從動手那一刻算起，所以那個時間不影響 `seen`。
+    /// Until when there is more (UTC); null = for good, or there is no more. Approving a request counts from the moment it is made, so that time is no part of `seen`.
+    pub until: Option<String>,
+}
+
+#[derive(ToSchema)]
+pub struct AccessChangeTunnel {
+    pub id: i64,
+    pub name: String,
+}
+
+#[derive(ToSchema)]
+pub struct AccessChangePerson {
+    pub id: i64,
+    pub username: String,
+    pub email: String,
+}
+
+#[derive(ToSchema)]
+pub struct AccessChangeGroup {
+    pub id: i64,
+    pub name: String,
+    /// 裡面有幾個人。/ How many people are in it.
+    pub members: i64,
+    /// 某個人建的群組（不是管理員維護的）。/ A group someone made, not one the admins keep.
+    pub personal: bool,
+    /// 建那個群組的人；null = 管理員維護的。/ Who made it; null = the admins keep it.
+    pub owner: Option<String>,
+}
+
+/// 某一刻有什麼。/ What is held at one moment.
+#[derive(ToSchema)]
+pub struct AccessHeld {
+    #[schema(example = "view")]
+    pub permission_type: String,
+    /// 「管理」：每一個帳號都能用（`accounts` 是空的）。/ ADMIN: every account, and `accounts` is empty.
+    pub every_account: bool,
+    #[schema(example = json!(["pi"]))]
+    pub accounts: Vec<String>,
+    /// 到什麼時候（UTC）；null = 一直有效。/ When it ends (UTC); null = never.
+    pub expires_at: Option<String>,
+    /// 經由哪個群組；自己的分享是 null。/ The group it comes through; null for a share of one's own.
+    pub group: Option<String>,
+    pub group_id: Option<i64>,
+    pub personal: bool,
+    pub owner: Option<String>,
+}
+
+#[derive(ToSchema)]
+pub struct AccessLater {
+    /// 從什麼時候起（UTC）。/ From when (UTC).
+    pub from: String,
+    pub before: Option<AccessHeld>,
+    pub after: Option<AccessHeld>,
+}
+
+#[derive(ToSchema)]
+pub struct EndingToken {
+    pub id: i64,
+    pub name: String,
+    pub made_by: String,
+    pub tunnel_id: i64,
+    /// 這個請求說要留下它（`keep_machine_tokens`）。/ This request keeps it (`keep_machine_tokens`).
+    pub keep: bool,
 }
 
 #[derive(ToSchema)]

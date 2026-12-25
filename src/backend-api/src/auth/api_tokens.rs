@@ -39,7 +39,7 @@ pub const MAX_PER_TUNNEL: i64 = 20;
 /// `network:scan` (scans need owner or ADMIN and a tunnel token only has VIEW, so it could never be used; with
 /// `ssh:exec` it can run a scanner on the device itself).
 pub fn machine_scopes() -> Vec<&'static str> {
-    all_scopes().into_iter().filter(|s| *s != MANAGE && *s != SCAN && *s != JOIN && *s != DELETE).collect()
+    all_scopes().into_iter().filter(|s| machine_scope_refusal(s).is_none()).collect()
 }
 
 /// 通道 token 不能拿的 scope 為什麼不行（建立時的欄位錯誤）。/ Why a tunnel token may not carry a scope (the create field error).
@@ -47,6 +47,7 @@ pub fn machine_scope_refusal(scope: &str) -> Option<&'static str> {
     match scope {
         MANAGE => Some("A tunnel token can't manage the tunnel (tunnels:manage)."),
         JOIN => Some("A tunnel token can't make join commands (tunnels:join): a join puts a machine on a person's account."),
+        SHARE => Some("A tunnel token can't share its tunnel (tunnels:share): that is for the tunnel's owner or an ADMIN."),
         DELETE => Some("A tunnel token can't delete its tunnel (tunnels:delete): that is for the tunnel's owner or an ADMIN."),
         SCAN => Some("A tunnel token can't scan networks (network:scan): scans need the tunnel's owner or an ADMIN. With ssh:exec it can run a scanner on the device."),
         _ => None,
@@ -58,8 +59,8 @@ pub const CACHE_TTL: Duration = Duration::from_secs(5);
 /// 「最後使用」最多多久寫一次。/ How often last-use may be written.
 pub const TOUCH_EVERY: Duration = Duration::from_secs(60);
 
-/// token 能拿的 scope：MCP 的全部 + `tunnels:manage`（REST 的寫入：建立 / 修改 / 分享 / 標籤 / 結束 session；刪除通道是 [`DELETE`]）。
-/// Scopes a token may carry: every MCP scope plus `tunnels:manage` (REST writes).
+/// token 能拿的 scope：MCP 的全部 + `tunnels:manage`（REST 的寫入：建立 / 修改 / 標籤 / 結束 session；分享是 [`SHARE`]，刪除是 [`DELETE`]）。
+/// Scopes a token may carry: every MCP scope plus `tunnels:manage` (REST writes; not sharing, [`SHARE`], nor deleting, [`DELETE`]).
 pub const MANAGE: &str = "tunnels:manage";
 /// 發 / 查 / 取消加入指令（新加入與重新加入）。`tunnels:manage` 包含它，所以舊的 token 照樣能用；OAuth 登入也能拿，
 /// 但要明說（`oauth::OPT_IN_SCOPES`）。
@@ -67,13 +68,16 @@ pub const MANAGE: &str = "tunnels:manage";
 /// working; an OAuth sign-in may hold it too, when asked for by name (`oauth::OPT_IN_SCOPES`).
 pub const JOIN: &str = "tunnels:join";
 
-/// 刪除通道（以及刪除前的檢查、刪到一半跳過裝置）。**不包含在 `tunnels:manage` 裡**：刪了救不回來，所以要另外給、
-/// 給的時候要再確認一次（`oauth::DANGER_SCOPES`）。分出來之前就有 `tunnels:manage` 的 token，升級時補上它
-/// （`db::schema::migrations` 的 `manage_tokens_keep_delete`），原本能做的事不會少。
-/// Deleting a tunnel (with the check before it and skipping the device half way). **Not part of `tunnels:manage`**: a
-/// delete cannot be undone, so it is given apart and confirmed once more (`oauth::DANGER_SCOPES`). Tokens that held
-/// `tunnels:manage` before the split got it at the upgrade (`manage_tokens_keep_delete` in `db::schema::migrations`),
-/// so nothing they could do is lost.
+/// 決定誰能用通道：分享、改權限、停止，自己的群組，和回覆存取申請。[`DELETE`] 是刪除通道（以及刪除前的檢查、刪到一半跳過裝置）。
+/// **兩個都不包含在 `tunnels:manage` 裡**：做了之後撤銷 token 也收不回來，所以要另外給、給的時候要再確認一次
+/// （`oauth::DANGER_SCOPES`）。分出來之前就有 `tunnels:manage` 的 token，升級時補上（`db::schema::migrations` 的
+/// `manage_tokens_keep`），原本能做的事不會少。
+/// Deciding who may use a tunnel: sharing, changing a level, stopping, one's own groups, and answering access requests. [`DELETE`]
+/// is deleting a tunnel (with the check before it and skipping the device half way). **Neither is part of
+/// `tunnels:manage`**: revoking the token takes back nothing it did, so each is given apart and confirmed once more
+/// (`oauth::DANGER_SCOPES`). Tokens that held `tunnels:manage` before the split got them at the upgrade
+/// (`manage_tokens_keep` in `db::schema::migrations`), so nothing they could do is lost.
+pub const SHARE: &str = "tunnels:share";
 pub const DELETE: &str = "tunnels:delete";
 
 /// 一組 scope 有沒有給 `needed`：`tunnels:manage` 也算有 `tunnels:join`。/ Whether scopes grant `needed`:
@@ -82,8 +86,25 @@ pub fn grants(scopes: &[String], needed: &str) -> bool {
     scopes.iter().any(|s| s == needed || (needed == JOIN && s == MANAGE))
 }
 
+/// 這個 scope 的路由只給人自己用的憑證（`telepy login`、個人 API token）；別的 app 有這個 scope 也不行，它們用 MCP 的工具。
+/// Whether a scope's routes are only for what people use themselves (`telepy login`, personal API tokens): another app is
+/// refused even when it holds the scope, and uses its MCP tools.
+pub fn for_people_only(scope: &str) -> bool {
+    scope == SHARE
+}
+
 pub fn all_scopes() -> Vec<&'static str> {
     crate::oauth::SCOPES.iter().map(|(n, _)| *n).chain(std::iter::once(MANAGE)).collect()
+}
+
+/// 把 `scope` 補進照標準順序排好的一組裡（已經有就不動）。/ Puts `scope` where it belongs in a list in canonical order (left alone when it is there).
+pub fn with_scope(mut held: Vec<String>, scope: &str) -> Vec<String> {
+    if !held.iter().any(|s| s == scope) {
+        let after: Vec<&str> = all_scopes().into_iter().skip_while(|s| *s != scope).collect();
+        let at = held.iter().position(|s| after.contains(&s.as_str())).unwrap_or(held.len());
+        held.insert(at, scope.to_string());
+    }
+    held
 }
 
 /// 檢查並依標準順序排好；至少一個。/ Validate and put in canonical order; at least one.
@@ -276,7 +297,7 @@ pub const ROUTES: &[RouteRule] = {
         rule("DELETE", "/api/browser/sessions/*", BROWSER, Handler),
         rule("POST", "/api/browser/sessions/*/navigate|click|type", BROWSER, Handler),
         rule("GET", "/api/browser/sessions/*/text|screenshot", BROWSER, Handler),
-        // 管理：建立 / 改隧道、分享、標籤、帳號、區網主機、加入裝置、結束 session。/ Management writes.
+        // 管理：建立 / 改隧道、標籤、帳號、區網主機、加入裝置、結束 session。/ Management writes.
         rule("POST", "/api/reverse/server/keys", MANAGE, Unrestricted),
         rule("PATCH|PUT", "/api/reverse/server/keys/{t}", MANAGE, Path),
         // 刪除通道是它自己的 scope：刪除前的檢查、刪除、刪到一半跳過裝置。/ Deleting a tunnel is a scope of its own:
@@ -298,11 +319,22 @@ pub const ROUTES: &[RouteRule] = {
         rule("PATCH|DELETE", "/api/reverse/server/{t}/lan/hosts/*", MANAGE, Path),
         // 注意一台主機（自己的偏好，跟釘選一樣）。/ Watching a host (a personal choice, like a pin).
         rule("PUT|DELETE", "/api/reverse/server/{t}/lan/hosts/*/watch", MANAGE, Path),
-        rule("POST", "/tunnels/share/{t}", MANAGE, Path),
-        rule("PATCH", "/tunnels/share/{t}/*/expiry|allowed-usernames", MANAGE, Path),
-        rule("PATCH", "/tunnels/update-permission/{t}/*", MANAGE, Path),
-        rule("DELETE", "/tunnels/unshare/{t}/*", MANAGE, Path),
-        rule("GET", "/tunnels/shared-users|available-users/{t}", MANAGE, Path),
+        // 分享：誰能用這條通道，和回覆存取申請（申請是哪條通道的由 handler 看）。/ Sharing: who may use a tunnel, and answering access
+        // requests (the handler checks whose tunnel a request is about).
+        rule("POST", "/tunnels/share/{t}", SHARE, Path),
+        rule("PATCH", "/tunnels/share/{t}/*", SHARE, Path),
+        rule("PATCH", "/tunnels/share/{t}/*/expiry|allowed-usernames", SHARE, Path),
+        rule("PATCH", "/tunnels/update-permission/{t}/*", SHARE, Path),
+        rule("DELETE", "/tunnels/unshare/{t}/*", SHARE, Path),
+        rule("GET", "/tunnels/shared-users|available-users/{t}", SHARE, Path),
+        rule("GET|POST", "/api/reverse/server/{t}/group-shares", SHARE, Path),
+        rule("PATCH|DELETE", "/api/reverse/server/{t}/group-shares/*", SHARE, Path),
+        rule("GET", "/api/reverse/server/{t}/access-requests", SHARE, Path),
+        rule("POST", "/api/reverse/access-requests/*/approve|deny", SHARE, Handler),
+        // 自己的群組不屬於哪一條通道，所以只給不限通道的 token。/ One's own groups belong to no tunnel: only for a token without a limit.
+        rule("GET|POST", "/api/user/groups", SHARE, Unrestricted),
+        rule("PATCH|DELETE", "/api/user/groups/*", SHARE, Unrestricted),
+        rule("POST", "/api/user/groups/*/preview|members", SHARE, Unrestricted),
         rule("GET|POST", "/api/reverse/server/usernames", MANAGE, Unrestricted),
         rule("PATCH|PUT|DELETE", "/api/reverse/server/usernames/*", MANAGE, Unrestricted),
         rule("POST", "/api/reverse/join", JOIN, Unrestricted),
@@ -473,20 +505,18 @@ mod tests {
     }
 
     #[test]
-    fn personal_group_member_deltas_are_not_open_to_tokens() {
-        assert!(rest_route("POST", "/api/user/groups/3/members").is_none());
-    }
-
-    #[test]
     fn scopes_are_checked_and_ordered() {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         assert_eq!(parse_scopes(&s(&["tunnels:manage", "tunnels:read"])).unwrap(), s(&["tunnels:read", "tunnels:join", "tunnels:manage"]), "manage brings the join it includes");
-        // 刪除不在「管理」裡：要自己點名，管理的 token 沒有它。/ Deleting is not part of "manage": it is named by itself,
-        // and a manage token does not hold it.
-        assert_eq!(parse_scopes(&s(&["tunnels:manage", "tunnels:delete"])).unwrap(), s(&["tunnels:join", "tunnels:delete", "tunnels:manage"]));
-        assert!(!grants(&s(&["tunnels:read", "tunnels:join", "tunnels:manage"]), DELETE) && grants(&s(&["tunnels:delete"]), DELETE));
-        assert!(!machine_scopes().contains(&DELETE) && machine_scope_refusal(DELETE).is_some(), "a tunnel token never deletes its tunnel");
-        assert!(crate::oauth::DANGER_SCOPES.iter().all(|d| crate::oauth::is_opt_in_scope(d)), "what needs a second confirmation is never given unasked");
+        // 分享和刪除都不在「管理」裡：要自己點名、再確認一次，通道 token 永遠拿不到。/ Neither sharing nor deleting is part of
+        // "manage": each is named by itself and confirmed once more, and a tunnel token never holds it.
+        assert_eq!(parse_scopes(&s(&["tunnels:manage", "tunnels:delete", "tunnels:share"])).unwrap(), s(&["tunnels:join", "tunnels:share", "tunnels:delete", "tunnels:manage"]));
+        for apart in ["tunnels:share", "tunnels:delete"] {
+            assert!(!grants(&s(&["tunnels:read", "tunnels:join", "tunnels:manage"]), apart) && grants(&s(&[apart]), apart), "{apart}");
+            assert!(!machine_scopes().contains(&apart) && machine_scope_refusal(apart).is_some(), "{apart}");
+            assert!(crate::oauth::is_danger_scope(apart) && crate::oauth::is_opt_in_scope(apart), "{apart}");
+        }
+        assert!(crate::oauth::DANGER_SCOPES.iter().all(|(d, _)| crate::oauth::is_opt_in_scope(d)), "what needs a second confirmation is never given unasked");
         assert_eq!(parse_scopes(&s(&["ssh:exec", "ssh:exec"])).unwrap(), s(&["ssh:exec"]));
         assert!(parse_scopes(&[]).is_err());
         assert!(parse_scopes(&s(&["admin"])).is_err());
@@ -549,7 +579,32 @@ mod tests {
             ("DELETE", "/api/reverse/server/keys/4", rule("tunnels:delete", Path(4))),
             ("GET", "/api/reverse/server/4/delete-check", rule("tunnels:delete", Path(4))),
             ("POST", "/api/reverse/server/4/delete/skip-device", rule("tunnels:delete", Path(4))),
-            ("POST", "/tunnels/share/4", rule("tunnels:manage", Path(4))),
+            // 分享、自己的群組、回覆申請：同一個 scope。要求更多、收回申請、離開群組只在網頁。
+            // Sharing, one's own groups and answering requests: one scope. Asking for more, withdrawing that and leaving a group stay in the web.
+            ("POST", "/tunnels/share/4", rule("tunnels:share", Path(4))),
+            ("PATCH", "/tunnels/share/4/9", rule("tunnels:share", Path(4))),
+            ("PATCH", "/tunnels/share/4/9/expiry", rule("tunnels:share", Path(4))),
+            ("PATCH", "/tunnels/share/4/9/allowed-usernames", rule("tunnels:share", Path(4))),
+            ("PATCH", "/tunnels/update-permission/4/9", rule("tunnels:share", Path(4))),
+            ("DELETE", "/tunnels/unshare/4/9", rule("tunnels:share", Path(4))),
+            ("GET", "/tunnels/shared-users/4", rule("tunnels:share", Path(4))),
+            ("GET", "/tunnels/available-users/4", rule("tunnels:share", Path(4))),
+            ("GET", "/api/reverse/server/4/group-shares", rule("tunnels:share", Path(4))),
+            ("POST", "/api/reverse/server/4/group-shares", rule("tunnels:share", Path(4))),
+            ("PATCH", "/api/reverse/server/4/group-shares/2", rule("tunnels:share", Path(4))),
+            ("DELETE", "/api/reverse/server/4/group-shares/2", rule("tunnels:share", Path(4))),
+            ("GET", "/api/reverse/server/4/access-requests", rule("tunnels:share", Path(4))),
+            ("POST", "/api/reverse/access-requests/7/approve", rule("tunnels:share", Handler)),
+            ("POST", "/api/reverse/access-requests/7/deny", rule("tunnels:share", Handler)),
+            ("GET", "/api/user/groups", rule("tunnels:share", Unrestricted)),
+            ("POST", "/api/user/groups", rule("tunnels:share", Unrestricted)),
+            ("PATCH", "/api/user/groups/3", rule("tunnels:share", Unrestricted)),
+            ("DELETE", "/api/user/groups/3", rule("tunnels:share", Unrestricted)),
+            ("POST", "/api/user/groups/3/preview", rule("tunnels:share", Unrestricted)),
+            ("POST", "/api/user/groups/3/members", rule("tunnels:share", Unrestricted)),
+            ("POST", "/api/reverse/server/4/access-requests", Option::None),
+            ("DELETE", "/api/reverse/access-requests/7", Option::None),
+            ("DELETE", "/api/user/groups/3/membership", Option::None),
             ("DELETE", "/api/sessions/12", rule("tunnels:manage", Unrestricted)),
             // 帳號、兩步驟、token 本身、管理員設定、網頁登入：token 不能碰。/ Never reachable with a token.
             ("GET", "/api/auth/tokens", Some(TokenRoute { scope: Option::None, tunnel: None })),
@@ -606,7 +661,8 @@ mod tests {
         ];
         for (m, p, want) in cases {
             assert_eq!(rest_route(m, p), *want, "{m} {p}");
-            assert_eq!(cli_only(m, p), p.starts_with("/api/user/") && want.is_some(), "{m} {p}");
+            let accounts = p.starts_with("/api/user/users") || p.starts_with("/api/user/registrations");
+            assert_eq!(cli_only(m, p), accounts && want.is_some(), "{m} {p}");
         }
     }
 

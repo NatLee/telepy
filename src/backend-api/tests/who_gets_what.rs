@@ -10,26 +10,26 @@ use axum::http::{header, Method, Request, StatusCode};
 use common::lab::{free_port, sftp_server_bin, Hop, Lab, LabUser};
 use common::{wait, Resp};
 use serde_json::{json, Value};
-use telepy_server::access_change::{self, Actor, Ask, Change, Done, Stopped, Unfit, Via};
+use telepy_server::access_change::{self, Actor, Ask, Change, Done, Stopped, Unfit};
 use telepy_server::permissions::Permission::{self, Admin, Edit, View};
 use telepy_server::{db, permissions, step_up, util};
 
 /// 一個請求：方法、路徑、內容。/ One request: method, path, body.
-type Call = (Method, String, Value);
+pub(crate) type Call = (Method, String, Value);
 
 /// alice 的通道 nas（沒有真的裝置）、它的登入帳號，和幾個人。/ alice's tunnel nas (no device behind it), its login accounts, and some people.
-struct Scene {
-    lab: Lab,
-    nas: i64,
-    pi: i64,
-    root: i64,
-    alice: LabUser,
-    bob: LabUser,
-    carol: LabUser,
+pub(crate) struct Scene {
+    pub(crate) lab: Lab,
+    pub(crate) nas: i64,
+    pub(crate) pi: i64,
+    pub(crate) root: i64,
+    pub(crate) alice: LabUser,
+    pub(crate) bob: LabUser,
+    pub(crate) carol: LabUser,
 }
 
 impl Scene {
-    async fn start() -> Option<Scene> {
+    pub(crate) async fn start() -> Option<Scene> {
         let lab = Lab::start().await?;
         let (alice, bob, carol) = (lab.user("alice").await, lab.user("bob").await, lab.user("carol").await);
         let nas = tunnel(&lab, &alice, "nas").await;
@@ -38,36 +38,36 @@ impl Scene {
     }
 
     /// 在網頁上做這個改動。/ Makes this change, from the web.
-    async fn change(&self, by: &LabUser, change: Change) -> Result<Done, Stopped> {
+    pub(crate) async fn change(&self, by: &LabUser, change: Change) -> Result<Done, Stopped> {
         access_change::run(&self.lab.app.state, Ask::new(web(by), vec![change])).await
     }
 
-    fn share(&self, by: &LabUser, with: &LabUser, level: Permission, accounts: &[i64]) -> Change {
+    pub(crate) fn share(&self, by: &LabUser, with: &LabUser, level: Permission, accounts: &[i64]) -> Change {
         Change::Share { tunnel: self.nas, person: with.id, by: by.id, level, accounts: accounts.iter().copied().collect(), expires_at: None }
     }
 
-    fn end(&self, person: &LabUser) -> Change {
+    pub(crate) fn end(&self, person: &LabUser) -> Change {
         Change::End { tunnel: self.nas, person: person.id }
     }
 
-    fn share_with_group(&self, group: i64, level: Permission, accounts: &[i64]) -> Change {
+    pub(crate) fn share_with_group(&self, group: i64, level: Permission, accounts: &[i64]) -> Change {
         Change::GroupShare { tunnel: self.nas, group, by: self.alice.id, level, accounts: accounts.iter().copied().collect(), expires_at: None }
     }
 
     /// 之後在 nas 上要先確認是你。/ From now on nas asks people to confirm it's them.
-    async fn ask_first(&self) {
+    pub(crate) async fn ask_first(&self) {
         db::tunnels::set_require_step_up(&self.lab.app.state.db, self.nas, true).await.unwrap();
     }
 
-    /// alice 的個人 API token，叫 ci。/ alice's personal API token, called ci.
-    async fn ci(&self) -> String {
-        let r = self.lab.app.post("/api/auth/tokens", Some(&self.alice.token), json!({ "name": "ci", "scopes": ["tunnels:manage"], "expires_at": "never" })).await;
+    /// alice 的個人 API token，叫 ci，管理和分享都可以。/ alice's personal API token, called ci, that may manage and share.
+    pub(crate) async fn ci(&self) -> String {
+        let r = self.lab.app.post("/api/auth/tokens", Some(&self.alice.token), json!({ "name": "ci", "scopes": ["tunnels:manage", "tunnels:share"], "confirm": ["tunnels:share"], "expires_at": "never" })).await;
         assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
         r.json["secret"].as_str().unwrap().to_string()
     }
 
     /// 從路由送一個請求；`confirmed` = 這個人剛用兩步驟驗證確認過。/ Sends a request to a route; `confirmed` = this person has just confirmed it's them.
-    async fn send(&self, token: &str, confirmed: Option<&LabUser>, (method, path, body): Call) -> Resp {
+    pub(crate) async fn send(&self, token: &str, confirmed: Option<&LabUser>, (method, path, body): Call) -> Resp {
         let mut req = Request::builder().method(method).uri(path).header(header::AUTHORIZATION, format!("Bearer {token}")).header(header::CONTENT_TYPE, "application/json");
         if let Some(who) = confirmed {
             req = req.header(step_up::HEADER, self.lab.app.state.step_up.grant(who.id).0);
@@ -76,7 +76,7 @@ impl Scene {
     }
 
     /// 分享給一個人的四條路由，每一條都讓對方變多。/ The four routes about one person, each giving them more.
-    fn gives(&self, to: &LabUser) -> [Call; 4] {
+    pub(crate) fn gives(&self, to: &LabUser) -> [Call; 4] {
         let (nas, who) = (self.nas, to.id);
         [
             (Method::POST, format!("/tunnels/share/{nas}"), json!({ "shared_with_user_id": who, "permission_type": "view", "allowed_target_username_ids": [self.pi], "expires_at": "2099-01-01" })),
@@ -87,7 +87,7 @@ impl Scene {
     }
 
     /// 把 [`Scene::gives`] 給的一樣一樣收回，最後是整筆。/ Takes back what [`Scene::gives`] gave, one by one, the share itself last.
-    fn takes(&self, from: &LabUser) -> [Call; 4] {
+    pub(crate) fn takes(&self, from: &LabUser) -> [Call; 4] {
         let (nas, who) = (self.nas, from.id);
         [
             (Method::PATCH, format!("/tunnels/share/{nas}/{who}/expiry"), json!({ "expires_at": "2099-01-01" })),
@@ -97,19 +97,19 @@ impl Scene {
         ]
     }
 
-    fn unshare(&self, who: &LabUser, query: &str) -> Call {
+    pub(crate) fn unshare(&self, who: &LabUser, query: &str) -> Call {
         (Method::DELETE, format!("/tunnels/unshare/{}/{}{query}", self.nas, who.id), Value::Null)
     }
 
     /// nas 上的每一筆分享：誰、權限、期限、帳號。/ Every share of nas: who, permission, end, accounts.
-    async fn shares(&self) -> Vec<String> {
+    pub(crate) async fn shares(&self) -> Vec<String> {
         let accounts = "SELECT json_group_array(a.reverse_server_username_id) FROM tunnels_tunnelsharingallowedusername a WHERE a.tunnel_sharing_id = s.id";
         let sql = format!("SELECT json_array(s.shared_with_id, s.permission_type, s.expires_at, ({accounts})) FROM tunnels_tunnelsharing s WHERE s.tunnel_id = ? ORDER BY s.shared_with_id");
         sqlx::query_scalar(&sql).bind(self.nas).fetch_all(&self.lab.app.state.db.read).await.unwrap()
     }
 
     /// 管理員維護的群組。/ A group the admins keep.
-    async fn group(&self, name: &str, members: &[&LabUser]) -> i64 {
+    pub(crate) async fn group(&self, name: &str, members: &[&LabUser]) -> i64 {
         let members: Vec<i64> = members.iter().map(|m| m.id).collect();
         let r = self.lab.app.post("/api/access/share-groups", Some(&self.lab.admin_token), json!({ "name": name, "members": members })).await;
         assert!(r.status.is_success(), "{}", r.text);
@@ -117,38 +117,38 @@ impl Scene {
     }
 
     /// 某個人自己建的群組。/ A group someone made for themselves.
-    async fn own_group(&self, maker: &LabUser, name: &str, members: &[&LabUser]) -> i64 {
+    pub(crate) async fn own_group(&self, maker: &LabUser, name: &str, members: &[&LabUser]) -> i64 {
         let r = self.lab.app.post("/api/user/groups", Some(&maker.token), json!({ "name": name, "members": members.iter().map(|m| m.id).collect::<Vec<_>>() })).await;
         assert!(r.status.is_success(), "{}", r.text);
         r.json["created_id"].as_i64().unwrap()
     }
 
     /// 在 nas 上申請更多；回申請的編號。/ Asks for more on nas; the request's id.
-    async fn asks(&self, who: &LabUser, wants: Value) -> i64 {
+    pub(crate) async fn asks(&self, who: &LabUser, wants: Value) -> i64 {
         let r = self.lab.app.post(&format!("/api/reverse/server/{}/access-requests", self.nas), Some(&who.token), wants).await;
         assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
         r.json["id"].as_i64().unwrap()
     }
 
     /// 站台的管理員。/ The site's administrator.
-    fn admin(&self) -> LabUser {
+    pub(crate) fn admin(&self) -> LabUser {
         LabUser { id: 1, username: "admin".into(), token: self.lab.admin_token.clone(), key: self.lab.keygen("admin") }
     }
 
     /// nas 分享給哪些群組的路由。/ The route for the groups nas is shared with.
-    fn group_shares(&self) -> String {
+    pub(crate) fn group_shares(&self) -> String {
         format!("/api/reverse/server/{}/group-shares", self.nas)
     }
 
     /// nas 分享給這個群組的那一筆。/ The share of nas with this group.
-    async fn share_of(&self, group: i64) -> i64 {
+    pub(crate) async fn share_of(&self, group: i64) -> i64 {
         let shares = self.lab.app.get(&self.group_shares(), Some(&self.alice.token)).await;
         shares.json["shares"].as_array().unwrap().iter().find(|s| s["group_id"] == group).unwrap_or_else(|| panic!("{}", shares.text))["id"].as_i64().unwrap()
     }
 
     /// 送一個會改到 nas 的請求。`asks` = 還沒確認是本人的話先被擋下，而且什麼都沒變。
     /// Sends a request that changes who has nas. `asks` = refused first, with nothing changed, until they confirm it's them.
-    async fn step(&self, who: &LabUser, call: Call, asks: bool) {
+    pub(crate) async fn step(&self, who: &LabUser, call: Call, asks: bool) {
         let before = self.shares().await;
         if asks {
             let r = self.send(&who.token, None, call.clone()).await;
@@ -161,56 +161,66 @@ impl Scene {
     }
 
     /// 這個人在 nas 上那一筆的（編號、權限、是不是群組給的）。/ This person's row on nas: (id, permission, whether a group gives it).
-    async fn row(&self, person: &LabUser) -> Option<(i64, String, bool)> {
+    pub(crate) async fn row(&self, person: &LabUser) -> Option<(i64, String, bool)> {
         let row = db::sharing::get(&self.lab.app.state.db, self.nas, person.id).await.unwrap()?;
         Some((row.id, row.permission_type, row.group_share_id.is_some()))
     }
 
     /// nas 上這一種事件的每一行，舊的在前。/ Every line of these kinds on nas, oldest first.
-    async fn log(&self, kinds: &[&str]) -> Vec<String> {
+    pub(crate) async fn log(&self, kinds: &[&str]) -> Vec<String> {
         let kinds = json!(kinds).to_string();
         sqlx::query_scalar("SELECT message FROM telepy_gateway_event WHERE tunnel_id = ? AND event IN (SELECT value FROM json_each(?)) ORDER BY id").bind(self.nas).bind(kinds).fetch_all(&self.lab.app.state.db.read).await.unwrap()
     }
 
     /// 假裝時間到了：把這些欄位的期限改成過去。/ Pretends the time has come: puts these ends in the past.
-    async fn ran_out(&self, table: &str, column: &str, person_or_share: i64) {
+    pub(crate) async fn ran_out(&self, table: &str, column: &str, person_or_share: i64) {
         let of = if table == "telepy_group_share" { "id = ?" } else { "tunnel_sharing_id IN (SELECT id FROM tunnels_tunnelsharing WHERE shared_with_id = ?)" };
         let of = if table == "tunnels_tunnelsharing" { "shared_with_id = ?" } else { of };
         let sql = format!("UPDATE {table} SET {column} = '2020-01-01 00:00:00.000000' WHERE {column} IS NOT NULL AND {of}");
         assert_ne!(sqlx::query(&sql).bind(person_or_share).execute(&self.lab.app.state.db.write).await.unwrap().rows_affected(), 0, "{table}.{column}");
     }
 
-    fn inbox(&self, person: &LabUser) -> Inbox {
+    pub(crate) fn inbox(&self, person: &LabUser) -> Inbox {
         Inbox(self.lab.app.state.hub.subscribe_user(person.id))
     }
 }
 
 /// 一個人收到的站內通知。/ The in-app notifications someone gets.
-struct Inbox(tokio::sync::broadcast::Receiver<telepy_server::hub::Msg>);
+pub(crate) struct Inbox(tokio::sync::broadcast::Receiver<telepy_server::hub::Msg>);
 
 impl Inbox {
     /// 到目前為止收到的。/ What has come in so far.
-    fn all(&mut self) -> Vec<Value> {
+    pub(crate) fn all(&mut self) -> Vec<Value> {
         std::iter::from_fn(|| self.0.try_recv().ok()).map(|m| serde_json::from_str::<Value>(&m).unwrap()["message"].clone()).collect()
     }
 }
 
+/// 同一個請求，但只問會怎樣。/ The same request, only asking what it would do.
+pub(crate) fn asking(call: &Call) -> Call {
+    with(call, "dry_run=true")
+}
+
+/// 同一個請求，網址後面多加一樣。/ The same request with one more thing after its address.
+pub(crate) fn with((method, path, body): &Call, query: &str) -> Call {
+    (method.clone(), format!("{path}{}{query}", if path.contains('?') { "&" } else { "?" }), body.clone())
+}
+
 /// 核可（approve）或拒絕（deny）一個申請。/ Approves or denies a request.
-fn decide(request: i64, answer: &str) -> Call {
+pub(crate) fn decide(request: i64, answer: &str) -> Call {
     (Method::POST, format!("/api/reverse/access-requests/{request}/{answer}"), json!({}))
 }
 
 fn web(who: &LabUser) -> Actor {
-    Actor { person: Some((who.id, who.username.clone())), via: Via::Web, confirmed: false }
+    Actor::web(who.id, &who.username)
 }
 
-async fn tunnel(lab: &Lab, owner: &LabUser, name: &str) -> i64 {
+pub(crate) async fn tunnel(lab: &Lab, owner: &LabUser, name: &str) -> i64 {
     let key = lab.keygen(&format!("{name}-tunnel"));
     let new = db::tunnels::NewTunnel { user_id: owner.id, host_friendly_name: name, key: &key.public, reverse_port: free_port().into(), description: None };
     db::tunnels::create(&lab.app.state.db, new).await.unwrap().id
 }
 
-async fn account(lab: &Lab, owner: &LabUser, tunnel: i64, name: &str) -> i64 {
+pub(crate) async fn account(lab: &Lab, owner: &LabUser, tunnel: i64, name: &str) -> i64 {
     let r = lab.app.post("/api/reverse/server/usernames", Some(&owner.token), json!({ "reverse_server": tunnel, "username": name })).await;
     assert!(r.status.is_success(), "{}", r.text);
     r.json["id"].as_i64().unwrap()
@@ -550,6 +560,47 @@ async fn a_change_leaves_one_line_that_says_who_and_with_what() {
     let r = s.lab.app.get(&format!("/api/log/ssh/events?tunnel_id={}&limit=500", s.nas), Some(&s.alice.token)).await;
     let shown: Vec<&str> = r.json.as_array().unwrap().iter().filter(|e| e["event"] == "share").filter_map(|e| e["message"].as_str()).collect();
     assert_eq!(shown, want, "{}", r.text);
+}
+
+/// 權限、帳號、期限一次改完：一行紀錄、一個通知。沒寫的不動；有一樣不對，就一樣都不改。
+/// Level, accounts and end in one go: one line in the log, one notice. What is left out stays; one wrong value and none of it is done.
+#[tokio::test]
+async fn one_request_changes_level_accounts_and_end() {
+    let Some(s) = Scene::start().await else { return };
+    s.change(&s.alice, s.share(&s.alice, &s.bob, View, &[s.pi])).await.unwrap();
+    let (path, mut inbox) = (format!("/tunnels/share/{}/{}", s.nas, s.bob.id), s.inbox(&s.bob));
+    let patch = async |by: &LabUser, body: Value| s.send(&by.token, None, (Method::PATCH, path.clone(), body)).await;
+    let (pi, root) = (json!({ "id": s.pi, "username": "pi", "until": null }), json!({ "id": s.root, "username": "root", "until": null }));
+    let is_now = |level: &str, accounts: Value, end: Value| json!({ "message": "Share updated", "permission_type": level, "allowed_target_usernames": accounts, "expires_at": end, "machine_tokens_revoked": 0 });
+
+    let r = patch(&s.alice, json!({ "permission_type": "edit", "allowed_target_username_ids": [s.pi, s.root], "expires_at": "2099-01-01" })).await;
+    assert_eq!((r.status, &r.json), (StatusCode::OK, &is_now("edit", json!([pi, root]), json!("2099-01-01T23:59:59Z"))));
+    let what = "permission view → edit; accounts pi → pi, root; end none → 2099-01-01 23:59 UTC";
+    assert_eq!(s.log(&["share"]).await.pop(), Some(format!("alice changed bob's share of \"nas\": {what}")));
+    let told: Vec<Value> = inbox.all().into_iter().map(|m| m["details"].clone()).collect();
+    assert_eq!(told, [json!(format!("alice changed your share of \"nas\": {what}"))]);
+
+    for (body, now) in [
+        (json!({ "permission_type": "view" }), is_now("view", json!([pi, root]), json!("2099-01-01T23:59:59Z"))),
+        (json!({ "allowed_target_username_ids": [s.pi] }), is_now("view", json!([pi]), json!("2099-01-01T23:59:59Z"))),
+        (json!({ "expires_at": null }), is_now("view", json!([pi]), Value::Null)),
+    ] {
+        let r = patch(&s.alice, body.clone()).await;
+        assert_eq!((r.status, &r.json), (StatusCode::OK, &now), "{body}: only that");
+    }
+
+    let before = (s.shares().await, s.log(&["share"]).await);
+    for (by, body, status, error) in [
+        (&s.alice, json!({}), 400, json!({ "error": "Nothing to change." })),
+        (&s.alice, json!({ "permission_type": "root", "expires_at": "2099-01-01" }), 400, json!({ "error": "Invalid permission type: root. Valid values are: view, edit, admin" })),
+        (&s.alice, json!({ "permission_type": "edit", "allowed_target_username_ids": "pi" }), 400, json!({ "error": "allowed_target_username_ids must be a list" })),
+        (&s.alice, json!({ "permission_type": "edit", "expires_at": "yesterday" }), 400, json!({ "expires_at": ["Use an ISO date or time, for example 2026-12-31."] })),
+        (&s.bob, json!({ "permission_type": "admin" }), 403, json!({ "error": "You do not have permission to manage sharing for this tunnel" })),
+    ] {
+        let r = patch(by, body.clone()).await;
+        assert_eq!((r.status.as_u16(), &r.json), (status, &error), "{body}");
+    }
+    assert_eq!((s.shares().await, s.log(&["share"]).await), before, "none of it was done");
 }
 
 #[tokio::test]
@@ -1030,8 +1081,14 @@ async fn a_group_preview_says_who_ends_up_with_more() {
     assert_eq!(now, [Some("view".into()), None, Some("admin".into()), Some("admin".into())]);
 }
 
+/// 「誰能用哪條通道」和「誰在哪個群組」都寫在這些資料表裡。/ Who may use which tunnel, and who is in which group, is written in these tables.
+pub(crate) const WHO_HAS_WHAT: [&str; 10] = [
+    "auth_user", "telepy_registration", "telepy_user_group", "telepy_user_group_member", "telepy_group_share", "telepy_group_share_username", "tunnels_tunnelsharing",
+    "tunnels_tunnelsharingallowedusername", "authorized_keys_reverseserverusernames", "telepy_access_request",
+];
+
 /// 這些資料表現在的每一格。/ Every cell of these tables as they are now.
-async fn cells(db: &db::Db, tables: &[&str]) -> Vec<String> {
+pub(crate) async fn cells(db: &db::Db, tables: &[&str]) -> Vec<String> {
     let mut all = Vec::new();
     for table in tables {
         let columns: String = sqlx::query_scalar("SELECT group_concat(quote(name)) FROM pragma_table_info(?)").bind(table).fetch_one(&db.read).await.unwrap();
@@ -1065,46 +1122,50 @@ async fn every_route_that_gives_access_is_covered() {
     s.ask_first().await;
 
     let sign_in = async |who: &LabUser| {
-        let r = s.lab.app.post("/api/auth/tokens", Some(&who.token), json!({ "name": "ci", "scopes": ["tunnels:manage"], "expires_at": "never" })).await;
+        let r = s.lab.app.post("/api/auth/tokens", Some(&who.token), json!({ "name": "ci", "scopes": ["tunnels:manage", "tunnels:share"], "confirm": ["tunnels:share"], "expires_at": "never" })).await;
         assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
-        let cli = crate::cli_admin::oauth_sign_in(&s.lab.app, &who.token, "telepy CLI (natlee-mbp)", "http://127.0.0.1:33418/callback").await;
+        let cli = crate::cli_admin::oauth_sign_in_with(&s.lab.app, &who.token, "telepy CLI (natlee-mbp)", "http://127.0.0.1:33418/callback", &["tunnels:share"]).await;
         (r.json["secret"].as_str().unwrap().to_string(), cli)
     };
     let (alices, admins) = (sign_in(&s.alice).await, sign_in(&admin).await);
-    // API token 和 `telepy login` 各自聽到什麼。開給它們的路由會走到規矩；其他的還沒開給它們，走不到。
-    // What an API token and a `telepy login` sign-in hear. Routes open to them reach the rules; the others stay closed.
-    let (person, closed, accounts) = (("step_up_refused", "token_scope"), ("token_route", "token_route"), ("cli_sign_in_required", "second_factor_required"));
+    // API token 和 `telepy login` 各自聽到什麼。能分享的都走得到規矩；管理員維護的群組只在網頁。帳號改名要的是「管理」，登入拿不到它。
+    // What an API token and a `telepy login` sign-in hear. With the permission to share both reach the rules; groups the admins keep
+    // stay in the web. Renaming an account takes "manage", which a sign-in cannot hold.
+    let (rules, closed, accounts) = (("step_up_refused", "step_up_refused"), ("token_route", "token_route"), ("cli_sign_in_required", "second_factor_required"));
     let (kept, own) = (format!("/api/access/share-groups/{ops}"), format!("/api/user/groups/{night}"));
     let to_group = |group: i64| json!({ "group_id": group, "permission_type": "view", "allowed_target_username_ids": [s.pi] });
-    let mut routes: Vec<(&LabUser, Call, (&str, &str))> = s.gives(&s.bob).into_iter().map(|call| (&s.alice, call, person)).collect();
+    let mut routes: Vec<(&LabUser, Call, (&str, &str))> = s.gives(&s.bob).into_iter().map(|call| (&s.alice, call, rules)).collect();
     routes.extend([
-        (&s.alice, (Method::PATCH, format!("/api/reverse/server/usernames/{}", s.pi), json!({ "username": "admin" })), person),
-        (&s.alice, decide(asked, "approve"), closed),
-        (&s.alice, (Method::POST, s.group_shares(), to_group(late)), closed),
-        (&s.alice, (Method::POST, format!("{own}/members"), json!({ "add": [erin] })), closed),
-        (&s.alice, (Method::PATCH, own, json!({ "members": [erin, heidi] })), closed),
+        (&s.alice, (Method::PATCH, format!("/api/reverse/server/usernames/{}", s.pi), json!({ "username": "admin" })), ("step_up_refused", "token_scope")),
+        (&s.alice, (Method::PATCH, format!("/tunnels/share/{}/{}", s.nas, s.bob.id), json!({ "permission_type": "admin" })), rules),
+        (&s.alice, decide(asked, "approve"), rules),
+        (&s.alice, (Method::POST, s.group_shares(), to_group(late)), rules),
+        (&s.alice, (Method::POST, format!("{own}/members"), json!({ "add": [erin] })), rules),
+        (&s.alice, (Method::PATCH, own, json!({ "members": [erin, heidi] })), rules),
         (&admin, (Method::POST, format!("{kept}/members"), json!({ "add": [ivan] })), closed),
         (&admin, (Method::PATCH, kept, json!({ "members": [ivan, judy] })), closed),
-        (&s.alice, (Method::PATCH, format!("{}/{ops_share}", s.group_shares()), json!({ "permission_type": "edit" })), closed),
+        (&s.alice, (Method::PATCH, format!("{}/{ops_share}", s.group_shares()), json!({ "permission_type": "edit" })), rules),
         (&admin, (Method::POST, "/api/user/users".into(), json!({ "username": "grace", "groups": [ops] })), accounts),
         (&admin, (Method::POST, format!("/api/user/registrations/{frank}/approve"), json!({ "groups": [ops] })), accounts),
     ]);
 
-    let tables = [
-        "auth_user", "telepy_registration", "telepy_user_group", "telepy_user_group_member", "telepy_group_share", "telepy_group_share_username", "tunnels_tunnelsharing",
-        "tunnels_tunnelsharingallowedusername", "authorized_keys_reverseserverusernames", "telepy_access_request",
-    ];
     // 紀錄頁只多了「這個 token 呼叫了什麼」，其他一行都沒有。/ The log says what the token called, and nothing else.
     let told = async || sqlx::query_scalar::<_, String>("SELECT message FROM telepy_gateway_event WHERE event <> 'token_call' ORDER BY id").fetch_all(&state.db.read).await.unwrap();
     for (who, call, (api, cli)) in routes {
         let (secret, sign_in) = if who.id == admin.id { &admins } else { &alices };
-        let before = (cells(&state.db, &tables).await, told().await);
+        let before = (cells(&state.db, &WHO_HAS_WHAT).await, told().await);
         for (token, code) in [(&who.token, "step_up_required"), (secret, api), (sign_in, cli)] {
             // 就算帶著網頁剛確認過的憑證，token 也不算。/ A confirmation made on the web counts for nothing on a token.
             let r = s.send(token, (code != "step_up_required").then_some(who), call.clone()).await;
             assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some(code)), "{call:?}: {}", r.text);
         }
-        assert_eq!((cells(&state.db, &tables).await, told().await), before, "{call:?}: refused three times, so nothing changed");
+        // 先問的話說得出會怎樣、還差什麼，也沒有動到東西。會順便做別的事的那兩條不能只問。
+        // Asked first, it says what would happen and what is missing, and touches nothing. The two that do other things as well can't only be asked.
+        let r = s.send(&who.token, None, asking(&call)).await;
+        let reached = r.json["changes"].as_array().is_some_and(|c| !c.is_empty());
+        let want = if api == "cli_sign_in_required" { (StatusCode::BAD_REQUEST, Some("no_dry_run"), None, false) } else { (StatusCode::OK, None, Some("step_up_required"), true) };
+        assert_eq!((r.status, r.json["code"].as_str(), r.json["refused"]["code"].as_str(), reached), want, "{call:?}: {}", r.text);
+        assert_eq!((cells(&state.db, &WHO_HAS_WHAT).await, told().await), before, "{call:?}: refused three times and asked once, so nothing changed");
         let lines = async || s.log(&["share", "access_request"]).await.len();
         let logged = lines().await;
         let r = s.send(&who.token, Some(who), call.clone()).await;

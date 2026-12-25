@@ -11,7 +11,7 @@ webhook 分兩種。每個人都能建立**個人 webhook**，收自己本來就
 1. 打開側欄的 Webhooks，按「新增 webhook」。
 2. **送到哪裡**：貼上聊天 App 給的 incoming webhook 網址，或你自己的任何端點。Telepy 會從網址認出是哪個服務，訊息照它的格式排好。「訊息語言」選頻道裡的人看得懂的那種；名稱可填可不填。
 3. **要送什麼**：勾選事件，或從預設組合開始（通道狀態、安全、核准、全部）。每個事件底下都寫了誰會收到。有勾狀態事件的話，順便設定「狀態通知前先等」多久。
-4. **哪些通道**：「我所有的通道」（之後新增的也算）或「只限幾條」。登入與 SSH 金鑰的事件不管怎麼選都會送。
+4. **哪些通道**：「我所有的通道」（之後新增的也算）或「只限幾條」。跟你的帳號有關的事件（登入、SSH 金鑰、在網頁以外改了分享）不管怎麼選都會送。
 5. **自訂 header** 可以不填，例如給自己服務用的 `Authorization`。
 6. 儲存之後，在 webhook 卡片上按「送測試」，確認真的收得到。
 
@@ -65,6 +65,7 @@ webhook 分兩種。每個人都能建立**個人 webhook**，收自己本來就
 | `lan.watched_host` | 區網 | 注意那台機器的人 | — |
 | `share.received` | 分享與存取 | 被分享的人 | |
 | `share.ended` | 分享與存取 | 分享的雙方，不含結束分享的人 | |
+| `share.by_credential` | 分享與存取 | 改了分享的那個 API token、CLI 登入或連接的 app 是誰的，就送給誰 | |
 | `access.requested` | 分享與存取 | owner 與 ADMIN，不含申請人 | |
 | `access.decided` | 分享與存取 | 申請人 | |
 | `command.approval_requested` | 指令規則 | 這條規則的核准人（見下方） | |
@@ -89,6 +90,7 @@ webhook 分兩種。每個人都能建立**個人 webhook**，收自己本來就
 - **區網**（`lan.new_hosts`、`lan.watched_host`）：掃描裝置的網路之後（手動、定時，或只檢查一台），Telepy 會跟原本知道的比。`lan.new_hosts` = 主機清單裡沒有的位址，只有整個網段的掃描才算，一個網路的第一次掃描不算；`data` 有 `count` 與 `hosts [{id, address, name}]`。`lan.watched_host` 送給注意那台機器（網路頁的鈴鐺、`telepy lan watch`）而且還看得到那條通道的人，時機是它這次沒看到、不見後又回來，或 port 開了、關了；`data` 有 `host_id`、`host`、`address`、`state`（`down` / `up` / `ports`）、`opened`、`closed`。兩種都連到網路頁。
 - **裝置警告**（`tunnel.device_warning`）：根磁碟剩不到 10 % 或 2 GB、可用記憶體不到 10 %、1 分鐘負載超過 CPU 數的兩倍，或是等著重開機。每條通道每一種一天最多一次。`data` 有 `warning`、`detail`、`avail`、`total`、`load1`、`cpus`。
 - **分享結束**（`share.ended`）：`data.reason` 是 `revoked`、`left`、`expired`，或 `group`，也就是群組給的結束了（這種只送給那個人）。自己的分享結束的人，可能還能透過群組使用通道：這時 `data.now_group` 是那個群組的名稱，否則是 `null`。
+- **在網頁以外改了分享**（`share.by_credential`）：你的 API token、CLI 登入或連接的 app 改了誰能使用通道，一次改動送一則。你自己打的 `telepy` 指令也算：別人拿了你的登入來用，看起來一模一樣，只有你分得出來。不管 webhook 限定哪幾條通道都會送。`data.via` 是哪一個做的（`kind` = `cli`、`token` 或 `app`，還有 `name`；CLI 另有 `sign_in` 和 `verified`，沒有人對過電腦名稱時是 false）。`data.changes` 是前三筆，`data.others` 是另外還有幾筆。每一筆有 `tunnel`、`user`、`group`（經由哪個群組；`user` 是 `null` 時就是群組本身）、`permission`（`null` = 不能用了）、`every_account`、`accounts`、`expires_at`，之後才開始的另有 `from`。說的都是同一條通道時，payload 才有 `tunnel`。
 - **核准申請**（`command.approval_requested`）：規則有指定核准人就送給那些人，否則送給 owner 與 ADMIN。自己在終端機打的指令不送，自己的 MCP agent 送出的指令會送。
 - **被看**（`session.watched`）：owner、ADMIN 或管理員開始看你的網頁終端機。`data` 有 `by`、`account`、`lan_host`。
 - **MCP 連線**（`mcp.session_*`）：`data.kind` 是 `ssh` 或 `browser`。
