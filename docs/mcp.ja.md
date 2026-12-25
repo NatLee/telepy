@@ -98,9 +98,10 @@ MCP client ── POST /mcp ─────────────────�
 | `network:scan` | デバイスのネットワーク上の機器を探す | `lan_scan`、`lan_check`、`lan_os`（自分が所有する、または ADMIN のトンネルのみ） |
 | `browser:use` | デバイスとして Web を閲覧 | `browser_ports` / `browser_open` / `browser_navigate` / `browser_read` / `browser_screenshot` / `browser_click` / `browser_type` / `browser_close` |
 | `proxy:use` | デバイスをネットワークプロキシとして使う | MCP のツールはなし：接続は `/ws/proxy/` を通ります。[デバイスプロキシ](./proxy.ja.md)を参照 |
+| `tunnels:share` | トンネルの共有 | MCP のツールはなし：`telepy login` と個人トークンのためのものです。[トークンでトンネルを共有する](cli-tokens.ja.md#トークンでトンネルを共有する)を参照 |
 | `tunnels:delete` | トンネルの削除 | `delete_tunnel`（所有または ADMIN のトンネルのみ。自分でチェックしたときだけ付与され、画面が先に確認を求めます） |
 
-承認ページでは、`ssh:exec`、`ssh:files`、`browser:use` に「変更可能」、残りの 2 つに「読み取りのみ」のタグが付きます。
+承認ページでは、`tunnels:read` と `network:scan` が「読み取りのみ」に、それ以外は「変更可能」に並びます。
 
 ### `telepy login` は MCP アプリに数えない
 
