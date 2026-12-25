@@ -26,10 +26,11 @@ const OTHER_FINGERPRINT: &str = "SHA256:5STu0AihlhTQyhSXzHpJCGIWGT2KBM5+xu8Cz7Pi
 /// 替身 `ssh`、`scp`……：`ssh -G` 說會送哪一把金鑰（設定檔裡寫的，沒寫就是 `key`），其他的把收到的字記下來。
 /// The stand-in for `ssh`, `scp` and so on: `ssh -G` names the key it would offer (the one in the config, else `key`), anything else writes down the words it got.
 /// 留著的連線（`-S <位置>`）照 `$HOME` 裡的檔案演：`-M` 開一條（`slow` = 先等幾秒、`no-start` = 開不成、`banner` = 登入時說的話），
-/// `id -G…` 是問它（`dead` = 連不上，內容是 `hang` 就不回答，是 `2` 就只有接下來兩次連不上；`ids` = 它答的），`-O stop` 收掉。
+/// `id -G…` 是問它（`dead` = 連不上，內容是 `hang` 就不回答；每個 `dead-…` 檔讓一次連不上，刪得掉的那個算用掉；`ids` = 它答的），`-O stop` 收掉。
 /// A kept connection (`-S <place>`) is played by the files in `$HOME`: `-M` starts one (`slow` = wait that many seconds
 /// first, `no-start` = it can't, `banner` = what it says while signing in), `id -G…` asks it (`dead` = unreachable, and
-/// with `hang` in it no answer at all, with `2` only the next two times; `ids` = what it answers), `-O stop` ends it.
+/// with `hang` in it no answer at all; each `dead-…` file is one time without an answer, used up by whoever manages to
+/// delete it; `ids` = what it answers), `-O stop` ends it.
 const TOOL: &str = r#"#!/bin/sh
 if [ "$1" = -G ]; then
   echo identitiesonly yes
@@ -48,8 +49,9 @@ case " $* " in
   : > "$sock"; exit 0;;
 *" id -G"*)
   [ -e "$sock" ] || exit 255
+  for one in "$HOME"/dead-*; do rm "$one" 2>/dev/null && exit 255; done
   if [ -f "$HOME/dead" ]; then
-    case "$(cat "$HOME/dead")" in hang) sleep 30;; 2) echo 1 > "$HOME/dead";; 1) rm "$HOME/dead";; esac
+    [ "$(cat "$HOME/dead")" = hang ] && sleep 30
     exit 255
   fi
   if [ -f "$HOME/ids" ]; then cat "$HOME/ids"; else echo 1000 27; echo 27 1000; fi
@@ -955,7 +957,8 @@ fn an_answer_about_a_replaced_one_is_asked_again() {
     let laptop = Laptop::signed_in(&telepy, BROWSER);
     laptop.keeping(&["ssh", "box"], &[]).end();
     laptop.handed_over();
-    laptop.put("dead", "2");
+    laptop.put("dead-1", "");
+    laptop.put("dead-2", "");
     // Telepy 先不回答，等兩個視窗都問過留著的那條。/ Telepy holds its answers until both windows have asked the kept one.
     telepy.hold(usize::MAX);
     let windows = [laptop.keeping(&["ssh", "box"], &[]), laptop.keeping(&["ssh", "box"], &[])];
