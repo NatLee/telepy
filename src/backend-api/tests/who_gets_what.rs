@@ -552,6 +552,47 @@ async fn a_change_leaves_one_line_that_says_who_and_with_what() {
     assert_eq!(shown, want, "{}", r.text);
 }
 
+/// 權限、帳號、期限一次改完：一行紀錄、一個通知。沒寫的不動；有一樣不對，就一樣都不改。
+/// Level, accounts and end in one go: one line in the log, one notice. What is left out stays; one wrong value and none of it is done.
+#[tokio::test]
+async fn one_request_changes_level_accounts_and_end() {
+    let Some(s) = Scene::start().await else { return };
+    s.change(&s.alice, s.share(&s.alice, &s.bob, View, &[s.pi])).await.unwrap();
+    let (path, mut inbox) = (format!("/tunnels/share/{}/{}", s.nas, s.bob.id), s.inbox(&s.bob));
+    let patch = async |by: &LabUser, body: Value| s.send(&by.token, None, (Method::PATCH, path.clone(), body)).await;
+    let (pi, root) = (json!({ "id": s.pi, "username": "pi", "until": null }), json!({ "id": s.root, "username": "root", "until": null }));
+    let is_now = |level: &str, accounts: Value, end: Value| json!({ "message": "Share updated", "permission_type": level, "allowed_target_usernames": accounts, "expires_at": end, "machine_tokens_revoked": 0 });
+
+    let r = patch(&s.alice, json!({ "permission_type": "edit", "allowed_target_username_ids": [s.pi, s.root], "expires_at": "2099-01-01" })).await;
+    assert_eq!((r.status, &r.json), (StatusCode::OK, &is_now("edit", json!([pi, root]), json!("2099-01-01T23:59:59Z"))));
+    let what = "permission view → edit; accounts pi → pi, root; end none → 2099-01-01 23:59 UTC";
+    assert_eq!(s.log(&["share"]).await.pop(), Some(format!("alice changed bob's share of \"nas\": {what}")));
+    let told: Vec<Value> = inbox.all().into_iter().map(|m| m["details"].clone()).collect();
+    assert_eq!(told, [json!(format!("alice changed your share of \"nas\": {what}"))]);
+
+    for (body, now) in [
+        (json!({ "permission_type": "view" }), is_now("view", json!([pi, root]), json!("2099-01-01T23:59:59Z"))),
+        (json!({ "allowed_target_username_ids": [s.pi] }), is_now("view", json!([pi]), json!("2099-01-01T23:59:59Z"))),
+        (json!({ "expires_at": null }), is_now("view", json!([pi]), Value::Null)),
+    ] {
+        let r = patch(&s.alice, body.clone()).await;
+        assert_eq!((r.status, &r.json), (StatusCode::OK, &now), "{body}: only that");
+    }
+
+    let before = (s.shares().await, s.log(&["share"]).await);
+    for (by, body, status, error) in [
+        (&s.alice, json!({}), 400, json!({ "error": "Nothing to change." })),
+        (&s.alice, json!({ "permission_type": "root", "expires_at": "2099-01-01" }), 400, json!({ "error": "Invalid permission type: root. Valid values are: view, edit, admin" })),
+        (&s.alice, json!({ "permission_type": "edit", "allowed_target_username_ids": "pi" }), 400, json!({ "error": "allowed_target_username_ids must be a list" })),
+        (&s.alice, json!({ "permission_type": "edit", "expires_at": "yesterday" }), 400, json!({ "expires_at": ["Use an ISO date or time, for example 2026-12-31."] })),
+        (&s.bob, json!({ "permission_type": "admin" }), 403, json!({ "error": "You do not have permission to manage sharing for this tunnel" })),
+    ] {
+        let r = patch(by, body.clone()).await;
+        assert_eq!((r.status.as_u16(), &r.json), (status, &error), "{body}");
+    }
+    assert_eq!((s.shares().await, s.log(&["share"]).await), before, "none of it was done");
+}
+
 #[tokio::test]
 async fn approving_on_a_tunnel_that_asks_first_asks() {
     let Some(s) = Scene::start().await else { return };
@@ -1080,6 +1121,7 @@ async fn every_route_that_gives_access_is_covered() {
     let mut routes: Vec<(&LabUser, Call, (&str, &str))> = s.gives(&s.bob).into_iter().map(|call| (&s.alice, call, rules)).collect();
     routes.extend([
         (&s.alice, (Method::PATCH, format!("/api/reverse/server/usernames/{}", s.pi), json!({ "username": "admin" })), ("step_up_refused", "token_scope")),
+        (&s.alice, (Method::PATCH, format!("/tunnels/share/{}/{}", s.nas, s.bob.id), json!({ "permission_type": "admin" })), rules),
         (&s.alice, decide(asked, "approve"), rules),
         (&s.alice, (Method::POST, s.group_shares(), to_group(late)), rules),
         (&s.alice, (Method::POST, format!("{own}/members"), json!({ "add": [erin] })), rules),

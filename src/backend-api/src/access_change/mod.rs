@@ -106,6 +106,18 @@ pub struct Done {
     pub tokens_revoked: usize,
 }
 
+impl Done {
+    /// 這個人在這條通道上的設定改了哪幾樣，照紀錄的說法；沒變就是空的。
+    /// What changed of this person's settings on this tunnel, in the log's words; empty when nothing did.
+    pub fn settings(&self, tunnel: i64, person: i64) -> String {
+        fn side(w: &World, tunnel: i64, person: i64) -> Option<(&Row, &Tunnel)> {
+            w.rows.get(&(tunnel, person)).zip(w.tunnels.get(&tunnel))
+        }
+        let sides = side(&self.before, tunnel, person).zip(side(&self.after, tunnel, person));
+        sides.map(|(was, is)| words::settings(was, is)).unwrap_or_default()
+    }
+}
+
 /// 時間到了，收掉了什麼。/ What was ended because its time came.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Ended {

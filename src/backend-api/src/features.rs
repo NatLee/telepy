@@ -179,7 +179,7 @@ pub fn for_route(method: &str, path: &str) -> Option<Feature> {
         ("POST", ["api", "reverse", "join"]) => TunnelsCreate,
 
         ("POST", ["tunnels", "share", _]) => TunnelsShare,
-        ("PATCH", ["tunnels", "share", _, _, _]) => TunnelsShare,
+        ("PATCH", ["tunnels", "share", _, _, ..]) => TunnelsShare,
         ("PATCH", ["tunnels", "update-permission", ..]) => TunnelsShare,
         ("GET", ["tunnels", "available-users", ..]) => TunnelsShare,
         ("POST", ["api", "reverse", "server", _, "group-shares"]) => TunnelsShare,
@@ -551,6 +551,7 @@ mod tests {
             ("POST", "/api/reverse/join", Some(TunnelsCreate)),
             ("GET", "/api/reverse/join/3", None),
             ("POST", "/tunnels/share/4", Some(TunnelsShare)),
+            ("PATCH", "/tunnels/share/4/7", Some(TunnelsShare)),
             ("PATCH", "/tunnels/share/4/7/expiry", Some(TunnelsShare)),
             ("PATCH", "/tunnels/update-permission/4/7", Some(TunnelsShare)),
             ("DELETE", "/tunnels/unshare/4/7", None),

@@ -133,6 +133,30 @@ pub struct PermissionUpdated {
     pub machine_tokens_revoked: i64,
 }
 
+/// 改一個人的分享；沒給的不動。/ Change someone's share; what is left out stays.
+#[derive(ToSchema)]
+pub struct ShareEdit {
+    #[schema(example = "edit")]
+    pub permission_type: Option<String>,
+    pub allowed_target_username_ids: Option<Vec<i64>>,
+    /// 到什麼時候（RFC 3339 / `YYYY-MM-DD`）；null = 一直有效。/ When it ends; null = never.
+    pub expires_at: Option<String>,
+    /// 降到 ADMIN 以下時，他建的通道 token 裡要留下的 id；其他的撤銷。/ Below ADMIN: ids of the tunnel tokens they made to keep; the rest are revoked.
+    pub keep_machine_tokens: Option<Vec<i64>>,
+}
+
+/// 改完之後的樣子。/ What the share is now.
+#[derive(ToSchema)]
+pub struct ShareEdited {
+    pub message: String,
+    pub permission_type: String,
+    pub allowed_target_usernames: Vec<AllowedUsername>,
+    /// 到什麼時候（UTC）；null = 一直有效。/ When it ends (UTC); null = never.
+    pub expires_at: Option<String>,
+    /// 這次撤銷的、他建的通道 token 數。/ Tunnel tokens they made that were revoked by this change.
+    pub machine_tokens_revoked: i64,
+}
+
 /// 取消分享（或自己離開）之後。/ After unsharing (or leaving).
 #[derive(ToSchema)]
 pub struct Unshared {

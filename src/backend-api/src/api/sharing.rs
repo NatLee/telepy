@@ -11,7 +11,7 @@ use axum::Json;
 use serde_json::{json, Value};
 
 use super::AppJson;
-use crate::access_change::{self, words::Still, Acting, Ask, Change};
+use crate::access_change::{self, words::Still, Acting, Actor, Ask, Change, Done};
 use crate::auth::AuthUser;
 use crate::db::{self, access_world::Scope, tunnels::Tunnel};
 use crate::error::{ApiError, ApiResult};
@@ -24,6 +24,7 @@ use crate::webhooks::{Event, Kind};
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(share))
+        .routes(routes!(update_share))
         .routes(routes!(unshare))
         .routes(routes!(update_permission))
         .routes(routes!(shared_users))
@@ -155,6 +156,31 @@ fn invalid_permission(raw: &str) -> ApiError {
     ApiError::bad_request(format!("Invalid permission type: {raw}. Valid values are: view, edit, admin"))
 }
 
+/// 請求裡的 `permission_type`：沒給 = None（不改）。/ The request's `permission_type`: absent = None (stays).
+fn requested_level(body: &Value) -> ApiResult<Option<Permission>> {
+    json_str(body, "permission_type").map(|raw| Permission::parse(&raw).ok_or_else(|| invalid_permission(&raw))).transpose()
+}
+
+/// 自己的分享要改的；沒給的不動。/ What to change about someone's own share; what is left out stays.
+#[derive(Default)]
+struct Edits {
+    level: Option<Permission>,
+    accounts: Option<BTreeSet<i64>>,
+    expires_at: Option<Option<String>>,
+    /// 降到 ADMIN 以下時，對方建的通道 token 除了這幾把都撤銷。/ Below ADMIN, the tunnel tokens they made are revoked, except these.
+    keep_tokens: Vec<i64>,
+}
+
+async fn edit_share(state: &AppState, actor: Actor, (tunnel, person): (i64, i64), edits: Edits) -> ApiResult<Done> {
+    let change = Change::Edit { tunnel, person, level: edits.level, accounts: edits.accounts, expires_at: edits.expires_at };
+    Ok(access_change::run(state, Ask { keep_tokens: edits.keep_tokens, told: [person].into(), ..Ask::new(actor, vec![change]) }).await?)
+}
+
+/// 請求裡說要留下的通道 token。/ The tunnel tokens a request says to keep.
+fn kept_tokens(body: &Value) -> Vec<i64> {
+    body.get("keep_machine_tokens").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_i64).collect()
+}
+
 async fn tunnel_or_404(state: &AppState, id: i64) -> ApiResult<Tunnel> {
     db::tunnels::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("Tunnel not found"))
 }
@@ -274,10 +300,7 @@ async fn update_permission(State(state): State<AppState>, Acting(me, actor): Act
         return Err(ApiError::bad_request("You do not have permission to manage sharing for this tunnel"));
     }
     own_share(&state, &t, uid, "Sharing not found", false).await?;
-    // 降到 ADMIN 以下：對方建的通道 token 除了要留下的都撤銷。/ Below ADMIN, the tunnel tokens they made are revoked, except the ones to keep.
-    let keep_tokens = body.get("keep_machine_tokens").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_i64).collect();
-    let change = Change::Edit { tunnel: t.id, person: uid, level: Some(perm), accounts: None, expires_at: None };
-    let done = access_change::run(&state, Ask { keep_tokens, told: [uid].into(), ..Ask::new(actor, vec![change]) }).await?;
+    let done = edit_share(&state, actor, (t.id, uid), Edits { level: Some(perm), keep_tokens: kept_tokens(&body), ..Edits::default() }).await?;
     let old = done.before.rows.get(&(t.id, uid)).map(|row| row.level_now().as_str());
     let target_name = done.before.name(uid);
     let display = perm.display();
@@ -307,6 +330,43 @@ async fn update_permission(State(state): State<AppState>, Acting(me, actor): Act
     }
     state.hub.notify_user(me.id, &json!({ "action": "TUNNEL-PERMISSION-UPDATED", "tunnel_id": t.id }));
     Ok(Json(json!({ "message": "Sharing permission updated successfully", "permission_type": perm.as_str(), "machine_tokens_revoked": done.tokens_revoked })))
+}
+
+/// 一次改完一個人的分享：權限、帳號、期限，只改有給的。/ Change someone's share in one go: level, accounts and end; what is left out stays.
+#[utoipa::path(patch, path = "/tunnels/share/{id}/{uid}", tag = "Tunnel Sharing", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("uid" = i64, Path, description = "User id")), request_body = super::schemas::ShareEdit, responses((status = 200, body = super::schemas::ShareEdited), (status = 400, description = "Nothing to change, a wrong value, or via_group: a group gives them this access", body = super::schemas::ErrorBody), (status = 403, description = "Needs ADMIN / owner, or a confirmation (step_up_required / step_up_refused)", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
+async fn update_share(State(state): State<AppState>, Acting(me, actor): Acting, Path((id, uid)): Path<(i64, i64)>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+    let t = tunnel_or_404(&state, id).await?;
+    if !permissions::check_share_access(&state.db, me.id, &t).await? {
+        return Err(ApiError::forbidden("You do not have permission to manage sharing for this tunnel"));
+    }
+    own_share(&state, &t, uid, "Sharing not found", false).await?;
+    let edits = Edits { level: requested_level(&body)?, accounts: id_list(&body)?, expires_at: requested_expiry(&body)?, keep_tokens: kept_tokens(&body) };
+    if edits.level.is_none() && edits.accounts.is_none() && edits.expires_at.is_none() {
+        return Err(ApiError::bad_request("Nothing to change."));
+    }
+    let done = edit_share(&state, actor, (t.id, uid), edits).await?;
+    let (what, name) = (done.settings(t.id, uid), &t.host_friendly_name);
+    let changed = |details: String| json!({ "action": "TUNNEL-PERMISSION-UPDATED", "details": details, "tunnel_id": t.id, "updated_by": me.username });
+    if !what.is_empty() && uid != me.id {
+        state.hub.notify_user(uid, &changed(format!("{} changed your share of \"{name}\": {what}", me.username)));
+    }
+    if !what.is_empty() && t.user_id != me.id {
+        state.hub.notify_user(t.user_id, &changed(format!("{} changed {}'s share of your tunnel \"{name}\": {what}", me.username, done.after.name(uid))));
+    }
+    state.hub.notify_user(me.id, &json!({ "action": "TUNNEL-PERMISSION-UPDATED", "tunnel_id": t.id }));
+    // 改完之後的樣子，寫法跟名單（`shared-users`）一樣。/ What it is now, written the way the list (`shared-users`) does.
+    let now = done.after.rows.get(&(t.id, uid)).zip(done.after.tunnels.get(&t.id));
+    let accounts = now.iter().flat_map(|(row, t)| {
+        let named = row.accounts.iter().filter_map(|(id, until)| Some((id, &t.accounts.get(id)?.name, until)));
+        named.map(|(id, name, until)| json!({ "id": id, "username": name, "until": until.as_deref().map(crate::util::db_to_iso_utc_z) }))
+    });
+    Ok(Json(json!({
+        "message": "Share updated",
+        "permission_type": now.map(|(row, _)| row.level_now().as_str()),
+        "allowed_target_usernames": accounts.collect::<Vec<_>>(),
+        "expires_at": now.and_then(|(row, _)| row.expires_at.as_deref()).map(crate::util::db_to_iso_utc_z),
+        "machine_tokens_revoked": done.tokens_revoked,
+    })))
 }
 
 /// `ListSharedUsersView`：有任何存取權的人都能看分享名單。
@@ -378,8 +438,7 @@ async fn update_allowed_usernames(State(state): State<AppState>, Acting(me, acto
         list @ (None | Some(Value::Array(_))) => account_ids(list),
         Some(_) => return Err(ApiError::bad_request("allowed_target_username_ids must be a list")),
     };
-    let change = Change::Edit { tunnel: t.id, person: uid, level: None, accounts: Some(accounts), expires_at: None };
-    access_change::run(&state, Ask { told: [uid].into(), ..Ask::new(actor, vec![change]) }).await?;
+    edit_share(&state, actor, (t.id, uid), Edits { accounts: Some(accounts), ..Edits::default() }).await?;
     state.hub.notify_users(
         [me.id, uid],
         &json!({ "action": "TUNNEL-USERNAMES-UPDATED", "details": "Allowed target usernames updated", "tunnel_id": t.id }),
@@ -398,8 +457,7 @@ async fn update_expiry(State(state): State<AppState>, Acting(me, actor): Acting,
     let Some(expires) = requested_expiry(&body)? else {
         return Err(ApiError::field("expires_at", "expires_at is required (null = no end)."));
     };
-    let change = Change::Edit { tunnel: t.id, person: uid, level: None, accounts: None, expires_at: Some(expires.clone()) };
-    access_change::run(&state, Ask { told: [uid].into(), ..Ask::new(actor, vec![change]) }).await?;
+    edit_share(&state, actor, (t.id, uid), Edits { expires_at: Some(expires.clone()), ..Edits::default() }).await?;
     let iso = expires.as_deref().map(crate::util::db_to_iso_utc_z);
     let name = &t.host_friendly_name;
     let details = match expires.as_deref().and_then(crate::util::parse_db_datetime) {
@@ -539,11 +597,7 @@ async fn update_group_share(State(state): State<AppState>, Acting(me, actor): Ac
         return Err(ApiError::forbidden("You do not have permission to manage sharing for this tunnel"));
     }
     let g = group_share_of(&state, &t, gsid).await?;
-    let level = match json_str(&body, "permission_type") {
-        Some(raw) => Some(Permission::parse(&raw).ok_or_else(|| invalid_permission(&raw))?),
-        None => None,
-    };
-    let edit = Change::EditGroupShare { share: g.id, level, accounts: id_list(&body)?, expires_at: requested_expiry(&body)? };
+    let edit = Change::EditGroupShare { share: g.id, level: requested_level(&body)?, accounts: id_list(&body)?, expires_at: requested_expiry(&body)? };
     access_change::run(&state, Ask::new(actor, vec![edit])).await?;
     state.hub.notify_user(me.id, &json!({ "action": "TUNNEL-PERMISSION-UPDATED", "tunnel_id": t.id }));
     // 改完之後重新看一次：經由這個群組拿到 ADMIN 的人可能剛把自己降下來（成員名單只給還能管分享的人）。

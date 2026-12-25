@@ -322,6 +322,7 @@ pub const ROUTES: &[RouteRule] = {
         // 分享：誰能用這條通道，和回覆存取申請（申請是哪條通道的由 handler 看）。/ Sharing: who may use a tunnel, and answering access
         // requests (the handler checks whose tunnel a request is about).
         rule("POST", "/tunnels/share/{t}", SHARE, Path),
+        rule("PATCH", "/tunnels/share/{t}/*", SHARE, Path),
         rule("PATCH", "/tunnels/share/{t}/*/expiry|allowed-usernames", SHARE, Path),
         rule("PATCH", "/tunnels/update-permission/{t}/*", SHARE, Path),
         rule("DELETE", "/tunnels/unshare/{t}/*", SHARE, Path),
@@ -581,6 +582,7 @@ mod tests {
             // 分享、自己的群組、回覆申請：同一個 scope。要求更多、收回申請、離開群組只在網頁。
             // Sharing, one's own groups and answering requests: one scope. Asking for more, withdrawing that and leaving a group stay in the web.
             ("POST", "/tunnels/share/4", rule("tunnels:share", Path(4))),
+            ("PATCH", "/tunnels/share/4/9", rule("tunnels:share", Path(4))),
             ("PATCH", "/tunnels/share/4/9/expiry", rule("tunnels:share", Path(4))),
             ("PATCH", "/tunnels/share/4/9/allowed-usernames", rule("tunnels:share", Path(4))),
             ("PATCH", "/tunnels/update-permission/4/9", rule("tunnels:share", Path(4))),
