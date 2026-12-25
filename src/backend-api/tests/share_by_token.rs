@@ -9,7 +9,7 @@ use axum::http::{Method, StatusCode};
 use common::lab::LabUser;
 use serde_json::{json, Value};
 use telepy_server::db;
-use telepy_server::permissions::Permission::{Admin, View};
+use telepy_server::permissions::Permission::{Admin, Edit, View};
 
 const LOOPBACK: &str = "http://127.0.0.1:33418/callback";
 
@@ -293,4 +293,23 @@ async fn a_refusal_is_part_of_the_answer() {
         assert_eq!((r.status, r.json["code"].as_str(), r.json["error"].is_string()), (StatusCode::BAD_REQUEST, code, true), "{call:?}: {}", r.text);
     }
     assert_eq!((s.shares().await, s.log(&["share", "access_request"]).await), before, "nothing was done");
+}
+
+/// 只能看通道的 token 看得出誰是經由哪個群組拿到的；看不到帳號、期限，也看不到群組裡還有誰。
+/// A token that may only read tunnels sees through which group somebody has one. Not the accounts, the end, or who else is in the group.
+#[tokio::test]
+async fn the_tunnel_list_says_through_which_group_somebody_has_it() {
+    let Some(s) = Scene::start().await else { return };
+    let ops = s.group("ops", &[&s.bob]).await;
+    for change in [s.share_with_group(ops, View, &[s.pi]), s.share(&s.alice, &s.carol, Edit, &[s.root])] {
+        s.change(&s.alice, change).await.unwrap();
+    }
+    let reads = s.token(&["tunnels:read"], None).await;
+    let r = s.lab.app.get("/api/reverse/server/dashboard", Some(&reads)).await;
+    let nas = r.json["tunnels"].as_array().unwrap_or_else(|| panic!("{}", r.text)).iter().find(|t| t["id"] == s.nas).unwrap();
+    let want = json!([
+        { "id": s.bob.id, "username": "bob", "permission": "view", "is_active": true, "via_group": { "name": "ops" } },
+        { "id": s.carol.id, "username": "carol", "permission": "edit", "is_active": true, "via_group": null },
+    ]);
+    assert_eq!(nas["shared_with"], want, "{}", r.text);
 }

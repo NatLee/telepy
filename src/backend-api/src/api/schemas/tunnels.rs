@@ -153,6 +153,14 @@ pub struct TunnelSharee {
     pub permission: String,
     /// 帳號還能用嗎（false = 被停用：分享還在，但登不進來）。/ Whether the account works (false = disabled: the share stays, they cannot sign in).
     pub is_active: bool,
+    /// 經由哪個群組拿到的；自己的分享是 null。/ The group it comes through; null for a share of their own.
+    pub via_group: Option<TunnelShareeGroup>,
+}
+
+#[derive(ToSchema)]
+pub struct TunnelShareeGroup {
+    #[schema(example = "ops")]
+    pub name: String,
 }
 
 #[derive(ToSchema)]

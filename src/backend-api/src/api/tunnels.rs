@@ -131,7 +131,8 @@ async fn list_json(state: &AppState, user_id: i64, is_superuser: bool) -> ApiRes
             // Owner / ADMIN (who manage sharing): who it is shared with, for the "Shared with N" hover; null for everyone else.
             v.put("shared_with", if decides {
                 let list = sharees.get(&t.id).map(Vec::as_slice).unwrap_or(&[]);
-                json!(list.iter().map(|s| json!({ "id": s.id, "username": s.username, "permission": s.permission, "is_active": s.is_active })).collect::<Vec<_>>())
+                let via = |s: &db::sharing::Sharee| s.via_group.as_ref().map(|name| json!({ "name": name }));
+                json!(list.iter().map(|s| json!({ "id": s.id, "username": s.username, "permission": s.permission, "is_active": s.is_active, "via_group": via(s) })).collect::<Vec<_>>())
             } else {
                 Value::Null
             });

@@ -166,6 +166,11 @@ export function SharedWithChip({
                                 <span className="truncate text-sm text-foreground" title={s.username}>
                                     {s.username}
                                 </span>
+                                {s.via_group && (
+                                    <span className="truncate text-xs text-muted-foreground" title={t("share.group.viaHint", { name: s.via_group.name })}>
+                                        {t("share.group.via", { name: s.via_group.name })}
+                                    </span>
+                                )}
                                 {s.is_active === false && <AccountDisabled />}
                             </span>
                             <span className="shrink-0 rounded-sm bg-muted px-1.5 py-px text-[0.75rem] text-foreground/75">

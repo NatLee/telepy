@@ -110,6 +110,11 @@ export function AccessPanel({ tunnel, role, manager, onShare, onUsers, onRequest
                                     <li key={s.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
                                         <span className="flex min-w-0 items-center gap-2">
                                             <span className="min-w-0 truncate text-foreground">{s.username}</span>
+                                            {s.via_group && (
+                                                <span className="min-w-0 truncate text-xs text-muted-foreground" title={t("share.group.viaHint", { name: s.via_group.name })}>
+                                                    {t("share.group.via", { name: s.via_group.name })}
+                                                </span>
+                                            )}
                                             {s.is_active === false && <AccountDisabled />}
                                         </span>
                                         <Chip>{PERM_LABEL[s.permission] ? t(PERM_LABEL[s.permission]) : s.permission}</Chip>

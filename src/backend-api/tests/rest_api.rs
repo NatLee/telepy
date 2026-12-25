@@ -581,8 +581,8 @@ async fn shared_with_names_go_to_owner_and_admin_sharees_only() {
         assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
     }
     let expected = json!([
-        {"id": carol_id, "username": "carol", "permission": "view", "is_active": true},
-        {"id": bob_id, "username": "bob", "permission": "admin", "is_active": true},
+        {"id": carol_id, "username": "carol", "permission": "view", "is_active": true, "via_group": null},
+        {"id": bob_id, "username": "bob", "permission": "admin", "is_active": true, "via_group": null},
     ]);
     // the owner: names in sharing order, like the share dialog
     let r = app.get("/api/reverse/server/dashboard", Some(&owner)).await;
@@ -605,7 +605,7 @@ async fn shared_with_names_go_to_owner_and_admin_sharees_only() {
         .await
         .unwrap();
     let r = app.get("/api/reverse/server/dashboard", Some(&owner)).await;
-    assert_eq!(item(&r.json)["shared_with"][1], json!({"id": bob_id, "username": "bob", "permission": "view", "is_active": true}));
+    assert_eq!(item(&r.json)["shared_with"][1], json!({"id": bob_id, "username": "bob", "permission": "view", "is_active": true, "via_group": null}));
     let r = app.get("/api/reverse/server/dashboard", Some(&bob)).await;
     assert!(item(&r.json)["shared_with"].is_null(), "an expired ADMIN raise no longer shows the list");
 }
