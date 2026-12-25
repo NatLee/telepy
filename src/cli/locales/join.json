@@ -595,9 +595,9 @@
     "ja": "このコンピューターで、{server} に対して「{t}」を設定し直します。サービスが置き換わるため、トンネルは再起動します。引き続き{service}として動きます。",
     "zh-TW": "這會在這台電腦上，對 {server} 重新設定「{t}」：它的服務會被換掉，所以通道會重啟。之後照樣以{service}執行。"
   },
-  "This shell came in over SSH, maybe through '{tunnel}' itself: setting it up again from here could cut you off half way.\nHave Telepy do it instead: telepy rejoin {tunnel} --now. Or run this at the computer itself.": {
-    "ja": "このシェルは SSH 経由で、もしかすると「{tunnel}」そのものを通って入っています。ここから設定し直すと、途中で接続が切れるおそれがあります。\n代わりに Telepy にやらせてください：telepy rejoin {tunnel} --now。またはそのコンピューターの前で実行してください。",
-    "zh-TW": "這個 shell 是經由 SSH 進來的，可能正是透過「{tunnel}」本身：從這裡重新設定，可能做到一半就把你切斷。\n改請 Telepy 代做：telepy rejoin {tunnel} --now。或是在那台電腦前面執行。"
+  "This shell came in over SSH, maybe through '{called}' itself: setting it up again from here could cut you off half way.\nHave Telepy do it instead: telepy rejoin {written} --now. Or run this at the computer itself.": {
+    "ja": "このシェルは SSH 経由で、もしかすると「{called}」そのものを通って入っています。ここから設定し直すと、途中で接続が切れるおそれがあります。\n代わりに Telepy にやらせてください：telepy rejoin {written} --now。またはそのコンピューターの前で実行してください。",
+    "zh-TW": "這個 shell 是經由 SSH 進來的，可能正是透過「{called}」本身：從這裡重新設定，可能做到一半就把你切斷。\n改請 Telepy 代做：telepy rejoin {written} --now。或是在那台電腦前面執行。"
   },
   "This sign-in can't read your tunnel list (it has no tunnels:read), so name the tunnel by its number: telepy rejoin <id> --print (the number is in the tunnel page's address).": {
     "ja": "このサインインではトンネルの一覧を読めません（tunnels:read がありません）。番号でトンネルを指定してください：telepy rejoin <id> --print（番号はトンネルのページのアドレスにあります）。",

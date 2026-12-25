@@ -105,10 +105,16 @@ pub(crate) fn now_succeeded(last: Option<&Value>, waited: bool) -> bool {
 /// `--now` restarts a tunnel, so its name can't read two ways: refused when one tunnel is called `42` and another's id
 /// is 42. Pure.
 pub(crate) fn ambiguous_number(tunnels: &[Value], raw: &str) -> Option<String> {
-    let id = raw.trim().parse::<i64>().ok()?;
-    let by_name = tunnels.iter().find(|t| name_of(t) == raw.trim())?;
-    let by_id = tunnels.iter().find(|t| t.at("id").as_i64() == Some(id))?;
-    (by_name.at("id") != by_id.at("id")).then(|| tr!("'{raw}' is the name of tunnel #{} and the id of '{}': name the tunnel the other way to be sure which one restarts.", by_name.at("id"), name_of(by_id)))
+    reads_two_ways(tunnels, raw).map(|(by_name, by_id)| tr!("'{raw}' is the name of tunnel #{} and the id of '{}': name the tunnel the other way to be sure which one restarts.", by_name.at("id"), name_of(by_id)))
+}
+
+/// `telepy rejoin <text>` 照打會收的字：帶 `@` 的不收（哪種做法都是）；會重啟通道的做法（`restarts`：`--now`、`--here`）
+/// 還不收有兩種讀法的。選完印出來的那一行只寫這種字（`choose::Said::Taken`）。純函式。
+/// Text that `telepy rejoin <text>` takes when typed: none with an `@` (whatever the way), and for the ways that
+/// restart the tunnel (`restarts`: `--now`, `--here`) none that reads two ways. The line printed after a pick writes
+/// only such text (`choose::Said::Taken`). Pure.
+pub(crate) fn rejoin_takes(tunnels: &[Value], text: &str, restarts: bool) -> bool {
+    !text.contains('@') && !(restarts && ambiguous_number(tunnels, text).is_some())
 }
 
 /// 代跑的開頭警告（stderr）。純函式。/ The warning before a run (standard error). Pure.
@@ -777,10 +783,16 @@ pub(crate) fn rejoin_cmd(mut a: RejoinArgs, open: impl Fn() -> Result<Api>) -> R
         print_error(&anyhow!("{why}"));
         return Ok(2);
     }
+    // 選的通道寫成字（印出來的那一行、之後的訊息）：只寫這個指令照打會收的（`rejoin_takes`），過不了的名稱寫成 id。
+    // A picked tunnel written as text (the printed line, the messages after it): only text this command takes when
+    // typed (`rejoin_takes`), and a name that is not is written as the id.
+    let restarts = a.now || a.here;
+    let takes = |text: &str| rejoin_takes(tunnels, text, restarts);
     // 選過東西：印一次照打就能跑的那一行。/ Something was picked: the line that runs when typed, once.
     if typed.is_none() || way.is_some() {
         let mut words: Vec<choose::Said> = Vec::new();
         match (device.as_ref(), typed.as_deref()) {
+            (Some(device), None) => words.push(choose::Said::Taken(device, &takes)),
             (Some(device), typed) => words.push(choose::Said::Device(device, typed)),
             (None, Some(raw)) => words.push(choose::Said::Word(raw.to_string())),
             (None, None) => {}
@@ -795,8 +807,15 @@ pub(crate) fn rejoin_cmd(mut a: RejoinArgs, open: impl Fn() -> Result<Api>) -> R
     // 之後的訊息裡怎麼寫這一條。/ How later messages write this tunnel.
     let said = match (typed.as_deref(), device.as_ref()) {
         (Some(raw), _) => raw.to_string(),
-        (None, Some(device)) => choose::written(tunnels, device, None),
+        (None, Some(device)) => choose::written_taken(tunnels, device, &takes),
         (None, None) => id.to_string(),
+    };
+    // 訊息裡叫它什麼：選的那一條叫名稱，一字不改（指令裡寫成 id 的時候也是）；打的跟以前一樣，是打的字去掉前後空白。
+    // What messages call it: a picked one by its name, to the letter (also where a command writes it as the id); a
+    // typed one as before, what was typed without its surrounding blanks.
+    let called = match (typed.as_deref(), device.as_ref()) {
+        (None, Some(device)) => name_of(&device.tunnel).to_string(),
+        _ => said.trim().to_string(),
     };
     let label = match device.as_ref() {
         Some(device) => format!("'{}' (#{id})", name_of(&device.tunnel)),
@@ -808,7 +827,7 @@ pub(crate) fn rejoin_cmd(mut a: RejoinArgs, open: impl Fn() -> Result<Api>) -> R
     // first. A line typed in full is as before: `--now` asks nothing, `--here` asks and takes Enter for a yes.
     let picked = pick::came_up();
     if a.here {
-        return join_here::run_here(&api, None, "auto", join_here::Asked { no_sudo: a.out.no_sudo, yes: a.yes, careful: picked }, Some((id, said.trim())));
+        return join_here::run_here(&api, None, "auto", join_here::Asked { no_sudo: a.out.no_sudo, yes: a.yes, careful: picked }, Some((id, &called, said.trim())));
     }
     if a.now {
         return rejoin_now(&api, id, &said, &label, a.out.json, picked);
