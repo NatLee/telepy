@@ -183,11 +183,10 @@ pub fn read_cache() -> Option<Cache> {
 }
 
 pub fn write_cache(c: &Cache) {
-    let path = cache_path();
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = std::fs::write(path, serde_json::to_vec(c).unwrap_or_default());
+    // 直接寫進去（這是結束前在背景做的，被結束打斷也不會留下暫存檔）；`sudo telepy …` 新建的那一份交還給用 sudo 的人。
+    // Written in place (this happens in the background before the exit, and a write cut short by it leaves no
+    // temporary file); one that `sudo telepy …` has just made is handed back to the person who ran sudo.
+    let _ = crate::creds::write_in_place(&cache_path(), &serde_json::to_vec(c).unwrap_or_default());
 }
 
 /// 這次要不要問（純函式）：發行版、stderr 是終端機、不在 CI、沒關掉、上次問是一天以前。

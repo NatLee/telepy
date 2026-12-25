@@ -131,7 +131,10 @@ pub(super) fn write_ssh_config(api: &Api, device: &Device, opts: &SshOpts) -> Re
     let stanzas = sshcfg::server_stanzas(&cfg);
     let alias = sshcfg::device_alias(&stanzas, sshcfg::server_alias(&cfg)).ok_or_else(|| anyhow!("the server sent no device stanza"))?.to_string();
     let dir = ssh_dir();
-    std::fs::create_dir_all(&dir).with_context(|| tr!("create {}", dir.display()))?;
+    // 這裡的檔（`write_if_changed`）跟設定資料夾的一樣寫，所以資料夾也一樣建：`sudo telepy ssh` 建的交還給用 sudo 的人。
+    // The files here (`write_if_changed`) are written like the settings folder's, so the folder is made like it too:
+    // one that `sudo telepy ssh` makes is handed back to the person who ran sudo.
+    creds::make_dir(&dir).with_context(|| tr!("create {}", dir.display()))?;
     let (file, kh) = files_for(&api.server, id, &alias, &account_name, opts);
     write_if_changed(&kh, s(&cfg, "known_hosts"))?;
     let identity = opts.identity.as_ref().map(|p| sshcfg::config_path(p));

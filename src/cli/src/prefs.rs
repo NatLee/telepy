@@ -110,11 +110,9 @@ pub fn set_last_server(server: &str) -> Result<()> {
         return Ok(());
     }
     p.last_server = Some(server.to_string());
-    // 先寫到旁邊再換上去：寫到一半被結束，或別的 telepy 剛好在讀，都不會看到半份。（別的設定是直接寫的：`sudo telepy …`
-    // 寫進使用者的資料夾時，換上去的新檔會是 root 的；這裡已經確定資料夾是自己的。）
+    // 先寫到旁邊再換上去：寫到一半被結束，或別的 telepy 剛好在讀，都不會看到半份。（別的設定是直接寫的，見 `save`。）
     // Written beside it and moved into place: ended half-way, or read by another telepy meanwhile, nobody sees half a
-    // file. (The other settings are written in place: put into the person's folder by `sudo telepy …`, a new file moved
-    // in would be root's; here the folder is known to be the caller's.)
+    // file. (The other settings are written in place, see `save`.)
     // 連結（放在 dotfiles 裡的設定）照舊寫進它指的那個檔：換上去的話連結就變成一個普通的檔了。
     // A link (settings kept among one's dotfiles) is written through as before: a file moved into its place would end the link.
     if std::fs::symlink_metadata(path()).is_ok_and(|m| m.file_type().is_symlink()) {
@@ -237,11 +235,14 @@ pub fn decline(server: &str, item: &str) -> Result<()> {
 }
 
 fn save(p: &Prefs) -> Result<()> {
+    // 直接寫進去（連結照舊寫進它指的檔，原本的檔還是原本的主人的）；`sudo telepy …` 新建的那一份交還給用 sudo 的人。
+    // Written in place (a link is written through as before, and a file that was there keeps its owner); one that
+    // `sudo telepy …` has just made is handed back to the person who ran sudo.
     let file = path();
     if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+        crate::creds::make_dir(dir).with_context(|| format!("create {}", dir.display()))?;
     }
-    std::fs::write(&file, serde_json::to_string_pretty(p)? + "\n").with_context(|| format!("write {}", file.display()))
+    crate::creds::write_in_place(&file, (serde_json::to_string_pretty(p)? + "\n").as_bytes()).with_context(|| format!("write {}", file.display()))
 }
 
 #[cfg(test)]
