@@ -271,7 +271,9 @@ async fn resolve_oauth(state: &AppState, token: &str) -> Result<McpPrincipal, Mc
         return Err(McpAuthError::Invalid);
     }
     let denied = crate::features::Feature::ALL.into_iter().filter(|f| !policy.allowed(&user, *f)).collect();
-    let client_name = db::oauth::client_by_id(&state.db, &grant.client_id).await.ok().flatten().map(|c| c.client_name).unwrap_or_default();
+    let client = db::oauth::client_by_id(&state.db, &grant.client_id).await.ok().flatten();
+    let in_a_browser = client.as_ref().is_some_and(|c| !c.device);
+    let client_name = client.map(|c| c.client_name).unwrap_or_default();
     let stale_before = db_time(now.minus(crate::util::span::seconds(TOUCH_INTERVAL_SECS)));
     if grant.last_used_at.as_deref().map(|t| t < stale_before.as_str()).unwrap_or(true) {
         if let Err(e) = db::oauth::grant_touch(&state.db, grant.id).await {
@@ -281,7 +283,11 @@ async fn resolve_oauth(state: &AppState, token: &str) -> Result<McpPrincipal, Mc
     // access token 的 scope 可能比 grant 窄（refresh 時縮小過）；兩者取交集。
     // The token's scope may be narrower than the grant's (narrowed on refresh); use the intersection.
     let granted = oauth::scope_list(&grant.scope);
-    let scopes = oauth::scope_list(&claims.scope).into_iter().filter(|s| granted.contains(s)).collect();
+    // 不給代碼登入的那個，用的時候也不算：之前核准過的登入可能還帶著。查不到是哪一種登入，也當作沒有。
+    // The scope a sign-in with a code can't get does not count when used either: one approved earlier may still carry it.
+    // Nor when it can't be told which kind of sign-in this is.
+    let allowed = |s: &String| in_a_browser || s != oauth::device::WITHHELD_SCOPE;
+    let scopes = oauth::scope_list(&claims.scope).into_iter().filter(|s| granted.contains(s) && allowed(s)).collect();
     Ok(McpPrincipal {
         tunnel_ids: grant.tunnel_id_list(),
         user,
