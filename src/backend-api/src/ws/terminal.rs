@@ -457,7 +457,7 @@ impl Shell {
             // 回顯到齊：讀畫面上那一行，比對規則。/ The echo is in: read the line and match the rules.
             HoldEvent::Read => {
                 let Some(Hold::Settle { rest, .. }) = self.hold.take() else { return Vec::new() };
-                let lines = self.guard.tracker.candidates();
+                let lines = self.guard.lines();
                 let shown = lines.first().cloned().unwrap_or_default();
                 let requester = self.line_requester();
                 match command_rules::check(state, &requester, &lines).await {
