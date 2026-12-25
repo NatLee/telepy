@@ -250,6 +250,62 @@ pub(super) fn its_account(api: &Api, device: Device) -> Result<Device> {
     }
 }
 
+/// 選一條要動它本身的通道（`rm` 刪掉它、`rejoin` 在裝置上重設它），不是要連進去：離線的照樣可以選，也不排到後面。
+/// `refuse` 說這一條為什麼不行（不是你的）：那幾列是暗的、寫著原因、選不到。一條都不行就是 `none` 那句話（錯誤），不出
+/// 選單。不印指令：呼叫的人印（後面可能還要選別的）。`back` = 按 Esc 是回上一張選單（[`pick::Back`]），不是取消。
+/// Pick a tunnel to act on itself (`rm` deletes it, `rejoin` sets it up again on its device), not to get into: an
+/// offline one can be picked all the same, and is not sorted last. `refuse` says why one won't do (not yours): those
+/// rows are dimmed with the reason and can't be picked. When none will do, that is the sentence `none` (an error) and no
+/// menu. The command is not printed: the caller does that (something else may be picked next). `back` = Esc leads back
+/// to the menu before ([`pick::Back`]) and is no cancel.
+pub(crate) fn tunnel_itself(d: &Dashboard, title: &str, enter: &'static str, none: &str, refuse: impl Fn(&Value) -> Option<String>) -> Result<Device> {
+    if d.tunnels.is_empty() {
+        bail!(ts!("There are no tunnels you can use.\n  `telepy join` adds this computer as a device; `telepy join --print` prints the command that adds another one."));
+    }
+    let rows: Vec<Row> = d
+        .tunnels
+        .iter()
+        .map(|t| {
+            let health = s(t, "health");
+            let dot = if online(t) { "●" } else { "○" };
+            let why = refuse(t);
+            let cells = vec![Cell { text: format!("{dot} {}", lang::value::health(health)), style: color::health(health), right: false }, Cell { text: why.clone().unwrap_or_else(|| label_list(t).join(" ")), style: color::DIM, right: false }];
+            Row { name: name_of(t).to_string(), cells, words: label_list(t), enabled: why.is_none() }
+        })
+        .collect();
+    if !rows.iter().any(|r| r.enabled) {
+        bail!("{none}");
+    }
+    let words = Words { title: title.to_string(), hint: ts!("type a name or a label"), enter, noun: noun::TUNNEL, none_enabled: ts!("None of the tunnels that match can be picked") };
+    let at = pick::pick_from(pick::List::new(words, rows))?;
+    Ok(Device::of(d.tunnels.get(at).ok_or(pick::Cancelled)?))
+}
+
+/// `telepy rejoin` 沒說怎麼做：三種做法選一種。`--print` 排第一（沒有後果，Enter 直接選到的就是它）；`refused` =
+/// 每一種現在為什麼不行（通道離線、已經打了跟它不能並用的旗標）：那一列是暗的、寫著原因。`back` 為真時 Esc 回到
+/// 上一張選單（[`pick::Back`]）。回選的那個旗標。
+/// `telepy rejoin` without a way: one of the three is picked. `--print` comes first (it has no consequence, and it is
+/// what Enter lands on); `refused` = why each won't do right now (the tunnel is offline, a flag was typed that it
+/// can't go with): that row is dimmed with the reason. With `back`, Esc leads back to the menu before
+/// ([`pick::Back`]). Returns the flag picked. What each does is said in few words, so that none is cut short in a
+/// narrow window (the menu doesn't wrap): what `--now` risks is said in full by its warning, before it is confirmed.
+pub(crate) fn way_to_rejoin(tunnel: &str, refused: [Option<String>; 3], back: bool) -> Result<&'static str> {
+    let ways: [(&'static str, &'static str); 3] = [
+        ("--print", ts!("print the command; you run it on the device")),
+        ("--now", ts!("Telepy runs it there now; the tunnel restarts")),
+        ("--here", ts!("run it here: this computer is the device")),
+    ];
+    let rows: Vec<Row> = ways
+        .iter()
+        .zip(refused)
+        .map(|((flag, does), why)| Row { name: flag.to_string(), cells: vec![Cell { text: why.clone().unwrap_or_else(|| does.to_string()), style: color::DIM, right: false }], words: vec![does.to_string()], enabled: why.is_none() })
+        .collect();
+    let words = Words { title: tr!("How to set {tunnel} up again"), hint: ts!("type to filter"), enter: ts!("choose"), noun: noun::WAY, none_enabled: "" };
+    let list = pick::List::new(words, rows);
+    let at = pick::pick_from(if back { list.esc(ts!("back")) } else { list })?;
+    ways.get(at).map(|(flag, _)| *flag).ok_or_else(|| pick::Cancelled.into())
+}
+
 /// 從一份不是通道的清單（session、錄影）選一個；回傳選了第幾列。`columns` = 每一欄上面寫什麼（第一個是名稱那一欄）。
 /// Pick one from a list that isn't tunnels (sessions, recordings); returns the row's place. `columns` = what is written
 /// above each column (the first is the name's).

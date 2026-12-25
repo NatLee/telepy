@@ -187,6 +187,14 @@
     "ja": "{0} で実行するスニペットを選んでください",
     "zh-TW": "選擇要在 {0} 上執行的片段"
   },
+  "Choose a tunnel to delete": {
+    "ja": "削除するトンネルを選んでください",
+    "zh-TW": "選擇要刪除的通道"
+  },
+  "Choose a tunnel to set up again on its device": {
+    "ja": "デバイス上で設定し直すトンネルを選んでください",
+    "zh-TW": "選擇要在裝置上重新設定的通道"
+  },
   "Choose an account on {tunnel}": {
     "ja": "{tunnel} のアカウントを選んでください",
     "zh-TW": "選擇 {tunnel} 上的帳號"
@@ -218,6 +226,14 @@
   "Connecting to {tunnel} as {account}": {
     "ja": "{tunnel} に {account} で接続中",
     "zh-TW": "正在以 {account} 連到 {tunnel}"
+  },
+  "Connecting to {tunnel} as {account} (signed in {ago})": {
+    "ja": "{tunnel} に {account} で接続中（{ago}のログインを利用）",
+    "zh-TW": "正在以 {account} 連到 {tunnel}（沿用 {ago}的登入）"
+  },
+  "Connecting to {tunnel} as {account} (signed in {ago}; --new signs in again)": {
+    "ja": "{tunnel} に {account} で接続中（{ago}のログインを利用。ログインし直すには --new）",
+    "zh-TW": "正在以 {account} 連到 {tunnel}（沿用 {ago}的登入；要重新登入：--new）"
   },
   "Copy between a device and this computer; device-to-device isn't supported.": {
     "ja": "デバイスとこのコンピューターの間でコピーしてください。デバイス間のコピーはできません。",
@@ -403,9 +419,21 @@
     "ja": "トンネルはありません。",
     "zh-TW": "沒有通道。"
   },
+  "None of the tunnels that match can be picked": {
+    "ja": "一致するトンネルはどれも選べません",
+    "zh-TW": "符合的通道都不能選"
+  },
   "None of your devices is online right now. `telepy ls` shows when each was last seen.": {
     "ja": "オンラインのデバイスが今ありません。`telepy ls` で各デバイスの最終確認時刻がわかります。",
     "zh-TW": "你的裝置現在都不在線上。`telepy ls` 會顯示每台上次出現的時間。"
+  },
+  "None of your tunnels is yours to delete: only a tunnel's owner, or someone who may manage it, can delete it.": {
+    "ja": "削除できるトンネルがありません。削除できるのは、トンネルの所有者か、管理を許可された人だけです。",
+    "zh-TW": "你的通道裡沒有你能刪的：只有通道的擁有者，或可以管理它的人，才能刪除。"
+  },
+  "None of your tunnels is yours to set up again: only a tunnel's owner can rejoin it.": {
+    "ja": "設定し直せるトンネルがありません。rejoin できるのはトンネルの所有者だけです。",
+    "zh-TW": "你的通道裡沒有你能重新設定的：只有通道的擁有者才能 rejoin。"
   },
   "Not run.": {
     "ja": "実行しませんでした。",
@@ -959,6 +987,10 @@
     "ja": "asciicast v2 の録画ではありません",
     "zh-TW": "這不是 asciicast v2 的錄影"
   },
+  "not yours to delete": {
+    "ja": "削除する権限がありません",
+    "zh-TW": "不是你能刪的"
+  },
   "note": {
     "ja": "メモ",
     "zh-TW": "備註"
@@ -974,6 +1006,10 @@
   "online": {
     "ja": "オンライン",
     "zh-TW": "上線"
+  },
+  "only its owner can rejoin it": {
+    "ja": "設定し直せるのは所有者だけです",
+    "zh-TW": "只有擁有者能重新設定"
   },
   "os": {
     "ja": "OS",

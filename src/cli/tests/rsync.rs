@@ -271,7 +271,12 @@ fn in_the_background_the_screen_is_the_shells() {
         File::create(rig.at("go")).unwrap();
         let (code, said) = t.end();
         assert_eq!(code, 0, "{said:?}");
-        let stays = shown(said.split_once("prompt> ").unwrap().1, 100, false);
+        let said = said.split_once("prompt> ").unwrap().1;
+        // 在背景裡，結果不接在 shell 那一行後面：先換一行。在前景不換。/ In the background the result does not land behind what is on the shell's line: a new line first. Not in front.
+        let plain = strip(said);
+        assert_eq!(plain.starts_with("\r\n✓ rsync"), then == "bg", "{then}: {said:?}");
+        assert_eq!(plain.split_once("✓ rsync").unwrap().0.ends_with('\n'), then == "bg", "{then}: {said:?}");
+        let stays = shown(said, 100, false);
         assert!(stays[0].starts_with("✓ rsync  site → box: (127 files, ") && !stays.iter().any(|l| l.contains('%')), "{then}: {stays:#?}");
     }
 }

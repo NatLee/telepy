@@ -592,9 +592,9 @@ pub enum JoinAction {
 
 #[derive(Args, Debug)]
 pub struct RmArgs {
-    /// Tunnel name or id (yours, or one you are an ADMIN on)
-    #[arg(add = ArgValueCompleter::new(complete::tunnel))]
-    pub tunnel: String,
+    /// Tunnel name or id (yours, or one you are an ADMIN on); leave it out in a terminal to pick it from a list
+    #[arg(index = 1, required = true, add = ArgValueCompleter::new(complete::tunnel))]
+    pub tunnel: Option<String>,
     /// Don't ask to type the tunnel's name first (for scripts; a delete cannot be undone)
     #[arg(long, short = 'y')]
     pub yes: bool,
@@ -611,9 +611,9 @@ pub struct RmArgs {
 
 #[derive(Args, Debug)]
 pub struct RejoinArgs {
-    /// Tunnel name or id (yours: only its owner can rejoin it)
-    #[arg(add = ArgValueCompleter::new(complete::tunnel))]
-    pub tunnel: String,
+    /// Tunnel name or id (yours: only its owner can rejoin it); leave it out in a terminal to pick it from a list
+    #[arg(index = 1, required = true, add = ArgValueCompleter::new(complete::tunnel))]
+    pub tunnel: Option<String>,
     /// Run it on the device now, through its own tunnel (Linux, OpenWrt, and Windows when the tunnel starts with the computer; Telepy logs in as the account the tunnel's service needs). The tunnel restarts; nothing is retried
     #[arg(long, conflicts_with_all = ["print", "no_sudo", "windows", "openwrt", "docker", "compose"])]
     pub now: bool,

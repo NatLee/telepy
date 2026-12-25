@@ -6,6 +6,8 @@
 use std::io::IsTerminal;
 use std::time::Duration;
 
+#[cfg(unix)]
+use super::ssh_keep;
 use super::*;
 use crate::xfer::{self, route};
 
@@ -40,7 +42,7 @@ fn begin(api: &Api, command: &str, typed: Option<&str>, opts: &SshOpts, after: D
 
 /// 這個登入上次連到了哪裡。只給這次用的 token 不看：記得的是電腦上那個登入的編號。
 /// Where this sign-in got to last time. Not looked at for a token given for this run: the numbers kept are those of the sign-in on this computer.
-fn last_way(api: &Api, which: impl Fn(&complete::Way) -> bool) -> Option<complete::Way> {
+pub(super) fn last_way(api: &Api, which: impl Fn(&complete::Way) -> bool) -> Option<complete::Way> {
     if api.is_stored() { complete::way(&api.server, which) } else { None }
 }
 
@@ -72,7 +74,7 @@ fn config_of(tunnel: i64, account: i64) -> String {
 /// all that decides what is in a file goes into its name, and none overwrites another's. The config: which Telepy,
 /// tunnel, account, key and port, and what the carrier's line says (which telepy, [`url_given`]). The host keys: which
 /// Telepy and tunnel.
-fn files_for(server: &str, tunnel: i64, alias: &str, account: &str, opts: &SshOpts) -> (PathBuf, PathBuf) {
+pub(super) fn files_for(server: &str, tunnel: i64, alias: &str, account: &str, opts: &SshOpts) -> (PathBuf, PathBuf) {
     let path = |p: Option<&Path>| p.map(sshcfg::config_path).unwrap_or_default();
     let all = [server, &tunnel.to_string(), account, &path(opts.identity.as_deref()), &opts.via, &path(std::env::current_exe().ok().as_deref()), &url_given().unwrap_or_default()].join("\n");
     let tag: String = update::sha256_hex(all.as_bytes()).chars().take(8).collect();
@@ -92,6 +94,12 @@ pub(super) struct Prepared {
     pub(super) tunnel_id: i64,
     pub(super) tunnel: String,
     pub(super) account: String,
+    /// 主機金鑰的檔。/ The host keys' file.
+    #[cfg(unix)]
+    pub(super) known_hosts: PathBuf,
+    /// 這條通道每次都要再驗證一次。/ This tunnel asks for verification every time.
+    #[cfg(unix)]
+    pub(super) step_up: bool,
 }
 
 /// 寫好這條隧道 + 帳號的 `ssh -F` 檔，再檢查這台電腦的金鑰進不進得去（`--no-check` 不檢查），回 (檔案, 別名)。
@@ -140,7 +148,17 @@ pub(super) fn write_ssh_config(api: &Api, device: &Device, opts: &SshOpts) -> Re
         let typed = device.typed.clone().unwrap_or_else(|| format!("{}@{account_name}", name_of(t)));
         complete::remember_way(&api.server, complete::Way { typed, tunnel: id, account_id: uid, account: account_name.clone(), alias: alias.clone() });
     }
-    Ok(Prepared { file, alias, tunnel_id: id, tunnel: name_of(t).to_string(), account: account_name })
+    Ok(Prepared {
+        file,
+        alias,
+        tunnel_id: id,
+        tunnel: name_of(t).to_string(),
+        account: account_name,
+        #[cfg(unix)]
+        known_hosts: kh,
+        #[cfg(unix)]
+        step_up: t.at("require_step_up").as_bool() == Some(true),
+    })
 }
 
 /// 連 Telepy 那一跳的 ProxyCommand：`--via auto` = `telepy _carrier --url <ws> --tcp <SSH 主機:port> --prefer ssh --server …`
@@ -263,8 +281,18 @@ pub(crate) fn ssh(api: &Api, a: &SshArgs) -> Result<i32> {
     // 要進去打字的（ssh 也這樣分）：一按下去就說正在連到哪裡，ssh 接手之後那句話也還在。
     // For a shell (told apart as ssh does it): where it is going is said at once, and the words stay when ssh takes over.
     let shell = a.command.is_empty() && !a.no_shell && std::io::stdin().is_terminal();
+    // 上次留著的那條連線，現在就問它還能不能用：跟問 Telepy 的事同時進行。/ The connection kept from last time is asked now whether it will still do, while Telepy is being asked.
+    #[cfg(unix)]
+    let kept = if shell { ssh_keep::ahead(api, a) } else { None };
     let _busy = begin(api, "ssh", a.target.as_deref(), &a.opts, if shell { Duration::ZERO } else { ui::SPIN_AFTER })?;
-    let Prepared { file, alias, tunnel, account, .. } = ready(api, "ssh", a.target.as_deref(), &a.opts)?;
+    let prepared = ready(api, "ssh", a.target.as_deref(), &a.opts)?;
+    #[cfg(unix)]
+    if shell {
+        if let Some(cmd) = ssh_keep::shell(api, a, &prepared, kept) {
+            return hand_over(cmd);
+        }
+    }
+    let Prepared { file, alias, tunnel, account, .. } = prepared;
     if shell {
         ui::still(&tr!("Connecting to {tunnel} as {account}"));
     }

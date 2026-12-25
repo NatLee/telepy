@@ -255,7 +255,8 @@ fn the_password_prompt_belongs_to_ssh() {
     t.press("wrong\n");
     let (code, said) = t.end();
     assert_eq!(code, 255);
-    assert!(strip(&said).trim_end().ends_with("Permission denied, please try again."), "ssh said why, nothing is added: {said:?}");
+    // 連空行都不多：登入時終端機借給 ssh，那不是「在背景」。/ Not even a blank line: while it signs in ssh is lent the terminal, which is not "the background".
+    assert!(strip(&said).replace('\r', "").trim_end().ends_with("password: \nPermission denied, please try again."), "ssh said why, nothing is added: {said:?}");
     rig.nothing_left();
 
     let (rig, mut t) = ask();
@@ -322,6 +323,11 @@ fn in_the_background_the_screen_is_the_shells() {
         assert_eq!(code, 0, "{said}");
         let said = said.split_once("prompt> ").unwrap().1;
         assert!(then == "fg" || !said.contains("\u{1b}[J"), "{said:?}");
+        // 在背景裡，結果不接在 shell 那一行後面：先換一行。在前景不換：擦掉進度的地方就是結果的地方。
+        // In the background the result does not land behind what is on the shell's line: a new line first. Not in front: where the progress was wiped is where the result goes.
+        let plain = strip(said);
+        assert_eq!(plain.starts_with("\r\n✓ scp"), then == "bg", "{then}: {said:?}");
+        assert_eq!(plain.split_once("✓ scp").unwrap().0.ends_with('\n'), then == "bg", "{then}: {said:?}");
         let stays = shown(said, 100, false);
         assert!(stays[0].starts_with("✓ scp  2 items → box:~ (2 files, ") && !stays.iter().any(|l| l.contains('%')), "{then}: {stays:#?}");
         assert!(rig.whole("dev/big"));

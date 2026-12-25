@@ -138,6 +138,8 @@ pub fn run(to: &To, ssh: Command) -> Result<i32> {
             });
         }
     };
+    // 登入之後才開，理由同 `xfer::copy`。/ Only once signed in, for the reason given in `xfer::copy`.
+    ui::speak_apart();
     now.is(State::Running);
     prompt::set(Mode::Running);
     prompt::watch_stops();

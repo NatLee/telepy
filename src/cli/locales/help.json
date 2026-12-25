@@ -1259,13 +1259,13 @@
     "zh-TW": "通道的名稱或編號",
     "ja": "トンネルの名前か ID"
   },
-  "Tunnel name or id (yours, or one you are an ADMIN on)": {
-    "zh-TW": "通道名稱或 id（你的，或你是它的 ADMIN）",
-    "ja": "トンネルの名前か id（自分のもの、または ADMIN になっているもの）"
+  "Tunnel name or id (yours, or one you are an ADMIN on); leave it out in a terminal to pick it from a list": {
+    "zh-TW": "通道名稱或 id（你的，或你是它的 ADMIN）；在終端機裡不填就從清單裡選",
+    "ja": "トンネルの名前か id（自分のもの、または ADMIN になっているもの）。ターミナルで省略すると、一覧から選べます"
   },
-  "Tunnel name or id (yours: only its owner can rejoin it)": {
-    "zh-TW": "通道名稱或 id（要是你的：只有擁有者能重新設定）",
-    "ja": "トンネルの名前か id（自分のもの：設定し直せるのは所有者だけ）"
+  "Tunnel name or id (yours: only its owner can rejoin it); leave it out in a terminal to pick it from a list": {
+    "zh-TW": "通道名稱或 id（要是你的：只有擁有者能重新設定）；在終端機裡不填就從清單裡選",
+    "ja": "トンネルの名前か id（自分のもの：設定し直せるのは所有者だけ）。ターミナルで省略すると、一覧から選べます"
   },
   "Tunnel name or id; leave it out in a terminal to pick a device from a list": {
     "zh-TW": "通道名稱或 id；在終端機裡不填就從清單裡選裝置",
@@ -1506,5 +1506,13 @@
   "Write a remote side as <tunnel>[@account]:<path>. On a terminal telepy shows one progress for the whole copy and replaces a file only once all of it has arrived; into a pipe or with --plain, your system's scp copies.": {
     "zh-TW": "遠端那一側寫成 <tunnel>[@account]:<path>。在終端機上，telepy 會為整次複製顯示一個進度，而且檔案全部到了才會換掉原本的；接到管線或加上 --plain 時，由你系統的 scp 複製。",
     "ja": "リモート側は <tunnel>[@account]:<path> と書きます。端末では、コピー全体の進み具合を一つの表示にまとめ、すべて届いてから元のファイルを置き換えます。パイプにつなぐか --plain を付けると、システムの scp がコピーします。"
+  },
+  "Sign in to the device again instead of using the connection kept from the last time": {
+    "ja": "前回から残っている接続を使わず、デバイスにログインし直す",
+    "zh-TW": "重新登入裝置，不用上次留著的連線"
+  },
+  "After a shell is left, its signed-in connection stays for 5 minutes (TELEPY_SSH_KEEP: minutes, 0 = never), and the next `telepy ssh` to that device uses it. Not on Windows.": {
+    "ja": "シェルを抜けたあと、ログイン済みの接続は 5 分間残り（TELEPY_SSH_KEEP：分数、0 = 残さない）、そのデバイスへの次の `telepy ssh` がそれを使います。Windows では行いません。",
+    "zh-TW": "離開 shell 之後，已登入的連線會留 5 分鐘（TELEPY_SSH_KEEP：分鐘數，0 = 不留），下一次對這台裝置的 `telepy ssh` 就用它。Windows 上不會這樣做。"
   }
 }

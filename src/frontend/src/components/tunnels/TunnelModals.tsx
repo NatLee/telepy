@@ -21,13 +21,15 @@ interface TunnelModalsProps {
     fetchData: () => void;
     /** 刪掉之後（預設 = 重抓列表；通道頁面回列表）。/ After a delete (default: refetch; the tunnel page goes back to the list). */
     onDeleted?: () => void;
+    /** 退出通道經由的群組之後（預設 = 重抓列表；通道頁面沒有這條了就回列表）。/ After leaving the group a tunnel came through (default: refetch; the tunnel page goes back to the list once the tunnel is gone). */
+    onLeftGroup?: () => void;
     /** 離開一條通道：問句，和離開會讓人拿到更多、所以沒有離開的原因。/ Leaving a tunnel: its question, and why it was not done when leaving would give more. */
     leaving: LeavingTunnel;
     /** 從單台的 SSH config 跳到多台的。/ Switch from one device's SSH config to the bulk one. */
     onBulkConfig?: () => void;
 }
 
-export function TunnelModals({ modals, tunnels, fetchData, onDeleted, leaving, onBulkConfig }: TunnelModalsProps) {
+export function TunnelModals({ modals, tunnels, fetchData, onDeleted, onLeftGroup, leaving, onBulkConfig }: TunnelModalsProps) {
     const { t } = useI18n();
     const {
         configModal, setConfigModal,
@@ -98,7 +100,7 @@ export function TunnelModals({ modals, tunnels, fetchData, onDeleted, leaving, o
                 onDeleted={onDeleted ?? fetchData}
             />
             {through?.leave ? (
-                <LeaveGroupDialog isOpen={leaveConfirm.isOpen} onClose={closeLeave} {...through.leave} name={through.name} onLeft={fetchData} />
+                <LeaveGroupDialog isOpen={leaveConfirm.isOpen} onClose={closeLeave} {...through.leave} name={through.name} onLeft={onLeftGroup ?? fetchData} />
             ) : through && (
                 <Modal
                     isOpen={leaveConfirm.isOpen}

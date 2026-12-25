@@ -39,6 +39,10 @@
     "ja": "コードの期限が切れるまでに承認されませんでした。もう一度 telepy login を実行して新しいコードを取得してください。",
     "zh-TW": "代碼過期前都沒有等到核准。請再執行一次 telepy login 拿新的代碼。"
   },
+  "Not signed in to {shown}. Sign in now? [Y/n] ": {
+    "ja": "{shown} にはまだサインインしていません。今すぐサインインしますか？ [Y/n] ",
+    "zh-TW": "還沒登入 {shown}。現在登入嗎？[Y/n] "
+  },
   "Not signed in.": {
     "ja": "サインインしていません。",
     "zh-TW": "沒有登入。"
@@ -127,6 +131,10 @@
     "ja": "サインインは承認されませんでした：{0}",
     "zh-TW": "登入沒有被核准：{0}"
   },
+  "The stored sign-in for {shown} is gone. Sign in again now? [Y/n] ": {
+    "ja": "保存されていた {shown} のサインイン情報が見つかりません。今すぐサインインし直しますか？ [Y/n] ",
+    "zh-TW": "存在這台電腦上的 {shown} 登入資料不見了。現在重新登入嗎？[Y/n] "
+  },
   "This server does not offer signing in with a code (an admin can turn it on in Site settings → Sign-in). Run telepy login on a computer with a browser, or use --with-token.": {
     "ja": "このサーバーではコードでのサインインが使えません（管理者が「サイト設定 → サインイン」で有効にできます）。ブラウザーのあるコンピューターで telepy login を実行するか、--with-token を使ってください。",
     "zh-TW": "這台伺服器沒有開放用代碼登入（管理員可以在「網站設定 → 登入」打開）。請在有瀏覽器的電腦上執行 telepy login，或改用 --with-token。"
@@ -146,6 +154,10 @@
   "Which server? Give its address: telepy login <url>": {
     "ja": "どのサーバーですか？アドレスを指定してください：telepy login <url>",
     "zh-TW": "要登入哪台伺服器？請寫上它的網址：telepy login <url>"
+  },
+  "Your sign-in to {shown} has expired. Sign in again now? [Y/n] ": {
+    "ja": "{shown} へのサインインの有効期限が切れました。今すぐサインインし直しますか？ [Y/n] ",
+    "zh-TW": "你在 {shown} 的登入已經過期。現在重新登入嗎？[Y/n] "
   },
   "ask the server for a sign-in code": {
     "ja": "サーバーにサインイン用のコードを要求",

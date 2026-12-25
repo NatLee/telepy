@@ -439,18 +439,38 @@ fn step_mark(state: &str) -> ui::Mark {
 }
 
 /// `telepy rm <tunnel>`。
+/// 這條通道刪不刪得了：自己的，或自己是它的管理者。/ Whether this tunnel is one's to delete: one's own, or one that one may manage.
+fn may_delete(t: &Value) -> bool {
+    t.at("is_owner").as_bool() == Some(true) || s(t, "user_permission") == "admin"
+}
+
 pub(crate) fn rm_cmd(mut api: Api, a: RmArgs) -> Result<i32> {
-    let raw = a.tunnel.trim();
-    if raw.is_empty() || raw.contains('@') {
+    let typed = a.tunnel.as_deref().map(str::trim);
+    if typed.is_some_and(|raw| raw.is_empty() || raw.contains('@')) {
         print_error(&anyhow!(ts!("telepy rm takes one tunnel, by its name or id (not an account on it): telepy rm <tunnel>")));
         return Ok(2);
     }
     let d = dashboard(&api)?;
-    if let Some(why) = two_readings(&d.tunnels, raw) {
-        print_error(&anyhow!("{why}"));
-        return Ok(2);
-    }
-    let (t, _) = resolve(&d.tunnels, raw)?;
+    let (t, raw) = match typed {
+        Some(raw) => {
+            if let Some(why) = two_readings(&d.tunnels, raw) {
+                print_error(&anyhow!("{why}"));
+                return Ok(2);
+            }
+            (resolve(&d.tunnels, raw)?.0, raw.to_string())
+        }
+        // 沒寫是哪一條（只有在終端機上、沒加 `--yes` 才會到這裡）：從清單選。選了不算確認，下面照樣要把名稱打一次。
+        // No tunnel was named (which only gets here on a terminal, without `--yes`): it is picked from the list. A pick
+        // is no confirmation: the name is still to be typed below.
+        None => {
+            let none = ts!("None of your tunnels is yours to delete: only a tunnel's owner, or someone who may manage it, can delete it.");
+            let device = choose::tunnel_itself(&d, ts!("Choose a tunnel to delete"), ts!("choose"), none, |t| (!may_delete(t)).then(|| ts!("not yours to delete").to_string()))?;
+            choose::say_line(&d.tunnels, &["rm"], None, &[choose::Said::Device(&device, None)]);
+            let raw = choose::written(&d.tunnels, &device, None);
+            (device.tunnel, raw)
+        }
+    };
+    let raw = raw.as_str();
     let id = t.at("id").as_i64().ok_or_else(|| anyhow!(tr!("Telepy's answer has no id for '{raw}'; try again.")))?;
     let name = name_of(&t).to_string();
     let check_path = format!("/api/reverse/server/{id}/delete-check");

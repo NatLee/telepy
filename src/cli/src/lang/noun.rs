@@ -44,6 +44,7 @@ nouns! {
     SNIPPET = "snippet", "snippets";
     THING = "thing", "things";
     TUNNEL = "tunnel", "tunnels";
+    WAY = "way", "ways";
 }
 
 impl Noun {

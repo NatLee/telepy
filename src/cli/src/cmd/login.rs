@@ -79,12 +79,21 @@ pub(crate) fn login(a: LoginArgs, global_token: Option<&str>, token_from: Option
     let (server, meta) = match a.url.as_deref() {
         Some(url) => (creds::normalize_server(url), None),
         None if pick::may_ask(false) => {
-            let (server, meta) = address::ask()?;
+            let (server, meta) = address::ask(false)?;
             choose::say(&["login"], None, std::slice::from_ref(&server));
             (server, Some(meta))
         }
         None => bail!(ts!("Which server? Give its address: telepy login <url>")),
     };
+    sign_in_to(server, meta, a, global_token)
+}
+
+/// 登入這一台：`meta` = 已經拿到的登入設定（問網址時問來的），沒有就自己去要。別的指令在門口替人登入時也走這裡
+/// （`cmd/door.rs`）。
+/// Sign in to this server: `meta` = its sign-in settings when they are at hand already (fetched while asking for the
+/// address), else they are fetched here. A command signing the person in at its door comes this way too
+/// (`cmd/door.rs`).
+pub(crate) fn sign_in_to(server: String, meta: Option<oauth::Meta>, a: LoginArgs, global_token: Option<&str>) -> Result<()> {
     // `--with-token -`：從標準輸入讀（不會留在 shell 的歷史裡）。/ `--with-token -`: read from standard input (stays out of the shell history).
     let with_token = match a.with_token.as_deref() {
         Some("-") => {
@@ -133,8 +142,10 @@ pub(crate) fn login(a: LoginArgs, global_token: Option<&str>, token_from: Option
         let _ = prefs::set_last_server(&server);
         store
     };
-    // 可能換了人：上一個人的名字不留給補完與範例。/ It may be someone else now: the last person's names don't stay for completion and the examples.
+    // 可能換了人：上一個人的名字不留給補完與範例，上一個登入留著的連線也收掉。/ It may be someone else now: the last person's names don't stay for completion and the examples, and the connections kept under the last sign-in are ended.
     complete::forget();
+    #[cfg(unix)]
+    super::ssh_keep::stop_all();
     let msg = if store == "keyring" {
         tr!("Signed in to {server} as {} (credentials in the system keyring).", s(&me, "username"))
     } else {
@@ -155,6 +166,9 @@ pub(crate) fn login(a: LoginArgs, global_token: Option<&str>, token_from: Option
 }
 
 pub(crate) fn logout() -> Result<()> {
+    // 留著的連線是登入著的：先收掉，沒登入也收（上一次登出到一半的）。/ Kept connections are signed in: they go first, also when not signed in (left by a sign-out that was cut short).
+    #[cfg(unix)]
+    super::ssh_keep::stop_all();
     let Some(p) = creds::load_profile() else {
         ui::say(ui::Mark::Off, ts!("Not signed in."));
         return Ok(());

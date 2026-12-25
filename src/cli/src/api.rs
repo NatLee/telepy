@@ -108,6 +108,28 @@ impl std::fmt::Display for SignInGone {
 
 impl std::error::Error for SignInGone {}
 
+/// 這台電腦上沒有能用的登入（[`Api::open`]）：從來沒登入過，或存著的那一份讀不到了。訊息就是一直以來的那一句；多帶著是
+/// 哪一種、哪一台，讓終端機上的指令可以當場問要不要登入（`cmd/door.rs`）。
+/// There is no sign-in to use on this computer ([`Api::open`]): never signed in, or the stored one can't be read any
+/// more. The message is the sentence it always was; which of the two and which server come along, so a command on a
+/// terminal can offer to sign in right there (`cmd/door.rs`).
+#[derive(Debug)]
+pub struct NotSignedIn {
+    /// 哪一台：`--server` / `TELEPY_URL` 給的，或存著的登入的那一台；都沒有就是不知道。/ Which server: the one given with `--server` / `TELEPY_URL`, or the stored sign-in's; neither = not known.
+    pub server: Option<String>,
+    /// 登入過，但存著的那一份不見了。/ Signed in once, and what was stored is gone.
+    pub gone: bool,
+    message: String,
+}
+
+impl std::fmt::Display for NotSignedIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for NotSignedIn {}
+
 /// HTTP 錯誤（狀態碼 + 後端的 body）。/ An HTTP error with the backend's body.
 #[derive(Debug)]
 pub struct HttpError {
@@ -231,15 +253,15 @@ impl Api {
             return Ok(Api { server, http, auth: Mutex::new(Auth::Token(t.to_string())), persist: false, early: Mutex::default() });
         }
         let profile = creds::load_profile().ok_or_else(|| match server.map(creds::normalize_server) {
-            Some(server) => anyhow!(tr!("Not signed in. Run `telepy login {server}` first.")),
-            None => anyhow!(ts!("Not signed in. Run `telepy login <url>` first.")),
+            Some(server) => NotSignedIn { message: tr!("Not signed in. Run `telepy login {server}` first."), server: Some(server), gone: false },
+            None => NotSignedIn { message: ts!("Not signed in. Run `telepy login <url>` first.").to_string(), server: None, gone: false },
         })?;
         if let Some(s) = server.map(creds::normalize_server) {
             if s != profile.server {
                 bail!(tr!("You are signed in to {}, not {s}. Run `telepy login {s}`.", profile.server));
             }
         }
-        let secret = creds::load_secret(&profile).ok_or_else(|| anyhow!(tr!("The stored sign-in for {server} is gone. Run `telepy login {server}` again.", server = profile.server)))?;
+        let secret = creds::load_secret(&profile).ok_or_else(|| NotSignedIn { message: tr!("The stored sign-in for {server} is gone. Run `telepy login {server}` again.", server = profile.server), server: Some(profile.server.clone()), gone: true })?;
         let auth = match profile.kind {
             Kind::Token => Auth::Token(secret.access),
             Kind::Oauth => Auth::Oauth(Held { seen: secret.access.clone(), secret, client_id: profile.client_id.clone().unwrap_or_default() }),
@@ -315,6 +337,14 @@ impl Api {
             held.seen = held.secret.access.clone();
         }
         Ok(())
+    }
+
+    /// 瀏覽器登入的存取權杖是不是到了該換的時候（下一個請求會先去換）。/ Whether the browser sign-in's access token is due for renewal (the next request renews it first).
+    pub fn renewal_due(&self) -> bool {
+        match &*self.auth.locked() {
+            Auth::Token(_) => false,
+            Auth::Oauth(held) => held.due() && held.secret.refresh.is_some(),
+        }
     }
 
     /// 現在能用的 token（OAuth 的快到期就先換新）：給不經 REST 的連線用（`/ws/proxy/`）。
