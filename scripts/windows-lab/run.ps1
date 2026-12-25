@@ -422,6 +422,26 @@ function TelepyRun([string[]]$ArgList, [int]$Secs = 90, [string]$In = '', [switc
     if ($timedOut) { $text += "`n(timed out after ${Secs}s)" }
     [pscustomobject]@{ Code = $(if ($timedOut) { -999 } else { $p.ExitCode }); Out = $text }
 }
+# 真的主控台（ConPTY，不經 SSH）：console.py 看到問題就打答案。/ A real console (ConPTY, no SSH): console.py types the
+# answers when the questions show.
+function RunAtConsole([string[]]$Command, [string[]]$Answers, [string]$Log) {
+    $said = (& python "$Repo\scripts\windows-lab\console.py" $Log @Answers '--' @Command 2>&1 | Out-String)
+    $m = [regex]::Match($said, 'exit=(-?\d+) asked=(\d+)')
+    Must $m.Success "console.py: $said"
+    [pscustomobject]@{ Code = [int]$m.Groups[1].Value; Asked = [int]$m.Groups[2].Value; Text = [IO.File]::ReadAllText($Log) }
+}
+# telepy 在真的主控台裡，選單與問題照答：打的字後面會自己加 Enter（`<看到的字>::<打的字>`）。GitHub 的執行環境設了 CI，
+# telepy 在 CI 裡不出選單也不問，所以這裡把它拿掉；一次最多 $Secs 秒。
+# telepy at a real console, its menus and questions answered: Enter follows what is typed (`<text seen>::<typed>`). The
+# runner sets CI, where telepy shows no menu and asks nothing, so it is taken out here; $Secs at most for one run.
+function TelepyAtConsole([string[]]$ArgList, [string[]]$Answers, [string]$Log, [int]$Secs = 240) {
+    $ci = $env:CI
+    try {
+        Remove-Item Env:CI -ErrorAction SilentlyContinue
+        $env:CONSOLE_LIMIT = "$Secs"
+        RunAtConsole (@($Telepy) + $ArgList) $Answers $Log
+    } finally { $env:CI = $ci; Remove-Item Env:CONSOLE_LIMIT -ErrorAction SilentlyContinue }
+}
 # 背景跑一個會一直開著的 telepy 指令（forward / proxy）。/ A telepy command that keeps running, in the background.
 function CliBg([string[]]$ArgList, [string]$Log) {
     Start-Process $Telepy -ArgumentList (((@($ArgList) | ForEach-Object { QuoteArg $_ }) -join ' ')) -NoNewWindow -PassThru -RedirectStandardOutput $Log -RedirectStandardError "$Log.err"
@@ -1325,6 +1345,27 @@ Step 'Rejoin (Windows): Telepy runs it on the administrator''s PC through the tu
     WaitFor 'the tunnel online' 60 { $x = Api Get "/api/reverse/server/keys/$id"; if ($x.way_in.live) { $x } } | Out-Null
     "launcher $before -> $after`n" + (($r.Out -split "`n" | Select-Object -Last 6) -join "`n")
 }
+# 同一件事，通道與做法都從選單選（`telepy rejoin`，什麼都沒寫）：重啟通道之前要明確答 y，Enter 是「不」。
+# The same with the tunnel and the way picked from the menus (`telepy rejoin` and nothing else): a plain y is wanted
+# before the tunnel restarts, and Enter is a no.
+Step 'Rejoin (Windows): the tunnel and --now picked from the menus at a console; Enter at the question changes nothing, a y has Telepy run it' {
+    Must ([bool]$script:JoinAdminId) 'no tunnel from the administrator''s join'
+    $id = $script:JoinAdminId
+    $install = (Api Get "/api/reverse/server/$id/device-install").install_id
+    $before = LauncherPid $install
+    $pick = @('Choose a tunnel to set up again on its device::win-join-admin', 'How to set win-join-admin up again::--now')
+    $no = TelepyAtConsole @('rejoin') ($pick + 'Continue? [y/N]::') "$Logs\rejoin-menu-no.log" 120
+    Must ($no.Code -eq 1 -and $no.Asked -eq 3 -and (Has $no.Text 'telepy rejoin win-join-admin --now') -and (Has $no.Text 'Nothing was changed.')) "Enter at the question: exit $($no.Code), asked $($no.Asked):`n$($no.Text)"
+    Must ((LauncherPid $install) -eq $before) 'Enter at the question restarted the tunnel'
+    $r = TelepyAtConsole @('rejoin') ($pick + 'Continue? [y/N]::y') "$Logs\rejoin-menu-now.log" 480
+    Must ($r.Code -eq 0 -and $r.Asked -eq 3 -and (Has $r.Text 'telepy rejoin win-join-admin --now') -and (Has $r.Text "'win-join-admin' rejoined")) "exit $($r.Code), asked $($r.Asked):`n$($r.Text)"
+    Must ("$($r.Text)" -notmatch 'tpj_') 'the token is in the output'
+    $after = LauncherPid $install
+    Must ($after -and $after -ne $before) "the launcher is still $before"
+    WaitFor 'the run''s task and folder to go' 60 { if (-not (RejoinLeftovers)) { 'gone' } } | Out-Null
+    WaitFor 'the tunnel online' 60 { $x = Api Get "/api/reverse/server/keys/$id"; if ($x.way_in.live) { $x } } | Out-Null
+    "Enter: nothing changed (launcher $before); y: launcher $before -> $after"
+}
 Step 'Join (Windows): telepy join leaves this PC''s tunnel alone, telepy rejoin --here sets it up again' {
     $id = $script:JoinAdminId
     $install = (Api Get "/api/reverse/server/$id/device-install").install_id
@@ -1342,6 +1383,22 @@ Step 'Join (Windows): telepy join leaves this PC''s tunnel alone, telepy rejoin 
     Must (-not (RejoinLeftovers)) "left behind: $(RejoinLeftovers)"
     "launcher $before -> $after"
 }
+# `--here` 也從選單選：這台電腦就是裝置，答了 y 才動手。/ `--here` picked from the menus as well: this computer is the
+# device, and it goes ahead only after a y.
+Step 'Rejoin (Windows): the tunnel and --here picked from the menus at a console, after a y' {
+    $id = $script:JoinAdminId
+    $install = (Api Get "/api/reverse/server/$id/device-install").install_id
+    $before = LauncherPid $install
+    $r = TelepyAtConsole @('rejoin') @('Choose a tunnel to set up again on its device::win-join-admin', 'How to set win-join-admin up again::--here', 'Continue? [y/N]::y') "$Logs\rejoin-menu-here.log" 300
+    Must ($r.Code -eq 0 -and $r.Asked -eq 3 -and (Has $r.Text 'telepy rejoin win-join-admin --here') -and (Has $r.Text "'win-join-admin' rejoined")) "exit $($r.Code), asked $($r.Asked):`n$($r.Text)"
+    Must ("$($r.Text)" -notmatch 'tpj_') 'the token is in the output'
+    $after = LauncherPid $install
+    Must ($after -ne $before) "the launcher is still $before"
+    Must (-not (RejoinLeftovers)) "left behind: $(RejoinLeftovers)"
+    WaitFor 'the tunnel online' 60 { $x = Api Get "/api/reverse/server/keys/$id"; if ($x.way_in.live) { $x } } | Out-Null
+    "launcher $before -> $after"
+}
+
 
 # 這台電腦既是裝置、又裝了 CLI：移除 CLI（連 ssh 主機一起，--purge）之後通道重新連得上。2.48.0 以前會刪掉它用來確認伺服器的
 # telepy_known_hosts，下次重連就離線：模擬那個樣子，再看重新加入救不救得回來。
@@ -1452,14 +1509,6 @@ function HasBom([string]$Path) { $b = [IO.File]::ReadAllBytes($Path); ($b.Length
 # Telepy 記下「已在裝置上移除」的時間（連線中是 null）。/ When Telepy noted "removed on its device" (null while connected).
 function TunnelName($Id) { $t = Api Get "/api/reverse/server/keys/$Id"; if ($t.host_friendly_name) { "$($t.host_friendly_name)" } else { "$($t.name)" } }
 function LeftAt($Id) { (Api Get "/api/reverse/server/$Id/delete-check").left_at }
-# 真的主控台（ConPTY，不經 SSH）：console.py 看到問題就打答案。/ A real console (ConPTY, no SSH): console.py types the
-# answers when the questions show.
-function RunAtConsole([string[]]$Command, [string[]]$Answers, [string]$Log) {
-    $said = (& python "$Repo\scripts\windows-lab\console.py" $Log @Answers '--' @Command 2>&1 | Out-String)
-    $m = [regex]::Match($said, 'exit=(-?\d+) asked=(\d+)')
-    Must $m.Success "console.py: $said"
-    [pscustomobject]@{ Code = [int]$m.Groups[1].Value; Asked = [int]$m.Groups[2].Value; Text = [IO.File]::ReadAllText($Log) }
-}
 
 Step 'Uninstall (Windows): run from an SSH login it only removes the tunnel and says so (a plain account)' {
     Must ([bool]$script:JoinDevId) 'no tunnel from tpdev''s join'
@@ -1572,6 +1621,11 @@ Step 'Uninstall (Windows): joining again with the kept key is the same tunnel; t
         Must ($no.Code -ne 0 -and $no.Out -match 'tunnels:delete') "telepy rm without the permission: exit $($no.Code):`n$($no.Out)"
         Must ([bool](Api Get "/api/reverse/server/keys/$id").id) 'the tunnel went without the permission'
         $env:TELEPY_TOKEN = $tok.secret
+        # 從選單選：選了不算確認，名稱打錯就什麼都沒刪。/ Picked from the menu: a pick is no confirmation, and a wrong
+        # name deletes nothing.
+        $menu = TelepyAtConsole @('rm') @("Choose a tunnel to delete::$name", "Type the tunnel's name ($name)::not-$name") "$Logs\telepy-rm-menu.log" 120
+        Must ($menu.Code -eq 1 -and $menu.Asked -eq 2 -and (Has $menu.Text "telepy rm $name") -and (Has $menu.Text 'nothing was deleted')) "telepy rm from the menu: exit $($menu.Code), asked $($menu.Asked):`n$($menu.Text)"
+        Must ([bool](Api Get "/api/reverse/server/keys/$id").id) 'the tunnel went after a wrong name'
         $rm = TelepyRun @('rm', $name, '--yes') 180
     } finally { $env:TELEPY_TOKEN = $mine }
     $rm.Out | Set-Content "$Logs\telepy-rm.log"

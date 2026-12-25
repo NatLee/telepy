@@ -1,12 +1,15 @@
 """一個程式在真的 Windows 主控台（ConPTY，不經 SSH）裡跑，問到什麼就照給的答案打字：坐在電腦前的人。
 用法：python console.py <log> '<看到這段文字>::<打這個再按 Enter>'… -- <程式> <參數…>（要 pywinpty）。
 答案照順序各用一次；比對時不看空白（主控台會把長行折開）。印出 `exit=<結束碼> asked=<回答了幾題>`，畫面文字寫進 <log>。
+最多等 240 秒（環境變數 CONSOLE_LIMIT 可以改）。
 
 A program run in a real Windows console (ConPTY, no SSH), with the given answers typed when it asks: a person at the PC.
 Usage: python console.py <log> '<text seen>::<typed, then Enter>'… -- <program> <arguments…> (needs pywinpty).
 Each answer is used once, in order; spaces are ignored when comparing (a console wraps long lines). Prints
-`exit=<exit code> asked=<questions answered>` and writes what the screen showed to <log>."""
+`exit=<exit code> asked=<questions answered>` and writes what the screen showed to <log>. It waits 240 s at most
+(the environment variable CONSOLE_LIMIT changes that)."""
 
+import os
 import re
 import sys
 import threading
@@ -14,7 +17,7 @@ import time
 
 from winpty import PtyProcess
 
-LIMIT = 240  # 秒 / seconds
+LIMIT = int(os.environ.get("CONSOLE_LIMIT") or 240)  # 秒 / seconds
 
 
 def clean(text):
