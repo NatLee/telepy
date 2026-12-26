@@ -23,7 +23,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::process::Command;
 
-use common::lab::{free_port, Lab};
+use common::lab::{free_port, Lab, MachineOpts};
 use common::wait::{self, LIMIT};
 use common::{Resp, TestApp};
 use telepy_server::db;
@@ -915,6 +915,33 @@ async fn interactive_shells_read_the_screen_and_are_recorded() {
     assert!(rows.iter().any(|e| e["tool"] == "shell_resize" && e["detail"].as_str().unwrap().ends_with("90x25")));
     let closes: Vec<&str> = rows.iter().filter(|e| e["tool"] == "shell_close").map(|e| e["detail"].as_str().unwrap()).collect();
     assert!(closes.iter().any(|d| d.contains("closed_by_agent")) && closes.iter().any(|d| d.contains("session_closed")), "{closes:?}");
+}
+
+/// agent 一次送好幾行，或回顯斷斷續續：還沒畫出來的那一行也照規則比對；回顯一到齊就決定，不等滿最長的時間。
+/// An agent sends several lines at once, or the echo stutters: a line that is not drawn yet is matched all the same, and
+/// one whose echo is in is decided right then, not at the end of the longest wait.
+#[tokio::test]
+async fn an_agents_line_is_matched_before_its_echo_is_in() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let opts = MachineOpts { echo_shell: true, echo_hiccup: Some(Duration::from_millis(250)), ..Default::default() };
+    let m = lab.machine_with("box", &[("ubuntu", &[&lab.service])], opts).await;
+    let dev = lab.device(&alice, "box", &m).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    let rules = format!("/api/reverse/server/{}/command-rules", dev.tunnel_id);
+    assert_eq!(lab.app.post(&rules, Some(&alice.token), json!({"action": "block", "pattern": "reboot"})).await.status, StatusCode::CREATED);
+    let (token, _) = oauth_token(&lab.app, &alice.token, "", json!(null)).await;
+    let (_, v) = call(&lab.app, &token, "ssh_session_open", json!({"tunnel_id": dev.tunnel_id, "username": "ubuntu"})).await;
+    let (_, v) = call(&lab.app, &token, "shell_open", json!({"session_id": v["session_id"]})).await;
+    let shell = v["shell_id"].as_str().unwrap().to_string();
+    read_until(&lab.app, &token, &shell, "$").await;
+
+    // `later` 要跑 0.8 秒，第二行送到時畫面上什麼都沒有。/ `later` runs for 0.8 s: nothing of the second line is on the screen when it is sent.
+    for (input, ran) in [("sudo reboot", &[][..]), ("later\rsudo reboot", &["later"][..])] {
+        let (err, v) = call(&lab.app, &token, "shell_send", json!({"shell_id": shell, "input": input, "press_enter": true})).await;
+        assert!(err && v.as_str().unwrap().contains("`reboot`"), "{input:?}: {v}");
+        assert_eq!(m.commands(), ran, "{input:?}");
+    }
 }
 
 /// 指令規則也管 shell：擋下的那一行改送 Ctrl+C，要核准的等 owner 按。/ Command rules gate the shell's Enter too.

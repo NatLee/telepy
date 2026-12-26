@@ -17,6 +17,35 @@ async fn echo_device(lab: &Lab, owner: &LabUser) -> (Machine, Device) {
     (m, dev)
 }
 
+/// 回顯分兩半到，中間隔得比「安靜一下」久，或整行都還沒畫出來（上一個指令還在跑就先打了）：伺服器知道打了什麼，
+/// 被擋的指令不會因為畫面上只有前半行、或什麼都沒有就放行。
+/// The echo comes in two halves, further apart than the quiet moment, or none of it is there yet (typed while the command
+/// before still runs): the server knows what was typed, so a blocked command does not get through on half a line or on none.
+#[tokio::test]
+async fn a_blocked_command_stays_blocked_before_its_echo_is_in() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let opts = MachineOpts { echo_shell: true, echo_hiccup: Some(std::time::Duration::from_millis(400)), ..Default::default() };
+    let m = lab.machine_with("box", &[("ubuntu", &[&lab.service])], opts).await;
+    let dev = lab.device(&alice, "box", &m).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    add_rule(&lab, &lab.admin_token, None, json!({"scope": "site", "action": "block", "pattern": "reboot"})).await;
+
+    let mut t = lab.terminal(&alice, &dev, "ubuntu").await.expect("terminal");
+    t.expect("$ ").await;
+    t.input("sudo reboot\r").await;
+    assert_eq!(t.expect_notice("blocked").await["command"], "sudo reboot");
+    t.input("echo hi\r").await;
+    t.expect("ran:echo hi").await;
+    t.notices.clear();
+    t.input("later\rsudo reboot\r").await;
+    assert_eq!(t.expect_notice("blocked").await["command"], "sudo reboot");
+    t.expect("ran:later").await;
+    t.input("echo bye\r").await;
+    t.expect("ran:echo bye").await;
+    assert_eq!(m.commands(), ["echo hi", "later", "echo bye"]);
+}
+
 async fn add_rule(lab: &Lab, token: &str, tunnel: Option<i64>, body: Value) -> Value {
     let path = match tunnel {
         Some(id) => format!("/api/reverse/server/{id}/command-rules"),
