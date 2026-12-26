@@ -52,6 +52,8 @@ pub struct AuthorizedKeysFile {
     account: String,
     dir: String,
     path: String,
+    /// 找到它時用的路徑：經過符號連結的，還沒換成實際位置（見 [`AuthorizedKeysFile::is_at`]）。/ The path it was found by, through any symlink and not yet its real place (see [`AuthorizedKeysFile::is_at`]).
+    found_by: String,
     /// None = 檔案不存在。
     mode: Option<u32>,
     /// Windows 管理員檔：就地改寫，不用暫存檔 + rename。/ The Windows admin file: rewritten in place.
@@ -67,6 +69,12 @@ pub struct AuthorizedKeysFile {
 
 fn is_status(e: &SftpError, code: StatusCode) -> bool {
     matches!(e, SftpError::Status(s) if s.status_code == code)
+}
+
+/// 這個路徑實際在哪裡（跟著符號連結走）；問不到就是 None。/ Where this path really is (symlinks followed); None when the
+/// device doesn't say.
+async fn real_path(sftp: &RawSftpSession, path: &str) -> Option<String> {
+    sftp.realpath(path).await.ok()?.files.into_iter().next().map(|f| f.filename)
 }
 
 fn ssh_string(out: &mut Vec<u8>, s: &str) {
@@ -212,7 +220,7 @@ impl AuthorizedKeysFile {
             Err(e) if is_status(&e, StatusCode::NoSuchFile) => {
                 let path = format!("{ssh_dir}/{file_name}");
                 let backend = Backend::Sftp { sftp, _lease: lease, posix_rename };
-                return Ok(Self { backend, state: state.clone(), dev, account: username.to_string(), dir: ssh_dir, path, mode: None, in_place, quiet: false, tidy: Default::default() });
+                return Ok(Self { backend, state: state.clone(), dev, account: username.to_string(), dir: ssh_dir, found_by: path.clone(), path, mode: None, in_place, quiet: false, tidy: Default::default() });
             }
             Err(e) => return Err(e).with_context(|| format!("stat {ssh_dir}")),
         }
@@ -223,15 +231,17 @@ impl AuthorizedKeysFile {
                 if a.attrs.size.unwrap_or(0) > MAX_SIZE {
                     bail!("{link} is larger than {MAX_SIZE} bytes");
                 }
-                let real = sftp.realpath(link.as_str()).await.ok().and_then(|n| n.files.first().map(|f| f.filename.clone())).unwrap_or(link.clone());
-                (real, Some(a.attrs.permissions.unwrap_or(0o600) & 0o7777))
+                (real_path(&sftp, &link).await.unwrap_or_else(|| link.clone()), Some(a.attrs.permissions.unwrap_or(0o600) & 0o7777))
             }
-            Err(e) if is_status(&e, StatusCode::NoSuchFile) => (link, None),
+            // 還沒有這個檔：目錄的實際位置加上檔名，就是它建好之後會開到的路徑。紀錄認的是路徑，家目錄在連結後面時兩次要一樣。
+            // Not there yet: its directory's real place and its name, the path it is opened at once it exists. Records go
+            // by the path, so with a home behind a link both times have to give the same one.
+            Err(e) if is_status(&e, StatusCode::NoSuchFile) => (real_path(&sftp, &ssh_dir).await.map_or_else(|| link.clone(), |dir| format!("{}/{file_name}", dir.trim_end_matches('/'))), None),
             Err(e) => return Err(e).with_context(|| format!("stat {link}")),
         };
         let dir = path.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or(ssh_dir);
         let backend = Backend::Sftp { sftp, _lease: lease, posix_rename };
-        Ok(Self { backend, state: state.clone(), dev, account: username.to_string(), dir, path, mode, in_place, quiet: false, tidy: Default::default() })
+        Ok(Self { backend, state: state.clone(), dev, account: username.to_string(), dir, path, found_by: link, mode, in_place, quiet: false, tidy: Default::default() })
     }
 
     /// 沒有 SFTP：`locate` 決定的檔案（決定不了 = [`LOCATE_SCRIPT`] 的預設）。/ No SFTP: the file `locate` chose
@@ -241,7 +251,7 @@ impl AuthorizedKeysFile {
         let out = Self::exec_in(state, dev, username, &format!("sh -c {}", crate::tunnel_service::sh_quote(&script))).await.context("locate authorized_keys over exec (no sftp subsystem)")?;
         let (path, exists) = parse_locate(&out).context("locate authorized_keys over exec: unexpected answer")?;
         let dir = path.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_else(|| "/".into());
-        Ok(Self { backend: Backend::Exec, state: state.clone(), dev, account: username.to_string(), dir, path, mode: exists.then_some(0o600), in_place: false, quiet: false, tidy: Default::default() })
+        Ok(Self { backend: Backend::Exec, state: state.clone(), dev, account: username.to_string(), dir, found_by: path.clone(), path, mode: exists.then_some(0o600), in_place: false, quiet: false, tidy: Default::default() })
     }
 
     /// 開一個 exec channel 跑指令；非 0 結束就報錯（帶 stderr）。/ Run one command on a fresh exec channel.
@@ -265,6 +275,20 @@ impl AuthorizedKeysFile {
     /// 實際讀 / 寫的檔案路徑。/ The path actually read and written.
     pub fn path(&self) -> &str {
         &self.path
+    }
+
+    /// 說得出這個檔的每個路徑：實際的位置，和找到它時用的。/ Every path that means this file: where it really is, and the one it was found by.
+    pub fn paths(&self) -> [&str; 2] {
+        [&self.path, &self.found_by]
+    }
+
+    /// 記下的路徑說的是不是這個檔。兩種路徑都算：建檔那一刻問不到實際位置時，記下的是經過連結的那個（以前的版本建檔時都是）；
+    /// 只認實際位置的話，那些金鑰就被當成別的檔的，再也沒有人拿掉。
+    /// Whether a recorded path means this file. Both kinds do: where the real place couldn't be asked for as the file was
+    /// created, the path through the link was recorded (earlier versions always did on creating one). Going by the real
+    /// place alone those keys would count as another file's, and nobody would ever take them off.
+    pub fn is_at(&self, recorded: &str) -> bool {
+        self.paths().iter().any(|path| super::platform::same_file(recorded, path))
     }
 
     pub fn exists(&self) -> bool {

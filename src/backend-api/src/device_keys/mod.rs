@@ -902,10 +902,10 @@ struct UnitKeys<'a> {
     held: &'a DeviceLock,
 }
 
-/// 一個成員記在 `path`（或沒記檔案）的紀錄：只有這些算這個檔的。/ A member's records of `path` (or with no file): only
-/// these count for this file.
-fn records_here<'a>(m: &Member<'a>, path: &str) -> Vec<&'a Installed> {
-    m.installed.iter().copied().filter(|i| i.file.as_deref().is_none_or(|f| f == path)).collect()
+/// 一個成員記在這個檔（或沒記檔案）的紀錄：只有這些算它的。/ A member's records of this file (or with no file): only these
+/// count for it.
+fn records_here<'a>(m: &Member<'a>, file: &remote::AuthorizedKeysFile) -> Vec<&'a Installed> {
+    m.installed.iter().copied().filter(|i| i.file.as_deref().is_none_or(|f| file.is_at(f))).collect()
 }
 
 /// 一個檔案單位裡的一個帳號。/ One account of a file unit.
@@ -977,7 +977,7 @@ async fn sync_unit(state: &AppState, tunnel: &Tunnel, platform: &platform::Platf
     // demotion, a moved home) stays at its own path (stranded) instead of counting for this file — otherwise a
     // revocation would take a hand-added copy out of this file and leave the other path's copy unmanaged. The key is
     // still written to this file and recorded anew.
-    let moved: Vec<&Installed> = members.iter().flat_map(|m| m.installed.iter().copied()).filter(|i| i.file.as_deref().is_some_and(|f| f != path)).collect();
+    let moved: Vec<&Installed> = members.iter().flat_map(|m| m.installed.iter().copied()).filter(|i| i.file.as_deref().is_some_and(|f| !file.is_at(f))).collect();
     if !moved.is_empty() {
         db::device_keys::strand(&state.db, tunnel.id, &moved).await?;
         tracing::info!(tunnel_id = tunnel.id, file = %path, records = moved.len(), "device keys: records of another file stay at their own path");
@@ -988,11 +988,11 @@ async fn sync_unit(state: &AppState, tunnel: &Tunnel, platform: &platform::Platf
         for d in m.want.values() {
             wanted.entry(d.bare.as_str()).or_insert_with(|| WantedKey { bare: d.bare.clone(), comment: d.comment.clone() });
         }
-        managed.extend(records_here(m, &path).iter().map(|i| i.key_bare.clone()));
+        managed.extend(records_here(m, &file).iter().map(|i| i.key_bare.clone()));
     }
     // 留在這個檔裡、名下帳號已經不讀它的金鑰：也是 Telepy 管的，沒人要就拿掉。/ Keys stranded in this very file by an
     // account that no longer reads it: Telepy's to manage too, removed unless someone wants them.
-    let stranded_rows: Vec<&db::device_keys::Stranded> = keys.stranded.iter().filter(|s| platform::same_file(&s.file, &path)).collect();
+    let stranded_rows: Vec<&db::device_keys::Stranded> = keys.stranded.iter().filter(|s| file.is_at(&s.file)).collect();
     let stranded_here: Vec<String> = stranded_rows.iter().map(|s| s.key_bare.clone()).collect();
     managed.extend(stranded_here.iter().cloned());
     let mut wanted: Vec<WantedKey> = wanted.into_values().collect();
@@ -1008,7 +1008,7 @@ async fn sync_unit(state: &AppState, tunnel: &Tunnel, platform: &platform::Platf
     let mut fresh: Vec<(&str, &DesiredKey)> = Vec::new();
     for m in members {
         for d in m.want.values() {
-            if !records_here(m, &path).iter().any(|i| i.key_bare == d.bare) {
+            if !records_here(m, &file).iter().any(|i| i.key_bare == d.bare) {
                 fresh.push((m.account, d));
             }
             records.push(db::device_keys::NewInstalled { username: m.account, key_bare: &d.bare, fingerprint: &d.fingerprint, user_key_id: d.user_key_id, user_id: d.user_id });
@@ -1051,7 +1051,7 @@ async fn sync_unit(state: &AppState, tunnel: &Tunnel, platform: &platform::Platf
         if keys.logins.contains(m.account) {
             db::tunnel_keys::mark_installed(&state.db, tunnel.id, m.account).await?;
         }
-        for i in records_here(m, &path) {
+        for i in records_here(m, &file) {
             if !m.want.contains_key(&i.key_bare) {
                 db::device_keys::installed_delete(&state.db, tunnel.id, m.account, &i.key_bare).await?;
             }
@@ -1086,14 +1086,17 @@ async fn sync_unit(state: &AppState, tunnel: &Tunnel, platform: &platform::Platf
             continue;
         }
         match own_file_tidy(state, Device::of(tunnel), platform, m.account, service, true, &mine).await {
-            Some((path, _)) => {
-                let settled: Vec<String> = mine.iter().filter(|(f, _)| *f == path).map(|(_, k)| k.clone()).collect();
-                if !settled.is_empty() {
-                    db::device_keys::stranded_settled(&state.db, tunnel.id, &path, &settled).await?;
+            Some((file, _)) => {
+                // 照每筆自己記的路徑結清：同一個檔可能記成兩種（[`remote::AuthorizedKeysFile::is_at`]）。/ Settled under the path each one recorded: the same file may stand under two ([`remote::AuthorizedKeysFile::is_at`]).
+                for path in file.paths() {
+                    let settled: Vec<String> = mine.iter().filter(|(f, _)| f == path).map(|(_, k)| k.clone()).collect();
+                    if !settled.is_empty() {
+                        db::device_keys::stranded_settled(&state.db, tunnel.id, path, &settled).await?;
+                    }
                 }
                 // 路徑對不上（家目錄搬了）而沒交代完的，也等一下再試。/ Left unsettled because the path no longer matches
                 // (a moved home): wait before trying again too.
-                if mine.iter().any(|(f, _)| *f != path) {
+                if mine.iter().any(|(f, _)| !file.is_at(f)) {
                     own_failed.push(m.account.to_string());
                 }
             }
@@ -1116,25 +1119,24 @@ async fn sync_unit(state: &AppState, tunnel: &Tunnel, platform: &platform::Platf
 
 /// Windows 管理員帳號自己的 `~/.ssh/authorized_keys`：放（`add`）或拿掉這條隧道的服務金鑰，並拿掉 `remove`（Telepy 記著寫在
 /// 這個檔、帳號升成管理員之後 sshd 就不讀的金鑰）。帳號還是管理員時 sshd 不讀這個檔，但降級之後 Telepy 只能靠它登入（共用檔
-/// 裡那行跟著降級清掉），留在裡面的舊金鑰也會跟著重新生效。成功時回這個檔的路徑；失敗只記一筆、回 None。
+/// 裡那行跟著降級清掉），留在裡面的舊金鑰也會跟著重新生效。成功時回這個檔和實際移掉的金鑰；失敗只記一筆、回 None。
 /// A Windows administrator's own `~/.ssh/authorized_keys`: the tunnel's service key goes in (`add`) or out, and the keys
 /// in `remove` go out (keys Telepy recorded in this file that sshd stopped reading when the account became an
 /// administrator). sshd ignores the file while the account is an administrator, but after a demotion it is the only
 /// place Telepy's login can be found (the shared file's line leaves with the demotion), and old keys left in it would
-/// count again. Returns the file's path when it worked; a failure is only logged (None).
-async fn own_file_tidy(state: &AppState, dev: Device, platform: &platform::Platform, account: &str, own: Option<&WantedKey>, add: bool, remove: &[(String, String)]) -> Option<(String, Vec<String>)> {
+/// count again. Returns the file and the keys actually removed when it worked; a failure is only logged (None).
+async fn own_file_tidy(state: &AppState, dev: Device, platform: &platform::Platform, account: &str, own: Option<&WantedKey>, add: bool, remove: &[(String, String)]) -> Option<(remote::AuthorizedKeysFile, Vec<String>)> {
     let mut mine = platform.clone();
     mine.admins.remove(&platform::short_name(account));
     let work = async {
         let file = remote::AuthorizedKeysFile::open_on(state, account, dev, true, true, &mine).await?.quiet();
-        let path = file.path().to_string();
         if !add && !file.exists() {
-            return anyhow::Ok((path, Vec::new()));
+            return anyhow::Ok((file, Vec::new()));
         }
         let content = file.read().await?;
-        // 只拿記在這個路徑的：路徑對不上（家目錄搬了）的不是這個檔的事。/ Only keys recorded at this very path: one whose
+        // 只拿記在這個檔的：路徑對不上（家目錄搬了）的不是這個檔的事。/ Only keys recorded in this very file: one whose
         // path no longer matches (a moved home) is not this file's business.
-        let mut managed: BTreeSet<String> = remove.iter().filter(|(f, _)| *f == path).map(|(_, k)| k.clone()).collect();
+        let mut managed: BTreeSet<String> = remove.iter().filter(|(f, _)| file.is_at(f)).map(|(_, k)| k.clone()).collect();
         let wanted: Vec<WantedKey> = match (add, own) {
             (true, Some(o)) => vec![o.clone()],
             (false, Some(o)) => {
@@ -1149,7 +1151,7 @@ async fn own_file_tidy(state: &AppState, dev: Device, platform: &platform::Platf
         if let Some(new) = plan.content.clone().or_else(|| file.needs_tidy().then(|| content.clone())) {
             file.write(&new).await?;
         }
-        anyhow::Ok((path, plan.removed))
+        anyhow::Ok((file, plan.removed))
     };
     match tokio::time::timeout(CLEANUP_STEP, work).await {
         Ok(Ok(done)) => Some(done),
@@ -1410,6 +1412,10 @@ pub async fn forget_tunnel(state: &AppState, tunnel: &Tunnel, opts: CleanupOptio
             let mut cleaned: BTreeSet<String> = BTreeSet::new();
             let mut own_step: BTreeMap<&String, Option<Vec<String>>> = BTreeMap::new();
             let mut gone: BTreeSet<(String, String)> = BTreeSet::new();
+            let mut cleaned_up = |file: &remote::AuthorizedKeysFile, removed: &[String]| {
+                cleaned.extend(file.paths().map(str::to_string));
+                gone.extend(removed.iter().filter(|b| own.as_deref() != Some(b.as_str()) && telepy_keys.contains(*b)).map(|b| (file.path().to_string(), b.clone())));
+            };
             let own_key = own.as_deref().map(|b| WantedKey { bare: b.to_string(), comment: String::new() });
             for account in unit.iter().filter(|a| platform.is_admin(a)) {
                 let entries = own_file.get(account).map(Vec::as_slice).unwrap_or_default();
@@ -1417,18 +1423,16 @@ pub async fn forget_tunnel(state: &AppState, tunnel: &Tunnel, opts: CleanupOptio
                     continue;
                 }
                 let result = own_file_tidy(state, dev, platform, account, own_key.as_ref(), false, entries).await;
-                if let Some((path, removed)) = &result {
-                    cleaned.insert(path.clone());
-                    gone.extend(removed.iter().filter(|b| own.as_deref() != Some(b.as_str()) && telepy_keys.contains(*b)).map(|b| (path.clone(), b.clone())));
+                if let Some((file, removed)) = &result {
+                    cleaned_up(file, removed);
                 }
                 own_step.insert(account, result.map(|(_, removed)| removed));
             }
             let outcome = clean_unit(state, dev, platform, unit, (work, own_file), (own.as_deref(), stranded, held)).await;
-            if let Ok((removed, path)) = &outcome {
-                cleaned.insert(path.clone());
-                gone.extend(removed.iter().filter(|b| own.as_deref() != Some(b.as_str()) && telepy_keys.contains(*b)).map(|b| (path.clone(), b.clone())));
+            if let Ok((file, removed)) = &outcome {
+                cleaned_up(file, removed);
             }
-            let outcome = outcome.map(|(removed, _)| removed);
+            let outcome = outcome.map(|(_, removed)| removed);
             let unit_failed = outcome.is_err();
             let is_own = |b: &String| own.as_deref() == Some(b.as_str());
             let rows = unit
@@ -1488,11 +1492,11 @@ type KeysByAccount = BTreeMap<String, BTreeSet<String>>;
 type KeyFiles = BTreeMap<String, Vec<(String, String)>>;
 
 /// 一個檔案單位：移掉每個成員沒記檔案的紀錄（`work`）、一般帳號記在這個檔的（`own_file`）、留在這個檔的（`stranded`）與這條
-/// 隧道自己的服務金鑰 `own`，一次寫回。用第一個開得了檔的成員登入。回傳實際移掉的金鑰與清的是哪個檔。
+/// 隧道自己的服務金鑰 `own`，一次寫回。用第一個開得了檔的成員登入。回傳清的是哪個檔與實際移掉的金鑰。
 /// One file unit, one rewrite: each member's records with no file (`work`), a plain account's records in this very
 /// file (`own_file`), those stranded in it (`stranded`) and the tunnel's own service key `own` leave. The login is the
-/// first member that can open the file. Returns the keys actually removed and the file cleaned.
-async fn clean_unit(state: &AppState, dev: Device, platform: &platform::Platform, unit: &[String], (work, own_file): (&KeysByAccount, &KeyFiles), (own, stranded, held): (Option<&str>, &[db::device_keys::Stranded], Option<&DeviceLock>)) -> anyhow::Result<(Vec<String>, String)> {
+/// first member that can open the file. Returns the file cleaned and the keys actually removed.
+async fn clean_unit(state: &AppState, dev: Device, platform: &platform::Platform, unit: &[String], (work, own_file): (&KeysByAccount, &KeyFiles), (own, stranded, held): (Option<&str>, &[db::device_keys::Stranded], Option<&DeviceLock>)) -> anyhow::Result<(remote::AuthorizedKeysFile, Vec<String>)> {
     let mut opened = None;
     let mut last_error = None;
     for account in unit {
@@ -1511,18 +1515,17 @@ async fn clean_unit(state: &AppState, dev: Device, platform: &platform::Platform
     if let Some(held) = held {
         held.still_holds(state, dev.tunnel_id).await?;
     }
-    let path = file.path().to_string();
     if !file.exists() {
-        return Ok((Vec::new(), path));
+        return Ok((file, Vec::new()));
     }
     // 管理員的單位開的是共用檔：成員自己檔裡的那些不在這裡（[`forget_tunnel`] 先清了）。一般帳號的單位開的就是它自己的檔：
     // 記在這個路徑的在這裡清。/ An administrators' unit opens the shared file: what sits in the members' own files is not
     // here (cleaned first by [`forget_tunnel`]). A plain account's unit opens its own file: what is recorded at this
     // very path is cleaned here.
     let mut remove: BTreeSet<String> = unit.iter().filter_map(|a| work.get(a)).flatten().cloned().collect();
-    remove.extend(unit.iter().filter(|a| !platform.is_admin(a)).filter_map(|a| own_file.get(a)).flatten().filter(|(f, _)| *f == path).map(|(_, k)| k.clone()));
+    remove.extend(unit.iter().filter(|a| !platform.is_admin(a)).filter_map(|a| own_file.get(a)).flatten().filter(|(f, _)| file.is_at(f)).map(|(_, k)| k.clone()));
     remove.extend(own.map(str::to_string));
-    remove.extend(stranded.iter().filter(|s| platform::same_file(&s.file, &path)).map(|s| s.key_bare.clone()));
+    remove.extend(stranded.iter().filter(|s| file.is_at(&s.file)).map(|s| s.key_bare.clone()));
     let rewrite = async {
         let plan = authorized_keys::plan(&file.read().await?, &[], &remove, &BTreeSet::new());
         if let Some(new) = &plan.content {
@@ -1531,7 +1534,7 @@ async fn clean_unit(state: &AppState, dev: Device, platform: &platform::Platform
         anyhow::Ok(plan.removed)
     };
     let removed = tokio::time::timeout(CLEANUP_STEP, rewrite).await.map_err(|_| anyhow::anyhow!("the key file did not answer within {} s", CLEANUP_STEP.as_secs()))??;
-    Ok((removed, path))
+    Ok((file, removed))
 }
 
 /// 背景同步：清單變動（kick）立刻跑；平時每 TICK 檢查一次（裝置剛上線也會在這時補上）。
