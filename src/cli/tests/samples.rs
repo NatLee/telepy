@@ -174,10 +174,14 @@ const SAMPLED: &[(&str, u8, &[&str])] = &[
     ("rejoin", 1, &["rejoin"]),
     ("shareAdd", 1, &["shareAdd"]),
     ("shareFor", 1, &["shareFor"]),
-    ("shareGroup", 1, &["shareGroup"]),
     ("shareLs", 1, &["shareLs1", "shareLs2"]),
     ("shareEdit", 1, &["shareEdit"]),
     ("shareRm", 1, &["shareRm"]),
+    ("shareGroupAdd", 1, &["shareGroupAdd", "shareGroupLs"]),
+    ("shareGroup", 1, &["shareGroup"]),
+    ("shareGroupEdit", 1, &["shareGroupEdit"]),
+    ("shareRequests", 1, &["shareRequests"]),
+    ("shareApprove", 1, &["shareApprove", "shareDecline"]),
     ("completions", 1, &["completions"]),
     ("uninstall", 1, &["uninstall"]),
     ("logout", 1, &["logout"]),
@@ -843,12 +847,11 @@ async fn sample_outputs() {
     }
     run(&mut out, "completions", h, &["completions"], &[("SHELL", "/bin/zsh")]).await;
     {
-        // 分享：另一台電腦，它的登入勾過 tunnels:share。bob 的金鑰先放上 office-pi，取消分享時才有東西要拿掉；ops 是管理員的群組。
+        // 分享：另一台電腦，它的登入勾過 tunnels:share。bob 的金鑰先放上 office-pi，取消分享時才有東西要拿掉。
         // Sharing, from another computer whose sign-in has tunnels:share ticked. bob's key goes on office-pi first, so that
-        // taking the share back has something to take off; ops is a group the admins keep.
-        let (bob, carol, dave) = (lab.user("bob").await, lab.user("carol").await, lab.user("dave").await);
-        let r = lab.app.post("/api/access/share-groups", Some(&lab.admin_token), json!({"name": "ops", "members": [carol.id, dave.id]})).await;
-        assert!(r.json["created_id"].is_i64(), "{}", r.text);
+        // taking the share back has something to take off.
+        let (bob, carol, erin) = (lab.user("bob").await, lab.user("carol").await, lab.user("erin").await);
+        lab.user("dave").await;
         let r = lab.app.post("/api/auth/tokens", Some(&alice.token), json!({"name": "desk", "scopes": ["tunnels:read", "tunnels:share"], "confirm": ["tunnels:share"], "expires_at": day(30 * 86_400)})).await;
         assert_eq!(r.status.as_u16(), 201, "{}", r.text);
         let desk = short_dir();
@@ -859,11 +862,31 @@ async fn sample_outputs() {
         let r = lab.app.post(&format!("/api/reverse/server/{}/device-keys", d1.tunnel_id), Some(&bob.token), json!({"user_key_ids": [mine]})).await;
         assert!(r.status.is_success(), "{}", r.text);
         run(&mut out, "shareEdit", d, &["share", "edit", "office-pi", "bob", "--permission", "edit"], &[]).await;
+        run(&mut out, "shareGroupAdd", d, &["share", "group", "add", "ops", "carol", "dave"], &[]).await;
+        run(&mut out, "shareGroupLs", d, &["share", "group", "ls"], &[]).await;
         run(&mut out, "shareGroup", d, &["share", "add", "office-pi", "group:ops", "--account", "pi"], &[]).await;
         run(&mut out, "shareFor", d, &["share", "add", "nas-box", "bob", "--account", "admin", "--for", "8h"], &[]).await;
         run(&mut out, "shareLs1", d, &["share", "ls"], &[]).await;
         run(&mut out, "shareLs2", d, &["share", "ls", "office-pi"], &[]).await;
         run(&mut out, "shareRm", d, &["share", "rm", "office-pi", "bob"], &[]).await;
+        run_asked(&mut out, "shareGroupEdit", d, &["share", "group", "edit", "ops", "--add", "erin", "--remove", "dave"], &[("Apply it? [y/N]", "y\r")]).await;
+        // 兩個申請：要一個帳號三天（說了為什麼）、要更高的權限一天。三天：結束的那天不會是今天，日期才每次都寫得一樣。編號跟範例的指令一樣。
+        // Two requests: an account for three days, with a reason, and a higher permission for a day. Three days, so that the end is never today and is written the same way every time. Their numbers are those in the example's commands.
+        let r = lab.app.post("/api/reverse/server/usernames", Some(&alice.token), json!({"reverse_server": d1.tunnel_id, "username": "root"})).await;
+        assert_eq!(r.status.as_u16(), 201, "{}", r.text);
+        let asks = format!("/api/reverse/server/{}/access-requests", d1.tunnel_id);
+        for (number, who, wants, minutes) in [
+            (12, &carol, json!({"account_ids": [r.json["id"]], "duration_secs": 3 * 86_400, "reason": "on call this weekend"}), 3 * 60 + 5),
+            (13, &erin, json!({"permission": "edit", "duration_secs": 86_400, "reason": ""}), 5),
+        ] {
+            let r = lab.app.post(&asks, Some(&who.token), wants).await;
+            let id = r.json["id"].as_i64().unwrap_or_else(|| panic!("{}", r.text));
+            let at = (chrono::Utc::now() - chrono::Duration::minutes(minutes)).naive_utc().format("%Y-%m-%d %H:%M:%S%.6f").to_string();
+            sqlx::query("UPDATE telepy_access_request SET id = ?, created_at = ? WHERE id = ?").bind(number).bind(at).bind(id).execute(&lab.app.state.db.write).await.unwrap();
+        }
+        run(&mut out, "shareRequests", d, &["share", "requests"], &[]).await;
+        run_asked(&mut out, "shareApprove", d, &["share", "approve", "12"], &[("Approve it? [y/N]", "y\r")]).await;
+        run(&mut out, "shareDecline", d, &["share", "decline", "13"], &[]).await;
     }
     // 兩步驟登入都設好的帳號：驗證器 App 走真的 API（七天前開的），兩把通行金鑰（一把三小時前用過），用掉兩組備用碼。
     // An account with two-step sign-in set up: the authenticator app through the real API (turned on seven days ago),
@@ -967,6 +990,28 @@ async fn run_tty(out: &mut BTreeMap<String, Value>, id: &str, home: &Path, cwd: 
         .stdin(std::process::Stdio::null());
     let o = tokio::time::timeout(Duration::from_secs(60), c.output()).await.expect("telepy finishes").expect("run script");
     out.insert(id.to_string(), json!({"args": args, "code": o.status.code(), "output": String::from_utf8_lossy(&o.stdout)}));
+}
+
+/// 會問一次的那種：在終端機上照 `steps`（等到的字、按的鍵）回答；問題和回答都留在輸出裡。
+/// For what asks a question: answered on a terminal by `steps` (the text waited for, the keys); the question and the answer stay in the output.
+async fn run_asked(out: &mut BTreeMap<String, Value>, id: &str, home: &Path, args: &[&str], steps: &'static [(&'static str, &'static str)]) {
+    let mut c = std::process::Command::new(telepy_bin());
+    c.args(["--color", "always"]).args(args);
+    c.envs(command(home, &[], &[]).as_std().get_envs().filter_map(|(k, v)| Some((k, v?)))).env("TERM", "xterm-256color");
+    for k in ["NO_COLOR", "TELEPY_URL", "TELEPY_TOKEN", "COLUMNS", "CI"] {
+        c.env_remove(k);
+    }
+    let cols = columns().parse().unwrap();
+    let asked = tokio::task::spawn_blocking(move || {
+        let mut t = rig::Terminal::open(rig::around(&c), rig::window(cols, 40));
+        for (seen, keys) in steps {
+            t.wait_for(seen);
+            t.press(keys);
+        }
+        t.end()
+    });
+    let (code, text) = asked.await.expect("telepy to its end");
+    out.insert(id.to_string(), json!({"args": args, "code": code, "output": text}));
 }
 
 /// 在提示打字的那種（`telepy sftp`）：每一行都等提示回來才打，最後打 `exit`；輸出是留在終端機上的。

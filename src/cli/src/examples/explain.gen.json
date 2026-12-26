@@ -3768,47 +3768,6 @@
         }
       ]
     ],
-    "shareGroup": [
-      [
-        {
-          "text": "telepy share add",
-          "space": false,
-          "label": {
-            "en": "share a tunnel",
-            "zh-TW": "分享一條通道",
-            "ja": "トンネルを共有"
-          },
-          "command": true
-        },
-        {
-          "text": "<tunnel>",
-          "space": true,
-          "label": {
-            "en": "the device (its tunnel)",
-            "zh-TW": "裝置（通道名稱）",
-            "ja": "デバイス（トンネル名）"
-          }
-        },
-        {
-          "text": "group:ops",
-          "space": true,
-          "label": {
-            "en": "a group: everyone in it",
-            "zh-TW": "一個群組：裡面的每個人",
-            "ja": "グループの全員"
-          }
-        },
-        {
-          "text": "--account <account>",
-          "space": true,
-          "label": {
-            "en": "an account they can sign in to",
-            "zh-TW": "能登入的帳號",
-            "ja": "ログインできるアカウント"
-          }
-        }
-      ]
-    ],
     "shareLs": [
       [
         {
@@ -3943,6 +3902,244 @@
             "en": "the person (their Telepy username)",
             "zh-TW": "對方（Telepy 使用者名稱）",
             "ja": "相手（Telepy のユーザー名）"
+          }
+        }
+      ]
+    ],
+    "shareGroupAdd": [
+      [
+        {
+          "text": "telepy share group add",
+          "space": false,
+          "label": {
+            "en": "make a group",
+            "zh-TW": "建立群組",
+            "ja": "グループを作る"
+          },
+          "command": true
+        },
+        {
+          "text": "ops",
+          "space": true,
+          "label": {
+            "en": "the group's name",
+            "zh-TW": "群組名稱",
+            "ja": "グループの名前"
+          }
+        },
+        {
+          "text": "carol",
+          "space": true,
+          "label": {
+            "en": "the person (their Telepy username)",
+            "zh-TW": "對方（Telepy 使用者名稱）",
+            "ja": "相手（Telepy のユーザー名）"
+          }
+        },
+        {
+          "text": "dave",
+          "space": true,
+          "label": {
+            "en": "the person (their Telepy username)",
+            "zh-TW": "對方（Telepy 使用者名稱）",
+            "ja": "相手（Telepy のユーザー名）"
+          }
+        }
+      ],
+      [
+        {
+          "text": "telepy share group ls",
+          "space": false,
+          "label": {
+            "en": "your groups",
+            "zh-TW": "你的群組",
+            "ja": "あなたのグループ"
+          },
+          "command": true
+        }
+      ]
+    ],
+    "shareGroup": [
+      [
+        {
+          "text": "telepy share add",
+          "space": false,
+          "label": {
+            "en": "share a tunnel",
+            "zh-TW": "分享一條通道",
+            "ja": "トンネルを共有"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        },
+        {
+          "text": "group:ops",
+          "space": true,
+          "label": {
+            "en": "a group: everyone in it",
+            "zh-TW": "一個群組：裡面的每個人",
+            "ja": "グループの全員"
+          }
+        },
+        {
+          "text": "--account <account>",
+          "space": true,
+          "label": {
+            "en": "an account they can sign in to",
+            "zh-TW": "能登入的帳號",
+            "ja": "ログインできるアカウント"
+          }
+        }
+      ]
+    ],
+    "shareGroupEdit": [
+      [
+        {
+          "text": "telepy share group edit",
+          "space": false,
+          "label": {
+            "en": "change who is in a group",
+            "zh-TW": "改群組裡有誰",
+            "ja": "グループのメンバーを変える"
+          },
+          "command": true
+        }
+      ],
+      [
+        {
+          "text": "telepy share group edit",
+          "space": false,
+          "label": {
+            "en": "change who is in a group",
+            "zh-TW": "改群組裡有誰",
+            "ja": "グループのメンバーを変える"
+          },
+          "command": true
+        },
+        {
+          "text": "ops",
+          "space": true,
+          "label": {
+            "en": "the group's name",
+            "zh-TW": "群組名稱",
+            "ja": "グループの名前"
+          }
+        },
+        {
+          "text": "--add erin",
+          "space": true,
+          "label": {
+            "en": "put this person in",
+            "zh-TW": "加入這個人",
+            "ja": "この人を入れる"
+          }
+        },
+        {
+          "text": "--remove dave",
+          "space": true,
+          "label": {
+            "en": "take this person out",
+            "zh-TW": "拿掉這個人",
+            "ja": "この人を外す"
+          }
+        }
+      ],
+      [
+        {
+          "text": "telepy share group rm",
+          "space": false,
+          "label": {
+            "en": "delete a group",
+            "zh-TW": "刪除群組",
+            "ja": "グループを削除"
+          },
+          "command": true
+        },
+        {
+          "text": "ops",
+          "space": true,
+          "label": {
+            "en": "the group's name",
+            "zh-TW": "群組名稱",
+            "ja": "グループの名前"
+          }
+        }
+      ]
+    ],
+    "shareRequests": [
+      [
+        {
+          "text": "telepy share requests",
+          "space": false,
+          "label": {
+            "en": "what others ask you for",
+            "zh-TW": "別人向你申請什麼",
+            "ja": "ほかの人からの申請"
+          },
+          "command": true
+        }
+      ]
+    ],
+    "shareApprove": [
+      [
+        {
+          "text": "telepy share approve",
+          "space": false,
+          "label": {
+            "en": "say yes to a request",
+            "zh-TW": "核准一個申請",
+            "ja": "申請を承認"
+          },
+          "command": true
+        }
+      ],
+      [
+        {
+          "text": "telepy share approve",
+          "space": false,
+          "label": {
+            "en": "say yes to a request",
+            "zh-TW": "核准一個申請",
+            "ja": "申請を承認"
+          },
+          "command": true
+        },
+        {
+          "text": "12",
+          "space": true,
+          "label": {
+            "en": "the request's number in the list",
+            "zh-TW": "清單上的申請編號",
+            "ja": "一覧にある申請の番号"
+          }
+        }
+      ],
+      [
+        {
+          "text": "telepy share decline",
+          "space": false,
+          "label": {
+            "en": "say no to a request",
+            "zh-TW": "婉拒一個申請",
+            "ja": "申請を却下"
+          },
+          "command": true
+        },
+        {
+          "text": "13",
+          "space": true,
+          "label": {
+            "en": "the request's number in the list",
+            "zh-TW": "清單上的申請編號",
+            "ja": "一覧にある申請の番号"
           }
         }
       ]
