@@ -12,16 +12,24 @@
 //! - `page.rs`：設定頁，和它說的結果 / the settings page and the result it tells
 //! - `tokens.rs`：對方建的通道 token，要留下哪些 / the tunnel tokens they made, and which of them are kept
 //! - `change.rs`：先問會改到誰、要問人的問一次、照看過的做 / asking whom a change reaches, asking the person once, doing what was seen
+//! - `requests.rs`：`requests`，誰申請了什麼、為什麼 / what is asked for, by whom and why
+//! - `answer.rs`：`approve`、`decline`，核准或婉拒一個申請 / approving or declining a request
+//! - `group.rs`：`group`，我建立的群組：讀、指名、列出、建一個 / the groups I made: reading, naming, listing them, making one
+//! - `members.rs`：`group edit`、`group rm`，加人、拿掉人、改名、刪除 / adding people, taking them out, renaming, deleting
 //!
 //! `telepy share`: who can use my tunnels, and giving, changing and taking back.
 
 pub(crate) mod access;
 mod add;
+mod answer;
 mod change;
 mod edit;
+mod group;
 mod list;
+mod members;
 mod menu;
 mod page;
+mod requests;
 mod rm;
 mod terms;
 mod tokens;
@@ -40,6 +48,10 @@ pub(crate) fn run(api: Api, a: ShareArgs) -> Result<i32> {
         Some(ShareAction::Add(add)) => add::run(api, ShareAdd { json: add.json || a.json, ..add }),
         Some(ShareAction::Edit(edit)) => edit::run(api, ShareEdit { json: edit.json || a.json, ..edit }),
         Some(ShareAction::Rm(rm)) => rm::run(api, ShareRm { json: rm.json || a.json, ..rm }),
+        Some(ShareAction::Requests(r)) => requests::run(&api, &ShareRequests { json: r.json || a.json, ..r }),
+        Some(ShareAction::Approve(r)) => answer::approve(api, ShareApprove { json: r.json || a.json, ..r }),
+        Some(ShareAction::Decline(r)) => answer::decline(api, ShareDecline { json: r.json || a.json, ..r }),
+        Some(ShareAction::Group(g)) => group::run(api, ShareGroup { json: g.json || a.json, ..g }),
     };
     match done {
         Err(e) if e.is::<Unsaid>() => {
@@ -91,8 +103,8 @@ impl How {
     }
 }
 
-const SHARE: allowed::Needs = allowed::Needs {
-    scope: SHARE_SCOPE,
+pub(super) const SHARE: allowed::Needs = allowed::Needs {
+    scopes: &["tunnels:read", SHARE_SCOPE],
     asking: || tr!("Sharing a tunnel needs the {SHARE_SCOPE} permission, which this sign-in does not have. Signing in again to ask for it: tick \"Share tunnels\" on the approval page (it warns you first)…"),
 };
 
@@ -104,16 +116,20 @@ const SHARE: allowed::Needs = allowed::Needs {
 fn ready(api: Api, someone: bool) -> Result<(Api, String, Dashboard)> {
     let (me, d) = who_and_what(&api)?;
     if holds(&me) {
-        return Ok((api, s(&me, "username").to_string(), d));
+        return Ok((api, s(&me, "username").to_string(), d?));
     }
     let known = oauth::discover(&api.server).map(|meta| meta.knows(SHARE_SCOPE));
+    // 說缺這個權限的那一句，把讀通道要的也寫在一起：連通道都讀不到的先說這一句，免得補好一個、下次再說另一個。
+    // What is said about lacking this permission names the one for reading tunnels as well: one that can't read them either is told this first, not one now and the other the next time.
     if let Some(lack) = lacking(known, someone && allowed::may_ask(&api))? {
         return Err(lack.error(&api, &me));
     }
+    // 讀不到通道的話，多要到這個權限也做不了：先說，不開瀏覽器。/ Without the tunnels, having this permission as well would not do: said before a browser is opened.
+    d?;
     let api = allowed::again(&api, &SHARE)?;
     let (me, d) = who_and_what(&api)?;
     // 核可時沒勾：說要勾哪一個就結束，不再打開一次。/ Not ticked on the approval page: say which one and leave it at that.
-    if holds(&me) { Ok((api, s(&me, "username").to_string(), d)) } else { Err(Lack::Permission.error(&api, &me)) }
+    if holds(&me) { Ok((api, s(&me, "username").to_string(), d?)) } else { Err(Lack::Permission.error(&api, &me)) }
 }
 
 /// 這次登入沒有這個權限時：為什麼不行，或（None）可以重新登入去要。`known` = 伺服器認不認得它。
@@ -132,13 +148,13 @@ fn holds(me: &Value) -> bool {
     allowed::Held::of(me).scopes.iter().any(|scope| scope == SHARE_SCOPE)
 }
 
-/// 我是誰、我的通道，同時問。/ Who I am and my tunnels, asked at the same time.
-fn who_and_what(api: &Api) -> Result<(Value, Dashboard)> {
+/// 我是誰、我的通道，同時問。通道讀不到的原因留給呼叫的人說。/ Who I am and my tunnels, asked at the same time. Why the tunnels couldn't be read is left to the caller to say.
+fn who_and_what(api: &Api) -> Result<(Value, Result<Dashboard>)> {
     std::thread::scope(|scope| {
         let me = scope.spawn(|| api.get("/api/auth/user/profile"));
         let d = dashboard(api);
         let me = me.join().unwrap_or_else(|_| Err(anyhow!(ts!("Telepy didn't answer; try again in a moment."))))?;
-        Ok((me, d?))
+        Ok((me, d))
     })
 }
 
@@ -227,7 +243,7 @@ impl Lack {
                 "This API token was not given {SHARE_SCOPE}.\nMake one with tunnels:read and {SHARE_SCOPE} on the API page (it asks you to confirm, since whoever holds it can share your tunnels with anybody on this Telepy) and store it: telepy login {server} --with-token -"
             ),
             (Lack::Permission, By::Browser) => {
-                let scopes = allowed::Held::of(me).with(SHARE_SCOPE);
+                let scopes = allowed::Held::of(me).with(&SHARE);
                 let how = tr!("This sign-in may not manage sharing: that needs {SHARE_SCOPE}, which the approval page leaves unticked and warns about.\nSign in again and tick \"Share tunnels\": telepy login {server} --scope \"{scopes}\"");
                 std::iter::once(how).chain(keep.iter().cloned()).collect::<Vec<_>>().join("\n")
             }
@@ -237,7 +253,7 @@ impl Lack {
     /// 什麼都做不了的時候：錯誤，結束碼 4（伺服器太舊是 1）。/ When nothing can be done without it: an error, exit code 4 (1 for a server that is too old).
     fn error(self, api: &Api, me: &Value) -> anyhow::Error {
         let by = if api.is_token() { By::Token(api::given().map(|(source, _)| source)) } else { By::Browser };
-        let keep = if matches!((self, by), (Lack::Permission, By::Browser)) { allowed::Held::of(me).to_keep(api, SHARE_SCOPE, false) } else { Vec::new() };
+        let keep = if matches!((self, by), (Lack::Permission, By::Browser)) { allowed::Held::of(me).to_keep(api, &SHARE, false) } else { Vec::new() };
         let message = self.said(&api.server, by, me, &keep);
         match self {
             Lack::Permission => api::Explained { status: 403, message }.into(),

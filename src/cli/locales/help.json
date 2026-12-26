@@ -111,6 +111,10 @@
     "zh-TW": "在瀏覽器加一個 passkey；telepy 會等到加好",
     "ja": "ブラウザーでパスキーを追加（終わるまで telepy が待ちます）"
   },
+  "Add people to a group, take them out, or rename it": {
+    "ja": "グループの人を追加・除外する、または名前を変える",
+    "zh-TW": "把人加進群組、拿掉人，或改名稱"
+  },
   "Add these tunnels to your ssh config": {
     "zh-TW": "把這些通道加進你的 ssh 設定",
     "ja": "これらのトンネルを ssh の設定に追加"
@@ -122,6 +126,10 @@
   "Add this computer, or another device, to Telepy": {
     "zh-TW": "把這台電腦或別台裝置加入 Telepy",
     "ja": "このコンピューターや別のデバイスを Telepy に追加"
+  },
+  "Add this person (repeat for more)": {
+    "ja": "この人を追加する（繰り返し指定できます）",
+    "zh-TW": "加入這個人（可重複給）"
   },
   "Added, renamed and removed tunnels, and changed accounts and keys, reach the file `config install` wrote; nothing else is touched.": {
     "zh-TW": "新增、改名、移除的通道，還有改過的帳號與金鑰，都會更新到 `config install` 寫的檔案；其他的都不動。",
@@ -227,6 +235,10 @@
     "zh-TW": "欄位的 CSS 選擇器",
     "ja": "入力欄の CSS セレクター"
   },
+  "Call it something else": {
+    "ja": "別の名前にする",
+    "zh-TW": "改成別的名稱"
+  },
   "Calls are counted over the last 24 hours and the last 7 days.": {
     "zh-TW": "呼叫次數算的是過去 24 小時與過去 7 天。",
     "ja": "呼び出し回数は直近 24 時間と直近 7 日間のものです。"
@@ -311,6 +323,10 @@
     "zh-TW": "登入那台機器的預設帳號（給空的就清掉）",
     "ja": "そのマシンの既定のログイン（空にすると消去）"
   },
+  "Delete a group; the tunnels stay": {
+    "ja": "グループを削除する（トンネルは残ります）",
+    "zh-TW": "刪除群組；通道都還在"
+  },
   "Delete a tunnel for good, cleaning its device first": {
     "zh-TW": "永久刪除一條通道，會先清理它的裝置",
     "ja": "トンネルを完全に削除（先にデバイスを片付けます）"
@@ -338,6 +354,10 @@
   "Display name (empty clears it)": {
     "zh-TW": "顯示名稱（給空的就清掉）",
     "ja": "表示名（空にすると消去）"
+  },
+  "Don't ask (for scripts)": {
+    "ja": "確認しない（スクリプト向け）",
+    "zh-TW": "不要問（給腳本用）"
   },
   "Don't ask (the ssh config is kept working without the CLI unless --purge)": {
     "zh-TW": "不先問（ssh 設定會留著，沒有 CLI 也能用，除非加 --purge）",
@@ -423,9 +443,17 @@
     "zh-TW": "你能用的每一條通道",
     "ja": "使えるトンネルすべて"
   },
+  "Everybody loses what they had through it. When that takes something from anybody, it says who loses what, and asks you.": {
+    "ja": "メンバーは、グループ経由で得ていたものを失います。実際に何かを失う人がいれば、誰が何を失うかを示してから確認します。",
+    "zh-TW": "裡面的人會失去經由它拿到的。有人因此少了什麼的時候，會先列出誰失去什麼，再問你。"
+  },
   "Everyone's calls (admins only)": {
     "zh-TW": "所有人的呼叫（只有管理員能用）",
     "ja": "全員の呼び出し（管理者のみ）"
+  },
+  "Everything that waits for your answer on the tunnels you manage, the oldest first. `telepy share approve` and `telepy share decline` take the number in front.": {
+    "ja": "あなたが管理するトンネルで判断を待っている申請を、古い順に表示します。先頭の番号を `telepy share approve` と `telepy share decline` に渡します。",
+    "zh-TW": "你管理的通道上等你決定的申請，先來的在前面。`telepy share approve` 和 `telepy share decline` 用的就是最前面的編號。"
   },
   "Examples by topic or by command": {
     "zh-TW": "依主題或依指令看範例",
@@ -462,6 +490,14 @@
   "GET, POST, PUT, PATCH, DELETE, or MCP for tool calls": {
     "zh-TW": "GET、POST、PUT、PATCH、DELETE，工具呼叫則是 MCP",
     "ja": "GET、POST、PUT、PATCH、DELETE、ツールの呼び出しは MCP"
+  },
+  "Give it for this long, instead of what they asked for: from 15m to 7d": {
+    "ja": "申請された期間の代わりに、この長さにする：15m から 7d",
+    "zh-TW": "改成給這麼久，不照申請的：15m 到 7d"
+  },
+  "Give somebody what they asked for, for a while": {
+    "ja": "申請を承認し、一定期間だけアクセスを与える",
+    "zh-TW": "核准申請，給對方一段時間的存取"
   },
   "Global options:": {
     "zh-TW": "每個指令都有的選項：",
@@ -539,6 +575,10 @@
     "zh-TW": "會先列出跟著消失的東西（分享給誰、誰正在用、哪些應用程式連得到它、裝置上會移除什麼），再請你輸入通道的名稱。裝置連著的時候，Telepy 會先把通道的服務和它裝的金鑰從裝置上移除。刪除需要 tunnels:delete 權限，只有你在授權頁勾選時登入才會有；缺少時 telepy rm 會為此請你再登入一次。",
     "ja": "一緒に消えるもの（共有相手、使用中の人、つながるアプリ、デバイスから外れるもの）を一覧にし、トンネル名の入力を求めます。デバイスが接続中なら、Telepy が先にトンネルのサービスと、自分が入れたキーを取り除きます。削除には tunnels:delete の権限が必要で、これは承認ページでチェックしたサインインにだけ付きます。足りなければ、telepy rm がそのためにもう一度サインインを行います。"
   },
+  "It says first what they will be able to do, until when, and why they ask, and then asks you. It ends by itself; --for makes it shorter or longer than what they asked for.": {
+    "ja": "相手が何をいつまでできるか、なぜ申請したかを先に表示してから確認します。期限が来ると自動で終わります。--for で、申請より短くも長くもできます。",
+    "zh-TW": "會先說對方能做什麼、到什麼時候、為什麼要，再問你。時間到會自動收回；--for 可以給得比申請的短或長。"
+  },
   "Its listening ports, each with the URL to open.": {
     "zh-TW": "它正在聽的 port，每個都附上可以打開的網址。",
     "ja": "待ち受けているポートと、それぞれの開く URL。"
@@ -607,6 +647,10 @@
     "zh-TW": "列出通道，含健康狀態、延遲、帳號與標籤",
     "ja": "トンネルの一覧（状態、遅延、アカウント、ラベル付き）"
   },
+  "List your groups: who is in them, what is shared with them": {
+    "ja": "自分のグループの一覧：メンバーと共有しているもの",
+    "zh-TW": "列出你的群組：裡面有誰、分享了什麼"
+  },
   "Live sessions on your tunnels; `sessions end <id>` ends one": {
     "zh-TW": "通道上的即時連線；`sessions end <id>` 結束其中一個",
     "ja": "トンネルのライブセッション。`sessions end <id>` で終了"
@@ -666,6 +710,10 @@
   "Machine-readable output: id, expires_at, level, transport, tunnel, command. The command holds a one-time secret": {
     "zh-TW": "輸出給程式讀的格式：id、expires_at、level、transport、tunnel、command。command 裡有一次性的祕密",
     "ja": "プログラム向けの形式で出力：id、expires_at、level、transport、tunnel、command。command には 1 回限りの秘密が入っています"
+  },
+  "Make a group": {
+    "ja": "グループを作る",
+    "zh-TW": "建立群組"
   },
   "Make it an administrator": {
     "zh-TW": "設為管理員",
@@ -731,6 +779,10 @@
     "zh-TW": "已經用不到了：SSH port 與網頁 port 會自動輪流試（--via auto）",
     "ja": "廃止：SSH と Web のポートは自動で試します（--via auto）"
   },
+  "Nothing is shared by this: `telepy share add <tunnel> group:<name>` does that, for everybody in it at once.": {
+    "ja": "これだけでは何も共有されません。`telepy share add <tunnel> group:<name>` で、メンバー全員とまとめて共有します。",
+    "zh-TW": "這樣還沒有分享任何東西：`telepy share add <tunnel> group:<name>` 才會，一次給裡面的每個人。"
+  },
   "On this computer: go ahead without asking first (the script still asks before it installs anything missing)": {
     "zh-TW": "加入這台電腦時：不先問就開始（要安裝缺少的東西時，腳本還是會問）",
     "ja": "このコンピューターの追加で：確認なしで進める（足りないものを入れる前には、スクリプトがたずねます）"
@@ -738,6 +790,10 @@
   "One look at a join command by its id (the id telepy join printed, not its token).": {
     "zh-TW": "用 id 看一下加入指令的狀態（是 telepy join 印出來的 id，不是它的 token）。",
     "ja": "id で追加コマンドの状態を 1 回確認します（telepy join が表示した id。トークンではありません）。"
+  },
+  "One of your groups; leave it out in a terminal to pick it from a list": {
+    "ja": "自分のグループの 1 つ。ターミナルで省略すると、一覧から選べます",
+    "zh-TW": "你的其中一個群組；在終端機裡不填就從清單裡選"
   },
   "One tunnel in detail: health, addresses, uptime, warnings": {
     "zh-TW": "一條通道的細節：健康、位址、上線時間、警告",
@@ -823,21 +879,53 @@
     "ja": "トンネルを人またはグループに共有する",
     "zh-TW": "把一條通道分享給某個人或群組"
   },
+  "Sharing a tunnel with a group lets everybody in it use it, those you add later included. Without a subcommand: your groups, who is in them and what is shared with them.": {
+    "ja": "トンネルをグループと共有すると、メンバー全員が使えます。あとから追加した人も同じです。サブコマンドを省くと、自分のグループと、そのメンバー、共有しているものを表示します。",
+    "zh-TW": "把通道分享給一個群組，裡面的每個人都能用，之後加進來的也是。不寫子指令：列出你的群組、裡面有誰、分享了什麼。"
+  },
   "Stop sharing a tunnel with a person or a group": {
     "ja": "人またはグループへの共有をやめる",
     "zh-TW": "不再把通道分享給某個人或群組"
+  },
+  "Take this person out (repeat for more)": {
+    "ja": "この人を外す（繰り返し指定できます）",
+    "zh-TW": "拿掉這個人（可重複給）"
+  },
+  "The request's number in `telepy share requests`; leave it out in a terminal to pick from a list": {
+    "ja": "`telepy share requests` に出る申請の番号。ターミナルで省略すると、一覧から選べます",
+    "zh-TW": "`telepy share requests` 列出的申請編號；在終端機裡不填就從清單裡選"
   },
   "Their connections through Telepy end, and the keys Telepy put on the device for them come off. When it reaches further (people they shared with, tokens they made, a group that still lets them in), it says so first and asks.": {
     "ja": "Telepy 経由の接続は切れ、Telepy が相手のためにデバイスへ置いたキーは外れます。影響がさらに広がるとき（相手が共有した人、相手が作ったトークン、まだ入れるグループがある場合）は、先に知らせてから確認します。",
     "zh-TW": "對方經由 Telepy 的連線會結束，Telepy 為對方放到裝置上的金鑰會移除。影響更遠的時候（對方再分享出去的人、對方建立的 token、還有群組讓對方進得來），會先說清楚再問你。"
   },
+  "They see the answer in the web app, and can ask again. Nothing they have now changes.": {
+    "ja": "相手は Web アプリで結果を確認でき、もう一度申請することもできます。今のアクセスは変わりません。",
+    "zh-TW": "對方會在網頁上看到結果，也可以再申請。現在有的存取都不變。"
+  },
   "Tunnel name or id (default: every tunnel you manage)": {
     "ja": "トンネルの名前か id（既定：自分が管理するすべて）",
     "zh-TW": "通道名稱或 id（預設：你管理的每一條）"
   },
+  "Turn a request down": {
+    "ja": "申請を却下する",
+    "zh-TW": "婉拒一個申請"
+  },
+  "Usernames of the people in it; more can be added later": {
+    "ja": "メンバーのユーザー名。あとから追加できます",
+    "zh-TW": "裡面有誰，寫使用者名稱；之後還可以再加"
+  },
   "What `telepy share` does when no subcommand is given. With a tunnel: each person and group, their permission, the accounts they can sign in to and when it ends. --who turns it around: the tunnels one person can use.": {
     "ja": "`telepy share` をサブコマンドなしで実行したときの動作です。トンネルを書くと、人とグループごとに権限、ログインできるアカウント、期限を並べます。--who は逆に、1 人が使えるトンネルを表示します。",
     "zh-TW": "`telepy share` 不加子指令時就是做這件事。寫了通道：列出每個人和群組、對方的權限、可以登入的帳號、什麼時候到期。--who 反過來看：某個人能用哪些通道。"
+  },
+  "What the group is called; the people in it can see the name": {
+    "ja": "グループの名前。メンバーにも見えます",
+    "zh-TW": "群組的名稱；裡面的人看得到"
+  },
+  "Who asks you for more access, for how long, and why": {
+    "ja": "届いているアクセス申請（誰が、どれくらい、なぜ）",
+    "zh-TW": "誰向你申請更多存取、多久、為什麼"
   },
   "Who can use a tunnel; without one, every tunnel you manage": {
     "ja": "トンネルを使える人。省略すると自分が管理する全トンネル",
@@ -847,9 +935,17 @@
     "ja": "トンネルを使える人：共有、変更、取り消し",
     "zh-TW": "誰能用你的通道：分享、修改、取消"
   },
+  "Whoever comes in gets every tunnel shared with the group, and whoever goes out loses what they had through it. When a tunnel is shared with it, it says who gets and loses what, and asks you. With nothing to change written, a terminal opens the list of people to tick.": {
+    "ja": "追加した人は、グループと共有しているすべてのトンネルを使えるようになり、外した人は、グループ経由で得ていたものを失います。共有しているトンネルがあれば、誰が何を得て何を失うかを示してから確認します。何を変えるかを書かなければ、ターミナルでは人の一覧が開き、印を付けて選べます。",
+    "zh-TW": "加進來的人會拿到分享給這個群組的每一條通道，拿掉的人會失去經由它拿到的。有通道分享給它的時候，會先列出誰拿到什麼、失去什麼，再問你。沒寫要改什麼的話，終端機會打開所有人的清單讓你勾。"
+  },
   "Without a subcommand it lists who can use the tunnels you manage. A person is written as their username, a group as group:<name>. Changing it needs the tunnels:share permission: a sign-in without it is asked to sign in again for it.": {
     "ja": "サブコマンドなしなら、自分が管理するトンネルを使える人を一覧にします。人はユーザー名で、グループは group:<名前> と書きます。変更には tunnels:share の権限が必要で、足りなければそのためにもう一度サインインを求めます。",
     "zh-TW": "不加子指令就列出誰能用你管理的通道。人寫使用者名稱，群組寫 group:<名稱>。要更動分享需要 tunnels:share 權限：登入時沒拿到的，會為此請你再登入一次。"
+  },
+  "Your groups: share a tunnel once for several people": {
+    "ja": "自分のグループ：トンネルをまとめて何人かと共有",
+    "zh-TW": "你的群組：一條通道一次分享給好幾個人"
   },
   "`telepy share add nas alice --account pi` shares at once. What you leave out is asked in a terminal: which tunnel, who, then one page for the permission, the accounts and the end that says what they will be able to do. A script has to say which accounts: --account, --no-accounts or --permission admin; only a tunnel without any accounts yet needs none of them.": {
     "ja": "`telepy share add nas alice --account pi` ならすぐに共有します。省略した項目はターミナルで尋ねます。トンネル、相手の順に選び、次の 1 画面で権限、アカウント、期限を決めます。その画面には相手が何をできるようになるかも表示されます。スクリプトではアカウントの指定が必須です：--account、--no-accounts、--permission admin のいずれか。まだアカウントが 1 つもないトンネルだけは不要です。",

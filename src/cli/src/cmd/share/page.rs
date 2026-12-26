@@ -37,6 +37,14 @@ struct Gives<'a> {
     from: Option<&'a str>,
 }
 
+/// 自己的那一份結束之後，照哪個群組的、給什麼；`gap` = 中間進不來，到這時候才有。/ Once their own ends, which group counts and what it gives; `gap` = they are out in between, until this moment.
+pub(super) fn then_through(name: &str, group: &str, what: &Access, gap: Option<&str>) -> String {
+    match gap {
+        Some(from) => tr!("After that {name} is out until {}, and from then on has what {group} gives: {}.", access::short_moment(from, access::MINUTES), what.in_full()),
+        None => tr!("After that, {name} has what {group} gives: {}.", what.in_full()),
+    }
+}
+
 fn names_of(groups: &[Gives]) -> String {
     groups.iter().map(|one| one.group.as_str()).collect::<Vec<_>>().join(ts!(", "))
 }
@@ -121,10 +129,7 @@ impl<'a> Giving<'a> {
         let left: Vec<Gives> = self.by_groups().into_iter().filter(|one| one.what.lasts_longer(will)).collect();
         match left.as_slice() {
             [] => None,
-            [Gives { group, what, from }] => Some(match will.gap(*from) {
-                Some(from) => tr!("After that {name} is out until {}, and from then on has what {group} gives: {}.", access::short_moment(from, access::MINUTES), what.in_full()),
-                None => tr!("After that, {name} has what {group} gives: {}.", what.in_full()),
-            }),
+            [Gives { group, what, from }] => Some(then_through(name, group, what, will.gap(*from))),
             several => Some(tr!("After that, {name} has what these groups give: {}.", names_of(several))),
         }
     }

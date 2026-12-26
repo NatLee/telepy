@@ -26,8 +26,8 @@ const GONE_POLL: Duration = Duration::from_secs(5);
 
 /// 登入要加上的那個 scope。/ The scope a sign-in has to add.
 pub(crate) const DELETE_SCOPE: &str = "tunnels:delete";
-const DELETE: allowed::Needs = allowed::Needs {
-    scope: DELETE_SCOPE,
+pub(super) const DELETE: allowed::Needs = allowed::Needs {
+    scopes: &["tunnels:read", DELETE_SCOPE],
     asking: || tr!("Deleting a tunnel needs the {DELETE_SCOPE} permission, which this sign-in does not have. Signing in again to ask for it: tick \"Delete tunnels\" on the approval page (it warns you first)…"),
 };
 
@@ -86,8 +86,8 @@ fn explained(e: anyhow::Error, api: &Api) -> anyhow::Error {
     // 印出來的指令要現在有的那些權限，再加上刪除，和頁面上要自己選的：照打的人不會因此弄丟別的。
     // The printed command names what is held now and the delete, and what is to be chosen on the page follows it: whoever types it loses nothing else by it.
     let held = if lacks(&e) && !api.uses_token() { allowed::Held::ask(api).ok() } else { None };
-    let with_delete = held.as_ref().map_or_else(|| format!("{DEFAULT_SCOPE} {DELETE_SCOPE}"), |held| held.with(DELETE_SCOPE));
-    let keep = held.map(|held| held.to_keep(api, DELETE_SCOPE, false)).unwrap_or_default();
+    let with_delete = held.as_ref().map_or_else(|| format!("{DEFAULT_SCOPE} {DELETE_SCOPE}"), |held| held.with(&DELETE));
+    let keep = held.map(|held| held.to_keep(api, &DELETE, false)).unwrap_or_default();
     let text = e.downcast_ref::<api::HttpError>().and_then(|h| rm_refusal(h.status, &h.body, &api.server, api.uses_token(), &with_delete, &keep).map(|m| (h.status, m)));
     match text {
         Some((status, message)) => api::Explained { status, message }.into(),

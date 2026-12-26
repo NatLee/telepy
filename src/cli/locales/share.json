@@ -1,4 +1,8 @@
 {
+  "#{0} (gone)": {
+    "ja": "#{0}（もうありません）",
+    "zh-TW": "#{0}（已經沒有了）"
+  },
   "'{name}' could be any of these. Write the number instead of the name:\n  {0}": {
     "ja": "'{name}' は次のどれかの可能性があります。名前の代わりに番号を書いてください：\n  {0}",
     "zh-TW": "'{name}' 可能是下面任何一個。請用編號代替名稱：\n  {0}"
@@ -15,13 +19,45 @@
     "ja": "ほか 1 本：使えるほかの人は今はいません。",
     "zh-TW": "另外 1 條：現在沒有別人能用。"
   },
+  "<name>": {
+    "ja": "<名前>",
+    "zh-TW": "<名稱>"
+  },
   "<tunnel>": {
     "ja": "<トンネル>",
     "zh-TW": "<通道>"
   },
+  "A group holds people, not other groups: '{raw}'.": {
+    "ja": "グループに入れられるのは人だけで、別のグループは入れられません：'{raw}'。",
+    "zh-TW": "群組裡只能放人，不能放別的群組：'{raw}'。"
+  },
+  "A group needs a name.": {
+    "ja": "グループには名前が必要です。",
+    "zh-TW": "群組要有名稱。"
+  },
+  "A group's name can't begin with group: or group-id: here, since that is how a command says which group it means.": {
+    "ja": "ここでは、グループ名を group: や group-id: で始めることはできません。コマンドはその書き方でどのグループかを指すためです。",
+    "zh-TW": "群組名稱在這裡不能以 group: 或 group-id: 開頭：指令就是這樣說要哪一個群組的。"
+  },
   "Access ends": {
     "ja": "期限",
     "zh-TW": "存取期限"
+  },
+  "Add people: {edit} --add <username>": {
+    "ja": "人を追加する：{edit} --add <ユーザー名>",
+    "zh-TW": "加人：{edit} --add <使用者名稱>"
+  },
+  "Added {added} to {name}": {
+    "ja": "{added} を {name} に追加しました",
+    "zh-TW": "已把 {added} 加入 {name}"
+  },
+  "Added {added} to {name}, and took {gone} out": {
+    "ja": "{added} を {name} に追加し、{gone} を外しました",
+    "zh-TW": "已把 {added} 加入 {name}，並拿掉 {gone}"
+  },
+  "Adding somebody works only in the web app, because {0} asks for a confirmation first: {server}/tunnels/groups": {
+    "ja": "{0} では先に本人確認が必要なため、人の追加は Web アプリでのみできます：{server}/tunnels/groups",
+    "zh-TW": "加人只能在網頁上做，因為 {0} 要先確認是你：{server}/tunnels/groups"
   },
   "Admin": {
     "ja": "管理",
@@ -55,6 +91,34 @@
     "ja": "「管理」のあいだは、そのまま使えます。",
     "zh-TW": "還有「管理」，token 就照樣能用。"
   },
+  "An approval lasts from 15 minutes to 7 days: --for 15m up to --for 7d.": {
+    "ja": "承認できる期間は 15 分から 7 日までです：--for 15m から --for 7d。",
+    "zh-TW": "核准的時間是 15 分鐘到 7 天：--for 15m 到 --for 7d。"
+  },
+  "Answer one: `{telepy} share approve {id}` or `{telepy} share decline {id}`": {
+    "ja": "承認は `{telepy} share approve {id}`、却下は `{telepy} share decline {id}`",
+    "zh-TW": "核准用 `{telepy} share approve {id}`，婉拒用 `{telepy} share decline {id}`"
+  },
+  "Apply it?": {
+    "ja": "適用しますか？",
+    "zh-TW": "要套用嗎？"
+  },
+  "Approve it?": {
+    "ja": "承認しますか？",
+    "zh-TW": "要核准嗎？"
+  },
+  "Approved, but nothing changes for {who}: they have what they asked for already, or it is no longer there.": {
+    "ja": "承認しましたが、{who} のアクセスは変わりません：申請したものはすでに使えるか、もうありません。",
+    "zh-TW": "已核准，但 {who} 的存取不會變：申請的已經有了，或是已經不在了。"
+  },
+  "Approving request {0}": {
+    "ja": "申請 {0} を承認しています",
+    "zh-TW": "正在核准申請 {0}"
+  },
+  "Asking Telepy what it would change": {
+    "ja": "何が変わるかを Telepy に確認しています",
+    "zh-TW": "正在問 Telepy 會有什麼改變"
+  },
   "Asking Telepy who else it would change": {
     "ja": "ほかに変わる人を Telepy に確認しています",
     "zh-TW": "正在問 Telepy 還會影響誰"
@@ -70,6 +134,50 @@
   "Changing what {0} has on {1}": {
     "ja": "{1} での {0} のアクセスを変えています",
     "zh-TW": "正在改 {0} 在 {1} 上的存取"
+  },
+  "Changing who is in {0}": {
+    "ja": "{0} のメンバーを変更しています",
+    "zh-TW": "正在改 {0} 裡有誰"
+  },
+  "Commands that say {was} have to say {is} from now on.": {
+    "ja": "コマンドに {was} と書いているところは、これからは {is} と書いてください。",
+    "zh-TW": "指令裡寫 {was} 的，之後要改寫成 {is}。"
+  },
+  "Created the group {name}, with nobody in it yet": {
+    "ja": "グループ {name} を作成しました（まだ誰もいません）",
+    "zh-TW": "已建立群組 {name}，裡面還沒有人"
+  },
+  "Created the group {name}: {0}": {
+    "ja": "グループ {name} を作成しました：{0}",
+    "zh-TW": "已建立群組 {name}：{0}"
+  },
+  "Creating the group {name}": {
+    "ja": "グループ {name} を作成しています",
+    "zh-TW": "正在建立群組 {name}"
+  },
+  "Decline one: `{telepy} share decline {id}`": {
+    "ja": "却下は `{telepy} share decline {id}`",
+    "zh-TW": "婉拒用 `{telepy} share decline {id}`"
+  },
+  "Declined: {0}": {
+    "ja": "却下しました：{0}",
+    "zh-TW": "已婉拒：{0}"
+  },
+  "Declining request {id}": {
+    "ja": "申請 {id} を却下しています",
+    "zh-TW": "正在婉拒申請 {id}"
+  },
+  "Delete {name}?": {
+    "ja": "{name} を削除しますか？",
+    "zh-TW": "要刪除 {name} 嗎？"
+  },
+  "Deleted the group {0}": {
+    "ja": "グループ {0} を削除しました",
+    "zh-TW": "已刪除群組 {0}"
+  },
+  "Deleting the group {0}": {
+    "ja": "グループ {0} を削除しています",
+    "zh-TW": "正在刪除群組 {0}"
   },
   "Did you mean {0} or {last}?": {
     "ja": "もしかして {0} か {last} ですか？",
@@ -91,6 +199,10 @@
     "ja": "あなたと同じことがすべてできます。ほかの人への共有も、削除も。",
     "zh-TW": "你能做的都能做，包括分享給別人、刪除它。"
   },
+  "FOR": {
+    "ja": "期間",
+    "zh-TW": "多久"
+  },
   "For everybody in the group: {0}": {
     "ja": "グループ全員の設定を変える：{0}",
     "zh-TW": "改整個群組的：{0}"
@@ -103,9 +215,21 @@
     "ja": "{when} から、{called} はまた {name} を使えます（{groups} 経由）：{has}",
     "zh-TW": "從 {when} 起，{called} 又進得了 {name}，經由 {groups}：{has}"
   },
+  "How long": {
+    "ja": "期間",
+    "zh-TW": "多久"
+  },
+  "In {name} already: {0}": {
+    "ja": "すでに {name} にいる人：{0}",
+    "zh-TW": "本來就在 {name} 裡：{0}"
+  },
   "It has: {0}": {
     "ja": "あるアカウント：{0}",
     "zh-TW": "有的帳號：{0}"
+  },
+  "It is called {new} already.": {
+    "ja": "すでに {new} という名前です。",
+    "zh-TW": "它本來就叫 {new}。"
   },
   "It may have been done all the same. See how it is now: {see}": {
     "ja": "それでも実行された可能性があります。現在の状態を確認するには：{see}",
@@ -119,13 +243,29 @@
     "ja": "一時的なものだったので入れていません：{0}",
     "zh-TW": "沒有寫進去，因為原本就只有一陣子：{0}"
   },
+  "Left out there, because their accounts are disabled: {0}": {
+    "ja": "アカウントが無効なため、上には含めていない人：{0}",
+    "zh-TW": "上面沒有寫進去的，因為帳號停用了：{0}"
+  },
   "Let {0} have what the group gives?": {
     "ja": "{0} をグループの設定に切り替えますか？",
     "zh-TW": "要讓 {0} 改照群組的設定嗎？"
   },
+  "Looking for request {id}": {
+    "ja": "申請 {id} を探しています",
+    "zh-TW": "正在找申請 {id}"
+  },
   "MEMBERS": {
     "ja": "人数",
     "zh-TW": "人數"
+  },
+  "No access requests wait for you on {0}.": {
+    "ja": "{0} に判断待ちのアクセス申請はありません。",
+    "zh-TW": "{0} 上沒有等你決定的存取申請。"
+  },
+  "No access requests wait for you.": {
+    "ja": "判断待ちのアクセス申請はありません。",
+    "zh-TW": "沒有等你決定的存取申請。"
   },
   "No group called '{name}'.": {
     "ja": "'{name}' というグループはありません。",
@@ -143,9 +283,21 @@
     "ja": "{name} を使えるほかの人は、今はいません。",
     "zh-TW": "現在沒有別人能用 {name}。"
   },
+  "Nobody gets anything through {name} now, so nothing changes for anybody.": {
+    "ja": "今は {name} 経由で何かを得ている人がいないので、誰にも影響しません。",
+    "zh-TW": "現在沒有人經由 {name} 拿到什麼，所以不會影響任何人。"
+  },
   "None is registered on it yet: that is done in the web app.": {
     "ja": "まだ 1 つも登録されていません。登録は Web アプリで行います。",
     "zh-TW": "它還沒有登記任何帳號，要先在網頁上加。"
+  },
+  "None of the requests that wait can be answered here:": {
+    "ja": "待っている申請はどれもここでは答えられません：",
+    "zh-TW": "等著的申請都不能在這裡回答："
+  },
+  "None of the requests that wait can be approved here:": {
+    "ja": "待っている申請はどれもここでは承認できません：",
+    "zh-TW": "等著的申請都不能在這裡核准："
   },
   "None of the tunnels you can use is yours to share: only a tunnel's owner, or an ADMIN on it, decides who uses it.": {
     "ja": "使えるトンネルの中に、あなたが共有を決められるものはありません。誰が使えるかを決めるのは、トンネルの所有者か「管理」権限を持つ人です。",
@@ -171,9 +323,37 @@
     "ja": "一致するものはどれも選べません",
     "zh-TW": "符合的都不能選"
   },
+  "None of your groups has the number {id}.": {
+    "ja": "あなたのグループに番号 {id} のものはありません。",
+    "zh-TW": "你的群組裡沒有編號 {id} 的。"
+  },
+  "None of your groups is called '{name}'.": {
+    "ja": "あなたのグループに '{name}' というものはありません。",
+    "zh-TW": "你的群組裡沒有叫 '{name}' 的。"
+  },
+  "Not in {name}: {0}": {
+    "ja": "{name} にいない人：{0}",
+    "zh-TW": "不在 {name} 裡：{0}"
+  },
+  "Nothing changes for {who}: they have what they asked for already, or it is no longer there.": {
+    "ja": "{who} のアクセスは変わりません：申請したものはすでに使えるか、もうありません。",
+    "zh-TW": "{who} 的存取不會變：申請的已經有了，或是已經不在了。"
+  },
+  "Nothing is shared with it yet. To share a tunnel: {0} share add <tunnel> {1}": {
+    "ja": "まだ何も共有されていません。トンネルを共有する：{0} share add <トンネル> {1}",
+    "zh-TW": "還沒有通道分享給它。分享一條：{0} share add <通道> {1}"
+  },
+  "Nothing to change in {0}.": {
+    "ja": "{0} に変えるところはありません。",
+    "zh-TW": "{0} 沒有要改的。"
+  },
   "Nothing to change: {0} has exactly that on {1} ({2}).": {
     "ja": "変更はありません：{1} での {0} のアクセスはすでにそのとおりです（{2}）。",
     "zh-TW": "沒有要改的：{0} 在 {1} 上本來就是這樣（{2}）。"
+  },
+  "Nothing was changed: before anybody gets more access to {0}, Telepy asks for a confirmation, and that works only in the web app.\n{1}/tunnels/groups": {
+    "ja": "何も変更していません：{0} では、誰かのアクセスを増やす前に本人確認が必要で、それは Web アプリでのみできます。\n{1}/tunnels/groups",
+    "zh-TW": "什麼都沒改：{0} 要先確認是你，才能給人更多存取，而那只能在網頁上做。\n{1}/tunnels/groups"
   },
   "Nothing was changed: token {0} can't be kept. A kept token becomes yours, and with this you stop managing {1} yourself, so it would end all the same.": {
     "ja": "何も変更していません：トークン {0} は残せません。残したトークンはあなたのものになりますが、この変更であなた自身も {1} を管理できなくなるため、どのみち使えなくなります。",
@@ -207,9 +387,25 @@
     "ja": "いっしょに変わるもの：",
     "zh-TW": "會跟著變的："
   },
+  "Others change with it: {names}": {
+    "ja": "いっしょに変わる人：{names}",
+    "zh-TW": "跟著變的還有 {names}"
+  },
+  "Out of {group}: {command}": {
+    "ja": "{group} から外す：{command}",
+    "zh-TW": "移出 {group}：{command}"
+  },
+  "PEOPLE": {
+    "ja": "メンバー",
+    "zh-TW": "成員"
+  },
   "PERMISSION": {
     "ja": "権限",
     "zh-TW": "權限"
+  },
+  "Paused on {0}: nobody gets anything there through {1} now. A group you made counts only where you own the tunnel, or are an ADMIN on it directly or through a group the admins keep.": {
+    "ja": "{0} では一時停止中：今は {1} 経由では何も得られません。あなたが作ったグループが有効なのは、あなたがそのトンネルの所有者であるか、「管理」を直接、または管理者が管理するグループ経由で持っているあいだだけです。",
+    "zh-TW": "在 {0} 上暫停中：現在沒有人經由 {1} 拿到什麼。你建的群組，要你是那條通道的擁有者，或「管理」是直接給你的、或來自管理員維護的群組，才算數。"
   },
   "Paused: its members get nothing through it now. A group you made counts only while you own {0}, or are an ADMIN on it directly or through a group the admins keep.": {
     "ja": "一時停止：メンバーは今、この共有から何も得られません。あなたが作ったグループが有効なのは、あなたが {0} の所有者であるか、「管理」を直接、または管理者が管理するグループ経由で持っているあいだだけです。",
@@ -227,6 +423,10 @@
     "ja": "申請",
     "zh-TW": "申請"
   },
+  "Reading who asks for access": {
+    "ja": "アクセスの申請を読み込んでいます",
+    "zh-TW": "正在讀取誰在申請存取"
+  },
   "Reading who can use your tunnels": {
     "ja": "トンネルを使える人を読み込んでいます",
     "zh-TW": "正在讀取誰能用你的通道"
@@ -234,6 +434,34 @@
   "Reading who can use {0}": {
     "ja": "{0} を使える人を読み込んでいます",
     "zh-TW": "正在讀取誰能用 {0}"
+  },
+  "Reading your groups": {
+    "ja": "グループを読み込んでいます",
+    "zh-TW": "正在讀取你的群組"
+  },
+  "Renamed {0} to {1}": {
+    "ja": "{0} の名前を {1} に変えました",
+    "zh-TW": "已把 {0} 改名為 {1}"
+  },
+  "Renaming {0}": {
+    "ja": "{0} の名前を変えています",
+    "zh-TW": "正在幫 {0} 改名"
+  },
+  "Request {id} has been answered already.": {
+    "ja": "申請 {id} にはすでに回答があります。",
+    "zh-TW": "申請 {id} 已經有人決定了。"
+  },
+  "Request {id} is closed: the tunnel is no longer shared with whoever asked.": {
+    "ja": "申請 {id} は終了しています：トンネルはもう申請者と共有されていません。",
+    "zh-TW": "申請 {id} 已經結束：通道不再分享給申請的人。"
+  },
+  "Request {id} is your own: somebody else has to answer it.": {
+    "ja": "申請 {id} は自分のものです。判断はほかの人が行います。",
+    "zh-TW": "申請 {id} 是你自己的，要由別人決定。"
+  },
+  "Request {id} isn't yours to answer: only the tunnel's owner, or an ADMIN on it, decides.": {
+    "ja": "申請 {id} の判断はあなたにはできません。決めるのは、トンネルの所有者か「管理」権限を持つ人です。",
+    "zh-TW": "申請 {id} 不是由你決定的：由那條通道的擁有者或有「管理」權限的人決定。"
   },
   "SHARED WITH": {
     "ja": "共有先",
@@ -243,6 +471,10 @@
     "ja": "何を変えるかを書いてください：権限は --permission <権限>、アカウントは 1 つずつ --account <アカウント>（どれも使わせないなら --no-accounts）、期限は --for <長さ> か --until <日付>。\n  {1} での {0} の今の設定：{2}",
     "zh-TW": "要說改什麼：權限 --permission <權限>；帳號 --account <帳號>，每個寫一次（都不給就寫 --no-accounts）；期限 --for <多久> 或 --until <日期>。\n  {0} 現在在 {1} 上：{2}"
   },
+  "Say what to change: {telepy} share group edit {group} --add <username> (or --remove <username>, or --name <new name>)": {
+    "ja": "何を変えるかを書いてください：{telepy} share group edit {group} --add <ユーザー名>（または --remove <ユーザー名>、または --name <新しい名前>）",
+    "zh-TW": "要說要改什麼：{telepy} share group edit {group} --add <使用者名稱>（或 --remove <使用者名稱>，或 --name <新名稱>）"
+  },
   "Say which accounts of {0} {1} may sign in to without ADMIN: --account <name> for each, or --no-accounts for none (they only see the tunnel).\n  It has: {all}": {
     "ja": "「管理」を外したあと、{1} が {0} のどのアカウントを使えるかを書いてください。1 つずつ --account <アカウント>、どれも使わせないなら --no-accounts（トンネルを見るだけ）です。\n  あるアカウント：{all}",
     "zh-TW": "拿掉「管理」之後，要說 {1} 可以用 {0} 的哪些帳號登入：每個帳號寫一次 --account <帳號>；都不給就寫 --no-accounts（只看得到通道）。\n  有的帳號：{all}"
@@ -251,6 +483,18 @@
     "ja": "{1} が {0} のどのアカウントを使えるかを書いてください。1 つずつ --account <アカウント>、どれも使わせないなら --no-accounts（トンネルを見るだけ）、すべてなら --permission admin です。\n  あるアカウント：{2}",
     "zh-TW": "要說 {1} 可以用 {0} 的哪些帳號登入：每個帳號寫一次 --account <帳號>；都不給就寫 --no-accounts（只看得到通道）；全部都給寫 --permission admin。\n  有的帳號：{2}"
   },
+  "Say which group, and what to change: {telepy} share group edit <group> --add <username> (or --remove <username>, or --name <new name>)": {
+    "ja": "どのグループの何を変えるかを書いてください：{telepy} share group edit <グループ> --add <ユーザー名>（または --remove <ユーザー名>、または --name <新しい名前>）",
+    "zh-TW": "要說是哪一個群組、要改什麼：{telepy} share group edit <群組> --add <使用者名稱>（或 --remove <使用者名稱>，或 --name <新名稱>）"
+  },
+  "Say which group: {0} share group rm <group>": {
+    "ja": "どのグループかを書いてください：{0} share group rm <グループ>",
+    "zh-TW": "要說是哪一個群組：{0} share group rm <群組>"
+  },
+  "Say which request: {telepy} {command} <number>": {
+    "ja": "どの申請かを書いてください：{telepy} {command} <番号>",
+    "zh-TW": "要說是哪一個申請：{telepy} {command} <編號>"
+  },
   "Say which tunnel, and who: {telepy} {command} <tunnel> <who>, a username or group:<name>.": {
     "ja": "どのトンネルを誰に、かを書いてください：{telepy} {command} <トンネル> <相手>。相手はユーザー名か group:<名前> です。",
     "zh-TW": "要說是哪條通道、給誰：{telepy} {command} <通道> <對象>，對象是使用者名稱或 group:<名稱>。"
@@ -258,6 +502,10 @@
   "Say who: a username, or group:<name> for a group.": {
     "ja": "相手を書いてください。人はユーザー名、グループは group:<名前> です。",
     "zh-TW": "要說是誰：人寫使用者名稱，群組寫 group:<名稱>。"
+  },
+  "Say who: a username.": {
+    "ja": "相手をユーザー名で書いてください。",
+    "zh-TW": "要說是誰：寫使用者名稱。"
   },
   "Say who: {telepy} {command} {0} <who>, a username or group:<name>.": {
     "ja": "相手を書いてください：{telepy} {command} {0} <相手>。相手はユーザー名か group:<名前> です。",
@@ -287,6 +535,10 @@
     "ja": "トンネルの共有には {SHARE_SCOPE} 権限が必要ですが、このサインインにはありません。権限を求めてサインインし直します。承認ページで「トンネルの共有」にチェックを入れてください（先に警告が出ます）…",
     "zh-TW": "分享通道需要 {SHARE_SCOPE} 權限，這次登入沒有。重新登入來要這個權限：在授權頁勾選「分享通道」（它會先警告你）…"
   },
+  "Sharing is turned off for your account, so groups can't be made or changed, only deleted. Ask an admin.": {
+    "ja": "あなたのアカウントでは共有を使えないため、グループの作成や変更はできません（削除だけできます）。管理者に相談してください。",
+    "zh-TW": "你的帳號不能分享，所以不能建立也不能改群組，只能刪除。請找管理員。"
+  },
   "Sharing it again doesn't bring back their {0} on {1}": {
     "ja": "もう一度共有しても、{1} に置いていた{0}は戻りません",
     "zh-TW": "再分享一次，原本放在 {1} 上的 {0}不會跟著回來"
@@ -298,6 +550,14 @@
   "Shown without the accounts, the ends and the groups' own rows.": {
     "ja": "アカウント、期限、グループごとの行は表示していません。",
     "zh-TW": "帳號、期限和群組自己的那幾列沒有列出來。"
+  },
+  "Shown without who asks, and for what.": {
+    "ja": "誰が何を申請しているかは表示していません。",
+    "zh-TW": "是誰申請的、申請了什麼，沒有列出來。"
+  },
+  "Sign in again for all of your tunnels: telepy login {0}": {
+    "ja": "すべてのトンネルを対象に、もう一度サインインしてください：telepy login {0}",
+    "zh-TW": "重新登入，範圍選全部的通道：telepy login {0}"
   },
   "Somebody changed this just now, so nothing was done yet. What it would do by now:": {
     "ja": "たった今ほかの人が変更したため、まだ何もしていません。今実行するとこうなります：",
@@ -335,6 +595,10 @@
     "ja": "{0} について Telepy の応答がなかったため、一部しか表示していません。少し待ってからもう一度お試しください。",
     "zh-TW": "{0} 的資料 Telepy 沒有全部回應，所以列出來的不完整。等一下再試。"
   },
+  "Telepy didn't answer for {0}, so what is asked for there isn't shown. Try again in a moment.": {
+    "ja": "{0} について Telepy の応答がなかったため、そこでの申請は表示していません。少し待ってからもう一度お試しください。",
+    "zh-TW": "{0} 的資料 Telepy 沒有回應，所以那裡的申請沒有列出來。等一下再試。"
+  },
   "Telepy didn't answer; try again in a moment.": {
     "ja": "Telepy が応答しませんでした。少し待ってからもう一度お試しください。",
     "zh-TW": "Telepy 沒有回應，等一下再試。"
@@ -346,6 +610,14 @@
   "That is the name of a group: write {0}.": {
     "ja": "それはグループの名前です。{0} と書いてください。",
     "zh-TW": "那是群組的名稱，請寫 {0}。"
+  },
+  "That is when all of their access to {0} ends, which is sooner than {1}.": {
+    "ja": "{0} へのアクセス全体がその時点で終わるため、{1}より短くなります。",
+    "zh-TW": "對方在 {0} 的存取到那時候整個到期，所以不到 {1}。"
+  },
+  "That is when their own share of {0} ends, which is sooner than {1}.": {
+    "ja": "相手に直接共有した {0} がその時点で終わるため、{1}より短くなります。",
+    "zh-TW": "直接分享給對方的 {0} 那時候就到期，所以不到 {1}。"
   },
   "That is you, and these are the tunnels you manage: --who is for the people you share them with.": {
     "ja": "それはあなた自身です。ここに並ぶのはあなたが管理するトンネルで、--who は共有相手を探すためのものです。",
@@ -359,6 +631,10 @@
     "ja": "{source} の API トークンには {SHARE_SCOPE} がありません。\nAPI ページで tunnels:read と {SHARE_SCOPE} 付きのトークンを作り（持っている人はあなたのトンネルをこの Telepy の誰とでも共有できるため、確認を求められます）、今のものと差し替えてください。",
     "zh-TW": "{source} 給的 API token 沒有 {SHARE_SCOPE}。\n在 API 頁建立一個有 tunnels:read 和 {SHARE_SCOPE} 的 token（拿到它的人可以把你的通道分享給這台 Telepy 上的任何人，所以會請你確認），換掉原本給的那一個。"
   },
+  "The tunnel is no longer shared with whoever asked, so there is nothing to approve.\nTo take the request off the list: {0} share decline {id}": {
+    "ja": "このトンネルはもう申請者と共有されていないため、承認するものがありません。\n申請を一覧から消すには：{0} share decline {id}",
+    "zh-TW": "這條通道已經沒有分享給申請的人，沒有東西可以核准。\n要把申請從清單上拿掉：{0} share decline {id}"
+  },
   "The window was too small to show all of this, so nothing was done yet:": {
     "ja": "ウィンドウが小さくてすべてを表示できなかったため、まだ何もしていません：",
     "zh-TW": "剛才視窗太小，沒有全部顯示出來，所以還沒有做："
@@ -367,13 +643,37 @@
     "ja": "アカウントが無効になっています：管理者が有効に戻すまで、どれも効きません。",
     "zh-TW": "對方的帳號停用了：管理員重新啟用之前，這些都沒有作用。"
   },
+  "Their accounts are disabled, so they can't be added to a group: {0}": {
+    "ja": "アカウントが無効なため、グループに追加できない人：{0}",
+    "zh-TW": "這些人的帳號停用了，不能加進群組：{0}"
+  },
   "Theirs: {0}": {
     "ja": "作られているトークン：{0}",
     "zh-TW": "對方的 token：{0}"
   },
+  "Then it goes back to: {0}.": {
+    "ja": "その後は元に戻ります：{0}。",
+    "zh-TW": "之後回到：{0}。"
+  },
+  "Then these tunnels have to be shared with it again: {0}": {
+    "ja": "そのあと、次のトンネルをもう一度共有してください：{0}",
+    "zh-TW": "再把這些通道分享給它一次：{0}"
+  },
+  "There is no request {id} for you to answer.": {
+    "ja": "あなたが判断する申請 {id} はありません。",
+    "zh-TW": "沒有編號 {id} 的申請等你決定。"
+  },
+  "There is no user-id:{id} to put into a group.": {
+    "ja": "グループに入れられる user-id:{id} はいません。",
+    "zh-TW": "沒有 user-id:{id} 這個人可以放進群組。"
+  },
   "There is no {prefix}{id} to share this tunnel with.": {
     "ja": "このトンネルを共有できる相手に {prefix}{id} はありません。",
     "zh-TW": "這條通道沒有 {prefix}{id} 可以分享的對象。"
+  },
+  "There is nobody else on this Telepy yet.": {
+    "ja": "この Telepy にはまだほかの人がいません。",
+    "zh-TW": "這台 Telepy 上還沒有別人。"
   },
   "There is nobody left to share {tunnel} with: everyone on this Telepy has it already. To change what somebody has: telepy share edit": {
     "ja": "{tunnel} を新しく共有できる相手はいません。この Telepy の全員がすでに使えます。内容を変えるには：telepy share edit",
@@ -382,6 +682,14 @@
   "They can change its settings too.": {
     "ja": "設定も変えられます。",
     "zh-TW": "也能改它的設定。"
+  },
+  "They gave no reason.": {
+    "ja": "理由は書かれていません。",
+    "zh-TW": "對方沒有寫原因。"
+  },
+  "They see the answer in the web app, and can ask again.": {
+    "ja": "相手は Web アプリで結果を確認でき、もう一度申請することもできます。",
+    "zh-TW": "對方會在網頁上看到結果，也可以再申請。"
   },
   "They see the tunnel and whether it is online, and can't change its settings.": {
     "ja": "トンネルと接続状態を見られます。設定は変えられません。",
@@ -419,13 +727,21 @@
     "ja": "このサインインでは共有を管理できません。{SHARE_SCOPE} が必要ですが、承認ページでは最初チェックされておらず、警告も出ます。\nサインインし直して「トンネルの共有」にチェックを入れてください：telepy login {server} --scope \"{scopes}\"",
     "zh-TW": "這次登入不能管理分享：那需要 {SHARE_SCOPE}，授權頁預設不勾，還會先警告。\n重新登入並勾選「分享通道」：telepy login {server} --scope \"{scopes}\""
   },
+  "This sign-in works for some of your tunnels only, and a group can reach any of them, so groups can't be seen or changed with it.": {
+    "ja": "このサインインで使えるのは一部のトンネルだけです。グループはどのトンネルにもつながりうるため、このサインインではグループを見ることも変えることもできません。",
+    "zh-TW": "這次登入只能用其中幾條通道，而群組可能通到任何一條，所以不能用它看群組或改群組。"
+  },
   "To keep {name} out, take them out of {list}.": {
     "ja": "{name} を入れないようにするには、{list} から外してください。",
     "zh-TW": "要讓 {name} 進不來，把對方移出 {list}。"
   },
-  "To keep {name} out, take them out of {list}: {0}/tunnels/groups": {
-    "ja": "{name} を入れないようにするには、{list} から外してください：{0}/tunnels/groups",
-    "zh-TW": "要讓 {name} 進不來，把對方移出 {list}：{0}/tunnels/groups"
+  "To keep {name} out: {command}": {
+    "ja": "{name} を入れないようにするには：{command}",
+    "zh-TW": "要讓 {name} 進不來：{command}"
+  },
+  "To make it again: {0} share group add {1}": {
+    "ja": "同じものをもう一度作る：{0} share group add {1}",
+    "zh-TW": "要再建一個一樣的：{0} share group add {1}"
   },
   "To share it again, in the web app: {0}": {
     "ja": "もう一度共有するには Web アプリで：{0}",
@@ -439,25 +755,41 @@
     "ja": "残すトークン",
     "zh-TW": "要留下的 token"
   },
+  "Took {gone} out of {name}": {
+    "ja": "{gone} を {name} から外しました",
+    "zh-TW": "已把 {gone} 從 {name} 拿掉"
+  },
   "UNTIL": {
     "ja": "期限",
     "zh-TW": "期限"
+  },
+  "Use an API token that isn't limited to some tunnels.": {
+    "ja": "トンネルを限定していない API トークンを使ってください。",
+    "zh-TW": "請改用沒有限定通道的 API token。"
   },
   "View": {
     "ja": "閲覧",
     "zh-TW": "檢視"
   },
+  "WANTS": {
+    "ja": "希望",
+    "zh-TW": "想要"
+  },
   "WHO": {
     "ja": "相手",
     "zh-TW": "誰"
   },
-  "Waiting for you: {n}. Decide in the web app, on the tunnel's page under Access.": {
-    "ja": "あなたの判断待ち：{n}。Web アプリでトンネルのページの「アクセス」タブから決めてください。",
-    "zh-TW": "等你決定：{n}。在網頁上那條通道的「存取」分頁處理。"
+  "WHY": {
+    "ja": "理由",
+    "zh-TW": "原因"
   },
-  "Waiting for you: {n}. Decide in the web app: {0}/tunnels/{1}?tab=access": {
-    "ja": "あなたの判断待ち：{n}。Web アプリで決めてください：{0}/tunnels/{1}?tab=access",
-    "zh-TW": "等你決定：{n}。在網頁上處理：{0}/tunnels/{1}?tab=access"
+  "What they asked for.": {
+    "ja": "申請された期間です。",
+    "zh-TW": "對方申請的就是這麼久。"
+  },
+  "What waits for you: {0} share requests": {
+    "ja": "判断待ちの一覧：{0} share requests",
+    "zh-TW": "等你決定的：{0} share requests"
   },
   "What {0} made for this tunnel. Without ADMIN they stop working; the ones that are ticked keep working and become yours.": {
     "ja": "{0} がこのトンネル用に作ったもの。「管理」を外すと使えなくなります。チェックしたものは残り、あなたのものになります。",
@@ -470,6 +802,10 @@
   "Whoever is an ADMIN can use them all.": {
     "ja": "「管理」の人は、もともとすべて使えます。",
     "zh-TW": "有「管理」的人本來就能用全部。"
+  },
+  "Why they ask: {said}": {
+    "ja": "理由：{said}",
+    "zh-TW": "原因：{said}"
   },
   "With --token or TELEPY_TOKEN nothing is asked.": {
     "ja": "--token や TELEPY_TOKEN を使うときは、何も尋ねません。",
@@ -487,6 +823,10 @@
     "ja": "やめると、{0} は {1} を使えなくなります。",
     "zh-TW": "取消之後，{0} 就不能再用 {1}。"
   },
+  "Without {name}, its people lose what they have through it:": {
+    "ja": "{name} がなくなると、メンバーはそれを通じて得ているものを失います：",
+    "zh-TW": "沒有了 {name}，裡面的人會失去經由它拿到的："
+  },
   "Write the number after it, as in {prefix}12 (not '{raw}').": {
     "ja": "後ろに番号を書いてください。例：{prefix}12（'{raw}' は不可）。",
     "zh-TW": "後面要接編號，例如 {prefix}12（不是 '{raw}'）。"
@@ -495,13 +835,57 @@
     "ja": "ここではトンネルだけを書いてください：{0}。相手がログインできるアカウントは別のフラグで指定します：--account {account}",
     "zh-TW": "這裡只寫通道：{0}。別人可以登入的帳號另外用旗標寫：--account {account}"
   },
+  "You already have a group called {0}. To change who is in it: {1} share group edit {2}": {
+    "ja": "{0} というグループはすでにあります。メンバーを変える：{1} share group edit {2}",
+    "zh-TW": "你已經有叫 {0} 的群組了。要改裡面有誰：{1} share group edit {2}"
+  },
+  "You approved request {id} already ({when}).": {
+    "ja": "申請 {id} はあなたがすでに承認しました（{when}）。",
+    "zh-TW": "你已經核准申請 {id} 了（{when}）。"
+  },
+  "You can't add anybody to a group yet: that takes a tunnel you own, or one you are an ADMIN on.": {
+    "ja": "まだグループに人を追加できません。自分のトンネルか、「管理」を持つトンネルが必要です。",
+    "zh-TW": "你還不能把人加進群組：要先有自己的通道，或在哪一條通道上有「管理」。"
+  },
+  "You declined request {id} already ({when}).": {
+    "ja": "申請 {id} はあなたがすでに却下しました（{when}）。",
+    "zh-TW": "你已經婉拒申請 {id} 了（{when}）。"
+  },
+  "You have no groups yet. Make one: {0} share group add <name> <username>": {
+    "ja": "まだグループがありません。作る：{0} share group add <名前> <ユーザー名>",
+    "zh-TW": "你還沒有群組。建一個：{0} share group add <名稱> <使用者名稱>"
+  },
+  "Your groups: {0}": {
+    "ja": "あなたのグループ：{0}",
+    "zh-TW": "你的群組：{0}"
+  },
   "account disabled": {
     "ja": "アカウント無効",
     "zh-TW": "帳號已停用"
   },
+  "add {who}": {
+    "ja": "{who} を追加",
+    "zh-TW": "加入 {who}"
+  },
+  "add {who}: nothing changes for them": {
+    "ja": "{who} を追加：使えるものは今と同じです",
+    "zh-TW": "加入 {who}：能用的跟現在一樣"
+  },
   "all of them": {
     "ja": "すべて",
     "zh-TW": "全部"
+  },
+  "approve it in the web app": {
+    "ja": "承認は Web アプリで",
+    "zh-TW": "請在網頁上核准"
+  },
+  "approve it in the web app: {0} asks for a confirmation first": {
+    "ja": "承認は Web アプリで：{0} は先に本人確認が必要です",
+    "zh-TW": "請在網頁上核准：{0} 要先確認是你"
+  },
+  "approve which request?": {
+    "ja": "どの申請を承認しますか？",
+    "zh-TW": "核准哪一個申請？"
   },
   "asks for a confirmation: share it in the web app": {
     "ja": "本人確認が必要：Web アプリで共有",
@@ -519,9 +903,21 @@
     "ja": "どのトンネルの共有を変えますか？",
     "zh-TW": "改哪一條通道的分享？"
   },
+  "change which group?": {
+    "ja": "どのグループを変えますか？",
+    "zh-TW": "要改哪一個群組？"
+  },
   "change whose access?": {
     "ja": "誰のアクセスを変えますか？",
     "zh-TW": "改誰的？"
+  },
+  "decline which request?": {
+    "ja": "どの申請を却下しますか？",
+    "zh-TW": "婉拒哪一個申請？"
+  },
+  "delete which group?": {
+    "ja": "どのグループを削除しますか？",
+    "zh-TW": "要刪除哪一個群組？"
   },
   "every account": {
     "ja": "すべてのアカウント",
@@ -547,6 +943,18 @@
     "ja": "期限なし",
     "zh-TW": "沒有期限"
   },
+  "no reason given": {
+    "ja": "理由の記入なし",
+    "zh-TW": "沒有寫原因"
+  },
+  "nobody yet": {
+    "ja": "まだ誰もいません",
+    "zh-TW": "還沒有人"
+  },
+  "none yet": {
+    "ja": "まだありません",
+    "zh-TW": "還沒有"
+  },
   "now through group:{group}": {
     "ja": "現在は group:{group} 経由",
     "zh-TW": "目前經由 group:{group}"
@@ -562,6 +970,18 @@
   "paused": {
     "ja": "一時停止中",
     "zh-TW": "暫停中"
+  },
+  "people": {
+    "ja": "メンバー",
+    "zh-TW": "成員"
+  },
+  "remove {who}": {
+    "ja": "{who} を外す",
+    "zh-TW": "拿掉 {who}"
+  },
+  "remove {who}: nothing changes for them": {
+    "ja": "{who} を外す：使えるものは今と同じです",
+    "zh-TW": "拿掉 {who}：能用的跟現在一樣"
   },
   "save": {
     "ja": "保存",
@@ -587,6 +1007,10 @@
     "ja": "共有なし",
     "zh-TW": "沒有分享給任何人"
   },
+  "somebody whose account is deleted": {
+    "ja": "削除されたアカウントの人",
+    "zh-TW": "帳號已刪除的人"
+  },
   "still {0}": {
     "ja": "{0}のまま",
     "zh-TW": "一樣是{0}"
@@ -607,9 +1031,29 @@
     "ja": "telepy share ls <トンネル> で、そのうちの 1 本を使える人を表示します。",
     "zh-TW": "telepy share ls <通道> 列出誰在用其中一條。"
   },
+  "the account is gone": {
+    "ja": "アカウントはもうありません",
+    "zh-TW": "帳號已經不在了"
+  },
+  "their account is deleted": {
+    "ja": "相手のアカウントは削除済み",
+    "zh-TW": "對方的帳號已經刪除"
+  },
+  "their account is deleted, so there is nothing to approve": {
+    "ja": "相手のアカウントは削除済みで、承認するものがありません",
+    "zh-TW": "對方的帳號已經刪除，沒有東西可以核准"
+  },
   "then {0} through group:{1}": {
     "ja": "その後は group:{1} の{0}",
     "zh-TW": "之後照 group:{1}：{0}"
+  },
+  "token {name} of {on}: stops working (you made it)": {
+    "ja": "{on} のトークン {name}：使えなくなります（あなたが作成）",
+    "zh-TW": "{on} 的 token {name}：會失效（你建的）"
+  },
+  "token {name} of {on}: stops working ({by} made it)": {
+    "ja": "{on} のトークン {name}：使えなくなります（{by} が作成）",
+    "zh-TW": "{on} 的 token {name}：會失效（{by} 建的）"
   },
   "token {name}: stops working (you made it)": {
     "ja": "トークン {name}：使えなくなります（あなたが作成）",
@@ -623,6 +1067,14 @@
     "ja": "トークン {name}：使えなくなります（{by} が作成。残すには {0} {1}）",
     "zh-TW": "token {name}：會失效（{by} 建的；要留下就加 {0} {1}）"
   },
+  "tunnel #{0} (you can't see it any more)": {
+    "ja": "トンネル #{0}（もう見られません）",
+    "zh-TW": "通道 #{0}（你已經看不到它了）"
+  },
+  "type a name or a number": {
+    "ja": "名前か番号を入力",
+    "zh-TW": "輸入名字或編號"
+  },
   "type a name or an email": {
     "ja": "名前かメールを入力",
     "zh-TW": "輸入名字或 email"
@@ -631,6 +1083,10 @@
     "ja": "{0} まで",
     "zh-TW": "到 {0}"
   },
+  "what they ask for is no longer there": {
+    "ja": "申請されたアカウントはもうありません",
+    "zh-TW": "申請的帳號已經不在了"
+  },
   "when you remove it": {
     "ja": "取り消すまで",
     "zh-TW": "直到你移除"
@@ -638,6 +1094,10 @@
   "which of their tokens to keep?": {
     "ja": "相手のトークンのうちどれを残しますか？",
     "zh-TW": "要留下對方的哪些 token？"
+  },
+  "who is in it?": {
+    "ja": "メンバーを選ぶ",
+    "zh-TW": "裡面有誰？"
   },
   "would be paused": {
     "ja": "共有しても一時停止",
@@ -651,6 +1111,10 @@
     "ja": "30m、8h、7d、4w のように書いてください（'{raw}' は不可）。日付は --until に書きます",
     "zh-TW": "寫成 30m、8h、7d、4w 這樣（不是 '{raw}'）；要寫日期用 --until"
   },
+  "write the request's number, as in 12 (not '{raw}')": {
+    "ja": "申請の番号を書いてください。例：12（'{raw}' は不可）",
+    "zh-TW": "寫申請的編號，例如 12（不是 '{raw}'）"
+  },
   "you": {
     "ja": "自分",
     "zh-TW": "你自己"
@@ -658,6 +1122,14 @@
   "you remove it": {
     "ja": "取り消すまで",
     "zh-TW": "直到你移除"
+  },
+  "your own request": {
+    "ja": "自分の申請",
+    "zh-TW": "你自己的申請"
+  },
+  "your own request: somebody else has to answer it": {
+    "ja": "自分の申請（判断はほかの人）",
+    "zh-TW": "你自己的申請，要由別人決定"
   },
   "yours": {
     "ja": "あなたが作成",
@@ -715,6 +1187,10 @@
     "ja": "{1} の一覧に {0} はもうないため、何も行いませんでした。",
     "zh-TW": "{1} 的名單上已經沒有 {0}，所以什麼都沒做。"
   },
+  "{0} is no longer one of your groups, so nothing was done.": {
+    "ja": "{0} はもうあなたのグループではないため、何もしていません。",
+    "zh-TW": "{0} 已經不是你的群組了，所以什麼都沒做。"
+  },
   "{0} is no longer shared with {1}. Nobody had it only through that group": {
     "ja": "{0} と {1} の共有をやめました。このグループだけで使えていた人はいません",
     "zh-TW": "{0} 不再分享給 {1}。沒有人是只靠這個群組才能用它"
@@ -743,6 +1219,10 @@
     "ja": "{0} はまだ「管理」で、そのあいだトークンはそのまま使えます：{FLAG} は何もしませんでした。",
     "zh-TW": "{0} 還有「管理」，對方建的 token 就照樣能用：{FLAG} 沒有作用。"
   },
+  "{0} is written after both --add and --remove.": {
+    "ja": "{0} が --add と --remove の両方に書かれています。",
+    "zh-TW": "{0} 同時寫在 --add 和 --remove 後面。"
+  },
   "{0} isn't shared with {1}, so there is nothing to take back.": {
     "ja": "{0} は {1} と共有されていないので、やめる共有はありません。",
     "zh-TW": "{0} 沒有分享給 {1}，沒有東西可以取消。"
@@ -763,6 +1243,10 @@
     "ja": "{1} まで{0}、その後は{2}",
     "zh-TW": "{0}（到 {1}），之後是{2}"
   },
+  "{0} will change like this:": {
+    "ja": "{0} はこう変わります：",
+    "zh-TW": "{0} 會有這些改變："
+  },
   "{0}, which stop working unless ticked": {
     "ja": "{0}。チェックしないと使えなくなります",
     "zh-TW": "{0}，不勾就會失效"
@@ -771,6 +1255,10 @@
     "ja": "{0}、{1}",
     "zh-TW": "{0}，{1}"
   },
+  "{0}:": {
+    "ja": "{0}：",
+    "zh-TW": "{0}："
+  },
   "{0}: not affected ({1} shared {2} with them, and taking that back is a step of its own)": {
     "ja": "{0}：影響なし（{1} が {2} を共有した相手です。やめるなら別に操作します）",
     "zh-TW": "{0}：不受影響（{1} 把 {2} 分享給對方的，要另外取消）"
@@ -778,6 +1266,18 @@
   "{0}: {what}": {
     "ja": "{0}：{what}",
     "zh-TW": "{0}：{what}"
+  },
+  "{by} approved request {id} already ({when}).": {
+    "ja": "申請 {id} は {by} がすでに承認しました（{when}）。",
+    "zh-TW": "{by} 已經核准申請 {id} 了（{when}）。"
+  },
+  "{by} declined request {id} already ({when}).": {
+    "ja": "申請 {id} は {by} がすでに却下しました（{when}）。",
+    "zh-TW": "{by} 已經婉拒申請 {id} 了（{when}）。"
+  },
+  "{by} withdrew request {id} ({when}).": {
+    "ja": "{by} が申請 {id} を取り下げました（{when}）。",
+    "zh-TW": "{by} 撤回了申請 {id}（{when}）。"
   },
   "{called} (whoever joins it; nobody is in it now)": {
     "ja": "{called}（今は誰もいません。これから入る人が対象です）",
@@ -815,6 +1315,22 @@
     "ja": "{name}（{0} まで）",
     "zh-TW": "{name}（到 {0}）"
   },
+  "{name} ({level})": {
+    "ja": "{name}（{level}）",
+    "zh-TW": "{name}（{level}）"
+  },
+  "{name} ({level}, paused)": {
+    "ja": "{name}（{level}、一時停止中）",
+    "zh-TW": "{name}（{level}，暫停中）"
+  },
+  "{name} is a group {owner} made: only {owner} can change it.": {
+    "ja": "{name} は {owner} が作ったグループで、変えられるのは {owner} だけです。",
+    "zh-TW": "{name} 是 {owner} 建的群組，只有 {owner} 能改。"
+  },
+  "{name} is kept by the admins: they decide who is in it.": {
+    "ja": "{name} は管理者が管理していて、メンバーは管理者が決めます。",
+    "zh-TW": "{name} 由管理員維護，裡面有誰由他們決定。"
+  },
   "{name} is yourself: your own access isn't changed here. You can leave a tunnel in the Telepy web app.": {
     "ja": "{name} は自分自身です。自分のアクセスはここでは変えられません。トンネルから抜けるには Telepy の Web アプリを使ってください。",
     "zh-TW": "{name} 是你自己：這裡不改自己的存取權。要離開一條通道，請用 Telepy 網頁。"
@@ -838,6 +1354,10 @@
   "{n} through another group": {
     "ja": "{n} 人は別のグループ経由",
     "zh-TW": "{n} 人經由別的群組"
+  },
+  "{n} waiting for you: {command}": {
+    "ja": "{n}があなたの判断を待っています：{command}",
+    "zh-TW": "{n}等你決定：{command}"
   },
   "{n} with settings of their own": {
     "ja": "{n} 人は個別の設定あり",
@@ -867,6 +1387,10 @@
     "ja": "{tunnel} は誰とも共有されていないので、やめる共有はありません。",
     "zh-TW": "{tunnel} 沒有分享給任何人，沒有東西可以取消。"
   },
+  "{typed} is yourself: a group is for the others you share with, so you don't need to be in it.": {
+    "ja": "{typed} はあなた自身です。グループは共有する相手のためのものなので、あなたが入る必要はありません。",
+    "zh-TW": "{typed} 是你自己：群組是給你要分享的人用的，你不必在裡面。"
+  },
   "{what} (in group:{group})": {
     "ja": "{what}（group:{group} のメンバー）",
     "zh-TW": "{what}（在 group:{group} 裡）"
@@ -886,6 +1410,10 @@
   "{what}, for {0} from when you press Enter": {
     "ja": "{what}（Enter を押してから {0}）",
     "zh-TW": "{what}，從按下 Enter 起算 {0}"
+  },
+  "{what}, for {0}: it ends by itself at {1}": {
+    "ja": "{what}（{0}、{1} に自動で終了）",
+    "zh-TW": "{what}，{0}，到 {1} 自動收回"
   },
   "{what}, until you remove it": {
     "ja": "{what}（取り消すまで）",
@@ -922,5 +1450,21 @@
   "{who} has now: {had}": {
     "ja": "{who} の今の設定：{had}",
     "zh-TW": "{who} 現在：{had}"
+  },
+  "{who} wants to sign in to {tunnel} as {accounts}, for {time}": {
+    "ja": "{who} が {accounts} で {tunnel} へのログインを希望しています（{time}）",
+    "zh-TW": "{who} 想用 {accounts} 登入 {tunnel}，{time}"
+  },
+  "{who} wants {level} on {tunnel} and to sign in as {accounts}, for {time}": {
+    "ja": "{who} が {tunnel} の{level}権限と {accounts} でのログインを希望しています（{time}）",
+    "zh-TW": "{who} 想要 {tunnel} 的{level}權限，也想用 {accounts} 登入，{time}"
+  },
+  "{who} wants {level} on {tunnel}, for {time}": {
+    "ja": "{who} が {tunnel} の{level}権限を希望しています（{time}）",
+    "zh-TW": "{who} 想要 {tunnel} 的{level}權限，{time}"
+  },
+  "“{said}”": {
+    "ja": "「{said}」",
+    "zh-TW": "「{said}」"
   }
 }

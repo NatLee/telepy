@@ -146,12 +146,12 @@ impl Editing<'_> {
         let kept = to_keep(keep, on, who, had, &will)?;
         let unused = (kept.is_empty() && !keep.is_empty()).then(|| tokens::unused(who));
         let asks = Asks { yes: self.how.yes, keepable: (who.kind == Kind::Person).then_some(who.name.as_str()), ask: tr!("Change what {} has on {} all the same?", who.text(), on.name()) };
-        let change = Change { on, request: &request(on, who, &terms, &kept), doing: &tr!("Changing what {} has on {}", who.text(), on.name()), see: &spot.see() };
+        let change = Change { on: on.into(), request: &request(on, who, &terms, &kept), doing: &tr!("Changing what {} has on {}", who.text(), on.name()), see: &spot.see() };
         let made = self.making.make(&change, |told| giving.statement(&will, told), |told, stale| asks.first(told, stale, || giving.now_and_then(&will).into_iter().chain(tokens::yours(who, &kept)).collect()))?;
         let Some(made) = made else { return Ok(self.making.again()) };
         let code = made.said(self.api, on, self.how.json, |did| {
             let now = written(&did.answer, who, &will);
-            let away = change::offline(on, &did.told, None);
+            let away = change::offline(&on.device.tunnel, &did.told, None);
             change::done(giving.says(&who.called(), &now, None).into_iter().chain(still).chain(tokens::yours(who, &kept)).chain(unused).chain(away).collect());
         })?;
         Ok(Next::Done(code))

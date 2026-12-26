@@ -41,8 +41,13 @@ impl Tunnel {
 
     /// 網頁上管它的分享的那一頁。/ The page of the web app where its sharing is managed.
     pub fn page(&self, server: &str) -> String {
-        format!("{server}/tunnels/{}?tab=access", self.id())
+        page_of(server, &self.device.tunnel)
     }
+}
+
+/// 網頁上管這條通道分享的那一頁。/ The page of the web app where this tunnel's sharing is managed.
+pub(super) fn page_of(server: &str, t: &Value) -> String {
+    format!("{server}/tunnels/{}?tab=access", id_text(t))
 }
 
 /// 要動的是哪一條、對誰，和是怎麼來的。/ Which tunnel and whom it is about, and how that was said.
@@ -191,7 +196,7 @@ pub(super) fn walk<T>(api: &Api, d: Dashboard, me: &str, typed: (Option<&str>, O
 }
 
 /// 重讀之後的同一條通道。/ The same tunnel, once read again.
-fn still_mine<'a>(tunnels: &'a [Value], on: &Tunnel) -> Result<&'a Value> {
+pub(super) fn still_mine<'a>(tunnels: &'a [Value], on: &Tunnel) -> Result<&'a Value> {
     let Some(t) = tunnels.iter().find(|t| id_text(t) == on.id()) else {
         bail!(tr!("{} is no longer among your tunnels, so nothing was done.", on.name()));
     };
@@ -199,7 +204,7 @@ fn still_mine<'a>(tunnels: &'a [Value], on: &Tunnel) -> Result<&'a Value> {
 }
 
 /// 打在指令上的那一條；分享不歸我管的就說不行。/ The one typed on the command line; one whose sharing isn't mine to manage is refused.
-fn mine<'a>(tunnels: &'a [Value], raw: &str) -> Result<&'a Value> {
+pub(super) fn mine<'a>(tunnels: &'a [Value], raw: &str) -> Result<&'a Value> {
     managed(tunnel(tunnels, raw)?)
 }
 

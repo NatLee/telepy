@@ -198,6 +198,14 @@ pub(super) fn plain(text: &str) -> bool {
 }
 
 impl People {
+    /// 群組裡可以有的人：`some` = 伺服器說可以加的，和已經在我的群組裡的（停用了的也在），重複的一次。
+    /// The people a group can have: `some` = those the server says can be added and those already in one of my groups (disabled ones too), each of them once.
+    pub fn persons<'v>(some: impl Iterator<Item = &'v Value>, me: &str) -> People {
+        let mut seen = std::collections::BTreeSet::new();
+        let all = some.filter_map(|p| Who::of(Kind::Person, ("id", "username"), p, None)).filter(|who| seen.insert(who.id)).collect();
+        People { all, me: me.to_string(), owner: String::new() }
+    }
+
     /// `shared` = `shared-users` 的回答，`free` = `available-users` 的，`groups` = `group-shares` 的。
     /// `shared` = the answer of `shared-users`, `free` that of `available-users`, `groups` that of `group-shares`.
     pub fn of(shared: &Value, free: &Value, groups: &Value, me: &str, owner: &str) -> People {

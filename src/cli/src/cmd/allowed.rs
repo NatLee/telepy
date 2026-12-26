@@ -1,17 +1,19 @@
 //! 這次登入缺的權限（要自己勾的 `tunnels:delete`、`tunnels:share`，核可時拿掉或登入比它早的 `proxy:use`）：在終端機上當場重新
-//! 登入一次去要。要的是這次登入本來就有的，再加上這一個：不順便把別的權限要回來，也不弄丟之前勾過的。不在終端機上、要了給
-//! 程式讀的格式、用的是 API token：不開瀏覽器，只說怎麼拿到它。
+//! 登入一次去要。要的是這次登入本來就有的，再加上這件事用得到的（[`Needs::scopes`]）：不順便把別的權限要回來，也不弄丟之前勾過的。
+//! 不在終端機上、要了給程式讀的格式、用的是 API token：不開瀏覽器，只說怎麼拿到它。
 //! A permission this sign-in lacks (`tunnels:delete` and `tunnels:share`, which are ticked by hand; `proxy:use` when it
 //! was unticked or the sign-in is older): on a terminal, signing in once more right here to ask for it. What is asked
-//! for is what the sign-in held already and this one: nothing else comes back along the way, and nothing ticked earlier
-//! is lost. Without a terminal, with a format for programs, or with an API token no browser is opened: the command only
-//! says how to get the permission.
+//! for is what the sign-in held already and what this work uses ([`Needs::scopes`]): nothing else comes back along the
+//! way, and nothing ticked earlier is lost. Without a terminal, with a format for programs, or with an API token no
+//! browser is opened: the command only says how to get the permission.
 
 use super::*;
 
-/// 一個這樣的權限，和說它的話。/ One such permission, and what is said about it.
+/// 一件事要的權限，和說它的話。/ What a piece of work takes in permissions, and what is said about it.
 pub(crate) struct Needs {
-    pub(crate) scope: &'static str,
+    /// 這件事用得到的全部：少一個，要到了別的也做不成（要先找到是哪一條通道的，連 `tunnels:read` 也寫）。只寫用得到的，別的不順便要。
+    /// All that it uses: with one missing, having the others would not do (work that has to find the tunnel first names `tunnels:read` too). And only that, so that nothing more is asked for along the way.
+    pub(crate) scopes: &'static [&'static str],
     /// 重新登入之前：要做的事需要它；要自己勾的，在核可的頁面勾哪一格。/ Before signing in again: what is to be done needs it, and for one ticked by hand, which box on the approval page.
     pub(crate) asking: fn() -> String,
 }
@@ -34,16 +36,19 @@ impl Held {
         Held { scopes, tunnels: c.at("tunnel_ids").as_array().map(|ids| ids.iter().filter_map(Value::as_i64).collect()) }
     }
 
-    /// 為了 `scope` 重新登入時，核可的頁面上還要自己選的（[`to_choose`]）。/ What has to be chosen by hand on the approval page when signing in again for `scope` ([`to_choose`]).
-    pub(crate) fn to_keep(&self, api: &Api, scope: &str, with_code: bool) -> Vec<String> {
-        to_choose(&self.with(scope), scope, self.tunnels.as_ref().map(|ids| limited_to(api, ids)).as_deref(), with_code)
+    /// 為了這件事重新登入時，核可的頁面上還要自己選的（[`to_choose`]）。/ What has to be chosen by hand on the approval page when signing in again for this ([`to_choose`]).
+    pub(crate) fn to_keep(&self, api: &Api, needs: &Needs, with_code: bool) -> Vec<String> {
+        to_choose(&self.with(needs), needs.scopes, self.tunnels.as_ref().map(|ids| limited_to(api, ids)).as_deref(), with_code)
     }
 
-    /// 重新登入要的：現在有的（不知道有什麼就用預設的），加上這一個。/ What a new sign-in asks for: what this one holds (the default when that isn't known), and this one.
-    pub(crate) fn with(&self, scope: &str) -> String {
+    /// 重新登入要的：現在有的（不知道有什麼就用預設的），加上這件事用得到而還沒有的。
+    /// What a new sign-in asks for: what this one holds (the default when that isn't known), and what this work uses that it lacks.
+    pub(crate) fn with(&self, needs: &Needs) -> String {
         let mut scopes: Vec<&str> = if self.scopes.is_empty() { DEFAULT_SCOPE.split_whitespace().collect() } else { self.scopes.iter().map(String::as_str).collect() };
-        if !scopes.contains(&scope) {
-            scopes.push(scope);
+        for scope in needs.scopes {
+            if !scopes.contains(scope) {
+                scopes.push(scope);
+            }
         }
         scopes.join(" ")
     }
@@ -61,8 +66,8 @@ pub(crate) fn again(api: &Api, needs: &Needs) -> Result<Api> {
     let before = api.get("/api/auth/user/profile")?;
     let held = Held::of(&before);
     ui::tell(color::PLAIN, &(needs.asking)());
-    let args = LoginArgs { url: Some(api.server.clone()), with_token: None, scope: held.with(needs.scope), no_browser: false, device: false, no_device: false };
-    sign_in_to(api.server.clone(), None, args, None, Some(&|with_code| held.to_keep(api, needs.scope, with_code)))?;
+    let args = LoginArgs { url: Some(api.server.clone()), with_token: None, scope: held.with(needs), no_browser: false, device: false, no_device: false };
+    sign_in_to(api.server.clone(), None, args, None, Some(&|with_code| held.to_keep(api, needs, with_code)))?;
     // 問的是接下來要用的那一份登入：另一個視窗也剛好在登入的話，存著的不一定是這裡登入的那一個。/ The sign-in that is asked is the one used from here on: with another window signing in too, what is stored need not be the one made here.
     let now = Api::open(Some(&api.server), None)?;
     same_person(&before, &now.get("/api/auth/user/profile")?)?;
@@ -96,15 +101,15 @@ fn box_of(scope: &str) -> Option<&'static str> {
 }
 
 /// 核可的頁面不一定知道是哪一次登入在要：用代碼時它認不出是哪一台電腦，瀏覽器裡它只認得之前用瀏覽器登入的。它不知道的時候
-/// 不會標出現在有什麼，也不會維持只限哪幾條，所以要自己選的先在這裡列出來。`asked` = 正在要的那一個：用瀏覽器登入時前一句剛
+/// 不會標出現在有什麼，也不會維持只限哪幾條，所以要自己選的先在這裡列出來。`asked` = 正在要的：用瀏覽器登入時前一句剛
 /// 說過（[`Needs::asking`]），只列別的。`tunnels` = 限的那幾條（None = 全部）。純函式。
 /// The approval page doesn't always know which sign-in asks: with a code it can't tell the computer, and in the browser
 /// it only recognises an earlier sign-in made in the browser. Not knowing, it neither marks what is held now nor keeps
-/// the limit to some tunnels, so what has to be chosen by hand is listed here first. `asked` = the one being asked for:
+/// the limit to some tunnels, so what has to be chosen by hand is listed here first. `asked` = what is being asked for:
 /// in the browser the line before has just named it ([`Needs::asking`]), so only the others are listed. `tunnels` = those
 /// it is limited to (None = all). Pure.
-fn to_choose(scope: &str, asked: &str, tunnels: Option<&[String]>, with_code: bool) -> Vec<String> {
-    let boxes: Vec<&str> = scope.split_whitespace().filter(|s| with_code || *s != asked).filter_map(box_of).collect();
+fn to_choose(scope: &str, asked: &[&str], tunnels: Option<&[String]>, with_code: bool) -> Vec<String> {
+    let boxes: Vec<&str> = scope.split_whitespace().filter(|s| with_code || !asked.contains(s)).filter_map(box_of).collect();
     let tick = (!boxes.is_empty()).then(|| {
         let boxes = boxes.join(ts!(", "));
         if with_code {
@@ -122,18 +127,22 @@ mod tests {
     use super::*;
     use crate::lang::{Lang, Speaking};
 
+    /// 每個指令去要的，就是它用得到的：刪除和分享要先讀得到通道，代理不用。/ What each command asks for is what it uses: deleting and sharing have to read the tunnels first, the proxy doesn't.
     #[test]
-    fn a_new_sign_in_asks_for_what_was_held_and_one_more() {
+    fn a_new_sign_in_asks_for_what_was_held_and_what_the_work_uses() {
         let held = |scopes: &[&str]| Held::of(&json!({ "credential": { "scopes": scopes, "tunnel_ids": null } }));
-        for (has, wants, asks) in [
-            (&["tunnels:read", "ssh:exec"][..], "tunnels:delete", "tunnels:read ssh:exec tunnels:delete".to_string()),
-            (&["tunnels:read", "tunnels:delete"], "tunnels:share", "tunnels:read tunnels:delete tunnels:share".to_string()),
-            (&["tunnels:read", "tunnels:delete"], "tunnels:delete", "tunnels:read tunnels:delete".to_string()),
-            (&[], "tunnels:delete", format!("{DEFAULT_SCOPE} tunnels:delete")),
+        for (has, needs, asks) in [
+            (&["tunnels:read", "ssh:exec"][..], &DELETE, "tunnels:read ssh:exec tunnels:delete".to_string()),
+            (&["tunnels:read", "tunnels:delete"], &share::SHARE, "tunnels:read tunnels:delete tunnels:share".to_string()),
+            (&["tunnels:read", "tunnels:delete"], &DELETE, "tunnels:read tunnels:delete".to_string()),
+            (&["ssh:exec"], &DELETE, "ssh:exec tunnels:read tunnels:delete".to_string()),
+            (&["ssh:exec"], &share::SHARE, "ssh:exec tunnels:read tunnels:share".to_string()),
+            (&["ssh:exec"], &PROXY, "ssh:exec proxy:use".to_string()),
+            (&[], &DELETE, format!("{DEFAULT_SCOPE} tunnels:delete")),
         ] {
-            assert_eq!(held(has).with(wants), asks, "{has:?}");
+            assert_eq!(held(has).with(needs), asks, "{has:?}");
         }
-        assert_eq!(Held::of(&json!({ "username": "alice" })).with("tunnels:share"), format!("{DEFAULT_SCOPE} tunnels:share"), "an answer without a credential");
+        assert_eq!(Held::of(&json!({ "username": "alice" })).with(&share::SHARE), format!("{DEFAULT_SCOPE} tunnels:share"), "an answer without a credential");
     }
 
     /// 換了人就停下來，說現在是誰、之前是誰。/ With somebody else it stops, and says who it is now and who it was before.
@@ -164,7 +173,7 @@ mod tests {
                 assert!(page.contains(&line), "{dir}: {line}");
             }
             let some = page.lines().find_map(|l| l.trim().strip_prefix("\"oauth.tunnelsSome\": \"")?.strip_suffix("\",")).unwrap().to_string();
-            assert!(to_choose("tunnels:share", "tunnels:share", Some(&["nas".into()]), true).concat().contains(&some), "{dir}: {some}");
+            assert!(to_choose("tunnels:share", &["tunnels:share"], Some(&["nas".into()]), true).concat().contains(&some), "{dir}: {some}");
         }
     }
 
@@ -190,7 +199,7 @@ mod tests {
             ("tunnels:read ssh:exec tunnels:share", "tunnels:share", Some(&some[..]), false, &[keep]),
             ("tunnels:read ssh:exec tunnels:share", "tunnels:share", None, false, &[]),
         ] {
-            assert_eq!(to_choose(scope, asked, tunnels, with_code), says, "{scope}, with a code: {with_code}");
+            assert_eq!(to_choose(scope, &[asked], tunnels, with_code), says, "{scope}, with a code: {with_code}");
         }
     }
 }

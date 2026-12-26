@@ -14,6 +14,7 @@
 //! when it doesn't, all of it is told and asked about again.
 
 use super::access::{self, Access};
+use super::group::Mine;
 use super::menu::Tunnel;
 use super::*;
 use crate::unreached::Unreached;
@@ -56,6 +57,46 @@ struct Names {
     me: String,
     /// 跟別的群組同名的那幾個，編號。/ The groups that share their name with another, by number.
     twins: Vec<i64>,
+    /// 改的就是這個群組：每一句說的都是它，不必再寫一次。/ The very group that is changed: every line is about it, so it isn't named again.
+    about: Option<i64>,
+}
+
+/// 改的是什麼：一條通道的分享，或我的一個群組。/ What is changed: the sharing of a tunnel, or one of my groups.
+#[derive(Clone, Copy)]
+pub(super) enum On<'a> {
+    Tunnel(&'a Tunnel),
+    Group(&'a Mine),
+}
+
+impl<'a> From<&'a Tunnel> for On<'a> {
+    fn from(on: &'a Tunnel) -> On<'a> {
+        On::Tunnel(on)
+    }
+}
+
+impl<'a> From<&'a Mine> for On<'a> {
+    fn from(group: &'a Mine) -> On<'a> {
+        On::Group(group)
+    }
+}
+
+impl On<'_> {
+    /// 名單是哪一個樣子的分享。群組的改動說的全部照伺服器的預告，不靠名單，所以沒有。
+    /// Which state of the sharing the lists show. What is said about a group's change comes from the server's preview alone, not from the lists, so there is none.
+    fn state(&self) -> Option<&str> {
+        match self {
+            On::Tunnel(on) => on.state.as_deref(),
+            On::Group(_) => None,
+        }
+    }
+
+    /// 伺服器的預告；None = 跟手上的名單不是同一個樣子的分享。/ The server's preview; None = it isn't of the same state of the sharing as the lists at hand.
+    fn told(&self, answer: Value, me: &str) -> Result<Option<Told>> {
+        Ok(match self {
+            On::Tunnel(on) => Some(Told::answered(answer, me, on.people.twins())?).filter(|told| told.speaks_of(on)),
+            On::Group(group) => Some(Told::of_group(answer, me, group)?),
+        })
+    }
 }
 
 /// 伺服器說會改到什麼：`dry_run` 的回答。/ What the server says would change: the answer to a `dry_run`.
@@ -101,7 +142,65 @@ impl Told {
         for key in ["changes", "tokens"] {
             listed(&answer, key)?;
         }
-        Ok(Told { answer, names: Names { me: me.to_string(), twins } })
+        Ok(Told { answer, names: Names { me: me.to_string(), twins, about: None } })
+    }
+
+    /// 改的是我的一個群組：會動到的通道可能有好幾條，所以同名的群組從預告自己寫的裡面找。
+    /// The change is one of a group of mine: it may reach several tunnels, so groups of one name are looked for among those the preview itself names.
+    pub fn of_group(answer: Value, me: &str, group: &Mine) -> Result<Told> {
+        let mut told = Told::answered(answer, me, Vec::new())?;
+        let mut all = vec![(group.id, group.name.clone())];
+        for change in told.list("changes") {
+            for held in [change.at("before"), change.at("after"), change.at("later").at("before"), change.at("later").at("after")] {
+                all.extend(held.at("group_id").as_i64().map(|id| (id, s(held, "group").to_string())));
+            }
+        }
+        let another = |(id, name): &(i64, String)| all.iter().any(|(one, other)| one != id && other == name);
+        let twins = all.iter().filter(|one| another(one)).map(|(id, _)| *id).collect();
+        told.names = Names { twins, about: Some(group.id), ..told.names };
+        Ok(told)
+    }
+
+    /// 有人會變，或有 token 會失效。/ Whether anybody changes by it, or a token ends.
+    pub fn touches(&self) -> bool {
+        self.list("changes").next().is_some() || self.list("tokens").next().is_some()
+    }
+
+    /// 這個人在每一條通道上怎麼變：通道的名稱，和怎麼變。/ How this person changes on each tunnel: the tunnel's name, and how.
+    pub fn on_each(&self, name: &str) -> Vec<(String, String)> {
+        let entries = self.list("changes").filter(|c| of(c) == Some(name));
+        entries.flat_map(|c| self.names.moves(c).into_iter().map(|what| (s(c.at("tunnel"), "name").to_string(), what))).collect()
+    }
+
+    /// 會怎麼變的人：點名的，或沒點名的。/ The people who change: the ones who are named, or those who aren't.
+    pub fn who(&self, named: bool) -> Vec<String> {
+        let mut all: Vec<String> = Vec::new();
+        for name in self.list("changes").filter(|c| (c.at("named") == true) == named).filter_map(of) {
+            if !all.iter().any(|had| had == name) {
+                all.push(name.to_string());
+            }
+        }
+        all
+    }
+
+    /// 會失效的 token，和它是哪一條通道的（`on` = 編號換成名稱）。/ The tokens that end, each with its tunnel (`on` = the name for a number).
+    pub fn ending_on(&self, on: impl Fn(i64) -> String) -> Vec<Line> {
+        let one = |t: &Value| {
+            let (name, by, on) = (s(t, "name"), s(t, "made_by"), on(t.at("tunnel_id").as_i64().unwrap_or_default()));
+            if by == self.names.me { tr!("token {name} of {on}: stops working (you made it)") } else { tr!("token {name} of {on}: stops working ({by} made it)") }
+        };
+        self.list("tokens").map(|t| one(t).into()).collect()
+    }
+
+    /// 只看這一條通道的部分。/ The part of it that is about this tunnel.
+    pub fn only(&self, tunnel: &Value) -> Told {
+        let id = tunnel.at("id");
+        let mut told = self.clone();
+        for (key, of) in [("changes", "id"), ("tokens", "tunnel_id")] {
+            let about = |entry: &Value| if key == "changes" { entry.at("tunnel").at(of) == id } else { entry.at(of) == id };
+            told.answer.get_mut(key).and_then(Value::as_array_mut).into_iter().for_each(|all| all.retain(about));
+        }
+        told
     }
 
     /// 說的跟名單是不是同一個樣子的分享。兩邊有一邊沒有記號（還不會說的伺服器）就當作是；通道的名稱是從另一份名單來的，另外對。
@@ -147,9 +246,10 @@ impl Told {
         self.list("changes").any(|c| of(c).is_some() && c.at("after").is_object() && fewer(c.at("before"), c.at("after")))
     }
 
-    /// 有沒有人因此什麼都沒有了。/ Whether it leaves somebody with nothing.
+    /// 有沒有人本來登得進去、因此什麼都沒有了。只看得到通道的人，裝置上沒有金鑰。/ Whether somebody who could sign in there is left with nothing. Whoever could only see the tunnel has no key on the device.
     pub fn shuts_out(&self) -> bool {
-        self.list("changes").any(|c| of(c).is_some() && c.at("after").is_null())
+        let could = |was: &Value| was.at("every_account") == true || was.at("accounts").as_array().is_some_and(|a| !a.is_empty());
+        self.list("changes").any(|c| of(c).is_some() && could(c.at("before")) && c.at("after").is_null())
     }
 
     /// 會失效、而說好留下的 token。/ The tokens that would end and are to be kept.
@@ -328,7 +428,7 @@ impl Names {
     }
 
     fn by_group(&self, what: String, held: &Value) -> String {
-        let Some(name) = held.at("group").as_str() else { return what };
+        let Some(name) = held.at("group").as_str().filter(|_| self.about.is_none() || held.at("group_id").as_i64() != self.about) else { return what };
         let group = self.group(name, held.at("group_id"));
         match held.at("owner").as_str() {
             Some(owner) if owner == self.me => tr!("{what} (in group:{group}, which you made)"),
@@ -381,6 +481,17 @@ pub(super) enum Stale {
     Changed,
 }
 
+impl Stale {
+    /// 從頭再說一次的標題：為什麼。/ The heading under which all of it is told again: why.
+    pub fn heading(self) -> &'static str {
+        match self {
+            Stale::Changed => changed_meanwhile(),
+            Stale::Differs => ts!("This is not what the page said, so nothing was done yet. What it would do:"),
+            Stale::Cut => ts!("The window was too small to show all of this, so nothing was done yet:"),
+        }
+    }
+}
+
 /// 做之前要先問的。/ What has to be asked about before it is done.
 #[derive(Debug)]
 pub(super) struct Question {
@@ -419,9 +530,7 @@ impl Asks<'_> {
     pub fn first(&self, told: &Told, stale: Option<Stale>, about: impl FnOnce() -> Vec<String>) -> Option<Question> {
         let others = told.others(self.keepable);
         let heading = match stale {
-            Some(Stale::Changed) => changed_meanwhile(),
-            Some(Stale::Differs) => ts!("This is not what the page said, so nothing was done yet. What it would do:"),
-            Some(Stale::Cut) => ts!("The window was too small to show all of this, so nothing was done yet:"),
+            Some(why) => why.heading(),
             None if others.is_empty() => return None,
             None => ts!("Others change with it:"),
         };
@@ -503,7 +612,7 @@ impl Hands for Live<'_> {
 
 /// 要做的那一件，照手上的名單。/ What is to be done, by the lists at hand.
 pub(super) struct Change<'a> {
-    pub on: &'a Tunnel,
+    pub on: On<'a>,
     pub request: &'a Request,
     /// 等的時候說什麼。/ What is said while waiting.
     pub doing: &'a str,
@@ -581,22 +690,23 @@ impl<'a> Making<'a> {
     /// 它不收、名單重讀了還是同一個樣子、要送的也一樣：那它說的就是答案。
     /// Ask the server what each of these would change. None = the lists aren't of the state it speaks of (or it won't take it, and only lists that are read again can say what that is about).
     /// When it wouldn't take it, and the lists are of the same state again and the same is to be sent, what it said is the answer.
-    pub fn look(&mut self, on: &Tunnel, doing: &str, some: &[Request]) -> Result<Option<Vec<Told>>> {
-        if let Some(no) = self.declined.take().filter(|no| no.state == on.state && some.contains(&no.request)) {
+    pub fn look<'o>(&mut self, on: impl Into<On<'o>>, doing: &str, some: &[Request]) -> Result<Option<Vec<Told>>> {
+        let on = on.into();
+        if let Some(no) = self.declined.take().filter(|no| no.state.as_deref() == on.state() && some.contains(&no.request)) {
             return Err(no.why);
         }
         let mut all = Vec::new();
         for (request, answer) in some.iter().zip(self.hands.look(doing, some)) {
             match answer {
-                Ok(answer) => all.push(Told::answered(answer, self.me, on.people.twins())?),
+                Ok(answer) => all.push(on.told(answer, self.me)?),
                 Err(why) if declined(&why) => {
-                    self.declined = Some(Declined { state: on.state.clone(), request: request.clone(), why });
+                    self.declined = Some(Declined { state: on.state().map(str::to_string), request: request.clone(), why });
                     return Ok(None);
                 }
                 Err(e) => return Err(e),
             }
         }
-        Ok(all.iter().all(|told| told.speaks_of(on)).then_some(all))
+        Ok(all.into_iter().collect())
     }
 
     /// 做它：先問伺服器會改到什麼，要問人的問，再照看過的做。`all` = 要說的全部；`question` = 要不要先問（第二個 = 說過、而為什麼不算數
@@ -622,17 +732,21 @@ impl<'a> Making<'a> {
         }
         // 沒有什麼要問的也算說過：別人改的不相干的話，接著做，不停下來。/ With nothing to ask about it counts as said: when somebody changes something that makes no difference it goes on, and doesn't stop.
         self.shown(all, true);
-        match self.hands.send(doing, request, Marks { seen: told.seen(), state: on.state.as_deref() }) {
+        match self.hands.send(doing, request, Marks { seen: told.seen(), state: on.state() }) {
             Ok(answer) => Ok(Some(Made::Done(Did { told, answer, asked: self.asked }))),
             Err(e) if anew(&e) => Ok(None),
             Err(why) if declined(&why) => {
-                self.declined = Some(Declined { state: on.state.clone(), request: request.clone(), why });
+                self.declined = Some(Declined { state: on.state().map(str::to_string), request: request.clone(), why });
                 Ok(None)
             }
-            Err(e) if may_be_done(&e) => Err(anyhow!("{e:#}\n{}", tr!("It may have been done all the same. See how it is now: {see}"))),
-            Err(e) => Err(e),
+            Err(e) => Err(unsure(e, see)),
         }
     }
+}
+
+/// 送出去之後的錯誤；可能已經做了的話，說怎麼看現在是什麼樣子（`see` = 那個指令）。/ An error after it was sent; when it may have been done all the same, how to see how it is now (`see` = the command for that).
+pub(super) fn unsure(e: anyhow::Error, see: &str) -> anyhow::Error {
+    if may_be_done(&e) { anyhow!("{e:#}\n{}", tr!("It may have been done all the same. See how it is now: {see}")) } else { e }
 }
 
 /// 沒有做，因為跟看過的不一樣了。/ Not done, because it is no longer what was seen.
@@ -656,7 +770,7 @@ fn may_be_done(e: &anyhow::Error) -> bool {
 
 impl Made {
     /// 說結果，回結束碼。`done` = 做了的話，給人看的那幾行。/ Say how it went and return the exit code. `done` = the lines for people when it was done.
-    pub fn said(self, api: &Api, on: &Tunnel, json: bool, done: impl FnOnce(&Did)) -> Result<i32> {
+    pub fn said<'o>(self, api: &Api, on: impl Into<On<'o>>, json: bool, done: impl FnOnce(&Did)) -> Result<i32> {
         match self {
             Made::Done(did) if json => print_json(&did.told.json(true)).map(|_| 0),
             Made::Done(did) => {
@@ -677,7 +791,7 @@ impl Made {
                 }
                 Ok(2)
             }
-            Made::Refused(no) => Err(refusal(api, on, &no)),
+            Made::Refused(no) => Err(refusal(api, on.into(), &no)),
         }
     }
 }
@@ -691,27 +805,31 @@ pub(super) fn done(lines: Vec<String>) {
 
 /// 裝置現在沒連上，而有人因此少了東西：該拿掉的金鑰還在上面。`keys` = 伺服器說進不來的人有幾把（None = 沒說）。
 /// The device isn't connected now and somebody has less by this: the keys that go are still on it. `keys` = how many the server says belong to those who are out (None = it doesn't say).
-pub(super) fn offline(on: &Tunnel, told: &Told, keys: Option<usize>) -> Option<String> {
-    if choose::online(&on.device.tunnel) {
+pub(super) fn offline(tunnel: &Value, told: &Told, keys: Option<usize>) -> Option<String> {
+    if choose::online(tunnel) {
         return None;
     }
     // 還不會說有幾把的話，有人因此進不來了才一定有要拿掉的。/ When it isn't said how many, some come off for sure only where somebody is out.
     if keys.map_or_else(|| told.shuts_out(), |n| n > 0) {
-        return Some(tr!("{} is offline: the keys come off once it is back", on.name()));
+        return Some(tr!("{} is offline: the keys come off once it is back", name_of(tunnel)));
     }
-    told.takes_accounts().then(|| tr!("{} is offline: keys for the accounts they lost come off once it is back", on.name()))
+    told.takes_accounts().then(|| tr!("{} is offline: keys for the accounts they lost come off once it is back", name_of(tunnel)))
 }
 
 /// 伺服器不讓做：為什麼，和怎麼辦。/ The server won't do it: why, and what to do.
-pub(super) fn refusal(api: &Api, on: &Tunnel, no: &Value) -> anyhow::Error {
-    match (s(no, "code"), s(no, "scope")) {
-        ("step_up_refused", _) => {
+pub(super) fn refusal<'o>(api: &Api, on: impl Into<On<'o>>, no: &Value) -> anyhow::Error {
+    match (on.into(), s(no, "code"), s(no, "scope")) {
+        (On::Tunnel(on), "step_up_refused", _) => {
             // 不知道自己網址的伺服器只給得出路徑。/ A server that doesn't know its own address can only give the path.
             let link = Some(s(no, "link")).filter(|link| link.starts_with("http")).map_or_else(|| on.page(&api.server), str::to_string);
             api::Explained { status: 403, message: tr!("Nothing was changed: {} asks for a confirmation before anybody gets more access to it, and that works only in the web app.\n{link}", on.name()) }.into()
         }
-        ("token_scope", SHARE_SCOPE) => Lack::Permission.asked(api),
-        ("cannot_keep", _) => anyhow!(cannot_keep(on, no)),
+        // 伺服器給的連結是那條通道的，群組的人要在群組那一頁改。/ The server's link is about the tunnel; who is in a group is changed on the page of the groups.
+        (On::Group(group), "step_up_refused", _) => {
+            api::Explained { status: 403, message: tr!("Nothing was changed: before anybody gets more access to {}, Telepy asks for a confirmation, and that works only in the web app.\n{}/tunnels/groups", group.asks.join(ts!(", ")), api.server) }.into()
+        }
+        (_, "token_scope", SHARE_SCOPE) => Lack::Permission.asked(api),
+        (On::Tunnel(on), "cannot_keep", _) => anyhow!(cannot_keep(on, no)),
         _ => anyhow!("{}", s(no, "error")),
     }
 }
@@ -886,6 +1004,8 @@ mod tests {
             ("out, with a key", "offline", &pi, &none, Some(1), gone),
             ("out, without one", "offline", &pi, &none, Some(0), None),
             ("out, and the server doesn't say", "offline", &pi, &none, None, gone),
+            ("out, who couldn't sign in there, and the server doesn't say", "offline", &held("view", &[], None), &none, None, None),
+            ("an ADMIN who is out, and the server doesn't say", "offline", &admin, &none, None, gone),
             ("one account less", "offline", &both, &pi, Some(0), fewer),
             ("one account less, by a server that doesn't say", "offline", &both, &pi, None, fewer),
             ("no longer every account", "offline", &admin, &pi, None, fewer),
@@ -896,7 +1016,7 @@ mod tests {
             ("connected", "online", &both, &none, Some(2), None),
         ] {
             let told = told(vec![person("bob", true, before.clone(), after.clone())], json!([]));
-            assert_eq!(offline(&nas(None, health), &told, keys).as_deref(), says, "{what}");
+            assert_eq!(offline(&nas(None, health).device.tunnel, &told, keys).as_deref(), says, "{what}");
         }
     }
 
@@ -1110,7 +1230,7 @@ mod tests {
                 Ok((at.0 + 1, nas(state(at.0 + 1), "online")))
             };
             let once = |at: &(usize, Tunnel)| {
-                let change = Change { on: &at.1, request: &request, doing: "", see: "telepy share ls nas" };
+                let change = Change { on: (&at.1).into(), request: &request, doing: "", see: "telepy share ls nas" };
                 let question = |told: &Told, stale: Option<Stale>| {
                     let why = stale.map(|why| format!("{why:?}")).unwrap_or_default();
                     (stale.is_some() || !told.others(None).is_empty()).then(|| Question { lines: vec![], ask: why, flag: "--yes" })

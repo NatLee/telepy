@@ -362,7 +362,7 @@ fn proxy_target(tunnels: &[Value], a: &ProxyArgs) -> Result<Option<(Value, Optio
     })
 }
 
-const PROXY: allowed::Needs = allowed::Needs { scope: "proxy:use", asking: || ts!("This sign-in doesn't include the proxy permission. Signing in again to add it…").to_string() };
+pub(super) const PROXY: allowed::Needs = allowed::Needs { scopes: &["proxy:use"], asking: || ts!("This sign-in doesn't include the proxy permission. Signing in again to add it…").to_string() };
 
 pub(crate) fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
     let mut first = api.get("/api/proxy/tunnels");

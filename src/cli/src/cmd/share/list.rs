@@ -118,7 +118,9 @@ fn shown(api: &Api, a: &ShareLs, asked: &Asked, lists: Lists) -> Result<i32> {
     } else {
         of_every(&all, asked, a.members, to);
     }
-    waiting(api, asked, a.json);
+    if let Some(line) = waiting(asked, a.tunnel.as_deref()).filter(|_| !a.json) {
+        ui::say(ui::Mark::Warn, &line);
+    }
     if !unread.is_empty() {
         ui::say(ui::Mark::Warn, &tr!("Telepy didn't answer for {}, so not everything about them is shown. Try again in a moment.", change::several(&unread)));
     }
@@ -217,18 +219,13 @@ fn others(n: usize, to: Reader) -> Option<String> {
     }
 }
 
-/// 有申請在等我決定。/ Access requests wait for my decision.
-fn waiting(api: &Api, asked: &Asked, json: bool) {
+/// 有幾個申請在等我決定，和看得到它們的指令；沒有就是 None。/ How many access requests wait for my decision, and the command that shows them; None when there are none.
+fn waiting(asked: &Asked, typed: Option<&str>) -> Option<String> {
     let of = |t: &Value| usize::try_from(t.at("access_requests").as_u64().unwrap_or(0)).unwrap_or(0);
     let n = asked.one.map_or_else(|| asked.mine.iter().map(|t| of(t)).fold(0, usize::saturating_add), of);
-    if json || asked.who.is_some() || n == 0 {
-        return;
-    }
-    let n = ui::count(n, noun::REQUEST);
-    ui::say(ui::Mark::Warn, &match asked.one {
-        Some(t) => tr!("Waiting for you: {n}. Decide in the web app: {}/tunnels/{}?tab=access", api.server, id_text(t)),
-        None => tr!("Waiting for you: {n}. Decide in the web app, on the tunnel's page under Access."),
-    });
+    let on = asked.one.map(|t| in_a_command(asked.tunnels, &Device::of(t), typed));
+    let command = [choose::telepy(), "share".into(), "requests".into()].into_iter().chain(on).collect::<Vec<_>>().join(" ");
+    (n > 0 && asked.who.is_none()).then(|| tr!("{n} waiting for you: {command}", n = ui::count(n, noun::REQUEST)))
 }
 
 /// 印出名單；給人看的，備註一條一行寫在表格下面。/ Print the list; for people, the notes go below the table, a line each.
@@ -651,6 +648,27 @@ mod tests {
 
     fn table(shared: &Shared, members: bool, to: Reader) -> Vec<String> {
         entries(shared, members, to).iter().map(|e| cells(e, true, to).join(" | ")).collect()
+    }
+
+    /// 有申請在等：說幾個、哪個指令看得到。只問一條通道就只算那一條；找一個人的時候不說。
+    /// Requests that wait: how many, and the command that shows them. Asked about one tunnel only that one counts; nothing is said while somebody is looked for.
+    #[test]
+    fn what_waits_is_told_with_the_command_that_shows_it() {
+        let _said = Speaking::now(Lang::En);
+        let tunnel = |id: i64, name: &str, waits: i64| json!({ "id": id, "host_friendly_name": name, "can_share": true, "access_requests": waits });
+        let all = [tunnel(4, "nas", 1), tunnel(5, "web 01", 2), tunnel(6, "quiet", 0), tunnel(7, "-odd", 1)];
+        let cases = [
+            (None, None, None, Some("4 access requests waiting for you: telepy share requests")),
+            (Some(0), Some("nas"), None, Some("1 access request waiting for you: telepy share requests nas")),
+            (Some(1), Some("web 01"), None, Some("2 access requests waiting for you: telepy share requests 'web 01'")),
+            (Some(3), Some("7"), None, Some("1 access request waiting for you: telepy share requests 7")),
+            (Some(2), Some("quiet"), None, None),
+            (None, None, Some("bob"), None),
+        ];
+        for (one, typed, who, says) in cases {
+            let asked = Asked { tunnels: &all, one: one.map(|i: usize| &all[i]), mine: all.iter().collect(), who };
+            assert_eq!(waiting(&asked, typed).as_deref(), says, "{typed:?} {who:?}");
+        }
     }
 
     /// 給腳本的：一人或一群組一列，欄位固定，時間和符號都是伺服器的；讀不到的是 `?`，沒有的是 `-`，「每一個帳號」是 `*`。
