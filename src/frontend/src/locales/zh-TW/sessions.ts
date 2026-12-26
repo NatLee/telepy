@@ -50,6 +50,8 @@ export const sessions: Record<keyof typeof source, string> = {
     "sessions.lost.detachOff": "這條通道不再保留斷線的 shell，所以斷線後保留著的{kind}連線結束了。",
     "sessions.lost.ssh.accessRemoved": "你對這條通道的存取被拿掉了，所以你經 Telepy 的筆電 SSH 被切斷。",
     "sessions.lost.ssh.loginRemoved": "你在這條通道上已經沒有可以用的登入帳號，所以你經 Telepy 的筆電 SSH 被切斷。",
+    "sessions.lost.keyRemoved": "登入時用的那把 SSH 金鑰已經在 Telepy 被刪除，所以你經 Telepy 的筆電 SSH 被切斷。",
+    "sessions.lost.keyExpired": "登入時用的那把 SSH 金鑰已經到期，所以你經 Telepy 的筆電 SSH 被切斷。到金鑰頁續期後就能再連。",
     "sessions.lost.watch": "你不再管理這條通道，所以停止觀看那個終端機。",
     "sessions.need.terminal": "網頁終端機需要這條通道的存取權，以及它登入的那個帳號。",
     "sessions.need.files": "檔案管理需要這條通道的存取權，以及它登入的那個帳號。",

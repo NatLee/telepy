@@ -41,6 +41,8 @@ test("SESSION-ENDED wording: feature, lost access, or who", async () => {
     assert.deepEqual(endedNotice({ feature: "network", detached: true }), { kind: "feature", feature: "network", detached: true }, "a kept shell says so");
     assert.deepEqual(endedNotice({ reason: "access_removed", by: "Telepy (access changed)", detached: true }), { kind: "lost", reason: "accessRemoved", detached: true });
     assert.deepEqual(endedNotice({ reason: "detach_off" }), { kind: "lost", reason: "detachOff", detached: false });
+    assert.deepEqual(endedNotice({ reason: "key_removed", by: "Telepy (access changed)" }), { kind: "lost", reason: "keyRemoved", detached: false });
+    assert.deepEqual(endedNotice({ reason: "key_expired" }), { kind: "lost", reason: "keyExpired", detached: false });
     assert.deepEqual(endedNotice({ reason: "something_new", by: "Telepy" }), { kind: "by", by: "Telepy" }, "an unknown reason falls back to who");
     assert.deepEqual(endedNotice({ by: "carol" }), { kind: "by", by: "carol" });
 });
@@ -53,6 +55,8 @@ test("an access-changed toast is worded per kind", async () => {
     assert.deepEqual(lostToast("accessRemoved", "watch"), { key: "sessions.lost.watch", need: null }, "a watcher no longer manages the tunnel");
     assert.deepEqual(lostToast("accountDisabled", "terminal"), { key: "sessions.lost.accountDisabled", need: null }, "nothing to explain");
     assert.deepEqual(lostToast("detachOff", "terminal"), { key: "sessions.lost.detachOff", need: null });
+    assert.deepEqual(lostToast("keyRemoved", "ssh"), { key: "sessions.lost.keyRemoved", need: null }, "the key that signed a laptop SSH in is gone");
+    assert.deepEqual(lostToast("keyExpired", "ssh"), { key: "sessions.lost.keyExpired", need: null });
     assert.deepEqual(lostToast("loginRemoved", "something"), { key: "sessions.lost.loginRemoved", need: null }, "an unknown kind gets the plain sentence");
 });
 

@@ -311,6 +311,9 @@ async fn update(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id
     if key.is_some() || expires.is_some() {
         // 公鑰換了：裝置上的舊金鑰換成新的。/ New key material: replace it on every device.
         state.device_keys.kick_many(db::device_keys::tunnels_with_key(&state.db, id).await?);
+        // 換了公鑰（舊的那把不在了）、或到期時間改到已經過了：用它登入的筆電 ssh 現在就結束。
+        // Another public key (the old one is gone), or an end that has already come: the laptop ssh it signed in ends now.
+        crate::access_recheck::kick(&state, None, Some(user.id));
     }
     Ok(Json(key_reply(&state, &k).await?))
 }
@@ -329,6 +332,8 @@ async fn destroy(State(state): State<AppState>, AuthUser(user): AuthUser, Path(i
     db::groups::forget_key(&state.db, id).await?;
     db::keys::user_key_delete(&state.db, id).await?;
     state.device_keys.kick_many(tunnels);
+    // 用這把金鑰登入的筆電 ssh 現在就結束（不等 10 秒一輪的檢查）。/ The laptop ssh this key signed in ends now (not at the 10 s pass).
+    crate::access_recheck::kick(&state, None, Some(user.id));
     state.hub.notify_user(
         user.id,
         &json!({

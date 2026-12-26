@@ -190,6 +190,43 @@ struct ConnInfo {
     /// 登入名稱在代號後帶的加入標記（`telepy-<代號>.<標記>`）：這次加入裝上的服務才有（[`parse_login`]）。
     /// The join tag after the id (`telepy-<id>.<tag>`): only the service a join just installed has it ([`parse_login`]).
     tag: Option<String>,
+    /// 登入這條連線的金鑰（`類型 base64`）。以個人金鑰登入的連線，金鑰不在了就被關掉（[`Gateway::cut_persons_gone`]）。
+    /// The key that signed this connection in (`type base64`). One signed in with a personal key is closed once that
+    /// key is gone ([`Gateway::cut_persons_gone`]).
+    key: Option<String>,
+    /// 關掉這條連線用。/ What closes this connection.
+    handle: Handle,
+}
+
+/// 一條以個人金鑰登入的連線，為什麼不能再以那個人的身分做事。/ Why a connection signed in with a personal key may no
+/// longer act as that person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotPerson {
+    /// 登入時用的金鑰被刪掉 / 到期了。/ The key that signed it in was deleted / has expired.
+    Key(crate::access_recheck::KeyGone),
+    /// 帳號被停用，或「個人 SSH 金鑰」被關掉。/ The account was disabled, or "Personal SSH keys" was turned off for it.
+    NotAllowed,
+    /// 這一次查不到（資料庫讀不到）：這一件事不給做，連線留著，下一次再問。/ Could not be looked up this time (the
+    /// database did not answer): this one thing is refused, the connection stays, and the next asks again.
+    Unread,
+    /// Telepy 已經把這條連線關掉了（[`Gateway::cut_persons_gone`]），只是對方還沒放手。關掉是永久的：金鑰後來加回來、
+    /// 帳號後來重新啟用，這條連線也不會活回來（它已經不在名單上，之後沒有人會再檢查它）。
+    /// Telepy has closed this connection already ([`Gateway::cut_persons_gone`]); the other end just has not let go
+    /// yet. Closed stays closed: a key added back or an account enabled again does not bring this connection back
+    /// (it is off the list, so nobody would ever look at it again).
+    Closed,
+}
+
+impl NotPerson {
+    /// 寫進事件的那句。/ The sentence for the log.
+    pub fn why(self) -> &'static str {
+        match self {
+            Self::Key(gone) => gone.why(),
+            Self::NotAllowed => "its account may no longer use personal SSH keys",
+            Self::Unread => "its key could not be checked just now",
+            Self::Closed => "Telepy closed this connection",
+        }
+    }
 }
 
 impl ConnInfo {
@@ -321,6 +358,9 @@ const HOST_KEY_FILES: [&str; 3] = ["ssh_host_ed25519_key", "ssh_host_rsa_key", "
 /// `telepy_gateway_event` 最多保留的列數。/ Row cap for the event table.
 const EVENT_RETENTION_ROWS: i64 = 100_000;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+/// 告訴一條被關掉的連線為什麼，最多等這麼久（[`Gateway::cut_persons_gone`]）。/ How long the word to a connection that
+/// is being closed may take ([`Gateway::cut_persons_gone`]).
+const CUT_WORD: Duration = Duration::from_secs(5);
 
 pub fn load_host_keys(dir: &Path) -> Vec<PrivateKey> {
     let mut keys = Vec::new();
@@ -867,10 +907,12 @@ impl Gateway {
     /// 筆電經 gateway 連到裝置（使用者金鑰的 direct-tcpip）：算進「誰在用這條隧道」。
     /// A laptop reaching a device through the gateway counts as using that tunnel.
     /// 走哪個 port 進來的也記下（即時 session 清單上看得到）。/ Which port it came in on is kept too (shown in the live sessions).
-    async fn ssh_presence(&self, user_id: i64, tunnel_id: i64, peer: SocketAddr, transport: Transport) -> Option<PresenceGuard> {
+    /// `key` = 登入這條連線的個人金鑰：金鑰不在了，這個 session 就結束（`crate::access_recheck`）。
+    /// `key` = the personal key that signed this connection in: once it is gone the session ends (`crate::access_recheck`).
+    async fn ssh_presence(&self, user_id: i64, tunnel_id: i64, peer: SocketAddr, transport: Transport, key: Option<&str>) -> Option<PresenceGuard> {
         let user = db::users::by_id(&self.db, user_id).await.ok().flatten()?;
         let ip = Some(peer.ip().to_canonical().to_string());
-        Some(self.presence.join(presence::Entry::new(tunnel_id, user_id, &user.username, presence::Kind::Ssh, ip).via(transport.via())))
+        Some(self.presence.join(presence::Entry::new(tunnel_id, user_id, &user.username, presence::Kind::Ssh, ip).via(transport.via()).signed_in_with(key)))
     }
 
     /// 金鑰 → 身分（InternalKeysView 的規則，但不含服務金鑰）。
@@ -897,6 +939,76 @@ impl Gateway {
             return Ok(None);
         }
         Ok(None)
+    }
+
+    /// 以個人金鑰登入的連線，現在為什麼不能再以這個人的身分做事（None = 可以）：那把金鑰要還是這個人沒到期的個人金鑰
+    /// （[`crate::access_recheck::key_gone`]），這個人現在也要還能用個人金鑰（[`person_allowed`](Self::person_allowed)）。
+    /// 登入時問一次不夠：連線可以留很久（OpenSSH 的 ControlMaster；`telepy ssh` 自己留 5 分鐘），而刪金鑰正是筆電不見時
+    /// 做的事。以人的身分做的每一件事都問這一個：開到裝置的通道、登記轉發、招呼。
+    /// Why a connection signed in with a personal key may no longer act as that person (None = it may): the key has to
+    /// be an unexpired personal key of theirs still, and they must still be allowed to use personal keys. Asking once
+    /// at sign-in is not enough: a connection can be kept for long (OpenSSH's ControlMaster; `telepy ssh` keeps one
+    /// for 5 minutes), and deleting a key is what one does when a laptop is lost. Everything done as the person asks
+    /// this one question: a channel to a device, a forward, the greeting.
+    async fn not_person(&self, user_id: i64, key: &str) -> anyhow::Result<Option<NotPerson>> {
+        if let Some(gone) = crate::access_recheck::key_gone(&self.db, user_id, key).await? {
+            return Ok(Some(NotPerson::Key(gone)));
+        }
+        Ok((!self.person_allowed(user_id).await?).then_some(NotPerson::NotAllowed))
+    }
+
+    /// 只以人的身分登入的連線有幾條（沒有任何 session 也算）。/ How many connections are signed in as a person only
+    /// (with or without a session on them).
+    pub fn person_conns(&self) -> usize {
+        self.conns.iter().filter(|c| matches!(c.identity, Identity::User { .. })).count()
+    }
+
+    /// 關掉不能再當那個人的連線（`user_id` = 只看這個人的）；回關了幾條。只以人的身分登入的才關：也是裝置的那種
+    /// （裝置金鑰同時是擁有者的個人金鑰）留著當裝置，它以人的身分做的事由 [`not_person`](Self::not_person) 擋。
+    /// 讀不到資料庫 = 先留著，下一輪再看。
+    /// Close the connections that may no longer be that person (`user_id` = this person's only); returns how many.
+    /// Only those signed in as a person alone: one that is a device too (a device key that is also its owner's personal
+    /// key) stays as the device, and what it does as a person is stopped by [`not_person`](Self::not_person). An
+    /// unreadable database = left for the next pass.
+    pub async fn cut_persons_gone(&self, user_id: Option<i64>) -> usize {
+        let conns: Vec<(u64, i64, String, SocketAddr, Handle)> = self
+            .conns
+            .iter()
+            .filter_map(|c| match (&c.identity, &c.key) {
+                (Identity::User { user_id: uid }, Some(key)) if user_id.is_none_or(|u| u == *uid) => Some((*c.key(), *uid, key.clone(), c.peer, c.handle.clone())),
+                _ => None,
+            })
+            .collect();
+        let mut cut: usize = 0;
+        for (conn_id, uid, key, peer, handle) in conns {
+            let Ok(Some(no)) = self.not_person(uid, &key).await else { continue };
+            // 伺服器這一邊現在就收掉，不等對方：它登記的轉發放掉（真的裝置才接得回來）、從名單拿掉（下一輪不會再找到它）。
+            // 對方不關連線也一樣：筆電睡著了、斷網了，或根本不理會。連線真的結束時 `Drop` 再收一次，那時已經沒有東西可收。
+            // The server's own side is taken down now, without waiting for the other end: the forwards it registered are
+            // let go (so the real device can take the port back) and it leaves the list (the next pass finds it no
+            // more). The same when the other end never closes: a laptop asleep, off the network, or one that ignores
+            // the word. `Drop` does this once more when the connection really ends, and finds nothing left.
+            let Disconnected { released, passed_on, info } = self.on_disconnect(conn_id);
+            if info.is_none() {
+                continue;
+            }
+            let who = db::users::by_id(&self.db, uid).await.ok().flatten().map_or_else(|| format!("user {uid}"), |u| u.username);
+            self.event("session_ended", Some(peer), None, None, format!("Gateway connection of {who} from {} port {} closed: {}", peer.ip(), peer.port(), no.why())).await;
+            for (p, tunnel) in released {
+                self.event("forward_released", Some(peer), Some(p), Some(tunnel), format!("Remote forward on port {p} released ({} port {}: {})", peer.ip(), peer.port(), no.why())).await;
+            }
+            for p in passed_on {
+                self.event("handover", Some(peer), Some(p), None, format!("Remote forward on port {p} moved to the next connection in line ({} port {}: {})", peer.ip(), peer.port(), no.why())).await;
+            }
+            // 告訴對方為什麼，但不等它：沒有人在聽的連線上，這一句會一直卡著，卡住的會是每 10 秒一輪的檢查。
+            // The other end is told why, but nobody waits for that: on a connection nobody listens to, the word would
+            // wait for ever, and what it held up would be the 10 s pass.
+            tokio::spawn(async move {
+                let _ = tokio::time::timeout(CUT_WORD, handle.disconnect(Disconnect::ByApplication, no.why().into(), String::new())).await;
+            });
+            cut = cut.saturating_add(1);
+        }
+        cut
     }
 
     /// 這個人現在可以用個人金鑰經 gateway 連裝置嗎（帳號啟用、功能沒關）。
@@ -987,6 +1099,12 @@ impl Gateway {
         let install = self.conns.get(&conn_id).filter(|c| c.identity.tunnel_id().is_some()).and_then(|c| c.install.clone());
         let fwd = Arc::new(Forward { port, address: address.to_string(), client_port, conn_id, install, handle, dev });
         let mut held = self.ports_held.locked();
+        // 這條連線已經不在名單上了（被關掉、或剛斷線）：[`Self::on_disconnect`] 在同一把鎖裡把它拿掉，所以這裡看到的是定案。
+        // 收下的話，這個轉發不會有人放掉。/ The connection is off the list (closed, or just gone): [`Self::on_disconnect`]
+        // removes it under this same lock, so what is seen here is final. Taken in, nobody would ever let this forward go.
+        if !self.conns.contains_key(&conn_id) {
+            bail!("this connection was closed");
+        }
         // 認出身分之後通道換了號碼或金鑰（[`Self::publish`] 也拿這把鎖）：這個轉發是為舊的目的地要的。/ The tunnel got another
         // number or key after the identity was looked up ([`Self::publish`] takes this lock too): this is for the old
         // destination.
@@ -1014,8 +1132,12 @@ impl Gateway {
     /// port it carried goes on with the next eligible one in line.
     fn on_disconnect(&self, conn_id: u64) -> Disconnected {
         let (mut released, mut passed_on) = (Vec::new(), Vec::new());
+        let info;
         {
             let mut held = self.ports_held.locked();
+            // 在同一把鎖裡離開名單：[`Self::register_forward`] 看到「不在名單上」就不會再收它的轉發。
+            // Off the list under the same lock: [`Self::register_forward`] takes no forward in for a connection it does not find there.
+            info = self.conns.remove(&conn_id).map(|(_, v)| v);
             let its: Vec<u16> = held.iter().filter(|(_, p)| p.line.of(conn_id).is_some()).map(|(port, _)| *port).collect();
             for port in its {
                 let (gone, moved) = self.change_in(&mut held, port, |l| l.keep(|f| f.conn_id != conn_id));
@@ -1026,7 +1148,6 @@ impl Gateway {
                 }
             }
         }
-        let info = self.conns.remove(&conn_id).map(|(_, v)| v);
         self.publish_status();
         Disconnected { released, passed_on, info }
     }
@@ -1137,6 +1258,26 @@ pub struct GatewayHandler {
 const MAX_GREETINGS: usize = 2;
 
 impl GatewayHandler {
+    /// 這條連線現在不能再當它登入時的那個人了嗎（None = 可以，或它本來就不是以人的身分登入）。
+    /// Whether this connection may no longer be the person it signed in as (None = it may, or it never was one).
+    /// 查不到（資料庫讀不到）= 這一件事不給做（[`NotPerson::Unread`]），而不是讓整條連線斷掉：同一條連線可能也是
+    /// 一台裝置，它的轉發不該因為一次讀不到就沒了。
+    /// A look that fails (the database did not answer) refuses this one thing ([`NotPerson::Unread`]) instead of ending
+    /// the whole connection: the same connection may be a device as well, and its forward must not go for one failed read.
+    async fn not_person(&self) -> Option<NotPerson> {
+        let (Some(user_id), Some(key)) = (self.identity.as_ref().and_then(Identity::person), self.offered.as_deref()) else { return None };
+        if self.authed.load(Ordering::SeqCst) && !self.gw.conn_alive(self.conn_id) {
+            return Some(NotPerson::Closed);
+        }
+        match self.gw.not_person(user_id, key).await {
+            Ok(no) => no,
+            Err(e) => {
+                tracing::warn!(user_id, error = %e, "gateway: cannot check a personal key's connection");
+                Some(NotPerson::Unread)
+            }
+        }
+    }
+
     /// 招呼一個 shell / exec 要求：印出招呼、exit 1、關掉。什麼都不執行。
     /// Answer a shell / exec request: print the greeting, exit 1, close. Nothing is run.
     async fn greet(&mut self, channel: ChannelId, session: &mut Session) -> Result<(), anyhow::Error> {
@@ -1144,10 +1285,15 @@ impl GatewayHandler {
             session.channel_failure(channel)?;
             return Ok(());
         };
-        let Some(user_id) = self.identity.as_ref().and_then(Identity::person) else {
-            session.channel_failure(channel)?;
-            session.close(channel)?;
-            return Ok(());
+        // 招呼會列出這個人連得到的裝置：不能再當這個人的連線看不到。/ The greeting lists the devices this person
+        // reaches: a connection that may no longer be them does not get it.
+        let user_id = match self.identity.as_ref().and_then(Identity::person) {
+            Some(user_id) if self.not_person().await.is_none() => user_id,
+            _ => {
+                session.channel_failure(channel)?;
+                session.close(channel)?;
+                return Ok(());
+            }
         };
         session.channel_success(channel)?;
         let text = match self.gw.greeting(user_id, tty).await {
@@ -1240,12 +1386,12 @@ impl Handler for GatewayHandler {
         }
     }
 
-    async fn auth_succeeded(&mut self, _session: &mut Session) -> Result<(), Self::Error> {
+    async fn auth_succeeded(&mut self, session: &mut Session) -> Result<(), Self::Error> {
         self.authed.store(true, Ordering::SeqCst);
         // 認證過了：把「還沒認證」的位置還回去。/ Authenticated: give the unauthenticated slot back.
         self.preauth_slot.take();
         if let Some(id) = &self.identity {
-            self.gw.conns.insert(self.conn_id, ConnInfo { peer: self.peer, identity: id.clone(), since: crate::util::now_db(), transport: self.transport, install: self.install.clone(), tag: self.tag.clone() });
+            self.gw.conns.insert(self.conn_id, ConnInfo { peer: self.peer, identity: id.clone(), since: crate::util::now_db(), transport: self.transport, install: self.install.clone(), tag: self.tag.clone(), key: self.offered.clone(), handle: session.handle() });
         }
         let tunnel_id = self.identity.as_ref().and_then(Identity::tunnel_id);
         // 使用者金鑰：記下最後使用時間與來源（金鑰頁顯示）。/ Record when and from where a user key was last used.
@@ -1285,6 +1431,17 @@ impl Handler for GatewayHandler {
             return Ok(false);
         };
         let tunnel_id = Some(dev.tunnel_id);
+        // 以個人金鑰（不是裝置金鑰）要求的轉發：不能再當這個人就不給。不然金鑰刪掉之後，留著的連線還能在裝置離線時佔住
+        // 這個 port、冒充那台裝置。
+        // A forward asked for with a personal key (not a device key): refused once the connection may no longer be that
+        // person. Otherwise a kept connection could, after its key was deleted, hold this port while the device is
+        // offline and pose as it.
+        if matches!(id, Identity::User { .. }) {
+            if let Some(no) = self.not_person().await {
+                self.gw.event("refused_forward", Some(self.peer), Some(p), tunnel_id, format!("Refused remote forward for port {p} from {} port {}: {}", self.peer.ip(), self.peer.port(), no.why())).await;
+                return Ok(false);
+            }
+        }
         *port = u32::from(p);
         // 裝置要求了一個號碼（不是 0）時，它的 OpenSSH 只記得那個號碼：之後開 forwarded-tcpip 要用它。
         // A device that asked for a number (not 0) only remembers that one: forwarded-tcpip channels must use it.
@@ -1447,9 +1604,27 @@ impl Handler for GatewayHandler {
             reply.reject(ChannelOpenFailure::AdministrativelyProhibited).await;
             return Ok(());
         }
+        // 先算進「誰在用」，再問這條連線還能不能當這個人，最後才放行。順序反過來的話，金鑰剛好在問完之後、算進去之前被
+        // 刪掉的那個 session，沒有人會去結束它（刪金鑰時的重新檢查看不到它）。算不進去（讀不到這個人）= 不放行：沒有紀錄的
+        // session 沒有任何東西結束得了。
+        // On the list of who is using the tunnel first, then the question whether this connection may still be that
+        // person, and only then let in. The other way round, a session whose key is deleted right after the question
+        // and before it is listed would be ended by nobody (the recheck a deletion starts cannot see it). Not listed
+        // (the person could not be read) = not let in: nothing can end a session that is on no list.
+        let Some(mut presence) = self.gw.ssh_presence(user_id, tunnel.id, self.peer, self.transport, self.offered.as_deref()).await else {
+            self.gw.event("refused_direct", Some(self.peer), Some(fwd.port), Some(tunnel.id), format!("Refused direct-tcpip to {host_to_connect}:{port_to_connect} from {} port {}", self.peer.ip(), self.peer.port())).await;
+            reply.reject(ChannelOpenFailure::AdministrativelyProhibited).await;
+            return Ok(());
+        };
+        if let Some(no) = self.not_person().await {
+            drop(presence);
+            let msg = format!("Refused direct-tcpip to {host_to_connect}:{port_to_connect} from {} port {}: {}", self.peer.ip(), self.peer.port(), no.why());
+            self.gw.event("refused_direct", Some(self.peer), Some(fwd.port), Some(tunnel.id), msg).await;
+            reply.reject(ChannelOpenFailure::AdministrativelyProhibited).await;
+            return Ok(());
+        }
         reply.accept().await;
         let originator = originator_address.to_string();
-        let guard = self.gw.ssh_presence(user_id, tunnel.id, self.peer, self.transport).await;
         let gw = self.gw.clone();
         let peer = self.peer;
         let fwd_port = fwd.port;
@@ -1457,25 +1632,25 @@ impl Handler for GatewayHandler {
         let open_limit = self.gw.config.device_direct_open;
         tokio::spawn(async move {
             let bridge = bridge_channels(fwd, channel, originator, originator_port, quiet, open_limit);
-            let result = match guard {
-                // 有人從即時 session 頁結束它：丟掉兩端的 stream，筆電的 ssh 跟著斷。
-                // Ended from the live sessions page: dropping both streams ends the laptop's ssh.
-                Some(mut presence) => tokio::select! {
-                    r = bridge => r,
-                    by = presence.ended() => {
-                        tracing::info!(by = %by, "gateway: laptop ssh session ended from the web");
-                        // 失去權限 / 功能被關掉（有原因）：記在隧道的 Logs，跟其他 session 的 `*_close` 一樣說為什麼。
-                        // Access lost / feature off (a reason is given): log it on the tunnel, like the other `*_close` events.
-                        if presence.why().is_some() {
-                            if let Some(e) = gw.presence.get(presence.id()) {
-                                let msg = format!("Laptop SSH by {} from {} {}", e.username, peer.ip(), presence.ended_note(&by));
-                                gw.event("session_ended", Some(peer), Some(fwd_port), Some(e.tunnel_id), msg).await;
-                            }
+            // 有人從即時 session 頁結束它：丟掉兩端的 stream，筆電的 ssh 跟著斷。
+            // Ended from the live sessions page: dropping both streams ends the laptop's ssh.
+            let result = tokio::select! {
+                // 先看「被結束了」：結束之後連線也馬上被關，兩個同時就緒時要留下說原因的那一筆。
+                // "Ended" is looked at first: the connection is closed right after an end, and with both ready the line that says why must be the one written.
+                biased;
+                by = presence.ended() => {
+                    tracing::info!(by = %by, "gateway: laptop ssh session ended from the web");
+                    // 失去權限 / 功能被關掉（有原因）：記在隧道的 Logs，跟其他 session 的 `*_close` 一樣說為什麼。
+                    // Access lost / feature off (a reason is given): log it on the tunnel, like the other `*_close` events.
+                    if presence.why().is_some() {
+                        if let Some(e) = gw.presence.get(presence.id()) {
+                            let msg = format!("Laptop SSH by {} from {} {}", e.username, peer.ip(), presence.ended_note(&by));
+                            gw.event("session_ended", Some(peer), Some(fwd_port), Some(e.tunnel_id), msg).await;
                         }
-                        Ok(())
                     }
-                },
-                None => bridge.await,
+                    Ok(())
+                }
+                r = bridge => r,
             };
             match result {
                 Err(e) if crate::ssh::open::unanswered(&e) => {
@@ -1495,7 +1670,8 @@ impl Drop for GatewayHandler {
         let Disconnected { released, passed_on, info } = self.gw.on_disconnect(self.conn_id);
         let gw = self.gw.clone();
         let peer = info.as_ref().map(|i| i.peer).unwrap_or(self.peer);
-        let identity = info.map(|i| i.identity);
+        // 被 Telepy 關掉的連線已經不在名單上：身分用它自己記得的。/ A connection Telepy closed is off the list already: it says who it was from what it remembers itself.
+        let identity = info.map(|i| i.identity).or_else(|| self.identity.clone());
         let tunnel_id = identity.as_ref().and_then(Identity::tunnel_id);
         let who = match identity {
             Some(Identity::Tunnel { dev, user_id, person: true }) => format!(" (tunnel {}, user {user_id})", dev.tunnel_id),

@@ -77,6 +77,11 @@ pub struct Entry {
     /// 筆電的 ssh 經 gateway 時走哪個 port：`ssh` / `wss` / `ws`（`gateway::Transport::via`）；其他種類沒有。
     /// For a laptop's ssh through the gateway, which port it came in on: `ssh` / `wss` / `ws`; none for other kinds.
     pub via: Option<&'static str>,
+    /// 筆電的 ssh 經 gateway 時，登入那條連線的個人金鑰（`類型 base64`）；其他種類沒有。金鑰被刪掉或到期了，
+    /// `crate::access_recheck` 就結束它。
+    /// For a laptop's ssh through the gateway, the personal key that signed the connection in (`type base64`); none for
+    /// other kinds. `crate::access_recheck` ends it once that key is deleted or has expired.
+    pub key: Option<String>,
 }
 
 /// 被看的那個 shell。/ The shell being watched.
@@ -89,12 +94,18 @@ pub struct WatchOf {
 
 impl Entry {
     pub fn new(tunnel_id: i64, user_id: i64, username: &str, kind: Kind, ip: Option<String>) -> Self {
-        Self { id: 0, tunnel_id, user_id, username: username.to_string(), kind, ip, since: now_db(), started: Instant::now(), client: None, detached: None, watching: None, account: None, via: None }
+        Self { id: 0, tunnel_id, user_id, username: username.to_string(), kind, ip, since: now_db(), started: Instant::now(), client: None, detached: None, watching: None, account: None, via: None, key: None }
     }
 
     /// 帶上走哪個 port 進來的。/ With the port it came in on.
     pub fn via(mut self, via: &'static str) -> Self {
         self.via = Some(via);
+        self
+    }
+
+    /// 帶上登入那條連線的個人金鑰。/ With the personal key that signed the connection in.
+    pub fn signed_in_with(mut self, key: Option<&str>) -> Self {
+        self.key = key.map(str::to_string);
         self
     }
 
