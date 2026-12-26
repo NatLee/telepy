@@ -26,6 +26,10 @@ const GONE_POLL: Duration = Duration::from_secs(5);
 
 /// 登入要加上的那個 scope。/ The scope a sign-in has to add.
 pub(crate) const DELETE_SCOPE: &str = "tunnels:delete";
+const DELETE: allowed::Needs = allowed::Needs {
+    scope: DELETE_SCOPE,
+    asking: || tr!("Deleting a tunnel needs the {DELETE_SCOPE} permission, which this sign-in does not have. Signing in again to ask for it: tick \"Delete tunnels\" on the approval page (it warns you first)…"),
+};
 
 /// 名稱與 id 不能有兩種讀法：一條通道叫 `42`、另一條的 id 是 42 時拒絕（刪錯救不回來）。純函式。
 /// A name can't read two ways: refused when one tunnel is called `42` and another's id is 42 (a wrong delete cannot
@@ -49,9 +53,11 @@ pub(crate) fn rm_takes(tunnels: &[Value], text: &str) -> bool {
     text == text.trim() && !not_one_tunnel(text) && two_readings(tunnels, text).is_none()
 }
 
-/// 被拒的原因換成一句人話與該跑的指令。不是這幾種就 None（照一般的錯誤印）。純函式。
-/// A refusal in plain words with the command to run. None for any other error (printed the usual way). Pure.
-pub(crate) fn rm_refusal(status: u16, body: &Value, server: &str, token: bool) -> Option<String> {
+/// 被拒的原因換成一句人話與該跑的指令；`with_delete` = 重新登入要的那些權限，`keep` = 那時候要自己選的（`allowed::Held::to_keep`）。
+/// 不是這幾種就 None（照一般的錯誤印）。純函式。
+/// A refusal in plain words with the command to run; `with_delete` = the permissions to sign in again for, `keep` = what to
+/// choose by hand then (`allowed::Held::to_keep`). None for any other error (printed the usual way). Pure.
+pub(crate) fn rm_refusal(status: u16, body: &Value, server: &str, token: bool, with_delete: &str, keep: &[String]) -> Option<String> {
     if status != 403 {
         return None;
     }
@@ -59,9 +65,10 @@ pub(crate) fn rm_refusal(status: u16, body: &Value, server: &str, token: bool) -
         ("token_scope", DELETE_SCOPE) if token => Some(tr!(
             "This API token was not given {DELETE_SCOPE}, which deleting a tunnel needs.\nMake a token with {DELETE_SCOPE} on the API page (it asks you to confirm, since a delete cannot be undone) and use that one: telepy login {server} --with-token -"
         )),
-        ("token_scope", DELETE_SCOPE) => Some(tr!(
-            "This sign-in may not delete tunnels: that needs {DELETE_SCOPE}, which the approval page leaves unticked and warns about.\nSign in again and tick it: telepy login {server} --scope \"{DEFAULT_SCOPE} {DELETE_SCOPE}\"\nOr delete the tunnel in the Telepy web app."
-        )),
+        ("token_scope", DELETE_SCOPE) => {
+            let how = tr!("This sign-in may not delete tunnels: that needs {DELETE_SCOPE}, which the approval page leaves unticked and warns about.\nSign in again and tick it: telepy login {server} --scope \"{with_delete}\"\nOr delete the tunnel in the Telepy web app.");
+            Some(std::iter::once(how).chain(keep.iter().cloned()).collect::<Vec<_>>().join("\n"))
+        }
         // 還沒把刪除分出來的伺服器：刪除要 tunnels:manage，只有 API token 拿得到。/ A server from before deleting had a
         // scope of its own: it needs tunnels:manage, which only API tokens carry.
         ("token_scope", "tunnels:manage") => Some(tr!("This Telepy server is older: deleting a tunnel there needs tunnels:manage, which only API tokens have.\nUse an API token with tunnels:manage (telepy login {server} --with-token -), or delete the tunnel in the Telepy web app.")),
@@ -70,22 +77,22 @@ pub(crate) fn rm_refusal(status: u16, body: &Value, server: &str, token: bool) -
     }
 }
 
+/// 這次登入沒有刪除的權限（預設就沒有）。/ This sign-in has no delete permission (the default has none).
+fn lacks(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<api::HttpError>().is_some_and(|h| h.status == 403 && s(&h.body, "code") == "token_scope" && s(&h.body, "scope") == DELETE_SCOPE)
+}
+
 fn explained(e: anyhow::Error, api: &Api) -> anyhow::Error {
-    let text = e.downcast_ref::<api::HttpError>().and_then(|h| rm_refusal(h.status, &h.body, &api.server, api.uses_token()).map(|m| (h.status, m)));
+    // 印出來的指令要現在有的那些權限，再加上刪除，和頁面上要自己選的：照打的人不會因此弄丟別的。
+    // The printed command names what is held now and the delete, and what is to be chosen on the page follows it: whoever types it loses nothing else by it.
+    let held = if lacks(&e) && !api.uses_token() { allowed::Held::ask(api).ok() } else { None };
+    let with_delete = held.as_ref().map_or_else(|| format!("{DEFAULT_SCOPE} {DELETE_SCOPE}"), |held| held.with(DELETE_SCOPE));
+    let keep = held.map(|held| held.to_keep(api, DELETE_SCOPE, false)).unwrap_or_default();
+    let text = e.downcast_ref::<api::HttpError>().and_then(|h| rm_refusal(h.status, &h.body, &api.server, api.uses_token(), &with_delete, &keep).map(|m| (h.status, m)));
     match text {
         Some((status, message)) => api::Explained { status, message }.into(),
         None => e,
     }
-}
-
-/// 重新登入要的 scope：現在有的（問不到就用預設的）加上刪除。純函式。/ The scope a new sign-in asks for: what this one
-/// holds (the default when that is not known) plus the delete. Pure.
-pub(crate) fn scope_with_delete(held: &[String]) -> String {
-    let mut scopes: Vec<&str> = if held.is_empty() { DEFAULT_SCOPE.split_whitespace().collect() } else { held.iter().map(String::as_str).collect() };
-    if !scopes.contains(&DELETE_SCOPE) {
-        scopes.push(DELETE_SCOPE);
-    }
-    scopes.join(" ")
 }
 
 /// 一個清單寫成「3: a, b, c」（太多就寫前幾個與還有幾個）。純函式。/ A list as "3: a, b, c" (the first few and how many
@@ -499,15 +506,8 @@ pub(crate) fn rm_cmd(mut api: Api, a: RmArgs) -> Result<i32> {
     // 這次登入沒有刪除的權限（預設就沒有）：在終端機上直接重新登入一次去要，同意頁會先警告。
     // The sign-in has no delete permission (the default has none): on a terminal, sign in again right here to ask for
     // it; the approval page warns first.
-    let lacks = |e: &anyhow::Error| e.downcast_ref::<api::HttpError>().is_some_and(|h| h.status == 403 && s(&h.body, "code") == "token_scope" && s(&h.body, "scope") == DELETE_SCOPE);
-    if check.as_ref().is_err_and(lacks) && api.is_stored() && !api.is_token() && std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
-        ui::tell(color::PLAIN, &tr!("Deleting a tunnel needs the {DELETE_SCOPE} permission, which this sign-in does not have. Signing in again to ask for it: tick \"Delete tunnels\" on the approval page (it warns you first)…"));
-        let server = api.server.clone();
-        // 要的是這次登入本來就有的，再加上刪除：不順便把別的權限要回來。/ What this sign-in already holds, plus the
-        // delete: nothing else is asked for along the way.
-        let held: Vec<String> = api.get("/api/auth/user/profile").ok().and_then(|me| me.at("credential").at("scopes").as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect())).unwrap_or_default();
-        login(LoginArgs { url: Some(server.clone()), with_token: None, scope: scope_with_delete(&held), no_browser: false, device: false, no_device: false }, None, None)?;
-        api = Api::open(Some(&server), None)?;
+    if check.as_ref().is_err_and(lacks) && allowed::may_ask(&api) {
+        api = allowed::again(&api, &DELETE)?;
         check = api.get(&check_path);
     }
     let check = check.map_err(|e| explained(e, &api))?;
@@ -660,7 +660,7 @@ mod tests {
     fn a_refused_delete_says_what_to_do() {
         let scope = |name: &str| json!({ "error": "x", "code": "token_scope", "scope": name });
         let cases: [(u16, Value, bool, &[&str]); 6] = [
-            (403, scope("tunnels:delete"), false, &["tick it: telepy login https://t.example --scope \"", "tunnels:delete\"", "warns about"]),
+            (403, scope("tunnels:delete"), false, &["tick it: telepy login https://t.example --scope \"tunnels:read tunnels:delete\"", "warns about", "web app.\nTick these too.\nOnly these tunnels."]),
             (403, scope("tunnels:delete"), true, &["This API token was not given tunnels:delete", "--with-token -"]),
             (403, scope("tunnels:manage"), false, &["older", "tunnels:manage"]),
             (403, json!({ "code": "token_route" }), true, &["older", "web app"]),
@@ -668,7 +668,8 @@ mod tests {
             (404, scope("tunnels:delete"), false, &[]),
         ];
         for (status, body, token, says) in cases {
-            let text = rm_refusal(status, &body, "https://t.example", token);
+            let text = rm_refusal(status, &body, "https://t.example", token, "tunnels:read tunnels:delete", &["Tick these too.".into(), "Only these tunnels.".into()]);
+            assert!(token || status != 403 || body.at("scope") == "tunnels:delete" || !text.as_deref().unwrap_or_default().contains("Tick"), "{text:?}");
             assert_eq!(text.is_some(), !says.is_empty(), "{status} {body}");
             for say in says {
                 assert!(text.as_deref().unwrap_or_default().contains(say), "{say:?} in {text:?}");
@@ -764,16 +765,6 @@ mod tests {
         let many: Vec<Value> = (0..9).map(|i| json!({ "username": format!("u{i}") })).collect();
         let crowded = json!({ "tunnel": {}, "sharees": many });
         assert!(impact_lines(&crowded, false, NOW).iter().any(|(l, t)| *l == "shared with" && t.starts_with("9: u0, u1, u2, u3, u4, u5 and 3 more")));
-    }
-
-    /// 重新登入要的是現在有的加上刪除，不多要；問不到現在有什麼才用預設的。
-    /// A new sign-in asks for what this one holds plus the delete and no more; the default only when that is unknown.
-    #[test]
-    fn a_new_sign_in_asks_for_what_this_one_holds_plus_the_delete() {
-        let held = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(scope_with_delete(&held(&["tunnels:read", "ssh:exec"])), "tunnels:read ssh:exec tunnels:delete");
-        assert_eq!(scope_with_delete(&held(&["tunnels:read", "tunnels:delete"])), "tunnels:read tunnels:delete");
-        assert_eq!(scope_with_delete(&[]), format!("{DEFAULT_SCOPE} tunnels:delete"));
     }
 
     /// 名稱與 id 兩種讀法指到不同通道時不刪；報告的每一步有自己的說法。

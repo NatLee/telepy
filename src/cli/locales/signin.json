@@ -31,6 +31,14 @@
     "ja": "承認を待つ間 Telepy に接続できず（{why}）、コードの期限が切れました。もう一度 telepy login を実行してください。",
     "zh-TW": "等核准時連不上 Telepy（{why}），代碼也已經過期了。請再執行一次 telepy login。"
   },
+  "Delete tunnels": {
+    "ja": "トンネルの削除",
+    "zh-TW": "刪除通道"
+  },
+  "Join devices": {
+    "ja": "デバイスを追加",
+    "zh-TW": "加入裝置"
+  },
   "Looking for Telepy at {server}": {
     "ja": "{server} が Telepy かどうかを確認しています",
     "zh-TW": "正在確認 {server} 是不是 Telepy"
@@ -55,6 +63,10 @@
     "ja": "ブラウザーで Telepy を開きます。そこで CLI を承認してください。開かない場合は次のアドレスへ：",
     "zh-TW": "正在瀏覽器裡打開 Telepy，請在那裡核准 CLI。如果沒有打開，請前往："
   },
+  "Share tunnels": {
+    "ja": "トンネルの共有",
+    "zh-TW": "分享通道"
+  },
   "Signed in to {server} as {0} (credentials in the config file).": {
     "ja": "{0} として {server} にサインインしました（資格情報は設定ファイルに保存）。",
     "zh-TW": "已用 {0} 登入 {server}（登入資料存在設定檔）。"
@@ -66,6 +78,10 @@
   "Signed out of {0}.": {
     "ja": "{0} からサインアウトしました。",
     "zh-TW": "已登出 {0}。"
+  },
+  "Signing in with a code can't bring {scope}.\nRun this on a computer with a browser, or make a token with the permissions you need on the API page and sign in here with it: telepy login {server} --with-token -": {
+    "ja": "コードでのサインインでは {scope} を取得できません。\nブラウザーのあるコンピューターで実行するか、API ページで必要な権限を付けたトークンを作り、ここでそれを使ってサインインしてください：telepy login {server} --with-token -",
+    "zh-TW": "用代碼登入拿不到 {scope}。\n到有瀏覽器的電腦上執行這個指令，或在 API 頁建立一個有你需要的權限的 token，在這裡用它登入：telepy login {server} --with-token -"
   },
   "Signing in with a code was turned off on this server. Run telepy login on a computer with a browser, or use --with-token.": {
     "ja": "このサーバーではコードでのサインインが無効にされました。ブラウザーのあるコンピューターで telepy login を実行するか、--with-token を使ってください。",
@@ -103,6 +119,10 @@
     "ja": "Telepy の API トークンではないようです（tpt_ で始まります）。\n  Telepy の Web ページで作成してください：個人のトークンは API ページ、トンネルのトークンはそのトンネルのページ（アクセス権）です。",
     "zh-TW": "這看起來不是 Telepy 的 API token（它們都以 tpt_ 開頭）。\n  請到 Telepy 網頁產生：個人 token 在 API 頁，通道 token 在那條通道頁面的「存取權限」。"
   },
+  "That page can't tell which computer this is, so it doesn't show what you allowed before. Tick: {0}.": {
+    "ja": "そのページにはどのコンピューターかが分からず、以前に許可した内容は表示されません。チェックするもの：{0}。",
+    "zh-TW": "那一頁不知道你是哪一台電腦，不會標出你之前允許過什麼。請勾選：{0}。"
+  },
   "The API token itself still works until you revoke it in Telepy (the API page → Your tokens).": {
     "ja": "API トークン自体は、Telepy で取り消すまで使えます（API ページ → あなたのトークン）。",
     "zh-TW": "API token 本身還能用，直到你在 Telepy 撤銷它（API 頁 →「你的 token」）。"
@@ -139,6 +159,10 @@
     "ja": "このサーバーではコードでのサインインが使えません（管理者が「サイト設定 → サインイン」で有効にできます）。ブラウザーのあるコンピューターで telepy login を実行するか、--with-token を使ってください。",
     "zh-TW": "這台伺服器沒有開放用代碼登入（管理員可以在「網站設定 → 登入」打開）。請在有瀏覽器的電腦上執行 telepy login，或改用 --with-token。"
   },
+  "This sign-in reaches some tunnels only. To keep it that way, choose \"Only selected\": {0}.": {
+    "ja": "このサインインは一部のトンネルに限られています。そのままにするには「選択したもののみ」を選んでください：{0}。",
+    "zh-TW": "這次登入只限某些通道。要維持這樣，請選「只限選取的」：{0}。"
+  },
   "Timed out waiting for the browser.\n  Run `telepy login {server}` again and approve the sign-in within 10 minutes.": {
     "ja": "ブラウザーからの応答を待つうちに時間切れになりました。\n  もう一度 `telepy login {server}` を実行し、10 分以内にサインインを承認してください。",
     "zh-TW": "等瀏覽器等太久了。\n  請再執行一次 `telepy login {server}`，並在 10 分鐘內核准登入。"
@@ -147,6 +171,10 @@
     "ja": "CLI を承認するには、どのデバイスでもよいのでこのアドレスを開き、コードを入力してください：\n\n  {0}\n\n  コード：{1}\n\n承認を待っています…（Ctrl+C で中止）",
     "zh-TW": "要核准 CLI，請在任何裝置上打開這個網址並輸入代碼：\n\n  {0}\n\n  代碼：{1}\n\n正在等待核准…（按 Ctrl+C 停止）"
   },
+  "To keep what this sign-in has now, tick these as well: {0}.": {
+    "ja": "今のサインインにある権限を残すには、次にもチェックを入れてください：{0}。",
+    "zh-TW": "要留住這次登入現在有的權限，這幾格也要勾：{0}。"
+  },
   "Too many sign-ins with a code just now. Wait a minute and try again.": {
     "ja": "コードでのサインインが短時間に多すぎます。1 分ほど待ってからもう一度試してください。",
     "zh-TW": "剛剛用代碼登入的次數太多了。請等一分鐘再試。"
@@ -154,6 +182,10 @@
   "Which server? Give its address: telepy login <url>": {
     "ja": "どのサーバーですか？アドレスを指定してください：telepy login <url>",
     "zh-TW": "要登入哪台伺服器？請寫上它的網址：telepy login <url>"
+  },
+  "You are signed in as {0} now, and were {1} before, so nothing was done. To do it as {0}, run the command again.": {
+    "ja": "今は {0} としてサインインしています。さっきまでは {1} だったので、何もしていません。{0} として行うには、もう一度このコマンドを実行してください。",
+    "zh-TW": "你現在是用 {0} 登入的，之前是 {1}，所以什麼都沒做。要用 {0} 來做，請再跑一次這個指令。"
   },
   "Your sign-in to {shown} has expired. Sign in again now? [Y/n] ": {
     "ja": "{shown} へのサインインの有効期限が切れました。今すぐサインインし直しますか？ [Y/n] ",

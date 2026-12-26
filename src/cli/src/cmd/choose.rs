@@ -91,7 +91,7 @@ fn target_text(tunnels: &[Value], t: &Value, account: Option<&str>, typed: Optio
 /// As [`target_text`], and what is written has to be text the command of this line takes when typed (`takes`): `rm`
 /// and `rejoin` check typed text in their own ways (an `@` in it, text that reads two ways, and `rm` drops
 /// surrounding blanks), so a name that does not pass is written as the id. Pure.
-fn text_for(tunnels: &[Value], t: &Value, account: Option<&str>, typed: Option<&str>, takes: &dyn Fn(&str) -> bool) -> Result<String> {
+pub(super) fn text_for(tunnels: &[Value], t: &Value, account: Option<&str>, typed: Option<&str>, takes: &dyn Fn(&str) -> bool) -> Result<String> {
     // `-` 開頭的會被當成選項（打的人用了 `--`），寫編號。/ One with a leading `-` would read as an option (typed after a `--`): the id then.
     let same = |text: &String| !text.starts_with('-') && takes(text) && resolve(tunnels, text).is_ok_and(|(found, acc)| found.at("id") == t.at("id") && acc.as_deref() == account);
     // 先看打的字原樣：帳號已經在裡面的，再接一次就成了 `pi@box@pi`。/ What was typed, as it is, first: with the
@@ -462,6 +462,32 @@ pub(crate) fn print_line(text: &str) {
     eoutln!("{} {}", color::err(color::DIM, "→"), color::err(color::CODE, text));
 }
 
+/// 訊息裡給人之後照打的指令怎麼開頭：`telepy`，再加上少了就會到別台伺服器、或用別的登入去做的選項。寫在指令上的 `--server` 一律
+/// 照寫：現在存著的登入就是那一台的，照打的時候可能已經登入到別台了。
+/// How a command for the person to type later begins in a message: `telepy`, and the options without which that command would
+/// go to another server or act by another sign-in. A `--server` that was typed is always written: the stored sign-in is that
+/// server's now, but by the time the command is typed one may be signed in to another.
+pub(crate) fn telepy() -> String {
+    let Some(here) = api::here() else { return "telepy".to_string() };
+    beginning(&crate::launch::typed(), here, creds::load_profile().map(|p| p.server).as_deref())
+}
+
+/// `typed` = 這次打的字，`here` = 這次連的伺服器，`stored` = `telepy login` 存的登入是哪一台的（沒登入就不必說：照打會說還沒登入，
+/// 不會做到別台去）。token 的值不印。純函式。
+/// `typed` = the words of this run, `here` = the server it talks to, `stored` = the server of the sign-in `telepy login`
+/// stored (with none there is nothing to say: the command then answers that nobody is signed in, and reaches no other
+/// server). The token itself is not printed. Pure.
+fn beginning(typed: &[String], here: &str, stored: Option<&str>) -> String {
+    let line = crate::cli_def::on_the_line(typed);
+    let server = (line.server || stored.is_some_and(|stored| stored != here)).then(|| format!(" --server {}", shell_word(here)));
+    let token = match (line.token, line.token_file) {
+        (true, _) => " --token …".to_string(),
+        (false, Some(path)) => format!(" --token-file {}", shell_word(&path)),
+        (false, None) => String::new(),
+    };
+    format!("telepy{}{token}", server.unwrap_or_default())
+}
+
 /// 讀懂打的那一行要知道的，都直接問 clap。/ What it takes to read the typed line, all asked of clap itself.
 struct Spellings {
     /// 子指令每一層可以怎麼打（名稱與別名：`remove`、`rm`）。/ How each level of the subcommand may be spelled (its name and aliases: `remove`, `rm`).
@@ -560,17 +586,26 @@ fn put_together(args: &[String], how: &Spellings, typed: Option<&str>, picked: &
     }
     let place = command.map_or(0, |c| c.saturating_add(1)).min(out.len());
     let words = picked.iter().map(|(raw, text)| (raw.clone(), shell_word(text)));
-    match named {
-        // `telepy forward -- nas`：選的字裡有選項，要在 `--` 前面；打的那個在它後面，拿掉。打的字照用而且以 `-` 開頭的
-        // （`run -- -disk`）就是要留在 `--` 後面。
-        // `telepy forward -- nas`: among the picked words are options, which go before the `--`; the typed one after it is
-        // taken out. A typed word that is kept and begins with `-` (`run -- -disk`) has to stay behind the `--`.
-        Some(n) if plain_after.is_some_and(|dashes| dashes < n) && !picked.iter().any(|(raw, _)| raw.starts_with('-') && typed == Some(raw.as_str())) => {
-            drop(out.splice(n..n.saturating_add(1).min(out.len()), []));
-            drop(out.splice(place..place, words));
+    match (named, plain_after) {
+        // 打的那個在 `--` 後面（`telepy forward -- nas`）：選的字接在它的位置，參數的順序才不變；裡面的選項（連同它的值）移到
+        // `--` 前面，在後面就不是選項了。打的字照用而且以 `-` 開頭的（`run -- -disk`）不是選項，留在後面。`--` 照打的留著：
+        // 它前面的選項可能可以帶值也可以不帶（`proxy --browser -- nas`）。
+        // The typed one stands behind the `--` (`telepy forward -- nas`): the picked words take its place, which keeps the
+        // arguments in order, and the options among them (with their values) go before the `--`, behind which they would
+        // be none. A typed word that is kept and begins with `-` (`run -- -disk`) is no option and stays behind it. The `--`
+        // is kept as typed: the option before it may be one that takes a value or none (`proxy --browser -- nas`).
+        (Some(n), Some(dashes)) if dashes < n => {
+            let mut value = false;
+            let (options, rest): (Vec<_>, Vec<_>) = words.partition(|(raw, _)| {
+                let option = value || raw.starts_with('-') && typed != Some(raw.as_str());
+                value = option && !value && how.valued.contains(raw);
+                option
+            });
+            drop(out.splice(n..n.saturating_add(1).min(out.len()), rest));
+            drop(out.splice(dashes..dashes, options));
         }
-        Some(n) => drop(out.splice(n..n.saturating_add(1).min(out.len()), words)),
-        None => drop(out.splice(place..place, words)),
+        (Some(n), _) => drop(out.splice(n..n.saturating_add(1).min(out.len()), words)),
+        (None, _) => drop(out.splice(place..place, words)),
     }
     // 後面沒有字了的 `--` 沒有用處。/ A `--` with nothing left after it serves nothing.
     if plain_after.is_some() && out.last().is_some_and(|(raw, _)| raw == "--") {
@@ -646,6 +681,31 @@ mod tests {
     /// `rm` and `rejoin` check typed text in their own ways, so the line written for them holds only text that
     /// passes: typed, it is not refused and reads back as the same tunnel (`rm` drops surrounding blanks before it
     /// reads). A name that does not pass is written as the id; other commands write the name as before.
+    /// 之後才照打的指令要做在同一台、用同一個登入：給的 token 是用旗標說的就再說一次，伺服器跟存的登入不同就寫出來；環境變數給的，照打時還在。
+    /// A command typed later has to reach the same server by the same sign-in: a token named by a flag is named again, and a server other than the stored sign-in's is written out; what an environment variable gave is still there then.
+    #[test]
+    fn a_command_for_later_reaches_the_same_server() {
+        let words = |line: &str| line.split(' ').map(str::to_string).collect::<Vec<_>>();
+        let (here, other) = ("https://b.example", "https://a.example");
+        for (typed, stored, says) in [
+            ("share rm nas bob", Some(here), "telepy"),
+            ("share rm nas bob", None, "telepy"),
+            ("share rm nas bob", Some(other), "telepy --server https://b.example"),
+            ("--server https://b.example/ share rm nas bob --token-file /run/token", Some(here), "telepy --server https://b.example --token-file /run/token"),
+            ("share rm nas bob --token=tpt_1 --server=b.example", None, "telepy --server https://b.example --token …"),
+            ("--token tpt_1 --token-file /run/token share rm nas bob", Some(here), "telepy --token …"),
+            // `--` 後面的不是選項。/ What follows `--` is no option.
+            ("share rm -- nas --token-file=x", Some(here), "telepy"),
+            // 別的選項的值，就算長得一模一樣：token 的名稱是別人取的。/ Nor is the value of another option, however much it looks like one: a token's name is somebody else's choice.
+            ("share rm nas carol --keep-token --token-file=/work --yes", Some(here), "telepy"),
+            ("share rm nas carol --keep-token --server --keep-token --token", Some(here), "telepy"),
+            ("share rm nas carol --keep-token --token-file=/work --token-file /run/token", Some(here), "telepy --token-file /run/token"),
+        ] {
+            assert_eq!(beginning(&words(typed), here, stored), says, "{typed}, signed in to {stored:?}");
+        }
+        assert_eq!(beginning(&["--token-file", "/run/my token", "share", "ls"].map(String::from), here, None), format!("telepy --token-file {}", shell_word("/run/my token")));
+    }
+
     #[test]
     fn a_line_holds_only_text_its_command_takes() {
         let tunnels = [tunnel(7, "42", "online"), tunnel(42, "router", "online"), tunnel(3, "3", "online"), tunnel(8, "-9", "online"), tunnel(9, "box", "online"), tunnel(10, "me@home", "online"), tunnel(11, " box", "online"), tunnel(12, "007", "online")];
@@ -727,8 +787,8 @@ mod tests {
             (&["ssh", "--ssh-opt", "--", "--token", "tpt_secret"], "ssh", None, "telepy ssh box@pi --ssh-opt -- --token …"),
             // `--` 後面不是給裝置的指令：是參數，照印，打的通道也找得到。/ After a `--` that starts no command for the device: arguments, printed as they are, the typed tunnel among them found.
             (&["vpn", "--", "192.168.1.0/24"], "vpn", None, "telepy vpn box@pi -- 192.168.1.0/24"),
-            (&["vpn", "--check", "--", "box", "192.168.1.0/24"], "vpn", Some("box"), "telepy vpn box@pi --check -- 192.168.1.0/24"),
-            (&["forward", "--local", "80", "--", "-box"], "forward", Some("-box"), "telepy forward box@pi --local 80"),
+            (&["vpn", "--check", "--", "box", "192.168.1.0/24"], "vpn", Some("box"), "telepy vpn --check -- box@pi 192.168.1.0/24"),
+            (&["forward", "--local", "80", "--", "-box"], "forward", Some("-box"), "telepy forward --local 80 -- box@pi"),
             (&["forward", "--"], "forward", None, "telepy forward box@pi"),
         ] {
             let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
@@ -758,7 +818,12 @@ mod tests {
             (&["config", "rm"], &["config", "remove"], &["nas"], "telepy config rm nas"),
             // 打的字照用、又以 `-` 開頭：留在 `--` 後面，照打才讀得回來。/ A typed word kept that begins with `-` stays behind the `--`, so the line reads back when typed.
             (&["run", "--", "-disk"], &["run"], &["-disk", "box"], "telepy run -- -disk box"),
-            (&["run", "--", "disk"], &["run"], &["disk", "box"], "telepy run disk box"),
+            (&["run", "--", "disk"], &["run"], &["disk", "box"], "telepy run -- disk box"),
+            (&["proxy", "--browser", "--", "nas"], &["proxy"], &["nas@pi"], "telepy proxy --browser -- nas@pi"),
+            // 選的字裡的選項（連同它的值）在 `--` 前面才是選項；其他的接在打的字的位置，順序不變。
+            // An option among the picked words (with its value) is one only before the `--`; the others take the typed word's place, in order.
+            (&["share", "add", "--", "nas"], &["share", "add"], &["nas", "alice", "--account", "pi", "--no-accounts"], "telepy share add --account pi --no-accounts -- nas alice"),
+            (&["share", "add", "nas", "--for", "1h", "--", "-al"], &["share", "add"], &["-al", "--permission", "view"], "telepy share add nas --for 1h --permission view -- -al"),
             (&["--server", "https://t", "config", "install", "--file", "x", "--via", "web"], &["config", "install"], &["a", "b"], "telepy --server https://t config install a b --file x --via web"),
             (&["config", "install", "--file", "install", "--print"], &["config", "install"], &["a"], "telepy config install a --file install --print"),
             (&["--server", "config", "config", "remove"], &["config", "remove"], &["nas"], "telepy --server config config remove nas"),

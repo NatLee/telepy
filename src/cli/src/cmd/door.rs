@@ -16,7 +16,7 @@ use super::*;
 /// settings, and a sign-in made as root would store it in files of root's, which the person could not read
 /// afterwards. A folder that is not there yet (the first use) goes by the nearest one above it. A run with a token
 /// never gets here (`run_command_inner`).
-fn may_ask() -> bool {
+pub(super) fn may_ask() -> bool {
     // 相對路徑走到最上面是空的那一層：就是現在這個資料夾。/ A relative path ends in an empty one at the top: that is the current folder.
     let here = |dir: &'_ std::path::Path| if dir.as_os_str().is_empty() { std::path::PathBuf::from(".") } else { dir.to_path_buf() };
     pick::may_ask(false) && !cli_def::for_a_program(&std::env::args_os().collect::<Vec<_>>()) && creds::config_dir().ancestors().map(here).find(|dir| dir.exists()).is_some_and(|dir| creds::ours(&dir))
@@ -82,7 +82,7 @@ fn sign_in(server: Option<&str>, gone: bool, expired: bool) -> Result<bool> {
     // 要的權限跟不帶 `--scope` 的 `telepy login` 一樣；之後的指令還缺什麼，照它自己的做法再要。
     // The permissions of a `telepy login` without `--scope`; what the command lacks beyond them it asks for as it always did.
     let args = LoginArgs { url: Some(server.clone()), with_token: None, scope: DEFAULT_SCOPE.to_string(), no_browser: false, device: false, no_device: false };
-    sign_in_to(server, meta, args, None)?;
+    sign_in_to(server, meta, args, None, None)?;
     eoutln!();
     Ok(true)
 }

@@ -24,18 +24,15 @@ pub fn token_from_text(text: &str) -> std::result::Result<String, String> {
     Ok(t.to_string())
 }
 
-/// 全域的 token 是從哪來的（純函式；`env` 讀環境變數）：`--token` 與 `TELEPY_TOKEN` 是同一個參數，值跟環境變數一樣
-/// 就當作來自環境變數；`--token-file` 與 `TELEPY_TOKEN_FILE` 同理（只看有沒有設）。
-/// Where the global token came from (pure; `env` reads a variable): `--token` and `TELEPY_TOKEN` are one argument,
-/// and a value equal to the variable counts as coming from it; likewise `--token-file` and `TELEPY_TOKEN_FILE` (set or not).
-pub fn token_source(token: Option<&str>, token_file: bool, env: impl Fn(&str) -> Option<String>) -> Option<&'static str> {
-    let from_env = |k: &str| env(k).is_some_and(|v| !v.is_empty());
+/// 全域的 token 是從哪來的（純函式）：`--token` 與 `TELEPY_TOKEN` 是同一個參數，打的那一行（`line`）上沒寫的就是環境變數給的；
+/// `--token-file` 與 `TELEPY_TOKEN_FILE` 同理。
+/// Where the global token came from (pure): `--token` and `TELEPY_TOKEN` are one argument, and what isn't on the typed
+/// line (`line`) came from the environment; likewise `--token-file` and `TELEPY_TOKEN_FILE`.
+pub(crate) fn token_source(token: Option<&str>, token_file: Option<&Path>, line: &crate::cli_def::OnTheLine) -> Option<&'static str> {
     match (token, token_file) {
-        (Some(t), _) if env("TELEPY_TOKEN").as_deref() == Some(t) => Some("TELEPY_TOKEN"),
-        (Some(_), _) => Some("--token"),
-        (None, true) if from_env("TELEPY_TOKEN_FILE") => Some("TELEPY_TOKEN_FILE"),
-        (None, true) => Some("--token-file"),
-        (None, false) => None,
+        (Some(_), _) => Some(if line.token { "--token" } else { "TELEPY_TOKEN" }),
+        (None, Some(_)) => Some(if line.token_file.is_some() { "--token-file" } else { "TELEPY_TOKEN_FILE" }),
+        (None, None) => None,
     }
 }
 
@@ -85,15 +82,16 @@ pub(crate) fn login(a: LoginArgs, global_token: Option<&str>, token_from: Option
         }
         None => bail!(ts!("Which server? Give its address: telepy login <url>")),
     };
-    sign_in_to(server, meta, a, global_token)
+    sign_in_to(server, meta, a, global_token, None)
 }
 
-/// 登入這一台：`meta` = 已經拿到的登入設定（問網址時問來的），沒有就自己去要。別的指令在門口替人登入時也走這裡
-/// （`cmd/door.rs`）。
+/// 登入這一台：`meta` = 已經拿到的登入設定（問網址時問來的），沒有就自己去要；`before` = 請人核可之前說什麼（[`oauth::Ask`]）。
+/// 別的指令在門口替人登入（`cmd/door.rs`）、為一個缺的權限重新登入（`cmd/allowed.rs`）也走這裡。
 /// Sign in to this server: `meta` = its sign-in settings when they are at hand already (fetched while asking for the
-/// address), else they are fetched here. A command signing the person in at its door comes this way too
-/// (`cmd/door.rs`).
-pub(crate) fn sign_in_to(server: String, meta: Option<oauth::Meta>, a: LoginArgs, global_token: Option<&str>) -> Result<()> {
+/// address), else they are fetched here; `before` = what to say before asking for the approval ([`oauth::Ask`]). A command
+/// signing the person in at its door (`cmd/door.rs`), or signing in again for a permission that is missing
+/// (`cmd/allowed.rs`), comes this way too.
+pub(crate) fn sign_in_to(server: String, meta: Option<oauth::Meta>, a: LoginArgs, global_token: Option<&str>, before: Option<&dyn Fn(bool) -> Vec<String>>) -> Result<()> {
     // `--with-token -`：從標準輸入讀（不會留在 shell 的歷史裡）。/ `--with-token -`: read from standard input (stays out of the shell history).
     let with_token = match a.with_token.as_deref() {
         Some("-") => {
@@ -119,7 +117,7 @@ pub(crate) fn sign_in_to(server: String, meta: Option<oauth::Meta>, a: LoginArgs
             // `--device` / `--no-device`；兩個都沒給 = oauth 自己判斷（SSH 連線裡、伺服器有開就用代碼）。
             // `--device` / `--no-device`; neither = oauth decides (a code in an SSH session when the server offers it).
             let device = if a.device { Some(true) } else if a.no_device { Some(false) } else { None };
-            let ask = oauth::Ask { device, no_browser: a.no_browser };
+            let ask = oauth::Ask { device, no_browser: a.no_browser, before };
             let l = match meta {
                 Some(meta) => oauth::login_with(&server, meta, &a.scope, optional, ask)?,
                 None => oauth::login(&server, &a.scope, optional, ask)?,
