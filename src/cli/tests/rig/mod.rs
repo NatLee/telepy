@@ -430,6 +430,19 @@ impl Terminal {
         }
     }
 
+    /// 等到印過 `what`（`true`），或者它還沒印就結束了（`false`）。/ Until `what` was printed (`true`), or it ended before that (`false`).
+    pub fn sees(&mut self, what: &str) -> bool {
+        let end = Instant::now() + Duration::from_secs(20);
+        while self.child.try_wait().unwrap().is_none() {
+            if strip(&self.text()).contains(what) {
+                return true;
+            }
+            assert!(Instant::now() < end, "never saw {what:?} in {:?}", self.text());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
     pub fn press(&mut self, keys: &str) {
         self.master.as_mut().unwrap().write_all(keys.as_bytes()).unwrap();
     }
