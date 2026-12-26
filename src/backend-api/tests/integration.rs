@@ -38,6 +38,7 @@ mod doctor;
 mod features;
 mod file_transfers;
 mod files_exec_fallback;
+mod gateway_close;
 mod gateway_greeting;
 mod gateway_preauth;
 mod gateway_ssh;

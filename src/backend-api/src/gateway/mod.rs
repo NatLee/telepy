@@ -287,10 +287,8 @@ impl Replacement {
 impl Drop for Replacement {
     fn drop(&mut self) {
         let waiting = self.gateway.change(self.port, |l| l.end(self.id)).0;
-        if let (Some(f), Ok(rt)) = (waiting, tokio::runtime::Handle::try_current()) {
-            rt.spawn(async move {
-                let _ = f.handle.disconnect(Disconnect::ByApplication, "the handover was cancelled".into(), String::new()).await;
-            });
+        if let Some(f) = waiting {
+            self.gateway.close(f.conn_id, f.handle.clone(), "the handover was cancelled");
         }
     }
 }
@@ -328,6 +326,11 @@ pub struct Gateway {
     pub ports: Arc<crate::ports::Ports>,
     /// 已認證的連線。/ Authenticated connections.
     conns: DashMap<u64, ConnInfo>,
+    /// 每一條連線（還沒認證的也算）自己的關閉把手：取消它，[`serve`] 就丟掉那條連線的整個 session（[`Self::close`]）。
+    /// 連線結束時拿掉。
+    /// Every connection's own way to be shut (unauthenticated ones included): once it is cancelled, [`serve`] drops
+    /// that connection's whole session ([`Self::close`]). Removed when the connection ends.
+    closers: DashMap<u64, tokio_util::sync::CancellationToken>,
     /// 每條通道上次通知「在裝置上被移除了」是什麼時候（`leave`）。/ When each tunnel's "removed on its device" notice
     /// last went out (`leave`).
     left_notices: DashMap<i64, Instant>,
@@ -358,9 +361,13 @@ const HOST_KEY_FILES: [&str; 3] = ["ssh_host_ed25519_key", "ssh_host_rsa_key", "
 /// `telepy_gateway_event` 最多保留的列數。/ Row cap for the event table.
 const EVENT_RETENTION_ROWS: i64 = 100_000;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
-/// 告訴一條被關掉的連線為什麼，最多等這麼久（[`Gateway::cut_persons_gone`]）。/ How long the word to a connection that
-/// is being closed may take ([`Gateway::cut_persons_gone`]).
+/// 告訴一條被關掉的連線為什麼，最多等這麼久（[`Gateway::close`]）。/ How long the word to a connection that is being
+/// closed may take ([`Gateway::close`]).
 const CUT_WORD: Duration = Duration::from_secs(5);
+/// 說完之後，給對方這麼久自己走（它的人才看得到原因，而不是「連線被重設」）；還在的話，Telepy 自己把這條連線關掉。
+/// After the word, how long the other end has to leave by itself (so its person reads the reason, not "connection
+/// reset"); still there, Telepy shuts the connection itself.
+const CUT_LEAVE: Duration = Duration::from_secs(3);
 
 pub fn load_host_keys(dir: &Path) -> Vec<PrivateKey> {
     let mut keys = Vec::new();
@@ -444,6 +451,7 @@ impl Gateway {
             records_queue: std::sync::Mutex::new(Some(records_queue)),
             ports: Arc::new(crate::ports::Ports::default()),
             conns: DashMap::new(),
+            closers: DashMap::new(),
             left_notices: DashMap::new(),
             leave_refusals: DashMap::new(),
             // 只有刪通道的那十幾秒有人聽；慢到漏掉的不補。/ Heard only during a delete's last seconds; what a slow listener misses is not repeated.
@@ -496,17 +504,27 @@ impl Gateway {
             ("tunnel_id", Field::Int(tunnel_id)),
             ("message", Field::text(message.as_str())),
         ];
-        let written = audit_chain::append(&self.db, Table::Gateway, &row).await.inspect_err(|e| tracing::warn!(error = %e, "gateway: cannot record event"));
-        self.log(&message).await;
         // 保留：最多 EVENT_RETENTION_ROWS 列（每 128 筆順手清一次；先寫 prune 錨點，雜湊鏈照樣驗得過）。
         // Retention: cap the table size (every 128 events, behind a prune anchor so the chain still verifies).
-        if self.event_counter.fetch_add(1, Ordering::Relaxed).is_multiple_of(128) {
-            if let Ok(id) = written {
-                if let Err(e) = audit_chain::keep_newest(&self.db, Table::Gateway, id, EVENT_RETENTION_ROWS).await {
+        let prune = self.event_counter.fetch_add(1, Ordering::Relaxed).is_multiple_of(128);
+        let db = self.db.clone();
+        // 寫進資料庫的這幾步自己跑到完：叫這裡的可能是一條正要被關掉的連線的 handler（[`Self::close`] 會把它整個丟掉），
+        // 而一條被關掉的連線最後做了什麼，正是紀錄裡要有的那一筆。
+        // The steps that write to the database run to their end by themselves: the caller may be the handler of a
+        // connection that is being closed ([`Self::close`] drops it whole), and what a connection did last before it
+        // was closed is the very line the log must hold.
+        let written = tokio::spawn(async move {
+            let written = audit_chain::append(&db, Table::Gateway, &row).await.inspect_err(|e| tracing::warn!(error = %e, "gateway: cannot record event"));
+            if let (true, Ok(id)) = (prune, written) {
+                if let Err(e) = audit_chain::keep_newest(&db, Table::Gateway, id, EVENT_RETENTION_ROWS).await {
                     tracing::warn!(error = %e, "gateway: cannot prune events");
                 }
             }
+        });
+        if let Err(e) = written.await {
+            tracing::warn!(error = %e, "gateway: the event's write stopped by itself");
         }
+        self.log(&message).await;
     }
 
     /// sshd 風格日誌行：`YYYY-MM-DD HH:MM:SS.fffffffff  message`。
@@ -586,6 +604,12 @@ impl Gateway {
 
     fn carriers(&self) -> Vec<Arc<Forward>> {
         self.ports_held.locked().values().filter_map(|p| p.line.carrier().cloned()).collect()
+    }
+
+    /// 現在有幾條連線（還沒認證的也算）；連線真的結束（handler 被 drop）才少一條。/ How many connections there are now
+    /// (unauthenticated ones included); one fewer only when a connection has really ended (its handler dropped).
+    pub fn live(&self) -> usize {
+        self.live.load(Ordering::SeqCst)
     }
 
     /// 連線數到上限了（listener 與 WebSocket 入口都看這個）。/ The connection limit is reached (both entrances check it).
@@ -814,12 +838,52 @@ impl Gateway {
         out
     }
 
+    /// Telepy 關掉一條連線，唯一的一條路：把「為什麼」排進去（最多等 [`CUT_WORD`]），給對方 [`CUT_LEAVE`] 自己走，還在就
+    /// 丟掉這條連線的整個 session（[`serve`] 等著 `closers` 裡它的那一個；丟掉 = socket 關了、handler 被 drop、它佔的都
+    /// 放掉）。不等：叫的人馬上往下走。
+    ///
+    /// 為什麼不靠對方：russh 送出 DISCONNECT 之後會一直等對方先關（這裡沒有閒置時限：慢線路上的大檔會被誤切，sshd 預設
+    /// 也沒有），`disconnect` 自己又排在一個有上限、那時可能沒人讀的佇列裡。等其中任何一個，一台睡著的筆電、一條斷了的
+    /// 線路、或一條故意不理的連線，就能讓叫的人（一個 HTTP 請求、每 10 秒一輪的檢查）停在那裡，自己也一直佔著位置
+    /// （還沒登入的佔的是「未登入」的名額）。丟掉 session 對任何狀態都有效：金鑰交換到一半、卡在寫、等對方關、
+    /// 卡在把資料交給一條塞住的 channel。那句「為什麼」只是盡量送：對方聽不到的時候，它看到的就是連線斷了。
+    ///
+    /// The one way Telepy closes a connection: the reason is queued (at most [`CUT_WORD`]), the other end gets
+    /// [`CUT_LEAVE`] to leave by itself, and if it is still there the connection's whole session is dropped ([`serve`]
+    /// waits on its entry in `closers`; dropped = the socket is closed, the handler drops, everything it held is let
+    /// go). Nothing waits: the caller goes on at once.
+    ///
+    /// Why not rely on the other end: after DISCONNECT russh waits for the other end to close first (no inactivity
+    /// limit here: it would cut a large file on a slow line, and sshd has none by default either), and `disconnect`
+    /// itself queues behind a bounded queue nobody may be reading by then. Waiting for either lets a laptop that is
+    /// asleep, a line that is dead, or a connection that does not care hold up whoever called (an HTTP request, the
+    /// 10 s pass) and keep its own place (an unauthenticated one keeps its slot). Dropping the session works in every
+    /// state: mid key exchange, stuck in a write, waiting for the other end to close, stuck handing data to a channel
+    /// that is full. The reason is best effort: an other end that cannot hear it just sees the connection go.
+    fn close(&self, conn_id: u64, handle: Handle, reason: &str) {
+        let closer = self.closers.get(&conn_id).map(|c| c.clone());
+        let reason = reason.to_string();
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            if let Some(closer) = closer {
+                closer.cancel();
+            }
+            return;
+        };
+        rt.spawn(async move {
+            let _ = tokio::time::timeout(CUT_WORD, handle.disconnect(Disconnect::ByApplication, reason, String::new())).await;
+            if let Some(closer) = closer {
+                tokio::time::sleep(CUT_LEAVE).await;
+                closer.cancel();
+            }
+        });
+    }
+
     /// 斷開 [`Self::publish`] 拿走的連線，補記它們放掉的 port（它們斷線時已經找不到了）；回傳斷了幾條。/ Disconnect what
     /// [`Self::publish`] took and log the ports it released (their disconnect no longer finds them);
     /// returns how many connections were cut.
     pub async fn cut(&self, withdrawn: Withdrawn, reason: &str) -> usize {
-        for h in withdrawn.handles.values() {
-            let _ = h.disconnect(Disconnect::ByApplication, reason.into(), String::new()).await;
+        for (conn_id, handle) in &withdrawn.handles {
+            self.close(*conn_id, handle.clone(), reason);
         }
         for (port, tunnel) in withdrawn.released {
             self.event("forward_released", None, Some(port), Some(tunnel), format!("Remote forward on port {port} released (the port changed hands)")).await;
@@ -1000,12 +1064,9 @@ impl Gateway {
             for p in passed_on {
                 self.event("handover", Some(peer), Some(p), None, format!("Remote forward on port {p} moved to the next connection in line ({} port {}: {})", peer.ip(), peer.port(), no.why())).await;
             }
-            // 告訴對方為什麼，但不等它：沒有人在聽的連線上，這一句會一直卡著，卡住的會是每 10 秒一輪的檢查。
-            // The other end is told why, but nobody waits for that: on a connection nobody listens to, the word would
-            // wait for ever, and what it held up would be the 10 s pass.
-            tokio::spawn(async move {
-                let _ = tokio::time::timeout(CUT_WORD, handle.disconnect(Disconnect::ByApplication, no.why().into(), String::new())).await;
-            });
+            // 告訴對方為什麼、不等它，它不走就由這一邊關掉（[`Self::close`]）。/ The other end is told why, nobody waits
+            // for it, and if it does not leave this side shuts it ([`Self::close`]).
+            self.close(conn_id, handle, no.why());
             cut = cut.saturating_add(1);
         }
         cut
@@ -1667,6 +1728,7 @@ impl Handler for GatewayHandler {
 impl Drop for GatewayHandler {
     fn drop(&mut self) {
         self.gw.live.fetch_sub(1, Ordering::SeqCst);
+        self.gw.closers.remove(&self.conn_id);
         let Disconnected { released, passed_on, info } = self.gw.on_disconnect(self.conn_id);
         let gw = self.gw.clone();
         let peer = info.as_ref().map(|i| i.peer).unwrap_or(self.peer);
@@ -1793,14 +1855,23 @@ where
     let authed = Arc::new(AtomicBool::new(false));
     // `live` 在 GatewayHandler::drop 歸還，握手失敗 / 逾時時 handler 也會被 drop。/ Released in GatewayHandler::drop.
     gw.live.fetch_add(1, Ordering::SeqCst);
+    // 這條連線自己的關閉把手，從第一個位元組起就有：還沒認證就被請走的也要關得掉（[`Gateway::close`]）。
+    // This connection's own way to be shut, from its first byte: one that is shown out before it authenticated has to
+    // be closable too ([`Gateway::close`]).
+    let closer = tokio_util::sync::CancellationToken::new();
+    gw.closers.insert(conn_id, closer.clone());
     let handler = GatewayHandler { gw: gw.clone(), conn_id, peer, transport, identity: None, offered: None, install: None, tag: None, key_desc: String::new(), authed: authed.clone(), greetings: HashMap::new(), left_said: false, preauth_slot: Some(preauth_slot) };
     let grace = gw.config.gateway_login_grace;
-    // `run_stream` 等的是對方的 SSH 版本那一行：真的 ssh 一連上就送，所以這裡給的時間短（`GATEWAY_BANNER_SECS`），
+    // `start_stream` 等的是對方的 SSH 版本那一行：真的 ssh 一連上就送，所以這裡給的時間短（`GATEWAY_BANNER_SECS`），
     // 連上來不講話的連線很快就讓出位置；之後的金鑰交換與認證由下面的 LoginGraceTime 管。
-    // `run_stream` waits for the peer's SSH version line, which a real ssh sends at once, so the wait is short
+    // `start_stream` waits for the peer's SSH version line, which a real ssh sends at once, so the wait is short
     // (`GATEWAY_BANNER_SECS`) and a silent connection gives its place up quickly; the key exchange and the
     // authentication after it are bounded by the login grace time below.
-    let session = match tokio::time::timeout(gw.config.gateway_banner_timeout.min(grace), server::run_stream(gw.server_config.clone(), stream, handler)).await {
+    // `start_stream`，不是 `run_stream`：session 在這個 task 裡跑，不是 russh 自己另開的那一個。這樣 Telepy 要關這條
+    // 連線時，丟掉這個 future 就好——不管它正停在哪裡。/ `start_stream`, not `run_stream`: the session runs in this task, not
+    // in one russh spawns by itself. So when Telepy closes this connection, dropping this future is all it takes,
+    // wherever the session is waiting.
+    let (handle, session) = match tokio::time::timeout(gw.config.gateway_banner_timeout.min(grace), server::start_stream(gw.server_config.clone(), stream, handler)).await {
         Ok(Ok(s)) => s,
         Ok(Err(e)) => {
             tracing::debug!(%peer, error = %e, "gateway: handshake failed");
@@ -1812,16 +1883,25 @@ where
         }
     };
     // LoginGraceTime：逾時未認證就斷線。
-    let grace_handle = session.handle();
+    let grace_handle = handle;
     let grace_flag = authed.clone();
+    let grace_gw = gw.clone();
     tokio::spawn(async move {
         tokio::time::sleep(grace).await;
         if !grace_flag.load(Ordering::SeqCst) {
-            let _ = grace_handle.disconnect(Disconnect::ByApplication, "login grace time exceeded".into(), String::new()).await;
+            grace_gw.close(conn_id, grace_handle, "login grace time exceeded");
         }
     });
-    if let Err(e) = session.await {
-        tracing::debug!(%peer, error = %e, "gateway: session ended with error");
+    tokio::select! {
+        ended = session => {
+            if let Err(e) = ended {
+                tracing::debug!(%peer, error = %e, "gateway: session ended with error");
+            }
+        }
+        // Telepy 關的，對方沒有自己走：離開這裡，`session` 被丟掉，socket 與 handler 跟著走。
+        // Closed by Telepy, and the other end did not leave by itself: on the way out `session` is dropped, and the
+        // socket and the handler go with it.
+        () = closer.cancelled() => tracing::debug!(%peer, "gateway: connection closed from this side"),
     }
 }
 

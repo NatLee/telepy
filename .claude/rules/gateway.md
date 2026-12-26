@@ -49,6 +49,7 @@ The larger parts of this area are in files of their own, each loaded with the fi
 | `gateway-history.md` | Connection history and uptime |
 | `gateway-key-expiry.md` | Personal key expiry |
 | `gateway-preauth.md` | Before authentication |
+| `gateway-closing.md` | Closing a connection |
 | `gateway-service-keys.md` | Per-tunnel service keys |
 | `gateway-host-keys.md` | Device host-key pinning |
 | `gateway-proxy-protocol.md` | PROXY protocol, finding the sources |
