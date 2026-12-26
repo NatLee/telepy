@@ -480,7 +480,7 @@ async fn user_keys_settings_and_admin_users() {
     assert_eq!(r.json["values"]["valid_register_domains"], "");
     let r = app.get("/api/site/settings", Some(&admin)).await;
     let keys: Vec<&String> = r.json["values"].as_object().unwrap().keys().collect();
-    assert_eq!(keys.len(), 72);
+    assert_eq!(keys.len(), 73);
     assert_eq!(r.json["values"]["remote_browser_max_resolution"], 3840, "the remote browser's size limit: 4K by default");
     let r = app.post("/api/site/settings", Some(&admin), json!({"remote_browser_max_resolution": 100})).await;
     assert_eq!(r.json, json!({"remote_browser_max_resolution": ["Must be between 640 and 16384."]}));
