@@ -248,6 +248,15 @@ pub async fn append(db: &Db, table: Table, values: &[(&str, Field)]) -> sqlx::Re
         .bind(id)
         .execute(&mut *tx)
         .await?;
+    // 提交之前先忘掉記住的鏈頭，提交回來了才記新的。這個 future 可能在等提交的時候被丟掉（請求的人走了、gateway 關掉
+    // 一條連線），而那一筆提交照樣會完成：鏈頭還記著舊的話，下一列就接在舊的後面，中間那一列從此接不上，鏈永遠驗不過。
+    // 忘掉了，下一次寫入就從資料庫重新讀。
+    // The remembered head is forgotten before the commit and set again only once the commit has answered. This future
+    // can be dropped while it waits for the commit (the caller of a request left, the gateway closed a connection),
+    // and that commit still goes through: with the old head still remembered, the next row would be chained to the
+    // old one, the row in between would hang loose, and the chain would never verify again. Forgotten, the next write
+    // reads the head from the database.
+    *guard = None;
     tx.commit().await?;
     *guard = Some(Head { hash: Some(hash) });
     Ok(id)
@@ -766,6 +775,10 @@ pub async fn reseal(db: &Db, targets: &[(Table, String)], by: &ResealBy<'_>) -> 
         .execute(&mut *tx)
         .await?;
         let head = load_head(&mut tx, table).await?;
+        // 跟 [`append`] 一樣：提交之前先忘掉記住的鏈頭（重新封存會換掉最後一列的雜湊），提交回來了才記新的。
+        // As in [`append`]: the remembered head is forgotten before the commit (a re-seal changes the last row's hash) and
+        // set again only once the commit has answered.
+        *guard = None;
         tx.commit().await?;
         *guard = Some(head);
         out.push(record);
@@ -929,6 +942,33 @@ mod tests {
 
     async fn exec(db: &Db, sql: &str) {
         sqlx::query(sql).execute(&db.write).await.unwrap();
+    }
+
+    /// 寫到一半被丟掉的那一筆（請求的人走了、連線被關掉）：不管停在哪一步，之後寫的照樣接得上，鏈驗得過。
+    /// A write that is dropped half-way (the caller left, the connection was closed): wherever it stopped, what is
+    /// written afterwards still links up, and the chain verifies.
+    #[tokio::test]
+    async fn a_write_dropped_half_way_leaves_a_chain_that_verifies() {
+        let (_d, db) = db().await;
+        gw(&db, "first").await;
+        let mut cut: u64 = 0;
+        for step in 0..1500u64 {
+            // 寫到一半就丟掉，很多次：時限是 1 到 2 毫秒（計時器以毫秒為單位），一筆寫入也大約這麼久，所以每一次停在哪一步
+            // 都不一樣。沒有修正時，五次裡五次都在這裡斷鏈。
+            // Dropped part-way, many times: the limit is 1 to 2 ms (the timer counts in milliseconds) and a write takes
+            // about as long, so each stops at another step. Without the fix the chain broke here in five runs out of five.
+            let dropped = tokio::time::timeout(Duration::from_micros((step % 250).saturating_mul(8)), gw(&db, "maybe")).await;
+            if dropped.is_err() {
+                cut = cut.saturating_add(1);
+            }
+            if step % 7 == 0 || dropped.is_err() {
+                gw(&db, "after").await;
+            }
+        }
+        let rep = report(&db, Table::Gateway).await;
+        assert!(rep.ok && rep.chain_broken_at.is_none(), "{rep:?}");
+        // 有被丟掉的，也有寫完的：不然這個測試什麼都沒試到。/ Some were dropped and some finished: otherwise this tried nothing.
+        assert!(cut > 0 && rep.checked > cut.saturating_add(1), "dropped {cut} of 1500, {} rows", rep.checked);
     }
 
     #[tokio::test]

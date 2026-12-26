@@ -381,6 +381,7 @@ async fn a_key_that_is_gone_ends_the_ssh_it_signed_in() {
     let said = String::from_utf8_lossy(&check.stderr).to_string() + &String::from_utf8_lossy(&check.stdout);
     let master = said.split("pid=").nth(1).and_then(|p| p.split(')').next()).and_then(|p| p.trim().parse::<u32>().ok()).unwrap_or_else(|| panic!("the kept ssh's pid: {said:?}"));
     let mut stopped = Stopped { pid: master, resumed: false };
+    let live = gateway.live();
     assert!(stopped.signal("-STOP"), "the kept ssh is stopped");
     let closed = logged(&lab, "session_ended", &format!("closed: {why}")).await;
     for pass in 0..14 {
@@ -389,6 +390,15 @@ async fn a_key_that_is_gone_ends_the_ssh_it_signed_in() {
         assert_eq!(gateway.person_conns(), 0, "pass {pass}: and the connection is off the list at once");
         assert_eq!(logged(&lab, "session_ended", &format!("closed: {why}")).await, closed.saturating_add(1), "pass {pass}: the log says why, once");
     }
+    // 對方還停著，那條連線在 Telepy 這一邊已經真的結束了（不只是離開名單）。/ The other end is still stopped, and on
+    // Telepy's side the connection has really ended (not just left the list).
+    for _ in 0..200 {
+        if gateway.live() < live {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(gateway.live() < live, "the connection of a silent other end is ended from this side");
     // 金鑰後來續期了：被關掉的那條連線不會活回來。/ The key is renewed later: the connection that was closed does not come back.
     assert!(lab.app.patch(&format!("{keys}/{key}"), Some(&alice.token), json!({"expires_at": "2099-12-31"})).await.status.is_success());
     assert!(stopped.signal("-CONT"), "the kept ssh runs again");
