@@ -11,7 +11,7 @@ use super::apply::{Change, Unfit};
 use super::held::Held;
 use super::lines::{lines, Line, Shift};
 use super::rules::Refusal;
-use super::timeline::{Access, Accounts};
+use super::timeline::{Access, Accounts, Timeline};
 use super::words::{giver, what};
 use super::world::{Group, Row, Tunnel, World};
 use crate::auth::api_tokens::SHARE;
@@ -90,7 +90,7 @@ impl From<Stopped> for ApiError {
     }
 }
 
-fn coded(status: StatusCode, code: &str, msg: impl Into<String>, more: Vec<(&str, Value)>) -> ApiError {
+pub(super) fn coded(status: StatusCode, code: &str, msg: impl Into<String>, more: Vec<(&str, Value)>) -> ApiError {
     let all = [("error", json!(msg.into())), ("code", json!(code))].into_iter().chain(more);
     ApiError::new(status, Value::Object(all.map(|(key, value)| (key.to_string(), value)).collect()))
 }
@@ -136,14 +136,63 @@ pub fn without_own(now: &World, tunnel: i64, person: i64) -> Option<Value> {
     fallback(now, &now.apply(&[Change::End { tunnel, person }]).ok()?, tunnel, person)
 }
 
-/// 自己的分享到期的那一刻，群組給這個人什麼；沒有期限、沒有自己的分享，或那時候沒有群組給 = None。不能拿今天取消的結果來說：今天還給的群組，
-/// 那時候可能也到期了。
-/// What the groups give this person the moment their own share ends; None without an end or a share of their own, or when no
-/// group gives anything by then. What stopping it today leaves would not do: a group that gives now may have ended by then.
-pub fn after_end(now: &World, tunnel: i64, person: i64) -> Option<Value> {
+/// 名單上一個人的那一列之後會怎樣。/ What becomes of somebody's row on the list.
+#[derive(Debug, PartialEq)]
+pub struct Outlook {
+    /// 到哪一刻就什麼都沒有了；None = 不會自己結束。/ The moment there is nothing left; None = it doesn't end by itself.
+    pub ends: Option<String>,
+    /// 那一列不再是那樣之後，群組給什麼。`from` = 從哪一刻起；自己的分享到期就馬上接著的話是 null。
+    /// What the groups give once the row is no longer so. `from` = from which moment on; null when it follows at once on the end of their own share.
+    pub after: Option<Value>,
+}
+
+/// 一條通道的名單上，每一列之後會怎樣。/ What becomes of every row of a tunnel's list.
+pub fn outlook(now: &World, tunnel: i64) -> BTreeMap<i64, Outlook> {
+    let Some(on) = now.tunnels.get(&tunnel) else { return BTreeMap::new() };
+    let mut lines = now.timelines(tunnel);
+    let rows = now.rows.range((tunnel, i64::MIN)..=(tunnel, i64::MAX));
+    let one = |(&(_, person), row): (&(i64, i64), &Row)| {
+        let line = lines.remove(&person).filter(|_| row.group_share.is_some());
+        let own = || Outlook { ends: row.expires_at.clone(), after: after_end(now, tunnel, person) };
+        (person, line.map_or_else(own, |line| through_groups(now, (tunnel, person), &line, |moment| row.alone(moment).access(on))))
+    };
+    rows.map(one).collect()
+}
+
+/// 經由群組的一列：好幾個群組一起給的，先到期的那個結束之後就少了；個人群組的，建的人不再管這條通道時就停了。`alone` = 這一列自己走到
+/// 那一刻的樣子（核准給一陣子的到期了，名單上寫著）：跟它不一樣的第一刻，才是群組變了。
+/// A row that comes through groups: of what several give together, the part of the first one to end goes with it; and a personal group's stops
+/// once its maker no longer manages the tunnel. `alone` = what the row by itself comes to by a moment (what was approved for a while has ended,
+/// which the list says): the first moment that differs from it is when the groups' part changed.
+fn through_groups(now: &World, (tunnel, person): (i64, i64), line: &Timeline, alone: impl Fn(&str) -> Access) -> Outlook {
+    let changed = || line.later.iter().skip_while(|(at, has)| *has == alone(at));
+    let left = changed().find(|(_, has)| !has.is_none()).and_then(|(at, has)| by_group(&now.at(at), (tunnel, person), has.more_than(&alone(at)), Some(at)));
+    Outlook { ends: changed().find(|(_, has)| has.is_none()).map(|(at, _)| at.clone()), after: left }
+}
+
+/// 自己的分享到期之後，群組給這個人什麼：第一段有東西的時候。`from` = 從哪一刻起，null = 到期的那一刻就接著；沒有期限、沒有自己的分享，或
+/// 從那時候起一直都沒有群組給 = None。不能拿今天取消的結果來說：今天還給的群組，那時候可能也到期了。也不挑給得比較多的那一段（`moment` 是
+/// 為了問「取消會不會反而變多」）：在那之前就進得來的話，說成從那時候起，等於說中間進不來。
+/// What the groups give this person once their own share has ended: the first stretch with anything. `from` = since which moment, null = right on
+/// the end; None without an end or a share of their own, or when no group gives anything from then on. What stopping it today leaves would not do:
+/// a group that gives now may have ended by then. Nor the stretch that gives more (`moment` answers "does taking it away give more"): when they
+/// get in before that already, "from then on" would say they are out in between.
+fn after_end(now: &World, tunnel: i64, person: i64) -> Option<Value> {
     let end = now.rows.get(&(tunnel, person)).filter(|row| row.group_share.is_none())?.expires_at.as_deref()?;
-    let lasting = now.apply(&[Change::Edit { tunnel, person, level: None, accounts: None, expires_at: Some(None) }]).ok()?;
-    fallback(&lasting.at(end), &now.at(end), tunnel, person)
+    let over = now.at(end);
+    let will = over.timeline(tunnel, person);
+    let at = will.held_from(&over.now)?;
+    let lasting = now.apply(&[Change::Edit { tunnel, person, level: None, accounts: None, expires_at: Some(None) }]).ok()?.timeline(tunnel, person);
+    by_group(&over.at(at), (tunnel, person), will.at(at).more_than(lasting.at(at)), will.since(at))
+}
+
+/// `then` 那一刻群組給這個人什麼，加上是不是比本來多、從什麼時候起；那時候不是群組給的 = None。
+/// What a group gives this person at the moment of `then`, with whether that is more than it would have been and since when; None when no group gives it.
+fn by_group(then: &World, (tunnel, person): (i64, i64), more: bool, from: Option<&str>) -> Option<Value> {
+    let mut gives = json!(Held::by(then, tunnel, person).filter(|held| held.group.is_some())?);
+    gives.put("more", json!(more));
+    gives.put("from", json!(from.map(db_to_iso_utc_z)));
+    Some(gives)
 }
 
 /// 沒有自己的設定時，這個人照群組會怎樣；群組沒給 = None。`before` = 現在，`after` = 沒有之後。`more` = 反而比現在多；
@@ -151,10 +200,7 @@ pub fn after_end(now: &World, tunnel: i64, person: i64) -> Option<Value> {
 /// `before` = now, `after` = once those are gone. `more` = more than now; `from` = not at once but from then on.
 pub fn fallback(before: &World, after: &World, tunnel: i64, person: i64) -> Option<Value> {
     let look = moment(before, after, tunnel, person)?;
-    let mut gives = json!(Held::by(&look.then, tunnel, person).filter(|held| held.group.is_some())?);
-    gives.put("more", json!(look.more));
-    gives.put("from", json!(look.from.as_deref().map(db_to_iso_utc_z)));
-    Some(gives)
+    by_group(&look.then, (tunnel, person), look.more, look.from.as_deref())
 }
 
 /// 從 `now` 改成 `then` 的話，誰會多了、少了哪些通道，誰在同一條通道上的權限或帳號會變，和幾筆群組分享會結束。
@@ -407,6 +453,61 @@ mod tests {
         let w = nas().with_row(BOB, raised(own(View, &[PI]), Admin, NOON)).with_ops(Edit, &[PI], &[BOB]).stored();
         let gives = without(&w, BOB).unwrap();
         assert_eq!((&gives["permission_type"], &gives["more"], &gives["from"]), (&json!("edit"), &json!(true), &Value::Null));
+    }
+
+    /// 名單上經由群組的一列：到哪一刻就什麼都沒有了，和它第一次不再是那樣時還剩什麼。核准給對方一陣子的，那一列自己寫著什麼時候結束，不算。
+    /// A row of the list that comes through groups: when there is nothing left, and what is left the first time it is no longer so. What was approved for a while says its own end in that row and doesn't count.
+    #[test]
+    fn a_row_through_groups_says_until_when_it_is_so_and_what_is_left_then() {
+        let two = |ends: Option<&str>| nas().with_group(OPS, None, "ops", &[BOB]).with_share(OPS_SHARE, OPS, ROOT, Edit, &[PI], Some(NOON)).with_group(LEADS, None, "leads", &[BOB]).with_share(44, LEADS, ROOT, View, &[SU], ends);
+        let sample = |name: &str| samples().into_iter().find(|(what, _)| *what == name).unwrap().1;
+        let for_a_while = |w: World, change: &dyn Fn(Row) -> Row| {
+            let mut w = w.stored();
+            let row = w.rows.remove(&(NAS, BOB)).map(change).unwrap();
+            w.rows.insert((NAS, BOB), row);
+            w
+        };
+        let left = |(group, id): (&str, i64), accounts: &[&str], ends: Option<&str>, more: bool, from: &str| {
+            let owner = if id == NIGHT { json!("carol") } else { Value::Null };
+            json!({ "group": group, "group_id": id, "personal": id == NIGHT, "owner": owner, "permission_type": "view", "every_account": false, "accounts": accounts, "expires_at": ends.map(db_to_iso_utc_z), "more": more, "from": db_to_iso_utc_z(from) })
+        };
+        let leads = ("leads", LEADS);
+        let cases = [
+            ("one group, no end", nas().with_ops(View, &[PI], &[BOB]), None, Value::Null),
+            ("one group, until noon", sample("through a group whose share ends"), Some(NOON), Value::Null),
+            ("the first of two ends", two(None), None, left(leads, &["root"], None, false, NOON)),
+            ("and the second after it", two(Some(EVENING)), Some(EVENING), left(leads, &["root"], Some(EVENING), false, NOON)),
+            ("both give the same", nas().with_ops(View, &[PI], &[BOB]).with_group(LEADS, None, "leads", &[BOB]).with_share(44, LEADS, ROOT, View, &[PI], Some(NOON)), None, Value::Null),
+            // 建群組的人到中午就不再管這條通道：群組的分享沒有寫期限，也是到那時候為止。/ Whoever made the group manages the tunnel until noon only: its share has no end written on it, and is over then all the same.
+            ("the maker stops managing it", nas().with_row(CAROL, until(own(Admin, &[]), NOON)).with_night(View, &[PI], &[BOB]), Some(NOON), Value::Null),
+            ("raised for a while", for_a_while(nas().with_ops(View, &[PI], &[BOB]), &|r| raised(r, Admin, EVENING)), None, Value::Null),
+            ("one more account for a while", sample("a group member with one more account for a while"), None, Value::Null),
+            // 先到期的群組結束時還是「管理」：到提高的那一段結束，才是另一個群組給的。/ Still an ADMIN when the first group ends: what the other one gives counts from the end of the raise.
+            ("raised past the end of the first", for_a_while(two(None), &|r| raised(r, Admin, EVENING)), None, left(leads, &["root"], None, false, EVENING)),
+            ("two spells with a gap", sample("two groups, one after the other"), Some(NOON), left(("night-shift", NIGHT), &["deploy"], None, true, EVENING)),
+        ];
+        for (what, w, ends, after) in cases {
+            let bob = outlook(&w.stored(), NAS).remove(&BOB).unwrap();
+            assert_eq!((bob.ends.as_deref(), bob.after.unwrap_or(Value::Null)), (ends, after), "{what}");
+        }
+        // 自己的分享：它自己的期限，和那時候起群組給的（馬上接著 = `from` 是 null）。/ A share of their own: its own end, and what a group gives from then on (at once = `from` is null).
+        let bob = outlook(&sample("their own share gives more and ends"), NAS).remove(&BOB).unwrap();
+        let after = bob.after.unwrap();
+        assert_eq!((bob.ends.as_deref(), &after["group"], &after["from"]), (Some(NOON), &json!("ops"), &Value::Null));
+    }
+
+    /// 自己的分享到期之後有好幾段的話，說的是第一段：那時候還進得來，就不能因為之後有一段更多的而說中間進不來。
+    /// With several stretches after the end of their own share, the first one is told: while they still get in then, a later one with more doesn't make it a time without access.
+    #[test]
+    fn what_follows_the_end_of_their_own_share_is_the_first_stretch_and_not_the_best() {
+        // 晚上起 carol 才又經由 leads 是「管理」，night-shift 這時才算數，讓 bob 當「管理」。/ Only from the evening on is carol an ADMIN again, through leads; night-shift counts from then on and makes bob an ADMIN.
+        let evening = |w: World| w.with_group(LEADS, None, "leads", &[CAROL]).with_share(44, LEADS, ROOT, Admin, &[], None).with_row(CAROL, until(own(View, &[]), EVENING)).with_night(Admin, &[], &[BOB]);
+        let all_along = evening(nas().with_row(BOB, until(own(Edit, &[PI]), NOON)).with_ops(View, &[PI], &[BOB]));
+        let nothing_first = evening(nas().with_row(BOB, until(own(Edit, &[PI]), NOON)));
+        for (what, w, group, level, more, from) in [("ops gives view all along", all_along, "ops", "view", false, Value::Null), ("nothing until the evening", nothing_first, "night-shift", "admin", true, json!(db_to_iso_utc_z(EVENING)))] {
+            let after = outlook(&w.stored(), NAS).remove(&BOB).unwrap().after.unwrap();
+            assert_eq!((&after["group"], &after["permission_type"], &after["more"], &after["from"]), (&json!(group), &json!(level), &json!(more), &from), "{what}");
+        }
     }
 
     #[test]

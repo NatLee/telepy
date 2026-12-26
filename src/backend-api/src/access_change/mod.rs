@@ -16,9 +16,11 @@ mod answers;
 mod apply;
 mod asked;
 mod effects;
+mod ending;
 mod headlines;
 mod held;
 mod lines;
+mod marks;
 mod permit;
 mod rules;
 #[cfg(test)]
@@ -35,10 +37,11 @@ use serde_json::Value;
 use tokio::sync::{Mutex, MutexGuard, Notify};
 
 pub use actor::{Acting, Actor, Via};
-pub use answers::{after_end, fallback, without_own, Stopped};
+pub use answers::{fallback, outlook, without_own, Outlook, Stopped};
 pub use apply::{Change, MemberEdit, Unfit, NEW_SHARE};
 pub use asked::Asked;
 pub use lines::{lines, overdue, Line, Shift};
+pub use marks::marks;
 pub use permit::AccessTx;
 pub use rules::{judge, Refusal};
 #[cfg(test)]
@@ -50,11 +53,11 @@ use crate::api::machine_tokens;
 use crate::db::access_world::{self, Scope};
 use crate::db;
 use crate::error::{ApiError, ApiResult};
-use crate::permissions::Permission;
 use crate::state::AppState;
 use crate::util::parse_db_datetime;
 use asked::Shown;
 use effects::Round;
+use ending::Ending;
 
 /// 一次一個改動：後到的等前一個寫完、記完才讀，所以是照那時候的樣子判斷，紀錄的順序也就是發生的順序。
 /// One change at a time: the next reads only once the last is written and logged, so it is judged by how things stand
@@ -81,7 +84,7 @@ pub struct Ask {
     pub changes: Vec<Change>,
     /// 對方照群組的反而更多，也照做。/ Go ahead even though the person's group gives them more.
     pub back_to_group: bool,
-    /// 對方建的通道 token 要留下哪幾把；從此由動手的人負責。/ Which of the person's tunnel tokens to keep; whoever makes the change answers for them from then on.
+    /// 跟著失效的通道 token 要留下哪幾把；從此由動手的人負責（[`ending`]）。/ Which of the tunnel tokens that end with it to keep; whoever makes the change answers for them from then on ([`ending`]).
     pub keep_tokens: Vec<i64>,
     /// 路由自己會通知這些人和擁有者；其他被影響的人在這裡通知。/ The route tells these people and the owner itself; everyone else affected is told here.
     pub told: BTreeSet<i64>,
@@ -152,14 +155,12 @@ async fn make(state: &AppState, ask: Ask) -> Result<Done, Stopped> {
     let turn = state.access.turn.lock().await;
     let (before, _) = current(state, &ask.scope()).await?;
     let after = before.apply(&ask.changes)?;
-    let verdict = verdict(state, &ask, &before, &after)?;
+    let verdict = verdict(state, &ask, &before, &after).await?;
     if ask.asked.after_a_look() {
-        let now = Shown::of(state, &ask, &before, &after, &verdict.lines).await?;
+        let now = Shown::of(state, &ask, (&before, &after), &verdict).await?;
         ask.asked.still(&now, verdict.refused.as_ref()).map_err(Stopped::Refused)?;
     }
-    verdict.go_ahead()?;
-    // 要在寫之前：寫完到留下之間，別處的清理可能就把它們撤銷了。/ Before the write: between it and this, a clean-up elsewhere could revoke them.
-    keep_tokens(state, &ask, &after).await?;
+    ending::keep(state, &verdict.go_ahead()?.ending).await?;
     let after = write(state, &before, &after).await?;
     let lines = lines(&before, &after);
     Round { before: &before, after: &after, lines: &lines, actor: &ask.actor, changes: &ask.changes, told: &ask.told }.follow_up(state).await;
@@ -179,14 +180,14 @@ pub async fn check(state: &AppState, ask: &Ask) -> Result<Vec<Line>, Stopped> {
     let mut stored = access_world::load(&state.db, &ask.scope()).await?;
     stored.people.insert(NEWCOMER, Person { name: "the new account".to_string(), active: true });
     let (before, after) = turned(&stored, &ask.changes)?;
-    verdict(state, ask, &before, &after)?.go_ahead()
+    Ok(verdict(state, ask, &before, &after).await?.go_ahead()?.lines)
 }
 
 /// 只是問問：不排隊，什麼都不寫，做到檢查為止。/ Only asked: it takes no turn, writes nothing, and goes as far as the rules.
 async fn what_it_would_do(state: &AppState, ask: &Ask) -> Result<Value, Stopped> {
     let (before, after) = turned(&access_world::load(&state.db, &ask.scope()).await?, &ask.changes)?;
-    let verdict = verdict(state, ask, &before, &after)?;
-    Ok(Shown::of(state, ask, &before, &after, &verdict.lines).await?.told(verdict.refused.as_ref()))
+    let verdict = verdict(state, ask, &before, &after).await?;
+    Ok(Shown::of(state, ask, (&before, &after), &verdict).await?.told(verdict.refused.as_ref()))
 }
 
 /// 改了會變成怎樣（現在, 改完），什麼都不寫，也不看誰能不能改。
@@ -258,29 +259,36 @@ pub async fn wait_until_due(state: &AppState, since: &str, at_most: Duration) {
     }
 }
 
-/// 會改到誰，和規矩怎麼說。/ Who it reaches, and what the rules say.
+/// 會改到誰、哪些通道 token 跟著失效，和能不能做。/ Who it reaches, which tunnel tokens end with it, and whether it may be done.
 struct Verdict {
     lines: Vec<Line>,
+    ending: Vec<Ending>,
     refused: Option<ApiError>,
 }
 
 impl Verdict {
-    /// 規矩不擋的話回清單。/ The list, unless the rules say no.
-    fn go_ahead(self) -> Result<Vec<Line>, Stopped> {
-        self.refused.map_or(Ok(self.lines), |no| Err(Stopped::Refused(no)))
+    /// 沒有被擋才往下做。/ On with it, unless it is refused.
+    fn go_ahead(self) -> Result<Verdict, Stopped> {
+        match self.refused {
+            Some(no) => Err(Stopped::Refused(no)),
+            None => Ok(self),
+        }
     }
 }
 
 /// 管不了這條通道、或帳號已經停用的人，馬上擋掉：連會改到誰都不說。
 /// Someone who does not manage the tunnel, or whose account is off, is turned away at once: they are not even told who it would reach.
-fn verdict(state: &AppState, ask: &Ask, before: &World, after: &World) -> Result<Verdict, Stopped> {
+async fn verdict(state: &AppState, ask: &Ask, before: &World, after: &World) -> Result<Verdict, Stopped> {
     let lines = lines(before, after);
-    let Some(no) = judge(before, after, &lines, &ask.actor, &ask.changes, ask.back_to_group) else { return Ok(Verdict { lines, refused: None }) };
-    let answer = answers::refusal(&no, before, after, &|path| state.webhooks.link(path));
-    match no {
-        Refusal::NotAManager { .. } | Refusal::SwitchedOff => Err(Stopped::Refused(answer)),
-        _ => Ok(Verdict { lines, refused: Some(answer) }),
-    }
+    let no = judge(before, after, &lines, &ask.actor, &ask.changes, ask.back_to_group);
+    let answer = no.as_ref().map(|no| answers::refusal(no, before, after, &|path| state.webhooks.link(path)));
+    let refused = match (no, answer) {
+        (Some(Refusal::NotAManager { .. } | Refusal::SwitchedOff), Some(answer)) => return Err(Stopped::Refused(answer)),
+        (_, answer) => answer,
+    };
+    let ending = ending::ending(state, ask, (before, after), &lines).await?;
+    let refused = refused.or_else(|| ending::cannot_keep(&ending));
+    Ok(Verdict { lines, ending, refused })
 }
 
 /// 這個範圍現在的樣子。時間到了的先收掉、寫好、說出來，才不會算到接下來那個改動的頭上。
@@ -306,20 +314,6 @@ async fn write(state: &AppState, before: &World, after: &World) -> Result<World,
     let written = access_world::write(&mut tx, before, after).await?;
     tx.commit().await?;
     Ok(written)
-}
-
-/// 動手的人說要留下的通道 token。改完還是靠自己的設定當「管理」的人，本來就不會失去。
-/// The tunnel tokens whoever makes the change says to keep. Someone still ADMIN by their own share loses none anyway.
-async fn keep_tokens(state: &AppState, ask: &Ask, after: &World) -> ApiResult<()> {
-    let Some((keeper, _)) = ask.actor.person.as_ref().filter(|_| !ask.keep_tokens.is_empty()) else { return Ok(()) };
-    let Some(keeper) = db::users::by_id(&state.db, *keeper).await? else { return Ok(()) };
-    for change in &ask.changes {
-        let Some((tunnel, person)) = change.own_share() else { continue };
-        let still = after.rows.get(&(tunnel, person)).is_some_and(|r| r.group_share.is_none() && r.level_now() == Permission::Admin);
-        let Some(t) = db::tunnels::by_id(&state.db, tunnel).await?.filter(|_| !still) else { continue };
-        machine_tokens::adopt(state, &t, person, &ask.keep_tokens, &keeper).await?;
-    }
-    Ok(())
 }
 
 /// 通道 token 跟著建立它的人：不再管得了那條通道、或帳號停用了，就撤銷。這裡沒做成的，到期那一輪會補上。

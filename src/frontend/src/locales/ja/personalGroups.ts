@@ -32,6 +32,5 @@ export const personalGroups: Record<keyof typeof source, string> = {
     "personalGroups.openPage": "参加しているグループも含めて「グループ」ページで見る →",
     "personalGroups.membersList": "メンバー：{names}",
     "personalGroups.sharedOn": "共有中のトンネル：",
-    "personalGroups.pausedHint": "一時停止中：あなたはこのトンネルを管理していないため、メンバーはこのグループ経由で使えません。",
     "personalGroups.hiddenTunnel": "見えなくなったトンネル",
 };

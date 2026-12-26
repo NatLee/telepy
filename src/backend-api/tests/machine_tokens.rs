@@ -428,11 +428,16 @@ async fn keeping_a_token_never_parks_it_under_the_owners_name() {
     let (b1_id, b1) = mint(bob.token.clone(), "bob ci").await;
     let (_, b2) = mint(bob.token.clone(), "bob backup").await;
 
-    // bob 把自己降成 EDIT 並「留下」自己的 token：留不住，照樣結束。/ bob lowers himself and "keeps" his own: it ends anyway.
-    let r = app.patch(&format!("/tunnels/update-permission/{}/{}", dev.tunnel_id, bob.id), Some(&bob.token), json!({"permission_type": "edit", "keep_machine_tokens": [b1_id]})).await;
+    // bob 把自己降成 EDIT，又說要留下自己的 token：留不住，所以什麼都不做；不留就做，兩把都結束。
+    // bob lowers themself and says to keep one of their own: it can't be, so nothing is done; without that it is done, and both end.
+    let lower = |keep: &[i64]| json!({"permission_type": "edit", "keep_machine_tokens": keep});
+    let own = format!("/tunnels/update-permission/{}/{}", dev.tunnel_id, bob.id);
+    let r = app.patch(&own, Some(&bob.token), lower(&[b1_id])).await;
+    assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::CONFLICT, Some("cannot_keep")), "{}", r.text);
+    assert!(works(b1.clone()).await, "nothing was done");
+    let r = app.patch(&own, Some(&bob.token), lower(&[])).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
-    assert!(!works(b1).await, "a token cannot be kept by the person who made it");
-    assert!(!works(b2.clone()).await);
+    assert!(!works(b1).await && !works(b2.clone()).await, "a token cannot be kept by the person who made it");
 
     // bob 再當 ADMIN、再建一把；carol（另一位 ADMIN）取消分享他並留下：歸 carol，不是擁有者。
     // bob is ADMIN again with a new token; carol (another ADMIN) unshares him keeping it: it is carol's, not the owner's.
@@ -443,6 +448,12 @@ async fn keeping_a_token_never_parks_it_under_the_owners_name() {
     assert_eq!((r.status, r.json["machine_tokens_revoked"].as_i64()), (StatusCode::OK, Some(0)), "{}", r.text);
     assert!(works(b3.clone()).await, "kept");
     assert_eq!(creator(b3_id).await.as_deref(), Some("carol"));
+    // 別處的清理在 carol 留下它之前就讀到「是 bob 建的」：輪到它的時候，那把已經不算 bob 的了。
+    // A clean-up elsewhere read that bob made it, before carol kept it: by the time it gets to that one, it is no longer bob's.
+    let mut read = telepy_server::db::api_tokens::live_machine_with_creator(&app.state.db, Some(dev.tunnel_id)).await.unwrap();
+    read.iter_mut().for_each(|k| k.created_by = Some(bob.id));
+    assert_eq!(telepy_server::api::machine_tokens::end_those_over(&app.state, read).await.unwrap(), 0);
+    assert!(works(b3.clone()).await, "still kept");
     // carol 不再管這條通道：她留下的那把跟著結束。/ carol stops managing the tunnel: what she kept ends with it.
     let r = app.request(Method::DELETE, &format!("/tunnels/unshare/{}/{}", dev.tunnel_id, carol.id), Some(&alice.token), None).await;
     assert_eq!((r.status, r.json["machine_tokens_revoked"].as_i64()), (StatusCode::OK, Some(1)), "{}", r.text);

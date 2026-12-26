@@ -63,14 +63,6 @@ impl Change {
             _ => None,
         }
     }
-
-    /// 改掉或結束的是誰自己的分享：（通道, 人）。/ Whose own share it changes or ends: (tunnel, person).
-    pub(super) fn own_share(&self) -> Option<(i64, i64)> {
-        match self {
-            Change::Edit { tunnel, person, .. } | Change::End { tunnel, person } => Some((*tunnel, *person)),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

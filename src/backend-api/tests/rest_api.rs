@@ -245,7 +245,9 @@ async fn sharing_permissions_flow() {
     assert_eq!(r.status, StatusCode::FORBIDDEN);
     assert_eq!(r.json["detail"], "You don't have permission to edit this tunnel.");
 
-    // shared-users listing
+    // shared-users listing: whose tunnel it is, and everyone it is shared with
+    let r = app.get(&format!("/tunnels/shared-users/{id}"), Some(&bob)).await;
+    assert_eq!(r.json["owner"]["username"], "owner", "{}", r.text);
     let r = app.get(&format!("/tunnels/shared-users/{id}"), Some(&owner)).await;
     assert_eq!(r.status, StatusCode::OK);
     let u = &r.json["users"][0];
@@ -560,7 +562,8 @@ async fn user_keys_settings_and_admin_users() {
 }
 
 /// 列表的 `shared_with`（「已分享給 N 人」hover 的名單）：owner 與 ADMIN sharee 看得到、依分享先後、權限是現在有效的那個；
-/// 其他 sharee 是 null。/ The list's `shared_with`: owner and ADMIN sharees see it, in sharing order with the permission in force; others get null.
+/// 其他 sharee 是 null。分享給幾個群組也是：裡面還沒有人的群組，名單上看不到。
+/// The list's `shared_with`: owner and ADMIN sharees see it, in sharing order with the permission in force; others get null. So does the number of groups it is shared with, as a group nobody is in yet doesn't show in the names.
 #[tokio::test]
 async fn shared_with_names_go_to_owner_and_admin_sharees_only() {
     let app = common::spawn().await;
@@ -572,9 +575,18 @@ async fn shared_with_names_go_to_owner_and_admin_sharees_only() {
     let id = t["id"].as_i64().unwrap();
     let item = |json: &Value| json["tunnels"].as_array().unwrap().iter().find(|t| t["id"] == id).cloned().unwrap();
 
+    // another tunnel, shared with two groups: each one says its own number
+    let other = create_tunnel(&app, &owner, "other-box", KEY_B).await["id"].as_i64().unwrap();
+    for name in ["first", "second"] {
+        let r = app.post("/api/access/share-groups", Some(&owner), json!({"name": name, "members": []})).await;
+        let group = r.json["created_id"].as_i64().unwrap_or_else(|| panic!("{}", r.text));
+        let r = app.post(&format!("/api/reverse/server/{other}/group-shares"), Some(&owner), json!({"group_id": group, "permission_type": "view"})).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    }
+
     // not shared yet: the owner gets an empty list, not null
     let r = app.get("/api/reverse/server/dashboard", Some(&owner)).await;
-    assert_eq!(item(&r.json)["shared_with"], json!([]));
+    assert_eq!((&item(&r.json)["shared_with"], &item(&r.json)["shared_group_count"]), (&json!([]), &json!(0)));
 
     for (uid, perm) in [(carol_id, "view"), (bob_id, "admin")] {
         let r = app.post(&format!("/tunnels/share/{id}"), Some(&owner), json!({"shared_with_user_id": uid, "permission_type": perm})).await;
@@ -597,6 +609,16 @@ async fn shared_with_names_go_to_owner_and_admin_sharees_only() {
     // a VIEW sharee does not
     let r = app.get("/api/reverse/server/dashboard", Some(&carol)).await;
     assert!(item(&r.json)["shared_with"].is_null(), "{}", r.text);
+
+    // a group with nobody in it: no names, and yet it is shared
+    let r = app.post("/api/access/share-groups", Some(&owner), json!({"name": "to come", "members": []})).await;
+    let group = r.json["created_id"].as_i64().unwrap_or_else(|| panic!("{}", r.text));
+    let r = app.post(&format!("/api/reverse/server/{id}/group-shares"), Some(&owner), json!({"group_id": group, "permission_type": "view"})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    for (who, token, groups) in [("the owner", &owner, json!(1)), ("an ADMIN", &bob, json!(1)), ("anybody else", &carol, Value::Null)] {
+        let of_list = item(&app.get("/api/reverse/server/dashboard", Some(token)).await.json);
+        assert_eq!((&of_list["shared_group_count"], &of_list["shared_with_count"]), (&groups, &json!(2)), "{who}: {of_list}");
+    }
 
     // a temporary raise that ran out counts as the original permission (before the reaper reverts it)
     sqlx::query("UPDATE tunnels_tunnelsharing SET base_permission = 'view', permission_until = '2000-01-01 00:00:00.000000' WHERE shared_with_id = ?")

@@ -35,7 +35,7 @@ import { hasFeature } from "@/lib/features";
 import { useAuth } from "@/lib/auth";
 import { useShownSelection } from "@/hooks/useShownSelection";
 import { useI18n } from "@/lib/i18n";
-import { groupShareSpots, memberParts, sortedChoices, type GroupShare, type SharePermission } from "@/lib/groupShares";
+import { groupShareSpots, memberParts, pausedText, sortedChoices, type GroupChoice, type GroupShare, type SharePermission } from "@/lib/groupShares";
 import { shareExpiryValue, type ShareExpiryPreset } from "@/lib/shareExpiry";
 import type { ReverseServerUsername } from "@/types/tunnel";
 import type { TranslationKey } from "@/locales/en";
@@ -55,6 +55,19 @@ interface Props {
     ownShare: number | null;
     /** 群組分享變了：人員分頁重新整理。/ A group share changed: the people tab refreshes. */
     onChanged: () => void;
+}
+
+/** 暫停的原因；算數的就什麼都不顯示。/ Why it is paused; nothing for one that counts. */
+function PausedNote({ group }: { group: GroupShare | GroupChoice | undefined }) {
+    const { t } = useI18n();
+    const why = group && pausedText(group);
+    if (!why) return null;
+    return (
+        <span className="flex items-start gap-1 text-xs leading-snug text-warning">
+            <CirclePause size={13} className="mt-px shrink-0" aria-hidden />
+            {t(...why)}
+        </span>
+    );
 }
 
 export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, locked, ownShare, onChanged }: Props) {
@@ -153,12 +166,7 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
                                             <span className="min-w-0 truncate text-sm text-foreground">{g.name}</span>
                                             <GroupKeeper group={g} />
                                         </span>
-                                        {!g.active && (
-                                            <span className="flex items-start gap-1 text-xs leading-snug text-warning">
-                                                <CirclePause size={13} className="mt-px shrink-0" aria-hidden />
-                                                {t("share.group.paused", { owner: g.owner ?? "?" })}
-                                            </span>
-                                        )}
+                                        <PausedNote group={g} />
                                         <span className="text-xs text-muted-foreground">
                                             {t("share.group.counts", { members: g.members, through: g.through })}
                                             {(g.member_disabled?.length ?? 0) > 0 && <span className="text-warning"> · {t("share.group.disabledCount", { count: g.member_disabled?.length ?? 0 })}</span>}
@@ -295,6 +303,7 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
                             </div>
                         )}
                         {pick !== null && <ShareExpiryChoice preset={preset} date={date} onPreset={setPreset} onDate={setDate} />}
+                        <PausedNote group={choices.find((g) => g.id === pick)} />
                         <div className="flex flex-wrap items-center justify-between gap-2">
                             <p className="text-xs text-muted-foreground">{t("share.group.followsNote")}</p>
                             <Button type="submit" disabled={pick === null || busy || (preset === "date" && !date)}>

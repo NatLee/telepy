@@ -2,6 +2,7 @@
  * 分享給使用者群組（`/api/reverse/server/{id}/group-shares`）的資料、整理與說明圖的狀態。純函式，有測試。
  * Tunnels shared with user groups: the data, tidying and the info diagram's states. Pure, tested.
  */
+import type { TranslationKey } from "@/locales/en";
 import type { SpotState } from "./flow.ts";
 
 export type SharePermission = "view" | "edit" | "admin";
@@ -37,7 +38,7 @@ export interface GroupShare {
     owner: string | null;
     /** 看的人自己的個人群組。/ A personal group owned by the viewer. */
     mine: boolean;
-    /** false = 暫停：個人群組的主人已經不管這條通道，成員經由它拿不到東西。/ false = paused. */
+    /** false = 暫停，成員經由它拿不到東西；為什麼：`pausedText`。/ false = paused, its members get nothing through it; why: `pausedText`. */
     active: boolean;
     /** 管理員維護的群組，成員由公司帳號（單一登入 / SCIM）同步。/ An admin-kept group whose members are synced from company accounts. */
     synced: boolean;
@@ -51,6 +52,8 @@ export interface GroupChoice {
     kind: GroupKind;
     /** 成員由公司帳號同步（只有管理員維護的群組會是 true）。/ Members synced from company accounts (admin-kept groups only). */
     synced: boolean;
+    /** false = 現在分享給它也會是暫停的。/ false = a share with it would be paused now. */
+    active: boolean;
 }
 
 export interface GroupShareList {
@@ -113,8 +116,17 @@ export function parseGroupShares(v: unknown): GroupShareList {
                 shared: g.shared === true,
                 kind: g.kind === "personal" ? ("personal" as const) : ("org" as const),
                 synced: g.synced === true,
+                active: g.active !== false,
             })),
     };
+}
+
+/** 為什麼暫停，還沒分享的則是為什麼給了也會暫停；算數的 = null。選項裡的個人群組一定是看的人自己的。
+ *  Why it is paused, or why it would be for one it isn't shared with yet; null = it counts. Personal choices are always the
+ *  viewer's own. */
+export function pausedText(g: { active: boolean; kind: GroupKind; mine?: boolean; owner?: string | null }): [TranslationKey, Record<string, string>?] | null {
+    if (g.active) return null;
+    return (g.mine ?? g.kind === "personal") ? ["share.group.pausedMine"] : ["share.group.paused", { owner: g.owner ?? "?" }];
 }
 
 /** 還沒分享過的群組（新增表單用）。/ Groups not shared yet (for the add form). */

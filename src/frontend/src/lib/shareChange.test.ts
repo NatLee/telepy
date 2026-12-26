@@ -69,6 +69,8 @@ test("a change is asked about only when there is something to say, once, and mad
         ["it would be refused", { always: true }, [look("a", [dave, erin], "leave_gives_more"), more], [], { sent: [ask, make("a")], stale: [], result: more }],
         ["by now it would be refused", { always: true }, [look("a", [dave]), changed("b", [dave], "leave_gives_more"), more], [[]], { sent: [ask, make("a"), make("b")], stale: [false], result: more }],
         ["it keeps changing and would be refused: tried once more, not on and on", { always: true }, [look("a", [dave], "leave_gives_more"), changed("b", [dave], "leave_gives_more"), again], [], { sent: [ask, make("a"), make("b")], stale: [], result: again }],
+        // 勾著要留的 token 留不住了：重新問，不能當作沒勾就把它收掉。/ A token ticked to stay can't be kept any more: asked again, never ended as if it hadn't been ticked.
+        ["by now a kept token can't stay", { always: true }, [look("a", [dave]), changed("b", [dave], "cannot_keep"), done], [[3], []], { sent: [ask, "DELETE /unshare/1/5?keep=3&seen=a", make("b")], stale: [false, true], result: done }],
         // 這兩種拒絕，正是問了才有的答案：確認是本人、知道會照群組的。/ These two refusals are what the asking settles: confirming it is you, knowing that the group's applies.
         ["it has to be confirmed first", { always: true }, [look("a", [dave], "step_up_required"), done], [[]], { sent: [ask, make("a")], stale: [false], result: done }],
         ["the group gives more", { always: true }, [look("a", [dave], "back_to_group"), done], [[]], { sent: [ask, make("a")], stale: [false], result: done }],

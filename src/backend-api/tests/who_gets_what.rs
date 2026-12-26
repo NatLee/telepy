@@ -540,6 +540,35 @@ async fn leaving_or_unsharing_never_gives_more() {
     assert_eq!((&r.json["now_through"], &r.json["still_via_groups"], s.row(&erin).await), (&Value::Null, &json!([]), None), "{}", r.text);
 }
 
+/// 不能再用的人，放上裝置的金鑰也從清單拿掉，再分享一次不會跟著回來：所以回答說有幾把。還能用的人的不動。
+/// Whoever can't use the tunnel any more loses the keys they had listed for the device, and sharing again doesn't bring them back: so the answer says how many. Those of people who still can stay.
+#[tokio::test]
+async fn the_answer_counts_the_listed_keys_that_went_with_the_access() {
+    let Some(s) = Scene::start().await else { return };
+    let dave = s.lab.user("dave").await;
+    let ops = s.group("ops", &[&s.bob, &s.carol, &dave]).await;
+    let lists_a_key = async |who: &LabUser| {
+        let key = s.lab.app.get("/api/reverse/user/keys", Some(&who.token)).await.json[0]["id"].clone();
+        let r = s.lab.app.post(&format!("/api/reverse/server/{}/device-keys", s.nas), Some(&who.token), json!({ "user_key_ids": [key] })).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    };
+    s.change(&s.alice, s.share(&s.alice, &s.bob, View, &[s.pi])).await.unwrap();
+    lists_a_key(&s.bob).await;
+    let r = s.send(&s.alice.token, None, s.unshare(&s.bob, "")).await;
+    assert_eq!((r.status, &r.json["device_keys_removed"]), (StatusCode::OK, &json!(1)), "{}", r.text);
+
+    // 一整個群組：每個人的加起來；dave 有自己的分享。/ A whole group: everybody's together; dave has a share of their own.
+    for change in [s.share(&s.alice, &dave, View, &[s.pi]), s.share_with_group(ops, View, &[s.pi])] {
+        s.change(&s.alice, change).await.unwrap();
+    }
+    for who in [&s.bob, &s.carol, &dave] {
+        lists_a_key(who).await;
+    }
+    let stop = (Method::DELETE, format!("{}/{}", s.group_shares(), s.share_of(ops).await), Value::Null);
+    let r = s.send(&s.alice.token, None, stop).await;
+    assert_eq!((r.status, &r.json["device_keys_removed"], &r.json["shares"]), (StatusCode::OK, &json!(2), &json!([])), "{}", r.text);
+}
+
 #[tokio::test]
 async fn a_change_leaves_one_line_that_says_who_and_with_what() {
     let Some(s) = Scene::start().await else { return };
@@ -571,7 +600,7 @@ async fn one_request_changes_level_accounts_and_end() {
     let (path, mut inbox) = (format!("/tunnels/share/{}/{}", s.nas, s.bob.id), s.inbox(&s.bob));
     let patch = async |by: &LabUser, body: Value| s.send(&by.token, None, (Method::PATCH, path.clone(), body)).await;
     let (pi, root) = (json!({ "id": s.pi, "username": "pi", "until": null }), json!({ "id": s.root, "username": "root", "until": null }));
-    let is_now = |level: &str, accounts: Value, end: Value| json!({ "message": "Share updated", "permission_type": level, "allowed_target_usernames": accounts, "expires_at": end, "machine_tokens_revoked": 0 });
+    let is_now = |level: &str, accounts: Value, end: Value| json!({ "message": "Share updated", "permission_type": level, "base_permission": null, "permission_until": null, "allowed_target_usernames": accounts, "expires_at": end, "machine_tokens_revoked": 0 });
 
     let r = patch(&s.alice, json!({ "permission_type": "edit", "allowed_target_username_ids": [s.pi, s.root], "expires_at": "2099-01-01" })).await;
     assert_eq!((r.status, &r.json), (StatusCode::OK, &is_now("edit", json!([pi, root]), json!("2099-01-01T23:59:59Z"))));
@@ -601,6 +630,22 @@ async fn one_request_changes_level_accounts_and_end() {
         assert_eq!((r.status.as_u16(), &r.json), (status, &error), "{body}");
     }
     assert_eq!((s.shares().await, s.log(&["share"]).await), before, "none of it was done");
+}
+
+/// 暫時提高過的分享改了帳號之後：回答說得出提高到什麼時候、之後回到哪個權限，跟名單說的一樣。
+/// After the accounts of a share that was raised for a while are changed: the answer says until when the raise lasts and which level it returns to, as the list does.
+#[tokio::test]
+async fn an_edited_share_says_when_a_raise_ends() {
+    let Some(s) = Scene::start().await else { return };
+    s.change(&s.alice, s.share(&s.alice, &s.bob, View, &[s.pi])).await.unwrap();
+    let asked = s.asks(&s.bob, json!({ "permission": "admin", "duration_secs": 3600 })).await;
+    assert_eq!(s.send(&s.alice.token, None, decide(asked, "approve")).await.status, StatusCode::OK);
+    let r = s.send(&s.alice.token, None, (Method::PATCH, format!("/tunnels/share/{}/{}", s.nas, s.bob.id), json!({ "allowed_target_username_ids": [s.root] }))).await;
+    let list = s.lab.app.get(&format!("/tunnels/shared-users/{}", s.nas), Some(&s.alice.token)).await.json;
+    for (key, want) in [("permission_type", Some("admin")), ("base_permission", Some("view")), ("permission_until", list["users"][0]["permission_until"].as_str())] {
+        assert_eq!((r.json[key].as_str(), &r.json[key]), (want, &list["users"][0][key]), "{key}: {}", r.text);
+    }
+    assert!(r.json["permission_until"].is_string(), "{}", r.text);
 }
 
 #[tokio::test]
@@ -991,10 +1036,29 @@ async fn the_list_says_what_someone_would_have_without_their_own_share() {
     assert_eq!((r.status, &r.json["now_through"]), (StatusCode::OK, &gives), "{}", r.text);
 }
 
+/// 誰分享給對方的：收回一個人的「管理」時，看得出他分享給別人的還在。經由群組有的，看那個群組的分享。
+/// Who shared it with someone: when an ADMIN is taken back, what they shared with others is seen to stay. One who has it through a group: that group's share says it.
+#[tokio::test]
+async fn the_list_says_who_shared_it_with_someone() {
+    let Some(s) = Scene::start().await else { return };
+    let dave = s.lab.user("dave").await;
+    let ops = s.group("ops", &[&dave]).await;
+    for (by, change) in [(&s.alice, s.share(&s.alice, &s.carol, Admin, &[])), (&s.carol, s.share(&s.carol, &s.bob, View, &[])), (&s.alice, s.share_with_group(ops, View, &[]))] {
+        s.change(by, change).await.unwrap();
+    }
+    for (who, says) in [(&s.alice, json!({ "bob": "carol", "carol": "alice", "dave": null })), (&s.bob, json!({ "bob": null, "carol": null, "dave": null }))] {
+        let r = s.lab.app.get(&format!("/tunnels/shared-users/{}", s.nas), Some(&who.token)).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+        let by = r.json["users"].as_array().unwrap().iter().map(|u| (u["username"].as_str().unwrap().to_string(), u["shared_by"].clone())).collect::<Value>();
+        assert_eq!((by, r.json["users"].as_array().unwrap().iter().all(|u| u.get("shared_by").is_some())), (says, true), "as {} sees it", who.username);
+    }
+}
+
 #[tokio::test]
 async fn the_list_says_what_is_left_at_the_end_of_a_share() {
     let Some(s) = Scene::start().await else { return };
-    let (ops, leads) = (s.group("ops", &[&s.bob, &s.carol]).await, s.group("leads", &[&s.carol]).await);
+    let (dave, erin) = (s.lab.user("dave").await, s.lab.user("erin").await);
+    let (ops, leads) = (s.group("ops", &[&s.bob, &s.carol, &dave, &erin]).await, s.group("leads", &[&s.carol, &dave]).await);
     let own = |who: &LabUser, level, account, end: Option<&str>| Change::Share { tunnel: s.nas, person: who.id, by: s.alice.id, level, accounts: [account].into(), expires_at: end.map(Into::into) };
     let gives = |group, level, account, end: Option<&str>| Change::GroupShare { tunnel: s.nas, group, by: s.alice.id, level, accounts: [account].into(), expires_at: end.map(Into::into) };
     let (first, later) = ("2098-01-01 00:00:00.000000", "2099-01-01 00:00:00.000000");
@@ -1002,17 +1066,26 @@ async fn the_list_says_what_is_left_at_the_end_of_a_share() {
     for change in [gives(ops, Edit, s.pi, Some(first)), gives(leads, View, s.root, None), own(&s.bob, View, s.pi, Some(later)), own(&s.carol, Edit, s.pi, Some(later))] {
         s.change(&s.alice, change).await.unwrap();
     }
+    // frank 只到那時候是「管理」：他自己的群組，分享上沒有寫期限，也是到那時候為止。/ frank is an ADMIN until then only: the share with his own group has no end written on it, and is over then all the same.
+    let (frank, grace) = (s.lab.user("frank").await, s.lab.user("grace").await);
+    s.change(&s.alice, Change::Share { tunnel: s.nas, person: frank.id, by: s.alice.id, level: Admin, accounts: [].into(), expires_at: Some(later.into()) }).await.unwrap();
+    let crew = s.own_group(&frank, "crew", &[&grace]).await;
+    s.change(&frank, Change::GroupShare { tunnel: s.nas, group: crew, by: frank.id, level: View, accounts: [s.pi].into(), expires_at: None }).await.unwrap();
     let list = async |who: &LabUser| {
         let r = s.lab.app.get(&format!("/tunnels/shared-users/{}", s.nas), Some(&who.token)).await;
         assert_eq!(r.status, StatusCode::OK, "{}", r.text);
-        r.json["users"].as_array().unwrap().iter().map(|u| (u["username"].as_str().unwrap().to_string(), u["after_end"].clone())).collect::<Value>()
+        r.json["users"].as_array().unwrap().iter().map(|u| (u["username"].as_str().unwrap().to_string(), json!([u["expires_at"], u["after_end"]]))).collect::<Value>()
     };
-    let leads_gives = json!({ "group": "leads", "group_id": leads, "personal": false, "owner": null, "permission_type": "view", "every_account": false, "accounts": ["root"], "expires_at": null, "more": true, "from": null });
-    assert_eq!(list(&s.alice).await, json!({ "bob": null, "carol": leads_gives }), "not what ops gives them today");
-    assert_eq!(list(&s.bob).await, json!({ "bob": null, "carol": null }), "only for those who manage the sharing");
+    let leads_gives = |more: bool, from: Value| json!({ "group": "leads", "group_id": leads, "personal": false, "owner": null, "permission_type": "view", "every_account": false, "accounts": ["root"], "expires_at": null, "more": more, "from": from });
+    let (first, later) = (json!("2098-01-01T00:00:00Z"), json!("2099-01-01T00:00:00Z"));
+    // dave 和 erin 只經由群組：dave 的 ops 先到期，之後照 leads；erin 那時候就什麼都沒有了。/ dave and erin have it only through groups: dave's ops ends first and leads counts from then on; erin has nothing left at that moment.
+    let says = json!({ "bob": [later, null], "carol": [later, leads_gives(true, Value::Null)], "dave": [null, leads_gives(false, first.clone())], "erin": [first, null], "frank": [later, null], "grace": [later, null] });
+    assert_eq!(list(&s.alice).await, says, "not what ops gives them today");
+    let seen = list(&s.bob).await;
+    assert!(seen.as_object().unwrap().values().all(|row| row[1].is_null()), "only for those who manage the sharing: {seen}");
     // 沒有期限的，就沒有「到期之後」。/ Without an end there is no "after it".
     s.change(&s.alice, Change::Edit { tunnel: s.nas, person: s.carol.id, level: None, accounts: None, expires_at: Some(None) }).await.unwrap();
-    assert_eq!(list(&s.alice).await["carol"], Value::Null);
+    assert_eq!(list(&s.alice).await["carol"], json!([null, null]));
 }
 
 #[tokio::test]
@@ -1212,7 +1285,7 @@ async fn back_to_the_group_keeps_what_is_still_allowed_and_cuts_the_rest() {
     as_root.expect("login:root@box").await;
 
     let r = lab.app.delete(&format!("/tunnels/unshare/{id}/{}", bob.id), Some(&alice.token)).await;
-    assert_eq!((r.status, &r.json["now_through"]["group"]), (StatusCode::OK, &json!("ops")), "{}", r.text);
+    assert_eq!((r.status, &r.json["now_through"]["group"], &r.json["device_keys_removed"]), (StatusCode::OK, &json!("ops"), &json!(0)), "{}", r.text);
 
     assert_eq!(as_root.wait_closed_reason().await, Some((4009, telepy_server::access_recheck::ENDED_BY.to_string())));
     wait::until("root's key file without bob's key", wait::LIMIT, || !has_key("root")).await;

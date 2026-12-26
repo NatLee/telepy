@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { accessText, afterEndText, heldByRow, momentText, parseFallback, unshareQuery, type Held } from "./fallback.ts";
+import { accessText, afterEndText, heldByRow, heldUntil, momentText, ownShareBody, parseFallback, unshareQuery, type Held } from "./fallback.ts";
 import { en, type TranslationKey } from "../locales/en.ts";
 import { ja } from "../locales/ja.ts";
 import { zhTW } from "../locales/zh-TW.ts";
@@ -45,11 +45,27 @@ test("what comes after an end: which group, what it gives, and from when if not 
     const gives = (from: string | null) => parseFallback({ group: "ops", permission_type: "view", accounts: ["pi"], from })!;
     const later = new Date(2099, 11, 31, 18, 30).toISOString();
     assert.deepEqual(
-        [en, zhTW, ja].map((all) => afterEndText(gives(null), words(all), "en")),
+        [en, zhTW, ja].map((all) => afterEndText(gives(null), later, words(all), "en")),
         ["Then through ops: View, accounts pi", "之後照群組 ops：檢視，帳號 pi", "その後はグループ ops：閲覧、アカウント pi"],
     );
-    const text = afterEndText(gives(later), words(en), "en");
+    const text = afterEndText(gives(later), null, words(en), "en");
     assert.ok(text.startsWith("Then through ops: View, accounts pi") && text.includes(`From ${momentText(later, "en")}`), text);
+    // 期限那裡已經寫著的那一刻，不再說一次。/ The moment the end already shows isn't said twice.
+    assert.equal(afterEndText(gives(later), later, words(en), "en"), "Then through ops: View, accounts pi");
+});
+
+test("a row is so until its end, or until the first of the groups behind it ends", () => {
+    const [first, second] = ["2099-01-01T00:00:00Z", "2099-06-01T00:00:00Z"];
+    const from = (at: string | null) => parseFallback({ group: "leads", permission_type: "view", from: at });
+    const cases: [string, string | null | undefined, ReturnType<typeof from>, string | null][] = [
+        ["no end", null, null, null],
+        ["nothing after it", first, null, first],
+        ["the group's at once", first, from(null), first],
+        ["the group's only later: there is a gap", first, from(second), first],
+        ["one of several groups ends", undefined, from(first), first],
+        ["and the last of them later", second, from(first), first],
+    ];
+    for (const [what, end, after, want] of cases) assert.equal(heldUntil(end, after), want, what);
 });
 
 test("a row of the shared list holds its permission and accounts, and ADMIN holds every account", () => {
@@ -78,4 +94,22 @@ test("access in one phrase: the permission and which accounts", () => {
     for (const [what, ...want] of cases) {
         assert.deepEqual([en, zhTW, ja].map((all) => accessText(what, words(all))), want);
     }
+});
+
+test("made into their own, a row through groups is what the list shows: until it is no longer so, and without what was only for a while", () => {
+    const [first, second] = ["2099-01-01T00:00:00Z", "2099-06-01T00:00:00Z"];
+    const accounts = [{ id: 11, username: "pi", until: null }, { id: 12, username: "root", until: first }];
+    const row = { id: 3, permission_type: "admin", allowed_target_usernames: accounts, expires_at: null as string | null, after_end: null as unknown };
+    const own = (permission_type: string, expires_at?: string) => ({ shared_with_user_id: 3, permission_type, allowed_target_username_ids: [11], expires_at });
+    const leads = { group: "leads", permission_type: "view", accounts: [], from: first };
+    const cases: [string, Parameters<typeof ownShareBody>[0], ReturnType<typeof own>][] = [
+        ["no end", row, own("admin")],
+        ["an end", { ...row, expires_at: second }, own("admin", second)],
+        // 先到期的是「管理」那個群組，之後只剩「檢視」：不能變成一直是「管理」。/ The group that gives ADMIN ends first and VIEW is left: it must not become ADMIN for good.
+        ["the first of two groups ends", { ...row, after_end: leads }, own("admin", first)],
+        ["and the second after it", { ...row, expires_at: second, after_end: leads }, own("admin", first)],
+        ["raised for a while", { ...row, base_permission: "view" }, own("view")],
+        ["nothing said", { id: 3 }, { ...own("view"), allowed_target_username_ids: [] }],
+    ];
+    for (const [what, given, body] of cases) assert.deepEqual(ownShareBody(given), body, what);
 });

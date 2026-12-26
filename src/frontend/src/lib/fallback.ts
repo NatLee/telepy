@@ -100,10 +100,45 @@ export function accessText(held: Held, t: Translate): string {
     return held.accounts.length === 0 ? t("share.access.noLogin", { permission }) : t("share.access.accounts", { permission, accounts: held.accounts.join(", ") });
 }
 
-/** 自己的分享到期之後照哪個群組、有什麼，寫在期限下面的那一行。/ The line under an end: which group they go by after it, and what they have. */
-export function afterEndText(after: Fallback, t: Translate, locale: string): string {
+/**
+ * 名單上的一列到什麼時候就不是這樣了：什麼都沒有的那一刻，或在那之前，好幾個群組裡先到期的那個（`after_end.from`）。
+ * Until when a row of the list is so: the moment there is nothing left, or before that the first of several groups to end (`after_end.from`).
+ */
+export function heldUntil(expiresAt: string | null | undefined, after: Fallback | null): string | null {
+    const [end, from] = [expiresAt ?? null, after?.from ?? null];
+    if (end === null || from === null) return end ?? from;
+    return Date.parse(from) < Date.parse(end) ? from : end;
+}
+
+/**
+ * 把經由群組的一列改成對方自己的設定時送的：跟名單上寫的一樣，也只到名單上寫的那一刻（[`heldUntil`]）——之後只剩「檢視」的，不能變成一直是「管理」。
+ * 核准給對方一陣子的不在裡面：寫進去就變成一直有。
+ * What makes a row that comes through groups into settings of their own: as the list shows it, and until the moment the list shows ([`heldUntil`]): where
+ * only VIEW is left after that, it must not become ADMIN for good. What was approved for a while is left out: written, it would be for good.
+ */
+export function ownShareBody(row: {
+    id: number;
+    permission_type?: string;
+    base_permission?: string | null;
+    allowed_target_usernames?: { id: number; until?: string | null }[];
+    expires_at?: string | null;
+    after_end?: unknown;
+}): { shared_with_user_id: number; permission_type: string; allowed_target_username_ids: number[]; expires_at?: string } {
+    return {
+        shared_with_user_id: row.id,
+        permission_type: row.base_permission || row.permission_type || "view",
+        allowed_target_username_ids: (row.allowed_target_usernames ?? []).filter((a) => !a.until).map((a) => a.id),
+        expires_at: heldUntil(row.expires_at, parseFallback(row.after_end)) ?? undefined,
+    };
+}
+
+/**
+ * 那之後照哪個群組、有什麼，寫在期限（`until`，[`heldUntil`]）下面的那一行；不是馬上接著的才說從什麼時候起。
+ * The line under an end (`until`, [`heldUntil`]): which group they go by after it, and what they have; from when is said only if it doesn't follow at once.
+ */
+export function afterEndText(after: Fallback, until: string | null, t: Translate, locale: string): string {
     const text = t("share.backToGroup.afterEnd", { group: after.group, access: accessText(after, t) });
-    return after.from === null ? text : `${text} · ${t("share.backToGroup.from", { when: momentText(after.from, locale) })}`;
+    return after.from === null || after.from === until ? text : `${text} · ${t("share.backToGroup.from", { when: momentText(after.from, locale) })}`;
 }
 
 /** 之後的某一刻：「12月31日 18:30」，不是今年才寫年份。/ A moment to come: "Dec 31, 6:30 PM", with the year only when it is not this one. */

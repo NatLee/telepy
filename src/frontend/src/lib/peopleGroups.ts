@@ -147,7 +147,7 @@ export interface PersonalGroupShare {
     /** 你已經看不到這條通道（後端不給名字；`tunnel_name` 是編號）。/ You can no longer see the tunnel (no name; `tunnel_name` is its id). */
     hidden: boolean;
     permission_type: GroupPermission;
-    /** false = 暫停（群組主人已經不管這條通道）。/ false = paused (the group's owner no longer manages the tunnel). */
+    /** false = 暫停：現在不算數，為什麼見 `groupShares.ts` 的 `pausedText`。/ false = paused: it doesn't count now; for the reason see `pausedText` in `groupShares.ts`. */
     active: boolean;
 }
 
