@@ -49,7 +49,7 @@ pub fn level(cmd: &Command, top: bool) -> Level {
     // 打分組的名字也找得到它底下的指令。/ Typing a group's name finds the commands under it too.
     let push = |out: &mut Level, word: Option<String>, name: String, summary: String, group: &'static str| {
         out.words.push(word);
-        out.rows.push(Row { name, cells: vec![cell(summary.clone())], words: vec![summary, lang::get(group).to_string()], enabled: true });
+        out.rows.push(Row { name, cells: vec![cell(summary.clone())], words: vec![summary, lang::get(group).to_string()], enabled: true, ..Row::default() });
     };
     if top {
         // 跟說明一樣的分組與順序；沒分到組的排最後，不會因為忘了分組就選不到。/ The groups and the order of the help; one in no group comes last, so forgetting to group it never hides it.

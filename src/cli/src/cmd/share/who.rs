@@ -5,6 +5,7 @@
 //! register an account named like a group and have other people's scripts share with it. Pure.
 
 use super::*;
+use crate::pick::Read;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -75,7 +76,7 @@ impl Who {
     }
 
     /// 指令上的寫法。/ As written in a command.
-    fn spelled(&self) -> String {
+    pub(super) fn spelled(&self) -> String {
         match self.kind {
             Kind::Person => self.name.clone(),
             Kind::Group => format!("group:{}", self.name),
@@ -148,6 +149,12 @@ impl Who {
         }
     }
 
+    /// 這段字整個就是叫他們的哪一種說法，大小寫不管：名字、`group:` 加名稱、編號、email。/ Whether this text is, in full and whatever its case, one of the ways to call them: the name, `group:` and the name, the number, the email.
+    fn goes_by(&self, text: &str) -> bool {
+        let text = text.to_lowercase();
+        [&self.name, &self.spelled(), &self.by_number(), s(&self.entry, "email")].iter().any(|one| one.to_lowercase() == text)
+    }
+
     pub(super) fn by_number(&self) -> String {
         match self.kind {
             Kind::Person => format!("user-id:{}", self.id),
@@ -156,7 +163,24 @@ impl Who {
     }
 }
 
+/// 打的字為什麼沒有說到剛好一個。/ Why a typed text doesn't name exactly one.
+enum Not<'a> {
+    /// 這個前面的字後面不是編號。/ What follows this prefix is no number.
+    Number(&'static str),
+    /// 誰都沒有這個編號。/ Nobody has this number.
+    Nobodys(&'static str, i64),
+    /// 沒寫名字。/ There is no name.
+    Empty,
+    /// 我自己。/ Myself.
+    Me,
+    /// 這條通道的擁有者。/ The owner of this tunnel.
+    Owner,
+    /// 叫這個名字的有這幾個（只差大小寫、或群組同名），一個都沒有就是空的。/ Those called that (differing in case only, or groups of one name); empty when nobody is.
+    Called(Kind, String, Vec<&'a Who>),
+}
+
 /// 在一條通道上可以指名的每一個人和群組。/ Everyone who can be named on a tunnel, people and groups.
+#[derive(Clone)]
 pub(crate) struct People {
     all: Vec<Who>,
     me: String,
@@ -165,6 +189,13 @@ pub(crate) struct People {
 
 /// 在 sh、PowerShell 或 cmd 裡，就算加了引號也會變成別的意思的字。/ Characters that mean something else in sh, PowerShell or cmd even inside quotes.
 const HARD: &str = "\"$`%!,\\\u{201c}\u{201d}\u{201e}";
+
+/// 照印的打，在哪一種 shell 裡都還是這幾個字：沒有會變成別的意思的字，也沒有看起來像一般空白的其他空白（印出來就成了一般的）。
+/// Typed as it is printed, it is the same text in every shell: no character that means something else, and no blank that only looks like the usual one (and is printed as that).
+pub(super) fn plain(text: &str) -> bool {
+    let odd = |c: char| c.is_control() || HARD.contains(c) || (c.is_whitespace() && c != ' ');
+    !text.starts_with(['-', '@']) && !text.chars().any(odd)
+}
 
 impl People {
     /// `shared` = `shared-users` 的回答，`free` = `available-users` 的，`groups` = `group-shares` 的。
@@ -209,47 +240,71 @@ impl People {
         self.all.iter().filter(|w| w.kind == Kind::Group && w.share.as_ref().is_some_and(|share| id == Some(w.id) || has(share))).collect()
     }
 
-    /// 打的字指的是誰；不是剛好一個就說為什麼，什麼都不做。/ Whom the typed text names; when that isn't exactly one, why, and nothing is done.
-    pub fn find(&self, raw: &str) -> Result<&Who, String> {
-        let typed = raw.trim();
+    /// 打的字說的是誰，只看名單，不寫句子：句子要說別的名字怎麼寫（[`Self::written`]），那又得問這裡，連在一起就可能沒完沒了。
+    /// Whom the typed text names, by the lists alone and without a sentence: a sentence says how other names are written ([`Self::written`]), which has to ask here, and tied together the two could go round for ever.
+    fn look(&self, typed: &str) -> Result<&Who, Not<'_>> {
+        let typed = typed.trim();
         for (prefix, kind) in [("user-id:", Kind::Person), ("group-id:", Kind::Group)] {
             if let Some(number) = typed.strip_prefix(prefix) {
-                let id: i64 = number.parse().map_err(|_| tr!("Write the number after it, as in {prefix}12 (not '{raw}')."))?;
-                return self.all.iter().find(|w| w.kind == kind && w.id == id).ok_or_else(|| tr!("There is no {prefix}{id} to share this tunnel with."));
+                let id: i64 = number.parse().map_err(|_| Not::Number(prefix))?;
+                return self.all.iter().find(|w| w.kind == kind && w.id == id).ok_or(Not::Nobodys(prefix, id));
             }
         }
         let (kind, name) = typed.strip_prefix("group:").map_or((Kind::Person, typed), |name| (Kind::Group, name));
         if name.is_empty() {
-            return Err(ts!("Say who: a username, or group:<name> for a group.").into());
+            return Err(Not::Empty);
         }
         if kind == Kind::Person && name == self.me {
-            return Err(tr!("{name} is yourself: your own access isn't changed here. You can leave a tunnel in the Telepy web app."));
+            return Err(Not::Me);
         }
         if kind == Kind::Person && name == self.owner {
-            return Err(tr!("{name} owns this tunnel, and its owner can always do everything with it."));
+            return Err(Not::Owner);
         }
         let alike: Vec<&Who> = self.all.iter().filter(|w| w.kind == kind && w.name.to_lowercase() == name.to_lowercase()).collect();
         match alike.as_slice() {
             [one] if one.name == name => Ok(one),
-            // 只差大小寫、或群組同名：打的是哪一個，不猜。/ Only the case differs, or two groups share a name: which one was meant is not guessed.
-            [_, _, ..] => Err(several(name, &alike)),
-            _ => Err(self.nobody(kind, name)),
+            _ => Err(Not::Called(kind, name.to_string(), alike)),
         }
     }
 
-    /// 印出來的寫法：照打就是同一個人。名字在某種 shell 裡會變成別的意思、有看起來像一般空白的其他空白（印出來就成了一般的），或分不出是
-    /// 誰，就用編號。
-    /// As printed: typed again it names the same one. A name that means something else in one of the shells, that has a blank which only looks like the usual one (and is printed as that), or that doesn't tell who, goes by its number.
+    /// 打的字指的是誰；不是剛好一個就說為什麼，什麼都不做。/ Whom the typed text names; when that isn't exactly one, why, and nothing is done.
+    pub fn find(&self, raw: &str) -> Result<&Who, String> {
+        self.look(raw).map_err(|not| match not {
+            Not::Number(prefix) => tr!("Write the number after it, as in {prefix}12 (not '{raw}')."),
+            Not::Nobodys(prefix, id) => tr!("There is no {prefix}{id} to share this tunnel with."),
+            Not::Empty => ts!("Say who: a username, or group:<name> for a group.").into(),
+            Not::Me => tr!("{name} is yourself: your own access isn't changed here. You can leave a tunnel in the Telepy web app.", name = self.me),
+            Not::Owner => tr!("{name} owns this tunnel, and its owner can always do everything with it.", name = self.owner),
+            // 只差大小寫、或群組同名：打的是哪一個，不猜。/ Only the case differs, or two groups share a name: which one was meant is not guessed.
+            Not::Called(_, name, alike) if alike.len() > 1 => several(&name, &alike),
+            Not::Called(kind, name, _) => self.nobody(kind, &name),
+        })
+    }
+
+    /// 打在選單上的字，照指令的讀法；`place` = 這一個是選單的第幾列，沒列出來就是 None。指令說不準是誰、但整個就是誰的叫法（[`Who::goes_by`]），而那些人一個都沒列出來，也是不在這裡：不拿長得像的。
+    /// What is typed in a menu, read as the command reads it; `place` = which row of the menu this one is, None when it isn't listed. Where the command can't say who it is, but the text is a way to call somebody in full ([`Who::goes_by`]) and none of those is listed, it isn't here either: nobody who looks like them is taken.
+    pub fn in_menu(&self, typed: &str, place: impl Fn(&Who) -> Option<usize>) -> Read {
+        match self.look(typed) {
+            Ok(who) => Read::at(place(who)),
+            Err(Not::Me | Not::Owner | Not::Nobodys(..)) => Read::Elsewhere,
+            Err(_) => {
+                let those: Vec<Option<usize>> = self.all.iter().filter(|who| who.goes_by(typed)).map(place).collect();
+                let not_named = [&self.me, &self.owner].iter().any(|name| name.to_lowercase() == typed.to_lowercase());
+                if those.iter().all(Option::is_none) && (not_named || !those.is_empty()) { Read::Elsewhere } else { Read::Unknown }
+            }
+        }
+    }
+
+    /// 印出來的寫法：照打就是同一個人。名字在某種 shell 裡會變成別的意思（[`plain`]），或分不出是誰，就用編號。
+    /// As printed: typed again it names the same one. A name that means something else in one of the shells ([`plain`]), or that doesn't tell who, goes by its number.
     pub fn written(&self, who: &Who) -> String {
         let text = who.spelled();
-        let odd = |c: char| c.is_control() || HARD.contains(c) || (c.is_whitespace() && c != ' ');
-        let safe = !text.starts_with(['-', '@']) && !text.chars().any(odd);
         let same = |found: &Who| (found.kind, found.id) == (who.kind, who.id);
-        if safe && self.find(&text).is_ok_and(same) { text } else { who.by_number() }
+        if plain(&text) && self.look(&text).is_ok_and(same) { text } else { who.by_number() }
     }
 
     /// 同上，加好引號，照抄就能打。/ The same with its quotes, ready to be typed.
-    fn typed(&self, who: &Who) -> String {
+    pub fn typed(&self, who: &Who) -> String {
         choose::shell_word(&self.written(who))
     }
 

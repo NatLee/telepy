@@ -37,6 +37,7 @@ fn list(own: &Mine) -> List {
         cells: vec![Cell { text: ex.lines.first().map(|l| own.fill(l)).unwrap_or_default(), style: color::DIM, right: false }],
         words: ex.lines.iter().chain([&ex.title, &ex.note, &lang::get(ex.note), &topic(ex), &ex.topic]).map(|t| t.to_string()).collect(),
         enabled: true,
+        ..Row::default()
     };
     let words = Words { title: ts!("What do you want to do?").into(), hint: ts!("type a word: port, copy, vpn…"), enter: ts!("show it"), noun: noun::EXAMPLE, none_enabled: "" };
     List::new(words, EXAMPLES.iter().map(row).collect()).headed(headings())

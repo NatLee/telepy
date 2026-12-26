@@ -329,7 +329,7 @@ fn proxy_rows(tunnels: &[Value]) -> (Vec<usize>, Vec<pick::Row>) {
             let cell = |text: String| pick::Cell { text, style: color::DIM, right: false };
             // 選單裡的原因寫短一點：一列放得下才讀得到。/ The reason is shorter in the menu: it is read only when it fits the row.
             let why = proxy_blocked_short(t);
-            (i, pick::Row { name: s(t, "name").to_string(), cells: vec![cell(accounts.join(",")), cell(why.to_string())], words: accounts, enabled: proxy_blocked(t).is_empty() })
+            (i, pick::Row { name: s(t, "name").to_string(), cells: vec![cell(accounts.join(",")), cell(why.to_string())], words: accounts, enabled: proxy_blocked(t).is_empty(), ..pick::Row::default() })
         })
         .unzip()
 }

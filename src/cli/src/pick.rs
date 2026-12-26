@@ -30,6 +30,9 @@ use crate::{table, ui};
 const GAP: usize = 2;
 /// 最後一欄（標籤）剩不到這麼寬就整欄不印。/ The last column (labels) is left out when less than this is left for it.
 const TAIL_MIN: usize = 8;
+
+/// 最後一欄本來就要切的，至少還有這麼寬時，讓幾格給欄名。/ A last column that is cut anyway gives a few cells to the column names while this much of it is left.
+const TAIL_READS: usize = 20;
 /// 視窗夠寬時左邊留的空白。/ The left margin when the window has room for it.
 const MARGIN: usize = 2;
 /// 內容很短時也至少排這麼寬（標題右邊的數量不會黏在一起）；很寬的視窗也不會把一列拉到最右邊。
@@ -69,14 +72,33 @@ pub struct Cell {
     pub right: bool,
 }
 
-/// 一列：名稱、後面的幾格、篩選時也比對的字（標籤）、選不選得了。
-/// A row: its name, the cells after it, further words the filter looks at (labels), and whether it can be picked.
+/// 一列：名稱、後面的幾格、選不選得了，和篩選時也比對的字。`also` = 這一列還有什麼叫法（編號、email、位址），選單上看得到的：整個打出來就是它，跟名稱一樣；
+/// `unseen` = 一樣是它的叫法，但列上沒有單獨寫出來（群組不加 `group:` 的名稱）：只認整個打出來的，打一部分不會讓它出現，不然看不出它為什麼在那裡；
+/// `words` = 只幫忙找的字（標籤、說明、沒寫出來的名稱）：整個打出來也不代表哪一列。指令上還有別的寫法的，用 [`List::read_as`]。
+/// A row: its name, the cells after it, whether it can be picked, and what else the filter looks at. `also` = what else this row
+/// is known by (a number, an email, an address), which the menu shows: typed in full it means this row, as its name does. `unseen` = the same,
+/// but not written on the row by itself (a group's name without `group:`): only the whole of it counts, and a part doesn't bring the row up, since nobody could tell why it is there. `words` = what
+/// only helps to find it (labels, a summary, a name that isn't shown): typed in full it still means none of them in particular. What a command writes in yet another way is for [`List::read_as`].
 #[derive(Debug, Clone, Default)]
 pub struct Row {
     pub name: String,
     pub cells: Vec<Cell>,
+    pub also: Vec<String>,
+    pub unseen: Vec<String>,
     pub words: Vec<String>,
     pub enabled: bool,
+}
+
+impl Row {
+    /// 打的字整個就是這一列的名稱，或它的另一種叫法；數字小的比較像：一字不差的先，都不是才看只差大小寫的。兩種都是名稱先，再來是列上看得到的叫法，最後才是沒寫出來的。
+    /// Whether the text typed is this row's whole name, or something else it is known by; the lower number is the closer one: to the letter first, and only then what differs in case.
+    /// Within both, the name goes first, then what else the row shows, and last what it doesn't show.
+    fn known_as(&self, typed: &str) -> Option<usize> {
+        let ways = [std::slice::from_ref(&self.name), &self.also, &self.unseen];
+        let to_the_letter = ways.iter().map(|texts| texts.iter().any(|text| text == typed));
+        let but_for_case = ways.iter().map(|texts| texts.iter().any(|text| rest_of(text, typed).is_some_and(|rest| rest.is_empty())));
+        to_the_letter.chain(but_for_case).position(|same| same).filter(|_| !typed.is_empty())
+    }
 }
 
 /// 選單上的字。/ The menu's words.
@@ -138,17 +160,55 @@ pub struct Frame {
     pub hidden: bool,
 }
 
+/// 指令把打的字讀成什麼（[`List::read_as`]）。/ What a command reads a typed text as ([`List::read_as`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Read {
+    /// 第幾列。/ This row.
+    Row(usize),
+    /// 讀得懂，但說的那一個不在這張清單裡：不拿長得像的代替。/ It is understood, but what it means isn't in this list: nothing that looks like it is taken instead.
+    Elsewhere,
+    /// 讀不懂：照列上的字找。/ It isn't: the text is looked for in the rows.
+    Unknown,
+}
+
+impl Read {
+    /// 讀得懂；`place` = 它在第幾列，不在清單裡是 None。/ Understood; `place` = its row, None when it isn't listed.
+    pub fn at(place: Option<usize>) -> Read {
+        place.map_or(Read::Elsewhere, Read::Row)
+    }
+}
+
+/// 打的字說的那一個選不到：一列都不反白，最後一行說是怎麼回事。/ What was typed means one that can't be picked: no row is highlighted, and the last line says how it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refused {
+    /// 是 `shown` 的這一個，而它選不了。/ It is this one of `shown`, which can't be picked.
+    Here(usize),
+    /// 不在這張清單裡（[`Read::Elsewhere`]）。/ It isn't in this list ([`Read::Elsewhere`]).
+    Elsewhere,
+}
+
+struct Reads(Box<Reader>);
+
+type Reader = dyn Fn(&str) -> Read;
+
+impl std::fmt::Debug for Reads {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Reads")
+    }
+}
+
 #[derive(Debug)]
 pub struct List {
     words: Words,
     rows: Vec<Row>,
+    reads: Option<Reads>,
     filter: String,
     /// 對得上篩選的列。/ The rows the filter lets through.
     shown: Vec<usize>,
-    /// 反白的是 `shown` 的第幾個；沒有選得了的、或打出來的那個名字選不了（`refused`）就是 None。/ Which of `shown` is highlighted; None when none can be picked, or when the very name typed can't be (`refused`).
+    /// 反白的是 `shown` 的第幾個；沒有選得了的、或打的字說的那一個選不到（`refused`）就是 None。/ Which of `shown` is highlighted; None when none can be picked, or when the one that was typed can't be (`refused`).
     at: Option<usize>,
     /// 打出來的整個名字就是 `shown` 的這一列，而它選不了：不改拿別的，等人自己移過去。/ The name typed in full is this one of `shown`, which can't be picked: no other is taken for it until the person moves to one.
-    refused: Option<usize>,
+    refused: Option<Refused>,
     /// 畫面上第一列是 `shown` 的第幾個。/ The first of `shown` on screen.
     top: usize,
     /// 終端機只有 16 色：反白用反相。/ The terminal has 16 colours only: the highlight is reverse video.
@@ -208,7 +268,7 @@ impl List {
             .map(|r| Row { name: crate::clean::line(&r.name).into_owned(), cells: r.cells.iter().map(|c| Cell { text: crate::clean::line(&c.text).into_owned(), ..*c }).collect(), ..r })
             .collect();
         let words = Words { title: crate::clean::line(&words.title).into_owned(), ..words };
-        let mut list = List { words, rows, filter: String::new(), shown: Vec::new(), at: None, refused: None, top: 0, basic: false, page: 1, ticks: None, none_ok: false, nudged: false, ranked: false, headings: Vec::new(), esc: ts!("cancel"), backs: false, columns: Vec::new() };
+        let mut list = List { words, rows, reads: None, filter: String::new(), shown: Vec::new(), at: None, refused: None, top: 0, basic: false, page: 1, ticks: None, none_ok: false, nudged: false, ranked: false, headings: Vec::new(), esc: ts!("cancel"), backs: false, columns: Vec::new() };
         list.apply();
         list
     }
@@ -218,6 +278,16 @@ impl List {
     /// name beginning with what was typed, then the name holding it, then a match elsewhere; within one rank the order stays.
     pub fn ranked(mut self) -> Self {
         self.ranked = true;
+        self
+    }
+
+    /// 同一份清單，打的字先照指令的讀法認：`reads` 說它是第幾列，或它說的那一個不在這裡；它讀不懂的，才在列上找（[`Row::known_as`]）。選的東西直接打在指令上也行的選單用：
+    /// 選單自己另排一份「哪一個比較像」的順序，遲早會有一個字在選單上和在指令裡說的不是同一個；只列一部分的選單不知道有別的，就會拿長得像的代替。
+    /// The same list, where what is typed is first read as the command reads it: `reads` says which row it is, or that what it means isn't here, and only what it can't read is looked for in the rows
+    /// ([`Row::known_as`]). For a menu of what can be typed in a command as well: with an order of its own for which is the closer one, sooner or later a text means one thing in the menu and another in the command;
+    /// and a menu that lists only some of them, not knowing of the others, would take one that looks like what was meant.
+    pub fn read_as(mut self, reads: impl Fn(&str) -> Read + 'static) -> Self {
+        self.reads = Some(Reads(Box::new(reads)));
         self
     }
 
@@ -321,17 +391,23 @@ impl List {
         }
     }
 
+    /// 有沒有選得了的。/ Whether any row can be picked at all.
+    pub fn can_pick(&self) -> bool {
+        self.rows.iter().any(|r| r.enabled)
+    }
+
     fn can(&self, place: usize) -> bool {
         self.shown.get(place).and_then(|i| self.rows.get(*i)).is_some_and(|r| r.enabled)
     }
 
-    /// 重新篩選。每個字都要在名稱或標籤裡。反白整個名稱就是打的字的那一列（`carol` 排在 `group:carol-team` 後面也是它），沒有就是第一個選得了的；
-    /// 就是它、而它選不了的，一個都不反白：Enter 不能拿到長得像的另一個。
-    /// Filter again. Every word must be in the name or a label. Highlighted is the row whose whole name was typed (`carol`, even behind `group:carol-team`), else the first that can be picked; when it is that very row and it can't be, none is: Enter must not take one that looks like it.
+    /// 重新篩選：打的字說的就是它的那一列，和每個字都在名稱、寫在列上的別的叫法或標籤裡的。
+    /// Filter again: the row that what was typed means, and those that have each word in the name, in what else they show they are known by, or in a label.
     fn apply(&mut self) {
         let wanted: Vec<&str> = self.filter.split_whitespace().collect();
-        let hit = |r: &Row| wanted.iter().all(|w| find(&r.name, w).is_some() || r.words.iter().any(|l| find(l, w).is_some()));
-        self.shown = self.rows.iter().enumerate().filter(|(_, r)| hit(r)).map(|(i, _)| i).collect();
+        let part = |r: &Row, w: &str| [&r.name].into_iter().chain(&r.also).chain(&r.words).any(|text| find(text, w).is_some());
+        let read = self.read();
+        let hit = |i: usize, r: &Row| read == Read::Row(i) || r.known_as(self.filter.trim()).is_some() || wanted.iter().all(|w| part(r, w));
+        self.shown = self.rows.iter().enumerate().filter(|(i, r)| hit(*i, r)).map(|(i, _)| i).collect();
         if let (true, Some(first)) = (self.ranked, wanted.first()) {
             let rank = |i: &usize| match self.rows.get(*i) {
                 Some(r) if r.name.split_whitespace().any(|w| rest_of(w, first).is_some()) => 0,
@@ -340,22 +416,39 @@ impl List {
             };
             self.shown.sort_by_key(rank);
         }
-        // 整個名稱都打出來的那一列：先看一字不差的，再看只差大小寫的。/ The row whose whole name was typed: to the letter first, then but for the case.
-        let typed = self.filter.trim();
-        let name = |p: usize| self.shown.get(p).and_then(|i| self.rows.get(*i)).map_or("", |r| r.name.as_str());
-        let able = || (0..self.shown.len()).filter(|p| self.can(*p));
-        let exact = (0..self.shown.len()).find(|p| name(*p) == typed);
-        let whole = exact.or_else(|| able().find(|p| rest_of(name(*p), typed).is_some_and(|rest| rest.is_empty())));
-        let refused = whole.filter(|p| !self.can(*p) && able().next().is_some());
-        self.at = whole.filter(|p| self.can(*p)).or_else(|| able().next()).filter(|_| refused.is_none());
-        self.refused = refused;
+        (self.at, self.refused) = self.placed();
         self.top = 0;
+    }
+
+    /// 指令把打的字讀成什麼（[`Self::read_as`]）。/ What the command reads the typed text as ([`Self::read_as`]).
+    fn read(&self) -> Read {
+        let typed = self.filter.trim();
+        self.reads.as_ref().filter(|_| !typed.is_empty()).map_or(Read::Unknown, |reads| (reads.0)(typed))
+    }
+
+    /// 打的字自己會反白哪一列：說的就是它的那一列（指令讀成的那一列，再來是 [`Row::known_as`]；`carol` 排在 `group:carol-team` 後面也是它），沒有就是第一個選得了的。
+    /// 說的那一個選不了、或不在這張清單裡，一個都不反白（第二個值說是哪一種）：Enter 不能拿到長得像的另一個。反白在別的地方，就是人自己移過去的。
+    /// Which row the text highlights by itself: the one it means (what the command reads it as, then [`Row::known_as`]; `carol`, even behind `group:carol-team`), else the first that can be picked.
+    /// When the one it means can't be, or isn't in this list, none is (the second value says which of the two): Enter must not take one that looks like it. A highlight anywhere else is one the person moved there.
+    fn placed(&self) -> (Option<usize>, Option<Refused>) {
+        // 說的就是它的那一列：最像的優先，一樣像的有好幾列就看選得了的。/ The row it means: the closest first, and of several that are as close, one that can be picked.
+        let (typed, read) = (self.filter.trim(), self.read());
+        let first = (0..self.shown.len()).find(|p| self.can(*p));
+        let how = |i: usize| if read == Read::Row(i) { Some(0) } else { self.rows.get(i).and_then(|r| r.known_as(typed)).map(|how| how.saturating_add(1)) };
+        let means = |p: usize| self.shown.get(p).and_then(|i| how(*i)).map(|how| (how, !self.can(p), p));
+        let whole = (0..self.shown.len()).filter_map(means).min().map(|(_, _, p)| p);
+        match whole {
+            _ if read == Read::Elsewhere => (None, first.map(|_| Refused::Elsewhere)),
+            Some(p) if self.can(p) => (Some(p), None),
+            Some(p) => (None, first.map(|_| Refused::Here(p))),
+            None => (first, None),
+        }
     }
 
     /// 往下（或往上）最多 `by` 個選得了的；到底就停，不繞回去。/ Move by up to `by` rows that can be picked; stops at the ends.
     fn go(&mut self, down: bool, by: usize) {
-        // 打的名字選不了，還沒有反白的：往下從第一個選得了的開始，往上（和 End）從最後一個。
-        // The name typed can't be picked and nothing is highlighted yet: down starts at the first that can be, up (and End) at the last.
+        // 說的那一個選不到，還沒有反白的：往下從第一個選得了的開始，往上（和 End）從最後一個。
+        // The one that was meant can't be picked and nothing is highlighted yet: down starts at the first that can be, up (and End) at the last.
         if self.refused.take().is_some() {
             let mut able = (0..self.shown.len()).filter(|p| self.can(*p));
             self.at = if down != (by == usize::MAX) { able.next() } else { able.next_back() };
@@ -391,15 +484,15 @@ impl List {
         (!rest.is_empty()).then_some(rest)
     }
 
-    /// 接上 [`Self::completion`]；反白的還在就繼續反白它。/ Add [`Self::completion`]; the highlighted row stays so while it is still there.
+    /// 接上 [`Self::completion`]，跟自己打完一樣算；只有自己移過去、名稱正在補的那一列才繼續反白。
+    /// Add [`Self::completion`], which then counts as if it had been typed; only a row the person moved to, whose own name is among those being completed, stays highlighted.
     fn complete(&mut self) {
         let Some(rest) = self.completion() else { return };
-        let here = self.at.and_then(|p| self.shown.get(p)).copied();
+        let here = self.at.filter(|_| self.at != self.placed().0).and_then(|p| self.shown.get(p)).copied();
         self.filter.push_str(&rest);
         self.apply();
-        // 接完剛好是一個選不了的名字：照打完整個名字的來。/ Completed to the very name of one that can't be picked: as when it is typed in full.
-        if self.refused.is_none() {
-            self.at = here.and_then(|i| self.shown.iter().position(|s| *s == i)).or(self.at);
+        if let Some(row) = here.filter(|i| self.rows.get(*i).is_some_and(|r| rest_of(&r.name, &self.filter).is_some())) {
+            self.point_at(row);
         }
     }
 
@@ -486,7 +579,8 @@ impl List {
         let around: usize = if airy { 7 } else if titled { 3 } else if lines > 2 { 2 } else { 1 };
         let around = around.saturating_add(usize::from(headed));
         let room = lines.saturating_sub(around).max(1);
-        if let Some(at) = self.at.or(self.refused) {
+        let meant = self.refused.and_then(|refused| if let Refused::Here(at) = refused { Some(at) } else { None });
+        if let Some(at) = self.at.or(meant) {
             // 反白的那一列（或打的就是它、而它選不了的那一列）要在畫面上；視窗變高時上面空出來的列也補回來。/ The highlighted row (or the one that was typed and can't be picked) stays in sight; a taller window fills up again from above.
             let mut top = self.top.min(at);
             while at >= top.saturating_add(self.window(top, room).len().max(1)) {
@@ -708,15 +802,18 @@ impl List {
         };
         // 沒有反白的列（對得上的都選不了）：移動與勾都沒得做；Enter 只在已經勾了東西時還有用。
         // No highlighted row (nothing that matches can be picked): nothing to move to or tick; Enter still does something only when rows are ticked already.
-        // 打的名字選不了的時候，還移得到別的列上。/ With the name that was typed one that can't be picked, there are others to move to.
+        // 說的那一個選不到的時候，還移得到別的列上。/ When the one that was meant can't be picked, there are others to move to.
         let here = self.at.is_some();
         let ticked = !self.chosen().is_empty();
-        let refused = self.refused.and_then(|p| self.shown.get(p)).and_then(|i| self.rows.get(*i)).map(|r| tr!("{} can't be picked", ui::clip(&r.name, NAMED)));
+        let refused = self.refused.and_then(|refused| match refused {
+            Refused::Here(p) => self.shown.get(p).and_then(|i| self.rows.get(*i)).map(|r| tr!("{} can't be picked", ui::clip(&r.name, NAMED))),
+            Refused::Elsewhere => Some(tr!("{} isn't in this list", ui::clip(self.filter.trim(), NAMED))),
+        });
         let steady: Vec<(&str, &str)> = [(here || refused.is_some()).then_some(("↑↓", ts!("move"))), (here && self.ticks.is_some()).then_some(("Space", ts!("select"))), (here || ticked).then_some(("Enter", enter.as_str()))].into_iter().flatten().collect();
         let esc = [("Esc", self.esc)];
         let page = pages.then_some(("←→", ts!("page")));
         let tab = self.completion().map(|_| ("Tab", ts!("complete")));
-        let all = (self.ticks.is_some() && self.at.is_some()).then_some(("^A", ts!("all")));
+        let all = (self.ticks.is_some() && (here || refused.is_some())).then_some(("^A", ts!("all")));
         let range = range.unwrap_or_default();
         // 提醒要先勾：放不下它與出口兩樣時，留出口。/ The reminder to tick first: when it and the way out don't both fit, the way out stays.
         let reminder = ts!("Select with Space first");
@@ -758,14 +855,16 @@ impl List {
         said.into_iter().chain(keys).collect::<Vec<_>>().join(&" ".repeat(gap))
     }
 
-    /// 名稱與每一欄的寬度。放不下就從最後一欄開始縮、再不行整欄不要；名稱最後才切。`named` = 欄名那一行有畫。
+    /// 名稱與每一欄的寬度。放不下就從最後一欄開始縮、再不行整欄不要；名稱後面的第一格切短了也留著，名稱最後才切。`named` = 欄名那一行有畫。
     /// 有畫欄名時，一欄的寬度是欄名與值裡寬的那個（跟 `telepy ls` 的表一樣，欄名不被值切短），但欄名不能讓任何一欄
-    /// 因此不見或變窄：會的話就全部照值的寬度排，欄名自己切短（[`Self::header`]）。值是人要看的，欄名只是說明。
-    /// The widths of the name and of each column. Without room the last column shrinks, then goes; the name is cut
-    /// last. `named` = the line of column names is drawn. Then a column is as wide as the wider of its name and its
+    /// 因此不見或變窄：會的話就全部照值的寬度排，欄名自己切短（[`Self::header`]）。值是人要看的，欄名只是說明。最後一欄
+    /// 是一段長長的話、本來就要切的，讓出幾格不算（[`TAIL_READS`]）。
+    /// The widths of the name and of each column. Without room the last column shrinks, then goes; the first cell after
+    /// the name stays, cut short, and the name is cut last. `named` = the line of column names is drawn. Then a column is as wide as the wider of its name and its
     /// values (as in the tables of `telepy ls`, a name is never cut to its values), unless that would cost a column
     /// or part of one: then all of them follow their values and the names are the ones cut ([`Self::header`]). The
-    /// values are what the person came for; a name only explains them.
+    /// values are what the person came for; a name only explains them. A last column that is a long text and cut in
+    /// any case may give up a few cells ([`TAIL_READS`]).
     fn widths(&self, inner: usize, named: bool) -> (usize, Vec<usize>) {
         let plain = self.widths_for(inner, false);
         if !named {
@@ -774,8 +873,15 @@ impl List {
         let wide = self.widths_for(inner, true);
         // 一欄都不能少，也沒有哪一欄因此變窄（最後一欄拿的是剩下的，前面的被欄名撐寬它就變短）。
         // Not a column fewer, and none narrower for it (the last one takes what is left, so wider ones before it cut it short).
-        let costs_nothing = wide.1.len() == plain.1.len() && wide.1.iter().zip(&plain.1).all(|(wide, plain)| wide >= plain);
+        // 比自己最寬的值窄的，只會是排到的最後一欄。/ Only the last column that is laid out is ever narrower than its widest value.
+        let gives = |i: usize, wide: usize, plain: usize| wide >= TAIL_READS && self.natural(i) > plain;
+        let costs_nothing = wide.1.len() == plain.1.len() && wide.1.iter().zip(&plain.1).enumerate().all(|(i, (wide, plain))| wide >= plain || gives(i, *wide, *plain));
         if costs_nothing { wide } else { plain }
+    }
+
+    /// 這一欄最寬的值。/ The widest value of this column.
+    fn natural(&self, i: usize) -> usize {
+        self.rows.iter().filter_map(|r| r.cells.get(i)).map(|c| table::width(&c.text)).max().unwrap_or(0)
     }
 
     /// `titles` = 欄名算不算進寬度。/ `titles` = whether the column names count towards the widths.
@@ -787,11 +893,12 @@ impl List {
         let mut left = inner.saturating_sub(name);
         let mut out = Vec::new();
         for i in 0..count {
-            let natural = self.rows.iter().filter_map(|r| r.cells.get(i)).map(|c| table::width(&c.text)).max().unwrap_or(0);
+            let natural = self.natural(i);
             let natural = if natural > 0 { natural.max(titled(i.saturating_add(1))) } else { natural };
             let room = left.saturating_sub(GAP);
-            let last = i.saturating_add(1) == count;
-            let w = if natural <= room { natural } else if last && room >= TAIL_MIN { room } else { break };
+            // 最後一格是長長的話；第一格是名稱之後最要緊的（編號後面是誰）。/ The last cell is a long text; the first is what counts most after the name (who it is, behind a number).
+            let cut = i == 0 || i.saturating_add(1) == count;
+            let w = if natural <= room { natural } else if cut && room >= TAIL_MIN { room } else { break };
             left = left.saturating_sub(w.saturating_add(GAP));
             out.push(w);
         }
@@ -1498,6 +1605,27 @@ fn put(s: &str) -> std::io::Result<()> {
     err.flush()
 }
 
+/// 測試用：在這張選單上打這幾個字再按 Enter，拿到的是第幾列；None = 什麼都沒選。/ For tests: which row typing this in the menu and pressing Enter takes; None = nothing is picked.
+#[cfg(test)]
+pub(crate) fn taken(mut list: List, typed: &str) -> Option<usize> {
+    assert!(!typed.contains(char::is_control));
+    for c in typed.chars() {
+        list.press(Key::Char(c));
+    }
+    match list.press(Key::Enter) {
+        Step::Picked(at) => Some(at),
+        _ => None,
+    }
+}
+
+/// 測試用：打這些名稱的時候，打字的地方會出現的每一段字：每一段開頭，大小寫換過的，前後有空白的。選單說的是誰，要拿它們一個一個跟指令對。
+/// For tests: every text that typing these names brings up where one types: each beginning of them, in other cases, with blanks around. What a menu takes for each of them has to be held against the command.
+#[cfg(test)]
+pub(crate) fn every_text<S: AsRef<str>>(names: &[S]) -> std::collections::BTreeSet<String> {
+    let begun = names.iter().flat_map(|name| (1..=name.as_ref().chars().count()).map(|n| name.as_ref().chars().take(n).collect::<String>()));
+    begun.flat_map(|text| [text.to_lowercase(), text.to_uppercase(), format!(" {text} "), text]).filter(|text| !text.trim().is_empty()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1509,7 +1637,7 @@ mod tests {
 
     fn row(name: &str, health: &str, more: &str, label: &str) -> Row {
         let cell = |text: &str, style, right| Cell { text: text.into(), style, right };
-        Row { name: name.into(), cells: vec![cell(health, color::health(health), false), cell(more, color::DIM, true), cell(label, color::DIM, false)], words: vec![label.into()], enabled: health == "online" }
+        Row { name: name.into(), cells: vec![cell(health, color::health(health), false), cell(more, color::DIM, true), cell(label, color::DIM, false)], words: vec![label.into()], enabled: health == "online", ..Row::default() }
     }
 
     fn list() -> List {
@@ -1711,6 +1839,34 @@ mod tests {
         assert!(t[3] == "  › n" && t.last().unwrap().ends_with("Tab complete"), "without colour it would pass for typed text: {t:?}");
     }
 
+    /// Tab 補完的字，跟自己打完一樣算，不會因為原本反白的也對得上就留在那裡；自己移到別列、名稱正在補的那一列才留著，補幾次都是。移出去又移回來，畫面上一樣，算起來也一樣。
+    /// What Tab completed counts as if it had been typed: the row that was highlighted isn't kept just because it still matches. Only one moved to by hand, whose own name is being completed, is, however often Tab is pressed. Moved away and back it looks the same and counts the same.
+    #[test]
+    fn what_tab_completes_means_the_same_as_when_it_is_typed() {
+        use Key::*;
+        let rows = [("11", "bob22"), ("22", "carol"), ("old-nas-1", ""), ("nas-1", ""), ("web-admin", ""), ("web", ""), ("pi-a", ""), ("pi-a", ""), ("pi-b", "")].map(|(name, also)| Row { also: vec![also.to_string()], ..row(name, "online", "", "") });
+        for (typed_, keys, completed, picked) in [
+            ("2", &[Complete][..], "22", 1),
+            ("22", &[], "22", 1),
+            ("2", &[Down, Up, Complete], "22", 1),
+            ("na", &[Complete], "nas-1", 3),
+            ("nas-1", &[], "nas-1", 3),
+            ("we", &[Complete], "web", 5),
+            ("web", &[], "web", 5),
+            ("we", &[Down, Up, Complete], "web", 5),
+            ("w", &[Down, Char('e'), Complete], "web", 5),
+            ("p", &[Down, Complete], "pi-", 7),
+            ("p", &[Down, Complete, Complete], "pi-a", 7),
+            ("p", &[Complete, Complete], "pi-a", 6),
+        ] {
+            let mut l = List::new(words(), rows.to_vec());
+            typed(&mut l, typed_);
+            keys.iter().for_each(|k| assert_eq!(l.press(*k), Step::Stay));
+            assert_eq!(l.filter, completed, "{typed_} {keys:?}");
+            assert_eq!(l.press(Enter), Step::Picked(picked), "{typed_} {keys:?}");
+        }
+    }
+
     #[test]
     fn the_arrows_turn_pages() {
         let mut l = List::new(words(), (0..25).map(|i| row(&format!("box-{i:02}"), if i < 24 { "online" } else { "offline" }, "", "")).collect());
@@ -1879,7 +2035,7 @@ mod tests {
     /// The command list's kind: a match in the name comes first, one in the summary after; with nothing typed the order is as given.
     #[test]
     fn a_ranked_list_puts_matching_names_first() {
-        let named = |name: &str, summary: &str| Row { name: name.into(), cells: vec![Cell { text: summary.into(), ..Cell::default() }], words: vec![summary.into()], enabled: true };
+        let named = |name: &str, summary: &str| Row { name: name.into(), cells: vec![Cell { text: summary.into(), ..Cell::default() }], words: vec![summary.into()], enabled: true, ..Row::default() };
         let rows = || vec![named("login", "Sign in with a code"), named("ls", "List tunnels"), named("exec", "Run a command on many devices"), named("config", "Your devices in ~/.ssh/config"), named("lan scan", "Scan the device's network"), named("cp", "Copy a file")];
         let shown = |l: &List| l.shown.iter().map(|i| l.rows[*i].name.clone()).collect::<Vec<_>>();
         let mut l = List::new(words(), rows()).ranked();
@@ -1901,6 +2057,20 @@ mod tests {
         assert_eq!(shown(&l), ["login", "exec", "config", "cp"]);
     }
 
+    /// 名稱那一欄很短（編號）而視窗很窄：後面那一格（是誰）切短，不是整格不要：只剩編號就不知道選的是誰。放得下的時候一個字都不切。
+    /// Where the name's column is short (a number) and the window narrow, the cell after it (who it is) is cut and not left out: a number alone doesn't say whom one picks. With room for it nothing is cut.
+    #[test]
+    fn the_cell_after_a_short_name_is_cut_rather_than_left_out() {
+        let row = |number: &str, who: &str| Row { name: number.into(), cells: ["", "nas"].map(|text| Cell { text: if text.is_empty() { who.into() } else { text.into() }, ..Cell::default() }).to_vec(), enabled: true, ..Row::default() };
+        let mut l = List::new(words(), vec![row("12", "a-really-long-username"), row("7", "bob")]);
+        for (cols, first, second) in [(24, "12  a-really-long-us…", "7   bob"), (30, "12  a-really-long-username", "7   bob"), (60, "12  a-really-long-username  nas", "7   bob                     nas")] {
+            let t = text(&mut l, cols, 12);
+            assert_eq!((chosen(&t).trim_end(), t.iter().find(|line| line.trim_start().starts_with('7')).map(|line| line.trim())), (first, Some(second)), "{cols}: {t:?}");
+        }
+        // 太窄就真的不寫了。/ When it gets too narrow it does go.
+        assert_eq!(chosen(&text(&mut l, 12, 12)).trim_end(), "12");
+    }
+
     /// 整個名稱都打出來了，Enter 拿的就是它，就算排在前面的列裡也有這幾個字，或只有大小寫不同。
     /// With a whole name typed, that is the one Enter takes, even where a row before it has those letters too, or differs only in case.
     #[test]
@@ -1911,6 +2081,102 @@ mod tests {
             typed(&mut l, keys);
             assert_eq!(l.press(Key::Enter), Step::Picked(picked), "{keys:?}");
         }
+    }
+
+    /// 一列有好幾種叫法（編號、email、位址）時，哪一種整個打出來都是它，不是剛好含有那幾個字的另一列。一字不差的先，都沒有才看只差大小寫的；兩種都是名稱在別的叫法前面。叫得一樣的有好幾列，
+    /// 拿選得了的第一個；都選不了就不拿別的。空的叫法（沒有 email）不算，什麼都還沒打的時候也一樣。
+    /// Where a row is known by more than its name (a number, an email, an address), any of it typed in full means that row, not another that merely holds it. What is there to the letter goes first, and only then what
+    /// differs in case; of both, the name before the rest. Of several known by the same it is the first that can be picked; when none can, no other is taken for it. An empty one (no email) counts for nothing, also while nothing is typed.
+    #[test]
+    fn whatever_a_row_is_known_by_means_it_when_typed_in_full() {
+        let row = |name: &str, also: &[&str], enabled| Row { name: name.into(), also: also.iter().map(|a| a.to_string()).collect(), enabled, ..Row::default() };
+        let rows = [
+            row("120", &["#120", "bobby"], true),
+            row("15", &["#15", "bob"], false),
+            row("12", &["#12", "bob", ""], true),
+            row("3", &["#3", "12"], true),
+            row("20", &["#20", "Ann"], false),
+            row("21", &["#21", "annabel"], true),
+            row("22", &["#22", "BOBBY"], true),
+            row("31", &["#31", "zoe"], true),
+            row("Zoe", &["#32"], true),
+        ];
+        for (keys, step) in [
+            ("", Step::Picked(0)),
+            ("12", Step::Picked(2)),
+            ("#12", Step::Picked(2)),
+            ("#1", Step::Picked(0)),
+            ("bob", Step::Picked(2)),
+            ("Bob", Step::Picked(2)),
+            ("bobb", Step::Picked(0)),
+            ("BOBBY", Step::Picked(6)),
+            ("ann", Step::Stay),
+            ("Ann", Step::Stay),
+            ("anna", Step::Picked(5)),
+            ("zoe", Step::Picked(7)),
+            ("ZOE", Step::Picked(8)),
+        ] {
+            let mut l = List::new(words(), rows.to_vec());
+            typed(&mut l, keys);
+            assert_eq!(l.press(Key::Enter), step, "{keys:?}");
+        }
+    }
+
+    /// 沒寫在列上的叫法：整個打出來就是它，打一部分不會讓它出現；那個編號不在這裡，也不會拿到編號長得像的。
+    /// Another way to call a row that isn't written on it: typed in full it means the row, and a part of it doesn't bring it up. Nor does the number of something that isn't here take one whose number looks like it.
+    #[test]
+    fn what_a_row_does_not_show_counts_only_when_typed_in_full() {
+        let row = |name: &str, unseen: &[&str]| Row { name: name.into(), unseen: unseen.iter().map(|a| a.to_string()).collect(), enabled: true, ..Row::default() };
+        let rows = [row("group:devops", &["id:10", "devops"]), row("group:ops", &["id:1", "ops"]), row("group:Night Shift", &["id:7", "Night Shift"])];
+        for (typed, want) in [("id:10", Some(0)), ("id:1", Some(1)), ("ID:1", Some(1)), ("id:", None), ("id:2", None), ("ops", Some(1)), ("op", Some(0)), ("night shift", Some(2)), ("shift night", Some(2)), (" id:1 ", Some(1))] {
+            assert_eq!(taken(List::new(words(), rows.to_vec()), typed), want, "{typed:?}");
+        }
+        // 同樣幾個字，另一列看得到的先。/ Of the same text, the row that shows it goes first.
+        let shows = Row { also: vec!["devops".into()], ..row("dana", &[]) };
+        for typed in ["devops", "DevOps"] {
+            assert_eq!(taken(List::new(words(), rows.iter().cloned().chain([shows.clone()]).collect()), typed), Some(3), "{typed:?}");
+        }
+    }
+
+    /// 打的字先照指令的讀法認：指令說是哪一列就是那一列，就算別列的名稱一字不差，或它自己列上根本沒有這幾個字；那一列選不了，就不拿別的。指令讀不出來的，照列上的字找。什麼都還沒打的時候不問。
+    /// What is typed is first read as the command reads it: the row the command says it is, even where another's name is that to the letter, or where the row itself holds none of it; when that row can't be picked,
+    /// no other is taken for it. What the command can't read is looked for in the rows. While nothing is typed it isn't asked.
+    #[test]
+    fn what_is_typed_is_first_read_as_the_command_reads_it() {
+        let named = |name: &str, enabled| Row { name: name.into(), enabled, ..Row::default() };
+        let menu = || {
+            let rows = vec![named("nas", true), named("web", true), named("box", false), named("office", true), named("attic", true)];
+            let means = [("nas", Read::Row(4)), ("id:9", Read::Row(1)), ("off", Read::Row(2)), ("", Read::Row(3)), ("att", Read::Elsewhere), ("zoo", Read::Elsewhere)];
+            List::new(words(), rows).read_as(move |typed| means.iter().find(|(text, _)| *text == typed).map_or(Read::Unknown, |(_, read)| *read))
+        };
+        for (typed, want) in [("nas", Some(4)), (" nas ", Some(4)), ("NAS", Some(0)), ("na", Some(0)), ("id:9", Some(1)), ("id:", None), ("off", None), ("offi", Some(3)), ("", Some(0)), ("web", Some(1)), ("at", Some(4)), ("att", None), ("atti", Some(4)), ("zoo", None)] {
+            assert_eq!(taken(menu(), typed), want, "{typed:?}");
+        }
+        // 列上沒有這幾個字的，也看得到它。/ A row that holds none of it is shown as well.
+        let mut l = menu();
+        typed(&mut l, "id:9");
+        assert!(text(&mut l, 80, 24).iter().any(|line| line.contains("web")));
+        // 說的那一個不在清單裡：長得像的照樣看得到，一列都不反白，最後一行說它不在；自己移過去就選得了。/ What it means isn't in the list: those that look like it are still shown, none is highlighted, the last line says that it isn't there, and one the person moves to can be picked.
+        let mut l = menu();
+        typed(&mut l, "att");
+        let t = text(&mut l, 80, 24);
+        assert!(t.iter().any(|line| line.contains("attic")) && chosen(&t).is_empty() && t.last().unwrap().starts_with("  att isn't in this list") && !t.last().unwrap().contains("Enter"), "{t:?}");
+        l.press(Key::Down);
+        assert_eq!(l.press(Key::Enter), Step::Picked(4));
+        // 可以勾好幾個的：對得上的照樣可以全部勾，最後一行就要寫。/ Where several can be picked, those that match can still all be ticked, so the last line has to say it.
+        let mut l = menu().several();
+        typed(&mut l, "att");
+        assert!(text(&mut l, 100, 24).last().unwrap().ends_with("^A all"), "{:?}", text(&mut l, 100, 24).last());
+        l.press(Key::All);
+        assert_eq!(l.chosen(), [4]);
+        let mut l = menu().several();
+        typed(&mut l, "zoo");
+        assert!(!text(&mut l, 100, 24).last().unwrap().contains("^A"));
+        // 打了又刪掉，也是什麼都沒打。/ Typed and deleted again is nothing typed as well.
+        let mut l = menu();
+        typed(&mut l, "w");
+        l.press(Key::Backspace);
+        assert_eq!(l.press(Key::Enter), Step::Picked(0));
     }
 
     /// 打出來的那個名字選不了：Enter 不拿別的，一個都不反白，最後一行說它不能選，那一列（寫著為什麼）捲到看得到的地方。要別的那幾個，
@@ -1944,6 +2210,16 @@ mod tests {
         let mut l = list("car");
         l.press(Key::Complete);
         assert_eq!((l.press(Key::Enter), l.filter.as_str()), (Step::Stay, "carol"), "completed to that very name");
+        let mut l = list("car");
+        l.press(Key::Down);
+        l.press(Key::Complete);
+        assert_eq!((l.press(Key::Enter), l.filter.as_str()), (Step::Picked(1), "carol"), "one moved to by hand stays, its own name being completed");
+        // 沒有別的可以移過去，按了方向鍵也還是沒移動。/ With nowhere else to go, an arrow has moved nothing.
+        let mut l = List::new(words(), vec![named("bob", false), named("bobby", true)]);
+        typed(&mut l, "bo");
+        l.press(Key::Down);
+        l.press(Key::Complete);
+        assert_eq!((l.press(Key::Enter), l.filter.as_str()), (Step::Stay, "bob"), "the arrow had nowhere to go");
         let mut l = list("carol");
         l.press(Key::Backspace);
         assert_eq!(l.press(Key::Enter), Step::Picked(0));
@@ -2022,7 +2298,7 @@ mod tests {
     #[test]
     fn column_names_sit_above_their_columns() {
         let cell = |text: &str, right: bool| Cell { text: text.into(), style: color::DIM, right };
-        let row = |name: &str, user: &str, note: &str, id: &str| Row { name: name.into(), cells: vec![cell(user, false), cell(note, false), cell(id, true)], words: Vec::new(), enabled: true };
+        let row = |name: &str, user: &str, note: &str, id: &str| Row { name: name.into(), cells: vec![cell(user, false), cell(note, false), cell(id, true)], enabled: true, ..Row::default() };
         let list = || List::new(words(), vec![row("nas", "alice", "", "#12"), row("hd-dev", "bob", "", "#7")]).columns(&["TUNNEL", "USER", "NOTE", "ID"]);
         let t = text(&mut list(), 80, 24);
         assert_eq!(t[5..8], ["    TUNNEL  USER      ID".to_string(), format!("  {POINTER}nas     alice    #12"), "    hd-dev  bob       #7".to_string()]);
@@ -2062,7 +2338,7 @@ mod tests {
     #[test]
     fn a_column_name_never_costs_a_column() {
         let cell = |text: &str| Cell { text: text.into(), style: color::DIM, right: false };
-        let row = |name: &str, cells: [&str; 4]| Row { name: name.into(), cells: cells.into_iter().map(cell).collect(), words: Vec::new(), enabled: true };
+        let row = |name: &str, cells: [&str; 4]| Row { name: name.into(), cells: cells.into_iter().map(cell).collect(), enabled: true, ..Row::default() };
         let rows = || vec![row("nas", ["192.168.1.20", "printer", "22,80", "attic, top shelf"]), row("box", ["192.168.1.1", "router", "80", ""])];
         let named = || List::new(words(), rows()).columns(&["HOST", "ADDRESS", "WHAT", "OPEN PORTS", "NOTE"]);
         for cols in 4..100 {
@@ -2081,6 +2357,16 @@ mod tests {
         assert!(cut[5].contains("OPEN…") && cut[6].contains("attic, top shelf"), "a note that fits is not cut to make room for a name: {cut:?}");
         let narrow = text(&mut named(), 44, 24);
         assert!(narrow[5].contains("OPEN…") && narrow[6].contains("22,80"), "without, the name is cut and the values stay: {narrow:?}");
+        // 最後一欄是長長的一段話，怎樣都要切：讓幾格出來，欄名就都是完整的；它自己只剩一點點的時候不讓。
+        // The last column is a long text and cut either way: it gives up a few cells and every name is whole; not when little of it would be left.
+        let why = "the disk makes noises, so it has to be swapped and mounted again before the weekend";
+        let asked = || List::new(words(), vec![row("bob", ["nas", "pi", "2 hours", why])]).columns(&["WHO", "TUNNEL", "WANTS", "FOR", "WHY"]);
+        assert_eq!(text(&mut asked(), 80, 24)[5..7], ["    WHO  TUNNEL  WANTS  FOR      WHY".to_string(), format!("  {POINTER}bob  nas     pi     2 hours  the disk makes noises, so it has to be swap…")]);
+        // 放得下的那一段不能為了欄名切。/ One that fits isn't cut for the sake of a name.
+        let short = || List::new(words(), vec![row("bob", ["nas", "pi", "2 hours", "swap a disk before the weekend"])]).columns(&["WHO", "TUNNEL", "WANTS", "FOR", "WHY"]);
+        assert_eq!(text(&mut short(), 60, 24)[5..7], ["    WHO  TU…  W…  FOR      WHY".to_string(), format!("  {POINTER}bob  nas  pi  2 hours  swap a disk before the weekend")]);
+        let little = text(&mut asked(), 48, 24);
+        assert!(little[5].starts_with("    WHO  TU…  W…  FOR") && little[6].contains("the disk makes"), "{little:?}");
     }
 
     #[test]

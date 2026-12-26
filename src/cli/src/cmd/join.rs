@@ -750,7 +750,7 @@ pub(crate) fn rejoin_cmd(mut a: RejoinArgs, open: impl Fn() -> Result<Api>) -> R
             (Some(raw), None) => (raw.parse::<i64>().map_err(|_| no_list())?, None),
             (None, Some(d)) => {
                 let none = ts!("None of your tunnels is yours to set up again: only a tunnel's owner can rejoin it.");
-                let device = choose::tunnel_itself(d, ts!("Choose a tunnel to set up again on its device"), ts!("choose"), none, |t| (t.at("is_owner").as_bool() != Some(true)).then(|| ts!("only its owner can rejoin it").to_string()))?;
+                let device = choose::tunnel_itself(d, &d.tunnels, ts!("Choose a tunnel to set up again on its device"), ts!("choose"), none, |t| (t.at("is_owner").as_bool() != Some(true)).then(|| ts!("only its owner can rejoin it").to_string()))?;
                 let id = device.tunnel.at("id").as_i64().ok_or_else(|| anyhow!(tr!("Telepy's answer has no id for '{}'; try again.", name_of(&device.tunnel))))?;
                 (id, Some(device))
             }

@@ -62,6 +62,19 @@ pub fn split_lan(raw: &str) -> (String, Option<LanSide>) {
     (device.to_string(), Some(side))
 }
 
+/// 名稱是 `typed` 的那一個：一字不差的先，沒有才看只差大小寫的。/ The one whose name is `typed`: to the letter first, and only then one that differs in case.
+pub(crate) fn called<'a, T>(all: &'a [T], name: impl Fn(&T) -> &str, typed: &str) -> Option<&'a T> {
+    all_called(all, name, typed).first().copied()
+}
+
+/// 名稱是 `typed` 的每一個：一字不差的在前，只差大小寫的在後。/ Everyone whose name is `typed`: to the letter first, then those that differ in case.
+pub(crate) fn all_called<'a, T>(all: &'a [T], name: impl Fn(&T) -> &str, typed: &str) -> Vec<&'a T> {
+    let wanted = typed.to_lowercase();
+    let mut those: Vec<&T> = all.iter().filter(|one| name(one).to_lowercase() == wanted).collect();
+    those.sort_by_key(|one| name(one) != typed);
+    those
+}
+
 /// 名稱列幾個就停：再多就請人看 `telepy ls`。/ How many names are listed before pointing at `telepy ls`.
 const LISTED: usize = 8;
 

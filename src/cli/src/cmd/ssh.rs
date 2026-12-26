@@ -333,10 +333,39 @@ fn destination_text(address: &str, port: u16) -> String {
     if address.contains(':') { format!("[{address}]:{port}") } else { format!("{address}:{port}") }
 }
 
-/// `forward` 選單的列：Telepy 知道的每一個開著的 port（裝置自己的在最前面），網頁的寫出標題。回傳每一列要轉到哪裡
-/// （位址與 port：位址一定讀得回來，標籤不一定）。
-/// The rows of the menu of `forward`: every open port Telepy knows, the device's own first, a web page with its title.
-/// Also returns where each row forwards to (address and port: an address always reads back, a label may not).
+/// 只寫了主機、沒寫 port 的時候轉到哪裡：它的第一個網頁。/ Where it goes when a host is written without a port: its first web page.
+fn usual_port(h: &Value) -> Option<u16> {
+    h["web"].as_array().and_then(|w| w.first()).and_then(|w| w["port"].as_u64()).and_then(|p| u16::try_from(p).ok())
+}
+
+/// `forward` 的選單：Telepy 知道的每一個開著的 port。回傳每一列要轉到哪裡（位址與 port：位址一定讀得回來，標籤不一定）。
+/// The menu of `forward`: every open port Telepy knows. Also returns where each row forwards to (address and port: an address always reads back, a label may not).
+fn destination_menu(hosts: &[Value], title: String) -> (Vec<(String, u16)>, pick::List) {
+    let (to, rows) = destination_rows(hosts);
+    let words = pick::Words { title, hint: ts!("type a name, an address or a port"), enter: ts!("forward"), noun: noun::PORT, none_enabled: "" };
+    let (hosts, there) = (hosts.to_vec(), to.clone());
+    let list = pick::List::new(words, rows).columns(&[ts!("HOST:PORT"), ts!("ADDRESS"), ts!("WHAT")]).read_as(move |typed| destination_named(&hosts, &there, typed));
+    (to, list)
+}
+
+/// 打在 `forward` 選單上的字說的是哪一列（`to` 的第幾個），跟寫在指令上一樣讀：`<主機>[:port]`；寫了的 port 沒列出來就是不在這裡，不換成它別的 port。沒寫 port 就是指令會去的那一個，指令也不知道的，是它的第一列。
+/// 好幾台掃描到同一個名稱的，是第一台有那個 port 的。指令讀不出是哪一台的（名稱裡有冒號），整段當成列上寫的名稱。
+/// Which row (its place in `to`) a text typed in the menu of `forward` means, read as in the command: `<host>[:port]`; a port that is written and isn't listed isn't here, and no other port of that host is taken instead. Without a port it is the one a command goes to, or, where a command knows none either, the host's first row.
+/// Of several hosts a scan found by one name it is the first that has that port. Where a command can't tell the host (a colon in its name), the whole text is the name a row shows.
+fn destination_named(hosts: &[Value], to: &[(String, u16)], typed: &str) -> pick::Read {
+    let row = |h: &Value, port: Option<u16>| {
+        let of_it = |(address, _): &(String, u16)| address == s(h, "address");
+        let at = |port: u16| to.iter().position(|one| of_it(one) && one.1 == port);
+        port.map_or_else(|| usual_port(h).and_then(at).or_else(|| to.iter().position(of_it)), at)
+    };
+    let read = |host: &str, port: Option<u16>| {
+        let those = hosts_in_menu(hosts, host);
+        (!those.is_empty()).then(|| pick::Read::at(those.iter().find_map(|h| row(h, port))))
+    };
+    forward::parse_to(typed).ok().and_then(|(host, port)| read(&host, port)).or_else(|| read(typed, None)).unwrap_or(pick::Read::Unknown)
+}
+
+/// 選單的列：裝置自己的在最前面，網頁的寫出標題。/ The rows of that menu: the device's own first, a web page with its title.
 fn destination_rows(hosts: &[Value]) -> (Vec<(String, u16)>, Vec<pick::Row>) {
     let rank = |h: &Value| if h["own"] == true { 0 } else if h["gateway"] == true { 1 } else if h["missing"] == true { 3 } else { 2 };
     let mut order: Vec<&Value> = hosts.iter().collect();
@@ -344,16 +373,17 @@ fn destination_rows(hosts: &[Value]) -> (Vec<(String, u16)>, Vec<pick::Row>) {
     let cell = |text: String| pick::Cell { text, style: color::DIM, right: false };
     let mut out = (Vec::new(), Vec::new());
     for h in order {
-        let (address, label, hostname) = (s(h, "address"), s(h, "label"), s(h, "hostname"));
-        let name = [label, hostname, address].into_iter().find(|x| !x.is_empty()).unwrap_or_default();
+        let (address, name) = (s(h, "address"), name_in_menu(h));
         // 沒有位址的主機轉不過去，不列。/ A host without an address can't be forwarded to and isn't listed.
-        let ports = h["open_ports"].as_array().into_iter().flatten().filter_map(|p| p.as_u64().and_then(|p| u16::try_from(p).ok())).filter(|p| *p > 0 && !address.is_empty());
+        let ports: Vec<u16> = h["open_ports"].as_array().into_iter().flatten().filter_map(|p| p.as_u64().and_then(|p| u16::try_from(p).ok())).filter(|p| *p > 0 && !address.is_empty()).collect();
         for port in ports {
             let web = h["web"].as_array().into_iter().flatten().find(|w| w["port"].as_u64() == Some(u64::from(port)));
             let what = web.and_then(|w| ["title", "server"].into_iter().map(|k| s(w, k)).find(|x| !x.is_empty())).unwrap_or(if h["own"] == true { ts!("this device") } else { "" });
             let cells = vec![cell(if name == address { String::new() } else { address.to_string() }), cell(what.to_string())];
             out.0.push((address.to_string(), port));
-            out.1.push(pick::Row { name: format!("{name}:{port}"), cells, words: vec![address.to_string(), what.to_string()], enabled: true });
+            // 沒有名稱的寫它的位址，照指令的寫法；整個打出來的 port，是真的開著它的那幾列。/ One without a name goes by its address, as a command writes it; a port typed in full is one of the rows that have exactly that.
+            let shown = if name == address { destination_text(address, port) } else { format!("{name}:{port}") };
+            out.1.push(pick::Row { name: shown, cells, also: vec![destination_text(address, port), port.to_string()], words: vec![what.to_string()], enabled: true, ..pick::Row::default() });
         }
     }
     out
@@ -362,12 +392,11 @@ fn destination_rows(hosts: &[Value]) -> (Vec<(String, u16)>, Vec<pick::Row>) {
 /// 沒說要連到哪裡：從 Telepy 知道的 port 裡選；回傳位址與 port。/ Nothing named to reach: one of the ports Telepy knows is picked; returns the address and the port.
 fn pick_destination(api: &Api, tunnel: &Value) -> Result<(String, u16)> {
     let hosts = ui::wait(ts!("Reading its LAN hosts"), || api.get(&format!("/api/reverse/server/{}/lan/hosts", tunnel.at("id"))))?.at("hosts").as_array().cloned().unwrap_or_default();
-    let (to, rows) = destination_rows(&hosts);
-    if rows.is_empty() {
+    let (to, list) = destination_menu(&hosts, tr!("Choose what to reach behind {}", name_of(tunnel)));
+    if to.is_empty() {
         bail!(tr!("Telepy knows no open port behind {name} yet.\n  Name what to reach (telepy forward {name} localhost:8080), or scan first: telepy lan scan {name}", name = name_of(tunnel)));
     }
-    let words = pick::Words { title: tr!("Choose what to reach behind {}", name_of(tunnel)), hint: ts!("type a name, an address or a port"), enter: ts!("forward"), noun: noun::PORT, none_enabled: "" };
-    let at = pick::pick_from(pick::List::new(words, rows).columns(&[ts!("HOST:PORT"), ts!("ADDRESS"), ts!("WHAT")]))?;
+    let at = pick::pick_from(list)?;
     to.get(at).cloned().ok_or_else(|| pick::Cancelled.into())
 }
 
@@ -399,10 +428,7 @@ pub(crate) fn forward_cmd(api: &Api, a: &ForwardArgs) -> Result<i32> {
             } else {
                 let hosts = api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id"))).ok().and_then(|v| v.at("hosts").as_array().cloned()).unwrap_or_default();
                 match find_host(&hosts, &raw_host) {
-                    Some(h) => {
-                        let web = h["web"].as_array().and_then(|w| w.first()).and_then(|w| w["port"].as_u64()).and_then(|p| u16::try_from(p).ok());
-                        (s(h, "address").to_string(), web)
-                    }
+                    Some(h) => (s(h, "address").to_string(), usual_port(h)),
                     None => (raw_host.clone(), None),
                 }
             };
@@ -612,7 +638,7 @@ mod tests {
     fn the_forward_menu_lists_every_known_port_and_forwards_to_its_address() {
         let hosts = [
             json!({ "id": 3, "address": "192.168.1.20", "label": "nas", "open_ports": [22, 5000], "web": [{ "port": 5000, "title": "Synology DSM" }] }),
-            json!({ "id": 2, "address": "192.168.1.5", "label": "", "hostname": "", "open_ports": [8080], "own": true, "web": [{ "port": 8080, "title": "", "server": "nginx" }] }),
+            json!({ "id": 2, "address": "192.168.1.5", "label": "", "hostname": "", "open_ports": [8080, 9090], "own": true, "web": [{ "port": 8080, "title": "", "server": "nginx" }, { "port": 9090, "title": "Grafana" }] }),
             json!({ "id": 4, "address": "192.168.1.30", "label": "quiet", "open_ports": [] }),
             json!({ "id": 5, "address": "", "label": "nowhere", "open_ports": [80] }),
             json!({ "id": 6, "address": "fd00::9", "label": "six", "open_ports": [443, 70000, 0] }),
@@ -621,13 +647,155 @@ mod tests {
         let to: Vec<String> = to.iter().map(|(address, port)| destination_text(address, *port)).collect();
         // 裝置自己的在最前面；沒有開著的 port、沒有位址的主機不列；不是 port 的數字不列；IPv6 加中括號。
         // The device's own first; a host with no open port or no address isn't listed, nor a number that is no port; IPv6 goes in brackets.
-        assert_eq!(to, ["192.168.1.5:8080", "192.168.1.20:22", "192.168.1.20:5000", "[fd00::9]:443"]);
+        assert_eq!(to, ["192.168.1.5:8080", "192.168.1.5:9090", "192.168.1.20:22", "192.168.1.20:5000", "[fd00::9]:443"]);
         let seen: Vec<(&str, &str, &str)> = rows.iter().map(|r| (r.name.as_str(), r.cells[0].text.as_str(), r.cells[1].text.as_str())).collect();
-        assert_eq!(seen[..3], [("192.168.1.5:8080", "", "nginx"), ("nas:22", "192.168.1.20", ""), ("nas:5000", "192.168.1.20", "Synology DSM")]);
+        assert_eq!(seen[..4], [("192.168.1.5:8080", "", "nginx"), ("192.168.1.5:9090", "", "Grafana"), ("nas:22", "192.168.1.20", ""), ("nas:5000", "192.168.1.20", "Synology DSM")]);
+        assert_eq!(rows.iter().map(|r| r.also[0].clone()).collect::<Vec<_>>(), to, "the address finds it too where the row is called by its label");
+        assert_eq!(rows[3].words, ["Synology DSM"]);
         // 印出來的寫法 `forward` 自己讀得回同一個位址與 port。/ What is printed reads back in `forward` itself as the same address and port.
         for ((address, port), text) in destination_rows(&hosts).0.iter().zip(&to) {
             assert_eq!(forward::parse_to(text), Ok((address.clone(), Some(*port))), "{text}");
         }
         assert!(destination_rows(&[]).1.is_empty());
+    }
+
+    /// 一列寫的就是打得出來的：整個打出來就是那一列。沒有名稱的 IPv6 主機照指令的寫法加中括號，不然 `fd00::1:22` 會讀成另一台的位址；名稱裡有冒號的、大小寫不同的，也是它平常那個 port。
+    /// 整個打出來的 port，是真的開著它的那一列。/ What a row says can be typed: in full it is that row. An IPv6 host without a name has its brackets, as in a command, since `fd00::1:22` would read as another host's address; a name with a colon in it, or in another case, goes to its usual port as well.
+    /// A port typed in full is a row that has exactly that one.
+    #[test]
+    fn a_row_of_the_forward_menu_can_be_typed_as_it_is_shown() {
+        let hosts = [
+            json!({ "id": 1, "address": "fd00::1", "label": "", "open_ports": [22, 8443], "web": [] }),
+            json!({ "id": 2, "address": "fd00::1:22", "label": "", "open_ports": [443], "web": [{ "port": 443 }] }),
+            json!({ "id": 3, "address": "192.168.1.3", "label": "Café", "open_ports": [22, 443], "web": [{ "port": 443 }] }),
+            json!({ "id": 4, "address": "192.168.1.4", "label": "Office: NAS", "open_ports": [22, 5000], "web": [{ "port": 5000 }] }),
+            json!({ "id": 5, "address": "192.168.1.5", "label": "", "hostname": "tv", "open_ports": [80, 8080], "web": [] }),
+        ];
+        let took = |typed: &str| {
+            let (to, list) = destination_menu(&hosts, String::new());
+            pick::taken(list, typed).map_or("-".to_string(), |at| destination_text(&to[at].0, to[at].1))
+        };
+        let (to, rows) = destination_rows(&hosts);
+        for ((address, port), row) in to.iter().zip(&rows) {
+            assert_eq!(took(&row.name), destination_text(address, *port), "{}", row.name);
+        }
+        assert_eq!([&rows[0].name, &rows[2].name, &rows[3].name], ["[fd00::1]:22", "[fd00::1:22]:443", "Café:22"]);
+        for (typed, want) in [("CAFÉ", "192.168.1.3:443"), ("office: nas", "192.168.1.4:5000"), ("80", "192.168.1.5:80"), ("443", "[fd00::1:22]:443"), ("8443", "[fd00::1]:8443"), ("fd00::1:22", "[fd00::1:22]:443")] {
+            assert_eq!(took(typed), want, "{typed}");
+        }
+    }
+
+    /// 打得出來的每一段字都打一次：`<主機>[:port]` 裡的主機是指令認得的（編號不算），選單上就去同一台、寫了的那個 port，沒有那一列就什麼都不拿。
+    /// 指令不認得、但選單上叫那個名稱的（掃描到的），就是其中有那個 port 的第一台，一字不差的先。
+    /// Every text that can be typed is typed once: when the host in `<host>[:port]` is one the command knows (not by its id), the menu goes to that host and the port that was written, and takes nothing when there is no such row.
+    /// When the command doesn't know it, but the menu calls some hosts that (a name a scan found), it is the first of those that has the port, one called that to the letter before the rest.
+    #[test]
+    fn no_destination_is_taken_for_another() {
+        let hosts = [
+            json!({ "id": 80, "address": "192.168.1.2", "label": "nas", "hostname": "tower", "open_ports": [22, 8022], "web": [] }),
+            json!({ "id": 2, "address": "192.168.1.20", "label": "nas-old", "open_ports": [22, 80], "web": [{ "port": 80 }] }),
+            json!({ "id": 3, "address": "192.168.1.3", "label": "TV", "open_ports": [443], "web": [{ "port": 443 }] }),
+            json!({ "id": 4, "address": "192.168.1.4", "label": "", "hostname": "tv", "open_ports": [22] }),
+            json!({ "id": 5, "address": "192.168.1.5", "label": "quiet", "open_ports": [] }),
+            json!({ "id": 6, "address": "192.168.1.6", "label": "quiet-2", "open_ports": [22] }),
+            json!({ "id": 7, "address": "fd00::1", "label": "six", "open_ports": [22, 443], "web": [{ "port": 443 }] }),
+            json!({ "id": 22, "address": "192.168.1.8", "label": "443", "open_ports": [53] }),
+            json!({ "id": 9, "address": "192.168.1.9", "label": "", "hostname": "Pi", "open_ports": [] }),
+            json!({ "id": 10, "address": "192.168.1.10", "label": "", "hostname": "pi-4", "open_ports": [22, 80], "web": [{ "port": 80 }] }),
+            json!({ "id": 11, "address": "192.168.1.11", "label": "", "hostname": "Pi", "open_ports": [22, 80], "web": [{ "port": 80 }] }),
+            json!({ "id": 12, "address": "192.168.1.12", "label": "", "hostname": "pi", "open_ports": [22, 443], "web": [{ "port": 443 }] }),
+        ];
+        let text = |h: &Value, key: &str| h[key].as_str().unwrap_or_default().to_string();
+        let each = |h: &Value| {
+            let hosts = [text(h, "address"), format!("[{}]", text(h, "address")), text(h, "label"), text(h, "hostname")].into_iter().filter(|n| !n.is_empty() && n != "[]");
+            hosts.flat_map(|host| ["", ":22", ":80", ":8022", ":443", ":9"].map(|port| format!("{host}{port}"))).collect::<Vec<_>>()
+        };
+        let names: Vec<String> = hosts.iter().flat_map(each).collect();
+        for typed in pick::every_text(&names) {
+            let Ok((name, port)) = forward::parse_to(&typed) else { continue };
+            let goes = |h: &Value| {
+                let open: Vec<u64> = h["open_ports"].as_array().unwrap().iter().filter_map(Value::as_u64).collect();
+                let at = match port {
+                    Some(port) => Some(u64::from(port)).filter(|port| open.contains(port)),
+                    None => h["web"][0]["port"].as_u64().or(open.first().copied()),
+                };
+                at.map(|port| destination_text(&text(h, "address"), u16::try_from(port).unwrap()))
+            };
+            let known: Vec<&Value> = find_host(&hosts, &name).filter(|h| h["id"].to_string() != name || text(h, "label") == name).into_iter().collect();
+            let shown = |same: &dyn Fn(&str) -> bool| hosts.iter().filter(|h| same(name_in_menu(h))).collect::<Vec<_>>();
+            let called = [shown(&|n| n == name), shown(&|n| n != name && n.to_lowercase() == name.to_lowercase())].concat();
+            let those = if known.is_empty() { called } else { known };
+            if those.is_empty() {
+                continue;
+            }
+            let want = those.into_iter().find_map(goes).unwrap_or("-".to_string());
+            let (to, list) = destination_menu(&hosts, String::new());
+            let took = pick::taken(list, &typed).map_or("-".to_string(), |at| destination_text(&to[at].0, to[at].1));
+            assert_eq!(took, want, "{typed:?}");
+        }
+    }
+
+    /// 打的字照指令的讀法：位址或標籤，加不加 port 都行，不會是長得像的另一台。沒寫 port 就是指令會去的那一個；沒有網頁的，是它的第一個 port。
+    /// 列上寫著的掃描到的名稱也叫得到它，但標籤先；好幾台掃描到同一個名稱的，是有那個 port 的那一台。數字說的是 port，不是主機的編號。
+    /// What is typed is read as the command reads it: an address or a label, with a port or without, and never another host that looks like it. Without a port it is the one a command goes to, or, where there is no web page, the host's first port.
+    /// The name a scan found means its host too where the row shows it, but a label goes first, and of several hosts found by one name it is the one that has the port; a number means a port, not a host's id.
+    #[test]
+    fn what_is_typed_in_the_forward_menu_is_that_host() {
+        let hosts = [
+            json!({ "id": 1, "address": "192.168.1.20", "label": "nas-old", "open_ports": [22, 5000], "web": [{ "port": 5000 }] }),
+            json!({ "id": 2, "address": "192.168.1.2", "label": "nas", "open_ports": [22, 8022], "web": [] }),
+            json!({ "id": 3, "address": "192.168.1.30", "label": "", "open_ports": [443], "web": [{ "port": 443 }] }),
+            json!({ "id": 4, "address": "192.168.1.3", "label": "", "open_ports": [22, 23], "web": [] }),
+            json!({ "id": 5, "address": "192.168.1.41", "label": "", "hostname": "pi-old", "open_ports": [22] }),
+            json!({ "id": 6, "address": "192.168.1.42", "label": "", "hostname": "pi", "open_ports": [22, 8080], "web": [{ "port": 8080 }] }),
+            json!({ "id": 7, "address": "192.168.1.50", "label": "", "hostname": "tv", "open_ports": [22] }),
+            json!({ "id": 8, "address": "192.168.1.51", "label": "TV", "hostname": "lounge", "open_ports": [22, 443], "web": [{ "port": 443 }] }),
+            json!({ "id": 9, "address": "fd00::1", "label": "", "open_ports": [22, 443], "web": [{ "port": 443 }] }),
+            json!({ "id": 443, "address": "192.168.1.60", "label": "cam", "open_ports": [554] }),
+            json!({ "id": 11, "address": "192.168.1.61", "label": "", "hostname": "Hub", "open_ports": [81] }),
+            json!({ "id": 12, "address": "192.168.1.62", "label": "", "hostname": "hub", "open_ports": [82] }),
+            json!({ "id": 13, "address": "192.168.1.70", "label": "", "hostname": "raspberrypi", "open_ports": [] }),
+            json!({ "id": 14, "address": "192.168.1.71", "label": "", "hostname": "raspberrypi", "open_ports": [22], "web": [] }),
+            json!({ "id": 15, "address": "192.168.1.72", "label": "", "hostname": "raspberrypi", "open_ports": [22, 8080], "web": [{ "port": 8080 }] }),
+            json!({ "id": 10, "address": "", "label": "nowhere", "open_ports": [80] }),
+        ];
+        for (typed, want) in [
+            ("192.168.1.20", "192.168.1.20:5000"),
+            ("nas-old", "192.168.1.20:5000"),
+            ("192.168.1.20:22", "192.168.1.20:22"),
+            ("192.168.1.2", "192.168.1.2:22"),
+            ("nas", "192.168.1.2:22"),
+            ("nas:8022", "192.168.1.2:8022"),
+            ("192.168.1.3", "192.168.1.3:22"),
+            ("pi", "192.168.1.42:8080"),
+            ("PI:22", "192.168.1.42:22"),
+            ("pi-old", "192.168.1.41:22"),
+            ("tv", "192.168.1.51:443"),
+            ("tv:22", "192.168.1.51:22"),
+            ("192.168.1.50", "192.168.1.50:22"),
+            ("fd00::1", "[fd00::1]:443"),
+            ("[fd00::1]", "[fd00::1]:443"),
+            ("[fd00::1]:22", "[fd00::1]:22"),
+            ("443", "192.168.1.30:443"),
+            ("cam", "192.168.1.60:554"),
+            ("Hub", "192.168.1.61:81"),
+            ("hub", "192.168.1.62:82"),
+            ("HUB", "192.168.1.61:81"),
+            ("hub:81", "192.168.1.61:81"),
+            ("raspberrypi", "192.168.1.71:22"),
+            ("raspberrypi:22", "192.168.1.71:22"),
+            ("raspberrypi:8080", "192.168.1.72:8080"),
+            ("raspberrypi:9", "-"),
+            ("lounge", "-"),
+            ("nowhere", "-"),
+            // 認得的主機，寫了的 port 不在清單上：不拿它別的 port，也不拿名稱更像的另一台。/ A host that is known, with a port that isn't listed: not another port of it, nor another host whose name is closer.
+            ("nas:80", "-"),
+            ("tv:80", "-"),
+            ("tv:4", "-"),
+        ] {
+            let (to, list) = destination_menu(&hosts, String::new());
+            let took = pick::taken(list, typed).map_or("-".to_string(), |at| destination_text(&to[at].0, to[at].1));
+            assert_eq!(took, want, "{typed}");
+        }
     }
 }

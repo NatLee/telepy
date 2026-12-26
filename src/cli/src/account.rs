@@ -436,11 +436,6 @@ fn passkey_line(p: &Value, when: impl Fn(&str) -> String) -> String {
     }
 }
 
-/// 多久以前（`3 hours ago`）；讀不懂就原樣。/ How long ago (`3 hours ago`); text that can't be read stays as it is.
-fn ago(at: &str, now: i64) -> String {
-    crate::table::parse_iso(at).map(|t| ui::relative(t.saturating_sub(now))).unwrap_or_else(|| at.to_string())
-}
-
 /// 復原碼剩幾個時要提醒。/ When to warn about the recovery codes left.
 const CODES_LOW: u64 = 3;
 
@@ -464,7 +459,7 @@ pub fn status_groups(v: &Value, now: i64) -> Vec<ui::Group> {
         g.marked(Mark::Off, ts!("passkeys"), ts!("none")).code("telepy mfa passkey add");
     } else {
         for p in &passkeys {
-            g.marked(Mark::Ok, ts!("passkeys"), passkey_line(p, |at| ago(at, now)));
+            g.marked(Mark::Ok, ts!("passkeys"), passkey_line(p, |at| ui::since(at, now)));
         }
     }
     let left = v.get("recovery_codes_remaining").and_then(Value::as_u64).unwrap_or(0);

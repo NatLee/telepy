@@ -1298,7 +1298,7 @@ fn remove_rows(header: &Header, body: &str) -> Vec<pick::Row> {
     let row = |e: &Entry| {
         let hosts = managed::without_tunnel(body, e.id, &header.alias).1;
         let text = if hosts.len() == 1 && hosts.first() == Some(&e.name) { String::new() } else { hosts.join(", ") };
-        pick::Row { name: e.name.clone(), cells: vec![pick::Cell { text, style: color::DIM, right: false }], words: hosts, enabled: true }
+        pick::Row { name: e.name.clone(), cells: vec![pick::Cell { text, style: color::DIM, right: false }], also: hosts, enabled: true, ..pick::Row::default() }
     };
     header.tunnels.iter().map(row).collect()
 }
@@ -1410,7 +1410,7 @@ mod tests {
         // 跟通道同名的那一個主機不重複寫；檔裡沒有區塊的也列出來（拿得掉它在檔頭的那一行）。
         // A host named like its tunnel isn't repeated; one without a block is listed too (its header line can still go).
         assert_eq!(seen, [("box", "", true), ("nas", "nas, nas-root", true), ("gone", "", true)]);
-        assert_eq!(rows[1].words, ["nas", "nas-root"], "typing a host name finds its tunnel");
+        assert_eq!(rows[1].also, ["nas", "nas-root"], "a host name typed in full is its tunnel");
     }
 
     #[test]

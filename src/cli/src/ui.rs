@@ -872,6 +872,11 @@ pub fn relative(delta: i64) -> String {
     }
 }
 
+/// 伺服器給的時間離現在多久（`3 hours ago`）；讀不懂就原樣。/ How far a server time (RFC 3339) is from now (`3 hours ago`); text that can't be read stays as it is.
+pub fn since(iso: &str, now: i64) -> String {
+    table::parse_iso(iso).map_or_else(|| iso.to_string(), |at| relative(at.saturating_sub(now)))
+}
+
 /// 伺服器給的時間（RFC 3339）寫成給人看的樣子：這台電腦時區的 `2026-12-03 07:59`，後面括號是相對時間。讀不懂就原樣。
 /// A server time (RFC 3339) for people: `2026-12-03 07:59` in this computer's time zone, then how far that is in
 /// brackets. Text that can't be read comes back as it is.

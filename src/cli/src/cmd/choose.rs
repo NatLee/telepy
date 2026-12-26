@@ -66,7 +66,7 @@ fn rows(d: &Dashboard, what: For, now: i64) -> (Vec<usize>, Vec<Row>) {
                 Cell { text: more, style: color::DIM, right: true },
                 Cell { text: labels.join(" "), style: color::DIM, right: false },
             ];
-            (i, Row { name: name_of(t).to_string(), cells, words: labels, enabled: what == For::Look || online(t) })
+            (i, Row { name: name_of(t).to_string(), cells, words: labels, enabled: what == For::Look || online(t), ..Row::default() })
         })
         .unzip()
 }
@@ -281,27 +281,36 @@ pub(super) fn its_account(api: &Api, device: Device) -> Result<Device> {
 /// rows are dimmed with the reason and can't be picked. When none will do, that is the sentence `none` (an error) and no
 /// menu. The command is not printed: the caller does that (something else may be picked next). `back` = Esc leads back
 /// to the menu before ([`pick::Back`]) and is no cancel.
-pub(crate) fn tunnel_itself(d: &Dashboard, title: &str, enter: &'static str, none: &str, refuse: impl Fn(&Value) -> Option<String>) -> Result<Device> {
+/// `known` = 看得到的每一條，`d` 只列其中幾條的時候也是：打的是沒列出來的那一條的名稱，才不會拿到名稱更長的另一條。
+/// `known` = every tunnel in sight, also where `d` lists only some of them: with the name of one that isn't listed typed, none whose name is merely longer is taken.
+pub(crate) fn tunnel_itself(d: &Dashboard, known: &[Value], title: &str, enter: &'static str, none: &str, refuse: impl Fn(&Value) -> Option<String>) -> Result<Device> {
     if d.tunnels.is_empty() {
         bail!(ts!("There are no tunnels you can use.\n  `telepy join` adds this computer as a device; `telepy join --print` prints the command that adds another one."));
     }
-    let rows: Vec<Row> = d
-        .tunnels
+    let words = Words { title: title.to_string(), hint: ts!("type a name or a label"), enter, noun: noun::TUNNEL, none_enabled: ts!("None of the tunnels that match can be picked") };
+    let menu = tunnel_menu(&d.tunnels, known, words, refuse);
+    if !menu.can_pick() {
+        bail!("{none}");
+    }
+    let at = pick::pick_from(menu)?;
+    Ok(Device::of(d.tunnels.get(at).ok_or(pick::Cancelled)?))
+}
+
+/// 上面那張選單，列出 `listed`。打的字先看是不是哪一條的名稱（一個站上不會有兩條只差大小寫的），`known` 裡沒列出來的也認得。這裡沒有寫編號，數字是名稱的一部分，不照指令那樣也當編號讀。
+/// The menu of the above, of the tunnels `listed`. What is typed is first a tunnel's name (no two on a site differ in case only), and those of `known` that aren't listed are known as well. No ids are shown here: a number is part of a name and isn't read as an id too, as a command does.
+fn tunnel_menu(listed: &[Value], known: &[Value], words: Words, refuse: impl Fn(&Value) -> Option<String>) -> pick::List {
+    let rows: Vec<Row> = listed
         .iter()
         .map(|t| {
             let health = s(t, "health");
             let dot = if online(t) { "●" } else { "○" };
             let why = refuse(t);
             let cells = vec![Cell { text: format!("{dot} {}", lang::value::health(health)), style: color::health(health), right: false }, Cell { text: why.clone().unwrap_or_else(|| label_list(t).join(" ")), style: color::DIM, right: false }];
-            Row { name: name_of(t).to_string(), cells, words: label_list(t), enabled: why.is_none() }
+            Row { name: name_of(t).to_string(), cells, words: label_list(t), enabled: why.is_none(), ..Row::default() }
         })
         .collect();
-    if !rows.iter().any(|r| r.enabled) {
-        bail!("{none}");
-    }
-    let words = Words { title: title.to_string(), hint: ts!("type a name or a label"), enter, noun: noun::TUNNEL, none_enabled: ts!("None of the tunnels that match can be picked") };
-    let at = pick::pick_from(pick::List::new(words, rows))?;
-    Ok(Device::of(d.tunnels.get(at).ok_or(pick::Cancelled)?))
+    let names: Vec<(String, Option<usize>)> = known.iter().map(|t| (name_of(t).to_string(), listed.iter().position(|one| one.at("id") == t.at("id")))).collect();
+    pick::List::new(words, rows).read_as(move |typed| target::called(&names, |(name, _)| name, typed).map_or(pick::Read::Unknown, |(_, place)| pick::Read::at(*place)))
 }
 
 /// `telepy rejoin` 沒說怎麼做：三種做法選一種。`--print` 排第一（沒有後果，Enter 直接選到的就是它）；`refused` =
@@ -321,7 +330,7 @@ pub(crate) fn way_to_rejoin(tunnel: &str, refused: [Option<String>; 3], back: bo
     let rows: Vec<Row> = ways
         .iter()
         .zip(refused)
-        .map(|((flag, does), why)| Row { name: flag.to_string(), cells: vec![Cell { text: why.clone().unwrap_or_else(|| does.to_string()), style: color::DIM, right: false }], words: vec![does.to_string()], enabled: why.is_none() })
+        .map(|((flag, does), why)| Row { name: flag.to_string(), cells: vec![Cell { text: why.clone().unwrap_or_else(|| does.to_string()), style: color::DIM, right: false }], words: vec![does.to_string()], enabled: why.is_none(), ..Row::default() })
         .collect();
     let words = Words { title: tr!("How to set {tunnel} up again"), hint: ts!("type to filter"), enter: ts!("choose"), noun: noun::WAY, none_enabled: "" };
     let list = pick::List::new(words, rows);
@@ -360,7 +369,7 @@ fn install_rows(d: &Dashboard, have: &[i64], partly: &[i64]) -> (Vec<usize>, Vec
                 Cell { text: format!("{} {}", if online(t) { "●" } else { "○" }, lang::value::health(health)), style: color::health(health), right: false }
             };
             let cells = vec![state, Cell { text: labels.join(" "), style: color::DIM, right: false }];
-            (i, Row { name: name_of(t).to_string(), cells, words: labels, enabled: !there(t) })
+            (i, Row { name: name_of(t).to_string(), cells, words: labels, enabled: !there(t), ..Row::default() })
         })
         .unzip()
 }
@@ -674,6 +683,31 @@ mod tests {
         assert_eq!(target_text(&clash, &clash[1], Some("pi"), Some("02")).unwrap(), "02@pi", "what was typed did name it");
         assert_eq!(target_text(&clash, &clash[1], Some("pi"), Some("02@pi")).unwrap(), "02@pi", "what was typed, account and all, did name it");
         assert_eq!(target_text(&clash, &clash[2], None, None).unwrap(), "2", "the tunnel that is named 2");
+    }
+
+    /// `share` 的選單只列歸我管的：別條通道的名稱整個打出來，不拿名稱更長的那一條，大小寫不同也一樣。選單上沒有寫編號，數字就是名稱的一部分。
+    /// The menu of `share` lists only the tunnels that are mine to manage: with another one's whole name typed, whatever its case, it takes none whose name is merely longer. It shows no ids, so a number is part of a name.
+    #[test]
+    fn no_tunnel_is_taken_for_another() {
+        let all = [tunnel(1, "attic", "online"), tunnel(2, "attic-2", "online"), tunnel(3, "Nas", "offline"), tunnel(4, "nas-old", "offline"), tunnel(6, "web2", "online"), tunnel(8, "web", "online"), tunnel(10, "12", "online"), tunnel(12, "lab", "online"), tunnel(14, "lab-2", "online"), tunnel(9, "4", "online"), tunnel(16, "box42", "online")];
+        let mine = |t: &Value| t["id"].as_i64().unwrap() % 2 == 0;
+        let refuse = |t: &Value| (name_of(t) == "lab").then(|| "not this one".to_string());
+        let listed: Vec<Value> = all.iter().filter(|t| mine(t)).cloned().collect();
+        let took = |typed: &str| {
+            let words = Words { title: String::new(), hint: "", enter: "", noun: noun::TUNNEL, none_enabled: "" };
+            pick::taken(tunnel_menu(&listed, &all, words, refuse), typed).map(|at| name_of(&listed[at]).to_string())
+        };
+        let names: Vec<&str> = all.iter().map(name_of).collect();
+        for typed in pick::every_text(&names) {
+            let text = typed.trim().to_lowercase();
+            let called = all.iter().find(|t| name_of(t).to_lowercase() == text);
+            // 不是哪一條的整個名稱：列出來的裡面，第一條含有這幾個字、選得了的。/ Not a whole name: the first of those listed that holds it and can be picked.
+            let first = || listed.iter().find(|t| refuse(t).is_none() && (name_of(t).to_lowercase().contains(&text) || label_list(t).iter().any(|label| label.to_lowercase().contains(&text))));
+            let want = called.map_or_else(first, |t| (mine(t) && refuse(t).is_none()).then_some(t));
+            assert_eq!(took(&typed), want.map(|t| name_of(t).to_string()), "{typed:?}");
+        }
+        // 2 是 attic-2 的編號、16 是 box42 的：選單上看不到，找的是名稱裡有那幾個數字的。/ 2 is the id of attic-2 and 16 that of box42: the menu doesn't show them, and names that hold the digits are found.
+        assert_eq!([took("2"), took("16"), took("42"), took("prod")], [Some("attic-2".to_string()), None, Some("box42".to_string()), Some("attic-2".to_string())]);
     }
 
     /// `rm` 與 `rejoin` 對打的字有自己的檢查，所以替它們寫的那一行只寫過得了檢查的字：照打不會被拒絕，讀回來是同一條

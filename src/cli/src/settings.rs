@@ -96,7 +96,7 @@ impl Ticks {
     fn list(&self, title: String) -> List {
         let noted = self.items.iter().any(|t| !t.note.is_empty());
         let cells = |t: &Tick| noted.then(|| Cell { text: t.note.clone(), style: color::DIM, right: false }).into_iter().collect();
-        let rows = self.items.iter().map(|t| Row { name: t.name.clone(), cells: cells(t), words: Vec::new(), enabled: true }).collect();
+        let rows = self.items.iter().map(|t| Row { name: t.name.clone(), cells: cells(t), enabled: true, ..Row::default() }).collect();
         let on: Vec<usize> = self.items.iter().enumerate().filter(|(_, t)| t.on).map(|(i, _)| i).collect();
         List::new(Words { title, hint: ts!("type a name"), enter: ts!("done"), noun: self.noun, none_enabled: "" }, rows).ticked(&on).or_none().esc(ts!("back"))
     }

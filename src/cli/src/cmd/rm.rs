@@ -483,7 +483,7 @@ pub(crate) fn rm_cmd(mut api: Api, a: RmArgs) -> Result<i32> {
         // is no confirmation: the name is still to be typed below.
         None => {
             let none = ts!("None of your tunnels is yours to delete: only a tunnel's owner, or someone who may manage it, can delete it.");
-            let device = choose::tunnel_itself(&d, ts!("Choose a tunnel to delete"), ts!("choose"), none, |t| (!may_delete(t)).then(|| ts!("not yours to delete").to_string()))?;
+            let device = choose::tunnel_itself(&d, &d.tunnels, ts!("Choose a tunnel to delete"), ts!("choose"), none, |t| (!may_delete(t)).then(|| ts!("not yours to delete").to_string()))?;
             // 印出來的那一行照打要能跑、讀到的是選的這一條：只寫上面收的字（`rm_takes`），過不了的名稱寫成 id。
             // The printed line has to run when typed and read as the tunnel picked: only text that is taken above is
             // written (`rm_takes`), and a name that is not is written as the id.

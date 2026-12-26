@@ -493,7 +493,7 @@ fn ls(api: &Api, as_json: bool) -> Result<i32> {
     }
     let human = ui::human();
     let n = now();
-    let rows: Vec<Vec<String>> = list.iter().map(|u| user_row(u, |at| if human { crate::table::parse_iso(at).map(|t| ui::relative(t.saturating_sub(n))).unwrap_or_else(|| at.to_string()) } else { at.to_string() })).collect();
+    let rows: Vec<Vec<String>> = list.iter().map(|u| user_row(u, |at| if human { ui::since(at, n) } else { at.to_string() })).collect();
     // 上色看欄位的位置，字是 `user_row` 用同樣的函式寫的（翻譯過的表頭不拿來比）。/ Colours go by the column's place;
     // the words are the ones `user_row` wrote with the same functions (translated headers are never compared).
     crate::print_table_sparing(&user_headers(), &rows, &user_spare(), |col, text| match col {
@@ -522,7 +522,7 @@ fn ls_pending(api: &Api, as_json: bool) -> Result<i32> {
     }
     let human = ui::human();
     let n = now();
-    let rows: Vec<Vec<String>> = waiting.iter().map(|r| pending_row(r, |at| if human { crate::table::parse_iso(at).map(|t| ui::relative(t.saturating_sub(n))).unwrap_or_else(|| at.to_string()) } else { at.to_string() })).collect();
+    let rows: Vec<Vec<String>> = waiting.iter().map(|r| pending_row(r, |at| if human { ui::since(at, n) } else { at.to_string() })).collect();
     crate::print_table_sparing(&pending_headers(), &rows, &pending_spare(), |_, _| color::PLAIN);
     ui::footer(&tr!("{} waiting. telepy admin users approve <name> lets one in; decline <name> turns it down.", ui::count(waiting.len(), noun::SIGN_UP)));
     Ok(0)
@@ -674,12 +674,12 @@ fn waiting_sign_up(api: &Api, name: &str) -> Result<i64> {
 /// 選單的列：註冊的名稱，後面是怎麼註冊的、信箱、留的話、什麼時候、從哪裡。
 /// The rows of the menu: the name signed up with, then how, the email, the note, when and from where.
 fn waiting_rows(waiting: &[Value], now: i64) -> Vec<crate::pick::Row> {
-    let when = |at: &str| crate::table::parse_iso(at).map(|t| ui::relative(t.saturating_sub(now))).unwrap_or_else(|| at.to_string());
+    let when = |at: &str| ui::since(at, now);
     let row = |r: &Value| {
         let mut cells = pending_row(r, when).into_iter();
         let name = cells.next().unwrap_or_default();
         let rest: Vec<String> = cells.map(|c| if c == "-" { String::new() } else { c }).collect();
-        crate::pick::Row { name, cells: rest.iter().map(|text| crate::pick::Cell { text: text.clone(), style: crate::color::DIM, right: false }).collect(), words: rest, enabled: true }
+        crate::pick::Row { name, cells: rest.iter().map(|text| crate::pick::Cell { text: text.clone(), style: crate::color::DIM, right: false }).collect(), also: vec![str_of(r, "email").to_string()], words: rest, enabled: true, ..crate::pick::Row::default() }
     };
     waiting.iter().map(row).collect()
 }
@@ -842,7 +842,9 @@ mod tests {
         let now = crate::table::parse_iso("2026-12-08T03:00:00Z").unwrap();
         let rows = waiting_rows(std::slice::from_ref(&r), now);
         assert_eq!((rows[0].name.as_str(), rows[0].cells.iter().map(|c| c.text.as_str()).collect::<Vec<_>>()), ("carol", vec!["password", "", "from ops", "2 hours ago", "203.0.113.7"]));
-        assert_eq!(rows[0].words, ["password", "", "from ops", "2 hours ago", "203.0.113.7"]);
+        assert_eq!((&rows[0].also[..], &rows[0].words[..]), (&[String::new()][..], &["password", "", "from ops", "2 hours ago", "203.0.113.7"].map(String::from)[..]));
+        // 整個 email 打出來就是那一位，不是信箱裡剛好含有它的另一位。/ An email typed in full is that person, not another whose address merely holds it.
+        assert_eq!(waiting_rows(&[json!({ "username": "dave", "email": "dave@example.com" })], now)[0].also, ["dave@example.com"]);
         assert!(pending_spare().iter().all(|s| pending_headers().contains(s)));
     }
 
