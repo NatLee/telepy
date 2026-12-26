@@ -78,7 +78,9 @@ async fn sharees_ask_and_owners_grant_for_a_while() {
     assert_eq!(r.json["status"], "approved");
     assert_eq!(r.json["decided_by"], "alice");
     assert!(r.json["ends_at"].is_string());
-    assert_eq!(lab.app.post(&approve, Some(&carol.token), json!({})).await.status, StatusCode::CONFLICT);
+    let approved = r.json.clone();
+    let r = lab.app.post(&approve, Some(&carol.token), json!({})).await;
+    assert_eq!((r.status, code(&r).as_str(), &r.json["request"]), (StatusCode::CONFLICT, "already_decided", &approved), "with who decided it, and how: {}", r.text);
 
     // 真的登得進 root；權限是 EDIT（暫時），owner 看得到期限。/ root really works; EDIT for now; the owner sees the ends.
     let mut t = lab.terminal(&bob, &dev, "root").await.expect("root is allowed now");
@@ -128,6 +130,8 @@ async fn sharees_ask_and_owners_grant_for_a_while() {
     assert_eq!(lab.app.delete(&cancel, Some(&alice.token)).await.status, StatusCode::NOT_FOUND);
     assert_eq!(lab.app.delete(&cancel, Some(&bob.token)).await.status, StatusCode::NO_CONTENT);
     assert_eq!(lab.app.delete(&cancel, Some(&bob.token)).await.status, StatusCode::CONFLICT);
+    let r = lab.app.post(&format!("{cancel}/deny"), Some(&alice.token), json!({})).await;
+    assert_eq!((code(&r).as_str(), &r.json["request"]["status"], &r.json["request"]["decided_by"]), ("already_decided", &json!("cancelled"), &json!("bob")), "{}", r.text);
 
     // 分享結束時，還在等的申請一併取消。/ Ending the share cancels what is pending.
     let rid = ask(json!({"permission": "edit", "duration_secs": 3600})).await.json["id"].as_i64().unwrap();
