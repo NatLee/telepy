@@ -198,7 +198,7 @@ export const files: Record<keyof typeof source, string> = {
     "files.flow.accountSub": "ファイルが属するデバイスのアカウント",
     "files.flow.device": "デバイス",
     "files.flow.linkWeb": "暗号化された Web リクエスト",
-    "files.flow.linkChannel": "トンネル内の共有 SFTP チャネル 1 本",
+    "files.flow.linkChannel": "共有 SFTP チャネル 1 本",
     "files.flow.here": "表示中",
     "files.flow.now.connecting": "デバイスに接続中…",
     "files.flow.now.idle": "接続済み。実行中の操作はありません。",
