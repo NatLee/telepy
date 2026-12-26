@@ -154,11 +154,67 @@ The **Result** line says what it all comes to, and Enter agrees to exactly that,
 
 **When it asks first.** A change that only reaches the person you named is simply made. When it reaches others too, such as the people in a group they shared the tunnel with, or a tunnel token they made that would stop working, you get the list and a question, and Enter alone is a no. With `edit` and `rm`, `--keep-token <name>` keeps such a token and makes it yours. In a script the same list goes to standard error, nothing is done, and the exit code is 2 until you add `--yes`. If somebody changes the sharing between the list and your answer and the list no longer holds, nothing is done either: you get the new one.
 
-**Still in through a group.** If `bob` is also in `group:night-shift`, and that group has `box`, stopping your share with `bob` doesn't lock `bob` out: from then on what the group gives applies, which can even be more. `telepy share rm` says so, tells you how to really keep them out, and asks. A script has to write `--back-to-group` there. `--yes` isn't enough, because a script that only thinks it locked somebody out is the expensive kind of wrong.
+**Still in through a group.** If `bob` is also in `group:night-shift`, and that group has `box`, stopping your share with `bob` doesn't lock `bob` out: from then on what the group gives applies, which can even be more. `telepy share rm` says so, tells you how to really keep them out (for a group of yours: `telepy share group edit night-shift --remove bob`), and asks. A script has to write `--back-to-group` there. `--yes` isn't enough, because a script that only thinks it locked somebody out is the expensive kind of wrong.
 
 **Tunnels that ask for step-up.** Giving anyone more access to one of those works only on the web, where Telepy can ask you to confirm it's you; the command prints the address. Taking access away works from anywhere.
 
 `telepy share ls` needs `tunnels:read`, and the others need `tunnels:share` as well. `telepy login` doesn't ask for that one. The first `telepy share add` signs you in again to ask for it, and on the approval page you tick **Share tunnels** yourself. A [sign-in with a code](cli.md#sign-in-with-a-code) can't get it: use the browser sign-in, or an [API token](cli-tokens.md#sharing-with-a-token). Every change you make this way also sends you a notice, so one you didn't make doesn't go unnoticed.
+
+### Answer an access request
+
+Somebody who can already use one of your tunnels may ask for more of it in the web app: another account, or a higher permission, for a while. The web app tells you, and you can answer from here:
+
+```sh
+telepy share requests                           # what waits for your answer, the oldest first
+telepy share requests box                       # for one tunnel only
+telepy share approve                            # pick a request; the page asks one thing, for how long
+telepy share approve 12                         # says what they get and until when, then asks
+telepy share approve 12 --for 8h                # longer or shorter than they asked, from 15m to 7d
+telepy share decline 13                         # what they have now stays as it is
+```
+
+```
+  12  carol wants to sign in to office-pi as root, for 3 days  3 hours ago
+      “on call this weekend”
+  13  erin wants edit on office-pi, for 1 day                  5 minutes ago
+      no reason given
+  Answer one: `telepy share approve 12` or `telepy share decline 12`
+```
+
+The words in quotes are theirs. Telepy passes them on and doesn't vouch for them.
+
+A number doesn't show what you would be agreeing to, so `approve 12` spells it out and asks; a script answers that with `--yes`. What you approve ends by itself, and what you shared with them stays. Declining asks nothing: they see the answer in the web app and can ask again. When another ADMIN was faster, or they took the request back, you are told who it was and nothing changes.
+
+`telepy share ls` shows how many requests wait for each tunnel. On one that asks for step-up, only the web can approve, as with everything that gives more; declining works from anywhere.
+
+### Groups of your own
+
+If you keep sharing with the same people, put them into a group and share with that:
+
+```sh
+telepy share group add ops carol dave           # make one; nothing is shared with it yet
+telepy share add box group:ops --account pi     # now everybody in it can use box
+telepy share group ls                           # who is in your groups, and what is shared with them
+telepy share group edit                         # pick a group, then tick who is in it
+telepy share group edit ops --add erin --remove dave
+telepy share group edit ops --name on-call      # the shares stay, under the new name
+telepy share group rm on-call                   # the group goes, the tunnels stay
+```
+
+Whoever joins a group gets every tunnel shared with it, and whoever leaves loses what came through it. Which tunnels those are doesn't show in the command, so you see it before you answer:
+
+```
+ops will change like this:
+- add erin
+    office-pi: no access → view, pi
+- remove dave
+    office-pi: view, pi → no access
+Apply it? [y/N]
+```
+
+A group that no tunnel is shared with has nothing to show and is changed at once. A script adds `--yes`. If one of the names can't be found, nobody is added or taken out. A half-changed group is usually discovered on a Friday evening.
+
+These are the groups you made. The ones admins keep, and the ones other people put you in, aren't yours to change. A sign-in that is limited to some tunnels can't touch groups at all, because a group may reach the other ones too.
 
 ### SSH, scp and sftp
 

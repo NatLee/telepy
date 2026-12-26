@@ -1,7 +1,8 @@
-//! `telepy share` 的參數：誰能用（ls）、分享（add）、修改（edit）、取消（rm）。給什麼（權限、帳號、期限）在 add 和 edit
-//! 是同一組旗標（[`AccessArgs`]）。
-//! Arguments of `telepy share`: who can use a tunnel (ls), share it (add), change a share (edit), take it back (rm).
-//! What is given (permission, accounts, end) is the same set of flags for `add` and `edit` ([`AccessArgs`]).
+//! `telepy share` 的參數：誰能用（ls）、分享（add）、修改（edit）、取消（rm）；別人申請的（requests、approve、decline）；
+//! 我建立的群組（group）。給什麼（權限、帳號、期限）在 add 和 edit 是同一組旗標（[`AccessArgs`]）。
+//! Arguments of `telepy share`: who can use a tunnel (ls), share it (add), change a share (edit), take it back (rm); what
+//! others ask for (requests, approve, decline); the groups I made (group). What is given (permission, accounts, end) is
+//! the same set of flags for `add` and `edit` ([`AccessArgs`]).
 
 use super::*;
 use crate::cmd::share::until::{self, End};
@@ -34,6 +35,22 @@ pub enum ShareAction {
     /// Their connections through Telepy end, and the keys Telepy put on the device for them come off. When it reaches further (people they shared with, tokens they made, a group that still lets them in), it says so first and asks.
     #[command(visible_alias = "remove")]
     Rm(ShareRm),
+    /// Who asks you for more access, for how long, and why
+    ///
+    /// Everything that waits for your answer on the tunnels you manage, the oldest first. `telepy share approve` and `telepy share decline` take the number in front.
+    Requests(ShareRequests),
+    /// Give somebody what they asked for, for a while
+    ///
+    /// It says first what they will be able to do, until when, and why they ask, and then asks you. It ends by itself; --for makes it shorter or longer than what they asked for.
+    Approve(ShareApprove),
+    /// Turn a request down
+    ///
+    /// They see the answer in the web app, and can ask again. Nothing they have now changes.
+    Decline(ShareDecline),
+    /// Your groups: share a tunnel once for several people
+    ///
+    /// Sharing a tunnel with a group lets everybody in it use it, those you add later included. Without a subcommand: your groups, who is in them and what is shared with them.
+    Group(ShareGroup),
 }
 
 #[derive(Args, Debug, Default, PartialEq)]
@@ -114,6 +131,138 @@ pub struct ShareRm {
     pub json: bool,
 }
 
+#[derive(Args, Debug, Default, PartialEq)]
+pub struct ShareRequests {
+    /// Tunnel name or id (default: every tunnel you manage)
+    #[arg(add = ArgValueCompleter::new(complete::tunnel))]
+    pub tunnel: Option<String>,
+    /// Machine-readable output
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug, Default, PartialEq)]
+pub struct ShareApprove {
+    /// The request's number in `telepy share requests`; leave it out in a terminal to pick from a list
+    #[arg(index = 1, required = true, value_name = "NUMBER", value_parser = request_number)]
+    pub request: Option<i64>,
+    /// Give it for this long, instead of what they asked for: from 15m to 7d
+    #[arg(long = "for", value_name = "LENGTH", value_parser = until::length)]
+    pub for_: Option<i64>,
+    /// Don't ask (for scripts)
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+    /// Machine-readable output
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug, Default, PartialEq)]
+pub struct ShareDecline {
+    /// The request's number in `telepy share requests`; leave it out in a terminal to pick from a list
+    #[arg(index = 1, required = true, value_name = "NUMBER", value_parser = request_number)]
+    pub request: Option<i64>,
+    /// Don't ask (for scripts)
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+    /// Machine-readable output
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug, Default, PartialEq)]
+pub struct ShareGroup {
+    #[command(subcommand)]
+    pub action: Option<GroupAction>,
+    /// Machine-readable output (for the list)
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Subcommand, Debug, PartialEq)]
+pub enum GroupAction {
+    /// List your groups: who is in them, what is shared with them
+    Ls(GroupLs),
+    /// Make a group
+    ///
+    /// Nothing is shared by this: `telepy share add <tunnel> group:<name>` does that, for everybody in it at once.
+    Add(GroupAdd),
+    /// Add people to a group, take them out, or rename it
+    ///
+    /// Whoever comes in gets every tunnel shared with the group, and whoever goes out loses what they had through it. When a tunnel is shared with it, it says who gets and loses what, and asks you. With nothing to change written, a terminal opens the list of people to tick.
+    Edit(GroupEdit),
+    /// Delete a group; the tunnels stay
+    ///
+    /// Everybody loses what they had through it. When that takes something from anybody, it says who loses what, and asks you.
+    #[command(visible_alias = "remove")]
+    Rm(GroupRm),
+}
+
+#[derive(Args, Debug, Default, PartialEq)]
+pub struct GroupLs {
+    /// Machine-readable output
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug, Default, PartialEq)]
+pub struct GroupAdd {
+    /// What the group is called; the people in it can see the name
+    pub name: String,
+    /// Usernames of the people in it; more can be added later
+    #[arg(value_name = "PERSON")]
+    pub people: Vec<String>,
+    /// Don't ask (for scripts)
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+    /// Machine-readable output
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug, Default, PartialEq)]
+pub struct GroupEdit {
+    /// One of your groups; leave it out in a terminal to pick it from a list
+    #[arg(index = 1, required = true)]
+    pub group: Option<String>,
+    /// Add this person (repeat for more)
+    #[arg(long, value_name = "PERSON")]
+    pub add: Vec<String>,
+    /// Take this person out (repeat for more)
+    #[arg(long, value_name = "PERSON")]
+    pub remove: Vec<String>,
+    /// Call it something else
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["add", "remove"])]
+    pub name: Option<String>,
+    /// Don't ask, also when it changes something for other people (for scripts)
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+    /// Machine-readable output
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug, Default, PartialEq)]
+pub struct GroupRm {
+    /// One of your groups; leave it out in a terminal to pick it from a list
+    #[arg(index = 1, required = true)]
+    pub group: Option<String>,
+    /// Don't ask, also when it changes something for other people (for scripts)
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+    /// Machine-readable output
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `12`，或照抄的 `#12`。/ `12`, or `#12` as it is often written.
+pub(crate) fn request_number(raw: &str) -> Result<i64, String> {
+    let said = raw.trim();
+    let digits = said.strip_prefix('#').unwrap_or(said);
+    let number = digits.parse().ok().filter(|n| *n > 0 && digits.bytes().all(|b| b.is_ascii_digit()));
+    number.ok_or_else(|| tr!("write the request's number, as in 12 (not '{raw}')"))
+}
+
 /// 給什麼：權限、可登入的帳號、期限。沒寫的，`add` 用預設（帳號沒有預設，一定要說），`edit` 照舊。
 /// What is given: the permission, the accounts to sign in to, the end. What isn't said: for `add` the default (the
 /// accounts have none and must be said), for `edit` what it was.
@@ -172,6 +321,7 @@ mod tests {
         let add = |who: &str, access| ShareAdd { tunnel: s("nas"), who: s(who), access, ..Default::default() };
         let edit = |who: &str, access| ShareEdit { tunnel: s("nas"), who: s(who), access, ..Default::default() };
         let rm = |who: &str| ShareRm { tunnel: s("nas"), who: s(who), ..Default::default() };
+        let group = |of| action(ShareAction::Group(ShareGroup { action: of, json: false }));
         let what = AccessArgs::default;
         for (line, want) in [
             ("telepy share", ShareArgs::default()),
@@ -200,6 +350,27 @@ mod tests {
             ("telepy share rm nas carol --keep-token -bot --keep-token=-7 -y", action(ShareAction::Rm(ShareRm { keep_token: list(&["-bot", "-7"]), yes: true, ..rm("carol") }))),
             ("telepy share remove nas carol --keep-token deploy-bot --yes", action(ShareAction::Rm(ShareRm { keep_token: list(&["deploy-bot"]), yes: true, ..rm("carol") }))),
             ("telepy share rm nas bob --back-to-group --json", action(ShareAction::Rm(ShareRm { back_to_group: true, json: true, ..rm("bob") }))),
+            ("telepy share requests", action(ShareAction::Requests(ShareRequests::default()))),
+            ("telepy share requests nas --json", action(ShareAction::Requests(ShareRequests { tunnel: s("nas"), json: true }))),
+            ("telepy share approve 12", action(ShareAction::Approve(ShareApprove { request: Some(12), ..Default::default() }))),
+            ("telepy share approve #12 --for 45m -y", action(ShareAction::Approve(ShareApprove { request: Some(12), for_: Some(2700), yes: true, json: false }))),
+            ("telepy share decline #13", action(ShareAction::Decline(ShareDecline { request: Some(13), ..Default::default() }))),
+            // 從來不問的也收 `--yes`：腳本可以一律加。/ What never asks takes `--yes` too: a script can always write it.
+            ("telepy share decline 13 --yes", action(ShareAction::Decline(ShareDecline { request: Some(13), yes: true, json: false }))),
+            ("telepy share group", group(None)),
+            ("telepy share group --json", action(ShareAction::Group(ShareGroup { action: None, json: true }))),
+            ("telepy share group ls --json", group(Some(GroupAction::Ls(GroupLs { json: true })))),
+            ("telepy share group add ops", group(Some(GroupAction::Add(GroupAdd { name: "ops".into(), ..Default::default() })))),
+            ("telepy share group add ops dave erin", group(Some(GroupAction::Add(GroupAdd { name: "ops".into(), people: list(&["dave", "erin"]), ..Default::default() })))),
+            ("telepy share group add ops dave -y", group(Some(GroupAction::Add(GroupAdd { name: "ops".into(), people: list(&["dave"]), yes: true, json: false })))),
+            ("telepy share group edit ops", group(Some(GroupAction::Edit(GroupEdit { group: s("ops"), ..Default::default() })))),
+            (
+                "telepy share group edit ops --add dave --remove bob --add erin -y",
+                group(Some(GroupAction::Edit(GroupEdit { group: s("ops"), add: list(&["dave", "erin"]), remove: list(&["bob"]), yes: true, ..Default::default() }))),
+            ),
+            ("telepy share group edit ops --name on-call", group(Some(GroupAction::Edit(GroupEdit { group: s("ops"), name: s("on-call"), ..Default::default() })))),
+            ("telepy share group rm ops --yes --json", group(Some(GroupAction::Rm(GroupRm { group: s("ops"), yes: true, json: true })))),
+            ("telepy share group remove group-id:12", group(Some(GroupAction::Rm(GroupRm { group: s("group-id:12"), ..Default::default() })))),
         ] {
             assert_eq!(read(line).unwrap_or_else(|e| panic!("{line}: {e}")), want, "{line}");
         }
@@ -213,6 +384,16 @@ mod tests {
             ("telepy share add nas alice --until 2020-12-31", ErrorKind::ValueValidation),
             ("telepy share edit nas alice --back-to-group", ErrorKind::UnknownArgument),
             ("telepy share rm nas alice --account pi", ErrorKind::UnknownArgument),
+            ("telepy share approve --yes", ErrorKind::MissingRequiredArgument),
+            ("telepy share approve bob", ErrorKind::ValueValidation),
+            ("telepy share approve 0", ErrorKind::ValueValidation),
+            ("telepy share approve +12", ErrorKind::ValueValidation),
+            ("telepy share approve 12 --until never", ErrorKind::UnknownArgument),
+            ("telepy share decline --yes", ErrorKind::MissingRequiredArgument),
+            ("telepy share group add", ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand),
+            ("telepy share group edit --add dave", ErrorKind::MissingRequiredArgument),
+            ("telepy share group edit ops --name on-call --add dave", ErrorKind::ArgumentConflict),
+            ("telepy share group rm --yes", ErrorKind::MissingRequiredArgument),
         ] {
             assert_eq!(read(line).map_err(|e| e.kind()).expect_err(line), kind, "{line}");
         }

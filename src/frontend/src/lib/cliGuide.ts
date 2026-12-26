@@ -310,7 +310,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     { usage: "browse <tunnel> [url] | ports | ls | go | text | shot | click | type | close", key: "browse", needs: ["browser:use"] },
     { usage: "lan ls | map | scan | check | schedule | watch | wake | os | show | add | edit | rm <tunnel> …", key: "lan", needs: ["tunnels:read"] },
     { usage: "api tokens | activity [--follow]", key: "api", needs: [] },
-    { usage: "share [ls] [<tunnel>] [--who <person>] [--members] | add [<tunnel>] [<who>] [--permission view|edit|admin] [--account <name>… | --no-accounts] [--for 8h | --until <when>] | edit [<tunnel>] [<who>] … [--keep-token <name>] | rm [<tunnel>] [<who>] [--back-to-group]", key: "share", needs: ["tunnels:read", "tunnels:share"] },
+    { usage: "share [ls] [<tunnel>] [--who <person>] [--members] | add [<tunnel>] [<who>] [--permission view|edit|admin] [--account <name>… | --no-accounts] [--for 8h | --until <when>] | edit [<tunnel>] [<who>] … [--keep-token <name>] | rm [<tunnel>] [<who>] [--back-to-group] | group [ls|add|edit|rm] [<group>] … | requests [<tunnel>] | approve [<number>] [--for 8h] | decline [<number>]", key: "share", needs: ["tunnels:read", "tunnels:share"] },
     { usage: "keys [ls] | add [<file>] [--device <tunnel>] | check <tunnel>[@account] [--yes]", key: "keys", needs: [] },
     { usage: "join [--yes] | --print [--name <name>] [--via auto|ssh|web] [--no-sudo|--docker|--compose|--windows|--openwrt] [--wait] [--json] | status | wait | cancel <id>", key: "join", needs: ["tunnels:join"] },
     { usage: "rejoin <tunnel> --print [--no-sudo|--docker|--compose|--windows|--openwrt] [--wait] [--json] | --now | --here [--yes]", key: "rejoin", needs: ["tunnels:join"] },

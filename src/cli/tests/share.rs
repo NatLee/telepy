@@ -13,7 +13,7 @@ mod web;
 use std::path::Path;
 use std::process::Command;
 
-use common::lab::{sftp_server_bin, Lab, LabUser, MachineOpts};
+use common::lab::{sftp_server_bin, Device, Lab, LabUser, Machine, MachineOpts};
 use common::wait;
 use serde_json::{json, Value};
 use web::Page;
@@ -168,6 +168,28 @@ async fn live_tokens(lab: &Lab, owner: &LabUser, tunnel: i64) -> Vec<String> {
     let mut live: Vec<String> = all.iter().filter(|t| t["active"] == true).map(|t| format!("{} {}", t["name"].as_str().unwrap(), t["created_by"]["username"].as_str().unwrap_or("?"))).collect();
     live.sort();
     live
+}
+
+/// 這個人經由群組在這條通道上有什麼：`view pi`；沒有是空的。/ What this person has on the tunnel through a group: `view pi`; empty for nothing.
+async fn through(lab: &Lab, owner: &LabUser, tunnel: i64, who: &LabUser) -> String {
+    let r = lab.app.get(&format!("/tunnels/shared-users/{tunnel}"), Some(&owner.token)).await;
+    let all = r.json["users"].as_array().unwrap_or_else(|| panic!("{}", r.text));
+    let Some(v) = all.iter().find(|v| v["id"] == who.id && v["via_group"].is_object()) else { return String::new() };
+    let accounts: Vec<&str> = v["allowed_target_usernames"].as_array().unwrap().iter().map(|a| a["username"].as_str().unwrap()).collect();
+    format!("{} {}", v["permission_type"].as_str().unwrap(), accounts.join(",")).trim().to_string()
+}
+
+/// 我的群組，各有誰：`ops bob,gina`。/ My groups, each with who is in it: `ops bob,gina`.
+async fn my_groups(lab: &Lab, me: &LabUser) -> Vec<String> {
+    let r = lab.app.get("/api/user/groups", Some(&me.token)).await;
+    let names = |g: &Value| g["member_names"].as_array().unwrap().iter().map(|n| n.as_str().unwrap()).collect::<Vec<_>>().join(",");
+    r.json["groups"].as_array().unwrap_or_else(|| panic!("{}", r.text)).iter().map(|g| format!("{} {}", g["name"].as_str().unwrap(), names(g)).trim().to_string()).collect()
+}
+
+/// 在網頁上申請更多存取；回那個申請的編號。/ Ask for more access on the web; the number of that request.
+async fn ask(lab: &Lab, who: &LabUser, tunnel: i64, wants: Value) -> i64 {
+    let r = lab.app.post(&format!("/api/reverse/server/{tunnel}/access-requests"), Some(&who.token), wants).await;
+    r.json["id"].as_i64().unwrap_or_else(|| panic!("{}", r.text))
 }
 
 /// 折行的地方不算。/ Where the lines break doesn't count.
@@ -592,6 +614,8 @@ async fn what_is_left_out_is_picked_and_the_page_is_the_one_question() {
         account(&lab, &alice, nas, name).await;
     }
     give(&lab, &alice, nas, &bob, "view", json!({})).await;
+    let bobs = tunnel(&lab, &bob, "na").await;
+    give(&lab, &bob, bobs, &alice, "view", json!({})).await;
     sqlx::query("UPDATE auth_user SET email = 'carol@example.com' WHERE id = ?").bind(carol.id).execute(&lab.app.state.db.write).await.unwrap();
     telepy_server::db::tunnels::set_require_step_up(&lab.app.state.db, locked, true).await.unwrap();
     let ticked = Page { ticked: &["tunnels:share"], ..Page::default() };
@@ -599,9 +623,12 @@ async fn what_is_left_out_is_picked_and_the_page_is_the_one_question() {
     let h = home.path();
     let page = "Enter share";
 
-    // 都沒打：通道 → 誰（打 email 也找得到）→ 設定頁，勾一個帳號。/ Nothing typed: the tunnel, who (an email finds them too), then the page, with an account ticked.
+    // 都沒打：通道 → 誰（打 email 也找得到）→ 設定頁，勾一個帳號。別人分享給你的通道不在這張選單裡，打它的名字不會變成名字像它的那一條。
+    // Nothing typed: the tunnel, who (an email finds them too), then the page, with an account ticked. A tunnel somebody shared with
+    // you is not in this menu, and typing its name doesn't take the one whose name looks like it.
     let mut t = Run::on(&telepy(h, &["share", "add"], &[]));
-    t.answer("asks for a confirmation: share it in the web app", "nas\r");
+    t.answer("asks for a confirmation: share it in the web app", "na");
+    t.then("na isn't in this list", "s\r");
     t.answer("shared already: telepy share edit", "carol@exa\r");
     t.answer(page, "\u{1b}[B ");
     t.then("[ ] pi", " \r");
@@ -676,6 +703,18 @@ async fn others_who_change_along_are_asked_about_once() {
     assert_eq!(status, 200, "{text}");
     let (code, said) = t.end();
     assert!(code == 4 && said.contains("Sharing a tunnel needs the tunnels:share permission") && said.contains("tick \"Share tunnels\"") && said.matches("/oauth/authorize?").count() == 1, "{code}: {said}");
+    // 只是看自己的群組也要它：在終端機上一樣去要一次，然後接著列出來；給程式讀的不開瀏覽器。
+    // Merely looking at one's groups needs it too: on a terminal it is asked for in the same way, once, and then they are listed; with JSON no browser is opened.
+    let other = signed_in(&lab, &alice, &["--scope", "tunnels:read"], Page::default()).await;
+    for args in [&["group", "--json"][..], &["group", "add", "ops", "--yes"], &["decline", "1", "--yes"]] {
+        let (code, said) = Run::on(&telepy(other.path(), &[&["share"][..], args].concat(), &[])).end();
+        assert!(code == 4 && said.contains("tick \"Share tunnels\"") && !said.contains("/oauth/authorize?"), "{args:?}: {code}: {said}");
+    }
+    let t = Run::on(&telepy(other.path(), &["share", "group"], &[]));
+    let (status, text) = web::approve(&lab, &alice.token, &t.link(), Page { ticked: &["tunnels:share"], ..Page::default() }).await;
+    assert_eq!(status, 200, "{text}");
+    let (code, said) = t.end();
+    assert!(code == 0 && said.contains("Sharing a tunnel needs the tunnels:share permission") && said.ends_with("Make one: telepy share group add <name> <username>"), "{code}: {said}");
     // 勾了就接著做；預設是不要。/ Ticked, it goes on; the default is no.
     let mut t = Run::on(&telepy(h, &typed, &[]));
     let (status, text) = web::approve(&lab, &alice.token, &t.link(), Page { ticked: &["tunnels:share"], ..Page::default() }).await;
@@ -766,7 +805,7 @@ async fn a_script_changes_only_what_it_says() {
         (&["nas", "carol", "--for", "7d", "--keep-token", "nightly", "--yes"], 0, "carol can sign in to nas with every account, share it with others and delete it, until ", &["carol is still an ADMIN, and their tokens work as long as that lasts: --keep-token did nothing."], (nas, "carol"), "admin pi until"),
         // 期限拿掉：本來那時候會跟著失去的人，從此一直有，也要先答應。/ The end taken away: who would have lost it along with them keeps it for good, which has to be agreed to as well.
         (&["nas", "carol", "--until", "never"], 2, "", &["Others change with it: grace: from ", " on, no access → view, can't sign in (in group:carol-team, which carol made)", "add --yes."], (nas, "carol"), "admin pi until"),
-        (&["nas", "carol", "--permission", "view", "--account", "root", "--keep-token", "nightly", "--yes"], 0, "carol can sign in to nas as root, until ", &["Kept, and yours from now on: token nightly", "nas is offline: the keys come off once it is back"], (nas, "carol"), "view root until"),
+        (&["nas", "carol", "--permission", "view", "--account", "root", "--keep-token", "nightly", "--yes"], 0, "carol can sign in to nas as root, until ", &["Kept, and yours from now on: token nightly", away], (nas, "carol"), "view root until"),
         // 給更多之前要先確認的通道：拿掉隨時可以，給更多只能在網頁上做。/ A tunnel that asks to confirm before anybody gets more: taking away works any time, more only on the web.
         (&["locked", "bob", "--permission", "view"], 0, "bob can see locked, but can't sign in to it, until you remove it", &[], (locked, "bob"), "view"),
         (&["locked", "bob", "--permission", "edit"], 4, "", &[&link], (locked, "bob"), "view"),
@@ -1089,18 +1128,17 @@ async fn a_script_takes_back_only_what_it_names() {
     assert_eq!((code, &v["done"], &v["needs"], &v["changes"][0]["after"]["group"]), (2, &json!(false), &json!("--back-to-group"), &json!("ops")), "{v}");
 
     // (打的, 結束碼, 標準輸出要有的, 標準錯誤要有的, 之後 (通道, 誰) 有什麼) / (what is typed, the exit code, what stdout and stderr must have, what (tunnel, who) has after)
-    let groups = format!("To keep frank out, take them out of group:ops (yours): {base}/tunnels/groups");
     let page = format!("To share it again, in the web app: {base}/tunnels/{locked}?tab=access");
     let cases: [(&[&str], i32, &str, &[&str], (i64, &str), &str); 14] = [
         // 只動到點名的：直接做，說怎麼照原本的再給一次。/ Only the one named: done at once, and how to give the same again.
         (&["nas", "dave"], 0, "can't use nas any more: their connections through Telepy end", &["To share it again: telepy share add nas dave --permission edit --account root --until "], (nas, "dave"), ""),
         (&["nas", "dave"], 1, "", &["nas isn't shared with dave", "so there is nothing to take back."], (nas, "dave"), ""),
         // 只經由群組的，拿不掉單獨一個。/ One who has it only through a group can't be taken out alone.
-        (&["nas", "frank"], 1, "", &["has nas only through group:ops", &groups, "Or stop sharing nas with the whole group: telepy share rm nas group:ops"], (nas, "group:ops"), "edit"),
+        (&["nas", "frank"], 1, "", &["has nas only through group:ops", "To keep frank out: telepy share group edit ops --remove frank", "Or stop sharing nas with the whole group: telepy share rm nas group:ops"], (nas, "group:ops"), "edit"),
         // 群組還讓人進得來：`--yes` 不算答應過這件事。/ A group still lets them in: `--yes` has not agreed to that.
         (&["nas", "bob"], 2, "", &["is in group:ops as well.", "bob: view, pi → edit, can't sign in (in group:ops, which you made)", "add --back-to-group."], (nas, "bob"), "view pi"),
         (&["nas", "bob", "--yes"], 2, "", &["add --back-to-group."], (nas, "bob"), "view pi"),
-        (&["nas", "bob", "--back-to-group"], 0, "bob still gets into nas, through group:ops: edit, can't sign in", &["To keep bob out, take them out of group:ops (yours)", "With settings of their own again: telepy share add nas bob --account pi"], (nas, "bob"), ""),
+        (&["nas", "bob", "--back-to-group"], 0, "bob still gets into nas, through group:ops: edit, can't sign in", &["To keep bob out: telepy share group edit ops --remove bob", "With settings of their own again: telepy share add nas bob --account pi"], (nas, "bob"), ""),
         // 會牽動別人和 token。/ Others and tokens change along.
         (
             &["nas", "carol"],
@@ -1307,6 +1345,106 @@ async fn tokens_are_ticked_only_when_they_would_end() {
     assert_eq!((has(&lab, &alice, nas, "carol").await.as_str(), live_tokens(&lab, &alice, nas).await), ("", vec!["ci alice".to_string()]));
 }
 
+/// 一台真的裝置（帳號 pi、root），alice 和 bob 各自的 CLI，和 bob 電腦上的那把金鑰。伺服器自己會做的兩件事也在跑：放上和拿掉金鑰、期限到了就收。
+/// A real device (accounts pi and root), a CLI for alice and one for bob, and the key on bob's computer. The two things a real server does by itself run as well: putting keys on and taking them off, and ending what has run out.
+struct Door {
+    lab: Lab,
+    alice: LabUser,
+    bob: LabUser,
+    nas: Machine,
+    dev: Device,
+    /// 帳號 root 的編號。/ The number of the account root.
+    root: i64,
+    owner: tempfile::TempDir,
+    guest: tempfile::TempDir,
+}
+
+impl Door {
+    /// None = 這台電腦跑不了真的 ssh。/ None = this computer can't run the real ssh.
+    async fn start() -> Option<Door> {
+        let lab = Lab::start().await?;
+        if sftp_server_bin().is_none() {
+            eprintln!("skipping: no sftp-server");
+            return None;
+        }
+        tokio::spawn(telepy_server::device_keys::run(lab.app.state.clone()));
+        tokio::spawn(telepy_server::api::sharing::run_expiry(lab.app.state.clone()));
+        let (alice, bob) = (lab.user("alice").await, lab.user("bob").await);
+        let nas = lab.machine_with("nas", &[("pi", &[&lab.service]), ("root", &[&lab.service])], MachineOpts { shell: true, ..Default::default() }).await;
+        let dev = lab.device(&alice, "nas", &nas).await;
+        nas.account_home("pi");
+        nas.account_home("root");
+        lab.username(&alice, &dev, "pi").await;
+        let root = lab.username(&alice, &dev, "root").await;
+        let base = lab.ws_base().await.replace("ws://", "http://");
+        let (owner, guest) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for (home, secret) in [(&owner, api_token(&lab, &alice, &["tunnels:read", "tunnels:share"]).await), (&guest, api_token(&lab, &bob, &["tunnels:read", "ssh:exec"]).await)] {
+            let (code, _, said) = run(&mut telepy(home.path(), &["login", &base, "--token", &secret], &[]));
+            assert_eq!(code, 0, "{said}");
+        }
+        let door = Door { lab, alice, bob, nas, dev, root, owner, guest };
+        std::fs::create_dir_all(door.key().parent().unwrap()).unwrap();
+        std::fs::copy(&door.bob.key.path, door.key()).unwrap();
+        std::fs::write(door.key().with_extension("pub"), &door.bob.key.public).unwrap();
+        Some(door)
+    }
+
+    fn key(&self) -> std::path::PathBuf {
+        self.guest.path().join(".ssh/id_ed25519")
+    }
+
+    fn alices(&self, args: &[&str]) -> (i32, String, String) {
+        run(&mut telepy(self.owner.path(), args, &[]))
+    }
+
+    /// bob 的電腦上的 telepy。/ telepy on bob's computer.
+    fn bobs(&self, args: &[&str]) -> Command {
+        telepy(self.guest.path(), args, &[("SSH_AUTH_SOCK", ""), ("TELEPY_SSH_KEEP", "0")])
+    }
+
+    fn ssh(&self, account: &str, command: &str) -> Command {
+        let (device, key) = (format!("nas@{account}"), self.key());
+        self.bobs(&["ssh", &device, "-i", key.to_str().unwrap(), "--via", "ssh", "--ssh-opt", "-o BatchMode=yes", "--", command])
+    }
+
+    /// bob 的金鑰在這個帳號上。/ bob's key is on this account.
+    fn installed(&self, account: &str) -> bool {
+        self.nas.authorized_keys(account).contains(&self.bob.key.bare())
+    }
+
+    /// bob 用自己的金鑰進得去：先放上去，再真的登入。/ bob gets in with his own key: it is put on, then he signs in for real.
+    fn lets_in(&self, account: &str) {
+        let (code, out, said) = run(&mut self.bobs(&["keys", "check", &format!("nas@{account}"), "--yes"]));
+        assert!(code == 0 && self.installed(account), "{account}: {out}{said}");
+        let (code, out, said) = run(&mut self.ssh(account, "echo in-$USER"));
+        assert!(code == 0 && out.contains(&format!("in-{account}")), "{account}: {code} {out}{said}");
+    }
+
+    /// 進不去：連裝置都沒登入到。/ No way in: not even a sign-in on the device.
+    fn keeps_out(&self, account: &str) {
+        let signed_in = || self.nas.logins().iter().filter(|l| l.user == account && l.bare == self.bob.key.bare()).count();
+        let before = signed_in();
+        let (code, _, said) = run(&mut self.ssh(account, "true"));
+        assert!(code != 0 && signed_in() == before, "{account}: {code} {said}");
+    }
+
+    /// 開著的一條：裝置說 up 之後一直開著。/ One that is open: the device has said "up", and it stays.
+    fn stay(&self, account: &str) -> std::process::Child {
+        let mut child = self.ssh(account, "echo up; sleep 60").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        let mut said = String::new();
+        tokio::task::block_in_place(|| std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take().unwrap()), &mut said)).unwrap();
+        assert_eq!(said.trim(), "up");
+        child
+    }
+
+    /// 門關上了：開著的斷掉，金鑰拿掉，進不去了。/ The door is shut: what is open ends, the key comes off, there is no way in.
+    async fn is_shut(&self, account: &str, mut opened: std::process::Child) {
+        wait::until("the open connection to end", wait::LIMIT, || opened.try_wait().unwrap().is_some()).await;
+        wait::until("the key to come off", wait::LIMIT, || !self.installed(account)).await;
+        self.keeps_out(account);
+    }
+}
+
 /// 從頭到尾，對真的裝置與真的 ssh：分享了一個帳號，對方用自己的金鑰進得了那一個、進不了別的；帳號收走，開著的連線就斷，金鑰從
 /// 裝置上拿掉；取消自己的那一份而群組還給，連線和金鑰都留著；期限一到，不必誰動手也收乾淨。
 /// All the way, against a real device and the real ssh: with one account shared, the other person gets in to that one with
@@ -1315,95 +1453,615 @@ async fn tokens_are_ticked_only_when_they_would_end() {
 /// gone without anybody doing anything.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn somebody_a_tunnel_is_shared_with_gets_in_until_it_is_taken_back() {
-    let Some(lab) = Lab::start().await else { return };
-    if sftp_server_bin().is_none() {
-        eprintln!("skipping: no sftp-server");
-        return;
-    }
-    // 真的伺服器自己會做的兩件事：放上和拿掉金鑰、期限到了就收。/ What a real server does by itself: putting keys on and taking them off, and ending what has run out.
-    tokio::spawn(telepy_server::device_keys::run(lab.app.state.clone()));
-    tokio::spawn(telepy_server::api::sharing::run_expiry(lab.app.state.clone()));
-    let (alice, bob) = (lab.user("alice").await, lab.user("bob").await);
-    let nas = lab.machine_with("nas", &[("pi", &[&lab.service]), ("root", &[&lab.service])], MachineOpts { shell: true, ..Default::default() }).await;
-    let dev = lab.device(&alice, "nas", &nas).await;
-    for account in ["pi", "root"] {
-        nas.account_home(account);
-        lab.username(&alice, &dev, account).await;
-    }
-    let base = lab.ws_base().await.replace("ws://", "http://");
-    let (owner, guest) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    for (home, secret) in [(&owner, api_token(&lab, &alice, &["tunnels:read", "tunnels:share"]).await), (&guest, api_token(&lab, &bob, &["tunnels:read", "ssh:exec"]).await)] {
-        let (code, _, said) = run(&mut telepy(home.path(), &["login", &base, "--token", &secret], &[]));
-        assert_eq!(code, 0, "{said}");
-    }
-    // bob 的電腦上的那把金鑰。/ The key on bob's computer.
-    let key = guest.path().join(".ssh/id_ed25519");
-    std::fs::create_dir_all(key.parent().unwrap()).unwrap();
-    std::fs::copy(&bob.key.path, &key).unwrap();
-    std::fs::write(key.with_extension("pub"), &bob.key.public).unwrap();
-    let alices = |args: &[&str]| run(&mut telepy(owner.path(), args, &[]));
-    let bobs = |args: &[&str]| run(&mut telepy(guest.path(), args, &[("SSH_AUTH_SOCK", ""), ("TELEPY_SSH_KEEP", "0")]));
-    let ssh = |account: &str, command: &str| {
-        let device = format!("nas@{account}");
-        telepy(guest.path(), &["ssh", &device, "-i", key.to_str().unwrap(), "--via", "ssh", "--ssh-opt", "-o BatchMode=yes", "--", command], &[("SSH_AUTH_SOCK", ""), ("TELEPY_SSH_KEEP", "0")])
-    };
-    let installed = || nas.authorized_keys("pi").contains(&bob.key.bare());
-    let signed_in = |account: &str| nas.logins().iter().filter(|l| l.user == account && l.bare == bob.key.bare()).count();
-    // 開著的一條：裝置說 up 之後一直開著。/ One that is open: the device has said "up", and it stays.
-    let open = || {
-        let mut child = ssh("pi", "echo up; sleep 60").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
-        let mut said = String::new();
-        tokio::task::block_in_place(|| std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take().unwrap()), &mut said)).unwrap();
-        assert_eq!(said.trim(), "up");
-        child
-    };
-
-    let (code, _, said) = alices(&["share", "add", "nas", "bob", "--account", "pi"]);
-    assert_eq!((code, has(&lab, &alice, dev.tunnel_id, "bob").await), (0, "view pi".to_string()), "{said}");
-    let (code, out, said) = bobs(&["keys", "check", "nas@pi", "--yes"]);
-    assert!(code == 0 && installed(), "{out}{said}");
-    let (code, out, said) = run(&mut ssh("pi", "echo in-$USER"));
-    assert!(code == 0 && out.contains("in-pi"), "{code} {out}{said}");
-    let (code, _, said) = run(&mut ssh("root", "true"));
-    assert!(code != 0 && signed_in("root") == 0, "root was not shared: {code} {said}");
+    let Some(door) = Door::start().await else { return };
+    let (lab, alice, bob, nas) = (&door.lab, &door.alice, &door.bob, door.dev.tunnel_id);
+    let (code, _, said) = door.alices(&["share", "add", "nas", "bob", "--account", "pi"]);
+    assert_eq!((code, has(lab, alice, nas, "bob").await), (0, "view pi".to_string()), "{said}");
+    door.lets_in("pi");
+    door.keeps_out("root");
 
     // 帳號收走：開著的斷掉，金鑰拿掉，進不去了。/ The account taken away: what is open ends, the key comes off, there is no way in.
-    let mut opened = open();
-    let (code, _, said) = alices(&["share", "edit", "nas", "bob", "--no-accounts"]);
-    assert_eq!((code, has(&lab, &alice, dev.tunnel_id, "bob").await), (0, "view".to_string()), "{said}");
-    wait::until("the open connection to end", wait::LIMIT, || opened.try_wait().unwrap().is_some()).await;
-    wait::until("the key to come off", wait::LIMIT, || !installed()).await;
-    let before = signed_in("pi");
-    let (code, _, said) = run(&mut ssh("pi", "true"));
-    assert!(code != 0 && signed_in("pi") == before, "{code} {said}");
+    let opened = door.stay("pi");
+    let (code, _, said) = door.alices(&["share", "edit", "nas", "bob", "--no-accounts"]);
+    assert_eq!((code, has(lab, alice, nas, "bob").await), (0, "view".to_string()), "{said}");
+    door.is_shut("pi", opened).await;
 
     // 自己的取消，群組還給一樣的帳號：腳本要寫明才做；連線和金鑰都不受影響。/ Their own taken back while a group gives the same account: a script has to say so; the connection and the key are left alone.
     let r = lab.app.post("/api/user/groups", Some(&alice.token), json!({"name": "night-shift", "members": [bob.id]})).await;
     assert!(r.json["created_id"].is_i64(), "{}", r.text);
     for args in [&["share", "edit", "nas", "bob", "--permission", "edit", "--account", "pi"][..], &["share", "add", "nas", "group:night-shift", "--account", "pi"]] {
-        let (code, _, said) = alices(args);
+        let (code, _, said) = door.alices(args);
         assert_eq!(code, 0, "{args:?}: {said}");
     }
-    let (code, out, said) = bobs(&["keys", "check", "nas@pi", "--yes"]);
-    assert!(code == 0 && installed(), "{out}{said}");
-    opened = open();
-    let (code, _, said) = alices(&["share", "rm", "nas", "bob", "--yes"]);
-    assert_eq!((code, has(&lab, &alice, dev.tunnel_id, "bob").await), (2, "edit pi".to_string()), "{said}");
-    let (code, out, said) = alices(&["share", "rm", "nas", "bob", "--back-to-group"]);
-    assert_eq!((code, has(&lab, &alice, dev.tunnel_id, "bob").await), (0, String::new()), "{said}");
+    door.lets_in("pi");
+    let mut opened = door.stay("pi");
+    let (code, _, said) = door.alices(&["share", "rm", "nas", "bob", "--yes"]);
+    assert_eq!((code, has(lab, alice, nas, "bob").await), (2, "edit pi".to_string()), "{said}");
+    let (code, out, said) = door.alices(&["share", "rm", "nas", "bob", "--back-to-group"]);
+    assert_eq!((code, has(lab, alice, nas, "bob").await), (0, String::new()), "{said}");
     assert!(out.contains("bob still gets into nas, through group:night-shift: view, pi"), "{out}{said}");
-    let (code, out, said) = run(&mut ssh("pi", "echo again-$USER"));
-    assert!(code == 0 && out.contains("again-pi") && installed(), "{code} {out}{said}");
+    let (code, out, said) = run(&mut door.ssh("pi", "echo again-$USER"));
+    assert!(code == 0 && out.contains("again-pi") && door.installed("pi"), "{code} {out}{said}");
     assert!(opened.try_wait().unwrap().is_none(), "what was open goes on");
 
     // 期限到了：自己收乾淨。/ The end comes: it all goes by itself.
     let soon = (chrono::Utc::now() + chrono::Duration::seconds(4)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    let (code, _, said) = alices(&["share", "edit", "nas", "group:night-shift", "--until", &soon]);
+    let (code, _, said) = door.alices(&["share", "edit", "nas", "group:night-shift", "--until", &soon]);
     assert_eq!(code, 0, "{said}");
-    wait::until("the open connection to end with the share", wait::LIMIT, || opened.try_wait().unwrap().is_some()).await;
-    wait::until("the key to come off with the share", wait::LIMIT, || !installed()).await;
-    let before = signed_in("pi");
-    let (code, _, said) = run(&mut ssh("pi", "true"));
-    assert!(code != 0 && signed_in("pi") == before, "{code} {said}");
-    assert_eq!(has(&lab, &alice, dev.tunnel_id, "group:night-shift").await, "", "nothing is left of it");
+    door.is_shut("pi", opened).await;
+    assert_eq!(has(lab, alice, nas, "group:night-shift").await, "", "nothing is left of it");
+}
+
+/// 申請和群組，也走到真的 ssh：核准了 root 就進得去，之前不行；婉拒的什麼都沒給。放進群組的人進得來；把人拿掉、或刪掉整個群組，
+/// 開著的連線就斷，金鑰從裝置上拿掉。
+/// Requests and groups, all the way to the real ssh: with root approved they get in, and not before; what is declined gives
+/// nothing. Somebody put into a group gets in; taken out of it, or with the group deleted, what is open ends and the key comes off the device.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_approval_and_a_group_let_somebody_in_and_out_again() {
+    let Some(door) = Door::start().await else { return };
+    let (lab, alice, bob, nas) = (&door.lab, &door.alice, &door.bob, door.dev.tunnel_id);
+    let share = |args: &[&str]| {
+        let (code, out, said) = door.alices(&[&["share"], args].concat());
+        assert_eq!(code, 0, "{args:?}: {out}{said}");
+    };
+    share(&["add", "nas", "bob", "--account", "pi"]);
+    door.keeps_out("root");
+    let wants = ask(lab, bob, nas, json!({"account_ids": [door.root], "duration_secs": 7200, "reason": "swap a disk"})).await;
+    share(&["approve", &wants.to_string(), "--for", "15m", "--yes"]);
+    assert_eq!(has(lab, alice, nas, "bob").await, "view pi,root");
+    door.lets_in("root");
+    let wants = ask(lab, bob, nas, json!({"permission": "edit", "duration_secs": 3600, "reason": ""})).await;
+    share(&["decline", &wants.to_string()]);
+    assert_eq!(has(lab, alice, nas, "bob").await, "view pi,root");
+    let opened = door.stay("root");
+    share(&["rm", "nas", "bob"]);
+    door.is_shut("root", opened).await;
+
+    share(&["group", "add", "ops", "bob"]);
+    share(&["add", "nas", "group:ops", "--account", "pi"]);
+    for shuts in [&["group", "edit", "ops", "--remove", "bob", "--yes"][..], &["group", "rm", "ops", "--yes"]] {
+        door.lets_in("pi");
+        let opened = door.stay("pi");
+        share(shuts);
+        door.is_shut("pi", opened).await;
+        if shuts.contains(&"edit") {
+            share(&["group", "edit", "ops", "--add", "bob", "--yes"]);
+        }
+    }
+}
+
+/// 別人的申請，在腳本裡：清單、核准、婉拒。只寫編號的核准要先答應；每一種不能回答的都說為什麼，什麼都沒改。
+/// What others ask for, in a script: the list, approving, declining. A number alone has to be agreed to; whatever can't be answered says why, and nothing is changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_script_answers_requests() {
+    let Some(lab) = Lab::start().await else { return };
+    let (alice, bob, carol) = (lab.user("alice").await, lab.user("bob").await, lab.user("carol").await);
+    let (nas, web, locked) = (tunnel(&lab, &alice, "nas").await, tunnel(&lab, &alice, "web").await, tunnel(&lab, &alice, "locked").await);
+    let (pi, root) = (account(&lab, &alice, nas, "pi").await, account(&lab, &alice, nas, "root").await);
+    give(&lab, &alice, nas, &bob, "view", json!({"allowed_target_username_ids": [pi]})).await;
+    for (on, who) in [(nas, &carol), (web, &bob), (locked, &bob)] {
+        give(&lab, &alice, on, who, "view", json!({})).await;
+    }
+    telepy_server::db::tunnels::set_require_step_up(&lab.app.state.db, locked, true).await.unwrap();
+    // 原因是別人的字：控制碼進不了終端機，也不會自己佔一行。/ The reason is somebody else's text: its control codes don't reach the terminal, and it gets no line of its own.
+    let account = ask(&lab, &bob, nas, json!({"account_ids": [root], "duration_secs": 7200, "reason": "swap\u{1b}[31m a disk\n✓ Approved"})).await;
+    let level = ask(&lab, &carol, nas, json!({"permission": "edit", "duration_secs": 86_400, "reason": ""})).await;
+    let admin = ask(&lab, &bob, web, json!({"permission": "admin", "duration_secs": 3600, "reason": "on call"})).await;
+    let first = ask(&lab, &bob, locked, json!({"permission": "edit", "duration_secs": 3600, "reason": ""})).await;
+
+    let base = lab.ws_base().await.replace("ws://", "http://");
+    let home = tempfile::tempdir().unwrap();
+    let token = api_token(&lab, &alice, &["tunnels:read", "tunnels:share"]).await;
+    let share = |args: &[&str]| run(&mut telepy(home.path(), &[&["share"], args].concat(), &by_token(&base, &token)));
+
+    // `share ls` 說有幾個在等、怎麼看。/ `share ls` says how many wait, and how to see them.
+    assert!(share(&["ls", "nas"]).2.contains("2 access requests waiting for you: telepy share requests nas\n"));
+    assert!(share(&["ls"]).2.contains("4 access requests waiting for you: telepy share requests\n"));
+    assert_eq!(share(&["ls", "--json"]).2, "", "a program is told nothing else");
+    // 清單：先來的在前面，一列一個。/ The list: the oldest first, one row each.
+    let (code, out, err) = share(&["requests"]);
+    let rows: Vec<String> = out.lines().map(flat).collect();
+    assert_eq!((code, err.as_str(), rows[0].as_str()), (0, "", "ID TUNNEL WHO PERMISSION ACCOUNTS FOR ASKED REASON"));
+    assert!(rows[1].starts_with(&format!("{account} nas bob - root 2h 20")) && rows[1].ends_with("Z swap[31m a disk ✓ Approved"), "{out:?}");
+    assert!(rows[2].starts_with(&format!("{level} nas carol edit - 1d 20")) && rows[2].ends_with("Z -") && rows.len() == 5, "{out}");
+    let (code, out, _) = share(&["requests", "nas", "--json"]);
+    let list: Value = serde_json::from_str(&out).unwrap();
+    let ids: Vec<(i64, &str, &str)> = list.as_array().unwrap().iter().map(|r| (r["id"].as_i64().unwrap(), r["tunnel"].as_str().unwrap(), r["requester"]["username"].as_str().unwrap())).collect();
+    assert_eq!((code, ids), (0, vec![(account, "nas", "bob"), (level, "nas", "carol")]));
+    // 只能看通道的登入：知道有幾個在等，其他的不知道，也說為什麼。/ A sign-in that may only read tunnels: how many wait is known, the rest isn't, and it says why.
+    let reads = api_token(&lab, &alice, &["tunnels:read"]).await;
+    let (code, out, err) = run(&mut telepy(home.path(), &["share", "requests", "nas"], &by_token(&base, &reads)));
+    assert_eq!((code, out.lines().skip(1).map(flat).collect::<Vec<_>>()), (0, vec!["? nas ? ? ? ? ? ?".to_string(); 2]), "{err}");
+    assert!(flat(&err).starts_with("Shown without who asks, and for what. The API token from TELEPY_TOKEN was not given tunnels:share."), "{err}");
+
+    // 不是我管的：說由誰決定；連通道都沒分享給我的，跟沒有這個編號一樣。/ One that isn't mine to answer: who decides. On a tunnel that isn't even shared with me it is as if there were no such number.
+    let hers = api_token(&lab, &carol, &["tunnels:read", "tunnels:share"]).await;
+    for (id, exits, says) in [
+        (account, 4, format!("Request {account} isn't yours to answer: only the tunnel's owner, or an ADMIN on it, decides.")),
+        (admin, 1, format!("There is no request {admin} for you to answer. What waits for you: telepy share requests")),
+    ] {
+        let (code, _, err) = run(&mut telepy(home.path(), &["share", "decline", &id.to_string()], &by_token(&base, &hers)));
+        assert_eq!((code, flat(&err)), (exits, format!("telepy: {says}")));
+    }
+
+    // (打的, 結束碼, 標準輸出開頭, 標準錯誤裡要有的, 之後 (通道, 誰) 有什麼) / (what is typed, the exit code, how stdout begins, what stderr must have, what (tunnel, who) has after)
+    let (n_account, n_level, n_admin, n_first) = (account.to_string(), level.to_string(), admin.to_string(), first.to_string());
+    let link = format!("only in the web app. https://127.0.0.1/tunnels/{locked}?tab=access");
+    let by_now = |id: &str| format!("You approved request {id} already (just now).");
+    let cases: [(&[&str], i32, &str, &[&str], (i64, &str), &str); 12] = [
+        (&["approve"], 2, "", &["required arguments were not provided: <NUMBER>"], (nas, "bob"), "view pi"),
+        (
+            &["approve", &n_account],
+            2,
+            "",
+            &["bob can sign in to nas as root, for 2 hours: it ends by itself at ", " Why they ask: “swap[31m a disk ✓ Approved” ", "Nothing was done: this has to be agreed to. To do it without being asked, add --yes."],
+            (nas, "bob"),
+            "view pi",
+        ),
+        (&["approve", &n_account, "--for", "5m", "--yes"], 2, "", &["An approval lasts from 15 minutes to 7 days: --for 15m up to --for 7d."], (nas, "bob"), "view pi"),
+        (&["approve", &format!("#{account}"), "--for", "1h", "--yes"], 0, "bob can sign in to nas as root, until ", &[], (nas, "bob"), "view pi,root"),
+        (&["approve", &n_account, "--yes"], 1, "", &[&by_now(&n_account)], (nas, "bob"), "view pi,root"),
+        (&["decline", &n_level], 0, "Declined: carol wants edit on nas, for 1 day", &["They see the answer in the web app, and can ask again."], (nas, "carol"), "view"),
+        (&["approve", &n_level, "--yes"], 1, "", &[&format!("You declined request {level} already (just now).")], (nas, "carol"), "view"),
+        (&["approve", "999", "--yes"], 1, "", &["There is no request 999 for you to answer. What waits for you: telepy share requests"], (nas, "carol"), "view"),
+        // 給更多之前要先確認是你的通道：核准只能在網頁上；婉拒誰都沒有變多，照做。/ A tunnel that confirms it's you before anybody gets more: approving works only on the web; declining gives nobody anything and is done.
+        (&["approve", &n_first, "--yes"], 4, "", &[&link], (locked, "bob"), "view"),
+        (&["decline", &n_first], 0, "Declined: bob wants edit on locked, for 1 hour", &["can ask again"], (locked, "bob"), "view"),
+        // 一次說完的 JSON：沒答應的也有清單和要加的旗標。/ JSON says it in one piece, the list and the flag to add included when nobody agreed.
+        (&["approve", &n_admin, "--json"], 2, "{", &["Then it goes back to: view, can't sign in."], (web, "bob"), "view"),
+        (&["requests", "nope"], 1, "", &["No tunnel called 'nope'"], (web, "bob"), "view"),
+    ];
+    for (args, exits, out_starts, err_has, (on, who), after) in cases {
+        let (code, out, err) = share(args);
+        assert_eq!(code, exits, "{args:?}: {out} {err}");
+        assert!(if out_starts.is_empty() { out.is_empty() } else { out.starts_with(out_starts) }, "{args:?}: {out}");
+        for part in err_has {
+            assert!(flat(&err).contains(part), "{args:?}: {part}: {err}");
+        }
+        assert_eq!(has(&lab, &alice, on, who).await, after, "{args:?}");
+    }
+    let (_, out, _) = share(&["approve", &n_admin, "--json"]);
+    let asked: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((&asked["done"], &asked["needs"], &asked["changes"][0]["after"]["permission_type"]), (&json!(false), &json!("--yes"), &json!("admin")), "{out}");
+    let (code, out, err) = share(&["approve", &n_admin, "--json", "--yes"]);
+    let done: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out} {err}"));
+    assert_eq!((code, &done["done"], &done["request"]["status"], &done["request"]["decided_by"], &done["request"]["tunnel"]), (0, &json!(true), &json!("approved"), &json!("alice"), &json!("web")), "{out}");
+    assert_eq!(has(&lab, &alice, web, "bob").await, "admin");
+    // 都回答完了：一列都沒有，說一聲。/ All answered: not a row, and one line that says so.
+    assert_eq!(share(&["requests"]), (0, String::new(), "No access requests wait for you.\n".into()));
+    // 帳號停用了的：婉拒了就好，對方看不到回答、也不能再申請，不說那一句。/ From an account that is disabled: declined, and without the sentence about seeing the answer and asking again, which they can't.
+    let third = tunnel(&lab, &alice, "third").await;
+    give(&lab, &alice, third, &carol, "view", json!({})).await;
+    let off = ask(&lab, &carol, third, json!({"permission": "edit", "duration_secs": 3600, "reason": ""})).await;
+    let enabled = |on: i64| sqlx::query("UPDATE auth_user SET is_active = ? WHERE id = ?").bind(on).bind(carol.id).execute(&lab.app.state.db.write);
+    enabled(0).await.unwrap();
+    assert_eq!(share(&["decline", &off.to_string()]), (0, "Declined: carol (disabled) wants edit on third, for 1 hour\n".into(), String::new()));
+    enabled(1).await.unwrap();
+    // 對方自己撤回的：說是誰。/ Withdrawn by whoever asked: it says by whom.
+    let again = ask(&lab, &carol, nas, json!({"permission": "edit", "duration_secs": 3600, "reason": ""})).await;
+    assert_eq!(lab.app.delete(&format!("/api/reverse/access-requests/{again}"), Some(&carol.token)).await.status.as_u16(), 204);
+    let (code, _, err) = share(&["decline", &again.to_string()]);
+    assert!(code == 1 && flat(&err).contains(&format!("carol withdrew request {again} (just now).")), "{code}: {err}");
+}
+
+/// 在終端機上：沒寫編號就從清單選，設定頁只問多久，它的 Enter 就是答應；只寫編號的先說清楚再問一次。頁面開著的時候有人先回答了、
+/// 或會怎樣變了，都不會照舊的做。
+/// On a terminal: without a number it is picked from the list, the page asks only for how long and its Enter is the yes; a number alone is told in full and asked about once. When somebody answers first while the page is open, or what it comes to changes, it isn't done by what was said before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn requests_are_answered_on_a_terminal() {
+    let Some(lab) = Lab::start().await else { return };
+    let (alice, bob, carol, erin) = (lab.user("alice").await, lab.user("bob").await, lab.user("carol").await, lab.user("erin").await);
+    let (nas, locked) = (tunnel(&lab, &alice, "nas").await, tunnel(&lab, &alice, "locked").await);
+    let (pi, root) = (account(&lab, &alice, nas, "pi").await, account(&lab, &alice, nas, "root").await);
+    give(&lab, &alice, nas, &bob, "admin", json!({"allowed_target_username_ids": [pi]})).await;
+    let team = give_group(&lab, &bob, "bob-team", &[&erin], nas, "view").await;
+    let r = lab.app.patch(&format!("/tunnels/share/{nas}/{}", bob.id), Some(&alice.token), json!({"permission_type": "view"})).await;
+    assert!(r.status.is_success(), "{}", r.text);
+    give(&lab, &alice, nas, &carol, "admin", json!({})).await;
+    give(&lab, &alice, locked, &bob, "view", json!({})).await;
+    telepy_server::db::tunnels::set_require_step_up(&lab.app.state.db, locked, true).await.unwrap();
+    let home = signed_in(&lab, &alice, &["--scope", "tunnels:read tunnels:share"], Page { ticked: &["tunnels:share"], ..Page::default() }).await;
+    let h = home.path();
+    let wants_root = json!({"account_ids": [root], "duration_secs": 7200, "reason": "swap a disk"});
+    let wants_admin = json!({"permission": "admin", "duration_secs": 7200, "reason": ""});
+
+    let (code, said) = Run::on(&telepy(h, &["share", "approve"], &[])).end();
+    assert!(code == 1 && said.contains("No access requests wait for you."), "{code}: {said}");
+    let id = ask(&lab, &bob, nas, wants_root.clone()).await;
+    let first = ask(&lab, &bob, locked, json!({"permission": "edit", "duration_secs": 3600, "reason": ""})).await;
+    let (code, said) = Run::on(&telepy(h, &["share", "requests"], &[])).end();
+    let answer = format!("Answer one: `telepy share approve {id}` or `telepy share decline {id}`");
+    assert!(code == 0 && said.starts_with(&format!("{id} bob wants to sign in to nas as root, for 2 hours just now “swap a disk” {first} bob wants edit on locked")) && said.ends_with(&answer), "{code}: {said}");
+    // 有一條通道的讀不到：其他的照樣列、照樣選；沒列出來的是哪一條，先說。寫了編號的不必說。
+    // On one tunnel they can't be read: the others are listed and picked all the same, and it says first which one is missing. With a number written it goes without saying.
+    let secs = |v: &'static str| sqlx::query("UPDATE telepy_access_request SET duration_secs = ? WHERE id = ?").bind(v).bind(first).execute(&lab.app.state.db.write);
+    secs("unreadable").await.unwrap();
+    let missing = "Telepy didn't answer for locked, so what is asked for there isn't shown. Try again in a moment.";
+    let (code, said) = Run::on(&telepy(h, &["share", "requests"], &[])).end();
+    assert!(code == 0 && said.contains("“swap a disk” locked: 1 access request Answer one:") && said.ends_with(missing), "{code}: {said}");
+    for which in ["approve", "decline"] {
+        let mut t = Run::on(&telepy(h, &["share", which], &[]));
+        t.answer(&format!("{which} which request?"), "\u{1b}");
+        let (code, said) = t.end();
+        assert!(code == 130 && said.contains(missing), "{code}: {said}");
+    }
+    let mut t = Run::on(&telepy(h, &["share", "approve", &id.to_string()], &[]));
+    t.answer("Approve it? [y/N]", "\r");
+    let (code, said) = t.end();
+    assert!(code == 1 && !said.contains(missing), "{code}: {said}");
+    secs("3600").await.unwrap();
+
+    // 選單 → 設定頁：Esc 回清單，再一次就離開。/ The menu, then the page: Esc goes back to the list, and once more leaves.
+    let mut t = Run::on(&telepy(h, &["share", "approve"], &[]));
+    t.answer("approve it in the web app", &format!("{id}\r"));
+    t.then("What they asked for.", "\u{1b}");
+    t.then("approve which request?", "\u{1b}");
+    assert_eq!((t.end().0, has(&lab, &alice, nas, "bob").await.as_str()), (130, "view pi"));
+    // 改成一小時：進了指令，Enter 之後不再問。/ An hour instead: it goes into the command, and after Enter nothing is asked.
+    let mut t = Run::on(&telepy(h, &["share", "approve"], &[]));
+    t.answer("approve which request?", "bob\r");
+    t.then("for 2 hours from when you press Enter", "\u{1b}[C");
+    t.then("for 1 hour from when you press Enter", "\r");
+    let (code, said) = t.end();
+    let done = said.rsplit_once(&format!("→ telepy share approve {id} --for 1h ")).map(|(_, after)| after);
+    assert!(code == 0 && done.is_some_and(|done| done.starts_with("✓ bob can sign in to nas as root, until ") && !done.contains("[y/N]")), "{code}: {said}");
+    assert_eq!(said.matches("→ telepy share approve").count(), 1, "the line to type is told once: {said}");
+    assert_eq!(has(&lab, &alice, nas, "bob").await, "view pi,root");
+
+    // 只寫編號的：說清楚、問一次，預設是不要；答應了就做，剛說過的不再說。/ A number alone: told in full and asked about once, "no" being the default; agreed to, it is done, and what was just said isn't said again.
+    let id = ask(&lab, &bob, nas, wants_admin.clone()).await;
+    let typed = ["share", "approve", &id.to_string()];
+    let also = "- Also: erin: no access → view, can't sign in, until ";
+    let mut t = Run::on(&telepy(h, &typed, &[]));
+    t.answer("Approve it? [y/N]", "\r");
+    let (code, said) = t.end();
+    assert!(code == 1 && said.starts_with("bob can sign in to nas with every account, share it with others and delete it, for 2 hours: it ends by itself at ") && said.contains(also) && said.contains("- They gave no reason.") && said.ends_with("- Nothing was changed."), "{code}: {said}");
+    // 編號和多久都寫了的：照樣先問；打的就是全部，沒有什麼要補印的。/ With the number and the length written: asked about just the same, and since that is all there is to type, no line is printed.
+    let mut t = Run::on(&telepy(h, &[&typed[..], &["--for", "3h"]].concat(), &[]));
+    t.answer("Approve it? [y/N]", "\r");
+    let (code, said) = t.end();
+    assert!(code == 1 && said.starts_with("bob can sign in to nas with every account") && said.contains("for 3 hours: it ends by itself at "), "{code}: {said}");
+    // 選了又說了多久的：沒有設定頁，一樣先問。/ Picked, with how long already said: no page, and asked about just the same.
+    let mut t = Run::on(&telepy(h, &["share", "approve", "--for", "4h"], &[]));
+    t.answer("approve which request?", "bob\r");
+    t.answer("Approve it? [y/N]", "n\r");
+    let (code, said) = t.end();
+    assert!(code == 1 && said.contains(&format!("→ telepy share approve {id} --for 4h ")) && said.contains("for 4 hours: it ends by itself at "), "{code}: {said}");
+
+    // 設定頁開著的時候，會跟著變的人不一樣了：按了 Enter 也不照舊的做，再說一次、再問。/ Who changes along becomes another matter while the page is open: its Enter doesn't do it by the old list, it is told and asked again.
+    let mut t = Run::on(&telepy(h, &["share", "approve"], &[]));
+    t.answer("approve which request?", "bob\r");
+    t.answer("Also: erin: no access → view, can't sign in (in group:bob-team, which bob made)", "");
+    let r = lab.app.delete(&format!("/api/user/groups/{team}"), Some(&bob.token)).await;
+    assert!(r.status.is_success(), "{}", r.text);
+    t.answer("Enter approve", "\r");
+    t.answer("Approve it? [y/N]", "\r");
+    let (code, said) = t.end();
+    let asked = said.rsplit_once("Somebody changed this just now, so nothing was done yet. What it would do by now:").map(|(_, after)| after);
+    assert!(code == 1 && asked.is_some_and(|asked| !asked.contains("erin")) && has(&lab, &alice, nas, "bob").await == "view pi,root", "{code}: {said}");
+    // 有人先回答了：說是誰、怎麼回答的。/ Somebody was first: who, and what they said.
+    let mut t = Run::on(&telepy(h, &["share", "approve"], &[]));
+    t.answer("approve which request?", "bob\r");
+    t.answer("Enter approve", "");
+    let r = lab.app.post(&format!("/api/reverse/access-requests/{id}/deny"), Some(&carol.token), json!({})).await;
+    assert!(r.status.is_success(), "{}", r.text);
+    t.answer("Enter approve", "\r");
+    let (code, said) = t.end();
+    assert!(code == 1 && said.ends_with(&format!("carol declined request {id} already (just now).")) && has(&lab, &alice, nas, "bob").await == "view pi,root", "{code}: {said}");
+
+    // 整份分享比選的那麼久先到期：選到那一個才說。選單開著的時候變成要先確認的：不出設定頁，直接說只能在網頁上。視窗放不下整份的：Enter 之後列出來再問。
+    // The whole share ends before the length chosen: told with that length only. A tunnel that asks for a confirmation only since the menu is open: no page, and it says that this works on the web. A window too low for all of it: after the Enter it is listed and asked about.
+    let web = tunnel(&lab, &alice, "web").await;
+    let ends = (chrono::Utc::now() + chrono::Duration::hours(5)).to_rfc3339();
+    give(&lab, &alice, web, &erin, "view", json!({"expires_at": ends})).await;
+    sqlx::query("UPDATE auth_user SET email = username || '@example.com'").execute(&lab.app.state.db.write).await.unwrap();
+    let hers = ask(&lab, &erin, web, json!({"permission": "edit", "duration_secs": 7200, "reason": "a word ".repeat(60)})).await;
+    let mut t = Run::on(&telepy(h, &["share", "approve"], &[]));
+    t.answer("approve which request?", "erin\r");
+    t.answer("when you press Enter", "\u{1b}[D");
+    t.then("That is when all of their access to web ends, which is sooner than 7 days.", "\u{1b}");
+    t.then("approve which request?", "");
+    telepy_server::db::tunnels::set_require_step_up(&lab.app.state.db, web, true).await.unwrap();
+    t.answer("approve which request?", "erin\r");
+    let (code, said) = t.end();
+    assert!(code == 4 && said.ends_with(&format!("only in the web app. https://127.0.0.1/tunnels/{web}?tab=access")), "{code}: {said}");
+    telepy_server::db::tunnels::set_require_step_up(&lab.app.state.db, web, false).await.unwrap();
+    let mut t = Run::in_rows(&telepy(h, &["share", "approve"], &[]), 6);
+    t.answer("approve which request?", "erin\r");
+    t.answer("Enter approve", "\r");
+    t.answer("Approve it? [y/N]", "\r");
+    let (code, said) = t.end();
+    assert!(code == 1 && said.contains("The window was too small to show all of this, so nothing was done yet: - erin (erin@example.com) can see web") && has(&lab, &alice, web, "erin").await == "view  until", "{code}: {said}");
+    // 自己的申請：分享歸我管了也不能自己回答；只剩這種的話，沒有清單，說是為什麼。/ A request of one's own isn't answered by oneself, also when the sharing is theirs to manage by now; with only such ones there is no list, and it says why.
+    let r = lab.app.post(&format!("/api/reverse/access-requests/{hers}/deny"), Some(&alice.token), json!({})).await;
+    assert!(r.status.is_success(), "{}", r.text);
+    let own = ask(&lab, &erin, web, json!({"permission": "edit", "duration_secs": 3600, "reason": ""})).await;
+    let r = lab.app.patch(&format!("/tunnels/share/{web}/{}", erin.id), Some(&alice.token), json!({"permission_type": "admin"})).await;
+    assert!(r.status.is_success(), "{}", r.text);
+    let erins = signed_in(&lab, &erin, &["--scope", "tunnels:read tunnels:share"], Page { ticked: &["tunnels:share"], ..Page::default() }).await;
+    for (which, what) in [("approve", "approved"), ("decline", "answered")] {
+        let (code, said) = Run::on(&telepy(erins.path(), &["share", which], &[])).end();
+        assert!(code == 1 && said.ends_with(&format!("None of the requests that wait can be {what} here: {own} erin wants edit on web, for 1 hour your own request: somebody else has to answer it")), "{code}: {said}");
+    }
+
+    // 婉拒：選了就做，不問；要先確認的通道也可以。/ Declining: picked and done, nothing is asked; a tunnel that confirms it's you first can be declined too.
+    let mut t = Run::on(&telepy(h, &["share", "decline"], &[]));
+    t.answer("decline which request?", "bob\r");
+    let (code, said) = t.end();
+    let done = said.rsplit_once(&format!("→ telepy share decline {first} ")).map(|(_, after)| after);
+    assert_eq!((code, done), (0, Some("✓ Declined: bob wants edit on locked, for 1 hour They see the answer in the web app, and can ask again.")), "{said}");
+    // 用 token 的什麼都不問。/ With a token nothing is asked.
+    let token = api_token(&lab, &alice, &["tunnels:read", "tunnels:share"]).await;
+    let base = lab.ws_base().await.replace("ws://", "http://");
+    let (code, said) = Run::on(&telepy(h, &["--server", &base, "--token", &token, "share", "approve"], &[])).end();
+    assert!(code == 2 && said.contains(&format!("Say which request: telepy --server {base} --token … share approve <number>")) && said.contains("With --token or TELEPY_TOKEN nothing is asked."), "{code}: {said}");
+}
+
+/// 腳本管自己的群組：建、列、加人、拿掉人、改名、刪除。會動到別人的存取時不停下來等：沒寫 `--yes` 就不做，印出誰會怎麼變，
+/// 結束碼 2。有一個名字找不到就整個不做。要先確認的通道：加人只能在網頁上，拿掉人可以。
+/// A script keeps its groups: making, listing, adding people, taking them out, renaming, deleting. Where that changes what
+/// others can use it doesn't wait for an answer: without `--yes` nothing is done, who changes and how is listed, exit code 2.
+/// When one name can't be found, none of it is done. On a tunnel that asks for a confirmation first, adding works only on the web and taking out works here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_script_keeps_groups() {
+    let Some(lab) = Lab::start().await else { return };
+    let (alice, bob, dave, erin) = (lab.user("alice").await, lab.user("bob").await, lab.user("dave").await, lab.user("erin").await);
+    let base = lab.ws_base().await.replace("ws://", "http://");
+    let token = api_token(&lab, &alice, &["tunnels:read", "tunnels:share"]).await;
+    let home = tempfile::tempdir().unwrap();
+    let go = |args: &[&str]| {
+        let (code, said, err) = run(&mut telepy(home.path(), &[&["share"], args].concat(), &by_token(&base, &token)));
+        (code, said, flat(&err))
+    };
+    let is = |got: (i32, String, String), code: i32, said: &str, err: &str| assert_eq!((got.0, flat(&got.1).as_str(), got.2.as_str()), (code, said, err));
+
+    // 還沒有群組、也還沒有可以分享的通道：建得了空的，加不了人。/ No group yet, and no tunnel to share: an empty one can be made, and nobody can be added.
+    is(go(&["group"]), 0, "", "You have no groups yet. Make one: telepy share group add <name> <username>");
+    is(go(&["group", "add", "early", "dave"]), 4, "", "telepy: You can't add anybody to a group yet: that takes a tunnel you own, or one you are an ADMIN on.");
+    is(go(&["group", "add", "early"]), 0, "Created the group early, with nobody in it yet", "Nothing is shared with it yet. To share a tunnel: telepy share add <tunnel> group:early Add people: telepy share group edit early --add <username>");
+
+    // 沒有這個權限的 token：說少了哪一個。連通道都不能讀的也一次說完，不會先說那一個、補好了再說這一個。
+    // A token without the permission: it says which one is missing. One that can't even read the tunnels is told both at once, not that first and this the next time.
+    for held in ["tunnels:read", "ssh:exec"] {
+        let lacking = api_token(&lab, &alice, &[held]).await;
+        for args in [&["group"][..], &["group", "ls", "--json"], &["group", "add", "late"], &["add", "nas", "dave", "--no-accounts"], &["approve", "1"]] {
+            let (code, said, err) = run(&mut telepy(home.path(), &[&["share"], args].concat(), &by_token(&base, &lacking)));
+            let says = "telepy: The API token from TELEPY_TOKEN was not given tunnels:share. Make one with tunnels:read and tunnels:share";
+            assert!(code == 4 && said.is_empty() && flat(&err).starts_with(says), "{held} {args:?} {code}: {said} {err}");
+        }
+    }
+
+    let (nas, web) = (tunnel(&lab, &alice, "nas").await, tunnel(&lab, &alice, "web").await);
+    account(&lab, &alice, nas, "pi").await;
+    account(&lab, &alice, web, "deploy").await;
+    let (code, said, err) = go(&["group", "add", "ops", "dave", "Erin", "group:early", "alice", "nobody-like-this"]);
+    assert!(code == 1 && said.is_empty() && ["No person called 'Erin'. Did you mean erin?", "'group:early'", "alice is yourself", "'nobody-like-this'"].iter().all(|part| err.contains(part)), "{code}: {err}");
+    assert_eq!(my_groups(&lab, &alice).await, ["early"], "nothing was made");
+    is(go(&["group", "add", "ops", "dave", "erin", "dave"]), 0, "Created the group ops: dave, erin", "Nothing is shared with it yet. To share a tunnel: telepy share add <tunnel> group:ops");
+    is(go(&["group", "add", " OPS "]), 1, "", "telepy: You already have a group called ops. To change who is in it: telepy share group edit ops");
+    for args in [&["group", "add", " "][..], &["group", "edit", "ops", "--name", " "]] {
+        is(go(args), 2, "", "telepy: A group needs a name.");
+    }
+    // 給程式的：建好的那一個，和刪掉之後誰變了。/ For programs: the one that was made, and who changed when it was deleted.
+    let made: Value = serde_json::from_str(&go(&["group", "add", "third", "dave", "--json"]).1).unwrap();
+    assert_eq!((&made["done"], &made["group"]["name"], &made["group"]["member_names"]), (&json!(true), &json!("third"), &json!(["dave"])));
+    let gone: Value = serde_json::from_str(&go(&["group", "rm", "third", "--json"]).1).unwrap();
+    assert_eq!((&gone["done"], &gone["changes"], &gone["tokens"]), (&json!(true), &json!([]), &json!([])));
+
+    // 照它說的分享，裡面的人就都有了。/ Shared as it says, everybody in it has it.
+    for args in [&["add", "nas", "group:ops", "--permission", "edit", "--account", "pi"][..], &["add", "web", "group:ops", "--permission", "admin", "--yes"]] {
+        let (code, _, err) = go(args);
+        assert_eq!(code, 0, "{err}");
+    }
+    assert_eq!((through(&lab, &alice, nas, &dave).await, through(&lab, &alice, web, &erin).await), ("edit pi".to_string(), "admin".to_string()));
+    let table = go(&["group", "ls"]).1;
+    assert_eq!(rows(&table), [["GROUP", "PEOPLE", "TUNNELS"], ["early", "-", "-"], ["ops", "dave,erin", "nas,web"]]);
+    let (code, said, _) = go(&["group", "--json"]);
+    let all: Value = serde_json::from_str(&said).unwrap();
+    assert_eq!((code, &all[1]["name"], &all[1]["shares"][0]["tunnel_name"]), (0, &json!("ops"), &json!("nas")));
+
+    // 沒寫 `--yes`：列出來，什麼都沒做。對方建的 token 會跟著失效，也在裡面。/ Without `--yes` it is listed and nothing is done, with the token one of them made, which ends with it.
+    tunnel_token(&lab, &erin, web, "deploy-bot", "deploy").await;
+    let change = ["group", "edit", "ops", "--add", "bob", "--remove", "erin"];
+    let list = "add bob nas: no access → edit, pi web: no access → admin, every account remove erin nas: edit, pi → no access web: admin, every account → no access token deploy-bot of web: stops working (erin made it)";
+    let needs = "Nothing was done: this has to be agreed to. To do it without being asked, add --yes.";
+    is(go(&change), 2, "", &format!("ops will change like this: {list} {needs}"));
+    let (code, said, _) = go(&[&change[..], &["--json"]].concat());
+    let answer: Value = serde_json::from_str(&said).unwrap();
+    assert_eq!((code, &answer["done"], &answer["needs"], answer["changes"].as_array().map(Vec::len)), (2, &json!(false), &json!("--yes"), Some(4)), "{said}");
+    assert_eq!((my_groups(&lab, &alice).await, live_tokens(&lab, &alice, web).await), (vec!["early".to_string(), "ops dave,erin".into()], vec!["deploy-bot erin".to_string()]));
+    is(go(&[&change[..], &["--yes"]].concat()), 0, "Added bob to ops, and took erin out", &format!("{list} nas is offline: the keys come off once it is back web is offline: the keys come off once it is back"));
+    assert_eq!((through(&lab, &alice, nas, &bob).await, through(&lab, &alice, nas, &erin).await, live_tokens(&lab, &alice, web).await), ("edit pi".to_string(), String::new(), vec![]));
+    // 重跑的腳本：本來就是這樣，不算錯。/ A script run once more: it is so already, and that is no error.
+    is(go(&change), 0, "", "Nothing to change in ops. In ops already: bob Not in ops: erin");
+    let (code, said, err) = go(&[&change[..], &["--json"]].concat());
+    assert_eq!((code, serde_json::from_str::<Value>(&said).unwrap(), err.as_str()), (0, json!({"done": false, "changes": [], "tokens": []}), ""));
+    is(go(&["group", "edit", "ops", "--add", "dave", "--remove", "dave"]), 2, "", "telepy: dave is written after both --add and --remove.");
+    // 沒有通道分享給它的：誰的存取都不會變，直接做。/ One that nothing is shared with: nobody's access changes, so it is done at once.
+    is(go(&["group", "edit", "early", "--add", "erin"]), 0, "Added erin to early", "Nothing is shared with it yet. To share a tunnel: telepy share add <tunnel> group:early");
+
+    is(go(&["group", "edit", "ops", "--name", "early"]), 1, "", "telepy: You already have a group called early. To change who is in it: telepy share group edit early");
+    is(go(&["group", "edit", "ops", "--name", "on-call"]), 0, "Renamed ops to on-call", "Commands that say group:ops have to say group:on-call from now on.");
+    // 本來就叫這個；只改大小寫的，不算撞到自己。/ It is called that already; a different case only is no clash with itself.
+    is(go(&["group", "edit", "on-call", "--name", "on-call"]), 0, "", "It is called on-call already.");
+    is(go(&["group", "edit", "on-call", "--name", "On-Call"]), 0, "Renamed on-call to On-Call", "Commands that say group:on-call have to say group:On-Call from now on.");
+    let (code, said, err) = go(&["group", "edit", "On-Call", "--name", "on-call", "--json"]);
+    let back: Value = serde_json::from_str(&said).unwrap_or_else(|e| panic!("{e}: {said} {err}"));
+    assert_eq!((code, &back["done"], &back["group"]["name"]), (0, &json!(true), &json!("on-call")));
+    is(go(&["group", "edit", "on-call"]), 2, "", "telepy: Say what to change: telepy share group edit on-call --add <username> (or --remove <username>, or --name <new name>) Your groups: telepy share group ls");
+
+    // 要先確認的通道：給人更多只能在網頁上，拿走一直都可以。/ A tunnel that asks for a confirmation first: giving more works only on the web, taking away works anywhere.
+    telepy_server::db::tunnels::set_require_step_up(&lab.app.state.db, web, true).await.unwrap();
+    is(go(&["group", "edit", "on-call", "--add", "erin", "--yes"]), 4, "", &format!("telepy: Nothing was changed: before anybody gets more access to web, Telepy asks for a confirmation, and that works only in the web app. {base}/tunnels/groups"));
+    let (code, said, err) = go(&["group", "edit", "on-call", "--remove", "bob", "--yes"]);
+    assert_eq!((code, flat(&said).as_str(), through(&lab, &alice, web, &bob).await.as_str()), (0, "Took bob out of on-call", ""), "{err}");
+
+    // 別人的群組改不了；只限某幾條通道的 token 連看都不行。/ Somebody else's group can't be changed; with a token for some of the tunnels they can't even be seen.
+    let theirs = tunnel(&lab, &bob, "bobs").await;
+    give_group(&lab, &bob, "crew", &[&alice], theirs, "view").await;
+    is(go(&["group", "edit", "crew", "--remove", "alice", "--yes"]), 1, "", "telepy: crew is a group bob made: only bob can change it.");
+    let later = (chrono::Utc::now() + chrono::Duration::days(30)).to_rfc3339();
+    let r = lab.app.post("/api/auth/tokens", Some(&alice.token), json!({"name": "nas only", "scopes": ["tunnels:read", "tunnels:share"], "confirm": ["tunnels:share"], "tunnel_ids": [nas], "expires_at": later})).await;
+    let limited = r.json["secret"].as_str().unwrap_or_else(|| panic!("{}", r.text)).to_string();
+    let (code, said, err) = run(&mut telepy(home.path(), &["share", "group"], &by_token(&base, &limited)));
+    assert!(code == 4 && said.is_empty() && flat(&err).starts_with("telepy: This sign-in works for some of your tunnels only") && flat(&err).ends_with("Use an API token that isn't limited to some tunnels."), "{code}: {err}");
+
+    // 管理員關掉「分享通道」：群組只剩看和刪除，連拿掉人、改名都不行（伺服器的規則，跟網頁一樣）。還沒選、還沒列出任何東西就說。
+    // An admin turned "Share tunnels" off: groups can only be looked at and deleted; not even taking somebody out or renaming works (the server's rule, as on the web). It is said before anything is picked or listed.
+    let feature = json!({"subject": "user", "id": alice.id, "feature": "tunnels.share", "value": "deny"});
+    let r = lab.app.put("/api/access/grants", Some(&lab.admin_token), feature).await;
+    assert_eq!(r.status.as_u16(), 200, "{}", r.text);
+    let off = "telepy: Sharing is turned off for your account, so groups can't be made or changed, only deleted. Ask an admin.";
+    for args in [&["group", "add", "more"][..], &["group", "edit", "on-call", "--remove", "dave", "--yes"], &["group", "edit", "on-call", "--add", "bob"], &["group", "edit", "on-call", "--name", "x"]] {
+        is(go(args), 4, "", off);
+    }
+    assert_eq!((go(&["group"]).0, my_groups(&lab, &alice).await), (0, vec!["early erin".to_string(), "on-call dave".into()]));
+
+    // 刪除：先列出誰失去什麼；做完說怎麼再建一個。分享被關掉時也可以。/ Deleting: who loses what is listed first; afterwards, how to make it again. It works while sharing is turned off, too.
+    let list = "dave: nas: edit, pi → no access web: admin, every account → no access";
+    is(go(&["group", "rm", "on-call"]), 2, "", &format!("Without on-call, its people lose what they have through it: {list} {needs}"));
+    let offline = "nas is offline: the keys come off once it is back web is offline: the keys come off once it is back";
+    is(go(&["group", "rm", "on-call", "--yes"]), 0, "Deleted the group on-call", &format!("{list} {offline} To make it again: telepy share group add on-call dave Then these tunnels have to be shared with it again: nas, web"));
+    assert_eq!((my_groups(&lab, &alice).await, through(&lab, &alice, nas, &dave).await), (vec!["early erin".to_string()], String::new()));
+    is(go(&["group", "rm", "on-call"]), 1, "", "telepy: None of your groups is called 'on-call'.");
+    is(go(&["group", "rm", "early"]), 0, "Deleted the group early", "To make it again: telepy share group add early erin");
+    let r = lab.app.put("/api/access/grants", Some(&lab.admin_token), json!({"subject": "user", "id": alice.id, "feature": "tunnels.share", "value": "allow"})).await;
+    assert_eq!(r.status.as_u16(), 200, "{}", r.text);
+    // 分享給還沒有人的群組：接著說怎麼把人加進去。/ Shared with a group nobody is in yet: how to put people into it comes next.
+    go(&["group", "add", "newcomers"]);
+    let (code, said, err) = go(&["add", "nas", "group:newcomers", "--no-accounts"]);
+    assert!(code == 0 && flat(&said).starts_with("group:newcomers (whoever joins it; nobody is in it now) can see nas") && err.contains("Add people: telepy share group edit newcomers --add <username>"), "{code}: {said} {err}");
+}
+
+/// 在終端機上改群組：選一個、在所有人的清單上勾、看清楚誰會怎麼變、答應一次。名單開著的時候別人改了，不會蓋掉；說過的不算數了就
+/// 再說一次、再問。
+/// Changing a group on a terminal: pick one, tick in the list of everybody, see how each person changes, agree once. What
+/// somebody else changes while the list is open isn't written over; what was said and no longer holds is told and asked again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn groups_are_changed_on_a_terminal() {
+    let Some(lab) = Lab::start().await else { return };
+    let (alice, bob, dave, erin, gina) = (lab.user("alice").await, lab.user("bob").await, lab.user("dave").await, lab.user("erin").await, lab.user("gina").await);
+    let nas = tunnel(&lab, &alice, "nas").await;
+    let scopes = ["--scope", "tunnels:read tunnels:share"];
+    let home = signed_in(&lab, &alice, &scopes, Page { ticked: &["tunnels:share"], ..Page::default() }).await;
+    let h = home.path();
+    let (code, said) = Run::on(&telepy(h, &["share", "group", "edit"], &[])).end();
+    assert!(code == 1 && said.ends_with("telepy: You have no groups yet. Make one: telepy share group add <name> <username>"), "{code}: {said}");
+    let ops = give_group(&lab, &alice, "ops", &[&bob, &gina], nas, "view").await;
+    let r = lab.app.post("/api/user/groups", Some(&alice.token), json!({"name": "spare", "members": []})).await;
+    let spare = r.json["created_id"].as_i64().unwrap_or_else(|| panic!("{}", r.text));
+    sqlx::query("UPDATE auth_user SET is_active = 0 WHERE id = ?").bind(gina.id).execute(&lab.app.state.db.write).await.unwrap();
+    sqlx::query("UPDATE auth_user SET email = username || '@example.com'").execute(&lab.app.state.db.write).await.unwrap();
+    // 給人看的清單，一個群組一段。/ The list for people, a block for each group.
+    assert_eq!(Run::on(&telepy(h, &["share", "group"], &[])).end(), (0, "ops people bob, gina (disabled) tunnels nas (view) spare people nobody yet tunnels none yet".into()));
+
+    // 取的名稱不能用：先說，不必選完才知道。/ A name that won't do is told first, not once a group was picked.
+    let (code, said) = Run::on(&telepy(h, &["share", "group", "edit", "--name", "group-id:5"], &[])).end();
+    assert_eq!((code, said.as_str()), (2, "✗ telepy: A group's name can't begin with group: or group-id: here, since that is how a command says which group it means."));
+    // 選單 → 名單：Esc 回選單，再一次就離開；打了是哪一個的，沒有選單可以回去。/ The menu, then the list: Esc goes back to the menu, and once more leaves; with the group typed there is no menu to go back to.
+    let mut t = Run::on(&telepy(h, &["share", "group", "edit"], &[]));
+    t.answer("change which group?", "ops\r");
+    t.then("who is in it?", "");
+    t.answer("Esc back", "\u{1b}");
+    t.then("change which group?", "\u{1b}");
+    assert_eq!(t.end().0, 130);
+    let mut t = Run::on(&telepy(h, &["share", "group", "edit", "ops"], &[]));
+    t.answer("Esc cancel", "\u{1b}");
+    assert_eq!(t.end().0, 130);
+    // 分享給它的通道要先確認是你的話，名單上面就說加人要在網頁上做。/ When a tunnel shared with it confirms it's you first, it says above the list that adding somebody works on the web.
+    telepy_server::db::tunnels::set_require_step_up(&lab.app.state.db, nas, true).await.unwrap();
+    let mut t = Run::on(&telepy(h, &["share", "group", "edit", "ops"], &[]));
+    t.answer("Esc cancel", "\u{1b}");
+    let (code, said) = t.end();
+    assert!(code == 130 && said.contains("Adding somebody works only in the web app, because nas asks for a confirmation first: http"), "{code}: {said}");
+    telepy_server::db::tunnels::set_require_step_up(&lab.app.state.db, nas, false).await.unwrap();
+    // 用 token 的什麼都不問，說要寫什麼；自己說了不要問的，不必再說為什麼。/ With a token nothing is asked, and it says what to write; whoever said not to be asked isn't told why.
+    let token = api_token(&lab, &alice, &["tunnels:read", "tunnels:share"]).await;
+    let base = lab.ws_base().await.replace("ws://", "http://");
+    let command = format!("telepy --server {base} --token … share group");
+    let why = "With --token or TELEPY_TOKEN nothing is asked.";
+    for (args, says, told) in [
+        (&["edit", "--add", "dave"][..], format!("Say which group, and what to change: {command} edit <group> --add <username> (or --remove <username>, or --name <new name>) Your groups: {command} ls"), true),
+        (&["edit", "ops"], format!("Say what to change: {command} edit ops --add <username> (or --remove <username>, or --name <new name>) Your groups: {command} ls"), true),
+        (&["edit", "ops", "--yes"], format!("Say what to change: {command} edit ops --add <username>"), false),
+        (&["rm"], format!("Say which group: {command} rm <group> Your groups: {command} ls"), true),
+    ] {
+        let (code, said) = Run::on(&telepy(h, &[&["--server", &base, "--token", &token, "share", "group"], args].concat(), &[])).end();
+        assert!(code == 2 && said.contains(&says) && said.contains(why) == told, "{args:?}: {code}: {said}");
+    }
+    // 限了幾條通道的登入：重新登入時選全部就行。/ A sign-in limited to some tunnels: signing in again for all of them does it.
+    let few = signed_in(&lab, &alice, &scopes, Page { ticked: &["tunnels:share"], tunnels: Some(&[nas]), ..Page::default() }).await;
+    let (code, said) = Run::on(&telepy(few.path(), &["share", "group"], &[])).end();
+    assert!(code == 4 && said.ends_with(&format!("so groups can't be seen or changed with it. Sign in again for all of your tunnels: telepy login {base}")), "{code}: {said}");
+    // 已經在的勾好了、排在前面，停用的也看得到。勾 dave、取消 bob：說了、問了，答應才做。/ Those in it are ticked and stand first, a disabled one too. dave ticked, bob unticked: it is told and asked about, and done once agreed to.
+    let mut t = Run::on(&telepy(h, &["share", "group", "edit"], &[]));
+    t.answer("change which group?", "ops\r");
+    t.answer("[ ] erin", "");
+    let screen = flat(&rig::strip(&t.0.text()));
+    let list = screen.rsplit_once("who is in it?").unwrap().1;
+    let places: Vec<Option<usize>> = ["[✓] bob bob@", "[✓] gina gina@", "account disabled", "[ ] dave dave@", "[ ] erin erin@"].iter().map(|part| list.find(part)).collect();
+    assert!(places.iter().all(Option::is_some) && places.is_sorted(), "{places:?}: {list}");
+    t.answer("[ ] erin", "bob \u{15}dave \r");
+    t.answer("Apply it? [y/N]", "y\r");
+    let (code, said) = t.end();
+    let asked = "→ telepy share group edit ops --add dave --remove bob ops will change like this: - add dave nas: no access → view, can't sign in - remove bob nas: view, can't sign in → no access Apply it? [y/N]";
+    assert!(code == 0 && said.contains(asked) && said.contains("✓ Added dave to ops, and took bob out"), "{code}: {said}");
+    assert_eq!((my_groups(&lab, &alice).await, through(&lab, &alice, nas, &dave).await), (vec!["ops dave,gina".to_string(), "spare".into()], "view".to_string()));
+
+    // 名單開著的時候，網頁上把 dave 拿掉了：只送這裡勾的，不會把 dave 加回去。問著的時候分享給的又變了：再說一次、再問。
+    // While the list is open dave is taken out on the web: only what was ticked here is sent, and dave isn't put back. While it asks, the share becomes another: it is told and asked again.
+    let mut t = Run::on(&telepy(h, &["share", "group", "edit", "ops"], &[]));
+    t.answer("[ ] erin", "erin ");
+    let r = lab.app.post(&format!("/api/user/groups/{ops}/members"), Some(&alice.token), json!({"add": [], "remove": [dave.id]})).await;
+    assert!(r.status.is_success(), "{}", r.text);
+    t.then("[✓] erin", "\r");
+    t.answer("Apply it? [y/N]", "");
+    let share = lab.app.get(&format!("/api/reverse/server/{nas}/group-shares"), Some(&alice.token)).await.json["shares"][0]["id"].as_i64().unwrap();
+    let r = lab.app.patch(&format!("/api/reverse/server/{nas}/group-shares/{share}"), Some(&alice.token), json!({"permission_type": "edit"})).await;
+    assert!(r.status.is_success(), "{}", r.text);
+    t.answer("Apply it? [y/N]", "y\r");
+    t.then("Apply it? [y/N]", "y\r");
+    let (code, said) = t.end();
+    let again = said.rsplit_once("Somebody changed this just now, so nothing was done yet. What it would do by now:").map(|(_, after)| after);
+    assert!(code == 0 && said.matches("→ telepy share group edit ops --add erin").count() == 1 && said.contains("--add erin ops will change like this:") && again.is_some_and(|again| again.starts_with(" - add erin nas: no access → edit, can't sign in Apply it?")), "{code}: {said}");
+    assert_eq!(my_groups(&lab, &alice).await, ["ops erin,gina", "spare"]);
+
+    // 照打的寫法印回來；全部取消勾選也行。選了群組又寫了要加誰的：不出名單，那一行補上選的那個。
+    // It is printed as it was typed; everybody can be unticked. With the group picked and whom to add typed there is no list, and the line has the picked one in it.
+    let mut t = Run::on(&telepy(h, &["share", "group", "edit", "group:ops"], &[]));
+    t.answer("[✓] gina", "erin \u{15}gina \r");
+    t.answer("Apply it? [y/N]", "\r");
+    let (code, said) = t.end();
+    assert!(code == 1 && said.contains("→ telepy share group edit group:ops --remove erin --remove gina ops will change like this: - remove erin, gina nas: "), "{code}: {said}");
+    let mut t = Run::on(&telepy(h, &["share", "group", "edit", "--add", "dave"], &[]));
+    t.answer("change which group?", &format!("group-id:{ops}\r"));
+    t.answer("Apply it? [y/N]", "\r");
+    let (code, said) = t.end();
+    assert!(code == 1 && said.contains("→ telepy share group edit ops --add dave ops will change like this: - add dave nas: "), "{code}: {said}");
+    // 改名也能從選單選；寫不成一個字的名稱，之後的指令用編號。/ The one to rename can be picked too; a name that can't be typed as it is goes by its number from then on.
+    let mut t = Run::on(&telepy(h, &["share", "group", "edit", "--name", "50% off"], &[]));
+    t.answer("change which group?", "spare\r");
+    let (code, said) = t.end();
+    assert!(code == 0 && said.ends_with(&format!("→ telepy share group edit spare --name '50% off' ✓ Renamed spare to 50% off Commands that say group:spare have to say group-id:{spare} from now on.")), "{code}: {said}");
+
+    // 刪除：選的一定先問，預設是不要。/ Deleting: a picked one is asked about in any case, "no" being the default.
+    let mut t = Run::on(&telepy(h, &["share", "group", "rm"], &[]));
+    t.answer("delete which group?", "50%\r");
+    t.answer("Delete 50% off? [y/N]", "\r");
+    let (code, said) = t.end();
+    assert!(code == 1 && said.contains(&format!("→ telepy share group rm group-id:{spare} Nobody gets anything through 50% off now, so nothing changes for anybody.")) && said.ends_with("Nothing was changed."), "{code}: {said}");
+    // 問著的時候分享給的變了：說過的不算數，重說一次再問；那一行只印一次。/ While it asks, the share becomes another: what was said no longer counts, and it is told and asked again; the line to type is printed once.
+    let mut t = Run::on(&telepy(h, &["share", "group", "rm"], &[]));
+    t.answer("delete which group?", "ops\r");
+    t.answer("Delete ops? [y/N]", "");
+    let r = lab.app.patch(&format!("/api/reverse/server/{nas}/group-shares/{share}"), Some(&alice.token), json!({"permission_type": "view"})).await;
+    assert!(r.status.is_success(), "{}", r.text);
+    t.answer("Delete ops? [y/N]", "y\r");
+    t.then("Delete ops? [y/N]", "y\r");
+    let (code, said) = t.end();
+    let again = said.rsplit_once("Somebody changed this just now, so nothing was done yet. What it would do by now:").map(|(_, after)| after);
+    let made = "To make it again: telepy share group add ops erin Left out there, because their accounts are disabled: gina Then these tunnels have to be shared with it again: nas";
+    assert!(code == 0 && said.contains("→ telepy share group rm ops Without ops, its people lose what they have through it: - erin, gina: nas: edit, can't sign in → no access") && said.ends_with(made), "{code}: {said}");
+    assert!(said.matches("→ telepy share group rm").count() == 1 && again.is_some_and(|again| again.starts_with(" - erin, gina: nas: view, can't sign in → no access Delete ops? [y/N]")), "{said}");
+    assert_eq!((my_groups(&lab, &alice).await, through(&lab, &alice, nas, &erin).await), (vec!["50% off".to_string()], String::new()));
 }

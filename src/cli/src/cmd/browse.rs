@@ -48,7 +48,7 @@ fn browser_rows(list: &[Value], now: i64) -> Vec<pick::Row> {
     let cell = |text: String, right: bool| pick::Cell { text, style: color::DIM, right };
     let row = |b: &Value| {
         let (account, used) = (s(b, "username").to_string(), table::ago(b["last_used_at"].as_str(), now));
-        pick::Row { name: s(&b["tunnel"], "name").to_string(), cells: vec![cell(account.clone(), false), cell(used, false), cell(s(b, "id").to_string(), false)], words: vec![account, s(b, "id").to_string()], enabled: true }
+        pick::Row { name: s(&b["tunnel"], "name").to_string(), cells: vec![cell(account.clone(), false), cell(used, false), cell(s(b, "id").to_string(), false)], also: vec![s(b, "id").to_string()], words: vec![account], enabled: true, ..pick::Row::default() }
     };
     list.iter().map(row).collect()
 }
@@ -215,4 +215,17 @@ pub(crate) fn browse(api: &Api, a: BrowseArgs) -> Result<()> {
 /// query string 用的百分比編碼（只留 unreserved）。/ Percent-encoding for a query value (unreserved kept).
 pub fn url_escape(raw: &str) -> String {
     raw.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 兩個瀏覽器可能在同一條通道上，清單上認得出來的是編號；打出來就是那一個。/ Two browsers may be on one tunnel; what tells them apart in the list is the id, and typed in full it is that one.
+    #[test]
+    fn a_browser_is_known_by_its_id() {
+        let one = |id: &str| json!({ "id": id, "tunnel": { "name": "nas" }, "username": "pi", "last_used_at": null });
+        let rows = browser_rows(&[one("b12"), one("b1")], 0);
+        assert_eq!(rows.iter().map(|r| (r.name.as_str(), &r.also[..], &r.words[..])).collect::<Vec<_>>(), [("nas", &["b12".to_string()][..], &["pi".to_string()][..]), ("nas", &["b1".to_string()], &["pi".to_string()])]);
+    }
 }

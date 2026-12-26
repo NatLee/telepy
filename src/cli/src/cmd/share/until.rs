@@ -33,12 +33,30 @@ pub fn length(raw: &str) -> Result<i64, String> {
     n.and_then(|n| n.checked_mul(unit)).filter(|secs| (60..=FAR).contains(secs)).ok_or_else(bad)
 }
 
-/// 多久，寫成字：`8 hours`、`7 days`，用整除得了的最大單位。/ A length in words: `8 hours`, `7 days`, in the largest unit it is a whole number of.
+/// 用整除得了的最大單位來說：幾個，和它在 `--for` 裡的字母。/ In the largest unit it is a whole number of: how many, and that unit's letter in `--for`.
+fn in_units(secs: i64) -> (i64, char) {
+    match secs {
+        _ if secs % 86_400 == 0 => (secs / 86_400, 'd'),
+        _ if secs % 3600 == 0 => (secs / 3600, 'h'),
+        _ => (secs / 60, 'm'),
+    }
+}
+
+/// 多久，寫成字：`8 hours`、`7 days`。/ A length in words: `8 hours`, `7 days`.
 pub fn spelled(secs: i64) -> String {
-    let whole = |unit: i64| secs.checked_rem(unit).filter(|rest| *rest == 0).and_then(|_| usize::try_from(secs.checked_div(unit)?).ok());
-    let units = [(86_400, noun::DAY), (3600, noun::HOUR), (60, noun::MINUTE)];
-    let said = units.into_iter().find_map(|(unit, noun)| Some(noun.count(whole(unit)?)));
-    said.unwrap_or_else(|| noun::MINUTE.count(usize::try_from(secs / 60).unwrap_or(0)))
+    let (n, unit) = in_units(secs);
+    let noun = match unit {
+        'd' => noun::DAY,
+        'h' => noun::HOUR,
+        _ => noun::MINUTE,
+    };
+    noun.count(usize::try_from(n).unwrap_or(0))
+}
+
+/// 多久，寫成 `--for` 的值：`8h`、`7d`。/ A length as a value of `--for`: `8h`, `7d`.
+pub fn for_flag(secs: i64) -> String {
+    let (n, unit) = in_units(secs);
+    format!("{n}{unit}")
 }
 
 /// `--until` 的值，照這台電腦的時鐘與時區。/ A value of `--until`, by this computer's clock and time zone.
@@ -115,8 +133,19 @@ mod tests {
     #[test]
     fn a_length_is_said_in_words() {
         let _said = crate::lang::Speaking::now(crate::lang::Lang::En);
-        for (typed, says) in [("1m", "1 minute"), ("90m", "90 minutes"), ("60m", "1 hour"), ("8h", "8 hours"), ("24h", "1 day"), ("36h", "36 hours"), ("7d", "7 days"), ("4w", "28 days")] {
-            assert_eq!(spelled(length(typed).unwrap()), says, "{typed}");
+        for (typed, says, flag) in [
+            ("1m", "1 minute", "1m"),
+            ("90m", "90 minutes", "90m"),
+            ("60m", "1 hour", "1h"),
+            ("8h", "8 hours", "8h"),
+            ("24h", "1 day", "1d"),
+            ("36h", "36 hours", "36h"),
+            ("7d", "7 days", "7d"),
+            ("4w", "28 days", "28d"),
+        ] {
+            let secs = length(typed).unwrap();
+            assert_eq!((spelled(secs).as_str(), for_flag(secs).as_str()), (says, flag), "{typed}");
+            assert_eq!(length(flag), Ok(secs), "{typed}");
         }
     }
 

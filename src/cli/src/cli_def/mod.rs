@@ -225,6 +225,10 @@ pub(crate) const ASKED: &[(&[&str], &str)] = &[
     (&["share", "edit"], "who"),
     (&["share", "rm"], "tunnel"),
     (&["share", "rm"], "who"),
+    (&["share", "approve"], "request"),
+    (&["share", "decline"], "request"),
+    (&["share", "group", "edit"], "group"),
+    (&["share", "group", "rm"], "group"),
 ];
 
 /// 說了「不要問我」的旗標：帶著它，[`ASKED`] 的參數就不能空著（照原本的定義，印說明、結束碼 2），選單不出來。`rm --yes`
@@ -232,7 +236,7 @@ pub(crate) const ASKED: &[(&[&str], &str)] = &[
 /// The flags that say "don't ask me": with one, an argument of [`ASKED`] may not be left out (the strict definition:
 /// the help, exit 2) and no menu comes up. A menu for `rm --yes` without a tunnel would delete on one pick and one
 /// Enter, with no check at all in between; `rejoin --here -y` and `share … --yes` likewise.
-pub(crate) const NEVER_WITH: &[(&[&str], &str)] = &[(&["rm"], "yes"), (&["rejoin"], "yes"), (&["share", "add"], "yes"), (&["share", "edit"], "yes"), (&["share", "rm"], "yes")];
+pub(crate) const NEVER_WITH: &[(&[&str], &str)] = &[(&["rm"], "yes"), (&["rejoin"], "yes"), (&["share", "add"], "yes"), (&["share", "edit"], "yes"), (&["share", "rm"], "yes"), (&["share", "approve"], "yes"), (&["share", "decline"], "yes"), (&["share", "group", "edit"], "yes"), (&["share", "group", "rm"], "yes")];
 
 /// 參數本來就可以不填、沒填時自己會跳出選單的子指令（不在 [`ASKED`] 裡）。/ The subcommands whose argument was optional all along and that open a menu themselves when it is missing (not in [`ASKED`]).
 const ASKING_ANYWAY: &[&[&str]] = &[&["status"], &["vpn"], &["proxy"], &["config", "install"], &["config", "remove"]];
@@ -498,7 +502,7 @@ mod tests {
             assert!(strict.get_positionals().all(|a| a.get_index().is_some()), "{path:?}");
             // 這個子指令在表裡的參數是它最前面的幾個位置參數，照順序。/ The subcommand's arguments in the table are its first positionals, in order.
             assert_eq!(places(&strict).iter().take(args.len()).map(|(_, id)| id.as_str()).collect::<Vec<_>>(), args, "{path:?}");
-            let values: Vec<&str> = args.iter().map(|arg| if *arg == "id" { "7" } else { "box" }).collect();
+            let values: Vec<&str> = args.iter().map(|arg| if ["id", "request"].contains(arg) { "7" } else { "box" }).collect();
             // 從一個都沒給，到只差最後一個：放寬的定義都讀得了、認得出少了，原本的定義都不行。
             // From none given to all but the last: the relaxed definition reads each and tells something is missing, the strict one reads none.
             for given in 0..args.len() {
@@ -534,6 +538,12 @@ mod tests {
         }
         assert_eq!(read(&["rm", "box", "--yes"]), None);
         assert_eq!(read(&["rejoin", "box", "--here", "-y"]), None);
+        // 有 `--yes` 的每一條都要在那張表裡：少了一條，它就會照樣出選單、或晚一步才說少了什麼。只有這兩條照舊可以選：`keys check` 放上去的是自己的金鑰，選哪一台就是放到哪一台；`run` 的
+        // `--yes` 只跳過標了「先問」的那一次確認。/ Every command that has `--yes` is in that table: one left out would bring up its menu all the same, or say only later what is missing. Only these two still let one pick: `keys check`
+        // puts one's own key on the device that is picked, and with `run` it only skips the confirmation of a snippet marked "ask first".
+        let quiet = |path: &[&str]| path.iter().try_fold(Cli::command(), |cmd, name| cmd.find_subcommand(name).cloned()).is_some_and(|cmd| cmd.get_arguments().any(|arg| arg.get_id() == "yes"));
+        let left: Vec<&[&str]> = ASKED.iter().map(|(path, _)| *path).filter(|path| quiet(path) && !NEVER_WITH.contains(&(*path, "yes"))).collect();
+        assert_eq!(left, [&["keys", "check"][..], &["run"]]);
         // 這一行寫明要給程式讀的格式：解析之前就知道不問。/ A line that asks for the format a program reads: known before parsing that nobody is asked.
         let line = |args: &[&str]| for_a_program(&[&["telepy"], args].concat().into_iter().map(std::ffi::OsString::from).collect::<Vec<_>>());
         for (args, plain) in [(&["--plain", "lan", "wake"][..], true), (&["lan", "ls", "--json"], true), (&["ssh", "box", "--", "ls", "--json"], false), (&["lan", "wake"], false), (&["ssh", "--", "--plain"], false)] {

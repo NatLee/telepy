@@ -104,7 +104,7 @@ impl Adding<'_> {
         let terms = giving.terms(self.chosen.as_ref().unwrap_or(self.typed), true)?;
         let will = terms.over(&Access::NOTHING);
         let asks = Asks { yes: self.how.yes, keepable: None, ask: tr!("Share {} with {} all the same?", on.name(), who.text()) };
-        let change = Change { on, request: &request(on, who, &terms), doing: &tr!("Sharing {} with {}", on.name(), who.text()), see: &spot.see() };
+        let change = Change { on: on.into(), request: &request(on, who, &terms), doing: &tr!("Sharing {} with {}", on.name(), who.text()), see: &spot.see() };
         let made = self.making.make(&change, |told| giving.statement(&will, told), |told, stale| asks.first(told, stale, || giving.now_and_then(&will)))?;
         let Some(made) = made else { return Ok(self.making.again()) };
         let code = made.said(self.api, on, self.how.json, |did| {
@@ -112,6 +112,9 @@ impl Adding<'_> {
             change::done(Giving { who: &who.after(&did.answer), ..giving }.says(&who.called(), &will, None));
             if on.accounts.is_empty() && will.permission != Permission::Admin {
                 ui::hint(&tr!("{} has no accounts to sign in to yet. Once you have added one in the web app: {} --account <name>", on.name(), spot.command("edit")));
+            }
+            if who.mine() && who.members() == 0 {
+                ui::hint(&group::add_people(&group::to_edit(&on.people, who)));
             }
         })?;
         Ok(Next::Done(code))

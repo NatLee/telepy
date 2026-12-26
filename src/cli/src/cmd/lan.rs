@@ -7,11 +7,24 @@ use super::*;
 
 /// `<id | 位址 | 標籤>` → 主機。/ A host by id, address or label.
 pub(crate) fn find_host<'a>(hosts: &'a [Value], raw: &str) -> Option<&'a Value> {
-    hosts
-        .iter()
-        .find(|h| h["id"].as_i64().map(|i| i.to_string()).as_deref() == Some(raw))
-        .or_else(|| hosts.iter().find(|h| s(h, "address") == raw))
-        .or_else(|| hosts.iter().find(|h| s(h, "label").eq_ignore_ascii_case(raw)))
+    hosts.iter().find(|h| h["id"].as_i64().map(|i| i.to_string()).as_deref() == Some(raw)).or_else(|| host_called(hosts, raw))
+}
+
+/// 位址或標籤 → 主機。/ A host by address or label.
+fn host_called<'a>(hosts: &'a [Value], raw: &str) -> Option<&'a Value> {
+    hosts.iter().find(|h| s(h, "address") == raw).or_else(|| target::called(hosts, |h| s(h, "label"), raw))
+}
+
+/// 選單上寫的名稱：標籤，沒有就是掃描到的主機名稱，再沒有就是位址。/ The name the menus show: the label, else the host name a scan found, else the address.
+pub(super) fn name_in_menu(h: &Value) -> &str {
+    ["label", "hostname", "address"].into_iter().map(|key| s(h, key)).find(|name| !name.is_empty()).unwrap_or_default()
+}
+
+/// 打在選單上的字說的是哪幾台：跟指令一樣讀（[`find_host`]），那就只有一台；只有編號不算，選單上沒有寫，數字在那裡說的是 port。指令不認得掃描到的主機名稱，但選單上寫的是它，所以也算；好幾台可以叫同一個。
+/// Which hosts a text typed in a menu means: read as in a command ([`find_host`]), which makes it one; only not by the id, since the menus show none and a number there means a port.
+/// A command doesn't know the host name a scan found, but it is what the menu shows, so it counts too, and several hosts can have the same.
+pub(super) fn hosts_in_menu<'a>(hosts: &'a [Value], typed: &str) -> Vec<&'a Value> {
+    host_called(hosts, typed).map_or_else(|| target::all_called(hosts, name_in_menu, typed), |known| vec![known])
 }
 
 /// `lan ls` / `lan scan` 的表：WHAT（認出來的產品或類型）與 NOTE（裝置自己、閘道、上次掃描的變化）。裝置自己排第一、
@@ -487,6 +500,17 @@ fn lan_hosts(api: &Api, tunnel: &Value) -> Result<Value> {
     Ok(v)
 }
 
+/// 主機的選單；回傳每一列是 `hosts` 的第幾個。/ The menu of hosts; also returns which of `hosts` each row is.
+fn host_menu(hosts: &[Value], title: String, enter: &'static str) -> (Vec<usize>, pick::List) {
+    let (order, rows) = host_rows(hosts);
+    let words = pick::Words { title, hint: ts!("type a name, an address or a port"), enter, noun: noun::HOST, none_enabled: "" };
+    let (all, hosts, there) = (hosts.to_vec(), hosts.to_vec(), order.clone());
+    let place = move |named: &Value| there.iter().position(|i| hosts.get(*i).is_some_and(|h| h["id"] == named["id"]));
+    let reads = move |typed: &str| hosts_in_menu(&all, typed).first().map_or(pick::Read::Unknown, |named| pick::Read::at(place(named)));
+    let list = pick::List::new(words, rows).columns(&[ts!("HOST"), ts!("ADDRESS"), ts!("WHAT"), ts!("OPEN PORTS"), ts!("NOTE")]).read_as(reads);
+    (order, list)
+}
+
 /// 主機選單的列（跟 `lan ls` 一樣的順序：裝置自己、閘道、其他、這次沒看到的）。回傳每一列是 `hosts` 的第幾個。
 /// The rows of the host menu, in the order of `lan ls`: the device itself, the gateway, the others, those not seen last.
 /// Also returns which of `hosts` each row is.
@@ -497,14 +521,15 @@ fn host_rows(hosts: &[Value]) -> (Vec<usize>, Vec<pick::Row>) {
     order
         .into_iter()
         .map(|(i, h)| {
-            let (address, label, hostname) = (s(h, "address"), s(h, "label"), s(h, "hostname"));
-            let name = [label, hostname, address].into_iter().find(|x| !x.is_empty()).unwrap_or_default();
+            let (address, hostname, name) = (s(h, "address"), s(h, "hostname"), name_in_menu(h));
             let ports: Vec<String> = h["open_ports"].as_array().map(|p| p.iter().map(|x| x.to_string()).collect()).unwrap_or_default();
             let cell = |text: String| pick::Cell { text, style: color::DIM, right: false };
             let cells = vec![cell(if name == address { String::new() } else { address.to_string() }), cell(lan_what(h)), cell(ports.join(",")), cell(lan_note(h))];
-            // 打位址、它是什麼、開著的 port 或編號都找得到。/ Typing the address, what it is, an open port or the id finds it.
-            let words = [address, label, hostname].into_iter().filter(|x| !x.is_empty()).map(str::to_string).chain([lan_what(h), h["id"].to_string()]).chain(ports).collect();
-            (i, pick::Row { name: name.to_string(), cells, words, enabled: true })
+            // 整個打出來的位址就是它，整個打出來的 port 是真的開著它的哪一台；它是什麼、掃描到的主機名稱（有標籤的沒寫出來）只幫忙找。編號這裡沒有寫，看不出為什麼會是它，所以不算：數字說的是 port。
+            // An address typed in full is this host, and a port typed in full is one that has it open; what it is and the host name a scan found (not shown where there is a label) only help to find. The id isn't shown here and nobody could tell why it brought a host up, so it doesn't count: a number means a port.
+            let also = std::iter::once(address.to_string()).chain(ports).collect();
+            let words = vec![lan_what(h), hostname.to_string()];
+            (i, pick::Row { name: name.to_string(), cells, also, words, enabled: true, ..pick::Row::default() })
         })
         .unzip()
 }
@@ -530,9 +555,8 @@ fn pick_host(hosts: &[Value], tunnel: &Value, word: &str) -> Result<(Value, Stri
         "wake" | "check" | "watch" | "show" | "edit" => ts!("choose"),
         _ => ts!("choose"),
     };
-    let (order, rows) = host_rows(hosts);
-    let words = pick::Words { title: tr!("Choose a host behind {}", name_of(tunnel)), hint: ts!("type a name, an address or a port"), enter, noun: noun::HOST, none_enabled: "" };
-    let at = pick::pick_from(pick::List::new(words, rows).columns(&[ts!("HOST"), ts!("ADDRESS"), ts!("WHAT"), ts!("OPEN PORTS"), ts!("NOTE")]))?;
+    let (order, list) = host_menu(hosts, tr!("Choose a host behind {}", name_of(tunnel)), enter);
+    let at = pick::pick_from(list)?;
     let h = order.get(at).and_then(|i| hosts.get(*i)).ok_or(pick::Cancelled)?;
     Ok((h.clone(), host_word(hosts, h)))
 }
@@ -857,21 +881,113 @@ mod tests {
             json!({ "id": 2, "address": "192.168.1.5", "label": "", "hostname": "", "open_ports": [22], "own": true }),
             json!({ "id": 4, "address": "192.168.1.30", "label": "Printer", "hostname": "", "open_ports": [], "missing": true }),
             json!({ "id": 5, "address": "192.168.1.40", "label": "3", "hostname": "", "open_ports": [] }),
+            json!({ "id": 6, "address": "192.168.1.50", "label": "printer", "hostname": "", "open_ports": [] }),
         ]
+    }
+
+    /// 打的字整個是一台的名稱或位址就是那一台。有標籤的，掃描到的主機名稱沒寫在選單上，只幫忙找：不能搶走名稱真的叫那樣的那一台，直接打指令也不認它。
+    /// What is typed is a host when it is its whole name or address. With a label, the host name a scan found isn't shown and only helps to find it: it must not win over the host that is really called that,
+    /// and a command given that name doesn't take it either.
+    #[test]
+    fn a_name_the_menu_does_not_show_only_helps_to_find_a_host() {
+        let hosts = [
+            json!({ "id": 1, "address": "192.168.1.20", "label": "backup", "hostname": "nas", "open_ports": [] }),
+            json!({ "id": 2, "address": "192.168.1.2", "label": "NAS", "hostname": "", "open_ports": [] }),
+            json!({ "id": 3, "address": "192.168.1.3", "label": "old-nas", "hostname": "attic", "open_ports": [] }),
+            json!({ "id": 4, "address": "192.168.1.4", "label": "", "hostname": "nas-2", "open_ports": [] }),
+        ];
+        for (typed, picked) in [("nas", 2), ("NAS", 2), ("192.168.1.2", 2), ("nas-2", 4), ("attic", 3), ("backup", 1)] {
+            assert_eq!(picked_by(&hosts, typed), Some(json!(picked)), "{typed}");
+        }
+        assert_eq!(find_host(&hosts, "nas").map(|h| &h["id"]), Some(&json!(2)));
+        assert!(find_host(&hosts, "attic").is_none());
+    }
+
+    /// 在選單上打這幾個字再按 Enter，拿到的是哪一台的編號（列的順序跟 `hosts` 的不一樣）；None = 什麼都沒選。
+    /// The id of the host that typing this in the menu and pressing Enter takes (the rows are in another order than `hosts`); None = nothing is picked.
+    fn picked_by(hosts: &[Value], typed: &str) -> Option<Value> {
+        let (order, list) = host_menu(hosts, String::new(), "");
+        pick::taken(list, typed).map(|at| hosts[order[at]]["id"].clone())
+    }
+
+    /// 整個打出來的標籤或位址，在選單上和直接寫在指令裡，說的是同一台：位址在標籤前面，標籤是一字不差的先，沒有才看只差大小寫的。
+    /// A label or an address typed in full means the same host in the menu as on the command line: an address goes before a label, and of the labels the one to the letter first, then one that differs in case.
+    #[test]
+    fn the_menu_takes_the_host_that_the_command_would() {
+        let hosts = [
+            json!({ "id": 1, "address": "192.168.1.2", "label": "NAS", "hostname": "", "open_ports": [] }),
+            json!({ "id": 2, "address": "nas", "label": "backup", "hostname": "", "open_ports": [] }),
+            json!({ "id": 3, "address": "192.168.1.9", "label": "", "hostname": "tv", "open_ports": [] }),
+            json!({ "id": 4, "address": "192.168.1.10", "label": "TV", "hostname": "", "open_ports": [80] }),
+            json!({ "id": 80, "address": "192.168.1.11", "label": "", "hostname": "pi", "open_ports": [] }),
+            json!({ "id": 6, "address": "192.168.1.12", "label": "printer", "hostname": "", "open_ports": [] }),
+            json!({ "id": 7, "address": "192.168.1.13", "label": "Printer", "hostname": "", "open_ports": [] }),
+        ];
+        for (typed, id) in [("nas", 2), ("NAS", 1), ("backup", 2), ("Backup", 2), ("192.168.1.2", 1), ("tv", 4), ("TV", 4), ("192.168.1.9", 3), ("printer", 6), ("Printer", 7), ("PRINTER", 6)] {
+            assert_eq!((picked_by(&hosts, typed), find_host(&hosts, typed).map(|h| &h["id"])), (Some(json!(id)), Some(&json!(id))), "{typed}");
+        }
+        // 選單上沒有編號：數字說的是 port。/ The menu shows no ids: a number means a port.
+        assert_eq!((picked_by(&hosts, "80"), picked_by(&hosts, "Pi")), (Some(json!(4)), Some(json!(80))));
+    }
+
+    /// 選單上沒有寫編號：它不能讓一台主機出現，更不能贏過真的開著那個 port 的那一台。整個打出來的 port 先，不是剛好有那幾個數字的。
+    /// The menu shows no ids: an id must not bring a host up, let alone win over the one that has that port open. A port typed in full goes first, not one that merely holds those digits.
+    #[test]
+    fn a_number_in_the_host_menu_is_an_open_port() {
+        let host = |id: i64, address: &str, ports: &[u16]| json!({ "id": id, "address": address, "label": "", "hostname": "", "open_ports": ports });
+        let hosts = [host(180, "192.168.1.5", &[22]), host(7, "192.168.1.6", &[8080]), host(80, "192.168.1.7", &[80, 443]), host(443, "192.168.1.9", &[])];
+        let took = |typed: &str| picked_by(&hosts, typed).map(|id| hosts.iter().find(|h| h["id"] == id).unwrap()["address"].clone());
+        for (typed, want) in [("80", Some("192.168.1.7")), ("443", Some("192.168.1.7")), ("180", None), ("808", Some("192.168.1.6")), ("22", Some("192.168.1.5"))] {
+            assert_eq!(took(typed), want.map(Value::from), "{typed}");
+        }
+    }
+
+    /// 打得出來的每一段字都打一次：指令認得的（編號不算，選單上沒有寫），選單上就是同一台；整個就是哪幾台寫在選單上的名稱的，拿到的只會是其中一台。
+    /// Every text that can be typed is typed once: one the command knows (not by the id, which the menu doesn't show) is the same host in the menu; one that is the whole name the menu shows for some hosts takes only one of those.
+    #[test]
+    fn no_host_is_taken_for_another() {
+        // 裝置自己和閘道排在前面、這次沒看到的在最後：列的順序跟主機表的不一樣。/ The device itself and the gateway go first and one not seen this time last: the rows are in another order than the hosts.
+        let host = |id: i64, address: &str, label: &str, hostname: &str, ports: &[u16]| json!({ "id": id, "address": address, "label": label, "hostname": hostname, "open_ports": ports, "missing": id == 80, "gateway": id == 6, "own": id == 5 });
+        let hosts = [
+            host(80, "192.168.1.2", "nas-old", "nas", &[22]),
+            host(22, "192.168.1.20", "nas", "", &[80]),
+            host(3, "192.168.1.3", "NAS", "tv", &[443]),
+            host(4, "192.168.1.4", "", "tv", &[]),
+            host(5, "192.168.1.5", "TV", "", &[]),
+            host(6, "192.168.1.6", "Café", "", &[]),
+            host(7, "192.168.1.7", "192.168.1.2", "", &[]),
+            host(8, "fd00::1", "", "", &[22]),
+            host(9, "fd00::12", "Office: NAS", "", &[8022]),
+            host(10, "192.168.1.8", "80", "", &[]),
+        ];
+        let text = |h: &Value, key: &str| h[key].as_str().unwrap().to_string();
+        let names: Vec<String> = hosts.iter().flat_map(|h| [text(h, "address"), text(h, "label"), text(h, "hostname"), h["id"].to_string()]).collect();
+        for typed in pick::every_text(&names) {
+            let word = typed.trim();
+            let took = picked_by(&hosts, &typed).and_then(|id| hosts.iter().find(|h| h["id"] == id));
+            // 編號只有指令認得。/ Only the command goes by ids.
+            let by_id = |h: &Value| h["id"].to_string() == word && text(h, "label") != word;
+            if let Some(h) = find_host(&hosts, word).filter(|h| !by_id(h)) {
+                assert_eq!(took.map(|t| &t["id"]), Some(&h["id"]), "{typed:?}");
+            } else if hosts.iter().any(|h| name_in_menu(h).to_lowercase() == word.to_lowercase()) {
+                assert!(took.is_some_and(|h| name_in_menu(h).to_lowercase() == word.to_lowercase()), "{typed:?}: {took:?}");
+            }
+        }
+        assert_eq!(["CAFÉ", "office: nas"].map(|typed| find_host(&hosts, typed).map(|h| h["id"].clone())), [Some(json!(6)), Some(json!(9))]);
     }
 
     #[test]
     fn the_host_menu_lists_them_like_lan_ls_and_writes_each_so_that_it_reads_back() {
         let hosts = hosts();
         let (order, rows) = host_rows(&hosts);
-        assert_eq!(order, [2, 1, 0, 4, 3], "the device itself, the gateway, the others, those not seen last");
+        assert_eq!(order, [2, 1, 0, 4, 5, 3], "the device itself, the gateway, the others, those not seen last");
         let seen: Vec<(&str, &str, &str)> = rows.iter().map(|r| (r.name.as_str(), r.cells[0].text.as_str(), r.cells[1].text.as_str())).collect();
         // 沒有名字的就叫它的位址，位址那一格不重複寫。/ One without a name goes by its address, which is not repeated in its own cell.
         assert_eq!(seen[..3], [("192.168.1.5", "", ""), ("router.lan", "192.168.1.1", "OpenWrt"), ("printer", "192.168.1.20", "printer")]);
-        assert!(["192.168.1.20", "3", "631"].iter().all(|w| rows[2].words.contains(&w.to_string())), "typing the address, the id or an open port finds it");
-        // 標籤、位址、編號，用第一個讀得回這一台的：重複的標籤（大小寫不分）、剛好是別台編號的標籤，都換成位址。
-        // The label, the address, the id: the first that reads back as this host. A label taken twice (any case) or one that is another host's id gives way to the address.
-        for (at, want) in [(0, "printer"), (1, "192.168.1.1"), (2, "192.168.1.5"), (3, "192.168.1.30"), (4, "192.168.1.40")] {
+        assert_eq!((&rows[2].also[..], &rows[2].words[..]), (&["192.168.1.20", "80", "631"].map(String::from)[..], &["printer", ""].map(String::from)[..]), "its address is this host, a port typed in full is one it has open, and the id, which isn't shown, finds nothing");
+        // 標籤、位址、編號，用第一個讀得回這一台的：重複的標籤、剛好是別台編號的標籤，都換成位址。
+        // The label, the address, the id: the first that reads back as this host. A label taken twice or one that is another host's id gives way to the address.
+        for (at, want) in [(0, "printer"), (1, "192.168.1.1"), (2, "192.168.1.5"), (3, "Printer"), (4, "192.168.1.40"), (5, "192.168.1.50")] {
             let word = host_word(&hosts, &hosts[at]);
             assert_eq!(word, want);
             assert_eq!(find_host(&hosts, &word).map(|h| &h["id"]), Some(&hosts[at]["id"]), "{word}");

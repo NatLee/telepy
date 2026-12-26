@@ -607,14 +607,6 @@
     "zh-TW": "從現在起 30m、8h、7d 或 4w；--until 2026-12-31 是到那天結束為止。到期時，對方經過 Telepy 的連線會一起斷開，Telepy 替對方放到裝置上的金鑰也會拿掉。",
     "ja": "今から 30m、8h、7d、4w のように書きます。--until 2026-12-31 ならその日の終わりまで。期限が来ると、Telepy を通る相手の接続も切れ、Telepy が相手のためにデバイスに置いたキーも外れます。"
   },
-  "Share with a group": {
-    "zh-TW": "分享給一個群組",
-    "ja": "グループに共有する"
-  },
-  "group: and the group's name. Whoever joins it later can use the tunnel too, and whoever leaves no longer can. Somebody you also shared it with directly keeps the settings of their own.": {
-    "zh-TW": "寫 group: 加上群組名稱。之後加入的人也能用，離開的就不能。如果你也直接分享給裡面的某個人，那個人照自己的設定。",
-    "ja": "group: のあとにグループ名を書きます。あとから入った人も使えるようになり、抜けた人は使えなくなります。直接にも共有している人には、その人自身の設定が使われます。"
-  },
   "Who can use your tunnels": {
     "zh-TW": "誰能用你的通道",
     "ja": "あなたのトンネルを使える人"
@@ -638,6 +630,46 @@
   "Their connections through Telepy end, and the keys Telepy put on the device for them come off. If it reaches others, or a group still lets them in, it says so and asks first; a script has to agree to the latter with --back-to-group.": {
     "zh-TW": "對方經過 Telepy 的連線會斷開，Telepy 替對方放到裝置上的金鑰會拿掉。會牽動別人、或群組還讓對方進得來時，會先說清楚再問；後面這種，腳本要寫 --back-to-group 才算同意。",
     "ja": "Telepy を通る相手の接続が切れ、Telepy が相手のためにデバイスに置いたキーが外れます。ほかの人にも影響するときや、グループ経由でまだ入れるときは、先に知らせて確認します。後者には、スクリプトでは --back-to-group が要ります。"
+  },
+  "Make a group to share with": {
+    "zh-TW": "建立分享用的群組",
+    "ja": "共有用のグループを作る"
+  },
+  "For sharing with several people at once. Only you can change it, and the people in it can see its name. Making one shares nothing yet.": {
+    "zh-TW": "要一次分享給好幾個人時用。只有你能改這個群組，裡面的人看得到它的名稱。建好的時候還沒有分享任何東西。",
+    "ja": "何人かにまとめて共有するときに使います。変えられるのはあなただけで、メンバーにはグループの名前が見えます。作っただけでは、まだ何も共有されません。"
+  },
+  "Share with a group": {
+    "zh-TW": "分享給一個群組",
+    "ja": "グループに共有する"
+  },
+  "group: and the group's name. Whoever joins it later can use the tunnel too, and whoever leaves no longer can. Somebody you also shared it with directly keeps the settings of their own.": {
+    "zh-TW": "寫 group: 加上群組名稱。之後加入的人也能用，離開的就不能。如果你也直接分享給裡面的某個人，那個人照自己的設定。",
+    "ja": "group: のあとにグループ名を書きます。あとから入った人も使えるようになり、抜けた人は使えなくなります。直接にも共有している人には、その人自身の設定が使われます。"
+  },
+  "Change who is in a group": {
+    "zh-TW": "改群組裡有誰",
+    "ja": "グループのメンバーを変える"
+  },
+  "On its own it lists everybody, with the people in the group ticked. When tunnels are shared with the group, it says who gets or loses what on each of them and asks before anything changes; telepy share group rm does the same.": {
+    "zh-TW": "只打 telepy share group edit 會列出所有人，已經在群組裡的先勾好。有通道分享給這個群組時，會先說每個人在每條通道上多了或少了什麼，問過才改；telepy share group rm 也一樣。",
+    "ja": "何も書かなければ全員が並び、グループにいる人にはチェックが付いています。グループに共有しているトンネルがあるときは、誰がどのトンネルで何を得て何を失うかを先に示し、確認してから変えます。telepy share group rm も同じです。"
+  },
+  "See what others ask you for": {
+    "zh-TW": "看別人向你申請什麼",
+    "ja": "ほかの人からの申請を見る"
+  },
+  "Whoever can use a tunnel can ask for more of it in the web app: another account or a higher permission, for a while. This lists what still waits for your answer, the oldest first. The words in quotes are theirs.": {
+    "zh-TW": "能用一條通道的人，可以在網頁上申請更多：另一個帳號，或更高的權限，用一段時間。這裡列出還在等你回答的，先來的在前面。引號裡是對方自己寫的。",
+    "ja": "トンネルを使える人は、別のアカウントやより高い権限を、期間を決めて Web アプリから申請できます。ここには、まだあなたの返事を待っている申請が古い順に並びます。引用符の中は相手が書いた言葉です。"
+  },
+  "Say yes or no to a request": {
+    "zh-TW": "核准或婉拒申請",
+    "ja": "申請を承認・却下する"
+  },
+  "approve says what they will be able to do and until when, then asks once; --for 8h makes it longer or shorter than they asked. Without a number you pick the request from a list. decline changes nothing for them, and they can ask again.": {
+    "zh-TW": "approve 會先說對方之後能做什麼、到什麼時候，再問你一次；--for 8h 可以給得比申請的長或短。不寫編號就從清單選。decline 不會動到對方現在有的，對方也可以再申請。",
+    "ja": "approve は、相手に何がいつまでできるようになるかを先に示し、一度だけ確認します。--for 8h で、申請より長くも短くもできます。番号を書かなければ一覧から選びます。decline では相手が今できることは変わらず、また申請もできます。"
   },
   "Run it from a script": {
     "zh-TW": "在腳本裡用",

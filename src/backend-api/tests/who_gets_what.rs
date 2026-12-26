@@ -728,6 +728,8 @@ async fn a_request_is_decided_once_and_only_while_the_tunnel_is_shared() {
         let mut codes = [(a.status, a.json["code"].clone()), (b.status, b.json["code"].clone())];
         codes.sort_by_key(|(status, _)| status.as_u16());
         assert_eq!(codes, [(StatusCode::OK, Value::Null), (StatusCode::CONFLICT, json!("already_decided"))], "round {round}: {} {}", a.text, b.text);
+        let (first, late) = if a.status == StatusCode::OK { (&a, &b) } else { (&b, &a) };
+        assert_eq!(late.json["request"], first.json, "round {round}: whoever is late sees by whom, and how");
         // 核可的同時分享被收回：不是先核可再收回，就是已經沒有分享了；最後都沒有。/ Taken away while being approved: approved then taken away, or no share any more. Gone either way.
         s.change(&s.alice, s.end(&s.bob)).await.unwrap();
         s.change(&s.alice, s.share(&s.alice, &s.bob, View, &[])).await.unwrap();

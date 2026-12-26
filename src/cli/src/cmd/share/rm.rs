@@ -68,7 +68,7 @@ impl Stopping<'_> {
         said.picked |= said.ticked;
         let unused = (said.kept.is_empty() && !named.is_empty()).then(|| tokens::unused(who));
         let taking = Taking::of(spot, &said)?;
-        let change = Change { on, request: &request(on, who, &said.kept), doing: &tr!("Stopping the sharing of {} with {}", on.name(), who.text()), see: &spot.see() };
+        let change = Change { on: on.into(), request: &request(on, who, &said.kept), doing: &tr!("Stopping the sharing of {} with {}", on.name(), who.text()), see: &spot.see() };
         let asks = |told: &Told, stale: Option<change::Stale>| {
             // 照打的那一行到要問的時候才印：名單要是舊的，選到的那一份可能已經不在了。/ The line to type is printed when it is about to ask: by old lists, what was picked may be gone already.
             if said.picked && !std::mem::replace(&mut self.printed, true) {
@@ -209,20 +209,29 @@ impl<'a> Taking<'a> {
     }
 
     /// 怎麼讓對方完全進不來：從每一個給了對方這條通道的群組裡拿掉（只拿掉一個，下一個還是讓人進來），或整個群組都不分享。
+    /// 是我的群組，就給拿掉對方的那個指令。
     /// How to keep them out for good: taken out of every group that gives them this tunnel (with one gone, the next still
-    /// lets them in), or the tunnel not shared with that group at all.
+    /// lets them in), or the tunnel not shared with that group at all. For a group of mine it is the command that takes them out.
     fn way_out(&self, groups: &[&Who]) -> Vec<String> {
         let (on, name) = (self.spot.on, self.spot.who.name.as_str());
-        let of = |g: &Who, key: &str| g.share.as_ref().map(|share| share.at(key).clone()).unwrap_or_default();
-        let one = |g: &&Who| match (of(g, "mine") == true, of(g, "owner").as_str()) {
-            (true, _) => tr!("{} (yours)", g.text()),
-            (_, Some(owner)) => tr!("{} ({owner} can do that)", g.text()),
-            _ => tr!("{} (an admin can do that)", g.text()),
+        let owner = |g: &Who| g.share.as_ref().and_then(|share| share.at("owner").as_str()).map(str::to_string);
+        let one = |g: &&Who| match owner(g) {
+            _ if g.mine() => tr!("{} (yours)", g.text()),
+            Some(owner) => tr!("{} ({owner} can do that)", g.text()),
+            None => tr!("{} (an admin can do that)", g.text()),
         };
-        let list = groups.iter().map(one).collect::<Vec<_>>().join(ts!(", "));
-        let first = if groups.iter().any(|g| of(g, "mine") == true) { tr!("To keep {name} out, take them out of {list}: {}/tunnels/groups", self.said.server) } else { tr!("To keep {name} out, take them out of {list}.") };
+        let take_out = |g: &Who| format!("{} --remove {}", group::to_edit(&on.people, g), choose::shell_word(&on.people.written(self.spot.who)));
+        let ways = match groups {
+            [] => return Vec::new(),
+            [only] if only.mine() => vec![tr!("To keep {name} out: {command}", command = take_out(only))],
+            _ => {
+                let list = groups.iter().map(one).collect::<Vec<_>>().join(ts!(", "));
+                let mine = groups.iter().filter(|g| g.mine()).map(|g| tr!("Out of {group}: {command}", group = g.text(), command = take_out(g)));
+                std::iter::once(tr!("To keep {name} out, take them out of {list}.")).chain(mine).collect()
+            }
+        };
         let whole = groups.iter().map(|g| tr!("Or stop sharing {} with the whole group: {}", on.name(), self.spot.command_for("rm", g)));
-        if groups.is_empty() { Vec::new() } else { std::iter::once(first).chain(whole).collect() }
+        ways.into_iter().chain(whole).collect()
     }
 
     /// 對方分享出去的不會跟著取消：說出來，不然會以為一起收回了。群組還讓對方當「管理」的話，那些照舊歸對方管，不必說。
@@ -259,7 +268,7 @@ impl<'a> Taking<'a> {
             out.extend(self.again(left.as_ref().is_some_and(|left| left.from.is_none())));
         }
         out.extend(keys.filter(|n| *n > 0).map(|n| tr!("Sharing it again doesn't bring back their {} on {}", noun::KEY.count(n), on.name())));
-        out.extend(change::offline(on, &did.told, keys));
+        out.extend(change::offline(&on.device.tunnel, &did.told, keys));
         out.extend(tokens::yours(who, &self.said.kept));
         out.extend(self.unaffected(left.as_ref()).filter(|_| !did.asked).map(|line| line.text));
         out
@@ -619,7 +628,8 @@ mod tests {
                     lines(&[
                         "frank (frank@example.com) is in group:ops, group:crew as well. Without settings of their own they still get into nas, with what the group gives:",
                         "frank: still edit, pi (in group:ops)",
-                        "To keep frank out, take them out of group:ops (an admin can do that), group:crew (yours): https://t.example/tunnels/groups",
+                        "To keep frank out, take them out of group:ops (an admin can do that), group:crew (yours).",
+                        "Out of group:crew: telepy share group edit crew --remove frank",
                         "Or stop sharing nas with the whole group: telepy share rm nas group:ops",
                         "Or stop sharing nas with the whole group: telepy share rm nas group:crew",
                     ]),
@@ -1145,6 +1155,54 @@ mod tests {
         ] {
             let spot = Spot { tunnels: &tunnels, on: &on, who: on.people.find(who).unwrap(), typed: (Some("nas"), Some(who)) };
             assert_eq!(Taking::of(&spot, &said("")).err().unwrap().to_string(), says);
+        }
+    }
+
+    /// 怎麼讓對方完全進不來：是我的群組就給得出指令，照打就是那個群組、那個人；別人的說誰可以。一個都沒有就什麼都不說。
+    /// How to keep them out for good: for a group of mine there is a command, and typed it means that group and that person; for anybody else's, who can do it. Without a group nothing is said.
+    #[test]
+    fn the_way_out_of_a_group_of_mine_is_a_command() {
+        let _said = Speaking::now(Lang::En);
+        let mut on = nas("online", false);
+        let shares = vec![
+            share(31, 12, "ops", "admin", None, &["frank"]),
+            share(33, 14, "crew", "view", Some("me"), &["frank"]),
+            share(35, 16, "-night", "view", Some("me"), &["frank"]),
+            // 管理員也有一個叫 crew 的。/ The admins keep one called crew as well.
+            share(36, 17, "crew", "view", None, &["frank"]),
+            share(37, 18, "R&D team", "view", Some("me"), &["frank"]),
+        ];
+        on.people = People::of(&json!({ "users": [person(7, "frank", "edit", vec![], json!({}))] }), &json!({ "users": [] }), &json!({ "shares": shares, "groups": [] }), "me", "owner");
+        let tunnels = [on.device.tunnel.clone()];
+        let spot = Spot { tunnels: &tunnels, on: &on, who: on.people.find("frank").unwrap(), typed: (Some("nas"), Some("frank")) };
+        let stop = |group: &str| format!("Or stop sharing nas with the whole group: telepy share rm nas {group}");
+        let cases: [(&[i64], Vec<String>); 6] = [
+            (&[], vec![]),
+            (&[16], vec!["To keep frank out: telepy share group edit group-id:16 --remove frank".into(), stop("group:-night")]),
+            (&[14], vec!["To keep frank out: telepy share group edit group-id:14 --remove frank".into(), stop("group-id:14")]),
+            (&[12], vec!["To keep frank out, take them out of group:ops (an admin can do that).".into(), stop("group:ops")]),
+            (
+                &[12, 18],
+                vec![
+                    "To keep frank out, take them out of group:ops (an admin can do that), group:R&D team (yours).".into(),
+                    "Out of group:R&D team: telepy share group edit 'R&D team' --remove frank".into(),
+                    stop("group:ops"),
+                    stop("'group:R&D team'"),
+                ],
+            ),
+            (
+                &[14, 17],
+                vec![
+                    "To keep frank out, take them out of group:crew (group-id:14) (yours), group:crew (group-id:17) (an admin can do that).".into(),
+                    "Out of group:crew (group-id:14): telepy share group edit group-id:14 --remove frank".into(),
+                    stop("group-id:14"),
+                    stop("group-id:17"),
+                ],
+            ),
+        ];
+        for (ids, says) in cases {
+            let groups: Vec<&Who> = ids.iter().map(|id| on.people.all().iter().find(|w| w.kind == Kind::Group && w.id == *id).unwrap()).collect();
+            assert_eq!(taking(&spot, &said("")).way_out(&groups), says, "{ids:?}");
         }
     }
 

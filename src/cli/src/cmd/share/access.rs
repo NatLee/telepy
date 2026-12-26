@@ -199,7 +199,7 @@ fn for_a_while(now: &str, until: &str, after: &str) -> String {
 }
 
 /// `a` 比 `b` 晚；None = 沒有結束的時候。/ Whether `a` is later than `b`; None = no end at all.
-fn later(a: &Option<String>, b: &Option<String>) -> bool {
+pub(super) fn later(a: &Option<String>, b: &Option<String>) -> bool {
     match (a, b) {
         (_, None) => false,
         (None, Some(_)) => true,
@@ -221,7 +221,7 @@ pub(crate) fn word(p: Permission) -> &'static str {
     }
 }
 
-fn permission(raw: &str) -> Option<Permission> {
+pub(crate) fn permission(raw: &str) -> Option<Permission> {
     [Permission::View, Permission::Edit, Permission::Admin].into_iter().find(|p| word(*p) == raw)
 }
 

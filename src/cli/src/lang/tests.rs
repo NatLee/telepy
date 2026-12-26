@@ -267,7 +267,8 @@ struct Literal {
 
 /// 一個 `.rs` 檔裡的字串常值（註解、屬性、`#[cfg(test)]` 之後的不算）。/ The string literals of a `.rs` file (none from comments, attributes or after `#[cfg(test)]`).
 fn literals(source: &str) -> Vec<Literal> {
-    let source = source.split("\n#[cfg(test)]\nmod ").next().unwrap();
+    // 給隔壁檔案的測試共用的也是測試。/ Tests that the file next to it shares are tests too.
+    let source = ["mod ", "pub(super) mod "].iter().fold(source, |source, tests| source.split(&format!("\n#[cfg(test)]\n{tests}")).next().unwrap());
     let chars: Vec<char> = source.chars().collect();
     let at = |i: usize| chars.get(i).copied().unwrap_or('\0');
     let (mut out, mut i, mut line) = (Vec::new(), 0, 1);

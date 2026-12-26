@@ -5,12 +5,12 @@ use super::*;
 
 // ---------------------------------------------------------------- sessions / recordings / snippets
 
-/// 選單裡的一列：通道在前，後面幾格是認得出它的事，最後是編號。打的字也比對後面那幾格。
-/// A row of a menu: the tunnel first, then what tells it apart, the id last. What is typed is looked for in those cells too.
+/// 選單裡的一列：通道在前，後面幾格是認得出它的事，最後是編號（`12`、`#12` 都是它）。打的字也比對後面那幾格。
+/// A row of a menu: the tunnel first, then what tells it apart, the id last (`12` and `#12` both mean it). What is typed is looked for in those cells too.
 fn listed(tunnel: &str, cells: &[&str], id: &Value) -> pick::Row {
     let cell = |text: String, right: bool| pick::Cell { text, style: color::DIM, right };
     let cells_: Vec<pick::Cell> = cells.iter().map(|c| cell(c.to_string(), false)).chain([cell(format!("#{id}"), true)]).collect();
-    pick::Row { name: tunnel.to_string(), cells: cells_, words: cells.iter().map(|c| c.to_string()).chain([id.to_string()]).collect(), enabled: true }
+    pick::Row { name: tunnel.to_string(), cells: cells_, also: vec![id.to_string(), format!("#{id}")], words: cells.iter().map(|c| c.to_string()).collect(), enabled: true, ..pick::Row::default() }
 }
 
 /// `sessions end` 選單的列。/ The rows of the menu of `sessions end`.
@@ -228,7 +228,7 @@ fn snippet_rows(list: &[Value]) -> Vec<pick::Row> {
     let cell = |text: String| pick::Cell { text, style: color::DIM, right: false };
     let row = |x: &Value| {
         let command = s(x, "command").replace('\n', " ⏎ ");
-        pick::Row { name: s(x, "name").to_string(), cells: vec![cell(lang::value::snippet(s(x, "scope")).to_string()), cell(command.clone())], words: vec![lang::value::snippet(s(x, "scope")).to_string(), command], enabled: true }
+        pick::Row { name: s(x, "name").to_string(), cells: vec![cell(lang::value::snippet(s(x, "scope")).to_string()), cell(command.clone())], words: vec![lang::value::snippet(s(x, "scope")).to_string(), command], enabled: true, ..pick::Row::default() }
     };
     list.iter().map(row).collect()
 }
@@ -311,7 +311,7 @@ mod tests {
         let rows = session_rows(&sessions, now);
         assert_eq!(texts(&rows[0]), ("nas".to_string(), "alice | terminal | 203.0.113.7 | 2m ago | Firefox | #12".to_string()));
         // 打使用者、種類、位址或編號都找得到。/ Typing the user, the kind, the address or the id finds it.
-        assert_eq!(rows[0].words, ["alice", "terminal", "203.0.113.7", "2m ago", "Firefox", "12"]);
+        assert_eq!((&rows[0].also[..], &rows[0].words[..]), (&["12", "#12"].map(String::from)[..], &["alice", "terminal", "203.0.113.7", "2m ago", "Firefox"].map(String::from)[..]));
         assert!(rows[0].enabled && rows[0].cells.last().unwrap().right);
         let recordings = [json!({ "id": 5, "tunnel": { "name": "box" }, "user": { "username": "bob" }, "os_user": "pi", "started_at": "2026-12-22T12:00:00Z", "duration_ms": 125_000 }), json!({ "id": 6, "tunnel": { "name": "box" }, "user": { "username": "bob" }, "os_user": "root", "started_at": "2026-12-23T11:59:00Z", "live": true })];
         let rows = recording_rows(&recordings, now);

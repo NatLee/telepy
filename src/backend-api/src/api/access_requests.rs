@@ -238,6 +238,14 @@ async fn create(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id):
     Ok((StatusCode::CREATED, Json(request_json(&state, &r, &names).await?)))
 }
 
+/// 已經決定過的（或收回了的）申請：附上它現在的樣子，晚一步的人才看得到是誰、怎麼決定的。
+/// A request that was decided (or withdrawn) already: with how it is now, so that whoever is late sees by whom, and how.
+async fn decided(state: &AppState, r: &AccessRequest) -> ApiResult<ApiError> {
+    let r = db::access_requests::get(&state.db, r.id).await?.unwrap_or_else(|| r.clone());
+    let request = request_json(state, &r, &account_names(state, r.tunnel_id).await?).await?;
+    Ok(ApiError::new(StatusCode::CONFLICT, json!({ "error": format!("This request was already {}.", r.status), "code": "already_decided", "request": request })))
+}
+
 /// 決定前的共同檢查：申請存在、看得到隧道、我是 owner / ADMIN、不是自己的申請、還在等。
 /// Shared checks before a decision.
 async fn decidable(state: &AppState, me: i64, caller: &Delegated, rid: i64) -> ApiResult<(AccessRequest, Tunnel)> {
@@ -252,13 +260,13 @@ async fn decidable(state: &AppState, me: i64, caller: &Delegated, rid: i64) -> A
         return Err(coded(StatusCode::FORBIDDEN, "own_request", "You can't decide your own request."));
     }
     if r.status != "pending" {
-        return Err(coded(StatusCode::CONFLICT, "already_decided", format!("This request was already {}.", r.status)));
+        return Err(decided(state, &r).await?);
     }
     Ok((r, t))
 }
 
 /// 核准：帳號與權限暫時給到 now + 時長（可改時長）。/ Approve: accounts and permission until now + duration (which may be changed).
-#[utoipa::path(post, path = "/api/reverse/access-requests/{rid}/approve", tag = "Tunnel Sharing", security(("bearer" = [])), params(("rid" = i64, Path, description = "Request id"), Asked), request_body = super::schemas::AccessRequestDecision, responses((status = 200, body = super::schemas::AccessRequestItem), (status = 400, body = super::schemas::ErrorBody), (status = 403, description = "not_manager / own_request / step_up_required", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "share_changed (with `seen`: the list is no longer that one, and nothing was done; the body is `AccessChanges`), or: already_decided / share_gone", body = super::schemas::ErrorBody)))]
+#[utoipa::path(post, path = "/api/reverse/access-requests/{rid}/approve", tag = "Tunnel Sharing", security(("bearer" = [])), params(("rid" = i64, Path, description = "Request id"), Asked), request_body = super::schemas::AccessRequestDecision, responses((status = 200, body = super::schemas::AccessRequestItem), (status = 400, body = super::schemas::ErrorBody), (status = 403, description = "not_manager / own_request / step_up_required", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "share_changed (with `seen`: the list is no longer that one, and nothing was done; the body is `AccessChanges`), or: already_decided (with `request`: how it is now, by whom it was decided) / share_gone", body = super::schemas::ErrorBody)))]
 async fn approve(State(state): State<AppState>, Acting(me, actor, asked): Acting, caller: Delegated, Path(rid): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let (r, t) = decidable(&state, me.id, &caller, rid).await?;
     let duration = match body.get("duration_secs") {
@@ -277,6 +285,8 @@ async fn approve(State(state): State<AppState>, Acting(me, actor, asked): Acting
             }
             return Err(coded(StatusCode::CONFLICT, "share_gone", "The tunnel is no longer shared with this person."));
         }
+        // 同時有人先決定了。/ Somebody else was a moment earlier.
+        Err(Stopped::Unfit(Unfit::NotWaiting)) => return Err(decided(&state, &r).await?),
         done => done?,
     };
 
@@ -302,12 +312,12 @@ async fn approve(State(state): State<AppState>, Acting(me, actor, asked): Acting
 }
 
 /// 拒絕。/ Deny.
-#[utoipa::path(post, path = "/api/reverse/access-requests/{rid}/deny", tag = "Tunnel Sharing", security(("bearer" = [])), params(("rid" = i64, Path, description = "Request id")), responses((status = 200, body = super::schemas::AccessRequestItem), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, body = super::schemas::ErrorBody)))]
+#[utoipa::path(post, path = "/api/reverse/access-requests/{rid}/deny", tag = "Tunnel Sharing", security(("bearer" = [])), params(("rid" = i64, Path, description = "Request id")), responses((status = 200, body = super::schemas::AccessRequestItem), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "already_decided, with `request`: how it is now, by whom it was decided", body = super::schemas::ErrorBody)))]
 async fn deny(State(state): State<AppState>, Acting(me, actor, asked): Acting, caller: Delegated, Path(rid): Path<i64>) -> ApiResult<Json<Value>> {
     asked.not_here()?;
     let (r, t) = decidable(&state, me.id, &caller, rid).await?;
     if !db::access_requests::decide(&state.db, r.id, "denied", Some(me.id), None).await? {
-        return Err(coded(StatusCode::CONFLICT, "already_decided", "Someone else decided this request first."));
+        return Err(decided(&state, &r).await?);
     }
     let names = account_names(&state, t.id).await?;
     let asked = asked_for(&r, &names);

@@ -152,11 +152,67 @@ telepy share rm box alice                       # 不再分享
 
 **什麼時候會先問。** 只影響你指名的那個人，就直接做。還會影響別人的時候（例如對方用自己的群組分享出去的那些人，或對方建立、會因此失效的通道 token），會先列出來再問你，只按 Enter 等於「不要」。`edit` 和 `rm` 加上 `--keep-token <名稱>` 可以留下那個 token，之後算你的。在腳本裡，同一份清單會印到標準錯誤，什麼都不做，結束碼是 2，直到你加上 `--yes`。如果從列出清單到你回答之間有人改了分享設定，讓那份清單不再成立，也什麼都不做，改列出新的清單。
 
-**還能從群組進來。** 如果 `bob` 也在 `group:night-shift` 裡，而那個群組也能用 `box`，那麼取消你分享給 `bob` 的那一份，並不會把 `bob` 擋在外面：之後照群組給的，甚至可能更多。`telepy share rm` 會說清楚，告訴你怎麼做才真的進不來，然後問你。腳本在這種時候要寫 `--back-to-group`，只寫 `--yes` 不夠：以為已經把人擋掉的腳本，錯起來最貴。
+**還能從群組進來。** 如果 `bob` 也在 `group:night-shift` 裡，而那個群組也能用 `box`，那麼取消你分享給 `bob` 的那一份，並不會把 `bob` 擋在外面：之後照群組給的，甚至可能更多。`telepy share rm` 會說清楚，告訴你怎麼做才真的進不來（是你自己的群組就用 `telepy share group edit night-shift --remove bob`），然後問你。腳本在這種時候要寫 `--back-to-group`，只寫 `--yes` 不夠：以為已經把人擋掉的腳本，錯起來最貴。
 
 **要求先確認身分（step-up）的通道。** 要給任何人更多存取，只能在網頁上做，那裡才能請你確認身分；指令會印出網址。把存取收回來，在哪裡都行。
 
 `telepy share ls` 只要 `tunnels:read`，其他的還要 `tunnels:share`。`telepy login` 不會要求它：第一次執行 `telepy share add` 時會請你重新登入來要，在同意頁自己勾**分享通道**。[用代碼登入](cli.zh-TW.md#用代碼登入)的拿不到它，請用瀏覽器登入，或用 [API token](cli-tokens.zh-TW.md#用-token-分享通道)。從這裡做的每一次改動也都會通知你，所以不是你做的，也不會沒人發現。
+
+### 回覆存取申請
+
+已經能用你某條通道的人，可以在網頁上申請更多：另一個帳號，或更高的權限，用一段時間。網頁會通知你，要回覆在這裡就行：
+
+```sh
+telepy share requests                           # 還在等你回答的，先來的在前面
+telepy share requests box                       # 只看一條通道
+telepy share approve                            # 從清單選一個申請，頁面上只問一件事：給多久
+telepy share approve 12                         # 先說對方會多了什麼、到什麼時候，再問你
+telepy share approve 12 --for 8h                # 比申請的長或短都可以，15m 到 7d
+telepy share decline 13                         # 對方現在有的不變
+```
+
+```
+  12  carol 想用 root 登入 office-pi，3 天  3 小時前
+      「on call this weekend」
+  13  erin 想要 office-pi 的編輯權限，1 天  5 分鐘前
+      沒有寫原因
+  核准用 `telepy share approve 12`，婉拒用 `telepy share decline 12`
+```
+
+引號裡是對方自己寫的，Telepy 只負責轉達，不替內容背書。
+
+光看編號看不出來答應的是什麼，所以 `approve 12` 會先講清楚再問；腳本用 `--yes` 回答。核准的東西時間到就自己結束，你分享給對方的還在。婉拒不會再問：對方在網頁上看得到結果，也可以再申請。如果另一位管理的人先回答了，或對方自己撤回了，會告訴你是誰，什麼都不會變。
+
+`telepy share ls` 也看得到每條通道有幾個申請在等。要求先確認身分的通道，只有網頁能核准，跟其他「給得更多」的事一樣；婉拒在哪裡都行。
+
+### 你自己的群組
+
+老是分享給同一批人的話，把他們放進一個群組，分享給群組就好：
+
+```sh
+telepy share group add ops carol dave           # 建一個，這時還沒分享任何東西給它
+telepy share add box group:ops --account pi     # 現在裡面每個人都能用 box
+telepy share group ls                           # 你的群組：裡面有誰、分享了哪些通道
+telepy share group edit                         # 選一個群組，再勾裡面有誰
+telepy share group edit ops --add erin --remove dave
+telepy share group edit ops --name on-call      # 改名，分享照舊
+telepy share group rm on-call                   # 刪掉群組，通道都還在
+```
+
+加進群組的人，會拿到分享給它的每一條通道；離開的人，從它那裡得到的都會收回。是哪幾條通道，指令上看不出來，所以先列給你看再問：
+
+```
+ops 會有這些改變：
+- 加入 erin
+    office-pi：沒有存取權 → 檢視，pi
+- 拿掉 dave
+    office-pi：檢視，pi → 沒有存取權
+要套用嗎？ [y/N]
+```
+
+沒有任何通道分享給它的群組，沒什麼好列的，直接改。腳本要加 `--yes`。有一個名字找不到，就一個人都不加、也不拿掉：只改了一半的名單，通常要到星期五晚上才會有人發現。
+
+這裡管的是你自己建立的群組。管理員維護的，和別人建立、你在裡面的，都不歸你改。只限某幾條通道的登入完全不能動群組，因為群組可能連到其他通道。
 
 ### SSH、scp 與 sftp
 

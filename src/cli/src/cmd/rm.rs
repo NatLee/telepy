@@ -26,8 +26,8 @@ const GONE_POLL: Duration = Duration::from_secs(5);
 
 /// 登入要加上的那個 scope。/ The scope a sign-in has to add.
 pub(crate) const DELETE_SCOPE: &str = "tunnels:delete";
-const DELETE: allowed::Needs = allowed::Needs {
-    scope: DELETE_SCOPE,
+pub(super) const DELETE: allowed::Needs = allowed::Needs {
+    scopes: &["tunnels:read", DELETE_SCOPE],
     asking: || tr!("Deleting a tunnel needs the {DELETE_SCOPE} permission, which this sign-in does not have. Signing in again to ask for it: tick \"Delete tunnels\" on the approval page (it warns you first)…"),
 };
 
@@ -86,8 +86,8 @@ fn explained(e: anyhow::Error, api: &Api) -> anyhow::Error {
     // 印出來的指令要現在有的那些權限，再加上刪除，和頁面上要自己選的：照打的人不會因此弄丟別的。
     // The printed command names what is held now and the delete, and what is to be chosen on the page follows it: whoever types it loses nothing else by it.
     let held = if lacks(&e) && !api.uses_token() { allowed::Held::ask(api).ok() } else { None };
-    let with_delete = held.as_ref().map_or_else(|| format!("{DEFAULT_SCOPE} {DELETE_SCOPE}"), |held| held.with(DELETE_SCOPE));
-    let keep = held.map(|held| held.to_keep(api, DELETE_SCOPE, false)).unwrap_or_default();
+    let with_delete = held.as_ref().map_or_else(|| format!("{DEFAULT_SCOPE} {DELETE_SCOPE}"), |held| held.with(&DELETE));
+    let keep = held.map(|held| held.to_keep(api, &DELETE, false)).unwrap_or_default();
     let text = e.downcast_ref::<api::HttpError>().and_then(|h| rm_refusal(h.status, &h.body, &api.server, api.uses_token(), &with_delete, &keep).map(|m| (h.status, m)));
     match text {
         Some((status, message)) => api::Explained { status, message }.into(),
@@ -483,7 +483,7 @@ pub(crate) fn rm_cmd(mut api: Api, a: RmArgs) -> Result<i32> {
         // is no confirmation: the name is still to be typed below.
         None => {
             let none = ts!("None of your tunnels is yours to delete: only a tunnel's owner, or someone who may manage it, can delete it.");
-            let device = choose::tunnel_itself(&d, ts!("Choose a tunnel to delete"), ts!("choose"), none, |t| (!may_delete(t)).then(|| ts!("not yours to delete").to_string()))?;
+            let device = choose::tunnel_itself(&d, &d.tunnels, ts!("Choose a tunnel to delete"), ts!("choose"), none, |t| (!may_delete(t)).then(|| ts!("not yours to delete").to_string()))?;
             // 印出來的那一行照打要能跑、讀到的是選的這一條：只寫上面收的字（`rm_takes`），過不了的名稱寫成 id。
             // The printed line has to run when typed and read as the tunnel picked: only text that is taken above is
             // written (`rm_takes`), and a name that is not is written as the id.

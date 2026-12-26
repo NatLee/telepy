@@ -8,7 +8,7 @@
 
 每個指令也都接受 `--server <url>` 和 `--token tpt_…`（或 `TELEPY_URL`、`TELEPY_TOKEN`），用來指定這一次要用哪台伺服器、哪個憑證；顏色則用 `--color auto|always|never` 選。
 
-在終端機裡，只缺「哪一個」的指令不會直接失敗，而是列出清單讓你選：`ssh`、`sftp`、`status`、`vpn`、`proxy`、`forward`、`run`、`keys check` 與 `lan` 各指令（`lan add` 除外）的通道，`lan check`／`wake`／`os`／`watch`／`show`／`edit`／`rm` 的主機，`forward` 要連到的 port，`run` 的 snippet，`sessions end` 的 session，`recordings play` 的錄影，`browse close`／`text`／`shot` 的瀏覽器，`admin users approve`／`decline` 的註冊，`config install`／`config remove` 的通道，以及 `share add`／`edit`／`rm` 的通道和對象。選完之後，`vpn`、`forward`、`proxy`、`lan scan` 與 `recordings play` 會先列出設定與預設值才開始（Enter 開始，← → 更改）。接到管線、加了 `--plain` 或 `--json`、或在 CI 裡就什麼都不問。單獨打 `telepy`、後面什麼都不加，也會用同樣的方式列出指令讓你選（按 Esc 照舊印出純文字的清單，Ctrl+C 直接離開）；`telepy --help` 永遠是純文字。
+在終端機裡，只缺「哪一個」的指令不會直接失敗，而是列出清單讓你選：`ssh`、`sftp`、`status`、`vpn`、`proxy`、`forward`、`run`、`keys check` 與 `lan` 各指令（`lan add` 除外）的通道，`lan check`／`wake`／`os`／`watch`／`show`／`edit`／`rm` 的主機，`forward` 要連到的 port，`run` 的 snippet，`sessions end` 的 session，`recordings play` 的錄影，`browse close`／`text`／`shot` 的瀏覽器，`admin users approve`／`decline` 的註冊，`config install`／`config remove` 的通道，`share add`／`edit`／`rm` 的通道和對象，`share approve`／`decline` 的申請，以及 `share group edit`／`rm` 的群組。選完之後，`vpn`、`forward`、`proxy`、`lan scan` 與 `recordings play` 會先列出設定與預設值才開始（Enter 開始，← → 更改）。接到管線、加了 `--plain` 或 `--json`、或在 CI 裡就什麼都不問。單獨打 `telepy`、後面什麼都不加，也會用同樣的方式列出指令讓你選（按 Esc 照舊印出純文字的清單，Ctrl+C 直接離開）；`telepy --help` 永遠是純文字。
 
 <details>
 <summary>所有指令、用途與需要的 scope</summary>
@@ -74,6 +74,13 @@
 | `telepy share add <tunnel> <誰>` | 把通道分享給一個人，或寫成 `group:<名稱>` 的群組；`--permission view\|edit\|admin`（預設 `view`）、`--account <帳號>`（可重複）或 `--no-accounts`、`--for 8h` 或 `--until <日期\|never>`、`--yes`、`--json`。在終端機裡，沒寫的會在一頁設定裡問 | `tunnels:read`、`tunnels:share` |
 | `telepy share edit <tunnel> <誰>` | 改對方能做什麼，選項一樣；沒寫的照舊。`--keep-token <名稱>` 留下對方建立、本來會失效的通道 token | `tunnels:read`、`tunnels:share` |
 | `telepy share rm <tunnel> <誰>`（或 `remove`） | 不再分享給對方，動手前先說會連帶影響什麼；`--keep-token <名稱>`、`--back-to-group`（對方還能透過群組進來時）、`--yes`、`--json` | `tunnels:read`、`tunnels:share` |
+| `telepy share requests [<tunnel>]` | 還在等你回答的存取申請，先來的在前面：誰要什麼、多久、為什麼；`--json` | `tunnels:read`、`tunnels:share` |
+| `telepy share approve <編號>` | 核准一個申請，動手前先說對方會多了什麼、到什麼時候。`--for 8h` 改成別的長度（`15m` 到 `7d`）；`--yes`、`--json` | `tunnels:read`、`tunnels:share` |
+| `telepy share decline <編號>` | 婉拒：對方現在有的不變，也可以再申請；`--yes`、`--json` | `tunnels:read`、`tunnels:share` |
+| `telepy share group`（或 `group ls`） | 你建立的群組：裡面有誰、分享了哪些通道；`--json` | `tunnels:read`、`tunnels:share` |
+| `telepy share group add <名稱> [<人>…]` | 建立一個群組，這時還沒有分享任何東西；`--yes`、`--json` | `tunnels:read`、`tunnels:share` |
+| `telepy share group edit <群組>` | `--add <人>`、`--remove <人>`（都可重複），或用 `--name <名稱>` 改名；動手前先說誰在哪條通道上多了或少了什麼。都沒寫的話，在終端機裡會列出所有人讓你勾；`--yes`、`--json` | `tunnels:read`、`tunnels:share` |
+| `telepy share group rm <群組>`（或 `remove`） | 刪除一個群組，動手前先說誰會失去什麼。通道都還在；`--yes`、`--json` | `tunnels:read`、`tunnels:share` |
 | `telepy doctor` | 檢查伺服器、登入、scope、到期日、本機的 ssh 工具與版本；`--json` | — |
 | `telepy language [en\|zh-TW\|ja\|auto]` | telepy 用哪個語言跟你說話；不給就用選單挑（接管線時印出目前的代號）。`auto` 跟著這台電腦。不用登入 | — |
 | `telepy update` | 更新 telepy；`--check`、`--to <version>` | — |
@@ -96,7 +103,7 @@
 - `vpn` 按 Ctrl+C 結束是 0；有人在即時連線頁按了結束（你自己按的也算）是 **5**；連線因為權限被拿掉或功能被關掉而收掉是 4。5 不拿來表示別的事，所以顧著 VPN 的程式分得出「被要求停下來」和「故障」：systemd 單元用 `Restart=on-failure` 時加上 `RestartPreventExitStatus=4 5`，shell 迴圈遇到它們就停。只有確定是它自己那一條才算數：「結束」跟它的連線斷掉發生在同一刻，而且被結束的那條連線活的時間跟它的一樣長。其他情況都當成網路斷線，照舊重連。
 - 用 Ctrl+C 停掉 `exec`、`run` 或 `cp`，會先關掉它在伺服器上開著的東西，再照那個訊號結束（shell 看到的是 130）；再按一次就立刻離開。用 `nohup` 跑的話，關掉終端機也會繼續做完。
 - 在裝置或帳號的清單（`ssh`、`sftp`、`status`、`vpn`）按 Esc 或 Ctrl+C 取消，以 130 結束。
-- `share add`／`edit`／`rm` 因為有話要先說清楚而什麼都沒做時，以 2 結束：在腳本裡，會動到別人要加 `--yes`，對方還能透過群組進來要加 `--back-to-group`。會改變什麼印在標準錯誤。回答「不」是 1，在清單按 Esc 離開是 130。
+- `share add`／`edit`／`rm`／`approve` 和 `share group edit`／`rm` 因為有話要先說清楚而什麼都沒做時，以 2 結束：在腳本裡，同意照列出來的做要加 `--yes`，對方還能透過群組進來要加 `--back-to-group`。會改變什麼印在標準錯誤。回答「不」是 1，在清單按 Esc 離開是 130。
 - `join --wait` 和 `join wait` 在 Telepy 經通道登入成功時以 0 結束；加入失敗、過期或 Telepy 已經不認得這個指令時以 1 結束；按 Ctrl+C 以 130 結束，指令照樣能用。沒給 `--print` 的 `join`，以及 `--print`、`--now` 都沒給的 `rejoin`，以 2 結束。`rejoin --now` 驗證成功時以 0 結束；失敗、被拒（離線、平台、登入規則）或看不出結果時以 1 結束。
 - Telepy 的其他錯誤一律以 1 結束，並印出伺服器的訊息。
 

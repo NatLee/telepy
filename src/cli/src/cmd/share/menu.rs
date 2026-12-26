@@ -41,8 +41,13 @@ impl Tunnel {
 
     /// 網頁上管它的分享的那一頁。/ The page of the web app where its sharing is managed.
     pub fn page(&self, server: &str) -> String {
-        format!("{server}/tunnels/{}?tab=access", self.id())
+        page_of(server, &self.device.tunnel)
     }
+}
+
+/// 網頁上管這條通道分享的那一頁。/ The page of the web app where this tunnel's sharing is managed.
+pub(super) fn page_of(server: &str, t: &Value) -> String {
+    format!("{server}/tunnels/{}?tab=access", id_text(t))
 }
 
 /// 要動的是哪一條、對誰，和是怎麼來的。/ Which tunnel and whom it is about, and how that was said.
@@ -191,7 +196,7 @@ pub(super) fn walk<T>(api: &Api, d: Dashboard, me: &str, typed: (Option<&str>, O
 }
 
 /// 重讀之後的同一條通道。/ The same tunnel, once read again.
-fn still_mine<'a>(tunnels: &'a [Value], on: &Tunnel) -> Result<&'a Value> {
+pub(super) fn still_mine<'a>(tunnels: &'a [Value], on: &Tunnel) -> Result<&'a Value> {
     let Some(t) = tunnels.iter().find(|t| id_text(t) == on.id()) else {
         bail!(tr!("{} is no longer among your tunnels, so nothing was done.", on.name()));
     };
@@ -199,7 +204,7 @@ fn still_mine<'a>(tunnels: &'a [Value], on: &Tunnel) -> Result<&'a Value> {
 }
 
 /// 打在指令上的那一條；分享不歸我管的就說不行。/ The one typed on the command line; one whose sharing isn't mine to manage is refused.
-fn mine<'a>(tunnels: &'a [Value], raw: &str) -> Result<&'a Value> {
+pub(super) fn mine<'a>(tunnels: &'a [Value], raw: &str) -> Result<&'a Value> {
     managed(tunnel(tunnels, raw)?)
 }
 
@@ -218,7 +223,7 @@ fn pick_tunnel(tunnels: &[Value], menus: &Menus) -> Result<Value> {
     }
     mine.sort_by_key(|t| (menus.not_tunnel)(t).is_some());
     let d = Dashboard { tunnels: mine, latency: Value::Null };
-    choose::tunnel_itself(&d, &format!("telepy share {} › {}", menus.sub, menus.which), ts!("choose"), menus.no_tunnel, menus.not_tunnel).map(|device| device.tunnel)
+    choose::tunnel_itself(&d, tunnels, &format!("telepy share {} › {}", menus.sub, menus.which), ts!("choose"), menus.no_tunnel, menus.not_tunnel).map(|device| device.tunnel)
 }
 
 /// 選一個人或群組；None = Esc，回前一張（`back`：前面有選單）。/ Pick a person or a group; None = Esc, back to the menu before (`back`: there is one).
@@ -227,14 +232,20 @@ fn pick_who<'a>(on: &'a Tunnel, menus: &Menus, back: bool) -> Result<Option<&'a 
     if !list.iter().any(|(_, why)| why.is_none()) {
         bail!((menus.nobody)(on.name()));
     }
-    let rows = list.iter().map(|(who, why)| row(who, why.clone(), menus.now)).collect();
-    let words = Words { title: format!("telepy share {} › {} › {}", menus.sub, on.name(), menus.whom), hint: ts!("type a name or an email"), enter: ts!("choose"), noun: noun::WHO, none_enabled: ts!("None of those that match can be picked") };
-    let menu = List::new(words, rows);
+    let menu = menu_of(&on.people, &list, menus.now, format!("telepy share {} › {} › {}", menus.sub, on.name(), menus.whom));
     match pick::pick_from(if back { menu.esc(ts!("back")) } else { menu }) {
         Ok(at) => Ok(Some(list.get(at).ok_or(pick::Cancelled)?.0)),
         Err(e) if e.is::<pick::Back>() => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// 選單：打的字先照指令上指名的讀法（[`People::in_menu`]）。/ The menu: what is typed is first read as a command names somebody ([`People::in_menu`]).
+fn menu_of(people: &People, list: &[(&Who, Option<String>)], now: fn(&Who) -> String, title: String) -> List {
+    let rows = list.iter().map(|(who, why)| row(who, why.clone(), now)).collect();
+    let words = Words { title, hint: ts!("type a name or an email"), enter: ts!("choose"), noun: noun::WHO, none_enabled: ts!("None of those that match can be picked") };
+    let (people, those) = (people.clone(), list.iter().map(|(who, _)| (who.kind, who.id)).collect::<Vec<_>>());
+    List::new(words, rows).read_as(move |typed| people.in_menu(typed, |who| those.iter().position(|one| *one == (who.kind, who.id))))
 }
 
 /// 群組在前，再來是人；選不得的排最後，附上為什麼。/ Groups first, then people; the ones that can't be picked last, each with why.
@@ -254,8 +265,10 @@ fn row(who: &Who, why: Option<String>, now: fn(&Who) -> String) -> Row {
         Kind::Group => ui::count(who.members(), noun::PERSON),
     };
     let dim = |text: String| Cell { text, style: color::DIM, right: false };
-    let words = Some(email.to_string()).into_iter().filter(|e| !e.is_empty()).collect();
-    Row { name: who.text(), enabled: why.is_none(), cells: vec![dim(what), dim(why.unwrap_or_else(|| now(who)))], words }
+    // 指令不收、整個打出來也是它的：email；編號，前面的字大小寫不同也行；群組自己的名稱（列上寫的是 `group:` 加名稱），和同名的群組不寫編號的樣子（這張選單上可能只有它一個）。
+    // Typed in full these mean them as well, though no command takes them: an email; a number whose prefix is in another case; a group's own name, which the row shows behind `group:`, and that without the number where another has the name too (in this menu it may be the only one).
+    let unseen = vec![who.name.clone(), who.spelled(), who.by_number()];
+    Row { name: who.text(), enabled: why.is_none(), cells: vec![dim(what), dim(why.unwrap_or_else(|| now(who)))], also: vec![email.to_string()], unseen, ..Row::default() }
 }
 
 #[cfg(test)]
@@ -263,7 +276,8 @@ mod tests {
     use super::*;
     use crate::lang::{Lang, Speaking};
 
-    /// 誰排在前面、每一列寫什麼：群組、人、選不得的；email 打得到。/ Who comes first and what each row says: groups, people, the ones that can't be picked; an email can be typed.
+    /// 誰排在前面、每一列寫什麼：群組、人、選不得的；整個打出來也是它的：人的 email、群組的編號（名稱不好打的群組 CLI 這樣寫）和它自己的名稱，編號不在清單上的不會拿到別人。
+    /// Who comes first and what each row says: groups, people, the ones that can't be picked. Typed in full these mean them as well: a person's email, a group's number (as the CLI writes one whose name is hard to type) and its own name; a number that isn't listed takes nobody else.
     #[test]
     fn whom_to_pick_from() {
         let person = |id: i64, name: &str, active: bool| json!({ "id": id, "username": name, "email": format!("{name}@example.com"), "is_active": active });
@@ -277,19 +291,20 @@ mod tests {
         let free = json!({ "users": [person(5, "dave", false), person(2, "alice", true)] });
         let groups = json!({
             "shares": [{ "id": 1, "group_id": 12, "name": "ops", "members": 5, "permission_type": "admin", "allowed_target_usernames": [] }],
-            "groups": [{ "id": 12, "name": "ops", "members": 5, "kind": "personal" }, { "id": 14, "name": "mates", "members": 3, "kind": "personal", "active": false }, { "id": 15, "name": "R&D", "members": 1, "kind": "org" }, { "id": 16, "name": "night", "members": 2, "kind": "personal" }, { "id": 17, "name": "night", "members": 2, "kind": "org" }],
+            "groups": [{ "id": 12, "name": "ops", "members": 5, "kind": "personal" }, { "id": 13, "name": "roommates", "members": 1, "kind": "personal" }, { "id": 14, "name": "mates", "members": 3, "kind": "personal", "active": false }, { "id": 15, "name": "R&D", "members": 1, "kind": "org" }, { "id": 16, "name": "night", "members": 2, "kind": "personal" }, { "id": 17, "name": "night", "members": 2, "kind": "org" }],
         });
         let all = People::of(&shared, &free, &groups, "me", "me");
         let _said = Speaking::now(Lang::En);
         let taken = |who: &Who| who.own().map(|_| "shared already".to_string());
+        let rows = |listed, now, not| -> Vec<Row> { order(all.all(), listed, not).into_iter().map(|(who, why)| row(who, why, now)).collect() };
         let shown = |listed, now, not| -> Vec<String> {
-            let row = |(who, why)| row(who, why, now);
-            let text = |r: Row| format!("{}{} | {} | {}", if r.enabled { "" } else { "- " }, r.name, r.cells.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join(" | "), r.words.join(" "));
-            order(all.all(), listed, not).into_iter().map(row).map(text).collect()
+            let text = |r: &Row| format!("{}{} | {} | {}", if r.enabled { "" } else { "- " }, r.name, r.cells.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join(" | "), r.also.join(" "));
+            rows(listed, now, not).iter().map(text).collect()
         };
         assert_eq!(
             shown(|_| true, Who::now, taken),
             [
+                "group:roommates | 1 person |  | ",
                 "group:mates | 3 people | would be paused | ",
                 "group:R&D | 1 person | kept by the admins | ",
                 "group:night (group-id:16) | 2 people, yours |  | ",
@@ -305,6 +320,109 @@ mod tests {
         // 改和收回：只列有它的，寫著現在有什麼；只經由群組有的選不得。/ Changing and taking back: only those who have it, with what they have; one who has it only through a group can't be picked.
         let theirs = shown(edit::shared, edit::has_now, edit::not_their_own);
         assert_eq!(theirs, ["group:ops | 5 people | admin, every account | ", "carol | carol@example.com | view, can't sign in | carol@example.com", "- bob | bob@example.com | only through group:ops | bob@example.com", "- erin | erin@example.com | only through group:night (group-id:17) | erin@example.com"]);
+    }
+
+    /// 在選單上打這幾個字再按 Enter，跟直接寫在指令裡說的是同一個；選不得的（已經分享了）和不在清單上的，都不會變成別人。指令不收、列上看得到的（email）和一看就知道的（群組自己的名稱）在那之後，而且看得到的先。
+    /// Typing this in the menu and pressing Enter means the same one as writing it in the command; one that can't be picked (shared already) or isn't listed never turns into somebody else.
+    /// What no command takes but the row shows (an email), or what is plain enough (a group's own name), comes after that, and what is shown goes first.
+    #[test]
+    fn whom_the_menu_takes_for_what_is_typed() {
+        let _said = Speaking::now(Lang::En);
+        let person = |id: i64, name: &str, email: &str| json!({ "id": id, "username": name, "email": email, "is_active": true });
+        let group = |id: i64, name: &str, kind: &str| json!({ "id": id, "name": name, "members": 2, "kind": kind });
+        let share = |id: i64, name: &str| json!({ "id": id, "group_id": id, "name": name, "members": 2, "permission_type": "view", "allowed_target_usernames": [] });
+        // 人和群組的編號各算各的（14 有兩個）；同名的 night 前面還有一個名稱更長的。/ People and groups are numbered apart (there are two of 14), and a longer name stands before the two called night.
+        let free = json!({ "users": [person(2, "alice", "ops@example.com"), person(3, "Bob", "bob@example.com"), person(14, "carol", "carol@example.com")] });
+        let groups = json!({
+            "shares": [share(12, "ops"), share(13, "night-old"), share(40, "night")],
+            "groups": [group(12, "ops", "org"), group(15, "group-id:12", "personal"), group(18, "ops@example.com", "personal"), group(13, "night-old", "personal"), group(19, "night", "personal"), group(40, "night", "org"), group(20, "roommates", "personal"), group(14, "mates", "personal")],
+        });
+        let all = People::of(&json!({}), &free, &groups, "me", "me");
+        let taken = |who: &Who| who.own().map(|_| "shared already".to_string());
+        let giving = order(all.all(), |_| true, taken);
+        let changing = order(all.all(), edit::shared, edit::not_their_own);
+        for (list, typed, want) in [
+            (&giving, "group-id:14", Some(14)),
+            (&giving, "group-id:19", Some(19)),
+            (&giving, "group-id:12", None),
+            (&giving, "group-id:2", None),
+            (&giving, "group:group-id:12", Some(15)),
+            (&giving, "user-id:3", Some(3)),
+            (&giving, "user-id:14", Some(14)),
+            (&giving, "bob", Some(3)),
+            (&giving, "ops@example.com", Some(2)),
+            (&giving, "OPS@example.com", Some(2)),
+            (&giving, "group:ops@example.com", Some(18)),
+            (&giving, "mates", Some(14)),
+            (&giving, "Mates", Some(14)),
+            (&giving, "ops", None),
+            (&giving, "group:ops", None),
+            // 同名的有兩個，這裡只有一個：指令要問是哪一個，這張選單上就是它。/ There are two of that name and one of them here: a command would ask which one, in this menu it is this one.
+            (&changing, "group:night", Some(40)),
+            (&changing, "night", Some(40)),
+            (&changing, "group-id:19", None),
+            (&changing, "group-id:1", None),
+            // 編號前面的字大小寫不同，指令不收，選單還是認得：同名的兩個分得出來。/ With the prefix in another case a command doesn't take it, and the menu still knows which one it is: two of one name are told apart.
+            (&giving, "GROUP-ID:19", Some(19)),
+            (&changing, "Group-Id:40", Some(40)),
+            // 認得的人不在這張清單上：不拿名字更長的那一個。/ Somebody known who isn't in this list: not the one with a longer name.
+            (&changing, "alice", None),
+            (&changing, "user-id:3", None),
+        ] {
+            let at = pick::taken(menu_of(&all, list, Who::now, String::new()), typed);
+            assert_eq!(at.map(|at| list[at].0.id), want, "{typed}");
+            // 指令認得的，選單上就是同一個，或者選不了。/ What the command knows is the same one in the menu, or can't be picked there.
+            if let Ok(who) = all.find(typed) {
+                assert!(at.is_none_or(|at| (list[at].0.kind, list[at].0.id) == (who.kind, who.id)), "{typed}");
+            }
+        }
+    }
+
+    /// 打得出來的每一段字都打一次：指令認得的，選單上就是同一個，不在這張清單上、或選不了的，就什麼都不拿；指令不認得、但整個就是誰的名字、email 或編號的，就是清單上叫那樣的其中一個，大小寫不同也一樣，選不了才什麼都不拿。長得像的，從不代替說的那一個。
+    /// Every text that can be typed is typed once: one the command knows is the same one in the menu, and nobody when they aren't in this list or can't be picked; one it doesn't know, but which is somebody's whole name, email or number, is one of those in the list who go by it, whatever its case, and nobody only when that one can't be picked.
+    /// Whoever merely looks like the one that was meant is never taken instead.
+    #[test]
+    fn nobody_is_taken_for_somebody_else() {
+        let _said = Speaking::now(Lang::En);
+        let person = |id: i64, name: &str, email: &str| json!({ "id": id, "username": name, "email": email, "is_active": true });
+        let group = |id: i64, name: &str, kind: &str| json!({ "id": id, "name": name, "members": 2, "kind": kind });
+        let share = |id: i64, name: &str| json!({ "id": id, "group_id": id, "name": name, "members": 2, "permission_type": "view", "allowed_target_usernames": [] });
+        let has = |mut p: Value, via: Value| {
+            p["permission_type"] = json!("view");
+            p["via_group"] = via;
+            p
+        };
+        // 有的已經分享了、有的沒有，名字一個比一個長；還有名字像編號、像群組、只差大小寫、同名的，和我自己、擁有者。
+        // Some have it and some don't, each name longer than the one before; names that look like a number or a group, that differ in case, that are the same; and me and the owner.
+        let shared = json!({ "users": [has(person(2, "bobby", "bobby@example.com"), Value::Null), has(person(3, "carol-ann", "xbob@example.com"), Value::Null), has(person(4, "dave", "dave@example.com"), json!({ "group_id": 31, "name": "ops-old", "group_share_id": 31 })), has(person(21, "Alice", ""), Value::Null), has(person(12, "nights", ""), Value::Null), has(person(13, "med", "owner-2@example.com"), Value::Null)] });
+        let free = json!({ "users": [person(1, "bob", "bob@example.com"), person(5, "carol", "carol@example.com"), person(6, "Dave2", ""), person(7, "alice", ""), person(8, "user-id:1", ""), person(14, "ops-old", "group:ops"), person(15, "owner2", "me@example.com")] });
+        let groups = json!({
+            "shares": [share(31, "ops-old"), share(32, "night"), share(35, "group:ops"), share(120, "bob"), share(41, "devops")],
+            "groups": [group(30, "ops", "org"), group(31, "ops-old", "personal"), group(32, "night", "org"), group(33, "night", "personal"), group(34, "group-id:30", "personal"), group(35, "group:ops", "personal"), group(36, "Nights", "personal"), group(120, "bob", "personal"), group(3, "carol", "org"), group(40, "dev", "org"), group(41, "devops", "org")],
+        });
+        let all = People::of(&shared, &free, &groups, "me", "owner");
+        let taken = |who: &Who| who.own().map(|_| "shared already".to_string());
+        let goes_by = |who: &Who, text: &str| [who.name.clone(), who.spelled(), who.by_number(), s(&who.entry, "email").to_string()].iter().any(|one| one.to_lowercase() == text);
+        let names: Vec<String> = all.all().iter().flat_map(|who| [who.name.clone(), who.spelled(), who.by_number(), who.text(), s(&who.entry, "email").to_string()]).chain(["me", "owner", "user-id:99", "group-id:999"].map(String::from)).collect();
+        // `rm` 列的跟 `edit` 一樣。/ `rm` lists the same as `edit`.
+        for (what, list) in [("add", order(all.all(), |_| true, taken)), ("edit", order(all.all(), edit::shared, edit::not_their_own))] {
+            for typed in pick::every_text(&names) {
+                let took = pick::taken(menu_of(&all, &list, Who::now, String::new()), &typed).map(|at| list[at].0);
+                let here = |who: &Who| list.iter().any(|(one, why)| why.is_none() && (one.kind, one.id) == (who.kind, who.id));
+                let text = typed.trim().to_lowercase();
+                let nobodys_number = ["user-id:", "group-id:"].iter().any(|prefix| typed.trim().strip_prefix(prefix).is_some_and(|n| n.parse::<i64>().is_ok()));
+                match all.find(&typed) {
+                    Ok(who) => assert_eq!(took.map(Who::by_number), here(who).then(|| who.by_number()), "{what} {typed:?}"),
+                    Err(_) if nobodys_number || ["me", "owner"].contains(&typed.trim()) => assert_eq!(took.map(Who::by_number), None, "{what} {typed:?}"),
+                    Err(_) if all.all().iter().any(|who| goes_by(who, &text)) => {
+                        let refused = list.iter().any(|(who, why)| why.is_some() && goes_by(who, &text));
+                        let nobody = refused || !list.iter().any(|(who, _)| goes_by(who, &text));
+                        assert!(took.map_or(nobody, |who| goes_by(who, &text)), "{what} {typed:?}: {took:?}");
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
     }
 
     /// 選出來的通道，印出來的那一行和訊息裡的指令照打都收，而且是同一條：名稱剛好是別條的編號、前後有空白的，寫編號。
