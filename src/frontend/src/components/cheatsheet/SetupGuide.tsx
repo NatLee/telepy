@@ -23,11 +23,8 @@ import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
 import { useMcpServerUrl } from "@/hooks/useMcpPage";
 import type { ConnectMode } from "@/lib/forwardRecipes";
-import { parseServerStanzas, type ConfigStanza } from "@/lib/sshConfig";
+import { parseServerStanzas, splitServer } from "@/lib/sshConfig";
 import type { SetupChecklist, SetupStepId, SetupStepState } from "@/hooks/useSetupChecklist";
-
-/** 裝置區塊都經 ProxyCommand 跳過伺服器區塊。/ Device stanzas hop through the server one via ProxyCommand. */
-const isDevice = (s: ConfigStanza) => s.options.some((o) => o.key.toLowerCase() === "proxycommand");
 
 function StepBadge({ n, state, current }: { n: number; state: SetupStepState; current: boolean }) {
     const base = "grid size-7 shrink-0 place-items-center rounded-full text-xs font-bold";
@@ -136,6 +133,8 @@ interface SetupGuideProps {
     configText: string | null;
     /** 回應自己列出來的別名（伺服器區塊 + 每個帳號的）：只有這些區塊會被用。/ The aliases the response lists; only those stanzas are used. */
     configAliases?: string[];
+    /** 回應的 `server.alias`：哪一個是連到 Telepy 的區塊。/ The response's `server.alias`: which stanza reaches Telepy. */
+    serverAlias: string | null;
     /** 後端給的 known_hosts 行（Telepy 的主機金鑰）。/ The backend's known_hosts lines (Telepy's host key). */
     knownHosts?: string | null;
     /** telepy-carrier 從哪下載（後端的 `carrier_url`）。/ Where telepy-carrier comes from (the backend's `carrier_url`). */
@@ -147,7 +146,7 @@ interface SetupGuideProps {
     openRequest?: { id: SetupStepId; n: number } | null;
 }
 
-export function SetupGuide({ openRequest, tunnelId, alias, username, online, mode, setMode, configText, configAliases, knownHosts, legacyAlias, carrierUrl, checklist }: SetupGuideProps) {
+export function SetupGuide({ openRequest, tunnelId, alias, username, online, mode, setMode, configText, configAliases, serverAlias, knownHosts, legacyAlias, carrierUrl, checklist }: SetupGuideProps) {
     const { t, tn } = useI18n();
     // `telepy login` 的網址 = RFC 9728 的 resource 去掉 /mcp（跟 CLI 頁一樣，反映 PUBLIC_URL）。/ The sign-in URL, like the CLI page's.
     const mcpUrl = useMcpServerUrl();
@@ -340,7 +339,7 @@ export function SetupGuide({ openRequest, tunnelId, alias, username, online, mod
     const configStep = () => {
         if (mode === "telepy") return cliStep();
         const isDone = stateOf("config") === "done";
-        const stanzas = configText ? parseServerStanzas(configText, configAliases) : [];
+        const stanzas = splitServer(configText ? parseServerStanzas(configText, configAliases) : [], serverAlias);
         if (mode === "direct") {
             return {
                 summary: t("sheet.setup.directSummary"),
@@ -359,8 +358,8 @@ export function SetupGuide({ openRequest, tunnelId, alias, username, online, mod
                     <p>{tn("sheet.setup.configBody", { path: code("~/.ssh/config"), cmd: code(`ssh ${alias}`) })}</p>
                     {configText && (
                         <SshConfigInstall
-                            serverStanza={stanzas.find((st) => !isDevice(st)) ?? null}
-                            deviceStanzas={stanzas.filter(isDevice)}
+                            serverStanza={stanzas.server}
+                            deviceStanzas={stanzas.devices}
                             knownHosts={knownHosts}
                             carrierUrl={carrierUrl}
                             legacyAlias={legacyAlias}
