@@ -44,7 +44,6 @@ const SORT_LABEL: Record<TunnelSort, TranslationKey> = {
     name: "tunnels.sort.name",
     status: "tunnels.sort.status",
     lastseen: "tunnels.sort.lastseen",
-    port: "tunnels.sort.port",
 };
 
 interface TunnelSearchBarProps {

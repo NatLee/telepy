@@ -122,7 +122,6 @@ export const tunnels: Record<keyof typeof source, string> = {
     "tunnels.sort.name": "名稱",
     "tunnels.sort.status": "狀態（有問題的在前）",
     "tunnels.sort.lastseen": "最後上線",
-    "tunnels.sort.port": "埠號",
     "tunnels.clearSearch": "清除搜尋",
     "tunnels.showingCount": "顯示 {shown} / {total}",
     "tunnels.noMatch": "沒有符合篩選條件的通道。",

@@ -48,7 +48,17 @@ impl Drop for Stopped {
 /// gateway says.
 #[tokio::test]
 async fn a_connection_shown_out_before_it_signed_in_gives_its_slot_back() {
-    let Some(lab) = Lab::start_with(|c| c.gateway_login_grace = Duration::from_secs(2)).await else { return };
+    // 自己走的時間設成 6 秒（`GATEWAY_CLOSE_LEAVE_SECS`；預設 3 秒）：名額在那之前不會回來，看得出設定有被照著做。
+    // The time to leave by itself is set to 6 s (`GATEWAY_CLOSE_LEAVE_SECS`; 3 s unless set): the slot does not come
+    // back before that, which shows the setting is followed.
+    let Some(lab) = Lab::start_with(|c| {
+        c.gateway_login_grace = Duration::from_secs(2);
+        c.gateway_close_leave = Duration::from_secs(6);
+    })
+    .await
+    else {
+        return;
+    };
     let gw = lab.app.state.gateway.clone();
     let sock = lab.dir.path().join("agent");
     let agent = tokio::net::UnixListener::bind(&sock).unwrap();
@@ -74,11 +84,15 @@ async fn a_connection_shown_out_before_it_signed_in_gives_its_slot_back() {
         .unwrap();
     wait::until("the connection to hold a slot", Duration::from_secs(10), || gw.preauth_counts() == (1, 1)).await;
     let (since, live) = (Instant::now(), gw.live());
-    // 2 秒的登入時限到了、說一聲為什麼、3 秒讓它自己走，然後 Telepy 自己關。/ The 2 s to sign in are over, the word is
-    // said, 3 s to leave by itself, then Telepy closes it.
-    wait::until("the slot to come back although the other end never let go", Duration::from_secs(25), || gw.preauth_counts() == (0, 0)).await;
+    // 2 秒的登入時限到了、說一聲為什麼、6 秒讓它自己走，然後 Telepy 自己關。/ The 2 s to sign in are over, the word is
+    // said, 6 s to leave by itself, then Telepy closes it.
+    wait::until("the slot to come back although the other end never let go", Duration::from_secs(30), || gw.preauth_counts() == (0, 0)).await;
     assert_eq!(gw.live(), live.saturating_sub(1), "and the connection itself is gone");
-    assert!(since.elapsed() >= Duration::from_secs(2), "not before its time to sign in was over: {:?}", since.elapsed());
+    // 登入時限從對方送出版本那一行算起，`since` 晚一點點才開始：算下來大約 8 秒，兩邊各留一秒半。預設的 3 秒會在 5 秒
+    // 左右就回來。
+    // The time to sign in counts from the other end's version line and `since` starts a little later: about 8 s then,
+    // with a second and a half of room on either side. With the default 3 s the slot would be back at about 5 s.
+    assert!(since.elapsed() >= Duration::from_millis(6500), "not before the time to sign in and the time to leave were over: {:?}", since.elapsed());
     // 關的是 Telepy：那個 ssh 還停在那裡等它的 agent，什麼都沒做。/ Telepy did the closing: that ssh is still there waiting
     // for its agent, having done nothing.
     assert!(ssh.try_wait().unwrap().is_none(), "the ssh never let go by itself");

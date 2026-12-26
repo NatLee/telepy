@@ -89,6 +89,12 @@ pub struct Config {
     /// How long a connection may take to send its SSH version line (a real ssh sends it at once); the key exchange
     /// and the authentication after it are bounded by `gateway_login_grace`.
     pub gateway_banner_timeout: Duration,
+    /// Telepy 要關一條連線時（例如登入時限到了、通道換了主人、交接取消、金鑰不在了、帳號不能再用個人金鑰），說了為什麼之後，給對方多久自己走；
+    /// 還在就由這一邊關掉（`Gateway::close`）。`GATEWAY_CLOSE_LEAVE_SECS`，見 [`close_leave`]。
+    /// When Telepy closes a connection (for example the time to sign in is over, a tunnel changed hands, a handover was
+    /// cancelled, its key is gone, its account may no longer use personal keys): how long the other end has to leave by itself once it was told why; still there, this side
+    /// closes it (`Gateway::close`). `GATEWAY_CLOSE_LEAVE_SECS`, see [`close_leave`].
+    pub gateway_close_leave: Duration,
     /// 一個來源位址（IPv6 = /64）同時最多幾條還沒認證的連線。/ Unauthenticated connections at once from one
     /// source address (an IPv6 /64).
     pub gateway_preauth_per_source: usize,
@@ -148,6 +154,29 @@ pub struct Config {
     /// 網站設定裡存的伺服器設定（記憶體快照，所有 clone 共用）。/ The saved server settings, shared by every clone.
     pub live: crate::server_settings::Live,
 }
+
+/// `GATEWAY_CLOSE_LEAVE_SECS` 怎麼讀（純函式）：沒設、或不是整數 = 3 秒；0 = 說完就關（對方多半來不及看到原因）；
+/// 最多 60 秒，再大的數字（大到讀不進來的也算）都是 60。
+/// 這段時間裡那條連線已經什麼都做不了，但還沒登入的仍佔著「未登入」的名額，所以不讓它無限長。
+/// How `GATEWAY_CLOSE_LEAVE_SECS` is read (pure): unset, or not a whole number = 3 s; 0 = closed as soon as it was
+/// told (the other end will mostly not get to see why); 60 s at most, whatever larger number is given (one too large
+/// to be read included). The connection can do nothing during that time, but one that has not signed in still holds
+/// its unauthenticated slot, so the time is not left without an upper end.
+pub fn close_leave(value: Option<&str>) -> Duration {
+    let secs = match value.map(str::trim) {
+        Some(v) => match v.parse::<u64>() {
+            Ok(secs) => secs.min(CLOSE_LEAVE_MAX),
+            // 全是數字卻讀不進來 = 太大。/ All digits and still unreadable = too large.
+            Err(_) if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) => CLOSE_LEAVE_MAX,
+            Err(_) => CLOSE_LEAVE_DEFAULT,
+        },
+        None => CLOSE_LEAVE_DEFAULT,
+    };
+    Duration::from_secs(secs)
+}
+
+const CLOSE_LEAVE_DEFAULT: u64 = 3;
+const CLOSE_LEAVE_MAX: u64 = 60;
 
 fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
@@ -241,6 +270,7 @@ impl Config {
             gateway_max_connections: env("GATEWAY_MAX_CONNECTIONS").and_then(|v| v.parse().ok()).unwrap_or(4096),
             gateway_login_grace: Duration::from_secs(env("GATEWAY_LOGIN_GRACE_SECS").and_then(|v| v.parse().ok()).unwrap_or(60)),
             gateway_banner_timeout: Duration::from_secs(env("GATEWAY_BANNER_SECS").and_then(|v| v.parse().ok()).filter(|s| *s > 0).unwrap_or(20)),
+            gateway_close_leave: close_leave(env("GATEWAY_CLOSE_LEAVE_SECS").as_deref()),
             gateway_preauth_per_source: env("GATEWAY_PREAUTH_PER_SOURCE").and_then(|v| v.parse().ok()).filter(|n| *n > 0).unwrap_or(64),
             gateway_preauth_max: env("GATEWAY_PREAUTH_MAX").and_then(|v| v.parse().ok()).filter(|n| *n > 0).unwrap_or(1024),
             gateway_probe_interval: Duration::from_secs(env("GATEWAY_PROBE_INTERVAL_SECS").and_then(|v| v.parse().ok()).unwrap_or(15)),
@@ -283,5 +313,19 @@ impl Config {
         self.secret_key_source = crate::secret_key::Source::Generated;
         self.secret_key_is_default = false;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_time_to_leave_is_three_seconds_unless_said_and_never_over_a_minute() {
+        // (環境變數的值, 幾秒) / (the variable's value, seconds)
+        let cases = [(None, 3), (Some("3"), 3), (Some("0"), 0), (Some("10"), 10), (Some(" 7 "), 7), (Some("60"), 60), (Some("61"), 60), (Some("86400"), 60), (Some("99999999999999999999999"), 60), (Some("3\n"), 3), (Some("3s"), 3), (Some(""), 3), (Some("soon"), 3), (Some("-1"), 3), (Some("2.5"), 3)];
+        for (value, secs) in cases {
+            assert_eq!(close_leave(value), Duration::from_secs(secs), "{value:?}");
+        }
     }
 }

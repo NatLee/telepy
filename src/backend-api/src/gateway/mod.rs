@@ -364,10 +364,6 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 /// 告訴一條被關掉的連線為什麼，最多等這麼久（[`Gateway::close`]）。/ How long the word to a connection that is being
 /// closed may take ([`Gateway::close`]).
 const CUT_WORD: Duration = Duration::from_secs(5);
-/// 說完之後，給對方這麼久自己走（它的人才看得到原因，而不是「連線被重設」）；還在的話，Telepy 自己把這條連線關掉。
-/// After the word, how long the other end has to leave by itself (so its person reads the reason, not "connection
-/// reset"); still there, Telepy shuts the connection itself.
-const CUT_LEAVE: Duration = Duration::from_secs(3);
 
 pub fn load_host_keys(dir: &Path) -> Vec<PrivateKey> {
     let mut keys = Vec::new();
@@ -838,9 +834,10 @@ impl Gateway {
         out
     }
 
-    /// Telepy 關掉一條連線，唯一的一條路：把「為什麼」排進去（最多等 [`CUT_WORD`]），給對方 [`CUT_LEAVE`] 自己走，還在就
-    /// 丟掉這條連線的整個 session（[`serve`] 等著 `closers` 裡它的那一個；丟掉 = socket 關了、handler 被 drop、它佔的都
-    /// 放掉）。不等：叫的人馬上往下走。
+    /// Telepy 關掉一條連線，唯一的一條路：把「為什麼」排進去（最多等 [`CUT_WORD`]），給對方一點時間自己走
+    /// （`Config::gateway_close_leave`，`GATEWAY_CLOSE_LEAVE_SECS`，預設 3 秒：它的人才看得到原因，而不是「連線被重設」），
+    /// 還在就丟掉這條連線的整個 session（[`serve`] 等著 `closers` 裡它的那一個；丟掉 = socket 關了、handler 被 drop、
+    /// 它佔的都放掉）。不等：叫的人馬上往下走。
     ///
     /// 為什麼不靠對方：russh 送出 DISCONNECT 之後會一直等對方先關（這裡沒有閒置時限：慢線路上的大檔會被誤切，sshd 預設
     /// 也沒有），`disconnect` 自己又排在一個有上限、那時可能沒人讀的佇列裡。等其中任何一個，一台睡著的筆電、一條斷了的
@@ -849,9 +846,10 @@ impl Gateway {
     /// 卡在把資料交給一條塞住的 channel。那句「為什麼」只是盡量送：對方聽不到的時候，它看到的就是連線斷了。
     ///
     /// The one way Telepy closes a connection: the reason is queued (at most [`CUT_WORD`]), the other end gets
-    /// [`CUT_LEAVE`] to leave by itself, and if it is still there the connection's whole session is dropped ([`serve`]
-    /// waits on its entry in `closers`; dropped = the socket is closed, the handler drops, everything it held is let
-    /// go). Nothing waits: the caller goes on at once.
+    /// a moment to leave by itself (`Config::gateway_close_leave`, `GATEWAY_CLOSE_LEAVE_SECS`, 3 s unless set: so its
+    /// person reads the reason, not "connection reset"), and if it is still there the connection's whole session is
+    /// dropped ([`serve`] waits on its entry in `closers`; dropped = the socket is closed, the handler drops,
+    /// everything it held is let go). Nothing waits: the caller goes on at once.
     ///
     /// Why not rely on the other end: after DISCONNECT russh waits for the other end to close first (no inactivity
     /// limit here: it would cut a large file on a slow line, and sshd has none by default either), and `disconnect`
@@ -863,6 +861,7 @@ impl Gateway {
     fn close(&self, conn_id: u64, handle: Handle, reason: &str) {
         let closer = self.closers.get(&conn_id).map(|c| c.clone());
         let reason = reason.to_string();
+        let leave = self.config.gateway_close_leave;
         let Ok(rt) = tokio::runtime::Handle::try_current() else {
             if let Some(closer) = closer {
                 closer.cancel();
@@ -872,7 +871,7 @@ impl Gateway {
         rt.spawn(async move {
             let _ = tokio::time::timeout(CUT_WORD, handle.disconnect(Disconnect::ByApplication, reason, String::new())).await;
             if let Some(closer) = closer {
-                tokio::time::sleep(CUT_LEAVE).await;
+                tokio::time::sleep(leave).await;
                 closer.cancel();
             }
         });

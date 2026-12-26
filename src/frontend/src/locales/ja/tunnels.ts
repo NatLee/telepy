@@ -122,7 +122,6 @@ export const tunnels: Record<keyof typeof source, string> = {
     "tunnels.sort.name": "名前",
     "tunnels.sort.status": "状態（問題のあるものを先に）",
     "tunnels.sort.lastseen": "最終接続",
-    "tunnels.sort.port": "ポート",
     "tunnels.clearSearch": "検索をクリア",
     "tunnels.showingCount": "{total} 件中 {shown} 件",
     "tunnels.noMatch": "条件に一致するトンネルはありません。",
