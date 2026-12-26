@@ -247,12 +247,21 @@ fn unique_error(e: sqlx::Error) -> ApiError {
 /// 名稱已被用掉時的訊息（前端改名對話框看 "already exists" 標到欄位上）。/ The "taken" message (the rename dialog looks for "already exists").
 pub(crate) const NAME_TAKEN: &str = "reverse server key with this Host Friendly Name already exists.";
 
-/// 新名稱（建立或改名）：[`crate::tunnel_name`] 的規則，再加上不分大小寫唯一；`except` = 改名時的自己。回錯誤訊息。
-/// A new name (create or rename): the [`crate::tunnel_name`] rule, then unique ignoring case; `except` = the tunnel
-/// being renamed. Returns the error message.
+/// 新名稱收不收（[`crate::tunnel_names_refused::refusal`]）：規則，再來是管理員的名單（網站設定，用只讀的查詢拿：建立
+/// 通道時這裡是在拿著寫入連線的 `decide` 裡問的）。/ May a tunnel be given this name: the rule, then the
+/// administrators' list (a site setting, read with a read-only query: creating a tunnel asks from its `decide`, which
+/// holds the writer).
+pub(crate) async fn name_refusal(state: &AppState, name: &str) -> ApiResult<Option<crate::tunnel_names_refused::Refusal>> {
+    let list = db::settings::tunnel_names_refused(&state.db).await?;
+    Ok(crate::tunnel_names_refused::refusal(&list, name))
+}
+
+/// 新名稱（建立或改名）：[`name_refusal`]，再加上不分大小寫唯一；`except` = 改名時的自己。回錯誤訊息。
+/// A new name (create or rename): [`name_refusal`], then unique ignoring case; `except` = the tunnel being renamed.
+/// Returns the error message.
 pub(crate) async fn new_name_problem(state: &AppState, name: &str, except: Option<i64>) -> ApiResult<Option<&'static str>> {
-    if let Some(p) = crate::tunnel_name::problem(name) {
-        return Ok(Some(p.message()));
+    if let Some(refusal) = name_refusal(state, name).await? {
+        return Ok(Some(refusal.message()));
     }
     if db::tunnels::name_taken_ignoring_case(&state.db, name, except).await? {
         return Ok(Some(NAME_TAKEN));
@@ -442,6 +451,13 @@ async fn apply_update(state: &AppState, user: &User, headers: &HeaderMap, id: i6
                 |before, after| state.publish_destination(Some(Device::of(before)), Some(Device::of(after))),
             )
             .await?;
+            // 寫入的那一刻名稱被擋（先前問的時候還可以）：一樣回欄位錯誤，什麼都沒寫。/ The name was stopped at
+            // the moment of writing (it was fine when asked before): the same field error, and nothing was written.
+            let written = match written {
+                Ok(written) => written,
+                Err(db::tunnels::NameStopped::Taken) => return Ok(Err(ApiError::field("host_friendly_name", NAME_TAKEN))),
+                Err(db::tunnels::NameStopped::Refused(refusal)) => return Ok(Err(ApiError::field("host_friendly_name", refusal.message()))),
+            };
             let Some((before, after, withdrawn)) = written else { return Ok(Err(ApiError::drf_not_found())) };
             if Device::of(&before) != Device::of(&after) {
                 destination_changed(&state, &user, &before, &after, withdrawn).await;

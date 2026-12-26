@@ -126,6 +126,10 @@ pub(super) const COLUMNS: &[(&str, &str, &str)] = &[
     ("site_settings_sitesettings", "lan_scan_enabled", "bool NOT NULL DEFAULT 1"),
     // Telepy 自己看不到裝置的公網來源時，裝置去問的公網 IP 查詢網址（空 = 不問）。/ Where a device asks for its public IP when Telepy cannot tell (empty = never).
     ("site_settings_sitesettings", "device_ip_lookup_url", "varchar(512) NOT NULL DEFAULT 'https://api.ipify.org'"),
+    // 不給通道用的名稱（`tunnel_names_refused`：逗號分開、可以有 `*`；空白 = 什麼都不擋）。既有的伺服器升級上來也拿到這個
+    // 預設（= `tunnel_names_refused::DEFAULT`，單元測試比對）。/ Names no tunnel is given (comma-separated, `*` allowed;
+    // blank = none). A server that upgrades gets this default too (= `tunnel_names_refused::DEFAULT`, held by a test).
+    ("site_settings_sitesettings", "tunnel_names_refused", "varchar(2000) NOT NULL DEFAULT 'github.com,gitlab.com,bitbucket.org'"),
     // 區網掃描辨識網頁時帶的 User-Agent（空白 = 一般瀏覽器的）。/ The LAN scan's identify User-Agent (blank = an ordinary browser's).
     ("site_settings_sitesettings", "lan_scan_user_agent", "varchar(256) NOT NULL DEFAULT ''"),
     ("site_settings_sitesettings", "carrier_auto_update", "bool NOT NULL DEFAULT 1"),
@@ -321,3 +325,18 @@ pub(super) const COLUMNS: &[(&str, &str, &str)] = &[
     ("authorized_keys_reverseserverauthorizedkeys", "left_at", "datetime NULL"),
     ("authorized_keys_reverseserverauthorizedkeys", "left_from", "varchar(64) NULL"),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::COLUMNS;
+
+    /// 名單欄位的預設值 = `tunnel_names_refused::DEFAULT`（既有的伺服器升級時拿到的就是它），長度 = `MAX`。
+    /// The list column's default is `tunnel_names_refused::DEFAULT` (what a server gets when it upgrades), its
+    /// length `MAX`.
+    #[test]
+    fn the_refused_names_column_starts_with_the_built_in_list() {
+        use crate::tunnel_names_refused::{DEFAULT, MAX};
+        let ddl = COLUMNS.iter().find(|(_, name, _)| *name == "tunnel_names_refused").map(|(_, _, ddl)| *ddl);
+        assert_eq!(ddl, Some(format!("varchar({MAX}) NOT NULL DEFAULT '{DEFAULT}'").as_str()));
+    }
+}

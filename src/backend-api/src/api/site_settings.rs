@@ -59,6 +59,7 @@ const META: &[FieldMeta] = &[
     FieldMeta { name: "ai_session_max_lifetime", kind: Kind::Int, label: "AI Session Max Lifetime (seconds)", description: "AI 工具開的 SSH session 最長存活時間(秒),到期一律關閉(包含正在執行的指令)。變更後對新開的 session 生效。" },
     FieldMeta { name: "lan_scan_enabled", kind: Kind::Bool, label: "Allow LAN discovery", description: "允許通道擁有者與 ADMIN 分享者經由裝置掃描它所在的區網(只探測私有網段、由裝置的 sshd 發出連線,不在裝置上安裝任何東西)。關閉後只能手動新增跳板機。每次掃描都會記錄在該通道的 Logs。" },
     FieldMeta { name: "device_ip_lookup_url", kind: Kind::Url(512), label: "Device public IP lookup", description: "裝置的公網 IP 先問 Telepy 自己(/api/whoami);Telepy 看到的不是公網位址時(前面的代理或 Docker 把來源換掉了,或裝置跟 Telepy 在同一個 NAT 後面),裝置改問這個網址,它要用純文字回傳呼叫者的 IP(例如 https://api.ipify.org、https://ifconfig.me/ip)。每台裝置每次連上最多問一次、連著時每天一次。留空 = 不問第三方,看不到時只顯示內網 IP。" },
+    FieldMeta { name: "tunnel_names_refused", kind: Kind::Opt(crate::tunnel_names_refused::RAW_MAX), label: "Names no tunnel is given", description: "新的通道不能取的名稱,用逗號分開;可以用 * 代表任意一段字(例如 *.corp.example)。通道的名稱會變成每個安裝者 SSH 設定裡的 Host,所以叫 github.com 的通道會讓那台電腦上的 git@github.com 連到通道的裝置:把這個環境裡真的主機名稱列在這裡。只管新取的名稱(建立、改名、加入),已經叫這個名字的通道不動。留空 = 名單什麼都不擋。變更後立即生效。" },
     FieldMeta { name: "lan_scan_user_agent", kind: Kind::Opt(crate::lan::fingerprint::USER_AGENT_MAX), label: "LAN scan User-Agent", description: "區網掃描辨識網頁時(每個開著的網頁 port 送一個 GET /)帶的 User-Agent,被掃的機器會在紀錄裡看到它。留空 = 一般的桌面 Chrome,看起來就是一次普通的瀏覽;要讓對方認得出是掃描,就填自己的字串(一行、只能用 ASCII)。下次掃描時生效。" },
     FieldMeta { name: "carrier_auto_update", kind: Kind::Bool, label: "Keep device carriers up to date", description: "裝置走網頁 port 時用的小幫手（telepy-carrier）：每天最多問一次 release 頁有沒有新版，有就在背景把伺服器快取裡比較舊的換掉，結果通知每個管理員。只有快取裡已經有從 release 抓來的載體時才會連外；手動放進去的不動。關閉後只在伺服器健康頁按「全部更新」或執行 telepy-server fetch-carriers 時才更新。" },
     FieldMeta { name: "carrier_device_update", kind: Kind::Bool, label: "Update carriers on devices", description: "伺服器拿到新的載體之後，也送到已經裝好的裝置上：裝置在線上時，經它目前的連線送過去、核對 sha256、試跑一次再換上（正在跑的那份照舊，下次重連才用新的）。只動 Telepy 自己裝的那個檔，絕不降版，看不出版本的不碰。/ Once the server has a newer carrier, hand it to devices that already have one: while the device is online, over its current connection, checked by sha256 and run once before it replaces the old file (the running copy goes on; the next reconnect uses the new one). Only the file Telepy installed, never a downgrade, never a file whose version can't be read." },
@@ -136,6 +137,7 @@ fn values_json(s: &SiteSettings) -> Value {
     m.insert("ai_max_sessions_per_user".into(), json!(s.ai_max_sessions_per_user));
     m.insert("lan_scan_enabled".into(), json!(s.lan_scan_enabled));
     m.insert("device_ip_lookup_url".into(), json!(s.device_ip_lookup_url));
+    m.insert("tunnel_names_refused".into(), json!(s.tunnel_names_refused));
     m.insert("lan_scan_user_agent".into(), json!(s.lan_scan_user_agent));
     m.insert("carrier_auto_update".into(), json!(s.carrier_auto_update));
     m.insert("carrier_device_update".into(), json!(s.carrier_device_update));
@@ -394,13 +396,29 @@ fn normalize_text(raw: &str, max: usize) -> Result<String, String> {
     Ok(text)
 }
 
-#[utoipa::path(post, path = "/api/site/settings", tag = "Site Settings", security(("bearer" = [])), request_body(content = Object, description = "Partial update: {field: value, …} using the keys of `values`"), responses((status = 200, body = super::schemas::SiteSettingsResponse), (status = 400, description = "{field: [message]}", body = Object), (status = 403, body = super::schemas::ErrorBody)))]
+#[utoipa::path(post, path = "/api/site/settings", tag = "Site Settings", security(("bearer" = [])), request_body(content = Object, description = "Partial update: {field: value, …} using the keys of `values`. `tunnel_names_refused` also takes a change, {\"add\": [names], \"remove\": [names]}, applied to the list as the server holds it now"), responses((status = 200, body = super::schemas::SiteSettingsResponse), (status = 400, description = "{field: [message]}", body = Object), (status = 403, body = super::schemas::ErrorBody)))]
 async fn update_settings(State(state): State<AppState>, AuthUser(me): AuthUser, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     if !me.is_superuser {
         return Err(ApiError::forbidden("Permission denied. Only administrators can modify system settings."));
     }
+    // 名單可以送增減（`{"add": [...], "remove": [...]}`，管理員的面板這樣送）：照資料庫現在的名單套用，面板手上的舊名單
+    // 蓋不掉別筆。送字串 = 整份換掉（照舊）。要加的先檢查，壞掉的在任何東西寫進去之前就回錯。
+    // The list may be sent as a change (`{"add": [...], "remove": [...]}`; the administrators' panel does): applied to
+    // the list the database holds now, so an old copy in a panel cannot overwrite other entries. A string = the whole
+    // list replaced (as before). What is added is checked first, so a bad entry is refused before anything is written.
+    let names_change = match body.get(NAMES_REFUSED) {
+        Some(Value::Object(change)) => {
+            let (add, remove) = (names_of(change, "add")?, names_of(change, "remove")?);
+            crate::tunnel_names_refused::normalize(&add.join(",")).map_err(|why| ApiError::field(NAMES_REFUSED, why))?;
+            Some((add, remove))
+        }
+        _ => None,
+    };
     let mut updates = Vec::new();
     for f in META {
+        if f.name == NAMES_REFUSED && names_change.is_some() {
+            continue;
+        }
         if let Some(v) = body.get(f.name) {
             // SSH 主機不能是你現在看網頁用的名稱（PUBLIC_URL 另有其名時）：那個名稱的登入會被擋，等於把自己鎖在外面。
             // The SSH host must not be the name you are using the web at right now (when PUBLIC_URL names another):
@@ -445,6 +463,13 @@ async fn update_settings(State(state): State<AppState>, AuthUser(me): AuthUser, 
         return Err(ApiError::field("app_name", "Enter a name, or choose Telepy or the domain."));
     }
     let touches_mfa = updates.iter().any(|(n, _)| n.starts_with("mfa_require_"));
+    // 名單的增減排第一個：它還可能被拒絕（加了之後整份太長，要看資料庫現在的名單才知道），而其他的鍵到這裡都檢查完了。
+    // 這樣一個被拒絕的請求什麼都沒寫。/ The change to the list goes first: it is the one write that may still be refused
+    // (too long once added, which only the list in the database can tell), while every other key has been checked by
+    // now. So a request that is refused has written nothing.
+    if let Some((add, remove)) = names_change {
+        db::settings::change_tunnel_names_refused(&state.db, &add, &remove).await?.map_err(|why| ApiError::field(NAMES_REFUSED, why))?;
+    }
     for (name, value) in updates {
         debug_assert!(FIELDS.contains(&name));
         db::settings::update_field(&state.db, name, value).await?;
@@ -457,6 +482,19 @@ async fn update_settings(State(state): State<AppState>, AuthUser(me): AuthUser, 
     state.config.reload_saved(&state.db).await?;
     let s = db::settings::get_solo(&state.db).await?;
     Ok(Json(json!({ "values": values_json(&s), "meta": meta_json(), "env": state.config.env_json() })))
+}
+
+const NAMES_REFUSED: &str = "tunnel_names_refused";
+
+/// 名單增減裡的一邊（`add` / `remove`）：一串字串，沒給 = 空的。/ One side of a change to the list (`add` / `remove`): a
+/// list of strings, none when absent.
+fn names_of(change: &Map<String, Value>, side: &str) -> Result<Vec<String>, ApiError> {
+    let wrong = || ApiError::field(NAMES_REFUSED, "Send the names to add and to remove as lists of text: {\"add\": [\"…\"], \"remove\": [\"…\"]}.");
+    match change.get(side) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => items.iter().map(|item| item.as_str().map(str::to_string).ok_or_else(wrong)).collect(),
+        Some(_) => Err(wrong()),
+    }
 }
 
 /// 伺服器設定存檔前的整理與檢查（`server_settings` 的純函式）。/ Server settings, normalised and checked before saving.
@@ -475,6 +513,8 @@ fn normalize(name: &str, value: SettingValue) -> Result<SettingValue, ApiError> 
         "app_name" => crate::app_manifest::check_name(s),
         // 原封不動放進 HTTP 請求：一行、看得見的 ASCII。/ Goes into an HTTP request as is: one line of visible ASCII.
         "lan_scan_user_agent" | "carrier_user_agent" => crate::lan::fingerprint::check_user_agent(s),
+        // 整理成存的樣子（小寫、去重、逗號分開），壞掉的那一筆會被點名。/ Tidied into its stored form; a bad entry is named.
+        "tunnel_names_refused" => crate::tunnel_names_refused::normalize(s),
         _ => return Ok(value),
     };
     checked.map(SettingValue::Str).map_err(|msg| ApiError::field(name, msg))

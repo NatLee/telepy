@@ -12,6 +12,7 @@ import { useReauth } from "@/hooks/useReauth";
 import { useI18n } from "@/lib/i18n";
 import { needsReauth } from "@/lib/mfa";
 import { useTunnelNameError } from "@/components/tunnels/TunnelNameHelp";
+import { serverNameErrorKey } from "@/lib/tunnelName";
 import { keyProblem } from "@/lib/sshKeys";
 import { parseLabels, sameLabels } from "@/lib/tunnelLabels";
 import type { TranslationKey } from "@/locales/en";
@@ -230,9 +231,12 @@ export function useTunnelDetails(tunnelId: number | null, onUpdate: () => void, 
                 const v = body?.[field];
                 const msg = Array.isArray(v) ? String(v[0] ?? "") : typeof v === "string" ? v : "";
                 if (!msg) continue;
+                // 管理員的名單擋下的名稱：換成使用者的語言（名單只有伺服器知道）。/ A name the administrators' list
+                // refuses, in the person's language (only the server knows the list).
+                const refused = field === "host_friendly_name" ? serverNameErrorKey(msg) : null;
                 fieldErrors[field] = msg.includes("already exists")
                     ? t(field === "key" ? "tunnelDetails.keyTaken" : "tunnelName.taken")
-                    : msg;
+                    : refused ? t(refused) : msg;
             }
             if (Object.keys(fieldErrors).length) {
                 setErrors(fieldErrors);

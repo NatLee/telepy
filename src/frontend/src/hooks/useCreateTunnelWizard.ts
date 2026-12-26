@@ -13,7 +13,7 @@ import { apiFetch, readJson, responseError } from "@/lib/api";
 import { useToast } from "@/components/ui/Toast";
 import { useTunnelConnectionWebSocket } from "@/lib/websocket";
 import { useI18n } from "@/lib/i18n";
-import { tunnelNameProblem } from "@/lib/tunnelName";
+import { serverNameErrorKey, tunnelNameProblem } from "@/lib/tunnelName";
 import { accountNameProblem } from "@/lib/accountName";
 import { useTunnelNameError } from "@/components/tunnels/TunnelNameHelp";
 import { summonTapi } from "@/lib/tapiCameos";
@@ -91,6 +91,10 @@ export function useCreateTunnelWizard() {
     const [nameTouched, setNameTouched] = useState(false);
     const [sshPort, setSshPort] = useState("22");
     const [errors, setErrors] = useState<DeviceErrors>({});
+    // 伺服器說的名稱錯誤是在說哪個名稱：欄位裡不是那個名稱了就不顯示（回應在改了名稱之後才到）。null = 這裡自己算的。
+    // Which name the server's name error is about: not shown once the field holds another (the answer arrived after
+    // the name was edited). null = worked out here.
+    const [nameErrorAbout, setNameErrorAbout] = useState<string | null>(null);
     const [creating, setCreating] = useState(false);
     const [created, setCreated] = useState<CreatedTunnel | null>(null);
     const keyCheck = useMemo(() => checkPublicKey(sshKey), [sshKey]);
@@ -169,6 +173,12 @@ export function useCreateTunnelWizard() {
         setErrors((e) => ({ ...e, port: undefined }));
     };
 
+    /** 伺服器因為管理員的名單拒絕名稱時的那句（其他的回 null）。/ The text when the server refuses a name for the administrators' list (null otherwise). */
+    const serverNameText = (codeOrMessage: string | null | undefined) => {
+        const key = serverNameErrorKey(codeOrMessage);
+        return key ? t(key) : null;
+    };
+
     const submitDevice = async (e: React.FormEvent) => {
         e.preventDefault();
         if (created) {
@@ -186,6 +196,7 @@ export function useCreateTunnelWizard() {
         else if (nameProblem) next.name = nameError(name) ?? undefined;
         if (!isPort(sshPort)) next.port = t("wizard.device.portInvalid");
         setErrors(next);
+        setNameErrorAbout(null);
         if (Object.keys(next).length > 0 || keyCheck.kind !== "valid") return;
 
         setCreating(true);
@@ -215,8 +226,11 @@ export function useCreateTunnelWizard() {
                         : dup.key_reason === "service" ? t("wizard.device.keyService")
                         : dup.key_reason === "invalid" ? t("wizard.device.keyWeak")
                         : t("wizard.device.keyTaken");
+                    setNameErrorAbout(name);
                     setErrors({
-                        name: dup.host_friendly_name_problem ? (nameError(name) ?? t("wizard.device.nameRequired")) : dup.host_friendly_name_exists ? t("tunnelName.taken") : undefined,
+                        // 規則的原因這裡自己算得出來；管理員的名單只有伺服器知道（`name_refused`）。/ A rule's reason can be worked
+                        // out here; the administrators' list is known to the server only (`name_refused`).
+                        name: dup.host_friendly_name_problem ? (nameError(name) ?? serverNameText(dup.host_friendly_name_problem) ?? t("wizard.device.nameRequired")) : dup.host_friendly_name_exists ? t("tunnelName.taken") : undefined,
                         key: keyError,
                     });
                     return;
@@ -227,9 +241,16 @@ export function useCreateTunnelWizard() {
                 method: "POST",
                 body: JSON.stringify(payload),
             });
-            const data = await readJson<{ id?: number; reverse_port?: number; host_friendly_name?: string; service_key?: string }>(res);
+            const data = await readJson<{ id?: number; reverse_port?: number; host_friendly_name?: string; service_key?: string; error?: string }>(res);
             if (!res.ok || !data?.id || !data.reverse_port) {
-                showError(responseError(res, data, t("wizard.createFailed")));
+                // 檢查之後名單才改的話，建立這一步才被擋：一樣寫在名稱欄位上。/ When the list changed after the check,
+                // it is this step that refuses: said at the name field all the same.
+                const refused = serverNameText(data?.error);
+                if (refused) {
+                    setNameErrorAbout(name);
+                    setErrors({ name: refused });
+                }
+                else showError(responseError(res, data, t("wizard.createFailed")));
                 return;
             }
             setCreated({ id: data.id, reversePort: data.reverse_port, name: data.host_friendly_name ?? name, serviceKey: typeof data.service_key === "string" ? data.service_key : null });
@@ -535,7 +556,8 @@ export function useCreateTunnelWizard() {
             sshKey, onKeyChange, keyCheck,
             hostName, onNameChange, typedName: nameTouched ? hostName.trim() : "",
             sshPort, onPortChange,
-            errors, creating, submitDevice,
+            errors: nameErrorAbout !== null && hostName.trim() !== nameErrorAbout ? { ...errors, name: undefined } : errors,
+            creating, submitDevice,
             keyList, setKeyList, myKeyCount, ownPersonalKey,
         },
         accounts: {

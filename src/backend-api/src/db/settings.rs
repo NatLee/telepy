@@ -1,6 +1,6 @@
 //! SiteSettings 單一列（pk=1）。/ The SiteSettings singleton row.
 
-use sqlx::FromRow;
+use sqlx::{Connection, FromRow};
 
 use super::Db;
 
@@ -30,6 +30,8 @@ pub struct SiteSettings {
     pub ai_max_sessions_per_user: i64,
     pub lan_scan_enabled: bool,
     pub device_ip_lookup_url: String,
+    /// 不給通道用的名稱（`crate::tunnel_names_refused`）。/ Names no tunnel is given.
+    pub tunnel_names_refused: String,
     /// 區網掃描辨識網頁時帶的 User-Agent；空白 = 一般瀏覽器的（`lan::fingerprint::DEFAULT_USER_AGENT`）。
     /// The User-Agent of the LAN scan's identify request; blank = an ordinary browser's.
     pub lan_scan_user_agent: String,
@@ -152,6 +154,7 @@ pub const FIELDS: &[&str] = &[
     "ai_max_sessions_per_user",
     "lan_scan_enabled",
     "device_ip_lookup_url",
+    "tunnel_names_refused",
     "lan_scan_user_agent",
     "carrier_auto_update",
     "carrier_device_update",
@@ -212,7 +215,7 @@ pub const FIELDS: &[&str] = &[
 const COLS: &str = "id, allow_registration, registration_approval, valid_register_domains, remote_browser_session_idle_timeout, \
     remote_browser_max_sessions, remote_browser_geometry, remote_browser_ssh_timeout, remote_browser_ssh_attempts, \
     remote_browser_kasm_create_timeout, remote_browser_homepage, remote_browser_language, remote_browser_max_resolution, ai_session_idle_timeout, \
-    ai_session_max_lifetime, ai_max_sessions_per_user, lan_scan_enabled, device_ip_lookup_url, lan_scan_user_agent, carrier_auto_update, carrier_device_update, carrier_user_agent, proxy_enabled, proxy_max_connections, proxy_max_sessions, datasets_auto_update, notify_user_webhooks, notify_private_targets, notify_max_webhooks, user_key_max_days, api_token_max_days, api_token_allow_never, machine_token_allow_never, api_call_rows_per_credential, api_call_rows_total, api_call_hourly_days, \
+    ai_session_max_lifetime, ai_max_sessions_per_user, lan_scan_enabled, device_ip_lookup_url, tunnel_names_refused, lan_scan_user_agent, carrier_auto_update, carrier_device_update, carrier_user_agent, proxy_enabled, proxy_max_connections, proxy_max_sessions, datasets_auto_update, notify_user_webhooks, notify_private_targets, notify_max_webhooks, user_key_max_days, api_token_max_days, api_token_allow_never, machine_token_allow_never, api_call_rows_per_credential, api_call_rows_total, api_call_hourly_days, \
     desktop_enabled, desktop_max_sessions, desktop_session_idle_timeout, desktop_clipboard, desktop_max_resolution, desktop_file_transfer, mfa_require_totp, mfa_require_passkey, recording_retention_days, command_approval_timeout, signin_lifetime, signin_access_lifetime, signin_max_failures, signin_lockout_minutes, terminal_detach_max_secs, \
     signin_page_style, signin_oauth_style, signin_page_message, signin_cli_style, signin_consent_style, signin_device_code, \
     client_ip_hops, client_ip_header, client_ip_cloudflare, server_device_probe, \
@@ -232,6 +235,37 @@ pub async fn get_solo(db: &Db) -> sqlx::Result<SiteSettings> {
     sqlx::query_as(&format!("SELECT {COLS} FROM site_settings_sitesettings WHERE id = 1"))
         .fetch_one(&db.read)
         .await
+}
+
+/// 不給通道用的名稱的名單，只讀、不碰寫入連線：取新名稱的檢查有的在拿著唯一的寫入連線時問（建立通道的 `decide`），而
+/// [`get_solo`] 在那一列不存在時會自己去拿寫入連線。那一列還沒有 = 內建的預設。
+/// The list of names no tunnel is given, read only and never through the writer: some checks of a new name ask while
+/// holding the single writer (the `decide` of creating a tunnel), and [`get_solo`] takes the writer itself when the
+/// row is missing. No row yet = the built-in default.
+pub async fn tunnel_names_refused(db: &Db) -> sqlx::Result<String> {
+    let stored: Option<String> = sqlx::query_scalar("SELECT tunnel_names_refused FROM site_settings_sitesettings WHERE id = 1").fetch_optional(&db.read).await?;
+    Ok(stored.unwrap_or_else(|| crate::tunnel_names_refused::DEFAULT.to_string()))
+}
+
+/// 名單加幾筆、拿掉幾筆（[`crate::tunnel_names_refused::changed`]），在寫入連線的一個交易裡照資料庫現在的名單算：兩個
+/// 管理員同時改，誰也不會把對方的改動蓋掉。不能用的那一筆 = `Err(原因)`，什麼都沒寫；成功回新的名單。
+/// Add some entries to the list and remove some ([`crate::tunnel_names_refused::changed`]), worked out inside one
+/// transaction on the writer from the list the database holds now: two administrators changing it at once never
+/// overwrite each other. An entry that cannot be used = `Err(why)` with nothing written; the new list on success.
+pub async fn change_tunnel_names_refused(db: &Db, add: &[String], remove: &[String]) -> sqlx::Result<Result<String, String>> {
+    // 先確定那一列在（不在的話這裡會建，用的是寫入連線，所以要在拿交易之前）。/ Make sure the row is there first (this
+    // makes it when it is not, through the writer, hence before the transaction is taken).
+    get_solo(db).await?;
+    let mut writer = db.write.acquire().await?;
+    let mut tx = writer.begin().await?;
+    let current: String = sqlx::query_scalar("SELECT tunnel_names_refused FROM site_settings_sitesettings WHERE id = 1").fetch_one(&mut *tx).await?;
+    let next = match crate::tunnel_names_refused::changed(&current, add, remove) {
+        Ok(next) => next,
+        Err(why) => return Ok(Err(why)),
+    };
+    sqlx::query("UPDATE site_settings_sitesettings SET tunnel_names_refused = ? WHERE id = 1").bind(&next).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Ok(next))
 }
 
 pub enum SettingValue {

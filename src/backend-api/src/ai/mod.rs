@@ -768,6 +768,7 @@ mod tests {
             ai_max_sessions_per_user: 3,
             lan_scan_enabled: true,
             device_ip_lookup_url: String::new(),
+            tunnel_names_refused: String::new(),
             lan_scan_user_agent: String::new(),
             carrier_auto_update: true,
             carrier_device_update: true,

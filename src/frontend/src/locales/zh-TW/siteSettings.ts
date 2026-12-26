@@ -45,6 +45,8 @@ export const siteSettings: Record<keyof typeof source, string> = {
     "siteSettings.lan_scan_user_agent.description": "區網掃描對每個開著的網頁 port 送那一個 GET / 時帶的 User-Agent，被掃的機器會在紀錄裡看到它。留空 = 一般的桌面 Chrome，看起來就跟平常的瀏覽一樣。想讓那些機器認得出是掃描，就填自己的字串（一行、只能用 ASCII）。下次掃描起生效。",
     "siteSettings.device_ip_lookup_url.label": "裝置公網 IP 查詢網址",
     "siteSettings.device_ip_lookup_url.description": "裝置的外網 IP 先問 Telepy 自己（/api/whoami）。Telepy 在那裡只看到內部位址時（Telepy 前面的代理或 Docker 把來源換掉了，或裝置跟 Telepy 在同一個 NAT 後面），裝置改問這個網址；它要以純文字回傳呼叫者的 IP（例如 https://api.ipify.org、https://ifconfig.me/ip）。每次連上最多問一次，連著時每天一次。留空就不問第三方，這類裝置只會顯示內網 IP。",
+    "siteSettings.tunnel_names_refused.label": "不給通道用的名稱",
+    "siteSettings.tunnel_names_refused.description": "通道的名稱會變成每個安裝者 SSH 設定裡的 Host。一條叫 github.com 的通道，會讓那台電腦上的 git@github.com 連到通道的裝置。把你們工作環境裡真的主機名稱列在這裡。只在取名稱時檢查（建立、改名、加入）；已經叫這個名稱的通道不受影響。",
     "siteSettings.notify_user_webhooks.label": "個人 webhook",
     "siteSettings.notify_user_webhooks.description": "讓每個人把自己會收到的通知送到自己的 webhook（自己通道的狀態、分享、核准、登入…）。關閉後所有個人 webhook 都暫停不送，全站 webhook 不受影響。",
     "siteSettings.notify_private_targets.label": "允許內網位址",

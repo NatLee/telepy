@@ -34,15 +34,21 @@ A connection that is already signed in doesn't outlive its key either. When a pe
 
 ### Tunnel names follow OpenSSH's rules
 
-A tunnel name doubles as a host name in ssh_config, so it follows OpenSSH's rules: letters, digits and `.` `_` `-`, starting with a letter or digit, not digits alone, at most 63 characters, and unique ignoring case. Why everything else is out:
+A tunnel name doubles as a host name in ssh_config, so it follows OpenSSH's rules: letters, digits and `.` `_` `-`, starting and ending with a letter or digit, not digits alone, not an IP address, at most 63 characters, and unique ignoring case. Why everything else is out:
 
 - A space splits one name into two in ssh_config, and OpenSSH 9.6 and later refuse it on the command line.
 - `%` would be expanded like `%h`.
 - `* ? ! ,` are pattern characters, and `#` starts a comment.
 - `@` and `:` are Telepy's own: `<tunnel>@<account>` and `<tunnel>:<path>`.
 - A name of digits alone is an address to ssh (`42` is handed on as `0.0.0.42`) and a tunnel's number to Telepy's commands (`telepy ssh 42`). A tunnel that already had such a name keeps it.
+- A name becomes the `Host` in the ssh config of everyone who installs it. So a name that looks like an IP address (`10.0.0.5`, `1.2`, `0x1F`) is out: with a tunnel called `10.0.0.5` installed, `ssh 10.0.0.5` meant for that machine would reach the tunnel. `localhost` is out for the same reason.
+- The `Host` written into a config drops a `-` at the end of a name, so `github.com-` would be written as `Host github.com`. A new name therefore ends with a letter or a digit, so the `Host` written for it is the name itself. Three things can still be added around it: your alias prefix in front, `-<account>` when you ask for several accounts of one device, and `-2` when another `Host` in the same config already has that text.
 
-Names from before the rule keep working: the generated config writes them as `HostName localhost` / `Port <number>`. For a name with characters that are out, the web UI also suggests a rename to the owner.
+**Names your server keeps for something else.** No rule can know which names are real hosts where you work. An administrator lists them in **Site settings → Devices & network → Names no tunnel is given**: one name per entry, with `*` for any run of characters (`*.corp.example` covers `git.corp.example` and `a.b.corp.example`, but not `corp.example` itself), upper and lower case counting as the same. A new server starts with `github.com`, `gitlab.com` and `bitbucket.org` on the list, since a tunnel called `github.com` would make `git@github.com` on your computer go to that tunnel's device. The list is asked when a name is given (create, rename, join). A tunnel that already has a listed name keeps it and keeps working. A device whose hostname is on the list joins under another name: the first part of the hostname (`git` for `git.corp.example`), or `device-` in front.
+
+If a tunnel shared with you has a name you would rather not have as a `Host`, set an alias prefix for yourself in the SSH config dialog (**Several Telepy servers on this computer?**): every device name in your config then starts with it.
+
+Names from before a rule keep working. Where ssh could not use the name as a host name (characters that are out, digits alone, `1.2`, `localhost`), the generated config writes `HostName localhost` / `Port <number>`; any other (`10.0.0.5`, a listed name, a name that ends with `-`) keeps its name there. For a name with characters that are out, the web UI also suggests a rename to the owner. A name that only the newer rules or the list would refuse is left alone.
 
 ### Several Telepy servers in one ssh config
 

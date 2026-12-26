@@ -49,6 +49,8 @@ function WhyRules() {
                     <li>{tn("tunnelName.why2", { chars: code("% * ? ! #") })}</li>
                     <li>{tn("tunnelName.why3", { at: code("telepy ssh box@pi"), colon: code("telepy cp box:/tmp/") })}</li>
                     <li>{tn("tunnelName.whyDigits", { number: code("telepy ssh 42"), digits: code("42"), address: code("0.0.0.42") })}</li>
+                    <li>{tn("tunnelName.whyAddress", { examples: <>{code("10.0.0.5")} {code("1.2")} {code("0x1F")}</>, command: code("ssh 10.0.0.5") })}</li>
+                    <li>{t("tunnelName.whyList")}</li>
                     <li>{tn("tunnelName.why4", { upper: code("MyBox"), lower: code("mybox") })}</li>
                 </ul>
                 <p className="text-muted-foreground">{t("tunnelName.whySource")}</p>

@@ -41,6 +41,8 @@ const KEY_HOMES: Record<string, SiteTabId> = {
     api_call_hourly_days: "general",
     lan_scan_enabled: "devices",
     device_ip_lookup_url: "devices",
+    // 不給通道用的名稱（有自己的面板）。/ Names no tunnel is given (its own panel).
+    tunnel_names_refused: "devices",
     // 區網掃描辨識網頁時帶的 User-Agent。/ The LAN scan's identify User-Agent.
     lan_scan_user_agent: "devices",
     carrier_auto_update: "devices",
