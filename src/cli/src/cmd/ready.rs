@@ -9,7 +9,7 @@ use super::*;
 use crate::settings::{self, Choice, Page, Setting};
 
 fn choice(text: impl Into<String>, note: impl Into<String>, words: &[&str]) -> Choice {
-    Choice { text: text.into(), note: note.into(), words: words.iter().map(|w| w.to_string()).collect() }
+    Choice { text: text.into(), note: note.into(), words: words.iter().map(|w| w.to_string()).collect(), ..Choice::default() }
 }
 
 /// 選好的東西（`first`：裝置、目的地…）加上這一頁選的，印出完整的指令，回傳它的參數。None = Esc：回前面那張選單再選。
@@ -22,13 +22,18 @@ pub(super) fn settle(tunnels: &[Value], path: &[&str], typed: Option<&str>, firs
         choose::line(tunnels, path, typed, &words)
     };
     let command = format!("telepy {}", path.join(" "));
-    let more = if settings.is_empty() {
-        Vec::new()
-    } else {
-        match settings::ask(Page::new(format!("{command} › {who}"), command, settings, |more| line(more).shown.ok()))? {
-            Some(words) => words,
-            None => return Ok(None),
-        }
+    let page = (!settings.is_empty()).then(|| Page::new(format!("{command} › {who}"), command, settings, |more| line(more).shown.ok()));
+    on_page(line, page)
+}
+
+/// 出這一頁（沒有的就不出）、印出整條指令、把那一行讀回來：印的與跑的就是同一份。`line` = 加上這些字的那一行。None = Esc。
+/// Show the page (when there is one), print the full command and read that line back: what is printed is what runs.
+/// `line` = the line with these words added. None = Esc.
+pub(super) fn on_page(line: impl Fn(&[String]) -> choose::Line, page: Option<Page>) -> Result<Option<Cmd>> {
+    let more = match page.map(settings::ask).transpose()? {
+        None => Vec::new(),
+        Some(Some(words)) => words,
+        Some(None) => return Ok(None),
     };
     let line = line(&more);
     match &line.shown {

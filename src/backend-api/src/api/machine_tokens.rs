@@ -104,14 +104,20 @@ async fn machine_json(state: &AppState, t: &ApiToken, tunnel: &Tunnel, accounts:
 /// 撤銷一把：寫 DB、清快取、關掉它開的 session、停用它的身分、在這條隧道的日誌記一筆。
 /// Revoke one: DB, cache, its sessions, its identity retired, an event on this tunnel's log.
 pub async fn revoke_one(state: &AppState, t: &ApiToken, tunnel_id: i64, by: &str, why: &str) -> ApiResult<bool> {
-    if !db::api_tokens::revoke(&state.db, t.id).await? {
-        return Ok(false);
+    let revoked = db::api_tokens::revoke(&state.db, t.id).await?;
+    if revoked {
+        after_revoking(state, t, tunnel_id, by, why).await?;
     }
+    Ok(revoked)
+}
+
+/// DB 裡已經撤銷之後的那些事。/ What follows once it is revoked in the DB.
+async fn after_revoking(state: &AppState, t: &ApiToken, tunnel_id: i64, by: &str, why: &str) -> ApiResult<()> {
     state.api_tokens.invalidate();
     let closed = crate::ai::close_for(state, Credential::Token(t.id), crate::ai::CloseReason::Revoked).await;
     db::machines::retire(&state.db, t.user_id).await?;
     state.gateway.event("machine_token", None, None, Some(tunnel_id), format!("{by} revoked the tunnel token \"{}\" ({}…; {closed} session(s) closed){why}", t.name, t.prefix)).await;
-    Ok(true)
+    Ok(())
 }
 
 /// 一個人在這條隧道建的、還有效的通道 token（擁有者自己建的不算：那些本來就跟人脫鉤）。
@@ -123,26 +129,19 @@ pub async fn made_by(state: &AppState, t: &Tunnel, creator: i64) -> ApiResult<Ve
     Ok(db::api_tokens::live_machine_with_creator(&state.db, Some(t.id)).await?.into_iter().filter(|k| k.created_by == Some(creator)).collect())
 }
 
-/// 把 `keep` 裡、`creator` 建的通道 token 留下：**留下的人**（`keeper`）成為建立者、從此由他負責——擁有者留下的就跟
-/// 人脫鉤；ADMIN 分享對象留下的跟著那位 ADMIN（他不再管這條隧道時一樣結束）。留下自己建的什麼都不會變（`keeper ==
-/// creator`），所以沒有人能在自己被降級 / 取消分享時把 token 掛到擁有者名下。記一筆事件。
-/// Keep these tokens `creator` made: **whoever keeps them** becomes their creator and answers for them from then on.
-/// Kept by the owner they are decoupled from people; kept by an ADMIN sharee they follow that ADMIN. Keeping your own
-/// changes nothing, so nobody can park a token under the owner's name on their own way out.
-pub async fn adopt(state: &AppState, t: &Tunnel, creator: i64, keep: &[i64], keeper: &User) -> ApiResult<usize> {
-    if keeper.id == creator {
-        return Ok(0);
-    }
-    let mut n: usize = 0;
-    for k in made_by(state, t, creator).await?.into_iter().filter(|k| keep.contains(&k.id)) {
-        db::api_tokens::set_created_by(&state.db, k.id, keeper.id).await?;
-        let who = db::users::by_id(&state.db, creator).await?.map(|u| u.username).unwrap_or_default();
-        let by = &keeper.username;
-        let now = if keeper.id == t.user_id { "the tunnel's owner looks after it now".to_string() } else { format!("{by} looks after it now, and it ends when {by} no longer manages the tunnel") };
-        state.gateway.event("machine_token", None, None, Some(t.id), format!("{by} kept the tunnel token \"{}\" ({}…) made by {who}; {now}", k.name, k.prefix)).await;
-        n = n.saturating_add(1);
-    }
-    Ok(n)
+/// 留下一把通道 token：**留下的人**（`keeper`）成為建立者、從此由他負責——擁有者留下的就跟人脫鉤；ADMIN 分享對象留下的跟著
+/// 那位 ADMIN（他不再管這條隧道時一樣結束）。記一筆事件。留不留得住看 `access_change::ending`：接手的人之後得還管得了這條通道，
+/// 所以沒有人能在自己被降級 / 取消分享時把 token 掛到擁有者名下。
+/// Keep one tunnel token: **whoever keeps it** (`keeper`) becomes its creator and answers for it from then on. Kept by the
+/// owner it is decoupled from people; kept by an ADMIN sharee it follows that ADMIN. Logs an event. Whether it can be kept
+/// is for `access_change::ending`: whoever takes it over has to manage the tunnel afterwards, so nobody can park a token
+/// under the owner's name on their own way out.
+pub async fn adopt(state: &AppState, t: &Tunnel, k: &ApiToken, made_by: &str, keeper: &User) -> ApiResult<()> {
+    db::api_tokens::set_created_by(&state.db, k.id, keeper.id).await?;
+    let by = &keeper.username;
+    let now = if keeper.id == t.user_id { "the tunnel's owner looks after it now".to_string() } else { format!("{by} looks after it now, and it ends when {by} no longer manages the tunnel") };
+    state.gateway.event("machine_token", None, None, Some(t.id), format!("{by} kept the tunnel token \"{}\" ({}…) made by {made_by}; {now}", k.name, k.prefix)).await;
+    Ok(())
 }
 
 /// 通道 token 只在建立者還管得了這條隧道時有效：建立者不是擁有者、而且（帳號停用，或不再是 ADMIN——取消分享、
@@ -153,8 +152,14 @@ pub async fn adopt(state: &AppState, t: &Tunnel, creator: i64, keep: &[i64], kee
 /// share ends and a group still gives ADMIN, the row turns into the group's in place, so the level they hold now decides.
 /// `tunnel` = that one only. Returns the count.
 pub async fn sweep(state: &AppState, tunnel: Option<i64>) -> ApiResult<usize> {
+    end_those_over(state, db::api_tokens::live_machine_with_creator(&state.db, tunnel).await?).await
+}
+
+/// 同上，看的是已經讀到的這幾把。讀到之後才有人接過去的不動：那把已經算接手的人的了。
+/// The same for these, which have been read already. One that somebody took over since stays: it is theirs by now.
+pub async fn end_those_over(state: &AppState, read: Vec<ApiToken>) -> ApiResult<usize> {
     let mut n: usize = 0;
-    for k in db::api_tokens::live_machine_with_creator(&state.db, tunnel).await? {
+    for k in read {
         let (Some(tid), Some(creator)) = (k.machine_tunnel_id, k.created_by) else { continue };
         let Some(t) = db::tunnels::by_id(&state.db, tid).await? else { continue };
         if creator == t.user_id {
@@ -167,7 +172,8 @@ pub async fn sweep(state: &AppState, tunnel: Option<i64>) -> ApiResult<usize> {
             Some(_) if permissions::effective_for(&state.db, creator, &t).await?.is_some_and(|e| e.satisfies(permissions::Permission::Admin)) => continue,
             Some(_) => " because the person who made it no longer manages the tunnel",
         };
-        if revoke_one(state, &k, t.id, "Telepy", why).await? {
+        if db::api_tokens::revoke_made_by(&state.db, k.id, creator).await? {
+            after_revoking(state, &k, t.id, "Telepy", why).await?;
             n = n.saturating_add(1);
         }
     }

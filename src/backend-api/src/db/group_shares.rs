@@ -33,6 +33,12 @@ pub async fn for_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<GroupShare>
     sqlx::query_as(&format!("SELECT {G_COLS} FROM {G} WHERE tunnel_id = ? ORDER BY id")).bind(tunnel_id).fetch_all(&db.read).await
 }
 
+/// {通道: 分享給幾個群組}，暫停中的也算。/ How many groups each tunnel is shared with, paused shares included.
+pub async fn counts(db: &Db) -> sqlx::Result<HashMap<i64, i64>> {
+    let rows: Vec<(i64, i64)> = sqlx::query_as(&format!("SELECT tunnel_id, COUNT(*) FROM {G} GROUP BY tunnel_id")).fetch_all(&db.read).await?;
+    Ok(rows.into_iter().collect())
+}
+
 pub async fn get(db: &Db, id: i64) -> sqlx::Result<Option<GroupShare>> {
     sqlx::query_as(&format!("SELECT {G_COLS} FROM {G} WHERE id = ?")).bind(id).fetch_optional(&db.read).await
 }
@@ -45,17 +51,21 @@ pub async fn by_tunnel_group(db: &Db, tunnel_id: i64, group_id: i64) -> sqlx::Re
         .await
 }
 
-/// 這個人能拿來分享的群組：他自己的個人群組在前，再來是每個管理員維護的群組（各自依名稱）→ (id, 名稱, 人數, 種類)。
+/// 這個人能拿來分享的群組：他自己的個人群組在前，再來是每個管理員維護的群組（各自依名稱）→ (id, 名稱, 人數, 種類, 裡面幾個人
+/// 在這條通道上有自己的分享)。
 /// 角色永遠不在裡面。種類 `org` = 管理員維護的群組（沿用舊的值）。
 /// The groups this person may share with: their own personal groups first, then every admin-kept group (each by name)
-/// → (id, name, members, kind). Roles are never in it. Kind `org` = an admin-kept group (the wire value is kept).
-pub async fn share_choices(db: &Db, user_id: i64) -> sqlx::Result<Vec<(i64, String, i64, String)>> {
+/// → (id, name, members, kind, how many of them hold a share of their own on this tunnel). Roles are never in it. Kind
+/// `org` = an admin-kept group (the wire value is kept).
+pub async fn share_choices(db: &Db, user_id: i64, tunnel_id: i64) -> sqlx::Result<Vec<(i64, String, i64, String, i64)>> {
     sqlx::query_as(&format!(
         "SELECT g.id, {LABEL}, (SELECT COUNT(*) FROM telepy_user_group_member m WHERE m.group_id = g.id), \
-            CASE WHEN g.owner_id IS NULL THEN 'org' ELSE 'personal' END \
+            CASE WHEN g.owner_id IS NULL THEN 'org' ELSE 'personal' END, \
+            (SELECT COUNT(*) FROM telepy_user_group_member m JOIN {S} s ON s.shared_with_id = m.user_id AND s.tunnel_id = ? AND s.group_share_id IS NULL WHERE m.group_id = g.id) \
          FROM telepy_user_group g WHERE g.purpose = 'group' AND (g.owner_id = ? OR g.owner_id IS NULL) \
          ORDER BY g.owner_id IS NULL, {LABEL} COLLATE NOCASE, g.id"
     ))
+    .bind(tunnel_id)
     .bind(user_id)
     .fetch_all(&db.read)
     .await

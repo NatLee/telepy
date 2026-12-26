@@ -71,6 +71,14 @@
     "zh-TW": "網路與瀏覽器",
     "ja": "ネットワークとブラウザー"
   },
+  "Sharing": {
+    "zh-TW": "分享",
+    "ja": "共有"
+  },
+  "The other person uses your tunnel with their own Telepy account and their own key, so there is nothing to hand over. You say who, which accounts on the device, what else they may do and until when; in a terminal, whatever you leave out is asked for.": {
+    "zh-TW": "對方用自己的 Telepy 帳號和自己的金鑰使用你的通道，你不用交出任何東西。你決定分享給誰、能登入裝置上的哪些帳號、還能做什麼、到什麼時候；在終端機裡，沒寫的會問你。",
+    "ja": "相手は自分の Telepy アカウントと自分のキーであなたのトンネルを使うので、渡すものは何もありません。誰に、デバイスのどのアカウントを、ほかに何を、いつまで許すかを決めます。ターミナルでは、書かなかったことを聞かれます。"
+  },
   "Scripts & CI": {
     "zh-TW": "腳本與 CI",
     "ja": "スクリプトと CI"
@@ -582,6 +590,54 @@
   "One action at a time, each limited to 30 seconds. Typed text is logged by its length only, unless you add --show; ls lists the browsers you have open.": {
     "zh-TW": "一次一個動作，每個最多 30 秒。打的字只記長度，除非加 --show；ls 列出你開著的瀏覽器。",
     "ja": "操作は 1 回に 1 つ、それぞれ 30 秒までです。入力した文字は長さだけが記録されます（--show を付けた場合を除く）。ls は開いているブラウザーを一覧します。"
+  },
+  "Let somebody use a tunnel": {
+    "zh-TW": "讓別人使用一條通道",
+    "ja": "ほかの人にトンネルを使わせる"
+  },
+  "On its own, telepy share add asks: which tunnel, who, then one page for the permission, the accounts and the end, with what they will be able to do written out below it. Written in full, it shares at once.": {
+    "zh-TW": "只打 telepy share add 就會一步步問：哪條通道、分享給誰，再來是一頁設定，選權限、帳號和期限，底下寫著對方之後能做什麼。全部寫完整就直接分享。",
+    "ja": "telepy share add だけなら順に聞かれます。どのトンネルか、誰にか、続いて権限・アカウント・期限を選ぶ 1 ページで、相手に何ができるようになるかが下に書かれます。全部書けばすぐに共有します。"
+  },
+  "Only for a while": {
+    "zh-TW": "只分享一陣子",
+    "ja": "しばらくのあいだだけ"
+  },
+  "30m, 8h, 7d or 4w from now; --until 2026-12-31 ends it when that day is over. When it ends, their connections through Telepy end too, and the keys Telepy put on the device for them come off.": {
+    "zh-TW": "從現在起 30m、8h、7d 或 4w；--until 2026-12-31 是到那天結束為止。到期時，對方經過 Telepy 的連線會一起斷開，Telepy 替對方放到裝置上的金鑰也會拿掉。",
+    "ja": "今から 30m、8h、7d、4w のように書きます。--until 2026-12-31 ならその日の終わりまで。期限が来ると、Telepy を通る相手の接続も切れ、Telepy が相手のためにデバイスに置いたキーも外れます。"
+  },
+  "Share with a group": {
+    "zh-TW": "分享給一個群組",
+    "ja": "グループに共有する"
+  },
+  "group: and the group's name. Whoever joins it later can use the tunnel too, and whoever leaves no longer can. Somebody you also shared it with directly keeps the settings of their own.": {
+    "zh-TW": "寫 group: 加上群組名稱。之後加入的人也能用，離開的就不能。如果你也直接分享給裡面的某個人，那個人照自己的設定。",
+    "ja": "group: のあとにグループ名を書きます。あとから入った人も使えるようになり、抜けた人は使えなくなります。直接にも共有している人には、その人自身の設定が使われます。"
+  },
+  "Who can use your tunnels": {
+    "zh-TW": "誰能用你的通道",
+    "ja": "あなたのトンネルを使える人"
+  },
+  "Every tunnel you manage and who it is shared with; with a tunnel, each person and group with their permission, accounts and end. --members lists the people in each group too, and --who bob turns it around: the tunnels bob can use.": {
+    "zh-TW": "列出你管理的每一條通道和分享的對象；指定通道就列出每個人和群組的權限、帳號和期限。--members 連群組裡的人也列出來；--who bob 反過來，列出 bob 能用的通道。",
+    "ja": "管理しているすべてのトンネルと共有先を表示します。トンネルを指定すると、人とグループごとに権限・アカウント・期限が並びます。--members はグループのメンバーも、--who bob は逆に bob が使えるトンネルを表示します。"
+  },
+  "Change what somebody may do": {
+    "zh-TW": "修改別人能做什麼",
+    "ja": "ほかの人にできることを変える"
+  },
+  "Without a change written out, a page opens that starts from what they have now. Written out, only that changes and the rest stays as it is.": {
+    "zh-TW": "沒寫要改什麼，就打開一頁設定，從對方現在有的開始改。寫了的話只改那一樣，其他照舊。",
+    "ja": "何を変えるか書かなければ、相手が今持っているものから始まる設定ページが開きます。書けばそれだけが変わり、ほかはそのままです。"
+  },
+  "Stop sharing": {
+    "zh-TW": "取消分享",
+    "ja": "共有をやめる"
+  },
+  "Their connections through Telepy end, and the keys Telepy put on the device for them come off. If it reaches others, or a group still lets them in, it says so and asks first; a script has to agree to the latter with --back-to-group.": {
+    "zh-TW": "對方經過 Telepy 的連線會斷開，Telepy 替對方放到裝置上的金鑰會拿掉。會牽動別人、或群組還讓對方進得來時，會先說清楚再問；後面這種，腳本要寫 --back-to-group 才算同意。",
+    "ja": "Telepy を通る相手の接続が切れ、Telepy が相手のためにデバイスに置いたキーが外れます。ほかの人にも影響するときや、グループ経由でまだ入れるときは、先に知らせて確認します。後者には、スクリプトでは --back-to-group が要ります。"
   },
   "Run it from a script": {
     "zh-TW": "在腳本裡用",

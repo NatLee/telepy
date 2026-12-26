@@ -197,6 +197,7 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("scp", include_str!("../../locales/scp.json")),
     ("rsync", include_str!("../../locales/rsync.json")),
     ("sftp", include_str!("../../locales/sftp.json")),
+    ("share", include_str!("../../locales/share.json")),
 ];
 
 #[derive(serde::Deserialize)]
@@ -252,8 +253,8 @@ pub fn fill(english: &'static str, names: &[&str], values: String) -> String {
 /// 值之間的分隔，跟巨集用的是同一個。/ What separates the values: the macro's own.
 pub const BETWEEN: char = '\u{10FFFE}';
 
-/// 把值放進句子裡（純函式）。值照原樣放，裡面就算有 `{x}` 也不會再被換。
-/// The values put into a sentence (pure). They go in as they are: a `{x}` inside a value is never filled again.
+/// 把值放進句子裡（純函式）。值照原樣放，裡面就算有 `{x}` 也不會再被換；結尾是全形括號的，句子裡跟在它後面的空格就不要了。
+/// The values put into a sentence (pure). They go in as they are: a `{x}` inside a value is never filled again. After one that ends in a full-width bracket the sentence's own space goes.
 pub fn put(sentence: &str, names: &[&str], values: &str) -> String {
     let values: Vec<&str> = values.split(BETWEEN).collect();
     let value = |name: &str| names.iter().position(|n| *n == name).and_then(|i| values.get(i)).copied();
@@ -269,7 +270,7 @@ pub fn put(sentence: &str, names: &[&str], values: &str) -> String {
             r
         } else if let Some((v, r)) = after.strip_prefix('{').and_then(|a| a.split_once('}')).and_then(|(name, r)| Some((value(name)?, r))) {
             out.push_str(v);
-            r
+            if v.ends_with('）') { r.strip_prefix(' ').unwrap_or(r) } else { r }
         } else {
             // 不認得的佔位字原樣留著（測試不讓它發生）。/ An unknown placeholder stays as written (a test keeps it from happening).
             let mut chars = after.chars();

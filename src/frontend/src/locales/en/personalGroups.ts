@@ -31,6 +31,5 @@ export const personalGroups = {
     "personalGroups.openPage": "All your groups, and the ones you're in →",
     "personalGroups.membersList": "Members: {names}",
     "personalGroups.sharedOn": "Shared on:",
-    "personalGroups.pausedHint": "Paused: you no longer manage this tunnel, so members get nothing through the group.",
     "personalGroups.hiddenTunnel": "a tunnel you can no longer see",
 } as const;

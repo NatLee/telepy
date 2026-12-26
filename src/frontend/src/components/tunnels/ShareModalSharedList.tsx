@@ -23,7 +23,7 @@ import { TemporaryGrantText } from "@/components/tunnels/AccessRequests";
 import type { MachineTokenRef } from "@/components/tunnels/KeepMachineTokens";
 import { AccountDisabled } from "@/components/tunnels/AccountDisabled";
 import type { UnshareRow } from "@/hooks/useShareModal";
-import { afterEndText, heldByRow, parseFallback } from "@/lib/fallback";
+import { afterEndText, heldByRow, heldUntil, parseFallback } from "@/lib/fallback";
 
 export interface SharedUserRow {
     id: number;
@@ -152,6 +152,7 @@ export function ShareModalSharedList({
                     // 今天取消會怎樣，和到期時會怎樣，是兩個不同的時刻。/ What stopping it today leaves and what its end leaves are two different moments.
                     const fallback = parseFallback(sharedUser.without_own);
                     const afterEnd = parseFallback(sharedUser.after_end);
+                    const until = heldUntil(sharedUser.expires_at, afterEnd);
                     const canEditTargets = can.edit && tunnelUsernames.length > 0;
                     return (
                         <li key={sharedUser.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-3 transition-colors hover:bg-surface">
@@ -178,12 +179,12 @@ export function ShareModalSharedList({
                                         </button>
                                     )}
                                     <ShareExpiryControl
-                                        expiresAt={sharedUser.expires_at}
+                                        expiresAt={until}
                                         editable={can.edit}
                                         onChange={(value) => onUpdateExpiry(sharedUser.id, value)}
                                     />
                                     {/* 到期不等於進不來：還在群組裡的話，之後照群組的。/ The end doesn't lock them out while a group still gives. */}
-                                    {afterEnd && <span className="text-xs text-muted-foreground">{afterEndText(afterEnd, t, locale)}</span>}
+                                    {afterEnd && <span className="text-xs text-muted-foreground">{afterEndText(afterEnd, until, t, locale)}</span>}
                                     <TemporaryGrantText
                                         accounts={(sharedUser.allowed_target_usernames ?? []).map((a) => ({ username: a.username ?? `#${a.id}`, until: a.until }))}
                                         permission={sharedUser.permission_type}

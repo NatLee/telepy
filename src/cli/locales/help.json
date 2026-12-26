@@ -91,6 +91,10 @@
     "zh-TW": "主題（everyday、forward、vpn、many、files、sessions、toolbox、network、ci、setup）、指令（lan、lan wake…），或任何要找的字",
     "ja": "トピック（everyday、forward、vpn、many、files、sessions、toolbox、network、ci、setup）、コマンド（lan、lan wake…）、または探したい言葉"
   },
+  "A username, or group:<name> for a group; leave it out in a terminal to pick from a list": {
+    "ja": "ユーザー名。グループは group:<名前>。ターミナルで省略すると、一覧から選べます",
+    "zh-TW": "使用者名稱；群組寫 group:<名稱>；在終端機裡不填就從清單裡選"
+  },
   "Account on the device for --label / --group targets (default: each tunnel's default)": {
     "zh-TW": "--label / --group 的對象用裝置上的哪個帳號（預設：每條通道自己的預設帳號）",
     "ja": "--label / --group の対象で使うデバイスのアカウント（既定：各トンネルの既定のもの）"
@@ -135,6 +139,10 @@
     "zh-TW": "管理員用：帳號、重設密碼、註冊申請",
     "ja": "管理者向け：アカウント、パスワードのリセット、登録の承認"
   },
+  "Also list the members of each group": {
+    "ja": "各グループのメンバーも一覧にする",
+    "zh-TW": "也列出每個群組的成員"
+  },
   "Also open a Chromium-family browser that uses the proxy, with its own profile; optionally the page to open": {
     "zh-TW": "也打開一個走這個代理的 Chromium 系瀏覽器，用它自己的設定檔；可以再給要打開的網頁",
     "ja": "このプロキシを使う Chromium 系ブラウザーも、専用のプロファイルで開く。開くページも指定できます"
@@ -166,6 +174,10 @@
   "An HTTP proxy and SOCKS5 on 127.0.0.1: your own browser, curl or any tool then reaches the device's network, and sites see its address. No SSH key and no admin rights. Without a tunnel it lists the ones you may use.": {
     "zh-TW": "127.0.0.1 上的 HTTP 代理與 SOCKS5：你自己的瀏覽器、curl 或任何工具都連得到裝置的網路，網站看到的是裝置的位址。不用 SSH 金鑰，也不用管理員權限。不填通道就列出你能用的。",
     "ja": "127.0.0.1 上の HTTP プロキシと SOCKS5 です。自分のブラウザー、curl、その他のツールがデバイスのネットワークに届き、サイトにはデバイスのアドレスが見えます。SSH キーも管理者権限も不要です。トンネルを省略すると、使えるものを一覧にします。"
+  },
+  "An account on the device they can sign in to (repeat for more); these replace the ones they have": {
+    "ja": "相手がログインできるデバイスのアカウント（繰り返し指定できます）。今あるものと入れ替わります",
+    "zh-TW": "對方可以登入的裝置帳號（可重複給）；會取代對方原本有的"
   },
   "An ssh -L through Telepy: `telepy forward <tunnel> <host>[:port] --open` opens a LAN web page in your own browser.": {
     "zh-TW": "經 Telepy 的 ssh -L：`telepy forward <tunnel> <host>[:port] --open` 用你自己的瀏覽器打開區網裡的網頁。",
@@ -230,6 +242,10 @@
   "Change a host's name, login, SSH port, labels or note": {
     "zh-TW": "改主機的名稱、登入帳號、SSH port、標籤或備註",
     "ja": "ホストの名前、ログイン、SSH ポート、ラベル、メモを変更"
+  },
+  "Change what somebody you share a tunnel with can do": {
+    "ja": "共有相手ができることを変更する",
+    "zh-TW": "修改已經分享的人或群組能做什麼"
   },
   "Change your Telepy password": {
     "zh-TW": "改你的 Telepy 密碼",
@@ -331,6 +347,10 @@
     "zh-TW": "不必先輸入通道的名稱（給腳本用；刪了就救不回來）",
     "ja": "先にトンネル名を入力しない（スクリプト用。削除は元に戻せません）"
   },
+  "Don't ask, also when it changes something for other people (for scripts)": {
+    "ja": "ほかの人に影響するときも確認しない（スクリプト向け）",
+    "zh-TW": "不要問，就算會影響到別人也一樣（給腳本用）"
+  },
   "Don't draw the QR code (the key and the link are printed anyway)": {
     "zh-TW": "不畫 QR code（金鑰與連結照樣會印）",
     "ja": "QR コードを描かない（キーとリンクは表示します）"
@@ -374,6 +394,14 @@
   "End one live session": {
     "zh-TW": "結束一個即時連線",
     "ja": "ライブセッションを 1 つ終了"
+  },
+  "Ends this long from now: 30m, 8h, 7d, 4w": {
+    "ja": "今からこの長さで終わる：30m、8h、7d、4w",
+    "zh-TW": "從現在起過這麼久到期：30m、8h、7d、4w"
+  },
+  "Ends when this day is over (2026-12-31) or at this time (2026-12-31T18:00), by this computer's clock; or never (default for a new share: never)": {
+    "ja": "この日が終わるまで（2026-12-31）、またはこの時刻まで（2026-12-31T18:00）。このコンピューターの時計で数えます。never なら期限なし（新しい共有の既定：never）",
+    "zh-TW": "到這一天過完（2026-12-31）或這個時刻（2026-12-31T18:00）為止，照這台電腦的時鐘；或 never（新分享的預設：never）"
   },
   "English, Traditional Chinese or Japanese. Nothing chosen: the one of this computer. A pipe, --plain and --json stay in English, so scripts read the same words everywhere. TELEPY_LANG=en (zh-TW, ja) sets it for one run.": {
     "zh-TW": "英文、繁體中文或日文。沒選過就跟著這台電腦的語言。接到管線、--plain 與 --json 一律是英文，所以腳本在哪裡讀到的都一樣。只想換這一次，用 TELEPY_LANG=en（zh-TW、ja）。",
@@ -438,6 +466,10 @@
   "Global options:": {
     "zh-TW": "每個指令都有的選項：",
     "ja": "どのコマンドにもあるオプション："
+  },
+  "Go ahead although they still get in through a group, as the group says (--yes alone doesn't)": {
+    "ja": "グループ経由で引き続き入れる（権限はグループのもの）と承知のうえで進める（--yes だけでは進みません）",
+    "zh-TW": "對方仍會照群組給的權限進得來，還是照做（光有 --yes 不會）"
   },
   "Go to a URL": {
     "zh-TW": "前往一個網址",
@@ -514,6 +546,14 @@
   "Keep the browsers signed in to your account signed in (by default changing the password signs them all out)": {
     "zh-TW": "讓登入你帳號的瀏覽器保持登入（預設改密碼會全部登出）",
     "ja": "アカウントにサインイン中のブラウザーをそのままにする（既定ではパスワードを変えるとすべてサインアウト）"
+  },
+  "Keep this tunnel token of theirs, which would stop working when they are no longer an ADMIN; it becomes yours (repeat for more)": {
+    "ja": "相手が作ったこのトンネルトークンを残す。相手が ADMIN でなくなると使えなくなるもので、残すと自分のものになります（繰り返し指定できます）",
+    "zh-TW": "保留對方建立的這個通道 token；對方不再是 ADMIN 時它本來會失效，保留之後算你的（可重複給）"
+  },
+  "Keep this tunnel token of theirs, which would stop working; it becomes yours (repeat for more)": {
+    "ja": "相手が作ったこのトンネルトークンを残す。そのままでは使えなくなるもので、残すと自分のものになります（繰り返し指定できます）",
+    "zh-TW": "保留對方建立的這個通道 token；它本來會失效，保留之後算你的（可重複給）"
   },
   "Keep waiting while a command rule holds the command for approval (up to 10 minutes)": {
     "zh-TW": "指令規則要人核准時，一直等到核准（最多 10 分鐘）",
@@ -679,6 +719,10 @@
     "zh-TW": "新的在前：就是網頁「API」頁的活動分頁，搬到終端機裡。",
     "ja": "新しい順です。Web の API ページの「アクティビティ」タブをターミナルで。"
   },
+  "No account: they see the tunnel but can't sign in": {
+    "ja": "アカウントなし：トンネルは見えますが、ログインはできません",
+    "zh-TW": "不給帳號：看得到通道，但不能登入"
+  },
   "No longer used: --via auto switches ports by itself (kept so older scripts still run)": {
     "zh-TW": "已經用不到了：--via auto 會自己換 port（留著是為了讓舊腳本還能跑）",
     "ja": "使わなくなりました：--via auto が自動でポートを切り替えます（古いスクリプトのために残しています）"
@@ -743,6 +787,10 @@
     "zh-TW": "只看這個人的呼叫，用使用者名稱或 id（只有管理員能用；等於也加了 --all）",
     "ja": "この人の呼び出しだけ。ユーザー名か id で指定（管理者のみ。--all も付けたことになります）"
   },
+  "Only this person: the tunnels they can use, and through which group": {
+    "ja": "この人だけ：使えるトンネルと、どのグループ経由かを表示",
+    "zh-TW": "只看這個人：對方能用哪些通道、是經由哪個群組"
+  },
   "Only this tunnel": {
     "zh-TW": "只列這條通道的",
     "ja": "このトンネルだけ"
@@ -759,6 +807,10 @@
     "zh-TW": "只列有這個標籤的通道（k 或 k=v；重複給就要全部符合）",
     "ja": "このラベルのトンネルだけ（k または k=v。繰り返すとすべてに一致するもの）"
   },
+  "Only what you write changes; the rest stays as it is. With none of it, a terminal opens the page of `telepy share add`, starting from what they have now.": {
+    "ja": "書いた項目だけが変わり、ほかはそのままです。何も書かなければ、ターミナルでは `telepy share add` と同じ画面が、相手の現在の設定から始まります。",
+    "zh-TW": "只改你寫的那幾樣，其他照舊。一樣都沒寫的話，終端機會打開跟 `telepy share add` 一樣的那一頁，從對方現在有的開始改。"
+  },
   "Open a browser through a device and print its id": {
     "zh-TW": "經過裝置開一個瀏覽器，印出它的 id",
     "ja": "デバイス経由でブラウザーを開き、id を表示"
@@ -766,6 +818,42 @@
   "Browse a device's files and copy them, at an sftp prompt": {
     "zh-TW": "在 sftp 提示字元瀏覽、複製裝置上的檔案",
     "ja": "sftp のプロンプトでデバイスのファイルを見てコピーする"
+  },
+  "Share a tunnel with a person or a group": {
+    "ja": "トンネルを人またはグループに共有する",
+    "zh-TW": "把一條通道分享給某個人或群組"
+  },
+  "Stop sharing a tunnel with a person or a group": {
+    "ja": "人またはグループへの共有をやめる",
+    "zh-TW": "不再把通道分享給某個人或群組"
+  },
+  "Their connections through Telepy end, and the keys Telepy put on the device for them come off. When it reaches further (people they shared with, tokens they made, a group that still lets them in), it says so first and asks.": {
+    "ja": "Telepy 経由の接続は切れ、Telepy が相手のためにデバイスへ置いたキーは外れます。影響がさらに広がるとき（相手が共有した人、相手が作ったトークン、まだ入れるグループがある場合）は、先に知らせてから確認します。",
+    "zh-TW": "對方經由 Telepy 的連線會結束，Telepy 為對方放到裝置上的金鑰會移除。影響更遠的時候（對方再分享出去的人、對方建立的 token、還有群組讓對方進得來），會先說清楚再問你。"
+  },
+  "Tunnel name or id (default: every tunnel you manage)": {
+    "ja": "トンネルの名前か id（既定：自分が管理するすべて）",
+    "zh-TW": "通道名稱或 id（預設：你管理的每一條）"
+  },
+  "What `telepy share` does when no subcommand is given. With a tunnel: each person and group, their permission, the accounts they can sign in to and when it ends. --who turns it around: the tunnels one person can use.": {
+    "ja": "`telepy share` をサブコマンドなしで実行したときの動作です。トンネルを書くと、人とグループごとに権限、ログインできるアカウント、期限を並べます。--who は逆に、1 人が使えるトンネルを表示します。",
+    "zh-TW": "`telepy share` 不加子指令時就是做這件事。寫了通道：列出每個人和群組、對方的權限、可以登入的帳號、什麼時候到期。--who 反過來看：某個人能用哪些通道。"
+  },
+  "Who can use a tunnel; without one, every tunnel you manage": {
+    "ja": "トンネルを使える人。省略すると自分が管理する全トンネル",
+    "zh-TW": "誰能用一條通道；不寫通道就列出你管理的每一條"
+  },
+  "Who can use your tunnels: share, change, take back": {
+    "ja": "トンネルを使える人：共有、変更、取り消し",
+    "zh-TW": "誰能用你的通道：分享、修改、取消"
+  },
+  "Without a subcommand it lists who can use the tunnels you manage. A person is written as their username, a group as group:<name>. Changing it needs the tunnels:share permission: a sign-in without it is asked to sign in again for it.": {
+    "ja": "サブコマンドなしなら、自分が管理するトンネルを使える人を一覧にします。人はユーザー名で、グループは group:<名前> と書きます。変更には tunnels:share の権限が必要で、足りなければそのためにもう一度サインインを求めます。",
+    "zh-TW": "不加子指令就列出誰能用你管理的通道。人寫使用者名稱，群組寫 group:<名稱>。要更動分享需要 tunnels:share 權限：登入時沒拿到的，會為此請你再登入一次。"
+  },
+  "`telepy share add nas alice --account pi` shares at once. What you leave out is asked in a terminal: which tunnel, who, then one page for the permission, the accounts and the end that says what they will be able to do. A script has to say which accounts: --account, --no-accounts or --permission admin; only a tunnel without any accounts yet needs none of them.": {
+    "ja": "`telepy share add nas alice --account pi` ならすぐに共有します。省略した項目はターミナルで尋ねます。トンネル、相手の順に選び、次の 1 画面で権限、アカウント、期限を決めます。その画面には相手が何をできるようになるかも表示されます。スクリプトではアカウントの指定が必須です：--account、--no-accounts、--permission admin のいずれか。まだアカウントが 1 つもないトンネルだけは不要です。",
+    "zh-TW": "`telepy share add nas alice --account pi` 會直接分享。沒寫的，在終端機裡會問：哪一條通道、給誰，然後用一頁選權限、帳號和期限，同一頁上寫著對方會變成能做什麼。腳本一定要說是哪些帳號：--account、--no-accounts 或 --permission admin；只有一個帳號都還沒登記的通道不必寫。"
   },
   "ls, cd, get, put, rm and the rest of sftp's commands, all over one sign-in. Copies show one progress, as with `telepy scp`; Ctrl+C stops a copy without leaving, and Tab completes names on both sides. When the commands come from a pipe, or with --plain, your system's sftp runs.": {
     "zh-TW": "ls、cd、get、put、rm 等 sftp 的指令，只登入一次。複製時跟 `telepy scp` 一樣顯示一個進度；按 Ctrl+C 只停下那次複製，不會離開；Tab 會補完兩邊的名稱。指令從管線進來、或加上 --plain 時，執行的是你系統的 sftp。",
@@ -1514,5 +1602,9 @@
   "After a shell is left, its signed-in connection stays for 5 minutes (TELEPY_SSH_KEEP: minutes, 0 = never), and the next `telepy ssh` to that device uses it. Not on Windows.": {
     "ja": "シェルを抜けたあと、ログイン済みの接続は 5 分間残り（TELEPY_SSH_KEEP：分数、0 = 残さない）、そのデバイスへの次の `telepy ssh` がそれを使います。Windows では行いません。",
     "zh-TW": "離開 shell 之後，已登入的連線會留 5 分鐘（TELEPY_SSH_KEEP：分鐘數，0 = 不留），下一次對這台裝置的 `telepy ssh` 就用它。Windows 上不會這樣做。"
+  },
+  "view = see the tunnel and its state, edit = change its settings too, admin = every account, share it, delete it (default for a new share: view)": {
+    "ja": "view = トンネルと状態を見る、edit = 設定も変えられる、admin = すべてのアカウント、共有、削除（新しい共有の既定：view）",
+    "zh-TW": "view = 看得到通道和它的狀態，edit = 還能改它的設定，admin = 每一個帳號、可以分享、可以刪除（新分享的預設：view）"
   }
 }

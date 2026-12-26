@@ -140,8 +140,8 @@ pub struct HttpError {
 /// 這次是拿什麼登入的；401 時說得出該換哪一個。/ What this run signs in with, so a 401 can say which one to replace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SignIn {
-    /// `--token`、`TELEPY_TOKEN`……：哪裡來的。/ A token given for this run, and where it came from.
-    Given(&'static str),
+    /// `--token`、`TELEPY_TOKEN`……：哪裡來的，用在哪一台。/ A token given for this run: where it came from, and the server it is used on.
+    Given { from: &'static str, server: String },
     StoredToken { server: String },
     Browser { server: String },
 }
@@ -159,9 +159,25 @@ pub fn token_from(source: Option<&'static str>) {
 /// Telepy 不收這個登入時怎麼辦。/ What to do when Telepy refuses this sign-in.
 fn sign_in_advice(how: &SignIn) -> String {
     match how {
-        SignIn::Given(source) => tr!("The token from {source} has expired, was revoked or is wrong. Make a new one: personal tokens on the API page, tunnel tokens on the tunnel's page (Access)."),
+        SignIn::Given { from: source, .. } => tr!("The token from {source} has expired, was revoked or is wrong. Make a new one: personal tokens on the API page, tunnel tokens on the tunnel's page (Access)."),
         SignIn::StoredToken { server } => tr!("The stored token has expired, was revoked or is wrong. Make a new one: personal tokens on the API page, tunnel tokens on the tunnel's page (Access), then run `telepy login {server} --with-token <token>`."),
         SignIn::Browser { server } => tr!("Sign in again: telepy login {server}"),
+    }
+}
+
+/// 這次用的是給的 token：哪裡來的、用在哪一台；用 `telepy login` 存的登入就是 None。
+/// This run uses a token given to it: where it came from, and the server; None with the sign-in `telepy login` stored.
+pub fn given() -> Option<(&'static str, &'static str)> {
+    match SIGN_IN.get()? {
+        SignIn::Given { from, server } => Some((from, server)),
+        _ => None,
+    }
+}
+
+/// 這次連的是哪一台，不管用什麼登入。/ The server this run talks to, whatever it signs in with.
+pub fn here() -> Option<&'static str> {
+    match SIGN_IN.get()? {
+        SignIn::Given { server, .. } | SignIn::StoredToken { server } | SignIn::Browser { server } => Some(server),
     }
 }
 
@@ -249,7 +265,7 @@ impl Api {
         let http = http_client()?;
         if let Some(t) = token.filter(|t| !t.is_empty()) {
             let server = server.map(creds::normalize_server).or_else(|| creds::load_profile().map(|p| p.server)).ok_or_else(|| anyhow!(ts!("Which server? Pass --server <url> or set TELEPY_URL.")))?;
-            let _ = SIGN_IN.set(SignIn::Given(TOKEN_FROM.get().copied().unwrap_or("--token")));
+            let _ = SIGN_IN.set(SignIn::Given { from: TOKEN_FROM.get().copied().unwrap_or("--token"), server: server.clone() });
             return Ok(Api { server, http, auth: Mutex::new(Auth::Token(t.to_string())), persist: false, early: Mutex::default() });
         }
         let profile = creds::load_profile().ok_or_else(|| match server.map(creds::normalize_server) {
@@ -760,7 +776,7 @@ mod tests {
     fn a_refused_sign_in_says_which_one_to_replace() {
         let server = || "https://t.example.com".to_string();
         for (how, want) in [
-            (SignIn::Given("TELEPY_TOKEN"), "The token from TELEPY_TOKEN has expired"),
+            (SignIn::Given { from: "TELEPY_TOKEN", server: server() }, "The token from TELEPY_TOKEN has expired"),
             (SignIn::StoredToken { server: server() }, "then run `telepy login https://t.example.com --with-token <token>`."),
             (SignIn::Browser { server: server() }, "Sign in again: telepy login https://t.example.com"),
         ] {

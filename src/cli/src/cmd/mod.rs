@@ -7,6 +7,7 @@
 //! - `login.rs`：登入、登出、`whoami`、通道 token 的身分 / sign-in, sign-out, `whoami`, tunnel-token identity
 //! - `address.rs`：沒寫伺服器網址時在終端機上問 / the server's address, asked for on the terminal when left out
 //! - `door.rs`：要登入的指令開 API 的地方；沒登入就當場問 / where a command that needs a sign-in opens the API; not signed in, it offers to
+//! - `allowed.rs`：這次登入缺一個權限，當場重新登入一次去要 / a permission this sign-in lacks: sign in once more to ask for it
 //! - `tunnels.rs`：通道清單、名稱解析、`ls`、`status` / the tunnel list, name resolution, `ls`, `status`
 //! - `choose.rs`：沒填通道（或帳號）時的選單 / the menu when the tunnel (or account) was left out
 //! - `ssh.rs`：寫 `ssh -F` 檔、`ssh` / `scp` / `rsync` / `forward` / `sftp` / writing the `ssh -F` file and those commands
@@ -16,12 +17,14 @@
 //! - `vpn_up.rs`：`vpn --check`、跑起 VPN、特權那一半與 VPN 服務的指令 / `vpn --check`, running the VPN, the privileged half
 //! - `join.rs`：`join` / `rejoin` 印加入指令、`join status` / `wait` / `cancel` / `join` / `rejoin` print a join command, `join status` / `wait` / `cancel`
 //! - `rm.rs`：`rm` 刪除一條通道（先列出會帶走什麼、再確認一次）/ `rm` deletes a tunnel (what goes with it first, then a second check)
+//! - `share/`：`share`，誰能用我的通道、怎麼給、改、收回 / `share`: who can use my tunnels, giving, changing and taking back
 //! - `exec.rs`、`cp.rs`、`sessions.rs`（session / 錄影 / 片段）、`keys_cmd.rs`、`doctor.rs`、`update_cmd.rs`、
 //!   `uninstall_cmd.rs`、`browse.rs`、`lan.rs`（`lan_map.rs` = `lan map` 的圖）、`tokens.rs`（`api tokens` / `api activity`）
 
 use super::*;
 
 pub(crate) mod address;
+mod allowed;
 mod browse;
 pub(crate) mod choose;
 mod config;
@@ -38,6 +41,7 @@ mod login;
 mod ready;
 mod rm;
 mod sessions;
+pub(crate) mod share;
 mod ssh;
 #[cfg(unix)]
 mod ssh_keep;

@@ -39,6 +39,17 @@ pub fn permission(word: &str) -> &str {
     })
 }
 
+/// 分享給人的權限，跟網頁用一樣的字。/ The permission given with a share, in the web's words.
+pub fn level(word: &'static str) -> &'static str {
+    match (current(), word) {
+        (Lang::En, _) => word,
+        (_, "view") => ts!("View"),
+        (_, "edit") => ts!("Edit"),
+        (_, "admin") => ts!("Admin"),
+        _ => word,
+    }
+}
+
 /// 區網主機是怎麼來的。/ Where a LAN host came from.
 pub fn source(word: &str) -> &str {
     said(word, |w| {

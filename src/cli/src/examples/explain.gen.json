@@ -525,6 +525,69 @@
         ]
       }
     },
+    "share": {
+      "what": {
+        "en": "Let somebody use one of your tunnels without giving them a key or a password. Telepy keeps who may use it, as which accounts and until when.",
+        "zh-TW": "讓別人使用你的一條通道，不用給對方金鑰或密碼。誰能用、能登入哪些帳號、用到什麼時候，都由 Telepy 記著。",
+        "ja": "鍵やパスワードを渡さずに、あなたのトンネルをほかの人が使えるようにします。誰が、どのアカウントで、いつまで使えるかは Telepy が管理します。"
+      },
+      "path": {
+        "nodes": [
+          {
+            "title": {
+              "en": "The person you share with",
+              "zh-TW": "你分享的對象",
+              "ja": "共有する相手"
+            },
+            "sub": {
+              "en": "their own account and key",
+              "zh-TW": "用自己的帳號和金鑰",
+              "ja": "自分のアカウントと鍵で"
+            }
+          },
+          {
+            "title": {
+              "en": "Telepy",
+              "zh-TW": "Telepy",
+              "ja": "Telepy"
+            },
+            "sub": {
+              "en": "checks who, which account, until when",
+              "zh-TW": "看是誰、哪個帳號、到什麼時候",
+              "ja": "誰が・どのアカウントで・いつまでかを確認"
+            }
+          },
+          {
+            "title": {
+              "en": "Device",
+              "zh-TW": "裝置",
+              "ja": "デバイス"
+            },
+            "sub": {
+              "en": "only the accounts you picked",
+              "zh-TW": "只能登入你選的帳號",
+              "ja": "あなたが選んだアカウントだけ"
+            }
+          }
+        ],
+        "links": [
+          {
+            "label": {
+              "en": "SSH + HTTPS",
+              "zh-TW": "SSH + HTTPS",
+              "ja": "SSH + HTTPS"
+            }
+          },
+          {
+            "label": {
+              "en": "tunnel",
+              "zh-TW": "通道",
+              "ja": "トンネル"
+            }
+          }
+        ]
+      }
+    },
     "ci": {
       "what": {
         "en": "Where no browser can sign in (CI, cron), an API token does it. Every other command stays the same.",
@@ -3599,6 +3662,288 @@
             "ja": "開いているリモートブラウザー"
           },
           "command": true
+        }
+      ]
+    ],
+    "shareAdd": [
+      [
+        {
+          "text": "telepy share add",
+          "space": false,
+          "label": {
+            "en": "share a tunnel",
+            "zh-TW": "分享一條通道",
+            "ja": "トンネルを共有"
+          },
+          "command": true
+        }
+      ],
+      [
+        {
+          "text": "telepy share add",
+          "space": false,
+          "label": {
+            "en": "share a tunnel",
+            "zh-TW": "分享一條通道",
+            "ja": "トンネルを共有"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        },
+        {
+          "text": "bob",
+          "space": true,
+          "label": {
+            "en": "the person (their Telepy username)",
+            "zh-TW": "對方（Telepy 使用者名稱）",
+            "ja": "相手（Telepy のユーザー名）"
+          }
+        },
+        {
+          "text": "--account <account>",
+          "space": true,
+          "label": {
+            "en": "an account they can sign in to",
+            "zh-TW": "能登入的帳號",
+            "ja": "ログインできるアカウント"
+          }
+        }
+      ]
+    ],
+    "shareFor": [
+      [
+        {
+          "text": "telepy share add",
+          "space": false,
+          "label": {
+            "en": "share a tunnel",
+            "zh-TW": "分享一條通道",
+            "ja": "トンネルを共有"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        },
+        {
+          "text": "bob",
+          "space": true,
+          "label": {
+            "en": "the person (their Telepy username)",
+            "zh-TW": "對方（Telepy 使用者名稱）",
+            "ja": "相手（Telepy のユーザー名）"
+          }
+        },
+        {
+          "text": "--account <account>",
+          "space": true,
+          "label": {
+            "en": "an account they can sign in to",
+            "zh-TW": "能登入的帳號",
+            "ja": "ログインできるアカウント"
+          }
+        },
+        {
+          "text": "--for 8h",
+          "space": true,
+          "label": {
+            "en": "for this long from now",
+            "zh-TW": "從現在起多久",
+            "ja": "今からこの長さだけ"
+          }
+        }
+      ]
+    ],
+    "shareGroup": [
+      [
+        {
+          "text": "telepy share add",
+          "space": false,
+          "label": {
+            "en": "share a tunnel",
+            "zh-TW": "分享一條通道",
+            "ja": "トンネルを共有"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        },
+        {
+          "text": "group:ops",
+          "space": true,
+          "label": {
+            "en": "a group: everyone in it",
+            "zh-TW": "一個群組：裡面的每個人",
+            "ja": "グループの全員"
+          }
+        },
+        {
+          "text": "--account <account>",
+          "space": true,
+          "label": {
+            "en": "an account they can sign in to",
+            "zh-TW": "能登入的帳號",
+            "ja": "ログインできるアカウント"
+          }
+        }
+      ]
+    ],
+    "shareLs": [
+      [
+        {
+          "text": "telepy share ls",
+          "space": false,
+          "label": {
+            "en": "who can use your tunnels",
+            "zh-TW": "誰能用你的通道",
+            "ja": "あなたのトンネルを使える人"
+          },
+          "command": true
+        }
+      ],
+      [
+        {
+          "text": "telepy share ls",
+          "space": false,
+          "label": {
+            "en": "who can use your tunnels",
+            "zh-TW": "誰能用你的通道",
+            "ja": "あなたのトンネルを使える人"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        }
+      ]
+    ],
+    "shareEdit": [
+      [
+        {
+          "text": "telepy share edit",
+          "space": false,
+          "label": {
+            "en": "change what they may do",
+            "zh-TW": "改對方能做什麼",
+            "ja": "相手にできることを変更"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        },
+        {
+          "text": "bob",
+          "space": true,
+          "label": {
+            "en": "the person (their Telepy username)",
+            "zh-TW": "對方（Telepy 使用者名稱）",
+            "ja": "相手（Telepy のユーザー名）"
+          }
+        }
+      ],
+      [
+        {
+          "text": "telepy share edit",
+          "space": false,
+          "label": {
+            "en": "change what they may do",
+            "zh-TW": "改對方能做什麼",
+            "ja": "相手にできることを変更"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        },
+        {
+          "text": "bob",
+          "space": true,
+          "label": {
+            "en": "the person (their Telepy username)",
+            "zh-TW": "對方（Telepy 使用者名稱）",
+            "ja": "相手（Telepy のユーザー名）"
+          }
+        },
+        {
+          "text": "--permission edit",
+          "space": true,
+          "label": {
+            "en": "view, edit or admin",
+            "zh-TW": "檢視、編輯或管理",
+            "ja": "閲覧・編集・管理のどれか"
+          }
+        }
+      ]
+    ],
+    "shareRm": [
+      [
+        {
+          "text": "telepy share rm",
+          "space": false,
+          "label": {
+            "en": "stop sharing",
+            "zh-TW": "取消分享",
+            "ja": "共有をやめる"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>",
+          "space": true,
+          "label": {
+            "en": "the device (its tunnel)",
+            "zh-TW": "裝置（通道名稱）",
+            "ja": "デバイス（トンネル名）"
+          }
+        },
+        {
+          "text": "bob",
+          "space": true,
+          "label": {
+            "en": "the person (their Telepy username)",
+            "zh-TW": "對方（Telepy 使用者名稱）",
+            "ja": "相手（Telepy のユーザー名）"
+          }
         }
       ]
     ],

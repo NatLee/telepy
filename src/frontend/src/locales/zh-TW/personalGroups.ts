@@ -32,6 +32,5 @@ export const personalGroups: Record<keyof typeof source, string> = {
     "personalGroups.openPage": "到「群組」頁看全部，包括你所在的群組 →",
     "personalGroups.membersList": "成員：{names}",
     "personalGroups.sharedOn": "分享的通道：",
-    "personalGroups.pausedHint": "暫停：你已經管不到這條通道，成員經由這個群組拿不到它。",
     "personalGroups.hiddenTunnel": "一條你已經看不到的通道",
 };

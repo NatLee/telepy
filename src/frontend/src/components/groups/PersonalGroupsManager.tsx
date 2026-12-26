@@ -174,7 +174,7 @@ export function PersonalGroupsSection({
                                                             {s.tunnel_name}
                                                         </Link>
                                                     ) : (
-                                                        <span className="inline-flex items-center gap-1 text-warning" title={t("personalGroups.pausedHint")}>
+                                                        <span className="inline-flex items-center gap-1 text-warning" title={t("share.group.pausedMine")}>
                                                             <CirclePause size={12} aria-hidden />
                                                             {s.hidden ? t("personalGroups.hiddenTunnel") : s.tunnel_name}
                                                         </span>

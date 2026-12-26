@@ -213,6 +213,13 @@ pub async fn revoke(db: &Db, id: i64) -> sqlx::Result<bool> {
     Ok(n == 1)
 }
 
+/// 同上，還要現在仍然算 `creator` 建的：讀到之後被別人接過去的，就不是那個人的了，不動。
+/// The same, only while it still counts as made by `creator`: one that somebody took over since it was read is no longer theirs and stays.
+pub async fn revoke_made_by(db: &Db, id: i64, creator: i64) -> sqlx::Result<bool> {
+    let n = sqlx::query(&format!("UPDATE {T} SET revoked_at = ? WHERE id = ? AND created_by = ? AND revoked_at IS NULL")).bind(now_db()).bind(id).bind(creator).execute(&db.write).await?.rows_affected();
+    Ok(n == 1)
+}
+
 /// 隧道刪除：從每把 token 的隧道清單拿掉（限制不會因此變成「全部」）。/ A deleted tunnel leaves every token's list.
 pub async fn detach_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<usize> {
     let rows: Vec<ApiToken> = sqlx::query_as(&format!("SELECT {COLS} FROM {T} WHERE tunnel_ids IS NOT NULL")).fetch_all(&db.read).await?;

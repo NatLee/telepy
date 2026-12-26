@@ -74,6 +74,9 @@ pub struct Tunnel {
     /// 只有列表帶：分享給誰（分享的先後順序，權限是現在有效的那個）；只給 owner / ADMIN（能管分享的人），其他人 null。
     /// List / dashboard only: who the tunnel is shared with (in sharing order, the permission in force); owner / ADMIN only, null for everyone else.
     pub shared_with: Option<Vec<TunnelSharee>>,
+    /// 只有列表帶：分享給幾個群組，暫停中的和裡面還沒有人的都算；只給 owner / ADMIN，其他人 null。
+    /// List / dashboard only: how many groups the tunnel is shared with, paused shares and groups nobody is in yet included; owner / ADMIN only, null for everyone else.
+    pub shared_group_count: Option<i64>,
     /// 開 session 前要 step-up（`POST /api/auth/step-up`，token 放 `X-Telepy-Step-Up` 或 WebSocket auth 的 `step_up`）。
     /// Sessions need a step-up first (token in `X-Telepy-Step-Up` or the WebSocket auth field `step_up`).
     pub require_step_up: bool,

@@ -12,7 +12,7 @@ import { useToast } from "@/components/ui/Toast";
 import { ReverseServerUsername } from "@/types/tunnel";
 import { useI18n } from "@/lib/i18n";
 import { goesBackTo, type Look } from "@/lib/alsoReached";
-import { unshareQuery, type Fallback, type Held } from "@/lib/fallback";
+import { ownShareBody, unshareQuery, type Fallback, type Held } from "@/lib/fallback";
 import { shareExpiryValue, type ShareExpiryPreset } from "@/lib/shareExpiry";
 import type { MachineTokenRef } from "@/components/tunnels/KeepMachineTokens";
 import { useShareChange } from "@/components/tunnels/ShareChange";
@@ -201,19 +201,12 @@ export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd =
         return change(what, t("share.expiry.updateFailed"), () => showSuccess(t("share.expiry.updated")));
     };
 
-    /** 經由群組的分享改成他自己的：照現在的權限、帳號、期限，之後群組不再改它。
-     * Turn a share through a group into their own, with today's permission, accounts and end; groups leave it after. */
+    /** 經由群組的分享改成他自己的：照名單上寫的權限、帳號、期限，之後群組不再改它。
+     * Turn a share through a group into their own, with the permission, accounts and end the list shows; groups leave it after. */
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const handleOwnShare = async (row: any) => {
         if (!tunnelId) return;
-        const body = {
-            shared_with_user_id: row.id,
-            permission_type: row.base_permission || row.permission_type || "view",
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            allowed_target_username_ids: (row.allowed_target_usernames ?? []).filter((a: any) => !a.until).map((a: any) => a.id),
-            expires_at: row.expires_at ?? undefined,
-        };
-        await change({ method: "POST", request: () => ({ path: `/tunnels/share/${tunnelId}`, body }) }, t("share.shareFailed"), () => showSuccess(t("share.group.ownDone", { username: row.username })));
+        await change({ method: "POST", request: () => ({ path: `/tunnels/share/${tunnelId}`, body: ownShareBody(row) }) }, t("share.shareFailed"), () => showSuccess(t("share.group.ownDone", { username: row.username })));
     };
 
     const handleSaveAllowed = async () => {

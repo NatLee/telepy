@@ -186,6 +186,13 @@ pub struct Meta {
     supported: Option<Vec<String>>,
 }
 
+impl Meta {
+    /// 這台伺服器有沒有這個權限可以給；它沒說有哪些就當作有。/ Whether the server has this permission to give; taken as yes when it doesn't say which there are.
+    pub fn knows(&self, scope: &str) -> bool {
+        self.supported.as_ref().is_none_or(|all| all.iter().any(|s| s == scope))
+    }
+}
+
 fn discover_with(http: &reqwest::blocking::Client, server: &str) -> Result<Meta> {
     let meta = read(http.get(format!("{server}/.well-known/oauth-authorization-server")).send().map_err(unreached(server))?)
         .context(ts!("this server has no OAuth sign-in (is it a Telepy server?)"))?;
@@ -201,13 +208,16 @@ fn discover_with(http: &reqwest::blocking::Client, server: &str) -> Result<Meta>
     })
 }
 
-/// 這次登入怎麼核可：`--device` = `Some(true)`、`--no-device` = `Some(false)`、都沒給 = `None`（自己判斷）；`--no-browser`。
+/// 這次登入怎麼核可：`--device` = `Some(true)`、`--no-device` = `Some(false)`、都沒給 = `None`（自己判斷）；`--no-browser`；
+/// `before` = 印網址或代碼之前說什麼：`before(true)` = 用代碼登入，`before(false)` = 用瀏覽器（要用到才算）。
 /// How this sign-in is approved: `--device` = `Some(true)`, `--no-device` = `Some(false)`, neither = `None` (decided
-/// here); and `--no-browser`.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Ask {
+/// here); `--no-browser`; and `before` = what to say before the address or the code: `before(true)` = signing in with a
+/// code, `before(false)` = in the browser (worked out only then).
+#[derive(Clone, Copy, Default)]
+pub struct Ask<'a> {
     pub device: Option<bool>,
     pub no_browser: bool,
+    pub before: Option<&'a dyn Fn(bool) -> Vec<String>>,
 }
 
 /// 為什麼這台電腦打不開能核可的瀏覽器。/ Why this computer has no browser that could approve the sign-in.
@@ -326,15 +336,15 @@ pub fn login_with(server: &str, meta: Meta, scope: &str, optional: &[&str], ask:
             if let Some(r) = because {
                 ui::tell(color::PLAIN, r.reason());
             }
-            device(&http, server, &meta, endpoint, &scope)
+            device(&http, server, &meta, endpoint, &scope, ask.before)
         }
         (Flow::Device { .. } | Flow::Unoffered, _) => bail!(unoffered()),
-        (Flow::Loopback { open, hint }, _) => loopback(&http, server, &meta, &scope, open, hint),
+        (Flow::Loopback { open, hint }, _) => loopback(&http, server, &meta, &scope, (open, hint), ask.before),
     }
 }
 
 /// 瀏覽器登入：同意頁在這台電腦上打開，授權碼回到 loopback。/ The browser sign-in: the consent page opens on this computer, the code comes back to a loopback port.
-fn loopback(http: &reqwest::blocking::Client, server: &str, meta: &Meta, scope: &str, open: bool, hint: Option<Hint>) -> Result<Login> {
+fn loopback(http: &reqwest::blocking::Client, server: &str, meta: &Meta, scope: &str, (open, hint): (bool, Option<Hint>), before: Option<&dyn Fn(bool) -> Vec<String>>) -> Result<Login> {
     let Meta { authorize, token, register, done_page, .. } = meta;
     let listener = TcpListener::bind("127.0.0.1:0").context(ts!("open a local port for the sign-in callback"))?;
     let port = listener.local_addr()?.port();
@@ -367,6 +377,9 @@ fn loopback(http: &reqwest::blocking::Client, server: &str, meta: &Meta, scope: 
         .append_pair("resource", &format!("{server}/mcp"));
     if !scope.trim().is_empty() {
         url.query_pairs_mut().append_pair("scope", scope.trim());
+    }
+    for line in before.map(|say| say(false)).unwrap_or_default() {
+        ui::tell(color::PLAIN, &line);
     }
     // 不開瀏覽器（`--no-browser`、SSH 連線裡）就別說要開。/ When no browser is started (`--no-browser`, an SSH session), it doesn't say one is.
     let lead = if open { ts!("Opening Telepy in your browser to approve the CLI. If nothing opens, visit:") } else { ts!("Open this address on this computer to approve the CLI:") };
@@ -575,26 +588,36 @@ pub fn wait_for_approval(grant_interval: Duration, life: Duration, mut ask: impl
     }
 }
 
-/// 裝置授權端點的拒絕 → 給人看的一句（純函式）；`None` = 照伺服器的錯誤原樣說。`slow_down` 優先用伺服器的說明
-/// （它分得出是這個位址還是整個站的上限）。
-/// A refusal of the device authorization endpoint → one sentence for the person (pure); `None` = the server's error
-/// as is. `slow_down` prefers the server's description (it tells a per-address limit from a site-wide one).
-pub fn device_refusal(body: &Value) -> Option<String> {
+/// 裝置授權端點的拒絕 → 給人看的話和結束碼的依據（純函式）；`None` = 照伺服器的錯誤原樣說。`slow_down` 優先用伺服器的
+/// 說明（它分得出是這個位址還是整個站的上限）。伺服器指名哪個權限不給代碼登入的（`scope`），是這次登入沒有那個權限，說別的路；
+/// 哪些不給由伺服器決定，這裡不記。
+/// A refusal of the device authorization endpoint → what the person is told, and what the exit code goes by (pure);
+/// `None` = the server's error as is. `slow_down` prefers the server's description (it tells a per-address limit from a
+/// site-wide one). When the server names the permission it won't give with a code (`scope`), this sign-in lacks that
+/// permission, and the other ways are said; which ones those are is the server's to decide and isn't kept here.
+pub fn device_refusal(server: &str, status: u16, body: &Value) -> Option<api::Explained> {
     let said = body.get("error_description").and_then(Value::as_str).filter(|d| !d.is_empty());
-    match body.get("error").and_then(Value::as_str)? {
-        "unauthorized_client" => Some(unoffered().to_string()),
-        "slow_down" => Some(match said {
+    let mut status = status;
+    let message = match body.get("error").and_then(Value::as_str)? {
+        "invalid_scope" => {
+            let scope = body.get("scope").and_then(Value::as_str).filter(|named| !named.is_empty())?;
+            status = 403;
+            tr!("Signing in with a code can't bring {scope}.\nRun this on a computer with a browser, or make a token with the permissions you need on the API page and sign in here with it: telepy login {server} --with-token -")
+        }
+        "unauthorized_client" => unoffered().to_string(),
+        "slow_down" => match said {
             // 伺服器的說明已經說了要等多久。/ The server's text already says how long to wait.
             Some(d) => d.to_string(),
             None => ts!("Too many sign-ins with a code just now. Wait a minute and try again.").into(),
-        }),
-        _ => None,
-    }
+        },
+        _ => return None,
+    };
+    Some(api::Explained { status, message })
 }
 
 /// 用代碼登入：註冊成只用代碼的 client、要一組代碼、印出來、等人核可。
 /// Sign in with a code: register as a code-only client, ask for a code, print it, wait for the approval.
-fn device(http: &reqwest::blocking::Client, server: &str, meta: &Meta, endpoint: &str, scope: &str) -> Result<Login> {
+fn device(http: &reqwest::blocking::Client, server: &str, meta: &Meta, endpoint: &str, scope: &str, before: Option<&dyn Fn(bool) -> Vec<String>>) -> Result<Login> {
     let reg = read(
         http.post(&meta.register)
             .json(&json!({
@@ -615,13 +638,17 @@ fn device(http: &reqwest::blocking::Client, server: &str, meta: &Meta, endpoint:
         form.push(("scope", scope.trim()));
     }
     let answer = read(http.post(endpoint).form(&form).send().map_err(unreached(server))?).map_err(|e| {
-        match e.downcast_ref::<api::HttpError>().and_then(|h| device_refusal(&h.body).map(|message| api::Explained { status: h.status, message })) {
+        match e.downcast_ref::<api::HttpError>().and_then(|h| device_refusal(server, h.status, &h.body)) {
             Some(said) => said.into(),
             None => e.context(ts!("ask the server for a sign-in code")),
         }
     })?;
     let grant = device_grant(&answer)?;
     let issued = Instant::now();
+    // 真的有代碼了才說要勾什麼：伺服器可能不肯用代碼給。/ What to tick is said once there is a code: the server may refuse to give this with one.
+    for line in before.map(|say| say(true)).unwrap_or_default() {
+        ui::tell(color::PLAIN, &line);
+    }
     eoutln!(
         "{}",
         tr!("To approve the CLI, open this address on any device and enter the code:\n\n  {}\n\n  Code: {}\n\nWaiting for approval… (Ctrl+C to stop)", crate::ui::linked_err(&grant.verification_uri), grant.user_code)
@@ -777,10 +804,23 @@ mod tests {
             let got = poll_error(*status, body);
             assert!(check(&got), "{what}: {got:?}");
         }
-        assert_eq!(device_refusal(&e("unauthorized_client")).as_deref(), Some(unoffered()));
-        assert!(device_refusal(&e("slow_down")).is_some_and(|m| m.starts_with("said by the server") && !m.contains("Wait a minute")), "the server tells which limit and how long");
-        assert!(device_refusal(&json!({"error": "slow_down"})).is_some_and(|m| m.contains("Wait a minute")));
-        assert_eq!(device_refusal(&e("invalid_scope")), None, "the server's own words");
+    }
+
+    /// 要代碼時被拒絕：各說各的，權限不能用代碼拿的另外說還有哪兩條路（結束碼照「沒有權限」）。
+    /// Refused when asking for a code: each in its own words; for a permission a code can't bring, the two other ways are said (it exits like any missing permission).
+    #[test]
+    fn a_refused_code_says_what_to_do() {
+        let server = "https://telepy.example.com";
+        let said = |body: Value| device_refusal(server, 400, &body).map(|x| (x.status, x.message));
+        let e = |code: &str| json!({"error": code, "error_description": "said by the server"});
+        assert_eq!(said(e("unauthorized_client")), Some((400, unoffered().to_string())));
+        assert!(said(e("slow_down")).is_some_and(|(_, m)| m.starts_with("said by the server") && !m.contains("Wait a minute")), "the server tells which limit and how long");
+        assert!(said(json!({"error": "slow_down"})).is_some_and(|(_, m)| m.contains("Wait a minute")));
+        assert_eq!(said(e("invalid_scope")), None, "the server's own words");
+        assert_eq!(
+            said(json!({"error": "invalid_scope", "scope": "tunnels:share", "error_description": "said by the server"})),
+            Some((403, "Signing in with a code can't bring tunnels:share.\nRun this on a computer with a browser, or make a token with the permissions you need on the API page and sign in here with it: telepy login https://telepy.example.com --with-token -".to_string())),
+        );
     }
 
     #[test]

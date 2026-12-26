@@ -95,7 +95,7 @@ fn asked(tunnels: Vec<Value>, slow: Duration) -> (String, Arc<Mutex<Vec<String>>
                     ("200 OK", me)
                 } else if path == "/.well-known/oauth-authorization-server" {
                     // 有這一份的就是一台 Telepy：`telepy login` 問來的網址先看它。/ A server that has this is a Telepy: `telepy login` looks at it before it takes an address it asked for.
-                    ("200 OK", json!({ "authorization_endpoint": "http://127.0.0.1:9/authorize", "token_endpoint": "http://127.0.0.1:9/token", "registration_endpoint": "http://127.0.0.1:9/register" }))
+                    ("200 OK", json!({ "authorization_endpoint": "http://127.0.0.1:9/authorize", "token_endpoint": "http://127.0.0.1:9/token", "registration_endpoint": "http://127.0.0.1:9/register", "scopes_supported": ["tunnels:read", "tunnels:connect", "tunnels:manage", "tunnels:delete"] }))
                 } else if path == "/api/oauth/token" {
                     // 這台假伺服器不認得任何 refresh token：到期的登入就是過期了。/ This fake server knows no refresh token: a sign-in that is due has expired.
                     ("400 Bad Request", json!({ "error": "invalid_grant" }))
@@ -794,7 +794,7 @@ fn a_pick_shows_how_it_will_start() {
     t.wait_for(PAGE);
     t.press("\r");
     let (_, all) = t.end();
-    assert!(after_menu(&all).starts_with("→ telepy forward box ") && !all.contains("unexpected argument"), "{all:?}");
+    assert!(after_menu(&all).starts_with("→ telepy forward -- box ") && !all.contains("unexpected argument"), "{all:?}");
     // 說了哪一台：馬上做。/ The device named: at once.
     for args in [&["vpn", "box", "--check"][..], &["forward", "box", "192.168.1.1:80"], &["lan", "scan", "box"], &["recordings", "play", "5"]] {
         let (_, all) = Terminal::open(&url, args, &[]).end();
@@ -819,7 +819,7 @@ fn telepy_alone_lists_the_commands_to_pick_from() {
         // 不加子指令也能跑的：第一列就是它自己。/ One that runs without a subcommand: itself is the first row.
         (&[("Esc help", "sessions\r"), ("as it is, with nothing more", "\r")], "→ telepy sessions\n", 0),
         // 往下一層再按 Esc 是回上一層，不是離開。/ Esc one level down goes back up, it doesn't leave.
-        (&[("Esc help", "keys\r"), ("Esc back", "\x1b"), ("36 commands", "whoami"), ("Who you are", "\r")], "→ telepy whoami\n", 0),
+        (&[("Esc help", "keys\r"), ("Esc back", "\x1b"), ("37 commands", "whoami"), ("Who you are", "\r")], "→ telepy whoami\n", 0),
         // 自己有清單、選完不印指令的（`examples`）：由這裡印。/ One with a list of its own that prints no command after it (`examples`): printed here.
         (&[("Esc help", "examples"), ("Examples by topic", "\r"), ("What do you want to do?", "\x1b")], "→ telepy examples\n", 130),
         // 要的不只是「哪一個」的指令：照舊是它的說明，不印一行照打也跑不起來的指令。
@@ -1248,6 +1248,19 @@ fn rm_and_rejoin_pick_what_they_were_not_given() {
     }
 }
 
+/// 還不認得分享權限的伺服器：說要更新它或用網頁，不出選單，也不登入一次去要它給不出來的東西。
+/// A server that doesn't know the sharing permission yet: say to update it or use the web, with no menu and no sign-in for what it can't give.
+#[test]
+fn an_older_server_says_that_sharing_is_not_there_yet() {
+    let (url, paths) = asked(vec![tunnel(1, "box", "online")], Duration::ZERO);
+    for args in [&["share", "add"][..], &["share", "add", "box", "bob", "--account", "pi"], &["share", "edit"], &["share", "edit", "box", "bob", "--permission", "view"], &["share", "rm"], &["share", "rm", "box", "bob"]] {
+        let (status, all) = Terminal::open_in(signed_in(&url), &url, args, &[("TELEPY_TOKEN", ""), ("TELEPY_NO_BROWSER", "1")]).end();
+        let said = strip(&all).split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(status.code() == Some(1) && said.contains("This Telepy can't manage sharing from the command line yet: update the server, or use the web app.") && !all.contains(OPEN), "{args:?}: {said}");
+        assert!(!said.contains("Signing in") && !paths.lock().unwrap().iter().any(|p| p.contains("shared-users")), "{args:?}: {said}");
+    }
+}
+
 /// 一個指令只讀一次通道清單：選完、問完帳號，或自己先查過通道（`forward`、`vpn`）之後，不再向伺服器要一次。帳號清單
 /// 也只讀一次：選的時候讀過，之後寫設定用的就是那次的答案。
 /// A command reads the tunnel list once: after a pick, after the account was asked, or after it looked the tunnel up
@@ -1643,7 +1656,8 @@ fn examples_are_looked_through_a_page_at_a_time() {
     let mut t = Terminal::open(&url, &["examples"], &[]);
     t.wait_for("Enter show it");
     let list = strip(&t.text());
-    assert!(list.contains("What do you want to do?") && list.contains("  Everyday  ❯ Your tunnels") && list.contains("101 examples"), "the list begins with its first topic: {list:?}");
+    assert!(list.contains("What do you want to do?") && list.contains("  Everyday  ❯ Your tunnels"), "the list begins with its first topic: {list:?}");
+    let total = list.split(" examples").next().and_then(|before| before.split_whitespace().last()).unwrap().to_string();
     // 下一個主題的標題在它第一個範例前面。/ The next topic's title sits before its first example.
     t.press(&"\x1b[B".repeat(15));
     t.wait_for("Port forwarding");
@@ -1669,7 +1683,7 @@ fn examples_are_looked_through_a_page_at_a_time() {
     t.press("\x1b");
     t.wait_for("Enter show it");
     t.press("lend");
-    t.wait_for("1 of 101 examples");
+    t.wait_for(&format!("1 of {total} examples"));
     t.seen.lock().unwrap().clear();
     t.press("\r");
     t.wait_for("Enter print it");

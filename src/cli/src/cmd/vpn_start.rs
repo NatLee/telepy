@@ -362,17 +362,16 @@ fn proxy_target(tunnels: &[Value], a: &ProxyArgs) -> Result<Option<(Value, Optio
     })
 }
 
+const PROXY: allowed::Needs = allowed::Needs { scope: "proxy:use", asking: || ts!("This sign-in doesn't include the proxy permission. Signing in again to add it…").to_string() };
+
 pub(crate) fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
     let mut first = api.get("/api/proxy/tunnels");
-    // 這次登入是在有 proxy 權限之前做的（瀏覽器登入）：在終端機上就直接重新登入一次補上，不用人自己查要加什麼。
-    // A browser sign-in from before the proxy permission existed: on a terminal, sign in again right here to add it,
-    // instead of leaving the person to work out what to ask for.
+    // 這次登入沒有代理的權限（比它早，或核可時拿掉了）：在終端機上就直接重新登入一次補上，不用人自己查要加什麼。
+    // This sign-in has no proxy permission (it is older, or the box was unticked): on a terminal, sign in again right
+    // here to add it, instead of leaving the person to work out what to ask for.
     let scope_missing = |e: &anyhow::Error| e.downcast_ref::<api::HttpError>().is_some_and(|h| h.body.at("code") == "token_scope");
-    if first.as_ref().is_err_and(scope_missing) && api.is_stored() && !api.is_token() && std::io::IsTerminal::is_terminal(&std::io::stderr()) {
-        ui::tell(color::PLAIN, ts!("This sign-in doesn't include the proxy permission yet (it was made before it existed). Signing in again to add it…"));
-        let server = api.server.clone();
-        login(LoginArgs { url: Some(server.clone()), with_token: None, scope: DEFAULT_SCOPE.to_string(), no_browser: false, device: false, no_device: false }, None, None)?;
-        api = Api::open(Some(&server), None)?;
+    if first.as_ref().is_err_and(scope_missing) && allowed::may_ask(&api) {
+        api = allowed::again(&api, &PROXY)?;
         first = api.get("/api/proxy/tunnels");
     }
     let info = match first {

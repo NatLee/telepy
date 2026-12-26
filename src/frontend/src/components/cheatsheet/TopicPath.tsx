@@ -8,7 +8,7 @@
  * port forwarding uses its own three-direction diagram. The data is in `lib/topicScenes.ts`.
  */
 import React from "react";
-import { ArrowRightLeft, Files, HardDrive, Laptop, LogIn, MonitorPlay, Network, Radar, Router, Server, Terminal, Workflow, Wrench, type LucideIcon } from "lucide-react";
+import { ArrowRightLeft, Files, HardDrive, Laptop, LogIn, MonitorPlay, Network, Radar, Router, Server, Share2, Terminal, UserRound, Workflow, Wrench, type LucideIcon } from "lucide-react";
 import { ForwardKinds } from "@/components/flow/ForwardKinds";
 import { FlowLink, FlowPath, FlowStop } from "@/components/flow/PathFlow";
 import { useI18n } from "@/lib/i18n";
@@ -25,11 +25,12 @@ export const TOPIC_ICON: Record<CliTopicId, LucideIcon> = {
     sessions: MonitorPlay,
     toolbox: Wrench,
     network: Radar,
+    share: Share2,
     ci: Workflow,
     setup: LogIn,
 };
 
-const SPOT_ICON: Record<Exclude<SceneSpot, "telepy">, LucideIcon> = { you: Laptop, ci: Workflow, device: HardDrive, devices: Server, lan: Router };
+const SPOT_ICON: Record<Exclude<SceneSpot, "telepy">, LucideIcon> = { you: Laptop, them: UserRound, ci: Workflow, device: HardDrive, devices: Server, lan: Router };
 
 export function TopicPath({ topic }: { topic: CliTopicId }) {
     const { t } = useI18n();

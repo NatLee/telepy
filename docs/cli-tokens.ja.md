@@ -41,14 +41,14 @@
 
 | スコープ | どこで起きるか | トークンにできること | CLI コマンド |
 | --- | --- | --- | --- |
-| `tunnels:read` | Telepy 内のみ | トンネル一覧、状態、稼働時間、アカウント、生成された ssh config、ライブセッションの取得 | `ls`、`status`、`ssh`、`scp`、`sftp`、`config install`、`config update`、`sessions`、`lan ls` |
+| `tunnels:read` | Telepy 内のみ | トンネル一覧、状態、稼働時間、アカウント、生成された ssh config、ライブセッションの取得 | `ls`、`status`、`ssh`、`scp`、`sftp`、`config install`、`config update`、`sessions`、`lan ls`、`share ls` |
 | `ssh:exec` | デバイスでシェル | exec セッションを開いてコマンドを実行（コマンドルールが適用されます）、録画とスニペットの読み取り | `exec`、`run`、`recordings`、`snippets` |
 | `ssh:files` | デバイスで SFTP | すべての SFTP 操作 | `cp` |
 | `network:scan` | デバイスからその LAN へ | LAN スキャン（MCP の `lan_scan`、スキャン用 REST ルート） | — |
 | `browser:use` | ブラウザは Telepy、通信はデバイス経由 | デバイス経由のスクリプト用ブラウザー：MCP のブラウザーツールと `/api/browser/sessions*` | `browse` |
 | `proxy:use` | デバイスから先へ接続、シェルなし | デバイスから出ていく接続。デバイスが届く任意の `host:port` へ（`/ws/proxy/`、プロキシアドレス） | `proxy`、`vpn` |
 | `tunnels:join` | Telepy 内のみ | 1 回限りの追加・追加し直しコマンドの作成、確認、取り消し（実行したマシンはあなたのアカウントに追加されます）。ブラウザーサインインでは、承認ページで自分でチェックしたときだけ付与されます | `join`、`rejoin` |
-| `tunnels:share` | Telepy 内のみ | 所有または管理しているトンネルを使える人の確認と変更：人やグループとの共有、アクセス申請への回答、自分のグループの編集。ほかのスコープには含まれません。サインインでもトークンでも自分でチェックしたときだけ付与され、画面が先に確認を求めます | — |
+| `tunnels:share` | Telepy 内のみ | 所有または管理しているトンネルを使える人の確認と変更：人やグループとの共有、アクセス申請への回答、自分のグループの編集。ほかのスコープには含まれません。サインインでもトークンでも自分でチェックしたときだけ付与され、画面が先に確認を求めます | `share add`、`share edit`、`share rm` |
 | `tunnels:delete` | Telepy 内、片付けの間はデバイス上でも | 所有または管理しているトンネルの完全な削除と、その前の確認。ほかのスコープには含まれません。サインインでもトークンでも自分でチェックしたときだけ付与され、画面が先に確認を求めます | `rm` |
 | `tunnels:manage` | Telepy 内のみ | トンネルの作成 / 変更、ラベル、LAN ホスト、セッションの終了、`tunnels:join` でできること全部。トンネルの共有と削除は含みません（トークン専用） | `sessions end`、`lan add` / `rm` |
 

@@ -166,9 +166,9 @@ export interface CliContext {
 
 export const PLACEHOLDER = { tunnel: "<tunnel>", account: "<account>", other: "<tunnel2>", label: "<label>", group: "<group>", snippet: "<snippet>" } as const;
 
-/** 範例需要什麼：一個 scope、你的 SSH 金鑰（ssh / scp / sftp 走系統的 OpenSSH）、登入時要自己勾的 `tunnels:join`，或 API
+/** 範例需要什麼：一個 scope、你的 SSH 金鑰（ssh / scp / sftp 走系統的 OpenSSH）、登入時要自己勾的（`tunnels:join`、`tunnels:share`、`tunnels:delete`），或 API
  * token（`tunnels:manage`）。 */
-export type CliNeed = "tunnels:read" | "ssh:exec" | "ssh:files" | "network:scan" | "browser:use" | "proxy:use" | "tunnels:join" | "tunnels:delete" | "tunnels:manage" | "ssh-key";
+export type CliNeed = "tunnels:read" | "ssh:exec" | "ssh:files" | "network:scan" | "browser:use" | "proxy:use" | "tunnels:join" | "tunnels:share" | "tunnels:delete" | "tunnels:manage" | "ssh-key";
 
 /** 瀏覽器登入預設就有的 scope：CLI 用得到的全部；`tunnels:join` 有要但同意頁不預先勾，`tunnels:manage` 只有 token 有。 */
 export const LOGIN_SCOPES: readonly CliNeed[] = ["tunnels:read", "ssh:exec", "ssh:files", "network:scan", "browser:use", "proxy:use"];
@@ -211,6 +211,7 @@ export function fillExample(lines: readonly string[], c: CliContext): string[] {
         let out = line;
         if (TA) out = out.replaceAll(`${PLACEHOLDER.tunnel}@${PLACEHOLDER.account}`, TA);
         if (T) out = out.replaceAll(PLACEHOLDER.tunnel, T);
+        if (T && c.account) out = out.replaceAll(PLACEHOLDER.account, shq(c.account));
         if (c.other) out = out.replaceAll(PLACEHOLDER.other, shq(c.other));
         if (c.label) out = out.replaceAll(PLACEHOLDER.label, shq(c.label));
         if (c.group) out = out.replaceAll(PLACEHOLDER.group, shq(c.group));
@@ -309,6 +310,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     { usage: "browse <tunnel> [url] | ports | ls | go | text | shot | click | type | close", key: "browse", needs: ["browser:use"] },
     { usage: "lan ls | map | scan | check | schedule | watch | wake | os | show | add | edit | rm <tunnel> …", key: "lan", needs: ["tunnels:read"] },
     { usage: "api tokens | activity [--follow]", key: "api", needs: [] },
+    { usage: "share [ls] [<tunnel>] [--who <person>] [--members] | add [<tunnel>] [<who>] [--permission view|edit|admin] [--account <name>… | --no-accounts] [--for 8h | --until <when>] | edit [<tunnel>] [<who>] … [--keep-token <name>] | rm [<tunnel>] [<who>] [--back-to-group]", key: "share", needs: ["tunnels:read", "tunnels:share"] },
     { usage: "keys [ls] | add [<file>] [--device <tunnel>] | check <tunnel>[@account] [--yes]", key: "keys", needs: [] },
     { usage: "join [--yes] | --print [--name <name>] [--via auto|ssh|web] [--no-sudo|--docker|--compose|--windows|--openwrt] [--wait] [--json] | status | wait | cancel <id>", key: "join", needs: ["tunnels:join"] },
     { usage: "rejoin <tunnel> --print [--no-sudo|--docker|--compose|--windows|--openwrt] [--wait] [--json] | --now | --here [--yes]", key: "rejoin", needs: ["tunnels:join"] },

@@ -10,9 +10,9 @@ What you do with `telepy` day to day. This page is part of the [CLI guide](cli.m
 
 A target is a tunnel, optionally with a device account: `box` uses the tunnel's default account, `box@pi` uses `pi` (`pi@box` works too). `telepy <command> --help` lists every option of a command and ends with its examples; `telepy examples` lists them by topic to look through (typing searches): Enter opens an example as a page with the path its commands take, what each part of the command is and what a run prints; ← and → go to the previous or next one in its topic, Esc back to the list, and Enter prints it. It also takes a topic (`telepy examples forward`), a command (`telepy examples lan wake`) or any words (`telepy examples copy folder`). In a terminal they are filled in with your own device names.
 
-Not sure what the command is called? Run `telepy` with nothing after it. In a terminal it lists the commands in the groups of `telepy --help`; typing searches their names and what they do, and Enter picks one. A command that has subcommands (`lan`, `config`, `keys`) asks one level further, where Esc goes back. The command you arrive at then runs as if you had typed it: a device, a host or an id it can list is asked next, and a command that needs more than that (`login` wants the server's address, `exec` a command) or that never asks (`rm`, `rejoin`) shows its help with examples. Esc at the top leaves the list and prints what `telepy` alone always printed, the plain list of commands; Ctrl+C just leaves. `telepy --help` is always plain text: help should scroll back, copy and pipe.
+Not sure what the command is called? Run `telepy` with nothing after it. In a terminal it lists the commands in the groups of `telepy --help`; typing searches their names and what they do, and Enter picks one. A command that has subcommands (`lan`, `config`, `keys`) asks one level further, where Esc goes back. The command you arrive at then runs as if you had typed it: a device, a host or an id it can list is asked next, and a command that needs something no list has (`exec` wants a command to run) shows its help with examples. Esc at the top leaves the list and prints what `telepy` alone always printed, the plain list of commands; Ctrl+C just leaves. `telepy --help` is always plain text: help should scroll back, copy and pipe.
 
-Forgot what a device is called? Leave the tunnel out of `telepy ssh`, `sftp`, `status`, `vpn`, `proxy`, `forward`, `run`, `keys check` or a `telepy lan` command (all but `lan add`) and pick it from a list:
+Forgot what a device is called? Leave the tunnel out of `telepy ssh`, `sftp`, `status`, `vpn`, `proxy`, `forward`, `run`, `keys check`, `share add` (and `edit`, `rm`) or a `telepy lan` command (all but `lan add`) and pick it from a list:
 
 ```
 $ telepy ssh
@@ -56,7 +56,7 @@ A pick does not start things behind your back. `vpn`, `forward`, `proxy`, `lan s
 
 Enter starts it as shown, ← → change the highlighted setting, and Esc goes back to pick something else. What you change ends up in the command that is printed, so next time you can type it and skip the page. A command that already names its device never shows it (with `forward`, the device and what to reach). Nobody has to press Enter in a container either: `telepy vpn` with a token that has a single tunnel starts at once, and so does `telepy proxy` with a tunnel token. What the command line already says is not listed again. The rarer options stay in `--help`.
 
-The list appears only when somebody is there to answer. In a pipe, with `--plain` or `--json`, or when `CI` is set, a missing tunnel is handled as it always was: `status`, `vpn` and `run` use the only one there is, `proxy` prints the tunnels you may use, and anything else is an error. The other things nobody remembers are picked the same way: the host of `telepy lan wake` (and `show`, `check`, `os`, `watch`, `edit`, `rm`), the port `telepy forward` reaches, the snippet of `telepy run`, the session of `telepy sessions end`, the recording of `telepy recordings play`, the browser of `telepy browse close` / `text` / `shot`, and the sign-up of `telepy admin users approve` / `decline`. A command that lacks two of them (`telepy lan wake`, `telepy forward`, `telepy run`) asks for one after the other and prints the full command once, at the end. `telepy config install` and `telepy config remove` list tunnels to tick (under **Your `~/.ssh/config`** below). `exec`, `cp` and `rejoin` never ask: one of those on a device picked in a hurry is not a convenience.
+The list appears only when somebody is there to answer. In a pipe, with `--plain` or `--json`, or when `CI` is set, a missing tunnel is handled as it always was: `status`, `vpn` and `run` use the only one there is, `proxy` prints the tunnels you may use, and anything else is an error. The other things nobody remembers are picked the same way: the host of `telepy lan wake` (and `show`, `check`, `os`, `watch`, `edit`, `rm`), the port `telepy forward` reaches, the snippet of `telepy run`, the session of `telepy sessions end`, the recording of `telepy recordings play`, the browser of `telepy browse close` / `text` / `shot`, the person or group of `telepy share add` / `edit` / `rm`, and the sign-up of `telepy admin users approve` / `decline`. A command that lacks two of them (`telepy lan wake`, `telepy forward`, `telepy run`, `telepy share add`) asks for one after the other and prints the full command once, at the end. `telepy config install` and `telepy config remove` list tunnels to tick (under **Your `~/.ssh/config`** below). `exec` and `cp` never ask: either of them on a device picked in a hurry is not a convenience.
 
 ### Find your tunnels
 
@@ -101,6 +101,64 @@ In a terminal you can leave out what you don't remember. `telepy rejoin` lists y
 `telepy rejoin <tunnel> --now` has Telepy run that rejoin on the device itself, through the tunnel it is about to replace. It works for Linux and OpenWrt devices, and for Windows PCs whose tunnel starts with the computer (one that starts when somebody signs in can only be set up again in that session). Telepy logs in as root for a system service, or as the account that runs a user service, and that account must be one of the tunnel's login accounts. The token goes to the device in a private file, never on a command line. The tunnel restarts while it runs, and the new service is only counted once it logs in with this rejoin's tag. It runs once and is never retried. When it fails, the CLI prints the last lines from the device and `telepy rejoin <tunnel> --print` as the way back. It needs `ssh:exec` as well as `tunnels:join`.
 
 Join commands need the `tunnels:join` scope. The browser sign-in asks for it, but the approval page leaves it unticked: tick it when you run `telepy login`, or use an API token with `tunnels:join` (or `tunnels:manage`). Without it, `telepy join` says which command gets it.
+
+### Share a tunnel
+
+```sh
+telepy share ls                                 # who can use the tunnels you manage
+telepy share ls box --members                   # one tunnel, with the people in each group
+telepy share ls --who alice                     # the tunnels alice can use
+telepy share add                                # pick a tunnel and a person; the rest is one page
+telepy share add box alice --account pi         # alice can sign in to box as pi, until you take it back
+telepy share add box group:ops --permission edit --account pi --for 8h   # a whole group, for one shift
+telepy share edit box alice --permission admin  # only what you write changes
+telepy share edit box alice --until never
+telepy share rm box alice                       # stop sharing
+```
+
+The other person uses their own Telepy account and their own SSH key, so there is nothing to send them. What you give has three parts:
+
+- **Permission** (`--permission`): `view` shows them the tunnel and whether it is online, `edit` lets them change its settings too, and `admin` is every account on the device, later ones included, plus sharing and deleting the tunnel. The default is `view`.
+- **Can sign in to** (`--account`, once for each, or `--no-accounts`): the accounts on the device. This one has no default, because no guess would be a safe one. It only needs no answer with `admin`, which is all of them, and on a tunnel that has no accounts yet: nobody can sign in there, so the permission alone counts (`view` sees the tunnel, `edit` changes its settings too).
+- **Access ends** (`--for 8h`, `--until 2026-12-31` for the end of that day, `--until 2026-12-31T18:00`, or `--until never`): leave it out and access lasts until you take it back.
+
+When access ends or you take it back, their connections through Telepy close, and the keys Telepy put on the device for them come off. It takes away only what it put there: a key somebody added by hand stays.
+
+In a terminal you can leave out what you don't remember. The tunnel and the person come from a list each, and the rest is one page:
+
+```
+  telepy share add › nas › grace (grace@example.com)
+
+    Permission      ‹ view ›                                          default
+                      They see the tunnel and whether it is online, and can't
+                      change its settings.
+                      or edit --permission edit · admin --permission admin
+
+  ❯ Can sign in to    pi                                         --account pi
+                      Only the accounts that are ticked. With none, they see
+                      the tunnel and can't sign in to it.
+
+    Access ends     ‹ when you remove it ›                            default
+                      or in 1 hour --for 1h · in 8 hours --for 8h
+                         in 1 day --for 1d · in 7 days --for 7d
+                         in 30 days --for 30d · another --until <date>
+
+  Result: grace can sign in to nas as pi, until you remove it
+  Will run: telepy share add nas grace --account pi
+  More options: telepy share add --help
+
+  ↑↓ move    Space choose    Enter share    Esc cancel
+```
+
+The **Result** line says what it all comes to, and Enter agrees to exactly that, so nothing is asked a second time. The exceptions are when it stopped being true or you couldn't see it: somebody changed the sharing while the page was open, or the window was too small for all of it. Then you get how things are now and how they would be, and a question. `telepy share edit` opens the same page, filled in with what they have now.
+
+**When it asks first.** A change that only reaches the person you named is simply made. When it reaches others too, such as the people in a group they shared the tunnel with, or a tunnel token they made that would stop working, you get the list and a question, and Enter alone is a no. With `edit` and `rm`, `--keep-token <name>` keeps such a token and makes it yours. In a script the same list goes to standard error, nothing is done, and the exit code is 2 until you add `--yes`. If somebody changes the sharing between the list and your answer and the list no longer holds, nothing is done either: you get the new one.
+
+**Still in through a group.** If `bob` is also in `group:night-shift`, and that group has `box`, stopping your share with `bob` doesn't lock `bob` out: from then on what the group gives applies, which can even be more. `telepy share rm` says so, tells you how to really keep them out, and asks. A script has to write `--back-to-group` there. `--yes` isn't enough, because a script that only thinks it locked somebody out is the expensive kind of wrong.
+
+**Tunnels that ask for step-up.** Giving anyone more access to one of those works only on the web, where Telepy can ask you to confirm it's you; the command prints the address. Taking access away works from anywhere.
+
+`telepy share ls` needs `tunnels:read`, and the others need `tunnels:share` as well. `telepy login` doesn't ask for that one. The first `telepy share add` signs you in again to ask for it, and on the approval page you tick **Share tunnels** yourself. A [sign-in with a code](cli.md#sign-in-with-a-code) can't get it: use the browser sign-in, or an [API token](cli-tokens.md#sharing-with-a-token). Every change you make this way also sends you a notice, so one you didn't make doesn't go unnoticed.
 
 ### SSH, scp and sftp
 

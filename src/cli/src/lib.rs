@@ -254,7 +254,7 @@ fn run_command_inner(cli: Cli) -> Result<i32> {
     let token = cli.token.as_deref().or(from_file.as_deref());
     // 401 時說得出是哪裡來的 token。/ So a 401 can name where the token came from.
     if token.is_some_and(|t| !t.is_empty()) {
-        api::token_from(token_source(cli.token.as_deref(), cli.token_file.is_some(), |k| std::env::var(k).ok()));
+        api::token_from(token_source(cli.token.as_deref(), cli.token_file.as_deref(), &cli_def::on_the_line(&launch::typed())));
     }
     // 在終端機上，用不了的登入會當場問要不要補（`cmd/door.rs`）。兩種不問：說了要用 token 的（腳本的登入方式；token 檔說了
     // 就算，就算 `TELEPY_TOKEN` 是空的），與本來就不該問任何事的指令（`config update --check` 是給登入 shell 的啟動腳本
@@ -270,7 +270,7 @@ fn run_command_inner(cli: Cli) -> Result<i32> {
     match cli.command {
         Cmd::Login(a) => {
             // 這個 token 是哪來的，`--device` / `--no-device` 跟它一起給時要說出來。/ Where the token came from, named when `--device` / `--no-device` comes with it.
-            let from = token_source(cli.token.as_deref(), cli.token_file.is_some(), |k| std::env::var(k).ok());
+            let from = token_source(cli.token.as_deref(), cli.token_file.as_deref(), &cli_def::on_the_line(&launch::typed()));
             login_at(a, server, token, from).map(|_| 0)
         }
         Cmd::Logout => logout().map(|_| 0),
@@ -334,6 +334,7 @@ fn run_command_inner(cli: Cli) -> Result<i32> {
         Cmd::Join(a) => join_cmd(a, open),
         Cmd::Rejoin(a) => rejoin_cmd(a, open),
         Cmd::Rm(a) => rm_cmd(open()?, a),
+        Cmd::Share(a) => cmd::share::run(open()?, a),
         Cmd::Password(a) => account::password(&open()?, &a),
         Cmd::Mfa(a) => account::mfa(&open()?, a),
         Cmd::Admin(a) => admin_users::run(&open()?, a),

@@ -1,21 +1,23 @@
 //! `telepy` 的指令列定義（clap）：`Cli`、`command()` 與子指令的列舉 `Cmd`。這些 doc comment 就是 `--help` 的文字，
 //! 子指令照宣告的順序印。各子指令的參數在旁邊：`local.rs`（這台電腦上的：VPN、代理、carrier、補完、範例、移除、更新）、
 //! `connect.rs`（登入、列表、ssh / scp / rsync / forward / sftp、config、exec、cp）、`manage.rs`（金鑰、session、錄影、
-//! 片段、browse、lan、api）。`password`、`mfa`、`admin` 的參數在 `account.rs`、`admin_users.rs`。
+//! 片段、browse、lan、api）、`share.rs`（通道分享）。`password`、`mfa`、`admin` 的參數在 `account.rs`、`admin_users.rs`。
 //! telepy's command line (clap): `Cli`, `command()` and the `Cmd` enum of subcommands. Their doc comments are the
 //! `--help` text, and subcommands print in declaration order. Each subcommand's arguments are next door: `local.rs`
 //! (this computer: VPN, proxy, carrier, completions, examples, uninstall, update), `connect.rs` (sign-in, lists,
 //! ssh / scp / rsync / forward / sftp, config, exec, cp), `manage.rs` (keys, sessions, recordings, snippets, browse,
-//! lan, api). The arguments of `password`, `mfa` and `admin` are in `account.rs` and `admin_users.rs`.
+//! lan, api), `share.rs` (sharing a tunnel). The arguments of `password`, `mfa` and `admin` are in `account.rs` and `admin_users.rs`.
 
 use super::*;
 
 mod connect;
 mod local;
 mod manage;
+mod share;
 pub use connect::*;
 pub use local::*;
 pub use manage::*;
+pub use share::*;
 
 #[derive(Parser, Debug)]
 #[command(name = "telepy", version = VERSION, about = "Telepy from the command line: tunnels, SSH, commands, files, sessions and recordings.", styles = color::styles())]
@@ -114,6 +116,25 @@ pub(crate) fn again(words: &[String]) -> anyhow::Result<Cmd> {
     Ok(Cli::from_arg_matches(&matches)?.command)
 }
 
+/// 一行（不含 `telepy`）自己寫了哪台伺服器、哪個 token；環境變數給的不在裡面。
+/// Which server and which token a line (without `telepy`) names itself; what the environment gives is not in it.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct OnTheLine {
+    pub server: bool,
+    pub token: bool,
+    pub token_file: Option<String>,
+}
+
+/// 由 clap 來認：別的選項的值可以長得跟這幾個選項一模一樣（token 的名稱是別人取的），值也可以跟環境變數的一樣。
+/// clap tells them apart: another option's value may look just like one of these (a token's name is somebody else's choice), and a value may be the environment's.
+pub(crate) fn on_the_line(words: &[String]) -> OnTheLine {
+    let line = std::iter::once("telepy").chain(words.iter().map(String::as_str));
+    let Ok(matches) = asking(Cli::command()).try_get_matches_from(line) else { return OnTheLine::default() };
+    let typed = |id: &str| matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine);
+    let file = || matches.get_one::<PathBuf>("token_file").map(|path| path.to_string_lossy().into_owned());
+    OnTheLine { server: typed("server"), token: typed("token"), token_file: typed("token_file").then(file).flatten() }
+}
+
 /// 打錯時只建議人看得到的指令與選項：clap 也會拿藏起來的（`_update`、`--fallback`）來建議。
 /// Something mistyped is only answered with commands and flags people can see: clap suggests hidden ones (`_update`, `--fallback`) as well.
 fn without_hidden(mut e: clap::Error) -> clap::Error {
@@ -198,14 +219,20 @@ pub(crate) const ASKED: &[(&[&str], &str)] = &[
     (&["forward"], "to"),
     (&["rm"], "tunnel"),
     (&["rejoin"], "tunnel"),
+    (&["share", "add"], "tunnel"),
+    (&["share", "add"], "who"),
+    (&["share", "edit"], "tunnel"),
+    (&["share", "edit"], "who"),
+    (&["share", "rm"], "tunnel"),
+    (&["share", "rm"], "who"),
 ];
 
 /// 說了「不要問我」的旗標：帶著它，[`ASKED`] 的參數就不能空著（照原本的定義，印說明、結束碼 2），選單不出來。`rm --yes`
-/// 沒寫通道時出選單的話，選一下、按一次 Enter 就刪掉了，中間沒有任何確認；`rejoin --here -y` 同理。
+/// 沒寫通道時出選單的話，選一下、按一次 Enter 就刪掉了，中間沒有任何確認；`rejoin --here -y`、`share … --yes` 同理。
 /// The flags that say "don't ask me": with one, an argument of [`ASKED`] may not be left out (the strict definition:
 /// the help, exit 2) and no menu comes up. A menu for `rm --yes` without a tunnel would delete on one pick and one
-/// Enter, with no check at all in between; `rejoin --here -y` likewise.
-pub(crate) const NEVER_WITH: &[(&[&str], &str)] = &[(&["rm"], "yes"), (&["rejoin"], "yes")];
+/// Enter, with no check at all in between; `rejoin --here -y` and `share … --yes` likewise.
+pub(crate) const NEVER_WITH: &[(&[&str], &str)] = &[(&["rm"], "yes"), (&["rejoin"], "yes"), (&["share", "add"], "yes"), (&["share", "edit"], "yes"), (&["share", "rm"], "yes")];
 
 /// 參數本來就可以不填、沒填時自己會跳出選單的子指令（不在 [`ASKED`] 裡）。/ The subcommands whose argument was optional all along and that open a menu themselves when it is missing (not in [`ASKED`]).
 const ASKING_ANYWAY: &[&[&str]] = &[&["status"], &["vpn"], &["proxy"], &["config", "install"], &["config", "remove"]];
@@ -327,6 +354,10 @@ pub enum Cmd {
     ///
     /// `telepy api tokens` lists the tokens; `telepy api activity [--follow]` lists the calls.
     Api(ApiArgs),
+    /// Who can use your tunnels: share, change, take back
+    ///
+    /// Without a subcommand it lists who can use the tunnels you manage. A person is written as their username, a group as group:<name>. Changing it needs the tunnels:share permission: a sign-in without it is asked to sign in again for it.
+    Share(ShareArgs),
     /// Add this computer, or another device, to Telepy
     ///
     /// telepy join adds the computer it runs on: it sets up a key and a tunnel that runs as a service, and is done once Telepy has logged in through it. Run it as yourself; it uses sudo where it has to. telepy join --print prints the one-time command for another device instead (it works once and expires after 30 minutes); status, wait and cancel follow one by its id. It only adds: a tunnel this account already has here is left alone (telepy rejoin sets it up again).

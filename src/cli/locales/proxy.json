@@ -83,9 +83,9 @@
     "ja": "デバイスの sshd は PermitOpen にある宛先にしか転送しません（またはこのアカウントの AllowTcpForwarding がオフです）。そのどれかを使うか、デバイスの管理者に相談してください。",
     "zh-TW": "裝置的 sshd 只轉送到它 PermitOpen 列出的目的地（或這個帳號的 AllowTcpForwarding 關著）。請改用其中之一，或詢問管理那台裝置的人。"
   },
-  "This sign-in doesn't include the proxy permission yet (it was made before it existed). Signing in again to add it…": {
-    "ja": "このサインインにはまだプロキシ権限がありません（権限ができる前に作られました）。追加するためにサインインし直します…",
-    "zh-TW": "這次登入還沒有代理權限（它是在這個權限出現之前建立的）。重新登入來加上它…"
+  "This sign-in doesn't include the proxy permission. Signing in again to add it…": {
+    "ja": "このサインインにはプロキシ権限がありません。追加するためにサインインし直します…",
+    "zh-TW": "這次登入沒有代理權限。重新登入來加上它…"
   },
   "This sign-in lacks the proxy permission. Sign in again: telepy login {server}   (an API token needs proxy:use ticked when it is created)": {
     "ja": "このサインインにはプロキシ権限がありません。サインインし直してください：telepy login {server}   （API トークンは作成時に proxy:use にチェックが必要です）",
