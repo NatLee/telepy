@@ -211,7 +211,7 @@ struct Laptop {
 
 impl Laptop {
     fn new() -> Laptop {
-        let home = tempfile::tempdir().unwrap();
+        let home = rig::leftovers::tempdir();
         std::fs::create_dir(home.path().join("bin")).unwrap();
         for tool in ["ssh", "scp", "sftp", "rsync"] {
             script(&home.path().join("bin").join(tool), TOOL);
