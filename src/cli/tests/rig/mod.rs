@@ -18,6 +18,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
+/// 測試程式不管怎麼結束，替身都跟著結束（跟後端的 lab 同一份）。/ However the test program ends, the stand-ins end with it (the same file as the backend's lab).
+#[path = "../../../backend-api/tests/common/leftovers.rs"]
+pub mod leftovers;
 mod pty;
 pub mod signals;
 
@@ -85,9 +88,8 @@ stall)
     while (1) {
       if ($n <= 0 && !$gone_on) {
         open F, ">$at/reached";
-        # 測試結束了（資料夾刪了，或整個測試程式被停掉）就沒有人會放行：跟著結束，不留在背景等。
-        # Once the test is over (its folder removed, or the whole test program stopped) nobody lets go any more: end too, instead of waiting in the background for ever.
-        until (-e "$at/go") { kill(9, getppid), exit if -e "$at/gone"; exit unless -d $at && kill 0, $ENV{TEST}; select undef, undef, undef, 0.02 }
+        # 資料夾不見 = 測試結束了，沒有人會再放行。/ Without the folder the test is over, and nobody lets go any more.
+        until (-e "$at/go") { kill(9, getppid), exit if -e "$at/gone"; exit unless -d $at; select undef, undef, undef, 0.02 }
         $gone_on = 1;
       }
       $r = sysread STDIN, $b, ($gone_on || $n > 65536 ? 65536 : $n);
@@ -213,7 +215,7 @@ pub struct Rig {
 
 impl Rig {
     pub fn of(tool: &'static str) -> Rig {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = leftovers::tempdir();
         for d in ["here", "dev", "bin", "home"] {
             std::fs::create_dir(dir.path().join(d)).unwrap();
         }
@@ -254,7 +256,7 @@ impl Rig {
 
     pub fn env(&self, c: &mut Command) {
         let path = format!("{}:{}", self.at("bin").display(), std::env::var("PATH").unwrap());
-        c.current_dir(self.at("here")).env("PATH", path).env("RIG", self.dir.path()).env("TEST", std::process::id().to_string()).env("HOME", self.at("home"));
+        c.current_dir(self.at("here")).env("PATH", path).env("RIG", self.dir.path()).env("HOME", self.at("home"));
         c.env("TELEPY_CONFIG_DIR", self.at("home/config")).env("TELEPY_SSH_DIR", self.at("home/ssh")).env("TELEPY_NO_KEYRING", "1").env("TELEPY_NO_UPDATE_CHECK", "1");
         c.env("TELEPY_URL", telepy_server()).env("TELEPY_TOKEN", "tpt_test").env("TERM", "xterm-256color").env("TELEPY_LANG", "en");
         // 替身是 perl 寫的：這台電腦沒有測試用的語系時，別讓它抱怨。/ The stand-ins are perl: keep it from complaining when this computer lacks a test's locale.

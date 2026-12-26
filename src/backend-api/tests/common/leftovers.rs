@@ -13,16 +13,20 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
 
-/// `$OWNER` 不見之後，`$LIST` 每一行是一個資料夾（只認絕對路徑：空行會配到所有程式）：指令列提到它的程式，連同它們開的
-/// 一起收（替身 `ssh` 裡的 `sleep` 看不出是誰的）。收到再也找不到為止：迴圈可能剛好又開了一個。
+/// `$OWNER` 不見之後，`$LIST` 每一行是一個資料夾（只認絕對路徑：空行會配到所有程式）：指令列或環境變數（`HOME`…）提到它的
+/// 程式，連同它們開的一起收（替身 `ssh` 裡的 `sleep` 看不出是誰的）。收到再也找不到為止：迴圈可能剛好又開了一個。
+/// macOS 不給看系統程式的環境變數，它們得靠指令列，或開它們的那個程式。
 /// Once `$OWNER` is gone, each line of `$LIST` is a directory (absolute paths only: an empty line would match every
-/// program): the programs that name it on their command line are ended together with what they started (the `sleep` in a
-/// stand-in `ssh` does not say whose it is). Until none is found: a loop may just have started another.
+/// program): the programs that name it on their command line or in their environment (`HOME`…) are ended together with
+/// what they started (the `sleep` in a stand-in `ssh` does not say whose it is). Until none is found: a loop may just have
+/// started another. macOS does not show the environment of its own programs: those are known by their command line, or by
+/// what started them.
 const KEEPER: &str = r#"
 while kill -0 "$OWNER" 2> /dev/null; do sleep 1; done
 for again in 1 2 3 4 5; do
-  pids=$(ps -Awwo pid=,ppid=,command= | awk '
+  pids=$(ps axewwo pid=,ppid=,command= | awk -v self=$$ '
     NR == FNR { if ($0 ~ /^\/./) dirs[$0 "/"]; next }
+    $1 !~ /^[0-9]+$/ || $1 == 1 || $1 == self { next }
     { parent[$1] = $2; for (d in dirs) if (index($0, d)) { ours[$1]; break } }
     END {
       do { more = 0; for (p in parent) if (!(p in ours) && parent[p] in ours) { ours[p]; more = 1 } } while (more)
