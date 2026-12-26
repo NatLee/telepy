@@ -235,8 +235,8 @@ export function pinnedFirst(a: Tunnel, b: Tunnel): number {
     return Number(!!b.pinned) - Number(!!a.pinned);
 }
 
-export type TunnelSort = "name" | "status" | "lastseen" | "port";
-export const TUNNEL_SORTS: TunnelSort[] = ["name", "status", "lastseen", "port"];
+export type TunnelSort = "name" | "status" | "lastseen";
+export const TUNNEL_SORTS: TunnelSort[] = ["name", "status", "lastseen"];
 
 const STATUS_RANK: Record<TunnelHealth, number> = { degraded: 0, online: 1, offline: 2, never: 3 };
 
@@ -250,8 +250,6 @@ export function compareTunnels(a: Tunnel, b: Tunnel, sort: TunnelSort, ctx: (t: 
     switch (sort) {
         case "name":
             return byName;
-        case "port":
-            return a.reverse_port - b.reverse_port;
         case "status":
             return STATUS_RANK[ctx(a).health] - STATUS_RANK[ctx(b).health] || byName;
         case "lastseen": {

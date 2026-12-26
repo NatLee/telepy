@@ -121,7 +121,6 @@ export const tunnels = {
     "tunnels.sort.name": "Name",
     "tunnels.sort.status": "Status (problems first)",
     "tunnels.sort.lastseen": "Last seen",
-    "tunnels.sort.port": "Port",
     "tunnels.clearSearch": "Clear search",
     "tunnels.showingCount": "{shown} of {total}",
     "tunnels.noMatch": "No tunnels match your filters.",
