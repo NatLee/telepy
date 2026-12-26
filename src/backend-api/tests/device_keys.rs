@@ -1233,10 +1233,11 @@ async fn a_tunnel_key_in_another_devices_file_is_named() {
 }
 
 /// 一般帳號升成 Windows 管理員：它的金鑰搬到共用檔，自己檔裡那份拿掉（手動加的那行與服務金鑰留著）；之後撤銷、再降級，
-/// 撤銷的金鑰不會因為 sshd 又讀起自己的檔而重新讓人登入（#661 後續）。
+/// 撤銷的金鑰不會因為 sshd 又讀起自己的檔而重新讓人登入（#661 後續）。`.ssh` 是一個連結、記下的是經過連結的路徑，也是同一個檔。
 /// A plain account becomes a Windows administrator: its key moves to the shared file and leaves its own file (a
 /// hand-added line and the service key stay); revoked and then demoted, the revoked key does not let anyone in again
-/// once sshd reads the own file again (#661 follow-up).
+/// once sshd reads the own file again (#661 follow-up). With `.ssh` a link and the path through it recorded, it is the
+/// same file all the same.
 #[tokio::test]
 async fn a_promoted_administrators_revoked_key_does_not_come_back_on_demotion() {
     let Some(lab) = Lab::start().await else { return };
@@ -1247,7 +1248,8 @@ async fn a_promoted_administrators_revoked_key_does_not_come_back_on_demotion() 
     let alice = lab.user("alice").await;
     let opts = common::lab::MachineOpts { pretend_windows: true, windows_admins: &["ops"], ..Default::default() };
     let boxm = lab.machine_with("winpromo", &[("nat", &[&lab.service]), ("ops", &[&lab.service])], opts).await;
-    boxm.account_home("nat");
+    std::fs::create_dir_all(boxm.home.join("volume1/nat-ssh")).unwrap();
+    std::os::unix::fs::symlink("../volume1/nat-ssh", boxm.account_home("nat").join(".ssh")).unwrap();
     boxm.account_home("ops");
     std::fs::write(boxm.admin_authorized_keys_path(), "# admins only\n").unwrap();
     let dev = lab.device(&alice, "winpromo", &boxm).await;
@@ -1265,6 +1267,9 @@ async fn a_promoted_administrators_revoked_key_does_not_come_back_on_demotion() 
     assert!(boxm.authorized_keys("nat").contains(&bare), "nat is a plain account: {}", boxm.authorized_keys("nat"));
     let hand = fake_ed25519(310, "by-hand");
     let own_path = boxm.home.join("nat/.ssh/authorized_keys");
+    let through_the_link = boxm.home.canonicalize().unwrap().join("nat/.ssh/authorized_keys");
+    let recorded = sqlx::query("UPDATE telepy_device_key_installed SET file = ? WHERE tunnel_id = ? AND username = 'nat'").bind(through_the_link.to_string_lossy().into_owned()).bind(dev.tunnel_id).execute(&lab.app.state.db.write).await.unwrap();
+    assert_eq!(recorded.rows_affected(), 1);
     std::fs::write(&own_path, format!("{}{hand}\n", boxm.authorized_keys("nat"))).unwrap();
     let file_of = || async {
         let v: Option<Option<String>> = sqlx::query_scalar("SELECT file FROM telepy_device_key_installed WHERE tunnel_id = ? AND username = 'nat'").bind(dev.tunnel_id).fetch_optional(&lab.app.state.db.read).await.unwrap();
@@ -1642,6 +1647,88 @@ async fn a_record_of_another_path_is_not_taken_as_this_files() {
     let opts = telepy_server::device_keys::CleanupOptions { device_keys: true, device: true };
     let c = wait::within("the cleanup", Duration::from_secs(60), telepy_server::device_keys::forget_tunnel(&lab.app.state, &tunnel, opts, &[], &Default::default())).await;
     assert_eq!(c.keys_left, 1, "a line no unit could reach is reported as left: {:?}", c.accounts);
+}
+
+/// 家目錄在符號連結後面（NAS 的 `/var/services/homes`、把 `/home` 放在 `/var/home` 的系統），帳號原本也沒有金鑰檔：Telepy 建出
+/// 那個檔時記下的路徑，就是之後每次開到的那個，所以移出清單時那把金鑰真的會離開檔案。
+/// A home behind a symlink (a NAS's `/var/services/homes`, a system with its `/home` in `/var/home`) and no key file yet:
+/// the path recorded when Telepy creates the file is the one it opens every time after, so a key taken off the list
+/// really leaves the file.
+#[tokio::test]
+async fn a_key_in_a_file_telepy_created_behind_a_link_comes_off_again() {
+    let Some(lab) = Lab::start().await else { return };
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let alice = lab.user("alice").await;
+    let opts = common::lab::MachineOpts { shell: true, ..Default::default() };
+    let nas = lab.machine_with("linked-home", &[("pi", &[&lab.service])], opts).await;
+    std::fs::create_dir_all(nas.home.join("volume1/pi")).unwrap();
+    std::os::unix::fs::symlink("volume1/pi", nas.home.join("pi")).unwrap();
+    let dev = lab.device(&alice, "linked-home", &nas).await;
+    lab.username(&alice, &dev, "pi").await;
+    let alice_key = key_id(&lab, &alice).await;
+    lab.app.post(&path(dev.tunnel_id, "device-keys"), Some(&alice.token), json!({"user_key_ids": [alice_key]})).await;
+    lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await;
+    let bare = alice.key.bare();
+    assert!(nas.authorized_keys("pi").contains(&bare), "{}", nas.authorized_keys("pi"));
+
+    lab.app.delete(&path(dev.tunnel_id, &format!("device-keys/{alice_key}")), Some(&alice.token)).await;
+    let r = lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert!(!nas.authorized_keys("pi").contains(&bare), "Telepy put it there, so Telepy takes it off: {}", nas.authorized_keys("pi"));
+
+    // 記下的是經過連結的那個路徑（建檔時問不到實際位置，或以前的版本記的），之後開到的是實際的：說的是同一個檔，一樣拿得掉。
+    // 已經被當成別的檔、留在那裡的也是：下次有別的事要動這個檔的時候（這裡是另一把金鑰）就跟著走。手動移除、還原，和刪掉通道時也一樣。
+    // What was recorded is the path through the link (the real place couldn't be asked for as the file was created, or an earlier version recorded it) and the real one is opened later: it is the same file, and the key comes off all the same.
+    // So does one that was taken for another file's and left there: it goes the next time something else is to be done to the file (another key here). Removing it by hand, putting it back and deleting the tunnel go by the same.
+    let through_the_link = nas.home.join("pi/.ssh/authorized_keys").to_string_lossy().into_owned();
+    let db = &lab.app.state.db.write;
+    let second = lab.keygen("alice-2");
+    let r = lab.app.post("/api/reverse/user/keys", Some(&alice.token), json!({"host_friendly_name": "alice-2", "key": second.public})).await;
+    let second_key = r.json["id"].as_i64().unwrap_or_else(|| panic!("{}", r.text));
+    let fingerprint = lab.app.get("/api/reverse/user/keys", Some(&alice.token)).await.json[0]["fingerprint"].clone();
+    #[derive(Debug, PartialEq)]
+    enum How {
+        Recorded,
+        LeftBehind,
+        ByHand,
+    }
+    for how in [How::Recorded, How::LeftBehind, How::ByHand] {
+        lab.app.post(&path(dev.tunnel_id, "device-keys"), Some(&alice.token), json!({"user_key_ids": [alice_key]})).await;
+        lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await;
+        assert!(nas.authorized_keys("pi").contains(&bare), "{how:?}: {}", nas.authorized_keys("pi"));
+        lab.app.delete(&path(dev.tunnel_id, &format!("device-keys/{alice_key}")), Some(&alice.token)).await;
+        let marked = sqlx::query("UPDATE telepy_device_key_installed SET file = ? WHERE key_bare = ?").bind(&through_the_link).bind(&bare).execute(db).await.unwrap();
+        assert_eq!(marked.rows_affected(), 1, "{how:?}");
+        if how == How::LeftBehind {
+            let row = "INSERT INTO telepy_device_key_stranded (tunnel_id, file, key_bare, fingerprint, username, user_id, created_at) SELECT tunnel_id, file, key_bare, fingerprint, username, user_id, installed_at FROM telepy_device_key_installed WHERE key_bare = ?";
+            sqlx::query(row).bind(&bare).execute(db).await.unwrap();
+            sqlx::query("DELETE FROM telepy_device_key_installed WHERE key_bare = ?").bind(&bare).execute(db).await.unwrap();
+            lab.app.post(&path(dev.tunnel_id, "device-keys"), Some(&alice.token), json!({"user_key_ids": [second_key]})).await;
+        }
+        let r = if how == How::ByHand {
+            lab.app.post(&path(dev.tunnel_id, "authorized-keys/remove"), Some(&alice.token), json!({"username": "pi", "fingerprint": fingerprint})).await
+        } else {
+            lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await
+        };
+        assert_eq!(r.status, StatusCode::OK, "{how:?}: {}", r.text);
+        let file = nas.authorized_keys("pi");
+        assert_eq!((file.contains(&bare), file.contains(&second.bare())), (false, how != How::Recorded), "{how:?}: {file}");
+        let still: i64 = sqlx::query_scalar("SELECT (SELECT COUNT(*) FROM telepy_device_key_installed WHERE key_bare = ?1) + (SELECT COUNT(*) FROM telepy_device_key_stranded WHERE key_bare = ?1)").bind(&bare).fetch_one(db).await.unwrap();
+        assert_eq!(still, 0, "{how:?}: nothing is recorded any more");
+        if let Some(removal) = r.json["removal_id"].as_i64() {
+            sqlx::query("UPDATE telepy_device_key_removal SET file = ? WHERE id = ?").bind(&through_the_link).bind(removal).execute(db).await.unwrap();
+            let r = lab.app.post(&path(dev.tunnel_id, &format!("authorized-keys/restore/{removal}")), Some(&alice.token), json!({})).await;
+            assert!(r.status == StatusCode::OK && nas.authorized_keys("pi").contains(&bare), "{}", r.text);
+        }
+    }
+    sqlx::query("UPDATE telepy_device_key_installed SET file = ? WHERE key_bare = ?").bind(&through_the_link).bind(second.bare()).execute(db).await.unwrap();
+    let r = lab.app.delete(&format!("/api/reverse/server/keys/{}?remove_device_keys=true", dev.tunnel_id), Some(&alice.token)).await;
+    assert_eq!((r.status, r.json["keys_left"].as_i64()), (StatusCode::OK, Some(0)), "{}", r.text);
+    let file = nas.authorized_keys("pi");
+    assert!(!file.contains(&second.bare()) && file.contains(&bare), "Telepy's own goes, the line put back by hand stays: {file}");
 }
 
 /// 手動移除記下它開的檔；還原只寫回那個檔（#734）。帳號現在讀的已經是別的檔，就不還原、說為什麼。另一條通道的服務金鑰，

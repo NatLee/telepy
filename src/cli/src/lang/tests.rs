@@ -141,6 +141,10 @@ fn values_are_never_filled_again() {
     assert_eq!(tr!("{name} on {server}"), "{server} on {0}}}");
     assert_eq!(put("在 {server} 上的 {name}", &["name", "server"], &format!("{name}{BETWEEN}{server}")), "在 {0}}} 上的 {server}");
     assert_eq!(put("{0} 條，共 {0}", &["0"], "3"), "3 條，共 3");
+    // 值的結尾是全形括號，後面不再空一格；半形的照舊。/ A value ending in a full-width bracket takes the place of the space after it; an ordinary one doesn't.
+    for (who, want) in [("bob（b@x）", "bob（b@x）可以用 pi"), ("bob (b@x)", "bob (b@x) 可以用 pi")] {
+        assert_eq!(put("{who} 可以用 {0}", &["0", "who"], &format!("pi{BETWEEN}{who}")), want);
+    }
     assert_eq!(put("unknown {x}, lone { and }", &["0"], "3"), "unknown {x}, lone { and }");
 }
 

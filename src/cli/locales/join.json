@@ -51,6 +51,10 @@
     "ja": "「{raw}」はトンネル #{0} の名前で、「{1}」の id でもあります。どちらが削除されるか確実にするため、別の指定方法でトンネルを指定してください。",
     "zh-TW": "「{raw}」是通道 #{0} 的名稱，也是「{1}」的 id：請改用另一種方式指定通道，確定刪除的是哪一條。"
   },
+  "'{raw}' is the name of tunnel #{0} and the id of '{1}': name the tunnel the other way to be sure which one is meant.": {
+    "ja": "「{raw}」はトンネル #{0} の名前で、「{1}」の id でもあります。どちらを指すのかはっきりするように、別の指定方法でトンネルを指定してください。",
+    "zh-TW": "「{raw}」是通道 #{0} 的名稱，也是「{1}」的 id：請改用另一種方式指定通道，才知道你說的是哪一條。"
+  },
   "'{raw}' is the name of tunnel #{0} and the id of '{1}': name the tunnel the other way to be sure which one restarts.": {
     "ja": "「{raw}」はトンネル #{0} の名前で、「{1}」の id でもあります。どちらが再起動されるか確実にするため、別の指定方法でトンネルを指定してください。",
     "zh-TW": "「{raw}」是通道 #{0} 的名稱，也是「{1}」的 id：請改用另一種方式指定通道，確定重啟的是哪一條。"
@@ -603,9 +607,9 @@
     "ja": "このサインインではトンネルの一覧を読めません（tunnels:read がありません）。番号でトンネルを指定してください：telepy rejoin <id> --print（番号はトンネルのページのアドレスにあります）。",
     "zh-TW": "這次登入讀不到你的通道清單（它沒有 tunnels:read），所以請用編號指定通道：telepy rejoin <id> --print（編號在通道頁面的網址裡）。"
   },
-  "This sign-in may not delete tunnels: that needs {DELETE_SCOPE}, which the approval page leaves unticked and warns about.\nSign in again and tick it: telepy login {server} --scope \"{DEFAULT_SCOPE} {DELETE_SCOPE}\"\nOr delete the tunnel in the Telepy web app.": {
-    "ja": "このサインインではトンネルを削除できません。{DELETE_SCOPE} が必要ですが、承認ページでは最初チェックされておらず、警告も出ます。\nサインインし直してチェックを入れてください：telepy login {server} --scope \"{DEFAULT_SCOPE} {DELETE_SCOPE}\"\nまたは Telepy の Web アプリでトンネルを削除してください。",
-    "zh-TW": "這次登入不能刪除通道：那需要 {DELETE_SCOPE}，授權頁預設不勾，還會先警告。\n重新登入並勾選它：telepy login {server} --scope \"{DEFAULT_SCOPE} {DELETE_SCOPE}\"\n或在 Telepy 網頁上刪除這條通道。"
+  "This sign-in may not delete tunnels: that needs {DELETE_SCOPE}, which the approval page leaves unticked and warns about.\nSign in again and tick it: telepy login {server} --scope \"{with_delete}\"\nOr delete the tunnel in the Telepy web app.": {
+    "ja": "このサインインではトンネルを削除できません。{DELETE_SCOPE} が必要ですが、承認ページでは最初チェックされておらず、警告も出ます。\nサインインし直してチェックを入れてください：telepy login {server} --scope \"{with_delete}\"\nまたは Telepy の Web アプリでトンネルを削除してください。",
+    "zh-TW": "這次登入不能刪除通道：那需要 {DELETE_SCOPE}，授權頁預設不勾，還會先警告。\n重新登入並勾選它：telepy login {server} --scope \"{with_delete}\"\n或在 Telepy 網頁上刪除這條通道。"
   },
   "This sign-in may not make join commands: that needs tunnels:join, which the approval page leaves unticked.\nSign in again and tick tunnels:join: telepy login {server}\nOr use an API token with tunnels:join (or tunnels:manage): telepy login {server} --with-token -": {
     "ja": "このサインインでは追加コマンドを作れません。tunnels:join が必要ですが、承認ページでは最初チェックされていません。\nサインインし直して tunnels:join にチェックを入れてください：telepy login {server}\nまたは tunnels:join（または tunnels:manage）付きの API トークンを使ってください：telepy login {server} --with-token -",

@@ -57,8 +57,12 @@ export interface Look extends AlsoReached {
     blocked: boolean;
 }
 
-/** 這兩種拒絕，問完就不是拒絕了：確認是本人、知道之後照群組的會更多。/ Two refusals that asking settles: confirming it is you, and knowing that the group then gives more. */
-const SETTLED_BY_ASKING: unknown[] = ["step_up_required", "back_to_group"];
+/**
+ * 這幾種拒絕，問完就不是拒絕了：確認是本人、知道之後照群組的會更多、重新勾要留下哪些 token（勾著的留不住了：不能當作沒勾，把它收掉）。
+ * Refusals that asking settles: confirming it is you, knowing that the group then gives more, and ticking again which tokens
+ * stay (one that was ticked can't be kept any more: it must not end as if it hadn't been).
+ */
+const SETTLED_BY_ASKING: unknown[] = ["step_up_required", "back_to_group", "cannot_keep"];
 
 const obj = (v: unknown): Raw => (v && typeof v === "object" && !Array.isArray(v) ? (v as Raw) : {});
 const text = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);

@@ -24,7 +24,7 @@
   "examples/render.rs": 3,
   "lang/ask.rs": 3,
   "lang/help.rs": 3,
-  "lang/noun.rs": 2,
+  "lang/noun.rs": 4,
   "lang/wrong_args.rs": 1,
   "lib.rs": 1,
   "managed/header.rs": 3,

@@ -86,6 +86,7 @@ async fn list_json(state: &AppState, user_id: i64, is_superuser: bool) -> ApiRes
     let my_expiries = db::sharing::my_expiries(&state.db, user_id).await?;
     let my_share_groups = db::group_shares::my_groups(&state.db, user_id).await?;
     let requests = db::access_requests::pending_counts(&state.db).await?;
+    let to_groups = db::group_shares::counts(&state.db).await?;
     let labels = db::tunnel_tags::labels_visible_to(&state.db, user_id).await?;
     let listen = state.status.listen_ports();
     let key_alerts = db::host_keys::tunnels_with_rejected(&state.db).await?;
@@ -136,6 +137,8 @@ async fn list_json(state: &AppState, user_id: i64, is_superuser: bool) -> ApiRes
             } else {
                 Value::Null
             });
+            // 同一群人：分享給幾個群組。裡面還沒有人的群組，上面的名單看不到。/ For the same people: how many groups it is shared with. A group nobody is in yet doesn't show in the list above.
+            v.put("shared_group_count", if decides { json!(to_groups.get(&t.id).copied().unwrap_or(0)) } else { Value::Null });
             v.put("labels", json!(labels.get(&t.id).cloned().unwrap_or_default()));
             // 裝置出示了和釘選不同的 host key、正等擁有者確認。/ The device presented a different host key; waiting for review.
             v.put("host_key_changed", json!(key_alerts.contains(&t.id)));

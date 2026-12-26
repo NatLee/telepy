@@ -59,6 +59,8 @@ pub struct SharingWithUser {
     /// 分享對象的帳號還能用嗎（被停用的帳號分享仍在，但登不進來）。/ Whether the sharee's account still works (a disabled
     /// account keeps its shares but cannot sign in).
     pub is_active: bool,
+    /// 誰分享的。/ Who shared it.
+    pub shared_by: Option<String>,
 }
 
 impl SharingWithUser {
@@ -117,8 +119,8 @@ pub async fn get(db: &Db, tunnel_id: i64, user_id: i64) -> sqlx::Result<Option<S
 
 pub async fn for_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<SharingWithUser>> {
     sqlx::query_as(&format!(
-        "SELECT s.id, s.tunnel_id, s.shared_with_id, s.permission_type, s.shared_at, a.username, a.email, s.expires_at, s.base_permission, s.permission_until, s.group_share_id, a.is_active \
-         FROM {S} s JOIN auth_user a ON a.id = s.shared_with_id WHERE s.tunnel_id = ? ORDER BY s.id"
+        "SELECT s.id, s.tunnel_id, s.shared_with_id, s.permission_type, s.shared_at, a.username, a.email, s.expires_at, s.base_permission, s.permission_until, s.group_share_id, a.is_active, b.username AS shared_by \
+         FROM {S} s JOIN auth_user a ON a.id = s.shared_with_id LEFT JOIN auth_user b ON b.id = s.shared_by_id WHERE s.tunnel_id = ? ORDER BY s.id"
     ))
     .bind(tunnel_id)
     .fetch_all(&db.read)

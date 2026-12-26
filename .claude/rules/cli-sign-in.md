@@ -4,12 +4,14 @@ paths:
   - "src/cli/src/creds.rs"
   - "src/cli/src/cmd/login.rs"
   - "src/cli/src/cmd/door.rs"
+  - "src/cli/src/cmd/allowed.rs"
   - "src/cli/tests/sign_in.rs"
+  - "src/cli/tests/share.rs"
 ---
 
 # One sign-in for every telepy on the computer
 
-Covers: The browser sign-in stored on a computer and the telepys running there at the same time: who renews it, what one that has been open for hours goes by, signing in or out meanwhile; a command that offers to sign in before it starts.
+Covers: The browser sign-in stored on a computer and the telepys running there at the same time: who renews it, what one that has been open for hours goes by, signing in or out meanwhile; a command that offers to sign in before it starts, or to sign in again for a permission it lacks.
 
 A part of `cli.md`, which loads with every file of its area and lists the other parts (where the sign-in is stored: **Targets, credentials, the mascot, building** there).
 
@@ -36,5 +38,11 @@ A part of `cli.md`, which loads with every file of its area and lists the other 
   - It asks for the scopes of a `login` without `--scope`; what a command lacks beyond them it asks for as before (`rm`, `proxy`). No `→` line: the command typed is the one that runs.
   - **Not caught:** a sign-in revoked while its access token is still good (signed out of the app on the web, an administrator's revoke, pushed out as the eleventh). That is only known at the first request, and fails as before. Catching it means one more round trip before every command (the access token lives 60 s to a day, a site setting), which would give back what #862 took off `telepy ssh`'s start. A stored API token that expired is the same.
   - Tests: pty `a_command_offers_to_sign_in_before_it_starts` (each question answered with no, every case that must not ask, an Enter typed ahead, no language menu for an expired one); against the real server in `tests/samples.rs` (`signs_in_on_a_terminal`: never signed in → the address → the list; expired → Enter → the list; `--server` → y → `whoami`).
+- **A permission that is missing (`cmd/allowed.rs`: `Needs`, `Held`, `may_ask`, `again`; `telepy rm` and `telepy proxy`).** On a terminal the command gets it on the spot: it says what it needs and which box to tick, signs in again and goes on. The rules:
+  - **What is asked for is what the sign-in holds now and this one** (`Held::with`), never the default list, which would bring back what somebody unticked and lose what they ticked by hand (up to 2.51.0 `telepy proxy` did: a sign-in with `tunnels:delete` came back without it). The `telepy login … --scope "…"` printed where no browser may open names the same.
+  - **Once per command:** approved without the tick, it says which box and ends (exit 4); the browser is not opened a second time.
+  - **No browser where nobody can answer** (`may_ask` = the stored browser sign-in and `door::may_ask`): no terminal, `--json` / `--plain` on the line even on a terminal (up to 2.51.0 `telepy rm --json` opened one there and waited), CI, `sudo`, any token.
+  - **The CLI lists what to choose before the approval** (`to_choose`, `oauth::Ask::before`): the boxes to tick by hand and the tunnels of a limited sign-in. A page that doesn't know which sign-in asks marks nothing as held and starts from "all tunnels", and following it alone would widen a limited sign-in and lose what was ticked. With a code it never knows; in the browser it only knows an earlier sign-in made in the browser, and the CLI can't tell which it will be, so it is said there too, without the box the line before has just named. The names of the boxes are the web's own; a unit test reads `src/frontend/src/locales/*/oauth.ts`.
+  - Tests: `cargo test --test share` (the built telepy in a pty, the real server; `tests/rig/web.rs` approves as the browser would).
 - **Tests:** `cargo test --test sign_in` (a fake Telepy with the real one's rule, several telepys at once), `cargo test --lib creds::` (which place, which of two, the note in the lock file; the keyring is a stand-in, never the one of whoever runs them), e2e `a_telepy_open_all_along_keeps_the_sign_in` (the real server).
 - **Left as it is:** telepys still open under a sign-in that is no longer the stored one share nothing, so the second to renew it ends that old one. A renewal whose answer is lost on the way loses the sign-in, and so does one that can be stored nowhere, once another telepy renews with the used one that still is. The computer's clock set back between two renewals while the keyring is locked makes `latest` pick the used one. After an older telepy has renewed it, or a `telepy login` that went on without its turn, the lock file names one from before; that only matters to a telepy that can't read the stored one.

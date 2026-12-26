@@ -28,6 +28,7 @@ nouns! {
     DEVICE = "device", "devices";
     EXAMPLE = "example", "examples";
     FILE = "file", "files";
+    GROUP = "group", "groups";
     HOST = "host", "hosts";
     HOUR = "hour", "hours";
     ITEM = "item", "items";
@@ -39,12 +40,15 @@ nouns! {
     PERSON = "person", "people";
     PORT = "port", "ports";
     RECORDING = "recording", "recordings";
+    REQUEST = "access request", "access requests";
     SESSION = "session", "sessions";
     SIGN_UP = "sign-up", "sign-ups";
     SNIPPET = "snippet", "snippets";
     THING = "thing", "things";
+    TOKEN = "token", "tokens";
     TUNNEL = "tunnel", "tunnels";
     WAY = "way", "ways";
+    WHO = "person or group", "people and groups";
 }
 
 impl Noun {

@@ -120,8 +120,8 @@ pub struct ShareRequest {
 pub struct PermissionUpdateRequest {
     #[schema(example = "edit")]
     pub permission_type: String,
-    /// 降到 ADMIN 以下時，他建的通道 token 裡要留下的 id（交給留下它的人；留不了自己建的）；其他的撤銷。
-    /// Below ADMIN: ids of the tunnel tokens they made to keep (whoever keeps them takes them over; never your own); the rest are revoked.
+    /// 降到 ADMIN 以下時，跟著失效的通道 token 裡要留下的 id（從此由你負責）；其他的撤銷。留不住的話什麼都不做，回 409 `cannot_keep`。
+    /// Below ADMIN: which of the tunnel tokens that end with it to keep (you answer for them from then on); the rest are revoked. When one can't be kept nothing is done: 409 `cannot_keep`.
     pub keep_machine_tokens: Option<Vec<i64>>,
 }
 
@@ -141,7 +141,8 @@ pub struct ShareEdit {
     pub allowed_target_username_ids: Option<Vec<i64>>,
     /// 到什麼時候（RFC 3339 / `YYYY-MM-DD`）；null = 一直有效。/ When it ends; null = never.
     pub expires_at: Option<String>,
-    /// 降到 ADMIN 以下時，他建的通道 token 裡要留下的 id；其他的撤銷。/ Below ADMIN: ids of the tunnel tokens they made to keep; the rest are revoked.
+    /// 降到 ADMIN 以下時，跟著失效的通道 token 裡要留下的 id；其他的撤銷。留不住的話什麼都不做，回 409 `cannot_keep`。
+    /// Below ADMIN: which of the tunnel tokens that end with it to keep; the rest are revoked. When one can't be kept nothing is done: 409 `cannot_keep`.
     pub keep_machine_tokens: Option<Vec<i64>>,
 }
 
@@ -150,6 +151,10 @@ pub struct ShareEdit {
 pub struct ShareEdited {
     pub message: String,
     pub permission_type: String,
+    /// 暫時提高的時候，之後回到的權限；null = 沒有暫時提高。/ While it is raised for a while, the level it returns to; null = not raised.
+    pub base_permission: Option<String>,
+    /// 提高到什麼時候（UTC）。/ Until when it is raised (UTC).
+    pub permission_until: Option<String>,
     pub allowed_target_usernames: Vec<AllowedUsername>,
     /// 到什麼時候（UTC）；null = 一直有效。/ When it ends (UTC); null = never.
     pub expires_at: Option<String>,
@@ -167,6 +172,8 @@ pub struct Unshared {
     pub still_via_groups: Vec<String>,
     /// 這次撤銷的、他建的通道 token 數。/ Tunnel tokens they made that were revoked by this change.
     pub machine_tokens_revoked: i64,
+    /// 跟著從這台裝置的清單拿掉的、他的金鑰數；再分享一次不會回來。/ How many of their keys went from the device's list with the access; sharing again doesn't bring them back.
+    pub device_keys_removed: i64,
 }
 
 /// 群組給一個人什麼。/ What a group gives someone.
@@ -203,6 +210,10 @@ pub struct AccessChanges {
     /// 這一份的識別碼：真的做的時候放在網址的 `seen`。/ This list's mark: goes into `seen` on the address when doing it.
     #[schema(example = "9f2c41d07ab35e18")]
     pub seen: String,
+    /// 現在每條相關的通道是哪一份狀況（通道編號 → 名單 `shared-users` 的 `state`），只有你管得了的。跟手上名單的一樣，那份名單就還是對的。
+    /// Which state each tunnel in question is in now (tunnel id → the `state` of its list, `shared-users`), only those you manage. The same as on a list you have read: that list still holds.
+    #[schema(example = json!({ "1": "5c2e90ab47d1f36e" }))]
+    pub states: std::collections::HashMap<String, String>,
     pub changes: Vec<AccessChange>,
     /// 跟著失效的通道 token：建立的人管不了那條通道了。/ Tunnel tokens that end with it: whoever made them no longer manages the tunnel.
     pub tokens: Vec<EndingToken>,
@@ -293,7 +304,7 @@ pub struct EndingToken {
     pub name: String,
     pub made_by: String,
     pub tunnel_id: i64,
-    /// 這個請求說要留下它（`keep_machine_tokens`）。/ This request keeps it (`keep_machine_tokens`).
+    /// 這個請求說要留下它（`keep_machine_tokens`），也留得住。/ This request keeps it (`keep_machine_tokens`), and it can be kept.
     pub keep: bool,
 }
 
@@ -314,7 +325,7 @@ pub struct SharedUser {
     pub is_active: bool,
     pub permission_type: String,
     pub shared_at: String,
-    /// 分享到什麼時候（UTC）；null = 一直有效。/ When the share ends (UTC); null = never.
+    /// 到什麼時候就什麼都沒有了（UTC）；null = 一直有效。/ When there is nothing left (UTC); null = never.
     pub expires_at: Option<String>,
     /// 存取申請暫時提升了權限：到什麼時候、之後回到哪個。/ A temporary raise: until when, and the permission after it.
     pub permission_until: Option<String>,
@@ -325,9 +336,14 @@ pub struct SharedUser {
     /// 取消他自己的分享之後，群組會給什麼（只給 owner / ADMIN 看）；null = 就沒有了。
     /// What a group would give once their own share is stopped (owner / ADMIN only); null = nothing.
     pub without_own: Option<NowThrough>,
-    /// 他自己的分享到期的那一刻，群組會給什麼（只給 owner / ADMIN 看）；null = 沒有期限，或那時候就沒有了。
-    /// What a group gives the moment their own share ends (owner / ADMIN only); null = no end, or nothing by then.
+    /// 這一列不再是這樣之後，群組會給什麼（只給 owner / ADMIN 看）；null = 沒有這回事，或那時候就沒有了。自己的分享：到期之後，`from` 是 null
+    /// 就是馬上接著。經由好幾個群組的：其中一個先到期之後，`from` 就是那一刻。
+    /// What a group gives once this row is no longer so (owner / ADMIN only); null = no such moment, or nothing by then. A share of their own:
+    /// after its end, at once when `from` is null. Through several groups: after the first of them to end, and `from` is that moment.
     pub after_end: Option<NowThrough>,
+    /// 誰分享給對方的（只給 owner / ADMIN 看）；null = 經由群組（看那個群組的分享）。
+    /// Who shared it with them (owner / ADMIN only); null = through a group (that group's share says it).
+    pub shared_by: Option<String>,
     /// 他在這條通道建的、還有效的通道 token（只給 owner / ADMIN 看；擁有者自己的不列）。
     /// Live tunnel tokens this person made on the tunnel (owner / ADMIN only; the owner's own aren't listed).
     pub machine_tokens: Vec<SharedUserMachineToken>,
@@ -406,6 +422,11 @@ pub struct GroupChoice {
     /// 成員由身分提供者同步。/ Members kept by an identity provider.
     pub synced: bool,
     pub shared: bool,
+    /// 現在分享給它會不會算數。自己的個人群組要自己是擁有者，或不靠任何個人群組就是 ADMIN，才算；不算的分享是暫停的，裡面的人什麼都拿不到。
+    /// Whether a share with it would count now. One's own personal group needs its maker to own the tunnel, or to be an ADMIN on it without any personal group; a share that doesn't count is paused, and gives its members nothing.
+    pub active: bool,
+    /// 裡面有幾個人在這條通道上有自己的分享：分享給群組不會改到他們。/ How many of its people hold a share of their own on this tunnel: sharing with the group doesn't change theirs.
+    pub direct: i64,
 }
 
 #[derive(ToSchema)]
@@ -417,9 +438,26 @@ pub struct GroupShares {
     pub groups: Vec<GroupChoice>,
 }
 
+/// 不再分享給一個群組之後：還分享給哪些群組，和 [`Unshared`] 一樣的金鑰數。
+/// After a tunnel is no longer shared with a group: the groups it still is shared with, and the number of keys as in [`Unshared`].
+#[derive(ToSchema)]
+pub struct GroupUnshared {
+    pub can_manage: bool,
+    pub shares: Vec<GroupShare>,
+    pub groups: Vec<GroupChoice>,
+    /// 跟著從這台裝置的清單拿掉的、群組裡的人的金鑰數。/ How many keys of the group's people went from the device's list with their access.
+    pub device_keys_removed: i64,
+}
+
 #[derive(ToSchema)]
 pub struct SharedUsers {
+    /// 通道的擁有者。/ The tunnel's owner.
+    pub owner: Option<UserRef>,
     pub users: Vec<SharedUser>,
+    /// 這條通道的分享現在是哪一份狀況（只給 owner / ADMIN 看）：做改動的時候帶著它（`state`），名單不是這樣了就不會做。
+    /// Which state the tunnel's sharing is in (owner / ADMIN only): sent along with a change (`state`), nothing is done once the list is no longer this one.
+    #[schema(example = "5c2e90ab47d1f36e")]
+    pub state: Option<String>,
 }
 
 #[derive(ToSchema)]

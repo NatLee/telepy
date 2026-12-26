@@ -8,7 +8,7 @@
 
 どのコマンドも `--server <url>` と `--token tpt_…`（または `TELEPY_URL` と `TELEPY_TOKEN`）を受け付け、その実行で使うサーバーと認証情報を選べます。色は `--color auto|always|never` で選べます。
 
-ターミナルでは、「どれか」だけが足りないコマンドは失敗せず、一覧を出して選ばせます。`ssh`、`sftp`、`status`、`vpn`、`proxy`、`forward`、`run`、`keys check`、`lan` の各コマンド（`lan add` を除く）のトンネル、`lan check`／`wake`／`os`／`watch`／`show`／`edit`／`rm` のホスト、`forward` の接続先のポート、`run` のスニペット、`sessions end` のセッション、`recordings play` の録画、`browse close`／`text`／`shot` のブラウザー、`admin users approve`／`decline` の登録申請、`config install`／`config remove` のトンネルです。選んだあと、`vpn`、`forward`、`proxy`、`lan scan`、`recordings play` は設定と既定値を見せてから始まります（Enter で開始、← → で変更）。パイプや `--plain`、`--json`、CI では何も聞きません。何も付けない `telepy` も同じようにコマンドを一覧にして選ばせます（Esc でこれまでどおりプレーンテキストの一覧を表示、Ctrl+C はそのまま終了）。`telepy --help` は常にプレーンテキストです。
+ターミナルでは、「どれか」だけが足りないコマンドは失敗せず、一覧を出して選ばせます。`ssh`、`sftp`、`status`、`vpn`、`proxy`、`forward`、`run`、`keys check`、`lan` の各コマンド（`lan add` を除く）のトンネル、`lan check`／`wake`／`os`／`watch`／`show`／`edit`／`rm` のホスト、`forward` の接続先のポート、`run` のスニペット、`sessions end` のセッション、`recordings play` の録画、`browse close`／`text`／`shot` のブラウザー、`admin users approve`／`decline` の登録申請、`config install`／`config remove` のトンネル、`share add`／`edit`／`rm` のトンネルと相手です。選んだあと、`vpn`、`forward`、`proxy`、`lan scan`、`recordings play` は設定と既定値を見せてから始まります（Enter で開始、← → で変更）。パイプや `--plain`、`--json`、CI では何も聞きません。何も付けない `telepy` も同じようにコマンドを一覧にして選ばせます（Esc でこれまでどおりプレーンテキストの一覧を表示、Ctrl+C はそのまま終了）。`telepy --help` は常にプレーンテキストです。
 
 <details>
 <summary>すべてのコマンド、その働きと必要なスコープ</summary>
@@ -69,6 +69,11 @@
 | `telepy rejoin <tunnel> --now` | Telepy がトンネル経由でデバイス上で追加し直しを実行（所有者のみ、Linux、OpenWrt、Windows）。再試行なし | `tunnels:join`、`ssh:exec` |
 | `telepy rejoin <tunnel> --print` | そのトンネルを、そのトンネル自身の鍵でデバイスに設定し直すコマンド（所有者のみ）。`--no-sudo`、`--docker`、`--compose`、`--windows`、`--openwrt` のいずれか、`--wait`、`--json` | `tunnels:join` |
 | `telepy rm <tunnel>` | トンネルを完全に削除します。一緒に消えるものを表示し、トンネル名の入力を求めます。デバイスが接続中ならデバイスも片付け、確認が途中で途切れたときはもう一度たずねます。各ステップは終わるたびに表示されます。Ctrl+C は待つのをやめるだけで、削除は最後まで続きます。`--yes`、`--keep-device`、`--revoke-apps`、`--json` | `tunnels:delete` |
+| `telepy share` | 管理しているトンネルを 1 本 1 行で表示：使える人と、返事を待っているアクセス申請の数。`--json` | `tunnels:read` |
+| `telepy share ls [<tunnel>]` | 同じ一覧、または 1 本だけ：人とグループごとの権限、ログインできるアカウント、期限。`--who <ユーザー>` でその人が使えるトンネル、`--members` でグループのメンバーを表示、`--json`。アカウント、期限、グループには `tunnels:share` も必要です。読み取れなかったものは `?`、`--json` では `null` です（`allowed_target_usernames` が `null` なら `expires_at` も分かりません） | `tunnels:read` |
+| `telepy share add <tunnel> <相手>` | トンネルを人、または `group:<名前>` と書いたグループと共有します。`--permission view\|edit\|admin`（既定は `view`）、`--account <アカウント>`（繰り返し可）または `--no-accounts`、`--for 8h` または `--until <日付\|never>`、`--yes`、`--json`。ターミナルでは、書かなかったものを 1 ページの設定で確認します | `tunnels:read`、`tunnels:share` |
+| `telepy share edit <tunnel> <相手>` | 相手にできることを変えます。オプションは同じで、書かなかったものはそのままです。`--keep-token <名前>` で、止まるはずの相手のトンネルトークンを残します | `tunnels:read`、`tunnels:share` |
+| `telepy share rm <tunnel> <相手>`（または `remove`） | 相手との共有をやめます。一緒に変わるものを先に示します。`--keep-token <名前>`、`--back-to-group`（グループ経由でまだ入れるとき）、`--yes`、`--json` | `tunnels:read`、`tunnels:share` |
 | `telepy doctor` | サーバー、サインイン、スコープ、有効期限、手元の ssh ツール、バージョンを確認。`--json` | — |
 | `telepy language [en\|zh-TW\|ja\|auto]` | telepy が話す言語。省くとメニューから選べます（パイプではいまの言語のコード）。`auto` はこのコンピューターに合わせます。サインイン不要 | — |
 | `telepy update` | telepy を更新。`--check`、`--to <version>` | — |
@@ -91,6 +96,7 @@
 - `vpn` は Ctrl+C で止めると 0、ライブセッションページで誰か（自分を含む）が終了を押したときは **5**、権限の取り消しや機能の無効化で接続が閉じられたときは 4 で終了します。5 はほかの意味では使わないので、VPN を見張っているプログラムは「止めるよう求められた」と「故障」を区別できます。systemd ユニットで `Restart=on-failure` を使うなら `RestartPreventExitStatus=4 5` を足し、シェルのループはこの 2 つで止めてください。止まるのは、終了が確かに自分の接続のものだったときだけです。つまり、自分の接続が切れたのと同じ瞬間に起き、終了されたセッションの長さが自分の接続とちょうど同じ場合です。それ以外はネットワークの切断として、これまでどおりつなぎ直します。
 - `exec`・`run`・`cp` を Ctrl+C で止めると、サーバー側で開いていたものを閉じてから、そのシグナルで終了します（シェルからは 130 に見えます）。もう一度押すと、すぐに終了します。`nohup` で動かしていれば、端末を閉じても最後まで続きます。
 - デバイスやアカウントの一覧（`ssh`・`sftp`・`status`・`vpn`）を Esc か Ctrl+C で取り消すと 130 で終了します。
+- `share add`／`edit`／`rm` は、先に言っておくべきことがあって何もしなかったとき 2 で終了します。スクリプトでは、ほかの人にも影響するなら `--yes`、グループ経由でまだ入れるなら `--back-to-group` が必要です。何が変わるかは標準エラーに出ます。「いいえ」と答えると 1、一覧を Esc で閉じると 130 です。
 - `join --wait` と `join wait` は、Telepy がトンネル経由でログインできたら 0、追加が失敗したか、期限が切れたか、Telepy がそのコマンドをもう知らないときは 1 で終了します。Ctrl+C では 130 で終了し、コマンドはそのまま使えます。`--print` なしの `join`、および `--print` も `--now` もない `rejoin` は 2 で終了します。`rejoin --now` は確認できたら 0、失敗したか、拒否された（オフライン、プラットフォーム、ログインの条件）か、結果が分からないときは 1 で終了します。
 - Telepy からのその他のエラーは 1 で終了し、サーバーのメッセージを表示します。
 

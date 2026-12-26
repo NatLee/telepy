@@ -1,10 +1,13 @@
 //! 先問再做。同一個請求加上 `dry_run=true`，只回「會改到誰、從什麼變成什麼、哪些通道 token 跟著失效、會不會被擋」，什麼都不寫。
-//! 做的時候帶著那份清單的識別碼（`seen`）：清單跟看過的不一樣了就不做，回新的那一份。
+//! 做的時候帶著那份清單的識別碼（`seen`）：清單跟看過的不一樣了就不做，回新的那一份。話裡還用到通道的名單（`shared-users`）的，
+//! 也帶著那份名單的（`state`，見 [`super::marks`]）：會改到的一樣，名單卻不同了，說過的話就不一定還對。
 //! 會順便做別的事的路由（建立帳號、回絕申請…）沒辦法只問，所以問了就說不行，不會當作沒看到而真的做下去。
 //!
 //! Asking first. The same request with `dry_run=true` only answers who it would reach, from what to what, which tunnel
 //! tokens end with it and whether it would be refused; it writes nothing. Doing it with that list's mark (`seen`) goes
 //! ahead only while the list is still the one that was seen; otherwise nothing is done and the new list is the answer.
+//! Whoever also spoke from the tunnel's own list (`shared-users`) sends that one's mark too (`state`, see [`super::marks`]):
+//! it may change the very same people while that list is another one, and then what was said need not hold any more.
 //! A route that does more than change access (making an account, declining a request) can't only be asked, so it says so
 //! rather than overlook the question and go ahead.
 
@@ -20,16 +23,16 @@ use super::actor::Actor;
 use super::apply::Change;
 use super::held::Held;
 use super::lines::Line;
+use super::marks::{marks, short};
 use super::timeline::Timeline;
 use super::world::World;
-use super::Ask;
-use crate::api::machine_tokens;
+use super::{Ask, Verdict};
 use crate::db;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::util::{db_to_iso_utc_z, JsonAt};
 
-/// 每一條會改到存取的路由，網址上都可以加這兩樣。/ What the address of any route that changes access may add.
+/// 每一條會改到存取的路由，網址上都可以加這些。/ What the address of any route that changes access may add.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct Asked {
@@ -41,6 +44,10 @@ pub struct Asked {
     /// The `seen` of the list that was shown: if what this would change is different by now, nothing is done and the answer is 409 `share_changed` with the new list.
     #[serde(default)]
     seen: Option<String>,
+    /// 照哪一份名單（`shared-users`）算出來的：那份名單的 `state`。那條通道的分享現在不是那樣了的話，就算會改到的還是一樣也不會做，回同樣的 409。
+    /// The list (`shared-users`) this was worked out from: its `state`. Once the tunnel's sharing is no longer that, nothing is done and the answer is the same 409, even if this would change the very same people.
+    #[serde(default)]
+    state: Option<String>,
 }
 
 impl Asked {
@@ -56,33 +63,36 @@ impl Asked {
 
     /// 看過清單才來做的，要跟那一份對。/ Doing what a list has shown, to be compared with that list.
     pub(super) fn after_a_look(&self) -> bool {
-        self.seen.is_some()
+        self.seen.is_some() || self.state.is_some()
     }
 
-    /// 這個請求沒有改到誰能用什麼：問的話，清單就是空的。/ The request changes nobody's access: asked, the list is empty.
+    /// 這個請求沒有改到誰能用什麼：問的話，清單就是空的，也沒有哪條通道的狀況可以比。
+    /// The request changes nobody's access: asked, the list is empty, and there is no tunnel whose state could be compared.
     pub fn nothing(&self) -> ApiResult<()> {
         let nobody = Shown::default();
         if self.dry_run {
             return Err(ApiError::told(nobody.told(None)));
         }
-        self.still(&nobody, None)
+        Asked { state: None, ..self.clone() }.still(&nobody, None)
     }
 
     /// 這條路由還會做別的事，沒辦法只問。/ This route does other things as well, so it can't only be asked.
     pub fn not_here(&self) -> ApiResult<()> {
-        if !self.dry_run && self.seen.is_none() {
+        if !self.dry_run && !self.after_a_look() {
             return Ok(());
         }
-        let msg = "This does more than change who may use which tunnel, so it can't only be asked: leave out dry_run and seen.";
+        let msg = "This does more than change who may use which tunnel, so it can't only be asked: leave out dry_run, seen and state.";
         Err(ApiError::new(StatusCode::BAD_REQUEST, json!({ "error": msg, "code": "no_dry_run" })))
     }
 
     /// 還是看過的那一份才能做。/ It may go ahead only while the list is still the one that was seen.
     pub(super) fn still(&self, now: &Shown, refused: Option<&ApiError>) -> ApiResult<()> {
-        match &self.seen {
-            Some(seen) if *seen != now.mark() => Err(now.changed(refused)),
-            _ => Ok(()),
+        let as_seen = self.seen.as_ref().is_none_or(|seen| *seen == now.mark());
+        let as_read = self.state.as_ref().is_none_or(|state| now.states.values().any(|now| now == state));
+        if as_seen && as_read {
+            return Ok(());
         }
+        Err(now.changed(refused))
     }
 }
 
@@ -94,6 +104,8 @@ pub(super) struct Shown {
     tokens: Vec<(Value, bool)>,
     /// 從動手那一刻算起的期限：每問一次都不一樣。/ Ends counted from the moment it is made: another one each time it is asked.
     from_now: Vec<String>,
+    /// 改之前，每條相關的通道是哪一份狀況（只有動手的人管得了的）。/ Which state each tunnel in question is in before the change (only those whoever makes it manages).
+    states: BTreeMap<i64, String>,
 }
 
 /// 這次的改動裡，從動手那一刻算起的期限，寫法跟清單上的一樣。/ The ends of these changes that count from the moment they are made, written as on the list.
@@ -102,19 +114,16 @@ fn from_now(changes: &[Change]) -> Vec<String> {
 }
 
 impl Shown {
-    pub async fn of(state: &AppState, ask: &Ask, before: &World, after: &World, lines: &[Line]) -> ApiResult<Shown> {
+    pub async fn of(state: &AppState, ask: &Ask, (before, after): (&World, &World), Verdict { lines, ending, .. }: &Verdict) -> ApiResult<Shown> {
         let people: Vec<i64> = lines.iter().map(|l| l.person).collect();
         let emails = db::users::emails_for(&state.db, &people).await?;
-        let mut tokens = Vec::new();
-        for l in lines.iter().filter(|l| l.loses_admin()) {
-            let Some(t) = db::tunnels::by_id(&state.db, l.tunnel).await? else { continue };
-            let theirs = ask.changes.iter().any(|c| c.own_share() == Some((l.tunnel, l.person)));
-            for k in machine_tokens::made_by(state, &t, l.person).await? {
-                let token = json!({ "id": k.id, "name": k.name, "made_by": before.name(l.person), "tunnel_id": l.tunnel });
-                tokens.push((token, theirs && ask.keep_tokens.contains(&k.id)));
-            }
-        }
-        Ok(Shown { changes: entries(before, after, lines, &ask.changes, &ask.actor, &emails), tokens, from_now: from_now(&ask.changes) })
+        let theirs = before.tunnels.keys().copied().filter(|t| ask.actor.person.as_ref().is_some_and(|(me, _)| before.manages(*t, *me)));
+        Ok(Shown {
+            changes: entries(before, after, lines, &ask.changes, &ask.actor, &emails),
+            tokens: ending.iter().map(|e| e.told()).collect(),
+            from_now: from_now(&ask.changes),
+            states: marks(state, before, theirs).await?,
+        })
     }
 
     /// 這一份的識別碼。請求自己說的不算在內：要留下哪幾把 token，和核可到什麼時候（從動手那一刻算起，再問一次就不同了）。
@@ -130,7 +139,7 @@ impl Shown {
             }
         }
         let tokens: Vec<&Value> = self.tokens.iter().map(|(token, _)| token).collect();
-        crate::carriers::sha256_hex(json!([changes, tokens]).to_string().as_bytes()).chars().take(16).collect()
+        short(&json!([changes, tokens]))
     }
 
     fn answer(&self, refused: Option<&ApiError>) -> Value {
@@ -140,7 +149,7 @@ impl Shown {
             token
         };
         let tokens: Vec<Value> = self.tokens.iter().map(kept).collect();
-        json!({ "seen": self.mark(), "changes": self.changes, "tokens": tokens, "refused": refused.map(|no| &no.body) })
+        json!({ "seen": self.mark(), "states": self.states, "changes": self.changes, "tokens": tokens, "refused": refused.map(|no| &no.body) })
     }
 
     /// 只是問問的回答；`refused` = 真的做的話會聽到的拒絕。/ The answer to only asking; `refused` = the refusal doing it would hear.
@@ -368,7 +377,7 @@ mod tests {
         // 核可的時間從動手那一刻算起：晚一分鐘做，還是看過的那一份。別的期限變了，就是另一份，不管是請求寫的還是別人的。
         // An approval lasts from the moment it is made: a minute later it is still the list that was seen. Any other end that is
         // different makes another list, whether the request wrote it or it is somebody else's.
-        let mark = |w: &World, change: &Change| Shown { changes: said(w, change), tokens: Vec::new(), from_now: from_now(std::slice::from_ref(change)) }.mark();
+        let mark = |w: &World, change: &Change| Shown { changes: said(w, change), from_now: from_now(std::slice::from_ref(change)), ..Shown::default() }.mark();
         assert_eq!(mark(&w, &approve(EVENING)), mark(&w, &approve("2026-12-24 18:41:00.000000")));
         assert_ne!(mark(&w, &share(Some(NEXT_WEEK))), mark(&w, &share(Some(EVENING))));
         let carol_manages = |until: &str| nas().with_row(CAROL, raised(own(View, &[PI]), Admin, until)).with_night(View, &[PI], &[ERIN]).stored();

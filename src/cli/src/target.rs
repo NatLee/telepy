@@ -66,7 +66,7 @@ pub fn split_lan(raw: &str) -> (String, Option<LanSide>) {
 const LISTED: usize = 8;
 
 /// 跟打的字像的名稱，最像的在前，最多三個。/ The names like what was typed, the closest first, three at most.
-fn alike<'a>(typed: &str, names: &[&'a str]) -> Vec<&'a str> {
+pub(crate) fn alike<'a>(typed: &str, names: &[&'a str]) -> Vec<&'a str> {
     let wanted: Vec<String> = candidates(typed).into_iter().map(|c| c.tunnel.to_lowercase()).filter(|t| !t.is_empty()).collect();
     let score = |name: &str| {
         let name = name.to_lowercase();

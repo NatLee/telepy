@@ -785,7 +785,7 @@ async fn audit_remove(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
         // record nothing could ever remove it.
         let records = db::device_keys::installed_for_tunnel(&state.db, t.id).await?;
         for bare in &plan.remove {
-            if records.iter().any(|r| r.username == acct && &r.key_bare == bare && r.file.as_deref().is_none_or(|f| f == file.path())) {
+            if records.iter().any(|r| r.username == acct && &r.key_bare == bare && r.file.as_deref().is_none_or(|f| file.is_at(f))) {
                 db::device_keys::installed_delete(&state.db, t.id, &acct, bare).await?;
             }
         }
@@ -858,7 +858,7 @@ async fn audit_restore(State(state): State<AppState>, AuthUser(me): AuthUser, Pa
         return Err(coded(StatusCode::CONFLICT, "machine_changed", "These lines were removed on the machine this tunnel led to before its host key changed; nothing was restored."));
     }
     match record.file.as_deref() {
-        Some(from) if from == file.path() => {}
+        Some(from) if file.is_at(from) => {}
         Some(from) => return Err(coded(StatusCode::CONFLICT, "file_moved", format!("These lines were removed from {from}, which this account no longer uses; nothing was restored."))),
         None => return Err(coded(StatusCode::CONFLICT, "file_moved", "This removal does not say which file it came from (it is older than that record), so nothing was restored.")),
     }

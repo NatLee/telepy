@@ -281,9 +281,12 @@ fn asked(question: &str, afresh: bool) -> Option<String> {
         return None;
     }
     let mut line = String::new();
-    // 輸入結束（Ctrl-D）不是「按了 Enter」：當成沒有回答。/ The end of input (Ctrl-D) is not "pressed Enter": no answer.
+    // 輸入結束（Ctrl-D）不是「按了 Enter」：當成沒有回答；接著印的從新的一行開始。/ The end of input (Ctrl-D) is not "pressed Enter": no answer, and what is printed next starts on a line of its own.
     match std::io::stdin().lock().read_line(&mut line) {
-        Ok(0) | Err(_) => None,
+        Ok(0) | Err(_) => {
+            eoutln!();
+            None
+        }
         Ok(_) => Some(line.trim().to_string()),
     }
 }

@@ -150,9 +150,13 @@ fn topic_of(ex: &Example) -> &'static str {
 pub(super) fn tag(need: &str) -> Option<&str> {
     match need {
         "ssh-key" => Some(ts!("SSH key")),
-        "tunnels:manage" | "tunnels:join" | "network:scan" | "browser:use" | "proxy:use" => Some(need),
-        _ => None,
+        scope => (!asked_for(scope) || crate::OPTIONAL_DEFAULT_SCOPES.contains(&scope)).then_some(scope),
     }
+}
+
+/// `telepy login` 不加旗標會去要的。/ What a plain `telepy login` asks for.
+fn asked_for(scope: &str) -> bool {
+    crate::DEFAULT_SCOPE.split(' ').any(|s| s == scope)
 }
 
 /// 標籤各是什麼、怎麼有：整份只在結尾說一次。/ What the tags are and how to get them, said once at the end.
@@ -160,7 +164,8 @@ fn legend(found: &[&Example]) -> Vec<String> {
     let mut needs: Vec<&str> = found.iter().flat_map(|ex| ex.needs).copied().filter(|n| tag(n).is_some()).collect();
     needs.sort_unstable();
     needs.dedup();
-    let (tick, own): (Vec<&str>, Vec<&str>) = needs.into_iter().partition(|n| !matches!(*n, "ssh-key" | "tunnels:manage"));
+    let (own, scopes): (Vec<&str>, Vec<&str>) = needs.into_iter().partition(|n| matches!(*n, "ssh-key" | "tunnels:manage"));
+    let (tick, later): (Vec<&str>, Vec<&str>) = scopes.into_iter().partition(|n| asked_for(n));
     let mut said = Vec::new();
     if own.contains(&"ssh-key") {
         said.push(ts!("SSH key: yours has to be in Telepy (telepy keys add).").to_string());
@@ -171,6 +176,14 @@ fn legend(found: &[&Example]) -> Vec<String> {
     if !tick.is_empty() {
         let scopes = tick.join(", ");
         said.push(if tick.len() == 1 { tr!("{scopes}: tick it when you sign in (telepy login).") } else { tr!("{scopes}: tick them when you sign in (telepy login).") });
+    }
+    if !later.is_empty() {
+        let scopes = later.join(", ");
+        said.push(if later.len() == 1 {
+            tr!("{scopes}: the command signs you in again to ask for it; tick it on the approval page.")
+        } else {
+            tr!("{scopes}: the command signs you in again to ask for them; tick them on the approval page.")
+        });
     }
     said
 }

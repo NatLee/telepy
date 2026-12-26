@@ -108,6 +108,19 @@ impl Row {
         self.raise.as_ref().map_or(self.level, |r| r.level.max(self.level))
     }
 
+    /// 只有一陣子的那些，到 `moment` 為止結束的都拿掉。/ Without what was given for a while and is over by `moment`.
+    fn end_by(&mut self, moment: &str) {
+        self.accounts.retain(|_, until| until.as_deref().is_none_or(|end| end > moment));
+        self.raise = self.raise.take().filter(|r| r.until.as_str() > moment && r.level > self.level);
+    }
+
+    /// 這一列自己走到那一刻的樣子，不管整份的期限和群組。/ What the row by itself comes to by then, whatever its own end and the groups.
+    pub(super) fn alone(&self, moment: &str) -> Row {
+        let mut row = self.clone();
+        row.end_by(moment);
+        row
+    }
+
     pub fn access(&self, tunnel: &Tunnel) -> Access {
         Access::new(self.level_now(), self.accounts.keys().filter_map(|a| tunnel.accounts.get(a)).map(|a| a.name.clone()))
     }
@@ -194,6 +207,17 @@ impl World {
         active
     }
 
+    /// 這個人把自己建的群組分享在這條通道上，會不會算數。放一個還不存在的群組進去問，所以規則只有 `counting` 那一份。
+    /// Whether a share of this tunnel with a group this person made would count. A group that doesn't exist is put in and asked
+    /// about, so `counting` stays the only place with the rule.
+    pub fn own_group_counts(&self, tunnel: i64, maker: i64) -> bool {
+        const NEW: i64 = i64::MIN;
+        let mut with = self.clone();
+        with.groups.insert(NEW, Group { label: String::new(), maker: Some(maker), members: BTreeSet::new() });
+        with.shares.insert(NEW, Share { tunnel, group: NEW, shared_by: maker, level: Permission::View, accounts: BTreeSet::new(), expires_at: None });
+        with.active_shares().contains(&NEW)
+    }
+
     /// 沒有人再改的話，到了 `moment` 會是怎樣。/ How things stand at `moment` if nobody changes anything until then.
     pub fn at(&self, moment: &str) -> World {
         World { now: moment.to_string(), ..self.clone() }.settled()
@@ -255,8 +279,7 @@ impl OnTunnel<'_> {
         // connections and keys that are still allowed stay.
         let mut ended: BTreeMap<i64, Option<i64>> = BTreeMap::new();
         self.rows.retain(|person, row| {
-            row.accounts.retain(|_, until| !over(until));
-            row.raise = row.raise.take().filter(|r| r.until.as_str() > moment && r.level > row.level);
+            row.end_by(moment);
             let stays = row.group_share.is_some() || !over(&row.expires_at);
             if !stays {
                 ended.insert(*person, row.id);

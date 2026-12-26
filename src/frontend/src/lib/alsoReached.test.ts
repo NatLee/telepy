@@ -129,9 +129,10 @@ test("it is worth asking when somebody else, the caller or a tunnel token is hit
         ["the caller", looked([entry(ME, "me", held("admin"), null)]), true],
         ["a tunnel token ends", looked([dave()], { tokens: [token] }), true],
         ["it is asked about anyway", looked([dave()]), true, true],
-        // 這兩種拒絕，問完就不是拒絕了：確認是本人、知道會照群組的。/ These two are no refusals once asked: confirming it is you, knowing that the group's applies.
+        // 這幾種拒絕，問完就不是拒絕了：確認是本人、知道會照群組的、要留下的 token 重新勾過。/ These are no refusals once asked: confirming it is you, knowing that the group's applies, ticking again which tokens stay.
         ["it has to be confirmed first", looked(others, { refused: { code: "step_up_required", error: "…" } }), true],
         ["the group gives more", looked([dave()], { refused: { code: "back_to_group", error: "…" } }), true, true],
+        ["a token to keep can't be kept", looked([dave()], { refused: { code: "cannot_keep", error: "…" }, tokens: [token] }), true],
         ["it would be refused", looked(others, { refused: { code: "leave_gives_more", error: "…" } }), false],
         ["it would be refused, without a code", looked(others, { refused: { error: "…" } }), false],
         ["asked about anyway, but it would be refused", looked([dave()], { refused: { code: "leave_gives_more", error: "…" } }), false, true],

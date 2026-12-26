@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { groupShareSpots, memberParts, parseGroupShares, pickableGroups, sortedChoices } from "./groupShares.ts";
+import { groupShareSpots, memberParts, parseGroupShares, pausedText, pickableGroups, sortedChoices } from "./groupShares.ts";
 
 test("the answer is parsed defensively", () => {
     const l = parseGroupShares({
@@ -18,6 +18,20 @@ test("the answer is parsed defensively", () => {
     assert.deepEqual(memberParts(l.shares[0]), ["direct", "elsewhere"]);
     assert.deepEqual(memberParts({ ...l.shares[0], direct: 0, elsewhere: 0, owner_in: true }), ["owner"]);
     assert.deepEqual(parseGroupShares(null), { can_manage: false, shares: [], groups: [] });
+});
+
+test("why a share with a group is paused, or would be", () => {
+    const l = parseGroupShares({
+        shares: [
+            { id: 1, kind: "org", active: true },
+            { id: 2, kind: "personal", owner: "alice", mine: true, active: false },
+            { id: 3, kind: "personal", owner: "erin", mine: false, active: false },
+        ],
+        // 還沒分享的也看得到；沒有這個欄位的回答（舊的伺服器）當作會算數。/ To be seen before it is shared, too; an answer without the field (an older server) reads as one that counts.
+        groups: [{ id: 4, kind: "personal", active: false }, { id: 5, kind: "org", active: true }, { id: 6, kind: "personal" }],
+    });
+    assert.deepEqual(l.shares.map(pausedText), [null, ["share.group.pausedMine"], ["share.group.paused", { owner: "erin" }]]);
+    assert.deepEqual(l.groups.map(pausedText), [["share.group.pausedMine"], null, null]);
 });
 
 test("the diagram lights up as the share fills", () => {

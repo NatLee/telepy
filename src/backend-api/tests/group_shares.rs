@@ -50,6 +50,13 @@ async fn a_group_share_follows_the_group_and_a_direct_share_wins() {
     let ops = r.json["created_id"].as_i64().unwrap();
 
     let url = format!("/api/reverse/server/{}/group-shares", dev.tunnel_id);
+    // 還沒分享的群組也說有幾個人已經有自己的分享（這裡是 carol）：分享前就看得到誰不會照群組的。
+    // A group that isn't shared yet says as well how many people in it have a share of their own (carol here): seen before
+    // it is shared, who won't go by the group.
+    let r = lab.app.get(&url, Some(&alice.token)).await;
+    let choice = |r: &common::Resp| r.json["groups"].as_array().unwrap().iter().find(|g| g["id"] == ops).cloned().unwrap_or_default();
+    let of_ops = choice(&r);
+    assert_eq!((of_ops["members"].as_i64(), of_ops["direct"].as_i64(), of_ops["shared"].as_bool()), (Some(2), Some(1), Some(false)), "{}", r.text);
     // 只有 owner / ADMIN 能分享；看不到通道的人 403。/ Only owner / ADMIN share; strangers are refused.
     assert_eq!(lab.app.post(&url, Some(&dave.token), json!({"group_id": ops})).await.status, StatusCode::FORBIDDEN);
     assert_eq!(lab.app.get(&url, Some(&dave.token)).await.status, StatusCode::FORBIDDEN);
@@ -57,7 +64,8 @@ async fn a_group_share_follows_the_group_and_a_direct_share_wins() {
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
     let gs = r.json["shares"][0]["id"].as_i64().unwrap();
     assert_eq!((r.json["shares"][0]["through"].as_i64(), r.json["shares"][0]["direct"].as_i64()), (Some(1), Some(1)), "{}", r.text);
-    assert!(r.json["groups"].as_array().unwrap().iter().any(|g| g["id"] == ops && g["shared"] == true), "{}", r.text);
+    let of_ops = choice(&r);
+    assert_eq!((of_ops["direct"].as_i64(), of_ops["shared"].as_bool()), (Some(1), Some(true)), "who holds it through the group isn't counted: {}", r.text);
     assert_eq!(lab.app.post(&url, Some(&alice.token), json!({"group_id": ops})).await.status, StatusCode::BAD_REQUEST, "only once per group");
 
     // bob 經由群組拿到：看得到、ubuntu 登得進、root 不行。/ bob holds it through the group: ubuntu yes, root no.
@@ -482,6 +490,16 @@ async fn personal_groups_share_only_while_their_owner_manages_the_tunnel() {
     // alice 分享給 pals：carol 拿到；dave 不能拿 alice 的群組去分享自己的通道。/ alice shares with pals; carol gets it.
     let r = lab.app.get(&url, Some(&alice.token)).await;
     assert_eq!((r.json["groups"][0]["id"].as_i64(), r.json["groups"][0]["kind"].as_str()), (Some(pals), Some("personal")), "{}", r.text);
+    // 選的時候就看得到，分享給它算不算數。/ To be seen when choosing: whether a share with it would count.
+    let would_count = |who: &'static str, token: &str, group: i64| {
+        let (lab, url, token) = (&lab, &url, token.to_string());
+        async move {
+            let r = lab.app.get(url, Some(&token)).await;
+            let choice = r.json["groups"].as_array().unwrap().iter().find(|g| g["id"] == group).unwrap_or_else(|| panic!("{who}: {}", r.text));
+            choice["active"].as_bool()
+        }
+    };
+    assert_eq!(would_count("the owner's own", &alice.token, pals).await, Some(true));
     let r = lab.app.post(&url, Some(&alice.token), json!({"group_id": pals, "permission_type": "admin", "allowed_target_username_ids": [ubuntu]})).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
     let s = &r.json["shares"][0];
@@ -508,6 +526,7 @@ async fn personal_groups_share_only_while_their_owner_manages_the_tunnel() {
     // 經由別人的個人群組拿到 ADMIN 的 carol：她自己的個人群組分享不算（暫停）。/ ADMIN through a personal group doesn't pass on.
     let r = lab.app.post("/api/user/groups", Some(&carol.token), json!({"name": "carols", "members": [eve.id]})).await;
     let carols = r.json["created_id"].as_i64().unwrap();
+    assert_eq!(would_count("of an ADMIN through a personal group", &carol.token, carols).await, Some(false));
     let r = lab.app.post(&url, Some(&carol.token), json!({"group_id": carols})).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
     let share = r.json["shares"].as_array().unwrap().iter().find(|s| s["group_id"] == carols).unwrap().clone();
@@ -518,6 +537,7 @@ async fn personal_groups_share_only_while_their_owner_manages_the_tunnel() {
     lab.share(&alice, &dev, &bob, "admin", &[ubuntu]).await;
     let r = lab.app.post("/api/user/groups", Some(&bob.token), json!({"name": "bobs", "members": [eve.id]})).await;
     let bobs = r.json["created_id"].as_i64().unwrap();
+    assert_eq!(would_count("of an ADMIN", &bob.token, bobs).await, Some(true));
     let r = lab.app.post(&url, Some(&bob.token), json!({"group_id": bobs})).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
     let it = item(&lab, &eve.token, dev.tunnel_id).await.expect("eve through bobs");
@@ -571,6 +591,8 @@ async fn personal_groups_share_only_while_their_owner_manages_the_tunnel() {
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
     let r = lab.app.post("/api/user/groups", Some(&frank.token), json!({"name": "franks", "members": [gus.id]})).await;
     let franks = r.json["created_id"].as_i64().unwrap();
+    assert_eq!(would_count("of an ADMIN through a group the admins keep", &frank.token, franks).await, Some(true));
+    assert_eq!(would_count("one the admins keep, for an ADMIN through a personal group", &carol.token, leads).await, Some(true));
     assert_eq!(lab.app.post(&url, Some(&frank.token), json!({"group_id": franks})).await.status, StatusCode::CREATED);
     assert!(item(&lab, &gus.token, dev.tunnel_id).await.is_some(), "gus through franks");
     let r = lab.app.post(&format!("/api/access/share-groups/{leads}/preview"), Some(&lab.admin_token), json!({"members": []})).await;
