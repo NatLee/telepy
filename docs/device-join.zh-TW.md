@@ -141,7 +141,7 @@ Telepy 不需要為這個伺服器開任何 port：通道把它的登入從 127.
 | `--client openssh\|builtin\|dbclient` | 由哪個 SSH client 跑通道 |
 | `--service procd\|systemd\|launchd\|loop` | 用什麼方式讓通道持續執行。預設看機器上有什麼 |
 | `--no-service` | 等同 `--service loop` |
-| `--name NAME` | 通道名稱：英文字母、數字、`.`、`_`、`-`。預設用 Telepy 上設定的名稱，沒有就用主機名稱 |
+| `--name NAME` | 通道名稱：英文字母、數字、`.`、`_`、`-`，不能只有數字。預設用 Telepy 上設定的名稱，沒有就用主機名稱 |
 | `--auto` | 預設：先走 SSH 連接埠，被擋時改走網頁連接埠 |
 | `--via-ssh` | 只走 SSH 連接埠 |
 | `--via-web` | 只走網頁連接埠（SSH 包在 WebSocket 裡） |

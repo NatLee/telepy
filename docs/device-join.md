@@ -141,7 +141,7 @@ The script assumes nothing: no bash, no GNU tools, no python, no curl, no full O
 | `--client openssh\|builtin\|dbclient` | Which SSH client runs the tunnel |
 | `--service procd\|systemd\|launchd\|loop` | How the tunnel is kept running. Default: what the machine has |
 | `--no-service` | Same as `--service loop` |
-| `--name NAME` | Tunnel name: letters, digits, `.`, `_` and `-`. Default: the name set in Telepy, else the hostname |
+| `--name NAME` | Tunnel name: letters, digits, `.`, `_` and `-`, not digits alone. Default: the name set in Telepy, else the hostname |
 | `--auto` | The default: the SSH port first, the web port when it is blocked |
 | `--via-ssh` | The SSH port only |
 | `--via-web` | The web port only (SSH inside a WebSocket) |

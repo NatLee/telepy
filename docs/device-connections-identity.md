@@ -32,14 +32,15 @@ Who may connect hasn't changed: the owner, an ADMIN, or a sharee with at least o
 
 ### Tunnel names follow OpenSSH's rules
 
-A tunnel name doubles as a host name in ssh_config, so it follows OpenSSH's rules: letters, digits and `.` `_` `-`, starting with a letter or digit, at most 63 characters, and unique ignoring case. Why everything else is out:
+A tunnel name doubles as a host name in ssh_config, so it follows OpenSSH's rules: letters, digits and `.` `_` `-`, starting with a letter or digit, not digits alone, at most 63 characters, and unique ignoring case. Why everything else is out:
 
 - A space splits one name into two in ssh_config, and OpenSSH 9.6 and later refuse it on the command line.
 - `%` would be expanded like `%h`.
 - `* ? ! ,` are pattern characters, and `#` starts a comment.
 - `@` and `:` are Telepy's own: `<tunnel>@<account>` and `<tunnel>:<path>`.
+- A name of digits alone is an address to ssh (`42` is handed on as `0.0.0.42`) and a tunnel's number to Telepy's commands (`telepy ssh 42`). A tunnel that already had such a name keeps it.
 
-Names from before the rule keep working. The generated config writes them as `HostName localhost` / `Port <number>`, and the web UI suggests a rename to the owner.
+Names from before the rule keep working: the generated config writes them as `HostName localhost` / `Port <number>`. For a name with characters that are out, the web UI also suggests a rename to the owner.
 
 ### Several Telepy servers in one ssh config
 

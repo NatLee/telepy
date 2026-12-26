@@ -141,7 +141,7 @@ Run them now? [Y/n]
 | `--client openssh\|builtin\|dbclient` | どの SSH クライアントでトンネルを張るか |
 | `--service procd\|systemd\|launchd\|loop` | トンネルを動かし続ける方法。既定はマシンにあるもの |
 | `--no-service` | `--service loop` と同じ |
-| `--name NAME` | トンネル名。英字、数字、`.`、`_`、`-` が使える。既定は Telepy で付けた名前、なければホスト名 |
+| `--name NAME` | トンネル名。英字、数字、`.`、`_`、`-` が使える（数字だけは不可）。既定は Telepy で付けた名前、なければホスト名 |
 | `--auto` | 既定：まず SSH ポート、ふさがれていれば Web ポート |
 | `--via-ssh` | SSH ポートのみ |
 | `--via-web` | Web ポートのみ（SSH を WebSocket に載せる） |
