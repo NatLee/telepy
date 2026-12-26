@@ -18,6 +18,8 @@
 #[allow(unused_imports, clippy::all)]
 mod common;
 mod rig;
+#[path = "rig/web.rs"]
+mod web;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -170,6 +172,12 @@ const SAMPLED: &[(&str, u8, &[&str])] = &[
     ("join", 1, &["join"]),
     ("joinCheck", 1, &["joinCheck1", "joinCheck2"]),
     ("rejoin", 1, &["rejoin"]),
+    ("shareAdd", 1, &["shareAdd"]),
+    ("shareFor", 1, &["shareFor"]),
+    ("shareGroup", 1, &["shareGroup"]),
+    ("shareLs", 1, &["shareLs1", "shareLs2"]),
+    ("shareEdit", 1, &["shareEdit"]),
+    ("shareRm", 1, &["shareRm"]),
     ("completions", 1, &["completions"]),
     ("uninstall", 1, &["uninstall"]),
     ("logout", 1, &["logout"]),
@@ -834,6 +842,29 @@ async fn sample_outputs() {
         run(&mut aside, "rejoinCancel", h, &["join", "cancel", &id], &[]).await;
     }
     run(&mut out, "completions", h, &["completions"], &[("SHELL", "/bin/zsh")]).await;
+    {
+        // 分享：另一台電腦，它的登入勾過 tunnels:share。bob 的金鑰先放上 office-pi，取消分享時才有東西要拿掉；ops 是管理員的群組。
+        // Sharing, from another computer whose sign-in has tunnels:share ticked. bob's key goes on office-pi first, so that
+        // taking the share back has something to take off; ops is a group the admins keep.
+        let (bob, carol, dave) = (lab.user("bob").await, lab.user("carol").await, lab.user("dave").await);
+        let r = lab.app.post("/api/access/share-groups", Some(&lab.admin_token), json!({"name": "ops", "members": [carol.id, dave.id]})).await;
+        assert!(r.json["created_id"].is_i64(), "{}", r.text);
+        let r = lab.app.post("/api/auth/tokens", Some(&alice.token), json!({"name": "desk", "scopes": ["tunnels:read", "tunnels:share"], "confirm": ["tunnels:share"], "expires_at": day(30 * 86_400)})).await;
+        assert_eq!(r.status.as_u16(), 201, "{}", r.text);
+        let desk = short_dir();
+        let d = desk.path();
+        run(&mut aside, "loginDesk", d, &["login", &base, "--token", r.json["secret"].as_str().unwrap()], &[]).await;
+        run(&mut out, "shareAdd", d, &["share", "add", "office-pi", "bob", "--account", "pi"], &[]).await;
+        let mine = lab.app.get("/api/reverse/user/keys", Some(&bob.token)).await.json[0]["id"].clone();
+        let r = lab.app.post(&format!("/api/reverse/server/{}/device-keys", d1.tunnel_id), Some(&bob.token), json!({"user_key_ids": [mine]})).await;
+        assert!(r.status.is_success(), "{}", r.text);
+        run(&mut out, "shareEdit", d, &["share", "edit", "office-pi", "bob", "--permission", "edit"], &[]).await;
+        run(&mut out, "shareGroup", d, &["share", "add", "office-pi", "group:ops", "--account", "pi"], &[]).await;
+        run(&mut out, "shareFor", d, &["share", "add", "nas-box", "bob", "--account", "admin", "--for", "8h"], &[]).await;
+        run(&mut out, "shareLs1", d, &["share", "ls"], &[]).await;
+        run(&mut out, "shareLs2", d, &["share", "ls", "office-pi"], &[]).await;
+        run(&mut out, "shareRm", d, &["share", "rm", "office-pi", "bob"], &[]).await;
+    }
     // 兩步驟登入都設好的帳號：驗證器 App 走真的 API（七天前開的），兩把通行金鑰（一把三小時前用過），用掉兩組備用碼。
     // An account with two-step sign-in set up: the authenticator app through the real API (turned on seven days ago),
     // two passkeys (one used three hours ago), two recovery codes spent.
@@ -1263,7 +1294,7 @@ async fn sample_outputs_of_the_rest() {
                 }
             }
         };
-        let (status, text) = approve_in_browser(&lab, web, &url).await;
+        let (status, text) = web::approve(&lab, web, &url, web::Page::default()).await;
         out.insert(format!("z{id}Authorize"), json!({"status": status, "text": text}));
         let mut rest = Vec::new();
         let _ = tokio::time::timeout(Duration::from_secs(20), stdout.read_to_end(&mut rest)).await;
@@ -1451,65 +1482,15 @@ async fn signs_in_on_a_terminal(lab: &Lab, web: &str, home: &Path, args: &[&str]
             t.wait_for(&seen);
             t.press(&keys);
         }
-        let link = |text: &str| text.split_whitespace().find(|w| w.contains("/oauth/authorize?") && w.contains("scope=")).map(str::to_string);
-        t.wait_until("the sign-in URL", |text| link(text).is_some() && text.ends_with('\n'));
-        let url = link(&rig::strip(&t.text())).unwrap();
+        let url = web::link(&t);
         (t, url)
     })
     .await
     .unwrap();
-    let (status, text) = approve_in_browser(lab, web, &url).await;
+    let (status, text) = web::approve(lab, web, &url, web::Page::default()).await;
     assert_eq!(status, 200, "{text}");
     let (code, said) = tokio::task::spawn_blocking(move || t.end()).await.unwrap();
     (code, rig::strip(&said))
-}
-
-/// 代替瀏覽器核可一次登入：照 telepy 印的網址核可，再把瀏覽器會被帶去的 loopback 網址打一次。回核可的狀態碼與回答的開頭。
-/// Approve a sign-in as the browser would: approve what the URL telepy printed asks for, then call the loopback
-/// address the browser would be sent to. Returns the approval's status and the beginning of its answer.
-async fn approve_in_browser(lab: &Lab, web: &str, url: &str) -> (u16, String) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let query = url.split_once('?').unwrap().1;
-    let q: std::collections::HashMap<String, String> = query.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), pct(v))).collect();
-    let r = lab
-        .app
-        .post(
-            "/api/oauth/authorize",
-            Some(web),
-            json!({"response_type": "code", "client_id": q["client_id"], "redirect_uri": q["redirect_uri"], "code_challenge": q["code_challenge"], "code_challenge_method": "S256", "scope": q["scope"], "state": q["state"], "resource": q.get("resource"), "approve": true}),
-        )
-        .await;
-    if let Some(to) = r.json["redirect_to"].as_str() {
-        // `http://127.0.0.1:<port>/callback?code=…&state=…`
-        let rest = to.strip_prefix("http://").unwrap_or(to);
-        let (hostport, path) = rest.split_once('/').unwrap_or((rest, ""));
-        if let Ok(mut s) = tokio::net::TcpStream::connect(hostport).await {
-            let _ = s.write_all(format!("GET /{path} HTTP/1.1\r\nHost: {hostport}\r\nConnection: close\r\n\r\n").as_bytes()).await;
-            let mut page = Vec::new();
-            let _ = tokio::time::timeout(Duration::from_secs(10), s.read_to_end(&mut page)).await;
-        }
-    }
-    (r.status.as_u16(), r.text.chars().take(300).collect())
-}
-
-/// `%XX` 與 `+` 解回來（登入網址的參數）。/ Decode `%XX` and `+` (the sign-in URL's parameters).
-fn pct(v: &str) -> String {
-    let b = v.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        let hex = if b[i] == b'%' && i + 2 < b.len() + 1 { std::str::from_utf8(&b[i + 1..(i + 3).min(b.len())]).ok().filter(|h| h.len() == 2).and_then(|h| u8::from_str_radix(h, 16).ok()) } else { None };
-        match (b[i], hex) {
-            (_, Some(c)) => {
-                out.push(c);
-                i += 2;
-            }
-            (b'+', _) => out.push(b' '),
-            (c, _) => out.push(c),
-        }
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// `telepy update` 對著一個假的發行版伺服器（跟 `tests/update.rs` 同一種做法）：兩個版本（最新的 v2.33.0 與 v2.30.0），

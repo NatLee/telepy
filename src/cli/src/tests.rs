@@ -77,19 +77,24 @@ fn exec_slots_learn_the_cap_from_a_refusal_and_wait_for_a_free_one() {
 
 #[test]
 fn a_device_flag_with_a_token_is_refused_naming_the_token() {
-    let env = |set: &'static [(&'static str, &'static str)]| move |k: &str| set.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string());
-    // (--token 的值, 有 --token-file, 環境變數, 來源) / (--token value, --token-file given, variables, source)
-    type Case = (Option<&'static str>, bool, &'static [(&'static str, &'static str)], Option<&'static str>);
-    let cases: &[Case] = &[
-        (None, false, &[], None),
-        (Some("tpt_a"), false, &[], Some("--token")),
-        (Some("tpt_a"), false, &[("TELEPY_TOKEN", "tpt_a")], Some("TELEPY_TOKEN")),
-        (Some("tpt_b"), false, &[("TELEPY_TOKEN", "tpt_a")], Some("--token")),
-        (None, true, &[], Some("--token-file")),
-        (None, true, &[("TELEPY_TOKEN_FILE", "/t")], Some("TELEPY_TOKEN_FILE")),
+    // (用的 token, 用的 token 檔, 打的那一行, 來源)：沒寫在那一行上的，就是環境變數給的，值一不一樣都不看。
+    // (the token in use, the token file in use, the typed line, the source): what isn't on the line came from the environment, whatever the values are.
+    let cases: &[(Option<&str>, Option<&str>, &str, Option<&str>)] = &[
+        (None, None, "login https://t.example --device", None),
+        (Some("tpt_a"), None, "login https://t.example --token tpt_a", Some("--token")),
+        (Some("tpt_a"), None, "--token=tpt_a login https://t.example", Some("--token")),
+        (Some("tpt_a"), None, "login https://t.example", Some("TELEPY_TOKEN")),
+        (Some("tpt_a"), None, "login https://t.example --token-file /t", Some("TELEPY_TOKEN")),
+        (None, Some("/t"), "login https://t.example --token-file /t", Some("--token-file")),
+        (None, Some("/t"), "login https://t.example", Some("TELEPY_TOKEN_FILE")),
+        // 還沒說是哪一條通道的那一行。/ A line that doesn't say which tunnel yet.
+        (Some("tpt_a"), None, "share rm --token tpt_a", Some("--token")),
+        // 只是長得像的值。/ A value that only looks like one.
+        (None, Some("/t"), "share rm nas carol --keep-token --token-file=/t", Some("TELEPY_TOKEN_FILE")),
     ];
-    for (token, file, vars, want) in cases {
-        assert_eq!(token_source(*token, *file, env(vars)), *want, "{token:?} {file} {vars:?}");
+    for (token, file, line, want) in cases {
+        let line = cli_def::on_the_line(&line.split(' ').map(str::to_string).collect::<Vec<_>>());
+        assert_eq!(token_source(*token, file.map(std::path::Path::new), &line), *want, "{token:?} {file:?} {line:?}");
     }
     assert_eq!(device_flag_refusal(false, true, Some("TELEPY_TOKEN")), None, "no device flag: the token sign-in as before");
     assert_eq!(device_flag_refusal(true, false, None), None, "no token: the flag applies");
