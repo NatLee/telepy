@@ -33,6 +33,7 @@ import type { TerminalFlowContext } from "@/components/tunnels/TerminalFlow";
 import { terminalPhase } from "@/lib/terminalFlow";
 import { lanAuthFromValue, lanAuthParam } from "@/lib/lanAuth";
 import { takeBrowserStart } from "@/lib/browserStartIntent";
+import { opensShellOnArrival } from "@/lib/tunnelUrls";
 import { useSavedLogins } from "@/hooks/useSavedLogins";
 import { StatusCard } from "@/components/ui/StatusCard";
 import "xterm/css/xterm.css";
@@ -77,7 +78,9 @@ function TerminalSession({ serverId }: { serverId: string }) {
     const { accessToken } = useAuth();
 
     const lanTarget = useMemo(() => (lanHostId ? { hostId: lanHostId, username: lanUser, auth: lanAuth, account: lanAccount } : null), [lanHostId, lanUser, lanAuth, lanAccount]);
-    const { refs, state, actions } = useTerminalPage(serverId, accessToken, lanTarget, startAccount);
+    // 來看檔案或瀏覽器的不順便開 shell。/ Arriving for the files or the browser opens no shell on the way.
+    const [opensShell] = useState(() => opensShellOnArrival(searchParams.get("mainView"), !!searchParams.get("toolbox")));
+    const { refs, state, actions } = useTerminalPage(serverId, accessToken, lanTarget, startAccount, opensShell);
     // 存的登入的名稱（info 路徑圖要說「用哪一組」）。/ The saved login's name for the info diagram.
     const savedLogins = useSavedLogins(lanHostId && lanAuth.kind === "credential" ? { tunnelId: Number(serverId), hostId: Number(lanHostId), protocol: "ssh" } : null, lanAuth.kind === "credential");
     const savedLabel = lanAuth.kind === "credential" ? savedLogins.list.find((c) => c.id === lanAuth.id)?.label ?? null : null;
@@ -89,7 +92,7 @@ function TerminalSession({ serverId }: { serverId: string }) {
     const { terminalRef, xtermRef, wsRef } = refs;
     const {
         tabs, activeTabId,
-        connected, connecting, permissionDenied, noUsers,
+        connected, connecting, idle, permissionDenied, noUsers,
         latencyMs,
         showFiles, setShowFiles,
         isBrowserActive, setIsBrowserActive,
@@ -97,7 +100,7 @@ function TerminalSession({ serverId }: { serverId: string }) {
         keyboardMode, setKeyboardMode,
         headerExpanded, setHeaderExpanded,
         mainView, setMainView,
-        syncedPath,
+        synced,
         serviceKeyModalOpen, setServiceKeyModalOpen,
         serviceKeys,
         loadingServiceKeys,
@@ -112,6 +115,7 @@ function TerminalSession({ serverId }: { serverId: string }) {
         reconnecting,
         detachPolicy,
     } = state;
+    const accounts = useMemo(() => [...new Set(availableUsernames.map((u) => u.username))], [availableUsernames]);
     const detachPref = useTerminalDetach();
     // 頁首麵包屑：Telepy › 終端機（點了回選擇器）› <裝置>。/ The breadcrumb: Telepy › Terminal (back to the picker) › <device>.
     usePageCrumb(tunnelName ?? null);
@@ -123,6 +127,7 @@ function TerminalSession({ serverId }: { serverId: string }) {
     const { phase, failure } = terminalPhase(activeTab?.status ?? null, activeTab?.closeCode, !!lanHostId);
     const flowCtx: TerminalFlowContext = {
         phase: !activeTab && (permissionDenied || noUsers) ? "failed" : phase,
+        chosen: true,
         failure,
         deviceName: tunnelName ?? (serverId || "").slice(0, 8),
         account: username ?? "",
@@ -247,12 +252,13 @@ function TerminalSession({ serverId }: { serverId: string }) {
                     setHeaderExpanded={setHeaderExpanded}
                     connecting={connecting}
                     connected={connected}
+                    idle={idle}
                     youToServerMs={latencyMs}
                     serverToDeviceMs={serverToDeviceMs}
                     availableUsernames={availableUsernames}
                     username={username}
                     setUsername={setUsername}
-                    syncedPath={syncedPath ?? null}
+                    syncedPath={synced?.path ?? null}
                     mainView={mainView}
                     setMainView={setMainView}
                     showFiles={showFiles}
@@ -280,6 +286,7 @@ function TerminalSession({ serverId }: { serverId: string }) {
                     setMainView={setMainView}
                     connected={connected}
                     connecting={connecting}
+                    idle={idle}
                     showFiles={showFiles}
                     setShowFiles={setShowFiles}
                     isBrowserActive={isBrowserActive}
@@ -298,8 +305,10 @@ function TerminalSession({ serverId }: { serverId: string }) {
                     onCloseShellTab={closeTab}
                     serverId={serverId}
                     username={username}
+                    accounts={accounts}
+                    onAccount={setUsername}
                     accessToken={accessToken}
-                    syncedPath={syncedPath}
+                    synced={synced}
                     serviceKeyModalOpen={serviceKeyModalOpen}
                     setServiceKeyModalOpen={setServiceKeyModalOpen}
                     loadingServiceKeys={loadingServiceKeys}

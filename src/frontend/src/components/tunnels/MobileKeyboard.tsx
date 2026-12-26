@@ -129,6 +129,7 @@ export function MobileKeyboard({ controller, mode, setMode, isVisible, expanded,
             className={cn("md:hidden fixed left-0 top-0 w-full z-40 transition-transform duration-300 ease-in-out", !isVisible && "pointer-events-none")}
             style={{ top: visibleBottom, transform: isVisible ? "translateY(-100%)" : "translateY(0)" }}
             data-mobile-keyboard
+            inert={!isVisible}
         >
             {/* 這一塊有底色，也是 --kb-offset 量的那一塊：最下面的空白（BUFFER）算在裡面。
                 This box is painted and is what --kb-offset measures: the blank at the bottom (BUFFER) is inside it. */}

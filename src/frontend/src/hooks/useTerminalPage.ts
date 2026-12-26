@@ -124,7 +124,7 @@ export interface TerminalReconnect {
     grace: DetachGrace;
 }
 
-export function useTerminalPage(serverId: string | null, accessToken: string | null, lan: TerminalLanTarget | null = null, startAccount: string | null = null) {
+export function useTerminalPage(serverId: string | null, accessToken: string | null, lan: TerminalLanTarget | null = null, startAccount: string | null = null, opensShell = true) {
     const { t } = useI18n();
     const appearance = useTerminalAppearance(serverId);
     const { resolved, ready: appearanceReady } = appearance;
@@ -159,6 +159,10 @@ export function useTerminalPage(serverId: string | null, accessToken: string | n
     const tabsRef = useRef<ShellTab[]>([]);
     useEffect(() => { tabsRef.current = tabs; }, [tabs]);
     const [activeTabId, setActiveTabId] = useState<number | null>(null);
+    // 有沒有要過 shell：來看檔案 / 瀏覽器的不順便連（lib/tunnelUrls `opensShellOnArrival`），按「啟動終端機」或「+」才連；
+    // 這個分頁之前留著的 shell 也等到那時才接回。/ Whether a shell was asked for: arriving for the files or the browser
+    // connects none until the start button or "+"; shells this browser tab kept wait for that too.
+    const [shellAsked, setShellAsked] = useState(opensShell);
 
     // 「你↔伺服器」RTT（毫秒）：作用中分頁的 ping/pong 量測。/ Active tab's WS RTT.
     const [latencyMs, setLatencyMs] = useState<number | null>(null);
@@ -176,7 +180,9 @@ export function useTerminalPage(serverId: string | null, accessToken: string | n
     const [keyboardMode, setKeyboardModeState] = useState<KeyboardMode>("accessory");
     const [headerExpanded, setHeaderExpanded] = useState(false);
     const [mainView, setMainView] = useState<TerminalMainView>("terminal");
-    const [syncedPath, setSyncedPath] = useState<string | undefined>();
+    /** 作用中的 shell 回報的資料夾，和它是哪個帳號的（頁首選的帳號可能是另一個分頁的）。/ The folder the active shell reported,
+     *  and whose shell it is (the account picked in the header may belong to another tab). */
+    const [synced, setSynced] = useState<{ path: string; account: string } | null>(null);
 
     const [serviceKeyModalOpen, setServiceKeyModalOpen] = useState(false);
     const [serviceKeys, setServiceKeys] = useState<any[]>([]);
@@ -600,7 +606,7 @@ export function useTerminalPage(serverId: string | null, accessToken: string | n
                 const url = new URL(data);
                 if (url.protocol === "file:") {
                     if (activeIdRef.current === s.id) {
-                        setSyncedPath(decodeURIComponent(url.pathname));
+                        setSynced({ path: decodeURIComponent(url.pathname), account: s.username });
                     }
                     return true;
                 }
@@ -651,10 +657,16 @@ export function useTerminalPage(serverId: string | null, accessToken: string | n
     // ────────────────────────────────────────────────────────────────────
 
     const addTab = useCallback(() => {
+        // 第一次要：由下面「第一個分頁」的 effect 開（它會等帳號與外觀，也會接回留著的）。
+        // Asked for the first time: the first-tab effect below opens it (it waits for the account and the look, and resumes kept ones).
+        if (!shellAsked) {
+            setShellAsked(true);
+            return;
+        }
         const u = usernameRef.current;
         if (!u) return;
         void createSession(u);
-    }, [createSession]);
+    }, [createSession, shellAsked]);
 
     const selectTab = useCallback((id: number) => {
         if (id !== activeIdRef.current) activateSession(id);
@@ -797,7 +809,7 @@ export function useTerminalPage(serverId: string | null, accessToken: string | n
     useEffect(() => {
         // 等外觀(這台裝置的覆寫)就緒,第一個 shell 才不會先用預設字型再換一次。
         // Wait for the appearance (device override) so the first shell doesn't open in the default font and switch.
-        if (!serverId || !accessToken || username === null || !appearanceReady) return;
+        if (!serverId || !accessToken || username === null || !appearanceReady || !shellAsked) return;
         usernameRef.current = username;
         if (sessionsRef.current.size === 0) {
             if (pendingCreatesRef.current === 0) {
@@ -814,7 +826,7 @@ export function useTerminalPage(serverId: string | null, accessToken: string | n
         if (active && active.username !== username) {
             respawnSession(active.id, username);
         }
-    }, [serverId, accessToken, username, appearanceReady, createSession, respawnSession, storeKey]);
+    }, [serverId, accessToken, username, appearanceReady, shellAsked, createSession, respawnSession, storeKey]);
 
     // 視窗 / 容器尺寸變化 → refit 作用中分頁。/ Window & container resize → refit the active tab.
     useEffect(() => {
@@ -879,7 +891,7 @@ export function useTerminalPage(serverId: string | null, accessToken: string | n
     const connected = activeTab?.status === "connected";
     const connecting = activeTab
         ? activeTab.status === "connecting"
-        : (!noUsers && !permissionDenied);
+        : shellAsked && !noUsers && !permissionDenied;
 
     useEffect(() => {
         const suppressNative = keyboardMode === "full";
@@ -1014,6 +1026,8 @@ export function useTerminalPage(serverId: string | null, accessToken: string | n
             tabs, activeTabId,
             connected,
             connecting,
+            /** 還沒有人要過 shell：終端機那一面是「啟動終端機」。/ None asked for yet: the terminal shows its start card. */
+            idle: !shellAsked,
             latencyMs,
             permissionDenied, setPermissionDenied,
             noUsers, setNoUsers,
@@ -1023,7 +1037,7 @@ export function useTerminalPage(serverId: string | null, accessToken: string | n
             keyboardMode, setKeyboardMode,
             headerExpanded, setHeaderExpanded,
             mainView, setMainView,
-            syncedPath, setSyncedPath,
+            synced,
             serviceKeyModalOpen, setServiceKeyModalOpen,
             serviceKeys, setServiceKeys,
             loadingServiceKeys, setLoadingServiceKeys,

@@ -80,7 +80,8 @@ let nextJobId = 1;
 /** 有「正在上傳」的未完成上傳時多久再看一次。/ How soon an "uploading now" entry is looked at again. */
 const UNFINISHED_RECHECK = 15_000;
 
-export function useFileOps(serverId: string, username: string, currentPath: string, reload: () => void) {
+/** `live` = 檔案連線沒有被關掉：關掉之後不再自己去問裝置。/ `live` = the person has not closed the file connection: once closed, nothing asks the device by itself. */
+export function useFileOps(serverId: string, username: string, currentPath: string, reload: () => void, live = true) {
     const { t } = useI18n();
     const { showError, showSuccess, showToast } = useToast();
     const [busy, setBusy] = useState<Busy | null>(null);
@@ -90,6 +91,19 @@ export function useFileOps(serverId: string, username: string, currentPath: stri
     const filesRef = useRef(new Map<number, File>());
     /** 傳到一半的可以停。/ Running uploads can be stopped. */
     const abortsRef = useRef(new Map<number, AbortController>());
+    /** 全部取消過幾次：還沒排進佇列的那批看到變了就不排。/ Bumped by "cancel all": a batch not queued yet then never is. */
+    const cancelledAll = useRef(0);
+    /** 還沒排進佇列的有幾批（在讀拖進來的資料夾、在建資料夾）。/ Batches not queued yet: a drop being read, folders being created. */
+    const [preparing, setPreparing] = useState(0);
+    const prepare = useCallback(async (work: (cancelled: () => boolean) => Promise<void>) => {
+        const round = cancelledAll.current;
+        setPreparing((n) => n + 1);
+        try {
+            await work(() => round !== cancelledAll.current);
+        } finally {
+            setPreparing((n) => n - 1);
+        }
+    }, []);
     const reloadRef = useRef(reload);
     useEffect(() => {
         reloadRef.current = reload;
@@ -233,11 +247,14 @@ export function useFileOps(serverId: string, username: string, currentPath: stri
 
     /** 這個資料夾裡沒傳完的上傳（Telepy 記下的暫存檔）。/ Unfinished uploads into this folder (Telepy's own part files). */
     const [unfinished, setUnfinished] = useState<UnfinishedUpload[]>([]);
+    /** 等別的請求回來才看清單的（捨棄之後）要看現在關了沒。/ A look that waited for another request (after a discard) asks whether it is closed by now. */
+    const liveRef = useRef(live);
+    useEffect(() => { liveRef.current = live; }, [live]);
     const loadUnfinished = useCallback(async () => {
-        if (!currentPath) return;
+        if (!currentPath || !live || !liveRef.current) return;
         const r = await request<{ uploads: UnfinishedUpload[] }>("uploads", { method: "GET", query: `?dir=${encodeURIComponent(currentPath)}` });
         setUnfinished(r.ok && Array.isArray(r.data?.uploads) ? r.data.uploads : []);
-    }, [currentPath, request]);
+    }, [currentPath, request, live]);
     useEffect(() => {
         setUnfinished([]);
         void loadUnfinished();
@@ -266,12 +283,14 @@ export function useFileOps(serverId: string, username: string, currentPath: stri
      * Queue files; `rel` may hold folders (created on the way); `emptyDirs` are created first.
      */
     const enqueue = useCallback(
-        async (items: LocalItem[], opts: { overwrite?: boolean; emptyDirs?: string[] } = {}) => {
+        (items: LocalItem[], opts: { overwrite?: boolean; emptyDirs?: string[] } = {}) => prepare(async (cancelled) => {
             const dir = currentPath;
             for (const d of foldersToCreate(opts.emptyDirs ?? [])) {
+                if (cancelled()) return;
                 // 已經有了沒關係。/ "exists" is fine.
                 await request("mkdir", { body: { path: joinPath(dir, d) } });
             }
+            if (cancelled()) return;
             if (!items.length) {
                 if (opts.emptyDirs?.length) reloadRef.current();
                 return;
@@ -294,8 +313,8 @@ export function useFileOps(serverId: string, username: string, currentPath: stri
             });
             filesRef.current = new Map([...filesRef.current, ...jobs.map((j, i) => [j.id, items[i].file] as const)]);
             setUploads((prev) => [...prev.filter(isActiveUpload), ...jobs]);
-        },
-        [currentPath, request],
+        }),
+        [currentPath, request, prepare],
     );
     const patchJob = useCallback((id: number, patch: Partial<UploadJob>) => setUploads((prev) => prev.map((j) => (j.id === id ? { ...j, ...patch } : j))), []);
 
@@ -381,6 +400,7 @@ export function useFileOps(serverId: string, username: string, currentPath: stri
     /** 取消一個（排隊中的直接拿掉；傳到一半的停下來並刪裝置上的暫存檔）。/ Cancel one upload. */
     const cancelUploads = useCallback(
         (ids?: number[]) => {
+            if (!ids) cancelledAll.current += 1;
             const which = (j: UploadJob) => isActiveUpload(j) && (!ids || ids.includes(j.id));
             for (const j of uploads.filter(which)) {
                 const abort = abortsRef.current.get(j.id);
@@ -428,6 +448,8 @@ export function useFileOps(serverId: string, username: string, currentPath: stri
     return {
         busy: effectiveBusy,
         uploads,
+        preparing: preparing > 0,
+        prepare,
         enqueue,
         cancelUploads,
         clearUploads,

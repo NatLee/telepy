@@ -18,6 +18,8 @@ import type { TranslationKey } from "@/locales/en";
 export interface TerminalFlowContext {
     phase: TerminalPhase;
     failure: TerminalFailure | null;
+    /** 裝置已經選好（終端機頁）：還沒開時說的是「啟動」，不是「選一台」。/ The device is chosen (terminal page): idle then says to start it, not to choose one. */
+    chosen?: boolean;
     deviceName: string;
     /** 裝置上的帳號（區網主機時是跳板那一跳）。/ The device account (the jump hop for a LAN host). */
     account: string;
@@ -60,12 +62,12 @@ export function TerminalFlow({ ctx }: { ctx: TerminalFlowContext }) {
         : ctx.phase === "connected" ? "terminal.flow.now.connected"
             : ctx.phase === "ended" ? "terminal.flow.now.ended"
                 : ctx.phase === "failed" ? "terminal.flow.now.failed"
-                    : "terminal.flow.now.idle";
+                    : ctx.chosen ? "terminal.flow.now.notStarted" : "terminal.flow.now.idle";
 
     return (
         <div className="space-y-5">
             <FlowNow failed={ctx.phase === "failed"}>
-                {t(nowKey)}
+                {t(nowKey, { button: t("terminal.start.button") })}
                 {ctx.phase === "failed" && ctx.failure && <span className="mt-0.5 block text-xs text-muted-foreground">{t(ctx.failure.key, ctx.failure.vars)}</span>}
             </FlowNow>
 

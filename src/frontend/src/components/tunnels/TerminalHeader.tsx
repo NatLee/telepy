@@ -22,6 +22,8 @@ interface TerminalHeaderProps {
     setHeaderExpanded: (expanded: boolean) => void;
     connecting: boolean;
     connected: boolean;
+    /** 還沒有 shell、也沒有人要過。/ No shell yet, and none asked for. */
+    idle: boolean;
     youToServerMs: number | null;
     serverToDeviceMs: number | null;
     availableUsernames: TerminalUsername[];
@@ -75,6 +77,7 @@ export function TerminalHeader({
     setHeaderExpanded,
     connecting,
     connected,
+    idle,
     youToServerMs,
     serverToDeviceMs,
     availableUsernames,
@@ -219,11 +222,11 @@ export function TerminalHeader({
                                     type="button"
                                     onClick={() => setMainView("terminal")}
                                     className={`flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md transition-all ${mainView === "terminal" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
-                                    title={connecting ? t("common.connecting") : connected ? t("common.connected") : t("common.disconnected")}
+                                    title={idle ? t("terminal.noShellYet") : connecting ? t("common.connecting") : connected ? t("common.connected") : t("common.disconnected")}
                                 >
                                     <TerminalIcon size={13} /> {t("common.terminal")}
                                     <span className="flex h-2 w-2 ml-0.5">
-                                        <span className={`relative inline-flex rounded-full h-2 w-2 ${connecting ? 'bg-warning animate-pulse' : connected ? 'bg-success' : 'bg-destructive'}`}></span>
+                                        <span className={`relative inline-flex rounded-full h-2 w-2 ${idle ? 'border-2 border-muted-foreground/50' : connecting ? 'bg-warning animate-pulse' : connected ? 'bg-success' : 'bg-destructive'}`}></span>
                                     </span>
                                 </button>
                                 <button

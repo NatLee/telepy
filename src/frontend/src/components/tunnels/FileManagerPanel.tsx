@@ -6,19 +6,24 @@
  * - 從桌面拖檔案進來上傳（同時 2 個、每個有進度）；把列拖到資料夾上就是搬過去（拖到「上一層」按鈕 = 搬到上一層）。
  * - 鍵盤：Enter 開啟、Backspace 上一層、F2 改名、Delete 刪除、Ctrl/⌘+A 全選、↑↓ 移動。
  * - 標題列的 info 按鈕打開即時路徑圖（FileFlowDialog）。
+ * - 終端機頁可以讓它佔滿瀏覽器視窗（`fill`，外框由頁面搬）：這時按鍵不必先點到列表，Esc 收回側邊；「關閉檔案連線」斷開後
+ *   不自己重連。
  * File manager panel (terminal side panel / phone files view): listing over the WebSocket, operations over REST.
  * Click opens; checkboxes / Ctrl-click / Shift-click select and show the bulk bar; drop files to upload, drag rows onto a
- * folder to move; keyboard shortcuts; the info button opens the live path diagram.
+ * folder to move; keyboard shortcuts; the info button opens the live path diagram. The terminal page can let it fill the
+ * browser window (`fill`; the page moves the frame): the keys then work without clicking the list first and Esc goes back
+ * to the side. "Close file connection" disconnects for good, until Reconnect.
  */
-import React, { useCallback, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
     Archive, Copy, CornerLeftUp, Download, Eye, File, FileCode2, FilePlus2, Folder, FolderInput, FolderPlus, FolderUp, Home, Image as ImageIcon, Info, KeyRound,
-    Keyboard, Link2, Loader2, MoreHorizontal, Pencil, RefreshCw, Trash2, TriangleAlert, Upload, WifiOff, X, CheckCircle2, XCircle,
+    Keyboard, Link2, List, Loader2, Maximize2, MoreHorizontal, PanelRight, Pencil, RefreshCw, Trash2, TriangleAlert, Unplug, Upload, WifiOff, X, CheckCircle2, XCircle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { RefreshButton } from "@/components/ui/refresh-button";
 import { Input } from "@/components/ui/input";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { SelectBox } from "@/components/ui/select-box";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useI18n } from "@/lib/i18n";
@@ -29,13 +34,25 @@ import { useFileManager } from "@/hooks/useFileManager";
 import { useFileOps } from "@/hooks/useFileOps";
 import {
     EMPTY_SELECTION, fileKeyAction, formatBytes, imageMime, isSelected, joinPath, KEY_HINTS, languageFor, lostText, modeFromString, moveCursor, parentPath, parseMode,
-    previewKind, pruneSelection, selectAll, selectOnly, selectRange, toggleSelection, uploadListRows, uploadSummary, type Selection,
+    previewKind, pruneSelection, selectAll, selectOnly, selectRange, toggleSelection, uploadListRows, uploadSummary, EXIT_FILL_HINT, type Selection,
 } from "@/lib/fileManager";
 import { ChmodDialog, DeleteDialog, DestinationDialog, DetailsDialog, NameDialog, type NameKind } from "@/components/files/FileDialogs";
 import { FileViewerDialog, type ViewerTarget } from "@/components/files/FileViewerDialog";
 import { FileFlowDialog, type LanFlowContext } from "@/components/files/FileFlowDialog";
 import { readDropped } from "@/lib/droppedFiles";
 import { hideKnownParts, hoursLeft, uploadClashes, type LocalItem, type UnfinishedUpload } from "@/lib/uploadParts";
+
+/** 佔滿瀏覽器視窗（只有終端機頁的側欄給）。/ Filling the browser window (only the terminal page's side panel offers it). */
+export interface FilesFill {
+    on: boolean;
+    set: (on: boolean) => void;
+    /** 可以用的裝置帳號：佔滿時頁首的選單被蓋住，這裡要能換。/ The device accounts: the page header's picker is covered while filling. */
+    accounts: string[];
+    onAccount: (account: string) => void;
+    /** 檔案用的帳號跟頁首的不一樣：沒佔滿時也留著選單，才換得回去。/ The files use another account than the header's: the picker stays at the side too, as the way back. */
+    ownAccount: boolean;
+    onBackToList: () => void;
+}
 
 interface FileManagerPanelProps {
     serverId: string;
@@ -49,10 +66,29 @@ interface FileManagerPanelProps {
      * A LAN host's files (`username` is the `~<id>` session): shows `login@host`, "Open again" once it ended, one more hop.
      */
     lan?: LanFlowContext & { onReopen: () => void };
+    fill?: FilesFill;
 }
 
 /** 列拖曳時帶的資料型別。/ The drag payload type for rows. */
 const DND_TYPE = "application/x-telepy-files";
+
+/** 有開著的對話框或選單。/ A dialog or menu is open. */
+const overlayOpen = () => !!document.querySelector(["dialog", "alertdialog", "menu"].map((r) => `[role="${r}"][data-state="open"]`).join(","));
+
+/**
+ * 佔滿視窗時，這個按鍵是不是給檔案列表的：焦點在頁面本身或這塊面板裡，而且沒有別的東西要用它（輸入框、按鈕上的 Enter、
+ * 開著的對話框或選單、已經處理過的）。
+ * Whether a key pressed while filling the window is meant for the list: the focus is on the page itself or inside the
+ * panel, and nothing else wants the key (a text field, Enter on a button, an open dialog or menu, one already handled).
+ */
+function keyIsForList(e: KeyboardEvent, panel: HTMLElement): boolean {
+    if (e.defaultPrevented || e.isComposing) return false;
+    const target = e.target as HTMLElement;
+    if (target !== document.body && !panel.contains(target)) return false;
+    if (target.closest("input:not([data-row-check]), textarea, select, [contenteditable=true]")) return false;
+    if (e.key === "Enter" && target.closest("button, a, [role=button]")) return false;
+    return !overlayOpen();
+}
 
 function isDir(item: FileItem): boolean {
     return item.type === "directory" || !!item.permissions?.string?.startsWith("d");
@@ -80,14 +116,9 @@ function FileIcon({ item }: { item: FileItem }) {
     return <File className="text-muted-foreground" size={16} />;
 }
 
-export function FileManagerPanel({ serverId, username, accessToken, initialPath, deviceName, lan }: FileManagerPanelProps) {
+export function FileManagerPanel({ serverId, username, accessToken, initialPath, deviceName, lan, fill }: FileManagerPanelProps) {
     const { t, locale } = useI18n();
     const { showError } = useToast();
-    const { state, actions, reconnect } = useFileManager(serverId, username, accessToken, initialPath);
-    const { connected, connecting, link, currentPath, setCurrentPath, listedPath, items, loading, shellType, error, setError } = state;
-    const { refresh, handlePathSubmit, navigateTo, goUp, goHome } = actions;
-    const ops = useFileOps(serverId, username, listedPath, refresh);
-
     // 選取與游標屬於某個目錄：換目錄就清掉，重新列表後拿掉已經不在的（render 時推導，不用 effect）。
     // Selection and cursor belong to one folder: cleared on a folder change, pruned after a relist (derived in render).
     const [selBox, setSelBox] = useState<{ path: string; sel: Selection; cursor: string | null }>({ path: "", sel: EMPTY_SELECTION, cursor: null });
@@ -98,18 +129,41 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
     const [detailsName, setDetailsName] = useState<string | null>(null);
     const [viewer, setViewer] = useState<ViewerTarget | null>(null);
     const [flowOpen, setFlowOpen] = useState(false);
-    const [replace, setReplace] = useState<{ items: LocalItem[]; emptyDirs: string[]; files: string[]; folders: string[] } | null>(null);
+    const [replace, setReplace] = useState<{ files: string[]; folders: string[]; run: () => void } | null>(null);
+    const [closeAsk, setCloseAsk] = useState(false);
     const [dragFiles, setDragFiles] = useState(false);
     const [dropRow, setDropRow] = useState<string | null>(null);
     const [showUploads, setShowUploads] = useState(true);
     const dragged = useRef<string[] | null>(null);
+    const panelRef = useRef<HTMLDivElement>(null);
     const listRef = useRef<HTMLUListElement>(null);
+    const filled = !!fill?.on;
     const fileInputRef = useRef<HTMLInputElement>(null);
     const folderInputRef = useRef<HTMLInputElement>(null);
     /** 「繼續」要選回當初那個檔案。/ "Continue" asks for the same local file again. */
     const continueInputRef = useRef<HTMLInputElement>(null);
     const continuing = useRef<UnfinishedUpload | null>(null);
     const [showUnfinished, setShowUnfinished] = useState(false);
+
+    // 對話框裡只記名字，動手時才接上目前的資料夾：開著的時候不跟著終端機換資料夾；資料夾還是換了（送出去的列表剛回來）就關掉它，
+    // 免得刪到另一個資料夾裡同名的檔案。/ Dialogs hold names and join them to the current folder when confirmed: while one is
+    // open the terminal's folder is not followed, and if the folder changes anyway (a listing already on its way) the dialog
+    // closes, so it never acts on a same-named file in another folder.
+    const asking = !!(nameDlg || deleteNames || dest || chmodNames || detailsName || replace);
+    const { state, actions, disconnect, reconnect } = useFileManager(serverId, username, accessToken, asking ? undefined : initialPath);
+    const { connected, connecting, link, currentPath, setCurrentPath, listedPath, items, loading, shellType, error, setError } = state;
+    const { refresh, handlePathSubmit, navigateTo, goUp, goHome } = actions;
+    const ops = useFileOps(serverId, username, listedPath, refresh, link !== "closed");
+    const [askedIn, setAskedIn] = useState(listedPath);
+    if (askedIn !== listedPath) {
+        setAskedIn(listedPath);
+        setNameDlg(null);
+        setDeleteNames(null);
+        setDest(null);
+        setChmodNames(null);
+        setDetailsName(null);
+        setReplace(null);
+    }
 
     // 資料夾在前，其餘照後端的名稱排序。/ Folders first, then the backend's name order.
     // 帳上有的上傳暫存檔不列成檔案，改顯示在「沒傳完的上傳」。/ Recorded part files show as unfinished uploads instead.
@@ -166,7 +220,9 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
                 shellType === "powershell",
             );
             setShowUploads(true);
-            if (files.length || folders.length) setReplace({ items, emptyDirs, files, folders });
+            // 比對的是這個資料夾，取代也只能在這個資料夾：讀拖進來的檔案時，面板可能已經換到別處。/ Checked against this folder, so
+            // replaced in this folder: the panel may have moved on while the drop was being read.
+            if (files.length || folders.length) setReplace({ files, folders, run: () => void ops.enqueue(items, { overwrite: true, emptyDirs }) });
             else void ops.enqueue(items, { emptyDirs });
         },
         [sorted, ops, shellType],
@@ -174,9 +230,12 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
 
     // 拖進來的可以是資料夾：整個傳上去（裡面的資料夾照建）。/ Dropped folders upload whole.
     const onDropFiles = (e: React.DragEvent) => {
-        void readDropped(e.dataTransfer)
-            .then(({ items, emptyDirs }) => startUpload(items, emptyDirs))
-            .catch((err) => showError(t("files.err.network", { error: err instanceof Error ? err.message : String(err) })));
+        const dropped = readDropped(e.dataTransfer);
+        void ops.prepare(async (cancelled) => {
+            const { items, emptyDirs } = await dropped;
+            // 讀的時候按了取消或關閉就不傳了。/ Cancelled or closed while it was being read: upload nothing.
+            if (!cancelled()) startUpload(items, emptyDirs);
+        }).catch((err) => showError(t("files.err.network", { error: err instanceof Error ? err.message : String(err) })));
     };
 
     const hasFiles = (e: React.DragEvent) => Array.from(e.dataTransfer.types).includes("Files");
@@ -185,11 +244,24 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
     // ------------------------------------------------------------ keyboard
 
     const onKeyDown = (e: React.KeyboardEvent) => {
-        if (!enabled) return;
         const target = e.target as HTMLElement;
+        // 列上的選單畫在別處，但它的按鍵照 React 的樹也會傳到這裡。/ The row's menu is drawn elsewhere, yet its keys bubble here through React's tree.
+        if (e.defaultPrevented || !e.currentTarget.contains(target)) return;
         if (target.closest("input, textarea, [contenteditable=true]") && !target.closest("[data-row-check]")) return;
+        onListKey(e);
+    };
+    /** 一個給列表的按鍵：做那個動作。/ A key meant for the list: do its action. */
+    const onListKey = (e: KeyboardEvent | React.KeyboardEvent) => {
         const action = fileKeyAction(e);
         if (!action) return;
+        // Esc 先取消選取，沒有選取才收回側邊（沒連上也可以）。/ Esc clears the selection first, then leaves the fill (offline too).
+        if (action === "clear") {
+            e.preventDefault();
+            if (selected.length) setSel(EMPTY_SELECTION);
+            else if (filled) fill?.set(false);
+            return;
+        }
+        if (!enabled) return;
         const current = cursor ? byName.get(cursor) : undefined;
         const chosen = selected.length ? [...selected] : cursor ? [cursor] : [];
         e.preventDefault();
@@ -215,16 +287,29 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
             case "prev": {
                 const next = moveCursor(order, cursor, action === "next" ? 1 : -1);
                 setCursor(next);
+                listRef.current?.focus({ preventScroll: true });
                 if (next && e.shiftKey) setSel((s) => selectRange(s.anchor ? s : selectOnly(cursor ?? next), order, next));
                 if (next) document.getElementById(rowId(next))?.scrollIntoView({ block: "nearest" });
                 break;
             }
-            case "clear":
-                setSel(EMPTY_SELECTION);
-                break;
         }
     };
     const rowId = (name: string) => `fm-${serverId}-${encodeURIComponent(name)}`;
+
+    // 佔滿視窗時整頁都是檔案：按鍵不必先點到列表（空資料夾連列表都沒有）。/ Filling the window, the whole page is the files:
+    // the keys work without clicking the list first (an empty folder has no list to click).
+    const onListKeyRef = useRef(onListKey);
+    useEffect(() => { onListKeyRef.current = onListKey; });
+    useEffect(() => {
+        if (!filled) return;
+        // 焦點帶進來，按鍵和 Tab 才從這裡開始；正在對話框裡打字就別搶。/ Bring the focus in, so keys and Tab start here; not from a dialog being typed in.
+        if (!overlayOpen() && !panelRef.current?.contains(document.activeElement)) panelRef.current?.focus({ preventScroll: true });
+        const onKey = (e: KeyboardEvent) => {
+            if (panelRef.current && keyIsForList(e, panelRef.current)) onListKeyRef.current(e);
+        };
+        document.addEventListener("keydown", onKey);
+        return () => document.removeEventListener("keydown", onKey);
+    }, [filled]);
 
     // ------------------------------------------------------------ rendering
 
@@ -239,7 +324,17 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
     const chmodInitial = chmodNames?.length === 1 ? (() => { const i = byName.get(chmodNames[0]); return i ? parseMode(i.mode ?? "") ?? modeFromString(i.perm ?? i.permissions?.string) : null; })() : null;
     const dateFmt = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: "short", timeStyle: "short" }), [locale]);
 
-    const keyHints = KEY_HINTS.map((h) => (
+    /** 有檔案在上傳就先問（上傳不走這條連線，要另外停）。/ Ask first while files upload (uploads don't use this connection). */
+    const uploadsRun = summary.active > 0 || ops.preparing;
+    const askClose = () => (uploadsRun ? setCloseAsk(true) : closeConnection());
+    const closeConnection = () => {
+        ops.cancelUploads();
+        disconnect();
+    };
+
+    // 關掉連線之後列表的鍵都沒作用，只剩 Esc。/ With the connection closed the list's keys do nothing; Esc still does.
+    const hints = [...(link === "closed" ? [] : KEY_HINTS), ...(filled ? [EXIT_FILL_HINT] : [])];
+    const keyHints = hints.map((h) => (
         <span key={h.keys} className="inline-flex items-center gap-1">
             <kbd className="rounded-sm border border-border bg-surface px-1 font-mono text-[0.7rem] text-foreground">{h.keys}</kbd>
             {t(h.label)}
@@ -279,7 +374,9 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
 
     return (
         <div
-            className="@container relative flex h-full flex-col bg-card text-card-foreground border-l border-border/50"
+            ref={panelRef}
+            tabIndex={-1}
+            className={cn("@container relative flex h-full flex-col bg-card text-card-foreground outline-none", !filled && "border-l border-border/50")}
             onDragEnter={(e) => { if (enabled && hasFiles(e)) { e.preventDefault(); setDragFiles(true); } }}
             onDragOver={(e) => { if (enabled && hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; } }}
             onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragFiles(false); }}
@@ -291,21 +388,54 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
             }}
         >
             <div className="p-3 border-b border-border/50 flex flex-col gap-3 shrink-0">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                     <h2 className="min-w-0 text-sm flex flex-wrap items-center gap-x-2 gap-y-0.5">
                         <span className="inline-flex items-center gap-2"><Folder size={16} className="shrink-0 text-primary" />{t("files.title")}</span>
-                        <span className="min-w-0 break-all font-mono text-xs text-muted-foreground" title={t("files.asAccount", { account: shownAccount })}>{shownAccount}</span>
+                        {fill && (fill.on || fill.ownAccount) && fill.accounts.length > 1 ? (
+                            // 換帳號會換掉整塊面板，上傳中的就沒有地方可以看和取消了。/ Another account is another panel: running uploads would lose their list and Cancel.
+                            <span className="inline-flex min-w-0 items-center gap-1 font-mono text-xs text-muted-foreground" title={uploadsRun ? t("files.fill.accountBusy", { account: username }) : undefined}>
+                                <SelectBox value={username} onValueChange={fill.onAccount} disabled={uploadsRun} aria-label={t("files.fill.account")} className="h-7 w-auto max-w-48 font-mono text-xs" menuClassName="font-mono">
+                                    {fill.accounts.map((a) => <option key={a} value={a}>{a}</option>)}
+                                </SelectBox>
+                                {deviceName && <span className="min-w-0 break-all">@{deviceName}</span>}
+                            </span>
+                        ) : (
+                            <span className="min-w-0 break-all font-mono text-xs text-muted-foreground" title={t("files.asAccount", { account: shownAccount })}>
+                                {shownAccount}{filled && deviceName ? `@${deviceName}` : ""}
+                            </span>
+                        )}
                     </h2>
-                    <div className="flex shrink-0 items-center gap-1">
-                        <div className={cn("w-2 h-2 rounded-full mx-1", connecting || link === "connecting" ? "bg-warning animate-pulse" : enabled ? "bg-success" : "bg-destructive")} title={enabled ? t("common.connected") : t("common.disconnected")} />
+                    <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
+                        <div className={cn("w-2 h-2 rounded-full mx-1", connecting || link === "connecting" ? "bg-warning animate-pulse" : enabled ? "bg-success" : link === "closed" ? "bg-muted-foreground/50" : "bg-destructive")} title={enabled ? t("common.connected") : t("common.disconnected")} />
                         <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setFlowOpen(true)} title={t("files.flow.button")} aria-label={t("files.flow.button")}>
                             {ops.busy ? <Loader2 size={14} className="animate-spin" /> : <Info size={14} />}
                         </Button>
                         <RefreshButton variant="ghost" size="icon" className="h-7 w-7" iconSize={14} onRefresh={() => { void ops.loadUnfinished(); return refresh(); }} busy={loading} failed={!!error} disabled={!enabled} title={t("files.refresh")} aria-label={t("files.refresh")} />
+                        {/* 佔滿視窗時這兩顆帶文字：它們是離開這個畫面的路。/ Labelled while filling the window: they are the ways out. */}
+                        {fill && (filled ? (
+                            <Button variant="outline" size="sm" className="h-8 gap-1.5 text-xs" onClick={() => fill.set(false)}>
+                                <PanelRight size={14} /> {t("files.fill.exit")}
+                            </Button>
+                        ) : (
+                            <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => fill.set(true)} title={t("files.fill.enter")} aria-label={t("files.fill.enter")}>
+                                <Maximize2 size={14} />
+                            </Button>
+                        ))}
+                        {!lan && link !== "closed" && (filled ? (
+                            <Button variant="outline" size="sm" className="h-8 gap-1.5 text-xs" onClick={askClose}>
+                                <Unplug size={14} /> {t("files.close.button")}
+                            </Button>
+                        ) : (
+                            <Button variant="ghost" size="icon" className="h-7 w-7" onClick={askClose} title={t("files.close.button")} aria-label={t("files.close.button")}>
+                                <Unplug size={14} />
+                            </Button>
+                        ))}
                     </div>
                 </div>
 
-                <form onSubmit={handlePathSubmit} className="flex gap-2">
+                {/* 夠寬就一列：路徑佔滿，按鈕在右邊。/ One row when wide: the path takes the room, the buttons sit at its right. */}
+                <div className="flex flex-col gap-3 @4xl:flex-row">
+                <form onSubmit={handlePathSubmit} className="flex gap-2 @4xl:min-w-0 @4xl:flex-1">
                     <Button type="button" variant="outline" size="icon" className="h-9 md:h-8 w-9 md:w-8 shrink-0" onClick={goHome} disabled={!enabled} title={t("files.home")}>
                         <Home size={14} />
                     </Button>
@@ -332,6 +462,11 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
                     <Input
                         value={currentPath}
                         onChange={(e) => setCurrentPath(e.target.value)}
+                        onKeyDown={(e) => {
+                            if (e.key !== "Escape" || e.nativeEvent.isComposing) return;
+                            setCurrentPath(listedPath);
+                            e.currentTarget.blur();
+                        }}
                         className="h-9 md:h-8 text-xs font-mono"
                         placeholder={t("files.pathPlaceholder")}
                         disabled={!enabled}
@@ -340,7 +475,7 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
                 </form>
 
                 {selected.length > 0 ? (
-                    <div className="flex items-center gap-1 rounded-md border border-primary/30 bg-primary/5 px-1.5 py-1" role="toolbar" aria-label={t("files.bulk")}>
+                    <div className="flex items-center gap-1 @4xl:h-8 @4xl:min-w-88 @4xl:py-0 rounded-md border border-primary/30 bg-primary/5 px-1.5 py-1" role="toolbar" aria-label={t("files.bulk")}>
                         <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setSel(EMPTY_SELECTION)} title={t("files.clearSelection")}><X size={14} /></Button>
                         <span className="min-w-0 flex-1 truncate text-xs text-foreground">{t("files.selected", { count: selected.length })}</span>
                         <Button variant="ghost" size="icon" className="h-7 w-7" disabled={!enabled} onClick={() => void ops.download(selected.map(pathOf))} title={selected.length > 1 ? t("files.downloadZip") : t("files.download")}><Download size={14} /></Button>
@@ -350,7 +485,7 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
                         <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive hover:text-destructive" disabled={!enabled} onClick={() => askDelete([...selected])} title={t("common.delete")}><Trash2 size={14} /></Button>
                     </div>
                 ) : (
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2 @4xl:flex-nowrap">
                         <input type="file" multiple ref={fileInputRef} onChange={(e) => { startUpload(Array.from(e.target.files ?? []).map((file) => ({ file, rel: file.name }))); e.target.value = ""; }} className="hidden" />
                         <input
                             type="file"
@@ -361,9 +496,9 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
                             className="hidden"
                         />
                         {/* 上傳 + 上傳資料夾接在一起（分割按鈕），不會跟「新資料夾」搞混。/ Upload and upload-a-folder as one split button. */}
-                        <div className="flex min-w-0 flex-1">
-                            <Button size="sm" className="min-w-0 flex-1 rounded-r-none text-xs h-9 md:h-8 gap-2" onClick={() => fileInputRef.current?.click()} disabled={!enabled}>
-                                <Upload size={14} /> {t("files.uploadFile")}
+                        <div className="flex min-w-fit flex-1">
+                            <Button size="sm" className="flex-1 rounded-r-none text-xs h-9 md:h-8 gap-2" onClick={() => fileInputRef.current?.click()} disabled={!enabled}>
+                                <Upload size={14} className="@max-xs:hidden" /> {t("files.uploadFile")}
                             </Button>
                             <Button size="sm" className="h-9 md:h-8 rounded-l-none border-l border-primary-foreground/25 px-2.5" onClick={() => folderInputRef.current?.click()} disabled={!enabled} title={t("files.uploadFolder")} aria-label={t("files.uploadFolder")}>
                                 <FolderUp size={14} />
@@ -377,8 +512,9 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
                         </Button>
                     </div>
                 )}
+                </div>
 
-                {ops.uploads.length > 0 && (
+                {ops.uploads.length > 0 && link !== "closed" && (
                     <div className="rounded-md border border-border bg-surface text-xs">
                         <div className="flex items-center gap-2 px-2 py-1.5">
                             <button type="button" className="min-w-0 flex-1 truncate text-left text-foreground" onClick={() => setShowUploads((v) => !v)} aria-expanded={showUploads}>
@@ -435,7 +571,7 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
                 )}
 
                 {/* 沒傳完的上傳（Telepy 在裝置上記下的暫存檔）。/ Unfinished uploads (Telepy's recorded part files). */}
-                {unfinished.length > 0 && (
+                {unfinished.length > 0 && link !== "closed" && (
                     <div className="rounded-md border border-border bg-surface text-xs">
                         <input
                             type="file"
@@ -503,13 +639,13 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
                         <RefreshCw className="animate-spin text-muted-foreground" size={24} />
                     </div>
                 ) : !enabled && !connecting && link !== "connecting" ? (
-                    <div className="flex flex-col items-center justify-center p-8 gap-3">
-                        <div className="p-3 rounded-full bg-destructive/10">
-                            <WifiOff size={24} className="text-destructive" />
+                    <div className="flex flex-col items-center justify-center px-3 py-8 gap-3">
+                        <div className={cn("p-3 rounded-full", link === "closed" ? "bg-muted" : "bg-destructive/10")}>
+                            {link === "closed" ? <Unplug size={24} className="text-muted-foreground" /> : <WifiOff size={24} className="text-destructive" />}
                         </div>
                         <p className="text-sm text-foreground">{t(lostText(link).title)}</p>
                         <p className="text-xs text-muted-foreground text-center">{t(lostText(link).hint)}</p>
-                        <div className="flex gap-2">
+                        <div className="flex flex-wrap justify-center gap-2">
                             {link === "lanGone" && lan ? (
                                 <Button variant="outline" size="sm" onClick={lan.onReopen} className="gap-1.5 text-xs mt-1">
                                     <RefreshCw size={13} /> {t("files.lanReopen")}
@@ -522,6 +658,11 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
                             <Button variant="ghost" size="sm" onClick={() => setFlowOpen(true)} className="gap-1.5 text-xs mt-1">
                                 <Info size={13} /> {t("files.flow.button")}
                             </Button>
+                            {fill?.on && (
+                                <Button variant="ghost" size="sm" onClick={fill.onBackToList} className="gap-1.5 text-xs mt-1">
+                                    <List size={13} /> {t("terminal.returnToList")}
+                                </Button>
+                            )}
                         </div>
                     </div>
                 ) : (
@@ -543,6 +684,15 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
                                 {enabled && <p className="mt-1 text-xs">{t("files.drop.hint")}</p>}
                             </div>
                         ) : (
+                            <>
+                            {/* 欄名：四欄都看得到的寬度才有。/ Column names, only where all four columns show. */}
+                            <div className="sticky top-0 z-10 hidden items-center gap-2 border-b border-border/50 bg-background px-2 py-1.5 text-xs text-muted-foreground @lg:flex" aria-hidden>
+                                <span className="min-w-0 flex-1 pl-12">{t("files.name")}</span>
+                                <span className="w-24 shrink-0">{t("files.details.permissions")}</span>
+                                <span className="w-40 shrink-0 text-right">{t("files.details.modified")}</span>
+                                <span className="w-16 shrink-0 text-right">{t("files.details.size")}</span>
+                                <span className="w-7 shrink-0" />
+                            </div>
                             <ul
                                 ref={listRef}
                                 className="divide-y divide-border/50 outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
@@ -592,7 +742,7 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
                                                 else if (enabled) open(item);
                                             }}
                                             className={cn(
-                                                "group flex cursor-pointer items-center gap-2 px-2 py-2.5 md:py-1.5 text-sm transition-colors",
+                                                "group flex cursor-pointer scroll-mt-9 items-center gap-2 px-2 py-2.5 md:py-1.5 text-sm transition-colors",
                                                 checked ? "bg-primary/8" : "hover:bg-muted/50",
                                                 cursor === item.name && "ring-1 ring-inset ring-primary/40",
                                                 dropRow === item.name && "bg-primary/15 ring-2 ring-inset ring-primary",
@@ -613,22 +763,24 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
                                                 {item.name}
                                                 {item.link && <Link2 size={11} className="ml-1 inline-block align-[-1px] text-muted-foreground" aria-label={t("files.type.symlink")} />}
                                             </span>
-                                            {item.perm && <span className="hidden @md:block shrink-0 font-mono text-xs text-muted-foreground">{item.perm}</span>}
-                                            {mtime && <span className="hidden @lg:block shrink-0 w-32 text-right text-xs text-muted-foreground tabular-nums">{mtime}</span>}
+                                            {item.perm && <span className="hidden @md:block w-24 shrink-0 font-mono text-xs text-muted-foreground">{item.perm}</span>}
+                                            {mtime && <span className="hidden @lg:block shrink-0 w-40 whitespace-nowrap text-right text-xs text-muted-foreground tabular-nums">{mtime}</span>}
                                             <span className="hidden @xs:block w-16 shrink-0 text-right text-xs text-muted-foreground tabular-nums">{dir ? "" : sizeText(item)}</span>
                                             {rowMenu(item)}
                                         </li>
                                     );
                                 })}
                             </ul>
+                            </>
                         )}
                     </>
                 )}
             </div>
 
-            {/* 鍵盤提示：寬的時候直接列出，窄的時候收在一個按鈕裡（不占列表的高度）。只給有滑鼠的裝置。
-                Keyboard hint: inline when wide, behind one button when narrow (keeps the list tall). Pointer devices only. */}
-            <div className="hidden pointer-fine:flex shrink-0 items-center border-t border-border/50 px-3 py-1.5 text-xs text-muted-foreground">
+            {/* 鍵盤提示：寬的時候直接列出，窄的時候收在一個按鈕裡（不占列表的高度）。在側欄時只給接了滑鼠或觸控板的裝置；佔滿視窗時
+                一律有（只接鍵盤的平板偵測不到）。/ Keyboard hint: inline when wide, behind one button when narrow (keeps the list tall).
+                At the side only with a mouse or trackpad attached; always while filled (a tablet with just a keyboard can't be told). */}
+            <div className={cn("shrink-0", !hints.length ? "hidden" : filled ? "flex" : "hidden any-pointer-fine:flex", "items-center border-t border-border/50 px-3 py-1.5 text-xs text-muted-foreground")}>
                 <div className="hidden @md:flex flex-wrap items-center gap-x-3 gap-y-1" aria-label={t("files.key.title")}>{keyHints}</div>
                 <Popover>
                     <PopoverTrigger asChild>
@@ -652,6 +804,15 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
                 </div>
             )}
 
+            <ConfirmDialog
+                isOpen={closeAsk}
+                onClose={() => setCloseAsk(false)}
+                onConfirm={closeConnection}
+                title={t("files.close.uploadsTitle")}
+                message={summary.active > 0 ? t("files.close.uploadsBody", { count: summary.active }) : t("files.close.preparingBody")}
+                confirmText={t("files.close.uploadsConfirm")}
+                isDestructive
+            />
             <NameDialog
                 kind={nameDlg?.kind ?? null}
                 initial={nameDlg?.initial ?? ""}
@@ -693,7 +854,7 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
             <ConfirmDialog
                 isOpen={!!replace}
                 onClose={() => setReplace(null)}
-                onConfirm={() => { if (replace) void ops.enqueue(replace.items, { overwrite: true, emptyDirs: replace.emptyDirs }); }}
+                onConfirm={() => replace?.run()}
                 title={replace?.folders.length ? t("files.replace.titleFolders") : t("files.replace.title", { count: replace?.files.length ?? 0 })}
                 message={
                     <span className="flex flex-col gap-1.5">

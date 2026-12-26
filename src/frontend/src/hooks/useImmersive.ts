@@ -16,6 +16,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { useScrollLock } from "@/hooks/useScrollLock";
 import { escGoes, viewOf, type EscGoes, type FullKind, type ViewMode } from "@/lib/immersive";
 
 interface KeyboardLock {
@@ -93,17 +94,7 @@ export function useImmersive(active: boolean): Immersive {
     const view = useMemo(() => viewOf({ fill: active && fill, wantFull: active && wantFull, nativeFull: active && nativeFull, browserFull }), [active, fill, wantFull, nativeFull, browserFull]);
     const covering = view.mode !== "page";
 
-    // 蓋住整頁時頁面本身不捲動：傳統捲軸會佔掉右邊十幾個像素，畫面框就不是整個螢幕寬了。
-    // While covering, the page itself does not scroll: a classic scrollbar would take pixels off the frame's width.
-    useEffect(() => {
-        if (!covering) return;
-        const root = document.documentElement;
-        const before = root.style.overflow;
-        root.style.overflow = "hidden";
-        return () => {
-            root.style.overflow = before;
-        };
-    }, [covering]);
+    useScrollLock(covering);
 
     const enterFull = useCallback(() => {
         const root = document.documentElement;
