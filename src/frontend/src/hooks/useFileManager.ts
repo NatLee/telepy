@@ -4,7 +4,8 @@
  * downloads go through REST (see useFileOps).
  * - 連線生命週期（認證、退避重連、心跳）由共用的 ReconnectingSocket 處理；關閉碼變成 `link`（離線 / 要 step-up…），
  *   info 視覺說明用它標出卡在哪一段。
- *   The shared ReconnectingSocket handles the lifecycle; close codes become `link` (offline / step-up …) for the diagram.
+ *   使用者也可以自己關掉（`disconnect` → `link: "closed"`），直到他按重新連線。
+ *   The shared ReconnectingSocket handles the lifecycle; the person can close it too (`disconnect` → `closed`); close codes become `link` (offline / step-up …) for the diagram.
  */
 import { useState, useEffect, useRef, useCallback } from "react";
 import { ReconnectingSocket } from "@/lib/reconnectingSocket";
@@ -44,6 +45,9 @@ export function useFileManager(serverId: string, username: string, accessToken: 
         setLoading(true);
         s.send(JSON.stringify({ action: "list_files", payload: { path: path || currentPath } }));
     }, [currentPath]);
+
+    /** 上一次跟著終端機去的目錄（同一個目錄只跟一次，重新連線才會回到你自己的位置）。/ The synced path followed last. */
+    const followed = useRef<string | undefined>(undefined);
 
     const loadDirectoryRef = useRef(loadDirectory);
     useEffect(() => { loadDirectoryRef.current = loadDirectory; }, [loadDirectory]);
@@ -131,13 +135,19 @@ export function useFileManager(serverId: string, username: string, accessToken: 
     }, [serverId, username, accessToken]);
 
     useEffect(() => {
-        if (connected && initialPath && initialPath !== currentPath) {
+        // 自己關掉的期間終端機去了哪裡不算：重新連線要回到關掉時的資料夾。
+        // Where the terminal went while the person had the connection closed does not count: reconnecting returns to their folder.
+        if (link === "closed") followed.current = initialPath;
+        if (!connected || !initialPath || initialPath === followed.current) return;
+        followed.current = initialPath;
+        if (initialPath !== currentPath) {
             setCurrentPath(initialPath);
             loadDirectory(initialPath);
         }
-        // 只在終端機那邊同步了新路徑時跳過去。/ Only follow a newly synced path from the terminal.
+        // 只在終端機那邊同步了新路徑時跳過去；斷線重連不算（會把你從正在看的資料夾拉走）。
+        // Only follow a newly synced path from the terminal; a reconnect is not one (it would pull you out of your folder).
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [initialPath, connected]);
+    }, [initialPath, connected, link]);
 
     const handlePathSubmit = (e: React.FormEvent) => {
         e.preventDefault();
@@ -181,6 +191,15 @@ export function useFileManager(serverId: string, username: string, accessToken: 
             navigateTo,
             goUp,
             goHome,
+        },
+        /** 使用者關掉連線：不再重連，直到按「重新連線」。/ The person closes the connection: nothing reconnects until they ask. */
+        disconnect: () => {
+            socketRef.current?.close();
+            setConnected(false);
+            setConnecting(false);
+            setLoading(false);
+            setError(null);
+            setLink("closed");
         },
         reconnect: () => {
             setError(null);

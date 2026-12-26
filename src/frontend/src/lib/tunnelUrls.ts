@@ -7,6 +7,16 @@
 export type TerminalMainView = "terminal" | "browser" | "files";
 
 /**
+ * 這個網址一進終端機頁就要開 shell 嗎：來看檔案或瀏覽器的不開（終端機那邊有「啟動終端機」），其他都開；工具箱要把指令
+ * 送進 shell，所以也開。
+ * Whether arriving at the terminal page with this address opens a shell: not when it asks for the files or the
+ * browser (the terminal view then has its own start button), otherwise yes; the toolbox sends into a shell, so it does.
+ */
+export function opensShellOnArrival(mainView: string | null, toolbox: boolean): boolean {
+    return toolbox || (mainView !== "files" && mainView !== "browser");
+}
+
+/**
  * Build the URL for the terminal page.
  * @param tunnel - Object with tunnel id and reverse_port.
  * @param options - Optional mainView to open a specific tab; `lanHost` (+ `lanUser`, `lanAuth` = how that hop
