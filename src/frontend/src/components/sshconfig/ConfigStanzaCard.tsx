@@ -10,46 +10,20 @@ import React, { useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
-import type { TranslationKey } from "@/locales/en";
 import { stanzaText, type ConfigStanza } from "@/lib/sshConfig";
-import type { ConfigPart } from "./ConfigRouteMap";
-
-const NOTES: Record<ConfigPart, Record<string, TranslationKey>> = {
-    server: {
-        host: "config.line.serverHost",
-        hostname: "config.line.serverHostName",
-        port: "config.line.serverPort",
-        user: "config.line.serverUser",
-        compression: "config.line.compression",
-        stricthostkeychecking: "config.line.strictHostKeyChecking",
-        userknownhostsfile: "config.line.userKnownHostsFile",
-        hostkeyalias: "config.line.hostKeyAlias",
-        proxycommand: "config.line.serverProxyCommand",
-    },
-    device: {
-        host: "config.line.deviceHost",
-        hostname: "config.line.deviceHostName",
-        port: "config.line.devicePort",
-        user: "config.line.deviceUser",
-        compression: "config.line.compression",
-        stricthostkeychecking: "config.line.strictHostKeyChecking",
-        userknownhostsfile: "config.line.deviceKnownHostsFile",
-        hostkeyalias: "config.line.deviceHostKeyAlias",
-        proxycommand: "config.line.deviceProxyCommand",
-    },
-};
-
-/** StrictHostKeyChecking 的值換說法：伺服器 / 裝置各一句。/ What a StrictHostKeyChecking value means, per block. */
-const STRICT: Record<ConfigPart, Partial<Record<string, TranslationKey>>> = {
-    server: { yes: "config.line.strictHostKeyCheckingYes" },
-    device: { yes: "config.line.deviceStrictYes", "accept-new": "config.line.deviceStrictAcceptNew" },
-};
+import { lineNote, type ConfigPart } from "@/lib/configNotes";
 
 interface Props {
     n: number;
     part: ConfigPart;
     /** 簡化版裡幾台裝置共用的區塊。/ A block several devices share in the compact form. */
     shared?: boolean;
+    /**
+     * 每一台裝置的區塊，後端寫的樣子（簡化版會搬行，說明要問原本的區塊）；必填，少了它共用區塊的 Port 會說錯。
+     * Every device's block as the backend wrote it (the compact layout moves lines; the notes ask the originals). Required: without it a shared
+     * block's Port gets the wrong note.
+     */
+    written: readonly ConfigStanza[];
     title: React.ReactNode;
     hint?: React.ReactNode;
     stanza: ConfigStanza;
@@ -57,7 +31,7 @@ interface Props {
     onActive: (part: ConfigPart | null) => void;
 }
 
-export function ConfigStanzaCard({ n, part, shared = false, title, hint, stanza, active, onActive }: Props) {
+export function ConfigStanzaCard({ n, part, shared = false, written, title, hint, stanza, active, onActive }: Props) {
     const { t } = useI18n();
     const [copied, setCopied] = useState(false);
     const copy = () =>
@@ -74,11 +48,7 @@ export function ConfigStanzaCard({ n, part, shared = false, title, hint, stanza,
         ...stanza.options.map((o) => ({ ...o, indent: true })),
     ];
     const note = (key: string, value: string) => {
-        // 釘住主機金鑰時（伺服器或裝置），StrictHostKeyChecking 的意思不一樣。/ With pinning, the line means something else.
-        const strict = key.toLowerCase() === "stricthostkeychecking" ? STRICT[part][value.toLowerCase()] : undefined;
-        // 共用區塊：Host 行是一串名字，HostName %h = 打進去的名字。/ Shared block: a list of names; %h = the typed name.
-        const sharedKey: TranslationKey | undefined = !shared ? undefined : key.toLowerCase() === "host" ? "tidy.line.sharedHost" : key.toLowerCase() === "hostname" && value.includes("%h") ? "tidy.line.hostnameH" : undefined;
-        const k = sharedKey ?? strict ?? NOTES[part][key.toLowerCase()];
+        const k = lineNote(part, key, value, { shared, block: stanza, written });
         return k ? t(k, { alias: stanza.alias }) : null;
     };
 
