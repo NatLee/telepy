@@ -15,19 +15,20 @@ use std::sync::OnceLock;
 
 /// `$OWNER` 不見之後，`$LIST` 每一行是一個資料夾（只認絕對路徑：空行會配到所有程式）：指令列或環境變數（`HOME`…）提到它的
 /// 程式，連同它們開的一起收（替身 `ssh` 裡的 `sleep` 看不出是誰的）。收到再也找不到為止：迴圈可能剛好又開了一個。
-/// macOS 不給看系統程式的環境變數，它們得靠指令列，或開它們的那個程式。
+/// `PWD` 不算：有人剛好進到資料夾裡看，他的 shell 不是測試開的。macOS 不給看系統程式的環境變數，它們得靠指令列，或開它們的
+/// 那個程式。
 /// Once `$OWNER` is gone, each line of `$LIST` is a directory (absolute paths only: an empty line would match every
 /// program): the programs that name it on their command line or in their environment (`HOME`…) are ended together with
 /// what they started (the `sleep` in a stand-in `ssh` does not say whose it is). Until none is found: a loop may just have
-/// started another. macOS does not show the environment of its own programs: those are known by their command line, or by
-/// what started them.
+/// started another. `PWD` does not count: the shell of somebody who went in to have a look is not the test's. macOS does not
+/// show the environment of its own programs: those are known by their command line, or by what started them.
 const KEEPER: &str = r#"
 while kill -0 "$OWNER" 2> /dev/null; do sleep 1; done
 for again in 1 2 3 4 5; do
   pids=$(ps axewwo pid=,ppid=,command= | awk -v self=$$ '
     NR == FNR { if ($0 ~ /^\/./) dirs[$0 "/"]; next }
     $1 !~ /^[0-9]+$/ || $1 == 1 || $1 == self { next }
-    { parent[$1] = $2; for (d in dirs) if (index($0, d)) { ours[$1]; break } }
+    { parent[$1] = $2; gsub(/ (OLD)?PWD=[^ ]*/, ""); for (d in dirs) if (index($0, d)) { ours[$1]; break } }
     END {
       do { more = 0; for (p in parent) if (!(p in ours) && parent[p] in ours) { ours[p]; more = 1 } } while (more)
       for (p in ours) print p
