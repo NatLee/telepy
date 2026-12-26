@@ -63,7 +63,8 @@ pub fn options(kind: Kind, wants: Wants) -> Vec<String> {
         out.push(format!("--out-format={MARK}%n%L"));
     }
     if !wants.names && !wants.own_format {
-        // 名稱原樣給我們，不寫成 `\#346`；印出來的由我們洗。/ Names come to us as they are, not as `\#346`; what we print of them is cleaned.
+        // 名稱原樣給我們，不寫成 `\#346`。這個選項管的是 rsync 說的每一句，不只檔名那幾行：所以印出去的全部都過 [`tame`]。
+        // Names come to us as they are, not as `\#346`. The option holds for everything rsync says, not only for the lines of names: so all that is printed goes through [`tame`].
         out.push("-8".into());
     }
     out
@@ -126,6 +127,52 @@ fn chatter(line: &str) -> bool {
         || (line.starts_with("sent ") && line.contains(" bytes  received "))
 }
 
+/// 講到傳檔了：數字之外，檔名與清單的那幾句。登入之後才有；`-vv` 的 rsync 在連線之前就說的（`opening connection using: …`）不是。
+/// It speaks of the copy: besides the numbers, a name and the words about the list. Those come only once signed in; what an rsync with `-vv` says before it has a connection (`opening connection using: …`) is not among them.
+fn of_the_copy(line: &str) -> bool {
+    line.starts_with(MARK) || (!line.trim().is_empty() && chatter(line))
+}
+
+/// 給終端機的。rsync 與它的 ssh 說的話裡有別人取的檔名，而終端機會照著控制字元做事（`clean.rs`）：那些字元與不成字的位元組，寫成 rsync 自己
+/// 改寫時的樣子（`\#033`），看得出是哪個檔案，終端機也不會照做。量過的：GNU rsync 本來就這樣寫 C0 控制字元，但 DEL、C1（`\u{9b}` = CSI）與
+/// 雙向文字的控制碼照轉；openrsync 的檔名行有改寫，「skipping non-regular file」與錯誤行連 ESC 都照轉；我們加的 `-8` 又把它本來會改寫的
+/// 高位元位元組放出來。換行、tab 與行尾的 `\r\n`（ssh 的話都這樣結尾）留著。
+///
+/// For the terminal. What rsync and its ssh say has file names in it that somebody else chose, and a terminal acts on control
+/// characters (`clean.rs`): those, and bytes that are no text, are written the way rsync itself rewrites such bytes (`\#033`),
+/// so the file can still be told and the terminal does nothing. Measured: GNU rsync writes C0 controls that way already, but
+/// passes DEL, C1 (`\u{9b}` = CSI) and the bidirectional controls; openrsync rewrites its lines of names, while "skipping
+/// non-regular file" and its errors pass even ESC; and the `-8` we add lets out the high bytes it would have rewritten. A
+/// newline, a tab and the `\r\n` a line of ssh ends with stay.
+pub fn tame(said: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(said.len());
+    let rewritten = |out: &mut Vec<u8>, bytes: &[u8]| bytes.iter().for_each(|byte| out.extend_from_slice(format!("\\#{byte:03o}").as_bytes()));
+    for chunk in said.utf8_chunks() {
+        let mut chars = chunk.valid().chars().peekable();
+        while let Some(c) = chars.next() {
+            let (mut buf, ends_line) = ([0u8; 4], c == '\r' && chars.peek() == Some(&'\n'));
+            let bytes = c.encode_utf8(&mut buf).as_bytes();
+            if clean::dangerous(c) && !ends_line {
+                rewritten(&mut out, bytes);
+            } else {
+                out.extend_from_slice(bytes);
+            }
+        }
+        rewritten(&mut out, chunk.invalid());
+    }
+    out
+}
+
+/// stderr 上的幾整行，給終端機的。傳檔開始之後的空行不印：GNU rsync 要抱怨時先換一行，為的是結束它那一行數字，而那一行是我們要它寫的，
+/// 也沒有印出來。那之前的照印（登入時 ssh 的橫幅裡可以有空行）。
+/// Whole lines from stderr, for the terminal. Once the copy is under way an empty line is left out: before GNU rsync
+/// complains it ends its line of numbers with a line break, and that line is there only because we asked for it, and was
+/// never printed. Before that they stay (a banner ssh shows while signing in may have empty lines).
+pub fn complaints(lines: &[u8], copying: bool) -> Vec<u8> {
+    let kept: Vec<u8> = lines.split_inclusive(|byte| *byte == b'\n').filter(|line| !(copying && matches!(*line, b"\n" | b"\r\n"))).flatten().copied().collect();
+    tame(&kept)
+}
+
 /// 傳到哪裡了。/ How far it is.
 #[derive(Debug)]
 pub struct Far {
@@ -134,6 +181,8 @@ pub struct Far {
     only: Option<String>,
     /// 還沒收完的那一行。/ The line that is not complete yet.
     partial: Vec<u8>,
+    /// 第一次講到傳檔（[`of_the_copy`]、數字）：從這裡起才畫，那之前它的 ssh 可能還在終端機上問密碼。
+    /// When it first spoke of the copy ([`of_the_copy`], numbers): drawing begins here, for until then its ssh may still be asking for a password on the terminal.
     begun: Option<Instant>,
     /// 最後一次有動靜。/ When something last moved.
     fresh: Option<Instant>,
@@ -169,7 +218,6 @@ impl Far {
 
     /// 收進 rsync 說的，回該印的。/ Takes in what rsync says; returns what to print.
     pub fn heard(&mut self, bytes: &[u8], at: Instant) -> Vec<u8> {
-        self.begun.get_or_insert(at);
         let mut print = Vec::new();
         for &byte in bytes {
             if !matches!(byte, b'\n' | b'\r') {
@@ -202,12 +250,15 @@ impl Far {
         if let Some(n) = numbers(&text) {
             return self.count(n, at);
         }
+        if of_the_copy(&text) {
+            self.begun.get_or_insert(at);
+        }
         // 用 `\r` 結束的只有數字與「幾個檔案」的計數；檔名裡的 `\r` rsync 會改寫。/ Only numbers and counts of files end in `\r`; one in a file name rsync writes differently.
         if !whole {
             return;
         }
         let mut say = |line: &[u8]| {
-            print.extend_from_slice(line);
+            print.extend_from_slice(&tame(line));
             print.push(b'\n');
         };
         if let Some(name) = text.strip_prefix(MARK) {
@@ -245,6 +296,7 @@ impl Far {
     }
 
     fn count(&mut self, n: Numbers, at: Instant) {
+        self.begun.get_or_insert(at);
         let before = (self.bytes, self.checked, self.copied);
         self.bytes = if self.kind == Kind::New { n.bytes } else { self.before.saturating_add(n.bytes) };
         self.percent = n.percent;
@@ -319,7 +371,12 @@ impl Far {
         (self.bytes < total).then(|| rate.map(|r| ui::time_left(total.saturating_sub(self.bytes) as f64, r)))?
     }
 
-    /// 從第一次說話到 `at`。/ From the first thing it said until `at`.
+    /// 講到傳檔了沒。/ Whether it has spoken of the copy.
+    pub fn copying(&self) -> bool {
+        self.begun.is_some()
+    }
+
+    /// 從第一次講到傳檔到 `at`。/ From when it first spoke of the copy until `at`.
     pub fn since(&self, at: Instant) -> Option<Duration> {
         self.begun.map(|begun| at.saturating_duration_since(begun))
     }
@@ -439,6 +496,71 @@ mod tests {
         // 最後沒有換行的那一段。/ The last piece without a line end.
         let mut far = Far::new(Kind::New, PLAIN, None);
         assert_eq!((far.heard(b"oh no", Instant::now()), far.over(Instant::now())), (Vec::new(), b"oh no\n".to_vec()));
+    }
+
+    /// 終端機會照著做的字元都改寫成 rsync 的寫法，其他的一個位元組都不動；印出去的每一種行都過這一關。
+    /// What a terminal would act upon is rewritten the way rsync does it, and not a byte of anything else; every kind of line that is printed goes through it.
+    #[test]
+    fn what_is_printed_cannot_drive_a_terminal() {
+        for (said, want) in [
+            ("skipping non-regular file \"a b\"\n".as_bytes(), "skipping non-regular file \"a b\"\n".as_bytes()),
+            ("中文 🍊 café\ttab\n".as_bytes(), "中文 🍊 café\ttab\n".as_bytes()),
+            (b"x\x1b[2J\x07\x08y", b"x\\#033[2J\\#007\\#010y"),
+            // GNU rsync 照轉的：DEL、C1、雙向文字的控制碼。/ What GNU rsync passes: DEL, C1, the bidirectional controls.
+            ("d\u{7f} c\u{9b}31m r\u{202e}l".as_bytes(), b"d\\#177 c\\#302\\#23331m r\\#342\\#200\\#256l"),
+            // 不成字的位元組（`-8` 放出來的）。/ Bytes that are no text (let out by `-8`).
+            (b"in\xe6\x9bvalid \xff", b"in\\#346\\#233valid \\#377"),
+            // ssh 的行尾留著；行裡面的 `\r` 會蓋掉前面的字。/ The way ssh ends a line stays; a `\r` inside one would write over what came before.
+            (b"Permission denied.\r\nover\rwritten\r\n\r", b"Permission denied.\r\nover\\#015written\r\n\\#015"),
+            // rsync 已經改寫過的不再動。/ What rsync rewrote already is left alone.
+            (b"a\\#033b", b"a\\#033b"),
+            (b"", b""),
+        ] {
+            assert_eq!(String::from_utf8_lossy(&tame(said)), String::from_utf8_lossy(want), "{:?}", String::from_utf8_lossy(said));
+        }
+        for (said, copying, want) in [
+            // 登入時的空行留著；傳檔開始之後的是 rsync 在結束它那一行數字。/ An empty line while signing in stays; one after the copy began is rsync ending its line of numbers.
+            (&b"a banner\n\nends\r\n\r\n"[..], false, &b"a banner\n\nends\r\n\r\n"[..]),
+            (b"\nrsync: failed to open \"a\x1b\"\n\r\nrsync: and \"b\"\n", true, b"rsync: failed to open \"a\\#033\"\nrsync: and \"b\"\n"),
+            (b"\n", true, b""),
+        ] {
+            assert_eq!(String::from_utf8_lossy(&complaints(said, copying)), String::from_utf8_lossy(want), "{copying}");
+        }
+        for (wants, said, want) in [
+            (PLAIN, "skipping non-regular file \"p\u{1b}[2J\"\ntelepy>n\u{7f}\n", "skipping non-regular file \"p\\#033[2J\"\n"),
+            (VERBOSE, "telepy>n\u{7f}\n", "n\\#177\n"),
+            (OWN, "<f+++++++++ n\u{9b}\n", "<f+++++++++ n\\#302\\#233\n"),
+            (STATS, "\nNumber of files: 3\nodd\u{8}\n", "\nNumber of files: 3\nodd\\#010\n"),
+        ] {
+            let (mut far, at) = (Far::new(Kind::New, wants, None), Instant::now());
+            assert_eq!(String::from_utf8(far.heard(said.as_bytes(), at)).unwrap(), want, "{wants:?}");
+            assert_eq!(far.second().1, if said.contains(MARK) { "n" } else { "" }, "the name in the picture is cleaned as ever");
+        }
+    }
+
+    /// `-vv` 的 rsync 連線之前就說話了（量過：每一種都說這一行），那時它的 ssh 可能還在問密碼：講到傳檔才算開始。
+    /// An rsync with `-vv` speaks before it has a connection (measured: each kind says this line), while its ssh may still be asking for a password: it begins once it speaks of the copy.
+    #[test]
+    fn it_begins_when_rsync_speaks_of_the_copy() {
+        let at = Instant::now();
+        for (kind, said, begun) in [
+            (Kind::New, "opening connection using: ssh -l pi box rsync --server -vvlogDtpre.iLsfxCIvu . x  (9 args)\n", false),
+            (Kind::Old, "opening connection using ssh box rsync --server -vvlogDtpr . x \n", false),
+            (Kind::Open, "opening connection using: ssh box rsync --server -g -l -o -p -D -r -t -v -v --dirs . x\n", false),
+            (Kind::New, "\n", false),
+            (Kind::New, "sending incremental file list\n", true),
+            (Kind::New, "receiving incremental file list\n", true),
+            (Kind::Old, "building file list ... \n", true),
+            (Kind::Old, " 0 files...\r", true),
+            (Kind::Open, "telepy>a\n", true),
+            (Kind::Open, "              1 100%   00:00:00 (xfer#1, to-check=1/5)\n", true),
+            // 還沒收完的那一行數字。/ A line of numbers that is not complete yet.
+            (Kind::New, "\r         32,768   0%    0.00kB/s    0:00:00  ", true),
+        ] {
+            let mut far = Far::new(kind, VERBOSE, None);
+            far.heard(said.as_bytes(), at);
+            assert_eq!(far.since(at).is_some(), begun, "{kind:?} {said:?}");
+        }
     }
 
     /// 一步一步餵進去，看那時說的百分比。/ Fed step by step, with the percent shown at each.

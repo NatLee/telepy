@@ -1350,7 +1350,7 @@ async fn this_machines_ssh_server_is_asked_in_one_place() {
         // (RFC 4253 allows it): what nc read is no banner, and the client reads past it.
         ("a line before the banner", Some(&["Welcome", "Welcome"]), &["debug1: kex_exchange_identification: banner line 0: Welcome\ndebug1: Remote protocol version 2.0, remote software version OpenSSH_9.6"], "banner=[SSH-2.0-OpenSSH_9.6] refused=0 nolisten=0 kind=openssh waited=0", 1),
     ];
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = common::leftovers::tempdir();
     let no_nc = path_without(tmp.path(), &["nc", "netcat"]);
     for (i, (what, nc, ssh, found, ssh_runs)) in cases.into_iter().enumerate() {
         for sh in ["/bin/sh", "/bin/dash", "/bin/bash"].into_iter().filter(|sh| Path::new(sh).exists()) {
@@ -1409,7 +1409,7 @@ async fn an_older_install_goes_only_when_it_dials_this_server() {
         ("this server, nothing pinned", "-p 2222 -R 0:localhost:22 telepy@tp.example", "telepy-tp.example-2222", "", true),
         ("nothing that says where", "-V", "x", "ssh-ed25519 AAAAother", false),
     ];
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = common::leftovers::tempdir();
     let dir = tmp.path();
     for (i, (what, args, alias, pinned, goes)) in cases.into_iter().enumerate() {
         for kind in ["loop", "systemd-user"] {
@@ -1489,7 +1489,7 @@ async fn what_carried_the_tunnel_before_goes_only_once_the_new_service_is_in_pla
     let shells: Vec<&str> = ["/bin/sh", "/bin/dash", "/bin/bash"].into_iter().filter(|s| Path::new(s).exists()).collect();
     let one = |sh: &str, before: &str, service: &str| {
         let what = format!("{sh}, {before}, a new {service}");
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = common::leftovers::tempdir();
         let home = tmp.path().canonicalize().unwrap();
         let ssh = home.join(".ssh");
         let units = home.join(".config/systemd/user");
@@ -1696,7 +1696,7 @@ async fn what_carried_the_tunnel_before_goes_only_once_the_new_service_is_in_pla
     // interrupting, and what ran before is retired all the same; else the old one would be gone and the new one taken
     // away too, or one left that the next run could not tell apart.
     let interrupted = |sh: &str, at: &str, in_place: bool| {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = common::leftovers::tempdir();
         let home = tmp.path().canonicalize().unwrap();
         let (ssh, units) = (home.join(".ssh"), home.join(".config/systemd/user"));
         std::fs::create_dir_all(&units).unwrap();
@@ -1914,7 +1914,7 @@ async fn two_joins_at_once_do_not_share_a_key() {
 async fn a_firmware_upgrade_is_told_which_files_to_keep() {
     let app = common::spawn().await;
     let text = app.get("/api/join/install.sh", None).await.text;
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = common::leftovers::tempdir();
     let dir = tmp.path().canonicalize().unwrap();
     let (ssh, keep, init) = (dir.join("ssh"), dir.join("keep.d"), dir.join("init.d"));
     for d in [&ssh, &init, &dir.join("with space")] {

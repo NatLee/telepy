@@ -18,6 +18,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
+/// 測試程式不管怎麼結束，替身都跟著結束（跟後端的 lab 同一份）。/ However the test program ends, the stand-ins end with it (the same file as the backend's lab).
+#[path = "../../../backend-api/tests/common/leftovers.rs"]
+pub mod leftovers;
 mod pty;
 pub mod signals;
 
@@ -85,7 +88,8 @@ stall)
     while (1) {
       if ($n <= 0 && !$gone_on) {
         open F, ">$at/reached";
-        until (-e "$at/go") { kill(9, getppid), exit if -e "$at/gone"; select undef, undef, undef, 0.02 }
+        # 資料夾不見 = 測試結束了，沒有人會再放行。/ Without the folder the test is over, and nobody lets go any more.
+        until (-e "$at/go") { kill(9, getppid), exit if -e "$at/gone"; exit unless -d $at; select undef, undef, undef, 0.02 }
         $gone_on = 1;
       }
       $r = sysread STDIN, $b, ($gone_on || $n > 65536 ? 65536 : $n);
@@ -211,7 +215,7 @@ pub struct Rig {
 
 impl Rig {
     pub fn of(tool: &'static str) -> Rig {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = leftovers::tempdir();
         for d in ["here", "dev", "bin", "home"] {
             std::fs::create_dir(dir.path().join(d)).unwrap();
         }
@@ -428,6 +432,19 @@ impl Terminal {
             assert!(Instant::now() < end, "never saw {what:?} in {:?}", self.text());
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// 等到印過 `what`（`true`），或者它還沒印就結束了（`false`）。/ Until `what` was printed (`true`), or it ended before that (`false`).
+    pub fn sees(&mut self, what: &str) -> bool {
+        let end = Instant::now() + Duration::from_secs(20);
+        while self.child.try_wait().unwrap().is_none() {
+            if strip(&self.text()).contains(what) {
+                return true;
+            }
+            assert!(Instant::now() < end, "never saw {what:?} in {:?}", self.text());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
     }
 
     pub fn press(&mut self, keys: &str) {

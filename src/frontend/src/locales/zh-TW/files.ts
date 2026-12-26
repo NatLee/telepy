@@ -198,7 +198,7 @@ export const files: Record<keyof typeof source, string> = {
     "files.flow.accountSub": "檔案所屬的裝置帳號",
     "files.flow.device": "裝置",
     "files.flow.linkWeb": "加密的網頁請求",
-    "files.flow.linkChannel": "通道裡一條共用的 SFTP channel",
+    "files.flow.linkChannel": "共用的 SFTP channel",
     "files.flow.here": "目前看的是",
     "files.flow.now.connecting": "正在連到裝置…",
     "files.flow.now.idle": "已連線，目前沒有在做任何操作。",

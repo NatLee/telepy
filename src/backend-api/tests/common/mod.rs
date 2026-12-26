@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub mod lab;
+pub mod leftovers;
 pub mod wait;
 
 use axum::body::Body;
@@ -64,7 +65,7 @@ pub async fn spawn() -> TestApp {
 pub async fn spawn_with(customize: impl FnOnce(&mut Config)) -> TestApp {
     // 不用環境變數（測試並行時會互相覆蓋），直接改 Config 欄位。
     // Avoid env vars (parallel tests race on them); set the Config fields directly.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = leftovers::tempdir();
     let mut config = Config::from_env();
     // 測試不碰網路：載體只從暫存目錄來，release 頁指到沒人聽的位址（測試要的話自己改）。
     // No network: carriers from the temp dir only, the release page unreachable (a test may point it elsewhere).
