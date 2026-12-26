@@ -58,6 +58,7 @@ import { webhooks } from "./ja/webhooks.ts";
 import { settings } from "./ja/settings.ts";
 import { siteSettings } from "./ja/siteSettings.ts";
 import { regDomains } from "./ja/regDomains.ts";
+import { refusedNames } from "./ja/refusedNames.ts";
 import { ui } from "./ja/ui.ts";
 import { network } from "./ja/network.ts";
 import { lanAuth } from "./ja/lanAuth.ts";
@@ -167,6 +168,7 @@ export const ja: Record<TranslationKey, string> = {
     ...settings,
     ...siteSettings,
     ...regDomains,
+    ...refusedNames,
     ...ui,
     ...network,
     ...lanAuth,

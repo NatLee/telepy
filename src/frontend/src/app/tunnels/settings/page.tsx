@@ -34,6 +34,7 @@ import type { TranslationKey } from "@/locales/en";
 import { SIGNIN_LOOK_KEYS, SignInLookPanel } from "@/components/auth/SignInLookSettings";
 import { OidcProvidersPanel } from "@/components/settings/OidcProviders";
 import { REGISTER_DOMAIN_KEYS, RegisterDomainsPanel } from "@/components/settings/RegisterDomains";
+import { REFUSED_NAME_KEYS, RefusedNamesPanel } from "@/components/settings/RefusedNames";
 import { REGISTRATION_KEYS, RegistrationModePanel } from "@/components/settings/RegistrationMode";
 import { APP_NAME_KEYS, AppNamePanel } from "@/components/settings/AppNamePanel";
 import { SettingRow } from "@/components/settings/SettingRow";
@@ -161,12 +162,12 @@ function SiteSettingsTab({ tab, settings }: { tab: SiteTabId; settings: ReturnTy
     const { t } = useI18n();
     const { state, actions } = settings;
     const { settingsObj, meta, loading } = state;
-    const { handleToggle, handleUpdate, applyValues } = actions;
+    const { fetchSettings, handleToggle, handleUpdate, applyValues } = actions;
     // 後端的鍵是字母序；開關整個功能的那個排最前面。/ Keys arrive sorted; the switch that turns a feature on goes first.
     // 登入頁的樣子、註冊（關閉 / 要核准 / 開放）與允許的註冊網域各有自己的面板，不在一般清單裡。
     // The sign-in look, registration (closed / approval / open) and the allowed registration domains have their own panels.
     const entries = Object.entries(settingsObj)
-        .filter(([k]) => siteTabOf(k) === tab && !SIGNIN_LOOK_KEYS.includes(k) && !REGISTER_DOMAIN_KEYS.includes(k) && !REGISTRATION_KEYS.includes(k) && !APP_NAME_KEYS.includes(k))
+        .filter(([k]) => siteTabOf(k) === tab && !SIGNIN_LOOK_KEYS.includes(k) && !REGISTER_DOMAIN_KEYS.includes(k) && !REFUSED_NAME_KEYS.includes(k) && !REGISTRATION_KEYS.includes(k) && !APP_NAME_KEYS.includes(k))
         .sort(([a], [b]) => leadRank(a) - leadRank(b));
 
     return (
@@ -204,6 +205,7 @@ function SiteSettingsTab({ tab, settings }: { tab: SiteTabId; settings: ReturnTy
             {tab === "proxy" && !loading && <ProxyLimitsPanel values={settingsObj} />}
             {tab === "general" && !loading && <RegisterDomainsPanel values={settingsObj} onSave={handleUpdate} />}
             {tab === "app" && !loading && <AppNamePanel values={settingsObj} env={state.env} onSaved={applyValues} />}
+            {tab === "devices" && !loading && <RefusedNamesPanel values={settingsObj} onSaved={applyValues} reload={fetchSettings} />}
             {tab === "signin" && !loading && <OidcProvidersPanel />}
             {tab === "signin" && !loading && <SignInLookPanel values={settingsObj} onSave={handleUpdate} />}
             {/* 位址檢查搬到管理區的「伺服器狀態」頁（那是診斷，不是設定）；這裡只留一個指路。

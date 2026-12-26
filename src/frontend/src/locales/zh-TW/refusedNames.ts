@@ -1,0 +1,31 @@
+import type { refusedNames as source } from "../en/refusedNames.ts";
+
+export const refusedNames: Record<keyof typeof source, string> = {
+    // ── 不給通道用的名稱 / Names no tunnel is given (components/settings/RefusedNames.tsx, lib/tunnelNamesRefused.ts) ──
+    "refusedNames.addLabel": "加入名稱",
+    "refusedNames.add": "加入",
+    "refusedNames.addHint": "按 Enter、逗號或空白加入；貼上一串可以一次加很多。* 代表任意一段字：*.corp.example 包含 git.corp.example 與 a.b.corp.example，但不包含 corp.example 本身。大小寫不同算同一個。",
+    "refusedNames.count": "{count} / {max}",
+    "refusedNames.full": "名單會太長：用逗號接起來最多 {max} 個字。這次什麼都沒加。",
+    "refusedNames.duplicates": "已經在名單上：{list}",
+    "refusedNames.notAdded": "這次什麼都沒加。請修正下面這幾筆再加一次：",
+    "refusedNames.why.chars": "「{value}」：只能用英文字母、數字、'.'、'_'、'-' 與 *。",
+    "refusedNames.why.everything": "「{value}」：這樣會擋掉所有名稱。",
+    "refusedNames.why.tooLong": "「{value}」：一筆最多 80 個字。",
+    "refusedNames.remove": "移除 {name}",
+    "refusedNames.listLabel": "不給通道用的名稱",
+    "refusedNames.emptyTitle": "名單是空的",
+    "refusedNames.emptyBody": "只剩固定的規則（例如不能是 IP 位址、不能叫 localhost）。通道可以叫 github.com。",
+    "refusedNames.restore": "放回一開始的名單",
+    "refusedNames.keptNote": "已經叫名單上名稱的通道會保留名稱、照常運作。名單只在取名稱時檢查。",
+    "refusedNames.notLoaded": "名單沒有載入成功。請重新載入設定，才能查看與修改。",
+    "refusedNames.reload": "重新載入",
+    "refusedNames.testLabel": "試一個名稱",
+    "refusedNames.testHint": "照規則與上面的名單檢查。不會儲存，也不會送出。",
+    "refusedNames.testListed": "被名單擋下",
+    "refusedNames.whyListed": "名單上的 {entry} 擋下它。",
+    "refusedNames.testRule": "被規則擋下",
+    "refusedNames.whyRule": "這是固定的規則，跟名單無關。",
+    "refusedNames.testPasses": "沒被擋",
+    "refusedNames.whyPasses": "規則與名單都不擋它。名稱有沒有被別條通道用掉，要到取名稱時才檢查。",
+};

@@ -58,6 +58,7 @@ import { webhooks } from "./zh-TW/webhooks.ts";
 import { settings } from "./zh-TW/settings.ts";
 import { siteSettings } from "./zh-TW/siteSettings.ts";
 import { regDomains } from "./zh-TW/regDomains.ts";
+import { refusedNames } from "./zh-TW/refusedNames.ts";
 import { ui } from "./zh-TW/ui.ts";
 import { network } from "./zh-TW/network.ts";
 import { lanAuth } from "./zh-TW/lanAuth.ts";
@@ -167,6 +168,7 @@ export const zhTW: Record<TranslationKey, string> = {
     ...settings,
     ...siteSettings,
     ...regDomains,
+    ...refusedNames,
     ...ui,
     ...network,
     ...lanAuth,
