@@ -1,0 +1,31 @@
+import type { refusedNames as source } from "../en/refusedNames.ts";
+
+export const refusedNames: Record<keyof typeof source, string> = {
+    // ── 不給通道用的名稱 / Names no tunnel is given (components/settings/RefusedNames.tsx, lib/tunnelNamesRefused.ts) ──
+    "refusedNames.addLabel": "名前を追加",
+    "refusedNames.add": "追加",
+    "refusedNames.addHint": "Enter、カンマ、スペースで追加します。一覧を貼り付けるとまとめて追加できます。* は任意の文字の並びです。*.corp.example は git.corp.example と a.b.corp.example を含みますが、corp.example 自体は含みません。大文字と小文字は区別しません。",
+    "refusedNames.count": "{count} / {max}",
+    "refusedNames.full": "一覧が長くなりすぎます。カンマでつないで最大 {max} 文字です。何も追加していません。",
+    "refusedNames.duplicates": "すでに一覧にあります：{list}",
+    "refusedNames.notAdded": "何も追加していません。次を直してからもう一度追加してください：",
+    "refusedNames.why.chars": "「{value}」：英字・数字・'.'・'_'・'-' と * だけを使ってください。",
+    "refusedNames.why.everything": "「{value}」：これではすべての名前が使えなくなります。",
+    "refusedNames.why.tooLong": "「{value}」：1 件は最大 80 文字です。",
+    "refusedNames.remove": "{name} を削除",
+    "refusedNames.listLabel": "トンネルに付けられない名前",
+    "refusedNames.emptyTitle": "一覧は空です",
+    "refusedNames.emptyBody": "固定の規則だけが適用されます（IP アドレスや localhost は不可など）。トンネルに github.com という名前を付けられます。",
+    "refusedNames.restore": "最初の一覧に戻す",
+    "refusedNames.keptNote": "すでに一覧の名前を持つトンネルは名前を保ち、そのまま動きます。一覧を確認するのは名前を付けるときだけです。",
+    "refusedNames.notLoaded": "一覧を読み込めませんでした。表示と変更のために、設定をもう一度読み込んでください。",
+    "refusedNames.reload": "もう一度読み込む",
+    "refusedNames.testLabel": "名前を試す",
+    "refusedNames.testHint": "規則と上の一覧で確認します。保存も送信もしません。",
+    "refusedNames.testListed": "一覧により不可",
+    "refusedNames.whyListed": "一覧の {entry} に当たります。",
+    "refusedNames.testRule": "規則により不可",
+    "refusedNames.whyRule": "固定の規則で、一覧とは関係ありません。",
+    "refusedNames.testPasses": "不可ではありません",
+    "refusedNames.whyPasses": "規則にも一覧にも当たりません。ほかのトンネルが同じ名前を使っているかは、名前を付けるときに確認します。",
+};

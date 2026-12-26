@@ -64,6 +64,7 @@ import { webhooks } from "./en/webhooks.ts";
 import { settings } from "./en/settings.ts";
 import { siteSettings } from "./en/siteSettings.ts";
 import { regDomains } from "./en/regDomains.ts";
+import { refusedNames } from "./en/refusedNames.ts";
 import { ui } from "./en/ui.ts";
 import { network } from "./en/network.ts";
 import { lanAuth } from "./en/lanAuth.ts";
@@ -173,6 +174,7 @@ export const en = {
     ...settings,
     ...siteSettings,
     ...regDomains,
+    ...refusedNames,
     ...ui,
     ...network,
     ...lanAuth,

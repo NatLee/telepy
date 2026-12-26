@@ -73,6 +73,7 @@ pub mod state;
 pub mod step_up;
 pub mod tokens;
 pub mod tunnel_name;
+pub mod tunnel_names_refused;
 pub mod tunnel_service;
 pub mod uploads;
 pub mod util;

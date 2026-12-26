@@ -764,6 +764,87 @@ async fn a_new_devices_only_command_leaves_an_existing_tunnel_alone() {
     assert_eq!(register(token_of(&guarded), new.public.clone(), "new-box").await.status, StatusCode::CREATED);
 }
 
+/// 加入時取的新名稱都問同一個問題（規則，再來是管理員的名單）：主機名稱變成的名稱被擋就換一個，指定的名稱被擋就說
+/// 原因、不替它改（票放著的期間名單改了也算），撞名時加的 `-2` 被擋就跳過。被拒絕的票還能用。
+/// Every new name a join gives asks the same question (the rule, then the administrators' list): a name made from the
+/// hostname that is refused becomes another, a chosen name that is refused is told why and never altered (also when
+/// the list changed while the ticket waited), and a refused `-2` on a taken name is passed over. A refused ticket
+/// stays usable.
+#[tokio::test]
+async fn a_join_gives_no_name_the_rule_or_the_list_refuses() {
+    let Some(lab) = Lab::start().await else { return };
+    let app = &lab.app;
+    let alice = lab.user("alice").await;
+    let web = alice.token.as_str();
+    let mint = |body: Value| async move { app.post("/api/reverse/join", Some(web), body).await };
+    let token_of = |r: &common::Resp| r.json["token"].as_str().unwrap().to_string();
+    let admin = lab.admin_token.as_str();
+    let set_list = |list: &'static str| async move { app.post("/api/site/settings", Some(admin), json!({"tunnel_names_refused": list})).await };
+    let mut n = 0;
+    let mut key = || {
+        n += 1;
+        lab.keygen(&format!("names-{n}")).public
+    };
+
+    // 網頁上填的名稱：規則與名單（預設就有 github.com）都在發票時說。/ A name typed in the web: the rule and the list
+    // (github.com is on it from the start) both speak when the ticket is made.
+    for (name, why) in [("10.0.0.5", "IP address"), ("box-", "End with a letter"), ("localhost", "localhost"), ("GitHub.com", "does not give this name"), ("42", "digits alone")] {
+        let r = mint(json!({"name": name})).await;
+        assert!(r.status == StatusCode::BAD_REQUEST && r.json["name"][0].as_str().is_some_and(|m| m.contains(why)), "{name}: {}", r.text);
+    }
+
+    // 主機名稱變成的名稱。/ Names made from a hostname.
+    let r = set_list("github.com, *.corp.example, office-2").await;
+    assert_eq!(r.json["values"]["tunnel_names_refused"], "github.com,*.corp.example,office-2", "{}", r.text);
+    for (hostname, name) in [("10.0.0.5", "device-10.0.0.5"), ("localhost", "device-localhost"), ("github.com", "github"), ("git.corp.example", "git"), ("office", "office"), ("box-", "box")] {
+        let reg = device_post(app, &token_of(&mint(json!({"key_list": "empty"})).await), json!({"public_key": key(), "hostname": hostname, "username": "ubuntu", "facts": {"transport": "ssh"}})).await;
+        assert_eq!((reg.status, one(&kv(&reg.text), "TUNNEL_NAME").as_str()), (StatusCode::CREATED, name), "{hostname}: {}", reg.text);
+    }
+    // 撞名：`office` 被用掉，`office-2` 在名單上，所以是 `office-3`。/ `office` is taken and `office-2` is listed, so `office-3`.
+    let reg = device_post(app, &token_of(&mint(json!({"key_list": "empty"})).await), json!({"public_key": key(), "hostname": "office", "username": "ubuntu", "facts": {"transport": "ssh"}})).await;
+    assert_eq!(one(&kv(&reg.text), "TUNNEL_NAME"), "office-3", "{}", reg.text);
+
+    // 裝置自己帶的 `--name`：不替它改，說原因，票還能用。/ The device's own `--name`: never altered, the reason is given, the ticket stays usable.
+    let ticket = mint(json!({"key_list": "empty"})).await;
+    let (token, id) = (token_of(&ticket), ticket.json["id"].as_str().unwrap().to_string());
+    let named_key = key();
+    let device_key = named_key.clone();
+    for (name, why) in [("github.com", "does not give this name"), ("a.corp.example", "does not give this name"), ("10.0.0.5", "IP address"), ("github.com-", "End with a letter"), ("localhost", "localhost")] {
+        let bad = device_post(app, &token, json!({"public_key": device_key, "hostname": "named", "username": "ubuntu", "name": name})).await;
+        assert!(bad.status == StatusCode::BAD_REQUEST && bad.text.starts_with("ERROR=--name: ") && bad.text.contains(why) && bad.text.contains("REGISTERED=0"), "{name}: {}", bad.text);
+    }
+    assert_eq!(app.get(&format!("/api/reverse/join/{id}"), Some(web)).await.json["phase"], "waiting", "the command stays usable");
+    let reg = device_post(app, &token, json!({"public_key": device_key, "hostname": "named", "username": "ubuntu", "name": "named-by-hand", "facts": {"transport": "ssh"}})).await;
+    assert_eq!((reg.status, one(&kv(&reg.text), "TUNNEL_NAME").as_str()), (StatusCode::CREATED, "named-by-hand"), "{}", reg.text);
+
+    // 票上填的名稱在發票時可以，之後管理員把它列進名單：註冊時照現在的名單，不替它改名，說要帶 `--name`；帶了就成。
+    // A ticket's name was fine when it was made and the administrators list it afterwards: registration goes by
+    // today's list, does not rename it, and says to pass `--name`; with one it goes through.
+    let ticket = mint(json!({"name": "lab-nas", "key_list": "empty"})).await;
+    assert_eq!(ticket.status, StatusCode::CREATED, "{}", ticket.text);
+    let (token, device_key) = (token_of(&ticket), key());
+    set_list("lab-*").await;
+    let late = device_post(app, &token, json!({"public_key": device_key, "hostname": "nas", "username": "ubuntu"})).await;
+    assert!(late.status == StatusCode::BAD_REQUEST && late.text.contains("lab-nas") && late.text.contains("does not give this name") && late.text.contains("--name") && late.text.contains("REGISTERED=0"), "{}", late.text);
+    let reg = device_post(app, &token, json!({"public_key": device_key, "hostname": "nas", "username": "ubuntu", "name": "nas-of-the-lab", "facts": {"transport": "ssh"}})).await;
+    assert_eq!((reg.status, one(&kv(&reg.text), "TUNNEL_NAME").as_str()), (StatusCode::CREATED, "nas-of-the-lab"), "{}", reg.text);
+
+    // 主機名稱的每一個備用名稱都被擋：說要帶 `--name`。/ Every try for a hostname is refused: it says to pass `--name`.
+    set_list("stuck*, device-stuck*").await;
+    let stuck = device_post(app, &token_of(&mint(json!({"key_list": "empty"})).await), json!({"public_key": key(), "hostname": "stuck.example", "username": "ubuntu"})).await;
+    assert!(stuck.status == StatusCode::BAD_REQUEST && stuck.text.contains("hostname") && stuck.text.contains("--name") && stuck.text.contains("REGISTERED=0"), "{}", stuck.text);
+
+    // 已經有的通道帶著自己的名稱再加入：名單現在擋這個名稱也照樣可以，名稱不變。/ A tunnel that exists joins once more
+    // under its own name although the list now refuses it, and keeps the name.
+    let r = set_list("named-by-hand").await;
+    assert_eq!(r.json["values"]["tunnel_names_refused"], "named-by-hand", "{}", r.text);
+    // 名單現在真的擋這個名稱：新的加入帶這個名稱會被拒。/ The list really refuses the name now: a new join with it is refused.
+    let fresh = device_post(app, &token_of(&mint(json!({"key_list": "empty"})).await), json!({"public_key": key(), "hostname": "another", "username": "ubuntu", "name": "named-by-hand"})).await;
+    assert!(fresh.status == StatusCode::BAD_REQUEST && fresh.text.contains("does not give this name"), "{}", fresh.text);
+    let again = device_post(app, &token_of(&mint(json!({"key_list": "empty"})).await), json!({"public_key": named_key, "hostname": "named", "username": "ubuntu", "name": "named-by-hand"})).await;
+    assert!(again.status.is_success() && one(&kv(&again.text), "TUNNEL_NAME") == "named-by-hand", "{}", again.text);
+}
+
 /// Windows 腳本的 token 檔：讀一次就刪，只收一般檔案；要求權限後接手的那個視窗，指令列上也沒有 token。
 /// The Windows script's token file: removed once read, plain files only; and the elevated window that takes over after
 /// UAC has no token on its command line either.

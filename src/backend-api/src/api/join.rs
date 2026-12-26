@@ -256,17 +256,14 @@ pub(super) fn notify_owner(state: &AppState, t: &Ticket) {
     state.hub.notify_user(t.user_id, &json!({ "action": "JOIN-UPDATED", "join_id": t.id, "phase": t.phase, "tunnel_id": t.tunnel_id, "details": details }));
 }
 
-/// 隧道名稱（要求的）：與建立隧道相同的規則（[`crate::tunnel_name`]）。/ The same rule as creating a tunnel.
-fn valid_name(name: &str) -> bool {
-    crate::tunnel_name::problem(name).is_none()
-}
-
 #[utoipa::path(post, path = "/api/reverse/join", tag = "Device join", security(("bearer" = [])), request_body = super::schemas::JoinRequest, responses((status = 201, body = super::schemas::JoinTicketCreated), (status = 400, body = Object), (status = 429, description = "Too many open join commands", body = super::schemas::JoinError)))]
 async fn create_ticket(State(state): State<AppState>, AuthUser(user): AuthUser, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
     let name = json_str(&body, "name").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     if let Some(n) = &name {
-        if !valid_name(n) {
-            return Err(ApiError::field("name", crate::tunnel_name::problem(n).map_or("", |p| p.message())));
+        // 與建立通道同一個問題：規則，再來是管理員的名單。/ The same question as creating a tunnel: the rule, then
+        // the administrators' list.
+        if let Some(refusal) = super::tunnels::name_refusal(&state, n).await? {
+            return Err(ApiError::field("name", refusal.message()));
         }
         if db::tunnels::name_taken_ignoring_case(&state.db, n, None).await? {
             return Err(ApiError::field("name", "A tunnel with this name already exists."));
@@ -722,19 +719,36 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
     // 這台機器已經是誰的（host key 被哪些隧道釘選）？別的帳號的 → 拒絕並告訴那位擁有者；自己的 → 提醒。
     // Whose machine is this already (who pins its host key)? Another account's → refuse and tell its owner; mine → a note.
     // 已經有的通道就是它自己的名稱：不改名，裝置帶來的 `--name` 用不到，所以不檢查、也不拿去用（規則之前取的名稱，例如
-    // 只有數字的，帶著自己的名稱再跑一次照樣可以；沒檢查過的字也就到不了別人的紀錄與通知裡）。新通道：`--name` 照建立
-    // 通道的規則，不行就說規則自己的原因；沒指定就用主機名稱，整理成合規的名稱（例如 `Nat's MacBook` → `Nat-s-MacBook`）。
+    // 只有數字的，帶著自己的名稱再跑一次照樣可以；沒檢查過的字也就到不了別人的紀錄與通知裡）。新通道的名稱照現在的規則
+    // 與名單再問一次（[`crate::tunnel_names_refused::refusal`]）：指定的名稱（裝置的 `--name`，或這張票在網頁上填的；
+    // 票可以放很久，名單可能在那之後改過）不行就說原因、不替它改；沒指定就用主機名稱，整理成合規的名稱（例如
+    // `Nat's MacBook` → `Nat-s-MacBook`），被名單擋下就照順序換一個（[`crate::tunnel_names_refused::from_hostname`]）。
     // A tunnel that exists goes by its own name: it is not renamed, so the `--name` the device sent is neither checked
     // nor used (a name from before a rule, digits alone for one, can be sent along again when its machine joins once
-    // more; and text nobody checked never gets into other people's logs and notifications). A new tunnel: `--name`
-    // follows the rule of creating one, and a refusal gives the rule's own reason; with none, the hostname, made valid.
+    // more; and text nobody checked never gets into other people's logs and notifications). A new tunnel's name is
+    // asked about once more, by today's rule and list ([`crate::tunnel_names_refused::refusal`]): a name that was
+    // chosen (the device's `--name`, or the one typed in the web for this ticket; a ticket may wait a long time and
+    // the list may have changed since) is refused with the reason and never altered; with none, the hostname, made
+    // valid, and when the list refuses that, the next try of [`crate::tunnel_names_refused::from_hostname`].
     let proposed_name = match &existing {
         Some(operation) => operation.tunnel.host_friendly_name.clone(),
         None => {
-            if let Some(problem) = requested.as_deref().and_then(crate::tunnel_name::problem) {
-                return Err(bad(&format!("--name: {}", problem.message())));
+            let list = db::settings::tunnel_names_refused(&state.db).await.map_err(internal)?;
+            let refused = |name: &str| crate::tunnel_names_refused::refusal(&list, name);
+            match (requested.as_deref(), t.name.as_deref()) {
+                (Some(name), _) => match refused(name) {
+                    Some(refusal) => return Err(bad(&format!("--name: {}", refusal.message()))),
+                    None => name.to_string(),
+                },
+                (None, Some(name)) => match refused(name) {
+                    Some(refusal) => return Err(bad(&format!("The name chosen for this command, {name}, can no longer be given. {} Run it again with --name and another name.", refusal.message()))),
+                    None => name.to_string(),
+                },
+                (None, None) => match crate::tunnel_names_refused::from_hostname(&list, &crate::tunnel_name::suggest(&hostname)) {
+                    Some(name) => name,
+                    None => return Err(bad(&format!("This machine's hostname gives a name this server does not give to tunnels ({}). Run it again with --name and another name.", crate::tunnel_names_refused::MESSAGE))),
+                },
             }
-            requested.clone().or_else(|| t.name.clone()).unwrap_or_else(|| crate::tunnel_name::suggest(&hostname))
         }
     };
     let mut same_machine_as = None;
@@ -758,7 +772,10 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
     let (operation, is_new) = match existing {
         Some(operation) => (operation, false),
         None => {
-            let base = join::tunnel_name_from(&proposed_name);
+            // 名稱已經問過、合規則：照原樣當起點，不再整理（整理過的字就不是問過的那個了）。/ The name was asked
+            // about and is valid: the starting point as it is, not tidied again (a tidied text is not the one that
+            // was asked about).
+            let base = proposed_name.clone();
             let description = if hostname.is_empty() { format!("Joined with one command ({os})") } else { format!("Joined from {hostname} ({os})") };
             let created = create_tunnel(state, user.id, base, key.clone(), description, t.key_list_mine, db::tunnels::Joined { username: username.clone(), way_in: settings.way_in.clone() }).await?;
             if let Some(f) = &facts {
@@ -899,14 +916,25 @@ async fn config_lines(state: &AppState, headers: &HeaderMap, operation: &Operati
 async fn create_tunnel(state: &AppState, user_id: i64, base: String, key: String, description: String, own_keys: bool, joined: db::tunnels::Joined) -> DeviceResult<db::tunnels::Tunnel> {
     let read = state.clone();
     let decide = async move {
+        // 撞名時加的 `-2`、`-3` 也是新名稱：規則或名單不收的跳過（`office` 被用掉、名單有 `office-2` 時用 `office-3`）。
+        // The `-2`, `-3` put on a taken name are new names too: one the rule or the list refuses is passed over
+        // (with `office` taken and `office-2` listed, it is `office-3`).
+        // 名稱本身在這裡、拿著寫入連線時再問一次：先前問過之後名單可能改了，這時不能悄悄改用 `-2`（指定的名稱不替它改），
+        // 照樣說原因，票還能用。/ The name itself is asked about once more here, while the writer is held: the list may
+        // have changed since it was asked, and then it must not quietly become `-2` (a chosen name is never altered);
+        // the reason is given as before and the ticket stays usable.
+        let list = db::settings::tunnel_names_refused(&read.db).await?;
+        if let Some(refusal) = crate::tunnel_names_refused::refusal(&list, &base) {
+            return Err(ApiError::error(StatusCode::BAD_REQUEST, format!("The name {base} can no longer be given. {} Run it again with --name and another name.", refusal.message())));
+        }
         let mut name = None;
         for candidate in join::name_candidates(&base) {
-            if !db::tunnels::name_taken_ignoring_case(&read.db, &candidate, None).await? {
+            if crate::tunnel_names_refused::refusal(&list, &candidate).is_none() && !db::tunnels::name_taken_ignoring_case(&read.db, &candidate, None).await? {
                 name = Some(candidate);
                 break;
             }
         }
-        let name = name.ok_or_else(|| ApiError::error(StatusCode::CONFLICT, "Every variant of this tunnel name is taken; pass --name."))?;
+        let name = name.ok_or_else(|| ApiError::error(StatusCode::CONFLICT, "Every variant of this tunnel name is taken or is one this server does not give to tunnels; pass --name."))?;
         if let Some(problem) = super::reverse_keys::device_key_problem(&read, &key, user_id).await? {
             return Err(ApiError::error(StatusCode::CONFLICT, problem.message()));
         }

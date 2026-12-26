@@ -45,6 +45,8 @@ export const siteSettings: Record<keyof typeof source, string> = {
     "siteSettings.lan_scan_user_agent.description": "LAN スキャンが開いている Web ポートごとに送る 1 回の GET / に付ける User-Agent です。スキャンされたマシンのログに残ります。空欄 = 一般的なデスクトップ版 Chrome で、ふだんのアクセスと見分けがつきません。スキャンだと分かるようにしたい場合は、独自の文字列を入れてください（1 行、ASCII のみ）。次のスキャンから使われます。",
     "siteSettings.device_ip_lookup_url.label": "デバイスのパブリック IP 照会先",
     "siteSettings.device_ip_lookup_url.description": "デバイスはまず Telepy 自身（/api/whoami）にパブリック IP を問い合わせます。そこで内部アドレスしか見えない場合（Telepy の手前のプロキシや Docker が送信元を書き換えている、またはデバイスが Telepy と同じ NAT の内側にある）、デバイスは代わりにこの URL に問い合わせます。URL は呼び出し元の IP をプレーンテキストで返す必要があります（例: https://api.ipify.org、https://ifconfig.me/ip）。接続ごとに最大 1 回、接続中は 1 日 1 回です。空欄にすると第三者には問い合わせず、そのようなデバイスは LAN IP だけを表示します。",
+    "siteSettings.tunnel_names_refused.label": "トンネルに付けられない名前",
+    "siteSettings.tunnel_names_refused.description": "トンネルの名前は、設定をインストールした人の SSH 設定で Host になります。github.com という名前のトンネルがあると、そのコンピューターの git@github.com はトンネルのデバイスに届きます。皆さんの環境で実在するホストの名前をここに並べてください。確認するのは名前を付けるとき（作成・名前の変更・参加）だけで、すでにその名前のトンネルはそのままです。",
     "siteSettings.notify_user_webhooks.label": "個人の webhook",
     "siteSettings.notify_user_webhooks.description": "各ユーザーが受け取る通知を自分の webhook に送れるようにします（自分のトンネルの状態、共有、承認、サインインなど）。オフにすると個人の webhook はすべて停止します。サイト全体の webhook は影響を受けません。",
     "siteSettings.notify_private_targets.label": "プライベートネットワーク宛てを許可",

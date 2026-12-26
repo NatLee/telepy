@@ -306,13 +306,43 @@ pub struct TunnelPatch<'a> {
     pub default_username_id: Option<Option<i64>>,
 }
 
+/// 改名在寫入的那一刻被擋：名稱（不分大小寫）已經是別條通道的，或規則 / 管理員的名單不收。
+/// A rename stopped at the moment of writing: the name is another tunnel's (ignoring case), or the rule or the
+/// administrators' list refuses it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameStopped {
+    Taken,
+    Refused(crate::tunnel_names_refused::Refusal),
+}
+
 /// 更新一條通道；回傳（更新前、更新後）這一列，不在了 = None。兩者都在同一個交易裡讀，「改了什麼」照這兩列算。
+///
+/// 改名在這裡、拿著寫入連線時再問一次（規則、名單、不分大小寫唯一）：API 那邊先問過才好回欄位錯誤，但從那時到這裡可能
+/// 隔了好幾秒（同一個請求還換了金鑰或號碼時要先等這條通道的維護做完），名單或別條通道的名稱可能已經變了。DB 的 UNIQUE
+/// 分大小寫，擋不住只差大小寫的。被擋 = `Err(NameStopped)`，什麼都沒寫。
+///
 /// Update a tunnel; returns the row (before, after), None when it is gone. Both are read inside the one transaction, and
 /// what changed is worked out from them.
-pub async fn update<P>(db: &Db, id: i64, p: TunnelPatch<'_>, published: impl FnOnce(&Tunnel, &Tunnel) -> P) -> sqlx::Result<Option<(Tunnel, Tunnel, P)>> {
+///
+/// A rename is asked about once more here, while the writer is held (the rule, the list, unique ignoring case): the
+/// API asks first so that it can answer with a field error, but seconds may pass between that and this (a request that
+/// also changes the key or the number first waits for the tunnel's upkeep), and the list or another tunnel's name may
+/// have changed. The database's UNIQUE is case-sensitive and does not stop a name that differs in case only. Stopped
+/// = `Err(NameStopped)`, with nothing written.
+pub async fn update<P>(db: &Db, id: i64, p: TunnelPatch<'_>, published: impl FnOnce(&Tunnel, &Tunnel) -> P) -> sqlx::Result<Result<Option<(Tunnel, Tunnel, P)>, NameStopped>> {
     let mut writer = db.write.acquire().await?;
     let mut tx = writer.begin().await?;
-    let Some(before) = sqlx::query_as::<_, Tunnel>(&format!("SELECT {T_COLS} FROM {T} WHERE id = ?")).bind(id).fetch_optional(&mut *tx).await? else { return Ok(None) };
+    let Some(before) = sqlx::query_as::<_, Tunnel>(&format!("SELECT {T_COLS} FROM {T} WHERE id = ?")).bind(id).fetch_optional(&mut *tx).await? else { return Ok(Ok(None)) };
+    if let Some(v) = p.host_friendly_name.filter(|v| *v != before.host_friendly_name) {
+        let list: Option<String> = sqlx::query_scalar("SELECT tunnel_names_refused FROM site_settings_sitesettings WHERE id = 1").fetch_optional(&mut *tx).await?;
+        if let Some(refusal) = crate::tunnel_names_refused::refusal(list.as_deref().unwrap_or(crate::tunnel_names_refused::DEFAULT), v) {
+            return Ok(Err(NameStopped::Refused(refusal)));
+        }
+        let others: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {T} WHERE lower(host_friendly_name) = lower(?) AND id != ?")).bind(v).bind(id).fetch_one(&mut *tx).await?;
+        if others > 0 {
+            return Ok(Err(NameStopped::Taken));
+        }
+    }
     if let Some(v) = p.host_friendly_name {
         sqlx::query(&format!("UPDATE {T} SET host_friendly_name = ? WHERE id = ?")).bind(v).bind(id).execute(&mut *tx).await?;
     }
@@ -332,7 +362,7 @@ pub async fn update<P>(db: &Db, id: i64, p: TunnelPatch<'_>, published: impl FnO
     let after: Tunnel = sqlx::query_as(&format!("SELECT {T_COLS} FROM {T} WHERE id = ?")).bind(id).fetch_one(&mut *tx).await?;
     tx.commit().await?;
     let p = published(&before, &after);
-    Ok(Some((before, after, p)))
+    Ok(Ok(Some((before, after, p))))
 }
 
 pub async fn set_default_username(db: &Db, id: i64, username_id: Option<i64>) -> sqlx::Result<()> {

@@ -145,7 +145,7 @@ async fn create_key(State(state): State<AppState>, _user: AuthUser, Path(token):
     })))
 }
 
-#[utoipa::path(post, path = "/api/reverse/create/key/duplicate/{token}", tag = "Reverse Server Keys", security(("bearer" = [])), params(("token" = String, Path, description = "Token from /api/reverse/issue/token")), request_body = super::schemas::DuplicateCheckRequest, responses((status = 200, description = "Name and key are free", body = super::schemas::DuplicateCheck), (status = 400, description = "Name and/or key already used", body = super::schemas::DuplicateCheck)))]
+#[utoipa::path(post, path = "/api/reverse/create/key/duplicate/{token}", tag = "Reverse Server Keys", security(("bearer" = [])), params(("token" = String, Path, description = "Token from /api/reverse/issue/token")), request_body = super::schemas::DuplicateCheckRequest, responses((status = 200, description = "Name and key are free", body = super::schemas::DuplicateCheck), (status = 400, description = "Name and/or key already used, or the name is one no tunnel is given (`host_friendly_name_problem` says which rule, or `name_refused` for the site's list)", body = super::schemas::DuplicateCheck)))]
 async fn check_duplicate(State(state): State<AppState>, _user: AuthUser, Path(token): Path<String>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let user = token_user(&state, &token).await?;
     let name = json_str(&body, "host_friendly_name").filter(|s| !s.is_empty()).ok_or_else(|| ApiError::bad_request("Host friendly name is required"))?;
@@ -153,7 +153,8 @@ async fn check_duplicate(State(state): State<AppState>, _user: AuthUser, Path(to
     // 名稱全站唯一、不分大小寫（ssh 連線時轉小寫）；`host_friendly_name_problem` = 不合規則的原因（精靈即時顯示）。
     // Names are unique site-wide ignoring case; `host_friendly_name_problem` = why the name breaks the rule.
     let name_exists = db::tunnels::name_taken_ignoring_case(&state.db, &name, None).await?;
-    let name_problem = crate::tunnel_name::problem(&name).map(|p| p.code());
+    let name_refusal = super::tunnels::name_refusal(&state, &name).await?;
+    let name_problem = name_refusal.map(|r| r.code());
     // `key_exists` = 這把不能用（別人的裝置金鑰、個人金鑰、服務金鑰、格式錯 / 太弱），`key_reason` 說為什麼。
     // `key_exists` = the key cannot be used; `key_reason` says why.
     let problem = device_key_problem(&state, &key, user.id).await?;
@@ -178,7 +179,10 @@ async fn check_duplicate(State(state): State<AppState>, _user: AuthUser, Path(to
         (true, None) => Some("Host friendly name already exists".to_string()),
         (false, Some(KeyProblem::Taken)) => Some("Key already exists".to_string()),
         (false, Some(p)) => Some(p.message().to_string()),
-        (false, None) => None,
+        // 名稱不收（規則或管理員的名單）也是「不能建」：這個檢查說可以的，建立那一步就不會為了名稱拒絕。
+        // A name that is not given (the rule or the administrators' list) is a "no" as well: what this check passes
+        // is not refused for its name by the creating step.
+        (false, None) => name_refusal.map(|r| r.message().to_string()),
     };
     match err {
         Some(e) => {

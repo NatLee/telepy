@@ -10,7 +10,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { runOver, runSettled, type RejoinRun } from "@/lib/rejoin";
-import { tunnelNameProblem } from "@/lib/tunnelName";
+import { serverNameErrorKey, tunnelNameProblem } from "@/lib/tunnelName";
 import { apiFetch, readJson } from "@/lib/api";
 import { longFetch } from "@/lib/longFetch";
 import { useNotificationHandlers, useTunnelConnectionWebSocket } from "@/lib/websocket";
@@ -82,7 +82,11 @@ export function useDeviceJoin(opts: { rejoinTunnelId?: number; name?: string } =
     const [keyList, setKeyList] = useState<"mine" | "empty">("mine");
     const [myKeyCount, setMyKeyCount] = useState<number | null>(null);
     const [creating, setCreating] = useState(false);
-    const [nameError, setNameError] = useState<string | null>(null);
+    // 伺服器對名稱的拒絕，連同它說的是哪個名稱：欄位裡的字不是那個名稱了就不顯示（改了名稱、或回應在改了之後才到）。
+    // The server's refusal of a name, with the name it is about: it is not shown once the field holds another text
+    // (the name was edited, or the answer arrived after it was).
+    const [nameRefusal, setNameRefusal] = useState<{ about: string; text: string } | null>(null);
+    const nameError = nameRefusal && nameRefusal.about === name.trim() ? nameRefusal.text : null;
     const [error, setError] = useState<string | null>(null);
     const [ticket, setTicket] = useState<JoinCommand | null>(null);
     const [running, setRunning] = useState(false);
@@ -104,7 +108,7 @@ export function useDeviceJoin(opts: { rejoinTunnelId?: number; name?: string } =
         if (trimmed && tunnelNameProblem(trimmed)) return;
         setCreating(true);
         setError(null);
-        setNameError(null);
+        setNameRefusal(null);
         try {
             const res = rejoinTunnelId
                 ? await apiFetch(`/api/reverse/server/${rejoinTunnelId}/rejoin`, { method: "POST", body: JSON.stringify({}) })
@@ -119,7 +123,11 @@ export function useDeviceJoin(opts: { rejoinTunnelId?: number; name?: string } =
                 setNow(Date.now());
                 return;
             }
-            if (Array.isArray(data?.name)) setNameError(data.name[0]);
+            if (Array.isArray(data?.name)) {
+                // 管理員的名單擋下的名稱：換成使用者的語言。/ A name the administrators' list refuses, in the person's language.
+                const refused = serverNameErrorKey(data.name[0]);
+                setNameRefusal({ about: trimmed, text: refused ? t(refused) : data.name[0] });
+            }
             else if (data?.code === "too_many_join_tokens") setError(t("join.tooMany"));
             else setError(data?.error ?? t("api.unexpectedError"));
         } catch {
