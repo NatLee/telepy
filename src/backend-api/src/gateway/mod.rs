@@ -1575,7 +1575,7 @@ impl Handler for GatewayHandler {
         // `localhost:<號碼>`（舊寫法）或 `<隧道名稱>:<任意 port>`：名稱全站唯一。只查這一次，之後的權限、轉發、在場都照這條
         // 通道。/ `localhost:<number>` (the old form) or `<tunnel name>:<any port>`: names are unique. Looked up once; access,
         // the forward and presence all go by this tunnel.
-        let loopback = matches!(host_to_connect, "localhost" | "127.0.0.1" | "::1");
+        let loopback = crate::tunnel_name::is_loopback(host_to_connect);
         let tunnel = if loopback { db::tunnels::by_port(&self.gw.db, i64::from(port_to_connect)).await? } else { self.gw.by_name(self.identity.as_ref(), host_to_connect).await? };
         let person = self.identity.as_ref().and_then(Identity::person);
         let reached = match (tunnel.as_ref(), person) {
