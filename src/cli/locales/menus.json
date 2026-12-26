@@ -3,6 +3,10 @@
     "ja": "（既定）",
     "zh-TW": "（預設）"
   },
+  "(now)": {
+    "ja": "（今）",
+    "zh-TW": "（現在）"
+  },
   "10000 is added to a port below 1024, which some systems keep for admins; the next free one if it is taken.": {
     "ja": "1024 未満のポートは管理者にしか使えない OS もあるので、10000 を足します。使用中なら次に空いている番号になります。",
     "zh-TW": "小於 1024 的 port 在有些系統只有管理員能用，所以加上 10000；被占用就用下一個空的。"
@@ -114,6 +118,10 @@
   "Replace what is in <…>. Once `telepy ls` has run, your own devices are filled in here.": {
     "ja": "<…> の部分を書き換えてください。一度 `telepy ls` を実行すると、ここに自分のデバイスが入ります。",
     "zh-TW": "<…> 裡的請換成你自己的。執行過一次 `telepy ls` 之後，這裡就會直接寫你的裝置。"
+  },
+  "Result:": {
+    "ja": "結果：",
+    "zh-TW": "結果："
   },
   "SSH key": {
     "ja": "SSH 鍵",
@@ -339,6 +347,10 @@
     "ja": "デバイスにあれば使う",
     "zh-TW": "裝置上有就用"
   },
+  "{0} can't be picked": {
+    "ja": "{0} は選べません",
+    "zh-TW": "{0} 不能選"
+  },
   "{0} seconds at most": {
     "ja": "最長 {0} 秒",
     "zh-TW": "最多 {0} 秒"
@@ -370,6 +382,14 @@
   "{n} more": {
     "ja": "ほか {n} 件",
     "zh-TW": "還有 {n} 個"
+  },
+  "{scopes}: the command signs you in again to ask for it; tick it on the approval page.": {
+    "ja": "{scopes}：コマンドがサインインし直して求めます。承認ページでチェックを入れてください。",
+    "zh-TW": "{scopes}：指令會請你重新登入來要它，在授權頁勾選就有。"
+  },
+  "{scopes}: the command signs you in again to ask for them; tick them on the approval page.": {
+    "ja": "{scopes}：コマンドがサインインし直して求めます。承認ページでチェックを入れてください。",
+    "zh-TW": "{scopes}：指令會請你重新登入來要它們，在授權頁勾選就有。"
   },
   "{scopes}: tick it when you sign in (telepy login).": {
     "ja": "{scopes}：サインイン（telepy login）のときにチェックを入れてください。",

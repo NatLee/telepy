@@ -46,6 +46,8 @@ const TICKED_HERE: &str = if cfg!(windows) { ">x" } else { "❯✓" };
 const TICKED_THERE: &str = if cfg!(windows) { " x" } else { " ✓" };
 /// 視窗裡至少要有這麼寬才畫格子。/ The boxes are drawn only in a window with at least this much room.
 const BOXES_MIN: usize = 16;
+/// 最後一行提到一列的名字時，最多寫幾格。/ The most cells of a row's name the last line gives when it speaks of one.
+const NAMED: usize = 24;
 
 /// 一列勾了沒，怎麼畫。/ Whether a row is ticked, and how that is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,8 +145,10 @@ pub struct List {
     filter: String,
     /// 對得上篩選的列。/ The rows the filter lets through.
     shown: Vec<usize>,
-    /// 反白的是 `shown` 的第幾個；沒有選得了的就是 None。/ Which of `shown` is highlighted; None when none can be picked.
+    /// 反白的是 `shown` 的第幾個；沒有選得了的、或打出來的那個名字選不了（`refused`）就是 None。/ Which of `shown` is highlighted; None when none can be picked, or when the very name typed can't be (`refused`).
     at: Option<usize>,
+    /// 打出來的整個名字就是 `shown` 的這一列，而它選不了：不改拿別的，等人自己移過去。/ The name typed in full is this one of `shown`, which can't be picked: no other is taken for it until the person moves to one.
+    refused: Option<usize>,
     /// 畫面上第一列是 `shown` 的第幾個。/ The first of `shown` on screen.
     top: usize,
     /// 終端機只有 16 色：反白用反相。/ The terminal has 16 colours only: the highlight is reverse video.
@@ -154,6 +158,8 @@ pub struct List {
     /// 可以選好幾個時，每一列勾了沒（`rows` 的順序）；None = 一次選一個。
     /// Where several can be picked, whether each row is ticked (in the order of `rows`); None = one at a time.
     ticks: Option<Vec<bool>>,
+    /// 一個都不勾也算答案（[`List::or_none`]）。/ Nothing ticked is an answer too ([`List::or_none`]).
+    none_ok: bool,
     /// 什麼都沒勾就按了 Enter：說一聲要先勾，到下一次按鍵為止。/ Enter with nothing ticked: say so, until the next key.
     nudged: bool,
     /// 篩選時名稱對得上的排前面（指令清單：打 `co` 要先看到 `config`，不是說明裡剛好有這兩個字的）。
@@ -202,7 +208,7 @@ impl List {
             .map(|r| Row { name: crate::clean::line(&r.name).into_owned(), cells: r.cells.iter().map(|c| Cell { text: crate::clean::line(&c.text).into_owned(), ..*c }).collect(), ..r })
             .collect();
         let words = Words { title: crate::clean::line(&words.title).into_owned(), ..words };
-        let mut list = List { words, rows, filter: String::new(), shown: Vec::new(), at: None, top: 0, basic: false, page: 1, ticks: None, nudged: false, ranked: false, headings: Vec::new(), esc: ts!("cancel"), backs: false, columns: Vec::new() };
+        let mut list = List { words, rows, filter: String::new(), shown: Vec::new(), at: None, refused: None, top: 0, basic: false, page: 1, ticks: None, none_ok: false, nudged: false, ranked: false, headings: Vec::new(), esc: ts!("cancel"), backs: false, columns: Vec::new() };
         list.apply();
         list
     }
@@ -273,6 +279,18 @@ impl List {
         self
     }
 
+    /// 同 [`Self::several`]，但這幾列一開始就勾著。/ Like [`Self::several`], with these rows ticked from the start.
+    pub fn ticked(mut self, rows: &[usize]) -> Self {
+        self.ticks = Some((0..self.rows.len()).map(|i| rows.contains(&i)).collect());
+        self
+    }
+
+    /// 一個都不勾也是答案（「都不給」）：沒勾就按 Enter 不提醒，照樣送出。/ Nothing ticked is an answer as well ("none of them"): Enter without a tick is no slip and goes through.
+    pub fn or_none(mut self) -> Self {
+        self.none_ok = true;
+        self
+    }
+
     /// 勾了哪幾列（`rows` 的順序）。/ The ticked rows, in the order of `rows`.
     pub fn chosen(&self) -> Vec<usize> {
         self.ticks.iter().flatten().enumerate().filter(|(_, on)| **on).map(|(i, _)| i).collect()
@@ -307,7 +325,9 @@ impl List {
         self.shown.get(place).and_then(|i| self.rows.get(*i)).is_some_and(|r| r.enabled)
     }
 
-    /// 重新篩選，反白第一個選得了的。每個字都要在名稱或標籤裡。/ Filter again and highlight the first that can be picked. Every word must be in the name or a label.
+    /// 重新篩選。每個字都要在名稱或標籤裡。反白整個名稱就是打的字的那一列（`carol` 排在 `group:carol-team` 後面也是它），沒有就是第一個選得了的；
+    /// 就是它、而它選不了的，一個都不反白：Enter 不能拿到長得像的另一個。
+    /// Filter again. Every word must be in the name or a label. Highlighted is the row whose whole name was typed (`carol`, even behind `group:carol-team`), else the first that can be picked; when it is that very row and it can't be, none is: Enter must not take one that looks like it.
     fn apply(&mut self) {
         let wanted: Vec<&str> = self.filter.split_whitespace().collect();
         let hit = |r: &Row| wanted.iter().all(|w| find(&r.name, w).is_some() || r.words.iter().any(|l| find(l, w).is_some()));
@@ -320,12 +340,27 @@ impl List {
             };
             self.shown.sort_by_key(rank);
         }
-        self.at = (0..self.shown.len()).find(|p| self.can(*p));
+        // 整個名稱都打出來的那一列：先看一字不差的，再看只差大小寫的。/ The row whose whole name was typed: to the letter first, then but for the case.
+        let typed = self.filter.trim();
+        let name = |p: usize| self.shown.get(p).and_then(|i| self.rows.get(*i)).map_or("", |r| r.name.as_str());
+        let able = || (0..self.shown.len()).filter(|p| self.can(*p));
+        let exact = (0..self.shown.len()).find(|p| name(*p) == typed);
+        let whole = exact.or_else(|| able().find(|p| rest_of(name(*p), typed).is_some_and(|rest| rest.is_empty())));
+        let refused = whole.filter(|p| !self.can(*p) && able().next().is_some());
+        self.at = whole.filter(|p| self.can(*p)).or_else(|| able().next()).filter(|_| refused.is_none());
+        self.refused = refused;
         self.top = 0;
     }
 
     /// 往下（或往上）最多 `by` 個選得了的；到底就停，不繞回去。/ Move by up to `by` rows that can be picked; stops at the ends.
     fn go(&mut self, down: bool, by: usize) {
+        // 打的名字選不了，還沒有反白的：往下從第一個選得了的開始，往上（和 End）從最後一個。
+        // The name typed can't be picked and nothing is highlighted yet: down starts at the first that can be, up (and End) at the last.
+        if self.refused.take().is_some() {
+            let mut able = (0..self.shown.len()).filter(|p| self.can(*p));
+            self.at = if down != (by == usize::MAX) { able.next() } else { able.next_back() };
+            return;
+        }
         let Some(at) = self.at else { return };
         let next = if down { (at.saturating_add(1)..self.shown.len()).filter(|p| self.can(*p)).take(by).last() } else { (0..at).rev().filter(|p| self.can(*p)).take(by).last() };
         self.at = next.or(self.at);
@@ -362,7 +397,10 @@ impl List {
         let here = self.at.and_then(|p| self.shown.get(p)).copied();
         self.filter.push_str(&rest);
         self.apply();
-        self.at = here.and_then(|i| self.shown.iter().position(|s| *s == i)).or(self.at);
+        // 接完剛好是一個選不了的名字：照打完整個名字的來。/ Completed to the very name of one that can't be picked: as when it is typed in full.
+        if self.refused.is_none() {
+            self.at = here.and_then(|i| self.shown.iter().position(|s| *s == i)).or(self.at);
+        }
     }
 
     /// 選單畫出來之前已經打的字（清單還在讀的時候，[`leading_text`] 給的）成為篩選的字，到第一個不會進篩選的字為止
@@ -383,7 +421,7 @@ impl List {
     /// 把反白放到這一列（原本的順序）；篩選沒讓它出現、或它選不了就不動。/ Put the highlight on this row (its place in the original order); unchanged when the filter hides it or it cannot be picked.
     pub fn point_at(&mut self, row: usize) {
         if let Some(place) = self.shown.iter().position(|at| *at == row).filter(|place| self.can(*place)) {
-            self.at = Some(place);
+            (self.at, self.refused) = (Some(place), None);
         }
     }
 
@@ -414,7 +452,7 @@ impl List {
             }
             Key::All => self.tick_all(),
             Key::Enter if self.ticks.is_some() => {
-                if !self.chosen().is_empty() {
+                if !self.chosen().is_empty() || (self.none_ok && self.at.is_some()) {
                     return Step::Chose;
                 }
                 // 不拿反白的那一列當答案：沒勾就是還沒選。/ The highlighted row is no answer: nothing ticked is nothing picked.
@@ -448,8 +486,8 @@ impl List {
         let around: usize = if airy { 7 } else if titled { 3 } else if lines > 2 { 2 } else { 1 };
         let around = around.saturating_add(usize::from(headed));
         let room = lines.saturating_sub(around).max(1);
-        if let Some(at) = self.at {
-            // 反白的那一列要在畫面上；視窗變高時上面空出來的列也補回來。/ The highlighted row stays in sight; a taller window fills up again from above.
+        if let Some(at) = self.at.or(self.refused) {
+            // 反白的那一列（或打的就是它、而它選不了的那一列）要在畫面上；視窗變高時上面空出來的列也補回來。/ The highlighted row (or the one that was typed and can't be picked) stays in sight; a taller window fills up again from above.
             let mut top = self.top.min(at);
             while at >= top.saturating_add(self.window(top, room).len().max(1)) {
                 top = top.saturating_add(1);
@@ -466,7 +504,7 @@ impl List {
         let lead = self.lead(inner);
         let (name_w, cell_w) = self.widths(inner.saturating_sub(lead), headed);
         let natural = cell_w.iter().fold(lead.saturating_add(name_w), |sum, w| sum.saturating_add(GAP).saturating_add(*w));
-        let block = natural.saturating_add(1).max(BLOCK_MIN).min(inner);
+        let block = natural.saturating_add(1).max(BLOCK_MIN).max(self.title_width()).min(inner);
 
         let mut out: Vec<String> = Vec::new();
         if airy {
@@ -520,9 +558,18 @@ impl List {
         Frame { lines: out.into_iter().map(|l| if l.is_empty() { l } else { format!("{left}{l}") }).collect(), cursor, hidden: false }
     }
 
+    /// 標題和右邊的數量整個寫出來要多寬；數量照最寬的那一種算，打字篩選時不會變。/ How wide the title and the count beside it are in full; the count at its widest, so typing doesn't change it.
+    fn title_width(&self) -> usize {
+        let total = self.rows.len();
+        let (shown, n) = (total, total);
+        let count = self.words.noun.after(&tr!("{shown} of {total}"), total == 1);
+        let count = if self.ticks.is_some() { tr!("{count}, {n} selected") } else { count };
+        table::width(&self.words.title).saturating_add(GAP).saturating_add(table::width(&count))
+    }
+
     /// 標題，右邊是有幾個；放不下就只有標題。/ The title with the count at the right; just the title when there is no room.
     fn title(&self, block: usize, room: usize, airy: bool, colour: bool) -> String {
-        let title = ui::clip(&self.words.title, block);
+        let title = ui::clip_title(&self.words.title, block);
         let (total, shown) = (self.rows.len(), self.shown.len());
         let noun = self.words.noun;
         let count = if let Some(range) = self.range(room).filter(|_| !airy) {
@@ -661,9 +708,11 @@ impl List {
         };
         // 沒有反白的列（對得上的都選不了）：移動與勾都沒得做；Enter 只在已經勾了東西時還有用。
         // No highlighted row (nothing that matches can be picked): nothing to move to or tick; Enter still does something only when rows are ticked already.
+        // 打的名字選不了的時候，還移得到別的列上。/ With the name that was typed one that can't be picked, there are others to move to.
         let here = self.at.is_some();
         let ticked = !self.chosen().is_empty();
-        let steady: Vec<(&str, &str)> = [here.then_some(("↑↓", ts!("move"))), (here && self.ticks.is_some()).then_some(("Space", ts!("select"))), (here || ticked).then_some(("Enter", enter.as_str()))].into_iter().flatten().collect();
+        let refused = self.refused.and_then(|p| self.shown.get(p)).and_then(|i| self.rows.get(*i)).map(|r| tr!("{} can't be picked", ui::clip(&r.name, NAMED)));
+        let steady: Vec<(&str, &str)> = [(here || refused.is_some()).then_some(("↑↓", ts!("move"))), (here && self.ticks.is_some()).then_some(("Space", ts!("select"))), (here || ticked).then_some(("Enter", enter.as_str()))].into_iter().flatten().collect();
         let esc = [("Esc", self.esc)];
         let page = pages.then_some(("←→", ts!("page")));
         let tab = self.completion().map(|_| ("Tab", ts!("complete")));
@@ -676,6 +725,8 @@ impl List {
             (reminder, color::WARN)
         } else if self.at.is_some() {
             (range.as_str(), color::DIM)
+        } else if let Some(refused) = &refused {
+            (refused.as_str(), color::WARN)
         } else if self.shown.is_empty() {
             ("", color::PLAIN)
         } else {
@@ -1498,6 +1549,19 @@ mod tests {
         assert_eq!(text(&mut list(), 80, 2), [filter, rows[0].clone()]);
         // 很寬的視窗不會把數量拉到最右邊。/ A very wide window doesn't pull the count to its far edge.
         assert_eq!(text(&mut list(), 300, 24), airy);
+        // 標題比清單寬：放得下就整個寫出來，數量在它右邊，篩選時不會擠掉；放不下就從前面省。
+        // A title wider than the list: in full where there is room, with the count to its right, which typing doesn't push out; without room its front goes.
+        let long = "telepy share add › nas › somebody.with.a.long.name (somebody@example.com)";
+        for (cols, typing, want) in [(120, "", format!("  {long}       4 devices")), (120, "natlee", format!("  {long}  1 of 4 devices")), (80, "", format!("  {long}")), (60, "", "  … › somebody.with.a.long.name (somebody@example.com)".to_string())] {
+            let mut l = list();
+            l.words.title = long.into();
+            typed(&mut l, typing);
+            assert_eq!(text(&mut l, cols, 24)[1], want, "{cols} {typing}");
+        }
+        // 可以選好幾個的：勾了幾個也放得下，勾第一個時數量不會不見。/ Where several can be picked, how many are ticked fits too: the count doesn't go when the first is ticked.
+        let mut l = list().ticked(&[0]);
+        l.words.title = long.into();
+        assert_eq!(text(&mut l, 120, 24)[1], format!("  {long}       4 devices, 1 selected"));
     }
 
     #[test]
@@ -1729,6 +1793,32 @@ mod tests {
         assert!(one.chosen().is_empty());
     }
 
+    /// 已經勾著的從勾著開始；說了「一個都不勾也算答案」的，沒勾就按 Enter 就是都不要（還沒選的清單照舊會提醒）。
+    /// A list can start with rows ticked; where nothing ticked is an answer too, Enter without a tick means none (the other lists still remind).
+    #[test]
+    fn nothing_ticked_can_be_an_answer() {
+        use Key::*;
+        let sp = Char(' ');
+        let cases: &[(&str, &[usize], bool, &[Key], Step, &[usize])] = &[
+            ("starts with what was ticked", &[1, 2], true, &[Enter], Step::Chose, &[1, 2]),
+            ("one more", &[1, 2], true, &[sp, Enter], Step::Chose, &[0, 1, 2]),
+            ("none is an answer", &[], true, &[Enter], Step::Chose, &[]),
+            ("also after unticking", &[0], true, &[sp, Enter], Step::Chose, &[]),
+            ("not when nothing matches what was typed", &[], true, &[Char('z'), Char('z'), Enter], Step::Stay, &[]),
+            ("elsewhere it is no answer", &[0], false, &[sp, Enter], Step::Stay, &[]),
+        ];
+        for (what, from, none, keys, want, ticked) in cases {
+            let mut l = list().ticked(from);
+            if *none {
+                l = l.or_none();
+            }
+            text(&mut l, 80, 24);
+            let got = keys.iter().map(|k| l.press(*k)).last().unwrap();
+            assert_eq!((got, l.chosen().as_slice()), (*want, *ticked), "{what}");
+            assert!(!none || !text(&mut l, 100, 24).last().unwrap().contains("first"), "{what}");
+        }
+    }
+
     #[test]
     fn a_list_of_several_shows_its_boxes_its_count_and_its_keys() {
         let mut l = list().several();
@@ -1809,6 +1899,69 @@ mod tests {
         let mut l = List::new(words(), rows());
         typed(&mut l, "co");
         assert_eq!(shown(&l), ["login", "exec", "config", "cp"]);
+    }
+
+    /// 整個名稱都打出來了，Enter 拿的就是它，就算排在前面的列裡也有這幾個字，或只有大小寫不同。
+    /// With a whole name typed, that is the one Enter takes, even where a row before it has those letters too, or differs only in case.
+    #[test]
+    fn a_name_typed_in_full_is_the_one_highlighted() {
+        let rows = ["group:carol-team", "Carol", "carol", "carolyn"].map(|name| Row { name: name.into(), enabled: true, ..Row::default() }).to_vec();
+        for (keys, picked) in [("caro", 0), ("carol", 2), ("Carol", 1), ("CAROL ", 1), ("caroly", 3)] {
+            let mut l = List::new(words(), rows.clone());
+            typed(&mut l, keys);
+            assert_eq!(l.press(Key::Enter), Step::Picked(picked), "{keys:?}");
+        }
+    }
+
+    /// 打出來的那個名字選不了：Enter 不拿別的，一個都不反白，最後一行說它不能選，那一列（寫著為什麼）捲到看得到的地方。要別的那幾個，
+    /// 自己移過去。多打一個字就照平常的來。
+    /// The name that was typed can't be picked: Enter takes no other, nothing is highlighted, the last line says that it can't be
+    /// picked, and its row (which says why) is scrolled into sight. The others are there to move to; one more letter and it is as ever.
+    #[test]
+    fn a_name_typed_in_full_that_cannot_be_picked_leaves_the_rest_alone() {
+        let named = |name: &str, enabled| Row { name: name.into(), enabled, ..Row::default() };
+        let mut rows: Vec<Row> = (0..9).map(|i| named(&format!("carol-{i}"), true)).collect();
+        rows.extend([named("Carol", true), named("carol", false)]);
+        let list = |keys: &str| {
+            let mut l = List::new(words(), rows.clone());
+            typed(&mut l, keys);
+            l
+        };
+        for lines in [24, 12, 5] {
+            let mut l = list("carol");
+            let t = text(&mut l, 80, lines);
+            assert!(chosen(&t).is_empty() && t.iter().any(|line| line.trim() == "carol"), "{lines}: {t:?}");
+            assert!(t.last().unwrap().starts_with("  carol can't be picked") && t.last().unwrap().contains("↑↓ move") && !t.last().unwrap().contains("Enter"), "{lines}: {t:?}");
+            assert_eq!(l.press(Key::Enter), Step::Stay, "{lines}");
+        }
+        for (key, picked) in [(Key::Down, 0), (Key::PageDown, 0), (Key::Home, 0), (Key::Up, 9), (Key::PageUp, 9), (Key::End, 9)] {
+            let mut l = list("carol");
+            l.press(key);
+            assert!(!text(&mut l, 80, 24).last().unwrap().contains("can't be picked"), "{key:?}");
+            assert_eq!(l.press(Key::Enter), Step::Picked(picked), "{key:?}");
+        }
+        assert_eq!(list("carol-").press(Key::Enter), Step::Picked(0));
+        let mut l = list("car");
+        l.press(Key::Complete);
+        assert_eq!((l.press(Key::Enter), l.filter.as_str()), (Step::Stay, "carol"), "completed to that very name");
+        let mut l = list("carol");
+        l.press(Key::Backspace);
+        assert_eq!(l.press(Key::Enter), Step::Picked(0));
+        // 程式自己把反白放到一列上之後，從那一列移起。/ Once the program itself puts the highlight on a row, moving goes on from there.
+        let mut l = list("carol");
+        l.point_at(4);
+        l.press(Key::Down);
+        assert_eq!(l.press(Key::Enter), Step::Picked(5));
+        // 對得上的只有它：沒有別的可以移過去，照沒得選的說。/ When it is all that matches there is nothing to move to, and it is told as when nothing can be picked.
+        let mut l = List::new(words(), vec![named("carol", false), named("dave", true)]);
+        typed(&mut l, "carol");
+        let last = text(&mut l, 80, 24).last().unwrap().clone();
+        assert!(!last.contains("move") && !last.contains("can't be picked") && last.contains(words().none_enabled), "{last}");
+        // 可以勾好幾個的也一樣：空白鍵和 Enter 不動別的。/ Where several can be picked too: Space and Enter leave the others alone.
+        let mut l = List::new(words(), rows.clone()).several();
+        typed(&mut l, "carol");
+        (l.press(Key::Char(' ')), l.press(Key::Enter));
+        assert!(l.chosen().is_empty());
     }
 
     /// 分組的標題：畫在那一組第一列的前面，不算在數量裡、選不到；在篩選時不畫。視窗多矮，反白的那一列都在。

@@ -170,10 +170,11 @@ pub fn render(groups: &[Group], colour: bool) -> String {
 /// The value column needs at least this much room; otherwise values go under their labels (a very narrow terminal, very long labels).
 const VALUE_MIN: usize = 16;
 
-/// 同 [`render`]，但整份不超過 `width` 格：值與提示在自己的那一欄裡折行（接下去的行對齊那一欄），值那一欄剩不到
-/// [`VALUE_MIN`] 格時改排在標籤底下。
-/// Like [`render`], but never wider than `width`: values and hints wrap inside their own column (the following lines
-/// start in that column), and when fewer than [`VALUE_MIN`] cells are left for it, values go under their labels.
+/// 同 [`render`]，但整份不超過 `width` 格（要照抄的指令除外：不拆開）：值與提示在自己的那一欄裡折行（接下去的行對齊
+/// 那一欄），值那一欄剩不到 [`VALUE_MIN`] 格時改排在標籤底下。
+/// Like [`render`], but never wider than `width` (except a command to copy, which is not broken): values and hints wrap
+/// inside their own column (the following lines start in that column), and when fewer than [`VALUE_MIN`] cells are left
+/// for it, values go under their labels.
 pub fn render_to(groups: &[Group], colour: bool, width: usize) -> String {
     let groups: Vec<&Group> = groups.iter().filter(|g| !g.rows.is_empty()).collect();
     let label_width = groups.iter().flat_map(|g| g.rows.iter()).map(|r| table::width(&r.label)).max().unwrap_or(0);
@@ -328,35 +329,54 @@ fn atoms(line: &str, cjk: bool) -> Vec<(usize, String)> {
     }
     // 兩種要黏在一起的：
     // 1. 冒號後面的指令（`Fix: telepy keys check box@pi --yes`、`Connect with: ssh box`）：整條一起留在這一行或一起到
-    //    下一行。指令到這一行結尾、兩格以上的空白或左括號（後面是說明）為止。
+    //    下一行。指令到這一行結尾、兩格以上的空白或左括號（後面是說明）為止；單引號裡的（`'group:ops (a)'`）不算。
     // 2. 旗標與它的值（`--probe 192.168.1.20:22`）：折在中間，下一行開頭就是一個沒頭沒尾的值。值要「看起來像值」
     //    （有數字或標點）：`--plain or …` 的 or 是句子的一部分，不黏。
     // Two things are glued:
     // 1. A command after a colon (`Fix: telepy keys check box@pi --yes`, `Connect with: ssh box`): it stays on this
     //    line whole or moves to the next whole. It ends at the end of the line, at two or more blanks, or at an
-    //    opening bracket (what follows explains it).
+    //    opening bracket (what follows explains it); not at those inside single quotes (`'group:ops (a)'`).
     // 2. A flag and its value (`--probe 192.168.1.20:22`): broken between them, the next line would start with a
     //    value out of nowhere. The value has to look like one (a digit or a punctuation mark in it): the "or" of
     //    `--plain or …` belongs to the sentence and is left alone.
     let is_flag = |w: &str| w.strip_prefix("--").is_some_and(|name| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
     let is_value = |w: &str| !w.starts_with(['(', '-']) && w.trim_end_matches(['.', ',', ';', ':', ')']).chars().any(|c| !c.is_ascii_alphabetic());
     let mut merged: Vec<(usize, String)> = Vec::with_capacity(out.len());
-    let mut command = false;
+    // 後面還有幾個字帶著單引號：開了而沒有另一個來關的是撇號。/ How many words with a single quote are still to come: one that nothing closes is an apostrophe.
+    let mut quotes = out.iter().filter(|(_, word)| word.contains('\'')).count();
+    let (mut command, mut quote) = (false, false);
     for (gap, word) in out {
+        quotes = quotes.saturating_sub(usize::from(word.contains('\'')));
         if let Some(last) = merged.last_mut() {
             // 前面 0 個空白的是中日文裡切開的：指令裡的中文名稱（`ssh 機房-東京`）要黏回去。
             // No blank before it = cut between Chinese or Japanese characters: a name inside the command (`ssh 機房-東京`) is put back together.
-            let of_command = command && gap <= 1 && !word.starts_with(['(', '（']) && !last.1.ends_with(['。', '，', '、', '；']);
+            let of_command = command && (quote || (gap <= 1 && !word.starts_with(['(', '（']) && !last.1.ends_with(['。', '，', '、', '；'])));
             if of_command || (gap == 1 && is_flag(&last.1) && is_value(&word)) {
                 last.1.push_str(&" ".repeat(gap));
                 last.1.push_str(&word);
+                quote = of_command && quotes > 0 && in_quotes(&word, quote);
                 continue;
             }
         }
+        quote = false;
         command = COMMANDS.contains(&word.as_str()) && merged.last().is_some_and(|(_, prev)| prev.ends_with([':', '：']));
         merged.push((gap, word));
     }
     merged
+}
+
+/// 讀完這個字，單引號還開著沒有（shell 的規則：反斜線只在引號外面有用）。/ Whether a single quote is open after this word, by the shell's rules (a backslash counts only outside them).
+fn in_quotes(word: &str, open: bool) -> bool {
+    let (mut open, mut escaped) = (open, false);
+    for c in word.chars() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if !open => escaped = true,
+            '\'' => open = !open,
+            _ => {}
+        }
+    }
+    open
 }
 
 /// 沒有空白的兩個字元之間能不能折行：至少一個是中日文（佔兩格的字），而且標點不會落單——句讀、右括號、小寫假名與長音
@@ -503,16 +523,22 @@ pub fn wrap_hanging(text: &str, first: usize, rest: usize) -> Vec<String> {
     lay(text, first, rest, false)
 }
 
-/// 印完就留在畫面上的話：同 [`wrap_hanging`]，但比一整行還寬的網址不切，自己一行，交給終端機折。終端機折的仍是同一行：
-/// 點得到、複製得到整個網址；telepy 切成兩行的，不認得超連結的終端機（Apple Terminal、tmux、SSH 進去的機器）只打開前半段，
-/// 複製下來中間還多了換行與縮排。會重畫的畫面不能用：那裡一行都不能超過寬度。
-/// Prose that stays on the screen once it is printed: [`wrap_hanging`], except that a web address wider than a line is
-/// not cut but gets a line of its own, for the terminal to fold. A line the terminal folds is still one line: a click
-/// or a copy gets the whole address. Cut in two by telepy, a terminal without hyperlinks (Apple Terminal, tmux, a
-/// machine reached over SSH) opens the first half only, and a copy has a line break and an indent in its middle. Not
-/// for pages that are drawn again: there no line may be too wide.
+/// 印完就留在畫面上的話：同 [`wrap_hanging`]，但比一整行還寬的指令和網址不拆，自己一行，交給終端機折：終端機折的仍是同一行，
+/// 複製得到整條、點得到整個網址。telepy 拆成兩行的指令複製下來也是兩行，貼上去會先執行沒有後半段的那一條；切成兩段的網址，
+/// 不認得超連結的終端機（Apple Terminal、tmux、SSH 進去的機器）只打開前半段。會重畫的畫面不能用：那裡一行都不能超過寬度。
+/// Prose that stays on the screen once it is printed: [`wrap_hanging`], except that a command or a web address wider
+/// than a line is not broken but gets a line of its own, for the terminal to fold. A line the terminal folds is still
+/// one line: a copy gets all of it, a click the whole address. A command that telepy breaks in two copies as two lines,
+/// and pasting them runs the first without its second half; of an address cut in two, a terminal without hyperlinks
+/// (Apple Terminal, tmux, a machine reached over SSH) opens the first half only. Not for pages that are drawn again:
+/// there no line may be too wide.
 fn prose(text: &str, first: usize, rest: usize) -> Vec<String> {
     lay(text, first, rest, true)
+}
+
+/// 一個字（[`atoms`] 的）是不是一條要照抄的指令：冒號後面的，或反引號裡的。/ Whether a word (one of [`atoms`]) is a command to copy: one after a colon, or inside backticks.
+fn is_command(word: &str) -> bool {
+    word.trim_start_matches(['(', '（', '「', '`']).split_once(' ').is_some_and(|(first, _)| COMMANDS.contains(&first))
 }
 
 /// 這個字裡有沒有網址（`http://`、`https://`；顏色碼與超連結不算）。純函式。
@@ -522,7 +548,7 @@ fn is_address(word: &str) -> bool {
     seen.contains("https://") || seen.contains("http://")
 }
 
-/// `whole`：比一整行還寬的網址不切（[`prose`]）。/ `whole`: a web address wider than a line is not cut ([`prose`]).
+/// `whole`：比一整行還寬的指令和網址不拆（[`prose`]）。/ `whole`: a command or a web address wider than a line is not broken ([`prose`]).
 fn lay(text: &str, first: usize, rest: usize, whole: bool) -> Vec<String> {
     let width = |s: &str| table::width(&crate::tapi::strip_ansi(s));
     let mut out = Vec::new();
@@ -539,7 +565,8 @@ fn lay(text: &str, first: usize, rest: usize, whole: bool) -> Vec<String> {
         let (mut cur, mut used, mut any) = (String::new(), 0usize, false);
         while let Some((gap, word)) = queue.pop_front() {
             let w = width(&word);
-            if w > rest.max(1).saturating_sub(indent).max(1) && word.contains([' ', GLUE]) {
+            let command = whole && is_command(&word);
+            if !command && w > rest.max(1).saturating_sub(indent).max(1) && word.contains([' ', GLUE]) {
                 // 比一整行還寬的反引號段落或指令：還給它的字，照一般的折。/ A code span or a command wider than a whole line: back to its words, wrapped as usual.
                 let parts: Vec<&str> = word.split([' ', GLUE]).filter(|p| !p.is_empty()).collect();
                 for (i, part) in parts.iter().enumerate().rev() {
@@ -562,12 +589,12 @@ fn lay(text: &str, first: usize, rest: usize, whole: bool) -> Vec<String> {
             let room = limit.saturating_sub(indent).max(1);
             if w <= room {
                 (cur, used) = (word, w);
-            } else if whole && is_address(&word) {
+            } else if command || (whole && is_address(&word)) {
                 out.push(format!("{pad}{word}").replace(GLUE, " "));
                 (any, limit) = (true, rest.max(1));
             } else {
                 let (head, tail) = cut(&word, room);
-                out.push(format!("{pad}{head}"));
+                out.push(format!("{pad}{head}").replace(GLUE, " "));
                 (any, limit) = (true, rest.max(1));
                 if !tail.is_empty() {
                     queue.push_front((0, tail));
@@ -896,6 +923,24 @@ pub fn clip(text: &str, max: usize) -> String {
     }
     out.push('…');
     out
+}
+
+/// 標題「哪個指令 › 選了什麼 › 現在問什麼」切到 `max` 格寬：放不下時從前面省，最後那一段才是這一頁在問的。
+/// A title ("which command › what was picked › what is asked now") in `max` cells: without room the front goes first, the last part being what the page asks.
+pub fn clip_title(title: &str, max: usize) -> String {
+    const BETWEEN: &str = " › ";
+    if table::width(title) <= max {
+        return title.to_string();
+    }
+    let mut rest = title;
+    while let Some((_, after)) = rest.split_once(BETWEEN) {
+        rest = after;
+        let shorter = format!("…{BETWEEN}{rest}");
+        if table::width(&shorter) <= max {
+            return shorter;
+        }
+    }
+    clip(rest, max)
 }
 
 /// `1 host`、`3 hosts`。
@@ -1658,6 +1703,8 @@ mod tests {
         assert_eq!(wrap("Start it: telepy vpn office-pi@pi 192.168.1.0/24 --dns-domain corp.lan", 30), ["Start it: telepy vpn", "office-pi@pi 192.168.1.0/24", "--dns-domain corp.lan"]);
         assert_eq!(wrap("The service: sudo asks once", 20), ["The service: sudo", "asks once"], "not every word after a colon is a command");
         assert_eq!(wrap(&format!("office-pi:/var/log/syslog → ./syslog (47{GLUE}KB)"), 40), ["office-pi:/var/log/syslog → ./syslog", "(47 KB)"]);
+        // 一個字比較窄的第一行還寬、從中間切開時也是。/ Also in a word wider than a narrower first line, which is cut inside.
+        assert_eq!(wrap_hanging(&format!("47{GLUE}KB{GLUE}sent"), 7, 20), ["47 KB s", "ent"]);
         // 雙引號裡的東西不拆開。/ What is inside double quotes stays whole.
         assert_eq!(wrap("~/.zshrc line 1: eval \"$(telepy completions zsh)\" (backed up first)", 40), ["~/.zshrc line 1:", "eval \"$(telepy completions zsh)\" (backed", "up first)"]);
         assert_eq!(wrap("Telepy hasn't put your key \"my laptop key\" on box", 30), ["Telepy hasn't put your key", "\"my laptop key\" on box"]);
@@ -1835,6 +1882,44 @@ mod tests {
         }
     }
 
+    /// 印完就留在畫面上的話：指令比一整行還寬也不從中間換行，自己一行（交給終端機折，複製下來才是完整的一條；
+    /// 斷成兩行的，貼上去會先執行前半段）。前後的話照常折。會重畫的畫面用 [`wrap`]，那裡一行都不能超過。
+    /// Prose that stays on the screen: a command wider than a line gets no line break inside but a line of its own (the
+    /// terminal folds it, so it copies whole; broken in two, its first half would run by itself when pasted). The words
+    /// around it wrap as usual. Pages that are drawn again use [`wrap`], where no line may be too wide.
+    #[test]
+    fn a_command_wider_than_a_line_is_printed_unbroken() {
+        let command = "telepy share add nas carol --permission edit --no-accounts --until 2026-12-31T21:37:27+08:00";
+        let share = format!("To share it again: {command}");
+        assert_eq!(hinted(&share, 60, false), format!("  To share it again:\n  {command}\n"));
+        assert_eq!(hinted(&share, 200, false), format!("  {share}\n"), "with room for it, it stays in its sentence");
+        assert_eq!(said(Mark::Warn, &share, 60, false), format!("! To share it again:\n  {command}\n"));
+        assert_eq!(failed(&format!("Nope.\n  {share}"), 60, false), format!("✗ telepy: Nope.\n  To share it again:\n  {command}\n"));
+        assert_eq!(failed(&share, 60, false), format!("✗ telepy: To share it again:\n  {command}\n"));
+        assert_eq!(told(&share, color::PLAIN, 60, false), format!("To share it again:\n{command}\n"));
+        let mut g = Group::new("");
+        g.row("again", "gone").hint(&share);
+        assert_eq!(render_to(&[g], false, 60), format!("  again  gone\n         To share it again:\n         {command}\n"));
+        // 反引號裡的也是；後面的話從下一行接著說。/ One in backticks too; what follows it goes on in the next line.
+        assert_eq!(hinted(&format!("Then run `{command}` and wait."), 60, false), format!("  Then run\n  `{command}`\n  and wait.\n"));
+        assert_eq!(hinted(&format!("Again: {command}   (its end as it was)"), 60, false), format!("  Again:\n  {command}\n  (its end as it was)\n"));
+        // 替 shell 加了單引號的名稱裡有括號、兩個空白或句號：還在引號裡，指令沒有結束。沒有關起來的那一個是撇號，不是引號。
+        // A name quoted for the shell with a bracket, two blanks or a full stop in it: still inside the quotes, so the command isn't over. One that nothing closes is an apostrophe and no quote.
+        for name in ["'group:ops (a)'", "'group:R&D  team'", "'group:it'\\''s  (ours)'", "'group:機房。東京（備用） x'"] {
+            let command = format!("telepy share add nas {name} --no-accounts --until 2027-01-31T21:37:27+08:00");
+            for lang in [lang::Lang::En, lang::Lang::Ja] {
+                let _said = lang::Speaking::now(lang);
+                assert_eq!(hinted(&format!("Again: {command}"), 60, false), format!("  Again:\n  {command}\n"), "{lang:?}");
+                assert_eq!(hinted(&format!("Again: {command}   (the end of it, as it was before)"), 60, false), format!("  Again:\n  {command}\n  (the end of it, as it was before)\n"), "{lang:?}");
+            }
+        }
+        // 引號裡的反斜線就是反斜線：名稱以它結尾，引號還是關起來了，指令到那裡為止。/ Within quotes a backslash is just that: behind a name that ends with one the quote is closed all the same, and the command ends there.
+        assert_eq!(hinted("Again: telepy share rm nas 'group:R&D\\'  (it's carol's group)", 45, false), "  Again: telepy share rm nas 'group:R&D\\'\n  (it's carol's group)\n");
+        assert_eq!(hinted("Look: ssh the-room-of-somebody's  (or any other)", 40, false), "  Look: ssh the-room-of-somebody's  (or\n  any other)\n");
+        // 引號裡的名稱不是指令，太寬就照字折。/ A name in quotes is no command: too wide, it wraps at its words.
+        assert_eq!(hinted("called \"the one in the back of the server room\"", 30, false), "  called \"the one in the back\n  of the server room\"\n");
+    }
+
     /// 寬度：終端機的；不是終端機時看 COLUMNS，再沒有就 100。散文留最後一格、最多 100 格。
     /// The width: the terminal's; no terminal = COLUMNS, else 100. Prose keeps the last column free and stops at 100.
     #[test]
@@ -1867,7 +1952,9 @@ mod tests {
             "This computer\n  ✓ ssh config dir\n      /Users/someone/Library/\n      Application\n      Support/telepy/ssh\n  ! ssh key\n      this computer has none\n      `telepy keys add` makes\n      and adds one (ssh / scp\n      / sftp need it)\n"
         );
         for width in 24..120 {
-            assert!(render_to(std::slice::from_ref(&g), false, width).lines().all(|l| table::width(l) <= width), "{width}");
+            // 只有指令可以超過：它不拆開。/ Only a command may be wider: it is not broken.
+            let fits = |l: &str| table::width(l) <= width || l.trim() == "`telepy keys add`";
+            assert!(render_to(std::slice::from_ref(&g), false, width).lines().all(fits), "{width}");
         }
     }
 
@@ -1939,6 +2026,16 @@ mod tests {
         assert_eq!(clip("tunnels:read ssh:exec ssh:files", 14), "tunnels:read …");
         assert_eq!(clip("short", 14), "short");
         assert_eq!(table::width(&clip("通道通道通道通道", 9)), 9);
+        for (max, want) in [
+            (47, "telepy share add › nas › alice › Can sign in to"),
+            (46, "… › nas › alice › Can sign in to"),
+            (31, "… › alice › Can sign in to"),
+            (20, "… › Can sign in to"),
+            (17, "Can sign in to"),
+            (9, "Can sign…"),
+        ] {
+            assert_eq!(clip_title("telepy share add › nas › alice › Can sign in to", max), want, "{max}");
+        }
     }
 
     #[test]
