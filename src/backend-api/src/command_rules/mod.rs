@@ -15,6 +15,7 @@
 pub mod line;
 pub mod matcher;
 pub mod terminal;
+pub mod typed;
 
 use crate::util::TimeMath;
 use crate::util::Locked;

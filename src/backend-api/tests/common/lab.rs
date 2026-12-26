@@ -446,6 +446,8 @@ pub struct MachineOpts {
     /// prints `ran:<line>` and records it in [`Machine::commands`]. Command rules read the echoed line.
     /// `later` answers 0.8 s late (a command still running when the browser drops).
     pub echo_shell: bool,
+    /// echo_shell 的回顯分兩半，中間停這麼久（訊號不好的網路）。/ The echo shell's echo comes in two halves with this pause between them (a shaky network).
+    pub echo_hiccup: Option<std::time::Duration>,
     /// 假裝是 Windows：`uname -s` 失敗（9009），`Get-LocalGroupMember` 的 PowerShell 探測印出 `<home>/ProgramData`
     /// 與 `windows_admins`；像 Win32-OpenSSH 一樣，`windows_admins` 裡的帳號**只看**共用的
     /// `<home>/ProgramData/ssh/administrators_authorized_keys`，不看自己的 `~/.ssh/authorized_keys`。
@@ -718,6 +720,7 @@ impl server::Handler for SshdHandler {
         }
         if self.m.opts.echo_shell {
             let commands = self.m.commands.clone();
+            let hiccup = self.m.opts.echo_hiccup;
             tokio::spawn(async move {
                 let _ = ch.data_bytes(format!("{banner}$ ").into_bytes()).await;
                 let mut s = ch.into_stream();
@@ -764,6 +767,15 @@ impl server::Handler for SshdHandler {
                     }
                     if pause {
                         tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                    }
+                    let mut out = out.as_str();
+                    if let Some(pause) = hiccup {
+                        let (first, rest) = out.split_at(out.floor_char_boundary(out.len() / 2));
+                        if s.write_all(first.as_bytes()).await.is_err() {
+                            break;
+                        }
+                        tokio::time::sleep(pause).await;
+                        out = rest;
                     }
                     if s.write_all(out.as_bytes()).await.is_err() {
                         break;
