@@ -197,7 +197,7 @@ export const files = {
     "files.flow.accountSub": "The device account the files belong to",
     "files.flow.device": "device",
     "files.flow.linkWeb": "Secure web requests",
-    "files.flow.linkChannel": "One shared SFTP channel in the tunnel",
+    "files.flow.linkChannel": "One shared SFTP channel",
     "files.flow.here": "You are looking at",
     "files.flow.now.connecting": "Connecting to the device…",
     "files.flow.now.idle": "Connected. Nothing is running right now.",
