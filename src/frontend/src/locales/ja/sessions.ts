@@ -50,6 +50,8 @@ export const sessions: Record<keyof typeof source, string> = {
     "sessions.lost.detachOff": "このトンネルが切断されたシェルを保持しなくなったため、切断後に保持されていた{kind}のセッションが終了しました。",
     "sessions.lost.ssh.accessRemoved": "このトンネルへのアクセスが削除されたため、Telepy 経由のノート PC の SSH が切断されました。",
     "sessions.lost.ssh.loginRemoved": "このトンネルで使えるログインアカウントがなくなったため、Telepy 経由のノート PC の SSH が切断されました。",
+    "sessions.lost.keyRemoved": "サインインに使った SSH キーが Telepy で削除されたため、Telepy 経由のノート PC の SSH が切断されました。",
+    "sessions.lost.keyExpired": "サインインに使った SSH キーの有効期限が切れたため、Telepy 経由のノート PC の SSH が切断されました。キーのページで延長すると、また接続できます。",
     "sessions.lost.watch": "このトンネルの管理者でなくなったため、そのターミナルの閲覧を終了しました。",
     "sessions.need.terminal": "Web ターミナルにはトンネルへのアクセスと、ログインしているアカウントが必要です。",
     "sessions.need.files": "ファイルマネージャーにはトンネルへのアクセスと、ログインしているアカウントが必要です。",

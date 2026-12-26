@@ -186,6 +186,229 @@ async fn losing_access_ends_files_laptop_ssh_and_watchers() {
     assert!(has_kind(&lab.app.state.presence.for_tunnel(id), "terminal", "bob"), "the watched shell stays");
 }
 
+// ---------------------------------------------------------------- a key that is gone
+
+/// 這個人這把個人金鑰的 id（沒有 = None）。/ The id of this person's personal key (None when Telepy has none).
+async fn key_id(lab: &Lab, user: &LabUser) -> Option<i64> {
+    let r = lab.app.get("/api/reverse/user/keys", Some(&user.token)).await;
+    r.json.as_array().and_then(|l| l.iter().find(|k| k["key"].as_str().is_some_and(|key| key.starts_with(&user.key.bare())))).and_then(|k| k["id"].as_i64())
+}
+
+/// gateway 事件裡這一句有幾筆（不屬於任何通道的事件也算）。紀錄是累積的，所以每一步比的是「比剛才多」。
+/// How many times the gateway's log holds this sentence (events that belong to no tunnel included). The log only
+/// grows, so each step asks for "more than before".
+async fn logged(lab: &Lab, kind: &str, needle: &str) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM telepy_gateway_event WHERE event = ? AND instr(message, ?) > 0").bind(kind).bind(needle).fetch_one(&lab.app.state.db.read).await.unwrap()
+}
+
+/// 等到這一句比 `before` 多。/ Wait until this sentence is there more often than `before`.
+async fn wait_logged(lab: &Lab, kind: &str, needle: &str, before: i64) {
+    for _ in 0..100 {
+        if logged(lab, kind, needle).await > before {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("no new {kind} event with {needle:?}");
+}
+
+/// 被停住的那個 ssh：測試在恢復它之前就失敗的話，離開時把它結束掉。停住的行程不會自己走（它處理不了任何事，連
+/// ControlPersist 的時間都不會到），留著就一直在這台機器上。
+/// The ssh that was stopped: when the test fails before it resumes it, it is ended on the way out. A stopped process
+/// never leaves by itself (it handles nothing, not even its ControlPersist time), so left alone it stays on this machine.
+struct Stopped {
+    pid: u32,
+    resumed: bool,
+}
+
+impl Stopped {
+    fn signal(&self, sig: &str) -> bool {
+        std::process::Command::new("kill").args([sig, &self.pid.to_string()]).status().is_ok_and(|s| s.success())
+    }
+}
+
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        if !self.resumed {
+            self.signal("-KILL");
+        }
+    }
+}
+
+/// 「為什麼結束」裡這個原因的筆電 ssh 有幾筆。/ How many laptop ssh "why did it end" holds with this reason.
+async fn ended_with(lab: &Lab, user: &LabUser, why: &str) -> usize {
+    let r = lab.app.get("/api/sessions/ended", Some(&user.token)).await;
+    r.json["ended"].as_array().map_or(0, |l| l.iter().filter(|e| e["kind"] == "ssh" && e["reason"] == why).count())
+}
+
+/// 一條以個人金鑰登入的連線，活不過那把金鑰。刪金鑰是筆電不見時做的事：只擋「之後的登入」的話，拿著那台筆電的人手上
+/// 開著的 shell 會一直開著。
+/// ① 金鑰沒了（在 Telepy 刪掉、換成另一把、到期），用它登入的筆電 ssh 就斷，並說是哪一種；同一個人用另一把金鑰登入的
+///    那個照常；金鑰回來了又連得上。
+/// ② 留著、上面沒有任何 session 的 gateway 連線（OpenSSH 的 ControlMaster）什麼都做不了：開不了到裝置的通道、登記
+///    不了轉發（不然裝置離線時它可以佔住那個 port 冒充裝置）、看不到招呼；重新檢查時整條被關掉，它先前登記的轉發也放掉。
+/// ③ 帳號被停用時，留著沒在用的連線也被關掉。
+/// A connection signed in with a personal key does not outlive that key. Deleting a key is what one does when a laptop
+/// is lost: were only later sign-ins refused, the shell open in the hands of whoever holds that laptop would stay open.
+/// ① A key that is gone (deleted in Telepy, replaced by another, expired) ends the laptop ssh it signed in, and says
+///    which; the same person's ssh signed in with another key carries on; with the key back it connects again.
+/// ② A gateway connection that is kept with no session on it (OpenSSH's ControlMaster) can do nothing: no channel to
+///    a device, no forward (or it could hold the port and pose as the device while that is offline), no greeting; the
+///    recheck closes it altogether and lets go of a forward it registered earlier.
+/// ③ A disabled account's kept connection is closed as well.
+#[tokio::test]
+async fn a_key_that_is_gone_ends_the_ssh_it_signed_in() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    // 同一個人的第二把金鑰（另一台電腦）。/ The same person's second key (another computer).
+    let other = LabUser { id: alice.id, username: alice.username.clone(), token: alice.token.clone(), key: lab.keygen("alice-desk") };
+    let keys = "/api/reverse/user/keys";
+    let r = lab.app.post(keys, Some(&alice.token), json!({"host_friendly_name": "alice-desk", "key": other.key.public})).await;
+    assert!(r.status.is_success(), "{}", r.text);
+    let boxm = lab.machine("box", &[("ubuntu", &[&lab.service, &alice.key, &other.key])], false).await;
+    let dev = lab.device(&alice, "box", &boxm).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    let id = dev.tunnel_id;
+    let laptop = [(Hop::Tunnel(&dev), "ubuntu")];
+    let mut hub = lab.app.state.hub.subscribe_user(alice.id);
+    let spare = lab.keygen("alice-new");
+
+    // ① (怎麼沒的, 告訴本人的原因, 寫進通道紀錄與「為什麼結束」的那句)
+    // ① (how the key goes, the reason told, the sentence in the tunnel's log and in "why did it end")
+    let cases = [
+        ("deleted", "key_removed", "the SSH key it signed in with was deleted"),
+        ("replaced", "key_removed", "the SSH key it signed in with was deleted"),
+        ("expired", "key_expired", "the SSH key it signed in with has expired"),
+    ];
+    for (how, reason, why) in cases {
+        let key = key_id(&lab, &alice).await.unwrap_or_else(|| panic!("{how}: alice has her key"));
+        let (events, ended) = (logged(&lab, "session_ended", &format!("Laptop SSH by alice from 127.0.0.1 ended by {ENDED_BY}: {why}")).await, ended_with(&lab, &alice, why).await);
+        let (run, kept, _) = tokio::join!(lab.laptop_exec(&alice, &laptop, "sleep 20"), lab.laptop_exec(&other, &laptop, "sleep 6"), async {
+            wait_presence(&lab, id, "two laptop ssh", |p| p.iter().filter(|e| e.kind.as_str() == "ssh" && e.username == "alice").count() == 2).await;
+            match how {
+                "deleted" => assert_eq!(lab.app.delete(&format!("{keys}/{key}"), Some(&alice.token)).await.status, StatusCode::NO_CONTENT),
+                "replaced" => assert!(lab.app.patch(&format!("{keys}/{key}"), Some(&alice.token), json!({"key": spare.public})).await.status.is_success()),
+                _ => {
+                    // 時間到了：沒有人按任何東西，下一次重新檢查接住它（正式跑的時候是每 10 秒一輪的 `access_recheck::run`）。
+                    // Its time came: nobody pressed anything, the next recheck catches it (in a running server, the 10 s pass of `access_recheck::run`).
+                    sqlx::query("UPDATE authorized_keys_userauthorizedkeys SET expires_at = '2001-01-01 00:00:00.000000' WHERE id = ?").bind(key).execute(&lab.app.state.db.write).await.unwrap();
+                    telepy_server::access_recheck::recheck(&lab.app.state, None, None, ENDED_BY).await;
+                }
+            }
+        });
+        // 20 秒的那個沒跑完就斷了（跑完的話 `ok`）。/ The 20 s one was cut before its end (run to the end, it is `ok`).
+        assert!(!run.ok, "{how}: the laptop ssh must be cut: {run:?}");
+        // 另一把金鑰登入的那個跑完它的 6 秒（被切掉的話會失敗）。/ The one another key signed in runs its 6 s to the end (cut, it would fail).
+        assert!(kept.ok, "{how}: the ssh another key signed in carries on: {kept:?}");
+        let note = session_ended(&mut hub, "ssh").await;
+        assert_eq!((note["reason"].as_str(), note["by"].as_str()), (Some(reason), Some(ENDED_BY)), "{how}: {note}");
+        wait_logged(&lab, "session_ended", &format!("Laptop SSH by alice from 127.0.0.1 ended by {ENDED_BY}: {why}"), events).await;
+        assert_eq!(ended_with(&lab, &alice, why).await, ended.saturating_add(1), "{how}: one more laptop ssh ended for this reason, the other key's is not among them");
+        wait_presence(&lab, id, "without ssh", |p| !has_kind(p, "ssh", "alice")).await;
+        // 金鑰不在時連不上；回來了（重新加入、換回來、續期）就連得上。/ Without the key nothing connects; back (added again, put back, renewed), it does.
+        let run = lab.laptop_exec(&alice, &laptop, "whoami").await;
+        assert!(!run.ok, "{how}: no sign-in with a key that is gone: {run:?}");
+        let r = match how {
+            "deleted" => lab.app.post(keys, Some(&alice.token), json!({"host_friendly_name": "alice-laptop", "key": alice.key.public})).await,
+            "replaced" => lab.app.patch(&format!("{keys}/{key}"), Some(&alice.token), json!({"key": alice.key.public})).await,
+            _ => lab.app.patch(&format!("{keys}/{key}"), Some(&alice.token), json!({"expires_at": "2099-12-31"})).await,
+        };
+        assert!(r.status.is_success(), "{how}: {}", r.text);
+        let run = lab.laptop_exec(&alice, &laptop, "whoami").await;
+        assert!(run.ok && run.stdout.contains("ubuntu"), "{how}: with the key back: {run:?}");
+    }
+
+    // ② 登入時金鑰還在，之後上面沒有任何 session。金鑰的時間到了（還沒輪到重新檢查）：這條連線已經什麼都做不了。
+    // ② Signed in while the key was there, no session on it afterwards. The key's time comes (the recheck has not run
+    // yet): the connection can already do nothing.
+    let cfg = lab.laptop_config(&alice, &laptop);
+    let ctl = lab.dir.path().join("gw.ctl");
+    let mut text = std::fs::read_to_string(&cfg).unwrap();
+    text.push_str(&format!("\nHost telepy-ssh-server\n    ControlMaster auto\n    ControlPath {}\n    ControlPersist 60\n", ctl.display()));
+    std::fs::write(&cfg, text).unwrap();
+    let ssh = |args: &[&str]| {
+        let mut c = tokio::process::Command::new("ssh");
+        c.arg("-F").arg(&cfg).args(args).stdin(std::process::Stdio::null()).kill_on_drop(true);
+        async move { tokio::time::timeout(Duration::from_secs(30), c.output()).await.expect("ssh answers within 30 s").unwrap() }
+    };
+    let kept = || async { ssh(&["-O", "check", "telepy-ssh-server"]).await.status.success() };
+    let gone = || async {
+        for _ in 0..50 {
+            if !kept().await {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        false
+    };
+    // alice 的另一條通道，裝置不在線上：她的個人金鑰可以替它登記轉發（裝置就是這樣用個人金鑰連上來的）。
+    // Another tunnel of alice's whose device is not connected: her personal key may register its forward (this is how a
+    // device signs in with a personal key).
+    let issue = lab.app.get("/api/reverse/issue/token", Some(&alice.token)).await.json["token"].as_str().unwrap().to_string();
+    let r = lab.app.post(&format!("/api/reverse/create/key/{issue}"), Some(&alice.token), json!({"host_friendly_name": "spare", "key": lab.keygen("spare-device").public})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let spare_port = u16::try_from(r.json["reverse_port"].as_i64().unwrap()).unwrap();
+    let gateway = lab.app.state.gateway.clone();
+    let expire = "UPDATE authorized_keys_userauthorizedkeys SET expires_at = '2001-01-01 00:00:00.000000' WHERE id = ?";
+    let why = "the SSH key it signed in with has expired";
+
+    let first = ssh(&["hop0", "whoami"]).await;
+    assert!(first.status.success() && String::from_utf8_lossy(&first.stdout).contains("ubuntu"), "{first:?}");
+    assert!(kept().await, "the gateway connection is kept");
+    let greeting = ssh(&["telepy-ssh-server"]).await;
+    assert!(String::from_utf8_lossy(&greeting.stdout).contains("box"), "the greeting lists her device while the key is there: {greeting:?}");
+    let _ = ssh(&["-O", "forward", "-R", &format!("{spare_port}:localhost:22"), "telepy-ssh-server"]).await;
+    assert!(gateway.has_forward(spare_port), "a forward registered while the key was there");
+    wait_presence(&lab, id, "without ssh", |p| !has_kind(p, "ssh", "alice")).await;
+    let key = key_id(&lab, &alice).await.expect("alice has her key");
+    sqlx::query(expire).bind(key).execute(&lab.app.state.db.write).await.unwrap();
+    let again = ssh(&["hop0", "whoami"]).await;
+    assert!(kept().await && !again.status.success(), "the same connection opens no channel to a device: {again:?}");
+    wait_event(&lab, &alice.token, id, "refused_direct", why).await;
+    let _ = ssh(&["-O", "forward", "-R", &format!("{}:localhost:22", dev.reverse_port), "telepy-ssh-server"]).await;
+    wait_event(&lab, &alice.token, id, "refused_forward", why).await;
+    let greeting = ssh(&["telepy-ssh-server"]).await;
+    assert!(kept().await && !String::from_utf8_lossy(&greeting.stdout).contains("box"), "no greeting, so no list of her devices: {greeting:?}");
+    // 輪到重新檢查：整條連線被關掉，它登記的轉發放掉（裝置才接得回來），紀錄說為什麼。
+    // The recheck's turn: the whole connection is closed, the forward it registered is let go (so the device can take
+    // the port back), and the log says why.
+    // 對方不讀也不關（筆電睡著了、斷網了）：先把留著的那個 ssh 停住再檢查。Telepy 這一邊不等它：檢查照樣跑完，轉發放掉，
+    // 連線離開名單；之後幾輪也不會卡在它身上。
+    // The other end neither reads nor closes (a laptop asleep, or off the network): the kept ssh is stopped before the
+    // recheck. Telepy's side does not wait for it: the recheck returns, the forward is let go, the connection leaves the
+    // list; later passes do not get stuck on it either.
+    let check = ssh(&["-O", "check", "telepy-ssh-server"]).await;
+    let said = String::from_utf8_lossy(&check.stderr).to_string() + &String::from_utf8_lossy(&check.stdout);
+    let master = said.split("pid=").nth(1).and_then(|p| p.split(')').next()).and_then(|p| p.trim().parse::<u32>().ok()).unwrap_or_else(|| panic!("the kept ssh's pid: {said:?}"));
+    let mut stopped = Stopped { pid: master, resumed: false };
+    assert!(stopped.signal("-STOP"), "the kept ssh is stopped");
+    let closed = logged(&lab, "session_ended", &format!("closed: {why}")).await;
+    for pass in 0..14 {
+        tokio::time::timeout(Duration::from_secs(20), telepy_server::access_recheck::recheck(&lab.app.state, None, None, ENDED_BY)).await.unwrap_or_else(|_| panic!("pass {pass} got stuck on a connection whose other end is silent"));
+        assert!(!gateway.has_forward(spare_port), "pass {pass}: the forward is let go by the server itself, whatever the other end does");
+        assert_eq!(gateway.person_conns(), 0, "pass {pass}: and the connection is off the list at once");
+        assert_eq!(logged(&lab, "session_ended", &format!("closed: {why}")).await, closed.saturating_add(1), "pass {pass}: the log says why, once");
+    }
+    // 金鑰後來續期了：被關掉的那條連線不會活回來。/ The key is renewed later: the connection that was closed does not come back.
+    assert!(lab.app.patch(&format!("{keys}/{key}"), Some(&alice.token), json!({"expires_at": "2099-12-31"})).await.status.is_success());
+    assert!(stopped.signal("-CONT"), "the kept ssh runs again");
+    stopped.resumed = true;
+    assert!(gone().await, "the kept connection is closed, key renewed or not");
+    assert!(!gateway.has_forward(spare_port) && gateway.person_conns() == 0, "and it registered nothing on its way out");
+    let _ = ssh(&["-O", "exit", "telepy-ssh-server"]).await;
+
+    // ③ 帳號被停用：留著沒在用的連線也被關掉（以前要等它自己斷）。
+    // ③ The account is disabled: a connection kept with nothing on it is closed too (it used to stay until it dropped by itself).
+    let first = ssh(&["hop0", "whoami"]).await;
+    assert!(first.status.success() && kept().await, "a new kept connection with the key back: {first:?}");
+    wait_presence(&lab, id, "without ssh", |p| !has_kind(p, "ssh", "alice")).await;
+    let r = lab.app.post(&format!("/api/user/users/{}", alice.id), Some(&lab.admin_token), json!({"is_active": false})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert!(gone().await, "a disabled account's kept connection is closed");
+    assert!(logged(&lab, "session_ended", "closed: its account may no longer use personal SSH keys").await > 0);
+    let _ = ssh(&["-O", "exit", "telepy-ssh-server"]).await;
+}
+
 // ---------------------------------------------------------------- disabling an account
 
 const REDIRECT: &str = "http://localhost:33418/callback";

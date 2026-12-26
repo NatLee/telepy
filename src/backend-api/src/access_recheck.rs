@@ -44,6 +44,40 @@ pub struct SessionView<'a> {
     pub detached: bool,
     /// 看別人的終端機時，被看的那個人。/ For a watcher: whose shell.
     pub watched_user: Option<i64>,
+    /// 筆電的 ssh：登入時用的個人金鑰現在不在了（None = 還在，或這種 session 不是用金鑰登入的）。
+    /// Laptop SSH: the personal key that signed it in is gone now (None = still there, or a kind no key signs in).
+    pub key_gone: Option<KeyGone>,
+}
+
+/// 登入時用的個人金鑰怎麼不在了。/ How the personal key that signed a session in went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyGone {
+    /// 在 Telepy 被刪掉（或換成另一把、帳號沒了）。/ Deleted in Telepy (or replaced by another, or its account is gone).
+    Removed,
+    /// 到期了。/ Its time ran out.
+    Expired,
+}
+
+impl KeyGone {
+    /// 寫進事件、告訴本人的那句。/ The sentence for the log and for the person.
+    pub fn why(self) -> &'static str {
+        match self {
+            Self::Removed => "the SSH key it signed in with was deleted",
+            Self::Expired => "the SSH key it signed in with has expired",
+        }
+    }
+}
+
+/// 這把金鑰（`類型 base64`）現在還是不是這個人沒到期的個人金鑰；不是的話是哪一種。gateway 開通道前、以及重新檢查
+/// 進行中的 session 時問的是同一個問題。
+/// Whether this key (`type base64`) is still an unexpired personal key of this person, and if not, which way it went.
+/// The gateway asks it before it opens a channel, the recheck of live sessions asks the same.
+pub async fn key_gone(pool: &db::Db, user_id: i64, bare: &str) -> sqlx::Result<Option<KeyGone>> {
+    let like = db::tunnels::key_pattern(bare);
+    if db::keys::user_key_owner_by_prefix(pool, &like).await? == Some(user_id) {
+        return Ok(None);
+    }
+    Ok(Some(if db::keys::expired_user_key_by_prefix(pool, &like).await?.is_some() { KeyGone::Expired } else { KeyGone::Removed }))
 }
 
 /// 這個人現在對這條隧道還有什麼（[`recheck`] 從資料庫讀出來）。/ What the person has on the tunnel, as of now.
@@ -79,6 +113,11 @@ pub enum Lost {
     NotManager,
     /// 斷線中，而隧道政策（`never`）或站台現在說「斷線就結束」。/ Detached, and the tunnel or the site now says "end at once".
     DetachOff,
+    /// 筆電的 ssh：登入時用的個人金鑰被刪掉 / 到期了。刪金鑰是筆電不見時做的事：只擋之後的登入，那台筆電手上開著的
+    /// 就會一直開著。
+    /// Laptop SSH: the personal key that signed it in was deleted / has expired. Deleting a key is what one does when
+    /// a laptop is lost: were only later sign-ins refused, what that laptop has open would stay open.
+    Key(KeyGone),
 }
 
 impl Lost {
@@ -90,6 +129,8 @@ impl Lost {
             Self::Tunnel | Self::NotManager => "access_removed",
             Self::Login => "login_removed",
             Self::DetachOff => "detach_off",
+            Self::Key(KeyGone::Removed) => "key_removed",
+            Self::Key(KeyGone::Expired) => "key_expired",
         }
     }
 
@@ -102,19 +143,20 @@ impl Lost {
             Self::Login => "the login account is no longer allowed".into(),
             Self::NotManager => "they no longer manage this tunnel".into(),
             Self::DetachOff => "this tunnel no longer keeps disconnected shells".into(),
+            Self::Key(gone) => gone.why().into(),
         }
     }
 }
 
 /// 純函式：這個 session 還能不能開著。帳號 → 功能 → 各種 session 自己要的權限：
 /// - 終端機 / 檔案 / 遠端瀏覽器 / 遠端桌面 / RustDesk：VIEW + 登入的帳號還在允許清單裡；
-/// - 筆電經 gateway 的 ssh：gateway 放行的同一條規則（[`permissions::can_reach_device`]）；
+/// - 筆電經 gateway 的 ssh：登入時用的個人金鑰還在，加上 gateway 放行的同一條規則（[`permissions::can_reach_device`]）；
 /// - 看終端機：還是這條隧道的 owner / ADMIN 或管理員（[`crate::terminal_watch::may_watch`]）；
 /// - 斷線保留中的終端機另外看保留時間：只有隧道政策或站台說「立刻結束」才收（使用者自己後來改成 0 不影響）；
 /// - MCP agent：不在這裡判斷（`crate::ai` 的 reaper 有自己的規則，含 OAuth 授權）。
 ///
 /// Pure: may the session stay? Account → feature → what each kind needs (VIEW + its account still allowed; laptop
-/// SSH = the gateway's own admission rule; watchers = still owner / ADMIN / superuser; detached terminals also check
+/// SSH = the key that signed it in is still there, then the gateway's own admission rule; watchers = still owner / ADMIN / superuser; detached terminals also check
 /// the grace). MCP agent sessions are left to `crate::ai`.
 pub fn lost(s: &SessionView<'_>, a: &AccessNow) -> Option<Lost> {
     if s.kind == Kind::Ai {
@@ -137,6 +179,9 @@ pub fn lost(s: &SessionView<'_>, a: &AccessNow) -> Option<Lost> {
             None
         }
         Kind::Ssh => {
+            if let Some(gone) = s.key_gone {
+                return Some(Lost::Key(gone));
+            }
             if a.eff.is_none() {
                 return Some(Lost::Tunnel);
             }
@@ -200,6 +245,15 @@ pub async fn recheck(state: &AppState, tunnel_id: Option<i64>, user_id: Option<i
     if !entries.is_empty() {
         out.sessions = recheck_entries(state, entries, by).await;
     }
+    // session 先結束（各自說了原因），再關掉不能再當那個人的 gateway 連線：上面沒有任何 session 的也關。
+    // Sessions end first (each with its reason), then the gateway connections that may no longer be that person are
+    // closed, those with nothing on them included.
+    // 只看一條通道的檢查不必做：一條連線還能不能當那個人，看的是金鑰、帳號、功能，跟哪一條通道無關。
+    // Not for a look at one tunnel: whether a connection may still be that person is about the key, the account and
+    // the feature, never about a tunnel.
+    if tunnel_id.is_none() {
+        state.gateway.cut_persons_gone(user_id).await;
+    }
     out.agent_sessions = crate::ai::recheck(state, tunnel_id, user_id).await;
     out
 }
@@ -210,12 +264,26 @@ async fn recheck_entries(state: &AppState, entries: Vec<crate::presence::Entry>,
     let agent_browsers: HashSet<u64> = state.ai.browsers.list().iter().map(|b| b.presence_id()).collect();
     let policy = state.features.policy().await.ok();
     let mut cache: HashMap<(i64, i64), Option<AccessNow>> = HashMap::new();
+    // 同一把金鑰登入的幾個 session 只問一次（讀不到 = 當作還在，下一輪再看）。
+    // Sessions signed in with one key ask once (unreadable = taken as still there, the next pass looks again).
+    let mut keys: HashMap<(i64, String), Option<KeyGone>> = HashMap::new();
     let mut ended: usize = 0;
     for e in entries {
         if e.kind == Kind::Ai || agent_browsers.contains(&e.id) {
             continue;
         }
         let shell = shells.get(&e.id);
+        let key_gone = match e.key.as_ref().filter(|_| e.kind == Kind::Ssh) {
+            Some(key) => match keys.get(&(e.user_id, key.clone())) {
+                Some(known) => *known,
+                None => {
+                    let gone = key_gone(&state.db, e.user_id, key).await.ok().flatten();
+                    keys.insert((e.user_id, key.clone()), gone);
+                    gone
+                }
+            },
+            None => None,
+        };
         let view = SessionView {
             kind: e.kind,
             user_id: e.user_id,
@@ -223,6 +291,7 @@ async fn recheck_entries(state: &AppState, entries: Vec<crate::presence::Entry>,
             lan: shell.is_some_and(|s| s.lan_host.is_some()),
             detached: e.detached.is_some() || shell.is_some_and(|s| s.detached),
             watched_user: e.watching.as_ref().map(|w| w.user_id),
+            key_gone,
         };
         let key = (e.user_id, e.tunnel_id);
         if let std::collections::hash_map::Entry::Vacant(slot) = cache.entry(key) {
@@ -398,7 +467,7 @@ pub async fn enable(state: &AppState, by: Actor, user_id: i64) -> ApiResult<()> 
 /// 存取剛變過：在背景馬上重新檢查（範圍內沒有任何 session 就什麼都不做）。
 /// Access just changed: re-check in the background (nothing to do when nobody is connected).
 pub fn kick(state: &AppState, tunnel_id: Option<i64>, user_id: Option<i64>) {
-    if state.presence.all().is_empty() && state.ai.list().is_empty() && state.ai.browsers.list().is_empty() {
+    if state.presence.all().is_empty() && state.ai.list().is_empty() && state.ai.browsers.list().is_empty() && state.gateway.person_conns() == 0 {
         return;
     }
     let state = state.clone();
@@ -418,6 +487,7 @@ pub async fn run(state: AppState) {
         if !entries.is_empty() {
             recheck_entries(&state, entries, ENDED_BY).await;
         }
+        state.gateway.cut_persons_gone(None).await;
     }
 }
 
@@ -445,7 +515,7 @@ mod tests {
     }
 
     fn view(kind: Kind, account: Option<&str>) -> SessionView<'_> {
-        SessionView { kind, user_id: 7, account, lan: false, detached: false, watched_user: None }
+        SessionView { kind, user_id: 7, account, lan: false, detached: false, watched_user: None, key_gone: None }
     }
 
     #[test]
@@ -490,6 +560,31 @@ mod tests {
         assert_eq!(lost(&ssh, &AccessNow { eff: Some(Effective::Shared(Permission::Admin)), accounts: vec![], ..ok() }), None, "ADMIN without accounts");
         assert_eq!(lost(&ssh, &AccessNow { eff: Some(Effective::Owner), accounts: vec![], ..ok() }), None, "the owner");
         assert_eq!(lost(&ssh, &AccessNow { eff: None, accounts: vec![], ..ok() }), Some(Lost::Tunnel), "unshared");
+    }
+
+    /// 登入時用的金鑰不在了：筆電的 ssh 就斷，就算這個人對通道的權限一點沒變；說的是金鑰，不是權限。
+    /// The key that signed it in is gone: the laptop ssh ends although nothing changed in the person's access to the
+    /// tunnel, and the reason names the key, not the access.
+    #[test]
+    fn laptop_ssh_ends_with_the_key_that_signed_it_in() {
+        // (金鑰怎麼沒的, 現在的存取, 判斷, 告訴本人的原因, 那一句)
+        // (how the key went, the access as of now, the verdict, the reason told, the sentence)
+        let owner = AccessNow { eff: Some(Effective::Owner), ..ok() };
+        let cases = [
+            (Some(KeyGone::Removed), ok(), Some(Lost::Key(KeyGone::Removed)), "key_removed", "the SSH key it signed in with was deleted"),
+            (Some(KeyGone::Expired), ok(), Some(Lost::Key(KeyGone::Expired)), "key_expired", "the SSH key it signed in with has expired"),
+            (Some(KeyGone::Removed), owner.clone(), Some(Lost::Key(KeyGone::Removed)), "key_removed", "the SSH key it signed in with was deleted"),
+            (Some(KeyGone::Removed), AccessNow { eff: None, accounts: vec![], ..ok() }, Some(Lost::Key(KeyGone::Removed)), "key_removed", "the SSH key it signed in with was deleted"),
+            (Some(KeyGone::Removed), AccessNow { active: false, ..ok() }, Some(Lost::Account), "account_disabled", "the account was disabled"),
+            (None, owner, None, "", ""),
+        ];
+        for (key_gone, access, want, reason, why) in cases {
+            let got = lost(&SessionView { key_gone, ..view(Kind::Ssh, None) }, &access);
+            assert_eq!(got, want, "{key_gone:?} {access:?}");
+            assert_eq!(got.map(|l| (l.as_str(), l.why())), want.map(|_| (reason, why.to_string())), "{key_gone:?}");
+        }
+        // 別種 session 不是用金鑰登入的：不看。/ Other kinds are signed in by no key: not looked at.
+        assert_eq!(lost(&SessionView { key_gone: Some(KeyGone::Removed), ..view(Kind::Terminal, Some("ubuntu")) }, &ok()), None);
     }
 
     #[test]

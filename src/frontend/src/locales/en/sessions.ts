@@ -49,6 +49,8 @@ export const sessions = {
     "sessions.lost.detachOff": "This tunnel no longer keeps disconnected shells, so the {kind} session kept after your disconnect ended.",
     "sessions.lost.ssh.accessRemoved": "Your access to this tunnel was removed, so your laptop SSH through Telepy was cut.",
     "sessions.lost.ssh.loginRemoved": "You no longer have a login account you may use on this tunnel, so your laptop SSH through Telepy was cut.",
+    "sessions.lost.keyRemoved": "Your laptop SSH through Telepy was cut: the SSH key it signed in with was deleted in Telepy.",
+    "sessions.lost.keyExpired": "Your laptop SSH through Telepy was cut: the SSH key it signed in with has expired. Renew the key on the Keys page to connect again.",
     "sessions.lost.watch": "You no longer manage this tunnel, so you stopped watching that terminal.",
     "sessions.need.terminal": "A web terminal needs access to the tunnel and the login account it runs as.",
     "sessions.need.files": "The file manager needs access to the tunnel and the login account it runs as.",

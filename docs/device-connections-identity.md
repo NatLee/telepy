@@ -30,6 +30,8 @@ Who may connect hasn't changed: the owner, an ADMIN, or a sharee with at least o
 - the account is disabled;
 - an admin has turned off the "Personal SSH keys" feature for that person.
 
+A connection that is already signed in doesn't outlive its key either. When a personal key is deleted in Telepy, replaced by another, or its time runs out, the SSH sessions it signed in through the gateway are cut (an expired one within 10 seconds): the person is told why, and the tunnel's log gets a `session_ended` line. The connection itself is closed too, also one kept open with nothing on it (OpenSSH's `ControlMaster`), and a forward it had registered is let go; Telepy does this on its own side, whether or not the other end answers. Until then it can do nothing new as that person: no channel to a device (`refused_direct`), no forward (`refused_forward`), no greeting. The same goes for a disabled account and for "Personal SSH keys" turned off. A computer that is a device as well (its device key is also your personal key) keeps its tunnel and loses only what it did as you. Deleting a key is what you do when a laptop is lost, so it has to end what that laptop already has open, not only what it would start next.
+
 ### Tunnel names follow OpenSSH's rules
 
 A tunnel name doubles as a host name in ssh_config, so it follows OpenSSH's rules: letters, digits and `.` `_` `-`, starting with a letter or digit, at most 63 characters, and unique ignoring case. Why everything else is out:

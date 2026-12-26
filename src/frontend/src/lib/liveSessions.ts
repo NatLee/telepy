@@ -58,7 +58,7 @@ export function groupByTunnel(list: LiveSession[]): TunnelGroup[] {
  */
 export type EndedNotice =
     | { kind: "feature"; feature: string; detached: boolean }
-    | { kind: "lost"; reason: "accessRemoved" | "loginRemoved" | "accountDisabled" | "detachOff"; detached: boolean }
+    | { kind: "lost"; reason: "accessRemoved" | "loginRemoved" | "accountDisabled" | "detachOff" | "keyRemoved" | "keyExpired"; detached: boolean }
     | { kind: "by"; by: string };
 
 const LOST: Record<string, Extract<EndedNotice, { kind: "lost" }>["reason"]> = {
@@ -66,6 +66,9 @@ const LOST: Record<string, Extract<EndedNotice, { kind: "lost" }>["reason"]> = {
     login_removed: "loginRemoved",
     account_disabled: "accountDisabled",
     detach_off: "detachOff",
+    // 筆電的 ssh：登入時用的那把個人金鑰被刪掉 / 到期了。/ Laptop SSH: the personal key that signed it in was deleted / has expired.
+    key_removed: "keyRemoved",
+    key_expired: "keyExpired",
 };
 
 export function endedNotice(msg: Record<string, unknown>): EndedNotice {
