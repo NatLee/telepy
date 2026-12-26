@@ -114,6 +114,12 @@ async fn one_command_join() {
     assert!(bad.text.starts_with("ERROR="), "{}", bad.text);
     let bad = device_post(app, &token, json!({"public_key": device_key.public, "username": "-oProxyCommand=x"})).await;
     assert_eq!(bad.status, StatusCode::BAD_REQUEST, "unsafe login names are refused");
+    // 裝置自己帶的 `--name`：照建立通道的規則，說的是規則自己的原因（只有數字 = 會被讀成通道的號碼）。
+    // The device's own `--name`: the rule of creating a tunnel, with the rule's own reason (digits alone would read as a tunnel's number).
+    for (name, why) in [("42", "digits alone"), ("my box", "letters, digits")] {
+        let bad = device_post(app, &token, json!({"public_key": device_key.public, "username": "ubuntu", "name": name})).await;
+        assert!(bad.status == StatusCode::BAD_REQUEST && bad.text.starts_with("ERROR=--name: ") && bad.text.contains(why), "{name}: {}", bad.text);
+    }
     let reg = device_post(app, &token, json!({"public_key": device_key.public, "hostname": "raspberrypi", "username": "ubuntu", "ssh_port": 22, "os": "Linux aarch64", "host_keys": [pi.host_key, "garbage"]})).await;
     assert_eq!(reg.status, StatusCode::CREATED, "{}", reg.text);
     let m = kv(&reg.text);
@@ -186,8 +192,10 @@ async fn one_command_join() {
 
     // 同一台再跑一次（新票、同一把金鑰）→ 同一條隧道。/ Re-running on the same machine rejoins the same tunnel.
     let token2 = app.post("/api/reverse/join", Some(&alice.token), json!({})).await.json["token"].as_str().unwrap().to_string();
-    let m = kv(&device_post(app, &token2, json!({"public_key": device_key.public, "hostname": "raspberrypi", "username": "ubuntu", "login_tags": true})).await.text);
-    assert_eq!(one(&m, "TUNNEL_ID"), tunnel_id.to_string());
+    // 這時帶的 `--name` 用不到（通道不改名），所以不檢查、也不拿去用：新通道不收的名稱帶著也照樣加入，通道還是原本的名稱。
+    // A `--name` sent now goes unused (the tunnel is not renamed), so it is neither checked nor used: one a new tunnel could not have joins all the same, and the tunnel keeps its name.
+    let m = kv(&device_post(app, &token2, json!({"public_key": device_key.public, "hostname": "raspberrypi", "username": "ubuntu", "login_tags": true, "name": "42"})).await.text);
+    assert_eq!((one(&m, "TUNNEL_ID"), one(&m, "TUNNEL_NAME")), (tunnel_id.to_string(), "office-pi".to_string()));
     // 已經有的通道：會用標記的腳本拿到這次加入的標記。/ An existing tunnel: a script that uses tags gets this join's tag.
     let tag = one(&m, "LOGIN_TAG");
     assert!(telepy_server::join::is_login_tag(&tag), "{m:?}");
@@ -258,6 +266,19 @@ async fn one_command_join() {
     lab.connect_joined(tid, &other_key, one(&m, "REVERSE_PORT").parse().unwrap(), &pi2, &m["HOST_KEY"]).await;
     let m = wait_phase(app, &token3, "failed").await;
     assert!(one(&m, "DETAIL").contains("did not accept Telepy's key for nobody"), "{m:?}");
+
+    // Bob 的這一條再加入一次（新票、同一把金鑰），帶著沒人檢查過的 `--name`，又說自己是 Alice 的那台機器：照樣被拒，而
+    // Alice 的紀錄裡寫的是 Bob 那條通道自己的名稱。已經有的通道不改名，裝置送來的名稱不檢查、也到不了別人的紀錄。
+    // Bob's tunnel joins once more (a new ticket, the same key) with a `--name` nobody checked, claiming to be Alice's
+    // machine: refused all the same, and Alice's log names Bob's tunnel by its own name. A tunnel that exists is not
+    // renamed, and the name its device sends is neither checked nor does it reach anybody else's log.
+    let token5 = app.post("/api/reverse/join", Some(&bob.token), json!({})).await.json["token"].as_str().unwrap().to_string();
+    let r = device_post(app, &token5, json!({"public_key": other_key.public, "hostname": "office-pi", "username": "nobody", "name": "open http://elsewhere.example now", "host_keys": [pi.host_key]})).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.text);
+    assert!(r.text.contains("another Telepy account"), "{}", r.text);
+    let r = app.get(&format!("/api/log/ssh/events?tunnel_id={tunnel_id}"), Some(&alice.token)).await;
+    let attempts: Vec<&str> = r.json.as_array().unwrap().iter().filter(|e| e["event"] == "claim_attempt").filter_map(|e| e["message"].as_str()).collect();
+    assert!(attempts.iter().any(|m| m.contains("'office-pi-2' of bob")) && !r.text.contains("elsewhere.example"), "{attempts:?}");
 
     // 撤銷與無效 token。/ Revocation and unknown tokens.
     let r = app.post("/api/reverse/join", Some(&alice.token), json!({})).await;

@@ -258,7 +258,7 @@ pub(super) fn notify_owner(state: &AppState, t: &Ticket) {
 
 /// 隧道名稱（要求的）：與建立隧道相同的規則（[`crate::tunnel_name`]）。/ The same rule as creating a tunnel.
 fn valid_name(name: &str) -> bool {
-    crate::tunnel_name::ssh_safe(name)
+    crate::tunnel_name::problem(name).is_none()
 }
 
 #[utoipa::path(post, path = "/api/reverse/join", tag = "Device join", security(("bearer" = [])), request_body = super::schemas::JoinRequest, responses((status = 201, body = super::schemas::JoinTicketCreated), (status = 400, body = Object), (status = 429, description = "Too many open join commands", body = super::schemas::JoinError)))]
@@ -665,11 +665,6 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
     let hostname = join::clean_hostname(&json_str(body, "hostname").unwrap_or_default());
     let os: String = json_str(body, "os").unwrap_or_default().chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ' ')).take(64).collect();
     let requested = json_str(body, "name").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    if let Some(n) = &requested {
-        if !valid_name(n) {
-            return Err(bad("--name must start with a letter or digit and use letters, digits, '.', '_' or '-' (up to 63)"));
-        }
-    }
 
     // 同一把裝置金鑰再跑一次 = 重新加入同一條隧道（只限同一個使用者）。/ Same key again = rejoin the same tunnel.
     let prefix = db::tunnels::key_pattern(&format!("{kind} {b64}"));
@@ -726,8 +721,22 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
     };
     // 這台機器已經是誰的（host key 被哪些隧道釘選）？別的帳號的 → 拒絕並告訴那位擁有者；自己的 → 提醒。
     // Whose machine is this already (who pins its host key)? Another account's → refuse and tell its owner; mine → a note.
-    // 沒指定名稱就用主機名稱，整理成合規的名稱（例如 `Nat's MacBook` → `Nat-s-MacBook`）。/ Else the hostname, made valid.
-    let proposed_name = requested.clone().or_else(|| t.name.clone()).unwrap_or_else(|| crate::tunnel_name::suggest(&hostname));
+    // 已經有的通道就是它自己的名稱：不改名，裝置帶來的 `--name` 用不到，所以不檢查、也不拿去用（規則之前取的名稱，例如
+    // 只有數字的，帶著自己的名稱再跑一次照樣可以；沒檢查過的字也就到不了別人的紀錄與通知裡）。新通道：`--name` 照建立
+    // 通道的規則，不行就說規則自己的原因；沒指定就用主機名稱，整理成合規的名稱（例如 `Nat's MacBook` → `Nat-s-MacBook`）。
+    // A tunnel that exists goes by its own name: it is not renamed, so the `--name` the device sent is neither checked
+    // nor used (a name from before a rule, digits alone for one, can be sent along again when its machine joins once
+    // more; and text nobody checked never gets into other people's logs and notifications). A new tunnel: `--name`
+    // follows the rule of creating one, and a refusal gives the rule's own reason; with none, the hostname, made valid.
+    let proposed_name = match &existing {
+        Some(operation) => operation.tunnel.host_friendly_name.clone(),
+        None => {
+            if let Some(problem) = requested.as_deref().and_then(crate::tunnel_name::problem) {
+                return Err(bad(&format!("--name: {}", problem.message())));
+            }
+            requested.clone().or_else(|| t.name.clone()).unwrap_or_else(|| crate::tunnel_name::suggest(&hostname))
+        }
+    };
     let mut same_machine_as = None;
     for hk in &host_keys {
         let others = db::host_keys::claimants(&state.db, &hk.line, existing.as_ref().map_or(0, |o| o.tunnel.id)).await.map_err(internal)?;
