@@ -10,9 +10,9 @@
 
 目標就是一條通道，也可以加上裝置帳號：`box` 用這條通道的預設帳號，`box@pi` 用 `pi`（寫成 `pi@box` 也行）。`telepy <指令> --help` 會列出該指令的所有選項，最後附上它的範例；`telepy examples` 會照主題列出全部範例（打字就能搜尋）：按 Enter 翻開一個範例的那一頁，看這類指令走哪條路、指令每一段是什麼、執行起來的樣子；← → 換同一個主題的上一個／下一個，Esc 回清單，再按 Enter 把它印出來。也可以給主題（`telepy examples forward`）、指令（`telepy examples lan wake`）或隨便幾個字（`telepy examples copy folder`）。在終端機裡，範例會直接填上你自己的裝置名稱。
 
-不確定指令叫什麼？直接打 `telepy`，後面什麼都不加。在終端機裡它會照 `telepy --help` 的分組列出所有指令；打字可以搜尋指令的名稱與用途，Enter 選定。有子指令的（`lan`、`config`、`keys`）會再問一層，在那一層按 Esc 是回上一層。選到的指令就照你親手打的那樣執行：它列得出來的裝置、主機或編號，缺了就接著問；需要的不只這些的指令（`login` 要伺服器的網址，`exec` 要指令），或是一律不問的指令（`rm`、`rejoin`），則顯示它的說明與範例。在最上層按 Esc 會離開清單，印出單獨打 `telepy` 一直以來印的那份純文字指令清單；Ctrl+C 則直接離開。`telepy --help` 永遠是純文字，說明就該能往上捲、複製、接管線。
+不確定指令叫什麼？直接打 `telepy`，後面什麼都不加。在終端機裡它會照 `telepy --help` 的分組列出所有指令；打字可以搜尋指令的名稱與用途，Enter 選定。有子指令的（`lan`、`config`、`keys`）會再問一層，在那一層按 Esc 是回上一層。選到的指令就照你親手打的那樣執行：它列得出來的裝置、主機或編號，缺了就接著問；需要清單上沒有的東西的指令（`exec` 要一個指令），則顯示它的說明與範例。在最上層按 Esc 會離開清單，印出單獨打 `telepy` 一直以來印的那份純文字指令清單；Ctrl+C 則直接離開。`telepy --help` 永遠是純文字，說明就該能往上捲、複製、接管線。
 
-忘了裝置叫什麼名字？`telepy ssh`、`sftp`、`status`、`vpn`、`proxy`、`forward`、`run`、`keys check`，以及 `telepy lan` 底下的指令（`lan add` 除外）都可以不填通道，直接從清單裡選：
+忘了裝置叫什麼名字？`telepy ssh`、`sftp`、`status`、`vpn`、`proxy`、`forward`、`run`、`keys check`、`share add`（還有 `edit`、`rm`），以及 `telepy lan` 底下的指令（`lan add` 除外）都可以不填通道，直接從清單裡選：
 
 ```
 $ telepy ssh
@@ -56,7 +56,7 @@ $ telepy ssh
 
 Enter 照畫面上的開始，← → 更改反白的那一項，Esc 回去重選。改了什麼都會寫進印出來的指令，下次直接照打就能跳過這一頁。已經寫了是哪一台的指令不會看到它（`forward` 是寫了裝置與要連到哪裡）。容器裡也不必有人按 Enter：token 只看得到一條通道時，`telepy vpn` 直接開始；用通道 token 的 `telepy proxy` 也是。指令上已經寫了的不會再列一次。比較少用的選項留在 `--help`。
 
-有人能回答時才會出現清單。接到管線、加了 `--plain` 或 `--json`、或設了 `CI` 時，沒填通道就照舊處理：`status`、`vpn` 與 `run` 只看得到一條時直接用它，`proxy` 印出你能用的通道，其他情況都是錯誤。其他沒人記得住的東西也是同樣的選法：`telepy lan wake`（還有 `show`、`check`、`os`、`watch`、`edit`、`rm`）的主機、`telepy forward` 要連到的 port、`telepy run` 的 snippet、`telepy sessions end` 的 session、`telepy recordings play` 的錄影、`telepy browse close`／`text`／`shot` 的瀏覽器，以及 `telepy admin users approve`／`decline` 的註冊。一次缺兩樣的指令（`telepy lan wake`、`telepy forward`、`telepy run`）會一樣一樣問，最後才印一次完整的指令。`telepy config install` 與 `telepy config remove` 則列出通道讓你勾（見下面的**你的 `~/.ssh/config`**）。`exec`、`cp`、`rejoin` 一律不問：手一快就在選錯的裝置上跑了其中一個，那可不叫方便。
+有人能回答時才會出現清單。接到管線、加了 `--plain` 或 `--json`、或設了 `CI` 時，沒填通道就照舊處理：`status`、`vpn` 與 `run` 只看得到一條時直接用它，`proxy` 印出你能用的通道，其他情況都是錯誤。其他沒人記得住的東西也是同樣的選法：`telepy lan wake`（還有 `show`、`check`、`os`、`watch`、`edit`、`rm`）的主機、`telepy forward` 要連到的 port、`telepy run` 的 snippet、`telepy sessions end` 的 session、`telepy recordings play` 的錄影、`telepy browse close`／`text`／`shot` 的瀏覽器、`telepy share add`／`edit`／`rm` 的人或群組，以及 `telepy admin users approve`／`decline` 的註冊。一次缺兩樣的指令（`telepy lan wake`、`telepy forward`、`telepy run`、`telepy share add`）會一樣一樣問，最後才印一次完整的指令。`telepy config install` 與 `telepy config remove` 則列出通道讓你勾（見下面的**你的 `~/.ssh/config`**）。`exec` 和 `cp` 一律不問：手一快就在選錯的裝置上跑了其中一個，那可不叫方便。
 
 ### 找出你的通道
 
@@ -101,6 +101,62 @@ telepy rm box                              # 永久刪除 box：先列出會一�
 `telepy rejoin <tunnel> --now` 讓 Telepy 自己在裝置上執行重新加入，走的就是它要換掉的那條通道。支援 Linux 與 OpenWrt 裝置，以及通道跟著電腦啟動的 Windows 電腦（登入時才啟動的那種，只能在那個登入裡重新安裝）。系統服務 Telepy 會用 root 登入，使用者服務則用跑那個服務的帳號登入，而這個帳號必須是通道的登入帳號之一。token 放在私用檔案裡交給裝置，絕不會出現在指令列上。執行時通道會重新啟動，新服務要用這次重新加入的標記登入才算數。只執行一次，不會重試。失敗時，CLI 會印出裝置上的最後幾行訊息，以及 `telepy rejoin <tunnel> --print` 這條回頭路。除了 `tunnels:join`，還需要 `ssh:exec`。
 
 加入指令要 `tunnels:join` 這個 scope。瀏覽器登入會要求它，但同意頁預設不勾：執行 `telepy login` 時自己勾起來，或改用有 `tunnels:join`（或 `tunnels:manage`）的 API token。沒有的話，`telepy join` 會告訴你用哪個指令拿到它。
+
+### 分享通道
+
+```sh
+telepy share ls                                 # 你管理的通道，誰能用
+telepy share ls box --members                   # 只看一條，連群組裡有誰也列出來
+telepy share ls --who alice                     # alice 能用哪些通道
+telepy share add                                # 從清單選通道和人，其餘的在同一頁上設定
+telepy share add box alice --account pi         # alice 可以用 pi 登入 box，直到你移除
+telepy share add box group:ops --permission edit --account pi --for 8h   # 分享給整個群組，只有這一班
+telepy share edit box alice --permission admin  # 只改你寫的，其他照舊
+telepy share edit box alice --until never
+telepy share rm box alice                       # 不再分享
+```
+
+對方用的是自己的 Telepy 帳號和自己的 SSH 金鑰，你不用傳任何東西過去。你要決定的有三樣：
+
+- **權限**（`--permission`）：`view`（檢視）看得到通道和它在不在線；`edit`（編輯）還能改通道的設定；`admin`（管理）是裝置上的每一個帳號，之後才加的也算，另外還能分享和刪除這條通道。預設是 `view`。
+- **可登入帳號**（`--account`，一個寫一次；或 `--no-accounts`）：裝置上的哪些帳號。這一樣沒有預設值，因為怎麼猜都不安全。不必說的只有兩種：`admin`，它就是全部；還有一個帳號都還沒登記的通道，那時候誰都還登入不了，只看權限（`view` 看得到通道，`edit` 還能改它的設定）。
+- **存取期限**（`--for 8h`；`--until 2026-12-31` 是到那天結束；`--until 2026-12-31T18:00`；或 `--until never`）：不寫就一直有效，直到你移除。
+
+期限到了，或是你移除之後，對方經由 Telepy 的連線會中斷，Telepy 為對方放到裝置上的金鑰也會拿掉。它只拿掉自己放的：有人手動加進去的金鑰會留著。
+
+在終端機裡，記不得的可以不寫。通道和人各從一份清單裡選，其餘的都在這一頁：
+
+```
+  telepy share add › nas › grace（grace@example.com）
+
+    權限        ‹ 檢視 ›                                                 預設
+                  看得到通道和連線狀態，不能改設定。
+                  或 編輯 --permission edit · 管理 --permission admin
+
+  ❯ 可登入帳號    pi                                             --account pi
+                  只有勾選的帳號能登入；都沒勾就只看得到通道。
+
+    存取期限    ‹ 直到你移除 ›                                           預設
+                  或 1 小時後 --for 1h · 8 小時後 --for 8h · 1 天後 --for 1d
+                     7 天後 --for 7d · 30 天後 --for 30d
+                     其他值 --until <date>
+
+  結果：grace 可以用 pi 登入 nas，直到你移除它
+  會執行：telepy share add nas grace --account pi
+  更多選項：telepy share add --help
+
+  ↑↓ 移動    Space 選    Enter 分享    Esc 取消
+```
+
+**結果**那一行說的就是最後會變成怎樣，按 Enter 就是答應這件事，不會再問一次。只有它不再是真的、或你沒能看到全部的時候例外：頁面開著時有人改了分享設定，或視窗太小、放不下整個結果。那時會列出現在是怎樣、之後會怎樣，再問你。`telepy share edit` 打開的是同一頁，一開始就填好對方現在有的。
+
+**什麼時候會先問。** 只影響你指名的那個人，就直接做。還會影響別人的時候（例如對方用自己的群組分享出去的那些人，或對方建立、會因此失效的通道 token），會先列出來再問你，只按 Enter 等於「不要」。`edit` 和 `rm` 加上 `--keep-token <名稱>` 可以留下那個 token，之後算你的。在腳本裡，同一份清單會印到標準錯誤，什麼都不做，結束碼是 2，直到你加上 `--yes`。如果從列出清單到你回答之間有人改了分享設定，讓那份清單不再成立，也什麼都不做，改列出新的清單。
+
+**還能從群組進來。** 如果 `bob` 也在 `group:night-shift` 裡，而那個群組也能用 `box`，那麼取消你分享給 `bob` 的那一份，並不會把 `bob` 擋在外面：之後照群組給的，甚至可能更多。`telepy share rm` 會說清楚，告訴你怎麼做才真的進不來，然後問你。腳本在這種時候要寫 `--back-to-group`，只寫 `--yes` 不夠：以為已經把人擋掉的腳本，錯起來最貴。
+
+**要求先確認身分（step-up）的通道。** 要給任何人更多存取，只能在網頁上做，那裡才能請你確認身分；指令會印出網址。把存取收回來，在哪裡都行。
+
+`telepy share ls` 只要 `tunnels:read`，其他的還要 `tunnels:share`。`telepy login` 不會要求它：第一次執行 `telepy share add` 時會請你重新登入來要，在同意頁自己勾**分享通道**。[用代碼登入](cli.zh-TW.md#用代碼登入)的拿不到它，請用瀏覽器登入，或用 [API token](cli-tokens.zh-TW.md#用-token-分享通道)。從這裡做的每一次改動也都會通知你，所以不是你做的，也不會沒人發現。
 
 ### SSH、scp 與 sftp
 

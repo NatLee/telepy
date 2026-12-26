@@ -1,6 +1,6 @@
 /**
  * 指令速查「telepy CLI 還能做的事」每個主題的路徑圖（純資料）：這類指令從哪裡出發、經過 Telepy 的哪一段、最後到哪裡。
- * 一個主題一條直線：節點（你的電腦 / CI / Telepy / 裝置 / 好幾台裝置 / 區網主機）與節點之間那一段的說明。
+ * 一個主題一條直線：節點（你的電腦 / 你分享的對象 / CI / Telepy / 裝置 / 好幾台裝置 / 區網主機）與節點之間那一段的說明。
  * 埠轉發沒有在這裡：它有自己的三條方向圖（`ForwardKinds`）。
  * The path diagram of each "More with the telepy CLI" topic on the command sheet (pure data): where such a command
  * starts, which part of Telepy it goes through and where it ends. One straight line per topic: the spots and the label
@@ -9,7 +9,7 @@
 import type { TranslationKey } from "../locales/en.ts";
 import type { CliTopicId } from "./cliExamples.gen.ts";
 
-export type SceneSpot = "you" | "ci" | "telepy" | "device" | "devices" | "lan";
+export type SceneSpot = "you" | "them" | "ci" | "telepy" | "device" | "devices" | "lan";
 
 export interface TopicScene {
     nodes: { spot: SceneSpot; sub: TranslationKey }[];
@@ -22,6 +22,7 @@ export type SceneTopic = Exclude<CliTopicId, "forward">;
 /** 節點的名字（Telepy 是品牌名，不翻譯）。/ A spot's name (Telepy is the brand, never translated). */
 export const SPOT_TITLE: Record<Exclude<SceneSpot, "telepy">, TranslationKey> = {
     you: "sheet.ways.you",
+    them: "sheet.topic.spotThem",
     ci: "sheet.topic.spotCi",
     device: "sheet.ways.device",
     devices: "sheet.topic.spotDevices",
@@ -86,6 +87,14 @@ export const TOPIC_SCENES: Record<SceneTopic, TopicScene> = {
             { spot: "lan", sub: "sheet.topic.networkLan" },
         ],
         links: ["sheet.topic.linkBoth", "sheet.ways.tunnel", "sheet.topic.networkLink"],
+    },
+    share: {
+        nodes: [
+            { spot: "them", sub: "sheet.topic.shareThem" },
+            { spot: "telepy", sub: "sheet.topic.shareTelepy" },
+            { spot: "device", sub: "sheet.topic.shareDevice" },
+        ],
+        links: ["sheet.topic.linkBoth", "sheet.ways.tunnel"],
     },
     ci: {
         nodes: [

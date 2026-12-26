@@ -21,6 +21,12 @@ fn every_example_parses_with_the_real_command() {
                 seen += 1;
                 let mut args = vec!["telepy".to_string()];
                 args.extend(argv);
+                // 給人打的：清單補得上的（通道、對象）可以空著，跟終端機上一樣。CI 的要照原本的定義。
+                // Typed by a person: what a list fills in (the tunnel, the person) may be left out, as on a terminal. Those for CI go by the strict definition.
+                if ex.topic != "ci" {
+                    crate::cli_def::again(&args[1..]).unwrap_or_else(|e| panic!("example {} does not parse: {}\n{e}", ex.id, args.join(" ")));
+                    continue;
+                }
                 let m = crate::command().try_get_matches_from(&args).unwrap_or_else(|e| panic!("example {} does not parse: {}\n{e}", ex.id, args.join(" ")));
                 crate::Cli::from_arg_matches(&m).unwrap_or_else(|e| panic!("example {}: {e}", ex.id));
             }
@@ -44,7 +50,7 @@ fn ids_topics_and_texts_are_well_formed() {
         assert!(!ex.title.contains(['{', '}']) && ex.lines.iter().all(|l| !l.contains(['{', '}'])), "{}: no braces in a title or a command", ex.id);
         assert!(ex.note.ends_with('.') || ex.note.ends_with('?'), "{}: the note is a sentence", ex.id);
         for need in ex.needs {
-            assert!(["tunnels:read", "ssh:exec", "ssh:files", "network:scan", "browser:use", "proxy:use", "tunnels:manage", "tunnels:join", "tunnels:delete", "ssh-key"].contains(need), "{}: unknown need {need}", ex.id);
+            assert!(["tunnels:read", "ssh:exec", "ssh:files", "network:scan", "browser:use", "proxy:use", "tunnels:manage", "tunnels:join", "tunnels:delete", "tunnels:share", "ssh-key"].contains(need), "{}: unknown need {need}", ex.id);
         }
     }
     for t in TOPICS {
@@ -262,6 +268,30 @@ fn for_people_the_names_are_filled_in() {
     assert!(script.contains("$ telepy ssh <tunnel>\n") && !script.contains("SSH key") && !script.contains("your own"), "{script}");
     let unknown = render("x", "", &found, Some(60), false, Some(&mine::Mine::default()));
     assert!(unknown.contains("telepy ls` has run"), "{unknown}");
+}
+
+/// 標籤只給一般的登入沒有的，怎麼拿到各有一句：登入時可以勾的、指令自己會去要的，和不是權限的。
+/// Only what an ordinary sign-in doesn't bring gets a tag, and each kind has its own sentence on how to get it: ticked
+/// when signing in, asked for by the command itself, or no permission at all.
+#[test]
+fn what_a_sign_in_lacks_is_tagged_and_how_to_get_it_is_said() {
+    for ex in EXAMPLES {
+        for need in ex.needs {
+            let comes = crate::DEFAULT_SCOPE.split(' ').any(|s| s == *need) && !crate::OPTIONAL_DEFAULT_SCOPES.contains(need);
+            assert_eq!(render::tag(need).is_none(), comes, "{}: {need}", ex.id);
+        }
+    }
+    let told = |ids: &[&str]| render("x", "", &EXAMPLES.iter().filter(|e| ids.contains(&e.id)).collect::<Vec<_>>(), None, false, Some(&nobody()));
+    for (ids, said) in [
+        (&["ssh"][..], "SSH key: yours has to be in Telepy (telepy keys add)."),
+        (&["join"], "tunnels:join: tick it when you sign in (telepy login)."),
+        (&["join", "lanScan"], "network:scan, tunnels:join: tick them when you sign in (telepy login)."),
+        (&["shareAdd"], "tunnels:share: the command signs you in again to ask for it; tick it on the approval page."),
+        (&["rm", "shareAdd"], "tunnels:delete, tunnels:share: the command signs you in again to ask for them; tick them on the approval page."),
+    ] {
+        let text = told(ids);
+        assert!(text.lines().any(|l| l == said), "{ids:?}: {text}");
+    }
 }
 
 // ---------------------------------------------------------------- 範例的一頁 / an example's page

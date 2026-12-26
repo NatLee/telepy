@@ -41,14 +41,14 @@
 
 | Scope | 在哪裡發生 | 讓 token 可以 | CLI 指令 |
 | --- | --- | --- | --- |
-| `tunnels:read` | 只在 Telepy | 列出通道、狀態、上線時間、帳號、產生的 ssh 設定檔、即時連線 | `ls`、`status`、`ssh`、`scp`、`sftp`、`config install`、`config update`、`sessions`、`lan ls` |
+| `tunnels:read` | 只在 Telepy | 列出通道、狀態、上線時間、帳號、產生的 ssh 設定檔、即時連線 | `ls`、`status`、`ssh`、`scp`、`sftp`、`config install`、`config update`、`sessions`、`lan ls`、`share ls` |
 | `ssh:exec` | 在裝置上開 shell | 開 exec 連線並執行指令（指令規則照樣適用）、讀取錄影與片段 | `exec`、`run`、`recordings`、`snippets` |
 | `ssh:files` | 在裝置上走 SFTP | 所有 SFTP 操作 | `cp` |
 | `network:scan` | 從裝置連到它的區網 | 區網掃描（MCP 的 `lan_scan`、掃描用的 REST 路由） | — |
 | `browser:use` | 瀏覽器在 Telepy，經裝置上網 | 經由裝置使用腳本化瀏覽器：MCP 的瀏覽器工具與 `/api/browser/sessions*` | `browse` |
 | `proxy:use` | 從裝置往外連，不開 shell | 從裝置開出去的連線，到它到得了的任何 `host:port`（`/ws/proxy/`、代理位址） | `proxy`、`vpn` |
 | `tunnels:join` | 只在 Telepy | 產生、查詢、取消一次性的加入與重新加入指令（在機器上執行它，那台機器就加入你的帳號）。瀏覽器登入只有在同意頁上自己勾了才有 | `join`、`rejoin` |
-| `tunnels:share` | 只在 Telepy | 看和改誰能使用你擁有或管理的通道：分享給人和群組、回覆存取申請、改你自己的群組。不包含在其他任何 scope 裡：登入或 token 都要自己勾才有，畫面會先請你確認 | — |
+| `tunnels:share` | 只在 Telepy | 看和改誰能使用你擁有或管理的通道：分享給人和群組、回覆存取申請、改你自己的群組。不包含在其他任何 scope 裡：登入或 token 都要自己勾才有，畫面會先請你確認 | `share add`、`share edit`、`share rm` |
 | `tunnels:delete` | 在 Telepy，清理時也在裝置上 | 永久刪除你擁有或管理的通道，以及刪除前的檢查。不包含在其他任何 scope 裡：登入或 token 都要自己勾才有，畫面會先請你確認 | `rm` |
 | `tunnels:manage` | 只在 Telepy | 建立 / 修改通道、標籤、區網主機、結束連線，也包含 `tunnels:join` 能做的事，但不包含分享和刪除通道（僅限 token） | `sessions end`、`lan add` / `rm` |
 

@@ -94,6 +94,15 @@ const SSH_FLAGS: Record<string, FlagSpec> = {
     "--ssh-opt": { label: (v) => ({ key: v === "-t" ? "sheet.part.telepyTty" : "cli.part.sshOpt" }), value: "required" },
 };
 
+/** `share` 的對象：人寫使用者名稱，群組寫 `group:<名稱>`。/ Whom `share` is about: a person by username, a group as `group:<name>`. */
+const who: Label = (v) => ({ key: v.startsWith("group:") ? "cli.part.shareGroup" : "cli.part.sharePerson" });
+/** `share add` 和 `edit` 給什麼。/ What `share add` and `edit` give. */
+const GIVES_FLAGS: Record<string, FlagSpec> = {
+    "--account": { label: "cli.part.shareAccount", value: "required" },
+    "--permission": { label: "cli.part.sharePermission", value: "required" },
+    "--for": { label: "cli.part.shareFor", value: "required" },
+};
+
 const lanHostCommand = (is: TranslationKey): CommandSpec => ({ is, args: [tunnel, host] });
 
 // ---------------------------------------------------------------- the table
@@ -136,6 +145,10 @@ export const CLI_PARTS: Readonly<Record<string, CommandSpec>> = {
     "admin users decline": { is: "cli.part.usersDecline", args: ["cli.part.accountName"], flags: { "--reason": { label: "cli.part.reason", value: "required" } } },
     "api tokens": { is: "cli.part.apiTokens" },
     "api activity": { is: "cli.part.apiActivity", flags: { "--since": { label: "cli.part.since", value: "required" }, "--follow": { label: "cli.part.follow" } } },
+    "share ls": { is: "cli.part.shareLs", args: [tunnel], flags: { "--json": json } },
+    "share add": { is: "cli.part.shareAdd", args: [tunnel, who], flags: GIVES_FLAGS },
+    "share edit": { is: "cli.part.shareEdit", args: [tunnel, who], flags: GIVES_FLAGS },
+    "share rm": { is: "cli.part.shareRm", args: [tunnel, who] },
     ls: { is: "cli.part.ls", flags: { "--online": { label: "cli.part.online" }, "--json": json } },
     status: { is: "cli.part.status", args: [tunnel] },
     ssh: { is: "sheet.part.telepySsh", args: [target], flags: SSH_FLAGS, rest: remote },
