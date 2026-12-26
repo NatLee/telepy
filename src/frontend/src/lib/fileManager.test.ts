@@ -168,6 +168,14 @@ test("an unanswered session open has its own story, code and text", () => {
     assert.equal(fileErrorKey("device_not_answering"), "files.err.device_not_answering");
 });
 
+test("a connection the person closed is waiting, not broken, and nothing calls it lost", () => {
+    assert.deepEqual(lostText("closed"), { title: "files.closed", hint: "files.closedHint" });
+    assert.equal(flowNow("closed", null).key, "files.flow.now.closed");
+    assert.deepEqual([...new Set(Object.values(fileSpotStates("closed", null)))], ["waiting"]);
+    // 重連時要離開這個狀態。/ Reconnecting must leave it.
+    assert.ok(!STICKY_LINKS.includes("closed"));
+});
+
 test("the file manager is connected after its first listing reply, not after shell detection", () => {
     // 偵測失敗的一般錯誤也離開「連線中」（看得到錯誤、可以重新整理）；沒回答的不算（接著就 4019）。
     // A failed detection (an ordinary error) leaves "connecting" too; an unanswered one does not (4019 follows).

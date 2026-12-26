@@ -12,8 +12,9 @@ import { Boxes, ChevronDown, ChevronRight, Cpu, Laptop, Lock } from "lucide-reac
 import { TelepyGlyph } from "@/components/brand/TelepyGlyph";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
+import type { ConfigPart } from "@/lib/configNotes";
 
-export type ConfigPart = "server" | "device";
+export type { ConfigPart };
 
 interface Props {
     server: { host: string; port: string } | null;

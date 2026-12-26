@@ -129,6 +129,7 @@ export function SshConfigInstall({ serverStanza, deviceStanzas, knownHosts, carr
                     part="server"
                     title={t("config.block.server")}
                     hint={t("config.block.serverHint")}
+                    written={deviceStanzas}
                     stanza={shownServer}
                     active={active}
                     onActive={onActive}
@@ -141,6 +142,7 @@ export function SshConfigInstall({ serverStanza, deviceStanzas, knownHosts, carr
                     part="device"
                     title={t("config.block.device")}
                     hint={t("config.block.deviceHint", { alias: s.alias, user: user(s) })}
+                    written={deviceStanzas}
                     stanza={s}
                     active={active}
                     onActive={onActive}
@@ -157,6 +159,7 @@ export function SshConfigInstall({ serverStanza, deviceStanzas, knownHosts, carr
                     shared
                     title={t("config.block.shared")}
                     hint={t("config.block.sharedHint", { count: s.alias.split(" ").length })}
+                    written={deviceStanzas}
                     stanza={s}
                     active={active}
                     onActive={onActive}

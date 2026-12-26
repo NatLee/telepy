@@ -220,12 +220,16 @@ export function fileKeyAction(e: KeyLike): FileKeyAction | null {
 
 /** 提示列上的按鍵（字是 keycap，不翻譯）。/ The keys shown in the hint (keycaps, not translated). */
 export const KEY_HINTS: { keys: string; label: TranslationKey }[] = [
+    { keys: "↑ ↓", label: "files.key.move" },
+    { keys: "⇧ ↑ ↓", label: "files.key.range" },
     { keys: "Enter", label: "files.key.open" },
     { keys: "⌫", label: "files.key.up" },
     { keys: "F2", label: "files.key.rename" },
-    { keys: "Del", label: "files.key.delete" },
+    { keys: "Del / ⌘⌫", label: "files.key.delete" },
     { keys: "Ctrl/⌘ A", label: "files.key.selectAll" },
 ];
+/** 佔滿瀏覽器視窗時多一個。/ One more while filling the browser window. */
+export const EXIT_FILL_HINT: (typeof KEY_HINTS)[number] = { keys: "Esc", label: "files.key.exitFill" };
 
 // ---------------------------------------------------------------- permissions
 
@@ -400,12 +404,12 @@ const SPOTS: readonly FileSpot[] = ["browser", "web", "telepy", "channel", "acco
  * 卻沒回答開 session 的請求，會重連）/ stepup（4008 要先確認是你）/ stopped（權限之類，不會重連）。
  * The socket's state as the diagram sees it (notAnswering = 4019: connected, but the session open went unanswered).
  */
-export type FileLink = "connecting" | "open" | "retrying" | "offline" | "notAnswering" | "stepup" | "stopped" | "lanGone";
+export type FileLink = "connecting" | "open" | "retrying" | "offline" | "notAnswering" | "stepup" | "stopped" | "lanGone" | "closed";
 
 /** 這些狀態在重連的時候也留著說明（一次 1006 不會蓋掉）。/ States whose story stays while reconnecting. */
 export const STICKY_LINKS: readonly FileLink[] = ["offline", "notAnswering", "stepup"];
 
-/** 關閉碼 → 狀態。/ A close code → the link state. */
+/** 關閉碼 → 狀態（`closed` = 使用者自己關的，不從關閉碼來）。/ A close code → the link state (`closed` is the person's own doing, never a code). */
 export function linkFromClose(code: number): FileLink {
     if (code === 4005) return "offline";
     if (code === DEVICE_NOT_ANSWERING_CLOSE_CODE) return "notAnswering";
@@ -439,6 +443,8 @@ export function fileSpotStates(link: FileLink, busy: Busy | null): Record<FileSp
             return statesAlong(SPOTS, { failedAt: "channel" });
         case "stepup":
             return statesAlong(SPOTS, { failedAt: "telepy" });
+        case "closed":
+            return statesAlong(SPOTS, {});
         case "retrying":
         case "stopped":
             return statesAlong(SPOTS, { failedAt: "web" });
@@ -486,6 +492,8 @@ export function lostText(link: FileLink): { title: TranslationKey; hint: Transla
             return { title: "files.stepUp", hint: "files.stepUpHint" };
         case "lanGone":
             return { title: "files.lanGone", hint: "files.lanGoneHint" };
+        case "closed":
+            return { title: "files.closed", hint: "files.closedHint" };
         default:
             return { title: "files.connectionLost", hint: "files.unableToConnect" };
     }
@@ -508,6 +516,8 @@ export function flowNow(link: FileLink, busy: Busy | null): { key: TranslationKe
             return { key: "files.flow.now.stopped" };
         case "lanGone":
             return { key: "files.flow.now.lanGone" };
+        case "closed":
+            return { key: "files.flow.now.closed" };
         case "open":
             return busy ? { key: BUSY_KEYS[busy.kind], vars: { count: busy.count ?? 1 } } : { key: "files.flow.now.idle" };
     }
@@ -530,6 +540,8 @@ export function lanSpotStates(link: FileLink, busy: Busy | null): Record<LanFile
             return statesAlong(LAN_SPOTS, { failedAt: "device" });
         case "stepup":
             return statesAlong(LAN_SPOTS, { failedAt: "telepy" });
+        case "closed":
+            return statesAlong(LAN_SPOTS, {});
         case "lanGone":
             return statesAlong(LAN_SPOTS, { failedAt: "hop" });
         case "retrying":

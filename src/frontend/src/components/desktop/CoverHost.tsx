@@ -44,17 +44,20 @@ function newHost(): HTMLElement | null {
 
 /**
  * 畫出那一塊（一個 `div`，屬性照傳）；`slotClassName` = 它在頁面裡的位置的樣子，預設不佔版面（`contents`）。
+ * `place` = 頁面裡的位置由呼叫端給（換版面時同一塊可以從側欄搬到另一個畫面，不會重來）；給了就要等它在頁面裡（`null` 時不畫）。
  * Renders the block (a `div`, props passed on); `slotClassName` styles its place in the page, which by default has
- * no box of its own (`contents`).
+ * no box of its own (`contents`). With `place` the caller says where in the page it lives, so one block can move between
+ * two layouts without starting over; nothing is drawn while it is `null`.
  */
-export function CoverHost({ covering, slotClassName, children, ...block }: { covering: boolean; slotClassName?: string } & ComponentProps<"div">) {
+export function CoverHost({ covering, slotClassName, place, children, ...block }: { covering: boolean; slotClassName?: string; place?: HTMLElement | null } & ComponentProps<"div">) {
     // 位置的元素進了頁面才畫內容（ref 在子層的 effect 之後才有值，所以用 state 接）。
     // The content is drawn once the place is in the page (a ref is only set after the children's effects, hence state).
-    const [slot, setSlot] = useState<HTMLDivElement | null>(null);
+    const [own, setOwn] = useState<HTMLDivElement | null>(null);
+    const slot = place === undefined ? own : place;
     const [host] = useState(newHost);
     useEffect(() => () => host?.remove(), [host]);
     return (
-        <div ref={setSlot} className={slotClassName ?? "contents"} data-cover-slot={covering ? "empty" : "held"}>
+        <div ref={setOwn} className={slotClassName ?? "contents"} data-cover-slot={covering ? "empty" : "held"}>
             {host &&
                 slot &&
                 createPortal(
