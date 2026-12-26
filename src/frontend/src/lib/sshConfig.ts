@@ -89,6 +89,20 @@ export function parseServerStanzas(text: string, aliases?: Iterable<string>): Co
     return parseStanzas(text).filter((s) => trustedStanza(s) && (!listed || listed.has(s.alias)));
 }
 
+/**
+ * 伺服器回應的區塊分成「連到 Telepy 的那一個」與裝置的：伺服器區塊是別名等於回應的 `server.alias` 的那個，其餘是裝置區塊
+ * （每個帳號一個）。不能用「有沒有 ProxyCommand」來分：自動走法的伺服器區塊自己也有一個（telepy-carrier），那樣分的話它會
+ * 被當成裝置，安裝指令就不下載 telepy-carrier，卻寫進一個要執行它的區塊。
+ * A response's stanzas as the one that reaches Telepy and the devices': the server stanza is the one named by the
+ * response's `server.alias`, the rest are device stanzas (one per account). Not "has no ProxyCommand": with the
+ * automatic way in the server stanza has one of its own (telepy-carrier), so that rule takes it for a device, and the
+ * install command then writes a block that runs telepy-carrier without fetching it.
+ */
+export function splitServer(stanzas: ConfigStanza[], serverAlias: string | null | undefined): { server: ConfigStanza | null; devices: ConfigStanza[] } {
+    const server = (serverAlias ? stanzas.find((s) => s.alias === serverAlias) : undefined) ?? null;
+    return { server, devices: stanzas.filter((s) => s !== server) };
+}
+
 /** 一個區塊的 config 文字（結尾有換行）。/ One stanza as config text (newline-terminated). */
 export function stanzaText(s: ConfigStanza): string {
     return [`Host ${s.alias}`, ...s.options.map((o) => `    ${o.key} ${o.value}`)].join("\n") + "\n";

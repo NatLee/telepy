@@ -132,6 +132,7 @@ export function ConnectPanel({ tunnel, online, health, onConfig }: Props) {
                         setMode={c.setMode}
                         configText={c.config?.config ?? null}
                         configAliases={c.config ? [c.config.server.alias, ...(c.config.hosts ?? []).map((h) => h.alias)] : undefined}
+                        serverAlias={c.config?.server.alias ?? null}
                         knownHosts={c.config?.known_hosts ?? null}
                         legacyAlias={c.config?.server.legacy_alias ?? null}
                         carrierUrl={c.config?.carrier_url ?? null}

@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { adaptForShell, CARRIER_TARGETS, carrierCommand, carrierFor, CLIENT_CONFIG_KEYWORDS, hasInclude, INCLUDE_BLOCK, installCommand, LAPTOP_CARRIER, markedBlocks, parseServerStanzas, parseStanzas, removeCommand, stanzaText, trustedStanza, type ConfigShell, type ConfigStanza } from "./sshConfig.ts";
+import { adaptForShell, CARRIER_TARGETS, carrierCommand, carrierFor, CLIENT_CONFIG_KEYWORDS, hasInclude, INCLUDE_BLOCK, installCommand, LAPTOP_CARRIER, markedBlocks, parseServerStanzas, parseStanzas, removeCommand, splitServer, stanzaText, trustedStanza, type ConfigShell, type ConfigStanza } from "./sshConfig.ts";
 
 // 伺服器區塊叫 telepy-<網域>-<port>（= 它的 HostKeyAlias）。/ The server stanza is telepy-<domain>-<port> (= its HostKeyAlias).
 const ME = "telepy-telepy.example-24242";
@@ -503,4 +503,25 @@ test("powershell: without a carrier the config is left exactly as it was, and th
     assert.equal(h.config(), before);
     assert.equal(h.conf(), "");
     assert.equal(h.knownHosts(), "", "known_hosts waits for the carrier too");
+});
+
+test("the server stanza is the one the response names, also when it has a ProxyCommand of its own", () => {
+    // 自動走法：伺服器區塊自己也有 ProxyCommand（telepy-carrier）。/ The automatic way in: the server stanza runs telepy-carrier.
+    const auto: ConfigStanza = { alias: ME, options: [{ key: "HostName", value: "telepy.example" }, { key: "HostKeyAlias", value: ME }, { key: "ProxyCommand", value: `${LAPTOP_CARRIER} --tcp telepy.example:24242 wss://telepy.example/ws/gateway/` }] };
+    const url = "https://telepy.example/api/join/carrier";
+    const cases: [what: string, stanzas: ConfigStanza[], alias: string | null | undefined, server: string | null, devices: string[]][] = [
+        ["the SSH port only", [server("telepy.example"), device("office-pi")], ME, ME, ["office-pi"]],
+        ["the automatic way in", [auto, device("office-pi"), device("office-pi-root")], ME, ME, ["office-pi", "office-pi-root"]],
+        ["wherever it stands in the text", [device("office-pi"), auto], ME, ME, ["office-pi"]],
+        ["a response that names no stanza of the text", [auto, device("office-pi")], "telepy-other-22", null, [ME, "office-pi"]],
+        ["no alias known", [auto, device("office-pi")], null, null, [ME, "office-pi"]],
+    ];
+    for (const [what, stanzas, alias, wantServer, wantDevices] of cases) {
+        const got = splitServer(stanzas, alias);
+        assert.equal(got.server?.alias ?? null, wantServer, what);
+        assert.deepEqual(got.devices.map((d) => d.alias), wantDevices, what);
+    }
+    // 分對了，安裝指令才會先下載 telepy-carrier。/ Only then does the install command fetch telepy-carrier first.
+    const { server: found, devices } = splitServer([auto, device("office-pi")], ME);
+    assert.ok(installCommand("posix", [auto, ...devices], null, carrierFor(found, url), null, { server: ME }).includes(url));
 });
