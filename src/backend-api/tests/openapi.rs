@@ -185,6 +185,31 @@ async fn every_write_open_to_sharing_can_be_asked_first() {
     assert!(can > 10, "the routes were looked at: {can}");
 }
 
+/// 409 可能是好幾種的（會改到的跟看過的不一樣了、token 留不住…），規格寫的是它們都符合的型別：只寫其中一種的話，照規格產生的程式讀不了別種。
+/// Where a 409 can be one of several (what it would change is no longer what was shown, a token can't be kept…), the document names the
+/// type all of them fit: naming one of them, a program generated from the document can't read the others.
+#[test]
+fn a_conflict_that_can_be_one_of_several_is_described_as_what_they_have_in_common() {
+    let spec: Value = serde_json::from_str(&telepy_server::app::openapi().to_json().unwrap()).unwrap();
+    let others = ["cannot_keep", "back_to_group", "leave_gives_more", "already_decided", "share_gone"];
+    let (mut lists, mut wrong) = (0, Vec::new());
+    for (path, item) in spec["paths"].as_object().unwrap() {
+        for (verb, op) in item.as_object().unwrap() {
+            let conflict = &op["responses"]["409"];
+            if conflict["content"]["application/json"]["schema"]["$ref"] != "#/components/schemas/AccessChanges" {
+                continue;
+            }
+            lists += 1;
+            let said = conflict["description"].as_str().unwrap();
+            if others.iter().any(|code| said.contains(code)) {
+                wrong.push(format!("{verb} {path}"));
+            }
+        }
+    }
+    assert!(lists > 5, "the ones with a single body were looked at: {lists}");
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
 #[tokio::test]
 async fn swagger_ui_page_is_served_behind_the_web_login() {
     let app = common::spawn().await;
