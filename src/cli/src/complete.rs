@@ -539,12 +539,15 @@ pub fn ssh_targets(word: &str, tunnels: &[Tunnel], accounts_of: impl Fn(i64) -> 
     // As [`lan_hosts`]: a label where there is one (the address as its help), addresses once digits are typed; only each
     // host is worked out by itself, so hosts of one name are not folded into one.
     let by_address = host.starts_with(|c: char| c.is_ascii_digit());
+    // 通道清單換成指令解析用的樣子，問的就是同一個函式（`cmd::keeps_its_slash`）。/ The tunnel list in the shape the
+    // commands resolve from, so the very same function is asked (`cmd::keeps_its_slash`).
+    let as_the_commands_see: Vec<serde_json::Value> = tunnels.iter().map(|t| serde_json::json!({ "id": t.id, "host_friendly_name": t.name })).collect();
     let mut out: Vec<Cand> = Vec::new();
     for h in &hosts {
         // 補出來的整個字若剛好是另一條通道的名稱（很舊、名稱裡有 `/` 的），指令會把它當成那條通道：改補位址。
         // A whole word that happens to be another tunnel's name (a very old one with a `/` in it) would be taken for that
         // tunnel by the command: the address is offered then.
-        let a_tunnel = |value: &str| target::names_a_slash_tunnel(&format!("{before}{value}"), tunnels.iter().map(|t| t.name.as_str()));
+        let a_tunnel = |value: &str| crate::cmd::keeps_its_slash(&as_the_commands_see, &format!("{before}{value}"));
         let named = !by_address && !h.label.is_empty() && reads_back(&h.label) && !a_tunnel(&h.label);
         let value = if named { &h.label } else { &h.address };
         // 打的字對得上補出來的字，或對得上它的標籤（補的是位址時，打 `cam` 也找得到那兩台叫 cam 的）。
@@ -876,7 +879,8 @@ mod tests {
         assert_eq!(with_old("box/n"), ["box/10.0.0.5"]);
         assert!(with_old("box/admin@n").is_empty() && with_old("box/admin@1").is_empty());
         for word in with_old("box/") {
-            assert!(!target::names_a_slash_tunnel(&word, old.iter().map(|t| t.name.as_str())), "{word}");
+            let seen: Vec<serde_json::Value> = old.iter().map(|t| serde_json::json!({ "id": t.id, "host_friendly_name": t.name })).collect();
+            assert!(!crate::cmd::keeps_its_slash(&seen, &word), "{word}");
         }
     }
 

@@ -107,21 +107,6 @@ pub fn ssh_target(raw: &str) -> Result<SshTarget, String> {
     Ok(SshTarget::Lan { device: device.to_string(), login: login.map(str::to_string), host, port })
 }
 
-/// 這個字是不是指到一條**名稱裡有 `/`** 的通道（很舊的名稱；現在取不了）：整個字就是它、`<它>@<帳號>`、或
-/// `<帳號>@<它>`，不分大小寫。`telepy ssh` 只對這種字保留原本的意思（那台裝置），其他有 `/` 的字一律是「裝置後面的
-/// 主機」。**執行、選完印的那一行、Tab、`lan ls` 的提示都問這一個函式**：telepy 自己寫出來的字若會被它讀成那種通道，就
-/// 不寫（照抄會連到另一台）。帳號裡的 `/` 不算：作業系統的帳號名稱沒有 `/`，為它留特例只會多出撞名。
-/// Whether a word names a tunnel **with a `/` in its name** (a very old name; none can be given now): the word itself,
-/// `<it>@<account>` or `<account>@<it>`, whatever the case. `telepy ssh` keeps the old meaning (that device) for such
-/// a word only; any other word with a `/` is "a host behind the device". **Running, the line after a pick, Tab and
-/// the hint of `lan ls` all ask this one function**: a word telepy itself writes that would be read as such a tunnel
-/// is not written (copied, it would open another machine). A `/` in an account does not count: no operating system
-/// has account names with one, and an exception for it only adds clashes.
-pub fn names_a_slash_tunnel<'a>(word: &str, names: impl IntoIterator<Item = &'a str>) -> bool {
-    let word = word.to_lowercase();
-    names.into_iter().filter(|name| name.contains('/')).map(str::to_lowercase).any(|name| word == name || word.starts_with(&format!("{name}@")) || word.ends_with(&format!("@{name}")))
-}
-
 /// [`ssh_target`] 讀得回同一個地方的寫法：`<裝置那段>/<位址>[:port]`，IPv6 加中括號。
 /// The spelling [`ssh_target`] reads back as the same place: `<device part>/<address>[:port]`, IPv6 in brackets.
 pub fn ssh_target_text(device: &str, address: &str, port: Option<u16>) -> String {
@@ -224,28 +209,6 @@ mod tests {
             let text = ssh_target_text("box@pi", address, port);
             assert_eq!(ssh_target(&text), lan("box@pi", None, address, port), "{text}");
         }
-    }
-
-    #[test]
-    fn only_a_tunnel_with_a_slash_in_its_name_keeps_a_slash_for_itself() {
-        let names = ["box", "lab/nas", "Box/192.168.1.20", "box/admin"];
-        for (word, is) in [
-            ("lab/nas", true),
-            ("LAB/NAS", true),
-            ("lab/nas@pi", true),
-            ("pi@lab/nas", true),
-            ("box/192.168.1.20", true),
-            ("box/admin@nas", true),
-            ("box/nas", false),
-            ("box@pi/nas", false),
-            ("lab/nas2", false),
-            ("xlab/nas", false),
-            ("box", false),
-            ("", false),
-        ] {
-            assert_eq!(names_a_slash_tunnel(word, names), is, "{word}");
-        }
-        assert!(!names_a_slash_tunnel("box/nas", ["box", "nas"]), "names without a slash never take one");
     }
 
     #[test]

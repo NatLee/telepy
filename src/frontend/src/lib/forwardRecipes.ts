@@ -456,6 +456,17 @@ function telepySegments(id: RecipeId, params: RecipeParams, target: ConnectTarge
             const user = text(params, "lanUser", def);
             const h = host(params, "lanHost", def);
             const p = port(params, "lanPort", def);
+            // 通道名稱裡有 `/` 的（很舊的名稱）：斜線的寫法寫不出這台裝置後面的主機（CLI 會把整個字讀成那台裝置），照舊
+            // 用裝置自己的 ssh。/ A tunnel with a `/` in its name (a very old name): the slash form cannot say "a host
+            // behind this device" (the CLI reads the whole word as that device), so the device's own ssh as before.
+            if (target.tunnel.includes("/")) {
+                const inner = [tok("ssh", "cmd"), ...(p !== "22" ? [tok("-p", "flag"), tok(p, "value")] : []), tok(`${shq(user)}@${h}`, "target")];
+                return [
+                    ...telepySsh(target),
+                    { tokens: [tok("--ssh-opt", "flag"), tok("-t", "value")], explain: { key: "sheet.explain.telepyTty" } },
+                    { tokens: [tok("--", "arg"), ...inner], explain: { key: "sheet.explain.telepyHop", vars: { user, host: h } } },
+                ];
+            }
             // `telepy ssh <通道>[@帳號]/<登入>@<主機>[:port]`：整段是一個字（一起加引號），IPv6 加中括號。
             // `telepy ssh <tunnel>[@account]/<login>@<host>[:port]`: one word (quoted as a whole), IPv6 in brackets.
             return [

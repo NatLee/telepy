@@ -407,7 +407,7 @@ fn ssh_lan(api: &Api, a: &SshArgs, device_part: &str, behind: &str, named: Optio
         // A word that as a whole happens to be another tunnel (a very old one with a `/` in its name) would, copied,
         // open that one: not printed either.
         let whole = format!("{device_word}/{rest}");
-        let another = target::names_a_slash_tunnel(&whole, d.tunnels.iter().map(name_of));
+        let another = keeps_its_slash(&d.tunnels, &whole);
         let word = if device_word.contains('/') || another { choose::Said::Unwritable(tr!("'{whole}' can't be written as one command (a / in the device's part, or a tunnel of that very name); the one you picked is used.")) } else { choose::Said::Word(whole) };
         choose::say_line(&d.tunnels, &["ssh"], a.target.as_deref(), &[word]);
     };
@@ -464,15 +464,15 @@ pub(crate) fn ssh(api: &Api, a: &SshArgs) -> Result<i32> {
     // What follows a slash is a host behind the device: its form is checked first (no server needed), and it goes its
     // own way (without the connection kept between shells).
     // 指到一條名稱裡有 `/` 的通道（很舊的名稱）的字照舊是那台裝置：新的寫法不能把原本連得到的地方換成別台。其他有 `/`
-    // 的字是「裝置後面的主機」（[`target::names_a_slash_tunnel`]，印指令、Tab、提示問的也是它）。通道清單問不到就是
+    // 的字是「裝置後面的主機」（[`keeps_its_slash`]，印指令、Tab、提示問的也是它）。通道清單問不到就是
     // 錯誤：「不知道」不能當成「不是」。
     // A word that names a tunnel with a `/` in its name (a very old name) stays that device: the new spelling must not
     // turn a place that was reached before into another machine. Any other word with a `/` is "a host behind the
-    // device" ([`target::names_a_slash_tunnel`], which printing, Tab and the hint ask as well). A tunnel list that
+    // device" ([`keeps_its_slash`], which printing, Tab and the hint ask as well). A tunnel list that
     // cannot be read is an error: "not known" does not count as "is not".
     if let Some(raw) = a.target.as_deref().filter(|raw| raw.contains('/')) {
         let d = dashboard(api)?;
-        if !target::names_a_slash_tunnel(raw, d.tunnels.iter().map(name_of)) {
+        if !keeps_its_slash(&d.tunnels, raw) {
             let behind = raw.split_once('/').map_or("", |(_, rest)| rest);
             match target::ssh_target(raw).map_err(|e| anyhow!(e))? {
                 target::SshTarget::Lan { device, login, host, port } => return ssh_lan(api, a, &device, behind, Some((login, host, port))),
@@ -888,6 +888,33 @@ mod tests {
         // 有空白或 `#` 的登入帳號原封不動交給 ssh（一個參數）。/ A login with a blank or a `#` reaches ssh as it is (one argument).
         let odd = lan_ssh_args("c", "box", "k", &[], &[], &LanHop { address: "10.0.0.9".into(), port: 22, login: Some("Alice Smith #1".into()) }, &[]);
         assert_eq!(odd[14..16], words(&["-l", "Alice Smith #1"])[..]);
+    }
+
+    /// 只有名稱裡有 `/` 的通道替自己留著 `/`，而且答案就是指令解析通道的答案。
+    /// Only a tunnel with a `/` in its name keeps a `/` for itself, and the answer is the one the commands' own resolver gives.
+    #[test]
+    fn only_a_tunnel_with_a_slash_in_its_name_keeps_a_slash_for_itself() {
+        let tunnel = |id: i64, name: &str| json!({ "id": id, "host_friendly_name": name });
+        let tunnels = [tunnel(1, "box"), tunnel(2, "lab/nas"), tunnel(3, "pi/nas"), tunnel(4, "box/192.168.1.20")];
+        for (word, is) in [
+            ("lab/nas", true),
+            ("lab/nas@pi", true),
+            ("pi@lab/nas", true),
+            ("box/192.168.1.20", true),
+            // 兩條都對得上時，指令選左邊那條（box），所以這是「box 的帳號 pi、後面的主機 nas」。
+            // Where two fit the commands take the left one (box), so this is "the host nas behind box as pi".
+            ("box@pi/nas", false),
+            ("box/nas", false),
+            ("box@pi/192.168.1.9", false),
+            ("lab/nas2", false),
+            ("box", false),
+            ("nosuch/x", false),
+        ] {
+            assert_eq!(keeps_its_slash(&tunnels, word), is, "{word}");
+            // 跟實際連線時讀到的是同一條通道。/ The same tunnel the connection would be made to.
+            assert_eq!(is, Device::typed(&tunnels, word).is_ok_and(|device| name_of(&device.tunnel).contains('/')), "{word}");
+        }
+        assert!(!keeps_its_slash(&[tunnel(1, "box"), tunnel(2, "nas")], "box/nas"), "names without a slash never take one");
     }
 
     #[test]

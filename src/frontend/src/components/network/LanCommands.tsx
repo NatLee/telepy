@@ -67,7 +67,9 @@ export function LanCommands({ host, target, login, tunnelName, deviceUser = null
     // The same with the telepy CLI. Not while the login is still empty: without it the CLI would use the saved one,
     // which is not what is being typed. The device account is the one chosen in the panel (`deviceUser`; none = the
     // tunnel alone), not `target.username`, which holds a stand-in while it is not known.
-    const shell = login ? shellCommand(tunnelName, deviceUser || null, host.address, host.ssh_port, login) : null;
+    // 通道名稱裡有 `/` 的（很舊的名稱）也不給：CLI 會把整個字讀成那台裝置本身。
+    // Nor for a tunnel with a `/` in its name (a very old name): the CLI would read the whole word as that device itself.
+    const shell = login && !tunnelName.includes("/") ? shellCommand(tunnelName, deviceUser || null, host.address, host.ssh_port, login) : null;
 
     return (
         // 依面板自己的寬度排（旁邊有樹時面板只有 34rem，看視窗寬度的 sm: 會排錯）。

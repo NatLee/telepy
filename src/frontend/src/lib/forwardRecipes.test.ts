@@ -32,6 +32,10 @@ test("the telepy way for the rest: a LAN shell through the device, scp / rsync, 
     // The port is always written: without it the CLI uses the port saved for that host, and the form's 22 would not count.
     assert.equal(cmd("jump", "telepy"), "telepy ssh box@pi/ubuntu@192.168.1.20:22");
     assert.equal(cmd("jump", "telepy", { lanUser: "root", lanHost: "10.0.0.5", lanPort: "2200" }), "telepy ssh box@pi/root@10.0.0.5:2200");
+    // 通道名稱裡有 `/`（很舊的名稱）：斜線的寫法會被 CLI 讀成那台裝置本身，所以照舊用裝置自己的 ssh。
+    // A tunnel with a `/` in its name (a very old name): the CLI would read the slash form as that device itself, so the device's own ssh as before.
+    const old = segmentsToString(buildSegments("jump", RECIPE_BY_ID.jump.defaults, { ...target("telepy"), tunnel: "lab/nas" }, OFF));
+    assert.equal(old, "telepy ssh lab/nas@pi --ssh-opt -t -- ssh ubuntu@192.168.1.20");
     assert.equal(cmd("copy", "telepy"), "telepy scp -r ./project box@pi:~/");
     assert.equal(cmd("copy", "telepy", { direction: "download", tool: "scp", localPath: "./logs", remotePath: "/var/log/my app" }), "telepy scp -r box@pi:'/var/log/my app' ./logs");
     assert.equal(cmd("copy", "telepy", { direction: "download", tool: "rsync", localPath: "./logs", remotePath: "/var/log/my app" }), "telepy rsync -az box@pi:'/var/log/my app' ./logs");
