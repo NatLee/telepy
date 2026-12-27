@@ -416,6 +416,7 @@ for (const shell of ["posix", "powershell"] as ConfigShell[]) {
             ["then-a-comment", ["ProxyJump nas # the box in the cupboard"], true],
             ["command", ["ProxyCommand ssh -W %h:%p nas"], true],
             ["command-account", ["ProxyCommand ssh -W %h:%p me@nas"], true],
+            ["command-quoted", ["ProxyCommand ssh -W \"%h:%p\" nas"], true],
             ["single-quotes", ["ProxyJump 'nas'"], true],
             // ProxyCommand 只認一字不差的 `ssh -W %h:%p <目的地>`；其餘的是 shell 指令，不讀也不猜，所以帳號、選項的
             // 值、別的程式的參數都不會被當成裝置。/ Of ProxyCommand only the exact `ssh -W %h:%p <destination>` is

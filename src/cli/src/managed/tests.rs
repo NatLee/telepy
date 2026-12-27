@@ -576,6 +576,7 @@ fn a_host_still_going_through_a_name_that_is_gone_is_named() {
         ("ProxyJump nas # the box in the cupboard", true),
         ("ProxyCommand ssh -W %h:%p nas", true),
         ("ProxyCommand ssh -W %h:%p me@nas", true),
+        ("ProxyCommand ssh -W \"%h:%p\" nas", true),
         ("ProxyJump 'nas'", true),
         ("# ProxyJump nas", false),
         ("ProxyJump NAS", false),
