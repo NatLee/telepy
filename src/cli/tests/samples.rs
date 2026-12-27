@@ -618,18 +618,20 @@ async fn listen_on(ports: &[u16]) -> u16 {
     port
 }
 
-/// alice 的兩步驟登入：驗證器 App（真的 API，用後端自己的 TOTP 算碼）、兩把通行金鑰（直接寫進 lab 的資料庫——
+/// alice 的兩步驟登入：驗證器 App（真的 API，從剛用 Google 開的登入開始，用後端自己的 TOTP 算碼）、兩把通行金鑰（直接寫進 lab 的資料庫——
 /// 真的 WebAuthn 要一個軟體驗證器，不值得為範例拉進 CLI）、用掉兩組備用碼；時間往前調，「多久以前」才像範例。
-/// alice's two-step sign-in: the authenticator app (the real API, codes from the backend's own TOTP), two passkeys
+/// alice's two-step sign-in: the authenticator app (the real API, from a sign-in just made with Google, codes from the backend's own TOTP), two passkeys
 /// (written into the lab's database: real WebAuthn needs a software authenticator, not worth pulling into the CLI
 /// for a sample), two recovery codes spent; the times moved back so "how long ago" reads like the example.
 async fn mfa_set_up(lab: &Lab, user: &LabUser) {
     use telepy_server::mfa;
-    let r = lab.app.post("/api/auth/mfa/totp/setup", Some(&user.token), json!({})).await;
-    let secret = mfa::base32_decode(r.json["secret"].as_str().unwrap()).unwrap();
+    let signed_in = lab.app.signed_in(user.id, "google").await;
+    let token = signed_in["access_token"].as_str();
+    let r = lab.app.post("/api/auth/mfa/totp/setup", token, json!({})).await;
+    let secret = mfa::base32_decode(r.json["secret"].as_str().unwrap_or_else(|| panic!("{}", r.text))).unwrap();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     let code = format!("{:06}", mfa::hotp(&secret, mfa::totp_step(now)));
-    let r = lab.app.post("/api/auth/mfa/totp/enable", Some(&user.token), json!({"code": code})).await;
+    let r = lab.app.post("/api/auth/mfa/totp/enable", token, json!({"code": code})).await;
     assert!(r.status.is_success(), "{}", r.text);
     let db = &lab.app.state.db;
     for (i, name) in ["MacBook Touch ID", "YubiKey 5C"].iter().enumerate() {

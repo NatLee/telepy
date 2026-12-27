@@ -20,6 +20,7 @@ use axum::Json;
 use serde_json::{json, Value};
 use webauthn_rs::prelude::{DiscoverableKey, Passkey, PublicKeyCredential, RegisterPublicKeyCredential, Uuid, Webauthn};
 
+use super::first_proof::Asking;
 use super::sign_ins::{self, Attempt};
 use super::AppJson;
 use crate::api::auth::token_pair;
@@ -405,38 +406,17 @@ async fn reauth_options(State(state): State<AppState>, AuthUser(user): AuthUser,
     assertion_options(&state, &headers, user.id, Purpose::Reauth).await.map(Json)
 }
 
-#[utoipa::path(post, path = "/api/auth/mfa/totp/setup", tag = "Two-Factor", security(("bearer" = [])), request_body = super::schemas::ReauthRequest, responses((status = 200, description = "A new secret to scan; confirm it with /api/auth/mfa/totp/enable", body = super::schemas::TotpSetup), (status = 400, description = "code = wrong_password (the CLI's first factor)", body = super::schemas::ErrorBody), (status = 403, description = "reauth_required; with a token and no factor yet: password_required (send `password`) or use_browser (no password)", body = super::schemas::MfaError), (status = 429, description = "too_many_attempts (wrong passwords)", body = Object)))]
-async fn totp_setup(
-    State(state): State<AppState>,
-    AuthUser(user): AuthUser,
-    delegated: crate::auth::extractor::Delegated,
-    meta: crate::client_ip::ClientMeta,
-    headers: HeaderMap,
-    AppJson(body): AppJson<Value>,
-) -> ApiResult<Json<Value>> {
+#[utoipa::path(post, path = "/api/auth/mfa/totp/setup", tag = "Two-Factor", security(("bearer" = [])), request_body = super::schemas::ProofRequest, responses((status = 200, description = "A new secret to scan; confirm it with /api/auth/mfa/totp/enable", body = super::schemas::TotpSetup), (status = 400, description = "Already enabled, or code = mfa_invalid / wrong_password", body = super::schemas::ErrorBody), (status = 403, description = "code = reauth_required; without a second factor yet: password_required (send `password`), recent_sign_in_required (no password: a sign-in provider has to confirm it's you, `providers` = which can) or, with a token, use_browser", body = super::schemas::MfaError), (status = 429, description = "code = mfa_locked, or too_many_attempts (wrong passwords; `retry_after` = seconds)", body = Object)))]
+async fn totp_setup(State(state): State<AppState>, asking: Asking, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+    let (user, headers) = (&asking.user, &asking.headers);
     if db::mfa::get(&state.db, user.id).await?.is_some_and(|r| r.totp_enabled()) {
         return Err(ApiError::bad_request("Authenticator app sign-in is already enabled. Turn it off first to set up a new one."));
     }
-    // 從 CLI（token）設定第一個因素：沒有現成的因素可以確認是本人，改要帳號密碼 —— 被偷的 token 不能自己綁一個驗證器，
-    // 再拿它通過其他「確認是你」。沒有密碼的帳號到網頁設定。
-    // The first factor from the CLI (a token): there is no factor to confirm with yet, so the account password is
-    // asked instead; a stolen token must not bind its own authenticator and then pass every "confirm it's you" with it.
-    // Accounts without a password set it up in the web app.
-    if delegated.0.is_some() && !factors(&state, user.id).await?.any() {
-        if !super::passwords::has_password(&user) {
-            return Err(mfa_error(StatusCode::FORBIDDEN, "use_browser", "This account has no password to confirm with. Set up two-step sign-in in the web app."));
-        }
-        let pw = body.get("password").and_then(Value::as_str).unwrap_or_default().to_string();
-        if pw.is_empty() {
-            return Err(mfa_error(StatusCode::FORBIDDEN, "password_required", "Type your Telepy password to set up the first second factor from here."));
-        }
-        super::passwords::check_current(&state, &user, &meta, pw).await?;
-    }
-    require_reauth(&state, &headers, &user, body.get("reauth")).await?;
+    asking.prove(&state, &body).await?;
     db::mfa::ensure(&state.db, user.id).await?;
     let secret = mfa::new_totp_secret();
     db::mfa::set_pending_totp(&state.db, user.id, &state.mfa.secrets.seal(&secret)).await?;
-    let issuer = crate::oauth::issuer(state.config.public_base().as_deref(), &headers);
+    let issuer = crate::oauth::issuer(state.config.public_base().as_deref(), headers);
     let host = url::Url::parse(&issuer).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
     let b32 = mfa::base32_encode(&secret);
     let uri = mfa::otpauth_uri("Telepy", &format!("{}@{host}", user.username), &b32);
@@ -489,10 +469,11 @@ async fn recovery_regenerate(State(state): State<AppState>, AuthUser(user): Auth
     Ok(Json(json!({ "recovery_codes": codes })))
 }
 
-#[utoipa::path(post, path = "/api/auth/passkeys/register/options", tag = "Two-Factor", security(("bearer" = [])), request_body = super::schemas::ReauthRequest, responses((status = 200, description = "WebAuthn creation options", body = super::schemas::PasskeyOptions), (status = 400, body = super::schemas::MfaError), (status = 403, body = super::schemas::MfaError)))]
-async fn passkey_register_options(State(state): State<AppState>, AuthUser(user): AuthUser, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
-    let rp = rp(&state, &headers)?;
-    require_reauth(&state, &headers, &user, body.get("reauth")).await?;
+#[utoipa::path(post, path = "/api/auth/passkeys/register/options", tag = "Two-Factor", security(("bearer" = [])), request_body = super::schemas::ProofRequest, responses((status = 200, description = "WebAuthn creation options", body = super::schemas::PasskeyOptions), (status = 400, description = "code = passkey_unavailable / mfa_invalid / wrong_password", body = super::schemas::MfaError), (status = 403, description = "code = reauth_required; without a second factor yet: password_required (send `password`) or recent_sign_in_required (no password: a sign-in provider has to confirm it's you, `providers` = which can)", body = super::schemas::MfaError), (status = 429, description = "code = mfa_locked, or too_many_attempts (wrong passwords; `retry_after` = seconds)", body = Object)))]
+async fn passkey_register_options(State(state): State<AppState>, asking: Asking, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+    let user = &asking.user;
+    let rp = rp(&state, &asking.headers)?;
+    asking.prove(&state, &body).await?;
     let row = db::mfa::ensure(&state.db, user.id).await?;
     let handle = Uuid::parse_str(&row.webauthn_user_id).map_err(|e| ApiError::internal(e.to_string()))?;
     let existing: Vec<_> = db::mfa::passkeys_for_user(&state.db, user.id)

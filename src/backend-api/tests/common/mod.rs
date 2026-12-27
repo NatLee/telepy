@@ -185,4 +185,26 @@ impl TestApp {
         assert_eq!(r.status, StatusCode::OK, "login: {}", r.text);
         r.json["access_token"].as_str().unwrap().to_string()
     }
+
+    /// 這個人剛用 `method`（google / sso / password / passkey）開的網頁登入，不經過登入頁；回 token pair。
+    /// A web sign-in this person has just made with `method` (google / sso / password / passkey), without the sign-in page; returns the token pair.
+    pub async fn signed_in(&self, user_id: i64, method: &str) -> Value {
+        let meta = telepy_server::client_ip::ClientMeta { ip: Some("203.0.113.9".into()), user_agent: None };
+        telepy_server::auth::sessions::issue(&self.state, user_id, &meta, method, None).await.unwrap()
+    }
+
+    /// 這個人最近一次網頁登入改成 `minutes` 分鐘前的事，提供者當時說是本人的話也是。
+    /// Makes this person's latest web sign-in `minutes` old, and what a provider said about it then as well.
+    pub async fn sign_in_aged(&self, user_id: i64, minutes: u64) {
+        // 載具的測試也編這個檔，而它沒有 chrono。/ The carrier's tests compile this file too, and have no chrono.
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(60 * minutes);
+        let set = "created_at = ?1, confirmed_at = IIF(confirmed_at IS NULL, NULL, ?1)";
+        let done = sqlx::query(&format!("UPDATE telepy_web_session SET {set} WHERE id = (SELECT MAX(id) FROM telepy_web_session WHERE user_id = ?2)"))
+            .bind(telepy_server::util::db_time(then.into()))
+            .bind(user_id)
+            .execute(&self.state.db.write)
+            .await
+            .unwrap();
+        assert_eq!(done.rows_affected(), 1, "one sign-in of {user_id}");
+    }
 }

@@ -106,6 +106,13 @@ test("what is allowed besides hashes stays this short list", () => {
     assert.deepEqual(SCRIPT_SOURCES, ["'self'", "'wasm-unsafe-eval'", "https://accounts.google.com/gsi/client"]);
 });
 
+test("every page says which site it is, never which address", () => {
+    // 不說是哪個站（no-referrer），Google 就不畫登入按鈕（400，origin is not allowed）；網址本身可能是應用程式的授權請求。
+    // Google draws no sign-in button for a page that hides its site (no-referrer: 400, origin is not allowed); the address itself may be an app's authorization request.
+    const config = readFileSync(new URL("../../next.config.ts", import.meta.url), "utf8");
+    assert.deepEqual([...config.matchAll(/'Referrer-Policy', value: '([^']+)'/g)].map((m) => m[1]), ["strict-origin-when-cross-origin", "strict-origin"]);
+});
+
 test("the layout's inline script is a fixed string (its hash is what lets it run)", () => {
     // 內插任何每個請求不同的值，雜湊就對不上、整段被擋。/ Interpolating a per-request value breaks the hash and the script is blocked.
     const src = readFileSync(new URL("./bootstrapScript.ts", import.meta.url), "utf8");

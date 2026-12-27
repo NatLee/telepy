@@ -276,7 +276,7 @@ async fn tokens_may_never_expire_unless_the_site_sets_a_lifetime() {
 async fn creating_a_token_needs_reauth_once_the_account_has_a_factor() {
     let app = common::spawn().await;
     let web = app.login("admin", "pw").await;
-    let r = app.post("/api/auth/mfa/totp/setup", Some(&web), json!({})).await;
+    let r = app.post("/api/auth/mfa/totp/setup", Some(&web), json!({"password": "pw"})).await;
     let secret = r.json["secret"].as_str().unwrap().to_string();
     let now = chrono::Utc::now().timestamp();
     let r = app.post("/api/auth/mfa/totp/enable", Some(&web), json!({"code": code_at(&secret, now)})).await;

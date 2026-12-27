@@ -178,7 +178,7 @@ export function EnrollmentGate({ missing, onDone }: { missing: RequiredFactor[];
                     <PasswordStep />
                 ) : passwordOnly ? null : (
                     <div className="rounded-xl border border-border bg-card p-4 shadow-card sm:p-5">
-                        <SecuritySettings />
+                        <SecuritySettings place="gate" />
                     </div>
                 )}
 

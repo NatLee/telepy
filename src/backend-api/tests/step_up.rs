@@ -8,7 +8,7 @@ use crate::common;
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
-use common::lab::{Hop, Lab};
+use common::lab::{Hop, Lab, LabUser};
 use serde_json::json;
 use telepy_server::{db, mfa, step_up};
 
@@ -17,11 +17,13 @@ fn code_at(secret_b32: &str, unix: i64) -> String {
     format!("{:06}", mfa::hotp(&secret, mfa::totp_step(unix as u64)))
 }
 
-/// 開 TOTP，回復原碼。/ Enable TOTP; returns the recovery codes.
-async fn enable_totp(lab: &Lab, token: &str) -> Vec<String> {
-    let r = lab.app.post("/api/auth/mfa/totp/setup", Some(token), json!({})).await;
+/// 剛用 Google 登入（實驗室的人沒有密碼）就開 TOTP，回復原碼。/ Enable TOTP right after signing in with Google (the lab's people have no password); returns the recovery codes.
+async fn enable_totp(lab: &Lab, user: &LabUser) -> Vec<String> {
+    let signed_in = lab.app.signed_in(user.id, "google").await;
+    let token = signed_in["access_token"].as_str();
+    let r = lab.app.post("/api/auth/mfa/totp/setup", token, json!({})).await;
     let secret = r.json["secret"].as_str().unwrap().to_string();
-    let r = lab.app.post("/api/auth/mfa/totp/enable", Some(token), json!({"code": code_at(&secret, chrono::Utc::now().timestamp())})).await;
+    let r = lab.app.post("/api/auth/mfa/totp/enable", token, json!({"code": code_at(&secret, chrono::Utc::now().timestamp())})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     r.json["recovery_codes"].as_array().unwrap().iter().map(|c| c.as_str().unwrap().to_string()).collect()
 }
@@ -58,7 +60,7 @@ async fn sensitive_tunnels_ask_for_a_fresh_confirmation() {
     assert_eq!(lab.app.put(&setting, Some(&bob.token), json!({"required": true})).await.status, StatusCode::FORBIDDEN);
     let r = lab.app.put(&setting, Some(&alice.token), json!({"required": true})).await;
     assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::BAD_REQUEST, Some("step_up_enroll")), "{}", r.text);
-    let codes = enable_totp(&lab, &alice.token).await;
+    let codes = enable_totp(&lab, &alice).await;
     let r = lab.app.put(&setting, Some(&alice.token), json!({"required": true})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let item = lab.app.get("/api/reverse/server/dashboard", Some(&bob.token)).await.json["tunnels"][0].clone();

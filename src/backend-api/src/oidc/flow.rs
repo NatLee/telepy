@@ -16,6 +16,8 @@ use sha2::{Digest, Sha256};
 
 /// 進行中的登入可以等多久（使用者在身分提供者那邊打密碼、做 MFA）。/ How long a sign-in may take at the provider.
 pub const PENDING_TTL: Duration = Duration::from_secs(10 * 60);
+/// 過期之後還記得它多久：只為了知道人回來時要回到哪一頁。/ How long an expired one is still remembered, only to know which page they go back to.
+const PENDING_KEPT: Duration = Duration::from_secs(60 * 60);
 /// 票券、意圖要多快用掉。/ How soon a ticket or an intent must be used.
 pub const TICKET_TTL: Duration = Duration::from_secs(2 * 60);
 /// 每一種最多存幾筆（超過就丟最舊的）。/ At most this many of each (the oldest go first).
@@ -32,6 +34,9 @@ pub enum Purpose {
     Link { user_id: i64 },
     /// 管理員試登入：只看拿到什麼 claim，不建帳號、不登入。/ An admin's test: see the claims, sign nobody in.
     Test { user_id: i64 },
+    /// 已登入的人在原地請提供者確認是本人，記在 `sid` 這個登入上，再回到 `next`（`api::first_proof`）。
+    /// A signed-in person has the provider confirm it's them, on the sign-in `sid`, and goes back to `next` (`api::first_proof`).
+    Confirm { user_id: i64, sid: i64, next: String },
 }
 
 #[derive(Debug, Clone)]
@@ -126,14 +131,19 @@ fn prune<V>(map: &mut HashMap<String, V>, ttl: Duration, created: impl Fn(&V) ->
 impl Flows {
     pub fn put_pending(&self, state: String, p: Pending) {
         let mut m = self.pending.locked();
-        prune(&mut m, PENDING_TTL, |v| v.created);
+        prune(&mut m, PENDING_KEPT, |v| v.created);
         m.insert(state, p);
     }
 
-    /// 拿走（單次）。過期的當作沒有。/ Take it (once). An expired one counts as missing.
-    pub fn take_pending(&self, state: &str) -> Option<Pending> {
-        let p = self.pending.locked().remove(state)?;
-        (p.created.elapsed() < PENDING_TTL).then_some(p)
+    /// 拿走（單次）。過期或沒有的是錯誤；過期的還說得出它是做什麼的，好知道要回到哪一頁。
+    /// Take it (once). Expired or missing is an error; an expired one still says what it was for, to know which page to go back to.
+    pub fn take_pending(&self, state: &str) -> Result<Pending, Option<Purpose>> {
+        let p = self.pending.locked().remove(state).ok_or(None)?;
+        if p.created.elapsed() < PENDING_TTL {
+            Ok(p)
+        } else {
+            Err(Some(p.purpose))
+        }
     }
 
     /// 存一張票券，回它的代號。/ Store a ticket; returns its id.
@@ -212,8 +222,8 @@ mod tests {
     fn everything_is_single_use_and_bound_to_its_browser() {
         let f = Flows::default();
         f.put_pending("state-1".into(), pending("b1"));
-        assert!(f.take_pending("state-1").is_some());
-        assert!(f.take_pending("state-1").is_none(), "single use");
+        assert!(f.take_pending("state-1").is_ok());
+        assert_eq!(f.take_pending("state-1").err(), Some(None), "single use");
         let t = f.put_ticket(Outcome::Login(serde_json::json!({"access": "x"})), hash("b1"));
         assert!(f.take_ticket(&t, &hash("someone else")).is_none(), "another browser");
         assert!(f.take_ticket(&t, &hash("b1")).is_some(), "a wrong binding didn't burn it");
@@ -228,10 +238,13 @@ mod tests {
     #[test]
     fn expired_entries_are_gone_and_the_store_is_capped() {
         let f = Flows::default();
-        let mut old = pending("b");
-        old.created = Instant::now() - PENDING_TTL - Duration::from_secs(1);
-        f.put_pending("old".into(), old);
-        assert!(f.take_pending("old").is_none(), "expired");
+        let set_off = |ago: Duration| Pending { created: Instant::now() - ago - Duration::from_secs(1), ..pending("b") };
+        f.put_pending("old".into(), set_off(PENDING_TTL));
+        f.put_pending("older".into(), set_off(PENDING_KEPT));
+        // 之後有人出發，太舊的就在那時清掉。/ Somebody sets off later, and that is when the oldest are cleared.
+        f.put_pending("new".into(), pending("b"));
+        assert_eq!(f.take_pending("old").err(), Some(Some(Purpose::Login)), "expired, and what it was for");
+        assert_eq!(f.take_pending("older").err(), Some(None), "forgotten");
         for i in 0..CAP + 10 {
             f.put_pending(format!("s{i}"), pending("b"));
         }

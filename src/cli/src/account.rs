@@ -355,8 +355,8 @@ pub fn password(api: &Api, a: &PasswordArgs) -> Result<i32> {
     let has_factor = me.get("mfa_enabled").and_then(Value::as_bool).unwrap_or(false);
     let web = security_url(&api.server);
     if !has_password && !has_factor {
-        // 沒有舊密碼、也沒有第二因素可以證明是本人：只有剛登入的網頁做得到。/ Nothing to prove it with: only a fresh web sign-in can.
-        bail!(tr!("Your account has no Telepy password yet (it signs in another way, such as Google, single sign-on or a passkey).\nSet a first one in the web app, right after signing in: Preferences → Security ({web})."));
+        // 沒有舊密碼、也沒有第二因素可以證明是本人：要由登入的提供者確認，那是網頁的事。/ Nothing to type that proves it: a sign-in provider has to confirm it, which takes the web app.
+        bail!(tr!("Your account has no Telepy password: it signs in through Google or single sign-on.\nIf that's Google alone, set a first one in the web app: Preferences → Security ({web}). An account linked to single sign-on doesn't get one."));
     }
     if a.keep_sign_ins {
         ui::say(Mark::Ok, &tr!("Changing the password of {username}. Browsers signed in to your account stay signed in (--keep-sign-ins)."));
@@ -379,7 +379,7 @@ pub fn password(api: &Api, a: &PasswordArgs) -> Result<i32> {
                     let rule = h.and_then(|h| h.body.get("rule")).and_then(Value::as_str).unwrap_or("");
                     anyhow!(tr!("{} Nothing was changed.", rule_message(rule).unwrap_or_else(|| ts!("The new password breaks one of Telepy's password rules.").into())))
                 }
-                "recent_sign_in_required" => anyhow!(tr!("Your account has no Telepy password yet, and a first one can only be set right after signing in to the web app.\nSet it there: Preferences → Security ({web}).")),
+                "recent_sign_in_required" => anyhow!(tr!("Your account has no Telepy password yet, and a first one can only be set in the web app.\nSet it there: Preferences → Security ({web}).")),
                 _ => e,
             });
         }

@@ -348,12 +348,12 @@ async fn linking_unlinking_and_test_sign_ins() {
     // erin 連結自己的身分：意圖綁這個瀏覽器。/ erin links her identity; the intent is bound to this browser.
     let r = app.get("/api/auth/oidc/links", Some(&erin)).await;
     assert_eq!((r.json["providers"][0]["linked"].as_bool(), r.json["has_password"].as_bool()), (Some(false), Some(true)), "{}", r.text);
-    let r = app.post(&format!("/api/auth/oidc/links/{id}"), Some(&erin), json!({})).await;
+    let r = app.post(&format!("/api/auth/oidc/links/{id}"), Some(&erin), json!({"password": "pw"})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let url = r.json["url"].as_str().unwrap().to_string();
     // 別的瀏覽器打開同一個網址：什麼都不連。/ The same URL in another browser links nothing.
     assert_eq!(location(&get_with(&app, &url, &[], None).await), "/tunnels/sso?error=sso_expired&provider=keycloak");
-    let r = app.post(&format!("/api/auth/oidc/links/{id}"), Some(&erin), json!({})).await;
+    let r = app.post(&format!("/api/auth/oidc/links/{id}"), Some(&erin), json!({"password": "pw"})).await;
     let (url, intent_jar) = (r.json["url"].as_str().unwrap().to_string(), set_cookies(&r));
     let (r, _) = through(&app, &idp, &url, &intent_jar, json!({"sub": "kc-erin", "preferred_username": "erin.w@corp.example"})).await;
     assert_eq!(location(&r), "/tunnels/sso?linked=keycloak");
@@ -368,7 +368,7 @@ async fn linking_unlinking_and_test_sign_ins() {
     let t = sign_in(&app, &idp, "keycloak", json!({"sub": "kc-frank", "preferred_username": "frank@corp.example", "email": "f@corp.example"})).await.unwrap();
     assert_eq!(whoami(&app, &t).await, "frank");
     let frank = t["access_token"].as_str().unwrap().to_string();
-    let admin_link = app.post(&format!("/api/auth/oidc/links/{id}"), Some(&admin), json!({})).await;
+    let admin_link = app.post(&format!("/api/auth/oidc/links/{id}"), Some(&admin), json!({"password": "pw"})).await;
     let (r, _) = through(&app, &idp, admin_link.json["url"].as_str().unwrap(), &set_cookies(&admin_link), json!({"sub": "kc-frank"})).await;
     assert_eq!(location(&r), "/tunnels/sso?error=sso_linked_elsewhere&provider=keycloak");
 
@@ -411,6 +411,219 @@ async fn linking_unlinking_and_test_sign_ins() {
     for kind in ["sso_provider", "sso_link"] {
         assert!(r.json.as_array().unwrap().iter().any(|e| e["event"] == kind), "{kind} event: {}", r.text);
     }
+}
+
+/// 提供者在原地確認是本人用的一套：一個提供者、一個經由它進來的人（沒有密碼），登入是一小時前。
+/// What confirming on the spot is tested with: a provider and somebody who came in through it (no password), an hour ago.
+struct Confirming {
+    app: TestApp,
+    idp: Shared,
+    provider: i64,
+    kim: i64,
+    token: String,
+}
+
+const KIM: &str = "kc-kim";
+
+impl Confirming {
+    async fn start() -> Self {
+        let app = common::spawn().await;
+        let idp = start_idp(Some("s3cret")).await;
+        let issuer = idp.lock().unwrap().issuer.clone();
+        let admin = app.login("admin", "pw").await;
+        let r = app.post("/api/site/oidc", Some(&admin), json!({"name": "Corp", "issuer": issuer, "client_id": "telepy", "client_secret": "s3cret"})).await;
+        let provider = r.json["created_id"].as_i64().unwrap();
+        let t = sign_in(&app, &idp, "corp", json!({"sub": KIM, "email": "kim@corp.example", "email_verified": true})).await.unwrap();
+        let kim = telepy_server::db::users::by_username(&app.state.db, "kim").await.unwrap().unwrap().id;
+        app.sign_in_aged(kim, 60).await;
+        Self { app, idp, provider, kim, token: t["access_token"].as_str().unwrap().to_string() }
+    }
+
+    fn route(&self) -> String {
+        format!("/api/auth/oidc/links/{}/confirm", self.provider)
+    }
+
+    /// 出發：回要打開的網址與這個瀏覽器的 cookie。/ Sets off: the address to open and this browser's cookies.
+    async fn set_off(&self, next: &str) -> (String, Vec<String>) {
+        let r = self.app.post(&self.route(), Some(&self.token), json!({ "next": next })).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+        (r.json["url"].as_str().unwrap().to_string(), set_cookies(&r))
+    }
+
+    /// 走完一趟，回最後被送到哪裡。/ The whole way; where it ends up.
+    async fn round(&self, next: &str, claims: Value) -> String {
+        let (url, jar) = self.set_off(next).await;
+        location(&through(&self.app, &self.idp, &url, &jar, claims).await.0)
+    }
+
+    /// 現在加第一個第二因素，伺服器怎麼說。/ What the server says to adding a first second factor now.
+    async fn setup(&self) -> (u16, Option<String>) {
+        let r = self.app.post("/api/auth/mfa/totp/setup", Some(&self.token), json!({})).await;
+        (r.status.as_u16(), r.json["code"].as_str().map(str::to_string))
+    }
+
+    async fn sql(&self, sql: &str) {
+        sqlx::query(sql).execute(&self.app.state.db.write).await.unwrap();
+    }
+}
+
+const PREFS: &str = "/tunnels?prefs=security";
+
+fn still_asked() -> (u16, Option<String>) {
+    (403, Some("recent_sign_in_required".to_string()))
+}
+
+/// 提供者在原地確認是本人：同一個登入繼續用，沒有第二個登入，也不經過登入頁；之後加第二因素就不再問。
+/// A provider confirms it on the spot: the same sign-in goes on, no second one is made and the sign-in page isn't
+/// involved; adding a second factor is no longer asked about after that.
+#[tokio::test]
+async fn a_provider_confirms_it_is_them_without_a_new_sign_in() {
+    let t = Confirming::start().await;
+    let r = t.app.post("/api/auth/mfa/totp/setup", Some(&t.token), json!({})).await;
+    assert_eq!(r.json["providers"], json!([{"kind": "sso", "id": t.provider, "name": "Corp"}]), "{}", r.text);
+
+    let sign_ins = "SELECT COUNT(*) FROM telepy_web_session";
+    let before: i64 = sqlx::query_scalar(sign_ins).fetch_one(&t.app.state.db.read).await.unwrap();
+    let (url, jar) = t.set_off(PREFS).await;
+    let (r, _) = through(&t.app, &t.idp, &url, &jar, json!({"sub": KIM})).await;
+    assert_eq!(location(&r), "/tunnels?prefs=security&confirmed=corp");
+    assert_eq!(set_cookies(&r), Vec::<String>::new(), "no ticket: nobody is signed in");
+    let after: i64 = sqlx::query_scalar(sign_ins).fetch_one(&t.app.state.db.read).await.unwrap();
+    assert_eq!(after, before, "no second sign-in");
+    assert_eq!(t.setup().await, (200, None));
+
+    // 回去的地方：保留原本的參數與 # 後面，只收站內路徑。/ Where it goes back to: keeps the page's own parameters and its fragment; same-site paths only.
+    for (next, back) in [
+        ("/oauth/authorize?client_id=a&scope=x%20y#top", "/oauth/authorize?client_id=a&scope=x%20y&confirmed=corp#top"),
+        ("/tunnels/keys", "/tunnels/keys?confirmed=corp"),
+        ("//evil.example/x", "/tunnels?prefs=security&confirmed=corp"),
+        ("https://evil.example/", "/tunnels?prefs=security&confirmed=corp"),
+        ("", "/tunnels?prefs=security&confirmed=corp"),
+    ] {
+        assert_eq!(t.round(next, json!({"sub": KIM})).await, back, "{next:?}");
+    }
+}
+
+/// 沒確認成的每一種：回到出發的地方、說是哪一種，登入照舊有效，還是要證明。
+/// Every way it can come to nothing: back where it set off, with which one it was; the sign-in still works, and proof is still asked for.
+#[tokio::test]
+async fn a_confirmation_that_fails_changes_nothing() {
+    let t = Confirming::start().await;
+    let failed = |code: &str| format!("/tunnels?prefs=security&confirm_error={code}&confirm_by=corp");
+    let mut wrong = Vec::new();
+    let mut check = |what: &str, got: String, want: String, setup: (u16, Option<String>)| {
+        if (&got, &setup) != (&want, &still_asked()) {
+            wrong.push(format!("{what}: {got}, not {want}; then {setup:?}"));
+        }
+    };
+
+    // 在那邊登入的是別人：沒連過的，或連到別的帳號的。/ Somebody else signed in there: one nobody linked, or one linked to another account.
+    check("an identity nobody linked", t.round(PREFS, json!({"sub": "kc-else"})).await, failed("sso_other_account"), t.setup().await);
+    sign_in(&t.app, &t.idp, "corp", json!({"sub": "kc-lee", "email": "lee@corp.example", "email_verified": true})).await.unwrap();
+    check("another account's identity", t.round(PREFS, json!({"sub": "kc-lee"})).await, failed("sso_other_account"), t.setup().await);
+
+    // 那邊按了取消、出了錯、簽錯。/ Cancelled there, an error there, a token that isn't ours.
+    for (answer, code) in [("access_denied", "sso_denied"), ("server_error", "sso_provider_error")] {
+        let (url, jar) = t.set_off(PREFS).await;
+        let r = get_with(&t.app, &url, &jar, None).await;
+        let state = url::Url::parse(&location(&r)).unwrap().query_pairs().find(|(k, _)| k == "state").unwrap().1.to_string();
+        let r = get_with(&t.app, &format!("/api/auth/oidc/corp/callback?error={answer}&state={state}"), &set_cookies(&r), None).await;
+        check(answer, location(&r), failed(code), t.setup().await);
+    }
+    t.idp.lock().unwrap().wrong_nonce = true;
+    check("a wrong nonce", t.round(PREFS, json!({"sub": KIM})).await, failed("sso_failed"), t.setup().await);
+
+    // 別的瀏覽器拿著網址回來。/ Another browser comes back with the address.
+    let (url, jar) = t.set_off(PREFS).await;
+    let (code, state) = approve(&t.idp, &location(&get_with(&t.app, &url, &jar, None).await), json!({"sub": KIM}));
+    let r = get_with(&t.app, &format!("/api/auth/oidc/corp/callback?code={code}&state={state}"), &[], None).await;
+    check("another browser", location(&r), failed("sso_browser"), t.setup().await);
+
+    // 在那邊的時候：提供者被關掉、連結被解除、這個人不再能經由它登入。
+    // While they were there: the provider was switched off, the link removed, or they may no longer sign in through it.
+    for (what, sql, undo, code) in [
+        ("switched off", "UPDATE telepy_oidc_provider SET enabled = 0", "UPDATE telepy_oidc_provider SET enabled = 1", "sso_unknown"),
+        ("groups", "UPDATE telepy_oidc_provider SET required_groups = '[\"staff\"]'", "UPDATE telepy_oidc_provider SET required_groups = '[]'", "sso_no_groups"),
+        ("domains", "UPDATE telepy_oidc_provider SET allowed_domains = 'corp.example'", "UPDATE telepy_oidc_provider SET allowed_domains = ''", "sso_no_email"),
+        ("unlinked", "UPDATE social_account SET unique_id = 'gone' WHERE unique_id = 'kc-kim'", "UPDATE social_account SET unique_id = 'kc-kim' WHERE unique_id = 'gone'", "sso_other_account"),
+    ] {
+        let (url, jar) = t.set_off(PREFS).await;
+        let started = get_with(&t.app, &url, &jar, None).await;
+        let (code_there, state) = approve(&t.idp, &location(&started), json!({"sub": KIM}));
+        t.sql(sql).await;
+        let r = get_with(&t.app, &format!("/api/auth/oidc/corp/callback?code={code_there}&state={state}"), &set_cookies(&started), None).await;
+        t.sql(undo).await;
+        check(what, location(&r), failed(code), t.setup().await);
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+
+    // 這個登入在途中結束了：不會確認到別的登入上。/ This sign-in ended on the way: no other one is confirmed instead.
+    let other = t.app.signed_in(t.kim, "password").await;
+    let (url, jar) = t.set_off(PREFS).await;
+    t.sql(&format!("UPDATE telepy_web_session SET revoked_at = created_at, revoked_reason = 'user' WHERE id = (SELECT MIN(id) FROM telepy_web_session WHERE user_id = {})", t.kim)).await;
+    let (r, _) = through(&t.app, &t.idp, &url, &jar, json!({"sub": KIM})).await;
+    assert_eq!(location(&r), failed("sso_expired"));
+    let r = t.app.post("/api/auth/mfa/totp/setup", other["access_token"].as_str(), json!({})).await;
+    assert_eq!(r.json["code"], "recent_sign_in_required", "{}", r.text);
+}
+
+/// 在提供者那邊待太久（十分鐘）：一樣回到出發的地方說清楚，不是丟到登入頁——人還登入著。連結帳號的也一樣。
+/// Too long at the provider (ten minutes): it goes back where it set off all the same and says so, not to the sign-in page
+/// of somebody who is signed in. The same for linking an account.
+#[tokio::test]
+async fn coming_back_too_late_goes_back_where_it_set_off() {
+    use telepy_server::oidc::flow::{Pending, Purpose, PENDING_TTL};
+    let t = Confirming::start().await;
+    for (state, purpose, back) in [
+        ("late-confirm", Purpose::Confirm { user_id: t.kim, sid: 1, next: "/oauth/device".into() }, "/oauth/device?confirm_error=sso_expired&confirm_by=corp"),
+        ("late-link", Purpose::Link { user_id: t.kim }, "/tunnels/sso?error=sso_expired&provider=corp"),
+        ("late-login", Purpose::Login, "/login?sso_error=sso_expired&sso_provider=corp"),
+    ] {
+        let created = std::time::Instant::now() - PENDING_TTL - std::time::Duration::from_secs(1);
+        let pending = Pending { provider_id: t.provider, slug: "corp".into(), nonce: "n".into(), verifier: "v".into(), next: None, purpose, redirect_uri: String::new(), binding: String::new(), created };
+        t.app.state.oidc_flows.put_pending(state.into(), pending);
+        let r = get_with(&t.app, &format!("/api/auth/oidc/corp/callback?code=c&state={state}"), &[], None).await;
+        assert_eq!(location(&r), back, "{state}");
+    }
+}
+
+/// 誰能請它確認：網頁登入、連著的、開著的。被要求先設第二因素的帳號也要走得到（它可能沒有別的路），但不能順便連結別家。
+/// Who may ask for it: a web sign-in, for a provider that is linked and on. An account that has to set up a second factor
+/// first gets there too (it may have no other way), but that doesn't open linking another one.
+#[tokio::test]
+async fn who_may_ask_a_provider_to_confirm() {
+    let t = Confirming::start().await;
+    let app = &t.app;
+    let post = |token: String, path: String| async move { app.post(&path, Some(&token), json!({"next": PREFS})).await };
+    let admin = t.app.login("admin", "pw").await;
+    let gone = (StatusCode::NOT_FOUND, Some("sso_unknown"));
+    let r = post(admin, t.route()).await;
+    assert_eq!((r.status, r.json["code"].as_str()), gone, "not linked: {}", r.text);
+    let legacy = t.app.state.jwt.access(t.kim, std::time::Duration::from_secs(600));
+    let r = post(legacy, t.route()).await;
+    assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("sign_in_again")), "{}", r.text);
+
+    t.sql("UPDATE site_settings_sitesettings SET mfa_require_totp = 1").await;
+    app.state.mfa.requirement.invalidate_all();
+    let link = format!("/api/auth/oidc/links/{}", t.provider);
+    assert_eq!(post(t.token.clone(), link).await.json["code"], "mfa_enrollment_required");
+    assert_eq!(t.round("/tunnels", json!({"sub": KIM})).await, "/tunnels?confirmed=corp");
+    assert_eq!(t.setup().await, (200, None));
+    t.sql("UPDATE telepy_oidc_provider SET enabled = 0").await;
+    let r = post(t.token.clone(), t.route()).await;
+    assert_eq!((r.status, r.json["code"].as_str()), gone, "switched off: {}", r.text);
+}
+
+/// 確認時請提供者只認 15 分鐘內在它那邊登入過的人，太久了就由它再問一次；平常登入不這樣要求。
+/// A confirmation asks the provider for somebody who signed in there at most 15 minutes ago, so that it asks again when it
+/// has been longer; an ordinary sign-in doesn't.
+#[tokio::test]
+async fn the_provider_is_asked_to_check_them_again() {
+    let t = Confirming::start().await;
+    let max_age = |to: String| url::Url::parse(&to).unwrap().query_pairs().find(|(k, _)| k == "max_age").map(|(_, v)| v.to_string());
+    let (url, jar) = t.set_off(PREFS).await;
+    assert_eq!(max_age(location(&get_with(&t.app, &url, &jar, None).await)).as_deref(), Some("900"));
+    assert_eq!(max_age(location(&get_with(&t.app, "/api/auth/oidc/corp/start", &[], None).await)), None);
 }
 
 #[tokio::test]

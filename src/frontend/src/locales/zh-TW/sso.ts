@@ -22,6 +22,7 @@ export const sso: Record<keyof typeof source, string> = {
     "sso.err.usernameTaken": "已經有同名的 Telepy 帳號。請用那個帳號登入，在「偏好設定 → 安全性」連結這個登入，或請管理員協助。",
     "sso.err.linkedElsewhere": "身分提供者的這個帳號已經連到另一個 Telepy 帳號。",
     "sso.err.alreadyLinked": "你的 Telepy 帳號已經連到這個身分提供者的另一個帳號，請先解除連結。",
+    "sso.err.otherAccount": "這不是你的 Telepy 帳號連結的那個帳號。請在那邊用連結的帳號登入，再試一次。",
     "sso.links.title": "單一登入",
     "sso.links.description": "用公司或組織的帳號登入，不必打密碼。連結時會請你到那邊登入一次。",
     "sso.links.reauth": "變更登入方式前，先確認是你本人。",

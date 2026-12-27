@@ -7,6 +7,7 @@
  */
 import type { ClipboardPolicy, DesktopFailure } from "@/lib/desktop";
 import type { StreamStats } from "@/lib/desktopStats";
+import { loadScript } from "./loadScript.ts";
 
 /** `POST /api/reverse/server/{id}/rustdesk/start` 的回應。/ The start response. */
 export interface RustDeskStart {
@@ -44,32 +45,12 @@ export interface RustDeskCore {
     rdCore?: { version: string; ready: boolean };
 }
 
-let corePromise: Promise<RustDeskCore> | null = null;
-
 /** 載入一次（一個 script 標籤），等它裝好 `init`。/ Load the core once and wait for its globals. */
 export function loadRustDeskCore(): Promise<RustDeskCore> {
-    if (corePromise) return corePromise;
-    corePromise = new Promise<RustDeskCore>((resolve, reject) => {
-        const w = window as unknown as Partial<RustDeskCore>;
-        if (typeof w.init === "function" && typeof w.setByName === "function") {
-            resolve(w as RustDeskCore);
-            return;
-        }
-        const s = document.createElement("script");
-        s.src = RUSTDESK_CORE_URL;
-        s.async = true;
-        s.onload = () => {
-            const g = window as unknown as Partial<RustDeskCore>;
-            if (typeof g.init === "function" && typeof g.setByName === "function") resolve(g as RustDeskCore);
-            else reject(new Error("rustdesk core did not install its globals"));
-        };
-        s.onerror = () => reject(new Error("rustdesk core failed to load"));
-        document.head.appendChild(s);
-    }).catch((e) => {
-        corePromise = null;
-        throw e;
+    return loadScript(RUSTDESK_CORE_URL, () => {
+        const core = window as unknown as Partial<RustDeskCore>;
+        return typeof core.init === "function" && typeof core.setByName === "function" ? (core as RustDeskCore) : null;
     });
-    return corePromise;
 }
 
 /** 核心要連的網址：票證放 query，核心會把它當 proxy，id 與 relay 都連同一條。/ The one URL both of the core's sockets use. */

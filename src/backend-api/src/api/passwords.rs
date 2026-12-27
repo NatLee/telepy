@@ -15,6 +15,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::{body_object, AppJson};
 use super::admin_cli;
+use super::first_proof::{ask_provider, provider_just_confirmed};
 use crate::auth::extractor::{CurrentSession, Delegated};
 use crate::auth::password::{check_password, make_password};
 use crate::auth::AuthUser;
@@ -38,8 +39,6 @@ pub fn router() -> OpenApiRouter<AppState> {
 /// 重設連結的有效時間（秒）：預設 3 天，1 小時到 7 天。/ A reset link's lifetime: default 3 days, 1 hour to 7 days.
 pub const LINK_DEFAULT_SECS: i64 = 3 * 24 * 3600;
 pub const LINK_SECS_RANGE: std::ops::RangeInclusive<i64> = 3600..=7 * 24 * 3600;
-/// 沒有密碼、也沒有第二因素的帳號要設第一個密碼時，這次登入得是多久以內的。/ How fresh the sign-in must be to set a first password without a second factor.
-pub const FRESH_SIGN_IN_SECS: i64 = 15 * 60;
 /// 臨時密碼能用幾天：設好之後這麼久還沒被換掉，就不能再拿來登入（管理員再設一組，或發重設連結）。重設連結最長也是 7 天。
 /// 沒有期限的話，一組管理員知道、多半經聊天軟體傳過的密碼會永遠有效，而設定它的時候對方的兩步驟驗證已經被移除了。
 /// How many days a temporary password works: not replaced within this long after it was set, it no longer signs in
@@ -176,7 +175,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 #[utoipa::path(post, path = "/api/auth/password", tag = "Two-Factor", security(("bearer" = [])), request_body = super::schemas::PasswordChangeRequest, responses(
     (status = 200, body = super::schemas::PasswordChanged),
     (status = 400, description = "code = wrong_password | password_rule (+ rule, min, max) | password_managed_elsewhere (+ kind, provider)", body = super::schemas::PasswordError),
-    (status = 403, description = "code = reauth_required (setting a first password on an account with a second factor) | recent_sign_in_required (without one: sign in again first)", body = super::schemas::MfaError),
+    (status = 403, description = "code = reauth_required (setting a first password on an account with a second factor) | recent_sign_in_required (without one: a sign-in provider has to confirm it's you first; `providers` = which can)", body = super::schemas::MfaError),
     (status = 429, description = "code = too_many_attempts: too many wrong current passwords; `retry_after` = seconds", body = Object),
 ))]
 async fn change_password(
@@ -203,17 +202,13 @@ async fn change_password(
         if let Some((kind, provider)) = managed_by(&state, &user).await? {
             return Err(managed_error(kind, &provider));
         }
-        // 沒有舊密碼可以證明是本人：有第二因素就再驗一次，沒有就要求剛登入（偷到一個舊的登入不能拿來加密碼）。
-        // No old password to prove it: a second factor when there is one, else a fresh sign-in (a stolen old
-        // session must not be able to plant a password).
+        // 沒有舊密碼可以證明是本人：有第二因素就再驗一次，沒有就要登入的提供者剛說過是本人（偷到一個舊的登入不能拿來加密碼）。
+        // No old password to prove it: a second factor when there is one, else their sign-in provider has just said it's
+        // them (a stolen old session must not be able to plant a password).
         if super::mfa::factors(&state, user.id).await?.any() {
             super::mfa::require_reauth(&state, &headers, &user, body.get("reauth")).await?;
-        } else if !fresh_sign_in(&state, sid).await? {
-            return Err(code_error(
-                StatusCode::FORBIDDEN,
-                "recent_sign_in_required",
-                format!("Sign out, sign in again and set the password within {} minutes.", FRESH_SIGN_IN_SECS / 60),
-            ));
+        } else if !provider_just_confirmed(&state, sid).await? {
+            return Err(ask_provider(&state, &user).await?);
         }
     }
     let first = !has_password(&user);
@@ -251,13 +246,6 @@ pub(crate) async fn check_current(state: &AppState, user: &User, meta: &ClientMe
         }
     }
     Err(code_error(StatusCode::BAD_REQUEST, "wrong_password", "The current password is not right."))
-}
-
-async fn fresh_sign_in(state: &AppState, sid: Option<i64>) -> ApiResult<bool> {
-    let Some(sid) = sid else { return Ok(false) };
-    let Some(s) = db::web_sessions::by_id(&state.db, sid).await? else { return Ok(false) };
-    let Some(at) = parse_db_datetime(&s.created_at) else { return Ok(false) };
-    Ok(chrono::Utc::now().naive_utc().signed_duration_since(at).num_seconds() <= FRESH_SIGN_IN_SECS)
 }
 
 // ---------------------------------------------------------------- the link page (public)
