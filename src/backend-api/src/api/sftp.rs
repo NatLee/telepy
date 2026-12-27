@@ -885,13 +885,7 @@ fn failure(path: &str, e: &ApiError) -> Value {
 
 /// 日誌裡列出的路徑（前 5 個，其餘「and N more」）。/ Paths named in the log line.
 pub fn path_summary(paths: &[String]) -> String {
-    let shown: Vec<&str> = paths.iter().take(5).map(String::as_str).collect();
-    let rest = paths.len().saturating_sub(shown.len());
-    if rest > 0 {
-        format!("{} and {rest} more", shown.join(", "))
-    } else {
-        shown.join(", ")
-    }
+    crate::util::listed(paths, 5)
 }
 
 fn str_field<'a>(body: &'a Value, key: &str) -> Option<&'a str> {

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { badDomain, canUnlink, postLogoutUrl, fromRuleValue, grantsAdmin, groupLines, orderedClaims, parseNamed, parseScimGroupsAs, ruleTargetKind, ruleValue, tidyRules, parseDomains, parseSsoButtons, providerName, readSsoReturn, slugify, ssoErrorKey, ssoStartUrl, withoutSsoParams } from "./sso.ts";
+import { badDomain, canUnlink, lockOutOf, postLogoutUrl, fromRuleValue, grantsAdmin, groupLines, orderedClaims, parseNamed, parseScimGroupsAs, ruleTargetKind, ruleValue, tidyRules, parseDomains, parseSsoButtons, providerName, readSsoReturn, slugify, ssoErrorKey, ssoStartUrl, withoutSsoParams } from "./sso.ts";
 
 test("buttons come from the public endpoint; anything odd is dropped", () => {
     assert.deepEqual(parseSsoButtons([{ slug: "okta", name: "Okta" }, { slug: "Bad Slug", name: "x" }, { slug: "kc", name: " " }, 3, null]), [
@@ -46,6 +46,14 @@ test("slugs match the backend and domains are tidied", () => {
 test("claims Telepy reads come first", () => {
     const rows = orderedClaims({ zeta: 1, email: "a@b", sub: "u", aud: "x" });
     assert.deepEqual(rows.map(([k, , read]) => [k, read]), [["sub", true], ["email", true], ["aud", false], ["zeta", false]]);
+});
+
+test("who switching a provider off would lock out", () => {
+    const refused = (more: object) => ({ error: "Turning Okta off leaves …", code: "would_lock_out", ...more });
+    assert.deepEqual(lockOutOf(refused({ users: ["sam", "una"], count: 25 })), { users: ["sam", "una"], count: 25 });
+    assert.deepEqual(lockOutOf(refused({ users: ["sam", 3] })), { users: ["sam"], count: 1 }, "no count: as many as are named");
+    assert.deepEqual(lockOutOf(refused({})), { users: [], count: 0 });
+    for (const other of [null, "no", {}, { users: ["sam"], count: 1 }, { code: "slug_taken", slug: ["Taken."] }]) assert.equal(lockOutOf(other), null, JSON.stringify(other));
 });
 
 test("the last way in can't be unlinked", () => {

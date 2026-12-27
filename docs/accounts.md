@@ -141,7 +141,7 @@ With no old password to check, Telepy makes sure it's you another way:
 
 That way a browser someone forgot to sign out of isn't enough to add a password and keep a way in.
 
-An account that signs in through single sign-on, or one a provider manages over SCIM, can't get a password this way, and the page names the provider. When someone leaves, the identity provider switches their account off. A Telepy password would be a way in that it can't close.
+An account that signs in through single sign-on, or one a provider manages over SCIM, can't get a password this way: its Security tab names the provider instead of offering one. When someone leaves, the identity provider switches their account off. A Telepy password would be a way in that it can't close. While the provider is switched off nobody gets in through it, so [such an account can have a password then](#accounts-a-provider-manages).
 
 ## Adding two-step sign-in
 
@@ -221,20 +221,24 @@ Telepy won't leave an account with no way to sign in. A way in is a password, a 
 
 - **Your last passkey** can't be removed on the Security tab while it's the only way you sign in. Set a password or add another passkey first.
 - **Reset two-step verification** in the Manage dialog is refused when passkeys are the person's only way in, because it would clear them all. **Set temporary password** does the same job and leaves a password behind.
-- **Unlinking single sign-on** is refused when it's your last way in.
-- **Deleting a single sign-on provider** is refused while active accounts sign in only through it. The dialog names them; give them a reset link or a temporary password, or disable those accounts, then delete it.
-- **Switching a provider off** asks once more and names the same accounts. It's allowed, for the day the provider itself is in trouble, but those people can't sign in until it's back on, and the Audit log says who.
+- **Unlinking single sign-on** is refused when it's your last way in. Add a passkey or link another provider first.
+- **Switching a provider off** asks once more and names the accounts that sign in only through it. It's allowed, for the day the provider itself is in trouble, but those people can't sign in until it's back on, or until you give them a reset link or a temporary password. The Audit log says who they were.
+- **Deleting a single sign-on provider** is refused while active accounts sign in only through it. The dialog names them. Switch the provider off, give each of them a temporary password or a reset link (a link counts once it has been used), or disable those accounts, then delete it.
 
 Disabled accounts don't count: they aren't supposed to get in anyway.
 
 ## Accounts a provider manages
 
-Some passwords aren't Telepy's to hand out:
+While a provider is switched on, some passwords aren't Telepy's to hand out:
 
-- An account a provider manages over **SCIM**. The provider decides who gets in.
+- An account the provider manages over **SCIM**. The provider decides who gets in.
 - An account that signs in through **single sign-on** and has no Telepy password.
 
 For these, the Manage window names the provider and offers neither a reset link nor a temporary password, and the server command below refuses too. Help the person at the identity provider instead. [**Single sign-on**](./sso.md#accounts-made-by-the-provider-scim) explains how SCIM accounts work.
+
+**While the provider is switched off**, nobody can sign in through it, so these accounts are like any other: a reset link, a temporary password and the server command all work. Someone who is still signed in can also set a first password themselves, once it's certain that it's them: with their two-step sign-in, or because they signed in through the provider within the last 15 minutes. After that nothing can confirm it, so send them a reset link.
+
+When the provider is back on, a password given in the meantime keeps working, and a temporary password nobody has replaced yet can be given again. A reset link that hasn't been used yet stops working until the provider is off again.
 
 An account linked to single sign-on that also has its own Telepy password isn't affected: its password can be reset like any other. People link and unlink providers themselves, as described in [**Linking your existing account**](./sso.md#linking-your-existing-account).
 

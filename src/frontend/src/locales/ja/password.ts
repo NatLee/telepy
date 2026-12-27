@@ -185,6 +185,7 @@ export const password: Record<keyof typeof source, string> = {
     "password.setup.expiredBody": "管理者に新しいリンクを依頼してください。",
     "password.setup.usedTitle": "このリンクは使用済みです",
     "password.setup.usedBody": "リンクは 1 回だけ使えます。まだサインインできない場合は、管理者に新しいリンクを依頼してください。",
+    "password.setup.managedTitle": "このリンクは今は使えません",
     "password.setup.errorTitle": "リンクを確認できませんでした",
     "password.setup.errorBody": "Telepy から応答がありません。接続を確認して、もう一度お試しください。",
     "password.setup.retry": "もう一度試す",

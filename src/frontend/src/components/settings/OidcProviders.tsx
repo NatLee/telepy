@@ -26,9 +26,9 @@ import { useToast } from "@/components/ui/Toast";
 import { PasswordInput } from "@/components/auth/PasswordInput";
 import { OidcFlowDialog } from "@/components/sso/OidcFlow";
 import { ScimTab } from "@/components/settings/OidcScim";
-import { useOidcProviders, type Discovery, type FieldErrors, type LockOut, type OidcProvider, type ProviderDraft } from "@/hooks/useOidcProviders";
+import { useOidcProviders, type Discovery, type FieldErrors, type OidcProvider, type ProviderDraft } from "@/hooks/useOidcProviders";
 import { useI18n } from "@/lib/i18n";
-import { badDomain, postLogoutUrl, fromRuleValue, grantsAdmin, groupLines, parseDomains, parseNamed, parseScimGroupsAs, ruleTargetKind, ruleValue, slugify, tidyRules, type GroupRule } from "@/lib/sso";
+import { badDomain, postLogoutUrl, fromRuleValue, grantsAdmin, groupLines, parseDomains, parseNamed, parseScimGroupsAs, ruleTargetKind, ruleValue, slugify, tidyRules, type GroupRule, type LockOut } from "@/lib/sso";
 
 function CopyButton({ text }: { text: string }) {
     const { t } = useI18n();
@@ -60,10 +60,20 @@ export function OidcProvidersPanel() {
     const { list, failed, save, toggle, remove, discover, test, refresh, createScimToken, removeScimToken } = useOidcProviders();
     const [editing, setEditing] = useState<OidcProvider | "new" | null>(null);
     const [deleting, setDeleting] = useState<OidcProvider | null>(null);
-    // 關掉或刪除會讓只靠這個提供者登入的人進不來：關掉要再確認一次，刪除不行（先給他們別的方式）。
-    // Switching off or deleting would lock out people who sign in only through it: switching off asks once more,
-    // deleting is refused (give them another way first).
-    const [lockOut, setLockOut] = useState<{ provider: OidcProvider; kind: "disable" | "delete"; who: LockOut } | null>(null);
+    // 關掉或刪除會讓只靠這個提供者登入的人進不來：關掉要再確認一次（`answer` 收到要不要），刪除不行（先給他們別的方式）。
+    // 一次說一個，後到的排在後面：清單的開關和修改的視窗各送各的，眼前這個要是被換掉，按下去確認的就是另一個提供者，
+    // 等著回答的那個也永遠等不到。
+    // Switching off or deleting would lock out people who sign in only through it: switching off asks once more
+    // (`answer` gets the yes or no), deleting is refused (give them another way first). One at a time, a later one behind:
+    // the switch in the list and the editor each send their own, and if the one on screen were replaced, a click would say
+    // yes for another provider and whoever waits for its answer would never get one.
+    const [lockOuts, setLockOuts] = useState<{ provider: OidcProvider; who: LockOut; answer?: (anyway: boolean) => void }[]>([]);
+    const lockOut = lockOuts.at(0);
+    const askAnyway = (provider: OidcProvider) => (who: LockOut) => new Promise<boolean>((answer) => setLockOuts((all) => [...all, { provider, who, answer }]));
+    const closeLockOut = () => {
+        lockOut?.answer?.(false); // 答過「要」的，這裡不算。/ After a yes this counts for nothing.
+        setLockOuts((all) => all.filter((x) => x !== lockOut));
+    };
     const [info, setInfo] = useState(false);
 
     return (
@@ -104,10 +114,7 @@ export function OidcProvidersPanel() {
                                     <Switch
                                         size="sm"
                                         checked={p.enabled}
-                                        onCheckedChange={async (on) => {
-                                            const who = await toggle(p, on);
-                                            if (who) setLockOut({ provider: p, kind: "disable", who });
-                                        }}
+                                        onCheckedChange={(on) => void toggle(p, on, askAnyway(p))}
                                         aria-label={t("sso.admin.enabledFor", { name: p.name })}
                                     />
                                     <div className="min-w-0 flex-1">
@@ -163,7 +170,8 @@ export function OidcProvidersPanel() {
                     shareGroups={parseNamed(list.share_groups)}
                     onClose={() => setEditing(null)}
                     onSave={async (draft) => {
-                        const errors = await save(editing === "new" ? null : editing.id, draft);
+                        // 新的提供者還沒有人靠它登入，不會被問。/ Nobody signs in through a new one yet: it is never asked.
+                        const errors = editing === "new" ? await save(null, draft, async () => false) : await save(editing.id, draft, askAnyway(editing));
                         if (!errors) setEditing(null);
                         return errors;
                     }}
@@ -181,7 +189,7 @@ export function OidcProvidersPanel() {
                         const p = deleting;
                         setDeleting(null);
                         const who = await remove(p);
-                        if (who) setLockOut({ provider: p, kind: "delete", who });
+                        if (who) setLockOuts((all) => [...all, { provider: p, who }]);
                     }}
                     onClose={() => setDeleting(null)}
                 />
@@ -199,31 +207,27 @@ export function OidcProvidersPanel() {
                         )}
                     </ul>
                 );
-                return lockOut.kind === "disable" ? (
+                return lockOut.answer ? (
                     <ConfirmDialog
                         isOpen
                         isDestructive
                         title={t("sso.admin.lockOutDisableTitle", { name: lockOut.provider.name })}
                         message={t("sso.admin.lockOutDisable", { count: lockOut.who.count })}
                         confirmText={t("sso.admin.lockOutDisableConfirm")}
-                        onConfirm={() => {
-                            const l = lockOut;
-                            setLockOut(null);
-                            void toggle(l.provider, false, true);
-                        }}
-                        onClose={() => setLockOut(null)}
+                        onConfirm={() => lockOut.answer?.(true)}
+                        onClose={closeLockOut}
                     >
                         {who}
                     </ConfirmDialog>
                 ) : (
                     <Modal
                         isOpen
-                        onClose={() => setLockOut(null)}
+                        onClose={closeLockOut}
                         title={t("sso.admin.lockOutDeleteTitle", { name: lockOut.provider.name })}
-                        description={t("sso.admin.lockOutDelete", { count: lockOut.who.count })}
+                        description={t("sso.admin.lockOutDelete", { name: lockOut.provider.name, count: lockOut.who.count })}
                         size="md"
                         footer={
-                            <Button variant="outline" onClick={() => setLockOut(null)}>
+                            <Button variant="outline" onClick={closeLockOut}>
                                 {t("common.close")}
                             </Button>
                         }

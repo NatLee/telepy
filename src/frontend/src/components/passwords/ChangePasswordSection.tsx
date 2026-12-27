@@ -106,8 +106,8 @@ export function ChangePasswordSection() {
     const { user, fetchUserProfile } = useAuth();
     const { showSuccess } = useToast();
     const [open, setOpen] = useState(false);
-    // 從錯誤得知帳號由身分提供者管理（profile 沒帶這項）。/ Learned from an error: an identity provider manages the account.
-    const [managed, setManaged] = useState<PasswordBlock | null>(null);
+    // 由身分提供者管理：只說明，不給按鈕。/ An identity provider manages it: a note, no button.
+    const managed = user?.password_managed_by;
     // 舊後端沒有這個欄位：當作有密碼。/ An older backend lacks the field: assume a password.
     const has = user?.has_password !== false;
     const mode: PasswordFormMode = has ? "change" : "first";
@@ -124,7 +124,8 @@ export function ChangePasswordSection() {
     });
 
     const close = () => {
-        if (form.state.blocked) setManaged(form.state.blocked);
+        // 打開之後才改由提供者管理：重讀，這裡就換成說明。/ Managed since the page was read: read it again, and the note takes over.
+        if (form.state.blocked) void fetchUserProfile();
         form.reset();
         setOpen(false);
     };

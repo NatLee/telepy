@@ -2,10 +2,11 @@
 
 /**
  * 連結頁（重設連結，或新帳號的設定連結：`purpose` 只換文字）：管理員給的一次性連結（`/account-setup#<token>`）打開這裡，設一個新密碼，再去登入頁。連結無效 / 過期 /
- * 用過了就說清楚，請對方跟管理員要新的。靜態頁（秘密在 `#` 後面，伺服器看不到），邏輯在 hooks/useAccountSetup.ts。
+ * 用過了就說清楚，請對方跟管理員要新的；密碼現在歸身分提供者管就說是誰。靜態頁（秘密在 `#` 後面，伺服器看不到），邏輯在 hooks/useAccountSetup.ts。
  * The link page (a reset link, or a new account's setup link: `purpose` only changes the wording): the one-time link an administrator hands over (`/account-setup#<token>`) opens here; choose a
- * new password, then sign in. An invalid / expired / used link says so and asks for a new one. A static page (the
- * secret after `#` never reaches the server); logic in hooks/useAccountSetup.ts.
+ * new password, then sign in. An invalid / expired / used link says so and asks for a new one; when an identity provider
+ * is in charge of the password now, it says which. A static page (the secret after `#` never reaches the server); logic in
+ * hooks/useAccountSetup.ts.
  */
 import React from "react";
 import Link from "next/link";
@@ -17,6 +18,7 @@ import { FlowSteps } from "@/components/auth/AuthPanels";
 import { NewPasswordFields } from "@/components/passwords/NewPasswordFields";
 import { useAccountSetup, type LinkPurpose, type SetupPhase } from "@/hooks/useAccountSetup";
 import { useI18n } from "@/lib/i18n";
+import { managedNote } from "@/lib/passwordReset";
 import type { TranslationKey } from "@/locales/en";
 
 const BROKEN: Partial<Record<SetupPhase, { title: TranslationKey; body: TranslationKey }>> = {
@@ -73,8 +75,9 @@ function SetupLinkSteps({ done, purpose }: { done: boolean; purpose: LinkPurpose
 export default function AccountSetupPage() {
     const { t, locale } = useI18n();
     const { state, actions } = useAccountSetup();
-    const { phase, purpose, username, expiresAt, password, setPassword, confirm, setConfirm, busy, error, canSubmit } = state;
-    const broken = BROKEN[phase];
+    const { phase, manager, purpose, username, expiresAt, password, setPassword, confirm, setConfirm, busy, error, canSubmit } = state;
+    const words = BROKEN[phase];
+    const broken = manager && phase === "managed" ? { title: t("password.setup.managedTitle"), body: managedNote(t, manager) } : words && { title: t(words.title), body: t(words.body) };
     const w = WORDING[purpose];
     const until = (() => {
         if (!expiresAt) return null;
@@ -138,8 +141,8 @@ export default function AccountSetupPage() {
                                 <Link2Off size={22} />
                             </span>
                         }
-                        title={broken ? t(broken.title) : t("password.setup.errorTitle")}
-                        description={broken ? t(broken.body) : t("password.setup.errorBody")}
+                        title={broken?.title ?? t("password.setup.errorTitle")}
+                        description={broken?.body ?? t("password.setup.errorBody")}
                     />
                     <div className="flex flex-col gap-3">
                         {!broken && (

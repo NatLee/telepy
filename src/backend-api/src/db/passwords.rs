@@ -191,10 +191,13 @@ async fn set_pending_on(conn: &mut SqliteConnection, user_id: i64, pending: Pend
         sqlx::query(&format!("DELETE FROM {PENDING} WHERE user_id = ?")).bind(user_id).execute(&mut *conn).await?;
         return Ok(());
     }
+    // 還沒重新設定兩步驟，就一直欠著：再給一次臨時密碼時，第二因素早就被上一次拿掉了，看起來像本來就沒有。
+    // Two-step sign-in not set up again yet stays owed: by the next temporary password the factors are long gone (the last
+    // one removed them), so it looks as if there never were any.
     sqlx::query(&format!(
         "INSERT INTO {PENDING} (user_id, must_change_password, reenroll_factor, set_by, set_at) VALUES (?, ?, ?, ?, ?) \
-         ON CONFLICT(user_id) DO UPDATE SET must_change_password = excluded.must_change_password, reenroll_factor = excluded.reenroll_factor, \
-         set_by = excluded.set_by, set_at = excluded.set_at"
+         ON CONFLICT(user_id) DO UPDATE SET must_change_password = excluded.must_change_password, \
+         reenroll_factor = MAX(reenroll_factor, excluded.reenroll_factor), set_by = excluded.set_by, set_at = excluded.set_at"
     ))
     .bind(user_id)
     .bind(pending.must_change_password)
@@ -224,16 +227,6 @@ async fn clear_pending_on(conn: &mut SqliteConnection, user_id: i64, password: b
     }
     sqlx::query(&format!("DELETE FROM {PENDING} WHERE user_id = ? AND must_change_password = 0 AND reenroll_factor = 0")).bind(user_id).execute(&mut *conn).await?;
     Ok(changed > 0)
-}
-
-/// 帳號連到哪個單一登入提供者（第一個；沒有 = None）。/ The SSO provider the account is linked to, if any.
-pub async fn sso_provider_of(db: &Db, user_id: i64) -> sqlx::Result<Option<String>> {
-    sqlx::query_scalar(
-        "SELECT p.name FROM social_account s JOIN telepy_oidc_provider p ON s.provider = 'oidc:' || p.id WHERE s.user_id = ? ORDER BY s.id LIMIT 1",
-    )
-    .bind(user_id)
-    .fetch_optional(&db.read)
-    .await
 }
 
 // ---------------------------------------------------------------- Google invites

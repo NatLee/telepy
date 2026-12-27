@@ -72,6 +72,13 @@ export function SsoResultView() {
         });
     }, [ticket, q]);
 
+    // 日文的字在手機加大字級時一行放不下：換行，不撐出畫面。/ The Japanese label doesn't fit one line on a phone with large
+    // text: it wraps instead of pushing past the edge.
+    const openSecurity = (
+        <Button className="mt-3 h-auto min-h-8 max-w-full py-1 whitespace-normal" size="sm" variant="outline" onClick={() => openPreferences("security")}>
+            {t("sso.page.openSecurity")}
+        </Button>
+    );
     const back = { href: ticket || testError ? SETTINGS_HREF : "/tunnels", label: ticket || testError ? t("sso.page.backSettings") : t("sso.page.backTunnels") };
 
     return (
@@ -81,18 +88,14 @@ export function SsoResultView() {
             {linked && (
                 <Callout tone="success" title={t("sso.page.linkedTitle", { name })}>
                     <p>{t("sso.page.linkedBody", { name })}</p>
-                    <Button className="mt-3" size="sm" variant="outline" onClick={() => openPreferences("security")}>
-                        {t("sso.page.openSecurity")}
-                    </Button>
+                    {openSecurity}
                 </Callout>
             )}
 
             {error && (
                 <Callout tone="danger" title={t("sso.page.failedTitle", { name })}>
                     <p>{t(ssoErrorKey(error), { name })}</p>
-                    <Button className="mt-3" size="sm" variant="outline" onClick={() => openPreferences("security")}>
-                        {t("sso.page.openSecurity")}
-                    </Button>
+                    {openSecurity}
                 </Callout>
             )}
 

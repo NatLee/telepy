@@ -101,32 +101,44 @@ pub async fn factor_enrolled(state: &AppState, user_id: i64) -> sqlx::Result<()>
     Ok(())
 }
 
-/// 密碼不歸 Telepy 管的帳號：SCIM 提供者管理的，或連到單一登入、本來就沒有密碼的。給它一個密碼 = 多一個身分提供者
-/// 停用不了的入口。回傳 (kind, 提供者名稱)。
-/// Accounts whose password Telepy must not hand out: managed by a SCIM provider, or linked to single sign-on without
-/// a password of their own. A password there is a way in that offboarding at the provider does not close.
+/// 密碼不歸 Telepy 管的帳號：提供者用 SCIM 管理的，或經由單一登入進來、本來就沒有密碼的。給它一個密碼 = 多一個身分
+/// 提供者停用不了的入口。只算開著的提供者：關掉的誰都放不進來，再不給密碼，這個人就沒有路可以進來了。還沒換掉的臨時密碼
+/// 是 Telepy 給的，提供者又打開也一樣：忘了或過期了，要能再給一組。回傳 (kind, 提供者名稱)。
+/// Accounts whose password Telepy must not hand out: managed by a provider over SCIM, or coming in through single sign-on
+/// without a password of their own. A password there is a way in that offboarding at the provider does not close. Only
+/// providers that are on count: one that is off lets nobody in, and refusing a password as well would leave no way at all.
+/// A temporary password nobody has replaced yet is Telepy's doing, also once the provider is back on: forgotten or run
+/// out, another can be given.
 pub async fn managed_by(state: &AppState, user: &User) -> sqlx::Result<Option<(&'static str, String)>> {
-    if let Some(p) = db::scim::managers(&state.db).await?.remove(&user.id) {
+    if pending_for(state, user.id).await?.must_change_password {
+        return Ok(None);
+    }
+    if let Some(p) = db::scim::manager_of(&state.db, user.id).await? {
         return Ok(Some(("scim", p)));
     }
-    if !has_password(user) {
-        if let Some(p) = db::passwords::sso_provider_of(&state.db, user.id).await? {
-            return Ok(Some(("sso", p)));
-        }
+    if has_password(user) {
+        return Ok(None);
     }
-    Ok(None)
+    Ok(crate::ways_in::of(state, user).await?.sso_on().next().map(|p| ("sso", p.name.clone())))
+}
+
+/// 給網頁的樣子：`{kind, provider}`，或 null。/ As the web gets it: `{kind, provider}`, or null.
+pub fn managed_json(by: Option<(&'static str, String)>) -> Value {
+    json!(by.map(|(kind, provider)| json!({ "kind": kind, "provider": provider })))
 }
 
 fn code_error(status: StatusCode, code: &str, msg: impl Into<String>) -> ApiError {
     ApiError::new(status, json!({ "error": msg.into(), "code": code }))
 }
 
-fn managed_error(kind: &str, provider: &str) -> ApiError {
+/// 密碼不歸 Telepy 管（[`managed_by`]）就是錯誤，說出誰在管。/ An error naming who is in charge when the password isn't Telepy's to set ([`managed_by`]).
+async fn ours_to_set(state: &AppState, user: &User) -> ApiResult<()> {
+    let Some((kind, provider)) = managed_by(state, user).await? else { return Ok(()) };
     let msg = match kind {
         "scim" => format!("{provider} manages this account over SCIM, so its password can't be set in Telepy."),
         _ => format!("This account signs in through {provider}. A Telepy password would be a way in that {provider} can't close."),
     };
-    ApiError::new(StatusCode::BAD_REQUEST, json!({ "error": msg, "code": "password_managed_elsewhere", "kind": kind, "provider": provider }))
+    Err(ApiError::new(StatusCode::BAD_REQUEST, json!({ "error": msg, "code": "password_managed_elsewhere", "kind": kind, "provider": provider })))
 }
 
 fn rule_error(p: password_rules::Problem) -> ApiError {
@@ -199,9 +211,7 @@ async fn change_password(
         if let Some(p) = password_rules::problem(&new, &user.username, None) {
             return Err(rule_error(p));
         }
-        if let Some((kind, provider)) = managed_by(&state, &user).await? {
-            return Err(managed_error(kind, &provider));
-        }
+        ours_to_set(&state, &user).await?;
         // 沒有舊密碼可以證明是本人：有第二因素就再驗一次，沒有就要登入的提供者剛說過是本人（偷到一個舊的登入不能拿來加密碼）。
         // No old password to prove it: a second factor when there is one, else their sign-in provider has just said it's
         // them (a stolen old session must not be able to plant a password).
@@ -264,6 +274,8 @@ async fn usable_link(state: &AppState, token: &str) -> ApiResult<(db::passwords:
         return Err(code_error(StatusCode::BAD_REQUEST, "link_expired", "This link has expired. Ask your administrator for a new one."));
     }
     let user = db::users::person_by_id(&state.db, link.user_id).await?.filter(|u| u.is_active).ok_or_else(invalid)?;
+    // 發連結之後，提供者才接手（SCIM）或又打開。/ A provider took over (SCIM), or was switched on again, after the link was sent.
+    ours_to_set(state, &user).await?;
     Ok((link, user))
 }
 
@@ -276,10 +288,13 @@ fn token_field(body: &Value) -> ApiResult<String> {
     Ok(t)
 }
 
-/// 連結頁打開時：這條連結是給誰的、到什麼時候。/ When the link page opens: whose link it is and until when.
+/// 連結頁打開時：這條連結是給誰的、到什麼時候；密碼現在歸提供者管就馬上說，不等人打完兩次新密碼（提供者關掉之後，
+/// 同一條連結又能用）。
+/// When the link page opens: whose link it is and until when. A password a provider is in charge of now is refused here,
+/// not after the new one was typed twice; the same link works again once that provider is switched off.
 #[utoipa::path(post, path = "/api/auth/password-link/check", tag = "Login", request_body = super::schemas::PasswordLinkToken, responses(
     (status = 200, body = super::schemas::PasswordLinkInfo),
-    (status = 400, description = "code = link_invalid | link_expired | link_used", body = super::schemas::PasswordError),
+    (status = 400, description = "code = link_invalid | link_expired | link_used | password_managed_elsewhere (+ kind, provider)", body = super::schemas::PasswordError),
 ))]
 async fn link_check(State(state): State<AppState>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let body = body_object(&body);
@@ -295,7 +310,7 @@ async fn link_check(State(state): State<AppState>, AppJson(body): AppJson<Value>
 /// password is replaced. Second factors stay.
 #[utoipa::path(post, path = "/api/auth/password-link/redeem", tag = "Login", request_body = super::schemas::PasswordLinkRedeem, responses(
     (status = 200, body = super::schemas::PasswordLinkDone),
-    (status = 400, description = "code = link_invalid | link_expired | link_used | password_rule (+ rule, min, max) | password_managed_elsewhere", body = super::schemas::PasswordError),
+    (status = 400, description = "code = link_invalid | link_expired | link_used | password_rule (+ rule, min, max) | password_managed_elsewhere (+ kind, provider)", body = super::schemas::PasswordError),
 ))]
 async fn link_redeem(State(state): State<AppState>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let body = body_object(&body);
@@ -304,10 +319,6 @@ async fn link_redeem(State(state): State<AppState>, AppJson(body): AppJson<Value
     let (link, user) = usable_link(&state, &token).await?;
     if let Some(p) = password_rules::problem(&password, &user.username, None) {
         return Err(rule_error(p));
-    }
-    // 發連結之後才被 SCIM 接手之類的情況。/ E.g. a SCIM provider took the account over after the link was sent.
-    if let Some((kind, provider)) = managed_by(&state, &user).await? {
-        return Err(managed_error(kind, &provider));
     }
     let hashed = hash(password).await?;
     // 連結用掉與密碼寫入是同一個交易：不會有「連結沒了、密碼卻沒換」。
@@ -344,9 +355,7 @@ async fn admin_target(state: &AppState, me: &User, id: i64) -> ApiResult<User> {
     if target.id == me.id {
         return Err(code_error(StatusCode::BAD_REQUEST, "self", "Change your own password on the Security tab."));
     }
-    if let Some((kind, provider)) = managed_by(state, &target).await? {
-        return Err(managed_error(kind, &provider));
-    }
+    ours_to_set(state, &target).await?;
     Ok(target)
 }
 
@@ -373,11 +382,10 @@ async fn admin_status(State(state): State<AppState>, AuthUser(me): AuthUser, del
     let pending = pending_for(&state, target.id).await?;
     let until = temporary_until(&state, target.id).await?;
     let expired = until.as_deref().is_some_and(|u| u <= now_db().as_str());
-    let managed = managed_by(&state, &target).await?.map(|(kind, provider)| json!({ "kind": kind, "provider": provider }));
     Ok(Json(json!({
         "has_password": has_password(&target),
         "second_factor": super::mfa::factors(&state, target.id).await?.any(),
-        "managed_by": managed,
+        "managed_by": managed_json(managed_by(&state, &target).await?),
         "link": link,
         // `expires_at` / `expired`：臨時密碼的期限（沒有臨時密碼 = null / false）。/ The temporary password's end.
         "pending": { "password": pending.must_change_password, "factor": pending.reenroll_factor, "expires_at": until.as_deref().map(db_to_iso_utc_z), "expired": expired },

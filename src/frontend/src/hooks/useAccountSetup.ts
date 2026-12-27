@@ -1,14 +1,14 @@
 /**
  * 連結頁（`/account-setup#<token>`；重設連結，或新帳號的設定連結——`check` 的 `purpose` 說是哪一種，只差在文字）的邏輯：秘密在 `#` 後面（不會進伺服器紀錄、代理或 Referer）；讀到就從網址列拿掉
  * （`history.replaceState`），存在這個分頁的 sessionStorage，重新整理也還能用、關掉分頁就沒了。先 `check`（帳號名稱與
- * 期限，或 link_invalid / link_expired / link_used），設好密碼 `redeem`，再到登入頁（帶著帳號名稱與「密碼已設定」）。
+ * 期限，或 link_invalid / link_expired / link_used，或密碼現在歸身分提供者管），設好密碼 `redeem`，再到登入頁（帶著帳號名稱與「密碼已設定」）。
  * 已登入的人也能用（可能是另一個帳號）。
  * The link page (`/account-setup#<token>`; a reset link, or a new account's setup link — `check` says which in
  * `purpose`, and only the wording differs): the secret sits after `#` (never in a server log, proxy or Referer);
  * once read it leaves the address bar (`history.replaceState`) and stays in this tab's sessionStorage, so a reload
  * still works and closing the tab forgets it. `check` first (the account name and expiry, or link_invalid /
- * link_expired / link_used), `redeem` with the new password, then the sign-in page (with the name and "password
- * set"). Signed-in visitors may use it too (it may be another account).
+ * link_expired / link_used, or an identity provider is in charge of the password now), `redeem` with the new password,
+ * then the sign-in page (with the name and "password set"). Signed-in visitors may use it too (it may be another account).
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -21,7 +21,10 @@ import { passwordProblem } from "@/lib/passwordRules";
 
 const STORE_KEY = "telepy.accountSetupToken";
 
-export type SetupPhase = "checking" | "ready" | "invalid" | "expired" | "used" | "error";
+export type SetupPhase = "checking" | "ready" | "invalid" | "expired" | "used" | "managed" | "error";
+
+/** 誰在管這個帳號的密碼。/ Who is in charge of the account's password. */
+type Manager = Pick<PasswordErrorBody, "kind" | "provider">;
 
 /** 新帳號的設定連結（還沒有密碼）或重設連結；只差在頁面的文字。/ A new account's setup link (no password yet) or a reset link: wording only. */
 export type LinkPurpose = "setup" | "reset";
@@ -68,6 +71,22 @@ export function useAccountSetup() {
     const [confirm, setConfirm] = useState("");
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const [manager, setManager] = useState<Manager | null>(null);
+
+    /** 這條連結現在用不了：換到那個畫面，回 true。/ The link can't be used now: shows that view and answers true. */
+    const cannotUse = useCallback((data: PasswordErrorBody | null): boolean => {
+        // 祕密留著：那個提供者關掉之後，同一條連結又能用。/ The secret is kept: once that provider is switched off the same link works again.
+        if (data?.code === "password_managed_elsewhere") {
+            setManager(data);
+            setPhase("managed");
+            return true;
+        }
+        const linkPhase = data?.code ? LINK_PHASE[data.code] : undefined;
+        if (!linkPhase) return false;
+        forgetToken();
+        setPhase(linkPhase);
+        return true;
+    }, []);
 
     const check = useCallback(async () => {
         if (!token.current) {
@@ -86,15 +105,11 @@ export function useAccountSetup() {
                 setPhase("ready");
                 return;
             }
-            const linkPhase = data?.code ? LINK_PHASE[data.code] : undefined;
-            if (linkPhase) {
-                forgetToken();
-                setPhase(linkPhase);
-            } else setPhase("error");
+            if (!cannotUse(data)) setPhase("error");
         } catch {
             setPhase("error");
         }
-    }, []);
+    }, [cannotUse]);
 
     useEffect(() => {
         // 開發模式 effect 跑兩次：第二次網址已經沒有 #，從 sessionStorage 拿。/ Dev runs effects twice; the second reads storage.
@@ -136,11 +151,7 @@ export function useAccountSetup() {
                 router.replace(`/login?username=${encodeURIComponent(name)}&password_set=1`);
                 return;
             }
-            const linkPhase = data?.code ? LINK_PHASE[data.code] : undefined;
-            if (linkPhase) {
-                forgetToken();
-                setPhase(linkPhase);
-            } else setError(passwordErrorMessage(t, res.status, data, t("password.err.failed")));
+            if (!cannotUse(data)) setError(passwordErrorMessage(t, res.status, data, t("password.err.failed")));
         } catch {
             setError(t("password.err.failed"));
         } finally {
@@ -149,7 +160,7 @@ export function useAccountSetup() {
     };
 
     return {
-        state: { phase, purpose, username, expiresAt, password, setPassword, confirm, setConfirm, busy, error, canSubmit },
+        state: { phase, manager, purpose, username, expiresAt, password, setPassword, confirm, setConfirm, busy, error, canSubmit },
         actions: { submit, retry: check },
     };
 }

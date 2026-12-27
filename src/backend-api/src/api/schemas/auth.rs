@@ -171,6 +171,10 @@ pub struct UserProfile {
     /// While non-empty, every other REST route answers 403 `mfa_enrollment_required`.
     #[schema(example = json!(["totp"]))]
     pub mfa_missing: Vec<String>,
+    /// The account has a password (Google, passkey and single sign-on accounts may not)
+    pub has_password: bool,
+    /// The account has no password and can't set one here: the provider that manages it. null = it has one, or may set one
+    pub password_managed_by: Option<super::PasswordManagedBy>,
     /// Feature ids this person may use (all of them for administrators); the rest answer 403 `feature_disabled`.
     #[schema(example = json!(["tunnels.create", "terminal", "files"]))]
     pub features: Vec<String>,

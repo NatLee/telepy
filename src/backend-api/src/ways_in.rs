@@ -31,8 +31,13 @@ pub struct WaysIn {
 }
 
 impl WaysIn {
+    /// 開著的單一登入；關掉的誰都放不進來。/ The single sign-on providers that are on; one that is off lets nobody in.
+    pub fn sso_on(&self) -> impl Iterator<Item = &SsoWay> {
+        self.sso.iter().filter(|s| s.enabled)
+    }
+
     fn usable_sso(&self, except: Option<i64>) -> usize {
-        self.sso.iter().filter(|s| s.enabled && Some(s.provider_id) != except).count()
+        self.sso_on().filter(|s| Some(s.provider_id) != except).count()
     }
 
     /// 現在能用的方式有幾種（passkey 算一種）。/ How many ways in work right now (passkeys count as one).
@@ -65,7 +70,7 @@ impl WaysIn {
             "password": self.password,
             "passkeys": self.passkeys,
             "google": self.google,
-            "sso": self.sso.iter().filter(|s| s.enabled).map(|s| json!({"id": s.provider_id, "name": s.name})).collect::<Vec<_>>(),
+            "sso": self.sso_on().map(|s| json!({"id": s.provider_id, "name": s.name})).collect::<Vec<_>>(),
         })
     }
 }

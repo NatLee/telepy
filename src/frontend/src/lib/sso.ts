@@ -234,6 +234,25 @@ export function orderedClaims(claims: Record<string, unknown>): [string, unknown
     return [...read, ...rest];
 }
 
+/** 會被鎖在外面的帳號（最多 20 個名字 + 總數）。/ Accounts that would be locked out (up to 20 names + the count). */
+export interface LockOut {
+    users: string[];
+    count: number;
+}
+
+/**
+ * 關掉或刪除提供者時，後端回 409 `would_lock_out` → 那些帳號；別的回答 = null。要比欄位錯誤先看：`users` 也是一串字，
+ * 會被當成某個欄位的錯誤。
+ * The 409 `would_lock_out` of switching a provider off or deleting it → those accounts; any other answer = null. Look at
+ * this before field errors: `users` is a list of texts as well and would pass for some field's errors.
+ */
+export function lockOutOf(data: unknown): LockOut | null {
+    const b = data as { code?: unknown; users?: unknown; count?: unknown } | null;
+    if (b?.code !== "would_lock_out") return null;
+    const users = Array.isArray(b.users) ? b.users.filter((u): u is string => typeof u === "string") : [];
+    return { users, count: typeof b.count === "number" ? b.count : users.length };
+}
+
 /** `GET /api/auth/oidc/links`。/ Your single sign-on links. */
 export interface SsoLinks {
     providers: { id: number; slug: string; name: string; enabled: boolean; linked: boolean }[];

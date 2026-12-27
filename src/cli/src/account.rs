@@ -346,17 +346,40 @@ fn new_password(username: &str, current: Option<&str>) -> Result<String> {
     Err(stopped())
 }
 
+/// 沒有密碼的帳號、在終端機也設不了：要說的話（純函式），什麼都還沒打就說。/ An account without a password that can't be given one from a terminal: what to say (pure), before anything is typed.
+fn not_from_here(me: &Value, web: &str) -> Option<String> {
+    let has = |key: &str, unknown: bool| me.get(key).and_then(Value::as_bool).unwrap_or(unknown);
+    if has("has_password", true) {
+        return None;
+    }
+    // 誰在管這個密碼；舊伺服器沒有這一欄。/ Who is in charge of the password; an older server has no such field.
+    let manager = me.get("password_managed_by");
+    if let Some(by) = manager.filter(|by| by.is_object()) {
+        let provider = str_of(by, "provider");
+        return Some(match str_of(by, "kind") {
+            "scim" => tr!("{provider} manages your account, so its password is set there, not in Telepy."),
+            _ => tr!("Your account signs in through {provider}, so its password is managed there, not in Telepy."),
+        });
+    }
+    if has("mfa_enabled", false) {
+        return None;
+    }
+    // 沒有舊密碼、也沒有第二因素可以證明是本人：要由登入的提供者確認，那是網頁的事。/ Nothing to type that proves it: a sign-in provider has to confirm it, which takes the web app.
+    Some(match manager {
+        Some(_) => tr!("Your account has no Telepy password yet, and a first one can only be set in the web app.\nSet it there: Preferences → Security ({web})."),
+        None => tr!("Your account has no Telepy password: it signs in through Google or single sign-on.\nIf that's Google alone, set a first one in the web app: Preferences → Security ({web}). An account linked to single sign-on doesn't get one."),
+    })
+}
+
 /// `telepy password`。
 pub fn password(api: &Api, a: &PasswordArgs) -> Result<i32> {
     need_terminal("password")?;
     let me = person(api)?;
     let username = str_of(&me, "username").to_string();
     let has_password = me.get("has_password").and_then(Value::as_bool).unwrap_or(true);
-    let has_factor = me.get("mfa_enabled").and_then(Value::as_bool).unwrap_or(false);
     let web = security_url(&api.server);
-    if !has_password && !has_factor {
-        // 沒有舊密碼、也沒有第二因素可以證明是本人：要由登入的提供者確認，那是網頁的事。/ Nothing to type that proves it: a sign-in provider has to confirm it, which takes the web app.
-        bail!(tr!("Your account has no Telepy password: it signs in through Google or single sign-on.\nIf that's Google alone, set a first one in the web app: Preferences → Security ({web}). An account linked to single sign-on doesn't get one."));
+    if let Some(why) = not_from_here(&me, &web) {
+        bail!(why);
     }
     if a.keep_sign_ins {
         ui::say(Mark::Ok, &tr!("Changing the password of {username}. Browsers signed in to your account stay signed in (--keep-sign-ins)."));
@@ -880,6 +903,30 @@ mod tests {
         assert_eq!(minutes(61), "2 minutes");
         assert_eq!(minutes(0), "1 minute");
         assert_eq!(security_url("https://t.example.com/"), "https://t.example.com/tunnels?prefs=security");
+    }
+
+    #[test]
+    fn a_password_no_terminal_can_set_is_said_before_anything_is_typed() {
+        let sso = json!({"kind": "sso", "provider": "Corp SSO"});
+        let scim = json!({"kind": "scim", "provider": "Corp SSO"});
+        let web = "https://t.example.com/tunnels?prefs=security";
+        for (me, said) in [
+            (json!({"has_password": true, "mfa_enabled": false, "password_managed_by": null}), None),
+            // 沒有密碼，但打得出一個碼來證明是本人。/ No password, but a code can be typed that proves it.
+            (json!({"has_password": false, "mfa_enabled": true, "password_managed_by": null}), None),
+            (json!({"has_password": false, "mfa_enabled": false, "password_managed_by": null}), Some("Set it there: Preferences → Security (https://t.example.com/tunnels?prefs=security).")),
+            (json!({"has_password": false, "mfa_enabled": false, "password_managed_by": sso}), Some("signs in through Corp SSO")),
+            (json!({"has_password": false, "mfa_enabled": true, "password_managed_by": sso}), Some("signs in through Corp SSO")),
+            (json!({"has_password": false, "mfa_enabled": true, "password_managed_by": scim}), Some("Corp SSO manages your account")),
+            // 舊伺服器不說誰在管：照以前的說法。/ An older server doesn't say who manages it: as before.
+            (json!({"has_password": false, "mfa_enabled": true}), None),
+            (json!({"has_password": false, "mfa_enabled": false}), Some("it signs in through Google or single sign-on")),
+            (json!({}), None),
+        ] {
+            let why = not_from_here(&me, web);
+            assert_eq!(why.is_some(), said.is_some(), "{me}: {why:?}");
+            assert!(said.is_none_or(|said| why.as_deref().is_some_and(|why| why.contains(said))), "{me}: {why:?}");
+        }
     }
 
     fn sample() -> Value {

@@ -184,6 +184,7 @@ export const password = {
     "password.setup.expiredBody": "Ask your administrator for a new link.",
     "password.setup.usedTitle": "This link was already used",
     "password.setup.usedBody": "Each link works once. If you still can't sign in, ask your administrator for a new one.",
+    "password.setup.managedTitle": "This link can't be used right now",
     "password.setup.errorTitle": "Couldn't check the link",
     "password.setup.errorBody": "Telepy didn't answer. Check your connection and try again.",
     "password.setup.retry": "Try again",
