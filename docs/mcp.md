@@ -328,7 +328,7 @@ Some tunnels ask everyone to confirm with a second factor before every session. 
 
 ![How a command is decided: split, site-wide rules, personal rules, verdict](images/en/command-decision.png)
 
-The rules on the **Command rules** page cover agents' commands too. A rule can also apply to MCP agents only (`via: agents`).
+The rules on the **Command rules** page cover agents' commands too. A rule can also apply to agents only (`via: agents`). `telepy exec`, `telepy run` and scripts that run commands over the REST API count as agents.
 
 #### Two kinds of rule
 
@@ -343,7 +343,7 @@ When a command matches several rules, Block beats Needs approval, which beats Re
 - **Block**: the command doesn't run. The tool returns an error (`isError`) naming the rule and its note.
 - **Needs approval**: Telepy files an approval request, and the tool call waits up to 45 seconds. Approved: the command runs and the result comes back. Denied, or the request expired with nobody approving it: an error.
 - **Remind**: the command runs as usual, and the `ssh_exec` result carries an extra `reminder` (the rule's note, or its pattern if there's no note). The agent should pass it on to you. The REST `POST /api/ai/sessions/{id}/exec` does the same.
-- **Allow (exception)**: matching commands skip the Block and Needs approval rules of the same author.
+- **Allow (exception)**: matching commands skip the Block, Needs approval and Remind rules of the same author.
 
 More about approvals:
 
@@ -351,7 +351,7 @@ More about approvals:
 - Approvers see the request at the bottom right of the web app, and can also handle it on the Command rules page.
 - If nobody has decided within the 45 seconds, the error says it's still waiting. The agent should tell you, then call **the exact same command** again once it's approved.
 - An approval can be used once within 10 minutes (same app, tunnel, account and command).
-- When an agent runs as the tunnel owner, the owner still has to click approve. Nobody grades their own homework, agents included.
+- When an agent runs as someone who may approve, its command still waits for a click. Nobody grades their own homework, agents included.
 
 More about reminders and exceptions:
 
@@ -364,12 +364,12 @@ Blocked, waiting and denied commands are all recorded in the AI audit as failed 
 
 #### Shells are checked too
 
-For every Enter an agent presses at a shell prompt with `shell_send`, Telepy checks the line the same way as in the web terminal: what the screen shows, together with what was typed. On a slow connection the screen may still be catching up, and the command is checked all the same.
+For every Enter an agent presses at a shell prompt with `shell_send`, Telepy checks the line the same way as in the web terminal: what the screen shows, together with what was typed. What was typed is checked even while a slow connection keeps the screen behind. What the shell fills in by itself (a Tab completion, an earlier command from its history) shows only on the screen. Telepy waits for it for up to 0.6 seconds, and can miss it when it takes longer.
 
 - **Block**: Telepy sends Ctrl+C instead, and the tool returns an error.
 - **Needs approval**: like `ssh_exec`, it waits up to 45 seconds and sends the Enter once approved. While it's still waiting, the line stays at the prompt. After approval the agent sends `input: ""` with `press_enter: true` to run it (again, once within 10 minutes).
 - Input typed after an Enter that wasn't sent is discarded, and the tool says how many bytes.
-- **Remind**: the line is sent as usual, and the `shell_send` result carries `reminders` (one sentence per rule).
+- **Remind**: the line is sent as usual, and the `shell_send` result carries `reminders` (one sentence for each Enter that a Remind rule matched).
 - An Enter inside a full-screen program (vim, less) is not checked.
 
 ## Notifications and audit
