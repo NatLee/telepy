@@ -22,7 +22,7 @@
 
 use crate::lang::noun;
 use crate::json::JsonAt;
-use std::io::{IsTerminal, Write};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::sync::Mutex;
@@ -61,16 +61,9 @@ pub fn interactive() -> bool {
     std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
 }
 
-/// 問是 / 否（Enter = 是）。沒有終端機 = None。/ Ask yes / no (Enter = yes); None without a terminal.
-pub fn ask(question: &str) -> Option<bool> {
-    if !interactive() {
-        return None;
-    }
-    eout!("{question} [Y/n] ");
-    let _ = std::io::stderr().flush();
-    let mut line = String::new();
-    std::io::stdin().read_line(&mut line).ok()?;
-    Some(matches!(line.trim().to_ascii_lowercase().as_str(), "" | "y" | "yes"))
+/// 問是 / 否（Enter = 是）。沒有終端機，或沒有回答（Ctrl+D）= None。/ Ask yes / no (Enter = yes); None without a terminal, or without an answer (Ctrl+D).
+fn ask(question: &str) -> Option<bool> {
+    crate::ask(&format!("{question} [Y/n] ")).map(|answer| matches!(answer.as_str(), "" | "y" | "yes"))
 }
 
 /// 一個問題的說明：第一行帶記號，其餘是建議；給人看時照終端機的寬度折行（記號在給腳本的格式裡也有）。
@@ -101,8 +94,17 @@ fn waiting(line: &str) {
 /// 問一次最多等多久。/ The longest one question may take.
 const LONGEST: Duration = Duration::from_secs(15);
 
-fn check(api: &Api, t: &Target, offered: &Offered) -> Result<Value> {
-    api.json_timeout(Method::POST, &check_of(t.tunnel_id), Some(&asks(t.account, offered)), Some(LONGEST))
+/// 送出的金鑰在每一關會怎樣。`look` = 要不要 Telepy 現在登入裝置，看那個帳號的金鑰檔：`None` 照它自己的規則（說金鑰「不在」之前才看），
+/// `Some(true)` 要知道裝置現在的樣子，`Some(false)` 不用（等的時候一直重問，不為這個一直登入裝置）。
+/// What happens to the offered keys at each hop. `look` = whether Telepy signs in to the device now to look at that account's key
+/// file: `None` by its own rule (only before it says a key "isn't there"), `Some(true)` to know how the device is now, `Some(false)`
+/// not at all (asked again and again while waiting, which should not sign in to the device over and over).
+fn check(api: &Api, t: &Target, offered: &Offered, look: Option<bool>) -> Result<Value> {
+    let mut body = asks(t.account, offered);
+    if let (Some(fields), Some(now)) = (body.as_object_mut(), look) {
+        fields.insert("read_now".into(), json!(now));
+    }
+    api.json_timeout(Method::POST, &check_of(t.tunnel_id), Some(&body), Some(LONGEST))
 }
 
 fn check_of(tunnel: i64) -> String {
@@ -145,43 +147,43 @@ fn problems(v: &Value) -> Vec<String> {
     v["problems"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
 }
 
-/// 每 `every` 問一次，直到 `done` 或逾時；回最後的答案（逾時 = None）。/ Ask every `every` until `done` or the deadline.
+/// 每 1.5 秒問一次，直到不用再等了（`done`）：回那個答案；時限到了 = None。
+/// Ask every 1.5 s until there is nothing more to wait for (`done`): that answer; None once the time is up.
 fn wait_check(api: &Api, t: &Target, offered: &Offered, limit: Duration, done: impl Fn(&Value) -> bool) -> Result<Option<Value>> {
-    wait_until(limit, Duration::from_millis(1500), || Ok(Some(check(api, t, offered)?).filter(&done)))
+    wait_until(limit, Duration::from_millis(1500), || Ok(Some(check(api, t, offered, Some(false))?).filter(|answer| done(answer))))
 }
 
 /// 每 `every` 看一次（`look`），看到了就回它，到 `limit` 還沒有 = None。一次沒問到答案（[`says_nothing`]）不是結果：說一聲
-/// 還在等、再看；到時限都問不到才是那個錯誤。被拒絕是答案，馬上停。
+/// 還在等、再看；從頭到尾都沒問到才是那個錯誤。被拒絕是答案，馬上停。
 /// Look every `every` until `look` has something, None once `limit` has passed. A look that got no answer
 /// ([`says_nothing`]) is not the outcome: it is said once that the wait goes on, and looked at again; only when none
-/// came until the limit is it that error. A refusal is an answer and stops at once.
+/// ever came is it that error. A refusal is an answer and stops at once.
 fn wait_until<T>(limit: Duration, every: Duration, mut look: impl FnMut() -> Result<Option<T>>) -> Result<Option<T>> {
     let start = Instant::now();
-    let (mut unanswered, mut told) = (None, false);
+    let (mut answered, mut unanswered) = (false, None);
     while start.elapsed() < limit {
         std::thread::sleep(every);
         match look() {
             Ok(Some(found)) => return Ok(Some(found)),
-            Ok(None) => unanswered = None,
+            Ok(None) => answered = true,
             Err(e) if says_nothing(&e) => {
-                if !std::mem::replace(&mut told, true) {
+                if unanswered.replace(e).is_none() {
                     waiting(ts!("Telepy isn't answering just now; still waiting…"));
                 }
-                unanswered = Some(e);
             }
             Err(e) => return Err(e),
         }
     }
-    unanswered.map_or(Ok(None), Err)
+    unanswered.filter(|_| !answered).map_or(Ok(None), Err)
 }
 
-/// 修好一樣之後再問一次。一次沒問到答案就再問（一共三次）：人剛從瀏覽器回來，為了一次沒答到而結束最冤。
-/// The check after something was put right. Without an answer it is asked again (three times in all): the person has
-/// just come back from the browser, and ending over one unanswered look would be the worst moment for it.
-fn check_again(api: &Api, t: &Target, offered: &Offered) -> Result<Value> {
+/// 做過、等過之後再問一次（`look` 見 [`check`]）。一次沒問到答案就再問（一共三次）：人剛從瀏覽器回來，為了一次沒答到而結束最冤。
+/// The check after something was done or waited for (`look` as in [`check`]). Without an answer it is asked again (three times in all):
+/// the person has just come back from the browser, and ending over one unanswered look would be the worst moment for it.
+fn check_again(api: &Api, t: &Target, offered: &Offered, look: Option<bool>) -> Result<Value> {
     let mut left = 2u8;
     loop {
-        match check(api, t, offered) {
+        match check(api, t, offered, look) {
             Err(e) if left > 0 && says_nothing(&e) => {
                 left = left.saturating_sub(1);
                 std::thread::sleep(Duration::from_millis(1500));
@@ -203,19 +205,104 @@ fn says_nothing(e: &anyhow::Error) -> bool {
     }
 }
 
+/// 加進 Telepy 的一把：它在這台電腦上的檔案，和指紋。/ A key added to Telepy: its file on this computer, and its fingerprint.
+pub struct Added {
+    file: PathBuf,
+    fingerprint: String,
+}
+
 /// 這次執行裡，人答應過的事。/ What the person said yes to in this run.
 #[derive(Default)]
 struct Agreed {
-    /// 加進 Telepy 的那一把（檔案）。/ The key added to Telepy (its file).
-    added: Option<PathBuf>,
-    /// 那一題問的是不是整條路（[`whole_way`]）：是的話，之後放上裝置不再問。
-    /// Whether that question was about the whole way in ([`whole_way`]): then putting it on the device is not asked
-    /// about again.
+    /// `--yes`：放上裝置都不問。/ `--yes`: putting a key on the device is never asked about.
+    yes: bool,
+    /// 那一題說的、加進 Telepy 的那一把。/ The key the question named, added to Telepy.
+    added: Option<Added>,
+    /// 那一題問的是不是整條路（[`whole_way`]）：是的話，之後把那一把放上裝置不再問（[`Self::covers`]）。
+    /// Whether that question was about the whole way in ([`whole_way`]): then putting that key on the device is not asked
+    /// about again ([`Self::covers`]).
     whole_way: bool,
     /// 問的當下通道就要在網頁確認（說明就印在那一題上面）：之後開確認頁不再問。等的時候才冒出來的確認照樣問。
     /// The tunnel asked for the confirmation in the web when the question was put (its explanation stood right above
     /// it): opening that page is not asked about again. One that only turns up during the wait is asked about.
     confirm: bool,
+}
+
+impl Agreed {
+    /// 答應的那一把加好了；`problems` = 問的當下擋著的。/ The key agreed to is added; `problems` = what was in the way when the
+    /// question was put.
+    fn adds(&mut self, added: Added, problems: &[String]) {
+        self.added = Some(added);
+        self.whole_way = whole_way(problems);
+        self.confirm = self.whole_way && problems.iter().any(|p| p == "step_up");
+    }
+
+    /// 包不包括把這個答案說的金鑰放上裝置：答應的是整條路，而且就是那一把。Telepy 說的是另一把（這台電腦送的不只一把）就要再問。
+    /// Whether it covers putting the key this answer speaks of on the device: the yes was for the whole way in, and for that very key.
+    /// When Telepy speaks of another one (this computer offers more than one) that is asked about.
+    fn covers(&self, answer: &Value) -> bool {
+        self.yes || (self.whole_way && self.added.as_ref().is_some_and(|k| speaks_of(answer, &k.fingerprint)))
+    }
+
+    /// 擋著的是不是都是說好接著要做的：在網頁確認、把剛加的金鑰放上裝置。那不是又被擋了一次。還有別的擋著（裝置剛好離線）就不是，因為
+    /// 做不到那裡。
+    /// Whether all that is in the way is what was agreed to come next: confirming in the web, putting the key just added on the device.
+    /// That is not another refusal. Not with something else in the way (the device just went offline), since telepy won't get that far.
+    fn to_all_of(&self, answer: &Value) -> bool {
+        problems(answer).iter().all(|p| match p.as_str() {
+            "step_up" => self.confirm,
+            "not_on_device" | "not_listed" => self.covers(answer),
+            _ => false,
+        })
+    }
+}
+
+/// 擋在最前面的那一樣，修過之後（[`put_right`]）。/ What is first in the way, once a hand was laid on it ([`put_right`]).
+#[derive(Debug, PartialEq, Eq)]
+enum Next {
+    /// 好了，或者不用再等了：再問一次，接著修下一樣。/ Done, or nothing left to wait for: ask again, and on to the next thing.
+    GoOn,
+    /// 沒有成：再問一次，照那時的樣子說，不再試。/ It came to nothing: ask again and say how it stands by then; nothing more is tried.
+    Settle,
+    /// 什麼都沒做（修不了、說不用、沒有人可以問）：剛才的答案就是最後的樣子。/ Nothing was done (it can't be put right, the answer was
+    /// no, there is nobody to ask): the last answer is how it stands.
+    Stop,
+}
+
+/// 擋在最前面的那一樣，能修就修：把金鑰加進 Telepy、請人在網頁確認、放上裝置、等它裝好。`telepy ssh` 與 `telepy keys check` 都走這裡，
+/// 做過之後照 [`Next`] 再問一次：成不成、等的時候又變了什麼，都由那個答案說。`waits` = 清單上的還沒裝好時，等它一下。
+/// Put right what is first in the way, where that is possible: add the key to Telepy, have the person confirm in the web, put it on the
+/// device, wait until it is installed. `telepy ssh` and `telepy keys check` both go this way, and ask again after it as [`Next`] says:
+/// whether it worked, and what else changed during a wait, is for that answer to say. `waits`: wait a little for a key that is on the
+/// list and not installed yet.
+fn put_right(api: &Api, t: &Target, offered: &Offered, answer: &Value, agreed: &mut Agreed, waits: bool) -> Result<Next> {
+    let probs = problems(answer);
+    match probs.first().map(String::as_str) {
+        // 加過了 Telepy 還是說沒有：ssh 這次不送那一把，再加一次也一樣（怎麼說見 [`in_words`]）。/ Added, and Telepy still knows none: ssh
+        // doesn't offer that one this time, and adding again would change nothing (what is said: [`in_words`]).
+        Some("no_key") if agreed.added.is_none() => Ok(match offer_register(api, t, offered, whole_way(&probs))? {
+            Some(added) => {
+                agreed.adds(added, &probs);
+                Next::GoOn
+            }
+            None => Next::Stop,
+        }),
+        Some("step_up") => offer_step_up(api, t, offered, agreed.confirm),
+        Some("not_on_device" | "not_listed") => offer_place(api, t, offered, answer, agreed.covers(answer)),
+        Some("pending") if waits => wait_installed(api, t, offered),
+        _ => Ok(Next::Stop),
+    }
+}
+
+/// 擋著的每一樣（不認得的除外）和怎麼說它。/ Everything in the way (but for what it doesn't know), and how it is said.
+fn in_words(api: &Api, t: &Target, answer: &Value, offered: &Offered, agreed: &Agreed) -> Vec<(String, Explained)> {
+    let home = creds::home_dir();
+    let ctx = Ctx { server: &api.server, tunnel: t.tunnel, tunnel_id: t.tunnel_id, account: t.account, home: &home };
+    let words = |p: &str| match &agreed.added {
+        Some(added) if p == "no_key" && !offered.keys.iter().any(|k| k.fingerprint == added.fingerprint) => Some(not_offered(&added.file, &home)),
+        _ => keys::explain(p, answer, offered, &ctx),
+    };
+    problems(answer).into_iter().filter_map(|p| words(&p).map(|x| (p, x))).collect()
 }
 
 /// 加了金鑰之後，剩下的 telepy 是不是都能自己接著做完（放上裝置、開網頁請人確認）。有它做不了的（沒有權限、不能用這個
@@ -247,95 +334,31 @@ pub fn before_ssh(api: &Api, t: &Target, config: &Path, alias: &str, extra: &[St
     let home = creds::home_dir();
     let mut offered = offered_early(config).unwrap_or_else(|| keys::offered(config, alias, extra, &home));
     // 伺服器太舊、token 不能用這個端點、網路一時不通：照以前直接交給 OpenSSH。/ Older server etc.: hand over as before.
-    let Ok(mut v) = check(api, t, &offered) else { return Ok(()) };
-    let mut said: Vec<String> = Vec::new();
-    let mut agreed = Agreed::default();
+    let Ok(mut v) = check(api, t, &offered, None) else { return Ok(()) };
+    if v.at("ready") == true {
+        return Ok(());
+    }
+    ui::quiet();
+    // 擋著的說明過了沒：做過一樣就重新說，之前說的已經在上面很遠的地方，也可能不是那樣了。/ Whether what is in the way was explained: anew
+    // after each thing done, since what was said before is far up by then and may no longer hold.
+    let (mut agreed, mut said) = (Agreed::default(), false);
     for _round in 0..5 {
-        if v.at("ready") == true {
-            return Ok(());
+        if !agreed.to_all_of(&v) {
+            in_words(api, t, &v, &offered, &agreed).iter().for_each(|(_, x)| say(x));
+            said = true;
         }
-        ui::quiet();
-        let probs = problems(&v);
-        let ctx = Ctx { server: &api.server, tunnel: t.tunnel, tunnel_id: t.tunnel_id, account: t.account, home: &home };
-        for p in &probs {
-            if !said.contains(p) {
-                // 剛加的金鑰還不在裝置上，而且接下來就是放它：那是說好的下一步，不是又被擋了一次。前面還有別的擋著
-                // （裝置剛好離線）就照常說明，因為這一輪不會去放。/ A key just added is not on the device yet, and placing
-                // it is what comes now: the next step agreed to, not another refusal. With something else in front (the
-                // device just went offline) it is explained as ever, since this round will not place it.
-                let next_step = agreed.whole_way && probs.first() == Some(p) && matches!(p.as_str(), "not_on_device" | "not_listed");
-                if let Some(x) = keys::explain(p, &v, &offered, &ctx).filter(|_| !next_step) {
-                    say(&x);
-                }
-                said.push(p.clone());
-            }
+        let next = put_right(api, t, &offered, &v, &mut agreed, true)?;
+        if next == Next::Stop {
+            break;
         }
-        let Some(first) = probs.first().cloned() else { return Ok(()) };
-        let fixed = match first.as_str() {
-            "no_key" => match &agreed.added {
-                // 加過了 Telepy 還是說沒有：ssh 這次不送那一把。再問一次、再加一次都一樣，所以說出來就停。
-                // Added, and Telepy still knows none: ssh doesn't offer that one this time. Asking and adding again
-                // would change nothing, so it is said and that is all.
-                Some(file) => {
-                    say(&not_offered(file, &home));
-                    false
-                }
-                None => {
-                    let whole = whole_way(&probs);
-                    match offer_register(api, t, &offered, whole)? {
-                        Some(file) => {
-                            // 會送哪些金鑰要重新算：可能就是剛做出來的那一把，開始時還沒有。/ Which keys are offered is
-                            // worked out again: it may be the one just made, which was not there at the start.
-                            offered = keys::offered(config, alias, extra, &home);
-                            agreed = Agreed { added: Some(file), whole_way: whole, confirm: whole && probs.iter().any(|p| p == "step_up") };
-                            true
-                        }
-                        None => false,
-                    }
-                }
-            },
-            "step_up" => offer_step_up(api, t, &offered, agreed.confirm)?,
-            "not_on_device" | "not_listed" => match offer_place(api, t, &offered, &v, agreed.whole_way)? {
-                Placed::Yes => true,
-                // 不確定、使用者說不用：照樣連（下次不再問這台）。/ Uncertain and declined: connect anyway (not asked again).
-                Placed::Declined if first == "not_listed" => return Ok(()),
-                // 上面當成下一步而沒說明的，放不了就要補說：不能一句話都沒有就停。/ What was passed over above as the
-                // next step is explained after all when it can't be placed: it must not stop without a word.
-                Placed::Cannot => {
-                    if let Some(x) = keys::explain(&first, &v, &offered, &ctx).filter(|_| agreed.whole_way) {
-                        say(&x);
-                    }
-                    false
-                }
-                Placed::Declined | Placed::No => false,
-                Placed::Skip => return Ok(()),
-            },
-            "pending" => {
-                waiting(&tr!("Waiting for Telepy to install it on {} (up to 30 s)…", t.tunnel));
-                match wait_check(api, t, &offered, Duration::from_secs(30), |v| problems(v).iter().all(|p| p != "pending"))? {
-                    Some(next) => {
-                        v = next;
-                        continue;
-                    }
-                    None => {
-                        ui::flag(ui::Mark::Warn, ts!("Still not installed; trying anyway."));
-                        return Ok(());
-                    }
-                }
-            }
-            _ => false,
-        };
-        if !fixed {
-            if probs.iter().any(|p| keys::certain(p, &offered)) {
-                return Err(Stopped.into());
-            }
-            return Ok(());
-        }
-        v = match check_again(api, t, &offered) {
+        said = false;
+        // 會送哪些金鑰也重新看：可能就是剛做出來的那一把，開始時還沒有。/ Which keys are offered is looked at again too: it may be
+        // the one just made, which was not there at the start.
+        offered = keys::offered(config, alias, extra, &home);
+        v = match check_again(api, t, &offered, None) {
             Ok(v) => v,
-            // 修好了卻問不到結果：跟一開始問不到一樣，交給 OpenSSH（多半進得去），不在這時候結束。
-            // Put right, and no answer about it: as when the first check gets none, OpenSSH takes over (it will
-            // most likely get in) instead of ending here.
+            // 問不到結果：跟一開始問不到一樣，交給 OpenSSH（多半進得去），不在這時候結束。
+            // No answer: as when the first check gets none, OpenSSH takes over (it will most likely get in) instead of ending here.
             Err(e) if says_nothing(&e) => return Ok(()),
             Err(e) => return Err(e),
         };
@@ -343,18 +366,36 @@ pub fn before_ssh(api: &Api, t: &Target, config: &Path, alias: &str, extra: &[St
             good(ts!("Ready; connecting."));
             return Ok(());
         }
+        if next == Next::Settle {
+            break;
+        }
+    }
+    // 不再試了，照最後的樣子：確定進不去就說清楚、停在這裡（不能一句話都沒有就停），不然就連連看。
+    // Nothing more is tried, and it goes by how it stands in the end: certain to be refused, that is explained and it stops here
+    // (never without a word), else it connects and sees.
+    let left = problems(&v);
+    let refused = left.iter().any(|p| keys::certain(p, &offered));
+    let still_pending = !refused && left.iter().any(|p| p == "pending");
+    if !said {
+        in_words(api, t, &v, &offered, &agreed).iter().filter(|(p, _)| !(still_pending && p == "pending")).for_each(|(_, x)| say(x));
+    }
+    if refused {
+        return Err(Stopped.into());
+    }
+    if still_pending {
+        ui::flag(ui::Mark::Warn, ts!("Still not installed; trying anyway."));
     }
     Ok(())
 }
 
 /// Telepy 不認得送出的金鑰：問要不要現在登記（沒有就先做一把），並放上這台裝置的這個帳號。一題問完整條路：網頁加完之後
-/// 說的是「telepy 會自己接著做」，人多半還在瀏覽器那邊，回來時不該有第二題等著。回加進去的那個檔；說不用 = None。
+/// 說的是「telepy 會自己接著做」，人多半還在瀏覽器那邊，回來時不該有第二題等著。回加進去的那一把；說不用 = None。
 /// Telepy knows none of the offered keys: offer to register one (creating it first when there is none) and to put it
 /// on this device for this account. One question for the whole way in: once the key is added the web says "telepy
 /// carries on by itself", and the person, likely still in the browser, should not come back to a second question.
-/// Returns the file that was added; None when declined. `whole` = [`whole_way`]: without it only adding the key is
+/// Returns the key that was added; None when declined. `whole` = [`whole_way`]: without it only adding the key is
 /// asked about (and done).
-fn offer_register(api: &Api, t: &Target, offered: &Offered, whole: bool) -> Result<Option<PathBuf>> {
+fn offer_register(api: &Api, t: &Target, offered: &Offered, whole: bool) -> Result<Option<Added>> {
     let home = creds::home_dir();
     let question = match (offered.first_file().and_then(|k| k.path.as_ref()), whole) {
         (Some(p), true) => tr!("Add {}.pub to Telepy and put it on {} for {} now? It opens {} in your browser.", keys::display_path(p, &home), t.tunnel, t.account, api.server),
@@ -389,108 +430,107 @@ fn not_offered(file: &Path, home: &Path) -> Explained {
 
 /// 敏感隧道：開隧道頁請網頁確認，等確認。`yes` = 不問（這次已經答應走完整條路）。
 /// Step-up: open the tunnel page and wait for the confirmation. `yes` = don't ask (the whole way in was agreed to).
-fn offer_step_up(api: &Api, t: &Target, offered: &Offered, yes: bool) -> Result<bool> {
+fn offer_step_up(api: &Api, t: &Target, offered: &Offered, yes: bool) -> Result<Next> {
     if !yes && ask(ts!("Open it in your browser and wait here for the confirmation?")) != Some(true) {
-        return Ok(false);
+        return Ok(Next::Stop);
     }
     open(&keys::step_up_url(&api.server, t.tunnel_id));
     waiting(ts!("Waiting for you to confirm in the browser (Ctrl+C to stop)…"));
-    match wait_check(api, t, offered, Duration::from_secs(600), |v| v.at("step_up").at("confirmed") == true || v.at("step_up").at("required") == false)? {
-        Some(_) => {
-            good(ts!("Confirmed for 15 minutes."));
-            Ok(true)
-        }
-        None => Ok(false),
+    let confirmed = |v: &Value| v.at("step_up").at("confirmed") == true || v.at("step_up").at("required") == false;
+    if wait_check(api, t, offered, Duration::from_secs(600), confirmed)?.is_none() {
+        return Ok(Next::Settle);
     }
+    good(ts!("Confirmed for 15 minutes."));
+    Ok(Next::GoOn)
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum Placed {
-    Yes,
-    No,
-    /// 使用者說不用（記下來，不再問這台）。/ Declined (remembered; not asked again for this device).
-    Declined,
-    /// 之前說過不用：不問也不擋。/ Declined before: neither asked nor blocked.
-    Skip,
-    /// Telepy 的回答裡沒有可以放的金鑰或帳號；什麼都沒說。/ Telepy's answer names no key or account to place; nothing
-    /// was said.
-    Cannot,
-}
-
-/// 金鑰不在裝置的清單上：放上去（只到這個帳號），等 Telepy 裝好。`yes` = 不問（`keys check --yes`）。
-/// The key isn't on the device's list: put it there (this account only) and wait for the install. `yes` = don't ask.
-fn offer_place(api: &Api, t: &Target, offered: &Offered, v: &Value, yes: bool) -> Result<Placed> {
+/// 金鑰不在裝置的清單上：放上去（只到這個帳號），等 Telepy 裝好。`yes` = 不問（[`Agreed::covers`]）。
+/// The key isn't on the device's list: put it there (this account only) and wait for the install. `yes` = don't ask
+/// ([`Agreed::covers`]).
+fn offer_place(api: &Api, t: &Target, offered: &Offered, v: &Value, yes: bool) -> Result<Next> {
     let key = v.at("device").at("key");
-    let (Some(key_id), Some(accounts)) = (key.at("id").as_i64(), v.at("device").at("place_accounts").as_array()) else { return Ok(Placed::Cannot) };
+    // Telepy 的回答裡沒有可以放的金鑰或帳號。/ Telepy's answer names no key or account to place.
+    let (Some(key_id), Some(accounts)) = (key.at("id").as_i64(), v.at("device").at("place_accounts").as_array()) else { return Ok(Next::Stop) };
     let fp = key["fingerprint"].as_str().unwrap_or_default();
     let name = key["name"].as_str().unwrap_or("?");
     let uncertain = problems(v).iter().any(|p| p == "not_listed");
     if !yes {
+        // 不確定的時候說過不用：不再問這台。/ Declined before while it wasn't certain: not asked again for this device.
         if uncertain && prefs::declined(&api.server, &declined_key(t, fp)) {
-            return Ok(Placed::Skip);
+            return Ok(Next::Stop);
         }
         let q = if uncertain {
             tr!("Put \"{name}\" on {}'s key list for {} now? (n = try anyway; won't ask again for this device)", t.tunnel, t.account)
         } else {
             tr!("Put \"{name}\" on {}'s key list for {} now? Telepy installs it within seconds.", t.tunnel, t.account)
         };
-        match ask(&q) {
-            Some(true) => {}
-            Some(false) => {
-                if uncertain {
-                    let _ = prefs::decline(&api.server, &declined_key(t, fp));
-                }
-                return Ok(Placed::Declined);
-            }
-            None => return Ok(Placed::No),
+        let answer = ask(&q);
+        if answer == Some(false) && uncertain {
+            let _ = prefs::decline(&api.server, &declined_key(t, fp));
+        }
+        if answer != Some(true) {
+            return Ok(Next::Stop);
         }
     }
     let body = json!({ "user_key_ids": [key_id], "accounts": accounts });
-    match api.json(Method::POST, &format!("/api/reverse/server/{}/device-keys", t.tunnel_id), Some(&body)) {
-        Ok(_) => {}
+    let ticked_in_web = match api.json(Method::POST, &format!("/api/reverse/server/{}/device-keys", t.tunnel_id), Some(&body)) {
+        Ok(_) if v.at("tunnel").at("online") == false => {
+            ui::tell(color::PLAIN, &tr!("  On the list; {} is offline, so Telepy installs it once the device is back.", t.tunnel));
+            return Ok(Next::Settle);
+        }
+        Ok(_) => {
+            waiting(&tr!("On the list; waiting for Telepy to install it on {} for {}…", t.tunnel, t.account));
+            false
+        }
         // 這次的登入不能改金鑰清單（沒有 ssh:exec）：到網頁放。/ This sign-in can't change key lists: do it in the web.
         Err(e) if e.downcast_ref::<HttpError>().is_some_and(|h| h.status == 403) => {
             ui::tell(color::PLAIN, &tr!("  Your sign-in can't change key lists here ({}).", e.downcast_ref::<HttpError>().and_then(|h| h.body.at("code").as_str()).unwrap_or("forbidden")));
             ui::tell(color::PLAIN, &tr!("  Tick \"{name}\" for {} on {}'s key panel in the browser instead.", t.account, t.tunnel));
             open(&keys::device_url(&api.server, t.tunnel_id));
             waiting(ts!("Waiting for the key to reach the device (Ctrl+C to stop)…"));
-            return Ok(match wait_check(api, t, offered, Duration::from_secs(600), installed)? {
-                Some(_) => {
-                    good(&tr!("\"{name}\" is installed on {} for {}.", t.tunnel, t.account));
-                    Placed::Yes
-                }
-                None => Placed::No,
-            });
+            true
         }
         Err(e) => return Err(e),
+    };
+    let limit = Duration::from_secs(if ticked_in_web { 600 } else { 45 });
+    let there = wait_check(api, t, offered, limit, |v| !on_its_way(v, ticked_in_web))?.filter(|last| in_its_way(last).is_none());
+    // 進得去的也許是別的一把（這一把 Telepy 會自己接著裝）：是這一把才說它裝好了。/ It may be another key that gets in by now (Telepy goes
+    // on installing this one by itself): only this one is said to be installed.
+    if there.as_ref().is_some_and(|last| speaks_of(last, fp)) {
+        good(&tr!("\"{name}\" is installed on {} for {}.", t.tunnel, t.account));
     }
-    if v.at("tunnel").at("online") == false {
-        ui::tell(color::PLAIN, &tr!("  On the list; {} is offline, so Telepy installs it once the device is back.", t.tunnel));
-        return Ok(Placed::No);
-    }
-    waiting(&tr!("On the list; waiting for Telepy to install it on {} for {}…", t.tunnel, t.account));
-    match wait_check(api, t, offered, Duration::from_secs(45), |v| installed(v) || problems(v).iter().any(|p| p == "sync_error"))? {
-        Some(next) if installed(&next) => {
-            good(&tr!("\"{name}\" is installed on {} for {}.", t.tunnel, t.account));
-            Ok(Placed::Yes)
-        }
-        Some(next) => {
-            let home = creds::home_dir();
-            let ctx = Ctx { server: &api.server, tunnel: t.tunnel, tunnel_id: t.tunnel_id, account: t.account, home: &home };
-            if let Some(x) = keys::explain("sync_error", &next, offered, &ctx) {
-                say(&x);
-            }
-            Ok(Placed::No)
-        }
-        None => {
-            ui::flag(ui::Mark::Warn, ts!("Not installed yet; Telepy keeps trying in the background."));
-            Ok(Placed::No)
-        }
+    Ok(if there.is_some() { Next::GoOn } else { Next::Settle })
+}
+
+/// 在清單上、還不在裝置上：等 Telepy 裝，最多 30 秒。/ On the list, not on the device yet: wait for Telepy to install it, 30 s at most.
+fn wait_installed(api: &Api, t: &Target, offered: &Offered) -> Result<Next> {
+    waiting(&tr!("Waiting for Telepy to install it on {} (up to 30 s)…", t.tunnel));
+    let over = wait_check(api, t, offered, Duration::from_secs(30), |v| !on_its_way(v, false))?;
+    Ok(if over.is_some() { Next::GoOn } else { Next::Settle })
+}
+
+/// 金鑰要到裝置上，擋著它的第一樣。要在網頁確認身分的不算：那是它到了之後的事。/ The first thing in the way of a key getting to the
+/// device. A confirmation in the web isn't one: that comes once the key is there.
+fn in_its_way(v: &Value) -> Option<String> {
+    problems(v).into_iter().find(|p| p != "step_up")
+}
+
+/// 還值得等：在清單上，等著裝；`ticked_in_web` = 要人到網頁勾的，勾之前就是不在清單上。其他的（裝好了、裝置離線了、裝不上去……）
+/// 再等也一樣。
+/// Still worth waiting for: on the list, about to be installed; `ticked_in_web`: somebody is to tick it in the web, and until they do
+/// it isn't on the list. With anything else (it is there, the device went offline, it can't be installed …) waiting changes nothing.
+fn on_its_way(v: &Value, ticked_in_web: bool) -> bool {
+    match in_its_way(v).as_deref() {
+        Some("pending") => true,
+        Some("not_listed" | "not_on_device") => ticked_in_web,
+        _ => false,
     }
 }
 
-fn installed(v: &Value) -> bool {
-    matches!(v.at("device").at("state").as_str(), Some("installed" | "added_by_hand"))
+/// 這個答案說的是不是這一把。照指紋：同一列的公鑰可以換掉。/ Whether this answer speaks of that key. By its fingerprint: the public key
+/// behind an id can be replaced.
+fn speaks_of(answer: &Value, fingerprint: &str) -> bool {
+    answer.at("device").at("key").at("fingerprint").as_str() == Some(fingerprint)
 }
 
 /// 你在 Telepy 的金鑰（`GET /api/reverse/user/keys`）。/ Your keys in Telepy.
@@ -522,11 +562,11 @@ fn create_key() -> Result<std::path::PathBuf> {
 }
 
 /// 登記一把金鑰：網頁的「新增金鑰」視窗先填好，使用者在網頁按下去；然後等它出現在 `GET /api/reverse/user/keys`。
-/// 回登記好的那一把在這台電腦上的檔案。`file` = 指定的檔案（否則 ssh 送出的第一把有檔案的、再不然做一把）。
+/// 回登記好的那一把。`file` = 指定的檔案（否則 ssh 送出的第一把有檔案的、再不然做一把）。
 /// Register a key: the web's add dialog is prefilled and the person confirms it there; then wait until it shows up in
-/// `GET /api/reverse/user/keys`. Returns the registered key's file on this computer. `file` = a given file (else the
-/// first offered key with a file, else a new one).
-pub fn register(api: &Api, offered: &Offered, file: Option<&Path>, name: Option<&str>) -> Result<PathBuf> {
+/// `GET /api/reverse/user/keys`. Returns the registered key. `file` = a given file (else the first offered key with a file,
+/// else a new one).
+pub fn register(api: &Api, offered: &Offered, file: Option<&Path>, name: Option<&str>) -> Result<Added> {
     let home = creds::home_dir();
     let (line, shown, at) = match file {
         Some(f) => (keys::public_of(f).ok_or_else(|| anyhow!(tr!("{} is not an SSH public key (or a private key whose public half can be read)", f.display())))?, f.display().to_string(), f.to_path_buf()),
@@ -545,7 +585,7 @@ pub fn register(api: &Api, offered: &Offered, file: Option<&Path>, name: Option<
     let mine = my_keys(api)?;
     if let Some(k) = mine.iter().find(|k| k["fingerprint"].as_str() == Some(fp.as_str())) {
         good(&tr!("{shown} is already in Telepy as \"{}\".", k["host_friendly_name"].as_str().unwrap_or("?")));
-        return Ok(at);
+        return Ok(Added { file: at, fingerprint: fp });
     }
     let taken: Vec<String> = mine.iter().filter_map(|k| k["host_friendly_name"].as_str().map(str::to_string)).collect();
     let name = name.map(str::to_string).unwrap_or_else(|| keys::unique_name(&keys::name_base(&keys::hostname()), &taken));
@@ -557,74 +597,51 @@ pub fn register(api: &Api, offered: &Offered, file: Option<&Path>, name: Option<
     let shown_up = wait_until(Duration::from_secs(900), Duration::from_secs(2), || Ok(my_keys(api)?.into_iter().find(|k| k["fingerprint"].as_str() == Some(fp.as_str()))))?;
     let Some(k) = shown_up else { bail!(ts!("the key didn't show up in Telepy within 15 minutes; run `telepy keys add` again when you're ready")) };
     good(&tr!("Added \"{}\" to Telepy.", k.at("host_friendly_name").as_str().unwrap_or(&name)));
-    Ok(at)
+    Ok(Added { file: at, fingerprint: fp })
 }
 
-/// `telepy keys check <target>`：每一關一行，能修的照 `yes` / 問了再修。回結束碼（0 = 進得去）。
-/// `telepy keys check <target>`: one line per hop; fixes what it can (with `yes`, or after asking). Exit 0 = gets in.
+/// `telepy keys check <target>`：每一關一行，能修的照 `yes` / 問了再修。回結束碼（0 = 進得去）。這是 ssh 說 `Permission denied`
+/// 之後會打的指令：問的是裝置現在的樣子，不是上次看到的。
+/// `telepy keys check <target>`: one line per hop; fixes what it can (with `yes`, or after asking). Exit 0 = gets in. It is
+/// what people run after ssh said `Permission denied`: about the device as it is now, not as it was last seen.
 pub fn report(api: &Api, t: &Target, config: &Path, alias: &str, yes: bool, as_json: bool) -> Result<i32> {
     let home = creds::home_dir();
     let mut offered = keys::offered(config, alias, &[], &home);
-    let mut v = check(api, t, &offered)?;
+    let mut v = check(api, t, &offered, Some(true))?;
     if as_json {
         let local: Vec<Value> = offered.keys.iter().map(|k| json!({ "fingerprint": k.fingerprint, "path": k.path, "agent": k.path.is_none() })).collect();
         outln!("{}", serde_json::to_string_pretty(&json!({ "offered": local, "unreadable": offered.unreadable, "check": v }))?);
         return Ok(if v.at("ready") == true { 0 } else { 1 });
     }
     print_hops(&v, &offered, t, &home);
-    // 能修的：放上清單（`--yes` 或問了說好）、登記 / step-up（只在終端機上問）。/ What can be fixed.
-    let probs = problems(&v);
-    let mut added: Option<PathBuf> = None;
-    let fixed = match probs.first().map(String::as_str) {
-        Some("not_on_device" | "not_listed") if yes || interactive() => matches!(offer_place(api, t, &offered, &v, yes)?, Placed::Yes),
-        Some("no_key") if interactive() => {
-            let whole = whole_way(&probs);
-            match offer_register(api, t, &offered, whole)? {
-                Some(file) => {
-                    offered = keys::offered(config, alias, &[], &home);
-                    added = Some(file);
-                    // 那一題答的是整條路：加好之後接著做完（網頁確認、放上裝置），不再問。/ That question was about the
-                    // whole way in: once added it goes on to the end (the confirmation, the device) without asking.
-                    for _ in 0..2 {
-                        if !whole {
-                            break;
-                        }
-                        let next = check_again(api, t, &offered)?;
-                        let went_on = match problems(&next).first().map(String::as_str) {
-                            Some("step_up") => offer_step_up(api, t, &offered, probs.iter().any(|p| p == "step_up"))?,
-                            Some("not_on_device" | "not_listed") => matches!(offer_place(api, t, &offered, &next, true)?, Placed::Yes),
-                            _ => false,
-                        };
-                        if !went_on {
-                            break;
-                        }
-                    }
-                    true
-                }
-                None => false,
-            }
+    // 能修的一樣一樣修：放上清單、等它裝好（`--yes`，或在終端機上問了說好），登記、在網頁確認（只在終端機上問）。每做一樣就再看一次：
+    // 擋在前面的沒了，才看得到後面的（要先確認的裝置，確認過了才會去看）。
+    // What can be put right is, one thing after another: onto the list, the wait for it to be installed (with `--yes`, or asked in a
+    // terminal), registering, confirming in the web (only asked in a terminal). It looks again after each: what comes next only
+    // shows once the thing in front is gone (a device that wants a confirmation is only looked at after it).
+    let (mut agreed, mut went_on) = (Agreed { yes, ..Agreed::default() }, false);
+    for _round in 0..5 {
+        let next = put_right(api, t, &offered, &v, &mut agreed, yes || interactive())?;
+        if next == Next::Stop {
+            break;
         }
-        Some("step_up") if interactive() => offer_step_up(api, t, &offered, false)?,
-        _ => false,
-    };
-    if fixed {
+        went_on = true;
+        // 這台電腦會送哪些也重新看：可能就是剛做出來的那一把，或人在網頁那邊的時候換過。/ Which keys this computer offers is looked at
+        // again too: one of them may just have been made, or replaced while the person was in the web.
         offered = keys::offered(config, alias, &[], &home);
-        v = check_again(api, t, &offered)?;
+        v = check_again(api, t, &offered, Some(true))?;
+        if next == Next::Settle {
+            break;
+        }
+    }
+    if went_on {
         outln!();
         print_hops(&v, &offered, t, &home);
-        // 加了還是「沒有金鑰」：各關只說不認得，這裡說為什麼。/ Added and still "no key": the hops only say unknown, this says why.
-        if let Some(file) = added.filter(|_| problems(&v).first().is_some_and(|p| p == "no_key")) {
-            outln!();
-            say(&not_offered(&file, &home));
-        }
-    } else if !probs.is_empty() {
-        let ctx = Ctx { server: &api.server, tunnel: t.tunnel, tunnel_id: t.tunnel_id, account: t.account, home: &home };
+    }
+    let left = in_words(api, t, &v, &offered, &agreed);
+    if !left.is_empty() {
         outln!();
-        for p in &probs {
-            if let Some(x) = keys::explain(p, &v, &offered, &ctx) {
-                say(&x);
-            }
-        }
+        left.iter().for_each(|(_, x)| say(x));
     }
     Ok(if v.at("ready") == true { 0 } else { 1 })
 }
@@ -677,6 +694,7 @@ fn hops(v: &Value, offered: &Offered, t: &Target, home: &Path) -> Vec<(Hop, Stri
             Some("error") => (Hop::Bad, tr!("installing it failed: {}", v.at("device").at("error").as_str().unwrap_or("?"))),
             Some("not_on_device") => (Hop::Bad, ts!("your key isn't in authorized_keys").to_string()),
             Some("not_listed") => (Hop::Warn, ts!("not on the key list (refused unless added another way)").to_string()),
+            Some("unverified") => (Hop::Warn, ts!("installed by Telepy's records; authorized_keys couldn't be checked just now").to_string()),
             _ => (Hop::Unknown, ts!("can't tell until Telepy knows your key").to_string()),
         }
     };
@@ -743,6 +761,45 @@ mod tests {
         }
     }
 
+    /// 一次沒問到答案不算數，時限到之前的最後那一次也一樣：問到過就是「還沒有」，從頭到尾都沒問到才是那個錯誤。被拒絕是答案，馬上停。
+    /// A look without an answer counts for nothing, the very last one before the time is up as well: with any answer at all it is "not
+    /// yet", and only when none ever came is it that error. A refusal is an answer and stops at once.
+    #[test]
+    fn a_wait_ends_on_what_was_answered() {
+        // 每次看到的（一個 HTTP 狀態碼：200 有了、204 還沒有、其他的是錯誤），最後怎麼樣。最後一次看完，時限也到了。
+        // What each look sees (an HTTP status: 200 it is there, 204 not yet, anything else an error), and what comes of it. The time
+        // is up with the last look.
+        let cases: [(&str, &[u16], std::result::Result<bool, u16>); 6] = [
+            ("never there", &[204, 204], Ok(false)),
+            ("there after a look without an answer", &[502, 200], Ok(true)),
+            ("no answer in between", &[502, 204], Ok(false)),
+            ("no answer the last time", &[204, 502], Ok(false)),
+            ("never an answer", &[502, 502], Err(502)),
+            ("refused", &[204, 403], Err(403)),
+        ];
+        let limit = Duration::from_secs(2);
+        std::thread::scope(|all| {
+            for (what, looks, comes_of_it) in cases {
+                all.spawn(move || {
+                    let mut looks = looks.iter().copied();
+                    let waited = wait_until(limit, Duration::ZERO, || {
+                        let status = looks.next().expect("it went on after the end");
+                        if looks.len() == 0 {
+                            std::thread::sleep(limit);
+                        }
+                        match status {
+                            200 => Ok(Some(())),
+                            204 => Ok(None),
+                            status => Err(HttpError { status, body: Value::Null }.into()),
+                        }
+                    });
+                    let waited = waited.map(|there| there.is_some()).map_err(|e| e.downcast_ref::<HttpError>().unwrap().status);
+                    assert_eq!((waited, looks.len()), (comes_of_it, 0), "{what}");
+                });
+            }
+        });
+    }
+
     #[test]
     fn the_whole_way_is_promised_only_when_telepy_can_go_it() {
         let cases: [(&[&str], bool); 7] = [
@@ -757,6 +814,36 @@ mod tests {
         for (problems, whole) in cases {
             assert_eq!(whole_way(&problems.iter().map(|p| p.to_string()).collect::<Vec<_>>()), whole, "{problems:?}");
         }
+    }
+
+    #[test]
+    fn only_a_key_on_its_way_is_waited_for() {
+        // (擋著的, telepy 放上清單的還等不等, 請人到網頁勾的還等不等)。/ (what is in the way, whether to go on waiting for one telepy put on
+        // the list, and for one somebody was asked to tick in the web).
+        let cases: [(&[&str], bool, bool); 8] = [
+            (&["pending"], true, true),
+            (&["step_up", "pending"], true, true),
+            (&["not_on_device"], false, true),
+            (&["step_up", "not_listed"], false, true),
+            (&["offline", "pending"], false, false),
+            (&["sync_error"], false, false),
+            (&["step_up"], false, false),
+            (&[], false, false),
+        ];
+        for (problems, placed, ticked) in cases {
+            let answer = json!({ "problems": problems });
+            assert_eq!([on_its_way(&answer, false), on_its_way(&answer, true)], [placed, ticked], "{problems:?}");
+        }
+    }
+
+    #[test]
+    fn an_installed_key_that_could_not_be_checked_is_neither_a_yes_nor_a_no() {
+        let v = json!({ "ready": false, "problems": ["unverified"], "gateway": "ok", "device": { "state": "unverified", "error": "no route" } });
+        let t = Target { tunnel_id: 1, tunnel: "box", account: "pi" };
+        let rows = hops(&v, &Offered::default(), &t, Path::new("/home/nat"));
+        let (hop, label, text) = rows.last().unwrap();
+        assert_eq!((*hop, label.as_str()), (Hop::Warn, "pi@box"), "{text}");
+        assert_eq!(text, "installed by Telepy's records; authorized_keys couldn't be checked just now");
     }
 
     /// `telepy rsync` 的 `-i` 是 rsync 的：建議裡要是寫了「加上 -i <私鑰>」，照著打就把私鑰當成要傳的檔了。
