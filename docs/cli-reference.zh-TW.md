@@ -13,6 +13,8 @@
 <details>
 <summary>所有指令、用途與需要的 scope</summary>
 
+要指定通道的指令，除了最後一欄寫的，也都需要 `tunnels:read`：得先在你的清單裡找到那條通道。
+
 | 指令 | 用途 | Scope |
 | --- | --- | --- |
 | `telepy login [url]` | 用瀏覽器登入（沒寫 `url` 時，在終端機裡會問伺服器的網址），透過 SSH 時用代碼登入（[用代碼登入](cli.zh-TW.md#用代碼登入)：`--device` / `--no-device`）；`--token` / `--with-token` 改用 token 登入，`--scope` 與 `--no-browser` 見[登入](cli.zh-TW.md#登入) | — |
@@ -167,7 +169,7 @@ telepy doctor                              # 伺服器、登入、scope、到期
 <details>
 <summary>GitHub release 怎麼建置、簽名並附上 CLI</summary>
 
-發佈 GitHub release（`gh release create v2.7.0 …`）會執行 `.github/workflows/release-cli.yml`：
+發佈 GitHub release（`gh release create v3.0.0 …`）會執行 `.github/workflows/release-cli.yml`：
 
 1. 從那個 tag 建置五個目標平台，`TELEPY_VERSION` 設為去掉 `v` 的 tag。
 2. 每個建置都做冒煙測試：`telepy --version` 和 `telepy-carrier --version` 必須印出那個版本。一起建置的 32 位元 ARM 路由器用的 `telepy-carrier`，用 QEMU 跑這一步。只有 Intel Mac 的建置不試跑。
@@ -177,6 +179,6 @@ telepy doctor                              # 伺服器、登入、scope、到期
 
 也可以在 Actions 分頁手動執行這個 workflow。帶 tag 就是把檔案（重新）附到那個既有的 release；不帶 tag 則是試建置，檔案只會留在那次執行的 artifacts 裡。
 
-版本標記機制出現之前的 tag（例如 `v2.8.0`）也能用同樣方式補上建置，它的 CLI 會回報 Cargo.toml 的 `0.1.0`。從 `v2.8.0` 起，每個 Telepy 發行版都附有用它建置的 CLI，沒有另外的 CLI tag。
+它會用現在的步驟建置那個 tag，所以 `v2.24.0` 之前的沒辦法這樣建置：它們少了某一步要用的東西（`telepy-carrier`，或 Windows 的 Wintun）。從 `v2.8.0` 起，每個 Telepy 發行版都附有用它建置的 CLI，沒有另外的 CLI tag。
 
 </details>

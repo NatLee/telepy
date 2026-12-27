@@ -76,7 +76,7 @@ curl -X DELETE -H "Authorization: Bearer $TELEPY_TOKEN" "$url?dry_run=true"
 curl -X DELETE -H "Authorization: Bearer $TELEPY_TOKEN" "$url?seen=9f2c41d07a5be836"
 ```
 
-把 `seen` 帶回去的意思是「就照你剛才給我看的做」。這中間要是有人改過，會回 409 `share_changed` 和新的清單，而且什麼都不做。不帶 `seen` 就直接改。這個改動本來就做不了的話，`refused` 會寫原因。
+把 `seen` 帶回去的意思是「就照你剛才給我看的做」。這中間要是有人改過，會回 409 `share_changed` 和新的清單，而且什麼都不做。不帶就直接改。從名單開始做的腳本，也可以改帶 `GET /tunnels/shared-users/$TUNNEL_ID` 回答裡的 `state`：分享還跟讀到的時候一樣才會改，不一樣就是同一個 409。這個改動本來就做不了的話，`refused` 會寫原因。
 
 `PATCH /tunnels/share/$TUNNEL_ID/$USER_ID` 可以一次改完一份分享：`permission_type`、`allowed_target_username_ids`、`expires_at`。沒給的欄位維持原樣。
 

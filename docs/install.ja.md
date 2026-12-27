@@ -108,20 +108,21 @@ curl -fsSL https://github.com/NatLee/telepy/releases/latest/download/install.sh 
 
 `--upgrade`（または行き先のリリースを選ぶ `--version`／`TELEPY_VERSION`）なしで実行すると、インストール済みのバージョンが動いているかを確かめるだけです。知らないうちに上がることはありません。保存しておいた `install.sh` は自分のリリースを指定するので、毎回最新版を取ってくる上のコマンドを使ってください。新しい版の上に古い版を入れることもしません。データベースの変更は一方通行です。
 
-**元に戻す**には、バックアップを復元します。インストール先で（Linux では root で。データのファイルはコンテナのものです）:
+**元に戻す**には、バックアップを復元します。インストール先で（Linux では root で。データのファイルはコンテナのものです）、下のファイル名を、一覧にある戻したいバックアップの名前に置き換えて実行します:
 
 ```bash
+ls backups/
 b=backups/telepy-2.52.0-20261227-101500.tar.gz
-docker compose down &&
-  mkdir restore && tar -xzf $b -C restore &&
+test -s $b && mkdir restore && tar -xzf $b -C restore &&
   test -s restore/telepy-data/db.sqlite3 && test -s restore/.env && test -s restore/ssh/ssh_host_keys/ssh_host_ed25519_key &&
+  docker compose down &&
   mv telepy-data telepy-data.after-upgrade && mv restore/telepy-data . &&
   mv ssh/ssh_host_keys ssh/ssh_host_keys.after-upgrade && mv restore/ssh/ssh_host_keys ssh/ &&
   cp -Rp restore/. . && rm -rf restore &&
   docker compose up -d
 ```
 
-何かを動かす前にアーカイブを `restore/` に展開してデータベース、`.env`、ホスト鍵を確かめ、アップグレード後のデータは消さずに脇へ移します。アップグレード後に起きたこと（新しいトンネル、サインイン、ログ）はバックアップに含まれません。
+アーカイブを `restore/` に展開し、データベース、`.env`、ホスト鍵を確かめてから Telepy を止めて入れ替えます。アップグレード後のデータは消さずに脇へ移します。その前に終わった場合は何も変わっていません。`restore/` を消してやり直してください。アップグレード後に起きたこと（新しいトンネル、サインイン、ログ）はバックアップに含まれません。
 
 ## 途中で止まったとき
 

@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to attach the binaries to (e.g. v2.7.0); empty = build only"
+        description: "Release tag to attach the binaries to (e.g. v3.0.0); empty = build only"
         required: false
         default: ""
 

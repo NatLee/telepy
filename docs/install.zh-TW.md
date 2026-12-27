@@ -108,20 +108,21 @@ curl -fsSL https://github.com/NatLee/telepy/releases/latest/download/install.sh 
 
 沒加 `--upgrade`（或用 `--version`／`TELEPY_VERSION` 指定要升到哪一版）時，安裝程式只會確認目前的版本有在跑，絕不會趁你不注意升級。存下來的 `install.sh` 會指定它自己那一版，所以請用上面那行指令，它每次都會拿最新版。它也不會把舊版裝到新版上面：資料庫的變更是單向的。
 
-**退回舊版**就是還原備份。在安裝資料夾裡（Linux 上要用 root，因為資料檔屬於容器）：
+**退回舊版**就是還原備份。在安裝資料夾裡（Linux 上要用 root，因為資料檔屬於容器），把下面的檔名換成清單上你要的那一份備份：
 
 ```bash
+ls backups/
 b=backups/telepy-2.52.0-20261227-101500.tar.gz
-docker compose down &&
-  mkdir restore && tar -xzf $b -C restore &&
+test -s $b && mkdir restore && tar -xzf $b -C restore &&
   test -s restore/telepy-data/db.sqlite3 && test -s restore/.env && test -s restore/ssh/ssh_host_keys/ssh_host_ed25519_key &&
+  docker compose down &&
   mv telepy-data telepy-data.after-upgrade && mv restore/telepy-data . &&
   mv ssh/ssh_host_keys ssh/ssh_host_keys.after-upgrade && mv restore/ssh/ssh_host_keys ssh/ &&
   cp -Rp restore/. . && rm -rf restore &&
   docker compose up -d
 ```
 
-封存檔會先解到 `restore/`，檢查過資料庫、`.env` 與主機金鑰，才開始搬東西，升級後的資料是搬到一旁，不是刪掉。升級之後發生的事（新的通道、登入、紀錄）不在備份裡。
+封存檔會先解到 `restore/`，檢查過資料庫、`.env` 與主機金鑰，才停下 Telepy 開始搬東西；升級後的資料是搬到一旁，不是刪掉。在那之前就結束的話，什麼都沒變：刪掉 `restore/` 再來一次。升級之後發生的事（新的通道、登入、紀錄）不在備份裡。
 
 ## 做到一半停掉時
 

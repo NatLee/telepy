@@ -53,7 +53,7 @@ The join script's `--carrier binary|python` forces one or the other.
 How the binary gets to the device:
 
 - The device downloads it from your own server at `GET /api/join/carrier/<target>` and checks it against the sha256 the server publishes at `…/sha256`.
-- That sha256 comes from the release's `SHA256SUMS`, which the server accepts only with a valid `SHA256SUMS.sig` from a Telepy release key.
+- The server got it from a release: it checks the release's archive against `SHA256SUMS`, which it accepts only with a valid `SHA256SUMS.sig` from a Telepy release key, and unpacks the carrier. The sha256 it publishes is the unpacked file's, so you won't find it in `SHA256SUMS`.
 - The server fetches a platform from the release page the first time a device asks for it, and caches it in `CARRIER_DIR` (`<DATA_DIR>/carriers`). `telepy-server fetch-carriers` fills the cache in advance.
 - With the site setting "Keep device carriers up to date" (on by default), the server checks the release page once a day, replaces older copies in the background, and tells every admin and the site-wide webhooks (`carriers.updated` / `carriers.update_failed`).
 - Server health → Companion services → Device carriers shows each platform's version and lets you update by hand.

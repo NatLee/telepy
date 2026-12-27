@@ -108,20 +108,21 @@ curl -fsSL https://github.com/NatLee/telepy/releases/latest/download/install.sh 
 
 Run without `--upgrade` (or `--version` / `TELEPY_VERSION`, which pick the release to go to), the installer only makes sure the installed version is running; it never upgrades by surprise. A saved copy of `install.sh` asks for the release it came with, so use the command above, which always fetches the newest. It also won't install an older release over a newer one: database changes go one way.
 
-**Going back** means restoring the backup. In the install folder, as root on Linux (the containers own the data files):
+**Going back** means restoring the backup. In the install folder, as root on Linux (the containers own the data files), and with the name of the backup you want from the list in place of the one here:
 
 ```bash
+ls backups/
 b=backups/telepy-2.52.0-20261227-101500.tar.gz
-docker compose down &&
-  mkdir restore && tar -xzf $b -C restore &&
+test -s $b && mkdir restore && tar -xzf $b -C restore &&
   test -s restore/telepy-data/db.sqlite3 && test -s restore/.env && test -s restore/ssh/ssh_host_keys/ssh_host_ed25519_key &&
+  docker compose down &&
   mv telepy-data telepy-data.after-upgrade && mv restore/telepy-data . &&
   mv ssh/ssh_host_keys ssh/ssh_host_keys.after-upgrade && mv restore/ssh/ssh_host_keys ssh/ &&
   cp -Rp restore/. . && rm -rf restore &&
   docker compose up -d
 ```
 
-The archive is unpacked into `restore/` and checked (database, `.env`, host keys) before anything moves, and the upgraded data is kept aside rather than deleted. Anything that happened after the upgrade (new tunnels, sign-ins, logs) is not in the backup.
+The archive is unpacked into `restore/` and checked (database, `.env`, host keys) before Telepy stops and anything moves, and the upgraded data is kept aside rather than deleted. If it ends before that, nothing has changed: delete `restore/` and start over. Anything that happened after the upgrade (new tunnels, sign-ins, logs) is not in the backup.
 
 ## When it stops halfway
 

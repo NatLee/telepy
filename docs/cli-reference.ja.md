@@ -13,6 +13,8 @@
 <details>
 <summary>すべてのコマンド、その働きと必要なスコープ</summary>
 
+トンネルを指定するコマンドには、最後の列のスコープのほかに `tunnels:read` も必要です。一覧からそのトンネルを探すためです。
+
 | コマンド | 働き | スコープ |
 | --- | --- | --- |
 | `telepy login [url]` | ブラウザーでサインイン（`url` を省略すると、ターミナルではサーバーのアドレスを尋ねます）。SSH 越しならコードでサインイン（[コードでサインイン](cli.ja.md#コードでサインイン)：`--device` / `--no-device`）。`--token` / `--with-token` でトークンを使ってサインイン、`--scope` と `--no-browser` は[サインイン](cli.ja.md#サインイン)を参照 | — |
@@ -167,7 +169,7 @@ telepy doctor                              # サーバー、サインイン、�
 <details>
 <summary>GitHub リリースが CLI をビルドし、署名して添付するまで</summary>
 
-GitHub リリースを公開すると（`gh release create v2.7.0 …`）、`.github/workflows/release-cli.yml` が動きます。
+GitHub リリースを公開すると（`gh release create v3.0.0 …`）、`.github/workflows/release-cli.yml` が動きます。
 
 1. そのタグから 5 つのターゲットをビルドします。`TELEPY_VERSION` には、先頭の `v` を除いたタグが入ります。
 2. 各ビルドにスモークテストを行います。`telepy --version` と `telepy-carrier --version` がそのバージョンを表示しなければなりません。一緒にビルドする 32 ビット ARM ルーター用の `telepy-carrier` は、QEMU で動かして確かめます。Intel Mac 用のビルドだけは動かしません。
@@ -177,6 +179,6 @@ GitHub リリースを公開すると（`gh release create v2.7.0 …`）、`.gi
 
 Actions タブから workflow を手動で実行することもできます。タグを指定すると、既存のそのリリースにファイルを（再）添付します。指定しなければ試験ビルドとなり、ファイルはその実行の artifacts に残るだけです。
 
-バージョン刻印より前のタグ（`v2.8.0` など）にも同じ方法でビルドを付けられ、その CLI は Cargo.toml の `0.1.0` を報告します。`v2.8.0` 以降のすべての Telepy リリースには、そこからビルドした CLI が含まれ、CLI 専用のタグはありません。
+ビルドは今の手順で行うので、`v2.24.0` より前のタグはこの方法ではビルドできません。手順に必要なもの（`telepy-carrier`、または Windows 用の Wintun）がないためです。`v2.8.0` 以降のすべての Telepy リリースには、そこからビルドした CLI が含まれ、CLI 専用のタグはありません。
 
 </details>
