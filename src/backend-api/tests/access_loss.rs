@@ -328,7 +328,9 @@ async fn a_key_that_is_gone_ends_the_ssh_it_signed_in() {
         c.arg("-F").arg(&cfg).args(args).stdin(std::process::Stdio::null()).kill_on_drop(true);
         async move { tokio::time::timeout(Duration::from_secs(30), c.output()).await.expect("ssh answers within 30 s").unwrap() }
     };
-    let kept = || async { ssh(&["-O", "check", "telepy-ssh-server"]).await.status.success() };
+    // 只問，不連：留著的那個 ssh 正好在走的時候，`-O check` 問不到就會自己連一條新的（`ControlMaster auto`），還變成留著的那一條。
+    // Only ask, never connect: when the kept ssh is just leaving, an `-O check` that gets no answer connects by itself (`ControlMaster auto`), and its connection becomes the kept one.
+    let kept = || async { ssh(&["-o", "ProxyCommand=false", "-O", "check", "telepy-ssh-server"]).await.status.success() };
     let gone = || async {
         for _ in 0..50 {
             if !kept().await {
