@@ -24,6 +24,7 @@ export const oauth = {
     "oauth.scope.tunnelsJoinDescription": "Make one-time join and rejoin commands for your devices (each valid 30 minutes). A machine that runs one joins your account.",
     "oauth.scope.tunnelsShare": "Share tunnels",
     "oauth.scope.tunnelsShareDescription": "Share the tunnels you manage: see who can sign in to them and as which account, add people and groups, change or stop a share, decide on access requests, and edit the groups you made. Never part of another permission.",
+    "oauth.scope.tunnelsShareAppDescription": "See who can use the tunnels you manage, share them with people and groups, change or stop a share, and decline access requests. An app that may use every tunnel can also change who is in the groups you made. It has no tool that approves a request. Never part of another permission.",
     "oauth.scope.tunnelsDelete": "Delete tunnels",
     "oauth.scope.tunnelsDeleteDescription": "Delete tunnels you own or administer, for good: their shares, recordings and tunnel tokens go with them, and their devices are cleaned first. Never part of another permission.",
     "oauth.danger.shareNote": "lets other people in",

@@ -8,6 +8,7 @@ use crate::common;
 use axum::http::StatusCode;
 use common::lab::Lab;
 use serde_json::{json, Value};
+use telepy_server::permissions::Permission::View;
 use telepy_server::{access_change, db};
 
 async fn item(lab: &Lab, token: &str, id: i64) -> Option<Value> {
@@ -140,4 +141,55 @@ async fn sharees_ask_and_owners_grant_for_a_while() {
     assert_eq!(db::access_requests::get(db, rid).await.unwrap().unwrap().status, "cancelled");
     let r = lab.app.get(&list, Some(&alice.token)).await;
     assert!(r.json["requests"].as_array().unwrap().iter().all(|q| q["status"] != "pending"), "{}", r.text);
+}
+
+/// 要告訴誰、說什麼，讀好了才寫下去：讀不到就還沒拒絕，再按一次就好；不會拒絕了卻沒有人知道，也沒有記。
+/// Whom to tell and what is read before anything is written: while it can't be, nothing is declined yet and trying again does it. No request is declined without anybody knowing or a line in the log.
+#[tokio::test]
+async fn a_request_is_declined_only_once_people_can_be_told() {
+    let Some(scene) = crate::who_gets_what::Scene::start().await else { return };
+    scene.change(&scene.alice, scene.share(&scene.alice, &scene.bob, View, &[scene.pi])).await.unwrap();
+    let rid = scene.asks(&scene.bob, json!({ "account_ids": [scene.root], "duration_secs": 3600 })).await;
+    let db = &scene.lab.app.state.db;
+    let deny = async || scene.lab.app.post(&format!("/api/reverse/access-requests/{rid}/deny"), Some(&scene.alice.token), json!({})).await;
+    // 誰還能決定申請要看分享的那張表，要的是哪個帳號要看帳號的那張。/ Who else decides requests is in the table of shares, which account is wanted in that of the accounts.
+    for table in ["tunnels_tunnelsharing", "authorized_keys_reverseserverusernames"] {
+        sqlx::query(&format!("ALTER TABLE {table} RENAME TO away")).execute(&db.write).await.unwrap();
+        let r = deny().await;
+        sqlx::query(&format!("ALTER TABLE away RENAME TO {table}")).execute(&db.write).await.unwrap();
+        let request = db::access_requests::get(db, rid).await.unwrap().unwrap();
+        assert_eq!((r.status, request.status.as_str()), (StatusCode::INTERNAL_SERVER_ERROR, "pending"), "{table}: {}", r.text);
+    }
+    // 要的那個登入帳號在這之間刪掉了：說不出名稱，但還是說它要的是帳號 / the login account that was asked for has been deleted meanwhile: it has no name any more, and that it was an account is still told
+    let r = scene.lab.app.delete(&format!("/api/reverse/server/usernames/{}", scene.root), Some(&scene.alice.token)).await;
+    assert!(r.status.is_success(), "{}", r.text);
+    let mut inbox = scene.inbox(&scene.bob);
+    let r = deny().await;
+    assert_eq!((r.status, r.json["status"].as_str(), r.json["decided_by"].as_str()), (StatusCode::OK, Some("denied"), Some("alice")), "{}", r.text);
+    let log = scene.log(&["access_request"]).await;
+    assert!(log.last().is_some_and(|line| line.contains("alice declined bob's request for a deleted account")), "{log:?}");
+    let told: Vec<Value> = inbox.all().into_iter().filter(|m| m["action"] == "ACCESS-REQUEST-DECIDED").collect();
+    assert!(told.len() == 1 && told[0]["details"].as_str().unwrap().contains("a deleted account"), "{told:?}");
+}
+
+/// 核可的時候，申請要的登入帳號有的已經刪掉了：給了什麼就說什麼，不說給不出去的；全都不在了，也不會說成有給。
+/// A login account asked for has been deleted by the time the request is approved: what is told and logged is what was given, not what couldn't be; and with all of it gone, nothing is said to be given.
+#[tokio::test]
+async fn an_approval_tells_what_was_really_given() {
+    let Some(scene) = crate::who_gets_what::Scene::start().await else { return };
+    scene.change(&scene.alice, scene.share(&scene.alice, &scene.bob, View, &[])).await.unwrap();
+    scene.change(&scene.alice, scene.share(&scene.alice, &scene.carol, View, &[])).await.unwrap();
+    let both = scene.asks(&scene.bob, json!({ "account_ids": [scene.pi, scene.root], "duration_secs": 3600 })).await;
+    let gone = scene.asks(&scene.carol, json!({ "account_ids": [scene.root], "duration_secs": 3600 })).await;
+    let r = scene.lab.app.delete(&format!("/api/reverse/server/usernames/{}", scene.root), Some(&scene.alice.token)).await;
+    assert!(r.status.is_success(), "{}", r.text);
+    for (rid, who, given) in [(both, &scene.bob, "pi"), (gone, &scene.carol, "nothing that is still there")] {
+        let mut inbox = scene.inbox(who);
+        let r = scene.lab.app.post(&format!("/api/reverse/access-requests/{rid}/approve"), Some(&scene.alice.token), json!({})).await;
+        assert_eq!((r.status, r.json["status"].as_str()), (StatusCode::OK, Some("approved")), "{}", r.text);
+        let told: Vec<Value> = inbox.all().into_iter().filter(|m| m["action"] == "ACCESS-REQUEST-DECIDED").collect();
+        assert!(told.len() == 1 && told[0]["details"].as_str().unwrap().starts_with(&format!("alice approved your request on \"nas\": {given} until ")), "{told:?}");
+        let log = scene.log(&["access_request"]).await;
+        assert!(log.last().is_some_and(|line| line.contains(&format!("alice approved {}'s request for {given} until ", who.username))), "{log:?}");
+    }
 }

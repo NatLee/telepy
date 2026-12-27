@@ -132,10 +132,11 @@ export default function McpPage() {
 
                     {/* 權限與工具 / Permissions and tools */}
                     <Panel icon={<KeyRound />} title={t("mcp.permissionsTitle")} description={t("mcp.permissionsHint")}>
-                        <ul className="divide-y divide-border/70 rounded-xl ring-1 ring-inset ring-border/80">
+                        {/* 兩欄看卡片有多寬，不看視窗：放大字級時才不會把名稱擠到代號底下。/ Two columns by the card's width, not the window's: with bigger text the name doesn't run under the code. */}
+                        <ul className="@container divide-y divide-border/70 rounded-xl ring-1 ring-inset ring-border/80">
                             {SCOPES.map((s) => (
-                                <li key={s.scope} className="px-4 py-3 text-sm sm:flex sm:items-start sm:gap-4">
-                                    <div className="min-w-0 sm:w-1/2">
+                                <li key={s.scope} className="px-4 py-3 text-sm @lg:flex @lg:items-start @lg:gap-4">
+                                    <div className="min-w-0 @lg:w-1/2">
                                         {/* 名稱 · 在哪裡發生 ……… 代號（跟權限清單其他地方一樣）。/ Name · where it acts ……… code, as everywhere else. */}
                                         <p className="flex items-start gap-3">
                                             <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
@@ -145,19 +146,16 @@ export default function McpPage() {
                                             <ScopeCode scope={s.scope} className="shrink-0" />
                                         </p>
                                         <p className="text-xs text-muted-foreground">{t(s.description)}</p>
+                                        {s.byName && <p className="mt-1 text-xs text-foreground/85">{t("mcp.tickIt")}</p>}
                                     </div>
-                                    <div className="mt-2 flex flex-wrap gap-1.5 sm:mt-0 sm:flex-1">
+                                    <div className="mt-2 flex flex-wrap gap-1.5 @lg:mt-0 @lg:flex-1">
                                         {s.tools.map((tool) => (
                                             <code key={tool} className="rounded-md bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">
                                                 {tool}
                                             </code>
                                         ))}
-                                        {/* proxy:use 沒有 MCP 工具：說它走哪裡，不留白。/ proxy:use has no MCP tools: say where it goes instead of a blank. */}
-                                        {s.tools.length === 0 && (
-                                            <p className="text-xs text-muted-foreground">
-                                                {tn("mcp.noTools", { path: code("/ws/proxy/") })}
-                                            </p>
-                                        )}
+                                        {/* 沒有 MCP 工具的：說是誰在用，不留白。/ Without MCP tools: say what uses it instead of a blank. */}
+                                        {s.noTools && <p className="text-xs text-muted-foreground">{tn(s.noTools, { path: code("/ws/proxy/") })}</p>}
                                     </div>
                                 </li>
                             ))}

@@ -4,6 +4,7 @@
 
 pub mod lab;
 pub mod leftovers;
+pub mod mcp;
 pub mod wait;
 
 use axum::body::Body;

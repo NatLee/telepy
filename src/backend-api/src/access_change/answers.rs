@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use super::apply::{Change, Unfit};
 use super::held::Held;
 use super::lines::{lines, Line, Shift};
+use super::only::Beyond;
 use super::rules::Refusal;
 use super::timeline::{Access, Accounts, Timeline};
 use super::words::{giver, what};
@@ -27,6 +28,9 @@ pub enum Stopped {
     Unfit(Unfit),
     /// 規矩不讓做，或清單已經不是看過的那一份。/ The rules say no, or the list is no longer the one that was seen.
     Refused(ApiError),
+    /// 做出來不會是說的那樣（[`super::Ask::only`]）；`web_only` = 有人會在要先確認是本人的通道上多了什麼，所以人自己做也只能到網頁。
+    /// It would not come out as said ([`super::Ask::only`]); `web_only` = somebody would get more on a tunnel that asks people to confirm it's them, so that the person themselves can do it on the web only.
+    Beyond { why: Beyond, web_only: bool },
     /// 只是問問：這就是回答，什麼都沒做。/ It was only asked: this is the answer, and nothing was done.
     Told(Value),
     /// 壞了，什麼都沒改。/ Something broke and nothing changed.
@@ -66,6 +70,7 @@ impl From<Stopped> for ApiError {
         let why = match why {
             Stopped::Told(answer) => return ApiError::told(answer),
             Stopped::Refused(e) | Stopped::Failed(e) => return e,
+            Stopped::Beyond { .. } => return coded(StatusCode::CONFLICT, "beyond", "It would not come out as it was said, so nothing was done.", vec![]),
             Stopped::Unfit(why) => why,
         };
         match why {
@@ -84,6 +89,7 @@ impl From<Stopped> for ApiError {
             Unfit::NoGroupShare => ApiError::not_found("Group share not found"),
             Unfit::GroupAlreadyShared => ApiError::field("group_id", "This tunnel is already shared with that group."),
             Unfit::NoAccount => ApiError::drf_not_found(),
+            Unfit::Over => ApiError::field("expires_at", crate::expiry::NOT_AHEAD),
             Unfit::NameTaken => ApiError::validation_list("This tunnel already has a login account of that name."),
             Unfit::NotWaiting => coded(StatusCode::CONFLICT, "already_decided", "Someone else decided this request first.", vec![]),
         }
@@ -523,6 +529,7 @@ mod tests {
             (Unfit::NoGroupShare, 404, json!({ "error": "Group share not found" })),
             (Unfit::GroupAlreadyShared, 400, json!({ "group_id": ["This tunnel is already shared with that group."] })),
             (Unfit::NoAccount, 404, json!({ "detail": "Not found." })),
+            (Unfit::Over, 400, json!({ "expires_at": ["Pick a time in the future."] })),
             (Unfit::NameTaken, 400, json!(["This tunnel already has a login account of that name."])),
             (Unfit::NotWaiting, 409, json!({ "error": "Someone else decided this request first.", "code": "already_decided" })),
         ];
@@ -532,5 +539,7 @@ mod tests {
         }
         let e = ApiError::from(Stopped::Refused(ApiError::forbidden("no")));
         assert_eq!(e.body, json!({ "error": "no" }));
+        let e = ApiError::from(Stopped::Beyond { why: Beyond::Stale { tunnel: "nas".into() }, web_only: false });
+        assert_eq!((e.status, e.body), (StatusCode::CONFLICT, json!({ "error": "It would not come out as it was said, so nothing was done.", "code": "beyond" })));
     }
 }

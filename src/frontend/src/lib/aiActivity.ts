@@ -30,6 +30,7 @@ const CATEGORIES: Record<string, ToolCategory> = {
     sftp_write: "files",
     lan_files: "files",
     ssh_session_open: "session",
+    ssh_session_list: "session",
     ssh_session_close: "session",
     list_tunnels: "read",
     tunnel_status: "read",
@@ -38,6 +39,12 @@ const CATEGORIES: Record<string, ToolCategory> = {
     lan_check: "read",
     lan_os: "read",
     lan_wake: "exec",
+    share_list: "read",
+    share_set: "read",
+    share_remove: "read",
+    share_decline: "read",
+    share_group_members: "read",
+    delete_tunnel: "read",
 };
 
 export function toolCategory(tool: string): ToolCategory | null {
@@ -50,9 +57,9 @@ export function isCodeDetail(tool: string): boolean {
     return c === "exec" || c === "files" || tool === "browser_navigate";
 }
 
-/** 會改動裝置（或替使用者在網頁上動手）的工具（標籤用強調色）。/ Tools that change things (emphasised badge). */
+/** 會改動裝置、改誰進得去，或替使用者在網頁上動手的工具（標籤用強調色）。/ Tools that change the device, who gets in, or a page on the person's behalf (emphasised badge). */
 export function isWriteTool(tool: string): boolean {
-    return ["ssh_exec", "sftp_write", "shell_send", "browser_click", "browser_type"].includes(tool);
+    return ["ssh_exec", "sftp_write", "shell_send", "browser_click", "browser_type", "share_set", "share_remove", "share_decline", "share_group_members", "delete_tunnel"].includes(tool);
 }
 
 /** 篩選需要的欄位（AiActivityRow 是它的超集）。/ The fields the filters read (AiActivityRow is a superset). */

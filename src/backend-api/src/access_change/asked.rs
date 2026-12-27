@@ -181,6 +181,9 @@ pub(super) struct Entry {
     pub later: Option<Later>,
     /// 多出來的到什麼時候為止；None = 一直都有，或沒有變多。/ Until when there is more; None = for good, or there is no more.
     pub until: Option<String>,
+    /// 改之前和改完之後，從現在起的每一刻。/ What it was to be, and what it comes to, from now on.
+    pub was: Timeline,
+    pub will: Timeline,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -221,7 +224,7 @@ pub(super) fn list(before: &World, after: &World, lines: &[Line], changes: &[Cha
             Later { from: from.to_string(), before: held(was), after: held(will) }
         });
         let until = will.more_until(was).map(str::to_string);
-        Entry { tunnel, who, named: named(before, after, changes, who), more: will.more_than(was), before: held(before), after: held(after), later, until }
+        Entry { tunnel, who, named: named(before, after, changes, who), more: will.more_than(was), before: held(before), after: held(after), later, until, was: was.clone(), will: will.clone() }
     };
     people.chain(groups).map(entry).collect()
 }
@@ -229,7 +232,7 @@ pub(super) fn list(before: &World, after: &World, lines: &[Line], changes: &[Cha
 /// 改動說的就是這個人或這個群組。被點名的群組裡的人也算，除非改的就是「誰在裡面」：那時候只有進出的人算。
 /// Whether the change is about this person or group. The people of a group it names count too, unless it changes who is in
 /// it: then only those who come or go do.
-fn named(before: &World, after: &World, changes: &[Change], who: Who) -> bool {
+pub(super) fn named(before: &World, after: &World, changes: &[Change], who: Who) -> bool {
     let in_it = |group: i64, person: i64| [before, after].iter().any(|w| w.groups.get(&group).is_some_and(|g| g.members.contains(&person)));
     changes.iter().any(|c| match who {
         Who::Person(p) => c.about(before, after, p) || (!matches!(c, Change::Members { .. }) && c.group(before).is_some_and(|g| in_it(g, p))),

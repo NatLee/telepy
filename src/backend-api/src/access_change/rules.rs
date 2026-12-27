@@ -71,14 +71,23 @@ pub fn judge(before: &World, after: &World, lines: &[Line], actor: &Actor, chang
     if actor.confirmed || changes.iter().all(|c| matches!(c, Change::Active { .. })) {
         return None;
     }
-    let people = lines.iter().filter(|l| l.more()).map(|l| l.tunnel);
-    let groups = after.shares.iter().filter(|(id, _)| after.promised(**id).more_than(&before.promised(**id))).map(|(_, s)| s.tunnel);
-    let given: Vec<i64> = people.chain(groups).collect();
-    if let Some(tunnel) = given.first().copied().filter(|_| !actor.may_share) {
+    if let Some(tunnel) = given_on(before, after, lines).first().copied().filter(|_| !actor.may_share) {
         return Some(Refusal::MayNotShare { tunnel });
     }
-    let tunnel = given.into_iter().find(|t| after.tunnels.get(t).is_some_and(|t| t.step_up))?;
+    let tunnel = asks_first(before, after, lines)?;
     Some(if can_confirm { Refusal::AskFirst { tunnel } } else { Refusal::NotFromHere { tunnel } })
+}
+
+/// 哪幾條通道上有人會變多：先是人，再來是答應給群組的。/ The tunnels on which somebody gets more: people first, then what groups are promised.
+fn given_on(before: &World, after: &World, lines: &[Line]) -> Vec<i64> {
+    let people = lines.iter().filter(|l| l.more()).map(|l| l.tunnel);
+    let groups = after.shares.iter().filter(|(id, _)| after.promised(**id).more_than(&before.promised(**id))).map(|(_, s)| s.tunnel);
+    people.chain(groups).collect()
+}
+
+/// 有人會變多、又要先確認是本人的那一條；None = 沒有，哪裡都做得了。/ The tunnel on which somebody gets more and that asks for a confirmation first; None = there is none, and it can be done from anywhere.
+pub(super) fn asks_first(before: &World, after: &World, lines: &[Line]) -> Option<i64> {
+    given_on(before, after, lines).into_iter().find(|t| after.tunnels.get(t).is_some_and(|t| t.step_up))
 }
 
 /// 要管得了哪條通道才能做；None = 不用（自己離開、停用帳號），或由路由自己看（群組的成員）。
@@ -186,7 +195,7 @@ pub(crate) mod tests {
             ("the CLI", alice(Via::Cli { host: "natlee-mbp".into(), sign_in: 41, verified: true })),
             ("an API token", alice(Via::Token { name: "ci".into() })),
             ("an API token that may not share", Actor { may_share: false, ..alice(Via::Token { name: "labels".into() }) }),
-            ("an app", alice(Via::App { name: "notes".into() })),
+            ("an app", alice(Via::App { name: "notes".into(), sign_in: 44 })),
             ("the company directory", Actor::directory("Keycloak")),
             ("time", Actor::time()),
             ("the console", Actor { via: Via::Console, ..Actor::time() }),
@@ -298,6 +307,27 @@ pub(crate) mod tests {
                 assert_eq!(judged(&w, &actor, &change, false), unconfirmed(&actor).filter(|_| asks), "{what} from {way}");
             }
         }
+    }
+
+    /// 哪一條通道上會有人變多、又要先確認：誰做的都一樣，連已經確認過的也是；沒有人變多，或那條通道不問的，就沒有。
+    /// The tunnel on which somebody would get more and that asks for a confirmation: whoever does it, even confirmed; none where nobody gets more, or where that tunnel doesn't ask.
+    #[test]
+    fn the_tunnel_that_asks_first_is_one_where_somebody_gets_more() {
+        let asks = |w: &World, change: &Change| {
+            let after = w.apply(std::slice::from_ref(change)).unwrap();
+            asks_first(w, &after, &lines(w, &after))
+        };
+        let (w, nobody_in_it) = (busy(), busy().with_group(36, None, "nobody", &[]));
+        let mut never = busy();
+        never.tunnels.get_mut(&NAS).unwrap().step_up = false;
+        for (what, change) in changes_that_give() {
+            assert_eq!((asks(&w, &change), asks(&never, &change)), (Some(NAS), None), "{what}");
+        }
+        for (what, change) in changes_that_take() {
+            assert_eq!(asks(&w, &change), None, "{what}");
+        }
+        let promised = Change::GroupShare { tunnel: NAS, group: 36, by: ALICE, level: View, accounts: BTreeSet::new(), expires_at: None };
+        assert_eq!(asks(&nobody_in_it, &promised), Some(NAS), "promised to a group nobody is in yet");
     }
 
     #[test]

@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Chip } from "@/components/ui/section";
 import { useI18n } from "@/lib/i18n";
+import { APP_SCOPE } from "@/lib/aiAccess";
 import { cliHost } from "@/lib/cliClient";
 import type { TranslationKey } from "@/locales/en";
 import { cn } from "@/lib/utils";
@@ -68,14 +69,15 @@ export function ScopeCode({ scope, className }: { scope: string; className?: str
     );
 }
 
-/** 權限籤：圖示 + 名稱 + 代號；滑過看說明。窄的時候名稱可以換行，代號不拆開。
- *  A permission chip: icon + name + code; hover for the description. When narrow the name may wrap, the code stays whole. */
-export function ScopeChip({ scope }: { scope: string }) {
+/** 權限籤：圖示 + 名稱 + 代號；滑過看說明，`app` = 用說 MCP app 的那一份（它沒有核可申請的工具）。窄的時候名稱可以換行，代號不拆開。
+ *  A permission chip: icon + name + code; hover for the description, `app` = the words for an MCP app (it has no tool that approves a request).
+ *  When narrow the name may wrap, the code stays whole. */
+export function ScopeChip({ scope, app = false }: { scope: string; app?: boolean }) {
     const { t } = useI18n();
     const meta = SCOPE_META[scope];
     const Icon = meta?.Icon;
     return (
-        <Chip tone={meta?.changes ? "warning" : "neutral"} title={meta ? t(meta.description) : undefined} className="flex-wrap whitespace-normal">
+        <Chip tone={meta?.changes ? "warning" : "neutral"} title={meta ? t(((app && APP_SCOPE[scope]) || meta).description) : undefined} className="flex-wrap whitespace-normal">
             {Icon && <Icon aria-hidden />}
             {meta && <span>{t(meta.label)}</span>}
             <ScopeCode scope={scope} className={cn("text-[0.6875rem]", meta?.changes ? "text-current opacity-75" : "")} />
@@ -208,7 +210,7 @@ export function AppRequestCard({ name, host, scopes, loading }: { name?: string;
                     <ul className="mt-1.5 flex flex-wrap gap-1.5">
                         {scopes.map((s) => (
                             <li key={s} className="min-w-0 max-w-full">
-                                <ScopeChip scope={s} />
+                                <ScopeChip scope={s} app={cliHost(name) === null} />
                             </li>
                         ))}
                     </ul>

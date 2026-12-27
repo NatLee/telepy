@@ -230,7 +230,7 @@ Telepy 每天會用一支唯讀腳本登入每台已連線的裝置，讀取作�
 
 位置：**MCP → app 碰得到哪裡？**
 
-app ─ Telepy ─ 裝置 ─ 區網／網際網路，依已連接 app 的權限範圍亮起來。細節請看 [MCP](./mcp.zh-TW.md)。
+app ─ Telepy ─ 裝置 ─ 區網／網際網路，依已連接 app 的權限範圍亮起來。它在 Telepy 裡能改的東西（例如誰能用通道）另外有自己的分支。細節請看 [MCP](./mcp.zh-TW.md)。
 
 ![MCP app 依權限範圍能碰到哪裡](images/zh-TW/agent-reach.png)
 

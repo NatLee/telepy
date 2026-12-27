@@ -464,6 +464,7 @@ async fn personal_groups_share_only_while_their_owner_manages_the_tunnel() {
     let later = r.json["created_id"].as_i64().unwrap();
     assert_eq!(lab.app.patch(&format!("/api/user/groups/{later}"), Some(&zed.token), json!({"members": [bob.id]})).await.status, StatusCode::FORBIDDEN);
     assert_eq!(lab.app.post(&format!("/api/user/groups/{later}/preview"), Some(&zed.token), json!({"members": [bob.id]})).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(lab.app.patch(&format!("/api/user/groups/{later}"), Some(&zed.token), json!({"members": []})).await.status, StatusCode::OK, "nobody in it tells nothing");
     assert_eq!(lab.app.get("/api/user/groups", Some(&alice.token)).await.json["can_share"], true, "alice owns a tunnel");
 
     // alice 建「pals」= carol。不能放自己、不能重名；別人可以用同一個名字。/ alice makes "pals"; rules for members and names.
@@ -843,6 +844,39 @@ async fn member_deltas_apply_by_kind_and_never_overwrite_each_other() {
     assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("no_tunnels")), "{}", r.text);
     let r = lab.app.post(&format!("/api/user/groups/{own}/members"), Some(&dave.token), json!({"remove": [bob.id]})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+}
+
+/// 個人群組滿了：算的是改完之後有幾個人，所以拿掉一個、加進一個放得下；多一個就不行，什麼都沒動。
+/// A full personal group: what counts is how many are in it afterwards, so one out and one in fits; one more doesn't, and nothing is done.
+#[tokio::test]
+async fn a_full_personal_group_still_takes_one_in_for_one_out() {
+    // alice 有一條通道：要管得到一條才能加人。/ alice has a tunnel: adding people takes one to manage.
+    let Some(scene) = crate::who_gets_what::Scene::start().await else { return };
+    let (app, token) = (&scene.lab.app, scene.alice.token.as_str());
+    let db = &app.state.db;
+    let more = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 202) \
+                INSERT INTO auth_user (password, is_superuser, username, last_name, email, is_staff, is_active, date_joined, first_name) \
+                SELECT '!', 0, 'member-' || i, '', '', 0, 1, '2026-01-01 00:00:00', '' FROM n";
+    sqlx::query(more).execute(&db.write).await.unwrap();
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM auth_user WHERE username LIKE 'member-%' ORDER BY id").fetch_all(&db.read).await.unwrap();
+    let r = app.post("/api/user/groups", Some(token), json!({"name": "crew", "members": ids[..200]})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    let group = r.json["created_id"].as_i64().unwrap();
+    let path = format!("/api/user/groups/{group}/members");
+    for (what, add, remove, fits) in [
+        ("one more", vec![ids[200]], vec![], false),
+        ("one in, and one out who isn't in it", vec![ids[200]], vec![ids[201]], false),
+        ("two in and one out", vec![ids[200], ids[201]], vec![ids[0]], false),
+        ("one in for one out", vec![ids[200]], vec![ids[0]], true),
+        ("one in twice over, who is in it already", vec![ids[200]], vec![], true),
+        ("out and in again at once", vec![ids[1]], vec![ids[1]], true),
+    ] {
+        let was = db::features::members_of(db, group).await.unwrap();
+        let r = app.post(&path, Some(token), json!({"add": add, "remove": remove})).await;
+        let is = db::features::members_of(db, group).await.unwrap();
+        assert_eq!((r.status == StatusCode::OK, is.len()), (fits, 200), "{what}: {}", &r.text[..r.text.len().min(200)]);
+        assert!(fits || (was == is && r.json["add"][0] == "At most 200 people in a group."), "{what}: {}", r.json);
+    }
 }
 
 async fn email_of(lab: &Lab, id: i64) -> String {

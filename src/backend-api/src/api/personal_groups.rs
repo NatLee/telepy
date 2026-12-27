@@ -177,12 +177,8 @@ async fn parse_members(state: &AppState, me: &User, body: &Value, current: &[i64
     if ids.contains(&me.id) {
         return Err(ApiError::field("members", "You don't need to be in your own group."));
     }
-    // 管不到任何通道的人不能放成員（不然成員 id 的對錯就能列出帳號）。/ No tunnel to manage, no members (else ids would list accounts).
-    if !ids.is_empty() && !db::group_shares::manages_any(&state.db, me.id).await? {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            json!({ "error": "Add people once you own or administer a tunnel to share.", "code": "no_tunnels" }),
-        ));
+    if !ids.is_empty() {
+        may_add_people(state, me).await?;
     }
     let active: std::collections::HashSet<i64> = db::users::all_ordered(&state.db).await?.iter().filter(|u| u.is_active).map(|u| u.id).collect();
     if let Some(bad) = ids.iter().find(|id| !active.contains(id) && !current.contains(id)) {
@@ -190,6 +186,21 @@ async fn parse_members(state: &AppState, me: &User, body: &Value, current: &[i64
     }
     ids.sort_unstable();
     Ok(Some(ids))
+}
+
+/// 管不到任何通道的人不能放成員：不然成員對不對就能試出有哪些帳號，所以要在查任何名字之前問。
+/// Whoever manages no tunnel can't add people: whether a member is right would tell which accounts there are, so this is asked before any name is looked up.
+async fn may_add_people(state: &AppState, me: &User) -> ApiResult<()> {
+    if db::group_shares::manages_any(&state.db, me.id).await? {
+        return Ok(());
+    }
+    Err(ApiError::new(StatusCode::FORBIDDEN, json!({ "error": "Add people once you own or administer a tunnel to share.", "code": "no_tunnels" })))
+}
+
+/// 改完之後放不放得下：先拿掉再加（跟 [`MemberEdit::Delta`] 一樣），一個人只算一次。/ Whether it holds everybody afterwards: taken out first, then added (as [`MemberEdit::Delta`] does), each of them counted once.
+pub(crate) fn fits(current: &[i64], add: &[i64], remove: &[i64]) -> bool {
+    let then: BTreeSet<&i64> = current.iter().filter(|m| !remove.contains(m)).chain(add).collect();
+    then.len() <= MAX_MEMBERS
 }
 
 async fn mine(state: &AppState, me: &User, id: i64) -> ApiResult<db::features::Group> {
@@ -269,15 +280,11 @@ async fn members(State(state): State<AppState>, Acting(me, actor, asked): Acting
     if add.contains(&me.id) {
         return Err(ApiError::field("add", "You don't need to be in your own group."));
     }
-    if !add.is_empty() && !db::group_shares::manages_any(&state.db, me.id).await? {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            json!({ "error": "Add people once you own or administer a tunnel to share.", "code": "no_tunnels" }),
-        ));
+    if !add.is_empty() {
+        may_add_people(&state, &me).await?;
     }
     let current = db::features::members_of(&state.db, id).await?;
-    let growth = add.iter().filter(|u| !current.contains(u)).count();
-    if current.len().saturating_add(growth) > MAX_MEMBERS {
+    if !fits(&current, &add, &remove) {
         return Err(ApiError::field("add", format!("At most {MAX_MEMBERS} people in a group.")));
     }
     let edit = MemberEdit::Delta { add: add.into_iter().collect(), remove: remove.into_iter().collect() };
@@ -304,4 +311,29 @@ async fn leave(State(state): State<AppState>, Acting(me, actor, asked): Acting, 
         state.hub.notify_user(o, &json!({ "action": "PERSONAL-GROUP-LEFT", "group_id": id, "group": group.label(), "user": me.username }));
     }
     Ok(Json(json!({ "left": true, "group": group.label(), "tunnels": shares })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 算的是改完之後有幾個人。/ What counts is how many are in it afterwards.
+    #[test]
+    fn a_group_holds_whoever_is_in_it_afterwards() {
+        let full: Vec<i64> = (1..=200).collect();
+        for (what, current, add, remove, want) in [
+            ("nobody", &full[..0], &[][..], &[][..], true),
+            ("the last place", &full[..199], &[900], &[], true),
+            ("one too many", &full, &[900], &[], false),
+            ("one in for one out", &full, &[900], &[7], true),
+            ("two in for one out", &full, &[900, 901], &[7], false),
+            ("one in, and one out who isn't in it", &full, &[900], &[901], false),
+            ("somebody who is in it already", &full, &[7], &[], true),
+            ("out and in again at once", &full, &[7], &[7], true),
+            ("the same one twice", &full[..199], &[900, 900], &[], true),
+            ("only out", &full, &[], &[7, 8], true),
+        ] {
+            assert_eq!(fits(current, add, remove), want, "{what}");
+        }
+    }
 }

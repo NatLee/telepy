@@ -163,9 +163,9 @@ fn session_what(lang: Lang, kind: &str, account: &str) -> String {
 /// 改了分享的是哪個登入或 token，照它自己說的名字。/ The sign-in or token that changed sharing, by the name it goes by.
 fn credential(lang: Lang, via: &Value) -> String {
     let name = s(via, "name");
+    let sign_in = via.get("sign_in").and_then(Value::as_i64).unwrap_or(0);
     match s(via, "kind") {
         "cli" => {
-            let sign_in = via.get("sign_in").and_then(Value::as_i64).unwrap_or(0);
             let unverified = !name.is_empty() && via.get("verified").and_then(Value::as_bool) == Some(false);
             let about = [
                 (!name.is_empty()).then(|| name.to_string()),
@@ -176,7 +176,7 @@ fn credential(lang: Lang, via: &Value) -> String {
             tri(lang, format!("telepy CLI ({})", about.join(", ")), format!("telepy CLI（{}）", about.join("，")), format!("telepy CLI（{}）", about.join("、")))
         }
         "token" => tri(lang, format!("API token \"{name}\""), format!("API token「{name}」"), format!("API トークン「{name}」")),
-        _ => tri(lang, format!("The app \"{name}\""), format!("app「{name}」"), format!("アプリ「{name}」")),
+        _ => tri(lang, format!("The app \"{name}\" (sign-in {sign_in})"), format!("app「{name}」（登入 {sign_in}）"), format!("アプリ「{name}」（サインイン {sign_in}）")),
     }
 }
 
@@ -196,8 +196,12 @@ fn has_now(lang: Lang, c: &Value) -> String {
             tri(lang, format!("from {at}: "), format!("從 {at} 起："), format!("{at} から："))
         }
     };
+    let until = Some(s(c, "expires_at")).filter(|at| !at.is_empty()).map(utc_minutes);
     let what = match s(c, "permission") {
-        "" => tri(lang, "no access any more".into(), "不能用了".into(), "アクセスなし".into()),
+        "" => match until {
+            None => tri(lang, "no access any more".into(), "不能用了".into(), "アクセスなし".into()),
+            Some(at) => tri(lang, format!("no access until {at}"), format!("到 {at} 為止不能用"), format!("{at} までアクセスなし")),
+        },
         level => {
             let level = level.to_uppercase();
             let accounts = c.get("accounts").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
@@ -207,7 +211,7 @@ fn has_now(lang: Lang, c: &Value) -> String {
                 some => tri(lang, format!("{level}: {some}"), format!("{level}：{some}"), format!("{level}：{some}")),
             };
             let through = (!user.is_empty() && !group.is_empty()).then(|| tri(lang, format!("through the group {group}"), format!("經由群組 {group}"), format!("グループ {group} 経由")));
-            let until = Some(s(c, "expires_at")).filter(|at| !at.is_empty()).map(utc_minutes).map(|at| tri(lang, format!("until {at}"), format!("到 {at}"), format!("{at} まで")));
+            let until = until.map(|at| tri(lang, format!("until {at}"), format!("到 {at}"), format!("{at} まで")));
             let parts: Vec<String> = [Some(level), until, through].into_iter().flatten().collect();
             parts.join(match lang {
                 Lang::En => ", ",
@@ -670,11 +674,22 @@ mod tests {
         for (lang, want) in Lang::ALL.iter().zip(want) {
             assert_eq!(sentence(kind, *lang, None, &d), want);
         }
+        // 什麼都沒有的那一段也會過去：之後又有了。/ A stretch without any access ends as well: they have it again after that.
+        let mut out = has(Some("carol"), None, None, &[], Some("2026-12-24T12:00:00Z"));
+        out["expires_at"] = json!("2026-12-24T18:00:00Z");
+        let d = json!({"via": {"kind": "token", "name": "ci"}, "changes": [out], "others": 0});
+        for (lang, want) in Lang::ALL.iter().zip([
+            "API token \"ci\" changed sharing with your account: carol on nas (from 2026-12-24 12:00 UTC: no access until 2026-12-24 18:00 UTC). Not you? Revoke it on the API page.",
+            "API token「ci」用你的帳號改了分享：nas 的 carol（從 2026-12-24 12:00 UTC 起：到 2026-12-24 18:00 UTC 為止不能用）。不是你的話，請到 API 頁撤銷。",
+            "API トークン「ci」があなたのアカウントで共有を変更しました：nas の carol（2026-12-24 12:00 UTC から：2026-12-24 18:00 UTC までアクセスなし）。心当たりがなければ、API ページで取り消してください。",
+        ]) {
+            assert_eq!(sentence(kind, *lang, None, &d), want);
+        }
         let by = |via: Value| Lang::ALL.iter().map(|l| sentence(kind, *l, None, &json!({"via": via, "changes": [], "others": 0}))).collect::<Vec<_>>();
         for (via, starts, page) in [
             (json!({"kind": "cli", "name": "", "sign_in": 41, "verified": true}), ["telepy CLI (sign-in 41) ", "telepy CLI（登入 41）", "telepy CLI（サインイン 41）"], "API"),
             (json!({"kind": "token", "name": "ci"}), ["API token \"ci\" ", "API token「ci」", "API トークン「ci」"], "API"),
-            (json!({"kind": "app", "name": "notes"}), ["The app \"notes\" ", "app「notes」", "アプリ「notes」"], "MCP"),
+            (json!({"kind": "app", "name": "notes", "sign_in": 44}), ["The app \"notes\" (sign-in 44) ", "app「notes」（登入 44）", "アプリ「notes」（サインイン 44）"], "MCP"),
         ] {
             let ends = [format!("on the {page} page."), format!("請到 {page} 頁撤銷。"), format!("{page} ページで取り消してください。")];
             for ((s, start), end) in by(via).iter().zip(starts).zip(ends) {

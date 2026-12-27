@@ -44,15 +44,18 @@ export function signInLabel<T extends Pick<GrantLike, "id" | "client_name" | "ki
         const who = t("apiPage.calls.cliWho", { host: grantHost(x) || t("cliSignIns.unnamed") });
         return x.device ? `${who} · ${t("cliSignIns.withCode")}` : who;
     };
-    // 同一台電腦用代碼登入兩次，兩筆都在（代碼的不會取代）：選單裡加編號才分得出來。
-    // Two code sign-ins from one computer both stay (a code replaces nothing), so a menu tells them apart by number.
+    // 同一台電腦用代碼登入兩次，兩筆都在（代碼的不會取代）：選單裡加編號才分得出來，寫法跟紀錄、通知一樣。
+    // Two code sign-ins from one computer both stay (a code replaces nothing), so a menu tells them apart by number, written as in the log and the notices.
     const name = base(g);
-    return menu.some((x) => x.id !== g.id && isCliGrant(x) && base(x) === name) ? `${name} · #${g.id}` : name;
+    return menu.some((x) => x.id !== g.id && isCliGrant(x) && base(x) === name) ? `${name} · ${t("prefs.signInNumber", { id: g.id })}` : name;
 }
 
-/** 刪除視窗裡一個授權的名字：CLI 登入用 [`signInLabel`]，MCP app 用它的名字。/ A grant's name in the delete dialog. */
+/** 選單和刪除視窗裡一個授權的名字：CLI 登入用 [`signInLabel`]，MCP app 用它的名字，同名的加編號。
+ *  A grant's name in a menu or the delete dialog: a CLI sign-in by [`signInLabel`], an MCP app by its name, numbered where two share one. */
 export function grantLabel<T extends Pick<GrantLike, "id" | "client_name" | "kind" | "cli_host" | "device">>(t: (key: TranslationKey, vars?: Record<string, string | number>) => string, g: T, all: readonly T[]): string {
-    return isCliGrant(g) ? signInLabel(t, g, all) : g.client_name;
+    if (isCliGrant(g)) return signInLabel(t, g, all);
+    const twin = all.some((x) => x.id !== g.id && !isCliGrant(x) && x.client_name === g.client_name);
+    return twin ? `${g.client_name} · ${t("prefs.signInNumber", { id: g.id })}` : g.client_name;
 }
 
 /** 最後活動：用過就是最後使用時間，否則是登入時間。/ Last activity: the last use, else when it signed in. */

@@ -14,6 +14,7 @@
 
 mod common;
 
+mod access_as_said;
 mod access_loss;
 mod access_requests;
 mod account_names;
@@ -63,6 +64,7 @@ mod logs_api;
 mod machine_identity;
 mod machine_tokens;
 mod mcp_api;
+mod mcp_share;
 mod mfa_api;
 mod notify_prefs;
 mod oauth_api;

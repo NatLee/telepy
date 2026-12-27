@@ -38,6 +38,8 @@ export const prefs = {
     "prefs.appAllTunnels": "all tunnels",
     "prefs.appTunnelCount": "{count} tunnel(s)",
     "prefs.appLastUsed": "Last used: {time}",
+    "prefs.signInNumber": "Sign-in {id}",
+    "prefs.signInNumberHint": "The log and the notices about changes name this sign-in by its number.",
     "prefs.appNever": "never",
     "prefs.revokeApp": "Revoke",
     "prefs.revokeAppConfirm": "Revoke access for \"{name}\"? Its tokens stop working and any open sessions are closed.",

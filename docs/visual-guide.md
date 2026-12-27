@@ -230,7 +230,7 @@ Most commands go over HTTPS with your sign-in. `ssh`, `scp` and `sftp` are diffe
 
 Find it: **MCP → What can an app reach?**
 
-App ─ Telepy ─ device ─ LAN / internet, lit up by the scopes of a connected app. More in [MCP](./mcp.md).
+App ─ Telepy ─ device ─ LAN / internet, lit up by the scopes of a connected app. What it may change in Telepy itself, such as who uses a tunnel, has branches of its own. More in [MCP](./mcp.md).
 
 ![What an MCP app can reach, by scope](images/en/agent-reach.png)
 

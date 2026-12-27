@@ -13,17 +13,14 @@ use crate::common;
 
 use std::time::{Duration, Instant};
 
-use axum::body::Body;
-use axum::http::{header, Method, Request, StatusCode};
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use axum::http::StatusCode;
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 
 use common::lab::{Device, Hop, Lab, LabUser};
-use common::TestApp;
+use common::mcp::{mcp_raw, oauth_token};
 use telepy_server::access_recheck::ENDED_BY;
 
 type Ws = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
@@ -331,7 +328,9 @@ async fn a_key_that_is_gone_ends_the_ssh_it_signed_in() {
         c.arg("-F").arg(&cfg).args(args).stdin(std::process::Stdio::null()).kill_on_drop(true);
         async move { tokio::time::timeout(Duration::from_secs(30), c.output()).await.expect("ssh answers within 30 s").unwrap() }
     };
-    let kept = || async { ssh(&["-O", "check", "telepy-ssh-server"]).await.status.success() };
+    // 只問，不連：留著的那個 ssh 正好在走的時候，`-O check` 問不到就會自己連一條新的（`ControlMaster auto`），還變成留著的那一條。
+    // Only ask, never connect: when the kept ssh is just leaving, an `-O check` that gets no answer connects by itself (`ControlMaster auto`), and its connection becomes the kept one.
+    let kept = || async { ssh(&["-o", "ProxyCommand=false", "-O", "check", "telepy-ssh-server"]).await.status.success() };
     let gone = || async {
         for _ in 0..50 {
             if !kept().await {
@@ -421,47 +420,6 @@ async fn a_key_that_is_gone_ends_the_ssh_it_signed_in() {
 
 // ---------------------------------------------------------------- disabling an account
 
-const REDIRECT: &str = "http://localhost:33418/callback";
-const VERIFIER: &str = "verifier-verifier-verifier-verifier-verifier-0123";
-
-/// OAuth app（MCP）的 access token。/ An OAuth app's (MCP) access token.
-async fn oauth_token(app: &TestApp, web: &str, scope: &str) -> String {
-    let r = app.post("/api/oauth/register", None, json!({"client_name": "Test Agent", "redirect_uris": [REDIRECT], "token_endpoint_auth_method": "none"})).await;
-    let client_id = r.json["client_id"].as_str().unwrap().to_string();
-    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(VERIFIER.as_bytes()));
-    let r = app
-        .post(
-            "/api/oauth/authorize",
-            Some(web),
-            json!({"response_type": "code", "client_id": client_id, "redirect_uri": REDIRECT, "code_challenge": challenge, "code_challenge_method": "S256", "scope": scope, "approve": true}),
-        )
-        .await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
-    let to = url::Url::parse(r.json["redirect_to"].as_str().unwrap()).unwrap();
-    let code = to.query_pairs().find(|(k, _)| k == "code").unwrap().1.into_owned();
-    let form = url::form_urlencoded::Serializer::new(String::new())
-        .extend_pairs([("grant_type", "authorization_code"), ("code", code.as_str()), ("client_id", client_id.as_str()), ("code_verifier", VERIFIER), ("redirect_uri", REDIRECT)])
-        .finish();
-    let req = Request::post("/api/oauth/token").header(header::CONTENT_TYPE, "application/x-www-form-urlencoded").body(Body::from(form)).unwrap();
-    let r = app.send(req).await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
-    r.json["access_token"].as_str().unwrap().to_string()
-}
-
-async fn mcp(app: &TestApp, token: &str, body: Value) -> common::Resp {
-    let req = Request::builder()
-        .method(Method::POST)
-        .uri("/mcp")
-        .header(header::HOST, "telepy.test")
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::ACCEPT, "application/json, text/event-stream")
-        .header("mcp-protocol-version", "2025-06-18")
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
-        .body(Body::from(body.to_string()))
-        .unwrap();
-    app.send(req).await
-}
-
 fn tools_list() -> Value {
     json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
 }
@@ -503,8 +461,8 @@ async fn disabling_an_account_signs_it_out_and_ends_everything_it_holds() {
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
     let pat = r.json["secret"].as_str().unwrap().to_string();
     assert_eq!(app.get("/api/auth/user/profile", Some(&pat)).await.status, StatusCode::OK);
-    let agent = oauth_token(app, &web, "tunnels:read ssh:exec").await;
-    let r = mcp(app, &agent, json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "ssh_session_open", "arguments": {"tunnel_id": id, "username": "ubuntu"}}})).await;
+    let (agent, _) = oauth_token(app, &web, "tunnels:read ssh:exec", Value::Null).await;
+    let r = mcp_raw(app, Some(&agent), json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "ssh_session_open", "arguments": {"tunnel_id": id, "username": "ubuntu"}}})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert!(!r.json["result"]["isError"].as_bool().unwrap_or(false), "{}", r.text);
     assert_eq!(app.state.ai.list().iter().filter(|s| s.user_id == bob.id).count(), 1);
@@ -544,7 +502,7 @@ async fn disabling_an_account_signs_it_out_and_ends_everything_it_holds() {
     wait_event(&lab, &alice.token, id, "files_close", "the account was disabled").await;
     // token 與 app：拒絕，但還在清單上。/ Token and app: refused, but still listed.
     assert_eq!(app.get("/api/auth/user/profile", Some(&pat)).await.status, StatusCode::UNAUTHORIZED);
-    assert_eq!(mcp(app, &agent, tools_list()).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(mcp_raw(app, Some(&agent), tools_list()).await.status, StatusCode::UNAUTHORIZED);
     // 筆電經 gateway 的 ssh：停用的帳號的金鑰被拒。/ Laptop SSH: a disabled account's key is refused.
     let run = lab.laptop_exec(&bob, &[(Hop::Tunnel(&dev), "ubuntu")], "whoami").await;
     assert!(!run.ok && !run.stdout.contains("ubuntu"), "a disabled account must not reach the device: {run:?}");
@@ -554,7 +512,7 @@ async fn disabling_an_account_signs_it_out_and_ends_everything_it_holds() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert!(r.json.get("disabled").is_none(), "{}", r.text);
     assert_eq!(app.get("/api/auth/user/profile", Some(&pat)).await.status, StatusCode::OK);
-    assert_eq!(mcp(app, &agent, tools_list()).await.status, StatusCode::OK);
+    assert_eq!(mcp_raw(app, Some(&agent), tools_list()).await.status, StatusCode::OK);
     assert_eq!(app.get("/api/auth/user/profile", Some(&web)).await.status, StatusCode::UNAUTHORIZED, "the sign-in stays revoked");
     assert_eq!(app.post("/api/auth/token/refresh", None, json!({"refresh": refresh})).await.status, StatusCode::UNAUTHORIZED);
     let run = lab.laptop_exec(&bob, &[(Hop::Tunnel(&dev), "ubuntu")], "whoami").await;

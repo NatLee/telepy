@@ -46,7 +46,7 @@ const brief = (l: ReachedLine) => `${whoText(l, words(en))}${l.people.length > 1
 test("nobody else is reached: there is nothing to show but what was asked for", () => {
     const { you, named, others } = looked([dave()]);
     assert.deepEqual([you, others], [[], []]);
-    assert.deepEqual(named.map(brief), ["dave: Admin, every account → Edit, accounts pi"]);
+    assert.deepEqual(named.map(brief), ["dave: Admin, every account → Edit, account pi"]);
 });
 
 test("the caller is told apart from the others, and those who change alike through one group are one line", () => {
@@ -54,9 +54,9 @@ test("the caller is told apart from the others, and those who change alike throu
     assert.deepEqual(you.map(moved), ["Admin, every account → no access"]);
     assert.equal(named.length, 1);
     assert.deepEqual(others.map(brief), [
-        "2 people in night (erin heidi): View, accounts pi → no access",
+        "2 people in night (erin heidi): View, account pi → no access",
         "ivan, through night: View, no accounts → no access",
-        "judy, through day: View, accounts pi → no access",
+        "judy, through day: View, account pi → no access",
     ]);
 });
 
@@ -79,7 +79,7 @@ test("what is the same for now says from when; what differs both now and later s
             ["heidi", "2099-12-31T10:30:00Z", true],
         ],
     );
-    assert.match(brief(others[0]), /^erin, through night: View, accounts pi → no access from Dec 31, 2099/);
+    assert.match(brief(others[0]), /^erin, through night: View, account pi → no access from Dec 31, 2099/);
 });
 
 test("what is given for a while only says until when", () => {
@@ -104,7 +104,7 @@ test("what is given for a while only says until when", () => {
 
 test("a group nobody is in is a line of its own", () => {
     const empty = { ...entry(0, "", held("view", ["pi"]), held("view", ["admin"])), person: null, group: { id: 7, name: "night", members: 0, personal: true, owner: "dave" } };
-    assert.deepEqual(looked([empty]).others.map(brief), ["the group night: View, accounts pi → View, accounts admin"]);
+    assert.deepEqual(looked([empty]).others.map(brief), ["the group night: View, account pi → View, account admin"]);
 });
 
 test("who a line is about, in every language", () => {
@@ -148,8 +148,8 @@ test("no longer shared with a group: who is locked out, and what the rest of its
     const cases: [string, Raw[], number, string[]][] = [
         ["everyone in it", [inIt(6, "erin", night, null), inIt(9, "heidi", night, null), itself], 2, []],
         ["the caller is one of them", [inIt(6, "erin", night, null), inIt(ME, "me", night, null), itself], 2, []],
-        ["one goes by another group", [inIt(6, "erin", night, null), inIt(9, "heidi", held("edit", ["pi"], "night"), held("view", ["pi"], "day")), itself], 1, ["heidi, through night: Edit, accounts pi → View, accounts pi"]],
-        ["the group's was to follow their own", [inIt(6, "erin", held("edit"), held("edit"), { later: { from: "2099-12-31T10:30:00Z", before: night, after: null } }), itself], 0, ["erin, through night: View, accounts pi → no access"]],
+        ["one goes by another group", [inIt(6, "erin", night, null), inIt(9, "heidi", held("edit", ["pi"], "night"), held("view", ["pi"], "day")), itself], 1, ["heidi, through night: Edit, account pi → View, account pi"]],
+        ["the group's was to follow their own", [inIt(6, "erin", held("edit"), held("edit"), { later: { from: "2099-12-31T10:30:00Z", before: night, after: null } }), itself], 0, ["erin, through night: View, account pi → no access"]],
         ["nobody has it only through the group", [itself], 0, []],
         ["somebody whose own group is on it", [inIt(5, "dave", held("admin", [], "night"), null), inNight(6, "erin")], 1, []],
     ];

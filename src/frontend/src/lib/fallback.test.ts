@@ -46,12 +46,12 @@ test("what comes after an end: which group, what it gives, and from when if not 
     const later = new Date(2099, 11, 31, 18, 30).toISOString();
     assert.deepEqual(
         [en, zhTW, ja].map((all) => afterEndText(gives(null), later, words(all), "en")),
-        ["Then through ops: View, accounts pi", "之後照群組 ops：檢視，帳號 pi", "その後はグループ ops：閲覧、アカウント pi"],
+        ["Then through ops: View, account pi", "之後照群組 ops：檢視，帳號 pi", "その後はグループ ops：閲覧、アカウント pi"],
     );
     const text = afterEndText(gives(later), null, words(en), "en");
-    assert.ok(text.startsWith("Then through ops: View, accounts pi") && text.includes(`From ${momentText(later, "en")}`), text);
+    assert.ok(text.startsWith("Then through ops: View, account pi") && text.includes(`From ${momentText(later, "en")}`), text);
     // 期限那裡已經寫著的那一刻，不再說一次。/ The moment the end already shows isn't said twice.
-    assert.equal(afterEndText(gives(later), later, words(en), "en"), "Then through ops: View, accounts pi");
+    assert.equal(afterEndText(gives(later), later, words(en), "en"), "Then through ops: View, account pi");
 });
 
 test("a row is so until its end, or until the first of the groups behind it ends", () => {

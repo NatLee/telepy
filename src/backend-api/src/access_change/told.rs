@@ -32,7 +32,7 @@ pub(super) fn told(before: &World, after: &World, lines: &[Line], changes: &[Cha
     let (via, page) = match &by.via {
         Via::Cli { host, sign_in, verified } => (json!({ "kind": "cli", "name": host, "sign_in": sign_in, "verified": verified }), "/tunnels/api"),
         Via::Token { name } => (json!({ "kind": "token", "name": name }), "/tunnels/api"),
-        Via::App { name } => (json!({ "kind": "app", "name": name }), "/tunnels/mcp"),
+        Via::App { name, sign_in } => (json!({ "kind": "app", "name": name, "sign_in": sign_in }), "/tunnels/mcp"),
         Via::Web | Via::Directory { .. } | Via::Time | Via::Console => return None,
     };
     let (person, _) = by.person.as_ref()?;
@@ -49,29 +49,34 @@ pub(super) fn told(before: &World, after: &World, lines: &[Line], changes: &[Cha
     Some(Told { person: *person, tunnel, data, page })
 }
 
-/// 誰、在哪條通道、有什麼。現在一樣、之後才不同的，說從什麼時候起；只給一段時間的，說到什麼時候為止。
-/// Who, on which tunnel, and what they have. What stays the same for now and differs later says from when; what is given for a
-/// while only says until when.
+/// 誰、在哪條通道、有什麼。只說一段：能做的事第一次跟原本不一樣的那一刻，落在改完之後的哪一段，就說那一段，從它開始（現在就是的話不必說）到下一次自己會變為止。
+/// 所以只是拖得更久的，說的是變長的那一段，連它原本就有的前半；好幾個群組給的各到各的時候，合起來的這一段就只到先結束的那個為止。給的是哪個群組，看的也是不一樣的那一刻：
+/// 同一段裡可以先後由不同的群組給，改到的是那一刻在給的。能做的事從頭到尾都一樣（只有自己那份分享的設定變了）的，說現在這一段。
+/// Who, on which tunnel, and what they have. One stretch is told: of how things are to be, the one that holds at the first moment what they can do isn't what it was,
+/// from where that stretch begins (left out when it is so now) until the next change that comes by itself. So where something merely lasts longer it is the stretch that got longer, the
+/// part they had anyway included; and what several groups give together lasts, as such, only until the first of them is over. Which group gives it is looked at in that first moment as well:
+/// one stretch can come from several groups in turn, and what changed is what gives it then. Where what they can do is the same throughout (only the settings of their own share changed), the present stretch is told.
 fn entry(e: &Entry, before: &World, after: &World) -> Value {
     let label = |id: i64| after.groups.get(&id).or(before.groups.get(&id)).map(|g| g.label.clone());
-    let (from, held): (Option<&str>, Option<&Held>) = match &e.later {
-        Some(later) if e.before == e.after => (Some(&later.from), later.after.as_ref()),
-        _ => (None, e.after.as_ref()),
+    let differs = e.will.differs_from(&e.was, &before.now).unwrap_or(&before.now);
+    let (from, until) = (e.will.since(differs), e.will.next_after(differs));
+    let then = after.at(differs);
+    let held = match e.who {
+        Who::Person(person) => Held::by(&then, e.tunnel, person),
+        Who::Group { share, .. } => Held::promised(&then, share),
     };
-    // 現在變少、之後才變多的，期限說的是之後那一段，不是這裡說的這一段。/ With less now and more only later, the end is that later part's, not of what is said here.
-    let until = e.until.as_deref().filter(|_| e.later.is_none() || from.is_some()).map(db_to_iso_utc_z);
     let (user, group) = match e.who {
-        Who::Person(id) => (Some(after.name(id)), held.and_then(|h| h.group.clone())),
+        Who::Person(id) => (Some(after.name(id)), held.as_ref().and_then(|h| h.group.clone())),
         Who::Group { group, .. } => (None, label(group)),
     };
     json!({
         "tunnel": after.tunnels.get(&e.tunnel).or(before.tunnels.get(&e.tunnel)).map(|t| &t.name),
         "user": user,
         "group": group,
-        "permission": held.map(|h| h.permission_type),
-        "every_account": held.is_some_and(|h| h.every_account),
-        "accounts": held.map(|h| h.accounts.as_slice()).unwrap_or_default(),
-        "expires_at": until.or_else(|| held.and_then(|h| h.expires_at.clone())),
+        "permission": held.as_ref().map(|h| h.permission_type),
+        "every_account": held.as_ref().is_some_and(|h| h.every_account),
+        "accounts": held.as_ref().map(|h| h.accounts.as_slice()).unwrap_or_default(),
+        "expires_at": until.map(db_to_iso_utc_z),
         "from": from.map(db_to_iso_utc_z),
     })
 }
@@ -120,7 +125,7 @@ mod tests {
         let nobody = nas().with_group(LEADS, None, "leads", &[]).stored();
         let to_group = |group, level, accounts: &[i64]| Change::GroupShare { tunnel: NAS, group, by: ALICE, level, accounts: accounts.iter().copied().collect(), expires_at: None };
         let join = Change::Members { group: OPS, edit: MemberEdit::Delta { add: [DAVE].into(), remove: [].into() } };
-        let (natlee, ci, notes) = ("telepy CLI (natlee-mbp, sign-in 41)", alice(Via::Token { name: "ci".into() }), alice(Via::App { name: "notes".into() }));
+        let (natlee, ci, notes) = ("telepy CLI (natlee-mbp, sign-in 41)", alice(Via::Token { name: "ci".into() }), alice(Via::App { name: "notes".into(), sign_in: 44 }));
         let cases = [
             (nas(), cli("natlee-mbp", true), share(BOB), format!("{natlee} changed sharing with your account: bob on nas (VIEW: pi, until 2026-12-31 15:59 UTC). Not you? Revoke it on the API page.")),
             (
@@ -137,13 +142,91 @@ mod tests {
                  u102 on nas (VIEW: pi, through the group ops) and 27 more. Not you? Revoke it on the API page."
                     .into(),
             ),
-            (nobody, notes, to_group(LEADS, Admin, &[]), "The app \"notes\" changed sharing with your account: the group leads on nas (ADMIN). Not you? Revoke it on the MCP page.".into()),
+            (nobody, notes, to_group(LEADS, Admin, &[]), "The app \"notes\" (sign-in 44) changed sharing with your account: the group leads on nas (ADMIN). Not you? Revoke it on the MCP page.".into()),
             // 核可一個申請：給的只到傍晚。/ A request approved: what it gives lasts until the evening.
             (
                 had.clone(),
                 cli("natlee-mbp", true),
                 Change::Grant { request: 12, tunnel: NAS, person: BOB, by: ALICE, level: Some(Edit), accounts: [SU].into(), until: EVENING.into() },
                 format!("{natlee} changed sharing with your account: bob on nas (EDIT: pi, root, until 2026-12-24 18:40 UTC). Not you? Revoke it on the API page."),
+            ),
+            // 現在跟原本一樣，只有另一個群組結束之後才不同：不能說成「管理」到下禮拜。/ The same as before for now, and different only once another group's share is over: it isn't ADMIN until next week.
+            (
+                nas().with_group(OPS, None, "ops", &[BOB]).with_share(OPS_SHARE, OPS, ROOT, Admin, &[], Some(EVENING)).with_group(LEADS, None, "leads", &[BOB]).stored(),
+                cli("natlee-mbp", true),
+                Change::GroupShare { tunnel: NAS, group: LEADS, by: ALICE, level: View, accounts: [PI].into(), expires_at: Some(NEXT_WEEK.into()) },
+                format!("{natlee} changed sharing with your account: bob on nas (from 2026-12-24 18:40 UTC: VIEW: pi, until 2026-12-31 15:59 UTC, through the group leads). Not you? Revoke it on the API page."),
+            ),
+            // 兩個群組合成一列，各到各的時候：說的是現在這一段，到先結束的那個為止。/ Two groups make one row and end at different times: this first stretch is told, until the first of them is over.
+            (
+                nas().with_group(OPS, None, "ops", &[BOB]).with_share(OPS_SHARE, OPS, ROOT, Edit, &[PI], Some(EVENING)).with_group(LEADS, None, "leads", &[BOB]).stored(),
+                cli("natlee-mbp", true),
+                Change::GroupShare { tunnel: NAS, group: LEADS, by: ALICE, level: View, accounts: [DEPLOY].into(), expires_at: Some(NEXT_WEEK.into()) },
+                format!("{natlee} changed sharing with your account: bob on nas (EDIT: pi, deploy, until 2026-12-24 18:40 UTC, through the group ops). Not you? Revoke it on the API page."),
+            ),
+            // 只是期限變晚：現在說的就是全部，沒有「從什麼時候起」。/ Only a later end: what holds now says it all, with no "from when".
+            (
+                nas().with_row(BOB, until(own(View, &[PI]), NOON)).stored(),
+                cli("natlee-mbp", true),
+                Change::Edit { tunnel: NAS, person: BOB, level: None, accounts: None, expires_at: Some(Some(EVENING.into())) },
+                format!("{natlee} changed sharing with your account: bob on nas (VIEW: pi, until 2026-12-24 18:40 UTC). Not you? Revoke it on the API page."),
+            ),
+            // 馬上就變少、晚上才在別的地方多一點：說的是現在這一段。/ Less right away, and a little more elsewhere tonight: what holds now is told.
+            (
+                nas().with_ops(View, &[PI, DEPLOY], &[BOB]).with_row(BOB, raised(own(View, &[PI]), Admin, EVENING)).stored(),
+                cli("natlee-mbp", true),
+                Change::Edit { tunnel: NAS, person: BOB, level: Some(Edit), accounts: Some([PI].into()), expires_at: Some(Some(NOON.into())) },
+                format!("{natlee} changed sharing with your account: bob on nas (EDIT: pi, until 2026-12-24 12:00 UTC). Not you? Revoke it on the API page."),
+            ),
+            // 中午起先變少，之後才拖得比原本久：從第一次不一樣的中午說起，不能只說後面多出來的那一截。/ Less from noon on, and only later for longer than before: it is told from noon, where it first differs, and not from where there is more.
+            (
+                nas().with_group(OPS, None, "ops", &[BOB]).with_share(OPS_SHARE, OPS, ROOT, Admin, &[], Some(NOON)).with_group(LEADS, None, "leads", &[BOB]).with_share(44, LEADS, ROOT, Edit, &[PI], Some(EVENING)).stored(),
+                cli("natlee-mbp", true),
+                Change::EditGroupShare { share: 44, level: Some(View), accounts: Some([PI].into()), expires_at: Some(Some(NEXT_WEEK.into())) },
+                format!("{natlee} changed sharing with your account: bob on nas (from 2026-12-24 12:00 UTC: VIEW: pi, until 2026-12-31 15:59 UTC, through the group leads). Not you? Revoke it on the API page."),
+            ),
+            // 中間有一段是別的群組給的，改之前就是那樣：說的是真的變長的那一段，不是現在這一段。/ Another group's spell lies in between, as it did before: what is told is the stretch that got longer, not the one that holds now.
+            (
+                nas()
+                    .with_group(OPS, None, "ops", &[BOB])
+                    .with_share(OPS_SHARE, OPS, ROOT, Edit, &[PI], Some(NOON))
+                    .with_group(LEADS, None, "leads", &[CAROL])
+                    .with_share(44, LEADS, ROOT, Admin, &[], Some("2026-12-24 11:30:00.000000"))
+                    .with_row(CAROL, until(own(View, &[]), "2026-12-24 11:00:00.000000"))
+                    .with_night(Admin, &[], &[BOB])
+                    .stored(),
+                cli("natlee-mbp", true),
+                Change::EditGroupShare { share: OPS_SHARE, level: None, accounts: None, expires_at: Some(Some(EVENING.into())) },
+                format!("{natlee} changed sharing with your account: bob on nas (from 2026-12-24 11:30 UTC: EDIT: pi, until 2026-12-24 18:40 UTC, through the group ops). Not you? Revoke it on the API page."),
+            ),
+            // 能做的事一直一樣，給的群組中午換了一個，拖得更久的是後面那個：說的是它，不是中午就結束的那個。/ What they can do stays the same while another group takes over at noon, and it is that one that lasts longer: it is the one told, not the one that is over by noon.
+            (
+                nas()
+                    .with_group(OPS, None, "ops", &[BOB])
+                    .with_share(OPS_SHARE, OPS, ROOT, View, &[PI], Some(NOON))
+                    .with_group(LEADS, None, "leads", &[CAROL])
+                    .with_share(44, LEADS, ROOT, Admin, &[], None)
+                    .with_row(CAROL, until(own(View, &[]), NOON))
+                    .with_group(NIGHT, Some(CAROL), "night-shift", &[BOB])
+                    .with_share(NIGHT_SHARE, NIGHT, CAROL, View, &[PI], Some("2026-12-24 15:00:00.000000"))
+                    .stored(),
+                cli("natlee-mbp", true),
+                Change::EditGroupShare { share: NIGHT_SHARE, level: None, accounts: None, expires_at: Some(Some(EVENING.into())) },
+                format!("{natlee} changed sharing with your account: bob on nas (VIEW: pi, until 2026-12-24 18:40 UTC, through the group night-shift). Not you? Revoke it on the API page."),
+            ),
+            // 期限提早，之後有一段什麼都沒有，暫停的群組要到下禮拜才又算數。/ An earlier end, then nothing for a while: a paused group counts again only next week.
+            (
+                nas().with_group(LEADS, None, "leads", &[CAROL]).with_share(44, LEADS, ROOT, Admin, &[], None).with_row(CAROL, until(own(View, &[]), NEXT_WEEK)).with_night(View, &[PI], &[BOB]).with_row(BOB, until(own(View, &[PI]), EVENING)).stored(),
+                cli("natlee-mbp", true),
+                Change::Edit { tunnel: NAS, person: BOB, level: None, accounts: None, expires_at: Some(Some(NOON.into())) },
+                format!("{natlee} changed sharing with your account: bob on nas (from 2026-12-24 12:00 UTC: no access until 2026-12-31 15:59 UTC). Not you? Revoke it on the API page."),
+            ),
+            // 還沒有人的群組，期限提早：說的是中午起，不是現在還有的。/ A group nobody is in yet, with an earlier end: it is told from noon on, not what the share still gives now.
+            (
+                nas().with_group(LEADS, None, "leads", &[]).with_share(44, LEADS, ROOT, View, &[PI], None).stored(),
+                cli("natlee-mbp", true),
+                Change::EditGroupShare { share: 44, level: None, accounts: None, expires_at: Some(Some(NOON.into())) },
+                format!("{natlee} changed sharing with your account: the group leads on nas (from 2026-12-24 12:00 UTC: no access any more). Not you? Revoke it on the API page."),
             ),
             (timed, cli("natlee-mbp", true), join, format!("{natlee} changed sharing with your account: dave on nas (from 2026-12-24 12:00 UTC: ADMIN, through the group ops). Not you? Revoke it on the API page.")),
         ];

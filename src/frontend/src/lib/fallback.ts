@@ -92,12 +92,13 @@ export function heldByRow(row: { permission_type?: string; allowed_target_userna
     return { permission, everyAccount, accounts: everyAccount ? [] : names };
 }
 
-/** 「檢視，不能登入」「編輯，帳號 pi, root」「管理，每一個帳號」。/ "View, no accounts", "Edit, accounts pi, root", "Admin, every account". */
+/** 「檢視，不能登入」「編輯，帳號 pi, root」「管理，每一個帳號」。/ "View, no accounts", "View, account pi", "Edit, accounts pi, root", "Admin, every account". */
 export function accessText(held: Held, t: Translate): string {
     if (held.permission === null) return t("share.access.none");
     const permission = t(LABEL[held.permission]);
     if (held.everyAccount) return t("share.access.every", { permission });
-    return held.accounts.length === 0 ? t("share.access.noLogin", { permission }) : t("share.access.accounts", { permission, accounts: held.accounts.join(", ") });
+    if (held.accounts.length === 0) return t("share.access.noLogin", { permission });
+    return t(held.accounts.length === 1 ? "share.access.accounts.one" : "share.access.accounts.other", { permission, accounts: held.accounts.join(", ") });
 }
 
 /**

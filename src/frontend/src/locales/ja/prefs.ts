@@ -39,6 +39,8 @@ export const prefs: Record<keyof typeof source, string> = {
     "prefs.appAllTunnels": "すべてのトンネル",
     "prefs.appTunnelCount": "{count} 件のトンネル",
     "prefs.appLastUsed": "最終使用: {time}",
+    "prefs.signInNumber": "サインイン {id}",
+    "prefs.signInNumberHint": "ログと変更の通知では、このサインインをこの番号で示します。",
     "prefs.appNever": "未使用",
     "prefs.revokeApp": "取り消す",
     "prefs.revokeAppConfirm": "「{name}」のアクセスを取り消しますか？トークンは無効になり、開いているセッションは閉じられます。",

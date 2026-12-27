@@ -31,6 +31,7 @@ export const apps: Record<keyof typeof source, string> = {
     "apps.noActivity": "まだツール呼び出しはありません。",
     "apps.about": "この認可について",
     "apps.authorizedBy": "認可したユーザー",
+    "apps.number": "サインイン番号",
     "apps.authorizedAt": "認可日時",
     "apps.expiresAt": "未使用のまま失効する日時",
     "apps.redirectUris": "リダイレクト URI",

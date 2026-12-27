@@ -25,6 +25,7 @@ export const oauth: Record<keyof typeof source, string> = {
     "oauth.scope.tunnelsJoinDescription": "デバイス用の 1 回限りの追加・追加し直しコマンドを作ります（それぞれ 30 分有効）。実行したマシンはあなたのアカウントに追加されます。",
     "oauth.scope.tunnelsShare": "トンネルの共有",
     "oauth.scope.tunnelsShareDescription": "管理しているトンネルを共有します。だれがどのアカウントでログインできるかの確認、人やグループとの共有、共有の変更と解除、アクセス申請の判断、自分が作ったグループの編集ができます。ほかの権限には含まれません。",
+    "oauth.scope.tunnelsShareAppDescription": "管理しているトンネルをだれが使えるかの確認、人やグループとの共有、共有の変更と解除、アクセス申請の却下ができます。すべてのトンネルを使えるアプリは、自分が作ったグループのメンバーも変更できます。申請を承認するツールはありません。ほかの権限には含まれません。",
     "oauth.scope.tunnelsDelete": "トンネルの削除",
     "oauth.scope.tunnelsDeleteDescription": "所有または管理しているトンネルを完全に削除します。共有、録画、トンネルトークンも一緒に消え、削除の前にデバイスを片付けます。ほかの権限には含まれません。",
     "oauth.danger.shareNote": "ほかの人が入れるようになります",
