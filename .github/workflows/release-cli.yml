@@ -55,9 +55,10 @@ jobs:
           - { os: ubuntu-24.04, target: x86_64-unknown-linux-musl, smoke: true }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, smoke: true }
           - { os: windows-2022, target: x86_64-pc-windows-msvc, smoke: true }
-          # 只編 telepy-carrier（路由器用；交叉編譯用 cross 的 Docker 映像）。/ Carrier only, for routers; cross-compiled with cross.
-          - { os: ubuntu-24.04, target: armv7-unknown-linux-musleabihf, smoke: false, carrier_only: true, cross: true }
-          - { os: ubuntu-24.04, target: arm-unknown-linux-musleabihf, smoke: false, carrier_only: true, cross: true }
+          # 只編 telepy-carrier（路由器用；交叉編譯用 cross 的 Docker 映像），用 QEMU 照那個世代的 CPU 試跑。
+          # Carrier only, for routers; cross-compiled with cross, and tried under QEMU as a CPU of that generation.
+          - { os: ubuntu-24.04, target: armv7-unknown-linux-musleabihf, smoke: true, carrier_only: true, cross: true, qemu: "qemu-arm-static -cpu cortex-a7" }
+          - { os: ubuntu-24.04, target: arm-unknown-linux-musleabihf, smoke: true, carrier_only: true, cross: true, qemu: "qemu-arm-static -cpu arm1176" }
     steps:
       - uses: actions/checkout@v4
         with:
@@ -140,8 +141,11 @@ jobs:
           }
           [ "${{ matrix.carrier_only }}" = "true" ] || pack src/cli telepy telepy-${{ matrix.target }}
           pack src/carrier telepy-carrier telepy-carrier-${{ matrix.target }}
-      - name: Smoke test
-        if: matrix.smoke
+      - name: QEMU
+        if: matrix.qemu
+        run: sudo apt-get update && sudo apt-get install -y qemu-user-static
+      - name: Smoke test (the CLI)
+        if: matrix.smoke && !matrix.carrier_only
         shell: bash
         run: |
           bin=dist/telepy; [ "${{ runner.os }}" = "Windows" ] && bin=dist/telepy.exe
@@ -159,11 +163,17 @@ jobs:
           if [ "${{ runner.os }}" = "Windows" ]; then
             7z l telepy-${{ matrix.target }}.zip | grep -q 'wintun\.dll' && 7z l telepy-${{ matrix.target }}.zip | grep -q 'wintun-LICENSE\.txt' || { echo "wintun.dll / wintun-LICENSE.txt missing from the zip"; exit 1; }
           fi
+      # 伺服器更新裝置上的載體時，換上去之前也這樣試跑：版號不對的，那個平台的裝置就永遠更新不了。
+      # The server tries a new carrier the same way before it goes in place on a device: with another version in it, no device of that platform could ever be updated.
+      - name: Smoke test (the carrier)
+        if: matrix.smoke
+        shell: bash
+        run: |
           carrier=dist/telepy-carrier; [ "${{ runner.os }}" = "Windows" ] && carrier=dist/telepy-carrier.exe
-          out=$("$carrier" --version)
+          out=$(${{ matrix.qemu }} "$carrier" --version)
           echo "$out"
           [ "$out" = "telepy-carrier $TELEPY_VERSION" ] || { echo "expected: telepy-carrier $TELEPY_VERSION"; exit 1; }
-          "$carrier" --help >/dev/null
+          ${{ matrix.qemu }} "$carrier" --help >/dev/null
       # 每個檔的來源證明（哪個 repo、哪個 workflow、哪個 commit 編的）；試編沒有 tag 就不留。
       # Provenance for every file (which repo, workflow and commit built it); trial builds leave none.
       - name: Attest build provenance
