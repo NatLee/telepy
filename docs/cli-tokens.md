@@ -41,7 +41,7 @@ The live version of this picture is behind the **Four ways in** button on the AP
 
 | Scope | Where it happens | Lets the token | CLI commands |
 | --- | --- | --- | --- |
-| `tunnels:read` | in Telepy only | list tunnels, status, uptime, accounts, the generated ssh config, live sessions | `ls`, `status`, `ssh`, `scp`, `sftp`, `config install`, `config update`, `sessions`, `lan ls`, `share ls` |
+| `tunnels:read` | in Telepy; for the check before `ssh`, Telepy itself looks at a key file on the device | list tunnels, status, uptime, accounts, the generated ssh config, live sessions | `ls`, `status`, `ssh`, `scp`, `sftp`, `config install`, `config update`, `sessions`, `lan ls`, `share ls` |
 | `ssh:exec` | a shell on the device | open exec sessions and run commands (command rules apply), read recordings and snippets | `exec`, `run`, `recordings`, `snippets` |
 | `ssh:files` | SFTP on the device | every SFTP operation | `cp` |
 | `network:scan` | from the device to its network | LAN scans (MCP `lan_scan`, the scan REST route) | — |
@@ -52,11 +52,11 @@ The live version of this picture is behind the **Four ways in** button on the AP
 | `tunnels:delete` | in Telepy, and on the device while it is cleaned | delete tunnels you own or administer, for good, with the check before it. Never part of another scope: a sign-in or a token gets it only when you tick it, and the page asks you to confirm first | `rm` |
 | `tunnels:manage` | in Telepy only | create / change tunnels, labels, LAN hosts, end sessions, and everything `tunnels:join` does, but neither sharing nor deleting a tunnel (tokens only) | `sessions end`, `lan add` / `rm` |
 
-Everything except `tunnels:read`, `tunnels:join`, `tunnels:share` and `tunnels:manage` logs in to the device as one of the tunnel's accounts, and only `ssh:exec` opens a shell there. The web shows each scope's code next to its name wherever you grant one.
+With every scope except `tunnels:read`, `tunnels:join`, `tunnels:share` and `tunnels:manage`, the token logs in to the device as one of the tunnel's accounts, and only `ssh:exec` opens a shell there. The web shows each scope's code next to its name wherever you grant one.
 
 `tunnels:read` covers the LAN hosts behind a device too (`telepy lan ls`, `GET /api/reverse/lan/topology`).
 
-`ssh`, `scp` and `sftp` only need `tunnels:read`. Telepy hands over the ssh config, and from there your system's OpenSSH logs in with your personal SSH key through the gateway.
+`ssh`, `scp` and `sftp` only need `tunnels:read`. Telepy hands over the ssh config, and from there your system's OpenSSH logs in with your personal SSH key through the gateway. For the check that comes first (the same as `telepy keys check`), Telepy itself looks at that account's key file on the device when it has to; the token gets the answer, not the file.
 
 ### Sharing with a token
 

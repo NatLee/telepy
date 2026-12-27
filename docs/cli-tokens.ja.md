@@ -41,7 +41,7 @@
 
 | スコープ | どこで起きるか | トークンにできること | CLI コマンド |
 | --- | --- | --- | --- |
-| `tunnels:read` | Telepy 内のみ | トンネル一覧、状態、稼働時間、アカウント、生成された ssh config、ライブセッションの取得 | `ls`、`status`、`ssh`、`scp`、`sftp`、`config install`、`config update`、`sessions`、`lan ls`、`share ls` |
+| `tunnels:read` | Telepy 内。`ssh` の前の確認では、Telepy 自身がデバイスの鍵ファイルを一つ見ます | トンネル一覧、状態、稼働時間、アカウント、生成された ssh config、ライブセッションの取得 | `ls`、`status`、`ssh`、`scp`、`sftp`、`config install`、`config update`、`sessions`、`lan ls`、`share ls` |
 | `ssh:exec` | デバイスでシェル | exec セッションを開いてコマンドを実行（コマンドルールが適用されます）、録画とスニペットの読み取り | `exec`、`run`、`recordings`、`snippets` |
 | `ssh:files` | デバイスで SFTP | すべての SFTP 操作 | `cp` |
 | `network:scan` | デバイスからその LAN へ | LAN スキャン（MCP の `lan_scan`、スキャン用 REST ルート） | — |
@@ -52,11 +52,11 @@
 | `tunnels:delete` | Telepy 内、片付けの間はデバイス上でも | 所有または管理しているトンネルの完全な削除と、その前の確認。ほかのスコープには含まれません。サインインでもトークンでも自分でチェックしたときだけ付与され、画面が先に確認を求めます | `rm` |
 | `tunnels:manage` | Telepy 内のみ | トンネルの作成 / 変更、ラベル、LAN ホスト、セッションの終了、`tunnels:join` でできること全部。トンネルの共有と削除は含みません（トークン専用） | `sessions end`、`lan add` / `rm` |
 
-`tunnels:read`、`tunnels:join`、`tunnels:share`、`tunnels:manage` 以外は、トンネルのアカウントのどれかでデバイスにログインします。デバイスでシェルを開くのは `ssh:exec` だけです。Web では、権限を与える場所ならどこでも、名前の横にそのコードが出ます。
+`tunnels:read`、`tunnels:join`、`tunnels:share`、`tunnels:manage` 以外のスコープでは、トークンがトンネルのアカウントのどれかでデバイスにログインします。デバイスでシェルを開くのは `ssh:exec` だけです。Web では、権限を与える場所ならどこでも、名前の横にそのコードが出ます。
 
 `tunnels:read` には、デバイスの背後にある LAN ホストの一覧も含まれます（`telepy lan ls`、`GET /api/reverse/lan/topology`）。
 
-`ssh`・`scp`・`sftp` に必要なのは `tunnels:read` だけです。Telepy は ssh config を渡すだけで、その先はシステムの OpenSSH があなたの個人用 SSH 鍵でゲートウェイ経由でログインします。
+`ssh`・`scp`・`sftp` に必要なのは `tunnels:read` だけです。Telepy は ssh config を渡すだけで、その先はシステムの OpenSSH があなたの個人用 SSH 鍵でゲートウェイ経由でログインします。接続前の確認（`telepy keys check` と同じもの）では、必要なときに Telepy 自身がデバイス上のそのアカウントの鍵ファイルを見に行きます。トークンが受け取るのは答えで、ファイルそのものではありません。
 
 ### トークンでトンネルを共有する
 

@@ -41,7 +41,7 @@
 
 | Scope | 在哪裡發生 | 讓 token 可以 | CLI 指令 |
 | --- | --- | --- | --- |
-| `tunnels:read` | 只在 Telepy | 列出通道、狀態、上線時間、帳號、產生的 ssh 設定檔、即時連線 | `ls`、`status`、`ssh`、`scp`、`sftp`、`config install`、`config update`、`sessions`、`lan ls`、`share ls` |
+| `tunnels:read` | 在 Telepy；`ssh` 前的檢查，由 Telepy 自己去看裝置上的一個金鑰檔 | 列出通道、狀態、上線時間、帳號、產生的 ssh 設定檔、即時連線 | `ls`、`status`、`ssh`、`scp`、`sftp`、`config install`、`config update`、`sessions`、`lan ls`、`share ls` |
 | `ssh:exec` | 在裝置上開 shell | 開 exec 連線並執行指令（指令規則照樣適用）、讀取錄影與片段 | `exec`、`run`、`recordings`、`snippets` |
 | `ssh:files` | 在裝置上走 SFTP | 所有 SFTP 操作 | `cp` |
 | `network:scan` | 從裝置連到它的區網 | 區網掃描（MCP 的 `lan_scan`、掃描用的 REST 路由） | — |
@@ -52,11 +52,11 @@
 | `tunnels:delete` | 在 Telepy，清理時也在裝置上 | 永久刪除你擁有或管理的通道，以及刪除前的檢查。不包含在其他任何 scope 裡：登入或 token 都要自己勾才有，畫面會先請你確認 | `rm` |
 | `tunnels:manage` | 只在 Telepy | 建立 / 修改通道、標籤、區網主機、結束連線，也包含 `tunnels:join` 能做的事，但不包含分享和刪除通道（僅限 token） | `sessions end`、`lan add` / `rm` |
 
-除了 `tunnels:read`、`tunnels:join`、`tunnels:share` 和 `tunnels:manage`，其他都會用通道的某個帳號登入裝置，而會在裝置上開 shell 的只有 `ssh:exec`。網頁上每個授權的地方，名稱旁邊都標著它的代號。
+除了 `tunnels:read`、`tunnels:join`、`tunnels:share` 和 `tunnels:manage`，用其他 scope 時，token 都會以通道的某個帳號登入裝置，而會在裝置上開 shell 的只有 `ssh:exec`。網頁上每個授權的地方，名稱旁邊都標著它的代號。
 
 `tunnels:read` 也涵蓋裝置背後的區網主機（`telepy lan ls`、`GET /api/reverse/lan/topology`）。
 
-`ssh`、`scp`、`sftp` 只需要 `tunnels:read`。Telepy 把 ssh 設定檔交給你，接下來由你系統上的 OpenSSH 用你的個人 SSH 金鑰經過閘道登入。
+`ssh`、`scp`、`sftp` 只需要 `tunnels:read`。Telepy 把 ssh 設定檔交給你，接下來由你系統上的 OpenSSH 用你的個人 SSH 金鑰經過閘道登入。連線前的檢查（跟 `telepy keys check` 一樣）需要時，會由 Telepy 自己去看裝置上那個帳號的金鑰檔；token 拿到的是答案，不是那個檔案。
 
 ### 用 token 分享通道
 

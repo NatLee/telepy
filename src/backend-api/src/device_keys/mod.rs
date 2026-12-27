@@ -68,9 +68,9 @@ pub struct DeviceKeys {
     /// （`telepy_device_platform`）。/ Per-tunnel platform, cached; the last successful answer is also kept in the DB.
     platforms: Mutex<HashMap<i64, platform::Cached>>,
     platform_locks: DashMap<i64, Arc<tokio::sync::Mutex<()>>>,
-    /// 每條通道每個帳號的 authorized_keys 是哪個檔（[`locate`] 的決定），快取 `platform::TTL`。
-    /// Which file each account's authorized keys live in ([`locate`]'s decision), cached for `platform::TTL`.
-    files: Mutex<HashMap<(i64, String), (String, Instant)>>,
+    /// 每條通道每個帳號的 authorized_keys 是哪個檔（[`locate`] 的決定，只記有證據的）：寫的人記下，照它 `platform::TTL` 這麼久。
+    /// Which file each account's authorized keys live in ([`locate`]'s decision, only where there is evidence): kept by whoever writes, who goes by it for `platform::TTL`.
+    files: Mutex<HashMap<(i64, String), (locate::Located, Instant)>>,
 }
 
 pub use crate::ports::Device;
@@ -95,9 +95,13 @@ impl DeviceLock {
     }
 }
 
-/// 最近一次看到的檔案內容。/ The file as Telepy last saw it.
+/// 一次看到的檔案：讀的，或剛寫好的。/ The file as Telepy saw it once: read, or just written.
 #[derive(Debug, Clone)]
 pub struct FileSnapshot {
+    /// 這次看是什麼時候開始的（寫的：什麼時候寫好的）。哪一次比較新照它，不照什麼時候看完：慢的裝置看一次可能很久，那中間檔案又變了。
+    /// When this look began (for a write: when it was done). Which of two is the newer goes by it, not by when they ended: a look at
+    /// a slow device may take long, and the file change meanwhile.
+    pub since: Instant,
     /// None = 檔案不存在（或讀取失敗）。/ None = no such file (or the read failed).
     pub content: Option<String>,
     pub at: chrono::DateTime<chrono::Utc>,
@@ -106,6 +110,20 @@ pub struct FileSnapshot {
     /// 實際讀 / 寫的檔案路徑（[`locate`] 決定；例如有些 Dropbear 的 root 是 `/etc/dropbear/authorized_keys`）。
     /// The file actually read / written ([`locate`]'s decision; e.g. `/etc/dropbear/authorized_keys` for root on some Dropbear builds).
     pub path: Option<String>,
+    /// 裝置只讀這個檔：什麼時候看到的（[`locate::Located::no_other`]；Windows 照平台的規則）。None = 不知道（平台問不出來，或打開時沒有這個檔），
+    /// 這裡沒有的金鑰，裝置上不一定沒有。讀的人每次都看，寫的人照他記得的，所以可以比內容舊得多：要問現在在不在，兩樣都得是現在的。
+    /// The device reads no other file: when that was seen ([`locate::Located::no_other`]; on Windows by the platform's rule). None: not
+    /// known (the platform can't be told, or there was no such file when it was opened), and a key missing here may still be on the device.
+    /// A read looks each time, a writer goes by what it remembers, so this can be much older than the content: whether a key is there now
+    /// takes both as of now.
+    pub no_other: Option<Instant>,
+}
+
+impl FileSnapshot {
+    /// 看不到（例如服務金鑰不在這個帳號）。/ Nothing was seen (e.g. the service key is not in that account).
+    pub fn failed(why: String, since: Instant) -> Self {
+        Self { since, content: None, at: chrono::Utc::now(), error: Some(why), path: None, no_other: None }
+    }
 }
 
 impl DeviceKeys {
@@ -120,6 +138,14 @@ impl DeviceKeys {
         for t in tunnel_ids {
             self.kick(t);
         }
+    }
+
+    /// 這個帳號上次同步失敗，在等下一次。[`Self::kick`] 過的（馬上會再試）、正在試的（[`sync_tunnel`]）都不算：上次為什麼失敗，說的不是那
+    /// 一次。
+    /// This account's last sync failed and it waits for the next. Not after a [`Self::kick`] (it is about to be tried again), nor while
+    /// it is being tried ([`sync_tunnel`]): why it failed the last time says nothing about that one.
+    pub fn waits_to_retry(&self, dev: Device, account: &str) -> bool {
+        self.retry_at.locked().contains_key(&(dev.tunnel_id, account.to_string()))
     }
 
     /// 同一台機器的 authorized_keys 一次只有一個人在改（#734）。機器＝釘選的 host key：指到同一台機器的幾條通道共用這把鎖——
@@ -167,23 +193,31 @@ impl DeviceKeys {
         lock.lock_owned().await
     }
 
-    /// `remote` 每次讀 / 寫成功都記一筆。/ Recorded by `remote` after every successful read or write.
-    pub fn record_snapshot(&self, dev: Device, account: &str, content: Option<String>) {
-        self.record_snapshot_at(dev, account, content, None);
-    }
-
-    /// 同上，連實際的檔案路徑一起記。/ Same, with the file's actual path.
-    pub fn record_snapshot_at(&self, dev: Device, account: &str, content: Option<String>, path: Option<String>) {
-        self.snapshots.locked().insert((dev.tunnel_id, account.to_string()), FileSnapshot { content, at: chrono::Utc::now(), error: None, path });
-    }
-
-    /// 讀不到（例如服務金鑰不在這個帳號）。/ The read failed (e.g. the service key is not in that account).
-    pub fn record_failure(&self, dev: Device, account: &str, error: String) {
-        self.snapshots.locked().insert((dev.tunnel_id, account.to_string()), FileSnapshot { content: None, at: chrono::Utc::now(), error: Some(error), path: None });
+    /// 記下看到的（`remote` 每次讀 / 寫成功，還有看不到的），回留著的那份。已經有比較新的就不蓋掉它，回的也是它：晚到的這次看到的是之前
+    /// 的樣子。
+    /// Keep what was seen (`remote` after every read or write that worked, and the ones that saw nothing) and give back the one that
+    /// stands. A newer one stays, and is what comes back: what comes late saw the file as it was before.
+    pub fn record(&self, dev: Device, account: &str, seen: FileSnapshot) -> FileSnapshot {
+        let mut all = self.snapshots.locked();
+        let newest = all.entry((dev.tunnel_id, account.to_string())).or_insert_with(|| seen.clone());
+        if newest.since <= seen.since {
+            *newest = seen;
+        }
+        newest.clone()
     }
 
     pub fn snapshot(&self, dev: Device, account: &str) -> Option<FileSnapshot> {
         self.snapshots.locked().get(&(dev.tunnel_id, account.to_string())).cloned()
+    }
+
+    /// `account` 看到的，也是同一個檔的其他帳號看到的。它看不到的不算：登不進去的是它，別的帳號也許看得到。
+    /// What `account` saw is what the other accounts of the same file see too. Not when it saw nothing: it is the one that can't get in,
+    /// and another may.
+    fn shared(&self, dev: Device, account: &str, others: impl Iterator<Item = String>) {
+        let Some(seen) = self.snapshot(dev, account).filter(|s| s.error.is_none()) else { return };
+        for other in others {
+            self.record(dev, &other, seen.clone());
+        }
     }
 
     /// 這台裝置的平台：快取還新就直接回，否則登入 `username` 探測一次（同一台同時只探測一次）。成功的答案也存進 DB（最後
@@ -312,49 +346,65 @@ impl DeviceKeys {
     }
 
     /// 這個帳號的 authorized_keys 是哪個檔（見 [`locate`]）。`may_probe` = 呼叫者拿著這台裝置的鎖（寫入路徑），好幾個
-    /// 候選都有 Telepy 的金鑰時可以登入試；否則先用第一個、不記住。找不出來（不能跑 shell 等）= None，呼叫者用預設。
+    /// 候選都有 Telepy 的金鑰時可以登入試；否則憑之前知道的挑一個、不記住。找不出來（不能跑 shell、斷線……）就用之前找到的，沒有 = None，
+    /// 呼叫者用預設。
     /// Which file holds this account's authorized keys (see [`locate`]). `may_probe` = the caller holds the device's
-    /// lock (the write path), so an ambiguous case may be settled by a login; otherwise the first holder is used and not
-    /// remembered. None when it cannot be found out (no shell…): the caller uses the default.
-    pub async fn keys_file(&self, state: &AppState, dev: Device, username: &str, may_probe: bool) -> Option<String> {
+    /// lock (the write path), so an ambiguous case may be settled by a login; otherwise one is picked by what was known
+    /// before, and not remembered. When it cannot be found out (no shell, the connection went …) it is the one found before, None
+    /// without one: the caller uses the default.
+    pub async fn keys_file(&self, state: &AppState, dev: Device, username: &str, may_probe: bool) -> Option<locate::Located> {
         let (tunnel_id, reverse_port) = (dev.tunnel_id, dev.port);
         let key = (tunnel_id, username.to_string());
-        if let Some((path, at)) = self.files.locked().get(&key) {
-            if at.elapsed() < platform::TTL {
-                return Some(path.clone());
-            }
+        let remembered = self.files.locked().get(&key).cloned();
+        // 只有寫的人照記得的答案。讀的每次都看有哪些檔：多了一個，就不能再說這個檔裡沒有的裝置上也沒有。
+        // Only writers go by the remembered answer. A read looks at which files there are each time: with one more there, what isn't
+        // in this file can no longer be said not to be on the device.
+        if let Some((found, _)) = remembered.as_ref().filter(|(_, at)| may_probe && at.elapsed() < platform::TTL) {
+            return Some(found.clone());
         }
+        let looked = Instant::now();
         let cands = match locate::candidates(state, dev, username).await {
             Ok(c) => c,
             Err(e) => {
-                tracing::debug!(reverse_port, account = username, error = %e, "device keys: could not locate authorized_keys; using the default");
-                return None;
+                tracing::debug!(reverse_port, account = username, error = %e, "device keys: could not locate authorized_keys; using the one found before, else the default");
+                return remembered.map(|(found, _)| locate::Located { no_other: None, ..found });
             }
         };
-        let (path, remember) = match locate::choose(&cands)? {
-            locate::Choice::Held(p) | locate::Choice::Fallback(p) => (p, true),
+        // (哪個檔, 有沒有證據)。/ (Which file, whether there is evidence for it).
+        let likeliest = |holders: &[String]| (holders.first().cloned().unwrap_or_default(), false);
+        let (path, shown) = match locate::choose(&cands.files)? {
+            locate::Choice::Held(path) => (path, true),
+            locate::Choice::Fallback(path) => (path, false),
             locate::Choice::Ambiguous(holders) if may_probe => match locate::probe(state, dev, username, &holders).await {
                 Ok(Some(p)) => {
                     tracing::info!(reverse_port, account = username, file = %p, candidates = ?holders, "device keys: several files hold Telepy's key; a login showed which one the server reads");
                     (p, true)
                 }
-                Ok(None) => (holders.first().cloned().unwrap_or_default(), false),
+                Ok(None) => likeliest(&holders),
                 Err(e) => {
                     tracing::warn!(reverse_port, account = username, error = %e, "device keys: could not test which authorized_keys the server reads");
-                    (holders.first().cloned().unwrap_or_default(), false)
+                    likeliest(&holders)
                 }
             },
-            // 沒拿鎖：之前登入試出來的那個（就算快取過期）還在候選裡就沿用，否則先用第一個。/ Not locked: an earlier
-            // login-tested answer (even if expired) while it is still a holder, else the first holder.
+            // 沒拿鎖：之前的答案（就算快取過期），再不然最近一次裝金鑰的那個檔（紀錄裡有，重開也還在），還在候選裡就沿用，但不重新
+            // 記住，寫入的時候再試一次登入；都沒有就先用第一個。
+            // Not locked: the earlier answer (even if expired), else the file a key was last installed in (the records have it, after
+            // a restart too), while it is still a holder, but not remembered anew, so the next write tests a login again; else the
+            // first holder.
             locate::Choice::Ambiguous(holders) => {
-                let earlier = self.files.locked().get(&key).map(|(p, _)| p.clone()).filter(|p| holders.contains(p));
-                (earlier.or_else(|| holders.first().cloned()).unwrap_or_default(), false)
+                let records = db::device_keys::installed_for_tunnel(&state.db, tunnel_id).await.unwrap_or_default();
+                let last = records.into_iter().filter(|i| i.username == username).filter_map(|i| i.file).next_back();
+                let before = remembered.map(|(found, _)| found.path);
+                before.into_iter().chain(last).find(|path| holders.contains(path)).map_or_else(|| likeliest(&holders), |path| (path, false))
             }
         };
-        if remember {
-            self.files.locked().insert(key, (path.clone(), Instant::now()));
+        let found = locate::Located { path, no_other: (shown && cands.only_one()).then_some(looked) };
+        // 看的人不記：接下來寫哪個檔，不因為有人看過而改變。/ A read doesn't keep it: that somebody looked changes nothing about
+        // which file is written next.
+        if shown && may_probe {
+            self.files.locked().insert(key, (found.clone(), Instant::now()));
         }
-        Some(path)
+        Some(found)
     }
 }
 
@@ -681,6 +731,9 @@ pub async fn sync_tunnel(state: &AppState, tunnel_id: i64, force: bool) -> anyho
     if !online(state, tunnel.reverse_port) {
         return Ok(SyncOutcome::Offline);
     }
+    // 現在就試：上次的失敗從這裡起不算數（[`DeviceKeys::waits_to_retry`]），又失敗了下面會再記。/ They are tried now: the last failure
+    // counts no more from here on ([`DeviceKeys::waits_to_retry`]); one that fails again is noted again below.
+    state.device_keys.retry_at.locked().retain(|(t, account), _| *t != tunnel.id || !due.contains(account));
     // 同步的單位是「檔案」，不是帳號：Windows 上本機 Administrators 的成員共用同一個 `administrators_authorized_keys`，
     // 它們一次讀、一次寫、一起更新紀錄（[`sync_unit`]）。各自同步的話，一個帳號不再需要某把金鑰會把另一個帳號還要的那行刪掉，
     // 而且兩個帳號之間只要有一個失敗，就會留下「檔案裡有、沒有任何紀錄」（Telepy 再也移不掉）或「有紀錄、檔案裡沒有」的金鑰。
@@ -1109,11 +1162,7 @@ async fn sync_unit(state: &AppState, tunnel: &Tunnel, platform: &platform::Platf
     // 同一個檔的其他成員看到的也是這份內容：面板不該還拿它們上次自己讀到的舊內容去對。
     // The other members of the file see this same content: the panel must not go on comparing with what each of them
     // last read by itself.
-    if let Some(snap) = state.device_keys.snapshot(Device::of(tunnel), login) {
-        for m in members.iter().filter(|m| m.account != login) {
-            state.device_keys.record_snapshot_at(Device::of(tunnel), m.account, snap.content.clone(), snap.path.clone());
-        }
-    }
+    state.device_keys.shared(Device::of(tunnel), login, members.iter().map(|m| m.account.to_string()).filter(|a| a != login));
     Ok(new.is_some())
 }
 
@@ -1601,6 +1650,37 @@ mod tests {
 
     fn inst(user: &str, bare: &str) -> Installed {
         Installed { tunnel_id: 1, username: user.into(), key_bare: bare.into(), fingerprint: String::new(), user_key_id: None, user_id: None, installed_at: String::new(), file: None }
+    }
+
+    /// 看得久的那一次（裝置慢）回來時，別人在它開始之後又讀過或寫過了：留著新的，回答也照它，不管晚到的那次看到了沒有。同一個檔的另一個
+    /// 帳號拿到的，也還是那個時候看到的；看不到的就不給：這個帳號登不進去，說明不了另一個。
+    /// A look that took long (a slow device) comes back after somebody read or wrote the file later than it began: the newer one
+    /// stays and is what the answer goes by, whether the late one saw anything or not. What another account of the same file is given
+    /// was still seen when it was; a look that saw nothing isn't passed on, since one account that can't sign in says nothing of the other.
+    #[test]
+    fn a_late_look_does_not_replace_a_newer_one() {
+        let (keys, dev, now) = (DeviceKeys::default(), Device::new(1, 7001, "ssh-ed25519 AAAA pi"), Instant::now());
+        let at = |s: u64| now.checked_add(Duration::from_secs(s)).unwrap();
+        let saw = |what: &str, since: u64| FileSnapshot { since: at(since), content: Some(what.into()), at: chrono::Utc::now(), error: None, path: None, no_other: None };
+        let failed = |why: &str, since: u64| FileSnapshot::failed(why.into(), at(since));
+        let said = |seen: FileSnapshot| seen.error.or(seen.content).unwrap_or_default();
+        let shown = |account: &str| keys.snapshot(dev, account).map(said).unwrap_or_default();
+        // 記下之後，回的就是留著的那份。/ What comes back from keeping one is the one that stands.
+        let kept = |seen: FileSnapshot| {
+            let answer = said(keys.record(dev, "pi", seen));
+            assert_eq!(answer, shown("pi"));
+            answer
+        };
+        assert_eq!(kept(saw("written at 20", 20)), "written at 20");
+        assert_eq!(kept(saw("read from 10 on", 10)), "written at 20");
+        assert_eq!(kept(failed("no answer to a look from 10 on", 10)), "written at 20");
+        keys.record(dev, "amy", saw("read from 30 on", 30));
+        keys.shared(dev, "pi", ["amy", "root"].map(String::from).into_iter());
+        assert_eq!((shown("amy"), shown("root")), ("read from 30 on".into(), "written at 20".into()));
+        assert_eq!(keys.snapshot(dev, "root").unwrap().since, at(20));
+        assert_eq!(kept(failed("no answer to a look from 30 on", 30)), "no answer to a look from 30 on");
+        keys.shared(dev, "pi", ["root"].map(String::from).into_iter());
+        assert_eq!(shown("root"), "written at 20");
     }
 
     #[test]

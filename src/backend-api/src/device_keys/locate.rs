@@ -6,9 +6,12 @@
 //! 2. 證據：Telepy 剛用它的服務金鑰登入成功，所以**放著那把金鑰的檔案**就是伺服器在讀的。只有一個 = 就是它。
 //! 3. 好幾個都有（例如有人手動多放了一份，或舊版 Telepy 在 SFTP 模式把金鑰寫進伺服器不讀的 `~/.ssh`）：在每個候選檔
 //!    暫時放一把臨時金鑰、經隧道用它登入一次，能登入的就是伺服器讀的檔（臨時那行立刻拿掉）。這會短暫寫檔，所以只在
-//!    寫入路徑（呼叫者已拿著這台裝置的鎖）做；唯讀路徑先用第一個候選、不記住。先做對照組：金鑰還不在任何檔案時登入必須
-//!    失敗（否則登入分不出檔案，例如沒設密碼、什麼都放行的伺服器）。
+//!    寫入路徑（呼叫者已拿著這台裝置的鎖）做；唯讀路徑用之前的答案，再不然上次裝金鑰的那個檔（重開也記得），都沒有才用第一個
+//!    候選，不記住。先做對照組：金鑰還不在任何檔案時登入必須失敗（否則登入分不出檔案，例如沒設密碼、什麼都放行的伺服器）。
 //! 4. 都沒有（Telepy 不是靠檔案裡的金鑰登入的，例如 AuthorizedKeysCommand）：伺服器說的第一個，否則 `~/.ssh/authorized_keys`。
+//!
+//! 有證據（2、3）的才記住，其他的只是最可能的那個。證據說的是「伺服器讀這個檔」，不是「只讀這個檔」（OpenSSH 預設就讀兩個）：裝置上
+//! 只有它一個時，才能說裡面沒有的金鑰裝置上就沒有（[`Located::no_other`]）。
 //!
 //! Which file holds this account's authorized keys — asked of the server, decided by evidence, tested by a login when
 //! needed; never guessed from the distribution or the model.
@@ -17,12 +20,17 @@
 //! 2. Evidence: Telepy just logged in with its service key, so the file holding that key is the one the server reads.
 //! 3. Several hold it: a throwaway key goes into each candidate in turn and logs in through the tunnel; the one that
 //!    works is the file the server reads (the line is removed at once). This writes briefly, so only on the write
-//!    path (the caller holds the device's lock); the read path takes the first holder and does not remember it. A
-//!    control comes first: with the key in no file the login must fail (else a login cannot tell the files apart).
+//!    path (the caller holds the device's lock); the read path takes the earlier answer, else the file keys were last
+//!    installed in (known after a restart too), else the first holder, and does not remember it. A control comes first:
+//!    with the key in no file the login must fail (else a login cannot tell the files apart).
 //! 4. None holds it: the server's first file, else `~/.ssh/authorized_keys`.
+//!
+//! Only what there is evidence for (2, 3) is remembered; the rest is the likeliest file. The evidence says that the server
+//! reads a file, not that it reads no other (OpenSSH reads two unless told otherwise): only when it is the one file there is
+//! can a key that isn't in it be said not to be on the device ([`Located::no_other`]).
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use russh::keys::{Algorithm, PrivateKey};
@@ -49,6 +57,21 @@ pub struct Candidate {
     pub from_server: bool,
 }
 
+/// 列出來的候選檔。/ The candidates listed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidates {
+    pub files: Vec<Candidate>,
+    /// 列到最後了：沒列到的就是沒有。/ Listed to the end: what isn't listed isn't there.
+    pub whole: bool,
+}
+
+impl Candidates {
+    /// 裝置上就只有一個金鑰檔。/ There is one key file on the device, and no other.
+    pub fn only_one(&self) -> bool {
+        self.whole && self.files.iter().filter(|c| c.exists).count() == 1
+    }
+}
+
 /// 決定。/ The decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Choice {
@@ -60,10 +83,21 @@ pub enum Choice {
     Fallback(String),
 }
 
-/// 找候選檔的腳本（POSIX / BusyBox）：每個候選一行 `CAND <server|known> <exists> <holds> <path>`。
+/// 找到的檔。/ The file found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Located {
+    pub path: String,
+    /// 有證據伺服器讀它，裝置上也沒有別的金鑰檔：什麼時候看到的。那時候裡面沒有的，裝置上就沒有。None = 有別的，或看不出來：裡面少了
+    /// 一把金鑰說明不了什麼。
+    /// There is evidence that the server reads it, and no other key file on the device: when that was seen. What isn't in it then isn't
+    /// there. None: there are others, or it can't be told, and a key missing from it proves nothing.
+    pub no_other: Option<Instant>,
+}
+
+/// 找候選檔的腳本（POSIX / BusyBox）：每個候選一行 `CAND <server|known> <exists> <holds> <path>`，列完一行 `END`。
 /// `blobs` 是 Telepy 服務金鑰的 base64（只有 base64 字元）。
-/// The locator script: one `CAND <server|known> <exists> <holds> <path>` line per candidate. `blobs` are the base64
-/// parts of Telepy's service keys.
+/// The locator script: one `CAND <server|known> <exists> <holds> <path>` line per candidate, and `END` after the last.
+/// `blobs` are the base64 parts of Telepy's service keys.
 pub fn script(blobs: &[String]) -> String {
     let blobs: Vec<String> = blobs.iter().filter(|b| !b.is_empty() && b.bytes().all(|c| c.is_ascii_alphanumeric() || b"+/=".contains(&c))).map(|b| format!("'{b}'")).collect();
     let blobs = if blobs.is_empty() { "''".to_string() } else { blobs.join(" ") };
@@ -77,6 +111,7 @@ check() {{ e=0; h=0; if [ -f "$2" ]; then e=1; for b in {blobs}; do [ -n "$b" ] 
 a=""; for s in sshd /usr/sbin/sshd; do a=$("$s" -T -C "user=$u,host=localhost,addr=127.0.0.1" 2>/dev/null | awk '$1 == "authorizedkeysfile" {{ for (i = 2; i <= NF; i++) print $i; exit }}'); [ -n "$a" ] && break; done
 for f in $a; do f=$(printf '%s' "$f" | sed "s|%h|$d|g; s|%u|$u|g; s|%%|%|g"); case "$f" in /*) ;; *) f="$d/$f" ;; esac; check server "$f"; done
 {}
+echo END
 "#,
         known.join("\n")
     )
@@ -84,9 +119,11 @@ for f in $a; do f=$(printf '%s' "$f" | sed "s|%h|$d|g; s|%u|$u|g; s|%%|%|g"); ca
 
 /// 腳本輸出 → 候選檔（同一個路徑只留第一次出現的；只收絕對路徑）。/ The script's output → candidates (first
 /// occurrence of a path wins; absolute paths only).
-pub fn parse(out: &str) -> Vec<Candidate> {
+pub fn parse(out: &str) -> Candidates {
     let mut seen: Vec<Candidate> = vec![];
+    let mut whole = false;
     for line in out.lines() {
+        whole |= line.trim_end() == "END";
         let mut w = line.trim_end().splitn(5, ' ');
         let (Some("CAND"), Some(src), Some(e), Some(h), Some(path)) = (w.next(), w.next(), w.next(), w.next(), w.next()) else { continue };
         if !path.starts_with('/') || seen.iter().any(|c| c.path == path) {
@@ -94,7 +131,7 @@ pub fn parse(out: &str) -> Vec<Candidate> {
         }
         seen.push(Candidate { path: path.to_string(), exists: e == "1", holds: h == "1", from_server: src == "server" });
     }
-    seen
+    Candidates { files: seen, whole }
 }
 
 /// 證據 → 決定（純函式）。沒有任何候選 = None。/ Evidence → decision (pure). No candidate at all = None.
@@ -135,12 +172,12 @@ async fn run(state: &AppState, dev: super::Device, username: &str, command: &str
 }
 
 /// 找出候選檔與證據。/ The candidates and their evidence.
-pub async fn candidates(state: &AppState, dev: super::Device, username: &str) -> anyhow::Result<Vec<Candidate>> {
+pub async fn candidates(state: &AppState, dev: super::Device, username: &str) -> anyhow::Result<Candidates> {
     let tunnel_id = dev.tunnel_id;
     let blobs: Vec<String> = super::service_bares(state, tunnel_id).await?.iter().filter_map(|b| b.split_whitespace().nth(1).map(str::to_string)).collect();
     let (code, out) = run(state, dev, username, &format!("sh -c {}", sh_quote(&script(&blobs)))).await?;
     let cands = parse(&out);
-    if cands.is_empty() {
+    if cands.files.is_empty() {
         anyhow::bail!("could not list the authorized_keys candidates (exit {code:?})");
     }
     Ok(cands)
@@ -208,12 +245,24 @@ mod tests {
     fn the_scripts_output_is_read_strictly() {
         let out = "CAND server 1 0 /home/a/.ssh/authorized_keys\nCAND known 1 0 /home/a/.ssh/authorized_keys\nCAND known 0 0 /home/a/.ssh/authorized_keys2\nCAND known 1 1 /etc/dropbear/authorized_keys\nCAND known 1 1 relative/x\nnoise\n";
         assert_eq!(
-            parse(out),
+            parse(out).files,
             vec![c("/home/a/.ssh/authorized_keys", true, false, true), c("/home/a/.ssh/authorized_keys2", false, false, false), c("/etc/dropbear/authorized_keys", true, true, false)]
         );
         let s = script(&["AAAAC3Nz+/=".into(), "bad'quote".into()]);
         assert!(s.contains("for b in 'AAAAC3Nz+/='; do") && !s.contains("bad"), "only base64 is passed: {s}");
         assert!(s.contains("check known \"$d/.ssh/authorized_keys\"") && s.contains("check known '/etc/dropbear/authorized_keys'"), "{s}");
+    }
+
+    /// 列到一半就斷了的，說不了「只有這一個」：後面的還沒列。/ A list that broke off can't say that there is only this one: the rest
+    /// wasn't listed.
+    #[test]
+    fn a_list_that_broke_off_does_not_say_what_is_not_there() {
+        let one = "CAND known 1 1 /home/a/.ssh/authorized_keys\nCAND known 0 0 /home/a/.ssh/authorized_keys2\n";
+        let (whole, two) = (format!("{one}END\n"), format!("{one}CAND known 1 0 /etc/dropbear/authorized_keys\nEND\n"));
+        for (out, files, only_one) in [(one, 2, false), (whole.as_str(), 2, true), (two.as_str(), 3, false)] {
+            let found = parse(out);
+            assert_eq!((found.files.len(), found.only_one()), (files, only_one), "{out}");
+        }
     }
 
     /// 真的 `sh` 跑腳本、加一行、拿掉那一行：權限與其他內容都不變，比對不上就不動。/ The real `sh`: list, append, remove.
@@ -226,7 +275,7 @@ mod tests {
         let sh = |cmd: &str| std::process::Command::new("sh").arg("-c").arg(cmd).env("HOME", &dir).output().unwrap();
         let out = String::from_utf8(sh(&script(&["AAAATELEPY".into()])).stdout).unwrap();
         let found = parse(&out);
-        assert!(found.iter().any(|c| c.path == f.to_string_lossy() && c.exists && c.holds), "{out}");
+        assert!(found.files.iter().any(|c| c.path == f.to_string_lossy() && c.exists && c.holds) && found.whole, "{out}");
         let path = f.to_string_lossy().to_string();
         assert!(sh(&append_command(&path, "ssh-ed25519 AAAAPROBE telepy-locate-abc")).status.success());
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "ssh-ed25519 AAAAOWN owner\nssh-ed25519 AAAATELEPY telepy-tunnel-1\nssh-ed25519 AAAAPROBE telepy-locate-abc\n");
