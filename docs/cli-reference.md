@@ -170,7 +170,7 @@ It checks the server, your sign-in, its scopes and expiry, the local `ssh` / `sc
 Publishing a GitHub release (`gh release create v2.7.0 …`) runs `.github/workflows/release-cli.yml`:
 
 1. The five targets are built from that tag, with `TELEPY_VERSION` set to the tag without its `v`.
-2. Each build is smoke-tested: `telepy --version` must print that version.
+2. Each build is smoke-tested: `telepy --version` and `telepy-carrier --version` must print that version. The carriers for 32-bit ARM routers, which are built along with them, run under QEMU for this. Only the Intel Mac build isn't run.
 3. The files are attested and attached to the release with their `.sha256` files.
 4. The server's three images are built for amd64 and arm64 and pushed to `ghcr.io/natlee/telepy-server`, `-frontend` and `-kasm-browser` as the version without its `v` ([Installing a server](./install.md) uses them). The installer `install.sh` and the bundle it downloads, `telepy-server.tar.gz`, are attached too.
 5. A `SHA256SUMS` covering all of it is added, signed with the `RELEASE_SIGNING_KEY` secret (an OpenSSH ed25519 private key). Without that secret the release job fails.
