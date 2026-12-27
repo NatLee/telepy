@@ -213,7 +213,7 @@ $ telepy ls
 
 它是在指令做任何事之前問的，回答「不要」就是平常那個錯誤。腳本不會被問（沒有終端機、`--json`、`--plain`、CI，或用 `--token` / `TELEPY_TOKEN` 給了 token）：照舊得到那個錯誤與結束碼。登入剛剛才被撤銷、存取權杖卻還沒到期的情況，要到指令的第一個請求才會發現，那時照舊失敗。
 
-瀏覽器登入會要求 CLI 平常用得到的權限（`tunnels:read ssh:exec ssh:files network:scan browser:use proxy:use tunnels:join`），要給哪些由你在同意頁上決定。讓 `telepy join` 把機器加進你帳號的 `tunnels:join`，在那裡預設不勾。有兩個則根本不會要求：決定誰能用你的通道的 `tunnels:share`，和刪除通道的 `tunnels:delete`。第一次用 `telepy share` 或 `telepy rm` 時，它會帶你重新登入去補自己要的那一個，同意頁要你先確認才勾得上。比較舊的伺服器還不認得的會自動省略。每個 scope 能做什麼，請看 [Scope](cli-tokens.zh-TW.md#scope)。
+瀏覽器登入會要求 CLI 平常用得到的權限（`tunnels:read ssh:exec ssh:files network:scan browser:use proxy:use tunnels:join`），要給哪些由你在同意頁上決定。讓 `telepy join` 把機器加進你帳號的 `tunnels:join`，在那裡預設不勾。有兩個則不會一開始就要求：決定誰能用你的通道的 `tunnels:share`，和刪除通道的 `tunnels:delete`。在終端機裡第一次執行用得到它的指令（例如 `telepy share add` 或 `telepy rm`）時，會帶你重新登入去補，同意頁要你先確認才勾得上。只列出分享的 `telepy share` 沒有它也能用，只是少了登入帳號和期限，並且會說明原因。比較舊的伺服器還不認得的 scope 會自動省略。每個 scope 能做什麼，請看 [Scope](cli-tokens.zh-TW.md#scope)。
 
 核准之後，瀏覽器會停在 Telepy 的「已登入」頁面，列出 CLI 現在能做什麼，再附上幾個可以試試的指令。它的外觀跟著**網站設定 → 登入**裡核准頁面的設定走。較舊的 Telepy 伺服器沒有這個頁面，就改由 CLI 自己畫一個小頁面。
 
