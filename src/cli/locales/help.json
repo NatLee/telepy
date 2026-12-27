@@ -1702,5 +1702,9 @@
   "view = see the tunnel and its state, edit = change its settings too, admin = every account, share it, delete it (default for a new share: view)": {
     "ja": "view = トンネルと状態を見る、edit = 設定も変えられる、admin = すべてのアカウント、共有、削除（新しい共有の既定：view）",
     "zh-TW": "view = 看得到通道和它的狀態，edit = 還能改它的設定，admin = 每一個帳號、可以分享、可以刪除（新分享的預設：view）"
+  },
+  "A machine behind the device: <tunnel>[@account]/[login@]<host>[:port], the host by its label or address from `telepy lan ls`. <tunnel>/ alone lists them to pick from. You sign in to that machine with your own key or password; a key just for it goes in --ssh-opt \"-i <file>\".": {
+    "zh-TW": "裝置後面的機器：<tunnel>[@account]/[login@]<host>[:port]，主機用 `telepy lan ls` 裡的標籤或位址。只寫 <tunnel>/ 就列出來讓你選。登入那台機器用的是你自己的金鑰或密碼；只給它用的金鑰寫在 --ssh-opt \"-i <file>\"。",
+    "ja": "デバイスの後ろにあるマシン：<tunnel>[@account]/[login@]<host>[:port]。ホストは `telepy lan ls` のラベルかアドレスで指定します。<tunnel>/ だけなら一覧から選べます。そのマシンには自分の鍵かパスワードでログインします。そのマシン専用の鍵は --ssh-opt \"-i <file>\" で渡します。"
   }
 }

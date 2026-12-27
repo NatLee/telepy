@@ -3,13 +3,49 @@
     "ja": "# ホスト  G ゲートウェイ  D このデバイス  x 今回未検出  - ネットワーク / ブロードキャスト  . 空き",
     "zh-TW": "# 主機  G 閘道  D 這台裝置  x 這次沒看到  - 網路 / 廣播位址  . 空著"
   },
+  "'{0}' can't be handed to ssh as a host: give the host an address or a plain name (telepy lan ls {name}).": {
+    "ja": "「{0}」はホストとして ssh に渡せません。そのホストにアドレスか単純な名前を付けてください（telepy lan ls {name}）。",
+    "zh-TW": "「{0}」沒辦法當成主機交給 ssh：請給那台主機一個位址或單純的名稱（telepy lan ls {name}）。"
+  },
+  "'{0}' is not a login ssh can take.": {
+    "ja": "「{0}」は ssh が受け取れるログイン名ではありません。",
+    "zh-TW": "「{0}」不是 ssh 收得下的登入帳號。"
+  },
+  "'{raw}' has more than one /. Write it as {form}.": {
+    "ja": "「{raw}」には / が 2 つ以上あります。{form} の形で書いてください。",
+    "zh-TW": "「{raw}」有不只一個 /。請寫成 {form}。"
+  },
+  "'{raw}': the host after the @ is missing. Write it as {form}.": {
+    "ja": "「{raw}」：@ の後ろのホストがありません。{form} の形で書いてください。",
+    "zh-TW": "「{raw}」：@ 後面少了主機。請寫成 {form}。"
+  },
+  "'{raw}': the host is missing. Write it as {form}.": {
+    "ja": "「{raw}」：ホストがありません。{form} の形で書いてください。",
+    "zh-TW": "「{raw}」：少了主機。請寫成 {form}。"
+  },
+  "'{raw}': the login before the @ is missing. Write it as {form}.": {
+    "ja": "「{raw}」：@ の前のログイン名がありません。{form} の形で書いてください。",
+    "zh-TW": "「{raw}」：@ 前面少了登入帳號。請寫成 {form}。"
+  },
+  "'{raw}': the tunnel before the / is missing. Write it as {form}.": {
+    "ja": "「{raw}」：/ の前のトンネルがありません。{form} の形で書いてください。",
+    "zh-TW": "「{raw}」：/ 前面少了通道。請寫成 {form}。"
+  },
   "--every takes 1h, 6h, 12h, 1d, 1w or off (not '{other}').": {
     "ja": "--every には 1h、6h、12h、1d、1w、off のどれかを指定してください（「{other}」ではなく）。",
     "zh-TW": "--every 可以是 1h、6h、12h、1d、1w 或 off（不是「{other}」）。"
   },
+  "<tunnel>[@account]/[login@]<host>[:port]": {
+    "ja": "<tunnel>[@account]/[login@]<host>[:port]",
+    "zh-TW": "<tunnel>[@account]/[login@]<host>[:port]"
+  },
   "A Windows device: only its ping was used.": {
     "ja": "Windows デバイス：ping だけを使いました。",
     "zh-TW": "Windows 裝置：只用了它的 ping。"
+  },
+  "A shell on one of them: {command}": {
+    "ja": "そのうちの 1 台でシェルを開く：{command}",
+    "zh-TW": "在其中一台開 shell：{command}"
   },
   "Added {0} behind {1} (host {2}).": {
     "ja": "{1} の先に {0} を追加しました（ホスト {2}）。",
@@ -31,6 +67,10 @@
     "ja": "{0} の先のホストを選んでください",
     "zh-TW": "選擇 {0} 後面的主機"
   },
+  "Choose a host behind {name} to open a shell on": {
+    "ja": "{name} の後ろでシェルを開くホストを選ぶ",
+    "zh-TW": "選 {name} 後面要開 shell 的主機"
+  },
   "Clues": {
     "ja": "手がかり",
     "zh-TW": "線索"
@@ -38,6 +78,10 @@
   "Connecting to the device…": {
     "ja": "デバイスに接続中…",
     "zh-TW": "正在連到裝置…"
+  },
+  "Connecting to {dest} through {0} as {1}": {
+    "ja": "{0}（アカウント {1}）経由で {dest} に接続中",
+    "zh-TW": "正在經 {0}（帳號 {1}）連到 {dest}"
   },
   "Done.": {
     "ja": "完了しました。",
@@ -83,6 +127,10 @@
     "ja": "名前を調べています…",
     "zh-TW": "正在查名稱…"
   },
+  "Name the host after the /: telepy ssh {device_part}/<host>.\n  telepy lan ls {device_part} lists them.": {
+    "ja": "/ の後ろにホストを書いてください：telepy ssh {device_part}/<host>。\n  telepy lan ls {device_part} で一覧を表示できます。",
+    "zh-TW": "請在 / 後面寫出主機：telepy ssh {device_part}/<host>。\n  telepy lan ls {device_part} 會列出它們。"
+  },
   "No LAN hosts on {name} yet.\n  telepy lan scan {name} finds them.": {
     "ja": "{name} にはまだ LAN ホストがありません。\n  telepy lan scan {name} で見つけられます。",
     "zh-TW": "{name} 上還沒有區網主機。\n  telepy lan scan {name} 會把它們找出來。"
@@ -94,6 +142,18 @@
   "No host '{host}' behind {name}.\n  telepy lan ls {name} lists them.": {
     "ja": "{name} の先に「{host}」というホストはありません。\n  telepy lan ls {name} で一覧できます。",
     "zh-TW": "{name} 後面沒有「{host}」這台主機。\n  telepy lan ls {name} 會列出有哪些。"
+  },
+  "No host behind {name} is known to have SSH open.\n  Scan again (telepy lan scan {name}), or name one anyway: telepy ssh {name}/<address>": {
+    "ja": "{name} の後ろに、SSH が開いていると分かっているホストはありません。\n  もう一度スキャンするか（telepy lan scan {name}）、直接指定してください：telepy ssh {name}/<address>",
+    "zh-TW": "{name} 後面沒有哪台主機看得到開著 SSH。\n  再掃描一次（telepy lan scan {name}），或直接指定一台：telepy ssh {name}/<address>"
+  },
+  "No host called '{typed}' behind {tunnel}.\n  telepy lan ls {tunnel} lists them. An address can be written as it is; telepy lan add {tunnel} <address> --label <name> gives it a name.": {
+    "ja": "{tunnel} の後ろに「{typed}」というホストはありません。\n  telepy lan ls {tunnel} で一覧を表示できます。アドレスはそのまま書けます。telepy lan add {tunnel} <address> --label <name> で名前を付けられます。",
+    "zh-TW": "{tunnel} 後面沒有叫「{typed}」的主機。\n  telepy lan ls {tunnel} 會列出它們。位址可以直接寫；telepy lan add {tunnel} <address> --label <name> 可以替它取名。"
+  },
+  "No host with the id {typed} behind {tunnel}.\n  telepy lan ls {tunnel} lists them.": {
+    "ja": "{tunnel} の後ろに ID {typed} のホストはありません。\n  telepy lan ls {tunnel} で一覧を表示できます。",
+    "zh-TW": "{tunnel} 後面沒有編號 {typed} 的主機。\n  telepy lan ls {tunnel} 會列出它們。"
   },
   "No longer watching {0}.": {
     "ja": "{0} の監視をやめました。",
@@ -155,6 +215,10 @@
     "ja": "取得元",
     "zh-TW": "來源"
   },
+  "SSH not checked": {
+    "ja": "SSH は未確認",
+    "zh-TW": "沒檢查過 SSH"
+  },
   "Sent a wake-up packet for {address} ({mac}) to {to} with {tool}.": {
     "ja": "{tool} で {address}（{mac}）の起動パケットを {to} に送りました。",
     "zh-TW": "已用 {tool} 把 {address}（{mac}）的喚醒封包送到 {to}。"
@@ -162,6 +226,10 @@
   "Sent a wake-up packet for {address} ({mac}) with {tool}.": {
     "ja": "{tool} で {address}（{mac}）に起動パケットを送りました。",
     "zh-TW": "已用 {tool} 送出 {address}（{mac}）的喚醒封包。"
+  },
+  "Several hosts behind {tunnel} are called '{typed}': {0}. Write the address.": {
+    "ja": "{tunnel} の後ろに「{typed}」というホストが複数あります：{0}。アドレスで書いてください。",
+    "zh-TW": "{tunnel} 後面有好幾台主機都叫「{typed}」：{0}。請寫位址。"
   },
   "Since the previous scan: {0}.": {
     "ja": "前回のスキャンからの変化：{0}。",
@@ -263,6 +331,10 @@
     "ja": "デバイスに nmap はありますが、-O には root（またはパスワードなしの sudo）が必要です。",
     "zh-TW": "裝置上有 nmap，但 -O 需要 root（或免密碼 sudo）。"
   },
+  "no SSH was seen on these": {
+    "ja": "これらでは SSH が見つかっていません",
+    "zh-TW": "這幾台都沒看到 SSH"
+  },
   "not seen": {
     "ja": "今回未検出",
     "zh-TW": "這次沒看到"
@@ -346,6 +418,10 @@
   "{line} The last run failed: {error}": {
     "ja": "{line}前回の実行は失敗しました：{error}",
     "zh-TW": "{line}上次執行失敗：{error}"
+  },
+  "{name} is a Mac: Apple's sshd ends the connection when asked to reach a name, so {0} has to be written as an address.\n  telepy lan ls {name} shows the addresses.": {
+    "ja": "{name} は Mac です。Apple の sshd は名前への接続を求められると接続ごと切ってしまうため、{0} はアドレスで書く必要があります。\n  telepy lan ls {name} でアドレスを確認できます。",
+    "zh-TW": "{name} 是 Mac：Apple 的 sshd 被要求連到一個名稱時會把連線整個斷掉，所以 {0} 要寫成位址。\n  telepy lan ls {name} 看得到位址。"
   },
   "{other} confidence": {
     "ja": "確度：{other}",

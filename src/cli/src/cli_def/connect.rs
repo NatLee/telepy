@@ -75,7 +75,11 @@ pub struct SshOpts {
 #[derive(Args, Debug)]
 pub struct SshArgs {
     /// <tunnel>[@account] (account@tunnel works too); leave it out in a terminal to pick a device from a list
-    #[arg(index = 1, required = true, add = ArgValueCompleter::new(complete::target))]
+    ///
+    /// A machine behind the device: <tunnel>[@account]/[login@]<host>[:port], the host by its label or address from
+    /// `telepy lan ls`. <tunnel>/ alone lists them to pick from. You sign in to that machine with your own key or
+    /// password; a key just for it goes in --ssh-opt "-i <file>".
+    #[arg(index = 1, required = true, add = ArgValueCompleter::new(complete::ssh_target))]
     pub target: Option<String>,
     #[command(flatten)]
     pub opts: SshOpts,

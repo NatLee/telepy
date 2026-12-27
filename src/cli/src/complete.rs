@@ -516,6 +516,19 @@ pub fn targets(word: &str, tunnels: &[Tunnel], with_account: bool, accounts_of: 
     tunnel_cands(tunnels, word, "")
 }
 
+/// `telepy ssh` 的目標：`<通道>[@帳號]`，斜線之後是裝置後面的主機（`box/`、`box@pi/admin@`）；寫法就是指令收的，
+/// 沒有 `cp` 那個冒號。斜線前面不是通道就沒有可補的。
+/// The target of `telepy ssh`: `<tunnel>[@account]`, and after a slash the hosts behind the device (`box/`,
+/// `box@pi/admin@`), written as the command takes them, without the colon `cp` puts there. When what is before the
+/// slash is no tunnel there is nothing to offer.
+pub fn ssh_targets(word: &str, tunnels: &[Tunnel], accounts_of: impl Fn(i64) -> Vec<String>, hosts_of: impl Fn(i64) -> Vec<Host>) -> Vec<Cand> {
+    let Some((device, rest)) = word.split_once('/') else { return targets(word, tunnels, true, accounts_of) };
+    let Some(t) = tunnel_of(device, tunnels) else { return Vec::new() };
+    let (login, host) = rest.rsplit_once('@').map_or(("", rest), |(l, h)| (l, h));
+    let before = if login.is_empty() { format!("{device}/") } else { format!("{device}/{login}@") };
+    lan_hosts(host, &hosts_of(t.id)).into_iter().map(|c| Cand { value: format!("{before}{}", c.value), help: c.help.or(Some("LAN host".into())) }).collect()
+}
+
 /// 區網主機：有名字的補名字（說明是位址），沒有的補位址；開始打數字就全部補位址。
 /// LAN hosts: by label (the address is the help), or by address when there is none; once digits are typed, by address.
 pub fn lan_hosts(word: &str, hosts: &[Host]) -> Vec<Cand> {
@@ -634,6 +647,13 @@ pub fn tunnel(current: &OsStr) -> Vec<CompletionCandidate> {
 /// `<tunnel>[@account]`。
 pub fn target(current: &OsStr) -> Vec<CompletionCandidate> {
     with_accounts(current, true)
+}
+
+/// `telepy ssh`：`<tunnel>[@account]`，或斜線後面裝置背後的主機。/ `telepy ssh`: `<tunnel>[@account]`, or after a slash a host behind the device.
+pub fn ssh_target(current: &OsStr) -> Vec<CompletionCandidate> {
+    let (server, list) = tunnels();
+    let Some(server) = server else { return Vec::new() };
+    out(ssh_targets(&word(current), &list, |id| accounts(&server, id), |id| hosts(&server, id)))
 }
 
 /// scp / rsync：本機路徑加上 `<tunnel>:`。/ scp / rsync: local paths plus `<tunnel>:`.

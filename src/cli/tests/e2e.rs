@@ -893,6 +893,101 @@ async fn a_new_key_goes_all_the_way_in_after_one_yes() {
     assert!(m.authorized_keys("pi").contains(public.split_whitespace().nth(1).unwrap()), "the key is in pi's authorized_keys");
 }
 
+/// `telepy ssh <通道>/<主機>`：系統的 ssh 經裝置到它後面的一台機器。那台機器只有裝置到得了（裝置上的一個 port 別名），
+/// 所以連得上就是真的經過了裝置。登入它用的是你自己給的金鑰：給 Telepy 那幾跳的 `-i` 不會被帶過去。
+/// `telepy ssh <tunnel>/<host>`: the system's ssh through the device to a machine behind it. Only the device reaches that
+/// machine (a port alias on the device), so getting in means the device really was the way. Signing in to it takes the
+/// key you give for it: the `-i` of the hops to Telepy is not carried along.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ssh_reaches_a_host_behind_the_device() {
+    let Some(lab) = Lab::start().await else { return };
+    let (alice, nas_owner) = (lab.user("alice").await, lab.user("bob").await);
+    let expires = chrono_like((std::time::SystemTime::now() + std::time::Duration::from_secs(86_400)).duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
+    let r = lab.app.post("/api/auth/tokens", Some(&alice.token), json!({"name": "laptop", "scopes": ["tunnels:read", "ssh:exec"], "expires_at": expires})).await;
+    assert_eq!(r.status.as_u16(), 201, "{}", r.text);
+    let base = lab.ws_base().await.replace("ws://", "http://");
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    assert_eq!(telepy(h, &["login", &base, "--token", r.json["secret"].as_str().unwrap()]).await.code, 0);
+    // 裝置後面的機器：`admin` 只認另一把金鑰，`open` 認 alice 的（用來看 `-i` 有沒有被帶過去）。
+    // The machine behind the device: `admin` takes another key only, `open` takes alice's (to see whether `-i` leaks).
+    let nas = lab.machine_with("nas", &[("admin", &[&nas_owner.key]), ("open", &[&alice.key])], MachineOpts { shell: true, ..Default::default() }).await;
+    // 2222 這個 port 只在裝置上通到那台機器；這台電腦上沒有人在聽。/ Port 2222 leads to it on the device only; nothing listens there on this computer.
+    let lan_port = 2222;
+    assert!(std::net::TcpStream::connect(("127.0.0.1", lan_port)).is_err(), "port {lan_port} must be free on this computer for the test to mean anything");
+    let with_jump = MachineOpts { shell: true, allow_jump: true, port_alias: Some((lan_port, nas.port)), ..Default::default() };
+    let m = lab.machine_with("box", &[("pi", &[&lab.service, &alice.key])], with_jump).await;
+    let closed = lab.machine_with("closed", &[("pi", &[&lab.service, &alice.key])], MachineOpts { shell: true, ..Default::default() }).await;
+    // 一台叫 none 的裝置：`ssh -J none` 是「不要跳板」，那樣會直接連這台電腦所在的網路。
+    // A device called none: `ssh -J none` means "no jump", which would go straight to the network this computer is on.
+    for (name, machine) in [("box", &m), ("none", &m), ("closed", &closed)] {
+        let dev = lab.device(&alice, name, machine).await;
+        lab.username(&alice, &dev, "pi").await;
+        let o = telepy(h, &["exec", name, "--", "true"]).await;
+        assert_eq!(o.code, 0, "{name}: {}", o.stderr);
+    }
+    let (key, nas_key) = (alice.key.path.to_str().unwrap().to_string(), format!("-i {}", nas_owner.key.path.display()));
+    let lan = |target: &'static str, login_key: bool, command: &'static str| {
+        let (key, nas_key) = (key.clone(), nas_key.clone());
+        async move {
+            let mut args = vec!["ssh", target, "-i", key.as_str(), "--ssh-opt", "-o BatchMode=yes", "--ssh-opt", "-o StrictHostKeyChecking=accept-new", "--ssh-opt", "-o IdentitiesOnly=yes", "--ssh-opt", "-o IdentityAgent=none"];
+            if login_key {
+                args.extend(["--ssh-opt", nas_key.as_str()]);
+            }
+            args.extend(["--", command]);
+            telepy(h, &args).await
+        }
+    };
+    let logins_as = |user: &str| nas.logins().iter().filter(|l| l.user == user).count();
+
+    let o = lan("box@pi/admin@127.0.0.1:2222", true, "echo behind-the-device").await;
+    assert!(o.code == 0 && o.stdout.contains("behind-the-device"), "{} {} {}", o.code, o.stdout, o.stderr);
+    assert_eq!(logins_as("admin"), 1, "it ran on the machine behind the device");
+    // 那台機器的主機金鑰記在 telepy 自己、照通道分開的檔裡，不進 ~/.ssh/known_hosts。
+    // Its host key is kept in telepy's own file for this tunnel, never in ~/.ssh/known_hosts.
+    let kept: Vec<std::path::PathBuf> = std::fs::read_dir(h.join("ssh").join("lan")).unwrap().flatten().flat_map(|server| std::fs::read_dir(server.path()).unwrap().flatten().map(|f| f.path())).collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let lan_known = kept[0].clone();
+    assert!(lan_known.file_name().unwrap().to_string_lossy().ends_with(".known_hosts") && std::fs::read_to_string(&lan_known).unwrap().contains("[127.0.0.1]:2222"), "{}", lan_known.display());
+    assert!(!h.join(".ssh").join("known_hosts").exists(), "nothing went to ~/.ssh/known_hosts");
+    // 遠端指令的結束狀態照樣回來。/ The remote command's exit status comes back as it is.
+    assert_eq!(lan("box@pi/admin@127.0.0.1:2222", true, "exit 7").await.code, 7);
+    // 給 Telepy 那幾跳的 `-i` 不會拿去試最後那台：`open` 認得 alice 的金鑰，沒給它的金鑰還是進不去。
+    // The `-i` of the hops to Telepy is not tried on the last machine: `open` knows alice's key, and without a key
+    // given for it there is still no way in.
+    let o = lan("box@pi/open@127.0.0.1:2222", false, "echo leaked").await;
+    assert!(o.code == 255 && !o.stdout.contains("leaked") && logins_as("open") == 0, "{} {} {}", o.code, o.stdout, o.stderr);
+    // 叫 none 的裝置一樣是跳板。/ A device called none is the jump all the same.
+    let o = lan("none@pi/admin@127.0.0.1:2222", true, "echo through-none").await;
+    assert!(o.code == 0 && o.stdout.contains("through-none"), "{} {} {}", o.code, o.stdout, o.stderr);
+    // 裝置不讓人轉送：連不上，而且不會改成直接連。/ A device that forwards for nobody: no connection, and never a direct one instead.
+    let before = logins_as("admin");
+    let o = lan("closed@pi/admin@127.0.0.1:2222", true, "echo direct").await;
+    assert!(o.code == 255 && !o.stdout.contains("direct") && logins_as("admin") == before, "{} {} {}", o.code, o.stdout, o.stderr);
+    // 那台機器的金鑰變了：拒絕，不是悄悄換掉。/ Its host key changed: refused, not quietly replaced.
+    std::fs::write(&lan_known, "[127.0.0.1]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJm2x0Zs1YkVQmXz8l1s1V3v2w0Zs1YkVQmXz8l1s1V3\n").unwrap();
+    let o = lan("box@pi/admin@127.0.0.1:2222", true, "echo trusted-anyway").await;
+    assert!(o.code == 255 && !o.stdout.contains("trusted-anyway"), "{} {} {}", o.code, o.stdout, o.stderr);
+
+    // 寫得不對、不認得的名稱、沒有終端機卻要選：都在連線之前說，不亂連。
+    // A wrong form, a name nobody knows, a pick without a terminal: said before anything connects, with no stray connection.
+    for (target, said) in [("box/admin@", "the host after the @ is missing"), ("box/nosuch", "No host called 'nosuch' behind box"), ("box/42", "No host with the id 42"), ("box/", "Name the host after the /")] {
+        let o = telepy(h, &["ssh", target, "-i", key.as_str(), "--", "true"]).await;
+        assert!(o.code != 0 && o.stderr.contains(said), "{target}: {} {}", o.code, o.stderr);
+    }
+    // 清單裡的主機：用標籤叫它，登入與 port 用存的。/ A host of the list: called by its label, with the saved login and port.
+    let boxed = lab.app.get("/api/reverse/server/keys", Some(&alice.token)).await;
+    let box_id = boxed.json.as_array().unwrap().iter().find(|t| t["host_friendly_name"] == "box").unwrap()["id"].as_i64().unwrap();
+    let r = lab.app.post(&format!("/api/reverse/server/{box_id}/lan/hosts"), Some(&alice.token), json!({"address": "127.0.0.1", "label": "nas", "username": "admin", "ssh_port": 2222})).await;
+    assert_eq!(r.status.as_u16(), 201, "{}", r.text);
+    std::fs::remove_file(&lan_known).unwrap();
+    let o = lan("box@pi/nas", true, "echo by-its-label").await;
+    assert!(o.code == 0 && o.stdout.contains("by-its-label"), "{} {} {}", o.code, o.stdout, o.stderr);
+    // Tab：斜線後面列出主機，寫法就是指令收的（沒有 cp 的冒號）。/ Tab: the hosts after the slash, written as the command takes them (without cp's colon).
+    assert_eq!(tab(h, &["ssh", "box/"]).await, ["box/nas"]);
+    assert_eq!(tab(h, &["ssh", "box@pi/admin@1"]).await, ["box@pi/admin@127.0.0.1"]);
+}
+
 /// 同時連兩台：ssh 讀它的設定與主機金鑰時，另一個 telepy 已經寫過自己的了，兩邊都還是連得上。
 /// Two devices at the same time: by the time ssh reads its config and host keys another telepy has written its own, and both still get in.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
