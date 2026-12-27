@@ -497,6 +497,113 @@ export function installCommand(shell: ConfigShell, stanzas: ConfigStanza[], know
     ].join("\n") + "\n";
 }
 
+/** 移除指令的最後一句：你自己的哪些主機還經過剛拿掉的名稱。/ A removal command's last line: which hosts of yours still go through a name just removed. */
+const STILL_THROUGH_NOTE = "these hosts of yours go through a name that was just removed, and were left as they are (point them at a name that exists):";
+
+/** `ssh` 後面要跟一個值的選項（`ssh(1)` 的 synopsis）。/ ssh's options that take a value (the synopsis of `ssh(1)`). */
+const SSH_FLAGS_WITH_VALUE = "BbcDEeFIiJLlmOoPpQRSWw";
+
+// 兩個檔讀完才知道（名稱還有沒有人定義要看全部）：每個 `Host` 段記下名字（N）與它「經過」的、在 g 裡的名稱（R）；最後
+// 只報「已經沒有任何 Host 叫這個名稱」的（D = 還有人定義的）。`had=1` 時改印 g 裡現在有 Host 叫的名稱（移除之前跑：
+// 只有真的存在過的名稱才談得上「剛拿掉」）。照 ssh 的讀法：
+// - 關鍵字後面是空白或 `=`；`#` 開頭的字起算是註解（`Host office # via nas` 沒有定義 nas）；名字的引號拿掉。
+// - 每段只認第一個 ProxyJump / ProxyCommand（ssh 只認先出現的那個）。
+// - ProxyJump：每一跳，去掉 `ssh://`、帳號、port、`[]`；`none` 不是主機。
+// - ProxyCommand：只有跑 `ssh` 的才看；目的地 = 第一個不是選項、也不是選項的值的字，另外加上 `-J` 的每一跳。其他的字
+//   （`-l pi` 的帳號、載具的 `--prefer ssh`）不是主機，裝置剛好叫那個字也不算。
+// Known only once both files are read (whether a name is still defined takes all of it): every `Host` section keeps
+// its names (N) and the names in g it goes through (R); in the end only a name no `Host` carries any more is reported
+// (D = the names still defined). With `had=1` it prints the names in g that a `Host` carries now (run before the
+// removal: only a name that was really there can have been "just removed"). Read the way ssh reads:
+// - a keyword is followed by blanks or `=`; a word starting with `#` begins a comment (`Host office # via nas` does
+//   not define nas); quotes around a name are taken off.
+// - a section's first ProxyJump / ProxyCommand counts (ssh honours whichever comes first).
+// - ProxyJump: every hop, without `ssh://`, the account, the port, `[]`; `none` is no host.
+// - ProxyCommand: only one that runs `ssh`; its destination = the first word that is neither an option nor an
+//   option's value, plus every hop of `-J`. Other words (the account in `-l pi`, a carrier's `--prefer ssh`) are no
+//   hosts, also when a device happens to be called that.
+const STILL_THROUGH_AWK = String.raw`'function hop(x){gsub(/"/,"",x);sub(/^ssh:\/\//,"",x);sub(/\/.*$/,"",x);sub(/^.*@/,"",x);if(substr(x,1,1)=="["){sub(/^\[/,"",x);sub(/\].*$/,"",x)}else sub(/:[0-9]+$/,"",x);return x} function use(x){x=hop(x);if(x in G)R[c]=R[c] " " x} function hops(v,n,H,j){n=split(v,H,",");for(j=1;j<=n;j++)if(H[j]!=""&&tolower(H[j])!="none")use(H[j])} BEGIN{n=split(g,A," ");for(i=1;i<=n;i++)G[A[i]]=1} {t=$0;sub(/^[ \t]+/,"",t);sub(/[ \t\r]+$/,"",t);if(t==""||substr(t,1,1)=="#"||!match(t,/^[^ \t=]+/))next;k=tolower(substr(t,1,RLENGTH));t=substr(t,RLENGTH+1);sub(/^[ \t]*=?[ \t]*/,"",t);m=split(t,W,/[ \t]+/);for(i=1;i<=m;i++)if(substr(W[i],1,1)=="#"){m=i-1;break};if(k=="host"){c=++s;N[c]="";for(i=1;i<=m;i++){x=W[i];gsub(/"/,"",x);D[x]=1;N[c]=N[c] (i>1?" ":"") x};next} if(k=="match"){c=0;next} if(!c||P[c]||(k!="proxyjump"&&k!="proxycommand"))next;P[c]=1;if(k=="proxyjump"){for(i=1;i<=m;i++)hops(W[i]);next} p=W[1];gsub(/"/,"",p);sub(/^.*[\/\\]/,"",p);if(p!="ssh"&&p!="ssh.exe")next;for(i=2;i<=m;i++){a=W[i];if(substr(a,1,1)=="-"){if(length(a)==2&&index("${SSH_FLAGS_WITH_VALUE}",substr(a,2,1))){if(a=="-J"&&i<m)hops(W[i+1]);i++}else if(substr(a,1,2)=="-J")hops(substr(a,3));continue} use(a);break}} END{if(had){for(i=1;i<=n;i++)if(A[i] in D)o=o A[i] " ";printf "%s",o;exit} for(i=1;i<=s;i++){q=split(R[i],X," ");for(j=1;j<=q;j++)if(!(X[j] in D)&&!((i,X[j]) in Q)){Q[i,X[j]]=1;o=o (o==""?"":", ") N[i] " (through " X[j] ")"}};printf "%s",o}'`;
+
+/** 兩個檔接起來給 awk 讀：少一個也行，中間補一個換行（前一個檔最後一行沒有換行時，兩行不會黏在一起）。/ Both files for awk: either may be missing, and a newline between them keeps an unterminated last line from joining the next. */
+const BOTH_FILES_SH = `{ [ ! -f ~/.ssh/config ] || cat ~/.ssh/config; echo; [ ! -f ${INCLUDED_PATH} ] || cat ${INCLUDED_PATH}; }`;
+
+/**
+ * 名稱拿掉之後：你自己寫的（或從網路頁貼的區網主機）區塊若還用 `ProxyJump` / `ProxyCommand` 經過它，就連不到了，而指令
+ * 不動手寫的區塊——所以至少說出是哪些。分兩步：
+ * - [`hadSh`]（移除之前）：`names` 裡現在真的有 `Host` 叫的那幾個，記在 `$telepy_had`。同一個指令跑第二次、或名稱從來
+ *   沒裝過時，沒有東西「剛被拿掉」，就不該說。
+ * - [`stillThroughSh`]（寫完之後）：`removed`（一個 sh 字串的內容，空白分隔）裡已經沒有任何 `Host` 叫的名稱，誰還經過
+ *   它。拿掉後還有別的 Host 叫這個名稱的不算（別台 Telepy 留下來的同名區塊、這台另一台裝置接手的）。
+ *
+ * 移除那一行的結束狀態記在 `$telepy_rc`，最後還回去：多說一句不能把失敗變成成功。
+ * After names were removed: a block of your own (or a LAN host's, pasted from the Network page) that still goes
+ * through one with `ProxyJump` / `ProxyCommand` no longer connects, and the command never edits hand-written blocks,
+ * so it at least says which. In two steps:
+ * - [`hadSh`] (before the removal): the ones of `names` that a `Host` really carries now, kept in `$telepy_had`. On
+ *   a second run of the same command, or for a name that was never installed, nothing was "just removed" and nothing
+ *   is to be said.
+ * - [`stillThroughSh`] (after the writes): of `removed` (the inside of an sh string, separated by spaces), the names
+ *   no `Host` carries any more, and who still goes through them. A name some other `Host` still carries afterwards
+ *   does not count (another Telepy server's block of that name that was left, another device of this server that
+ *   took it over).
+ *
+ * The removal line's exit status is kept in `$telepy_rc` and given back at the end: one more sentence must not turn a
+ * failure into a success.
+ */
+function hadSh(names: string[]): string {
+    return `telepy_had=$(${BOTH_FILES_SH} | awk -v g='${names.join(" ")}' -v had=1 ${STILL_THROUGH_AWK})`;
+}
+
+function stillThroughSh(removed: string): string {
+    return [
+        `telepy_left=$(${BOTH_FILES_SH} | awk -v g="${removed}" ${STILL_THROUGH_AWK})`,
+        `[ -z "$telepy_left" ] || echo "Telepy: ${STILL_THROUGH_NOTE} $telepy_left" >&2`,
+        `(exit $telepy_rc)`,
+    ].join("\n");
+}
+
+/**
+ * PowerShell 版的同一套讀法：`$scan` 讀兩個檔，回 `had`（給它的名稱裡現在有 Host 叫的）與 `left`（給它的名稱裡已經
+ * 沒有 Host 叫的，誰還經過）。名稱分大小寫（ssh 的 Host 也分）。
+ * The same reading for PowerShell: `$scan` reads both files and returns `had` (of the names given, those a Host
+ * carries now) and `left` (of the names given, those no Host carries any more, and who still goes through them).
+ * Names by exact case (as ssh's Host is).
+ */
+function scanPowershell(): string[] {
+    return [
+        "$scan = { param($g)",
+        `$all = ''; foreach ($p in "$HOME\\.ssh\\config", "$HOME\\.ssh\\${INCLUDED_FILE}") { if (Test-Path $p) { $all += [IO.File]::ReadAllText($p) + "\`n" } }`,
+        "$hop = { param($x) $x = $x -replace '\"', '' -replace '^ssh://', '' -replace '/.*$', '' -replace '^.*@', ''; if ($x.StartsWith('[')) { $x -replace '^\\[', '' -replace '\\].*$', '' } else { $x -replace ':\\d+$', '' } }",
+        "$def = @(); $secs = @(); $cur = $null",
+        'foreach ($l in ($all -split "`r?`n")) {',
+        "$l = $l.Trim(); if (-not $l -or $l.StartsWith('#') -or $l -notmatch '^([^\\s=]+)\\s*=?\\s*(.*)$') { continue }",
+        "$k = $Matches[1].ToLower(); $a = @(); foreach ($x in @($Matches[2] -split '\\s+' | Where-Object { $_ })) { if ($x.StartsWith('#')) { break }; $a += $x }",
+        "if ($k -eq 'host') { $n = @($a | ForEach-Object { $_ -replace '\"', '' }); $cur = @{ n = ($n -join ' '); t = @(); p = $false }; $secs += $cur; $def += $n; continue }",
+        "if ($k -eq 'match') { $cur = $null; continue }",
+        "if (-not $cur -or $cur.p -or ($k -ne 'proxyjump' -and $k -ne 'proxycommand')) { continue }",
+        "$cur.p = $true; $u = @()",
+        "if ($k -eq 'proxyjump') { $u = @($a | ForEach-Object { $_ -split ',' } | Where-Object { $_ -and $_ -ne 'none' }) }",
+        "elseif ($a.Count -and (($a[0] -replace '\"', '' -replace '^.*[/\\\\]', '') -cmatch '^ssh(\\.exe)?$')) {",
+        `for ($i = 1; $i -lt $a.Count; $i++) { $x = $a[$i]; if ($x.StartsWith('-')) { if ($x.Length -eq 2 -and '${SSH_FLAGS_WITH_VALUE}'.Contains($x.Substring(1))) { if ($x -ceq '-J' -and $i + 1 -lt $a.Count) { $u += @($a[$i + 1] -split ',' | Where-Object { $_ -and $_ -ne 'none' }) }; $i++ } elseif ($x.StartsWith('-J')) { $u += @($x.Substring(2) -split ',' | Where-Object { $_ -and $_ -ne 'none' }) }; continue }; $u += $x; break } }`,
+        "foreach ($x in $u) { $h = & $hop $x; if (($g -ccontains $h) -and ($cur.t -cnotcontains $h)) { $cur.t += $h } } }",
+        '$left = @(); foreach ($s in $secs) { foreach ($h in $s.t) { if ($def -cnotcontains $h) { $left += "$($s.n) (through $h)" } } }',
+        "@{ had = @($g | Where-Object { $def -ccontains $_ }); left = $left } }",
+    ];
+}
+
+/** 移除之前：`names`（一個陣列運算式）裡現在有 Host 叫的，記在 `$had`。/ Before the removal: of `names` (an array expression), those a Host carries now, kept in `$had`. */
+function hadPowershell(names: string): string[] {
+    return [...scanPowershell(), `$had = @((& $scan @(${names})).had)`];
+}
+
+/** 寫完之後：`removed`（一個陣列運算式）裡誰還被經過。/ After the writes: who still goes through one of `removed` (an array expression). */
+function stillThroughPowershell(removed: string): string[] {
+    return [
+        `$left = @((& $scan @(${removed})).left)`,
+        `if ($left.Count) { Write-Warning "Telepy: ${STILL_THROUGH_NOTE} $($left -join ', ')" }`,
+    ];
+}
+
 /**
  * 只拿掉這些別名的區塊（伺服器區塊留著，其他裝置還要用），~/.ssh/config 與 telepy.conf 兩個檔都看（舊版寫在 config 裡）；
  * `server` 有給時，這台共用區塊的 Host 行也拿掉這些名字。`mine`（這台的伺服器別名與舊版共用別名）有給時，**別台 Telepy
@@ -516,7 +623,7 @@ export function removeCommand(shell: ConfigShell, aliases: string[], server?: st
         // detection (either may be missing); the note about hand-written Hosts is about after an install, so not here.
         const detect = mine ? `telepy_skip=$({ cat ~/.ssh/config ${INCLUDED_PATH} > ${both}; awk ${detectAwk(aliases, mine.me, mine.alias)} ${both} ${both}; rm -f ${both}; } 2>/dev/null)\n` : "";
         const said = mine ? `[ -z "$telepy_skip" ] || echo "Telepy: ${LEFT_NOTE} $telepy_skip" >&2\n` : "";
-        return `${detect}${strip("~/.ssh/config")} && ${strip(INCLUDED_PATH)}\n${said}`;
+        return `${hadSh(aliases)}\n${detect}${strip("~/.ssh/config")} && ${strip(INCLUDED_PATH)}\ntelepy_rc=$?\n${said}${stillThroughSh("$telepy_had")}\n`;
     }
     const names = `@(${aliases.map((a) => `'${a}'`).join(", ")})`;
     if (mine) {
@@ -527,6 +634,7 @@ export function removeCommand(shell: ConfigShell, aliases: string[], server?: st
             `[IO.File]::WriteAllText(${path}, ${v}) }`,
         ];
         return [
+            ...hadPowershell(names),
             `$cfg = "$HOME\\.ssh\\config"; $inc = "$HOME\\.ssh\\${INCLUDED_FILE}"`,
             `$text = ''; if (Test-Path $cfg) { $text = [IO.File]::ReadAllText($cfg) }`,
             `$conf = ''; if (Test-Path $inc) { $conf = [IO.File]::ReadAllText($inc) }`,
@@ -534,6 +642,7 @@ export function removeCommand(shell: ConfigShell, aliases: string[], server?: st
             ...one("$text", "$cfg"),
             ...one("$conf", "$inc"),
             `if ($skip.Count) { Write-Warning "Telepy: ${LEFT_NOTE} $($skip -join ', ')" }`,
+            ...stillThroughPowershell("$had"),
         ].join("\n") + "\n";
     }
     const one = (path: string) => [
@@ -542,7 +651,7 @@ export function removeCommand(shell: ConfigShell, aliases: string[], server?: st
         ...(server ? releaseSharedPowershell("$text", server, names) : []),
         "[IO.File]::WriteAllText($f, $text) }",
     ];
-    return [...one(`"$HOME\\.ssh\\config"`), ...one(`"$HOME\\.ssh\\${INCLUDED_FILE}"`)].join("\n") + "\n";
+    return [...hadPowershell(names), ...one(`"$HOME\\.ssh\\config"`), ...one(`"$HOME\\.ssh\\${INCLUDED_FILE}"`), ...stillThroughPowershell("$had")].join("\n") + "\n";
 }
 
 /** 裝置區塊認得出是哪條通道的那一行的值（`HostKeyAlias <伺服器別名>-device-<通道 id>`）。/ The value of the line that tells a device block's tunnel. */
@@ -589,6 +698,8 @@ export function removeOtherNamesCommand(shell: ConfigShell, keep: string[], devi
         return [
             `telepy_old=$({ cat ~/.ssh/config ${INCLUDED_PATH} > ${both}; awk ${find} ${both}; rm -f ${both}; } 2>/dev/null)`,
             `if [ -n "\${telepy_old#*|}" ]; then ${one("~/.ssh/config")} && ${one(INCLUDED_PATH)} && echo "Telepy: ${removed} \${telepy_old#*|}" >&2; else echo "Telepy: ${none}" >&2; fi`,
+            "telepy_rc=$?",
+            stillThroughSh("${telepy_old#*|}"),
         ].join("\n") + "\n";
     }
     const list = (items: string[]) => `@(${items.map((a) => `'${a}'`).join(", ")})`;
@@ -619,6 +730,8 @@ export function removeOtherNamesCommand(shell: ConfigShell, keep: string[], devi
         ...one("$text", "$cfg"),
         ...one("$conf", "$inc"),
         `Write-Warning "Telepy: ${removed} $($old -join ', ')" } else { Write-Warning "Telepy: ${none}" }`,
+        ...scanPowershell(),
+        ...stillThroughPowershell("$old"),
     ].join("\n") + "\n";
 }
 

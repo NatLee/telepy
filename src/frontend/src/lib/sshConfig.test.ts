@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { adaptForShell, compactMarked, CARRIER_TARGETS, carrierCommand, carrierFor, CLIENT_CONFIG_KEYWORDS, hasInclude, INCLUDE_BLOCK, installCommand, LAPTOP_CARRIER, markedBlocks, parseServerStanzas, parseStanzas, removeCommand, removeOtherNamesCommand, splitServer, stanzaText, trustedStanza, type ConfigShell, type ConfigStanza } from "./sshConfig.ts";
@@ -392,6 +392,120 @@ for (const shell of ["posix", "powershell"] as ConfigShell[]) {
         h = fakeHome(null);
         assert.match(runWithStderr(shell, h, others(["work-cam"], [2])), /nothing was changed/);
         assert.equal(h.config() + h.conf() + h.backup() + h.confBackup(), "");
+    });
+
+    test(`${shell}: a host of your own that still goes through a removed name is named, and left as it was`, { skip: shell === "powershell" && !PWSH ? "set PWSH to run" : false }, () => {
+        const other = "telepy-other.example-2222";
+        const keys = (...ids: number[]) => ids.map((id) => `${ME}-device-${id}`);
+        /** 指令說的那一句裡的每一項（PowerShell 會把長的警告折行）。/ Every item of the sentence (PowerShell wraps a long warning). */
+        const left = (out: string) => {
+            const said = /a name that exists\): ?(.*)$/.exec(out.replace(/\x1b\[[0-9;]*m/g, "").replace(/\s+/g, " ").trim());
+            return said ? said[1].split(", ").map((x) => x.trim()).sort() : [];
+        };
+        /** 手寫的一段（網路頁貼的區網主機就是這個樣子）。/ A hand-written section (what the Network page's LAN block looks like). */
+        const own = (name: string, ...lines: string[]) => `Host ${name}\n    HostName 192.168.1.9\n${lines.map((l) => `    ${l}\n`).join("")}`;
+        // 每一種寫法：算不算「還經過 nas」。/ Every way to write it, and whether it still goes through nas.
+        const forms: [string, string[], boolean][] = [
+            ["plain", ["User me", "ProxyJump nas"], true],
+            ["account-and-port", ["ProxyJump me@nas:2222"], true],
+            ["equals", ["ProxyJump=nas"], true],
+            ["lowercase-key", ["proxyjump nas"], true],
+            ["second-hop", ["ProxyJump bastion,nas"], true],
+            ["url", ["ProxyJump ssh://me@nas:22"], true],
+            ["brackets", ["ProxyJump [nas]:22"], true],
+            ["then-a-comment", ["ProxyJump nas # the box in the cupboard"], true],
+            ["command", ["ProxyCommand ssh -W %h:%p nas"], true],
+            ["command-account", ["ProxyCommand ssh -W %h:%p me@nas"], true],
+            ["command-by-path", ["ProxyCommand /usr/bin/ssh -q -W %h:%p nas"], true],
+            ["command-options", ["ProxyCommand ssh -o StrictHostKeyChecking=no -l me -W %h:%p nas"], true],
+            ["command-first", ["ProxyCommand ssh nas -W %h:%p"], true],
+            ["command-jump", ["ProxyCommand ssh -J me@nas:2222 -W %h:%p bastion"], true],
+            ["command-jump-joined", ["ProxyCommand ssh -Jnas -W %h:%p bastion"], true],
+            // 不是主機的字：帳號、載具的選項、別的程式的參數、已經改好的那一行後面的註解。
+            // Words that are no host: an account, a carrier's option, another program's argument, a comment after a
+            // line that was already fixed.
+            ["an-account", ["ProxyCommand ssh -l nas -W %h:%p bastion"], false],
+            ["a-carrier-option", ["ProxyCommand /usr/local/bin/telepy _carrier --url wss://t.example/ws --prefer nas --server x"], false],
+            ["another-program", ["ProxyCommand nc nas 22"], false],
+            ["fixed-with-a-comment", ["ProxyJump work-nas # formerly nas"], false],
+            ["no-jump", ["ProxyJump none"], false],
+            // ssh 只認先出現的那一行。/ ssh honours the line that comes first.
+            ["first-wins", ["ProxyJump bastion", "ProxyJump nas"], false],
+            ["commented", ["# ProxyJump nas"], false],
+            ["other-case", ["ProxyJump NAS"], false],
+            ["longer-word", ["ProxyJump nas2"], false],
+            ["only-the-hostname", ["HostKeyAlias nas"], false],
+        ];
+        const pasted = forms.map(([name, lines]) => own(name, ...lines)).join("");
+        const expected = forms.filter(([, , yes]) => yes).map(([name]) => `${name} (through nas)`).sort();
+
+        // 設了前綴之後清舊名稱：config 裡手寫的、telepy.conf 裡貼在裝置區塊下面的，都說出來，而且一個字都不動。
+        // Cleaning the old names after a prefix: what was written by hand in config and what was pasted under the
+        // device's block in telepy.conf are both named, and not a character of them changes.
+        let h = fakeHome(pasted + "Match host elsewhere\n    ProxyJump nas\n");
+        runWithStderr(shell, h, installCommand(shell, [server("telepy.example"), full("cam", 2), full("nas", 3)], KEYS, null, LEGACY));
+        writeFileSync(join(h.home, ".ssh", "telepy.conf"), h.conf() + own("nas-printer", "Port 2200", "ProxyJump nas") + own("cam-tv other-name", "ProxyJump cam"));
+        const mineBefore = h.conf().slice(h.conf().indexOf("Host nas-printer"));
+        let out = runWithStderr(shell, h, removeOtherNamesCommand(shell, ["work-cam", "work-nas"], keys(2, 3), ME));
+        assert.match(out, /under other names: ?cam,? nas/);
+        assert.deepEqual(left(out), [...expected, "nas-printer (through nas)", "cam-tv other-name (through cam)"].sort(), out);
+        assert.ok(h.config().endsWith(pasted + "Match host elsewhere\n    ProxyJump nas\n"), h.config());
+        assert.ok(h.conf().endsWith(mineBefore), h.conf());
+        // 新名稱裝好、手寫的也改好之後：沒有東西好說。/ With the new names installed and the hand-written ones fixed: nothing to say.
+        runWithStderr(shell, h, installCommand(shell, [server("telepy.example"), full("work-cam", 2, ME, "cam"), full("work-nas", 3, ME, "nas")], KEYS, null, LEGACY));
+        assert.deepEqual(left(runWithStderr(shell, h, removeOtherNamesCommand(shell, ["work-cam", "work-nas"], keys(2, 3), ME))), []);
+
+        // 同一個指令再跑一次、名稱從來沒裝過：沒有東西「剛被拿掉」，不說（經過一個真的主機名稱的區塊不該被點名）。
+        // The same command again, and a name that was never installed: nothing was "just removed", so nothing is said
+        // (a block that goes through a real host name must not be named).
+        h = fakeHome(own("nas-printer", "ProxyJump nas") + own("lab-tv", "ProxyJump lab.example"));
+        runWithStderr(shell, h, installCommand(shell, [server("telepy.example"), full("cam", 2), full("nas", 3)], KEYS, null, LEGACY));
+        assert.deepEqual(left(runWithStderr(shell, h, removeCommand(shell, ["nas", "lab.example"], ME, LEGACY))), ["nas-printer (through nas)"]);
+        assert.deepEqual(left(runWithStderr(shell, h, removeCommand(shell, ["nas", "lab.example"], ME, LEGACY))), [], "said when the name goes, not on every run after");
+        // `Host` 行照 ssh 的讀法：註解裡的字沒有定義那個名稱，加了引號的名稱有。
+        // A `Host` line the way ssh reads it: a word in a comment does not define the name, a quoted name does.
+        for (const [line, expected] of [["Host office # via nas", ["nas-printer (through nas)"]], ['Host "nas"', []]] as [string, string[]][]) {
+            h = fakeHome(own("nas-printer", "ProxyJump nas") + `${line}\n    User me\n`);
+            writeFileSync(join(h.home, ".ssh", "telepy.conf"), markedBlocks([server("telepy.example"), full("nas", 3)]));
+            assert.deepEqual(left(runWithStderr(shell, h, removeOtherNamesCommand(shell, ["work-nas"], keys(3), ME))), expected, line);
+        }
+
+        // 移除失敗（備份寫不進去）時，多出來的那一句不能把失敗變成成功，也不能說「剛拿掉」。
+        // When the removal fails (the backup cannot be written), the added sentence must not turn the failure into a
+        // success, nor say "just removed".
+        if (shell === "posix" && process.getuid?.() !== 0) {
+            h = fakeHome(markedBlocks([server("telepy.example"), full("nas", 3)]) + own("nas-printer", "ProxyJump nas"));
+            chmodSync(join(h.home, ".ssh"), 0o500);
+            for (const command of [removeCommand(shell, ["nas"], ME, LEGACY), removeCommand(shell, ["nas"])]) {
+                const r = spawnSync("/bin/sh", ["-c", command], { env: { ...process.env, HOME: h.home }, encoding: "utf8" });
+                assert.notEqual(r.status, 0, r.stderr);
+                assert.doesNotMatch(r.stderr, /just removed/);
+            }
+            chmodSync(join(h.home, ".ssh"), 0o700);
+        }
+
+        // 拿掉的名稱還有別的 Host 叫（別台 Telepy 的同名區塊留著）：經過它的主機還連得到某個地方，不說。
+        // A removed name that another Host still carries (another Telepy server's block of that name stays): a host
+        // going through it still reaches something, so nothing is said.
+        h = fakeHome(markedBlocks([server("telepy.example"), full("pi", 1)]) + own("pi-tv", "ProxyJump pi"));
+        writeFileSync(join(h.home, ".ssh", "telepy.conf"), markedBlocks([server("other.example", other), full("pi", 9, other)]));
+        out = runWithStderr(shell, h, removeOtherNamesCommand(shell, ["work-pi"], keys(1), ME));
+        assert.match(out, /under other names: ?pi/);
+        assert.deepEqual(left(out), []);
+
+        // 「之後要移除」的指令也一樣（有沒有給這台的身分都說）；被留下來的別台同名區塊不算拿掉。
+        // The "remove later" command says it too (with or without this server's identity); another server's block of
+        // the name that was left alone does not count as removed.
+        for (const mine of [LEGACY, null]) {
+            h = fakeHome(own("nas-printer", "ProxyJump nas") + own("cam-tv", "ProxyJump cam"));
+            runWithStderr(shell, h, installCommand(shell, [server("telepy.example"), full("cam", 2), full("nas", 3)], KEYS, null, LEGACY));
+            assert.deepEqual(left(runWithStderr(shell, h, removeCommand(shell, ["nas"], ME, mine))), ["nas-printer (through nas)"]);
+            assert.deepEqual(hosts(h.flat()).sort(), [ME, "cam", "nas-printer", "cam-tv"].sort());
+        }
+        h = fakeHome(markedBlocks([server("other.example", other), full("pi", 9, other)]) + own("pi-tv", "ProxyJump pi"));
+        out = runWithStderr(shell, h, removeCommand(shell, ["pi"], ME, LEGACY));
+        assert.match(out, /left alone[^\n]*pi/);
+        assert.deepEqual(left(out), []);
     });
 
     test(`${shell}: old shared-alias blocks count as ours unless the shared block is another server's`, { skip: shell === "powershell" && !PWSH ? "set PWSH to run" : false }, () => {

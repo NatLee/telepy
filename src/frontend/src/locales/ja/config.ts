@@ -271,6 +271,7 @@ export const config: Record<keyof typeof source, string> = {
     "config.names.old.byHand": "手で貼り付けたブロックには Telepy の目印がないため、このコマンドでは削除されません。ファイルを開いて自分で削除してください。",
 
     "config.remove.others": "これらのデバイスに、別の名前で書かれたブロックが残っていますか（接頭辞を変えた、トンネルの名前を変えた、別のアカウント）。次のコマンドで削除でき、何を削除したかが表示されます。",
+    "config.remove.through": "削除された名前を経由している自分のホスト（「ネットワーク」ページから貼り付けた LAN ホストなど）は、そのまま残ります。どれなのかはコマンドが表示するので、今ある名前に直してください。",
 
     "config.names.rereading": "設定を読み直しています…",
 };
