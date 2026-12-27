@@ -136,7 +136,7 @@ function VerdictBox({ path }: { path: DecisionPath | null }) {
                 {t(outcome ? OUTCOME_KEY[outcome] : "commands.flow.outcome.idle")}
             </span>
             {detail && <span className="text-xs leading-snug text-muted-foreground [overflow-wrap:anywhere]">{detail}</span>}
-            {approvers && <span className="text-xs leading-snug text-foreground">{approvers}</span>}
+            {approvers && <span className="text-xs leading-snug text-foreground [overflow-wrap:anywhere]">{approvers}</span>}
         </li>
     );
 }
