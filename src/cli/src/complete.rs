@@ -516,6 +516,52 @@ pub fn targets(word: &str, tunnels: &[Tunnel], with_account: bool, accounts_of: 
     tunnel_cands(tunnels, word, "")
 }
 
+/// `telepy ssh` 的目標：`<通道>[@帳號]`，斜線之後是裝置後面的主機（`box/`、`box@pi/admin@`）；寫法就是指令收的，
+/// 沒有 `cp` 那個冒號。斜線前面不是通道就沒有可補的。
+/// The target of `telepy ssh`: `<tunnel>[@account]`, and after a slash the hosts behind the device (`box/`,
+/// `box@pi/admin@`), written as the command takes them, without the colon `cp` puts there. When what is before the
+/// slash is no tunnel there is nothing to offer.
+pub fn ssh_targets(word: &str, tunnels: &[Tunnel], accounts_of: impl Fn(i64) -> Vec<String>, hosts_of: impl Fn(i64) -> Vec<Host>) -> Vec<Cand> {
+    let Some((device, rest)) = word.split_once('/') else { return targets(word, tunnels, true, accounts_of) };
+    let Some(t) = tunnel_of(device, tunnels) else { return Vec::new() };
+    let (login, host) = rest.rsplit_once('@').map_or(("", rest), |(l, h)| (l, h));
+    let before = if login.is_empty() { format!("{device}/") } else { format!("{device}/{login}@") };
+    let hosts = hosts_of(t.id);
+    // 補上去的字，指令要讀得回同一台：標籤裡有 `@`、`:`、`/` 的會被讀成登入、port 或別的主機，好幾台同一個標籤的指令
+    // 會拒絕——這些都改補位址。/ What is offered has to read back in the command as that host: a label with `@`, `:` or
+    // `/` in it would be read as a login, a port or another host, and a label several hosts share is refused by the
+    // command, so for those the address is offered.
+    let reads_back = |label: &str| {
+        let alone = hosts.iter().filter(|h| h.label.eq_ignore_ascii_case(label) || h.address == label).count() == 1;
+        alone && matches!(target::ssh_target(&format!("{before}{label}")), Ok(target::SshTarget::Lan { host, port: None, login: read, .. }) if host == label && read.as_deref().unwrap_or_default() == login)
+    };
+    // 跟 [`lan_hosts`] 一樣：有標籤的補標籤（說明是位址），開始打數字就補位址；只是每一台自己算，同名的不會併成一個。
+    // As [`lan_hosts`]: a label where there is one (the address as its help), addresses once digits are typed; only each
+    // host is worked out by itself, so hosts of one name are not folded into one.
+    let by_address = host.starts_with(|c: char| c.is_ascii_digit());
+    // 通道清單換成指令解析用的樣子，問的就是同一個函式（`cmd::keeps_its_slash`）。/ The tunnel list in the shape the
+    // commands resolve from, so the very same function is asked (`cmd::keeps_its_slash`).
+    let as_the_commands_see: Vec<serde_json::Value> = tunnels.iter().map(|t| serde_json::json!({ "id": t.id, "host_friendly_name": t.name })).collect();
+    let mut out: Vec<Cand> = Vec::new();
+    for h in &hosts {
+        // 補出來的整個字若剛好是另一條通道的名稱（很舊、名稱裡有 `/` 的），指令會把它當成那條通道：改補位址。
+        // A whole word that happens to be another tunnel's name (a very old one with a `/` in it) would be taken for that
+        // tunnel by the command: the address is offered then.
+        let a_tunnel = |value: &str| crate::cmd::keeps_its_slash(&as_the_commands_see, &format!("{before}{value}"));
+        let named = !by_address && !h.label.is_empty() && reads_back(&h.label) && !a_tunnel(&h.label);
+        let value = if named { &h.label } else { &h.address };
+        // 打的字對得上補出來的字，或對得上它的標籤（補的是位址時，打 `cam` 也找得到那兩台叫 cam 的）。
+        // What was typed begins the word offered, or its label (with the address offered, typing `cam` still finds the two called cam).
+        let begins = |text: &String| !text.is_empty() && !starting_with(std::slice::from_ref(text), host).is_empty();
+        if value.is_empty() || a_tunnel(value) || !(begins(value) || (!by_address && begins(&h.label))) {
+            continue;
+        }
+        let other = if named { &h.address } else if h.label.is_empty() { &h.what } else { &h.label };
+        out.push(Cand { value: format!("{before}{value}"), help: Some(other.clone()).filter(|o| !o.is_empty()).or(Some("LAN host".into())) });
+    }
+    out
+}
+
 /// 區網主機：有名字的補名字（說明是位址），沒有的補位址；開始打數字就全部補位址。
 /// LAN hosts: by label (the address is the help), or by address when there is none; once digits are typed, by address.
 pub fn lan_hosts(word: &str, hosts: &[Host]) -> Vec<Cand> {
@@ -634,6 +680,13 @@ pub fn tunnel(current: &OsStr) -> Vec<CompletionCandidate> {
 /// `<tunnel>[@account]`。
 pub fn target(current: &OsStr) -> Vec<CompletionCandidate> {
     with_accounts(current, true)
+}
+
+/// `telepy ssh`：`<tunnel>[@account]`，或斜線後面裝置背後的主機。/ `telepy ssh`: `<tunnel>[@account]`, or after a slash a host behind the device.
+pub fn ssh_target(current: &OsStr) -> Vec<CompletionCandidate> {
+    let (server, list) = tunnels();
+    let Some(server) = server else { return Vec::new() };
+    out(ssh_targets(&word(current), &list, |id| accounts(&server, id), |id| hosts(&server, id)))
 }
 
 /// scp / rsync：本機路徑加上 `<tunnel>:`。/ scp / rsync: local paths plus `<tunnel>:`.
@@ -794,6 +847,41 @@ mod tests {
         let cand = |v: &str, h: &str| Cand { value: v.into(), help: (!h.is_empty()).then(|| h.into()) };
         assert_eq!(lan_hosts("", &hosts(1)), [cand("nas", "10.0.0.5"), cand("10.0.0.7", "printer.lan")]);
         assert_eq!(lan_hosts("1", &hosts(1)), [cand("10.0.0.5", "nas"), cand("10.0.0.7", "printer.lan")]);
+    }
+
+    /// `telepy ssh` 斜線後面補的字，指令要讀得回同一台：標籤裡有 `@`、`:` 的會被讀成登入或 port，兩台同一個標籤的指令
+    /// 會拒絕，這些都補位址（說明寫標籤）。
+    /// What is offered after the slash of `telepy ssh` reads back in the command as that host: a label with `@` or `:`
+    /// in it would be read as a login or a port, and a label two hosts share is refused, so those get their address (with
+    /// the label as the help).
+    #[test]
+    fn ssh_offers_hosts_in_a_spelling_that_reads_back() {
+        let l = list();
+        let host = |address: &str, label: &str| Host { address: address.into(), label: label.into(), what: String::new() };
+        let behind = |_: i64| vec![host("10.0.0.5", "nas"), host("10.0.0.6", "backup@nas"), host("10.0.0.7", "web:8080"), host("10.0.0.8", "cam"), host("10.0.0.9", "cam"), host("10.0.0.10", "")];
+        let accounts = |_: i64| vec!["pi".to_string()];
+        let got = |word: &str| values(ssh_targets(word, &l, accounts, behind));
+        assert_eq!(got("box/"), ["box/nas", "box/10.0.0.6", "box/10.0.0.7", "box/10.0.0.8", "box/10.0.0.9", "box/10.0.0.10"]);
+        assert_eq!(got("box@pi/admin@n"), ["box@pi/admin@nas"]);
+        assert_eq!(got("box/1"), ["box/10.0.0.5", "box/10.0.0.6", "box/10.0.0.7", "box/10.0.0.8", "box/10.0.0.9", "box/10.0.0.10"]);
+        assert_eq!(got("box/cam"), ["box/10.0.0.8", "box/10.0.0.9"], "typing a label two hosts share finds both, by address");
+        // 每一個補出來的字，指令讀回去就是那個位址或那個獨一無二的標籤。/ Each word offered reads back as that address or that one label.
+        for word in got("box/") {
+            let Ok(target::SshTarget::Lan { host, login: None, port: None, .. }) = target::ssh_target(&word) else { panic!("{word}") };
+            assert!(behind(1).iter().filter(|h| h.address == host || h.label == host).count() == 1, "{word}");
+        }
+        assert!(got("nope/").is_empty() && got("bo") == values(targets("bo", &l, true, accounts)));
+        // 有一條（很舊的）通道名稱裡有 `/`：補出來的字若會被讀成它，改補位址；連位址也會的就不補。
+        // With a (very old) tunnel that has a `/` in its name: a word that would be read as it gets the address instead,
+        // and is left out when the address would be read so too.
+        let old = [l.clone(), vec![t(8, "box/nas", "online", &[]), t(9, "box/admin", "online", &[])]].concat();
+        let with_old = |word: &str| values(ssh_targets(word, &old, accounts, behind));
+        assert_eq!(with_old("box/n"), ["box/10.0.0.5"]);
+        assert!(with_old("box/admin@n").is_empty() && with_old("box/admin@1").is_empty());
+        for word in with_old("box/") {
+            let seen: Vec<serde_json::Value> = old.iter().map(|t| serde_json::json!({ "id": t.id, "host_friendly_name": t.name })).collect();
+            assert!(!crate::cmd::keeps_its_slash(&seen, &word), "{word}");
+        }
     }
 
     #[test]

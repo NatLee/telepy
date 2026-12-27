@@ -11,7 +11,7 @@ import { Loader2 } from "lucide-react";
 import { AnnotatedCommand, CommandBar, InlineCommand } from "@/components/cheatsheet/CommandView";
 import { CodeBlock } from "@/components/ui/CodeBlock";
 import { CopyButton } from "@/components/ui/CopyButton";
-import { forwardCommand } from "@/lib/lanWeb";
+import { forwardCommand, shellCommand } from "@/lib/lanWeb";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Section } from "@/components/ui/section";
@@ -49,7 +49,7 @@ function ForwardRow({ target, host, port, mode, tunnelName }: { target: ConnectT
  * `own` = the device's own services: forwarding only (logging in, copying through the jump and ProxyJump make no
  * sense for the device itself).
  */
-export function LanCommands({ host, target, login, tunnelName, own = false }: { host: LanHost; target: ConnectTarget | null; login: string; tunnelName: string; own?: boolean }) {
+export function LanCommands({ host, target, login, tunnelName, deviceUser = null, own = false }: { host: LanHost; target: ConnectTarget | null; login: string; tunnelName: string; deviceUser?: string | null; own?: boolean }) {
     const { t, tn } = useI18n();
     const [mode, setMode] = useState<ConnectMode>("direct");
     const [upload, setUpload] = useState(true);
@@ -62,6 +62,15 @@ export function LanCommands({ host, target, login, tunnelName, own = false }: { 
     const ports = own ? host.open_ports : host.open_ports.filter((p) => p !== host.ssh_port);
     const extra = isValidPort(otherPort.trim()) ? Number(otherPort.trim()) : null;
     const login1 = lanSshSegments(target, host, login, mode);
+    // 同一件事的 telepy CLI 版。登入帳號還沒填好（空的）就不給：少了它 CLI 會改用存的那個，跟你正在打的不一樣。裝置的
+    // 帳號是面板上選的那一個（`deviceUser`；沒有就只寫通道），不看 `target.username`：那個欄位在還不知道時是佔位字。
+    // The same with the telepy CLI. Not while the login is still empty: without it the CLI would use the saved one,
+    // which is not what is being typed. The device account is the one chosen in the panel (`deviceUser`; none = the
+    // tunnel alone), not `target.username`, which holds a stand-in while it is not known.
+    // 通道名稱裡有 `/` 的（很舊的名稱）也不給：CLI 會把整個字讀成那台裝置本身。
+    // Nor for a tunnel with a `/` in its name (a very old name): the CLI would read the whole word as that device itself.
+    // 裝置帳號裡有 `/` 的一樣：斜線留給主機，寫出來的字 CLI 不收。/ The same for a device account with a `/` in it: the slash is the host's, and the CLI would not take the word.
+    const shell = login && !tunnelName.includes("/") && !(deviceUser ?? "").includes("/") ? shellCommand(tunnelName, deviceUser || null, host.address, host.ssh_port, login) : null;
 
     return (
         // 依面板自己的寬度排（旁邊有樹時面板只有 34rem，看視窗寬度的 sm: 會排錯）。
@@ -92,6 +101,13 @@ export function LanCommands({ host, target, login, tunnelName, own = false }: { 
                     <summary className="cursor-pointer text-xs text-primary hover:underline">{t("network.cmd.breakdown")}</summary>
                     <div className="mt-2 min-w-0"><AnnotatedCommand segments={login1} /></div>
                 </details>
+                {shell && (
+                    <div className="flex items-center gap-1.5 text-xs text-muted-foreground" data-shell-cli>
+                        <span className="shrink-0">{t("network.cmd.orCli")}</span>
+                        <code className="min-w-0 flex-1 font-mono text-foreground/80 [overflow-wrap:anywhere]">{shell}</code>
+                        <CopyButton value={shell} className="size-7" />
+                    </div>
+                )}
             </Section>
             )}
 

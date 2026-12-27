@@ -173,7 +173,7 @@ export const cli: Record<keyof typeof source, string> = {
     "cli.ex.lanOs": "マシンの OS を調べる",
     "cli.ex.lanOsNote": "指定したマシンだけ：デバイスが ping し、Telepy が SSH のあいさつを読み、SMB サーバーに尋ねます（ログインなし）。デバイスに nmap と root があれば nmap -O も実行。lan show で保存した結果を表示します。",
     "cli.ex.lanShell": "デバイスの向こうにあるマシンのシェル",
-    "cli.ex.lanShellNote": "デバイス自身の ssh がそのマシンにログインします。デバイスの鍵を使うか、パスワードを尋ねます。--ssh-opt -t で端末が付きます。",
+    "cli.ex.lanShellNote": "デバイスを経由してそのマシンに接続します。ログインには自分の鍵かパスワードを使います。<tunnel>/ だけなら一覧からマシンを選べます。",
     "cli.ex.lanCp": "デバイスの奥のマシンとファイルをやり取りする",
     "cli.ex.lanCpNote": "スラッシュの後にマシンを書きます：<tunnel>/[login@]<host>:<path>。ホストはラベル・アドレス・id のどれでも構いません。デバイスの sshd が中継を開き、Telepy は自分の鍵でログインします。パスワードを使うには TELEPY_LAN_PASSWORD を設定します（一度だけ使い、保存しません）。",
     "cli.ex.lanScan": "LAN をスキャンして、各マシンが何かを見る",

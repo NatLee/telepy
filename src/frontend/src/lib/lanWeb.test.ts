@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { forwardCommand, hasWeb, parseWebInput, sameBrowser, shortUrl, WEB_HTTP_PORTS, WEB_HTTPS_PORTS, webLinks, webScheme, webUrl } from "./lanWeb.ts";
+import { forwardCommand, hasWeb, shellCommand, parseWebInput, sameBrowser, shortUrl, WEB_HTTP_PORTS, WEB_HTTPS_PORTS, webLinks, webScheme, webUrl } from "./lanWeb.ts";
 
 test("the port tables match the backend's", () => {
     const rust = readFileSync(new URL("../../../backend-api/src/lan/web.rs", import.meta.url), "utf8");
@@ -54,4 +54,19 @@ test("short labels and browser identity", () => {
 test("the CLI command for your own browser", () => {
     assert.equal(forwardCommand("office-pi", "pi", "192.168.1.10", 8080), "telepy forward office-pi@pi 192.168.1.10:8080 --open");
     assert.equal(forwardCommand("my box", null, "192.168.1.10", 443), "telepy forward 'my box' 192.168.1.10:443 --open");
+    // 在那台主機上開 shell：整個目標是一個字（要加引號就整段加），22 不寫，IPv6 加中括號；CLI 的 `target::ssh_target` 讀的寫法。
+    // A shell on that host: the whole target is one word (quoted as a whole when it has to be), 22 is left out, IPv6 goes
+    // in brackets; the spelling the CLI's `target::ssh_target` reads.
+    for (const [args, want] of [
+        [["office-pi", "pi", "192.168.1.10", 22, "admin"], "telepy ssh office-pi@pi/admin@192.168.1.10"],
+        [["office-pi", "pi", "192.168.1.10", 2222, "admin"], "telepy ssh office-pi@pi/admin@192.168.1.10:2222"],
+        [["office-pi", null, "nas.lan", 22, "root"], "telepy ssh office-pi/root@nas.lan"],
+        [["my box", "pi", "192.168.1.10", 22, "admin"], "telepy ssh 'my box@pi/admin@192.168.1.10'"],
+        [["office-pi", "pi", "fd00::1", 22, "admin"], "telepy ssh 'office-pi@pi/admin@[fd00::1]'"],
+        [["office-pi", "pi", "fd00::1", 2200, "admin"], "telepy ssh 'office-pi@pi/admin@[fd00::1]:2200'"],
+        [["office-pi", "pi", "[fd00::1]", 22, "admin"], "telepy ssh 'office-pi@pi/admin@[fd00::1]'"],
+        [["office-pi", "pi", "192.168.1.10", 22, "Alice Smith"], "telepy ssh 'office-pi@pi/Alice Smith@192.168.1.10'"],
+    ] as [[string, string | null, string, number, string], string][]) {
+        assert.equal(shellCommand(...args), want);
+    }
 });

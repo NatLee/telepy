@@ -172,7 +172,7 @@ export const cli = {
     "cli.ex.lanOs": "Find out which system a machine runs",
     "cli.ex.lanOsNote": "Only for the machine you name: the device pings it, Telepy reads its SSH greeting and asks its SMB server (no login); nmap -O runs too when the device has nmap and root. lan show prints the stored result.",
     "cli.ex.lanShell": "A shell on a machine behind the device",
-    "cli.ex.lanShellNote": "The device's own ssh logs in to that machine, with the device's keys or a password prompt; --ssh-opt -t gives it a terminal.",
+    "cli.ex.lanShellNote": "Through the device to that machine; you sign in to it with your own key or password. <tunnel>/ alone lists the machines to pick from.",
     "cli.ex.lanCp": "Copy files to or from a machine behind the device",
     "cli.ex.lanCpNote": "Write the machine after a slash: <tunnel>/[login@]<host>:<path>, the host by its label, address or id. The device's sshd opens the hop and Telepy logs in with its key; set TELEPY_LAN_PASSWORD to use a password instead (used once, never stored).",
     "cli.ex.lanScan": "Scan the LAN and see what each machine is",

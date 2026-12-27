@@ -222,6 +222,9 @@ telepy ssh box@pi -- uname -a              # <通道>@<帳號>（寫成 pi@box �
 telepy ssh box -N -L 8080:localhost:80     # 轉發一個連接埠、不開 shell（見「連接埠轉發」）
 telepy ssh box -i ~/.ssh/id_work           # 兩段連線都用指定的金鑰
 telepy ssh box --ssh-opt "-o ServerAliveInterval=30"   # 其他任何 ssh 選項（可重複；scp / sftp 也適用）
+telepy ssh box/nas                         # 在 box 後面的一台機器上開 shell：寫 `telepy lan ls` 裡的標籤或位址
+telepy ssh box/                            # 從清單裡選一台
+telepy ssh box@pi/admin@192.168.1.20:2222 --ssh-opt "-i ~/.ssh/nas_key"   # 裝置的帳號、登入帳號、port，還有只給那台機器用的金鑰
 telepy scp ./build.tar.gz box@pi:/tmp/
 telepy scp -r box@pi:/var/log/app ./logs
 telepy sftp box@pi
@@ -487,6 +490,8 @@ telepy lan edit box nas --labels rack-2,prod --note "top shelf"   # 標籤與備
 ```
 
 列出與 `show` 只需要 `tunnels:read`；`scan` 需要 `network:scan`。新增和移除需要 `tunnels:manage`，而這個 scope 只有 API token 拿得到。
+
+**在其中一台開 shell**：`telepy ssh <tunnel>/<host>` 用系統的 ssh 經過裝置，連到它後面的一台機器。主機寫 `telepy lan ls` 裡的標籤或位址；登入帳號與 port 可以寫出來（`box/admin@nas:2222`），沒寫就用那台主機存的，再沒有就是 ssh 自己預設的登入帳號與 port 22。在終端機裡打 `telepy ssh box/` 會列出主機讓你選；在終端機裡，`lan ls` 與 `lan scan` 看到哪台開著 SSH 時，最後也會附一行可以直接複製的指令。登入那台機器是你自己的事，用你自己的金鑰或 ssh 問的密碼：Telepy 的金鑰留在伺服器上，所以這跟網頁終端機與 `telepy cp box/nas:…` 的登入方式不一樣。`-i` 是連到 Telepy 與裝置那幾段用的金鑰；只給那台機器用的金鑰寫在 `--ssh-opt "-i ~/.ssh/nas_key"`，整個 `--ssh-opt` 都是給最後那一段的，`-L`、`-R`、`-D` 也是；它加得了選項，改不了連線要去哪裡。你的 ssh agent 裡的金鑰會照 ssh 平常的做法拿去試那台機器。`telepy ssh` 在兩次 shell 之間留著的那條連線，這裡用不到。它的主機金鑰照 Telepy 伺服器與通道分開記在 `~/.ssh/telepy/lan/`，不進 `~/.ssh/known_hosts`：家裡與公司的 192.168.1.20 是兩台機器。telepy 不認得的名稱是錯誤，不會拿去查 DNS：請寫位址，或用 `telepy lan add` 給那台主機一個標籤。裝置的 sshd 要允許轉送（`AllowTcpForwarding`）；裝置是 Mac 時，主機要寫成位址。
 
 掃描預設會對每個開著的網頁 port 送一個 `GET /`（HTTPS 的還會看它的憑證），才分得出路由器、NAS 還是 Proxmox；那些機器的紀錄裡會看到一筆從裝置來的普通瀏覽器請求（桌面版 Chrome；管理員可以在網站設定 → 裝置與網路換成別的 User-Agent）。其他 port 只聽、不送。`--no-identify` 就不送那個 GET。
 

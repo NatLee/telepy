@@ -62,6 +62,61 @@ pub fn split_lan(raw: &str) -> (String, Option<LanSide>) {
     (device.to_string(), Some(side))
 }
 
+/// `telepy ssh` 的目標：裝置本身、裝置後面要選的一台（`box/`）、或說好的那一台。
+/// What `telepy ssh` is pointed at: the device itself, a host behind it still to be picked (`box/`), or a named one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SshTarget {
+    Device(String),
+    LanPick(String),
+    Lan { device: String, login: Option<String>, host: String, port: Option<u16> },
+}
+
+/// `<通道>[@帳號]` | `<通道>[@帳號]/` | `<通道>[@帳號]/[登入@]<主機>[:port]`（IPv6 加中括號）。第一個 `/` 起算是區網主機；
+/// 寫不對的（少了登入或主機、多一個 `/`、中括號沒關、port 不是 1–65535）在這裡就說，不必問伺服器。跟 [`split_lan`]
+/// （`cp` 用的）不一樣的地方：`box/` 是「讓我選」，而且讀得出 port。
+/// `<tunnel>[@account]`, `<tunnel>[@account]/`, or `<tunnel>[@account]/[login@]<host>[:port]` (IPv6 in brackets). The
+/// first `/` begins the LAN host; what is written wrongly (a missing login or host, another `/`, an unclosed bracket, a
+/// port that is not 1–65535) is said here, with no server asked. Unlike [`split_lan`] (which `cp` uses), `box/` means
+/// "let me pick", and a port is read.
+pub fn ssh_target(raw: &str) -> Result<SshTarget, String> {
+    let Some((device, rest)) = raw.split_once('/') else { return Ok(SshTarget::Device(raw.to_string())) };
+    let form = ts!("<tunnel>[@account]/[login@]<host>[:port]");
+    if device.is_empty() {
+        return Err(tr!("'{raw}': the tunnel before the / is missing. Write it as {form}."));
+    }
+    if rest.is_empty() {
+        return Ok(SshTarget::LanPick(device.to_string()));
+    }
+    if rest.contains('/') {
+        return Err(tr!("'{raw}' has more than one /. Write it as {form}."));
+    }
+    let (login, to) = match rest.rsplit_once('@') {
+        Some((login, to)) => (Some(login), to),
+        None => (None, rest),
+    };
+    if login == Some("") {
+        return Err(tr!("'{raw}': the login before the @ is missing. Write it as {form}."));
+    }
+    if to.is_empty() {
+        return Err(tr!("'{raw}': the host after the @ is missing. Write it as {form}."));
+    }
+    let (host, port) = crate::forward::parse_to(to)?;
+    if host.is_empty() {
+        return Err(tr!("'{raw}': the host is missing. Write it as {form}."));
+    }
+    Ok(SshTarget::Lan { device: device.to_string(), login: login.map(str::to_string), host, port })
+}
+
+/// [`ssh_target`] 讀得回同一個地方的寫法：`<裝置那段>/<位址>[:port]`，IPv6 加中括號。
+/// The spelling [`ssh_target`] reads back as the same place: `<device part>/<address>[:port]`, IPv6 in brackets.
+pub fn ssh_target_text(device: &str, address: &str, port: Option<u16>) -> String {
+    let host = if address.contains(':') { format!("[{address}]") } else { address.to_string() };
+    match port {
+        Some(port) => format!("{device}/{host}:{port}"),
+        None => format!("{device}/{host}"),
+    }
+}
+
 /// 名稱是 `typed` 的那一個：一字不差的先，沒有才看只差大小寫的。/ The one whose name is `typed`: to the letter first, and only then one that differs in case.
 pub(crate) fn called<'a, T>(all: &'a [T], name: impl Fn(&T) -> &str, typed: &str) -> Option<&'a T> {
     all_called(all, name, typed).first().copied()
@@ -126,6 +181,35 @@ pub fn label_matches(labels: &[String], want: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_target_of_ssh_is_a_device_a_pick_or_a_host_behind_it() {
+        let lan = |device: &str, login: Option<&str>, host: &str, port: Option<u16>| Ok(SshTarget::Lan { device: device.into(), login: login.map(str::to_string), host: host.into(), port });
+        for (raw, want) in [
+            ("box", Ok(SshTarget::Device("box".into()))),
+            ("box@pi", Ok(SshTarget::Device("box@pi".into()))),
+            ("box/", Ok(SshTarget::LanPick("box".into()))),
+            ("box@pi/", Ok(SshTarget::LanPick("box@pi".into()))),
+            ("box/nas", lan("box", None, "nas", None)),
+            ("box@pi/admin@192.168.1.9", lan("box@pi", Some("admin"), "192.168.1.9", None)),
+            ("box/admin@nas:2222", lan("box", Some("admin"), "nas", Some(2222))),
+            ("box/[fd00::1]:22", lan("box", None, "fd00::1", Some(22))),
+            ("box/me@[fd00::1]", lan("box", Some("me"), "fd00::1", None)),
+            ("box/fd00::1", lan("box", None, "fd00::1", None)),
+            // 登入名稱裡的 @ 留在登入那一邊（主機不會有 @）。/ An @ inside a login stays with the login (a host has none).
+            ("box/me@corp@nas", lan("box", Some("me@corp"), "nas", None)),
+        ] {
+            assert_eq!(ssh_target(raw), want, "{raw}");
+        }
+        for wrong in ["/nas", "box/admin@", "box/@nas", "box/a/b", "box/nas/", "box/[fd00::1", "box/nas:0", "box/nas:70000", "box/nas:ssh", "box/:22"] {
+            assert!(ssh_target(wrong).is_err(), "{wrong}");
+        }
+        // 印出來的寫法讀得回同一個地方。/ What is printed reads back as the same place.
+        for (address, port) in [("192.168.1.9", None), ("192.168.1.9", Some(2222)), ("fd00::1", None), ("fd00::1", Some(22))] {
+            let text = ssh_target_text("box@pi", address, port);
+            assert_eq!(ssh_target(&text), lan("box@pi", None, address, port), "{text}");
+        }
+    }
 
     #[test]
     fn lan_hosts_follow_a_slash() {

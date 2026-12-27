@@ -50,6 +50,8 @@ interface CommandSpec {
 
 /** `<通道>` 或 `<通道>@<帳號>`。/ `<tunnel>` or `<tunnel>@<account>`. */
 const target: Label = (v) => ({ key: v.includes("@") ? "sheet.part.telepyTarget" : "cli.part.tunnel" });
+/** `telepy ssh` 的目標：斜線後面是裝置後面的一台機器。/ The target of `telepy ssh`: after a slash, a machine behind the device. */
+const sshTarget: Label = (v) => ({ key: v.includes("/") ? "sheet.part.telepyLanTarget" : v.includes("@") ? "sheet.part.telepyTarget" : "cli.part.tunnel" });
 const tunnel: Label = "cli.part.tunnel";
 const host: Label = "cli.part.lanHost";
 const browserId: Label = "cli.part.browserId";
@@ -162,7 +164,7 @@ export const CLI_PARTS: Readonly<Record<string, CommandSpec>> = {
     "share decline": { is: "cli.part.shareDecline", args: ["cli.part.shareRequest"] },
     ls: { is: "cli.part.ls", flags: { "--online": { label: "cli.part.online" }, "--json": json } },
     status: { is: "cli.part.status", args: [tunnel] },
-    ssh: { is: "sheet.part.telepySsh", args: [target], flags: SSH_FLAGS, rest: remote },
+    ssh: { is: "sheet.part.telepySsh", args: [sshTarget], flags: SSH_FLAGS, rest: remote },
     exec: {
         is: "cli.part.exec",
         args: [target],

@@ -78,6 +78,22 @@ pub(crate) fn resolve(tunnels: &[Value], raw: &str) -> Result<(Value, Option<Str
     bail!("{}", target::unknown(&tr!("No tunnel called '{raw}'"), raw, &names))
 }
 
+/// 這個字，指令讀出來是不是一條**名稱裡有 `/`** 的通道（很舊的名稱；現在取不了）。`telepy ssh` 只對這種字保留原本的
+/// 意思（那台裝置），其他有 `/` 的字一律是「裝置後面的主機」。答案就是 [`resolve`] 的答案，不另外寫一套比對：自己寫的
+/// 那一版在兩條通道都對得上時（`box@pi/nas`，有 `box` 也有 `pi/nas`）選的跟 `resolve` 不一樣。**執行、選完印的那一行、
+/// Tab、`lan ls` 的提示都問這一個函式**：telepy 自己寫出來的字若會被讀成那種通道，就不寫（照抄會連到另一台）。帳號裡的
+/// `/` 不算：這個寫法把 `/` 留給主機，`@帳號` 之後的 `/` 一律開始主機那一段。
+/// Whether a word, read as the commands read it, is a tunnel **with a `/` in its name** (a very old name; none can be
+/// given now). `telepy ssh` keeps the old meaning (that device) for such a word only; any other word with a `/` is "a
+/// host behind the device". The answer is [`resolve`]'s own, not a second way of matching: a hand-written one chose
+/// differently from `resolve` where two tunnels fit (`box@pi/nas` with both `box` and `pi/nas` there). **Running, the
+/// line after a pick, Tab and the hint of `lan ls` all ask this one function**: a word telepy itself writes that would
+/// be read as such a tunnel is not written (copied, it would open another machine). A `/` in an account does not
+/// count: this spelling keeps `/` for the host, and after `@account` a `/` always begins the host's part.
+pub(crate) fn keeps_its_slash(tunnels: &[Value], word: &str) -> bool {
+    word.contains('/') && resolve(tunnels, word).is_ok_and(|(tunnel, _)| name_of(&tunnel).contains('/'))
+}
+
 /// 要用的那一台：哪一條通道、哪個帳號。選單選出來的與打的字讀出來的（[`Device::typed`]）是同一種東西，之後的步驟都拿它，
 /// 不再把它寫成字又讀回來（名稱是 `@box`、或是別條的編號時，讀回來會是別台）。
 /// The device to use: which tunnel and which account. What a menu picked and what typed text reads as ([`Device::typed`])

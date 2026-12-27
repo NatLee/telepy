@@ -515,9 +515,9 @@
     "zh-TW": "裝置後面那台機器的 shell",
     "ja": "デバイスの向こうにあるマシンのシェル"
   },
-  "The device's own ssh logs in to that machine, with the device's keys or a password prompt; --ssh-opt -t gives it a terminal.": {
-    "zh-TW": "由裝置自己的 ssh 登入那台機器，用裝置的金鑰或問你密碼；--ssh-opt -t 讓它有一個終端機。",
-    "ja": "デバイス自身の ssh がそのマシンにログインします。デバイスの鍵を使うか、パスワードを尋ねます。--ssh-opt -t で端末が付きます。"
+  "Through the device to that machine; you sign in to it with your own key or password. <tunnel>/ alone lists the machines to pick from.": {
+    "zh-TW": "經裝置連到那台機器；登入它用的是你自己的金鑰或密碼。只寫 <tunnel>/ 會列出機器讓你選。",
+    "ja": "デバイスを経由してそのマシンに接続します。ログインには自分の鍵かパスワードを使います。<tunnel>/ だけなら一覧からマシンを選べます。"
   },
   "Copy files to or from a machine behind the device": {
     "zh-TW": "跟裝置後面的機器互傳檔案",

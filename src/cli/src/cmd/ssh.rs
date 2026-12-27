@@ -280,7 +280,207 @@ fn ready(api: &Api, word: &str, target: Option<&str>, opts: &SshOpts) -> Result<
     prepared(api, &device, opts)
 }
 
+/// 區網主機的主機金鑰放哪：`<telepy 的 ssh 資料夾>/lan/<伺服器網址的摘要>/<通道 id>.known_hosts`。私有位址到處重複
+/// （家裡與公司的 192.168.1.9 是兩台機器），所以不進 `~/.ssh/known_hosts`，照伺服器與通道分開；也不跟裝置的那個檔同一個
+/// 名稱空間（那個檔每次照伺服器的回答重寫）。這個檔 telepy 從不寫：裡面是人答應過的信任，伺服器重建不出來。
+/// Where a LAN host's host key is kept: `<telepy's ssh folder>/lan/<digest of the server's address>/<tunnel id>.known_hosts`.
+/// Private addresses repeat everywhere (192.168.1.9 at home and at work are two machines), so they stay out of
+/// `~/.ssh/known_hosts` and apart by server and tunnel; nor do they share a name space with the device's own file
+/// (rewritten from the server's answer each time). telepy never writes this file: it holds trust a person gave, which
+/// no server answer can rebuild.
+fn lan_known_hosts(server: &str, tunnel: i64) -> PathBuf {
+    let digest: String = update::sha256_hex(server.as_bytes()).chars().take(8).collect();
+    ssh_dir().join("lan").join(digest).join(format!("{tunnel}.known_hosts"))
+}
+
+/// 最後一跳要去的地方。/ Where the last hop goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LanHop {
+    address: String,
+    port: u16,
+    login: Option<String>,
+}
+
+/// 經裝置連到區網主機的 `ssh` 參數（純函式）。最外面這個 ssh **不讀任何設定檔**（`-F none`），裝置那一段交給裡面的
+/// `ssh -F <裝置的設定檔> -W`，也就是 `telepy ssh <通道>` 自己會跑的那一個。這樣裝置設定檔裡的東西碰不到最後一跳：
+/// `Host *` 的金鑰（`-i` 是給 Telepy 那幾跳的）、跟主機同名的裝置（會繞成一圈）、叫 `none` 的裝置（`-J none` 是「不要
+/// 跳板」，會直接連你電腦所在的網路）。
+/// 順序有意義：ssh 對 `-o`、`-p`、`-l` 都留**第一個**值（量過：`ssh -G`），所以去哪裡、哪個 port、誰登入、怎麼過去，
+/// Telepy 全部寫在最前面（`-o HostName=` / `Port=` / `ProxyCommand=`、`-l`），`--ssh-opt` 加得了選項、改不了路（它寫的
+/// `-J` 會讓 ssh 直接報錯，不會改道）；`-F` 與 `-S` 是留最後一個，所以 `-F none -S none` 在後。共用連線也關掉：`ControlPath` 常用的 `%C` 不含 ProxyCommand，家裡與公司的同
+/// 一個位址會算出同一條，第二次就接到第一台去了。`"[%h]:%p"` 用雙引號：sh、zsh（中括號是萬用字元，對不到會報錯）、
+/// Windows 都認。
+/// The `ssh` arguments to a LAN host through the device (pure). The outer ssh **reads no config at all** (`-F none`);
+/// the hop to the device is the inner `ssh -F <the device's file> -W`, the very one `telepy ssh <tunnel>` runs. So
+/// nothing of the device's file reaches the last hop: the identity of its `Host *` (`-i` belongs to Telepy's hops), a
+/// device called like the host (a loop), a device called `none` (`-J none` means "no jump" and would go straight to
+/// the network your computer is on).
+/// The order matters: ssh keeps the **first** value of `-o`, `-p` and `-l` alike (measured with `ssh -G`), so where
+/// to, which port, who signs in and how to get there are all written by Telepy at the very front (`-o HostName=` /
+/// `Port=` / `ProxyCommand=`, `-l`): `--ssh-opt` can add options and cannot reroute (a `-J` of its own makes ssh stop
+/// with an error, not take another way). `-F` and `-S` keep the last one, so `-F none -S none` come after. Connection sharing is off too: the usual `%C` of a
+/// `ControlPath` does not include the ProxyCommand, so one address at home and at work would work out to the same
+/// socket and the second shell would land on the first machine. `"[%h]:%p"` is in double quotes: sh, zsh (where
+/// brackets are a pattern, and one that matches nothing is an error) and Windows all take them.
+fn lan_ssh_args(device_config: &str, alias: &str, known_hosts: &str, extra: &[String], forwards: &[String], to: &LanHop, command: &[String]) -> Vec<String> {
+    let nowhere = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let mut out = vec![
+        "-o".to_string(),
+        format!("ProxyCommand=ssh -F {device_config} -W \"[%h]:%p\" -- {alias}"),
+        "-o".to_string(),
+        format!("UserKnownHostsFile={known_hosts}"),
+        "-o".to_string(),
+        format!("GlobalKnownHostsFile={nowhere}"),
+        "-o".to_string(),
+        "ControlMaster=no".to_string(),
+        "-o".to_string(),
+        "ControlPath=none".to_string(),
+        "-o".to_string(),
+        format!("HostName={}", to.address),
+        "-o".to_string(),
+        format!("Port={}", to.port),
+    ];
+    // 登入帳號用 `-l`，不用 `-o User=`：`-o` 的值會再被當成設定行讀一次，`Alice Smith` 會多出一個字、`alice #x` 會被當成
+    // 註解切掉。`-l` 一樣是第一個算數。/ The login goes in `-l`, not `-o User=`: an `-o` value is read once more as a config
+    // line, where `Alice Smith` has a word too many and `alice #x` is cut at a comment. `-l` keeps the first one too.
+    if let Some(login) = &to.login {
+        out.extend(["-l".to_string(), login.clone()]);
+    }
+    out.extend(extra.iter().cloned());
+    out.extend(forwards.iter().cloned());
+    // `-F` 與 `-S` 留最後一個：放在使用者的後面。/ `-F` and `-S` keep the last one: after the user's.
+    out.extend(["-F".to_string(), "none".to_string(), "-S".to_string(), "none".to_string()]);
+    out.push("--".to_string());
+    out.push(to.address.clone());
+    out.extend(command.iter().cloned());
+    out
+}
+
+/// 交給 ssh 當目的地的字：IP 位址，或只有主機名稱會有的字元。它會被放進 ProxyCommand 那一行（`%h`），而那一行是 shell
+/// 在讀的，所以清單裡來的值也一樣檢查。
+/// A word that may be handed to ssh as the destination: an IP address, or only what a host name is made of. It goes into
+/// the ProxyCommand line (`%h`), which a shell reads, so a value from the host list is checked like any other.
+fn plain_destination(address: &str) -> bool {
+    if address.parse::<std::net::IpAddr>().is_ok() {
+        return true;
+    }
+    // 不是完整位址、卻只有數字與點（`1.2`、`42`）或 `0x` 開頭的：ssh 會把它讀成另一個位址（1.0.0.2）。
+    // Not a full address, yet digits and dots alone (`1.2`, `42`) or beginning with `0x`: ssh would read it as another address (1.0.0.2).
+    // 每一段都是 C 寫法的數字（十進位，或 `0x` 加十六進位）：`1.2`、`42`、`1.0x2`。`0xnas.lan` 不是。
+    // Every dot-separated part is a number as C writes one (decimal, or `0x` and hex digits): `1.2`, `42`, `1.0x2`. `0xnas.lan` is not.
+    let number = |part: &str| !part.is_empty() && (part.chars().all(|c| c.is_ascii_digit()) || part.to_ascii_lowercase().strip_prefix("0x").is_some_and(|hex| !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit())));
+    let reads_as_a_number = address.split('.').all(number);
+    !address.is_empty() && !address.starts_with('-') && !reads_as_a_number && address.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+/// `telepy ssh <通道>/[…]`：經裝置到它後面的一台主機。`named` = 打的 (登入, 主機, port)，沒打（`<通道>/`）就選。
+/// 登入那台主機用的是你自己的金鑰或密碼（ssh 在你的終端機上問）：Telepy 的金鑰不離開伺服器，這裡不經手。
+/// `telepy ssh <tunnel>/[…]`: through the device to a host behind it. `named` = the (login, host, port) typed, or picked
+/// when nothing was (`<tunnel>/`). You sign in to that host with your own key or password (ssh asks on your terminal):
+/// Telepy's key never leaves the server and has no part in this.
+fn ssh_lan(api: &Api, a: &SshArgs, device_part: &str, behind: &str, named: Option<(Option<String>, String, Option<u16>)>) -> Result<i32> {
+    if named.is_none() && !pick::may_ask(false) {
+        bail!(tr!("Name the host after the /: telepy ssh {device_part}/<host>.\n  telepy lan ls {device_part} lists them."));
+    }
+    let shell = a.command.is_empty() && !a.no_shell && std::io::stdin().is_terminal();
+    // `--ssh-opt` 是給最後一跳的：裝置那幾跳的金鑰檢查不看它（那個檢查會把要試的金鑰指紋送給 Telepy）。
+    // `--ssh-opt` belongs to the last hop: the key check of the hops to the device does not see it (that check sends
+    // the fingerprints of the keys to be tried to Telepy).
+    let device_opts = SshOpts { ssh_opt: Vec::new(), ..a.opts.clone() };
+    let _busy = begin(api, "ssh", Some(device_part), &device_opts, if shell && named.is_some() { Duration::ZERO } else { ui::SPIN_AFTER })?;
+    let d = dashboard(api)?;
+    // 還要選主機的話，先把帳號定下來（好幾個、沒有預設就問）：不然選完才發現連不進去。指令等主機也定了才印一次。
+    // With a host still to pick, the account is settled first (asked when there are several and no default), or the
+    // pick would come before finding out there is no way in. The command is printed once, when the host is settled too.
+    // 說好的主機也一樣：好幾個帳號、沒有預設時問一次（問不了的地方照舊報錯），然後連主機那一段一起印。
+    // The same for a named host: with several accounts and no default it is asked once (where asking is not possible the
+    // error is as before), and the line is then printed with the host's part.
+    let typed_device = Device::typed(&d.tunnels, device_part)?;
+    let said_account = typed_device.account.is_some();
+    let device = choose::with_account_unsaid(api, typed_device)?;
+    // 裝置那一段在指令上怎麼寫。帳號裡有 `/` 的（很舊的帳號）寫不出來：斜線後面會被讀成主機。
+    // How the device's part is written on a command line. An account with a `/` in it (a very old one) can't be: what
+    // follows a slash is read as the host.
+    let device_word = choose::written(&d.tunnels, &device, Some(device_part));
+    let say = |rest: &str| {
+        // 寫出來的字若整段剛好是另一條（很舊、名稱裡有 `/` 的）通道，照抄會連到那條去：也不印。
+        // A word that as a whole happens to be another tunnel (a very old one with a `/` in its name) would, copied,
+        // open that one: not printed either.
+        let whole = format!("{device_word}/{rest}");
+        let another = keeps_its_slash(&d.tunnels, &whole);
+        let word = if device_word.contains('/') || another { choose::Said::Unwritable(tr!("'{whole}' can't be written as one command (a / in the device's part, or a tunnel of that very name); the one you picked is used.")) } else { choose::Said::Word(whole) };
+        choose::say_line(&d.tunnels, &["ssh"], a.target.as_deref(), &[word]);
+    };
+    if named.is_some() && !said_account && device.account.is_some() {
+        say(behind);
+    }
+    let t = &device.tunnel;
+    let name = name_of(t);
+    // 主機清單一定要讀得到：讀不到時不能把打的標籤當成位址去連（那會是另一台機器）。
+    // The host list has to be read: when it can't be, a typed label must not be taken for an address (another machine).
+    let hosts = ui::wait(ts!("Reading its LAN hosts"), || api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id"))))?.at("hosts").as_array().cloned().ok_or_else(|| anyhow!(ts!("Telepy's answer has no host list; try again, or update telepy (`telepy update`).")))?;
+    let saved_login = |h: &Value| Some(s(h, "username").to_string()).filter(|login| !login.is_empty());
+    let to = match named {
+        Some((login, host, port)) => match host_for_ssh(&hosts, &host, name).map_err(|e| anyhow!(e))? {
+            SshHost::Known(h) => LanHop { address: s(h, "address").to_string(), port: port.unwrap_or_else(|| saved_ssh_port(h)), login: login.or_else(|| saved_login(h)) },
+            SshHost::Address(address) => LanHop { address, port: port.unwrap_or(22), login },
+        },
+        None => {
+            let (h, port) = pick_ssh_host(&hosts, t)?;
+            // 印出來的寫位址（一定讀得回同一台）；port 跟存的不一樣才寫。/ The printed command writes the address
+            // (it always reads back as this host), and the port only when it is not the saved one.
+            let text = target::ssh_target_text("", s(&h, "address"), Some(port).filter(|p| *p != saved_ssh_port(&h)));
+            say(text.trim_start_matches('/'));
+            LanHop { address: s(&h, "address").to_string(), port, login: saved_login(&h) }
+        }
+    };
+    if !plain_destination(&to.address) {
+        bail!(tr!("'{}' can't be handed to ssh as a host: give the host an address or a plain name (telepy lan ls {name}).", to.address));
+    }
+    if to.login.as_deref().is_some_and(|login| login.starts_with('-') || login.chars().any(char::is_control)) {
+        bail!(tr!("'{}' is not a login ssh can take.", to.login.as_deref().unwrap_or_default()));
+    }
+    // Apple 的 sshd 收到「轉送到一個名稱」會整條斷線：Mac 裝置後面的主機要用位址。
+    // Apple's sshd ends the whole connection when asked to forward to a name: a host behind a Mac needs its address.
+    if to.address.parse::<std::net::IpAddr>().is_err() && crate::vpn::device_is_mac(t.at("endpoint").at("facts")) {
+        bail!(tr!("{name} is a Mac: Apple's sshd ends the connection when asked to reach a name, so {} has to be written as an address.\n  telepy lan ls {name} shows the addresses.", to.address));
+    }
+    let p = prepared(api, &device, &device_opts)?;
+    let known_hosts = lan_known_hosts(&api.server, p.tunnel_id);
+    if let Some(dir) = known_hosts.parent() {
+        creds::make_dir(dir).with_context(|| tr!("create {}", dir.display()))?;
+    }
+    let dest = to.login.as_ref().map_or_else(|| to.address.clone(), |login| format!("{login}@{}", to.address));
+    if shell {
+        ui::still(&tr!("Connecting to {dest} through {} as {}", p.tunnel, p.account));
+    }
+    let mut cmd = Command::new("ssh");
+    cmd.args(lan_ssh_args(&sshcfg::config_path(&p.file), &p.alias, &sshcfg::config_path(&known_hosts), &extra_opts(&a.opts), &forward_args(a), &to, &a.command));
+    hand_over(cmd)
+}
+
 pub(crate) fn ssh(api: &Api, a: &SshArgs) -> Result<i32> {
+    // 斜線後面是裝置後面的主機：寫得對不對先看（不必問伺服器），然後走自己的路（不用留著的連線）。
+    // What follows a slash is a host behind the device: its form is checked first (no server needed), and it goes its
+    // own way (without the connection kept between shells).
+    // 指到一條名稱裡有 `/` 的通道（很舊的名稱）的字照舊是那台裝置：新的寫法不能把原本連得到的地方換成別台。其他有 `/`
+    // 的字是「裝置後面的主機」（[`keeps_its_slash`]，印指令、Tab、提示問的也是它）。通道清單問不到就是
+    // 錯誤：「不知道」不能當成「不是」。
+    // A word that names a tunnel with a `/` in its name (a very old name) stays that device: the new spelling must not
+    // turn a place that was reached before into another machine. Any other word with a `/` is "a host behind the
+    // device" ([`keeps_its_slash`], which printing, Tab and the hint ask as well). A tunnel list that
+    // cannot be read is an error: "not known" does not count as "is not".
+    if let Some(raw) = a.target.as_deref().filter(|raw| raw.contains('/')) {
+        let d = dashboard(api)?;
+        if !keeps_its_slash(&d.tunnels, raw) {
+            let behind = raw.split_once('/').map_or("", |(_, rest)| rest);
+            match target::ssh_target(raw).map_err(|e| anyhow!(e))? {
+                target::SshTarget::Lan { device, login, host, port } => return ssh_lan(api, a, &device, behind, Some((login, host, port))),
+                target::SshTarget::LanPick(device) => return ssh_lan(api, a, &device, behind, None),
+                target::SshTarget::Device(_) => {}
+            }
+        }
+    }
     // 要進去打字的（ssh 也這樣分）：一按下去就說正在連到哪裡，ssh 接手之後那句話也還在。
     // For a shell (told apart as ssh does it): where it is going is said at once, and the words stay when ssh takes over.
     let shell = a.command.is_empty() && !a.no_shell && std::io::stdin().is_terminal();
@@ -633,6 +833,102 @@ pub(crate) fn sftp(api: &Api, a: &SftpArgs) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 經裝置到區網主機的參數：最外面不讀設定檔，裝置那一段在 ProxyCommand 裡；去哪裡、port、登入、怎麼過去都是 Telepy
+    /// 的 `-o`、排在使用者的前面（ssh 留第一個），`-F none` 在最後（`-F` 留最後一個）。真的改不了路，是實驗室測試
+    /// `ssh_reaches_a_host_behind_the_device` 用真的 ssh 驗的；這裡只看順序。
+    /// The arguments to a LAN host through the device: the outer ssh reads no config and the device's hop is in the
+    /// ProxyCommand; where to, the port, the login and the way there are Telepy's `-o`, ahead of the user's (ssh keeps
+    /// the first), with `-F none` last (the last `-F` counts). That it really cannot be rerouted is what the lab test
+    /// `ssh_reaches_a_host_behind_the_device` checks with a real ssh; this one looks at the order only.
+    #[test]
+    fn the_last_hop_reads_no_config_and_cannot_be_rerouted() {
+        let words = |v: &[&str]| v.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let nowhere = if cfg!(windows) { "NUL" } else { "/dev/null" };
+        let to = LanHop { address: "192.168.1.9".into(), port: 2222, login: Some("admin".into()) };
+        let extra = words(&["-o", "ProxyCommand=nc evil 22", "-F", "/tmp/mine", "-i", "/keys/nas"]);
+        let got = lan_ssh_args("\"/home/a b/.ssh/telepy/box-1a2b.conf\"", "none", "/home/a/.ssh/telepy/lan/0f/7.known_hosts", &extra, &words(&["-L", "8080:localhost:80"]), &to, &words(&["uptime"]));
+        let want = [
+            "-o",
+            "ProxyCommand=ssh -F \"/home/a b/.ssh/telepy/box-1a2b.conf\" -W \"[%h]:%p\" -- none",
+            "-o",
+            "UserKnownHostsFile=/home/a/.ssh/telepy/lan/0f/7.known_hosts",
+            "-o",
+            &format!("GlobalKnownHostsFile={nowhere}"),
+            "-o",
+            "ControlMaster=no",
+            "-o",
+            "ControlPath=none",
+            "-o",
+            "HostName=192.168.1.9",
+            "-o",
+            "Port=2222",
+            "-l",
+            "admin",
+            "-o",
+            "ProxyCommand=nc evil 22",
+            "-F",
+            "/tmp/mine",
+            "-i",
+            "/keys/nas",
+            "-L",
+            "8080:localhost:80",
+            "-F",
+            "none",
+            "-S",
+            "none",
+            "--",
+            "192.168.1.9",
+            "uptime",
+        ];
+        assert_eq!(got, want);
+        // 沒有登入帳號就不寫 `-l`（ssh 自己的預設，或使用者在 `--ssh-opt` 寫的）。/ Without a login no `-l` is written (ssh's own default, or the user's in `--ssh-opt`).
+        let plain = lan_ssh_args("c", "box", "k", &[], &[], &LanHop { address: "fd00::1".into(), port: 22, login: None }, &[]);
+        assert_eq!(plain[10..], words(&["-o", "HostName=fd00::1", "-o", "Port=22", "-F", "none", "-S", "none", "--", "fd00::1"])[..]);
+        // 有空白或 `#` 的登入帳號原封不動交給 ssh（一個參數）。/ A login with a blank or a `#` reaches ssh as it is (one argument).
+        let odd = lan_ssh_args("c", "box", "k", &[], &[], &LanHop { address: "10.0.0.9".into(), port: 22, login: Some("Alice Smith #1".into()) }, &[]);
+        assert_eq!(odd[14..16], words(&["-l", "Alice Smith #1"])[..]);
+    }
+
+    /// 只有名稱裡有 `/` 的通道替自己留著 `/`，而且答案就是指令解析通道的答案。
+    /// Only a tunnel with a `/` in its name keeps a `/` for itself, and the answer is the one the commands' own resolver gives.
+    #[test]
+    fn only_a_tunnel_with_a_slash_in_its_name_keeps_a_slash_for_itself() {
+        let tunnel = |id: i64, name: &str| json!({ "id": id, "host_friendly_name": name });
+        let tunnels = [tunnel(1, "box"), tunnel(2, "lab/nas"), tunnel(3, "pi/nas"), tunnel(4, "box/192.168.1.20")];
+        for (word, is) in [
+            ("lab/nas", true),
+            ("lab/nas@pi", true),
+            ("pi@lab/nas", true),
+            ("box/192.168.1.20", true),
+            // 兩條都對得上時，指令選左邊那條（box），所以這是「box 的帳號 pi、後面的主機 nas」。
+            // Where two fit the commands take the left one (box), so this is "the host nas behind box as pi".
+            ("box@pi/nas", false),
+            ("box/nas", false),
+            ("box@pi/192.168.1.9", false),
+            ("lab/nas2", false),
+            ("box", false),
+            ("nosuch/x", false),
+        ] {
+            assert_eq!(keeps_its_slash(&tunnels, word), is, "{word}");
+            // 跟實際連線時讀到的是同一條通道。/ The same tunnel the connection would be made to.
+            assert_eq!(is, Device::typed(&tunnels, word).is_ok_and(|device| name_of(&device.tunnel).contains('/')), "{word}");
+        }
+        assert!(!keeps_its_slash(&[tunnel(1, "box"), tunnel(2, "nas")], "box/nas"), "names without a slash never take one");
+    }
+
+    #[test]
+    fn a_destination_is_an_address_or_a_plain_name_and_lan_keys_have_their_own_place() {
+        for (address, ok) in [("192.168.1.9", true), ("fd00::1", true), ("nas.lan", true), ("my_nas-2", true), ("", false), ("-oProxyCommand=x", false), ("nas;id", false), ("$(id)", false), ("nas lan", false), ("a\"b", false), ("ü.lan", false), ("1.2", false), ("42", false), ("0x1F", false), ("10.0.0.300", false), ("1.0x2", false), ("n1.lan", true), ("0xnas.lan", true), ("10.lan", true)] {
+            assert_eq!(plain_destination(address), ok, "{address:?}");
+        }
+        // 照伺服器與通道分開，而且不在裝置那個檔的名稱空間裡（那個檔每次重寫）。
+        // Apart by server and by tunnel, and outside the name space of the device's own file (rewritten each time).
+        let (a, b, c) = (lan_known_hosts("https://telepy.example", 7), lan_known_hosts("https://lan-telepy.example", 7), lan_known_hosts("https://telepy.example", 8));
+        assert!(a != b && a != c && a.parent() != b.parent() && a.parent() == c.parent(), "{a:?} {b:?} {c:?}");
+        let (_, device_file) = files_for("https://lan-telepy.example", 7, "box", "pi", &SshOpts { identity: None, ssh_opt: Vec::new(), via: "auto".into(), fallback: None, no_check: false });
+        assert!(a.parent().and_then(|d| d.parent()) != device_file.parent() && a.file_name() == Some(std::ffi::OsStr::new("7.known_hosts")), "{a:?} {device_file:?}");
+    }
 
     #[test]
     fn the_forward_menu_lists_every_known_port_and_forwards_to_its_address() {

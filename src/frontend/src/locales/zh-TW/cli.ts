@@ -173,7 +173,7 @@ export const cli: Record<keyof typeof source, string> = {
     "cli.ex.lanOs": "看一台機器跑什麼系統",
     "cli.ex.lanOsNote": "只針對你指定的那台：裝置 ping 它，Telepy 讀它的 SSH 問候、問它的 SMB 伺服器（不登入）；裝置上有 nmap 而且是 root 時也跑 nmap -O。lan show 會印出存下來的結果。",
     "cli.ex.lanShell": "裝置後面那台機器的 shell",
-    "cli.ex.lanShellNote": "由裝置自己的 ssh 登入那台機器，用裝置的金鑰或問你密碼；--ssh-opt -t 讓它有一個終端機。",
+    "cli.ex.lanShellNote": "經裝置連到那台機器；登入它用的是你自己的金鑰或密碼。只寫 <tunnel>/ 會列出機器讓你選。",
     "cli.ex.lanCp": "跟裝置後面的機器互傳檔案",
     "cli.ex.lanCpNote": "在斜線後面寫機器：<tunnel>/[login@]<host>:<path>，主機用標籤、位址或 id 都可以。由裝置的 sshd 開出這一跳，Telepy 用自己的金鑰登入；要改用密碼就設定 TELEPY_LAN_PASSWORD（只用這一次，不會存）。",
     "cli.ex.lanScan": "掃描區網，看每台是什麼機器",
