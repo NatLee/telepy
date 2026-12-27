@@ -99,12 +99,13 @@ function ScopeBox({ scope, step, hit, allowedBy, lit, dim }: { scope: RuleScope;
                     const rule = lane === "allow" ? allowedBy : hit;
                     return (
                         <li key={lane} className={cn("flex flex-col rounded-sm border px-1.5 py-0.5 text-xs", state === "off" ? "border-transparent text-muted-foreground" : LANE_LIT[lane])}>
-                            <span className={cn("flex items-center gap-1.5", state === "struck" && "line-through decoration-2")}>
-                                <ActionIcon action={lane} size={13} className="shrink-0" />
-                                <span className="truncate">{t(ACTION_KEY[lane])}</span>
+                            {/* 格子窄的時候折行，不切字。/ In a narrow box the words wrap; none is cut. */}
+                            <span className={cn("flex items-start gap-1.5", state === "struck" && "line-through decoration-2")}>
+                                <ActionIcon action={lane} size={13} className="mt-0.5 shrink-0" />
+                                <span className="min-w-0">{t(ACTION_KEY[lane])}</span>
                             </span>
                             {/* 亮起的道標出那條規則；被豁免的劃掉。/ A lit lane names its rule; an exempted one is struck through. */}
-                            {state !== "off" && rule && <code className={cn("truncate pl-5 font-mono text-foreground", state === "struck" && "line-through decoration-2")}>{rule.pattern}</code>}
+                            {state !== "off" && rule && <code className={cn("break-all pl-5 font-mono text-foreground", state === "struck" && "line-through decoration-2")}>{rule.pattern}</code>}
                         </li>
                     );
                 })}
@@ -134,7 +135,7 @@ function VerdictBox({ path }: { path: DecisionPath | null }) {
                 {outcome === "allow" ? <CircleCheck size={18} aria-hidden /> : outcome ? <ActionIcon action={outcome} size={18} /> : null}
                 {t(outcome ? OUTCOME_KEY[outcome] : "commands.flow.outcome.idle")}
             </span>
-            {detail && <span className="text-xs leading-snug text-muted-foreground">{detail}</span>}
+            {detail && <span className="text-xs leading-snug text-muted-foreground [overflow-wrap:anywhere]">{detail}</span>}
             {approvers && <span className="text-xs leading-snug text-foreground">{approvers}</span>}
         </li>
     );
