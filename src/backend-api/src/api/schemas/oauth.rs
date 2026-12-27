@@ -86,8 +86,10 @@ pub struct OAuthScope {
     #[schema(example = "ssh:exec")]
     pub name: String,
     pub description: String,
-    /// Given only when asked for by name and not pre-ticked on the consent page (`tunnels:join`)
+    /// Given only when asked for by name, and not pre-ticked on the consent page (`tunnels:join`, `tunnels:share`, `tunnels:delete`)
     pub opt_in: bool,
+    /// What it does outlasts the grant, so the consent page warns before it can be ticked (`tunnels:share`, `tunnels:delete`; always an `opt_in` one too)
+    pub danger: bool,
 }
 
 #[derive(ToSchema)]
@@ -163,9 +165,9 @@ pub struct AuthorizeDecision {
     pub resource: Option<String>,
     /// false = deny (the client gets error=access_denied)
     pub approve: bool,
-    /// Scopes the user kept; omitted = every requested scope except the opt-in ones (`tunnels:join`)
+    /// Scopes the user kept; omitted = every requested scope except the opt-in ones (`tunnels:join`, `tunnels:share`, `tunnels:delete`)
     pub scopes: Option<Vec<String>>,
-    /// The opt-in scopes the user ticked (`tunnels:join`), named again: an opt-in scope is granted only when it is in both `scopes` and this list
+    /// The opt-in scopes the user ticked, named again: an opt-in scope is granted only when it is in both `scopes` and this list
     pub opt_in: Option<Vec<String>>,
     /// null = every tunnel the user can see; an array restricts the grant to those tunnels
     pub tunnel_ids: Option<Vec<i64>>,
@@ -378,7 +380,7 @@ pub struct DeviceDecision {
     pub approve: bool,
     /// Scopes the user kept; omitted = every requested scope except the opt-in ones
     pub scopes: Option<Vec<String>>,
-    /// The opt-in scopes the user ticked (`tunnels:join`), named again
+    /// The opt-in scopes the user ticked, named again (`tunnels:join`, `tunnels:delete`; a sign-in with a code can't be given `tunnels:share`)
     pub opt_in: Option<Vec<String>>,
     /// null = every tunnel the user can see
     pub tunnel_ids: Option<Vec<i64>>,

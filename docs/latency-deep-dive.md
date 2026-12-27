@@ -93,7 +93,7 @@ When a tunnel degrades or recovers:
 - Everyone who can see the tunnel is notified. The list shows the amber dot and the tunnel's open buttons look offline. A degrade also brings a warning toast.
 - Webhooks subscribed to status events hear about it as well, each after its own delay.
 
-"Couldn't measure" is never shown as zero. A tunnel whose probe failed simply has no number, and the badge shows grey bars and `—` instead of a made-up 0 ms. When the gateway isn't running at all, no latency is sent that round.
+"Couldn't measure" is never shown as zero. A tunnel whose probe failed has no number for that round, and a badge without a number shows grey bars and `—` instead of a made-up 0 ms. When the gateway isn't running at all, no latency is sent that round.
 
 ## Getting the number to your screen
 
@@ -104,14 +104,15 @@ A loop in the backend runs every 5 seconds. It picks up the latest probe results
 - **Online / offline is debounced:** a tunnel's state has to look different two rounds in a row before the change is announced.
 - **Only your tunnels:** each person gets latency only for tunnels they own or that are shared with them. The latency of other people's tunnels stays private.
 
-The numbers travel two ways:
+The numbers travel three ways:
 
-- The tunnel list gets them over the notification socket, `/ws/notifications/`.
+- A tunnel's own page, the terminal's connect screen and RustDesk in the browser get them over the notification socket, `/ws/notifications/`.
 - The terminal page and the Create Tunnel wizard subscribe to that one tunnel's status socket, `/ws/tunnel_connection/{id}/`, and get its number in real time.
+- An RDP or VNC session gets its tunnel's number every second over its own connection, `/ws/desktop/{session_id}/`, with the rest of the stream stats.
 
 ## How the number is drawn
 
-The tunnel list loads once from `GET /api/reverse/server/dashboard`, which returns tunnels, ports and latency in a single request, and then follows the live updates. When no sample is available, `latency` is `{}` and the list simply shows no number. The older `/api/reverse/server/status/latency` endpoint still exists and returns `{"<port>": rtt_ms}`.
+The tunnel list leaves the number out; open a tunnel and its page has it next to the status. That page loads once from `GET /api/reverse/server/dashboard`, which returns tunnels, ports and latency in a single request, and then follows the live updates. A tunnel without a sample is missing from `latency`, and the page shows no number. The older `/api/reverse/server/status/latency` endpoint still exists and returns `{"<port>": rtt_ms}`.
 
 Latency is shown as four bars, like a phone's signal:
 
@@ -154,7 +155,7 @@ These two sections are for people reading the source or curious about the histor
 - The broadcast loop is the backend's port monitor (one round every 5 seconds). Its constants: `FLAP_THRESHOLD` 2 (online / offline debounce), a 5 ms change threshold, a 6-round keep-alive, and `DEGRADED_AFTER` 2.
 - Messages: `UPDATE-TUNNEL-LATENCY {latency: {"<port>": rtt_ms}}` on `/ws/notifications/`; `latency_update {tunnel_id, reverse_port, rtt_ms}` on `/ws/tunnel_connection/{id}/`; `UPDATE-TUNNEL-HEALTH {tunnel_id, name, port, health}` for health changes.
 - Health is `online` / `degraded` / `offline` / `never`, modelled on Cloudflare Tunnel. The gateway writes `degraded` / `recovered` events. List items carry `health`, and the frontend merges it with the live port state.
-- On the frontend, the title-bar badge, the signal bars and the info diagram are `TerminalLatencyBadge`, `LatencyIndicator` and `TerminalFlow`. The remote desktop's stream stats call the tunnel segment `tunnel_ms`.
+- On the frontend, the title-bar badge, the signal bars and the info diagram are `TerminalLatencyBadge`, `LatencyIndicator` and `TerminalFlow`. The stream stats of RDP and VNC call the tunnel segment `tunnel_ms`; RustDesk's have none, so the page adds the number from the notifications.
 - Ports are always string keys in these payloads. See the int-key story below for why.
 
 </details>

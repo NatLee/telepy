@@ -317,7 +317,7 @@ impl Carriers {
         Ok(Self {
             dir: config.carrier_dir.clone(),
             releases: config.releases_url.clone(),
-            version: option_env!("TELEPY_VERSION").map(str::to_string),
+            version: crate::RELEASE.map(str::to_string),
             http,
             no_redirect,
             keys,

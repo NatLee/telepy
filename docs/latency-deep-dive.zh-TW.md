@@ -93,7 +93,7 @@ You ●──23ms──● Telepy ●──87ms──● Device   Σ 110ms
 - 看得到這條通道的人都會收到通知：列表亮起琥珀色的點，通道的開啟按鈕看起來像離線。降級時還會跳出警告訊息。
 - 訂閱了狀態事件的 webhook 也會收到，各自照自己設定的延遲送出。
 
-「量不到」絕不會顯示成 0。探測失敗的通道就是沒有數字，徽章顯示灰格加 `—`，不會編一個 0 ms 出來。gateway 根本沒在跑的時候，那一輪就不送延遲。
+「量不到」絕不會顯示成 0。探測失敗的通道在那一輪就是沒有數字；沒有數字的徽章顯示灰格加 `—`，不會編一個 0 ms 出來。gateway 根本沒在跑的時候，那一輪就不送延遲。
 
 ## 把數字送到你的畫面
 
@@ -104,14 +104,15 @@ You ●──23ms──● Telepy ●──87ms──● Device   Σ 110ms
 - **上線／離線有防彈跳**：通道狀態要連續兩輪都不一樣，才會宣布變更。
 - **只送你的通道**：每個人只會收到自己擁有、或分享給自己的通道延遲。別人通道的延遲，你看不到。
 
-數字分兩條路送：
+數字分三條路送：
 
-- 通道列表從通知連線 `/ws/notifications/` 收到。
+- 通道自己的頁面、終端機的連線畫面和瀏覽器裡的 RustDesk，從通知連線 `/ws/notifications/` 收到。
 - 終端機頁面和「建立通道」精靈，訂閱單一通道的狀態連線 `/ws/tunnel_connection/{id}/`，即時拿到這條通道的數字。
+- RDP 和 VNC 從它們自己的連線 `/ws/desktop/{session_id}/` 收到，每秒跟其他串流統計一起送來。
 
 ## 數字怎麼畫出來
 
-通道列表先從 `GET /api/reverse/server/dashboard` 載入一次（通道、連接埠、延遲一個請求全拿），之後跟著即時更新走。沒有取樣時 `latency` 是 `{}`，列表就只是不顯示數字。舊的 `/api/reverse/server/status/latency` 端點還在，回傳 `{"<port>": rtt_ms}`。
+通道列表上沒有這個數字；點進一條通道，它的頁面上就在狀態旁邊。那一頁先從 `GET /api/reverse/server/dashboard` 載入一次（通道、連接埠、延遲一個請求全拿），之後跟著即時更新走。沒有取樣的通道不在 `latency` 裡，頁面就不顯示數字。舊的 `/api/reverse/server/status/latency` 端點還在，回傳 `{"<port>": rtt_ms}`。
 
 延遲用四格顯示，像手機的訊號：
 
@@ -154,7 +155,7 @@ You ●──23ms──● Telepy ●──87ms──● Device   Σ 110ms
 - 廣播迴圈是後端的連接埠監控（每 5 秒一輪）。常數：`FLAP_THRESHOLD` 2（上線／離線防彈跳）、5 ms 變動門檻、6 輪 keep-alive、`DEGRADED_AFTER` 2。
 - 訊息：`/ws/notifications/` 上的 `UPDATE-TUNNEL-LATENCY {latency: {"<port>": rtt_ms}}`；`/ws/tunnel_connection/{id}/` 上的 `latency_update {tunnel_id, reverse_port, rtt_ms}`；健康狀態變化是 `UPDATE-TUNNEL-HEALTH {tunnel_id, name, port, health}`。
 - 健康狀態有 `online` / `degraded` / `offline` / `never`，參考 Cloudflare Tunnel 的分法。gateway 會寫 `degraded` / `recovered` 事件。列表項目帶 `health`，前端再把它和即時的連接埠狀態合起來。
-- 前端的標題列徽章、訊號格和說明圖，分別是 `TerminalLatencyBadge`、`LatencyIndicator` 和 `TerminalFlow`。遠端桌面的串流統計把通道那一段叫做 `tunnel_ms`。
+- 前端的標題列徽章、訊號格和說明圖，分別是 `TerminalLatencyBadge`、`LatencyIndicator` 和 `TerminalFlow`。RDP 和 VNC 的串流統計把通道那一段叫做 `tunnel_ms`；RustDesk 的沒有這一段，由頁面用通知裡的數字補上。
 - 這些 payload 裡的連接埠一律是字串 key，原因見下面 int key 的故事。
 
 </details>

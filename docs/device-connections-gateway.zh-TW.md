@@ -53,7 +53,7 @@ SSH 的名稱不該開得到網頁。`PUBLIC_URL` 有設、而且 SSH 主機是�
 執行檔怎麼送到裝置上：
 
 - 裝置從你自己的伺服器 `GET /api/join/carrier/<target>` 下載，並用伺服器在 `…/sha256` 公布的 sha256 核對。
-- 那個 sha256 來自 release 的 `SHA256SUMS`，而且伺服器只接受帶有 Telepy 發行金鑰有效簽章（`SHA256SUMS.sig`）的那一份。
+- 伺服器從 release 抓它的時候，先用 `SHA256SUMS` 核對 release 的壓縮檔（只接受帶有 Telepy 發行金鑰有效簽章 `SHA256SUMS.sig` 的那一份），再把執行檔解出來。它公布的 sha256 是解出來那個檔案的，所以在 `SHA256SUMS` 裡找不到。
 - 某個平台第一次有裝置來要時，伺服器才去 release 頁抓，並快取在 `CARRIER_DIR`（`<DATA_DIR>/carriers`）。`telepy-server fetch-carriers` 可以先全部抓好。
 - 網站設定「自動更新裝置載體」打開時（預設開），伺服器每天看一次 release 頁，在背景把較舊的換掉，並通知每位管理員與全站 webhook（`carriers.updated` / `carriers.update_failed`）。
 - 在「伺服器狀態 → 相依服務 → 裝置載體」看得到每個平台的版本，也能手動更新。

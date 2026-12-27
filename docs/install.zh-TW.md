@@ -108,20 +108,21 @@ curl -fsSL https://github.com/NatLee/telepy/releases/latest/download/install.sh 
 
 沒加 `--upgrade`（或用 `--version`／`TELEPY_VERSION` 指定要升到哪一版）時，安裝程式只會確認目前的版本有在跑，絕不會趁你不注意升級。存下來的 `install.sh` 會指定它自己那一版，所以請用上面那行指令，它每次都會拿最新版。它也不會把舊版裝到新版上面：資料庫的變更是單向的。
 
-**退回舊版**就是還原備份。在安裝資料夾裡（Linux 上要用 root，因為資料檔屬於容器）：
+**退回舊版**就是還原備份。在安裝資料夾裡（Linux 上要用 root，因為資料檔屬於容器），把下面的檔名換成清單上你要的那一份備份：
 
 ```bash
-b=backups/telepy-2.41.0-20261222-101500.tar.gz
-docker compose down &&
-  mkdir restore && tar -xzf $b -C restore &&
-  test -s restore/telepy-data/db.sqlite3 && test -s restore/.env && test -s restore/ssh/ssh_host_keys/ssh_host_ed25519_key &&
-  mv telepy-data telepy-data.after-upgrade && mv restore/telepy-data . &&
-  mv ssh/ssh_host_keys ssh/ssh_host_keys.after-upgrade && mv restore/ssh/ssh_host_keys ssh/ &&
-  cp -Rp restore/. . && rm -rf restore &&
+ls backups/
+b=backups/telepy-2.52.0-20261227-101500.tar.gz
+now=$(date +%Y%m%d-%H%M%S); r=restore-$now; k=after-upgrade-$now; a=telepy-logs/backend/audit-anchors.log
+test -s $b && mkdir $r && tar -xzf $b -C $r &&
+  test -s $r/telepy-data/db.sqlite3 && test -s $r/.env && test -s $r/ssh/ssh_host_keys/ssh_host_ed25519_key &&
+  docker compose down && unset TELEPY_VERSION &&
+  mkdir $k && mv telepy-data ssh/ssh_host_keys .env $k/ && { test ! -f $a || mv $a $k/; } &&
+  mv $r/telepy-data $r/.env . && mv $r/ssh/ssh_host_keys ssh/ && cp -R $r/. . && rm -rf $r &&
   docker compose up -d
 ```
 
-封存檔會先解到 `restore/`，檢查過資料庫、`.env` 與主機金鑰，才開始搬東西，升級後的資料是搬到一旁，不是刪掉。升級之後發生的事（新的通道、登入、紀錄）不在備份裡。
+封存檔會先解到一個新資料夾，檢查過資料庫、`.env` 與主機金鑰，才停下 Telepy。被換掉的東西不會刪掉：升級後的資料、主機金鑰、`.env` 和稽核紀錄的檢查點，都搬到新的 `after-upgrade-…` 資料夾。還沒停下 Telepy 就結束的話，什麼都沒變：刪掉它建的 `restore-…` 資料夾，再來一次。升級之後發生的事（新的通道、登入、紀錄）不在備份裡。
 
 ## 做到一半停掉時
 
@@ -149,15 +150,15 @@ curl -fsSLO $base/install.sh -O $base/SHA256SUMS -O $base/SHA256SUMS.sig &&
   sh install.sh --domain telepy.example.com
 ```
 
-這跟 `telepy` 命令列用的是同一把金鑰、同一套檢查（[命令列說明](./cli.zh-TW.md)有解釋）；Mac 上用 `shasum -a 256 -c` 代替 `sha256sum -c`。映像也附有建置來源證明：`gh attestation verify oci://ghcr.io/natlee/telepy-server:2.41.0 --repo NatLee/telepy`。
+這跟 `telepy` 命令列用的是同一把金鑰、同一套檢查（[命令列說明](./cli.zh-TW.md)有解釋）；Mac 上用 `shasum -a 256 -c` 代替 `sha256sum -c`。映像也附有建置來源證明：`gh attestation verify oci://ghcr.io/natlee/telepy-server:3.0.0 --repo NatLee/telepy`。
 
 ## 從 git checkout 改用映像
 
-從 git checkout 跑的伺服器，不必重裝就能改用發行版映像。在它的 `.env` 裡：
+從 git checkout 跑的伺服器，不必重裝就能改用發行版映像。在它的 `.env` 裡，版本填你要的那一個[發行版](https://github.com/NatLee/telepy/releases)：
 
 ```bash
 TELEPY_IMAGE_PREFIX=ghcr.io/natlee/telepy-
-TELEPY_VERSION=2.41.0
+TELEPY_VERSION=3.0.0
 ```
 
 然後執行 `docker compose pull && docker compose up -d --no-build`。資料、金鑰與設定都留在原地。`docker-compose.override.yml` 裡自己寫了 `image:` 的（例如 `telepy-server:prod`）會蓋過這兩個值，請先拿掉那幾行，再用 `docker compose config --images` 確認。兩個都留空，就回到從 checkout 建置。安裝程式的 `--upgrade` 只管它自己裝的資料夾，所以這種伺服器升級的方式是改 `TELEPY_VERSION`（先備份）。

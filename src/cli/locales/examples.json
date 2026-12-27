@@ -699,9 +699,9 @@
     "zh-TW": "登入",
     "ja": "サインイン"
   },
-  "Opens your browser to approve it; the sign-in is kept in the system keychain. It asks for everything the CLI can do, and you choose what to allow on the approval page.": {
-    "zh-TW": "打開瀏覽器讓你核准；登入資訊存在系統的鑰匙圈。它會要求 CLI 用得到的全部權限，要給哪些由你在同意頁上決定。",
-    "ja": "ブラウザーが開くので承認します。サインインはシステムのキーチェーンに保存されます。CLI が使うすべての権限を求め、どれを許可するかは承認ページで選べます。"
+  "Opens your browser to approve it. The sign-in is kept in the macOS Keychain or the Windows Credential Manager, or in a file only you can read when there is none, as on Linux. It asks for what the CLI needs day to day, and you choose what to allow on the approval page.": {
+    "zh-TW": "打開瀏覽器讓你核准。登入資料存在 macOS 鑰匙圈或 Windows 認證管理員，沒有的話（例如 Linux）存在一個只有你讀得到的檔案。它會要求 CLI 平常用得到的權限，要給哪些由你在同意頁上決定。",
+    "ja": "ブラウザーが開くので承認します。サインインは macOS のキーチェーンか Windows の資格情報マネージャーに、それがなければ（Linux など）自分だけが読めるファイルに保存されます。CLI が普段使う権限を求め、どれを許可するかは承認ページで選べます。"
   },
   "Sign in with an API token": {
     "zh-TW": "用 API token 登入",
@@ -715,9 +715,9 @@
     "zh-TW": "只印登入網址，或少要一點權限",
     "ja": "サインイン URL を表示する、または権限を絞る"
   },
-  "--no-browser prints the sign-in URL instead of opening a browser; open it on this computer, because the sign-in comes back to it. --scope asks for less than everything the CLI can do.": {
-    "zh-TW": "--no-browser 只印出登入網址、不開瀏覽器；要在這台電腦上打開它，因為登入結果會回到這台。--scope 只要求一部分權限，而不是 CLI 能做的全部。",
-    "ja": "--no-browser はブラウザーを開かずにサインイン URL を表示します。サインインの結果はこのコンピューターに戻るので、このコンピューターで開いてください。--scope は CLI にできることすべてではなく、一部の権限だけを求めます。"
+  "--no-browser prints the sign-in URL instead of opening a browser; open it on this computer, because the sign-in comes back to it. --scope asks only for the permissions you name.": {
+    "zh-TW": "--no-browser 只印出登入網址、不開瀏覽器；要在這台電腦上打開它，因為登入結果會回到這台。--scope 只要求你寫出來的那幾個權限。",
+    "ja": "--no-browser はブラウザーを開かずにサインイン URL を表示します。サインインの結果はこのコンピューターに戻るので、このコンピューターで開いてください。--scope は、書いた権限だけを求めます。"
   },
   "Sign in over SSH, with a code": {
     "zh-TW": "透過 SSH 用代碼登入",

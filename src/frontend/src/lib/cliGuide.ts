@@ -170,7 +170,8 @@ export const PLACEHOLDER = { tunnel: "<tunnel>", account: "<account>", other: "<
  * token（`tunnels:manage`）。 */
 export type CliNeed = "tunnels:read" | "ssh:exec" | "ssh:files" | "network:scan" | "browser:use" | "proxy:use" | "tunnels:join" | "tunnels:share" | "tunnels:delete" | "tunnels:manage" | "ssh-key";
 
-/** 瀏覽器登入預設就有的 scope：CLI 用得到的全部；`tunnels:join` 有要但同意頁不預先勾，`tunnels:manage` 只有 token 有。 */
+/** 瀏覽器登入預設就有的 scope：CLI 平常用得到的。`tunnels:join` 有要但同意頁不預先勾；`tunnels:share` 和 `tunnels:delete` 第一次用到才要；`tunnels:manage` 只有 token 有。
+ * The scopes a browser sign-in has by default: what the CLI needs day to day. `tunnels:join` is asked for but not pre-ticked, `tunnels:share` and `tunnels:delete` only when first needed, and `tunnels:manage` is for tokens. */
 export const LOGIN_SCOPES: readonly CliNeed[] = ["tunnels:read", "ssh:exec", "ssh:files", "network:scan", "browser:use", "proxy:use"];
 
 /** 主題順序（`examples/catalogue.rs` 的 `TOPICS`）。/ The topic order (`TOPICS` in examples/catalogue.rs). */

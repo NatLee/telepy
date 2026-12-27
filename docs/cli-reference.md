@@ -13,6 +13,8 @@ In a terminal, a command that lacks only *which one* shows a list to pick from i
 <details>
 <summary>Every command, what it does and the scope it needs</summary>
 
+Whatever the last column says, finding a tunnel in your list, whether you name it or pick it from the menu, also needs `tunnels:read`.
+
 | Command | What it does | Scope |
 | --- | --- | --- |
 | `telepy login [url]` | Sign in through the browser (without `url`, a terminal asks for the server's address), or with a code over SSH ([Sign in with a code](cli.md#sign-in-with-a-code): `--device` / `--no-device`); `--token` / `--with-token` signs in with a token, `--scope` and `--no-browser` as in [Sign in](cli.md#sign-in) | — |
@@ -167,7 +169,7 @@ It checks the server, your sign-in, its scopes and expiry, the local `ssh` / `sc
 <details>
 <summary>How a GitHub release builds, signs and attaches the CLI</summary>
 
-Publishing a GitHub release (`gh release create v2.7.0 …`) runs `.github/workflows/release-cli.yml`:
+Publishing a GitHub release (`gh release create v3.0.0 …`) runs `.github/workflows/release-cli.yml`:
 
 1. The five targets are built from that tag, with `TELEPY_VERSION` set to the tag without its `v`.
 2. Each build is smoke-tested: `telepy --version` and `telepy-carrier --version` must print that version. The carriers for 32-bit ARM routers, which are built along with them, run under QEMU for this. Only the Intel Mac build isn't run.
@@ -177,6 +179,6 @@ Publishing a GitHub release (`gh release create v2.7.0 …`) runs `.github/workf
 
 You can also run the workflow by hand from the Actions tab. With a tag, it (re)attaches the files to that existing release. Without one, it is a trial build whose files stay as the run's artifacts.
 
-A tag from before version stamping, such as `v2.8.0`, can be given builds the same way; its CLI reports Cargo.toml's `0.1.0`. Every Telepy release from `v2.8.0` on carries the CLI built from it, and there are no separate CLI tags.
+It takes the tag through today's steps, so a tag from before `v2.24.0` can't be built this way: it lacks something a step needs (`telepy-carrier`, or Wintun for Windows). Every Telepy release from `v2.8.0` on carries the CLI built from it, and there are no separate CLI tags.
 
 </details>

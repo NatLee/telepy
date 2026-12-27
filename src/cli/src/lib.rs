@@ -129,15 +129,17 @@ use telepy_carrier::Locked;
 use lang::noun::{self, Noun};
 use creds::Kind;
 
-/// OAuth 登入預設要的 scope：CLI 的指令用得到的全部（`tunnels:manage` 只有 API token 有）。要哪些由人在同意頁上決定，
+/// OAuth 登入預設要的 scope：CLI 平常用得到的（`tunnels:manage` 只有 API token 有）。要哪些由人在同意頁上決定，
 /// 所以指令與說明都不必叫人自己加 `--scope`；伺服器還不認得的（比較舊的伺服器）會自動拿掉，見 `oauth::fit_scope`。
+/// `tunnels:share` 和 `tunnels:delete` 不在裡面：收不回來的事，第一次用到時才重新登入去要（`cmd::allowed`）。
 /// `tunnels:join`（`telepy join` / `rejoin` 發加入指令）也在裡面，但同意頁預設不勾：發加入指令等於能把一台機器放進
 /// 這個帳號，要人自己選。
-/// Scopes the browser sign-in asks for by default: everything the CLI's commands use (`tunnels:manage` is for API
+/// Scopes the browser sign-in asks for by default: what the CLI's commands need day to day (`tunnels:manage` is for API
 /// tokens only). The person decides on the approval page, so no command or hint has to tell them to add `--scope`;
-/// the ones a server doesn't know yet (an older server) are dropped, see `oauth::fit_scope`. `tunnels:join` (join
-/// commands for `telepy join` / `rejoin`) is asked for too, but the approval page leaves it unticked: making join
-/// commands puts machines on the account, so the person opts in.
+/// the ones a server doesn't know yet (an older server) are dropped, see `oauth::fit_scope`. `tunnels:share` and
+/// `tunnels:delete` are not among them: what can't be taken back is asked for when a command first needs it, by signing
+/// in again (`cmd::allowed`). `tunnels:join` (join commands for `telepy join` / `rejoin`) is asked for too, but the
+/// approval page leaves it unticked: making join commands puts machines on the account, so the person opts in.
 pub const DEFAULT_SCOPE: &str = "tunnels:read ssh:exec ssh:files network:scan browser:use proxy:use tunnels:join";
 /// 預設裡伺服器不認得就拿掉的 scope。/ Default scopes dropped when the server doesn't know them.
 pub const OPTIONAL_DEFAULT_SCOPES: &[&str] = &["network:scan", "browser:use", "proxy:use", "tunnels:join"];

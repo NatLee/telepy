@@ -76,7 +76,7 @@ curl -X DELETE -H "Authorization: Bearer $TELEPY_TOKEN" "$url?dry_run=true"
 curl -X DELETE -H "Authorization: Bearer $TELEPY_TOKEN" "$url?seen=9f2c41d07a5be836"
 ```
 
-`seen` を付けて送ると「見せてもらったとおりに実行する」という意味になります。その間に誰かが変更していれば、409 `share_changed` と新しい一覧が返り、何も行われません。`seen` を付けなければ、そのまま変更されます。もともと実行できない変更なら、`refused` に理由が入ります。
+`seen` を付けて送ると「見せてもらったとおりに実行する」という意味になります。いま聞き直すと一覧が違ってくる場合は、409 `share_changed` と新しい一覧が返り、何も行われません。付けなければ、そのまま変更されます。ユーザーの一覧から始めるスクリプトなら、`GET /tunnels/shared-users/$TUNNEL_ID` の応答にある `state` を、`seen` の代わりに、または両方一緒に送れます。こちらはそのトンネルの共有全体を表すので、読んだあとにどこかが変わっていれば、この変更と関係がなくても同じ 409 を返します。もともと実行できない変更なら、`refused` に理由が入ります。
 
 `PATCH /tunnels/share/$TUNNEL_ID/$USER_ID` を使うと、`permission_type`、`allowed_target_username_ids`、`expires_at` をまとめて変更できます。省いた項目はそのままです。
 

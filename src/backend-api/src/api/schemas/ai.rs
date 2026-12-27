@@ -91,4 +91,6 @@ pub struct AiExecResult {
     pub stdout_bytes: i64,
     pub stderr_bytes: i64,
     pub truncated: bool,
+    /// What a "remind" command rule says about this command (it ran); null = none matched. Pass it on to whoever asked for the command.
+    pub reminder: Option<String>,
 }

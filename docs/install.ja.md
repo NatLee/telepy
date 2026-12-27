@@ -108,20 +108,21 @@ curl -fsSL https://github.com/NatLee/telepy/releases/latest/download/install.sh 
 
 `--upgrade`（または行き先のリリースを選ぶ `--version`／`TELEPY_VERSION`）なしで実行すると、インストール済みのバージョンが動いているかを確かめるだけです。知らないうちに上がることはありません。保存しておいた `install.sh` は自分のリリースを指定するので、毎回最新版を取ってくる上のコマンドを使ってください。新しい版の上に古い版を入れることもしません。データベースの変更は一方通行です。
 
-**元に戻す**には、バックアップを復元します。インストール先で（Linux では root で。データのファイルはコンテナのものです）:
+**元に戻す**には、バックアップを復元します。インストール先で（Linux では root で。データのファイルはコンテナのものです）、下のファイル名を、一覧にある戻したいバックアップの名前に置き換えて実行します:
 
 ```bash
-b=backups/telepy-2.41.0-20261222-101500.tar.gz
-docker compose down &&
-  mkdir restore && tar -xzf $b -C restore &&
-  test -s restore/telepy-data/db.sqlite3 && test -s restore/.env && test -s restore/ssh/ssh_host_keys/ssh_host_ed25519_key &&
-  mv telepy-data telepy-data.after-upgrade && mv restore/telepy-data . &&
-  mv ssh/ssh_host_keys ssh/ssh_host_keys.after-upgrade && mv restore/ssh/ssh_host_keys ssh/ &&
-  cp -Rp restore/. . && rm -rf restore &&
+ls backups/
+b=backups/telepy-2.52.0-20261227-101500.tar.gz
+now=$(date +%Y%m%d-%H%M%S); r=restore-$now; k=after-upgrade-$now; a=telepy-logs/backend/audit-anchors.log
+test -s $b && mkdir $r && tar -xzf $b -C $r &&
+  test -s $r/telepy-data/db.sqlite3 && test -s $r/.env && test -s $r/ssh/ssh_host_keys/ssh_host_ed25519_key &&
+  docker compose down && unset TELEPY_VERSION &&
+  mkdir $k && mv telepy-data ssh/ssh_host_keys .env $k/ && { test ! -f $a || mv $a $k/; } &&
+  mv $r/telepy-data $r/.env . && mv $r/ssh/ssh_host_keys ssh/ && cp -R $r/. . && rm -rf $r &&
   docker compose up -d
 ```
 
-何かを動かす前にアーカイブを `restore/` に展開してデータベース、`.env`、ホスト鍵を確かめ、アップグレード後のデータは消さずに脇へ移します。アップグレード後に起きたこと（新しいトンネル、サインイン、ログ）はバックアップに含まれません。
+アーカイブを新しいフォルダーに展開し、データベース、`.env`、ホスト鍵を確かめてから Telepy を止めます。入れ替えるものは消しません。アップグレード後のデータ、ホスト鍵、`.env`、監査ログのチェックポイントは、新しい `after-upgrade-…` フォルダーに移します。Telepy が止まる前に終わった場合は何も変わっていません。作られた `restore-…` フォルダーを消してやり直してください。アップグレード後に起きたこと（新しいトンネル、サインイン、ログ）はバックアップに含まれません。
 
 ## 途中で止まったとき
 
@@ -149,15 +150,15 @@ curl -fsSLO $base/install.sh -O $base/SHA256SUMS -O $base/SHA256SUMS.sig &&
   sh install.sh --domain telepy.example.com
 ```
 
-`telepy` コマンドラインと同じ鍵、同じ確認方法です（[コマンドラインのガイド](./cli.ja.md)に説明があります）。Mac では `sha256sum -c` の代わりに `shasum -a 256 -c` を使います。イメージにはビルドの出所証明も付いています: `gh attestation verify oci://ghcr.io/natlee/telepy-server:2.41.0 --repo NatLee/telepy`。
+`telepy` コマンドラインと同じ鍵、同じ確認方法です（[コマンドラインのガイド](./cli.ja.md)に説明があります）。Mac では `sha256sum -c` の代わりに `shasum -a 256 -c` を使います。イメージにはビルドの出所証明も付いています: `gh attestation verify oci://ghcr.io/natlee/telepy-server:3.0.0 --repo NatLee/telepy`。
 
 ## git チェックアウトからイメージへ
 
-git チェックアウトから動かしているサーバーも、入れ直さずにリリースのイメージへ切り替えられます。その `.env` に:
+git チェックアウトから動かしているサーバーも、入れ直さずにリリースのイメージへ切り替えられます。その `.env` に（`TELEPY_VERSION` は使いたい[リリース](https://github.com/NatLee/telepy/releases)のバージョン）:
 
 ```bash
 TELEPY_IMAGE_PREFIX=ghcr.io/natlee/telepy-
-TELEPY_VERSION=2.41.0
+TELEPY_VERSION=3.0.0
 ```
 
 と書き、`docker compose pull && docker compose up -d --no-build` を実行します。データ、鍵、設定は元の場所のままです。`docker-compose.override.yml` で独自に `image:` を書いている場合（`telepy-server:prod` など）はそちらが優先されるので、先にその行を消し、`docker compose config --images` で確かめてください。両方を空に戻せば、チェックアウトからのビルドに戻ります。インストーラーの `--upgrade` が扱うのは自分で入れたフォルダーだけなので、こうしたサーバーは `TELEPY_VERSION` を書き換えて上げます（先にバックアップを）。

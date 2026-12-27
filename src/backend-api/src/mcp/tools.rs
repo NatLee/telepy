@@ -12,9 +12,9 @@ ssh_session_open (pick a tunnel and one of its usernames) → ssh_exec / sftp_li
 ssh_session_close when you are done. Sessions close by themselves (idle, maximum lifetime, device offline, app \
 revoked): open a new one if a session_id stops working. Commands run without a TTY: avoid interactive programs and pagers (use e.g. `--no-pager`, `-y`, `| cat`). \
 Output is truncated to max_output_bytes per stream (start and end are kept). The tunnel owner is notified when you \
-open a session on a tunnel shared with the user. Command rules may block a command or hold it until the tunnel owner \
-approves it in Telepy: don't try to get around a rule; for a held command, tell the user and run exactly the same \
-command again once they approve it. For interactive programs (TUIs, prompts, REPLs) open a shell on a session with \
+open a session on a tunnel shared with the user. Command rules may block a command or hold it until it is approved in \
+Telepy, usually by the tunnel owner: don't try to get around a rule; for a held command, tell the user and run exactly \
+the same command again once it is approved. For interactive programs (TUIs, prompts, REPLs) open a shell on a session with \
 shell_open, type with shell_send (control characters such as \\u0003 for Ctrl+C are allowed) and read the screen with \
 shell_read. browser_open starts a real Chromium that browses through the device, so it reaches the device's LAN and \
 localhost; browser_ports lists what the device itself serves. Machines behind a device are in lan_hosts; lan_files \
@@ -486,7 +486,7 @@ impl TelepyMcp {
         }
     }
 
-    #[tool(description = "Run a shell command in an open session (no TTY). Returns exit_code, stdout, stderr and whether the output was truncated or the command timed out (it is killed after timeout_s). Command rules set in Telepy may refuse a command, or hold it until the tunnel owner approves it (the call then waits up to 45 seconds; if it is still waiting, run exactly the same command again after the user approves).", annotations(title = "Run command", read_only_hint = false, destructive_hint = true, open_world_hint = true))]
+    #[tool(description = "Run a shell command in an open session (no TTY). Returns exit_code, stdout, stderr and whether the output was truncated or the command timed out (it is killed after timeout_s). Command rules set in Telepy may refuse a command, or hold it until it is approved there, usually by the tunnel owner (the call then waits up to 45 seconds; if it is still waiting, run exactly the same command again once it is approved).", annotations(title = "Run command", read_only_hint = false, destructive_hint = true, open_world_hint = true))]
     async fn ssh_exec(&self, Extension(parts): Extension<axum::http::request::Parts>, Parameters(args): Parameters<ExecArgs>) -> Result<CallToolResult, ErrorData> {
         let p = principal(&parts)?;
         if let Some(r) = refused(&p, "ssh:exec") {
@@ -718,7 +718,8 @@ impl TelepyMcp {
                 };
                 self.audit(&p, "shell_send", started, Audit { session: Some(&s), detail: Some(detail), bytes_out: Some(r.sent as i64), error, ..Default::default() }).await;
                 match refused {
-                    Some(msg) => Ok(fail(msg)),
+                    // 被擋下的那一行之前跑過的，提醒照樣說。/ What ran before the line that was held keeps its reminders.
+                    Some(msg) => Ok(fail(r.reminders.iter().fold(msg, |said, reminder| format!("{said}\nAbout a line that ran before it: {reminder}")))),
                     None => Ok(CallToolResult::structured(json!({ "shell_id": sh.id, "bytes_sent": r.sent, "reminders": r.reminders, "hint": "Call shell_read to see what happened." }))),
                 }
             }
@@ -948,7 +949,7 @@ impl TelepyMcp {
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for TelepyMcp {
     fn get_info(&self) -> ServerConfig {
-        let mut info = Implementation::new("telepy", env!("CARGO_PKG_VERSION"));
+        let mut info = Implementation::new("telepy", crate::VERSION);
         info.title = Some("Telepy".to_string());
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_server_info(info).with_instructions(INSTRUCTIONS)
     }

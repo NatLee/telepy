@@ -340,6 +340,8 @@ async fn mcp_requires_an_oauth_token() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert!(r.headers.get(header::CONTENT_TYPE).unwrap().to_str().unwrap().starts_with("application/json"));
     assert_eq!(r.json["result"]["serverInfo"]["name"], "telepy");
+    // 跟 `telepy-server --version` 報的是同一個。/ The same one as `telepy-server --version`.
+    assert_eq!(r.json["result"]["serverInfo"]["version"], telepy_server::VERSION);
     assert!(r.json["result"]["instructions"].as_str().unwrap().contains("ssh_session_open"));
     let r = mcp_raw(&app, Some(&token), json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).await;
     let names: HashSet<&str> = r.json["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
@@ -885,7 +887,7 @@ async fn command_rules_gate_enter_in_agent_shells() {
     let Some(s) = setup().await else { return };
     let app = &s.app;
     let rules = format!("/api/reverse/server/{}/command-rules", s.tunnel_id);
-    for body in [json!({"action": "block", "pattern": "rm", "note": "No deleting"}), json!({"action": "approve", "pattern": "touch"})] {
+    for body in [json!({"action": "block", "pattern": "rm", "note": "No deleting"}), json!({"action": "approve", "pattern": "touch"}), json!({"action": "warn", "pattern": "date", "note": "The clock is wrong here"})] {
         assert_eq!(app.post(&rules, Some(&s.web), body).await.status, StatusCode::CREATED);
     }
     let (token, _) = oauth_token(app, &s.web, "", json!(null)).await;
@@ -907,6 +909,12 @@ async fn command_rules_gate_enter_in_agent_shells() {
     assert!(msg.contains("`rm`") && msg.contains("No deleting") && msg.contains("Ctrl+C"), "{msg}");
     read_until(app, &token, &shell, "^C").await;
     assert!(!s.device.lock().unwrap().commands.iter().any(|c| c.starts_with("rm")));
+
+    // 一次送兩行，第一行跑了而且有提醒、第二行被擋：提醒也要說到。/ Two lines at once, the first ran with a reminder, the second is blocked: the reminder is told as well.
+    let (err, v) = call(app, &token, "shell_send", json!({"shell_id": shell, "input": "date\rrm -rf /tmp/x", "press_enter": true})).await;
+    let msg = v.as_str().unwrap();
+    assert!(err && msg.contains("No deleting") && msg.contains("The clock is wrong here"), "{msg}");
+    assert!(s.device.lock().unwrap().commands.iter().any(|c| c == "date"));
 
     // 要核准：等 owner 在網頁按下才送 Enter。/ Held until the owner approves in the web.
     let approve = async {

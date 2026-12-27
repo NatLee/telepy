@@ -163,9 +163,12 @@ enum Proof<'a> {
 
 fn parse_proof(v: &Value) -> Result<Proof<'_>, ApiError> {
     let s = |k: &str| v.get(k).and_then(Value::as_str).filter(|x| !x.trim().is_empty());
+    // 不寫成欄位錯誤：錯誤裡的 `code` 是「哪一種錯誤」，不能又是這個欄位的說明。
+    // Not a field error: `code` in an error says which one it is, and can't also be a list of texts about this field.
+    let code = || s("code").ok_or_else(|| ApiError::bad_request("code is required for an authenticator app or a recovery code"));
     match s("method") {
-        Some("totp") => s("code").map(Proof::Totp).ok_or_else(|| ApiError::field("code", "This field is required.")),
-        Some("recovery_code") => s("code").map(Proof::Recovery).ok_or_else(|| ApiError::field("code", "This field is required.")),
+        Some("totp") => code().map(Proof::Totp),
+        Some("recovery_code") => code().map(Proof::Recovery),
         Some("passkey") => match (s("challenge_id"), v.get("credential").filter(|c| c.is_object())) {
             (Some(challenge_id), Some(credential)) => Ok(Proof::Passkey { challenge_id, credential }),
             _ => Err(ApiError::bad_request("challenge_id and credential are required for a passkey")),

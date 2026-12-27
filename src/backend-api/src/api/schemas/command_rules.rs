@@ -42,7 +42,8 @@ pub struct CommandRule {
     pub my_override: serde_json::Value,
     /// 在一條隧道上看時：誰（現在的 owner / ADMIN）在這裡關掉了它。/ On one tunnel: who (current owners / ADMINs) turned it off there.
     pub off_here: Option<Vec<UserRef>>,
-    /// block / approve / allow（例外：只豁免同一位主人的規則）。/ block, approve or allow (an exception for the same owner's rules only).
+    /// block / approve / warn（提醒：照跑，結果帶一句話）/ allow（例外：豁免同一位主人的規則，見指令規則的說明）。
+    /// block, approve, warn (a reminder: it runs, and a note comes with it) or allow (an exception: exempts the same owner's rules).
     pub action: String,
     /// command（程式 + 必要參數）/ regex（整行）。/ command (program + required arguments) or regex (whole line).
     pub kind: String,
@@ -71,7 +72,7 @@ pub struct CommandRuleInput {
     pub mode: Option<String>,
     /// 「要核准」等多久（30–86400 秒，不能比網站設定長）；null = 網站設定。/ Approval wait (30–86400 s, ≤ the site setting); null = the site setting.
     pub approval_timeout: Option<i64>,
-    /// block / approve / allow
+    /// block / approve / warn / allow
     pub action: Option<String>,
     pub kind: Option<String>,
     pub pattern: Option<String>,
@@ -126,12 +127,12 @@ pub struct CommandRuleList {
     /// 全站規則可以指定的核准人（管理員才有；其他人為空）。/ Who a site rule may name (admins only; empty otherwise).
     pub site_approver_candidates: Vec<UserRef>,
     /// 全站規則可以限定的隧道（管理員才有）。/ Tunnels a site rule may be limited to (admins only).
-    pub site_tunnels: Option<Vec<UserRef>>,
+    pub site_tunnels: Option<Vec<CommandRuleTunnel>>,
 }
 
 #[derive(ToSchema)]
 pub struct TunnelCommandRules {
-    pub tunnel: UserRef,
+    pub tunnel: CommandRuleTunnel,
     /// 這裡算數的個人規則：owner / ADMIN 寫的，加上你自己「只有我」的。/ Personal rules in force here: by the owner /
     /// ADMINs, plus your own "only me" ones.
     pub rules: Vec<CommandRule>,
@@ -161,7 +162,7 @@ pub struct CommandCheckInput {
 /// 一個範圍（全站 / 個人）的結果。/ One scope's outcome (site-wide / personal).
 #[derive(ToSchema)]
 pub struct CommandScopeVerdict {
-    /// 符合的擋下 / 要核准規則（被豁免時也列出）。/ The block / approve rule that matched (listed even when exempted).
+    /// 符合的擋下 / 要核准 / 提醒規則（被豁免時也列出）。/ The block / approve / warn rule that matched (listed even when exempted).
     #[schema(value_type = Option<Object>)]
     pub hit: Option<serde_json::Value>,
     /// 豁免這個範圍的允許規則。/ The allow rule that exempts this scope.
@@ -173,9 +174,9 @@ pub struct CommandScopeVerdict {
 
 #[derive(ToSchema)]
 pub struct CommandVerdict {
-    /// allow / block / approve
+    /// allow / block / approve / warn
     pub action: String,
-    /// 決定的那條規則（擋下 / 要核准）。/ The deciding rule (block / approve).
+    /// 決定的那條規則（擋下 / 要核准 / 提醒）。/ The deciding rule (block / approve / warn).
     #[schema(value_type = Option<Object>)]
     pub rule: Option<serde_json::Value>,
     /// 放行是因為這條允許規則（本來會被擋下 / 要核准）。/ Allowed thanks to this allow rule (it would otherwise be caught).
