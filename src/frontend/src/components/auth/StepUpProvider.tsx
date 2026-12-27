@@ -107,7 +107,7 @@ export function StepUpProvider() {
                     </>
                 }
             >
-                <SecuritySettings />
+                <SecuritySettings place="stepUp" />
             </Modal>
         </>
     );

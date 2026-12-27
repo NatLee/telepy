@@ -22,7 +22,7 @@ Loaded with every component and page, and with the few hooks and helpers that ca
 
 What to reach for, and the rules that are easy to break; how each block works is in `ui-blocks.md`.
 
-- **Dialog:** `Modal` (`components/ui/Modal.tsx`); confirmations are `ConfirmDialog`. Tabs and filters go in `toolbar` or `nav`, never inside the scrolling body; the body is the dialog's only scroll area. A settings-style dialog passes `nav` together with `fixedHeight`, so switching tabs never resizes it.
+- **Dialog:** `Modal` (`components/ui/Modal.tsx`); confirmations are `ConfirmDialog`. Tabs and filters go in `toolbar` or `nav`, never inside the scrolling body; the body is the dialog's only scroll area. A settings-style dialog passes `nav` together with `fixedHeight`, so switching tabs never resizes it. A field that should be typed into right away has `autoFocus` (`Input` / `Textarea` mark it in the DOM too): opened from a field of another dialog, that one's focus trap takes the focus back before this one is in charge, and `takeFocus` returns it.
 - **Paged list:** long lists page with `Pagination` + `usePagination`; search and filters run over everything first, then the result is paged, and the search / filter / sort is passed as `resetKey` so a change goes back to page 1 (card grids pass `CARD_PAGE_SIZES`). Inside a dialog or popover the list also sits in `PageHold`, which takes the list's frame classes.
 - **A button inside a `<form>` that does not submit says `type="button"`.**
 - **Dropdown:** `SelectBox`, never a raw `<select>`; a tunnel menu builds its options with `tunnelOption`; options that hold more than text compose the parts in `components/ui/select.tsx`. **Field:** `Field` around `Input` / `Textarea` / `SelectBox`.

@@ -1,12 +1,14 @@
 "use client";
 
 /**
- * 偏好設定 → 安全性：把自己的帳號連到管理員設定的單一登入（OIDC）。連結 = 先「確認是你」，再整頁到身分提供者
- * 登入一次，回來就連好了（`/tunnels/sso` 說結果）；解除也要確認，最後一個登入方式不能拿掉。
+ * 偏好設定 → 安全性：把自己的帳號連到管理員設定的單一登入（OIDC）。連結 = 先「確認是你」（還沒有第二因素的帳號打
+ * Telepy 的密碼，或由已經連結的提供者確認），再整頁到身分提供者登入一次，回來就連好了（`/tunnels/sso` 說結果）；解除也要
+ * 確認，最後一個登入方式不能拿掉。
  * 沒有任何身分提供者時整塊不畫。
  * Preferences → Security: link your account to the single sign-on providers an admin set up. Linking confirms it's
- * you, then signs in once at the provider (`/tunnels/sso` says how it went); unlinking confirms too, and the last way
- * in can't go. Nothing is drawn when no provider exists.
+ * you (an account without a second factor types its Telepy password, or a provider it is linked to confirms), then signs
+ * in once at the provider (`/tunnels/sso` says how it went); unlinking confirms too, and the last way in can't go.
+ * Nothing is drawn when no provider exists.
  */
 import React, { useCallback, useEffect, useState } from "react";
 import { Building2, Link2, Unlink } from "lucide-react";
@@ -17,13 +19,13 @@ import { useToast } from "@/components/ui/Toast";
 import { useReauth } from "@/hooks/useReauth";
 import { apiFetch, readJson, responseError } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import { mfaErrorMessage, needsReauth, type MfaProof } from "@/lib/mfa";
+import { mfaErrorMessage } from "@/lib/mfa";
 import { canUnlink, type SsoLinks as Links } from "@/lib/sso";
 
 export function SsoLinks() {
     const { t } = useI18n();
     const { showSuccess, showError } = useToast();
-    const reauth = useReauth();
+    const { run, dialog: reauthDialog } = useReauth();
     const [links, setLinks] = useState<Links | null>(null);
     const [busy, setBusy] = useState<number | null>(null);
     const [unlinking, setUnlinking] = useState<Links["providers"][number] | null>(null);
@@ -42,24 +44,14 @@ export function SsoLinks() {
         void load();
     }, [load]);
 
-    /** 送出；後端要「確認是你」就問一次再送。/ Send; when the server asks for a confirmation, ask once and resend. */
-    const withProof = async (send: (proof: MfaProof | null) => Promise<Response>) => {
-        let res = await send(null);
-        let data: unknown = await readJson(res);
-        const methods = needsReauth(res.status, data);
-        if (methods) {
-            const proof = await reauth.request(methods, t("sso.links.reauth"));
-            if (!proof) return null;
-            res = await send(proof);
-            data = await readJson(res);
-        }
-        return { res, data };
-    };
+    /** 送出；伺服器要先證明是本人就問一次再送。/ Send; when the server wants a proof that it's you first, ask and send again. */
+    const send = (method: string, id: number) =>
+        run((proof) => apiFetch(`/api/auth/oidc/links/${id}`, { method, body: JSON.stringify(proof) }), t("sso.links.reauth"));
 
     const link = async (id: number) => {
         setBusy(id);
         try {
-            const done = await withProof((proof) => apiFetch(`/api/auth/oidc/links/${id}`, { method: "POST", body: JSON.stringify({ reauth: proof }) }));
+            const done = await send("POST", id);
             if (!done) return;
             const url = (done.data as { url?: string } | null)?.url;
             if (done.res.ok && url) {
@@ -76,7 +68,7 @@ export function SsoLinks() {
     const unlink = async (id: number) => {
         setBusy(id);
         try {
-            const done = await withProof((proof) => apiFetch(`/api/auth/oidc/links/${id}`, { method: "DELETE", body: JSON.stringify({ reauth: proof }) }));
+            const done = await send("DELETE", id);
             if (!done) return;
             if (done.res.ok) {
                 setLinks(done.data as Links);
@@ -104,21 +96,21 @@ export function SsoLinks() {
                             <span className="grid size-8 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground">
                                 <Building2 size={16} />
                             </span>
-                            <div className="min-w-0 flex-1">
+                            <div className="min-w-0 flex-1 basis-28">
                                 <p className="flex flex-wrap items-center gap-2">
-                                    <span className="truncate">{p.name}</span>
+                                    <span className="min-w-0 wrap-anywhere">{p.name}</span>
                                     {p.linked ? <Chip tone="success">{t("sso.links.linked")}</Chip> : <span className="text-xs text-muted-foreground">{t("sso.links.notLinked")}</span>}
                                     {!p.enabled && <Chip>{t("sso.links.off")}</Chip>}
                                 </p>
                                 {lastOne && <p className="mt-0.5 text-xs text-muted-foreground">{t("sso.links.lastWayInHint")}</p>}
                             </div>
                             {p.linked ? (
-                                <Button size="sm" variant="outline" disabled={busy !== null || lastOne} onClick={() => setUnlinking(p)}>
+                                <Button size="sm" variant="outline" className="ml-auto" disabled={busy !== null || lastOne} onClick={() => setUnlinking(p)}>
                                     <Unlink size={14} />
                                     {t("sso.links.unlink")}
                                 </Button>
                             ) : (
-                                <Button size="sm" variant="outline" disabled={busy !== null || !p.enabled} onClick={() => void link(p.id)}>
+                                <Button size="sm" variant="outline" className="ml-auto" disabled={busy !== null || !p.enabled} onClick={() => void link(p.id)}>
                                     <Link2 size={14} />
                                     {t("sso.links.link")}
                                 </Button>
@@ -142,7 +134,7 @@ export function SsoLinks() {
                     onClose={() => setUnlinking(null)}
                 />
             )}
-            {reauth.dialog}
+            {reauthDialog}
         </section>
     );
 }

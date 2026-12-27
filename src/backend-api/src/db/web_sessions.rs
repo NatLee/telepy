@@ -28,9 +28,11 @@ pub struct WebSession {
     pub method: Option<String>,
     /// 第二關（totp / recovery_code / passkey）。/ Second factor, when there was one.
     pub second_factor: Option<String>,
+    /// 提供者（Google、單一登入）最後一次說是本人的時間；續期不動它。/ When a provider (Google, single sign-on) last said it's them; renewing the sign-in leaves it.
+    pub confirmed_at: Option<String>,
 }
 
-const COLS: &str = "id, user_id, jti, prev_jti, rotated_at, created_at, last_used_at, expires_at, revoked_at, revoked_reason, ip, user_agent, method, second_factor";
+const COLS: &str = "id, user_id, jti, prev_jti, rotated_at, created_at, last_used_at, expires_at, revoked_at, revoked_reason, ip, user_agent, method, second_factor, confirmed_at";
 
 /// 登入方式（寫進 session 列）。/ How the session signed in (stored on the row).
 #[derive(Debug, Clone, Copy, Default)]
@@ -39,12 +41,19 @@ pub struct SignInMethod<'a> {
     pub second_factor: Option<&'a str>,
 }
 
+impl SignInMethod<'_> {
+    /// 經由 Google 或單一登入：這次登入本身就是提供者說了是本人。/ Through Google or single sign-on: the sign-in itself is a provider saying it's them.
+    fn by_a_provider(&self) -> bool {
+        matches!(self.method, Some("google" | "sso"))
+    }
+}
+
 /// 開一個 session（登入）。/ Start a session (login).
 pub async fn create(db: &Db, user_id: i64, jti: &str, expires_at: &str, ip: Option<&str>, user_agent: Option<&str>, how: SignInMethod<'_>) -> sqlx::Result<i64> {
     let now = now_db();
     let id = sqlx::query(
-        "INSERT INTO telepy_web_session (user_id, jti, prev_jti, rotated_at, created_at, last_used_at, expires_at, revoked_at, revoked_reason, ip, user_agent, method, second_factor) \
-         VALUES (?, ?, NULL, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?)",
+        "INSERT INTO telepy_web_session (user_id, jti, prev_jti, rotated_at, created_at, last_used_at, expires_at, revoked_at, revoked_reason, ip, user_agent, method, second_factor, confirmed_at) \
+         VALUES (?, ?, NULL, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?)",
     )
     .bind(user_id)
     .bind(jti)
@@ -56,6 +65,7 @@ pub async fn create(db: &Db, user_id: i64, jti: &str, expires_at: &str, ip: Opti
     .bind(user_agent.map(|u| u.chars().take(256).collect::<String>()))
     .bind(how.method)
     .bind(how.second_factor)
+    .bind(how.by_a_provider().then_some(&now))
     .execute(&db.write)
     .await?
     .last_insert_rowid();
@@ -64,6 +74,20 @@ pub async fn create(db: &Db, user_id: i64, jti: &str, expires_at: &str, ip: Opti
 
 pub async fn by_id(db: &Db, id: i64) -> sqlx::Result<Option<WebSession>> {
     sqlx::query_as(&format!("SELECT {COLS} FROM telepy_web_session WHERE id = ?")).bind(id).fetch_optional(&db.read).await
+}
+
+/// 提供者說了這次登入的是本人（`at` = 它說的時間）。只記在這個人自己、還有效的那一列上；回傳記上了沒。
+/// A provider said it's them, at `at`. Goes on this person's own live row only; false when there is none.
+pub async fn confirm(db: &Db, id: i64, user_id: i64, at: chrono::DateTime<chrono::Utc>) -> sqlx::Result<bool> {
+    let n = sqlx::query("UPDATE telepy_web_session SET confirmed_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL AND expires_at > ?")
+        .bind(crate::util::db_time(at))
+        .bind(id)
+        .bind(user_id)
+        .bind(now_db())
+        .execute(&db.write)
+        .await?
+        .rows_affected();
+    Ok(n > 0)
 }
 
 /// 換發：只有列上的 `jti` 仍是 `old_jti` 才成立（compare-and-set），回傳是否換到。到期時間往後推、記下這次的 IP。

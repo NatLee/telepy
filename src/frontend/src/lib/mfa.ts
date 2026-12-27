@@ -16,6 +16,7 @@ export interface MfaErrorBody {
     error?: string;
     code?: string;
     methods?: MfaMethod[];
+    providers?: unknown;
 }
 
 const CODE_KEYS: Record<string, TranslationKey> = {
@@ -36,6 +37,55 @@ export function mfaErrorMessage(t: (key: TranslationKey) => string, body: unknow
 
 /** 403 + code=reauth_required：這個操作要再驗證。/ The action needs re-authentication. */
 export function needsReauth(status: number, body: unknown): MfaMethod[] | null {
+    const asked = askedFor(status, body);
+    return asked?.kind === "factor" ? asked.methods : null;
+}
+
+/**
+ * 伺服器要什麼才肯做：帳號的第二因素；還沒有第二因素的帳號，就是 Telepy 的密碼，或由登入的提供者（Google / 單一登入）確認
+ * 是本人（規則在後端 `api::first_proof`，網頁不自己猜）。
+ * What the server wants before it goes on: the account's second factor, or, for an account without one yet, its Telepy
+ * password or a sign-in provider (Google / single sign-on) confirming it's them (the rule is the backend's
+ * `api::first_proof`; the page never guesses).
+ */
+export type Asked = { kind: "factor"; methods: MfaMethod[] } | { kind: "password"; providers: Confirmer[] } | { kind: "provider"; providers: Confirmer[] };
+
+/**
+ * 此刻能確認是本人的一家，伺服器拒絕時說的：頁面自己記得的，可能是被關掉、被解除連結之前的。一家都沒有 = 要找管理員。
+ * One provider that can confirm it's them at this moment, as the refusal says: what the page remembers may be from before one
+ * was switched off or unlinked. None at all = an administrator has to help.
+ */
+export type Confirmer = { kind: "google"; name: string; client_id: string } | { kind: "sso"; id: number; name: string };
+
+/**
+ * 伺服器說的那幾家，這一頁不會用的丟掉。沒說（舊的伺服器）、或說的都不會用 = null：那不是「一家都沒有」。
+ * The ones the server names, without any this page can't use. Not said (an older server), or none it can use = null: that
+ * isn't "nobody".
+ */
+function confirmers(raw: unknown): Confirmer[] | null {
+    if (!Array.isArray(raw)) return null;
+    const usable = raw.filter((p): p is Confirmer => {
+        if (!p || typeof p !== "object" || typeof p.name !== "string") return false;
+        return p.kind === "google" ? typeof p.client_id === "string" : p.kind === "sso" && typeof p.id === "number";
+    });
+    return usable.length || !raw.length ? usable : null;
+}
+
+/** 403 的回答在要什麼；不是在要證明 = null。純函式。/ What a 403 answer asks for; null = it doesn't ask for a proof. Pure. */
+export function askedFor(status: number, body: unknown): Asked | null {
+    if (status !== 403) return null;
     const b = (body ?? {}) as MfaErrorBody;
-    return status === 403 && b.code === "reauth_required" ? b.methods ?? [] : null;
+    switch (b.code) {
+        case "reauth_required":
+            return { kind: "factor", methods: b.methods ?? [] };
+        case "password_required":
+            return { kind: "password", providers: confirmers(b.providers) ?? [] };
+        case "recent_sign_in_required": {
+            // 不知道誰能確認：這裡就不是在問，伺服器自己的那句話會被說出來。/ No telling who can: then it isn't a question here, and the server's own sentence gets said.
+            const providers = confirmers(b.providers);
+            return providers && { kind: "provider", providers };
+        }
+        default:
+            return null;
+    }
 }

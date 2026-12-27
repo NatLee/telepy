@@ -20,6 +20,7 @@ pub mod detached;
 pub mod device_install;
 pub mod device_keys;
 pub mod doc;
+pub mod first_proof;
 pub mod groups;
 pub mod health;
 pub mod health_stats;

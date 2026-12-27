@@ -322,13 +322,16 @@ pub fn missing_factors(require_totp: bool, require_passkey: bool, has_totp: bool
     m
 }
 
-/// 還沒設好必要因素的帳號仍可呼叫的 REST 路徑（個人資料、偏好、設定因素本身、登入紀錄）。
-/// REST paths still open to an account that has to enroll first.
+/// 還沒設好必要因素的帳號仍可呼叫的 REST 路徑（個人資料、偏好、設定因素本身、設定之前請提供者確認是本人、登入紀錄）。
+/// REST paths still open to an account that has to enroll first: its profile and preferences, setting up a factor, a
+/// provider confirming it's them before that, its sign-ins.
 pub fn allowed_while_enrolling(path: &str) -> bool {
-    const EXACT: &[&str] = &["/api/auth/user/profile", "/api/user/settings", "/api/auth/sign-ins", "/api/auth/password"];
+    const EXACT: &[&str] = &["/api/auth/user/profile", "/api/user/settings", "/api/auth/sign-ins", "/api/auth/password", "/api/auth/google/confirm"];
     const PREFIXES: &[&str] = &["/api/auth/mfa", "/api/auth/passkeys"];
     let path = path.trim_end_matches('/');
-    EXACT.contains(&path) || PREFIXES.iter().any(|p| path == *p || path.strip_prefix(p).is_some_and(|rest| rest.starts_with('/')))
+    // 只有確認，連結別家不行。/ Confirming only, not linking another one.
+    let sso_confirm = path.strip_prefix("/api/auth/oidc/links/").and_then(|rest| rest.strip_suffix("/confirm")).is_some_and(|id| !id.is_empty() && !id.contains('/'));
+    EXACT.contains(&path) || sso_confirm || PREFIXES.iter().any(|p| path == *p || path.strip_prefix(p).is_some_and(|rest| rest.starts_with('/')))
 }
 
 #[cfg(test)]
@@ -348,10 +351,10 @@ mod tests {
 
     #[test]
     fn enrollment_allowlist() {
-        for ok in ["/api/auth/user/profile", "/api/user/settings", "/api/auth/sign-ins", "/api/auth/password", "/api/auth/mfa", "/api/auth/mfa/totp/setup", "/api/auth/passkeys/register", "/api/auth/passkeys/3"] {
+        for ok in ["/api/auth/user/profile", "/api/user/settings", "/api/auth/sign-ins", "/api/auth/password", "/api/auth/mfa", "/api/auth/mfa/totp/setup", "/api/auth/passkeys/register", "/api/auth/passkeys/3", "/api/auth/google/confirm", "/api/auth/oidc/links/12/confirm"] {
             assert!(allowed_while_enrolling(ok), "{ok}");
         }
-        for no in ["/api/reverse/server/dashboard", "/api/auth/mfaX", "/api/auth/passkeysfoo", "/api/user/users", "/api/site/settings", "/api/user/users/1/mfa"] {
+        for no in ["/api/reverse/server/dashboard", "/api/auth/mfaX", "/api/auth/passkeysfoo", "/api/user/users", "/api/site/settings", "/api/user/users/1/mfa", "/api/auth/oidc/links", "/api/auth/oidc/links/12", "/api/auth/oidc/links/12/x/confirm", "/api/auth/oidc/links//confirm"] {
             assert!(!allowed_while_enrolling(no), "{no}");
         }
     }

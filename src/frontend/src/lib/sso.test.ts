@@ -26,6 +26,7 @@ test("the callback's ticket and errors are read and then removed", () => {
     assert.equal(withoutSsoParams("/login?sso=abc&next=%2Ftunnels%2Fkeys"), "/login?next=%2Ftunnels%2Fkeys");
     assert.equal(withoutSsoParams("/login?sso_error=x&sso_provider=y"), "/login");
     assert.equal(ssoErrorKey("sso_domain_not_allowed"), "sso.err.domain");
+    assert.equal(ssoErrorKey("sso_other_account"), "sso.err.otherAccount");
     assert.equal(ssoErrorKey("something_new"), "sso.err.failed");
     assert.equal(ssoErrorKey(null), "sso.err.failed");
 });

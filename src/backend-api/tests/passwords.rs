@@ -16,8 +16,9 @@ fn code_now(secret_b32: &str) -> String {
     format!("{:06}", mfa::hotp(&secret, mfa::totp_step(chrono::Utc::now().timestamp() as u64)))
 }
 
-async fn enable_totp(app: &TestApp, token: &str) -> String {
-    let r = app.post("/api/auth/mfa/totp/setup", Some(token), json!({})).await;
+/// `password` = 這個帳號現在的密碼；沒有密碼的（剛用 Google 登入）是 `""`。/ `password` = the account's present one; `""` for one without (just signed in with Google).
+async fn enable_totp(app: &TestApp, token: &str, password: &str) -> String {
+    let r = app.post("/api/auth/mfa/totp/setup", Some(token), json!({ "password": password })).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let secret = r.json["secret"].as_str().unwrap().to_string();
     let r = app.post("/api/auth/mfa/totp/enable", Some(token), json!({"code": code_now(&secret)})).await;
@@ -49,9 +50,7 @@ async fn events(app: &TestApp, kind: &str) -> Vec<String> {
 
 /// 一個網頁登入（有 sid），像 Google / passkey 登入那樣，沒有密碼也行。/ A web sign-in with a sid, as Google would make.
 async fn session_token(app: &TestApp, user_id: i64) -> String {
-    let meta = telepy_server::client_ip::ClientMeta { ip: Some("203.0.113.9".into()), user_agent: None };
-    let pair = telepy_server::auth::sessions::issue(&app.state, user_id, &meta, "google", None).await.unwrap();
-    pair["access_token"].as_str().unwrap().to_string()
+    app.signed_in(user_id, "google").await["access_token"].as_str().unwrap().to_string()
 }
 
 async fn passwordless_user(app: &TestApp, username: &str) -> i64 {
@@ -135,17 +134,20 @@ async fn wrong_current_passwords_are_limited_like_sign_ins() {
 async fn an_account_without_a_password_sets_its_first_one_only_right_after_signing_in_or_with_its_second_factor() {
     let app = common::spawn().await;
     let _root = app.login("root", "pw").await;
+    // 剛用 Google 登入：那次就算數，直接能設。/ Right after signing in with Google: that counts, and it is set without another question.
+    let kay = passwordless_user(&app, "kay").await;
+    let web = session_token(&app, kay).await;
+    let r = app.post("/api/auth/password", Some(&web), json!({"new_password": "kay's first password"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+
     let ada = passwordless_user(&app, "ada").await;
     let web = session_token(&app, ada).await;
     assert_eq!(app.get("/api/auth/user/profile", Some(&web)).await.json["has_password"], false);
 
-    // 舊的登入（超過 15 分鐘）不能拿來加密碼。/ An old sign-in can't add a password.
-    sqlx::query("UPDATE telepy_web_session SET created_at = ? WHERE user_id = ?")
-        .bind(telepy_server::util::db_time(chrono::Utc::now() - chrono::Duration::minutes(20)))
-        .bind(ada)
-        .execute(&app.state.db.write)
-        .await
-        .unwrap();
+    // 舊的登入（超過 15 分鐘）不能拿來加密碼，別的瀏覽器剛登入也幫不了它。/ An old sign-in can't add a password, and another browser's new one doesn't help it.
+    let sid: i64 = sqlx::query_scalar("SELECT MAX(id) FROM telepy_web_session WHERE user_id = ?").bind(ada).fetch_one(&app.state.db.read).await.unwrap();
+    app.sign_in_aged(ada, 20).await;
+    let _other = session_token(&app, ada).await;
     let r = app.post("/api/auth/password", Some(&web), json!({"new_password": "ada's first password"})).await;
     assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("recent_sign_in_required")), "{}", r.text);
     // 沒有 sid 的 token 也一樣。/ A token without a sid neither.
@@ -153,8 +155,9 @@ async fn an_account_without_a_password_sets_its_first_one_only_right_after_signi
     let r = app.post("/api/auth/password", Some(&bare), json!({"new_password": "ada's first password"})).await;
     assert_eq!(r.json["code"], "recent_sign_in_required", "{}", r.text);
 
-    let fresh = session_token(&app, ada).await;
-    let r = app.post("/api/auth/password", Some(&fresh), json!({"new_password": "ada's first password"})).await;
+    // 同一個登入，提供者剛再確認過：可以了。/ The same sign-in, once a provider confirmed it again: now it can.
+    assert!(db::web_sessions::confirm(&app.state.db, sid, ada, chrono::Utc::now()).await.unwrap());
+    let r = app.post("/api/auth/password", Some(&web), json!({"new_password": "ada's first password"})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert_eq!(events(&app, "password_changed").await.last().unwrap(), "ada set a password, signing out 1 other browser");
     token_for(&app, "ada", "ada's first password").await;
@@ -162,7 +165,7 @@ async fn an_account_without_a_password_sets_its_first_one_only_right_after_signi
     // 有第二因素的帳號：要再驗一次。/ With a second factor: re-authentication.
     let eve = passwordless_user(&app, "eve").await;
     let web = session_token(&app, eve).await;
-    let secret = enable_totp(&app, &web).await;
+    let secret = enable_totp(&app, &web, "").await;
     forget_totp_step(&app, eve).await;
     let r = app.post("/api/auth/password", Some(&web), json!({"new_password": "eve's first password"})).await;
     assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("reauth_required")), "{}", r.text);
@@ -175,7 +178,7 @@ async fn a_reset_link_works_once_keeps_two_step_sign_in_and_signs_the_person_out
     let app = common::spawn().await;
     let (admin, bob_web) = app.admin_and_user("root", "bob").await;
     let bob = uid(&app, "bob").await;
-    let secret = enable_totp(&app, &bob_web).await;
+    let secret = enable_totp(&app, &bob_web, "pw").await;
 
     let r = app.post(&format!("/api/user/users/{bob}/password-link"), Some(&bob_web), json!({})).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text);
@@ -240,7 +243,7 @@ async fn a_temporary_password_removes_two_step_sign_in_and_the_person_must_repla
     let app = common::spawn().await;
     let (admin, bob_web) = app.admin_and_user("root", "bob").await;
     let bob = uid(&app, "bob").await;
-    enable_totp(&app, &bob_web).await;
+    enable_totp(&app, &bob_web, "pw").await;
 
     let r = app.post(&format!("/api/user/users/{bob}/temporary-password"), Some(&admin), json!({"password": "bob"})).await;
     assert_eq!(r.json["rule"], "too_short", "{}", r.text);
@@ -269,7 +272,7 @@ async fn a_temporary_password_removes_two_step_sign_in_and_the_person_must_repla
     assert!(r.json["error"].as_str().unwrap().contains("two-step"), "{}", r.text);
 
     // 重新設定任一個第二因素就放行；之後自己再拿掉也不會再被擋。/ Any factor lifts it, and removing it later doesn't bring it back.
-    let secret = enable_totp(&app, &web).await;
+    let secret = enable_totp(&app, &web, "bob chose this one").await;
     assert_eq!(app.get("/api/auth/user/profile", Some(&web)).await.json["mfa_missing"], json!([]));
     assert_eq!(app.get("/api/reverse/server/dashboard", Some(&web)).await.status, StatusCode::OK);
     forget_totp_step(&app, bob).await;
@@ -308,7 +311,7 @@ async fn a_password_write_that_fails_halfway_changes_nothing() {
     let app = common::spawn().await;
     let (admin, bob_web) = app.admin_and_user("root", "bob").await;
     let bob = uid(&app, "bob").await;
-    enable_totp(&app, &bob_web).await;
+    enable_totp(&app, &bob_web, "pw").await;
     let w = &app.state.db.write;
 
     // 連結：密碼寫不進去，連結沒有被用掉。/ A link: the password can't be written, so the link was not used up.
@@ -408,7 +411,7 @@ async fn an_admin_with_a_second_factor_confirms_and_accounts_run_elsewhere_get_n
     let (admin, _bob) = app.admin_and_user("root", "bob").await;
     let bob = uid(&app, "bob").await;
     let root = uid(&app, "root").await;
-    let secret = enable_totp(&app, &admin).await;
+    let secret = enable_totp(&app, &admin, "pw").await;
     forget_totp_step(&app, root).await;
     let r = app.post(&format!("/api/user/users/{bob}/password-link"), Some(&admin), json!({})).await;
     assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("reauth_required")), "{}", r.text);

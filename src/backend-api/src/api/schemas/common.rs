@@ -90,13 +90,29 @@ pub struct AiUserRef {
     pub username: Option<String>,
 }
 
+/// 能確認是本人的登入提供者。/ A sign-in provider that can confirm it's you.
 #[derive(ToSchema)]
-#[schema(description = "Two-factor error: {error, code}; code is mfa_expired, mfa_invalid, mfa_locked, reauth_required (with methods), passkey_failed, passkey_unavailable or mfa_enrollment_required (with missing)")]
+pub struct ConfirmingProvider {
+    /// google: `POST /api/auth/google/confirm`; sso: `POST /api/auth/oidc/links/{id}/confirm`
+    #[schema(example = "sso")]
+    pub kind: String,
+    /// sso: the provider's id
+    pub id: Option<i64>,
+    #[schema(example = "Okta")]
+    pub name: String,
+    /// google: the client ID its button takes
+    pub client_id: Option<String>,
+}
+
+#[derive(ToSchema)]
+#[schema(description = "Two-factor error: {error, code}; code is mfa_expired, mfa_invalid, mfa_locked, reauth_required (with methods), password_required or recent_sign_in_required (with providers), passkey_failed, passkey_unavailable or mfa_enrollment_required (with missing)")]
 pub struct MfaError {
     pub error: String,
     #[schema(example = "reauth_required")]
     pub code: String,
     pub methods: Option<Vec<String>>,
+    /// password_required, recent_sign_in_required: who can confirm it's you right now, without a new sign-in (empty: nobody)
+    pub providers: Option<Vec<ConfirmingProvider>>,
     /// mfa_enrollment_required: the second factors the account must set up first (`totp`, `passkey`)
     pub missing: Option<Vec<String>>,
 }

@@ -33,6 +33,17 @@ pub struct ReauthRequest {
     pub reauth: Option<MfaProof>,
 }
 
+/// 加一個「以後證明是你」的東西之前（`api::first_proof`）。/ Before something is added that proves it's you from then on (`api::first_proof`).
+#[derive(ToSchema)]
+pub struct ProofRequest {
+    /// Required when the account already has a second factor
+    pub reauth: Option<MfaProof>,
+    /// Your Telepy password. Required when the account has one and no second factor yet, unless Google or single
+    /// sign-on said it's you in the last 15 minutes: when you signed in through it, or when asked again since
+    /// (`POST /api/auth/google/confirm`, `POST /api/auth/oidc/links/{id}/confirm`)
+    pub password: Option<String>,
+}
+
 /// 15 分鐘、只屬於這個瀏覽器的 step-up token。/ A 15-minute, browser-bound step-up token.
 #[derive(ToSchema)]
 pub struct StepUpGrant {

@@ -21,11 +21,13 @@ fn code_at(secret_b32: &str, unix: i64) -> String {
     format!("{:06}", mfa::hotp(&secret, mfa::totp_step(unix as u64)))
 }
 
-/// 開 TOTP，回復原碼。/ Enable TOTP; returns the recovery codes.
-async fn enable_totp(lab: &Lab, token: &str) -> Vec<String> {
-    let r = lab.app.post("/api/auth/mfa/totp/setup", Some(token), json!({})).await;
+/// 剛用 Google 登入（實驗室的人沒有密碼）就開 TOTP，回復原碼。/ Enable TOTP right after signing in with Google (the lab's people have no password); returns the recovery codes.
+async fn enable_totp(lab: &Lab, user: &LabUser) -> Vec<String> {
+    let signed_in = lab.app.signed_in(user.id, "google").await;
+    let token = signed_in["access_token"].as_str();
+    let r = lab.app.post("/api/auth/mfa/totp/setup", token, json!({})).await;
     let secret = r.json["secret"].as_str().unwrap().to_string();
-    let r = lab.app.post("/api/auth/mfa/totp/enable", Some(token), json!({"code": code_at(&secret, chrono::Utc::now().timestamp())})).await;
+    let r = lab.app.post("/api/auth/mfa/totp/enable", token, json!({"code": code_at(&secret, chrono::Utc::now().timestamp())})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     r.json["recovery_codes"].as_array().unwrap().iter().map(|c| c.as_str().unwrap().to_string()).collect()
 }
@@ -117,7 +119,7 @@ async fn only_owner_and_admin_see_and_change_the_tunnel_identity() {
     assert!(r.json["key"][0].as_str().unwrap().contains("personal key"), "{}", r.text);
 
     // 只改註解：不算換金鑰，不要再驗證、不斷線、沒有紀錄。/ A comment-only edit: no reauth, no disconnect, no event.
-    let codes = enable_totp(&lab, &alice.token).await;
+    let codes = enable_totp(&lab, &alice).await;
     assert!(listening(&lab, dev.reverse_port));
     let renamed = format!("{} renamed-comment", dev.key.bare());
     let r = lab.app.patch(&one, Some(&alice.token), json!({"key": renamed})).await;
@@ -200,7 +202,7 @@ async fn an_identity_change_is_decided_once_it_owns_the_tunnel() {
     let new = std::iter::repeat_with(|| i64::from(common::lab::free_port())).find(|p| *p != old).unwrap();
     let t = tunnels::create(db, tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "box", key: key.public.trim(), reverse_port: old, description: None }).await.unwrap();
     let one = format!("/api/reverse/server/keys/{}", t.id);
-    let codes = enable_totp(&lab, &alice.token).await;
+    let codes = enable_totp(&lab, &alice).await;
     let with_code = |port: i64| json!({"reverse_port": port, "reauth": {"method": "recovery_code", "code": codes[0]}});
 
     let changing = operation::take(db, &t, Kind::Service).await.expect("nothing runs yet");

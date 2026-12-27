@@ -25,7 +25,7 @@ async fn data_sealed_with_the_public_default_moves_to_the_new_key() {
     let _ = app.post("/api/site/settings", Some(&web), json!({"notify_private_targets": true})).await;
     let r = app.post("/api/webhooks", Some(&web), json!({"url": "http://127.0.0.1:9/x", "events": ["tunnel.offline"]})).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
-    let r = app.post("/api/auth/mfa/totp/setup", Some(&web), json!({})).await;
+    let r = app.post("/api/auth/mfa/totp/setup", Some(&web), json!({"password": "pw"})).await;
     assert!(r.status.is_success(), "{}", r.text);
     let read = |sql: &'static str| {
         let db = app.state.db.read.clone();

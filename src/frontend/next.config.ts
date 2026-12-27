@@ -22,14 +22,17 @@ const nextConfig: NextConfig = {
   //   - 只有同源的頁面能把 Telepy 放進 iframe（登入頁樣式的預覽就是同源的 iframe），別的網站不行（clickjacking）；
   //     舊瀏覽器看 X-Frame-Options，新的看 CSP 的 frame-ancestors。
   //   - object-src 'none'、base-uri 'self'：頁面不用 <object> / <embed>，也沒有 <base>，關掉這兩個注入後的出路。
-  //   - Referrer-Policy：連到別的網站時只帶來源（Google 登入按鈕要看來源），不帶路徑與查詢字串。
+  //   - Referrer-Policy：連到別的網站時只帶來源，不帶路徑與查詢字串。來源一定要帶：Google 看不到就不給登入按鈕，
+  //     而每一頁都可能出現它（登入、確認是本人）。/oauth 的網址是應用程式的授權請求，連自己的伺服器也只給來源。
   // script-src 不在這裡：每一頁的內嵌 script 雜湊要建置完才知道，由 scripts/csp.mjs 在 `next build` 之後補進這些規則
   // （做法與原因在 src/lib/csp.ts）。
   // 同一個標頭後面的規則蓋掉前面的，所以更嚴的 /oauth 放在後面。
   // Baseline headers for every page and static file Next serves (Traefik and the backend set their own): no MIME
   // sniffing; only same-origin pages may frame Telepy (the sign-in look preview is a same-origin iframe), never
-  // another site; no <object> / <embed> and no <base>; cross-site requests carry the origin only (the Google button
-  // needs it), not paths or queries. script-src is not set here: each page's inline-script hashes are only known
+  // another site; no <object> / <embed> and no <base>; cross-site requests carry the origin only, not paths or
+  // queries. The origin has to go along: Google gives no sign-in button without it, and any page may show one (signing
+  // in, confirming it's them). An /oauth address is an app's authorization request, so there even our own server is
+  // told the origin only. script-src is not set here: each page's inline-script hashes are only known
   // after the build, so scripts/csp.mjs adds it to these rules after `next build` (how and why: src/lib/csp.ts). A later rule overrides an earlier one for the same
   // header, hence the stricter /oauth rule comes last.
   async headers() {
@@ -49,7 +52,7 @@ const nextConfig: NextConfig = {
         headers: [
           { key: 'X-Frame-Options', value: 'DENY' },
           { key: 'Content-Security-Policy', value: OAUTH_POLICY },
-          { key: 'Referrer-Policy', value: 'no-referrer' },
+          { key: 'Referrer-Policy', value: 'strict-origin' },
         ],
       },
     ];

@@ -515,13 +515,13 @@
     "ja": "このアカウントには確認に使える Telepy のパスワードがないため、最初の 2 つ目の要素はここでは設定できません。\nWeb アプリで設定してください：環境設定 → セキュリティ（{0}）。",
     "zh-TW": "你的帳號沒有可以用來確認的 Telepy 密碼，所以第一個第二因素沒辦法在這裡設定。\n請到網頁設定：偏好設定 → 安全性（{0}）。"
   },
-  "Your account has no Telepy password yet (it signs in another way, such as Google, single sign-on or a passkey).\nSet a first one in the web app, right after signing in: Preferences → Security ({web}).": {
-    "ja": "このアカウントにはまだ Telepy のパスワードがありません（Google、シングルサインオン、パスキーなど別の方法でサインインしています）。\n最初のパスワードは Web アプリでサインインした直後に設定してください：環境設定 → セキュリティ（{web}）。",
-    "zh-TW": "你的帳號還沒有 Telepy 密碼（它用別的方式登入，例如 Google、單一登入或 passkey）。\n請在網頁上剛登入後設定第一個密碼：偏好設定 → 安全性（{web}）。"
+  "Your account has no Telepy password yet, and a first one can only be set in the web app.\nSet it there: Preferences → Security ({web}).": {
+    "ja": "このアカウントにはまだ Telepy のパスワードがなく、最初のパスワードは Web アプリでしか設定できません。\nそちらで設定してください：環境設定 → セキュリティ（{web}）。",
+    "zh-TW": "你的帳號還沒有 Telepy 密碼，而第一個密碼只能在網頁上設定。\n請到那裡設定：偏好設定 → 安全性（{web}）。"
   },
-  "Your account has no Telepy password yet, and a first one can only be set right after signing in to the web app.\nSet it there: Preferences → Security ({web}).": {
-    "ja": "このアカウントにはまだ Telepy のパスワードがなく、最初のパスワードは Web アプリでサインインした直後にしか設定できません。\nそちらで設定してください：環境設定 → セキュリティ（{web}）。",
-    "zh-TW": "你的帳號還沒有 Telepy 密碼，而第一個密碼只能在網頁上剛登入後設定。\n請到那裡設定：偏好設定 → 安全性（{web}）。"
+  "Your account has no Telepy password: it signs in through Google or single sign-on.\nIf that's Google alone, set a first one in the web app: Preferences → Security ({web}). An account linked to single sign-on doesn't get one.": {
+    "ja": "このアカウントには Telepy のパスワードがありません（Google かシングルサインオンでサインインしています）。\nGoogle だけの場合は、最初のパスワードを Web アプリで設定できます：環境設定 → セキュリティ（{web}）。シングルサインオンと連携しているアカウントには、パスワードを付けられません。",
+    "zh-TW": "你的帳號沒有 Telepy 密碼：它用 Google 或單一登入來登入。\n只用 Google 的話，可以在網頁上設定第一個密碼：偏好設定 → 安全性（{web}）。連結了單一登入的帳號不能設密碼。"
   },
   "Your recovery codes are the ones you already have, so nothing was written to {path}. For a new set saved to a file: telepy mfa recovery-codes --save-codes {path}": {
     "ja": "リカバリーコードは今お持ちのものなので、{path} には何も書き込んでいません。新しいセットをファイルに保存するには：telepy mfa recovery-codes --save-codes {path}",

@@ -21,6 +21,7 @@ export const sso = {
     "sso.err.usernameTaken": "A Telepy account with your username already exists. Sign in with it and link this sign-in in Preferences → Security, or ask an administrator.",
     "sso.err.linkedElsewhere": "That account at the provider is already linked to another Telepy account.",
     "sso.err.alreadyLinked": "Your Telepy account is already linked to a different account at this provider. Unlink it first.",
+    "sso.err.otherAccount": "That isn't the account linked to your Telepy account. Sign in there with the linked one and try again.",
     "sso.links.title": "Single sign-on",
     "sso.links.description": "Sign in with your organization's account instead of a password. Linking asks you to sign in there once.",
     "sso.links.reauth": "Confirm it's you before changing how you sign in.",

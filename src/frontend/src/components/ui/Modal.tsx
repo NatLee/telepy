@@ -12,10 +12,10 @@
  * child, and tabs placed inside it got squashed or scrolled away (how the script dialog lost its tabs).
  *
  * 開啟時焦點放在對話框本身而不是第一個按鈕(關閉鈕):不會一打開就亮出焦點框,Tab 仍可依序進入;
- * 需要直接打字的表單在欄位上加 autoFocus 即可(Radix 看到內部已有焦點就不再搶)。
+ * 需要直接打字的表單在欄位上加 autoFocus 即可(Radix 看到內部已有焦點就不再搶),從另一個對話框裡打開的也是。
  * On open, focus lands on the panel itself instead of the first tabbable (the close button), so no
  * focus ring flashes on open; Tab still walks in order. Forms that want typing right away put
- * autoFocus on the field — Radix leaves an already-focused descendant alone.
+ * autoFocus on the field — Radix leaves an already-focused descendant alone — also in a dialog opened from another one.
  *
  * 內容區是對話框裡唯一會捲動的地方:不要在裡面再放固定高度的捲動框(看不出來能捲,內容像被切掉)。
  * 內容超出時,底部會浮出「往下還有」提示,點一下捲到底。
@@ -200,6 +200,22 @@ interface ShellContext {
 }
 const ModalShellContext = createContext<ShellContext | null>(null);
 
+/**
+ * 輪到這個對話框管焦點、而焦點不在裡面時：給要它的欄位（`Input` / `Textarea` 的 autoFocus），沒有就給對話框本身。欄位畫出來
+ * 的那一刻其實就拿過焦點了，但從另一個對話框的欄位打開時（在名稱欄按 Enter 開出「確認是你本人」），外面那個的焦點陷阱還
+ * 醒著，當場又拿了回去，打字就沒反應。
+ * This dialog is in charge of the focus now and it isn't inside: give it to the field that wants it (autoFocus on `Input` /
+ * `Textarea`), else to the panel itself. The field did have it the moment it was drawn, but when the dialog was opened from
+ * a field of another one (Enter in a name field that brings up "Confirm it's you"), that one's focus trap was still awake
+ * and took it straight back, so typing did nothing.
+ */
+function takeFocus(content: HTMLElement | null) {
+    const field = content?.querySelector<HTMLElement>("[data-autofocus]");
+    field?.focus({ preventScroll: true });
+    // 沒有，或拿不了（停用、藏著）。/ There is none, or it can't take it (disabled, hidden).
+    if (!field || document.activeElement !== field) content?.focus({ preventScroll: true });
+}
+
 export function ModalShell({
     open,
     onClose,
@@ -246,7 +262,7 @@ export function ModalShell({
                         const active = document.activeElement;
                         opener.current = active instanceof HTMLElement && active !== document.body ? active : null;
                         openerId.current = opener.current ? focusChain(opener.current.getAttribute("data-focus-id"), opener.current.getAttribute("data-focus-home")) : [];
-                        contentRef.current?.focus({ preventScroll: true });
+                        takeFocus(contentRef.current);
                     }}
                     onCloseAutoFocus={(e) => {
                         e.preventDefault();
@@ -335,7 +351,7 @@ function PlainModal({ isOpen, onClose, description, size, fixedHeight, props }: 
                     {...(description ? {} : { "aria-describedby": undefined })}
                     onOpenAutoFocus={(e) => {
                         e.preventDefault();
-                        contentRef.current?.focus({ preventScroll: true });
+                        takeFocus(contentRef.current);
                     }}
                     className={contentClass(size, fixedHeight)}
                 >

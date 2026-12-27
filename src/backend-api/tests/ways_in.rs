@@ -48,7 +48,7 @@ async fn reauth(app: &TestApp, token: &str, browser: &mut Browser) -> Value {
 }
 
 async fn add_passkey(app: &TestApp, token: &str, browser: &mut Browser, name: &str, reauth: Option<Value>) -> i64 {
-    let opts = app.post("/api/auth/passkeys/register/options", Some(token), json!({ "reauth": reauth })).await;
+    let opts = app.post("/api/auth/passkeys/register/options", Some(token), json!({ "reauth": reauth, "password": "pw" })).await;
     assert_eq!(opts.status, StatusCode::OK, "{}", opts.text);
     let credential = browser.create(&opts.json);
     let r = app.post("/api/auth/passkeys/register", Some(token), json!({"challenge_id": opts.json["challenge_id"], "name": name, "credential": credential})).await;
@@ -56,12 +56,11 @@ async fn add_passkey(app: &TestApp, token: &str, browser: &mut Browser, name: &s
     r.json["passkey"]["id"].as_i64().unwrap()
 }
 
+/// 沒有密碼的帳號，剛經由單一登入登入。/ An account without a password that has just signed in through single sign-on.
 async fn passwordless(app: &TestApp, username: &str) -> (i64, String) {
     let hash = telepy_server::auth::password::unusable_password();
     let id = db::users::create(&app.state.db, db::users::NewUser { username, password_hash: &hash, email: "", first_name: "", last_name: "" }).await.unwrap().id;
-    let meta = telepy_server::client_ip::ClientMeta { ip: Some("203.0.113.9".into()), user_agent: None };
-    let pair = telepy_server::auth::sessions::issue(&app.state, id, &meta, "passkey", None).await.unwrap();
-    (id, pair["access_token"].as_str().unwrap().to_string())
+    (id, app.signed_in(id, "sso").await["access_token"].as_str().unwrap().to_string())
 }
 
 async fn provider(app: &TestApp, slug: &str, enabled: bool) -> i64 {

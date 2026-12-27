@@ -1,7 +1,10 @@
 /**
- * 「登入安全性」邏輯（偏好設定 modal）：passkey 新增 / 改名 / 移除、驗證器 App 設定 / 關閉、復原碼重產。
- * 帳號已有任一第二因素時，這些操作先走再驗證（useReauth）；第一個因素建立時後端回傳復原碼，只顯示一次。
- * Sign-in security logic for the preferences modal; sensitive actions re-authenticate first once 2FA is on.
+ * 「登入安全性」邏輯（偏好設定 modal、登入後的關卡、要先確認是你的通道）：passkey 新增 / 改名 / 移除、驗證器 App 設定 /
+ * 關閉、復原碼重產。除了改名，都先證明是本人（useReauth 的 `run`）：有第二因素就用它，加第一個時是 Telepy 的密碼，或由登入的
+ * 提供者確認；第一個因素建立時後端回傳復原碼，只顯示一次。
+ * Sign-in security logic (the preferences modal, the gate after signing in, a tunnel that asks to confirm it's you).
+ * All but a rename prove it's them first (`run` in useReauth): with the second factor, or, for the first one, with the
+ * Telepy password or a sign-in provider's confirmation; the recovery codes that come with the first factor are shown once.
  */
 import { useCallback, useEffect, useState } from "react";
 import { apiFetch, readJson } from "@/lib/api";
@@ -9,7 +12,8 @@ import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
 import { useToast } from "@/components/ui/Toast";
 import { useReauth } from "@/hooks/useReauth";
-import { mfaErrorMessage, needsReauth, type MfaMethod, type MfaProof } from "@/lib/mfa";
+import type { SetupPlace } from "@/lib/firstProof";
+import { mfaErrorMessage, type MfaMethod } from "@/lib/mfa";
 import { createPasskey, isPasskeyCancel } from "@/lib/webauthn";
 
 export interface PasskeyInfo {
@@ -34,11 +38,11 @@ export interface TotpSetup {
     qr_svg: string;
 }
 
-export function useSecuritySettings() {
+export function useSecuritySettings(place: SetupPlace = "preferences") {
     const { t } = useI18n();
     const { showSuccess, showError } = useToast();
     const { fetchUserProfile } = useAuth();
-    const reauth = useReauth();
+    const { run, dialog: reauthDialog } = useReauth(place);
     const [status, setStatus] = useState<MfaStatus | null>(null);
     const [loadFailed, setLoadFailed] = useState(false);
     const [busy, setBusy] = useState(false);
@@ -65,29 +69,7 @@ export function useSecuritySettings() {
         reload();
     }, [reload]);
 
-    /** 執行敏感操作：已有 2FA 先要證明；後端仍回 reauth_required（狀態剛變）就再問一次。
-     *  Run a sensitive action, asking for a proof first when 2FA is on (and again if the server insists). */
-    const withReauth = useCallback(
-        async (action: (proof?: MfaProof) => Promise<Response>): Promise<{ res: Response; data: unknown } | null> => {
-            let proof: MfaProof | undefined;
-            if (status?.mfa_enabled) {
-                const p = await reauth.request(status.methods);
-                if (!p) return null;
-                proof = p;
-            }
-            let res = await action(proof);
-            let data: unknown = await readJson(res);
-            const methods = needsReauth(res.status, data);
-            if (methods && !proof) {
-                const p = await reauth.request(methods);
-                if (!p) return null;
-                res = await action(p);
-                data = await readJson(res);
-            }
-            return { res, data };
-        },
-        [reauth, status]
-    );
+    const send = useCallback((method: string, url: string) => run((proof) => apiFetch(url, { method, body: JSON.stringify(proof) })), [run]);
 
     const finish = useCallback(
         async (ok: boolean, data: unknown, successText: string) => {
@@ -104,17 +86,16 @@ export function useSecuritySettings() {
         [fetchUserProfile, reload, showError, showSuccess, t]
     );
 
+    /** 加好了才回 true：取消或失敗時，打好的名稱要留著。/ True only once it was added: a typed name stays after a cancel or a failure. */
     const addPasskey = useCallback(
-        async (name: string) => {
+        async (name: string): Promise<boolean> => {
             setBusy(true);
             try {
-                const started = await withReauth((proof) =>
-                    apiFetch("/api/auth/passkeys/register/options", { method: "POST", body: JSON.stringify({ reauth: proof ?? null }) })
-                );
-                if (!started) return;
+                const started = await send("POST", "/api/auth/passkeys/register/options");
+                if (!started) return false;
                 if (!started.res.ok) {
                     showError(mfaErrorMessage(t, started.data, t("security.failed")));
-                    return;
+                    return false;
                 }
                 const opts = started.data as { challenge_id: string; publicKey: Record<string, unknown> };
                 const credential = await createPasskey(opts.publicKey);
@@ -124,13 +105,15 @@ export function useSecuritySettings() {
                 });
                 const data = await readJson<{ passkey?: PasskeyInfo }>(res);
                 await finish(res.ok, data, t("security.passkeyAdded", { name: data?.passkey?.name ?? name }));
+                return res.ok;
             } catch (e) {
                 showError(isPasskeyCancel(e) ? t("security.errCancelled") : t("security.errPasskeyFailed"));
+                return false;
             } finally {
                 setBusy(false);
             }
         },
-        [finish, showError, t, withReauth]
+        [finish, send, showError, t]
     );
 
     const renamePasskey = useCallback(
@@ -145,26 +128,26 @@ export function useSecuritySettings() {
         async (id: number) => {
             setBusy(true);
             try {
-                const done = await withReauth((proof) => apiFetch(`/api/auth/passkeys/${id}`, { method: "DELETE", body: JSON.stringify({ reauth: proof ?? null }) }));
+                const done = await send("DELETE", `/api/auth/passkeys/${id}`);
                 if (done) await finish(done.res.ok, done.data, t("security.passkeyRemoved"));
             } finally {
                 setBusy(false);
             }
         },
-        [finish, t, withReauth]
+        [finish, send, t]
     );
 
     const startTotp = useCallback(async () => {
         setBusy(true);
         try {
-            const done = await withReauth((proof) => apiFetch("/api/auth/mfa/totp/setup", { method: "POST", body: JSON.stringify({ reauth: proof ?? null }) }));
+            const done = await send("POST", "/api/auth/mfa/totp/setup");
             if (!done) return;
             if (done.res.ok) setTotpSetup(done.data as TotpSetup);
             else showError(mfaErrorMessage(t, done.data, t("security.failed")));
         } finally {
             setBusy(false);
         }
-    }, [showError, t, withReauth]);
+    }, [send, showError, t]);
 
     const enableTotp = useCallback(
         async (code: string) => {
@@ -184,22 +167,22 @@ export function useSecuritySettings() {
     const disableTotp = useCallback(async () => {
         setBusy(true);
         try {
-            const done = await withReauth((proof) => apiFetch("/api/auth/mfa/totp", { method: "DELETE", body: JSON.stringify({ reauth: proof ?? null }) }));
+            const done = await send("DELETE", "/api/auth/mfa/totp");
             if (done) await finish(done.res.ok, done.data, t("security.totpDisabled"));
         } finally {
             setBusy(false);
         }
-    }, [finish, t, withReauth]);
+    }, [finish, send, t]);
 
     const regenerateCodes = useCallback(async () => {
         setBusy(true);
         try {
-            const done = await withReauth((proof) => apiFetch("/api/auth/mfa/recovery-codes", { method: "POST", body: JSON.stringify({ reauth: proof ?? null }) }));
+            const done = await send("POST", "/api/auth/mfa/recovery-codes");
             if (done) await finish(done.res.ok, done.data, t("security.recoveryRegenerated"));
         } finally {
             setBusy(false);
         }
-    }, [finish, t, withReauth]);
+    }, [finish, send, t]);
 
     return {
         state: { status, loadFailed, busy, totpSetup, recoveryCodes },
@@ -214,6 +197,6 @@ export function useSecuritySettings() {
             regenerateCodes,
             dismissRecoveryCodes: () => setRecoveryCodes(null),
         },
-        reauthDialog: reauth.dialog,
+        reauthDialog,
     };
 }

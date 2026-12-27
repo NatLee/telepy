@@ -3,16 +3,16 @@
 /**
  * 偏好設定「安全性」分頁的「密碼」：一行狀態 + 按鈕，表單在對話框裡（分頁本身已經很長，不再攤開一張表單）。
  * 有密碼 → 改密碼（目前的密碼 + 新密碼 + 是否登出其他瀏覽器）；沒有密碼（Google / passkey / 單一登入）→ 設第一個密碼
- * （不問目前的密碼，改用再驗證或「剛登入」）；由身分提供者管理的帳號只顯示說明。邏輯在 hooks/usePasswordForm.ts。
+ * （不問目前的密碼，改用第二因素，或由登入的提供者確認是本人）；由身分提供者管理的帳號只顯示說明。邏輯在 hooks/usePasswordForm.ts。
  * `PasswordFormFields` 也給兩步驟關卡的「換掉臨時密碼」用。
  * The Security tab's "Password": one status line + a button; the form lives in a dialog (the tab is long already).
  * With a password → change it (current + new + sign out other browsers); without (Google / passkey / SSO) → set a
- * first one (no current field; a re-authentication or a fresh sign-in instead); an account an identity provider
- * manages only gets a note. Logic in hooks/usePasswordForm.ts. `PasswordFormFields` also serves the enrolment gate's
- * "replace the temporary password" step.
+ * first one (no current field; a second factor or the sign-in provider's confirmation instead); an account an identity
+ * provider manages only gets a note. Logic in hooks/usePasswordForm.ts. `PasswordFormFields` also serves the enrolment
+ * gate's "replace the temporary password" step.
  */
 import React, { useState } from "react";
-import { KeyRound, LogOut } from "lucide-react";
+import { KeyRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Field } from "@/components/ui/field";
@@ -30,17 +30,7 @@ import { managedNote } from "@/lib/passwordReset";
 /** 表單不能用時的說明。/ The note shown when the form cannot be used. */
 export function PasswordBlockNote({ block }: { block: PasswordBlock }) {
     const { t } = useI18n();
-    const { logout } = useAuth();
-    if (block.kind === "managed") return <Callout tone="info">{managedNote(t, { kind: block.via, provider: block.provider })}</Callout>;
-    return (
-        <Callout tone="warning">
-            <p>{t("password.err.recentSignIn", { minutes: 15 })}</p>
-            <Button type="button" size="sm" variant="outline" className="mt-2" onClick={() => logout()}>
-                <LogOut size={14} aria-hidden />
-                {t("nav.logout")}
-            </Button>
-        </Callout>
-    );
+    return <Callout tone="info">{managedNote(t, block)}</Callout>;
 }
 
 /**
@@ -134,7 +124,7 @@ export function ChangePasswordSection() {
     });
 
     const close = () => {
-        if (form.state.blocked?.kind === "managed") setManaged(form.state.blocked);
+        if (form.state.blocked) setManaged(form.state.blocked);
         form.reset();
         setOpen(false);
     };

@@ -10,6 +10,7 @@ import { Check, KeyRound, Pencil, ShieldCheck, ShieldOff, Smartphone, Trash2, X 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { ConfirmationNote } from "@/components/auth/ConfirmationNote";
 import { RecoveryCodesDialog } from "@/components/auth/RecoveryCodesDialog";
 import { SectionHeading } from "@/components/ui/section";
 import { useI18n } from "@/lib/i18n";
@@ -17,14 +18,16 @@ import { useToast } from "@/components/ui/Toast";
 import { passkeySupported } from "@/lib/webauthn";
 import { useSecuritySettings, type PasskeyInfo } from "@/hooks/useSecuritySettings";
 import { useAuth } from "@/lib/auth";
+import type { SetupPlace } from "@/lib/firstProof";
 import { canRemovePasskey } from "@/lib/waysIn";
 
 type Pending = { kind: "removePasskey"; passkey: PasskeyInfo } | { kind: "disableTotp" } | { kind: "regenerate" } | null;
 
-export function SecuritySettings() {
+/** `place`：從哪裡打開的，單一登入確認完回到那裡。/ `place`: where it was opened from; single sign-on comes back there once it confirmed. */
+export function SecuritySettings({ place = "preferences" }: { place?: SetupPlace }) {
     const { t, locale } = useI18n();
     const { showSuccess } = useToast();
-    const { state, actions, reauthDialog } = useSecuritySettings();
+    const { state, actions, reauthDialog } = useSecuritySettings(place);
     const { status, loadFailed, busy, totpSetup, recoveryCodes } = state;
     // 最後一個登入方式不給拿掉：passkey 數用這裡的即時清單，其他方式看 profile（`lib/waysIn.ts`）。
     // The last way in can't be removed: the live passkey list here, the other ways from the profile.
@@ -65,6 +68,7 @@ export function SecuritySettings() {
     return (
         <section className="space-y-3">
             <SectionHeading icon={<ShieldCheck />} title={t("security.title")} description={t("security.description")} />
+            <ConfirmationNote />
 
             {loadFailed ? (
                 <LoadFailed>{t("security.loadFailed")}</LoadFailed>
@@ -135,14 +139,13 @@ export function SecuritySettings() {
                         {!removable && <p className="text-xs leading-relaxed text-muted-foreground">{t("security.lastWayPasskey")}</p>}
                         {supported ? (
                             <form
-                                className="flex gap-2 pt-1"
+                                className="flex flex-wrap gap-2 pt-1"
                                 onSubmit={async (e) => {
                                     e.preventDefault();
-                                    await actions.addPasskey(newName);
-                                    setNewName("");
+                                    if (await actions.addPasskey(newName)) setNewName("");
                                 }}
                             >
-                                <Input value={newName} maxLength={100} onChange={(e) => setNewName(e.target.value)} placeholder={t("security.passkeyNamePlaceholder")} className="h-9" />
+                                <Input value={newName} maxLength={100} onChange={(e) => setNewName(e.target.value)} placeholder={t("security.passkeyNamePlaceholder")} className="h-9 flex-1 basis-48" />
                                 <Button type="submit" size="sm" disabled={busy} className="shrink-0">
                                     <KeyRound size={14} className="mr-1.5" />
                                     {t("security.addPasskey")}
@@ -190,8 +193,9 @@ export function SecuritySettings() {
                                         </button>
                                     </div>
                                 </div>
+                                {/* 手機上按鈕換到下一行：擠在一起，打的代碼就看不到了。/ On a phone the buttons go below: squeezed into one line, the code being typed can't be seen. */}
                                 <form
-                                    className="flex gap-2"
+                                    className="flex flex-wrap gap-2"
                                     onSubmit={async (e) => {
                                         e.preventDefault();
                                         await actions.enableTotp(totpCode);
@@ -204,12 +208,21 @@ export function SecuritySettings() {
                                         inputMode="numeric"
                                         autoComplete="one-time-code"
                                         placeholder={t("security.totpEnterCode")}
-                                        className="h-9 font-mono"
+                                        className="h-9 flex-1 basis-48 font-mono"
                                     />
                                     <Button type="submit" size="sm" disabled={busy || totpCode.trim().length < 6} className="shrink-0">
                                         {t("security.totpVerify")}
                                     </Button>
-                                    <Button type="button" size="sm" variant="ghost" onClick={actions.cancelTotp}>
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="ghost"
+                                        onClick={() => {
+                                            // 下一次設定是新的密鑰，這次打的碼不會對。/ The next setup has a new key; a code typed for this one can't fit it.
+                                            setTotpCode("");
+                                            actions.cancelTotp();
+                                        }}
+                                    >
                                         {t("common.cancel")}
                                     </Button>
                                 </form>

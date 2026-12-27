@@ -22,6 +22,7 @@ export const sso: Record<keyof typeof source, string> = {
     "sso.err.usernameTaken": "同じユーザー名の Telepy アカウントがすでにあります。そのアカウントでサインインして「環境設定 → セキュリティ」で連携するか、管理者に依頼してください。",
     "sso.err.linkedElsewhere": "プロバイダーのこのアカウントは、すでに別の Telepy アカウントに連携しています。",
     "sso.err.alreadyLinked": "あなたの Telepy アカウントは、このプロバイダーの別のアカウントと連携済みです。先に連携を解除してください。",
+    "sso.err.otherAccount": "Telepy アカウントと連携しているアカウントではありません。連携済みのアカウントでサインインして、もう一度お試しください。",
     "sso.links.title": "シングルサインオン",
     "sso.links.description": "パスワードの代わりに組織のアカウントでサインインします。連携するときに一度そちらでサインインします。",
     "sso.links.reauth": "サインイン方法を変更する前に、本人確認をしてください。",
