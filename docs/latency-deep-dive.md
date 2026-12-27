@@ -93,7 +93,7 @@ When a tunnel degrades or recovers:
 - Everyone who can see the tunnel is notified. The list shows the amber dot and the tunnel's open buttons look offline. A degrade also brings a warning toast.
 - Webhooks subscribed to status events hear about it as well, each after its own delay.
 
-"Couldn't measure" is never shown as zero. A tunnel whose probe failed has no number for that round: a badge drawn then shows grey bars and `—` instead of a made-up 0 ms, and a page that is already open keeps the last number it got. When the gateway isn't running at all, no latency is sent that round.
+"Couldn't measure" is never shown as zero. A tunnel whose probe failed has no number for that round, and a badge without a number shows grey bars and `—` instead of a made-up 0 ms. When the gateway isn't running at all, no latency is sent that round.
 
 ## Getting the number to your screen
 

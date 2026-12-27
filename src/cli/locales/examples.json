@@ -699,9 +699,9 @@
     "zh-TW": "登入",
     "ja": "サインイン"
   },
-  "Opens your browser to approve it. The sign-in is kept in the macOS Keychain or the Windows Credential Manager, on Linux in a file only you can read. It asks for what the CLI needs day to day, and you choose what to allow on the approval page.": {
-    "zh-TW": "打開瀏覽器讓你核准。登入資料存在 macOS 鑰匙圈或 Windows 認證管理員，Linux 則是一個只有你讀得到的檔案。它會要求 CLI 平常用得到的權限，要給哪些由你在同意頁上決定。",
-    "ja": "ブラウザーが開くので承認します。サインインは macOS のキーチェーンか Windows の資格情報マネージャーに、Linux では自分だけが読めるファイルに保存されます。CLI が普段使う権限を求め、どれを許可するかは承認ページで選べます。"
+  "Opens your browser to approve it. The sign-in is kept in the macOS Keychain or the Windows Credential Manager, or in a file only you can read when there is none, as on Linux. It asks for what the CLI needs day to day, and you choose what to allow on the approval page.": {
+    "zh-TW": "打開瀏覽器讓你核准。登入資料存在 macOS 鑰匙圈或 Windows 認證管理員，沒有的話（例如 Linux）存在一個只有你讀得到的檔案。它會要求 CLI 平常用得到的權限，要給哪些由你在同意頁上決定。",
+    "ja": "ブラウザーが開くので承認します。サインインは macOS のキーチェーンか Windows の資格情報マネージャーに、それがなければ（Linux など）自分だけが読めるファイルに保存されます。CLI が普段使う権限を求め、どれを許可するかは承認ページで選べます。"
   },
   "Sign in with an API token": {
     "zh-TW": "用 API token 登入",

@@ -853,7 +853,7 @@ pub const EXAMPLES: &[Example] = &[
         id: "login",
         topic: "setup",
         title: "Sign in",
-        note: "Opens your browser to approve it. The sign-in is kept in the macOS Keychain or the Windows Credential Manager, on Linux in a file only you can read. It asks for what the CLI needs day to day, and you choose what to allow on the approval page.",
+        note: "Opens your browser to approve it. The sign-in is kept in the macOS Keychain or the Windows Credential Manager, or in a file only you can read when there is none, as on Linux. It asks for what the CLI needs day to day, and you choose what to allow on the approval page.",
         lines: &["telepy login <url>"],
         needs: &[],
         output: &["Opening Telepy in your browser to approve the CLI. If nothing opens, visit:", "", "  https://telepy.example.com/oauth/authorize?response_type=code&client_id=…", "", "\u{1b}[32m✓\u{1b}[0m Signed in to https://telepy.example.com as alice (credentials in the config", "  file)."],

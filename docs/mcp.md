@@ -343,7 +343,7 @@ When a command matches several rules, Block beats Needs approval, which beats Re
 - **Block**: the command doesn't run. The tool returns an error (`isError`) naming the rule and its note.
 - **Needs approval**: Telepy files an approval request, and the tool call waits up to 45 seconds. Approved: the command runs and the result comes back. Denied, or the request expired with nobody approving it: an error.
 - **Remind**: the command runs as usual, and the `ssh_exec` result carries an extra `reminder` (the rule's note, or its pattern if there's no note). The agent should pass it on to you. The REST `POST /api/ai/sessions/{id}/exec` does the same.
-- **Allow (exception)**: matching commands skip the Block, Needs approval and Remind rules of the same author.
+- **Allow (exception)**: matching commands skip the Block, Needs approval and Remind rules of the same author. All site-wide rules count as one author, whichever administrator wrote them.
 
 More about approvals:
 
@@ -369,7 +369,7 @@ For every Enter an agent presses at a shell prompt with `shell_send`, Telepy che
 - **Block**: Telepy sends Ctrl+C instead, and the tool returns an error.
 - **Needs approval**: like `ssh_exec`, it waits up to 45 seconds and sends the Enter once approved. While it's still waiting, the line stays at the prompt. After approval the agent sends `input: ""` with `press_enter: true` to run it (again, once within 10 minutes).
 - Input typed after an Enter that wasn't sent is discarded, and the tool says how many bytes.
-- **Remind**: the line is sent as usual, and the `shell_send` result carries `reminders` (one sentence for each Enter that a Remind rule matched).
+- **Remind**: the line is sent as usual, and the `shell_send` result carries `reminders` (one sentence for each Enter it applied to).
 - An Enter inside a full-screen program (vim, less) is not checked.
 
 ## Notifications and audit

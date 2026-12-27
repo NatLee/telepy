@@ -13,7 +13,7 @@ In a terminal, a command that lacks only *which one* shows a list to pick from i
 <details>
 <summary>Every command, what it does and the scope it needs</summary>
 
-Whatever the last column says, a command that takes a tunnel also needs `tunnels:read`, to find it in your list.
+Whatever the last column says, finding a tunnel in your list, whether you name it or pick it from the menu, also needs `tunnels:read`.
 
 | Command | What it does | Scope |
 | --- | --- | --- |

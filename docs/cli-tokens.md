@@ -76,7 +76,7 @@ curl -X DELETE -H "Authorization: Bearer $TELEPY_TOKEN" "$url?dry_run=true"
 curl -X DELETE -H "Authorization: Bearer $TELEPY_TOKEN" "$url?seen=9f2c41d07a5be836"
 ```
 
-Sending `seen` back means "do exactly what you showed me". If something changed in between, the answer is 409 `share_changed` with the new list, and nothing is done. Without it the change is made right away. A script that starts from the list of people can send back the `state` that came with `GET /tunnels/shared-users/$TUNNEL_ID` instead: the change is made only while the sharing is still as it was read, and answered with the same 409 otherwise. `refused` holds the reason when the change would not go through.
+Sending `seen` back means "do exactly what you showed me": if the list would read differently by now, the answer is 409 `share_changed` with the new list, and nothing is done. Without it the change is made right away. A script that starts from the list of people can send back the `state` that came with `GET /tunnels/shared-users/$TUNNEL_ID`, instead of `seen` or next to it. That one stands for the tunnel's whole sharing: anything changed there since it was read gives the same 409, even something this change has nothing to do with. `refused` holds the reason when the change would not go through.
 
 `PATCH /tunnels/share/$TUNNEL_ID/$USER_ID` changes a share in one go: `permission_type`, `allowed_target_username_ids`, `expires_at`. What you leave out stays as it is.
 

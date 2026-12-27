@@ -207,7 +207,7 @@ export const cli: Record<keyof typeof source, string> = {
     "cli.ex.forwardRustdesk": "RustDesk 的直連埠",
     "cli.ex.forwardRustdeskNote": "接著用 RustDesk 程式連 127.0.0.1；裝置上的 RustDesk 要開著 Direct IP Access。",
     "cli.ex.login": "登入",
-    "cli.ex.loginNote": "打開瀏覽器讓你核准。登入資料存在 macOS 鑰匙圈或 Windows 認證管理員，Linux 則是一個只有你讀得到的檔案。它會要求 CLI 平常用得到的權限，要給哪些由你在同意頁上決定。",
+    "cli.ex.loginNote": "打開瀏覽器讓你核准。登入資料存在 macOS 鑰匙圈或 Windows 認證管理員，沒有的話（例如 Linux）存在一個只有你讀得到的檔案。它會要求 CLI 平常用得到的權限，要給哪些由你在同意頁上決定。",
     "cli.ex.loginToken": "用 API token 登入",
     "cli.ex.loginTokenNote": "不需要瀏覽器，例如在伺服器上：到 API 頁建立 token。",
     "cli.ex.whoami": "我現在登入的是誰？",

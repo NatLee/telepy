@@ -207,7 +207,7 @@ export const cli: Record<keyof typeof source, string> = {
     "cli.ex.forwardRustdesk": "RustDesk のダイレクト接続ポート",
     "cli.ex.forwardRustdeskNote": "そのあと RustDesk アプリで 127.0.0.1 に接続します。デバイス側の RustDesk で Direct IP Access をオンにしておく必要があります。",
     "cli.ex.login": "サインイン",
-    "cli.ex.loginNote": "ブラウザーが開くので承認します。サインインは macOS のキーチェーンか Windows の資格情報マネージャーに、Linux では自分だけが読めるファイルに保存されます。CLI が普段使う権限を求め、どれを許可するかは承認ページで選べます。",
+    "cli.ex.loginNote": "ブラウザーが開くので承認します。サインインは macOS のキーチェーンか Windows の資格情報マネージャーに、それがなければ（Linux など）自分だけが読めるファイルに保存されます。CLI が普段使う権限を求め、どれを許可するかは承認ページで選べます。",
     "cli.ex.loginToken": "API トークンでサインイン",
     "cli.ex.loginTokenNote": "ブラウザーは不要です。たとえばサーバー上で。トークンは API ページで作ります。",
     "cli.ex.whoami": "誰としてサインインしている？",

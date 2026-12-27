@@ -206,7 +206,7 @@ export const cli = {
     "cli.ex.forwardRustdesk": "RustDesk's direct port",
     "cli.ex.forwardRustdeskNote": "Then connect the RustDesk app to 127.0.0.1. Direct IP access must be on in RustDesk on the device.",
     "cli.ex.login": "Sign in",
-    "cli.ex.loginNote": "Opens your browser to approve it. The sign-in is kept in the macOS Keychain or the Windows Credential Manager, on Linux in a file only you can read. It asks for what the CLI needs day to day, and you choose what to allow on the approval page.",
+    "cli.ex.loginNote": "Opens your browser to approve it. The sign-in is kept in the macOS Keychain or the Windows Credential Manager, or in a file only you can read when there is none, as on Linux. It asks for what the CLI needs day to day, and you choose what to allow on the approval page.",
     "cli.ex.loginToken": "Sign in with an API token",
     "cli.ex.loginTokenNote": "No browser needed, e.g. on a server: make the token on the API page.",
     "cli.ex.whoami": "Who am I signed in as?",
