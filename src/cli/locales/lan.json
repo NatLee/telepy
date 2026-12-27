@@ -11,10 +11,6 @@
     "ja": "「{0}」は ssh が受け取れるログイン名ではありません。",
     "zh-TW": "「{0}」不是 ssh 收得下的登入帳號。"
   },
-  "'{device_word}' has a / in it, so the command can't be written as one line; the one you picked is used.": {
-    "ja": "「{device_word}」には / が含まれているため、コマンドを 1 行で書けません。選んだものをそのまま使います。",
-    "zh-TW": "「{device_word}」裡有 /，所以這個指令寫不成一行；照你選的那一台做。"
-  },
   "'{raw}' has more than one /. Write it as {form}.": {
     "ja": "「{raw}」には / が 2 つ以上あります。{form} の形で書いてください。",
     "zh-TW": "「{raw}」有不只一個 /。請寫成 {form}。"
@@ -34,6 +30,10 @@
   "'{raw}': the tunnel before the / is missing. Write it as {form}.": {
     "ja": "「{raw}」：/ の前のトンネルがありません。{form} の形で書いてください。",
     "zh-TW": "「{raw}」：/ 前面少了通道。請寫成 {form}。"
+  },
+  "'{whole}' can't be written as one command (a / in the device's part, or a tunnel of that very name); the one you picked is used.": {
+    "ja": "「{whole}」は 1 つのコマンドとして書けません（デバイスの部分に / がある、またはその名前そのもののトンネルがある）。選んだものをそのまま使います。",
+    "zh-TW": "「{whole}」寫不成一個指令（裝置那一段裡有 /，或剛好有一條通道就叫這個名稱）；照你選的那一台做。"
   },
   "--every takes 1h, 6h, 12h, 1d, 1w or off (not '{other}').": {
     "ja": "--every には 1h、6h、12h、1d、1w、off のどれかを指定してください（「{other}」ではなく）。",

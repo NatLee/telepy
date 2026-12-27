@@ -608,13 +608,17 @@ pub(crate) fn ssh_at(h: &Value) -> SshAt {
     let mut known: Vec<u16> = services().filter(|svc| svc["proto"] == "ssh").filter_map(|svc| port_of(&svc["port"])).filter(|p| open.contains(p)).collect();
     known.sort_unstable();
     let something_else = services().any(|svc| port_of(&svc["port"]) == Some(saved) && svc["proto"].as_str().is_some_and(|proto| !proto.is_empty() && proto != "ssh"));
+    // 這次沒看到的主機還留著上次的 port：不算。/ A host not seen this time still holds its earlier ports: they do not count.
+    if h["missing"] == true {
+        return SshAt::None;
+    }
     if known.contains(&saved) {
         SshAt::Open(saved)
     } else if let Some(lowest) = known.first() {
         SshAt::Open(*lowest)
     } else if open.contains(&saved) && !something_else {
         SshAt::Open(saved)
-    } else if h["missing"] == true || something_else || (saved == 22 && !h["last_seen"].is_null()) {
+    } else if something_else || (saved == 22 && !h["last_seen"].is_null()) {
         SshAt::None
     } else {
         SshAt::Unknown(saved)
@@ -1152,6 +1156,7 @@ mod tests {
             (json!({ "open_ports": [] }), SshAt::Unknown(22)),
             (json!({ "ssh_port": 22, "open_ports": [], "last_seen": "2026-12-27T10:00:00+08:00" }), SshAt::None),
             (json!({ "ssh_port": 22, "open_ports": [], "last_seen": null, "missing": true }), SshAt::None),
+            (json!({ "ssh_port": 22, "open_ports": [22], "services": [ssh(22)], "last_seen": "x", "missing": true }), SshAt::None),
             (json!({ "ssh_port": 22, "open_ports": [80], "ssh_banner": "SSH-2.0-OpenSSH_8.0", "last_seen": "x" }), SshAt::None),
             // 認出是 SSH 的 port 這次沒開：不算。/ A port known as SSH that is not open this time does not count.
             (json!({ "ssh_port": 22, "open_ports": [80], "services": [ssh(2222)], "last_seen": "x" }), SshAt::None),

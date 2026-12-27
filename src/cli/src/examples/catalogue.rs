@@ -622,7 +622,7 @@ pub const EXAMPLES: &[Example] = &[
         topic: "network",
         title: "A shell on a machine behind the device",
         note: "Through the device to that machine; you sign in to it with your own key or password. <tunnel>/ alone lists the machines to pick from.",
-        lines: &["telepy ssh <tunnel>@<account>/ubuntu@192.168.1.20"],
+        lines: &["telepy ssh <tunnel>@<account>/ubuntu@192.168.1.20:22"],
         needs: &["tunnels:read", "ssh-key"],
         output: &[],
         quiet: "shell",

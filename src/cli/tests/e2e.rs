@@ -911,7 +911,7 @@ async fn ssh_reaches_a_host_behind_the_device() {
     assert_eq!(telepy(h, &["login", &base, "--token", r.json["secret"].as_str().unwrap()]).await.code, 0);
     // 裝置後面的機器：`admin` 只認另一把金鑰，`open` 認 alice 的（用來看 `-i` 有沒有被帶過去）。
     // The machine behind the device: `admin` takes another key only, `open` takes alice's (to see whether `-i` leaks).
-    let nas = lab.machine_with("nas", &[("admin", &[&nas_owner.key]), ("open", &[&alice.key])], MachineOpts { shell: true, ..Default::default() }).await;
+    let nas = lab.machine_with("nas", &[("admin", &[&nas_owner.key]), ("open", &[&alice.key]), ("Alice Smith #1", &[&nas_owner.key])], MachineOpts { shell: true, ..Default::default() }).await;
     // 2222 這個 port 只在裝置上通到那台機器；這台電腦上沒有人在聽。/ Port 2222 leads to it on the device only; nothing listens there on this computer.
     let lan_port = 2222;
     assert!(std::net::TcpStream::connect(("127.0.0.1", lan_port)).is_err(), "port {lan_port} must be free on this computer for the test to mean anything");
@@ -953,11 +953,14 @@ async fn ssh_reaches_a_host_behind_the_device() {
     // `--ssh-opt` 加得了選項，改不了去哪裡、哪個 port、誰登入、怎麼過去：這幾個寫了也還是到同一台、同一個人。
     // `--ssh-opt` can add options and cannot change where to, which port, who signs in or the way there: with these
     // written it is still the same machine and the same login.
-    for reroute in ["-p 9", "-l open", "-o HostName=127.0.0.2", "-o Port=9", "-o User=open", "-o ProxyCommand=none", "-o ProxyJump=none", "-F /dev/null"] {
+    for reroute in ["-p 9", "-l open", "-o HostName=127.0.0.2", "-o Port=9", "-o User=open", "-o ProxyCommand=none", "-o ProxyJump=none", "-F /dev/null", "-S /nowhere/socket"] {
         let before = logins_as("admin");
         let o = telepy(h, &["ssh", "box@pi/admin@127.0.0.1:2222", "-i", key.as_str(), "--ssh-opt", "-o BatchMode=yes", "--ssh-opt", "-o IdentitiesOnly=yes", "--ssh-opt", "-o IdentityAgent=none", "--ssh-opt", nas_key.as_str(), "--ssh-opt", reroute, "--", "echo still-there"]).await;
         assert!(o.code == 0 && o.stdout.contains("still-there") && logins_as("admin") == before + 1 && logins_as("open") == 0, "{reroute}: {} {} {}", o.code, o.stdout, o.stderr);
     }
+    // 登入帳號原樣交給 ssh：有空白、有 `#` 的也是那一個帳號。/ The login reaches ssh as it is: one with a blank and a `#` is that very account.
+    let o = lan("box@pi/Alice Smith #1@127.0.0.1:2222", true, "echo as-alice").await;
+    assert!(o.code == 0 && o.stdout.contains("as-alice") && logins_as("Alice Smith #1") == 1, "{} {} {}", o.code, o.stdout, o.stderr);
     // 遠端指令的結束狀態照樣回來。/ The remote command's exit status comes back as it is.
     assert_eq!(lan("box@pi/admin@127.0.0.1:2222", true, "exit 7").await.code, 7);
     // 給 Telepy 那幾跳的 `-i` 不會拿去試最後那台：`open` 認得 alice 的金鑰，沒給它的金鑰還是進不去。

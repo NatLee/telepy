@@ -541,9 +541,16 @@ pub fn ssh_targets(word: &str, tunnels: &[Tunnel], accounts_of: impl Fn(i64) -> 
     let by_address = host.starts_with(|c: char| c.is_ascii_digit());
     let mut out: Vec<Cand> = Vec::new();
     for h in &hosts {
-        let named = !by_address && !h.label.is_empty() && reads_back(&h.label);
+        // 補出來的整個字若剛好是另一條通道的名稱（很舊、名稱裡有 `/` 的），指令會把它當成那條通道：改補位址。
+        // A whole word that happens to be another tunnel's name (a very old one with a `/` in it) would be taken for that
+        // tunnel by the command: the address is offered then.
+        let a_tunnel = |value: &str| tunnels.iter().any(|t| t.name.eq_ignore_ascii_case(&format!("{before}{value}")));
+        let named = !by_address && !h.label.is_empty() && reads_back(&h.label) && !a_tunnel(&h.label);
         let value = if named { &h.label } else { &h.address };
-        if value.is_empty() || starting_with(std::slice::from_ref(value), host).is_empty() {
+        // 打的字對得上補出來的字，或對得上它的標籤（補的是位址時，打 `cam` 也找得到那兩台叫 cam 的）。
+        // What was typed begins the word offered, or its label (with the address offered, typing `cam` still finds the two called cam).
+        let begins = |text: &String| !text.is_empty() && !starting_with(std::slice::from_ref(text), host).is_empty();
+        if value.is_empty() || a_tunnel(value) || !(begins(value) || (!by_address && begins(&h.label))) {
             continue;
         }
         let other = if named { &h.address } else if h.label.is_empty() { &h.what } else { &h.label };
@@ -854,6 +861,7 @@ mod tests {
         assert_eq!(got("box/"), ["box/nas", "box/10.0.0.6", "box/10.0.0.7", "box/10.0.0.8", "box/10.0.0.9", "box/10.0.0.10"]);
         assert_eq!(got("box@pi/admin@n"), ["box@pi/admin@nas"]);
         assert_eq!(got("box/1"), ["box/10.0.0.5", "box/10.0.0.6", "box/10.0.0.7", "box/10.0.0.8", "box/10.0.0.9", "box/10.0.0.10"]);
+        assert_eq!(got("box/cam"), ["box/10.0.0.8", "box/10.0.0.9"], "typing a label two hosts share finds both, by address");
         // 每一個補出來的字，指令讀回去就是那個位址或那個獨一無二的標籤。/ Each word offered reads back as that address or that one label.
         for word in got("box/") {
             let Ok(target::SshTarget::Lan { host, login: None, port: None, .. }) = target::ssh_target(&word) else { panic!("{word}") };

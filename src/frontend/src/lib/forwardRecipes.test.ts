@@ -28,7 +28,9 @@ test("the telepy way is the CLI's own examples (src/cli/src/examples/catalogue.r
 });
 
 test("the telepy way for the rest: a LAN shell through the device, scp / rsync, a shell", () => {
-    assert.equal(cmd("jump", "telepy"), "telepy ssh box@pi/ubuntu@192.168.1.20");
+    // port 一律寫出來：沒寫的話 CLI 會用那台主機存的 port，表單上的 22 就不算數了。
+    // The port is always written: without it the CLI uses the port saved for that host, and the form's 22 would not count.
+    assert.equal(cmd("jump", "telepy"), "telepy ssh box@pi/ubuntu@192.168.1.20:22");
     assert.equal(cmd("jump", "telepy", { lanUser: "root", lanHost: "10.0.0.5", lanPort: "2200" }), "telepy ssh box@pi/root@10.0.0.5:2200");
     assert.equal(cmd("copy", "telepy"), "telepy scp -r ./project box@pi:~/");
     assert.equal(cmd("copy", "telepy", { direction: "download", tool: "scp", localPath: "./logs", remotePath: "/var/log/my app" }), "telepy scp -r box@pi:'/var/log/my app' ./logs");

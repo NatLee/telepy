@@ -306,8 +306,8 @@ struct LanHop {
 /// `Host *` 的金鑰（`-i` 是給 Telepy 那幾跳的）、跟主機同名的裝置（會繞成一圈）、叫 `none` 的裝置（`-J none` 是「不要
 /// 跳板」，會直接連你電腦所在的網路）。
 /// 順序有意義：ssh 對 `-o`、`-p`、`-l` 都留**第一個**值（量過：`ssh -G`），所以去哪裡、哪個 port、誰登入、怎麼過去，
-/// Telepy 全部用 `-o` 寫在最前面，`--ssh-opt` 加得了選項、改不了路（它寫的 `-J` 會讓 ssh 直接報錯，不會改道）；只有
-/// `-F` 是留最後一個，所以 `-F none` 在後。共用連線也關掉：`ControlPath` 常用的 `%C` 不含 ProxyCommand，家裡與公司的同
+/// Telepy 全部寫在最前面（`-o HostName=` / `Port=` / `ProxyCommand=`、`-l`），`--ssh-opt` 加得了選項、改不了路（它寫的
+/// `-J` 會讓 ssh 直接報錯，不會改道）；`-F` 與 `-S` 是留最後一個，所以 `-F none -S none` 在後。共用連線也關掉：`ControlPath` 常用的 `%C` 不含 ProxyCommand，家裡與公司的同
 /// 一個位址會算出同一條，第二次就接到第一台去了。`"[%h]:%p"` 用雙引號：sh、zsh（中括號是萬用字元，對不到會報錯）、
 /// Windows 都認。
 /// The `ssh` arguments to a LAN host through the device (pure). The outer ssh **reads no config at all** (`-F none`);
@@ -316,9 +316,9 @@ struct LanHop {
 /// device called like the host (a loop), a device called `none` (`-J none` means "no jump" and would go straight to
 /// the network your computer is on).
 /// The order matters: ssh keeps the **first** value of `-o`, `-p` and `-l` alike (measured with `ssh -G`), so where
-/// to, which port, who signs in and how to get there are all written by Telepy as `-o` at the very front:
-/// `--ssh-opt` can add options and cannot reroute (a `-J` of its own makes ssh stop with an error, not take another
-/// way). Only `-F` keeps the last one, so `-F none` comes after. Connection sharing is off too: the usual `%C` of a
+/// to, which port, who signs in and how to get there are all written by Telepy at the very front (`-o HostName=` /
+/// `Port=` / `ProxyCommand=`, `-l`): `--ssh-opt` can add options and cannot reroute (a `-J` of its own makes ssh stop
+/// with an error, not take another way). `-F` and `-S` keep the last one, so `-F none -S none` come after. Connection sharing is off too: the usual `%C` of a
 /// `ControlPath` does not include the ProxyCommand, so one address at home and at work would work out to the same
 /// socket and the second shell would land on the first machine. `"[%h]:%p"` is in double quotes: sh, zsh (where
 /// brackets are a pattern, and one that matches nothing is an error) and Windows all take them.
@@ -340,12 +340,16 @@ fn lan_ssh_args(device_config: &str, alias: &str, known_hosts: &str, extra: &[St
         "-o".to_string(),
         format!("Port={}", to.port),
     ];
+    // 登入帳號用 `-l`，不用 `-o User=`：`-o` 的值會再被當成設定行讀一次，`Alice Smith` 會多出一個字、`alice #x` 會被當成
+    // 註解切掉。`-l` 一樣是第一個算數。/ The login goes in `-l`, not `-o User=`: an `-o` value is read once more as a config
+    // line, where `Alice Smith` has a word too many and `alice #x` is cut at a comment. `-l` keeps the first one too.
     if let Some(login) = &to.login {
-        out.extend(["-o".to_string(), format!("User={login}")]);
+        out.extend(["-l".to_string(), login.clone()]);
     }
     out.extend(extra.iter().cloned());
     out.extend(forwards.iter().cloned());
-    out.extend(["-F".to_string(), "none".to_string()]);
+    // `-F` 與 `-S` 留最後一個：放在使用者的後面。/ `-F` and `-S` keep the last one: after the user's.
+    out.extend(["-F".to_string(), "none".to_string(), "-S".to_string(), "none".to_string()]);
     out.push("--".to_string());
     out.push(to.address.clone());
     out.extend(command.iter().cloned());
@@ -362,7 +366,10 @@ fn plain_destination(address: &str) -> bool {
     }
     // 不是完整位址、卻只有數字與點（`1.2`、`42`）或 `0x` 開頭的：ssh 會把它讀成另一個位址（1.0.0.2）。
     // Not a full address, yet digits and dots alone (`1.2`, `42`) or beginning with `0x`: ssh would read it as another address (1.0.0.2).
-    let reads_as_a_number = address.chars().all(|c| c.is_ascii_digit() || c == '.') || address.to_ascii_lowercase().starts_with("0x");
+    // 每一段都是 C 寫法的數字（十進位，或 `0x` 加十六進位）：`1.2`、`42`、`1.0x2`。`0xnas.lan` 不是。
+    // Every dot-separated part is a number as C writes one (decimal, or `0x` and hex digits): `1.2`, `42`, `1.0x2`. `0xnas.lan` is not.
+    let number = |part: &str| !part.is_empty() && (part.chars().all(|c| c.is_ascii_digit()) || part.to_ascii_lowercase().strip_prefix("0x").is_some_and(|hex| !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit())));
+    let reads_as_a_number = address.split('.').all(number);
     !address.is_empty() && !address.starts_with('-') && !reads_as_a_number && address.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
@@ -396,7 +403,12 @@ fn ssh_lan(api: &Api, a: &SshArgs, device_part: &str, behind: &str, named: Optio
     // follows a slash is read as the host.
     let device_word = choose::written(&d.tunnels, &device, Some(device_part));
     let say = |rest: &str| {
-        let word = if device_word.contains('/') { choose::Said::Unwritable(tr!("'{device_word}' has a / in it, so the command can't be written as one line; the one you picked is used.")) } else { choose::Said::Word(format!("{device_word}/{rest}")) };
+        // 寫出來的字若整段剛好是另一條（很舊、名稱裡有 `/` 的）通道，照抄會連到那條去：也不印。
+        // A word that as a whole happens to be another tunnel (a very old one with a `/` in its name) would, copied,
+        // open that one: not printed either.
+        let whole = format!("{device_word}/{rest}");
+        let another = Device::typed(&d.tunnels, &whole).is_ok_and(|other| name_of(&other.tunnel).contains('/'));
+        let word = if device_word.contains('/') || another { choose::Said::Unwritable(tr!("'{whole}' can't be written as one command (a / in the device's part, or a tunnel of that very name); the one you picked is used.")) } else { choose::Said::Word(whole) };
         choose::say_line(&d.tunnels, &["ssh"], a.target.as_deref(), &[word]);
     };
     if named.is_some() && !said_account && device.account.is_some() {
@@ -460,10 +472,19 @@ pub(crate) fn ssh(api: &Api, a: &SshArgs) -> Result<i32> {
         // "Already is" = the tunnel it reads as really has a `/` in its name, or really has an account with a `/` in it (an
         // account is only known by asking: in `box@pi/nas`, `pi/nas` alone does not tell an account from "the host nas
         // after pi").
-        let a_device_as_it_is = dashboard(api).ok().and_then(|d| Device::typed(&d.tunnels, raw).ok()).is_some_and(|device| match device.account.as_deref() {
-            Some(named) if named.contains('/') => tunnels::account(api, &device.tunnel, Some(named)).is_ok(),
-            _ => name_of(&device.tunnel).contains('/'),
-        });
+        // 問不到就是問不到（錯誤照常報）：不能把「不知道」當成「不是」，然後改走區網主機那條路。
+        // What can't be asked is an error as usual: "not known" must not count as "is not" and send this down the LAN way.
+        let d = dashboard(api)?;
+        let a_device_as_it_is = match Device::typed(&d.tunnels, raw).ok() {
+            None => false,
+            Some(device) => match device.account.as_deref() {
+                Some(named) if named.contains('/') => {
+                    let accounts = api.get(&usernames_of(device.tunnel.at("id").as_i64().unwrap_or_default()))?;
+                    accounts.at("usernames").as_array().is_some_and(|all| all.iter().any(|u| s(u, "username") == named))
+                }
+                _ => name_of(&device.tunnel).contains('/'),
+            },
+        };
         if !a_device_as_it_is {
             let behind = raw.split_once('/').map_or("", |(_, rest)| rest);
             match target::ssh_target(raw).map_err(|e| anyhow!(e))? {
@@ -855,8 +876,8 @@ mod tests {
             "HostName=192.168.1.9",
             "-o",
             "Port=2222",
-            "-o",
-            "User=admin",
+            "-l",
+            "admin",
             "-o",
             "ProxyCommand=nc evil 22",
             "-F",
@@ -867,6 +888,8 @@ mod tests {
             "8080:localhost:80",
             "-F",
             "none",
+            "-S",
+            "none",
             "--",
             "192.168.1.9",
             "uptime",
@@ -874,12 +897,15 @@ mod tests {
         assert_eq!(got, want);
         // 沒有登入帳號就不寫 `-l`（ssh 自己的預設，或使用者在 `--ssh-opt` 寫的）。/ Without a login no `-l` is written (ssh's own default, or the user's in `--ssh-opt`).
         let plain = lan_ssh_args("c", "box", "k", &[], &[], &LanHop { address: "fd00::1".into(), port: 22, login: None }, &[]);
-        assert_eq!(plain[10..], words(&["-o", "HostName=fd00::1", "-o", "Port=22", "-F", "none", "--", "fd00::1"])[..]);
+        assert_eq!(plain[10..], words(&["-o", "HostName=fd00::1", "-o", "Port=22", "-F", "none", "-S", "none", "--", "fd00::1"])[..]);
+        // 有空白或 `#` 的登入帳號原封不動交給 ssh（一個參數）。/ A login with a blank or a `#` reaches ssh as it is (one argument).
+        let odd = lan_ssh_args("c", "box", "k", &[], &[], &LanHop { address: "10.0.0.9".into(), port: 22, login: Some("Alice Smith #1".into()) }, &[]);
+        assert_eq!(odd[14..16], words(&["-l", "Alice Smith #1"])[..]);
     }
 
     #[test]
     fn a_destination_is_an_address_or_a_plain_name_and_lan_keys_have_their_own_place() {
-        for (address, ok) in [("192.168.1.9", true), ("fd00::1", true), ("nas.lan", true), ("my_nas-2", true), ("", false), ("-oProxyCommand=x", false), ("nas;id", false), ("$(id)", false), ("nas lan", false), ("a\"b", false), ("ü.lan", false), ("1.2", false), ("42", false), ("0x1F", false), ("10.0.0.300", false), ("n1.lan", true)] {
+        for (address, ok) in [("192.168.1.9", true), ("fd00::1", true), ("nas.lan", true), ("my_nas-2", true), ("", false), ("-oProxyCommand=x", false), ("nas;id", false), ("$(id)", false), ("nas lan", false), ("a\"b", false), ("ü.lan", false), ("1.2", false), ("42", false), ("0x1F", false), ("10.0.0.300", false), ("1.0x2", false), ("n1.lan", true), ("0xnas.lan", true), ("10.lan", true)] {
             assert_eq!(plain_destination(address), ok, "{address:?}");
         }
         // 照伺服器與通道分開，而且不在裝置那個檔的名稱空間裡（那個檔每次重寫）。

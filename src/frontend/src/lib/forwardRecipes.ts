@@ -403,16 +403,19 @@ function telepyForward(target: ConnectTarget, host: string, port: string, local:
 
 /**
  * `telepy ssh` 連到裝置後面那台機器的目標：`<裝置那段>/<登入>@<主機>[:port]`（CLI 的 `target::ssh_target` 讀的寫法）。
- * 22 不寫；IPv6 加中括號；整段當成一個字加引號。沒有登入帳號就不寫 `<登入>@`（CLI 用那台主機存的，或 ssh 的預設）。
+ * 22 不寫（`writePort` = 一律寫：CLI 對沒寫 port 的主機會用它存的那個，表單上填的 22 不寫出來就可能變成別的）；
+ * IPv6 加中括號；整段當成一個字加引號。沒有登入帳號就不寫 `<登入>@`（CLI 用那台主機存的，或 ssh 的預設）。
  * The target of `telepy ssh` for a machine behind the device: `<device part>/<login>@<host>[:port]` (what the CLI's
- * `target::ssh_target` reads). 22 is left out; IPv6 goes in brackets; the whole is quoted as one word. Without a
+ * `target::ssh_target` reads). 22 is left out (`writePort` = always written: for a host without a written port the
+ * CLI uses the one saved for it, so a 22 from a form that is not written may turn into another); IPv6 goes in
+ * brackets; the whole is quoted as one word. Without a
  * login no `<login>@` is written (the CLI uses the one saved for that host, or ssh's default).
  */
-export function lanShellTarget(devicePart: string, login: string, host: string, port: string | number): string {
+export function lanShellTarget(devicePart: string, login: string, host: string, port: string | number, writePort = false): string {
     // 已經加了中括號的 IPv6 不再加一層。/ An IPv6 address already in brackets gets no second pair.
     const bare = host.replace(/^\[(.*)\]$/, "$1");
     const address = bare.includes(":") ? `[${bare}]` : bare;
-    const at = `${login ? `${login}@` : ""}${address}${String(port) === "22" ? "" : `:${port}`}`;
+    const at = `${login ? `${login}@` : ""}${address}${String(port) === "22" && !writePort ? "" : `:${port}`}`;
     return shq(`${devicePart}/${at}`);
 }
 
@@ -458,7 +461,7 @@ function telepySegments(id: RecipeId, params: RecipeParams, target: ConnectTarge
             return [
                 TELEPY,
                 { tokens: [tok("ssh", "sub")], explain: { key: "sheet.explain.telepySsh" } },
-                { tokens: [tok(lanShellTarget(`${target.tunnel}@${target.username}`, user, h, p), "target")], explain: { key: "sheet.explain.telepyLanTarget", vars: { tunnel: target.tunnel, user, host: h } } },
+                { tokens: [tok(lanShellTarget(`${target.tunnel}@${target.username}`, user, h, p, true), "target")], explain: { key: "sheet.explain.telepyLanTarget", vars: { tunnel: target.tunnel, user, host: h } } },
             ];
         }
         case "vpn":
