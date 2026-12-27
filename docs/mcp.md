@@ -364,7 +364,7 @@ Blocked, waiting and denied commands are all recorded in the AI audit as failed 
 
 #### Shells are checked too
 
-For every Enter an agent presses at a shell prompt with `shell_send`, Telepy reads that line off the screen the same way the web terminal does, and checks it.
+For every Enter an agent presses at a shell prompt with `shell_send`, Telepy checks the line the same way as in the web terminal: what the screen shows, together with what was typed. On a slow connection the screen may still be catching up, and the command is checked all the same.
 
 - **Block**: Telepy sends Ctrl+C instead, and the tool returns an error.
 - **Needs approval**: like `ssh_exec`, it waits up to 45 seconds and sends the Enter once approved. While it's still waiting, the line stays at the prompt. After approval the agent sends `input: ""` with `press_enter: true` to run it (again, once within 10 minutes).
