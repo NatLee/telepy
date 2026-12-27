@@ -97,6 +97,29 @@ pub(crate) fn and_for_a_while(mut row: Row, account: i64, at: &str) -> Row {
     row
 }
 
+/// bob 建的群組與它的分享。/ A group bob made, and its share.
+pub(crate) const TEAM: i64 = 35;
+pub(crate) const TEAM_SHARE: i64 = 45;
+
+/// bob 經由 staff 有「檢視」，核可暫時提高到「管理」，他自己的群組 team 靠的就是那個提高。carol 中午起又管得了（leads），她的群組給 bob 一樣高的，那個提高就不留了；
+/// 而她的群組是個人群組，不算數，所以 team 同一刻就停。
+/// bob views through staff and is raised to ADMIN for a while, which is what his own group team hangs on. From noon on carol manages again (leads), and her group gives bob as much, so the raise isn't kept; hers being a personal group, that doesn't count for his, and team pauses at that very moment.
+pub(crate) fn needless_at_noon(w: World, team: &[i64]) -> World {
+    let mut w = w
+        .with_group(LEADS, None, "leads", &[CAROL])
+        .with_share(44, LEADS, ROOT, Admin, &[], None)
+        .with_row(CAROL, until(own(View, &[]), NOON))
+        .with_night(Admin, &[], &[BOB])
+        .with_group(36, None, "staff", &[BOB])
+        .with_share(46, 36, ROOT, View, &[], None)
+        .with_group(TEAM, Some(BOB), "team", team)
+        .with_share(TEAM_SHARE, TEAM, BOB, View, &[PI], None)
+        .stored();
+    let row = w.rows.remove(&(NAS, BOB)).unwrap();
+    w.rows.insert((NAS, BOB), raised(row, Admin, EVENING));
+    w.stored()
+}
+
 /// 每一種常見的樣子，都已經對齊、像存在資料庫裡一樣。/ Every ordinary state, settled as if stored.
 pub(crate) fn samples() -> Vec<(&'static str, World)> {
     let group_row = |w: World, person: i64, change: fn(Row) -> Row| {
@@ -139,6 +162,7 @@ pub(crate) fn samples() -> Vec<(&'static str, World)> {
         )),
         ("a group member with one more account for a while", group_row(nas().with_ops(View, &[PI], &[BOB, DAVE]), BOB, |r| and_for_a_while(r, SU, EVENING))),
         ("a group member raised for a while", group_row(nas().with_ops(View, &[PI], &[BOB, CAROL]).with_night(View, &[SU], &[ERIN]), CAROL, |r| raised(r, Admin, EVENING))),
+        ("a raise that a group makes needless at noon, and a group that hung on it", needless_at_noon(nas(), &[DAVE])),
     ]);
     all.into_iter().map(|(name, w)| (name, w.stored())).collect()
 }

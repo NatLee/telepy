@@ -286,6 +286,23 @@ impl OnTunnel<'_> {
             }
             stays
         });
+        // 群組給得一樣高了，核可暫時提高的就不留；自己的群組靠的是那個提高的話，也就在這一刻停下來。所以對到沒有誰的提高再少掉為止：提高只會變少，一定停得下來。
+        // Once a group gives as much, an approved raise isn't kept, and a group of theirs that hung on it pauses at this very moment. So the rows are brought in line until no raise goes any more; they only ever get fewer, so it ends.
+        let mut raises = usize::MAX;
+        while self.raises() < raises {
+            raises = self.raises();
+            self.follow_groups(&ended);
+        }
+    }
+
+    /// 有幾個人核可了暫時提高的權限。/ How many people are raised for a while.
+    fn raises(&self) -> usize {
+        self.rows.values().filter(|r| r.raise.is_some()).count()
+    }
+
+    /// 群組給的那幾筆，照現在算數的群組對齊；`ended` = 自己的分享剛到期的人 → 那一筆的編號。
+    /// Brings the rows the groups give in line with those that count now; `ended` = whose own share has just ended → its row id.
+    fn follow_groups(&mut self, ended: &BTreeMap<i64, Option<i64>>) {
         let (_, mut wants) = self.given_by_groups();
         self.rows.retain(|person, row| {
             let want = wants.remove(person);
