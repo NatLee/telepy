@@ -90,6 +90,10 @@ jobs:
         run: cargo build --release --locked --manifest-path src/cli/Cargo.toml --bin telepy --target ${{ matrix.target }}
       - name: Build the carrier
         shell: bash
+        env:
+          # cross 在容器裡編：環境變數要指名才帶得進去，不然版號就是 Cargo.toml 的 0.1.0。
+          # cross builds in a container: a variable gets in only when named, or the version is Cargo.toml's 0.1.0.
+          CROSS_BUILD_ENV_PASSTHROUGH: TELEPY_VERSION
         run: |
           if [ "${{ matrix.cross }}" = "true" ]; then
             cross build --release --locked --manifest-path src/carrier/Cargo.toml --bin telepy-carrier --target ${{ matrix.target }}
