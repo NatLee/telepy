@@ -270,6 +270,7 @@ export const config = {
     "config.names.old.byHand": "Blocks you pasted by hand carry no Telepy markers, so the command leaves them: delete those in the file yourself.",
 
     "config.remove.others": "Blocks for these devices under other names (a prefix you changed, a tunnel that was renamed, another account)? This removes them and says which:",
+    "config.remove.through": "Hosts of your own that go through a removed name (a LAN host pasted from the Network page, say) are left as they are. The command names them, so you know which to point at a name that exists.",
 
     "config.names.rereading": "Reading the config again…",
 } as const;

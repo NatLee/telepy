@@ -393,6 +393,8 @@ Hosts from the web's SSH config dialog or an earlier telepy live in `~/.ssh/tele
 
 A host name telepy writes is a word on your computer from then on. When one of them also means something else there (ssh reads it as an IP address, it is `localhost`, or the server's administrators list it as a name that means something else), `install` and `update` say so on stderr, also with `--print` and `--check`, and `update --json` lists it under `also`. The way out is a name prefix for this server, set in the web's SSH config dialog; `telepy config update` then writes the new names and drops the old ones from its file. More in [Tunnel names](device-connections-identity.md).
 
+A host of your own that goes through a name telepy takes away is left as it is; a LAN host pasted from the web's Network page is one, with its `ProxyJump <device>` line. `install`, `update` and `remove` name each of them on stderr, also with `--print` and `--check`, and `update --json` lists them under `left_jumping` (`host` and `through`). telepy reads `ProxyJump` lines and the plain `ProxyCommand ssh -W %h:%p <name>`; any other `ProxyCommand` is a shell command and is not read. Point the host at a name that exists, or copy the block again from the Network page.
+
 `config tidy` simplifies the config you already have:
 
 ```sh

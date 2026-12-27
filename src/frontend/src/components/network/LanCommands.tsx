@@ -142,6 +142,9 @@ export function LanCommands({ host, target, login, tunnelName, own = false }: { 
                     <p className="text-xs text-muted-foreground">
                         {tn("network.configThen", { command: <code className="font-mono">ssh {lanAlias(target.alias, host)}</code> })}
                     </p>
+                    <p className="text-xs text-muted-foreground" data-config-depends>
+                        {tn("network.configDepends", { alias: <code className="font-mono">{target.alias}</code> })}
+                    </p>
                 </Section>
             )}
         </div>

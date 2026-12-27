@@ -107,6 +107,10 @@
     "ja": "何も書き込んでいません：どの名前も {0} で使われています（{1}）。",
     "zh-TW": "什麼都沒寫入：每個名稱在 {0} 裡都已經被用了（{1}）。"
   },
+  "Point them at a name that exists (their ProxyJump or ProxyCommand line); a LAN host's block can be copied again from Telepy's Network page.": {
+    "ja": "それらを今ある名前に向け直してください（ProxyJump または ProxyCommand の行）。LAN ホストのブロックは Telepy の「ネットワーク」ページからもう一度コピーできます。",
+    "zh-TW": "請把它們改成現有的名稱（它們的 ProxyJump 或 ProxyCommand 那一行）；區網主機的區塊可以到 Telepy 的「網路拓撲」頁重新複製。"
+  },
   "Removed {0} from {shown}.": {
     "ja": "{shown} から {0} を削除しました。",
     "zh-TW": "已從 {shown} 移除 {0}。"
@@ -262,6 +266,14 @@
   "You chose to keep them; run this again and choose r or d to move them, or add --take-over.": {
     "ja": "そのままにすることを選びました。移すにはもう一度実行して r か d を選ぶか、--take-over を付けてください。",
     "zh-TW": "你選了保留它們；要搬過來請再執行一次並選 r 或 d，或加上 --take-over。"
+  },
+  "Your own hosts that go through a name this would take away (they are left as they are): {items}.": {
+    "ja": "この操作でなくなる名前を経由している自分のホスト（そのまま残ります）：{items}。",
+    "zh-TW": "你自己的主機經過這次會拿掉的名稱（不會動它們）：{items}。"
+  },
+  "Your own hosts that still go through a name this took away were left as they are: {items}.": {
+    "ja": "この操作でなくなった名前をまだ経由している自分のホストは、そのままにしてあります：{items}。",
+    "zh-TW": "你自己的主機還經過這次拿掉的名稱，沒有動它們：{items}。"
   },
   "`telepy config install --all` puts in every tunnel you can use, and `telepy config update` then adds new ones.": {
     "ja": "`telepy config install --all` で使えるすべてのトンネルを入れ、その後は `telepy config update` で新しいものが追加されます。",
@@ -494,6 +506,10 @@
   "{0}: {lost} of the accounts chosen for it are no longer yours.": {
     "ja": "{0}：選んだアカウントのうち {lost} 件はもうあなたのものではありません。",
     "zh-TW": "{0}：選的帳號裡有 {lost} 個已經不是你的了。"
+  },
+  "{host} (through {name})": {
+    "ja": "{host}（{name} 経由）",
+    "zh-TW": "{host}（經過 {name}）"
   },
   "{names}: everywhere else this word is the computer itself; on this computer it goes to the device.": {
     "ja": "{names}：ほかの場所ではこの語はコンピューター自身を指します。このコンピューターではデバイスに届きます。",

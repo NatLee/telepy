@@ -370,6 +370,7 @@ export function SshConfigInstall({ serverStanza, deviceStanzas, knownHosts, carr
                                     <CodeBlock language={shell === "posix" ? "bash" : "powershell"} value={others} />
                                 </>
                             )}
+                            <p className="text-muted-foreground">{t("config.remove.through")}</p>
                         </Disclosure>
                     )}
                 </>
@@ -411,6 +412,7 @@ export function SshConfigInstall({ serverStanza, deviceStanzas, knownHosts, carr
                     <p className="text-xs leading-relaxed text-foreground/85">{t("config.names.old.body")}</p>
                     <CodeBlock language={shell === "posix" ? "bash" : "powershell"} value={others} />
                     <p className="text-xs leading-relaxed text-muted-foreground">{t("config.names.old.byHand")}</p>
+                    <p className="text-xs leading-relaxed text-muted-foreground">{t("config.remove.through")}</p>
                     <Button type="button" size="sm" variant="ghost" onClick={dismissPrefixNote}>{t("config.names.old.dismiss")}</Button>
                 </div>
             )}

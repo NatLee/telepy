@@ -50,6 +50,8 @@ A tunnel name doubles as a host name in ssh_config, so it follows OpenSSH's rule
 
 If one of the names is also another machine you connect to, **Add a prefix** beside the list puts a prefix of your own in front of every device name of this server (`work-` gives `ssh work-pi`). It is your setting: the tunnel's name and what anyone else sees stay as they are. Names you added before the change stay in your ssh config until they are removed, and the dialog then shows the command that removes them. `telepy config install` and `telepy config update` say the same about a marked name, also with `--print` and `--check`, so before anything is written.
 
+A block you wrote yourself that goes through one of those names stops connecting once the name is gone; a LAN host pasted from the Network page is one, with its `ProxyJump <device name>` line. Telepy never edits your own blocks, so the removal commands of the dialog, `telepy config update` and `telepy config remove` name every such host. They read `ProxyJump` lines and the plain `ProxyCommand ssh -W %h:%p <name>`; any other `ProxyCommand` is a shell command and is not read. Point the host at the new name, or copy the block again from the Network page.
+
 Names from before a rule keep working. Where ssh could not use the name as a host name (characters that are out, digits alone, `1.2`, `localhost`), the generated config writes `HostName localhost` / `Port <number>`; any other (`10.0.0.5`, a listed name, a name that ends with `-`) keeps its name there. For a name with characters that are out, the web UI also suggests a rename to the owner. A name that only the newer rules or the list would refuse is left alone.
 
 ### Several Telepy servers in one ssh config

@@ -2051,15 +2051,31 @@ async fn config_update_follows_telepy() {
     assert_eq!(telepy(nobody.path(), &["config", "update", "--check"]).await.code, 2);
     assert!(std::fs::read_to_string(h.join(".ssh").join("config")).unwrap().starts_with(telepy_cli::managed::INCLUDE_DIR_BLOCK));
 
-    // 改名。/ A rename.
+    // 你自己寫的、經過裝置名稱的主機（網頁「網路」頁貼的區網主機就是這個樣子）。/ Hosts of your own that go through a
+    // device's name (what the web's Network page hands out for a LAN host).
+    let own_hosts = "Host nas-printer\n    HostName 192.168.1.9\n    ProxyJump nas\nHost box-tv\n    HostName 192.168.1.10\n    ProxyJump pi@box\n";
+    let ssh_config = h.join(".ssh").join("config");
+    std::fs::write(&ssh_config, format!("{}{own_hosts}", std::fs::read_to_string(&ssh_config).unwrap())).unwrap();
+    let o = telepy(h, &["config", "update"]).await;
+    assert!(o.code == 0 && !o.stderr.contains("through"), "nothing is taken away, so nothing is said: {}", o.stderr);
+
+    // 改名。舊名稱一走，還經過它的那一台會被說出來（寫之前的 --check 也說），而且一個字都不動。
+    // A rename. Once the old name goes, the host still going through it is named (by --check too, before the write),
+    // and not a character of it changes.
     let r = lab.app.patch(&format!("/api/reverse/server/keys/{}", nas.tunnel_id), Some(&alice.token), json!({"host_friendly_name": "nas-box"})).await;
     assert!(r.status.is_success(), "{}", r.text);
     let o = telepy(h, &["config", "update", "--check"]).await;
     assert!(o.code == 1 && o.stderr.contains("is out of date") && o.stderr.contains("renamed from nas"), "{}", o.stderr);
+    assert!(o.stderr.contains("nas-printer (through nas)") && !o.stderr.contains("box-tv"), "{}", o.stderr);
     let before = text();
     assert_eq!(text(), before, "--check writes nothing");
+    let o = telepy(h, &["config", "update", "--check", "--json"]).await;
+    let j: Value = serde_json::from_str(&o.stdout).unwrap_or_else(|_| panic!("{} {}", o.stdout, o.stderr));
+    assert_eq!(j["left_jumping"], json!([{ "host": "nas-printer", "through": "nas" }]), "{j}");
     let o = telepy(h, &["config", "update"]).await;
     assert!(o.code == 0 && o.stderr.contains("Updated ~/.ssh/telepy.d/") && o.stderr.contains("renamed from nas"), "{}", o.stderr);
+    assert!(o.stderr.contains("nas-printer (through nas)") && !o.stderr.contains("box-tv"), "{}", o.stderr);
+    assert!(std::fs::read_to_string(&ssh_config).unwrap().ends_with(own_hosts), "your own hosts are left as they are");
     assert_eq!(hosts(), ["box", "nas-box"]);
 
     // 新的通道：範圍是「這幾條」時不會自己加進來；--all 之後會。/ A new tunnel: not added while the scope is "these
@@ -2068,6 +2084,7 @@ async fn config_update_follows_telepy() {
     lab.username(&alice, &cam, "pi").await;
     let o = telepy(h, &["config", "update"]).await;
     assert!(o.code == 0 && o.stderr.contains("is up to date (2 hosts)"), "{}", o.stderr);
+    assert!(!o.stderr.contains("through"), "said when the name goes, not on every run after: {}", o.stderr);
     let o = telepy(h, &["config", "install", "--all"]).await;
     assert!(o.code == 0 && o.stderr.contains("Wrote 3 hosts"), "{}", o.stderr);
     assert!(text().contains("# scope all"), "{}", text());
@@ -2177,6 +2194,7 @@ async fn config_update_follows_telepy() {
     let name = file().file_name().unwrap().to_string_lossy().into_owned();
     let o = telepy(h, &["config", "remove", "--all"]).await;
     assert!(o.code == 0 && o.stderr.contains("Removed ~/.ssh/telepy.d/"), "{}", o.stderr);
+    assert!(o.stderr.contains("box-tv (through box)") && !o.stderr.contains("nas-printer"), "remove says it too: {}", o.stderr);
     assert!(std::fs::read_dir(&dir).unwrap().flatten().all(|e| e.path().extension().is_none_or(|x| x != "conf")));
     let bak = h.join("config").join("backups").join(format!("{name}.bak"));
     assert_eq!(std::fs::read_to_string(bak).unwrap(), was);

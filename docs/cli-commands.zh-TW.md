@@ -391,6 +391,8 @@ telepy config install --all --file ~/.ssh/config   # 只寫進一個檔，跟以
 
 telepy 寫進去的主機名稱，從此就是你電腦上的一個字。其中有哪個在電腦上還有別的意思時（ssh 會把它讀成 IP 位址、它是 `localhost`、或伺服器的管理員把它列為另有所指的名稱），`install` 與 `update` 會在 stderr 說出來，加 `--print`、`--check` 時也會；`update --json` 則把它列在 `also` 底下。出路是替這台伺服器設名稱前綴（在網頁的 SSH 設定對話框設定），之後 `telepy config update` 會寫入新名稱，並把舊名稱從它的檔案裡拿掉。詳見[通道名稱](device-connections-identity.zh-TW.md)。
 
+你自己的主機如果經過 telepy 這次拿掉的名稱，telepy 不會動它；從網頁「網路拓撲」頁貼的區網主機就是，它有一行 `ProxyJump <裝置>`。`install`、`update` 與 `remove` 會在 stderr 把它們一一說出來，加 `--print`、`--check` 時也會；`update --json` 則列在 `left_jumping`（`host` 與 `through`）。telepy 讀的是 `ProxyJump` 那一行，以及最單純的 `ProxyCommand ssh -W %h:%p <名稱>`；其他寫法的 `ProxyCommand` 是一段 shell 指令，不會去讀。把那台主機改成現有的名稱，或到「網路拓撲」頁重新複製那一段。
+
 `config tidy` 則是幫你簡化現有的設定檔：
 
 ```sh

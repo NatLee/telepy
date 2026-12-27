@@ -392,6 +392,8 @@ Web の SSH 設定ダイアログや以前の telepy が入れたホストは `~
 
 telepy が書き込むホスト名は、それ以降、手元のコンピューターの 1 つの語になります。その中に、そこで別の意味も持つものがあるとき（ssh が IP アドレスとして読む、`localhost` である、サーバーの管理者が別のものを指す名前として挙げている）、`install` と `update` は stderr でそれを伝えます。`--print` や `--check` を付けたときも同じで、`update --json` では `also` の下に並びます。対処は、このサーバーに名前の接頭辞を付けることです（Web の SSH 設定ダイアログで設定します）。そのあと `telepy config update` が新しい名前を書き込み、古い名前を自分のファイルから取り除きます。詳しくは[トンネルの名前](device-connections-identity.ja.md)をご覧ください。
 
+telepy がなくす名前を経由している自分のホストは、そのまま残ります。Web の「ネットワーク」ページから貼り付けた LAN ホストがそうで、`ProxyJump <デバイス>` の行があります。`install`、`update`、`remove` はそれらを stderr に 1 つずつ表示します。`--print` や `--check` を付けたときも同じです。`update --json` では `left_jumping`（`host` と `through`）に入ります。telepy が読むのは `ProxyJump` の行と、いちばん単純な `ProxyCommand ssh -W %h:%p <名前>` です。それ以外の `ProxyCommand` はシェルのコマンドなので読みません。そのホストを今ある名前に向け直すか、「ネットワーク」ページからブロックをもう一度コピーしてください。
+
 `config tidy` は、すでにある設定を簡略化します。
 
 ```sh
