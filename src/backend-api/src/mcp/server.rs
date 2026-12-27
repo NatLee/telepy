@@ -152,7 +152,7 @@ pub(crate) async fn exec_in_session(state: &AppState, p: &McpPrincipal, s: &Arc<
                 Ok(AgentApproval::Waiting { id }) => {
                     audit_call(state, p, "ssh_exec", started, refused(format!("waiting for approval (request #{id})"))).await;
                     return Err(format!(
-                        "This command needs the tunnel owner's approval (rule `{}`).{why} Request #{id} is waiting in Telepy. Tell the user, and once they approve it run ssh_exec again with exactly the same command; an approval is good for one run within 10 minutes.",
+                        "This command needs approval, usually the tunnel owner's (rule `{}`).{why} Request #{id} is waiting in Telepy. Tell the user, and once it is approved run ssh_exec again with exactly the same command; an approval is good for one run within 10 minutes.",
                         rule.pattern
                     ));
                 }
@@ -292,7 +292,7 @@ pub(super) fn hold_message(h: &shell::Hold, unsent: usize) -> Option<String> {
         shell::Hold::Sent => None,
         shell::Hold::Blocked { rule, .. } => Some(format!("Telepy's command rules don't allow that command (rule `{}`).{} Ctrl+C was sent instead of Enter, so it did not run.{rest} Don't try to get around the rule; ask the user if it really has to run.", rule.pattern, why(rule))),
         shell::Hold::Denied { rule, id, message, .. } => Some(format!("{message} (rule `{}`, request #{id}). Ctrl+C was sent instead of Enter.{rest} Don't run it another way.", rule.pattern)),
-        shell::Hold::Waiting { rule, id, .. } => Some(format!("This command needs the tunnel owner's approval (rule `{}`).{} Request #{id} is waiting in Telepy; the command is still typed at the prompt and has not run.{rest} Tell the user, and once they approve it call shell_send with input \"\" and press_enter: true; an approval is good for one run within 10 minutes.", rule.pattern, why(rule))),
+        shell::Hold::Waiting { rule, id, .. } => Some(format!("This command needs approval, usually the tunnel owner's (rule `{}`).{} Request #{id} is waiting in Telepy; the command is still typed at the prompt and has not run.{rest} Tell the user, and once it is approved call shell_send with input \"\" and press_enter: true; an approval is good for one run within 10 minutes.", rule.pattern, why(rule))),
         shell::Hold::Error { rule, message, .. } => Some(format!("This command needs approval (rule `{}`), but the request could not be filed: {message}. Ctrl+C was sent instead of Enter.{rest}", rule.pattern)),
     }
 }
