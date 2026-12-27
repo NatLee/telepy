@@ -808,6 +808,8 @@ async fn interactive_shells_read_the_screen_and_are_recorded() {
     read_until(app, &token, &shell, "^C").await;
     let (_, v) = call(app, &token, "shell_resize", json!({"shell_id": shell, "cols": 90, "rows": 25})).await;
     assert_eq!(v["cols"], 90);
+    // 改大小沒有回答可等，裝置晚一點點才知道。/ A resize has no answer to wait for: the device hears of it a moment later.
+    wait::until("the device to hear of the new size", LIMIT, || !s.device.lock().unwrap().resizes.is_empty()).await;
     assert_eq!(s.device.lock().unwrap().resizes, vec![(90, 25)]);
 
     // 即時 session 頁：這個 agent session 有 1 個 shell。/ The live sessions page shows one shell.
