@@ -108,6 +108,13 @@ pub struct ConfigHost {
     #[schema(example = "root")]
     pub username: String,
     pub username_id: i64,
+    /// 這個字在裝了這份設定的電腦上還有別的意思時才有：`address`（ssh 把它讀成位址）、`localhost`、`listed`（在管理員
+    /// 「不給通道用的名稱」名單上）。問的是寫進去的別名（含你的前綴），不是通道的名稱。
+    /// Present only when the word means something else on a computer this config is installed on: `address` (ssh
+    /// reads it as an address), `localhost`, or `listed` (on the administrators' list of names no tunnel is given).
+    /// Asked of the alias as written (your prefix included), not of the tunnel's name.
+    #[schema(example = "listed")]
+    pub also: Option<String>,
 }
 
 #[derive(ToSchema)]
