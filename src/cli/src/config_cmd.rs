@@ -434,6 +434,59 @@ struct Answer {
     devices: Vec<sshcfg::Stanza>,
     known: Vec<String>,
     carrier: Option<(String, Option<String>)>,
+    /// 伺服器對某個別名說的話（`hosts[].also`）：這個字在電腦上還有別的意思（[`also_said`]）。/ What the server says
+    /// of an alias (`hosts[].also`): the word means something else on a computer ([`also_said`]).
+    also: Vec<(String, String)>,
+}
+
+/// 伺服器標出來的名稱（`hosts[].also`，後端 `tunnel_names_refused::also`）裡，這次真的會寫的那幾個：照種類各一句
+/// （種類照固定的順序），最後一句說出路。新一點的伺服器說了這裡不認得的種類：不說。純函式，回要印的句子。
+/// Of the names the server marked (`hosts[].also`, the backend's `tunnel_names_refused::also`), the ones really
+/// written this time: a sentence per kind (kinds in a fixed order), then one on the way out. A kind a newer server
+/// says and this telepy doesn't know is not said. Pure: returns the sentences to print.
+fn also_said(marked: &[(String, String)], written: &[String]) -> Vec<String> {
+    // 同一個別名可能被標兩次（兩條通道算出同一個字，只寫了一個）：說一次。/ An alias may be marked twice (two tunnels
+    // came to the same word and one was written): said once.
+    let of = |kind: &str| -> Vec<&str> {
+        let mut names: Vec<&str> = Vec::new();
+        for (alias, _) in marked.iter().filter(|(a, k)| k == kind && written.contains(a)) {
+            if !names.contains(&alias.as_str()) {
+                names.push(alias);
+            }
+        }
+        names
+    };
+    let mut out = Vec::new();
+    for kind in ["address", "localhost", "listed"] {
+        let names = of(kind);
+        if names.is_empty() {
+            continue;
+        }
+        let names = names.join(ts!(", "));
+        out.push(match kind {
+            "address" => tr!("{names}: ssh reads this as an IP address, so on this computer a connection to that address goes to the device, not to the machine at the address."),
+            "localhost" => tr!("{names}: everywhere else this word is the computer itself; on this computer it goes to the device."),
+            _ => tr!("{names}: this server's administrators list it as a name that means something else; on this computer it goes to the device, not to that other host."),
+        });
+    }
+    out
+}
+
+/// [`also_said`] 的句子印到 stderr（給人看的提醒；`--json` 另外有 `also` 欄位）。/ Prints [`also_said`]'s sentences on
+/// stderr (a note for people; `--json` has the `also` field).
+fn say_also(marked: &[(String, String)], written: &[String]) {
+    let said = also_said(marked, written);
+    for line in &said {
+        ui::say(ui::Mark::Warn, line);
+    }
+    if !said.is_empty() {
+        ui::hint(ts!("A name prefix for this server keeps its names apart from other machines': set it in the web's SSH config dialog (Add a prefix), then run this command again."));
+    }
+}
+
+/// `--json` 的 `also`：別名 → 種類（只有這次會寫的）。/ `also` in `--json`: alias → kind (only what is written).
+fn also_json(marked: &[(String, String)], written: &[String]) -> Value {
+    Value::Object(marked.iter().filter(|(a, _)| written.contains(a)).map(|(a, k)| (a.clone(), json!(k))).collect())
 }
 
 /// 回答完整才收：是 ssh config、列出的主機都有區塊、有裝置就有伺服器區塊、伺服器給了別名時每個裝置都認得出是哪條通道。
@@ -471,7 +524,8 @@ fn answer(cfg: &Value, name: &str, id: i64, all_accounts: bool) -> Result<Answer
         return Err(anyhow!(tr!("Telepy's answer for {name} lists accounts but no block for any of them; nothing was changed. Try again, or update telepy (`telepy update`).")));
     }
     let known = crate::s(cfg, "known_hosts").lines().filter(|l| !l.trim().is_empty()).map(str::to_string).collect();
-    Ok(Answer { server, alias, gateway: gateways.into_iter().next(), devices, known, carrier: crate::carrier_target(cfg) })
+    let also = cfg.at("hosts").as_array().map(|hs| hs.iter().filter_map(|h| Some((h.at("alias").as_str()?.to_string(), h.at("also").as_str()?.to_string()))).collect()).unwrap_or_default();
+    Ok(Answer { server, alias, gateway: gateways.into_iter().next(), devices, known, carrier: crate::carrier_target(cfg), also })
 }
 
 /// `install` 與 `update`。/ `install` and `update`.
@@ -803,8 +857,13 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
         }
     }
     let text = managed::render(&header, &body);
+    // 伺服器標出來的名稱（這個字在電腦上還有別的意思）：每一種回報都說，寫之前看得到（--print、--check）才來得及改。
+    // The names the server marked (the word means something else on a computer): said by every kind of report, and
+    // seen before a write (--print, --check) while there is still time to change it.
+    let marked: Vec<(String, String)> = answers.iter().flat_map(|(_, a)| a.also.iter().cloned()).collect();
     if print {
         out!("{text}");
+        say_also(&marked, &hosts);
         return Ok(0);
     }
     let old_body = current.as_ref().map(|p| p.body.clone()).unwrap_or_default();
@@ -823,6 +882,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
                 "up_to_date": !pending,
                 "written": false,
                 "hosts": hosts,
+                "also": also_json(&marked, &hosts),
                 "changes": changes.iter().map(change_json).collect::<Vec<_>>(),
                 "skipped": skipped,
                 "older": older,
@@ -830,6 +890,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
             }))?;
         } else if !pending {
             ui::say(ui::Mark::Ok, &tr!("{shown} is up to date ({}).", ui::count(hosts.len(), noun::HOST)));
+            say_also(&marked, &hosts);
         } else {
             ui::say(ui::Mark::Warn, &tr!("{shown} is out of date:"));
             print_changes(&changes, &visible, &header.excluded, &skipped, &older_kept_names);
@@ -839,6 +900,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
             if skipped_older > 0 {
                 ui::hint(&tr!("~/.ssh/telepy.conf or ~/.ssh/config still has {} for this server; `telepy config update` in a terminal asks what to do with that.", ui::count(skipped_older, noun::OLDER_HOST)));
             }
+            say_also(&marked, &hosts);
         }
         return Ok(if !check || !pending { 0 } else { 1 });
     }
@@ -876,6 +938,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
             "up_to_date": false,
             "written": true,
             "hosts": hosts,
+            "also": also_json(&marked, &hosts),
             "changes": changes.iter().map(change_json).collect::<Vec<_>>(),
             "skipped": skipped,
             "older": older,
@@ -923,6 +986,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
     for n in &notes {
         ui::say(ui::Mark::Warn, n);
     }
+    say_also(&marked, &hosts);
     if installing && !gone.is_empty() {
         ui::say(ui::Mark::Warn, &tr!("No longer in Telepy, so left out: {} (deleted, or no longer shared with you).", gone.join(ts!(", "))));
     }
@@ -1128,8 +1192,10 @@ pub fn into_file(api: &Api, tunnels: &[String], all: bool, print: bool, file: &P
             bail!(tr!("Telepy's answer gave a block for {a} that doesn't go through the server's own block; nothing was changed. Try again, or update telepy (`telepy update`)."));
         }
     }
+    let marked: Vec<(String, String)> = answers.iter().flat_map(|(_, a)| a.also.iter().cloned()).collect();
     if print {
         out!("{body}");
+        say_also(&marked, &aliases);
         return Ok(0);
     }
     let taken: Vec<&str> = devices.iter().zip(&plan.skip).filter(|(_, s)| s.is_some()).map(|((_, d), _)| d.alias.as_str()).collect();
@@ -1166,6 +1232,7 @@ pub fn into_file(api: &Api, tunnels: &[String], all: bool, print: bool, file: &P
     }
     ui::say(ui::Mark::Ok, &tr!("Wrote {} to {}: {}. Connect with: ssh {}", ui::count(aliases.len(), noun::HOST), crate::tilde(file), aliases.join(ts!(", ")), aliases.first().map(String::as_str).unwrap_or("")));
     ui::say(ui::Mark::Ok, reach_said(if carried { via } else { "ssh" }));
+    say_also(&marked, &aliases);
     Ok(0)
 }
 
@@ -1396,6 +1463,43 @@ mod tests {
         assert!(matches!(named(&tunnels, "3"), Named::Two(e) if e.id == 3), "one tunnel's name and another's id: no guessing");
         assert!(matches!(named(&tunnels, "nope"), Named::Nobody));
         assert!(matches!(named(&tunnels, " box\t"), Named::One(e) if e.id == 1), "as the header keeps names: one line, trimmed");
+    }
+
+    #[test]
+    fn a_marked_name_is_said_only_when_it_is_written() {
+        let pair = |alias: &str, kind: &str| (alias.to_string(), kind.to_string());
+        let names = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let marked = [pair("github.com", "listed"), pair("10.0.0.5", "address"), pair("42", "address"), pair("localhost", "localhost"), pair("later", "homograph"), pair("left-out", "listed")];
+        // (這次寫的, 每一句開頭的名稱) / (what is written, the names each sentence starts with)
+        let cases: [(&[&str], &[&str]); 5] = [
+            (&["box", "nas"], &[]),
+            (&["box", "github.com"], &["github.com: this server's administrators"]),
+            (&["github.com", "10.0.0.5", "42", "localhost", "later", "box"], &["10.0.0.5, 42: ssh reads this as an IP address", "localhost: everywhere else", "github.com: this server's administrators"]),
+            // 新一點的伺服器說了這裡不認得的種類：不說。/ A kind a newer server says and this telepy doesn't know: unsaid.
+            (&["later"], &[]),
+            (&[], &[]),
+        ];
+        for (written, want) in cases {
+            let said = also_said(&marked, &names(written));
+            assert_eq!(said.len(), want.len(), "{written:?}: {said:?}");
+            for (line, start) in said.iter().zip(want) {
+                assert!(line.starts_with(start), "{written:?}: {line}");
+            }
+        }
+        assert_eq!(also_json(&marked, &names(&["box", "github.com", "42"])), json!({ "github.com": "listed", "42": "address" }));
+        // 兩條通道算出同一個別名、只寫了一個：說一次。/ Two tunnels came to one alias and one was written: said once.
+        let twice = [pair("nas-root", "listed"), pair("nas-root", "listed")];
+        assert_eq!(also_said(&twice, &names(&["nas-root"])).iter().filter(|l| l.starts_with("nas-root: ")).count(), 1);
+        assert_eq!(also_json(&marked, &names(&["box"])), json!({}));
+        // 回答裡的 `also` 跟著別名讀進來；沒有這個欄位（舊伺服器）就是沒有。/ An answer's `also` is read with its alias;
+        // without the field (an older server) there is none.
+        let block = |alias: &str| format!("Host {alias}\n    HostName {alias}\n    User root\n    HostKeyAlias telepy-t.example-24242-device-1\n    ProxyCommand ssh -W %h:%p telepy-t.example-24242\n");
+        let cfg = |hosts: Value| json!({ "config": format!("Host telepy-t.example-24242\n    HostName t.example\n    Port 24242\n    User telepy\n{}{}", block("github.com"), block("box")), "server": { "alias": "telepy-t.example-24242" }, "usernames": [{ "id": 1, "username": "root" }], "hosts": hosts });
+        let with = cfg(json!([{ "alias": "github.com", "username": "root", "username_id": 1, "also": "listed" }, { "alias": "box", "username": "root", "username_id": 1 }]));
+        let without = cfg(json!([{ "alias": "github.com", "username": "root", "username_id": 1 }, { "alias": "box", "username": "root", "username_id": 1, "also": null }]));
+        let read = |cfg: &Value| answer(cfg, "t", 1, true).map(|a| a.also);
+        assert_eq!(read(&with).ok(), Some(vec![pair("github.com", "listed")]), "{:?}", read(&with).err());
+        assert_eq!(read(&without).ok(), Some(Vec::new()), "{:?}", read(&without).err());
     }
 
     #[test]

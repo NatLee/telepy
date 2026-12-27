@@ -466,6 +466,32 @@ async fn cli_against_the_server() {
     assert!(o.code == 0 && o.stderr.contains("is up to date (1 host)."), "{}", o.stderr);
     let o = telepy(h, &["config", "update", "--check"]).await;
     assert_eq!(o.code, 0, "{}", o.stderr);
+    // 管理員後來把這個名稱列進「不給通道用的名稱」：通道照舊，但寫進這台電腦的字還有別的意思，每一種回報都說，並說出路
+    // （前綴）。檔案一個字都沒變也說；結束碼與 stdout 不變。拿掉之後就不說了。
+    // The administrators later list this name among those no tunnel is given: the tunnel goes on, but the word written
+    // on this computer means something else, and every kind of report says so, with the way out (a prefix). Said even
+    // when the file does not change by a byte; exit codes and stdout stay as they were. Unlisted, nothing is said.
+    let listed = "administrators list it as a name that means something else";
+    let list = |change: serde_json::Value| lab.app.post("/api/site/settings", Some(&lab.admin_token), json!({ "tunnel_names_refused": change }));
+    assert_eq!(list(json!({ "add": ["box"] })).await.status, axum::http::StatusCode::OK);
+    for (args, code) in [(&["config", "update"][..], 0), (&["config", "update", "--check"], 0), (&["config", "install", "box"], 0), (&["config", "install", "box", "--print"], 0), (&["config", "install", "box", "--print", "--file", "/nonexistent/own.conf"], 0)] {
+        let o = telepy(h, args).await;
+        assert_eq!(o.code, code, "{args:?}: {}", o.stderr);
+        assert!(o.stderr.contains(&format!("box: this server's {listed}")) && o.stderr.contains("A name prefix for this server") && o.stderr.contains("then run this command again"), "{args:?}: {}", o.stderr);
+        assert!(!o.stdout.contains(listed), "{args:?}: only on stderr: {}", o.stdout);
+        if args.contains(&"--print") {
+            assert!(o.stdout.contains("Host box\n"), "{args:?}: {}", o.stdout);
+        }
+    }
+    assert_eq!(std::fs::read_to_string(managed_path()).unwrap(), managed, "the file itself did not change");
+    let o = telepy(h, &["config", "update", "--json"]).await;
+    let said: serde_json::Value = serde_json::from_str(&o.stdout).unwrap_or_else(|e| panic!("{e}: {}", o.stdout));
+    assert_eq!((o.code, &said["also"], &said["up_to_date"]), (0, &json!({ "box": "listed" }), &json!(true)), "{}", o.stdout);
+    assert_eq!(list(json!({ "remove": ["box"] })).await.status, axum::http::StatusCode::OK);
+    let o = telepy(h, &["config", "update"]).await;
+    assert!(o.code == 0 && o.stderr.contains("is up to date (1 host).") && !o.stderr.contains(listed) && !o.stderr.contains("A name prefix"), "{}", o.stderr);
+    let o = telepy(h, &["config", "update", "--json"]).await;
+    assert!(o.stdout.contains("\"also\": {}") || o.stdout.contains("\"also\":{}"), "{}", o.stdout);
     // doctor 拿這個檔跟 Telepy 的通道清單比。/ doctor compares this file with Telepy's tunnel list.
     let o = telepy(h, &["doctor"]).await;
     assert!(o.stdout.contains("lists Telepy's tunnels as they are (1)"), "doctor: {}", o.stdout);

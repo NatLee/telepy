@@ -23,6 +23,10 @@
     "ja": "「{other}」は r、d、k のどれでもないので、以前のホストはそのままにします。",
     "zh-TW": "「{other}」不是 r、d 或 k，所以舊的主機保留。"
   },
+  "A name prefix for this server keeps its names apart from other machines': set it in the web's SSH config dialog (Add a prefix), then run this command again.": {
+    "ja": "このサーバーに名前の接頭辞を付けると、ほかのマシンの名前と区別できます。Web の SSH 設定ダイアログで設定し（接頭辞を付ける）、このコマンドをもう一度実行してください。",
+    "zh-TW": "替這台伺服器設名稱前綴，就能跟其他機器的名稱分開：到網頁的 SSH 設定對話框設定（加前綴），再執行一次這個指令。"
+  },
   "Added `Include {0}/*.conf` at the top of {1}, so ssh reads Telepy's hosts before your own `Host *` defaults.": {
     "ja": "{1} の先頭に `Include {0}/*.conf` を追加しました。ssh はご自身の `Host *` の既定より先に Telepy のホストを読みます。",
     "zh-TW": "已在 {1} 最上面加上 `Include {0}/*.conf`，讓 ssh 先讀 Telepy 的主機，再讀你自己的 `Host *` 預設。"
@@ -490,6 +494,18 @@
   "{0}: {lost} of the accounts chosen for it are no longer yours.": {
     "ja": "{0}：選んだアカウントのうち {lost} 件はもうあなたのものではありません。",
     "zh-TW": "{0}：選的帳號裡有 {lost} 個已經不是你的了。"
+  },
+  "{names}: everywhere else this word is the computer itself; on this computer it goes to the device.": {
+    "ja": "{names}：ほかの場所ではこの語はコンピューター自身を指します。このコンピューターではデバイスに届きます。",
+    "zh-TW": "{names}：在別的地方這個字指的是電腦自己；在這台電腦上它會連到裝置。"
+  },
+  "{names}: ssh reads this as an IP address, so on this computer a connection to that address goes to the device, not to the machine at the address.": {
+    "ja": "{names}：ssh はこれを IP アドレスとして読むため、このコンピューターではそのアドレスへの接続が、そのアドレスのマシンではなくデバイスに届きます。",
+    "zh-TW": "{names}：ssh 會把它讀成 IP 位址，所以在這台電腦上連這個位址會連到裝置，不是那個位址上的機器。"
+  },
+  "{names}: this server's administrators list it as a name that means something else; on this computer it goes to the device, not to that other host.": {
+    "ja": "{names}：このサーバーの管理者が、別のものを指す名前として挙げています。このコンピューターでは、その別のホストではなくデバイスに届きます。",
+    "zh-TW": "{names}：這台伺服器的管理員把它列為另有所指的名稱；在這台電腦上它會連到裝置，不是原本那台主機。"
   },
   "{name} ({0})": {
     "ja": "{name}（{0}）",
