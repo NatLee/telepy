@@ -113,16 +113,17 @@ curl -fsSL https://github.com/NatLee/telepy/releases/latest/download/install.sh 
 ```bash
 ls backups/
 b=backups/telepy-2.52.0-20261227-101500.tar.gz
-test -s $b && mkdir restore && tar -xzf $b -C restore &&
-  test -s restore/telepy-data/db.sqlite3 && test -s restore/.env && test -s restore/ssh/ssh_host_keys/ssh_host_ed25519_key &&
+unset TELEPY_VERSION
+now=$(date +%Y%m%d-%H%M%S); r=restore-$now; k=after-upgrade-$now; a=telepy-logs/backend/audit-anchors.log
+test -s $b && mkdir $r && tar -xzf $b -C $r &&
+  test -s $r/telepy-data/db.sqlite3 && test -s $r/.env && test -s $r/ssh/ssh_host_keys/ssh_host_ed25519_key &&
   docker compose down &&
-  mv telepy-data telepy-data.after-upgrade && mv restore/telepy-data . &&
-  mv ssh/ssh_host_keys ssh/ssh_host_keys.after-upgrade && mv restore/ssh/ssh_host_keys ssh/ &&
-  cp -Rp restore/. . && rm -rf restore &&
+  mkdir $k && mv telepy-data ssh/ssh_host_keys .env $k/ && { test ! -f $a || mv $a $k/; } &&
+  mv $r/telepy-data $r/.env . && mv $r/ssh/ssh_host_keys ssh/ && cp -R $r/. . && rm -rf $r &&
   docker compose up -d
 ```
 
-アーカイブを `restore/` に展開し、データベース、`.env`、ホスト鍵を確かめてから Telepy を止めて入れ替えます。アップグレード後のデータは消さずに脇へ移します。その前に終わった場合は何も変わっていません。`restore/` を消してやり直してください。アップグレード後に起きたこと（新しいトンネル、サインイン、ログ）はバックアップに含まれません。
+アーカイブを新しいフォルダーに展開し、データベース、`.env`、ホスト鍵を確かめてから Telepy を止めます。入れ替えるものは消しません。アップグレード後のデータ、ホスト鍵、`.env`、監査ログのチェックポイントは、新しい `after-upgrade-…` フォルダーに移します。Telepy が止まる前に終わった場合は何も変わっていません。作られた `restore-…` フォルダーを消してやり直してください。アップグレード後に起きたこと（新しいトンネル、サインイン、ログ）はバックアップに含まれません。
 
 ## 途中で止まったとき
 

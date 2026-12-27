@@ -113,16 +113,17 @@ Run without `--upgrade` (or `--version` / `TELEPY_VERSION`, which pick the relea
 ```bash
 ls backups/
 b=backups/telepy-2.52.0-20261227-101500.tar.gz
-test -s $b && mkdir restore && tar -xzf $b -C restore &&
-  test -s restore/telepy-data/db.sqlite3 && test -s restore/.env && test -s restore/ssh/ssh_host_keys/ssh_host_ed25519_key &&
+unset TELEPY_VERSION
+now=$(date +%Y%m%d-%H%M%S); r=restore-$now; k=after-upgrade-$now; a=telepy-logs/backend/audit-anchors.log
+test -s $b && mkdir $r && tar -xzf $b -C $r &&
+  test -s $r/telepy-data/db.sqlite3 && test -s $r/.env && test -s $r/ssh/ssh_host_keys/ssh_host_ed25519_key &&
   docker compose down &&
-  mv telepy-data telepy-data.after-upgrade && mv restore/telepy-data . &&
-  mv ssh/ssh_host_keys ssh/ssh_host_keys.after-upgrade && mv restore/ssh/ssh_host_keys ssh/ &&
-  cp -Rp restore/. . && rm -rf restore &&
+  mkdir $k && mv telepy-data ssh/ssh_host_keys .env $k/ && { test ! -f $a || mv $a $k/; } &&
+  mv $r/telepy-data $r/.env . && mv $r/ssh/ssh_host_keys ssh/ && cp -R $r/. . && rm -rf $r &&
   docker compose up -d
 ```
 
-The archive is unpacked into `restore/` and checked (database, `.env`, host keys) before Telepy stops and anything moves, and the upgraded data is kept aside rather than deleted. If it ends before that, nothing has changed: delete `restore/` and start over. Anything that happened after the upgrade (new tunnels, sign-ins, logs) is not in the backup.
+The archive is unpacked and checked (database, `.env`, host keys) in a new folder before Telepy stops. What it replaces isn't deleted: the upgraded data, the host keys, `.env` and the audit log's checkpoints move to a new `after-upgrade-…` folder. If it ends before Telepy stops, nothing has changed: delete the `restore-…` folder it made and start over. Anything that happened after the upgrade (new tunnels, sign-ins, logs) is not in the backup.
 
 ## When it stops halfway
 
