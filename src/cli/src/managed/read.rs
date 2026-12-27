@@ -19,6 +19,10 @@ pub(super) struct Section {
     /// whichever comes first); none when that `ProxyCommand` isn't `ssh -W … <host>`.
     pub(super) jump: Option<(String, Option<String>)>,
     proxy_seen: bool,
+    /// 那一行真的會經過的主機（[`through_of`]）：`jump` 只認 Telepy 自己寫的樣子，這個是「你手寫的區塊還經過誰」。
+    /// The hosts that line really goes through ([`through_of`]): `jump` only reads the forms Telepy writes, this is
+    /// "who a hand-written block still goes through".
+    through: Vec<String>,
     /// 段落裡有 `Include`（Telepy 從不寫）：裡面的東西也會算進這個主機，證明不了。/ The section holds an `Include`
     /// (Telepy never writes one): what it brings in counts for this host too, so it can't be proven.
     includes: bool,
@@ -75,6 +79,52 @@ fn refs_of(key: &str, args: &[String]) -> Vec<String> {
         "proxycommand" => args.iter().flat_map(|a| [a.clone(), a.rsplit_once('@').map(|(_, h)| h.to_string()).unwrap_or_default()]).filter(|a| !a.is_empty()).collect(),
         _ => Vec::new(),
     }
+}
+
+/// `ssh` 後面要跟一個值的選項（`ssh(1)` 的 synopsis；網頁的移除指令用同一串，`lib/sshConfig.ts` `SSH_FLAGS_WITH_VALUE`）。
+/// ssh's options that take a value (the synopsis of `ssh(1)`; the web's removal commands use the same string,
+/// `lib/sshConfig.ts` `SSH_FLAGS_WITH_VALUE`).
+const SSH_FLAGS_WITH_VALUE: &str = "BbcDEeFIiJLlmOoPpQRSWw";
+
+/// 一行 `ProxyJump` / `ProxyCommand` 真的會經過的主機（[`refs_of`] 是「可能提到的每個字」，給「這個名字能不能用」保守地
+/// 算；這個要說給人聽，不能把帳號或選項的值當成主機）：
+/// - `ProxyJump`：每一跳；`none` 不是主機。
+/// - `ProxyCommand`：只有跑 `ssh` 的才看；目的地 = 第一個不是選項、也不是選項的值的字，另外加上 `-J` 的每一跳。
+///   `ssh -l pi …` 的 `pi`、載具的 `--prefer ssh` 都不是主機，裝置剛好叫那個字也不算。
+///
+/// The hosts a `ProxyJump` / `ProxyCommand` line really goes through ([`refs_of`] is "every word it may mention", a
+/// careful answer to "is this name free"; this one is said to a person and must not take an account or an option's
+/// value for a host):
+/// - `ProxyJump`: every hop; `none` is no host.
+/// - `ProxyCommand`: only one that runs `ssh`; its destination = the first word that is neither an option nor an
+///   option's value, plus every hop of `-J`. The `pi` of `ssh -l pi …` and a carrier's `--prefer ssh` are no hosts,
+///   also when a device happens to be called that.
+fn through_of(key: &str, args: &[String]) -> Vec<String> {
+    let hops = |v: &str| v.split(',').filter(|h| !h.is_empty() && !h.eq_ignore_ascii_case("none")).map(|h| hop(h).0).collect::<Vec<_>>();
+    if key == "proxyjump" {
+        return args.iter().flat_map(|a| hops(a)).collect();
+    }
+    let Some((program, rest)) = args.split_first() else { return Vec::new() };
+    if !matches!(program.rsplit(['/', '\\']).next(), Some("ssh" | "ssh.exe")) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut words = rest.iter();
+    while let Some(word) = words.next() {
+        let Some(flag) = word.strip_prefix('-') else {
+            out.push(hop(word).0);
+            break;
+        };
+        if flag.len() == 1 && SSH_FLAGS_WITH_VALUE.contains(flag) {
+            let value = words.next();
+            if flag == "J" {
+                out.extend(value.into_iter().flat_map(|v| hops(v)));
+            }
+        } else if let Some(joined) = flag.strip_prefix('J') {
+            out.extend(hops(joined));
+        }
+    }
+    out
 }
 
 /// 一段是不是 Telepy 寫的樣子：只有後端會產生的那幾個關鍵字（`sshcfg::CLIENT_CONFIG_KEYWORDS`，伺服器那一跳再加
@@ -175,6 +225,7 @@ pub(super) fn sections(lines: &[&str]) -> Vec<Section> {
         }
         if (key == "proxyjump" || key == "proxycommand") && !cur.proxy_seen {
             cur.proxy_seen = true;
+            cur.through = through_of(&key, &args);
             // 只認 Telepy 自己寫的那兩種：一跳的 `ProxyJump`，或一字不差的 `ProxyCommand ssh -W %h:%p <host>`。多跳、
             // 多了選項的 ssh（`-p`、`-J`…）實際走哪裡就不一定是那個區塊——證明不了。/ Only the two forms Telepy writes: a
             // one-hop `ProxyJump`, or exactly `ProxyCommand ssh -W %h:%p <host>`. Several hops, or ssh with more options
@@ -248,6 +299,29 @@ pub(super) fn named_in(text: &str, skip: &[(usize, usize)]) -> Vec<String> {
 /// not free — whoever references it would start using the new block.
 pub fn references(text: &str) -> Vec<String> {
     named_in(text, &[])
+}
+
+/// 名稱拿掉之後還經過它的主機：(那一段的 `Host` 名稱, 經過的名稱)。`had` = 這台伺服器的裝置之前用的名稱，`after` =
+/// 這次寫完後 ssh 會讀的每個檔。寫完後還有 `Host` 叫這個名稱的（改名後被別台接手、你自己寫的同名）不算——那個名稱在檔裡
+/// 還有意思。手寫的區塊（網路頁貼的區網主機就是）Telepy 從不改，所以至少說出是哪些。
+/// The hosts that still go through a name once it is gone: (that section's `Host` names, the name). `had` = the names
+/// this server's devices went by before, `after` = every file ssh reads once this is written. A name some `Host` still
+/// carries afterwards (taken over by another device after a rename, one you wrote yourself) does not count: the name
+/// still means something in the files. Telepy never edits a hand-written block (a LAN host pasted from the Network
+/// page is one), so it at least says which.
+pub fn left_jumping(had: &[String], after: &[String]) -> Vec<(String, String)> {
+    let all: Vec<Section> = after.iter().flat_map(|t| sections(&t.split_inclusive('\n').collect::<Vec<_>>())).collect();
+    let gone: Vec<&String> = had.iter().filter(|n| !all.iter().any(|s| s.names.contains(n))).collect();
+    let mut out: Vec<(String, String)> = Vec::new();
+    for s in all.iter().filter(|s| !s.names.is_empty()) {
+        for g in gone.iter().filter(|g| s.through.contains(g)) {
+            let pair = (s.names.join(" "), (*g).clone());
+            if !out.contains(&pair) {
+                out.push(pair);
+            }
+        }
+    }
+    out
 }
 
 pub(super) fn endpoint_of(options: &[(String, String)]) -> (String, String) {

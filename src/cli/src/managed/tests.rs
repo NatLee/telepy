@@ -558,3 +558,73 @@ fn a_tunnel_leaves_with_all_its_accounts() {
     assert_eq!(gone, ["box"]);
     assert!(left.contains(&format!("Host {s}")), "{left}");
 }
+
+#[test]
+fn a_host_still_going_through_a_name_that_is_gone_is_named() {
+    let own = |name: &str, line: &str| format!("Host {name}\n    HostName 192.168.1.9\n    {line}\n");
+    let had = ["nas".to_string(), "cam".to_string()];
+    // (那一行, 算不算還經過 nas) / (the line, whether it still goes through nas)
+    let forms = [
+        ("ProxyJump nas", true),
+        ("ProxyJump me@nas:2222", true),
+        ("ProxyJump=nas", true),
+        ("proxyjump nas", true),
+        ("ProxyJump \"nas\"", true),
+        ("ProxyJump bastion,nas", true),
+        ("ProxyJump ssh://me@nas:22", true),
+        ("ProxyJump [nas]:22", true),
+        ("ProxyJump nas # the box in the cupboard", true),
+        ("ProxyCommand ssh -W %h:%p nas", true),
+        ("ProxyCommand ssh -W %h:%p me@nas", true),
+        ("ProxyCommand /usr/bin/ssh -q -W %h:%p nas", true),
+        ("ProxyCommand ssh -o StrictHostKeyChecking=no -l me -W %h:%p nas", true),
+        ("ProxyCommand ssh nas -W %h:%p", true),
+        ("ProxyCommand ssh -J me@nas:2222 -W %h:%p bastion", true),
+        ("ProxyCommand ssh -Jnas -W %h:%p bastion", true),
+        ("# ProxyJump nas", false),
+        ("ProxyJump NAS", false),
+        ("ProxyJump nas2", false),
+        ("HostKeyAlias nas", false),
+        // 不是主機的字：帳號、載具的選項、別的程式的參數、已經改好的那一行後面的註解。（網頁的移除指令用同一張表：
+        // `sshConfig.test.ts`。）/ Words that are no host: an account, a carrier's option, another program's argument, a
+        // comment after a line that was already fixed. (The web's removal commands use the same table: `sshConfig.test.ts`.)
+        ("ProxyCommand ssh -l nas -W %h:%p bastion", false),
+        ("ProxyCommand /usr/local/bin/telepy _carrier --url wss://t.example/ws --prefer nas --server x", false),
+        ("ProxyCommand nc nas 22", false),
+        ("ProxyCommand nas -W %h:%p bastion", false),
+        ("ProxyJump work-nas # formerly nas", false),
+        ("ProxyJump none", false),
+    ];
+    for (line, yes) in forms {
+        let left = left_jumping(&had, &[own("mine", line)]);
+        assert_eq!(left, if yes { vec![("mine".to_string(), "nas".to_string())] } else { Vec::new() }, "{line}");
+    }
+    // ssh 只認先出現的那一行；`Host` 行上有幾個名字就照寫的說；`Match` 段沒有名字，不說；同一對只說一次。
+    // ssh honours the line that comes first; a `Host` line's names are said as written; a `Match` section has no name
+    // and is not said; a pair is said once.
+    let config = format!(
+        "{}{}Match host elsewhere\n    ProxyJump nas\n{}{}",
+        "Host first\n    ProxyJump bastion\n    ProxyJump nas\n",
+        "Host printer scanner\n    ProxyJump nas\n",
+        own("tv", "ProxyJump cam"),
+        own("tv", "ProxyJump cam"),
+    );
+    let pairs = |v: Vec<(String, String)>| v.into_iter().map(|(h, n)| format!("{h}>{n}")).collect::<Vec<_>>();
+    assert_eq!(pairs(left_jumping(&had, std::slice::from_ref(&config))), ["printer scanner>nas", "tv>cam"]);
+    // 寫完後還有 Host 叫這個名稱（在別的檔也算）：經過它的還連得到某個地方，不說；另一個名稱照說。
+    // Some Host still carries the name afterwards (in another file too): what goes through it still reaches something
+    // and is not said; the other name is.
+    let other_file = dev("nas", "srv", "other-device-9", "root");
+    assert_eq!(pairs(left_jumping(&had, &[config, other_file])), ["tv>cam"]);
+    assert!(left_jumping(&had, &[]).is_empty());
+    // `Host` 行照 ssh 的讀法：註解裡的字沒有定義那個名稱，加了引號的名稱有；一行有兩個名字就是兩個名字。
+    // A `Host` line the way ssh reads it: a word in a comment does not define the name, a quoted name does; two names
+    // on a line are two names.
+    let mine = own("mine", "ProxyJump nas");
+    for (line, defined) in [("Host office # via nas", false), ("Host \"nas\"", true), ("Host nas nas-local", true)] {
+        let left = left_jumping(&had, &[format!("{mine}{line}\n    User me\n")]);
+        assert_eq!(left.is_empty(), defined, "{line}");
+    }
+    // `none` 不是主機，裝置叫 none 也一樣。/ `none` is no host, also with a device called none.
+    assert!(left_jumping(&["none".to_string()], &[own("mine", "ProxyJump none")]).is_empty());
+}

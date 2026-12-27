@@ -223,9 +223,12 @@ fn reach_said(via: &str) -> &'static str {
 }
 
 /// `config` 引進來的每個檔（往下最多 8 層）。`skip_main` = 不跟著回到 `~/.ssh/config`（主流程從它出發）。`ours` 的
-/// Include 不往下讀（它整份重寫）。/ Every file `config` brings in (up to 8 levels). `skip_main` = never back into
-/// `~/.ssh/config` (the main run starts there). `ours`' Includes are not followed (it is rewritten whole).
-fn include_graph(config: &str, ssh: &Path, ours: &Path, skip_main: bool) -> Result<Vec<(PathBuf, String)>> {
+/// Include 不往下讀（它整份重寫）。`lenient` = 讀不了的檔當成空的、展不開的樣式跳過（只給「多說一句」用，見
+/// [`read_besides`]；會寫檔的流程一律不寬鬆）。/ Every file `config` brings in (up to 8 levels). `skip_main` = never back
+/// into `~/.ssh/config` (the main run starts there). `ours`' Includes are not followed (it is rewritten whole).
+/// `lenient` = a file that can't be read counts as empty and a pattern that can't be expanded is skipped (only for
+/// "one more sentence", see [`read_besides`]; nothing that writes a file is ever lenient).
+fn include_graph(config: &str, ssh: &Path, ours: &Path, skip_main: bool, lenient: bool) -> Result<Vec<(PathBuf, String)>> {
     let ours = std::fs::canonicalize(ours).unwrap_or_else(|_| ours.to_path_buf());
     let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let main = canon(&ssh.join("config"));
@@ -237,14 +240,23 @@ fn include_graph(config: &str, ssh: &Path, ours: &Path, skip_main: bool) -> Resu
             continue;
         }
         for full in include_patterns(&text, ssh) {
-            for f in expand(&full)? {
+            let found = match expand(&full) {
+                Ok(found) => found,
+                Err(_) if lenient => continue,
+                Err(e) => return Err(e),
+            };
+            for f in found {
                 // 同一個檔換條路（連結）還是同一個檔。/ The same file by another path (a link) is the same file.
                 let c = canon(&f);
                 if (skip_main && c == main) || seen.contains(&c) {
                     continue;
                 }
                 seen.push(c.clone());
-                let t = crate::read_or_empty(&f)?;
+                let t = match crate::read_or_empty(&f) {
+                    Ok(t) => t,
+                    Err(_) if lenient => String::new(),
+                    Err(e) => return Err(e),
+                };
                 // 新檔整份重寫：它（手改進去的）Include 不往下讀。/ The new file is rewritten whole: its (hand-added)
                 // Includes are not followed.
                 if c != ours {
@@ -487,6 +499,37 @@ fn say_also(marked: &[(String, String)], written: &[String]) {
 /// `--json` 的 `also`：別名 → 種類（只有這次會寫的）。/ `also` in `--json`: alias → kind (only what is written).
 fn also_json(marked: &[(String, String)], written: &[String]) -> Value {
     Value::Object(marked.iter().filter(|(a, _)| written.contains(a)).map(|(a, k)| (a.clone(), json!(k))).collect())
+}
+
+/// 這次拿掉的名稱還有誰經過（[`managed::left_jumping`]）：一句提醒、一句出路，印到 stderr（`--json` 另外有
+/// `left_jumping` 欄位）。手寫的區塊 telepy 從不改，所以只說、不動。/ Who still goes through a name this takes away
+/// ([`managed::left_jumping`]): one note and one way out, on stderr (`--json` has the `left_jumping` field). telepy
+/// never edits a hand-written block, so it says and leaves.
+fn say_left(left: &[(String, String)]) {
+    if left.is_empty() {
+        return;
+    }
+    let items: Vec<String> = left.iter().map(|(host, name)| tr!("{host} (through {name})")).collect();
+    ui::say(ui::Mark::Warn, &tr!("Your own hosts that still go through a name this takes away are left as they are: {}.", items.join(ts!(", "))));
+    ui::hint(ts!("Point them at a name that exists (their ProxyJump or ProxyCommand line); a LAN host's block can be copied again from Telepy's Network page."));
+}
+
+/// `--json` 的 `left_jumping`：`[{host, through}]`。/ `left_jumping` in `--json`: `[{host, through}]`.
+fn left_json(left: &[(String, String)]) -> Value {
+    Value::Array(left.iter().map(|(host, name)| json!({ "host": host, "through": name })).collect())
+}
+
+/// ssh 還會讀的其他檔的內容：`~/.ssh/config` 與它真的引進來的每個檔（這個檔 `ours` 除外；不像 install 那樣假設
+/// `Include telepy.d` 已經加上去，remove 不加它）。只用來多說一句（[`say_left`]），所以在移除**寫完之後**才讀，讀不到的
+/// 檔一個一個當成空的（[`include_graph`] 的 `lenient`）：一個讀不了的檔不該讓其他檔的內容也不見，更不該擋住移除。
+/// What else ssh reads: `~/.ssh/config` and every file it really brings in (this file, `ours`, excepted; unlike an
+/// install it does not assume `Include telepy.d` is there, as remove never adds it). It only feeds one more sentence
+/// ([`say_left`]), so it is read **after** the removal is written, and a file that can't be read counts as empty one
+/// by one ([`include_graph`]'s `lenient`): one unreadable file must not lose the others, let alone stop a removal.
+fn read_besides(f: &Files, ours: &Path) -> Vec<String> {
+    let config = crate::read_or_empty(&f.config).unwrap_or_default();
+    let brought = include_graph(&config, &f.ssh, &f.path, true, true).unwrap_or_default();
+    std::iter::once(config).chain(brought.into_iter().filter(|(p, _)| p != ours).map(|(_, t)| t)).collect()
 }
 
 /// 回答完整才收：是 ssh config、列出的主機都有區塊、有裝置就有伺服器區塊、伺服器給了別名時每個裝置都認得出是哪條通道。
@@ -733,7 +776,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
     // your own files.
     // 照「Include telepy.d 已經加上去」的樣子算（這次就會加），telepy.d 裡別的檔引進來的也算。/ Worked out as if the
     // telepy.d Include were there (it is added this time), so what other telepy.d files include counts too.
-    let graph = include_graph(&format!("{config_text}\nInclude {}/*.conf\n", managed::DIR), &f.ssh, &f.path, true)?;
+    let graph = include_graph(&format!("{config_text}\nInclude {}/*.conf\n", managed::DIR), &f.ssh, &f.path, true, false)?;
     let graph_was = graph.clone();
     let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let (conf_c, path_c) = (canon(&f.conf), canon(&f.path));
@@ -845,6 +888,9 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
         .ok_or_else(|| anyhow!(tr!("Every name tried for this server's block is already used in your ssh config ({server}, {}…); nothing was changed.", managed::gateway_alias(&server, &api.server, me.id))))?;
     let written: Vec<sshcfg::Stanza> = gateway.into_iter().chain(devices.iter().zip(&plan.skip).filter(|(_, s)| s.is_none()).map(|((_, d), _)| d.clone())).collect();
     let written = managed::rehome(&written, &server, &own);
+    // 寫之前每個檔裡的每個名字（[`managed::left_jumping`] 自己會挑出寫完後沒人叫的）。/ Every name in every file before
+    // the write ([`managed::left_jumping`] picks the ones nobody carries afterwards).
+    let had: Vec<String> = hosts.iter().map(|h| h.alias.clone()).collect();
     let hosts: Vec<String> = written.iter().filter(|s| s.alias != own).map(|s| s.alias.clone()).collect();
     let older: Vec<String> = older.iter().map(|h| h.alias.clone()).collect();
     let body = if written.is_empty() { String::new() } else { sshcfg::marked_blocks(&written) };
@@ -857,6 +903,12 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
         }
     }
     let text = managed::render(&header, &body);
+    // 你自己的主機還經過這次拿掉的名稱的：每一種回報都說（跟下面標出來的名稱一樣，寫之前就看得到）。/ Your own hosts
+    // that still go through a name this takes away: said by every kind of report (like the marked names below, seen
+    // before a write).
+    let mut after: Vec<String> = vec![text.clone(), new_config.clone(), if conf_read { new_conf.clone() } else { String::new() }];
+    after.extend(others.iter().chain(mine.iter()).map(|(_, t)| t.clone()));
+    let left = managed::left_jumping(&had, &after);
     // 伺服器標出來的名稱（這個字在電腦上還有別的意思）：每一種回報都說，寫之前看得到（--print、--check）才來得及改。
     // The names the server marked (the word means something else on a computer): said by every kind of report, and
     // seen before a write (--print, --check) while there is still time to change it.
@@ -864,6 +916,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
     if print {
         out!("{text}");
         say_also(&marked, &hosts);
+        say_left(&left);
         return Ok(0);
     }
     let old_body = current.as_ref().map(|p| p.body.clone()).unwrap_or_default();
@@ -883,6 +936,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
                 "written": false,
                 "hosts": hosts,
                 "also": also_json(&marked, &hosts),
+                "left_jumping": left_json(&left),
                 "changes": changes.iter().map(change_json).collect::<Vec<_>>(),
                 "skipped": skipped,
                 "older": older,
@@ -891,6 +945,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
         } else if !pending {
             ui::say(ui::Mark::Ok, &tr!("{shown} is up to date ({}).", ui::count(hosts.len(), noun::HOST)));
             say_also(&marked, &hosts);
+            say_left(&left);
         } else {
             ui::say(ui::Mark::Warn, &tr!("{shown} is out of date:"));
             print_changes(&changes, &visible, &header.excluded, &skipped, &older_kept_names);
@@ -901,6 +956,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
                 ui::hint(&tr!("~/.ssh/telepy.conf or ~/.ssh/config still has {} for this server; `telepy config update` in a terminal asks what to do with that.", ui::count(skipped_older, noun::OLDER_HOST)));
             }
             say_also(&marked, &hosts);
+            say_left(&left);
         }
         return Ok(if !check || !pending { 0 } else { 1 });
     }
@@ -915,7 +971,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
     }
     // 也不能多出、少了會被讀到的檔（例如等你回答時，`Include conf.d/*.conf` 底下多了一個檔）。/ Nor may a file ssh
     // reads have appeared or gone (say a new file under `Include conf.d/*.conf` while you were answering).
-    if include_graph(&format!("{config_text}\nInclude {}/*.conf\n", managed::DIR), &f.ssh, &f.path, true)? != graph_was {
+    if include_graph(&format!("{config_text}\nInclude {}/*.conf\n", managed::DIR), &f.ssh, &f.path, true, false)? != graph_was {
         bail!(ts!("The files your ssh config includes changed while telepy was working; nothing more was written. Run this again."));
     }
     if kh_now != kh_was {
@@ -939,6 +995,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
             "written": true,
             "hosts": hosts,
             "also": also_json(&marked, &hosts),
+            "left_jumping": left_json(&left),
             "changes": changes.iter().map(change_json).collect::<Vec<_>>(),
             "skipped": skipped,
             "older": older,
@@ -987,6 +1044,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
         ui::say(ui::Mark::Warn, n);
     }
     say_also(&marked, &hosts);
+    say_left(&left);
     if installing && !gone.is_empty() {
         ui::say(ui::Mark::Warn, &tr!("No longer in Telepy, so left out: {} (deleted, or no longer shared with you).", gone.join(ts!(", "))));
     }
@@ -1014,13 +1072,13 @@ fn print_changes(changes: &[Change], visible: &HashMap<i64, String>, excluded: &
 fn file_graph(text: &str, file: &Path, ssh: &Path) -> Result<Vec<(PathBuf, String)>> {
     // 這個檔 Include 進來的檔也是 ssh 會一起讀的：裡面的名字算其他。/ What this file includes is read by ssh along with
     // it: those names count as other.
-    let mut graph = include_graph(text, ssh, file, false)?;
+    let mut graph = include_graph(text, ssh, file, false, false)?;
     // 這個檔若是 ~/.ssh/config 本身或被它讀到：ssh 也會一起讀 ~/.ssh/config 與它引進來的每個檔。/ When this file is
     // ~/.ssh/config or read through it, ssh also reads ~/.ssh/config and everything it includes.
     let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let main = ssh.join("config");
     let main_text = crate::read_or_empty(&main)?;
-    let main_graph = include_graph(&main_text, ssh, &main, true)?;
+    let main_graph = include_graph(&main_text, ssh, &main, true, false)?;
     let me_c = canon(file);
     // 會被讀到嗎：已經在圖裡，或某個 Include 的樣式比得到它（還不存在的檔也算）。/ Is it read: already in the graph,
     // or some Include pattern matches it (a file that doesn't exist yet counts too).
@@ -1193,16 +1251,22 @@ pub fn into_file(api: &Api, tunnels: &[String], all: bool, print: bool, file: &P
         }
     }
     let marked: Vec<(String, String)> = answers.iter().flat_map(|(_, a)| a.also.iter().cloned()).collect();
+    let new_text = if kept.is_empty() || kept.ends_with('\n') { format!("{kept}{body}") } else { format!("{kept}\n{body}") };
+    // 這個檔裡你自己的主機還經過被換掉的名稱的（[`managed::left_jumping`]）。/ Your own hosts in this file that still go
+    // through a name that was replaced ([`managed::left_jumping`]).
+    let had: Vec<String> = hosts.iter().map(|h| h.alias.clone()).collect();
+    let after: Vec<String> = std::iter::once(new_text.clone()).chain(graph.iter().map(|(_, t)| t.clone())).collect();
+    let left = managed::left_jumping(&had, &after);
     if print {
         out!("{body}");
         say_also(&marked, &aliases);
+        say_left(&left);
         return Ok(0);
     }
     let taken: Vec<&str> = devices.iter().zip(&plan.skip).filter(|(_, s)| s.is_some()).map(|((_, d), _)| d.alias.as_str()).collect();
     if aliases.is_empty() {
         bail!(tr!("Nothing was written: every name is already used in {} ({}).", crate::tilde(file), taken.join(ts!(", "))));
     }
-    let new_text = if kept.is_empty() || kept.ends_with('\n') { format!("{kept}{body}") } else { format!("{kept}\n{body}") };
     let known: Vec<String> = answers.iter().flat_map(|(_, a)| a.known.iter().cloned()).fold(Vec::new(), |mut v, l| {
         if !v.contains(&l) {
             v.push(l);
@@ -1233,6 +1297,7 @@ pub fn into_file(api: &Api, tunnels: &[String], all: bool, print: bool, file: &P
     ui::say(ui::Mark::Ok, &tr!("Wrote {} to {}: {}. Connect with: ssh {}", ui::count(aliases.len(), noun::HOST), crate::tilde(file), aliases.join(ts!(", ")), aliases.first().map(String::as_str).unwrap_or("")));
     ui::say(ui::Mark::Ok, reach_said(if carried { via } else { "ssh" }));
     say_also(&marked, &aliases);
+    say_left(&left);
     Ok(0)
 }
 
@@ -1254,6 +1319,10 @@ pub fn remove(api: &Api, tunnels: &[String], all: bool) -> Result<i32> {
     if !p.intact && !all {
         bail!(tr!("{shown} was edited by hand, so telepy won't take tunnels out of it. Run `telepy config update` in a terminal to replace the file (your version is kept as .bak), or edit it yourself."));
     }
+    // 檔裡現在的每個名字、ssh 還會讀的其他檔：拿掉之後說得出誰還經過那些名字（[`say_left`]）。/ Every name the file
+    // holds now and what else ssh reads: after the removal, who still goes through those names can be said ([`say_left`]).
+    let had: Vec<String> = managed::host_names(&p.body, true);
+    let ours = std::fs::canonicalize(&f.path).unwrap_or_else(|_| f.path.clone());
     // 整個刪掉也一樣問（沒有終端機就停）：手改的內容不會被一個指令悄悄帶走。/ Deleting it whole asks too (no terminal =
     // stop): hand edits never leave quietly with one command.
     if !p.intact && all {
@@ -1268,6 +1337,7 @@ pub fn remove(api: &Api, tunnels: &[String], all: bool) -> Result<i32> {
         // (伺服器區塊 = 裝置跳過去的那個；其餘都是裝置。/ The server block = the one devices jump through; the rest are devices.)
         delete_with_backup(&f.path, &text)?;
         ui::say(ui::Mark::Ok, &tr!("Removed {shown} ({}). `telepy config install` puts it back.", ui::count(n, noun::HOST)));
+        say_left(&managed::left_jumping(&had, &read_besides(&f, &ours)));
         return Ok(0);
     }
     // 沒說哪幾條：有人在終端機前就列出檔裡的通道讓他勾，不然照舊報錯。/ No tunnels named: someone at a terminal ticks
@@ -1317,10 +1387,14 @@ pub fn remove(api: &Api, tunnels: &[String], all: bool) -> Result<i32> {
     if !header.all && header.tunnels.is_empty() && devices_left == 0 {
         delete_with_backup(&f.path, &text)?;
         ui::say(ui::Mark::Ok, &tr!("Removed {}; nothing was left, so {shown} is gone too.", taken_out.join(ts!(", "))));
+        say_left(&managed::left_jumping(&had, &read_besides(&f, &ours)));
         return Ok(0);
     }
-    replace(&f.path, &text, &managed::render(&header, &body))?;
+    let rendered = managed::render(&header, &body);
+    replace(&f.path, &text, &rendered)?;
     ui::say(ui::Mark::Ok, &tr!("Removed {} from {shown}.", taken_out.join(ts!(", "))));
+    let after: Vec<String> = std::iter::once(rendered).chain(read_besides(&f, &ours)).collect();
+    say_left(&managed::left_jumping(&had, &after));
     if header.all {
         ui::hint(if taken_out.len() == 1 {
             ts!("`telepy config update` leaves it out from now on; `telepy config install <tunnel>` brings it back.")
@@ -1565,7 +1639,7 @@ mod tests {
         std::fs::write(ssh.join("deeper.conf"), "Host deep\n").unwrap();
         std::fs::write(ssh.join("work7.conf"), "Host seven\n").unwrap();
         std::fs::write(ssh.join("quoted name.conf"), "Host quoted\n").unwrap();
-        let graph = include_graph("Include conf.d/*/*.conf\nInclude work[0-9].conf \"quoted name.conf\"\n", &ssh, &ssh.join("none"), true).unwrap();
+        let graph = include_graph("Include conf.d/*/*.conf\nInclude work[0-9].conf \"quoted name.conf\"\n", &ssh, &ssh.join("none"), true, false).unwrap();
         let names: Vec<String> = graph.iter().flat_map(|(_, t)| managed::host_names(t, true)).collect();
         for want in ["box", "deep", "seven", "quoted"] {
             assert!(names.contains(&want.to_string()), "{want}: {names:?}");
@@ -1574,7 +1648,7 @@ mod tests {
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(ssh.join("work7.conf"), ssh.join("alias.conf")).unwrap();
-            let graph = include_graph("Include work7.conf alias.conf\n", &ssh, &ssh.join("none"), true).unwrap();
+            let graph = include_graph("Include work7.conf alias.conf\n", &ssh, &ssh.join("none"), true, false).unwrap();
             assert_eq!(graph.len(), 1);
         }
     }
