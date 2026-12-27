@@ -37,18 +37,21 @@ test("the limit matches the backend", () => {
 });
 
 test("sign-ins of one name read differently in a menu", () => {
-    const t = (key: string, vars?: Record<string, string | number>) => (key === "apiPage.calls.cliWho" ? `CLI · ${vars?.host}` : key);
+    const t = (key: string, vars?: Record<string, string | number>) => (key === "apiPage.calls.cliWho" ? `CLI · ${vars?.host}` : key === "prefs.signInNumber" ? `sign-in ${vars?.id}` : key);
     const mac = g(1, "telepy CLI (mac)", null);
     const code = (id: number) => g(id, "telepy CLI (mac)", null, { device: true });
     const menu = [mac, code(2), code(3), g(4, "Cursor", null)];
     const cases: [string, GrantLike, GrantLike[], string][] = [
         ["by browser", mac, menu, "CLI · mac"],
-        ["with a code, twice", code(2), menu, "CLI · mac · cliSignIns.withCode · #2"],
+        ["with a code, twice", code(2), menu, "CLI · mac · cliSignIns.withCode · sign-in 2"],
         ["with a code, once", code(2), [mac, code(2)], "CLI · mac · cliSignIns.withCode"],
         ["outside a menu", code(3), [], "CLI · mac · cliSignIns.withCode"],
         ["no name", g(5, "telepy CLI", null), menu, "CLI · cliSignIns.unnamed"],
     ];
     for (const [what, x, all, want] of cases) assert.equal(signInLabel(t, x, all), want, what);
+    // MCP app 也是：同名的才加編號，跟紀錄、通知稱呼它的一樣。/ MCP apps too: numbered only where two share a name, as the log and the notices call them.
+    const [first, second] = [g(6, "Cursor", null), g(4, "Cursor", null)];
+    assert.deepEqual([first, second, g(7, "notes", null)].map((x) => grantLabel(t, x, [mac, first, second, g(7, "notes", null)])), ["Cursor · sign-in 6", "Cursor · sign-in 4", "notes"]);
 });
 
 test("in the delete dialog a CLI sign-in is not named like an app", () => {
@@ -60,5 +63,5 @@ test("in the delete dialog a CLI sign-in is not named like an app", () => {
     const all = [one, coded, old, app];
     assert.deepEqual(all.map((g) => isCliGrant(g)), [true, true, true, false], "an older backend without `kind` is read by the name");
     assert.deepEqual(all.map((g) => grantLabel(t as never, g, all)), ["apiPage.calls.cliWho(mac)", "apiPage.calls.cliWho(mac) · cliSignIns.withCode", "apiPage.calls.cliWho(nas)", "Notes"]);
-    assert.equal(grantLabel(t as never, coded, [...all, { ...coded, id: 9 }]), "apiPage.calls.cliWho(mac) · cliSignIns.withCode · #2");
+    assert.equal(grantLabel(t as never, coded, [...all, { ...coded, id: 9 }]), "apiPage.calls.cliWho(mac) · cliSignIns.withCode · prefs.signInNumber(2)");
 });

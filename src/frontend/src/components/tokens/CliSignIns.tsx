@@ -71,6 +71,8 @@ export function CliSignIns({ userId, onShowCalls, hideHeading = false }: { userI
         icon: <Laptop />,
         name: hostOf(g),
         notes: [
+            // 紀錄和通知用編號稱呼它。/ The log and the notices name it by its number.
+            { text: t("prefs.signInNumber", { id: g.id }), title: t("prefs.signInNumberHint"), tone: "muted" as const },
             ...(g.device ? [{ text: t("cliSignIns.withCode"), title: t("cliSignIns.withCodeHint"), tone: "muted" as const }] : []),
             ...(nextOut.has(g.id) ? [{ text: t("cliSignIns.nextOut"), tone: "warning" as const }] : []),
         ],

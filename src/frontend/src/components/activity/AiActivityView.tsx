@@ -28,7 +28,7 @@ import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { TimelineDay } from "@/components/ui/timeline";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { isCliGrant, signInLabel, splitGrants } from "@/lib/cliSignIns";
+import { grantLabel, splitGrants } from "@/lib/cliSignIns";
 import { TOOL_FILTERS, WHO_FILTERS, type ToolFilter, type WhoFilter } from "@/lib/aiActivity";
 import { hasFeature } from "@/lib/features";
 import { useAuth } from "@/lib/auth";
@@ -126,7 +126,7 @@ function YourApps({
                                     {open > 0 && <Badge variant="default" className="text-[0.6875rem] leading-none py-0.5 whitespace-nowrap">{t("activity.appsOpen", { count: open })}</Badge>}
                                 </div>
                                 <p className="text-xs text-muted-foreground">
-                                    {t("activity.appsLastUsed", { time: formatTime(g.last_used_at) })} · {g.tunnels === null ? t("activity.appsAllTunnels") : t("activity.appsSomeTunnels", { count: g.tunnels.length })}
+                                    <span title={t("prefs.signInNumberHint")}>{t("prefs.signInNumber", { id: g.id })}</span> · {t("activity.appsLastUsed", { time: formatTime(g.last_used_at) })} · {g.tunnels === null ? t("activity.appsAllTunnels") : t("activity.appsSomeTunnels", { count: g.tunnels.length })}
                                 </p>
                                 <div className="mt-auto flex flex-wrap justify-end gap-1.5">
                                     <Button size="sm" variant={showing ? "secondary" : "outline"} className="h-7 gap-1" onClick={() => onShowCalls(g.id)} aria-pressed={showing}>
@@ -279,7 +279,7 @@ export function AiActivityView({ scope }: { scope: ViewScope }) {
                                     <SelectContent>
                                         <SelectItem value={ALL}>{t("activity.allApps")}</SelectItem>
                                         {apps.map((g) => (
-                                            <SelectItem key={g.id} value={String(g.id)}>{isCliGrant(g) ? signInLabel(t, g, apps) : g.client_name}</SelectItem>
+                                            <SelectItem key={g.id} value={String(g.id)}>{grantLabel(t, g, apps)}</SelectItem>
                                         ))}
                                     </SelectContent>
                                 </Select>

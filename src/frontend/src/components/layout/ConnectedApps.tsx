@@ -19,6 +19,8 @@ import { useToast } from "@/components/ui/Toast";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { SectionHeading } from "@/components/ui/section";
 import { Button } from "@/components/ui/button";
+import { ScopeStrip } from "@/components/tokens/CredentialList";
+import { OAUTH_SCOPES } from "@/lib/apiTokens";
 import type { OAuthGrant } from "@/types/oauth";
 import { ConnectedAppDialog } from "./ConnectedAppDialog";
 
@@ -66,28 +68,34 @@ export function ConnectedApps({
             ) : grants.length === 0 ? (
                 <p className="rounded-xl border border-dashed border-border px-4 py-4 text-center text-sm leading-relaxed text-muted-foreground">{admin ? t("apps.adminEmpty") : t("prefs.noConnectedApps")}</p>
             ) : (
-                <ul className="divide-y divide-border rounded-xl border border-border">
+                <ul className="@container divide-y divide-border rounded-xl border border-border">
                     {grants.map((g) => (
                         <li key={g.id} className="flex items-center gap-1 pr-2">
                             <button
                                 type="button"
                                 onClick={() => setOpenId(g.id)}
-                                className="group flex min-w-0 flex-1 items-start gap-3 rounded-l-xl px-4 py-3 text-left transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/60"
+                                className="group min-w-0 flex-1 rounded-l-xl px-4 py-3 text-left transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/60"
                                 aria-label={t("apps.openDetails", { name: g.client_name })}
                             >
-                                <span className="grid size-9 shrink-0 place-items-center rounded-md border border-border bg-surface text-foreground/70" aria-hidden>
-                                    <Bot size={16} />
+                                <span className="flex items-center gap-3">
+                                    <span className="grid size-9 shrink-0 place-items-center rounded-md border border-border bg-surface text-foreground/70" aria-hidden>
+                                        <Bot size={16} />
+                                    </span>
+                                    <span className="line-clamp-2 min-w-0 flex-1 text-foreground [overflow-wrap:anywhere]" title={g.client_name}>{g.client_name}</span>
+                                    <ChevronRight size={16} className="shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" aria-hidden />
                                 </span>
-                                <span className="min-w-0 flex-1">
-                                    <span className="block truncate text-foreground">{g.client_name}</span>
-                                    <span className="block truncate text-xs text-muted-foreground">
-                                        {g.scopes.join(" · ")}
-                                        {" — "}
+                                {/* 窄的時候從最左邊開始，寬了才縮到名稱下面。/ From the left edge when narrow, under the name when wide. */}
+                                <span className="mt-1.5 block @sm:mt-0 @sm:pl-12">
+                                    {/* 跟 CLI 登入一樣的一排圖示：代號寫成一行會被切掉，切掉的剛好是最重的那幾個。/ The same strip as the CLI sign-ins: written as codes the line was cut, and the heaviest ones are at its end. */}
+                                    <ScopeStrip item={{ scopes: g.scopes, slots: OAUTH_SCOPES }} stack className="my-1" />
+                                    {/* 紀錄和通知用編號稱呼它：同名的兩個，看編號才知道要撤銷哪一個。/ The log and the notices name it by number: of two with one name, it tells which to revoke. */}
+                                    <span className="block text-xs text-muted-foreground">
+                                        <span title={t("prefs.signInNumberHint")}>{t("prefs.signInNumber", { id: g.id })}</span>
+                                        {" · "}
                                         {g.tunnels === null ? t("prefs.appAllTunnels") : t("prefs.appTunnelCount", { count: g.tunnels.length })}
                                     </span>
                                     <span className="block text-xs text-muted-foreground">{t("prefs.appLastUsed", { time: fmt(g.last_used_at) })}</span>
                                 </span>
-                                <ChevronRight size={16} className="mt-2.5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" aria-hidden />
                             </button>
                             <Button
                                 type="button"

@@ -31,6 +31,7 @@ export const apps: Record<keyof typeof source, string> = {
     "apps.noActivity": "還沒有任何工具呼叫。",
     "apps.about": "關於這個授權",
     "apps.authorizedBy": "授權者",
+    "apps.number": "登入編號",
     "apps.authorizedAt": "授權時間",
     "apps.expiresAt": "閒置到此時失效",
     "apps.redirectUris": "Redirect URI",

@@ -83,10 +83,12 @@ const TONE = { warning: "text-warning", danger: "text-destructive", muted: "text
 const DOT = { success: "bg-success", warning: "bg-warning", muted: "bg-muted-foreground/50" } as const;
 const NOTE = { primary: "text-primary", warning: "text-warning", muted: "text-muted-foreground" } as const;
 
+type Scopes = Pick<CredentialItem, "scopes" | "slots" | "dim">;
+
 /** 權限一句話：全部 / 只讀 / 幾項中的幾項。/ The scopes in one phrase. */
 function useScopePhrase() {
     const { t } = useI18n();
-    return (item: CredentialItem) => {
+    return (item: Scopes) => {
         const sum = scopeSummary(item.scopes, item.slots);
         return sum.kind === "all" ? t("tokens.list.scopesAll") : sum.kind === "readOnly" ? t("tokens.list.scopesReadOnly") : t("tokens.list.scopesSome", { count: sum.count, total: sum.total });
     };
@@ -97,7 +99,7 @@ function useScopePhrase() {
  * The scope strip: one slot per possible scope in a fixed order, held = solid, missing = faint; hover for the name.
  * Rows line up slot by slot instead of reading a row of chips.
  */
-function ScopeStrip({ item, className, stack = false }: { item: CredentialItem; className?: string; stack?: boolean }) {
+export function ScopeStrip({ item, className, stack = false }: { item: Scopes; className?: string; stack?: boolean }) {
     const { t } = useI18n();
     const phrase = useScopePhrase();
     const label = (s: string) => (SCOPE_META[s] ? t(SCOPE_META[s].label) : s);
@@ -105,7 +107,8 @@ function ScopeStrip({ item, className, stack = false }: { item: CredentialItem; 
     return (
         // 表格裡摘要永遠在圖示下一行，每列一樣高低。/ In the table the phrase always sits under the icons, the same in every row.
         <span className={cn("flex min-w-0 gap-x-2 gap-y-1", stack ? "flex-col items-start" : "flex-wrap items-center", className)}>
-            <span className="inline-flex shrink-0 items-center gap-0.5" role="img" aria-label={t("tokens.list.scopesAria", { list: held.map(label).join(", ") || "—" })}>
+            {/* 放不下就折行（窄的時候每列折在同一格），不壓到旁邊的按鈕。/ Without room the icons wrap (at the same slot in every row) instead of running into the buttons. */}
+            <span className="inline-flex min-w-0 flex-wrap items-center gap-0.5" role="img" aria-label={t("tokens.list.scopesAria", { list: held.map(label).join(", ") || "—" })}>
                 {item.slots.map((s) => {
                     const Icon = SCOPE_META[s]?.Icon;
                     const on = item.scopes.includes(s);

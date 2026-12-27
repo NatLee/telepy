@@ -6,8 +6,23 @@
  */
 import type { TranslationKey } from "@/locales/en";
 
-/** scope 與它開放的工具(與後端 mcp/ 的檢查一致)。/ Scopes and the tools they unlock (mirrors mcp/). */
-export const SCOPES: { scope: string; label: TranslationKey; description: TranslationKey; tools: string[] }[] = [
+export interface AppScope {
+    scope: string;
+    label: TranslationKey;
+    /** app 能用它做什麼；跟 CLI 與個人 token 的說法（`SCOPE_META`）只差在「分享通道」：app 沒有核可申請的工具。
+     *  What an app can do with it; the CLI's and the tokens' words (`SCOPE_META`) differ only for sharing: no tool approves a request. */
+    description: TranslationKey;
+    tools: string[];
+    /** 沒有工具的：是誰在用。/ Without tools: what uses it. */
+    noTools?: TranslationKey;
+    /** 要 app 自己點名才會出現在同意頁上，而且不預先勾（後端 `OPT_IN_SCOPES`）。
+     *  On the approval page only when the app asks for it by name, and never ticked beforehand (backend `OPT_IN_SCOPES`). */
+    byName?: true;
+}
+
+/** scope 與它開放的工具；順序跟後端的 `oauth::SCOPES` 一樣，`aiAccess.test.ts` 直接讀後端的檔案比對。
+ *  Scopes and the tools they unlock, in the order of the backend's `oauth::SCOPES`; the test reads the backend's files. */
+export const SCOPES: AppScope[] = [
     { scope: "tunnels:read", label: "oauth.scope.tunnelsRead", description: "oauth.scope.tunnelsReadDescription", tools: ["list_tunnels", "tunnel_status", "lan_hosts"] },
     { scope: "ssh:exec", label: "oauth.scope.sshExec", description: "oauth.scope.sshExecDescription", tools: ["ssh_session_open", "ssh_exec", "shell_open", "shell_send", "shell_read", "shell_resize", "shell_close", "lan_wake"] },
     { scope: "ssh:files", label: "oauth.scope.sshFiles", description: "oauth.scope.sshFilesDescription", tools: ["ssh_session_open", "sftp_list", "sftp_read", "sftp_write", "lan_files"] },
@@ -19,17 +34,42 @@ export const SCOPES: { scope: string; label: TranslationKey; description: Transl
         tools: ["browser_ports", "browser_open", "browser_navigate", "browser_read", "browser_screenshot", "browser_click", "browser_type", "browser_close"],
     },
     // 沒有 MCP 工具：連線走 /ws/proxy/ 或代理位址。/ No MCP tools: connections ride /ws/proxy/ or the proxy address.
-    { scope: "proxy:use", label: "oauth.scope.proxyUse", description: "oauth.scope.proxyUseDescription", tools: [] },
-    // 要明說、還要再確認一次才給。/ Given only when asked for by name and confirmed once more.
-    { scope: "tunnels:delete", label: "oauth.scope.tunnelsDelete", description: "oauth.scope.tunnelsDeleteDescription", tools: ["delete_tunnel"] },
+    { scope: "proxy:use", label: "oauth.scope.proxyUse", description: "oauth.scope.proxyUseDescription", tools: [], noTools: "mcp.noTools" },
+    { scope: "tunnels:join", label: "oauth.scope.tunnelsJoin", description: "oauth.scope.tunnelsJoinDescription", tools: [], noTools: "mcp.noToolsJoin", byName: true },
+    // 這兩個勾的時候還要再確認一次。/ Ticking either of these asks once more.
+    {
+        scope: "tunnels:share",
+        label: "oauth.scope.tunnelsShare",
+        description: "oauth.scope.tunnelsShareAppDescription",
+        tools: ["share_list", "share_set", "share_remove", "share_decline", "share_group_members"],
+        byName: true,
+    },
+    { scope: "tunnels:delete", label: "oauth.scope.tunnelsDelete", description: "oauth.scope.tunnelsDeleteDescription", tools: ["delete_tunnel"], byName: true },
 ];
+
+/** 同一份表，用 scope 查（同意頁給 app 看的說法）。/ The same table by scope (what the approval page says about an app). */
+export const APP_SCOPE: Readonly<Record<string, AppScope>> = Object.fromEntries(SCOPES.map((s) => [s.scope, s]));
+
+/** 只限某幾條通道的 app 做不了的：群組裡有誰也管到別條通道。/ What an app limited to some tunnels can't do: who is in a group decides about other tunnels too. */
+const NEEDS_EVERY_TUNNEL: readonly string[] = ["share_group_members"];
+
+/** 這些工具裡它真的能用的；`limited` = 這個 app 只限某幾條通道。/ Those of the tools it can really use; `limited` = the app is limited to some tunnels. */
+export function toolsFor(tools: readonly string[], limited: boolean): string[] {
+    return tools.filter((tool) => !limited || !NEEDS_EVERY_TUNNEL.includes(tool));
+}
 
 export const TOOL_LABELS: Record<string, TranslationKey> = {
     list_tunnels: "activity.tool.list_tunnels",
     tunnel_status: "activity.tool.tunnel_status",
+    share_list: "activity.tool.share_list",
+    share_set: "activity.tool.share_set",
+    share_remove: "activity.tool.share_remove",
+    share_decline: "activity.tool.share_decline",
+    share_group_members: "activity.tool.share_group_members",
     delete_tunnel: "activity.tool.delete_tunnel",
     ssh_session_open: "activity.tool.ssh_session_open",
     ssh_exec: "activity.tool.ssh_exec",
+    ssh_session_list: "activity.tool.ssh_session_list",
     ssh_session_close: "activity.tool.ssh_session_close",
     sftp_list: "activity.tool.sftp_list",
     sftp_read: "activity.tool.sftp_read",
@@ -98,10 +138,12 @@ export function describeDetail(tool: string, detail: string | null, t: Translate
 }
 
 /** agent 能碰到的地方（MCP 頁的示意圖）。/ The places an agent can reach (the MCP page diagram). */
-export type ReachBranch = "tunnels" | "exec" | "shell" | "files" | "scan" | "browser";
+export type ReachBranch = "tunnels" | "share" | "delete" | "exec" | "shell" | "files" | "scan" | "browser";
 
-export const REACH_BRANCHES: { id: ReachBranch; scope: string; tools: string[]; label: TranslationKey; detail: TranslationKey }[] = [
+export const REACH_BRANCHES: { id: ReachBranch; scope: string; tools: string[]; label: TranslationKey; detail: TranslationKey; /** 只限某幾條通道時的說法。/ The words for an app limited to some tunnels. */ limitedDetail?: TranslationKey }[] = [
     { id: "tunnels", scope: "tunnels:read", tools: ["list_tunnels", "tunnel_status", "lan_hosts"], label: "mcp.reach.tunnels", detail: "mcp.reach.tunnelsDetail" },
+    { id: "share", scope: "tunnels:share", tools: ["share_list", "share_set", "share_remove", "share_decline", "share_group_members"], label: "mcp.reach.share", detail: "mcp.reach.shareDetail", limitedDetail: "mcp.reach.shareLimitedDetail" },
+    { id: "delete", scope: "tunnels:delete", tools: ["delete_tunnel"], label: "mcp.reach.delete", detail: "mcp.reach.deleteDetail" },
     { id: "exec", scope: "ssh:exec", tools: ["ssh_exec"], label: "mcp.reach.exec", detail: "mcp.reach.execDetail" },
     { id: "shell", scope: "ssh:exec", tools: ["shell_open", "shell_send", "shell_read"], label: "mcp.reach.shell", detail: "mcp.reach.shellDetail" },
     { id: "files", scope: "ssh:files", tools: ["sftp_list", "sftp_read", "sftp_write", "lan_files"], label: "mcp.reach.files", detail: "mcp.reach.filesDetail" },

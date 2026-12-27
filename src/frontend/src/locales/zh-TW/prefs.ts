@@ -39,6 +39,8 @@ export const prefs: Record<keyof typeof source, string> = {
     "prefs.appAllTunnels": "全部通道",
     "prefs.appTunnelCount": "{count} 條通道",
     "prefs.appLastUsed": "上次使用：{time}",
+    "prefs.signInNumber": "登入 {id}",
+    "prefs.signInNumberHint": "紀錄和變更通知裡，這次登入就用這個編號稱呼。",
     "prefs.appNever": "從未",
     "prefs.revokeApp": "撤銷",
     "prefs.revokeAppConfirm": "要撤銷「{name}」的存取權嗎？它的 token 會立刻失效，開著的工作階段也會關閉。",

@@ -20,8 +20,8 @@ import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Chip, Property, PropertyList, Section } from "@/components/ui/section";
 import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
-import { SCOPES, describeDetail, toolLabel } from "@/lib/aiAccess";
-import { ScopeCode } from "@/components/oauth/ConnectFlow";
+import { SCOPES, describeDetail, toolLabel, toolsFor } from "@/lib/aiAccess";
+import { SCOPE_META, ScopeCode } from "@/components/oauth/ConnectFlow";
 import { whereNote } from "@/lib/scopeWhere";
 import { cn } from "@/lib/utils";
 import { useConnectedApp } from "@/hooks/useConnectedApp";
@@ -147,11 +147,12 @@ export function ConnectedAppDialog({ grantId, onClose, onRevoked }: ConnectedApp
                                         </span>
                                         <ScopeCode scope={s.scope} className="shrink-0" />
                                     </p>
-                                    <p className="text-xs text-muted-foreground">{t(s.description)}</p>
+                                    {/* CLI 能做的比 app 多一些（核可申請），用它自己的說法。/ The CLI can do a little more than an app (approve requests): its own words. */}
+                                    <p className="text-xs text-muted-foreground">{t(isCli ? (SCOPE_META[s.scope] ?? s).description : s.description)}</p>
                                     {/* MCP 工具名稱只對 MCP app 有意義。/ MCP tool names only mean something for MCP apps. */}
-                                    {!isCli && (
+                                    {!isCli && s.tools.length > 0 && (
                                         <div className="mt-1.5 flex flex-wrap gap-1">
-                                            {s.tools.map((tool) => (
+                                            {toolsFor(s.tools, d.tunnels !== null).map((tool) => (
                                                 <Chip key={tool} mono>{tool}</Chip>
                                             ))}
                                         </div>
@@ -253,6 +254,10 @@ export function ConnectedAppDialog({ grantId, onClose, onRevoked }: ConnectedApp
                     <Section icon={<Info />} title={t("apps.about")}>
                         <PropertyList>
                             {someoneElse && <Property label={t("apps.authorizedBy")}>{d.user.username ?? `#${d.user.id}`}</Property>}
+                            <Property label={t("apps.number")}>
+                                {d.id}
+                                <span className="block text-xs text-muted-foreground">{t("prefs.signInNumberHint")}</span>
+                            </Property>
                             <Property label={t("apps.authorizedAt")}>{fmt(d.created_at)}</Property>
                             <Property label={t("apps.expiresAt")}>{fmt(d.expires_at)}</Property>
                             <Property label={t("apps.redirectUris")}>

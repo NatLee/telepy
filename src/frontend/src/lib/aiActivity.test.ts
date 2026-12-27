@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { countCalls, filterCalls, formatBytes, formatDuration, isCodeDetail, toolCategory, withTimes } from "./aiActivity.ts";
+import { TOOL_LABELS } from "./aiAccess.ts";
+import { countCalls, filterCalls, formatBytes, formatDuration, isCodeDetail, isWriteTool, toolCategory, withTimes } from "./aiActivity.ts";
 
 const call = (id: number, tool: string, ok: boolean, detail: string | null, extra: { error?: string; tunnel?: string; app?: string; userId?: number } = {}) => ({
     id,
@@ -38,6 +39,13 @@ test("tool categories and code details", () => {
     assert.equal(isCodeDetail("shell_send"), true);
     assert.equal(isCodeDetail("browser_navigate"), true);
     assert.equal(isCodeDetail("browser_close"), false);
+});
+
+test("no tool is left out of the filters, and the ones that change who gets in stand out", () => {
+    assert.deepEqual(Object.keys(TOOL_LABELS).filter((tool) => toolCategory(tool) === null), []);
+    const changes = ["share_set", "share_remove", "share_decline", "share_group_members", "delete_tunnel"];
+    assert.deepEqual(changes.filter((tool) => !isWriteTool(tool)), []);
+    assert.equal(isWriteTool("share_list"), false);
 });
 
 test("filter by tool, result and query", () => {

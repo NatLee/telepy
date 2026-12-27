@@ -25,6 +25,7 @@ export const oauth: Record<keyof typeof source, string> = {
     "oauth.scope.tunnelsJoinDescription": "為你的裝置產生一次性的加入與重新加入指令（每張 30 分鐘內有效）。在機器上執行它，那台機器就會加入你的帳號。",
     "oauth.scope.tunnelsShare": "分享通道",
     "oauth.scope.tunnelsShareDescription": "分享你管理的通道：看誰登得進去、用哪個帳號，分享給人或群組，修改或取消分享，決定存取申請，也能改你自己建立的群組。不包含在其他任何權限裡。",
+    "oauth.scope.tunnelsShareAppDescription": "看誰能用你管理的通道，分享給人或群組，修改或取消分享，拒絕存取申請。能用每一條通道的應用程式，還能改你自己建立的群組裡有誰。沒有核可申請的工具。不包含在其他任何權限裡。",
     "oauth.scope.tunnelsDelete": "刪除通道",
     "oauth.scope.tunnelsDeleteDescription": "永久刪除你擁有或管理的通道：分享、錄影、通道 token 都會一起消失，刪除前會先清理裝置。不包含在其他任何權限裡。",
     "oauth.danger.shareNote": "會讓別人進來",

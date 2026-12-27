@@ -1,16 +1,16 @@
 "use client";
 
 /**
- * MCP 頁的 info 對話框：一張「agent 碰得到哪裡」的圖 —— MCP app ─ Telepy（權限）─ 裝置（指令 / 互動 shell / 檔案）─
- * 裝置的區網與網際網路（遠端瀏覽器、區網掃描）。選一個已連接的 app，它的權限開著的分支亮起來，其餘是虛線「沒給」。
+ * MCP 頁的 info 對話框：一張「agent 碰得到哪裡」的圖 —— MCP app ─ Telepy（權限；看通道、改誰能用、刪除）─ 裝置（指令 /
+ * 互動 shell / 檔案）─ 裝置的區網與網際網路（遠端瀏覽器、區網掃描）。選一個已連接的 app，它的權限開著的分支亮起來，其餘是虛線「沒給」。
  * 只有直線與直角（border 畫的），窄的時候整條改成直的。邏輯在 `lib/aiAccess.ts` 的 `reachFor`（有測試）。
- * The MCP page's info dialog: what an agent can reach — MCP app ─ Telepy (permissions) ─ device (commands / shells /
- * files) ─ the device's LAN and the internet (remote browser, LAN scan). Pick a connected app and the branches its
+ * The MCP page's info dialog: what an agent can reach — MCP app ─ Telepy (permissions; see, share, delete tunnels) ─ device (commands /
+ * shells / files) ─ the device's LAN and the internet (remote browser, LAN scan). Pick a connected app and the branches its
  * permissions open light up; the rest are dashed "not granted". Straight lines and right angles only (borders); the
  * chain stacks vertically when narrow. The logic is `reachFor` in `lib/aiAccess.ts` (tested).
  */
 import React, { useEffect, useMemo, useState } from "react";
-import { Bot, FolderTree, Globe, Info, Radar, Server, SquareTerminal, TerminalSquare, Eye, type LucideIcon } from "lucide-react";
+import { Bot, FolderTree, Globe, Info, Radar, Server, Share2, SquareTerminal, TerminalSquare, Eye, Trash2, type LucideIcon } from "lucide-react";
 import { TelepyGlyph } from "@/components/brand/TelepyGlyph";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/button";
@@ -19,13 +19,16 @@ import { SelectBox } from "@/components/ui/select-box";
 import { SCOPE_META } from "@/components/oauth/ConnectFlow";
 import { apiFetch } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import { REACH_BRANCHES, reachFor, type ReachBranch } from "@/lib/aiAccess";
+import { REACH_BRANCHES, reachFor, SCOPES, toolsFor, type ReachBranch } from "@/lib/aiAccess";
 import { cn } from "@/lib/utils";
+import type { TranslationKey } from "@/locales/en";
 import type { OAuthGrant } from "@/types/oauth";
-import { splitGrants } from "@/lib/cliSignIns";
+import { grantLabel, splitGrants } from "@/lib/cliSignIns";
 
 const BRANCH_ICON: Record<ReachBranch, LucideIcon> = {
     tunnels: Eye,
+    share: Share2,
+    delete: Trash2,
     exec: SquareTerminal,
     shell: TerminalSquare,
     files: FolderTree,
@@ -59,7 +62,7 @@ function Link({ label, lit }: { label: string; lit: boolean }) {
 }
 
 /** 一條分支：左邊一段直角的線（└─），圖示、說法、工具與狀態。/ One branch: a right-angle elbow, icon, words, tools and state. */
-function Branch({ id, lit, last, onward }: { id: ReachBranch; lit: boolean; last: boolean; onward?: React.ReactNode }) {
+function Branch({ id, lit, last, limited, onward }: { id: ReachBranch; lit: boolean; last: boolean; limited: boolean; onward?: React.ReactNode }) {
     const { t } = useI18n();
     const b = REACH_BRANCHES.find((x) => x.id === id)!;
     const Icon = BRANCH_ICON[id];
@@ -75,9 +78,9 @@ function Branch({ id, lit, last, onward }: { id: ReachBranch; lit: boolean; last
                 </span>
                 <div className="min-w-0 flex-1 basis-56">
                     <p className={cn("text-sm", lit ? "text-foreground" : "text-muted-foreground")}>{t(b.label)}</p>
-                    <p className="text-xs leading-relaxed text-muted-foreground">{t(b.detail)}</p>
+                    <p className="text-xs leading-relaxed text-muted-foreground">{t((limited && b.limitedDetail) || b.detail)}</p>
                     <p className="mt-1 flex flex-wrap gap-1">
-                        {b.tools.map((tool) => (
+                        {toolsFor(b.tools, limited).map((tool) => (
                             <code key={tool} className="rounded-sm bg-muted px-1 py-px font-mono text-[0.75rem] text-muted-foreground">{tool}</code>
                         ))}
                     </p>
@@ -91,6 +94,10 @@ function Branch({ id, lit, last, onward }: { id: ReachBranch; lit: boolean; last
         </li>
     );
 }
+
+/** 只在 Telepy 裡做事的，和要登入裝置的。/ What happens in Telepy only, and what logs in to the device. */
+const IN_TELEPY: readonly ReachBranch[] = ["tunnels", "share", "delete"];
+const ON_DEVICE: readonly ReachBranch[] = ["exec", "shell", "files", "scan", "browser"];
 
 export function AgentReachDialog({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
     const { t } = useI18n();
@@ -120,9 +127,14 @@ export function AgentReachDialog({ isOpen, onClose }: { isOpen: boolean; onClose
 
     const grant = useMemo(() => grants?.find((g) => String(g.id) === picked) ?? null, [grants, picked]);
     const reach = reachFor(grant ? grant.scopes : null);
+    // 只限某幾條通道的 app 做不了的，不畫成做得到。/ What an app limited to some tunnels can't do isn't drawn as if it could.
+    const limited = !!grant && grant.tunnels !== null;
     const appName = grant?.client_name || t("mcp.reach.anyApp");
     const tunnels = grant ? (grant.tunnels === null ? t("mcp.reach.allTunnels") : t("mcp.reach.someTunnels", { count: grant.tunnels.length })) : t("mcp.reach.allTunnels");
-    const deviceBranches: ReachBranch[] = ["exec", "shell", "files", "scan", "browser"];
+    // 它碰得到什麼：裝置那邊一句，能改分享、能刪除的各多一句。/ What it reaches: a sentence on the device, and one more each for sharing and for deleting.
+    const now: TranslationKey[] = [reach.web ? "mcp.reach.nowWeb" : reach.device ? "mcp.reach.nowDevice" : "mcp.reach.nowTelepy"];
+    if (reach.branches.share) now.push("mcp.reach.nowShare");
+    if (reach.branches.delete) now.push("mcp.reach.nowDelete");
 
     return (
         <Modal
@@ -135,11 +147,11 @@ export function AgentReachDialog({ isOpen, onClose }: { isOpen: boolean; onClose
             toolbar={
                 <label className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
                     {t("mcp.reach.pickApp")}
-                    <SelectBox value={picked} onValueChange={(v) => setPicked(v)} className="h-9 w-64 max-w-full">
+                    <SelectBox value={picked} onValueChange={(v) => setPicked(v)} className="h-9 w-80 max-w-full">
                         <option value="">{t("mcp.reach.everything")}</option>
                         {(grants ?? []).map((g) => (
                             <option key={g.id} value={String(g.id)}>
-                                {g.client_name}
+                                {grantLabel(t, g, grants ?? [])}
                             </option>
                         ))}
                     </SelectBox>
@@ -148,15 +160,9 @@ export function AgentReachDialog({ isOpen, onClose }: { isOpen: boolean; onClose
             footer={<Button onClick={onClose}>{t("common.close")}</Button>}
         >
             <div className="space-y-5">
-                <p className="rounded-md border border-border bg-surface px-3 py-2 text-sm text-foreground" role="status">
-                    {grant
-                        ? reach.web
-                            ? t("mcp.reach.nowWeb", { app: appName })
-                            : reach.device
-                              ? t("mcp.reach.nowDevice", { app: appName })
-                              : t("mcp.reach.nowTelepy", { app: appName })
-                        : t("mcp.reach.nowAny")}
-                </p>
+                <div className="space-y-0.5 rounded-md border border-border bg-surface px-3 py-2 text-sm text-foreground" role="status">
+                    {grant ? now.map((key) => <p key={key}>{t(key, { app: appName })}</p>) : <p>{t("mcp.reach.nowAny")}</p>}
+                </div>
 
                 <div className="@container">
                     <div className="flex flex-col items-stretch @2xl:flex-row @2xl:items-center">
@@ -164,10 +170,10 @@ export function AgentReachDialog({ isOpen, onClose }: { isOpen: boolean; onClose
                         <Link label={t("mcp.reach.linkMcp")} lit />
                         <Node brand title="Telepy" sub={t("mcp.reach.telepySub")} lit>
                             <span className="flex flex-wrap justify-center gap-1">
-                                {(grant ? grant.scopes : Object.keys(SCOPE_META)).map((s) => {
+                                {(grant ? grant.scopes : SCOPES.map((s) => s.scope)).map((s) => {
                                     const meta = SCOPE_META[s];
                                     return (
-                                        <Chip key={s} tone={meta?.changes ? "warning" : "neutral"} title={s}>
+                                        <Chip key={s} tone={meta?.changes ? "warning" : "neutral"} title={s} className="max-w-full whitespace-normal">
                                             {meta ? t(meta.label) : s}
                                         </Chip>
                                     );
@@ -182,19 +188,22 @@ export function AgentReachDialog({ isOpen, onClose }: { isOpen: boolean; onClose
                 <section>
                     <h3 className="mb-2 text-sm text-foreground">{t("mcp.reach.inTelepy")}</h3>
                     <ul>
-                        <Branch id="tunnels" lit={reach.branches.tunnels} last />
+                        {IN_TELEPY.map((id, i) => (
+                            <Branch key={id} id={id} lit={reach.branches[id]} last={i === IN_TELEPY.length - 1} limited={limited} />
+                        ))}
                     </ul>
                 </section>
 
                 <section>
                     <h3 className="mb-2 text-sm text-foreground">{t("mcp.reach.onDevice")}</h3>
                     <ul>
-                        {deviceBranches.map((id, i) => (
+                        {ON_DEVICE.map((id, i) => (
                             <Branch
                                 key={id}
                                 id={id}
                                 lit={reach.branches[id]}
-                                last={i === deviceBranches.length - 1}
+                                last={i === ON_DEVICE.length - 1}
+                                limited={limited}
                                 onward={
                                     id === "browser" || id === "scan" ? (
                                         // 再往外一段：裝置的區網 / 網際網路。/ One more hop: the device's LAN / the internet.

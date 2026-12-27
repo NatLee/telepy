@@ -30,6 +30,7 @@ export const apps = {
     "apps.noActivity": "No tool calls yet.",
     "apps.about": "About this authorization",
     "apps.authorizedBy": "Authorized by",
+    "apps.number": "Sign-in number",
     "apps.authorizedAt": "Authorized",
     "apps.expiresAt": "Access ends if unused",
     "apps.redirectUris": "Redirect URIs",
