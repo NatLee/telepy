@@ -38,6 +38,21 @@ export function writeConfigDone(value: ConfigDone): void {
     } catch { /* localStorage 不可用 / unavailable */ }
 }
 
+/**
+ * 名稱全換了（存了新的前綴）：之前勾的「加好了」都是舊名稱的，全部清掉，並通知畫面上拿著這份紀錄的地方
+ * （[`CONFIG_DONE_RESET`]；`hooks/useConfigDoneReset.ts`）。
+ * Every name changed (a new prefix was saved): the ticks were for the old names, so all of them go, and whatever
+ * on screen holds this record is told ([`CONFIG_DONE_RESET`]; `hooks/useConfigDoneReset.ts`).
+ */
+export const CONFIG_DONE_RESET = "telepy:config-done-reset";
+
+export function clearConfigDone(): void {
+    writeConfigDone({});
+    try {
+        window.dispatchEvent(new Event(CONFIG_DONE_RESET));
+    } catch { /* 沒有 window（測試）/ no window (tests) */ }
+}
+
 /** 這些 key 全都做好了嗎（空 = 沒有）。/ Whether every key is done (none = no). */
 export function allDone(current: ConfigDone, keys: string[]): boolean {
     return keys.length > 0 && keys.every((k) => current[k]);

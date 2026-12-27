@@ -196,6 +196,50 @@ pub fn refusal(list: &str, name: &str) -> Option<Refusal> {
     crate::tunnel_name::problem(name).map(Refusal::Rule).or_else(|| refused_by(list, name).map(|_| Refusal::Listed))
 }
 
+/// 寫進某人 ssh config 的一個 `Host` 別名，在那台電腦上原本還有別的意思：ssh 把它讀成位址、它是 `localhost`、或它在
+/// 管理員的名單上。問的是**寫進去的那個字**（個人前綴、`-<帳號>`、撞名的 `-2` 都算在內），不是通道的名稱：有前綴的人
+/// 寫進去的是 `work-github.com`，那就沒有別的意思。新取的名稱已經不會有這些（[`refusal`]）；這裡看得到的是規則與名單
+/// 之前就有的通道、後來才列進名單的名稱、以及前綴自己湊出來的字（`1.` 加 `2`）。只有這三種：長度、開頭的字那些形狀
+/// 上的問題跟「還有別的意思」無關。設定的回應把它放在 `hosts[].also`，對話框與 CLI 照著提醒。
+/// A `Host` alias written into somebody's ssh config that already means something else on that computer: ssh reads
+/// it as an address, it is `localhost`, or it is on the administrators' list. The question is about **the word as
+/// written** (the personal prefix, `-<account>` and a collision's `-2` included), not about the tunnel's name: a
+/// person with a prefix gets `work-github.com` written, and that means nothing else. A name being given can no
+/// longer be any of these ([`refusal`]); what shows up here is a tunnel older than the rule or the list, a name
+/// listed after the tunnel got it, and a word a prefix makes by itself (`1.` in front of `2`). Only these three:
+/// problems of shape (length, the first character) have nothing to do with meaning something else. The config
+/// responses carry it as `hosts[].also`, and the dialogs and the CLI say so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Also {
+    Address,
+    Localhost,
+    Listed,
+}
+
+impl Also {
+    /// 回應裡的字。/ The word in a response.
+    pub fn code(self) -> &'static str {
+        match self {
+            Also::Address => "address",
+            Also::Localhost => "localhost",
+            Also::Listed => "listed",
+        }
+    }
+}
+
+/// 這個別名在別人電腦上還有什麼意思；`None` = 沒有可說的。/ What else this alias means on a computer; `None` =
+/// nothing to say.
+pub fn also(list: &str, alias: &str) -> Option<Also> {
+    use crate::tunnel_name::reads_as_an_address;
+    if alias.eq_ignore_ascii_case("localhost") {
+        Some(Also::Localhost)
+    } else if reads_as_an_address(alias) {
+        Some(Also::Address)
+    } else {
+        refused_by(list, alias).map(|_| Also::Listed)
+    }
+}
+
 /// 主機名稱變成的名稱（已經整理成合規則的）被名單擋下時改用的名稱，照順序試：它自己、第一段（`git.corp.example` 的
 /// `git`：伺服器的主機名稱常是完整網域，而名單常列整個網域 `*.corp.example`）、前面加 `device-` 的整個名稱、前面加
 /// `device-` 的第一段。都被擋 = `None`，請裝置帶 `--name`。加入不該因為主機名稱剛好在名單上就失敗，所以盡量找得到名稱。
@@ -320,6 +364,47 @@ mod tests {
         }
         let many: Vec<String> = (0..400).map(|i| format!("name-{i}")).collect();
         assert!(changed("github.com", &many, &[]).expect_err("too long").contains("2000"));
+    }
+
+    #[test]
+    fn an_alias_is_asked_as_the_word_that_is_written() {
+        let list = "github.com,*.corp.example";
+        for (alias, want) in [
+            ("office-pi", None),
+            ("gitea.home", None),
+            // 規則之前就有的通道。/ Tunnels older than the rule.
+            ("10.0.0.5", Some(Also::Address)),
+            ("127.0.0.1", Some(Also::Address)),
+            ("42", Some(Also::Address)),
+            ("1.2", Some(Also::Address)),
+            ("0x1F", Some(Also::Address)),
+            ("localhost", Some(Also::Localhost)),
+            ("LocalHost", Some(Also::Localhost)),
+            // 名單上的。/ On the list.
+            ("GitHub.com", Some(Also::Listed)),
+            ("git.corp.example", Some(Also::Listed)),
+            // 有前綴、有帳號的就是另一個字。/ With a prefix or an account it is another word.
+            ("work-github.com", None),
+            ("github.com-root", None),
+            ("work-10.0.0.5", None),
+            ("localhost-2", None),
+            // 前綴自己湊出來的。/ What a prefix makes by itself.
+            ("1.2.3.4", Some(Also::Address)),
+            // 名單用 `*` 時，前綴擋不掉。/ A `*` on the list still matches behind a prefix.
+            ("work-git.corp.example", Some(Also::Listed)),
+            // 太長的別名照樣問名單（形狀不在這裡管）。/ An alias that is too long is still asked of the list.
+            (&format!("{}.corp.example", "x".repeat(70)), Some(Also::Listed)),
+        ] {
+            assert_eq!(also(list, alias), want, "{alias}");
+        }
+        assert_eq!(also("", "github.com"), None, "an empty list marks nothing");
+        assert_eq!([Also::Address, Also::Localhost, Also::Listed].map(Also::code), ["address", "localhost", "listed"]);
+        // 新名稱被擋的三種「還有別的意思」，別名都會被標；沒被擋的名稱不會。/ The three refusals that are about meaning
+        // something else are all marked as an alias, and a name that is given is not.
+        for name in ["10.0.0.5", "42", "localhost", "github.com", "office-pi", "nas.home"] {
+            let refused = matches!(refusal(list, name), Some(Refusal::Listed | Refusal::Rule(crate::tunnel_name::NameProblem::Address | crate::tunnel_name::NameProblem::Digits | crate::tunnel_name::NameProblem::Localhost)));
+            assert_eq!(also(list, name).is_some(), refused, "{name}");
+        }
     }
 
     #[test]

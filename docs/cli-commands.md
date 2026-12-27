@@ -391,6 +391,8 @@ Each server you sign in to gets its own file in `~/.ssh/telepy.d/`, and `~/.ssh/
 
 Hosts from the web's SSH config dialog or an earlier telepy live in `~/.ssh/telepy.conf`. When `install` or `update` finds this server's hosts there, it asks: replace them with the new file, delete them all, or keep them. Kept hosts keep their names to themselves, because ssh merges two hosts of the same name line by line, which helps nobody. Without a terminal nothing is asked and nothing moves; `--take-over` replaces them from a script. Like the web dialog, it leaves alone same-named devices that belong to another Telepy server. To have both, set a name prefix in the SSH config dialog ("Several Telepy servers on this computer?").
 
+A host name telepy writes is a word on your computer from then on. When one of them also means something else there (ssh reads it as an IP address, it is `localhost`, or the server's administrators list it as a name that means something else), `install` and `update` say so on stderr, also with `--print` and `--check`, and `update --json` lists it under `also`. The way out is a name prefix for this server, set in the web's SSH config dialog; `telepy config update` then writes the new names and drops the old ones from its file. More in [Tunnel names](device-connections-identity.md).
+
 `config tidy` simplifies the config you already have:
 
 ```sh

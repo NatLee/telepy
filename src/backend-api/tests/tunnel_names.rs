@@ -320,7 +320,9 @@ async fn administrators_keep_a_list_of_names_no_tunnel_is_given() {
 async fn a_name_from_before_the_rule_or_the_list_goes_on_as_it_was() {
     let Some(lab) = Lab::start().await else { return };
     let alice = lab.user("alice").await;
-    for (machine, name, alias) in [("quad", "10.0.0.5", "10.0.0.5"), ("hosted", "github.com", "github.com"), ("dashed", "old-box-", "old-box")] {
+    // also = 設定的回應對這個字說的話（`hosts[].also`）：它在別人電腦上還有別的意思。/ also = what a config response
+    // says about the word (`hosts[].also`): it means something else on a computer.
+    for (machine, name, alias, also) in [("quad", "10.0.0.5", "10.0.0.5", Some("address")), ("hosted", "github.com", "github.com", Some("listed")), ("dashed", "old-box-", "old-box", None)] {
         let m = lab.machine(machine, &[("ubuntu", &[&lab.service, &alice.key])], false).await;
         // 直接寫 DB，跟升級前就有的一樣。/ Written straight to the DB, like one from before the upgrade.
         let dev = lab.device(&alice, name, &m).await;
@@ -331,10 +333,39 @@ async fn a_name_from_before_the_rule_or_the_list_goes_on_as_it_was() {
         assert_eq!(host, alias, "{name}");
         let r = lab.ssh_with_config(&cfg, &host, "whereami").await;
         assert_eq!(r.stdout, format!("ubuntu@{machine}"), "{name}: {r:?}");
+        let r = lab.app.get(&format!("/tunnels/server/config/{}", dev.tunnel_id), Some(&alice.token)).await;
+        assert_eq!((r.json["hosts"][0]["alias"].as_str(), r.json["hosts"][0]["also"].as_str()), (Some(alias), also), "{name}: {}", r.json["hosts"]);
+        // 沒有可說的就沒有這個欄位。/ Nothing to say = no such field.
+        assert_eq!(r.json["hosts"][0].get("also").is_some(), also.is_some(), "{name}");
 
         let r = lab.app.patch(&format!("/api/reverse/server/keys/{}", dev.tunnel_id), Some(&alice.token), json!({"description": "kept", "host_friendly_name": name})).await;
         assert_eq!((r.status, r.json["description"].as_str(), r.json["host_friendly_name"].as_str()), (StatusCode::OK, Some("kept"), Some(name)), "{name}: {}", r.text);
     }
+    // 多台的設定說的一樣；問的是寫進去的那個字，所以有前綴的人就沒有這句話（`work-github.com` 沒有別的意思）。
+    // The config for several says the same; the word as written is what is asked, so somebody with a prefix is told
+    // nothing (`work-github.com` means nothing else).
+    let marks = |json: &serde_json::Value| -> Vec<(String, Option<String>)> {
+        let hosts = json["tunnels"].as_array().unwrap().iter().flat_map(|t| t["hosts"].as_array().unwrap().clone());
+        hosts.map(|h| (h["alias"].as_str().unwrap().to_string(), h["also"].as_str().map(str::to_string))).collect()
+    };
+    let own = |pairs: &[(&str, Option<&str>)]| pairs.iter().map(|(a, m)| (a.to_string(), m.map(str::to_string))).collect::<Vec<_>>();
+    let r = lab.app.get("/tunnels/server/config", Some(&alice.token)).await;
+    assert_eq!(marks(&r.json), own(&[("10.0.0.5", Some("address")), ("github.com", Some("listed")), ("old-box", None)]), "{}", r.json["tunnels"]);
+    let r = lab.app.post("/api/user/settings", Some(&alice.token), json!({ "ssh_alias_prefix": "work-" })).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = lab.app.get("/tunnels/server/config", Some(&alice.token)).await;
+    assert_eq!(marks(&r.json), own(&[("work-10.0.0.5", None), ("work-github.com", None), ("work-old-box", None)]), "{}", r.json["tunnels"]);
+    // 管理員把名單清空：名單的那句話就沒了，位址的還在（那是規則）。/ The administrators empty the list: its word
+    // goes, the one about an address stays (that is the rule).
+    let r = lab.app.post("/api/user/settings", Some(&alice.token), json!({ "ssh_alias_prefix": "" })).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = lab.app.post("/api/site/settings", Some(&lab.admin_token), json!({ "tunnel_names_refused": "" })).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = lab.app.get("/tunnels/server/config", Some(&alice.token)).await;
+    assert_eq!(marks(&r.json), own(&[("10.0.0.5", Some("address")), ("github.com", None), ("old-box", None)]), "{}", r.json["tunnels"]);
+    let r = lab.app.post("/api/site/settings", Some(&lab.admin_token), json!({ "tunnel_names_refused": "github.com" })).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+
     // 名單上的舊名稱改成只差大小寫的寫法 = 取新名稱：被擋。/ A listed older name written in another case is a name being
     // given: refused.
     let hosted = lab.app.get("/api/reverse/server/keys", Some(&alice.token)).await.json.as_array().unwrap().iter().find(|t| t["host_friendly_name"] == "github.com").and_then(|t| t["id"].as_i64()).unwrap();

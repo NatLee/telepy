@@ -8,7 +8,8 @@
  * shows which leg each block covers; below it three steps — add it (one command or by hand) → check your key gets in
  * (live, with a one-click "add my keys") → connect. The account picker sits in the fixed toolbar.
  */
-import React, { useState } from "react";
+import { useConfigDoneReset } from "@/hooks/useConfigDoneReset";
+import React, { useCallback, useState } from "react";
 import Link from "next/link";
 import { deviceKeysHref, markOnPlainClick } from "@/hooks/useInspector";
 import { ArrowRight, Check, FileCode2, KeyRound, Loader2, UserRound } from "lucide-react";
@@ -102,6 +103,7 @@ export function ConfigModal({ isOpen, onClose, tunnelId, onBulk, tunnel }: Confi
 
     // 「我已經加好了」：每個帳號一筆，跟指令速查的清單共用。/ "I've added it", per account, shared with the command sheet.
     const [configDone, setConfigDone] = useState<ConfigDone>(readConfigDone);
+    useConfigDoneReset(useCallback(() => setConfigDone({}), []));
     const doneKeys = tunnelId === null ? [] : hosts.map((h) => configDoneKey(tunnelId, h.username));
     const addDone = allDone(configDone, doneKeys);
     const markAdded = (done: boolean) => setConfigDone((prev) => {
@@ -172,7 +174,7 @@ export function ConfigModal({ isOpen, onClose, tunnelId, onBulk, tunnel }: Confi
     );
     const installer = data && (
         <>
-            <SshConfigInstall serverStanza={serverStanza} deviceStanzas={deviceStanzas} knownHosts={knownHosts} carrierUrl={data.carrier_url} legacyAlias={data.server.legacy_alias} aliasPrefix={{ value: data.alias_prefix ?? "", example: withoutPrefix(hosts[0]?.alias, data.alias_prefix ?? ""), onSave: savePrefix }} active={active} onActive={setActive} />
+            <SshConfigInstall serverStanza={serverStanza} deviceStanzas={deviceStanzas} knownHosts={knownHosts} carrierUrl={data.carrier_url} legacyAlias={data.server.legacy_alias} hosts={hosts} serverHost={data.server.host} aliasPrefix={{ value: data.alias_prefix ?? "", example: withoutPrefix(hosts[0]?.alias, data.alias_prefix ?? ""), onSave: savePrefix }} active={active} onActive={setActive} />
             {onBulk && (
                 <p className="text-xs text-muted-foreground">
                     {t("config.bulk.fromSingle")}{" "}

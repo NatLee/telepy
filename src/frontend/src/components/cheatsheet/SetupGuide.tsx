@@ -24,6 +24,8 @@ import { useI18n } from "@/lib/i18n";
 import { useMcpServerUrl } from "@/hooks/useMcpPage";
 import type { ConnectMode } from "@/lib/forwardRecipes";
 import { parseServerStanzas, splitServer } from "@/lib/sshConfig";
+import { withoutPrefix } from "@/lib/aliasPrefix";
+import type { NamedHost } from "@/lib/hostNames";
 import type { SetupChecklist, SetupStepId, SetupStepState } from "@/hooks/useSetupChecklist";
 
 function StepBadge({ n, state, current }: { n: number; state: SetupStepState; current: boolean }) {
@@ -141,12 +143,18 @@ interface SetupGuideProps {
     carrierUrl?: string | null;
     /** 舊版共用的伺服器別名（安裝指令確定安全時清掉）。/ The old shared server alias. */
     legacyAlias?: string | null;
+    /** 回應的 `hosts`：帳號，與後端對每個名稱說的話。/ The response's `hosts`: the account, and what the backend says of each name. */
+    hosts?: readonly NamedHost[];
+    /** 回應的 `server.host`（名稱說明圖用）。/ The response's `server.host` (for the names explainer). */
+    serverHost?: string | null;
+    /** 我的名稱前綴與怎麼存（存了要重讀設定）。/ My name prefix and how to save it (the config is read again after). */
+    aliasPrefix?: { value: string; onSave: (prefix: string) => Promise<string | null> };
     checklist: SetupChecklist;
     /** 就緒圖上點了哪一項（n 每次點都加一，同一項再點一次也會打開）。/ The item clicked on the readiness diagram. */
     openRequest?: { id: SetupStepId; n: number } | null;
 }
 
-export function SetupGuide({ openRequest, tunnelId, alias, username, online, mode, setMode, configText, configAliases, serverAlias, knownHosts, legacyAlias, carrierUrl, checklist }: SetupGuideProps) {
+export function SetupGuide({ openRequest, tunnelId, alias, username, online, mode, setMode, configText, configAliases, serverAlias, knownHosts, legacyAlias, carrierUrl, hosts, serverHost, aliasPrefix, checklist }: SetupGuideProps) {
     const { t, tn } = useI18n();
     // `telepy login` 的網址 = RFC 9728 的 resource 去掉 /mcp（跟 CLI 頁一樣，反映 PUBLIC_URL）。/ The sign-in URL, like the CLI page's.
     const mcpUrl = useMcpServerUrl();
@@ -363,6 +371,9 @@ export function SetupGuide({ openRequest, tunnelId, alias, username, online, mod
                             knownHosts={knownHosts}
                             carrierUrl={carrierUrl}
                             legacyAlias={legacyAlias}
+                            hosts={hosts}
+                            serverHost={serverHost}
+                            aliasPrefix={aliasPrefix && { ...aliasPrefix, example: withoutPrefix(alias, aliasPrefix.value) }}
                             active={null}
                             onActive={() => {}}
                         />

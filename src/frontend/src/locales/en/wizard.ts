@@ -32,7 +32,7 @@ export const wizard = {
     "wizard.deviceKeyName": "Telepy's key for this device",
     "wizard.userKeyN": "Your key {n}",
     "wizard.noServiceKeys": "No service key found. Ask an admin to check the backend's web-service key.",
-    "wizard.sshConfigBody": "Add this to your local {path} to connect directly via SSH.",
+    "wizard.sshConfigBody": "To use plain ssh from your own computer, its {path} needs this device. One command adds it, or paste the blocks by hand.",
     "wizard.goToDashboard": "Tunnels dashboard",
     // 拓撲圖 / Diagram
     "wizard.diagram.rtt": "online · {ms} ms",

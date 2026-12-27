@@ -18,6 +18,9 @@ import { accountNameProblem } from "@/lib/accountName";
 import { useTunnelNameError } from "@/components/tunnels/TunnelNameHelp";
 import { summonTapi } from "@/lib/tapiCameos";
 import { configPath } from "@/lib/configPath";
+import { reportPrefix, saveAliasPrefix } from "@/lib/aliasPrefix";
+import { useAliasPrefixHistory } from "@/hooks/useAliasPrefixHistory";
+import type { TunnelConfigData } from "@/lib/connectData";
 import {
     bareKey,
     checkPublicKey,
@@ -142,7 +145,11 @@ export function useCreateTunnelWizard() {
 
     // ── Step 5：驗證 / Verify ──
     const [checks, setChecks] = useState<Record<string, LoginCheck>>({});
-    const [configContent, setConfigContent] = useState("");
+    // 筆電的 ssh 設定：整個回應（共用的安裝元件要用），讀不到時說是哪一種。/ The laptop's ssh config: the whole response
+    // (the shared installer needs it), and which way it failed when it did.
+    const [configData, setConfigData] = useState<TunnelConfigData | null>(null);
+    const [configProblem, setConfigProblem] = useState<"none" | "error" | null>(null);
+    const { version: configRound } = useAliasPrefixHistory();
     const [configLoading, setConfigLoading] = useState(false);
 
     const setStep = useCallback((next: WizardStep) => {
@@ -522,10 +529,17 @@ export function useCreateTunnelWizard() {
             setConfigLoading(true);
             try {
                 const res = await apiFetch(configPath(created.id));
-                const data = await readJson<{ config?: string }>(res);
-                if (!cancelled) setConfigContent(res.ok ? (data?.config || t("wizard.noConfig")) : t("wizard.configError"));
+                const data = await readJson<TunnelConfigData>(res);
+                if (cancelled) return;
+                const usable = res.ok && !!data?.config && !!data.server?.alias;
+                setConfigData(usable ? data : null);
+                setConfigProblem(usable ? null : res.ok ? "none" : "error");
+                if (usable && data) reportPrefix(configRound, data.alias_prefix ?? "");
             } catch {
-                if (!cancelled) setConfigContent(t("wizard.configError"));
+                if (!cancelled) {
+                    setConfigData(null);
+                    setConfigProblem("error");
+                }
             } finally {
                 if (!cancelled) setConfigLoading(false);
             }
@@ -533,7 +547,10 @@ export function useCreateTunnelWizard() {
         return () => {
             cancelled = true;
         };
-    }, [step, created, accounts, t]);
+    }, [step, created, accounts, configRound]);
+
+    /** 存前綴，成功就用新的別名重讀設定。/ Save the prefix and read the config again with the new aliases. */
+    const saveConfigPrefix = useCallback((prefix: string) => saveAliasPrefix(prefix, t("config.prefix.saveFailed")), [t]);
 
     const allLoginsOk = accounts.length > 0 && accounts.every((a) => checks[a.username]?.state === "ok");
 
@@ -576,7 +593,7 @@ export function useCreateTunnelWizard() {
             oneTime: oneTime[scriptKey] ?? null, generateOneTime,
             script: scripts[scriptKey], loadScript,
         },
-        verify: { checks, checkLogin, checkAll, allLoginsOk, configContent, configLoading },
+        verify: { checks, checkLogin, checkAll, allLoginsOk, configData, configProblem, configLoading, saveConfigPrefix },
     };
 }
 

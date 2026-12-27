@@ -13,6 +13,8 @@ export interface BulkConfigHost {
     alias: string;
     username: string;
     username_id: number;
+    /** 這個字在電腦上還有別的意思（`lib/hostNames.ts`）。/ The word means something else on a computer. */
+    also?: string | null;
 }
 
 export interface BulkConfigTunnel {

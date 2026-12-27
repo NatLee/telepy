@@ -9,20 +9,24 @@
  * the manual mode shows the stanzas with a note on every line. The OS choice is kept in localStorage
  * (telepy.sshConfigShell) and guessed from the browser at first.
  */
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { ArrowRight, Check, ChevronDown, ClipboardPaste, Copy, Info, Layers, Rows3, SquareTerminal } from "lucide-react";
+import { ArrowRight, Check, ChevronDown, ClipboardPaste, Copy, Info, Layers, Loader2, Rows3, SquareTerminal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CodeBlock } from "@/components/ui/CodeBlock";
 import { Segmented } from "@/components/ui/segmented";
 import { MiniCommand } from "@/components/cheatsheet/CommandView";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
-import { adaptForShell, compactMarked, guessShell, installCommand, markedBlocks, openEditorCommand, parseStanzas, removeCommand, INCLUDED_FILE, INCLUDED_PATH, KNOWN_HOSTS_PATH, type ConfigShell, type ConfigStanza, carrierCommand, carrierFor, LAPTOP_CARRIER, LAPTOP_CARRIER_WINDOWS_DIR } from "@/lib/sshConfig";
+import { adaptForShell, compactMarked, guessShell, installCommand, markedBlocks, openEditorCommand, parseStanzas, removeCommand, removeOtherNamesCommand, deviceKeyAlias, INCLUDED_FILE, INCLUDED_PATH, KNOWN_HOSTS_PATH, type ConfigShell, type ConfigStanza, carrierCommand, carrierFor, LAPTOP_CARRIER, LAPTOP_CARRIER_WINDOWS_DIR } from "@/lib/sshConfig";
 import { useStoredChoice } from "@/hooks/useStoredChoice";
 import { TidyInfoDialog } from "./TidyInfoDialog";
 import { ConfigStanzaCard } from "./ConfigStanzaCard";
 import { AliasPrefix, type AliasPrefixControl } from "./AliasPrefix";
+import { HostNames } from "./HostNames";
+import { writtenNames, type NamedHost } from "@/lib/hostNames";
+import { dismissPrefixNote, rereadConfigs } from "@/lib/aliasPrefix";
+import { useAliasPrefixHistory } from "@/hooks/useAliasPrefixHistory";
 import type { ConfigPart } from "./ConfigRouteMap";
 
 const SHELL_STORAGE_KEY = "telepy.sshConfigShell";
@@ -69,6 +73,28 @@ interface Props {
     legacyAlias?: string | null;
     /** 這台 Telepy 的裝置別名前綴（同一台電腦有好幾台 Telepy 時）；沒給就不顯示。/ This server's device alias prefix. */
     aliasPrefix?: AliasPrefixControl;
+    /**
+     * 回應裡的 host（單台的 `hosts`、多台勾選的那些的 `hosts`）：帳號，與後端對這個字說的話（`also`）。
+     * The response's hosts (the single config's `hosts`, the ticked devices' in bulk): the account, and what the
+     * backend says of the word (`also`).
+     */
+    hosts?: readonly NamedHost[];
+    /** 多台：回到挑裝置那一步看全部名稱。/ Several devices: back to the pick step to see every name. */
+    onReviewNames?: () => void;
+    /** 說明圖裡的 Telepy 位址。/ Telepy's address in the explainer. */
+    serverHost?: string | null;
+    /**
+     * 外面那一層自己會在設定落後時把這裡擱著（多台的對話框）：這裡就不再判斷、不再畫「重新讀取」。
+     * The holder sets this aside by itself while its config is behind (the dialog for several): no check and no
+     * "reading again" line here.
+     */
+    staleHandled?: boolean;
+    /**
+     * 外面那一層正在重讀設定（精靈：改了帳號再回來）：跟前綴落後時一樣先擱著，用同一行說明與同一顆「再試一次」。
+     * The holder is reading its config again (the wizard, back from changing accounts): set aside as when the prefix
+     * is behind, with the same line and the same "Try again".
+     */
+    rereading?: boolean;
     active: ConfigPart | null;
     onActive: (part: ConfigPart | null) => void;
     /**
@@ -79,7 +105,7 @@ interface Props {
     bulk?: boolean;
 }
 
-export function SshConfigInstall({ serverStanza, deviceStanzas, knownHosts, carrierUrl, legacyAlias, aliasPrefix, active, onActive, bulk = false }: Props) {
+export function SshConfigInstall({ serverStanza, deviceStanzas, knownHosts, carrierUrl, legacyAlias, aliasPrefix, hosts, onReviewNames, serverHost, staleHandled = false, rereading = false, active, onActive, bulk = false }: Props) {
     const { t, tn } = useI18n();
     // 只在對話框打開後才掛載，直接讀 localStorage 不會有 hydration 不一致。/ Mounted only inside an open dialog.
     const [shell, setShellState] = useState<ConfigShell>(readShell);
@@ -91,6 +117,9 @@ export function SshConfigInstall({ serverStanza, deviceStanzas, knownHosts, carr
     // 多台時可以寫簡化版（共用的行寫一次）；選擇記在 localStorage。/ Several devices: the compact form, remembered.
     const [layout, setLayout] = useStoredChoice("telepy.sshConfigLayout", ["compact", "full"] as const, "compact");
     const [howOpen, setHowOpen] = useState(false);
+    // 名稱列的「加前綴」：打開下面的前綴區塊並把游標放進去。/ The names row's "Add a prefix": opens the block below and puts the cursor in it.
+    const [prefixAsk, setPrefixAsk] = useState(0);
+    const prefixHistory = useAliasPrefixHistory();
 
     const setShell = (s: ConfigShell) => {
         setShellState(s);
@@ -100,8 +129,40 @@ export function SshConfigInstall({ serverStanza, deviceStanzas, knownHosts, carr
     };
 
     const all = [...(serverStanza ? [serverStanza] : []), ...deviceStanzas];
+    const names = useMemo(() => writtenNames(deviceStanzas.map((d) => d.alias), hosts ?? []), [deviceStanzas, hosts]);
     const legacy = legacyAlias && serverStanza && legacyAlias !== serverStanza.alias ? { alias: legacyAlias, me: serverStanza.alias } : null;
     const server = serverStanza?.alias ?? null;
+    // 移除指令認哪些區塊是這台的（別台 Telepy 的同名區塊不動）。/ What tells a remove command which blocks are this
+    // server's (another Telepy server's of the same name stay).
+    const mine = server ? { alias: legacy?.alias ?? "", me: server } : null;
+    // 「這些裝置只留現在這組名稱」的指令：照區塊的身分找舊名稱（`removeOtherNamesCommand`），所以不必知道舊名稱是什麼。
+    // 很舊的伺服器給的區塊沒有那一行，就沒有這段指令。/ The command for "these devices keep only the names of now": it
+    // finds old names by a block's identity (`removeOtherNamesCommand`), so what they were need not be known. Blocks
+    // from a very old server lack that line, and then there is no such command.
+    const deviceKeys = useMemo(() => [...new Set(deviceStanzas.map(deviceKeyAlias).filter((k): k is string => !!k))], [deviceStanzas]);
+    const others = server && deviceKeys.length > 0 ? removeOtherNamesCommand(shell, deviceStanzas.map((d) => d.alias), deviceKeys, server) : null;
+    // 這一頁開著的期間改過前綴、還沒按掉：提醒舊名稱還在。/ The prefix changed while this page is open and the note
+    // was not put away: the old names are pointed out.
+    // 手上的設定是存前綴之前的（新的在路上，或沒讀到）：先擱著，不能複製舊名稱的指令。對話框有載入遮罩，頁面上的
+    // 設定步驟沒有，所以由這裡判斷：這份設定的前綴跟這一頁存的不一樣。從資料推出來，所以收起再展開也一樣；多台的
+    // 對話框自己有一套（`staleHandled`，它連帳號的變動一起管），這裡就不重複。
+    // The config in hand is from before the saved prefix (the new one is on its way, or did not arrive): set aside, so
+    // the command with the old names cannot be copied. A dialog has its loading cover and the setup step on a page
+    // has none, so this decides: the config's prefix is not the one this page saved. Derived from data, so folding
+    // and opening again changes nothing; the dialog for several has its own (`staleHandled`, which covers account
+    // changes too), and this stays out of its way.
+    const stale = !staleHandled && (rereading || (!!aliasPrefix && prefixHistory.saved !== null && aliasPrefix.value !== prefixHistory.saved));
+    // 等了一會兒還沒跟上才給「再試一次」（平常只是一瞬間）。/ "Try again" only after a while (ordinarily it is a moment).
+    const [slow, setSlow] = useState(false);
+    useEffect(() => {
+        if (!stale) return;
+        const timer = setTimeout(() => setSlow(true), 4000);
+        return () => {
+            clearTimeout(timer);
+            setSlow(false);
+        };
+    }, [stale, prefixHistory.version]);
+    const noteOld = others !== null && !stale && prefixHistory.version > prefixHistory.noted;
     // 簡化版跟一般版的區塊（只在多台時算）。/ The compact and the plain blocks (bulk only).
     const plainText = markedBlocks(adaptForShell(all, shell));
     // 簡化要逐一驗證，幾百台時不便宜：只在區塊文字變了才重算。/ Verified per name, not free for hundreds: only when the text changes.
@@ -204,6 +265,21 @@ export function SshConfigInstall({ serverStanza, deviceStanzas, knownHosts, carr
 
     return (
         <div className="space-y-3">
+            {stale && (
+                <p className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-muted-foreground" role="status" data-stale-note>
+                    <span className="flex min-w-0 items-center gap-2">
+                        <Loader2 size={15} className="shrink-0 animate-spin" aria-hidden />
+                        {t("config.names.rereading")}
+                    </span>
+                    {slow && (
+                        <Button type="button" size="sm" variant="outline" onClick={rereadConfigs}>
+                            {t("config.bulk.retry")}
+                        </Button>
+                    )}
+                </p>
+            )}
+            <div className={cn("space-y-3", stale && "opacity-50")} inert={stale} data-stale={stale || undefined}>
+            <HostNames names={names} prefix={aliasPrefix?.value ?? ""} onPrefix={aliasPrefix ? () => setPrefixAsk((n) => n + 1) : undefined} onReview={bulk ? onReviewNames : undefined} serverHost={serverHost} />
             {layoutRow}
             {/* 手機上兩個切換各佔一行（放大顯示時並排會撐出對話框）。/ Phones: one toggle per row, full width. */}
             <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
@@ -287,7 +363,13 @@ export function SshConfigInstall({ serverStanza, deviceStanzas, knownHosts, carr
                     {deviceStanzas.length > 0 && (
                         <Disclosure title={t("config.remove.title")} open={removeOpen} onToggle={() => setRemoveOpen((v) => !v)}>
                             <p className="text-muted-foreground">{t("config.remove.body")}</p>
-                            <CodeBlock language={shell === "posix" ? "bash" : "powershell"} value={removeCommand(shell, deviceStanzas.map((s) => s.alias), server)} />
+                            <CodeBlock language={shell === "posix" ? "bash" : "powershell"} value={removeCommand(shell, deviceStanzas.map((s) => s.alias), server, mine)} />
+                            {others && (
+                                <>
+                                    <p className="text-muted-foreground">{t("config.remove.others")}</p>
+                                    <CodeBlock language={shell === "posix" ? "bash" : "powershell"} value={others} />
+                                </>
+                            )}
                         </Disclosure>
                     )}
                 </>
@@ -323,13 +405,23 @@ export function SshConfigInstall({ serverStanza, deviceStanzas, knownHosts, carr
                     )}
                 </>
             )}
-            {aliasPrefix && <AliasPrefix key={aliasPrefix.value} control={aliasPrefix} />}
+            {noteOld && others && (
+                <div className="space-y-2 rounded-lg bg-warning/10 px-3 py-2.5 ring-1 ring-inset ring-warning/30" data-earlier-names>
+                    <p className="text-sm text-foreground">{t("config.names.old.title")}</p>
+                    <p className="text-xs leading-relaxed text-foreground/85">{t("config.names.old.body")}</p>
+                    <CodeBlock language={shell === "posix" ? "bash" : "powershell"} value={others} />
+                    <p className="text-xs leading-relaxed text-muted-foreground">{t("config.names.old.byHand")}</p>
+                    <Button type="button" size="sm" variant="ghost" onClick={dismissPrefixNote}>{t("config.names.old.dismiss")}</Button>
+                </div>
+            )}
+            {aliasPrefix && <AliasPrefix key={aliasPrefix.value} control={aliasPrefix} openRequest={prefixAsk} />}
             {bulk && (
                 <Link href="/tunnels/ssh-config" prefetch={false} className="inline-flex items-center gap-1.5 text-sm text-primary underline-offset-4 hover:underline">
                     {t("tidy.openTool")}
                     <ArrowRight size={14} aria-hidden />
                 </Link>
             )}
+            </div>
         </div>
     );
 }

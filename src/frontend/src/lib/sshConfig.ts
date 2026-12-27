@@ -346,17 +346,30 @@ function detectAwk(aliases: string[], me: string, legacy: string): string {
 const FILTER_AWK = `'BEGIN{n=split(x,A," ");for(i=1;i<=n;i++)X[A[i]]=1} /^# >>> telepy shared [^ ]+ >>>$/{h=1;k=0;hb=$0 "\\n";next} h{if($0~/^# <<< telepy shared /){h=0;if(k)printf "%s%s\\n",hb,$0;next} if(tolower($1)=="host"){o=$1;for(i=2;i<=NF;i++)if(!($i in X)){o=o " " $i;k=1};hb=hb o "\\n"}else hb=hb $0 "\\n";next} /^# >>> telepy [^ ]+ >>>$/{s=($4 in X)} !s{print} /^# <<< telepy [^ ]+ <<<$/{s=0}'`;
 
 /** 同一套同名偵測的 PowerShell 版（對讀進來的 `$text`；結果在 `$skip` 與 `$keep`）。/ The same detection in PowerShell. */
-function detectPowershell(aliases: string[], me: string, legacy: string): string[] {
-    return [
+function detectPowershell(aliases: string[], me: string, legacy: string, outside = true): string[] {
+    const lines = [
         `$names = @(${aliases.map((a) => `'${a}'`).join(", ")}); $me = '${me}'; $L = '${legacy}'`,
         `$blocks = [regex]::Matches($text + "\`n" + $conf, '(?ms)^# >>> telepy (\\S+) >>>[^\\S\\n]*\\n((?:(?!^# >>> telepy ).)*?)^# <<< telepy \\1 <<<')`,
         `$lh = ''; foreach ($b in $blocks) { if ($b.Groups[1].Value -eq $L -and $b.Groups[2].Value -match '(?m)^\\s*HostKeyAlias\\s+(\\S+)') { $lh = $Matches[1]; break } }`,
         `$skip = @(); foreach ($b in $blocks) { $a = $b.Groups[1].Value; if ($names -notcontains $a -or $a -eq $me -or $a -eq $L -or $skip -contains $a) { continue }; if ($b.Groups[2].Value -match '(?m)^\\s*(?:ProxyCommand\\s.*\\s(\\S+)|ProxyJump\\s+(\\S+))\\s*$') { $j = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }; if ($j -ne $me -and -not ($j -eq $L -and ($lh -eq '' -or $lh -eq $me))) { $skip += $a } } }`,
         `$keep = @($names | Where-Object { $skip -notcontains $_ })`,
+    ];
+    // 標記區塊之外手寫的同名 Host：安裝時提醒（移除時不提，那句話講的是安裝之後）。/ Hand-written Hosts of these names
+    // outside the blocks: said when installing (not when removing; the sentence is about after an install).
+    const notes = [
         `$outside = [regex]::Replace($text, '(?ms)^# >>> telepy (\\S+(?: \\S+)?) >>>.*?^# <<< telepy \\1 <<<', '')`,
         `foreach ($m in [regex]::Matches($outside, '(?m)^\\s*Host\\s+(.+?)\\s*$')) { foreach ($h in ($m.Groups[1].Value -split '\\s+')) { if ($keep -contains $h) { Write-Warning "Telepy: ~/.ssh/config also has its own Host $h outside the Telepy blocks; ssh reads the Telepy blocks first (telepy.conf is included at the top)." } } }`,
     ];
+    return outside ? [...lines, ...notes] : lines;
 }
+
+/** `$keep` 裡的別名的完整標記區塊從 `v` 拿掉（PowerShell；`$keep` 來自 [`detectPowershell`]）。/ Drops the complete marked blocks of the aliases in `$keep` from `v`. */
+function stripKeptPowershell(v: string): string {
+    return `if ($keep.Count) { $g = '(' + (($keep | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')'; ${v} = [regex]::Replace(${v}, "(?ms)^# >>> telepy $g >>>[^\\S\\n]*\\n(?:(?!^# >>> telepy ).)*?^# <<< telepy \\1 <<<[^\\S\\n]*(\\n|\\z)", '') }`;
+}
+
+/** 移除指令沒動別台 Telepy 的同名區塊時說的話（指令裡的英文）。/ What a remove command says when it left another server's blocks alone. */
+const LEFT_NOTE = "left alone, another Telepy server uses these names here:";
 
 /** 別台 Telepy 的同名裝置沒覆蓋時給的提示（指令裡的英文，網頁另有說明）。/ The note when same-name devices were kept. */
 const KEPT_NOTE = "another Telepy server already uses these names here. Set a name prefix for this server in the Telepy SSH config dialog, then run the new command.";
@@ -444,10 +457,7 @@ export function installCommand(shell: ConfigShell, stanzas: ConfigStanza[], know
     // [IO.File]: ReadAllText drops a BOM and WriteAllText writes UTF-8 without one (Windows OpenSSH chokes on a BOM).
     const keyList = keyAliases.map((a) => `'${a}'`).join(", ");
     const names = `@(${aliases.map((a) => `'${a}'`).join(", ")})`;
-    const strip = (v: string) =>
-        detect
-            ? `if ($keep.Count) { $g = '(' + (($keep | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')'; ${v} = [regex]::Replace(${v}, "(?ms)^# >>> telepy $g >>>[^\\S\\n]*\\n(?:(?!^# >>> telepy ).)*?^# <<< telepy \\1 <<<[^\\S\\n]*(\\n|\\z)", '') }`
-            : `${v} = [regex]::Replace(${v}, '${stripRegex(aliases)}', '')`;
+    const strip = (v: string) => (detect ? stripKeptPowershell(v) : `${v} = [regex]::Replace(${v}, '${stripRegex(aliases)}', '')`);
     const body = [
         ...(hostKeys
             ? [
@@ -489,33 +499,139 @@ export function installCommand(shell: ConfigShell, stanzas: ConfigStanza[], know
 
 /**
  * 只拿掉這些別名的區塊（伺服器區塊留著，其他裝置還要用），~/.ssh/config 與 telepy.conf 兩個檔都看（舊版寫在 config 裡）；
- * `server` 有給時，這台共用區塊的 Host 行也拿掉這些名字。
+ * `server` 有給時，這台共用區塊的 Host 行也拿掉這些名字。`mine`（這台的伺服器別名與舊版共用別名）有給時，**別台 Telepy
+ * 的同名區塊不動**（跟安裝指令同一套偵測，[`detectAwk`]）並說是哪些：要拿掉的名稱常常正是兩台伺服器撞名的那個（所以
+ * 才去設前綴），不分辨的話會把別台還在用的區塊刪掉。
  * Remove just these aliases' blocks (the server block stays), from both ~/.ssh/config (older installs wrote there) and
- * telepy.conf; with `server`, their names also leave this server's shared blocks.
+ * telepy.conf; with `server`, their names also leave this server's shared blocks. With `mine` (this server's alias
+ * and the old shared one), **a block of that name that is another Telepy server's is left alone** (the install
+ * command's own detection, [`detectAwk`]) and named: the names to remove are often exactly the ones two servers
+ * share (which is why a prefix was set), and without telling them apart the other server's working block would go.
  */
-export function removeCommand(shell: ConfigShell, aliases: string[], server?: string | null): string {
+export function removeCommand(shell: ConfigShell, aliases: string[], server?: string | null, mine?: LegacyServer | null): string {
     if (shell === "posix") {
-        const strip = (f: string) => `{ [ ! -f ${f} ] || { cp ${f} ${f}.bak && awk ${stripAwk(aliases, false, server)} ${f}.bak > ${f}; }; }`;
-        return `${strip("~/.ssh/config")} && ${strip(INCLUDED_PATH)}\n`;
+        const strip = (f: string) => `{ [ ! -f ${f} ] || { cp ${f} ${f}.bak && awk ${stripAwk(aliases, !!mine, server)} ${f}.bak > ${f}; }; }`;
+        const both = `${INCLUDED_PATH}.both`;
+        // 兩個檔接起來偵測（少一個也行）；手寫同名 Host 的那句話是講安裝之後的，這裡不印。/ Both files joined for the
+        // detection (either may be missing); the note about hand-written Hosts is about after an install, so not here.
+        const detect = mine ? `telepy_skip=$({ cat ~/.ssh/config ${INCLUDED_PATH} > ${both}; awk ${detectAwk(aliases, mine.me, mine.alias)} ${both} ${both}; rm -f ${both}; } 2>/dev/null)\n` : "";
+        const said = mine ? `[ -z "$telepy_skip" ] || echo "Telepy: ${LEFT_NOTE} $telepy_skip" >&2\n` : "";
+        return `${detect}${strip("~/.ssh/config")} && ${strip(INCLUDED_PATH)}\n${said}`;
+    }
+    const names = `@(${aliases.map((a) => `'${a}'`).join(", ")})`;
+    if (mine) {
+        const one = (v: string, path: string) => [
+            `if (Test-Path ${path}) { Copy-Item ${path} "${path}.bak" -Force`,
+            stripKeptPowershell(v),
+            ...(server ? releaseSharedPowershell(v, server, "$keep") : []),
+            `[IO.File]::WriteAllText(${path}, ${v}) }`,
+        ];
+        return [
+            `$cfg = "$HOME\\.ssh\\config"; $inc = "$HOME\\.ssh\\${INCLUDED_FILE}"`,
+            `$text = ''; if (Test-Path $cfg) { $text = [IO.File]::ReadAllText($cfg) }`,
+            `$conf = ''; if (Test-Path $inc) { $conf = [IO.File]::ReadAllText($inc) }`,
+            ...detectPowershell(aliases, mine.me, mine.alias, false),
+            ...one("$text", "$cfg"),
+            ...one("$conf", "$inc"),
+            `if ($skip.Count) { Write-Warning "Telepy: ${LEFT_NOTE} $($skip -join ', ')" }`,
+        ].join("\n") + "\n";
     }
     const one = (path: string) => [
         `$f = ${path}; if (Test-Path $f) { Copy-Item $f "$f.bak" -Force`,
         `$text = [regex]::Replace([IO.File]::ReadAllText($f), '${stripRegex(aliases)}', '')`,
-        ...(server ? releaseSharedPowershell("$text", server, `@(${aliases.map((a) => `'${a}'`).join(", ")})`) : []),
+        ...(server ? releaseSharedPowershell("$text", server, names) : []),
         "[IO.File]::WriteAllText($f, $text) }",
     ];
     return [...one(`"$HOME\\.ssh\\config"`), ...one(`"$HOME\\.ssh\\${INCLUDED_FILE}"`)].join("\n") + "\n";
 }
 
+/** 裝置區塊認得出是哪條通道的那一行的值（`HostKeyAlias <伺服器別名>-device-<通道 id>`）。/ The value of the line that tells a device block's tunnel. */
+export function deviceKeyAlias(stanza: ConfigStanza): string | null {
+    return stanza.options.find((o) => o.key.toLowerCase() === "hostkeyalias")?.value ?? null;
+}
+
 /**
- * PowerShell 版：`variable` 裡這台的共用區塊，Host 行拿掉 `names`（一個陣列運算式），沒有名字了整段拿掉。
+ * 「這些裝置只留現在這組名稱」：這台伺服器替這些通道寫的完整標記區塊（照 `HostKeyAlias <伺服器>-device-<id>` 認，改名、
+ * 換前綴、換帳號都不變），名稱不在 `keep` 裡的就拿掉，共用區塊的 Host 行也拿掉那些名稱；拿掉了哪些會說，一個都沒有也說。
+ * 為什麼照身分而不是照名稱：舊名稱是什麼，網頁只能猜（撞名時後端加的 `-2`、當時勾了哪些帳號、通道改過名），猜錯就會
+ * 漏掉真的舊名稱，甚至把伺服器區塊列進去。照身分就不可能碰到伺服器區塊（它沒有 `-device-`）或別台 Telepy 的區塊
+ * （伺服器別名不同）。沒有這一行的很舊的區塊認不出來，留著。
+ * "These devices keep only the names of now": this server's complete marked blocks for these tunnels (told by
+ * `HostKeyAlias <server>-device-<id>`, which survives a rename, a prefix and another account) whose name is not in
+ * `keep` are removed, and their names leave the shared blocks' Host lines; what was removed is said, and so is
+ * "none". Why by identity and not by name: what the old names were the web can only guess (the `-2` the backend puts
+ * on a clash, which accounts were ticked then, a renamed tunnel), and a wrong guess misses the real old name or even
+ * lists the server block. By identity the server block (no `-device-`) and another Telepy server's blocks (another
+ * server alias) cannot be touched. A very old block without that line is not recognised and stays.
+ */
+export function removeOtherNamesCommand(shell: ConfigShell, keep: string[], deviceKeys: string[], server: string): string {
+    const removed = "removed these devices' blocks under other names:";
+    const none = "these devices have no block under another name here; nothing was changed.";
+    if (shell === "posix") {
+        const both = `${INCLUDED_PATH}.both`;
+        // dk = 這些裝置的 HostKeyAlias，kn = 現在要留的名稱。/ dk = these devices' HostKeyAlias values, kn = the names kept now.
+        const sets = `-v dk='${deviceKeys.join(" ")}' -v kn='${keep.join(" ")}'`;
+        const begin = `n=split(dk,A," ");for(i=1;i<=n;i++)D[A[i]]=1;n=split(kn,B," ");for(i=1;i<=n;i++)N[B[i]]=1`;
+        // 兩個檔接起來找，印出 `<共用行要放掉的名稱>|<拿掉的名稱>`：照身分該拿掉的區塊叫什麼（回報用）；其中這台伺服器
+        // 已經沒有別的區塊（留下來的）叫這個名稱的，才從共用區塊的 Host 行放掉——裝置改了名、舊名稱被這台的另一台裝置
+        // 接手時，那台還要靠共用行上的名稱拿到共用的設定。
+        // Both files joined, printing `<names the shared lines let go of>|<names removed>`: what the blocks to remove
+        // by identity are called (for the report); of those, only a name no other block of this server (one that
+        // stays) carries leaves the shared Host lines. When a device was renamed and another device of this server
+        // took its old name, that one still gets the shared settings through its name on the shared line.
+        const find = `${sets} -v M='${server}' 'BEGIN{${begin}} /^# >>> telepy [^ ]+ >>>$/{a=$4;ins=1;hk="";next} ins&&$0=="# <<< telepy " a " <<<"{ins=0;if((hk in D)&&!(a in N)){if(!(a in S)){S[a]=1;L[++m]=a}}else if(index(hk,M "-device-")==1)T[a]=1;next} ins&&hk==""&&tolower($1)=="hostkeyalias"{hk=$2} END{for(i=1;i<=m;i++){if(!(L[i] in T))r=r L[i] " ";o=o L[i] " "};printf "%s|%s",r,o}'`;
+        // 每個檔：區塊**一個一個照身分**決定去留（同名但別人的區塊留著），這台共用區塊的 Host 行放掉 `rl`；沒有結尾
+        // 標記的區塊原樣印回去。/ Per file: each block is decided **by its own identity** (a block of the same name that
+        // is someone else's stays), this server's shared Host lines let go of `rl`; an unterminated block is printed
+        // back as it was.
+        const strip = `${sets} -v rl="\${telepy_old%%|*}" -v M='${server}' 'BEGIN{${begin};n=split(rl,C," ");for(i=1;i<=n;i++)R[C[i]]=1;SO="# >>> telepy shared " M " >>>";SC="# <<< telepy shared " M " <<<"} h{if($0==SC){if(!hl||k)printf "%s%s\\n",hb,$0;h=0;next} if($0~/^# >>> telepy /){printf "%s",hr;h=0} else {hr=hr $0 "\\n";if(tolower($1)=="host"){hl=1;o=$1;for(i=2;i<=NF;i++)if(!($i in R)){o=o " " $i;k=1};hb=hb o "\\n"}else hb=hb $0 "\\n";next}} /^# >>> telepy [^ ]+ >>>$/{if(s)printf "%s",b;s=1;c=$4;b=$0 "\\n";hk="";next} s{b=b $0 "\\n";if($0=="# <<< telepy " c " <<<"){s=0;if(!((hk in D)&&!(c in N)))printf "%s",b;b="";next} if(hk==""&&tolower($1)=="hostkeyalias")hk=$2;next} !s&&$0==SO{h=1;k=0;hl=0;hb=$0 "\\n";hr=hb;next} 1;END{if(s)printf "%s",b;if(h)printf "%s",hr}'`;
+        const one = (f: string) => `{ [ ! -f ${f} ] || { cp ${f} ${f}.bak && awk ${strip} ${f}.bak > ${f}; }; }`;
+        return [
+            `telepy_old=$({ cat ~/.ssh/config ${INCLUDED_PATH} > ${both}; awk ${find} ${both}; rm -f ${both}; } 2>/dev/null)`,
+            `if [ -n "\${telepy_old#*|}" ]; then ${one("~/.ssh/config")} && ${one(INCLUDED_PATH)} && echo "Telepy: ${removed} \${telepy_old#*|}" >&2; else echo "Telepy: ${none}" >&2; fi`,
+        ].join("\n") + "\n";
+    }
+    const list = (items: string[]) => `@(${items.map((a) => `'${a}'`).join(", ")})`;
+    const one = (v: string, path: string) => [
+        `if (Test-Path ${path}) { Copy-Item ${path} "${path}.bak" -Force`,
+        `${v} = [regex]::Replace(${v}, $block + '[^\\S\\n]*(\\n|\\z)', $byIdentity)`,
+        ...releaseSharedPowershell(v, server, "$release"),
+        `[IO.File]::WriteAllText(${path}, ${v}) }`,
+    ];
+    return [
+        `$cfg = "$HOME\\.ssh\\config"; $inc = "$HOME\\.ssh\\${INCLUDED_FILE}"`,
+        `$text = ''; if (Test-Path $cfg) { $text = [IO.File]::ReadAllText($cfg) }`,
+        `$conf = ''; if (Test-Path $inc) { $conf = [IO.File]::ReadAllText($inc) }`,
+        `$keys = ${list(deviceKeys)}; $now = ${list(keep)}; $mine = '${server}-device-'`,
+        `$block = '(?ms)^# >>> telepy (\\S+) >>>[^\\S\\n]*\\n((?:(?!^# >>> telepy ).)*?)^# <<< telepy \\1 <<<'`,
+        // 一個區塊是不是「這些裝置、名稱不是現在這組」：名稱分大小寫（ssh 的 Host 也分）。/ Whether a block is "one of
+        // these devices under a name that is not one of now": names by exact case (as ssh's Host is).
+        `$isOld = { param($name, $body) ($now -cnotcontains $name) -and ($body -match '(?m)^\\s*HostKeyAlias\\s+(\\S+)\\s*$') -and ($keys -ccontains $Matches[1]) }`,
+        // `$old` = 拿掉的名稱；`$stays` = 這台伺服器留下來的區塊的名稱；共用行只放掉沒人接手的（`$release`）。
+        // `$old` = the names removed; `$stays` = the names of this server's blocks that stay; the shared lines let go
+        // only of names nobody took over (`$release`).
+        `$old = @(); $stays = @(); foreach ($b in [regex]::Matches($text + "\`n" + $conf, $block)) { $a = $b.Groups[1].Value; if (& $isOld $a $b.Groups[2].Value) { if ($old -cnotcontains $a) { $old += $a } } elseif (($b.Groups[2].Value -match '(?m)^\\s*HostKeyAlias\\s+(\\S+)\\s*$') -and $Matches[1].StartsWith($mine, [StringComparison]::Ordinal)) { $stays += $a } }`,
+        `$release = @($old | Where-Object { $stays -cnotcontains $_ })`,
+        // 每個區塊照自己的身分決定去留（同名但別人的區塊留著）。/ Each block is decided by its own identity (a block
+        // of the same name that is someone else's stays).
+        `$byIdentity = { param($m) if (& $isOld $m.Groups[1].Value $m.Groups[2].Value) { '' } else { $m.Value } }`,
+        `if ($old.Count) {`,
+        ...one("$text", "$cfg"),
+        ...one("$conf", "$inc"),
+        `Write-Warning "Telepy: ${removed} $($old -join ', ')" } else { Write-Warning "Telepy: ${none}" }`,
+    ].join("\n") + "\n";
+}
+
+/**
+ * PowerShell 版：`variable` 裡這台的共用區塊，Host 行拿掉 `names`（一個陣列運算式），沒有名字了整段拿掉。名稱分大小寫
+ * （ssh 的 Host 也分，awk 版本來就分）：`work-pi` 與 `Work-pi` 是兩個名稱，拿掉一個不能把另一個帶走。
  * The PowerShell form: in `variable`, this server's shared blocks lose `names` (an array expression) from their Host
  * line, and go entirely once no name is left.
  */
 function releaseSharedPowershell(variable: string, server: string, names: string): string[] {
     return [
         `$drop = ${names}; $S = [regex]::Escape('${server}')`,
-        `${variable} = [regex]::Replace(${variable}, "(?ms)^# >>> telepy shared $S >>>[^\\S\\n]*\\n(?:(?!^# >>> telepy ).)*?^# <<< telepy shared $S <<<[^\\S\\n]*(\\n|\\z)", { param($m) $hl = $false; $k = $false; $out = foreach ($l in ($m.Value -split "\`n")) { if ($l -match '^\\s*Host\\s+(.*?)\\s*$') { $hl = $true; $names = @($Matches[1] -split '\\s+' | Where-Object { $drop -notcontains $_ }); if ($names.Count) { $k = $true; 'Host ' + ($names -join ' ') } } else { $l } }; if ($hl -and -not $k) { '' } else { $out -join "\`n" } })`,
+        `${variable} = [regex]::Replace(${variable}, "(?ms)^# >>> telepy shared $S >>>[^\\S\\n]*\\n(?:(?!^# >>> telepy ).)*?^# <<< telepy shared $S <<<[^\\S\\n]*(\\n|\\z)", { param($m) $hl = $false; $k = $false; $out = foreach ($l in ($m.Value -split "\`n")) { if ($l -match '^\\s*Host\\s+(.*?)\\s*$') { $hl = $true; $names = @($Matches[1] -split '\\s+' | Where-Object { $drop -cnotcontains $_ }); if ($names.Count) { $k = $true; 'Host ' + ($names -join ' ') } } else { $l } }; if ($hl -and -not $k) { '' } else { $out -join "\`n" } })`,
     ];
 }
 

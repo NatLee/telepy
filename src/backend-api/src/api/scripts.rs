@@ -141,9 +141,16 @@ async fn alias_prefix(state: &AppState, user_id: i64) -> ApiResult<String> {
     Ok(db::users::settings_for(&state.db, user_id).await?.map(|s| s.ssh_alias_prefix).unwrap_or_default())
 }
 
+/// 別名怎麼取、取出來的字要不要提醒：這個人的前綴，與管理員的名單。/ How aliases are made and whether one is worth a
+/// word: this person's prefix, and the administrators' list.
+struct Names<'a> {
+    prefix: &'a str,
+    refused: &'a str,
+}
+
 /// 一台裝置的 Host 區塊（附在 `out` 後面）與給前端的別名清單。`used` = 已經用掉的別名（多台時避免重複）。
 /// One device's Host stanzas (appended to `out`) and the alias list for the frontend; `used` = aliases taken already.
-fn push_device_stanzas(out: &mut String, t: &Tunnel, accounts: &[&db::tunnels::UsernameWithCreator], server_alias: &str, prefix: &str, used: &mut HashSet<String>, key: &scripts::DeviceHostKey) -> Vec<Value> {
+fn push_device_stanzas(out: &mut String, t: &Tunnel, accounts: &[&db::tunnels::UsernameWithCreator], server_alias: &str, names: &Names<'_>, used: &mut HashSet<String>, key: &scripts::DeviceHostKey) -> Vec<Value> {
     // 名稱不合規則的舊帳號（`crate::account_name`）不產生區塊，也不佔別名：名稱裡的換行會寫進別人筆電的 ssh config。
     // Accounts whose name breaks the rule get no stanza and take no alias: a line break in the name would land in
     // someone's ssh config.
@@ -158,8 +165,8 @@ fn push_device_stanzas(out: &mut String, t: &Tunnel, accounts: &[&db::tunnels::U
             ok
         })
         .collect();
-    let names: Vec<&str> = accounts.iter().map(|u| u.username.as_str()).collect();
-    let aliases = scripts::device_aliases(prefix, &t.host_friendly_name, &names, used);
+    let usernames: Vec<&str> = accounts.iter().map(|u| u.username.as_str()).collect();
+    let aliases = scripts::device_aliases(names.prefix, &t.host_friendly_name, &usernames, used);
     // 結構化欄位給前端的指令速查（-L/-R/-D/-J 指令要用跟 config 一模一樣的 Host 別名）。
     // Structured fields for the frontend command sheet (commands must use the exact Host aliases above).
     accounts
@@ -167,7 +174,13 @@ fn push_device_stanzas(out: &mut String, t: &Tunnel, accounts: &[&db::tunnels::U
         .zip(aliases)
         .map(|(u, alias)| {
             out.push_str(&scripts::render_client_config(&alias, &u.username, &t.host_friendly_name, t.reverse_port, server_alias, key));
-            json!({ "alias": alias, "username": u.username, "username_id": u.id })
+            let mut host = json!({ "alias": alias, "username": u.username, "username_id": u.id });
+            // 這個字在那台電腦上還有別的意思時才有 `also`（`tunnel_names_refused::also`）。/ `also` only when the
+            // word means something else on that computer.
+            if let (Some(also), Some(fields)) = (crate::tunnel_names_refused::also(names.refused, &alias), host.as_object_mut()) {
+                fields.insert("also".into(), json!(also.code()));
+            }
+            host
         })
         .collect()
 }
@@ -203,11 +216,12 @@ async fn config(
         part.text.push_str(CLIENT_STEM);
     }
     let prefix = alias_prefix(&state, user.id).await?;
+    let refused = db::settings::tunnel_names_refused(&state.db).await?;
     let pins = if selected.is_empty() { Vec::new() } else { db::host_keys::pinned_lines(&state.db, t.id).await? };
     let (key_alias, pinned) = part.device_key(&state, t.id, &pins);
     let ServerPart { text: mut out, alias: server_alias, mut fields, .. } = part;
     let key = scripts::DeviceHostKey { alias: &key_alias, pinned };
-    let hosts = push_device_stanzas(&mut out, &t, &selected, &server_alias, &prefix, &mut HashSet::from([server_alias.clone()]), &key);
+    let hosts = push_device_stanzas(&mut out, &t, &selected, &server_alias, &Names { prefix: &prefix, refused: &refused }, &mut HashSet::from([server_alias.clone()]), &key);
     fields.insert("alias_prefix".into(), json!(prefix));
     // 隧道的預設帳號（我能用的話），前端拿來決定一開始勾哪個。/ The tunnel's default account, when I may use it.
     let default_id = t.default_username_id.filter(|d| all.iter().any(|u| u.id == *d));
@@ -264,6 +278,8 @@ async fn config_many(
 
     let mut used: HashSet<String> = HashSet::from([server_alias.clone()]);
     let prefix = alias_prefix(&state, user.id).await?;
+    let refused = db::settings::tunnel_names_refused(&state.db).await?;
+    let names = Names { prefix: &prefix, refused: &refused };
     let mut listed = Vec::new();
     let mut skipped = Vec::new();
     for t in &tunnels {
@@ -285,7 +301,7 @@ async fn config_many(
         }
         let (key_alias, pinned) = part.device_key(&state, t.id, all_pins.get(&t.id).map(Vec::as_slice).unwrap_or_default());
         let key = scripts::DeviceHostKey { alias: &key_alias, pinned };
-        let hosts = push_device_stanzas(&mut part.text, t, &chosen, &server_alias, &prefix, &mut used, &key);
+        let hosts = push_device_stanzas(&mut part.text, t, &chosen, &server_alias, &names, &mut used, &key);
         let usernames: Vec<Value> = allowed.iter().map(|u| json!({ "id": u.id, "username": u.username })).collect();
         let default_id = t.default_username_id.filter(|d| allowed.iter().any(|u| u.id == *d));
         listed.push(json!({ "id": t.id, "name": t.host_friendly_name, "reverse_port": t.reverse_port, "hosts": hosts, "usernames": usernames, "default_username_id": default_id, "picked": picks.contains_key(&t.id) }));

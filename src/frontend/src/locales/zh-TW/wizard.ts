@@ -33,7 +33,7 @@ export const wizard: Record<keyof typeof source, string> = {
     "wizard.deviceKeyName": "Telepy 給這台裝置的金鑰",
     "wizard.userKeyN": "你的金鑰 {n}",
     "wizard.noServiceKeys": "找不到服務金鑰，請管理員檢查後端的 web-service 金鑰。",
-    "wizard.sshConfigBody": "將這段加入本機的 {path}，即可直接透過 SSH 連線。",
+    "wizard.sshConfigBody": "要從你自己的電腦直接用 ssh 連，它的 {path} 裡要有這台裝置。一行指令就能加好，也可以手動貼上區塊。",
     "wizard.goToDashboard": "通道總覽",
     // 拓撲圖 / Diagram
     "wizard.diagram.rtt": "已上線 · {ms} ms",

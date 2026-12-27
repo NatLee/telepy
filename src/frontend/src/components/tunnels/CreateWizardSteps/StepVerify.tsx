@@ -5,7 +5,7 @@
  */
 "use client";
 
-import React from "react";
+import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import {
     AlertTriangle,
@@ -23,7 +23,10 @@ import {
     type LucideIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { CodeBlock } from "@/components/ui/CodeBlock";
+import { SshConfigInstall } from "@/components/sshconfig/SshConfigInstall";
+import type { ConfigPart } from "@/components/sshconfig/ConfigRouteMap";
+import { parseServerStanzas, splitServer } from "@/lib/sshConfig";
+import { withoutPrefix } from "@/lib/aliasPrefix";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
 import { getTerminalPageUrl } from "@/lib/tunnelUrls";
@@ -85,6 +88,9 @@ export function StepVerify({ wizard }: { wizard: CreateTunnelWizard }) {
     const { t, tn } = useI18n();
     const created = wizard.created!;
     const v = wizard.verify;
+    const config = v.configData;
+    const stanzas = useMemo(() => splitServer(config ? parseServerStanzas(config.config, [config.server.alias, ...(config.hosts ?? []).map((h) => h.alias)]) : [], config?.server.alias), [config]);
+    const [active, setActive] = useState<ConfigPart | null>(null);
     const accounts = wizard.accounts.list;
     const connected = wizard.connected;
     const tunnel = { id: created.id, reverse_port: created.reversePort };
@@ -182,10 +188,33 @@ export function StepVerify({ wizard }: { wizard: CreateTunnelWizard }) {
 
             <Disclosure title={t("wizard.verify.laptopTitle")} icon={<FileCode2 size={15} />}>
                 <p className="mb-2 text-xs text-muted-foreground">{tn("wizard.sshConfigBody", { path: <Code>~/.ssh/config</Code> })}</p>
-                {v.configLoading ? (
+                {v.configLoading && !config ? (
                     <div className="flex justify-center py-6"><Loader2 size={18} className="animate-spin text-muted-foreground" /></div>
+                ) : config ? (
+                    // 跟 SSH 設定對話框同一個安裝元件：指令會先抓 telepy-carrier、存主機金鑰，也列出會加的名稱。
+                    // The same installer as the SSH config dialog: its command fetches telepy-carrier and saves the host
+                    // keys first, and the names it adds are listed.
+                    // 重讀期間（改了前綴，或改了帳號再回來）安裝元件自己會先擱著（`rereading`）；它的「再試一次」要按得到，
+                    // 所以這裡不再包一層停用的範圍。/ While it reads again (a changed prefix, or back from changing
+                    // accounts) the installer sets itself aside (`rereading`); its "Try again" must stay clickable, so
+                    // no second inert wrapper here.
+                    <div className="text-sm">
+                        <SshConfigInstall
+                            serverStanza={stanzas.server}
+                            deviceStanzas={stanzas.devices}
+                            knownHosts={config.known_hosts}
+                            carrierUrl={config.carrier_url}
+                            legacyAlias={config.server.legacy_alias}
+                            hosts={config.hosts}
+                            serverHost={config.server.host}
+                            rereading={v.configLoading}
+                            aliasPrefix={{ value: config.alias_prefix ?? "", example: withoutPrefix(config.hosts?.[0]?.alias, config.alias_prefix ?? ""), onSave: v.saveConfigPrefix }}
+                            active={active}
+                            onActive={setActive}
+                        />
+                    </div>
                 ) : (
-                    <CodeBlock language="txt" value={v.configContent} />
+                    <p className="text-sm text-muted-foreground">{t(v.configProblem === "error" ? "wizard.configError" : "wizard.noConfig")}</p>
                 )}
             </Disclosure>
 

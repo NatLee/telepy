@@ -22,7 +22,8 @@ export interface TunnelConfigData {
     default_username_id?: number | null;
     /** 我的裝置別名前綴（個人設定，空 = 不加）。/ My device alias prefix (personal setting; empty = none). */
     alias_prefix?: string;
-    hosts: { alias: string; username: string; username_id: number }[];
+    /** `also`：這個字在電腦上還有別的意思（`lib/hostNames.ts`）。/ `also`: the word means something else on a computer. */
+    hosts: { alias: string; username: string; username_id: number; also?: string | null }[];
     reverse_port: number;
     /** 筆電要存成 known_hosts_path 的行（Telepy 的主機金鑰）；gateway 沒有金鑰時是空字串。/ Lines to save as known_hosts_path. */
     known_hosts: string;

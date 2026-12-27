@@ -7,7 +7,8 @@ import { useI18n } from "@/lib/i18n";
 import { useDeviceKeys } from "@/hooks/useDeviceKeys";
 import { parseServerStanzas, splitServer } from "@/lib/sshConfig";
 import { firstAccount, toggleAccount } from "@/lib/bulkSshConfig";
-import { saveAliasPrefix } from "@/lib/aliasPrefix";
+import { prefixStore, reportPrefix, saveAliasPrefix } from "@/lib/aliasPrefix";
+import { useAliasPrefixHistory } from "@/hooks/useAliasPrefixHistory";
 import { useNotificationHandlers } from "@/lib/websocket";
 import { NOTIFICATION_ACTIONS } from "@/types/notification";
 import type { TunnelConfigData } from "@/hooks/useCheatsheetPage";
@@ -32,6 +33,9 @@ export function useConfigModal(isOpen: boolean, tunnelId: number | null) {
     const fetchConfig = useCallback(async (ids: number[] | null) => {
         if (!tunnelId) return;
         setLoading(true);
+        // 出發時的前綴版本：回來時告訴整頁「這一版讀到的前綴是什麼」。/ The prefix version at the start: the answer
+        // tells the page what prefix was read under it.
+        const asked = prefixStore.get().version;
         try {
             const res = await apiFetch(configPath(tunnelId, { username_ids: ids?.join(",") }));
             if (!res.ok) {
@@ -52,6 +56,7 @@ export function useConfigModal(isOpen: boolean, tunnelId: number | null) {
                 }
             }
             setData(body);
+            reportPrefix(asked, body.alias_prefix ?? "");
         } catch (e) {
             showError((e instanceof Error && e.message) || t("config.loadFailedGeneric"));
         } finally {
@@ -109,12 +114,17 @@ export function useConfigModal(isOpen: boolean, tunnelId: number | null) {
     const toggleUser = (id: number) => choose(toggleAccount(selectedIds, id, order));
     const selectAllUsers = () => choose(order);
 
-    /** 存前綴，成功就用新的別名重抓。/ Save the prefix and refetch with the new aliases. */
-    const savePrefix = async (prefix: string) => {
-        const err = await saveAliasPrefix(prefix, t("config.prefix.saveFailed"));
-        if (!err) await fetchConfig(selectedIds.length ? selectedIds : null);
-        return err;
-    };
+    /** 存前綴；成功後下面的 effect 用新的別名重抓。/ Save the prefix; on success the effect below reads again with the new aliases. */
+    const savePrefix = (prefix: string) => saveAliasPrefix(prefix, t("config.prefix.saveFailed"));
+    // 前綴存了（這裡或這一頁別的地方）：別名都變了，照現在勾的帳號重抓。/ The prefix was saved (here or elsewhere on
+    // this page): every alias changed, so read again for the accounts ticked now.
+    const { version: prefixVersion } = useAliasPrefixHistory();
+    const prefixSeen = useRef(prefixVersion);
+    useEffect(() => {
+        if (prefixSeen.current === prefixVersion) return;
+        prefixSeen.current = prefixVersion;
+        if (isOpen && tunnelId) void fetchConfig(selectedNow.current.length ? selectedNow.current : null);
+    }, [prefixVersion, isOpen, tunnelId, fetchConfig]);
 
     // 伺服器區塊 = 別名等於後端給的 server.alias，其餘是裝置區塊（每個帳號一個）。
     // The server stanza is the one named server.alias; the rest are device stanzas (one per account).

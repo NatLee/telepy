@@ -12,12 +12,20 @@ import { hasFeature } from "@/lib/features";
 import { fetchCliSignIns, fetchTunnelConfig, readSavedMode, sanitizeAlias, saveMode, type TunnelConfigData } from "@/lib/connectData";
 import { segmentsToString, shellSegments, type ConnectMode, type ConnectTarget } from "@/lib/forwardRecipes";
 import { useSetupChecklist } from "@/hooks/useSetupChecklist";
+import { reportPrefix, saveAliasPrefix } from "@/lib/aliasPrefix";
+import { useAliasPrefixHistory } from "@/hooks/useAliasPrefixHistory";
+import { useI18n } from "@/lib/i18n";
 import type { Tunnel } from "@/types/tunnel";
 
 export function useTunnelConnect(tunnel: Pick<Tunnel, "id" | "host_friendly_name" | "reverse_port">, online: boolean) {
     const { user } = useAuth();
     const canSeeSignIns = hasFeature(user, "mcp.connect");
     const tunnelId = tunnel.id;
+    const { t } = useI18n();
+    // 前綴一存（這裡，或這一頁上開著的對話框）別名都變了：設定跟著重讀。/ A saved prefix (here, or in a dialog open
+    // over this page) changes every alias: the config is read again with it.
+    const { version: round } = useAliasPrefixHistory();
+    const savePrefix = useCallback((prefix: string) => saveAliasPrefix(prefix, t("config.prefix.saveFailed")), [t]);
 
     const [config, setConfig] = useState<{ tunnelId: number; data: TunnelConfigData | null } | null>(null);
     const [usernameChoice, setUsernameChoice] = useState<number | null>(null);
@@ -50,12 +58,14 @@ export function useTunnelConnect(tunnel: Pick<Tunnel, "id" | "host_friendly_name
         let cancelled = false;
         (async () => {
             const data = await fetchTunnelConfig(tunnelId, usernameChoice).catch(() => null);
-            if (!cancelled) setConfig({ tunnelId, data });
+            if (cancelled) return;
+            setConfig({ tunnelId, data });
+            if (data) reportPrefix(round, data.alias_prefix ?? "");
         })();
         return () => {
             cancelled = true;
         };
-    }, [tunnelId, usernameChoice]);
+    }, [tunnelId, usernameChoice, round]);
 
     // 換了通道、新的還沒回來時不拿上一條的。/ Never the previous tunnel's config while the new one loads.
     const loaded = config !== null && config.tunnelId === tunnelId;
@@ -87,6 +97,7 @@ export function useTunnelConnect(tunnel: Pick<Tunnel, "id" | "host_friendly_name
         alias: target.alias,
         mode,
         setMode,
+        savePrefix,
         /** 開一個 shell 的那一行。/ The one line that opens a shell. */
         command: segmentsToString(shellSegments(target)),
         checklist,

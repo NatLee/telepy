@@ -1,3 +1,5 @@
+import { reportPrefix, saveAliasPrefix } from "@/lib/aliasPrefix";
+import { useAliasPrefixHistory } from "@/hooks/useAliasPrefixHistory";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { apiFetch, readJson } from "@/lib/api";
@@ -41,6 +43,9 @@ export function useCheatsheetPage() {
     const [loadingTunnels, setLoadingTunnels] = useState(true);
     const [keyCount, setKeyCount] = useState<number | null>(null);
     const [config, setConfig] = useState<TunnelConfigData | null>(null);
+    // 前綴一存（這裡，或這一頁上開著的對話框）別名都變了：設定跟著重讀。/ A saved prefix (here, or in a dialog open
+    // over this page) changes every alias: the config is read again with it.
+    const { version: configRound } = useAliasPrefixHistory();
     const [loadingConfig, setLoadingConfig] = useState(false);
     // 使用者在「目標使用者」下拉選的值；只對選它時的那條隧道有效。/ The user's pick, valid only for the tunnel it was made on.
     const [userChoice, setUserChoice] = useState<{ tunnelId: number; usernameId: number } | null>(null);
@@ -145,7 +150,9 @@ export function useCheatsheetPage() {
                     if (!cancelled) { showError(t("config.loadFailed")); setConfig(null); }
                     return;
                 }
-                if (!cancelled) setConfig(data);
+                if (cancelled) return;
+                setConfig(data);
+                reportPrefix(configRound, data.alias_prefix ?? "");
             } catch (e: unknown) {
                 if (!cancelled) showError(e instanceof Error ? e.message : t("config.loadFailedGeneric"));
             } finally {
@@ -153,7 +160,10 @@ export function useCheatsheetPage() {
             }
         })();
         return () => { cancelled = true; };
-    }, [selectedId, requestedUsernameId, showError, t]);
+    }, [selectedId, requestedUsernameId, showError, t, configRound]);
+
+    /** 存前綴，成功就用新的別名重讀設定（整頁的指令跟著換）。/ Save the prefix and read the config again with the new aliases (every command on the page follows). */
+    const savePrefix = useCallback((prefix: string) => saveAliasPrefix(prefix, t("config.prefix.saveFailed")), [t]);
 
     const setUsernameId = useCallback((usernameId: number) => {
         if (selectedId !== null) setUserChoice({ tunnelId: selectedId, usernameId });
@@ -192,6 +202,6 @@ export function useCheatsheetPage() {
             mode,
             cliSignIns,
         },
-        actions: { setTunnel, setUsernameId, setMode },
+        actions: { setTunnel, setUsernameId, setMode, savePrefix },
     };
 }

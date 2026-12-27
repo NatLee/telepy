@@ -7,7 +7,7 @@
  * `ssh_alias_prefix`, e.g. `work-` → `ssh work-pi`) so two servers' devices of the same name can coexist. The install
  * command points here when it finds a clash. Opens by itself while a prefix is set.
  */
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { ChevronDown, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -30,9 +30,28 @@ export function prefixProblem(p: string): "chars" | "dash" | "long" | null {
     return null;
 }
 
-export function AliasPrefix({ control }: { control: AliasPrefixControl }) {
+export function AliasPrefix({ control, openRequest = 0 }: {
+    control: AliasPrefixControl;
+    /** 每加一就打開並把游標放進欄位（名稱列的「加前綴」）。/ Each increase opens it and focuses the field (the names row's "Add a prefix"). */
+    openRequest?: number;
+}) {
     const { t, tn } = useI18n();
-    const [open, setOpen] = useState(control.value !== "");
+    const [open, setOpen] = useState(control.value !== "" || openRequest > 0);
+    const field = useRef<HTMLInputElement>(null);
+    // 新的要求：打開（render 時就改，不等 effect），畫出來之後捲過去、放游標。/ A new request: opened while rendering
+    // (not in an effect), then scrolled to and focused once drawn.
+    const [seen, setSeen] = useState(openRequest);
+    if (openRequest !== seen) {
+        setSeen(openRequest);
+        setOpen(true);
+    }
+    const first = useRef(openRequest);
+    useEffect(() => {
+        if (openRequest === first.current) return;
+        first.current = openRequest;
+        field.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+        field.current?.focus({ preventScroll: true });
+    }, [openRequest]);
     const [draft, setDraft] = useState(control.value);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -69,6 +88,7 @@ export function AliasPrefix({ control }: { control: AliasPrefixControl }) {
                         }}
                     >
                         <Input
+                            ref={field}
                             value={draft}
                             onChange={(e) => {
                                 setDraft(e.target.value);

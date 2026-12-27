@@ -389,6 +389,8 @@ telepy config install --all --file ~/.ssh/config   # 只寫進一個檔，跟以
 
 網頁的 SSH 設定對話框或舊版 telepy 裝的主機在 `~/.ssh/telepy.conf`。`install` 或 `update` 在那裡找到這台伺服器的主機時會問你：換成新檔、全部刪掉，或是留著。留著的那些名字不會再寫進新檔，因為 ssh 會把兩個同名的主機一行一行拼在一起，結果誰都不像。沒有終端機就什麼都不問、什麼都不搬；腳本裡加 `--take-over` 就會換掉。和網頁對話框一樣，它不會去動屬於另一台 Telepy 伺服器的同名裝置。想讓兩邊並存，就在 SSH 設定對話框的「這台電腦上有好幾台 Telepy？」設一個名稱前綴。
 
+telepy 寫進去的主機名稱，從此就是你電腦上的一個字。其中有哪個在電腦上還有別的意思時（ssh 會把它讀成 IP 位址、它是 `localhost`、或伺服器的管理員把它列為另有所指的名稱），`install` 與 `update` 會在 stderr 說出來，加 `--print`、`--check` 時也會；`update --json` 則把它列在 `also` 底下。出路是替這台伺服器設名稱前綴（在網頁的 SSH 設定對話框設定），之後 `telepy config update` 會寫入新名稱，並把舊名稱從它的檔案裡拿掉。詳見[通道名稱](device-connections-identity.zh-TW.md)。
+
 `config tidy` 則是幫你簡化現有的設定檔：
 
 ```sh
