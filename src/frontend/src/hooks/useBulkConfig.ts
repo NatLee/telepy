@@ -5,7 +5,8 @@ import { useToast } from "@/components/ui/Toast";
 import { useNotificationHandlers } from "@/lib/websocket";
 import { NOTIFICATION_ACTIONS } from "@/types/notification";
 import { pickParam, planIsEmpty, splitBulkConfig, type BulkAccounts, type BulkConfigData, type KeyPlan } from "@/lib/bulkSshConfig";
-import { saveAliasPrefix } from "@/lib/aliasPrefix";
+import { useAliasPrefixHistory } from "@/hooks/useAliasPrefixHistory";
+import { reportPrefix, saveAliasPrefix } from "@/lib/aliasPrefix";
 import type { KeyDevice, UserKey } from "@/types/keys";
 import { configPath } from "@/lib/configPath";
 import { freshness } from "@/lib/freshness";
@@ -43,15 +44,14 @@ export function useBulkConfig() {
     // 逐台挑的帳號（只放改過的那幾台；其餘照上面的模式）。/ Per-device accounts (only the changed ones; others follow the mode).
     const [picks, setPicks] = useState<Record<number, number[]>>({});
     const pick = pickParam(picks);
-    // 存了新前綴就加一，逼它重抓（別名都變了）。/ Bumped after a new prefix is saved, to refetch (every alias changed).
+    // 重抓的條件：再試一次（`reloadConfig`），或前綴存了（別名都變了；`lib/aliasPrefix.ts` 的版本，整頁共用）。
+    // What makes it read again: a retry (`reloadConfig`), or a saved prefix (every alias changed; the version in
+    // `lib/aliasPrefix.ts`, shared by the page).
     const [reload, setReload] = useState(0);
-    const key = `${accounts}|${pick}|${reload}`;
+    const { version: prefixVersion } = useAliasPrefixHistory();
+    const key = `${accounts}|${pick}|${reload}|${prefixVersion}`;
 
-    const savePrefix = async (prefix: string) => {
-        const err = await saveAliasPrefix(prefix, t("config.prefix.saveFailed"));
-        if (!err) setReload((n) => n + 1);
-        return err;
-    };
+    const savePrefix = (prefix: string) => saveAliasPrefix(prefix, t("config.prefix.saveFailed"));
 
     const setDeviceAccounts = (tunnelId: number, ids: number[]) => setPicks((prev) => ({ ...prev, [tunnelId]: ids }));
 
@@ -71,7 +71,9 @@ export function useBulkConfig() {
                 if (stale) return;
                 if (!res.ok) throw new Error(t("config.loadFailed"));
                 const data: BulkConfigData = await res.json();
-                if (!stale) setResult({ key, data });
+                if (stale) return;
+                setResult({ key, data });
+                reportPrefix(prefixVersion, data.alias_prefix ?? "");
             })
             .catch((e) => {
                 if (stale) return;
@@ -81,7 +83,7 @@ export function useBulkConfig() {
         return () => {
             stale = true;
         };
-    }, [key, accounts, pick, showError, t]);
+    }, [key, accounts, pick, showError, t, prefixVersion]);
 
     // 金鑰矩陣與金鑰清單跟著共用的金鑰來源版本（`lib/sourceVersion.ts`，同金鑰頁）：別處改了金鑰的來源（另一個分頁、CLI、
     // 分享變動）就重讀；讀取照出發順序套用；手上的矩陣落後時「補上金鑰」先停用——它是照這份矩陣算要送什麼的，照舊的算
@@ -175,6 +177,14 @@ export function useBulkConfig() {
     const deviceMap = useMemo(() => new Map((devices ?? []).map((d) => [d.tunnel_id, d])), [devices]);
     const data = result?.data ?? null;
     const loading = result?.key !== key && failedKey !== key;
+    // 手上的設定是照之前的選擇（帳號、前綴）產生的：新的還在路上，或沒讀到。這時它的指令不能拿去複製。
+    // The config in hand was made for the earlier choices (accounts, prefix): the new one is on its way, or did not
+    // arrive. Its command must not be copied meanwhile.
+    const behind = result !== null && result.key !== key;
+    const reloadConfig = () => {
+        setFailedKey(null);
+        setReload((n) => n + 1);
+    };
     const split = useMemo(() => (data ? splitBulkConfig(data) : null), [data]);
 
     /**
@@ -229,5 +239,5 @@ export function useBulkConfig() {
         [loadDevices, showError, showSuccess, t]
     );
 
-    return { data, split, loading, accounts, setAccounts, picks, setDeviceAccounts, savePrefix, deviceMap, devicesLoaded: devices !== null, myKeys, adding, keysBehind, addMyKeys };
+    return { data, split, loading, behind, reloadConfig, accounts, setAccounts, picks, setDeviceAccounts, savePrefix, deviceMap, devicesLoaded: devices !== null, myKeys, adding, keysBehind, addMyKeys };
 }

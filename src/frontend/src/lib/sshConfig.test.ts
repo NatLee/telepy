@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { adaptForShell, CARRIER_TARGETS, carrierCommand, carrierFor, CLIENT_CONFIG_KEYWORDS, hasInclude, INCLUDE_BLOCK, installCommand, LAPTOP_CARRIER, markedBlocks, parseServerStanzas, parseStanzas, removeCommand, splitServer, stanzaText, trustedStanza, type ConfigShell, type ConfigStanza } from "./sshConfig.ts";
+import { adaptForShell, compactMarked, CARRIER_TARGETS, carrierCommand, carrierFor, CLIENT_CONFIG_KEYWORDS, hasInclude, INCLUDE_BLOCK, installCommand, LAPTOP_CARRIER, markedBlocks, parseServerStanzas, parseStanzas, removeCommand, removeOtherNamesCommand, splitServer, stanzaText, trustedStanza, type ConfigShell, type ConfigStanza } from "./sshConfig.ts";
 
 // 伺服器區塊叫 telepy-<網域>-<port>（= 它的 HostKeyAlias）。/ The server stanza is telepy-<domain>-<port> (= its HostKeyAlias).
 const ME = "telepy-telepy.example-24242";
@@ -42,6 +42,26 @@ function fakeHome(config: string | null) {
 }
 
 const hosts = (text: string) => parseStanzas(text).map((s) => s.alias);
+/** 每一行 `Host …`（共用區塊的 Host 行有好幾個名稱）。/ Every `Host …` line (a shared block's holds several names). */
+const hostLines = (text: string) => text.split("\n").filter((l) => /^Host /.test(l));
+/**
+ * 後端寫的裝置區塊的樣子：有認得出通道的 `HostKeyAlias <伺服器>-device-<id>`，其餘的行幾台都一樣（簡化版會搬進共用區塊）。
+ * A device block as the backend writes it: `HostKeyAlias <server>-device-<id>` tells its tunnel, and the other lines
+ * are the same for every device (the compact form moves those into a shared block).
+ */
+const full = (alias: string, id: number, via = ME, name = alias): ConfigStanza => ({
+    alias,
+    options: [
+        { key: "HostName", value: name },
+        { key: "Port", value: "22" },
+        { key: "Compression", value: "yes" },
+        { key: "User", value: "root" },
+        { key: "StrictHostKeyChecking", value: "accept-new" },
+        { key: "UserKnownHostsFile", value: "~/.ssh/telepy_known_hosts" },
+        { key: "HostKeyAlias", value: `${via}-device-${id}` },
+        { key: "ProxyCommand", value: `ssh -W %h:%p ${via}` },
+    ],
+});
 
 test("parseStanzas drops comments and blank lines", () => {
     const text = "# banner\nHost a\n    HostName  a.example\n\nHost b\n    User   root\n";
@@ -224,6 +244,154 @@ for (const shell of ["posix", "powershell"] as ConfigShell[]) {
         // 再跑一次：一樣保留，不會越加越多 / Running again keeps it the same
         runWithStderr(shell, h, installCommand(shell, [server("telepy.example"), device("pi"), device("cam"), device("nas")], KEYS, null, LEGACY));
         assert.deepEqual(hosts(h.flat()), [ME, "cam", "nas", other, "pi", "nas"]);
+    });
+
+    test(`${shell}: removing names leaves a block of that name that is another Telepy server's`, { skip: shell === "powershell" && !PWSH ? "set PWSH to run" : false }, () => {
+        // 別台伺服器有 pi；這台裝了 cam 與 nas（pi 因為撞名沒寫）。之後設了前綴，要把舊名稱 pi、cam、nas 拿掉。
+        // The other server has pi; this one installed cam and nas (pi was not written, the name being taken). A prefix
+        // is then set, and the earlier names pi, cam, nas are to be removed.
+        const other = "telepy-other.example-2222";
+        const theirs = markedBlocks([server("other.example", other), device("pi", other)]);
+        const h = fakeHome(theirs + "Host keep\n    User me\n");
+        runWithStderr(shell, h, installCommand(shell, [server("telepy.example"), device("pi"), device("cam"), device("nas")], KEYS, null, LEGACY));
+        assert.deepEqual(hosts(h.flat()), [ME, "cam", "nas", other, "pi", "keep"]);
+        const out = runWithStderr(shell, h, removeCommand(shell, ["pi", "cam", "nas"], ME, LEGACY));
+        const text = h.flat();
+        assert.deepEqual(hosts(text), [ME, other, "pi", "keep"], text);
+        assert.ok(text.includes(`ProxyCommand ssh -W %h:%p ${other}`), "the other server's pi still goes through it");
+        assert.match(out, /left alone, another Telepy server uses these names here: ?pi/);
+        assert.doesNotMatch(out, /outside the Telepy blocks/);
+        // 沒有撞名的時候什麼都不說；檔案不存在也不出錯。/ Nothing is said without a clash; a missing file is no error.
+        const quiet = fakeHome(null);
+        runWithStderr(shell, quiet, installCommand(shell, [server("telepy.example"), device("cam")], KEYS, null, LEGACY));
+        assert.equal(runWithStderr(shell, quiet, removeCommand(shell, ["cam", "never-there"], ME, LEGACY)).trim(), "");
+        assert.deepEqual(hosts(quiet.flat()), [ME]);
+        const empty = fakeHome(null);
+        assert.equal(runWithStderr(shell, empty, removeCommand(shell, ["cam"], ME, LEGACY)).trim(), "");
+        assert.equal(empty.config() + empty.conf(), "");
+        // 舊版共用別名底下的區塊：共用區塊是這台的就拿掉，是別台的就留著。/ Blocks under the old shared alias: removed
+        // when the shared block is this server's, kept when it is another's.
+        const ours = fakeHome(legacyServer() + legacyDevice("pi"));
+        assert.equal(runWithStderr(shell, ours, removeCommand(shell, ["pi"], ME, LEGACY)).trim(), "");
+        assert.deepEqual(hosts(ours.flat()), ["telepy-ssh-server"]);
+        const foreign = fakeHome(legacyServer(other) + legacyDevice("pi"));
+        assert.match(runWithStderr(shell, foreign, removeCommand(shell, ["pi"], ME, LEGACY)), /left alone[^\n]*pi/);
+        assert.deepEqual(hosts(foreign.flat()), ["telepy-ssh-server", "pi"]);
+        // 簡化版的共用區塊（真的有共用區塊）：這台的 Host 行拿掉這些名字。/ The compact form's shared block (a real one): these names leave its Host line.
+        const compact = fakeHome(null);
+        runWithStderr(shell, compact, installCommand(shell, [server("telepy.example"), full("cam", 2), full("nas", 3), full("box", 4)], KEYS, null, LEGACY, { compact: true, server: ME }));
+        assert.match(compact.flat(), /^# >>> telepy shared /m, "the fixture really has a shared block");
+        runWithStderr(shell, compact, removeCommand(shell, ["cam", "nas"], ME, LEGACY));
+        assert.deepEqual(hostLines(compact.flat()), [`Host ${ME}`, "Host box", "Host box"], compact.flat());
+    });
+
+    test(`${shell}: these devices keep only the names of now, found by what a block is and not by its name`, { skip: shell === "powershell" && !PWSH ? "set PWSH to run" : false }, () => {
+        const other = "telepy-other.example-2222";
+        const keys = (...ids: number[]) => ids.map((id) => `${ME}-device-${id}`);
+        const others = (keep: string[], ids: number[]) => removeOtherNamesCommand(shell, keep, keys(...ids), ME);
+        // 別台伺服器有 pi（撞名，所以這台的 pi 當初沒寫）；這台寫了 cam、nas。之後設了前綴 work-。
+        // The other server has pi (a clash, so this server's pi was never written); this one wrote cam and nas. Then
+        // the prefix work- was set.
+        const theirs = markedBlocks([server("other.example", other), full("pi", 9, other)]);
+        let h = fakeHome(theirs + "Host keep\n    User me\n");
+        runWithStderr(shell, h, installCommand(shell, [server("telepy.example"), full("pi", 1), full("cam", 2), full("nas", 3)], KEYS, null, LEGACY));
+        assert.deepEqual(hosts(h.flat()), [ME, "cam", "nas", other, "pi", "keep"]);
+        let out = runWithStderr(shell, h, others(["work-pi", "work-cam", "work-nas"], [1, 2, 3]));
+        assert.match(out, /removed these devices' blocks under other names: ?cam,? nas/);
+        assert.deepEqual(hosts(h.flat()), [ME, other, "pi", "keep"], "the other server's pi, the server block and a hand-written host stay");
+        // 新名稱裝上去之後再跑：沒有別的名稱了，什麼都不動。/ With the new names installed, a second run finds nothing and changes nothing.
+        runWithStderr(shell, h, installCommand(shell, [server("telepy.example"), full("work-pi", 1, ME, "pi"), full("work-cam", 2, ME, "cam"), full("work-nas", 3, ME, "nas")], KEYS, null, LEGACY));
+        const settled = h.flat();
+        out = runWithStderr(shell, h, others(["work-pi", "work-cam", "work-nas"], [1, 2, 3]));
+        assert.match(out, /no block under another name here; nothing was changed/);
+        assert.equal(h.flat(), settled);
+
+        // 反過來：先裝新名稱、再清：只有舊的走。/ The other order: the new names first, then the cleanup: only the old go.
+        h = fakeHome(null);
+        runWithStderr(shell, h, installCommand(shell, [server("telepy.example"), full("cam", 2), full("nas", 3)], KEYS, null, LEGACY));
+        runWithStderr(shell, h, installCommand(shell, [server("telepy.example"), full("work-cam", 2, ME, "cam"), full("work-nas", 3, ME, "nas")], KEYS, null, LEGACY));
+        out = runWithStderr(shell, h, others(["work-cam", "work-nas"], [2, 3]));
+        assert.match(out, /under other names: ?cam,? nas/);
+        assert.deepEqual(hosts(h.flat()).sort(), [ME, "work-cam", "work-nas"].sort());
+
+        // 名稱猜不到的三種：撞名加的 -2（裝置跟伺服器區塊同名）、帳號換了組合、通道改過名。伺服器區塊不會被當成舊名稱。
+        // Three kinds a guess gets wrong: the -2 of a clash (a device named like the server block), another set of
+        // accounts, a renamed tunnel. The server block is never taken for an old name.
+        h = fakeHome(null);
+        runWithStderr(shell, h, installCommand(shell, [server("telepy.example"), full(`${ME}-2`, 7, ME, ME), full("nas", 5), full("old-name", 6)], KEYS, null, LEGACY));
+        out = runWithStderr(shell, h, others([`work-${ME}`, "work-nas-root", "work-nas-backup", "work-new-name"], [7, 5, 6]));
+        assert.deepEqual(hosts(h.flat()), [ME], h.flat());
+        for (const name of [`${ME}-2`, "nas", "old-name"]) assert.ok(out.includes(name), `${name}: ${out}`);
+
+        // 只管這段指令裡的裝置：別的通道（8）的區塊、沒有 HostKeyAlias 的很舊的區塊都不動。
+        // Only the devices of this command: another tunnel's (8) block and a very old block without HostKeyAlias stay.
+        h = fakeHome(markedBlocks([device("ancient")]));
+        runWithStderr(shell, h, installCommand(shell, [server("telepy.example"), full("cam", 2), full("elsewhere", 8)], KEYS, null, LEGACY));
+        out = runWithStderr(shell, h, others(["work-cam"], [2]));
+        assert.match(out, /under other names: ?cam/);
+        assert.deepEqual(hosts(h.flat()).sort(), [ME, "elsewhere", "ancient"].sort());
+
+        // 簡化版：舊名稱也從共用區塊的 Host 行離開（不然那個字還是會被帶去走 Telepy）。
+        // The compact form: an old name leaves the shared block's Host line too (else the word would still be sent through Telepy).
+        h = fakeHome(null);
+        runWithStderr(shell, h, installCommand(shell, [server("telepy.example"), full("cam", 2), full("nas", 3), full("box", 4)], KEYS, null, LEGACY, { compact: true, server: ME }));
+        assert.match(h.flat(), /^# >>> telepy shared /m);
+        out = runWithStderr(shell, h, others(["work-cam", "work-nas", "box"], [2, 3, 4]));
+        assert.match(out, /under other names: ?cam,? nas/);
+        assert.deepEqual(hostLines(h.flat()), [`Host ${ME}`, "Host box", "Host box"], h.flat());
+
+        // 同一個名稱、不同的身分：config 裡是這台裝置的舊區塊，telepy.conf 裡是別台伺服器的同名區塊，另外還有一個
+        // 沒有 HostKeyAlias 的同名區塊。只有這台裝置的那一個走。
+        // One name, different identities: config holds this device's old block, telepy.conf another server's block of
+        // the same name, and there is one more of that name without HostKeyAlias. Only this device's goes.
+        h = fakeHome(markedBlocks([server("telepy.example"), full("pi", 1)]));
+        writeFileSync(join(h.home, ".ssh", "telepy.conf"), markedBlocks([server("other.example", other), full("pi", 9, other), device("pi")]));
+        out = runWithStderr(shell, h, others(["work-pi"], [1]));
+        assert.match(out, /under other names: ?pi/);
+        assert.deepEqual(hosts(h.config()), [ME], "this device's old pi left the config");
+        assert.deepEqual(hosts(h.conf()), [other, "pi", "pi"], "the other server's pi and the unrecognised one stay");
+        assert.ok(h.conf().includes(`HostKeyAlias ${other}-device-9`), h.conf());
+
+        // 前綴只換了大小寫（work- → Work-）：新名稱裝好之後清舊的，新名稱在共用區塊的 Host 行要留著。
+        // The prefix changed by case alone (work- → Work-): with the new names installed, cleaning the old ones leaves
+        // the new names on the shared block's Host line.
+        h = fakeHome(null);
+        runWithStderr(shell, h, installCommand(shell, [server("telepy.example"), full("work-cam", 2, ME, "cam"), full("work-nas", 3, ME, "nas")], KEYS, null, LEGACY, { compact: true, server: ME }));
+        runWithStderr(shell, h, installCommand(shell, [server("telepy.example"), full("Work-cam", 2, ME, "cam"), full("Work-nas", 3, ME, "nas")], KEYS, null, LEGACY, { compact: true, server: ME }));
+        out = runWithStderr(shell, h, others(["Work-cam", "Work-nas"], [2, 3]));
+        assert.match(out, /under other names: ?work-cam,? work-nas/);
+        const kept = hostLines(h.flat());
+        assert.ok(kept.includes("Host Work-cam") && kept.includes("Host Work-nas") && kept.some((l) => /^Host (Work-cam Work-nas|Work-nas Work-cam)$/.test(l)) && !kept.some((l) => /work-/.test(l)), JSON.stringify(kept));
+
+        // 裝置 1 改名了（pi → cam），舊區塊還在 config；pi 這個名稱後來被這台伺服器的裝置 5 接手，寫在簡化版的
+        // telepy.conf 裡。從 cam 的安裝畫面清理：裝置 1 的舊區塊走，裝置 5 的 pi 連同它在共用行上的名稱都留著。
+        // Device 1 was renamed (pi → cam) and its old block is still in config; the name pi was then taken by device 5 of
+        // this server, written in a compact telepy.conf. Cleaning from cam's installer: device 1's old block goes,
+        // device 5's pi stays, its name on the shared line too.
+        h = fakeHome(markedBlocks([full("pi", 1)]));
+        writeFileSync(join(h.home, ".ssh", "telepy.conf"), compactMarked(markedBlocks([server("telepy.example"), full("pi", 5), full("nas", 3), full("box", 4)])));
+        assert.match(h.conf(), /^# >>> telepy shared /m, "the fixture really has a shared block");
+        const sharedBefore = hostLines(h.conf()).find((l) => l.split(" ").length > 2);
+        out = runWithStderr(shell, h, others(["cam"], [1]));
+        assert.match(out, /under other names: ?pi/);
+        assert.equal(h.config().trim(), "", "device 1's old block left the config");
+        assert.ok(h.conf().includes(`HostKeyAlias ${ME}-device-5`), "device 5's pi stays");
+        assert.equal(hostLines(h.conf()).find((l) => l.split(" ").length > 2), sharedBefore, "and keeps its place on the shared line");
+        // 留下來的同名區塊是別台伺服器的：這台共用行上的那個名稱就沒有主人了，要放掉。
+        // When the block of that name that stays is another server's, the name on this server's shared line has no
+        // owner left and goes.
+        h = fakeHome(null);
+        writeFileSync(join(h.home, ".ssh", "telepy.conf"), compactMarked(markedBlocks([server("telepy.example"), full("pi", 1), full("nas", 3), full("box", 4)])) + markedBlocks([server("other.example", other)]));
+        writeFileSync(join(h.home, ".ssh", "config"), markedBlocks([full("pi", 9, other)]));
+        out = runWithStderr(shell, h, others(["cam"], [1]));
+        assert.match(out, /under other names: ?pi/);
+        assert.ok(!hostLines(h.conf()).some((l) => l.split(" ").length > 2 && l.split(" ").includes("pi")), h.conf());
+        assert.ok(h.config().includes(`HostKeyAlias ${other}-device-9`), "the other server's pi stays");
+
+        // 檔案都不存在：說沒有，不出錯、不產生檔案。/ No file at all: it says none, without an error or a new file.
+        h = fakeHome(null);
+        assert.match(runWithStderr(shell, h, others(["work-cam"], [2])), /nothing was changed/);
+        assert.equal(h.config() + h.conf() + h.backup() + h.confBackup(), "");
     });
 
     test(`${shell}: old shared-alias blocks count as ours unless the shared block is another server's`, { skip: shell === "powershell" && !PWSH ? "set PWSH to run" : false }, () => {

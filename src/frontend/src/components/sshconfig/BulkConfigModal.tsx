@@ -9,10 +9,11 @@
  * tunnels page shows / a group) → one command or by hand → my keys on each device (with one-click add) → connect.
  * The accounts mode and the transport sit in the fixed toolbar.
  */
+import { useConfigDoneReset } from "@/hooks/useConfigDoneReset";
 import { NoMatch } from "@/components/ui/tapi-note";
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import Link from "next/link";
-import { Check, ChevronDown, FileCode2, FolderPlus, KeyRound, Loader2, Search, UserRound } from "lucide-react";
+import { Check, ChevronDown, FileCode2, FolderPlus, KeyRound, Loader2, Search, TriangleAlert, UserRound } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Callout } from "@/components/ui/callout";
 import { Button } from "@/components/ui/button";
@@ -31,10 +32,12 @@ import { allDone, configDoneKey, markKeys, readConfigDone, writeConfigDone, type
 import { TransportInfoDialog } from "./TransportInfoDialog";
 import { AccountChips } from "./AccountChips";
 import { withoutPrefix } from "@/lib/aliasPrefix";
+import { alsoOf } from "@/lib/hostNames";
 import { useBulkConfig } from "@/hooks/useBulkConfig";
 import { useFeatures } from "@/hooks/useFeatures";
 import { countAccess, deviceAccess, initialSelection, keyPlan, pickStanzas, planIsEmpty, reachOnDevice, toggleAccount, untouchedAccounts, type BulkConfigTunnel, type DeviceAccess } from "@/lib/bulkSshConfig";
 import { useI18n } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
 import { liveTransport } from "@/lib/devicePlatforms";
 import type { TranslationKey } from "@/locales/en";
 import type { TunnelGroup } from "@/types/groups";
@@ -101,12 +104,15 @@ export function BulkConfigModal({ onClose, tunnels, health, groups, shownIds }: 
     const q = query.trim().toLowerCase();
     const filtered = q ? rows.filter((r) => r.name.toLowerCase().includes(q) || r.hosts.some((h) => h.alias.toLowerCase().includes(q) || h.username.toLowerCase().includes(q))) : rows;
     const collapsed = !q && !expanded && filtered.length > COLLAPSE_AT;
-    const visible = collapsed ? filtered.slice(0, COLLAPSE_AT) : filtered;
+    // 收起來時，名稱有話要說的那幾台不藏在「顯示全部」後面。/ While collapsed, a device whose name is marked is never
+    // behind "show all".
+    const visible = collapsed ? [...filtered.slice(0, COLLAPSE_AT), ...filtered.slice(COLLAPSE_AT).filter((r) => r.hosts.some((h) => alsoOf(h.also)))] : filtered;
 
     const chosen = rows.filter((r) => selected.has(r.id));
     // 這台現在寫哪些帳號：改過的照改的（回應還沒回來時也先顯示），否則照回應。/ Accounts in use for a device.
     const chosenOf = (r: BulkConfigTunnel) => bulk.picks[r.id] ?? r.hosts.map((h) => h.username_id);
     const stanzas = split ? pickStanzas(split, order, selected) : [];
+    const chosenHosts = chosen.flatMap((r) => r.hosts);
     const aliases = chosen.flatMap((r) => r.hosts.map((h) => h.alias));
     const access = new Map(chosen.map((r) => [r.id, deviceAccess(bulk.deviceMap.get(r.id), r.hosts.map((h) => h.username))]));
     const counts = countAccess([...access.values()]);
@@ -144,6 +150,7 @@ export function BulkConfigModal({ onClose, tunnels, health, groups, shownIds }: 
 
     // 「我已經加好了」：每台 × 帳號一筆，跟單台的對話框、指令速查共用。/ "I've added it", per device × account, shared.
     const [configDone, setConfigDone] = useState<ConfigDone>(readConfigDone);
+    useConfigDoneReset(useCallback(() => setConfigDone({}), []));
     const doneKeys = chosen.flatMap((r) => r.hosts.map((h) => configDoneKey(r.id, h.username)));
     const addDone = allDone(configDone, doneKeys);
     const markAdded = (done: boolean) => setConfigDone((prev) => {
@@ -314,11 +321,17 @@ export function BulkConfigModal({ onClose, tunnels, health, groups, shownIds }: 
                                                         <input type="checkbox" checked={selected.has(r.id)} onChange={(e) => setMany([r.id], e.target.checked)} className="size-4 shrink-0 accent-primary" />
                                                         <StatusDot health={healthOf(r.id)} />
                                                         <span className="min-w-0 flex-1">
-                                                            <span className="block truncate text-foreground" title={r.name}>{r.name}</span>
+                                                            <span className="block text-foreground [overflow-wrap:anywhere]">{r.name}</span>
                                                             {/* 手機上別名換行、狀態放在下面，名字才不會被擠成「…」。/ Phones: aliases wrap, the chip goes below. */}
-                                                            <span className="block font-mono text-xs text-muted-foreground [overflow-wrap:anywhere] sm:truncate" title={r.hosts.map((h) => `ssh ${h.alias} (${h.username})`).join("\n")}>
+                                                            <span className="block font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]" title={r.hosts.map((h) => `ssh ${h.alias} (${h.username})`).join("\n")}>
                                                                 {r.hosts.map((h) => `${h.alias} → ${h.username}`).join(" · ")}
                                                             </span>
+                                                            {/* 寫進去的字在電腦上還有別的意思：每種說一次。/ A word written that means something else: each kind once. */}
+                                                            {[...new Set(r.hosts.map((h) => alsoOf(h.also)).filter((a) => a !== null))].map((a) => (
+                                                                <span key={a} className="mt-1 block" data-also-mark={a}>
+                                                                    <Chip tone="warning" className="h-auto max-w-full whitespace-normal py-0.5 text-left"><TriangleAlert />{t(`config.names.mark.${a}`)}</Chip>
+                                                                </span>
+                                                            ))}
                                                             {chip && (
                                                                 <span className="mt-1 block sm:hidden">
                                                                     <Chip tone={chip.tone} className="h-auto max-w-full whitespace-normal py-0.5 text-left">{chipText}</Chip>
@@ -366,19 +379,51 @@ export function BulkConfigModal({ onClose, tunnels, health, groups, shownIds }: 
                                 {chosen.length === 0 ? (
                                     <Callout tone="info">{t("config.bulk.pickFirst")}</Callout>
                                 ) : (
+                                  <>
+                                    {/* 換了帳號或前綴、新的設定還沒回來（或沒讀到）：下面是照之前的選擇產生的，先不能用。
+                                        Accounts or the prefix changed and the new config is not here yet (or failed): what is
+                                        below was made for the earlier choices, so it is not usable for now. */}
+                                    {bulk.behind &&
+                                        (bulk.loading ? (
+                                            <p className="flex items-center gap-2 text-muted-foreground" role="status">
+                                                <Loader2 size={15} className="animate-spin" aria-hidden />
+                                                {t("config.bulk.updating")}
+                                            </p>
+                                        ) : (
+                                            <Callout tone="warning">
+                                                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+                                                    <span className="min-w-0 flex-1 basis-64">{t("config.bulk.behind")}</span>
+                                                    <Button type="button" size="sm" variant="outline" onClick={bulk.reloadConfig}>{t("config.bulk.retry")}</Button>
+                                                </div>
+                                            </Callout>
+                                        ))}
+                                    <div inert={bulk.behind} className={cn("space-y-3", bulk.behind && "opacity-50")} data-behind={bulk.behind || undefined}>
                                     <SshConfigInstall
                                         serverStanza={split?.server ?? null}
                                         deviceStanzas={stanzas}
                                         knownHosts={data.known_hosts}
                                         carrierUrl={data.carrier_url}
                                         legacyAlias={data.server.legacy_alias}
+                                        hosts={chosenHosts}
+                                        onReviewNames={() => {
+                                            // 回第 1 步看全部：之前的搜尋與收合都放開，不然只看得到一部分。/ Back to step 1
+                                            // to see them all: an earlier search and the fold are lifted, or only some would show.
+                                            setQuery("");
+                                            setExpanded(true);
+                                            setStep("pick");
+                                        }}
+                                        serverHost={data.server.host}
+                                        staleHandled
                                         aliasPrefix={{ value: data.alias_prefix ?? "", example: withoutPrefix(chosen[0]?.hosts[0]?.alias, data.alias_prefix ?? ""), onSave: bulk.savePrefix }}
                                         active={active}
                                         onActive={setActive}
                                         bulk
                                     />
+                                    {/* 「我已經加好了」也一起擱著：勾的是畫面上那段指令。/ "I've added it" is set aside with it: the tick is about the command on screen. */}
+                                    {addMark}
+                                    </div>
+                                  </>
                                 )}
-                                {chosen.length > 0 && addMark}
                             </StepPanel>
 
                             <StepPanel hidden={current !== "access"} title={t("config.step.access")} status={accessStatus}>

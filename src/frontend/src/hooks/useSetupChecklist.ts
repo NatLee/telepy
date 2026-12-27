@@ -9,6 +9,7 @@
  * tunnel × account, in localStorage). The first unfinished step is the "next" one. With the telepy way, the
  * computer's item is "telepy installed and signed in" (done with a CLI sign-in on record, else ticked by hand), first.
  */
+import { useConfigDoneReset } from "@/hooks/useConfigDoneReset";
 import { useCallback, useMemo, useState } from "react";
 import { useDeviceKeys } from "@/hooks/useDeviceKeys";
 import type { ConnectMode } from "@/lib/forwardRecipes";
@@ -55,6 +56,7 @@ export function useSetupChecklist({ tunnelId, username, keyCount, online, mode, 
     // 頁面在清單載入前只顯示轉圈，所以這裡直接讀 localStorage 不會造成 hydration 不一致。
     // The page shows a spinner until its data loads, so reading localStorage up front can't cause a hydration mismatch.
     const [configDone, setConfigDone] = useState<ConfigDone>(readConfigDone);
+    useConfigDoneReset(useCallback(() => setConfigDone({}), []));
     // 用 token 登入的 CLI 看不出來：讓人自己勾「telepy 好了」。/ A token sign-in can't be seen: a hand tick.
     const [cliDone, setCliDone] = useState<boolean>(readCliDone);
     const configKey = tunnelId !== null && username ? configDoneKey(tunnelId, username) : null;

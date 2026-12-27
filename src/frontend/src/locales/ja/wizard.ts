@@ -33,7 +33,7 @@ export const wizard: Record<keyof typeof source, string> = {
     "wizard.deviceKeyName": "このデバイス用の Telepy キー",
     "wizard.userKeyN": "あなたのキー {n}",
     "wizard.noServiceKeys": "サービスキーが見つかりません。管理者にバックエンドの web-service キーを確認してもらってください。",
-    "wizard.sshConfigBody": "ローカルの {path} に追加すると、SSH で直接接続できます。",
+    "wizard.sshConfigBody": "自分のコンピューターから ssh でそのまま接続するには、その {path} にこのデバイスが必要です。コマンド 1 つで追加でき、ブロックを手で貼り付けることもできます。",
     "wizard.goToDashboard": "トンネル一覧",
     // 拓撲圖 / Diagram
     "wizard.diagram.rtt": "オンライン · {ms} ms",

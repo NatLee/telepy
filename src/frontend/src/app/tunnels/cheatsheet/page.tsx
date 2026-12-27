@@ -743,6 +743,9 @@ function CheatsheetInner() {
                         knownHosts={config?.known_hosts ?? null}
                         legacyAlias={config?.server.legacy_alias ?? null}
                         carrierUrl={config?.carrier_url ?? null}
+                        hosts={config?.hosts}
+                        serverHost={config?.server.host ?? null}
+                        aliasPrefix={config ? { value: config.alias_prefix ?? "", onSave: actions.savePrefix } : undefined}
                         checklist={checklist}
                     />
                 </div>
