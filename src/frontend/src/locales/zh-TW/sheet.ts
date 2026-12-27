@@ -201,7 +201,7 @@ export const sheet: Record<keyof typeof source, string> = {
     "sheet.next.remote": "接著在裝置上試試：",
     "sheet.next.jump": "它會要求那台機器自己的密碼或金鑰。",
     "sheet.next.telepyForward": "telepy 會等到那個埠接得通再印出網址；加上 {open} 會直接用瀏覽器打開。按 Ctrl+C 停止。",
-    "sheet.next.telepyJump": "登入那台機器的是裝置自己的 ssh：用裝置的金鑰，或問你那台機器的密碼。",
+    "sheet.next.telepyJump": "登入那台機器的是你自己：用你自己的金鑰，或 ssh 問你的密碼。連線會經過裝置。",
     "sheet.next.keepOpen": "使用期間讓那個終端機保持開著，按 Ctrl+C 就會停止。",
     "sheet.next.background": "它在背景執行，用這行停止：",
     "sheet.more.options": "選項",

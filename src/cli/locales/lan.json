@@ -11,6 +11,10 @@
     "ja": "「{0}」は ssh が受け取れるログイン名ではありません。",
     "zh-TW": "「{0}」不是 ssh 收得下的登入帳號。"
   },
+  "'{device_word}' has a / in it, so the command can't be written as one line; the one you picked is used.": {
+    "ja": "「{device_word}」には / が含まれているため、コマンドを 1 行で書けません。選んだものをそのまま使います。",
+    "zh-TW": "「{device_word}」裡有 /，所以這個指令寫不成一行；照你選的那一台做。"
+  },
   "'{raw}' has more than one /. Write it as {form}.": {
     "ja": "「{raw}」には / が 2 つ以上あります。{form} の形で書いてください。",
     "zh-TW": "「{raw}」有不只一個 /。請寫成 {form}。"
@@ -242,6 +246,10 @@
   "Stopped the rescans of {0}.": {
     "ja": "{0} の定期スキャンを止めました。",
     "zh-TW": "已停止 {0} 的定時掃描。"
+  },
+  "Telepy's answer has no host list; try again, or update telepy (`telepy update`).": {
+    "ja": "Telepy の応答にホストの一覧がありません。もう一度試すか、telepy を更新してください（`telepy update`）。",
+    "zh-TW": "Telepy 的回答裡沒有主機清單；請再試一次，或更新 telepy（`telepy update`）。"
   },
   "The check failed: {0}": {
     "ja": "確認に失敗しました：{0}",

@@ -950,6 +950,14 @@ async fn ssh_reaches_a_host_behind_the_device() {
     let lan_known = kept[0].clone();
     assert!(lan_known.file_name().unwrap().to_string_lossy().ends_with(".known_hosts") && std::fs::read_to_string(&lan_known).unwrap().contains("[127.0.0.1]:2222"), "{}", lan_known.display());
     assert!(!h.join(".ssh").join("known_hosts").exists(), "nothing went to ~/.ssh/known_hosts");
+    // `--ssh-opt` 加得了選項，改不了去哪裡、哪個 port、誰登入、怎麼過去：這幾個寫了也還是到同一台、同一個人。
+    // `--ssh-opt` can add options and cannot change where to, which port, who signs in or the way there: with these
+    // written it is still the same machine and the same login.
+    for reroute in ["-p 9", "-l open", "-o HostName=127.0.0.2", "-o Port=9", "-o User=open", "-o ProxyCommand=none", "-o ProxyJump=none", "-F /dev/null"] {
+        let before = logins_as("admin");
+        let o = telepy(h, &["ssh", "box@pi/admin@127.0.0.1:2222", "-i", key.as_str(), "--ssh-opt", "-o BatchMode=yes", "--ssh-opt", "-o IdentitiesOnly=yes", "--ssh-opt", "-o IdentityAgent=none", "--ssh-opt", nas_key.as_str(), "--ssh-opt", reroute, "--", "echo still-there"]).await;
+        assert!(o.code == 0 && o.stdout.contains("still-there") && logins_as("admin") == before + 1 && logins_as("open") == 0, "{reroute}: {} {} {}", o.code, o.stdout, o.stderr);
+    }
     // 遠端指令的結束狀態照樣回來。/ The remote command's exit status comes back as it is.
     assert_eq!(lan("box@pi/admin@127.0.0.1:2222", true, "exit 7").await.code, 7);
     // 給 Telepy 那幾跳的 `-i` 不會拿去試最後那台：`open` 認得 alice 的金鑰，沒給它的金鑰還是進不去。

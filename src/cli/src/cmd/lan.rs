@@ -570,9 +570,10 @@ fn pick_host(hosts: &[Value], tunnel: &Value, word: &str) -> Result<(Value, Stri
 pub(crate) enum SshAt {
     /// 掃描看到開著。/ A scan saw it open.
     Open(u16),
-    /// 沒掃過（手動加的）：不知道，可以試。/ Never scanned (added by hand): not known, worth a try.
+    /// 沒有掃描探過那個 port（手動加的主機、存的是預設掃描不探的 port）：不知道，可以試。
+    /// No scan has probed that port (a host added by hand, a saved port the default scan does not try): not known, worth a try.
     Unknown(u16),
-    /// 掃過、沒有。/ Scanned, and none.
+    /// 掃描探過 22、沒開，也沒認出別的 SSH。/ A scan tried 22, found it closed, and knew no other SSH.
     None,
 }
 
@@ -585,28 +586,38 @@ pub(crate) fn saved_ssh_port(h: &Value) -> u16 {
     port_of(&h["ssh_port"]).unwrap_or(22)
 }
 
-/// 存的 port 不一定對（掃描在 2222 認出 SSH，存的還是 22），留著的 banner 也可能是舊的，所以照這個順序：認出是 SSH 的
-/// port 裡有存的那個 → 它；認出別的 → 最小的那個；沒認（`--no-identify`）但存的 port 開著 → 它；一次都沒掃到過、也沒有
-/// 開著的 port 的紀錄 → 不知道；其餘 → 沒有。
-/// The saved port may be wrong (a scan knew SSH on 2222 while 22 stayed saved), and a banner kept may be an old one, so in
-/// this order: the saved port among those known to be SSH → it; other ports known to be SSH → the lowest; nothing
-/// identified (`--no-identify`) but the saved port open → it; never seen by a scan and no open port on record → not
-/// known; anything else → none.
+/// 存的 port 不一定對（掃描在 2222 認出 SSH，存的還是 22），留著的 banner 也可能是舊的，所以照這個順序：
+/// 1. 掃描認出是 SSH、現在開著的 port：有存的那個就是它，不然最小的。
+/// 2. 存的 port 開著，而且沒有被認成別的東西（`--no-identify` 的掃描不認）：它。
+/// 3. 存的是 22、主機被掃描看過、22 沒開：沒有。預設的掃描一定探 22。
+/// 4. 其餘：不知道，可以試。存的是別的 port（2222）時，預設的掃描根本不探它，一次普通的掃描不能把一台手動設好、
+///    本來連得上的主機變成選不了。（只掃 80 的掃描會讓 22 的主機落到第 3 條：選單選不了，打出來的照樣連。）
+///
+/// The saved port may be wrong (a scan knew SSH on 2222 while 22 stayed saved), and a banner kept may be an old one, so
+/// in this order:
+/// 1. a port a scan identified as SSH and that is open now: the saved one when it is among them, else the lowest;
+/// 2. the saved port open and not identified as something else (a `--no-identify` scan identifies nothing): it;
+/// 3. 22 saved, the host seen by a scan, 22 not open: none. The default scan always tries 22;
+/// 4. anything else: not known, worth a try. With another port saved (2222) the default scan never tries it, and an
+///    ordinary scan must not make a host that was set up by hand and works untakeable. (A scan of port 80 alone puts a
+///    host on 22 under rule 3: not takeable in the menu, still reached when typed.)
 pub(crate) fn ssh_at(h: &Value) -> SshAt {
     let saved = saved_ssh_port(h);
     let open: Vec<u16> = h["open_ports"].as_array().into_iter().flatten().filter_map(port_of).collect();
-    let mut known: Vec<u16> = h["services"].as_array().into_iter().flatten().filter(|svc| svc["proto"] == "ssh").filter_map(|svc| port_of(&svc["port"])).filter(|p| open.contains(p)).collect();
+    let services = || h["services"].as_array().into_iter().flatten();
+    let mut known: Vec<u16> = services().filter(|svc| svc["proto"] == "ssh").filter_map(|svc| port_of(&svc["port"])).filter(|p| open.contains(p)).collect();
     known.sort_unstable();
+    let something_else = services().any(|svc| port_of(&svc["port"]) == Some(saved) && svc["proto"].as_str().is_some_and(|proto| !proto.is_empty() && proto != "ssh"));
     if known.contains(&saved) {
         SshAt::Open(saved)
     } else if let Some(lowest) = known.first() {
         SshAt::Open(*lowest)
-    } else if open.contains(&saved) {
+    } else if open.contains(&saved) && !something_else {
         SshAt::Open(saved)
-    } else if open.is_empty() && h["last_seen"].is_null() && h["missing"] != true {
-        SshAt::Unknown(saved)
-    } else {
+    } else if h["missing"] == true || something_else || (saved == 22 && !h["last_seen"].is_null()) {
         SshAt::None
+    } else {
+        SshAt::Unknown(saved)
     }
 }
 
@@ -677,7 +688,8 @@ fn ssh_host_menu(hosts: &[Value], title: String) -> (Vec<(usize, Option<u16>)>, 
 /// 那個選單的列：每一列是哪台主機、連哪個 port（沒有 SSH 的是 None，選不了）。
 /// The rows of that menu: which host each is and the port to connect to (None, and not takeable, without SSH).
 fn ssh_host_rows(hosts: &[Value]) -> (Vec<(usize, Option<u16>)>, Vec<pick::Row>) {
-    let (order, mut rows) = host_rows(hosts);
+    // 裝置自己那一列不在這裡：它的 shell 是 `telepy ssh <通道>`。/ The device's own row is not here: its shell is `telepy ssh <tunnel>`.
+    let (order, mut rows): (Vec<usize>, Vec<pick::Row>) = { let (order, rows) = host_rows(hosts); order.into_iter().zip(rows).filter(|(i, _)| hosts.get(*i).is_some_and(|h| h["own"] != true)).unzip() };
     let mut to = Vec::new();
     for (i, row) in order.iter().zip(rows.iter_mut()) {
         let at = hosts.get(*i).map_or(SshAt::None, ssh_at);
@@ -697,7 +709,7 @@ fn ssh_host_rows(hosts: &[Value]) -> (Vec<(usize, Option<u16>)>, Vec<pick::Row>)
 /// `telepy ssh <tunnel>/`: a host with SSH is picked. Returns the host and the port to connect to.
 pub(crate) fn pick_ssh_host(hosts: &[Value], tunnel: &Value) -> Result<(Value, u16)> {
     let name = name_of(tunnel);
-    if hosts.is_empty() {
+    if hosts.iter().all(|h| h["own"] == true) {
         bail!(tr!("No LAN hosts on {name} yet.\n  telepy lan scan {name} finds them."));
     }
     let (to, list) = ssh_host_menu(hosts, tr!("Choose a host behind {name} to open a shell on"));
@@ -710,12 +722,15 @@ pub(crate) fn pick_ssh_host(hosts: &[Value], tunnel: &Value) -> Result<(Value, u
     Ok((h.clone(), port.ok_or(pick::Cancelled)?))
 }
 
-/// `lan ls` / `lan scan` 最後那一行：開一個 shell 的指令，寫表上第一台看得到 SSH 的主機（裝置自己那一列、這次沒看到的
-/// 不算）。位址一定讀得回來；port 只有跟存的不一樣才寫。
-/// The closing line of `lan ls` / `lan scan`: a command that opens a shell, for the first host in the table SSH was seen
-/// on (not the device's own row, not one that was not seen). An address always reads back; the port is written only
-/// when it differs from the saved one.
-pub(crate) fn ssh_hint(hosts: &[Value], tunnel: &str) -> Option<String> {
+/// `lan ls` / `lan scan` 最後那一行的指令：在表上第一台看得到 SSH 的主機開 shell（裝置自己那一列、這次沒看到的不算）。
+/// `device` = 裝置那一段怎麼寫（掃描時說了帳號就帶著，不然照抄會用到別的預設帳號）。位址一定讀得回來；port 只有跟存的
+/// 不一樣才寫。開頭是 [`choose::telepy`]：指令上寫了 `--server` 就帶著，不然照抄會連到存著登入的那一台去。
+/// The command of the closing line of `lan ls` / `lan scan`: a shell on the first host of the table SSH was seen on (not
+/// the device's own row, not one that was not seen). `device` = how the device's part is written (with the account a
+/// scan was told, or a copy would use another default one). An address always reads back; the port is written only
+/// when it differs from the saved one. It begins as [`choose::telepy`] says: a `--server` that was typed stays, or a
+/// copy would go to the server whose sign-in is stored.
+pub(crate) fn ssh_hint(hosts: &[Value], telepy: &str, device: &str) -> Option<String> {
     let rank = |h: &Value| if h["gateway"] == true { 1 } else { 2 };
     let mut those: Vec<&Value> = hosts.iter().filter(|h| h["own"] != true && h["missing"] != true && !s(h, "address").is_empty()).collect();
     those.sort_by_key(|h| rank(h));
@@ -723,8 +738,24 @@ pub(crate) fn ssh_hint(hosts: &[Value], tunnel: &str) -> Option<String> {
         SshAt::Open(port) => Some((h, port)),
         _ => None,
     })?;
-    let text = target::ssh_target_text(tunnel, s(h, "address"), Some(port).filter(|p| *p != saved_ssh_port(h)));
-    Some(format!("telepy ssh {}", choose::shell_word(&text)))
+    // 裝置那一段裡有 `/` 的寫不成這個形式。/ A device part with a `/` in it can't be written in this form.
+    if device.contains('/') {
+        return None;
+    }
+    let text = target::ssh_target_text(device, s(h, "address"), Some(port).filter(|p| *p != saved_ssh_port(h)));
+    Some(format!("{telepy} ssh {}", choose::shell_word(&text)))
+}
+
+/// 那一行只給在終端機前的人，而且這個登入要能用 SSH 的指令（通道 token 不行；用 token 的一律不提，省一次詢問）。
+/// The line is for a person at a terminal whose sign-in may use the SSH commands (a tunnel token may not; with any
+/// token it is left out, which saves asking).
+fn say_ssh_hint(api: &Api, hosts: &[Value], device: &str) {
+    if api.uses_token() || !ui::human_err() || !std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+        return;
+    }
+    if let Some(command) = ssh_hint(hosts, &choose::telepy(), device) {
+        ui::hint(&tr!("A shell on one of them: {command}"));
+    }
 }
 
 fn no_host(host: &str, tunnel: &Value) -> anyhow::Error {
@@ -791,9 +822,7 @@ pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
                 ui::tell(quiet, &line);
             }
             print_hosts(&hosts);
-            if let Some(command) = ssh_hint(&hosts, name_of(&t)).filter(|_| ui::human_err()) {
-                ui::hint(&tr!("A shell on one of them: {command}"));
-            }
+            say_ssh_hint(api, &hosts, name_of(&t));
         }
         LanAction::Scan { tunnel, subnets, ports, no_identify, account, json: as_json } => {
             let (mut subnets, mut ports, mut no_identify) = (subnets, ports, no_identify);
@@ -833,9 +862,7 @@ pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
                 return print_json(&json!({ "scan": st, "hosts": hosts, "lan": v.at("lan") }));
             }
             print_hosts(&hosts);
-            if let Some(command) = ssh_hint(&hosts, name_of(&t)).filter(|_| ui::human_err()) {
-                ui::hint(&tr!("A shell on one of them: {command}"));
-            }
+            say_ssh_hint(api, &hosts, &account.as_ref().map_or_else(|| name_of(&t).to_string(), |account| format!("{}@{account}", name_of(&t))));
             if let Some(line) = lan_changes_line(st.at("changes")) {
                 ui::tell(color::PLAIN, &line);
             }
@@ -1125,9 +1152,17 @@ mod tests {
             (json!({ "open_ports": [] }), SshAt::Unknown(22)),
             (json!({ "ssh_port": 22, "open_ports": [], "last_seen": "2026-12-27T10:00:00+08:00" }), SshAt::None),
             (json!({ "ssh_port": 22, "open_ports": [], "last_seen": null, "missing": true }), SshAt::None),
-            (json!({ "ssh_port": 22, "open_ports": [80], "ssh_banner": "SSH-2.0-OpenSSH_8.0" }), SshAt::None),
+            (json!({ "ssh_port": 22, "open_ports": [80], "ssh_banner": "SSH-2.0-OpenSSH_8.0", "last_seen": "x" }), SshAt::None),
             // 認出是 SSH 的 port 這次沒開：不算。/ A port known as SSH that is not open this time does not count.
-            (json!({ "ssh_port": 22, "open_ports": [80], "services": [ssh(2222)] }), SshAt::None),
+            (json!({ "ssh_port": 22, "open_ports": [80], "services": [ssh(2222)], "last_seen": "x" }), SshAt::None),
+            // 存的是預設掃描不探的 port：一次普通的掃描（只看到 80）不能把手動設好的主機變成選不了。
+            // A saved port the default scan never tries: an ordinary scan (which saw 80 only) must not make a host that
+            // was set up by hand untakeable.
+            (json!({ "ssh_port": 2222, "open_ports": [80], "services": [{ "port": 80, "proto": "http" }], "last_seen": "x" }), SshAt::Unknown(2222)),
+            // 存的 port 開著，但掃描認出它是別的東西：不是 SSH。/ The saved port is open, but a scan knew it as something else: no SSH.
+            (json!({ "ssh_port": 22, "open_ports": [22], "services": [{ "port": 22, "proto": "http" }], "last_seen": "x" }), SshAt::None),
+            (json!({ "ssh_port": 8022, "open_ports": [8022], "services": [{ "port": 8022, "proto": "http" }], "last_seen": "x" }), SshAt::None),
+            (json!({ "ssh_port": 22, "open_ports": [22], "services": [{ "port": 22, "proto": "" }], "last_seen": "x" }), SshAt::Open(22)),
         ] {
             assert_eq!(ssh_at(&h), want, "{h}");
         }
@@ -1156,9 +1191,14 @@ mod tests {
         // 提示：表上第一台看得到 SSH 的（閘道先），裝置自己那一列與這次沒看到的不算；port 跟存的不一樣才寫。
         // The hint: the first host of the table SSH was seen on (the gateway first), never the device's own row or one
         // not seen this time; the port only when it is not the saved one.
-        assert_eq!(ssh_hint(&hosts, "box").as_deref(), Some("telepy ssh box/192.168.1.1"));
-        assert_eq!(ssh_hint(&hosts[..4], "my box").as_deref(), Some("telepy ssh 'my box/192.168.1.20:2222'"));
-        assert_eq!(ssh_hint(&hosts[..2], "box"), None);
+        assert_eq!(ssh_hint(&hosts, "telepy", "box").as_deref(), Some("telepy ssh box/192.168.1.1"));
+        // 掃描時說的帳號、指令上寫的伺服器都帶著：照抄才會到同一台、用同一個帳號。
+        // The account a scan was told and a server that was typed stay in it: a copy then goes to the same place as the same account.
+        assert_eq!(ssh_hint(&hosts[..4], "telepy --server https://b.example", "my box@pi").as_deref(), Some("telepy --server https://b.example ssh 'my box@pi/192.168.1.20:2222'"));
+        assert_eq!(ssh_hint(&hosts[..2], "telepy", "box"), None);
+        assert_eq!(ssh_hint(&hosts, "telepy", "box@team/user"), None, "a device part with a slash can't be written in this form");
+        // 選單裡沒有裝置自己那一列（它的 shell 是 `telepy ssh <通道>`）。/ The device's own row is not in the menu (its shell is `telepy ssh <tunnel>`).
+        assert!(ssh_host_rows(&hosts).0.iter().all(|(i, _)| hosts[*i]["own"] != true));
         // 印出來的寫法指令讀得回同一台、同一個 port。/ What is printed reads back in the command as the same host and port.
         let Ok(target::SshTarget::Lan { host, port, .. }) = target::ssh_target("box/192.168.1.20:2222") else { panic!("not a LAN target") };
         assert_eq!((host_for_ssh(&hosts, &host, "box"), port), (Ok(SshHost::Known(&hosts[2])), Some(2222)));

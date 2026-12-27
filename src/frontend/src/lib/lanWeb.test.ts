@@ -64,6 +64,8 @@ test("the CLI command for your own browser", () => {
         [["my box", "pi", "192.168.1.10", 22, "admin"], "telepy ssh 'my box@pi/admin@192.168.1.10'"],
         [["office-pi", "pi", "fd00::1", 22, "admin"], "telepy ssh 'office-pi@pi/admin@[fd00::1]'"],
         [["office-pi", "pi", "fd00::1", 2200, "admin"], "telepy ssh 'office-pi@pi/admin@[fd00::1]:2200'"],
+        [["office-pi", "pi", "[fd00::1]", 22, "admin"], "telepy ssh 'office-pi@pi/admin@[fd00::1]'"],
+        [["office-pi", "pi", "192.168.1.10", 22, "Alice Smith"], "telepy ssh 'office-pi@pi/Alice Smith@192.168.1.10'"],
     ] as [[string, string | null, string, number, string], string][]) {
         assert.equal(shellCommand(...args), want);
     }

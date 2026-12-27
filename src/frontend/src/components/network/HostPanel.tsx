@@ -333,7 +333,7 @@ export function HostPanel({ host, tunnel, online, sessions, initialTab = "termin
                     <div className="space-y-5">
                         {noDeviceUser && <Callout tone="warning">{t("network.noDeviceUser")}</Callout>}
                         {!own && loginFields}
-                        <LanCommands host={host} target={target} login={loginOk ? cleanLogin : ""} tunnelName={tunnel.name} own={own} />
+                        <LanCommands host={host} target={target} login={loginOk ? cleanLogin : ""} tunnelName={tunnel.name} deviceUser={deviceUser} own={own} />
                     </div>
                 )}
 

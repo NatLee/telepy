@@ -409,7 +409,9 @@ function telepyForward(target: ConnectTarget, host: string, port: string, local:
  * login no `<login>@` is written (the CLI uses the one saved for that host, or ssh's default).
  */
 export function lanShellTarget(devicePart: string, login: string, host: string, port: string | number): string {
-    const address = host.includes(":") ? `[${host}]` : host;
+    // 已經加了中括號的 IPv6 不再加一層。/ An IPv6 address already in brackets gets no second pair.
+    const bare = host.replace(/^\[(.*)\]$/, "$1");
+    const address = bare.includes(":") ? `[${bare}]` : bare;
     const at = `${login ? `${login}@` : ""}${address}${String(port) === "22" ? "" : `:${port}`}`;
     return shq(`${devicePart}/${at}`);
 }

@@ -526,7 +526,30 @@ pub fn ssh_targets(word: &str, tunnels: &[Tunnel], accounts_of: impl Fn(i64) -> 
     let Some(t) = tunnel_of(device, tunnels) else { return Vec::new() };
     let (login, host) = rest.rsplit_once('@').map_or(("", rest), |(l, h)| (l, h));
     let before = if login.is_empty() { format!("{device}/") } else { format!("{device}/{login}@") };
-    lan_hosts(host, &hosts_of(t.id)).into_iter().map(|c| Cand { value: format!("{before}{}", c.value), help: c.help.or(Some("LAN host".into())) }).collect()
+    let hosts = hosts_of(t.id);
+    // 補上去的字，指令要讀得回同一台：標籤裡有 `@`、`:`、`/` 的會被讀成登入、port 或別的主機，好幾台同一個標籤的指令
+    // 會拒絕——這些都改補位址。/ What is offered has to read back in the command as that host: a label with `@`, `:` or
+    // `/` in it would be read as a login, a port or another host, and a label several hosts share is refused by the
+    // command, so for those the address is offered.
+    let reads_back = |label: &str| {
+        let alone = hosts.iter().filter(|h| h.label.eq_ignore_ascii_case(label) || h.address == label).count() == 1;
+        alone && matches!(target::ssh_target(&format!("{before}{label}")), Ok(target::SshTarget::Lan { host, port: None, login: read, .. }) if host == label && read.as_deref().unwrap_or_default() == login)
+    };
+    // 跟 [`lan_hosts`] 一樣：有標籤的補標籤（說明是位址），開始打數字就補位址；只是每一台自己算，同名的不會併成一個。
+    // As [`lan_hosts`]: a label where there is one (the address as its help), addresses once digits are typed; only each
+    // host is worked out by itself, so hosts of one name are not folded into one.
+    let by_address = host.starts_with(|c: char| c.is_ascii_digit());
+    let mut out: Vec<Cand> = Vec::new();
+    for h in &hosts {
+        let named = !by_address && !h.label.is_empty() && reads_back(&h.label);
+        let value = if named { &h.label } else { &h.address };
+        if value.is_empty() || starting_with(std::slice::from_ref(value), host).is_empty() {
+            continue;
+        }
+        let other = if named { &h.address } else if h.label.is_empty() { &h.what } else { &h.label };
+        out.push(Cand { value: format!("{before}{value}"), help: Some(other.clone()).filter(|o| !o.is_empty()).or(Some("LAN host".into())) });
+    }
+    out
 }
 
 /// 區網主機：有名字的補名字（說明是位址），沒有的補位址；開始打數字就全部補位址。
@@ -814,6 +837,29 @@ mod tests {
         let cand = |v: &str, h: &str| Cand { value: v.into(), help: (!h.is_empty()).then(|| h.into()) };
         assert_eq!(lan_hosts("", &hosts(1)), [cand("nas", "10.0.0.5"), cand("10.0.0.7", "printer.lan")]);
         assert_eq!(lan_hosts("1", &hosts(1)), [cand("10.0.0.5", "nas"), cand("10.0.0.7", "printer.lan")]);
+    }
+
+    /// `telepy ssh` 斜線後面補的字，指令要讀得回同一台：標籤裡有 `@`、`:` 的會被讀成登入或 port，兩台同一個標籤的指令
+    /// 會拒絕，這些都補位址（說明寫標籤）。
+    /// What is offered after the slash of `telepy ssh` reads back in the command as that host: a label with `@` or `:`
+    /// in it would be read as a login or a port, and a label two hosts share is refused, so those get their address (with
+    /// the label as the help).
+    #[test]
+    fn ssh_offers_hosts_in_a_spelling_that_reads_back() {
+        let l = list();
+        let host = |address: &str, label: &str| Host { address: address.into(), label: label.into(), what: String::new() };
+        let behind = |_: i64| vec![host("10.0.0.5", "nas"), host("10.0.0.6", "backup@nas"), host("10.0.0.7", "web:8080"), host("10.0.0.8", "cam"), host("10.0.0.9", "cam"), host("10.0.0.10", "")];
+        let accounts = |_: i64| vec!["pi".to_string()];
+        let got = |word: &str| values(ssh_targets(word, &l, accounts, behind));
+        assert_eq!(got("box/"), ["box/nas", "box/10.0.0.6", "box/10.0.0.7", "box/10.0.0.8", "box/10.0.0.9", "box/10.0.0.10"]);
+        assert_eq!(got("box@pi/admin@n"), ["box@pi/admin@nas"]);
+        assert_eq!(got("box/1"), ["box/10.0.0.5", "box/10.0.0.6", "box/10.0.0.7", "box/10.0.0.8", "box/10.0.0.9", "box/10.0.0.10"]);
+        // 每一個補出來的字，指令讀回去就是那個位址或那個獨一無二的標籤。/ Each word offered reads back as that address or that one label.
+        for word in got("box/") {
+            let Ok(target::SshTarget::Lan { host, login: None, port: None, .. }) = target::ssh_target(&word) else { panic!("{word}") };
+            assert!(behind(1).iter().filter(|h| h.address == host || h.label == host).count() == 1, "{word}");
+        }
+        assert!(got("nope/").is_empty() && got("bo") == values(targets("bo", &l, true, accounts)));
     }
 
     #[test]

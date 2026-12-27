@@ -49,7 +49,7 @@ function ForwardRow({ target, host, port, mode, tunnelName }: { target: ConnectT
  * `own` = the device's own services: forwarding only (logging in, copying through the jump and ProxyJump make no
  * sense for the device itself).
  */
-export function LanCommands({ host, target, login, tunnelName, own = false }: { host: LanHost; target: ConnectTarget | null; login: string; tunnelName: string; own?: boolean }) {
+export function LanCommands({ host, target, login, tunnelName, deviceUser = null, own = false }: { host: LanHost; target: ConnectTarget | null; login: string; tunnelName: string; deviceUser?: string | null; own?: boolean }) {
     const { t, tn } = useI18n();
     const [mode, setMode] = useState<ConnectMode>("direct");
     const [upload, setUpload] = useState(true);
@@ -63,10 +63,11 @@ export function LanCommands({ host, target, login, tunnelName, own = false }: { 
     const extra = isValidPort(otherPort.trim()) ? Number(otherPort.trim()) : null;
     const login1 = lanSshSegments(target, host, login, mode);
     // 同一件事的 telepy CLI 版。登入帳號還沒填好（空的）就不給：少了它 CLI 會改用存的那個，跟你正在打的不一樣。裝置的
-    // 帳號還不知道（`USER` 是佔位字）就只寫通道。
+    // 帳號是面板上選的那一個（`deviceUser`；沒有就只寫通道），不看 `target.username`：那個欄位在還不知道時是佔位字。
     // The same with the telepy CLI. Not while the login is still empty: without it the CLI would use the saved one,
-    // which is not what is being typed. A device account not known yet (`USER` is a stand-in) leaves the tunnel alone.
-    const shell = login ? shellCommand(tunnelName, target.username === "USER" ? null : target.username, host.address, host.ssh_port, login) : null;
+    // which is not what is being typed. The device account is the one chosen in the panel (`deviceUser`; none = the
+    // tunnel alone), not `target.username`, which holds a stand-in while it is not known.
+    const shell = login ? shellCommand(tunnelName, deviceUser || null, host.address, host.ssh_port, login) : null;
 
     return (
         // 依面板自己的寬度排（旁邊有樹時面板只有 34rem，看視窗寬度的 sm: 會排錯）。

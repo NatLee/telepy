@@ -76,9 +76,9 @@ fn asked(tunnels: Vec<Value>, slow: Duration) -> (String, Arc<Mutex<Vec<String>>
                     ("200 OK", json!({ "enabled": true, "tunnels": list, "endpoints": { "websocket": "ws://127.0.0.1:9/ws/proxy/" } }))
                 } else if path.ends_with("/lan/hosts") {
                     let hosts = json!([
-                        { "id": 3, "address": "192.168.1.20", "label": "printer", "hostname": "", "open_ports": [631], "identity": { "kind": "printer" } },
-                        { "id": 1, "address": "192.168.1.1", "label": "", "hostname": "router.lan", "open_ports": [80], "gateway": true, "web": [{ "port": 80, "title": "LuCI" }] },
-                        { "id": 5, "address": "192.168.1.30", "label": "nas", "hostname": "", "ssh_port": 22, "open_ports": [22, 2222], "services": [{ "port": 2222, "proto": "ssh" }] },
+                        { "id": 3, "address": "192.168.1.20", "label": "printer", "hostname": "", "open_ports": [631], "identity": { "kind": "printer" }, "last_seen": "2026-12-01T00:00:00Z" },
+                        { "id": 1, "address": "192.168.1.1", "label": "", "hostname": "router.lan", "open_ports": [80], "gateway": true, "web": [{ "port": 80, "title": "LuCI" }], "last_seen": "2026-12-01T00:00:00Z" },
+                        { "id": 5, "address": "192.168.1.30", "label": "nas", "hostname": "", "ssh_port": 22, "open_ports": [22, 2222], "services": [{ "port": 2222, "proto": "ssh" }], "last_seen": "2026-12-01T00:00:00Z" },
                     ]);
                     ("200 OK", json!({ "hosts": hosts, "lan": {} }))
                 } else if path.starts_with("/api/snippets") {
@@ -613,6 +613,8 @@ fn other_commands_pick_the_one_thing_they_were_not_given() {
         (&["ssh", "box/"], &[("Choose a host behind box to open a shell on", "\r")], "→ telepy ssh box/192.168.1.30:2222\n", 1),
         // 好幾個帳號、沒有預設：先問帳號，再選主機，印一次。/ Several accounts and no default: the account first, then the host, printed once.
         (&["ssh", "nas/"], &[("Choose an account on nas", "\x1b[B\r"), ("Choose a host behind nas to open a shell on", "nas\r")], "→ telepy ssh nas@backup/192.168.1.30:2222\n", 1),
+        // 主機說好了、帳號沒說：一樣問帳號，印的時候主機那一段照打的留著。/ The host named and the account not: the account is asked all the same, and the host's part stays as typed in what is printed.
+        (&["ssh", "nas/admin@192.168.1.30"], &[("Choose an account on nas", "\x1b[B\r")], "→ telepy ssh nas@backup/admin@192.168.1.30\n", 1),
     ];
     std::thread::scope(|scope| {
         for (args, steps, want, code) in cases {

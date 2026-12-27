@@ -200,7 +200,7 @@ export const sheet = {
     "sheet.next.remote": "Then try this on the device:",
     "sheet.next.jump": "It asks for that machine's own password or key.",
     "sheet.next.telepyForward": "telepy waits until the port answers and prints the address; add {open} to open it in your browser. Ctrl+C stops it.",
-    "sheet.next.telepyJump": "The device's own ssh logs in there: with the device's keys, or it asks for that machine's password.",
+    "sheet.next.telepyJump": "You sign in to that machine yourself: with your own key, or the password ssh asks for. The connection goes through the device.",
     "sheet.next.keepOpen": "Keep that terminal open while you use it — Ctrl+C stops it.",
     "sheet.next.background": "It runs in the background. Stop it with:",
     "sheet.more.options": "Options",
