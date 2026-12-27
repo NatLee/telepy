@@ -795,9 +795,9 @@ fn a_key_deleted_again_is_one_telepy_does_not_know() {
     assert!(after.contains("Telepy doesn't know any SSH key this computer offers") && !after.contains("ssh still doesn't offer"), "{text}");
 }
 
-/// 有做不到的事擋著（這裡是裝置離線）：那一題只問加金鑰，不答應放上裝置。
+/// 有做不到的事擋著（這裡是裝置離線）：那一題只問加金鑰，不答應放上裝置。擋著的每一樣，問之前就說過了。
 /// With something in the way that telepy can't put right (here the device is offline), the question is about adding
-/// the key only and promises nothing about the device.
+/// the key only and promises nothing about the device. Everything in the way is said before it asks.
 #[test]
 fn the_question_promises_only_what_can_be_done() {
     let mut well = with_device(1, 3, "pi");
@@ -808,8 +808,9 @@ fn the_question_promises_only_what_can_be_done() {
     let laptop = Laptop::signed_in(&telepy, BROWSER);
     let mut screen = laptop.on_a_terminal(&["ssh", "box"]);
     screen.wait_for("[Y/n]");
-    let question = strip(&screen.text());
+    let question = strip(&screen.text()).split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(question.contains("Add ~/key.pub to Telepy now?") && !question.contains("put it on"), "{question}");
+    assert!(question.contains("Telepy doesn't know any SSH key this computer offers") && question.contains("box is offline right now"), "{question}");
     screen.press("n\r");
     assert_eq!(screen.end().0, 1);
 }

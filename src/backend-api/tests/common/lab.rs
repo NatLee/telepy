@@ -453,6 +453,8 @@ pub struct MachineOpts {
     /// `<home>/ProgramData/ssh/administrators_authorized_keys`，不看自己的 `~/.ssh/authorized_keys`。
     /// Pretend to be Windows: `uname` fails, the PowerShell probe answers with `<home>/ProgramData` and
     /// `windows_admins`, and those accounts trust only the shared admin file (never their own).
+    /// 加上 `shell`：PATH 裡有 Git 的 `sh`，`uname` 說 MSYS，其他指令真的在 `sh` 裡跑。/ With `shell`: Git's `sh` is in the PATH, `uname`
+    /// says MSYS, and any other command really runs in `sh`.
     pub pretend_windows: bool,
     pub windows_admins: &'static [&'static str],
     /// 這台 sshd **只**讀帳號家目錄下的這個檔（預設 `.ssh/authorized_keys`）：像 OpenWrt 的 Dropbear 對 root 只讀
@@ -831,7 +833,8 @@ impl server::Handler for SshdHandler {
         if cmd != "uname -s" && std::fs::read_to_string(self.m.home.join(DROPS_FILE)).is_ok_and(|t| t.lines().any(|l| l == user)) {
             anyhow::bail!("the lab drops this connection here");
         }
-        if self.m.opts.shell {
+        let asks_windows = self.m.opts.pretend_windows && (cmd == "uname -s" || decode_powershell(&cmd).is_some());
+        if self.m.opts.shell && !asks_windows {
             let login_shell = self.m.opts.login_shell;
             let home = self.m.home.join(&user);
             let tmp = home.join("tmp");
@@ -868,6 +871,7 @@ impl server::Handler for SshdHandler {
             "whereami" => (format!("{user}@{}\n", self.m.name), String::new(), 0),
             c if c.strip_prefix("sleep ").and_then(|n| n.parse::<u64>().ok()).is_some() => (String::new(), String::new(), 0),
             "uname -s" if self.m.opts.pretend_darwin => ("Darwin\n".to_string(), String::new(), 0),
+            "uname -s" if self.m.opts.pretend_windows && self.m.opts.shell => ("MSYS_NT-10.0-19045\n".to_string(), String::new(), 0),
             "uname -s" if self.m.opts.pretend_windows => (String::new(), "'uname' is not recognized as an internal or external command\r\n".to_string(), 9009),
             c if self.m.opts.pretend_windows && c.contains("Get-LocalGroupMember") && self.m.home.join(PROBE_FAILS_FILE).exists() => {
                 (String::new(), "Get-LocalGroupMember : The term 'Get-LocalGroupMember' is not recognized\r\n".to_string(), 1)

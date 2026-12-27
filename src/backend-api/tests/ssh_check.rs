@@ -585,11 +585,12 @@ async fn a_file_the_device_may_not_read_cannot_say_no() {
     let alice = lab.user("alice").await;
     // Telepy 的金鑰在哪些檔、alice 的加在哪個，還有加進去之前怎麼說。/ Which files have Telepy's key, which one alice's is put in, and
     // what is said before it is.
-    let cases: [(&str, &str, MachineOpts, &[&str], &str, &str); 4] = [
+    let cases: [(&str, &str, MachineOpts, &[&str], &str, &str); 5] = [
         ("router", "two files hold Telepy's key, and no login has shown yet which of them counts", posix(".ssh/authorized_keys2"), &[".ssh/authorized_keys", ".ssh/authorized_keys2"], ".ssh/authorized_keys2", "not_listed"),
         ("both", "OpenSSH reads two files unless told otherwise, and hers is in the other one", posix(".ssh/authorized_keys .ssh/authorized_keys2"), &[".ssh/authorized_keys"], ".ssh/authorized_keys2", "not_on_device"),
         ("elsewhere", "Telepy gets in by something else than the files it knows of", posix(".ssh/keys"), &[".ssh/keys"], ".ssh/keys", "not_listed"),
         ("windows", "the device doesn't say who its administrators are", windows(), &[ADMINS_FILE], ADMINS_FILE, "not_listed"),
+        ("git", "nor does this one, whose Git shell finds one file with Telepy's key", MachineOpts { shell: true, ..windows() }, &[".ssh/authorized_keys", ADMINS_FILE], ADMINS_FILE, "not_listed"),
     ];
     for (name, what, opts, files, hers, before) in cases {
         let key = Checked::with(&lab, &alice, name, opts, files).await;
