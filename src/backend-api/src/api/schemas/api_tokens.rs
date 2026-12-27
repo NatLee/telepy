@@ -53,8 +53,11 @@ pub struct ApiToken {
 #[derive(ToSchema)]
 pub struct ApiTokenCreate {
     pub name: String,
-    /// Any of tunnels:read, ssh:exec, ssh:files, network:scan, browser:use, proxy:use, tunnels:manage
+    /// Any of tunnels:read, ssh:exec, ssh:files, network:scan, browser:use, proxy:use, tunnels:join, tunnels:share, tunnels:delete, tunnels:manage
     pub scopes: Vec<String>,
+    /// The scopes among them whose doing outlasts the token (`tunnels:share`, `tunnels:delete`), named once more to say you mean it; without it the answer is a 400 under `scopes`
+    #[schema(example = json!(["tunnels:delete"]))]
+    pub confirm: Option<Vec<String>>,
     /// Tunnel ids, or null for every tunnel the user can see
     pub tunnel_ids: Option<Vec<i64>>,
     /// Only with proxy:use: the `host:port` (or `host:*`) destinations the device proxy may open for this token,

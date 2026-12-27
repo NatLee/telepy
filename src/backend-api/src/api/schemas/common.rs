@@ -8,6 +8,9 @@ use super::*;
 pub struct ErrorBody {
     pub error: Option<String>,
     pub detail: Option<String>,
+    /// Which error it is, for programs; only some have one (`cannot_keep`, `reauth_required`, `token_scope`, …)
+    #[schema(example = "cannot_keep")]
+    pub code: Option<String>,
 }
 
 #[derive(ToSchema)]

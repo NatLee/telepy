@@ -201,6 +201,9 @@ pub struct NowThrough {
     pub from: Option<String>,
 }
 
+/// 409 `share_changed` 的說明：能先問的路由都用這一句。/ What 409 `share_changed` means, on every route that can be asked first.
+pub const SHARE_CHANGED: &str = "share_changed: what it would change is no longer the list that `seen` stands for, or the tunnel's sharing is no longer the one that `state` stands for; nothing was done";
+
 /// 做了的話會改到誰、從什麼變成什麼（`dry_run=true`）；409 `share_changed` 帶的是新的這一份。
 /// Who a request would reach, and from what to what (`dry_run=true`); with 409 `share_changed` it is the new list.
 #[derive(ToSchema)]

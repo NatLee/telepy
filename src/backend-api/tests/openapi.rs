@@ -4,7 +4,8 @@
 use crate::common;
 
 use axum::http::StatusCode;
-use serde_json::Value;
+use serde_json::{json, Value};
+use telepy_server::db;
 
 #[tokio::test]
 async fn spec_is_served_and_covers_the_rest_api() {
@@ -208,6 +209,109 @@ fn a_conflict_that_can_be_one_of_several_is_described_as_what_they_have_in_commo
     }
     assert!(lists > 5, "the ones with a single body were looked at: {lists}");
     assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// 跟看過的不一樣了（409 `share_changed`），可能是 `seen` 那一份清單，也可能是 `state` 那一份狀況：收這兩個的路由，兩個都要說到。
+/// No longer what was shown (409 `share_changed`) can be about the list `seen` stands for or the state `state` stands for: a route that takes both says both.
+#[test]
+fn a_changed_share_is_explained_by_both_marks_that_can_be_sent() {
+    let spec: Value = serde_json::from_str(&telepy_server::app::openapi().to_json().unwrap()).unwrap();
+    let (mut looked, mut half) = (0, Vec::new());
+    for (path, item) in spec["paths"].as_object().unwrap() {
+        for (verb, op) in item.as_object().unwrap() {
+            let takes = |name: &str| op["parameters"].as_array().is_some_and(|all| all.iter().any(|p| p["name"] == name));
+            let said = op["responses"]["409"]["description"].as_str().unwrap_or_default();
+            // 建立群組不會改到誰能用什麼，沒有狀況可比。/ A new group changes nobody's access: there is no state to compare.
+            if !takes("seen") || !takes("state") || !said.contains("share_changed") || said.contains("empty list") {
+                continue;
+            }
+            looked += 1;
+            if !(said.contains("`seen`") && said.contains("`state`")) {
+                half.push(format!("{verb} {path}: {said}"));
+            }
+        }
+    }
+    assert!(looked > 10, "the routes were looked at: {looked}");
+    assert_eq!(half, Vec::<String>::new());
+}
+
+/// 回答裡有、型別沒寫的欄位，和型別說一定有、回答裡卻沒有的。/ What an answer has and its type doesn't name, and what the type says is always there and isn't.
+fn unlike(spec: &Value, schema: &Value, answer: &Value, at: &str, found: &mut Vec<String>) {
+    let schema = schema["$ref"].as_str().map_or(schema, |r| &spec["components"]["schemas"][r.trim_start_matches("#/components/schemas/")]);
+    for one in schema["oneOf"].as_array().into_iter().flatten().filter(|one| !answer.is_null() && one["type"] != "null") {
+        unlike(spec, one, answer, at, found);
+    }
+    match answer {
+        Value::Array(all) => all.iter().for_each(|one| unlike(spec, &schema["items"], one, at, found)),
+        Value::Object(has) => {
+            let Some(says) = schema["properties"].as_object() else { return };
+            found.extend(has.keys().filter(|k| !says.contains_key(*k)).map(|k| format!("{at}.{k}: not in the document")));
+            let always = schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str);
+            found.extend(always.filter(|k| !has.contains_key(*k)).map(|k| format!("{at}.{k}: not in the answer")));
+            for (k, v) in has {
+                if let Some(schema) = says.get(k) {
+                    unlike(spec, schema, v, &format!("{at}.{k}"), found);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 真的送出去和收回來的，跟規格寫的一樣：照規格產生的程式才用得了這幾個。/ What is really sent and answered is what the document says: only then does a program generated from it work with these.
+#[tokio::test]
+async fn what_is_sent_and_answered_is_what_the_document_says() {
+    let app = common::spawn().await;
+    let web = app.login("admin", "pw").await;
+    let spec = app.get("/api/openapi.json", Some(&web)).await.json;
+    let me = app.get("/api/auth/user/profile", Some(&web)).await.json["id"].as_i64().unwrap();
+    let box_ = db::tunnels::NewTunnel { user_id: me, host_friendly_name: "box", key: "ssh-ed25519 AAAA box", reverse_port: 31011, description: None };
+    let tunnel = db::tunnels::create(&app.state.db, box_).await.unwrap().id;
+    let mut found = Vec::new();
+    let mut looks = |route: &str, verb: &str, part: &str, json: &Value| {
+        let op = &spec["paths"][route][verb];
+        let at = if part == "sent" { &op["requestBody"] } else { &op["responses"][part] };
+        let schema = &at["content"]["application/json"]["schema"];
+        assert!(schema.is_object(), "{verb} {route} says nothing about {part}");
+        unlike(&spec, schema, json, &format!("{verb} {route} {part}"), &mut found);
+    };
+
+    // 指令規則：全站的只在一條通道上、個人的寫了核准人。/ Command rules: a site-wide one for one tunnel, a personal one that names an approver.
+    for rule in [
+        json!({"scope": "site", "action": "warn", "kind": "command", "pattern": "reboot", "all_tunnels": false, "tunnel_ids": [tunnel]}),
+        json!({"action": "approve", "kind": "command", "pattern": "halt", "approver_ids": [me]}),
+    ] {
+        let r = app.post("/api/command-rules", Some(&web), rule.clone()).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+        looks("/api/command-rules", "post", "sent", &rule);
+        looks("/api/command-rules", "post", "201", &r.json);
+    }
+    // 同意頁看到的：要明說的、收不回來的 scope。/ What a consent page reads: the scopes given by name only, those that can't be taken back.
+    let client = app.post("/api/oauth/register", None, json!({"client_name": "script", "redirect_uris": ["http://127.0.0.1:4000/cb"], "token_endpoint_auth_method": "none"})).await;
+    let ask = format!("/api/oauth/authorize?response_type=code&client_id={}&redirect_uri=http://127.0.0.1:4000/cb&code_challenge={}&code_challenge_method=S256&scope=tunnels:read%20tunnels:delete", client.json["client_id"].as_str().unwrap(), "x".repeat(43));
+    for (route, path) in [
+        ("/api/command-rules", "/api/command-rules".to_string()),
+        ("/api/reverse/server/{id}/command-rules", format!("/api/reverse/server/{tunnel}/command-rules")),
+        ("/api/oauth/authorize", ask),
+    ] {
+        let r = app.get(&path, Some(&web)).await;
+        assert_eq!(r.status, StatusCode::OK, "{path}: {}", r.text);
+        looks(route, "get", "200", &r.json);
+    }
+    // 收不回來的 scope 要再點名一次才建得了 token；拿 token 再建一把會被拒絕，帶著 `code`。
+    // A token with a scope that can't be taken back is made only when it is named again; making another one with that token is refused, with a `code`.
+    let wanted = json!({"name": "cleaner", "scopes": ["tunnels:read", "tunnels:delete"], "confirm": ["tunnels:delete"], "expires_at": "never"});
+    let made = app.post("/api/auth/tokens", Some(&web), wanted.clone()).await;
+    assert_eq!(made.status, StatusCode::CREATED, "{}", made.text);
+    looks("/api/auth/tokens", "post", "sent", &wanted);
+    looks("/api/auth/tokens", "post", "201", &made.json);
+    let r = app.post("/api/auth/tokens", made.json["secret"].as_str(), wanted).await;
+    assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("token_route")), "{}", r.text);
+    looks("/api/auth/tokens", "post", "403", &r.json);
+
+    assert_eq!(found, Vec::<String>::new());
+    // 要有裝置才跑得出來的那一個。/ The one that takes a device to come about.
+    assert!(spec["components"]["schemas"]["AiExecResult"]["properties"]["reminder"].is_object());
 }
 
 #[tokio::test]
