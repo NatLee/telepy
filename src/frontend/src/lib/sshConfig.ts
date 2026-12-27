@@ -500,17 +500,15 @@ export function installCommand(shell: ConfigShell, stanzas: ConfigStanza[], know
 /** 移除指令的最後一句：你自己的哪些主機還經過剛拿掉的名稱。/ A removal command's last line: which hosts of yours still go through a name just removed. */
 const STILL_THROUGH_NOTE = "these hosts of yours go through a name that was just removed, and were left as they are (point them at a name that exists):";
 
-/** `ssh` 後面要跟一個值的選項（`ssh(1)` 的 synopsis）。/ ssh's options that take a value (the synopsis of `ssh(1)`). */
-const SSH_FLAGS_WITH_VALUE = "BbcDEeFIiJLlmOoPpQRSWw";
-
 // 兩個檔讀完才知道（名稱還有沒有人定義要看全部）：每個 `Host` 段記下名字（N）與它「經過」的、在 g 裡的名稱（R）；最後
 // 只報「已經沒有任何 Host 叫這個名稱」的（D = 還有人定義的）。`had=1` 時改印 g 裡現在有 Host 叫的名稱（移除之前跑：
 // 只有真的存在過的名稱才談得上「剛拿掉」）。照 ssh 的讀法：
 // - 關鍵字後面是空白或 `=`；`#` 開頭的字起算是註解（`Host office # via nas` 沒有定義 nas）；名字的引號拿掉。
 // - 每段只認第一個 ProxyJump / ProxyCommand（ssh 只認先出現的那個）。
 // - ProxyJump：每一跳，去掉 `ssh://`、帳號、port、`[]`；`none` 不是主機。
-// - ProxyCommand：只有跑 `ssh` 的才看；目的地 = 第一個不是選項、也不是選項的值的字，另外加上 `-J` 的每一跳。其他的字
-//   （`-l pi` 的帳號、載具的 `--prefer ssh`）不是主機，裝置剛好叫那個字也不算。
+// - ProxyCommand：只認一字不差的 `ssh -W %h:%p <目的地>`（CLI 的模型認裝置區塊用的同一條，`managed/read.rs`
+//   `Section.jump`）。其餘的是一段 shell 指令，不讀也不猜：試過照 ssh 的選項去找目的地，引號、併在一起的選項、目的地
+//   後面的選項一個接一個出錯，而說錯（把 `-l pi` 的帳號當成裝置）比不說糟。
 // Known only once both files are read (whether a name is still defined takes all of it): every `Host` section keeps
 // its names (N) and the names in g it goes through (R); in the end only a name no `Host` carries any more is reported
 // (D = the names still defined). With `had=1` it prints the names in g that a `Host` carries now (run before the
@@ -519,10 +517,11 @@ const SSH_FLAGS_WITH_VALUE = "BbcDEeFIiJLlmOoPpQRSWw";
 //   not define nas); quotes around a name are taken off.
 // - a section's first ProxyJump / ProxyCommand counts (ssh honours whichever comes first).
 // - ProxyJump: every hop, without `ssh://`, the account, the port, `[]`; `none` is no host.
-// - ProxyCommand: only one that runs `ssh`; its destination = the first word that is neither an option nor an
-//   option's value, plus every hop of `-J`. Other words (the account in `-l pi`, a carrier's `--prefer ssh`) are no
-//   hosts, also when a device happens to be called that.
-const STILL_THROUGH_AWK = String.raw`'function hop(x){gsub(/"/,"",x);sub(/^ssh:\/\//,"",x);sub(/\/.*$/,"",x);sub(/^.*@/,"",x);if(substr(x,1,1)=="["){sub(/^\[/,"",x);sub(/\].*$/,"",x)}else sub(/:[0-9]+$/,"",x);return x} function use(x){x=hop(x);if(x in G)R[c]=R[c] " " x} function hops(v,n,H,j){n=split(v,H,",");for(j=1;j<=n;j++)if(H[j]!=""&&tolower(H[j])!="none")use(H[j])} BEGIN{n=split(g,A," ");for(i=1;i<=n;i++)G[A[i]]=1} {t=$0;sub(/^[ \t]+/,"",t);sub(/[ \t\r]+$/,"",t);if(t==""||substr(t,1,1)=="#"||!match(t,/^[^ \t=]+/))next;k=tolower(substr(t,1,RLENGTH));t=substr(t,RLENGTH+1);sub(/^[ \t]*=?[ \t]*/,"",t);m=split(t,W,/[ \t]+/);for(i=1;i<=m;i++)if(substr(W[i],1,1)=="#"){m=i-1;break};if(k=="host"){c=++s;N[c]="";for(i=1;i<=m;i++){x=W[i];gsub(/"/,"",x);D[x]=1;N[c]=N[c] (i>1?" ":"") x};next} if(k=="match"){c=0;next} if(!c||P[c]||(k!="proxyjump"&&k!="proxycommand"))next;P[c]=1;if(k=="proxyjump"){for(i=1;i<=m;i++)hops(W[i]);next} p=W[1];gsub(/"/,"",p);sub(/^.*[\/\\]/,"",p);if(p!="ssh"&&p!="ssh.exe")next;for(i=2;i<=m;i++){a=W[i];if(substr(a,1,1)=="-"){if(length(a)==2&&index("${SSH_FLAGS_WITH_VALUE}",substr(a,2,1))){if(a=="-J"&&i<m)hops(W[i+1]);i++}else if(substr(a,1,2)=="-J")hops(substr(a,3));continue} use(a);break}} END{if(had){for(i=1;i<=n;i++)if(A[i] in D)o=o A[i] " ";printf "%s",o;exit} for(i=1;i<=s;i++){q=split(R[i],X," ");for(j=1;j<=q;j++)if(!(X[j] in D)&&!((i,X[j]) in Q)){Q[i,X[j]]=1;o=o (o==""?"":", ") N[i] " (through " X[j] ")"}};printf "%s",o}'`;
+// - ProxyCommand: only the exact `ssh -W %h:%p <destination>` (the rule the CLI's model tells a device block by,
+//   `managed/read.rs` `Section.jump`). Anything else is a shell command, neither read nor guessed: finding the
+//   destination by ssh's options was tried, and quotes, joined options and options after the destination went wrong
+//   one after another, while a wrong statement (the account of `-l pi` taken for a device) is worse than none.
+const STILL_THROUGH_AWK = String.raw`'function hop(x){gsub(/["\047]/,"",x);sub(/^ssh:\/\//,"",x);sub(/\/.*$/,"",x);sub(/^.*@/,"",x);if(substr(x,1,1)=="["){sub(/^\[/,"",x);sub(/\].*$/,"",x)}else sub(/:[0-9]+$/,"",x);return x} function use(x){x=hop(x);if(x in G)R[c]=R[c] " " x} function hops(v,n,H,j){n=split(v,H,",");for(j=1;j<=n;j++)if(H[j]!=""&&tolower(H[j])!="none")use(H[j])} BEGIN{n=split(g,A," ");for(i=1;i<=n;i++)G[A[i]]=1} {t=$0;sub(/^[ \t]+/,"",t);sub(/[ \t\r]+$/,"",t);if(t==""||substr(t,1,1)=="#"||!match(t,/^[^ \t=]+/))next;k=tolower(substr(t,1,RLENGTH));t=substr(t,RLENGTH+1);sub(/^[ \t]*=?[ \t]*/,"",t);m=split(t,W,/[ \t]+/);for(i=1;i<=m;i++)if(substr(W[i],1,1)=="#"){m=i-1;break};if(k=="host"){c=++s;N[c]="";for(i=1;i<=m;i++){x=W[i];gsub(/["\047]/,"",x);D[x]=1;N[c]=N[c] (i>1?" ":"") x};next} if(k=="match"){c=0;next} if(!c||P[c]||(k!="proxyjump"&&k!="proxycommand"))next;P[c]=1;if(k=="proxyjump"){for(i=1;i<=m;i++)hops(W[i]);next} if(m==4&&W[1]=="ssh"&&W[2]=="-W"&&W[3]=="%h:%p")use(W[4])} END{if(had){for(i=1;i<=n;i++)if(A[i] in D)o=o A[i] " ";printf "%s",o;exit} for(i=1;i<=s;i++){q=split(R[i],X," ");for(j=1;j<=q;j++)if(!(X[j] in D)&&!((i,X[j]) in Q)){Q[i,X[j]]=1;o=o (o==""?"":", ") N[i] " (through " X[j] ")"}};printf "%s",o}'`;
 
 /** 兩個檔接起來給 awk 讀：少一個也行，中間補一個換行（前一個檔最後一行沒有換行時，兩行不會黏在一起）。/ Both files for awk: either may be missing, and a newline between them keeps an unterminated last line from joining the next. */
 const BOTH_FILES_SH = `{ [ ! -f ~/.ssh/config ] || cat ~/.ssh/config; echo; [ ! -f ${INCLUDED_PATH} ] || cat ${INCLUDED_PATH}; }`;
@@ -573,18 +572,17 @@ function scanPowershell(): string[] {
     return [
         "$scan = { param($g)",
         `$all = ''; foreach ($p in "$HOME\\.ssh\\config", "$HOME\\.ssh\\${INCLUDED_FILE}") { if (Test-Path $p) { $all += [IO.File]::ReadAllText($p) + "\`n" } }`,
-        "$hop = { param($x) $x = $x -replace '\"', '' -replace '^ssh://', '' -replace '/.*$', '' -replace '^.*@', ''; if ($x.StartsWith('[')) { $x -replace '^\\[', '' -replace '\\].*$', '' } else { $x -replace ':\\d+$', '' } }",
+        "$hop = { param($x) $x = $x -replace '[\"'']', '' -replace '^ssh://', '' -replace '/.*$', '' -replace '^.*@', ''; if ($x.StartsWith('[')) { $x -replace '^\\[', '' -replace '\\].*$', '' } else { $x -replace ':\\d+$', '' } }",
         "$def = @(); $secs = @(); $cur = $null",
         'foreach ($l in ($all -split "`r?`n")) {',
         "$l = $l.Trim(); if (-not $l -or $l.StartsWith('#') -or $l -notmatch '^([^\\s=]+)\\s*=?\\s*(.*)$') { continue }",
         "$k = $Matches[1].ToLower(); $a = @(); foreach ($x in @($Matches[2] -split '\\s+' | Where-Object { $_ })) { if ($x.StartsWith('#')) { break }; $a += $x }",
-        "if ($k -eq 'host') { $n = @($a | ForEach-Object { $_ -replace '\"', '' }); $cur = @{ n = ($n -join ' '); t = @(); p = $false }; $secs += $cur; $def += $n; continue }",
+        "if ($k -eq 'host') { $n = @($a | ForEach-Object { $_ -replace '[\"'']', '' }); $cur = @{ n = ($n -join ' '); t = @(); p = $false }; $secs += $cur; $def += $n; continue }",
         "if ($k -eq 'match') { $cur = $null; continue }",
         "if (-not $cur -or $cur.p -or ($k -ne 'proxyjump' -and $k -ne 'proxycommand')) { continue }",
         "$cur.p = $true; $u = @()",
         "if ($k -eq 'proxyjump') { $u = @($a | ForEach-Object { $_ -split ',' } | Where-Object { $_ -and $_ -ne 'none' }) }",
-        "elseif ($a.Count -and (($a[0] -replace '\"', '' -replace '^.*[/\\\\]', '') -cmatch '^ssh(\\.exe)?$')) {",
-        `for ($i = 1; $i -lt $a.Count; $i++) { $x = $a[$i]; if ($x.StartsWith('-')) { if ($x.Length -eq 2 -and '${SSH_FLAGS_WITH_VALUE}'.Contains($x.Substring(1))) { if ($x -ceq '-J' -and $i + 1 -lt $a.Count) { $u += @($a[$i + 1] -split ',' | Where-Object { $_ -and $_ -ne 'none' }) }; $i++ } elseif ($x.StartsWith('-J')) { $u += @($x.Substring(2) -split ',' | Where-Object { $_ -and $_ -ne 'none' }) }; continue }; $u += $x; break } }`,
+        "elseif ($a.Count -eq 4 -and $a[0] -ceq 'ssh' -and $a[1] -ceq '-W' -and $a[2] -ceq '%h:%p') { $u = @($a[3]) }",
         "foreach ($x in $u) { $h = & $hop $x; if (($g -ccontains $h) -and ($cur.t -cnotcontains $h)) { $cur.t += $h } } }",
         '$left = @(); foreach ($s in $secs) { foreach ($h in $s.t) { if ($def -cnotcontains $h) { $left += "$($s.n) (through $h)" } } }',
         "@{ had = @($g | Where-Object { $def -ccontains $_ }); left = $left } }",

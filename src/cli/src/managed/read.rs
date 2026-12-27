@@ -81,50 +81,33 @@ fn refs_of(key: &str, args: &[String]) -> Vec<String> {
     }
 }
 
-/// `ssh` 後面要跟一個值的選項（`ssh(1)` 的 synopsis；網頁的移除指令用同一串，`lib/sshConfig.ts` `SSH_FLAGS_WITH_VALUE`）。
-/// ssh's options that take a value (the synopsis of `ssh(1)`; the web's removal commands use the same string,
-/// `lib/sshConfig.ts` `SSH_FLAGS_WITH_VALUE`).
-const SSH_FLAGS_WITH_VALUE: &str = "BbcDEeFIiJLlmOoPpQRSWw";
-
 /// 一行 `ProxyJump` / `ProxyCommand` 真的會經過的主機（[`refs_of`] 是「可能提到的每個字」，給「這個名字能不能用」保守地
 /// 算；這個要說給人聽，不能把帳號或選項的值當成主機）：
 /// - `ProxyJump`：每一跳；`none` 不是主機。
-/// - `ProxyCommand`：只有跑 `ssh` 的才看；目的地 = 第一個不是選項、也不是選項的值的字，另外加上 `-J` 的每一跳。
-///   `ssh -l pi …` 的 `pi`、載具的 `--prefer ssh` 都不是主機，裝置剛好叫那個字也不算。
+/// - `ProxyCommand`：只認一字不差的 `ssh -W %h:%p <目的地>`（[`sections`] 認裝置區塊用的同一條）。其餘的是一段 shell
+///   指令，不讀也不猜：`ssh -l pi …` 的 `pi`、載具的 `--prefer ssh` 都不是主機，而照 ssh 的選項去找目的地試過，引號、
+///   併在一起的選項、目的地後面的選項一個接一個出錯。說錯比不說糟。
+///
+/// 網頁的移除指令用同一條規則（`lib/sshConfig.ts` `STILL_THROUGH_AWK`、`scanPowershell`）。
 ///
 /// The hosts a `ProxyJump` / `ProxyCommand` line really goes through ([`refs_of`] is "every word it may mention", a
 /// careful answer to "is this name free"; this one is said to a person and must not take an account or an option's
 /// value for a host):
 /// - `ProxyJump`: every hop; `none` is no host.
-/// - `ProxyCommand`: only one that runs `ssh`; its destination = the first word that is neither an option nor an
-///   option's value, plus every hop of `-J`. The `pi` of `ssh -l pi …` and a carrier's `--prefer ssh` are no hosts,
-///   also when a device happens to be called that.
+/// - `ProxyCommand`: only the exact `ssh -W %h:%p <destination>` (the rule [`sections`] tells a device block by).
+///   Anything else is a shell command, neither read nor guessed: the `pi` of `ssh -l pi …` and a carrier's
+///   `--prefer ssh` are no hosts, and finding the destination by ssh's options was tried: quotes, joined options and
+///   options after the destination went wrong one after another. A wrong statement is worse than none.
+///
+/// The web's removal commands follow the same rule (`lib/sshConfig.ts` `STILL_THROUGH_AWK`, `scanPowershell`).
 fn through_of(key: &str, args: &[String]) -> Vec<String> {
-    let hops = |v: &str| v.split(',').filter(|h| !h.is_empty() && !h.eq_ignore_ascii_case("none")).map(|h| hop(h).0).collect::<Vec<_>>();
     if key == "proxyjump" {
-        return args.iter().flat_map(|a| hops(a)).collect();
+        return args.iter().flat_map(|a| a.split(',')).filter(|h| !h.is_empty() && !h.eq_ignore_ascii_case("none")).map(|h| hop(h).0).collect();
     }
-    let Some((program, rest)) = args.split_first() else { return Vec::new() };
-    if !matches!(program.rsplit(['/', '\\']).next(), Some("ssh" | "ssh.exe")) {
-        return Vec::new();
+    match args {
+        [ssh, w, target, host] if ssh == "ssh" && w == "-W" && target == "%h:%p" => vec![hop(host).0],
+        _ => Vec::new(),
     }
-    let mut out = Vec::new();
-    let mut words = rest.iter();
-    while let Some(word) = words.next() {
-        let Some(flag) = word.strip_prefix('-') else {
-            out.push(hop(word).0);
-            break;
-        };
-        if flag.len() == 1 && SSH_FLAGS_WITH_VALUE.contains(flag) {
-            let value = words.next();
-            if flag == "J" {
-                out.extend(value.into_iter().flat_map(|v| hops(v)));
-            }
-        } else if let Some(joined) = flag.strip_prefix('J') {
-            out.extend(hops(joined));
-        }
-    }
-    out
 }
 
 /// 一段是不是 Telepy 寫的樣子：只有後端會產生的那幾個關鍵字（`sshcfg::CLIENT_CONFIG_KEYWORDS`，伺服器那一跳再加

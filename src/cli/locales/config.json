@@ -267,9 +267,13 @@
     "ja": "そのままにすることを選びました。移すにはもう一度実行して r か d を選ぶか、--take-over を付けてください。",
     "zh-TW": "你選了保留它們；要搬過來請再執行一次並選 r 或 d，或加上 --take-over。"
   },
-  "Your own hosts that still go through a name this takes away are left as they are: {0}.": {
-    "ja": "この操作でなくなる名前をまだ経由している自分のホストは、そのままにしてあります：{0}。",
-    "zh-TW": "你自己的主機還經過這次拿掉的名稱，沒有動它們：{0}。"
+  "Your own hosts that go through a name this would take away (they are left as they are): {items}.": {
+    "ja": "この操作でなくなる名前を経由している自分のホスト（そのまま残ります）：{items}。",
+    "zh-TW": "你自己的主機經過這次會拿掉的名稱（不會動它們）：{items}。"
+  },
+  "Your own hosts that still go through a name this took away were left as they are: {items}.": {
+    "ja": "この操作でなくなった名前をまだ経由している自分のホストは、そのままにしてあります：{items}。",
+    "zh-TW": "你自己的主機還經過這次拿掉的名稱，沒有動它們：{items}。"
   },
   "`telepy config install --all` puts in every tunnel you can use, and `telepy config update` then adds new ones.": {
     "ja": "`telepy config install --all` で使えるすべてのトンネルを入れ、その後は `telepy config update` で新しいものが追加されます。",

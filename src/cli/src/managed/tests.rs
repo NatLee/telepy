@@ -576,19 +576,22 @@ fn a_host_still_going_through_a_name_that_is_gone_is_named() {
         ("ProxyJump nas # the box in the cupboard", true),
         ("ProxyCommand ssh -W %h:%p nas", true),
         ("ProxyCommand ssh -W %h:%p me@nas", true),
-        ("ProxyCommand /usr/bin/ssh -q -W %h:%p nas", true),
-        ("ProxyCommand ssh -o StrictHostKeyChecking=no -l me -W %h:%p nas", true),
-        ("ProxyCommand ssh nas -W %h:%p", true),
-        ("ProxyCommand ssh -J me@nas:2222 -W %h:%p bastion", true),
-        ("ProxyCommand ssh -Jnas -W %h:%p bastion", true),
+        ("ProxyJump 'nas'", true),
         ("# ProxyJump nas", false),
         ("ProxyJump NAS", false),
         ("ProxyJump nas2", false),
         ("HostKeyAlias nas", false),
-        // 不是主機的字：帳號、載具的選項、別的程式的參數、已經改好的那一行後面的註解。（網頁的移除指令用同一張表：
-        // `sshConfig.test.ts`。）/ Words that are no host: an account, a carrier's option, another program's argument, a
-        // comment after a line that was already fixed. (The web's removal commands use the same table: `sshConfig.test.ts`.)
+        // ProxyCommand 只認一字不差的 `ssh -W %h:%p <目的地>`；其餘的是 shell 指令，不讀也不猜，所以帳號、選項的值、
+        // 別的程式的參數都不會被當成裝置。（網頁的移除指令用同一張表：`sshConfig.test.ts`。）
+        // Of ProxyCommand only the exact `ssh -W %h:%p <destination>` is read; anything else is a shell command,
+        // neither read nor guessed, so an account, an option's value or another program's argument is never taken for
+        // a device. (The web's removal commands use the same table: `sshConfig.test.ts`.)
+        ("ProxyCommand /usr/bin/ssh -q -W %h:%p nas", false),
+        ("ProxyCommand ssh -o \"StrictHostKeyChecking no\" -W %h:%p nas", false),
+        ("ProxyCommand ssh -qW %h:%p nas", false),
         ("ProxyCommand ssh -l nas -W %h:%p bastion", false),
+        ("ProxyCommand ssh -ql nas -W %h:%p bastion", false),
+        ("ProxyCommand ssh -l \"my nas\" -W %h:%p bastion", false),
         ("ProxyCommand /usr/local/bin/telepy _carrier --url wss://t.example/ws --prefer nas --server x", false),
         ("ProxyCommand nc nas 22", false),
         ("ProxyCommand nas -W %h:%p bastion", false),
@@ -621,7 +624,7 @@ fn a_host_still_going_through_a_name_that_is_gone_is_named() {
     // A `Host` line the way ssh reads it: a word in a comment does not define the name, a quoted name does; two names
     // on a line are two names.
     let mine = own("mine", "ProxyJump nas");
-    for (line, defined) in [("Host office # via nas", false), ("Host \"nas\"", true), ("Host nas nas-local", true)] {
+    for (line, defined) in [("Host office # via nas", false), ("Host \"nas\"", true), ("Host 'nas'", true), ("Host nas nas-local", true)] {
         let left = left_jumping(&had, &[format!("{mine}{line}\n    User me\n")]);
         assert_eq!(left.is_empty(), defined, "{line}");
     }

@@ -416,15 +416,17 @@ for (const shell of ["posix", "powershell"] as ConfigShell[]) {
             ["then-a-comment", ["ProxyJump nas # the box in the cupboard"], true],
             ["command", ["ProxyCommand ssh -W %h:%p nas"], true],
             ["command-account", ["ProxyCommand ssh -W %h:%p me@nas"], true],
-            ["command-by-path", ["ProxyCommand /usr/bin/ssh -q -W %h:%p nas"], true],
-            ["command-options", ["ProxyCommand ssh -o StrictHostKeyChecking=no -l me -W %h:%p nas"], true],
-            ["command-first", ["ProxyCommand ssh nas -W %h:%p"], true],
-            ["command-jump", ["ProxyCommand ssh -J me@nas:2222 -W %h:%p bastion"], true],
-            ["command-jump-joined", ["ProxyCommand ssh -Jnas -W %h:%p bastion"], true],
-            // 不是主機的字：帳號、載具的選項、別的程式的參數、已經改好的那一行後面的註解。
-            // Words that are no host: an account, a carrier's option, another program's argument, a comment after a
-            // line that was already fixed.
+            ["single-quotes", ["ProxyJump 'nas'"], true],
+            // ProxyCommand 只認一字不差的 `ssh -W %h:%p <目的地>`；其餘的是 shell 指令，不讀也不猜，所以帳號、選項的
+            // 值、別的程式的參數都不會被當成裝置。/ Of ProxyCommand only the exact `ssh -W %h:%p <destination>` is
+            // read; anything else is a shell command, neither read nor guessed, so an account, an option's value or
+            // another program's argument is never taken for a device.
+            ["command-by-path", ["ProxyCommand /usr/bin/ssh -q -W %h:%p nas"], false],
+            ["command-options", ["ProxyCommand ssh -o \"StrictHostKeyChecking no\" -W %h:%p nas"], false],
+            ["command-joined-options", ["ProxyCommand ssh -qW %h:%p nas"], false],
             ["an-account", ["ProxyCommand ssh -l nas -W %h:%p bastion"], false],
+            ["a-joined-account", ["ProxyCommand ssh -ql nas -W %h:%p bastion"], false],
+            ["a-quoted-account", ["ProxyCommand ssh -l \"my nas\" -W %h:%p bastion"], false],
             ["a-carrier-option", ["ProxyCommand /usr/local/bin/telepy _carrier --url wss://t.example/ws --prefer nas --server x"], false],
             ["another-program", ["ProxyCommand nc nas 22"], false],
             ["fixed-with-a-comment", ["ProxyJump work-nas # formerly nas"], false],
@@ -464,7 +466,7 @@ for (const shell of ["posix", "powershell"] as ConfigShell[]) {
         assert.deepEqual(left(runWithStderr(shell, h, removeCommand(shell, ["nas", "lab.example"], ME, LEGACY))), [], "said when the name goes, not on every run after");
         // `Host` 行照 ssh 的讀法：註解裡的字沒有定義那個名稱，加了引號的名稱有。
         // A `Host` line the way ssh reads it: a word in a comment does not define the name, a quoted name does.
-        for (const [line, expected] of [["Host office # via nas", ["nas-printer (through nas)"]], ['Host "nas"', []]] as [string, string[]][]) {
+        for (const [line, expected] of [["Host office # via nas", ["nas-printer (through nas)"]], ['Host "nas"', []], ["Host 'nas'", []]] as [string, string[]][]) {
             h = fakeHome(own("nas-printer", "ProxyJump nas") + `${line}\n    User me\n`);
             writeFileSync(join(h.home, ".ssh", "telepy.conf"), markedBlocks([server("telepy.example"), full("nas", 3)]));
             assert.deepEqual(left(runWithStderr(shell, h, removeOtherNamesCommand(shell, ["work-nas"], keys(3), ME))), expected, line);

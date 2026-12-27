@@ -252,6 +252,11 @@ fn include_graph(config: &str, ssh: &Path, ours: &Path, skip_main: bool, lenient
                     continue;
                 }
                 seen.push(c.clone());
+                // 寬鬆的讀法只讀一般的檔：FIFO、裝置之類的一開就可能等不到結尾。/ The lenient reading only opens
+                // regular files: a FIFO or a device may never reach its end once opened.
+                if lenient && !regular(&f) {
+                    continue;
+                }
                 let t = match crate::read_or_empty(&f) {
                     Ok(t) => t,
                     Err(_) if lenient => String::new(),
@@ -504,19 +509,27 @@ fn also_json(marked: &[(String, String)], written: &[String]) -> Value {
 /// 這次拿掉的名稱還有誰經過（[`managed::left_jumping`]）：一句提醒、一句出路，印到 stderr（`--json` 另外有
 /// `left_jumping` 欄位）。手寫的區塊 telepy 從不改，所以只說、不動。/ Who still goes through a name this takes away
 /// ([`managed::left_jumping`]): one note and one way out, on stderr (`--json` has the `left_jumping` field). telepy
-/// never edits a hand-written block, so it says and leaves.
-fn say_left(left: &[(String, String)]) {
+/// never edits a hand-written block, so it says and leaves. `written` = the files were really changed.
+fn say_left(left: &[(String, String)], written: bool) {
     if left.is_empty() {
         return;
     }
     let items: Vec<String> = left.iter().map(|(host, name)| tr!("{host} (through {name})")).collect();
-    ui::say(ui::Mark::Warn, &tr!("Your own hosts that still go through a name this takes away are left as they are: {}.", items.join(ts!(", "))));
+    let items = items.join(ts!(", "));
+    // 寫了才是「拿掉了」；`--check` / `--print` 只是「會拿掉」。/ "Took away" only once written; `--check` / `--print` say "would".
+    ui::say(ui::Mark::Warn, &if written { tr!("Your own hosts that still go through a name this took away were left as they are: {items}.") } else { tr!("Your own hosts that go through a name this would take away (they are left as they are): {items}.") });
     ui::hint(ts!("Point them at a name that exists (their ProxyJump or ProxyCommand line); a LAN host's block can be copied again from Telepy's Network page."));
 }
 
 /// `--json` 的 `left_jumping`：`[{host, through}]`。/ `left_jumping` in `--json`: `[{host, through}]`.
 fn left_json(left: &[(String, String)]) -> Value {
     Value::Array(left.iter().map(|(host, name)| json!({ "host": host, "through": name })).collect())
+}
+
+/// 是不是一般的檔（跟著連結走；不存在、讀不到屬性都算不是）。/ Whether this is a regular file (links followed; a
+/// missing one, or one whose metadata can't be read, is not).
+fn regular(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file())
 }
 
 /// ssh 還會讀的其他檔的內容：`~/.ssh/config` 與它真的引進來的每個檔（這個檔 `ours` 除外；不像 install 那樣假設
@@ -526,8 +539,9 @@ fn left_json(left: &[(String, String)]) -> Value {
 /// install it does not assume `Include telepy.d` is there, as remove never adds it). It only feeds one more sentence
 /// ([`say_left`]), so it is read **after** the removal is written, and a file that can't be read counts as empty one
 /// by one ([`include_graph`]'s `lenient`): one unreadable file must not lose the others, let alone stop a removal.
+/// Only regular files are opened ([`regular`]), so a FIFO among them cannot keep the command from ending.
 fn read_besides(f: &Files, ours: &Path) -> Vec<String> {
-    let config = crate::read_or_empty(&f.config).unwrap_or_default();
+    let config = if regular(&f.config) { crate::read_or_empty(&f.config).unwrap_or_default() } else { String::new() };
     let brought = include_graph(&config, &f.ssh, &f.path, true, true).unwrap_or_default();
     std::iter::once(config).chain(brought.into_iter().filter(|(p, _)| p != ours).map(|(_, t)| t)).collect()
 }
@@ -916,7 +930,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
     if print {
         out!("{text}");
         say_also(&marked, &hosts);
-        say_left(&left);
+        say_left(&left, false);
         return Ok(0);
     }
     let old_body = current.as_ref().map(|p| p.body.clone()).unwrap_or_default();
@@ -945,7 +959,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
         } else if !pending {
             ui::say(ui::Mark::Ok, &tr!("{shown} is up to date ({}).", ui::count(hosts.len(), noun::HOST)));
             say_also(&marked, &hosts);
-            say_left(&left);
+            say_left(&left, false);
         } else {
             ui::say(ui::Mark::Warn, &tr!("{shown} is out of date:"));
             print_changes(&changes, &visible, &header.excluded, &skipped, &older_kept_names);
@@ -956,7 +970,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
                 ui::hint(&tr!("~/.ssh/telepy.conf or ~/.ssh/config still has {} for this server; `telepy config update` in a terminal asks what to do with that.", ui::count(skipped_older, noun::OLDER_HOST)));
             }
             say_also(&marked, &hosts);
-            say_left(&left);
+            say_left(&left, false);
         }
         return Ok(if !check || !pending { 0 } else { 1 });
     }
@@ -1044,7 +1058,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
         ui::say(ui::Mark::Warn, n);
     }
     say_also(&marked, &hosts);
-    say_left(&left);
+    say_left(&left, true);
     if installing && !gone.is_empty() {
         ui::say(ui::Mark::Warn, &tr!("No longer in Telepy, so left out: {} (deleted, or no longer shared with you).", gone.join(ts!(", "))));
     }
@@ -1260,7 +1274,7 @@ pub fn into_file(api: &Api, tunnels: &[String], all: bool, print: bool, file: &P
     if print {
         out!("{body}");
         say_also(&marked, &aliases);
-        say_left(&left);
+        say_left(&left, false);
         return Ok(0);
     }
     let taken: Vec<&str> = devices.iter().zip(&plan.skip).filter(|(_, s)| s.is_some()).map(|((_, d), _)| d.alias.as_str()).collect();
@@ -1297,7 +1311,7 @@ pub fn into_file(api: &Api, tunnels: &[String], all: bool, print: bool, file: &P
     ui::say(ui::Mark::Ok, &tr!("Wrote {} to {}: {}. Connect with: ssh {}", ui::count(aliases.len(), noun::HOST), crate::tilde(file), aliases.join(ts!(", ")), aliases.first().map(String::as_str).unwrap_or("")));
     ui::say(ui::Mark::Ok, reach_said(if carried { via } else { "ssh" }));
     say_also(&marked, &aliases);
-    say_left(&left);
+    say_left(&left, true);
     Ok(0)
 }
 
@@ -1337,7 +1351,7 @@ pub fn remove(api: &Api, tunnels: &[String], all: bool) -> Result<i32> {
         // (伺服器區塊 = 裝置跳過去的那個；其餘都是裝置。/ The server block = the one devices jump through; the rest are devices.)
         delete_with_backup(&f.path, &text)?;
         ui::say(ui::Mark::Ok, &tr!("Removed {shown} ({}). `telepy config install` puts it back.", ui::count(n, noun::HOST)));
-        say_left(&managed::left_jumping(&had, &read_besides(&f, &ours)));
+        say_left(&managed::left_jumping(&had, &read_besides(&f, &ours)), true);
         return Ok(0);
     }
     // 沒說哪幾條：有人在終端機前就列出檔裡的通道讓他勾，不然照舊報錯。/ No tunnels named: someone at a terminal ticks
@@ -1387,14 +1401,14 @@ pub fn remove(api: &Api, tunnels: &[String], all: bool) -> Result<i32> {
     if !header.all && header.tunnels.is_empty() && devices_left == 0 {
         delete_with_backup(&f.path, &text)?;
         ui::say(ui::Mark::Ok, &tr!("Removed {}; nothing was left, so {shown} is gone too.", taken_out.join(ts!(", "))));
-        say_left(&managed::left_jumping(&had, &read_besides(&f, &ours)));
+        say_left(&managed::left_jumping(&had, &read_besides(&f, &ours)), true);
         return Ok(0);
     }
     let rendered = managed::render(&header, &body);
     replace(&f.path, &text, &rendered)?;
     ui::say(ui::Mark::Ok, &tr!("Removed {} from {shown}.", taken_out.join(ts!(", "))));
     let after: Vec<String> = std::iter::once(rendered).chain(read_besides(&f, &ours)).collect();
-    say_left(&managed::left_jumping(&had, &after));
+    say_left(&managed::left_jumping(&had, &after), true);
     if header.all {
         ui::hint(if taken_out.len() == 1 {
             ts!("`telepy config update` leaves it out from now on; `telepy config install <tunnel>` brings it back.")
