@@ -369,7 +369,7 @@ agent 用 `shell_send` 在 shell 提示字元按下的每個 Enter，Telepy 都�
 - **擋下**：改送 Ctrl+C，工具回錯誤。
 - **需要核准**：跟 `ssh_exec` 一樣最多等 45 秒，核准了才送出 Enter。還在等時，那一行會留在提示字元上；核准後 agent 送 `input: ""` 加 `press_enter: true` 就會執行（同樣是 10 分鐘內用一次）。
 - 在沒送出的 Enter 之後打的輸入會被丟掉，工具會說丟了幾個 bytes。
-- **提醒**：那一行照常送出，`shell_send` 的結果帶 `reminders`（每個提醒到的 Enter 一句）。
+- **提醒**：那一行照常送出，`shell_send` 的結果帶 `reminders`（每個提醒到的 Enter 一句）；同一次輸入的後面幾行被攔下時，寫在那個回答的文字裡。
 - 全螢幕程式（vim、less）裡的 Enter 不檢查。
 
 ## 通知與稽核

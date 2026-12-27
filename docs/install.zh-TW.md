@@ -113,11 +113,10 @@ curl -fsSL https://github.com/NatLee/telepy/releases/latest/download/install.sh 
 ```bash
 ls backups/
 b=backups/telepy-2.52.0-20261227-101500.tar.gz
-unset TELEPY_VERSION
 now=$(date +%Y%m%d-%H%M%S); r=restore-$now; k=after-upgrade-$now; a=telepy-logs/backend/audit-anchors.log
 test -s $b && mkdir $r && tar -xzf $b -C $r &&
   test -s $r/telepy-data/db.sqlite3 && test -s $r/.env && test -s $r/ssh/ssh_host_keys/ssh_host_ed25519_key &&
-  docker compose down &&
+  docker compose down && unset TELEPY_VERSION &&
   mkdir $k && mv telepy-data ssh/ssh_host_keys .env $k/ && { test ! -f $a || mv $a $k/; } &&
   mv $r/telepy-data $r/.env . && mv $r/ssh/ssh_host_keys ssh/ && cp -R $r/. . && rm -rf $r &&
   docker compose up -d

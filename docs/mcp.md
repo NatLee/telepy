@@ -369,7 +369,7 @@ For every Enter an agent presses at a shell prompt with `shell_send`, Telepy che
 - **Block**: Telepy sends Ctrl+C instead, and the tool returns an error.
 - **Needs approval**: like `ssh_exec`, it waits up to 45 seconds and sends the Enter once approved. While it's still waiting, the line stays at the prompt. After approval the agent sends `input: ""` with `press_enter: true` to run it (again, once within 10 minutes).
 - Input typed after an Enter that wasn't sent is discarded, and the tool says how many bytes.
-- **Remind**: the line is sent as usual, and the `shell_send` result carries `reminders` (one sentence for each Enter it applied to).
+- **Remind**: the line is sent as usual, and the `shell_send` result carries `reminders` (one sentence for each Enter it applied to). When a later line of the same input is held back, they are in the text of that answer.
 - An Enter inside a full-screen program (vim, less) is not checked.
 
 ## Notifications and audit
