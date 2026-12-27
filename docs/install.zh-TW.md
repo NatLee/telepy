@@ -111,7 +111,7 @@ curl -fsSL https://github.com/NatLee/telepy/releases/latest/download/install.sh 
 **退回舊版**就是還原備份。在安裝資料夾裡（Linux 上要用 root，因為資料檔屬於容器）：
 
 ```bash
-b=backups/telepy-2.41.0-20261222-101500.tar.gz
+b=backups/telepy-2.52.0-20261227-101500.tar.gz
 docker compose down &&
   mkdir restore && tar -xzf $b -C restore &&
   test -s restore/telepy-data/db.sqlite3 && test -s restore/.env && test -s restore/ssh/ssh_host_keys/ssh_host_ed25519_key &&
@@ -149,15 +149,15 @@ curl -fsSLO $base/install.sh -O $base/SHA256SUMS -O $base/SHA256SUMS.sig &&
   sh install.sh --domain telepy.example.com
 ```
 
-這跟 `telepy` 命令列用的是同一把金鑰、同一套檢查（[命令列說明](./cli.zh-TW.md)有解釋）；Mac 上用 `shasum -a 256 -c` 代替 `sha256sum -c`。映像也附有建置來源證明：`gh attestation verify oci://ghcr.io/natlee/telepy-server:2.41.0 --repo NatLee/telepy`。
+這跟 `telepy` 命令列用的是同一把金鑰、同一套檢查（[命令列說明](./cli.zh-TW.md)有解釋）；Mac 上用 `shasum -a 256 -c` 代替 `sha256sum -c`。映像也附有建置來源證明：`gh attestation verify oci://ghcr.io/natlee/telepy-server:3.0.0 --repo NatLee/telepy`。
 
 ## 從 git checkout 改用映像
 
-從 git checkout 跑的伺服器，不必重裝就能改用發行版映像。在它的 `.env` 裡：
+從 git checkout 跑的伺服器，不必重裝就能改用發行版映像。在它的 `.env` 裡，版本填你要的那一個[發行版](https://github.com/NatLee/telepy/releases)：
 
 ```bash
 TELEPY_IMAGE_PREFIX=ghcr.io/natlee/telepy-
-TELEPY_VERSION=2.41.0
+TELEPY_VERSION=3.0.0
 ```
 
 然後執行 `docker compose pull && docker compose up -d --no-build`。資料、金鑰與設定都留在原地。`docker-compose.override.yml` 裡自己寫了 `image:` 的（例如 `telepy-server:prod`）會蓋過這兩個值，請先拿掉那幾行，再用 `docker compose config --images` 確認。兩個都留空，就回到從 checkout 建置。安裝程式的 `--upgrade` 只管它自己裝的資料夾，所以這種伺服器升級的方式是改 `TELEPY_VERSION`（先備份）。

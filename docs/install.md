@@ -111,7 +111,7 @@ Run without `--upgrade` (or `--version` / `TELEPY_VERSION`, which pick the relea
 **Going back** means restoring the backup. In the install folder, as root on Linux (the containers own the data files):
 
 ```bash
-b=backups/telepy-2.41.0-20261222-101500.tar.gz
+b=backups/telepy-2.52.0-20261227-101500.tar.gz
 docker compose down &&
   mkdir restore && tar -xzf $b -C restore &&
   test -s restore/telepy-data/db.sqlite3 && test -s restore/.env && test -s restore/ssh/ssh_host_keys/ssh_host_ed25519_key &&
@@ -149,15 +149,15 @@ curl -fsSLO $base/install.sh -O $base/SHA256SUMS -O $base/SHA256SUMS.sig &&
   sh install.sh --domain telepy.example.com
 ```
 
-It is the same key and the same check as for the `telepy` command line ([the command line guide](./cli.md) explains it); on a Mac, `shasum -a 256 -c` stands in for `sha256sum -c`. The images carry build provenance too: `gh attestation verify oci://ghcr.io/natlee/telepy-server:2.41.0 --repo NatLee/telepy`.
+It is the same key and the same check as for the `telepy` command line ([the command line guide](./cli.md) explains it); on a Mac, `shasum -a 256 -c` stands in for `sha256sum -c`. The images carry build provenance too: `gh attestation verify oci://ghcr.io/natlee/telepy-server:3.0.0 --repo NatLee/telepy`.
 
 ## From a git checkout to the images
 
-A server that runs from a git checkout can switch to the release images without reinstalling. In its `.env`:
+A server that runs from a git checkout can switch to the release images without reinstalling. In its `.env`, with the [release](https://github.com/NatLee/telepy/releases) you want as the version:
 
 ```bash
 TELEPY_IMAGE_PREFIX=ghcr.io/natlee/telepy-
-TELEPY_VERSION=2.41.0
+TELEPY_VERSION=3.0.0
 ```
 
 then `docker compose pull && docker compose up -d --no-build`. Data, keys and settings stay where they were. A `docker-compose.override.yml` that sets its own `image:` (a `telepy-server:prod` tag, say) still wins, so remove those lines first and check with `docker compose config --images`. Leave both empty to build from the checkout again. The installer's `--upgrade` only manages folders it set up itself, so such a server upgrades by changing `TELEPY_VERSION` (after a backup).

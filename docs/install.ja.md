@@ -111,7 +111,7 @@ curl -fsSL https://github.com/NatLee/telepy/releases/latest/download/install.sh 
 **元に戻す**には、バックアップを復元します。インストール先で（Linux では root で。データのファイルはコンテナのものです）:
 
 ```bash
-b=backups/telepy-2.41.0-20261222-101500.tar.gz
+b=backups/telepy-2.52.0-20261227-101500.tar.gz
 docker compose down &&
   mkdir restore && tar -xzf $b -C restore &&
   test -s restore/telepy-data/db.sqlite3 && test -s restore/.env && test -s restore/ssh/ssh_host_keys/ssh_host_ed25519_key &&
@@ -149,15 +149,15 @@ curl -fsSLO $base/install.sh -O $base/SHA256SUMS -O $base/SHA256SUMS.sig &&
   sh install.sh --domain telepy.example.com
 ```
 
-`telepy` コマンドラインと同じ鍵、同じ確認方法です（[コマンドラインのガイド](./cli.ja.md)に説明があります）。Mac では `sha256sum -c` の代わりに `shasum -a 256 -c` を使います。イメージにはビルドの出所証明も付いています: `gh attestation verify oci://ghcr.io/natlee/telepy-server:2.41.0 --repo NatLee/telepy`。
+`telepy` コマンドラインと同じ鍵、同じ確認方法です（[コマンドラインのガイド](./cli.ja.md)に説明があります）。Mac では `sha256sum -c` の代わりに `shasum -a 256 -c` を使います。イメージにはビルドの出所証明も付いています: `gh attestation verify oci://ghcr.io/natlee/telepy-server:3.0.0 --repo NatLee/telepy`。
 
 ## git チェックアウトからイメージへ
 
-git チェックアウトから動かしているサーバーも、入れ直さずにリリースのイメージへ切り替えられます。その `.env` に:
+git チェックアウトから動かしているサーバーも、入れ直さずにリリースのイメージへ切り替えられます。その `.env` に（`TELEPY_VERSION` は使いたい[リリース](https://github.com/NatLee/telepy/releases)のバージョン）:
 
 ```bash
 TELEPY_IMAGE_PREFIX=ghcr.io/natlee/telepy-
-TELEPY_VERSION=2.41.0
+TELEPY_VERSION=3.0.0
 ```
 
 と書き、`docker compose pull && docker compose up -d --no-build` を実行します。データ、鍵、設定は元の場所のままです。`docker-compose.override.yml` で独自に `image:` を書いている場合（`telepy-server:prod` など）はそちらが優先されるので、先にその行を消し、`docker compose config --images` で確かめてください。両方を空に戻せば、チェックアウトからのビルドに戻ります。インストーラーの `--upgrade` が扱うのは自分で入れたフォルダーだけなので、こうしたサーバーは `TELEPY_VERSION` を書き換えて上げます（先にバックアップを）。

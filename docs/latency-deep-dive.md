@@ -106,12 +106,12 @@ A loop in the backend runs every 5 seconds. It picks up the latest probe results
 
 The numbers travel two ways:
 
-- The tunnel list gets them over the notification socket, `/ws/notifications/`.
+- A tunnel's own page, the terminal's connect screen and the remote desktop get them over the notification socket, `/ws/notifications/`.
 - The terminal page and the Create Tunnel wizard subscribe to that one tunnel's status socket, `/ws/tunnel_connection/{id}/`, and get its number in real time.
 
 ## How the number is drawn
 
-The tunnel list loads once from `GET /api/reverse/server/dashboard`, which returns tunnels, ports and latency in a single request, and then follows the live updates. When no sample is available, `latency` is `{}` and the list simply shows no number. The older `/api/reverse/server/status/latency` endpoint still exists and returns `{"<port>": rtt_ms}`.
+The tunnel list leaves the number out; open a tunnel and its page has it next to the status. That page loads once from `GET /api/reverse/server/dashboard`, which returns tunnels, ports and latency in a single request, and then follows the live updates. When no sample is available, `latency` is `{}` and the page shows no number. The older `/api/reverse/server/status/latency` endpoint still exists and returns `{"<port>": rtt_ms}`.
 
 Latency is shown as four bars, like a phone's signal:
 

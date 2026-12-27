@@ -106,12 +106,12 @@ You ●──23ms──● Telepy ●──87ms──● Device   Σ 110ms
 
 數字分兩條路送：
 
-- 通道列表從通知連線 `/ws/notifications/` 收到。
+- 通道自己的頁面、終端機的連線畫面和遠端桌面，從通知連線 `/ws/notifications/` 收到。
 - 終端機頁面和「建立通道」精靈，訂閱單一通道的狀態連線 `/ws/tunnel_connection/{id}/`，即時拿到這條通道的數字。
 
 ## 數字怎麼畫出來
 
-通道列表先從 `GET /api/reverse/server/dashboard` 載入一次（通道、連接埠、延遲一個請求全拿），之後跟著即時更新走。沒有取樣時 `latency` 是 `{}`，列表就只是不顯示數字。舊的 `/api/reverse/server/status/latency` 端點還在，回傳 `{"<port>": rtt_ms}`。
+通道列表上沒有這個數字；點進一條通道，它的頁面上就在狀態旁邊。那一頁先從 `GET /api/reverse/server/dashboard` 載入一次（通道、連接埠、延遲一個請求全拿），之後跟著即時更新走。沒有取樣時 `latency` 是 `{}`，頁面就不顯示數字。舊的 `/api/reverse/server/status/latency` 端點還在，回傳 `{"<port>": rtt_ms}`。
 
 延遲用四格顯示，像手機的訊號：
 
