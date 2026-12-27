@@ -169,7 +169,9 @@ pub fn parse_authorized_keys(content: &str) -> Vec<AuthorizedLine> {
                 (None, None)
             } else {
                 let (options, rest) = split_options(trimmed);
-                (options.map(str::to_string), parse_public_key(rest))
+                // 種類和金鑰中間 OpenSSH 認任意個空白與 tab。/ Between the type and the key OpenSSH takes any run of blanks and tabs.
+                let key = rest.split_once(char::is_whitespace).and_then(|(kind, key)| parse_public_key(&format!("{kind} {}", key.trim_start())));
+                (options.map(str::to_string), key)
             };
             AuthorizedLine { line_no: i.saturating_add(1), raw: raw.to_string(), options, key }
         })
@@ -420,6 +422,20 @@ mod tests {
         assert_eq!(lines[2].options.as_deref(), Some("command=\"echo hi there\",no-pty"));
         assert_eq!(lines[2].key.as_ref().unwrap().bare, bare(ED));
         assert_eq!(lines[3].options, None);
+    }
+
+    /// 種類和金鑰中間有幾個空白、是不是 tab，OpenSSH 都認（`ssh-keygen -lf` 說是同一把）：這裡也要，不然手動加的那一行就成了「不在檔案
+    /// 裡」，撤銷時也拿不掉。/ However many blanks or tabs stand between the type and the key, OpenSSH takes it (`ssh-keygen -lf`
+    /// calls it the same key), and so must this: a line added by hand would otherwise count as not in the file, and stay when
+    /// the key is revoked.
+    #[test]
+    fn blanks_between_type_and_key_are_as_openssh_takes_them() {
+        let (kind, rest) = ED.split_once(' ').unwrap();
+        for line in [format!("{kind}  {rest}"), format!("{kind}\t{rest}"), format!("no-pty \t {kind} \t {rest}")] {
+            let lines = parse_authorized_keys(&line);
+            assert_eq!((lines[0].key.as_ref().map(|k| (k.bare.as_str(), k.comment.as_str())), &lines[0].raw), (Some((bare(ED).as_str(), "alice@laptop")), &line));
+            assert_eq!(plan(&format!("{line}\n{SVC}\n"), &[], &BTreeSet::from([bare(ED)]), &BTreeSet::new()).content, Some(format!("{SVC}\n")), "{line:?}");
+        }
     }
 
     #[test]

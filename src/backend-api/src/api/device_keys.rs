@@ -15,19 +15,20 @@
 
 use crate::util::TimeMath;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
 use serde_json::{json, Value};
 
+use super::detached::to_the_end;
 use super::AppJson;
 use crate::auth::extractor::Delegated;
 use crate::auth::AuthUser;
 use crate::db::{self, device_keys::Installed, device_keys::SyncStatus, tunnels::Tunnel};
-use crate::device_keys::authorized_keys::{parse_authorized_keys, parse_public_key, plan_removal, remove_key_lines, restore_lines};
-use crate::device_keys::ssh_check;
+use crate::device_keys::authorized_keys::{parse_authorized_keys, parse_public_key, plan_removal, remove_key_lines, restore_lines, ParsedKey};
+use crate::device_keys::ssh_check::{self, InFile};
 use crate::device_keys::view::{self, KnownKey};
 use crate::device_keys::{self as dk, remote::AuthorizedKeysFile, Desired, Device};
 use crate::error::{ApiError, ApiResult};
@@ -55,6 +56,20 @@ const AUDIT_TIMEOUT: Duration = Duration::from_secs(45);
 /// 「立即同步」時，這麼新的讀檔結果就不再讀一次（連按也不會一直連裝置）。
 /// A read this recent is reused by "sync now" (repeated clicks don't keep dialing the device).
 const FRESH: Duration = Duration::from_secs(5);
+/// `ssh-check` 看一次檔案最多等多久：CLI 一個問題最多等 15 秒。/ How long one look of `ssh-check` may take: the CLI waits at most 15 s for an answer.
+const LOOK: Duration = Duration::from_secs(8);
+/// 看不到之後，這麼久之內再問就用剛才的答案，不再登入：被拒絕的登入，OpenSSH（9.8 起）算在來源位址頭上，一次 5 秒，累積到 15 秒
+/// 就先不理那個位址；在裝置看來，Telepy 的登入跟這個人接下來的 ssh 是同一個位址。看一次最多被拒絕一次，隔這麼久早就退完了。
+/// After a look that failed, the same answer serves for this long without signing in again: OpenSSH (since 9.8) holds each
+/// refused sign-in against the address it came from, 5 s apiece, and turns that address away once 15 s add up; to the device,
+/// Telepy's sign-in and the ssh this person runs next come from the same one. A look is refused once at most, which has long
+/// worn off by then.
+const LOOK_AGAIN: Duration = Duration::from_secs(10);
+/// 看到了檔案，卻不知道裝置讀的是不是它：為什麼說不準。/ Why nothing certain comes of a file that was seen, when the device may read another.
+const WHICH_FILE: &str = "cannot tell which key file the device reads for this account";
+/// 看的途中 Telepy 自己的同步讀寫了那個檔案：有沒有別的金鑰檔，它照的是記得的，不是現在看到的。/ While it looked, Telepy's own sync read or
+/// wrote the file: whether there are other key files it knows from before, not from now.
+const BUSY: &str = "Telepy was busy with the file at that moment";
 
 fn coded(status: StatusCode, code: &str, msg: impl Into<String>) -> ApiError {
     ApiError::new(status, json!({ "error": msg.into(), "code": code }))
@@ -278,20 +293,61 @@ async fn build_view(state: &AppState, t: &Tunnel, snap: &Snapshot, accounts: &[S
 
 /// 重讀這些帳號的檔案（最近 `fresh` 內讀過的跳過），失敗的記下原因。/ Re-read accounts not read within `fresh`.
 async fn refresh_snapshots(state: &AppState, t: &Tunnel, accounts: &[String], fresh: Duration) {
-    let cutoff = chrono::Utc::now().minus(chrono::Duration::from_std(fresh).unwrap_or_default());
-    let reads = accounts
-        .iter()
-        .filter(|a| state.device_keys.snapshot(Device::of(t), a).is_none_or(|s| s.at < cutoff))
-        .map(|acct| {
-            let (state, acct, dev) = (state.clone(), acct.clone(), Device::of(t));
-            async move {
-                let read = async { AuthorizedKeysFile::open(&state, &acct, dev, false, false).await?.read().await }.await;
-                if let Err(e) = read {
-                    state.device_keys.record_failure(dev, &acct, format!("{e:#}"));
-                }
-            }
-        });
-    let _ = tokio::time::timeout(AUDIT_TIMEOUT, futures::future::join_all(reads)).await;
+    let (dev, cutoff) = (Device::of(t), ago(fresh));
+    let looks = accounts.iter().filter(|a| state.device_keys.snapshot(dev, a).is_none_or(|s| s.at < cutoff)).map(|a| look(state, dev, a));
+    let _ = tokio::time::timeout(AUDIT_TIMEOUT, futures::future::join_all(looks)).await;
+}
+
+/// 現在去看那個帳號的檔案：看到的，或為什麼看不到；也記下來。看的途中別人看到（或 Telepy 自己寫好）了更新的，回的就是那份。
+/// Look at that account's file now: what was seen, or why nothing could be. It is kept as well. When somebody saw a newer one while it
+/// looked (or Telepy itself finished writing one), that is what comes back.
+async fn look(state: &AppState, dev: Device, account: &str) -> dk::FileSnapshot {
+    let since = Instant::now();
+    let seen = async {
+        // 先登入一次：被拒絕就到此為止，不讓找平台、找檔案、開檔案各被拒絕一次。/ Sign in once first: refused, it ends here, instead
+        // of being refused again for the platform, for the file's place and for the file.
+        let _signed_in = state.pool.acquire(state, dev, account).await?;
+        AuthorizedKeysFile::open(state, account, dev, false, false).await?.look().await
+    };
+    let seen = seen.await.unwrap_or_else(|e| dk::FileSnapshot::failed(format!("{e:#}"), since));
+    state.device_keys.record(dev, account, seen)
+}
+
+fn ago(d: Duration) -> chrono::DateTime<chrono::Utc> {
+    chrono::Utc::now().minus(chrono::Duration::from_std(d).unwrap_or_default())
+}
+
+/// `ssh-check` 現在去看那個帳號的檔案；看不到（登不進去、讀不到、太久沒有回音）就回為什麼。回的是問了之後看到的裡面最新的（[`look`]）；
+/// 問之前就開始看的，回答不了。那份裡知道裝置不讀別的檔（`no_other`），也要是問了之後的事才算；不算的話，一起回為什麼說不準。
+/// `ssh-check` looks at that account's file now; Err says why it couldn't (no sign-in, not readable, no answer for too long). What it
+/// gives is the newest of what was seen since the question ([`look`]); a look begun before that is no answer to it. Its knowing that the
+/// device reads no other file (`no_other`) counts only when that is from after the question as well; when it isn't, why it can't be told
+/// comes with it.
+async fn look_now(state: &AppState, dev: Device, account: &str) -> Result<(dk::FileSnapshot, Option<&'static str>), String> {
+    let asked = Instant::now();
+    if let Some(why) = state.device_keys.snapshot(dev, account).filter(|s| s.at >= ago(LOOK_AGAIN)).and_then(|s| s.error) {
+        return Err(why);
+    }
+    // 在自己的 task 裡看完：來不及就先回答，不把它丟在半路（裝置會一直算著一個沒有人要的 session），看到的下次用得到。
+    // Looked to the end in a task of its own: with the time up the answer goes out without it, instead of dropping it half way (the
+    // device would go on counting a session nobody uses), and what it finds is there for the next question.
+    let (st, acct) = (state.clone(), account.to_string());
+    let looking = to_the_end(async move { tokio::time::timeout(AUDIT_TIMEOUT, look(&st, dev, &acct)).await });
+    let seen = match tokio::time::timeout(LOOK, looking).await {
+        Ok(Ok(Ok(seen))) => seen,
+        _ => state.device_keys.record(dev, account, dk::FileSnapshot::failed(format!("the device didn't answer within {} s", LOOK.as_secs()), asked)),
+    };
+    if let Some(why) = seen.error {
+        return Err(why);
+    }
+    let no_other = seen.no_other.filter(|at| *at >= asked);
+    let unsure = no_other.is_none().then_some(if seen.no_other.is_some() { BUSY } else { WHICH_FILE });
+    Ok((dk::FileSnapshot { no_other, ..seen }, unsure))
+}
+
+/// 檔案裡的金鑰。/ The keys in a file.
+fn keys_in(file: &dk::FileSnapshot) -> Vec<ParsedKey> {
+    parse_authorized_keys(file.content.as_deref().unwrap_or("")).into_iter().filter_map(|l| l.key).collect()
 }
 
 async fn device_json(state: &AppState, user_id: i64, t: &Tunnel, delegated: &Delegated) -> ApiResult<Value> {
@@ -939,6 +995,10 @@ async fn ssh_check(State(state): State<AppState>, AuthUser(me): AuthUser, Path(i
         json!({ "id": k.id, "name": k.host_friendly_name, "fingerprint": p.fingerprint, "key_type": p.label, "expired": k.expired(), "expires_at": k.expires_at.as_deref().map(|e| db_to_iso(e, tz)) })
     };
 
+    let step_up = t.require_step_up && !state.step_up.recent(me.id);
+    let online = dk::online(&state, t.reverse_port);
+    let read_now = body.get("read_now").and_then(Value::as_bool);
+
     // 裝置那一關：只看過得了 gateway 的金鑰（沒到期的）；挑最可能進得去的那把。
     // The device hop: only keys that pass the gateway (unexpired); the one most likely to get in.
     let mut device = ssh_check::DeviceState::Unknown;
@@ -948,32 +1008,82 @@ async fn ssh_check(State(state): State<AppState>, AuthUser(me): AuthUser, Path(i
     let mut file_read_at: Option<String> = None;
     if let (ssh_check::GatewayState::Ok, true, Some(acct)) = (gateway, account_allowed, account.as_deref()) {
         let snap = snapshot(&state, &t).await?;
-        // 讀失敗的不算（快照記在這條通道底下，同一個 port 以前那條的撿不到）。/ Failed reads do not count (snapshots are
-        // kept per tunnel, so an earlier tunnel on the same port cannot be picked up).
-        let file = state.device_keys.snapshot(Device::of(&t), acct).filter(|s| s.error.is_none());
-        file_read_at = file.as_ref().map(|s| s.at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
-        let in_file: Option<BTreeSet<String>> = file.map(|s| parse_authorized_keys(s.content.as_deref().unwrap_or("")).into_iter().filter_map(|l| l.key.map(|k| k.bare)).collect());
         let candidates: Vec<_> = mine.iter().filter(|(k, _)| !k.expired()).collect();
-        let states: Vec<(ssh_check::DeviceState, Option<String>)> = candidates
-            .iter()
-            .map(|(_, p)| {
-                let target = snap.targets(&p.bare).into_iter().find(|v| v["username"] == acct);
-                let status = target.as_ref().and_then(|v| v["status"].as_str().map(str::to_string));
-                let error = target.as_ref().and_then(|v| v["error"].as_str().map(str::to_string));
-                (ssh_check::device_state(status.as_deref(), in_file.as_ref().map(|s| s.contains(&p.bare))), error)
-            })
-            .collect();
-        let best = ssh_check::best(&states.iter().map(|(s, _)| *s).collect::<Vec<_>>()).and_then(|i| Some((*candidates.get(i)?, states.get(i)?)));
-        if let Some(((k, p), (best_state, best_error))) = best {
-            device = *best_state;
-            device_error = best_error.clone();
-            device_key = Some(key_json(k, p));
-            let direct = db::device_keys::effective_entries_for_tunnel(&state.db, t.id).await?.into_iter().find(|e| e.is_direct() && e.user_id == me.id && e.user_key_id == k.id);
-            entry_accounts = direct.map(|e| e.account_ids());
+        let (sync, dev) = (snap.sync.get(acct), Device::of(&t));
+        let settled = !sync.is_some_and(|s| s.unsettled);
+        let sync_error = sync.filter(|s| !s.ok && state.device_keys.waits_to_retry(dev, acct)).map(|s| s.error.clone());
+        // 照這個檔案說的：最可能進得去的那把（None = Telepy 不認得的一把）、它的狀況。檔案說不準的算 `unsure`。
+        // Going by this file: the key most likely to get in (None = one Telepy doesn't know), and how it stands. What the file
+        // can't tell counts as `unsure`.
+        let judge = |file: Option<&dk::FileSnapshot>, unsure: InFile| {
+            let there = file.map(keys_in).unwrap_or_default();
+            let absent = if file.is_some_and(|f| f.no_other.is_some()) { InFile::No } else { unsure };
+            let stands = |bare: &str| {
+                let known = ssh_check::Known {
+                    listed: snap.desired.get(acct).is_some_and(|keys| keys.contains_key(bare)),
+                    installed: snap.installed.iter().any(|i| i.username == acct && i.key_bare == bare),
+                    settled,
+                    failed: sync_error.is_some(),
+                };
+                ssh_check::device_state(known, if there.iter().any(|k| k.bare == bare) { InFile::Yes } else { absent })
+            };
+            let states: Vec<_> = candidates.iter().map(|(_, p)| stands(&p.bare)).collect();
+            let i = ssh_check::best(&states)?;
+            let (key, state) = (*candidates.get(i)?, *states.get(i)?);
+            // ssh 對裝置每一把都送：沒登記在 Telepy 的（或到期了的）那把在檔案裡，一樣進得去。
+            // ssh offers the device every key: one not registered at Telepy (or expired) gets in just as well when the file has it.
+            let another = !state.gets_in() && there.iter().any(|k| offered.contains(&k.fingerprint));
+            Some(if another { (None, ssh_check::DeviceState::AddedByHand) } else { (Some(key), state) })
+        };
+        // 先憑上次看到的（沒看過就憑紀錄），需要的話現在去看一次。/ By the last look first (never looked: by the records), then a look
+        // now where it takes one.
+        let mut file = state.device_keys.snapshot(dev, acct).filter(|s| s.error.is_none());
+        let mut best = judge(file.as_ref(), InFile::Unread);
+        let mut why_unsure = None;
+        if let Some((key, by_last)) = best.filter(|(_, s)| ssh_check::needs_look(*s, read_now == Some(true))) {
+            // 離線看不了；還沒在網頁確認過的，不為他登入裝置。/ Offline there is nothing to look at, and the device isn't signed in
+            // to for somebody who has yet to confirm it's them.
+            if read_now == Some(false) || !online || step_up {
+                let unsure = by_last.without_a_look();
+                file = file.filter(|_| unsure == by_last);
+                best = Some((key, unsure));
+            } else {
+                match look_now(&state, dev, acct).await {
+                    Ok((seen, unsure)) => (best, file, why_unsure) = (judge(Some(&seen), InFile::Unreadable), Some(seen), unsure.map(str::to_string)),
+                    Err(why) => (best, file, why_unsure) = (judge(None, InFile::Unreadable), None, Some(why)),
+                }
+            }
+        }
+        // Telepy 裝過的金鑰不在檔案裡（有人在裝置上拿掉了）：檔案跟紀錄對不上，叫背景同步重新核對，它會放回去。已經叫過（或本來就還沒
+        // 對過）的不再叫：剛失敗的照樣等它的重試時間，不因為一直有人問就一直試。
+        // A key Telepy installed isn't in the file (somebody took it out on the device): file and records no longer agree, so the
+        // background sync is told to go over them, and puts it back. Once told (or with them unsettled anyway) it isn't told
+        // again: one that just failed waits for its retry time, however often somebody asks.
+        let taken_out = |file: &dk::FileSnapshot| {
+            let there = keys_in(file);
+            snap.installed.iter().any(|i| i.username == acct && !there.iter().any(|k| k.bare == i.key_bare))
+        };
+        if settled && file.as_ref().is_some_and(|f| f.no_other.is_some() && taken_out(f)) {
+            db::device_keys::sync_unsettled(&state.db, t.id, &[acct], true).await?;
+            state.device_keys.kick(t.id);
+        }
+        if let Some((key, state_now)) = best {
+            device = state_now;
+            // 失敗的說同步的錯誤；說不準的，說為什麼。/ A failed one says the sync's error, one that can't be told says why.
+            device_error = match device {
+                ssh_check::DeviceState::Error => sync_error.flatten(),
+                ssh_check::DeviceState::Unverified | ssh_check::DeviceState::NotListed => why_unsure,
+                _ => None,
+            };
+            // 答案是照檔案說的，才說是什麼時候讀的。/ When it was read is said only of a file the answer goes by.
+            file_read_at = file.filter(|f| f.no_other.is_some() || keys_in(f).iter().any(|k| offered.contains(&k.fingerprint))).map(|f| f.at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+            if let Some((k, p)) = key {
+                device_key = Some(key_json(k, p));
+                let direct = db::device_keys::effective_entries_for_tunnel(&state.db, t.id).await?.into_iter().find(|e| e.is_direct() && e.user_id == me.id && e.user_key_id == k.id);
+                entry_accounts = direct.map(|e| e.account_ids());
+            }
         }
     }
-    let step_up = t.require_step_up && !state.step_up.recent(me.id);
-    let online = dk::online(&state, t.reverse_port);
     let reach = permissions::can_reach_device(Some(eff), !allowed.is_empty());
     let problems = ssh_check::problems(&ssh_check::Facts { gateway, reach, account_allowed, step_up, online, device });
     // 這把金鑰放上清單時那一列要選的帳號（null = 不用改）。/ The accounts its list entry should name (null = no change).

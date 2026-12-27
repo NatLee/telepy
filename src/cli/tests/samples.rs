@@ -1106,6 +1106,10 @@ async fn sample_outputs_of_the_rest() {
         let r = lab.app.put(&format!("/api/reverse/server/{}/labels", d.tunnel_id), Some(&alice.token), json!({"labels": ["env=prod"]})).await;
         assert!(r.status.is_success(), "{}", r.text);
     }
+    // Telepy 的金鑰在帳號的檔案裡，跟加入時裝的一樣：`keys check` 才知道裝置讀的是哪個檔。/ Telepy's key is in the account's file, as
+    // joining leaves it: that is how `keys check` knows which file the device reads.
+    lab.trust_tunnel_key(&d1, "pi").await;
+    lab.trust_tunnel_key(&d2, "admin").await;
     let r = lab.app.post("/api/reverse/tunnel-groups", Some(&alice.token), json!({"name": "lab", "tunnel_ids": [d1.tunnel_id, d2.tunnel_id]})).await;
     assert!(r.status.is_success(), "{}", r.text);
     // 一個會回網頁的「區網主機」。/ A "LAN host" that answers HTTP.

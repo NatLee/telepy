@@ -6,6 +6,7 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -275,6 +276,11 @@ impl Laptop {
     /// `cols` 格寬的。/ One `cols` cells wide.
     fn on_one_of(&self, args: &[&str], cols: u16) -> Terminal {
         Terminal::open(around(&self.telepy(args, &[("TERM", "xterm-256color")])), window(cols, 24))
+    }
+
+    /// 在夠寬的終端機上；要開網頁時只說網址。/ On a wide terminal; a page to open is only named.
+    fn without_a_browser(&self, args: &[&str]) -> Terminal {
+        Terminal::open(around(&self.telepy(args, &[("TERM", "xterm-256color"), ("TELEPY_NO_BROWSER", "1")])), window(200, 24))
     }
 
     /// 記得連過的地方。/ The places it remembers having been to.
@@ -637,15 +643,16 @@ fn sent_to_the_background_while_connecting_it_is_the_systems_sftp() {
     }
 }
 
-/// 網頁那邊的狀態：加了哪一把（指紋）、放上裝置了沒、加好之後金鑰清單與檢查各先漏答一次了沒。
-/// What the web side holds: which key was added (its fingerprint), whether it is on the device, and whether the key list
-/// and the check each went unanswered once after it was added.
+/// 網頁那邊的狀態：加了哪一把（指紋）、放上裝置了沒、加好之後金鑰清單與檢查各先漏答一次了沒、一放上清單就有人把它從 Telepy 刪掉嗎。
+/// What the web side holds: which key was added (its fingerprint), whether it is on the device, whether the key list
+/// and the check each went unanswered once after it was added, and whether somebody deletes it from Telepy as soon as it is on the list.
 #[derive(Default)]
 struct Web {
     added: Option<String>,
     placed: bool,
     failed_once: bool,
     check_failed_once: bool,
+    deleted_once_placed: bool,
 }
 
 /// 假的 Telepy 照網頁那邊的狀態回答金鑰的事：不認得送來的金鑰 → 認得但不在裝置上 → 都好了。加好之後頭一次看金鑰清單、
@@ -672,11 +679,14 @@ fn with_keys(telepy: &Telepy) -> Arc<Mutex<Web>> {
                 match (known, web.placed) {
                     (None, _) => (200, json!({ "ready": false, "problems": ["no_key"], "registered": web.added.iter().count() })),
                     (Some(fp), false) => (200, json!({ "ready": false, "problems": ["not_on_device"], "tunnel": { "online": true }, "device": { "state": "missing", "place_accounts": ["pi"], "key": { "id": 5, "name": "laptop", "fingerprint": fp } } })),
-                    (Some(_), true) => (200, json!({ "ready": true, "problems": [], "device": { "state": "installed" } })),
+                    (Some(fp), true) => (200, json!({ "ready": true, "problems": [], "device": { "state": "installed", "key": { "id": 5, "name": "laptop", "fingerprint": fp } } })),
                 }
             }
             "/api/reverse/server/1/device-keys" => {
                 web.placed = true;
+                if web.deleted_once_placed {
+                    web.added = None;
+                }
                 (200, json!({}))
             }
             path => well(path),
@@ -764,9 +774,30 @@ fn a_key_that_ssh_does_not_offer_is_said_not_asked_again() {
     assert_eq!((placed(&telepy), laptop.handed_over()), (vec![], String::new()), "nothing was put on the device, and ssh was not started for a refusal that is certain");
 }
 
-/// 有做不到的事擋著（這裡是裝置離線）：那一題只問加金鑰，不答應放上裝置。
+/// 剛加進 Telepy 的那一把，等它裝好的時候又被人從 Telepy 刪掉了：ssh 送的就是它，所以說的是 Telepy 不認得，不是 ssh 不送。
+/// The key just added is deleted from Telepy again while it is being installed: ssh does offer it, so what is said is that Telepy
+/// doesn't know it, and not that ssh doesn't send it.
+#[test]
+fn a_key_deleted_again_is_one_telepy_does_not_know() {
+    let telepy = Telepy::new(with_device(1, 3, "pi"));
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    let web = with_keys(&telepy);
+    web.lock().unwrap().deleted_once_placed = true;
+    let mut screen = laptop.without_a_browser(CONNECT);
+    screen.wait_for("[Y/n]");
+    screen.press("\r");
+    screen.wait_for("Waiting for you to add it");
+    web.lock().unwrap().added = Some(FINGERPRINT.into());
+    let (code, output) = screen.end();
+    let text = strip(&output).split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!((code, placed(&telepy).len(), laptop.handed_over()), (1, 1, String::new()), "{text}");
+    let after = text.rsplit("waiting for Telepy to install it").next().unwrap();
+    assert!(after.contains("Telepy doesn't know any SSH key this computer offers") && !after.contains("ssh still doesn't offer"), "{text}");
+}
+
+/// 有做不到的事擋著（這裡是裝置離線）：那一題只問加金鑰，不答應放上裝置。擋著的每一樣，問之前就說過了。
 /// With something in the way that telepy can't put right (here the device is offline), the question is about adding
-/// the key only and promises nothing about the device.
+/// the key only and promises nothing about the device. Everything in the way is said before it asks.
 #[test]
 fn the_question_promises_only_what_can_be_done() {
     let mut well = with_device(1, 3, "pi");
@@ -777,10 +808,237 @@ fn the_question_promises_only_what_can_be_done() {
     let laptop = Laptop::signed_in(&telepy, BROWSER);
     let mut screen = laptop.on_a_terminal(&["ssh", "box"]);
     screen.wait_for("[Y/n]");
-    let question = strip(&screen.text());
+    let question = strip(&screen.text()).split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(question.contains("Add ~/key.pub to Telepy now?") && !question.contains("put it on"), "{question}");
+    assert!(question.contains("Telepy doesn't know any SSH key this computer offers") && question.contains("box is offline right now"), "{question}");
     screen.press("n\r");
     assert_eq!(screen.end().0, 1);
+}
+
+/// 每一次檢查送的指紋，照順序。/ The fingerprints of each check, in order.
+fn offered(asked: &Mutex<Vec<String>>) -> Vec<Value> {
+    asked.lock().unwrap().iter().filter_map(|a| a.strip_prefix("POST /api/reverse/server/1/ssh-check ")).map(|body| serde_json::from_str::<Value>(body).unwrap()["fingerprints"].clone()).collect()
+}
+
+/// 上次 [`Telepy::hold`] 之後，跟這台裝置的金鑰有關的，照順序：要伺服器現在去看的檢查（look）、說不用看的（wait）、沒說的（check），還有
+/// 放上清單（place）。
+/// What was asked about keys on this device since the last [`Telepy::hold`], in order: a check that wants the server to look now ("look"),
+/// one that says it needn't ("wait"), one that doesn't say ("check"), and putting a key on the list ("place").
+fn about_keys(telepy: &Telepy) -> Vec<&'static str> {
+    let kind = |asked: &String| {
+        if asked.starts_with("POST /api/reverse/server/1/device-keys ") {
+            return Some("place");
+        }
+        let body: Value = serde_json::from_str(asked.strip_prefix("POST /api/reverse/server/1/ssh-check ")?).unwrap();
+        Some(match body["read_now"].as_bool() {
+            Some(true) => "look",
+            Some(false) => "wait",
+            None => "check",
+        })
+    };
+    telepy.asked().iter().filter_map(kind).collect()
+}
+
+/// 要不要伺服器現在登入裝置去看金鑰檔，跟著問題一起說：`telepy ssh` 不說（伺服器說「不在」之前自己會看），等的時候一直重問的
+/// 說不用，`telepy keys check` 說要。裝置上的金鑰正要裝（回去）時，`keys check` 跟 `ssh` 一樣等它裝好；腳本裡沒有 `--yes` 的不等，看到什麼說什麼。
+/// Whether the server is to sign in to the device and look at the key file now goes with the question: `telepy ssh` doesn't
+/// say (the server looks by itself before a "not there"), what asks again and again while it waits says no, `telepy keys
+/// check` says yes. While a key is about to be put (back) on the device, `keys check` waits for it as `ssh` does; in a script
+/// without `--yes` it doesn't, and says what it sees.
+#[test]
+fn the_server_is_told_when_to_look_at_the_device() {
+    let (mut well, queued) = (with_device(1, 3, "pi"), Arc::new(AtomicBool::new(false)));
+    let first = queued.clone();
+    let telepy = Telepy::new(move |path| match path {
+        "/api/reverse/server/1/ssh-check" if first.swap(false, Ordering::SeqCst) => (200, json!({ "ready": false, "problems": ["pending"], "device": { "state": "pending" } })),
+        path => well(path),
+    });
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    let cases: [(&[&str], i32, &[&str]); 3] = [
+        (CONNECT, 0, &["check", "wait", "check"]),
+        (CHECK, 1, &["look"]),
+        (FIX, 0, &["look", "wait", "look"]),
+    ];
+    for (args, code, asked) in cases {
+        queued.store(true, Ordering::SeqCst);
+        telepy.hold(0);
+        let out = laptop.telepy(args, &[]).output().unwrap();
+        assert_eq!((out.status.code(), about_keys(&telepy).as_slice()), (Some(code), asked), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+const CONNECT: &[&str] = &["ssh", "box"];
+const CHECK: &[&str] = &["keys", "check", "box"];
+/// 不問，直接修。/ Puts right what it can without asking.
+const FIX: &[&str] = &["keys", "check", "box", "--yes"];
+/// `telepy ssh` 放上金鑰、等過之後，再問一次才決定。/ `telepy ssh` puts the key there, waits, and asks once more before it decides.
+const BY_THE_END: &[&str] = &["check", "place", "wait", "check"];
+
+/// 一次檢查會遇到的。/ What one check meets.
+struct Course<'a> {
+    what: &'a str,
+    run: &'a [&'a str],
+    /// 在那一題按的鍵；None = 不會問。/ The keys pressed at the question; None: it doesn't ask.
+    typed: Option<&'a str>,
+    /// 放上清單時伺服器的狀態碼。/ What the server says to putting the key on the list.
+    placing: u16,
+    answers: Vec<&'a Value>,
+    code: i32,
+    asked: &'a [&'a str],
+    said: &'a str,
+    not_said: &'a str,
+}
+
+/// `telepy keys check` 一樣一樣修到底：在網頁確認過了才看得到裝置，那裡的金鑰正要放回去就等它。做過一樣（成不成都算）就要伺服器再看一次；
+/// 等不到的（裝置離線了、裝不上去）馬上停；修不了的說為什麼，而且說的是最後的樣子（裝不上去的，不再說它「不在清單上」）。`telepy ssh`
+/// 也照最後的樣子決定連不連：等的時候裝置離線了、又要先確認了，就說清楚、不交給 ssh；一開始確定進不去、後來說不準了的，照樣連。
+/// `telepy keys check` goes on from one thing to the next to the end: the device is only seen once the person has confirmed it's them in the
+/// web, and a key about to be put back there is waited for. The server is to look anew after each, whether it worked or not. A wait
+/// for something that isn't coming (the device went offline, the key can't be installed) ends at once; what can't be put right is
+/// explained, as it stands in the end (a key that failed to install isn't said to be missing from the list). `telepy ssh` goes by the
+/// end as well: with the device gone offline while it waited, or a confirmation needed again, that is said and ssh isn't started;
+/// certain to be refused at first and no longer so by then, it connects.
+#[test]
+fn a_check_goes_on_to_the_end_and_says_what_is_left() {
+    // `key` = 伺服器說的是哪一把（要放上去的是 FINGERPRINT）。編號都一樣：同一列的公鑰可以換掉。/ `key`: which one the server speaks of (the
+    // one to put there is FINGERPRINT). The number is the same for all: the public key behind one can be replaced.
+    let answer = |problems: &[&str], state: &str, key: &str| {
+        let key = json!({ "id": 5, "name": "laptop", "fingerprint": key });
+        json!({
+            "ready": problems.is_empty(), "problems": problems, "gateway": "ok",
+            "step_up": { "required": true, "confirmed": !problems.contains(&"step_up") },
+            "tunnel": { "online": !problems.contains(&"offline") },
+            "device": { "state": state, "error": "no such luck", "place_accounts": [3], "key": key },
+        })
+    };
+    let of_it = |problems: &[&str], state: &str| answer(problems, state, FINGERPRINT);
+    let (confirm, well, another) = (of_it(&["step_up"], "installed"), of_it(&[], "installed"), answer(&[], "installed", OTHER_FINGERPRINT));
+    let (missing, unsure, pending) = (of_it(&["not_on_device"], "not_on_device"), of_it(&["not_listed"], "not_listed"), of_it(&["pending"], "pending"));
+    let (gone, failed, unread) = (of_it(&["offline", "pending"], "pending"), of_it(&["sync_error"], "error"), of_it(&["unverified"], "unverified"));
+    let (locked, new) = (of_it(&["step_up", "pending"], "pending"), of_it(&["no_key", "step_up"], "unknown"));
+    let (away_and_locked, away, unseen) = (of_it(&["step_up", "offline"], "installed"), of_it(&["offline"], "installed"), of_it(&["step_up", "not_listed"], "not_listed"));
+    // Telepy 不認得的一把在裝置上。/ One that Telepy doesn't know is on the device.
+    let mut stranger = of_it(&[], "added_by_hand");
+    stranger["device"]["key"] = Value::Null;
+    let cases = [
+        Course { what: "put back while it waits", run: CHECK, typed: Some("\r"), placing: 200, answers: vec![&confirm, &pending, &pending, &well, &well], code: 0, asked: &["look", "wait", "look", "wait", "look"], said: "your key is installed", not_said: "but not installed for pi yet" },
+        Course { what: "the file can't be read", run: CHECK, typed: Some("\r"), placing: 200, answers: vec![&confirm, &pending, &unread], code: 1, asked: &["look", "wait", "look"], said: "no such luck", not_said: "confirm it's you in the Telepy web app" },
+        Course { what: "the device goes offline while it waits", run: CHECK, typed: Some("\r"), placing: 200, answers: vec![&confirm, &pending, &pending, &gone, &gone], code: 1, asked: &["look", "wait", "look", "wait", "look"], said: "box is offline right now", not_said: "Telepy isn't answering" },
+        Course { what: "no answer to the question (Ctrl+D)", run: CHECK, typed: Some("\u{4}"), placing: 200, answers: vec![&missing], code: 1, asked: &["look"], said: "it isn't on box's key list for pi", not_said: "On the list" },
+        Course { what: "it can't be installed", run: FIX, typed: None, placing: 200, answers: vec![&missing, &failed, &failed], code: 1, asked: &["look", "place", "wait", "look"], said: "Telepy couldn't install your key \"laptop\" (SHA256:", not_said: "it isn't on box's key list" },
+        Course { what: "ticked in the web, and it can't be installed", run: FIX, typed: None, placing: 403, answers: vec![&missing, &unsure, &failed, &failed], code: 1, asked: &["look", "place", "wait", "wait", "look"], said: "Telepy couldn't install your key \"laptop\" (SHA256:", not_said: "it isn't on box's key list" },
+        Course { what: "installed at the next look", run: FIX, typed: None, placing: 200, answers: vec![&missing, &failed, &well], code: 0, asked: &["look", "place", "wait", "look"], said: "your key is installed", not_said: "couldn't install" },
+        Course { what: "another key gets in meanwhile", run: FIX, typed: None, placing: 200, answers: vec![&missing, &another, &another], code: 0, asked: &["look", "place", "wait", "look"], said: "your key is installed", not_said: "\"laptop\" is installed on box for pi" },
+        Course { what: "one Telepy doesn't know gets in meanwhile", run: FIX, typed: None, placing: 200, answers: vec![&missing, &stranger, &stranger], code: 0, asked: &["look", "place", "wait", "look"], said: "added another way", not_said: "\"laptop\" is installed on box for pi" },
+        Course { what: "offline by now", run: CONNECT, typed: Some("\r"), placing: 200, answers: vec![&unsure, &gone, &gone], code: 1, asked: BY_THE_END, said: "box is offline right now", not_said: "Still not installed" },
+        Course { what: "to be confirmed again by now", run: CONNECT, typed: Some("\r"), placing: 200, answers: vec![&unsure, &failed, &locked], code: 1, asked: BY_THE_END, said: "box asks you to confirm it's you in the Telepy web app first", not_said: "Still not installed" },
+        Course { what: "no longer certain to be refused", run: CONNECT, typed: Some("\r"), placing: 200, answers: vec![&missing, &failed, &failed], code: 0, asked: BY_THE_END, said: "ssh will probably be refused; see", not_said: "Ready; connecting" },
+        Course { what: "on its way after all", run: CONNECT, typed: Some("\r"), placing: 200, answers: vec![&missing, &failed, &pending], code: 0, asked: BY_THE_END, said: "Still not installed; trying anyway.", not_said: "but not installed for pi yet" },
+        Course { what: "installed after all", run: CONNECT, typed: Some("\r"), placing: 200, answers: vec![&missing, &failed, &well], code: 0, asked: BY_THE_END, said: "Ready; connecting.", not_said: "couldn't install" },
+        // 試過了，還是跟一開始一樣：再說一次，不能一句話都沒有就停。/ Tried, and it stands as at the start: that is said again, never stopping without a word.
+        Course { what: "confirmed, and the device is still offline", run: CONNECT, typed: Some("\r"), placing: 200, answers: vec![&away_and_locked, &away, &away], code: 1, asked: &["check", "wait", "check"], said: "Confirmed for 15 minutes. ✗ box is offline right now", not_said: "to try anyway. ✗ box is offline" },
+        // 說好了整條路：接著要做的不再說一次它擋著。/ The whole way was agreed to: what comes next isn't said to be in the way once more.
+        Course { what: "added, confirmed and put there", run: CONNECT, typed: Some("\r"), placing: 200, answers: vec![&new, &unseen, &unsure, &missing, &well, &well], code: 0, asked: &["check", "check", "wait", "check", "place", "wait", "check"], said: "is already in Telepy as \"laptop\". Open this in your browser", not_said: "Telepy hasn't put your key" },
+        Course { what: "taken off the list again while it waits", run: CONNECT, typed: Some("\r"), placing: 200, answers: vec![&missing, &failed, &missing], code: 1, asked: BY_THE_END, said: "waiting for Telepy to install it on box for pi… ✗ box won't let your key", not_said: "couldn't install" },
+    ];
+    for Course { what, run, typed, placing, answers, code, asked, said, not_said } in cases {
+        let (mut well, mut answers) = (with_device(1, 3, "pi"), answers.into_iter().cloned().collect::<std::collections::VecDeque<_>>());
+        let telepy = Telepy::new(move |path| match path {
+            "/api/reverse/server/1/ssh-check" => answers.pop_front().map_or((500, json!({})), |answer| (200, answer)),
+            "/api/reverse/server/1/device-keys" => (placing, json!({})),
+            "/api/reverse/user/keys" => (200, json!([{ "id": 5, "host_friendly_name": "laptop", "fingerprint": FINGERPRINT }])),
+            path => well(path),
+        });
+        let laptop = Laptop::signed_in(&telepy, BROWSER);
+        let mut screen = laptop.without_a_browser(run);
+        if let Some(keys) = typed {
+            screen.wait_for("[Y/n]");
+            screen.press(keys);
+        }
+        let (ended, output) = screen.end();
+        // 照終端機的寬度換行的，接回一行。/ Lines broken to the terminal's width, in one again.
+        let text = strip(&output).split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!((ended, text.matches("[Y/n]").count()), (code, usize::from(typed.is_some())), "{what}: {text}");
+        assert!(text.contains(said) && !text.contains(not_said), "{what}: {text}");
+        assert_eq!((about_keys(&telepy).as_slice(), laptop.handed_over().is_empty()), (asked, run != CONNECT || code != 0), "{what}: {text}");
+    }
+}
+
+/// 答應的是那一題說的那一把。人在網頁那邊的時候，這台電腦換成送另一把了（那把 Telepy 也認得）：放上裝置之前再問一次，說的是它的名稱；說不要
+/// 就不放。`telepy ssh` 先說為什麼再問，`keys check` 的說明放在最後。
+/// A yes is for the key its question named. While the person was in the web this computer came to offer another one (which Telepy knows
+/// as well): putting that on the device is asked about, by its name; no, and nothing is put there. `telepy ssh` says why before it asks,
+/// `keys check` keeps its explanations for the end.
+#[test]
+fn a_yes_is_for_the_key_it_named() {
+    let telepy = Telepy::new(with_device(1, 3, "pi"));
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    let (switched, tool) = (laptop.home.path().join("switched"), laptop.home.path().join("bin/ssh"));
+    std::fs::write(tool, TOOL.replace("echo \"identityfile $HOME/key\"", "echo \"identityfile $HOME/$([ -f \"$HOME/switched\" ] && echo other || echo key)\"")).unwrap();
+    for run in [CONNECT, CHECK] {
+        let _ = std::fs::remove_file(&switched);
+        telepy.hold(0);
+        let (by_now, asked, mut well) = (switched.clone(), telepy.asked.clone(), with_device(1, 3, "pi"));
+        telepy.now_says(move |path| match (path, by_now.exists()) {
+            ("/api/reverse/user/keys", false) => (200, json!([])),
+            ("/api/reverse/user/keys", true) => (200, json!([{ "id": 5, "host_friendly_name": "laptop", "fingerprint": FINGERPRINT }, { "id": 9, "host_friendly_name": "desk", "fingerprint": OTHER_FINGERPRINT }])),
+            ("/api/reverse/server/1/ssh-check", false) => (200, json!({ "ready": false, "problems": ["no_key"], "registered": 0 })),
+            ("/api/reverse/server/1/ssh-check", true) => {
+                // 跟真的一樣：說的是送來的第一把。/ As the real one does: it speaks of the first one offered.
+                let first = offered(&asked).last().unwrap()[0].clone();
+                let (id, name) = if first == FINGERPRINT { (5, "laptop") } else { (9, "desk") };
+                (200, json!({ "ready": false, "problems": ["not_on_device"], "gateway": "ok", "device": { "state": "not_on_device", "place_accounts": [3], "key": { "id": id, "name": name, "fingerprint": first } } }))
+            }
+            (path, _) => well(path),
+        });
+        let mut screen = laptop.without_a_browser(run);
+        screen.wait_for("Add ~/key.pub to Telepy and put it on box for pi now?");
+        screen.press("\r");
+        screen.wait_for("Waiting for you to add it");
+        std::fs::write(&switched, "").unwrap();
+        screen.wait_for("Put \"desk\" on box's key list for pi now?");
+        screen.press("n\r");
+        let (code, output) = screen.end();
+        let text = strip(&output).split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!((code, placed(&telepy), laptop.handed_over()), (1, vec![], String::new()), "{run:?}: {text}");
+        let why = text.find(&format!("your key \"desk\" ({OTHER_FINGERPRINT}) in as pi: it isn't on box's key list for pi"));
+        assert!(why.is_some() && (why < text.find("Put \"desk\" on box's")) == (run == CONNECT), "{run:?}: {text}");
+    }
+}
+
+/// 每修好一樣，這台電腦會送哪些金鑰也重新看：人在網頁那邊的時候，這裡的檔可能換了，拿開始時的清單去問，答的就不是現在的事。
+/// Which keys this computer offers is looked at again after each fix, too: files here may change while the person is in the web, and
+/// an answer about the list from the beginning would not be about now.
+#[test]
+fn what_ssh_offers_is_looked_at_again_after_each_fix() {
+    let telepy = Telepy::new(with_device(1, 3, "pi"));
+    let laptop = Laptop::signed_in(&telepy, BROWSER);
+    let files = ["key", "key.pub"].map(|file| laptop.home.path().join(file));
+    let (still, mut well) = (files.clone(), with_device(1, 3, "pi"));
+    telepy.now_says(move |path| match path {
+        "/api/reverse/server/1/ssh-check" => {
+            let waits = still.iter().any(|file| file.exists());
+            (200, json!({ "ready": !waits, "problems": if waits { vec!["step_up"] } else { vec![] }, "gateway": "ok", "step_up": { "required": true, "confirmed": !waits } }))
+        }
+        path => well(path),
+    });
+    let was = files.clone().map(|file| std::fs::read(file).unwrap());
+    for run in [CONNECT, CHECK] {
+        for (file, was) in files.iter().zip(&was) {
+            std::fs::write(file, was).unwrap();
+        }
+        telepy.hold(0);
+        let mut screen = laptop.without_a_browser(run);
+        screen.wait_for("[Y/n]");
+        screen.press("\r");
+        screen.wait_for("Waiting for you to confirm");
+        for file in &files {
+            std::fs::remove_file(file).unwrap();
+        }
+        let (code, output) = screen.end();
+        let offered = offered(&telepy.asked);
+        assert_eq!((code, offered.first(), offered.last()), (0, Some(&json!([FINGERPRINT])), Some(&json!([]))), "{run:?}: {output}");
+    }
 }
 
 // ---------------------------------------------------------------- 留著的連線 / the kept connection

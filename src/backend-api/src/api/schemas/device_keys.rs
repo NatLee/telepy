@@ -313,6 +313,12 @@ pub struct SshCheckRequest {
     pub account: Option<String>,
     /// OpenSSH SHA256 fingerprints (`SHA256:…`) of the public keys ssh would offer, in the order it offers them (≤ 32)
     pub fingerprints: Vec<String>,
+    /// Whether Telepy signs in to the device to look at the account's authorized_keys now. Absent = only before answering
+    /// not_on_device; true = before any answer (how the device is now); false = not at all (for asking again and again
+    /// while waiting). It can't look while the device is offline or wants a confirmation in the web first, and doesn't when
+    /// the state is unknown anyway. Without a look not_on_device is never the answer. After a look that failed, its answer
+    /// serves for 10 seconds
+    pub read_now: Option<bool>,
 }
 
 /// One of your keys in an ssh check.
@@ -329,16 +335,23 @@ pub struct SshCheckKey {
 /// The device hop of an ssh check.
 #[derive(ToSchema)]
 pub struct SshCheckDevice {
-    /// installed / added_by_hand / pending / error / not_on_device / not_listed (not on the list and the account's file
-    /// not read since the server started, so it may have been added another way) / unknown (no key passes the gateway)
+    /// installed (Telepy put it there) / added_by_hand (in the account's file, put there another way) / unverified
+    /// (installed by Telepy's records, which looking at the file for this answer couldn't confirm) / pending (on the list,
+    /// not in the file: not installed yet, or taken out since and about to be put back) / error (on the list, installing it
+    /// failed and is tried again later) / not_on_device (not on the list, and not in the file Telepy looked at for this
+    /// answer) / not_listed (not on the list, and the file wasn't seen for this answer or may not be the one the device
+    /// reads, so the key may have been added another way) / unknown (no key passes the gateway, or no account was checked:
+    /// none was given and none stands out, or it is one you may not use)
     pub state: String,
-    /// The offered key most likely to get in (the one the state is about)
+    /// The offered key most likely to get in (the one the state is about). Null for added_by_hand when it is one Telepy
+    /// doesn't know as yours, or an expired one: ssh offers it to the device all the same
     pub key: Option<SshCheckKey>,
-    /// The sync error for `error`
+    /// The sync error for `error`; for `unverified` and `not_listed`, why looking at the file didn't settle it (not
+    /// readable, not known which key file the device reads, or Telepy itself busy with the file at that moment)
     pub error: Option<String>,
     /// The login account ids the key's direct list entry is limited to (null = not listed directly, or every account)
     pub listed_accounts: Option<Vec<i64>>,
-    /// When Telepy last read that account's authorized_keys (since the server started)
+    /// When Telepy read that account's authorized_keys, if the answer goes by it
     pub file_read_at: Option<String>,
     /// For not_listed / not_on_device: the `accounts` to send to `POST …/device-keys` with this key so it reaches this
     /// account without widening it to every account (null = nothing to place)
@@ -351,7 +364,7 @@ pub struct SshCheck {
     /// Nothing Telepy knows of stands in the way
     pub ready: bool,
     /// In path order: keys_off / no_key / key_expired / no_access / account_not_allowed / step_up / offline /
-    /// not_on_device / not_listed / pending / sync_error
+    /// not_on_device / not_listed / unverified / pending / sync_error
     pub problems: Vec<String>,
     #[schema(value_type = Object, example = json!({"id": 4, "name": "box", "online": true, "require_step_up": false}))]
     pub tunnel: serde_json::Value,

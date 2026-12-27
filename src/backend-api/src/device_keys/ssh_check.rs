@@ -32,18 +32,25 @@ pub enum GatewayState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeviceState {
-    /// Telepy 裝好了。/ Telepy installed it.
+    /// Telepy 裝好了，還在那個檔案裡（沒看檔案就照紀錄）。/ Telepy installed it, and the file has it (by the records when it wasn't looked at).
     Installed,
-    /// 不在 Telepy 的清單上，但上次讀那個帳號的檔案時它在（別的方式加的）。/ Not on Telepy's list, but in the file when last read.
+    /// 沒有裝好的紀錄，但檔案裡有（別的方式加的）。/ Not installed by Telepy, but in the file.
     AddedByHand,
-    /// 在清單上，還沒裝上去（裝置離線或同步排隊中）。/ On the list, not installed yet (offline or queued).
+    /// Telepy 的紀錄說裝好了，剛剛去看卻證實不了（[`InFile::Unreadable`]）。/ Installed by Telepy's records, and looking just now
+    /// couldn't confirm it ([`InFile::Unreadable`]).
+    Unverified,
+    /// 在清單上，檔案裡沒有：還沒裝上去（裝置離線、同步排隊中或正在寫），或裝過又被拿掉（同步會放回去）。
+    /// On the list and not in the file: not installed yet (offline, queued or being written), or taken out since (the sync puts it back).
     Pending,
-    /// 在清單上，但同步那個帳號失敗了。/ On the list, but syncing that account failed.
+    /// 在清單上，檔案裡沒有，而且同步那個帳號失敗了，還在等下一次。/ On the list and not in the file; syncing that account failed and waits for the next try.
     Error,
-    /// 不在清單上，上次讀檔時也不在：裝置會拒絕。/ Not on the list and not in the file when last read: refused.
+    /// 不在清單上，剛剛看過檔案也不在（[`needs_look`]）：裝置會拒絕。/ Not on the list, and not in the file looked at just now
+    /// ([`needs_look`]): refused.
     NotOnDevice,
-    /// 不在清單上；Telepy 這次啟動後沒讀過那個帳號的檔案，所以不確定有沒有別的方式加進去。
-    /// Not on the list; Telepy hasn't read that account's file since it started, so it may have been added another way.
+    /// 不在清單上；這次沒有看到檔案（離線、要先在網頁確認、讀不到、沒讀過也沒要求現在看），或不知道裝置讀的是不是那個檔，所以不確定
+    /// 有沒有別的方式加進去。
+    /// Not on the list, and the file wasn't seen for this (offline, a confirmation in the web first, not readable, never read
+    /// and not asked to look now) or may not be the one the device reads, so it may have been added another way.
     NotListed,
     /// 沒有能過 gateway 的金鑰，裝置那一關無從看起。/ No key passes the gateway, so the device hop can't be judged.
     Unknown,
@@ -55,13 +62,54 @@ impl DeviceState {
         match self {
             Self::Installed => 0,
             Self::AddedByHand => 1,
-            Self::Pending => 2,
-            Self::Error => 3,
-            Self::NotListed => 4,
-            Self::NotOnDevice => 5,
-            Self::Unknown => 6,
+            Self::Unverified => 2,
+            Self::Pending => 3,
+            Self::Error => 4,
+            Self::NotListed => 5,
+            Self::NotOnDevice => 6,
+            Self::Unknown => 7,
         }
     }
+
+    pub fn gets_in(self) -> bool {
+        matches!(self, Self::Installed | Self::AddedByHand)
+    }
+
+    /// 該現在看而看不了（離線、要先在網頁確認、說了不用看）：上次看到的「不在」只能算不確定，其他照舊。
+    /// It should have been looked at now and can't be (offline, a confirmation in the web first, told not to): a "no" by the
+    /// last look is only "not sure"; everything else stands.
+    pub fn without_a_look(self) -> Self {
+        if self == Self::NotOnDevice { Self::NotListed } else { self }
+    }
+}
+
+/// 一把金鑰在一個帳號上，Telepy 這邊知道的。/ What Telepy itself knows of one key on one account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Known {
+    /// 在這條通道的清單上，而且是給這個帳號的。/ On the tunnel's list, for this account.
+    pub listed: bool,
+    /// 有裝好的紀錄。/ Recorded as installed.
+    pub installed: bool,
+    /// 紀錄跟檔案對過了。沒有的話，那筆紀錄說明不了什麼：同步先記下要裝的，再寫檔。
+    /// Records and file were found to agree. Until then the record proves nothing: a sync records what it is about to install and
+    /// writes the file after.
+    pub settled: bool,
+    /// 那個帳號上次同步失敗了，還在等下一次（`DeviceKeys::waits_to_retry`）。/ The account's last sync failed, and it waits for the next (`DeviceKeys::waits_to_retry`).
+    pub failed: bool,
+}
+
+/// 那個帳號的檔案怎麼說這把金鑰。知道裝置讀的就是那個檔（`FileSnapshot::no_other`），裡面沒有才算「不在」。
+/// What the account's file says about the key. A key that isn't in it counts as a "no" only when that is known to be the file
+/// the device reads (`FileSnapshot::no_other`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InFile {
+    Yes,
+    No,
+    /// 說不準，這次也沒有去看。/ It can't be told, and nothing looked for this answer.
+    Unread,
+    /// 剛剛去看，還是說不準：讀不到，或不知道裝置讀的是哪個檔。/ Looked just now and it still can't be told: not readable, or
+    /// not known which file the device reads.
+    Unreadable,
 }
 
 /// 擋在路上的東西，照路徑順序（先修前面的）。/ What stands in the way, in path order (fix the first one first).
@@ -79,6 +127,7 @@ pub enum Problem {
     NotOnDevice,
     /// 不確定（見 [`DeviceState::NotListed`]）。/ Uncertain (see [`DeviceState::NotListed`]).
     NotListed,
+    Unverified,
     Pending,
     SyncError,
 }
@@ -102,21 +151,31 @@ pub fn gateway_state(keys_off: bool, mine: &[Mine]) -> GatewayState {
     }
 }
 
-/// 一把金鑰在那個帳號上：`listed` = 它在 Telepy 清單上的狀態（`installed` / `pending` / `error`，不在清單 = None），
-/// `in_file` = 這次啟動後讀過那個帳號的檔案時它在不在（沒讀過 = None）。
-/// One key on that account: `listed` = its status on Telepy's list (None = not listed), `in_file` = whether the
-/// account's file held it when last read (None = not read since start).
-pub fn device_state(listed: Option<&str>, in_file: Option<bool>) -> DeviceState {
-    match (listed, in_file) {
-        (Some("installed"), _) => DeviceState::Installed,
-        (Some("error"), _) => DeviceState::Error,
-        // 清單上的還沒裝好，但檔案裡已經有（手動加過）：照樣進得去。/ Listed, not installed, yet in the file: it works.
-        (Some(_), Some(true)) => DeviceState::AddedByHand,
-        (Some(_), _) => DeviceState::Pending,
-        (None, Some(true)) => DeviceState::AddedByHand,
-        (None, Some(false)) => DeviceState::NotOnDevice,
-        (None, None) => DeviceState::NotListed,
+/// 一把金鑰在那個帳號上的狀況，跟金鑰面板同一條規則（`view::build`）：檔案說得出來就照檔案，說不準才照 Telepy 的紀錄。
+/// How one key stands on that account, by the rule of the key panel (`view::build`): the file decides, and Telepy's records
+/// speak only where it can't.
+pub fn device_state(known: Known, file: InFile) -> DeviceState {
+    match (known, file) {
+        (Known { listed: true, installed: true, .. }, InFile::Yes) => DeviceState::Installed,
+        (_, InFile::Yes) => DeviceState::AddedByHand,
+        (Known { listed: false, .. }, InFile::No) => DeviceState::NotOnDevice,
+        (Known { listed: false, .. }, InFile::Unread | InFile::Unreadable) => DeviceState::NotListed,
+        (Known { installed: true, settled: true, .. }, InFile::Unread) => DeviceState::Installed,
+        (Known { installed: true, settled: true, .. }, InFile::Unreadable) => DeviceState::Unverified,
+        (Known { failed: true, .. }, _) => DeviceState::Error,
+        (_, _) => DeviceState::Pending,
     }
+}
+
+/// 這個答案要不要先登入裝置、現在看一次檔案。問的人要知道現在的樣子（`read_now`，`telepy keys check`）就看。不然只有「不在」要看：
+/// 它會讓 `telepy ssh` 停下來，一定要現在看過才說。其他的不擋人，看一次卻要登入一次，每次 `telepy ssh` 都多等半秒，而金鑰真的不在了
+/// OpenSSH 自己會說。
+/// Whether this answer takes signing in to the device and looking at the file now. It does when whoever asks wants to know how
+/// it is now (`read_now`, `telepy keys check`); else only for a "not there", which stops `telepy ssh` and is only said after
+/// looking now. The others stop nobody, while a look is a sign-in, half a second more before every `telepy ssh`, and OpenSSH
+/// says so itself when the key is gone.
+pub fn needs_look(state: DeviceState, read_now: bool) -> bool {
+    read_now || state == DeviceState::NotOnDevice
 }
 
 /// 最好的那把（同樣好時取先送出的）。/ The best of the candidates (the first offered on a tie).
@@ -162,6 +221,7 @@ pub fn problems(f: &Facts) -> Vec<Problem> {
         match f.device {
             DeviceState::NotOnDevice => out.push(Problem::NotOnDevice),
             DeviceState::NotListed => out.push(Problem::NotListed),
+            DeviceState::Unverified => out.push(Problem::Unverified),
             DeviceState::Pending => out.push(Problem::Pending),
             DeviceState::Error => out.push(Problem::SyncError),
             DeviceState::Installed | DeviceState::AddedByHand | DeviceState::Unknown => {}
@@ -217,19 +277,39 @@ mod tests {
 
     #[test]
     fn the_device_hop() {
-        assert_eq!(device_state(Some("installed"), None), DeviceState::Installed);
-        assert_eq!(device_state(Some("installed"), Some(false)), DeviceState::Installed, "Telepy's own record wins over an older read");
-        assert_eq!(device_state(Some("pending"), None), DeviceState::Pending);
-        assert_eq!(device_state(Some("pending"), Some(true)), DeviceState::AddedByHand);
-        assert_eq!(device_state(Some("error"), Some(true)), DeviceState::Error);
-        assert_eq!(device_state(None, Some(true)), DeviceState::AddedByHand);
-        assert_eq!(device_state(None, Some(false)), DeviceState::NotOnDevice);
-        assert_eq!(device_state(None, None), DeviceState::NotListed);
         use DeviceState::*;
+        let absent = Known { listed: false, installed: false, settled: true, failed: false };
+        let (queued, half_way) = (Known { listed: true, ..absent }, Known { listed: true, installed: true, settled: false, failed: false });
+        // (Telepy 知道的, 檔案裡有, 檔案裡沒有, 沒看過, 剛剛看不到)。/ (what Telepy knows, in the file, not in it, never seen, unreadable just now).
+        let cases = [
+            ("not on the list", absent, [AddedByHand, NotOnDevice, NotListed, NotListed]),
+            // 清單上的還沒裝好，但檔案裡已經有（手動加過）：照樣進得去。/ Listed, not installed, yet in the file: it works.
+            ("queued", queued, [AddedByHand, Pending, Pending, Pending]),
+            ("its sync failed", Known { failed: true, ..queued }, [AddedByHand, Error, Error, Error]),
+            ("installed", Known { installed: true, ..queued }, [Installed, Pending, Installed, Unverified]),
+            ("installed, and a later sync failed", Known { installed: true, failed: true, ..queued }, [Installed, Error, Installed, Unverified]),
+            // 先記下、還沒寫好（或沒寫成）：紀錄不算數，檔案裡有才算。/ Recorded and not written yet (or it didn't work): only the file counts.
+            ("recorded ahead of the write", half_way, [Installed, Pending, Pending, Pending]),
+            ("recorded, and the write failed", Known { failed: true, ..half_way }, [Installed, Error, Error, Error]),
+            ("being taken off", Known { installed: true, ..absent }, [AddedByHand, NotOnDevice, NotListed, NotListed]),
+        ];
+        for (what, known, states) in cases {
+            assert_eq!([InFile::Yes, InFile::No, InFile::Unread, InFile::Unreadable].map(|file| device_state(known, file)), states, "{what}");
+        }
         assert_eq!(best(&[NotListed, Pending, Installed]), Some(2));
+        assert_eq!(best(&[Pending, Unverified]), Some(1), "one that was there beats one that never was");
         assert_eq!(best(&[Pending, Pending]), Some(0), "a tie goes to the key ssh offers first");
         assert_eq!(best(&[NotOnDevice, NotListed]), Some(1), "uncertain beats certainly refused");
         assert_eq!(best(&[]), None);
+    }
+
+    #[test]
+    fn only_a_no_takes_a_look_unasked_and_without_one_it_is_not_sure() {
+        use DeviceState::*;
+        for state in [Installed, AddedByHand, Unverified, Pending, Error, NotListed] {
+            assert_eq!((needs_look(state, false), needs_look(state, true), state.without_a_look()), (false, true, state));
+        }
+        assert_eq!((needs_look(NotOnDevice, false), needs_look(NotOnDevice, true), NotOnDevice.without_a_look()), (true, true, NotListed));
     }
 
     fn facts() -> Facts {
@@ -241,6 +321,7 @@ mod tests {
         assert!(problems(&facts()).is_empty());
         assert!(problems(&Facts { device: DeviceState::AddedByHand, ..facts() }).is_empty());
         assert_eq!(problems(&Facts { device: DeviceState::NotListed, ..facts() }), [Problem::NotListed]);
+        assert_eq!(problems(&Facts { device: DeviceState::Unverified, ..facts() }), [Problem::Unverified]);
         assert_eq!(problems(&Facts { device: DeviceState::Error, ..facts() }), [Problem::SyncError]);
         // 沒有金鑰：裝置那一關不看（無從看起），其他獨立的照列。/ No key: the device hop is skipped, independent ones still listed.
         let f = Facts { gateway: GatewayState::NoKey, online: false, device: DeviceState::Unknown, ..facts() };

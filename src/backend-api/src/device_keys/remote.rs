@@ -16,7 +16,7 @@
 //! a tmp-file + rename would hand it the tmp file's owner / inherited ACL, so that file is rewritten **in place**
 //! (open → write → truncate), keeping identity, owner and ACL. A mid-write disconnect can leave mixed content there.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context};
 use russh_sftp::client::error::Error as SftpError;
@@ -28,7 +28,7 @@ use crate::ports::Device;
 use crate::ssh::pool::Lease;
 use crate::state::AppState;
 
-// 讀 / 寫成功後記下內容（`DeviceKeys::record_snapshot`），裝置金鑰面板就能顯示「裝置上實際有什麼」。
+// 讀 / 寫成功後記下內容（`DeviceKeys::record`），裝置金鑰面板就能顯示「裝置上實際有什麼」。
 // After every successful read / write the content is recorded so the panel can show what is on the device.
 
 const POSIX_RENAME: &str = "posix-rename@openssh.com";
@@ -62,6 +62,11 @@ pub struct AuthorizedKeysFile {
     /// No snapshot: the panel shows the file the account normally reads, and another file opened on the side (an
     /// administrator's own `authorized_keys`) must not replace it.
     quiet: bool,
+    /// 裝置只讀這個檔：什麼時候看到的（見 [`super::FileSnapshot::no_other`]）。/ The device reads no other file: when that was seen (see [`super::FileSnapshot::no_other`]).
+    no_other: Option<Instant>,
+    /// 什麼時候開始找它的：有哪些檔是那之後看的，所以 [`Self::look`] 從那時算起。/ When finding it began: which files there are was
+    /// seen after that, so a [`Self::look`] counts from then.
+    since: Instant,
     /// 讀到的檔是 UTF-16 或帶 BOM：內容不變也要寫回成不帶 BOM 的 UTF-8（sshd 才讀得懂）。/ The file read was UTF-16 or
     /// had a BOM: written back as UTF-8 without a BOM even when the keys are right (so sshd can read it).
     tidy: std::sync::atomic::AtomicBool,
@@ -132,16 +137,16 @@ impl AuthorizedKeysFile {
         self
     }
 
-    fn note(&self, content: Option<String>, path: Option<String>) {
+    fn note(&self, content: Option<String>, path: Option<String>, since: Instant) -> super::FileSnapshot {
+        // 打開時不存在的檔不算：讓 Telepy 進來的是放著它金鑰的那個檔，這時已經不在這裡了，裝置讀的可能是別的。
+        // Not for a file that wasn't there when it was opened: what lets Telepy in is a file with its key, which is no longer here then, and
+        // the device may well read another.
+        let no_other = self.no_other.filter(|_| self.exists());
+        let seen = super::FileSnapshot { since, content, at: chrono::Utc::now(), error: None, path, no_other };
         if !self.quiet {
-            self.state.device_keys.record_snapshot_at(self.dev, &self.account, content, path);
+            self.state.device_keys.record(self.dev, &self.account, seen.clone());
         }
-    }
-
-    fn note_plain(&self, content: Option<String>) {
-        if !self.quiet {
-            self.state.device_keys.record_snapshot(self.dev, &self.account, content);
-        }
+        seen
     }
 
     /// 以服務金鑰登入 `username`，找出 `~/.ssh`（`for_write` 時不存在就建立，0700），記下 `authorized_keys` 的實際路徑與權限。
@@ -162,12 +167,15 @@ impl AuthorizedKeysFile {
     /// share this file (`device_keys::sync_tunnel`, the manual removal) must have the file opened by that same answer —
     /// two separate lookups could disagree when the cache expires in between.
     pub async fn open_on(state: &AppState, username: &str, dev: super::Device, for_write: bool, locked: bool, platform: &super::platform::Platform) -> anyhow::Result<Self> {
-        let reverse_port = dev.port;
+        let (reverse_port, since) = (dev.port, Instant::now());
         let (admin_file, _, _) = platform.file_for(username);
         // POSIX 裝置：伺服器讀哪個檔由 `locate` 依證據決定（SFTP 與 exec 一樣）；Windows 照平台的規則。
         // POSIX devices: `locate` decides from evidence which file the server reads (SFTP and exec alike); Windows
         // follows its platform rule.
         let located = if admin_file.is_none() && !platform.windows { state.device_keys.keys_file(state, dev, username, locked).await } else { None };
+        let by_the_files = located.as_ref().and_then(|l| l.no_other);
+        let no_other = if platform.windows { Some(since) } else { by_the_files }.filter(|_| platform.error.is_none());
+        let located = located.map(|l| l.path);
         let (lease, channel) = state.pool.session_channel(state, dev, username).await?;
         let channel = match crate::ssh::device::open_sftp(channel).await {
             Ok(c) => c,
@@ -176,7 +184,7 @@ impl AuthorizedKeysFile {
                 if admin_file.is_some() {
                     bail!("the device has no sftp subsystem, and a Windows administrator's key file needs SFTP");
                 }
-                return Self::open_exec(state, username, dev, located).await;
+                return Self::open_exec(state, username, dev, located, (no_other, since)).await;
             }
             Err(e) => return Err(e),
         };
@@ -193,7 +201,7 @@ impl AuthorizedKeysFile {
                     bail!("sftp init: {e} (a Windows administrator's key file needs SFTP)");
                 }
                 tracing::debug!(port = reverse_port, account = username, error = %e, "device keys: no working sftp, using exec");
-                return Self::open_exec(state, username, dev, located).await;
+                return Self::open_exec(state, username, dev, located, (no_other, since)).await;
             }
         };
         let posix_rename = version.extensions.get(POSIX_RENAME).is_some_and(|v| v == "1");
@@ -220,7 +228,7 @@ impl AuthorizedKeysFile {
             Err(e) if is_status(&e, StatusCode::NoSuchFile) => {
                 let path = format!("{ssh_dir}/{file_name}");
                 let backend = Backend::Sftp { sftp, _lease: lease, posix_rename };
-                return Ok(Self { backend, state: state.clone(), dev, account: username.to_string(), dir: ssh_dir, found_by: path.clone(), path, mode: None, in_place, quiet: false, tidy: Default::default() });
+                return Ok(Self { backend, state: state.clone(), dev, account: username.to_string(), dir: ssh_dir, found_by: path.clone(), path, mode: None, in_place, quiet: false, no_other, since, tidy: Default::default() });
             }
             Err(e) => return Err(e).with_context(|| format!("stat {ssh_dir}")),
         }
@@ -241,17 +249,17 @@ impl AuthorizedKeysFile {
         };
         let dir = path.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or(ssh_dir);
         let backend = Backend::Sftp { sftp, _lease: lease, posix_rename };
-        Ok(Self { backend, state: state.clone(), dev, account: username.to_string(), dir, path, found_by: link, mode, in_place, quiet: false, tidy: Default::default() })
+        Ok(Self { backend, state: state.clone(), dev, account: username.to_string(), dir, path, found_by: link, mode, in_place, quiet: false, no_other, since, tidy: Default::default() })
     }
 
     /// 沒有 SFTP：`locate` 決定的檔案（決定不了 = [`LOCATE_SCRIPT`] 的預設）。/ No SFTP: the file `locate` chose
     /// (or [`LOCATE_SCRIPT`]'s default).
-    async fn open_exec(state: &AppState, username: &str, dev: super::Device, located: Option<String>) -> anyhow::Result<Self> {
+    async fn open_exec(state: &AppState, username: &str, dev: super::Device, located: Option<String>, (no_other, since): (Option<Instant>, Instant)) -> anyhow::Result<Self> {
         let script = located.as_deref().map_or_else(|| LOCATE_SCRIPT.to_string(), exists_script);
         let out = Self::exec_in(state, dev, username, &format!("sh -c {}", crate::tunnel_service::sh_quote(&script))).await.context("locate authorized_keys over exec (no sftp subsystem)")?;
         let (path, exists) = parse_locate(&out).context("locate authorized_keys over exec: unexpected answer")?;
         let dir = path.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_else(|| "/".into());
-        Ok(Self { backend: Backend::Exec, state: state.clone(), dev, account: username.to_string(), dir, found_by: path.clone(), path, mode: exists.then_some(0o600), in_place: false, quiet: false, tidy: Default::default() })
+        Ok(Self { backend: Backend::Exec, state: state.clone(), dev, account: username.to_string(), dir, found_by: path.clone(), path, mode: exists.then_some(0o600), in_place: false, quiet: false, no_other, since, tidy: Default::default() })
     }
 
     /// 開一個 exec channel 跑指令；非 0 結束就報錯（帶 stderr）。/ Run one command on a fresh exec channel.
@@ -300,10 +308,17 @@ impl AuthorizedKeysFile {
         matches!(self.backend, Backend::Exec)
     }
 
+    /// 內容；沒有這個檔就是空的。/ The content; empty when there is no such file.
     pub async fn read(&self) -> anyhow::Result<String> {
+        Ok(self.look().await?.content.unwrap_or_default())
+    }
+
+    /// 看一次：這次看到的，也記下來。寫的人照它改檔案，所以回的是自己讀到的，不是紀錄裡最新的（[`super::DeviceKeys::record`]）。
+    /// One look: what it saw, which is kept as well. A writer changes the file by it, so it is what was read here and not the newest one
+    /// on record ([`super::DeviceKeys::record`]).
+    pub async fn look(&self) -> anyhow::Result<super::FileSnapshot> {
         if self.mode.is_none() {
-            self.note(None, self.reported_path());
-            return Ok(String::new());
+            return Ok(self.note(None, self.reported_path(), self.since));
         }
         let text = match &self.backend {
             Backend::Exec => {
@@ -352,8 +367,7 @@ impl AuthorizedKeysFile {
                 text
             }
         };
-        self.note(Some(text.clone()), self.reported_path());
-        Ok(text)
+        Ok(self.note(Some(text), self.reported_path(), self.since))
     }
 
     /// 面板上顯示的路徑：exec 模式，或伺服器讀的不是家目錄的 `~/.ssh/authorized_keys`（例如 `/etc/dropbear/authorized_keys`）
@@ -377,7 +391,7 @@ impl AuthorizedKeysFile {
                         return Err(e.context("write authorized_keys over exec"));
                     }
                 }
-                self.note(Some(content.to_string()), Some(self.path.clone()));
+                self.note(Some(content.to_string()), Some(self.path.clone()), Instant::now());
                 return Ok(());
             }
             Backend::Sftp { sftp, posix_rename, .. } => (sftp, *posix_rename),
@@ -402,7 +416,9 @@ impl AuthorizedKeysFile {
             _ => self.replace(sftp, posix_rename, &tmp).await,
         };
         match &renamed {
-            Ok(()) => self.note(Some(content.to_string()), self.reported_path()),
+            Ok(()) => {
+                self.note(Some(content.to_string()), self.reported_path(), Instant::now());
+            }
             Err(_) => {
                 let _ = sftp.remove(tmp.as_str()).await;
             }
@@ -427,7 +443,7 @@ impl AuthorizedKeysFile {
         let closed = sftp.close(handle.as_str()).await;
         written?;
         closed.context("close administrators_authorized_keys")?;
-        self.note_plain(Some(content.to_string()));
+        self.note(Some(content.to_string()), None, Instant::now());
         Ok(())
     }
 

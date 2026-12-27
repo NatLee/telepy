@@ -453,11 +453,14 @@ pub struct MachineOpts {
     /// `<home>/ProgramData/ssh/administrators_authorized_keys`，不看自己的 `~/.ssh/authorized_keys`。
     /// Pretend to be Windows: `uname` fails, the PowerShell probe answers with `<home>/ProgramData` and
     /// `windows_admins`, and those accounts trust only the shared admin file (never their own).
+    /// 加上 `shell`：PATH 裡有 Git 的 `sh`，`uname` 說 MSYS，其他指令真的在 `sh` 裡跑。/ With `shell`: Git's `sh` is in the PATH, `uname`
+    /// says MSYS, and any other command really runs in `sh`.
     pub pretend_windows: bool,
     pub windows_admins: &'static [&'static str],
     /// 這台 sshd **只**讀帳號家目錄下的這個檔（預設 `.ssh/authorized_keys`）：像 OpenWrt 的 Dropbear 對 root 只讀
-    /// `/etc/dropbear/authorized_keys` 那樣，伺服器讀的不是一般的位置。/ The only file (under the account's home) this
-    /// sshd reads, instead of `.ssh/authorized_keys` — a server reading somewhere unusual, like OpenWrt's Dropbear for root.
+    /// `/etc/dropbear/authorized_keys` 那樣，伺服器讀的不是一般的位置。空白分開的是好幾個，每個都讀，像 OpenSSH 的 `AuthorizedKeysFile`。
+    /// The only file (under the account's home) this sshd reads, instead of `.ssh/authorized_keys` — a server reading somewhere
+    /// unusual, like OpenWrt's Dropbear for root. Several, with a blank between them, are all read, as OpenSSH's `AuthorizedKeysFile`.
     pub keys_file: Option<&'static str>,
     /// 帳號的登入 shell（例如 `/bin/bash`）：exec 的 `$SHELL` 是它；要了 PTY 的 shell 請求在 PTY 裡跑**真的**這個
     /// shell（互動模式，HOME = 帳號的 `<home>/<user>`，bash 讀那裡的 `.bashrc`、zsh 讀那裡的 `.zshrc`，不讀系統的
@@ -539,12 +542,12 @@ impl SshdHandler {
             return Some((SERVICE.to_string(), offered));
         }
         // Windows 管理員：只有共用的管理員檔算數。/ A Windows administrator: only the shared admin file counts.
-        let file = if self.m.opts.pretend_windows && windows_admins_now(&self.m.home, self.m.opts.windows_admins).iter().any(|a| a == user) {
-            self.m.home.join("ProgramData/ssh/administrators_authorized_keys")
+        let files = if self.m.opts.pretend_windows && windows_admins_now(&self.m.home, self.m.opts.windows_admins).iter().any(|a| a == user) {
+            vec![self.m.home.join("ProgramData/ssh/administrators_authorized_keys")]
         } else {
-            self.m.home.join(user).join(self.m.opts.keys_file.unwrap_or(".ssh/authorized_keys"))
+            self.m.opts.keys_file.unwrap_or(".ssh/authorized_keys").split(' ').map(|f| self.m.home.join(user).join(f)).collect()
         };
-        file_trusts(&file, &offered).then(|| (String::new(), offered))
+        files.iter().any(|f| file_trusts(f, &offered)).then(|| (String::new(), offered))
     }
 }
 
@@ -608,6 +611,8 @@ impl server::Handler for SshdHandler {
         let id = channel.id();
         if let Some(index) = self.m.holds.take() {
             let (mut released, sessions, open) = (self.m.holds.released.subscribe(), self.sessions.clone(), self.m.open_sessions.clone());
+            // 放行之後跟別的一樣能用。/ Once confirmed it works like any other.
+            self.channels.insert(id, channel);
             tokio::spawn(async move {
                 if released.wait_for(|n| *n > index).await.is_err() {
                     return;
@@ -621,7 +626,6 @@ impl server::Handler for SshdHandler {
                     open.fetch_add(1, Ordering::SeqCst);
                 }
                 reply.accept().await;
-                drop(channel);
             });
             return Ok(());
         }
@@ -829,7 +833,8 @@ impl server::Handler for SshdHandler {
         if cmd != "uname -s" && std::fs::read_to_string(self.m.home.join(DROPS_FILE)).is_ok_and(|t| t.lines().any(|l| l == user)) {
             anyhow::bail!("the lab drops this connection here");
         }
-        if self.m.opts.shell {
+        let asks_windows = self.m.opts.pretend_windows && (cmd == "uname -s" || decode_powershell(&cmd).is_some());
+        if self.m.opts.shell && !asks_windows {
             let login_shell = self.m.opts.login_shell;
             let home = self.m.home.join(&user);
             let tmp = home.join("tmp");
@@ -866,6 +871,7 @@ impl server::Handler for SshdHandler {
             "whereami" => (format!("{user}@{}\n", self.m.name), String::new(), 0),
             c if c.strip_prefix("sleep ").and_then(|n| n.parse::<u64>().ok()).is_some() => (String::new(), String::new(), 0),
             "uname -s" if self.m.opts.pretend_darwin => ("Darwin\n".to_string(), String::new(), 0),
+            "uname -s" if self.m.opts.pretend_windows && self.m.opts.shell => ("MSYS_NT-10.0-19045\n".to_string(), String::new(), 0),
             "uname -s" if self.m.opts.pretend_windows => (String::new(), "'uname' is not recognized as an internal or external command\r\n".to_string(), 9009),
             c if self.m.opts.pretend_windows && c.contains("Get-LocalGroupMember") && self.m.home.join(PROBE_FAILS_FILE).exists() => {
                 (String::new(), "Get-LocalGroupMember : The term 'Get-LocalGroupMember' is not recognized\r\n".to_string(), 1)
@@ -1683,6 +1689,13 @@ impl Lab {
     pub async fn laptop_exec(&self, user: &LabUser, hops: &[(Hop<'_>, &str)], cmd: &str) -> Run {
         let cfg = self.laptop_config(user, hops);
         run(Command::new("ssh").arg("-F").arg(&cfg).arg(format!("hop{}", hops.len() - 1)).arg(cmd)).await
+    }
+
+    /// 同上，但對最後那台機器還多送一把 `also`（gateway 只看得到 `user` 自己的）。/ The same, offering `also` too to the last
+    /// machine (the gateway only sees `user`'s own).
+    pub async fn laptop_exec_with(&self, user: &LabUser, also: &LabKey, hops: &[(Hop<'_>, &str)], cmd: &str) -> Run {
+        let cfg = self.laptop_config(user, hops);
+        run(Command::new("ssh").arg("-F").arg(&cfg).arg("-i").arg(&also.path).arg(format!("hop{}", hops.len() - 1)).arg(cmd)).await
     }
 
     /// API 產生的 `~/.ssh/config`（`/tunnels/server/config/{id}?username_id=`）原樣存檔；只把 ProxyCommand 的 ssh

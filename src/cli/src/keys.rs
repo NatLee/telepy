@@ -266,11 +266,20 @@ pub fn explain(problem: &str, check: &Value, offered: &Offered, c: &Ctx) -> Opti
             tr!("{t} won't let your key {} in as {a}: it isn't on {t}'s key list for {a}, and that account's authorized_keys doesn't have it.", key_label(dev_key)),
             tr!("  Fix: telepy keys check {t}@{a} --yes   (puts it on the list; Telepy installs it within seconds)"),
         ]),
-        "not_listed" => e(Tone::Warn, vec![
-            tr!("Telepy hasn't put your key {} on {t} for {a} (it isn't on the device's key list).", key_label(dev_key)),
-            tr!("  Unless it was added there another way, {t} will refuse it. Fix: telepy keys check {t}@{a} --yes"),
+        "not_listed" => {
+            let mut lines = vec![tr!("Telepy hasn't put your key {} on {t} for {a} (it isn't on the device's key list).", key_label(dev_key))];
+            lines.extend(check.at("device").at("error").as_str().map(|why| tr!("  Telepy couldn't check that account's authorized_keys just now: {why}")));
+            lines.push(tr!("  Unless it was added there another way, {t} will refuse it. Fix: telepy keys check {t}@{a} --yes"));
+            e(Tone::Warn, lines)
+        }
+        "unverified" => e(Tone::Warn, vec![
+            tr!("By Telepy's records your key {} is installed for {a} on {t}, but that account's authorized_keys couldn't be checked just now: {}", key_label(dev_key), check.at("device").at("error").as_str().unwrap_or(ts!("unknown error"))),
+            tr!("  If {t} refuses it, look at that file, its permissions and sshd's settings on the device. See {}", device_url(c.server, c.tunnel_id)),
         ]),
-        "pending" => e(Tone::Warn, vec![tr!("Your key {} is on {t}'s key list but not installed for {a} yet.", key_label(dev_key))]),
+        "pending" => e(Tone::Warn, vec![
+            tr!("Your key {} is on {t}'s key list but not installed for {a} yet.", key_label(dev_key)),
+            ts!("  Telepy keeps trying in the background.").into(),
+        ]),
         "sync_error" => e(Tone::Warn, vec![
             tr!("Telepy couldn't install your key {} for {a} on {t}: {}", key_label(dev_key), check.at("device").at("error").as_str().unwrap_or(ts!("unknown error"))),
             tr!("  ssh will probably be refused; see {}", device_url(c.server, c.tunnel_id)),
@@ -280,13 +289,14 @@ pub fn explain(problem: &str, check: &Value, offered: &Offered, c: &Ctx) -> Opti
 }
 
 /// 檢查的答案能不能確定 ssh 會失敗（這時就不交給 OpenSSH，免得多一句看不懂的錯誤）。
-/// `not_listed` 不確定（可能用別的方式加過）；`no_key` 在有讀不到的私鑰時也不確定。
+/// `not_listed`、`unverified` 不確定（金鑰檔說不準）；說「這幾把進不去」的，在還有一把讀不到的私鑰時也不確定。
 /// Whether the answer means ssh will certainly fail (then OpenSSH isn't started for another cryptic error).
-/// `not_listed` is uncertain (it may have been added another way); so is `no_key` when a private key couldn't be read.
+/// `not_listed` and `unverified` are uncertain (the key file couldn't tell); so is a refusal of the keys it was asked about when
+/// there is one more private key, which couldn't be read.
 pub fn certain(problem: &str, offered: &Offered) -> bool {
     match problem {
-        "no_key" => offered.unreadable.is_empty(),
-        "keys_off" | "key_expired" | "no_access" | "account_not_allowed" | "step_up" | "offline" | "not_on_device" => true,
+        "no_key" | "key_expired" | "not_on_device" => offered.unreadable.is_empty(),
+        "keys_off" | "no_access" | "account_not_allowed" | "step_up" | "offline" => true,
         _ => false,
     }
 }
@@ -481,6 +491,15 @@ mod tests {
         assert!(n.lines[0].contains("box won't let your key \"laptop\"") && n.lines[1].contains("telepy keys check box@pi --yes"), "{n:?}");
         assert_eq!(explain("not_listed", &dev, &offered, &ctx(home)).unwrap().tone, Tone::Warn);
         assert!(explain("sync_error", &dev, &offered, &ctx(home)).unwrap().lines[0].ends_with(": permission denied"));
+        // 紀錄說裝好了，剛剛卻沒能確認：為什麼，還有被拒絕時該看哪裡。/ Installed by the records, which couldn't be checked just now: why, and where to look when it is refused.
+        let unread = explain("unverified", &dev, &offered, &ctx(home)).unwrap();
+        assert_eq!(unread.tone, Tone::Warn);
+        assert!(unread.lines[0].starts_with("By Telepy's records your key \"laptop\"") && unread.lines[0].ends_with(" couldn't be checked just now: permission denied"), "{unread:?}");
+        assert!(unread.lines[1].contains("If box refuses it, look at that file") && unread.lines[1].contains("/tunnels/keys/devices?device=4"), "{unread:?}");
+        // 不在清單上：剛剛去看卻沒能確認，才多說為什麼。/ Not on the list: why it isn't sure is added only when it looked and couldn't tell.
+        let said = |error: Value| explain("not_listed", &json!({"device": {"key": dev["device"]["key"], "error": error}}), &offered, &ctx(home)).unwrap().lines.join("\n");
+        assert!(said(json!("no route")).contains("couldn't check that account's authorized_keys just now: no route"), "{}", said(json!("no route")));
+        assert!(!said(Value::Null).contains("couldn't check"), "{}", said(Value::Null));
         let exp = json!({"matched": [{"name": "old", "fingerprint": ED_FP, "expired": true, "expires_at": "2026-10-01T23:59:59+08:00"}]});
         assert!(explain("key_expired", &exp, &offered, &ctx(home)).unwrap().lines[0].contains("\"old\" (SHA256:") );
         assert!(explain("key_expired", &exp, &offered, &ctx(home)).unwrap().lines[0].contains("on 2026-10-01"));
@@ -492,8 +511,17 @@ mod tests {
     fn which_answers_are_certain() {
         let offered = Offered::default();
         assert!(certain("no_key", &offered) && certain("not_on_device", &offered) && certain("offline", &offered));
-        assert!(!certain("not_listed", &offered) && !certain("pending", &offered) && !certain("sync_error", &offered));
-        let locked = Offered { keys: vec![], unreadable: vec![PathBuf::from("/k")] };
-        assert!(!certain("no_key", &locked), "a key we couldn't read may be the registered one");
+        assert!(!certain("not_listed", &offered) && !certain("unverified", &offered) && !certain("pending", &offered) && !certain("sync_error", &offered));
+        // 有一把讀不到的：ssh 還是會送它，也許登記過、沒到期、就在裝置上。換哪一把都一樣的照樣確定。
+        // One that couldn't be read: ssh offers it all the same, and it may be registered, unexpired and on the device. What no
+        // key changes stays certain.
+        let read = LocalKey { fingerprint: "SHA256:k".into(), line: "ssh-ed25519 AAAA".into(), path: Some(PathBuf::from("/read")) };
+        for keys in [vec![], vec![read]] {
+            let offered = Offered { keys, unreadable: vec![] };
+            let locked = Offered { unreadable: vec![PathBuf::from("/k")], ..offered.clone() };
+            for (problem, still) in [("no_key", false), ("key_expired", false), ("not_on_device", false), ("keys_off", true), ("account_not_allowed", true), ("offline", true)] {
+                assert_eq!((certain(problem, &offered), certain(problem, &locked)), (true, still), "{problem}");
+            }
+        }
     }
 }

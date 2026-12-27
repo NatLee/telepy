@@ -656,9 +656,11 @@ async fn cli_against_the_server() {
 
 /// Unix 秒 → `YYYY-MM-DD`（UTC）。/ Unix seconds → a UTC date.
 /// 金鑰不對時 `telepy ssh` 說清楚是哪一關：這台電腦沒有金鑰 → Telepy 不認得它 → `keys add`（網頁那邊按下去）→
-/// 不在裝置的清單上 → `keys check --yes` 放上去、等 Telepy 裝好 → 連得進去。HOME 是暫存目錄，金鑰都是現做的。
+/// 不在裝置的清單上 → `keys check --yes` 放上去、等 Telepy 裝好 → 連得進去 → 有人在裝置上把它拿掉 → `keys check --yes` 說得出來，
+/// 等 Telepy 放回去。HOME 是暫存目錄，金鑰都是現做的。
 /// When the key is wrong, `telepy ssh` says which hop: no key on this computer → Telepy doesn't know it → `keys add`
-/// (confirmed on the web side) → not on the device's list → `keys check --yes` puts it there and waits → it gets in.
+/// (confirmed on the web side) → not on the device's list → `keys check --yes` puts it there and waits → it gets in →
+/// somebody takes it out on the device → `keys check --yes` says so and waits for Telepy to put it back.
 /// 一次對很多台下指令：每人同時能開的 session 有上限（預設 3），超過的目標要排隊等前面的跑完，而不是直接失敗。
 /// One command on many devices: a person may hold only so many sessions at once (3 by default); the targets beyond
 /// that wait for a free slot instead of failing.
@@ -741,6 +743,7 @@ async fn ssh_explains_and_fixes_a_missing_key() {
     m.account_home("pi");
     let dev = lab.device(&carol, "box", &m).await;
     lab.username(&carol, &dev, "pi").await;
+    lab.trust_tunnel_key(&dev, "pi").await;
     let expires = chrono_like((std::time::SystemTime::now() + std::time::Duration::from_secs(30 * 86_400)).duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
     let r = lab.app.post("/api/auth/tokens", Some(&carol.token), json!({"name": "laptop cli", "scopes": ["tunnels:read", "ssh:exec"], "expires_at": expires})).await;
     assert_eq!(r.status.as_u16(), 201, "{}", r.text);
@@ -836,6 +839,21 @@ async fn ssh_explains_and_fixes_a_missing_key() {
     // --no-check：不問 Telepy（伺服器太舊時的樣子）。/ --no-check skips it (what an older server looks like).
     let o = telepy(h, &[&ssh[..2], &["--no-check"], &ssh[2..]].concat()).await;
     assert!(o.code == 0 && o.stdout.contains("in-pi"), "{}", o.stderr);
+
+    // 7) 有人在裝置上把那一行拿掉：ssh 被拒絕。`keys check` 現在去看，說它不在了，等 Telepy 放回去，又連得進去。
+    // Somebody takes the line out on the device: ssh is refused. `keys check` looks now, says it isn't there, waits for Telepy to put it
+    // back, and it gets in again.
+    let body = public.split_whitespace().nth(1).unwrap();
+    let without: String = m.authorized_keys("pi").lines().filter(|l| !l.contains(body)).map(|l| format!("{l}\n")).collect();
+    std::fs::write(m.account_home("pi").join(".ssh").join("authorized_keys"), without).unwrap();
+    let o = telepy(h, &ssh).await;
+    assert!(o.code == 255 && o.stderr.contains("Permission denied"), "{}\n{}", o.stdout, o.stderr);
+    let o = telepy(h, &["keys", "check", "box@pi", "--yes"]).await;
+    let (gone, back) = (o.stdout.find("on the key list, not installed yet"), o.stdout.find("your key is installed"));
+    assert!(o.code == 0 && gone.is_some() && gone < back, "{}\n{}", o.stdout, o.stderr);
+    assert!(m.authorized_keys("pi").contains(body));
+    let o = telepy(h, &ssh).await;
+    assert!(o.code == 0 && o.stdout.contains("in-pi"), "{}\n{}", o.stdout, o.stderr);
 }
 
 /// 沒有金鑰的電腦在終端機上 `telepy ssh`，對真的 Telepy 與真的裝置：答一次好，ssh-keygen 做一把，網頁那邊加好（這裡用 API

@@ -39,6 +39,10 @@
     "ja": "  対処：telepy keys check {t}@{a} --yes   （リストに追加し、Telepy が数秒でインストールします）",
     "zh-TW": "  解法：telepy keys check {t}@{a} --yes   （放上清單；Telepy 幾秒內就會裝好）"
   },
+  "  If {t} refuses it, look at that file, its permissions and sshd's settings on the device. See {0}": {
+    "ja": "  {t} がそれを拒否する場合は、デバイス側のそのファイル、権限、sshd の設定を確認してください。{0} を参照してください",
+    "zh-TW": "  如果 {t} 拒絕它，檢查一下裝置上的那個檔案、它的權限和 sshd 的設定。請看 {0}"
+  },
   "  On the list; {0} is offline, so Telepy installs it once the device is back.": {
     "ja": "  リストに追加しました。{0} はオフラインなので、デバイスが戻り次第 Telepy がインストールします。",
     "zh-TW": "  已放上清單；{0} 現在離線，裝置回來後 Telepy 就會裝好。"
@@ -58,6 +62,14 @@
   "  Run with --no-check to try anyway.": {
     "ja": "  それでも試すには --no-check を付けて実行してください。",
     "zh-TW": "  要硬試的話，請加 --no-check 執行。"
+  },
+  "  Telepy couldn't check that account's authorized_keys just now: {why}": {
+    "ja": "  Telepy は今、そのアカウントの authorized_keys を確認できませんでした：{why}",
+    "zh-TW": "  Telepy 剛剛沒能確認那個帳號的 authorized_keys：{why}"
+  },
+  "  Telepy keeps trying in the background.": {
+    "ja": "  Telepy はバックグラウンドで試し続けます。",
+    "zh-TW": "  Telepy 會在背景繼續試。"
   },
   "  The key you added to Telepy belongs to another computer.": {
     "ja": "  Telepy に追加したキーは別のコンピューターのものです。",
@@ -119,6 +131,10 @@
     "ja": "{shown} を「{name}」として Telepy に追加します。ブラウザーで確認してください。",
     "zh-TW": "正在把 {shown} 以「{name}」新增到 Telepy。請在瀏覽器裡確認；"
   },
+  "By Telepy's records your key {0} is installed for {a} on {t}, but that account's authorized_keys couldn't be checked just now: {1}": {
+    "ja": "Telepy の記録では、キー {0} は {t} の {a} にインストール済みですが、今はそのアカウントの authorized_keys を確認できませんでした：{1}",
+    "zh-TW": "照 Telepy 的紀錄，你的金鑰 {0} 已經裝在 {t} 的 {a} 上，但剛剛沒能確認那個帳號的 authorized_keys：{1}"
+  },
   "Confirmed for 15 minutes.": {
     "ja": "確認しました。15 分間有効です。",
     "zh-TW": "已確認，15 分鐘內有效。"
@@ -142,10 +158,6 @@
   "None of these is on this computer, so `telepy ssh` from here would be refused. Add its key: telepy keys add": {
     "ja": "どれもこのコンピューターにないため、ここからの `telepy ssh` は拒否されます。このコンピューターのキーを追加するには：telepy keys add",
     "zh-TW": "這些都不在這台電腦上，所以從這裡 `telepy ssh` 會被拒絕。新增這台的金鑰：telepy keys add"
-  },
-  "Not installed yet; Telepy keeps trying in the background.": {
-    "ja": "まだインストールされていません。Telepy はバックグラウンドで試し続けます。",
-    "zh-TW": "還沒裝好；Telepy 會在背景繼續試。"
   },
   "ON THIS COMPUTER": {
     "ja": "このコンピューター",
@@ -250,6 +262,10 @@
   "doesn't know any key this computer offers": {
     "ja": "このコンピューターが送るキーをどれも知りません",
     "zh-TW": "不認得這台電腦送出的任何金鑰"
+  },
+  "installed by Telepy's records; authorized_keys couldn't be checked just now": {
+    "ja": "Telepy の記録ではインストール済みですが、今は authorized_keys を確認できませんでした",
+    "zh-TW": "照 Telepy 的紀錄已經裝好；剛剛沒能確認 authorized_keys"
   },
   "installing it failed: {0}": {
     "ja": "インストールに失敗しました：{0}",
