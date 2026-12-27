@@ -25,6 +25,9 @@ pub fn parse_expiry(v: &Value) -> Result<Option<DateTime<Utc>>, String> {
     }
 }
 
+/// 期限已經過了。/ An end that has passed.
+pub const NOT_AHEAD: &str = "Pick a time in the future.";
+
 /// 要在未來；`max_days` > 0 時不能不到期、也不能超過上限（容許幾分鐘誤差）。
 /// In the future; with `max_days` > 0 it must exist and stay within the limit (a few minutes of slack).
 pub fn check_expiry(at: Option<DateTime<Utc>>, now: DateTime<Utc>, max_days: i64) -> Result<Option<DateTime<Utc>>, String> {
@@ -32,7 +35,7 @@ pub fn check_expiry(at: Option<DateTime<Utc>>, now: DateTime<Utc>, max_days: i64
     match at {
         None if max_days > 0 => Err(limit()),
         None => Ok(None),
-        Some(t) if t <= now => Err("Pick a time in the future.".to_string()),
+        Some(t) if t <= now => Err(NOT_AHEAD.to_string()),
         Some(t) if max_days > 0 && t > now.plus(crate::util::span::days(max_days)).plus(crate::util::span::minutes(10)) => Err(limit()),
         Some(t) => Ok(Some(t)),
     }

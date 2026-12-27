@@ -56,6 +56,15 @@ impl Change {
         }
     }
 
+    /// 請求裡寫好的期限。/ The end written in the request.
+    fn end_said(&self) -> Option<&String> {
+        match self {
+            Change::Share { expires_at, .. } | Change::GroupShare { expires_at, .. } => expires_at.as_ref(),
+            Change::Edit { expires_at, .. } | Change::EditGroupShare { expires_at, .. } => expires_at.as_ref()?.as_ref(),
+            _ => None,
+        }
+    }
+
     /// 從動手那一刻算起的期限（核可申請）；別的期限都是請求寫好的。/ An end counted from the moment it is made (approving a request); any other end is written in the request.
     pub(super) fn ends_from_now(&self) -> Option<&str> {
         match self {
@@ -87,6 +96,8 @@ pub enum Unfit {
     NoGroupShare,
     GroupAlreadyShared,
     NoAccount,
+    /// 說的期限已經過了：輪到的時候才知道，請求送來的時候可能還沒。/ The end that was said has passed by now: only known in its turn, it may still have been ahead when the request came.
+    Over,
     /// 這條通道上已經有一個同名的登入帳號。/ The tunnel already has a login account of that name.
     NameTaken,
     /// 申請已經有人決定了（寫的時候才看得到）。/ Somebody else decided the request (only seen when writing).
@@ -111,6 +122,9 @@ impl World {
     }
 
     fn make(&mut self, change: &Change) -> Result<(), Unfit> {
+        if change.end_said().is_some_and(|end| *end <= self.now) {
+            return Err(Unfit::Over);
+        }
         match change {
             Change::Share { tunnel, person, by, level, accounts, expires_at } => {
                 let t = self.tunnels.get(tunnel).ok_or(Unfit::NoTunnel)?;
@@ -531,6 +545,23 @@ mod tests {
         ];
         for (what, change, want) in cases {
             assert_eq!(after(&nas().with_row(BOB, had.clone()), change).rows, nas().with_row(BOB, want).rows, "{what}");
+        }
+    }
+
+    /// 說的期限已經過了：不做，不然就是給出去又馬上收回來。/ An end that has passed: it isn't made, or it would be given and taken back at once.
+    #[test]
+    fn an_end_that_has_passed_is_no_end_to_give() {
+        let w = nas().with_ops(View, &[PI], &[DAVE]).with_row(BOB, own(View, &[PI])).with_group(LEADS, None, "leads", &[]).stored();
+        let ways: [(&str, fn(Option<String>) -> Change); 4] = [
+            ("shared with somebody", |end| Change::Share { tunnel: NAS, person: CAROL, by: ROOT, level: View, accounts: BTreeSet::new(), expires_at: end }),
+            ("another end for somebody", |end| Change::Edit { tunnel: NAS, person: BOB, level: None, accounts: None, expires_at: Some(end) }),
+            ("shared with a group", |end| Change::GroupShare { tunnel: NAS, group: LEADS, by: ROOT, level: View, accounts: BTreeSet::new(), expires_at: end }),
+            ("another end for a group", |end| Change::EditGroupShare { share: OPS_SHARE, level: None, accounts: None, expires_at: Some(end) }),
+        ];
+        for (what, change) in ways {
+            for (end, over) in [(None, false), (Some("2026-12-24 09:59:59.999999"), true), (Some(NOW), true), (Some(NOON), false)] {
+                assert_eq!(w.apply(&[change(end.map(Into::into))]).err(), over.then_some(Unfit::Over), "{what}: {end:?}");
+            }
         }
     }
 

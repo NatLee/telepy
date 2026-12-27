@@ -123,6 +123,13 @@ impl Scene {
         r.json["created_id"].as_i64().unwrap()
     }
 
+    /// 這個人把自己的一把金鑰放上 nas。/ This person puts a key of theirs on nas.
+    pub(crate) async fn lists_a_key(&self, who: &LabUser) {
+        let key = self.lab.app.get("/api/reverse/user/keys", Some(&who.token)).await.json[0]["id"].clone();
+        let r = self.lab.app.post(&format!("/api/reverse/server/{}/device-keys", self.nas), Some(&who.token), json!({ "user_key_ids": [key] })).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    }
+
     /// 在 nas 上申請更多；回申請的編號。/ Asks for more on nas; the request's id.
     pub(crate) async fn asks(&self, who: &LabUser, wants: Value) -> i64 {
         let r = self.lab.app.post(&format!("/api/reverse/server/{}/access-requests", self.nas), Some(&who.token), wants).await;
@@ -547,13 +554,8 @@ async fn the_answer_counts_the_listed_keys_that_went_with_the_access() {
     let Some(s) = Scene::start().await else { return };
     let dave = s.lab.user("dave").await;
     let ops = s.group("ops", &[&s.bob, &s.carol, &dave]).await;
-    let lists_a_key = async |who: &LabUser| {
-        let key = s.lab.app.get("/api/reverse/user/keys", Some(&who.token)).await.json[0]["id"].clone();
-        let r = s.lab.app.post(&format!("/api/reverse/server/{}/device-keys", s.nas), Some(&who.token), json!({ "user_key_ids": [key] })).await;
-        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
-    };
     s.change(&s.alice, s.share(&s.alice, &s.bob, View, &[s.pi])).await.unwrap();
-    lists_a_key(&s.bob).await;
+    s.lists_a_key(&s.bob).await;
     let r = s.send(&s.alice.token, None, s.unshare(&s.bob, "")).await;
     assert_eq!((r.status, &r.json["device_keys_removed"]), (StatusCode::OK, &json!(1)), "{}", r.text);
 
@@ -562,7 +564,7 @@ async fn the_answer_counts_the_listed_keys_that_went_with_the_access() {
         s.change(&s.alice, change).await.unwrap();
     }
     for who in [&s.bob, &s.carol, &dave] {
-        lists_a_key(who).await;
+        s.lists_a_key(who).await;
     }
     let stop = (Method::DELETE, format!("{}/{}", s.group_shares(), s.share_of(ops).await), Value::Null);
     let r = s.send(&s.alice.token, None, stop).await;
@@ -630,6 +632,68 @@ async fn one_request_changes_level_accounts_and_end() {
         assert_eq!((r.status.as_u16(), &r.json), (status, &error), "{body}");
     }
     assert_eq!((s.shares().await, s.log(&["share"]).await), before, "none of it was done");
+}
+
+/// 管理的人（不是擁有者）改一個人的分享：對方和擁有者各聽到一次是誰做了什麼，動手的人只有自己的頁面更新。
+/// Somebody who manages the tunnel but doesn't own it changes a person's share: that person and the owner each hear once who did what; whoever did it only has their own page refreshed.
+#[tokio::test]
+async fn the_person_and_the_owner_each_hear_once_who_did_what() {
+    let Some(s) = Scene::start().await else { return };
+    s.change(&s.alice, s.share(&s.alice, &s.bob, Admin, &[])).await.unwrap();
+    let ops = s.group("ops", &[&s.carol]).await;
+    let mut to = [&s.alice, &s.bob, &s.carol].map(|who| s.inbox(who));
+    let share: Call = (Method::POST, format!("/tunnels/share/{}", s.nas), json!({ "shared_with_user_id": s.carol.id, "permission_type": "view", "allowed_target_username_ids": [s.pi] }));
+    let edit: Call = (Method::PATCH, format!("/tunnels/share/{}/{}", s.nas, s.carol.id), json!({ "permission_type": "edit" }));
+    let with_ops: Call = (Method::POST, s.group_shares(), json!({ "group_id": ops, "permission_type": "view", "allowed_target_username_ids": [s.pi] }));
+    let say = |action: &str, more: Value| {
+        let mut said = json!({ "action": action, "tunnel_id": s.nas });
+        said.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        said
+    };
+    let page = |action: &str| vec![say(action, json!({}))];
+    for (call, alice, bob, carol) in [
+        (
+            share.clone(),
+            vec![say("TUNNEL-SHARED", json!({ "details": "bob shared your tunnel \"nas\" with carol", "shared_with": "carol", "permission_type": "view" }))],
+            page("TUNNEL-SHARED"),
+            vec![say("TUNNEL-SHARED", json!({ "details": "Tunnel \"nas\" has been shared with you by bob", "shared_by": "bob", "permission_type": "view" }))],
+        ),
+        (
+            edit.clone(),
+            vec![say("TUNNEL-PERMISSION-UPDATED", json!({ "details": "bob changed carol's share of your tunnel \"nas\": permission view → edit", "updated_by": "bob" }))],
+            page("TUNNEL-PERMISSION-UPDATED"),
+            vec![say("TUNNEL-PERMISSION-UPDATED", json!({ "details": "bob changed your share of \"nas\": permission view → edit", "updated_by": "bob" }))],
+        ),
+        (
+            s.unshare(&s.carol, ""),
+            vec![say("TUNNEL-UNSHARED", json!({ "details": "bob revoked access from carol for your tunnel \"nas\"", "revoked_from": "carol" }))],
+            page("TUNNEL-UNSHARED"),
+            vec![say("TUNNEL-UNSHARED", json!({ "details": "Access to tunnel \"nas\" has been revoked by bob", "revoked_by": "bob" }))],
+        ),
+        (
+            with_ops.clone(),
+            vec![say("TUNNEL-SHARED", json!({})), say("TUNNEL-SHARED", json!({ "details": "bob shared your tunnel \"nas\" with the group \"ops\"" }))],
+            page("TUNNEL-SHARED"),
+            vec![say("TUNNEL-SHARED", json!({ "details": "Tunnel \"nas\" has been shared with you through the group \"ops\"", "shared_by": "bob", "permission_type": "view", "group": "ops" }))],
+        ),
+        // 本來經由 ops 就有：從此照自己的設定，不是又多了一條通道。/ They had it through ops: settings of their own from now on, not one more tunnel.
+        (share.clone(), vec![], page("TUNNEL-PERMISSION-UPDATED"), page("TUNNEL-PERMISSION-UPDATED")),
+    ] {
+        let r = s.send(&s.bob.token, None, call.clone()).await;
+        assert!(r.status.is_success(), "{call:?}: {}", r.text);
+        assert_eq!(to.each_mut().map(Inbox::all), [alice, bob, carol], "{call:?}");
+    }
+
+    // 自己做的事不會再聽人說一次。/ Nobody is told in words what they did themselves.
+    let ends_ops: Call = (Method::DELETE, format!("{}/{}", s.group_shares(), s.share_of(ops).await), Value::Null);
+    let own: Call = (Method::PATCH, format!("/tunnels/share/{}/{}", s.nas, s.bob.id), json!({ "permission_type": "edit" }));
+    for (by, call) in [(&s.alice, edit), (&s.alice, s.unshare(&s.carol, "")), (&s.alice, ends_ops), (&s.alice, share), (&s.alice, with_ops), (&s.bob, own)] {
+        let mut mine = s.inbox(by);
+        let r = s.send(&by.token, None, call.clone()).await;
+        assert!(r.status.is_success(), "{call:?}: {}", r.text);
+        let heard = mine.all();
+        assert!(!heard.is_empty() && heard.iter().all(|m| m.get("details").is_none()), "{call:?}: {heard:?}");
+    }
 }
 
 /// 暫時提高過的分享改了帳號之後：回答說得出提高到什麼時候、之後回到哪個權限，跟名單說的一樣。
@@ -742,6 +806,19 @@ async fn a_request_is_decided_once_and_only_while_the_tunnel_is_shared() {
             _ => assert_eq!((approve.status, now.as_str()), (StatusCode::CONFLICT, "cancelled"), "round {round}: {}", approve.text),
         }
         assert_eq!(s.row(&s.bob).await, None, "round {round}");
+    }
+}
+
+/// 申請之後成了「管理」：自己的申請還是不能自己決定。/ Somebody who asked and became ADMIN since still can't decide their own request.
+#[tokio::test]
+async fn nobody_decides_their_own_request() {
+    let Some(s) = Scene::start().await else { return };
+    s.change(&s.alice, s.share(&s.alice, &s.bob, View, &[])).await.unwrap();
+    let request = s.asks(&s.bob, json!({ "account_ids": [s.root], "duration_secs": 3600 })).await;
+    s.change(&s.alice, Change::Edit { tunnel: s.nas, person: s.bob.id, level: Some(Admin), accounts: None, expires_at: None }).await.unwrap();
+    for answer in ["approve", "deny"] {
+        let r = s.send(&s.bob.token, None, decide(request, answer)).await;
+        assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("own_request")), "{}", r.text);
     }
 }
 

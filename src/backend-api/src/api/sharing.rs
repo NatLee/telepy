@@ -11,9 +11,9 @@ use axum::Json;
 use serde_json::{json, Value};
 
 use super::AppJson;
-use crate::access_change::{self, words::Still, Acting, Actor, Ask, Asked, Change, Done};
+use crate::access_change::{self, words::Still, Acting, Actor, Ask, Asked, Change, Done, Stopped};
 use crate::auth::AuthUser;
-use crate::db::{self, access_world::Scope, tunnels::Tunnel};
+use crate::db::{self, access_world::Scope, features::Group, tunnels::Tunnel, users::User};
 use crate::error::{ApiError, ApiResult};
 use crate::permissions::{self, Permission};
 use crate::state::AppState;
@@ -171,9 +171,100 @@ struct Edits {
     keep_tokens: Vec<i64>,
 }
 
-async fn edit_share(state: &AppState, (actor, asked): (Actor, Asked), (tunnel, person): (i64, i64), edits: Edits) -> ApiResult<Done> {
-    let change = Change::Edit { tunnel, person, level: edits.level, accounts: edits.accounts, expires_at: edits.expires_at };
-    Ok(access_change::run(state, Ask { asked, keep_tokens: edits.keep_tokens, told: [person].into(), ..Ask::new(actor, vec![change]) }).await?)
+impl Edits {
+    fn ask(self, (actor, asked): (Actor, Asked), (tunnel, person): (i64, i64)) -> Ask {
+        let change = Change::Edit { tunnel, person, level: self.level, accounts: self.accounts, expires_at: self.expires_at };
+        Ask { asked, keep_tokens: self.keep_tokens, told: [person].into(), ..Ask::new(actor, vec![change]) }
+    }
+}
+
+async fn edit_share(state: &AppState, by: (Actor, Asked), of: (i64, i64), edits: Edits) -> ApiResult<Done> {
+    Ok(access_change::run(state, edits.ask(by, of)).await?)
+}
+
+// ---------------------------------------------------------------- 做一個改動，並告訴相關的人（路由和 MCP 都用）/ one change, and telling those concerned (for the routes and MCP alike)
+
+/// 給一個人自己的分享（`ask` 裡是 [`Change::Share`]），告訴對方、擁有者和動手的人。/ Gives somebody a share of their own ([`Change::Share`] in `ask`), and tells them, the owner and whoever did it.
+pub(crate) async fn give(state: &AppState, me: &User, t: &Tunnel, person: i64, ask: Ask) -> Result<Done, Stopped> {
+    let done = access_change::run(state, Ask { told: [person].into(), ..ask }).await?;
+    // 本來經由群組拿到的：從此照這裡的設定，群組不再碰。/ They had it through a group: from now on these settings apply and groups leave them alone.
+    if done.before.rows.contains_key(&(t.id, person)) {
+        state.hub.notify_users([me.id, person], &json!({ "action": "TUNNEL-PERMISSION-UPDATED", "tunnel_id": t.id }));
+        return Ok(done);
+    }
+    let row = done.after.rows.get(&(t.id, person));
+    let (level, expires) = (row.map(|r| r.level.as_str()), row.and_then(|r| r.expires_at.as_deref()));
+    let shared = |to: i64, details: String, who: (&str, &str)| {
+        let mut msg = json!({ "action": "TUNNEL-SHARED", "details": details, "tunnel_id": t.id, "permission_type": level });
+        msg.put(who.0, json!(who.1));
+        state.hub.notify_user(to, &msg);
+    };
+    shared(person, format!("Tunnel \"{}\" has been shared with you by {}", t.host_friendly_name, me.username), ("shared_by", &me.username));
+    if t.user_id != me.id {
+        let name = done.after.name(person);
+        shared(t.user_id, format!("{} shared your tunnel \"{}\" with {name}", me.username, t.host_friendly_name), ("shared_with", &name));
+    }
+    state.hub.notify_user(me.id, &json!({ "action": "TUNNEL-SHARED", "tunnel_id": t.id }));
+    state.webhooks.emit(
+        Event::new(Kind::ShareReceived)
+            .tunnel(t)
+            .to([person], None)
+            .data(json!({ "by": me.username, "permission": level, "expires_at": expires.map(crate::util::db_to_iso_utc_z) }))
+            .link("/tunnels"),
+    );
+    Ok(done)
+}
+
+/// 改一個人自己的分享（[`Change::Edit`]），告訴對方和擁有者改了哪幾樣。/ Changes somebody's own share ([`Change::Edit`]), and tells them and the owner what changed.
+pub(crate) async fn change(state: &AppState, me: &User, t: &Tunnel, person: i64, ask: Ask) -> Result<Done, Stopped> {
+    let done = access_change::run(state, Ask { told: [person].into(), ..ask }).await?;
+    let (what, name) = (done.settings(t.id, person), &t.host_friendly_name);
+    let changed = |details: String| json!({ "action": "TUNNEL-PERMISSION-UPDATED", "details": details, "tunnel_id": t.id, "updated_by": me.username });
+    if !what.is_empty() && person != me.id {
+        state.hub.notify_user(person, &changed(format!("{} changed your share of \"{name}\": {what}", me.username)));
+    }
+    if !what.is_empty() && t.user_id != me.id {
+        state.hub.notify_user(t.user_id, &changed(format!("{} changed {}'s share of your tunnel \"{name}\": {what}", me.username, done.after.name(person))));
+    }
+    state.hub.notify_user(me.id, &json!({ "action": "TUNNEL-PERMISSION-UPDATED", "tunnel_id": t.id }));
+    Ok(done)
+}
+
+/// 結束一個人自己的分享（[`Change::End`]），告訴對方和擁有者；另外回裝置上跟著拿掉了幾把金鑰。/ Ends somebody's own share ([`Change::End`]), and tells them and the owner; also returns how many keys went from the device with it.
+pub(crate) async fn end(state: &AppState, me: &User, t: &Tunnel, person: i64, ask: Ask) -> Result<(Done, usize), Stopped> {
+    let listed = db::device_keys::effective_entries_for_tunnel(&state.db, t.id).await?;
+    let done = access_change::run(state, Ask { told: [person].into(), ..ask }).await?;
+    let reason = if me.id == person { EndReason::Left } else { EndReason::Revoked { by: &me.username } };
+    tell_ended(state, t, (person, &done.before.name(person)), Some(me.id), &reason, Still::of(&done.after, t.id, person));
+    let keys = keys_gone(&listed, &done, t.id);
+    Ok((done, keys))
+}
+
+/// 分享給一個群組（[`Change::GroupShare`]）；裡面的人各自由 [`access_change`] 通知。/ Shares with a group ([`Change::GroupShare`]); those in it are told by [`access_change`], each for themselves.
+pub(crate) async fn give_group(state: &AppState, me: &User, t: &Tunnel, group: &Group, ask: Ask) -> Result<Done, Stopped> {
+    let done = access_change::run(state, ask).await?;
+    if t.user_id != me.id {
+        let details = format!("{} shared your tunnel \"{}\" with the {} \"{}\"", me.username, t.host_friendly_name, group_noun(group), group.label());
+        state.hub.notify_user(t.user_id, &json!({ "action": "TUNNEL-SHARED", "details": details, "tunnel_id": t.id }));
+    }
+    state.hub.notify_user(me.id, &json!({ "action": "TUNNEL-SHARED", "tunnel_id": t.id }));
+    Ok(done)
+}
+
+/// 改群組的分享（[`Change::EditGroupShare`]）。/ Changes a group's share ([`Change::EditGroupShare`]).
+pub(crate) async fn change_group(state: &AppState, me: &User, t: &Tunnel, ask: Ask) -> Result<Done, Stopped> {
+    let done = access_change::run(state, ask).await?;
+    state.hub.notify_user(me.id, &json!({ "action": "TUNNEL-PERMISSION-UPDATED", "tunnel_id": t.id }));
+    Ok(done)
+}
+
+/// 不再分享給群組（[`Change::EndGroupShare`]）；另外回裝置上跟著拿掉了幾把金鑰。/ Stops sharing with a group ([`Change::EndGroupShare`]); also returns how many keys went from the device with it.
+pub(crate) async fn end_group(state: &AppState, me: &User, t: &Tunnel, ask: Ask) -> Result<(Done, usize), Stopped> {
+    let listed = db::device_keys::effective_entries_for_tunnel(&state.db, t.id).await?;
+    let done = access_change::run(state, ask).await?;
+    state.hub.notify_user(me.id, &json!({ "action": "TUNNEL-UNSHARED", "tunnel_id": t.id }));
+    let keys = keys_gone(&listed, &done, t.id);
+    Ok((done, keys))
 }
 
 /// 請求裡說要留下的通道 token。/ The tunnel tokens a request says to keep.
@@ -209,45 +300,13 @@ async fn share(State(state): State<AppState>, Acting(me, actor, asked): Acting, 
     let perm = Permission::parse(&raw_perm).ok_or_else(|| invalid_permission(&raw_perm))?;
     let expires = requested_expiry(&body)?.flatten();
     let accounts = account_ids(body.get("allowed_target_username_ids"));
-    let change = Change::Share { tunnel: t.id, person: target.id, by: me.id, level: perm, accounts, expires_at: expires.clone() };
-    let done = access_change::run(&state, Ask { asked, told: [target.id].into(), ..Ask::new(actor, vec![change]) }).await?;
-    // 本來經由群組拿到的：從此照這裡的設定，群組不再碰。/ They had it through a group: from now on these settings apply and groups leave them alone.
+    let share = Change::Share { tunnel: t.id, person: target.id, by: me.id, level: perm, accounts, expires_at: expires };
+    let done = give(&state, &me, &t, target.id, Ask { asked, ..Ask::new(actor, vec![share]) }).await?;
+    let mut answer = json!({ "message": "Tunnel shared successfully" });
     if done.before.rows.contains_key(&(t.id, target.id)) {
-        state.hub.notify_users([me.id, target.id], &json!({ "action": "TUNNEL-PERMISSION-UPDATED", "tunnel_id": t.id }));
-        return Ok((StatusCode::CREATED, Json(json!({ "message": "Tunnel shared successfully", "converted": true }))));
+        answer.put("converted", json!(true));
     }
-
-    state.hub.notify_user(
-        target.id,
-        &json!({
-            "action": "TUNNEL-SHARED",
-            "details": format!("Tunnel \"{}\" has been shared with you by {}", t.host_friendly_name, me.username),
-            "tunnel_id": t.id,
-            "shared_by": me.username,
-            "permission_type": perm.as_str(),
-        }),
-    );
-    if t.user_id != me.id {
-        state.hub.notify_user(
-            t.user_id,
-            &json!({
-                "action": "TUNNEL-SHARED",
-                "details": format!("{} shared your tunnel \"{}\" with {}", me.username, t.host_friendly_name, target.username),
-                "tunnel_id": t.id,
-                "shared_with": target.username,
-                "permission_type": perm.as_str(),
-            }),
-        );
-    }
-    state.hub.notify_user(me.id, &json!({ "action": "TUNNEL-SHARED", "tunnel_id": t.id }));
-    state.webhooks.emit(
-        Event::new(Kind::ShareReceived)
-            .tunnel(&t)
-            .to([target.id], None)
-            .data(json!({ "by": me.username, "permission": perm.as_str(), "expires_at": expires.as_deref().map(crate::util::db_to_iso_utc_z) }))
-            .link("/tunnels"),
-    );
-    Ok((StatusCode::CREATED, Json(json!({ "message": "Tunnel shared successfully" }))))
+    Ok((StatusCode::CREATED, Json(answer)))
 }
 
 /// 取消分享時可以說的。/ What can be said when ending a share.
@@ -278,15 +337,11 @@ async fn unshare(State(state): State<AppState>, Acting(me, actor, asked): Acting
         return Err(ApiError::bad_request("You do not have permission to manage sharing for this tunnel"));
     }
     own_share(&state, &t, uid, "Sharing not found", is_self).await?;
-    let ask = Ask { asked, back_to_group: q.back_to_group, keep_tokens: q.tokens(), told: [uid].into(), ..Ask::new(actor, vec![Change::End { tunnel: t.id, person: uid }]) };
-    let listed = db::device_keys::effective_entries_for_tunnel(&state.db, t.id).await?;
-    let done = access_change::run(&state, ask).await?;
-    let reason = if is_self { EndReason::Left } else { EndReason::Revoked { by: &me.username } };
-    tell_ended(&state, &t, (uid, &done.before.name(uid)), Some(me.id), &reason, Still::of(&done.after, t.id, uid));
+    let ask = Ask { asked, back_to_group: q.back_to_group, keep_tokens: q.tokens(), ..Ask::new(actor, vec![Change::End { tunnel: t.id, person: uid }]) };
+    let (done, keys) = end(&state, &me, &t, uid, ask).await?;
     // 還在某個分享給這條通道的群組裡：說出來，免得以為已經拿掉了。/ Still in a group the tunnel is shared with: said, so it isn't mistaken for gone.
     let groups = db::group_shares::covering(&state.db, t.id, uid).await?;
     let now_through = access_change::fallback(&done.before, &done.after, t.id, uid);
-    let keys = keys_gone(&listed, &done, t.id);
     Ok(Json(json!({ "message": "Tunnel unshared successfully", "now_through": now_through, "still_via_groups": groups, "machine_tokens_revoked": done.tokens_revoked, "device_keys_removed": keys })))
 }
 
@@ -351,16 +406,7 @@ async fn update_share(State(state): State<AppState>, Acting(me, actor, asked): A
     if edits.level.is_none() && edits.accounts.is_none() && edits.expires_at.is_none() {
         return Err(ApiError::bad_request("Nothing to change."));
     }
-    let done = edit_share(&state, (actor, asked), (t.id, uid), edits).await?;
-    let (what, name) = (done.settings(t.id, uid), &t.host_friendly_name);
-    let changed = |details: String| json!({ "action": "TUNNEL-PERMISSION-UPDATED", "details": details, "tunnel_id": t.id, "updated_by": me.username });
-    if !what.is_empty() && uid != me.id {
-        state.hub.notify_user(uid, &changed(format!("{} changed your share of \"{name}\": {what}", me.username)));
-    }
-    if !what.is_empty() && t.user_id != me.id {
-        state.hub.notify_user(t.user_id, &changed(format!("{} changed {}'s share of your tunnel \"{name}\": {what}", me.username, done.after.name(uid))));
-    }
-    state.hub.notify_user(me.id, &json!({ "action": "TUNNEL-PERMISSION-UPDATED", "tunnel_id": t.id }));
+    let done = change(&state, &me, &t, uid, edits.ask((actor, asked), (t.id, uid))).await?;
     // 改完之後的樣子，寫法跟名單（`shared-users`）一樣。/ What it is now, written the way the list (`shared-users`) does.
     let now = done.after.rows.get(&(t.id, uid)).zip(done.after.tunnels.get(&t.id));
     let raise = now.and_then(|(row, _)| Some((row, row.raise.as_ref()?)));
@@ -603,14 +649,7 @@ async fn create_group_share(State(state): State<AppState>, Acting(me, actor, ask
     let expires_at = requested_expiry(&body)?.flatten();
     let accounts = id_list(&body)?.unwrap_or_default();
     let share = Change::GroupShare { tunnel: t.id, group: group.id, by: me.id, level: perm, accounts, expires_at };
-    access_change::run(&state, Ask { asked, ..Ask::new(actor, vec![share]) }).await?;
-    if t.user_id != me.id {
-        state.hub.notify_user(
-            t.user_id,
-            &json!({ "action": "TUNNEL-SHARED", "details": format!("{} shared your tunnel \"{}\" with the {} \"{}\"", me.username, t.host_friendly_name, group_noun(&group), group.label()), "tunnel_id": t.id }),
-        );
-    }
-    state.hub.notify_user(me.id, &json!({ "action": "TUNNEL-SHARED", "tunnel_id": t.id }));
+    give_group(&state, &me, &t, &group, Ask { asked, ..Ask::new(actor, vec![share]) }).await?;
     Ok((StatusCode::CREATED, Json(group_shares_json(&state, &t, me.id, true).await?)))
 }
 
@@ -623,8 +662,7 @@ async fn update_group_share(State(state): State<AppState>, Acting(me, actor, ask
     }
     let g = group_share_of(&state, &t, gsid).await?;
     let edit = Change::EditGroupShare { share: g.id, level: requested_level(&body)?, accounts: id_list(&body)?, expires_at: requested_expiry(&body)? };
-    access_change::run(&state, Ask { asked, ..Ask::new(actor, vec![edit]) }).await?;
-    state.hub.notify_user(me.id, &json!({ "action": "TUNNEL-PERMISSION-UPDATED", "tunnel_id": t.id }));
+    change_group(&state, &me, &t, Ask { asked, ..Ask::new(actor, vec![edit]) }).await?;
     // 改完之後重新看一次：經由這個群組拿到 ADMIN 的人可能剛把自己降下來（成員名單只給還能管分享的人）。
     // Look again after the change: someone holding ADMIN through this group may just have lowered it (member names are for managers only).
     let still = permissions::check_share_access(&state.db, me.id, &t).await?;
@@ -640,18 +678,16 @@ async fn delete_group_share(State(state): State<AppState>, Acting(me, actor, ask
         return Err(ApiError::forbidden("You do not have permission to manage sharing for this tunnel"));
     }
     let g = group_share_of(&state, &t, gsid).await?;
-    let listed = db::device_keys::effective_entries_for_tunnel(&state.db, t.id).await?;
-    let done = access_change::run(&state, Ask { asked, ..Ask::new(actor, vec![Change::EndGroupShare { share: g.id }]) }).await?;
-    state.hub.notify_user(me.id, &json!({ "action": "TUNNEL-UNSHARED", "tunnel_id": t.id }));
+    let (_, keys) = end_group(&state, &me, &t, Ask { asked, ..Ask::new(actor, vec![Change::EndGroupShare { share: g.id }]) }).await?;
     // 刪的人自己可能也是經由這個群組拿到的（ADMIN）：那就看不到了。/ The deleter may have held it through this group.
     let can_manage = permissions::check_share_access(&state.db, me.id, &t).await?;
     let mut left = group_shares_json(&state, &t, me.id, can_manage).await?;
-    left.put("device_keys_removed", json!(keys_gone(&listed, &done, t.id)));
+    left.put("device_keys_removed", json!(keys));
     Ok(Json(left))
 }
 
 /// 通知裡的群組種類。/ The group's kind in a notice.
-fn group_noun(g: &db::features::Group) -> &'static str {
+fn group_noun(g: &Group) -> &'static str {
     if g.is_personal() {
         "personal group"
     } else {

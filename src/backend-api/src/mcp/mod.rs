@@ -47,6 +47,7 @@ use crate::state::AppState;
 
 mod args;
 mod server;
+mod share;
 mod tools;
 
 pub use args::*;
@@ -113,30 +114,29 @@ async fn require_token(State(state): State<AppState>, mut req: Request, next: Ne
             };
             let call = serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| tool_call(&v));
             let mut req = Request::from_parts(parts, axum::body::Body::from(bytes));
-            let (user_id, client_name, ip) = (p.user.id, p.client_name.clone(), p.ip.clone());
-            let tunnel_id = call.as_ref().and_then(|(_, t)| *t).filter(|t| p.tunnel_allowed(*t));
-            req.extensions_mut().insert(p);
+            req.extensions_mut().insert(p.clone());
             let started = Instant::now();
             let resp = next.run(req).await;
-            let Some((tool, _)) = call else { return resp };
+            let Some((tool, asked)) = call else { return resp };
             let (parts, body) = resp.into_parts();
             let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap_or_default();
-            let outcome = serde_json::from_slice::<Value>(&bytes).ok().map(|v| tool_error(&v)).unwrap_or(None);
-            let status = if !parts.status.is_success() { i64::from(parts.status.as_u16()) } else if outcome.is_some() { 400 } else { 200 };
+            let answer = serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
+            let (error, tunnel_id) = (tool_error(&answer), asked.or_else(|| tool_about(&answer)).filter(|t| p.tunnel_allowed(*t)));
+            let status = if !parts.status.is_success() { i64::from(parts.status.as_u16()) } else if error.is_some() { 400 } else { 200 };
             state.api_calls.record(crate::api_calls::NewCall {
                 at: crate::util::now_db(),
-                user_id,
+                user_id: p.user.id,
                 token_id: Some(token_id),
                 grant_id: None,
-                client_name,
+                client_name: p.client_name,
                 kind: "mcp",
                 method: "MCP".into(),
                 route: tool,
                 tunnel_id,
                 status,
                 duration_ms: started.elapsed().as_millis() as i64,
-                ip,
-                error: outcome,
+                ip: p.ip,
+                error,
             });
             Response::from_parts(parts, axum::body::Body::from(bytes))
         }
@@ -156,6 +156,11 @@ pub fn tool_call(v: &Value) -> Option<(String, Option<i64>)> {
     let params = v.get("params")?;
     let name = params.get("name").and_then(Value::as_str)?.chars().take(100).collect();
     Some((name, params.get("arguments").and_then(|a| a.get("tunnel_id")).and_then(Value::as_i64)))
+}
+
+/// 回答說的是哪一條通道：有些 tool 聽的是名稱，編號在回答裡。/ Which tunnel an answer is about: some tools are told a name, and its number is in the answer.
+pub fn tool_about(v: &Value) -> Option<i64> {
+    v.pointer("/result/structuredContent/tunnel_id").and_then(Value::as_i64)
 }
 
 /// 回應是錯誤嗎：JSON-RPC error 或 tool 的 `isError`；回錯誤開頭（≤ 200 字）。/ The error of a response, if any.
@@ -181,7 +186,7 @@ pub struct TelepyMcp {
 
 #[cfg(test)]
 mod call_log_tests {
-    use super::{tool_call, tool_error};
+    use super::{tool_about, tool_call, tool_error};
     use serde_json::json;
 
     #[test]
@@ -194,5 +199,17 @@ mod call_log_tests {
         assert_eq!(tool_error(&json!({"result": {"content": [{"type": "text", "text": "fine"}]}})), None);
         assert_eq!(tool_error(&json!({"result": {"isError": true, "content": [{"type": "text", "text": "Tunnel 9 not found."}]}})).as_deref(), Some("Tunnel 9 not found."));
         assert_eq!(tool_error(&json!({"error": {"code": -32602, "message": "bad params"}})).as_deref(), Some("bad params"));
+    }
+
+    #[test]
+    fn an_answer_says_which_tunnel_it_is_about() {
+        for (answer, want) in [
+            (json!({"result": {"structuredContent": {"tunnel": "nas", "tunnel_id": 4}}}), Some(4)),
+            (json!({"result": {"structuredContent": {"tunnels": [{"tunnel_id": 4}]}}}), None),
+            (json!({"result": {"isError": true, "content": [{"type": "text", "text": "tunnel_id 4"}]}}), None),
+            (json!({"error": {"code": -32602, "message": "bad params"}}), None),
+        ] {
+            assert_eq!(tool_about(&answer), want, "{answer}");
+        }
     }
 }

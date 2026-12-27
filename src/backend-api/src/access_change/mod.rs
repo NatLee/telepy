@@ -21,6 +21,7 @@ mod headlines;
 mod held;
 mod lines;
 mod marks;
+mod only;
 mod permit;
 mod rules;
 #[cfg(test)]
@@ -42,6 +43,7 @@ pub use apply::{Change, MemberEdit, Unfit, NEW_SHARE};
 pub use asked::Asked;
 pub use lines::{lines, overdue, Line, Shift};
 pub use marks::marks;
+pub use only::{Beyond, ForNow, Only, Thing};
 pub use permit::AccessTx;
 pub use rules::{judge, Refusal};
 #[cfg(test)]
@@ -90,18 +92,21 @@ pub struct Ask {
     pub told: BTreeSet<i64>,
     /// 只問會怎樣，或看過清單才來做的。/ Only asking what it would do, or doing what a list has shown.
     pub asked: Asked,
+    /// 沒辦法再問一次的人（MCP 的 app）說了什麼：做出來要就是那樣（[`only`]）。None = 沒有這個限制。/ What was said by somebody who can't be asked back (an app over MCP): it has to come out just so ([`only`]). None = no such limit.
+    pub only: Option<Only>,
 }
 
 impl Ask {
     pub fn new(actor: Actor, changes: Vec<Change>) -> Ask {
-        Ask { actor, changes, back_to_group: false, keep_tokens: Vec::new(), told: BTreeSet::new(), asked: Asked::default() }
+        Ask { actor, changes, back_to_group: false, keep_tokens: Vec::new(), told: BTreeSet::new(), asked: Asked::default(), only: None }
     }
 
-    /// 要讀的：改動碰得到的，加上動手的人（輪到的時候帳號還在不在用）。
-    /// What to read: what the changes can reach, and whoever makes them (whether their account still works by their turn).
+    /// 要讀的：改動碰得到的，加上動手的人（輪到的時候帳號還在不在用），和照哪一條通道的名單想的（現在還是不是那一份）。
+    /// What to read: what the changes can reach, whoever makes them (whether their account still works by their turn), and the tunnel whose list it was worked out from (whether that is still the one).
     fn scope(&self) -> Scope {
         let mut scope = Scope::of(&self.changes);
         scope.people.extend(self.actor.person.iter().map(|(id, _)| *id));
+        scope.tunnels.extend(self.only.iter().filter_map(|only| Some(only.read.as_ref()?.0)));
         scope
     }
 }
@@ -154,11 +159,17 @@ async fn make(state: &AppState, ask: Ask) -> Result<Done, Stopped> {
     }
     let turn = state.access.turn.lock().await;
     let (before, _) = current(state, &ask.scope()).await?;
+    if let Some(only) = &ask.only {
+        only::as_read(state, &before, only).await?;
+    }
     let after = before.apply(&ask.changes)?;
     let verdict = verdict(state, &ask, &before, &after).await?;
     if ask.asked.after_a_look() {
         let now = Shown::of(state, &ask, (&before, &after), &verdict).await?;
         ask.asked.still(&now, verdict.refused.as_ref()).map_err(Stopped::Refused)?;
+    }
+    if let Some(why) = as_said(state, &ask, &before, &after, &verdict.lines).await? {
+        return Err(Stopped::Beyond { why, web_only: only::web_only(&before, &ask.changes) });
     }
     ending::keep(state, &verdict.go_ahead()?.ending).await?;
     let after = write(state, &before, &after).await?;
@@ -168,6 +179,17 @@ async fn make(state: &AppState, ask: Ask) -> Result<Done, Stopped> {
     state.access.changed.notify_waiters();
     let tokens_revoked = revoke_tokens(state, &lines, &ask.changes).await;
     Ok(Done { before, after, lines, tokens_revoked })
+}
+
+/// 做出來會不會是說的那樣；None = 會，或沒有這個限制。/ Whether it comes out as said; None = it does, or there is no such limit.
+async fn as_said(state: &AppState, ask: &Ask, before: &World, after: &World, lines: &[Line]) -> ApiResult<Option<Beyond>> {
+    if ask.only.is_none() {
+        return Ok(None);
+    }
+    match only::beyond(before, after, lines, ask) {
+        Some(why) => Ok(Some(why)),
+        None => only::tokens(state, before, after, lines).await,
+    }
 }
 
 /// 還沒建立的帳號用這個編號：建立之前就先 [`check`] 它要加入的群組，被擋下來才不會留下一個做到一半的帳號。

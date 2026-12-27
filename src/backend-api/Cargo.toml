@@ -80,6 +80,8 @@ utoipa = { version = "6", features = ["axum_extras", "chrono"] }
 utoipa-axum = "0.3"
 utoipa-swagger-ui = { version = "10", default-features = false, features = ["vendored"] }
 # MCP server (official Rust SDK; stateless Streamable HTTP at /mcp)
+# names like the one that was asked for (MCP sharing), as the CLI finds them
+strsim = "0.11"
 rmcp = { version = "3.6", default-features = false, features = ["server", "macros", "transport-streamable-http-server"] }
 schemars = "1"
 # two-factor login: passkeys (WebAuthn) and TOTP (secret encrypted at rest, QR code as SVG)

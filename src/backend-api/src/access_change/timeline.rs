@@ -26,6 +26,22 @@ impl Accounts {
             (Accounts::Named(now), Accounts::Named(was)) => !now.is_subset(was),
         }
     }
+
+    fn both(&self, other: &Self) -> Self {
+        match (self, other) {
+            (Accounts::Every, all) | (all, Accounts::Every) => all.clone(),
+            (Accounts::Named(a), Accounts::Named(b)) => Accounts::Named(a.intersection(b).cloned().collect()),
+        }
+    }
+
+    fn but(&self, other: &Self) -> Self {
+        match (self, other) {
+            (_, Accounts::Every) => Accounts::Named(BTreeSet::new()),
+            // 少了幾個有名字的，還是「每一個」：之後才登記的也算。/ Without a few by name it is still every one: those registered later count too.
+            (Accounts::Every, Accounts::Named(_)) => Accounts::Every,
+            (Accounts::Named(a), Accounts::Named(b)) => Accounts::Named(a.difference(b).cloned().collect()),
+        }
+    }
 }
 
 /// 某一刻的存取。/ What someone holds at one moment.
@@ -54,6 +70,16 @@ impl Access {
     /// 權限比 `before` 高，或多一個帳號。/ A higher level than `before`, or one more account.
     pub fn more_than(&self, before: &Self) -> bool {
         self.level > before.level || self.accounts.more_than(&before.accounts)
+    }
+
+    /// 兩邊都有的。/ What both of them have.
+    pub fn both(&self, other: &Self) -> Self {
+        Self { level: self.level.min(other.level), accounts: self.accounts.both(&other.accounts) }
+    }
+
+    /// `other` 沒有的那些：比它高的權限，和它沒有的帳號。/ What `other` doesn't have of it: a level above its own, and the accounts it lacks.
+    pub fn but(&self, other: &Self) -> Self {
+        Self { level: self.level.filter(|level| Some(*level) > other.level), accounts: self.accounts.but(&other.accounts) }
     }
 }
 
@@ -128,9 +154,18 @@ impl Timeline {
         self.moments(before, now).into_iter().find(|m| holds(self.at(m), before.at(m)))
     }
 
-    /// 現在，和兩邊之後會改變的每一刻。/ Now, and every later moment either of the two changes.
     fn moments<'a>(&'a self, before: &'a Self, now: &'a str) -> BTreeSet<&'a str> {
-        self.later.iter().chain(&before.later).map(|(at, _)| at.as_str()).chain([now]).collect()
+        Self::moments_of([self, before], now)
+    }
+
+    /// 現在，和這幾條裡任何一條之後會改變的每一刻。/ Now, and every later moment any of these changes.
+    pub fn moments_of<'a, const N: usize>(all: [&'a Self; N], now: &'a str) -> BTreeSet<&'a str> {
+        all.into_iter().flat_map(|line| &line.later).map(|(at, _)| at.as_str()).chain([now]).collect()
+    }
+
+    /// `moment` 之後，第一次自己會變的時刻；None = 不會再變。/ The first change that comes by itself after `moment`; None = there is none.
+    pub fn next_after(&self, moment: &str) -> Option<&str> {
+        self.later.iter().map(|(at, _)| at.as_str()).find(|at| *at > moment)
     }
 
     /// 第一個有東西的時刻；None = 從頭到尾什麼都沒有。/ The first moment there is anything at all; None = never.
@@ -227,6 +262,37 @@ mod tests {
         for (what, was, will, want) in cases {
             assert_eq!(will.more_until(&was), want, "{what}");
         }
+    }
+
+    /// 兩份存取拆成「兩邊都有的」和「只有這邊有的」：合起來剛好是這一份。/ Two accesses taken apart into what both have and what only this one has: together they are this one.
+    #[test]
+    fn what_both_have_and_what_only_one_has() {
+        let none = Access::none;
+        // 只多了帳號、權限沒有比較高的，權限那一格是空的 / where only accounts are more and the level is no higher, there is no level in it
+        let only = |names: &[&str]| Access { level: None, ..v(names) };
+        for (what, one, other, both, but) in [
+            ("the same", v(&["pi"]), v(&["pi"]), v(&["pi"]), none()),
+            ("nothing", none(), v(&["pi"]), none(), none()),
+            ("to nothing", v(&["pi"]), none(), none(), v(&["pi"])),
+            ("a higher level", e(&["pi"]), v(&["pi"]), v(&["pi"]), e(&[])),
+            ("a lower level", v(&["pi"]), e(&["pi"]), v(&["pi"]), none()),
+            ("other accounts", v(&["pi", "root"]), v(&["root", "deploy"]), v(&["root"]), only(&["pi"])),
+            ("a higher level, and other accounts", e(&["pi", "root"]), v(&["root", "deploy"]), v(&["root"]), e(&["pi"])),
+            ("every account beside some", admin(), v(&["pi"]), v(&["pi"]), admin()),
+            ("some beside every account", v(&["pi"]), admin(), v(&["pi"]), none()),
+            ("every account beside every account", admin(), admin(), admin(), none()),
+        ] {
+            assert_eq!((one.both(&other), one.but(&other)), (both, but), "{what}");
+        }
+    }
+
+    #[test]
+    fn the_next_change_comes_after_the_moment_asked_about() {
+        let line = tl(v(&["pi"]), &[("18:40", v(&[])), ("20:00", Access::none())]);
+        for (moment, want) in [("18:00", Some("18:40")), ("18:40", Some("20:00")), ("19:00", Some("20:00")), ("20:00", None), ("23:00", None)] {
+            assert_eq!(line.next_after(moment), want, "{moment}");
+        }
+        assert_eq!(tl(v(&[]), &[]).next_after("18:00"), None);
     }
 
     #[test]

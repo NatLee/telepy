@@ -13,21 +13,37 @@ pub(super) fn fail(msg: impl Into<String>) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(msg.into())])
 }
 
-fn missing_scope(scope: &str) -> CallToolResult {
-    fail(format!("This app was not granted the `{scope}` permission. Ask the user to reconnect it in Telepy and approve `{scope}`."))
+/// 少了哪個權限，和怎麼拿到；`more` = 有這些的哪一個也行。每一個都一樣：從 app 再登入一次，人在核可頁上勾；頁面上沒有的，是 app 沒有要它。個人 API token 沒有核可頁，權限也改不了。
+/// Which permission is missing, and how to get it; `more` = any of these would do as well. The same for every one: sign in from the app again and tick it on the approval page; what the page doesn't list, the app didn't ask for. A personal API token has no approval page, and its permissions can't be changed.
+fn missing_scope(credential: crate::auth::mcp::Credential, scope: &str, more: &[&str]) -> String {
+    let any: Vec<String> = std::iter::once(&scope).chain(more).map(|scope| format!("`{scope}`")).collect();
+    let either = any.join(" or ");
+    if credential.token_id().is_some() {
+        let which = if more.is_empty() { "it" } else { "one of them" };
+        return format!("This API token doesn't have the {either} permission, and a token's permissions can't be changed. Ask the user to make one that has {which}, on the API page in Telepy, and to give it to this app instead.");
+    }
+    format!("This app was not granted the {either} permission. Ask the user to sign in to Telepy from this app again and tick {either} on the approval page; if the page doesn't list it, the app has to ask for it among its OAuth scopes.")
 }
 
-/// 管理員替這個人關掉了某個功能：跟 web 一樣拒絕（`crate::features`）。/ The feature is turned off for this person.
+/// 管理員替這個人關掉了某個功能時說的：跟 web 一樣拒絕（`crate::features`）。/ What is said when the feature is turned off for this person.
+pub(super) fn turned_off(f: crate::features::Feature) -> String {
+    format!("{} The tool needs it, so it can't run for this user.", crate::features::disabled_message(f))
+}
+
 pub(super) fn feature_off(f: crate::features::Feature) -> CallToolResult {
-    fail(format!("{} The tool needs it, so it can't run for this user.", crate::features::disabled_message(f)))
+    fail(turned_off(f))
 }
 
 /// tool 需要 `scope`：沒給 → 缺 scope；給了但對應的功能被關掉 → 功能關閉。/ Why a tool needing `scope` is refused, if it is.
-pub(super) fn refused(p: &McpPrincipal, scope: &str) -> Option<CallToolResult> {
+pub(super) fn refusal(p: &McpPrincipal, scope: &str) -> Option<String> {
     if !p.has_scope(scope) {
-        return Some(missing_scope(scope));
+        return Some(missing_scope(p.credential, scope, &[]));
     }
-    crate::features::Feature::for_scope(scope).filter(|f| p.feature_denied(*f)).map(feature_off)
+    crate::features::Feature::for_scope(scope).filter(|f| p.feature_denied(*f)).map(turned_off)
+}
+
+pub(super) fn refused(p: &McpPrincipal, scope: &str) -> Option<CallToolResult> {
+    refusal(p, scope).map(fail)
 }
 
 /// 一次 tool call 的稽核欄位。/ Audit fields of one tool call.
@@ -71,11 +87,11 @@ pub(crate) async fn audit_call(state: &AppState, p: &McpPrincipal, tool: &str, s
 pub(crate) async fn open_session(state: &AppState, p: &McpPrincipal, args: OpenArgs) -> Result<Arc<AiSession>, String> {
     let started = Instant::now();
     if !p.has_scope("ssh:exec") && !p.has_scope("ssh:files") {
-        return Err("This app was granted neither `ssh:exec` nor `ssh:files`. Ask the user to reconnect it in Telepy and approve one of them.".into());
+        return Err(missing_scope(p.credential, "ssh:exec", &["ssh:files"]));
     }
     if !p.may_use("ssh:exec") && !p.may_use("ssh:files") {
         let f = if p.has_scope("ssh:exec") { crate::features::Feature::Terminal } else { crate::features::Feature::Files };
-        return Err(format!("{} The tool needs it, so it can't run for this user.", crate::features::disabled_message(f)));
+        return Err(turned_off(f));
     }
     let tunnel_id = args.tunnel_id;
     let detail = Some(format!("username: {}", args.username.as_deref().unwrap_or("(default)")));
@@ -178,7 +194,9 @@ pub(crate) async fn exec_in_session(state: &AppState, p: &McpPrincipal, s: &Arc<
 
 impl TelepyMcp {
     pub fn new(state: AppState) -> Self {
-        Self { state, tool_router: Self::tool_router() }
+        let mut tool_router = Self::tool_router();
+        tool_router.merge(Self::share_tools());
+        Self { state, tool_router }
     }
 
     pub(super) async fn audit(&self, p: &McpPrincipal, tool: &str, started: Instant, a: Audit<'_>) {
@@ -276,5 +294,28 @@ pub(super) fn hold_message(h: &shell::Hold, unsent: usize) -> Option<String> {
         shell::Hold::Denied { rule, id, message, .. } => Some(format!("{message} (rule `{}`, request #{id}). Ctrl+C was sent instead of Enter.{rest} Don't run it another way.", rule.pattern)),
         shell::Hold::Waiting { rule, id, .. } => Some(format!("This command needs the tunnel owner's approval (rule `{}`).{} Request #{id} is waiting in Telepy; the command is still typed at the prompt and has not run.{rest} Tell the user, and once they approve it call shell_send with input \"\" and press_enter: true; an approval is good for one run within 10 minutes.", rule.pattern, why(rule))),
         shell::Hold::Error { rule, message, .. } => Some(format!("This command needs approval (rule `{}`), but the request could not be filed: {message}. Ctrl+C was sent instead of Enter.{rest}", rule.pattern)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::missing_scope;
+    use crate::auth::mcp::Credential;
+
+    /// 每一個權限都是同一個拿法：從 app 再登入一次，人在核可頁上勾。用戶端照規格會要伺服器公布的每一個；頁面上沒有的，是它沒有要。個人 API token 沒有核可頁，權限也改不了：要另外建一把。
+    /// Every permission is got the same way: the person signs in from the app again and ticks it. A client that follows the specification asks for every one the server lists; what isn't on the page, it didn't ask for. A personal API token has no approval page and its permissions can't be changed: it takes another one.
+    #[test]
+    fn an_app_without_a_permission_hears_how_to_get_it() {
+        let again = |which: &str| format!("This app was not granted the {which} permission. Ask the user to sign in to Telepy from this app again and tick {which} on the approval page; if the page doesn't list it, the app has to ask for it among its OAuth scopes.");
+        let another = |which: &str, one: &str| format!("This API token doesn't have the {which} permission, and a token's permissions can't be changed. Ask the user to make one that has {one}, on the API page in Telepy, and to give it to this app instead.");
+        for (scope, more, which, one) in [
+            ("ssh:exec", &[][..], "`ssh:exec`", "it"),
+            ("tunnels:share", &[], "`tunnels:share`", "it"),
+            // 兩個有一個就行的 / where either of two would do
+            ("ssh:exec", &["ssh:files"], "`ssh:exec` or `ssh:files`", "one of them"),
+        ] {
+            assert_eq!(missing_scope(Credential::Grant(7), scope, more), again(which));
+            assert_eq!(missing_scope(Credential::Token(3), scope, more), another(which, one));
+        }
     }
 }

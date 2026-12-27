@@ -110,6 +110,10 @@ async fn discovery_documents() {
         assert_eq!(r.status, StatusCode::OK, "{path}");
         assert_eq!(r.json["resource"], "https://t.example/mcp");
         assert_eq!(r.json["authorization_servers"], json!(["https://t.example"]));
+        // 401 沒說要哪些 scope（下面那個標頭），用戶端照規格就要這裡列的全部：要明說才給的不在這裡，人在核可頁上就勾不到。
+        // The 401 names no scope (the header below), so a client that follows the specification asks for all that is listed here: an opt-in one that isn't here is never on the approval page to be ticked.
+        let listed = r.json["scopes_supported"].as_array().unwrap();
+        assert!(oauth::OPT_IN_SCOPES.iter().all(|scope| listed.iter().any(|l| l == scope)), "{path}: {}", r.text);
     }
     assert_eq!(app.get("/.well-known/oauth-authorization-server", None).await.json["token_endpoint"], "https://t.example/api/oauth/token");
     assert_eq!(mcp::www_authenticate("https://t.example", McpAuthError::Missing), r#"Bearer resource_metadata="https://t.example/.well-known/oauth-protected-resource/mcp""#);

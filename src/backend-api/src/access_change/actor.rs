@@ -21,8 +21,8 @@ pub enum Via {
     Cli { host: String, sign_in: i64, verified: bool },
     /// 個人 API token。/ A personal API token.
     Token { name: String },
-    /// 其他連進來的 app。/ Another connected app.
-    App { name: String },
+    /// 其他連進來的 app。名稱是它自己取的，同名的靠編號分。/ Another connected app. It named itself, so the number tells two of one name apart.
+    App { name: String, sign_in: i64 },
     /// 公司帳號同步（SSO、SCIM）。/ The company directory (SSO, SCIM).
     Directory { provider: String },
     /// 期限到了。/ An end came.
@@ -40,7 +40,7 @@ impl Via {
             Credential::Token(_) => Via::Token { name: token_name(&p.client_name).to_string() },
             Credential::Grant(sign_in) => match app.and_then(|c| Some((c.cli_host()?, c.device))) {
                 Some((host, by_code)) => Via::Cli { host, sign_in, verified: !by_code },
-                None => Via::App { name: p.client_name.clone() },
+                None => Via::App { name: p.client_name.clone(), sign_in },
             },
         }
     }
@@ -160,7 +160,7 @@ mod tests {
         let loopback = r#"["http://127.0.0.1/callback"]"#;
         let cli = |host: &str, verified| Via::Cli { host: host.into(), sign_in: 41, verified };
         let grant = Credential::Grant(41);
-        let app = || Via::App { name: "telepy CLI (natlee-mbp)".into() };
+        let app = || Via::App { name: "telepy CLI (natlee-mbp)".into(), sign_in: 41 };
         let cases = [
             ("a web sign-in", None, None, Via::Web),
             ("a web sign-in on a route apps use", Some(principal(Credential::Web(2), "Telepy web sign-in")), None, Via::Web),
@@ -169,7 +169,7 @@ mod tests {
             ("telepy login in a browser", Some(principal(grant, "telepy CLI (natlee-mbp)")), Some(client("telepy CLI (natlee-mbp)", loopback, false)), cli("natlee-mbp", true)),
             ("telepy login with a code", Some(principal(grant, "telepy CLI (natlee-mbp)")), Some(client("telepy CLI (natlee-mbp)", "[]", true)), cli("natlee-mbp", false)),
             ("a CLI that does not say its computer", Some(principal(grant, "telepy CLI")), Some(client("telepy CLI", loopback, false)), cli("", true)),
-            ("another app", Some(principal(grant, "notes")), Some(client("notes", r#"["https://notes.example/cb"]"#, false)), Via::App { name: "notes".into() }),
+            ("another app", Some(principal(grant, "notes")), Some(client("notes", r#"["https://notes.example/cb"]"#, false)), Via::App { name: "notes".into(), sign_in: 41 }),
             // 自稱是 CLI、回呼卻到別人的網站：不是 CLI。/ Calls itself the CLI but returns to a website: not the CLI.
             ("something that calls itself the CLI", Some(principal(grant, "telepy CLI (natlee-mbp)")), Some(client("telepy CLI (natlee-mbp)", r#"["https://evil.example/cb"]"#, false)), app()),
             ("an app whose registration is gone", Some(principal(grant, "telepy CLI (natlee-mbp)")), None, app()),

@@ -25,7 +25,7 @@ pub fn actor(a: &Actor) -> String {
             format!("telepy CLI ({host}sign-in {sign_in})")
         }
         Via::Token { name } => format!("API token \"{name}\""),
-        Via::App { name } => format!("the app \"{name}\""),
+        Via::App { name, sign_in } => format!("the app \"{name}\" (sign-in {sign_in})"),
         Via::Directory { provider } if provider.is_empty() => "company directory sync".to_string(),
         Via::Directory { provider } => format!("company directory sync ({provider})"),
         Via::Time => "Telepy".to_string(),
@@ -43,7 +43,8 @@ pub fn asked(accounts: &[String], level: Option<Permission>) -> String {
     let mut items: Vec<String> = accounts.to_vec();
     items.extend(level.map(|l| format!("{} permission", l.display())));
     match items.split_last() {
-        None => String::new(),
+        // 要的登入帳號後來都刪掉了。/ Every login account that was asked for has been deleted since.
+        None => "nothing that is still there".to_string(),
         Some((only, [])) => only.clone(),
         Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
     }
@@ -476,7 +477,7 @@ mod tests {
             (nas().with_ops(View, &[PI], &[BOB]).stored(), alice(), share(BOB, Edit, &[PI, SU], None), BOB, "alice gave bob a share of \"nas\" of their own: edit, accounts pi, root, no end (it was through the group \"ops\": view, accounts pi)"),
             (bob(own(View, &[PI])), as_(ALICE, "alice", Via::Token { name: "ci".into() }), edit(BOB, None, Some(&[PI, DEPLOY]), None), BOB, "alice via API token \"ci\" changed bob's share of \"nas\": accounts pi → pi, deploy"),
             (bob(own(Edit, &[])), alice(), edit(BOB, Some(Admin), None, Some(Some(NEXT_WEEK))), BOB, "alice changed bob's share of \"nas\": permission edit → admin; end none → 2026-12-31 15:59 UTC"),
-            (bob(own(Admin, &[])), as_(ALICE, "alice", Via::App { name: "notes".into() }), edit(BOB, Some(View), Some(&[PI]), None), BOB, "alice via the app \"notes\" changed bob's share of \"nas\": permission admin → view; accounts every → pi"),
+            (bob(own(Admin, &[])), as_(ALICE, "alice", Via::App { name: "notes".into(), sign_in: 44 }), edit(BOB, Some(View), Some(&[PI]), None), BOB, "alice via the app \"notes\" (sign-in 44) changed bob's share of \"nas\": permission admin → view; accounts every → pi"),
             (bob(and_for_a_while(raised(own(View, &[PI]), Edit, EVENING), SU, NOON)), alice(), edit(BOB, Some(View), Some(&[]), None), BOB, "alice changed bob's share of \"nas\": permission view (edit until 2026-12-24 18:40 UTC) → view; accounts pi, root (until 2026-12-24 12:00 UTC) → none"),
             (nas().with_row(ALICE, own(Admin, &[])).stored(), alice(), edit(ALICE, Some(Edit), None, None), ALICE, "alice changed their own share of \"nas\": permission admin → edit; accounts every → none"),
             (bob(own(View, &[PI])), alice(), end(BOB), BOB, "alice stopped sharing \"nas\" with bob"),
@@ -607,7 +608,7 @@ mod tests {
             (cli(false), "alice via telepy CLI (natlee-mbp, name not verified, sign-in 42)"),
             (as_(ALICE, "alice", Via::Cli { host: String::new(), sign_in: 43, verified: true }), "alice via telepy CLI (sign-in 43)"),
             (as_(ALICE, "alice", Via::Token { name: "ci".into() }), "alice via API token \"ci\""),
-            (as_(ALICE, "alice", Via::App { name: "notes".into() }), "alice via the app \"notes\""),
+            (as_(ALICE, "alice", Via::App { name: "notes".into(), sign_in: 44 }), "alice via the app \"notes\" (sign-in 44)"),
             (Actor::directory("SCIM"), SCIM),
             (Actor::directory(""), "company directory sync"),
             (Actor::time(), "Telepy"),
@@ -620,7 +621,7 @@ mod tests {
 
     #[test]
     fn what_was_asked_for_reads_as_a_list() {
-        let cases: [(&[&str], Option<Permission>, &str); 4] = [(&["root"], None, "root"), (&["root", "pi"], Some(Admin), "root, pi and Admin permission"), (&[], Some(Edit), "Edit permission"), (&[], None, "")];
+        let cases: [(&[&str], Option<Permission>, &str); 4] = [(&["root"], None, "root"), (&["root", "pi"], Some(Admin), "root, pi and Admin permission"), (&[], Some(Edit), "Edit permission"), (&[], None, "nothing that is still there")];
         for (accounts, level, want) in cases {
             assert_eq!(asked(&accounts.iter().map(|a| a.to_string()).collect::<Vec<_>>(), level), want);
         }

@@ -97,6 +97,14 @@ pub(crate) fn and_for_a_while(mut row: Row, account: i64, at: &str) -> Row {
     row
 }
 
+/// 群組給的那一列上，另外核可了一個帳號到這一刻。/ On a row a group gives, one more account approved until this moment.
+pub(crate) fn approved(w: World, person: i64, account: i64, at: &str) -> World {
+    let mut w = w.stored();
+    let row = w.rows.remove(&(NAS, person)).unwrap();
+    w.rows.insert((NAS, person), and_for_a_while(row, account, at));
+    w.stored()
+}
+
 /// bob 建的群組與它的分享。/ A group bob made, and its share.
 pub(crate) const TEAM: i64 = 35;
 pub(crate) const TEAM_SHARE: i64 = 45;

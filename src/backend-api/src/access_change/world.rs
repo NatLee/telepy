@@ -165,17 +165,28 @@ impl World {
 
     /// 同上，一條通道上的每個人；一直都沒有的人不在裡面。/ The same for everyone on a tunnel; those who never hold anything are left out.
     pub fn timelines(&self, tunnel: i64) -> BTreeMap<i64, Timeline> {
+        let seen = self.over_time(tunnel, |t| t.everyone());
+        let (moments, people): (BTreeSet<String>, BTreeSet<i64>) = (seen.keys().cloned().collect(), seen.values().flat_map(|m| m.keys().copied()).collect());
+        let held = |person: i64, at: &str| seen.get(at).and_then(|m| m.get(&person)).cloned().unwrap_or_else(Access::none);
+        people.into_iter().map(|p| (p, Timeline::build(&self.now, &moments, |at| held(p, at)))).collect()
+    }
+
+    /// 每個人的那一筆，現在的，和之後每個期限到了的時候。/ Everybody's row, now and at every later end.
+    pub(super) fn rows_from_now(&self, tunnel: i64) -> BTreeMap<String, BTreeMap<i64, Row>> {
+        self.over_time(tunnel, |t| t.rows.clone())
+    }
+
+    /// 一條通道自己走下去：現在，和之後每個期限到了的時候，各看一次。/ A tunnel left to itself: one look now, and one at every later end.
+    fn over_time<T>(&self, tunnel: i64, look: impl Fn(&OnTunnel) -> T) -> BTreeMap<String, T> {
         let Some(mut t) = self.on(tunnel) else { return BTreeMap::new() };
         let ends = t.ends();
         t.settle_until(&self.now);
-        let mut moments = BTreeMap::from([(self.now.clone(), t.everyone())]);
-        for end in ends.iter().filter(|e| **e > self.now) {
-            t.settle(end);
-            moments.insert(end.clone(), t.everyone());
+        let mut seen = BTreeMap::from([(self.now.clone(), look(&t))]);
+        for end in ends.into_iter().filter(|end| *end > self.now) {
+            t.settle(&end);
+            seen.insert(end, look(&t));
         }
-        let people: BTreeSet<i64> = moments.values().flat_map(|m| m.keys().copied()).collect();
-        let held = |person: i64, at: &str| moments.get(at).and_then(|m| m.get(&person)).cloned().unwrap_or_else(Access::none);
-        people.into_iter().map(|p| (p, Timeline::build(&self.now, &ends, |at| held(p, at)))).collect()
+        seen
     }
 
     /// 一筆群組分享答應給裡面的人什麼，從現在起的每一刻；不管現在裡面有沒有人、是不是暫停中，之後加入的人都會照這個拿到。
@@ -185,6 +196,14 @@ impl World {
         let Some((s, tunnel)) = self.shares.get(&share).and_then(|s| Some((s, self.tunnels.get(&s.tunnel)?))) else { return Timeline::nothing() };
         let over = |at: &str| s.expires_at.as_deref().is_some_and(|end| end <= at);
         Timeline::build(&self.now, &s.expires_at.iter().cloned().collect(), |at| if over(at) { Access::none() } else { s.row().access(tunnel) })
+    }
+
+    /// 一筆群組分享真的給出去的，從現在起的每一刻：算數的時候就是它答應的（[`World::promised`]），暫停中或結束了就什麼都沒有。
+    /// What a group share really gives, from now on: what it promises ([`World::promised`]) while it counts, and nothing while it is paused or once it is over.
+    pub(super) fn gives(&self, share: i64) -> Timeline {
+        let Some(s) = self.shares.get(&share) else { return Timeline::nothing() };
+        let seen = self.over_time(s.tunnel, |t| if t.given_by_groups().0.contains(&share) { s.row().access(t.tunnel) } else { Access::none() });
+        Timeline::build(&self.now, &seen.keys().cloned().collect(), |at| seen.get(at).cloned().unwrap_or_else(Access::none))
     }
 
     /// 這個人的名字；不認得的寫編號。/ This person's name; the id for someone unknown.
@@ -233,6 +252,11 @@ impl World {
             out.shares.extend(t.shares);
         }
         out
+    }
+
+    /// 這條通道上寫著的每一個期限。/ Every end written down on this tunnel.
+    pub(super) fn ends(&self, tunnel: i64) -> BTreeSet<String> {
+        self.on(tunnel).map(|t| t.ends()).unwrap_or_default()
     }
 
     fn on(&self, id: i64) -> Option<OnTunnel<'_>> {

@@ -62,7 +62,7 @@ pub fn check_expiry(given: &Value, now: chrono::DateTime<chrono::Utc>, max_days:
         None if max_days > 0 => Err(format!("Pick when the token expires (within {max_days} days).")),
         None if !allow_never => Err("Pick when the token expires.".into()),
         None => Err("Pick when the token expires, or \"never\" for a token that does not expire.".into()),
-        Some(t) if t <= now => Err("Pick a time in the future.".into()),
+        Some(t) if t <= now => Err(crate::expiry::NOT_AHEAD.into()),
         Some(t) if max_days > 0 && t > now.plus(crate::util::span::days(max_days)).plus(crate::util::span::days(1)) => Err(limit()),
         Some(t) => Ok(Some(t)),
     }
