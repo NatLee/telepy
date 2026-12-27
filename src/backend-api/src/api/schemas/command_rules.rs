@@ -162,7 +162,7 @@ pub struct CommandCheckInput {
 /// 一個範圍（全站 / 個人）的結果。/ One scope's outcome (site-wide / personal).
 #[derive(ToSchema)]
 pub struct CommandScopeVerdict {
-    /// 符合的擋下 / 要核准規則（被豁免時也列出）。/ The block / approve rule that matched (listed even when exempted).
+    /// 符合的擋下 / 要核准 / 提醒規則（被豁免時也列出）。/ The block / approve / warn rule that matched (listed even when exempted).
     #[schema(value_type = Option<Object>)]
     pub hit: Option<serde_json::Value>,
     /// 豁免這個範圍的允許規則。/ The allow rule that exempts this scope.
@@ -176,7 +176,7 @@ pub struct CommandScopeVerdict {
 pub struct CommandVerdict {
     /// allow / block / approve / warn
     pub action: String,
-    /// 決定的那條規則（擋下 / 要核准）。/ The deciding rule (block / approve).
+    /// 決定的那條規則（擋下 / 要核准 / 提醒）。/ The deciding rule (block / approve / warn).
     #[schema(value_type = Option<Object>)]
     pub rule: Option<serde_json::Value>,
     /// 放行是因為這條允許規則（本來會被擋下 / 要核准）。/ Allowed thanks to this allow rule (it would otherwise be caught).

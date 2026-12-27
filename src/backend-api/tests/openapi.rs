@@ -216,45 +216,112 @@ fn a_conflict_that_can_be_one_of_several_is_described_as_what_they_have_in_commo
 #[test]
 fn a_changed_share_is_explained_by_both_marks_that_can_be_sent() {
     let spec: Value = serde_json::from_str(&telepy_server::app::openapi().to_json().unwrap()).unwrap();
-    let (mut looked, mut half) = (0, Vec::new());
-    for (path, item) in spec["paths"].as_object().unwrap() {
-        for (verb, op) in item.as_object().unwrap() {
-            let takes = |name: &str| op["parameters"].as_array().is_some_and(|all| all.iter().any(|p| p["name"] == name));
-            let said = op["responses"]["409"]["description"].as_str().unwrap_or_default();
-            // 建立群組不會改到誰能用什麼，沒有狀況可比。/ A new group changes nobody's access: there is no state to compare.
-            if !takes("seen") || !takes("state") || !said.contains("share_changed") || said.contains("empty list") {
-                continue;
-            }
-            looked += 1;
-            if !(said.contains("`seen`") && said.contains("`state`")) {
-                half.push(format!("{verb} {path}: {said}"));
-            }
-        }
+    let changes_access = [
+        "patch /api/access/share-groups/{id}",
+        "delete /api/access/share-groups/{id}",
+        "post /api/access/share-groups/{id}/members",
+        "post /api/reverse/access-requests/{rid}/approve",
+        "post /api/reverse/server/{id}/group-shares",
+        "patch /api/reverse/server/{id}/group-shares/{gsid}",
+        "delete /api/reverse/server/{id}/group-shares/{gsid}",
+        "patch /api/reverse/server/usernames/{id}",
+        "put /api/reverse/server/usernames/{id}",
+        "delete /api/reverse/server/usernames/{id}",
+        "patch /api/user/groups/{id}",
+        "delete /api/user/groups/{id}",
+        "post /api/user/groups/{id}/members",
+        "delete /api/user/groups/{id}/membership",
+        "post /tunnels/share/{id}",
+        "patch /tunnels/share/{id}/{uid}",
+        "patch /tunnels/share/{id}/{uid}/allowed-usernames",
+        "patch /tunnels/share/{id}/{uid}/expiry",
+        "delete /tunnels/unshare/{id}/{uid}",
+        "patch /tunnels/update-permission/{id}/{uid}",
+    ];
+    for route in changes_access {
+        let (verb, path) = route.split_once(' ').unwrap();
+        let op = &spec["paths"][path][verb];
+        let takes = |name: &str| op["parameters"].as_array().is_some_and(|all| all.iter().any(|p| p["name"] == name));
+        let said = op["responses"]["409"]["description"].as_str().unwrap_or_default();
+        assert!(takes("dry_run") && takes("seen") && takes("state"), "{route} can be asked first");
+        assert!(["share_changed", "`seen`", "`state`"].iter().all(|word| said.contains(word)), "{route}: {said}");
     }
-    assert!(looked > 10, "the routes were looked at: {looked}");
-    assert_eq!(half, Vec::<String>::new());
 }
 
-/// 回答裡有、型別沒寫的欄位，和型別說一定有、回答裡卻沒有的。/ What an answer has and its type doesn't name, and what the type says is always there and isn't.
-fn unlike(spec: &Value, schema: &Value, answer: &Value, at: &str, found: &mut Vec<String>) {
-    let schema = schema["$ref"].as_str().map_or(schema, |r| &spec["components"]["schemas"][r.trim_start_matches("#/components/schemas/")]);
-    for one in schema["oneOf"].as_array().into_iter().flatten().filter(|one| !answer.is_null() && one["type"] != "null") {
-        unlike(spec, one, answer, at, found);
+/// 回答跟規格寫的不一樣的地方：沒寫到的欄位、說一定有卻沒有的、型別不對的、指到不存在的型別的。
+/// Where an answer isn't what the document says: a field it doesn't name, one it says is always there and isn't, another type, a type that isn't in it.
+fn unlike(spec: &Value, schema: &Value, answer: &Value, at: &str) -> Vec<String> {
+    if let Some(named) = schema["$ref"].as_str() {
+        return match named.strip_prefix("#/components/schemas/").and_then(|name| spec["components"]["schemas"].get(name)) {
+            Some(schema) => unlike(spec, schema, answer, at),
+            None => vec![format!("{at}: {named} is not in the document")],
+        };
+    }
+    if let Some(ways) = schema["oneOf"].as_array() {
+        // 有值的時候不拿「可以是 null」那一個來比。/ With a value there, the way that says "or null" is not one to compare with.
+        let each: Vec<Vec<String>> = ways.iter().filter(|way| answer.is_null() || way["type"] != "null").map(|way| unlike(spec, way, answer, at)).collect();
+        return match each.iter().filter(|found| found.is_empty()).count() {
+            1 => Vec::new(),
+            // 一個都不合：說差最少的那一個差在哪裡。/ None fits: what the nearest one lacks.
+            0 => each.into_iter().min_by_key(Vec::len).unwrap_or_default(),
+            _ => vec![format!("{at}: fits more than one")],
+        };
+    }
+    let kinds: Vec<&str> = schema["type"].as_str().into_iter().chain(schema["type"].as_array().into_iter().flatten().filter_map(Value::as_str)).collect();
+    let is = |kind: &&str| match *kind {
+        "null" => answer.is_null(),
+        "boolean" => answer.is_boolean(),
+        "integer" => answer.is_i64() || answer.is_u64(),
+        "number" => answer.is_number(),
+        "string" => answer.is_string(),
+        "array" => answer.is_array(),
+        "object" => answer.is_object(),
+        _ => false,
+    };
+    if !kinds.is_empty() && !kinds.iter().any(is) {
+        return vec![format!("{at}: {answer} is no {}", kinds.join(" or "))];
     }
     match answer {
-        Value::Array(all) => all.iter().for_each(|one| unlike(spec, &schema["items"], one, at, found)),
+        Value::Array(all) => all.iter().flat_map(|one| unlike(spec, &schema["items"], one, at)).collect(),
         Value::Object(has) => {
-            let Some(says) = schema["properties"].as_object() else { return };
-            found.extend(has.keys().filter(|k| !says.contains_key(*k)).map(|k| format!("{at}.{k}: not in the document")));
+            // 沒寫有哪些欄位的，就是什麼都可以。/ One that names no fields may hold anything.
+            let Some(says) = schema["properties"].as_object() else { return Vec::new() };
             let always = schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str);
-            found.extend(always.filter(|k| !has.contains_key(*k)).map(|k| format!("{at}.{k}: not in the answer")));
-            for (k, v) in has {
-                if let Some(schema) = says.get(k) {
-                    unlike(spec, schema, v, &format!("{at}.{k}"), found);
-                }
-            }
+            let missing = always.filter(|k| !has.contains_key(*k)).map(|k| vec![format!("{at}.{k}: not in the answer")]);
+            let there = has.iter().map(|(k, v)| match says.get(k) {
+                Some(schema) => unlike(spec, schema, v, &format!("{at}.{k}")),
+                None => vec![format!("{at}.{k}: not in the document")],
+            });
+            missing.chain(there).flatten().collect()
         }
-        _ => {}
+        _ => Vec::new(),
+    }
+}
+
+/// 比對本身抓得到每一種不一樣。/ The comparison itself finds every kind of difference.
+#[test]
+fn an_answer_that_is_not_what_the_document_says_is_found() {
+    let spec = json!({"components": {"schemas": {"Dog": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}, "age": {"type": ["integer", "null"]}}}}}});
+    let dog = json!({"$ref": "#/components/schemas/Dog"});
+    let maybe = json!({"oneOf": [{"type": "null"}, dog]});
+    for (schema, answer, found) in [
+        (&dog, json!({"name": "Rex", "age": null}), None),
+        (&dog, json!({"name": "Rex", "age": 3, "tail": true}), Some("a.tail: not in the document")),
+        (&dog, json!({"age": 3}), Some("a.name: not in the answer")),
+        (&dog, json!({"name": ["Rex"]}), Some("a.name: [\"Rex\"] is no string")),
+        (&dog, json!({"name": null}), Some("a.name: null is no string")),
+        (&dog, json!({"name": "Rex", "age": 3.5}), Some("a.age: 3.5 is no integer or null")),
+        (&dog, json!("Rex"), Some("a: \"Rex\" is no object")),
+        (&json!({"type": "array", "items": dog}), json!([{"name": "Rex"}, {}]), Some("a.name: not in the answer")),
+        (&maybe, json!(null), None),
+        (&maybe, json!({"name": "Rex"}), None),
+        (&maybe, json!({"name": 1}), Some("a.name: 1 is no string")),
+        (&json!({"oneOf": [dog, dog]}), json!({"name": "Rex"}), Some("a: fits more than one")),
+        (&json!({"$ref": "#/components/schemas/Bird"}), json!({}), Some("a: #/components/schemas/Bird is not in the document")),
+        (&json!({"type": "object"}), json!({"anything": 1}), None),
+        (&json!({}), json!(1), None),
+    ] {
+        assert_eq!(unlike(&spec, schema, &answer, "a"), found.into_iter().map(str::to_string).collect::<Vec<_>>(), "{answer} as {schema}");
     }
 }
 
@@ -273,7 +340,7 @@ async fn what_is_sent_and_answered_is_what_the_document_says() {
         let at = if part == "sent" { &op["requestBody"] } else { &op["responses"][part] };
         let schema = &at["content"]["application/json"]["schema"];
         assert!(schema.is_object(), "{verb} {route} says nothing about {part}");
-        unlike(&spec, schema, json, &format!("{verb} {route} {part}"), &mut found);
+        found.extend(unlike(&spec, schema, json, &format!("{verb} {route} {part}")));
     };
 
     // 指令規則：全站的只在一條通道上、個人的寫了核准人。/ Command rules: a site-wide one for one tunnel, a personal one that names an approver.
@@ -308,6 +375,12 @@ async fn what_is_sent_and_answered_is_what_the_document_says() {
     let r = app.post("/api/auth/tokens", made.json["secret"].as_str(), wanted).await;
     assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("token_route")), "{}", r.text);
     looks("/api/auth/tokens", "post", "403", &r.json);
+    // 要確認是本人的時候少了碼：`code` 一律是哪一種錯誤，不會變成一串文字。
+    // A confirmation without its code: `code` always names the error, it never turns into a list of texts.
+    db::mfa::passkey_create(&app.state.db, me, "laptop", "an-id", "{}").await.unwrap();
+    let r = app.post("/api/auth/tokens", Some(&web), json!({"name": "x", "scopes": ["tunnels:read"], "expires_at": "never", "reauth": {"method": "totp"}})).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+    looks("/api/auth/tokens", "post", "400", &r.json);
 
     assert_eq!(found, Vec::<String>::new());
     // 要有裝置才跑得出來的那一個。/ The one that takes a device to come about.
