@@ -857,7 +857,7 @@ async fn confirm_start(State(state): State<AppState>, AuthUser(me): AuthUser, cu
 
 #[utoipa::path(delete, path = "/api/auth/oidc/links/{id}", tag = "Two-factor", security(("bearer" = [])), params(("id" = i64, Path, description = "Provider id")), request_body = super::schemas::OidcReauth, responses(
     (status = 200, description = "Unlinked; the links again", body = super::schemas::OidcLinks),
-    (status = 400, description = "code = last_sign_in_method: it is your only way in", body = super::schemas::ErrorBody),
+    (status = 400, description = "code = last_sign_in_method: without it you would have no way to sign in (it is your only one, or it is switched off and there is no other)", body = super::schemas::ErrorBody),
     (status = 403, description = "reauth_required", body = super::schemas::ErrorBody),
     (status = 404, description = "Not linked", body = super::schemas::ErrorBody)
 ))]
@@ -867,7 +867,13 @@ async fn unlink(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id):
         return Err(ApiError::not_found("This sign-in is not linked to your account."));
     }
     if !crate::ways_in::of(&state, &me).await?.after_losing_provider(p.id) {
-        return Err(sso_error(StatusCode::BAD_REQUEST, "last_sign_in_method", "This is your only way to sign in. Set a password or add a passkey first."));
+        // 開著的時候密碼歸它管（`passwords::managed_by`），設不了。/ While it is on, the password is up to it: none can be set.
+        let msg = if p.enabled {
+            "This is your only way to sign in. Add a passkey or link another provider first."
+        } else {
+            "It is turned off, and you have no other way to sign in. Set a password or add a passkey first; an administrator can also send you a reset link."
+        };
+        return Err(sso_error(StatusCode::BAD_REQUEST, "last_sign_in_method", msg));
     }
     super::mfa::require_reauth(&state, &headers, &me, body.get("reauth")).await?;
     db::oidc::unlink(&state.db, p.id, me.id).await?;
@@ -877,10 +883,13 @@ async fn unlink(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id):
 
 // ---------------------------------------------------------------- admin
 
+/// 進不來的帳號，確認的視窗與日誌最多列幾個名字。/ How many of the accounts left outside the question and the log name.
+const NAMES_SHOWN: usize = 20;
+
 /// 409 `would_lock_out`：哪些帳號會一個登入方式都不剩（最多列 20 個名字，`count` 是全部）。
 /// 409 `would_lock_out`: the accounts that would be left with no way in (up to 20 names; `count` is all of them).
 fn would_lock_out(names: &[String], msg: String) -> ApiError {
-    ApiError::new(StatusCode::CONFLICT, json!({ "error": msg, "code": "would_lock_out", "users": names.iter().take(20).collect::<Vec<_>>(), "count": names.len() }))
+    ApiError::new(StatusCode::CONFLICT, json!({ "error": msg, "code": "would_lock_out", "users": names.iter().take(NAMES_SHOWN).collect::<Vec<_>>(), "count": names.len() }))
 }
 
 fn people(names: &[String]) -> String {
@@ -1220,7 +1229,7 @@ async fn admin_update(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
     if old.enabled && !form.enabled {
         stranded = crate::ways_in::stranded_by_provider(&state, id).await?;
         if !stranded.is_empty() && body.get("confirm_lock_out") != Some(&Value::Bool(true)) {
-            return Err(would_lock_out(&stranded, format!("Turning {} off leaves {} with no way to sign in until it is back on.", old.name, people(&stranded))));
+            return Err(would_lock_out(&stranded, format!("Turning {} off leaves {} with no way to sign in until it is back on, or until they get a reset link or a temporary password.", old.name, people(&stranded))));
         }
     }
     db::oidc::update(&state.db, id, &form.row()).await.map_err(slug_taken)?;
@@ -1229,7 +1238,7 @@ async fn admin_update(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
         db::oidc::set_rules(&state.db, id, rules).await?;
     }
     let what = if old.enabled != form.enabled { if form.enabled { "turned on" } else { "turned off" } } else { "changed" };
-    let tail = if stranded.is_empty() { String::new() } else { format!("; {} can't sign in until it is back on", people(&stranded)) };
+    let tail = if stranded.is_empty() { String::new() } else { format!("; left without a way to sign in: {}", crate::util::listed(&stranded, NAMES_SHOWN)) };
     state.gateway.event("sso_provider", None, None, None, format!("{} {what} the sign-in provider {}{tail}", me.username, form.name)).await;
     Ok(Json(admin_json(&state, &headers).await?))
 }
@@ -1243,12 +1252,13 @@ async fn admin_update(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
 async fn admin_delete(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     admin_only(&me)?;
     let old = db::oidc::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("No such sign-in provider."))?;
-    // 刪掉提供者會一起刪掉連結：只靠它登入的人得先有別的方式（重設連結、臨時密碼），或先停用他們的帳號。
-    // Deleting a provider deletes its links: people who sign in only through it need another way first (a reset
-    // link, a temporary password), or their accounts disabled.
+    // 刪掉提供者會一起刪掉連結：只靠它登入的人得先有別的方式，或先停用他們的帳號。重設連結和臨時密碼在它關掉之後才給得了
+    // （開著的時候密碼歸它管）。
+    // Deleting a provider deletes its links: people who sign in only through it need another way first, or their accounts
+    // disabled. A reset link or a temporary password can be given once it is off (while it is on, passwords are up to it).
     let stranded = crate::ways_in::stranded_by_provider(&state, id).await?;
     if !stranded.is_empty() {
-        return Err(would_lock_out(&stranded, format!("{} would leave {} with no way to sign in. Give them another way first (a reset link or a temporary password under Users), or disable those accounts.", old.name, people(&stranded))));
+        return Err(would_lock_out(&stranded, format!("Deleting {} would leave {} with no way to sign in. Give them another way first (while it is turned off: a reset link or a temporary password under Users), or disable those accounts.", old.name, people(&stranded))));
     }
     db::oidc::delete(&state.db, id).await?;
     state.gateway.event("sso_provider", None, None, None, format!("{} removed the sign-in provider {} and its account links", me.username, old.name)).await;

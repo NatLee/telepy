@@ -122,7 +122,7 @@ Anyone can link their own account in **Preferences → Security → Single sign-
 1. Press **Link** next to the provider and confirm it's you: with your passkey or a code if your account has two-step sign-in, otherwise as when [adding the first second step](./accounts.md#adding-two-step-sign-in), usually with your Telepy password. If another single sign-on provider confirmed it, you are back on this page first: press **Link** once more.
 2. Sign in at the provider. You come back to a page that says the account is linked. An account the provider's button would turn away, because of its email domain or its groups, can't be linked.
 
-From then on the provider's button signs you in to that account. **Unlink** removes the link; with two-step sign-in, it asks for that first. Telepy won't let you unlink your last way in: keep a password, a passkey, or another link first.
+From then on the provider's button signs you in to that account. **Unlink** removes the link; with two-step sign-in, it asks for that first. Telepy won't let you unlink your last way in: keep a password, a passkey, or another link. An account that signs in only through single sign-on [can't set a password here](./accounts.md#setting-a-first-password), so add a passkey or link another provider first.
 
 ## The command line
 

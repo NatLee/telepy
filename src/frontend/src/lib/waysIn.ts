@@ -19,9 +19,9 @@ function beyondPasskeys(w: WaysIn): boolean {
     return w.password || w.google || w.sso.length > 0;
 }
 
-/** 刪一把 passkey 之後還進得來嗎（沒有資料 = 舊後端，讓後端決定）。/ Still a way in after one passkey goes. */
+/** 刪一把 passkey 之後還進得來嗎（沒有資料 = 舊後端，讓後端決定；一把都沒有 = 沒有「最後一把」）。/ Still a way in after one passkey goes (with none there is no last one to keep). */
 export function canRemovePasskey(w: WaysIn | null | undefined): boolean {
-    return !w || w.passkeys > 1 || beyondPasskeys(w);
+    return !w || w.passkeys !== 1 || beyondPasskeys(w);
 }
 
 /** 管理員重設兩步驟（所有 passkey 一起清掉）之後還進得來嗎。/ Still a way in after an admin's two-step reset. */

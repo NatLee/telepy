@@ -229,16 +229,6 @@ async fn clear_pending_on(conn: &mut SqliteConnection, user_id: i64, password: b
     Ok(changed > 0)
 }
 
-/// 帳號連到哪個單一登入提供者（第一個；沒有 = None）。/ The SSO provider the account is linked to, if any.
-pub async fn sso_provider_of(db: &Db, user_id: i64) -> sqlx::Result<Option<String>> {
-    sqlx::query_scalar(
-        "SELECT p.name FROM social_account s JOIN telepy_oidc_provider p ON s.provider = 'oidc:' || p.id WHERE s.user_id = ? ORDER BY s.id LIMIT 1",
-    )
-    .bind(user_id)
-    .fetch_optional(&db.read)
-    .await
-}
-
 // ---------------------------------------------------------------- Google invites
 
 /// 管理員建立、等第一次 Google 登入的帳號。/ An account an admin created for its first Google sign-in.

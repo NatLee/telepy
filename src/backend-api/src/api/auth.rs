@@ -273,6 +273,8 @@ async fn profile(State(state): State<AppState>, AuthUser(user): AuthUser, d: cra
             })
         }
     };
+    let has_password = crate::api::passwords::has_password(&user);
+    let managed = if has_password { None } else { crate::api::passwords::managed_by(&state, &user).await? };
     let settings = db::users::settings_for(&state.db, user.id).await?;
     // 這個人能用的功能（前端用來藏導覽 / 選單；真正的門在 API）。/ Features this person may use (the UI hides the rest).
     let features = state.features.policy().await?.allowed_ids(&user);
@@ -305,7 +307,10 @@ async fn profile(State(state): State<AppState>, AuthUser(user): AuthUser, d: cra
         "mfa_missing": super::mfa::enrollment_missing(&state, user.id).await?,
         // 有沒有可用的密碼（Google / 單一登入 / 只靠 passkey 的帳號沒有）：Security 分頁決定要不要給「改密碼」。
         // Whether the account has a usable password (Google / SSO / passkey-only ones don't): the Security tab's form.
-        "has_password": crate::api::passwords::has_password(&user),
+        "has_password": has_password,
+        // 沒有密碼、也不能自己設一個：誰在管（Security 分頁就說明，不給按鈕）。/ No password, and none can be set here: who
+        // manages it (the Security tab says so instead of offering one).
+        "password_managed_by": crate::api::passwords::managed_json(managed),
         // 現在能用哪些方式登入（Security 分頁：最後一個方式不給拿掉）。/ The ways in (the Security tab won't offer to remove the last one).
         "ways_in": crate::ways_in::of(&state, &user).await?.json(),
         "features": features,

@@ -39,9 +39,11 @@ export interface UserProfile {
     /** 管理員要求、但這個帳號還沒設定的因素；非空時只能先完成設定（components/auth/EnrollmentGate）。
      *  Second factors the admin requires that this account still lacks; while non-empty the app shows the enrollment gate. */
     mfa_missing?: RequiredFactor[];
-    /** 帳號有密碼（Google / passkey / 單一登入的帳號可能沒有）；沒有時「安全性」分頁改成「設定密碼」。
-     *  The account has a password (Google / passkey / SSO accounts may not); without one the Security tab offers "Set a password". */
+    /** 帳號有密碼（Google / passkey / 單一登入的帳號可能沒有）；沒有時「安全性」分頁改成「設定密碼」，或說明誰在管（下一欄）。
+     *  The account has a password (Google / passkey / SSO accounts may not); without one the Security tab offers "Set a password", or says who manages it (the next field). */
     has_password?: boolean;
+    /** 沒有密碼、也不能在這裡設：誰在管（`scim` / `sso` + 提供者名稱）。/ No password, and none can be set here: who manages it (`scim` / `sso` + the provider's name). */
+    password_managed_by?: { kind: string; provider: string } | null;
     /** 現在能用哪些方式登入（最後一個不給拿掉；`lib/waysIn.ts`）。沒有 = 舊後端。/ The ways in (lib/waysIn.ts); absent = older backend. */
     ways_in?: WaysIn;
     /** 這個人能用的功能 id（管理員 = 全部；lib/features.ts）。沒有 = 舊後端，當作全部可以。

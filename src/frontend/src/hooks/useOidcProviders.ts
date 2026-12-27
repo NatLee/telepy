@@ -10,7 +10,7 @@ import { useOrderedList } from "@/hooks/useOrderedList";
 import { apiFetch, readJson, responseError } from "@/lib/api";
 import { refreshSignInLook } from "@/hooks/useSignInLook";
 import { useI18n } from "@/lib/i18n";
-import type { GroupRule, ScimGroupsAs } from "@/lib/sso";
+import { lockOutOf, type GroupRule, type LockOut, type ScimGroupsAs } from "@/lib/sso";
 import { useToast } from "@/components/ui/Toast";
 
 export interface OidcProvider {
@@ -39,23 +39,6 @@ export interface OidcProvider {
     scim_groups_as?: ScimGroupsAs;
     /** SCIM 帳號同步。/ SCIM provisioning. */
     scim?: { active: boolean; prefix: string; created_at: string | null; last_used_at: string | null; users: number; groups: number };
-}
-
-/** 會被鎖在外面的帳號（最多 20 個名字 + 總數）。/ Accounts that would be locked out (up to 20 names + the count). */
-export interface LockOut {
-    users: string[];
-    count: number;
-}
-
-interface LockOutBody {
-    code?: string;
-    users?: string[];
-    count?: number;
-}
-
-function lockOutOf(b: LockOutBody): LockOut {
-    const users = Array.isArray(b.users) ? b.users.filter((u): u is string => typeof u === "string") : [];
-    return { users, count: typeof b.count === "number" ? b.count : users.length };
 }
 
 export interface OidcList {
@@ -114,6 +97,16 @@ function fieldErrors(data: unknown): FieldErrors | null {
     return Object.keys(out).length ? out : null;
 }
 
+/** 一次被拒絕的寫入：會把誰擋在外面、哪些欄位有錯，或只有一句話可以說。/ A refused write: whom it would lock out, which fields are wrong, or only a message to show. */
+interface Refused {
+    lockOut: LockOut | null;
+    errors: FieldErrors | null;
+    message: string;
+}
+
+/** 「他們會進不來，還是要關掉嗎？」/ "They couldn't sign in: turn it off anyway?" */
+export type AskLockOut = (who: LockOut) => Promise<boolean>;
+
 /** 看得懂的清單，否則 null（200 但內容壞了不能變成空清單）。/ A list that makes sense, else null (a 200 with a broken
  *  body must never become an empty list). */
 function asList(data: OidcList | null): OidcList | null {
@@ -145,63 +138,71 @@ export function useOidcProviders() {
     const { load, write, failed } = providers;
     const list = providers.data;
 
-    /** 存檔：成功回 null，欄位錯誤回那些錯誤。/ Save: null on success, else the field errors. */
-    const save = useCallback(
-        (id: number | null, draft: ProviderDraft): Promise<FieldErrors | null> =>
-            write<FieldErrors | null>(async () => {
-                const res = await apiFetch(id ? `/api/site/oidc/${id}` : "/api/site/oidc", { method: id ? "PATCH" : "POST", body: JSON.stringify(draft) });
+    /** 送一次寫入：成功（回整份清單）= null，不然就是為什麼不行。/ One write: null when it went through (the whole list comes back), else why not. */
+    const send = useCallback(
+        (method: "POST" | "PATCH" | "DELETE", path: string, body?: object): Promise<Refused | null> =>
+            write<Refused | null>(async () => {
+                const res = await apiFetch(`/api/site/oidc${path}`, { method, ...(body && { body: JSON.stringify(body) }) });
                 const data = await readJson<OidcList>(res);
                 if (res.ok) {
                     providersChanged();
-                    showSuccess(t(id ? "sso.admin.saved" : "sso.admin.added", { name: draft.name }));
                     return { ok: true, list: asList(data), value: null };
                 }
-                const errors = fieldErrors(data);
-                if (errors) return { ok: false, value: errors };
-                showError(responseError(res, data, t("sso.admin.saveFailed")));
-                return { ok: false, value: {} };
+                const lockOut = lockOutOf(data);
+                return { ok: false, value: { lockOut, errors: lockOut ? null : fieldErrors(data), message: responseError(res, data, t("sso.admin.saveFailed")) } };
             }),
-        [write, showError, showSuccess, t]
+        [write, t]
     );
 
     /**
-     * 開關提供者。關掉會讓只靠它登入的人進不來時，後端回 409 `would_lock_out`：回傳那些帳號讓頁面問一次，
-     * 確定之後帶 `confirm_lock_out` 再送。
-     * Switch a provider on or off. When switching it off would lock out people who sign in only through it, the
-     * backend answers 409 `would_lock_out`: the accounts come back so the page can ask, then it sends `confirm_lock_out`.
+     * 改一個提供者。關掉它會讓只靠它登入的人進不來時，後端先回 409：問過（`ask`）、確定了，才帶 `confirm_lock_out` 再送
+     * 一次；不要就什麼都沒改，回答裡留著 `lockOut`。清單上的開關和修改的視窗都走這裡。
+     * Change a provider. When switching it off would lock out people who sign in only through it, the backend answers 409
+     * first: ask (`ask`), and only a yes sends it again with `confirm_lock_out`; on a no nothing has changed and the
+     * answer keeps its `lockOut`. The switch in the list and the editor both come through here.
      */
-    const toggle = useCallback(
-        (p: OidcProvider, enabled: boolean, confirmLockOut = false): Promise<LockOut | null> =>
-            write<LockOut | null>(async () => {
-                const res = await apiFetch(`/api/site/oidc/${p.id}`, { method: "PATCH", body: JSON.stringify(confirmLockOut ? { enabled, confirm_lock_out: true } : { enabled }) });
-                const data = await readJson<OidcList & LockOutBody>(res);
-                if (res.ok) {
-                    providersChanged();
-                    return { ok: true, list: asList(data), value: null };
-                }
-                if (res.status === 409 && data?.code === "would_lock_out") return { ok: false, value: lockOutOf(data) };
-                showError(responseError(res, data, t("sso.admin.saveFailed")));
-                return { ok: false, value: null };
-            }),
-        [write, showError, t]
+    const change = useCallback(
+        async (id: number, body: Partial<ProviderDraft>, ask: AskLockOut): Promise<Refused | null> => {
+            const first = await send("PATCH", `/${id}`, body);
+            if (!first?.lockOut || !(await ask(first.lockOut))) return first;
+            return send("PATCH", `/${id}`, { ...body, confirm_lock_out: true });
+        },
+        [send]
     );
 
-    /** 刪除提供者；只靠它登入的人還在 → 409，回傳那些帳號（不能硬刪）。/ Delete; 409 names who would be locked out. */
+    /** 清單上的開關。/ The switch in the list. */
+    const toggle = useCallback(
+        async (p: OidcProvider, enabled: boolean, ask: AskLockOut): Promise<void> => {
+            const no = await change(p.id, { enabled }, ask);
+            if (no && !no.lockOut) showError(no.message);
+        },
+        [change, showError]
+    );
+
+    /** 存檔：成功回 null；沒存就回欄位錯誤（`{}` = 沒有欄位可標：原因已經說了，或問過之後決定不關）。/ Save: null on
+     *  success; not saved = the field errors (`{}` = no field to mark: the reason was shown, or the answer was not to turn it off). */
+    const save = useCallback(
+        async (id: number | null, draft: ProviderDraft, ask: AskLockOut): Promise<FieldErrors | null> => {
+            const no = id ? await change(id, draft, ask) : await send("POST", "", draft);
+            if (!no) {
+                showSuccess(t(id ? "sso.admin.saved" : "sso.admin.added", { name: draft.name }));
+                return null;
+            }
+            if (!no.lockOut && !no.errors) showError(no.message);
+            return no.errors ?? {};
+        },
+        [change, send, showError, showSuccess, t]
+    );
+
+    /** 刪除提供者；只靠它登入的人還在 → 回傳那些帳號（不能硬刪）。/ Delete; answers who would be locked out, if anybody (there is no "anyway"). */
     const remove = useCallback(
-        (p: OidcProvider): Promise<LockOut | null> =>
-            write<LockOut | null>(async () => {
-                const res = await apiFetch(`/api/site/oidc/${p.id}`, { method: "DELETE" });
-                const data = await readJson<OidcList & LockOutBody>(res);
-                if (res.ok) {
-                    providersChanged();
-                    showSuccess(t("sso.admin.removed", { name: p.name }));
-                    return { ok: true, list: asList(data), value: null };
-                }
-                if (res.status === 409 && data?.code === "would_lock_out") return { ok: false, value: lockOutOf(data) };
-                showError(responseError(res, data, t("sso.admin.saveFailed")));
-                return { ok: false, value: null };
-            }),
-        [write, showError, showSuccess, t]
+        async (p: OidcProvider): Promise<LockOut | null> => {
+            const no = await send("DELETE", `/${p.id}`);
+            if (!no) showSuccess(t("sso.admin.removed", { name: p.name }));
+            else if (!no.lockOut) showError(no.message);
+            return no?.lockOut ?? null;
+        },
+        [send, showError, showSuccess, t]
     );
 
     const discover = useCallback(async (issuer: string): Promise<Discovery | { fieldError: string }> => {

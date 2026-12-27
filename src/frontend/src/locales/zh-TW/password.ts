@@ -185,6 +185,7 @@ export const password: Record<keyof typeof source, string> = {
     "password.setup.expiredBody": "請向管理員要一條新的連結。",
     "password.setup.usedTitle": "這條連結已經用過了",
     "password.setup.usedBody": "每條連結只能用一次。如果還是登入不了，請向管理員要一條新的。",
+    "password.setup.managedTitle": "這條連結現在不能用",
     "password.setup.errorTitle": "沒辦法確認連結",
     "password.setup.errorBody": "Telepy 沒有回應。請檢查網路連線後再試一次。",
     "password.setup.retry": "再試一次",

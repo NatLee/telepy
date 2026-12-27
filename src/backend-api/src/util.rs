@@ -300,6 +300,15 @@ pub fn random_alnum(len: usize) -> String {
     rand::thread_rng().sample_iter(&Alphanumeric).take(len).map(char::from).collect()
 }
 
+/// 日誌裡的一串名稱：前 `shown` 個，其餘寫「and N more」。/ A run of names for the log: the first `shown`, then "and N more".
+pub fn listed(names: &[String], shown: usize) -> String {
+    let first = names.iter().take(shown).map(String::as_str).collect::<Vec<_>>().join(", ");
+    match names.len().saturating_sub(shown) {
+        0 => first,
+        more => format!("{first} and {more} more"),
+    }
+}
+
 /// uuid4().hex — 32 個小寫 hex 字元（simplejwt 的 jti、一次性 token 都用這個）。
 pub fn uuid_hex() -> String {
     uuid::Uuid::new_v4().simple().to_string()
@@ -404,6 +413,15 @@ mod tests {
         assert_eq!(db_to_iso_utc_z("2026-02-22 09:04:12.123456"), "2026-02-22T09:04:12.123456Z");
         assert_eq!(db_to_iso_utc_z("2026-02-22 09:04:12"), "2026-02-22T09:04:12Z");
         assert_eq!(db_to_iso_utc_offset("2026-02-22 09:04:12.5"), "2026-02-22T09:04:12.500000+00:00");
+    }
+
+    #[test]
+    fn long_lists_name_the_first_ones() {
+        let names: Vec<String> = ["ann", "bob", "cat"].map(String::from).to_vec();
+        for (shown, said) in [(5, "ann, bob, cat"), (3, "ann, bob, cat"), (2, "ann, bob and 1 more")] {
+            assert_eq!(listed(&names, shown), said, "{shown} shown");
+        }
+        assert_eq!(listed(&names[..1], 5), "ann");
     }
 
     #[test]

@@ -10,48 +10,59 @@
  * in once at the provider (`/tunnels/sso` says how it went); unlinking confirms too, and the last way in can't go.
  * Nothing is drawn when no provider exists.
  */
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Building2, Link2, Unlink } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Chip, SectionHeading } from "@/components/ui/section";
 import { useToast } from "@/components/ui/Toast";
-import { useReauth } from "@/hooks/useReauth";
+import { useOrderedList } from "@/hooks/useOrderedList";
+import { useReauth, type Proof } from "@/hooks/useReauth";
 import { apiFetch, readJson, responseError } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
 import { mfaErrorMessage } from "@/lib/mfa";
 import { canUnlink, type SsoLinks as Links } from "@/lib/sso";
 
+type Provider = Links["providers"][number];
+
+/** 為什麼不能解除：開著的密碼歸它管，設不了密碼；關掉的就可以設。/ Why it can't be unlinked: one that is on keeps the password to itself; with one that is off you can set your own. */
+const lastWayKey = (p: Provider) => (p.enabled ? "sso.links.lastWayIn" : "sso.links.lastWayInOff");
+
 export function SsoLinks() {
     const { t } = useI18n();
     const { showSuccess, showError } = useToast();
+    const { user, fetchUserProfile } = useAuth();
     const { run, dialog: reauthDialog } = useReauth();
-    const [links, setLinks] = useState<Links | null>(null);
-    const [busy, setBusy] = useState<number | null>(null);
-    const [unlinking, setUnlinking] = useState<Links["providers"][number] | null>(null);
-
-    const load = useCallback(async () => {
-        try {
+    // 照伺服器答案的順序（`useOrderedList`，#734）：解除之後才到的舊答案，不會把它放回來。讀不到（舊後端、連不上）：整塊不畫。
+    // In the order of the server's answers (`useOrderedList`, #734): an old answer arriving after an unlink doesn't put it
+    // back. Not readable (an older backend, unreachable): draw nothing.
+    const { data: links, load, write } = useOrderedList<Links | null>({
+        initial: null,
+        auto: false,
+        read: async () => {
             const res = await apiFetch("/api/auth/oidc/links");
-            const data = await readJson<Links>(res);
-            if (res.ok && data) setLinks(data);
-        } catch {
-            /* 舊後端或連不上：整塊不畫。/ Older backend or unreachable: draw nothing. */
-        }
-    }, []);
+            const data = res.ok ? await readJson<Links>(res) : null;
+            return data ? { ok: true, list: data } : { ok: false };
+        },
+    });
+    const [busy, setBusy] = useState<number | null>(null);
+    const [unlinking, setUnlinking] = useState<Provider | null>(null);
 
+    // 同一頁剛設好密碼、加了或拿掉 passkey：能不能解除跟著變，重讀一次。/ A password just set on this page, a passkey added or
+    // removed: whether one can be unlinked changes with it, so read again.
+    const ways = JSON.stringify(user?.ways_in);
     useEffect(() => {
         void load();
-    }, [load]);
+    }, [load, ways]);
 
-    /** 送出；伺服器要先證明是本人就問一次再送。/ Send; when the server wants a proof that it's you first, ask and send again. */
-    const send = (method: string, id: number) =>
-        run((proof) => apiFetch(`/api/auth/oidc/links/${id}`, { method, body: JSON.stringify(proof) }), t("sso.links.reauth"));
+    // 伺服器要先證明是本人的話，`run` 問了再送一次。/ When the server wants a proof that it's you first, `run` asks and sends again.
+    const send = (method: "POST" | "DELETE", id: number, proof: Proof) => apiFetch(`/api/auth/oidc/links/${id}`, { method, body: JSON.stringify(proof) });
 
     const link = async (id: number) => {
         setBusy(id);
         try {
-            const done = await send("POST", id);
+            const done = await run((proof) => send("POST", id, proof), t("sso.links.reauth"));
             if (!done) return;
             const url = (done.data as { url?: string } | null)?.url;
             if (done.res.ok && url) {
@@ -65,16 +76,23 @@ export function SsoLinks() {
         }
     };
 
-    const unlink = async (id: number) => {
-        setBusy(id);
+    const unlink = async (p: Provider) => {
+        setBusy(p.id);
         try {
-            const done = await send("DELETE", id);
+            // 每送一次是一次寫入，中間問人的時候不算；成功的帶回整份清單。/ Each request is a write, the asking in between is
+            // not; one that goes through brings back the whole list.
+            const once = (proof: Proof) => write(async () => {
+                const res = await send("DELETE", p.id, proof);
+                return { ok: res.ok, list: res.ok ? await readJson<Links>(res.clone()) : null, value: res };
+            });
+            const done = await run(once, t("sso.links.reauth"));
             if (!done) return;
             if (done.res.ok) {
-                setLinks(done.data as Links);
                 showSuccess(t("sso.links.unlinked"));
+                // 密碼那一塊可能還寫著由它管理。/ The password section may still say it is up to that provider.
+                void fetchUserProfile();
             } else if ((done.data as { code?: string } | null)?.code === "last_sign_in_method") {
-                showError(t("sso.links.lastWayIn"));
+                showError(t(lastWayKey(p)));
             } else {
                 showError(mfaErrorMessage(t, done.data, responseError(done.res, done.data, t("sso.links.failed"))));
             }
@@ -102,7 +120,6 @@ export function SsoLinks() {
                                     {p.linked ? <Chip tone="success">{t("sso.links.linked")}</Chip> : <span className="text-xs text-muted-foreground">{t("sso.links.notLinked")}</span>}
                                     {!p.enabled && <Chip>{t("sso.links.off")}</Chip>}
                                 </p>
-                                {lastOne && <p className="mt-0.5 text-xs text-muted-foreground">{t("sso.links.lastWayInHint")}</p>}
                             </div>
                             {p.linked ? (
                                 <Button size="sm" variant="outline" className="ml-auto" disabled={busy !== null || lastOne} onClick={() => setUnlinking(p)}>
@@ -115,6 +132,8 @@ export function SsoLinks() {
                                     {t("sso.links.link")}
                                 </Button>
                             )}
+                            {/* 自己一行：手機上夾在圖示和按鈕中間只剩幾個字寬。/ A line of its own: on a phone, between the icon and the button, it was a few characters wide. */}
+                            {lastOne && <p className="basis-full pl-11 text-xs text-muted-foreground">{t(lastWayKey(p))}</p>}
                         </li>
                     );
                 })}
@@ -127,9 +146,8 @@ export function SsoLinks() {
                     confirmText={t("sso.links.unlink")}
                     isDestructive
                     onConfirm={() => {
-                        const id = unlinking.id;
                         setUnlinking(null);
-                        void unlink(id);
+                        void unlink(unlinking);
                     }}
                     onClose={() => setUnlinking(null)}
                 />

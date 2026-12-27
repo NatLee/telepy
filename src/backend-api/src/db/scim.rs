@@ -103,6 +103,13 @@ pub async fn managers(db: &Db) -> sqlx::Result<std::collections::HashMap<i64, St
     Ok(rows.into_iter().collect())
 }
 
+/// 管理這個帳號的提供者，開著的才算（它的密碼歸不歸 Telepy 管）。/ The provider that manages this account, if it is
+/// switched on (whether its password is up to Telepy).
+pub async fn manager_of(db: &Db, user_id: i64) -> sqlx::Result<Option<String>> {
+    let sql = format!("SELECT p.name FROM {USER} s JOIN telepy_oidc_provider p ON p.id = s.provider_id WHERE s.user_id = ? AND s.deleted = 0 AND p.enabled = 1 ORDER BY p.id LIMIT 1");
+    sqlx::query_scalar(&sql).bind(user_id).fetch_optional(&db.read).await
+}
+
 /// (帳號數, 群組數)。/ (accounts, groups) a provider manages.
 pub async fn counts(db: &Db) -> sqlx::Result<std::collections::HashMap<i64, (i64, i64)>> {
     let mut out: std::collections::HashMap<i64, (i64, i64)> = std::collections::HashMap::new();

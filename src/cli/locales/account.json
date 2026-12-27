@@ -523,6 +523,10 @@
     "ja": "このアカウントには Telepy のパスワードがありません（Google かシングルサインオンでサインインしています）。\nGoogle だけの場合は、最初のパスワードを Web アプリで設定できます：環境設定 → セキュリティ（{web}）。シングルサインオンと連携しているアカウントには、パスワードを付けられません。",
     "zh-TW": "你的帳號沒有 Telepy 密碼：它用 Google 或單一登入來登入。\n只用 Google 的話，可以在網頁上設定第一個密碼：偏好設定 → 安全性（{web}）。連結了單一登入的帳號不能設密碼。"
   },
+  "Your account signs in through {provider}, so its password is managed there, not in Telepy.": {
+    "ja": "このアカウントは {provider} でサインインするので、パスワードは Telepy ではなく、そちらで管理されています。",
+    "zh-TW": "你的帳號透過 {provider} 登入，密碼由那邊管理，不在 Telepy。"
+  },
   "Your recovery codes are the ones you already have, so nothing was written to {path}. For a new set saved to a file: telepy mfa recovery-codes --save-codes {path}": {
     "ja": "リカバリーコードは今お持ちのものなので、{path} には何も書き込んでいません。新しいセットをファイルに保存するには：telepy mfa recovery-codes --save-codes {path}",
     "zh-TW": "你的復原碼還是原本那些，所以沒有寫入 {path}。要一組新的並存到檔案：telepy mfa recovery-codes --save-codes {path}"
@@ -718,6 +722,10 @@
   "{prompt}: ": {
     "ja": "{prompt}：",
     "zh-TW": "{prompt}："
+  },
+  "{provider} manages your account, so its password is set there, not in Telepy.": {
+    "ja": "{provider} がアカウントを管理しています。パスワードは Telepy ではなく、そちらで設定します。",
+    "zh-TW": "你的帳號由 {provider} 管理，密碼要到那邊設定，不在 Telepy。"
   },
   "{waiting} waiting for approval (telepy admin users ls --pending)": {
     "ja": "承認待ち {waiting} 件（telepy admin users ls --pending）",

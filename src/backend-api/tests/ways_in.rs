@@ -156,7 +156,7 @@ async fn single_sign_on_keeps_a_way_in_and_switched_off_providers_do_not_count()
     let r = app.patch(&format!("/api/site/oidc/{corp}"), Some(&admin), json!({"enabled": false, "confirm_lock_out": true})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let ev: String = sqlx::query_scalar("SELECT message FROM telepy_gateway_event WHERE event = 'sso_provider' ORDER BY id DESC LIMIT 1").fetch_one(&app.state.db.read).await.unwrap();
-    assert_eq!(ev, "root turned off the sign-in provider corp SSO; sam can't sign in until it is back on");
+    assert_eq!(ev, "root turned off the sign-in provider corp SSO; left without a way to sign in: sam");
     let r = app.patch(&format!("/api/site/oidc/{corp}"), Some(&admin), json!({"enabled": true})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
 
@@ -164,4 +164,98 @@ async fn single_sign_on_keeps_a_way_in_and_switched_off_providers_do_not_count()
     add_passkey(&app, &web, &mut Browser::new(), "laptop", None).await;
     let r = app.delete(&format!("/api/site/oidc/{corp}"), Some(&admin)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+}
+
+/// 收掉一個提供者，照畫面說的走得完：開著的時候，只靠它登入的人密碼歸它管；關掉之後它誰都放不進來，密碼就歸 Telepy，
+/// 管理員給得了重設連結或臨時密碼，本人也能自己設，每個人都有別的方式之後就刪得掉。沒用過的連結還不算一個方式；提供者
+/// 又打開，連結就先不能用（連結頁一打開就說），還沒換掉的臨時密碼則仍然是 Telepy 的事。
+/// Retiring a provider goes the way the dialogs say. While it is on, the passwords of those who sign in only through it
+/// are its business. Switched off it lets nobody in, so they are Telepy's: an administrator can hand out a reset link or
+/// a temporary password, people can set one themselves, and once everybody has another way in it can be deleted. A link
+/// nobody has used is no way in yet, and while the provider is on again it can't be used (the link's page says so as it
+/// opens); a temporary password nobody has replaced yet stays Telepy's business.
+#[tokio::test]
+async fn a_provider_can_be_retired_without_leaving_anybody_outside() {
+    let app = app_with_public_url().await;
+    let admin = app.login("root", "pw").await;
+    let corp = provider(&app, "corp", true).await;
+    let (sam, _) = passwordless(&app, "sam").await;
+    let (una, _) = passwordless(&app, "una").await;
+    let (vic, vic_web) = passwordless(&app, "vic").await;
+    for user in [sam, una, vic] {
+        link(&app, user, corp).await;
+    }
+    let now = telepy_server::util::now_db();
+    let row = "INSERT INTO telepy_scim_user (provider_id, user_id, user_name, created_at, updated_at) VALUES (?, ?, 'una@corp.test', ?, ?)";
+    sqlx::query(row).bind(corp).bind(una).bind(&now).bind(&now).execute(&app.state.db.write).await.unwrap();
+    let (app, admin) = (&app, admin.as_str());
+    let switch = |on: bool| async move {
+        let r = app.patch(&format!("/api/site/oidc/{corp}"), Some(admin), json!({"enabled": on, "confirm_lock_out": true})).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    };
+    let managed = |user: i64| async move { app.get(&format!("/api/user/users/{user}/password"), Some(admin)).await.json["managed_by"].clone() };
+    let delete = || async move {
+        let r = app.delete(&format!("/api/site/oidc/{corp}"), Some(admin)).await;
+        (r.status, r.json["users"].clone())
+    };
+    let own_password = |body: Value| app.post("/api/auth/password", Some(&vic_web), body);
+    let first_password = || own_password(json!({"new_password": "vic's own password"}));
+    let temporary = |password: &'static str| async move {
+        let r = app.post(&format!("/api/user/users/{una}/temporary-password"), Some(admin), json!({"password": password})).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    };
+    // 網頁先知道設不了，就不會讓人打完兩次新密碼才說不行。/ The page knows beforehand, not after the password was typed twice.
+    let told = || async { app.get("/api/auth/user/profile", Some(&vic_web)).await.json.get("password_managed_by").cloned() };
+
+    assert_eq!(managed(sam).await, json!({"kind": "sso", "provider": "corp SSO"}));
+    assert_eq!(managed(una).await, json!({"kind": "scim", "provider": "corp SSO"}));
+    assert_eq!(told().await, Some(json!({"kind": "sso", "provider": "corp SSO"})));
+    assert_eq!(first_password().await.json["code"], "password_managed_elsewhere");
+    assert_eq!(delete().await, (StatusCode::CONFLICT, json!(["sam", "una", "vic"])));
+
+    switch(false).await;
+    let ev: String = sqlx::query_scalar("SELECT message FROM telepy_gateway_event WHERE event = 'sso_provider' ORDER BY id DESC LIMIT 1").fetch_one(&app.state.db.read).await.unwrap();
+    assert_eq!(ev, "root turned off the sign-in provider corp SSO; left without a way to sign in: sam, una, vic");
+    for user in [sam, una, vic] {
+        assert_eq!(managed(user).await, Value::Null, "user {user}");
+    }
+    // 有這一欄、是 null：`telepy password` 靠它分辨是沒有人管，還是舊伺服器沒說。/ The field is there and null: `telepy
+    // password` tells by it whether nobody is in charge or an older server didn't say.
+    assert_eq!(told().await, Some(Value::Null));
+    let r = app.post(&format!("/api/user/users/{sam}/password-link"), Some(admin), json!({})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    let sams = json!({"token": r.json["token"], "password": "sam's own password"});
+    temporary("Temp-4821-pass").await;
+    let r = first_password().await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(delete().await, (StatusCode::CONFLICT, json!(["sam"])), "a link that hasn't been used is no way in yet");
+
+    switch(true).await;
+    assert_eq!(told().await, Some(Value::Null), "vic has a password now, and changes it like anybody");
+    let r = own_password(json!({"current_password": "vic's own password", "new_password": "vic's second password"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    // 臨時密碼忘了或過期了，還能再給一組；una 換成自己的之後，才又歸提供者管。/ Forgotten or run out, a temporary password
+    // can be given again; once una has replaced it, the provider is in charge again.
+    assert_eq!(managed(una).await, Value::Null);
+    temporary("Temp-9317-pass").await;
+    let r = app.post("/api/auth/token", None, json!({"username": "una", "password": "Temp-9317-pass"})).await;
+    let web = r.json["access_token"].as_str().unwrap_or_else(|| panic!("{}", r.text)).to_string();
+    let r = app.post("/api/auth/password", Some(&web), json!({"current_password": "Temp-9317-pass", "new_password": "una's own password"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(managed(una).await, json!({"kind": "scim", "provider": "corp SSO"}));
+    // sam 的連結：頁面一打開就說現在不能用，不是等人打完兩次密碼。/ sam's link: its page says so as it opens, not after a
+    // password was typed twice.
+    for step in ["check", "redeem"] {
+        let r = app.post(&format!("/api/auth/password-link/{step}"), None, sams.clone()).await;
+        let said = [&r.json["code"], &r.json["kind"], &r.json["provider"]];
+        assert_eq!((r.status, said.map(|s| s.as_str())), (StatusCode::BAD_REQUEST, ["password_managed_elsewhere", "sso", "corp SSO"].map(Some)), "{step}: {}", r.text);
+    }
+    switch(false).await;
+    let r = app.post("/api/auth/password-link/check", None, sams.clone()).await;
+    assert_eq!((r.status, r.json["username"].as_str()), (StatusCode::OK, Some("sam")), "{}", r.text);
+    let r = app.post("/api/auth/password-link/redeem", None, sams).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = app.post("/api/auth/token", None, json!({"username": "sam", "password": "sam's own password"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(delete().await.0, StatusCode::OK);
 }
