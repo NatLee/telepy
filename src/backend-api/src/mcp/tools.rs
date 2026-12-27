@@ -718,7 +718,8 @@ impl TelepyMcp {
                 };
                 self.audit(&p, "shell_send", started, Audit { session: Some(&s), detail: Some(detail), bytes_out: Some(r.sent as i64), error, ..Default::default() }).await;
                 match refused {
-                    Some(msg) => Ok(fail(msg)),
+                    // 被擋下的那一行之前跑過的，提醒照樣說。/ What ran before the line that was held keeps its reminders.
+                    Some(msg) => Ok(fail(r.reminders.iter().fold(msg, |said, reminder| format!("{said}\nAbout a line that ran before it: {reminder}")))),
                     None => Ok(CallToolResult::structured(json!({ "shell_id": sh.id, "bytes_sent": r.sent, "reminders": r.reminders, "hint": "Call shell_read to see what happened." }))),
                 }
             }
