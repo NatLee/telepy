@@ -948,7 +948,7 @@ impl TelepyMcp {
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for TelepyMcp {
     fn get_info(&self) -> ServerConfig {
-        let mut info = Implementation::new("telepy", env!("CARGO_PKG_VERSION"));
+        let mut info = Implementation::new("telepy", crate::VERSION);
         info.title = Some("Telepy".to_string());
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_server_info(info).with_instructions(INSTRUCTIONS)
     }

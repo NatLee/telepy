@@ -340,6 +340,8 @@ async fn mcp_requires_an_oauth_token() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert!(r.headers.get(header::CONTENT_TYPE).unwrap().to_str().unwrap().starts_with("application/json"));
     assert_eq!(r.json["result"]["serverInfo"]["name"], "telepy");
+    // 跟 `telepy-server --version` 報的是同一個。/ The same one as `telepy-server --version`.
+    assert_eq!(r.json["result"]["serverInfo"]["version"], telepy_server::VERSION);
     assert!(r.json["result"]["instructions"].as_str().unwrap().contains("ssh_session_open"));
     let r = mcp_raw(&app, Some(&token), json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).await;
     let names: HashSet<&str> = r.json["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();

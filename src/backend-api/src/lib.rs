@@ -5,6 +5,17 @@
 /// Output that cannot panic; declared first so the modules after it see the macros.
 #[macro_use]
 pub mod out;
+
+/// 發行版建置時蓋上的版本（`TELEPY_VERSION`，跟 CLI 同一個號碼）；本機建的沒有。
+/// The version stamped on a release build (`TELEPY_VERSION`, the CLI's number); a local build has none.
+pub const RELEASE: Option<&str> = option_env!("TELEPY_VERSION");
+/// 對外報的版本：不是發行版的話，是 Cargo.toml 的 0.1.0（那不是發行版號）。
+/// The version told to others; for a build that is no release, Cargo.toml's 0.1.0 (not a release number).
+pub const VERSION: &str = match RELEASE {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 pub mod access_change;
 pub mod access_recheck;
 pub mod account_name;

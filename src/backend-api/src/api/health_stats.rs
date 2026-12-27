@@ -266,10 +266,8 @@ async fn server_stats(State(state): State<AppState>, AuthUser(me): AuthUser) -> 
 
     let body = json!({
         "server": {
-            // 發行版建置時蓋上的版本（和 CLI 一樣的 TELEPY_VERSION）；本機建的映像沒有 → null（crate 的 0.1.0 不是發行版號）。
-            // The release version stamped at build time (TELEPY_VERSION, as for the CLI); locally built images have none
-            // → null (the crate's 0.1.0 is not a release number).
-            "version": option_env!("TELEPY_VERSION"),
+            // 本機建的映像不是發行版 → null。/ A locally built image is no release → null.
+            "version": crate::RELEASE,
             "started_at": state.started_at.to_rfc3339_opts(SecondsFormat::Secs, true),
             "uptime_secs": state.started.elapsed().as_secs(),
             "now": now.to_rfc3339_opts(SecondsFormat::Secs, true),
