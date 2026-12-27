@@ -78,6 +78,7 @@ fn asked(tunnels: Vec<Value>, slow: Duration) -> (String, Arc<Mutex<Vec<String>>
                     let hosts = json!([
                         { "id": 3, "address": "192.168.1.20", "label": "printer", "hostname": "", "open_ports": [631], "identity": { "kind": "printer" } },
                         { "id": 1, "address": "192.168.1.1", "label": "", "hostname": "router.lan", "open_ports": [80], "gateway": true, "web": [{ "port": 80, "title": "LuCI" }] },
+                        { "id": 5, "address": "192.168.1.30", "label": "nas", "hostname": "", "ssh_port": 22, "open_ports": [22, 2222], "services": [{ "port": 2222, "proto": "ssh" }] },
                     ]);
                     ("200 OK", json!({ "hosts": hosts, "lan": {} }))
                 } else if path.starts_with("/api/snippets") {
@@ -605,6 +606,13 @@ fn other_commands_pick_the_one_thing_they_were_not_given() {
         (&["forward", "nas"], &[("Choose an account on nas", "\x1b[B\r"), ("Choose what to reach behind nas", "\r"), GO], "→ telepy forward nas@backup 192.168.1.1:80\n", 1),
         // 打的帳號原樣留著，不再接一次。/ A typed account stays as typed, not added again.
         (&["forward", "pi@box"], &[("Choose what to reach behind box", "\r"), GO], "→ telepy forward pi@box 192.168.1.1:80\n", 1),
+        // `ssh box/`：選裝置後面的一台。沒看到 SSH 的列著但選不了，所以 Enter 落在有 SSH 的那一台；印出來的是位址，port 是
+        // 掃描認出 SSH 的那個（跟存的不一樣才寫）。/ `ssh box/`: a host behind the device is picked. One no SSH was seen
+        // on is listed and can't be taken, so Enter lands on the one with SSH; the address is printed, with the port a
+        // scan knew as SSH (written because it is not the saved one).
+        (&["ssh", "box/"], &[("Choose a host behind box to open a shell on", "\r")], "→ telepy ssh box/192.168.1.30:2222\n", 1),
+        // 好幾個帳號、沒有預設：先問帳號，再選主機，印一次。/ Several accounts and no default: the account first, then the host, printed once.
+        (&["ssh", "nas/"], &[("Choose an account on nas", "\x1b[B\r"), ("Choose a host behind nas to open a shell on", "nas\r")], "→ telepy ssh nas@backup/192.168.1.30:2222\n", 1),
     ];
     std::thread::scope(|scope| {
         for (args, steps, want, code) in cases {
