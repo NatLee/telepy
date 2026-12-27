@@ -310,6 +310,46 @@ async fn sso_sign_in_creates_finds_and_refuses() {
     assert_eq!(app.get("/api/auth/sign-in-page", None).await.json["sso"], json!([{"slug": "other", "name": "Other"}]));
 }
 
+/// 沒登入成功也記得本來要去哪裡：在登入頁再試一次，就回得去。外面的網址照樣不收。
+/// A sign-in that didn't work still knows where it was going, so trying again from the sign-in page gets there. An
+/// address elsewhere is refused as ever.
+#[tokio::test]
+async fn a_failed_sign_in_keeps_where_it_was_going() {
+    let app = common::spawn().await;
+    let idp = start_idp(None).await;
+    let issuer = idp.lock().unwrap().issuer.clone();
+    let admin = app.login("admin", "pw").await;
+    let r = app.post("/api/site/oidc", Some(&admin), json!({"name": "Corp", "issuer": issuer, "client_id": "telepy"})).await;
+    let id = r.json["created_id"].as_i64().unwrap_or_else(|| panic!("{}", r.text));
+    let start = |next: &str| format!("/api/auth/oidc/corp/start?next={}", urlencoding::encode(next));
+    let mut wrong = Vec::new();
+    for (next, kept) in [("/oauth/authorize?client_id=a&scope=x", "&next=%2Foauth%2Fauthorize%3Fclient_id%3Da%26scope%3Dx"), ("//evil.example", ""), ("", "")] {
+        let mut check = |what: &str, r: &Resp, code: &str| {
+            let want = format!("/login?sso_error={code}&sso_provider=corp{kept}");
+            if location(r) != want {
+                wrong.push(format!("{what}, {next:?}: {}, not {want}", location(r)));
+            }
+        };
+        for (what, answer, same_browser, code) in [
+            ("cancelled there", "error=access_denied", true, "sso_denied"),
+            ("an error there", "error=server_error", true, "sso_provider_error"),
+            ("no account for them", "", true, "sso_not_linked"),
+            ("another browser", "code=x", false, "sso_browser"),
+        ] {
+            app.patch(&format!("/api/site/oidc/{id}"), Some(&admin), json!({"create_users": false})).await;
+            let r = get_with(&app, &start(next), &[], None).await;
+            let (granted, state) = approve(&idp, &location(&r), json!({"sub": "kc-nobody"}));
+            let jar = if same_browser { set_cookies(&r) } else { vec![] };
+            let answer = if answer.is_empty() { format!("code={granted}") } else { answer.to_string() };
+            check(what, &get_with(&app, &format!("/api/auth/oidc/corp/callback?{answer}&state={state}"), &jar, None).await, code);
+        }
+        app.patch(&format!("/api/site/oidc/{id}"), Some(&admin), json!({"enabled": false})).await;
+        check("switched off", &get_with(&app, &start(next), &[], None).await, "sso_unknown");
+        app.patch(&format!("/api/site/oidc/{id}"), Some(&admin), json!({"enabled": true})).await;
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
 /// 允許網域看的是 email，而 email 只有身分提供者說「驗證過」才算數：否則能在那邊自己改 email 的人，填一個允許網域的
 /// 地址就進得來。/ The domain list reads the email, and an email counts only when the provider says it is verified;
 /// otherwise anyone who can edit their own email there gets in by typing an address in an allowed domain.
@@ -380,7 +420,8 @@ async fn linking_unlinking_and_test_sign_ins() {
 
     // 管理員試登入（提供者還沒啟用也可以）：看 claim 與 Telepy 會怎麼做，誰都沒登入、沒建帳號。
     // An admin's test (works before enabling): the claims and what Telepy would do; nobody signed in or created.
-    app.patch(&format!("/api/site/oidc/{id}"), Some(&admin), json!({"enabled": false})).await;
+    let r = app.patch(&format!("/api/site/oidc/{id}"), Some(&admin), json!({"enabled": false, "confirm_lock_out": true})).await;
+    assert_eq!((r.status, r.json["providers"][0]["enabled"].as_bool()), (StatusCode::OK, Some(false)), "{}", r.text);
     let r = app.post(&format!("/api/site/oidc/{id}/test"), Some(&admin), json!({})).await;
     let (r, _) = through(&app, &idp, r.json["url"].as_str().unwrap(), &set_cookies(&r), json!({"sub": "kc-new", "preferred_username": "grace", "groups": ["ops"]})).await;
     let to = location(&r);
@@ -411,6 +452,78 @@ async fn linking_unlinking_and_test_sign_ins() {
     for kind in ["sso_provider", "sso_link"] {
         assert!(r.json.as_array().unwrap().iter().any(|e| e["event"] == kind), "{kind} event: {}", r.text);
     }
+}
+
+/// 不能經由它登入的人，也不能把它連到自己的帳號：不然偏好設定說「已連結」，用的時候卻進不來。每一種都跟登入的回答比對。
+/// Whoever may not sign in through it can't link it either: Preferences would say "Linked", and it would let them in
+/// nowhere. Every case is compared with what a sign-in answers.
+#[tokio::test]
+async fn linking_takes_who_a_sign_in_takes() {
+    let app = common::spawn().await;
+    let idp = start_idp(None).await;
+    let issuer = idp.lock().unwrap().issuer.clone();
+    let (admin, erin) = app.admin_and_user("admin", "erin").await;
+    let r = app.post("/api/site/oidc", Some(&admin), json!({"name": "Corp", "issuer": issuer, "client_id": "telepy", "required_groups": ["staff"], "allowed_domains": ["corp.example"]})).await;
+    let id = r.json["created_id"].as_i64().unwrap_or_else(|| panic!("{}", r.text));
+    let link = |claims: Value| {
+        let (app, idp, erin) = (&app, &idp, &erin);
+        async move {
+            let r = app.post(&format!("/api/auth/oidc/links/{id}"), Some(erin), json!({"password": "pw"})).await;
+            assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+            location(&through(app, idp, r.json["url"].as_str().unwrap(), &set_cookies(&r), claims).await.0)
+        }
+    };
+    let mut wrong = Vec::new();
+    for (claims, code) in [
+        (json!({"sub": "e", "email": "erin@corp.example", "email_verified": true}), "sso_no_groups"),
+        (json!({"sub": "e", "email": "erin@corp.example", "email_verified": true, "groups": ["guests"]}), "sso_group_not_allowed"),
+        (json!({"sub": "e", "email": "erin@other.example", "email_verified": true, "groups": ["staff"]}), "sso_domain_not_allowed"),
+        (json!({"sub": "e", "email": "erin@corp.example", "groups": ["staff"]}), "sso_email_unverified"),
+        (json!({"sub": "e", "groups": ["staff"]}), "sso_no_email"),
+    ] {
+        let signing_in = sign_in(&app, &idp, "corp", claims.clone()).await.unwrap_err();
+        let linking = link(claims).await;
+        if (signing_in.as_str(), linking.as_str()) != (code, format!("/tunnels/sso?error={code}&provider=corp").as_str()) {
+            wrong.push(format!("{code}: a sign-in {signing_in}, linking {linking}"));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+    assert_eq!(app.get("/api/auth/oidc/links", Some(&erin)).await.json["providers"][0]["linked"], false);
+    let in_the_group = json!({"sub": "e", "email": "erin@corp.example", "email_verified": true, "groups": ["guests", "staff"]});
+    assert_eq!(link(in_the_group.clone()).await, "/tunnels/sso?linked=corp");
+    assert_eq!(whoami(&app, &sign_in(&app, &idp, "corp", in_the_group).await.unwrap()).await, "erin");
+}
+
+/// 人在提供者那邊的時候，管理員把它關掉了：回來也進不來、連不上，跟再按一次按鈕一樣。
+/// Switched off by an administrator while somebody was there: coming back signs nobody in and links nothing, the same as
+/// pressing the button again would.
+#[tokio::test]
+async fn a_provider_switched_off_on_the_way_lets_nobody_in() {
+    let app = common::spawn().await;
+    let idp = start_idp(None).await;
+    let issuer = idp.lock().unwrap().issuer.clone();
+    let (admin, erin) = app.admin_and_user("admin", "erin").await;
+    let r = app.post("/api/site/oidc", Some(&admin), json!({"name": "Corp", "issuer": issuer, "client_id": "telepy"})).await;
+    let id = r.json["created_id"].as_i64().unwrap_or_else(|| panic!("{}", r.text));
+    let linking = app.post(&format!("/api/auth/oidc/links/{id}"), Some(&erin), json!({"password": "pw"})).await;
+    let mut wrong = Vec::new();
+    for (what, path, jar, want) in [
+        ("a sign-in", "/api/auth/oidc/corp/start", vec![], "/login?sso_error=sso_unknown&sso_provider=corp"),
+        ("linking", linking.json["url"].as_str().unwrap(), set_cookies(&linking), "/tunnels/sso?error=sso_unknown&provider=corp"),
+    ] {
+        let there = get_with(&app, path, &jar, None).await;
+        // 兩種各是一個沒見過的身分，前一個的結果不會變成後一個的。/ Somebody unknown each time, so one's outcome isn't the other's.
+        let (code, state) = approve(&idp, &location(&there), json!({"sub": what, "email": "new@corp.example"}));
+        app.patch(&format!("/api/site/oidc/{id}"), Some(&admin), json!({"enabled": false})).await;
+        let back = get_with(&app, &format!("/api/auth/oidc/corp/callback?code={code}&state={state}"), &set_cookies(&there), None).await;
+        app.patch(&format!("/api/site/oidc/{id}"), Some(&admin), json!({"enabled": true})).await;
+        if location(&back) != want {
+            wrong.push(format!("{what}: {}, not {want}", location(&back)));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+    assert!(telepy_server::db::users::by_username(&app.state.db, "new").await.unwrap().is_none(), "no account was made");
+    assert_eq!(app.get("/api/auth/oidc/links", Some(&erin)).await.json["providers"][0]["linked"], false);
 }
 
 /// 提供者在原地確認是本人用的一套：一個提供者、一個經由它進來的人（沒有密碼），登入是一小時前。
@@ -577,10 +690,10 @@ async fn coming_back_too_late_goes_back_where_it_set_off() {
     for (state, purpose, back) in [
         ("late-confirm", Purpose::Confirm { user_id: t.kim, sid: 1, next: "/oauth/device".into() }, "/oauth/device?confirm_error=sso_expired&confirm_by=corp"),
         ("late-link", Purpose::Link { user_id: t.kim }, "/tunnels/sso?error=sso_expired&provider=corp"),
-        ("late-login", Purpose::Login, "/login?sso_error=sso_expired&sso_provider=corp"),
+        ("late-login", Purpose::Login { next: Some("/oauth/device".into()) }, "/login?sso_error=sso_expired&sso_provider=corp&next=%2Foauth%2Fdevice"),
     ] {
         let created = std::time::Instant::now() - PENDING_TTL - std::time::Duration::from_secs(1);
-        let pending = Pending { provider_id: t.provider, slug: "corp".into(), nonce: "n".into(), verifier: "v".into(), next: None, purpose, redirect_uri: String::new(), binding: String::new(), created };
+        let pending = Pending { provider_id: t.provider, slug: "corp".into(), nonce: "n".into(), verifier: "v".into(), purpose, redirect_uri: String::new(), binding: String::new(), created };
         t.app.state.oidc_flows.put_pending(state.into(), pending);
         let r = get_with(&t.app, &format!("/api/auth/oidc/corp/callback?code=c&state={state}"), &[], None).await;
         assert_eq!(location(&r), back, "{state}");

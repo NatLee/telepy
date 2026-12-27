@@ -115,8 +115,14 @@ fn fail_url(purpose: Option<&Purpose>, code: &str, slug: &str) -> String {
     match purpose {
         Some(Purpose::Link { .. } | Purpose::Test { .. }) => format!("/tunnels/sso?error={code}&provider={}", enc(slug)),
         Some(Purpose::Confirm { next, .. }) => back_with(next, &[("confirm_error", code), ("confirm_by", slug)]),
-        Some(Purpose::Login) | None => format!("/login?sso_error={code}&sso_provider={}", enc(slug)),
+        Some(Purpose::Login { next }) => format!("/login?sso_error={code}&sso_provider={}{}", enc(slug), and_next(next)),
+        None => format!("/login?sso_error={code}&sso_provider={}", enc(slug)),
     }
+}
+
+/// 登入頁網址的尾巴：登入之後要去的地方。/ The end of a sign-in page address: where to go after signing in.
+fn and_next(next: &Option<String>) -> String {
+    next.as_deref().map(|n| format!("&next={}", enc(n))).unwrap_or_default()
 }
 
 /// 從哪裡開始都不知道時，確認完回到的地方：通道清單，偏好設定開在「安全性」。/ Where a confirmation goes back to when the page didn't say: the tunnels list with Security open in Preferences.
@@ -164,6 +170,18 @@ fn domain_verdict(allowed: &[String], email: Option<&str>, verified: Option<bool
     }
 }
 
+/// 這個人為什麼不能經由這個提供者登入（網域、群組）；`None` = 可以。登入、連結、確認是本人都照這一條。
+/// Why this person may not sign in through this provider (the domain, the groups); `None` = they may. Signing in, linking
+/// and confirming it's them all go by it.
+fn turned_away(p: &Provider, claims: &Claims) -> Option<&'static str> {
+    domain_problem(p, claims).or_else(|| roles::allowed(&p.required(), claim_groups(p, claims).as_deref()).err())
+}
+
+/// 關掉的提供者只有管理員試登入時能用。/ A provider that is switched off is only there for an administrator's test.
+fn usable(p: &Provider, purpose: &Purpose) -> bool {
+    p.enabled || matches!(purpose, Purpose::Test { .. })
+}
+
 /// 這次登入會落到哪個帳號。/ Which account a sign-in lands in.
 enum Plan {
     /// 已經連結過。/ Linked before.
@@ -178,10 +196,7 @@ enum Plan {
 }
 
 async fn plan(state: &AppState, p: &Provider, claims: &Claims) -> ApiResult<Plan> {
-    if let Some(code) = domain_problem(p, claims) {
-        return Ok(Plan::Refuse(code));
-    }
-    if let Err(code) = roles::allowed(&p.required(), claim_groups(p, claims).as_deref()) {
+    if let Some(code) = turned_away(p, claims) {
         return Ok(Plan::Refuse(code));
     }
     if let Some(uid) = db::oidc::user_for(&state.db, p.id, &claims.sub).await? {
@@ -356,7 +371,7 @@ async fn link(state: &AppState, p: &Provider, claims: &Claims, user_id: i64) -> 
         "sso_failed"
     };
     let user = db::users::by_id(&state.db, user_id).await.map_err(fail)?.filter(|u| u.is_active).ok_or("account_disabled")?;
-    if let Some(code) = domain_problem(p, claims) {
+    if let Some(code) = turned_away(p, claims) {
         return Err(code);
     }
     match db::oidc::user_for(&state.db, p.id, &claims.sub).await.map_err(fail)? {
@@ -382,9 +397,6 @@ async fn confirm(state: &AppState, p: &Provider, claims: &Claims, user_id: i64, 
         tracing::error!(provider = p.slug, error = ?e, "[OIDC] confirming failed");
         "sso_failed"
     };
-    if !p.enabled {
-        return Err("sso_unknown");
-    }
     let linked = db::oidc::sub_for(&state.db, p.id, user_id).await.map_err(|e| fail(e.into()))?;
     if linked.as_deref() != Some(claims.sub.as_str()) {
         tracing::warn!(provider = p.slug, user_id, "[OIDC] confirmed as another identity");
@@ -581,7 +593,7 @@ async fn start(State(state): State<AppState>, Path(slug): Path<String>, Query(q)
     let mut cookies = Vec::new();
     // 連結 / 試登入：意圖要是同一個瀏覽器建立的。/ A link / test intent must come from this browser.
     let purpose = match q.intent.as_deref().filter(|i| !i.is_empty()) {
-        None => Purpose::Login,
+        None => Purpose::Login { next: proto::safe_next(q.next.as_deref()) },
         Some(intent) => {
             let name = flow::intent_cookie(intent);
             cookies.push(clear_cookie(&name, secure));
@@ -598,8 +610,7 @@ async fn start(State(state): State<AppState>, Path(slug): Path<String>, Query(q)
     };
     let fail = |code: &str, cookies: Vec<String>| found(fail_url(Some(&purpose), code, &slug), cookies);
     let p = match db::oidc::by_slug(&state.db, &slug).await {
-        // 管理員可以先試再啟用。/ Admins may test a provider before enabling it.
-        Ok(Some(p)) if p.enabled || matches!(purpose, Purpose::Test { .. }) => p,
+        Ok(Some(p)) if usable(&p, &purpose) => p,
         Ok(_) => return fail("sso_unknown", cookies),
         Err(e) => {
             tracing::error!(error = %e, "[OIDC] provider lookup failed");
@@ -628,13 +639,9 @@ async fn start(State(state): State<AppState>, Path(slug): Path<String>, Query(q)
         }
     };
     cookies.push(cookie(&flow::cookie_name(&state_token), &binding, secure, flow::PENDING_TTL.as_secs()));
-    let next = match &purpose {
-        Purpose::Login => proto::safe_next(q.next.as_deref()),
-        _ => None,
-    };
     state.oidc_flows.put_pending(
         state_token,
-        Pending { provider_id: p.id, slug: p.slug.clone(), nonce, verifier, next, purpose, redirect_uri, binding: flow::hash(&binding), created: std::time::Instant::now() },
+        Pending { provider_id: p.id, slug: p.slug.clone(), nonce, verifier, purpose, redirect_uri, binding: flow::hash(&binding), created: std::time::Instant::now() },
     );
     found(url, cookies)
 }
@@ -681,7 +688,8 @@ async fn callback(State(state): State<AppState>, Path(slug): Path<String>, Query
     }
     let Some(code) = q.code.filter(|c| !c.is_empty()) else { return fail("sso_failed", cookies) };
     let p = match db::oidc::by_id(&state.db, pending.provider_id).await {
-        Ok(Some(p)) => p,
+        Ok(Some(p)) if usable(&p, &purpose) => p,
+        // 人在那邊的時候，它被刪了或關了。/ Deleted or switched off while they were there.
         _ => return fail("sso_unknown", cookies),
     };
     let (claims, id_token) = {
@@ -709,27 +717,26 @@ async fn callback(State(state): State<AppState>, Path(slug): Path<String>, Query
         }
     };
     let ticket_binding = proto::random_token(32);
-    match purpose {
-        Purpose::Login => match sign_in(&state, &p, &claims, &id_token, &meta).await {
+    match &purpose {
+        Purpose::Login { next } => match sign_in(&state, &p, &claims, &id_token, &meta).await {
             Ok(v) => {
                 let ticket = state.oidc_flows.put_ticket(Outcome::Login(v), flow::hash(&ticket_binding));
                 cookies.push(cookie(&flow::ticket_cookie(&ticket), &ticket_binding, secure, flow::TICKET_TTL.as_secs()));
-                let next = pending.next.map(|n| format!("&next={}", enc(&n))).unwrap_or_default();
-                found(format!("/login?sso={ticket}{next}"), cookies)
+                found(format!("/login?sso={ticket}{}", and_next(next)), cookies)
             }
             Err(code) => fail(code, cookies),
         },
-        Purpose::Link { user_id } => match link(&state, &p, &claims, user_id).await {
+        Purpose::Link { user_id } => match link(&state, &p, &claims, *user_id).await {
             Ok(()) => found(format!("/tunnels/sso?linked={}", enc(&p.slug)), cookies),
             Err(code) => fail(code, cookies),
         },
-        Purpose::Confirm { user_id, sid, ref next } => match confirm(&state, &p, &claims, user_id, sid).await {
+        Purpose::Confirm { user_id, sid, next } => match confirm(&state, &p, &claims, *user_id, *sid).await {
             Ok(()) => found(back_with(next, &[("confirmed", &p.slug)]), cookies),
             Err(code) => fail(code, cookies),
         },
         Purpose::Test { user_id } => match test_report(&state, &p, &claims).await {
             Ok(report) => {
-                let ticket = state.oidc_flows.put_ticket(Outcome::Test { user_id, claims: report }, flow::hash(&ticket_binding));
+                let ticket = state.oidc_flows.put_ticket(Outcome::Test { user_id: *user_id, claims: report }, flow::hash(&ticket_binding));
                 cookies.push(cookie(&flow::ticket_cookie(&ticket), &ticket_binding, secure, flow::TICKET_TTL.as_secs()));
                 found(format!("/tunnels/sso?test={ticket}&provider={}", enc(&p.slug)), cookies)
             }

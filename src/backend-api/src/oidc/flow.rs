@@ -29,7 +29,10 @@ pub const COOKIE_PREFIX: &str = "telepy_oidc_";
 /// 這次登入要做什麼。/ What a sign-in is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Purpose {
-    Login,
+    /// `next`：登入之後打開的站內路徑（`safe_next` 檢查過）。沒登入成功也帶回登入頁，再試一次還是到得了那裡。
+    /// `next`: the same-site path to open after signing in (checked by `safe_next`). A sign-in that didn't work takes it
+    /// back to the sign-in page too, so trying again still ends there.
+    Login { next: Option<String> },
     /// 已登入的人把這個身分提供者的帳號連到自己。/ A signed-in person links their account at this provider.
     Link { user_id: i64 },
     /// 管理員試登入：只看拿到什麼 claim，不建帳號、不登入。/ An admin's test: see the claims, sign nobody in.
@@ -45,7 +48,6 @@ pub struct Pending {
     pub slug: String,
     pub nonce: String,
     pub verifier: String,
-    pub next: Option<String>,
     pub purpose: Purpose,
     /// start 時用的 redirect_uri（換 code 時必須一字不差）。/ The redirect_uri sent at start (the exchange repeats it).
     pub redirect_uri: String,
@@ -215,7 +217,7 @@ mod tests {
     use super::*;
 
     fn pending(binding: &str) -> Pending {
-        Pending { provider_id: 1, slug: "okta".into(), nonce: "n".into(), verifier: "v".into(), next: None, purpose: Purpose::Login, redirect_uri: "https://t/cb".into(), binding: hash(binding), created: Instant::now() }
+        Pending { provider_id: 1, slug: "okta".into(), nonce: "n".into(), verifier: "v".into(), purpose: Purpose::Login { next: None }, redirect_uri: "https://t/cb".into(), binding: hash(binding), created: Instant::now() }
     }
 
     #[test]
@@ -243,7 +245,7 @@ mod tests {
         f.put_pending("older".into(), set_off(PENDING_KEPT));
         // 之後有人出發，太舊的就在那時清掉。/ Somebody sets off later, and that is when the oldest are cleared.
         f.put_pending("new".into(), pending("b"));
-        assert_eq!(f.take_pending("old").err(), Some(Some(Purpose::Login)), "expired, and what it was for");
+        assert_eq!(f.take_pending("old").err(), Some(Some(Purpose::Login { next: None })), "expired, and what it was for");
         assert_eq!(f.take_pending("older").err(), Some(None), "forgotten");
         for i in 0..CAP + 10 {
             f.put_pending(format!("s{i}"), pending("b"));

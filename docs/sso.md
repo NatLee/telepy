@@ -67,7 +67,7 @@ After the account is decided, the usual rules apply: a disabled account stays ou
 
 Your provider already knows who is in which team. Telepy can use that, under **Groups and roles** in the provider's settings:
 
-- **Only these groups may sign in**: people outside every listed group are turned away at this provider's button. Empty = anyone the provider lets in.
+- **Only these groups may sign in**: people outside every listed group are turned away at this provider's button, and can't link their account to it either. Empty = anyone the provider lets in.
 - **Provider group → Telepy**: a provider group can make someone an **administrator**, give them a Telepy **role**, or put them in a Telepy **group**. The two are kept apart on purpose:
   - A **role** (Users & access → Roles) carries feature rules: who may use the terminal, files, the remote desktop and so on. A role never appears in share dialogs and never gives anyone a tunnel.
   - A **group** (Users & access → Groups) is for sharing: tunnel owners see it in their share dialog, and every member gets the tunnels shared with it. A group never turns a feature on or off.
@@ -120,7 +120,7 @@ Outside the admin area people never see this split: every group just says who ke
 Anyone can link their own account in **Preferences → Security → Single sign-on**:
 
 1. Press **Link** next to the provider and confirm it's you: with your passkey or a code if your account has two-step sign-in, otherwise as when [adding the first second step](./accounts.md#adding-two-step-sign-in), usually with your Telepy password. If another single sign-on provider confirmed it, you are back on this page first: press **Link** once more.
-2. Sign in at the provider. You come back to a page that says the account is linked.
+2. Sign in at the provider. You come back to a page that says the account is linked. An account the provider's button would turn away, because of its email domain or its groups, can't be linked.
 
 From then on the provider's button signs you in to that account. **Unlink** removes the link; with two-step sign-in, it asks for that first. Telepy won't let you unlink your last way in: keep a password, a passkey, or another link first.
 
