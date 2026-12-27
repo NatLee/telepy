@@ -247,9 +247,12 @@ async fn a_temporary_password_removes_two_step_sign_in_and_the_person_must_repla
 
     let r = app.post(&format!("/api/user/users/{bob}/temporary-password"), Some(&admin), json!({"password": "bob"})).await;
     assert_eq!(r.json["rule"], "too_short", "{}", r.text);
-    let r = app.post(&format!("/api/user/users/{bob}/temporary-password"), Some(&admin), json!({"password": "Temp-4821-pass"})).await;
+    let r = app.post(&format!("/api/user/users/{bob}/temporary-password"), Some(&admin), json!({"password": "Temp-1234-pass"})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert_eq!((r.json["signed_out"].as_i64(), r.json["factors_removed"].as_bool()), (Some(1), Some(true)));
+    // 那一組弄丟了，再給一組：兩步驟還是要重新設定。/ That one got lost and another is given: two-step sign-in is still to be set up again.
+    let r = app.post(&format!("/api/user/users/{bob}/temporary-password"), Some(&admin), json!({"password": "Temp-4821-pass"})).await;
+    assert_eq!((r.status, r.json["factors_removed"].as_bool()), (StatusCode::OK, Some(false)), "{}", r.text);
     assert_eq!(app.get("/api/auth/user/profile", Some(&bob_web)).await.status, StatusCode::UNAUTHORIZED);
     let st = app.get(&format!("/api/user/users/{bob}/password"), Some(&admin)).await.json;
     assert_eq!((st["pending"]["password"].as_bool(), st["pending"]["factor"].as_bool(), st["pending"]["expired"].as_bool()), (Some(true), Some(true), Some(false)), "{st}");
@@ -280,7 +283,7 @@ async fn a_temporary_password_removes_two_step_sign_in_and_the_person_must_repla
     assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text);
     assert_eq!(app.get("/api/auth/user/profile", Some(&web)).await.json["mfa_missing"], json!([]));
     let ev = events(&app, "password_temporary").await;
-    assert_eq!(ev, vec!["root set a temporary password for bob; two-step sign-in removed; 1 browser signed out".to_string()]);
+    assert_eq!(ev, ["root set a temporary password for bob; two-step sign-in removed; 1 browser signed out", "root set a temporary password for bob"]);
 
     // 原本沒有第二因素的帳號：只要換密碼。/ An account that had no factor only has to replace the password.
     app.login("carol", "pw").await;
