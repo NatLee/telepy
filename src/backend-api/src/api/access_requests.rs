@@ -14,10 +14,10 @@ use serde_json::{json, Value};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::AppJson;
-use crate::access_change::{self, words, Acting, Ask, Asked, Change, Stopped, Unfit};
+use crate::access_change::{self, words, Acting, Actor, Ask, Asked, Change, Stopped, Unfit};
 use crate::auth::extractor::Delegated;
 use crate::auth::AuthUser;
-use crate::db::{self, access_requests::AccessRequest, tunnels::Tunnel};
+use crate::db::{self, access_requests::AccessRequest, tunnels::Tunnel, users::User};
 use crate::error::{ApiError, ApiResult};
 use crate::permissions::{self, Effective, Permission};
 use crate::state::AppState;
@@ -91,9 +91,15 @@ pub fn human_duration(secs: i64) -> String {
     }
 }
 
-/// 一個申請要的。/ What a request asks for.
+/// 一個申請要的。申請之後被刪掉的登入帳號已經沒有名稱，只說有幾個。/ What a request asks for. Login accounts deleted since have no name any more: only how many there were is told.
 fn asked_for(r: &AccessRequest, names: &HashMap<i64, String>) -> String {
-    let accounts: Vec<String> = r.usernames().iter().filter_map(|i| names.get(i).cloned()).collect();
+    let (there, deleted): (Vec<_>, Vec<_>) = r.usernames().into_iter().map(|id| names.get(&id).cloned()).partition(Option::is_some);
+    let gone = match deleted.len() {
+        0 => None,
+        1 => Some("a deleted account".to_string()),
+        n => Some(format!("{n} deleted accounts")),
+    };
+    let accounts: Vec<String> = there.into_iter().flatten().chain(gone).collect();
     words::asked(&accounts, r.permission.as_deref().and_then(Permission::parse))
 }
 
@@ -246,12 +252,11 @@ async fn decided(state: &AppState, r: &AccessRequest) -> ApiResult<ApiError> {
     Ok(ApiError::new(StatusCode::CONFLICT, json!({ "error": format!("This request was already {}.", r.status), "code": "already_decided", "request": request })))
 }
 
-/// 決定前的共同檢查：申請存在、看得到隧道、我是 owner / ADMIN、不是自己的申請、還在等。
-/// Shared checks before a decision.
-async fn decidable(state: &AppState, me: i64, caller: &Delegated, rid: i64) -> ApiResult<(AccessRequest, Tunnel)> {
+/// 歸我決定的申請，等不等都算：它存在、我看得到那條通道、我是擁有者或 ADMIN、不是我自己提的。`allows` = 這個登入碰得到哪幾條通道：只限某些通道的，別條上的申請對它來說不存在。
+/// A request that is mine to decide, waiting or not: it exists, I can see the tunnel, I am its owner or an ADMIN, and I didn't ask for it myself. `allows` = which tunnels this sign-in reaches: for one limited to some, a request on another does not exist.
+pub(crate) async fn asked_on(state: &AppState, me: i64, allows: impl Fn(i64) -> bool, rid: i64) -> ApiResult<(AccessRequest, Tunnel)> {
     let not_found = || ApiError::not_found("Request not found");
-    // token 只限某些通道的話，別條通道上的申請對它來說不存在。/ For a token limited to some tunnels, a request on another one does not exist.
-    let r = db::access_requests::get(&state.db, rid).await?.filter(|r| caller.allows(r.tunnel_id)).ok_or_else(not_found)?;
+    let r = db::access_requests::get(&state.db, rid).await?.filter(|r| allows(r.tunnel_id)).ok_or_else(not_found)?;
     let (t, eff) = access(state, me, r.tunnel_id).await.map_err(|_| not_found())?;
     if !eff.satisfies(Permission::Admin) {
         return Err(coded(StatusCode::FORBIDDEN, "not_manager", "Only the tunnel owner or an ADMIN sharee can decide access requests."));
@@ -259,6 +264,12 @@ async fn decidable(state: &AppState, me: i64, caller: &Delegated, rid: i64) -> A
     if r.requester_id == me {
         return Err(coded(StatusCode::FORBIDDEN, "own_request", "You can't decide your own request."));
     }
+    Ok((r, t))
+}
+
+/// 同上，而且還在等。/ The same, and it is still waiting.
+async fn decidable(state: &AppState, me: i64, caller: &Delegated, rid: i64) -> ApiResult<(AccessRequest, Tunnel)> {
+    let (r, t) = asked_on(state, me, |tunnel| caller.allows(tunnel), rid).await?;
     if r.status != "pending" {
         return Err(decided(state, &r).await?);
     }
@@ -291,12 +302,13 @@ async fn approve(State(state): State<AppState>, Acting(me, actor, asked): Acting
     };
 
     let names = account_names(&state, t.id).await?;
-    let asked = asked_for(&r, &names);
+    // 只說給了什麼，跟紀錄那一行一樣：申請之後被刪掉的登入帳號，核可了也沒有。/ Only what was given is told, as in the log: a login account deleted since isn't given, approved or not.
+    let given = words::asked(&r.usernames().iter().filter_map(|id| names.get(id).cloned()).collect::<Vec<_>>(), level);
     let ends = utc_minutes(&until);
     state.hub.notify_user(
         r.requester_id,
         &json!({ "action": "ACCESS-REQUEST-DECIDED", "status": "approved", "tunnel_id": t.id, "request_id": r.id, "ends_at": db_to_iso_utc_z(&until),
-                 "details": format!("{} approved your request on \"{}\": {asked} until {ends}", me.username, t.host_friendly_name) }),
+                 "details": format!("{} approved your request on \"{}\": {given} until {ends}", me.username, t.host_friendly_name) }),
     );
     state.webhooks.emit(
         Event::new(Kind::AccessDecided)
@@ -311,17 +323,20 @@ async fn approve(State(state): State<AppState>, Acting(me, actor, asked): Acting
     Ok(Json(request_json(&state, &r, &names).await?))
 }
 
-/// 拒絕。/ Deny.
-#[utoipa::path(post, path = "/api/reverse/access-requests/{rid}/deny", tag = "Tunnel Sharing", security(("bearer" = [])), params(("rid" = i64, Path, description = "Request id")), responses((status = 200, body = super::schemas::AccessRequestItem), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "already_decided, with `request`: how it is now, by whom it was decided", body = super::schemas::ErrorBody)))]
-async fn deny(State(state): State<AppState>, Acting(me, actor, asked): Acting, caller: Delegated, Path(rid): Path<i64>) -> ApiResult<Json<Value>> {
-    asked.not_here()?;
-    let (r, t) = decidable(&state, me.id, &caller, rid).await?;
+/// 拒絕一個還在等的申請，告訴該知道的人；false = 已經有人答過了。要說的先讀好，寫進去之後就只剩說出去：不會拒絕了卻沒有人知道，也沒有記。
+/// Declines a request that waits and tells those who should know; false = it was answered already. What is told is read first, so that once it is
+/// written only the telling is left: it can't be declined without anybody knowing or a line in the log.
+pub(crate) async fn decline(state: &AppState, me: &User, actor: &Actor, r: &AccessRequest, t: &Tunnel) -> ApiResult<bool> {
+    let asked = asked_for(r, &account_names(state, t.id).await?);
+    let requester = username_of(state, Some(r.requester_id)).await?.unwrap_or_default();
+    let deciders = deciders(state, t).await?;
     if !db::access_requests::decide(&state.db, r.id, "denied", Some(me.id), None).await? {
-        return Err(decided(&state, &r).await?);
+        return Ok(false);
     }
-    let names = account_names(&state, t.id).await?;
-    let asked = asked_for(&r, &names);
-    let requester = username_of(&state, Some(r.requester_id)).await?.unwrap_or_default();
+    state
+        .gateway
+        .event("access_request", None, u16::try_from(t.reverse_port).ok(), Some(t.id), format!("access request #{}: {} declined {requester}'s request for {asked}", r.id, words::actor(actor)))
+        .await;
     state.hub.notify_user(
         r.requester_id,
         &json!({ "action": "ACCESS-REQUEST-DECIDED", "status": "denied", "tunnel_id": t.id, "request_id": r.id,
@@ -329,19 +344,26 @@ async fn deny(State(state): State<AppState>, Acting(me, actor, asked): Acting, c
     );
     state.webhooks.emit(
         Event::new(Kind::AccessDecided)
-            .tunnel(&t)
+            .tunnel(t)
             .to([r.requester_id], Some(me.id))
             .data(json!({ "request_id": r.id, "status": "denied", "by": me.username }))
             .link("/tunnels"),
     );
     // 決定的人自己也要刷新（卡片上的待審數）。/ Deciders, the one who decided included (the badge on their cards).
-    state.hub.notify_users(deciders(&state, &t).await?, &json!({ "action": "ACCESS-REQUEST-UPDATED", "tunnel_id": t.id, "request_id": r.id }));
-    state
-        .gateway
-        .event("access_request", None, u16::try_from(t.reverse_port).ok(), Some(t.id), format!("access request #{}: {} declined {requester}'s request for {asked}", r.id, words::actor(&actor)))
-        .await;
+    state.hub.notify_users(deciders, &json!({ "action": "ACCESS-REQUEST-UPDATED", "tunnel_id": t.id, "request_id": r.id }));
+    Ok(true)
+}
+
+/// 拒絕。/ Deny.
+#[utoipa::path(post, path = "/api/reverse/access-requests/{rid}/deny", tag = "Tunnel Sharing", security(("bearer" = [])), params(("rid" = i64, Path, description = "Request id")), responses((status = 200, body = super::schemas::AccessRequestItem), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "already_decided, with `request`: how it is now, by whom it was decided", body = super::schemas::ErrorBody)))]
+async fn deny(State(state): State<AppState>, Acting(me, actor, asked): Acting, caller: Delegated, Path(rid): Path<i64>) -> ApiResult<Json<Value>> {
+    asked.not_here()?;
+    let (r, t) = decidable(&state, me.id, &caller, rid).await?;
+    if !decline(&state, &me, &actor, &r, &t).await? {
+        return Err(decided(&state, &r).await?);
+    }
     let r = db::access_requests::get(&state.db, r.id).await?.unwrap_or(r);
-    Ok(Json(request_json(&state, &r, &names).await?))
+    Ok(Json(request_json(&state, &r, &account_names(&state, t.id).await?).await?))
 }
 
 /// 申請人收回還在等的申請。/ The requester withdraws a pending request.
@@ -388,6 +410,36 @@ mod tests {
         assert_eq!(validate(View, None, &[1], &[1], &[1], H8).unwrap_err().0, "nothing_requested");
         assert_eq!(validate(View, None, &[1], &[1], &[], 60).unwrap_err().0, "bad_duration");
         assert_eq!(validate(View, None, &[1], &[1], &[], MAX_SECS + 1).unwrap_err().0, "bad_duration");
+    }
+
+    /// 申請之後被刪掉的登入帳號沒有名稱了，但還是要說它要過。/ A login account deleted since has no name any more; that it was asked for is still told.
+    #[test]
+    fn what_a_request_wants_is_told_with_accounts_that_are_gone() {
+        let names = HashMap::from([(21, "pi".to_string()), (22, "root".to_string())]);
+        for (ids, permission, want) in [
+            ("[22]", None, "root"),
+            ("[22, 21]", Some("edit"), "root, pi and Edit permission"),
+            ("[99]", None, "a deleted account"),
+            ("[99, 98]", None, "2 deleted accounts"),
+            ("[22, 99]", Some("admin"), "root, a deleted account and Admin permission"),
+            ("[]", Some("edit"), "Edit permission"),
+        ] {
+            let r = AccessRequest {
+                id: 12,
+                tunnel_id: 10,
+                requester_id: 3,
+                username_ids: ids.into(),
+                permission: permission.map(Into::into),
+                duration_secs: H8,
+                reason: String::new(),
+                status: "pending".into(),
+                created_at: "2026-12-24 09:00:00.000000".into(),
+                decided_by_id: None,
+                decided_at: None,
+                ends_at: None,
+            };
+            assert_eq!(asked_for(&r, &names), want, "{ids} {permission:?}");
+        }
     }
 
     #[test]
