@@ -734,7 +734,7 @@ pub(crate) fn pick_ssh_host(hosts: &[Value], tunnel: &Value) -> Result<(Value, u
 /// scan was told, or a copy would use another default one). An address always reads back; the port is written only
 /// when it differs from the saved one. It begins as [`choose::telepy`] says: a `--server` that was typed stays, or a
 /// copy would go to the server whose sign-in is stored.
-pub(crate) fn ssh_hint(hosts: &[Value], telepy: &str, device: &str) -> Option<String> {
+pub(crate) fn ssh_hint(hosts: &[Value], telepy: &str, device: &str, tunnels: &[&str]) -> Option<String> {
     let rank = |h: &Value| if h["gateway"] == true { 1 } else { 2 };
     let mut those: Vec<&Value> = hosts.iter().filter(|h| h["own"] != true && h["missing"] != true && !s(h, "address").is_empty()).collect();
     those.sort_by_key(|h| rank(h));
@@ -742,22 +742,24 @@ pub(crate) fn ssh_hint(hosts: &[Value], telepy: &str, device: &str) -> Option<St
         SshAt::Open(port) => Some((h, port)),
         _ => None,
     })?;
-    // 裝置那一段裡有 `/` 的寫不成這個形式。/ A device part with a `/` in it can't be written in this form.
-    if device.contains('/') {
+    let text = target::ssh_target_text(device, s(h, "address"), Some(port).filter(|p| *p != saved_ssh_port(h)));
+    // 裝置那一段裡有 `/` 的寫不成這個形式；寫出來的字會被讀成一條名稱裡有 `/` 的通道的，照抄會連到那一條：都不寫。
+    // A device part with a `/` in it can't be written in this form, and a word that would be read as a tunnel with a
+    // `/` in its name would, copied, open that tunnel: neither is written.
+    if device.contains('/') || target::names_a_slash_tunnel(&text, tunnels.iter().copied()) {
         return None;
     }
-    let text = target::ssh_target_text(device, s(h, "address"), Some(port).filter(|p| *p != saved_ssh_port(h)));
     Some(format!("{telepy} ssh {}", choose::shell_word(&text)))
 }
 
 /// 那一行只給在終端機前的人，而且這個登入要能用 SSH 的指令（通道 token 不行；用 token 的一律不提，省一次詢問）。
 /// The line is for a person at a terminal whose sign-in may use the SSH commands (a tunnel token may not; with any
 /// token it is left out, which saves asking).
-fn say_ssh_hint(api: &Api, hosts: &[Value], device: &str) {
+fn say_ssh_hint(api: &Api, hosts: &[Value], device: &str, tunnels: &[&str]) {
     if api.uses_token() || !ui::human_err() || !std::io::IsTerminal::is_terminal(&std::io::stdout()) {
         return;
     }
-    if let Some(command) = ssh_hint(hosts, &choose::telepy(), device) {
+    if let Some(command) = ssh_hint(hosts, &choose::telepy(), device, tunnels) {
         ui::hint(&tr!("A shell on one of them: {command}"));
     }
 }
@@ -826,7 +828,7 @@ pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
                 ui::tell(quiet, &line);
             }
             print_hosts(&hosts);
-            say_ssh_hint(api, &hosts, name_of(&t));
+            say_ssh_hint(api, &hosts, name_of(&t), &names);
         }
         LanAction::Scan { tunnel, subnets, ports, no_identify, account, json: as_json } => {
             let (mut subnets, mut ports, mut no_identify) = (subnets, ports, no_identify);
@@ -866,7 +868,7 @@ pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
                 return print_json(&json!({ "scan": st, "hosts": hosts, "lan": v.at("lan") }));
             }
             print_hosts(&hosts);
-            say_ssh_hint(api, &hosts, &account.as_ref().map_or_else(|| name_of(&t).to_string(), |account| format!("{}@{account}", name_of(&t))));
+            say_ssh_hint(api, &hosts, &account.as_ref().map_or_else(|| name_of(&t).to_string(), |account| format!("{}@{account}", name_of(&t))), &names);
             if let Some(line) = lan_changes_line(st.at("changes")) {
                 ui::tell(color::PLAIN, &line);
             }
@@ -1196,12 +1198,14 @@ mod tests {
         // 提示：表上第一台看得到 SSH 的（閘道先），裝置自己那一列與這次沒看到的不算；port 跟存的不一樣才寫。
         // The hint: the first host of the table SSH was seen on (the gateway first), never the device's own row or one
         // not seen this time; the port only when it is not the saved one.
-        assert_eq!(ssh_hint(&hosts, "telepy", "box").as_deref(), Some("telepy ssh box/192.168.1.1"));
+        assert_eq!(ssh_hint(&hosts, "telepy", "box", &[]).as_deref(), Some("telepy ssh box/192.168.1.1"));
+        // 剛好有一條（很舊的）通道就叫那個字：照抄會連到它，不寫。/ A (very old) tunnel of that very name: a copy would open it, so nothing is written.
+        assert_eq!(ssh_hint(&hosts, "telepy", "box", &["box", "box/192.168.1.1"]), None);
         // 掃描時說的帳號、指令上寫的伺服器都帶著：照抄才會到同一台、用同一個帳號。
         // The account a scan was told and a server that was typed stay in it: a copy then goes to the same place as the same account.
-        assert_eq!(ssh_hint(&hosts[..4], "telepy --server https://b.example", "my box@pi").as_deref(), Some("telepy --server https://b.example ssh 'my box@pi/192.168.1.20:2222'"));
-        assert_eq!(ssh_hint(&hosts[..2], "telepy", "box"), None);
-        assert_eq!(ssh_hint(&hosts, "telepy", "box@team/user"), None, "a device part with a slash can't be written in this form");
+        assert_eq!(ssh_hint(&hosts[..4], "telepy --server https://b.example", "my box@pi", &["my box"]).as_deref(), Some("telepy --server https://b.example ssh 'my box@pi/192.168.1.20:2222'"));
+        assert_eq!(ssh_hint(&hosts[..2], "telepy", "box", &[]), None);
+        assert_eq!(ssh_hint(&hosts, "telepy", "box@team/user", &[]), None, "a device part with a slash can't be written in this form");
         // 選單裡沒有裝置自己那一列（它的 shell 是 `telepy ssh <通道>`）。/ The device's own row is not in the menu (its shell is `telepy ssh <tunnel>`).
         assert!(ssh_host_rows(&hosts).0.iter().all(|(i, _)| hosts[*i]["own"] != true));
         // 印出來的寫法指令讀得回同一台、同一個 port。/ What is printed reads back in the command as the same host and port.

@@ -544,7 +544,7 @@ pub fn ssh_targets(word: &str, tunnels: &[Tunnel], accounts_of: impl Fn(i64) -> 
         // 補出來的整個字若剛好是另一條通道的名稱（很舊、名稱裡有 `/` 的），指令會把它當成那條通道：改補位址。
         // A whole word that happens to be another tunnel's name (a very old one with a `/` in it) would be taken for that
         // tunnel by the command: the address is offered then.
-        let a_tunnel = |value: &str| tunnels.iter().any(|t| t.name.eq_ignore_ascii_case(&format!("{before}{value}")));
+        let a_tunnel = |value: &str| target::names_a_slash_tunnel(&format!("{before}{value}"), tunnels.iter().map(|t| t.name.as_str()));
         let named = !by_address && !h.label.is_empty() && reads_back(&h.label) && !a_tunnel(&h.label);
         let value = if named { &h.label } else { &h.address };
         // 打的字對得上補出來的字，或對得上它的標籤（補的是位址時，打 `cam` 也找得到那兩台叫 cam 的）。
@@ -868,6 +868,16 @@ mod tests {
             assert!(behind(1).iter().filter(|h| h.address == host || h.label == host).count() == 1, "{word}");
         }
         assert!(got("nope/").is_empty() && got("bo") == values(targets("bo", &l, true, accounts)));
+        // 有一條（很舊的）通道名稱裡有 `/`：補出來的字若會被讀成它，改補位址；連位址也會的就不補。
+        // With a (very old) tunnel that has a `/` in its name: a word that would be read as it gets the address instead,
+        // and is left out when the address would be read so too.
+        let old = [l.clone(), vec![t(8, "box/nas", "online", &[]), t(9, "box/admin", "online", &[])]].concat();
+        let with_old = |word: &str| values(ssh_targets(word, &old, accounts, behind));
+        assert_eq!(with_old("box/n"), ["box/10.0.0.5"]);
+        assert!(with_old("box/admin@n").is_empty() && with_old("box/admin@1").is_empty());
+        for word in with_old("box/") {
+            assert!(!target::names_a_slash_tunnel(&word, old.iter().map(|t| t.name.as_str())), "{word}");
+        }
     }
 
     #[test]

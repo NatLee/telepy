@@ -407,7 +407,7 @@ fn ssh_lan(api: &Api, a: &SshArgs, device_part: &str, behind: &str, named: Optio
         // A word that as a whole happens to be another tunnel (a very old one with a `/` in its name) would, copied,
         // open that one: not printed either.
         let whole = format!("{device_word}/{rest}");
-        let another = Device::typed(&d.tunnels, &whole).is_ok_and(|other| name_of(&other.tunnel).contains('/'));
+        let another = target::names_a_slash_tunnel(&whole, d.tunnels.iter().map(name_of));
         let word = if device_word.contains('/') || another { choose::Said::Unwritable(tr!("'{whole}' can't be written as one command (a / in the device's part, or a tunnel of that very name); the one you picked is used.")) } else { choose::Said::Word(whole) };
         choose::say_line(&d.tunnels, &["ssh"], a.target.as_deref(), &[word]);
     };
@@ -463,29 +463,16 @@ pub(crate) fn ssh(api: &Api, a: &SshArgs) -> Result<i32> {
     // 斜線後面是裝置後面的主機：寫得對不對先看（不必問伺服器），然後走自己的路（不用留著的連線）。
     // What follows a slash is a host behind the device: its form is checked first (no server needed), and it goes its
     // own way (without the connection kept between shells).
-    // 整段字本來就是一台裝置的（很舊的通道名稱、帳號裡有 `/`）照舊是那台裝置：這個寫法不能把原本連得到的地方換成別台。
-    // A word that as a whole already is a device (a very old tunnel name, an account with a `/` in it) stays that device:
-    // the new spelling must not turn a place that was reached before into another machine.
+    // 指到一條名稱裡有 `/` 的通道（很舊的名稱）的字照舊是那台裝置：新的寫法不能把原本連得到的地方換成別台。其他有 `/`
+    // 的字是「裝置後面的主機」（[`target::names_a_slash_tunnel`]，印指令、Tab、提示問的也是它）。通道清單問不到就是
+    // 錯誤：「不知道」不能當成「不是」。
+    // A word that names a tunnel with a `/` in its name (a very old name) stays that device: the new spelling must not
+    // turn a place that was reached before into another machine. Any other word with a `/` is "a host behind the
+    // device" ([`target::names_a_slash_tunnel`], which printing, Tab and the hint ask as well). A tunnel list that
+    // cannot be read is an error: "not known" does not count as "is not".
     if let Some(raw) = a.target.as_deref().filter(|raw| raw.contains('/')) {
-        // 「本來就是」= 讀出來的那條通道名稱裡真的有 `/`，或它上面真的有一個帶 `/` 的帳號（帳號要問伺服器才知道：
-        // `box@pi/nas` 的 `pi/nas` 光看字分不出是帳號還是「pi 之後的主機 nas」）。
-        // "Already is" = the tunnel it reads as really has a `/` in its name, or really has an account with a `/` in it (an
-        // account is only known by asking: in `box@pi/nas`, `pi/nas` alone does not tell an account from "the host nas
-        // after pi").
-        // 問不到就是問不到（錯誤照常報）：不能把「不知道」當成「不是」，然後改走區網主機那條路。
-        // What can't be asked is an error as usual: "not known" must not count as "is not" and send this down the LAN way.
         let d = dashboard(api)?;
-        let a_device_as_it_is = match Device::typed(&d.tunnels, raw).ok() {
-            None => false,
-            Some(device) => match device.account.as_deref() {
-                Some(named) if named.contains('/') => {
-                    let accounts = api.get(&usernames_of(device.tunnel.at("id").as_i64().unwrap_or_default()))?;
-                    accounts.at("usernames").as_array().is_some_and(|all| all.iter().any(|u| s(u, "username") == named))
-                }
-                _ => name_of(&device.tunnel).contains('/'),
-            },
-        };
-        if !a_device_as_it_is {
+        if !target::names_a_slash_tunnel(raw, d.tunnels.iter().map(name_of)) {
             let behind = raw.split_once('/').map_or("", |(_, rest)| rest);
             match target::ssh_target(raw).map_err(|e| anyhow!(e))? {
                 target::SshTarget::Lan { device, login, host, port } => return ssh_lan(api, a, &device, behind, Some((login, host, port))),
