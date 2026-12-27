@@ -9,6 +9,7 @@ paths:
   - "src/backend-api/src/api/usernames.rs"
   - "src/backend-api/tests/who_gets_what.rs"
   - "src/backend-api/tests/share_by_token.rs"
+  - "src/backend-api/tests/access_as_said.rs"
   - "src/frontend/src/lib/fallback*.ts"
   - "src/frontend/src/lib/alsoReached*.ts"
   - "src/frontend/src/lib/shareChange*.ts"
@@ -34,13 +35,14 @@ A part of `access.md`, which loads with every file of its area and lists the oth
 - `access_change/timeline.rs` — what someone holds at every moment from now on. `access_change/lines.rs` — who goes from what to what: one list for the rules, the log, the notices and the preview.
 - `access_change/rules.rs` — `judge`. `access_change/actor.rs` — who does it, with which sign-in, and whether they only ask (`Acting`, the extractor every changing route takes).
 - `access_change/asked.rs` — asking first: `dry_run`, `seen`, and the list that answers both (`list`, one entry per person and per group share). `access_change/held.rs` — what somebody holds at one moment, the way every answer and notice writes it. `access_change/told.rs` — the notice to the person whose account made a change outside the web.
+- `access_change/only.rs` — for whoever can't be asked back (an app over MCP): only what was said, or nothing (`Ask::only`; why, and in which order: `mcp-share.md`).
 - `access_change/marks.rs` — how the sharing of a tunnel stands, as one mark (`state`). `access_change/ending.rs` — the tunnel tokens that end with a change: one list for what is told, what is kept, and what can't be.
 - `access_change/words.rs`, `access_change/headlines.rs` — the log's sentences. `access_change/answers.rs` — what a refusal, a preview and "what the group would give" look like as JSON. `access_change/effects.rs` — what follows the write.
 - `db/access_world.rs` — reads a `World` and writes back what differs. `group_shares.rs` — which group shares count and what they add up to (pure).
 
 ## One way in
 
-`run(state, Ask)`: read the tunnels in question → end whatever has run out there → `World::apply` → `lines` → `judge` → (compare with what was shown) → take over the tunnel tokens to keep → write in one transaction → check open connections, log, tell people.
+`run(state, Ask)`: read the tunnels in question → end whatever has run out there → `World::apply` → `lines` → `judge` → (compare with what was shown; or, with `only`, does it come out as said) → take over the tunnel tokens to keep → write in one transaction → check open connections, log, tell people.
 
 - **Only `db/access_world.rs` writes the tables.** Its `write` takes an `AccessTx`, and only `access_change` can open one; `only_this_file_writes_who_may_use_what` fails on a statement anywhere else. The few exceptions are listed at the top of that file, each with its reason.
 - **One change at a time, server-wide** (`Gate`). A change is judged by what is read once it is its turn, so a manager who lost the tunnel while waiting is refused, and the order in the log is the order things happened in. Deleting a tunnel waits its turn as well (`delete_tunnel`).
@@ -76,7 +78,7 @@ Nobody is there to ask when the company directory, time or the server's console 
 
 ## Telling the person whose account did it
 
-Every change made with a token, `telepy login` or an app sends its owner `share.by_credential`: which sign-in, and who got what (three entries, then a number). Also when they typed the command themselves: someone using their sign-in looks the same, and only they can tell. It is about the account, not a tunnel, so muting a tunnel does not silence it; the person's own switch and an administrator's lock work as for any notice. It comes from the same `list` as the question and the log, and links to the page where that sign-in is revoked. What only declines a request changes nobody and tells nobody.
+Every change of who can use a tunnel made with a token, `telepy login` or an app sends its owner `share.by_credential`: which sign-in (the CLI's and an app's with its number, the one the web's lists show), and who got what (three entries, then a number). An entry is one stretch (`told::entry`): of how things are to be, the one that holds at the first moment they aren't as they were, from where it begins to its next change. That is one rule on purpose: picked by "where there is more" it left out that somebody has less before that, picked by "what holds now" it told a part that hadn't changed, and with the end of the whole access as its end "ADMIN until Sunday" was said of somebody who is ADMIN until Friday. The group it names is the one that gives it in that first moment, since one stretch can come from several in turn; where what they can do never differs (only the settings of their own share changed) the present stretch is told. Also when they typed the command themselves: someone using their sign-in looks the same, and only they can tell. It is about the account, not a tunnel, so muting a tunnel does not silence it; the person's own switch and an administrator's lock work as for any notice. It comes from the same `list` as the question and the log, and links to the page where that sign-in is revoked. What reaches nobody tells nobody: declining a request, or a change to a group that is shared with no tunnel.
 
 ## Ends that come by themselves
 

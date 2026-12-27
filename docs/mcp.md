@@ -11,7 +11,8 @@ An agent can:
 - drive a TUI through an interactive shell,
 - read and write files,
 - scan the LAN behind a device,
-- open a browser that goes online through a device.
+- open a browser that goes online through a device,
+- see and change who else may use your tunnels, if you tick that permission.
 
 You decide on an approval page which of these an app gets, and which tunnels it may touch.
 
@@ -96,10 +97,21 @@ MCP client ── POST /mcp ─────────────────�
 | `network:scan` | Discover machines on your devices' networks | `lan_scan`, `lan_check`, `lan_os` (only on tunnels you own or are ADMIN on) |
 | `browser:use` | Browse the web as your devices | `browser_ports` / `browser_open` / `browser_navigate` / `browser_read` / `browser_screenshot` / `browser_click` / `browser_type` / `browser_close` |
 | `proxy:use` | Use your devices as a network proxy | none over MCP: connections go through `/ws/proxy/`, see [Device proxy](./proxy.md) |
-| `tunnels:share` | Share tunnels | none over MCP: it is for `telepy login` and personal tokens, see [Sharing with a token](cli-tokens.md#sharing-with-a-token) |
+| `tunnels:join` | Join devices | none over MCP: the `telepy` command line and scripts use it, see [Scopes](cli-tokens.md#scopes) |
+| `tunnels:share` | Share tunnels | `share_list`, `share_set`, `share_remove`, `share_decline`, `share_group_members` (only on tunnels you own or are ADMIN on; never given unless you tick it, and the page asks you to confirm) |
 | `tunnels:delete` | Delete tunnels | `delete_tunnel` (only on tunnels you own or are ADMIN on; never given unless you tick it, and the page asks you to confirm) |
 
 The approval page lists `tunnels:read` and `network:scan` under **Read only**, and everything else under **Can make changes**.
+
+#### Scopes you tick yourself
+
+The approval page never ticks `tunnels:join`, `tunnels:share` or `tunnels:delete` for you. To give an app one of them later, sign in from the app again and tick it this time; in Claude Code, run `claude mcp login telepy`. The new sign-in replaces the old one.
+
+They are on the page only when the app asks for them. A client that follows the MCP specification asks for every scope Telepy lists, and Claude Code is one. When the one you want isn't there:
+
+- **The app's settings list the OAuth scopes to ask for**: it asks for those and nothing else. Write down every scope you want, not just the new one. In Claude Code, that's `oauth.scopes` in the server's configuration.
+- **The app names no scope at all**: it gets everything in the table above but these three. Look for a setting about OAuth scopes.
+- **A personal API token** has no approval page: it has the scopes you gave it.
 
 ### `telepy login` is not an MCP app
 
@@ -184,6 +196,45 @@ These also work inside a session, opened with `ssh_session_open`.
 
 The browser's traffic leaves from the device, so it sees the device's LAN, its localhost and its public IP. More in [The agent's browser](#the-agents-browser).
 
+### Share tunnels (`tunnels:share`)
+
+With this scope an app can see and change who uses the tunnels you own or administer. It is made for sentences like "let bob use nas until Friday evening, account pi only".
+
+| Tool | What it does |
+| --- | --- |
+| `share_list(tunnel?)` | Who can use a tunnel: each person's own share, the groups they come through, what they can do now, what changes by itself later, and the access requests that wait. Without `tunnel`: every tunnel you can share, in short, your own groups, and every group those tunnels are shared with |
+| `share_set(tunnel, who, permission, accounts, until, state)` | Shares with a person, or with a group as `group:<name>`, or changes what they have. Everything has to be said every time: an account that is left out is taken away. With `admin`, `accounts` is `["all"]`. `until` is `never`, a length such as `8h` or `7d`, or a time with its time zone |
+| `share_remove(tunnel, who, state)` | Ends somebody's own share, or stops sharing with a group |
+| `share_decline(tunnel, request, who)` | Declines an access request. No tool approves one; why is told below |
+| `share_group_members(group, tunnels, add?, remove?)` | Puts people into a group you made, or takes them out. `tunnels` names every tunnel the group is shared with, because being in the group is what lets people use those (all but the ones where the group's share is paused). For somebody with a share of their own, that share still counts |
+
+- Everything goes by its exact name. When nobody is called that, the app hears up to three names like it: never the whole list, never an email address.
+- `state` comes from `share_list`. If somebody changed who can use the tunnel since then, nothing is done, and the app has to look again.
+- An app that may use only some of your tunnels sees only those. Of your groups, `share_list` shows it only the ones those tunnels are shared with. In `share_set` it can name any other group too, and a name that is nearly right gets it the names like it there as well. It can't change who is in a group, because a group can reach your other tunnels.
+- Whoever loses a tunnel loses what they had there too: their device keys come off once Telepy can reach the device, and their pin and their waiting requests are gone. Sharing it again brings none of that back.
+
+#### Exactly what was said, or nothing
+
+Telepy first works out what everybody could do afterwards, now and at any later moment. If that isn't what was said, or it reaches people who weren't named, nothing changes and the app is told why. Naming a group names the people in it. So an app gets stuck, for example, when:
+
+- somebody else would get or lose something, you included,
+- a change to a group would cost somebody in it something that isn't that group's alone: they have it from elsewhere too, or from an approved request (which does end when they lose the tunnel altogether),
+- a group would still let that person in, or let them back in once the share ends,
+- somebody has something for a while, from an approved request, and would get new settings of their own: a call sets one end for everything, and what was approved has its own,
+- a tunnel token they made would stop working,
+- somebody would get more on a tunnel that [requires step-up](#tunnels-that-require-step-up).
+
+You can still do all of these yourself. The web and [`telepy share`](cli-commands.md#share-a-tunnel) show you the same consequences first, and then it's your call. There are two exceptions. On a tunnel that requires step-up, giving somebody more (approving a request too) works on the web only, because only the web can ask you to confirm it's you. And your own access is out of your hands: the owner or another ADMIN changes that.
+
+#### Requests are yours to approve
+
+An [access request](cli-commands.md#answer-an-access-request) is written by the very person who wants in, reason included. An app that read it and decided would be taking its orders from them. So it sees who asks, for what and for how long, and that there is a reason, but not the reason. Read it and answer in Telepy, or in a terminal with `telepy share requests` and `telepy share approve`.
+
+This is a reminder, not a wall. An app that may share can still let that person in with `share_set`, only more crudely than an approval: a share has one end for all of it, so there is no adding `root` for an hour to a share that lasts, and the request goes on waiting. And an app that runs commands on your own computer can run your `telepy`. What really holds it back is what you decide: whether it gets this scope, which tunnels it may use, and [step-up](#tunnels-that-require-step-up) on the tunnels that matter. And you are [told each time](#notifications-and-audit) it changes who can use a tunnel.
+
+> [!NOTE]
+> With a [personal API token](#no-browser-use-an-api-token) that has `tunnels:share`, an app can do everything the CLI can, approving included: the same token works on the [REST routes](cli-tokens.md#sharing-with-a-token).
+
 ## Sessions and limits
 
 A session is one SSH connection to the device, shared by all its commands, so there's no new handshake per command. Each command opens its own channel, and one session can have at most 4 at a time.
@@ -263,14 +314,15 @@ An agent gets exactly what you would get in the web app:
 | `ssh:files` tools | File manager |
 | `lan_hosts`, `lan_scan`, `lan_check`, `lan_os` (and `lan_files`, which also needs the file manager) | LAN discovery |
 | `browser:use` tools | Remote browser |
+| `share_set`, `share_group_members` (looking, `share_remove` and `share_decline` still work without it) | Share tunnels |
 
-If the app simply wasn't given a scope, the error tells the agent to ask you to reconnect and approve it.
+If the app simply wasn't given a scope, the error tells the agent to ask you to sign in from the app again and tick it ([three are never ticked for you](#scopes-you-tick-yourself)). An app on a personal API token hears that it takes another token, since a token's scopes can't be changed.
 
 ### Tunnels that require step-up
 
-Some tunnels ask everyone to confirm with a second factor before every session. An agent can't do that, so on those tunnels it can't open SSH sessions or browsers, run `lan_scan`, or delete the tunnel.
+Some tunnels ask everyone to confirm with a second factor before every session. An agent can't do that, so on those tunnels it can't open SSH sessions or browsers, run `lan_scan`, or delete the tunnel. Nor can it give anybody more access there; taking access away works.
 
-`list_tunnels` shows `requires_step_up`, so the agent knows before it tries.
+`list_tunnels` shows `requires_step_up` and `share_list` shows `asks_first`, so the agent knows before it tries.
 
 ### Command rules (`ssh_exec`)
 
@@ -326,10 +378,12 @@ When a session opens or closes, `/ws/notifications` sends `AI-SESSION-OPENED` / 
 
 So if someone you shared a tunnel with points an agent at it, you'll know.
 
-Every tool call writes one audit row:
+When an app changes who can use a tunnel, you get **Sharing changed outside the web**: which app, the number of its sign-in (the one in the list on the **MCP** page) and who got what. The tunnel's Logs say the same. For an app on a personal API token the notice names that token instead, and you revoke it on the **API** page.
+
+Every tool call writes one audit row (one that was turned away before it began, for a missing argument or permission, may leave none):
 
 - who, which app, which tunnel and username,
-- the command or path (up to 2000 characters),
+- the command or path (up to 2000 characters), or who was to get what,
 - exit code, duration, output bytes, error, and source IP.
 
 Up to 100,000 rows are kept, each for 90 days, and they're hash-chained against tampering.
@@ -349,6 +403,7 @@ Where to read it:
 - Revoke an app on the **MCP** page, under **Preferences → MCP apps**, or in **Your MCP apps** on the AI activity page. Admins can revoke anyone's from the **Manage User** dialog.
 - Every `/mcp` request re-checks the grant and the user, so a revoke takes effect at once. The app's open SSH sessions, shells and browsers close immediately.
 - Revoking a personal API token closes its open sessions at once, too.
+- **What an app shared stays shared.** Revoking it closes its own way in, not that of the people it let in. Those shares you end yourself.
 - **Disabled account**: its grants and personal API tokens are suspended, not revoked. `/mcp` refuses them at once and open sessions close. Re-enable the account and they work again.
 - **MCP apps feature turned off** for someone: all their apps get a 401, as if revoked, and their open agent sessions end. Turn the feature back on and the apps work again.
 
@@ -383,7 +438,8 @@ A short list of what to keep in mind before you approve an app:
 - `ssh:exec`, `ssh:files` and `browser:use` can change things. A browser opened through a device reaches that device's LAN and localhost.
 - The full command text goes into the audit log. Keep passwords off command lines.
 - Command rules check `ssh_exec` and every Enter at a shell prompt, but not Enter inside a full-screen program such as vim or less.
-- Tunnels that require step-up are off limits to agents.
+- On a tunnel that requires step-up, an agent can't log in, delete the tunnel or give anybody more access.
+- `tunnels:share` decides who else gets in, and an app can be talked into things. Give it only the tunnels it needs, and keep step-up on the ones that matter.
 - When someone's agent connects to a tunnel you own, you're notified.
 - The `telepy CLI (…)` name can only be registered by a client that returns to the local computer, so a website can't pose as the CLI on the approval page. The computer name in it is self-reported: a label, not proof. Other apps' names are entirely their own claim, which is why the approval page shows where each one returns to.
 
@@ -401,6 +457,7 @@ curl -s https://telepy.example.com/.well-known/oauth-authorization-server
 
 - `tests/oauth_api.rs`: the OAuth flow.
 - `tests/mcp_api.rs`: end to end against a fake device sshd. Covers exec, SFTP, timeouts, truncation, scopes, limits, revocation, automatic closing, share notifications, interactive shells (screen, control characters, recording, command rules), and the agent browser against a fake session manager.
+- `tests/mcp_share.rs`: the sharing tools over HTTP: who sees what, names, every reason to stop, the log and the notices. `tests/access_as_said.rs`: when "exactly what was said, or nothing" is judged.
 - `tests/api_tokens.rs` and `tests/api_token_calls.rs`: personal API tokens calling `/mcp` and REST, and the call log.
 - `tests/features.rs`: feature permissions blocking tools.
 - `docker/kasm-browser/tests/test_cdp.py`: the browser actions on the session manager's side.

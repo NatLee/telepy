@@ -12,6 +12,7 @@ agent 可以：
 - 讀寫檔案
 - 掃描裝置背後的區網
 - 開一個經裝置上網的瀏覽器
+- 看和改還有誰能用你的通道（你勾了這個權限才行）
 
 哪些能做、能碰哪些通道，由你在核准頁上決定。
 
@@ -96,10 +97,21 @@ MCP client ── POST /mcp ─────────────────�
 | `network:scan` | 探索裝置所在區網的機器 | `lan_scan`、`lan_check`、`lan_os`（只限你擁有或身為 ADMIN 的通道） |
 | `browser:use` | 以你的裝置的身分瀏覽網頁 | `browser_ports` / `browser_open` / `browser_navigate` / `browser_read` / `browser_screenshot` / `browser_click` / `browser_type` / `browser_close` |
 | `proxy:use` | 把你的裝置當成網路代理 | MCP 沒有對應的工具：連線走 `/ws/proxy/`，見[裝置代理](./proxy.zh-TW.md) |
-| `tunnels:share` | 分享通道 | MCP 沒有對應的工具：這是給 `telepy login` 和個人 token 用的，見[用 token 分享通道](cli-tokens.zh-TW.md#用-token-分享通道) |
+| `tunnels:join` | 加入裝置 | MCP 沒有對應的工具：這是給 `telepy` 命令列和腳本用的，見 [Scope](cli-tokens.zh-TW.md#scope) |
+| `tunnels:share` | 分享通道 | `share_list`、`share_set`、`share_remove`、`share_decline`、`share_group_members`（只限你擁有或擔任 ADMIN 的通道；要自己勾才有，畫面會先請你確認） |
 | `tunnels:delete` | 刪除通道 | `delete_tunnel`（只限你擁有或擔任 ADMIN 的通道；要自己勾才有，畫面會先請你確認） |
 
 核准頁把 `tunnels:read` 和 `network:scan` 列在「唯讀」，其他都列在「可以變更內容」。
+
+#### 要自己勾的 scope
+
+`tunnels:join`、`tunnels:share` 和 `tunnels:delete` 這三個，核准頁不會先幫你勾。之後才想給的話，從 app 再登入一次，這次把它勾起來；Claude Code 是執行 `claude mcp login telepy`。新的登入會取代舊的。
+
+app 有要，頁面上才會有。照 MCP 規格做的用戶端會要 Telepy 列出的每一個 scope，Claude Code 就是這樣。頁面上沒有你要的那個時：
+
+- **app 的設定裡寫了要哪些 OAuth scope**：它只要寫了的那些。把你要的全部寫進去，不是只寫新的那個。Claude Code 的話，是伺服器設定裡的 `oauth.scopes`。
+- **app 完全沒說要哪些**：拿到的是上面表格裡的全部，除了這三個。找找它的設定裡有沒有 OAuth scope 這一項。
+- **個人 API token** 沒有核准頁：建立時給了什麼，就有什麼。
 
 ### `telepy login` 不算 MCP 應用程式
 
@@ -184,6 +196,45 @@ shell 的行為細節請看 [互動 shell](#互動-shell)。
 
 瀏覽器的流量從裝置出去，所以它看得到裝置的區網、localhost 和公網 IP。詳見 [Agent 的瀏覽器](#agent-的瀏覽器)。
 
+### 分享通道（`tunnels:share`）
+
+有了這個 scope，app 就能看和改誰能用你擁有或管理的通道。「讓 bob 用 nas 到星期五晚上，只能用 pi」，它就是為這種話準備的。
+
+| 工具 | 做什麼 |
+| --- | --- |
+| `share_list(tunnel?)` | 誰能用一條通道：每個人自己的分享、經由哪些群組進來、現在能做什麼、之後會自己變成怎樣，還有等著回覆的存取申請。不寫 `tunnel`：你能分享的每一條通道的概況、你自己的群組，還有這些通道分享給了哪些群組 |
+| `share_set(tunnel, who, permission, accounts, until, state)` | 分享給一個人，或一個群組（寫成 `group:<名稱>`），或改他們現在有的。每次都要整個說完：沒寫到的帳號會被收回。`admin` 的 `accounts` 是 `["all"]`。`until` 是 `never`、`8h` 或 `7d` 這樣的長度，或帶時區的時間 |
+| `share_remove(tunnel, who, state)` | 結束某個人自己的分享，或不再分享給某個群組 |
+| `share_decline(tunnel, request, who)` | 婉拒一個存取申請。沒有核准的工具，原因在下面 |
+| `share_group_members(group, tunnels, add?, remove?)` | 把人加進你自己建立的群組，或拿掉。`tunnels` 要寫出這個群組分享到的每一條通道，因為在群組裡就能用這些通道（這個群組的分享正在暫停的那幾條除外）。自己另有分享的人，還是看自己那一份 |
+
+- 名稱全部要一字不差。沒有人叫那個名字時，app 最多聽到三個相近的：拿不到整份名單，也拿不到 email。
+- `state` 來自 `share_list`。在那之後如果有人改過誰能用這條通道，就什麼都不做，app 得重新看一次。
+- 只能用某幾條通道的 app，看得到的也只有那幾條。你的群組，`share_list` 只列出這幾條分享到的；`share_set` 也可以指名其他群組，名字只差一點時，同樣會聽到相近的名稱。它不能改群組裡有誰，因為群組可能連到你的其他通道。
+- 誰失去了一條通道，在那裡有的東西也會一起沒有：對方的裝置金鑰會在 Telepy 連得到裝置時拿掉，釘選和等待中的申請也消失。再分享一次也不會回來。
+
+#### 說多少做多少，不然就不做
+
+Telepy 會先算出改了之後每個人能做什麼，從現在到以後的任何時候。只要跟說的不一樣，或影響到沒被點名的人，就什麼都不改，並告訴 app 原因。點名一個群組，就是點名裡面的人。所以 app 會卡住，例如：
+
+- 別人也會因此變多或變少，包括你自己
+- 改一個群組，會讓裡面的人失去不只是這個群組給的東西：別處也給了的，或核准的申請給的（整條通道都用不了的話，核准的才會跟著結束）
+- 那個人還能從某個群組進來，或分享結束後又能從群組進來
+- 對方有核准的申請暫時給的東西，又要給對方自己的新設定：一次呼叫只能定一個期限，核准的卻有自己的期限
+- 對方建立的通道 token 會失效
+- 在[需要 step-up 的通道](#需要-step-up-的通道)上，有人會變多
+
+這些事你自己都能做。網頁和 [`telepy share`](cli-commands.zh-TW.md#分享通道) 會先把同樣的後果列給你看，再由你決定。有兩個例外：在需要 step-up 的通道上給人更多（核准申請也算），只能在網頁做，因為只有網頁能請你確認是本人；你自己的權限不歸你改，要由擁有者或另一個 ADMIN 來改。
+
+#### 申請要由你來核准
+
+[存取申請](cli-commands.zh-TW.md#回覆存取申請)是想進來的那個人寫的，原因也是。app 讀了再決定，等於是聽對方的指揮。所以它只看得到誰申請、要什麼、要多久，還有「有寫原因」，看不到原因寫了什麼。請你到 Telepy 上看和回覆，或在終端機用 `telepy share requests` 和 `telepy share approve`。
+
+這是提醒，不是牆。能分享的 app，還是可以用 `share_set` 讓那個人進來，只是比核准粗糙：整份分享只有一個期限，沒辦法在一直有效的分享上多給一小時的 `root`，那個申請也會繼續等著。能在你電腦上跑指令的，也可以去跑你的 `telepy`。真正管用的是你的決定：要不要給它這個 scope、讓它用哪幾條通道，還有重要的通道要不要設 [step-up](#需要-step-up-的通道)。而且它每次改了誰能用通道，[都會通知你](#通知與稽核)。
+
+> [!NOTE]
+> 用[個人 API token](#沒有瀏覽器改用-api-token) 接上來的 app，只要 token 有 `tunnels:share`，CLI 能做的它都能做，包括核准：同一個 token 也打得通 [REST 路由](cli-tokens.zh-TW.md#用-token-分享通道)。
+
 ## Session 與上限
 
 一個 session 就是一條到裝置的 SSH 連線，所有指令共用，不會每跑一個指令就重新握手一次。每個指令各開一條 channel，同一個 session 同時最多 4 條。
@@ -263,14 +314,15 @@ agent 拿到的權限，跟你在網頁上拿到的完全一樣：
 | `ssh:files` 的工具 | 檔案管理 |
 | `lan_hosts`、`lan_scan`、`lan_check`、`lan_os`（`lan_files` 另外還要檔案管理） | 區網探索 |
 | `browser:use` 的工具 | 遠端瀏覽器 |
+| `share_set`、`share_group_members`（沒有這個功能，看、`share_remove` 和 `share_decline` 照樣可以） | 分享通道 |
 
-如果只是 app 沒拿到某個 scope，錯誤訊息會請 agent 告訴你重新連接並核准那個 scope。
+如果只是 app 沒拿到某個 scope，錯誤訊息會請 agent 告訴你：從 app 再登入一次，把那個 scope 勾起來（[有三個不會先幫你勾](#要自己勾的-scope)）。用個人 API token 接上來的 app 會聽到要換一把 token，因為 token 的 scope 建立之後就不能改。
 
 ### 需要 step-up 的通道
 
-有些通道要求每個人在每次 session 前，都先用第二道驗證確認。agent 做不到這一步，所以在這些通道上不能開 SSH session、開瀏覽器、跑 `lan_scan`，也不能刪除通道。
+有些通道要求每個人在每次 session 前，都先用第二道驗證確認。agent 做不到這一步，所以在這些通道上不能開 SSH session、開瀏覽器、跑 `lan_scan`，也不能刪除通道。讓任何人變多也不行，把存取收回來可以。
 
-`list_tunnels` 會帶 `requires_step_up`，agent 動手前就知道。
+`list_tunnels` 會帶 `requires_step_up`，`share_list` 會帶 `asks_first`，agent 動手前就知道。
 
 ### 指令規則（`ssh_exec`）
 
@@ -326,10 +378,12 @@ session 開啟或關閉時，`/ws/notifications` 會送 `AI-SESSION-OPENED` / `A
 
 所以被你分享通道的人如果讓 agent 連上來，你會知道。
 
-每一次 tool call 都會寫一筆稽核紀錄：
+app 改了誰能用通道，你會收到「在網頁以外改了分享」：是哪個 app、它的登入編號（跟 **MCP** 頁清單上的一樣），給了誰什麼。通道的日誌裡也這樣寫。用個人 API token 接上來的 app，寫的是那把 token 的名稱，要撤銷就到 **API** 頁。
+
+每一次 tool call 都會寫一筆稽核紀錄（少了參數或權限、還沒開始就被擋下的，不一定有）：
 
 - 誰、哪個 app、哪個通道與 username
-- 指令或路徑（最多 2000 字元）
+- 指令或路徑（最多 2000 字元），或要給誰什麼
 - exit code、耗時、輸出 bytes、錯誤、來源 IP
 
 最多保留 10 萬筆，每筆保留 90 天，並以 hash chain 防竄改。
@@ -349,6 +403,7 @@ session 開啟或關閉時，`/ws/notifications` 會送 `AI-SESSION-OPENED` / `A
 - 在 **MCP** 頁、**偏好設定 → MCP 應用程式**，或 AI 活動頁的「你的 MCP 應用程式」都能撤銷 app。管理員可以在「管理使用者」對話框撤銷任何人的。
 - 每個 `/mcp` 請求都會重新檢查 grant 與使用者，所以撤銷立刻生效，該 app 開著的 SSH session、shell 和瀏覽器也會馬上關閉。
 - 撤銷個人 API token，它開著的 session 也會立刻關閉。
+- **app 分享出去的還在**：撤銷只會關掉 app 自己的路，它放進來的人不受影響，那些分享要你自己取消。
 - **帳號被停用**：grant 與個人 API token 是暫停，不是撤銷。`/mcp` 會立刻拒絕它們，開著的 session 也會關閉；帳號重新啟用後就照常可用。
 - **「MCP app」功能被關掉**：這個人所有的 app 都會拿到 401，像被撤銷一樣，開著的 agent session 也會結束。功能打開後就恢復。
 
@@ -383,7 +438,8 @@ session 開啟或關閉時，`/ws/notifications` 會送 `AI-SESSION-OPENED` / `A
 - `ssh:exec`、`ssh:files` 與 `browser:use` 會改東西。經裝置開的瀏覽器碰得到那台裝置的區網和 localhost。
 - 完整的指令原文會進稽核紀錄，密碼別放在指令列上。
 - 指令規則會檢查 `ssh_exec` 和 shell 提示字元上的每個 Enter，但不檢查 vim、less 這類全螢幕程式裡的 Enter。
-- 需要 step-up 的通道，agent 進不去。
+- 需要 step-up 的通道，agent 登入不了、刪不掉，也不能讓誰有更多權限。
+- `tunnels:share` 決定還有誰進得來，而 app 是會被說動的。只給它用得到的通道，重要的通道留著 step-up。
 - 別人的 agent 連上你擁有的通道時，你會收到通知。
 - `telepy CLI (…)` 這個名稱只有回呼到本機的用戶端才註冊得了，所以網站沒辦法在核可頁上冒充 CLI。其中的電腦名稱是自己報的：當成標籤看就好，不能當證明。其他應用程式的名稱完全是它們自己說的，所以核可頁才會顯示每個應用程式會導回哪裡。
 
@@ -401,6 +457,7 @@ curl -s https://telepy.example.com/.well-known/oauth-authorization-server
 
 - `tests/oauth_api.rs`：OAuth 流程。
 - `tests/mcp_api.rs`：以假的裝置 sshd 做端到端測試，涵蓋 exec、SFTP、逾時、截斷、scope、上限、撤銷、自動關閉、分享通知、互動 shell（畫面、控制字元、錄影、指令規則），以及用假的 session manager 測 agent 瀏覽器。
+- `tests/mcp_share.rs`：經 HTTP 呼叫分享的工具：誰看得到什麼、名稱、每一種停下來的原因、日誌與通知。`tests/access_as_said.rs`：「說多少做多少，不然就不做」是在哪一步判斷的。
 - `tests/api_tokens.rs` 與 `tests/api_token_calls.rs`：個人 API token 呼叫 `/mcp` 與 REST，以及呼叫紀錄。
 - `tests/features.rs`：功能權限擋工具。
 - `docker/kasm-browser/tests/test_cdp.py`：session manager 那一側的瀏覽器動作。
