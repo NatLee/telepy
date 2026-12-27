@@ -401,6 +401,19 @@ function telepyForward(target: ConnectTarget, host: string, port: string, local:
     ];
 }
 
+/**
+ * `telepy ssh` 連到裝置後面那台機器的目標：`<裝置那段>/<登入>@<主機>[:port]`（CLI 的 `target::ssh_target` 讀的寫法）。
+ * 22 不寫；IPv6 加中括號；整段當成一個字加引號。沒有登入帳號就不寫 `<登入>@`（CLI 用那台主機存的，或 ssh 的預設）。
+ * The target of `telepy ssh` for a machine behind the device: `<device part>/<login>@<host>[:port]` (what the CLI's
+ * `target::ssh_target` reads). 22 is left out; IPv6 goes in brackets; the whole is quoted as one word. Without a
+ * login no `<login>@` is written (the CLI uses the one saved for that host, or ssh's default).
+ */
+export function lanShellTarget(devicePart: string, login: string, host: string, port: string | number): string {
+    const address = host.includes(":") ? `[${host}]` : host;
+    const at = `${login ? `${login}@` : ""}${address}${String(port) === "22" ? "" : `:${port}`}`;
+    return shq(`${devicePart}/${at}`);
+}
+
 function telepySsh(target: ConnectTarget): Segment[] {
     return [TELEPY, { tokens: [tok("ssh", "sub")], explain: { key: "sheet.explain.telepySsh" } }, telepyTarget(target)];
 }
@@ -409,7 +422,7 @@ function telepySsh(target: ConnectTarget): Segment[] {
  * telepy 跑法：一個埠用 `telepy forward`（等到接得通、印出網址），SOCKS / 反向用 `telepy ssh -N`，跳到區網主機用裝置自己的
  * ssh（`--ssh-opt -t` 給它一個終端機），搬檔案用 `telepy scp` 或 `telepy rsync`。轉發的選項（-f、keep-alive）在這裡不用：CLI 自己處理。
  * The telepy way: one port = `telepy forward` (waits until it answers, prints the address), SOCKS / reverse =
- * `telepy ssh -N`, a LAN host = the device's own ssh (`--ssh-opt -t` gives it a terminal), files = `telepy scp` or
+ * `telepy ssh -N`, a LAN host = `telepy ssh <tunnel>/<login>@<host>` (the slash form), files = `telepy scp` or
  * `telepy rsync`. The forwarding options (-f, keep-alive) don't apply: the CLI handles those itself.
  */
 function telepySegments(id: RecipeId, params: RecipeParams, target: ConnectTarget): Segment[] {
@@ -438,11 +451,12 @@ function telepySegments(id: RecipeId, params: RecipeParams, target: ConnectTarge
             const user = text(params, "lanUser", def);
             const h = host(params, "lanHost", def);
             const p = port(params, "lanPort", def);
-            const inner = [tok("ssh", "cmd"), ...(p !== "22" ? [tok("-p", "flag"), tok(p, "value")] : []), tok(`${shq(user)}@${h}`, "target")];
+            // `telepy ssh <通道>[@帳號]/<登入>@<主機>[:port]`：整段是一個字（一起加引號），IPv6 加中括號。
+            // `telepy ssh <tunnel>[@account]/<login>@<host>[:port]`: one word (quoted as a whole), IPv6 in brackets.
             return [
-                ...telepySsh(target),
-                { tokens: [tok("--ssh-opt", "flag"), tok("-t", "value")], explain: { key: "sheet.explain.telepyTty" } },
-                { tokens: [tok("--", "arg"), ...inner], explain: { key: "sheet.explain.telepyHop", vars: { user, host: h } } },
+                TELEPY,
+                { tokens: [tok("ssh", "sub")], explain: { key: "sheet.explain.telepySsh" } },
+                { tokens: [tok(lanShellTarget(`${target.tunnel}@${target.username}`, user, h, p), "target")], explain: { key: "sheet.explain.telepyLanTarget", vars: { tunnel: target.tunnel, user, host: h } } },
             ];
         }
         case "vpn":
@@ -611,6 +625,7 @@ export const SHORT_LABEL: Partial<Record<TranslationKey, TranslationKey>> = {
     "sheet.explain.telepyLocal": "sheet.part.telepyLocal",
     "sheet.explain.telepyTty": "sheet.part.telepyTty",
     "sheet.explain.telepyHop": "sheet.part.telepyHop",
+    "sheet.explain.telepyLanTarget": "sheet.part.telepyLanTarget",
     "sheet.explain.telepyVpn": "sheet.part.telepyVpn",
     "sheet.explain.vpnNetwork": "sheet.part.vpnNetwork",
     "sheet.explain.vpnAll": "sheet.part.vpnAll",

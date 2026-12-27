@@ -253,6 +253,7 @@ export const sheet: Record<keyof typeof source, string> = {
     "sheet.part.telepyLocal": "手元のポート",
     "sheet.part.telepyTty": "端末を付ける",
     "sheet.part.telepyHop": "デバイスから ssh",
+    "sheet.part.telepyLanTarget": "デバイスの後ろにあるマシン",
     "sheet.setup.subtitle": "このページのコマンドはあなたの PC で実行します。次の 4 つを一度だけ準備してください。",
     "sheet.setup.allDone": "準備完了です。このページのコマンドをそのままターミナルに貼り付けられます。",
     "sheet.setup.nextUp": "次はこれ",
@@ -406,6 +407,7 @@ export const sheet: Record<keyof typeof source, string> = {
     "sheet.explain.telepyLocal": "あなたのコンピューターのポート：localhost:{port}。",
     "sheet.explain.telepyTty": "-- の後のコマンドに端末を付けます。内側の ssh がパスワードを尋ねられるように。",
     "sheet.explain.telepyHop": "デバイス上で実行：デバイス自身の ssh が {user}@{host} にログインします。",
+    "sheet.explain.telepyLanTarget": "{tunnel} の後ろにあるマシン：{user}@{host}。接続はデバイスを経由し、そのマシンには自分の鍵かパスワードでログインします。",
 
     "sheet.recipe.vpn.title": "VPN：すべての通信をデバイス経由に",
     "sheet.recipe.vpn.short": "すべての通信",

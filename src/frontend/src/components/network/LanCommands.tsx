@@ -11,7 +11,7 @@ import { Loader2 } from "lucide-react";
 import { AnnotatedCommand, CommandBar, InlineCommand } from "@/components/cheatsheet/CommandView";
 import { CodeBlock } from "@/components/ui/CodeBlock";
 import { CopyButton } from "@/components/ui/CopyButton";
-import { forwardCommand } from "@/lib/lanWeb";
+import { forwardCommand, shellCommand } from "@/lib/lanWeb";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Section } from "@/components/ui/section";
@@ -62,6 +62,11 @@ export function LanCommands({ host, target, login, tunnelName, own = false }: { 
     const ports = own ? host.open_ports : host.open_ports.filter((p) => p !== host.ssh_port);
     const extra = isValidPort(otherPort.trim()) ? Number(otherPort.trim()) : null;
     const login1 = lanSshSegments(target, host, login, mode);
+    // 同一件事的 telepy CLI 版。登入帳號還沒填好（空的）就不給：少了它 CLI 會改用存的那個，跟你正在打的不一樣。裝置的
+    // 帳號還不知道（`USER` 是佔位字）就只寫通道。
+    // The same with the telepy CLI. Not while the login is still empty: without it the CLI would use the saved one,
+    // which is not what is being typed. A device account not known yet (`USER` is a stand-in) leaves the tunnel alone.
+    const shell = login ? shellCommand(tunnelName, target.username === "USER" ? null : target.username, host.address, host.ssh_port, login) : null;
 
     return (
         // 依面板自己的寬度排（旁邊有樹時面板只有 34rem，看視窗寬度的 sm: 會排錯）。
@@ -92,6 +97,13 @@ export function LanCommands({ host, target, login, tunnelName, own = false }: { 
                     <summary className="cursor-pointer text-xs text-primary hover:underline">{t("network.cmd.breakdown")}</summary>
                     <div className="mt-2 min-w-0"><AnnotatedCommand segments={login1} /></div>
                 </details>
+                {shell && (
+                    <div className="flex items-center gap-1.5 text-xs text-muted-foreground" data-shell-cli>
+                        <span className="shrink-0">{t("network.cmd.orCli")}</span>
+                        <code className="min-w-0 flex-1 font-mono text-foreground/80 [overflow-wrap:anywhere]">{shell}</code>
+                        <CopyButton value={shell} className="size-7" />
+                    </div>
+                )}
             </Section>
             )}
 

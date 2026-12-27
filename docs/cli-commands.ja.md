@@ -223,6 +223,9 @@ telepy ssh box@pi -- uname -a              # <トンネル>@<アカウント>（
 telepy ssh box -N -L 8080:localhost:80     # シェルなしでポートを転送する（ポートフォワーディングを参照）
 telepy ssh box -i ~/.ssh/id_work           # 両方のホップで特定の鍵を使う
 telepy ssh box --ssh-opt "-o ServerAliveInterval=30"   # その他の ssh オプション（繰り返し可。scp / sftp でも使える）
+telepy ssh box/nas                         # box の後ろにあるマシンでシェルを開く：`telepy lan ls` のラベルかアドレスで指定
+telepy ssh box/                            # 一覧から 1 台を選ぶ
+telepy ssh box@pi/admin@192.168.1.20:2222 --ssh-opt "-i ~/.ssh/nas_key"   # デバイスのアカウント、ログイン名、ポート、そのマシン専用の鍵
 telepy scp ./build.tar.gz box@pi:/tmp/
 telepy scp -r box@pi:/var/log/app ./logs
 telepy sftp box@pi
@@ -488,6 +491,8 @@ telepy lan edit box nas --labels rack-2,prod --note "top shelf"   # ラベルと
 ```
 
 一覧と `show` に必要なのは `tunnels:read` だけで、`scan` には `network:scan` が必要です。追加と削除には `tunnels:manage` が必要で、このスコープは API トークンしか持てません。
+
+**そのうちの 1 台でシェルを開く**：`telepy ssh <tunnel>/<host>` は、システムの ssh でデバイスを経由し、その後ろにあるマシンに接続します。ホストは `telepy lan ls` のラベルかアドレスで指定します。ログイン名とポートは書けます（`box/admin@nas:2222`）。書かなければそのホストに保存されたものを使い、それもなければ ssh 自身の既定のログイン名とポート 22 になります。ターミナルで `telepy ssh box/` と打つとホストの一覧から選べ、`lan ls` と `lan scan` の最後にはそのままコピーできるコマンドが 1 行付きます。そのマシンへのログインは自分で行います。使うのは自分の鍵か、ssh が尋ねるパスワードです。Telepy の鍵はサーバーから出ないので、Web のターミナルや `telepy cp box/nas:…` のログインとは別物です。`-i` は Telepy とデバイスまでの区間で使う鍵です。そのマシン専用の鍵は `--ssh-opt "-i ~/.ssh/nas_key"` で渡します。`--ssh-opt` 全体が最後の区間のものです。ホスト鍵は Telepy サーバーとトンネルごとに `~/.ssh/telepy/lan/` に記録され、`~/.ssh/known_hosts` には入りません。自宅と職場の 192.168.1.20 は別のマシンだからです。telepy が知らない名前はエラーになり、DNS には問い合わせません。アドレスで書くか、`telepy lan add` でホストにラベルを付けてください。デバイスの sshd は転送を許可している必要があります（`AllowTcpForwarding`）。デバイスが Mac のときは、ホストをアドレスで書いてください。
 
 スキャンは既定で、開いている Web ポートごとに `GET /` を 1 回送ります（HTTPS なら証明書も見ます）。これでルーター、NAS、Proxmox などを見分けます。相手のマシンのログには、デバイスからの普通のブラウザー（デスクトップ版 Chrome）のアクセスとして 1 件残ります。User-Agent は管理者がサイト設定 → デバイスとネットワークで変えられます。ほかのポートは聞くだけです。`--no-identify` で GET を送らなくなります。
 

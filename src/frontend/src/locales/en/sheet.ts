@@ -252,6 +252,7 @@ export const sheet = {
     "sheet.part.telepyLocal": "your port",
     "sheet.part.telepyTty": "give it a terminal",
     "sheet.part.telepyHop": "ssh from the device",
+    "sheet.part.telepyLanTarget": "a machine behind the device",
     "sheet.setup.subtitle": "The commands on this page run on your computer. Get these four things ready once.",
     "sheet.setup.allDone": "All set — copy any command on this page into your terminal.",
     "sheet.setup.nextUp": "Next",
@@ -405,6 +406,7 @@ export const sheet = {
     "sheet.explain.telepyLocal": "The port on your computer: localhost:{port}.",
     "sheet.explain.telepyTty": "Gives the command after -- a terminal, so the inner ssh can ask for a password.",
     "sheet.explain.telepyHop": "Runs on the device: its own ssh logs in to {user}@{host}.",
+    "sheet.explain.telepyLanTarget": "A machine behind {tunnel}: {user}@{host}. The connection goes through the device, and you sign in to that machine with your own key or password.",
 
     "sheet.recipe.vpn.title": "VPN: send all traffic through it",
     "sheet.recipe.vpn.short": "All traffic",

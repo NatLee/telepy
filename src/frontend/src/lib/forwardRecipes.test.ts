@@ -28,8 +28,8 @@ test("the telepy way is the CLI's own examples (src/cli/src/examples/catalogue.r
 });
 
 test("the telepy way for the rest: a LAN shell through the device, scp / rsync, a shell", () => {
-    assert.equal(cmd("jump", "telepy"), "telepy ssh box@pi --ssh-opt -t -- ssh ubuntu@192.168.1.20");
-    assert.equal(cmd("jump", "telepy", { lanUser: "root", lanHost: "10.0.0.5", lanPort: "2200" }), "telepy ssh box@pi --ssh-opt -t -- ssh -p 2200 root@10.0.0.5");
+    assert.equal(cmd("jump", "telepy"), "telepy ssh box@pi/ubuntu@192.168.1.20");
+    assert.equal(cmd("jump", "telepy", { lanUser: "root", lanHost: "10.0.0.5", lanPort: "2200" }), "telepy ssh box@pi/root@10.0.0.5:2200");
     assert.equal(cmd("copy", "telepy"), "telepy scp -r ./project box@pi:~/");
     assert.equal(cmd("copy", "telepy", { direction: "download", tool: "scp", localPath: "./logs", remotePath: "/var/log/my app" }), "telepy scp -r box@pi:'/var/log/my app' ./logs");
     assert.equal(cmd("copy", "telepy", { direction: "download", tool: "rsync", localPath: "./logs", remotePath: "/var/log/my app" }), "telepy rsync -az box@pi:'/var/log/my app' ./logs");

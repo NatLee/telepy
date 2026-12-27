@@ -224,6 +224,9 @@ telepy ssh box@pi -- uname -a              # <tunnel>@<account> (pi@box works to
 telepy ssh box -N -L 8080:localhost:80     # forward a port, no shell (see Port forwarding)
 telepy ssh box -i ~/.ssh/id_work           # a specific key for both hops
 telepy ssh box --ssh-opt "-o ServerAliveInterval=30"   # any other ssh option (repeatable; scp / sftp take it too)
+telepy ssh box/nas                         # a shell on a machine behind box: its label or address from `telepy lan ls`
+telepy ssh box/                            # pick one of them from a list
+telepy ssh box@pi/admin@192.168.1.20:2222 --ssh-opt "-i ~/.ssh/nas_key"   # the device account, the login, the port, a key just for that machine
 telepy scp ./build.tar.gz box@pi:/tmp/
 telepy scp -r box@pi:/var/log/app ./logs
 telepy sftp box@pi
@@ -489,6 +492,8 @@ telepy lan edit box nas --labels rack-2,prod --note "top shelf"   # labels and a
 ```
 
 Listing and `show` need `tunnels:read`; `scan` needs `network:scan`. Adding and removing need `tunnels:manage`, which only API tokens can carry.
+
+**A shell on one of them**: `telepy ssh <tunnel>/<host>` goes through the device to a machine behind it, with the system's ssh. The host is its label or its address from `telepy lan ls`; a login and a port can be written (`box/admin@nas:2222`), else the ones saved for the host are used, else ssh's own default login and port 22. `telepy ssh box/` in a terminal lists the hosts to pick from, and `lan ls` and `lan scan` end with a command to copy. You sign in to that machine yourself, with your own key or the password ssh asks for: Telepy's key stays on the server, so this is not the login the web terminal and `telepy cp box/nas:…` use. `-i` is the key for the hops to Telepy and the device; a key just for the machine goes in `--ssh-opt "-i ~/.ssh/nas_key"`, and `--ssh-opt` as a whole belongs to that last hop. Its host key is remembered per Telepy server and tunnel in `~/.ssh/telepy/lan/`, not in `~/.ssh/known_hosts`: 192.168.1.20 at home and at the office are two machines. A name telepy does not know is an error, never a DNS lookup: write the address, or give the host a label with `telepy lan add`. The device's sshd has to allow forwarding (`AllowTcpForwarding`), and behind a Mac a host has to be written as an address.
 
 By default a scan sends one `GET /` to every open web port (HTTPS ones also show their certificate) so it can tell a router from a NAS or a Proxmox host; those machines log it as an ordinary browser visit from the device (desktop Chrome, unless an admin sets another user agent under Site settings → Devices & network). Every other port is only listened to. `--no-identify` turns the GET off.
 

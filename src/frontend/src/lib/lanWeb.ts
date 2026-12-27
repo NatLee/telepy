@@ -9,7 +9,7 @@
  * `ssh -L` brings the port to your computer). The port tables match the backend's (a test reads the Rust file);
  * `host.web` from the backend wins when present.
  */
-import { shq } from "./forwardRecipes.ts";
+import { lanShellTarget, shq } from "./forwardRecipes.ts";
 
 export const WEB_HTTPS_PORTS: readonly number[] = [443, 5001, 8006, 8443, 9443, 10443];
 export const WEB_HTTP_PORTS: readonly number[] = [80, 3000, 5000, 8000, 8008, 8080, 8081, 8123, 8888, 9000, 9090, 32400];
@@ -100,6 +100,14 @@ export function sameBrowser(a: { tunnelId: number; deviceUser: string }, b: { tu
  * 用自己的瀏覽器打開它：`telepy forward <通道>[@帳號] <位址>:<port> --open`（CLI 挑本機 port、跑 ssh -L、打開瀏覽器）。
  * Your own browser: the CLI picks a local port, runs ssh -L and opens the browser.
  */
+/**
+ * 在那台主機上開 shell：`telepy ssh <通道>[@帳號]/[登入@]<位址>[:port]`（系統的 ssh 經裝置過去，登入用你自己的金鑰或密碼）。
+ * A shell on that host: the system's ssh through the device; you sign in with your own key or password.
+ */
+export function shellCommand(tunnelName: string, deviceUser: string | null, address: string, port: number, login: string): string {
+    return `telepy ssh ${lanShellTarget(deviceUser ? `${tunnelName}@${deviceUser}` : tunnelName, login, address, port)}`;
+}
+
 export function forwardCommand(tunnelName: string, deviceUser: string | null, address: string, port: number): string {
     const target = deviceUser ? `${tunnelName}@${deviceUser}` : tunnelName;
     const host = address.includes(":") ? `[${address}]` : address;

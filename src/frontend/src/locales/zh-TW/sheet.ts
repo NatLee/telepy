@@ -253,6 +253,7 @@ export const sheet: Record<keyof typeof source, string> = {
     "sheet.part.telepyLocal": "你的埠",
     "sheet.part.telepyTty": "給它終端機",
     "sheet.part.telepyHop": "從裝置 ssh",
+    "sheet.part.telepyLanTarget": "裝置後面的一台機器",
     "sheet.setup.subtitle": "這頁的指令是在你的電腦上執行的。下面四件事做好一次就行。",
     "sheet.setup.allDone": "全部完成，這頁的指令可以直接貼到你的終端機。",
     "sheet.setup.nextUp": "下一步",
@@ -406,6 +407,7 @@ export const sheet: Record<keyof typeof source, string> = {
     "sheet.explain.telepyLocal": "你電腦上的埠：localhost:{port}。",
     "sheet.explain.telepyTty": "給 -- 後面的指令一個終端機，裡面那個 ssh 才能問密碼。",
     "sheet.explain.telepyHop": "在裝置上跑：裝置自己的 ssh 登入 {user}@{host}。",
+    "sheet.explain.telepyLanTarget": "{tunnel} 後面的一台機器：{user}@{host}。連線經過裝置，登入那台機器用的是你自己的金鑰或密碼。",
 
     "sheet.recipe.vpn.title": "VPN：全部流量走裝置",
     "sheet.recipe.vpn.short": "全部流量",

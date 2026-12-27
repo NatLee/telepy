@@ -3068,30 +3068,12 @@
           "command": true
         },
         {
-          "text": "<tunnel>@<account>",
+          "text": "<tunnel>@<account>/ubuntu@192.168.1.20",
           "space": true,
           "label": {
-            "en": "device @ account",
-            "zh-TW": "裝置 @ 帳號",
-            "ja": "デバイス @ アカウント"
-          }
-        },
-        {
-          "text": "--ssh-opt -t",
-          "space": true,
-          "label": {
-            "en": "give it a terminal",
-            "zh-TW": "給它終端機",
-            "ja": "端末を付ける"
-          }
-        },
-        {
-          "text": "-- ssh ubuntu@192.168.1.20",
-          "space": true,
-          "label": {
-            "en": "ssh from the device",
-            "zh-TW": "從裝置 ssh",
-            "ja": "デバイスから ssh"
+            "en": "a machine behind the device",
+            "zh-TW": "裝置後面的一台機器",
+            "ja": "デバイスの後ろにあるマシン"
           }
         }
       ]
