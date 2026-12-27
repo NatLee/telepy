@@ -11,10 +11,18 @@ pub struct OidcTicketRequest {
     pub ticket: String,
 }
 
-/// 連結 / 解除連結：帳號有第二因素時要「確認是你」。/ Link / unlink: a confirmation once the account has a factor.
+/// 解除連結：帳號有第二因素時要「確認是你」。/ Unlink: a confirmation once the account has a factor.
 #[derive(ToSchema)]
 pub struct OidcReauth {
     pub reauth: Option<MfaProof>,
+}
+
+/// 請提供者在原地確認是本人。/ Has a provider confirm it's you, without a new sign-in.
+#[derive(ToSchema)]
+pub struct OidcConfirm {
+    /// The page of this site to come back to; left out or not a path of this site: Preferences → Security
+    #[schema(example = "/tunnels?prefs=security")]
+    pub next: Option<String>,
 }
 
 /// 在這個瀏覽器整頁打開的網址。/ The URL to open in this browser.

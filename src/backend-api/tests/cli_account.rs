@@ -75,6 +75,10 @@ async fn an_account_without_a_password_sets_up_its_first_factor_in_the_web_app()
     sqlx::query("UPDATE auth_user SET password = '!' WHERE username = 'bob'").execute(&app.state.db.write).await.unwrap();
     let r = app.post("/api/auth/mfa/totp/setup", Some(&tok), json!({"password": "pw"})).await;
     assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("use_browser")), "{}", r.text);
-    // 網頁登入照舊（沒有因素時不必再驗）。/ The web sign-in works as before.
-    assert_eq!(app.post("/api/auth/mfa/totp/setup", Some(&web), json!({})).await.status, StatusCode::OK);
+    // 在網頁：這次是用（已經沒有的）密碼登入的，要重新經由提供者登入。/ On the web: this sign-in used the password that is gone, so they sign in again through a provider.
+    let r = app.post("/api/auth/mfa/totp/setup", Some(&web), json!({})).await;
+    assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("recent_sign_in_required")), "{}", r.text);
+    let bob = telepy_server::db::users::by_username(&app.state.db, "bob").await.unwrap().unwrap().id;
+    let google = app.signed_in(bob, "google").await;
+    assert_eq!(app.post("/api/auth/mfa/totp/setup", google["access_token"].as_str(), json!({})).await.status, StatusCode::OK);
 }

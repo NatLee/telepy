@@ -11,6 +11,7 @@
  * says so.
  */
 import React from "react";
+import { ConfirmationNote } from "@/components/auth/ConfirmationNote";
 import { SignInPending } from "@/components/auth/DiscreetShell";
 import { EnrollmentGate } from "@/components/auth/EnrollmentGate";
 import { ConsentFrame } from "@/components/oauth/ConsentScreen";
@@ -44,15 +45,20 @@ export default function OAuthDevicePage() {
                     {reauthDialog}
                 </>
             ) : (
-                <CodeEntry
-                    code={state.code}
-                    letters={state.codeLetters}
-                    canLookup={state.canLookup}
-                    looking={state.looking}
-                    error={state.codeError}
-                    onInput={actions.onCodeInput}
-                    onSubmit={actions.lookup}
-                />
+                <>
+                    {/* 設定第二因素時去單一登入確認回來：代碼不放進網址，所以要再打一次。/ Back from confirming with single
+                        sign-on during the setup: a code never goes into the address, so it has to be typed again. */}
+                    <ConfirmationNote className="mb-6">{t("security.prove.codeAgain")}</ConfirmationNote>
+                    <CodeEntry
+                        code={state.code}
+                        letters={state.codeLetters}
+                        canLookup={state.canLookup}
+                        looking={state.looking}
+                        error={state.codeError}
+                        onInput={actions.onCodeInput}
+                        onSubmit={actions.lookup}
+                    />
+                </>
             )}
         </ConsentFrame>
     );

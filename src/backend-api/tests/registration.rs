@@ -131,7 +131,7 @@ async fn a_google_sign_up_waits_for_approval_too() {
     let app = common::spawn().await;
     let admin = app.login("root", "pw").await;
     settings(&app, &admin, json!({"allow_registration": true})).await;
-    let claims = || GoogleClaims { sub: "g-dora".into(), email: Some("dora@gmail.com".into()), given_name: None, family_name: None, email_verified: Some(true) };
+    let claims = || GoogleClaims { sub: "g-dora".into(), email: Some("dora@gmail.com".into()), given_name: None, family_name: None, email_verified: Some(true), iat: None };
     let e = google_sign_in(&app.state, claims(), &ClientMeta::default()).await.unwrap_err();
     assert_eq!(e.body["code"], "registration_pending", "{}", e.body);
     let dora = db::users::by_username(&app.state.db, "dora").await.unwrap().unwrap();
@@ -179,7 +179,7 @@ async fn a_waiting_account_is_never_usable_and_a_failed_request_leaves_nothing()
     let r = sign_up(&app, "eve", "eves-password").await;
     assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", r.text);
     assert!(db::users::by_username(&app.state.db, "eve").await.unwrap().is_none(), "no account without its request");
-    let claims = GoogleClaims { sub: "g-henry".into(), email: Some("henry@gmail.com".into()), given_name: None, family_name: None, email_verified: Some(true) };
+    let claims = GoogleClaims { sub: "g-henry".into(), email: Some("henry@gmail.com".into()), given_name: None, family_name: None, email_verified: Some(true), iat: None };
     assert!(google_sign_in(&app.state, claims, &ClientMeta::default()).await.is_err());
     assert!(db::users::by_username(&app.state.db, "henry").await.unwrap().is_none());
     assert!(db::users::social_by_uid(&app.state.db, "google", "g-henry").await.unwrap().is_none(), "no Google link without its account");

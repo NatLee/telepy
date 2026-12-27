@@ -75,7 +75,7 @@ async fn reauth_with_passkey(app: &TestApp, token: &str, browser: &mut Browser) 
 }
 
 async fn register_passkey(app: &TestApp, token: &str, browser: &mut Browser, name: &str, reauth: Option<Value>) -> Value {
-    let opts = app.post("/api/auth/passkeys/register/options", Some(token), json!({ "reauth": reauth })).await;
+    let opts = app.post("/api/auth/passkeys/register/options", Some(token), json!({ "reauth": reauth, "password": "pw" })).await;
     assert_eq!(opts.status, StatusCode::OK, "{}", opts.text);
     assert_eq!(opts.json["publicKey"]["rp"]["id"], "telepy.test");
     let credential = browser.create(&opts.json);
@@ -98,7 +98,7 @@ async fn totp_login_recovery_codes_and_lockout() {
     assert_eq!(st.json["methods"], json!([]));
 
     // 設定：secret + otpauth URI + QR（SVG）；DB 裡是加密的。/ Setup; the secret is encrypted at rest.
-    let r = app.post("/api/auth/mfa/totp/setup", Some(&web), json!({})).await;
+    let r = app.post("/api/auth/mfa/totp/setup", Some(&web), json!({"password": "pw"})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let secret = r.json["secret"].as_str().unwrap().to_string();
     assert!(r.json["otpauth_uri"].as_str().unwrap().starts_with("otpauth://totp/Telepy%3Aadmin%40telepy.test?secret="));
@@ -191,7 +191,7 @@ async fn passkeys_register_second_factor_usernameless_and_reauth() {
     let uid = user_id(&app, &web).await;
     let mut laptop = Browser::new();
 
-    // 第一個因素：免再驗證，並拿到復原碼。/ First factor: no re-auth, recovery codes issued.
+    // 第一個因素：打密碼，並拿到復原碼。/ First factor: the password, recovery codes issued.
     let r = register_passkey(&app, &web, &mut laptop, "Laptop", None).await;
     assert_eq!(r["passkey"]["name"], "Laptop");
     assert_eq!(r["recovery_codes"].as_array().unwrap().len(), 10);
@@ -292,7 +292,7 @@ async fn admin_reset_and_oauth_consent_step_up() {
     app.post("/api/site/settings", Some(&admin), json!({"allow_registration": true})).await;
     let bob = app.login("bob", "pw").await;
     let bob_id = user_id(&app, &bob).await;
-    let secret = app.post("/api/auth/mfa/totp/setup", Some(&bob), json!({})).await.json["secret"].as_str().unwrap().to_string();
+    let secret = app.post("/api/auth/mfa/totp/setup", Some(&bob), json!({"password": "pw"})).await.json["secret"].as_str().unwrap().to_string();
     let codes = app.post("/api/auth/mfa/totp/enable", Some(&bob), json!({"code": code_at(&secret, now())})).await.json["recovery_codes"].clone();
     let codes: Vec<String> = serde_json::from_value(codes).unwrap();
 
@@ -339,7 +339,7 @@ async fn admin_reset_and_oauth_consent_step_up() {
 // ---------------------------------------------------------------- admin-required factors
 
 async fn enable_totp(app: &TestApp, token: &str) -> String {
-    let r = app.post("/api/auth/mfa/totp/setup", Some(token), json!({})).await;
+    let r = app.post("/api/auth/mfa/totp/setup", Some(token), json!({"password": "pw"})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let secret = r.json["secret"].as_str().unwrap().to_string();
     let r = app.post("/api/auth/mfa/totp/enable", Some(token), json!({"code": code_at(&secret, now())})).await;

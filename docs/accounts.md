@@ -6,7 +6,7 @@ Administrators look after accounts under **Users & access → Users**. Everyone 
 
 Telepy doesn't send email. When someone needs a link to set up their account or to get back in, Telepy shows it to the administrator, who passes it on through whatever already works: a chat message, a phone call, or a walk over to their desk.
 
-This page covers accounts and their passwords: adding someone new, letting people sign up themselves, changing your own password, setting a first one on an account that has none, and getting someone back in when they can't sign in.
+This page covers accounts and their passwords: adding someone new, letting people sign up themselves, changing your own password, setting a first one on an account that has none, adding two-step sign-in, and getting someone back in when they can't sign in.
 
 ## Creating accounts
 
@@ -137,11 +137,24 @@ An account made through Google sign-in, or one that signs in with passkeys only,
 With no old password to check, Telepy makes sure it's you another way:
 
 - **With two-step sign-in**: you confirm with a passkey or a code, as for other sensitive changes.
-- **Without it**: your sign-in must be less than 15 minutes old. If it's older, sign out, sign in again, and set the password straight away.
+- **Without it**: Google confirms that it's you. If you signed in through Google within the last 15 minutes, that counts. Otherwise the window shows Google's button, and the password you typed is saved once Google has confirmed.
 
 That way a browser someone forgot to sign out of isn't enough to add a password and keep a way in.
 
 An account that signs in through single sign-on, or one a provider manages over SCIM, can't get a password this way, and the page names the provider. When someone leaves, the identity provider switches their account off. A Telepy password would be a way in that it can't close.
+
+## Adding two-step sign-in
+
+Under **Preferences → Security** you can add a second step to your sign-in: a passkey, an authenticator app, or both. The first one comes with recovery codes, shown once. Keep them somewhere else than on the phone they are for.
+
+**Before the first one, Telepy asks for your password.** Whoever adds it can answer every "Confirm it's you" from then on, and a browser someone forgot to lock shouldn't be enough for that. Linking [single sign-on](./sso.md#linking-your-existing-account) asks the same way, because it adds a way in.
+
+- **You'd rather not type it, or don't remember it**: if your account is linked to Google or single sign-on, press **Confirm with … instead** under the field and sign in there once. You stay signed in to Telepy and come back to where you were.
+- **Your account has no password**: Google or single sign-on confirms it's you in the same way.
+- **You signed in with one of them within the last 15 minutes**: that counts already, and nothing is asked. A confirmation counts just as long.
+- **None of this works for you**: ask an administrator. They can give you a [reset link](#a-reset-link), unless [a provider manages your account](#accounts-a-provider-manages).
+
+From then on, changes here ask for the second step instead. In the terminal, `telepy mfa totp add` [asks for the password too](./cli.md#your-password-and-two-step-sign-in) when it's the first one.
 
 ## When someone can't sign in
 

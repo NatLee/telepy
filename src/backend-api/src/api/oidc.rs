@@ -4,14 +4,15 @@
 //! 驗 id_token、找 / 建帳號，然後帶一次性票券回 `/login?sso=…`）、`POST /api/auth/oidc/redeem`（同一個瀏覽器兌換票券，
 //! 拿到跟密碼登入一樣的 JSON：token 或 2FA 挑戰）。
 //! 已登入：`GET /api/auth/oidc/links`、`POST/DELETE /api/auth/oidc/links/{id}`（連結 / 解除；都要「確認是你」，最後一個
-//! 登入方式不能拿掉）。管理員：`/api/site/oidc*`（新增 / 修改 / 刪除、discovery 檢查、試登入看 claim）。
+//! 登入方式不能拿掉）、`POST /api/auth/oidc/links/{id}/confirm`（請提供者在原地確認是本人，`api::first_proof`）。管理員：`/api/site/oidc*`（新增 / 修改 / 刪除、discovery 檢查、試登入看 claim）。
 //!
-//! 錯誤時整頁導回 `/login?sso_error=<code>`（登入）或 `/tunnels/sso?error=<code>`（連結 / 試登入），code 由前端翻譯。
+//! 錯誤時整頁導回 `/login?sso_error=<code>`（登入）、`/tunnels/sso?error=<code>`（連結 / 試登入）或出發的那一頁
+//! （`confirm_error=<code>`，確認是本人），code 由前端翻譯。
 //!
 //! OIDC sign-in routes (the protocol is in `crate::oidc`). Public: start (redirects to the provider, sets the binding
 //! cookie), callback (exchange, verify, find / create the account, back to `/login?sso=<ticket>`) and redeem (the same
 //! browser trades the ticket for the password sign-in's JSON). Signed in: links (link / unlink, both with a
-//! confirmation; the last way in can't go). Admins: `/api/site/oidc*`. Failures navigate back with a code the
+//! confirmation; the last way in can't go; `…/confirm` has the provider confirm it's them, `api::first_proof`). Admins: `/api/site/oidc*`. Failures navigate back with a code the
 //! frontend translates.
 
 use crate::util::JsonAt;
@@ -26,6 +27,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use super::sign_ins::{self, Attempt};
 use super::{body_object, AppJson};
 use crate::access_change::{self, Actor, Ask, Change, MemberEdit};
+use crate::auth::extractor::CurrentSession;
 use crate::auth::password::unusable_password;
 use crate::auth::AuthUser;
 use crate::client_ip::ClientMeta;
@@ -53,6 +55,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(test_result))
         .routes(routes!(links))
         .routes(routes!(link_start, unlink))
+        .routes(routes!(confirm_start))
         .routes(routes!(admin_list, admin_create))
         .routes(routes!(admin_update, admin_delete))
         .routes(routes!(admin_discover))
@@ -110,9 +113,22 @@ fn enc(s: &str) -> String {
 /// 失敗時要回哪一頁。/ Where a failure goes back to.
 fn fail_url(purpose: Option<&Purpose>, code: &str, slug: &str) -> String {
     match purpose {
-        Some(Purpose::Link { .. }) | Some(Purpose::Test { .. }) => format!("/tunnels/sso?error={code}&provider={}", enc(slug)),
-        _ => format!("/login?sso_error={code}&sso_provider={}", enc(slug)),
+        Some(Purpose::Link { .. } | Purpose::Test { .. }) => format!("/tunnels/sso?error={code}&provider={}", enc(slug)),
+        Some(Purpose::Confirm { next, .. }) => back_with(next, &[("confirm_error", code), ("confirm_by", slug)]),
+        Some(Purpose::Login) | None => format!("/login?sso_error={code}&sso_provider={}", enc(slug)),
     }
+}
+
+/// 從哪裡開始都不知道時，確認完回到的地方：通道清單，偏好設定開在「安全性」。/ Where a confirmation goes back to when the page didn't say: the tunnels list with Security open in Preferences.
+const SECURITY_PAGE: &str = "/tunnels?prefs=security";
+
+/// 站內路徑加上參數，加在 `#` 前面；頁面自己的參數不動。/ A same-site path with parameters added, before its `#`; the page's own stay as they are.
+fn back_with(path: &str, params: &[(&str, &str)]) -> String {
+    let (page, fragment) = path.split_once('#').map_or((path, ""), |(p, f)| (p, f));
+    let params = params.iter().map(|(k, v)| format!("{k}={}", enc(v))).collect::<Vec<_>>().join("&");
+    let joint = if page.contains('?') { '&' } else { '?' };
+    let hash = if fragment.is_empty() { "" } else { "#" };
+    format!("{page}{joint}{params}{hash}{fragment}")
 }
 
 fn sso_error(status: StatusCode, code: &str, msg: &str) -> ApiError {
@@ -356,6 +372,35 @@ async fn link(state: &AppState, p: &Provider, claims: &Claims, user_id: i64) -> 
     Ok(())
 }
 
+/// 提供者說那邊登入的是誰：是連到這個帳號的那一個，就記在出發的那個登入上。不登入誰、不建帳號、不動角色；不能經由它登入的
+/// （網域、群組），也不能拿來確認。
+/// The provider says who signed in there: when it is the one linked to this account, that goes on the sign-in it set off
+/// from. Nobody is signed in or created and no roles change; whoever may not sign in through it (domain, groups) can't
+/// confirm with it either.
+async fn confirm(state: &AppState, p: &Provider, claims: &Claims, user_id: i64, sid: i64) -> Result<(), &'static str> {
+    let fail = |e: ApiError| {
+        tracing::error!(provider = p.slug, error = ?e, "[OIDC] confirming failed");
+        "sso_failed"
+    };
+    if !p.enabled {
+        return Err("sso_unknown");
+    }
+    let linked = db::oidc::sub_for(&state.db, p.id, user_id).await.map_err(|e| fail(e.into()))?;
+    if linked.as_deref() != Some(claims.sub.as_str()) {
+        tracing::warn!(provider = p.slug, user_id, "[OIDC] confirmed as another identity");
+        return Err("sso_other_account");
+    }
+    if let Plan::Refuse(code) = plan(state, p, claims).await.map_err(fail)? {
+        return Err(code);
+    }
+    match db::web_sessions::confirm(&state.db, sid, user_id, chrono::Utc::now()).await {
+        Ok(true) => Ok(()),
+        // 這個登入在途中結束了。/ This sign-in ended on the way.
+        Ok(false) => Err("sso_expired"),
+        Err(e) => Err(fail(e.into())),
+    }
+}
+
 /// 試登入給管理員看的：原始 claim + Telepy 會怎麼做。/ What a test shows: the claims and what Telepy would do.
 async fn test_report(state: &AppState, p: &Provider, claims: &Claims) -> ApiResult<Value> {
     let raw = full_claims(claims);
@@ -573,7 +618,9 @@ async fn start(State(state): State<AppState>, Path(slug): Path<String>, Query(q)
     let state_token = proto::random_token(32);
     let nonce = proto::random_token(32);
     let binding = proto::random_token(32);
-    let url = match proto::authorize_url(&d.authorization_endpoint, &AuthRequest { client_id: &p.client_id, redirect_uri: &redirect_uri, scopes: &p.scopes, state: &state_token, nonce: &nonce, challenge: &challenge }) {
+    // 確認是本人：它那邊的登入比我們認的還久，就由它再問一次。/ To confirm it's them: when their sign-in there is older than what counts here, it asks again.
+    let max_age = matches!(purpose, Purpose::Confirm { .. }).then_some(super::first_proof::FRESH_SECS);
+    let url = match proto::authorize_url(&d.authorization_endpoint, &AuthRequest { client_id: &p.client_id, redirect_uri: &redirect_uri, scopes: &p.scopes, state: &state_token, nonce: &nonce, challenge: &challenge, max_age }) {
         Ok(u) => u,
         Err(e) => {
             tracing::error!(provider = p.slug, error = e, "[OIDC] bad authorization endpoint");
@@ -612,7 +659,10 @@ async fn callback(State(state): State<AppState>, Path(slug): Path<String>, Query
     let Some(state_token) = q.state.filter(|s| !s.is_empty()) else { return found(fail_url(None, "sso_expired", &slug), vec![]) };
     let state_cookie = flow::cookie_name(&state_token);
     let mut cookies = vec![clear_cookie(&state_cookie, secure)];
-    let Some(pending) = state.oidc_flows.take_pending(&state_token) else { return found(fail_url(None, "sso_expired", &slug), cookies) };
+    let pending = match state.oidc_flows.take_pending(&state_token) {
+        Ok(p) => p,
+        Err(purpose) => return found(fail_url(purpose.as_ref(), "sso_expired", &slug), cookies),
+    };
     let purpose = pending.purpose.clone();
     let fail = |code: &str, cookies: Vec<String>| found(fail_url(Some(&purpose), code, &slug), cookies);
     // 每個提供者自己的回呼路徑：別家的回應送不到這裡來（mix-up）。/ Each provider's own callback path (mix-up).
@@ -671,6 +721,10 @@ async fn callback(State(state): State<AppState>, Path(slug): Path<String>, Query
         },
         Purpose::Link { user_id } => match link(&state, &p, &claims, user_id).await {
             Ok(()) => found(format!("/tunnels/sso?linked={}", enc(&p.slug)), cookies),
+            Err(code) => fail(code, cookies),
+        },
+        Purpose::Confirm { user_id, sid, ref next } => match confirm(&state, &p, &claims, user_id, sid).await {
+            Ok(()) => found(back_with(next, &[("confirmed", &p.slug)]), cookies),
             Err(code) => fail(code, cookies),
         },
         Purpose::Test { user_id } => match test_report(&state, &p, &claims).await {
@@ -760,19 +814,38 @@ fn intent_response(state: &AppState, headers: &HeaderMap, p: &Provider, purpose:
     (AppendHeaders([(header::SET_COOKIE, cookie(&flow::intent_cookie(&id), &binding, secure, flow::TICKET_TTL.as_secs()))]), Json(json!({ "url": url }))).into_response()
 }
 
-#[utoipa::path(post, path = "/api/auth/oidc/links/{id}", tag = "Two-factor", security(("bearer" = [])), params(("id" = i64, Path, description = "Provider id")), request_body = super::schemas::OidcReauth, responses(
+#[utoipa::path(post, path = "/api/auth/oidc/links/{id}", tag = "Two-factor", security(("bearer" = [])), params(("id" = i64, Path, description = "Provider id")), request_body = super::schemas::ProofRequest, responses(
     (status = 200, description = "Open `url` in this browser to sign in at the provider; it is linked to you when you come back", body = super::schemas::OidcIntent),
-    (status = 403, description = "reauth_required", body = super::schemas::ErrorBody),
+    (status = 400, description = "code = mfa_invalid / wrong_password", body = super::schemas::ErrorBody),
+    (status = 403, description = "code = reauth_required; without a second factor: password_required (send `password`) or recent_sign_in_required (no password: a sign-in provider has to confirm it's you, `providers` = which can)", body = super::schemas::MfaError),
     (status = 404, description = "No such enabled provider", body = super::schemas::ErrorBody),
-    (status = 409, description = "code = already_linked", body = super::schemas::ErrorBody)
+    (status = 409, description = "code = already_linked", body = super::schemas::ErrorBody),
+    (status = 429, description = "code = mfa_locked, or too_many_attempts (wrong passwords; `retry_after` = seconds)", body = Object)
 ))]
-async fn link_start(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<Response> {
+async fn link_start(State(state): State<AppState>, asking: super::first_proof::Asking, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Response> {
+    let me = &asking.user;
     let p = db::oidc::by_id(&state.db, id).await?.filter(|p| p.enabled).ok_or_else(|| ApiError::not_found("No such sign-in provider."))?;
     if db::oidc::sub_for(&state.db, p.id, me.id).await?.is_some() {
         return Err(sso_error(StatusCode::CONFLICT, "already_linked", "This sign-in is already linked to your account."));
     }
-    super::mfa::require_reauth(&state, &headers, &me, body.get("reauth")).await?;
-    Ok(intent_response(&state, &headers, &p, Purpose::Link { user_id: me.id }))
+    asking.prove(&state, &body).await?;
+    Ok(intent_response(&state, &asking.headers, &p, Purpose::Link { user_id: me.id }))
+}
+
+#[utoipa::path(post, path = "/api/auth/oidc/links/{id}/confirm", tag = "Two-factor", security(("bearer" = [])), params(("id" = i64, Path, description = "Provider id")), request_body = super::schemas::OidcConfirm, responses(
+    (status = 200, description = "Open `url` in this browser: the provider confirms it's you, on this web sign-in, and it comes back to `next` with `confirmed=<slug>`, or with `confirm_error=<code>&confirm_by=<slug>`", body = super::schemas::OidcIntent),
+    (status = 403, description = "code = sign_in_again: this sign-in has no record to confirm", body = super::schemas::ErrorBody),
+    (status = 404, description = "code = sso_unknown: not linked to your account, or switched off", body = super::schemas::ErrorBody)
+))]
+async fn confirm_start(State(state): State<AppState>, AuthUser(me): AuthUser, current: CurrentSession, Path(id): Path<i64>, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<Response> {
+    let sid = super::first_proof::web_sign_in(current)?;
+    let gone = || sso_error(StatusCode::NOT_FOUND, "sso_unknown", "That sign-in provider isn't linked to your account, or it is switched off.");
+    let p = db::oidc::by_id(&state.db, id).await?.filter(|p| p.enabled).ok_or_else(gone)?;
+    if db::oidc::sub_for(&state.db, p.id, me.id).await?.is_none() {
+        return Err(gone());
+    }
+    let next = proto::safe_next(json_str(&body, "next").as_deref()).unwrap_or_else(|| SECURITY_PAGE.to_string());
+    Ok(intent_response(&state, &headers, &p, Purpose::Confirm { user_id: me.id, sid, next }))
 }
 
 #[utoipa::path(delete, path = "/api/auth/oidc/links/{id}", tag = "Two-factor", security(("bearer" = [])), params(("id" = i64, Path, description = "Provider id")), request_body = super::schemas::OidcReauth, responses(

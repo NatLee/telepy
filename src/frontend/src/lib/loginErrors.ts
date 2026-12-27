@@ -17,6 +17,8 @@ const CODE_KEYS: Record<string, TranslationKey> = {
     google_account_conflict: "login.googleAccountConflict",
     google_account_taken: "login.googleAccountTaken",
     google_email_unverified: "login.googleEmailUnverified",
+    // 確認是本人時選了別的 Google 帳號。/ Another Google account was picked to confirm it's them.
+    google_other_account: "login.googleOtherAccount",
     account_disabled: "login.accountDisabled",
     too_many_attempts: "login.tooManyAttempts",
     // 自己註冊的帳號：還在等管理員 / 被拒絕了（密碼或 Google 對了才會聽到）。/ A sign-up waiting or declined (heard only after the right password or Google).

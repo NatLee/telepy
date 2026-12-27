@@ -90,6 +90,10 @@ pub(super) const COLUMNS: &[(&str, &str, &str)] = &[
     // 登入 session 用什麼方式登入（「你的裝置」清單）。/ How a web session signed in (the "Your devices" list).
     ("telepy_web_session", "method", "varchar(16) NULL"),
     ("telepy_web_session", "second_factor", "varchar(16) NULL"),
+    // Google 或單一登入最後一次說是本人的時間：經由它登入時、和在原地請它確認時（`first_proof`）。NULL = 沒說過，或升級前的列。
+    // When Google or single sign-on last said it's them: at a sign-in through it, and when asked again on the spot
+    // (`first_proof`). NULL = never, or a row from before the upgrade.
+    ("telepy_web_session", "confirmed_at", "datetime NULL"),
     ("authorized_keys_userauthorizedkeys", "last_used_at", "datetime NULL"),
     ("authorized_keys_userauthorizedkeys", "last_used_ip", "varchar(64) NULL"),
     // 個人金鑰的到期時間（NULL = 不到期）。/ Personal key expiry (NULL = never).

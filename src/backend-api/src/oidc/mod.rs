@@ -102,6 +102,9 @@ pub struct AuthRequest<'a> {
     pub state: &'a str,
     pub nonce: &'a str,
     pub challenge: &'a str,
+    /// 在提供者那邊的登入最多多久以前（秒）：更久的，它要再問一次；不支援的提供者會忽略它。
+    /// How long ago they may have signed in at the provider (seconds): after longer it has to ask again. A provider that doesn't support it ignores it.
+    pub max_age: Option<i64>,
 }
 
 /// 授權網址：授權端點原本的查詢參數保留（有的提供者把租戶放在那裡）。/ The authorization URL; the endpoint's own query is kept.
@@ -116,6 +119,9 @@ pub fn authorize_url(endpoint: &str, r: &AuthRequest) -> Result<String, String> 
         .append_pair("nonce", r.nonce)
         .append_pair("code_challenge", r.challenge)
         .append_pair("code_challenge_method", "S256");
+    if let Some(secs) = r.max_age {
+        url.query_pairs_mut().append_pair("max_age", &secs.to_string());
+    }
     Ok(url.to_string())
 }
 
@@ -424,7 +430,7 @@ MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgoOS0b1VN1vPoF+hx
     fn urls_scopes_slugs_and_next() {
         let url = authorize_url(
             "https://idp.example/authorize?tenant=t1",
-            &AuthRequest { client_id: "telepy", redirect_uri: "https://t.example/api/auth/oidc/okta/callback", scopes: "openid email", state: "s", nonce: "n", challenge: "c" },
+            &AuthRequest { client_id: "telepy", redirect_uri: "https://t.example/api/auth/oidc/okta/callback", scopes: "openid email", state: "s", nonce: "n", challenge: "c", max_age: None },
         )
         .unwrap();
         assert!(url.starts_with("https://idp.example/authorize?tenant=t1&response_type=code&client_id=telepy&redirect_uri=https%3A%2F%2Ft.example%2Fapi%2Fauth%2Foidc%2Fokta%2Fcallback"), "{url}");

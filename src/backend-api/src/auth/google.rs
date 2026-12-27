@@ -21,6 +21,8 @@ pub struct GoogleClaims {
     pub family_name: Option<String>,
     /// 必須是 true 才收（`google_sign_in`）。/ Must be true to sign in.
     pub email_verified: Option<bool>,
+    /// 開立時間（Unix 秒）：Google 是這時候說是本人的。/ When it was issued (Unix seconds): that is when Google said it's them.
+    pub iat: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]

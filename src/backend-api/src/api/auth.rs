@@ -6,8 +6,10 @@ use axum::http::StatusCode;
 use axum::Json;
 use serde_json::{json, Value};
 
+use super::first_proof;
 use super::sign_ins::{self, Attempt};
 use super::{body_object, AppJson};
+use crate::auth::extractor::CurrentSession;
 use crate::auth::password::{check_password, make_password, unusable_password};
 use crate::auth::google::{GoogleClaims, GoogleError};
 use crate::auth::AuthUser;
@@ -29,6 +31,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(profile))
         .routes(routes!(register))
         .routes(routes!(google_login))
+        .routes(routes!(google_confirms))
 }
 
 /// 公開健康/首次設定端點（compose healthcheck 與 Traefik healthCheck 都打這支）。
@@ -522,27 +525,69 @@ fn google_verify_error(e: &GoogleError) -> ApiError {
     (status = 502, description = "google_unreachable", body = super::schemas::GoogleLoginError),
 ))]
 async fn google_login(State(state): State<AppState>, meta: ClientMeta, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
-    let body = body_object(&body);
+    let claims = google_credential(&state, &body).await?;
+    Ok(Json(google_sign_in(&state, claims, &meta).await?))
+}
+
+#[utoipa::path(post, path = "/api/auth/google/confirm", tag = "Two-Factor", security(("bearer" = [])), request_body = super::schemas::GoogleLoginRequest, responses(
+    (status = 200, description = "Google confirmed it's you, on this web sign-in: for 15 minutes from when it issued the credential, what was refused with password_required or recent_sign_in_required goes through", body = super::schemas::Status),
+    (status = 400, description = "google_invalid / google_expired (also a credential issued more than 15 minutes ago) / google_no_email, or a missing credential", body = super::schemas::GoogleLoginError),
+    (status = 403, description = "google_other_account: not the Google account linked to yours; google_email_unverified / google_domain_not_allowed; sign_in_again: this sign-in has no record to confirm", body = super::schemas::GoogleLoginError),
+    (status = 500, description = "google_not_configured / google_client_mismatch (server configuration)", body = super::schemas::GoogleLoginError),
+    (status = 502, description = "google_unreachable", body = super::schemas::GoogleLoginError),
+))]
+async fn google_confirms(State(state): State<AppState>, AuthUser(me): AuthUser, current: CurrentSession, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+    let sid = first_proof::web_sign_in(current)?;
+    let claims = google_credential(&state, &body).await?;
+    google_confirm(&state, &me, sid, claims).await?;
+    Ok(Json(json!({ "status": "ok" })))
+}
+
+/// 憑證驗過之後，在原地確認是本人：要是連到這個帳號的那個 Google 帳號，記在這次登入上；不登入、不發 token。
+/// After the credential is verified, confirming on the spot: it has to be the Google account linked to this one, and goes
+/// on this sign-in; nobody is signed in and no tokens are made.
+pub async fn google_confirm(state: &AppState, me: &db::users::User, sid: i64, claims: GoogleClaims) -> ApiResult<()> {
+    google_admitted(state, &claims).await?;
+    if db::users::social_for(&state.db, me.id, "google").await?.is_none_or(|link| link.unique_id != claims.sub) {
+        tracing::warn!(username = me.username, "[AUTH][GOOGLE] confirmed as another Google account");
+        return Err(google_error(StatusCode::FORBIDDEN, "google_other_account", "That is another Google account, not the one linked to your Telepy account.", json!({})));
+    }
+    // 算數的是 Google 說的時間（憑證的開立時間）：一小時內都還有效的舊憑證，不能讓 15 分鐘從現在起再算一次。
+    // What counts is when Google said it (when the credential was issued): an older one, valid for an hour, doesn't start
+    // the 15 minutes anew.
+    let now = chrono::Utc::now();
+    let said = claims.iat.and_then(|t| chrono::DateTime::from_timestamp(t, 0)).map(|t| t.min(now));
+    let said = said.filter(|t| first_proof::still_counts(now.signed_duration_since(*t).num_seconds())).ok_or_else(|| google_verify_error(&GoogleError::Expired))?;
+    if db::web_sessions::confirm(&state.db, sid, me.id, said).await? {
+        Ok(())
+    } else {
+        Err(token_not_valid())
+    }
+}
+
+/// 頁面送來的 Google 憑證（id_token），驗過才回。/ The Google credential (an id_token) the page sends, verified.
+async fn google_credential(state: &AppState, body: &Value) -> ApiResult<GoogleClaims> {
+    let body = body_object(body);
     if let Some(e) = required_fields_error(&body, &["credential"]) {
         return Err(e);
     }
     let credential = json_str(&body, "credential").unwrap_or_default();
-    let claims = state.google.verify(&credential, state.config.google_client().as_deref()).await.map_err(|e| {
+    state.google.verify(&credential, state.config.google_client().as_deref()).await.map_err(|e| {
         tracing::error!(error = %e, "[AUTH][GOOGLE] id_token verification failed");
         google_verify_error(&e)
-    })?;
-    Ok(Json(google_sign_in(&state, claims, &meta).await?))
+    })
 }
 
-/// id_token 驗過之後：網域白名單 → 找 / 建帳號 → 檢查 → 發 token 或 2FA 挑戰。拆出來以便直接測試各種錯誤。
-/// After the id_token is verified: domain allow-list, find or create the account, checks, tokens or a 2FA challenge.
-pub async fn google_sign_in(state: &AppState, claims: GoogleClaims, meta: &ClientMeta) -> ApiResult<Value> {
+/// 這個 Google 帳號能用在這台伺服器上：有 email、驗證過、網域允許。登入與在原地確認都要過；回 email。
+/// This Google account may be used on this server: it has an email, a verified one, of an allowed domain. Signing in and
+/// confirming on the spot both go through it; returns the email.
+async fn google_admitted(state: &AppState, claims: &GoogleClaims) -> ApiResult<String> {
     let no_email = || {
         tracing::error!("[AUTH][GOOGLE] Token has no `email` claim");
         google_error(StatusCode::BAD_REQUEST, "google_no_email", "Your Google account did not share an email address.", json!({}))
     };
-    let Some(email) = claims.email else { return Err(no_email()) };
-    let Some((account, domain)) = email.split_once('@') else { return Err(no_email()) };
+    let Some(email) = claims.email.clone() else { return Err(no_email()) };
+    let Some((_, domain)) = email.split_once('@') else { return Err(no_email()) };
     // 沒驗證過的 email 不能拿來認人（名字、網域白名單都看它）。/ An unverified email can't identify anyone.
     if claims.email_verified != Some(true) {
         tracing::warn!(email, "[AUTH][GOOGLE] email not verified");
@@ -564,6 +609,14 @@ pub async fn google_sign_in(state: &AppState, claims: GoogleClaims, meta: &Clien
             json!({ "domain": domain }),
         ));
     }
+    Ok(email)
+}
+
+/// id_token 驗過之後：網域白名單 → 找 / 建帳號 → 檢查 → 發 token 或 2FA 挑戰。拆出來以便直接測試各種錯誤。
+/// After the id_token is verified: domain allow-list, find or create the account, checks, tokens or a 2FA challenge.
+pub async fn google_sign_in(state: &AppState, claims: GoogleClaims, meta: &ClientMeta) -> ApiResult<Value> {
+    let email = google_admitted(state, &claims).await?;
+    let account = email.split('@').next().unwrap_or_default();
     let first_name = claims.given_name.clone().unwrap_or_default();
     let last_name = claims.family_name.clone().unwrap_or_default();
 

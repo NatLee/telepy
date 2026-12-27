@@ -60,7 +60,7 @@ export function withoutSsoParams(pathAndSearch: string): string {
     return rest ? `${path}?${rest}` : path;
 }
 
-/** 錯誤 code → 字典 key（登入頁、`/tunnels/sso` 頁、兌換票券的回應）。/ Error codes → dictionary keys. */
+/** 錯誤 code → 字典 key（登入頁、`/tunnels/sso` 頁、兌換票券的回應、確認是本人的結果）。/ Error codes → dictionary keys. */
 export const SSO_ERROR_KEYS: Record<string, TranslationKey> = {
     sso_failed: "sso.err.failed",
     sso_unreachable: "sso.err.unreachable",
@@ -77,6 +77,7 @@ export const SSO_ERROR_KEYS: Record<string, TranslationKey> = {
     sso_username_taken: "sso.err.usernameTaken",
     sso_linked_elsewhere: "sso.err.linkedElsewhere",
     sso_already_linked: "sso.err.alreadyLinked",
+    sso_other_account: "sso.err.otherAccount",
     sso_no_groups: "sso.err.noGroups",
     sso_group_not_allowed: "sso.err.groupNotAllowed",
     account_disabled: "login.accountDisabled",

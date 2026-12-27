@@ -125,7 +125,7 @@ async fn sign_ins_record_ip_agent_and_outcome() {
     assert_eq!(app.get("/api/user/users/9999/sign-ins", Some(&admin)).await.status, StatusCode::NOT_FOUND);
 
     // 2FA：第一關不記；第二關失敗 / 成功各一筆，帶第一關的方式。/ The 2FA step is one row with both factors.
-    let r = app.post("/api/auth/mfa/totp/setup", Some(&bob), json!({})).await;
+    let r = app.post("/api/auth/mfa/totp/setup", Some(&bob), json!({"password": "pw"})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let secret = r.json["secret"].as_str().unwrap().to_string();
     let r = app.post("/api/auth/mfa/totp/enable", Some(&bob), json!({"code": totp_now(&secret)})).await;

@@ -75,7 +75,7 @@ async fn user_id(app: &TestApp, name: &str) -> i64 {
 
 /// 管理員在網頁上打開驗證器 App：回 (金鑰, 復原碼)。/ The admin turns on an authenticator app on the web: (secret, recovery codes).
 async fn enable_totp(app: &TestApp, web: &str, admin: &str) -> (String, Vec<String>) {
-    let r = app.post("/api/auth/mfa/totp/setup", Some(web), json!({})).await;
+    let r = app.post("/api/auth/mfa/totp/setup", Some(web), json!({"password": "pw"})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let secret = r.json["secret"].as_str().unwrap().to_string();
     let r = app.post("/api/auth/mfa/totp/enable", Some(web), json!({"code": code_at(&secret, 0)})).await;

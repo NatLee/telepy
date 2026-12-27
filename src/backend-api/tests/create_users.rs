@@ -15,7 +15,7 @@ use telepy_server::client_ip::ClientMeta;
 use telepy_server::db;
 
 fn claims(email: &str, sub: &str, verified: bool) -> GoogleClaims {
-    GoogleClaims { sub: sub.into(), email: Some(email.into()), given_name: None, family_name: None, email_verified: Some(verified) }
+    GoogleClaims { sub: sub.into(), email: Some(email.into()), given_name: None, family_name: None, email_verified: Some(verified), iat: None }
 }
 
 async fn with_google() -> TestApp {

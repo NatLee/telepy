@@ -119,10 +119,10 @@ Outside the admin area people never see this split: every group just says who ke
 
 Anyone can link their own account in **Preferences → Security → Single sign-on**:
 
-1. Press **Link** next to the provider. If your account has two-step sign-in, confirm it's you first.
+1. Press **Link** next to the provider and confirm it's you: with your passkey or a code if your account has two-step sign-in, otherwise as when [adding the first second step](./accounts.md#adding-two-step-sign-in), usually with your Telepy password. If another single sign-on provider confirmed it, you are back on this page first: press **Link** once more.
 2. Sign in at the provider. You come back to a page that says the account is linked.
 
-From then on the provider's button signs you in to that account. **Unlink** removes the link, after the same confirmation. Telepy won't let you unlink your last way in: keep a password, a passkey, or another link first.
+From then on the provider's button signs you in to that account. **Unlink** removes the link; with two-step sign-in, it asks for that first. Telepy won't let you unlink your last way in: keep a password, a passkey, or another link first.
 
 ## The command line
 
@@ -163,6 +163,7 @@ Only an admin who confirmed it's them can make a token. **Replace token** stops 
 - **Each provider has its own callback address**, so an answer meant for one provider can't be passed off as another's.
 - **The ID token** must be signed with one of the provider's published keys (RSA, ECDSA or EdDSA; unsigned and HMAC tokens are never accepted) and carry the right issuer, audience, expiry and the nonce from this sign-in.
 - **Everything is single use.** The state, the code and the ticket the browser gets at the end all work once, within minutes.
+- **A provider can also confirm that it's you** before [the first second step](./accounts.md#adding-two-step-sign-in), instead of the Telepy password. Telepy then asks it for a sign-in at most 15 minutes old (`max_age`), and only the account linked to yours counts. A provider that ignores `max_age` may confirm without asking anything.
 - The client secret is stored encrypted with `SECRET_KEY` and is never shown again after saving.
 
 Every change to a provider and every link or unlink appears in the admin **Audit log**. Sign-ins appear in each person's sign-in history as "Single sign-on".
