@@ -35,7 +35,8 @@ export function Field({ id, label, addon, required, hint, error, children, class
                     {label}
                     {required && <span className="text-destructive" aria-hidden>*</span>}
                 </Label>
-                {addon && <span className="text-xs text-muted-foreground">{addon}</span>}
+                {/* 負邊距：小字的行高不撐高標籤列，並排的欄位才對得齊。/ Negative margin: the small text never makes the label row taller, so fields side by side line up. */}
+                {addon && <span className="-my-1 text-xs text-muted-foreground">{addon}</span>}
             </div>
             {control}
             {error ? (

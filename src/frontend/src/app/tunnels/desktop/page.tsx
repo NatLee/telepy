@@ -14,11 +14,10 @@
  */
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { CheckCircle2, ChevronDown, ClipboardPaste, Crop, ExternalLink, FolderOpen, Hand, Info, KeyRound, Keyboard, Loader2, Maximize2, Minimize2, Monitor, MonitorX, MoreHorizontal, MousePointer2, Plus, RefreshCw, Route, ScreenShare, Settings2, Shrink, TextCursorInput, X, XCircle } from "lucide-react";
+import { ChevronDown, ClipboardPaste, Crop, FolderOpen, Hand, Info, Keyboard, Maximize2, Minimize2, Monitor, MonitorX, MoreHorizontal, MousePointer2, Plus, RefreshCw, Route, ScreenShare, Shrink, TextCursorInput, X, XCircle } from "lucide-react";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useStoredChoice } from "@/hooks/useStoredChoice";
 import { TOUCH_MODE_KEY, type TouchMode } from "@/lib/touchpad";
-import { Switch } from "@/components/ui/switch";
 import { CoverHost } from "@/components/desktop/CoverHost";
 import { RustDeskFiles } from "@/components/desktop/RustDeskFiles";
 import { hasAudioDecoder, streamRows } from "@/lib/desktopStreams";
@@ -28,10 +27,6 @@ import { IDLE_ACTIVITY, type FileActivity } from "@/lib/rustdeskFileOps";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
-import { Field } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
-import { SelectBox } from "@/components/ui/select-box";
-import { Segmented } from "@/components/ui/segmented";
 import { Chip } from "@/components/ui/section";
 import { Modal } from "@/components/ui/Modal";
 import { Textarea } from "@/components/ui/textarea";
@@ -49,32 +44,25 @@ import {
     DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { StatusDot } from "@/components/tunnels/TunnelStatus";
-import { DesktopViewer, loadGuacamole, type DesktopViewerHandle } from "@/components/desktop/DesktopViewer";
+import { DesktopViewer, type DesktopViewerHandle } from "@/components/desktop/DesktopViewer";
 import { RustDeskViewer, type RustDeskQuality, type RustDeskViewerHandle } from "@/components/desktop/RustDeskViewer";
-import { loadRustDeskCore } from "@/lib/rustdesk";
 import { DesktopInfoDialog } from "@/components/desktop/DesktopInfoDialog";
-import { DesktopPathPicker } from "@/components/desktop/DesktopPathPicker";
+import { DesktopConnectForm } from "@/components/desktop/DesktopConnectForm";
 import { ConnectionWaysDialog } from "@/components/desktop/ConnectionWays";
 import { wayFor } from "@/lib/connectionWays";
-import { RustDeskSetup } from "@/components/desktop/RustDeskSetup";
-import { setupStatus, tunnelProblem } from "@/lib/rustdeskSetup";
 import { DesktopStatsButton } from "@/components/desktop/DesktopStats";
 import { DisplayMenu, type ChainView } from "@/components/desktop/DisplayMenu";
 import { EMPTY_ZOOM, type ZoomInfo } from "@/hooks/useDesktopZoom";
-import { followsWindow, requestedSize, sizeLabel } from "@/lib/desktopDisplay";
+import { followsWindow, requestedSize } from "@/lib/desktopDisplay";
 import { ConnectionBar, viewNoteKey } from "@/components/remote/ConnectionBar";
 import { measureScreen } from "@/components/remote/ResolutionChain";
 import { useImmersive } from "@/hooks/useImmersive";
-import { SCALE_LABEL } from "@/components/desktop/DisplaySettings";
-import { openPreferences } from "@/components/layout/UserPreferencesModal";
 import type { FlowContext } from "@/components/desktop/DesktopFlow";
-import { CommandBar } from "@/components/cheatsheet/CommandView";
 import { useDesktopPage } from "@/hooks/useDesktopPage";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { CLIPBOARD_LABEL, CLIPBOARD_VALUES, clipboardAllowed, formatElapsed, isValidPort, isWslKernel, QUALITY_HINT, QUALITY_LABEL, QUALITY_VALUES, RUSTDESK_PORT, soundAvailable, type ClipboardPolicy, type DesktopMode, type DesktopPhase, type DesktopQuality } from "@/lib/desktop";
+import { clipboardAllowed, formatElapsed, isValidPort, QUALITY_LABEL, QUALITY_VALUES, type DesktopMode, type DesktopPhase, type DesktopQuality } from "@/lib/desktop";
 import { screenChoices, splitChoices, type ScreenChoice } from "@/lib/desktopScreens";
-import { buildSegments } from "@/lib/forwardRecipes";
 import { hostName } from "@/lib/lanConnect";
 import type { TranslationKey } from "@/locales/en";
 
@@ -819,7 +807,7 @@ function DesktopPageInner() {
                     </div>
                 </CoverHost>
             ) : (
-                <ConnectPanel state={state} actions={actions} onInfo={() => setInfoOpen(true)} onCompare={() => setWaysOpen(true)} />
+                <DesktopConnectForm state={state} actions={actions} onInfo={() => setInfoOpen(true)} onCompare={() => setWaysOpen(true)} />
             )}
 
             {!session && !rdSession && endedNormally && phase === "idle" && <Callout tone="info">{t("desktop.ended")}</Callout>}
@@ -866,313 +854,5 @@ function DesktopPageInner() {
                 <p className="mt-2 text-xs text-muted-foreground">{t("desktop.typeText.hint")}</p>
             </Modal>
         </div>
-    );
-}
-
-type PageState = ReturnType<typeof useDesktopPage>["state"];
-type PageActions = ReturnType<typeof useDesktopPage>["actions"];
-
-const CLIPBOARD_HINT: Record<"guacd" | "rustdesk", Record<ClipboardPolicy, TranslationKey>> = {
-    guacd: { both: "desktop.clipboard.hint.both", to_remote: "desktop.clipboard.hint.toRemote", off: "desktop.clipboard.hint.off" },
-    rustdesk: { both: "desktop.clipboard.hint.rdBoth", to_remote: "desktop.clipboard.hint.rdToRemote", off: "desktop.clipboard.hint.off" },
-};
-
-/**
- * 剪貼簿方向：每個人自己選（存在帳號上，偏好設定裡是同一個值），超過站台上限的選項關掉並說明。
- * The clipboard direction: the user's own (saved on the account, the same value as in Preferences); choices above
- * the site's limit are disabled and the hint says why.
- */
-function ClipboardField({ state, actions, rustdesk }: { state: PageState; actions: PageActions; rustdesk: boolean }) {
-    const { t } = useI18n();
-    const { clipboard } = state;
-    const options = CLIPBOARD_VALUES.map((v) => ({ value: v, label: t(CLIPBOARD_LABEL[v]), disabled: !clipboardAllowed(v, clipboard.limit) }));
-    const hint = (
-        <>
-            {t(CLIPBOARD_HINT[rustdesk ? "rustdesk" : "guacd"][clipboard.effective])}
-            {clipboard.limit !== "both" && <> {t("desktop.clipboard.limited", { limit: t(CLIPBOARD_LABEL[clipboard.limit]) })}</>}
-        </>
-    );
-    return (
-        <Field label={t("desktop.field.clipboard")} hint={hint}>
-            <Segmented options={options} value={clipboard.effective} onChange={(v) => void actions.setClipboard(v)} fullWidth aria-label={t("desktop.field.clipboard")} />
-        </Field>
-    );
-}
-
-function ConnectPanel({ state, actions, onInfo, onCompare }: { state: PageState; actions: PageActions; onInfo: () => void; onCompare: () => void }) {
-    const { t, tn } = useI18n();
-    const { tunnels, loading, tunnel, host, form, phase, failure, canConnect, address, savedLogins, savedLogin, quality, isRustDesk } = state;
-    const busy = phase === "starting";
-    // 預熱畫面元件的 chunk（與填表並行）；RustDesk 是 vendored 的核心。/ Warm up the viewer chunk (the RustDesk core in that mode).
-    useEffect(() => { void (isRustDesk ? loadRustDeskCore() : loadGuacamole()).catch(() => undefined); }, [isRustDesk]);
-
-    if (loading) return <div className={cn(CARD, "p-8 text-center text-sm text-muted-foreground")}>{t("common.loading")}</div>;
-    if (tunnels.length === 0) return null;
-
-    const qualityOptions: { value: DesktopQuality; label: string }[] = [
-        { value: "auto", label: t("desktop.quality.auto") },
-        { value: "speed", label: t("desktop.quality.speed") },
-        { value: "sharp", label: t("desktop.quality.sharp") },
-    ];
-    const noAccounts = !!tunnel && tunnel.usernames.length === 0;
-    // 對 WSL 裝置本身開 RDP：先說 127.0.0.1 在 WSL 裡指的是什麼（不等到連線失敗）。/ RDP to a WSL device itself: explain 127.0.0.1 up front.
-    const wslRdp = form.protocol === "rdp" && !host && isWslKernel(tunnel?.endpoint?.facts?.kernel);
-
-    return (
-        <form
-            className={cn(CARD, "space-y-5 p-4 sm:p-6")}
-            onSubmit={(e) => {
-                e.preventDefault();
-                if (canConnect) void actions.connect();
-            }}
-        >
-            {failure && phase === "failed" && (
-                <Callout tone="danger">
-                    <p>{t(failure.key, failure.vars)}</p>
-                    {failure.hint && <p className="mt-1.5">{t(failure.hint.key, failure.hint.vars)}</p>}
-                    <button type="button" onClick={onInfo} className="mt-1 text-sm text-destructive underline underline-offset-2">
-                        {t("desktop.showWhere")}
-                    </button>
-                </Callout>
-            )}
-
-            {/* 路徑圖就是表單的前半：裝置、帳號、目標、協定、埠都在對應的節點裡選。/ The path diagram holds the device, account, target, protocol and port. */}
-            <DesktopPathPicker state={state} actions={actions} onCompare={onCompare} />
-
-            {wslRdp && !(failure && phase === "failed") && (
-                <Callout tone="info" title={t("desktop.wsl.title")}>
-                    {t("desktop.wsl.body")}
-                </Callout>
-            )}
-
-            {/* 欄寬一定要 minmax(0,…)：RustDesk 的 ssh 指令很長，不然會把整張表單撐出手機畫面。/ minmax(0,…) keeps the long ssh command from widening the form past a phone screen. */}
-            <div className="grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-2">
-                <Field label={t("desktop.field.quality")} hint={isRustDesk ? t("desktop.rustdesk.qualityHint") : t(QUALITY_HINT[quality])}>
-                    <Segmented options={qualityOptions} value={quality} onChange={actions.setQuality} fullWidth aria-label={t("desktop.field.quality")} />
-                </Field>
-
-                <ClipboardField state={state} actions={actions} rustdesk={isRustDesk} />
-
-                <DisplayField state={state} />
-
-                {soundAvailable(form.protocol) && (
-                    <Field label={t("desktop.field.sound")} hint={t(isRustDesk ? "desktop.sound.hintRd" : "desktop.sound.hintRdp")}>
-                        <Switch checked={state.audio} onCheckedChange={(on) => actions.setAudio(on)} size="sm">{state.audio ? t("desktop.sound.on") : t("desktop.sound.off")}</Switch>
-                    </Field>
-                )}
-
-                {savedLogins.length > 0 && (
-                    <Field label={t("desktop.field.saved")} hint={t(isRustDesk ? "desktop.field.savedHintRd" : "desktop.field.savedHint")}>
-                        <SelectBox value={form.savedId ? String(form.savedId) : ""} onValueChange={(v) => actions.update({ savedId: v ? Number(v) : null })}>
-                            <option value="">{t("desktop.field.savedNone")}</option>
-                            {savedLogins.map((c) => (
-                                <option key={c.id} value={c.id}>{c.label}{c.login ? ` (${c.login})` : ""}</option>
-                            ))}
-                        </SelectBox>
-                    </Field>
-                )}
-
-                {isRustDesk ? (
-                    <>
-                        {savedLogin ? (
-                            <div className="flex flex-col justify-center gap-2 rounded-md border border-border bg-surface px-3 py-2.5 text-sm">
-                                <span className="flex flex-wrap items-center gap-2 text-foreground">
-                                    <KeyRound size={15} className="text-muted-foreground" aria-hidden />
-                                    <span>{tn("desktop.savedUsesRd", { label: <strong>{savedLogin.label}</strong> })}</span>
-                                </span>
-                                <span className="text-xs text-muted-foreground">{t("desktop.savedNoteRd")}</span>
-                                <button type="button" onClick={() => void actions.forgetSaved(savedLogin.id)} className="self-start text-xs text-destructive underline-offset-2 hover:underline">
-                                    {t("desktop.savedForget")}
-                                </button>
-                            </div>
-                        ) : (
-                            <Field label={t("desktop.field.rdPassword")} hint={t("desktop.field.rdPasswordHint")}>
-                                <Input type="password" value={form.password} onChange={(e) => actions.update({ password: e.target.value })} autoComplete="off" />
-                            </Field>
-                        )}
-                        {!savedLogin && (
-                            <label className="flex items-start gap-2 self-center text-sm text-foreground">
-                                <input type="checkbox" className="mt-1 size-4 accent-primary" checked={form.save} onChange={(e) => actions.update({ save: e.target.checked })} />
-                                <span>
-                                    {t("desktop.saveLogin")}
-                                    <span className="block text-xs text-muted-foreground">{t("desktop.saveLoginHintRd")}</span>
-                                </span>
-                            </label>
-                        )}
-                        {!savedLogin && form.save && (
-                            <Field label={t("desktop.saveLabel")} addon={t("common.optional")}>
-                                <Input value={form.saveLabel} onChange={(e) => actions.update({ saveLabel: e.target.value })} placeholder={`RustDesk@${host ? host.address : tunnel?.name ?? ""}`} maxLength={100} />
-                            </Field>
-                        )}
-                        <div className="sm:col-span-2">
-                            <RustDeskPanel state={state} actions={actions} />
-                        </div>
-                    </>
-                ) : savedLogin ? (
-                    <div className="flex flex-col justify-center gap-2 rounded-md border border-border bg-surface px-3 py-2.5 text-sm sm:col-span-2">
-                        <span className="flex flex-wrap items-center gap-2 text-foreground">
-                            <KeyRound size={15} className="text-muted-foreground" aria-hidden />
-                            <span>{tn("desktop.savedUses", { label: <strong>{savedLogin.label}</strong>, login: <code className="font-mono text-xs">{savedLogin.login || "—"}{savedLogin.domain ? ` @ ${savedLogin.domain}` : ""}</code> })}</span>
-                        </span>
-                        <span className="text-xs text-muted-foreground">{t("desktop.savedNote")}</span>
-                        <button type="button" onClick={() => void actions.forgetSaved(savedLogin.id)} className="self-start text-xs text-destructive underline-offset-2 hover:underline">
-                            {t("desktop.savedForget")}
-                        </button>
-                    </div>
-                ) : (
-                    <>
-                    <Field label={form.protocol === "rdp" ? t("desktop.field.login") : t("desktop.field.loginVnc")} addon={form.protocol === "vnc" ? t("common.optional") : undefined}>
-                        <Input value={form.login} onChange={(e) => actions.update({ login: e.target.value })} autoComplete="off" autoCapitalize="off" spellCheck={false} />
-                    </Field>
-
-                    <Field label={t("desktop.field.password")} hint={t("desktop.credentialsNote")}>
-                        <Input type="password" value={form.password} onChange={(e) => actions.update({ password: e.target.value })} autoComplete="off" />
-                    </Field>
-
-                    {form.protocol === "rdp" && (
-                        <Field label={t("desktop.field.domain")} addon={t("common.optional")}>
-                            <Input value={form.domain} onChange={(e) => actions.update({ domain: e.target.value })} autoComplete="off" autoCapitalize="off" spellCheck={false} />
-                        </Field>
-                    )}
-                        <label className="flex items-start gap-2 text-sm text-foreground sm:col-span-2">
-                            <input type="checkbox" className="mt-1 size-4 accent-primary" checked={form.save} onChange={(e) => actions.update({ save: e.target.checked })} />
-                            <span>
-                                {t("desktop.saveLogin")}
-                                <span className="block text-xs text-muted-foreground">{t("desktop.saveLoginHint")}</span>
-                            </span>
-                        </label>
-                        {form.save && (
-                            <Field label={t("desktop.saveLabel")} addon={t("common.optional")}>
-                                <Input value={form.saveLabel} onChange={(e) => actions.update({ saveLabel: e.target.value })} placeholder={`${form.login || form.protocol.toUpperCase()}@${host ? host.address : tunnel?.name ?? ""}`} maxLength={100} />
-                            </Field>
-                        )}
-                    </>
-                )}
-            </div>
-
-            {noAccounts && tunnel && <Callout tone="warning">{t(isRustDesk ? "desktop.rustdesk.noAccounts" : "desktop.noAccounts", { name: tunnel.name })}</Callout>}
-
-            <div className="flex flex-col gap-3 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between">
-                <button type="button" onClick={onInfo} className="flex min-w-0 items-start gap-1.5 text-left text-xs text-muted-foreground hover:text-foreground">
-                    <Info size={14} className="mt-px shrink-0" aria-hidden />
-                    <span className="min-w-0 [overflow-wrap:anywhere]">{t("desktop.pathSummary", { device: tunnel?.name ?? "—", target: host ? address : t("desktop.targetDeviceShort", { address }) })}</span>
-                </button>
-                <Button type="submit" disabled={!canConnect || busy} className="sm:min-w-40">
-                    <ScreenShare size={16} /> {busy ? t("desktop.connecting") : isRustDesk ? t("desktop.rustdesk.connectBrowser") : t("desktop.connect")}
-                </Button>
-            </div>
-        </form>
-    );
-}
-
-/**
- * RustDesk 的說明與「用 app」的路（收起）：從裝置檢查 Direct IP 埠、跑 ssh -L、用 app 連 127.0.0.1。指令和命令表同一套產生器。
- * The RustDesk notes plus the native-app path behind a disclosure: probe the port from the device, run ssh -L,
- * connect the app to 127.0.0.1. The command comes from the same generator as the command sheet.
- */
-function RustDeskPanel({ state, actions }: { state: PageState; actions: PageActions }) {
-    const { t, tn } = useI18n();
-    const { tunnel, host, form, address, probeState, connectTarget, canProbe, phase, failure, rdReady } = state;
-    const [open, setOpen] = useState(false);
-    const probing = probeState.state === "checking";
-    const port = isValidPort(form.port) ? form.port : String(RUSTDESK_PORT);
-    const params = { lanHost: host ? host.address : "localhost", remotePort: port, localPort: port };
-    const segments = connectTarget ? buildSegments("rustdesk", params, connectTarget, { background: false, keepAlive: true, exitOnFailure: false }) : null;
-    const appAddr = port === String(RUSTDESK_PORT) ? "127.0.0.1" : `127.0.0.1:${port}`;
-    const sheetHref = tunnel ? `/tunnels/cheatsheet?tunnel=${tunnel.id}&recipe=rustdesk&lanHost=${encodeURIComponent(params.lanHost)}&remotePort=${port}&localPort=${port}` : "/tunnels/cheatsheet";
-    const code = (s: string) => <code className="rounded-md bg-background px-1.5 py-0.5 font-mono text-[0.9em] text-foreground ring-1 ring-border">{s}</code>;
-    const stepClass = "flex gap-3 text-sm leading-relaxed";
-    const num = (n: number, done?: boolean) => (
-        <span className={cn("mt-0.5 grid size-5 shrink-0 place-items-center rounded-full text-xs tabular-nums", done ? "bg-success text-success-foreground" : "bg-muted text-muted-foreground")} aria-hidden>{n}</span>
-    );
-
-    // 準備清單：探測、上一次連線失敗、這次有沒有連上過。/ The readiness checklist's inputs.
-    const setupInput = {
-        probe: probeState.state,
-        probeFailure: probeState.failure?.key ?? null,
-        failure: phase === "failed" ? failure?.key ?? null : null,
-        connected: rdReady,
-    };
-    const setup = setupStatus(setupInput);
-    // 第 1 步自己會說有沒有回應；這一行只講「檢查中」和隧道那段的問題。/ Step 1 tells the answer; this line covers checking and tunnel problems.
-    const probeLine = probing
-        ? { tone: "muted" as const, text: t("desktop.rdSetup.checkingLine") }
-        : tunnelProblem(setupInput) && probeState.failure
-          ? { tone: "danger" as const, text: t(probeState.failure.key, probeState.failure.vars) }
-          : null;
-
-    return (
-        <div className="space-y-4">
-            <Callout tone="info">
-                <p>{t("desktop.rustdesk.intro")}</p>
-            </Callout>
-            <RustDeskSetup status={setup} port={port} probeLine={probeLine} canCheck={canProbe} checking={probing} onCheck={() => void actions.runProbe()} soundFromMac={state.audio && isMacPlatform(state.rdPlatform)} />
-            <div className="rounded-md border border-border bg-surface">
-                <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-sm text-foreground">
-                    <ChevronDown size={15} className={cn("shrink-0 text-muted-foreground transition-transform", open && "rotate-180")} aria-hidden />
-                    <span className="flex-1">{t("desktop.rustdesk.app")}</span>
-                </button>
-                {open && (
-                    <div className="space-y-4 border-t border-border px-3 py-3">
-                        <p className="text-sm text-muted-foreground">{t("desktop.rustdesk.appIntro")}</p>
-                        <ol className="space-y-3">
-                            <li className={stepClass}>
-                                {num(1, probeState.state === "ok")}
-                                <span className="min-w-0 flex-1 space-y-2 text-foreground">
-                                    <span className="block">{t("desktop.rustdesk.step2")}</span>
-                                    <Button type="button" size="sm" variant="outline" disabled={!canProbe} onClick={() => void actions.runProbe()}>
-                                        {probing ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />} {probing ? t("desktop.rustdesk.checking") : t("desktop.rustdesk.check")}
-                                    </Button>
-                                    {probeState.state === "ok" && (
-                                        <span className="flex items-center gap-1.5 text-success"><CheckCircle2 size={15} aria-hidden /> {t("desktop.rustdesk.reachable", { address })}</span>
-                                    )}
-                                    {probeState.state === "failed" && probeState.failure && (
-                                        <span className="flex items-start gap-1.5 text-destructive"><XCircle size={15} className="mt-0.5 shrink-0" aria-hidden /> <span>{t(probeState.failure.key, probeState.failure.vars)}</span></span>
-                                    )}
-                                </span>
-                            </li>
-                            <li className={stepClass}>
-                                {num(2)}
-                                <span className="min-w-0 flex-1 space-y-2 text-foreground">
-                                    <span className="block">{t("desktop.rustdesk.step3")}</span>
-                                    {segments ? <CommandBar segments={segments} /> : <span className="block text-xs text-muted-foreground">{t("common.loading")}</span>}
-                                    <Link href={sheetHref} prefetch={false} className="inline-flex items-center gap-1 text-xs text-primary underline-offset-2 hover:underline">
-                                        <ExternalLink size={12} aria-hidden /> {t("desktop.rustdesk.sheetLink")}
-                                    </Link>
-                                </span>
-                            </li>
-                            <li className={stepClass}>{num(3)}<span className="text-foreground">{tn("desktop.rustdesk.step4", { addr: code(appAddr) })}</span></li>
-                        </ol>
-                    </div>
-                )}
-            </div>
-        </div>
-    );
-}
-
-/**
- * 連線前的「顯示」欄：目前的預設（縮放 · 解析度怎麼來）+ 這種方式什麼會跟著視窗；改在偏好設定裡（和連線中的「顯示」選單同一份）。
- * The connect form's Display field: the current defaults, what follows the window for this way, and a link to change them.
- */
-function DisplayField({ state }: { state: PageState }) {
-    const { t } = useI18n();
-    const { display, form } = state;
-    const follows = followsWindow(display, form.protocol);
-    const scale = display.scale === "custom" ? `${display.percent}%` : t(SCALE_LABEL[display.scale]);
-    const res = form.protocol === "rdp"
-        ? (follows ? t("desktop.display.sum.window") : t("desktop.display.sum.fixed", { size: sizeLabel(display.fixed) }))
-        : form.protocol === "vnc" && follows ? t("desktop.display.sum.vncAsk") : t("desktop.display.sum.remote");
-    const hint: TranslationKey = form.protocol === "rdp" ? "desktop.display.dynamic.rdp" : form.protocol === "vnc" ? "desktop.display.dynamic.vnc" : "desktop.display.dynamic.rustdesk";
-    return (
-        <Field label={t("desktop.display.title")} hint={t(hint)}>
-            <div className="flex min-h-9 flex-wrap items-center gap-x-2 gap-y-1">
-                <span className="min-w-0 flex-1 text-sm text-foreground">
-                    {scale} · {res}{display.hidpi && form.protocol !== "rustdesk" ? " · HiDPI" : ""}
-                </span>
-                <Button type="button" size="sm" variant="outline" onClick={() => openPreferences("desktop")}>
-                    <Settings2 size={14} /> {t("desktop.display.change")}
-                </Button>
-            </div>
-        </Field>
     );
 }
