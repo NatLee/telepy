@@ -10,11 +10,9 @@ pub(crate) fn keys_cmd(api: &Api, a: KeysArgs) -> Result<i32> {
         KeysAction::Ls { json } => keys_ls(api, json || a.json).map(|_| 0),
         KeysAction::Add { file, name, device } => {
             let offered = keys::offered_by_default(&ssh_dir(), &creds::home_dir());
-            keycheck::register(api, &offered, file.as_deref(), name.as_deref())?;
+            let added = keycheck::register(api, &offered, file.as_deref(), name.as_deref())?;
             match device {
-                // 指定了金鑰檔：放上裝置的就是那一把（它的私鑰當 identity），不是 ssh 預設會給的那把。
-                // A key file was named: that key goes onto the device (its private half as the identity), not the one ssh offers by default.
-                Some(target) => keys_check(api, &Device::typed(&dashboard(api)?.tunnels, &target)?, (true, false), file.as_deref().and_then(private_half)),
+                Some(target) => keys_check(api, &Device::typed(&dashboard(api)?.tunnels, &target)?, (true, false), Some(&added)),
                 None => Ok(0),
             }
         }
@@ -30,19 +28,15 @@ pub(crate) fn keys_cmd(api: &Api, a: KeysArgs) -> Result<i32> {
     }
 }
 
-/// 公鑰檔（`id_work.pub`）旁邊的私鑰，或它自己就是私鑰；這台電腦上沒有私鑰就是 None。
-/// The private key beside a public key file (`id_work.pub`), or the file itself when it is the private key; None when this computer has no private half.
-fn private_half(file: &Path) -> Option<PathBuf> {
-    let private = if file.extension().is_some_and(|e| e == "pub") { file.with_extension("") } else { file.to_path_buf() };
-    private.is_file().then_some(private)
-}
-
-/// `telepy keys check <target>`：寫好這條的 ssh config（跟 `telepy ssh` 一樣），再一關一關看。
-/// `telepy keys check <target>`: the same ssh config as `telepy ssh`, then hop by hop.
-fn keys_check(api: &Api, device: &Device, (yes, as_json): (bool, bool), identity: Option<PathBuf>) -> Result<i32> {
-    let opts = SshOpts { via: "auto".into(), no_check: true, identity, ..Default::default() };
+/// `telepy keys check <target>`：寫好這條的 ssh config（跟 `telepy ssh` 一樣），再一關一關看。`added` = `keys add --device` 剛加的
+/// 那一把：放上裝置、也檢查的，就是它。
+/// `telepy keys check <target>`: the same ssh config as `telepy ssh`, then hop by hop. `added` = the key `keys add --device`
+/// has just added: that one is put on the device, and that one is checked.
+fn keys_check(api: &Api, device: &Device, (yes, as_json): (bool, bool), added: Option<&keycheck::Added>) -> Result<i32> {
+    let opts = SshOpts { via: "auto".into(), no_check: true, ..Default::default() };
     let p = write_ssh_config(api, device, &opts)?;
-    keycheck::report(api, &keycheck::Target { tunnel_id: p.tunnel_id, tunnel: &p.tunnel, account: &p.account }, &p.file, &p.alias, yes, as_json)
+    let keys = added.map_or(keycheck::Keys::Offered { config: &p.file, alias: &p.alias }, keycheck::Keys::Added);
+    keycheck::report(api, &keycheck::Target { tunnel_id: p.tunnel_id, tunnel: &p.tunnel, account: &p.account }, &keys, yes, as_json)
 }
 
 /// `telepy keys`：你在 Telepy 的金鑰，與這台電腦有哪幾把。/ Your keys in Telepy and which of them this computer has.

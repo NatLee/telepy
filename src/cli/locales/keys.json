@@ -319,6 +319,10 @@
     "ja": "そこに表示されるフィンガープリントは {0} のはずです。",
     "zh-TW": "那裡的指紋應該是 {0}。"
   },
+  "the key added": {
+    "ja": "追加したキー",
+    "zh-TW": "新增的金鑰"
+  },
   "the key didn't show up in Telepy within 15 minutes; run `telepy keys add` again when you're ready": {
     "ja": "15 分以内にキーが Telepy に現れませんでした。準備ができたらもう一度 `telepy keys add` を実行してください",
     "zh-TW": "15 分鐘內金鑰沒有出現在 Telepy；準備好了請再執行一次 `telepy keys add`"

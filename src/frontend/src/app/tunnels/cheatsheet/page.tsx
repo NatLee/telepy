@@ -74,6 +74,7 @@ import {
     resolveParams,
     segmentsToString,
     shellSegments,
+    telepyJumpTarget,
     type ConnectMode,
     type FieldDef,
     type ForwardOptions,
@@ -396,7 +397,8 @@ function CheatsheetInner() {
                         <MiniCommand command={`curl http://localhost:${resolved.devicePort}`} />
                     </>
                 );
-            case "jump": return <p>{t(telepyWay ? "sheet.next.telepyJump" : "sheet.next.jump")}</p>;
+            // 走裝置自己的 ssh 時（telepy 跑法也會：主機填的是名稱），登入的是裝置，不是這台電腦。/ Through the device's own ssh (the telepy way too, for a host given by name) it is the device that signs in, not this computer.
+            case "jump": return <p>{t(telepyWay && telepyJumpTarget(resolved, target) ? "sheet.next.telepyJump" : "sheet.next.jump")}</p>;
             case "copy": return null;
             case "rustdesk": return <p>{tn("sheet.next.rustdesk", { addr: code(resolved.localPort === "21118" ? "127.0.0.1" : `127.0.0.1:${resolved.localPort}`) })}</p>;
             case "vpn":

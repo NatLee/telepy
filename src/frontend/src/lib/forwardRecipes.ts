@@ -410,8 +410,12 @@ function telepyForward(target: ConnectTarget, host: string, port: string, local:
  * CLI uses the one saved for it, so a 22 from a form that is not written may turn into another); IPv6 goes in
  * brackets; the whole is quoted as one word. Without a
  * login no `<login>@` is written (the CLI uses the one saved for that host, or ssh's default).
+ * null = 寫不成這個形式：裝置那段或登入裡有 `/`，會被讀成主機的開頭，或整個字讀成那台裝置（CLI 的 `keeps_its_slash`）。
+ * null = it can't be written so: a `/` in the device part or in the login would be read as where the host begins, or the
+ * whole word as that device (the CLI's `keeps_its_slash`).
  */
-export function lanShellTarget(devicePart: string, login: string, host: string, port: string | number, writePort = false): string {
+export function lanShellTarget(devicePart: string, login: string, host: string, port: string | number, writePort = false): string | null {
+    if (devicePart.includes("/") || login.includes("/")) return null;
     // 已經加了中括號的 IPv6 不再加一層。/ An IPv6 address already in brackets gets no second pair.
     const bare = host.replace(/^\[(.*)\]$/, "$1");
     const address = bare.includes(":") ? `[${bare}]` : bare;
@@ -419,16 +423,41 @@ export function lanShellTarget(devicePart: string, login: string, host: string, 
     return shq(`${devicePart}/${at}`);
 }
 
+/** 寫完整的 IP 位址（IPv6 加不加中括號都算）。/ An IP address written in full (IPv6 with or without its brackets). */
+function isIpAddress(host: string): boolean {
+    const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+    if (v4) return v4.slice(1).every((part) => String(Number(part)) === part && Number(part) <= 255);
+    try {
+        return host.includes(":") && new URL(`http://[${host.replace(/^\[(.*)\]$/, "$1")}]/`).hostname !== "";
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * 「跳到區網主機」在 telepy 跑法裡的那一個字；null = 要走裝置自己的 ssh。CLI 認得的主機是位址和它清單裡的，這一頁不知道
+ * 清單上有哪些：填的是名稱時，只有裝置那邊查得到它。
+ * The one word of "hop to a LAN host" the telepy way; null = it takes the device's own ssh. The CLI knows a host by its
+ * address or from its list, which this page doesn't have: a name typed here is found on the device's side only.
+ */
+export function telepyJumpTarget(params: RecipeParams, target: ConnectTarget): string | null {
+    const def = RECIPE_BY_ID.jump;
+    const h = host(params, "lanHost", def);
+    return isIpAddress(h) ? lanShellTarget(`${target.tunnel}@${target.username}`, text(params, "lanUser", def), h, port(params, "lanPort", def), true) : null;
+}
+
 function telepySsh(target: ConnectTarget): Segment[] {
     return [TELEPY, { tokens: [tok("ssh", "sub")], explain: { key: "sheet.explain.telepySsh" } }, telepyTarget(target)];
 }
 
 /**
- * telepy 跑法：一個埠用 `telepy forward`（等到接得通、印出網址），SOCKS / 反向用 `telepy ssh -N`，跳到區網主機用裝置自己的
- * ssh（`--ssh-opt -t` 給它一個終端機），搬檔案用 `telepy scp` 或 `telepy rsync`。轉發的選項（-f、keep-alive）在這裡不用：CLI 自己處理。
+ * telepy 跑法：一個埠用 `telepy forward`（等到接得通、印出網址），SOCKS / 反向用 `telepy ssh -N`，區網主機用
+ * `telepy ssh <通道>/<登入>@<位址>`（斜線的寫法說不了的用裝置自己的 ssh，`--ssh-opt -t` 給它一個終端機：[`telepyJumpTarget`]），
+ * 搬檔案用 `telepy scp` 或 `telepy rsync`。轉發的選項（-f、keep-alive）在這裡不用：CLI 自己處理。
  * The telepy way: one port = `telepy forward` (waits until it answers, prints the address), SOCKS / reverse =
- * `telepy ssh -N`, a LAN host = `telepy ssh <tunnel>/<login>@<host>` (the slash form), files = `telepy scp` or
- * `telepy rsync`. The forwarding options (-f, keep-alive) don't apply: the CLI handles those itself.
+ * `telepy ssh -N`, a LAN host = `telepy ssh <tunnel>/<login>@<address>` (what the slash form can't say goes through the
+ * device's own ssh, with a terminal from `--ssh-opt -t`: [`telepyJumpTarget`]), files = `telepy scp` or `telepy rsync`.
+ * The forwarding options (-f, keep-alive) don't apply: the CLI handles those itself.
  */
 function telepySegments(id: RecipeId, params: RecipeParams, target: ConnectTarget): Segment[] {
     const def = RECIPE_BY_ID[id];
@@ -456,10 +485,8 @@ function telepySegments(id: RecipeId, params: RecipeParams, target: ConnectTarge
             const user = text(params, "lanUser", def);
             const h = host(params, "lanHost", def);
             const p = port(params, "lanPort", def);
-            // 通道名稱裡有 `/` 的（很舊的名稱）：斜線的寫法寫不出這台裝置後面的主機（CLI 會把整個字讀成那台裝置），照舊
-            // 用裝置自己的 ssh。/ A tunnel with a `/` in its name (a very old name): the slash form cannot say "a host
-            // behind this device" (the CLI reads the whole word as that device), so the device's own ssh as before.
-            if (target.tunnel.includes("/")) {
+            const lan = telepyJumpTarget(params, target);
+            if (lan === null) {
                 const inner = [tok("ssh", "cmd"), ...(p !== "22" ? [tok("-p", "flag"), tok(p, "value")] : []), tok(`${shq(user)}@${h}`, "target")];
                 return [
                     ...telepySsh(target),
@@ -467,12 +494,10 @@ function telepySegments(id: RecipeId, params: RecipeParams, target: ConnectTarge
                     { tokens: [tok("--", "arg"), ...inner], explain: { key: "sheet.explain.telepyHop", vars: { user, host: h } } },
                 ];
             }
-            // `telepy ssh <通道>[@帳號]/<登入>@<主機>[:port]`：整段是一個字（一起加引號），IPv6 加中括號。
-            // `telepy ssh <tunnel>[@account]/<login>@<host>[:port]`: one word (quoted as a whole), IPv6 in brackets.
             return [
                 TELEPY,
                 { tokens: [tok("ssh", "sub")], explain: { key: "sheet.explain.telepySsh" } },
-                { tokens: [tok(lanShellTarget(`${target.tunnel}@${target.username}`, user, h, p, true), "target")], explain: { key: "sheet.explain.telepyLanTarget", vars: { tunnel: target.tunnel, user, host: h } } },
+                { tokens: [tok(lan, "target")], explain: { key: "sheet.explain.telepyLanTarget", vars: { tunnel: target.tunnel, user, host: h } } },
             ];
         }
         case "vpn":

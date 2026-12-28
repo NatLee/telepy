@@ -854,6 +854,25 @@ async fn ssh_explains_and_fixes_a_missing_key() {
     assert!(m.authorized_keys("pi").contains(body));
     let o = telepy(h, &ssh).await;
     assert!(o.code == 0 && o.stdout.contains("in-pi"), "{}\n{}", o.stdout, o.stderr);
+
+    // 8) `keys add <檔案> --device`：放上裝置、也檢查的，就是說的那一把。這台電腦只有它的公鑰（手機的金鑰），而 ssh 會送的那一把早就在
+    // 裝置上了：那一把進得去，不表示這一把放好了。
+    // `keys add <file> --device`: the key it was given is the one put on the device, and the one checked. Only its public half is on
+    // this computer (a phone's key), and the key ssh offers is on the device already: that one getting in says nothing about this one.
+    let phone = h.join("phone");
+    let st = std::process::Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-C", "carol@phone", "-f"]).arg(&phone).status().unwrap();
+    assert!(st.success());
+    std::fs::remove_file(&phone).unwrap();
+    let phone = phone.with_extension("pub");
+    let public = std::fs::read_to_string(&phone).unwrap().trim().to_string();
+    let r = lab.app.post("/api/reverse/user/keys", Some(&carol.token), json!({"host_friendly_name": "phone", "key": public})).await;
+    assert!(r.status.is_success(), "{}", r.text);
+    let o = telepy(h, &["keys", "add", phone.to_str().unwrap(), "--device", "box@pi"]).await;
+    assert!(m.authorized_keys("pi").contains(public.split_whitespace().nth(1).unwrap()), "{}\n{}", o.stdout, o.stderr);
+    assert!(o.code == 0 && o.stderr.contains("\"phone\" is installed on box for pi."), "{}\n{}", o.stdout, o.stderr);
+    assert!(o.stdout.contains("knows your key \"phone\"") && o.stdout.contains("your key is installed"), "{}", o.stdout);
+    // 不說是這台電腦會送的：它沒有那把的私鑰。/ Not said to be a key this computer offers: it has no private half of it.
+    assert!(o.stdout.contains("~/phone.pub") && !o.stdout.contains("offers") && !o.stdout.contains("id_ed25519"), "{}", o.stdout);
 }
 
 /// 沒有金鑰的電腦在終端機上 `telepy ssh`，對真的 Telepy 與真的裝置：答一次好，ssh-keygen 做一把，網頁那邊加好（這裡用 API
@@ -934,15 +953,17 @@ async fn ssh_reaches_a_host_behind_the_device() {
     let lan_port = 2222;
     assert!(std::net::TcpStream::connect(("127.0.0.1", lan_port)).is_err(), "port {lan_port} must be free on this computer for the test to mean anything");
     let with_jump = MachineOpts { shell: true, allow_jump: true, port_alias: Some((lan_port, nas.port)), ..Default::default() };
-    let m = lab.machine_with("box", &[("pi", &[&lab.service, &alice.key])], with_jump).await;
+    let m = lab.machine_with("box", &[("pi", &[&lab.service, &alice.key]), ("team/user", &[&lab.service, &alice.key])], with_jump).await;
     let closed = lab.machine_with("closed", &[("pi", &[&lab.service, &alice.key])], MachineOpts { shell: true, ..Default::default() }).await;
     // 一台叫 none 的裝置：`ssh -J none` 是「不要跳板」，那樣會直接連這台電腦所在的網路。
     // A device called none: `ssh -J none` means "no jump", which would go straight to the network this computer is on.
+    let mut devices = Vec::new();
     for (name, machine) in [("box", &m), ("none", &m), ("closed", &closed)] {
         let dev = lab.device(&alice, name, machine).await;
         lab.username(&alice, &dev, "pi").await;
         let o = telepy(h, &["exec", name, "--", "true"]).await;
         assert_eq!(o.code, 0, "{name}: {}", o.stderr);
+        devices.push(dev);
     }
     let (key, nas_key) = (alice.key.path.to_str().unwrap().to_string(), format!("-i {}", nas_owner.key.path.display()));
     let lan = |target: &'static str, login_key: bool, command: &'static str| {
@@ -1000,7 +1021,7 @@ async fn ssh_reaches_a_host_behind_the_device() {
 
     // 寫得不對、不認得的名稱、沒有終端機卻要選：都在連線之前說，不亂連。
     // A wrong form, a name nobody knows, a pick without a terminal: said before anything connects, with no stray connection.
-    for (target, said) in [("box/admin@", "the host after the @ is missing"), ("box/nosuch", "No host called 'nosuch' behind box"), ("box/42", "No host with the id 42"), ("box/", "Name the host after the /")] {
+    for (target, said) in [("box/admin@", "the host after the @ is missing"), ("box/nosuch", "No host called 'nosuch' behind box"), ("box/42", "No host with the id 42"), ("box/", "Name the host after the /"), ("box@pi/", "telepy lan ls box lists them")] {
         let o = telepy(h, &["ssh", target, "-i", key.as_str(), "--", "true"]).await;
         assert!(o.code != 0 && o.stderr.contains(said), "{target}: {} {}", o.code, o.stderr);
     }
@@ -1015,6 +1036,16 @@ async fn ssh_reaches_a_host_behind_the_device() {
     // Tab：斜線後面列出主機，寫法就是指令收的（沒有 cp 的冒號）。/ Tab: the hosts after the slash, written as the command takes them (without cp's colon).
     assert_eq!(tab(h, &["ssh", "box/"]).await, ["box/nas"]);
     assert_eq!(tab(h, &["ssh", "box@pi/admin@1"]).await, ["box@pi/admin@127.0.0.1"]);
+
+    // 原本就說得通的字照舊：帳號裡有 `/` 的，是裝置上的那個帳號，不是它後面叫 user 的主機。
+    // A word that made sense before still does: with a `/` in the account it is that account on the device, not the host
+    // called user behind it.
+    let r = lab.app.post(&format!("/api/reverse/server/{box_id}/lan/hosts"), Some(&alice.token), json!({"address": "127.0.0.9", "label": "user"})).await;
+    assert_eq!(r.status.as_u16(), 201, "{}", r.text);
+    assert!(telepy(h, &["ssh", "box@team/user", "-i", key.as_str(), "--ssh-opt", "-o BatchMode=yes", "--", "echo as-a-host"]).await.code != 0, "no such account yet: the host");
+    lab.username(&alice, &devices[0], "team/user").await;
+    let o = telepy(h, &["ssh", "box@team/user", "-i", key.as_str(), "--ssh-opt", "-o BatchMode=yes", "--", "echo on-the-device"]).await;
+    assert!(o.code == 0 && o.stdout.contains("on-the-device") && m.logins().iter().any(|l| l.user == "team/user"), "{} {} {}", o.code, o.stdout, o.stderr);
 }
 
 /// 同時連兩台：ssh 讀它的設定與主機金鑰時，另一個 telepy 已經寫過自己的了，兩邊都還是連得上。
