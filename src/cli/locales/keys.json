@@ -23,9 +23,9 @@
     "ja": "  {0} の公開鍵を読めませんでした（隣に .pub がありません）。それが登録済みなら --no-check を付けて実行してください。",
     "zh-TW": "  讀不到 {0} 的公鑰（旁邊沒有 .pub）；如果它已經登記過，請加 --no-check 執行。"
   },
-  "  Couldn't read the public half of {0} (no .pub next to it); if that one is registered, try: telepy ssh {target} --no-check": {
-    "ja": "  {0} の公開鍵を読めませんでした（隣に .pub がありません）。それが登録済みなら、次を試してください：telepy ssh {target} --no-check",
-    "zh-TW": "  讀不到 {0} 的公鑰（旁邊沒有 .pub）；如果它已經登記過，可以試試：telepy ssh {target} --no-check"
+  "  Couldn't read the public half of {0} (no .pub next to it); if that one is registered, try: {1} ssh {target} --no-check": {
+    "ja": "  {0} の公開鍵を読めませんでした（隣に .pub がありません）。それが登録済みなら、次を試してください：{1} ssh {target} --no-check",
+    "zh-TW": "  讀不到 {0} 的公鑰（旁邊沒有 .pub）；如果它已經登記過，可以試試：{1} ssh {target} --no-check"
   },
   "  Fix: telepy keys add": {
     "ja": "  対処：telepy keys add",

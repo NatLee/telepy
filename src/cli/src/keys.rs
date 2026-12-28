@@ -192,6 +192,9 @@ pub enum Ran<'a> {
 /// 說明要用到的事。/ What the wording needs.
 pub struct Ctx<'a> {
     pub ran: Ran<'a>,
+    /// 要照打的那一行怎麼開頭（[`crate::cmd::choose::telepy`]：打過的 `--server` 也在裡面）。
+    /// How a line to type begins ([`crate::cmd::choose::telepy`]: with the `--server` that was typed).
+    pub telepy: &'a str,
     pub server: &'a str,
     pub tunnel: &'a str,
     pub tunnel_id: i64,
@@ -228,8 +231,8 @@ pub fn explain(problem: &str, check: &Value, offered: &Offered, c: &Ctx) -> Opti
     let target = shell_word(&format!("{t}@{a}"));
     // 打了就會把這把金鑰放上裝置的那一行。/ The line that puts this key on the device.
     let fix = match c.ran {
-        Ran::Connect | Ran::Check => format!("telepy keys check {target} --yes"),
-        Ran::Add(file) => format!("telepy keys add {} --device {target}", shell_word(&file.to_string_lossy())),
+        Ran::Connect | Ran::Check => format!("{} keys check {target} --yes", c.telepy),
+        Ran::Add(file) => format!("{} keys add {} --device {target}", c.telepy, shell_word(&file.to_string_lossy())),
     };
     let e = |tone, lines: Vec<String>| Some(Explained { tone, lines });
     match problem {
@@ -250,7 +253,7 @@ pub fn explain(problem: &str, check: &Value, offered: &Offered, c: &Ctx) -> Opti
             for p in &offered.unreadable {
                 lines.push(match c.ran {
                     Ran::Connect => tr!("  Couldn't read the public half of {} (no .pub next to it); if that one is registered, run with --no-check.", display_path(p, c.home)),
-                    Ran::Check | Ran::Add(_) => tr!("  Couldn't read the public half of {} (no .pub next to it); if that one is registered, try: telepy ssh {target} --no-check", display_path(p, c.home)),
+                    Ran::Check | Ran::Add(_) => tr!("  Couldn't read the public half of {} (no .pub next to it); if that one is registered, try: {} ssh {target} --no-check", display_path(p, c.home), c.telepy),
                 });
             }
             let registered = check["registered"].as_i64().unwrap_or(0);
@@ -491,7 +494,7 @@ mod tests {
     }
 
     fn ctx(home: &Path) -> Ctx<'_> {
-        Ctx { ran: Ran::Connect, server: "https://t.example", tunnel: "box", tunnel_id: 4, account: "pi", home }
+        Ctx { ran: Ran::Connect, telepy: "telepy", server: "https://t.example", tunnel: "box", tunnel_id: 4, account: "pi", home }
     }
 
     #[test]
@@ -562,6 +565,11 @@ mod tests {
             }
             assert!(said("no_key").iter().any(|l| l.ends_with(unread)), "{ran:?}: {:?}", said("no_key"));
         }
+        // 這次說了是哪台伺服器的，照打的那一行也要說。/ With the server named this time, the line to type names it as well.
+        let elsewhere = |ran, problem: &str| explain(problem, &dev, &locked, &Ctx { ran, telepy: "telepy --server https://b.example", ..ctx(home) }).unwrap().lines.join("\n");
+        assert!(elsewhere(Ran::Check, "not_listed").contains("Fix: telepy --server https://b.example keys check box@pi --yes"));
+        assert!(elsewhere(Ran::Add(Path::new("phone.pub")), "not_on_device").contains("Fix: telepy --server https://b.example keys add phone.pub --device box@pi"));
+        assert!(elsewhere(Ran::Check, "no_key").contains("try: telepy --server https://b.example ssh box@pi --no-check"));
         // 帳號裡有空白的（Windows 上常見）：加上引號。/ An account with a blank in it (common on Windows) is quoted.
         let odd = explain("not_listed", &dev, &locked, &Ctx { account: "Al Smith", ..ctx(home) }).unwrap().lines;
         assert!(odd.last().unwrap().contains(if cfg!(windows) { "check \"box@Al Smith\" --yes" } else { "check 'box@Al Smith' --yes" }), "{odd:?}");

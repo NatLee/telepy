@@ -346,7 +346,8 @@ fn put_right(api: &Api, t: &Target, offered: &Offered, answer: &Value, agreed: &
 /// 擋著的每一樣（不認得的除外）和怎麼說它。/ Everything in the way (but for what it doesn't know), and how it is said.
 fn in_words(api: &Api, t: &Target, answer: &Value, offered: &Offered, agreed: &Agreed, ran: Ran) -> Vec<(String, Explained)> {
     let home = creds::home_dir();
-    let ctx = Ctx { ran, server: &api.server, tunnel: t.tunnel, tunnel_id: t.tunnel_id, account: t.account, home: &home };
+    let telepy = crate::cmd::choose::telepy();
+    let ctx = Ctx { ran, telepy: &telepy, server: &api.server, tunnel: t.tunnel, tunnel_id: t.tunnel_id, account: t.account, home: &home };
     let words = |p: &str| match &agreed.added {
         Some(added) if p == "no_key" && !offered.keys.iter().any(|k| k.fingerprint == added.fingerprint) => Some(not_offered(&added.file, &home)),
         _ => keys::explain(p, answer, offered, &ctx),
