@@ -389,7 +389,7 @@ fn changes(was: &Saved<'_>, is: &Saved<'_>, names: &HashMap<i64, String>) -> Vec
     let events = |row: &WebhookRow| -> Vec<String> { catalog::parse_list(&row.events).iter().map(|k| k.name().to_string()).collect() };
     let tunnels = match (old.all_tunnels, new.all_tunnels) {
         (true, true) => None,
-        (false, false) => came_and_went(was.tunnels, is.tunnels, &name).map(|said| format!("tunnels: {said}")),
+        (false, false) => came_and_went(was.tunnels, is.tunnels, name).map(|said| format!("tunnels: {said}")),
         (true, false) => Some(format!("only for {}", listed(&is.tunnels.iter().map(name).collect::<Vec<_>>(), 20))),
         (false, true) => Some("for every tunnel".to_string()),
     };
