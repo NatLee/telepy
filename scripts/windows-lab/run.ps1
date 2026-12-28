@@ -602,7 +602,7 @@ Step 'CLI (Windows): telepy ssh <tunnel>/<host> reaches a machine behind the dev
     Must ($ip -match '^\d+(\.\d+){3}$') "no LAN address: $ip"
     $code = @'
 $c = $env:SSH_CONNECTION -split ' '
-$owner = netstat -ano -p TCP | ForEach-Object { $f = -split $_; if ($f.Count -ge 5 -and $f[1] -eq "$($c[0]):$($c[1])" -and $f[2] -eq "$($c[2]):$($c[3])") { $f[4] } } | Select-Object -First 1
+$owner = netstat -ano | ForEach-Object { $f = -split $_; if ($f.Count -ge 5 -and $f[1].EndsWith(":$($c[1])") -and $f[2].EndsWith(":$($c[3])")) { $f[4] } } | Select-Object -First 1
 "me=$(whoami) at=$($c[2]) opened-by=$((Get-Process -Id $owner -ErrorAction SilentlyContinue).ProcessName)"
 '@
     $probe = @('--', 'powershell', '-NoProfile', '-NonInteractive', '-EncodedCommand', [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code)))
