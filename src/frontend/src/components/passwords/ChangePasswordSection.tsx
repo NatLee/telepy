@@ -11,7 +11,7 @@
  * provider manages only gets a note. Logic in hooks/usePasswordForm.ts. `PasswordFormFields` also serves the enrolment
  * gate's "replace the temporary password" step.
  */
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { KeyRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -106,6 +106,14 @@ export function ChangePasswordSection() {
     const { user, fetchUserProfile } = useAuth();
     const { showSuccess } = useToast();
     const [open, setOpen] = useState(false);
+    // 頁面可能開很久了，這中間管理員開或關了提供者，密碼由誰管就變了：分頁一打開就重讀。（context 的這個函式每次 render 都是新的，
+    // 放進相依會一直讀，所以放在 ref。）/ The page may have been open for long, and with a provider switched on or off meanwhile the
+    // password is somebody else's to manage: read again as the tab opens. (The context's function is a new one on every
+    // render; as a dependency it would read without end, hence the ref.)
+    const readAgain = useRef(fetchUserProfile);
+    useEffect(() => {
+        void readAgain.current();
+    }, []);
     // 由身分提供者管理：只說明，不給按鈕。/ An identity provider manages it: a note, no button.
     const managed = user?.password_managed_by;
     // 舊後端沒有這個欄位：當作有密碼。/ An older backend lacks the field: assume a password.
