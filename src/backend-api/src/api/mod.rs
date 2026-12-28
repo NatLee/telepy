@@ -70,17 +70,21 @@ pub mod whoami;
 use axum::body::{Body as Content, Bytes};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRequest, Request};
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 
 use crate::error::ApiError;
 
 /// JSON body extractor，解析失敗回 DRF 風格的 400 `{"detail": "JSON parse error - ..."}`。
 /// 沒有內容就是什麼都沒送（Django `request.data` 對空 body 回空 dict），標頭怎麼寫都一樣：網頁的 `apiFetch` 每個請求都標
-/// JSON，不帶內容的 DELETE 也是。非 JSON content-type 一樣當成沒送。
+/// JSON，不帶內容的 DELETE 也是。非 JSON content-type 一樣當成沒送。**標了 JSON 的修改（PUT、PATCH）例外**：它一定有要寫的
+/// 東西，沒有內容就是忘了帶，照樣是 400。當成空的，沒提到的就都清掉或放寬了（金鑰只限某個帳號、分享給人的是哪些帳號、預設帳號）。
 /// The JSON body extractor; what can't be parsed gets DRF's 400 `{"detail": "JSON parse error - ..."}`. No body means
 /// nothing was sent (as Django's `request.data`), whatever the header says: the web's `apiFetch` marks every request as
-/// JSON, a DELETE that carries nothing too. A content type other than JSON counts as nothing sent as well.
+/// JSON, a DELETE that carries nothing too. A content type other than JSON counts as nothing sent as well. **Not so for an
+/// update (PUT, PATCH) marked as JSON:** that one always has something to write, so without a body it forgot it and stays a
+/// 400. Taken as empty, it would clear or widen whatever it doesn't mention (a key's limit to one account, the accounts a
+/// share allows, the default account).
 pub struct AppJson<T>(pub T);
 
 impl<S, T> FromRequest<S> for AppJson<T>
@@ -92,8 +96,9 @@ where
 
     async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
         let (parts, body) = req.into_parts();
+        let writes = matches!(parts.method, Method::PUT | Method::PATCH);
         let bytes = match Bytes::from_request(Request::from_parts(parts.clone(), body), state).await {
-            Ok(bytes) if bytes.is_empty() => return Ok(AppJson(T::default())),
+            Ok(bytes) if bytes.is_empty() && !writes => return Ok(AppJson(T::default())),
             Ok(bytes) => bytes,
             // body 超過上限（預設 2 MiB）：413，不是 400。/ A body over the limit (2 MiB by default): 413, not 400.
             Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => return Err(ApiError::detail(StatusCode::PAYLOAD_TOO_LARGE, "The request body is too large.")),
@@ -168,21 +173,26 @@ mod tests {
     use axum::http::header::CONTENT_TYPE;
     use serde_json::{json, Value};
 
-    /// 沒有內容就是什麼都沒送，標頭怎麼寫都一樣：網頁的 `apiFetch` 每個請求都標 JSON，不帶內容的 DELETE 也是。
+    /// 沒有內容就是什麼都沒送，標頭怎麼寫都一樣：網頁的 `apiFetch` 每個請求都標 JSON，不帶內容的 DELETE 也是。修改（PUT、PATCH）
+    /// 不是這樣：沒有內容就是忘了帶，當成空的會把存著的清掉。
     /// No body means nothing was sent, whatever the header says: the web's `apiFetch` marks every request as JSON, a
-    /// DELETE without a body too.
+    /// DELETE without a body too. Not for an update (PUT, PATCH): without a body it forgot what to write, and taken as
+    /// empty it would clear what is saved.
     #[tokio::test]
-    async fn a_request_without_a_body_is_an_empty_one() {
+    async fn a_request_without_a_body_is_an_empty_one_unless_it_writes() {
         let broken = "JSON parse error - ";
-        for (what, content_type, body, want) in [
-            ("marked as JSON, no body", Some("application/json"), "", Ok(Value::Null)),
-            ("not marked, no body", None, "", Ok(Value::Null)),
-            ("a body", Some("application/json; charset=utf-8"), "{\"a\": 1}", Ok(json!({ "a": 1 }))),
-            ("half a body", Some("application/json"), "{\"a\":", Err((400, broken))),
-            ("blanks only", Some("application/json"), " ", Err((400, broken))),
-            ("something that isn't JSON", Some("text/plain"), "hello", Ok(Value::Null)),
+        for (what, method, content_type, body, want) in [
+            ("a DELETE marked as JSON, no body", Method::DELETE, Some("application/json"), "", Ok(Value::Null)),
+            ("an action marked as JSON, no body", Method::POST, Some("application/json"), "", Ok(Value::Null)),
+            ("an update marked as JSON, no body", Method::PATCH, Some("application/json"), "", Err((400, broken))),
+            ("a replacement marked as JSON, no body", Method::PUT, Some("application/json"), "", Err((400, broken))),
+            ("not marked, no body", Method::DELETE, None, "", Ok(Value::Null)),
+            ("a body", Method::PATCH, Some("application/json; charset=utf-8"), "{\"a\": 1}", Ok(json!({ "a": 1 }))),
+            ("half a body", Method::POST, Some("application/json"), "{\"a\":", Err((400, broken))),
+            ("blanks only", Method::DELETE, Some("application/json"), " ", Err((400, broken))),
+            ("something that isn't JSON", Method::DELETE, Some("text/plain"), "hello", Ok(Value::Null)),
         ] {
-            let mut req = Request::delete("/");
+            let mut req = Request::builder().method(method).uri("/");
             if let Some(kind) = content_type {
                 req = req.header(CONTENT_TYPE, kind);
             }
