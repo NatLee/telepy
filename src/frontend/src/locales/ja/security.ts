@@ -3,7 +3,7 @@ import type { security as source } from "../en/security.ts";
 export const security: Record<keyof typeof source, string> = {
     // 登入安全性（兩步驟驗證）/ Sign-in security (two-step verification)
     "security.title": "サインインのセキュリティ",
-    "security.description": "サインインに 2 段階目を追加します。パスキーはデバイスの指紋・顔・画面ロックを使い、パスワードなしでのサインインにも使えます。",
+    "security.description": "サインインに 2 段階目を追加します。パスワード、Google、シングルサインオンのどれでも確認を求めます。パスキーは端末の指紋、顔認証、画面ロックを使い、パスキーだけでサインインすることもできます。",
     "security.loadFailed": "サインインのセキュリティ設定を読み込めませんでした。",
     "security.statusOn": "2 段階認証は有効です",
     "security.statusOff": "2 段階認証は無効です",
@@ -45,8 +45,11 @@ export const security: Record<keyof typeof source, string> = {
     "security.reauthDescription": "この操作には追加の確認が必要です。",
 
     "security.reauthUsePasskey": "パスキーを使う",
-    "security.reauthTotp": "認証アプリのコード",
-    "security.reauthRecovery": "リカバリーコード",
+    "security.codeTotp": "認証アプリのコード",
+    "security.codeRecovery": "リカバリーコード",
+    "security.codeKind": "コードの種類",
+    "security.codeTotpPlaceholder": "6 桁のコード",
+    "security.codeRecoveryOnce": "1 つにつき 1 回だけ",
     "security.reauthConfirm": "確認",
     // 加第一個第二因素之前，先證明是本人 / Proving it's you before the first second factor
     "security.prove.description": "サインインや本人確認に使う方法をアカウントに追加します。開いたままのブラウザーで他の人に追加されないよう、先に Telepy のパスワードを入力してください。",

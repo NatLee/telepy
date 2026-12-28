@@ -2,7 +2,7 @@
 export const security = {
     // 登入安全性（兩步驟驗證）/ Sign-in security (two-step verification)
     "security.title": "Sign-in security",
-    "security.description": "Add a second step to your sign-in. Passkeys use your device's fingerprint, face or screen lock and can also sign you in without a password.",
+    "security.description": "Add a second step to your sign-in, asked for after your password, Google or single sign-on alike. A passkey uses your device's fingerprint, face or screen lock, and can also sign you in by itself.",
     "security.loadFailed": "Could not load the sign-in security settings.",
     "security.statusOn": "Two-step verification is on",
     "security.statusOff": "Two-step verification is off",
@@ -44,8 +44,11 @@ export const security = {
     "security.reauthDescription": "This change needs a second check.",
 
     "security.reauthUsePasskey": "Use a passkey",
-    "security.reauthTotp": "Authenticator code",
-    "security.reauthRecovery": "Recovery code",
+    "security.codeTotp": "Authenticator code",
+    "security.codeRecovery": "Recovery code",
+    "security.codeKind": "Which code",
+    "security.codeTotpPlaceholder": "6-digit code",
+    "security.codeRecoveryOnce": "Each works once",
     "security.reauthConfirm": "Confirm",
     // 加第一個第二因素之前，先證明是本人 / Proving it's you before the first second factor
     "security.prove.description": "This adds a way to sign in or to confirm it's you. Enter your Telepy password first, so nobody who finds this browser open can add one of their own.",

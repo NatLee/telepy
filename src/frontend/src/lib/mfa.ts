@@ -7,6 +7,25 @@ import type { TranslationKey } from "@/locales/en";
 
 export type MfaMethod = "passkey" | "totp" | "recovery_code";
 
+/** 用打的那兩種：驗證器 App 的代碼、一組復原碼。/ The two that are typed: a code from the authenticator app, a recovery code. */
+export type CodeKind = "totp" | "recovery_code";
+
+/** 帳號有哪幾種代碼，天天用的那一種在前。純函式。/ The kinds of code the account has, the everyday one first. Pure. */
+export function codeKinds(methods: readonly MfaMethod[]): CodeKind[] {
+    return (["totp", "recovery_code"] as const).filter((k) => methods.includes(k));
+}
+
+/**
+ * 登入的第二步為什麼在問：帳號設了什麼。只說它有的，而且在這裡用得了的（`passkeysWork`）；純函式。
+ * Why the sign-in has a second step: what the account has set up. Names only what it has and what works here
+ * (`passkeysWork`). Pure.
+ */
+export function secondStepWhy(methods: readonly MfaMethod[], passkeysWork: boolean): TranslationKey {
+    const passkey = methods.includes("passkey") && passkeysWork;
+    if (methods.includes("totp")) return passkey ? "login.mfaWhyBoth" : "login.mfaWhyTotp";
+    return passkey ? "login.mfaWhyPasskey" : "login.mfaWhyNoPasskeyHere";
+}
+
 /** 再驗證 / 登入第二步的證明。/ A second-factor proof (login step or re-authentication). */
 export type MfaProof =
     | { method: "totp" | "recovery_code"; code: string }
