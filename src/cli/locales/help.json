@@ -755,9 +755,9 @@
     "zh-TW": "網路",
     "ja": "ネットワーク"
   },
-  "Networks to reach through the device, e.g. 192.168.1.0/24 (default: the device's own networks Telepy knows)": {
-    "zh-TW": "要經過裝置連到的網段，例如 192.168.1.0/24（預設：Telepy 知道的、裝置自己的網段）",
-    "ja": "デバイス経由で使うネットワーク。例：192.168.1.0/24（既定：Telepy が知っているデバイス自身のネットワーク）"
+  "Only these networks go through the device, e.g. 192.168.1.0/24 (default: everything does, as with --all)": {
+    "zh-TW": "只有這些網段經過裝置，例如 192.168.1.0/24（預設：全部流量，跟 --all 一樣）",
+    "ja": "デバイスを通すのはこのネットワークだけ。例：192.168.1.0/24（既定：--all と同じくすべて）"
   },
   "Never sign in with a code, even over SSH: approve in a browser on this computer": {
     "zh-TW": "透過 SSH 連進來也不用代碼登入：在這台電腦的瀏覽器核准",
@@ -1155,9 +1155,9 @@
     "zh-TW": "從裝置對一台主機送出網路喚醒封包",
     "ja": "デバイスからホストへ Wake-on-LAN パケットを送る"
   },
-  "Send everything through the device, so sites see the device's address (the Telepy server itself stays on your own network; IPv6 is refused while it runs)": {
-    "zh-TW": "所有流量都經過裝置，網站看到的是裝置的位址（連 Telepy 伺服器還是走你自己的網路；執行期間不走 IPv6）",
-    "ja": "すべての通信をデバイス経由にし、サイトにはデバイスのアドレスが見えるようにします（Telepy サーバーへは自分のネットワークのまま。実行中は IPv6 を拒否します）"
+  "Send everything through the device, so sites see the device's address: the default (the Telepy server itself stays on your own network; IPv6 is refused while it runs)": {
+    "zh-TW": "所有流量都經過裝置，網站看到的是裝置的位址：這是預設（連 Telepy 伺服器還是走你自己的網路；執行期間不走 IPv6）",
+    "ja": "すべての通信をデバイス経由にし、サイトにはデバイスのアドレスが見えるようにします。これが既定です（Telepy サーバーへは自分のネットワークのまま。実行中は IPv6 を拒否します）"
   },
   "Sessions": {
     "zh-TW": "連線與錄影",
@@ -1235,9 +1235,9 @@
     "zh-TW": "用你系統的 rsync 同步檔案",
     "ja": "システムの rsync でファイルを同期"
   },
-  "TCP, plus names under chosen domains; ping and UDP too when the device has Telepy's carrier, a small program that runs there only while the VPN does (--no-carrier leaves it out). Without networks it reaches the ones the device itself is on; --all sends everything through it. It needs admin rights on this computer, asked the way you chose: sudo, Touch ID, Windows' prompt or the Telepy VPN service.": {
-    "zh-TW": "走 TCP，加上你指定網域底下的名稱；裝置上有 Telepy 的載體時 ping 和 UDP 也能用（載體是一個小程式，只在 VPN 開著時在裝置上執行；--no-carrier 就不用它）。沒寫網段時，連的是裝置自己所在的網段；--all 讓全部流量都走裝置。這台電腦需要管理員權限，照你選的方式取得：sudo、Touch ID、Windows 的提示或 Telepy VPN 服務。",
-    "ja": "TCP と、指定したドメインの名前が使えます。デバイスに Telepy のキャリア（VPN の間だけデバイスで動く小さなプログラム）があれば ping と UDP も使えます（--no-carrier で使いません）。ネットワークを書かなければ、デバイス自身がつながっているネットワークが対象です。--all ならすべてデバイスを通します。このコンピューターの管理者権限が必要で、選んだ方法でたずねます：sudo、Touch ID、Windows の確認画面、Telepy VPN サービス。"
+  "TCP, plus names under chosen domains; ping and UDP too when the device has Telepy's carrier, a small program that runs there only while the VPN does (--no-carrier leaves it out). Everything goes through the device, so sites see its address; name networks, or add --lan-only for the ones the device itself is on, and only those do. It needs admin rights on this computer, asked the way you chose: sudo, Touch ID, Windows' prompt or the Telepy VPN service.": {
+    "zh-TW": "走 TCP，加上你指定網域底下的名稱；裝置上有 Telepy 的載體時 ping 和 UDP 也能用（載體是一個小程式，只在 VPN 開著時在裝置上執行；--no-carrier 就不用它）。預設全部流量都走裝置，網站看到的是它的位址；寫出網段，或加 --lan-only（裝置自己所在的網段），就只有那些走裝置。這台電腦需要管理員權限，照你選的方式取得：sudo、Touch ID、Windows 的提示或 Telepy VPN 服務。",
+    "ja": "TCP と、指定したドメインの名前が使えます。デバイスに Telepy のキャリア（VPN の間だけデバイスで動く小さなプログラム）があれば ping と UDP も使えます（--no-carrier で使いません）。既定ではすべての通信がデバイスを通り、サイトからはそのアドレスに見えます。ネットワークを書くか、--lan-only（デバイス自身がつながっているネットワーク）を付けると、そこだけになります。このコンピューターの管理者権限が必要で、選んだ方法でたずねます：sudo、Touch ID、Windows の確認画面、Telepy VPN サービス。"
   },
   "Tab completion for your shell, tunnel names included": {
     "zh-TW": "幫你的 shell 開啟 Tab 補完，連通道名稱都補得出來",
@@ -1706,5 +1706,9 @@
   "A machine behind the device: <tunnel>[@account]/[login@]<host>[:port], the host by its label or address from `telepy lan ls`. <tunnel>/ alone lists them to pick from. You sign in to that machine with your own key or password; a key just for it goes in --ssh-opt \"-i <file>\".": {
     "zh-TW": "裝置後面的機器：<tunnel>[@account]/[login@]<host>[:port]，主機用 `telepy lan ls` 裡的標籤或位址。只寫 <tunnel>/ 就列出來讓你選。登入那台機器用的是你自己的金鑰或密碼；只給它用的金鑰寫在 --ssh-opt \"-i <file>\"。",
     "ja": "デバイスの後ろにあるマシン：<tunnel>[@account]/[login@]<host>[:port]。ホストは `telepy lan ls` のラベルかアドレスで指定します。<tunnel>/ だけなら一覧から選べます。そのマシンには自分の鍵かパスワードでログインします。そのマシン専用の鍵は --ssh-opt \"-i <file>\" で渡します。"
+  },
+  "Only the device's own networks Telepy knows; everything else, websites too, stays on your own network": {
+    "ja": "Telepy が知っているデバイス自身のネットワークだけ。それ以外はウェブサイトも含めて自分のネットワークのままです",
+    "zh-TW": "只走 Telepy 知道的、裝置自己的網段；其他的都走你自己的網路，網站也是"
   }
 }

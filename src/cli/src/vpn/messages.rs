@@ -27,11 +27,11 @@ pub const DOWN: &str = wire_str!("VPN down.");
 /// 「VPN up」底下每一行開頭的標籤（對齊成一欄）。/ The labels that start the lines under "VPN up" (aligned as one column).
 pub const UP_LABELS: [&str; 5] = [wire_str!("carried"), wire_str!("rest"), wire_str!("names"), wire_str!("kept"), wire_str!("IPv6")];
 
-/// 沒有 `--all` 時「VPN up」底下說的那句：其他流量照舊從這台電腦出去，所以網站看到的位址沒變。有人開了 VPN 去查
-/// 自己的 IP、發現沒變，才想起來要加 `--all`。
-/// What "VPN up" says without `--all`: everything else still leaves from this computer, so sites see the same address.
-/// Someone brought the VPN up, looked up their IP, found it unchanged, and only then remembered `--all`.
-pub const REST_NOTE: &str = wire_str!("everything else, the internet included, still leaves from this computer (same public IP); add --all to send it through the device too");
+/// 不是全部流量時「VPN up」底下說的那句：其他流量照舊從這台電腦出去，所以網站看到的位址沒變。有人開了 VPN 去查
+/// 自己的 IP、發現沒變，才想起來要用 `--all`（那時它還不是預設）。
+/// What "VPN up" says when not everything goes through: the rest still leaves from this computer, so sites see the same address.
+/// Someone brought the VPN up, looked up their IP, found it unchanged, and only then remembered `--all` (not yet the default).
+pub const REST_NOTE: &str = wire_str!("everything else, the internet included, still leaves from this computer (same public IP); with --all instead, it goes through the device too");
 
 /// 標籤欄寬。/ The label column's width.
 pub fn up_line(label: &str, text: &str) -> String {

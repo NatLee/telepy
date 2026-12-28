@@ -7,13 +7,13 @@ Reaching the networks behind a device from your computer: the whole network with
 ## A whole network (VPN)
 
 ```sh
+telepy vpn box                                         # everything through the device: sites see its address
 telepy vpn box 192.168.1.0/24                          # every machine on that network, by its own address
-telepy vpn box                                         # the device's own networks Telepy knows (yours left out)
+telepy vpn box --lan-only                              # the device's own networks Telepy knows (yours left out)
 telepy vpn box 192.168.1.0/24 --dns-domain corp.lan    # names under corp.lan too, found by the device
 telepy vpn box 192.168.1.0/24 --dns-domain corp.lan --dns-server 192.168.1.1   # …or asked of the network's DNS server
 telepy vpn box 192.168.1.0/24 --no-carrier             # TCP and DNS only, and nothing runs on the device
-telepy vpn box --all                                   # everything through the device: sites see its address
-telepy vpn box --all --check --probe 192.168.1.20:22   # try it first, without admin rights
+telepy vpn box --check --probe 192.168.1.20:22         # try it first, without admin rights
 ```
 
 `telepy vpn` makes the networks behind a device reachable from this computer until Ctrl+C: `ssh`, a browser, a database client or anything else that speaks TCP connects to `192.168.1.20` as if you were on that network. It adds a network device and routes on this computer, so it needs admin rights; the first run asks how you want to give them (more under **Admin rights** below).
@@ -35,9 +35,11 @@ telepy vpn box --all --check --probe 192.168.1.20:22   # try it first, without a
 
 **On Windows.** The network device is made by `wintun.dll`, which sits beside `telepy.exe`: Wintun 0.14.1 from the WireGuard project, unchanged, under its own licence (`wintun-LICENSE.txt` in the release zip). It is not part of Telepy. When the file is missing (after a `telepy update` from a version older than this), `telepy vpn` takes it from the same signed Telepy release, and it checks the file's SHA-256 every time before loading it. Routes are added with `netsh`, and they go with the adapter when you press Ctrl+C or close the window. One VPN at a time.
 
-Without networks on the command line, `telepy vpn` takes the device's own networks Telepy learned from it, and leaves out any this computer is on too (routing your own LAN away would cut it); name one to route it anyway. A network that contains the Telepy server itself is fine: the server's addresses keep their own path, so the VPN never routes its own connection into itself. The default covers only the networks the device's own interfaces are on. A device in a cloud network often reaches other subnets through its router: name those too, or use `--all`. Everything else, the internet included, still leaves from this computer, so a "what is my IP" site shows the same address as before; `telepy vpn` says so when it comes up.
+Without networks on the command line, everything goes through the device, the internet included, as with most VPNs. `telepy vpn` says so when it starts; `--all` says the same thing in words. What that means for this computer is under **Everything through the device** below. (Up to v3.1.0 the default was what `--lan-only` does now. A script that relied on it needs that option, or its networks written out.)
 
-**Everything through the device (`--all`).** Use it when you want to leave through the device: a service that only lets the device's address in, or every subnet the device can reach rather than just the one its interface sits on. Sites then see the device's address.
+**Only some networks.** Name them (`telepy vpn box 192.168.1.0/24`), or use `--lan-only` for the device's own networks Telepy learned from it. `--lan-only` leaves out any network this computer is on too (routing your own LAN away would cut it); name one to route it anyway. It covers only the networks the device's own interfaces are on. A device in a cloud network often reaches other subnets through its router: for those, write out every network you want instead of `--lan-only`, or let everything through. A network that contains the Telepy server itself is fine: the server's addresses keep their own path, so the VPN never routes its own connection into itself. Everything else, the internet included, still leaves from this computer, so a "what is my IP" site shows the same address as before; `telepy vpn` says so when it comes up.
+
+**Everything through the device (the default, `--all`).** You leave through the device: sites see its address, a service that only lets that address in works, and so does every subnet the device can reach, not just the one its interface sits on. All of this computer's traffic then uses the device's connection, so its upload speed is your limit.
 
 - Two routes (`0.0.0.0/1` and `128.0.0.0/1`) point at the VPN. Your default route is never touched, so a crash can't leave this computer without one, and Ctrl+C puts everything back.
 - The Telepy server keeps its own path (one host route per address, looked up again every 30 seconds), because the VPN's own connection runs to it.

@@ -59,7 +59,7 @@ fn every_combination_reads_back() {
             match again {
                 Cmd::Vpn(a) => {
                     let named: Vec<String> = more.iter().filter(|m| m.contains('/')).cloned().collect();
-                    assert_eq!((a.target.as_deref(), a.all, a.no_carrier, a.check, a.nets), (Some("nas"), has("--all"), has("--no-carrier"), has("--check"), named), "{shown}");
+                    assert_eq!((a.target.as_deref(), a.all, a.lan_only, a.no_carrier, a.check, a.nets), (Some("nas"), false, has("--lan-only"), has("--no-carrier"), has("--check"), named), "{shown}");
                 }
                 Cmd::Forward(a) => assert_eq!((a.target.as_deref(), a.local, a.open, a.to.as_deref()), (Some("nas"), None, has("--open"), Some("localhost:80")), "{shown}"),
                 Cmd::Proxy(a) => assert_eq!((a.port, a.browser.is_some(), a.target.as_deref()), (if has("0") { 0 } else { proxy::PORT }, has("--browser"), Some("nas")), "{shown}"),
@@ -92,7 +92,7 @@ fn a_flag_already_typed_is_known() {
     assert!(said_in(&strings(&["recordings", "play", "--idle-limit=2"]), &["--idle-limit"]));
 }
 
-/// 已經說了的不再列；沒有預設可以開始的沒有這一頁。/ What was said is not listed again; with no default to start with there is no page.
+/// 已經說了的不再列；開始不了的沒有這一頁。/ What was said is not listed again; one that can't start has no page.
 #[test]
 fn what_was_said_is_not_asked_again() {
     let one = nets(&["192.168.1.0/24"]);
@@ -108,12 +108,17 @@ fn what_was_said_is_not_asked_again() {
     assert_eq!(of(&["vpn", "nas", "--no-carrier"], false, &one), [what, check]);
     // 經代理沒有載體。/ Over the proxy there is no carrier.
     assert_eq!(of(&["vpn", "nas"], true, &one), [what, check]);
-    assert!(of(&["vpn", "nas"], false, &[]).is_empty(), "nothing known to start with");
+    assert_eq!(of(&["vpn", "nas", "--lan-only"], false, &one), [carrier, check]);
+    // 不知道裝置的網段：還是可以全部流量；只要裝置網段的開始不了。/ The device's networks not known: everything still works; only its networks can't start.
+    assert_eq!(of(&["vpn", "nas"], false, &[]), [("What goes through", 1), carrier, check]);
+    assert!(of(&["vpn", "nas", "--lan-only"], false, &[]).is_empty(), "nothing known to start with");
     // 這台電腦也在的網段不單獨列（指名就是整段導走）；說明裡寫得出它。/ A network this computer is on as well is not offered alone (named, it is routed whole); the notes say so.
     let Cmd::Vpn(a) = read(&["vpn", "nas"]) else { panic!() };
     let page = vpn(&a, false, false, &nets(&["10.0.5.0/24", "192.168.1.0/24"]), &one);
     let choices = &page.first().unwrap().choices;
-    assert_eq!(choices.iter().map(|c| c.words.join(" ")).collect::<Vec<_>>(), ["", "--all", "10.0.5.0/24"]);
+    assert_eq!(choices.iter().map(|c| c.words.join(" ")).collect::<Vec<_>>(), ["", "--lan-only", "10.0.5.0/24"]);
+    // 第一個就是預設：全部流量，旗標看得到。/ The first is the default: everything, with its flag in sight.
+    assert_eq!(choices.first().map(|c| c.text.as_str()), Some("everything --all"));
     assert!(choices.iter().take(2).all(|c| c.note.contains("This computer is on 192.168.1.0/24 too")), "{:?}", choices.iter().map(|c| &c.note).collect::<Vec<_>>());
     // 不是網頁的 port 沒有瀏覽器可以開。/ A port that serves no page has no browser to open.
     let Cmd::Forward(f) = read(&["forward", "nas", "localhost:5432"]) else { panic!() };

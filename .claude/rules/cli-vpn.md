@@ -17,7 +17,7 @@ The larger parts of this area are in files of their own, each loaded with the fi
 
 | Notes | Part |
 |---|---|
-| `cli-vpn-all.md` | `telepy vpn --all`, the same network on both sides, `--check` |
+| `cli-vpn-all.md` | everything by default (`--all`), `--lan-only`, the same network on both sides, `--check` |
 | `cli-vpn-serves.md` | `telepy vpn` on a computer that also serves |
 | `cli-vpn-windows.md` | `telepy vpn` on Windows |
 | `cli-vpn-admin.md` | How `telepy vpn` gets admin rights |

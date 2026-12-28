@@ -120,7 +120,8 @@ export function machineExamples(origin: string, secret: string, tunnel: string, 
     const commands = [
         ...(scopes.includes("ssh:exec") ? [`telepy exec ${t} -- uptime`] : []),
         // 通道 token 的 VPN 一律經裝置代理（不用 SSH 金鑰）。/ A tunnel token's VPN always goes through the device proxy (no SSH key).
-        ...(scopes.includes("proxy:use") ? [`telepy vpn ${t}`] : []),
+        // `--all` 寫出來：比較舊的 telepy 沒寫時只走裝置的網段。/ `--all` written out: an older telepy takes only the device's networks without it.
+        ...(scopes.includes("proxy:use") ? [`telepy vpn ${t} --all`] : []),
     ];
     return {
         cli: [`export TELEPY_URL=${base}`, `export TELEPY_TOKEN=${secret}`, ...(commands.length ? commands : [`telepy whoami`])].join("\n"),

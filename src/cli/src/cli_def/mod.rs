@@ -322,7 +322,7 @@ pub enum Cmd {
     Forward(ForwardArgs),
     /// Reach whole networks behind a device as if you were there
     ///
-    /// TCP, plus names under chosen domains; ping and UDP too when the device has Telepy's carrier, a small program that runs there only while the VPN does (--no-carrier leaves it out). Without networks it reaches the ones the device itself is on; --all sends everything through it. It needs admin rights on this computer, asked the way you chose: sudo, Touch ID, Windows' prompt or the Telepy VPN service.
+    /// TCP, plus names under chosen domains; ping and UDP too when the device has Telepy's carrier, a small program that runs there only while the VPN does (--no-carrier leaves it out). Everything goes through the device, so sites see its address; name networks, or add --lan-only for the ones the device itself is on, and only those do. It needs admin rights on this computer, asked the way you chose: sudo, Touch ID, Windows' prompt or the Telepy VPN service.
     Vpn(VpnArgs),
     /// A proxy on this computer whose connections leave from a device
     ///

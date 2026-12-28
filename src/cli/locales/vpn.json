@@ -35,6 +35,14 @@
     "ja": "  転送しないもの：{0}（こちらでは、このコンピューター、そのゲートウェイ、DNS サーバーにあたります）。",
     "zh-TW": "  不導過去：{0}（在這邊，那是這台電腦、它的閘道或它的 DNS 伺服器）。"
   },
+  "  Only its own networks ({0})? Add --lan-only.": {
+    "ja": "  デバイス自身のネットワーク（{0}）だけなら、--lan-only を付けてください。",
+    "zh-TW": "  只要它自己的網段（{0}）？加上 --lan-only。"
+  },
+  "  Only some networks? Name them: telepy vpn {0} 192.168.1.0/24": {
+    "ja": "  一部のネットワークだけなら、指定してください：telepy vpn {0} 192.168.1.0/24",
+    "zh-TW": "  只要某些網段？指定它們：telepy vpn {0} 192.168.1.0/24"
+  },
   "  Put the service back with: telepy vpn-service install": {
     "ja": "  サービスを入れ直す：telepy vpn-service install",
     "zh-TW": "  把服務裝回去：telepy vpn-service install"
@@ -55,9 +63,9 @@
     "ja": "  外すには：telepy vpn-service remove",
     "zh-TW": "  要再拿掉：telepy vpn-service remove"
   },
-  "  The ones its own interfaces are on. Other networks it can reach (another subnet, the internet) aren't included: name them, or use --all.": {
-    "ja": "  デバイス自身のインターフェースがあるネットワークです。そこから届くほかのネットワーク（別のサブネット、インターネット）は含みません。指定するか、--all を使ってください。",
-    "zh-TW": "  這些是裝置自己接著的網段。它還連得到的其他網段（別的子網、網際網路）不包含在內：要的話請寫出網段，或用 --all。"
+  "  The ones its own interfaces are on. Other networks it can reach (another subnet, the internet) aren't included: name networks instead of --lan-only, or leave it out for everything.": {
+    "ja": "  デバイス自身のインターフェースがあるネットワークです。そこから届くほかのネットワーク（別のサブネット、インターネット）は含みません。--lan-only の代わりにネットワークを指定するか、外してすべてを通してください。",
+    "zh-TW": "  這些是裝置自己接著的網段。它還連得到的其他網段（別的子網、網際網路）不包含在內：要的話請改成寫出網段，不用 --lan-only，或拿掉它讓全部流量都走裝置。"
   },
   "  This computer's own networks stay local. IPv6 is refused while it runs.": {
     "ja": "  このコンピューター自身のネットワークはローカルのままです。実行中は IPv6 を拒否します。",
@@ -135,6 +143,10 @@
     "ja": "{name} の先のネットワークはどれもこのコンピューターと同じで、Telepy はそこのホストをまだ把握していません。使いたいホストを指定してください。例：telepy vpn {0} 192.168.1.50",
     "zh-TW": "{name} 後面的每個網段，這台電腦也都在上面，而 Telepy 還不知道那裡有哪些主機。請指定你要的主機，例如 telepy vpn {0} 192.168.1.50"
   },
+  "Everything goes through {name}: websites see its address, and IPv6 is refused while it runs.": {
+    "ja": "すべての通信が {name} を通ります：ウェブサイトからはそのアドレスに見え、実行中は IPv6 を拒否します。",
+    "zh-TW": "全部流量都經過 {name}：網站看到的是它的位址，執行期間會拒絕 IPv6。"
+  },
   "Forgotten: the next telepy vpn asks how it should get admin rights.": {
     "ja": "忘れました。次の telepy vpn で、管理者権限をどう得るか聞きます。",
     "zh-TW": "已忘記：下一次 telepy vpn 會問要怎麼取得管理員權限。"
@@ -170,6 +182,10 @@
   "Left out {list}: this computer is on it too, so routing all of it away would cut your own network.": {
     "ja": "{list} は除外しました。このコンピューターもそこにあるため、丸ごと転送すると自分のネットワークが切れてしまいます。",
     "zh-TW": "略過 {list}：這台電腦也在上面，整段導走會切斷你自己的網路。"
+  },
+  "Name networks, or use --all or --lan-only: not both.": {
+    "ja": "ネットワークを指定するか、--all か --lan-only を使うか、どれか 1 つにしてください。",
+    "zh-TW": "指定網段，或用 --all、--lan-only，只能選一種。"
   },
   "Networks behind {name}: {0}": {
     "ja": "{name} の先のネットワーク：{0}",
@@ -251,9 +267,9 @@
     "ja": "Telepy がこの VPN の接続を閉じました：{why}。",
     "zh-TW": "Telepy 關掉了這個 VPN 的連線：{why}。"
   },
-  "Telepy doesn't know {name}'s networks yet. Name them: telepy vpn {0} 192.168.1.0/24 (or send everything through it: --all)": {
-    "ja": "Telepy はまだ {name} のネットワークを把握していません。指定してください：telepy vpn {0} 192.168.1.0/24（すべて通すなら --all）",
-    "zh-TW": "Telepy 還不知道 {name} 有哪些網段。請指定：telepy vpn {0} 192.168.1.0/24（或讓所有流量都走它：--all）"
+  "Telepy doesn't know {name}'s networks yet. Name them: telepy vpn {0} 192.168.1.0/24 (or leave out --lan-only and everything goes through it)": {
+    "ja": "Telepy はまだ {name} のネットワークを把握していません。指定してください：telepy vpn {0} 192.168.1.0/24（--lan-only を外せばすべてデバイスを通ります）",
+    "zh-TW": "Telepy 還不知道 {name} 有哪些網段。請指定：telepy vpn {0} 192.168.1.0/24（或拿掉 --lan-only，讓所有流量都走它）"
   },
   "Telepy release {tag} has no {DLL} in it (it is older than telepy vpn on Windows). Run `telepy update` first. {manual}": {
     "ja": "Telepy リリース {tag} には {DLL} が入っていません（Windows 版 telepy vpn より古い版です）。先に `telepy update` を実行してください。{manual}",

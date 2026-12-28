@@ -235,9 +235,9 @@
     "ja": "すべて",
     "zh-TW": "全部流量"
   },
-  "everything else, the internet included, still leaves from this computer (same public IP); add --all to send it through the device too": {
-    "ja": "それ以外（インターネットも含む）は、これまでどおりこのコンピューターから出ます（グローバル IP は同じ）。--all を付けるとすべてデバイス経由になります",
-    "zh-TW": "其他流量（包含上網）照舊從這台電腦出去（對外 IP 不變）；加 --all 就全部經過裝置"
+  "everything else, the internet included, still leaves from this computer (same public IP); with --all instead, it goes through the device too": {
+    "ja": "それ以外（インターネットも含む）は、これまでどおりこのコンピューターから出ます（グローバル IP は同じ）。代わりに --all を使うとすべてデバイス経由になります",
+    "zh-TW": "其他流量（包含上網）照舊從這台電腦出去（對外 IP 不變）；改用 --all 就全部經過裝置"
   },
   "find this telepy": {
     "ja": "この telepy のファイルが見つかりません",

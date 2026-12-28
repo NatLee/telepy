@@ -423,6 +423,17 @@ fn everything_becomes_two_halves_and_the_server_keeps_its_own_path() {
     let nets = [EVERYTHING, parse_net("10.77.0.0/24").unwrap()];
     assert_eq!(routed_nets(&nets).iter().map(Net::to_string).collect::<Vec<_>>(), ["0.0.0.0/1", "10.77.0.0/24", "128.0.0.0/1"]);
     assert_eq!(routed_nets(&[parse_net("10.77.0.0/24").unwrap()]).len(), 1);
+    assert!(everything(&nets) && everything(&[parse_net("0.0.0.0/0").unwrap()]) && !everything(&nets[1..]) && !everything(&[]));
+    // 自己網段裡的位址留在自己這邊，單獨導過去的那一台除外。/ An address on this computer's own network stays here, but for the one host routed by itself.
+    let own = [parse_net("192.168.1.0/24").unwrap()];
+    let with_host = [EVERYTHING, parse_net("192.168.1.20").unwrap()];
+    for (ip, through) in [("8.8.8.8", true), ("10.77.0.9", true), ("192.168.1.1", false), ("192.168.1.20", true)] {
+        assert_eq!(goes_through(&with_host, &own, ip.parse().unwrap()), through, "{ip}");
+    }
+    // 指名的網段：一樣大的整段走裝置，比較大的讓給自己的。/ Named networks: one as large as this computer's goes to the device whole, a larger one gives way to it.
+    for (net, through) in [("192.168.1.0/24", true), ("192.168.0.0/16", false)] {
+        assert_eq!(goes_through(&[parse_net(net).unwrap()], &own, Ipv4Addr::new(192, 168, 1, 20)), through, "{net}");
+    }
     // macOS：route -n get default
     let mac = "   route to: default\ndestination: default\n       mask: default\n    gateway: 192.168.1.1\n  interface: en0\n      flags: <UP,GATEWAY,DONE,STATIC,PRCLONING,GLOBAL>\n";
     let via = parse_default_route(Os::Macos, mac).unwrap();

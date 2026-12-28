@@ -1984,6 +1984,38 @@
         }
       ]
     ],
+    "vpnLanOnly": [
+      [
+        {
+          "text": "telepy vpn",
+          "space": false,
+          "label": {
+            "en": "VPN through the device",
+            "zh-TW": "經裝置的 VPN",
+            "ja": "デバイス経由の VPN"
+          },
+          "command": true
+        },
+        {
+          "text": "<tunnel>@<account>",
+          "space": true,
+          "label": {
+            "en": "device @ account",
+            "zh-TW": "裝置 @ 帳號",
+            "ja": "デバイス @ アカウント"
+          }
+        },
+        {
+          "text": "--lan-only",
+          "space": true,
+          "label": {
+            "en": "only the device's own networks",
+            "zh-TW": "只有裝置自己的網段",
+            "ja": "デバイス自身のネットワークだけ"
+          }
+        }
+      ]
+    ],
     "vpnCheck": [
       [
         {

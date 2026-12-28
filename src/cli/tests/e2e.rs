@@ -1786,6 +1786,16 @@ async fn vpn_check_goes_through_the_device_proxy_for_a_machine_token() {
     assert!(o.stdout.contains("through Telepy's device proxy") && o.stdout.contains(&format!("ok 127.0.0.1:{svc_port}: reached")), "{}\n{}", o.stdout, o.stderr);
     assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
     assert!(o.stdout.contains("The path works. Start it: telepy vpn box 127.0.0.1"), "{}", o.stdout);
+    // 沒寫網段：全部流量，IPv6 也擋，跟 `--all` 一樣；那幾個一起寫就說矛盾，省略裝置時也是。
+    // No networks: everything, IPv6 refused too, the same as `--all`; written together they are said to contradict, also with the device left out.
+    let plan = |o: &Out| o.stdout.lines().take_while(|l| !l.contains("Trying")).map(str::to_string).collect::<Vec<_>>();
+    let (bare, all) = (telepy(h, &["vpn", "box", "--check", "--probe", &probe]).await, telepy(h, &["vpn", "box", "--all", "--check", "--probe", &probe]).await);
+    assert!(bare.code == 0 && bare.stdout.contains("Would route through box: everything") && bare.stdout.contains("IPv6 is refused") && bare.stdout.contains("Start it: telepy vpn box --all"), "{}\n{}", bare.stdout, bare.stderr);
+    assert_eq!(plan(&bare), plan(&all));
+    for flag in ["--all", "--lan-only"] {
+        let o = telepy(h, &["vpn", "10.9.0.0/24", flag, "--check"]).await;
+        assert!(o.code != 0 && o.stderr.contains("not both"), "{flag}: {}\n{}", o.stdout, o.stderr);
+    }
     // 關著的 port：說連不到，不是成功。/ A closed port is reported as not reached.
     let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let dead_probe = format!("127.0.0.1:{dead}");
