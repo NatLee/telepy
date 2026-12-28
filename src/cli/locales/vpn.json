@@ -143,9 +143,9 @@
     "ja": "{name} の先のネットワークはどれもこのコンピューターと同じで、Telepy はそこのホストをまだ把握していません。使いたいホストを指定してください。例：telepy vpn {0} 192.168.1.50",
     "zh-TW": "{name} 後面的每個網段，這台電腦也都在上面，而 Telepy 還不知道那裡有哪些主機。請指定你要的主機，例如 telepy vpn {0} 192.168.1.50"
   },
-  "Everything goes through {name}: websites see its address, and IPv6 is refused while it runs.": {
-    "ja": "すべての通信が {name} を通ります：ウェブサイトからはそのアドレスに見え、実行中は IPv6 を拒否します。",
-    "zh-TW": "全部流量都經過 {name}：網站看到的是它的位址，執行期間會拒絕 IPv6。"
+  "Everything goes through {name}: websites see its address.": {
+    "ja": "すべての通信が {name} を通ります：ウェブサイトからはそのアドレスに見えます。",
+    "zh-TW": "全部流量都經過 {name}：網站看到的是它的位址。"
   },
   "Forgotten: the next telepy vpn asks how it should get admin rights.": {
     "ja": "忘れました。次の telepy vpn で、管理者権限をどう得るか聞きます。",

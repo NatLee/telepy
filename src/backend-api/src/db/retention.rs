@@ -13,10 +13,11 @@ pub const IP_RETENTION_DAYS: i64 = 90;
 const INTERVAL: Duration = Duration::from_secs(3600);
 
 /// 刪掉超過保留期的列，回傳刪了幾列。刪的是「最後一筆過期列」以前的整段（雜湊鏈只能從頭剪），
-/// 經 `audit_chain::prune_through` 先寫 prune 錨點。錨點本身也只留 90 天（各表最新的 prune 錨點除外）。
+/// 經 `audit_chain::prune_through` 先寫 prune 錨點。錨點本身也只留 90 天（各表最新的 prune 錨點和鏈的 id 除外）。
 /// Delete expired rows; returns how many went. Removes the prefix up to the newest expired row through
 /// `audit_chain::prune_through` (prune anchor first). Anchors older than 90 days go too, except each
-/// table's newest prune anchor, which verification starts from.
+/// table's newest prune anchor, which verification starts from, and the chain's id, by which it knows its own lines in the
+/// anchors file.
 pub async fn purge(db: &Db) -> sqlx::Result<u64> {
     let cutoff = db_time(chrono::Utc::now().minus(crate::util::span::days(IP_RETENTION_DAYS)));
     let mut deleted: u64 = 0;
@@ -60,7 +61,7 @@ pub async fn purge(db: &Db) -> sqlx::Result<u64> {
     // 委派 token 的呼叫紀錄（帶 IP）：90 天，連同已刪除使用者的列。/ The token call log (with IPs): 90 days, plus deleted users' rows.
     let caps = super::settings::get_solo(db).await?.api_call_caps();
     deleted = deleted.saturating_add(super::api_calls::purge(db, &cutoff, caps).await?);
-    sqlx::query("DELETE FROM telepy_audit_anchor WHERE at < ? AND id NOT IN (SELECT MAX(id) FROM telepy_audit_anchor WHERE kind = 'prune' GROUP BY table_name)")
+    sqlx::query("DELETE FROM telepy_audit_anchor WHERE at < ? AND kind != 'chain' AND id NOT IN (SELECT MAX(id) FROM telepy_audit_anchor WHERE kind = 'prune' GROUP BY table_name)")
         .bind(&cutoff)
         .execute(&db.write)
         .await?;

@@ -147,7 +147,7 @@ export function RejoinPanel({ tunnelId, name, online }: { tunnelId: number; name
                     </Button>
                     {/* 不必到裝置前：Telepy 透過這條通道自己在裝置上跑一次。/ No trip to the device: Telepy runs it there once,
                         through this tunnel. */}
-                    <Button type="button" variant="outline" className="h-auto min-h-9 max-w-full whitespace-normal" onClick={() => setConfirmRun(true)} disabled={form.creating || form.running || runCan !== "ok"}>
+                    <Button type="button" variant="outline" className="h-auto min-h-9 max-w-full py-1.5 whitespace-normal" onClick={() => setConfirmRun(true)} disabled={form.creating || form.running || runCan !== "ok"}>
                         {form.running ? <Loader2 className="animate-spin" /> : <Play />} {t("join.rejoin.run.button")}
                     </Button>
                 </div>
@@ -325,7 +325,7 @@ export function RejoinPanel({ tunnelId, name, online }: { tunnelId: number; name
                         </div>
                     )}
                     {(runOver(run) || runGone) && (
-                        <Button type="button" variant="outline" className="h-auto min-h-9 max-w-full whitespace-normal" onClick={() => { actions.reset(); setSudo(null); create(); }}>
+                        <Button type="button" variant="outline" className="h-auto min-h-9 max-w-full py-1.5 whitespace-normal" onClick={() => { actions.reset(); setSudo(null); create(); }}>
                             <Terminal /> {t("join.rejoin.run.paste")}
                         </Button>
                     )}
@@ -357,7 +357,7 @@ export function RejoinPanel({ tunnelId, name, online }: { tunnelId: number; name
             )}
             {finished && !(run && (runOver(run) || runGone)) && (
                 <div className="flex flex-wrap gap-2">
-                    <Button type="button" variant="outline" className="h-auto min-h-9 max-w-full whitespace-normal" onClick={() => { actions.reset(); setSudo(null); }}>
+                    <Button type="button" variant="outline" className="h-auto min-h-9 max-w-full py-1.5 whitespace-normal" onClick={() => { actions.reset(); setSudo(null); }}>
                         <RotateCcw /> {t("join.newCommand")}
                     </Button>
                 </div>
