@@ -70,6 +70,7 @@ export const password: Record<keyof typeof source, string> = {
     "password.admin.link": "リセットリンク",
     "password.admin.linkLive": "{time} まで有効",
     "password.admin.linkLiveBy": "{time} まで有効 · {user} が作成",
+    "password.admin.linkWaits": "{provider} がオンの間は使えません · {time} まで",
     "password.admin.linkNone": "なし",
     "password.admin.reauth": "ほかの人のパスワードを変更する前に、本人であることを確認します。",
     "password.admin.signedOut": "サインアウトしたブラウザ：{count}",

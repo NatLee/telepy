@@ -238,7 +238,7 @@ For these, the Manage window names the provider and offers neither a reset link 
 
 **While the provider is switched off**, nobody can sign in through it, so these accounts are like any other: a reset link, a temporary password and the server command all work. Someone who is still signed in can also set a first password themselves, once it's certain that it's them: with their two-step sign-in, or because they signed in through the provider within the last 15 minutes. After that nothing can confirm it, so send them a reset link.
 
-When the provider is back on, a password given in the meantime keeps working, and a temporary password nobody has replaced yet can be given again. A reset link that hasn't been used yet stops working until the provider is off again.
+When the provider is back on, a password given in the meantime keeps working, and a temporary password nobody has replaced yet can be given again. A reset link that hasn't been used yet stops working until the provider is off again; the Manage window still shows it, with **Cancel link** beside it.
 
 An account linked to single sign-on that also has its own Telepy password isn't affected: its password can be reset like any other. People link and unlink providers themselves, as described in [**Linking your existing account**](./sso.md#linking-your-existing-account).
 
