@@ -61,6 +61,11 @@ function WaitFor([string]$What, [int]$Secs, [scriptblock]$Probe) {
     throw "timed out after ${Secs}s waiting for: $What (last: $($last | Out-String))"
 }
 
+# 終端機的控制序列拿掉。/ Terminal control sequences removed.
+function Clean([string]$Text) { $Text -replace '\x1b\][^\x07]*\x07', '' -replace '\x1b\[[0-9;?]*[A-Za-z]', '' }
+# 終端機會把長行折開：比對時拿掉所有空白。/ A terminal wraps long lines: compare with every space removed.
+function Has([string]$Text, [string]$Needle) { ($Text -replace '\s', '').Contains(($Needle -replace '\s', '')) }
+
 # ── API ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 function Login { $script:Jwt = (Invoke-RestMethod -Method Post "$Api/api/auth/token" -ContentType 'application/json' -Body '{"username":"winadmin","password":"Windows-lab-2026"}').access_token }
 function Api([string]$Method, [string]$Path, $Body = $null) {
@@ -516,9 +521,15 @@ Step 'CLI: every command on Windows' {
         MustCli "ssh.exe $alias whoami (after config install)" ([pscustomobject]@{ Code = $LASTEXITCODE; Out = $o }) ($LASTEXITCODE -eq 0 -and (Has2 $o 'tpdev'))
     } else { $fails.Add("config install wrote no win-lab host into $conf") }
     $r = TelepyRun @('config', 'update') 120; MustCli 'config update' $r ($r.Code -eq 0)
+    # 你自己寫的、經過這個名稱的主機：移除時說出來，一個字都不動。/ A host of your own that goes through the name: the
+    # removal names it and changes nothing in it.
+    $mine = "$env:USERPROFILE\.ssh\config"; $own = "Host lab-behind`n    HostName 10.255.0.9`n    ProxyJump $alias`n"
+    [IO.File]::AppendAllText($mine, "`n$own")
     $r = TelepyRun @('config', 'remove', '--all') 120
     $left = @(Get-ChildItem "$conf\*.conf" -ErrorAction SilentlyContinue | Get-Content | Where-Object { $_ -match '^Host\s+\S*win-lab' })
-    MustCli 'config remove --all' $r ($r.Code -eq 0 -and $left.Count -eq 0)
+    $text = [IO.File]::ReadAllText($mine)
+    MustCli 'config remove --all (a host of your own goes through it)' $r ($r.Code -eq 0 -and $left.Count -eq 0 -and (Has $r.Out 'left as they are: lab-behind') -and $text.Contains($own))
+    [IO.File]::WriteAllText($mine, $text.Replace($own, ''))
     # The page's PowerShell install below must write the gateway's keys itself: nothing of this one stays behind.
     Remove-Item "$env:USERPROFILE\.ssh\telepy_known_hosts" -ErrorAction SilentlyContinue
 
@@ -547,6 +558,90 @@ Step 'CLI: every command on Windows' {
 
     $script:CliTable -join "`n"
     if ($fails.Count) { throw ("{0} command(s) failed:`n{1}`n`n{2}" -f $fails.Count, ($fails -join "`n"), ($script:CliTable -join "`n")) }
+}
+
+# 裝置上的金鑰檔被人動過：`telepy keys check` 每次都去裝置上看，不照 Telepy 的紀錄說；少掉的那一把 Telepy 自己放回去。
+# 要放回去時剛好有人開著那個檔也一樣（Windows 不讓人換掉別人開著的檔）：這裡由這台自己開著它，check 回來一秒多才放開，
+# 所以 Telepy 一定碰得到，等一下再試就好——沒有那幾次再試，要等到兩分鐘後才放得回去。
+# Somebody changed the key file on the device: `telepy keys check` looks there every time instead of going by Telepy's
+# records, and Telepy puts the missing key back by itself. Also when somebody has the file open just then (Windows lets
+# nobody replace a file that is open): this machine holds it open until a second or so after the check, so Telepy is sure
+# to meet that and tries again a moment later; without those tries the key would be back two minutes on.
+Step 'CLI (Windows): keys check goes by the device''s key file as it is now' {
+    $blob = ($script:LaptopPub -split '\s+')[1]
+    $file = '$f = "$env:USERPROFILE\.ssh\authorized_keys"; $lines = @([IO.File]::ReadAllText($f) -split "(?<=\n)"); '
+    $others = { AsDev ($file + '-join @($lines | Where-Object { -not $_.Contains("' + $blob + '") })') }
+    $r = TelepyRun @('keys', 'check', 'win-lab')
+    Must ($r.Code -eq 0 -and (Has2 $r.Out 'your key is installed')) "before (exit $($r.Code)):`n$($r.Out)"
+    $before = & $others
+    AsDev ($file + '[IO.File]::WriteAllText($f, (-join @($lines | Where-Object { -not $_.Contains("' + $blob + '") })))') | Out-Null
+    $log = "$Logs\server.log"; $said = @(Get-Content $log).Count
+    # 像一般讀檔的程式那樣開著：別人讀得到、也寫得進去，就是換不掉。/ Open as a program that reads it would have it: others may read and write it, but not replace it.
+    $held = [IO.File]::Open('C:\Users\tpdev\.ssh\authorized_keys', 'Open', 'Read', 'ReadWrite')
+    try { $r = TelepyRun @('keys', 'check', 'win-lab'); Start-Sleep -Milliseconds 1500 } finally { $held.Dispose() }
+    Must ($r.Code -eq 1 -and (Has2 $r.Out 'on the key list, not installed yet')) "with the key gone from the file (exit $($r.Code)):`n$($r.Out)"
+    $t = [Diagnostics.Stopwatch]::StartNew()
+    WaitFor 'the key to be put back' 20 { $x = TelepyRun @('keys', 'check', 'win-lab'); if ($x.Code -eq 0 -and (Has2 $x.Out 'your key is installed')) { $x } } | Out-Null
+    $waited = Get-Content $log | Select-Object -Skip $said | Select-String 'the key file was in use on the device' | Select-Object -Last 1
+    Must ($null -ne $waited) "the key is back, but Telepy never met the open file, so this step proved nothing about it:`n$((Get-Content $log | Select-Object -Skip $said | Select-String 'device_keys' | Select-Object -Last 20) -join "`n")"
+    $n = AsDev ($file + '@($lines | Where-Object { $_.Contains("' + $blob + '") }).Count')
+    Must ($n -eq '1') "the key is in the file $n time(s)"
+    $after = & $others
+    Must ($after -eq $before) "the other lines changed:`n$before`n---`n$after"
+    "installed; taken out by hand: said at once; written once the open file was free ($([regex]::Match(("$waited" -replace '\x1b\[[0-9;]*m'), 'waited_ms=\d+').Value)), back $([int]$t.Elapsed.TotalSeconds) s after that, the other lines as they were"
+}
+
+# ══ 裝置後面的主機 / A machine behind the device ══════════════════════════════════════════════════════════════════════
+# `telepy ssh <通道>/<主機>`：這台自己的區網位址當作「裝置後面的主機」，登入那裡用的是筆電自己的金鑰或密碼。最後一跳必須是
+# 裝置上的 sshd 連過去的：在那一頭看來源的 port 是哪個程式開的；筆電自己直接連的話會是 ssh。
+# `telepy ssh <tunnel>/<host>`: this machine's own LAN address plays the host behind the device, and the sign-in there is
+# the laptop's own key or a password. The last hop has to come from sshd on the device: the far end looks which program
+# opened the port it was reached from; had the laptop connected by itself, that would be ssh.
+Step 'CLI (Windows): telepy ssh <tunnel>/<host> reaches a machine behind the device (key, password, menu, its own known_hosts)' {
+    $ip = "$((Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway } | Select-Object -First 1).IPv4Address.IPAddress)"
+    Must ($ip -match '^\d+(\.\d+){3}$') "no LAN address: $ip"
+    $code = @'
+$c = $env:SSH_CONNECTION -split ' '
+$owner = netstat -ano | ForEach-Object { $f = -split $_; if ($f.Count -ge 5 -and $f[1].EndsWith(":$($c[1])") -and $f[2].EndsWith(":$($c[3])")) { $f[4] } } | Select-Object -First 1
+"me=$(whoami) at=$($c[2]) opened-by=$((Get-Process -Id $owner -ErrorAction SilentlyContinue).ProcessName)"
+'@
+    $probe = @('--', 'powershell', '-NoProfile', '-NonInteractive', '-EncodedCommand', [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code)))
+    $batch = @('--ssh-opt', '-o BatchMode=yes'); $new = @('--ssh-opt', '-o StrictHostKeyChecking=accept-new')
+    function There([string]$What, [string[]]$ArgList) {
+        $r = TelepyRun (@('ssh') + $ArgList + $batch + $probe) 120
+        $m = [regex]::Match($r.Out, 'me=\S+ at=\S+ opened-by=\S*').Value
+        Must ($r.Code -eq 0 -and $m -match '\\tpdev at=' -and $m -match 'opened-by=sshd') "$What (exit $($r.Code)):`n$($r.Out)"
+        "${What}: $m"
+    }
+    # 第一次收下那台的主機金鑰，之後就認得它，不必再收一次。/ The first run takes the machine's host key; after that it is known.
+    There 'by its address' (@("win-lab@tpdev/tpdev@$ip") + $new)
+    There 'by its address, --via ssh' @("win-lab@tpdev/tpdev@$ip", '--via', 'ssh')
+    There 'by its address, --via web' @("win-lab@tpdev/tpdev@$ip", '--via', 'web')
+    # 它的主機金鑰記在這條通道自己的檔，不在 ~/.ssh/known_hosts：私有位址到處重複。/ Its host key is kept in a file of this
+    # tunnel's own, not in ~/.ssh/known_hosts: private addresses repeat everywhere.
+    $kept = @(Get-ChildItem "$env:USERPROFILE\.ssh\telepy\lan" -Recurse -File)
+    Must ($kept.Count -eq 1 -and $kept[0].Name -eq "$($script:TunnelId).known_hosts" -and [IO.File]::ReadAllText($kept[0].FullName).Contains($ip)) "the host key is kept in: $($kept.FullName -join ', ')"
+    Must (-not "$(Get-Content "$env:USERPROFILE\.ssh\known_hosts" -Raw -ErrorAction SilentlyContinue)".Contains($ip)) 'the host key went into ~/.ssh/known_hosts'
+    $r = TelepyRun (@('ssh', "win-lab/tpdev@$ip") + $batch + @('--', 'exit', '7')) 120
+    Must ($r.Code -eq 7) "the command's exit status (exit $($r.Code)):`n$($r.Out)"
+    # 清單裡的一台：名稱由裝置自己去查，帳號用存著的。/ One of the list: the device looks its name up, and the saved login is used.
+    $h = Api Post "/api/reverse/server/$($script:TunnelId)/lan/hosts" @{ address = $env:COMPUTERNAME; label = 'lab-nas'; username = 'tpdev' }
+    $name = $env:COMPUTERNAME.ToLower()
+    try {
+        There 'by its label, with the saved login' (@('win-lab/lab-nas') + $new)
+        # 使用者名稱有空白、有中文的電腦很多：telepy 給 ssh 的檔放在那樣的路徑裡。/ Many PCs have a user name with a space or
+        # Chinese in it: the files telepy hands to ssh in a path like that.
+        $env:TELEPY_SSH_DIR = "$Lab\王 小明\.ssh\telepy"
+        There 'with a space and Chinese in the path' (@("win-lab/tpdev@$ip") + $new)
+        # 人坐在主控台前：選一台、答應主機金鑰、打密碼、在那台的 shell 裡打字。/ A person at a console: a host picked, its
+        # key agreed to, the password typed, then the shell over there.
+        $c = TelepyAtConsole @('ssh', 'win-lab/', '--ssh-opt', '-o PubkeyAuthentication=no') @('Choose a host behind win-lab to open a shell on::lab-nas', 'continue connecting::yes', "'s password::$DevPassword", 'C:\Users\tpdev>::whoami', 'C:\Users\tpdev>::exit') "$Logs\ssh-lan-console.log" 120
+        Must ($c.Code -eq 0 -and $c.Asked -eq 5 -and (Has $c.Text "telepy ssh win-lab/$name") -and (Has $c.Text "Connecting to tpdev@$name through win-lab as tpdev") -and (Has $c.Text "$name\tpdev")) "at a console: exit $($c.Code), asked $($c.Asked):`n$($c.Text)"
+        "at a console: picked from the menu, the key agreed to, the password typed: a shell on $name"
+    } finally {
+        Remove-Item Env:TELEPY_SSH_DIR -ErrorAction SilentlyContinue
+        Api Delete "/api/reverse/server/$($script:TunnelId)/lan/hosts/$($h.id)" | Out-Null
+    }
 }
 
 # ══ 筆電的 ssh config（PowerShell 指令）/ The laptop's ssh config (PowerShell commands) ══════════════════════════════
@@ -692,13 +787,56 @@ Step 'SSH config: the hand-pasted block names telepy-carrier only, and Windows''
     $note
 }
 
+# 網頁上的一段 PowerShell 照貼的樣子跑（Windows PowerShell 5.1），腳本與輸出留在 log。/ A PowerShell command of the page
+# run as pasted (Windows PowerShell 5.1); the script and what it said stay in the logs.
+function RunPage([string]$Name, [string[]]$ArgList) {
+    [IO.File]::WriteAllText("$Logs\$Name.ps1", (PageCommand $ArgList))
+    $out = & powershell -NoProfile -ExecutionPolicy Bypass -File "$Logs\$Name.ps1" 2>&1 | Out-String
+    [IO.File]::WriteAllText("$Logs\$Name-run.log", $out)
+    Must ($LASTEXITCODE -eq 0) "$Name failed: $out"
+    $out
+}
+$OwnHost = "Host lab-behind`n    HostName 10.255.0.9`n    ProxyJump win-lab`n"
+function ConfText { "$(Get-Content "$env:USERPROFILE\.ssh\telepy.conf" -Raw -ErrorAction SilentlyContinue)" }
+
+# 設了名稱前綴：新名稱裝上去，舊名稱照「這個區塊是哪台裝置的」拿掉（網頁不知道舊名稱是什麼）；你自己寫的、經過舊名稱的
+# 主機說出來，不動它。/ A name prefix is set: the new name is installed, and the old one goes by which device its block is
+# for (the page does not know what it was called); a host of your own that goes through it is named and left alone.
+Step 'SSH config: after a prefix, the old name goes by what its block is, and a host of your own through it is named' {
+    $mine = "$env:USERPROFILE\.ssh\config"
+    [IO.File]::AppendAllText($mine, "`n$OwnHost")
+    try {
+        Api Post '/api/user/settings' @{ ssh_alias_prefix = 'work-' } | Out-Null
+        Api Get "/tunnels/server/config/$($script:TunnelId)?username_ids=$($script:UsernameId)&transport=auto" | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 "$Lab\config-work.json"
+        RunPage 'ssh-install-work' @('ssh-install', "$Lab\config-work.json") | Out-Null
+        $both = ConfText
+        Must ($both -match '(?m)^Host win-lab\s*$' -and $both -match '(?m)^Host work-win-lab\s*$') "both names after the second install:`n$both"
+        $out = RunPage 'ssh-others' @('ssh-others', "$Lab\config-work.json")
+        Must ((Has $out 'blocks under other names: win-lab') -and (Has $out 'lab-behind (through win-lab)')) "what it said:`n$out"
+        $now = ConfText
+        Must ($now -notmatch '(?m)^Host win-lab\s*$' -and $now -match '(?m)^Host work-win-lab\s*$') "only the new name is to stay:`n$now"
+        Must ([IO.File]::ReadAllText($mine).Contains($OwnHost)) 'the host of your own was changed'
+        $who = & $Ssh -o BatchMode=yes -o ConnectTimeout=30 work-win-lab whoami 2>&1 | Out-String
+        Must ($LASTEXITCODE -eq 0 -and $who -match 'tpdev') "ssh work-win-lab: $who"
+        $again = RunPage 'ssh-others-again' @('ssh-others', "$Lab\config-work.json")
+        Must ((Has $again 'nothing was changed') -and -not (Has $again 'lab-behind')) "the second time:`n$again"
+        "win-lab gone, work-win-lab stays: ssh work-win-lab whoami = $($who.Trim()); lab-behind (through win-lab) named, unchanged; a second run finds nothing"
+    } finally {
+        Api Post '/api/user/settings' @{ ssh_alias_prefix = '' } | Out-Null
+        RunPage 'ssh-remove-work' @('ssh-remove', "$Lab\config-work.json") | Out-Null
+        RunPage 'ssh-install-again' @('ssh-install', "$Lab\config.json") | Out-Null
+    }
+}
+
 Step 'SSH config: the PowerShell remove command' {
-    $remove = PageCommand @('ssh-remove', "$Lab\config.json")
-    [IO.File]::WriteAllText("$Logs\ssh-remove.ps1", $remove)
     Must (Test-Path "$env:USERPROFILE\.ssh\telepy.conf") 'nothing to remove: the install step wrote no telepy.conf'
-    $out = & powershell -NoProfile -ExecutionPolicy Bypass -File "$Logs\ssh-remove.ps1" 2>&1 | Out-String
-    [IO.File]::WriteAllText("$Logs\ssh-remove-run.log", $out)
-    Must ($LASTEXITCODE -eq 0) "remove failed: $out"
+    $mine = "$env:USERPROFILE\.ssh\config"
+    Must ([IO.File]::ReadAllText($mine).Contains($OwnHost)) 'the host of your own is not there (the step before this one adds it)'
+    $out = RunPage 'ssh-remove' @('ssh-remove', "$Lab\config.json")
+    Must (Has $out 'lab-behind (through win-lab)') "the host of your own is not named:`n$out"
+    $text = [IO.File]::ReadAllText($mine)
+    Must ($text.Contains($OwnHost)) 'the host of your own was changed'
+    [IO.File]::WriteAllText($mine, $text.Replace($OwnHost, ''))
     $all = (Get-Content "$env:USERPROFILE\.ssh\telepy.conf" -Raw -ErrorAction SilentlyContinue) + (Get-Content "$env:USERPROFILE\.ssh\config" -Raw)
     Must (-not ($all -match '(?m)^\s*Host\s+win-lab\s*$')) 'a Host win-lab block is still there'
     $g = & $Ssh -G win-lab 2>&1 | Select-String '^hostname ' | Out-String
@@ -909,10 +1047,6 @@ function RunLineAsAdminTty([string]$Line, [string]$Answer, [string]$Log) {
     [IO.File]::WriteAllText($Log, $text)
     [pscustomobject]@{ Code = $p.ExitCode; Text = $text; Asked = $sent }
 }
-# 終端機的控制序列拿掉。/ Terminal control sequences removed.
-function Clean([string]$Text) { $Text -replace '\x1b\][^\x07]*\x07', '' -replace '\x1b\[[0-9;?]*[A-Za-z]', '' }
-# 終端機會把長行折開：比對時拿掉所有空白。/ A terminal wraps long lines: compare with every space removed.
-function Has([string]$Text, [string]$Needle) { ($Text -replace '\s', '').Contains(($Needle -replace '\s', '')) }
 # 盤點會等的幾樣東西各要多久，在跟 Telepy 自己一樣的登入裡量（runneradmin 經第二個 sshd，Windows PowerShell 5.1）：每做完一樣
 # 印一行，所以卡住的話看得出卡在哪一樣（它那一行沒有）。盤點通過時記一次當基準，盤點相關的步驟失敗時再記一次。
 # How long each thing a survey waits for takes, measured in a login like Telepy's own (runneradmin through the second
