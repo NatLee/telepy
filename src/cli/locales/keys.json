@@ -23,21 +23,25 @@
     "ja": "  {0} の公開鍵を読めませんでした（隣に .pub がありません）。それが登録済みなら --no-check を付けて実行してください。",
     "zh-TW": "  讀不到 {0} 的公鑰（旁邊沒有 .pub）；如果它已經登記過，請加 --no-check 執行。"
   },
-  "  Fix: telepy keys add": {
-    "ja": "  対処：telepy keys add",
-    "zh-TW": "  解法：telepy keys add"
+  "  Couldn't read the public half of {0} (no .pub next to it); if that one is registered, try: {1} ssh {target} --no-check": {
+    "ja": "  {0} の公開鍵を読めませんでした（隣に .pub がありません）。それが登録済みなら、次を試してください：{1} ssh {target} --no-check",
+    "zh-TW": "  讀不到 {0} 的公鑰（旁邊沒有 .pub）；如果它已經登記過，可以試試：{1} ssh {target} --no-check"
   },
-  "  Fix: telepy keys add   (adds {0}.pub in your browser)": {
-    "ja": "  対処：telepy keys add   （ブラウザーで {0}.pub を追加します）",
-    "zh-TW": "  解法：telepy keys add   （在瀏覽器新增 {0}.pub）"
+  "  Fix: {add}": {
+    "ja": "  対処：{add}",
+    "zh-TW": "  解法：{add}"
   },
-  "  Fix: telepy keys add   (creates ~/.ssh/id_ed25519 with ssh-keygen, then adds it in your browser)": {
-    "ja": "  対処：telepy keys add   （ssh-keygen で ~/.ssh/id_ed25519 を作り、ブラウザーで追加します）",
-    "zh-TW": "  解法：telepy keys add   （用 ssh-keygen 建立 ~/.ssh/id_ed25519，再到瀏覽器新增它）"
+  "  Fix: {add}   (adds {0}.pub in your browser)": {
+    "ja": "  対処：{add}   （ブラウザーで {0}.pub を追加します）",
+    "zh-TW": "  解法：{add}   （在瀏覽器新增 {0}.pub）"
   },
-  "  Fix: telepy keys check {t}@{a} --yes   (puts it on the list; Telepy installs it within seconds)": {
-    "ja": "  対処：telepy keys check {t}@{a} --yes   （リストに追加し、Telepy が数秒でインストールします）",
-    "zh-TW": "  解法：telepy keys check {t}@{a} --yes   （放上清單；Telepy 幾秒內就會裝好）"
+  "  Fix: {add}   (creates ~/.ssh/id_ed25519 with ssh-keygen, then adds it in your browser)": {
+    "ja": "  対処：{add}   （ssh-keygen で ~/.ssh/id_ed25519 を作り、ブラウザーで追加します）",
+    "zh-TW": "  解法：{add}   （用 ssh-keygen 建立 ~/.ssh/id_ed25519，再到瀏覽器新增它）"
+  },
+  "  Fix: {fix}   (puts it on the list; Telepy installs it within seconds)": {
+    "ja": "  対処：{fix}   （リストに追加し、Telepy が数秒でインストールします）",
+    "zh-TW": "  解法：{fix}   （放上清單；Telepy 幾秒內就會裝好）"
   },
   "  If {t} refuses it, look at that file, its permissions and sshd's settings on the device. See {0}": {
     "ja": "  {t} がそれを拒否する場合は、デバイス側のそのファイル、権限、sshd の設定を確認してください。{0} を参照してください",
@@ -58,6 +62,10 @@
   "  Run it again without that option, or name {key} with it.": {
     "ja": "  そのオプションを外すか、そのオプションで {key} を指定して、もう一度実行してください。",
     "zh-TW": "  拿掉那個選項再執行一次，或用它指定 {key}。"
+  },
+  "  Run this again when it is back online.": {
+    "ja": "  オンラインに戻ったら、もう一度実行してください。",
+    "zh-TW": "  等它重新連上線，再執行一次。"
   },
   "  Run with --no-check to try anyway.": {
     "ja": "  それでも試すには --no-check を付けて実行してください。",
@@ -87,9 +95,9 @@
     "ja": "  代わりにブラウザーで {1} のキーパネルを開き、{0} の「{name}」にチェックを入れてください。",
     "zh-TW": "  請改在瀏覽器裡 {1} 的金鑰面板，替 {0} 勾選「{name}」。"
   },
-  "  Unless it was added there another way, {t} will refuse it. Fix: telepy keys check {t}@{a} --yes": {
-    "ja": "  別の方法で追加していない限り、{t} は拒否します。対処：telepy keys check {t}@{a} --yes",
-    "zh-TW": "  除非用別的方式加過，否則 {t} 會拒絕它。解法：telepy keys check {t}@{a} --yes"
+  "  Unless it was added there another way, {t} will refuse it. Fix: {fix}": {
+    "ja": "  別の方法で追加していない限り、{t} は拒否します。対処：{fix}",
+    "zh-TW": "  除非用別的方式加過，否則 {t} 會拒絕它。解法：{fix}"
   },
   "  You haven't added any key to Telepy yet.": {
     "ja": "  まだ Telepy にキーを追加していません。",
@@ -375,9 +383,9 @@
     "ja": "{t} では、先に Telepy の Web アプリで本人確認（step-up）が必要です。それまでゲートウェイは ssh を拒否します。",
     "zh-TW": "{t} 要你先在 Telepy 網頁上確認是你本人（step-up）；在那之前閘道會拒絕 ssh。"
   },
-  "{t} is offline right now, so there is nothing to connect to (telepy status {t}).": {
-    "ja": "{t} は今オフラインなので、接続先がありません（telepy status {t}）。",
-    "zh-TW": "{t} 現在離線，沒有東西可以連（telepy status {t}）。"
+  "{t} is offline right now, so there is nothing to connect to ({0}).": {
+    "ja": "{t} は今オフラインなので、接続先がありません（{0}）。",
+    "zh-TW": "{t} 現在離線，沒有東西可以連（{0}）。"
   },
   "{t} won't let your key {0} in as {a}: it isn't on {t}'s key list for {a}, and that account's authorized_keys doesn't have it.": {
     "ja": "{t} はキー {0} で {a} として入ることを許しません。{t} の {a} 用キーリストになく、そのアカウントの authorized_keys にもありません。",

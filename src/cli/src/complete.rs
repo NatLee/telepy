@@ -522,7 +522,9 @@ pub fn targets(word: &str, tunnels: &[Tunnel], with_account: bool, accounts_of: 
 /// slash follows (`box/`, `box@pi/admin@`), written as the command takes them, without the colon `cp` puts there.
 pub fn ssh_targets(word: &str, tunnels: &[Tunnel], accounts_of: impl Fn(i64) -> Vec<String>, hosts_of: impl Fn(i64) -> Vec<Host>) -> Vec<Cand> {
     let Some((device, rest)) = word.split_once('/') else { return targets(word, tunnels, true, accounts_of) };
-    let behind = tunnel_of(device, tunnels);
+    // 斜線前面沒有字的，指令不收（[`target::ssh_target`]），不當成唯一的那條。/ Nothing before the slash is refused by the command
+    // ([`target::ssh_target`]): not taken for the only tunnel there is.
+    let behind = tunnel_of(device, tunnels).filter(|_| !device.is_empty());
     // `box/admin@` 是「box 後面的主機、用 admin 登入」，不是帳號 `box/admin` 要接哪條通道。
     // `box/admin@` is a login on a host behind box, not the account `box/admin` with a tunnel to follow.
     let a_login = |left: &str| behind.is_some() && left.contains('/') && !tunnels.iter().any(|t| t.name.eq_ignore_ascii_case(left));
@@ -887,6 +889,13 @@ mod tests {
             assert!(behind(1).iter().filter(|h| h.address == host || h.label == host).count() == 1, "{word}");
         }
         assert!(got("nope/").is_empty() && got("bo") == values(targets("bo", &l, true, accounts)));
+        // 只有一條通道時，`@帳號` 說的就是它；斜線前面什麼都沒有的，指令不收（說少了通道），就什麼都不補。
+        // With a single tunnel `@account` means that one. Nothing at all before the slash is refused by the command (the tunnel is
+        // missing), so nothing is offered.
+        for (word, want) in [("@pi/na", &["@pi/nas"][..]), ("/na", &[]), ("/1", &[]), ("/", &[])] {
+            assert_eq!(values(ssh_targets(word, &l[..1], accounts, behind)), want, "{word}");
+            assert_eq!(target::ssh_target(&format!("{word}x")).is_ok(), !want.is_empty(), "{word}");
+        }
         // 有一條（很舊的）通道名稱裡有 `/`：補出來的字若會被讀成它，改補位址；連位址也會的就不補。
         // With a (very old) tunnel that has a `/` in its name: a word that would be read as it gets the address instead,
         // and is left out when the address would be read so too.
