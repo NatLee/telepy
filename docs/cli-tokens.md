@@ -56,7 +56,7 @@ With every scope except `tunnels:read`, `tunnels:join`, `tunnels:share` and `tun
 
 `tunnels:read` covers the LAN hosts behind a device too (`telepy lan ls`, `GET /api/reverse/lan/topology`).
 
-`ssh`, `scp` and `sftp` only need `tunnels:read`. Telepy hands over the ssh config, and from there your system's OpenSSH logs in with your personal SSH key through the gateway. For the check that comes first (the same as `telepy keys check`), Telepy itself looks at that account's key file on the device when it has to; the token gets the answer, not the file.
+`ssh`, `scp` and `sftp` only need `tunnels:read`. Telepy hands over the ssh config, and from there your system's OpenSSH logs in with your personal SSH key through the gateway. For the check that comes first (the same as `telepy keys check`), Telepy itself looks at that account's key file on the device when it has to; the token gets the answer, not the file. A key Telepy had put there and no longer finds is put back.
 
 ### Sharing with a token
 

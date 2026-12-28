@@ -504,7 +504,7 @@ export const cli: Record<keyof typeof source, string> = {
     "cli.cmd.join": "このコンピューターを Telepy に追加するか、別のデバイス用の 1 回限りの追加コマンドを作り（--print）、確認・待機・取り消しもできます",
     "cli.cmd.rejoin": "1 つのトンネルを自分のデバイスで設定し直します。ここから（--now）、デバイス上で（--here）、または表示したコマンドで（トンネルの所有者だけ）",
     "cli.cmd.rm": "トンネルを完全に削除します。一緒に消えるものを表示し、トンネル名の入力で確認します。デバイスが接続中なら先にデバイスを片付けます",
-    "cli.cmd.ssh": "トンネル経由でデバイスに SSH 接続。まず Telepy の SSH ポートを試し、応答がなければ Web ポートを使います。トンネルを省略すると一覧からデバイスを選べます（sftp、status、vpn、proxy、forward、run、keys check、lan も同じ）",
+    "cli.cmd.ssh": "トンネル経由でデバイス、またはその後ろにあるマシン（box/nas）に SSH 接続。まず Telepy の SSH ポートを試し、応答がなければ Web ポートを使います。トンネルを省略すると一覧からデバイスを選べます（sftp、status、vpn、proxy、forward、run、keys check、lan も同じ）",
     "cli.cmd.scp": "scp でファイルをコピー",
     "cli.cmd.rsync": "Telepy 経由の rsync でファイルを同期。rsync のオプションはいつもどおり、Telepy 自身のもの（--identity、--ssh-opt、--via）は先に",
     "cli.cmd.sftp": "sftp のプロンプトでデバイスのファイルを見てコピーする",

@@ -110,6 +110,7 @@ export function ScopeChoices({
     locked = [],
     warnBeyond,
     showWhere = true,
+    cli = false,
     copy,
     had = [],
 }: {
@@ -130,6 +131,8 @@ export function ScopeChoices({
     warnBeyond?: string;
     /** false = 不寫「在哪裡發生」的附註（token 對話框：旁邊的權限地圖已經畫出來）。/ false = no "where it acts" note (the token dialogs' map draws it). */
     showWhere?: boolean;
+    /** 給指令列的登入：有一個附註不一樣（`whereNote`）。/ A sign-in for the command line: one note differs (`whereNote`). */
+    cli?: boolean;
     /** 換掉某些 scope 的名稱與說明（通道 token 不屬於人，不能寫「你的通道」）。
      *  Other names and descriptions for some scopes (a tunnel token is nobody's, so "your tunnels" would be wrong). */
     copy?: Readonly<Record<string, { label: TranslationKey; description: TranslationKey }>>;
@@ -180,7 +183,7 @@ export function ScopeChoices({
                                         const checked = fixed || selected.includes(s.name);
                                         const text = copy?.[s.name] ?? meta;
                                         const description = text ? t(text.description) : s.description;
-                                        const noteKey = showWhere ? whereNote(s.name) : null;
+                                        const noteKey = showWhere ? whereNote(s.name, cli) : null;
                                         const beyond = scopeBeyond(s.name) !== null;
                                         const danger = DANGER_TEXT[s.name];
                                         const warn = warnBeyond !== undefined && beyond && checked;

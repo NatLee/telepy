@@ -390,11 +390,11 @@ telepy config install --all --file ~/.ssh/config   # 只寫進一個檔，跟以
 
 你登入的每台伺服器在 `~/.ssh/telepy.d/` 裡都有自己的檔，`~/.ssh/config` 最上面則加一行 `Include telepy.d/*.conf`，只加一次。ssh 採用第一個讀到的值，所以你寫在後面的 `Host *` 預設值，蓋不過 Telepy 的主機金鑰釘選和 keepalive。檔案開頭幾行記著這是誰的、裝了什麼，telepy 每次都整份重寫，所以改了名的通道就是換個名字，刪掉的就不見了。主機只在三件事都成立時才會被拿掉：這個檔是你在這台伺服器上裝的、沒人改過、你的登入沒有限定通道。有限定的話，telepy 分不出通道是被刪了還是你看不到，所以乾脆不替你管這個檔。手動改過會被發現、原樣留著（在終端機裡會問要不要換掉，你的版本會留一份備份）；自己的設定請寫在 `~/.ssh/config`。主機金鑰存在 `~/.ssh/telepy_known_hosts`，ssh 第一次連線時記下的金鑰也會留著。改動或刪掉的每個檔都會先備份到 telepy 設定資料夾裡的 `backups`（`~/.config/telepy/backups`），放在那裡是因為任何 `Include` 都讀不到它。`telepy doctor` 會告訴你這個檔是不是落後 Telepy 的通道清單。
 
-網頁的 SSH 設定對話框或舊版 telepy 裝的主機在 `~/.ssh/telepy.conf`。`install` 或 `update` 在那裡找到這台伺服器的主機時會問你：換成新檔、全部刪掉，或是留著。留著的那些名字不會再寫進新檔，因為 ssh 會把兩個同名的主機一行一行拼在一起，結果誰都不像。沒有終端機就什麼都不問、什麼都不搬；腳本裡加 `--take-over` 就會換掉。和網頁對話框一樣，它不會去動屬於另一台 Telepy 伺服器的同名裝置。想讓兩邊並存，就在 SSH 設定對話框的「這台電腦上有好幾台 Telepy？」設一個名稱前綴。
+網頁的 SSH 設定對話框或舊版 telepy 裝的主機在 `~/.ssh/telepy.conf`。`install` 或 `update` 在那裡找到這台伺服器的主機時會問你：換成新檔、全部刪掉，或是留著。留著的那些名字不會再寫進新檔，因為 ssh 會把兩個同名的主機一行一行拼在一起，結果誰都不像。沒有終端機就什麼都不問、什麼都不搬；腳本裡加 `--take-over` 就會換掉。和網頁對話框一樣，它不會去動屬於另一台 Telepy 伺服器的同名裝置。想讓兩邊並存，就替這台伺服器的名稱加前綴：網頁的 SSH 設定對話框裡，裝置名稱旁邊的**加前綴**。
 
 telepy 寫進去的主機名稱，從此就是你電腦上的一個字。其中有哪個在電腦上還有別的意思時（ssh 會把它讀成 IP 位址、它是 `localhost`、或伺服器的管理員把它列為另有所指的名稱），`install` 與 `update` 會在 stderr 說出來，加 `--print`、`--check` 時也會；`update --json` 則把它列在 `also` 底下。出路是替這台伺服器設名稱前綴（在網頁的 SSH 設定對話框設定），之後 `telepy config update` 會寫入新名稱，並把舊名稱從它的檔案裡拿掉。詳見[通道名稱](device-connections-identity.zh-TW.md)。
 
-你自己的主機如果經過 telepy 這次拿掉的名稱，telepy 不會動它；從網頁「網路拓撲」頁貼的區網主機就是，它有一行 `ProxyJump <裝置>`。`install`、`update` 與 `remove` 會在 stderr 把它們一一說出來，加 `--print`、`--check` 時也會；`update --json` 則列在 `left_jumping`（`host` 與 `through`）。telepy 讀的是 `ProxyJump` 那一行，以及最單純的 `ProxyCommand ssh -W %h:%p <名稱>`；其他寫法的 `ProxyCommand` 是一段 shell 指令，不會去讀。把那台主機改成現有的名稱，或到「網路拓撲」頁重新複製那一段。
+你自己的主機如果經過 telepy 這次拿掉的名稱，telepy 不會動它；從網頁「網路拓撲」頁貼的區網主機就是，它有一行 `ProxyJump <裝置>`。`install`、`update` 與 `remove` 會在 stderr 把它們一一說出來，加 `--print`、`--check` 時也會；`update --json` 則列在 `left_jumping`（`host` 與 `through`）。telepy 讀的是 `ProxyJump` 那一行，以及最單純的 `ProxyCommand ssh -W %h:%p <名稱>`；其他寫法的 `ProxyCommand` 是一段 shell 指令，不會去讀。把那台主機改成現有的名稱就好。裝置後面的區網主機其實不需要這一段：`telepy ssh <tunnel>/<host>`。
 
 `config tidy` 則是幫你簡化現有的設定檔：
 
