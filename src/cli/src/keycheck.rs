@@ -34,7 +34,7 @@ use serde_json::{json, Value};
 use telepy_carrier::Locked;
 
 use crate::api::{Api, HttpError, NotJustNow};
-use crate::keys::{self, Ctx, Explained, Offered, Tone};
+use crate::keys::{self, Ctx, Explained, LocalKey, Offered, Tone};
 use crate::{color, creds, prefs, ui};
 
 /// 被擋下、說明已經印過：不再印 `telepy: …`，結束碼 1。/ Stopped with the explanation already printed: exit 1, no extra line.
@@ -205,10 +205,51 @@ fn says_nothing(e: &anyhow::Error) -> bool {
     }
 }
 
-/// 加進 Telepy 的一把：它在這台電腦上的檔案，和指紋。/ A key added to Telepy: its file on this computer, and its fingerprint.
+/// 加進 Telepy 的一把：它在這台電腦上的檔案、公鑰那一行，和指紋。/ A key added to Telepy: its file on this computer, its public line, and its fingerprint.
 pub struct Added {
     file: PathBuf,
+    line: String,
     fingerprint: String,
+}
+
+/// [`report`] 問的是哪些金鑰進不進得去。/ Which keys [`report`] asks about.
+pub enum Keys<'a> {
+    /// ssh 連這台裝置時會送的：照 telepy 寫的設定，每看一次就重新算（中間可能剛做好一把，或人在網頁那邊的時候換過）。
+    /// What ssh offers for this device: by the config telepy wrote, worked out anew for each look (one may just have been
+    /// made, or replaced while the person was in the web).
+    Offered { config: &'a Path, alias: &'a str },
+    /// 剛加的那一把，只有它。它的私鑰不一定在這台電腦上（手機的金鑰），而 ssh 會送的別的一把進得去，不表示這一把放好了。
+    /// The one just added and no other. Its private half need not be on this computer (a phone's key), and another key
+    /// that ssh offers getting in says nothing about this one having been put there.
+    Added(&'a Added),
+}
+
+impl Keys<'_> {
+    fn now(&self, home: &Path) -> Offered {
+        match self {
+            Keys::Offered { config, alias } => keys::offered(config, alias, &[], home),
+            Keys::Added(k) => {
+                // `LocalKey::path` 是私鑰那個檔：說明會自己接上 `.pub`。/ `LocalKey::path` is the private key's file: the explanations put `.pub` after it.
+                let private = if k.file.extension().is_some_and(|e| e == "pub") { k.file.with_extension("") } else { k.file.clone() };
+                Offered { keys: vec![LocalKey { fingerprint: k.fingerprint.clone(), line: k.line.clone(), path: Some(private) }], unreadable: Vec::new() }
+            }
+        }
+    }
+
+    /// 路上的第一關：這台電腦送得出哪些；剛加的那一把只說是哪個檔，不說這台電腦會送它。
+    /// The first hop of the way: which keys this computer offers; of the one just added only its file is said, not that
+    /// this computer offers it.
+    fn hop(&self, offered: &Offered, home: &Path) -> Row {
+        let path = |k: &LocalKey| k.path.as_ref().map(|p| keys::display_path(p, home)).unwrap_or_else(|| ts!("ssh agent").into());
+        if let Keys::Added(k) = self {
+            return (Hop::Ok, ts!("the key added").into(), keys::display_path(&k.file, home));
+        }
+        let text = match offered.keys.len() {
+            0 => ts!("no SSH key found").to_string(),
+            n => tr!("offers {}: {}", if crate::ui::human() { crate::ui::count(n, noun::KEY) } else { format!("{n} key(s)") }, offered.keys.iter().map(path).collect::<Vec<_>>().join(ts!(", "))),
+        };
+        (if offered.keys.is_empty() { Hop::Bad } else { Hop::Ok }, ts!("this computer").into(), text)
+    }
 }
 
 /// 這次執行裡，人答應過的事。/ What the person said yes to in this run.
@@ -585,7 +626,7 @@ pub fn register(api: &Api, offered: &Offered, file: Option<&Path>, name: Option<
     let mine = my_keys(api)?;
     if let Some(k) = mine.iter().find(|k| k["fingerprint"].as_str() == Some(fp.as_str())) {
         good(&tr!("{shown} is already in Telepy as \"{}\".", k["host_friendly_name"].as_str().unwrap_or("?")));
-        return Ok(Added { file: at, fingerprint: fp });
+        return Ok(Added { file: at, line, fingerprint: fp });
     }
     let taken: Vec<String> = mine.iter().filter_map(|k| k["host_friendly_name"].as_str().map(str::to_string)).collect();
     let name = name.map(str::to_string).unwrap_or_else(|| keys::unique_name(&keys::name_base(&keys::hostname()), &taken));
@@ -597,23 +638,23 @@ pub fn register(api: &Api, offered: &Offered, file: Option<&Path>, name: Option<
     let shown_up = wait_until(Duration::from_secs(900), Duration::from_secs(2), || Ok(my_keys(api)?.into_iter().find(|k| k["fingerprint"].as_str() == Some(fp.as_str()))))?;
     let Some(k) = shown_up else { bail!(ts!("the key didn't show up in Telepy within 15 minutes; run `telepy keys add` again when you're ready")) };
     good(&tr!("Added \"{}\" to Telepy.", k.at("host_friendly_name").as_str().unwrap_or(&name)));
-    Ok(Added { file: at, fingerprint: fp })
+    Ok(Added { file: at, line, fingerprint: fp })
 }
 
 /// `telepy keys check <target>`：每一關一行，能修的照 `yes` / 問了再修。回結束碼（0 = 進得去）。這是 ssh 說 `Permission denied`
 /// 之後會打的指令：問的是裝置現在的樣子，不是上次看到的。
 /// `telepy keys check <target>`: one line per hop; fixes what it can (with `yes`, or after asking). Exit 0 = gets in. It is
 /// what people run after ssh said `Permission denied`: about the device as it is now, not as it was last seen.
-pub fn report(api: &Api, t: &Target, config: &Path, alias: &str, yes: bool, as_json: bool) -> Result<i32> {
+pub fn report(api: &Api, t: &Target, asked: &Keys, yes: bool, as_json: bool) -> Result<i32> {
     let home = creds::home_dir();
-    let mut offered = keys::offered(config, alias, &[], &home);
+    let mut offered = asked.now(&home);
     let mut v = check(api, t, &offered, Some(true))?;
     if as_json {
         let local: Vec<Value> = offered.keys.iter().map(|k| json!({ "fingerprint": k.fingerprint, "path": k.path, "agent": k.path.is_none() })).collect();
         outln!("{}", serde_json::to_string_pretty(&json!({ "offered": local, "unreadable": offered.unreadable, "check": v }))?);
         return Ok(if v.at("ready") == true { 0 } else { 1 });
     }
-    print_hops(&v, &offered, t, &home);
+    print_hops(&v, asked.hop(&offered, &home), t);
     // 能修的一樣一樣修：放上清單、等它裝好（`--yes`，或在終端機上問了說好），登記、在網頁確認（只在終端機上問）。每做一樣就再看一次：
     // 擋在前面的沒了，才看得到後面的（要先確認的裝置，確認過了才會去看）。
     // What can be put right is, one thing after another: onto the list, the wait for it to be installed (with `--yes`, or asked in a
@@ -626,9 +667,7 @@ pub fn report(api: &Api, t: &Target, config: &Path, alias: &str, yes: bool, as_j
             break;
         }
         went_on = true;
-        // 這台電腦會送哪些也重新看：可能就是剛做出來的那一把，或人在網頁那邊的時候換過。/ Which keys this computer offers is looked at
-        // again too: one of them may just have been made, or replaced while the person was in the web.
-        offered = keys::offered(config, alias, &[], &home);
+        offered = asked.now(&home);
         v = check_again(api, t, &offered, Some(true))?;
         if next == Next::Settle {
             break;
@@ -636,7 +675,7 @@ pub fn report(api: &Api, t: &Target, config: &Path, alias: &str, yes: bool, as_j
     }
     if went_on {
         outln!();
-        print_hops(&v, &offered, t, &home);
+        print_hops(&v, asked.hop(&offered, &home), t);
     }
     let left = in_words(api, t, &v, &offered, &agreed);
     if !left.is_empty() {
@@ -656,18 +695,17 @@ enum Hop {
     Unknown,
 }
 
-/// 照路徑一關一列：這台電腦 → Telepy → 裝置 → 帳號。回 (結果, 哪一關, 說明)。純函式。
-/// One row per hop along the path: this computer → Telepy → the device → the account. Returns (outcome, hop, text). Pure.
-fn hops(v: &Value, offered: &Offered, t: &Target, home: &Path) -> Vec<(Hop, String, String)> {
+/// 一關一列：(結果, 哪一關, 說明)。/ One row for a hop: (outcome, hop, text).
+type Row = (Hop, String, String);
+
+/// 照路徑一關一列：`first`（這台電腦，或剛加的那一把：[`Keys::hop`]）→ Telepy → 裝置 → 帳號。純函式。
+/// One row per hop along the path: `first` (this computer, or the key just added: [`Keys::hop`]) → Telepy → the device →
+/// the account. Pure.
+fn hops(v: &Value, first: Row, t: &Target) -> Vec<Row> {
     let probs = problems(v);
     let has = |p: &str| probs.iter().any(|x| x == p);
     let yes = |ok: bool| if ok { Hop::Ok } else { Hop::Bad };
-    let mut rows: Vec<(Hop, String, String)> = Vec::new();
-    let offered_text = match offered.keys.len() {
-        0 => ts!("no SSH key found").to_string(),
-        n => tr!("offers {}: {}", if crate::ui::human() { crate::ui::count(n, noun::KEY) } else { format!("{n} key(s)") }, offered.keys.iter().map(|k| k.path.as_ref().map(|p| keys::display_path(p, home)).unwrap_or_else(|| ts!("ssh agent").into())).collect::<Vec<_>>().join(ts!(", "))),
-    };
-    rows.push((yes(!offered.keys.is_empty()), ts!("this computer").into(), offered_text));
+    let mut rows = vec![first];
     match v["gateway"].as_str() {
         Some("ok") => {
             let k = v["matched"].as_array().and_then(|m| m.iter().find(|k| k["expired"] != true)).cloned().unwrap_or(Value::Null);
@@ -705,8 +743,8 @@ fn hops(v: &Value, offered: &Offered, t: &Target, home: &Path) -> Vec<(Hop, Stri
 /// 印出那幾關。給人看：一組對齊的列（標籤再長也對得齊，說明太長就在自己那一欄折行）；給腳本：原本的格式。
 /// Print the hops. For people: one group of aligned rows (they line up however long a label is, and long text wraps
 /// inside its column); for scripts: the format as it was.
-fn print_hops(v: &Value, offered: &Offered, t: &Target, home: &Path) {
-    let rows = hops(v, offered, t, home);
+fn print_hops(v: &Value, first: Row, t: &Target) {
+    let rows = hops(v, first, t);
     if ui::human() {
         let mut g = ui::Group::new("");
         for (hop, label, text) in &rows {
@@ -836,11 +874,27 @@ mod tests {
         }
     }
 
+    /// 剛加的那一把：只問它一把；路上的第一關說的是人給的那個檔，`path` 是私鑰那個檔（說明會自己接上 `.pub`）。
+    /// The key just added: asked about alone; the first hop names the file as it was given, and `path` is the private
+    /// key's file (the explanations put `.pub` after it themselves).
+    #[test]
+    fn the_key_added_is_asked_about_alone_and_named_as_it_was_given() {
+        let home = Path::new("/home/nat");
+        for (file, private, shown) in [("/home/nat/phone.pub", "/home/nat/phone", "~/phone.pub"), ("/home/nat/.ssh/id_work", "/home/nat/.ssh/id_work", "~/.ssh/id_work")] {
+            let added = Added { file: file.into(), line: "ssh-ed25519 AAAA nat".into(), fingerprint: "SHA256:x".into() };
+            let asked = Keys::Added(&added);
+            let offered = asked.now(home);
+            let keys: Vec<_> = offered.keys.iter().map(|k| (k.fingerprint.as_str(), k.line.as_str(), k.path.as_deref())).collect();
+            assert_eq!(keys, [("SHA256:x", "ssh-ed25519 AAAA nat", Some(Path::new(private)))], "{file}");
+            assert_eq!(asked.hop(&offered, home), (Hop::Ok, "the key added".into(), shown.into()), "{file}");
+        }
+    }
+
     #[test]
     fn an_installed_key_that_could_not_be_checked_is_neither_a_yes_nor_a_no() {
         let v = json!({ "ready": false, "problems": ["unverified"], "gateway": "ok", "device": { "state": "unverified", "error": "no route" } });
         let t = Target { tunnel_id: 1, tunnel: "box", account: "pi" };
-        let rows = hops(&v, &Offered::default(), &t, Path::new("/home/nat"));
+        let rows = hops(&v, (Hop::Ok, "this computer".into(), String::new()), &t);
         let (hop, label, text) = rows.last().unwrap();
         assert_eq!((*hop, label.as_str()), (Hop::Warn, "pi@box"), "{text}");
         assert_eq!(text, "installed by Telepy's records; authorized_keys couldn't be checked just now");

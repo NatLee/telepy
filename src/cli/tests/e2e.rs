@@ -854,6 +854,25 @@ async fn ssh_explains_and_fixes_a_missing_key() {
     assert!(m.authorized_keys("pi").contains(body));
     let o = telepy(h, &ssh).await;
     assert!(o.code == 0 && o.stdout.contains("in-pi"), "{}\n{}", o.stdout, o.stderr);
+
+    // 8) `keys add <檔案> --device`：放上裝置、也檢查的，就是說的那一把。這台電腦只有它的公鑰（手機的金鑰），而 ssh 會送的那一把早就在
+    // 裝置上了：那一把進得去，不表示這一把放好了。
+    // `keys add <file> --device`: the key it was given is the one put on the device, and the one checked. Only its public half is on
+    // this computer (a phone's key), and the key ssh offers is on the device already: that one getting in says nothing about this one.
+    let phone = h.join("phone");
+    let st = std::process::Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-C", "carol@phone", "-f"]).arg(&phone).status().unwrap();
+    assert!(st.success());
+    std::fs::remove_file(&phone).unwrap();
+    let phone = phone.with_extension("pub");
+    let public = std::fs::read_to_string(&phone).unwrap().trim().to_string();
+    let r = lab.app.post("/api/reverse/user/keys", Some(&carol.token), json!({"host_friendly_name": "phone", "key": public})).await;
+    assert!(r.status.is_success(), "{}", r.text);
+    let o = telepy(h, &["keys", "add", phone.to_str().unwrap(), "--device", "box@pi"]).await;
+    assert!(m.authorized_keys("pi").contains(public.split_whitespace().nth(1).unwrap()), "{}\n{}", o.stdout, o.stderr);
+    assert!(o.code == 0 && o.stderr.contains("\"phone\" is installed on box for pi."), "{}\n{}", o.stdout, o.stderr);
+    assert!(o.stdout.contains("knows your key \"phone\"") && o.stdout.contains("your key is installed"), "{}", o.stdout);
+    // 不說是這台電腦會送的：它沒有那把的私鑰。/ Not said to be a key this computer offers: it has no private half of it.
+    assert!(o.stdout.contains("~/phone.pub") && !o.stdout.contains("offers") && !o.stdout.contains("id_ed25519"), "{}", o.stdout);
 }
 
 /// 沒有金鑰的電腦在終端機上 `telepy ssh`，對真的 Telepy 與真的裝置：答一次好，ssh-keygen 做一把，網頁那邊加好（這裡用 API
