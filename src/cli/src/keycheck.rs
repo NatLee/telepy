@@ -34,7 +34,7 @@ use serde_json::{json, Value};
 use telepy_carrier::Locked;
 
 use crate::api::{Api, HttpError, NotJustNow};
-use crate::keys::{self, Ctx, Explained, LocalKey, Offered, Tone};
+use crate::keys::{self, Ctx, Explained, LocalKey, Offered, Ran, Tone};
 use crate::{color, creds, prefs, ui};
 
 /// 被擋下、說明已經印過：不再印 `telepy: …`，結束碼 1。/ Stopped with the explanation already printed: exit 1, no extra line.
@@ -225,6 +225,14 @@ pub enum Keys<'a> {
 }
 
 impl Keys<'_> {
+    /// 問的是這些的，是哪個指令。/ The command that asks about these.
+    fn ran(&self) -> Ran<'_> {
+        match self {
+            Keys::Offered { .. } => Ran::Check,
+            Keys::Added(k) => Ran::Add(&k.file),
+        }
+    }
+
     fn now(&self, home: &Path) -> Offered {
         match self {
             Keys::Offered { config, alias } => keys::offered(config, alias, &[], home),
@@ -336,9 +344,9 @@ fn put_right(api: &Api, t: &Target, offered: &Offered, answer: &Value, agreed: &
 }
 
 /// 擋著的每一樣（不認得的除外）和怎麼說它。/ Everything in the way (but for what it doesn't know), and how it is said.
-fn in_words(api: &Api, t: &Target, answer: &Value, offered: &Offered, agreed: &Agreed) -> Vec<(String, Explained)> {
+fn in_words(api: &Api, t: &Target, answer: &Value, offered: &Offered, agreed: &Agreed, ran: Ran) -> Vec<(String, Explained)> {
     let home = creds::home_dir();
-    let ctx = Ctx { server: &api.server, tunnel: t.tunnel, tunnel_id: t.tunnel_id, account: t.account, home: &home };
+    let ctx = Ctx { ran, server: &api.server, tunnel: t.tunnel, tunnel_id: t.tunnel_id, account: t.account, home: &home };
     let words = |p: &str| match &agreed.added {
         Some(added) if p == "no_key" && !offered.keys.iter().any(|k| k.fingerprint == added.fingerprint) => Some(not_offered(&added.file, &home)),
         _ => keys::explain(p, answer, offered, &ctx),
@@ -385,7 +393,7 @@ pub fn before_ssh(api: &Api, t: &Target, config: &Path, alias: &str, extra: &[St
     let (mut agreed, mut said) = (Agreed::default(), false);
     for _round in 0..5 {
         if !agreed.to_all_of(&v) {
-            in_words(api, t, &v, &offered, &agreed).iter().for_each(|(_, x)| say(x));
+            in_words(api, t, &v, &offered, &agreed, Ran::Connect).iter().for_each(|(_, x)| say(x));
             said = true;
         }
         let next = put_right(api, t, &offered, &v, &mut agreed, true)?;
@@ -418,7 +426,7 @@ pub fn before_ssh(api: &Api, t: &Target, config: &Path, alias: &str, extra: &[St
     let refused = left.iter().any(|p| keys::certain(p, &offered));
     let still_pending = !refused && left.iter().any(|p| p == "pending");
     if !said {
-        in_words(api, t, &v, &offered, &agreed).iter().filter(|(p, _)| !(still_pending && p == "pending")).for_each(|(_, x)| say(x));
+        in_words(api, t, &v, &offered, &agreed, Ran::Connect).iter().filter(|(p, _)| !(still_pending && p == "pending")).for_each(|(_, x)| say(x));
     }
     if refused {
         return Err(Stopped.into());
@@ -677,7 +685,7 @@ pub fn report(api: &Api, t: &Target, asked: &Keys, yes: bool, as_json: bool) -> 
         outln!();
         print_hops(&v, asked.hop(&offered, &home), t);
     }
-    let left = in_words(api, t, &v, &offered, &agreed);
+    let left = in_words(api, t, &v, &offered, &agreed, asked.ran());
     if !left.is_empty() {
         outln!();
         left.iter().for_each(|(_, x)| say(x));
