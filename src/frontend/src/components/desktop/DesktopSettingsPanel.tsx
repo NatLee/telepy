@@ -105,6 +105,10 @@ export function DesktopSettingsPanel({ state, actions, screen, info, commands, r
         next.current = then;
         setOpen(false);
     };
+    // 面板關到一半就離開頁面或斷線：不用再開了。/ Left the page or disconnected while the panel was closing: nothing to open any more.
+    useEffect(() => () => {
+        next.current = null;
+    }, []);
     useEffect(() => {
         if (!open) return;
         const id = setInterval(() => setChain(resolution()), 500);
@@ -127,8 +131,8 @@ export function DesktopSettingsPanel({ state, actions, screen, info, commands, r
                         if (focusPicture()) e.preventDefault();
                         const then = next.current;
                         next.current = null;
-                        // 輸入框的焦點是延後給的（InputSink.focus）。/ The input takes the focus a moment later (InputSink.focus).
-                        if (then) setTimeout(then, 60);
+                        // 馬上接著開：中間有空檔的話，連點的第二下會點到遠端。/ Right away: with a gap, the second click of a double click would reach the remote.
+                        then?.();
                     }}
                 >
                     {screen && (

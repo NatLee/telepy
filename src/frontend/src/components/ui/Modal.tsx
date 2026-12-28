@@ -35,7 +35,7 @@
  * it never scrolls with the body) plus `fixedHeight`, so switching tabs never resizes the dialog.
  */
 import { focusChain } from "@/lib/focusReturn";
-import React, { createContext, useContext, useEffect, useRef, useState } from "react";
+import React, { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, ChevronDown, Loader2, X } from "lucide-react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils";
@@ -350,6 +350,12 @@ export function Modal(props: ModalProps) {
 function PlainModal({ isOpen, onClose, description, size, fixedHeight, props }: { isOpen: boolean; onClose: () => void; description: React.ReactNode; size: ModalSize; fixedHeight: boolean | "phone"; props: ModalProps }) {
     const contentRef = useRef<HTMLDivElement>(null);
     const opener = useRef<HTMLElement | null>(null);
+    // 打開的那一刻就記（Portal 晚一步才畫內容）：等 onOpenAutoFocus 的話，裡面有 autoFocus 的欄位已經拿走焦點，Radix 就不呼叫它了。
+    // Taken the moment it opens (the Portal draws its content one step later): by onOpenAutoFocus a field with autoFocus
+    // has the focus already, and Radix then doesn't call it at all.
+    useLayoutEffect(() => {
+        if (isOpen) opener.current = openerOf();
+    }, [isOpen]);
     return (
         <DialogPrimitive.Root open={isOpen} onOpenChange={(open) => { if (!open) onClose(); }}>
             {/* 對話框本身就是一張卡片：從卡片頁面打開的也照舊畫平的區塊（React context 會穿過 portal）。
@@ -365,16 +371,17 @@ function PlainModal({ isOpen, onClose, description, size, fixedHeight, props }: 
                     {...(description ? {} : { "aria-describedby": undefined })}
                     onOpenAutoFocus={(e) => {
                         e.preventDefault();
-                        opener.current = openerOf();
                         takeFocus(contentRef.current);
                     }}
                     onCloseAutoFocus={(e) => {
                         // Radix 只會還給 Dialog.Trigger，我們沒有用它，不自己還的話焦點就掉在 body 上。關上時已經有別的東西拿了焦點就不搶。
                         // Radix only returns the focus to a Dialog.Trigger, which we don't use: left alone it drops to body.
-                        // Something else that took the focus meanwhile keeps it.
+                        // Something else that took the focus meanwhile keeps it. 觸控裝置不還給文字欄位：那會叫出鍵盤。/ Not to a text field on a touch device: that brings up the keyboard.
                         e.preventDefault();
-                        const active = document.activeElement;
-                        if ((!active || active === document.body) && visible(opener.current)) opener.current.focus({ preventScroll: true });
+                        const active = document.activeElement, to = opener.current;
+                        if ((active && active !== document.body) || !visible(to)) return;
+                        if (to.matches("input, textarea") && window.matchMedia("(pointer: coarse)").matches) return;
+                        to.focus({ preventScroll: true });
                     }}
                     className={contentClass(size, fixedHeight)}
                 >

@@ -87,7 +87,9 @@ export function DesktopToolbar({ view, note, below, focusPicture, connected, sel
     const fullLabel = t(view.full ? "desktop.exitFullscreen" : "desktop.fullscreen");
     return (
         <ConnectionBar full={view.full} className={view.full ? BAR_FULL : BAR} note={note} onHidden={focusPicture} below={below}>
-            <div className="flex min-w-0 basis-full items-center gap-2 @4xl:max-w-[24rem] @4xl:flex-initial @4xl:basis-auto">
+            {/* 一行時：起點只算 10rem（名稱太長時先截斷，不是先換行），再拿走剩下的空間直到放得下整個名稱。
+                In one row it starts at 10rem (a long name truncates before anything wraps), then takes the free space until the whole name fits. */}
+            <div className="flex min-w-0 basis-full items-center gap-2 @4xl:max-w-max @4xl:grow-999 @4xl:basis-40">
                 <SessionName dot={<StatusDot online={connected} />} name={name} detail={<span className={coarse ? "@4xl:hidden @min-[84rem]:inline" : undefined}>{detail}</span>} title={title} />
                 {elapsedMs !== null && <Chip mono className={ELAPSED}>{formatElapsed(elapsedMs / 1000)}</Chip>}
                 {endButton("ml-auto shrink-0 @4xl:hidden")}

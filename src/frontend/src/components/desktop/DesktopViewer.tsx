@@ -294,7 +294,8 @@ export const DesktopViewer = forwardRef<DesktopViewerHandle, Props>(function Des
             };
             step();
         },
-        focus: () => sinkRef.current?.focus(),
+        // 當場給（InputSink.focus 是延後的）：接著打開的對話框才知道要把焦點還給畫面。/ At once (InputSink.focus is deferred), so a dialog opened right after knows to give the focus back to the picture.
+        focus: () => sinkRef.current?.getElement().focus({ preventScroll: true }),
         toggleKeyboard: () => {
             // 同步呼叫（InputSink.focus 是延後的，iOS 會當成不是使用者的動作而不開鍵盤）。/ Synchronous: InputSink.focus is deferred, and iOS would not open the keyboard for it.
             const el = sinkRef.current?.getElement();

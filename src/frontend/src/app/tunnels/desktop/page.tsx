@@ -260,7 +260,11 @@ function DesktopPageInner() {
     // 框選完（或取消）：框選層收走時焦點會掉在 body 上，還給畫面。/ After selecting an area (or giving up): the layer took the focus with it, so the picture gets it back.
     const wasSelecting = useRef(false);
     useEffect(() => {
-        if (wasSelecting.current && !selecting && !coarse) viewerRef.current?.focus();
+        if (wasSelecting.current && !selecting) {
+            // 觸控裝置上焦點 = 鍵盤，所以給「設定」按鈕。/ On touch devices focus means the keyboard, so the Settings button gets it.
+            if (coarse) document.querySelector<HTMLElement>("[data-settings-button]")?.focus({ preventScroll: true });
+            else viewerRef.current?.focus();
+        }
         wasSelecting.current = selecting;
     }, [selecting, coarse]);
     const noteKey = viewNoteKey(view.kind, view.keysLocked);
@@ -308,20 +312,23 @@ function DesktopPageInner() {
         void navigator.clipboard?.writeText(text).then(() => showSuccess(t("desktop.clipboardCopied"))).catch(() => undefined);
     };
     const sendPaste = () => {
-        if (!pasteText) return;
-        viewerRef.current?.sendClipboard(pasteText);
+        const viewer = viewerRef.current;
+        if (!pasteText || !viewer) return;
+        viewer.sendClipboard(pasteText);
         setPasteOpen(false);
         setPasteText("");
         showSuccess(t("desktop.pasteSent"));
-        viewerRef.current?.focus();
+        // 等對話框放開焦點。/ Once the dialog lets go of the focus.
+        setTimeout(() => viewerRef.current?.focus(), 150);
     };
     const sendTyped = () => {
-        if (!typeText) return;
-        (viewerRef.current ?? rdViewerRef.current)?.typeText(typeText);
+        const viewer = viewerRef.current ?? rdViewerRef.current;
+        if (!typeText || !viewer) return;
+        viewer.typeText(typeText);
         setTypeOpen(false);
         setTypeText("");
         showSuccess(t("desktop.typeText.sent"));
-        // 對話框關掉後 Radix 會把焦點還給選單按鈕，所以晚一點再把焦點放回畫面。/ Radix returns focus to the menu trigger on close; refocus after that.
+        // 等對話框放開焦點。/ Once the dialog lets go of the focus.
         setTimeout(() => (viewerRef.current ?? rdViewerRef.current)?.focus(), 150);
     };
 
