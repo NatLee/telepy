@@ -155,6 +155,24 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/windows-lab/vpnstop.py lab-bin/telepy.exe
 
+  # 網頁給 Windows 使用者的 PowerShell 指令，前端自己的測試照跑，只是換成大家貼指令的那一個：Windows 內建的 5.1（平常在開發機
+  # 上用的是 PowerShell 7）。什麼都不必先編，兩分鐘就有答案。/ The page's PowerShell commands: the frontend's own tests, run with
+  # the one people paste into, the 5.1 that comes with Windows (on a development machine it is PowerShell 7). Nothing to
+  # build first, so its answer comes in about two minutes.
+  page:
+    name: The page's commands in Windows PowerShell 5.1
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: The frontend's own tests of them
+        shell: pwsh
+        run: |
+          $env:PWSH = "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe"
+          & $env:PWSH -NoProfile -Command '"Windows PowerShell $($PSVersionTable.PSVersion)"'
+          node --version
+          node --test --test-name-pattern '^(powershell|windows)' src/frontend/src/lib/sshConfig.test.ts src/frontend/src/lib/tunnelSetup.test.ts
+
   # The launcher's own -Uninstall by itself (scripts/windows-lab/launcher.ps1): no server and nothing to build, so its
   # answer comes in a few minutes. Windows 11 is the ARM64 runner; Python is x64 on both, so both install the same
   # pywinpty wheel.
