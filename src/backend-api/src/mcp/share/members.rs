@@ -84,7 +84,7 @@ impl Call {
         }
         let those = add.iter().chain(&remove).copied().collect();
         let edit = MemberEdit::Delta { add: add.into_iter().collect(), remove: remove.into_iter().collect() };
-        let ask = self.ask(Change::Members { group: group.id, edit }, only).await?;
+        let ask = self.ask(Change::Members { group: group.id, edit }, only);
         let done = access_change::run(&self.state, ask).await.map_err(|why| self.stopped(&why, GROUPS))?;
         Ok(done::in_a_group(&done, group.id, &those, me.id, self.tz()))
     }

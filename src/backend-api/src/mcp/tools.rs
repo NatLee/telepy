@@ -220,7 +220,7 @@ impl TelepyMcp {
         // own to the end: a client that stops waiting does not leave the delete half done.
         let (state, app, id) = (self.state.clone(), p.clone(), tunnel.id);
         let out = crate::api::detached::to_the_end(async move {
-            let by = crate::access_change::Actor::app(&state, &app).await?;
+            let by = crate::access_change::Actor::delegated(&app);
             crate::api::tunnels::destroy_now(&state, &app.user, id, opts, &by, Default::default()).await
         })
         .await;

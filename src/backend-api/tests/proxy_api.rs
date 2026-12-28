@@ -220,15 +220,19 @@ async fn a_token_proxies_through_a_device_only_while_everything_allows_it() {
     assert_eq!(refused(&base, Some(&tok), &q(shout)).await.0, StatusCode::UNAUTHORIZED);
     assert!(events(app, id, "proxy_close").await.last().unwrap().contains("revoked"));
 
-    // 8) 需要二次驗證的通道不給代理；管理員關掉總開關 → 開著的全部切斷。/ A step-up tunnel is refused; turning the switch off cuts what is open.
-    let (tok2, _) = token(app, &alice.token, json!({"name": "ci2", "scopes": ["proxy:use"], "expires_at": in_days(3)})).await;
-    let mut ws = dial(&base, Some(&tok2), &format!("tunnel=spare&host=127.0.0.1&port={shout}")).await.expect("the spare tunnel");
+    // 8) `telepy login` 的登入也可以，那兩行說得出是哪一個；管理員關掉總開關 → 開著的全部切斷。
+    // A `telepy login` sign-in may as well, and the two lines say which one; turning the switch off cuts what is open.
+    let cli = crate::cli_admin::oauth_sign_in_with(app, &alice.token, "telepy CLI (mbp)", "http://127.0.0.1:33418/callback", &["proxy:use"]).await;
+    let mut ws = dial(&base, Some(&cli), &format!("tunnel=spare&host=127.0.0.1&port={shout}")).await.expect("the spare tunnel");
     assert_eq!(say(&mut ws, "spare").await, "SPARE");
+    let who = "alice via telepy CLI (mbp, sign-in 1): proxy through the device as ubuntu";
+    assert_eq!(events(app, spare.tunnel_id, "proxy_open").await, [format!("{who} opened")]);
     let r = app.post("/api/site/settings", Some(&lab.admin_token), json!({"proxy_enabled": false})).await;
     assert_eq!(r.json["values"]["proxy_enabled"], false, "{}", r.text);
     assert_eq!(telepy_server::proxy::reap_once(&app.state).await, 1);
     assert!(ends(&mut ws).await);
-    assert!(events(app, spare.tunnel_id, "proxy_close").await[0].contains("turned off"));
+    let close = events(app, spare.tunnel_id, "proxy_close").await.remove(0);
+    assert!(close.starts_with(&format!("{who} closed (the device proxy was turned off) — 1 connection(s), ")), "{close}");
 }
 
 /// 一個回「收到的請求第一行」的 HTTP 服務。/ An HTTP service answering with the request line it received.

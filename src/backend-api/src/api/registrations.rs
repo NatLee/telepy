@@ -43,7 +43,7 @@ fn not_waiting() -> ApiError {
     (status = 403, description = "Not an administrator; code = cli_sign_in_required for a token other than a `telepy login` sign-in", body = super::schemas::ErrorBody),
 ))]
 async fn list(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: Delegated) -> ApiResult<Json<Value>> {
-    admin_cli::guard(&state, &delegated).await?;
+    admin_cli::guard(&delegated)?;
     admin_only(&me)?;
     let rows = db::registrations::all(&state.db).await?;
     let mut out = Vec::with_capacity(rows.len());
@@ -84,7 +84,7 @@ async fn list(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: 
     (status = 409, description = "code = not_pending: already approved or declined", body = Object),
 ))]
 async fn approve(State(state): State<AppState>, Acting(me, actor, asked): Acting, delegated: Delegated, Path(id): Path<i64>, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
-    let caller = admin_cli::guard(&state, &delegated).await?;
+    let caller = admin_cli::guard(&delegated)?;
     admin_only(&me)?;
     asked.not_here()?;
     let body = body_object(&body);
@@ -137,7 +137,7 @@ async fn approve(State(state): State<AppState>, Acting(me, actor, asked): Acting
     (status = 409, description = "code = not_pending", body = Object),
 ))]
 async fn decline(State(state): State<AppState>, Doer(me, actor): Doer, delegated: Delegated, Path(id): Path<i64>, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<StatusCode> {
-    let caller = admin_cli::guard(&state, &delegated).await?;
+    let caller = admin_cli::guard(&delegated)?;
     admin_only(&me)?;
     let body = body_object(&body);
     let reason: String = json_str(&body, "reason").unwrap_or_default().trim().chars().take(REASON_MAX_CHARS).collect();

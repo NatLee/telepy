@@ -138,18 +138,14 @@ pub(crate) fn only_asks(parts: &Parts) {
 
 #[derive(Debug, Clone)]
 pub struct TokenCall {
-    pub user_id: i64,
-    pub username: String,
-    pub credential: Credential,
-    pub client_name: String,
+    /// 誰、哪一把。/ Who, and which credential.
+    pub caller: Arc<McpPrincipal>,
+    /// 路徑裡的那條隧道，在 token 的限制內才有。/ The tunnel in the path, only one within the token's restriction.
     pub tunnel_id: Option<i64>,
-    pub ip: Option<String>,
     /// 路由、scope、隧道、功能都檢查過了（handler 會跑）。/ Route, scope, tunnel and feature checks passed.
     pub passed: bool,
     /// 只是問問，沒有做（[`only_asks`]）。/ It only asked and did nothing ([`only_asks`]).
     pub only_asks: bool,
-    /// API token 的到期時間（不會到期 = None）。/ The API token's expiry (None = never).
-    pub token_expires: Option<String>,
 }
 
 fn token_error(status: StatusCode, code: &str, msg: String) -> ApiError {
@@ -161,6 +157,7 @@ fn token_error(status: StatusCode, code: &str, msg: String) -> ApiError {
 async fn delegated(parts: &mut Parts, state: &AppState, token: &str) -> Result<User, ApiError> {
     let mut p = mcp::resolve_delegated(state, token).await.map_err(|_| ApiError::token_invalid())?;
     p.ip = crate::client_ip::ClientMeta::from_parts(parts, &state.config).ip;
+    let p = Arc::new(p);
     if let Credential::Token(id) = p.credential {
         state.api_tokens.note_use(&state.db, id, p.ip.as_deref()).await;
     }
@@ -174,13 +171,13 @@ async fn delegated(parts: &mut Parts, state: &AppState, token: &str) -> Result<U
             Some(api_tokens::TunnelRef::Path(id)) if p.tunnel_allowed(id) => Some(id),
             _ => None,
         };
-        slot.set(TokenCall { user_id: p.user.id, username: p.user.username.clone(), credential: p.credential, client_name: p.client_name.clone(), tunnel_id, ip: p.ip.clone(), passed: false, only_asks: false, token_expires: p.token_expires.clone() });
+        slot.set(TokenCall { caller: p.clone(), tunnel_id, passed: false, only_asks: false });
     }
     let Some(route) = route else {
         return Err(token_error(StatusCode::FORBIDDEN, "token_route", format!("{method} {path} is not available to API tokens or connected apps. Use the Telepy web app for it.")));
     };
     if let Some(scope) = route.scope {
-        let another_app = api_tokens::for_people_only(scope) && p.app(&state.db).await?.is_some_and(|app| app.cli_host().is_none());
+        let another_app = api_tokens::for_people_only(scope) && p.app.as_ref().is_some_and(|app| app.cli_host().is_none());
         if another_app {
             return Err(token_error(StatusCode::FORBIDDEN, "token_route", format!("{method} {path} is not available to connected apps. Use telepy login, a personal API token or the Telepy web app for it.")));
         }
@@ -211,7 +208,7 @@ async fn delegated(parts: &mut Parts, state: &AppState, token: &str) -> Result<U
     // A step-up belongs to the browser that confirmed it: never honoured with a token (step-up tunnels refuse tokens, as MCP does).
     parts.headers.remove(crate::step_up::HEADER);
     let user = p.user.clone();
-    parts.extensions.insert(Delegated(Some(Arc::new(p))));
+    parts.extensions.insert(Delegated(Some(p)));
     Ok(user)
 }
 

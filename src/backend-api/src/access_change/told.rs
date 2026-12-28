@@ -27,13 +27,14 @@ pub(super) struct Told {
     pub page: &'static str,
 }
 
-/// 網頁上做的、自己發生的、和什麼都沒改到的，就沒有這一則。/ None for what was made on the web, happened by itself, or changed nothing.
+/// 網頁上做的、自己發生的、通道 token 做的（那是身分，不是要通知的人），和什麼都沒改到的，就沒有這一則。
+/// None for what was made on the web, happened by itself, was done by a tunnel token (an identity, nobody to tell), or changed nothing.
 pub(super) fn told(before: &World, after: &World, lines: &[Line], changes: &[Change], by: &Actor) -> Option<Told> {
     let (via, page) = match &by.via {
         Via::Cli { host, sign_in, verified } => (json!({ "kind": "cli", "name": host, "sign_in": sign_in, "verified": verified }), "/tunnels/api"),
         Via::Token { name } => (json!({ "kind": "token", "name": name }), "/tunnels/api"),
         Via::App { name, sign_in } => (json!({ "kind": "app", "name": name, "sign_in": sign_in }), "/tunnels/mcp"),
-        Via::Web | Via::Directory { .. } | Via::Time | Via::Console => return None,
+        Via::Web | Via::TunnelToken { .. } | Via::Directory { .. } | Via::Time | Via::Console => return None,
     };
     let (person, _) = by.person.as_ref()?;
     let is_person = |e: &Entry| matches!(e.who, Who::Person(_));

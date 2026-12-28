@@ -296,7 +296,7 @@ pub(crate) fn managed_user_json(u: &User, language: Option<&str>, mfa_enabled: b
 
 #[utoipa::path(get, path = "/api/user/users", tag = "User Management", security(("bearer" = [])), responses((status = 200, description = "All users (admins only)", body = super::schemas::ManagedUsers), (status = 403, description = "Not an administrator; code = cli_sign_in_required for a token other than a `telepy login` sign-in", body = super::schemas::ErrorBody)))]
 async fn list_users(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: Delegated) -> ApiResult<Json<Value>> {
-    super::admin_cli::guard(&state, &delegated).await?;
+    super::admin_cli::guard(&delegated)?;
     if !me.is_superuser {
         return Err(ApiError::forbidden("Permission denied. Only administrators can list users."));
     }
@@ -469,7 +469,7 @@ pub fn clean_email(raw: &str) -> Option<String> {
     (status = 403, description = "Not an administrator, or code = reauth_required; from the CLI also cli_sign_in_required (not a `telepy login` sign-in) or second_factor_required", body = super::schemas::MfaError),
 ))]
 async fn create_user(State(state): State<AppState>, Acting(me, actor, asked): Acting, delegated: Delegated, headers: axum::http::HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
-    let caller = super::admin_cli::guard(&state, &delegated).await?;
+    let caller = super::admin_cli::guard(&delegated)?;
     if !me.is_superuser {
         return Err(ApiError::forbidden("Permission denied. Only administrators can create users."));
     }

@@ -67,9 +67,11 @@ impl NameProblem {
     }
 }
 
-/// 雙向控制、零寬與其他看不見的格式字元。/ Bidirectional controls, zero-width and other invisible format characters.
+/// 雙向控制、零寬與其他看不見的格式字元，還有四個韓文填充字：Unicode 說是字母，畫出來是一塊空白。
+/// Bidirectional controls, zero-width and other invisible format characters, and the four Hangul fillers: letters to Unicode, a
+/// blank on the screen.
 pub(crate) fn invisible(c: char) -> bool {
-    matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}' | '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}')
 }
 
 /// 名稱哪裡不行；`None` = 可以用。呼叫的人先 `trim()`。/ What is wrong with a name; `None` = fine. Callers trim first.

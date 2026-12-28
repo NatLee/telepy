@@ -14,9 +14,9 @@ use tracing::Instrument;
 use utoipa::OpenApi;
 use utoipa_axum::router::OpenApiRouter;
 
+use crate::access_change::Actor;
 use crate::api;
 use crate::api::doc::ApiDoc;
-use crate::auth::mcp::held;
 use crate::error::ApiError;
 use crate::state::AppState;
 use crate::ws;
@@ -201,8 +201,9 @@ async fn token_calls(axum::extract::State(state): axum::extract::State<AppState>
     let started = std::time::Instant::now();
     let mut resp = next.run(req).await;
     if let Some(call) = slot.get() {
+        let caller = &call.caller;
         // 這把 token 什麼時候到期：CLI 在快到期時提醒（不用多問一次）。/ When this token expires: the CLI warns when it is close (no extra request).
-        if let Some(at) = call.token_expires.as_deref().and_then(|v| axum::http::HeaderValue::from_str(v).ok()) {
+        if let Some(at) = caller.token_expires.as_deref().and_then(|v| axum::http::HeaderValue::from_str(v).ok()) {
             resp.headers_mut().insert(axum::http::HeaderName::from_static("telepy-token-expires"), at);
         }
         let status = resp.status().as_u16();
@@ -210,21 +211,21 @@ async fn token_calls(axum::extract::State(state): axum::extract::State<AppState>
         let route = format!("{}{}", template.unwrap_or_else(|| path.clone()), if call.only_asks { "?dry_run=true" } else { "" });
         state.api_calls.record(crate::api_calls::NewCall {
             at: crate::util::now_db(),
-            user_id: call.user_id,
-            token_id: call.credential.token_id(),
-            grant_id: call.credential.grant_id(),
-            client_name: call.client_name.clone(),
+            user_id: caller.user.id,
+            token_id: caller.credential.token_id(),
+            grant_id: caller.credential.grant_id(),
+            client_name: caller.client_name.clone(),
             kind: "rest",
             method: method.to_string(),
             route,
             tunnel_id: call.tunnel_id,
             status: i64::from(status),
             duration_ms: started.elapsed().as_millis() as i64,
-            ip: call.ip.clone(),
+            ip: caller.ip.clone(),
             error: None,
         });
         if call.passed && !call.only_asks && !matches!(method, axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS) && !path.starts_with("/api/ai/") {
-            let msg = format!("{} via {}: {method} {} → {status}", call.username, held(call.credential, &call.client_name), crate::join::redact_tokens(&path));
+            let msg = format!("{}: {method} {} → {status}", Actor::delegated(caller), crate::join::redact_tokens(&path));
             state.gateway.event("token_call", None, None, call.tunnel_id, msg).await;
         }
     }

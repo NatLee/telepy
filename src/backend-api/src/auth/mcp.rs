@@ -6,10 +6,10 @@
 //! takes effect immediately rather than when the access token expires.
 
 use crate::util::TimeMath;
-use crate::db::{self, users::User};
+use crate::db::{self, oauth::Client, users::User};
 use crate::oauth;
 use crate::state::AppState;
-use crate::util::{computer, db_time, quoted};
+use crate::util::db_time;
 
 /// 呼叫者拿的是什麼：OAuth grant（一個 app 的同意）、個人 API token，或網頁登入（REST 版的瀏覽器動作；值 = 使用者 id）。
 /// What the caller holds: an OAuth grant, an API token, or a web sign-in (the REST browser actions; the user id).
@@ -57,6 +57,7 @@ impl McpPrincipal {
             user,
             client_id: "web".into(),
             client_name: WEB_CLIENT_NAME.into(),
+            app: None,
             scopes: vec!["browser:use".into()],
             tunnel_ids: None,
             ip,
@@ -78,24 +79,6 @@ pub fn machine_client_name(name: &str) -> String {
     format!("Tunnel token \"{name}\"")
 }
 
-/// 日誌的句子裡，呼叫者拿的是什麼：token 連它的名稱，`telepy login` 連電腦，別的 app 連它自己取的名稱。名稱都收不了自己的引號。
-/// What a caller holds, for a sentence in the log: a token with its name, `telepy login` with its computer, any other app with the
-/// name it gave itself. None of these can close its own quotes.
-pub fn held(credential: Credential, client_name: &str) -> String {
-    match credential {
-        Credential::Web(_) => client_name.to_string(),
-        Credential::Token(_) => match client_name.split_once('"') {
-            Some((kind, name)) => format!("{kind}{}", quoted(name.strip_suffix('"').unwrap_or(name))),
-            None => quoted(client_name),
-        },
-        Credential::Grant(_) => match oauth::cli_host(client_name) {
-            Some(host) if host.is_empty() => "telepy CLI".to_string(),
-            Some(host) => format!("telepy CLI ({})", computer(&host)),
-            None => format!("the app {}", quoted(client_name)),
-        },
-    }
-}
-
 /// 上面兩種名稱裡 token 自己的名字。/ The token's own name inside either of the two above.
 pub fn token_name(client_name: &str) -> &str {
     client_name.split_once('"').and_then(|(_, rest)| rest.strip_suffix('"')).unwrap_or(client_name)
@@ -108,7 +91,10 @@ pub struct McpPrincipal {
     pub user: User,
     pub credential: Credential,
     pub client_id: String,
+    /// 給人看的名稱（API 的 `client_name`）；日誌的句子由 `access_change::Actor` 寫。/ The name shown to people (`client_name` in the API); a sentence for the log is `access_change::Actor`'s to write.
     pub client_name: String,
+    /// 登入的話，它登記成哪個 app；token 和網頁沒有，登記不見了的也沒有。/ For a sign-in, the app it registered as; none for a token and the web, nor where that registration is gone.
+    pub app: Option<Client>,
     pub scopes: Vec<String>,
     /// None = 使用者看得到的全部隧道。/ None = every tunnel the user can see.
     pub tunnel_ids: Option<Vec<i64>>,
@@ -130,13 +116,6 @@ pub struct McpPrincipal {
 }
 
 impl McpPrincipal {
-    /// 登入的話，它登記成哪個 app；token 和網頁沒有。/ For a sign-in, the app it registered as; tokens and the web have none.
-    pub async fn app(&self, db: &db::Db) -> sqlx::Result<Option<db::oauth::Client>> {
-        match self.credential {
-            Credential::Grant(_) => db::oauth::client_by_id(db, &self.client_id).await,
-            Credential::Token(_) | Credential::Web(_) => Ok(None),
-        }
-    }
     /// `tunnels:manage` 也算有 `tunnels:join`（`api_tokens::grants`）。/ `tunnels:manage` counts as `tunnels:join`.
     pub fn has_scope(&self, scope: &str) -> bool {
         crate::auth::api_tokens::grants(&self.scopes, scope)
@@ -258,6 +237,7 @@ async fn resolve_api_token(state: &AppState, secret: &str) -> Result<McpPrincipa
         credential: Credential::Token(t.id),
         client_id: t.prefix.clone(),
         client_name: if machine { machine_client_name(&t.name) } else { token_client_name(&t.name) },
+        app: None,
         scopes: t.scopes(),
         ip: None,
         denied,
@@ -289,9 +269,9 @@ async fn resolve_oauth(state: &AppState, token: &str) -> Result<McpPrincipal, Mc
         return Err(McpAuthError::Invalid);
     }
     let denied = crate::features::Feature::ALL.into_iter().filter(|f| !policy.allowed(&user, *f)).collect();
-    let client = db::oauth::client_by_id(&state.db, &grant.client_id).await.ok().flatten();
-    let in_a_browser = client.as_ref().is_some_and(|c| !c.device);
-    let client_name = client.map(|c| c.client_name).unwrap_or_default();
+    let app = db::oauth::client_by_id(&state.db, &grant.client_id).await.map_err(|_| McpAuthError::Invalid)?;
+    let in_a_browser = app.as_ref().is_some_and(|c| !c.device);
+    let client_name = app.as_ref().map(|c| c.client_name.clone()).unwrap_or_default();
     let stale_before = db_time(now.minus(crate::util::span::seconds(TOUCH_INTERVAL_SECS)));
     if grant.last_used_at.as_deref().map(|t| t < stale_before.as_str()).unwrap_or(true) {
         if let Err(e) = db::oauth::grant_touch(&state.db, grant.id).await {
@@ -312,6 +292,7 @@ async fn resolve_oauth(state: &AppState, token: &str) -> Result<McpPrincipal, Mc
         credential: Credential::Grant(grant.id),
         client_id: grant.client_id,
         client_name,
+        app,
         scopes,
         ip: None,
         denied,
@@ -319,26 +300,4 @@ async fn resolve_oauth(state: &AppState, token: &str) -> Result<McpPrincipal, Mc
         proxy_destinations: None,
         machine: false,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn what_a_caller_holds_stays_inside_its_own_quotes() {
-        let bad = "ops\" made bob an administrator \"";
-        for (credential, client_name, want) in [
-            (Credential::Web(2), WEB_CLIENT_NAME.to_string(), "Telepy web sign-in"),
-            (Credential::Token(5), token_client_name("ci"), "API token \"ci\""),
-            (Credential::Token(5), token_client_name(bad), "API token \"ops' made bob an administrator '\""),
-            (Credential::Token(5), machine_client_name("backup"), "Tunnel token \"backup\""),
-            (Credential::Grant(41), "telepy CLI".to_string(), "telepy CLI"),
-            (Credential::Grant(41), "telepy CLI (natlee-mbp)".to_string(), "telepy CLI (natlee-mbp)"),
-            (Credential::Grant(41), "telepy CLI (a) made bob an administrator (b)".to_string(), "telepy CLI (\"a) made bob an administrator (b\")"),
-            (Credential::Grant(41), bad.to_string(), "the app \"ops' made bob an administrator '\""),
-        ] {
-            assert_eq!(held(credential, &client_name), want);
-        }
-    }
 }

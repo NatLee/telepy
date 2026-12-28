@@ -369,7 +369,7 @@ async fn admin_target(state: &AppState, me: &User, id: i64) -> ApiResult<User> {
     (status = 404, body = super::schemas::ErrorBody),
 ))]
 async fn admin_status(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: Delegated, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
-    admin_cli::guard(&state, &delegated).await?;
+    admin_cli::guard(&delegated)?;
     admin_only(&me).await?;
     let target = db::users::person_by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("User not found."))?;
     let link = match db::passwords::live_link(&state.db, target.id).await? {
@@ -416,7 +416,7 @@ async fn admin_link_create(
     headers: HeaderMap,
     AppJson(body): AppJson<Value>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    let caller = admin_cli::guard(&state, &delegated).await?;
+    let caller = admin_cli::guard(&delegated)?;
     let body = body_object(&body);
     let secs = match body.get("expires_in") {
         None | Some(Value::Null) => LINK_DEFAULT_SECS,
@@ -489,7 +489,7 @@ async fn admin_link_revoke(
     headers: HeaderMap,
     AppJson(body): AppJson<Value>,
 ) -> ApiResult<StatusCode> {
-    let caller = admin_cli::guard(&state, &delegated).await?;
+    let caller = admin_cli::guard(&delegated)?;
     admin_only(&me).await?;
     let target = db::users::person_by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("User not found."))?;
     // 網頁照舊不問；CLI 每個寫入都要一個碼。/ The web asks nothing, as before; the CLI needs a code for every write.
@@ -521,7 +521,7 @@ async fn admin_temporary(
     headers: HeaderMap,
     AppJson(body): AppJson<Value>,
 ) -> ApiResult<Json<Value>> {
-    let caller = admin_cli::guard(&state, &delegated).await?;
+    let caller = admin_cli::guard(&delegated)?;
     let body = body_object(&body);
     let password = required_str(&body, "password")?;
     let target = admin_target(&state, &me, id).await?;

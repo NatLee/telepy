@@ -45,7 +45,7 @@ pub enum Refusal {
 pub fn judge(before: &World, after: &World, lines: &[Line], actor: &Actor, changes: &[Change], back_to_group: bool) -> Option<Refusal> {
     let can_confirm = match actor.via {
         Via::Web => true,
-        Via::Cli { .. } | Via::Token { .. } | Via::App { .. } => false,
+        Via::Cli { .. } | Via::Token { .. } | Via::TunnelToken { .. } | Via::App { .. } => false,
         Via::Directory { .. } | Via::Time | Via::Console => return None,
     };
     let me = actor.id();
@@ -195,6 +195,7 @@ pub(crate) mod tests {
             ("the CLI", alice(Via::Cli { host: "natlee-mbp".into(), sign_in: 41, verified: true })),
             ("an API token", alice(Via::Token { name: "ci".into() })),
             ("an API token that may not share", Actor { may_share: false, ..alice(Via::Token { name: "labels".into() }) }),
+            ("a tunnel token", Actor { may_share: false, ..alice(Via::TunnelToken { name: "backup".into() }) }),
             ("an app", alice(Via::App { name: "notes".into(), sign_in: 44 })),
             ("the company directory", Actor::directory("Keycloak")),
             ("time", Actor::time()),
@@ -202,7 +203,7 @@ pub(crate) mod tests {
         ];
         for (_, actor) in &all {
             match actor.via {
-                Via::Web | Via::Cli { .. } | Via::Token { .. } | Via::App { .. } | Via::Directory { .. } | Via::Time | Via::Console => {}
+                Via::Web | Via::Cli { .. } | Via::Token { .. } | Via::TunnelToken { .. } | Via::App { .. } | Via::Directory { .. } | Via::Time | Via::Console => {}
             }
         }
         all
@@ -267,7 +268,7 @@ pub(crate) mod tests {
         match (&actor.via, actor.confirmed) {
             (Via::Directory { .. } | Via::Time | Via::Console, _) | (_, true) => None,
             (Via::Web, false) => Some("ask first"),
-            (Via::Cli { .. } | Via::Token { .. } | Via::App { .. }, false) => Some("not from here"),
+            (Via::Cli { .. } | Via::Token { .. } | Via::TunnelToken { .. } | Via::App { .. }, false) => Some("not from here"),
         }
     }
 

@@ -308,13 +308,13 @@ impl Call {
     }
 
     /// app 替誰做的、從哪個登入來的，跟 REST 一樣判斷。/ For whom the app acts and by which sign-in, told as over REST.
-    async fn actor(&self) -> Result<Actor, No> {
-        Ok(Actor::app(&self.state, &self.p).await?)
+    fn actor(&self) -> Actor {
+        Actor::delegated(&self.p)
     }
 
     /// 這個改動，和說了什麼。/ The change, and what was said.
-    async fn ask(&self, change: Change, only: Only) -> Result<Ask, No> {
-        Ok(Ask { only: Some(only), ..Ask::new(self.actor().await?, vec![change]) })
+    fn ask(&self, change: Change, only: Only) -> Ask {
+        Ask { only: Some(only), ..Ask::new(self.actor(), vec![change]) }
     }
 
     async fn list(&mut self, tunnel: Option<&str>) -> Result<Value, No> {

@@ -375,11 +375,11 @@ pub fn human_duration(secs: i64) -> String {
     }
 }
 
-/// 一行就是一行：換行、控制字元、U+2028 / U+2029 變成空格，連著的空白收成一個，看不見的格式字元（零寬、讓字反著排的）
-/// 拿掉。名稱是人取的，不收乾淨的話，名字裡的一個換行就能在紀錄檔裡多出一行沒發生過的事。
+/// 一行就是一行：換行、控制字元、U+2028 / U+2029 變成空格，連著的空白收成一個，看不見的字元（零寬、讓字反著排的、畫成空白的
+/// 字母）拿掉。名稱是人取的，不收乾淨的話，名字裡的一個換行就能在紀錄檔裡多出一行沒發生過的事。
 /// One line stays one line: line breaks, control characters and U+2028 / U+2029 become a space, a run of white space becomes
-/// one, and invisible format characters (zero width, the ones that turn text around) go. People choose names: otherwise a
-/// newline in one adds a line to the log file about something that never happened.
+/// one, and characters nobody sees (zero width, the ones that turn text around, letters that draw a blank) go. People choose
+/// names: otherwise a newline in one adds a line to the log file about something that never happened.
 pub fn one_line(text: &str) -> String {
     let visible: String = text.chars().filter(|c| !crate::account_name::invisible(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
     visible.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -389,14 +389,22 @@ pub fn one_line(text: &str) -> String {
 /// A name people chose, inside a sentence: in double quotes, with its own turned into single ones (so it cannot close the
 /// quote and go on with a sentence of its own), and cut when too long.
 pub fn quoted(name: &str) -> String {
-    format!("\"{}\"", clip(&one_line(name).replace('"', "'"), 80))
+    in_quotes(name, 80)
 }
 
-/// 電腦名稱是它自己報的：不只是一般主機名稱的那些字，就放進引號裡，句子才不會被它接著寫下去。
-/// A computer says its own name: one with more in it than host names have goes in quotes, so it can't carry on the sentence.
-pub fn computer(host: &str) -> String {
-    let plain = host.len() <= 80 && host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
-    if plain { host.to_string() } else { quoted(host) }
+fn in_quotes(name: &str, at_most: usize) -> String {
+    format!("\"{}\"", clip(&one_line(name).replace('"', "'"), at_most))
+}
+
+/// 裡面只有帳號、主機和通道名稱會有的那些字，就照原樣寫；還有別的，就放進引號裡，句子才不會被它接著寫下去。電腦名稱是它自己報的，通道
+/// token 的身分（`通道/token 名稱`）帶著人取的名字。能寫到帳號名稱的上限：同名的兩個身分差在最後的 ` #2`。
+/// A name as it is while it holds only what user, host and tunnel names are made of; one with more in it goes in quotes, so that it
+/// can't carry on the sentence. A computer says its own name, and the identity of a tunnel token (`tunnel/token name`) carries one
+/// that people chose. As long as a user name may be: two identities of one name differ in the ` #2` at the end.
+pub fn bare_or_quoted(name: &str) -> String {
+    const AT_MOST: usize = 150;
+    let bare = name.chars().count() <= AT_MOST && name.chars().all(|c| c.is_alphanumeric() || "._-/@+".contains(c));
+    if bare { name.to_string() } else { in_quotes(name, AT_MOST) }
 }
 
 /// 網址寫進紀錄裡只到主機（和 port），後面還有東西就寫成「/…」：路徑、查詢字串和帳密裡可能帶著金鑰。不是 http(s) 網址的原樣還回去。
@@ -492,6 +500,20 @@ mod tests {
     }
 
     #[test]
+    fn a_name_is_in_quotes_only_when_it_could_go_on_with_the_sentence() {
+        for name in ["nat", "ann.lee+ops@corp.example", "王小明", "natlee-mbp.local", "nas/ci"] {
+            assert_eq!(bare_or_quoted(name), name);
+        }
+        for (name, want) in [("nas/night backup", "\"nas/night backup\""), ("a, sign-in 1)", "\"a, sign-in 1)\""), ("a\" made bob an administrator", "\"a' made bob an administrator\"")] {
+            assert_eq!(bare_or_quoted(name), want);
+        }
+        assert_eq!(bare_or_quoted(&"x".repeat(151)), format!("\"{}…\"", "x".repeat(150)));
+        // 兩把名稱很長的通道 token 差在最後面，所以身分整個寫出來。/ Two tunnel tokens with long names differ at the very end, so an identity is written whole.
+        let second = format!("nas/{} #2", "night backup of the office ".repeat(3).trim_end());
+        assert_eq!((second.len() > 80, bare_or_quoted(&second)), (true, format!("\"{second}\"")));
+    }
+
+    #[test]
     fn lists_say_what_came_and_what_went() {
         let list = |s: &str| s.split_whitespace().map(str::to_string).collect::<Vec<_>>();
         for (was, is, want) in [("", "", None), ("a b", "b a", None), ("", "a b", Some("added a, b")), ("a b", "b", Some("removed a")), ("a b", "b c", Some("added c; removed a"))] {
@@ -569,6 +591,9 @@ mod tests {
             ("a\tb\u{1b}[2Kc\u{0}\u{85}d", "a b [2Kc d"),
             ("one\u{2028}two\u{2029}three", "one two three"),
             ("ab\u{202e}cd\u{2066}e\u{200b}f\u{feff}", "abcdef"),
+            // 算是字母、畫出來卻是空白的韓文填充字：帳號名稱裡沒有空白，也不能看起來有。/ The Hangul fillers are letters that draw a
+            // blank: a user name has no space in it, and must not look as if it did.
+            ("Telepy\u{3164}itself, sign-in\u{ffa0}1, a\u{115f}b\u{1160}c", "Telepyitself, sign-in1, abc"),
             ("  通道\u{3000}名稱  ", "通道 名稱"),
             ("\n\n", ""),
         ] {

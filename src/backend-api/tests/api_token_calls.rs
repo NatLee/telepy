@@ -175,6 +175,41 @@ async fn token_calls_are_logged_and_scoped() {
     assert_eq!(find("POST", "/api/auth/tokens")["token"], false);
 }
 
+/// 用 token 或登入寫入的那一行，說得出是哪一種，跟別的行同一種寫法。token 的名字是人取的，通道 token 的身分也帶著它：都接不下去那一句。
+/// The line about a write with a token or a sign-in says which kind it was, in the words every other line uses. People name
+/// tokens, and a tunnel token's identity carries that name as well: neither can go on with the sentence.
+#[tokio::test]
+async fn the_line_says_what_the_call_was_made_with() {
+    let app = common::spawn().await;
+    let (_, bob) = app.admin_and_user("nat", "bob").await;
+    let id = tunnel(&app, &bob, "box", 42021).await;
+    let r = app.post("/api/reverse/server/usernames", Some(&bob), json!({"reverse_server": id, "username": "pi"})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    let of_the_tunnel = async |name: &str| {
+        let r = app.post(&format!("/api/reverse/server/{id}/machine-tokens"), Some(&bob), json!({"name": name, "scopes": ["tunnels:read"], "account": "pi", "expires_at": in_days(3)})).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+        r.json["secret"].as_str().unwrap().to_string()
+    };
+    let signed_in = async |name: &str, redirect: &str| crate::cli_admin::oauth_sign_in_with(&app, &bob, name, redirect, &["tunnels:read"]).await;
+    let loopback = "http://127.0.0.1:33418/callback";
+    let cases = [
+        (token(&app, &bob, json!({"name": "ci", "scopes": ["tunnels:read"], "expires_at": in_days(3)})).await.0, "bob via API token \"ci\""),
+        (of_the_tunnel("ci").await, "box/ci via tunnel token \"ci\""),
+        (of_the_tunnel("ci\" made bob an administrator \"").await, "\"box/ci' made bob an administrator '\" via tunnel token \"ci' made bob an administrator '\""),
+        (signed_in("telepy CLI (mbp)", loopback).await, "bob via telepy CLI (mbp, sign-in 1)"),
+        (signed_in("telepy CLI (server-7)", loopback).await, "bob via telepy CLI (server-7, name not verified, sign-in 2)"),
+        (signed_in("notes", "https://notes.example/cb").await, "bob via the app \"notes\" (sign-in 3)"),
+    ];
+    // 用代碼登入的那一個：電腦名稱沒有人對過。/ The one that signed in with a code: nobody checked that computer's name.
+    sqlx::query("UPDATE telepy_oauth_client SET device = 1, redirect_uris = '[]' WHERE client_name = 'telepy CLI (server-7)'").execute(&app.state.db.write).await.unwrap();
+    let path = format!("/api/reverse/server/{id}/ssh-check");
+    for (secret, who) in cases {
+        let r = app.post(&path, Some(&secret), json!({})).await;
+        let line: String = sqlx::query_scalar("SELECT message FROM telepy_gateway_event WHERE event = 'token_call' ORDER BY id DESC LIMIT 1").fetch_one(&app.state.db.read).await.unwrap();
+        assert_eq!(line, format!("{who}: POST {path} → {}", r.status.as_u16()));
+    }
+}
+
 #[tokio::test]
 async fn lan_hosts_with_tokens() {
     let app = common::spawn().await;

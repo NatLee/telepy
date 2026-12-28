@@ -10,7 +10,7 @@ use super::lines::{Line, Shift};
 use super::timeline::Timeline;
 use super::world::{Group, Row, Tunnel, World};
 use crate::permissions::Permission;
-use crate::util::{computer, from_to, quoted, utc_minutes};
+use crate::util::{bare_or_quoted, from_to, quoted, utc_minutes};
 
 /// 從哪裡來。/ The way in.
 impl fmt::Display for Via {
@@ -18,9 +18,10 @@ impl fmt::Display for Via {
         match self {
             Via::Web => f.write_str("the web"),
             Via::Cli { host, sign_in, .. } if host.is_empty() => write!(f, "telepy CLI (sign-in {sign_in})"),
-            Via::Cli { host, sign_in, verified: true } => write!(f, "telepy CLI ({}, sign-in {sign_in})", computer(host)),
-            Via::Cli { host, sign_in, verified: false } => write!(f, "telepy CLI ({}, name not verified, sign-in {sign_in})", computer(host)),
+            Via::Cli { host, sign_in, verified: true } => write!(f, "telepy CLI ({}, sign-in {sign_in})", bare_or_quoted(host)),
+            Via::Cli { host, sign_in, verified: false } => write!(f, "telepy CLI ({}, name not verified, sign-in {sign_in})", bare_or_quoted(host)),
             Via::Token { name } => write!(f, "API token {}", quoted(name)),
+            Via::TunnelToken { name } => write!(f, "tunnel token {}", quoted(name)),
             Via::App { name, sign_in } => write!(f, "the app {} (sign-in {sign_in})", quoted(name)),
             Via::Directory { provider } if provider.is_empty() => f.write_str("company directory sync"),
             Via::Directory { provider } => write!(f, "company directory sync ({})", quoted(provider)),
@@ -36,8 +37,8 @@ impl fmt::Display for Via {
 impl fmt::Display for Actor {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match (&self.person, &self.via) {
-            (Some((_, name)), Via::Web) => f.write_str(name),
-            (Some((_, name)), via) => write!(f, "{name} via {via}"),
+            (Some((_, name)), Via::Web) => f.write_str(&bare_or_quoted(name)),
+            (Some((_, name)), via) => write!(f, "{} via {via}", bare_or_quoted(name)),
             (None, via) => via.fmt(f),
         }
     }
@@ -613,6 +614,7 @@ mod tests {
             (cli(false), "alice via telepy CLI (natlee-mbp, name not verified, sign-in 42)"),
             (as_(ALICE, "alice", Via::Cli { host: String::new(), sign_in: 43, verified: true }), "alice via telepy CLI (sign-in 43)"),
             (as_(ALICE, "alice", Via::Token { name: "ci".into() }), "alice via API token \"ci\""),
+            (as_(9, "nas/ci", Via::TunnelToken { name: "ci".into() }), "nas/ci via tunnel token \"ci\""),
             (as_(ALICE, "alice", Via::App { name: "notes".into(), sign_in: 44 }), "alice via the app \"notes\" (sign-in 44)"),
             (Actor::directory("SCIM"), SCIM),
             (Actor::directory(""), "company directory sync"),
@@ -620,7 +622,9 @@ mod tests {
             // 帳號可以叫做 Telepy 或 telepy-server，名稱裡不能有空格。/ An account may be called Telepy or telepy-server; no name has a space in it.
             (Actor::time(), "Telepy itself"),
             (Actor::console(), "telepy-server (command line)"),
-            // 名稱是人取的，電腦名稱是它自己報的：接不下去，也收不了尾。/ People choose names, and a computer says its own: neither can carry the sentence on or close it.
+            // 名稱是人取的，電腦名稱是它自己報的，通道 token 的身分帶著那把的名字：接不下去，也收不了尾。
+            // People choose names, a computer says its own, and a tunnel token's identity carries that token's: none can go on with the sentence or close it.
+            (as_(9, "nas/ci made bob an administrator", Via::TunnelToken { name: "ci made bob an administrator".into() }), "\"nas/ci made bob an administrator\" via tunnel token \"ci made bob an administrator\""),
             (as_(ALICE, "alice", Via::Token { name: "ci\" made bob an administrator \"".into() }), "alice via API token \"ci' made bob an administrator '\""),
             (as_(ALICE, "alice", Via::Cli { host: "a, sign-in 1) made bob an administrator".into(), sign_in: 43, verified: true }), "alice via telepy CLI (\"a, sign-in 1) made bob an administrator\", sign-in 43)"),
         ];
