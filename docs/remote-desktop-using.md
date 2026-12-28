@@ -62,6 +62,15 @@ Touch devices get two extra toolbar buttons: a **keyboard** button and a **point
 - On a phone, a shrunk picture (VNC, or RustDesk at a fixed resolution) opens at 1.5× from the top-left corner so the text is readable. RDP isn't enlarged, because its resolution already follows the frame. This starting zoom comes back on a new connection, another screen or area, or a new resolution.
 - With only a mouse, nothing changes.
 
+### When the phone locks or the connection drops
+
+A phone that locks, or a browser you leave for another app, loses its connection to Telepy after a short while. The desktop itself is fine; only your view of it is gone.
+
+- While a remote desktop is open, Telepy keeps the screen on so the phone doesn't lock while you watch. The phone can refuse, for example in Low Power Mode, and the power button always wins.
+- Come back to the page and it connects again by itself if you used a **saved login**. It tries for about 17 seconds, and only if you were away less than 15 minutes.
+- A password you typed isn't kept once you are connected, so the page asks for it again.
+- **Disconnect** stays disconnected.
+
 ## One screen out of several (VNC)
 
 A VNC server sends every monitor stitched into one big picture (macOS Screen Sharing, x11vnc and TightVNC all do this). With three monitors, that's one very wide desktop with very small text. guacd can't pick a monitor, so Telepy crops in your browser instead, and clicks still land in the right place.

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { CLIPBOARD_VALUES, clipboardAllowed, clipboardWithin, isClipboardPolicy, isWslKernel, rdpSecurityLabel, sessionFailure, soundAvailable, startFailure } from "./desktop.ts";
+import { CLIPBOARD_VALUES, clipboardAllowed, clipboardWithin, isClipboardPolicy, isWslKernel, rdpSecurityLabel, sessionFailure, socketFailure, soundAvailable, startFailure } from "./desktop.ts";
 
 test("the site limit caps the user's clipboard choice like the backend does", () => {
     assert.equal(clipboardWithin("both", "both"), "both");
@@ -31,6 +31,23 @@ test("a drop after the picture showed is not called a rejected login", () => {
     assert.equal(sessionFailure(0x0207, undefined, null, true)?.key, "desktop.err.dropped");
     assert.equal(sessionFailure(4014, undefined, null, true)?.key, "desktop.err.stopped", "our own close codes keep their reason");
     assert.equal(sessionFailure(4024, undefined, null, true)?.key, "desktop.err.deviceChanged");
+});
+
+test("a WebSocket that ended by itself is the browser's connection, not the desktop", () => {
+    for (const [what, code, shown, key, lost] of [
+        ["cut (1006), as iOS does to a locked phone", 0x0207, true, "desktop.err.lost", true],
+        ["going away, a proxy restarted (1001, 1012)", 0x0208, true, "desktop.err.lost", true],
+        ["15 s without data", 0x0202, true, "desktop.err.lost", true],
+        ["any other close code", 0x0200, true, "desktop.err.lost", true],
+        ["it never opened", 0x0207, false, "desktop.err.network", undefined],
+        ["our own code keeps its reason", 4014, true, "desktop.err.stopped", undefined],
+        ["signed out elsewhere", 4010, true, "desktop.err.signedOut", undefined],
+        ["the desktop took too long before the picture", 0x0202, false, "desktop.err.timeout", undefined],
+    ] as const) {
+        const f = socketFailure(code, undefined, shown);
+        assert.deepEqual([f?.key, f?.lost], [key, lost], what);
+    }
+    assert.equal(socketFailure(1000, undefined, true), null);
 });
 
 test("a VNC sign-in Telepy could not finish says which part was missing", () => {

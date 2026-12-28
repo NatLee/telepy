@@ -53,6 +53,8 @@ import { useStoredChoice } from "@/hooks/useStoredChoice";
 import { useDesktopClipboard } from "@/hooks/useDesktopClipboard";
 import { primeAudio } from "@/lib/soundTap";
 import { configPath } from "@/lib/configPath";
+import { nextTry, resumeAfter, type Resume } from "@/lib/desktopResume";
+import { usePageVisible } from "@/hooks/usePageVisible";
 
 export interface DesktopForm {
     account: string;
@@ -95,6 +97,10 @@ function areaStorageKey(tunnelId: number, hostId: number | null): string {
 }
 
 /** 與後端 sanitize_host_alias 相同（config 還沒載入時的別名）。/ Mirrors the backend alias sanitizer. */
+function stopPath(sid: string, rustdesk: boolean): string {
+    return `/api/reverse/server/${rustdesk ? "rustdesk" : "desktop"}/${sid}/stop`;
+}
+
 function sanitizeAlias(value: string): string {
     const v = value.trim().replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
     return v || "telepy-endpoint";
@@ -123,6 +129,15 @@ export function useDesktopPage() {
     const [session, setSession] = useState<DesktopStart | null>(null);
     const [connectedAt, setConnectedAt] = useState<number | null>(null);
     const [endedNormally, setEndedNormally] = useState(false);
+    // 瀏覽器的連線斷了之後自己接回（lib/desktopResume.ts）。手打的密碼連上後就丟了，那種只能請人再輸入。
+    // Taking a session up again after the browser lost its connection (lib/desktopResume.ts). A typed password is dropped once
+    // connected, so that kind has to be entered again.
+    const [resume, setResume] = useState<Resume | null>(null);
+    const resumeTargetRef = useRef("");
+    const typedPassword = useRef(false);
+    const lastHeard = useRef(0);
+    const upSince = useRef(0);
+    const visible = usePageVisible();
 
     // 顯示偏好（縮放、解析度、HiDPI；這台瀏覽器）。/ Display preferences (scaling, resolution, HiDPI; this browser).
     const [display, setDisplay] = useDesktopDisplay();
@@ -275,7 +290,29 @@ export function useDesktopPage() {
         }
     }, []);
     /** RustDesk 核心的統計沒有隧道那一段：補上 monitor 的數字。/ RustDesk's stats lack the tunnel hop: merge the monitor's RTT. */
-    const onRdStats = useCallback((s: StreamStats) => setStats({ ...s, tunnelMs: tunnelMsRef.current }), []);
+    const onRdStats = useCallback((s: StreamStats) => {
+        lastHeard.current = Date.now();
+        setStats({ ...s, tunnelMs: tunnelMsRef.current });
+    }, []);
+
+    /**
+     * 連線斷掉的 session 後端可能還留著（票證沒用到，或換了網路、舊連線還沒被發現已死），每個都佔全站的一個名額：
+     * 斷掉時就請後端收掉；當下沒網路就留著，下一次連線之前再收。
+     * The backend may still hold the session of a lost connection (its ticket never used, or the old connection not yet
+     * noticed dead after a network change), and each takes one of the site's slots: it is ended when the connection is lost,
+     * or, with no network right then, before the next start.
+     */
+    const lostSession = useRef<string | null>(null);
+    const endLost = useCallback(async () => {
+        const path = lostSession.current;
+        if (!path) return;
+        try {
+            await apiFetch(path, { method: "POST", body: "{}" });
+            if (lostSession.current === path) lostSession.current = null;
+        } catch {
+            // 還沒有網路：下一次連線之前再試。/ No network yet: tried again before the next start.
+        }
+    }, []);
 
     const connect = useCallback(async () => {
         if (!tunnel) return;
@@ -285,9 +322,11 @@ export function useDesktopPage() {
         setFailure(null);
         setEndedNormally(false);
         setPhase("starting");
+        await endLost();
         if (form.protocol === "rustdesk") {
             // 網頁內 RustDesk：只要票證；手打的密碼留在瀏覽器給核心，存檔的由後端解開放進回應。
             // In-browser RustDesk: a ticket; a typed password stays here, a saved one comes back unsealed in the response.
+            typedPassword.current = !savedLogin && !form.save && form.password !== "";
             try {
                 let credentialId = savedLogin?.id ?? null;
                 if (!credentialId && form.save && form.password) {
@@ -341,6 +380,7 @@ export function useDesktopPage() {
             }
             return;
         }
+        typedPassword.current = !savedLogin && !form.save && form.password !== "";
         try {
             // 要存的話先存，之後用存好的那筆開（密碼只送一次）。/ Save first, then start with the saved row.
             let credentialId = savedLogin?.id ?? null;
@@ -414,7 +454,7 @@ export function useDesktopPage() {
             setFailure({ key: "desktop.err.network", at: "web" });
             setPhase("failed");
         }
-    }, [tunnel, host, form, address, savedLogin, saved, quality, refreshTunnelMs, clipboardBody, audioPref, display]);
+    }, [tunnel, host, form, address, savedLogin, saved, quality, refreshTunnelMs, clipboardBody, audioPref, display, endLost]);
 
     // RustDesk 清單用：這個目標（隧道 + 主機 + 帳號 + 埠）這次開頁以來連上過。/ For the RustDesk checklist.
     const [rdReadyKey, setRdReadyKey] = useState<string | null>(null);
@@ -427,11 +467,17 @@ export function useDesktopPage() {
         if (protocolRef.current === "rustdesk") setRdReadyKey(probeKeyRef.current);
         setPhase("connected");
         setConnectedAt(Date.now());
+        upSince.current = lastHeard.current = Date.now();
         // 連上了就不留密碼。/ Drop the password once connected.
         setForm((f) => ({ ...f, password: "" }));
     }, []);
 
     const onEnded = useCallback((f: DesktopFailure | null) => {
+        if (f && (f.lost || f.key === "desktop.err.network")) {
+            const s = sessionRef.current ?? rdSessionRef.current;
+            if (s) lostSession.current = stopPath(s.session_id, s === rdSessionRef.current);
+            void endLost();
+        }
         setSession(null);
         setRdSession(null);
         setRdInfoState(null);
@@ -440,16 +486,24 @@ export function useDesktopPage() {
         setStats(null);
         setSelecting(false);
         if (f) {
-            setFailure(f);
+            if (f.lost) {
+                const loss = { target: resumeTargetRef.current, needsPassword: typedPassword.current, silentMs: Date.now() - lastHeard.current, upMs: lastHeard.current - upSince.current };
+                setResume((r) => resumeAfter(loss, r));
+                setFailure(typedPassword.current ? { ...f, hint: { key: "desktop.resume.password" } } : f);
+            } else {
+                // 接回的途中網路還沒好：留著，等一下再試。/ The network isn't up yet while connecting again: keep it for the next try.
+                if (f.key !== "desktop.err.network") setResume(null);
+                setFailure(f);
+            }
             setPhase("failed");
         } else {
             setPhase("idle");
             setEndedNormally(true);
         }
-    }, []);
+    }, [endLost]);
 
     const postStop = useCallback((sid: string, rustdesk = false) => {
-        void apiFetch(`/api/reverse/server/${rustdesk ? "rustdesk" : "desktop"}/${sid}/stop`, { method: "POST", body: "{}", keepalive: true }).catch(() => undefined);
+        void apiFetch(stopPath(sid, rustdesk), { method: "POST", body: "{}", keepalive: true }).catch(() => undefined);
     }, []);
 
     /**
@@ -460,6 +514,7 @@ export function useDesktopPage() {
      * on `session_close`, which ends the relay.
      */
     const stop = useCallback(() => {
+        setResume(null);
         const s = sessionRef.current;
         if (s && !connectedRef.current) postStop(s.session_id);
         const r = rdSessionRef.current;
@@ -594,6 +649,35 @@ export function useDesktopPage() {
         }
     }, [tunnel, host, form.port, form.account, address, probeKey]);
 
+    // 接回：頁面看得到、通道在線上才試；換了目標就不試。/ Taking it up again: only while the page is on screen and the tunnel is up, and never for another target.
+    const resumeTarget = `${form.protocol}|${probeKey}`;
+    useEffect(() => {
+        if (phase === "connecting" || phase === "connected") resumeTargetRef.current = resumeTarget;
+    }, [phase, resumeTarget]);
+    const wait = nextTry(resume, resumeTarget, failure);
+    const resuming = wait !== null || (phase === "starting" && resume !== null);
+    const connectRef = useRef(connect);
+    useEffect(() => {
+        connectRef.current = connect;
+    }, [connect]);
+    useEffect(() => {
+        if (wait === null || !visible || !canConnect) return;
+        const id = setTimeout(() => {
+            setResume((r) => (r ? { ...r, tries: r.tries + 1 } : r));
+            void connectRef.current();
+        }, wait);
+        return () => clearTimeout(id);
+    }, [wait, visible, canConnect]);
+    const connectNow = useCallback(() => {
+        setResume(null);
+        return connect();
+    }, [connect]);
+    // 中繼每秒都有統計進來：最後一次就是連線還活著的時候。/ Statistics arrive every second: the last one is when the connection was still alive.
+    const heard = useCallback((s: StreamStats) => {
+        lastHeard.current = Date.now();
+        setStats(s);
+    }, []);
+
     // RustDesk 模式一打開（或換了目標）就從裝置探一次，清單上的狀態才是真的。/ Probe once per target in RustDesk mode.
     const autoProbe = isRustDesk && canProbe && probeState.state === "idle" && phase === "idle";
     useEffect(() => {
@@ -653,7 +737,7 @@ export function useDesktopPage() {
 
     return {
         state: {
-            tunnels, loading, tunnel, host, online, form, phase, failure, session, connectedAt, endedNormally, canConnect, address, savedLogins: saved.list, savedLogin,
+            tunnels, loading, tunnel, host, online, form, phase, failure, resuming, session, connectedAt, endedNormally, canConnect, address, savedLogins: saved.list, savedLogin,
             quality, display, ctrlMode, ctrlAsCmd: effectiveCtrlAsCmd, pixelRatio, stats, unstable, framebuffer, scale, screens, viewportId,
             customArea, selecting, isRustDesk, canProbe, probeState, rdReady: rdReadyKey === probeKey, connectTarget, configLoaded: !!currentConfig, rdSession, rdInfo, rdPassword,
             clipboard: clipboardPref,
@@ -661,15 +745,15 @@ export function useDesktopPage() {
             rdPlatform: rdPlatform && rdPlatform.key === probeKey ? rdPlatform.platform : null,
         },
         actions: {
-            setTunnel, setHost, update, setProtocol, connect, stop, onConnected, onEnded,
+            setTunnel, setHost, update, setProtocol, connect: connectNow, stop, onConnected, onEnded,
             setQuality, setDisplay, setCtrlMode, setClipboard: clipboardPref.setChoice, setAudio: (on: boolean) => {
                 // 打開聲音也是一下點擊：順便解鎖 AudioContext。/ Turning sound on is a click too: unlock the context.
                 if (on) primeAudio();
                 setDisplay({ audio: on });
             }, detectScreens, setViewportId,
             startSelecting, finishSelecting, forgetArea, runProbe,
-            onStats: setStats, onTunnelUnstable: setUnstable, onDisplaySize: setFramebuffer, onScale: setScale, onRdPeerInfo: setRdInfo, onRdStats,
-            dismissFailure: () => { setFailure(null); setPhase("idle"); },
+            onStats: heard, onTunnelUnstable: setUnstable, onDisplaySize: setFramebuffer, onScale: setScale, onRdPeerInfo: setRdInfo, onRdStats,
+            dismissFailure: () => { setResume(null); setFailure(null); setPhase("idle"); },
             forgetSaved: async (id: number) => { if (await saved.remove(id)) setForm((f) => ({ ...f, savedId: null })); },
         },
     };

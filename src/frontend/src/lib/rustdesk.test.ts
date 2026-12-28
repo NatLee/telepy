@@ -72,6 +72,7 @@ test("msgboxes and close codes map to actions", () => {
     const off = classifyMsgbox({ type: "error", title: "Error", text: "Remote desktop is offline" });
     assert.equal(off.kind === "failure" && off.failure.key, "desktop.err.rdOffline");
     assert.equal(rustdeskCloseFailure(1000), null);
+    assert.deepEqual([rustdeskCloseFailure(1006, true)?.key, rustdeskCloseFailure(1006, true)?.lost, rustdeskCloseFailure(1006)?.key], ["desktop.err.lost", true, "desktop.err.network"], "the browser lost its connection");
     assert.equal(rustdeskCloseFailure(4014)?.key, "desktop.err.stopped");
     assert.equal(rustdeskCloseFailure(4024)?.key, "desktop.err.deviceChanged");
     assert.equal(rustdeskCloseFailure(4013)?.key, "desktop.err.rdDeviceClosed");

@@ -300,7 +300,7 @@ export const RustDeskViewer = forwardRef<RustDeskViewerHandle, Props>(function R
                         const m = { type: String(e.type ?? ""), title: String(e.title ?? ""), text: String(e.text ?? "") };
                         const closed = /WebSocket closed \((\d+)\)/.exec(m.text);
                         if (closed) {
-                            end(rustdeskCloseFailure(Number(closed[1])));
+                            end(rustdeskCloseFailure(Number(closed[1]), infoRef.current !== null));
                             break;
                         }
                         const action = classifyMsgbox(m);

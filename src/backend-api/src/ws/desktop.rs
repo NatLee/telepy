@@ -305,7 +305,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
                         break "user";
                     }
                 }
-                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break "user",
+                last @ (Some(Ok(Message::Close(_))) | None | Some(Err(_))) => break super::browser_ended(last.as_ref().and_then(|m| m.as_ref().ok())),
                 Some(Ok(_)) => {}
             },
             read = rx.read(&mut buf) => match read {
@@ -330,8 +330,9 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
                         out.push_str(&i.wire(Unit::Utf16));
                     }
                     stats.add_down(out.len());
-                    if !out.is_empty() && socket.send(Message::Text(Utf8Bytes::from(out))).await.is_err() {
-                        break "user";
+                    // 有時限：睡著的手機不收也不關，卡在這裡的話下面的停止與閒置都進不來。/ With a limit: a phone put to sleep neither reads nor closes, and stuck here the stop and idle signals below never get in.
+                    if !out.is_empty() && !super::send(&mut socket, Message::Text(Utf8Bytes::from(out))).await {
+                        break super::BROWSER_LOST;
                     }
                     if let Some(e) = err {
                         tracing::warn!(session = %session_id, error = %e, "desktop: malformed instruction from guacd");
@@ -351,8 +352,8 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
                 let tunnel_ms = reverse_port.and_then(|p| state.status.latency().get(&p).copied());
                 let mut out = stats.ping(now);
                 out.push_str(&stats.tick(now, tunnel_ms));
-                if socket.send(Message::Text(Utf8Bytes::from(out))).await.is_err() {
-                    break "user";
+                if !super::send(&mut socket, Message::Text(Utf8Bytes::from(out))).await {
+                    break super::BROWSER_LOST;
                 }
             }
             // VNC 安全握手的結果：後端代做了哪一種，或為什麼不行（關閉碼帶原因，搶在 guacd 那句籠統的錯誤之前）。
@@ -407,6 +408,8 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
     if session.audio && !stats.audio_opened() {
         message.push_str(", no sound channel from the RDP server");
     }
+    // 看著沒碰，還是操作到一半：手機自動鎖定和網路斷線就靠它分。/ Watching or in the middle of something: this is what tells a phone locking itself from a network cut.
+    message.push_str(&format!("; last input {} before the end", fmt_duration(session.idle_for())));
     if let Some(note) = &vnc_note {
         message.push_str(&format!("; VNC: {note}"));
     }

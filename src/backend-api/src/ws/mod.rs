@@ -136,6 +136,14 @@ pub async fn close(socket: &mut WebSocket, code: u16) {
     let _ = tokio::time::timeout(CLOSE_TIMEOUT, socket.send(frame)).await;
 }
 
+/// 瀏覽器那端先結束時怎麼記：頁面自己關的，還是連線沒打招呼就沒了（手機鎖定、換網路）。以前都寫成 user，查不出是哪一種。
+/// How an ending on the browser's side is logged: the page closed it, or the connection went without a word (a phone that
+/// locked, a network change). Both used to read "user", which hid which one it was.
+fn browser_ended(last: Option<&Message>) -> &'static str {
+    if matches!(last, Some(Message::Close(_))) { "the page closed it" } else { BROWSER_LOST }
+}
+const BROWSER_LOST: &str = "the connection to the browser was lost";
+
 /// 送一個 frame；對方斷了或 [`SEND_TIMEOUT`] 內送不出去 = false（呼叫端就結束連線）。
 /// Send one frame; false when the peer is gone or does not take it within [`SEND_TIMEOUT`].
 pub async fn send(socket: &mut WebSocket, msg: Message) -> bool {

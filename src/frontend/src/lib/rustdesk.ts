@@ -6,6 +6,7 @@
  * commands and the core's events into page state.
  */
 import type { ClipboardPolicy, DesktopFailure } from "@/lib/desktop";
+import { LOST } from "./desktop.ts";
 import type { StreamStats } from "@/lib/desktopStats";
 import { loadScript } from "./loadScript.ts";
 
@@ -262,7 +263,9 @@ export function classifyMsgbox(m: RustDeskMsgbox): { kind: "continue" } | { kind
 }
 
 /** 後端的關閉碼（放在 close reason）→ 失敗。/ The backend's close codes. */
-export function rustdeskCloseFailure(code: number): DesktopFailure | null {
+export function rustdeskCloseFailure(code: number, shown = false): DesktopFailure | null {
+    // 1001、1006、1012…：WebSocket 自己斷了（手機鎖定、換網路、Telepy 重啟），不是對方那台。/ The WebSocket itself ended (a locked phone, a network change, Telepy restarting), not the other computer.
+    if (code > 1000 && code < 4000 && code !== 1005) return shown ? LOST : { key: "desktop.err.network", at: "web" };
     switch (code) {
         case 1000:
         case 1005:

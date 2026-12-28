@@ -178,7 +178,7 @@ function DesktopSettingsFields({ state, actions }: { state: PageState; actions: 
 
 export function DesktopConnectForm({ state, actions, onInfo, onCompare }: { state: PageState; actions: PageActions; onInfo: () => void; onCompare: () => void }) {
     const { t } = useI18n();
-    const { tunnels, loading, tunnel, host, online, form, phase, failure, canConnect, address, quality, isRustDesk } = state;
+    const { tunnels, loading, tunnel, host, online, form, phase, failure, resuming, canConnect, address, quality, isRustDesk } = state;
     const busy = phase === "starting";
     // 預熱畫面元件的 chunk（與填表並行）；RustDesk 是 vendored 的核心。/ Warm up the viewer chunk (the RustDesk core in that mode).
     useEffect(() => { void (isRustDesk ? loadRustDeskCore() : loadGuacamole()).catch(() => undefined); }, [isRustDesk]);
@@ -191,9 +191,15 @@ export function DesktopConnectForm({ state, actions, onInfo, onCompare }: { stat
     // 對 WSL 裝置本身開 RDP：先說 127.0.0.1 在 WSL 裡指的是什麼（不等到連線失敗）。/ RDP to a WSL device itself: explain 127.0.0.1 up front.
     const wslRdp = form.protocol === "rdp" && !host && isWslKernel(tunnel?.endpoint?.facts?.kernel);
     const port = isValidPort(form.port) ? form.port : "?";
-    const notices = (failed || (tunnel && !online) || noAccounts || wslRdp) && (
+    const notices = (failed || resuming || (tunnel && !online) || noAccounts || wslRdp) && (
         <div className="space-y-3">
-            {failed && (
+            {resuming && (
+                <Callout tone="warning">
+                    <p>{t("desktop.err.lost")}</p>
+                    <p className="mt-1.5 flex items-center gap-2" role="status"><Loader2 size={14} className="shrink-0 animate-spin" aria-hidden /> {t("desktop.resume.trying")}</p>
+                </Callout>
+            )}
+            {failed && !resuming && (
                 <Callout tone="danger">
                     <p>{t(failure.key, failure.vars)}</p>
                     {failure.hint && <p className="mt-1.5">{t(failure.hint.key, failure.hint.vars)}</p>}

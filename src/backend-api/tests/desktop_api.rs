@@ -545,6 +545,42 @@ async fn desktop_session_through_the_device() {
     wait::until("presence cleared", LIMIT, || app.state.presence.for_tunnel(id).iter().all(|e| e.kind.as_str() != "desktop")).await;
 }
 
+/// 瀏覽器那端先結束：按了中斷、關了頁面、連線沒打招呼就沒了（手機鎖定），`desktop_close` 各有各的說法，還有最後一次輸入是多久以前。
+/// The browser's side ended first: Disconnect, a closed page and a connection that went without a word (a phone that locked)
+/// each read differently in `desktop_close`, with how long ago the last input was.
+#[tokio::test]
+async fn desktop_close_tells_a_lost_browser_from_a_disconnect() {
+    let (guacd, _seen) = fake_guacd().await;
+    let Some(mut lab) = Lab::start().await else { return };
+    lab.reconfigure(|c| {
+        c.guacd_addr = guacd.clone();
+        c.desktop_callback_host = "127.0.0.1".into();
+    });
+    let alice = lab.user("alice").await;
+    let pc = lab.machine("pc", &[("ubuntu", &[&lab.service])], true).await;
+    let dev = lab.device(&alice, "pc", &pc).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    let desktop = vnc_service().await;
+    let id = dev.tunnel_id;
+    for (how, want) in [("disconnect", "(user,"), ("page closed", "(the page closed it,"), ("cut", "(the connection to the browser was lost,")] {
+        let r = lab.app.post(&format!("/api/reverse/server/{id}/desktop/start"), Some(&alice.token), json!({"protocol": "vnc", "username": "ubuntu", "port": desktop, "password": "s3cret"})).await;
+        assert_eq!(r.status, StatusCode::OK, "{how}: {}", r.text);
+        let sid = r.json["session_id"].as_str().unwrap().to_string();
+        let mut ws = open_ws(&lab, &r.json).await.unwrap();
+        assert!(recv(&mut ws).await.is_ok(), "{how}");
+        match how {
+            "disconnect" => ws.send(Message::Text("10.disconnect;".into())).await.unwrap(),
+            "page closed" => ws.ws.close(None).await.unwrap(),
+            _ => drop(ws),
+        }
+        let msg = wait::some("the desktop_close event", LIMIT, async || {
+            events(&lab, &alice.token, id).await.iter().filter(|e| e["event"] == "desktop_close").filter_map(|e| e["message"].as_str()).find(|m| m.contains(&sid[..8])).map(str::to_string)
+        })
+        .await;
+        assert!(msg.contains(want) && msg.contains("; last input 0s before the end"), "{how}: {msg}");
+    }
+}
+
 /// 剪貼簿：每個人自己選方向（個人設定，或這次連線帶的值），站台設定是上限；guacd 拿到對應的 disable-copy / disable-paste。
 /// Clipboard: each user's own direction (saved, or sent with the start) under the site's limit, enforced through guacd.
 #[tokio::test]

@@ -156,7 +156,12 @@ export interface DesktopFailure {
     at: FlowSpot;
     /** 第二句：可以怎麼做（例如 WSL 的情況）。/ A second sentence: what to do (e.g. for WSL). */
     hint?: { key: TranslationKey; vars?: Record<string, string | number> };
+    /** 斷的是瀏覽器到 Telepy 這一段，桌面沒事：可以自己接回（lib/desktopResume.ts）。/ It was the browser's connection to Telepy, the desktop is fine: it can be taken up again (lib/desktopResume.ts). */
+    lost?: boolean;
 }
+
+/** 畫面出來過之後，瀏覽器和 Telepy 之間的連線斷了。/ The browser lost its connection to Telepy after the picture had shown. */
+export const LOST: DesktopFailure = { key: "desktop.err.lost", at: "web", lost: true };
 
 /** 這台主機掃描到的桌面服務（3389 = RDP、5900–5909 = VNC、21118 = RustDesk）。/ Desktop services seen on a host. */
 export function desktopPorts(openPorts: number[]): { protocol: DesktopMode; port: number }[] {
@@ -233,6 +238,19 @@ export function startFailure(code: string | undefined, status: number, vars: { a
  * 連線中斷：後端的關閉碼（4xxx，放在 Guacamole status code）或 guacd 的 Guacamole 狀態碼。null = 正常結束。
  * The session ended: our 4xxx close codes (carried as the Guacamole status) or guacd's status codes. null = normal.
  */
+/**
+ * WebSocket 自己斷了（不是 guacd 說的）：我們的 4xxx 關閉碼照舊，其餘是 guacamole 從瀏覽器的關閉碼（1006、1001…）或
+ * 「15 秒沒收到東西」翻出來的狀態碼——說的是瀏覽器到 Telepy 這一段，不是桌面。以前當成桌面沒有回應，手機一鎖定就怪到那台 Mac 頭上。
+ * The WebSocket itself ended (guacd did not say so): our own 4xxx codes keep their meaning; the rest are what guacamole
+ * made of the browser's close code (1006, 1001…) or of 15 s without data, and are about the browser's way to Telepy, not
+ * about the desktop. They used to read "the desktop did not answer", which blamed the Mac when a phone locked itself.
+ */
+export function socketFailure(code: number, message?: string, shown = false): DesktopFailure | null {
+    if (code === 0 || code === 1000 || code >= 4000) return sessionFailure(code, message);
+    if (shown) return LOST;
+    return code === 0x0207 || code === 0x0208 ? { key: "desktop.err.network", at: "web" } : sessionFailure(code, message);
+}
+
 export function sessionFailure(code: number, message?: string, rdp?: RdpPreflight | null, shown = false): DesktopFailure | null {
     // 畫面已經出來過（登入早就通過了），桌面那一端才斷：不是「登入被拒」。常見於桌面自己重啟了 VNC / RDP 服務，
     // 例如 Raspberry Pi 第一次登入時從登入畫面換成使用者的桌面。

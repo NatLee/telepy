@@ -45,6 +45,7 @@ import { followsWindow, requestedSize } from "@/lib/desktopDisplay";
 import { viewNoteKey } from "@/components/remote/ConnectionBar";
 import { measureScreen } from "@/components/remote/ResolutionChain";
 import { useInertPage } from "@/hooks/useInertPage";
+import { useWakeLock } from "@/hooks/useWakeLock";
 import { useImmersive } from "@/hooks/useImmersive";
 import type { FlowContext } from "@/components/desktop/DesktopFlow";
 import { useDesktopPage } from "@/hooks/useDesktopPage";
@@ -140,6 +141,7 @@ function DesktopPageInner() {
     // connection bar at the top edge, so the picture frame is the whole screen).
     const view = useImmersive(liveId !== null);
     useInertPage(view.covering, pageRef);
+    useWakeLock(liveId !== null);
     const frameBoxRef = useRef<HTMLDivElement | null>(null);
     // 觸控裝置：鍵盤鈕（點畫面不會叫出鍵盤）、指標 / 觸控模式（和遠端瀏覽器同一個選擇，留在這台裝置上）。
     // Touch devices: the keyboard button (a tap on the picture brings up no keyboard) and pointer / touch mode

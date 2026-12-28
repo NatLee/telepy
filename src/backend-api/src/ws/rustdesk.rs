@@ -196,7 +196,9 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
                         break "device";
                     }
                 }
-                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break "user",
+                // 核心按「中斷連線」就是關 WebSocket，和關掉頁面分不出來。/ The core's Disconnect is a closed WebSocket, the same as a closed page.
+                Some(Ok(Message::Close(_))) => break "user",
+                None | Some(Err(_)) => break super::BROWSER_LOST,
                 Some(Ok(_)) => {}
             },
             read = channel.read(&mut buf) => match read {
@@ -232,13 +234,13 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
                                 write_audit(&state, session.tunnel_id, a.on_reply(&reply), &audit_tail).await;
                             }
                         }
-                        if socket.send(Message::Binary(m.into())).await.is_err() {
+                        if !super::send(&mut socket, Message::Binary(m.into())).await {
                             send_failed = true;
                             break;
                         }
                     }
                     if send_failed {
-                        break "user";
+                        break super::BROWSER_LOST;
                     }
                     if bad {
                         close_code = Some(CLOSE_DEVICE_CLOSED);
