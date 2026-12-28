@@ -22,9 +22,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::{Row, SqliteConnection};
+use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
 use tokio::io::AsyncWriteExt;
-use tokio::sync::Mutex;
 
 use super::Db;
 use crate::util::now_db;
@@ -121,17 +120,11 @@ pub fn row_hash(prev_hash: Option<&str>, id: i64, fields: &[Option<&str>]) -> St
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-#[derive(Debug, Clone, Default)]
-struct Head {
-    hash: Option<String>,
-}
-
-/// 每張表一把鎖 + 記憶體裡的鏈頭（第一次用時從 DB 讀）。/ One lock per table plus the cached chain head.
+/// 所有 [`Db`] 的 clone 共用的：錨點檔在哪裡、鏈 id、最近一次驗證。鏈頭不在這裡：它只有資料庫裡那一份（[`writing`]）。
+/// Shared by every clone of a [`Db`]: where the anchors file is, the chain id, the latest verification. Not the chains'
+/// heads: those are in the database and nowhere else ([`writing`]).
 #[derive(Default)]
 pub struct AuditChains {
-    gateway: Mutex<Option<Head>>,
-    sign_in: Mutex<Option<Head>>,
-    ai_audit: Mutex<Option<Head>>,
     anchors_file: RwLock<Option<PathBuf>>,
     /// 這個資料庫的鏈 id（第一次用時讀或建）。/ This database's chain id, read or created on first use.
     chain_id: RwLock<Option<String>>,
@@ -149,15 +142,6 @@ pub struct Verified {
 }
 
 impl AuditChains {
-    /// 這張表的鎖與鏈頭。/ This table's lock and chain head.
-    fn head(&self, table: Table) -> &Mutex<Option<Head>> {
-        match table {
-            Table::Gateway => &self.gateway,
-            Table::SignIn => &self.sign_in,
-            Table::AiAudit => &self.ai_audit,
-        }
-    }
-
     /// 最近一次完整驗證（沒有 = 這個程序還沒驗過）。/ The latest full verification, if this process ran one.
     pub fn last_verified(&self) -> Option<Verified> {
         self.verified.read().ok().and_then(|g| g.clone())
@@ -187,13 +171,33 @@ fn now_rfc3339() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
-async fn load_head(conn: &mut SqliteConnection, table: Table) -> sqlx::Result<Head> {
+/// 改鏈的都從這裡開始：先拿到 SQLite 的寫入鎖，才讀鏈現在長什麼樣子。寫這條鏈的不只這個程序（在伺服器旁邊執行的
+/// `telepy-server reset-password` 也寫），所以鏈頭每次都從資料庫讀，不記在記憶體裡：記著的話，別人寫了一列之後就是舊的，下一列
+/// 接在它後面，鏈從此驗不過。先讀再拿鎖也不行：中間插進來的那一列看不到。
+/// Whatever changes a chain starts here: SQLite's write lock first, and only then a look at the chain as it is. This process is
+/// not the only one writing it (`telepy-server reset-password`, run beside the server, does too), so the head is read from the
+/// database every time and never remembered: a remembered one is out of date once somebody else wrote a row, the next row would
+/// be linked to it, and the chain would never verify again. Nor may the look come before the lock: a row slipping in between
+/// would be missed.
+async fn writing(db: &Db) -> sqlx::Result<Transaction<'static, Sqlite>> {
+    let mut tx = db.write.begin().await?;
+    // 這一句什麼都不改，但 SQLite 要拿到寫入鎖才執行它。不用 `begin_with("BEGIN IMMEDIATE")`：sqlx 0.8 在交易開始之後還要再等一步，
+    // 在那一步被丟掉（請求的人走了）的話，沒有人收回那個交易，唯一的寫入連線從此就卡在裡面。
+    // This changes nothing, but SQLite takes the write lock to run it. Not `begin_with("BEGIN IMMEDIATE")`: once the transaction
+    // has begun sqlx 0.8 waits for one more step, and dropped there (the caller left) nobody ends that transaction: the only
+    // write connection would stay inside it for good.
+    sqlx::query("UPDATE telepy_audit_anchor SET id = id WHERE FALSE").execute(&mut *tx).await?;
+    Ok(tx)
+}
+
+/// 下一列要接上的雜湊：最後一列的；表被修剪到空了，就是最後一個 prune 錨點的。
+/// The hash the next row links to: the last row's, or the newest prune anchor's when pruning emptied the table.
+async fn head(conn: &mut SqliteConnection, table: Table) -> sqlx::Result<Option<String>> {
     let last: Option<Option<String>> = sqlx::query_scalar(&format!("SELECT hash FROM {} ORDER BY id DESC LIMIT 1", table.name())).fetch_optional(&mut *conn).await?;
-    if let Some(hash) = last {
-        return Ok(Head { hash });
+    match last {
+        Some(hash) => Ok(hash),
+        None => Ok(newest_prune(conn, table).await?.and_then(|(_, hash)| hash)),
     }
-    // 表被修剪到空了：下一列接在最後一個 prune 錨點後面。/ Emptied by pruning: continue from the prune anchor.
-    Ok(Head { hash: newest_prune(conn, table).await?.and_then(|(_, hash)| hash) })
 }
 
 /// 這張表最新的 prune 錨點：刪掉的最後一列（id 與 hash）。沒修剪過就沒有。/ The table's newest prune anchor: the last row
@@ -220,12 +224,8 @@ pub async fn keep_newest(db: &Db, table: Table, newest: i64, keep: i64) -> sqlx:
 /// 寫入一列並接上鏈（同一個 transaction 裡算好 prev_hash / hash）。回傳新列 id。
 /// Insert one row and chain it (prev_hash / hash stored in the same transaction). Returns the new id.
 pub async fn append(db: &Db, table: Table, values: &[(&str, Field)]) -> sqlx::Result<i64> {
-    let mut guard = db.audit.head(table).lock().await;
-    let mut tx = db.write.begin().await?;
-    if guard.is_none() {
-        *guard = Some(load_head(&mut tx, table).await?);
-    }
-    let prev = guard.as_ref().and_then(|h| h.hash.clone());
+    let mut tx = writing(db).await?;
+    let prev = head(&mut tx, table).await?;
     let cols = values.iter().map(|(c, _)| format!("\"{c}\"")).collect::<Vec<_>>().join(", ");
     let marks = vec!["?"; values.len()].join(", ");
     let sql = format!("INSERT INTO {} ({cols}) VALUES ({marks})", table.name());
@@ -248,17 +248,7 @@ pub async fn append(db: &Db, table: Table, values: &[(&str, Field)]) -> sqlx::Re
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    // 提交之前先忘掉記住的鏈頭，提交回來了才記新的。這個 future 可能在等提交的時候被丟掉（請求的人走了、gateway 關掉
-    // 一條連線），而那一筆提交照樣會完成：鏈頭還記著舊的話，下一列就接在舊的後面，中間那一列從此接不上，鏈永遠驗不過。
-    // 忘掉了，下一次寫入就從資料庫重新讀。
-    // The remembered head is forgotten before the commit and set again only once the commit has answered. This future
-    // can be dropped while it waits for the commit (the caller of a request left, the gateway closed a connection),
-    // and that commit still goes through: with the old head still remembered, the next row would be chained to the
-    // old one, the row in between would hang loose, and the chain would never verify again. Forgotten, the next write
-    // reads the head from the database.
-    *guard = None;
     tx.commit().await?;
-    *guard = Some(Head { hash: Some(hash) });
     Ok(id)
 }
 
@@ -267,8 +257,7 @@ pub async fn append(db: &Db, table: Table, values: &[(&str, Field)]) -> sqlx::Re
 /// then checkpoint the head to the anchors file. Returns how many rows went.
 pub async fn prune_through(db: &Db, table: Table, max_id: i64) -> sqlx::Result<u64> {
     let deleted = {
-        let _guard = db.audit.head(table).lock().await;
-        let mut tx = db.write.begin().await?;
+        let mut tx = writing(db).await?;
         let newest: Option<(i64, Option<String>)> = sqlx::query_as(&format!("SELECT id, hash FROM {} WHERE id <= ? ORDER BY id DESC LIMIT 1", table.name()))
             .bind(max_id)
             .fetch_optional(&mut *tx)
@@ -375,10 +364,10 @@ pub async fn ensure_chain_id(db: &Db) -> sqlx::Result<String> {
 /// Append the table's current head to the anchors file and record a checkpoint anchor. Skipped when the
 /// table is empty or its head predates the chain.
 pub async fn checkpoint(db: &Db, table: Table) -> anyhow::Result<Option<CheckpointLine>> {
-    // 先拿鏈 id（寫入池只有一條連線，不能在下面拿著連線時再要一條）。
-    // Chain id first: the write pool has one connection, held below.
+    // 先拿鏈 id（寫入池只有一條連線，不能在下面拿著連線時再要一條）。拿著它，寫檔的這段時間鏈不會在這個程序裡被改掉。
+    // Chain id first: the write pool has one connection, held below. Holding it keeps this process from changing the
+    // chain while the file is written.
     let chain = ensure_chain_id(db).await?;
-    let _guard = db.audit.head(table).lock().await;
     let mut conn = db.write.acquire().await?;
     let head: Option<(i64, Option<String>)> = sqlx::query_as(&format!("SELECT id, hash FROM {} ORDER BY id DESC LIMIT 1", table.name())).fetch_optional(&mut *conn).await?;
     let Some((row_id, Some(row_hash))) = head else { return Ok(None) };
@@ -699,11 +688,11 @@ pub struct ResealBy<'a> {
 }
 
 /// 重新封存幾張表（呼叫端給每張表封存前的問題）：把現在的列重算成完好的鏈、錨點檔附加一行 `reseal`（之前的行作廢）、
-/// 記一筆 `telepy_audit_reseal`。每張表在自己的鎖與 transaction 裡做：先重算，再寫錨點檔，最後 commit——寫檔失敗就整張表
+/// 記一筆 `telepy_audit_reseal`。每張表在自己的 transaction 裡做：先重算，再寫錨點檔，最後 commit——寫檔失敗就整張表
 /// 不動；commit 失敗留下的那行資料庫不認得，不算數。改的是證據的基準，不是證據本身：原來的列內容不會回來。
 /// Re-seal tables (the caller passes each table's problem): re-hash the rows as they are into an intact chain,
 /// append a `reseal` line to the anchors file (earlier lines are set aside) and record a `telepy_audit_reseal` row.
-/// Each table under its own lock and transaction: re-hash, write the file line, then commit — a failed file write
+/// Each table in its own transaction: re-hash, write the file line, then commit — a failed file write
 /// leaves the table untouched, and a line left by a failed commit is unknown to the database, so it does not count.
 /// It changes the baseline, not the evidence: edited rows do not come back.
 pub async fn reseal(db: &Db, targets: &[(Table, String)], by: &ResealBy<'_>) -> anyhow::Result<Vec<ResealRecord>> {
@@ -725,8 +714,7 @@ pub async fn reseal(db: &Db, targets: &[(Table, String)], by: &ResealBy<'_>) -> 
         let (cps, _) = lines_of(&lines, table, Some(&chain));
         let (_, active) = split_retired(&cps, &confirmed(&reseals, table));
         let retired = active.len() as i64;
-        let mut guard = db.audit.head(table).lock().await;
-        let mut tx = db.write.begin().await?;
+        let mut tx = writing(db).await?;
         let walk = rehash(&mut tx, table, true).await?;
         let (row_id, row_hash) = walk.head.clone().unwrap_or((0, String::new()));
         let at = now_rfc3339();
@@ -774,13 +762,7 @@ pub async fn reseal(db: &Db, targets: &[(Table, String)], by: &ResealBy<'_>) -> 
         .bind(&record.note)
         .execute(&mut *tx)
         .await?;
-        let head = load_head(&mut tx, table).await?;
-        // 跟 [`append`] 一樣：提交之前先忘掉記住的鏈頭（重新封存會換掉最後一列的雜湊），提交回來了才記新的。
-        // As in [`append`]: the remembered head is forgotten before the commit (a re-seal changes the last row's hash) and
-        // set again only once the commit has answered.
-        *guard = None;
         tx.commit().await?;
-        *guard = Some(head);
         out.push(record);
     }
     Ok(out)
@@ -1105,7 +1087,7 @@ mod tests {
         let lines = read_checkpoints(&db).await.unwrap();
         let last = lines.last().unwrap();
         assert_eq!((last.reseal.as_deref(), last.by.as_deref(), last.row_id), (Some(done[0].reseal_id.as_str()), Some("admin"), 10));
-        // 記憶體裡的鏈頭跟著換：接著寫的列接得上。/ The cached head follows: new rows link on.
+        // 接著寫的列接得上封存後的最後一列。/ New rows link to the last row as re-sealed.
         gw(&db, "after").await;
         checkpoint(&db, Table::Gateway).await.unwrap();
         assert!(report(&db, Table::Gateway).await.ok);
@@ -1330,6 +1312,28 @@ mod tests {
         assert!(rep.ok, "{rep:?}");
         assert_eq!(rep.tables[0].checked, 32);
         assert_eq!(rep.tables[2].checked, 32);
+    }
+
+    /// 在伺服器旁邊執行的指令（`telepy-server reset-password`、`create-user`）是另一個程序，寫的是同一條鏈：輪流寫、同時寫，
+    /// 每一列都接在真正的前一列後面。以前伺服器記著自己上一次寫的雜湊，指令一寫，下一列就接錯，整條鏈從此驗不過。
+    /// A command run beside the server (`telepy-server reset-password`, `create-user`) is another process writing into the same
+    /// chain. In turns or at the same time, each row follows the one really before it. The server used to remember the hash
+    /// it had written last, so after a command its next row was linked to the wrong one and the chain never verified again.
+    #[tokio::test]
+    async fn another_process_writes_into_the_same_chain() {
+        let (dir, server) = db().await;
+        let command = Db::open(&dir.path().join("db.sqlite3")).await.unwrap();
+        for (db, what) in [(&server, "the server"), (&command, "a command"), (&server, "the server again"), (&command, "another command")] {
+            gw(db, what).await;
+        }
+        let both = [&server, &command].map(|db| async move {
+            for i in 0..50 {
+                gw(db, &format!("m{i}")).await;
+            }
+        });
+        futures::future::join_all(both).await;
+        let rep = report(&server, Table::Gateway).await;
+        assert!(rep.ok && rep.checked == 104, "{rep:?}");
     }
 
     /// 直接批次寫入 n 列完好的鏈（省掉 n 個 transaction）。/ Bulk-insert an intact chain of n rows.

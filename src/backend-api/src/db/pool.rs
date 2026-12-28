@@ -12,7 +12,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePo
 pub struct Db {
     pub read: SqlitePool,
     pub write: SqlitePool,
-    /// 稽核表雜湊鏈的鎖與鏈頭（所有 clone 共用）。/ Audit hash-chain locks and heads, shared by all clones.
+    /// 稽核表雜湊鏈共用的狀態（所有 clone 一份）。/ What the audit hash chains share, one for all clones.
     pub audit: Arc<super::audit_chain::AuditChains>,
 }
 
