@@ -75,16 +75,16 @@ use serde::de::DeserializeOwned;
 
 use crate::error::ApiError;
 
-/// JSON body extractor，解析失敗回 DRF 風格的 400 `{"detail": "JSON parse error - ..."}`。
-/// 沒有內容就是什麼都沒送（Django `request.data` 對空 body 回空 dict），標頭怎麼寫都一樣：網頁的 `apiFetch` 每個請求都標
-/// JSON，不帶內容的 DELETE 也是。非 JSON content-type 一樣當成沒送。**標了 JSON 的修改（PUT、PATCH）例外**：它一定有要寫的
-/// 東西，沒有內容就是忘了帶，照樣是 400。當成空的，沒提到的就都清掉或放寬了（金鑰只限某個帳號、分享給人的是哪些帳號、預設帳號）。
-/// The JSON body extractor; what can't be parsed gets DRF's 400 `{"detail": "JSON parse error - ..."}`. No body means
-/// nothing was sent (as Django's `request.data`), whatever the header says: the web's `apiFetch` marks every request as
-/// JSON, a DELETE that carries nothing too. A content type other than JSON counts as nothing sent as well. **Not so for an
-/// update (PUT, PATCH) marked as JSON:** that one always has something to write, so without a body it forgot it and stays a
-/// 400. Taken as empty, it would clear or widen whatever it doesn't mention (a key's limit to one account, the accounts a
-/// share allows, the default account).
+/// JSON body extractor：解析失敗回 DRF 風格的 400 `{"detail": "JSON parse error - ..."}`。非 JSON content-type 當成什麼都沒送（同
+/// Django `request.data`）。標了 JSON 又沒有內容的，**只有 DELETE** 當成空的：它本來就不帶東西，而網頁的 `apiFetch` 每個請求都標
+/// JSON（「作廢連結」就是這樣送的）。別的請求標了 JSON 就是有話要說，沒有內容是忘了帶，照樣 400：當成空的，改設定會清掉或放寬
+/// 沒提到的（預設帳號、金鑰只限某個帳號），動作會照預設做下去（核准多久、要不要登出每個瀏覽器）。
+/// The JSON body extractor; what can't be parsed gets DRF's 400 `{"detail": "JSON parse error - ..."}`. A content type other
+/// than JSON counts as nothing sent (as Django's `request.data`). Marked as JSON without a body is empty **for a DELETE only**: it
+/// carries nothing by nature, and the web's `apiFetch` marks every request as JSON ("Cancel link" is sent that way). Any other
+/// request marked as JSON had something to say, so without a body it forgot it and stays a 400: taken as empty, an update would
+/// clear or widen what it doesn't mention (the default account, a key's limit to one account), and an action would go ahead with
+/// the defaults (how long an approval lasts, whether every browser is signed out).
 pub struct AppJson<T>(pub T);
 
 impl<S, T> FromRequest<S> for AppJson<T>
@@ -96,9 +96,9 @@ where
 
     async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
         let (parts, body) = req.into_parts();
-        let writes = matches!(parts.method, Method::PUT | Method::PATCH);
+        let may_be_empty = parts.method == Method::DELETE;
         let bytes = match Bytes::from_request(Request::from_parts(parts.clone(), body), state).await {
-            Ok(bytes) if bytes.is_empty() && !writes => return Ok(AppJson(T::default())),
+            Ok(bytes) if bytes.is_empty() && may_be_empty => return Ok(AppJson(T::default())),
             Ok(bytes) => bytes,
             // body 超過上限（預設 2 MiB）：413，不是 400。/ A body over the limit (2 MiB by default): 413, not 400.
             Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => return Err(ApiError::detail(StatusCode::PAYLOAD_TOO_LARGE, "The request body is too large.")),
@@ -173,20 +173,21 @@ mod tests {
     use axum::http::header::CONTENT_TYPE;
     use serde_json::{json, Value};
 
-    /// 沒有內容就是什麼都沒送，標頭怎麼寫都一樣：網頁的 `apiFetch` 每個請求都標 JSON，不帶內容的 DELETE 也是。修改（PUT、PATCH）
-    /// 不是這樣：沒有內容就是忘了帶，當成空的會把存著的清掉。
-    /// No body means nothing was sent, whatever the header says: the web's `apiFetch` marks every request as JSON, a
-    /// DELETE without a body too. Not for an update (PUT, PATCH): without a body it forgot what to write, and taken as
-    /// empty it would clear what is saved.
+    /// 標了 JSON 又沒有內容的，只有 DELETE 收（網頁的 `apiFetch` 每個請求都標 JSON，不帶內容的 DELETE 也是）。別的都有話要說：沒有內容
+    /// 就是忘了帶，當成空的會照預設做下去、或把存著的清掉。
+    /// Marked as JSON without a body is taken from a DELETE only (the web's `apiFetch` marks every request as JSON, a DELETE that
+    /// carries nothing too). Anything else had something to say: without a body it forgot it, and taken as empty it would go
+    /// ahead with the defaults, or clear what is saved.
     #[tokio::test]
-    async fn a_request_without_a_body_is_an_empty_one_unless_it_writes() {
+    async fn only_a_delete_marked_as_json_may_come_without_its_body() {
         let broken = "JSON parse error - ";
         for (what, method, content_type, body, want) in [
             ("a DELETE marked as JSON, no body", Method::DELETE, Some("application/json"), "", Ok(Value::Null)),
-            ("an action marked as JSON, no body", Method::POST, Some("application/json"), "", Ok(Value::Null)),
+            ("an action marked as JSON, no body", Method::POST, Some("application/json"), "", Err((400, broken))),
             ("an update marked as JSON, no body", Method::PATCH, Some("application/json"), "", Err((400, broken))),
             ("a replacement marked as JSON, no body", Method::PUT, Some("application/json"), "", Err((400, broken))),
-            ("not marked, no body", Method::DELETE, None, "", Ok(Value::Null)),
+            ("a DELETE not marked, no body", Method::DELETE, None, "", Ok(Value::Null)),
+            ("an action not marked, no body", Method::POST, None, "", Ok(Value::Null)),
             ("a body", Method::PATCH, Some("application/json; charset=utf-8"), "{\"a\": 1}", Ok(json!({ "a": 1 }))),
             ("half a body", Method::POST, Some("application/json"), "{\"a\":", Err((400, broken))),
             ("blanks only", Method::DELETE, Some("application/json"), " ", Err((400, broken))),
