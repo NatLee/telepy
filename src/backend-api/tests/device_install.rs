@@ -425,7 +425,8 @@ async fn a_service_without_a_key_file_is_found_by_the_default_key() {
     let unit = home.join("telepy-natlee.sh");
     std::fs::write(&unit, format!("ssh -N -o BatchMode=yes -o {known} -p {} -R '*:0:localhost:22' telepy@127.0.0.1\n", lab.gw_port)).unwrap();
     std::fs::create_dir_all(home.join("bin")).unwrap();
-    write_exec(&home.join("bin/ssh"), "#!/bin/sh\nsleep 600\n");
+    // 一秒一秒地睡：被停掉之後，它開的 sleep 最多再留一秒。/ One second at a time: once it is stopped, the sleep it started is gone within a second.
+    write_exec(&home.join("bin/ssh"), "#!/bin/sh\nwhile :; do sleep 1; done\n");
     let _fake = Command::new(home.join("bin/ssh"))
         .args(["-N", "-o", "BatchMode=yes", "-o", &known, "-p", &lab.gw_port.to_string(), "-R", "*:0:localhost:22", "telepy@127.0.0.1"])
         .stdin(std::process::Stdio::null())
