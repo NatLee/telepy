@@ -6,12 +6,12 @@
  *  - 重設連結（預設）：選有效期、要不要立刻登出 → 連結只顯示這一次（Telepy 不寄信，由管理員自己交給對方）；兩步驟保留。
  *  - 臨時密碼：危險對話框，可產生一組、列出會發生什麼（兩步驟移除、全部登出、下次登入要換密碼並重設兩步驟；API token
  *    與 CLI 登入不受影響）。
- * 自己的帳號只放一行指向偏好設定的「安全性」；由身分提供者管理的帳號只放說明。標題旁的 i 打開說明圖。
+ * 自己的帳號只放一行指向偏好設定的「安全性」；由身分提供者管理的帳號只放說明，和提供者關著時發的、還沒用掉的連結。標題旁的 i 打開說明圖。
  * The Manage-user modal's "Password" block: the person's password state (a password or not, two-step sign-in, a live
  * reset link, a temporary password not yet replaced) plus two ways back in: a reset link (default; lifetime + sign
  * out now → the link shown once, Telepy doesn't email it; two-step kept) and a temporary password (danger dialog
  * with a generator and what happens). Your own account gets a pointer to the Security tab; an account an identity
- * provider manages gets a note. The i button opens the explainer.
+ * provider manages gets a note, and the unused link sent while that provider was off. The i button opens the explainer.
  */
 import React, { useEffect, useState } from "react";
 import { Info, KeyRound, Link2, ShieldAlert, Sparkles, X } from "lucide-react";
@@ -30,7 +30,7 @@ import { NewPasswordFields } from "@/components/passwords/NewPasswordFields";
 import { PasswordResetInfoDialog } from "@/components/passwords/PasswordResetInfoDialog";
 import { usePasswordAdmin } from "@/hooks/usePasswordAdmin";
 import { useI18n } from "@/lib/i18n";
-import { DEFAULT_LINK_SECONDS, LINK_PRESETS, TEMPORARY_PASSWORD_DAYS, managedNote, temporaryState, type IssuedLink, type UserPasswordState } from "@/lib/passwordReset";
+import { DEFAULT_LINK_SECONDS, LINK_PRESETS, TEMPORARY_PASSWORD_DAYS, linkStanding, managedNote, temporaryHappens, temporaryState, type IssuedLink, type UserPasswordState } from "@/lib/passwordReset";
 import { generatePassword, passwordProblem } from "@/lib/passwordRules";
 import { cn } from "@/lib/utils";
 
@@ -147,15 +147,6 @@ function TemporaryPasswordDialog({ username, state, admin, onClose, onDone }: { 
         onDone();
     };
 
-    const happens = [
-        state.second_factor ? t("password.temp.whatFactors") : null,
-        t("password.temp.whatSignedOut"),
-        state.link ? t("password.temp.whatLink") : null,
-        state.second_factor ? t("password.temp.whatNextBoth") : t("password.temp.whatNext"),
-        t("password.temp.whatExpires", { days: TEMPORARY_PASSWORD_DAYS }),
-        state.second_factor ? t("password.temp.whatTokensBoth") : t("password.temp.whatTokens"),
-    ].filter((x): x is string => !!x);
-
     if (done)
         return (
             <Modal
@@ -234,8 +225,8 @@ function TemporaryPasswordDialog({ username, state, admin, onClose, onDone }: { 
                 <div className="space-y-2">
                     <p className="text-sm text-foreground">{t("password.temp.what")}</p>
                     <ul className="list-disc space-y-1 pl-5 text-sm leading-relaxed text-muted-foreground">
-                        {happens.map((line) => (
-                            <li key={line}>{line}</li>
+                        {temporaryHappens(state).map((key) => (
+                            <li key={key}>{t(key, { days: TEMPORARY_PASSWORD_DAYS })}</li>
                         ))}
                     </ul>
                 </div>
@@ -281,11 +272,41 @@ export function UserPasswordSection({
         </Button>
     );
 
+    // 還沒用掉的連結和作廢它的鈕：密碼歸提供者管時也在（連結只是先不能用）。/ The unused link and the button that cancels it: there
+    // for a password a provider is in charge of as well (the link only can't be used for now).
+    const link = state?.link && (
+        <span className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+            {linkStanding(state) === "waits" ? (
+                <Status tone="muted">{t("password.admin.linkWaits", { provider: state.managed_by?.provider || "?", time: when(state.link.expires_at) })}</Status>
+            ) : (
+                <Status tone="warning">
+                    {state.link.created_by
+                        ? t("password.admin.linkLiveBy", { time: when(state.link.expires_at), user: state.link.created_by })
+                        : t("password.admin.linkLive", { time: when(state.link.expires_at) })}
+                </Status>
+            )}
+            <Button type="button" variant="ghost" size="xs" disabled={admin.busy} onClick={cancelLink}>
+                <X aria-hidden />
+                {t("password.link.cancel")}
+            </Button>
+        </span>
+    );
+
     let body: React.ReactNode;
     if (isSelf) body = <p className="text-sm text-muted-foreground">{t("password.admin.self")}</p>;
     else if (admin.failed && !state) body = <LoadFailed className="text-xs">{t("password.admin.loadFailed")}</LoadFailed>;
     else if (!state) body = <p className="text-xs text-muted-foreground">{t("common.loading")}</p>;
-    else if (state.managed_by) body = <Callout tone="info">{managedNote(t, state.managed_by)}</Callout>;
+    else if (state.managed_by)
+        body = (
+            <>
+                <Callout tone="info">{managedNote(t, state.managed_by)}</Callout>
+                {link && (
+                    <PropertyList>
+                        <Property label={t("password.admin.link")}>{link}</Property>
+                    </PropertyList>
+                )}
+            </>
+        );
     else
         body = (
             <>
@@ -316,23 +337,7 @@ export function UserPasswordSection({
                             <Status tone="muted">{t("password.admin.factorOff")}</Status>
                         )}
                     </Property>
-                    <Property label={t("password.admin.link")}>
-                        {state.link ? (
-                            <span className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                                <Status tone="warning">
-                                    {state.link.created_by
-                                        ? t("password.admin.linkLiveBy", { time: when(state.link.expires_at), user: state.link.created_by })
-                                        : t("password.admin.linkLive", { time: when(state.link.expires_at) })}
-                                </Status>
-                                <Button type="button" variant="ghost" size="xs" disabled={admin.busy} onClick={cancelLink}>
-                                    <X aria-hidden />
-                                    {t("password.link.cancel")}
-                                </Button>
-                            </span>
-                        ) : (
-                            <Status tone="muted">{t("password.admin.linkNone")}</Status>
-                        )}
-                    </Property>
+                    <Property label={t("password.admin.link")}>{link || <Status tone="muted">{t("password.admin.linkNone")}</Status>}</Property>
                 </PropertyList>
                 <div className="flex flex-wrap gap-2">
                     <Button type="button" size="sm" variant="outline" disabled={admin.busy} onClick={() => setDialog("link")}>

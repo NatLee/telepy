@@ -69,6 +69,7 @@ export const password = {
     "password.admin.link": "Reset link",
     "password.admin.linkLive": "Works until {time}",
     "password.admin.linkLiveBy": "Works until {time} · from {user}",
+    "password.admin.linkWaits": "Can't be used while {provider} is on · ends {time}",
     "password.admin.linkNone": "None",
     "password.admin.reauth": "Confirm it's you before changing someone's password.",
     "password.admin.signedOut": "Browsers signed out: {count}.",
