@@ -66,7 +66,11 @@ test("the CLI command for your own browser", () => {
         [["office-pi", "pi", "fd00::1", 2200, "admin"], "telepy ssh 'office-pi@pi/admin@[fd00::1]:2200'"],
         [["office-pi", "pi", "[fd00::1]", 22, "admin"], "telepy ssh 'office-pi@pi/admin@[fd00::1]'"],
         [["office-pi", "pi", "192.168.1.10", 22, "Alice Smith"], "telepy ssh 'office-pi@pi/Alice Smith@192.168.1.10'"],
-    ] as [[string, string | null, string, number, string], string][]) {
+        // 哪一段裡有 `/` 都寫不成這個形式：那個 `/` 會被讀成主機的開頭，或整個字讀成那台裝置。/ With a `/` in any part there is no such line: it would be read as where the host begins, or the whole word as that device.
+        [["lab/nas", "pi", "192.168.1.10", 22, "admin"], null],
+        [["office-pi", "team/user", "192.168.1.10", 22, "admin"], null],
+        [["office-pi", "pi", "192.168.1.10", 22, "corp/alice"], null],
+    ] as [[string, string | null, string, number, string], string | null][]) {
         assert.equal(shellCommand(...args), want);
     }
 });

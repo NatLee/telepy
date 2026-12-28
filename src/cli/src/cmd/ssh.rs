@@ -26,12 +26,13 @@ pub(crate) fn server_slug(server: &str) -> String {
 /// Every command that goes over SSH begins here. When `typed` was connected to before, what has to be asked of Telepy is
 /// asked now, all at once ([`ask_ahead`]); then whether this sign-in may use SSH at all ([`refuse_machine`]). Not done
 /// after `after`, a line says where it is connecting, until [`prepared`] is done or what this returns is dropped.
-fn begin(api: &Api, command: &str, typed: Option<&str>, opts: &SshOpts, after: Duration) -> Result<Option<ui::Busy>> {
+/// `listed` = 通道清單已經讀過了。/ `listed` = the tunnel list was read already.
+fn begin(api: &Api, command: &str, typed: Option<&str>, opts: &SshOpts, after: Duration, listed: bool) -> Result<Option<ui::Busy>> {
     let busy = typed.map(|to| ui::busy(&tr!("Connecting to {to}"), after));
     if let Some(way) = typed.and_then(|typed| last_way(api, |w| w.typed == typed)) {
         // 接下來自己要問的那一件不必搶先：用 token 的是「我是誰」，不然就是通道清單。
         // What is asked next anyway needs no head start: with a token that is whose it is, else the tunnel list.
-        if api.uses_token() {
+        if api.uses_token() && !listed {
             api.ask_early(Method::GET, DASHBOARD, None, || None)?;
         }
         ask_ahead(api, &way, opts)?;
@@ -373,46 +374,46 @@ fn plain_destination(address: &str) -> bool {
     !address.is_empty() && !address.starts_with('-') && !reads_as_a_number && address.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
-/// `telepy ssh <通道>/[…]`：經裝置到它後面的一台主機。`named` = 打的 (登入, 主機, port)，沒打（`<通道>/`）就選。
+/// `telepy ssh <通道>/[…]`：經裝置到它後面的一台主機。`tunnels` = [`ssh`] 讀到的通道清單；`named` = 打的 (登入, 主機, port)，沒打（`<通道>/`）就選。
 /// 登入那台主機用的是你自己的金鑰或密碼（ssh 在你的終端機上問）：Telepy 的金鑰不離開伺服器，這裡不經手。
-/// `telepy ssh <tunnel>/[…]`: through the device to a host behind it. `named` = the (login, host, port) typed, or picked
-/// when nothing was (`<tunnel>/`). You sign in to that host with your own key or password (ssh asks on your terminal):
+/// `telepy ssh <tunnel>/[…]`: through the device to a host behind it. `tunnels` = the tunnel list [`ssh`] read; `named` =
+/// the (login, host, port) typed, or picked when nothing was (`<tunnel>/`). You sign in to that host with your own key or password (ssh asks on your terminal):
 /// Telepy's key never leaves the server and has no part in this.
-fn ssh_lan(api: &Api, a: &SshArgs, device_part: &str, behind: &str, named: Option<(Option<String>, String, Option<u16>)>) -> Result<i32> {
+fn ssh_lan(api: &Api, a: &SshArgs, tunnels: &[Value], device_part: &str, behind: &str, named: Option<(Option<String>, String, Option<u16>)>) -> Result<i32> {
+    let typed_device = Device::typed(tunnels, device_part)?;
     if named.is_none() && !pick::may_ask(false) {
-        bail!(tr!("Name the host after the /: telepy ssh {device_part}/<host>.\n  telepy lan ls {device_part} lists them."));
+        bail!(tr!("Name the host after the /: telepy ssh {device_part}/<host>.\n  telepy lan ls {} lists them.", name_of(&typed_device.tunnel)));
     }
     let shell = a.command.is_empty() && !a.no_shell && std::io::stdin().is_terminal();
     // `--ssh-opt` 是給最後一跳的：裝置那幾跳的金鑰檢查不看它（那個檢查會把要試的金鑰指紋送給 Telepy）。
     // `--ssh-opt` belongs to the last hop: the key check of the hops to the device does not see it (that check sends
     // the fingerprints of the keys to be tried to Telepy).
     let device_opts = SshOpts { ssh_opt: Vec::new(), ..a.opts.clone() };
-    let _busy = begin(api, "ssh", Some(device_part), &device_opts, if shell && named.is_some() { Duration::ZERO } else { ui::SPIN_AFTER })?;
-    let d = dashboard(api)?;
+    let _busy = begin(api, "ssh", Some(device_part), &device_opts, if shell && named.is_some() { Duration::ZERO } else { ui::SPIN_AFTER }, true)?;
     // 還要選主機的話，先把帳號定下來（好幾個、沒有預設就問）：不然選完才發現連不進去。指令等主機也定了才印一次。
     // With a host still to pick, the account is settled first (asked when there are several and no default), or the
     // pick would come before finding out there is no way in. The command is printed once, when the host is settled too.
     // 說好的主機也一樣：好幾個帳號、沒有預設時問一次（問不了的地方照舊報錯），然後連主機那一段一起印。
     // The same for a named host: with several accounts and no default it is asked once (where asking is not possible the
     // error is as before), and the line is then printed with the host's part.
-    let typed_device = Device::typed(&d.tunnels, device_part)?;
     let said_account = typed_device.account.is_some();
     let device = choose::with_account_unsaid(api, typed_device)?;
-    // 裝置那一段在指令上怎麼寫。帳號裡有 `/` 的（很舊的帳號）寫不出來：斜線後面會被讀成主機。
-    // How the device's part is written on a command line. An account with a `/` in it (a very old one) can't be: what
+    // 裝置那一段在指令上怎麼寫。名稱或帳號裡有 `/` 的寫不出來：斜線後面會被讀成主機。
+    // How the device's part is written on a command line. One with a `/` in its name or its account can't be: what
     // follows a slash is read as the host.
-    let device_word = choose::written(&d.tunnels, &device, Some(device_part));
-    let say = |rest: &str| {
-        // 寫出來的字若整段剛好是另一條（很舊、名稱裡有 `/` 的）通道，照抄會連到那條去：也不印。
-        // A word that as a whole happens to be another tunnel (a very old one with a `/` in its name) would, copied,
+    let device_word = choose::written(tunnels, &device, Some(device_part));
+    let say = |rest: &str| -> Result<()> {
+        // 寫出來的字若整段剛好說的是一台裝置（名稱或帳號裡有 `/` 的），照抄會連到那一台：也不印。
+        // A word that as a whole happens to name a device (one with a `/` in its name or its account) would, copied,
         // open that one: not printed either.
         let whole = format!("{device_word}/{rest}");
-        let another = keeps_its_slash(&d.tunnels, &whole);
-        let word = if device_word.contains('/') || another { choose::Said::Unwritable(tr!("'{whole}' can't be written as one command (a / in the device's part, or a tunnel of that very name); the one you picked is used.")) } else { choose::Said::Word(whole) };
-        choose::say_line(&d.tunnels, &["ssh"], a.target.as_deref(), &[word]);
+        let another = keeps_its_slash(tunnels, &whole, |t, account| has_account(api, t, account))?;
+        let word = if device_word.contains('/') || another { choose::Said::Unwritable(tr!("'{whole}' can't be written as one command (a / in the device's part, or a device of that very name); the one you picked is used.")) } else { choose::Said::Word(whole) };
+        choose::say_line(tunnels, &["ssh"], a.target.as_deref(), &[word]);
+        Ok(())
     };
     if named.is_some() && !said_account && device.account.is_some() {
-        say(behind);
+        say(behind)?;
     }
     let t = &device.tunnel;
     let name = name_of(t);
@@ -430,7 +431,7 @@ fn ssh_lan(api: &Api, a: &SshArgs, device_part: &str, behind: &str, named: Optio
             // 印出來的寫位址（一定讀得回同一台）；port 跟存的不一樣才寫。/ The printed command writes the address
             // (it always reads back as this host), and the port only when it is not the saved one.
             let text = target::ssh_target_text("", s(&h, "address"), Some(port).filter(|p| *p != saved_ssh_port(&h)));
-            say(text.trim_start_matches('/'));
+            say(text.trim_start_matches('/'))?;
             LanHop { address: s(&h, "address").to_string(), port, login: saved_login(&h) }
         }
     };
@@ -463,20 +464,20 @@ pub(crate) fn ssh(api: &Api, a: &SshArgs) -> Result<i32> {
     // 斜線後面是裝置後面的主機：寫得對不對先看（不必問伺服器），然後走自己的路（不用留著的連線）。
     // What follows a slash is a host behind the device: its form is checked first (no server needed), and it goes its
     // own way (without the connection kept between shells).
-    // 指到一條名稱裡有 `/` 的通道（很舊的名稱）的字照舊是那台裝置：新的寫法不能把原本連得到的地方換成別台。其他有 `/`
-    // 的字是「裝置後面的主機」（[`keeps_its_slash`]，印指令、Tab、提示問的也是它）。通道清單問不到就是
+    // 本來就說得通的字（通道的名稱或帳號裡有 `/`）照舊是那台裝置：後來才有的寫法不能把原本連得到的地方換成別台。其他有 `/`
+    // 的字是「裝置後面的主機」（[`keeps_its_slash`]，印指令、Tab、提示問的也是它）。通道、帳號問不到就是
     // 錯誤：「不知道」不能當成「不是」。
-    // A word that names a tunnel with a `/` in its name (a very old name) stays that device: the new spelling must not
-    // turn a place that was reached before into another machine. Any other word with a `/` is "a host behind the
-    // device" ([`keeps_its_slash`], which printing, Tab and the hint ask as well). A tunnel list that
-    // cannot be read is an error: "not known" does not count as "is not".
+    // A word that made sense before (a `/` in the tunnel's name or in the account) stays that device: the spelling that
+    // came later must not turn a place that was reached before into another machine. Any other word with a `/` is "a
+    // host behind the device" ([`keeps_its_slash`], which printing, Tab and the hint ask as well). Tunnels or accounts
+    // that cannot be read are an error: "not known" does not count as "is not".
     if let Some(raw) = a.target.as_deref().filter(|raw| raw.contains('/')) {
-        let d = dashboard(api)?;
-        if !keeps_its_slash(&d.tunnels, raw) {
+        let d = dashboard_with_accounts(api)?;
+        if !keeps_its_slash(&d.tunnels, raw, |t, account| has_account(api, t, account))? {
             let behind = raw.split_once('/').map_or("", |(_, rest)| rest);
             match target::ssh_target(raw).map_err(|e| anyhow!(e))? {
-                target::SshTarget::Lan { device, login, host, port } => return ssh_lan(api, a, &device, behind, Some((login, host, port))),
-                target::SshTarget::LanPick(device) => return ssh_lan(api, a, &device, behind, None),
+                target::SshTarget::Lan { device, login, host, port } => return ssh_lan(api, a, &d.tunnels, &device, behind, Some((login, host, port))),
+                target::SshTarget::LanPick(device) => return ssh_lan(api, a, &d.tunnels, &device, behind, None),
                 target::SshTarget::Device(_) => {}
             }
         }
@@ -487,7 +488,7 @@ pub(crate) fn ssh(api: &Api, a: &SshArgs) -> Result<i32> {
     // 上次留著的那條連線，現在就問它還能不能用：跟問 Telepy 的事同時進行。/ The connection kept from last time is asked now whether it will still do, while Telepy is being asked.
     #[cfg(unix)]
     let kept = if shell { ssh_keep::ahead(api, a) } else { None };
-    let _busy = begin(api, "ssh", a.target.as_deref(), &a.opts, if shell { Duration::ZERO } else { ui::SPIN_AFTER })?;
+    let _busy = begin(api, "ssh", a.target.as_deref(), &a.opts, if shell { Duration::ZERO } else { ui::SPIN_AFTER }, false)?;
     let prepared = ready(api, "ssh", a.target.as_deref(), &a.opts)?;
     #[cfg(unix)]
     if shell {
@@ -606,7 +607,7 @@ pub(crate) fn forward_cmd(api: &Api, a: &ForwardArgs) -> Result<i32> {
     let mut a = a;
     // 打的目的地先看寫得對不對：這不必問伺服器。/ A destination that was typed is checked for its form first: that takes no server.
     let typed_to = a.to.as_deref().map(forward::parse_to).transpose().map_err(|e| anyhow!(e))?;
-    let _busy = begin(api, "forward", a.target.as_deref(), &a.opts, ui::SPIN_AFTER)?;
+    let _busy = begin(api, "forward", a.target.as_deref(), &a.opts, ui::SPIN_AFTER, false)?;
     let d = dashboard(api)?;
     // 沒說哪一台、沒說要連到哪裡：選（`parse` 只在能問的時候才讓它們空著），都定了才印一次完整的指令。
     // No device named, nothing named to reach: picked (`parse` lets them be missing only where asking is possible), and
@@ -721,7 +722,7 @@ pub(crate) fn scp(api: &Api, a: &ScpArgs) -> Result<i32> {
     if remote.iter().any(|(_, t, _)| t != tgt) {
         bail!(ts!("All remote paths must be on the same tunnel and account."));
     }
-    let _busy = begin(api, "scp", Some(tgt), &a.opts, ui::SPIN_AFTER)?;
+    let _busy = begin(api, "scp", Some(tgt), &a.opts, ui::SPIN_AFTER, false)?;
     let (file, alias) = prepare_ssh(api, &Device::typed(&dashboard(api)?.tunnels, tgt)?, &a.opts)?;
     let extra = extra_opts(&a.opts);
     let mut cmd = Command::new("scp");
@@ -795,7 +796,7 @@ fn without_sftp<'a>(mut paths: impl Iterator<Item = &'a str>) -> Result<()> {
 pub(crate) fn rsync(api: &Api, a: &RsyncArgs) -> Result<i32> {
     let (tgt, remotes) = rsync::remotes(&a.args)?;
     let opts = SshOpts { identity: a.identity.clone(), ssh_opt: a.ssh_opt.clone(), via: a.via.clone(), fallback: a.fallback.clone(), no_check: a.no_check };
-    let _busy = begin(api, "rsync", Some(&tgt), &opts, ui::SPIN_AFTER)?;
+    let _busy = begin(api, "rsync", Some(&tgt), &opts, ui::SPIN_AFTER, false)?;
     let (file, alias) = prepare_ssh(api, &Device::typed(&dashboard(api)?.tunnels, &tgt)?, &opts)?;
     let argv = rsync::argv(&a.args, &remotes, &file, &alias, &extra_opts(&opts));
     // 在終端機上、沒有要自己看 rsync 的進度：讀它說的數字，畫一個總進度。其他的照舊直接變成 rsync。
@@ -815,7 +816,7 @@ pub(crate) fn sftp(api: &Api, a: &SftpArgs) -> Result<i32> {
     // 有人在終端機上打字：telepy 自己的提示。指令從管線或檔案來的照舊是系統的 `sftp`。/ Somebody types on a terminal: telepy's own prompt. Commands from a pipe or a file go to the system's `sftp` as before.
     let prompt = std::io::stdin().is_terminal() && scp_shows_progress(&extra);
     // 跟 `ssh` 開 shell 一樣：一按下去就說正在連到哪裡，登入的時候那句話也還在。/ As for a shell with `ssh`: where it is going is said at once, and the words stay during the sign-in.
-    let _busy = begin(api, "sftp", a.target.as_deref(), &a.opts, if prompt { Duration::ZERO } else { ui::SPIN_AFTER })?;
+    let _busy = begin(api, "sftp", a.target.as_deref(), &a.opts, if prompt { Duration::ZERO } else { ui::SPIN_AFTER }, false)?;
     let Prepared { file, alias, tunnel, account, .. } = ready(api, "sftp", a.target.as_deref(), &a.opts)?;
     // 連線的時候被 `Ctrl+Z` 停住、`bg` 放到背景的不算：那裡沒辦法把終端機借給 ssh 問密碼，`fg` 之後也沒有人會再問。系統的 `sftp` 自己會等到 `fg`。
     // Not one that was stopped with `Ctrl+Z` while connecting and sent to the background: ssh could not be lent the terminal there to ask for a password on, and nobody would ask again after the `fg`. The system's `sftp` waits for that by itself.
@@ -890,31 +891,44 @@ mod tests {
         assert_eq!(odd[14..16], words(&["-l", "Alice Smith #1"])[..]);
     }
 
-    /// 只有名稱裡有 `/` 的通道替自己留著 `/`，而且答案就是指令解析通道的答案。
-    /// Only a tunnel with a `/` in its name keeps a `/` for itself, and the answer is the one the commands' own resolver gives.
+    /// 原本就說得通的字照舊是那台裝置：名稱裡有 `/` 的通道，帳號裡有 `/` 的帳號。答案就是指令解析通道的答案；帳號只在
+    /// 要靠它才分得出來時才問，問不到是錯誤，不是「沒有」。
+    /// A word that already named a device stays that device: a tunnel with a `/` in its name, an account with one. The
+    /// answer is the one the commands' own resolver gives. The accounts are asked about only where that decides it, and
+    /// when they can't be read that is an error, not a no.
     #[test]
-    fn only_a_tunnel_with_a_slash_in_its_name_keeps_a_slash_for_itself() {
+    fn a_word_that_already_names_a_device_keeps_its_slash() {
         let tunnel = |id: i64, name: &str| json!({ "id": id, "host_friendly_name": name });
         let tunnels = [tunnel(1, "box"), tunnel(2, "lab/nas"), tunnel(3, "pi/nas"), tunnel(4, "box/192.168.1.20")];
-        for (word, is) in [
-            ("lab/nas", true),
-            ("lab/nas@pi", true),
-            ("pi@lab/nas", true),
-            ("box/192.168.1.20", true),
+        for (word, is, asks) in [
+            ("lab/nas", true, None),
+            ("lab/nas@pi", true, None),
+            ("pi@lab/nas", true, None),
+            ("lab/nas@team/user", true, None),
+            ("box/192.168.1.20", true, None),
+            ("box@team/user", true, Some("team/user")),
+            ("team/user@box", true, Some("team/user")),
+            ("box@team/other", false, Some("team/other")),
             // 兩條都對得上時，指令選左邊那條（box），所以這是「box 的帳號 pi、後面的主機 nas」。
             // Where two fit the commands take the left one (box), so this is "the host nas behind box as pi".
-            ("box@pi/nas", false),
-            ("box/nas", false),
-            ("box@pi/192.168.1.9", false),
-            ("lab/nas2", false),
-            ("box", false),
-            ("nosuch/x", false),
+            ("box@pi/nas", false, Some("pi/nas")),
+            ("box@pi/192.168.1.9", false, Some("pi/192.168.1.9")),
+            ("box/nas", false, None),
+            ("lab/nas2", false, None),
+            ("box", false, None),
+            ("nosuch/x", false, None),
         ] {
-            assert_eq!(keeps_its_slash(&tunnels, word), is, "{word}");
-            // 跟實際連線時讀到的是同一條通道。/ The same tunnel the connection would be made to.
-            assert_eq!(is, Device::typed(&tunnels, word).is_ok_and(|device| name_of(&device.tunnel).contains('/')), "{word}");
+            let mut asked = None;
+            let known = |t: &Value, account: &str| -> Result<bool> {
+                asked = Some(account.to_string());
+                Ok(name_of(t) == "box" && account == "team/user")
+            };
+            assert_eq!(keeps_its_slash(&tunnels, word, known).unwrap(), is, "{word}");
+            assert_eq!(asked.as_deref(), asks, "{word}: asked about an account only where that decides it");
+            assert_eq!(keeps_its_slash(&tunnels, word, |_, _| bail!("no answer")).is_err(), asks.is_some(), "{word}: not known is not a no");
         }
-        assert!(!keeps_its_slash(&[tunnel(1, "box"), tunnel(2, "nas")], "box/nas"), "names without a slash never take one");
+        assert!(!keeps_its_slash(&[tunnel(1, "box"), tunnel(2, "nas")], "box/nas", |_, _| Ok(true)).unwrap(), "names without a slash never take one");
+        assert!(keeps_its_slash(&[tunnel(1, "box")], "@team/user", |_, account| Ok(account == "team/user")).unwrap(), "the only tunnel in sight needs no name");
     }
 
     #[test]
