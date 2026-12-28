@@ -1309,4 +1309,8 @@ async fn the_company_directory_is_logged_and_never_stopped() {
             "company directory sync (Corp) deleted the group \"Ops\" (1 tunnel shares ended)",
         ]
     );
+    assert_eq!(
+        messages("event IN ('user_created', 'user_disabled', 'user_enabled')").await,
+        ["grace signed up with Corp", "company directory sync (Corp) disabled carol: 1 browser signed out", "company directory sync (Corp) enabled carol"]
+    );
 }

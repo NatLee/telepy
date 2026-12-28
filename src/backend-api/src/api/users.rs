@@ -16,7 +16,7 @@ use crate::db::{self, users::{SettingsPatch, User, UserSettings}};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use utoipa_axum::{router::OpenApiRouter, routes};
-use crate::util::{db_to_iso, opt_db_to_iso};
+use crate::util::{db_to_iso, opt_db_to_iso, quoted};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -413,7 +413,7 @@ impl Memberships {
 
     /// 事件文字的尾巴：`; roles "ops"; groups "sre"`。/ The event text's tail.
     pub(crate) fn describe(&self) -> String {
-        let names = |ids: &[i64], m: &std::collections::HashMap<i64, String>| ids.iter().filter_map(|id| m.get(id).map(|n| format!("\"{n}\""))).collect::<Vec<_>>().join(", ");
+        let names = |ids: &[i64], m: &std::collections::HashMap<i64, String>| ids.iter().filter_map(|id| m.get(id).map(|n| quoted(n))).collect::<Vec<_>>().join(", ");
         let mut out = String::new();
         if !self.roles.is_empty() {
             out += &format!("; roles {}", names(&self.roles, &self.role_names));
@@ -565,27 +565,27 @@ async fn create_user(State(state): State<AppState>, Acting(me, actor, asked): Ac
     let mut out = json!({});
     let how = match first {
         FirstSignIn::Link => {
-            let issued = super::passwords::issue_link(&state, &user, Some(&me), link_secs, false).await?;
+            let issued = super::passwords::issue_link(&state, &user, &actor, link_secs, false).await?;
             let base = crate::oauth::issuer(state.config.public_base().as_deref(), &headers);
             out.put("link", issued.json(Some(&base)));
-            "a setup link"
+            format!("a setup link, valid for {}", issued.valid_for)
         }
         FirstSignIn::Google => {
             let email = email.clone().unwrap_or_default();
             db::passwords::create_google_invite(&state.db, user.id, &email, Some(me.id)).await?;
             out.put("google", json!({ "email": email }));
-            "Google"
+            "Google".to_string()
         }
         FirstSignIn::Temporary => {
             state.mfa.pending.invalidate_all();
             out.put("temporary", json!(true));
             // 臨時密碼的期限（跟重設時一樣，`api::passwords::TEMPORARY_PASSWORD_DAYS`）。/ When the temporary password ends.
             out.put("temporary_expires_at", json!(super::passwords::temporary_until(&state, user.id).await?.as_deref().map(crate::util::db_to_iso_utc_z)));
-            "a temporary password"
+            format!("a temporary password, valid for {} days", super::passwords::TEMPORARY_PASSWORD_DAYS)
         }
     };
     // 角色（功能權限）與群組（通道分享）。/ Roles (feature permissions) and groups (tunnel sharing).
-    let msg = format!("{} created {}{} (signs in with {how}{})", me.username, if is_superuser { "the administrator " } else { "" }, user.username, joins.describe());
+    let msg = format!("{actor} created {}{} (signs in with {how}{})", if is_superuser { "the administrator " } else { "" }, user.username, joins.describe());
     // 上面檢查過了。/ Checked above.
     joins.apply(&state, &me, Ask::new(actor.confirmed(), joins.changes(user.id)), user.id, "user_created", msg).await?;
     state.webhooks.emit(
@@ -628,30 +628,27 @@ async fn update_user(State(state): State<AppState>, Acting(me, actor, asked): Ac
         Some(_) => return Err(ApiError::bad_request("is_superuser must be a boolean.")),
         None => None,
     };
+    // 內容都看過了才動手：不會做了一半才說有一樣不對。/ All of it is read before anything is done, so it never stops halfway over one wrong value.
+    let language = body.get("language").map(parse_language).transpose()?;
     if let Some(on) = is_superuser {
-        db::users::set_superuser(&state.db, id, on).await?;
+        if db::users::set_superuser(&state.db, id, on).await? {
+            let bob = &target.username;
+            let what = if on { format!("{actor} made {bob} an administrator") } else { format!("{actor} took the administrator role from {bob}") };
+            state.gateway.event("admin_role", None, None, None, what).await;
+        }
     }
     // 停用帳號：登出所有瀏覽器、結束所有進行中的 session（含斷線保留中的終端機）與 MCP agent，token / app 暫停。
     // Disabling: sign out every browser, end every live session (detached terminals too) and agent; tokens / apps pause.
-    let disabled = if is_active == Some(false) && target.is_active { Some(crate::access_recheck::disable(&state, actor.clone(), id).await?) } else { None };
-    if is_active == Some(true) && !target.is_active {
-        crate::access_recheck::enable(&state, actor, id).await?;
-        // 這個帳號是自己註冊、還在等或被拒絕的：直接啟用就是收下這筆申請，申請列一起結束（否則清單還說它在等；被拒絕的
-        // 用過再停用，7 天清理會把整個帳號刪掉）。
-        // A sign-up that was still waiting, or declined: enabling it directly accepts it, so the request ends too
-        // (left behind, the list kept saying it waits, and a declined one that was used and disabled again lost the
-        // whole account to the 7-day purge).
-        if let Some(was) = db::registrations::forget(&state.db, id).await? {
-            let was = if was == "pending" { "was waiting for approval" } else { "had been declined" };
-            state.gateway.event("registration", None, None, None, format!("{} enabled {}, whose sign-up {was}", me.username, target.username)).await;
-            state.webhooks.emit(
-                crate::webhooks::Event::new(crate::webhooks::Kind::UserCreated).data(json!({ "user": target.username, "via": "registration", "by": me.username })).link("/tunnels/admin/users"),
-            );
+    let disabled = match is_active {
+        Some(false) => crate::access_recheck::disable(&state, actor, id).await?,
+        Some(true) => {
+            crate::access_recheck::enable(&state, actor, id).await?;
+            None
         }
-    }
-    if let Some(v) = body.get("language") {
-        let lang = parse_language(v)?;
-        db::users::settings_update(&state.db, id, SettingsPatch { language: Some(lang), ..SettingsPatch::default() }).await?;
+        None => None,
+    };
+    if let Some(language) = language {
+        db::users::settings_update(&state.db, id, SettingsPatch { language: Some(language), ..SettingsPatch::default() }).await?;
     }
     let target = db::users::person_by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("User not found."))?;
     let lang = db::users::settings_for(&state.db, id).await?.and_then(|s| s.language);
@@ -662,11 +659,6 @@ async fn update_user(State(state): State<AppState>, Acting(me, actor, asked): Ac
     out.put("registration", json!(db::registrations::get(&state.db, id).await?.map(|r| r.status)));
     if let Some(d) = disabled {
         out.put("disabled", d.json());
-        let what = format!(
-            "{} disabled {}: {} sign-ins revoked, {} live sessions and {} agent sessions ended, {} API tokens and {} connected apps suspended, keys Telepy installed on {} devices ({} offline) being removed",
-            me.username, target.username, d.web_sessions, d.live_sessions, d.agent_sessions, d.api_tokens, d.connected_apps, d.device_keys.devices, d.device_keys.offline_devices
-        );
-        tracing::info!("{what}");
     }
     Ok(Json(out))
 }

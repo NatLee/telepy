@@ -15,15 +15,11 @@ mod set;
 mod terms;
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
-
-use axum::http::HeaderMap;
 
 use super::server::{audit_call, fail, principal, refusal, turned_off};
 use super::*;
 use crate::access_change::{self, Actor, Ask, Change, Only, Stopped, World};
 use crate::api::detached::to_the_end;
-use crate::auth::extractor::Delegated;
 use crate::db::access_world::Scope;
 use crate::db::tunnels::Tunnel;
 use crate::error::ApiError;
@@ -313,8 +309,7 @@ impl Call {
 
     /// app 替誰做的、從哪個登入來的，跟 REST 一樣判斷。/ For whom the app acts and by which sign-in, told as over REST.
     async fn actor(&self) -> Result<Actor, No> {
-        // 只有網頁能在請求裡確認是本人，所以標頭用不到。/ Only the web can confirm it's them in a request, so its headers don't matter here.
-        Ok(Actor::of(&self.state, &self.p.user, &Delegated(Some(Arc::new(self.p.clone()))), &HeaderMap::new()).await?)
+        Ok(Actor::app(&self.state, &self.p).await?)
     }
 
     /// 這個改動，和說了什麼。/ The change, and what was said.

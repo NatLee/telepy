@@ -43,15 +43,15 @@ async fn events_are_scoped_to_visible_tunnels() {
     let r = app.get("/api/log/ssh/events?scope=all", Some(&admin)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let kinds: Vec<&str> = r.json.as_array().unwrap().iter().map(|e| e["event"].as_str().unwrap()).collect();
-    assert_eq!(kinds, ["listening", "accepted", "forward", "accepted"]);
-    assert_eq!(r.json[1]["tunnel_name"], "boxa");
-    assert_eq!(r.json[0]["tunnel_name"], serde_json::Value::Null);
+    assert_eq!(kinds, ["site_settings", "listening", "accepted", "forward", "accepted"]);
+    assert_eq!(r.json[2]["tunnel_name"], "boxa");
+    assert_eq!(r.json[1]["tunnel_name"], serde_json::Value::Null);
     let text = app.get("/api/log/ssh?scope=all", Some(&admin)).await.json;
     assert!(text.as_str().unwrap().contains("Server listening"));
     // tunnel_id=none = only the tunnel-less site events
     let r = app.get("/api/log/ssh/events?scope=all&tunnel_id=none", Some(&admin)).await;
     let kinds: Vec<&str> = r.json.as_array().unwrap().iter().map(|e| e["event"].as_str().unwrap()).collect();
-    assert_eq!(kinds, ["listening"]);
+    assert_eq!(kinds, ["site_settings", "listening"]);
 
     // admin, default (mine): only their own tunnel a, no tunnel-less events — but any tunnel by id
     let r = app.get("/api/log/ssh/events", Some(&admin)).await;

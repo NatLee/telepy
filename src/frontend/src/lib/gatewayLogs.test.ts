@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { categoryOf, countByCategory, filterLogs } from "./gatewayLogs.ts";
+import { readFileSync } from "node:fs";
+import { categoryOf, countByCategory, EVENT_KINDS, filterLogs } from "./gatewayLogs.ts";
 
 const log = (id: number, event: string, message: string, day: string) => ({ id, event, message, day, at: `${day}T10:00:0${id % 10}+08:00`, time: "10:00:00", date: day });
 
@@ -30,6 +31,15 @@ test("categories", () => {
     assert.equal(categoryOf("registration"), "change");
     assert.equal(categoryOf("google_link"), "change");
     assert.equal(categoryOf("something_new"), null);
+});
+
+// 伺服器寫得出來的每一種都要有標籤（名稱由 `TranslationKey` 保證三種語言都有）；這裡多出來的只有舊紀錄裡還看得到的。
+// Every kind the server can write has a badge (its name is in all three languages by `TranslationKey`); the only ones extra here are still seen in old logs.
+test("each kind the server writes has a badge", () => {
+    const rust = readFileSync(new URL("../../../backend-api/src/gateway/kinds.rs", import.meta.url), "utf8");
+    const kinds = [...rust.split("pub const KINDS")[1].split("];")[0].matchAll(/^ +"(\w+)",$/gm)].map((found) => found[1]);
+    const old = ["service_key_migrated"];
+    assert.deepEqual(Object.keys(EVENT_KINDS).sort(), [...kinds, ...old].sort());
 });
 
 test("filter by category and query", () => {

@@ -124,7 +124,7 @@ pub(super) async fn as_read(state: &AppState, before: &World, only: &Only) -> Re
 /// way of saying it makes that theirs to do; then what those who are named would lose; then what reaches others.
 pub(super) fn beyond(before: &World, after: &World, lines: &[Line], ask: &Ask) -> Option<Beyond> {
     let (only, changes) = (ask.only.as_ref()?, &ask.changes);
-    let me = ask.actor.person.as_ref().map(|(id, _)| *id);
+    let me = ask.actor.id();
     let reached = changes.iter().find_map(|c| reached(before, c, only, me));
     let for_a_while = || changes.iter().find_map(|c| for_a_while(before, c));
     let less = || changes.iter().find_map(|c| less(before, after, lines, c));

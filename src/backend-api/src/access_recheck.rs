@@ -27,6 +27,8 @@ use crate::permissions::{self, Effective, Permission};
 use crate::presence::Kind;
 use crate::state::AppState;
 use crate::terminal_detach::{grace_for, Decider};
+use crate::util::plural;
+use crate::webhooks::{self, Event};
 
 /// 誰結束的（`SESSION-ENDED.by`、socket 的 4009 原因）。/ Who ended it (`SESSION-ENDED.by`, the 4009 reason).
 pub const ENDED_BY: &str = "Telepy (access changed)";
@@ -398,6 +400,17 @@ impl DisableImpact {
             "machine_tokens": self.machine_tokens,
         })
     }
+
+    /// 當場結束的，給紀錄用；一樣都沒有就是空的。暫停的 token 和 app 不在裡面（什麼都沒有結束），撤銷的通道 token 有自己的一行。
+    /// What ended on the spot, for the log; empty when nothing did. Suspended tokens and apps are not in it (nothing of them ended), and a
+    /// revoked tunnel token has a line of its own.
+    fn ended(&self) -> String {
+        let some = |n: usize, one: &str, many: &str| (n > 0).then(|| plural(n, one, many));
+        let sessions: Vec<String> = [some(self.live_sessions, "live session", "live sessions"), some(self.agent_sessions, "agent session", "agent sessions")].into_iter().flatten().collect();
+        let sessions = (!sessions.is_empty()).then(|| format!("{} ended", sessions.join(" and ")));
+        let parts: Vec<String> = [some(self.web_sessions, "browser signed out", "browsers signed out"), sessions].into_iter().flatten().collect();
+        if parts.is_empty() { String::new() } else { format!(": {}", parts.join(", ")) }
+    }
 }
 
 /// 只數 token 與 app（停用時兩者都不撤銷，只是暫停）。/ Count tokens and apps (suspended, never revoked).
@@ -441,26 +454,59 @@ pub async fn disable_preview(state: &AppState, user_id: i64) -> sqlx::Result<Dis
 /// 停用一個帳號：他建的群組跟著暫停、在別人通道上建的通道 token 撤銷（`access_change::run`），撤銷所有網頁登入（原因
 /// `disabled`：開著的頁面 4010、access token 立刻失效），結束他所有進行中的 session（原因 `account_disabled`）與 MCP agent
 /// session。個人 API token 與已連接的 app 不撤銷：解析時就因帳號停用而拒絕，重新啟用帳號就回來。網頁登入不會回來（要重新登入）。
+/// 本來就停用著的什麼都不做，回 None。稽核日誌的那一行在這裡寫，所以管理員做的和公司帳號同步做的是同一種寫法。
 /// Switches an account off: the groups they made pause with it and the tunnel tokens they made on others' tunnels are
 /// revoked (`access_change::run`), every web sign-in is revoked (reason `disabled`: open pages get 4010, access tokens stop
 /// at once), and every live session (reason `account_disabled`) and MCP agent session ends. API tokens and connected apps
 /// are not revoked: they are refused while the account is disabled and come back when it is enabled again. Web sign-ins do
-/// not come back.
-pub async fn disable(state: &AppState, by: Actor, user_id: i64) -> ApiResult<DisableImpact> {
+/// not come back. For an account that is already off nothing is done, and it returns None. The audit log's line is written
+/// here, so it reads the same whether an administrator did it or the company directory.
+pub async fn disable(state: &AppState, by: Actor, user_id: i64) -> ApiResult<Option<DisableImpact>> {
     // 先數：停用之後的金鑰同步會把這些紀錄清掉。/ Counted first: the key sync that follows clears these rows.
     let device_keys = device_key_impact(state, user_id).await?;
-    let done = access_change::run(state, Ask::new(by, vec![Change::Active { person: user_id, on: false }])).await?;
-    let web_sessions = crate::auth::sessions::revoke_all(state, user_id, None, "disabled").await?;
-    let ended = recheck(state, None, Some(user_id), ENDED_BY).await;
-    let (api_tokens, connected_apps) = suspended_counts(state, user_id).await?;
-    kick_device_keys(state, user_id).await?;
-    Ok(DisableImpact { web_sessions, live_sessions: ended.sessions, agent_sessions: ended.agent_sessions, api_tokens, connected_apps, device_keys, machine_tokens: done.tokens_revoked })
+    let done = access_change::run(state, Ask::new(by.clone(), vec![Change::Active { person: user_id, on: false }])).await?;
+    let Some(name) = done.switched(user_id) else { return Ok(None) };
+    let mut impact = DisableImpact { device_keys, machine_tokens: done.tokens_revoked, ..DisableImpact::default() };
+    // 帳號已經停用了：後面有一步沒做成，那一行也要寫，說得出已經切掉的。
+    // The account is off by now: should a later step fail, the line is written all the same and tells what was cut.
+    let cut = cut_off(state, user_id, &mut impact).await;
+    state.gateway.event("user_disabled", None, None, None, format!("{by} disabled {name}{}", impact.ended())).await;
+    cut?;
+    Ok(Some(impact))
 }
 
-/// 啟用一個帳號：他建的群組又算數了，他的金鑰回到清單上的裝置。
-/// Switches an account on: the groups they made count again and their keys go back onto the listed devices.
+/// 停用之後要結束的：登入、進行中的 session，和他在裝置上的金鑰。/ What ends once an account is off: sign-ins, live sessions, and their keys on devices.
+async fn cut_off(state: &AppState, user_id: i64, impact: &mut DisableImpact) -> ApiResult<()> {
+    impact.web_sessions = crate::auth::sessions::revoke_all(state, user_id, None, "disabled").await?;
+    let ended = recheck(state, None, Some(user_id), ENDED_BY).await;
+    (impact.live_sessions, impact.agent_sessions) = (ended.sessions, ended.agent_sessions);
+    (impact.api_tokens, impact.connected_apps) = suspended_counts(state, user_id).await?;
+    Ok(kick_device_keys(state, user_id).await?)
+}
+
+/// 啟用一個帳號：他建的群組又算數了，他的金鑰回到清單上的裝置。本來就啟用著的什麼都不做。
+///
+/// 自己註冊、還在等或被拒絕的帳號：直接啟用就是收下這筆申請，申請列一起結束（否則清單還說它在等；被拒絕的用過再停用，7 天清理會
+/// 把整個帳號刪掉）。
+///
+/// Switches an account on: the groups they made count again and their keys go back onto the listed devices. For an account that
+/// is already on nothing is done.
+///
+/// A sign-up that was still waiting, or declined: enabling it directly accepts it, so the request ends too (left behind, the
+/// list kept saying it waits, and a declined one that was used and disabled again lost the whole account to the 7-day purge).
 pub async fn enable(state: &AppState, by: Actor, user_id: i64) -> ApiResult<()> {
-    access_change::run(state, Ask::new(by, vec![Change::Active { person: user_id, on: true }])).await?;
+    let done = access_change::run(state, Ask::new(by.clone(), vec![Change::Active { person: user_id, on: true }])).await?;
+    let Some(name) = done.switched(user_id) else { return Ok(()) };
+    let asked = db::registrations::forget(&state.db, user_id).await;
+    let (kind, sign_up) = match &asked {
+        Ok(Some(status)) if status == "pending" => ("registration", ", whose sign-up was waiting for approval"),
+        Ok(Some(_)) => ("registration", ", whose sign-up had been declined"),
+        _ => ("user_enabled", ""),
+    };
+    state.gateway.event(kind, None, None, None, format!("{by} enabled {name}{sign_up}")).await;
+    if asked?.is_some() {
+        state.webhooks.emit(Event::new(webhooks::Kind::UserCreated).data(json!({ "user": name, "via": "registration", "by": by.name() })).link("/tunnels/admin/users"));
+    }
     Ok(kick_device_keys(state, user_id).await?)
 }
 
@@ -501,6 +547,20 @@ mod tests {
         let online: HashSet<i64> = [1, 3].into_iter().collect();
         assert_eq!(DeviceKeyImpact::count(&rows, &online), DeviceKeyImpact { devices: 3, accounts: 4, offline_devices: 1 });
         assert_eq!(DeviceKeyImpact::count(&[], &online), DeviceKeyImpact::default());
+    }
+
+    #[test]
+    fn the_log_tells_what_a_disabled_account_lost_on_the_spot() {
+        for ((web_sessions, live_sessions, agent_sessions), want) in [
+            ((0, 0, 0), ""),
+            ((1, 0, 0), ": 1 browser signed out"),
+            ((0, 2, 0), ": 2 live sessions ended"),
+            ((0, 0, 1), ": 1 agent session ended"),
+            ((2, 1, 0), ": 2 browsers signed out, 1 live session ended"),
+            ((2, 2, 1), ": 2 browsers signed out, 2 live sessions and 1 agent session ended"),
+        ] {
+            assert_eq!(DisableImpact { web_sessions, live_sessions, agent_sessions, api_tokens: 3, ..DisableImpact::default() }.ended(), want);
+        }
     }
 
     fn ok() -> AccessNow {

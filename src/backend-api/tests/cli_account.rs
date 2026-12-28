@@ -56,6 +56,19 @@ async fn a_token_changes_the_password_and_sets_up_an_authenticator_with_proofs()
     let r = app.request(Method::DELETE, "/api/auth/mfa/totp", Some(&tok), Some(json!({"reauth": {"method": "recovery_code", "code": codes[0]}}))).await;
     assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text);
 
+    // 稽核日誌說得出是哪一把 token 做的。/ The audit log tells which token did it.
+    let said: Vec<String> = sqlx::query_scalar("SELECT message FROM telepy_gateway_event WHERE event IN ('password_changed', 'mfa_changed') ORDER BY id").fetch_all(&app.state.db.read).await.unwrap();
+    assert_eq!(
+        said,
+        [
+            "changed their password, signing out 1 browser",
+            "turned on the authenticator app: two-step sign-in is on",
+            "made new recovery codes; the old ones stopped working",
+            "turned off the authenticator app: two-step sign-in is off",
+        ]
+        .map(|what| format!("bob via API token \"laptop\" {what}"))
+    );
+
     // passkey 與管理員的動作仍然只限網頁（管理員的帳號路由只給 `telepy login`：`tests/cli_admin.rs`）。
     // Passkeys and admin actions stay web-only (an administrator's account routes take `telepy login` only: `tests/cli_admin.rs`).
     for (m, path) in [(Method::POST, "/api/auth/passkeys/register/options"), (Method::DELETE, "/api/user/users/1/mfa")] {

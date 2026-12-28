@@ -31,7 +31,8 @@ async fn verify_endpoint_reports_tampering_to_admins_only() {
     assert_eq!(tables.len(), 3);
     let gw_report = &tables[0];
     assert_eq!(gw_report["table"], "telepy_gateway_event");
-    assert_eq!(gw_report["checked"], 5);
+    // 上面的 5 筆，加上 `admin_and_user` 改的那個網站設定。/ The 5 above, and the site setting `admin_and_user` changed.
+    assert_eq!(gw_report["checked"], 6);
     assert_eq!(gw_report["checkpoints_checked"], 1);
     // admin + bob 的登入各一筆（或更多）。/ Sign-ins of admin and bob.
     assert!(tables[1]["checked"].as_u64().unwrap() >= 2, "{}", r.text);

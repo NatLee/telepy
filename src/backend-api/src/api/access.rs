@@ -24,7 +24,7 @@ use serde_json::{json, Map, Value};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::AppJson;
-use crate::access_change::{self, words, Acting, Ask, Asked, Change, MemberEdit};
+use crate::access_change::{self, Acting, Ask, Asked, Change, MemberEdit};
 use crate::auth::AuthUser;
 use crate::db::{self, users::User};
 use crate::error::{ApiError, ApiResult};
@@ -369,7 +369,7 @@ async fn create_share_group(State(state): State<AppState>, Acting(me, actor, ask
     }
     let id = db::features::create_share_group(&state.db, &name, &description, &members).await?;
     let with = if members.is_empty() { String::new() } else { format!(" with {}", usernames(&state, &members).await?) };
-    note(&state, format!("{} created the group \"{name}\"{with}", words::actor(&actor))).await;
+    note(&state, format!("{actor} created the group \"{name}\"{with}")).await;
     let mut out = policy_json(&state).await?;
     out.put("created_id", json!(id));
     Ok((StatusCode::CREATED, Json(out)))
@@ -403,7 +403,7 @@ async fn update_share_group(State(state): State<AppState>, Acting(me, actor, ask
         changes.push("changed its description".into());
     }
     if !changes.is_empty() {
-        note(&state, format!("{} changed the group \"{}\": {}", words::actor(&actor), group.label(), changes.join("; "))).await;
+        note(&state, format!("{actor} changed the group \"{}\": {}", group.label(), changes.join("; "))).await;
     }
     Ok(Json(policy_json(&state).await?))
 }
@@ -509,13 +509,14 @@ async fn set_grant(State(state): State<AppState>, AuthUser(me): AuthUser, AppJso
         }
         _ => return Err(ApiError::field("subject", "Must be one of: everyone, group, user.")),
     };
-    db::features::set_grant(&state.db, kind, sid, feature.id(), value).await?;
-    let verb = match value {
-        Some(true) => "allowed",
-        Some(false) => "denied",
-        None => "reset to inherit",
-    };
-    after_write(&state, &me, "feature_grant", format!("{} {verb} {} for {who}", me.username, feature.label())).await;
+    if db::features::set_grant(&state.db, kind, sid, feature.id(), value).await? {
+        let verb = match value {
+            Some(true) => "allowed",
+            Some(false) => "denied",
+            None => "reset to inherit",
+        };
+        after_write(&state, &me, "feature_grant", format!("{} {verb} {} for {who}", me.username, feature.label())).await;
+    }
     Ok(Json(policy_json(&state).await?))
 }
 

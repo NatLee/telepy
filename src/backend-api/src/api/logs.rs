@@ -156,7 +156,8 @@ async fn recent_events(state: &AppState, limit: i64, filter: TunnelFilter, scope
     Ok(rows.into_iter().rev().collect())
 }
 
-/// sshd 風格文字行：`YYYY-MM-DD HH:MM:SS.ffffff  message`（Logs 頁的 regex 吃這個格式）。
+/// sshd 風格文字行：`YYYY-MM-DD HH:MM:SS.ffffff  message`（Logs 頁的 regex 吃這個格式）。舊的列沒有先收成一行，這裡再收一次。
+/// An sshd-style text line. Older rows were not made one line when they were written, so it is done here too.
 fn render_line(e: &GatewayEvent, tz: i32) -> String {
     let ts = match crate::util::parse_db_datetime(&e.at) {
         Some(naive) => {
@@ -165,7 +166,7 @@ fn render_line(e: &GatewayEvent, tz: i32) -> String {
         }
         None => e.at.clone(),
     };
-    format!("{ts}  {}", e.message)
+    format!("{ts}  {}", crate::util::one_line(&e.message))
 }
 
 #[utoipa::path(get, path = "/api/log/ssh", tag = "Logs", security(("bearer" = [])), params(("scope" = Option<String>, Query, description = "mine (default: tunnels you own or that are shared with you) or all (admins only)")), responses((status = 200, description = "Last 500 gateway events in the scope rendered as sshd-style lines, as one JSON string", body = String), (status = 403, description = "scope=all from a non-admin (code admin_only)", body = super::schemas::ErrorBody)))]

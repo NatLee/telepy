@@ -68,7 +68,7 @@ impl NameProblem {
 }
 
 /// 雙向控制、零寬與其他看不見的格式字元。/ Bidirectional controls, zero-width and other invisible format characters.
-fn invisible(c: char) -> bool {
+pub(crate) fn invisible(c: char) -> bool {
     matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
 }
 

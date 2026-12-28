@@ -74,6 +74,8 @@ export const EVENT_KINDS: Record<string, EventKind> = {
     browser_close: { key: "logs.event.browser_close", tone: "secondary", category: "session" },
     desktop_open: { key: "logs.event.desktop_open", tone: "default", category: "session" },
     desktop_close: { key: "logs.event.desktop_close", tone: "secondary", category: "session" },
+    proxy_open: { key: "logs.event.proxy_open", tone: "default", category: "session" },
+    proxy_close: { key: "logs.event.proxy_close", tone: "secondary", category: "session" },
     rustdesk_open: { key: "logs.event.rustdesk_open", tone: "default", category: "session" },
     rustdesk_close: { key: "logs.event.rustdesk_close", tone: "secondary", category: "session" },
     rustdesk_file_delete: { key: "logs.event.rustdesk_file_delete", tone: "warning", category: "change" },
@@ -103,11 +105,22 @@ export const EVENT_KINDS: Record<string, EventKind> = {
     share_group: { key: "logs.event.share_group", tone: "outline", category: "change" },
     feature_grant: { key: "logs.event.feature_grant", tone: "outline", category: "change" },
     notify_default: { key: "logs.event.notify_default", tone: "outline", category: "change" },
+    site_settings: { key: "logs.event.site_settings", tone: "outline", category: "change" },
+    // 全站的指令；自己的、一條通道的不記在這裡。/ A command for the whole site; one's own and a tunnel's are not told here.
+    snippet: { key: "logs.event.snippet", tone: "outline", category: "change" },
     health_ack: { key: "logs.event.health_ack", tone: "outline", category: "change" },
     password_changed: { key: "logs.event.password_changed", tone: "outline", category: "change" },
     password_link: { key: "logs.event.password_link", tone: "outline", category: "change" },
     // 管理員設了臨時密碼：兩步驟一起被移除，值得多看一眼。/ An admin set a temporary password: two-step went with it.
     password_temporary: { key: "logs.event.password_temporary", tone: "warning", category: "change" },
+    mfa_changed: { key: "logs.event.mfa_changed", tone: "outline", category: "change" },
+    // 別人的兩步驟驗證被拿掉、多了或少了一個管理員、帳號被停用：值得多看一眼。
+    // Somebody's two-step verification taken off, an administrator more or less, an account disabled: worth a second look.
+    mfa_reset: { key: "logs.event.mfa_reset", tone: "warning", category: "change" },
+    admin_role: { key: "logs.event.admin_role", tone: "warning", category: "change" },
+    user_disabled: { key: "logs.event.user_disabled", tone: "warning", category: "change" },
+    user_enabled: { key: "logs.event.user_enabled", tone: "outline", category: "change" },
+    user_signed_out: { key: "logs.event.user_signed_out", tone: "outline", category: "change" },
     // 管理員（或 telepy-server create-user）建了帳號；Google 邀請在第一次登入時連上。/ An account was created; a Google invite was linked.
     user_created: { key: "logs.event.user_created", tone: "outline", category: "change" },
     // 有人自己註冊（要核准時）、管理員核准或拒絕。/ A sign-up (when approval is on), approved or declined.
@@ -126,6 +139,10 @@ export const EVENT_KINDS: Record<string, EventKind> = {
     datasets_update_failed: { key: "logs.event.datasets_update_failed", tone: "warning", category: "problem" },
     api_token: { key: "logs.event.api_token", tone: "outline", category: "change" },
     machine_token: { key: "logs.event.machine_token", tone: "outline", category: "change" },
+    // 進得了帳號的 app 與 `telepy login`：連上、結束。/ Apps and `telepy login`, each a way into an account: connected, ended.
+    connected_app: { key: "logs.event.connected_app", tone: "outline", category: "change" },
+    cli_sign_in: { key: "logs.event.cli_sign_in", tone: "outline", category: "change" },
+    user_key: { key: "logs.event.user_key", tone: "outline", category: "change" },
     user_key_import: { key: "logs.event.user_key_import", tone: "outline", category: "change" },
     token_call: { key: "logs.event.token_call", tone: "outline", category: "change" },
     host_key_pinned: { key: "logs.event.host_key_pinned", tone: "outline", category: "change" },

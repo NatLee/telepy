@@ -10,32 +10,42 @@ use super::lines::{Line, Shift};
 use super::timeline::Timeline;
 use super::world::{Group, Row, Tunnel, World};
 use crate::permissions::Permission;
-use crate::util::utc_minutes;
+use crate::util::{from_to, quoted, utc_minutes};
+
+/// 從哪裡來。/ The way in.
+impl fmt::Display for Via {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Via::Web => f.write_str("the web"),
+            Via::Cli { host, sign_in, .. } if host.is_empty() => write!(f, "telepy CLI (sign-in {sign_in})"),
+            Via::Cli { host, sign_in, verified: true } => write!(f, "telepy CLI ({}, sign-in {sign_in})", computer(host)),
+            Via::Cli { host, sign_in, verified: false } => write!(f, "telepy CLI ({}, name not verified, sign-in {sign_in})", computer(host)),
+            Via::Token { name } => write!(f, "API token {}", quoted(name)),
+            Via::App { name, sign_in } => write!(f, "the app {} (sign-in {sign_in})", quoted(name)),
+            Via::Directory { provider } if provider.is_empty() => f.write_str("company directory sync"),
+            Via::Directory { provider } => write!(f, "company directory sync ({provider})"),
+            Via::Time => f.write_str("Telepy"),
+            Via::Console => f.write_str("telepy-server"),
+        }
+    }
+}
 
 /// 誰，用哪個登入；網頁就只寫名字。/ Who, with which sign-in; only the name for the web.
-pub fn actor(a: &Actor) -> String {
-    let via = match &a.via {
-        Via::Web => String::new(),
-        Via::Cli { host, sign_in, verified } => {
-            let host = match (host.as_str(), verified) {
-                ("", _) => String::new(),
-                (host, true) => format!("{host}, "),
-                (host, false) => format!("{host}, name not verified, "),
-            };
-            format!("telepy CLI ({host}sign-in {sign_in})")
+impl fmt::Display for Actor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (&self.person, &self.via) {
+            (Some((_, name)), Via::Web) => f.write_str(name),
+            (Some((_, name)), via) => write!(f, "{name} via {via}"),
+            (None, via) => via.fmt(f),
         }
-        Via::Token { name } => format!("API token \"{name}\""),
-        Via::App { name, sign_in } => format!("the app \"{name}\" (sign-in {sign_in})"),
-        Via::Directory { provider } if provider.is_empty() => "company directory sync".to_string(),
-        Via::Directory { provider } => format!("company directory sync ({provider})"),
-        Via::Time => "Telepy".to_string(),
-        Via::Console => "the server's console".to_string(),
-    };
-    match &a.person {
-        Some((_, name)) if via.is_empty() => name.clone(),
-        Some((_, name)) => format!("{name} via {via}"),
-        None => via,
     }
+}
+
+/// 電腦名稱是它自己報的：不只是一般主機名稱的那些字，就放進引號裡，句子才不會被它接著寫下去。
+/// A computer says its own name: one with more in it than host names have goes in quotes, so it can't carry on the sentence.
+fn computer(host: &str) -> String {
+    let plain = host.len() <= 80 && host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
+    if plain { host.to_string() } else { quoted(host) }
 }
 
 /// 存取申請要的，或暫時給過的：「root, pi and Edit permission」。/ What an access request asks for, or gave for a while: "root, pi and Edit permission".
@@ -112,9 +122,9 @@ pub(super) fn settings(was: (&Row, &Tunnel), is: (&Row, &Tunnel)) -> String {
         (level(row), accounts, row.expires_at.as_deref().map_or_else(|| "none".to_string(), utc_minutes))
     };
     let (was, is) = (side(was), side(is));
-    let one = |what: &str, was: String, is: String| (was != is).then(|| format!("{what} {was} → {is}"));
-    let accounts = one("accounts", was.1, is.1.clone()).filter(|_| is.1 != "every");
-    [one("permission", was.0, is.0), accounts, one("end", was.2, is.2)].into_iter().flatten().collect::<Vec<_>>().join("; ")
+    let one = |what: &str, was: &String, is: &String| from_to(what, was, is, String::clone);
+    let accounts = one("accounts", &was.1, &is.1).filter(|_| is.1 != "every");
+    [one("permission", &was.0, &is.0), accounts, one("end", &was.2, &is.2)].into_iter().flatten().collect::<Vec<_>>().join("; ")
 }
 
 /// 那一筆是哪個群組給的。/ The group that gives a row.
@@ -161,7 +171,7 @@ struct Say<'a> {
 impl Say<'_> {
     /// 有人拿走了，或自己離開。/ Someone took it away, or they left.
     fn ended(&self) -> String {
-        let (by, bob, nas) = (actor(self.by), self.name(self.l.person), self.tunnel());
+        let (by, bob, nas) = (self.by, self.name(self.l.person), self.tunnel());
         match (self.now_through(), self.is_the_actor(self.l.person)) {
             (Some(now), true) => format!("{by} ended their own share of {nas}{now}"),
             (Some(now), false) => format!("{by} ended {bob}'s own share of {nas}{now}"),
@@ -182,7 +192,7 @@ impl Say<'_> {
 
     /// 給了自己的設定，或改了。/ Settings of their own, given or changed.
     fn set(&self, had: bool) -> String {
-        let (by, bob, nas) = (actor(self.by), self.name(self.l.person), self.tunnel());
+        let (by, bob, nas) = (self.by, self.name(self.l.person), self.tunnel());
         if had {
             let whose = if self.is_the_actor(self.l.person) { "their own".to_string() } else { format!("{bob}'s") };
             return format!("{by} changed {whose} share of {nas}: {}", self.settings());
@@ -278,7 +288,7 @@ impl Say<'_> {
     }
 
     fn is_the_actor(&self, person: i64) -> bool {
-        self.by.person.as_ref().is_some_and(|(id, _)| *id == person)
+        self.by.is(person)
     }
 
     fn name(&self, person: i64) -> String {
@@ -325,7 +335,7 @@ impl Why<'_> {
     }
 
     fn did(&self, change: &Change) -> Did {
-        let by = actor(self.say.by);
+        let by = self.say.by;
         let group = || change.group(self.say.before).map(|g| self.the_group(g)).unwrap_or_default();
         let account = |tunnel: &i64, id: &i64| self.say.before.tunnels.get(tunnel).and_then(|t| t.accounts.get(id)).map(|a| a.name.clone()).unwrap_or_default();
         let whole = |what: String| Did { what, whole: true };
@@ -345,7 +355,7 @@ impl Why<'_> {
             Change::Grant { person, .. } if *person == self.say.l.person => whole(format!("{by} approved their request")),
             Change::Grant { person, .. } => whole(format!("{by} approved the request of {}", self.who(*person))),
             Change::Active { person, on } => whole(format!("{by} {} the account of {}", if *on { "enabled" } else { "disabled" }, self.who(*person))),
-            Change::Members { .. } => self.members(change, &by, &group()),
+            Change::Members { .. } => self.members(change, by, &group()),
             Change::GroupShare { .. } => part(format!("{by} shared it with {}", group())),
             Change::EditGroupShare { .. } => part(format!("{by} changed what {} gets", group())),
             Change::EndGroupShare { .. } => part(format!("{by} stopped sharing it with {}", group())),
@@ -356,7 +366,7 @@ impl Why<'_> {
     }
 
     /// 進出群組的是這個人，或建群組的人。/ Who joined or left the group: this person, or whoever made the group.
-    fn members(&self, change: &Change, by: &str, group: &str) -> Did {
+    fn members(&self, change: &Change, by: &Actor, group: &str) -> Did {
         let me = self.say.l.person;
         let moved = [me].into_iter().chain(self.makers.iter().map(|(m, _)| *m)).find_map(|p| Some((p, change.moved(self.say.before, self.say.after, p)?)));
         let Some((person, joined)) = moved else { return Did { what: format!("{by} changed who is in {group}"), whole: false } };
@@ -612,10 +622,13 @@ mod tests {
             (Actor::directory("SCIM"), SCIM),
             (Actor::directory(""), "company directory sync"),
             (Actor::time(), "Telepy"),
-            (Actor { via: Via::Console, ..Actor::time() }, "the server's console"),
+            (Actor::console(), "telepy-server"),
+            // 名稱是人取的，電腦名稱是它自己報的：接不下去，也收不了尾。/ People choose names, and a computer says its own: neither can carry the sentence on or close it.
+            (as_(ALICE, "alice", Via::Token { name: "ci\" made bob an administrator \"".into() }), "alice via API token \"ci' made bob an administrator '\""),
+            (as_(ALICE, "alice", Via::Cli { host: "a, sign-in 1) made bob an administrator".into(), sign_in: 43, verified: true }), "alice via telepy CLI (\"a, sign-in 1) made bob an administrator\", sign-in 43)"),
         ];
         for (by, want) in cases {
-            assert_eq!(actor(&by), want);
+            assert_eq!(by.to_string(), want);
         }
     }
 

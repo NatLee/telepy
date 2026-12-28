@@ -8,10 +8,12 @@ use axum::Json;
 use serde_json::{json, Map, Value};
 
 use super::AppJson;
+use crate::access_change::Doer;
 use crate::auth::AuthUser;
-use crate::db::{self, settings::{SettingValue, SiteSettings, FIELDS}};
+use crate::db::{self, settings::{NamesChange, SettingValue, SiteSettings}};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
+use crate::util::{came_and_went, from_to, on_off, origin_only, quoted};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -397,7 +399,7 @@ fn normalize_text(raw: &str, max: usize) -> Result<String, String> {
 }
 
 #[utoipa::path(post, path = "/api/site/settings", tag = "Site Settings", security(("bearer" = [])), request_body(content = Object, description = "Partial update: {field: value, …} using the keys of `values`. `tunnel_names_refused` also takes a change, {\"add\": [names], \"remove\": [names]}, applied to the list as the server holds it now"), responses((status = 200, body = super::schemas::SiteSettingsResponse), (status = 400, description = "{field: [message]}", body = Object), (status = 403, body = super::schemas::ErrorBody)))]
-async fn update_settings(State(state): State<AppState>, AuthUser(me): AuthUser, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+async fn update_settings(State(state): State<AppState>, Doer(me, by): Doer, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     if !me.is_superuser {
         return Err(ApiError::forbidden("Permission denied. Only administrators can modify system settings."));
     }
@@ -410,7 +412,7 @@ async fn update_settings(State(state): State<AppState>, AuthUser(me): AuthUser, 
         Some(Value::Object(change)) => {
             let (add, remove) = (names_of(change, "add")?, names_of(change, "remove")?);
             crate::tunnel_names_refused::normalize(&add.join(",")).map_err(|why| ApiError::field(NAMES_REFUSED, why))?;
-            Some((add, remove))
+            Some(NamesChange { add, remove })
         }
         _ => None,
     };
@@ -463,16 +465,12 @@ async fn update_settings(State(state): State<AppState>, AuthUser(me): AuthUser, 
         return Err(ApiError::field("app_name", "Enter a name, or choose Telepy or the domain."));
     }
     let touches_mfa = updates.iter().any(|(n, _)| n.starts_with("mfa_require_"));
-    // 名單的增減排第一個：它還可能被拒絕（加了之後整份太長，要看資料庫現在的名單才知道），而其他的鍵到這裡都檢查完了。
-    // 這樣一個被拒絕的請求什麼都沒寫。/ The change to the list goes first: it is the one write that may still be refused
-    // (too long once added, which only the list in the database can tell), while every other key has been checked by
-    // now. So a request that is refused has written nothing.
-    if let Some((add, remove)) = names_change {
-        db::settings::change_tunnel_names_refused(&state.db, &add, &remove).await?.map_err(|why| ApiError::field(NAMES_REFUSED, why))?;
-    }
-    for (name, value) in updates {
-        debug_assert!(FIELDS.contains(&name));
-        db::settings::update_field(&state.db, name, value).await?;
+    // 一起存、一起不存：名單的增減到這裡還可能被拒絕（加了之後整份太長，要看資料庫現在的名單才知道），那樣什麼都沒有寫。
+    // Saved together or not at all: the change to the list may still be refused here (too long once added, which only the list
+    // in the database can tell), and then nothing was written.
+    let (before, after) = db::settings::save(&state.db, updates, names_change).await?.map_err(|why| ApiError::field(NAMES_REFUSED, why))?;
+    if let Some(what) = changes(&before, &after) {
+        state.gateway.event("site_settings", None, None, None, format!("{by} changed the site settings: {what}")).await;
     }
     if touches_mfa {
         state.mfa.requirement.invalidate_all();
@@ -480,8 +478,36 @@ async fn update_settings(State(state): State<AppState>, AuthUser(me): AuthUser, 
     state.webhooks.invalidate();
     // 伺服器設定的記憶體快照（log 等級也在這裡換）。/ The server settings snapshot (the log level switches here too).
     state.config.reload_saved(&state.db).await?;
-    let s = db::settings::get_solo(&state.db).await?;
-    Ok(Json(json!({ "values": values_json(&s), "meta": meta_json(), "env": state.config.env_json() })))
+    Ok(Json(json!({ "values": values_json(&after), "meta": meta_json(), "env": state.config.env_json() })))
+}
+
+/// 這次存檔改了什麼，照頁面的順序，每一項從什麼變成什麼；都沒有變 = `None`。
+/// What a save changed, in the page's order, each from what to what; `None` when everything stayed the same.
+fn changes(before: &SiteSettings, after: &SiteSettings) -> Option<String> {
+    let (before, after) = (values_json(before), values_json(after));
+    let changed: Vec<String> = META.iter().filter_map(|f| change(f, before.get(f.name)?, after.get(f.name)?)).collect();
+    (!changed.is_empty()).then(|| changed.join("; "))
+}
+
+/// 用逗號分開的清單：說多了、少了哪幾筆，不說整份。/ Comma-separated lists: the log says what came and went, not the whole list.
+const LISTS: [&str; 3] = ["valid_register_domains", NAMES_REFUSED, "server_gateway_proxy_protocol_from"];
+
+fn change(f: &FieldMeta, was: &Value, is: &Value) -> Option<String> {
+    if !LISTS.contains(&f.name) {
+        return from_to(f.label, was, is, shown);
+    }
+    let entries = |v: &Value| -> Vec<String> { v.as_str().unwrap_or_default().split(',').map(|e| e.trim().to_string()).filter(|e| !e.is_empty()).collect() };
+    came_and_went(&entries(was), &entries(is)).map(|said| format!("{}: {said}", f.label))
+}
+
+/// 一個設定值寫進紀錄的樣子。/ A setting's value as the log writes it.
+fn shown(value: &Value) -> String {
+    match value {
+        Value::Bool(on) => on_off(on),
+        Value::String(text) if text.is_empty() => "(blank)".to_string(),
+        Value::String(text) => quoted(&origin_only(text)),
+        other => other.to_string(),
+    }
 }
 
 const NAMES_REFUSED: &str = "tunnel_names_refused";

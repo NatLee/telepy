@@ -5,7 +5,7 @@
 //! The body each receiver expects. `auto` picks one from the URL and falls back to Telepy's JSON (which has `text`
 //! too). Names and commands are user input, so mentions are neutralised per service.
 
-use crate::util::JsonAt;
+use crate::util::{clip, JsonAt};
 use serde_json::{json, Value};
 
 use super::catalog::{Kind, Severity};
@@ -97,13 +97,6 @@ pub struct Rendered {
 
 /// 聊天訊息的長度上限（Discord 2000 字）。/ Keep chat messages well under Discord's 2000 characters.
 const CHAT_MAX: usize = 1500;
-
-fn clip(s: &str, max: usize) -> String {
-    match s.char_indices().nth(max) {
-        Some((i, _)) => format!("{}…", s.get(..i).unwrap_or_default()),
-        None => s.to_string(),
-    }
-}
 
 fn severity_str(s: Severity) -> &'static str {
     match s {

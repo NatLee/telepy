@@ -9,7 +9,6 @@ extern crate telepy_server;
 use clap::{Parser, Subcommand};
 use tracing_subscriber::{fmt, layer::SubscriberExt, reload, util::SubscriberInitExt, EnvFilter, Layer};
 
-use telepy_server::auth::password::make_password;
 use telepy_server::config::Config;
 use telepy_server::db::{self, Db};
 use telepy_server::state::AppState;
@@ -475,15 +474,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let config = Config::from_env();
             let _guards = init_logging(&config);
             let db = open_db(&config).await?;
-            let hash = make_password(&password);
-            let user = db::users::create(
-                &db,
-                db::users::NewUser { username: &username, password_hash: &hash, email: &email, first_name: "", last_name: "" },
-            )
-            .await?;
-            db::users::set_superuser(&db, user.id, true).await?;
-            outln!("superuser '{}' created (id={})", user.username, user.id);
-            Ok(())
+            let state = AppState::new(config, db)?;
+            exit(telepy_server::api::passwords::create_superuser(&state, &username, &email, &password).await?);
         }
     }
 }

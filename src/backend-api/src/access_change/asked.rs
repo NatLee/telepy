@@ -117,7 +117,7 @@ impl Shown {
     pub async fn of(state: &AppState, ask: &Ask, (before, after): (&World, &World), Verdict { lines, ending, .. }: &Verdict) -> ApiResult<Shown> {
         let people: Vec<i64> = lines.iter().map(|l| l.person).collect();
         let emails = db::users::emails_for(&state.db, &people).await?;
-        let theirs = before.tunnels.keys().copied().filter(|t| ask.actor.person.as_ref().is_some_and(|(me, _)| before.manages(*t, *me)));
+        let theirs = before.tunnels.keys().copied().filter(|t| ask.actor.id().is_some_and(|me| before.manages(*t, me)));
         Ok(Shown {
             changes: entries(before, after, lines, &ask.changes, &ask.actor, &emails),
             tokens: ending.iter().map(|e| e.told()).collect(),

@@ -335,7 +335,7 @@ pub(crate) async fn decline(state: &AppState, me: &User, actor: &Actor, r: &Acce
     }
     state
         .gateway
-        .event("access_request", None, u16::try_from(t.reverse_port).ok(), Some(t.id), format!("access request #{}: {} declined {requester}'s request for {asked}", r.id, words::actor(actor)))
+        .event("access_request", None, u16::try_from(t.reverse_port).ok(), Some(t.id), format!("access request #{}: {actor} declined {requester}'s request for {asked}", r.id))
         .await;
     state.hub.notify_user(
         r.requester_id,

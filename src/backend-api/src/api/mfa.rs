@@ -23,6 +23,7 @@ use webauthn_rs::prelude::{DiscoverableKey, Passkey, PublicKeyCredential, Regist
 use super::first_proof::Asking;
 use super::sign_ins::{self, Attempt};
 use super::AppJson;
+use crate::access_change::{Actor, Doer};
 use crate::api::auth::token_pair;
 use crate::auth::AuthUser;
 use crate::client_ip::ClientMeta;
@@ -31,7 +32,7 @@ use crate::error::{is_unique_violation, ApiError, ApiResult};
 use crate::mfa::passkey::{credential_id_b64, relying_party, Ceremony, Purpose, MAX_NAME_CHARS};
 use crate::mfa::{self, LoginChallenge};
 use crate::state::AppState;
-use crate::util::{db_to_iso, opt_db_to_iso};
+use crate::util::{db_to_iso, opt_db_to_iso, plural, quoted};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -273,8 +274,10 @@ fn new_recovery_codes() -> (Vec<String>, Vec<String>) {
     (codes, hashes)
 }
 
-/// 第一個因素建立時一併產生復原碼；最後一個因素移除時清掉。/ Recovery codes follow the first / last factor.
-async fn recovery_after_change(state: &AppState, user_id: i64, had_any: bool) -> ApiResult<Option<Vec<String>>> {
+/// 第一個因素建立時一併產生復原碼；最後一個因素移除時清掉。回傳新的復原碼，和那一行紀錄的尾巴：兩步驟驗證因此開了，還是關了。
+/// Recovery codes follow the first / last factor. Returns the new codes, and the tail of the log's line: whether two-step
+/// sign-in came on, or went off, with it.
+async fn recovery_after_change(state: &AppState, user_id: i64, had_any: bool) -> ApiResult<(Option<Vec<String>>, &'static str)> {
     let now_any = factors(state, user_id).await?.any();
     if now_any {
         // 臨時密碼要求的「重新設定第二因素」完成了。/ The temporary password's "set a factor up again" is done.
@@ -283,12 +286,18 @@ async fn recovery_after_change(state: &AppState, user_id: i64, had_any: bool) ->
     if now_any && !had_any {
         let (codes, hashes) = new_recovery_codes();
         db::mfa::recovery_replace(&state.db, user_id, &hashes).await?;
-        return Ok(Some(codes));
+        return Ok((Some(codes), ": two-step sign-in is on"));
     }
     if !now_any && had_any {
         db::mfa::recovery_replace(&state.db, user_id, &[]).await?;
+        return Ok((None, ": two-step sign-in is off"));
     }
-    Ok(None)
+    Ok((None, ""))
+}
+
+/// 自己的第二因素改了：稽核日誌一行。/ One's own second factors changed: a line in the audit log.
+async fn note(state: &AppState, who: &Actor, what: String) {
+    state.gateway.event("mfa_changed", None, None, None, format!("{who} {what}")).await;
 }
 
 // ---------------------------------------------------------------- login (public)
@@ -424,12 +433,11 @@ async fn totp_setup(State(state): State<AppState>, asking: Asking, AppJson(body)
 }
 
 #[utoipa::path(post, path = "/api/auth/mfa/totp/enable", tag = "Two-Factor", security(("bearer" = [])), request_body = super::schemas::TotpEnableRequest, responses((status = 200, description = "Enabled; recovery_codes is set when this is the account's first second factor (shown once)", body = super::schemas::RecoveryCodes), (status = 400, body = super::schemas::MfaError)))]
-async fn totp_enable(State(state): State<AppState>, AuthUser(user): AuthUser, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+async fn totp_enable(State(state): State<AppState>, Doer(user, actor): Doer, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let code = body.get("code").and_then(Value::as_str).unwrap_or_default();
-    let row = db::mfa::get(&state.db, user.id).await?;
-    let Some(pending) = row.as_ref().and_then(|r| r.totp_pending_secret.as_deref()).and_then(|s| state.mfa.secrets.open(s)) else {
-        return Err(ApiError::bad_request("Start the setup first."));
-    };
+    let not_begun = || ApiError::bad_request("Start the setup first.");
+    let sealed = db::mfa::get(&state.db, user.id).await?.and_then(|r| r.totp_pending_secret).ok_or_else(not_begun)?;
+    let pending = state.mfa.secrets.open(&sealed).ok_or_else(not_begun)?;
     if state.mfa.locked(user.id) {
         return Err(mfa_error(StatusCode::TOO_MANY_REQUESTS, "mfa_locked", "Too many failed attempts. Try again in 15 minutes."));
     }
@@ -439,33 +447,39 @@ async fn totp_enable(State(state): State<AppState>, AuthUser(user): AuthUser, Ap
     };
     state.mfa.clear_failures(user.id);
     let had_any = factors(&state, user.id).await?.any();
-    db::mfa::enable_totp(&state.db, user.id, step).await?;
-    let codes = recovery_after_change(&state, user.id, had_any).await?;
-    tracing::info!(username = %user.username, "[AUTH][2FA] TOTP enabled");
+    // 碼對的是這一份：另一個分頁剛才又重新開始設定的話，那一份還沒有人證明過。/ The code was for this one: should another tab have begun a new set-up since, nobody has proven that yet.
+    if !db::mfa::enable_totp(&state.db, user.id, &sealed, step).await? {
+        return Err(not_begun());
+    }
+    let (codes, turned) = recovery_after_change(&state, user.id, had_any).await?;
+    note(&state, &actor, format!("turned on the authenticator app{turned}")).await;
     Ok(Json(json!({ "totp_enabled": true, "recovery_codes": codes })))
 }
 
 #[utoipa::path(delete, path = "/api/auth/mfa/totp", tag = "Two-Factor", security(("bearer" = [])), request_body = super::schemas::ReauthRequest, responses((status = 204, description = "Disabled"), (status = 403, description = "reauth_required", body = super::schemas::MfaError)))]
-async fn totp_disable(State(state): State<AppState>, AuthUser(user): AuthUser, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<StatusCode> {
+async fn totp_disable(State(state): State<AppState>, Doer(user, actor): Doer, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<StatusCode> {
     if !db::mfa::get(&state.db, user.id).await?.is_some_and(|r| r.totp_enabled() || r.totp_pending_secret.is_some()) {
         return Err(ApiError::bad_request("Authenticator app sign-in is not enabled."));
     }
     require_reauth(&state, &headers, &user, body.get("reauth")).await?;
     let had_any = factors(&state, user.id).await?.any();
-    db::mfa::disable_totp(&state.db, user.id).await?;
-    recovery_after_change(&state, user.id, had_any).await?;
-    tracing::info!(username = %user.username, "[AUTH][2FA] TOTP disabled");
+    let was_on = db::mfa::disable_totp(&state.db, user.id).await?;
+    let (_, turned) = recovery_after_change(&state, user.id, had_any).await?;
+    if was_on {
+        note(&state, &actor, format!("turned off the authenticator app{turned}")).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(post, path = "/api/auth/mfa/recovery-codes", tag = "Two-Factor", security(("bearer" = [])), request_body = super::schemas::ReauthRequest, responses((status = 200, description = "A new set (the old codes stop working); shown once", body = super::schemas::RecoveryCodes), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::MfaError)))]
-async fn recovery_regenerate(State(state): State<AppState>, AuthUser(user): AuthUser, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+async fn recovery_regenerate(State(state): State<AppState>, Doer(user, actor): Doer, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     if !factors(&state, user.id).await?.any() {
         return Err(ApiError::bad_request("Set up a passkey or an authenticator app first."));
     }
     require_reauth(&state, &headers, &user, body.get("reauth")).await?;
     let (codes, hashes) = new_recovery_codes();
     db::mfa::recovery_replace(&state.db, user.id, &hashes).await?;
+    note(&state, &actor, "made new recovery codes; the old ones stopped working".to_string()).await;
     Ok(Json(json!({ "recovery_codes": codes })))
 }
 
@@ -492,7 +506,7 @@ async fn passkey_register_options(State(state): State<AppState>, asking: Asking,
 }
 
 #[utoipa::path(post, path = "/api/auth/passkeys/register", tag = "Two-Factor", security(("bearer" = [])), request_body = super::schemas::PasskeyRegisterRequest, responses((status = 201, description = "Registered; recovery_codes is set when this is the account's first second factor", body = super::schemas::PasskeyRegistered), (status = 400, body = super::schemas::MfaError)))]
-async fn passkey_register(State(state): State<AppState>, AuthUser(user): AuthUser, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
+async fn passkey_register(State(state): State<AppState>, Doer(user, actor): Doer, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
     let failed = |msg: &str| mfa_error(StatusCode::BAD_REQUEST, "passkey_failed", msg);
     let challenge_id = body.get("challenge_id").and_then(Value::as_str).unwrap_or_default();
     let st = match state.mfa.ceremonies.take(challenge_id) {
@@ -521,8 +535,8 @@ async fn passkey_register(State(state): State<AppState>, AuthUser(user): AuthUse
             ApiError::from(e)
         }
     })?;
-    let codes = recovery_after_change(&state, user.id, had_any).await?;
-    tracing::info!(username = %user.username, name = %row.name, "[AUTH][PASSKEY] Registered");
+    let (codes, turned) = recovery_after_change(&state, user.id, had_any).await?;
+    note(&state, &actor, format!("added the passkey {}{turned}", quoted(&row.name))).await;
     Ok((StatusCode::CREATED, Json(json!({ "passkey": passkey_json(&row, state.config.tz_offset_minutes), "recovery_codes": codes }))))
 }
 
@@ -531,19 +545,21 @@ async fn own_passkey(state: &AppState, user: &User, id: i64) -> ApiResult<db::mf
 }
 
 #[utoipa::path(patch, path = "/api/auth/passkeys/{id}", tag = "Two-Factor", security(("bearer" = [])), params(("id" = i64, Path)), request_body = super::schemas::PasskeyRename, responses((status = 200, body = super::schemas::PasskeyInfo), (status = 400, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn passkey_rename(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+async fn passkey_rename(State(state): State<AppState>, Doer(user, actor): Doer, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let row = own_passkey(&state, &user, id).await?;
     let name: String = body.get("name").and_then(Value::as_str).map(str::trim).unwrap_or_default().chars().take(MAX_NAME_CHARS).collect();
     if name.is_empty() {
         return Err(ApiError::field("name", "This field may not be blank."));
     }
-    db::mfa::passkey_rename(&state.db, row.id, &name).await?;
+    if db::mfa::passkey_rename(&state.db, row.id, &name).await? {
+        note(&state, &actor, format!("renamed the passkey {} to {}", quoted(&row.name), quoted(&name))).await;
+    }
     let row = own_passkey(&state, &user, id).await?;
     Ok(Json(passkey_json(&row, state.config.tz_offset_minutes)))
 }
 
 #[utoipa::path(delete, path = "/api/auth/passkeys/{id}", tag = "Two-Factor", security(("bearer" = [])), params(("id" = i64, Path)), request_body = super::schemas::ReauthRequest, responses((status = 204, description = "Removed"), (status = 403, description = "reauth_required", body = super::schemas::MfaError), (status = 404, body = super::schemas::ErrorBody)))]
-async fn passkey_delete(State(state): State<AppState>, AuthUser(user): AuthUser, headers: HeaderMap, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<StatusCode> {
+async fn passkey_delete(State(state): State<AppState>, Doer(user, actor): Doer, headers: HeaderMap, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<StatusCode> {
     let row = own_passkey(&state, &user, id).await?;
     // 只剩這把 passkey 能登入：先加別的方式。/ The last way in: add another one first.
     if !crate::ways_in::of(&state, &user).await?.after_removing_a_passkey() {
@@ -555,14 +571,16 @@ async fn passkey_delete(State(state): State<AppState>, AuthUser(user): AuthUser,
     }
     require_reauth(&state, &headers, &user, body.get("reauth")).await?;
     let had_any = factors(&state, user.id).await?.any();
-    db::mfa::passkey_delete(&state.db, row.id).await?;
-    recovery_after_change(&state, user.id, had_any).await?;
-    tracing::info!(username = %user.username, name = %row.name, "[AUTH][PASSKEY] Removed");
+    let removed = db::mfa::passkey_delete(&state.db, row.id).await?;
+    let (_, turned) = recovery_after_change(&state, user.id, had_any).await?;
+    if removed {
+        note(&state, &actor, format!("removed the passkey {}{turned}", quoted(&row.name))).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(delete, path = "/api/user/users/{id}/mfa", tag = "User Management", security(("bearer" = [])), params(("id" = i64, Path, description = "User id")), responses((status = 204, description = "Every second factor of the user removed (passkeys, authenticator app, recovery codes)"), (status = 400, description = "code = last_sign_in_method: their passkeys are their only way in (use a temporary password)", body = super::schemas::MfaError), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn admin_reset(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+async fn admin_reset(State(state): State<AppState>, Doer(me, actor): Doer, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     if !me.is_superuser {
         return Err(ApiError::forbidden("Permission denied. Only administrators can manage users."));
     }
@@ -577,8 +595,15 @@ async fn admin_reset(State(state): State<AppState>, AuthUser(me): AuthUser, Path
             "Their passkeys are their only way to sign in. Set a temporary password instead: it removes two-step sign-in as well.",
         ));
     }
-    db::mfa::reset(&state.db, target.id).await?;
+    let removed = db::mfa::reset(&state.db, target.id).await?;
     state.mfa.clear_failures(target.id);
-    tracing::warn!(admin = %me.username, user = %target.username, "[AUTH][2FA] Second factors reset by an administrator");
+    if removed.any() {
+        tracing::warn!(by = %actor, user = %target.username, "[AUTH][2FA] Second factors reset by an administrator");
+        let whose = if target.id == me.id { "their own".to_string() } else { format!("{}'s", target.username) };
+        let app = removed.totp.then(|| "the authenticator app".to_string());
+        let passkeys = (removed.passkeys > 0).then(|| plural(removed.passkeys, "passkey", "passkeys"));
+        let what: Vec<String> = [app, passkeys].into_iter().flatten().collect();
+        state.gateway.event("mfa_reset", None, None, None, format!("{actor} reset {whose} two-step sign-in: {} removed", what.join(" and "))).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }

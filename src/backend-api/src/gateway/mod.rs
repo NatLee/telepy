@@ -16,6 +16,7 @@
 //! In-process SSH gateway terminating the devices' reverse tunnels (pubkey + tcpip-forward only).
 
 pub mod greeting;
+pub mod kinds;
 pub mod leave;
 mod line;
 pub mod logfile;
@@ -360,6 +361,8 @@ pub struct Gateway {
 const HOST_KEY_FILES: [&str; 3] = ["ssh_host_ed25519_key", "ssh_host_rsa_key", "ssh_host_ecdsa_key"];
 /// `telepy_gateway_event` 最多保留的列數。/ Row cap for the event table.
 const EVENT_RETENTION_ROWS: i64 = 100_000;
+/// 一筆紀錄的訊息最長幾個字（一長串名稱也有個限度）。/ The longest message of one event, in characters (even a long run of names ends).
+const MESSAGE_MAX_CHARS: usize = 4000;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 /// 告訴一條被關掉的連線為什麼，最多等這麼久（[`Gateway::close`]）。/ How long the word to a connection that is being
 /// closed may take ([`Gateway::close`]).
@@ -489,9 +492,15 @@ impl Gateway {
     }
 
     /// 結構化事件：寫進 `telepy_gateway_event`（Logs 頁 / API 的來源），同時以 sshd 風格附加到
-    /// ssh-gateway.log（運維用）。`kind` 是機器可讀的類別（accepted / forward / disconnect / refused …）。
+    /// ssh-gateway.log（運維用）。`kind` 是機器可讀的類別，全部列在 [`kinds::KINDS`]。訊息收成一行、有長度上限：裡面有人
+    /// 自己取的名稱。寫不進去不會讓叫這裡的事失敗。
+    /// A structured event: a row of `telepy_gateway_event` (what the Logs pages and the API read) and an sshd-style line in
+    /// ssh-gateway.log (for operators). `kind` is for programs, and every one is listed in [`kinds::KINDS`]. The message is
+    /// made one line and kept to a length: names people chose are in it. One that can't be written fails nothing.
     pub async fn event(&self, kind: &str, peer: Option<SocketAddr>, port: Option<u16>, tunnel_id: Option<i64>, message: String) {
         use crate::db::audit_chain::{self, Field, Table};
+        debug_assert!(kinds::KINDS.contains(&kind), "{kind} is not listed in gateway/kinds.rs");
+        let message = crate::util::clip(&crate::util::one_line(&message), MESSAGE_MAX_CHARS);
         let row = [
             ("at", Field::text(crate::util::now_db())),
             ("event", Field::text(kind)),

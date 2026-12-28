@@ -20,12 +20,13 @@ use serde_json::{json, Value};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::AppJson;
+use crate::access_change::Doer;
 use crate::auth::AuthUser;
 use crate::db::{self, snippets::{Fields, Snippet}, tunnels::Tunnel, users::User};
 use crate::error::{ApiError, ApiResult};
 use crate::permissions::{self, Permission};
 use crate::state::AppState;
-use crate::util::{db_to_iso_utc_z, opt_db_to_iso_utc_z};
+use crate::util::{db_to_iso_utc_z, from_to, opt_db_to_iso_utc_z, quoted};
 
 /// 每個範圍（一個人 / 一條隧道 / 全站）最多幾個。/ Snippets per scope at most.
 pub const MAX_PER_SCOPE: i64 = 200;
@@ -216,6 +217,31 @@ fn not_found() -> ApiError {
     ApiError::not_found("Snippet not found")
 }
 
+/// 全站的指令出現在每個人的終端機裡，所以它的變動在稽核日誌有一行。自己的、一條通道的不在這裡說。
+/// A site-wide command shows up in everybody's terminal, so a change to it has a line in the audit log. One's own, and a
+/// tunnel's, are not told here.
+async fn note(state: &AppState, s: &Snippet, said: String) {
+    if s.scope == Scope::Site.as_str() {
+        state.gateway.event("snippet", None, None, None, said).await;
+    }
+}
+
+/// 改了哪幾樣；都沒有變 = `None`。指令、說明和變數只說改過，不寫內容：裡面可能有密碼。
+/// Which parts changed; `None` when none did. Of the command, the description and the variables only that they did, not what is
+/// in them: that may be a password.
+fn changes(was: &Snippet, is: &Snippet) -> Option<String> {
+    let name = from_to("name", was.name.as_str(), is.name.as_str(), quoted);
+    let others = [
+        (was.command != is.command, "command"),
+        (was.description != is.description, "description"),
+        (was.variables != is.variables, "variables"),
+        (was.confirm != is.confirm, "confirmation"),
+        (was.sort_order != is.sort_order, "order"),
+    ];
+    let changed: Vec<String> = name.into_iter().chain(others.into_iter().filter(|(changed, _)| *changed).map(|(_, part)| part.to_string())).collect();
+    (!changed.is_empty()).then(|| changed.join("; "))
+}
+
 /// 一條隧道對我：(隧道, 能不能用它的片段, 能不能改)；看不到 = 404。
 /// A tunnel for me: (tunnel, may use its snippets, may edit them); invisible = 404.
 async fn tunnel_rights(state: &AppState, me: &User, id: i64) -> ApiResult<(Tunnel, bool, bool)> {
@@ -277,7 +303,7 @@ async fn list(State(state): State<AppState>, AuthUser(me): AuthUser, token: crat
 
 /// 新增片段（`scope` 預設 user；tunnel 要帶 `tunnel_id`）。/ Add a snippet (`scope` defaults to user; tunnel needs `tunnel_id`).
 #[utoipa::path(post, path = "/api/snippets", tag = "Toolbox", security(("bearer" = [])), request_body = super::schemas::SnippetInput, responses((status = 201, body = super::schemas::Snippet), (status = 400, description = "{field: [message]}, or {error, code: limit} at 200 per scope", body = Object), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn create(State(state): State<AppState>, AuthUser(me): AuthUser, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
+async fn create(State(state): State<AppState>, Doer(me, by): Doer, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
     let scope_text = body.get("scope").and_then(Value::as_str).unwrap_or("user");
     let scope = Scope::parse(scope_text).ok_or_else(|| ApiError::field("scope", "Choose user, tunnel or site."))?;
     let (user_id, tunnel_id) = match scope {
@@ -302,6 +328,7 @@ async fn create(State(state): State<AppState>, AuthUser(me): AuthUser, AppJson(b
         return Err(ApiError::new(StatusCode::BAD_REQUEST, json!({ "error": format!("There can be at most {MAX_PER_SCOPE} snippets here."), "code": "limit" })));
     }
     let row = db::snippets::create(&state.db, scope.as_str(), user_id, tunnel_id, &p.fields(), me.id).await?;
+    note(&state, &row, format!("{by} added the site-wide command {}", quoted(&row.name))).await;
     Ok((StatusCode::CREATED, Json(snippet_json(&row, true))))
 }
 
@@ -323,23 +350,28 @@ async fn editable(state: &AppState, me: &User, id: i64) -> ApiResult<Snippet> {
 
 /// 修改片段（只帶要改的欄位；範圍不能改）。/ Change a snippet (send only what changes; the scope can't change).
 #[utoipa::path(patch, path = "/api/snippets/{id}", tag = "Toolbox", security(("bearer" = [])), params(("id" = i64, Path, description = "Snippet id")), request_body = super::schemas::SnippetInput, responses((status = 200, body = super::schemas::Snippet), (status = 400, body = Object), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn update(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
-    let row = editable(&state, &me, id).await?;
+async fn update(State(state): State<AppState>, Doer(me, by): Doer, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+    let was = editable(&state, &me, id).await?;
     if let Some(s) = body.get("scope").and_then(Value::as_str) {
-        if s != row.scope {
+        if s != was.scope {
             return Err(ApiError::field("scope", "A snippet can't move to another scope; add a copy there instead."));
         }
     }
-    let p = parse_fields(&body, Some(&row))?;
+    let p = parse_fields(&body, Some(&was))?;
     let row = db::snippets::update(&state.db, id, &p.fields()).await?.ok_or_else(not_found)?;
+    if let Some(changed) = changes(&was, &row) {
+        note(&state, &row, format!("{by} changed the site-wide command {}: {changed}", quoted(&row.name))).await;
+    }
     Ok(Json(snippet_json(&row, true)))
 }
 
 /// 刪除片段。/ Delete a snippet.
 #[utoipa::path(delete, path = "/api/snippets/{id}", tag = "Toolbox", security(("bearer" = [])), params(("id" = i64, Path, description = "Snippet id")), responses((status = 204), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn destroy(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>) -> ApiResult<StatusCode> {
-    editable(&state, &me, id).await?;
-    db::snippets::delete(&state.db, id).await?;
+async fn destroy(State(state): State<AppState>, Doer(me, by): Doer, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+    let row = editable(&state, &me, id).await?;
+    if db::snippets::delete(&state.db, id).await? {
+        note(&state, &row, format!("{by} deleted the site-wide command {}", quoted(&row.name))).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

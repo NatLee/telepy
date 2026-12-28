@@ -39,7 +39,7 @@ use crate::oidc::flow::{self, Outcome, Pending, Purpose};
 use crate::oidc::roles::{self, Current, Rule, SyncPlan, Target};
 use crate::oidc::{self as proto, AuthRequest, Claims, UsernameFrom};
 use crate::state::AppState;
-use crate::util::json_str;
+use crate::util::{came_and_went, from_to, json_str, on_off, origin_only, quoted, switched};
 
 /// 綁定 cookie 只送回這條路徑底下。/ Binding cookies only travel under this path.
 const COOKIE_PATH: &str = "/api/auth/oidc";
@@ -279,9 +279,7 @@ async fn sign_in(state: &AppState, p: &Provider, claims: &Claims, id_token: &str
             };
             db::oidc::link(&state.db, p.id, u.id, &claims.sub).await.map_err(|e| fail(e.into()))?;
             tracing::info!(username = u.username, provider = p.slug, "[OIDC] Created user");
-            state.webhooks.emit(
-                crate::webhooks::Event::new(crate::webhooks::Kind::UserCreated).data(json!({ "user": u.username, "via": "sso", "provider": p.name })).link("/tunnels/admin/users"),
-            );
+            super::auth::announce_account(state, &u, &p.name, json!({ "via": "sso", "provider": p.name })).await;
             u
         }
     };
@@ -1172,6 +1170,43 @@ fn slug_taken(e: sqlx::Error) -> ApiError {
     }
 }
 
+/// 規則寫進紀錄的樣子。/ A rule as the log writes it.
+fn rule_words(rule: &Rule, known: &std::collections::HashMap<i64, String>) -> String {
+    let gives = match rule.target {
+        Target::Admin => "administrator".to_string(),
+        Target::Group(id) => known.get(&id).map_or_else(|| format!("group #{id}"), |name| quoted(name)),
+    };
+    format!("{} → {gives}", quoted(&rule.idp_group))
+}
+
+/// 這次存檔改了提供者的什麼。issuer 只寫到主機；密鑰只說換了還是拿掉了（`secret`）。
+/// What a save changed about a provider. The issuer goes no further than its host; of the secret, only whether it was replaced or removed (`secret`).
+fn changes(was: (&Provider, &[Rule]), is: (&Provider, &[Rule]), secret: Option<&str>, known: &std::collections::HashMap<i64, String>) -> Vec<String> {
+    let ((old, old_rules), (new, new_rules)) = (was, is);
+    let list = |what: &str, was: Vec<String>, is: Vec<String>| came_and_went(&was, &is).map(|said| format!("{what}: {said}"));
+    let words = |rules: &[Rule]| rules.iter().map(|r| rule_words(r, known)).collect::<Vec<_>>();
+    [
+        from_to("name", old.name.as_str(), new.name.as_str(), quoted),
+        from_to("slug", old.slug.as_str(), new.slug.as_str(), str::to_string),
+        from_to("issuer", old.issuer.as_str(), new.issuer.as_str(), origin_only),
+        from_to("client ID", old.client_id.as_str(), new.client_id.as_str(), quoted),
+        secret.map(str::to_string),
+        from_to("scopes", old.scopes.as_str(), new.scopes.as_str(), quoted),
+        from_to("user names from", old.username_from.as_str(), new.username_from.as_str(), str::to_string),
+        from_to("creating accounts", &old.create_users, &new.create_users, on_off),
+        from_to("linking by email", &old.link_by_email, &new.link_by_email, on_off),
+        list("allowed email domains", proto::parse_domains(&old.allowed_domains), proto::parse_domains(&new.allowed_domains)),
+        from_to("groups claim", old.groups_claim.as_str(), new.groups_claim.as_str(), quoted),
+        list("required groups", old.required(), new.required()),
+        list("group rules", words(old_rules), words(new_rules)),
+        from_to("signing out at the provider", &old.end_session, &new.end_session, on_off),
+        from_to("SCIM groups as", old.scim_groups_as.as_str(), new.scim_groups_as.as_str(), str::to_string),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 async fn save_secret(state: &AppState, id: i64, secret: &Option<String>) -> ApiResult<()> {
     match secret.as_deref() {
         None => Ok(()),
@@ -1203,7 +1238,7 @@ async fn admin_create(State(state): State<AppState>, AuthUser(me): AuthUser, hea
     if let Some(rules) = &form.rules {
         db::oidc::set_rules(&state.db, id, rules).await?;
     }
-    state.gateway.event("sso_provider", None, None, None, format!("{} added the sign-in provider {} ({})", me.username, form.name, form.issuer)).await;
+    state.gateway.event("sso_provider", None, None, None, format!("{} added the sign-in provider {} ({})", me.username, form.name, origin_only(&form.issuer))).await;
     let mut v = admin_json(&state, &headers).await?;
     v.put("created_id", json!(id));
     Ok(Json(v))
@@ -1232,14 +1267,23 @@ async fn admin_update(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
             return Err(would_lock_out(&stranded, format!("Turning {} off leaves {} with no way to sign in until it is back on, or until they get a reset link or a temporary password.", old.name, people(&stranded))));
         }
     }
+    let old_rules = db::oidc::rules(&state.db, id).await?;
+    let secret = match form.secret.as_deref() {
+        Some("") if !old.client_secret.is_empty() => Some("client secret removed"),
+        Some(new) if !new.is_empty() && open_secret(&state, &old).as_deref() != Some(new) => Some("a new client secret"),
+        _ => None,
+    };
     db::oidc::update(&state.db, id, &form.row()).await.map_err(slug_taken)?;
     save_secret(&state, id, &form.secret).await?;
     if let Some(rules) = &form.rules {
         db::oidc::set_rules(&state.db, id, rules).await?;
     }
-    let what = if old.enabled != form.enabled { if form.enabled { "turned on" } else { "turned off" } } else { "changed" };
-    let tail = if stranded.is_empty() { String::new() } else { format!("; left without a way to sign in: {}", crate::util::listed(&stranded, NAMES_SHOWN)) };
-    state.gateway.event("sso_provider", None, None, None, format!("{} {what} the sign-in provider {}{tail}", me.username, form.name)).await;
+    let new = db::oidc::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("No such sign-in provider."))?;
+    let changed = changes((&old, &old_rules), (&new, form.rules.as_deref().unwrap_or(&old_rules)), secret, &known);
+    if let Some((did, what)) = switched((old.enabled != new.enabled).then_some(new.enabled), &changed) {
+        let left = if stranded.is_empty() { String::new() } else { format!("; left without a way to sign in: {}", crate::util::listed(&stranded, NAMES_SHOWN)) };
+        state.gateway.event("sso_provider", None, None, None, format!("{} {did} the sign-in provider {}{what}{left}", me.username, new.name)).await;
+    }
     Ok(Json(admin_json(&state, &headers).await?))
 }
 
@@ -1346,7 +1390,9 @@ async fn scim_token_create(State(state): State<AppState>, AuthUser(me): AuthUser
 async fn scim_token_delete(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     admin_only(&me)?;
     let p = db::oidc::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("No such sign-in provider."))?;
-    db::oidc::set_scim_token(&state.db, p.id, "", "").await?;
-    state.gateway.event("scim_token", None, None, None, format!("{} removed the SCIM token of {}", me.username, p.name)).await;
+    if !p.scim_token.is_empty() {
+        db::oidc::set_scim_token(&state.db, p.id, "", "").await?;
+        state.gateway.event("scim_token", None, None, None, format!("{} removed the SCIM token of {}", me.username, p.name)).await;
+    }
     Ok(Json(admin_json(&state, &headers).await?))
 }

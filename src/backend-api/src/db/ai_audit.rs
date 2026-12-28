@@ -6,7 +6,7 @@ use sqlx::FromRow;
 
 use super::audit_chain::{self, Field, Table};
 use super::Db;
-use crate::util::now_db;
+use crate::util::{clip, now_db};
 
 /// 最多保留的列數。/ Row cap.
 pub const RETENTION_ROWS: i64 = 100_000;
@@ -57,10 +57,6 @@ pub struct Event {
 
 const T: &str = "telepy_ai_audit_event";
 
-fn clip(s: Option<&str>) -> Option<String> {
-    s.map(|s| if s.chars().count() > MAX_DETAIL_CHARS { s.chars().take(MAX_DETAIL_CHARS).collect::<String>() + "…" } else { s.to_string() })
-}
-
 pub async fn insert(db: &Db, e: NewEvent<'_>) -> sqlx::Result<i64> {
     let row = [
         ("at", Field::text(now_db())),
@@ -71,12 +67,12 @@ pub async fn insert(db: &Db, e: NewEvent<'_>) -> sqlx::Result<i64> {
         ("tunnel_id", Field::Int(e.tunnel_id)),
         ("session_id", Field::opt_text(e.session_id)),
         ("target_username", Field::opt_text(e.target_username)),
-        ("detail", Field::Text(clip(e.detail))),
+        ("detail", Field::Text(e.detail.map(|s| clip(s, MAX_DETAIL_CHARS)))),
         ("ok", Field::Bool(e.ok)),
         ("exit_code", Field::Int(e.exit_code)),
         ("duration_ms", Field::Int(e.duration_ms)),
         ("bytes_out", Field::Int(e.bytes_out)),
-        ("error", Field::Text(clip(e.error))),
+        ("error", Field::Text(e.error.map(|s| clip(s, MAX_DETAIL_CHARS)))),
         ("ip", Field::opt_text(e.ip)),
     ];
     let id = audit_chain::append(db, Table::AiAudit, &row).await?;

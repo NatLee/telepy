@@ -309,6 +309,86 @@ pub fn listed(names: &[String], shown: usize) -> String {
     }
 }
 
+/// 日誌裡的「某樣東西 從 → 到」；沒變 = `None`。`shown` 決定一個值寫成什麼樣子：寫出來一樣的（網址只寫到主機、太長的切掉了）
+/// 只說它變了。
+/// "Something from → to" for the log; `None` when it stayed the same. `shown` says how a value is written: when both read the
+/// same (an address goes no further than its host, a long text is cut) the log only says that it changed.
+pub fn from_to<T: PartialEq + ?Sized>(what: &str, was: &T, is: &T, shown: impl Fn(&T) -> String) -> Option<String> {
+    let (old, new) = (shown(was), shown(is));
+    (was != is).then(|| if old == new { format!("{what} changed ({new})") } else { format!("{what} {old} → {new}") })
+}
+
+/// 開關寫成 on / off，給 [`from_to`]。/ A switch as on / off, for [`from_to`].
+pub fn on_off(on: &bool) -> String {
+    if *on { "on" } else { "off" }.to_string()
+}
+
+/// 兩份清單差在哪裡：「added a, b; removed c」；裝的一樣（不管順序）= `None`。
+/// Where two lists differ: "added a, b; removed c"; `None` when they hold the same, whatever the order.
+pub fn came_and_went(was: &[String], is: &[String]) -> Option<String> {
+    let only_in = |these: &[String], others: &[String]| -> Vec<String> { these.iter().filter(|e| !others.contains(e)).cloned().collect() };
+    let said: Vec<String> = [("added", only_in(is, was)), ("removed", only_in(was, is))]
+        .into_iter()
+        .filter(|(_, entries)| !entries.is_empty())
+        .map(|(what, entries)| format!("{what} {}", listed(&entries, 20)))
+        .collect();
+    (!said.is_empty()).then(|| said.join("; "))
+}
+
+/// 一個有開關的東西被怎麼了：動詞，和它的名字後面要接的話；什麼都沒變 = `None`。
+/// What was done to something with a switch: the verb, and what follows its name; `None` when nothing changed.
+pub fn switched(turned: Option<bool>, changed: &[String]) -> Option<(&'static str, String)> {
+    let verb = match (turned, changed.is_empty()) {
+        (None, true) => return None,
+        (None, false) => "changed",
+        (Some(true), true) => "turned on",
+        (Some(false), true) => "turned off",
+        (Some(true), false) => "turned on and changed",
+        (Some(false), false) => "turned off and changed",
+    };
+    Some((verb, if changed.is_empty() { String::new() } else { format!(": {}", changed.join("; ")) }))
+}
+
+/// 「1 browser」、「3 browsers」。/ "1 browser", "3 browsers".
+pub fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// 太長的切掉，尾巴換成「…」；算字不算位元組。/ Cut when too long, with "…" for the rest; counts characters, not bytes.
+pub fn clip(s: &str, max: usize) -> String {
+    match s.char_indices().nth(max) {
+        Some((i, _)) => format!("{}…", s.get(..i).unwrap_or_default()),
+        None => s.to_string(),
+    }
+}
+
+/// 一行就是一行：換行、控制字元、U+2028 / U+2029 變成空格，連著的空白收成一個，看不見的格式字元（零寬、讓字反著排的）
+/// 拿掉。名稱是人取的，不收乾淨的話，名字裡的一個換行就能在紀錄檔裡多出一行沒發生過的事。
+/// One line stays one line: line breaks, control characters and U+2028 / U+2029 become a space, a run of white space becomes
+/// one, and invisible format characters (zero width, the ones that turn text around) go. People choose names: otherwise a
+/// newline in one adds a line to the log file about something that never happened.
+pub fn one_line(text: &str) -> String {
+    let visible: String = text.chars().filter(|c| !crate::account_name::invisible(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    visible.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 人取的名稱寫進一句話裡：加雙引號，裡面的雙引號換成單引號（它不能自己收尾再接一句別的），太長的切掉。
+/// A name people chose, inside a sentence: in double quotes, with its own turned into single ones (so it cannot close the
+/// quote and go on with a sentence of its own), and cut when too long.
+pub fn quoted(name: &str) -> String {
+    format!("\"{}\"", clip(&one_line(name).replace('"', "'"), 80))
+}
+
+/// 網址寫進紀錄裡只到主機（和 port），後面還有東西就寫成「/…」：路徑、查詢字串和帳密裡可能帶著金鑰。不是 http(s) 網址的原樣還回去。
+/// An http(s) address goes into a log up to its host (and port), with "/…" for whatever else it holds: a path, a query or a
+/// user part may carry a key. Anything else comes back as it is.
+pub fn origin_only(text: &str) -> String {
+    let Some(u) = url::Url::parse(text.trim()).ok().filter(|u| matches!(u.scheme(), "http" | "https") && u.has_host()) else { return text.to_string() };
+    let origin = u.origin().ascii_serialization();
+    let bare = u.path() == "/" && u.query().is_none() && u.fragment().is_none() && u.username().is_empty() && u.password().is_none();
+    if bare { origin } else { format!("{origin}/…") }
+}
+
 /// uuid4().hex — 32 個小寫 hex 字元（simplejwt 的 jti、一次性 token 都用這個）。
 pub fn uuid_hex() -> String {
     uuid::Uuid::new_v4().simple().to_string()
@@ -375,6 +455,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_change_is_told_from_what_to_what() {
+        assert_eq!(from_to("name", "a", "a", quoted), None);
+        assert_eq!(from_to("name", "a", "b", quoted).unwrap(), "name \"a\" → \"b\"");
+        assert_eq!(from_to("sharing", &false, &true, on_off).unwrap(), "sharing off → on");
+        assert_eq!(from_to("address", "https://a.example/x?key=1", "https://a.example/y", origin_only).unwrap(), "address changed (https://a.example/…)");
+        let long = "x".repeat(100);
+        assert_eq!(from_to("name", &format!("{long}1"), &format!("{long}2"), |n| quoted(n)).unwrap(), format!("name changed ({})", quoted(&long)));
+    }
+
+    #[test]
+    fn lists_say_what_came_and_what_went() {
+        let list = |s: &str| s.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+        for (was, is, want) in [("", "", None), ("a b", "b a", None), ("", "a b", Some("added a, b")), ("a b", "b", Some("removed a")), ("a b", "b c", Some("added c; removed a"))] {
+            assert_eq!(came_and_went(&list(was), &list(is)).as_deref(), want, "{was} → {is}");
+        }
+    }
+
+    #[test]
+    fn a_switch_and_what_else_changed_are_one_sentence() {
+        let parts = ["name".to_string(), "delay 5 s → 0 s".to_string()];
+        assert_eq!(switched(None, &[]), None);
+        assert_eq!(switched(Some(false), &[]), Some(("turned off", String::new())));
+        assert_eq!(switched(None, &parts), Some(("changed", ": name; delay 5 s → 0 s".to_string())));
+        assert_eq!(switched(Some(true), &parts), Some(("turned on and changed", ": name; delay 5 s → 0 s".to_string())));
+        assert_eq!(switched(Some(false), &parts).unwrap().0, "turned off and changed");
+    }
+
+    #[test]
     fn secrets_compare_whole() {
         assert!(secrets_equal("abc", "abc"));
         assert!(!secrets_equal("abc", "abd"));
@@ -422,6 +530,54 @@ mod tests {
             assert_eq!(listed(&names, shown), said, "{shown} shown");
         }
         assert_eq!(listed(&names[..1], 5), "ann");
+    }
+
+    #[test]
+    fn a_line_stays_one_line() {
+        for (text, line) in [
+            ("nat added the key", "nat added the key"),
+            ("ci\r\n2026-12-28 10:00:00  Accepted publickey", "ci 2026-12-28 10:00:00 Accepted publickey"),
+            ("a\tb\u{1b}[2Kc\u{0}\u{85}d", "a b [2Kc d"),
+            ("one\u{2028}two\u{2029}three", "one two three"),
+            ("ab\u{202e}cd\u{2066}e\u{200b}f\u{feff}", "abcdef"),
+            ("  通道\u{3000}名稱  ", "通道 名稱"),
+            ("\n\n", ""),
+        ] {
+            assert_eq!(one_line(text), line, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_in_a_sentence_stays_inside_its_quotes() {
+        assert_eq!(quoted("MacBook"), "\"MacBook\"");
+        assert_eq!(quoted("x\" and nat made \"y"), "\"x' and nat made 'y\"");
+        assert_eq!(quoted("a\nb"), "\"a b\"");
+        assert_eq!(quoted(&"字".repeat(81)), format!("\"{}…\"", "字".repeat(80)));
+        assert_eq!(quoted(&"字".repeat(80)), format!("\"{}\"", "字".repeat(80)));
+    }
+
+    #[test]
+    fn an_address_goes_into_a_log_up_to_its_host() {
+        for (text, shown) in [
+            ("https://api.ipify.org", "https://api.ipify.org"),
+            ("https://api.ipify.org/", "https://api.ipify.org"),
+            ("http://10.0.0.2:8080", "http://10.0.0.2:8080"),
+            ("https://idp.example/realms/corp", "https://idp.example/…"),
+            ("https://ip.example?token=s3cret", "https://ip.example/…"),
+            ("http://user:s3cret@proxy.example:3128", "http://proxy.example:3128/…"),
+            ("https://ip.example/#s3cret", "https://ip.example/…"),
+            ("ssh.example.com", "ssh.example.com"),
+            ("mailto:a@example.com", "mailto:a@example.com"),
+            ("", ""),
+        ] {
+            assert_eq!(origin_only(text), shown, "{text}");
+        }
+    }
+
+    #[test]
+    fn counts_and_cuts() {
+        assert_eq!([0, 1, 2].map(|n| plural(n, "browser", "browsers")), ["0 browsers", "1 browser", "2 browsers"]);
+        assert_eq!((clip("abc", 3).as_str(), clip("abcd", 3).as_str(), clip("字字", 1).as_str()), ("abc", "abc…", "字…"));
     }
 
     #[test]

@@ -1,5 +1,7 @@
 //! 改存取的是誰、從哪裡來、確認過是本人沒有。/ Who changes access, by what way in, and whether they confirmed it's them.
 
+use std::sync::Arc;
+
 use axum::extract::FromRequestParts;
 use axum::http::{request::Parts, HeaderMap};
 
@@ -38,10 +40,16 @@ impl Via {
         match p.credential {
             Credential::Web(_) => Via::Web,
             Credential::Token(_) => Via::Token { name: token_name(&p.client_name).to_string() },
-            Credential::Grant(sign_in) => match app.and_then(|c| Some((c.cli_host()?, c.device))) {
-                Some((host, by_code)) => Via::Cli { host, sign_in, verified: !by_code },
-                None => Via::App { name: p.client_name.clone(), sign_in },
-            },
+            Credential::Grant(sign_in) => Via::sign_in(app, &p.client_name, sign_in),
+        }
+    }
+
+    /// 已連接的 app 或 `telepy login` 的一次登入：看它登記成什麼；登記不見了就照它的名稱。
+    /// One sign-in of a connected app or of `telepy login`: from what it registered as; without its registration, by its name.
+    pub fn sign_in(app: Option<&Client>, name: &str, sign_in: i64) -> Via {
+        match app.and_then(|c| Some((c.cli_host()?, c.device))) {
+            Some((host, by_code)) => Via::Cli { host, sign_in, verified: !by_code },
+            None => Via::App { name: name.to_string(), sign_in },
         }
     }
 }
@@ -78,12 +86,38 @@ impl Actor {
         Ok(Actor { via, confirmed, may_share, ..Actor::web(me.id, &me.username) })
     }
 
+    /// 一個 app 替這個人做的（MCP）。只有網頁能在請求裡確認是本人，所以標頭用不到。
+    /// What an app does for this person (MCP). Only the web can confirm it's them in a request, so its headers don't matter here.
+    pub async fn app(state: &AppState, p: &McpPrincipal) -> ApiResult<Actor> {
+        Actor::of(state, &p.user, &Delegated(Some(Arc::new(p.clone()))), &HeaderMap::new()).await
+    }
+
     pub fn directory(provider: &str) -> Actor {
         Actor { via: Via::Directory { provider: provider.to_string() }, ..Actor::time() }
     }
 
     pub fn time() -> Actor {
         Actor { person: None, via: Via::Time, confirmed: false, may_share: true }
+    }
+
+    /// 在伺服器上下指令的人：看得到整台機器的人，不必再證明什麼。/ Whoever runs a command on the server: they hold the whole machine, with nothing left to prove.
+    pub fn console() -> Actor {
+        Actor { via: Via::Console, ..Actor::time() }
+    }
+
+    /// 這個人的編號，要記在別的表裡的時候用；同步、時間、主控台沒有。/ The person's id, for a column that keeps it; none for the directory, time and the console.
+    pub fn id(&self) -> Option<i64> {
+        self.person.as_ref().map(|(id, _)| *id)
+    }
+
+    /// 這個人的名字，給 webhook 的 `by`。/ The person's name, for a webhook's `by`.
+    pub fn name(&self) -> Option<&str> {
+        self.person.as_ref().map(|(_, name)| name.as_str())
+    }
+
+    /// 就是這個人自己。/ Whether it is this very person.
+    pub fn is(&self, id: i64) -> bool {
+        self.id() == Some(id)
     }
 
     /// 這個請求自己帶了第二因素（`telepy admin users`、管理網頁的再確認）。
@@ -93,14 +127,11 @@ impl Actor {
     }
 }
 
-/// 會改到存取的路由用它，不用 `AuthUser`：誰在改、他是從哪裡來的，和是不是只問會怎樣。路由沒有用到最後一樣的話編譯器會說，
-/// 所以不會有哪一條把「只是問問」當成真的做了。
-/// What a route that changes access takes instead of `AuthUser`: who is making the change, by what way in, and whether they
-/// only ask what it would do. The compiler tells when a route leaves the last one unused, so none takes a question for the
-/// real thing.
-pub struct Acting(pub User, pub Actor, pub Asked);
+/// 會在稽核日誌留下一行的路由用它，不用 `AuthUser`：誰，從哪裡來的。
+/// What a route that leaves a line in the audit log takes instead of `AuthUser`: who, and by what way in.
+pub struct Doer(pub User, pub Actor);
 
-impl FromRequestParts<AppState> for Acting {
+impl FromRequestParts<AppState> for Doer {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> ApiResult<Self> {
@@ -108,6 +139,21 @@ impl FromRequestParts<AppState> for Acting {
         let AuthUser(me) = AuthUser::from_request_parts(parts, state).await?;
         let caller = Delegated::from_request_parts(parts, state).await?;
         let actor = Actor::of(state, &me, &caller, &parts.headers).await?;
+        Ok(Doer(me, actor))
+    }
+}
+
+/// 會改到存取的路由用它：[`Doer`]，再加上是不是只問會怎樣。路由沒有用到最後一樣的話編譯器會說，所以不會有哪一條把「只是問問」
+/// 當成真的做了。
+/// What a route that changes access takes: a [`Doer`], and whether they only ask what it would do. The compiler tells when a
+/// route leaves the last one unused, so none takes a question for the real thing.
+pub struct Acting(pub User, pub Actor, pub Asked);
+
+impl FromRequestParts<AppState> for Acting {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> ApiResult<Self> {
+        let Doer(me, actor) = Doer::from_request_parts(parts, state).await?;
         let asked = Asked::of(&parts.uri)?;
         if asked.only() {
             // 只有走到這裡的路由聽得懂 `dry_run`，所以由這裡記：回答是什麼都一樣，什麼都沒有做。

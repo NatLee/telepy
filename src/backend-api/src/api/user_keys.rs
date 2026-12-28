@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 
 use super::serialize::user_key_json;
 use super::AppJson;
+use crate::access_change::{Actor, Doer};
 use crate::auth::extractor::Delegated;
 use crate::auth::AuthUser;
 use crate::db::{self, keys::UserKey, tunnels::key_pattern, Db};
@@ -17,7 +18,7 @@ use crate::device_keys::authorized_keys::{parse_public_key, weak_key_reason};
 use crate::error::{is_unique_violation, ApiError, ApiResult};
 use crate::state::AppState;
 use utoipa_axum::{router::OpenApiRouter, routes};
-use crate::util::json_str;
+use crate::util::{from_to, json_str, quoted, utc_minutes};
 use crate::expiry::{check_expiry, parse_expiry};
 use chrono::Utc;
 
@@ -171,6 +172,35 @@ async fn own_key(state: &AppState, user_id: i64, id: i64) -> ApiResult<UserKey> 
     db::keys::user_key_by_id(&state.db, user_id, id).await?.ok_or_else(ApiError::drf_not_found)
 }
 
+/// 個人金鑰進得了這個人連得到的每台裝置：加了、換了、改名、改期限、刪了，稽核日誌各有一行。
+/// A personal key opens every device its owner reaches: adding, replacing, renaming it, another end and removing it each have a
+/// line in the audit log.
+async fn note(state: &AppState, by: &Actor, did: &str, k: &UserKey, tail: String) {
+    state.gateway.event("user_key", None, None, None, format!("{by} {did} the personal SSH key {}{tail}", quoted(&k.host_friendly_name))).await;
+}
+
+fn fingerprint(k: &UserKey) -> String {
+    parse_public_key(&k.key).map(|p| p.fingerprint).unwrap_or_default()
+}
+
+fn end(k: &UserKey) -> String {
+    k.expires_at.as_deref().map_or_else(|| "no end".to_string(), utc_minutes)
+}
+
+/// 改了什麼；它開得了的東西沒有變 = `None`（說明、放在哪個金鑰群組、公鑰的註解不算）。
+/// What changed; `None` when nothing about what it opens did (its note, its key groups and the public key's comment don't count).
+fn changes(was: &UserKey, is: &UserKey) -> Option<String> {
+    let changed: Vec<String> = [
+        from_to("name", was.host_friendly_name.as_str(), is.host_friendly_name.as_str(), quoted),
+        from_to("key", &fingerprint(was), &fingerprint(is), String::clone),
+        from_to("end", &end(was), &end(is), String::clone),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!changed.is_empty()).then(|| changed.join("; "))
+}
+
 /// 用 russh 解析公鑰：格式、強度（拒收 DSA / 短 RSA）、與既有金鑰重複（不看 comment）。回傳去掉前後空白的那一行。
 /// `owner` 自己隧道的裝置金鑰可以：那台電腦已經是一條隧道，現在也要拿它連別的裝置（gateway 給這把金鑰兩個身分）。
 /// 別人的隧道金鑰、任何隧道的服務金鑰、Telepy 的服務金鑰都不行。
@@ -250,10 +280,12 @@ pub async fn insert_new(db: &Db, user_id: i64, k: &NewKey) -> ApiResult<UserKey>
 }
 
 #[utoipa::path(post, path = "/api/reverse/user/keys", tag = "Reverse Server Keys", security(("bearer" = [])), request_body = super::schemas::UserKeyWrite, responses((status = 201, body = super::schemas::UserKey), (status = 400, description = "Validation error {field: [message]}", body = Object)))]
-async fn create(State(state): State<AppState>, AuthUser(user): AuthUser, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
+async fn create(State(state): State<AppState>, Doer(user, by): Doer, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
     let new = prepare_new(&state.db, &body, user.id).await?;
     let groups = group_choice(&state, user.id, None, &body).await?;
     let k = insert_new(&state.db, user.id, &new).await?;
+    let until = if k.expires_at.is_some() { "until " } else { "" };
+    note(&state, &by, "added", &k, format!(" ({}), {until}{}", fingerprint(&k), end(&k))).await;
     // 放進金鑰群組：那些群組授予的裝置都會裝上它。/ Into key groups: every device those groups are granted to gets it.
     if let Some(groups) = groups.filter(|g| !g.is_empty()) {
         set_groups(&state, k.id, &groups).await?;
@@ -275,8 +307,8 @@ async fn retrieve(State(state): State<AppState>, AuthUser(user): AuthUser, Path(
 }
 
 #[utoipa::path(patch, path = "/api/reverse/user/keys/{id}", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Key id")), request_body = super::schemas::UserKeyPatch, responses((status = 200, body = super::schemas::UserKey), (status = 404, body = super::schemas::ErrorBody)))]
-async fn update(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
-    own_key(&state, user.id, id).await?;
+async fn update(State(state): State<AppState>, Doer(user, by): Doer, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+    let was = own_key(&state, user.id, id).await?;
     let groups = group_choice(&state, user.id, Some(id), &body).await?;
     let name = json_str(&body, "host_friendly_name");
     let key = match json_str(&body, "key") {
@@ -303,6 +335,9 @@ async fn update(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id
     )
     .await
     .map_err(unique_error)?;
+    if let Some(changed) = changes(&was, &k) {
+        note(&state, &by, "changed", &k, format!(": {changed}")).await;
+    }
     // 群組先換好，再為新公鑰同步：剛離開的群組不會先拿到新的那把。/ Groups first, then sync for new key material: a group
     // the key just left never receives the new one first.
     if let Some(groups) = groups {
@@ -319,18 +354,20 @@ async fn update(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id
 }
 
 #[utoipa::path(put, path = "/api/reverse/user/keys/{id}", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Key id")), request_body = super::schemas::UserKeyWrite, responses((status = 200, body = super::schemas::UserKey), (status = 404, body = super::schemas::ErrorBody)))]
-async fn replace(state: State<AppState>, user: AuthUser, id: Path<i64>, body: AppJson<Value>) -> ApiResult<Json<Value>> {
-    update(state, user, id, body).await
+async fn replace(state: State<AppState>, who: Doer, id: Path<i64>, body: AppJson<Value>) -> ApiResult<Json<Value>> {
+    update(state, who, id, body).await
 }
 
 #[utoipa::path(delete, path = "/api/reverse/user/keys/{id}", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Key id")), responses((status = 204, description = "Deleted"), (status = 404, body = super::schemas::ErrorBody)))]
-async fn destroy(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>) -> ApiResult<StatusCode> {
-    own_key(&state, user.id, id).await?;
+async fn destroy(State(state): State<AppState>, Doer(user, by): Doer, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+    let k = own_key(&state, user.id, id).await?;
     // 先記下用到它的裝置：刪掉之後由同步把它從那些裝置移除。/ Devices that must drop this key.
     let tunnels = db::device_keys::tunnels_with_key(&state.db, id).await?;
     db::device_keys::delete_entries_for_key(&state.db, id).await?;
     db::groups::forget_key(&state.db, id).await?;
-    db::keys::user_key_delete(&state.db, id).await?;
+    if db::keys::user_key_delete(&state.db, id).await? {
+        note(&state, &by, "removed", &k, format!(" ({})", fingerprint(&k))).await;
+    }
     state.device_keys.kick_many(tunnels);
     // 用這把金鑰登入的筆電 ssh 現在就結束（不等 10 秒一輪的檢查）。/ The laptop ssh this key signed in ends now (not at the 10 s pass).
     crate::access_recheck::kick(&state, None, Some(user.id));

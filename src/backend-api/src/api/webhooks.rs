@@ -17,7 +17,7 @@ use crate::auth::AuthUser;
 use crate::db::{self, users::User, webhooks::{DeliveryRow, Fields, OptOut, WebhookRow, MODE_DEFAULT, MODE_ENFORCED}};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
-use crate::util::{db_to_iso_utc_z, opt_db_to_iso_utc_z};
+use crate::util::{came_and_went, db_to_iso_utc_z, from_to, listed, opt_db_to_iso_utc_z, origin_only, quoted, switched};
 use crate::webhooks::{catalog, format::Format, target, text::Lang, validate_headers, Event, Header, Hook, How, Kind};
 
 const NAME_MAX: usize = 80;
@@ -366,11 +366,48 @@ async fn parse_form(state: &AppState, me: &User, site: bool, body: &Value, curre
     Ok(Form { name, url, format, language, events, all_tunnels, tunnel_ids, delay, enabled, mode, headers })
 }
 
-/// 全站 webhook 的變動記進 Logs（管理員看得到）。/ Site webhook changes go to the Logs (admins see them).
-async fn log_site(state: &AppState, me: &User, verb: &str, row: &WebhookRow) {
+/// 全站 webhook 的變動記進 Logs（管理員看得到）；`what` 接在它的名字後面。
+/// Site webhook changes go to the Logs (admins see them); `what` follows its name.
+async fn log_site(state: &AppState, me: &User, verb: &str, row: &WebhookRow, what: &str) {
     if row.is_site() {
-        state.gateway.event("webhook", None, None, None, format!("{} {verb} the site-wide webhook \"{}\" ({})", me.username, row.name, host_of(&row.url))).await;
+        state.gateway.event("webhook", None, None, None, format!("{} {verb} the site-wide webhook {} ({}){what}", me.username, quoted(&row.name), host_of(&row.url))).await;
     }
+}
+
+/// 存檔前後的一個 webhook：那一列、限定的通道、解開的 header。/ A webhook before or after a save: its row, the tunnels it is limited to, its opened headers.
+struct Saved<'a> {
+    row: &'a WebhookRow,
+    tunnels: &'a [i64],
+    headers: Option<Vec<Header>>,
+}
+
+/// 這次存檔改了什麼（開關另外說）。地址只寫到主機；header 只說改過，裡面是金鑰。
+/// What a save changed (its switch is told apart). The address goes no further than its host; of the headers, which hold keys, only that they changed.
+fn changes(was: &Saved<'_>, is: &Saved<'_>, names: &HashMap<i64, String>) -> Vec<String> {
+    let (old, new) = (was.row, is.row);
+    let named = |ids: &[i64]| -> Vec<String> { ids.iter().map(|t| names.get(t).cloned().unwrap_or_else(|| format!("#{t}"))).collect() };
+    let events = |row: &WebhookRow| -> Vec<String> { catalog::parse_list(&row.events).iter().map(|k| k.name().to_string()).collect() };
+    let tunnels = match (old.all_tunnels, new.all_tunnels) {
+        (true, true) => None,
+        (false, false) => came_and_went(&named(was.tunnels), &named(is.tunnels)).map(|said| format!("tunnels: {said}")),
+        (true, false) => Some(format!("only for {}", listed(&named(is.tunnels), 20))),
+        (false, true) => Some("for every tunnel".to_string()),
+    };
+    let mode = if new.is_enforced() { "enforced (tunnel owners can no longer opt out)" } else { "tunnel owners may opt out" };
+    [
+        from_to("name", old.name.as_str(), new.name.as_str(), quoted),
+        from_to("address", old.url.as_str(), new.url.as_str(), origin_only),
+        from_to("format", old.format.as_str(), new.format.as_str(), str::to_string),
+        from_to("language", old.language.as_str(), new.language.as_str(), str::to_string),
+        came_and_went(&events(old), &events(new)).map(|said| format!("events: {said}")),
+        tunnels,
+        from_to("delay", &old.delay, &new.delay, |secs| format!("{secs} s")),
+        (was.headers != is.headers).then(|| "headers".to_string()),
+        (old.mode != new.mode).then(|| mode.to_string()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// 我的 webhook、（管理員）全站 webhook、兩個範圍的事件目錄與網站的限制。
@@ -466,7 +503,7 @@ async fn create(State(state): State<AppState>, AuthUser(me): AuthUser, AppJson(b
     }
     let secret = state.webhooks.rotate_secret(row.id).await?;
     state.webhooks.invalidate();
-    log_site(&state, &me, "added", &row).await;
+    log_site(&state, &me, "added", &row, "").await;
     let row = db::webhooks::by_id(&state.db, row.id).await?.ok_or_else(not_found)?;
     Ok((StatusCode::CREATED, Json(json!({ "webhook": one_json(&state, &row).await?, "secret": secret }))))
 }
@@ -480,22 +517,24 @@ async fn retrieve(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id
 /// 修改（只帶要改的欄位）。重新開啟會清掉「一直失敗而暫停」。/ Change it (send only what changes); re-enabling clears a pause.
 #[utoipa::path(patch, path = "/api/webhooks/{id}", tag = "Webhooks", security(("bearer" = [])), params(("id" = i64, Path)), request_body = super::schemas::WebhookInput, responses((status = 200, body = super::schemas::Webhook), (status = 400, description = "{field: [message], code?}", body = Object), (status = 404, body = super::schemas::ErrorBody)))]
 async fn update(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
-    let row = manageable(&state, &me, id).await?;
+    let was = manageable(&state, &me, id).await?;
     let tunnels = db::webhooks::tunnels_of(&state.db, id).await?;
-    let form = parse_form(&state, &me, row.is_site(), &body, Some((&row, tunnels))).await?;
+    let form = parse_form(&state, &me, was.is_site(), &body, Some((&was, tunnels.clone()))).await?;
     let events = catalog::join_list(&form.events);
     db::webhooks::update(&state.db, id, &form.fields(&events)).await?;
-    let mode_changed = row.is_site() && row.mode != form.mode;
     db::webhooks::set_tunnels(&state.db, id, &form.tunnel_ids).await?;
     if let Some(h) = &form.headers {
         state.webhooks.set_headers(id, h).await?;
     }
     state.webhooks.invalidate();
     let row = db::webhooks::by_id(&state.db, id).await?.ok_or_else(not_found)?;
-    log_site(&state, &me, "changed", &row).await;
-    if mode_changed {
-        let verb = if row.is_enforced() { "enforced (tunnel owners can no longer opt out of)" } else { "let tunnel owners opt out of" };
-        log_site(&state, &me, verb, &row).await;
+    if row.is_site() {
+        let before = Saved { row: &was, tunnels: &tunnels, headers: state.webhooks.headers(&was) };
+        let after = Saved { row: &row, tunnels: &form.tunnel_ids, headers: state.webhooks.headers(&row) };
+        let changed = changes(&before, &after, &tunnel_names(&state).await?);
+        if let Some((did, what)) = switched((was.enabled != row.enabled).then_some(row.enabled), &changed) {
+            log_site(&state, &me, did, &row, &what).await;
+        }
     }
     Ok(Json(one_json(&state, &row).await?))
 }
@@ -505,7 +544,7 @@ async fn destroy(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id)
     let row = manageable(&state, &me, id).await?;
     db::webhooks::delete(&state.db, id).await?;
     state.webhooks.invalidate();
-    log_site(&state, &me, "removed", &row).await;
+    log_site(&state, &me, "removed", &row, "").await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -562,7 +601,7 @@ async fn get_secret(State(state): State<AppState>, AuthUser(me): AuthUser, Path(
 async fn rotate_secret(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     let row = manageable(&state, &me, id).await?;
     let secret = state.webhooks.rotate_secret(row.id).await?;
-    log_site(&state, &me, "rotated the signing secret of", &row).await;
+    log_site(&state, &me, "rotated the signing secret of", &row, "").await;
     Ok(Json(json!({ "secret": secret })))
 }
 

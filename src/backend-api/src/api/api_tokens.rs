@@ -25,7 +25,7 @@ use crate::db::{self, api_tokens::ApiToken, users::User};
 use crate::error::{ApiError, ApiResult};
 use crate::permissions;
 use crate::state::AppState;
-use crate::util::{db_time, db_to_iso_utc_z, opt_db_to_iso_utc_z};
+use crate::util::{db_time, db_to_iso_utc_z, opt_db_to_iso_utc_z, plural};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -164,6 +164,13 @@ async fn list_json(state: &AppState, user_id: i64) -> ApiResult<Value> {
     Ok(Value::Array(out))
 }
 
+/// 撤銷的那一行怎麼指出是哪一把，和一起結束了幾個 session：「tpt_96zbYI…; 2 sessions closed」。
+/// How the line about a revoked token tells which one it was, and how many sessions ended with it: "tpt_96zbYI…; 2 sessions closed".
+pub(super) fn ended(t: &ApiToken, sessions: usize) -> String {
+    let closed = if sessions == 0 { String::new() } else { format!("; {} closed", plural(sessions, "session", "sessions")) };
+    format!("{}…{closed}", t.prefix)
+}
+
 /// 撤銷一把：寫 DB、清快取、關掉它開的 session、記事件。/ Revoke one: DB, cache, its sessions, an event.
 async fn revoke(state: &AppState, t: &ApiToken, by: &User) -> ApiResult<()> {
     if !db::api_tokens::revoke(&state.db, t.id).await? {
@@ -171,8 +178,12 @@ async fn revoke(state: &AppState, t: &ApiToken, by: &User) -> ApiResult<()> {
     }
     state.api_tokens.invalidate();
     let closed = crate::ai::close_for(state, Credential::Token(t.id), crate::ai::CloseReason::Revoked).await;
-    let owner = if by.id == t.user_id { String::new() } else { format!(" of user #{}", t.user_id) };
-    state.gateway.event("api_token", None, None, None, format!("{} revoked the API token \"{}\"{owner} ({}…; {closed} session(s) closed)", by.username, t.name, t.prefix)).await;
+    let of = match db::users::by_id(&state.db, t.user_id).await? {
+        _ if by.id == t.user_id => String::new(),
+        Some(owner) => format!(" of {}", owner.username),
+        None => format!(" of user #{}", t.user_id),
+    };
+    state.gateway.event("api_token", None, None, None, format!("{} revoked the API token \"{}\"{of} ({})", by.username, t.name, ended(t, closed))).await;
     Ok(())
 }
 

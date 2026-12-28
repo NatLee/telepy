@@ -48,7 +48,7 @@ pub fn judge(before: &World, after: &World, lines: &[Line], actor: &Actor, chang
         Via::Cli { .. } | Via::Token { .. } | Via::App { .. } => false,
         Via::Directory { .. } | Via::Time | Via::Console => return None,
     };
-    let me = actor.person.as_ref().map(|(id, _)| *id);
+    let me = actor.id();
     // 照輪到的時候讀的來看：排隊的時候帳號被停用的人，什麼都不能再改；被拿掉「管理」的人，改不了那條通道。
     // Judged by what was read once it was their turn: someone whose account was switched off while they waited changes
     // nothing any more, and someone who lost ADMIN nothing on that tunnel.
@@ -198,7 +198,7 @@ pub(crate) mod tests {
             ("an app", alice(Via::App { name: "notes".into(), sign_in: 44 })),
             ("the company directory", Actor::directory("Keycloak")),
             ("time", Actor::time()),
-            ("the console", Actor { via: Via::Console, ..Actor::time() }),
+            ("the console", Actor::console()),
         ];
         for (_, actor) in &all {
             match actor.via {

@@ -221,12 +221,12 @@ pub async fn inactive_ids(db: &Db) -> sqlx::Result<std::collections::HashSet<i64
 }
 
 /// 是不是管理員；跟第一位使用者一樣，superuser 同時是 staff。啟用、停用帳號不在這裡：那會牽動他建的群組，走
-/// `access_recheck::{enable, disable}`。
+/// `access_recheck::{enable, disable}`。回這一次有沒有改變。
 /// Administrator or not; like the first user, a superuser is staff too. Switching an account on or off is not here: the groups
-/// they made follow it, so that goes through `access_recheck::{enable, disable}`.
-pub async fn set_superuser(db: &Db, id: i64, on: bool) -> sqlx::Result<()> {
-    sqlx::query("UPDATE auth_user SET is_superuser = ?, is_staff = ? WHERE id = ?").bind(on).bind(on).bind(id).execute(&db.write).await?;
-    Ok(())
+/// they made follow it, so that goes through `access_recheck::{enable, disable}`. Returns whether this changed anything.
+pub async fn set_superuser(db: &Db, id: i64, on: bool) -> sqlx::Result<bool> {
+    let done = sqlx::query("UPDATE auth_user SET is_superuser = ?, is_staff = ? WHERE id = ? AND is_superuser <> ?").bind(on).bind(on).bind(id).bind(on).execute(&db.write).await?;
+    Ok(done.rows_affected() > 0)
 }
 
 // ---------------------------------------------------------------- settings

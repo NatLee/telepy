@@ -367,21 +367,22 @@ pub async fn grants(db: &Db) -> sqlx::Result<Vec<GrantRow>> {
     .await
 }
 
-/// `allowed` = None 刪掉那一列（回到「沿用」）。/ `allowed` = None removes the row (back to "inherit").
-pub async fn set_grant(db: &Db, subject_kind: &str, subject_id: i64, feature: &str, allowed: Option<bool>) -> sqlx::Result<()> {
-    match allowed {
+/// `allowed` = None 刪掉那一列（回到「沿用」）。回傳有沒有改到什麼。
+/// `allowed` = None removes the row (back to "inherit"). Whether it changed anything.
+pub async fn set_grant(db: &Db, subject_kind: &str, subject_id: i64, feature: &str, allowed: Option<bool>) -> sqlx::Result<bool> {
+    let done = match allowed {
         None => {
             sqlx::query(&format!("DELETE FROM {GRANT} WHERE subject_kind = ? AND subject_id = ? AND feature = ?"))
                 .bind(subject_kind)
                 .bind(subject_id)
                 .bind(feature)
                 .execute(&db.write)
-                .await?;
+                .await?
         }
         Some(a) => {
             sqlx::query(&format!(
                 "INSERT INTO {GRANT} (subject_kind, subject_id, feature, allowed, updated_at) VALUES (?, ?, ?, ?, ?) \
-                 ON CONFLICT (subject_kind, subject_id, feature) DO UPDATE SET allowed = excluded.allowed, updated_at = excluded.updated_at"
+                 ON CONFLICT (subject_kind, subject_id, feature) DO UPDATE SET allowed = excluded.allowed, updated_at = excluded.updated_at WHERE allowed <> excluded.allowed"
             ))
             .bind(subject_kind)
             .bind(subject_id)
@@ -389,10 +390,10 @@ pub async fn set_grant(db: &Db, subject_kind: &str, subject_id: i64, feature: &s
             .bind(a)
             .bind(crate::util::now_db())
             .execute(&db.write)
-            .await?;
+            .await?
         }
-    }
-    Ok(())
+    };
+    Ok(done.rows_affected() > 0)
 }
 
 #[cfg(test)]

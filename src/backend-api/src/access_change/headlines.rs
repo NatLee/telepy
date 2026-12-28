@@ -21,7 +21,7 @@ pub struct Headline {
 }
 
 pub fn headlines(before: &World, after: &World, by: &Actor, changes: &[Change]) -> Vec<Headline> {
-    let say = Say { before, after, by: words::actor(by), actor: by };
+    let say = Say { before, after, by };
     if by.via == Via::Time {
         return say.ran_out();
     }
@@ -31,8 +31,7 @@ pub fn headlines(before: &World, after: &World, by: &Actor, changes: &[Change]) 
 struct Say<'a> {
     before: &'a World,
     after: &'a World,
-    by: String,
-    actor: &'a Actor,
+    by: &'a Actor,
 }
 
 fn on(tunnel: i64, text: String) -> Headline {
@@ -112,7 +111,7 @@ impl Say<'_> {
         let Some(g) = self.group(group) else { return Vec::new() };
         let names = |of: Vec<&i64>| of.into_iter().map(|p| self.after.name(*p)).collect::<Vec<_>>().join(", ");
         if let Some(maker) = g.maker {
-            let me = self.actor.person.as_ref().filter(|(me, _)| was.contains(me) && !is.contains(me));
+            let me = self.by.person.as_ref().filter(|(me, _)| was.contains(me) && !is.contains(me));
             let shared = self.before.shares.values().filter(|s| s.group == group && me.is_some());
             return shared.map(|s| on(s.tunnel, format!("{} left {}'s personal group \"{}\"", self.by, self.after.name(maker), g.label))).collect();
         }

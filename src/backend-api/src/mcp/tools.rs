@@ -218,8 +218,12 @@ impl TelepyMcp {
         let opts = crate::api::tunnels::DeleteOptions { remove_device_keys: Some(args.remove_device_keys.unwrap_or(true)), remove_service: Some(args.remove_service.unwrap_or(true)), stop_when_unseen: Some(!args.delete_when_unseen.unwrap_or(false)), ..Default::default() };
         // 跟 REST 一樣在自己的 task 裡跑到完：客戶端等不及走了，刪除也不會停在半路。/ As over REST, in a task of its
         // own to the end: a client that stops waiting does not leave the delete half done.
-        let (state, user, id) = (self.state.clone(), p.user.clone(), tunnel.id);
-        let out = crate::api::detached::to_the_end(async move { crate::api::tunnels::destroy_now(&state, &user, id, opts, crate::api::tunnels::DeletedBy::Credential, Default::default()).await }).await;
+        let (state, app, id) = (self.state.clone(), p.clone(), tunnel.id);
+        let out = crate::api::detached::to_the_end(async move {
+            let by = crate::access_change::Actor::app(&state, &app).await?;
+            crate::api::tunnels::destroy_now(&state, &app.user, id, opts, &by, Default::default()).await
+        })
+        .await;
         let (report, error) = match out {
             Ok(Ok(axum::Json(report))) => (Some(report), None),
             Ok(Err(e)) => {

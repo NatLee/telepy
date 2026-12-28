@@ -163,8 +163,8 @@ pub async fn user_key_update(
     sqlx::query_as(&format!("SELECT {UK_COLS} FROM {UK} WHERE id = ?")).bind(id).fetch_one(&db.read).await
 }
 
-pub async fn user_key_delete(db: &Db, id: i64) -> sqlx::Result<()> {
-    sqlx::query(&format!("DELETE FROM {UK} WHERE id = ?")).bind(id).execute(&db.write).await?;
-    Ok(())
+/// 刪掉；回傳是不是這一次刪的。/ Delete; returns whether this call did it.
+pub async fn user_key_delete(db: &Db, id: i64) -> sqlx::Result<bool> {
+    Ok(sqlx::query(&format!("DELETE FROM {UK} WHERE id = ?")).bind(id).execute(&db.write).await?.rows_affected() > 0)
 }
 
