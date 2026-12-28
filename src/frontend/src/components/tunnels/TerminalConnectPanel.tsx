@@ -116,7 +116,7 @@ export function TerminalConnectPage() {
                                     </Link>
                                 ) : undefined}
                             >
-                                <SelectBox value={host ? String(host.id) : ""} onValueChange={(v) => actions.setHost(v ? Number(v) : null)} disabled={!tunnel} wrapValue className="h-auto min-h-9">
+                                <SelectBox value={host ? String(host.id) : ""} onValueChange={(v) => actions.setHost(v ? Number(v) : null)} disabled={!tunnel} wrapValue className="h-auto min-h-9 [&>button]:min-h-9">
                                     <option value="">{t("connect.targetDevice")}</option>
                                     {tunnel?.hosts.map((h) => (
                                         <option key={h.id} value={h.id}>

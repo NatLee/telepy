@@ -25,4 +25,6 @@ export const connect = {
     "connect.summaryDevice": "Your browser → Telepy → {device} as {account}",
     "connect.summaryLan": "Your browser → Telepy → {device} as {account} → {target} as {login}",
     "connect.open": "Open terminal",
+    "connect.settings": "Settings",
+    "connect.via": "via {device}",
 } as const;

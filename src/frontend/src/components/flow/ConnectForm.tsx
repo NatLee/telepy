@@ -62,7 +62,7 @@ function ConnectPath({ tunnel, online, rtt, hop, target, summary }: PathProps) {
                     </FlowPath>
                 </div>
                 <p className={cn("flex items-start gap-2 text-sm text-muted-foreground", !tight && "@3xl:hidden")}>
-                    <span className="mt-1.5 shrink-0"><StatusDot online={online} /></span>
+                    <span className="flex h-[1lh] shrink-0 items-center"><StatusDot online={online} /></span>
                     <span className="min-w-0 [overflow-wrap:anywhere]">
                         {summary}
                         <span className={cn("ml-2 whitespace-nowrap", STATE_TONE[device])}>{deviceText}{ms ? ` · ${ms}` : ""}</span>
@@ -155,7 +155,7 @@ export function DeviceFields({ tunnels, tunnel, onTunnel, account, onAccount, ac
     return (
         <div className="grid grid-cols-[minmax(0,1fr)] gap-4 @lg:grid-cols-2">
             <Field id={`${idPrefix}-device`} label={t("connect.device")}>
-                <SelectBox value={tunnel ? String(tunnel.id) : ""} onValueChange={(v) => onTunnel(Number(v))} wrapValue className="h-auto min-h-9">
+                <SelectBox value={tunnel ? String(tunnel.id) : ""} onValueChange={(v) => onTunnel(Number(v))} wrapValue className="h-auto min-h-9 [&>button]:min-h-9">
                     {!tunnel && <option value="">—</option>}
                     {tunnels.map((tn) => tunnelOption({ id: tn.id, name: tn.name, port: tn.reverse_port, online: tn.online, note: tn.online === false ? t("desktop.offlineShort") : null }))}
                 </SelectBox>

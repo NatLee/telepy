@@ -12,7 +12,6 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { CheckCircle2, ChevronDown, ExternalLink, KeyRound, Loader2, Monitor, RefreshCw, ScreenShare, Settings2, Waypoints, XCircle } from "lucide-react";
-import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Field } from "@/components/ui/field";
@@ -20,13 +19,13 @@ import { Input } from "@/components/ui/input";
 import { SelectBox } from "@/components/ui/select-box";
 import { Segmented } from "@/components/ui/segmented";
 import { ConnectForm, ConnectGroup, DeviceFields } from "@/components/flow/ConnectForm";
+import { ClipboardField, QualityField, SoundField, type PageActions, type PageState } from "@/components/desktop/DesktopFields";
 import { loadGuacamole } from "@/components/desktop/DesktopViewer";
 import { SCALE_LABEL } from "@/components/desktop/DisplaySettings";
 import { RustDeskSetup } from "@/components/desktop/RustDeskSetup";
 import { openPreferences } from "@/components/layout/UserPreferencesModal";
 import { CommandBar } from "@/components/cheatsheet/CommandView";
-import type { useDesktopPage } from "@/hooks/useDesktopPage";
-import { CLIPBOARD_LABEL, CLIPBOARD_VALUES, clipboardAllowed, desktopPorts, isValidPort, isWslKernel, QUALITY_HINT, QUALITY_LABEL, QUALITY_VALUES, RUSTDESK_PORT, soundAvailable, type ClipboardPolicy, type DesktopMode } from "@/lib/desktop";
+import { CLIPBOARD_LABEL, desktopPorts, isValidPort, isWslKernel, QUALITY_LABEL, RUSTDESK_PORT, soundAvailable, type DesktopMode } from "@/lib/desktop";
 import { followsWindow, sizeLabel } from "@/lib/desktopDisplay";
 import { isMacPlatform } from "@/lib/desktopSound";
 import { buildSegments } from "@/lib/forwardRecipes";
@@ -39,39 +38,9 @@ import type { TranslationKey } from "@/locales/en";
 
 const MODE_LABEL: Record<DesktopMode, string> = { rdp: "RDP", vnc: "VNC", rustdesk: "RustDesk" };
 
-type PageState = ReturnType<typeof useDesktopPage>["state"];
-type PageActions = ReturnType<typeof useDesktopPage>["actions"];
-
 /** 縮放那一項的字：「符合視窗」或百分比。/ The scale choice in words, or its percentage. */
 function scaleText(t: ReturnType<typeof useI18n>["t"], display: PageState["display"]): string {
     return display.scale === "custom" ? `${display.percent}%` : t(SCALE_LABEL[display.scale]);
-}
-
-const CLIPBOARD_HINT: Record<"guacd" | "rustdesk", Record<ClipboardPolicy, TranslationKey>> = {
-    guacd: { both: "desktop.clipboard.hint.both", to_remote: "desktop.clipboard.hint.toRemote", off: "desktop.clipboard.hint.off" },
-    rustdesk: { both: "desktop.clipboard.hint.rdBoth", to_remote: "desktop.clipboard.hint.rdToRemote", off: "desktop.clipboard.hint.off" },
-};
-
-/**
- * 剪貼簿方向：每個人自己選（存在帳號上，偏好設定裡是同一個值），超過站台上限的選項關掉並說明。
- * The clipboard direction: the user's own (saved on the account, the same value as in Preferences); choices above
- * the site's limit are disabled and the hint says why.
- */
-function ClipboardField({ state, actions, rustdesk }: { state: PageState; actions: PageActions; rustdesk: boolean }) {
-    const { t } = useI18n();
-    const { clipboard } = state;
-    const options = CLIPBOARD_VALUES.map((v) => ({ value: v, label: t(CLIPBOARD_LABEL[v]), disabled: !clipboardAllowed(v, clipboard.limit) }));
-    const hint = (
-        <>
-            {t(CLIPBOARD_HINT[rustdesk ? "rustdesk" : "guacd"][clipboard.effective])}
-            {clipboard.limit !== "both" && <> {t("desktop.clipboard.limited", { limit: t(CLIPBOARD_LABEL[clipboard.limit]) })}</>}
-        </>
-    );
-    return (
-        <Field label={t("desktop.field.clipboard")} hint={hint}>
-            <Segmented options={options} value={clipboard.effective} onChange={(v) => void actions.setClipboard(v)} fullWidth size="sm" aria-label={t("desktop.field.clipboard")} />
-        </Field>
-    );
 }
 
 /** 哪個桌面：目標、協定、埠。/ Which desktop: target, protocol and port. */
@@ -95,7 +64,7 @@ function DesktopFields({ state, actions, onCompare }: { state: PageState; action
                     </Link>
                 ) : undefined}
             >
-                <SelectBox value={host ? String(host.id) : ""} onValueChange={(v) => actions.setHost(v ? Number(v) : null)} disabled={!tunnel} wrapValue className="h-auto min-h-9">
+                <SelectBox value={host ? String(host.id) : ""} onValueChange={(v) => actions.setHost(v ? Number(v) : null)} disabled={!tunnel} wrapValue className="h-auto min-h-9 [&>button]:min-h-9">
                     <option value="">{t("desktop.target.device")}</option>
                     {tunnel?.hosts.map((h) => {
                         const seen = desktopPorts(h.open_ports).map((d) => `${MODE_LABEL[d.protocol]} ${d.port}`).join(", ");
@@ -110,7 +79,7 @@ function DesktopFields({ state, actions, onCompare }: { state: PageState; action
             <div className="space-y-1.5">
                 <div className="grid grid-cols-[minmax(0,1fr)] gap-4 @lg:grid-cols-[minmax(0,1fr)_8rem]">
                     <Field label={t("desktop.field.protocol")}>
-                        <Segmented options={protocols} value={form.protocol} onChange={actions.setProtocol} wrap className="flex w-full [&>button]:flex-auto @max-lg:[&>button]:px-1.5" aria-label={t("desktop.field.protocol")} />
+                        <Segmented options={protocols} value={form.protocol} onChange={actions.setProtocol} wrap className="flex w-full [&>button]:flex-auto [&>button]:[overflow-wrap:normal] @max-sm:[&>button]:px-1 @max-sm:[&>button]:text-xs" aria-label={t("desktop.field.protocol")} />
                     </Field>
                     <Field id="desk-port" label={t("desktop.field.port")}>
                         <Input inputMode="numeric" value={form.port} onChange={(e) => actions.update({ port: e.target.value.replace(/[^\d]/g, "") })} aria-invalid={!portOk} aria-describedby="desk-port-note" className="font-mono" />
@@ -196,19 +165,12 @@ function LoginFields({ state, actions }: { state: PageState; actions: PageAction
 
 /** 右欄：畫質、剪貼簿、聲音、顯示。都有預設、都存在帳號上。/ The settings column: quality, clipboard, sound, display; all have defaults and live on the account. */
 function DesktopSettingsFields({ state, actions }: { state: PageState; actions: PageActions }) {
-    const { t } = useI18n();
-    const { form, quality, isRustDesk } = state;
+    const { form, isRustDesk } = state;
     return (
         <>
-            <Field label={t("desktop.field.quality")} hint={isRustDesk ? t("desktop.rustdesk.qualityHint") : t(QUALITY_HINT[quality])}>
-                <Segmented options={QUALITY_VALUES.map((value) => ({ value, label: t(QUALITY_LABEL[value]) }))} value={quality} onChange={actions.setQuality} fullWidth size="sm" aria-label={t("desktop.field.quality")} />
-            </Field>
+            <QualityField state={state} actions={actions} />
             <ClipboardField state={state} actions={actions} rustdesk={isRustDesk} />
-            {soundAvailable(form.protocol) && (
-                <Field label={t("desktop.field.sound")} hint={t(isRustDesk ? "desktop.sound.hintRd" : "desktop.sound.hintRdp")}>
-                    <Switch checked={state.audio} onCheckedChange={(on) => actions.setAudio(on)} size="sm">{state.audio ? t("desktop.sound.on") : t("desktop.sound.off")}</Switch>
-                </Field>
-            )}
+            {soundAvailable(form.protocol) && <SoundField state={state} actions={actions} rustdesk={isRustDesk} />}
             <DisplayField state={state} />
         </>
     );

@@ -26,4 +26,6 @@ export const connect: Record<keyof typeof source, string> = {
     "connect.summaryDevice": "あなたのブラウザー → Telepy → {device}（{account}）",
     "connect.summaryLan": "あなたのブラウザー → Telepy → {device}（{account}）→ {target}（{login}）",
     "connect.open": "ターミナルを開く",
+    "connect.settings": "設定",
+    "connect.via": "{device} 経由",
 };
