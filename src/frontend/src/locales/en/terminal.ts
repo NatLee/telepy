@@ -87,10 +87,10 @@ export const terminal = {
     "terminal.showFiles": "Show Files",
     "terminal.portLabel": "Port:",
     "terminal.latency": "Latency",
-    "terminal.keysShort": "Keys",
     "terminal.howItWorks": "How it works",
     "terminal.switchTarget": "Another device",
     "terminal.switchTargetHint": "Back to the picker to open a terminal on another device or LAN host",
+    "terminal.viewTabs": "Terminal or browser",
     // Shell 分頁 / Shell tabs
     "terminal.shellTabTitle": "Shell {title} — {user}",
     "terminal.shellDisconnectedSuffix": " (disconnected)",

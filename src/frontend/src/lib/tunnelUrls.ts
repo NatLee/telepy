@@ -43,3 +43,17 @@ export function getTerminalPageUrl(
     if (options?.browserUrl && options.mainView === "browser") url += `&browserUrl=${encodeURIComponent(options.browserUrl)}`;
     return url;
 }
+
+/**
+ * 連線選擇器選好之後的網址：選的裝置帳號一定帶上（區網主機時是經過裝置那一跳的帳號），不然終端機頁會改用預設帳號。
+ * The address for what the connect picker holds. The picked device account always goes along (for a LAN host it is the
+ * account of the hop through the device); without it the terminal page would log in with the default one.
+ */
+export function pickedTerminalUrl(
+    tunnel: { id: number; reverse_port: number },
+    pick: { account: string; lan?: { host: number; login: string; auth?: string } },
+): string {
+    const account = pick.account || undefined;
+    if (!pick.lan) return getTerminalPageUrl(tunnel, { account });
+    return getTerminalPageUrl(tunnel, { lanHost: pick.lan.host, lanUser: pick.lan.login || undefined, lanAuth: pick.lan.auth, lanAccount: account });
+}

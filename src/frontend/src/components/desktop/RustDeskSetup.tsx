@@ -69,15 +69,15 @@ function StatusIcon({ status, n }: { status: StepStatus; n: number }) {
 /** 扁平的小視窗：標題列 + 左側欄 + 內容。/ A flat little window: title bar, sidebar, content. */
 function MockWindow({ title, nav, active, children }: { title: string; nav: string[]; active: number; children: React.ReactNode }) {
     return (
-        <div className="w-full max-w-[30rem] overflow-hidden rounded-lg border border-border bg-card text-xs shadow-card" aria-hidden>
+        <div className="@container w-full max-w-[30rem] overflow-hidden rounded-lg border border-border bg-card text-xs shadow-card" aria-hidden>
             <div className="flex items-center gap-1.5 border-b border-border bg-surface px-2.5 py-1.5">
                 <span className="size-2 rounded-full bg-muted-foreground/30" />
                 <span className="size-2 rounded-full bg-muted-foreground/30" />
                 <span className="size-2 rounded-full bg-muted-foreground/30" />
-                <span className="ml-1.5 truncate text-muted-foreground">{title}</span>
+                <span className="ml-1.5 min-w-0 text-muted-foreground">{title}</span>
             </div>
             <div className="flex min-w-0">
-                <ul className="hidden w-[7.5rem] shrink-0 space-y-0.5 border-r border-border bg-surface/60 p-1.5 min-[420px]:block">
+                <ul className="hidden w-[7.5rem] shrink-0 space-y-0.5 border-r border-border bg-surface/60 p-1.5 @[22rem]:block">
                     {nav.map((n, i) => (
                         <li key={n} className={cn("truncate rounded-sm px-1.5 py-1", i === active ? "bg-muted text-foreground" : "text-muted-foreground")}>{n}</li>
                     ))}

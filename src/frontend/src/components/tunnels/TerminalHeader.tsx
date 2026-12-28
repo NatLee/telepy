@@ -1,19 +1,28 @@
 /**
- * 終端機頁面標題列：連線狀態、使用者切換、路徑、Terminal/Browser tabs、Files toggle、外觀、Service Keys。
- * Terminal page header: connection status, username switcher, path, Terminal/Browser tabs, Files toggle, appearance, service keys.
+ * 終端機頁的工具列。跟遠端桌面頁同一個順序、同一組零件（components/flow/SessionBar）：在哪台、哪個帳號、多快 →
+ * 終端機 / 瀏覽器、檔案、工具箱 → 「設定」選單（外觀、斷線後保留 shell、服務金鑰、換一台）→ 說明、關閉。
+ * 設定在這裡是選單、不是側欄：右邊已經有「檔案 | 工具箱」那一塊，再多一塊會把終端機擠窄。
+ * The terminal page's toolbar, in the same order and from the same pieces as the remote desktop's (components/flow/
+ * SessionBar): which device, account and how fast; terminal / browser, files, toolbox; the Settings menu (appearance,
+ * keeping shells after a drop, service keys, another device); help and Close. Settings is a menu here, not a side panel:
+ * Files | Toolbox already sit on the right, and one more would squeeze the terminal.
  */
-import { SelectBox } from "@/components/ui/select-box";
 import React from "react";
-import { Badge } from "@/components/ui/badge";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { ChevronDown, ChevronUp, FolderOpen, FolderSync, Info, KeyRound, MonitorPlay, Palette, Route, Terminal as TerminalIcon, Unplug, Wrench, X } from "lucide-react";
+import { SessionName, SettingsButton, TOOL, TOOL_LABEL } from "@/components/flow/SessionBar";
+import { openPreferences } from "@/components/layout/UserPreferencesModal";
+import { TerminalLatencyBadge } from "@/components/tunnels/TerminalLatencyBadge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Terminal as TerminalIcon, X, Server, KeyRound, FolderOpen, FolderSync, ChevronDown, ChevronUp, User as UserIcon, MonitorPlay, Network, Palette, Info, Route, Wrench } from "lucide-react";
-import Link from "next/link";
-import { TerminalLanHost, TerminalUsername } from "@/hooks/useTerminalPage";
-import { TerminalMainView } from "@/lib/tunnelUrls";
-import { TerminalLatencyBadge } from "@/components/tunnels/TerminalLatencyBadge";
-import { useRouter } from "next/navigation";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Segmented } from "@/components/ui/segmented";
+import { SelectBox } from "@/components/ui/select-box";
+import type { TerminalLanHost, TerminalUsername } from "@/hooks/useTerminalPage";
 import { useI18n } from "@/lib/i18n";
+import type { TerminalMainView } from "@/lib/tunnelUrls";
+import { cn } from "@/lib/utils";
 
 interface TerminalHeaderProps {
     serverId: string;
@@ -57,17 +66,9 @@ interface TerminalHeaderProps {
     watchers?: React.ReactNode;
 }
 
-/** 區網主機徽章。/ LAN host badge. */
-function LanBadge({ lan }: { lan: { host: TerminalLanHost | null; login: string | null } }) {
-    const { t } = useI18n();
-    const name = lan.host ? (lan.host.label || lan.host.address) : t("terminal.lanHostFallback");
-    const where = lan.host ? `${lan.host.address}:${lan.host.ssh_port}` : "";
-    return (
-        <Badge variant="outline" className="gap-1 px-2 py-0.5 font-mono text-xs max-w-[220px]" title={t("terminal.lanTargetTitle", { host: where || name })}>
-            <Network size={11} className="shrink-0" />
-            <span className="truncate">{lan.login ? `${lan.login}@${name}` : name}</span>
-        </Badge>
-    );
+/** 連線狀態的點：還沒有 shell 是空心的。/ The connection dot; hollow while there is no shell yet. */
+function ShellDot({ idle, connecting, connected, className }: { idle: boolean; connecting: boolean; connected: boolean; className?: string }) {
+    return <span aria-hidden className={cn("size-2 shrink-0 rounded-full", idle ? "border-2 border-muted-foreground/50" : connecting ? "animate-pulse bg-warning" : connected ? "bg-success" : "bg-destructive", className)} />;
 }
 
 export function TerminalHeader({
@@ -113,317 +114,189 @@ export function TerminalHeader({
         }
     };
 
+    const stateText = t(idle ? "terminal.noShellYet" : connecting ? "common.connecting" : connected ? "common.connected" : "common.disconnected");
+    const device = tunnelName ?? (serverId || "").slice(0, 8);
+    // 區網主機：名稱是「登入@主機」，經由哪台寫在後面。/ A LAN host: named login@host, with the device it goes through after it.
+    const lanName = lan ? (lan.host ? lan.host.label || lan.host.address : t("terminal.lanHostFallback")) : null;
+    const lanWhere = lan?.host ? `${lan.host.address}:${lan.host.ssh_port}` : lanName ?? "";
+    const name = lan ? (lan.login ? `${lan.login}@${lanName}` : lanName!) : device;
+    const via = lan ? t("connect.via", { device }) : null;
+    const title = `${lan ? `${t("terminal.lanTargetTitle", { host: lanWhere })} · ${via}` : device} · ${stateText}`;
+    const accountOptions = availableUsernames.map((u: TerminalUsername) => (
+        <option key={u.id} value={u.username}>
+            {u.username} {u.created_by ? t("common.byUserHashTag", { user: u.created_by, id: u.created_by_id ?? "" }) : ""}
+        </option>
+    ));
+    const latency = { youToServerMs, serverToDeviceMs, connected, connecting };
+    // 「設定」：外觀、斷線後保留 shell、服務金鑰、換一台。桌機與手機同一份選單。
+    // Settings: appearance, keeping shells after a drop, service keys, another device. One menu on desktop and phones.
+    const settingsMenu = (className?: string) => (
+        <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+                <SettingsButton marked={appearanceCustomized} className={className} />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" collisionPadding={8} className="w-[min(18rem,calc(100vw-1rem))]">
+                <DropdownMenuItem onSelect={onOpenAppearance}>
+                    <Palette size={14} /> {t(appearanceCustomized ? "terminal.appearanceCustomized" : "terminal.appearance")}
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => openPreferences("terminal")}>
+                    <Unplug size={14} /> {t("detach.title")}
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => void onLoadServiceKeys()}>
+                    <KeyRound size={14} /> {t("terminal.serviceKeys")}
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem asChild title={t("terminal.switchTargetHint")}>
+                    <Link href={switchHref} prefetch={false}>
+                        <Route size={14} /> {t("terminal.switchTarget")}
+                    </Link>
+                </DropdownMenuItem>
+            </DropdownMenuContent>
+        </DropdownMenu>
+    );
+    const browserDot = <span aria-hidden className={cn("size-2 shrink-0 rounded-full", isBrowserActive ? "bg-success" : "border-2 border-muted-foreground/50", isBrowserActive && mainView !== "browser" && "animate-pulse")} />;
+
     return (
-        <Card className="shrink-0 mb-2 md:mb-4 rounded-lg overflow-hidden border-border/50">
-            <div className={`transition-all ${headerExpanded ? 'p-3 md:p-4' : 'p-2 md:p-4'}`}>
-                {/*
-                  標題、延遲、按鈕各自是一塊，放不下就整塊換到下一行；機器名稱可以縮短（…，完整名稱在 title），
-                  不會再被延遲或按鈕蓋住。
-                  Title, latency and actions are separate blocks that wrap to the next line as a whole when they don't
-                  fit; the machine name shortens with an ellipsis (full name in its title) instead of being covered.
-                */}
-                <div className="@container flex flex-wrap items-center gap-x-3 gap-y-2">
-                    <div className="flex min-w-0 flex-auto items-center gap-3">
-                        <div className="shrink-0 p-2 bg-primary/10 rounded-md">
-                            <TerminalIcon className="text-primary" size={18} />
-                        </div>
-                        <h1 className="flex min-w-0 items-center gap-2 text-sm text-foreground md:text-base">
-                            {/* 標題列窄（手機、側欄展開 + 放大）時把位子讓給機器名稱，圖示已經說了是終端機。/ When the card is narrow the machine name gets the room; the icon says "terminal". */}
-                            <span className="sr-only @min-[26rem]:not-sr-only @min-[26rem]:shrink-0">{t("common.terminal")}</span>
-                            <Badge variant="secondary" className="min-w-0 shrink justify-start font-mono text-[0.6875rem] md:max-w-[16rem] md:text-xs" title={tunnelName ?? undefined}>
-                                <span className="truncate">{tunnelName ?? (serverId || "").slice(0, 8)}</span>
-                            </Badge>
-                        </h1>
-                        {watchers && <span className="shrink-0">{watchers}</span>}
-
-                        {/*
-                          Mobile: 精簡雙段延遲（總和 + 訊號格，明細走 tooltip），收合時也一直可見；桌機上標題列窄到放不下
-                          整條路徑（側欄展開 + 放大顯示）時也用這個。
-                          Compact latency (total + bars, breakdown in the tooltip) on phones, and on desktop when the card
-                          is too narrow for the full path (sidebar open + a large display size).
-                        */}
-                        <div className="ml-auto flex shrink-0 items-center gap-1 md:@min-[20rem]:hidden">
-                            <TerminalLatencyBadge
-                                youToServerMs={youToServerMs}
-                                serverToDeviceMs={serverToDeviceMs}
-                                connected={connected}
-                                connecting={connecting}
-                                compact
-                            />
-                            {onToolbox && (
-                                <Button variant="ghost" size="sm" className="h-8 w-8 p-0 md:hidden" onClick={onToolbox} title={t("toolbox.show")} aria-label={t("toolbox.show")}>
-                                    <Wrench size={16} />
-                                </Button>
-                            )}
-                            <Button
-                                variant="ghost"
-                                size="sm"
-                                className="h-8 w-8 p-0 md:hidden"
-                                onClick={() => setHeaderExpanded(!headerExpanded)}
-                            >
-                                {headerExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-                            </Button>
-                        </div>
-                    </div>
-
-                    {/* 雙段延遲：你→伺服器 / 伺服器→裝置（整條路徑約 16.5–19.3rem，依語言）。/ Full path, ~16.5–19.3rem wide by language. */}
-                    <TerminalLatencyBadge
-                        youToServerMs={youToServerMs}
-                        serverToDeviceMs={serverToDeviceMs}
-                        connected={connected}
-                        connecting={connecting}
-                        className="hidden md:@min-[20rem]:inline-flex ml-auto shrink-0"
-                    />
-
-                    {/* Desktop Actions */}
-                    <div className="hidden md:flex ml-auto flex-wrap items-center justify-end gap-x-3 gap-y-2">
-                        {lan && <LanBadge lan={lan} />}
-
-                        {/* Username Switcher */}
-                        {availableUsernames.length > 1 && (
-                            <div className="flex items-center gap-1.5" title={lan ? t("terminal.lanDeviceUserTitle") : undefined}>
-                                <UserIcon size={12} className="text-muted-foreground" />
-                                <SelectBox
-                                    value={username || ''}
-                                    onValueChange={setUsername}
-                                    aria-label={t("common.user")}
-                                    className="h-7 w-auto max-w-48 text-xs"
-                                >
-                                    {availableUsernames.map((u: TerminalUsername) => (
-                                        <option key={u.id} value={u.username}>
-                                            {u.username} {u.created_by ? t("common.byUserHashTag", { user: u.created_by, id: u.created_by_id ?? "" }) : ''}
-                                        </option>
-                                    ))}
+        <Card className="@container mb-2 shrink-0 gap-0 overflow-hidden rounded-xl border-border p-0 shadow-card md:mb-3">
+            {/*
+              順序和遠端桌面的工具列一樣：在哪台（帳號、延遲、目前路徑）→ 看終端機還是瀏覽器、檔案、工具箱 → 設定 → 說明、關閉。
+              兩組各自是一塊，放不下就整組換到下一行；名稱可以縮短（…，全名在 title），不會被蓋住。
+              The same order as the remote desktop's toolbar: which device (account, latency, current folder), then terminal or
+              browser, files, toolbox, then Settings, then help and Close. Two groups; when they don't fit the second wraps as
+              a whole, and a long name is cut (all of it in its title) instead of being covered.
+            */}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2">
+                <div className="flex min-w-0 flex-[1_1_26rem] items-center gap-2 md:flex-wrap">
+                    <h1 className="min-w-0">
+                        <span className="sr-only">{t("common.terminal")}</span>
+                        <SessionName dot={<ShellDot idle={idle} connecting={connecting} connected={connected} />} name={name} detail={via && <span className="hidden @7xl:inline">{via}</span>} title={title} />
+                    </h1>
+                    {watchers && <span className="shrink-0">{watchers}</span>}
+                    {username && (
+                        <span className="shrink-0 max-md:hidden" title={t(lan ? "terminal.lanDeviceUserTitle" : "common.user")}>
+                            {availableUsernames.length > 1 ? (
+                                <SelectBox value={username} onValueChange={setUsername} aria-label={t("common.user")} className="h-7 w-auto max-w-64 text-xs">
+                                    {accountOptions}
                                 </SelectBox>
-                            </div>
-                        )}
-                        {availableUsernames.length === 1 && username && (
-                            <Badge variant="secondary" className="gap-1 px-2 py-0.5 font-mono text-xs" title={lan ? t("terminal.lanDeviceUserTitle") : undefined}>
-                                <UserIcon size={11} /> {username}
-                            </Badge>
-                        )}
-
-                        {syncedPath && (
-                            <button
-                                onClick={() => navigator.clipboard.writeText(syncedPath)}
-                                title={t("terminal.pathTitle", { path: syncedPath })}
-                                className="flex items-center gap-1.5 text-xs text-muted-foreground bg-muted/50 border border-border rounded px-2 py-1 max-w-[200px] cursor-pointer hover:bg-muted transition-colors"
-                            >
-                                <FolderOpen size={12} className="shrink-0" />
-                                <span className="truncate font-mono">{syncedPath}</span>
-                            </button>
-                        )}
-
-                        {/* 檢視切換與按鈕一組換行，不會拆到一半。/ View switch and buttons wrap as one group. */}
-                        <div className="flex flex-wrap items-center justify-end gap-2">
-                            {/* ═══ Terminal / Browser Tabs ═══ */}
-                            <div className="flex items-center bg-muted/50 border border-border rounded-lg p-0.5 gap-0.5">
-                                <button
-                                    type="button"
-                                    onClick={() => setMainView("terminal")}
-                                    className={`flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md transition-all ${mainView === "terminal" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
-                                    title={idle ? t("terminal.noShellYet") : connecting ? t("common.connecting") : connected ? t("common.connected") : t("common.disconnected")}
-                                >
-                                    <TerminalIcon size={13} /> {t("common.terminal")}
-                                    <span className="flex h-2 w-2 ml-0.5">
-                                        <span className={`relative inline-flex rounded-full h-2 w-2 ${idle ? 'border-2 border-muted-foreground/50' : connecting ? 'bg-warning animate-pulse' : connected ? 'bg-success' : 'bg-destructive'}`}></span>
-                                    </span>
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => setMainView("browser")}
-                                    className={`flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md transition-all relative ${mainView === "browser" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
-                                    title={isBrowserActive ? t("terminal.sessionActive") : t("terminal.noSession")}
-                                >
-                                    <MonitorPlay size={13} /> {t("common.browser")}
-                                    {isBrowserActive && mainView !== "browser" && (
-                                        <span className="flex h-2 w-2 ml-0.5">
-                                            <span className="animate-ping absolute inline-flex h-2 w-2 rounded-full bg-success opacity-75"></span>
-                                            <span className="relative inline-flex rounded-full h-2 w-2 bg-success"></span>
-                                        </span>
-                                    )}
-                                    {isBrowserActive && mainView === "browser" && (
-                                        <span className="flex h-2 w-2 ml-0.5">
-                                            <span className="relative inline-flex rounded-full h-2 w-2 bg-success"></span>
-                                        </span>
-                                    )}
-                                    {!isBrowserActive && (
-                                        <span className="flex h-2 w-2 ml-0.5">
-                                            <span className="relative inline-flex rounded-full h-2 w-2 border-2 border-muted-foreground/50"></span>
-                                        </span>
-                                    )}
-                                </button>
-                            </div>
-
-                            <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={toggleFiles}
-                                title={filesOn ? t("terminal.hideFiles") : t("terminal.showFiles")}
-                                className={`h-8 w-8 p-0 ${filesOn ? "bg-primary text-primary-foreground hover:bg-primary/90" : ""}`}
-                            >
-                                <FolderSync size={14} />
-                            </Button>
-                            {onToolbox && (
-                                <Button
-                                    variant="outline"
-                                    size="sm"
-                                    onClick={onToolbox}
-                                    title={toolboxOpen ? t("toolbox.hide") : t("toolbox.show")}
-                                    aria-label={toolboxOpen ? t("toolbox.hide") : t("toolbox.show")}
-                                    aria-pressed={toolboxOpen}
-                                    className={`h-8 w-8 p-0 ${toolboxOpen ? "bg-primary text-primary-foreground hover:bg-primary/90" : ""}`}
-                                >
-                                    <Wrench size={14} />
-                                </Button>
+                            ) : (
+                                <span className="font-mono text-xs text-muted-foreground">{username}</span>
                             )}
-                            <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={onOpenInfo}
-                                title={t("terminal.howItWorks")}
-                                aria-label={t("terminal.howItWorks")}
-                                className="h-8 w-8 p-0"
-                            >
-                                <Info size={14} />
+                        </span>
+                    )}
+                    {/* 延遲：卡片很寬時畫整條路徑，其餘是總和加訊號格（明細在 tooltip）。/ Latency: the whole path on a very wide card, else the total with bars (the breakdown is in its tooltip). */}
+                    <TerminalLatencyBadge {...latency} className="hidden shrink-0 @min-[88rem]:inline-flex" />
+                    <span className="shrink-0 @max-xs:hidden @min-[88rem]:hidden">
+                        <TerminalLatencyBadge {...latency} compact />
+                    </span>
+                    {syncedPath && (
+                        <button
+                            type="button"
+                            onClick={() => navigator.clipboard.writeText(syncedPath)}
+                            title={t("terminal.pathTitle", { path: syncedPath })}
+                            aria-label={t("terminal.pathTitle", { path: syncedPath })}
+                            className="hidden min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground md:flex @7xl:flex-[0_1_14rem]"
+                        >
+                            <FolderOpen size={14} className="shrink-0" />
+                            {/* 窄的時候只剩圖示，還是能按。/ Only the icon when narrow; it still copies. */}
+                            <span className="hidden truncate font-mono @7xl:inline">{syncedPath}</span>
+                        </button>
+                    )}
+                    <span className="ml-auto flex shrink-0 items-center gap-1 md:hidden">
+                        {onToolbox && (
+                            <Button variant="ghost" size="icon-sm" onClick={onToolbox} title={t("toolbox.show")} aria-label={t("toolbox.show")}>
+                                <Wrench />
                             </Button>
-                            <Button variant="outline" size="sm" asChild className="h-8 text-xs gap-1.5" title={t("terminal.switchTargetHint")}>
-                                <Link href={switchHref} prefetch={false}>
-                                    <Route size={14} /> {t("terminal.switchTarget")}
-                                </Link>
-                            </Button>
-                            <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={onOpenAppearance}
-                                title={appearanceCustomized ? t("terminal.appearanceCustomized") : t("terminal.appearance")}
-                                aria-label={appearanceCustomized ? t("terminal.appearanceCustomized") : t("terminal.appearance")}
-                                className="relative h-8 w-8 p-0"
-                            >
-                                <Palette size={14} />
-                                {appearanceCustomized && <span className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-primary ring-2 ring-card" aria-hidden />}
-                            </Button>
-                            <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={() => onLoadServiceKeys()}
-                                className="h-8 text-xs gap-1.5"
-                            >
-                                <KeyRound size={14} /> {t("terminal.serviceKeys")}
-                            </Button>
-                            <Button
-                                variant="secondary"
-                                size="sm"
-                                onClick={() => router.push("/tunnels")}
-                                className="h-8 text-xs gap-1.5"
-                            >
-                                <X size={14} /> {t("common.close")}
-                            </Button>
-                        </div>
-                    </div>
+                        )}
+                        <Button variant="ghost" size="icon-sm" onClick={() => setHeaderExpanded(!headerExpanded)} aria-expanded={headerExpanded} aria-label={t("desktop.more")} title={t("desktop.more")}>
+                            {headerExpanded ? <ChevronUp /> : <ChevronDown />}
+                        </Button>
+                    </span>
                 </div>
 
-                {/* Mobile Expanded Content */}
-                <div className={`md:hidden grid transition-all duration-300 ease-in-out border-t ${headerExpanded ? 'grid-rows-[1fr] opacity-100 mt-3 pt-3 border-border' : 'grid-rows-[0fr] opacity-0 mt-0 pt-0 border-transparent pointer-events-none'}`}>
-                    <div className="overflow-hidden flex flex-col gap-3">
-                        <div className="grid grid-cols-1 gap-2 text-xs text-muted-foreground">
-                            <div className="flex items-center gap-1.5 bg-muted/50 p-1.5 rounded border border-border/50">
-                                <Server size={12} className="shrink-0" />
-                                <span className="truncate">{t("terminal.portLabel")} {port || t("common.notAvailable")}</span>
-                            </div>
-                            {lan && (
-                                <div className="flex items-center justify-between gap-1.5 bg-muted/50 p-1.5 rounded border border-border/50">
-                                    <span>{t("terminal.lanHostLabel")}</span>
-                                    <LanBadge lan={lan} />
-                                </div>
-                            )}
+                <div className="ml-auto hidden flex-wrap items-center justify-end gap-x-1.5 gap-y-2 md:flex">
+                    <Segmented
+                        size="sm"
+                        value={mainView === "browser" ? "browser" : "terminal"}
+                        onChange={setMainView}
+                        aria-label={t("terminal.viewTabs")}
+                        options={[
+                            { value: "terminal", icon: <TerminalIcon size={13} />, title: stateText, label: t("common.terminal") },
+                            { value: "browser", icon: <MonitorPlay size={13} />, title: t(isBrowserActive ? "terminal.sessionActive" : "terminal.noSession"), label: <span className="flex items-center gap-1.5">{t("common.browser")} {browserDot}</span> },
+                        ]}
+                    />
+                    <Button size="sm" variant={filesOn ? "secondary" : "ghost"} className={TOOL} onClick={toggleFiles} aria-pressed={filesOn} aria-label={t("common.files")} title={t(filesOn ? "terminal.hideFiles" : "terminal.showFiles")}>
+                        <FolderSync size={15} /> <span className={TOOL_LABEL}>{t("common.files")}</span>
+                    </Button>
+                    {onToolbox && (
+                        <Button size="sm" variant={toolboxOpen ? "secondary" : "ghost"} className={TOOL} onClick={onToolbox} aria-pressed={toolboxOpen} aria-label={t("toolbox.title")} title={t(toolboxOpen ? "toolbox.hide" : "toolbox.show")}>
+                            <Wrench size={15} /> <span className={TOOL_LABEL}>{t("toolbox.title")}</span>
+                        </Button>
+                    )}
+                    {settingsMenu()}
+                    <Button size="sm" variant="ghost" className={TOOL} onClick={onOpenInfo} title={t("terminal.howItWorks")} aria-label={t("terminal.howItWorks")}>
+                        <Info size={15} />
+                    </Button>
+                    <Button size="sm" variant="secondary" onClick={() => router.push("/tunnels")}>
+                        <X size={15} /> {t("common.close")}
+                    </Button>
+                </div>
+            </div>
+
+            {/* 手機展開的內容：連線的細節與按鈕。/ What opens on phones: the connection's details and the buttons. */}
+            <div inert={!headerExpanded} className={cn("grid transition-all duration-300 ease-in-out md:hidden", headerExpanded ? "grid-rows-[1fr] opacity-100" : "pointer-events-none grid-rows-[0fr] opacity-0")}>
+                <div className="overflow-hidden">
+                    <div className="space-y-3 border-t border-border px-3 py-3">
+                        <dl className="space-y-2 text-xs text-muted-foreground">
+                            <PhoneRow label={t("terminal.portLabel")}><span className="font-mono text-foreground">{port || t("common.notAvailable")}</span></PhoneRow>
+                            {lan && <PhoneRow label={t("terminal.lanHostLabel")}><span className="font-mono text-foreground">{lanWhere}</span></PhoneRow>}
+                            {lan && <PhoneRow label={t("connect.device")}><span className="text-foreground">{device}</span></PhoneRow>}
                             {(connected || connecting) && (
-                                <div className="flex items-center justify-between gap-1.5 bg-muted/50 p-1.5 rounded border border-border/50">
-                                    <span>{t("terminal.latency")}</span>
-                                    <TerminalLatencyBadge
-                                        youToServerMs={youToServerMs}
-                                        serverToDeviceMs={serverToDeviceMs}
-                                        connected={connected}
-                                        connecting={connecting}
-                                    />
-                                </div>
+                                <>
+                                    <PhoneRow label={t("latency.youToTelepy")}><span className="font-mono text-foreground">{ms(youToServerMs)}</span></PhoneRow>
+                                    <PhoneRow label={t("latency.telepyToDevice")}><span className="font-mono text-foreground">{ms(serverToDeviceMs)}</span></PhoneRow>
+                                </>
                             )}
                             {username && (
-                                <div className="flex justify-between items-center bg-muted/50 p-1.5 rounded border border-border/50">
-                                    <span>{t("common.user")}</span>
+                                <PhoneRow label={t("common.user")}>
                                     {availableUsernames.length > 1 ? (
-                                        <SelectBox
-                                            value={username}
-                                            onValueChange={setUsername}
-                                            aria-label={t("common.user")}
-                                            className="h-7 w-auto max-w-56 font-mono text-xs"
-                                            menuClassName="font-mono"
-                                            align="end"
-                                        >
-                                            {availableUsernames.map((u: TerminalUsername) => (
-                                                <option key={u.id} value={u.username}>
-                                                    {u.username} {u.created_by ? t("common.byUserHashTag", { user: u.created_by, id: u.created_by_id ?? "" }) : ''}
-                                                </option>
-                                            ))}
+                                        <SelectBox value={username} onValueChange={setUsername} aria-label={t("common.user")} wrapValue className="h-auto min-h-8 w-auto max-w-full font-mono text-xs [&>button]:min-h-8" menuClassName="font-mono" align="end">
+                                            {accountOptions}
                                         </SelectBox>
                                     ) : (
-                                        <code className="bg-background px-1.5 py-0.5 rounded border border-border/50">{username}</code>
+                                        <span className="font-mono text-foreground">{username}</span>
                                     )}
-                                </div>
+                                </PhoneRow>
                             )}
-                        </div>
-
+                        </dl>
                         {syncedPath && (
-                            <button
-                                onClick={() => navigator.clipboard.writeText(syncedPath)}
-                                className="flex items-center gap-1.5 text-xs text-muted-foreground bg-muted/50 border border-border rounded px-2 py-1.5 w-full cursor-pointer hover:bg-muted transition-colors text-left"
-                            >
+                            <button type="button" onClick={() => navigator.clipboard.writeText(syncedPath)} className="flex w-full items-center gap-1.5 rounded-md border border-border bg-surface px-2 py-1.5 text-left text-xs text-muted-foreground hover:bg-muted">
                                 <FolderOpen size={12} className="shrink-0" />
                                 <span className="truncate font-mono">{syncedPath}</span>
                             </button>
                         )}
-
-                        <div className="grid grid-cols-3 gap-2 mt-1">
-                            <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={onOpenAppearance}
-                                title={appearanceCustomized ? t("terminal.appearanceCustomized") : t("terminal.appearance")}
-                                className="relative h-10 text-xs gap-1.5"
-                            >
-                                <Palette size={14} /> {t("terminal.appearance")}
-                                {appearanceCustomized && <span className="absolute top-1.5 right-1.5 size-2 rounded-full bg-primary" aria-hidden />}
+                        <div className="flex flex-wrap gap-2 [&>*]:h-10 [&>*]:flex-auto">
+                            {settingsMenu()}
+                            <Button variant="outline" size="sm" onClick={onOpenInfo}>
+                                <Info /> {t("terminal.howItWorks")}
                             </Button>
-                            <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={() => onLoadServiceKeys()}
-                                className="h-10 text-xs gap-1.5"
-                            >
-                                <KeyRound size={14} /> {t("terminal.keysShort")}
-                            </Button>
-                            <Button
-                                variant="secondary"
-                                size="sm"
-                                onClick={() => router.push("/tunnels")}
-                                className="h-10 text-xs gap-1.5"
-                            >
-                                <X size={14} /> {t("common.close")}
-                            </Button>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2">
-                            <Button variant="outline" size="sm" onClick={onOpenInfo} className="h-10 text-xs gap-1.5">
-                                <Info size={14} /> {t("terminal.howItWorks")}
-                            </Button>
-                            <Button variant="outline" size="sm" asChild className="h-10 text-xs gap-1.5">
-                                <Link href={switchHref} prefetch={false}>
-                                    <Route size={14} /> {t("terminal.switchTarget")}
-                                </Link>
+                            <Button variant="secondary" size="sm" onClick={() => router.push("/tunnels")}>
+                                <X /> {t("common.close")}
                             </Button>
                         </div>
                     </div>
                 </div>
             </div>
         </Card>
+    );
+}
+
+const ms = (v: number | null) => (v != null && Number.isFinite(v) ? `${Math.round(v)} ms` : "—");
+
+function PhoneRow({ label, children }: { label: string; children: React.ReactNode }) {
+    return (
+        <div className="flex min-h-6 flex-wrap items-center justify-between gap-x-3 gap-y-1">
+            <dt>{label}</dt>
+            <dd className="min-w-0 [overflow-wrap:anywhere]">{children}</dd>
+        </div>
     );
 }

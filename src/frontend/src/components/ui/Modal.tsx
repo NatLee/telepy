@@ -35,7 +35,7 @@
  * it never scrolls with the body) plus `fixedHeight`, so switching tabs never resizes the dialog.
  */
 import { focusChain } from "@/lib/focusReturn";
-import React, { createContext, useContext, useEffect, useRef, useState } from "react";
+import React, { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, ChevronDown, Loader2, X } from "lucide-react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils";
@@ -216,6 +216,20 @@ function takeFocus(content: HTMLElement | null) {
     if (!field || document.activeElement !== field) content?.focus({ preventScroll: true });
 }
 
+/** 元素還在、也看得見。/ The element is still there and visible. */
+const visible = (el: HTMLElement | null | undefined): el is HTMLElement => !!el?.isConnected && el.getClientRects().length > 0;
+
+/**
+ * 打開對話框的是誰：現在有焦點的元素；從選單的一項打開的話，那一項會跟著選單消失，所以記選單的按鈕。
+ * Who opened the dialog: the element with the focus. An item of a menu goes away with its menu, so then it is the menu's button.
+ */
+function openerOf(): HTMLElement | null {
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || active === document.body) return null;
+    const button = active.closest('[role="menu"]')?.getAttribute("aria-labelledby");
+    return (button && document.getElementById(button)) || active;
+}
+
 export function ModalShell({
     open,
     onClose,
@@ -273,7 +287,6 @@ export function ModalShell({
                         // on devices" vanished once placed, a narrow / wide copy) the visible element with the same
                         // `data-focus-id`, else its `data-focus-home` (the key's name; it may list several, tried in order —
                         // `lib/focusReturn.ts`).
-                        const visible = (el: HTMLElement | null | undefined): el is HTMLElement => !!el?.isConnected && el.getClientRects().length > 0;
                         if (visible(opener.current)) {
                             opener.current.focus({ preventScroll: true });
                             return;
@@ -336,6 +349,13 @@ export function Modal(props: ModalProps) {
 /** 一般的對話框（自己一個 Radix Root）。/ An ordinary dialog (its own Radix Root). */
 function PlainModal({ isOpen, onClose, description, size, fixedHeight, props }: { isOpen: boolean; onClose: () => void; description: React.ReactNode; size: ModalSize; fixedHeight: boolean | "phone"; props: ModalProps }) {
     const contentRef = useRef<HTMLDivElement>(null);
+    const opener = useRef<HTMLElement | null>(null);
+    // 打開的那一刻就記（Portal 晚一步才畫內容）：等 onOpenAutoFocus 的話，裡面有 autoFocus 的欄位已經拿走焦點，Radix 就不呼叫它了。
+    // Taken the moment it opens (the Portal draws its content one step later): by onOpenAutoFocus a field with autoFocus
+    // has the focus already, and Radix then doesn't call it at all.
+    useLayoutEffect(() => {
+        if (isOpen) opener.current = openerOf();
+    }, [isOpen]);
     return (
         <DialogPrimitive.Root open={isOpen} onOpenChange={(open) => { if (!open) onClose(); }}>
             {/* 對話框本身就是一張卡片：從卡片頁面打開的也照舊畫平的區塊（React context 會穿過 portal）。
@@ -352,6 +372,16 @@ function PlainModal({ isOpen, onClose, description, size, fixedHeight, props }: 
                     onOpenAutoFocus={(e) => {
                         e.preventDefault();
                         takeFocus(contentRef.current);
+                    }}
+                    onCloseAutoFocus={(e) => {
+                        // Radix 只會還給 Dialog.Trigger，我們沒有用它，不自己還的話焦點就掉在 body 上。關上時已經有別的東西拿了焦點就不搶。
+                        // Radix only returns the focus to a Dialog.Trigger, which we don't use: left alone it drops to body.
+                        // Something else that took the focus meanwhile keeps it. 觸控裝置不還給文字欄位：那會叫出鍵盤。/ Not to a text field on a touch device: that brings up the keyboard.
+                        e.preventDefault();
+                        const active = document.activeElement, to = opener.current;
+                        if ((active && active !== document.body) || !visible(to)) return;
+                        if (to.matches('textarea, input:not([type="checkbox"], [type="radio"])') && window.matchMedia("(pointer: coarse)").matches) return;
+                        to.focus({ preventScroll: true });
                     }}
                     className={contentClass(size, fixedHeight)}
                 >

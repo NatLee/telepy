@@ -2,9 +2,9 @@
 
 /**
  * 觸控裝置上畫面右上角的縮放鈕：− / 目前百分比（點一下回到塞進框裡）/ + / 100%（回到 1:1），剛連上時附一行雙指手勢的提示。
- * 滑鼠用的在工具列的「顯示」選單（DisplayMenu）。
+ * 滑鼠用的在工具列的「設定」面板（DesktopSettingsPanel）。
  * The zoom pill shown on touch devices: − / current percentage (tap = fit) / + / 100% (back to 1:1), with a two-finger hint at first.
- * Mouse users get the same commands in the toolbar's Display menu.
+ * Mouse users get the same commands in the toolbar's Settings panel (DesktopSettingsPanel).
  */
 import React, { useEffect, useState } from "react";
 import { Minus, Plus } from "lucide-react";

@@ -1,10 +1,10 @@
 /**
  * 「遠端的解析度為什麼是這個數字」（純函式）：你的螢幕 → 畫面框 → 向遠端要的 → 遠端實際的 → 顯示比例，
  * 並指出是哪一環讓它不等於螢幕（還沒全螢幕、HiDPI 關著、站台上限、遠端自己決定 / 沒照做）。
- * 顯示選單裡的解析度說明用它；遠端桌面與遠端瀏覽器共用。
+ * 「設定」面板與顯示選單裡的解析度說明用它；遠端桌面與遠端瀏覽器共用。
  * Why the remote has the resolution it has (pure): your screen → the picture frame → what Telepy asked for → what
  * the remote really has → the display scale, naming the link that keeps it from being the screen's own (not full
- * screen yet, HiDPI off, the site's limit, a remote that decides or did not follow). Used by the Display menu.
+ * screen yet, HiDPI off, the site's limit, a remote that decides or did not follow). Used by the remote desktop's Settings panel and the remote browser's Display menu.
  */
 
 export interface Size {

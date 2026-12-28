@@ -3,7 +3,7 @@
 /**
  * 「遠端的解析度為什麼是這個數字」：一張照比例畫的小圖（你的螢幕、畫面框、遠端畫面實際佔的範圍）加上一條鏈
  * （螢幕 → 畫面框 → 向遠端要的 → 遠端 → 顯示比例），解析度變小的那一列標出來，底下一句說明原因與怎麼辦。
- * 規則在 lib/resolutionChain.ts；遠端桌面的顯示選單與遠端瀏覽器共用。
+ * 規則在 lib/resolutionChain.ts；遠端桌面的「設定」面板與遠端瀏覽器共用。
  * Why the remote has the resolution it has: a small to-scale drawing (your screen, the picture frame, where the
  * remote picture really sits) and a chain (screen → frame → asked for → remote → shown at), with the row where
  * pixels were lost marked and one sentence saying why and what to do. Rules in lib/resolutionChain.ts.
