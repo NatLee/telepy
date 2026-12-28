@@ -13,7 +13,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { apiFetch, readJson } from "@/lib/api";
 import { useNotificationHandlers } from "@/lib/websocket";
 import { NOTIFICATION_ACTIONS, type NotificationPayload } from "@/lib/notificationActions";
-import { getTerminalPageUrl } from "@/lib/tunnelUrls";
+import { pickedTerminalUrl } from "@/lib/tunnelUrls";
 import { isValidLogin } from "@/lib/lanConnect";
 import { lanAuthFromValue, lanAuthParam, TELEPY_AUTH, type LanAuth } from "@/lib/lanAuth";
 import type { LanHost, TopologyTunnel } from "@/types/lan";
@@ -123,7 +123,7 @@ export function useTerminalConnect() {
     const cleanLogin = login.trim();
     const loginOk = !host || isValidLogin(cleanLogin);
     const canOpen = !!tunnel && online && !!account && loginOk;
-    const href = tunnel ? getTerminalPageUrl({ id: tunnel.id, reverse_port: tunnel.reverse_port }, host ? { lanHost: host.id, lanUser: cleanLogin || undefined, lanAuth: lanAuthParam(auth) } : undefined) : null;
+    const href = tunnel ? pickedTerminalUrl(tunnel, { account, lan: host ? { host: host.id, login: cleanLogin, auth: lanAuthParam(auth) } : undefined }) : null;
 
     const open = useCallback(() => {
         if (!href || !tunnel) return;
