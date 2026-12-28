@@ -11,7 +11,7 @@ import { useAuth } from "@/lib/auth";
 import { useToast } from "@/components/ui/Toast";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/locales/en";
-import { mfaErrorMessage, type MfaMethod } from "@/lib/mfa";
+import { codeKinds, mfaErrorMessage, type CodeKind, type MfaMethod } from "@/lib/mfa";
 import { loginErrorMessage } from "@/lib/loginErrors";
 import { isSafePath } from "@/lib/oauthFlow";
 import { conditionalMediationAvailable, getPasskey, isPasskeyCancel, passkeySupported } from "@/lib/webauthn";
@@ -58,10 +58,13 @@ export function useLoginPage() {
     const [isSubmitting, setIsSubmitting] = useState(false);
     /** 第一關通過、等待第二步。/ First factor passed, waiting for the second. */
     const [mfa, setMfa] = useState<{ token: string; methods: MfaMethod[] } | null>(null);
-    const [mfaMethod, setMfaMethod] = useState<"totp" | "recovery_code">("totp");
+    const [mfaMethod, setMfaMethod] = useState<CodeKind>("totp");
     const [mfaCode, setMfaCode] = useState("");
-    /** 伺服器能用 passkey（網域 + https 或 localhost）且瀏覽器支援。/ Passkeys usable on this server and browser. */
-    const [passkeyAvailable, setPasskeyAvailable] = useState(false);
+    /**
+     * 伺服器能用 passkey（網域 + https 或 localhost）且瀏覽器支援；null = 還不知道，false = 伺服器說這個網址不行。
+     * Passkeys usable on this server and browser; null = not known yet, false = the server said not at this address.
+     */
+    const [passkeyAvailable, setPasskeyAvailable] = useState<boolean | null>(null);
     const conditional = useRef<AbortController | null>(null);
     const { login, isAuthenticated } = useAuth();
     const { showSuccess, showError: toastError } = useToast();
@@ -110,7 +113,7 @@ export function useLoginPage() {
                 const methods = data.methods ?? [];
                 announceSignIn("mfa");
                 setMfa({ token: data.mfa_token, methods });
-                setMfaMethod(methods.includes("totp") ? "totp" : "recovery_code");
+                setMfaMethod(codeKinds(methods)[0] ?? "recovery_code");
                 setMfaCode("");
             } else {
                 showError(loginErrorMessage(t, data) ?? responseError(res, data, t(failKey)));
@@ -154,7 +157,8 @@ export function useLoginPage() {
         let cancelled = false;
         const fetchOptions = async (): Promise<PasskeyOptions | null> => {
             const res = await apiFetch("/api/auth/passkey/options", { method: "POST", body: "{}" });
-            const opts = await readJson<PasskeyOptions>(res);
+            const opts = await readJson<PasskeyOptions & { code?: string }>(res);
+            if (!cancelled && opts?.code === "passkey_unavailable") setPasskeyAvailable(false);
             return res.ok && opts ? opts : null;
         };
         (async () => {
@@ -325,7 +329,8 @@ export function useLoginPage() {
         setIsSubmitting(true);
         try {
             await verifySecondFactor({ method: mfaMethod, code: mfaCode.trim() });
-            setMfaCode("");
+            // 清掉送出的那一組；等回答時已經打了別的就留著。/ Clear the one that was sent; anything typed while waiting stays.
+            setMfaCode((now) => (now === mfaCode ? "" : now));
         } finally {
             setIsSubmitting(false);
         }

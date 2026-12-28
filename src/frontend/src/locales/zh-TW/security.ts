@@ -3,7 +3,7 @@ import type { security as source } from "../en/security.ts";
 export const security: Record<keyof typeof source, string> = {
     // 登入安全性（兩步驟驗證）/ Sign-in security (two-step verification)
     "security.title": "登入安全性",
-    "security.description": "為登入加上第二步。passkey 使用裝置的指紋、臉部或螢幕鎖，也能免密碼直接登入。",
+    "security.description": "為登入加上第二步，用密碼、Google 或單一登入進來都會再問。passkey 使用裝置的指紋、臉部或螢幕鎖，也能直接用它登入，不必輸入密碼。",
     "security.loadFailed": "無法載入登入安全性設定。",
     "security.statusOn": "兩步驟驗證已啟用",
     "security.statusOff": "兩步驟驗證未啟用",
@@ -45,8 +45,11 @@ export const security: Record<keyof typeof source, string> = {
     "security.reauthDescription": "這項變更需要再驗證一次。",
 
     "security.reauthUsePasskey": "使用 passkey",
-    "security.reauthTotp": "驗證器代碼",
-    "security.reauthRecovery": "復原碼",
+    "security.codeTotp": "驗證器代碼",
+    "security.codeRecovery": "復原碼",
+    "security.codeKind": "用哪一種代碼",
+    "security.codeTotpPlaceholder": "6 位數代碼",
+    "security.codeRecoveryOnce": "每組只能用一次",
     "security.reauthConfirm": "確認",
     // 加第一個第二因素之前，先證明是本人 / Proving it's you before the first second factor
     "security.prove.description": "這會替你的帳號加上一種登入或確認身分的方式。請先輸入 Telepy 密碼，免得有人趁瀏覽器開著，把自己的加進來。",
