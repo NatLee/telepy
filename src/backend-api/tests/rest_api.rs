@@ -110,6 +110,11 @@ async fn tunnel_lifecycle_and_dashboard() {
     let r = app.patch(&format!("/api/reverse/server/{id}/default-username"), Some(&admin), json!({"default_username_id": 4242})).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert_eq!(r.json["error"], "Username not found for this tunnel");
+    // 修改卻忘了帶內容：說它錯了，存著的還在（當成空的就是「清掉」）。/ An update that forgot its body: refused, and what is saved stays (taken as empty it would clear it).
+    let r = app.request(Method::PATCH, &format!("/api/reverse/server/{id}/default-username"), Some(&admin), None).await;
+    assert!(r.status == StatusCode::BAD_REQUEST && r.json["detail"].as_str().is_some_and(|d| d.starts_with("JSON parse error - ")), "{} {}", r.status, r.text);
+    let r = app.get(&format!("/api/reverse/server/{id}/usernames"), Some(&admin)).await;
+    assert_eq!(r.json["default_username_id"], uname_id);
 
     // scripts & config
     let r = app.get(&format!("/tunnels/server/config/{id}"), Some(&admin)).await;
