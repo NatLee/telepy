@@ -380,7 +380,7 @@ function PlainModal({ isOpen, onClose, description, size, fixedHeight, props }: 
                         e.preventDefault();
                         const active = document.activeElement, to = opener.current;
                         if ((active && active !== document.body) || !visible(to)) return;
-                        if (to.matches("input, textarea") && window.matchMedia("(pointer: coarse)").matches) return;
+                        if (to.matches('textarea, input:not([type="checkbox"], [type="radio"])') && window.matchMedia("(pointer: coarse)").matches) return;
                         to.focus({ preventScroll: true });
                     }}
                     className={contentClass(size, fixedHeight)}

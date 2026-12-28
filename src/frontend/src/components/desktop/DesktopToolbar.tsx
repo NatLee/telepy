@@ -22,12 +22,12 @@ import { formatElapsed } from "@/lib/desktop";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
-/* 卡片夠寬（56rem，看的是卡片不是視窗：側欄旁、字級放大時卡片比視窗窄得多）工具列才一行：目標名稱讓位（截斷），按鈕不換行。
+/* 卡片夠寬（59rem，看的是卡片不是視窗：側欄旁、字級放大時卡片比視窗窄得多）工具列才一行：目標名稱讓位（截斷），按鈕不換行。
  * 不夠寬就維持兩行；一行模式也允許換行：真的放不下時寧可多一行，也不能把後面的按鈕（中斷連線）裁掉。
- * One row only when the card is wide enough (56rem — the card, not the window: beside the sidebar and at a large
+ * One row only when the card is wide enough (59rem — the card, not the window: beside the sidebar and at a large
  * display size the card is much narrower): the target name gives way (truncates). Narrower
  * cards keep two rows, and even the one-row bar may wrap: a second row beats cutting off its last button (Disconnect). */
-const BAR = "flex flex-wrap items-center gap-x-1 gap-y-2 border-b border-border bg-card px-3 py-2 @4xl:gap-x-1.5";
+const BAR = "flex flex-wrap items-center gap-x-1 gap-y-2 border-b border-border bg-card px-3 py-2 @min-[59rem]:gap-x-1.5";
 /** 全螢幕的連線列：一律可以換行、置中（字級放大時一行放不下，連線列又不能比螢幕寬）。
  * The connection bar in full screen: always free to wrap, centred (at a large display size one row doesn't fit, and the bar can't be wider than the screen). */
 const BAR_FULL = "flex flex-wrap items-center justify-center gap-x-1 gap-y-2 border-b border-border px-3 py-2 sm:gap-x-1.5";
@@ -71,8 +71,10 @@ interface Props {
 export function DesktopToolbar({ view, note, below, focusPicture, connected, selecting, name, detail, title, elapsedMs, stats, touchTools, coarse, onType, onCtrlAltDel, onPaste, sound, files, settings, onInfo, onEnd }: Props) {
     const { t } = useI18n();
     const off = !connected || selecting;
-    // 觸控裝置多兩顆按鈕，字要更寬才放。/ Touch devices have two more buttons, so the words need more room.
-    const words = coarse ? "hidden @min-[84rem]:inline" : TOOL_LABEL;
+    // 觸控裝置多兩顆按鈕、RustDesk 多一顆「檔案」：字和埠號要更寬才放，不然擠掉的是裝置名稱。
+    // Touch devices have two more buttons and RustDesk has Files: the words and the port need more room, or the device's name is what gives way.
+    const tight = coarse || files !== null;
+    const words = tight ? "hidden @min-[84rem]:inline" : TOOL_LABEL;
     const endButton = (className: string) => (
         <Button size="sm" variant="destructive" className={className} onClick={onEnd} title={t("desktop.disconnect")} aria-label={t("desktop.disconnect")}>
             <MonitorX size={15} /> <span className="hidden @sm:inline">{t("desktop.disconnect")}</span>
@@ -89,10 +91,10 @@ export function DesktopToolbar({ view, note, below, focusPicture, connected, sel
         <ConnectionBar full={view.full} className={view.full ? BAR_FULL : BAR} note={note} onHidden={focusPicture} below={below}>
             {/* 一行時：起點只算 10rem（名稱太長時先截斷，不是先換行），再拿走剩下的空間直到放得下整個名稱。
                 In one row it starts at 10rem (a long name truncates before anything wraps), then takes the free space until the whole name fits. */}
-            <div className="flex min-w-0 basis-full items-center gap-2 @4xl:max-w-max @4xl:grow-999 @4xl:basis-40">
-                <SessionName dot={<StatusDot online={connected} />} name={name} detail={<span className={coarse ? "@4xl:hidden @min-[84rem]:inline" : undefined}>{detail}</span>} title={title} />
+            <div className="flex min-w-0 basis-full items-center gap-2 @min-[59rem]:max-w-max @min-[59rem]:grow-999 @min-[59rem]:basis-40">
+                <SessionName dot={<StatusDot online={connected} />} name={name} detail={<span className={tight ? "@min-[59rem]:hidden @min-[84rem]:inline" : undefined}>{detail}</span>} title={title} />
                 {elapsedMs !== null && <Chip mono className={ELAPSED}>{formatElapsed(elapsedMs / 1000)}</Chip>}
-                {endButton("ml-auto shrink-0 @4xl:hidden")}
+                {endButton("ml-auto shrink-0 @min-[59rem]:hidden")}
             </div>
             {stats}
             <span className="flex-1" />

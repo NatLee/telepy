@@ -69,7 +69,7 @@ const CARD = "rounded-xl border border-border bg-card shadow-card";
  * header, so the frame fills the visible height (it used to be 100dvh − 15rem without scrolling, and its bottom
  * edge sat below the window).
  */
-const SCREEN_TALL = "h-[calc(100dvh-11rem)] min-h-80 @4xl:h-[calc(100dvh-8.5rem)]";
+const SCREEN_TALL = "h-[calc(100dvh-11rem)] min-h-80 @min-[59rem]:h-[calc(100dvh-8.5rem)]";
 /** 「佔滿瀏覽器視窗」與全螢幕：整個視窗，蓋住側欄與頁首（全螢幕是把整頁送進全螢幕，這一塊再蓋滿它，見 useImmersive）。
  * "Fill the browser window" and full screen: the whole viewport over the app chrome (full screen sends the whole page
  * to full screen and this block covers it, see useImmersive). */
@@ -319,7 +319,7 @@ function DesktopPageInner() {
         setPasteText("");
         showSuccess(t("desktop.pasteSent"));
         // 等對話框放開焦點。/ Once the dialog lets go of the focus.
-        setTimeout(() => viewerRef.current?.focus(), 150);
+        setTimeout(() => viewerRef.current?.focus(), 0);
     };
     const sendTyped = () => {
         const viewer = viewerRef.current ?? rdViewerRef.current;
