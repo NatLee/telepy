@@ -398,7 +398,7 @@ async fn linking_unlinking_and_test_sign_ins() {
     let told = async || sqlx::query_scalar::<_, String>("SELECT message FROM telepy_gateway_event WHERE event = 'sso_link' ORDER BY id").fetch_all(&app.state.db.read).await.unwrap();
     let (r, _) = through(&app, &idp, &url, &intent_jar, json!({"sub": "kc-erin", "preferred_username": "erin.w@corp.example"})).await;
     assert_eq!(location(&r), "/tunnels/sso?linked=keycloak");
-    assert_eq!(told().await, ["erin linked their Keycloak sign-in"]);
+    assert_eq!(told().await, ["erin linked their \"Keycloak\" sign-in"]);
     assert_eq!(app.get("/api/auth/oidc/links", Some(&erin)).await.json["providers"][0]["linked"], true);
     let r = app.post(&format!("/api/auth/oidc/links/{id}"), Some(&erin), json!({})).await;
     assert_eq!(r.json["code"], "already_linked");
@@ -420,7 +420,7 @@ async fn linking_unlinking_and_test_sign_ins() {
     let lines = told().await.len();
     let r = post_with(&app, Method::DELETE, &format!("/api/auth/oidc/links/{id}"), &[], Some(&erin), json!({})).await;
     assert_eq!((r.status, r.json["providers"][0]["linked"].as_bool()), (StatusCode::OK, Some(false)), "{}", r.text);
-    assert_eq!(told().await[lines..], ["erin unlinked their Keycloak sign-in"]);
+    assert_eq!(told().await[lines..], ["erin unlinked their \"Keycloak\" sign-in"]);
 
     // 管理員試登入（提供者還沒啟用也可以）：看 claim 與 Telepy 會怎麼做，誰都沒登入、沒建帳號。
     // An admin's test (works before enabling): the claims and what Telepy would do; nobody signed in or created.
@@ -1290,27 +1290,27 @@ async fn the_company_directory_is_logged_and_never_stopped() {
     assert_eq!(
         messages(on_box).await.split_off(skip),
         [
-            "erin can use \"box\" through the group \"Ops\" (view, no accounts): company directory sync (Corp) added them to the group",
-            "erin can no longer use \"box\" through the group \"Ops\": company directory sync (Corp) took them out of the group",
-            "grace can use \"box\" through the group \"Oncall\" (view, no accounts): company directory sync (Corp) added them to the group",
-            "grace can no longer use \"box\" through the group \"Oncall\": company directory sync (Corp) took them out of the group",
-            "dave can no longer use \"box\" through the group \"night-shift\": company directory sync (Corp) disabled the account of carol, who made the group",
-            "dave can use \"box\" through the group \"night-shift\" (view, no accounts): company directory sync (Corp) enabled the account of carol, who made the group",
-            "The share of \"box\" with the group \"Ops\" ended: company directory sync (Corp) deleted the group",
+            "erin can use \"box\" through the group \"Ops\" (view, no accounts): company directory sync (\"Corp\") added them to the group",
+            "erin can no longer use \"box\" through the group \"Ops\": company directory sync (\"Corp\") took them out of the group",
+            "grace can use \"box\" through the group \"Oncall\" (view, no accounts): company directory sync (\"Corp\") added them to the group",
+            "grace can no longer use \"box\" through the group \"Oncall\": company directory sync (\"Corp\") took them out of the group",
+            "dave can no longer use \"box\" through the group \"night-shift\": company directory sync (\"Corp\") disabled the account of carol, who made the group",
+            "dave can use \"box\" through the group \"night-shift\" (view, no accounts): company directory sync (\"Corp\") enabled the account of carol, who made the group",
+            "The share of \"box\" with the group \"Ops\" ended: company directory sync (\"Corp\") deleted the group",
         ]
     );
     assert_eq!(
         messages("event = 'share_group' AND message LIKE 'company directory sync%'").await,
         [
-            "company directory sync (Corp) changed the group \"Ops\": added erin",
-            "company directory sync (Corp) changed the group \"Ops\": removed erin",
-            "company directory sync (Corp) changed the group \"Oncall\": added grace",
-            "company directory sync (Corp) changed the group \"Oncall\": removed grace",
-            "company directory sync (Corp) deleted the group \"Ops\" (1 tunnel shares ended)",
+            "company directory sync (\"Corp\") changed the group \"Ops\": added erin",
+            "company directory sync (\"Corp\") changed the group \"Ops\": removed erin",
+            "company directory sync (\"Corp\") changed the group \"Oncall\": added grace",
+            "company directory sync (\"Corp\") changed the group \"Oncall\": removed grace",
+            "company directory sync (\"Corp\") deleted the group \"Ops\" (1 tunnel shares ended)",
         ]
     );
     assert_eq!(
         messages("event IN ('user_created', 'user_disabled', 'user_enabled')").await,
-        ["grace signed up with Corp", "company directory sync (Corp) disabled carol: 1 browser signed out", "company directory sync (Corp) enabled carol"]
+        ["grace signed up with \"Corp\"", "company directory sync (\"Corp\") disabled carol: 1 browser signed out", "company directory sync (\"Corp\") enabled carol"]
     );
 }

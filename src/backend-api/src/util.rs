@@ -323,10 +323,11 @@ pub fn on_off(on: &bool) -> String {
     if *on { "on" } else { "off" }.to_string()
 }
 
-/// 兩份清單差在哪裡：「added a, b; removed c」；裝的一樣（不管順序）= `None`。
-/// Where two lists differ: "added a, b; removed c"; `None` when they hold the same, whatever the order.
-pub fn came_and_went(was: &[String], is: &[String]) -> Option<String> {
-    let only_in = |these: &[String], others: &[String]| -> Vec<String> { these.iter().filter(|e| !others.contains(e)).cloned().collect() };
+/// 兩份清單差在哪裡：「added a, b; removed c」；裝的一樣（不管順序）= `None`。跟 [`from_to`] 一樣，比的是原本的值，`shown` 只決定寫成什麼樣子。
+/// Where two lists differ: "added a, b; removed c"; `None` when they hold the same, whatever the order. As with [`from_to`], the
+/// values themselves are compared, and `shown` only says how one is written.
+pub fn came_and_went<T: PartialEq>(was: &[T], is: &[T], shown: impl Fn(&T) -> String) -> Option<String> {
+    let only_in = |these: &[T], others: &[T]| -> Vec<String> { these.iter().filter(|e| !others.contains(e)).map(&shown).collect() };
     let said: Vec<String> = [("added", only_in(is, was)), ("removed", only_in(was, is))]
         .into_iter()
         .filter(|(_, entries)| !entries.is_empty())
@@ -389,6 +390,13 @@ pub fn one_line(text: &str) -> String {
 /// quote and go on with a sentence of its own), and cut when too long.
 pub fn quoted(name: &str) -> String {
     format!("\"{}\"", clip(&one_line(name).replace('"', "'"), 80))
+}
+
+/// 電腦名稱是它自己報的：不只是一般主機名稱的那些字，就放進引號裡，句子才不會被它接著寫下去。
+/// A computer says its own name: one with more in it than host names have goes in quotes, so it can't carry on the sentence.
+pub fn computer(host: &str) -> String {
+    let plain = host.len() <= 80 && host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
+    if plain { host.to_string() } else { quoted(host) }
 }
 
 /// 網址寫進紀錄裡只到主機（和 port），後面還有東西就寫成「/…」：路徑、查詢字串和帳密裡可能帶著金鑰。不是 http(s) 網址的原樣還回去。
@@ -487,8 +495,10 @@ mod tests {
     fn lists_say_what_came_and_what_went() {
         let list = |s: &str| s.split_whitespace().map(str::to_string).collect::<Vec<_>>();
         for (was, is, want) in [("", "", None), ("a b", "b a", None), ("", "a b", Some("added a, b")), ("a b", "b", Some("removed a")), ("a b", "b c", Some("added c; removed a"))] {
-            assert_eq!(came_and_went(&list(was), &list(is)).as_deref(), want, "{was} → {is}");
+            assert_eq!(came_and_went(&list(was), &list(is), String::clone).as_deref(), want, "{was} → {is}");
         }
+        // 寫出來一樣的兩個，還是一個走了、一個來了。/ Two that read the same are still one gone and one come.
+        assert_eq!(came_and_went(&["a\"b"], &["a'b"], |name| quoted(name)).unwrap(), "added \"a'b\"; removed \"a'b\"");
     }
 
     #[test]

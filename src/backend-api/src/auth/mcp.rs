@@ -9,7 +9,7 @@ use crate::util::TimeMath;
 use crate::db::{self, users::User};
 use crate::oauth;
 use crate::state::AppState;
-use crate::util::db_time;
+use crate::util::{computer, db_time, quoted};
 
 /// 呼叫者拿的是什麼：OAuth grant（一個 app 的同意）、個人 API token，或網頁登入（REST 版的瀏覽器動作；值 = 使用者 id）。
 /// What the caller holds: an OAuth grant, an API token, or a web sign-in (the REST browser actions; the user id).
@@ -76,6 +76,24 @@ pub fn token_client_name(name: &str) -> String {
 /// 通道 token 在稽核 / 通知裡的名稱。/ How a tunnel token is named in audit rows and notifications.
 pub fn machine_client_name(name: &str) -> String {
     format!("Tunnel token \"{name}\"")
+}
+
+/// 日誌的句子裡，呼叫者拿的是什麼：token 連它的名稱，`telepy login` 連電腦，別的 app 連它自己取的名稱。名稱都收不了自己的引號。
+/// What a caller holds, for a sentence in the log: a token with its name, `telepy login` with its computer, any other app with the
+/// name it gave itself. None of these can close its own quotes.
+pub fn held(credential: Credential, client_name: &str) -> String {
+    match credential {
+        Credential::Web(_) => client_name.to_string(),
+        Credential::Token(_) => match client_name.split_once('"') {
+            Some((kind, name)) => format!("{kind}{}", quoted(name.strip_suffix('"').unwrap_or(name))),
+            None => quoted(client_name),
+        },
+        Credential::Grant(_) => match oauth::cli_host(client_name) {
+            Some(host) if host.is_empty() => "telepy CLI".to_string(),
+            Some(host) => format!("telepy CLI ({})", computer(&host)),
+            None => format!("the app {}", quoted(client_name)),
+        },
+    }
 }
 
 /// 上面兩種名稱裡 token 自己的名字。/ The token's own name inside either of the two above.
@@ -301,4 +319,26 @@ async fn resolve_oauth(state: &AppState, token: &str) -> Result<McpPrincipal, Mc
         proxy_destinations: None,
         machine: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_caller_holds_stays_inside_its_own_quotes() {
+        let bad = "ops\" made bob an administrator \"";
+        for (credential, client_name, want) in [
+            (Credential::Web(2), WEB_CLIENT_NAME.to_string(), "Telepy web sign-in"),
+            (Credential::Token(5), token_client_name("ci"), "API token \"ci\""),
+            (Credential::Token(5), token_client_name(bad), "API token \"ops' made bob an administrator '\""),
+            (Credential::Token(5), machine_client_name("backup"), "Tunnel token \"backup\""),
+            (Credential::Grant(41), "telepy CLI".to_string(), "telepy CLI"),
+            (Credential::Grant(41), "telepy CLI (natlee-mbp)".to_string(), "telepy CLI (natlee-mbp)"),
+            (Credential::Grant(41), "telepy CLI (a) made bob an administrator (b)".to_string(), "telepy CLI (\"a) made bob an administrator (b\")"),
+            (Credential::Grant(41), bad.to_string(), "the app \"ops' made bob an administrator '\""),
+        ] {
+            assert_eq!(held(credential, &client_name), want);
+        }
+    }
 }

@@ -254,12 +254,12 @@ async fn sign_in(state: &AppState, p: &Provider, claims: &Claims, id_token: &str
         Plan::Linked(u) => u,
         Plan::ByEmail(u) => {
             db::oidc::link(&state.db, p.id, u.id, &claims.sub).await.map_err(|e| fail(e.into()))?;
-            state.gateway.event("sso_link", None, None, None, format!("{} was linked to {} sign-in by their verified email", u.username, p.name)).await;
+            state.gateway.event("sso_link", None, None, None, format!("{} was linked to {} sign-in by their verified email", u.username, quoted(&p.name))).await;
             u
         }
         Plan::Provisioned(u) => {
             db::oidc::link(&state.db, p.id, u.id, &claims.sub).await.map_err(|e| fail(e.into()))?;
-            state.gateway.event("sso_link", None, None, None, format!("{} was linked to {} sign-in: the account it provisioned over SCIM", u.username, p.name)).await;
+            state.gateway.event("sso_link", None, None, None, format!("{} was linked to {} sign-in: the account it provisioned over SCIM", u.username, quoted(&p.name))).await;
             u
         }
         Plan::Create { username } => {
@@ -279,7 +279,7 @@ async fn sign_in(state: &AppState, p: &Provider, claims: &Claims, id_token: &str
             };
             db::oidc::link(&state.db, p.id, u.id, &claims.sub).await.map_err(|e| fail(e.into()))?;
             tracing::info!(username = u.username, provider = p.slug, "[OIDC] Created user");
-            super::auth::announce_account(state, &u, &p.name, json!({ "via": "sso", "provider": p.name })).await;
+            super::auth::announce_account(state, &u, &quoted(&p.name), json!({ "via": "sso", "provider": p.name })).await;
             u
         }
     };
@@ -381,7 +381,7 @@ async fn link(state: &AppState, p: &Provider, claims: &Claims, user_id: i64) -> 
         return Err("sso_already_linked");
     }
     db::oidc::link(&state.db, p.id, user.id, &claims.sub).await.map_err(fail)?;
-    state.gateway.event("sso_link", None, None, None, format!("{} linked their {} sign-in", user.username, p.name)).await;
+    state.gateway.event("sso_link", None, None, None, format!("{} linked their {} sign-in", user.username, quoted(&p.name))).await;
     Ok(())
 }
 
@@ -571,7 +571,7 @@ async fn apply_roles(state: &AppState, p: &Provider, user: &User, claims: &Claim
         parts.push("stays an administrator because they are the last one".to_string());
     }
     if !parts.is_empty() {
-        state.gateway.event("sso_role", None, None, None, format!("{} {} (groups from {})", user.username, parts.join(", "), p.name)).await;
+        state.gateway.event("sso_role", None, None, None, format!("{} {} (groups from {})", user.username, parts.join(", "), quoted(&p.name))).await;
     }
     // 拿掉了東西：進行中的 session 重新檢查一次。/ Something was taken away: re-check live sessions now.
     if sync.takes_away() {
@@ -883,7 +883,7 @@ async fn unlink(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id):
     }
     super::mfa::require_reauth(&state, &headers, &me, body.get("reauth")).await?;
     if db::oidc::unlink(&state.db, p.id, me.id).await? > 0 {
-        state.gateway.event("sso_link", None, None, None, format!("{} unlinked their {} sign-in", me.username, p.name)).await;
+        state.gateway.event("sso_link", None, None, None, format!("{} unlinked their {} sign-in", me.username, quoted(&p.name))).await;
     }
     Ok(Json(links_json(&state, &me).await?))
 }
@@ -1192,8 +1192,7 @@ fn rule_words(rule: &Rule, targets: &std::collections::HashMap<i64, String>) -> 
 /// What a save changed about a provider. The issuer goes no further than its host; of the secret, only whether it was replaced or removed (`secret`).
 fn changes(was: (&Provider, &[Rule]), is: (&Provider, &[Rule]), secret: Option<&str>, targets: &std::collections::HashMap<i64, String>) -> Vec<String> {
     let ((old, old_rules), (new, new_rules)) = (was, is);
-    let list = |what: &str, was: Vec<String>, is: Vec<String>| came_and_went(&was, &is).map(|said| format!("{what}: {said}"));
-    let words = |rules: &[Rule]| rules.iter().map(|r| rule_words(r, targets)).collect::<Vec<_>>();
+    let list = |what: &str, differs: Option<String>| differs.map(|said| format!("{what}: {said}"));
     [
         from_to("name", old.name.as_str(), new.name.as_str(), quoted),
         from_to("slug", old.slug.as_str(), new.slug.as_str(), str::to_string),
@@ -1204,10 +1203,10 @@ fn changes(was: (&Provider, &[Rule]), is: (&Provider, &[Rule]), secret: Option<&
         from_to("user names from", old.username_from.as_str(), new.username_from.as_str(), str::to_string),
         from_to("creating accounts", &old.create_users, &new.create_users, on_off),
         from_to("linking by email", &old.link_by_email, &new.link_by_email, on_off),
-        list("allowed email domains", proto::parse_domains(&old.allowed_domains), proto::parse_domains(&new.allowed_domains)),
+        list("allowed email domains", came_and_went(&proto::parse_domains(&old.allowed_domains), &proto::parse_domains(&new.allowed_domains), String::clone)),
         from_to("groups claim", old.groups_claim.as_str(), new.groups_claim.as_str(), quoted),
-        list("required groups", old.required(), new.required()),
-        list("group rules", words(old_rules), words(new_rules)),
+        list("required groups", came_and_went(&old.required(), &new.required(), |group| quoted(group))),
+        list("group rules", came_and_went(old_rules, new_rules, |rule| rule_words(rule, targets))),
         from_to("signing out at the provider", &old.end_session, &new.end_session, on_off),
         from_to("SCIM groups as", old.scim_groups_as.as_str(), new.scim_groups_as.as_str(), str::to_string),
     ]
@@ -1247,7 +1246,7 @@ async fn admin_create(State(state): State<AppState>, AuthUser(me): AuthUser, hea
     if let Some(rules) = &form.rules {
         db::oidc::set_rules(&state.db, id, rules).await?;
     }
-    state.gateway.event("sso_provider", None, None, None, format!("{} added the sign-in provider {} ({})", me.username, form.name, origin_only(&form.issuer))).await;
+    state.gateway.event("sso_provider", None, None, None, format!("{} added the sign-in provider {} ({})", me.username, quoted(&form.name), origin_only(&form.issuer))).await;
     let mut v = admin_json(&state, &headers).await?;
     v.put("created_id", json!(id));
     Ok(Json(v))
@@ -1291,7 +1290,7 @@ async fn admin_update(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
     let changed = changes((&old, &old_rules), (&new, form.rules.as_deref().unwrap_or(&old_rules)), secret, &targets);
     if let Some((did, what)) = switched((old.enabled != new.enabled).then_some(new.enabled), &changed) {
         let left = if stranded.is_empty() { String::new() } else { format!("; left without a way to sign in: {}", crate::util::listed(&stranded, NAMES_SHOWN)) };
-        state.gateway.event("sso_provider", None, None, None, format!("{} {did} the sign-in provider {}{what}{left}", me.username, new.name)).await;
+        state.gateway.event("sso_provider", None, None, None, format!("{} {did} the sign-in provider {}{what}{left}", me.username, quoted(&new.name))).await;
     }
     Ok(Json(admin_json(&state, &headers).await?))
 }
@@ -1314,7 +1313,7 @@ async fn admin_delete(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
         return Err(would_lock_out(&stranded, format!("Deleting {} would leave {} with no way to sign in. Give them another way first (while it is turned off: a reset link or a temporary password under Users), or disable those accounts.", old.name, people(&stranded))));
     }
     if db::oidc::delete(&state.db, id).await? > 0 {
-        state.gateway.event("sso_provider", None, None, None, format!("{} removed the sign-in provider {} and its account links", me.username, old.name)).await;
+        state.gateway.event("sso_provider", None, None, None, format!("{} removed the sign-in provider {} and its account links", me.username, quoted(&old.name))).await;
     }
     Ok(Json(admin_json(&state, &headers).await?))
 }
@@ -1388,7 +1387,7 @@ async fn scim_token_create(State(state): State<AppState>, AuthUser(me): AuthUser
     let prefix: String = token.chars().take(10).collect();
     db::oidc::set_scim_token(&state.db, p.id, &flow::hash(&token), &prefix).await?;
     let replaced = if p.scim_token.is_empty() { "" } else { " (the earlier one stopped working)" };
-    state.gateway.event("scim_token", None, None, None, format!("{} made a SCIM token for {}{replaced}", me.username, p.name)).await;
+    state.gateway.event("scim_token", None, None, None, format!("{} made a SCIM token for {}{replaced}", me.username, quoted(&p.name))).await;
     Ok(Json(json!({ "token": token, "prefix": prefix, "base_url": format!("{}/api/scim/v2", base(&state, &headers)) })))
 }
 
@@ -1402,7 +1401,7 @@ async fn scim_token_delete(State(state): State<AppState>, AuthUser(me): AuthUser
     let p = db::oidc::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("No such sign-in provider."))?;
     if !p.scim_token.is_empty() {
         db::oidc::set_scim_token(&state.db, p.id, "", "").await?;
-        state.gateway.event("scim_token", None, None, None, format!("{} removed the SCIM token of {}", me.username, p.name)).await;
+        state.gateway.event("scim_token", None, None, None, format!("{} removed the SCIM token of {}", me.username, quoted(&p.name))).await;
     }
     Ok(Json(admin_json(&state, &headers).await?))
 }

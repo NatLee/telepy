@@ -188,7 +188,7 @@ mod tests {
             (&ops, &root, Change::DeleteGroup { group: OPS }, vec![nas_says("The share of \"nas\" with the group \"ops\" ended: root deleted the group"), admins("root deleted the group \"ops\" (1 tunnel shares ended)")]),
             (&empty, &root, Change::DeleteGroup { group: OPS }, vec![admins("root deleted the group \"ops\" (0 tunnel shares ended)")]),
             (&ops, &root, members(OPS, &[ERIN, CAROL, BOB], &[DAVE]), vec![admins("root changed the group \"ops\": added carol, erin; removed dave")]),
-            (&ops, &scim, members(OPS, &[ERIN], &[]), vec![admins("company directory sync (SCIM) changed the group \"ops\": added erin")]),
+            (&ops, &scim, members(OPS, &[ERIN], &[]), vec![admins("company directory sync (\"SCIM\") changed the group \"ops\": added erin")]),
             (&ops, &root, members(OPS, &[BOB], &[ERIN]), vec![]),
             // 個人群組有誰，只有建立的人看得到。/ Who is in a personal group is seen by its maker only.
             (&night, &as_(CAROL, "carol"), members(NIGHT, &[BOB], &[ERIN]), vec![]),

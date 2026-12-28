@@ -16,6 +16,7 @@ use utoipa_axum::router::OpenApiRouter;
 
 use crate::api;
 use crate::api::doc::ApiDoc;
+use crate::auth::mcp::held;
 use crate::error::ApiError;
 use crate::state::AppState;
 use crate::ws;
@@ -223,7 +224,7 @@ async fn token_calls(axum::extract::State(state): axum::extract::State<AppState>
             error: None,
         });
         if call.passed && !call.only_asks && !matches!(method, axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS) && !path.starts_with("/api/ai/") {
-            let msg = format!("{} via {}: {method} {} → {status}", call.username, call.client_name, crate::join::redact_tokens(&path));
+            let msg = format!("{} via {}: {method} {} → {status}", call.username, held(call.credential, &call.client_name), crate::join::redact_tokens(&path));
             state.gateway.event("token_call", None, None, call.tunnel_id, msg).await;
         }
     }

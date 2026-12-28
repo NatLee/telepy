@@ -385,12 +385,12 @@ struct Saved<'a> {
 /// What a save changed (its switch is told apart). The address goes no further than its host; of the headers, which hold keys, only that they changed.
 fn changes(was: &Saved<'_>, is: &Saved<'_>, names: &HashMap<i64, String>) -> Vec<String> {
     let (old, new) = (was.row, is.row);
-    let named = |ids: &[i64]| -> Vec<String> { ids.iter().map(|t| names.get(t).cloned().unwrap_or_else(|| format!("#{t}"))).collect() };
+    let name = |tunnel: &i64| names.get(tunnel).cloned().unwrap_or_else(|| format!("#{tunnel}"));
     let events = |row: &WebhookRow| -> Vec<String> { catalog::parse_list(&row.events).iter().map(|k| k.name().to_string()).collect() };
     let tunnels = match (old.all_tunnels, new.all_tunnels) {
         (true, true) => None,
-        (false, false) => came_and_went(&named(was.tunnels), &named(is.tunnels)).map(|said| format!("tunnels: {said}")),
-        (true, false) => Some(format!("only for {}", listed(&named(is.tunnels), 20))),
+        (false, false) => came_and_went(was.tunnels, is.tunnels, &name).map(|said| format!("tunnels: {said}")),
+        (true, false) => Some(format!("only for {}", listed(&is.tunnels.iter().map(name).collect::<Vec<_>>(), 20))),
         (false, true) => Some("for every tunnel".to_string()),
     };
     let mode = if new.is_enforced() { "enforced (tunnel owners can no longer opt out)" } else { "tunnel owners may opt out" };
@@ -399,7 +399,7 @@ fn changes(was: &Saved<'_>, is: &Saved<'_>, names: &HashMap<i64, String>) -> Vec
         from_to("address", old.url.as_str(), new.url.as_str(), origin_only),
         from_to("format", old.format.as_str(), new.format.as_str(), str::to_string),
         from_to("language", old.language.as_str(), new.language.as_str(), str::to_string),
-        came_and_went(&events(old), &events(new)).map(|said| format!("events: {said}")),
+        came_and_went(&events(old), &events(new), String::clone).map(|said| format!("events: {said}")),
         tunnels,
         from_to("delay", &old.delay, &new.delay, |secs| format!("{secs} s")),
         (was.headers != is.headers).then(|| "headers".to_string()),

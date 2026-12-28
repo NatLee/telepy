@@ -63,12 +63,14 @@ function LogRow({
     return (
         // 寬螢幕三欄（時間 / 事件 / 訊息）；窄的時候時間 + 標籤一行、訊息在下一行，不會把訊息擠成幾個字寬。
         // Three columns on wide screens; narrower, time + badge share a line above the message, which is never squeezed.
-        <li className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-1 px-4 py-2.5 hover:bg-muted/40 lg:grid-cols-[4.5rem_8.5rem_minmax(0,1fr)] lg:gap-x-4 lg:px-5 lg:py-2">
+        // 標籤的欄放得下大多數的名稱，更長的在欄裡折行：標籤不換行的時候，日文的長名稱會被後面的訊息蓋住。
+        // The badge's column holds most names, and a longer one wraps in it: unwrapped, the long Japanese ones ran under the message.
+        <li className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-1 px-4 py-2.5 hover:bg-muted/40 lg:grid-cols-[4.5rem_10.5rem_minmax(0,1fr)] lg:gap-x-4 lg:px-5 lg:py-2">
             <time dateTime={log.at} title={log.full} className="font-mono text-xs leading-5 text-muted-foreground tabular-nums">
                 {log.time}
             </time>
-            <span className="flex h-5 min-w-0 items-center">
-                <Badge variant={known?.tone ?? "outline"} className="text-[0.6875rem] leading-none py-0.5">
+            <span className="flex min-h-5 min-w-0 items-center">
+                <Badge variant={known?.tone ?? "outline"} className="max-w-full shrink py-px text-[0.6875rem] leading-tight whitespace-normal">
                     {known ? t(known.key) : log.event}
                 </Badge>
             </span>

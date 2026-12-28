@@ -116,7 +116,9 @@ async fn after_revoking(state: &AppState, t: &ApiToken, tunnel_id: i64, by: &str
     state.api_tokens.invalidate();
     let closed = crate::ai::close_for(state, Credential::Token(t.id), crate::ai::CloseReason::Revoked).await;
     db::machines::retire(&state.db, t.user_id).await?;
-    state.gateway.event("machine_token", None, None, Some(tunnel_id), format!("{by} revoked the tunnel token {} ({}){why}", quoted(&t.name), super::api_tokens::ended(t, closed))).await;
+    if let Some(which) = super::api_tokens::ended(t, closed) {
+        state.gateway.event("machine_token", None, None, Some(tunnel_id), format!("{by} revoked the tunnel token {} ({which}){why}", quoted(&t.name))).await;
+    }
     Ok(())
 }
 

@@ -164,11 +164,13 @@ async fn list_json(state: &AppState, user_id: i64) -> ApiResult<Value> {
     Ok(Value::Array(out))
 }
 
-/// 撤銷的那一行怎麼指出是哪一把，和一起結束了幾個 session：「tpt_96zbYI…; 2 sessions closed」。
+/// 撤銷的那一行怎麼指出是哪一把，和一起結束了幾個 session：「tpt_96zbYI…; 2 sessions closed」。早就到期、也沒有開著的 session：
+/// 沒有什麼因為撤銷而結束，不寫。
 /// How the line about a revoked token tells which one it was, and how many sessions ended with it: "tpt_96zbYI…; 2 sessions closed".
-pub(super) fn ended(t: &ApiToken, sessions: usize) -> String {
+/// One that had run out and held nothing open: revoking it ended nothing, so there is no line.
+pub(super) fn ended(t: &ApiToken, sessions: usize) -> Option<String> {
     let closed = if sessions == 0 { String::new() } else { format!("; {} closed", plural(sessions, "session", "sessions")) };
-    format!("{}…{closed}", t.prefix)
+    (t.is_active(&crate::util::now_db()) || sessions > 0).then(|| format!("{}…{closed}", t.prefix))
 }
 
 /// 撤銷 `owner` 的一把：寫 DB、清快取、關掉它開的 session、記事件。/ Revoke one of `owner`'s: DB, cache, its sessions, an event.
@@ -179,7 +181,9 @@ async fn revoke(state: &AppState, t: &ApiToken, owner: &User, by: &User) -> ApiR
     state.api_tokens.invalidate();
     let closed = crate::ai::close_for(state, Credential::Token(t.id), crate::ai::CloseReason::Revoked).await;
     let of = if by.id == owner.id { String::new() } else { format!(" of {}", owner.username) };
-    state.gateway.event("api_token", None, None, None, format!("{} revoked the API token {}{of} ({})", by.username, quoted(&t.name), ended(t, closed))).await;
+    if let Some(which) = ended(t, closed) {
+        state.gateway.event("api_token", None, None, None, format!("{} revoked the API token {}{of} ({which})", by.username, quoted(&t.name))).await;
+    }
     Ok(())
 }
 

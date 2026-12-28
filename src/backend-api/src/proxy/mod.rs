@@ -35,7 +35,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::watch;
 
-use crate::auth::mcp::{Credential, McpPrincipal};
+use crate::auth::mcp::{held, Credential, McpPrincipal};
 use crate::db;
 use crate::db::tunnels::Tunnel;
 use crate::features::Feature;
@@ -508,7 +508,7 @@ pub async fn authorize(state: &AppState, p: &McpPrincipal, tunnel: &str, account
     };
     state
         .gateway
-        .event("proxy_open", None, None, Some(t.id), format!("{} via {}: proxy through the device as {account} opened", p.user.username, p.client_name))
+        .event("proxy_open", None, None, Some(t.id), format!("{} via {}: proxy through the device as {account} opened", p.user.username, held(p.credential, &p.client_name)))
         .await;
     notify(state, &session, "PROXY-SESSION-OPENED", None);
     Ok((session, max))
@@ -524,7 +524,7 @@ pub async fn close(state: &AppState, session: &Arc<ProxySession>, reason: &str) 
     }
     let _ = session.stop.send(Some(reason.to_string()));
     let (targets, more) = session.targets.lock().map(|t| (t.0.clone(), t.1)).unwrap_or_default();
-    let mut msg = close_summary(&session.user_name, &session.client_name, &session.account, reason, Traffic { connections: session.total.load(Ordering::Relaxed), up: session.up.load(Ordering::Relaxed), down: session.down.load(Ordering::Relaxed) }, &targets, more);
+    let mut msg = close_summary(&session.user_name, &held(session.credential, &session.client_name), &session.account, reason, Traffic { connections: session.total.load(Ordering::Relaxed), up: session.up.load(Ordering::Relaxed), down: session.down.load(Ordering::Relaxed) }, &targets, more);
     let (refused, refused_count) = session.refused.lock().map(|r| (r.0.clone(), r.1)).unwrap_or_default();
     msg.push_str(&refused_note(refused_count, &refused));
     state.gateway.event("proxy_close", None, None, Some(session.tunnel_id), msg).await;

@@ -473,11 +473,13 @@ async fn update_settings(State(state): State<AppState>, Doer(me, by): Doer, head
         state.mfa.requirement.invalidate_all();
     }
     state.webhooks.invalidate();
+    // 伺服器設定的記憶體快照（log 等級也在這裡換）。換不成的話已經存了，那一行還是要寫。
+    // The server settings snapshot (the log level switches here too). If that fails they are saved all the same, and have their line.
+    let reloaded = state.config.reload_saved(&state.db).await;
     if let Some(what) = changes(&before, &after) {
         state.gateway.event("site_settings", None, None, None, format!("{by} changed the site settings: {what}")).await;
     }
-    // 伺服器設定的記憶體快照（log 等級也在這裡換）。/ The server settings snapshot (the log level switches here too).
-    state.config.reload_saved(&state.db).await?;
+    reloaded?;
     Ok(Json(json!({ "values": values_json(&after), "meta": meta_json(), "env": state.config.env_json() })))
 }
 
@@ -497,7 +499,7 @@ fn change(f: &FieldMeta, was: &Value, is: &Value) -> Option<String> {
         return from_to(f.label, was, is, shown);
     }
     let entries = |v: &Value| -> Vec<String> { v.as_str().unwrap_or_default().split(',').map(|e| e.trim().to_string()).filter(|e| !e.is_empty()).collect() };
-    came_and_went(&entries(was), &entries(is)).map(|said| format!("{}: {said}", f.label))
+    came_and_went(&entries(was), &entries(is), String::clone).map(|said| format!("{}: {said}", f.label))
 }
 
 /// 一個設定值寫進紀錄的樣子。/ A setting's value as the log writes it.

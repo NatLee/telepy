@@ -67,7 +67,7 @@ async fn a_command_run_beside_the_server_leaves_the_chain_intact() {
     event("after the command").await;
 
     let rows: Vec<String> = sqlx::query_scalar("SELECT message FROM telepy_gateway_event ORDER BY id").fetch_all(&app.state.db.read).await.unwrap();
-    assert!(rows.len() == 3 && rows[1].starts_with("telepy-server sent root a password reset link"), "{rows:?}");
+    assert!(rows.len() == 3 && rows[1].starts_with("telepy-server (command line) made a password reset link for root"), "{rows:?}");
     let report = audit_chain::verify(&app.state.db).await.unwrap();
     assert!(report.ok, "{report:?}");
 }

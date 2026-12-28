@@ -183,8 +183,8 @@ fn fingerprint(k: &UserKey) -> String {
     parse_public_key(&k.key).map(|p| p.fingerprint).unwrap_or_default()
 }
 
-fn end(k: &UserKey) -> String {
-    k.expires_at.as_deref().map_or_else(|| "no end".to_string(), utc_minutes)
+fn end(expires_at: &Option<String>) -> String {
+    expires_at.as_deref().map_or_else(|| "no end".to_string(), utc_minutes)
 }
 
 /// 改了什麼；它開得了的東西沒有變 = `None`（說明、放在哪個金鑰群組、公鑰的註解不算）。
@@ -193,7 +193,7 @@ fn changes(was: &UserKey, is: &UserKey) -> Option<String> {
     let changed: Vec<String> = [
         from_to("name", was.host_friendly_name.as_str(), is.host_friendly_name.as_str(), quoted),
         from_to("key", &fingerprint(was), &fingerprint(is), String::clone),
-        from_to("end", &end(was), &end(is), String::clone),
+        from_to("end", &was.expires_at, &is.expires_at, end),
     ]
     .into_iter()
     .flatten()
@@ -285,7 +285,7 @@ async fn create(State(state): State<AppState>, Doer(user, by): Doer, AppJson(bod
     let groups = group_choice(&state, user.id, None, &body).await?;
     let k = insert_new(&state.db, user.id, &new).await?;
     let until = if k.expires_at.is_some() { "until " } else { "" };
-    note(&state, &by, "added", &k, format!(" ({}), {until}{}", fingerprint(&k), end(&k))).await;
+    note(&state, &by, "added", &k, format!(" ({}), {until}{}", fingerprint(&k), end(&k.expires_at))).await;
     // 放進金鑰群組：那些群組授予的裝置都會裝上它。/ Into key groups: every device those groups are granted to gets it.
     if let Some(groups) = groups.filter(|g| !g.is_empty()) {
         set_groups(&state, k.id, &groups).await?;

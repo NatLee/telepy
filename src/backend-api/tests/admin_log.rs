@@ -189,6 +189,9 @@ async fn a_name_cannot_close_its_quotes() {
     assert!(lines[0].1.starts_with(&format!("bob created the API token {safe} (")), "{lines:?}");
     let (_, lines) = said(&app, &bob, Method::DELETE, &format!("/api/auth/tokens/{}", r.json["token"]["id"]), json!({})).await;
     assert!(lines[0].1.starts_with(&format!("bob revoked the API token {safe} (")), "{lines:?}");
+    let shares = said(&app, &bob, Method::POST, "/api/auth/tokens", json!({"name": name, "scopes": ["tunnels:share"], "confirm": ["tunnels:share"], "expires_at": "2099-01-01T00:00:00Z"})).await.0.json["secret"].clone();
+    let (_, lines) = said(&app, shares.as_str().unwrap(), Method::POST, "/api/user/groups", json!({"name": "by-token"})).await;
+    assert_eq!(lines, line("token_call", format!("bob via API token {safe}: POST /api/user/groups → 201")));
     let (machines, lines) = tunnel_token(&app, &bob, box_a, name).await;
     assert!(lines[0].1.starts_with(&format!("bob created the tunnel token {safe} (")), "{lines:?}");
     let (_, lines) = said(&app, &bob, Method::DELETE, &format!("/api/reverse/server/{box_a}/machine-tokens/{machines}"), json!({})).await;
@@ -234,7 +237,8 @@ fn names_are_quoted_by_one_function() {
 #[tokio::test]
 async fn one_thing_deleted_twice_at_once_is_told_once() {
     let app = common::spawn().await;
-    let nat = app.login("nat", "pw").await;
+    let (nat, ann) = app.admin_and_user("nat", "ann").await;
+    db::users::set_superuser(&app.state.db, user_id(&app, "ann").await, true).await.unwrap();
     let mut wrong = Vec::new();
     for (area, body, kind) in [
         ("/api/access/groups", json!({"name": "crew"}), "user_group"),
@@ -247,9 +251,11 @@ async fn one_thing_deleted_twice_at_once_is_told_once() {
         let made = said(&app, &nat, Method::POST, area, body).await.0.json;
         let id = [&made["created_id"], &made["webhook"]["id"], &made["id"]].into_iter().find_map(Value::as_i64).unwrap();
         let path = format!("{area}/{id}");
-        let (_, lines) = lines_of(&app, async { tokio::join!(app.delete(&path, Some(&nat)), app.delete(&path, Some(&nat))) }).await;
-        if lines.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>() != [kind] {
-            wrong.push((area, lines));
+        let ((by_nat, by_ann), lines) = lines_of(&app, async { tokio::join!(app.delete(&path, Some(&nat)), app.delete(&path, Some(&ann))) }).await;
+        // 說是誰刪的，那個人的請求就得是成功的那一個。/ Whoever the line names, theirs is a request that went through.
+        let did: Vec<&str> = [("nat ", by_nat.status), ("ann ", by_ann.status)].into_iter().filter(|(_, s)| s.is_success()).map(|(who, _)| who).collect();
+        if !matches!(&lines[..], [(k, said)] if k == kind && did.iter().any(|who| said.starts_with(who))) {
+            wrong.push((area, did, lines));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -470,34 +476,39 @@ async fn sign_in_providers() {
         ops.push(said(&app, &nat, Method::POST, &format!("/api/access/{area}"), json!({"name": "Ops"})).await.0.json["created_id"].clone());
     }
     let (r, lines) = said(&app, &nat, Method::POST, "/api/site/oidc", json!({"name": "Corp", "issuer": "https://idp.example/realms/corp", "client_id": "telepy"})).await;
-    assert_eq!(lines, line("sso_provider", "nat added the sign-in provider Corp (https://idp.example/…)"));
+    assert_eq!(lines, line("sso_provider", "nat added the sign-in provider \"Corp\" (https://idp.example/…)"));
     let corp = format!("/api/site/oidc/{}", r.json["created_id"]);
     steps(&app, &nat, "sso_provider", &[
         (Method::PATCH, &corp, json!({}), &[]),
         (Method::PATCH, &corp, json!({"name": "Corp", "client_id": "telepy", "enabled": true, "group_rules": []}), &[]),
         (Method::PATCH, &corp, json!({"name": "Corp SSO", "client_secret": "s3cret", "allowed_domains": ["corp.example"], "link_by_email": true}),
-            &["nat changed the sign-in provider Corp SSO: name \"Corp\" → \"Corp SSO\"; a new client secret; linking by email off → on; allowed email domains: added corp.example"]),
+            &["nat changed the sign-in provider \"Corp SSO\": name \"Corp\" → \"Corp SSO\"; a new client secret; linking by email off → on; allowed email domains: added corp.example"]),
         (Method::PATCH, &corp, json!({"client_secret": "s3cret", "allowed_domains": ["corp.example"]}), &[]),
         (Method::PATCH, &corp, json!({"group_rules": [{"idp_group": "admins", "target": "admin"}], "required_groups": ["staff"]}),
-            &["nat changed the sign-in provider Corp SSO: required groups: added staff; group rules: added \"admins\" → administrator"]),
+            &["nat changed the sign-in provider \"Corp SSO\": required groups: added \"staff\"; group rules: added \"admins\" → administrator"]),
         (Method::PATCH, &corp, json!({"group_rules": [{"idp_group": "admins", "target": "admin"}]}), &[]),
         // 角色和群組可以同名，改指另一個也是改。/ A role and a group may have one name; pointing at the other is a change too.
         (Method::PATCH, &corp, json!({"group_rules": [{"idp_group": "sre", "target": "group", "group_id": ops[0]}]}),
-            &["nat changed the sign-in provider Corp SSO: group rules: added \"sre\" → the role \"Ops\"; removed \"admins\" → administrator"]),
+            &["nat changed the sign-in provider \"Corp SSO\": group rules: added \"sre\" → the role \"Ops\"; removed \"admins\" → administrator"]),
         (Method::PATCH, &corp, json!({"group_rules": [{"idp_group": "sre", "target": "group", "group_id": ops[1]}]}),
-            &["nat changed the sign-in provider Corp SSO: group rules: added \"sre\" → the group \"Ops\"; removed \"sre\" → the role \"Ops\""]),
-        (Method::PATCH, &corp, json!({"enabled": false}), &["nat turned off the sign-in provider Corp SSO"]),
-        (Method::PATCH, &corp, json!({"enabled": true, "client_secret": "", "issuer": "https://idp.example/realms/new"}), &["nat turned on and changed the sign-in provider Corp SSO: issuer changed (https://idp.example/…); client secret removed"]),
+            &["nat changed the sign-in provider \"Corp SSO\": group rules: added \"sre\" → the group \"Ops\"; removed \"sre\" → the role \"Ops\""]),
+        // 寫進紀錄後長得一樣的兩個群組，還是兩個：比的是原本的值。/ Two groups that read the same in the log are still two: the values themselves are compared.
+        (Method::PATCH, &corp, json!({"group_rules": [], "required_groups": ["night \"shift\""]}),
+            &["nat changed the sign-in provider \"Corp SSO\": required groups: added \"night 'shift'\"; removed \"staff\"; group rules: removed \"sre\" → the group \"Ops\""]),
+        (Method::PATCH, &corp, json!({"required_groups": ["night 'shift'"]}),
+            &["nat changed the sign-in provider \"Corp SSO\": required groups: added \"night 'shift'\"; removed \"night 'shift'\""]),
+        (Method::PATCH, &corp, json!({"enabled": false}), &["nat turned off the sign-in provider \"Corp SSO\""]),
+        (Method::PATCH, &corp, json!({"enabled": true, "client_secret": "", "issuer": "https://idp.example/realms/new"}), &["nat turned on and changed the sign-in provider \"Corp SSO\": issuer changed (https://idp.example/…); client secret removed"]),
     ]).await;
     let token = format!("{corp}/scim-token");
     steps(&app, &nat, "scim_token", &[
         (Method::DELETE, &token, json!({}), &[]),
-        (Method::POST, &token, json!({}), &["nat made a SCIM token for Corp SSO"]),
-        (Method::POST, &token, json!({}), &["nat made a SCIM token for Corp SSO (the earlier one stopped working)"]),
-        (Method::DELETE, &token, json!({}), &["nat removed the SCIM token of Corp SSO"]),
+        (Method::POST, &token, json!({}), &["nat made a SCIM token for \"Corp SSO\""]),
+        (Method::POST, &token, json!({}), &["nat made a SCIM token for \"Corp SSO\" (the earlier one stopped working)"]),
+        (Method::DELETE, &token, json!({}), &["nat removed the SCIM token of \"Corp SSO\""]),
         (Method::DELETE, &token, json!({}), &[]),
     ]).await;
-    steps(&app, &nat, "sso_provider", &[(Method::DELETE, &corp, json!({}), &["nat removed the sign-in provider Corp SSO and its account links"])]).await;
+    steps(&app, &nat, "sso_provider", &[(Method::DELETE, &corp, json!({}), &["nat removed the sign-in provider \"Corp SSO\" and its account links"])]).await;
 }
 
 /// 全站的 webhook：改了哪幾樣，一次一行。自己的 webhook 只有自己收得到，不在這裡說。
@@ -563,8 +574,9 @@ async fn command_rules() {
     ]).await;
 }
 
-/// API token：撤銷說得出是誰的；早就到期的已經不能用，沒有第二件事可以說。
-/// API tokens: revoking one tells whose it was; one that had run out was of no use already, and there is nothing more to say.
+/// API token：撤銷說得出是誰的；早就到期的已經不能用，沒有第二件事可以說，可是照樣標成撤銷了（它開著的工作階段也一起關）。
+/// API tokens: revoking one tells whose it was; one that had run out was of no use already, and there is nothing more to say, but it
+/// is marked revoked all the same (and the sessions it still had open are closed).
 #[tokio::test]
 async fn api_tokens() {
     let app = common::spawn().await;
@@ -583,6 +595,7 @@ async fn api_tokens() {
         (Method::DELETE, &own(ci), json!({}), &[]),
         (Method::DELETE, &own(old), json!({}), &[]),
     ]).await;
+    assert!(db::api_tokens::by_id(&app.state.db, old).await.unwrap().unwrap().revoked_at.is_some());
     steps(&app, &nat, "api_token", &[(Method::DELETE, &theirs(backup), json!({}), &[&format!("nat revoked the API token \"backup\" of bob ({backup_starts}…)")])]).await;
 
     // 通道 token 是一條通道的，不是誰的帳號的：在它那條通道上撤銷，這裡找不到。/ A tunnel token belongs to a tunnel, not to anybody's account: it is revoked there, and not found here.
@@ -608,6 +621,7 @@ async fn personal_ssh_keys() {
     for (body, want) in [
         (json!({"host_friendly_name": "mbp", "key": second}), swapped.as_str()),
         (json!({"host_friendly_name": "mbp", "key": second}), ""),
+        (json!({"expires_at": "2099-01-05T12:00:59Z"}), "end changed (2099-01-05 12:00 UTC)"),
         (json!({"expires_at": null}), "end 2099-01-05 12:00 UTC → no end"),
         // 說明和放在哪個金鑰群組，不是這把金鑰能不能用。/ Its note and its key group are not about what the key opens.
         (json!({"description": "s3cret"}), ""),

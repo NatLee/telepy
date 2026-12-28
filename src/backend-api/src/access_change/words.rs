@@ -10,7 +10,7 @@ use super::lines::{Line, Shift};
 use super::timeline::Timeline;
 use super::world::{Group, Row, Tunnel, World};
 use crate::permissions::Permission;
-use crate::util::{from_to, quoted, utc_minutes};
+use crate::util::{computer, from_to, quoted, utc_minutes};
 
 /// 從哪裡來。/ The way in.
 impl fmt::Display for Via {
@@ -23,7 +23,7 @@ impl fmt::Display for Via {
             Via::Token { name } => write!(f, "API token {}", quoted(name)),
             Via::App { name, sign_in } => write!(f, "the app {} (sign-in {sign_in})", quoted(name)),
             Via::Directory { provider } if provider.is_empty() => f.write_str("company directory sync"),
-            Via::Directory { provider } => write!(f, "company directory sync ({provider})"),
+            Via::Directory { provider } => write!(f, "company directory sync ({})", quoted(provider)),
             // 帳號可以叫做 Telepy 或 telepy-server，可是名稱裡沒有空格：這兩個寫法不會是誰的名字。
             // An account may be called Telepy or telepy-server, but no name has a space in it: neither of these is anybody's.
             Via::Time => f.write_str("Telepy itself"),
@@ -41,13 +41,6 @@ impl fmt::Display for Actor {
             (None, via) => via.fmt(f),
         }
     }
-}
-
-/// 電腦名稱是它自己報的：不只是一般主機名稱的那些字，就放進引號裡，句子才不會被它接著寫下去。
-/// A computer says its own name: one with more in it than host names have goes in quotes, so it can't carry on the sentence.
-fn computer(host: &str) -> String {
-    let plain = host.len() <= 80 && host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
-    if plain { host.to_string() } else { quoted(host) }
 }
 
 /// 存取申請要的，或暫時給過的：「root, pi and Edit permission」。/ What an access request asks for, or gave for a while: "root, pi and Edit permission".
@@ -439,7 +432,7 @@ mod tests {
     use super::*;
     use crate::permissions::Permission::{self, Admin, Edit, View};
 
-    const SCIM: &str = "company directory sync (SCIM)";
+    const SCIM: &str = "company directory sync (\"SCIM\")";
 
     fn as_(id: i64, name: &str, via: Via) -> Actor {
         Actor { via, ..Actor::web(id, name) }
@@ -623,6 +616,7 @@ mod tests {
             (as_(ALICE, "alice", Via::App { name: "notes".into(), sign_in: 44 }), "alice via the app \"notes\" (sign-in 44)"),
             (Actor::directory("SCIM"), SCIM),
             (Actor::directory(""), "company directory sync"),
+            (Actor::directory("Corp) made bob an administrator ("), "company directory sync (\"Corp) made bob an administrator (\")"),
             // 帳號可以叫做 Telepy 或 telepy-server，名稱裡不能有空格。/ An account may be called Telepy or telepy-server; no name has a space in it.
             (Actor::time(), "Telepy itself"),
             (Actor::console(), "telepy-server (command line)"),

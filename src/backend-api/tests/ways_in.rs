@@ -156,7 +156,7 @@ async fn single_sign_on_keeps_a_way_in_and_switched_off_providers_do_not_count()
     let r = app.patch(&format!("/api/site/oidc/{corp}"), Some(&admin), json!({"enabled": false, "confirm_lock_out": true})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let ev: String = sqlx::query_scalar("SELECT message FROM telepy_gateway_event WHERE event = 'sso_provider' ORDER BY id DESC LIMIT 1").fetch_one(&app.state.db.read).await.unwrap();
-    assert_eq!(ev, "root turned off the sign-in provider corp SSO; left without a way to sign in: sam");
+    assert_eq!(ev, "root turned off the sign-in provider \"corp SSO\"; left without a way to sign in: sam");
     let r = app.patch(&format!("/api/site/oidc/{corp}"), Some(&admin), json!({"enabled": true})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
 
@@ -215,7 +215,7 @@ async fn a_provider_can_be_retired_without_leaving_anybody_outside() {
 
     switch(false).await;
     let ev: String = sqlx::query_scalar("SELECT message FROM telepy_gateway_event WHERE event = 'sso_provider' ORDER BY id DESC LIMIT 1").fetch_one(&app.state.db.read).await.unwrap();
-    assert_eq!(ev, "root turned off the sign-in provider corp SSO; left without a way to sign in: sam, una, vic");
+    assert_eq!(ev, "root turned off the sign-in provider \"corp SSO\"; left without a way to sign in: sam, una, vic");
     for user in [sam, una, vic] {
         assert_eq!(managed(user).await, Value::Null, "user {user}");
     }

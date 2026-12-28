@@ -104,7 +104,7 @@ async fn imports_keys_like_the_api() {
         sqlx::query_as("SELECT event, message, tunnel_id FROM telepy_gateway_event ORDER BY id DESC LIMIT 1").fetch_one(&db.read).await.unwrap();
     assert_eq!(event, "user_key_import");
     assert_eq!(tunnel, None);
-    assert_eq!(msg, format!("bob-pc ({}) added to bob by import-user-keys", keys[0]["fingerprint"].as_str().unwrap()));
+    assert_eq!(msg, format!("telepy-server (command line) added the personal SSH key \"bob-pc\" ({}) for bob", keys[0]["fingerprint"].as_str().unwrap()));
 
     // --- 再跑一次：全部「已經有了」或照舊跳過，不會重複加。/ Idempotent.
     let again = import_keys::run(&app.state, &items[..2], false).await.unwrap();
@@ -161,7 +161,7 @@ async fn binary_reports_and_exits_nonzero_on_skips() {
     assert!(stdout.contains(": added\n") && stdout.ends_with("1 entry: 1 added, 0 already there, 0 skipped\n"), "{stdout}");
     assert!(!stdout.contains("AAAAC3"), "{stdout}");
     let gateway_log = std::fs::read_to_string(dir.path().join("logs/ssh-gateway.log")).unwrap();
-    assert!(gateway_log.contains("added to alice by import-user-keys"), "{gateway_log}");
+    assert!(gateway_log.contains("telepy-server (command line) added the personal SSH key \"laptop\" (SHA256:"), "{gateway_log}");
 
     std::fs::write(&file, format!(r#"[{{"username": "alice", "name": "laptop", "key": "{USER_KEY}"}}, {{"username": "zed", "name": "z", "key": "{USER_KEY_2}"}}]"#)).unwrap();
     let out = run(&["import-user-keys", path]);
