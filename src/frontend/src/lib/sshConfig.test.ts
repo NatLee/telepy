@@ -184,15 +184,29 @@ test("the old shared server block goes once nothing uses it, and only if it is t
     assert.ok(h.config().startsWith(INCLUDE_BLOCK + "\n" + open), h.config());
 });
 
-// PowerShell：有 PWSH（pwsh 的路徑）時才跑；路徑的 \ 換成 /（.NET 在非 Windows 不認 \）。
-// PowerShell: runs only with PWSH set to a pwsh binary; path backslashes become / (.NET off Windows ignores \).
+// PowerShell：有 PWSH（pwsh 的路徑，Windows 上是內建的 powershell.exe）時才跑；路徑的 \ 換成 /（.NET 在非 Windows 不認 \）。
+// PowerShell: runs only with PWSH set to a pwsh binary (on Windows, its own powershell.exe); path backslashes become /
+// (.NET off Windows ignores \).
 const PWSH = process.env.PWSH;
+
+/** 在暫存的家目錄裡跑一段 PowerShell。/ Runs PowerShell in the scratch home. */
+function powershellIn(home: string, command: string) {
+    const script = command.replace(/\$HOME\\\.ssh\\/g, "$HOME/.ssh/").replace(/\$HOME\\\.ssh"/g, '$HOME/.ssh"').replace(/\$env:LOCALAPPDATA\\/g, "$env:LOCALAPPDATA/").replace(/\$dir\\/g, "$dir/");
+    const file = join(home, "run.ps1");
+    writeFileSync(file, script);
+    // Windows 上 `$HOME` 不看環境變數 HOME：內建的 5.1 看 HOMEDRIVE + HOMEPATH，7 看 USERPROFILE。三個都指到暫存的那個，
+    // 不然會改到跑測試的人自己的 ~/.ssh。/ On Windows `$HOME` does not come from HOME: the built-in 5.1 takes HOMEDRIVE +
+    // HOMEPATH, 7 takes USERPROFILE. All of them point at the scratch one, or the person's own ~/.ssh would be edited.
+    const windows = process.platform === "win32" ? { USERPROFILE: home, HOMEDRIVE: home.slice(0, 2), HOMEPATH: home.slice(2) } : {};
+    const args = ["-NoProfile", "-NonInteractive", ...(process.platform === "win32" ? ["-ExecutionPolicy", "Bypass"] : []), "-File", file];
+    const r = spawnSync(PWSH!, args, { env: { ...process.env, HOME: home, LOCALAPPDATA: join(home, "AppData", "Local"), ...windows }, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+    // 長的警告照視窗寬度折行：接回一行。/ A long warning wraps at the window's width: back to one line.
+    return (r.stderr + r.stdout).replace(/\s+/g, " ");
+}
 function runShell(shell: ConfigShell, h: ReturnType<typeof fakeHome>, command: string) {
     if (shell === "posix") return h.run(command);
-    const script = command.replace(/\$HOME\\\.ssh\\/g, "$HOME/.ssh/").replace(/\$HOME\\\.ssh"/g, '$HOME/.ssh"').replace(/\$env:LOCALAPPDATA\\/g, "$env:LOCALAPPDATA/").replace(/\$dir\\/g, "$dir/");
-    const file = join(h.home, "run.ps1");
-    writeFileSync(file, script);
-    execFileSync(PWSH!, ["-NoProfile", "-NonInteractive", "-File", file], { env: { ...process.env, HOME: h.home, LOCALAPPDATA: join(h.home, "AppData", "Local") } });
+    powershellIn(h.home, command);
 }
 
 for (const shell of ["posix", "powershell"] as ConfigShell[]) {
@@ -220,12 +234,7 @@ function runWithStderr(shell: ConfigShell, h: ReturnType<typeof fakeHome>, comma
         assert.equal(r.status, 0, r.stderr);
         return r.stderr;
     }
-    const script = command.replace(/\$HOME\\\.ssh\\/g, "$HOME/.ssh/").replace(/\$HOME\\\.ssh"/g, '$HOME/.ssh"').replace(/\$env:LOCALAPPDATA\\/g, "$env:LOCALAPPDATA/").replace(/\$dir\\/g, "$dir/");
-    const file = join(h.home, "run.ps1");
-    writeFileSync(file, script);
-    const r = spawnSync(PWSH!, ["-NoProfile", "-NonInteractive", "-File", file], { env: { ...process.env, HOME: h.home, LOCALAPPDATA: join(h.home, "AppData", "Local") }, encoding: "utf8" });
-    assert.equal(r.status, 0, r.stderr + r.stdout);
-    return r.stderr + r.stdout;
+    return powershellIn(h.home, command);
 }
 
 for (const shell of ["posix", "powershell"] as ConfigShell[]) {

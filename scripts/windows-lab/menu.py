@@ -1,14 +1,15 @@
 """選單（src/cli/src/pick.rs）在真的 Windows 主控台（ConPTY）裡：沒填通道時的裝置清單（按鍵、篩選、取消、清單還沒到就
 按的鍵）、單獨打 `telepy` 的指令清單（選、再往下一層、Esc 回來）、可以勾好幾個的清單（空白鍵、Ctrl+A）、選完到開始之間的設定頁，
-以及指令缺了什麼就問的那幾種：`telepy login` 沒寫網址、還沒登入的指令先問要不要登入、`telepy rm` / `rejoin` 沒寫通道或做法。
+`telepy ssh <通道>/` 選裝置後面的主機，以及指令缺了什麼就問的那幾種：`telepy login` 沒寫網址、還沒登入的指令先問要不要登入、
+`telepy rm` / `rejoin` 沒寫通道或做法。
 用法：python menu.py <telepy.exe>（要 pywinpty、pyte）。Unix 的同一件事是 src/cli/tests/picker.rs。
 
 The menu (src/cli/src/pick.rs) in a real Windows console (ConPTY): the device list shown when the tunnel is left out
 (keys, the filter, cancelling, keys pressed before the list is there), the command list of `telepy` alone (a pick, a
 level further down, Esc back up), a list several are ticked in (Space, Ctrl+A), the page of settings between a pick and
-the start, and what a command asks for when it was left out: the address of `telepy login`, a sign-in before a command
-that has none, the tunnel and the way of `telepy rm` / `rejoin`. Usage: python menu.py <telepy.exe>
-(needs pywinpty and pyte). src/cli/tests/picker.rs is the same on Unix."""
+the start, the machines behind a device (`telepy ssh <tunnel>/`), and what a command asks for when it was left out: the
+address of `telepy login`, a sign-in before a command that has none, the tunnel and the way of `telepy rm` / `rejoin`.
+Usage: python menu.py <telepy.exe> (needs pywinpty and pyte). src/cli/tests/picker.rs is the same on Unix."""
 
 import http.server
 import json
@@ -36,6 +37,13 @@ OWN = [
     for i, name, owner in [(1, "box", True), (5, "1", True), (4, "theirs", False)]
 ]
 LIST = {"tunnels": TUNNELS}
+# 裝置後面的主機：沒有 SSH 的、SSH 不在 22 的、手動加而沒掃過的。/ The machines behind a device: one without SSH, one whose SSH is
+# not on 22, one added by hand that no scan has seen.
+HOSTS = [
+    {"id": 3, "address": "192.168.1.20", "label": "printer", "hostname": "", "open_ports": [631], "last_seen": "2026-12-01T00:00:00Z"},
+    {"id": 5, "address": "192.168.1.30", "label": "nas", "hostname": "", "ssh_port": 22, "open_ports": [22, 2222], "services": [{"port": 2222, "proto": "ssh"}], "last_seen": "2026-12-01T00:00:00Z"},
+    {"id": 6, "address": "192.168.1.40", "label": "camera", "hostname": "", "ssh_port": 22, "open_ports": []},
+]
 # 問過伺服器的路徑（每個案例開始時清掉）。/ The paths the server was asked for (emptied when a case starts).
 PATHS = []
 
@@ -52,6 +60,8 @@ class Server(http.server.BaseHTTPRequestHandler):
             status, body = 200, {"tunnels": LIST["tunnels"], "latency": {"7001": 8.0}}
         elif self.path == "/api/auth/user/profile":
             status, body = 200, {"id": 7, "username": "nat"}
+        elif self.path.endswith("/lan/hosts"):
+            status, body = 200, {"hosts": HOSTS, "lan": {}}
         elif self.path.endswith("/usernames"):
             status, body = 200, {"usernames": [{"id": 1, "username": "pi"}], "default_username_id": 1}
         elif self.path == "/.well-known/oauth-authorization-server":
@@ -181,6 +191,9 @@ def asks_what_was_left_out(url):
     # Not signed in: asked before the command starts; a no is the sentence and exit code there always were, and nothing is asked of the server.
     question = f"Not signed in to {url}. Sign in now? [Y/n]"
     check("a command offers to sign in first: no", url, ["ls"], [(question, "n\r")], 1, "Not signed in. Run `telepy login", menus=0, env_without=no_token, not_asked=["/api/reverse"])
+    # 沒有回答（Windows 的 Ctrl+Z）不是「好」：以前會被當成按了 Enter，接著去登入。/ No answer (Ctrl+Z on Windows) is no yes: it
+    # used to be read as Enter, and a sign-in followed.
+    check("a command offers to sign in first: no answer", url, ["ls"], [(question, "\x1a\r")], 1, "Not signed in. Run `telepy login", menus=0, env_without=no_token, not_asked=["/api/reverse"])
     # 問題出現之前就按的 Enter 不算回答：算的話就是「好」，會接著去登入、不會以 1 結束。/ An Enter pressed before the question shows is no
     # answer: if it were it would be a yes, a sign-in would follow, and this would not end with 1.
     check("a command offers to sign in first: an early Enter is no answer", url, ["ls"], [(0.0, "\r"), (question, "n\r")], 1, "Not signed in. Run `telepy login", menus=0, env_without=no_token, not_asked=["/api/reverse"])
@@ -247,6 +260,13 @@ def main():
     check("Tab completes, the arrows turn pages", url, ["ssh"], [(menu, "n"), ("Tab complete", "\t\x1b[C"), ("1 of 4", "\r")], 1, "telepy ssh nas@pi")
     check("Esc", url, ["ssh"], [(menu, "\x1b")], 130, "")
     check("Ctrl+C", url, ["ssh"], [(menu, "\x03")], 130, "")
+    # 裝置後面的主機：沒有 SSH 的選不了，所以 Enter 落在 nas；印出來的是位址，port 是認出 SSH 的那個。沒掃過的可以試，照名稱篩。
+    # The machines behind a device: one without SSH can't be taken, so Enter lands on nas; the address is printed, with the
+    # port its SSH was seen on. One that was never scanned may be tried, found by its name.
+    behind = "Choose a host behind box to open a shell on"
+    check("ssh box/: the machines behind it", url, ["ssh", "box/"], [(behind, "\r")], 1, "telepy ssh box/192.168.1.30:2222")
+    check("ssh box/: found by its name", url, ["ssh", "box/"], [(behind, ""), ("SSH not checked", "cam"), ("1 of 3", "\r")], 1, "telepy ssh box/192.168.1.40")
+    check("ssh box/: Esc", url, ["ssh", "box/"], [(behind, "\x1b")], 130, "")
     # 清單還沒到就按 Enter：選單出來時什麼都還沒選，Esc 才結束。/ Enter before the list is there: nothing is picked when the menu comes up; only Esc ends it.
     SLOW["seconds"] = 3.0
     check("Enter while it loads", url, ["ssh"], [(1.5, "\r\r"), (menu, ""), (1.0, "\x1b")], 130, "")
