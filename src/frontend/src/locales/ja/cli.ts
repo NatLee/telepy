@@ -318,6 +318,7 @@ export const cli: Record<keyof typeof source, string> = {
     "cli.part.rsync": "Telepy 経由の rsync",
     "cli.part.rsyncAz": "属性を保ち、圧縮して送る",
     "cli.part.open": "自分のブラウザーで開く",
+    "cli.part.vpnLanOnly": "デバイス自身のネットワークだけ",
     "cli.part.vpnCheck": "試すだけで起動しない",
     "cli.part.vpnProbe": "試すホストとポート",
     "cli.part.vpnDnsDomain": "このドメインの名前",
@@ -575,7 +576,7 @@ export const cli: Record<keyof typeof source, string> = {
     "cli.ex.configTidy": "~/.ssh/config を簡潔にする",
     "cli.ex.configTidyNote": "複数のホストで共通の設定は 1 回だけ書き、ssh が読まない重複行は取り除きます。名前ごとに同じに読まれることを確認し、差分を示して確認してから書き込みます。サインイン不要です。",
 
-    "cli.cmd.vpn": "デバイスの向こうのネットワーク全体を、その場にいるように使えます（TCP と、指定したドメインの名前。デバイスに carrier があれば ping と UDP も）。デバイスには何もインストールしません。こちらでは管理者権限が必要で、選んだ方法で取得します（sudo、Touch ID、Windows の確認ダイアログ、Telepy VPN サービス）",
+    "cli.cmd.vpn": "このコンピューターの通信をすべて、または指定したネットワークだけデバイス経由にし、その場にいるように使えます（TCP と、指定したドメインの名前。デバイスに carrier があれば ping と UDP も）。デバイスには何もインストールしません。こちらでは管理者権限が必要で、選んだ方法で取得します（sudo、Touch ID、Windows の確認ダイアログ、Telepy VPN サービス）",
     "cli.cmd.proxy": "このコンピューターにプロキシを開き、接続はデバイスから出ます（127.0.0.1 上の HTTP と SOCKS5）。自分のブラウザー、curl、その他のツールがデバイスのネットワークに届き、サイトにはデバイスのアドレスが見えます。SSH 鍵も管理者権限も不要です。トンネルを省略すると一覧から選べます（パイプでは使えるトンネルを表示します）",
     "cli.ex.vpn": "デバイスの向こうのネットワーク全体",
     "cli.ex.vpnNote": "192.168.1.0/24 のすべてのマシンに、Ctrl-C を押すまで自分のコンピューターからそのアドレスで届きます（TCP と DNS。デバイスに Telepy の carrier があれば ping と UDP も）。デバイスには何もインストールしません。sshd が転送し、carrier があれば VPN が動いている間だけ手伝います。こちらにネットワークデバイスを追加するには管理者権限が必要です。初回にその取り方を聞かれます。毎回パスワード（sudo）か Windows の確認ダイアログ、Mac では Touch ID、または Telepy VPN サービスです。",
@@ -590,7 +591,9 @@ export const cli: Record<keyof typeof source, string> = {
     "cli.ex.vpnNoCarrierNote": "デバイスの carrier を使いません。TCP と DNS だけをデバイスの sshd 経由で運び、デバイスでは何も動きません。ping とその他の UDP は通りません。",
 
     "cli.ex.vpnAll": "すべてをデバイス経由にする",
-    "cli.ex.vpnAllNote": "サイトからはデバイスのアドレスに見え、デバイスが届くネットワークにはすべて届きます。Telepy サーバーへの接続は自分のネットワークのまま、ローカルネットワークもそのままで、実行中は IPv6 を拒否します。",
+    "cli.ex.vpnAllNote": "サイトからはデバイスのアドレスに見え、デバイスが届くネットワークにはすべて届きます。Telepy サーバーへの接続は自分のネットワークのまま、ローカルネットワークもそのままで、実行中は IPv6 を拒否します。ほかに何も指定しないときの telepy vpn はこの動きです。",
+    "cli.ex.vpnLanOnly": "デバイス自身のネットワークだけ",
+    "cli.ex.vpnLanOnlyNote": "Telepy が知っている、デバイス自身がつながっているネットワークだけがデバイスを通ります。ウェブサイトなどほかの通信は自分のネットワークのままです。自分のコンピューターもいるネットワークは除かれ、そこでは Telepy が知っているホストだけが通ります。",
     "cli.ex.vpnCheck": "始める前に試す",
     "cli.ex.vpnCheckNote": "何を経由させるかを表示し、デバイス経由でホストに実際に接続します。管理者権限は不要です。--probe で試すホストとポートを指定します。",
 };

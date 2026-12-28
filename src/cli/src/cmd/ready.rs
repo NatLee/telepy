@@ -61,16 +61,17 @@ fn said_in(line: &[String], flags: &[&str]) -> bool {
 const NETS_MAX: usize = 4;
 
 /// `telepy vpn`：什麼流量走裝置、用不用裝置上的載體、要不要只試連。`named` = 網段已經打在指令上；`nets` = Telepy 知道的
-/// 裝置網段，`mine` = 其中這台電腦自己也在的。沒說要走什麼、Telepy 也不知道任何網段時沒有這一頁（沒有可以開始的預設，
-/// 照舊說要怎麼指定）。
+/// 裝置網段，`mine` = 其中這台電腦自己也在的。預設是全部流量。只要裝置的網段（`--lan-only`）、Telepy 卻一個也不知道時沒有
+/// 這一頁：開始不了，接著就會說要怎麼指定。
 /// `telepy vpn`: which traffic goes through, whether the device's carrier is used, whether to only try it. `named` = the
-/// networks were typed; `nets` = the device's networks Telepy knows, `mine` = those this computer is on as well. With
-/// nothing said and none known there is no page (there is no default to start with, and how to name one is said as before).
+/// networks were typed; `nets` = the device's networks Telepy knows, `mine` = those this computer is on as well. The
+/// default is everything. With only the device's networks wanted (`--lan-only`) and none known there is no page: it can't
+/// start, and how to name one is said next.
 pub(super) fn vpn(a: &VpnArgs, named: bool, over_proxy: bool, nets: &[vpn::Net], mine: &[vpn::Net]) -> Vec<Setting> {
-    let said = a.all || named;
-    if !said && nets.is_empty() {
+    if a.lan_only && nets.is_empty() {
         return Vec::new();
     }
+    let said = a.all || a.lan_only || named;
     let mut out = Vec::new();
     if !said {
         let rest = if mine.is_empty() {
@@ -83,7 +84,13 @@ pub(super) fn vpn(a: &VpnArgs, named: bool, over_proxy: bool, nets: &[vpn::Net],
         } else {
             tr!("Websites see the device's address. This computer is on {} too, so there only the machines Telepy knows go through.", list(mine))
         };
-        let mut choices = vec![choice(ts!("the networks behind it"), rest, &[]), choice(ts!("everything"), all, &["--all"])];
+        // 預設就是 `--all`：不必寫，但旗標照樣看得到（擁有者要的）。不知道裝置有哪些網段時只有它。
+        // The default is `--all`: it needs no words, and the flag is in sight all the same (the owner's wish). With no
+        // network of the device known, it is the only one.
+        let mut choices = vec![choice(format!("{} --all", ts!("everything")), all, &[])];
+        if !nets.is_empty() {
+            choices.push(choice(ts!("the networks behind it"), rest, &["--lan-only"]));
+        }
         // 這台電腦自己也在的那幾段不單獨列：指名的是整段導走，會切斷自己的區網；要的人自己打。
         // The ones this computer is on as well are not offered alone: a named network is routed whole, which would cut this
         // computer's own; whoever wants that types it.

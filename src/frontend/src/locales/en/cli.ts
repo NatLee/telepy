@@ -317,6 +317,7 @@ export const cli = {
     "cli.part.rsync": "rsync via Telepy",
     "cli.part.rsyncAz": "keep attributes, compress",
     "cli.part.open": "open it in your browser",
+    "cli.part.vpnLanOnly": "only the device's own networks",
     "cli.part.vpnCheck": "only try it, start nothing",
     "cli.part.vpnProbe": "a host and port to try",
     "cli.part.vpnDnsDomain": "names under this domain",
@@ -574,7 +575,7 @@ export const cli = {
     "cli.ex.configTidy": "Simplify your ~/.ssh/config",
     "cli.ex.configTidyNote": "Lines several hosts share are written once and repeats ssh never reads go; every name is checked to read the same. Shows the diff and asks first; no sign-in needed.",
 
-    "cli.cmd.vpn": "Reach whole networks behind a device as if you were there (TCP, plus names under chosen domains; ping and UDP too through the device's carrier); nothing is installed on the device; needs admin rights here, asked the way you chose: sudo, Touch ID, Windows' prompt or the Telepy VPN service",
+    "cli.cmd.vpn": "Send this computer's traffic through a device, or only the networks you name, as if you were there (TCP, plus names under chosen domains; ping and UDP too through the device's carrier); nothing is installed on the device; needs admin rights here, asked the way you chose: sudo, Touch ID, Windows' prompt or the Telepy VPN service",
     "cli.cmd.proxy": "A proxy on this computer whose connections leave from a device (HTTP and SOCKS5 on 127.0.0.1): your own browser, curl or any tool reaches the device's network and sites see its address; no SSH key, no admin rights; without a tunnel you pick one from a list (a pipe gets the list of the ones you may use)",
     "cli.ex.vpn": "A whole network behind the device",
     "cli.ex.vpnNote": "Every machine on 192.168.1.0/24 answers at its own address on your computer until Ctrl-C (TCP and DNS; ping and UDP too when the device has Telepy's carrier). Nothing is installed on the device: its sshd forwards, and its carrier, when it has one, helps while the VPN runs. Adding the network device here needs admin rights, and the first run asks how: your password (sudo) or Windows' prompt each time, Touch ID on a Mac, or the Telepy VPN service.",
@@ -589,7 +590,9 @@ export const cli = {
     "cli.ex.vpnNoCarrierNote": "Leaves the device's carrier out: TCP and DNS only, through the device's sshd, and nothing runs on the device. No ping or other UDP.",
 
     "cli.ex.vpnAll": "Everything through the device",
-    "cli.ex.vpnAllNote": "Sites see the device's address, and every network the device can reach is reachable. The Telepy server stays on your own network, your local network stays local, and IPv6 is refused while it runs.",
+    "cli.ex.vpnAllNote": "Sites see the device's address, and every network the device can reach is reachable. The Telepy server stays on your own network, your local network stays local, and IPv6 is refused while it runs. This is what telepy vpn does when nothing else is said.",
+    "cli.ex.vpnLanOnly": "Only the device's own networks",
+    "cli.ex.vpnLanOnlyNote": "The networks the device itself is on, as Telepy knows them, go through; websites and everything else stay on your own network. A network your computer is on too is left out, and only the hosts Telepy knows there go through.",
     "cli.ex.vpnCheck": "Try it before starting",
     "cli.ex.vpnCheckNote": "Shows what would be routed and reaches a host through the device, without admin rights. --probe names a host and port to try.",
 } as const;

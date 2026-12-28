@@ -8,7 +8,7 @@ fn choice(text: &str, note: &str, words: &[&str]) -> Choice {
 
 fn page() -> Page<'static> {
     let settings = vec![
-        Setting::new("What goes through", vec![choice("the networks behind it", "10.0.5.0/24, 192.168.1.0/24. Everything else, websites too, stays on your own network.", &[]), choice("everything", "Websites see the device's address.", &["--all"]), choice("only 10.0.5.0/24", "", &["10.0.5.0/24"])]).typed("<network>"),
+        Setting::new("What goes through", vec![choice("everything --all", "Websites see the device's address.", &[]), choice("the networks behind it", "10.0.5.0/24, 192.168.1.0/24. Everything else, websites too, stays on your own network.", &["--lan-only"]), choice("only 10.0.5.0/24", "", &["10.0.5.0/24"])]).typed("<network>"),
         Setting::new("這台電腦上的 port", vec![choice("8118", "Set your browser's or app's proxy to 127.0.0.1 and this port.", &[])]).typed("--port <port>"),
         Setting::new("Only try it", vec![choice("no", "It starts, and runs until you press Ctrl+C.", &[]), choice("yes", "Nothing is changed.", &["--check"])]),
     ];
@@ -76,14 +76,14 @@ fn it_fits_every_window_with_the_highlighted_setting_in_sight() {
 fn the_defaults_and_the_other_choices_are_in_sight() {
     let mut p = page();
     let out = lines(&mut p, 80, 24).join("\n");
-    for want in ["‹ the networks behind it ›", "or everything --all · only 10.0.5.0/24", "another <network>", "or another --port <port>", "or yes --check", "Will run: telepy vpn nas\n", "More options: telepy vpn --help"] {
+    for want in ["‹ everything --all ›", "or the networks behind it --lan-only", "another <network>", "or another --port <port>", "or yes --check", "Will run: telepy vpn nas\n", "More options: telepy vpn --help"] {
         let want = if cfg!(windows) { want.replace("‹ ", "< ").replace(" ›", " >") } else { want.to_string() };
         assert!(out.contains(&want), "{want:?} in\n{out}");
     }
     assert_eq!(out.matches("default").count(), 3, "{out}");
     p.key(Key::PageDown);
     let out = lines(&mut p, 80, 24).join("\n");
-    assert!(out.contains("the networks behind it (default)") && out.contains("Will run: telepy vpn nas --all\n"), "{out}");
+    assert!(out.contains("everything --all (default)") && out.contains("Will run: telepy vpn nas --lan-only\n"), "{out}");
     // 選的是一個網段：文字裡已經有了，不再寫一次。/ One network picked: its text says it already, so it is not written twice.
     p.key(Key::PageDown);
     let out = lines(&mut p, 80, 24).join("\n");
@@ -108,16 +108,16 @@ fn the_keys_change_start_go_back_and_cancel() {
     use Key::*;
     let cases: &[(&[Key], Option<Left>)] = &[
         (&[Enter], start(&[])),
-        (&[PageDown, Enter], start(&["--all"])),
+        (&[PageDown, Enter], start(&["--lan-only"])),
         // 繞回來；空白鍵也是換。/ Round and round; Space changes it too.
         (&[PageUp, Enter], start(&["10.0.5.0/24"])),
         (&[Char(' '), Char(' '), Char(' '), Enter], start(&[])),
-        (&[PageDown, Down, Down, PageDown, Enter], start(&["--all", "--check"])),
+        (&[PageDown, Down, Down, PageDown, Enter], start(&["--lan-only", "--check"])),
         // 只有一個值的換不了；到底了停住，Tab 才繞回第一個。/ One with a single value can't change; ↓ stops at the last, Tab goes round to the first.
         (&[Down, PageDown, Enter], start(&[])),
         (&[Down, Down, Down, Down, PageDown, Enter], start(&["--check"])),
-        (&[Complete, Complete, Complete, PageDown, Enter], start(&["--all"])),
-        (&[End, PageDown, Home, PageDown, Enter], start(&["--all", "--check"])),
+        (&[Complete, Complete, Complete, PageDown, Enter], start(&["--lan-only"])),
+        (&[End, PageDown, Home, PageDown, Enter], start(&["--lan-only", "--check"])),
         // 打字沒有作用：不會不小心開始。/ Letters do nothing: it is not started by mistake.
         (&[Char('y'), Char('q'), Clear, All], None),
         (&[PageDown, Back], Some(Left::Back)),

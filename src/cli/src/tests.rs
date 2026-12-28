@@ -28,7 +28,7 @@ fn vpn_lines_wrap_inside_their_column() {
     assert_eq!(vpn_line_at(&rest, None, false), rest, "scripts get the line as it is");
     assert_eq!(
         vpn_line_at(&rest, Some(60), false),
-        "  rest     everything else, the internet included, still\n           leaves from this computer (same public IP); add\n           --all to send it through the device too"
+        "  rest     everything else, the internet included, still\n           leaves from this computer (same public IP); with\n           --all instead, it goes through the device too"
     );
     assert_eq!(vpn_line_at(&rest, Some(200), false), rest, "wide enough: one line");
     let up = "VPN up on utun8: 192.168.1.0/24, 10.0.0.0/8, 172.16.0.0/12, 192.168.50.0/24";

@@ -21,6 +21,10 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     // 通道名稱可以省略：第一個字是網段而不是通道時，它是網段。/ The tunnel may be left out: a first word that is a network and not a tunnel is a network.
     let names: Vec<String> = d.tunnels.iter().flat_map(|t| [name_of(t).to_string(), t["id"].to_string()]).collect();
     let (target, mut given_nets) = vpn::split_target(a.target.as_deref(), &a.nets, &names);
+    // 裝置沒寫、第一個字是網段時，clap 看不出來它們互相矛盾。/ With the device left out and a network as the first word, clap can't see that these contradict each other.
+    if (a.all || a.lan_only) && !given_nets.is_empty() {
+        bail!(ts!("Name networks, or use --all or --lan-only: not both."));
+    }
     // 沒填、而且看得到好幾條：在終端機上就讓人選。/ Left out with several in sight: on a terminal, pick.
     let left_out = target.is_empty() && a.target.as_deref() != Some("");
     // 選的與打的（空的也是：看得到的只有一條時就是它）都是一個 `Device`，之後同一條路：名稱不當成打的字再讀一次
@@ -97,20 +101,37 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     let proxy_account = if over_proxy { Some(vpn_proxy_account(&api, &t, device.account.clone(), machine.is_some())?) } else { None };
     let device_nets = vpn::default_nets(t.at("endpoint").at("lan"));
     let mut nets: Vec<vpn::Net> = given_nets.iter().map(|n| vpn::parse_net(n)).collect::<std::result::Result<_, _>>().map_err(|e| anyhow!(e))?;
+    // 沒說要哪些就是全部流量，跟 `--all` 一樣（跟多數 VPN 一樣）；沒打 `--all` 的說一聲，也說怎麼只走裝置的網段。
+    // Nothing said means everything, the same as `--all` (as most VPNs do); without `--all` typed it is said once, with
+    // how to have only the device's networks.
     let named = !nets.is_empty();
-    if a.all {
+    let everything = !named && !a.lan_only;
+    if everything {
         nets = vec![vpn::EVERYTHING];
+        if !a.all && !a.check {
+            ui::tell(color::PLAIN, &tr!("Everything goes through {name}: websites see its address, and IPv6 is refused while it runs."));
+        }
+        if !a.all {
+            ui::tell(
+                color::DIM,
+                &if device_nets.is_empty() {
+                    tr!("  Only some networks? Name them: telepy vpn {} 192.168.1.0/24", target)
+                } else {
+                    tr!("  Only its own networks ({})? Add --lan-only.", device_nets.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(ts!(", ")))
+                },
+            );
+        }
     } else if !named {
         nets = device_nets.clone();
         if nets.is_empty() {
-            bail!(tr!("Telepy doesn't know {name}'s networks yet. Name them: telepy vpn {} 192.168.1.0/24 (or send everything through it: --all)", target));
+            bail!(tr!("Telepy doesn't know {name}'s networks yet. Name them: telepy vpn {} 192.168.1.0/24 (or leave out --lan-only and everything goes through it)", target));
         }
         ui::tell(color::PLAIN, &tr!("Networks behind {name}: {}", nets.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(ts!(", "))));
-        ui::tell(color::DIM, ts!("  The ones its own interfaces are on. Other networks it can reach (another subnet, the internet) aren't included: name them, or use --all."));
+        ui::tell(color::DIM, ts!("  The ones its own interfaces are on. Other networks it can reach (another subnet, the internet) aren't included: name networks instead of --lan-only, or leave it out for everything."));
     }
-    // 這台電腦自己的網段。自己指定的只提醒；預設的（與 --all 時裝置的內網）整段導過去會切斷自己的網路，改成把 Telepy
+    // 這台電腦自己的網段。自己指定的只提醒；`--lan-only` 的（與全部流量時裝置的內網）整段導過去會切斷自己的網路，改成把 Telepy
     // 知道的那幾台主機一台一台導過去。
-    // This computer's own networks. Named ones only get a note; a default one (and, with --all, the device's own LAN)
+    // This computer's own networks. Named ones only get a note; one of --lan-only (and, with everything, the device's own LAN)
     // would cut this computer's network if routed whole, so the hosts Telepy knows there are routed one by one instead.
     let own = local_addrs();
     let own_nets: Vec<vpn::Net> = own.iter().map(|(ip, prefix)| vpn::Net::new(*ip, *prefix)).collect();
@@ -125,11 +146,11 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
             let list = mine.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(ts!(", "));
             ui::tell(color::PLAIN, &tr!("Note: this computer is on {list} too; while the VPN runs, those addresses go to the device instead."));
         }
-    } else if !mine.is_empty() || a.all {
-        // 被這台電腦自己的網段蓋住的位址：預設模式是裝置那幾段裡重疊的；--all 是任何落在自己網段裡的已知主機。
-        // Addresses shadowed by this computer's own networks: the device's overlapping ones by default; with --all any
+    } else if !mine.is_empty() || everything {
+        // 被這台電腦自己的網段蓋住的位址：`--lan-only` 是裝置那幾段裡重疊的；全部流量是任何落在自己網段裡的已知主機。
+        // Addresses shadowed by this computer's own networks: the device's overlapping ones with --lan-only; with everything any
         // known host that falls inside a network this computer is on.
-        let shadow: Vec<vpn::Net> = if a.all { own_nets.clone() } else { mine.clone() };
+        let shadow: Vec<vpn::Net> = if everything { own_nets.clone() } else { mine.clone() };
         // 那邊已知的主機：掃描看過 / 手動加的，加上裝置自己的位址。/ The hosts known there: scanned or added by hand, plus the device's own addresses.
         let mut known: Vec<std::net::Ipv4Addr> = t.at("endpoint").at("lan").as_array().into_iter().flatten().filter_map(|n| n.at("ip").as_str()?.parse().ok()).collect();
         known.extend(hosts_of(&api).iter().filter_map(|h| h["address"].as_str()?.parse::<std::net::Ipv4Addr>().ok()));
@@ -153,7 +174,7 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
         if !mine.is_empty() {
             ui::tell(color::PLAIN, &tr!("  A host that isn't listed? Name it: telepy vpn {} 192.168.1.50   (telepy lan scan {} finds them)", target, name));
         }
-        if !a.all {
+        if !everything {
             nets = keep;
         }
         nets.extend(routes);
@@ -212,13 +233,16 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     if !bypass.is_empty() && own_default_route().is_none() {
         bail!(ts!("These networks include the Telepy server itself, and this computer has no default route to keep it on. Pick narrower networks."));
     }
-    let plan = VpnPlan { nets, domains, dns_server: a.dns_server, carrier: use_carrier, windows_device: windows, sshd_names: !mac, bypass, block_v6: a.all };
+    let block_v6 = vpn::everything(&nets);
+    let plan = VpnPlan { nets, domains, dns_server: a.dns_server, carrier: use_carrier, windows_device: windows, sshd_names: !mac, bypass, block_v6 };
     if a.check {
         let addrs: Vec<String> = t.at("endpoint").at("lan").as_array().into_iter().flatten().filter_map(|n| n.at("ip").as_str().map(str::to_string)).collect();
         if !addrs.is_empty() {
             ui::tell_out(color::PLAIN, &tr!("{name} itself is {} on its network.", addrs.join(ts!(", "))));
         }
-        let hosts = hosts_of(&api);
+        // 留在自己網路上的位址不拿來試：經裝置連得到也不代表 VPN 會走那裡。/ Addresses that stay on this computer's own network are not tried: reached through the device says nothing about them.
+        let mut hosts = hosts_of(&api);
+        hosts.retain(|h| h["address"].as_str().and_then(|ip| ip.parse().ok()).is_some_and(|ip| vpn::goes_through(&plan.nets, &own_nets, ip)));
         let path = vpn_path(api, ssh, &t, proxy_account, &a.opts);
         return vpn_check(path, &plan, name, &target, &hosts, &a.probe);
     }
@@ -516,7 +540,7 @@ pub(super) struct VpnPlan {
     pub(super) sshd_names: bool,
     /// 要留在原本路上的主機（路由範圍蓋到 Telepy 伺服器時）。/ Hosts kept on their own path (when the routes cover the Telepy server).
     pub(super) bypass: Vec<String>,
-    /// IPv6 收進來拒絕掉（--all）。/ Take IPv6 in and refuse it (--all).
+    /// IPv6 收進來拒絕掉（全部流量時）。/ Take IPv6 in and refuse it (when everything goes through).
     pub(super) block_v6: bool,
 }
 

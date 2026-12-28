@@ -10,11 +10,14 @@ pub struct VpnArgs {
     /// <tunnel>[@account] (account@tunnel works too); leave it out in a terminal to pick a device from a list (with only one tunnel, as with a tunnel token, it is that one)
     #[arg(add = ArgValueCompleter::new(complete::target))]
     pub target: Option<String>,
-    /// Networks to reach through the device, e.g. 192.168.1.0/24 (default: the device's own networks Telepy knows)
+    /// Only these networks go through the device, e.g. 192.168.1.0/24 (default: everything does, as with --all)
     pub nets: Vec<String>,
-    /// Send everything through the device, so sites see the device's address (the Telepy server itself stays on your own network; IPv6 is refused while it runs)
+    /// Send everything through the device, so sites see the device's address: the default (the Telepy server itself stays on your own network; IPv6 is refused while it runs)
     #[arg(long, conflicts_with = "nets")]
     pub all: bool,
+    /// Only the device's own networks Telepy knows; everything else, websites too, stays on your own network
+    #[arg(long = "lan-only", conflicts_with_all = ["nets", "all"])]
+    pub lan_only: bool,
     /// Don't start the VPN: show what it would route and try the device's network through it (no admin rights needed)
     #[arg(long)]
     pub check: bool,

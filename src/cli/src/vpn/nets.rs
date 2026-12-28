@@ -32,8 +32,8 @@ pub fn parse_net(raw: &str) -> Result<Net, String> {
     Ok(Net::new(ip, prefix))
 }
 
-/// 沒指定網段時：Telepy 記得的裝置內網（通道清單 `endpoint.lan` = `[{iface, ip, prefix}]`），不含回送、
-/// link-local 與比 /16 還大的網段。/ The default networks: the device's own LANs Telepy knows, without loopback,
+/// `--lan-only`：Telepy 記得的裝置內網（通道清單 `endpoint.lan` = `[{iface, ip, prefix}]`），不含回送、
+/// link-local 與比 /16 還大的網段。/ `--lan-only`: the device's own LANs Telepy knows, without loopback,
 /// link-local or anything larger than a /16.
 pub fn default_nets(endpoint_lan: &Value) -> Vec<Net> {
     let mut out: Vec<Net> = endpoint_lan
@@ -131,10 +131,20 @@ pub fn in_domains(name: &str, domains: &[String]) -> bool {
     domains.iter().any(|d| name == d || name.ends_with(&format!(".{d}")))
 }
 
-// ---------------------------------------------------------------- everything through the device (--all)
+// ---------------------------------------------------------------- everything through the device (the default, --all)
 
 /// 全部的 IPv4（`--all`）。/ All of IPv4 (`--all`).
 pub const EVERYTHING: Net = Net { addr: Ipv4Addr::UNSPECIFIED, prefix: 0 };
+/// 是不是全部流量都走裝置（自己打 `0.0.0.0/0` 也算）：這時 IPv6 也要擋。/ Whether everything goes through the device (a typed `0.0.0.0/0` counts too): then IPv6 has to be refused as well.
+pub fn everything(nets: &[Net]) -> bool {
+    nets.iter().any(|n| n.prefix == 0)
+}
+/// VPN 起來之後這個位址是不是真的走裝置：這台電腦自己接著的網段（`own`）比較精確時留在自己這邊。
+/// Whether this address really goes through the device once the VPN is up: one on a network this computer is
+/// on (`own`) stays there when that network is the more specific one.
+pub fn goes_through(nets: &[Net], own: &[Net], ip: Ipv4Addr) -> bool {
+    nets.iter().any(|n| n.contains(ip) && !own.iter().any(|o| o.contains(ip) && o.prefix > n.prefix))
+}
 /// 虛擬網卡的 IPv6 位址（只用來把 IPv6 收進來拒絕掉，見 [`reject_v6`]）。/ The TUN device's IPv6 address (only there to take IPv6 in and refuse it, see [`reject_v6`]).
 pub const TUN_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0x7e1e, 0, 0, 0, 0, 0, 1);
 /// 回 IPv6 拒絕訊息時用的來源位址。/ The source of the IPv6 refusals.

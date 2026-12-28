@@ -197,6 +197,7 @@ export const CLI_PARTS: Readonly<Record<string, CommandSpec>> = {
         repeat: true,
         flags: {
             "--all": { label: "sheet.part.vpnAll" },
+            "--lan-only": { label: "cli.part.vpnLanOnly" },
             "--check": { label: "cli.part.vpnCheck" },
             "--probe": { label: "cli.part.vpnProbe", value: "required" },
             "--dns-domain": { label: "cli.part.vpnDnsDomain", value: "required" },

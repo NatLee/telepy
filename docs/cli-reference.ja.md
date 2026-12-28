@@ -32,7 +32,7 @@
 | `telepy forward <target> <host>[:port]` | デバイスの向こうのポートをこのコンピューターに転送（`ssh -L`）。`--open`、`--local`、`--https` | `tunnels:read` + 自分の SSH 鍵 |
 | `telepy vpn-service [status\|install\|remove]` | 任意のサービス。入れておくと `telepy vpn` の開始時に毎回管理者権限を取る必要がありません。`status`（既定）は何が入っていて何を使っているかを表示します | なし |
 | `telepy config vpn-admin [ask\|touchid\|password\|service]` | このコンピューターで `telepy vpn` が管理者権限をどう取るかを表示・選択します（`ask` = 次回もう一度聞く。`touchid` は macOS のみ） | なし |
-| `telepy vpn [<target>] [<network>…]` | Ctrl+C までデバイスの向こうのネットワーク全体に届くようにします（TCP と DNS、`--dns-domain` の名前、`--dns-server` で DNS を指定可。デバイスに carrier があれば ping と UDP も）。`--no-carrier` ならデバイスでは何も実行しません。切れたら自動でつなぎ直します。管理者権限が必要で、選んだ方法で取得します | `tunnels:read` + あなたの SSH 鍵 |
+| `telepy vpn [<target>] [<network>…]` | Ctrl+C まですべての通信をデバイス経由にします。ネットワークを書けばそこだけになります（`--lan-only` = デバイス自身のネットワーク）（TCP と DNS、`--dns-domain` の名前、`--dns-server` で DNS を指定可。デバイスに carrier があれば ping と UDP も）。`--no-carrier` ならデバイスでは何も実行しません。切れたら自動でつなぎ直します。管理者権限が必要で、選んだ方法で取得します | `tunnels:read` + あなたの SSH 鍵 |
 | `telepy config install` | デバイスを `~/.ssh/telepy.d/` の専用ファイルに入れ、`~/.ssh/config` の先頭から読み込む。トンネル名（1 アカウントだけなら `box@root`）か `--all`（どちらもなければ、ターミナルでは一覧からチェックして選ぶ）、`--print`、`--file`、ポートを一つに固定する `--via ssh` か `--via web`、`--take-over` | `tunnels:read` |
 | `telepy config update` | そのファイルを Telepy に合わせて最新にする。`--check`、`--json`、`--take-over` | `tunnels:read` |
 | `telepy config remove`（または `rm`） | そのファイルからトンネルを外す。トンネルを省略すると、ターミナルでは一覧からチェックして選ぶ。`--all` でファイルごと削除 | — |

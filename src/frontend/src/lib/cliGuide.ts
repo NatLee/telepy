@@ -298,7 +298,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     { usage: "sftp [<tunnel>[@account]]", key: "sftp", needs: ["tunnels:read", "ssh-key"] },
     { usage: "rsync [--identity …] [rsync options…] <from>… <to>", key: "rsync", needs: ["tunnels:read", "ssh-key"] },
     { usage: "forward <tunnel>[@account] <host>[:port] [--local N] [--open]", key: "forward", needs: ["tunnels:read", "ssh-key"] },
-    { usage: "vpn [<tunnel>[@account]] [<network>… | --all] [--check [--probe <host:port>]] [--dns-domain <domain>] [--dns-server <ip>] [--carrier] [--over ssh|proxy]", key: "vpn", needs: ["tunnels:read", "ssh-key"] },
+    { usage: "vpn [<tunnel>[@account]] [<network>… | --all | --lan-only] [--check [--probe <host:port>]] [--dns-domain <domain>] [--dns-server <ip>] [--carrier] [--over ssh|proxy]", key: "vpn", needs: ["tunnels:read", "ssh-key"] },
     { usage: "vpn-service [status|install|remove]", key: "vpn-service", needs: [] },
     { usage: "proxy [<tunnel>[@account]] [--port N] [--browser [<url>]]", key: "proxy", needs: ["proxy:use"] },
     { usage: "config install [<tunnel>…|--all] [--via auto|ssh|web] [--print] | tidy [--check] [--yes] | vpn-admin [ask|touchid|password|service]", key: "config", needs: ["tunnels:read"] },

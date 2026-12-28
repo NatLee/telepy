@@ -12,7 +12,7 @@ use super::*;
 /// `--probe`). That walks the whole path except the TUN device, and needs no root.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn vpn_check(path: VpnPath, plan: &VpnPlan, tunnel: &str, target: &str, hosts: &[Value], probes: &[String]) -> Result<i32> {
-    let everything = plan.nets.iter().any(|n| n.prefix == 0);
+    let everything = vpn::everything(&plan.nets);
     let list = |nets: &[vpn::Net]| nets.iter().map(|n| if n.prefix == 32 { n.addr.to_string() } else { n.to_string() }).collect::<Vec<_>>().join(ts!(", "));
     ui::tell_out(color::PLAIN, &if everything { tr!("Would route through {tunnel}: everything (sites see the device's address)") } else { tr!("Would route through {tunnel}: {}", list(&plan.nets)) });
     if everything {
@@ -20,6 +20,8 @@ pub(super) fn vpn_check(path: VpnPath, plan: &VpnPlan, tunnel: &str, target: &st
         if !extra_hosts.is_empty() {
             ui::tell_out(color::PLAIN, &tr!("  and, host by host on a network this computer shares: {}", list(&extra_hosts)));
         }
+    }
+    if plan.block_v6 {
         ui::tell_out(color::PLAIN, ts!("  This computer's own networks stay local. IPv6 is refused while it runs."));
     }
     if !plan.bypass.is_empty() {

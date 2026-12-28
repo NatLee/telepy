@@ -418,7 +418,7 @@ fn a_device_is_picked_with_the_keys_and_the_full_command_is_shown() {
         (&["ssh"], &[("Choose a device", "n"), ("Tab complete", "\t\x1b[C\x1b[D\r"), ("Choose an account", "\r")], "→ telepy ssh nas@admin\n"),
         (&["ssh", "nas"], &[("Choose an account", "\r")], "→ telepy ssh nas@admin\n"),
         (&["vpn", "nas", "--over", "proxy", "--check"], &[("Choose an account", "\r")], "→ telepy vpn nas@admin --over proxy --check\n"),
-        (&["vpn", "--over", "proxy", "--check"], &[("Choose a device", "nas\r"), ("Choose an account", "\r")], "→ telepy vpn nas@admin --over proxy --check\n"),
+        (&["vpn", "--over", "proxy", "--check"], &[("Choose a device", "nas\r"), ("Choose an account", "\r"), GO], "→ telepy vpn nas@admin --over proxy --check\n"),
         (&["vpn", "10.9.0.0/24", "--check"], &[("Choose a device for the VPN", "\r"), GO], "→ telepy vpn box@pi 10.9.0.0/24 --check\n"),
     ];
     std::thread::scope(|scope| {
@@ -727,10 +727,10 @@ fn the_proxy_asks_which_device_to_leave_through() {
     assert!(status.success() && all.contains("\"enabled\": true") && !all.contains(OPEN), "{all:?}");
 }
 
-/// 選了裝置還不會開始：先看到會怎麼做、預設是哪個、還能選什麼（`--all`）。Esc 回去再選一台；換過的印在指令上。
+/// 選了裝置還不會開始：先看到會怎麼做、預設是哪個、還能選什麼（`--lan-only`）。Esc 回去再選一台；換過的印在指令上。
 /// 打完整的指令、說了哪一台的，都跟以前一樣馬上做。
 /// A device picked is not yet started: how it is about to work is shown first, which are the defaults and what else there
-/// is (`--all`). Esc goes back to pick another; what was changed is in the printed command. A command that names its
+/// is (`--lan-only`). Esc goes back to pick another; what was changed is in the printed command. A command that names its
 /// device starts at once, as before.
 #[test]
 fn a_pick_shows_how_it_will_start() {
@@ -745,7 +745,7 @@ fn a_pick_shows_how_it_will_start() {
     t.press("\r");
     t.wait_for(PAGE);
     let seen = strip(&t.text());
-    for want in ["10.77.1.0/24. Everything else", "or everything --all", "or yes --check", "Will run: telepy vpn box@pi"] {
+    for want in ["everything --all", "Websites see the device's address", "or the networks behind it --lan-only", "or yes --check", "Will run: telepy vpn box@pi"] {
         assert!(seen.contains(want), "{want:?} in {seen:?}");
     }
     // Esc：回清單，選另一台。/ Esc: back to the list, and another one.
@@ -755,14 +755,14 @@ fn a_pick_shows_how_it_will_start() {
     t.press("nas\r");
     t.wait_for("Choose an account on nas");
     t.press("\r");
-    t.wait_for("10.77.2.0/24. Everything else");
-    // → 換成全部，走到最後一個換成只試連。/ → for everything, on to the last one for only a try.
+    t.wait_for("Will run: telepy vpn nas@admin");
+    // → 換成只有裝置的網段，走到最後一個換成只試連。/ → for only the device's networks, on to the last one for only a try.
     t.press("\x1b[C\x1b[B\x1b[B\x1b[C");
-    t.wait_for("Will run: telepy vpn nas@admin --all --check");
+    t.wait_for("Will run: telepy vpn nas@admin --lan-only --check");
     t.press("\r");
     let (status, all) = t.end();
     // 假伺服器沒有 ssh 設定：到那裡就停。/ The fake server has no ssh config: it stops there.
-    assert!(status.code() == Some(1) && after_menu(&all).starts_with("→ telepy vpn nas@admin --all --check\n"), "{all:?}");
+    assert!(status.code() == Some(1) && after_menu(&all).starts_with("→ telepy vpn nas@admin --lan-only --check\n"), "{all:?}");
     // Ctrl+C：沒有開始，什麼都沒印。/ Ctrl+C: not started, nothing printed.
     let mut t = Terminal::open(&url, &["vpn"], &[]);
     t.wait_for("Choose a device");
@@ -795,7 +795,7 @@ fn a_pick_shows_how_it_will_start() {
     let bot = server(vec![lan(tunnel(1, "bot", "online"), "10.77.1.2")], Duration::ZERO);
     for url in [&bot, &single] {
         let (_, all) = Terminal::open(url, &["vpn", "--check"], &[]).end();
-        assert!(!all.contains(OPEN) && all.contains("10.77.1.0/24"), "{all:?}");
+        assert!(!all.contains(OPEN) && all.contains("Only its own networks (10.77.1.0/24)? Add --lan-only."), "{all:?}");
     }
     // 名稱寫在 `--` 後面的也選得下去。/ A name typed after a `--` works too.
     let mut t = Terminal::open(&url, &["forward", "--", "box"], &[]);

@@ -34,10 +34,12 @@ A pick does not start things behind your back. `vpn`, `forward`, `proxy`, `lan s
 ```
   telepy vpn › nas
 
-❯ What goes through  ‹ the networks behind it ›                      default
-                       192.168.1.0/24. Everything else, websites too,
-                       stays on your own network.
-                       or everything --all · another <network>
+❯ What goes through  ‹ everything --all ›                            default
+                       Websites see the device's address. The network
+                       you are on and the connection to Telepy stay as
+                       they are.
+                       or the networks behind it --lan-only
+                          another <network>
 
   Telepy's carrier   ‹ used if the device has it ›                   default
                        A small Telepy program there, so ping and UDP

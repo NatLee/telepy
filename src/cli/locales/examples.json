@@ -291,9 +291,17 @@
     "zh-TW": "全部流量都經過裝置",
     "ja": "すべてをデバイス経由にする"
   },
-  "Sites see the device's address, and every network the device can reach is reachable. The Telepy server stays on your own network, your local network stays local, and IPv6 is refused while it runs.": {
-    "zh-TW": "網站看到的是裝置的位址，裝置連得到的網路你都連得到。到 Telepy 伺服器的連線留在你自己的網路、你的區網照舊走本機，執行期間 IPv6 會被拒絕。",
-    "ja": "サイトからはデバイスのアドレスに見え、デバイスが届くネットワークにはすべて届きます。Telepy サーバーへの接続は自分のネットワークのまま、ローカルネットワークもそのままで、実行中は IPv6 を拒否します。"
+  "Sites see the device's address, and every network the device can reach is reachable. The Telepy server stays on your own network, your local network stays local, and IPv6 is refused while it runs. This is what telepy vpn does when nothing else is said.": {
+    "zh-TW": "網站看到的是裝置的位址，裝置連得到的網路你都連得到。到 Telepy 伺服器的連線留在你自己的網路、你的區網照舊走本機，執行期間 IPv6 會被拒絕。telepy vpn 沒說別的時就是這樣。",
+    "ja": "サイトからはデバイスのアドレスに見え、デバイスが届くネットワークにはすべて届きます。Telepy サーバーへの接続は自分のネットワークのまま、ローカルネットワークもそのままで、実行中は IPv6 を拒否します。ほかに何も指定しないときの telepy vpn はこの動きです。"
+  },
+  "Only the device's own networks": {
+    "zh-TW": "只有裝置自己的網段",
+    "ja": "デバイス自身のネットワークだけ"
+  },
+  "The networks the device itself is on, as Telepy knows them, go through; websites and everything else stay on your own network. A network your computer is on too is left out, and only the hosts Telepy knows there go through.": {
+    "zh-TW": "只有 Telepy 知道的、裝置自己所在的網段經過它；網站和其他流量照舊走你自己的網路。你的電腦也在的網段會略過，那裡只有 Telepy 知道的主機走裝置。",
+    "ja": "Telepy が知っている、デバイス自身がつながっているネットワークだけがデバイスを通ります。ウェブサイトなどほかの通信は自分のネットワークのままです。自分のコンピューターもいるネットワークは除かれ、そこでは Telepy が知っているホストだけが通ります。"
   },
   "Try it before starting": {
     "zh-TW": "開始前先試試看",
