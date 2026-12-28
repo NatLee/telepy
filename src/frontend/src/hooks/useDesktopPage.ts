@@ -299,9 +299,10 @@ export function useDesktopPage() {
         // 核心自己每秒算一次，不代表有收到東西：頁面睡醒的頭幾次可能是假的，等它自己發現斷線再說。
         // The core works these out by itself every second, whether or not anything arrived: right after a sleep they prove
         // nothing, so they don't count until the core has had time to notice a dead connection.
+        // 兩分鐘：背景分頁的計時器會被降到每分鐘一次，那不是睡著。/ Two minutes: a tab in the background has its timers slowed to one a minute, which is not a sleep.
         const now = Date.now();
         const tick = rdTick.current;
-        if (now - tick.last > 30_000) tick.trustFrom = tick.last === 0 ? now : now + 60_000;
+        if (now - tick.last > 120_000) tick.trustFrom = tick.last === 0 ? now : now + 60_000;
         tick.last = now;
         if (now >= tick.trustFrom) lastHeard.current = now;
         setStats({ ...s, tunnelMs: tunnelMsRef.current });
