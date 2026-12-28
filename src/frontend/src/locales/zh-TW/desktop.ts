@@ -238,7 +238,7 @@ export const desktop: Record<keyof typeof source, string> = {
     "desktop.err.remoteClosed": "桌面結束了連線。",
     "desktop.err.lost": "這個瀏覽器和 Telepy 的連線斷了。手機鎖定畫面，或切到別的 App 時就會這樣。",
     "desktop.resume.trying": "正在重新連線…",
-    "desktop.resume.password": "連上之後不會留著密碼，請再輸入一次。用存好的登入，斷線後會自動接回。",
+    "desktop.resume.password": "手打的密碼不會存下來，請再輸入一次。用存好的登入，斷線後會自動接回。",
     "desktop.err.dropped": "桌面那一端關閉了連線。如果它才剛啟動桌面，或它的網路不穩，請再連一次。",
     "desktop.err.required": "桌面要求：{fields}。請填好後重新連線。",
     "desktop.err.signedOut": "這個瀏覽器已被登出，連線隨之結束。重新登入後再連。",

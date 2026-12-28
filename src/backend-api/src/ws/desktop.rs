@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket};
+use axum::extract::ws::{Message, Utf8Bytes, WebSocket};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::client_ip::ClientMeta;
@@ -93,7 +93,7 @@ pub fn browser_size(args: &[&str], resize: bool, max: u32) -> Option<String> {
 /// Close with the code repeated as the reason: the Guacamole tunnel reads `parseInt(reason)` as the status and
 /// would otherwise turn our 4xxx codes into a generic SERVER_ERROR.
 async fn close_with_code(socket: &mut WebSocket, code: u16) {
-    let _ = socket.send(Message::Close(Some(CloseFrame { code, reason: Utf8Bytes::from(code.to_string()) }))).await;
+    super::close_with(socket, code, &code.to_string()).await;
 }
 
 fn short(id: &str) -> &str {
@@ -331,7 +331,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
                     }
                     stats.add_down(out.len());
                     // 有時限：睡著的手機不收也不關，卡在這裡的話下面的停止與閒置都進不來。/ With a limit: a phone put to sleep neither reads nor closes, and stuck here the stop and idle signals below never get in.
-                    if !out.is_empty() && !super::send(&mut socket, Message::Text(Utf8Bytes::from(out))).await {
+                    if !out.is_empty() && !super::send_until_stop(&mut socket, Message::Text(Utf8Bytes::from(out)), &session.stop).await {
                         break super::BROWSER_LOST;
                     }
                     if let Some(e) = err {
@@ -352,7 +352,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
                 let tunnel_ms = reverse_port.and_then(|p| state.status.latency().get(&p).copied());
                 let mut out = stats.ping(now);
                 out.push_str(&stats.tick(now, tunnel_ms));
-                if !super::send(&mut socket, Message::Text(Utf8Bytes::from(out))).await {
+                if !super::send_until_stop(&mut socket, Message::Text(Utf8Bytes::from(out)), &session.stop).await {
                     break super::BROWSER_LOST;
                 }
             }
@@ -409,7 +409,9 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
         message.push_str(", no sound channel from the RDP server");
     }
     // 看著沒碰，還是操作到一半：手機自動鎖定和網路斷線就靠它分。/ Watching or in the middle of something: this is what tells a phone locking itself from a network cut.
-    message.push_str(&format!("; last input {} before the end", fmt_duration(session.idle_for())));
+    // 連上時計時就開始了，所以閒置比整條連線還久 = 從沒碰過。/ The clock starts just before the connection: idle for longer than it lasted = never touched.
+    let idle = session.idle_for();
+    message.push_str(&if idle >= duration { "; no input".to_string() } else { format!("; last input {} before the end", fmt_duration(idle)) });
     if let Some(note) = &vnc_note {
         message.push_str(&format!("; VNC: {note}"));
     }
@@ -426,18 +428,18 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
     }
     tracing::info!(session = %session_id, "desktop: {message}");
     state.gateway.event("desktop_close", None, None, Some(session.tunnel_id), message).await;
-    match (ended_by, close_code) {
-        (Some(by), _) => super::close_with(&mut socket, super::CLOSE_ENDED, &by).await,
-        (None, _) if signed_out.is_some() => super::close_with(&mut socket, super::auth::CLOSE_SIGNED_OUT, signed_out.as_deref().unwrap_or_default()).await,
-        (None, Some(code)) => close_with_code(&mut socket, code).await,
-        (None, None) => {
-            let _ = socket.send(Message::Close(None)).await;
-        }
-    }
+    // 名額先還，再跟瀏覽器道別：睡著的手機可以讓道別卡上幾秒。/ The slot goes back before the goodbye, which a sleeping phone can hold up for seconds.
     drop(presence);
+    state.desktop.remove(&session_id);
+    // guacamole 只看得到關閉原因、看不到代碼，所以代碼也寫在最前面。/ guacamole shows the page the reason, not the code, so the reason starts with it.
+    match (ended_by, close_code) {
+        (Some(by), _) => super::close_with(&mut socket, super::CLOSE_ENDED, &format!("{} {by}", super::CLOSE_ENDED)).await,
+        (None, _) if signed_out.is_some() => super::close_with(&mut socket, super::auth::CLOSE_SIGNED_OUT, &format!("{} {}", super::auth::CLOSE_SIGNED_OUT, signed_out.as_deref().unwrap_or_default())).await,
+        (None, Some(code)) => close_with_code(&mut socket, code).await,
+        (None, None) => super::close_quietly(&mut socket).await,
+    }
     let _ = tokio::time::timeout(Duration::from_secs(2), tx.shutdown()).await;
     abort_bridge(&accept);
-    state.desktop.remove(&session_id);
 }
 
 #[cfg(test)]

@@ -127,6 +127,7 @@ function DesktopPageInner() {
     const liveId = session?.session_id ?? rdSession?.session_id ?? null;
     // 換了連線：還沒送出的文字不留給下一台，開著的對話框也關上（在 render 裡調整，不用 effect）。
     // Another connection: text not sent yet is not kept for the next device, and an open dialog closes (adjusted during render).
+    const [mutedState, setMuted] = useState<{ sid: string; muted: boolean } | null>(null);
     const [draftFor, setDraftFor] = useState(liveId);
     if (draftFor !== liveId) {
         setDraftFor(liveId);
@@ -134,6 +135,8 @@ function DesktopPageInner() {
         setPasteText("");
         setTypeOpen(false);
         setTypeText("");
+        // 自己接回的是同一個桌面：關掉的聲音不會自己又響起來。/ Taken up again by itself it is the same desktop: sound that was muted stays muted.
+        if (liveId !== null) setMuted(state.resumed && mutedState ? { sid: liveId, muted: mutedState.muted } : null);
     }
     const remoteClip = remoteClipState && liveId !== null && remoteClipState.sid === liveId ? remoteClipState.text : null;
     // 版面：頁面裡 / 佔滿瀏覽器視窗（蓋住側欄與頁首，工具列還在）/ 全螢幕（工具列收成頂端的連線列，畫面框 = 整個螢幕）。
@@ -141,7 +144,8 @@ function DesktopPageInner() {
     // connection bar at the top edge, so the picture frame is the whole screen).
     const view = useImmersive(liveId !== null);
     useInertPage(view.covering, pageRef);
-    useWakeLock(liveId !== null);
+    // 從按下連線就要：Safari 只在點擊的當下給，等畫面出來可能已經太晚。/ From the tap on Connect: Safari grants it only right after a tap, and by the time the picture is up it may be too late.
+    useWakeLock(state.phase === "starting" || state.phase === "connecting" || state.phase === "connected" || state.resuming);
     const frameBoxRef = useRef<HTMLDivElement | null>(null);
     // 觸控裝置：鍵盤鈕（點畫面不會叫出鍵盤）、指標 / 觸控模式（和遠端瀏覽器同一個選擇，留在這台裝置上）。
     // Touch devices: the keyboard button (a tap on the picture brings up no keyboard) and pointer / touch mode
@@ -162,7 +166,6 @@ function DesktopPageInner() {
     const [zoomInfo, setZoomInfo] = useState<ZoomInfo>(EMPTY_ZOOM);
     // 聲音：RDP 的靜音（只在這一頁，串流照收）與「正在播」；RustDesk 直接切 disable-audio。檔案面板：RustDesk 才有。
     // Sound: RDP's local mute and "playing" indicator; RustDesk switches disable-audio itself. Files panel: RustDesk only.
-    const [mutedState, setMuted] = useState<{ sid: string; muted: boolean } | null>(null);
     // viewer 回報的聲音狀況，綁在當時的 session 上。/ The viewer's sound snapshot, tied to its session.
     const [soundSnap, setSoundSnap] = useState<{ sid: string; snap: SoundSnapshot } | null>(null);
     const [filesFor, setFilesFor] = useState<string | null>(null);

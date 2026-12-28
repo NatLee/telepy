@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket};
+use axum::extract::ws::{Message, WebSocket};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::client_ip::ClientMeta;
@@ -37,7 +37,7 @@ pub const CLOSE_BAD_FRAME: u16 = 4400;
 const FIRST_MESSAGE_TIMEOUT: Duration = Duration::from_secs(10);
 
 async fn close_with_code(socket: &mut WebSocket, code: u16) {
-    let _ = socket.send(Message::Close(Some(CloseFrame { code, reason: Utf8Bytes::from(code.to_string()) }))).await;
+    super::close_with(socket, code, &code.to_string()).await;
 }
 
 fn short(id: &str) -> &str {
@@ -234,7 +234,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
                                 write_audit(&state, session.tunnel_id, a.on_reply(&reply), &audit_tail).await;
                             }
                         }
-                        if !super::send(&mut socket, Message::Binary(m.into())).await {
+                        if !super::send_until_stop(&mut socket, Message::Binary(m.into()), &session.stop).await {
                             send_failed = true;
                             break;
                         }
@@ -283,18 +283,17 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
     }
     tracing::info!(session = %session.id, "rustdesk: {message}");
     state.gateway.event("rustdesk_close", None, None, Some(session.tunnel_id), message).await;
-    match (ended_by, close_code) {
-        (Some(by), _) => super::close_with(&mut socket, super::CLOSE_ENDED, &by).await,
-        (None, _) if signed_out.is_some() => super::close_with(&mut socket, super::auth::CLOSE_SIGNED_OUT, signed_out.as_deref().unwrap_or_default()).await,
-        (None, Some(code)) => close_with_code(&mut socket, code).await,
-        (None, None) => {
-            let _ = socket.send(Message::Close(None)).await;
-        }
-    }
+    // 名額先還，再跟瀏覽器道別：睡著的手機可以讓道別卡上幾秒。/ The slot goes back before the goodbye, which a sleeping phone can hold up for seconds.
     drop(presence);
-    let _ = tokio::time::timeout(Duration::from_secs(2), channel.shutdown()).await;
     state.rustdesk.remove(&session.id);
     if !files {
         state.rustdesk.end_children(&session.id, "screen session ended");
     }
+    match (ended_by, close_code) {
+        (Some(by), _) => super::close_with(&mut socket, super::CLOSE_ENDED, &by).await,
+        (None, _) if signed_out.is_some() => super::close_with(&mut socket, super::auth::CLOSE_SIGNED_OUT, signed_out.as_deref().unwrap_or_default()).await,
+        (None, Some(code)) => close_with_code(&mut socket, code).await,
+        (None, None) => super::close_quietly(&mut socket).await,
+    }
+    let _ = tokio::time::timeout(Duration::from_secs(2), channel.shutdown()).await;
 }

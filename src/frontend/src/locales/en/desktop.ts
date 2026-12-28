@@ -237,7 +237,7 @@ export const desktop = {
     "desktop.err.remoteClosed": "The desktop ended the session.",
     "desktop.err.lost": "This browser lost its connection to Telepy. A phone does that when it locks or you switch to another app.",
     "desktop.resume.trying": "Connecting again…",
-    "desktop.resume.password": "The password isn't kept once you are connected, so enter it again. With a saved login Telepy connects again by itself.",
+    "desktop.resume.password": "A password you typed isn't saved, so enter it again. With a saved login Telepy connects again by itself.",
     "desktop.err.dropped": "The desktop closed the connection. If it has only just started its desktop or its network is unsteady, connect again.",
     "desktop.err.required": "The desktop asks for: {fields}. Fill it in and connect again.",
     "desktop.err.signedOut": "This browser was signed out, so the session ended. Sign in again to reconnect.",

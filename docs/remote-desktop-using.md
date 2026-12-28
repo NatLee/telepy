@@ -68,7 +68,7 @@ A phone that locks, or a browser you leave for another app, loses its connection
 
 - While a remote desktop is open, Telepy keeps the screen on so the phone doesn't lock while you watch. The phone can refuse, for example in Low Power Mode, and the power button always wins.
 - Come back to the page and it connects again by itself if you used a **saved login**. It tries for about 17 seconds, and only if you were away less than 15 minutes.
-- A password you typed isn't kept once you are connected, so the page asks for it again.
+- A password you typed isn't saved, so the page asks for it again.
 - **Disconnect** stays disconnected.
 
 ## One screen out of several (VNC)

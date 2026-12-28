@@ -238,7 +238,7 @@ export const desktop: Record<keyof typeof source, string> = {
     "desktop.err.remoteClosed": "デスクトップがセッションを終了しました。",
     "desktop.err.lost": "このブラウザーと Telepy の接続が切れました。スマートフォンでは、画面がロックされたときや別のアプリに切り替えたときに起こります。",
     "desktop.resume.trying": "再接続しています…",
-    "desktop.resume.password": "接続後にパスワードは残らないため、もう一度入力してください。保存したログインを使うと、切れても自動で再接続します。",
+    "desktop.resume.password": "入力したパスワードは保存されないため、もう一度入力してください。保存したログインを使うと、切れても自動で再接続します。",
     "desktop.err.dropped": "デスクトップ側が接続を閉じました。デスクトップを起動したばかりの場合や、ネットワークが不安定な場合は、もう一度接続してください。",
     "desktop.err.required": "デスクトップが次を求めています：{fields}。入力してもう一度接続してください。",
     "desktop.err.signedOut": "このブラウザーがサインアウトされたため、セッションは終了しました。再度サインインしてから接続してください。",

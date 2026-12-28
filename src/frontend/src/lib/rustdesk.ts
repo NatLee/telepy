@@ -262,6 +262,20 @@ export function classifyMsgbox(m: RustDeskMsgbox): { kind: "continue" } | { kind
     return { kind: "ignore" };
 }
 
+/**
+ * 核心的錯誤文字說的是不是 WebSocket 本身。瀏覽器斷線時先發 `error` 再發 `close`，核心只留第一個（"WebSocket error"），
+ * 所以不能只認帶代碼的那一句。畫面出來之後的 "Timeout" 也是收不到東西。undefined = 說的是別的事。
+ * Whether the core's error text is about the WebSocket itself. A browser fires `error` before `close` and the core keeps the
+ * first ("WebSocket error"), so the text with a code is not the only one. "Timeout" once the picture is up means nothing
+ * arrives either. undefined = it is about something else.
+ */
+export function rustdeskSocketFailure(text: string, shown: boolean): DesktopFailure | null | undefined {
+    const closed = /^(?:WebSocket|Connection to \S+) closed \((\d+)\)/.exec(text);
+    if (closed) return rustdeskCloseFailure(Number(closed[1]), shown);
+    if (/^(?:WebSocket error|Failed to (?:open|connect to) wss?:|Timeout connecting to )/.test(text) || (shown && text === "Timeout")) return shown ? LOST : { key: "desktop.err.network", at: "web" };
+    return undefined;
+}
+
 /** 後端的關閉碼（放在 close reason）→ 失敗。/ The backend's close codes. */
 export function rustdeskCloseFailure(code: number, shown = false): DesktopFailure | null {
     // 1001、1006、1012…：WebSocket 自己斷了（手機鎖定、換網路、Telepy 重啟），不是對方那台。/ The WebSocket itself ended (a locked phone, a network change, Telepy restarting), not the other computer.

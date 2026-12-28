@@ -247,8 +247,9 @@ export function startFailure(code: string | undefined, status: number, vars: { a
  */
 export function socketFailure(code: number, message?: string, shown = false): DesktopFailure | null {
     if (code === 0 || code === 1000 || code >= 4000) return sessionFailure(code, message);
-    if (shown) return LOST;
-    return code === 0x0207 || code === 0x0208 ? { key: "desktop.err.network", at: "web" } : sessionFailure(code, message);
+    // 關閉原因讀不出代碼：伺服器特地說了話，不是斷線，不能自己接回。/ A reason without a code: the server said something on purpose, so this is no lost connection to take up again.
+    if (Number.isNaN(code)) return { key: "desktop.err.stopped", at: "telepy" };
+    return shown ? LOST : { key: "desktop.err.network", at: "web" };
 }
 
 export function sessionFailure(code: number, message?: string, rdp?: RdpPreflight | null, shown = false): DesktopFailure | null {

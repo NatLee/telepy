@@ -150,6 +150,25 @@ pub async fn send(socket: &mut WebSocket, msg: Message) -> bool {
     matches!(tokio::time::timeout(SEND_TIMEOUT, socket.send(msg)).await, Ok(Ok(())))
 }
 
+/// [`send`]，但有人要求結束時不等：睡著的手機不收也不關，等滿時限的話它佔的名額半分鐘還不回來。通知留著給呼叫端的迴圈。
+/// [`send`], cut short when the session is asked to stop: a sleeping phone neither reads nor closes, and waiting out the
+/// limit would hold its slot for half a minute. The notification is passed on to the caller's loop.
+async fn send_until_stop(socket: &mut WebSocket, msg: Message, stop: &tokio::sync::Notify) -> bool {
+    tokio::select! {
+        biased;
+        sent = send(socket, msg) => sent,
+        () = stop.notified() => {
+            stop.notify_one();
+            true
+        }
+    }
+}
+
+/// 不帶代碼地關閉；和 [`close`] 一樣有時限。/ Close without a code, limited like [`close`].
+async fn close_quietly(socket: &mut WebSocket) {
+    let _ = tokio::time::timeout(CLOSE_TIMEOUT, socket.send(Message::Close(None))).await;
+}
+
 pub async fn send_json(socket: &mut WebSocket, value: &Value) -> bool {
     send(socket, Message::Text(Utf8Bytes::from(value.to_string()))).await
 }
