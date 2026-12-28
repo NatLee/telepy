@@ -60,8 +60,8 @@ When a session closes, the page tells you why. This is the code behind it:
 | 4013 | guacd disconnected or sent something broken | The device closed the connection |
 | 4014 | Ended by the server: idle, or stopped | Stopped by the server; a files connection also ends when its screen ends, file transfer is turned off, or a newer one replaces it |
 | 4400 | The browser sent something unreadable | Protocol error |
-| 4009 | Ended from Live sessions (the reason names who), or access lost (`Telepy (access changed)`) | Same |
-| 4010 | The browser sign-in that opened it was signed out (reason: user / admin / logout / reuse / disabled) | Same |
+| 4009 | Ended from Live sessions (the reason names who), or access lost (`Telepy (access changed)`). The reason starts with the code | Same, without the code in the reason |
+| 4010 | The browser sign-in that opened it was signed out (reason: the code, then user / admin / logout / reuse / disabled) | Same, without the code in the reason |
 | 4020 | VNC: the server signs in with a user and a password, and no user was given | — |
 | 4021 | VNC: the server only offers RSA-AES, which Telepy can't use | — |
 | 4022 | VNC: the server rejected the user or the password | — |

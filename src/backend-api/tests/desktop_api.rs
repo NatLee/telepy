@@ -38,6 +38,8 @@ struct Seen {
     handshake_size: Vec<String>,
     /// `ready` 之後收到的每個 `size` 的參數。/ The arguments of every `size` after `ready`.
     sizes: Vec<Vec<String>>,
+    /// 密碼 `flood`：畫面一直送，送到沒人收為止。/ Password `flood`: the picture kept coming until nobody took it any more.
+    stalled: bool,
 }
 
 const ARG_NAMES: [&str; 12] = ["VERSION_1_5_0", "hostname", "port", "username", "password", "disable-copy", "disable-paste", "disable-audio", "width", "height", "resize-method", "disable-display-resize"];
@@ -103,6 +105,7 @@ async fn fake_guacd() -> (String, Arc<Mutex<Seen>>) {
                 // 登入名 `silent` = 扮演不轉送聲音的 RDP 伺服器（Windows 原則關掉、xrdp 沒裝聲音模組）。
                 // Login `silent` plays an RDP server that does not redirect sound.
                 let silent = pairs.iter().any(|(n, v)| n == "username" && v == "silent");
+                let flood = pairs.iter().any(|(n, v)| n == "password" && v == "flood");
                 seen.lock().unwrap().connect = pairs;
                 let mut bridge = TcpStream::connect((host.as_str(), port)).await.expect("rendezvous");
                 // VNC：像真的 guacd —— 先回 `ready`，再和伺服器走 RFB 的開頭（版本、安全類型、結果）；走不完就報 512 後斷線。
@@ -133,6 +136,11 @@ async fn fake_guacd() -> (String, Arc<Mutex<Seen>>) {
                     out.push_str(&encode(&["blob", "1", "AAAAAA=="], Unit::CodePoints));
                     out.push_str(&encode(&["end", "1"], Unit::CodePoints));
                     c.s.write_all(out.as_bytes()).await.unwrap();
+                }
+                if flood {
+                    let blob = encode(&["blob", "1", &"A".repeat(6000)], Unit::CodePoints).repeat(20);
+                    while let Ok(Ok(())) = tokio::time::timeout(Duration::from_millis(700), c.s.write_all(blob.as_bytes())).await {}
+                    seen.lock().unwrap().stalled = true;
                 }
                 while let Some(i) = c.next().await {
                     let op = i.opcode().to_string();
@@ -543,6 +551,73 @@ async fn desktop_session_through_the_device() {
     let msg = close["message"].as_str().unwrap();
     assert!(msg.contains("closed after") && msg.contains("(stopped,") && msg.contains("to the browser") && msg.contains("frame latency avg"), "{msg}");
     wait::until("presence cleared", LIMIT, || app.state.presence.for_tunnel(id).iter().all(|e| e.kind.as_str() != "desktop")).await;
+}
+
+/// 瀏覽器那端先結束：按了中斷、關了頁面、連線沒打招呼就沒了（手機鎖定），`desktop_close` 各有各的說法，還有最後一次輸入是多久以前。
+/// The browser's side ended first: Disconnect, a closed page and a connection that went without a word (a phone that locked)
+/// each read differently in `desktop_close`, with how long ago the last input was.
+#[tokio::test]
+async fn desktop_close_tells_a_lost_browser_from_a_disconnect() {
+    let (guacd, _seen) = fake_guacd().await;
+    let Some(mut lab) = Lab::start().await else { return };
+    lab.reconfigure(|c| {
+        c.guacd_addr = guacd.clone();
+        c.desktop_callback_host = "127.0.0.1".into();
+    });
+    let alice = lab.user("alice").await;
+    let pc = lab.machine("pc", &[("ubuntu", &[&lab.service])], true).await;
+    let dev = lab.device(&alice, "pc", &pc).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    let desktop = vnc_service().await;
+    let id = dev.tunnel_id;
+    for (how, want, input) in [("disconnect", "(user,", "; last input 0s before the end"), ("page closed", "(the page closed it,", "; no input"), ("cut", "(the connection to the browser was lost,", "; no input")] {
+        let r = lab.app.post(&format!("/api/reverse/server/{id}/desktop/start"), Some(&alice.token), json!({"protocol": "vnc", "username": "ubuntu", "port": desktop, "password": "s3cret"})).await;
+        assert_eq!(r.status, StatusCode::OK, "{how}: {}", r.text);
+        let sid = r.json["session_id"].as_str().unwrap().to_string();
+        let mut ws = open_ws(&lab, &r.json).await.unwrap();
+        assert!(recv(&mut ws).await.is_ok(), "{how}");
+        match how {
+            "disconnect" => ws.send(Message::Text("5.mouse,1.1,1.1,1.0;10.disconnect;".into())).await.unwrap(),
+            "page closed" => ws.ws.close(None).await.unwrap(),
+            _ => drop(ws),
+        }
+        let msg = wait::some("the desktop_close event", LIMIT, async || {
+            events(&lab, &alice.token, id).await.iter().filter(|e| e["event"] == "desktop_close").filter_map(|e| e["message"].as_str()).find(|m| m.contains(&sid[..8])).map(str::to_string)
+        })
+        .await;
+        assert!(msg.contains(want) && msg.contains(input), "{how}: {msg}");
+    }
+}
+
+/// 睡著的手機不收也不關：中繼卡在傳送時，REST stop 還是馬上把名額還回來，下一個人（或同一個人回來時）連得上。
+/// A sleeping phone neither reads nor closes: with the relay stuck in a send, a REST stop still gives the slot back at once.
+#[tokio::test]
+async fn a_sleeping_browser_gives_its_slot_back_when_stopped() {
+    let (guacd, seen) = fake_guacd().await;
+    let Some(mut lab) = Lab::start().await else { return };
+    lab.reconfigure(|c| {
+        c.guacd_addr = guacd.clone();
+        c.desktop_callback_host = "127.0.0.1".into();
+    });
+    let app = &lab.app;
+    let alice = lab.user("alice").await;
+    let pc = lab.machine("pc", &[("ubuntu", &[&lab.service])], true).await;
+    let dev = lab.device(&alice, "pc", &pc).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    let desktop = vnc_service().await;
+    sqlx::query("UPDATE site_settings_sitesettings SET desktop_max_sessions = 1 WHERE id = 1").execute(&app.state.db.write).await.unwrap();
+    let path = format!("/api/reverse/server/{}/desktop/start", dev.tunnel_id);
+    let body = json!({"protocol": "vnc", "username": "ubuntu", "port": desktop, "password": "flood"});
+    let r = app.post(&path, Some(&alice.token), body.clone()).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let _asleep = open_ws(&lab, &r.json).await.unwrap();
+    wait::until("nobody takes the picture any more", LIMIT, || seen.lock().unwrap().stalled).await;
+    let stopped = std::time::Instant::now();
+    let r = app.post(&format!("/api/reverse/server/desktop/{}/stop", r.json["session_id"].as_str().unwrap()), Some(&alice.token), json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    wait::until("the slot is free", LIMIT, || app.state.desktop.count() == 0).await;
+    assert!(stopped.elapsed() < Duration::from_secs(3), "the slot came back after {:?}", stopped.elapsed());
+    assert_eq!(app.post(&path, Some(&alice.token), body).await.status, StatusCode::OK);
 }
 
 /// 剪貼簿：每個人自己選方向（個人設定，或這次連線帶的值），站台設定是上限；guacd 拿到對應的 disable-copy / disable-paste。
@@ -963,7 +1038,7 @@ async fn desktop_ends_when_access_is_lost() {
         }
     })
     .await;
-    assert_eq!(reason, (4009, telepy_server::access_recheck::ENDED_BY.to_string()));
+    assert_eq!(reason, (4009, format!("4009 {}", telepy_server::access_recheck::ENDED_BY)));
     assert!(started.elapsed() < Duration::from_secs(5), "ended right after the change, not by a later sweep");
     wait::until("presence cleared", LIMIT, || app.state.presence.for_tunnel(id).iter().all(|e| e.kind.as_str() != "desktop")).await;
     let mut found = None;

@@ -136,10 +136,37 @@ pub async fn close(socket: &mut WebSocket, code: u16) {
     let _ = tokio::time::timeout(CLOSE_TIMEOUT, socket.send(frame)).await;
 }
 
+/// 瀏覽器那端先結束時怎麼記：頁面自己關的，還是連線沒打招呼就沒了（手機鎖定、換網路）。以前都寫成 user，查不出是哪一種。
+/// How an ending on the browser's side is logged: the page closed it, or the connection went without a word (a phone that
+/// locked, a network change). Both used to read "user", which hid which one it was.
+fn browser_ended(last: Option<&Message>) -> &'static str {
+    if matches!(last, Some(Message::Close(_))) { "the page closed it" } else { BROWSER_LOST }
+}
+const BROWSER_LOST: &str = "the connection to the browser was lost";
+
 /// 送一個 frame；對方斷了或 [`SEND_TIMEOUT`] 內送不出去 = false（呼叫端就結束連線）。
 /// Send one frame; false when the peer is gone or does not take it within [`SEND_TIMEOUT`].
 pub async fn send(socket: &mut WebSocket, msg: Message) -> bool {
     matches!(tokio::time::timeout(SEND_TIMEOUT, socket.send(msg)).await, Ok(Ok(())))
+}
+
+/// [`send`]，但有人要求結束時不等：睡著的手機不收也不關，等滿時限的話它佔的名額半分鐘還不回來。通知留著給呼叫端的迴圈。
+/// [`send`], cut short when the session is asked to stop: a sleeping phone neither reads nor closes, and waiting out the
+/// limit would hold its slot for half a minute. The notification is passed on to the caller's loop.
+async fn send_until_stop(socket: &mut WebSocket, msg: Message, stop: &tokio::sync::Notify) -> bool {
+    tokio::select! {
+        biased;
+        sent = send(socket, msg) => sent,
+        () = stop.notified() => {
+            stop.notify_one();
+            true
+        }
+    }
+}
+
+/// 不帶代碼地關閉；和 [`close`] 一樣有時限。/ Close without a code, limited like [`close`].
+async fn close_quietly(socket: &mut WebSocket) {
+    let _ = tokio::time::timeout(CLOSE_TIMEOUT, socket.send(Message::Close(None))).await;
 }
 
 pub async fn send_json(socket: &mut WebSocket, value: &Value) -> bool {

@@ -51,7 +51,7 @@ import {
     parsePeerInfo,
     peerIdFor,
     qualityToStats,
-    rustdeskCloseFailure,
+    rustdeskSocketFailure,
     rustdeskWsUrl,
     wheelSteps,
     type RustDeskCore,
@@ -298,9 +298,9 @@ export const RustDeskViewer = forwardRef<RustDeskViewerHandle, Props>(function R
                         break;
                     case "msgbox": {
                         const m = { type: String(e.type ?? ""), title: String(e.title ?? ""), text: String(e.text ?? "") };
-                        const closed = /WebSocket closed \((\d+)\)/.exec(m.text);
-                        if (closed) {
-                            end(rustdeskCloseFailure(Number(closed[1])));
+                        const socket = m.type === "error" ? rustdeskSocketFailure(m.text, infoRef.current !== null) : undefined;
+                        if (socket !== undefined) {
+                            end(socket);
                             break;
                         }
                         const action = classifyMsgbox(m);

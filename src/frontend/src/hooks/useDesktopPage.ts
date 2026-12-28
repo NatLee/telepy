@@ -53,6 +53,8 @@ import { useStoredChoice } from "@/hooks/useStoredChoice";
 import { useDesktopClipboard } from "@/hooks/useDesktopClipboard";
 import { primeAudio } from "@/lib/soundTap";
 import { configPath } from "@/lib/configPath";
+import { nextTry, originOf, resumeAfter, type Resume } from "@/lib/desktopResume";
+import { usePageVisible } from "@/hooks/usePageVisible";
 
 export interface DesktopForm {
     account: string;
@@ -95,6 +97,10 @@ function areaStorageKey(tunnelId: number, hostId: number | null): string {
 }
 
 /** 與後端 sanitize_host_alias 相同（config 還沒載入時的別名）。/ Mirrors the backend alias sanitizer. */
+function stopPath(sid: string, rustdesk: boolean): string {
+    return `/api/reverse/server/${rustdesk ? "rustdesk" : "desktop"}/${sid}/stop`;
+}
+
 function sanitizeAlias(value: string): string {
     const v = value.trim().replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
     return v || "telepy-endpoint";
@@ -123,6 +129,19 @@ export function useDesktopPage() {
     const [session, setSession] = useState<DesktopStart | null>(null);
     const [connectedAt, setConnectedAt] = useState<number | null>(null);
     const [endedNormally, setEndedNormally] = useState(false);
+    // 瀏覽器的連線斷了之後自己接回（lib/desktopResume.ts）。手打的密碼連上後就丟了，那種只能請人再輸入。
+    // Taking a session up again after the browser lost its connection (lib/desktopResume.ts). A typed password is dropped once
+    // connected, so that kind has to be entered again.
+    const [resume, setResume] = useState<Resume | null>(null);
+    /** 這一次連線是什麼（按下連線時記的；null = 沒有存好的登入）。/ What this connection is, taken when Connect was pressed (null: no saved login). */
+    const originRef = useRef<string | null>(null);
+    /** 每按一次連線 / 中斷、離開頁面就加一：晚到的回應認得出自己過期了。/ Raised by every connect, disconnect and leave, so a late answer knows it is out of date. */
+    const attempt = useRef(0);
+    const outdate = useCallback(() => { attempt.current++; }, []);
+    const typedPassword = useRef(false);
+    const lastHeard = useRef(0);
+    const upSince = useRef(0);
+    const visible = usePageVisible();
 
     // 顯示偏好（縮放、解析度、HiDPI；這台瀏覽器）。/ Display preferences (scaling, resolution, HiDPI; this browser).
     const [display, setDisplay] = useDesktopDisplay();
@@ -275,7 +294,42 @@ export function useDesktopPage() {
         }
     }, []);
     /** RustDesk 核心的統計沒有隧道那一段：補上 monitor 的數字。/ RustDesk's stats lack the tunnel hop: merge the monitor's RTT. */
-    const onRdStats = useCallback((s: StreamStats) => setStats({ ...s, tunnelMs: tunnelMsRef.current }), []);
+    const rdTick = useRef({ last: 0, trustFrom: 0 });
+    const onRdStats = useCallback((s: StreamStats) => {
+        // 核心自己每秒算一次，不代表有收到東西：頁面睡醒的頭幾次可能是假的，等它自己發現斷線再說。
+        // The core works these out by itself every second, whether or not anything arrived: right after a sleep they prove
+        // nothing, so they don't count until the core has had time to notice a dead connection.
+        // 兩分鐘：背景分頁的計時器會被降到每分鐘一次，那不是睡著。/ Two minutes: a tab in the background has its timers slowed to one a minute, which is not a sleep.
+        const now = Date.now();
+        const tick = rdTick.current;
+        if (now - tick.last > 120_000) tick.trustFrom = tick.last === 0 ? now : now + 60_000;
+        tick.last = now;
+        if (now >= tick.trustFrom) lastHeard.current = now;
+        setStats({ ...s, tunnelMs: tunnelMsRef.current });
+    }, []);
+
+    const postStop = useCallback((sid: string, rustdesk = false) => {
+        void apiFetch(stopPath(sid, rustdesk), { method: "POST", body: "{}", keepalive: true }).catch(() => undefined);
+    }, []);
+
+    /**
+     * 連線斷掉的 session 後端可能還留著（票證沒用到，或換了網路、舊連線還沒被發現已死），每個都佔全站的一個名額：
+     * 斷掉時就請後端收掉；當下沒網路就留著，下一次連線之前再收。
+     * The backend may still hold the session of a lost connection (its ticket never used, or the old connection not yet
+     * noticed dead after a network change), and each takes one of the site's slots: it is ended when the connection is lost,
+     * or, with no network right then, before the next start.
+     */
+    const lostSessions = useRef(new Set<string>());
+    const endLost = useCallback(async () => {
+        await Promise.all([...lostSessions.current].map(async (path) => {
+            try {
+                const res = await apiFetch(path, { method: "POST", body: "{}" });
+                if (res.ok || res.status === 404) lostSessions.current.delete(path);
+            } catch {
+                // 還沒有網路：下一次連線之前再試。/ No network yet: tried again before the next start.
+            }
+        }));
+    }, []);
 
     const connect = useCallback(async () => {
         if (!tunnel) return;
@@ -285,9 +339,14 @@ export function useDesktopPage() {
         setFailure(null);
         setEndedNormally(false);
         setPhase("starting");
+        const mine = ++attempt.current;
+        const origin = (loginId: number | null) => originOf({ protocol: form.protocol, tunnelId: tunnel.id, hostId: host?.id, account: form.account, port: form.port, loginId });
+        await endLost();
+        if (attempt.current !== mine) return;
         if (form.protocol === "rustdesk") {
             // 網頁內 RustDesk：只要票證；手打的密碼留在瀏覽器給核心，存檔的由後端解開放進回應。
             // In-browser RustDesk: a ticket; a typed password stays here, a saved one comes back unsealed in the response.
+            typedPassword.current = !savedLogin && !form.save && form.password !== "";
             try {
                 let credentialId = savedLogin?.id ?? null;
                 if (!credentialId && form.save && form.password) {
@@ -309,11 +368,16 @@ export function useDesktopPage() {
                     credentialId = created.id;
                     setForm((f) => ({ ...f, savedId: created.id, save: false, saveLabel: "" }));
                 }
+                originRef.current = origin(credentialId);
                 const res = await apiFetch(`/api/reverse/server/${tunnel.id}/rustdesk/start`, {
                     method: "POST",
                     body: JSON.stringify({ username: form.account, port: Number(form.port), lan_host_id: host?.id ?? null, ...clipboardBody, ...(credentialId ? { credential_id: credentialId } : {}) }),
                 });
                 const data = await readJson<RustDeskStart & { code?: string; credential_id?: string[]; password?: string }>(res);
+                if (attempt.current !== mine) {
+                    if (data?.session_id) postStop(data.session_id, true);
+                    return;
+                }
                 if (!res.ok || !data?.ticket) {
                     if (data?.credential_id?.[0]) {
                         setFailure({ key: "desktop.err.savedLogin", vars: { message: data.credential_id[0] }, at: "telepy" });
@@ -336,11 +400,13 @@ export function useDesktopPage() {
                 setRdSession(data);
                 setPhase("connecting");
             } catch {
+                if (attempt.current !== mine) return;
                 setFailure({ key: "desktop.err.network", at: "web" });
                 setPhase("failed");
             }
             return;
         }
+        typedPassword.current = !savedLogin && !form.save && form.password !== "";
         try {
             // 要存的話先存，之後用存好的那筆開（密碼只送一次）。/ Save first, then start with the saved row.
             let credentialId = savedLogin?.id ?? null;
@@ -363,6 +429,7 @@ export function useDesktopPage() {
                 credentialId = created.id;
                 setForm((f) => ({ ...f, savedId: created.id, save: false, saveLabel: "" }));
             }
+            originRef.current = origin(credentialId);
             const res = await apiFetch(`/api/reverse/server/${tunnel.id}/desktop/start`, {
                 method: "POST",
                 body: JSON.stringify({
@@ -380,6 +447,10 @@ export function useDesktopPage() {
                 }),
             });
             const data = await readJson<DesktopStart & { code?: string; error?: string; credential_id?: string[]; seen?: string | null; wsl?: boolean | null }>(res);
+            if (attempt.current !== mine) {
+                if (data?.session_id) postStop(data.session_id);
+                return;
+            }
             if (!res.ok || !data?.ticket) {
                 if (data?.credential_id?.[0]) {
                     setFailure({ key: "desktop.err.savedLogin", vars: { message: data.credential_id[0] }, at: "telepy" });
@@ -411,10 +482,11 @@ export function useDesktopPage() {
             setSession(data);
             setPhase("connecting");
         } catch {
+            if (attempt.current !== mine) return;
             setFailure({ key: "desktop.err.network", at: "web" });
             setPhase("failed");
         }
-    }, [tunnel, host, form, address, savedLogin, saved, quality, refreshTunnelMs, clipboardBody, audioPref, display]);
+    }, [tunnel, host, form, address, savedLogin, saved, quality, refreshTunnelMs, clipboardBody, audioPref, display, endLost, postStop]);
 
     // RustDesk 清單用：這個目標（隧道 + 主機 + 帳號 + 埠）這次開頁以來連上過。/ For the RustDesk checklist.
     const [rdReadyKey, setRdReadyKey] = useState<string | null>(null);
@@ -427,11 +499,19 @@ export function useDesktopPage() {
         if (protocolRef.current === "rustdesk") setRdReadyKey(probeKeyRef.current);
         setPhase("connected");
         setConnectedAt(Date.now());
+        upSince.current = lastHeard.current = Date.now();
+        rdTick.current = { last: Date.now(), trustFrom: 0 };
         // 連上了就不留密碼。/ Drop the password once connected.
         setForm((f) => ({ ...f, password: "" }));
     }, []);
 
     const onEnded = useCallback((f: DesktopFailure | null) => {
+        if (f) {
+            // 其他失敗後端多半已經收掉（404），但沒連上就失敗的票證還在。/ After other failures the backend has mostly ended it (404), but a ticket that never got through is still there.
+            const s = sessionRef.current ?? rdSessionRef.current;
+            if (s) lostSessions.current.add(stopPath(s.session_id, s === rdSessionRef.current));
+            void endLost();
+        }
         setSession(null);
         setRdSession(null);
         setRdInfoState(null);
@@ -440,17 +520,21 @@ export function useDesktopPage() {
         setStats(null);
         setSelecting(false);
         if (f) {
-            setFailure(f);
+            if (f.lost) {
+                const loss = { origin: originRef.current, heardAt: lastHeard.current, upSince: upSince.current };
+                setResume((r) => resumeAfter(loss, r));
+                setFailure(typedPassword.current ? { ...f, hint: { key: "desktop.resume.password" } } : f);
+            } else {
+                // 接回的途中網路還沒好：留著，等一下再試。/ The network isn't up yet while connecting again: keep it for the next try.
+                if (f.key !== "desktop.err.network") setResume(null);
+                setFailure(f);
+            }
             setPhase("failed");
         } else {
             setPhase("idle");
             setEndedNormally(true);
         }
-    }, []);
-
-    const postStop = useCallback((sid: string, rustdesk = false) => {
-        void apiFetch(`/api/reverse/server/${rustdesk ? "rustdesk" : "desktop"}/${sid}/stop`, { method: "POST", body: "{}", keepalive: true }).catch(() => undefined);
-    }, []);
+    }, [endLost]);
 
     /**
      * 使用者按「中斷連線」。連線中的 session 由 viewer 關掉的 WebSocket 結束（中繼立刻移除它，再 POST stop 只會 404）；
@@ -460,6 +544,8 @@ export function useDesktopPage() {
      * on `session_close`, which ends the relay.
      */
     const stop = useCallback(() => {
+        outdate();
+        setResume(null);
         const s = sessionRef.current;
         if (s && !connectedRef.current) postStop(s.session_id);
         const r = rdSessionRef.current;
@@ -473,16 +559,17 @@ export function useDesktopPage() {
         setSelecting(false);
         setPhase("idle");
         setEndedNormally(true);
-    }, [postStop]);
+    }, [postStop, outdate]);
 
     useEffect(() => {
         const onUnload = () => { const s = sessionRef.current; if (s) postStop(s.session_id); const r = rdSessionRef.current; if (r) postStop(r.session_id, true); };
         window.addEventListener("beforeunload", onUnload);
         return () => {
             window.removeEventListener("beforeunload", onUnload);
+            outdate();
             onUnload();
         };
-    }, [postStop]);
+    }, [postStop, outdate]);
 
     /** 問裝置的螢幕配置（只有桌面就是裝置自己時才問得到）。/ Ask the device for its screen layout (device desktops only). */
     const detectScreens = useCallback(async () => {
@@ -594,6 +681,47 @@ export function useDesktopPage() {
         }
     }, [tunnel, host, form.port, form.account, address, probeKey]);
 
+    // 接回：頁面看得到、通道在線上才試；表單換了內容就不試。/ Taking it up again: only while the page is on screen and the tunnel is up, and only as long as the form still says the same.
+    const wait = nextTry(resume, originOf({ protocol: form.protocol, tunnelId: tunnel?.id, hostId: host?.id, account: form.account, port: form.port, loginId: savedLogin?.id ?? null }), failure);
+    const resuming = wait !== null || (phase === "starting" && resume !== null);
+    const connectRef = useRef(connect);
+    useEffect(() => {
+        connectRef.current = connect;
+    }, [connect]);
+    // 過了期限就不接（頁面藏著或通道離線時沒有別的東西會讓它停）。/ Not past its time: with the page hidden or the tunnel down nothing else would end it.
+    // 已經在接的那一次不打斷。/ A try already under way is left alone.
+    const until = resume?.until ?? null;
+    useEffect(() => {
+        if (until === null || phase !== "failed") return;
+        const id = setTimeout(() => setResume(null), Math.max(0, until - Date.now()));
+        return () => clearTimeout(id);
+    }, [until, phase]);
+    useEffect(() => {
+        if (wait === null || until === null || !visible || !canConnect) return;
+        let gone = false;
+        const id = setTimeout(async () => {
+            if (Date.now() >= until) return setResume(null);
+            await endLost();
+            // 等的時候頁面藏起來、離開了，或表單改了：這一次不算。/ Hidden, left or changed while waiting: this try does not count.
+            if (gone) return;
+            setResume((r) => (r ? { ...r, tries: r.tries + 1 } : r));
+            void connectRef.current();
+        }, wait);
+        return () => {
+            gone = true;
+            clearTimeout(id);
+        };
+    }, [wait, until, visible, canConnect, endLost]);
+    const connectNow = useCallback(() => {
+        setResume(null);
+        return connect();
+    }, [connect]);
+    // 中繼每秒都有統計進來：最後一次就是連線還活著的時候。/ Statistics arrive every second: the last one is when the connection was still alive.
+    const heard = useCallback((s: StreamStats) => {
+        lastHeard.current = Date.now();
+        setStats(s);
+    }, []);
+
     // RustDesk 模式一打開（或換了目標）就從裝置探一次，清單上的狀態才是真的。/ Probe once per target in RustDesk mode.
     const autoProbe = isRustDesk && canProbe && probeState.state === "idle" && phase === "idle";
     useEffect(() => {
@@ -653,7 +781,7 @@ export function useDesktopPage() {
 
     return {
         state: {
-            tunnels, loading, tunnel, host, online, form, phase, failure, session, connectedAt, endedNormally, canConnect, address, savedLogins: saved.list, savedLogin,
+            tunnels, loading, tunnel, host, online, form, phase, failure, resuming, resumed: resume !== null, session, connectedAt, endedNormally, canConnect, address, savedLogins: saved.list, savedLogin,
             quality, display, ctrlMode, ctrlAsCmd: effectiveCtrlAsCmd, pixelRatio, stats, unstable, framebuffer, scale, screens, viewportId,
             customArea, selecting, isRustDesk, canProbe, probeState, rdReady: rdReadyKey === probeKey, connectTarget, configLoaded: !!currentConfig, rdSession, rdInfo, rdPassword,
             clipboard: clipboardPref,
@@ -661,15 +789,15 @@ export function useDesktopPage() {
             rdPlatform: rdPlatform && rdPlatform.key === probeKey ? rdPlatform.platform : null,
         },
         actions: {
-            setTunnel, setHost, update, setProtocol, connect, stop, onConnected, onEnded,
+            setTunnel, setHost, update, setProtocol, connect: connectNow, stop, onConnected, onEnded,
             setQuality, setDisplay, setCtrlMode, setClipboard: clipboardPref.setChoice, setAudio: (on: boolean) => {
                 // 打開聲音也是一下點擊：順便解鎖 AudioContext。/ Turning sound on is a click too: unlock the context.
                 if (on) primeAudio();
                 setDisplay({ audio: on });
             }, detectScreens, setViewportId,
             startSelecting, finishSelecting, forgetArea, runProbe,
-            onStats: setStats, onTunnelUnstable: setUnstable, onDisplaySize: setFramebuffer, onScale: setScale, onRdPeerInfo: setRdInfo, onRdStats,
-            dismissFailure: () => { setFailure(null); setPhase("idle"); },
+            onStats: heard, onTunnelUnstable: setUnstable, onDisplaySize: setFramebuffer, onScale: setScale, onRdPeerInfo: setRdInfo, onRdStats,
+            dismissFailure: () => { setResume(null); setFailure(null); setPhase("idle"); },
             forgetSaved: async (id: number) => { if (await saved.remove(id)) setForm((f) => ({ ...f, savedId: null })); },
         },
     };

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { classifyMsgbox, inputKeyJson, keyNameFor, mouseButtonName, mouseJson, parsePeerInfo, peerIdFor, qualityToStats, rustdeskCloseFailure, rustdeskWsUrl, wheelSteps } from "./rustdesk.ts";
+import { classifyMsgbox, inputKeyJson, keyNameFor, mouseButtonName, mouseJson, parsePeerInfo, peerIdFor, qualityToStats, rustdeskCloseFailure, rustdeskSocketFailure, rustdeskWsUrl, wheelSteps } from "./rustdesk.ts";
 
 const start = { session_id: "s", ws_path: "/ws/rustdesk/s/", ticket: "t k", expires_in: 60, target: { host: "127.0.0.1", port: 21118, label: "device", lan_host_id: null }, username: "root" };
 
@@ -72,6 +72,7 @@ test("msgboxes and close codes map to actions", () => {
     const off = classifyMsgbox({ type: "error", title: "Error", text: "Remote desktop is offline" });
     assert.equal(off.kind === "failure" && off.failure.key, "desktop.err.rdOffline");
     assert.equal(rustdeskCloseFailure(1000), null);
+    assert.deepEqual([rustdeskCloseFailure(1006, true)?.key, rustdeskCloseFailure(1006, true)?.lost, rustdeskCloseFailure(1006)?.key], ["desktop.err.lost", true, "desktop.err.network"], "the browser lost its connection");
     assert.equal(rustdeskCloseFailure(4014)?.key, "desktop.err.stopped");
     assert.equal(rustdeskCloseFailure(4024)?.key, "desktop.err.deviceChanged");
     assert.equal(rustdeskCloseFailure(4013)?.key, "desktop.err.rdDeviceClosed");
@@ -80,4 +81,19 @@ test("msgboxes and close codes map to actions", () => {
 
 test("signed out elsewhere closes with its own explanation", () => {
     assert.equal(rustdeskCloseFailure(4010)?.key, "desktop.err.signedOut");
+});
+
+test("the core's words for a lost WebSocket are the browser's connection, everything else is not", () => {
+    for (const [text, shown, want] of [
+        ["WebSocket error", true, "desktop.err.lost"],
+        ["WebSocket closed (1006)", true, "desktop.err.lost"],
+        ["Timeout", true, "desktop.err.lost"],
+        ["WebSocket error", false, "desktop.err.network"],
+        ["Failed to connect to wss://t.example/ws/rustdesk/x/", false, "desktop.err.network"],
+        ["Timeout connecting to wss://t.example/ws/rustdesk/x/", false, "desktop.err.network"],
+        ["Connection to wss://t.example/ws/rustdesk/x/ closed (4404)", false, "desktop.err.expired"],
+        ["WebSocket closed (4009)", true, "desktop.err.stopped"],
+        ["Timeout", false, undefined],
+        ["Closed manually by the peer", true, undefined],
+    ] as const) assert.equal(rustdeskSocketFailure(text, shown)?.key, want, text);
 });

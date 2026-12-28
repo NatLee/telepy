@@ -32,7 +32,7 @@ import type * as Guac from "guacamole-common-js";
 import { MousePointerClick } from "lucide-react";
 import { getWsOrigin } from "@/lib/wsCommon";
 import { useI18n } from "@/lib/i18n";
-import { sessionFailure, type DesktopFailure, type DesktopStart } from "@/lib/desktop";
+import { sessionFailure, socketFailure, type DesktopFailure, type DesktopStart } from "@/lib/desktop";
 import { keepTypingFocus, settledBlur } from "@/lib/desktopFocus";
 import { parseStats, PING_OPCODE, PONG_OPCODE, STATS_OPCODE, type StreamStats } from "@/lib/desktopStats";
 import { EMPTY_SNAPSHOT, pcmPeak, rawBytesPerSample, type SoundSnapshot } from "@/lib/desktopSound";
@@ -473,7 +473,7 @@ export const DesktopViewer = forwardRef<DesktopViewerHandle, Props>(function Des
                 }
             };
             client.onerror = (status) => end(sessionFailure(status.code, status.message, start.rdp, shown));
-            tunnel.onerror = (status) => end(sessionFailure(status.code, status.message));
+            tunnel.onerror = (status) => end(socketFailure(status.code, status.message, shown));
             tunnel.onstatechange = (state) => callbacks.current.onTunnelUnstable(state === G.Tunnel.State.UNSTABLE);
             // VNC 伺服器要我們沒給的欄位（例如密碼）：不在串流裡補，直接請使用者重新連。
             // The server wants a parameter we did not send: disconnect and ask the user to fill it in.
