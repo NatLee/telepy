@@ -180,6 +180,31 @@ fn now_rfc3339() -> String {
 /// be linked to it, and the chain would never verify again. Nor may the look come before the lock: a row slipping in between
 /// would be missed.
 async fn writing(db: &Db) -> sqlx::Result<Transaction<'static, Sqlite>> {
+    // 等不到就再等：連線池等 30 秒、SQLite 等 20 秒就放棄，重新封存一張很長的表可能更久，要記的那一列不能因此不見。
+    // Wait again when it takes too long: the pool gives up after 30 seconds and SQLite after 20, and re-sealing a long table can
+    // take longer. The row to be recorded must not be lost for it.
+    let mut told = false;
+    loop {
+        match locked(db).await {
+            Err(e) if busy(&e) => {
+                if !std::mem::replace(&mut told, true) {
+                    tracing::warn!(error = %e, "audit chain: the database is busy; still waiting for it");
+                }
+            }
+            done => return done,
+        }
+    }
+}
+
+/// 等不到寫入：這個程序的那一條連線有人拿著，或別的程序拿著寫入鎖（SQLITE_BUSY 和它的延伸碼）。
+/// Writing had to wait too long: this process's one connection is taken, or another process holds the write lock (SQLITE_BUSY and
+/// its extended codes).
+fn busy(e: &sqlx::Error) -> bool {
+    let code = e.as_database_error().and_then(|e| e.code()).and_then(|code| code.parse::<u32>().ok());
+    matches!(e, sqlx::Error::PoolTimedOut) || code.is_some_and(|code| code & 0xff == 5)
+}
+
+async fn locked(db: &Db) -> sqlx::Result<Transaction<'static, Sqlite>> {
     let mut tx = db.write.begin().await?;
     // 這一句什麼都不改，但 SQLite 要拿到寫入鎖才執行它。不用 `begin_with("BEGIN IMMEDIATE")`：sqlx 0.8 在交易開始之後還要再等一步，
     // 在那一步被丟掉（請求的人走了）的話，沒有人收回那個交易，唯一的寫入連線從此就卡在裡面。
@@ -364,18 +389,27 @@ pub async fn ensure_chain_id(db: &Db) -> sqlx::Result<String> {
 /// Append the table's current head to the anchors file and record a checkpoint anchor. Skipped when the
 /// table is empty or its head predates the chain.
 pub async fn checkpoint(db: &Db, table: Table) -> anyhow::Result<Option<CheckpointLine>> {
-    // 先拿鏈 id（寫入池只有一條連線，不能在下面拿著連線時再要一條）。拿著它，寫檔的這段時間鏈不會在這個程序裡被改掉。
-    // Chain id first: the write pool has one connection, held below. Holding it keeps this process from changing the
-    // chain while the file is written.
+    // 在自己的 task 裡做完：等它的人走了的話，寫入鎖放掉了，那一行卻可能還在往檔案裡寫。
+    // In a task of its own, to the end: if whoever waits for it left, the write lock would be let go while the line may still be on
+    // its way into the file.
+    let db = db.clone();
+    tokio::spawn(async move { write_head(&db, table).await }).await?
+}
+
+async fn write_head(db: &Db, table: Table) -> anyhow::Result<Option<CheckpointLine>> {
+    // 先拿鏈 id（寫入池只有一條連線，不能在下面拿著連線時再要一條）。檔案也在 `writing` 裡寫：檔案裡各行的順序才會跟鏈的變化一致。
+    // Chain id first: the write pool has one connection, held below. The file is written within `writing` too, so its lines
+    // come in the order in which the chain changed.
     let chain = ensure_chain_id(db).await?;
-    let mut conn = db.write.acquire().await?;
-    let head: Option<(i64, Option<String>)> = sqlx::query_as(&format!("SELECT id, hash FROM {} ORDER BY id DESC LIMIT 1", table.name())).fetch_optional(&mut *conn).await?;
+    let mut tx = writing(db).await?;
+    let head: Option<(i64, Option<String>)> = sqlx::query_as(&format!("SELECT id, hash FROM {} ORDER BY id DESC LIMIT 1", table.name())).fetch_optional(&mut *tx).await?;
     let Some((row_id, Some(row_hash))) = head else { return Ok(None) };
     let line = CheckpointLine { at: now_rfc3339(), table: table.name().to_string(), row_id, row_hash, db: Some(chain), reseal: None, by: None, note: None };
     if let Some(path) = db.audit.anchors_file() {
         write_line(&path, &line).await?;
     }
-    insert_anchor(&mut conn, table, "checkpoint", line.row_id, Some(&line.row_hash)).await?;
+    insert_anchor(&mut tx, table, "checkpoint", line.row_id, Some(&line.row_hash)).await?;
+    tx.commit().await?;
     Ok(Some(line))
 }
 
@@ -550,10 +584,12 @@ fn confirmed(reseals: &[ResealRecord], table: Table) -> HashSet<&str> {
 }
 
 /// 純函式：最後一個資料庫也有紀錄的 reseal 行之前的行作廢；回傳（作廢幾行, 還要比對的行，從那個 reseal 行起）。
-/// 只在檔案裡、資料庫沒有的 reseal 行不算（寫檔之後資料庫那步失敗的，或別人自己加的）。
+/// 只在檔案裡、資料庫沒有的 reseal 行作廢不了誰，自己跟別的行一樣要比：可能是寫檔之後資料庫那步失敗（那時鏈本來就有問題），也可能
+/// 是還原了封存之前的備份，那它就是後來那幾列不見了的證據。
 /// Pure: lines before the last reseal line the database also knows are set aside; returns (how many, the lines
-/// still compared, starting with that reseal line). A reseal line only the file knows does not count (the database
-/// step failed after the file was written, or someone added it by hand).
+/// still compared, starting with that reseal line). A reseal line only the file knows sets nothing aside and is compared like
+/// any other: the database step may have failed after the file was written (the chain was at fault then anyway), or a backup
+/// from before the re-seal was restored, and then the line is what shows that the later rows are gone.
 pub fn split_retired<'l, 'a>(lines: &'l [&'a CheckpointLine], confirmed: &HashSet<&str>) -> (u64, &'l [&'a CheckpointLine]) {
     match lines.iter().rposition(|l| l.reseal.as_deref().is_some_and(|id| confirmed.contains(id))) {
         Some(i) => (i as u64, lines.get(i..).unwrap_or_default()),
@@ -1273,6 +1309,27 @@ mod tests {
         assert_eq!((r.first_id, r.checked, r.checkpoints_checked), (Some(6), 5, 1));
     }
 
+    /// 錨點過了保留期就清掉，鏈的 id 留著：清掉的話，下次啟動換一個新的，錨點檔裡帶著舊 id 的行就都當成別的資料庫寫的，不再比對。
+    /// Anchors past the retention period go, the chain's id stays: without it the next start makes a new one, and every line of
+    /// the anchors file with the old one would count as another database's and no longer be compared.
+    #[tokio::test]
+    async fn the_chain_keeps_its_id_when_old_anchors_go() {
+        let (_d, db) = db().await;
+        for i in 0..3 {
+            gw(&db, &format!("m{i}")).await;
+        }
+        let ours = checkpoint(&db, Table::Gateway).await.unwrap().unwrap().db;
+        exec(&db, "UPDATE telepy_audit_anchor SET at = '2020-01-01 00:00:00.000000'").await;
+        super::super::retention::purge(&db).await.unwrap();
+        let left: Vec<String> = sqlx::query_scalar("SELECT kind FROM telepy_audit_anchor").fetch_all(&db.read).await.unwrap();
+        assert_eq!(left, ["chain"]);
+        let restarted = Db { audit: Default::default(), ..db.clone() };
+        restarted.audit.set_anchors_file(db.audit.anchors_file().unwrap());
+        assert_eq!(ensure_chain_id(&restarted).await.ok(), ours);
+        let r = report(&restarted, Table::Gateway).await;
+        assert_eq!((r.ok, r.checkpoints_checked, r.checkpoints_foreign), (true, 1, 0), "{r:?}");
+    }
+
     #[tokio::test]
     async fn legacy_rows_count_as_unhashed() {
         let (_d, db) = db().await;
@@ -1312,6 +1369,54 @@ mod tests {
         assert!(rep.ok, "{rep:?}");
         assert_eq!(rep.tables[0].checked, 32);
         assert_eq!(rep.tables[2].checked, 32);
+    }
+
+    /// 資料庫忙著：這個程序唯一的寫入連線有人拿著（正在重新封存一張很長的表），或別的程序拿著寫入鎖。要記的那一列等到空出來為止，
+    /// 不會因為等得太久就不見了。
+    /// The database is busy: this process's one write connection is taken (a long table is being re-sealed), or another process
+    /// holds the write lock. A row to be recorded waits until it is free, and is not lost for having waited too long.
+    #[tokio::test]
+    async fn a_row_waits_however_long_the_database_is_busy() {
+        let (dir, command) = db().await;
+        let file = sqlx::sqlite::SqliteConnectOptions::new().filename(dir.path().join("db.sqlite3")).busy_timeout(Duration::from_millis(100));
+        let write = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).acquire_timeout(Duration::from_secs(1)).connect_with(file).await.unwrap();
+        let server = Db { write, ..command.clone() };
+        let row = || {
+            let server = server.clone();
+            tokio::spawn(async move { append(&server, Table::Gateway, &[("at", Field::text(now_db())), ("event", Field::text("x")), ("message", Field::text("late"))]).await })
+        };
+        let taken = server.write.acquire().await.unwrap();
+        let waiting = row();
+        tokio::time::sleep(Duration::from_millis(1300)).await;
+        drop(taken);
+        assert_eq!(waiting.await.unwrap().unwrap(), 1, "the connection was taken");
+        let mut elsewhere = command.write.begin().await.unwrap();
+        sqlx::query("DELETE FROM telepy_audit_anchor").execute(&mut *elsewhere).await.unwrap();
+        let waiting = row();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        elsewhere.rollback().await.unwrap();
+        assert_eq!(waiting.await.unwrap().unwrap(), 2, "another process held the lock");
+    }
+
+    /// 別的程序寫到一半時，checkpoint 等它寫完才看鏈頭：先看了再等的話，記到檔案裡的是舊的鏈頭；對方那時要是在重新封存，
+    /// 這一行就落在 reseal 行後面，鏈從此對不上檔案。
+    /// While another process is writing, a checkpoint waits for it and only then looks at the head: looking first would put an
+    /// old head into the file, and if the other one was re-sealing, after its reseal line, where the chain never matches it.
+    #[tokio::test]
+    async fn a_checkpoint_looks_at_the_head_once_others_are_done_writing() {
+        let (dir, server) = db().await;
+        gw(&server, "one").await;
+        ensure_chain_id(&server).await.unwrap();
+        let command = Db::open(&dir.path().join("db.sqlite3")).await.unwrap();
+        let mut writing = command.write.begin().await.unwrap();
+        sqlx::query("INSERT INTO telepy_gateway_event (at, event, message, hash) VALUES ('2026-12-28', 'x', 'two', 'h')").execute(&mut *writing).await.unwrap();
+        let line = tokio::spawn({
+            let server = server.clone();
+            async move { checkpoint(&server, Table::Gateway).await }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        writing.commit().await.unwrap();
+        assert_eq!(line.await.unwrap().unwrap().map(|l| l.row_id), Some(2));
     }
 
     /// 在伺服器旁邊執行的指令（`telepy-server reset-password`、`create-user`）是另一個程序，寫的是同一條鏈：輪流寫、同時寫，
